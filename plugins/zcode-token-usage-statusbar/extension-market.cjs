@@ -62,7 +62,12 @@ function credTokenNorm(token) {
 }
 const MARKET_STATUS_THROTTLE_MS = 1000;   // 状态文件节流下限（≥1 秒）
 const CONFIG_POLL_MS = 10000;             // 配置文件轮询兜底周期
-const CHIP_MODES = ["fixed", "compact", "detail", "rotate", "hidden"];   // detail=标准文案追加当日高低（放不下自动回落标准）；rotate=轮播已关注资产
+/* detail=标准文案追加当日高低（放不下自动回落标准）；rotate=轮播已关注资产；
+ * multi=自选前 3 只静态拼接（LK-12：自选 <2 时归一按 detail 生效，无轮播定时器）。
+ * LF-106 等价核验（2026-12-16）：宿主 window.zcode 契约（specs §0）没有插件快捷键注册 API——
+ * grep 宿主能力面无 keybinding/registerAccelerator 类通道，「快捷键快速隐藏状态条」的等价实现＝
+ * chip mode "hidden" 一键切换（设置页 chipModes 已有该项，本数组即其来源），不新增任何代码。 */
+const CHIP_MODES = ["fixed", "compact", "detail", "rotate", "multi", "hidden"];
 const CHIP_ROTATE_MS = 10000;         // 轮播：每个已关注资产停留 10 秒（与预警接管同一量级；只有轮播档才有这个定时器）
 const CHIP_ROTATE_WINDOW = 32;        // 轮播保温窗口：同时保持热的资产数上限（＝引擎单批分片上限；大自选不整表常热）
 const CHIP_ROTATE_STRIDE = 16;        // 每前进 16 步才把窗口往后挪一次（需求按签名去重，换台不重订）
@@ -457,15 +462,39 @@ function normalizeMarketConfig(values) {
     return "commodity:spot:XAUUSD";
   })();
 
-  // 枚举 string：fixed/compact/detail/rotate/hidden；events 是 V3 的已知降级档 → fixed 并记诊断；其余非法 → 缺省
+  // 自选先归一（契约 §6：multi 的 <2 回退按归一后的 items 判，与主进程域镜像同口径）
+  const watchlist = normalizeWatchlistValue(raw.market_watchlist, !hasOwn(raw, "market_watchlist"), diag);
+
+  // 枚举 string：fixed/compact/detail/rotate/multi/hidden；events 是 V3 的已知降级档 → fixed 并记诊断；其余非法 → 缺省
   const chipMode = (() => {
     const v = raw.market_chip_mode;
     if (v === undefined || v === null || v === "") return "detail";
     if (typeof v !== "string") { diag("market_chip_mode", "type"); return "detail"; }
-    if (CHIP_MODES.indexOf(v) >= 0) return v;
+    if (CHIP_MODES.indexOf(v) >= 0) {
+      // 契约 §6：multi 在自选 <2 时按 detail 生效（诊断计数；自选回增后需在设置页重选 multi）
+      if (v === "multi" && watchlist.items.length < 2) { diag("market_chip_mode", "multi-fallback-detail"); return "detail"; }
+      return v;
+    }
     if (v === "events") { diag("market_chip_mode", "downgraded-fixed"); return "fixed"; }
     diag("market_chip_mode", "value");
     return "detail";
+  })();
+
+  // LF-101：chip 文案模板（string ≤120，缺省空=内置文案）。非 string / 超长 → 缺省空＋诊断；内容合法性（占位符白名单）在渲染时收口。
+  const chipTemplate = (() => {
+    const v = raw.market_chip_template;
+    if (v === undefined || v === null || v === "") return "";
+    if (typeof v !== "string") { diag("market_chip_template", "type"); return ""; }
+    if (v.length > 120) { diag("market_chip_template", "length"); return ""; }
+    return v;
+  })();
+
+  const privacyMode = boolKey("market_privacy_mode", false);   // 契约 §6：非法按 false；写路径＝portfolio.privacy.set 动作 / 主进程域
+  // LF-104：chip 盈亏摘要开关（bool 缺省 false）。true+privacy on → 按 false 生效＋诊断（隐私门控 opt-in）。
+  const portfolioSummary = (() => {
+    const v = boolKey("market_chip_portfolio_summary", false);
+    if (v === true && privacyMode === true) { diag("market_chip_portfolio_summary", "privacy-locked"); return false; }
+    return v;
   })();
 
   const colorMode = (() => {
@@ -545,8 +574,6 @@ function normalizeMarketConfig(values) {
     return out;
   })();
 
-  const watchlist = normalizeWatchlistValue(raw.market_watchlist, !hasOwn(raw, "market_watchlist"), diag);
-
   // 预警设置与规则：规则逐条形态由预警引擎 normRule 在应用时裁决
   const alerts = (() => {
     const dflt = { enabled: false, quietStart: "23:00", quietEnd: "06:00", defaultCooldownMin: 15, petNotifyEnabled: false, rules: [] };
@@ -614,8 +641,10 @@ function normalizeMarketConfig(values) {
       market_chip_enabled: boolKey("market_chip_enabled", true),
       market_chip_instrument: chipInstrument,
       market_chip_mode: chipMode,
+      market_chip_template: chipTemplate,
+      market_chip_portfolio_summary: portfolioSummary,
       market_color_mode: colorMode,
-      market_privacy_mode: boolKey("market_privacy_mode", false),   // 契约 §6：非法按 false；写路径＝portfolio.privacy.set 动作 / 主进程域（M1 只读）
+      market_privacy_mode: privacyMode,   // 契约 §6：非法按 false；写路径＝portfolio.privacy.set 动作 / 主进程域（M1 只读）
       market_refresh_base_seconds: refreshBase,
       market_providers: providers,
       market_provider_consents: consents,
@@ -706,17 +735,103 @@ function formatPct(changePercent) {
   return s.length > 7 ? sign + v.toFixed(1) + "%" : s;   // 涨跌段固定 ≤7 单元（含正负号与 %）
 }
 
+/* LF-104：盈亏摘要前缀文案（纯函数，导出供测试）——「资产 ¥x.x x.x%」。
+ * money/realized 为基准币（CNY）十进制串：资产＝持仓成本合计（市值口径未冻结，不造估值）；
+ * 百分比＝已实现盈亏÷成本，仅在 money>0 且 realized 可解析时出现（一位小数、带符号）。
+ * money 非法/负 → null（前缀整体缺席，不冒充 0）。 */
+function chipPortfolioPrefixText(money, realized, zh) {
+  if (money == null || money === "") return null;   // null/缺值不冒充 0（Number(null)=0 陷阱）
+  const costN = typeof money === "number" ? money : Number(money);
+  if (!Number.isFinite(costN) || costN < 0) return null;
+  let pct = "";
+  if (costN > 0 && typeof realized === "string" && realized !== "") {
+    const rN = Number(realized);
+    if (Number.isFinite(rN)) {
+      const v = (rN / costN) * 100;
+      pct = " " + (v > 0 ? "+" : "") + v.toFixed(1) + "%";
+    }
+  }
+  return (zh ? "资产 " : "Assets ") + "¥" + formatPrice(costN, 1) + pct;
+}
+
+/* LF-101：chip 模板占位符白名单——只有这六个名字会被替换为纯文本值；其余 {...} 片段整段删除（不执行、不显示）。
+ * 模板只产纯文本，绝无求值路径；渲染结果仍走 40 上限截断与 takeover 优先级（takeover 是整条载荷替换，本函数不管）。 */
+const CHIP_TEMPLATE_FIELDS = Object.freeze(["name", "code", "symbol", "price", "change", "changePercent"]);
+function renderChipTemplate(tpl, fields) {
+  if (typeof tpl !== "string" || !tpl || !fields) return null;
+  return tpl.replace(/\{[^{}]*\}/g, (m) => {
+    const k = m.slice(1, -1);
+    return CHIP_TEMPLATE_FIELDS.indexOf(k) >= 0 && fields[k] != null ? String(fields[k]) : "";
+  });
+}
+/* 模板字段值（纯文本）：name=目录中文名（缺失回退 symbol；模板作者要短名用 {symbol}）；code=资产 id 末段；
+ * change 缺失为「—」；changePercent 缺失为空串。 */
+function chipTemplateFields(instrumentId, label, q, zh) {
+  const price = q ? q.price : null;
+  return {
+    name: label.zh || label.symbol,
+    code: String(instrumentId || "").split(":").pop() || "",
+    symbol: label.symbol,
+    price: formatPrice(price, label.decimals),
+    change: q && q.change !== null && q.change !== undefined ? formatPrice(q.change, label.decimals) : "—",
+    changePercent: formatPct(q ? q.changePercent : null),
+  };
+}
+
+/* multi 档（LK-12）：自选前 3 只静态拼接——「名 价 ▲x.x% · 名 价 ▼x.x% · 名 价」（涨跌箭头仅在涨跌可得且非零时出现，
+ * 平盘/缺失只有名 价）；tooltip＝逐行完整 3 只＋「+N 更多」（N=自选数−3，N>0 才有）。rows 由调用方按自选序备好
+ * （highFreq 优先），本函数零定时器（multi 是静态拼接，不新增任何轮询）。模板（LF-101）对每只独立渲染后仍以
+ * 「 · 」拼接；盈亏摘要前缀（LF-104）同样生效；40/200 上限截断照旧。 */
+function buildChipMultiText(opts, zh) {
+  const rows = Array.isArray(opts.rows) ? opts.rows : [];
+  const tpl = typeof opts.template === "string" ? opts.template : "";
+  const prefix = typeof opts.prefix === "string" ? opts.prefix : "";
+  const parts = [];
+  const tipLines = [];
+  for (const row of rows) {
+    if (!row || typeof row.instrumentId !== "string" || !row.instrumentId) continue;
+    const label = row.label || assetLabel(row.instrumentId, null);
+    const result = row.result || null;
+    const q = result && result.data && typeof result.data === "object" ? result.data : null;
+    const rowStale = Boolean(result && result.error);
+    const staleMark = rowStale ? (zh ? " (旧)" : " (old)") : "";
+    const p = formatPrice(q ? q.price : null, label.decimals);
+    const pctv = q && q.changePercent !== null && q.changePercent !== undefined && Number.isFinite(Number(q.changePercent)) ? Number(q.changePercent) : null;
+    const pctTip = pctv != null ? " " + formatPct(pctv) : "";
+    const rendered = tpl ? renderChipTemplate(tpl, chipTemplateFields(row.instrumentId, label, q, zh)) : null;
+    if (rendered != null && rendered.trim()) parts.push(rendered + staleMark);
+    else {
+      const name = zh ? label.short.slice(0, 4) : label.symbol.slice(0, 6);
+      const arrow = pctv == null || pctv === 0 ? "" : " " + (pctv > 0 ? "▲" : "▼") + Math.abs(pctv).toFixed(1) + "%";
+      parts.push(`${name} ${p}${arrow}${staleMark}`);
+    }
+    tipLines.push(`${label.zh} ${p}${pctTip}${staleMark}`);
+  }
+  let text = parts.join(" · ");
+  if (prefix && text) text = prefix + " " + text;
+  if (text.length > CHIP_TEXT_MAX) text = text.slice(0, CHIP_TEXT_MAX);   // 40 上限照旧
+  const more = (Number.isInteger(opts.watchCount) && opts.watchCount >= 0 ? opts.watchCount : rows.length) - 3;   // N=自选数−3
+  if (more > 0) tipLines.push(zh ? `+${more} 更多` : `+${more} more`);
+  let tooltip = tipLines.join("\n");
+  if (tooltip.length > CHIP_TIP_MAX) tooltip = tooltip.slice(0, CHIP_TIP_MAX);
+  return { text, tooltip };
+}
+
 /* 芯片 text/tooltip（text ≤40、tooltip ≤200，超限逐级裁剪后强制截断）。
  * quote = quote.latest 形态的结果 {data, source, timing, quality, error}；error 变体在无数据且 error 非空时生效。
- * label＝{zh, short, symbol, decimals}（assetLabel 的产物；调用方给，纯函数自己不查目录）。 */
+ * label＝{zh, short, symbol, decimals}（assetLabel 的产物；调用方给，纯函数自己不查目录）。
+ * multi 档走 buildChipMultiText（rows 由调用方备好）；template（LF-101）非空时整体替换内置文案；
+ * prefix（LF-104 盈亏摘要）非空时前缀拼接——两者都发生在 40 截断之前，不会超限。 */
 function buildChipText(opts) {
   const { mode, locale, instrumentId, result, stale } = opts || {};
   if (mode === "hidden") return null;
-  const label = opts.label || assetLabel(instrumentId, null);
   const zh = locale !== "en-US";
+  if (mode === "multi") return buildChipMultiText(opts, zh);
+  const label = opts.label || assetLabel(instrumentId, null);
   const q = result && result.data && typeof result.data === "object" ? result.data : null;
   const price = q ? q.price : null;
   const err = result && result.error ? result.error : null;
+  const staleMark = stale ? (zh ? " (旧)" : " (old)") : "";   // 旧价标记独立于档位：离线回退的最近一次好报价不能看起来像实价
   let text;
   if (price === null || price === undefined) {
     // 错误变体：{名称≤4} {短语≤8}；细节进 tooltip
@@ -724,7 +839,6 @@ function buildChipText(opts) {
     text = zh ? `${label.short} ${phrase}` : `${label.symbol} ${phrase}`;
   } else {
     const p = formatPrice(price, label.decimals);
-    const staleMark = stale ? (zh ? " (旧)" : " (old)") : "";   // 紧凑档同样要标旧价：离线回退的最近一次好报价不能看起来像实价
     if (mode === "compact") {
       text = `${label.symbol} ${p}${staleMark}`;
     } else {
@@ -743,6 +857,14 @@ function buildChipText(opts) {
       }
     }
   }
+  /* LF-101：模板非空 → 整体替换内置文案（白名单占位符渲染、非白名单 {...} 删除；渲染后为空回落内置文案）。 */
+  const tpl = typeof opts.template === "string" ? opts.template : "";
+  if (tpl) {
+    const rendered = renderChipTemplate(tpl, chipTemplateFields(instrumentId, label, q, zh));
+    if (rendered != null && rendered.trim()) text = rendered + staleMark;
+  }
+  const prefix = typeof opts.prefix === "string" ? opts.prefix : "";   // LF-104：盈亏摘要前缀（multi/detail 生效，调用方决定）
+  if (prefix && text) text = prefix + " " + text;
   if (text.length > CHIP_TEXT_MAX) text = text.slice(0, CHIP_TEXT_MAX);   // 最后强制截断
 
   // tooltip 三行；错误态行 3 换脱敏错误码
@@ -1456,6 +1578,26 @@ function createMarketMount(ctx, deps) {
     }
     return { state: "corrupt", doc: null, reason: String(reason) };
   }
+  /* LF-104：账本回放共享——portfolio 分节与 chip 盈亏摘要前缀同源复用一次 读文件+replay（快照节流窗
+   * MARKET_STATUS_THROTTLE_MS 内共享，不重复 replay）。缓存键＝文件 mtime+size 指纹：文件没变才算命中，
+   * 写路径（mutateLedger）落盘后指纹变化自然失效。损坏 / 读取失败不缓存（loadLedgerState 的留证逻辑照走）。 */
+  let ledgerReplayCache = null;
+  function ledgerReplayShared() {
+    const la = ledgerApiOf();
+    if (!la) return { la: null, loaded: { state: "absent", doc: null, reason: "" }, rp: null };
+    let sig = "absent";
+    try { const st = fs.statSync(path.join(portfolioDir(), MARKET_PORTFOLIO_FILE)); sig = st.mtimeMs + ":" + st.size; } catch { /* 缺席 */ }
+    const nowMs = Date.now();
+    if (ledgerReplayCache && ledgerReplayCache.sig === sig && ledgerReplayCache.la === la
+      && nowMs - ledgerReplayCache.at < MARKET_STATUS_THROTTLE_MS) return ledgerReplayCache;
+    const loaded = loadLedgerState();
+    let rp = null;
+    if (loaded.state === "ok" && loaded.doc && loaded.doc.portfolios.length) {
+      rp = la.replay(loaded.doc.transactions, { bases: portfolioBasesOf(loaded.doc) });   // rp.ok 可能 false：调用方各自如实降级
+    }
+    ledgerReplayCache = { la, sig, at: nowMs, loaded, rp };
+    return ledgerReplayCache;
+  }
   /* 原子写（契约 §5：临时文件(wx) → fsync → rename → 读回校验；rename 失败删临时、原文件不动）。 */
   function writeLedgerFile(dir, doc) {
     const text = JSON.stringify(doc);
@@ -1629,7 +1771,9 @@ function createMarketMount(ctx, deps) {
     if (engine.active) {
       const watchChanged = stableKeyStringify(prev.market_watchlist.items) !== stableKeyStringify(cfg.market_watchlist.items);
       if (prev.market_chip_instrument !== cfg.market_chip_instrument || prev.market_chip_mode !== cfg.market_chip_mode
-        || (rotateLive() && watchChanged)) void pullBackground();   // 换品种 / 换档 / 自选变了：立即按当前上台的资产出文案（旧品种的文案不再落盘）
+        || prev.market_chip_template !== cfg.market_chip_template || prev.market_chip_portfolio_summary !== cfg.market_chip_portfolio_summary
+        || prev.market_privacy_mode !== cfg.market_privacy_mode
+        || ((rotateLive() || multiLive()) && watchChanged)) void pullBackground();   // 换品种 / 换档 / 模板 / 盈亏摘要 / 隐私 / 自选变了：立即按当前上台资产出文案（旧文案不再落盘）
       subscribeHot();          // 以下三步按需求签名去重：集合没变不重订、不重排
       resubscribeAllViews();
       scheduleHotTimer();
@@ -1829,6 +1973,14 @@ function createMarketMount(ctx, deps) {
   let chipRotateIdx = 0;
   let chipRotateTimer = null;
   const rotateLive = () => chipLive() && cfg.market_chip_mode === "rotate";
+  /* multi 档（LK-12）：上台集合＝自选顺序（highFreq 优先）前 3 只，静态拼接、零定时器。
+   * 归一已保证 multi 生效时自选 ≥2；自选恰为 2 就显示 2 只（不用芯片品种补位——不显用户没选的资产）。 */
+  const multiLive = () => chipLive() && cfg.market_chip_mode === "multi";
+  function multiPool() {
+    const items = uniqueIds(cfg.market_watchlist.items.slice());
+    const hf = cfg.market_watchlist.highFreq.filter((id) => items.indexOf(id) >= 0);
+    return hf.concat(items.filter((id) => hf.indexOf(id) < 0)).slice(0, 3);
+  }
   function rotatePool() {
     const items = uniqueIds(cfg.market_watchlist.items.slice());
     if (items.length) return items;
@@ -1869,8 +2021,11 @@ function createMarketMount(ctx, deps) {
     if (chipTakeover) return;   // 接管期间不改文案（到期由定时器放回）
     const stale = Boolean(result.error);
     const id = chipDisplayId();
-    const built = buildChipText({ mode: rotateLive() ? "fixed" : cfg.market_chip_mode, locale, instrumentId: id, result, stale,   // 轮播档每台用标准文案
-      label: assetLabel(id, instrumentOf(id)) });
+    const mode = rotateLive() ? "fixed" : cfg.market_chip_mode;   // 轮播档每台用标准文案
+    const built = buildChipText({ mode, locale, instrumentId: id, result, stale,
+      label: assetLabel(id, instrumentOf(id)),
+      template: cfg.market_chip_template,
+      prefix: mode === "detail" ? chipPortfolioPrefix() : null });   // LF-104 前缀只在 multi/detail 生效（契约口径）
     /* hidden 档 buildChipText 回 null：清载荷落盘一次即止 */
     if (!built) {
       if (lastChipBuilt) { lastChipBuilt = null; writeStatusFile(false); }
@@ -1882,15 +2037,67 @@ function createMarketMount(ctx, deps) {
     lastChipBuiltId = id;
     writeStatusFile(false);
   }
+  /* multi 档（LK-12）：一次拍齐上台 3 只的报价（常热集合已含 multiPool），静态拼接落盘；无轮播定时器。 */
+  function updateChipMulti(envs) {
+    if (chipTakeover) return;
+    const rows = multiPool().map((id) => {
+      let env = envs.get(id);
+      if (env && env.quote == null && env.error && errOf(env.error).code !== "cancelled") env = lastGoodQuoteOf(id, errOf(env.error)) || env;
+      return { instrumentId: id, label: assetLabel(id, instrumentOf(id)), result: chipResultOf(env) };
+    });
+    if (!rows.length) return;
+    const built = buildChipText({ mode: "multi", locale, rows, template: cfg.market_chip_template,
+      prefix: chipPortfolioPrefix(), watchCount: uniqueIds(cfg.market_watchlist.items.slice()).length });
+    if (lastChipBuiltId === "multi" && lastChipBuilt && lastChipBuilt.text === built.text && lastChipBuilt.tooltip === built.tooltip) return;
+    lastChipBuilt = built;
+    lastChipBuiltId = "multi";
+    writeStatusFile(false);
+  }
   function chipBrief() {
     if (!chipLive()) return null;
     const t = chipTakeover;
-    const mine = lastChipBuilt && lastChipBuiltId === chipDisplayId() ? lastChipBuilt : null;   // 不是当前上台资产的文案不出
+    const briefId = multiLive() ? "multi" : chipDisplayId();   // multi 档的归属键是档位不是单资产
+    const mine = lastChipBuilt && lastChipBuiltId === briefId ? lastChipBuilt : null;   // 不是当前上台资产/档位的文案不出
     return {
       text: t ? t.text : (mine ? mine.text : null),
       tooltip: t ? t.tooltip : (mine ? mine.tooltip : null),
       mode: cfg.market_chip_mode, enabled: true, at: t ? t.at : Date.now(), takeover: !!t,
     };
+  }
+  /* LF-104：chip 盈亏摘要前缀（「资产 ¥x.x x.x%」）。双门：opt-in（配置 true）且隐私关（privacy on 时归一已按
+   * false 生效，这里纵深防御再判一次）；无组合 / 账本缺席 / 损坏 / 回放失败 / 无一组合可计入 → null（前缀缺席）。
+   * 数值与 portfolio 分节同源（ledgerReplayShared 复用同一次 replay，节流窗内不重复回放）：
+   * 资产＝CNY 基准组合的持仓成本合计（市值口径未冻结，不造估值）；百分比＝已实现盈亏（realizedBase）÷成本
+   * （成本为 0 时百分比缺席）。逐组合缺成本基 / 缺基准币已实现的整组不计入（不混币种、不做汇率换算）。 */
+  function chipPortfolioPrefix() {
+    if (cfg.market_chip_portfolio_summary !== true || cfg.market_privacy_mode === true) return null;
+    const la = ledgerApiOf();
+    if (!la || typeof la.add !== "function") return null;
+    const shared = ledgerReplayShared();
+    const loaded = shared.loaded;
+    const rp = shared.rp;
+    if (loaded.state !== "ok" || !loaded.doc || !loaded.doc.portfolios.length || !rp || !rp.ok) return null;
+    let cost = null;
+    let realized = null;
+    for (const p of loaded.doc.portfolios) {
+      if (!p || p.baseCurrency !== "CNY") continue;
+      const st = rp.totals ? rp.totals[p.id] : null;
+      if (!st) continue;
+      const open = rp.positions.filter((pos) => pos.portfolioId === p.id && (pos.qty > 0n || pos.cost !== 0n));
+      let c = "0";
+      let cOk = true;
+      for (const pos of open) {
+        if (pos.costBase == null) { cOk = false; break; }
+        c = la.add(c, pos.costBase);
+      }
+      if (!cOk) continue;
+      const r = st.realizedBase != null ? st.realizedBase : null;
+      if (r == null) continue;
+      cost = la.add(cost == null ? "0" : cost, c);
+      realized = la.add(realized == null ? "0" : realized, r);
+    }
+    if (cost == null) return null;
+    return chipPortfolioPrefixText(cost, realized, locale !== "en-US");
   }
   /* 预警投递：芯片临时接管（唯一已验证通道）。文案中性、不带涨跌着色（浮层按 takeover 照显）。
      文案从结构化字段拼：规则有标题用标题，没有标题按类型给一句可读的条件说明——不用引擎的 message 串
@@ -2114,7 +2321,7 @@ function createMarketMount(ctx, deps) {
   /* 常热集合：芯片品种、启用中预警规则的资产；有视图打开时再加自选高频（视图隐藏 / 降后台期间也保持热）。 */
   function hotIds() {
     const ids = [];
-    if (chipLive()) ids.push(...(rotateLive() ? rotateWindowIds() : [cfg.market_chip_instrument]));   // 轮播档：保温当前窗口
+    if (chipLive()) ids.push(...(rotateLive() ? rotateWindowIds() : multiLive() ? multiPool() : [cfg.market_chip_instrument]));   // 轮播/多只档：保温上台窗口
     for (const r of liveRules(PRICE_ALERT_TYPES)) ids.push(r.instrumentId);
     if (views.size) ids.push(...cfg.market_watchlist.highFreq);
     return uniqueIds(ids);
@@ -2122,7 +2329,7 @@ function createMarketMount(ctx, deps) {
   /* 后台集合（视图降后台时的需求）：芯片品种 ∪ 高频 ∪ 启用中预警规则的资产。 */
   function backgroundIds() {
     const ids = [];
-    if (chipLive()) ids.push(...(rotateLive() ? rotateWindowIds() : [cfg.market_chip_instrument]));
+    if (chipLive()) ids.push(...(rotateLive() ? rotateWindowIds() : multiLive() ? multiPool() : [cfg.market_chip_instrument]));
     for (const id of cfg.market_watchlist.highFreq) ids.push(id);
     for (const r of liveRules(PRICE_ALERT_TYPES)) ids.push(r.instrumentId);
     return uniqueIds(ids);
@@ -2271,7 +2478,8 @@ function createMarketMount(ctx, deps) {
       if (chipEnv && chipEnv.quote == null && chipEnv.error && errOf(chipEnv.error).code !== "cancelled") {
         chipEnv = lastGoodQuoteOf(chipId, errOf(chipEnv.error)) || chipEnv;
       }
-      if (chipLive() && chipEnv) updateChipFromResult(chipResultOf(chipEnv));
+      if (multiLive()) updateChipMulti(envs);
+      else if (chipLive() && chipEnv) updateChipFromResult(chipResultOf(chipEnv));
       feedAlerts(envs, true);
     }
     if (alertsArmed()) { await evaluateCalendarAlerts(); evaluateClockAlerts(); }
@@ -2890,15 +3098,16 @@ function createMarketMount(ctx, deps) {
     const la = ledgerApiOf();
     if (!la) return failEnvelope("portfolio", {}, { code: "load_failed", message: "market-engine.cjs missing or broken" });
     const privacyOn = cfg.market_privacy_mode === true;
-    const loaded = loadLedgerState();
+    const shared = ledgerReplayShared();   // LF-104：与 chip 盈亏摘要共享同一次 replay（节流窗内）
+    const loaded = shared.loaded;
     if (loaded.state === "corrupt") {
       return envelope("portfolio", {}, { data: { privacy: { on: privacyOn }, baseCurrency: "CNY", portfolios: [], corrupt: true, corruptReason: loaded.reason } });
     }
     const doc = loaded.state === "ok" ? loaded.doc : null;
+    const rp = shared.rp;
     const portfolios = [];
     if (doc && doc.portfolios.length) {
-      const rp = la.replay(doc.transactions, { bases: portfolioBasesOf(doc) });
-      if (!rp.ok) return failEnvelope("portfolio", {}, { code: "corrupt", detail: "replay" });   // 写入前已回放校验，理论不可达；如实降级
+      if (!rp || !rp.ok) return failEnvelope("portfolio", {}, { code: "corrupt", detail: "replay" });   // 写入前已回放校验，理论不可达；如实降级
       for (const p of doc.portfolios) {
         const st = rp.totals[p.id] || { realized: "0", realizedBase: null, transactions: 0, openPositions: 0, pending: 0 };
         const open = rp.positions.filter((pos) => pos.portfolioId === p.id && (pos.qty > 0n || pos.cost !== 0n));
@@ -3378,6 +3587,7 @@ function createMarketMount(ctx, deps) {
       config: {
         market_enabled: cfg.market_enabled, market_nav_enabled: cfg.market_nav_enabled, market_chip_enabled: cfg.market_chip_enabled,
         market_chip_instrument: cfg.market_chip_instrument, market_chip_mode: cfg.market_chip_mode,
+        market_chip_template: cfg.market_chip_template, market_chip_portfolio_summary: cfg.market_chip_portfolio_summary,
         market_color_mode: cfg.market_color_mode, market_refresh_base_seconds: cfg.market_refresh_base_seconds,
       },
       chipModes: CHIP_MODES.slice(), colorModes: COLOR_MODES.slice(),
@@ -3583,13 +3793,16 @@ function createMarketMount(ctx, deps) {
         const values = a.values;
         if (!isPlainObject(values) || !Object.keys(values).length || Object.keys(values).length > 12) return badInput("values");
         const SETTINGS_KEYS = ["market_enabled", "market_nav_enabled", "market_chip_enabled", "market_chip_instrument", "market_chip_mode",
-          "market_color_mode", "market_refresh_base_seconds", "market_providers", "market_routes"];
+          "market_color_mode", "market_refresh_base_seconds", "market_providers", "market_routes",
+          "market_chip_template", "market_chip_portfolio_summary"];
         for (const k of Object.keys(values)) if (SETTINGS_KEYS.indexOf(k) < 0) return badInput(k);
         if (values.market_enabled !== undefined && typeof values.market_enabled !== "boolean") return badInput("market_enabled");
         if (values.market_nav_enabled !== undefined && typeof values.market_nav_enabled !== "boolean") return badInput("market_nav_enabled");
         if (values.market_chip_enabled !== undefined && typeof values.market_chip_enabled !== "boolean") return badInput("market_chip_enabled");
         if (values.market_chip_instrument !== undefined && !isId(values.market_chip_instrument)) return badInput("market_chip_instrument");
         if (values.market_chip_mode !== undefined && CHIP_MODES.indexOf(values.market_chip_mode) < 0) return badInput("market_chip_mode");
+        if (values.market_chip_template !== undefined && (typeof values.market_chip_template !== "string" || values.market_chip_template.length > 120)) return badInput("market_chip_template");
+        if (values.market_chip_portfolio_summary !== undefined && typeof values.market_chip_portfolio_summary !== "boolean") return badInput("market_chip_portfolio_summary");
         if (values.market_color_mode !== undefined && COLOR_MODES.indexOf(values.market_color_mode) < 0) return badInput("market_color_mode");
         if (values.market_refresh_base_seconds !== undefined && !isInt(values.market_refresh_base_seconds, 30, 120)) return badInput("market_refresh_base_seconds");
         if (values.market_routes !== undefined) {
@@ -3628,6 +3841,7 @@ function createMarketMount(ctx, deps) {
         return { ok: true, data: { config: {
           market_enabled: out.market_enabled, market_nav_enabled: out.market_nav_enabled, market_chip_enabled: out.market_chip_enabled,
           market_chip_instrument: out.market_chip_instrument, market_chip_mode: out.market_chip_mode, market_color_mode: out.market_color_mode,
+          market_chip_template: out.market_chip_template, market_chip_portfolio_summary: out.market_chip_portfolio_summary,
           market_refresh_base_seconds: out.market_refresh_base_seconds, market_providers: out.market_providers, market_routes: out.market_routes } } };
       }
       case "provider.set": {
@@ -4682,6 +4896,8 @@ module.exports = {
   createMarketMount,
   normalizeMarketConfig,
   buildChipText,
+  renderChipTemplate,
+  chipPortfolioPrefixText,
   validateSnapshotInput,
   unwrapChartResult,
   unwrapOhlcBars,

@@ -128,6 +128,9 @@ const MKT_TTL = {
   backgroundMultiplier: 4,
    
   fundEstimateMs: 120 * 1000,
+  
+
+  marketClosedRecheckMs: 60 * 1000,
   fundNavMs: 6 * 3600 * 1000,
   sectorListMs: 120 * 1000,
   sectorFlowMs: 180 * 1000,
@@ -181,6 +184,10 @@ const MKT_CAPABILITIES = MKT_CAPABILITIES_STAGE_A;
 
 
 const MKT_LOCAL_CAPABILITIES = ["trading.clock"];
+
+
+
+const MKT_ROTATION_CAPABILITIES = ["fund.estimate", "sector.list", "sector.flow", "market.breadth", "instrument.flow"];
 
  
 const MKT_QUERY_PARAMS = {
@@ -10186,6 +10193,9 @@ function mktCreateBudget(opts) {
 
 
 
+
+
+
 "use strict";
 
 
@@ -10315,12 +10325,43 @@ function mktCreateScheduler(opts) {
   const now = opts && typeof opts.now === "function" ? opts.now : Date.now;
   const collectDue = opts && typeof opts.collectDue === "function" ? opts.collectDue : null;
   const intervalFor = opts && typeof opts.intervalFor === "function" ? opts.intervalFor : () => MKT_TTL.chipMs;
+  
+
+
+  const marketClock = opts && typeof opts.marketClock === "function"
+    ? opts.marketClock
+    : (typeof mktGetTradingClock === "function" ? mktGetTradingClock : null);
   let timer = null;
   let disposed = false;
   let lastTickAt = now();
   const demands = new Map();   
   const nextAt = new Map();    
   const stalls = new Map();    
+
+  
+
+
+  function rotationExchangesOf(capability, instrumentId) {
+    if (capability === "market.breadth" || capability === "sector.list") return ["SSE"];
+    const ins = typeof mktInstrumentOf === "function" && instrumentId != null && instrumentId !== "" ? mktInstrumentOf(instrumentId) : null;
+    const ex = ins && ins.exchange != null ? String(ins.exchange).trim().toUpperCase() : "";
+    return ex ? [ex] : [];
+  }
+
+  
+
+  function rotationFrozenAt(capability, instrumentId, t) {
+    if (!marketClock) return false;
+    if (MKT_ROTATION_CAPABILITIES.indexOf(capability) < 0) return false;
+    const exchanges = rotationExchangesOf(capability, instrumentId);
+    if (!exchanges.length) return false;
+    for (const ex of exchanges) {
+      let c = null;
+      try { c = marketClock(ex, t); } catch (e) { c = null; }
+      if (!c || c.status !== "closed") return false;   
+    }
+    return true;
+  }
 
   function setDemands(map) {
     demands.clear();
@@ -10376,6 +10417,9 @@ function mktCreateScheduler(opts) {
           let at = nextAt.get(key);
           if (at === undefined) at = 0;                      
           if (at <= t) {
+            
+
+            if (rotationFrozenAt(cap, id, t)) { nextAt.set(key, t + MKT_TTL.marketClosedRecheckMs); continue; }
             const interval = intervalForKey(cap, id == null ? "" : id, d) * (d.visibility === "background" ? MKT_TTL.backgroundMultiplier : 1);
             nextAt.set(key, t + interval);
             due.push({ demand: d, capability: cap, instrumentId: id });
@@ -12475,6 +12519,8 @@ function mktCreateService(deps) {
 
   const scheduler = mktCreateScheduler({
     now,
+     
+    marketClock: typeof d.marketClock === "function" ? d.marketClock : null,
     intervalFor(capability, id, demand) {
       if (capability === "chart.intraday") return MKT_TTL.intradayMs;
       if (capability === "chart.ohlc") return MKT_TTL.ohlcMs;

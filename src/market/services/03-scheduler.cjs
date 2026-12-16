@@ -6,7 +6,10 @@
  * - 并发闸：全局 4、单源 2，覆盖 UI / 手动刷新（MCP 消费方已移除）。
  * - 降频：hidden 暂停；background TTL×4；同一资产连续 3 次刷新 providerTimestamp 无前进
  *   → 间隔 ×2，上限 15min，恢复前进立即还原。
- * - 睡眠恢复：时钟跳变 >60s 后合并到期排程为一次，不补发积压。 */
+ * - 睡眠恢复：时钟跳变 >60s 后合并到期排程为一次，不补发积压。
+ * - 开市感知（LK-11/C7，2026-12-16）：轮换类能力族（MKT_ROTATION_CAPABILITIES）在目标市场全部闭市时
+ *   冻结 due 采集——订阅保留、nextAt 按 marketClosedRecheckMs 复查，开市自动恢复；时钟 unknown/缺失
+ *   fail-open 不冻结；披露类不在族内照常采集。钩子可注入（opts.marketClock），缺省=引擎 trading.clock。 */
 "use strict";
 
 /* 并发闸（全局 4 / 单源 2）：acquire 返回 Promise<{ok:true} | {ok:false, reason}>；
@@ -136,12 +139,43 @@ function mktCreateScheduler(opts) {
   const now = opts && typeof opts.now === "function" ? opts.now : Date.now;
   const collectDue = opts && typeof opts.collectDue === "function" ? opts.collectDue : null;
   const intervalFor = opts && typeof opts.intervalFor === "function" ? opts.intervalFor : () => MKT_TTL.chipMs;
+  /* LK-11/C7（2026-12-16）：开市感知钩子——marketClock(exchange, nowMs) 返回交易时钟快照（含 status）或 null。
+   * 缺省＝引擎本地交易时钟（core/06 mktGetTradingClock，零请求、IANA/DST 感知）；测试注入假钟。
+   * 桩作用域没有 core 层（无 mktGetTradingClock）→ 钩子为 null：fail-open 不冻结。 */
+  const marketClock = opts && typeof opts.marketClock === "function"
+    ? opts.marketClock
+    : (typeof mktGetTradingClock === "function" ? mktGetTradingClock : null);
   let timer = null;
   let disposed = false;
   let lastTickAt = now();
   const demands = new Map();   // subscriberId → demand
   const nextAt = new Map();    // "capability|instrumentId" → epoch ms（发出后置为将来）
   const stalls = new Map();    // "capability|instrumentId" → {lastTs, missed}
+
+  /* 轮换类能力族的目标市场（LK-11）：market.breadth / sector.list 是 A 股能力（参数枚举 market:["CN"]、
+   * taxonomy THS|EM 皆沪深日历管辖）→ 固定 SSE；逐资产能力按目录 exchange 查时钟（SZSE→SSE、NYSE/NASDAQ→US
+   * 别名随 core/06 别名表）。目录外资产 / 时钟不支持的交易所（THS/EM、fund 的 OTC 语义另议）→ 空数组 fail-open。 */
+  function rotationExchangesOf(capability, instrumentId) {
+    if (capability === "market.breadth" || capability === "sector.list") return ["SSE"];
+    const ins = typeof mktInstrumentOf === "function" && instrumentId != null && instrumentId !== "" ? mktInstrumentOf(instrumentId) : null;
+    const ex = ins && ins.exchange != null ? String(ins.exchange).trim().toUpperCase() : "";
+    return ex ? [ex] : [];
+  }
+
+  /* 闭市冻结判定（只对 MKT_ROTATION_CAPABILITIES）：目标市场时钟全部已知且全部 "closed" 才冻结；
+   * unknown / 任一未闭市 / 钩子缺失 → 照常采集（fail-open，有限节拍兜底，见 tick）。 */
+  function rotationFrozenAt(capability, instrumentId, t) {
+    if (!marketClock) return false;
+    if (MKT_ROTATION_CAPABILITIES.indexOf(capability) < 0) return false;
+    const exchanges = rotationExchangesOf(capability, instrumentId);
+    if (!exchanges.length) return false;
+    for (const ex of exchanges) {
+      let c = null;
+      try { c = marketClock(ex, t); } catch (e) { c = null; }
+      if (!c || c.status !== "closed") return false;   // unknown / open / break / pre / post 都不冻结
+    }
+    return true;
+  }
 
   function setDemands(map) {
     demands.clear();
@@ -197,6 +231,9 @@ function mktCreateScheduler(opts) {
           let at = nextAt.get(key);
           if (at === undefined) at = 0;                      // 新订阅：首个周期立即
           if (at <= t) {
+            /* LK-11/C7：轮换类闭市冻结——不采集（订阅保留），nextAt 推到复查节拍；开市后 ≤60s 内下一拍恢复。
+             * 闭市期间 scheduleNext 的 minAt 仍由该键撑住，定时器不会空转（不引入 busy loop）。 */
+            if (rotationFrozenAt(cap, id, t)) { nextAt.set(key, t + MKT_TTL.marketClosedRecheckMs); continue; }
             const interval = intervalForKey(cap, id == null ? "" : id, d) * (d.visibility === "background" ? MKT_TTL.backgroundMultiplier : 1);
             nextAt.set(key, t + interval);
             due.push({ demand: d, capability: cap, instrumentId: id });

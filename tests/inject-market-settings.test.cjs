@@ -85,6 +85,8 @@ function defaultConfig() {
     market_chip_enabled: true,
     market_chip_instrument: "commodity:spot:XAUUSD",
     market_chip_mode: "detail",
+    market_chip_template: "",          // M3（LF-101）：模板缺省空=内置文案
+    market_chip_portfolio_summary: false,   // M3（LF-104）：盈亏摘要 opt-in 缺省关
     market_color_mode: "cn",
     market_refresh_base_seconds: 30,
     market_providers: defaultProviders(),

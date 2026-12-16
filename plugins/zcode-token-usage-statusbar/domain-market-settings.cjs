@@ -77,8 +77,8 @@ var MARKET_PROVIDER_IDS = Object.keys(MARKET_PROVIDER_ADMISSION_MIRROR);
 var MARKET_INSTRUMENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;   // 契约 §8.1 资产 ID 形状
 var MARKET_GROUP_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;                 // 契约 §8.1 groupId 形状
 var MARKET_GROUP_RESERVED = { all: true };                             // 保留字（__proto__/constructor/prototype 是原型链键，另行排除）
-const MARKET_BOOL_KEYS = ["market_enabled", "market_nav_enabled", "market_chip_enabled"];
-const MARKET_ENUM_KEYS = { market_chip_mode: ["fixed", "compact", "detail", "rotate", "hidden"], market_color_mode: ["cn", "intl"] };   // rotate＝轮播已关注资产（与挂载同口径）
+const MARKET_BOOL_KEYS = ["market_enabled", "market_nav_enabled", "market_chip_enabled", "market_chip_portfolio_summary"];
+const MARKET_ENUM_KEYS = { market_chip_mode: ["fixed", "compact", "detail", "rotate", "multi", "hidden"], market_color_mode: ["cn", "intl"] };   // rotate＝轮播已关注资产；multi＝自选前 3 只静态拼接（LK-12，与挂载同口径）
 const MARKET_WATCH_MS = 200;   // 目录事件去抖（§3 允许 150–300ms）
 const MARKET_OBJ_MAX_CHARS = 64 * 1024;   // market_routes / market_watchlist 序列化后的字符上限（内容深度归扩展校验，这里只防超大对象）
 const MARKET_CRED_REQ_NAME = "market-v4-credential-request.json";
@@ -174,12 +174,13 @@ async function zuMarketWithLock(dir, fn, opts) {
     zuMarketReleaseLock(dir, got);
   }
 }
-/* patch 浅校验（契约 §8.1 白名单收口为 10 键）：未知键列入 invalidKeys 整体拒绝；类型/枚举/范围错误指名键。
+/* patch 浅校验（契约 §8.1 白名单收口为 12 键；M3 增 market_chip_template / market_chip_portfolio_summary）：未知键列入
+ * invalidKeys 整体拒绝；类型/枚举/范围错误指名键。
  * 预警规则（market_alerts）、书签（market_bookmarks）、自定义资产（market_instruments_custom）、
  * 同意记录（market_provider_consents）不开放给面板直写——出现即整体 invalid-input。 */
 function zuMarketValidatePatch(patch) {
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) return { ok: false, status: "invalid-input", error: "patch must be an object" };
-  const known = MARKET_BOOL_KEYS.concat(["market_chip_instrument", "market_chip_mode", "market_color_mode",
+  const known = MARKET_BOOL_KEYS.concat(["market_chip_instrument", "market_chip_mode", "market_color_mode", "market_chip_template",
     "market_refresh_base_seconds", "market_providers", "market_routes", "market_watchlist"]);
   const invalidKeys = Object.keys(patch).filter((k) => known.indexOf(k) < 0);
   if (invalidKeys.length) return { ok: false, status: "invalid-input", error: "unknown market config keys", invalidKeys: invalidKeys };
@@ -193,6 +194,8 @@ function zuMarketValidatePatch(patch) {
        patch.market_refresh_base_seconds < 30 || patch.market_refresh_base_seconds > 120)) bad.push("market_refresh_base_seconds");
   if (patch.market_chip_instrument !== undefined &&
       (typeof patch.market_chip_instrument !== "string" || !MARKET_INSTRUMENT_ID_RE.test(patch.market_chip_instrument))) bad.push("market_chip_instrument");
+  if (patch.market_chip_template !== undefined &&
+      (typeof patch.market_chip_template !== "string" || patch.market_chip_template.length > 120)) bad.push("market_chip_template");
   if (patch.market_providers !== undefined) {
     const prov = patch.market_providers;
     let badProv = !prov || typeof prov !== "object" || Array.isArray(prov);
@@ -317,12 +320,21 @@ function zuMarketNormalizeConfig(raw) {
   const enumKey = (k, dflt) => (typeof src[k] === "string" && MARKET_ENUM_KEYS[k].indexOf(src[k]) >= 0 ? src[k] : dflt);
   const chipInstrument = typeof src.market_chip_instrument === "string" && MARKET_INSTRUMENT_ID_RE.test(src.market_chip_instrument)
     ? src.market_chip_instrument : "commodity:spot:XAUUSD";
+  /* 自选先归一（契约 §6：multi 在自选 <2 时按 detail 生效，与挂载归一同口径；诊断归挂载 settings 分节）。 */
+  const watchlist = zuMarketNormalizeWatchlist(src.market_watchlist, !("market_watchlist" in src));
   const chipMode = (() => {
     const v = src.market_chip_mode;
-    if (MARKET_ENUM_KEYS.market_chip_mode.indexOf(v) >= 0) return v;
+    if (MARKET_ENUM_KEYS.market_chip_mode.indexOf(v) >= 0) {
+      if (v === "multi" && watchlist.items.length < 2) return "detail";   // 契约 §6：multi 的 <2 回退
+      return v;
+    }
     if (v === "events") return "fixed";   // V3 档位降级为 fixed（契约 §8.1）；rotate 自 V4 起是合法的轮播档
     return "detail";
   })();
+  /* LF-101：chip 文案模板（string ≤120，缺省空=内置文案；非法回空与挂载同口径）。 */
+  const chipTemplate = typeof src.market_chip_template === "string" && src.market_chip_template.length <= 120 ? src.market_chip_template : "";
+  /* LF-104：chip 盈亏摘要开关（bool 缺省 false）。与 privacy 的联动归挂载深度归一（域不镜像 market_privacy_mode）。 */
+  const portfolioSummary = boolKey("market_chip_portfolio_summary", false);
   /* 数据源默认启用（PROVIDER_DEFAULTS 同口径）：10 个免 key APPROVED 源开，tickflow/finnhub/jin10/hithink（需凭据）
    * 与 BLOCKED 源关；文件里的显式值照旧覆盖默认，手动关过的源不受影响。只认登记内 id，未知 id 忽略。 */
   const providers = {};
@@ -371,13 +383,14 @@ function zuMarketNormalizeConfig(raw) {
       if (ok) routes[cap] = arr.slice();
     }
   }
-  const watchlist = zuMarketNormalizeWatchlist(src.market_watchlist, !("market_watchlist" in src));
   return {
     market_enabled: boolKey("market_enabled", false),
     market_nav_enabled: boolKey("market_nav_enabled", true),
     market_chip_enabled: boolKey("market_chip_enabled", true),
     market_chip_instrument: chipInstrument,
     market_chip_mode: chipMode,
+    market_chip_template: chipTemplate,
+    market_chip_portfolio_summary: portfolioSummary,
     market_color_mode: enumKey("market_color_mode", "cn"),
     market_refresh_base_seconds: refresh,
     market_providers: providers,
@@ -433,6 +446,7 @@ function zuMarketApplyPatch(dir, patch) {
     for (const k of MARKET_BOOL_KEYS) if (patch[k] !== undefined) out[k] = patch[k];
     if (patch.market_chip_instrument !== undefined) out.market_chip_instrument = patch.market_chip_instrument;
     if (patch.market_chip_mode !== undefined) out.market_chip_mode = patch.market_chip_mode;
+    if (patch.market_chip_template !== undefined) out.market_chip_template = patch.market_chip_template;
     if (patch.market_color_mode !== undefined) out.market_color_mode = patch.market_color_mode;
     if (patch.market_refresh_base_seconds !== undefined) out.market_refresh_base_seconds = patch.market_refresh_base_seconds;
     if (patch.market_routes !== undefined) out.market_routes = patch.market_routes;

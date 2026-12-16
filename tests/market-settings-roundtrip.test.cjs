@@ -59,7 +59,11 @@ const PRESET = {
 };
 const EMPTY_WATCHLIST = { version: 4, revision: 0, items: [], highFreq: [], groups: [], memberships: {} };
 // 两侧共有的配置键（扩展另管预警 / 书签 / 自定义资产；主进程域不回显它们）
+// M3：market_chip_template 入共有集（两侧同口径：string ≤120，非法回空）。
+// market_chip_portfolio_summary 不入共有集：它与 market_privacy_mode 的联动（true+privacy→按 false 生效）
+// 只有挂载深度归一做（域不镜像 privacy 键），privacy:on 的文件两侧读出不同属预期——专项用例钉这个差异。
 const SHARED_KEYS = ["market_enabled", "market_nav_enabled", "market_chip_enabled", "market_chip_instrument", "market_chip_mode", "market_color_mode",
+  "market_chip_template",
   "market_refresh_base_seconds", "market_providers", "market_provider_consents", "market_routes", "market_watchlist"];
 
 /* 行情扩展：运行目录指到临时目录后再加载（隔离，绝不碰 ~/.zcode） */
@@ -575,6 +579,42 @@ test("revision 两侧一致（写入方维护）：主进程整键替换丢弃�
   const final = main.zuMarketReadConfig(dir).config.market_watchlist;
   assert.equal(final.revision, 2, "两侧对同一文件读出同一 revision");
   assert.deepEqual(j(final), j(ext.readMarketConfigFile(dir).config.market_watchlist), "两侧读出同一份自选");
+});
+
+test("M3 chip 三键 roundtrip：模板/摘要走主进程 patch 白名单落盘、两侧归一一致；multi<2 回退两侧同口径；privacy 联动归挂载（域浅镜像差异钉住）", { timeout: 10000 }, async () => {
+  const dir = tmp();
+  const main = makeMain(dir);
+  // ① patch 白名单收口：新两键可直写，超长模板整键 invalid-input，未知键仍拒
+  const bad = main.zuMarketValidatePatch({ market_chip_template: "x".repeat(121) });
+  assert.equal(bad.status, "invalid-input", "超长模板 patch 被浅校验拒");
+  assert.deepEqual(j(bad.keys), ["market_chip_template"]);
+  assert.equal(main.zuMarketValidatePatch({ market_chip_template: "{name} {price}" }), null, "≤120 合法");
+  const unknown = main.zuMarketValidatePatch({ market_chip_summary: true });
+  assert.equal(unknown.status, "invalid-input", "白名单外键整体拒绝");
+  const r = await main.zuMarketApplyPatch(dir, { market_chip_mode: "multi", market_chip_template: "{name} {price}", market_chip_portfolio_summary: true });
+  assert.equal(r.ok, true);
+  const seen = ext.readMarketConfigFile(dir);
+  assert.equal(seen.config.market_chip_template, "{name} {price}", "扩展读到主进程写的模板");
+  assert.equal(seen.config.market_chip_portfolio_summary, true, "privacy 缺席（off）：摘要开关照常生效");
+  assert.deepEqual(j(seen.diagnostics), [], "合法 patch：扩展归一零诊断");
+  // ② multi<2 回退两侧同口径：预设 8 项 → multi 都生效；写一份自选只有 1 项的文件 → 两侧都按 detail
+  assert.equal(main.zuMarketReadConfig(dir).config.market_chip_mode, "multi");
+  assert.equal(seen.config.market_chip_mode, "multi");
+  fs.writeFileSync(cfgPath(dir), JSON.stringify({ schema: SCHEMA, version: 4,
+    market_chip_mode: "multi", market_chip_template: "{code}",
+    market_watchlist: { version: 4, revision: 0, items: [XAU], highFreq: [], groups: [], memberships: {} } }));
+  const m2 = main.zuMarketReadConfig(dir).config;
+  const e2 = ext.readMarketConfigFile(dir);
+  assert.equal(m2.market_chip_mode, "detail", "主进程归一：multi 自选<2 按 detail 生效");
+  assert.equal(e2.config.market_chip_mode, "detail", "扩展同口径");
+  assert.deepEqual(j(e2.diagnostics).map((d) => d.key + ":" + d.issue), ["market_chip_mode:multi-fallback-detail"], "回退诊断归挂载");
+  for (const k of SHARED_KEYS) assert.deepEqual(j(m2[k]), j(e2.config[k]), "multi 回退后共有键仍一致：" + k);
+  // ③ privacy 联动：true+privacy:on → 挂载按 false 生效＋诊断；域浅镜像照读 true（行为权威在挂载）
+  fs.writeFileSync(cfgPath(dir), JSON.stringify({ schema: SCHEMA, version: 4, market_chip_portfolio_summary: true, market_privacy_mode: true }));
+  const e3 = ext.readMarketConfigFile(dir);
+  assert.equal(e3.config.market_chip_portfolio_summary, false, "挂载：privacy:on → 按 false 生效");
+  assert.deepEqual(j(e3.diagnostics).map((d) => d.key + ":" + d.issue), ["market_chip_portfolio_summary:privacy-locked"]);
+  assert.equal(main.zuMarketReadConfig(dir).config.market_chip_portfolio_summary, true, "域浅镜像不读 privacy：照回显 true（文档化差异，非缺陷）");
 });
 
 /* revision 只增不清（写入方纪律）的共享契约：两个写入方在各自锁实现下做「整键替换写」（不带 revision，

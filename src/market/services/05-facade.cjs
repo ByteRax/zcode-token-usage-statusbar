@@ -1507,6 +1507,8 @@ function mktCreateService(deps) {
 
   const scheduler = mktCreateScheduler({
     now,
+    /* LK-11/C7：开市感知钩子透传（测试注入假钟；缺省 null → scheduler 用引擎 trading.clock）。 */
+    marketClock: typeof d.marketClock === "function" ? d.marketClock : null,
     intervalFor(capability, id, demand) {
       if (capability === "chart.intraday") return MKT_TTL.intradayMs;
       if (capability === "chart.ohlc") return MKT_TTL.ohlcMs;

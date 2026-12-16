@@ -2251,7 +2251,8 @@ test("[MC-EXT-39] settings 投影 providers[] 带门结论（记录不匹配 →
     assert.equal(byId.bls.gateReason, "admission");
     assert.equal(byId.bls.registered, false);
     assert.deepEqual(snap.data.config, { market_enabled: false, market_nav_enabled: true, market_chip_enabled: true,
-      market_chip_instrument: XAU, market_chip_mode: "detail", market_color_mode: "cn", market_refresh_base_seconds: 30 });
+      market_chip_instrument: XAU, market_chip_mode: "detail", market_chip_template: "", market_chip_portfolio_summary: false,
+      market_color_mode: "cn", market_refresh_base_seconds: 30 });
     mount.deactivate();
   } finally {
     h.cleanup();
@@ -4364,7 +4365,7 @@ test("[MC-EXT-V4-18] 设置页与诊断页：字段齐全、legacy 存在性、�
     assert.equal(s.data.schema, "raxbox.market.config/4");
     assert.equal(s.data.exists, true);
     assert.equal(s.data.corrupt, false);
-    assert.deepEqual(s.data.chipModes, ["fixed", "compact", "detail", "rotate", "hidden"], "2026-12-10：加轮播档 rotate");
+    assert.deepEqual(s.data.chipModes, ["fixed", "compact", "detail", "rotate", "multi", "hidden"], "2026-12-10：加轮播档 rotate");
     assert.deepEqual(s.data.colorModes, ["cn", "intl"]);
     assert.deepEqual(s.data.watchlist, { count: 8, max: 200, highFreq: 1, highFreqMax: 12, groups: 3, groupsMax: 24, revision: 0 });
     assert.deepEqual(s.data.alerts, { enabled: false, rules: 0, max: 50 });
@@ -4679,7 +4680,7 @@ test("[MC-EXT-V4-20] 芯片轮播档：只轮已关注资产（自选顺序）�
     assert.equal(norm.cfg.market_chip_mode, "rotate");
     assert.equal(norm.diagnostics.some((d) => d.key === "market_chip_mode"), false, "rotate 合法：不记降级诊断");
     assert.equal(normalizeMarketConfig({ market_chip_mode: "events" }).cfg.market_chip_mode, "fixed", "events 仍是 V3 降级档");
-    assert.deepEqual((await snapOf(h1)("settings", {})).data.chipModes, ["fixed", "compact", "detail", "rotate", "hidden"]);
+    assert.deepEqual((await snapOf(h1)("settings", {})).data.chipModes, ["fixed", "compact", "detail", "rotate", "multi", "hidden"]);
     assert.equal((await actOf(h1)({ action: "settings.update", values: { market_chip_mode: "events" } })).error.detail, "market_chip_mode");
     mount.deactivate();
     assert.equal(mount.debugTimers(), 0, "停用后定时器清零");

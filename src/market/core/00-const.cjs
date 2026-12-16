@@ -128,6 +128,9 @@ const MKT_TTL = {
   backgroundMultiplier: 4,
   /* LeekFund 线（LK-11）：估值/净值/板块/披露族。开市感知由 scheduler 的 trading.clock 钩子落实（闭市冻结轮换类）。 */
   fundEstimateMs: 120 * 1000,
+  /* LK-11/C7：闭市冻结的复查节拍。轮换类被冻结时不采集，但 nextAt 推到 now+该值——开市后 ≤60s 自动恢复；
+   * 时钟判定若有漂移，损害也被这个有限节拍兜住（不会一次性冻结到永远）。 */
+  marketClosedRecheckMs: 60 * 1000,
   fundNavMs: 6 * 3600 * 1000,
   sectorListMs: 120 * 1000,
   sectorFlowMs: 180 * 1000,
@@ -181,6 +184,10 @@ const MKT_CAPABILITIES = MKT_CAPABILITIES_STAGE_A;
 /* 不出网的本地能力：不建路由、不计预算，登记表不为其列源。instrument.search 是「本地优先 + 在线扇出」的
  * 混合能力：目录检索恒本地零请求，只有 params.online=true 才逐个在册在线源各发一次。 */
 const MKT_LOCAL_CAPABILITIES = ["trading.clock"];
+/* LK-11/C7（2026-12-16）：轮换类能力族——目标市场全部闭市时冻结 due 采集（订阅保留、开市自动恢复，
+ * marketClosedRecheckMs 节拍兜底复查）。披露类（fund.nav.latest / disclosure.list / calendar / news / quote 族）
+ * 不在族内，闭市照常按披露 TTL 采集。 */
+const MKT_ROTATION_CAPABILITIES = ["fund.estimate", "sector.list", "sector.flow", "market.breadth", "instrument.flow"];
 
 /* MarketQuery 的 params 白名单（契约分册 §1）；未列字段一律拒绝（invalid_data）。 */
 const MKT_QUERY_PARAMS = {
