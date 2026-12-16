@@ -893,7 +893,6 @@ function mktLedgerNormalizeDoc(raw, prevRevision) {
  * S1.4（加固轮）：JSON.parse 会把 "__proto__" 造成自有键——直接 norm[k]=raw[k] 会触发原型 setter
  * 把整份账本对象的原型换掉（D-审计实证 prototype poisoned）。危险键一律丢弃：合法 JSON 语义里
  * 这三个名字不可能是有意义的业务字段。 */
-const LF_PROTO_KEYS = { __proto__: true, constructor: true, prototype: true };
 function lfKeepUnknown(norm, raw, known) {
   const keys = Object.keys(raw);
   for (let i = 0; i < keys.length; i++) {
@@ -1020,12 +1019,29 @@ function mktLedgerParseCsv(text) {
   if (dirty || row.length > 0) {
     row.push(cell);   // 先收尾格再比列数（加固轮自审修正：先比后收会差一列）
     if (rows.length > 0) {
-      if (row.length !== rows[0].length) return fail(rows.length + 1, row.length - 1, "column-count");
+      if (row.length !== rows[0].length) return fail(rows.length + 1, row.length, "column-count");   // R1-P2-1：列号口径与 closeRow 统一＝本行实际列数
       if (row.join("\u0000") === rows[0].join("\u0000")) return fail(rows.length + 1, 0, "duplicate-header");
     }
     rows.push(row);
   }
   return { rows: rows };
+}
+
+/* 单格危险判定（加固 R2-P1-1：导入导出两侧共用同一谓词，禁再各写一份）：
+ * = + @ 或制表符开头 → 危险；跳过前导空白后是 = + @ → 危险（个别表格解释器 trim 后求值）；
+ * '-' 仅在整串非合法十进制时危险（REVERSAL 镜像负金额往返保真）。 */
+function lfCsvCellDangerous(c) {
+  if (c.length === 0) return false;
+  const ch = c.charAt(0);
+  if (ch === "=" || ch === "+" || ch === "@" || ch === "\t") return true;
+  if (ch === "-" && !/^-?(0|[1-9]\d*)(\.\d{1,8})?$/.test(c)) return true;
+  let k = 0;
+  while (k < c.length && (c.charAt(k) === " " || c.charAt(k) === "\t")) k += 1;
+  if (k > 0 && k < c.length) {
+    const t = c.charAt(k);
+    if (t === "=" || t === "+" || t === "@") return true;
+  }
+  return false;
 }
 
 /* 电子表格公式注入防护（契约 §5）：单元格以 = + - @ 或制表符开头 → 前置 ' 退出公式模式并记录。
@@ -1037,18 +1053,7 @@ function mktLedgerSanitizeCsvRows(rows) {
     return (Array.isArray(row) ? row : [row]).map(function (cell, ci) {
       const c = cell == null ? "" : String(cell);
       if (c.length === 0) return c;
-      const ch = c.charAt(0);
-      /* '-' 仅在非合法十进制时转义：REVERSAL 镜像金额是合法负数十进制，往返不得损坏（R2-A09 必改对称性）。
-       * S1.5（加固轮）：跳过前导空白再看首字符——个别表格解释器会 trim 后求值；'-' 不走 trim 路径
-       * （带前导空白的负数不是公式形态，转义反而破坏往返）。 */
-      let first = ch;
-      let k = 0;
-      while (k < c.length && (c.charAt(k) === " " || c.charAt(k) === "\t")) k += 1;
-      first = k < c.length ? c.charAt(k) : "";
-      const dangerous = ch === "=" || ch === "+" || ch === "@" || ch === "\t"
-        || (ch === "-" && !/^-?(0|[1-9]\d*)(\.\d{1,8})?$/.test(c))
-        || (k > 0 && (first === "=" || first === "+" || first === "@"));
-      if (dangerous) {
+      if (lfCsvCellDangerous(c)) {
         sanitized.push({ row: ri, col: ci });
         return "'" + c;
       }

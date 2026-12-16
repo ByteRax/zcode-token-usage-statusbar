@@ -1572,16 +1572,34 @@ function createMarketMount(ctx, deps) {
   /* 读账本：{state:"absent"|"ok"|"corrupt", doc, reason}。corrupt 时尽力留证（.corrupt-<ts> 拷贝，
    * 每进程每份损坏内容一次），原件绝不动（只读隔离）。 */
   let ledgerCorruptSeen = "";
+  let ledgerTmpSwept = false;
+  function sweepLedgerTmp(dir) {   // 加固 R2-P2-4：kill -9 残留的 .tmp 重启首读清扫（单写者纪律——本进程只清自己的族前缀）
+    if (ledgerTmpSwept) return;
+    ledgerTmpSwept = true;
+    try {
+      for (const name of fs.readdirSync(dir)) {
+        if (name.indexOf(".portfolio-v1.tmp.") === 0 || name.indexOf(".portfolio-v1.bak.tmp.") === 0) {
+          try { fs.unlinkSync(path.join(dir, name)); } catch { /* ignore */ }
+        }
+      }
+    } catch { /* 目录不存在等：首次写时会建 */ }
+  }
   function loadLedgerState() {
     const la = ledgerApiOf();
     if (!la) return { state: "absent", doc: null, reason: "" };
+    sweepLedgerTmp(portfolioDir());
     let text = null;
     try {
+      const st = fs.statSync(path.join(portfolioDir(), MARKET_PORTFOLIO_FILE));
+      if (st.size > (la.docBytesMax || 1024 * 1024)) {   // 加固 R2-P1-2：契约 §5 文件 ≤1MB 落地（死常量激活）
+        diag("ledger_too_large");
+        return ledgerCorruptMark(null, "too-large");
+      }
       text = fs.readFileSync(path.join(portfolioDir(), MARKET_PORTFOLIO_FILE), "utf8");
     } catch (e) {
       if (e && e.code === "ENOENT") return { state: "absent", doc: null, reason: "" };
       diag("ledger_read_failed");
-      return { state: "corrupt", doc: null, reason: "read" };
+      return { state: "corrupt", doc: null, reason: "read-" + (e && e.code ? e.code : "io") };   // 加固 P2-5：权限错不伪装成数据损坏
     }
     let raw;
     try { raw = JSON.parse(text.replace(/^\uFEFF/, "")); } catch { raw = undefined; }
@@ -4689,15 +4707,10 @@ function createMarketMount(ctx, deps) {
               return v == null ? "" : String(v);
             }));
           }
-          /* 公式前缀消毒与导入侧对称（R2-A09 必改）：= + @ tab 一律前置 '；'-' 仅在非合法十进制时转义
-           * （REVERSAL 镜像负金额往返保真）。引号/逗号/换行照旧加引号。 */
+          /* 公式消毒与导入侧同源（加固 R2-P1-1：单格谓词收口到引擎 sanitizeCell，两侧禁再各写一份——
+           * 本地 charAt(0) 版实测漏 " =cmd" 形态）。引号/逗号/换行照旧加引号。 */
           const csvCell = (raw) => {
-            let c = raw == null ? "" : String(raw);
-            if (c.length > 0) {
-              const ch = c.charAt(0);
-              if (ch === "=" || ch === "+" || ch === "@" || ch === "\t"
-                || (ch === "-" && !/^-?(0|[1-9]\d*)(\.\d{1,8})?$/.test(c))) c = "'" + c;
-            }
+            const c = la.sanitizeCell(raw);
             return /[",\r\n]/.test(c) ? "\"" + c.replace(/"/g, "\"\"") + "\"" : c;
           };
           payload = rows.map((r) => r.map(csvCell).join(",")).join("\r\n");

@@ -97,6 +97,7 @@
 - 成本（移动加权平均，按组合×标的×币种）：买入成本 += `qty×price + buyFee`；卖出结转 `allocated = round8(remainingCostBefore × sellQty ÷ qtyBefore)`（**舍入点冻结：此除法在 scale=1e8 HALF_UP 一次**，`realized = proceeds − sellFee − allocated`；余量成本 = `remainingCostBefore − allocated` 保持原精度；总量归零时残余舍入差并入最后一次已实现；持仓不足拒绝（`insufficient-position`）。avgCost 永不落盘——任何时刻由 remainingCost/remainingQty 派生，避免双真相。
 - 市值 = 有效数量 × 有效最新价/净值 × 乘数(1)；未实现 = 市值 − 剩余成本；已实现 = 卖出结转 + 现金分红；费用只计一次。今日收益 = (今日可比估值 − 昨可比估值) − 净外部现金流，缺任一端 → null（不冒充 0）。FX：方向 `base/quote` 显式；历史成本用交易日 FX、估值用当前 FX；缺 FX 时原币照算、基准币汇总 `partial`（不硬加汇率）。
 - 验收算例（specs/05 §「参考测试算例」1–5 全部原样为测试向量，含拆股 2:1、USD/FX 920、基金 792 份额、赎回费单列）。
+- 时间三态冻结口径（加固轮 R2 CONCERN 收口）：tradeDate 允许早于 createdAt（历史补录合法）；允许未来 tradeDate（预约录入，估值按有效日）；confirmedAt < createdAt 不禁止（补录确认场景）——引擎零时序约束是冻结口径。revision 单调校验仅在进程内 CAS 生效；跨重启回退（.bak 恢复）是合法恢复路径，不设跨进程高水位（会隔离恢复件）。
 - 导入安全：CSV/JSON 严格白名单；单元格前缀 `= + - @ \t` 制表符开头 → 退出公式模式（前置 `'`）并在 summary 报告；重复 id → `duplicates[]`；每组合上限 200 持仓、10000 流水、文件 ≤1MB。
 - 原子性与恢复：锁内「读 → 校验 → 临时文件(wx) → fsync → rename → 读回校验」；失败删临时不改原文件；损坏（JSON 解析失败/schema 不符）→ 只读隔离 `corrupt:true`＋`.corrupt-<ts>` 留证，UI 给恢复引导（从 .bak 或导出重建），不自动覆盖。
 

@@ -611,3 +611,122 @@ test("[LM-17] .bak 滚动：写入成功后 .bak=上一代内容；连续两笔�
     h.cleanup();
   }
 });
+
+
+/* ================================================================== 加固 R2-P1-1：导出侧消毒与导入侧同源 */
+test("[LM-18] 导出侧消毒同源：JSON 导入 note \" =cmd\" → CSV 导出必转义（攻击链实证）；引擎单格谓词两侧共用", { timeout: 20000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const { mount } = await mountOn(h);
+    const act = actOf(h);
+    const pf = await createPortfolio(act, "导出同源");
+    const la = ENGINE.core.ledger;
+    // 引擎单格谓词（导入 sanitizeCsvRows 与导出 csvCell 共用同一份）
+    assert.equal(la.sanitizeCell(" =cmd"), "' =cmd", "前导空格后接 = 判危（trim 后求值的解释器）");
+    assert.equal(la.sanitizeCell("\t@SUM(1)"), "'\t@SUM(1)");
+    assert.equal(la.sanitizeCell("-5"), "-5", "合法负数不转义（REVERSAL 往返保真）");
+    assert.equal(la.sanitizeCell(" -5"), " -5", "前导空格的合法负数同样不转义");
+    assert.equal(la.sanitizeCell("abc"), "abc");
+    // 攻击链：JSON 导入不吃 CSV 消毒 → 落账 → CSV 导出必须自己消毒
+    const json = JSON.stringify([{ id: "inj-1", type: "BUY", instrumentId: "fund:CN:000001", tradeDate: "2026-12-15",
+      quantityDecimal: "10", unitPriceDecimal: "2", currency: "CNY", createdAt: "2026-12-15T09:00:00Z", note: " =cmd()" }]);
+    const pv = await act({ action: "ledger.import.preview", portfolioId: pf.id, json });
+    assert.equal(pv.ok, true, JSON.stringify(pv.error || ""));
+    assert.equal(pv.data.summary.counts.accepted, 1);
+    const cf = await act({ action: "ledger.import.confirm", token: pv.data.token, expectedRevision: JSON.parse(readLedgerFile(h)).revision });
+    assert.equal(cf.ok, true, JSON.stringify(cf.error || ""));
+    const exp = await act({ action: "ledger.export", portfolioId: pf.id, format: "csv" });
+    assert.equal(exp.ok, true);
+    const lines = exp.data.payload.split("\r\n");
+    const noteCol = lines[0].split(",").indexOf("note");
+    assert.equal(lines[1].split(",")[noteCol], "' =cmd()", "导出侧对前导空格形态同样转义");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+/* ================================================================== 加固 R2-P1-2：契约 §5 文件 ≤1MB 落地 */
+test("[LM-19] 账本文件 >1MB（docBytesMax）：只读隔离 too-large＋证据存根＋原件不动；写动作拒 corrupt", { timeout: 20000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    const { mount } = await mountOn(h);
+    const act = actOf(h);
+    assert.equal(ENGINE.core.ledger.docBytesMax, 1024 * 1024, "引擎面带上限常量（挂载不再靠死常量兜底）");
+    fs.mkdirSync(ledgerDirOf(h), { recursive: true });
+    const big = "{" + "x".repeat(1024 * 1024 + 4096);   // >1MB：尺寸门先于解析
+    fs.writeFileSync(ledgerPathOf(h), big, "utf8");
+    const snap = await snapOf(h)("portfolio");
+    assert.equal(snap.ok, true, "超限不是错误：分节如实降级");
+    assert.equal(snap.data.corrupt, true);
+    assert.equal(snap.data.corruptReason, "too-large");
+    const evid = fs.readdirSync(ledgerDirOf(h)).filter((f) => f.startsWith("portfolio-v1.json.corrupt-"));
+    assert.equal(evid.length, 1, "留证一份（读不到可留证字节时给存根）");
+    const stub = JSON.parse(fs.readFileSync(path.join(ledgerDirOf(h), evid[0]), "utf8"));
+    assert.equal(stub.corruptEvidence, true);
+    assert.equal(stub.reason, "too-large");
+    assert.equal(readLedgerFile(h), big, "原件字节不动（不自动重建）");
+    const w = await act({ action: "portfolio.create", name: "写不进" });
+    assert.deepEqual([w.ok, w.error.code, w.error.detail], [false, "corrupt", "too-large"]);
+    assert.equal(readLedgerFile(h), big, "动作失败后原件仍未动");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+/* ================================================================== 加固 R2-P2-4：重启首读清扫 kill -9 残留临时文件 */
+test("[LM-20] 重启首读清扫本族残留 .tmp：只清 .portfolio-v1(.bak).tmp.* 前缀，别人的文件不动", { timeout: 20000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  try {
+    // 残留先于挂载存在（模拟 kill -9 后的重启首读）
+    fs.mkdirSync(ledgerDirOf(h), { recursive: true });
+    const tmpA = path.join(ledgerDirOf(h), ".portfolio-v1.tmp.1700000000000");
+    const tmpB = path.join(ledgerDirOf(h), ".portfolio-v1.bak.tmp.1700000000001");
+    const other = path.join(ledgerDirOf(h), "other.tmp.1");
+    fs.writeFileSync(tmpA, "half-written", "utf8");
+    fs.writeFileSync(tmpB, "half-written", "utf8");
+    fs.writeFileSync(other, "x", "utf8");
+    const { mount } = await mountOn(h);
+    const snap = await snapOf(h)("portfolio");
+    assert.equal(snap.ok, true);
+    assert.equal(fs.existsSync(tmpA), false, "本族残留被清扫");
+    assert.equal(fs.existsSync(tmpB), false, "本族 .bak 残留被清扫");
+    assert.equal(fs.existsSync(other), true, "非本族前缀不动");
+    mount.deactivate();
+  } finally {
+    h.cleanup();
+  }
+});
+
+/* ================================================================== 加固 P2-5：读盘失败不伪装成数据损坏 */
+test("[LM-21] 读盘失败（EACCES）不伪装成损坏：reason=read-<code>、不写 .corrupt 留证、原件不动", { timeout: 20000 }, async () => {
+  const h = createCtx({ marketConfig: { market_enabled: true } });
+  const origRead = fs.readFileSync;
+  try {
+    const { mount } = await mountOn(h);
+    const act = actOf(h);
+    await createPortfolio(act, "权限");   // 先落一份合法账本
+    const before = readLedgerFile(h);
+    const target = ledgerPathOf(h);
+    fs.readFileSync = function (p, ...rest) {
+      if (String(p) === target) { const e = new Error("EACCES: permission denied"); e.code = "EACCES"; throw e; }
+      return origRead.call(fs, p, ...rest);
+    };
+    const bump = new Date(Date.now() + 2000);   // 换 sig 逼一次真读（共享 replay 按 mtimeMs:size 复用）
+    fs.utimesSync(target, bump, bump);
+    const snap = await snapOf(h)("portfolio");
+    assert.equal(snap.ok, true);
+    assert.equal(snap.data.corrupt, true, "读不到账本仍如实降级为只读");
+    assert.equal(snap.data.corruptReason, "read-EACCES", "原因写明是读盘失败，不是数据损坏");
+    const evid = fs.readdirSync(ledgerDirOf(h)).filter((f) => f.startsWith("portfolio-v1.json.corrupt-"));
+    assert.equal(evid.length, 0, "读盘失败不写损坏留证（权限问题不记成数据损坏）");
+    assert.equal(origRead.call(fs, target, "utf8"), before, "原件字节不动");
+    const w = await act({ action: "portfolio.create", name: "写不进" });
+    assert.deepEqual([w.ok, w.error.code, w.error.detail], [false, "corrupt", "read-EACCES"]);
+    mount.deactivate();
+  } finally {
+    fs.readFileSync = origRead;
+    h.cleanup();
+  }
+});

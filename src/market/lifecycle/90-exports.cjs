@@ -176,6 +176,12 @@ module.exports = Object.freeze({
           reversalMirror: mktLedgerReversalMirror,
           effectsOf: mktLedgerEffectsOf,
           parseCsv: mktLedgerParseCsv,
+          sanitizeCell: mktExportOpt(function () {
+            return function (raw) {   // R2-P1-1：导出侧与导入侧共用 lfCsvCellDangerous 谓词（单格消毒）
+              const c = String(raw == null ? "" : raw);
+              return lfCsvCellDangerous(c) ? "'" + c : c;
+            };
+          }, null),
           sanitizeCsvRows: mktLedgerSanitizeCsvRows,
         });
       }, null),

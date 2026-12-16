@@ -3583,7 +3583,6 @@ function mktLedgerNormalizeDoc(raw, prevRevision) {
 
 
 
-const LF_PROTO_KEYS = { __proto__: true, constructor: true, prototype: true };
 function lfKeepUnknown(norm, raw, known) {
   const keys = Object.keys(raw);
   for (let i = 0; i < keys.length; i++) {
@@ -3710,12 +3709,29 @@ function mktLedgerParseCsv(text) {
   if (dirty || row.length > 0) {
     row.push(cell);   
     if (rows.length > 0) {
-      if (row.length !== rows[0].length) return fail(rows.length + 1, row.length - 1, "column-count");
+      if (row.length !== rows[0].length) return fail(rows.length + 1, row.length, "column-count");   
       if (row.join("\u0000") === rows[0].join("\u0000")) return fail(rows.length + 1, 0, "duplicate-header");
     }
     rows.push(row);
   }
   return { rows: rows };
+}
+
+
+
+
+function lfCsvCellDangerous(c) {
+  if (c.length === 0) return false;
+  const ch = c.charAt(0);
+  if (ch === "=" || ch === "+" || ch === "@" || ch === "\t") return true;
+  if (ch === "-" && !/^-?(0|[1-9]\d*)(\.\d{1,8})?$/.test(c)) return true;
+  let k = 0;
+  while (k < c.length && (c.charAt(k) === " " || c.charAt(k) === "\t")) k += 1;
+  if (k > 0 && k < c.length) {
+    const t = c.charAt(k);
+    if (t === "=" || t === "+" || t === "@") return true;
+  }
+  return false;
 }
 
 
@@ -3727,18 +3743,7 @@ function mktLedgerSanitizeCsvRows(rows) {
     return (Array.isArray(row) ? row : [row]).map(function (cell, ci) {
       const c = cell == null ? "" : String(cell);
       if (c.length === 0) return c;
-      const ch = c.charAt(0);
-      
-
-
-      let first = ch;
-      let k = 0;
-      while (k < c.length && (c.charAt(k) === " " || c.charAt(k) === "\t")) k += 1;
-      first = k < c.length ? c.charAt(k) : "";
-      const dangerous = ch === "=" || ch === "+" || ch === "@" || ch === "\t"
-        || (ch === "-" && !/^-?(0|[1-9]\d*)(\.\d{1,8})?$/.test(c))
-        || (k > 0 && (first === "=" || first === "+" || first === "@"));
-      if (dangerous) {
+      if (lfCsvCellDangerous(c)) {
         sanitized.push({ row: ri, col: ci });
         return "'" + c;
       }
@@ -17080,6 +17085,12 @@ module.exports = Object.freeze({
           reversalMirror: mktLedgerReversalMirror,
           effectsOf: mktLedgerEffectsOf,
           parseCsv: mktLedgerParseCsv,
+          sanitizeCell: mktExportOpt(function () {
+            return function (raw) {   
+              const c = String(raw == null ? "" : raw);
+              return lfCsvCellDangerous(c) ? "'" + c : c;
+            };
+          }, null),
           sanitizeCsvRows: mktLedgerSanitizeCsvRows,
         });
       }, null),

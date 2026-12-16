@@ -742,6 +742,8 @@ test("[ML-HARD-03] CSV 严格解析：未闭合引号/闭合后垃圾/重复表�
   assert.deepEqual([e2.error.reason, e2.error.row], ["duplicate-header", 3], "重复表头带行号");
   const e3 = L.mktLedgerParseCsv("a,b,c\n1,2\n");
   assert.deepEqual([e3.error.reason, e3.error.row, e3.error.col], ["column-count", 2, 2], "列数不一带行列");
+  const e3b = L.mktLedgerParseCsv("a,b,c\n1,2");   // 同一形状但无行尾换行（EOF 收尾路径）：列号口径必须与换行路径一致
+  assert.deepEqual([e3b.error.reason, e3b.error.row, e3b.error.col], ["column-count", 2, 2], "EOF 收尾路径列号与换行路径同口径（R1-P2-1）");
   const e4 = L.mktLedgerParseCsv("a,b\n1,2\n\n3,4\n");
   assert.equal(e4.error.reason, "empty-row", "中间空行拒");
   assert.equal(L.mktLedgerParseCsv("a,b\r\n\"x\",\"y\"\r\n").rows.length, 2, "合法 CRLF 引号行照常收");
