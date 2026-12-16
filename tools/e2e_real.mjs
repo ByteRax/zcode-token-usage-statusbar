@@ -2,7 +2,7 @@
 /* tools/e2e_real.mjs —— S9 真实网络端到端验证轮（RaxBox Market × Leek Fund）。
  * 真引擎（plugins/zcode-token-usage-statusbar/market-engine.cjs 全量产物，经挂载层惰性 require，
  * 同 tests/market-product.test.cjs MC-PROD-05 的真实引擎模式）＋真挂载（extension-market.cjs
- * createMarketMount）＋真实启用源（tiantian / eastmoney-data / sina-boards，consent 记录在册）。
+ * createMarketMount）＋真实启用源（tiantian / eastmoney-data / sina-boards / eastmoney-emdatah5，consent 记录在册）。
  *
  * 纪律（goal 指令冻结）：
  * - 隔离：运行目录 / 数据目录全部 mkdtemp 于 /private/tmp/ 短路径；不触碰真实用户环境与运行中实例。
@@ -115,7 +115,7 @@ const stub = "/private/tmp/";               // 隔离根（mkdtemp 短路径，U
 const runtimeDir = fs.mkdtempSync(path.join(stub, "e2ereal-run-"));
 const dataPath = fs.mkdtempSync(path.join(stub, "e2ereal-data-"));
 const consentAt = Date.now();
-const ENABLED = ["tiantian", "eastmoney-data", "sina-boards"];
+const ENABLED = ["tiantian", "eastmoney-data", "sina-boards", "eastmoney-emdatah5"];
 const marketConfig = {
   market_enabled: true,
   market_providers: Object.fromEntries(ENABLED.map((id) => [id, { enabled: true }])),
@@ -175,7 +175,7 @@ const gap = async () => { await sleep(GAP_MS); };
 
 try {
   /* ---------- S1 隔离装配 + 挂载激活（真实引擎成为 owner） ---------- */
-  beginScenario("S1", "隔离装配＋挂载激活（真实引擎 owner，三源启用＋consent）");
+  beginScenario("S1", "隔离装配＋挂载激活（真实引擎 owner，四源启用＋consent）");
   h = createCtx({ dataPath, runtimeDir, marketConfig });   // config 落运行目录 market-v4-config.json（version:4）
   mount = createMarketMount(h.ctx, { runtimeDir: h.runtimeDir });
   await mount.activate();
@@ -186,7 +186,7 @@ try {
     `宿主进程 pid=${process.pid}（引擎经挂载层惰性 require 真实产物成为进程内 owner，MC-PROD-05 同款真实引擎模式；无引擎子进程）`);
   const cfgOnDisk = JSON.parse(fs.readFileSync(path.join(runtimeDir, "market-v4-config.json"), "utf8"));
   assertChk("config.enabled", cfgOnDisk.market_enabled === true, "market_enabled=true");
-  assertChk("config.providers", ENABLED.every((id) => cfgOnDisk.market_providers && cfgOnDisk.market_providers[id] && cfgOnDisk.market_providers[id].enabled === true), "tiantian/eastmoney-data/sina-boards enabled:true");
+  assertChk("config.providers", ENABLED.every((id) => cfgOnDisk.market_providers && cfgOnDisk.market_providers[id] && cfgOnDisk.market_providers[id].enabled === true), "tiantian/eastmoney-data/sina-boards/eastmoney-emdatah5 enabled:true");
   assertChk("config.consents", ENABLED.every((id) => cfgOnDisk.market_provider_consents && cfgOnDisk.market_provider_consents[id] && cfgOnDisk.market_provider_consents[id].admission === "APPROVED"), "三源 consent 记录在册");
   const settings = await h.registeredViews.market.tools.market_snapshot.run({ section: "settings" });
   const provById = Object.fromEntries((settings.data && settings.data.providers || []).map((p) => [p.id, p]));
@@ -317,6 +317,23 @@ try {
   }
   await gap(); netStopCheck();
 
+  /* ---------- S6b disclosure.list(dazong) 大宗交易（加固轮：LF-073 live 记录） ---------- */
+  if (!aborted) beginScenario("S6b", "disclosure.list(dazong) 最近交易日大宗交易");
+  if (!aborted) try {
+    const dcDate2 = lastSettledTradingDay();
+    res = await gwQuery("disclosure.list", { list: "dazong", date: dcDate2, offset: 0, limit: 20 });
+    const dz = res && !res.error && res.data && Array.isArray(res.data.rows) ? res.data : null;
+    if (!assertChk("reply.ok", !!dz, dz ? "rows=" + dz.rows.length + " src=" + (res.source && res.source.providerId)
+      : (res && res.error ? "error=" + JSON.stringify(res.error) : "data 无 rows"))) throw Object.assign(new Error("dazong missing"), { code: res && res.error ? res.error.code : "assert" });
+    scenario.request = { date: dz.date || dcDate2, rowCount: dz.rows.length, total: dz.page && dz.page.total != null ? dz.page.total : null };
+    assertChk("rows.nonempty", dz.rows.length > 0, `rows=${dz.rows.length}`);
+    assertChk("source.eastmoney-data", res.source && res.source.providerId === "eastmoney-data", `providerId=${res.source && res.source.providerId}`);
+  } catch (e) {
+    if (NETWORK_FAIL_CODES.has(e.code)) netFail(e.code, e.message);
+    else assertChk("scenario", false, "异常：" + e.message);
+  }
+  await gap(); netStopCheck();
+
   /* ---------- S7 sector.list(industry) + sector.members ---------- */
   if (!aborted) beginScenario("S7", "sector.list(industry)＋sector.members(hangye_ZA01)");
   if (!aborted) try {
@@ -341,6 +358,40 @@ try {
     assertChk("members.fields", mrows.every((r) => ("code" in r) && ("name" in r) && ("trade" in r)), "成分行含 code/name/trade");
     assertChk("members.trade.numeric", mrows.some((r) => typeof r.trade === "number" && isFinite(r.trade)), `trade 数值行存在（如 ${mrows.find((r) => typeof r.trade === "number") ? mrows.find((r) => typeof r.trade === "number").name : "-"}）`);
     assertChk("members.source.sina-boards", mres.source && mres.source.providerId === "sina-boards", `providerId=${mres.source && mres.source.providerId}`);
+  } catch (e) {
+    if (NETWORK_FAIL_CODES.has(e.code)) netFail(e.code, e.message);
+    else assertChk("scenario", false, "异常：" + e.message);
+  }
+  await gap(); netStopCheck();
+
+  /* ---------- S7b market.breadth 真涨跌家数（加固轮：LF-065 live） ---------- */
+  if (!aborted) beginScenario("S7b", "market.breadth(CN) 真涨跌家数");
+  if (!aborted) try {
+    res = await gwQuery("market.breadth", { market: "CN" });
+    const bd = res && !res.error && res.data ? res.data : null;
+    if (!assertChk("reply.ok", !!bd, bd ? "up=" + bd.up + " down=" + bd.down + " src=" + (res.source && res.source.providerId)
+      : (res && res.error ? "error=" + JSON.stringify(res.error) : "data 缺"))) throw Object.assign(new Error("breadth missing"), { code: res && res.error ? res.error.code : "assert" });
+    scenario.request = { up: bd.up, down: bd.down, asOf: bd.asOf, coverage: bd.coverage };
+    assertChk("updown.numeric", Number.isFinite(bd.up) && Number.isFinite(bd.down), `up=${bd.up} down=${bd.down}`);
+    assertChk("limit.null.honest", bd.limitUp === null && bd.limitDown === null, "limitUp/limitDown 如实 null（字段语义未解）");
+    assertChk("source.emdatah5", res.source && res.source.providerId === "eastmoney-emdatah5", `providerId=${res.source && res.source.providerId}`);
+  } catch (e) {
+    if (NETWORK_FAIL_CODES.has(e.code)) netFail(e.code, e.message);
+    else assertChk("scenario", false, "异常：" + e.message);
+  }
+  await gap(); netStopCheck();
+
+  /* ---------- S7c market.hotTheme 热点主题（加固轮：LF-070 live） ---------- */
+  if (!aborted) beginScenario("S7c", "market.hotTheme 热点主题");
+  if (!aborted) try {
+    res = await gwQuery("market.hotTheme", { limit: 10 });
+    const ht = res && !res.error && res.data && Array.isArray(res.data.rows) ? res.data : null;
+    if (!assertChk("reply.ok", !!ht, ht ? "rows=" + ht.rows.length + " src=" + (res.source && res.source.providerId)
+      : (res && res.error ? "error=" + JSON.stringify(res.error) : "data 缺 rows"))) throw Object.assign(new Error("hottheme missing"), { code: res && res.error ? res.error.code : "assert" });
+    scenario.request = { rowCount: ht.rows.length, sample: sampleRows(ht.rows, ["categoryCode", "categoryName", "changePercent", "securityCode", "securityName", "szdf"]) };
+    assertChk("rows.nonempty", ht.rows.length > 0, `rows=${ht.rows.length}`);
+    assertChk("fields decoded", ht.rows.every((r) => "categoryName" in r && "changePercent" in r), "行含 categoryName/changePercent（上游渲染码确证字段）");
+    assertChk("source.emdatah5", res.source && res.source.providerId === "eastmoney-emdatah5", `providerId=${res.source && res.source.providerId}`);
   } catch (e) {
     if (NETWORK_FAIL_CODES.has(e.code)) netFail(e.code, e.message);
     else assertChk("scenario", false, "异常：" + e.message);
