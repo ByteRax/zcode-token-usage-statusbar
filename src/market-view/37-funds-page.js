@@ -3,7 +3,8 @@
          货基 per10k/sevenDay 专用显示（不冒充价格涨跌）、estimateAvailable:false 人话「估值未开放」。
          正式 NAV 与估值永不同框替代；隐私开时金额字段全 null+masked（占位，绝不显示金额）。 */
       S.funds = { group: "all", keyword: "", sort: "manual", offset: 0, limit: 50 };
-      S.fund = { id: null, tab: "overview" };
+      // navRange：净值走势窗（fundDetail 入参 range，缺省 3m；queryKey 含 range）；histOpen：历史表折叠态
+      S.fund = { id: null, tab: "overview", navRange: "3m", histOpen: true };
       // sort 枚举与挂载入参白名单一致（契约增补 §3）；金额类两项依赖账本金额，缺席/隐私开时禁用并说明
       var FUNDS_SORTS = ["manual", "nav_date", "estimate_change_desc", "estimate_change_asc", "amount_desc", "profit_desc", "name"];
       var FUNDS_AMOUNT_SORTS = { amount_desc: true, profit_desc: true };
@@ -329,6 +330,8 @@
           tabNav.appendChild(b);
         });
         wrap.appendChild(tabNav);
+        // 净值走势的时间范围切换（tab=overview）：加载态也在场——换窗不必等回包（与 tab 导航同款 UX）
+        if (S.fund.tab === "overview") wrap.appendChild(buildNavRangeBar());
         if (!data) {
           // R01/R05：换资产或换 tab 后旧帧已撤下 → 加载态；分节失败 → 错误文案
           wrap.appendChild(el("div", "empty", snap && snap.error ? fundSectionErr(snap.error) : t("loading")));
@@ -404,26 +407,19 @@
         var body = el("div");
         if (S.fund.tab === "holdings") return buildFundHoldings(data);
         if (S.fund.tab === "profile") return buildFundProfile(data);
-        // 概览：净值历史表（周期＝NAV 历史；观察日序列缺口如实——不插值、不补行）
+        // 概览：净值走势（Canvas 线图，V4/LF-039 视图面）＋净值历史表（可折叠；观察日序列缺口如实——不插值、不补行）
         var hist = isPlainObj(data.history) ? data.history : null;
         var pts = hist && Array.isArray(hist.points) ? hist.points : null;
-        body.appendChild(el("h3", null, t("fdHist")));
-        if (!pts || !pts.length) {
-          body.appendChild(el("div", "empty", hist && hist.error ? errText(hist.error) : t("fdHistEmpty")));
-          return body;
-        }
-        var tbl = el("table", "curve-points");
-        var tr = el("tr");
-        [t("curveDate"), t("fundNavUnit"), t("fundNavAcc")].forEach(function (h) { tr.appendChild(el("th", null, h)); });
-        tbl.appendChild(tr);
-        pts.forEach(function (p) {
-          var row = el("tr");
-          row.appendChild(el("td", null, (p && (p.date || p.navDate)) || "—"));
-          row.appendChild(el("td", "num", finite(p && p.unitNav) ? fmtNum(p.unitNav, 4) : "—"));
-          row.appendChild(el("td", "num", finite(p && p.accumulatedNav) ? fmtNum(p.accumulatedNav, 4) : "—"));
-          tbl.appendChild(row);
-        });
-        body.appendChild(tbl);
+        body.appendChild(buildNavChart(hist));
+        var head = el("div", "flex");
+        head.appendChild(el("h3", null, t("fdHist")));
+        var tg = el("button", "small", S.fund.histOpen ? t("fdHistHide") : t("fdHistShow"));
+        tg.setAttribute("type", "button");
+        pkey(tg, "fd-hist-toggle");
+        tg.addEventListener("click", function () { S.fund.histOpen = !S.fund.histOpen; patchOrRender(true); });
+        head.appendChild(tg);
+        body.appendChild(head);
+        if (S.fund.histOpen && pts && pts.length) body.appendChild(buildNavTable(pts));
         // 相关基金（同管理人或同类目，≤8；缺席不渲染）
         var rel = Array.isArray(data.related) ? data.related : [];
         if (rel.length) {
@@ -441,6 +437,163 @@
           body.appendChild(grid);
         }
         return body;
+      }
+      // 历史表（行＝观察日序列原样；缺净值的观察日照实「—」）
+      function buildNavTable(pts) {
+        var tbl = el("table", "curve-points");
+        var tr = el("tr");
+        [t("curveDate"), t("fundNavUnit"), t("fundNavAcc")].forEach(function (h) { tr.appendChild(el("th", null, h)); });
+        tbl.appendChild(tr);
+        pts.forEach(function (p) {
+          var row = el("tr");
+          row.appendChild(el("td", null, (p && (p.date || p.navDate)) || "—"));
+          row.appendChild(el("td", "num", finite(p && p.unitNav) ? fmtNum(p.unitNav, 4) : "—"));
+          row.appendChild(el("td", "num", finite(p && p.accumulatedNav) ? fmtNum(p.accumulatedNav, 4) : "—"));
+          tbl.appendChild(row);
+        });
+        return tbl;
+      }
+      /* ---------- 净值走势（V4，LF-039 视图面）：fundDetail.history 观察日序列 → Canvas 线图 ----------
+         date→x、unitNav→y；缺口＝相邻观察日间隔异常处断线（不插值、不补点），图例如实计「缺口 N 处」；
+         缺日期/缺单位净值的观察日不画（货基无单位净值 → 不出假线）。画布走 drawWhenLaidOut＋登记重绘闭包
+         （[V4-RESIZE-REFIT]：同一布局档内盒子/像素比变了由 refitCanvases 按闭包重画）。 */
+      var NAV_RANGES_VIEW = ["3m", "1y", "3y"];   // 视图提供的窗（挂载 FUND_NAV_RANGES 子集，缺省 3m）
+      function switchNavRange(r) {
+        if (NAV_RANGES_VIEW.indexOf(r) < 0 || S.fund.navRange === r) return;
+        S.fund.navRange = r;
+        S.snaps.fundDetail = null;   // 换窗＝新意图：旧 range 的帧撤下（R05，queryKey 含 range）
+        patchOrRender(true);
+        void fetchSection("fundDetail", sectionParams("fundDetail"));
+      }
+      function navPointsOf(hist) {
+        var pts = hist && Array.isArray(hist.points) ? hist.points : [];
+        var out = [];
+        for (var i = 0; i < pts.length; i++) {
+          var p = pts[i];
+          var ts = p && typeof p.date === "string" ? Date.parse(p.date + "T00:00:00Z") : NaN;
+          if (!finite(p && p.unitNav) || !finite(ts)) continue;   // 缺日期/缺净值：不画、不插值
+          out.push({ t: ts, v: p.unitNav, date: p.date });
+        }
+        out.sort(function (a, b) { return a.t - b.t; });   // 图的时间轴恒向右（挂载本就升序；稳排不插值）
+        return out;
+      }
+      // 常规间隔＝相邻观察日正间隔的中位数；> 3× 常规间隔（或倒序）即一处缺口（48 分片 splitSegments 的日期域同款；
+      // 交易日历的周末≈1/3 天不越线，长假与披露缺口才断）
+      function navSplitSegments(pts) {
+        var d = [];
+        for (var i = 1; i < pts.length; i++) { var dt = pts[i].t - pts[i - 1].t; if (dt > 0) d.push(dt); }
+        d.sort(function (a, b) { return a - b; });
+        var med = d.length ? d[d.length >> 1] : 0;
+        var maxGap = med > 0 ? med * 3 : Infinity;
+        var segs = [], cur = [];
+        for (var j = 0; j < pts.length; j++) {
+          if (cur.length) {
+            var dt2 = pts[j].t - pts[j - 1].t;
+            if (!(dt2 > 0) || dt2 > maxGap) { segs.push(cur); cur = []; }
+          }
+          cur.push(j);
+        }
+        if (cur.length) segs.push(cur);
+        return segs;
+      }
+      function navRangeLabel(r) { var k = "fdRange" + String(r).toUpperCase(); return t(k) !== k ? t(k) : String(r); }
+      // 时间范围切换条（3m/1y/3y → range 入参；queryKey 含 range，迟到回包不串帧）。详情加载态也在场：换窗不必等回包
+      function buildNavRangeBar() {
+        var head = el("div", "flex wrap");
+        head.setAttribute("data-nav-rangebar", "");
+        head.appendChild(el("h3", null, t("fdChart")));
+        var rng = el("span", "flex view-ctl");
+        rng.setAttribute("role", "group");
+        rng.setAttribute("aria-label", t("fdChart"));
+        NAV_RANGES_VIEW.forEach(function (r) {
+          var b = el("button", "small" + (S.fund.navRange === r ? " sel" : ""), navRangeLabel(r));
+          b.setAttribute("type", "button");
+          b.setAttribute("data-pkey", "navrange:" + r);
+          b.setAttribute("aria-pressed", S.fund.navRange === r ? "true" : "false");
+          b.addEventListener("click", function () { switchNavRange(r); });
+          rng.appendChild(b);
+        });
+        head.appendChild(rng);
+        return head;
+      }
+      function buildNavChart(hist) {
+        var box = el("div");
+        var pts = navPointsOf(hist);
+        if (pts.length < 2) {
+          box.appendChild(el("div", "empty", hist && hist.error ? errText(hist.error) : t("fdHistEmpty")));
+          return box;
+        }
+        var segs = navSplitSegments(pts);
+        var gaps = segs.length - 1;
+        var fromTo = tf("fdChartFromTo", pts[0].date, pts[pts.length - 1].date);
+        var cv = el("canvas", "navchart");
+        cv.setAttribute("data-nav-canvas", "");
+        cv.setAttribute("role", "img");
+        cv.setAttribute("aria-label", t("fdChart") + " " + fromTo + (gaps > 0 ? " · " + tf("fdChartGap", gaps) : ""));
+        box.appendChild(cv);
+        // 图例：起止日期＋缺口如实（有缺口才写，不冒充连续）
+        var legend = el("div", "tiny muted flex wrap");
+        legend.setAttribute("data-nav-legend", "");
+        legend.appendChild(el("span", "mono", fromTo));
+        if (gaps > 0) legend.appendChild(el("span", null, tf("fdChartGap", gaps)));
+        box.appendChild(legend);
+        drawWhenLaidOut(cv, function () { drawNavChart(cv, pts); });
+        return box;
+      }
+      function drawNavChart(cv, pts) {
+        var setup = setupCanvas(cv);
+        var ctx = setup.ctx;
+        if (!ctx || pts.length < 2) return;
+        var F = chartFont();
+        var w = setup.w, h = setup.h;
+        var padL = 4, padR = 52, padT = 8, padB = 18;
+        var lo = Infinity, hi = -Infinity;
+        pts.forEach(function (p) { if (p.v < lo) lo = p.v; if (p.v > hi) hi = p.v; });
+        if (!isFinite(lo) || !isFinite(hi)) return;
+        if (hi === lo) { hi += 1; lo -= 1; }
+        var pad = (hi - lo) * 0.08;
+        lo -= pad; hi += pad;
+        var plotW = w - padL - padR, plotH = h - padT - padB;
+        function Y(v) { return padT + (1 - (v - lo) / (hi - lo)) * plotH; }
+        function X(i) { return padL + plotW * (i / (pts.length - 1)); }
+        // y 轴数值标尺：4 档网格＋右侧数值（主图同款）
+        ctx.fillStyle = cssVar("--mkt-muted") || "";
+        if (ctx.fillText) ctx.font = F.fs + "px " + F.fam;
+        for (var g = 0; g <= 4; g++) {
+          var gy = padT + plotH * g / 4;
+          var gv = hi - (hi - lo) * g / 4;
+          ctx.strokeStyle = cssVar("--mkt-grid") || "";
+          if (ctx.beginPath) {
+            ctx.beginPath();
+            if (ctx.moveTo) ctx.moveTo(padL, gy);
+            if (ctx.lineTo) ctx.lineTo(padL + plotW, gy);
+            if (ctx.stroke) ctx.stroke();
+          }
+          if (ctx.fillText) { ctx.textAlign = "left"; ctx.fillText(fmtNum(gv, 4), padL + plotW + 6, gy + F.fs / 2 - 2); }
+        }
+        // 主线：缺口处断线另起一段、不插假点（PRODUCT §B「缺口明确」）
+        var col = pts[pts.length - 1].v >= pts[0].v ? (cssVar("--mkt-rise") || "") : (cssVar("--mkt-fall") || "");
+        ctx.strokeStyle = col;
+        if (ctx.lineWidth !== undefined) ctx.lineWidth = 1.6;
+        var segs = navSplitSegments(pts);
+        if (ctx.beginPath) {
+          ctx.beginPath();
+          segs.forEach(function (seg) {
+            seg.forEach(function (i, k) {
+              if (k === 0) { if (ctx.moveTo) ctx.moveTo(X(i), Y(pts[i].v)); }
+              else if (ctx.lineTo) ctx.lineTo(X(i), Y(pts[i].v));
+            });
+          });
+          if (ctx.stroke) ctx.stroke();
+        }
+        // x 轴：起止日期标签
+        if (ctx.fillText) {
+          ctx.fillStyle = cssVar("--mkt-muted") || "";
+          ctx.textAlign = "left";
+          ctx.fillText(pts[0].date, padL, h - 4);
+          ctx.textAlign = "right";
+          ctx.fillText(pts[pts.length - 1].date, padL + plotW, h - 4);
+        }
       }
       // 披露持仓：报告期快照 + 覆盖率，标注非实时（契约增补 §2 fund.holdings）
       function buildFundHoldings(data) {

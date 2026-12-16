@@ -120,6 +120,7 @@
           }
           if (S.page === "news") input.news = true;   // 资讯页登记 news.feed 需求（契约 §6）
           if (S.page === "funds") input.funds = true;   // 基金估值/净值采集需求（契约增补 §7 LK-11）
+          if (S.page === "sectors") input.sectors = true;   // 板块列表采集需求（契约增补 §7 LK-11，V4）
           if (S.page === "dataCenter" && S.dc) input.dc = { list: S.dc.list };   // 数据中心当前列表的采集需求（契约增补 §7 LK-11）
         }
         void callTool("market_action", input).then(function () { /* 恒 ok，无需处理 */ }).catch(function () {});

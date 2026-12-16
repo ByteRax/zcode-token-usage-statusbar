@@ -47,6 +47,7 @@
         else if (S.page === "news") scopes.push("news");
         else if (S.page === "alerts") scopes = [];
         else if (S.page === "funds") scopes.push("funds");   // 刷新只刷当前页（契约增补 §4 refresh 扩 scope）
+        else if (S.page === "sectors") scopes.push("sectors");   // 板块页（V4）：refresh scope 同款扩法
         else if (S.page === "dataCenter") scopes.push("dataCenter");
         else if (S.page === "portfolio") scopes = [];   // 资产页是本地账本域：无引擎刷新 scope，末尾 refreshVisible 重拉分节即刷新
         else if (S.page === "settings" || S.page === "diagnostics") scopes = [];

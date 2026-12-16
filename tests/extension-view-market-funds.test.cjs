@@ -480,3 +480,104 @@ test("[FUNDS-11] settings page: multi chip option, template preview of dropped f
     assert.equal(v4.doc.documentElement.dataset.colormode, seq[i], "主题按钮三态循环第 " + (i + 1) + " 步 → " + seq[i] + "（快照确认后生效）");
   }
 });
+
+/* ============================ 净值走势（V4/LF-039 视图面）：Canvas 线图、缺口如实、重绘登记 ============================ */
+const navHistPts = (dates, nav) => dates.map((d, i) => ({ date: d, unitNav: nav[i], accumulatedNav: null }));
+test("[FUNDS-12] NAV trend canvas draws from history with date axes; gaps are counted honestly; MMF draws no fake line; resize refits", async () => {
+  // (1) 缺省夹具（连续观察日）：画布在场并落笔，图例＝起止日期、无缺口话术
+  const v = await boot({}, { sizes: { navchart: [320, 160] } });
+  await gotoFunds(v);
+  rowNode(v, F1).click();
+  await v.flush();
+  const cv = v.content().querySelector("[data-nav-canvas]");
+  assert.ok(cv, "概览：净值走势画布在场");
+  const lineTos = cv.ctxOps.filter((op) => op[0] === "lineTo").length;
+  assert.ok(lineTos >= 2, "画布已绘主线（lineTo ≥2）");
+  assert.ok(cv.ctxOps.some((op) => op[0] === "fillText" && String(op[1]).indexOf("2026-12-11") === 0), "x 轴起点日期标签");
+  const legend = v.content().querySelector("[data-nav-legend]");
+  assert.ok(legend.text().includes("2026-12-11") && legend.text().includes("2026-12-15"), "图例＝起止日期");
+  assert.ok(!legend.text().includes("缺口"), "连续序列不冒充缺口");
+  // (2) 缺口夹具（16 天披露空洞）：断线另起段＋图例「缺口 1 处」（不插值）
+  const v2 = await boot({
+    fundDetail: (input) => {
+      const d = fundDetailData(input.params.instrumentId, input.params.tab);
+      d.history = {
+        from: "2026-11-20", to: "2026-12-15", range: input.params.range,
+        points: navHistPts(["2026-11-20", "2026-11-21", "2026-11-24", "2026-12-10", "2026-12-11", "2026-12-14", "2026-12-15"],
+          [1.4, 1.401, 1.402, 1.41, 1.412, 1.418, 1.421]),
+        source: { providerId: "tiantian", fallbackFrom: [] }, timing: timing(), quality: quality(), error: null,
+      };
+      return snap("fundDetail", d, { queryKey: "fundDetail|" + input.params.instrumentId + "|" + input.params.tab });
+    },
+  }, { sizes: { navchart: [320, 160] } });
+  await gotoFunds(v2);
+  rowNode(v2, F1).click();
+  await v2.flush();
+  const cv2 = v2.content().querySelector("[data-nav-canvas]");
+  assert.ok(cv2, "缺口夹具：画布在场");
+  const legend2 = v2.content().querySelector("[data-nav-legend]");
+  assert.ok(legend2.text().includes("缺口 1 处"), "图例如实计缺口");
+  assert.ok(cv2.getAttribute("aria-label").includes("缺口 1 处"), "读屏标签带缺口数");
+  const moveToSegs = cv2.ctxOps.filter((op) => op[0] === "moveTo").length;
+  assert.ok(moveToSegs >= 2, "缺口处断线另起段（moveTo ≥2，不插值连线）");
+  // (3) 货基（unitNav 全 null）：无有限点 → 不出假线，给空态说明
+  const v3 = await boot({
+    fundDetail: (input) => {
+      const d = fundDetailData(input.params.instrumentId, input.params.tab);
+      d.history = { from: "2026-12-15", to: "2026-12-15", range: input.params.range,
+        points: navHistPts(["2026-12-11", "2026-12-14", "2026-12-15"], [null, null, null]),
+        source: { providerId: "tiantian", fallbackFrom: [] }, timing: timing(), quality: quality(), error: null };
+      return snap("fundDetail", d, { queryKey: "fundDetail|" + input.params.instrumentId + "|" + input.params.tab });
+    },
+  });
+  await gotoFunds(v3);
+  rowNode(v3, F2).click();
+  await v3.flush();
+  assert.ok(!v3.content().querySelector("[data-nav-canvas]"), "无单位净值：不出假线");
+  assert.ok(v3.htmlText().includes("暂无净值历史"), "空态说明在场");
+  // (4) [V4-RESIZE-REFIT] 同一布局档内盒子变了：登记的重绘闭包按新尺寸重画（refitCanvases）
+  const n0 = cv.ctxOps.length;
+  v.setSizes({ navchart: [480, 240] });
+  v.triggerResize(1280);
+  await v.flush();
+  assert.ok(cv.ctxOps.length > n0, "盒子变了照闭包重画（位图与新盒子重新对齐）");
+});
+
+/* ============================ 时间范围切换：range 入参、queryKey 隔离不串帧 ============================ */
+test("[FUNDS-13] range switch sends the range key and a late 3m reply never lands under 1y", async () => {
+  const gates = {};
+  const gate = (r) => (gates[r] = gates[r] || deferred());
+  const v = await boot({
+    fundDetail: (input) => {
+      const r = input.params.range;
+      return gate(r).then(() => {   // 本文件的 deferred() 本身就是带 .resolve 的 promise
+        const d = fundDetailData(input.params.instrumentId, input.params.tab);
+        if (r === "1y") {   // 1y 帧带一个 3m 窗不会有的观察日，用作「哪一帧在屏上」的标记
+          d.history = { from: "2025-12-15", to: "2026-12-15", range: r,
+            points: navHistPts(["2025-12-15", "2026-06-30", "2026-12-15"], [1.2, 1.31, 1.421]),
+            source: { providerId: "tiantian", fallbackFrom: [] }, timing: timing(), quality: quality(), error: null };
+        }
+        return snap("fundDetail", d, { queryKey: "fundDetail|" + input.params.instrumentId + "|" + input.params.tab + "|" + r });
+      });
+    },
+  });
+  await gotoFunds(v);
+  rowNode(v, F1).click();
+  await v.flush();
+  let calls = v.snapshots().filter((c) => c.section === "fundDetail");
+  assert.equal(calls[calls.length - 1].params.range, "3m", "缺省窗 3m 进 range 入参");
+  assert.ok(byPkey(v, "navrange:1y"), "切换条在加载态也到场（换窗不必等回包）");
+  byPkey(v, "navrange:1y").click();   // 3m 还在途就切 1y（旧帧已撤，不会串）
+  await v.flush();
+  calls = v.snapshots().filter((c) => c.section === "fundDetail");
+  assert.equal(calls[calls.length - 1].params.range, "1y", "切换带新 range（queryKey 新维度）");
+  gate("1y").resolve();
+  await v.flush();
+  assert.ok(v.content().querySelector("[data-nav-canvas]"), "1y 帧落地：画布渲染");
+  assert.ok(v.htmlText().includes("2025-12-15"), "1y 序列在屏（标记点）");
+  gate("3m").resolve();   // 3m 的迟到回包最后才到
+  await v.flush();
+  const txt = v.htmlText();
+  assert.ok(txt.includes("2025-12-15"), "迟到 3m 帧不覆盖 1y（queryKey 隔离，R05）");
+  assert.ok(byPkey(v, "navrange:1y").getAttribute("aria-pressed") === "true", "1y 档按下态如实");
+});

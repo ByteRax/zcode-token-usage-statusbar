@@ -136,7 +136,7 @@
         }
         // 模块关闭：业务页整屏关闭态 + 启用入口（settings/diagnostics 照常可用，契约 §1 硬规则 1）
         if (S.module && S.module.enabled === false &&
-            ["market", "watch", "calendar", "news", "alerts", "funds", "portfolio", "dataCenter"].indexOf(S.page) >= 0) {
+            ["market", "watch", "calendar", "news", "alerts", "funds", "sectors", "portfolio", "dataCenter"].indexOf(S.page) >= 0) {
           var closed = el("div", "empty");
           closed.appendChild(el("div", null, t("enabledOff")));
           var open = el("button", "outline", t("openSettings"));
@@ -153,6 +153,7 @@
         if (S.curveOpen && S.page === "market") renderCurve(content);
         else if (S.page === "market" || S.page === "watch") renderWorkspace(content);
         else if (S.page === "funds") renderFunds(content);
+        else if (S.page === "sectors") renderBoards(content);
         else if (S.page === "portfolio") renderPortfolio(content);
         else if (S.page === "dataCenter") renderDataCenter(content);
         else if (S.page === "settings") renderSettings(content);

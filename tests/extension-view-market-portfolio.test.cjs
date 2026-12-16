@@ -161,7 +161,7 @@ function deferred() {
 test("[PF-01] nav inserts 资产 between 基金 and 数据中心; list renders counts/totals; empty ledger says so; NAVKEY wrap intact", async () => {
   const v = await boot();
   assert.deepEqual(v.navButtons().map((b) => b.getAttribute("data-page")),
-    ["market", "watch", "funds", "portfolio", "dataCenter", "calendar", "news", "alerts"], "PAGES 顺序：portfolio 插在 funds 之后");
+    ["market", "watch", "funds", "sectors", "portfolio", "dataCenter", "calendar", "news", "alerts"], "PAGES 顺序：sectors/portfolio 依次插在 funds 之后（V4 板块页，LK-12）");
   assert.equal(v.navButton("portfolio").textContent, "资产", "导航词条「资产」");
   // 行情族左绕语义不破：market ← 绕到末页 alerts（[V4-NAVKEY] 既有断言语义）
   v.navButton("market").fire("keydown", { key: "ArrowLeft" });

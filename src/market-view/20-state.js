@@ -94,7 +94,7 @@
         if (meta.module && meta.module.enabled === false) {
           // 模块关闭即清空且不再读（R04）；业务分节的陈旧帧一并作废，重开后只能靠新帧渲染
           cacheClear();
-          ["market", "watch", "detail", "rail", "sparks", "calendar", "news", "alerts", "funds", "fundDetail", "dataCenter", "portfolio"].forEach(function (k) {
+            ["market", "watch", "detail", "rail", "sparks", "calendar", "news", "alerts", "funds", "fundDetail", "dataCenter", "portfolio", "sectors", "sectorDetail"].forEach(function (k) {
             delete S.snaps[k];
           });
         } else if (snap.ok && snap.data) cachePut(localKey(section, params), snap);
@@ -119,7 +119,8 @@
       // detail 的入参带指标与对比：换了指标／对比，旧意图的迟到回包同样不落在新意图下面（R01 只看资产与周期，管不到这一维）。
       function intentIsCurrent(section, params) {
         if (section !== "market" && section !== "watch" && section !== "calendar" && section !== "detail" &&
-            section !== "funds" && section !== "fundDetail" && section !== "dataCenter" && section !== "portfolio") return true;
+            section !== "funds" && section !== "fundDetail" && section !== "dataCenter" && section !== "portfolio" &&
+            section !== "sectors" && section !== "sectorDetail") return true;
         return localKey(section, params) === localKey(section, sectionParams(section));
       }
       // 意图变更时撤下旧意图的帧：回包到达前列表显示加载态，不拿旧类目 / 旧窗口的行充数
@@ -184,6 +185,7 @@
           case "news": return ["news"];
           case "alerts": return ["alerts"];
           case "funds": return S.fund.id ? ["funds", "fundDetail"] : ["funds"];   // 详情视图开着：fundDetail 分节随行（契约增补 §3）
+          case "sectors": return S.board.id ? ["sectors", "sectorDetail"] : ["sectors"];   // 板块页（V4）：下钻开着 sectorDetail 随行
           case "portfolio": return ["portfolio"];   // 资产页（契约增补 §3）：分节无入参，全量组合列表随帧
           case "dataCenter": return ["dataCenter"];
           case "settings": return ["settings", "alerts"];   // 设置页的预警静默/冷却读 alerts 分节
@@ -218,8 +220,16 @@
           return fp;
         }
         if (section === "fundDetail") {
-          // queryKey 含 tab（契约增补 §3：queryKey 新维度 list/tab/…）
-          return { instrumentId: S.fund.id, tab: S.fund.tab };
+          // queryKey 含 tab 与 range（契约增补 §3：queryKey 新维度 list/tab/…；V4 净值走势的窗切换）
+          return { instrumentId: S.fund.id, tab: S.fund.tab, range: S.fund.navRange || "3m" };
+        }
+        if (section === "sectors") {
+          // 入参白名单（契约增补 §3）：type 写死 industry（唯一在册源）、sort 枚举、limit≤100（引擎交全量）
+          return { type: "industry", sort: S.board.sort, offset: 0, limit: 100 };
+        }
+        if (section === "sectorDetail") {
+          // instrumentId 必填（sector:SINA:*）；成分分页上游无 total，下一页看 hasMore
+          return { instrumentId: S.board.id, offset: S.board.offset, limit: S.board.limit };
         }
         if (section === "dataCenter") {
           // 入参白名单（契约增补 §3）：list 必填、date 缺省最近交易日、limit≤50

@@ -1163,7 +1163,7 @@
         if (meta.module && meta.module.enabled === false) {
           // 模块关闭即清空且不再读（R04）；业务分节的陈旧帧一并作废，重开后只能靠新帧渲染
           cacheClear();
-          ["market", "watch", "detail", "rail", "sparks", "calendar", "news", "alerts", "funds", "fundDetail", "dataCenter", "portfolio"].forEach(function (k) {
+            ["market", "watch", "detail", "rail", "sparks", "calendar", "news", "alerts", "funds", "fundDetail", "dataCenter", "portfolio", "sectors", "sectorDetail"].forEach(function (k) {
             delete S.snaps[k];
           });
         } else if (snap.ok && snap.data) cachePut(localKey(section, params), snap);
@@ -1188,7 +1188,8 @@
       // detail 的入参带指标与对比：换了指标／对比，旧意图的迟到回包同样不落在新意图下面（R01 只看资产与周期，管不到这一维）。
       function intentIsCurrent(section, params) {
         if (section !== "market" && section !== "watch" && section !== "calendar" && section !== "detail" &&
-            section !== "funds" && section !== "fundDetail" && section !== "dataCenter" && section !== "portfolio") return true;
+            section !== "funds" && section !== "fundDetail" && section !== "dataCenter" && section !== "portfolio" &&
+            section !== "sectors" && section !== "sectorDetail") return true;
         return localKey(section, params) === localKey(section, sectionParams(section));
       }
       // 意图变更时撤下旧意图的帧：回包到达前列表显示加载态，不拿旧类目 / 旧窗口的行充数
@@ -1253,6 +1254,7 @@
           case "news": return ["news"];
           case "alerts": return ["alerts"];
           case "funds": return S.fund.id ? ["funds", "fundDetail"] : ["funds"];   // 详情视图开着：fundDetail 分节随行（契约增补 §3）
+          case "sectors": return S.board.id ? ["sectors", "sectorDetail"] : ["sectors"];   // 板块页（V4）：下钻开着 sectorDetail 随行
           case "portfolio": return ["portfolio"];   // 资产页（契约增补 §3）：分节无入参，全量组合列表随帧
           case "dataCenter": return ["dataCenter"];
           case "settings": return ["settings", "alerts"];   // 设置页的预警静默/冷却读 alerts 分节
@@ -1287,8 +1289,16 @@
           return fp;
         }
         if (section === "fundDetail") {
-          // queryKey 含 tab（契约增补 §3：queryKey 新维度 list/tab/…）
-          return { instrumentId: S.fund.id, tab: S.fund.tab };
+          // queryKey 含 tab 与 range（契约增补 §3：queryKey 新维度 list/tab/…；V4 净值走势的窗切换）
+          return { instrumentId: S.fund.id, tab: S.fund.tab, range: S.fund.navRange || "3m" };
+        }
+        if (section === "sectors") {
+          // 入参白名单（契约增补 §3）：type 写死 industry（唯一在册源）、sort 枚举、limit≤100（引擎交全量）
+          return { type: "industry", sort: S.board.sort, offset: 0, limit: 100 };
+        }
+        if (section === "sectorDetail") {
+          // instrumentId 必填（sector:SINA:*）；成分分页上游无 total，下一页看 hasMore
+          return { instrumentId: S.board.id, offset: S.board.offset, limit: S.board.limit };
         }
         if (section === "dataCenter") {
           // 入参白名单（契约增补 §3）：list 必填、date 缺省最近交易日、limit≤50
@@ -1440,6 +1450,7 @@
           }
           if (S.page === "news") input.news = true;   // 资讯页登记 news.feed 需求（契约 §6）
           if (S.page === "funds") input.funds = true;   // 基金估值/净值采集需求（契约增补 §7 LK-11）
+          if (S.page === "sectors") input.sectors = true;   // 板块列表采集需求（契约增补 §7 LK-11，V4）
           if (S.page === "dataCenter" && S.dc) input.dc = { list: S.dc.list };   // 数据中心当前列表的采集需求（契约增补 §7 LK-11）
         }
         void callTool("market_action", input).then(function () { /* 恒 ok，无需处理 */ }).catch(function () {});
@@ -1622,7 +1633,7 @@
         }
         // 模块关闭：业务页整屏关闭态 + 启用入口（settings/diagnostics 照常可用，契约 §1 硬规则 1）
         if (S.module && S.module.enabled === false &&
-            ["market", "watch", "calendar", "news", "alerts", "funds", "portfolio", "dataCenter"].indexOf(S.page) >= 0) {
+            ["market", "watch", "calendar", "news", "alerts", "funds", "sectors", "portfolio", "dataCenter"].indexOf(S.page) >= 0) {
           var closed = el("div", "empty");
           closed.appendChild(el("div", null, t("enabledOff")));
           var open = el("button", "outline", t("openSettings"));
@@ -1639,6 +1650,7 @@
         if (S.curveOpen && S.page === "market") renderCurve(content);
         else if (S.page === "market" || S.page === "watch") renderWorkspace(content);
         else if (S.page === "funds") renderFunds(content);
+        else if (S.page === "sectors") renderBoards(content);
         else if (S.page === "portfolio") renderPortfolio(content);
         else if (S.page === "dataCenter") renderDataCenter(content);
         else if (S.page === "settings") renderSettings(content);
@@ -1726,6 +1738,45 @@
         }
       }
 
+      /* ---------- 板块域＋净值曲线词条（LK-07/12，V4；中英键集对齐） ----------
+         码先过词典再上屏（底契约 §7.19）：词典没有的码照原样显示，不吞、不猜、不出空位。
+         本分片只做「向既有词典并入新键」，不改 15-i18n 的任何既有词条（共享文件零改动）。 */
+      mergeDict(L.zh, {
+        nav_sectors: "板块", boardTitle: "板块",
+        boardSearchPh: "搜索板块名称", boardSortLabel: "排序",
+        sortBoard_default: "默认排序", sortBoard_change_desc: "涨跌幅在前",
+        boardWatched: "我的关注", boardWatchEmpty: "暂无关注板块（列表行上「加关注」即可添加）",
+        boardWatch: "加关注", boardUnwatch: "取消关注",
+        boardEmpty: "暂无板块数据", boardNoSrc: "板块数据源未开启：到 设置 → 数据源 开启「新浪板块」后可用",
+        boardGoSettings: "去设置", boardFilterNone: "没有匹配的板块",
+        boardLeader: "领涨股", boardMembers: "成分股", boardAsOf: "截至 @1",
+        boardColName: "名称", boardColCode: "代码", boardColPrice: "现价", boardColChange: "涨跌幅",
+        boardColTurnover: "换手", boardColWeight: "权重",
+        boardLoadedRows: "已加载 @1 行", boardMembersEmpty: "暂无成分股数据", boardMembersNoSrc: "成分数据源未开启",
+        boardDetailMissing: "板块详情不存在或已下架，请返回列表重试",
+        boardOpenDetail: "查看个股详情", boardAddWatchRow: "加自选", boardAlertRow: "预警",
+        fdChart: "净值走势", fdChartGap: "缺口 @1 处", fdChartFromTo: "@1 ~ @2",
+        fdRange3m: "近3月", fdRange1y: "近1年", fdRange3y: "近3年",
+        fdHistTable: "历史表", fdHistShow: "展开历史表", fdHistHide: "收起历史表",
+      });
+      mergeDict(L.en, {
+        nav_sectors: "Boards", boardTitle: "Boards",
+        boardSearchPh: "Search boards", boardSortLabel: "Sort",
+        sortBoard_default: "Default order", sortBoard_change_desc: "Top gainers first",
+        boardWatched: "My watchlist", boardWatchEmpty: "No boards watched yet (use Follow on a row)",
+        boardWatch: "Follow", boardUnwatch: "Unfollow",
+        boardEmpty: "No sector data yet", boardNoSrc: "Sector data source is off: enable Sina Boards in Settings → Data sources",
+        boardGoSettings: "Open settings", boardFilterNone: "No matching boards",
+        boardLeader: "Top gainer", boardMembers: "Members", boardAsOf: "As of @1",
+        boardColName: "Name", boardColCode: "Code", boardColPrice: "Price", boardColChange: "Change",
+        boardColTurnover: "Turnover", boardColWeight: "Weight",
+        boardLoadedRows: "@1 rows loaded", boardMembersEmpty: "No member data yet", boardMembersNoSrc: "Member data source is off",
+        boardDetailMissing: "This board is gone; go back and retry",
+        boardOpenDetail: "Open instrument detail", boardAddWatchRow: "Watch", boardAlertRow: "Alert",
+        fdChart: "NAV trend", fdChartGap: "@1 gap(s)", fdChartFromTo: "@1 ~ @2",
+        fdRange3m: "3M", fdRange1y: "1Y", fdRange3y: "3Y",
+        fdHistTable: "Table", fdHistShow: "Show table", fdHistHide: "Hide table",
+      });
       /* ---------- 基金 / 数据中心域词条（LK-07/12；中英键集对齐） ----------
          码先过词典再上屏（底契约 §7.19）：词典没有的码照原样显示，不吞、不猜、不出空位。
          本分片只做「向既有词典并入新键」，不改 15-i18n 的任何既有词条（共享文件零改动）。 */
@@ -1934,9 +1985,9 @@
         "errd_invalid-input_on": "Toggle value invalid",
       });
       /* ---------- 头部 / 导航 ---------- */
-      // LK-12：旧 5 页不动 + 新页增 funds/portfolio/dataCenter；行情族（市场/自选/基金/资产/数据中心）在前、
-      // 资讯族（日历/资讯/预警）成组在后——预警保持末位（导航键盘 End/左绕的既有语义不变）
-      var PAGES = ["market", "watch", "funds", "portfolio", "dataCenter", "calendar", "news", "alerts"];
+      // LK-12：旧 5 页不动 + 新页增 funds/sectors/portfolio/dataCenter；行情族（市场/自选/基金/板块/资产/数据中心）
+      // 在前（sectors 插 funds 后，V4）——资讯族（日历/资讯/预警）成组在后——预警保持末位（导航键盘 End/左绕的既有语义不变）
+      var PAGES = ["market", "watch", "funds", "sectors", "portfolio", "dataCenter", "calendar", "news", "alerts"];
       function renderHeader() {
         clear($("mktBrand"));
         $("mktBrand").appendChild(svgIcon("brand"));
@@ -2146,7 +2197,8 @@
          货基 per10k/sevenDay 专用显示（不冒充价格涨跌）、estimateAvailable:false 人话「估值未开放」。
          正式 NAV 与估值永不同框替代；隐私开时金额字段全 null+masked（占位，绝不显示金额）。 */
       S.funds = { group: "all", keyword: "", sort: "manual", offset: 0, limit: 50 };
-      S.fund = { id: null, tab: "overview" };
+      // navRange：净值走势窗（fundDetail 入参 range，缺省 3m；queryKey 含 range）；histOpen：历史表折叠态
+      S.fund = { id: null, tab: "overview", navRange: "3m", histOpen: true };
       // sort 枚举与挂载入参白名单一致（契约增补 §3）；金额类两项依赖账本金额，缺席/隐私开时禁用并说明
       var FUNDS_SORTS = ["manual", "nav_date", "estimate_change_desc", "estimate_change_asc", "amount_desc", "profit_desc", "name"];
       var FUNDS_AMOUNT_SORTS = { amount_desc: true, profit_desc: true };
@@ -2472,6 +2524,8 @@
           tabNav.appendChild(b);
         });
         wrap.appendChild(tabNav);
+        // 净值走势的时间范围切换（tab=overview）：加载态也在场——换窗不必等回包（与 tab 导航同款 UX）
+        if (S.fund.tab === "overview") wrap.appendChild(buildNavRangeBar());
         if (!data) {
           // R01/R05：换资产或换 tab 后旧帧已撤下 → 加载态；分节失败 → 错误文案
           wrap.appendChild(el("div", "empty", snap && snap.error ? fundSectionErr(snap.error) : t("loading")));
@@ -2547,26 +2601,19 @@
         var body = el("div");
         if (S.fund.tab === "holdings") return buildFundHoldings(data);
         if (S.fund.tab === "profile") return buildFundProfile(data);
-        // 概览：净值历史表（周期＝NAV 历史；观察日序列缺口如实——不插值、不补行）
+        // 概览：净值走势（Canvas 线图，V4/LF-039 视图面）＋净值历史表（可折叠；观察日序列缺口如实——不插值、不补行）
         var hist = isPlainObj(data.history) ? data.history : null;
         var pts = hist && Array.isArray(hist.points) ? hist.points : null;
-        body.appendChild(el("h3", null, t("fdHist")));
-        if (!pts || !pts.length) {
-          body.appendChild(el("div", "empty", hist && hist.error ? errText(hist.error) : t("fdHistEmpty")));
-          return body;
-        }
-        var tbl = el("table", "curve-points");
-        var tr = el("tr");
-        [t("curveDate"), t("fundNavUnit"), t("fundNavAcc")].forEach(function (h) { tr.appendChild(el("th", null, h)); });
-        tbl.appendChild(tr);
-        pts.forEach(function (p) {
-          var row = el("tr");
-          row.appendChild(el("td", null, (p && (p.date || p.navDate)) || "—"));
-          row.appendChild(el("td", "num", finite(p && p.unitNav) ? fmtNum(p.unitNav, 4) : "—"));
-          row.appendChild(el("td", "num", finite(p && p.accumulatedNav) ? fmtNum(p.accumulatedNav, 4) : "—"));
-          tbl.appendChild(row);
-        });
-        body.appendChild(tbl);
+        body.appendChild(buildNavChart(hist));
+        var head = el("div", "flex");
+        head.appendChild(el("h3", null, t("fdHist")));
+        var tg = el("button", "small", S.fund.histOpen ? t("fdHistHide") : t("fdHistShow"));
+        tg.setAttribute("type", "button");
+        pkey(tg, "fd-hist-toggle");
+        tg.addEventListener("click", function () { S.fund.histOpen = !S.fund.histOpen; patchOrRender(true); });
+        head.appendChild(tg);
+        body.appendChild(head);
+        if (S.fund.histOpen && pts && pts.length) body.appendChild(buildNavTable(pts));
         // 相关基金（同管理人或同类目，≤8；缺席不渲染）
         var rel = Array.isArray(data.related) ? data.related : [];
         if (rel.length) {
@@ -2584,6 +2631,163 @@
           body.appendChild(grid);
         }
         return body;
+      }
+      // 历史表（行＝观察日序列原样；缺净值的观察日照实「—」）
+      function buildNavTable(pts) {
+        var tbl = el("table", "curve-points");
+        var tr = el("tr");
+        [t("curveDate"), t("fundNavUnit"), t("fundNavAcc")].forEach(function (h) { tr.appendChild(el("th", null, h)); });
+        tbl.appendChild(tr);
+        pts.forEach(function (p) {
+          var row = el("tr");
+          row.appendChild(el("td", null, (p && (p.date || p.navDate)) || "—"));
+          row.appendChild(el("td", "num", finite(p && p.unitNav) ? fmtNum(p.unitNav, 4) : "—"));
+          row.appendChild(el("td", "num", finite(p && p.accumulatedNav) ? fmtNum(p.accumulatedNav, 4) : "—"));
+          tbl.appendChild(row);
+        });
+        return tbl;
+      }
+      /* ---------- 净值走势（V4，LF-039 视图面）：fundDetail.history 观察日序列 → Canvas 线图 ----------
+         date→x、unitNav→y；缺口＝相邻观察日间隔异常处断线（不插值、不补点），图例如实计「缺口 N 处」；
+         缺日期/缺单位净值的观察日不画（货基无单位净值 → 不出假线）。画布走 drawWhenLaidOut＋登记重绘闭包
+         （[V4-RESIZE-REFIT]：同一布局档内盒子/像素比变了由 refitCanvases 按闭包重画）。 */
+      var NAV_RANGES_VIEW = ["3m", "1y", "3y"];   // 视图提供的窗（挂载 FUND_NAV_RANGES 子集，缺省 3m）
+      function switchNavRange(r) {
+        if (NAV_RANGES_VIEW.indexOf(r) < 0 || S.fund.navRange === r) return;
+        S.fund.navRange = r;
+        S.snaps.fundDetail = null;   // 换窗＝新意图：旧 range 的帧撤下（R05，queryKey 含 range）
+        patchOrRender(true);
+        void fetchSection("fundDetail", sectionParams("fundDetail"));
+      }
+      function navPointsOf(hist) {
+        var pts = hist && Array.isArray(hist.points) ? hist.points : [];
+        var out = [];
+        for (var i = 0; i < pts.length; i++) {
+          var p = pts[i];
+          var ts = p && typeof p.date === "string" ? Date.parse(p.date + "T00:00:00Z") : NaN;
+          if (!finite(p && p.unitNav) || !finite(ts)) continue;   // 缺日期/缺净值：不画、不插值
+          out.push({ t: ts, v: p.unitNav, date: p.date });
+        }
+        out.sort(function (a, b) { return a.t - b.t; });   // 图的时间轴恒向右（挂载本就升序；稳排不插值）
+        return out;
+      }
+      // 常规间隔＝相邻观察日正间隔的中位数；> 3× 常规间隔（或倒序）即一处缺口（48 分片 splitSegments 的日期域同款；
+      // 交易日历的周末≈1/3 天不越线，长假与披露缺口才断）
+      function navSplitSegments(pts) {
+        var d = [];
+        for (var i = 1; i < pts.length; i++) { var dt = pts[i].t - pts[i - 1].t; if (dt > 0) d.push(dt); }
+        d.sort(function (a, b) { return a - b; });
+        var med = d.length ? d[d.length >> 1] : 0;
+        var maxGap = med > 0 ? med * 3 : Infinity;
+        var segs = [], cur = [];
+        for (var j = 0; j < pts.length; j++) {
+          if (cur.length) {
+            var dt2 = pts[j].t - pts[j - 1].t;
+            if (!(dt2 > 0) || dt2 > maxGap) { segs.push(cur); cur = []; }
+          }
+          cur.push(j);
+        }
+        if (cur.length) segs.push(cur);
+        return segs;
+      }
+      function navRangeLabel(r) { var k = "fdRange" + String(r).toUpperCase(); return t(k) !== k ? t(k) : String(r); }
+      // 时间范围切换条（3m/1y/3y → range 入参；queryKey 含 range，迟到回包不串帧）。详情加载态也在场：换窗不必等回包
+      function buildNavRangeBar() {
+        var head = el("div", "flex wrap");
+        head.setAttribute("data-nav-rangebar", "");
+        head.appendChild(el("h3", null, t("fdChart")));
+        var rng = el("span", "flex view-ctl");
+        rng.setAttribute("role", "group");
+        rng.setAttribute("aria-label", t("fdChart"));
+        NAV_RANGES_VIEW.forEach(function (r) {
+          var b = el("button", "small" + (S.fund.navRange === r ? " sel" : ""), navRangeLabel(r));
+          b.setAttribute("type", "button");
+          b.setAttribute("data-pkey", "navrange:" + r);
+          b.setAttribute("aria-pressed", S.fund.navRange === r ? "true" : "false");
+          b.addEventListener("click", function () { switchNavRange(r); });
+          rng.appendChild(b);
+        });
+        head.appendChild(rng);
+        return head;
+      }
+      function buildNavChart(hist) {
+        var box = el("div");
+        var pts = navPointsOf(hist);
+        if (pts.length < 2) {
+          box.appendChild(el("div", "empty", hist && hist.error ? errText(hist.error) : t("fdHistEmpty")));
+          return box;
+        }
+        var segs = navSplitSegments(pts);
+        var gaps = segs.length - 1;
+        var fromTo = tf("fdChartFromTo", pts[0].date, pts[pts.length - 1].date);
+        var cv = el("canvas", "navchart");
+        cv.setAttribute("data-nav-canvas", "");
+        cv.setAttribute("role", "img");
+        cv.setAttribute("aria-label", t("fdChart") + " " + fromTo + (gaps > 0 ? " · " + tf("fdChartGap", gaps) : ""));
+        box.appendChild(cv);
+        // 图例：起止日期＋缺口如实（有缺口才写，不冒充连续）
+        var legend = el("div", "tiny muted flex wrap");
+        legend.setAttribute("data-nav-legend", "");
+        legend.appendChild(el("span", "mono", fromTo));
+        if (gaps > 0) legend.appendChild(el("span", null, tf("fdChartGap", gaps)));
+        box.appendChild(legend);
+        drawWhenLaidOut(cv, function () { drawNavChart(cv, pts); });
+        return box;
+      }
+      function drawNavChart(cv, pts) {
+        var setup = setupCanvas(cv);
+        var ctx = setup.ctx;
+        if (!ctx || pts.length < 2) return;
+        var F = chartFont();
+        var w = setup.w, h = setup.h;
+        var padL = 4, padR = 52, padT = 8, padB = 18;
+        var lo = Infinity, hi = -Infinity;
+        pts.forEach(function (p) { if (p.v < lo) lo = p.v; if (p.v > hi) hi = p.v; });
+        if (!isFinite(lo) || !isFinite(hi)) return;
+        if (hi === lo) { hi += 1; lo -= 1; }
+        var pad = (hi - lo) * 0.08;
+        lo -= pad; hi += pad;
+        var plotW = w - padL - padR, plotH = h - padT - padB;
+        function Y(v) { return padT + (1 - (v - lo) / (hi - lo)) * plotH; }
+        function X(i) { return padL + plotW * (i / (pts.length - 1)); }
+        // y 轴数值标尺：4 档网格＋右侧数值（主图同款）
+        ctx.fillStyle = cssVar("--mkt-muted") || "";
+        if (ctx.fillText) ctx.font = F.fs + "px " + F.fam;
+        for (var g = 0; g <= 4; g++) {
+          var gy = padT + plotH * g / 4;
+          var gv = hi - (hi - lo) * g / 4;
+          ctx.strokeStyle = cssVar("--mkt-grid") || "";
+          if (ctx.beginPath) {
+            ctx.beginPath();
+            if (ctx.moveTo) ctx.moveTo(padL, gy);
+            if (ctx.lineTo) ctx.lineTo(padL + plotW, gy);
+            if (ctx.stroke) ctx.stroke();
+          }
+          if (ctx.fillText) { ctx.textAlign = "left"; ctx.fillText(fmtNum(gv, 4), padL + plotW + 6, gy + F.fs / 2 - 2); }
+        }
+        // 主线：缺口处断线另起一段、不插假点（PRODUCT §B「缺口明确」）
+        var col = pts[pts.length - 1].v >= pts[0].v ? (cssVar("--mkt-rise") || "") : (cssVar("--mkt-fall") || "");
+        ctx.strokeStyle = col;
+        if (ctx.lineWidth !== undefined) ctx.lineWidth = 1.6;
+        var segs = navSplitSegments(pts);
+        if (ctx.beginPath) {
+          ctx.beginPath();
+          segs.forEach(function (seg) {
+            seg.forEach(function (i, k) {
+              if (k === 0) { if (ctx.moveTo) ctx.moveTo(X(i), Y(pts[i].v)); }
+              else if (ctx.lineTo) ctx.lineTo(X(i), Y(pts[i].v));
+            });
+          });
+          if (ctx.stroke) ctx.stroke();
+        }
+        // x 轴：起止日期标签
+        if (ctx.fillText) {
+          ctx.fillStyle = cssVar("--mkt-muted") || "";
+          ctx.textAlign = "left";
+          ctx.fillText(pts[0].date, padL, h - 4);
+          ctx.textAlign = "right";
+          ctx.fillText(pts[pts.length - 1].date, padL + plotW, h - 4);
+        }
       }
       // 披露持仓：报告期快照 + 覆盖率，标注非实时（契约增补 §2 fund.holdings）
       function buildFundHoldings(data) {
@@ -5570,6 +5774,381 @@
         return bar;
       }
 
+      /* ---------- 板块页（sectors 一级页 + sectorDetail 下钻；契约增补 §3/LK-07，A7 挂载） ----------
+         行业列表（名称/涨跌幅/排序 default|change_desc/本地搜索过滤）＋我的关注芯片行
+         （关注 = instrument.custom.add 落表 + watch.add 加自选，走现有自选机制——目录外资产
+         先落自定义表再加自选，与搜索候选同一链路）＋成分下钻（板块行情头＋成分分页表，
+         行点击走现有 detail 通道，快捷动作：加自选/预警——预警仅 quotable 行，不放假按钮）。
+         数据事实全部来自挂载：sectors/sectorDetail 分节（A7 形状）＋动作回执；视图不重算。
+         三态照 dc 页：加载 / 失败（词典文案）/ 源未启用（unavailable·no-source → 整页禁用态＋
+         人话原因＋去设置；结构级真禁用——没有行、没有可点的假按钮，键盘可达）。 */
+      S.board = { id: null, sort: "default", keyword: "", offset: 0, limit: 20 };
+      // 排序枚举与挂载入参白名单一致（SECTORS_SORTS：default/change_desc；flow_desc 无在册流源不接）
+      var BOARD_SORTS = ["default", "change_desc"];
+      function boardIdOf(row) {
+        if (!row) return null;
+        if (typeof row.candidateId === "string" && row.candidateId) return row.candidateId;
+        return row.sectorId ? "sector:SINA:" + row.sectorId : null;
+      }
+      function boardItems() {
+        var d = S.snaps.sectors && S.snaps.sectors.data;
+        return d && Array.isArray(d.items) ? d.items : null;
+      }
+      function boardRowById(id) {
+        var items = boardItems();
+        if (items) for (var i = 0; i < items.length; i++) if (boardIdOf(items[i]) === id) return items[i];
+        return null;
+      }
+      // 已关注板块：来自 watch 分节（自选里 sector: 前缀的资产）——与组芯片同一份数据，不另造真相
+      function boardWatchedIds() {
+        var items = S.snaps.watch && S.snaps.watch.data && Array.isArray(S.snaps.watch.data.items) ? S.snaps.watch.data.items : null;
+        var out = {};
+        (items || []).forEach(function (r) {
+          if (r && typeof r.instrumentId === "string" && r.instrumentId.indexOf("sector:") === 0) out[r.instrumentId] = true;
+        });
+        return out;
+      }
+      function boardsRefetch() {
+        dropStaleIntent("sectors");   // 换意图：旧意图的帧撤下（R05）
+        render();
+        void fetchSection("sectors", sectionParams("sectors"));
+        sendVisibility();
+      }
+      function openBoardDetail(id) {
+        if (!id || S.board.id === id) { patchOrRender(true); return; }
+        S.board.id = id;
+        S.board.offset = 0;
+        S.snaps.sectorDetail = null;   // 旧板块详情立即失效（R01）
+        render();
+        void fetchSection("sectorDetail", sectionParams("sectorDetail"));
+        sendVisibility();
+      }
+      function closeBoardDetail() {
+        S.board.id = null;
+        S.board.offset = 0;
+        S.snaps.sectorDetail = null;
+        render();
+        sendVisibility();
+      }
+      // 关注开关（走现有自选机制）：目录内直接 watch.add；目录外（unsupported/not-in-catalog）按搜索候选
+      // 同一链路先 instrument.custom.add 落自定义表再 watch.add。回执驱动：成功才翻状态（watch 分节回读）。
+      function boardWatchAdd(id, name, syms) {
+        if (!id) return;
+        void doAction({ action: "watch.add", instrumentId: id }).then(function (res) {
+          if (res && res.ok) return;
+          var err = res && res.error;
+          if (!(err && err.code === "unsupported" && err.detail === "not-in-catalog")) return;   // 其余错误 doAction 已提示
+          if (!isPlainObj(syms) || !Object.keys(syms).length) return;   // 无 providerSymbols 落不了表：不加（不造候选）
+          void doAction({ action: "instrument.custom.add", id: id, name: name || id, providerSymbols: syms })
+            .then(function (res2) { if (res2 && res2.ok) void doAction({ action: "watch.add", instrumentId: id }); });
+        });
+      }
+      function boardWatchToggle(row) {
+        boardWatchAdd(boardIdOf(row), nameOf(row && row.name, S.locale) || (row && row.sectorId), row && row.providerSymbols);
+      }
+      function boardUnwatch(id) {
+        void doAction({ action: "watch.remove", instrumentId: id });
+      }
+
+      /* ---------- 一级页：行业列表 ---------- */
+      function renderBoards(content) {
+        var page = el("div", "page");
+        page.setAttribute("data-scrollkey", "page");
+        if (S.board.id) { page.appendChild(buildBoardDetail()); content.appendChild(page); return; }
+        var head = el("div", "flex wrap");
+        head.appendChild(el("h2", "grow", t("boardTitle")));
+        var count = el("span", "small muted", "");
+        count.setAttribute("data-board-count", "");
+        head.appendChild(count);
+        page.appendChild(head);
+        var tools = el("div", "topline");
+        // 搜索（本地过滤列表）：sectors 分节一次交全量（≤100 行），过滤在视图内存里做，不发请求
+        var qIn = el("input");
+        qIn.setAttribute("type", "search");
+        qIn.setAttribute("placeholder", t("boardSearchPh"));
+        qIn.setAttribute("aria-label", t("boardSearchPh"));
+        qIn.value = S.board.keyword;
+        pkey(qIn, "board-search");
+        qIn.addEventListener("keydown", function (ev) {
+          if (ev && ev.key === "Enter" && !ev.isComposing && ev.keyCode !== 229) {
+            S.board.keyword = String(qIn.value || "").trim().slice(0, 64);
+            patchOrRender(true);   // 本地过滤：只重渲，不重拉
+          }
+        });
+        tools.appendChild(qIn);
+        // 排序（契约增补 §3 枚举 default/change_desc）：换 sort 即新意图，走分节入参重拉
+        var sortSel = el("select");
+        sortSel.setAttribute("aria-label", t("boardSortLabel"));
+        pkey(sortSel, "board-sort");
+        BOARD_SORTS.forEach(function (k) {
+          var o = el("option", null, t("sortBoard_" + k));
+          o.value = k;
+          if (S.board.sort === k) o.selected = true;
+          sortSel.appendChild(o);
+        });
+        sortSel.addEventListener("change", function () {
+          S.board.sort = BOARD_SORTS.indexOf(sortSel.value) >= 0 ? sortSel.value : "default";
+          boardsRefetch();
+        });
+        tools.appendChild(sortSel);
+        page.appendChild(tools);
+        var snap = S.snaps.sectors;
+        if (!snap) { page.appendChild(el("div", "empty", t("loading"))); content.appendChild(page); return; }
+        if (snap.ok === false && !snap.data) {
+          page.appendChild(boardDisabledNote(snap.error, "sectors"));
+          content.appendChild(page);
+          return;
+        }
+        page.appendChild(buildBoardWatchChips());
+        var all = boardItems() || [];
+        var kw = S.board.keyword.toLowerCase();
+        var rows = kw ? all.filter(function (r) {
+          return [r && nameOf(r.name, S.locale), r && r.sectorId, r && r.candidateId].join(" ").toLowerCase().indexOf(kw) >= 0;
+        }) : all;
+        if (count) count.textContent = all.length + " " + tn("itemOne", "itemsUnit", all.length);
+        if (!all.length) { page.appendChild(el("div", "empty", t("boardEmpty"))); appendBoardSrcLine(page, snap); content.appendChild(page); return; }
+        if (!rows.length) { page.appendChild(el("div", "empty", t("boardFilterNone"))); content.appendChild(page); return; }
+        var list = el("div", "rows");
+        list.setAttribute("data-board-rows", "");
+        list.setAttribute("aria-label", t("boardTitle"));
+        list.addEventListener("keydown", boardListKey);
+        rows.forEach(function (r) { list.appendChild(buildBoardRow(r)); });
+        page.appendChild(list);
+        appendBoardSrcLine(page, snap);
+        // 关注清单懒拉（芯片行来自 watch 分节；帧到后 patchOrRender 整页重渲补上）
+        if (!S.snaps.watch && !S._boardWatchAsked) {
+          S._boardWatchAsked = true;
+          void fetchSection("watch", sectionParams("watch"));
+        }
+        content.appendChild(page);
+      }
+      // 源未启用（unavailable/unsupported·no-source）→ 整页禁用态：人话原因＋去设置（键盘可达，
+      // 结构级真禁用——不出行、不出假按钮）；其余错误照词典（dc 页三态同款）。
+      function boardDisabledNote(err, tag) {
+        var code = err && err.code;
+        var box = el("div", "empty");
+        if (code === "unavailable" || code === "unsupported") {
+          box.setAttribute("data-board-off", tag || "");   // 结构级禁用态标记（测试与读屏定位用；网络失败不带）
+          box.appendChild(el("div", "warn", t("boardNoSrc")));
+          var go = el("button", "outline", t("boardGoSettings"));
+          go.setAttribute("type", "button");
+          pkey(go, "board-go-settings");
+          go.style.marginTop = "10px";
+          go.addEventListener("click", function () { gotoSecondary("settings"); });
+          box.appendChild(go);
+        } else {
+          box.appendChild(el("div", null, fundSectionErr(err)));
+        }
+        return box;
+      }
+      function buildBoardWatchChips() {
+        var chips = el("div", "chips");
+        chips.setAttribute("data-board-chips", "");
+        chips.setAttribute("aria-label", t("boardWatched"));
+        var ids = boardWatchedIds();
+        var items = S.snaps.watch && S.snaps.watch.data && Array.isArray(S.snaps.watch.data.items) ? S.snaps.watch.data.items : [];
+        var watched = items.filter(function (r) { return r && ids[r.instrumentId]; });
+        if (!watched.length) {
+          chips.appendChild(el("span", "tiny muted", t("boardWatchEmpty")));
+          return chips;
+        }
+        watched.forEach(function (r) {
+          var b = el("button", S.board.id === r.instrumentId ? "sel" : "", rowLabel(r));
+          b.setAttribute("type", "button");
+          b.setAttribute("data-pkey", "bchip:" + r.instrumentId);
+          b.addEventListener("click", function () { openBoardDetail(r.instrumentId); });
+          chips.appendChild(b);
+        });
+        return chips;
+      }
+      // 行结构照 38-locate：容器行内主键（进详情）＋关注键并列——button 不嵌 button（合法 DOM）。
+      // 关注态真相在 watch 分节（自选里 sector: 前缀资产）；watch 分节未到时缺省「加关注」，回执驱动翻面。
+      function buildBoardRow(row) {
+        var id = boardIdOf(row);
+        var line = el("div", "asset-row");
+        var b = el("button", "grow");
+        b.setAttribute("type", "button");
+        if (id) { b.setAttribute("data-board-select", id); b.setAttribute("data-pkey", "brow:" + id); }
+        var nameBox = el("span");
+        nameBox.appendChild(el("div", "asset-name", nameOf(row.name, S.locale) || row.sectorId || id || "—"));
+        nameBox.appendChild(el("div", "symbol", row.sectorId || ""));
+        b.appendChild(nameBox);
+        b.appendChild(el("span", "right"));
+        var pct = el("span", "right");
+        pct.appendChild(el("div", "move num" + dirOf(row.changePercent), fmtPct(row.changePercent)));
+        b.appendChild(pct);
+        b.addEventListener("click", function () { openBoardDetail(id); });
+        line.appendChild(b);
+        var watched = !!boardWatchedIds()[id];
+        var star = iconBtn("star", watched ? t("boardUnwatch") : t("boardWatch"), "board-watch:" + id, "board-watch:" + id);
+        if (watched) star.classList.add("sel");
+        star.addEventListener("click", function () {
+          if (watched) boardUnwatch(id); else boardWatchToggle(row);
+        });
+        line.appendChild(star);
+        return line;
+      }
+      // 列表键盘：上下移动焦点并滚进可视区（funds 列表同款）
+      function boardListKey(ev) {
+        var k = ev && ev.key;
+        if (k !== "ArrowDown" && k !== "ArrowUp") return;
+        var list = $("mktContent").querySelector("[data-board-rows]");
+        if (!list) return;
+        var cells = Array.prototype.slice.call(list.querySelectorAll("[data-board-select]"));
+        if (!cells.length) return;
+        var i = cells.indexOf(document.activeElement);
+        var j = i < 0 ? 0 : Math.max(0, Math.min(cells.length - 1, i + (k === "ArrowDown" ? 1 : -1)));
+        if (ev.preventDefault) ev.preventDefault();
+        if (j === i) return;
+        var node = cells[j];
+        if (node.focus) node.focus();
+        if (node.scrollIntoView) node.scrollIntoView({ block: "nearest" });
+      }
+      // 来源行：数据源署名＋取回时刻（六元信封，不借行上的）
+      function appendBoardSrcLine(page, snap) {
+        var line = el("div", "small muted flex wrap src-line");
+        var pid = isPlainObj(snap.source) && snap.source.providerId ? snap.source.providerId : null;
+        if (pid) line.appendChild(el("span", null, t("srcTime") + " " + sourceName(pid)));
+        line.appendChild(el("span", "mono", fmtTimeSec(isPlainObj(snap.timing) && finite(snap.timing.fetchedAt) ? snap.timing.fetchedAt : null)));
+        if (line.children.length) page.appendChild(line);
+      }
+
+      /* ---------- 下钻：板块详情（行情头＋成分分页表） ---------- */
+      function buildBoardDetail() {
+        var wrap = el("section", "detail");
+        wrap.setAttribute("data-boarddetail", "");
+        wrap.setAttribute("data-scrollkey", "detail");
+        var id = S.board.id;
+        var snap = S.snaps.sectorDetail;
+        var row = boardRowById(id);
+        var top = el("div", "detail-top flex wrap");
+        var back = el("button", "back icon");
+        back.setAttribute("type", "button");
+        back.setAttribute("aria-label", t("backToList"));
+        back.setAttribute("data-tool", "back");
+        pkey(back, "board-back");
+        back.appendChild(svgIcon("back"));
+        back.addEventListener("click", closeBoardDetail);
+        top.appendChild(back);
+        top.appendChild(el("span", "asset-title", (row && nameOf(row.name, S.locale)) || (isPlainObj(snap && snap.data) && isPlainObj(snap.data.instrument) && snap.data.instrument.sectorId) || id || ""));
+        top.appendChild(el("div", "grow"));
+        wrap.appendChild(top);
+        if (!snap) { wrap.appendChild(el("div", "empty", t("loading"))); return wrap; }
+        if (snap.ok === false && !snap.data) {
+          wrap.appendChild(boardDisabledNote(snap.error, "sectorDetail"));
+          return wrap;
+        }
+        var d = snap.data || {};
+        // 行情头：涨跌幅来自板块行（sectors 分节行真值；quote 块挂载恒 null——不造板块指数行情）
+        var head = el("div", "flex wrap");
+        head.appendChild(el("span", "price num" + dirOf(row ? row.changePercent : null), fmtPct(row ? row.changePercent : null)));
+        var m = isPlainObj(d.members) ? d.members : null;
+        var page0 = m && Array.isArray(m.page) ? m.page : [];
+        var lead = null;
+        for (var i = 0; i < page0.length; i++) { if (page0[i] && finite(page0[i].changePercent)) { lead = page0[i]; break; } }
+        if (lead) {
+          head.appendChild(el("span", "small muted", t("boardLeader") + " " + (lead.name || lead.symbol || "—") + " "));
+          head.appendChild(el("span", "num" + dirOf(lead.changePercent), fmtPct(lead.changePercent)));
+        }
+        wrap.appendChild(head);
+        if (m && m.error && !Array.isArray(m.page)) {
+          wrap.appendChild(el("div", "empty", errText(m.error)));   // 成分块级错误如实上屏
+          return wrap;
+        }
+        wrap.appendChild(buildBoardMembers(d));
+        return wrap;
+      }
+      // 成分表：列＝名称/代码/现价/涨跌幅/换手/权重（权重挂载恒 null → 「—」，不造权重）。
+      // 行点击→个股详情（现有 detail 通道；symbol 直接进目录解析，目录外由 detail 分节如实报未知）；
+      // 行内快捷动作：加自选（链路同 boardWatchToggle）＋预警（仅 quotable 行，成分行不带 quotable 就不出）。
+      function buildBoardMembers(d) {
+        var body = el("div");
+        body.appendChild(el("h3", null, t("boardMembers")));
+        var m = isPlainObj(d.members) ? d.members : null;
+        var rows = m && Array.isArray(m.page) ? m.page : null;
+        if (!rows || !rows.length) { body.appendChild(el("div", "empty", t("boardMembersEmpty"))); return body; }
+        if (m && finite(m.asOf)) body.appendChild(el("div", "tiny muted", tf("boardAsOf", m.asOf)));
+        var tbl = el("table", "curve-points");
+        tbl.setAttribute("data-board-members", "");
+        var tr = el("tr");
+        [t("boardColName"), t("boardColCode"), t("boardColPrice"), t("boardColChange"), t("boardColTurnover"), t("boardColWeight"), ""].forEach(function (h) { tr.appendChild(el("th", null, h)); });
+        tbl.appendChild(tr);
+        rows.forEach(function (r, i) {
+          var sym = r && typeof r.symbol === "string" ? r.symbol : "";
+          var row = el("tr");
+          row.setAttribute("data-board-member", sym);
+          row.setAttribute("tabindex", "0");
+          row.setAttribute("aria-label", t("boardOpenDetail") + " " + ((r && r.name) || sym));
+          row.addEventListener("click", function () { openMemberDetail(sym); });
+          row.addEventListener("keydown", function (ev) {
+            if (ev && (ev.key === "Enter" || ev.key === " ") && !ev.isComposing) {
+              if (ev.preventDefault) ev.preventDefault();
+              openMemberDetail(sym);
+            }
+          });
+          row.appendChild(el("td", null, (r && r.name) || "—"));
+          row.appendChild(el("td", "mono", (r && r.code) || sym || "—"));
+          row.appendChild(el("td", "num", r && finite(r.trade) ? fmtNum(r.trade, 2) : "—"));
+          row.appendChild(el("td", "num" + dirOf(r && r.changePercent), fmtPct(r ? r.changePercent : null)));
+          row.appendChild(el("td", "num", r && finite(r.turnoverRatio) ? fmtNum(r.turnoverRatio, 2) + "%" : "—"));   // 换手无方向：不带正负号
+          var w = r ? r.weight : null;
+          row.appendChild(el("td", "num", w == null ? "—" : String(w)));   // 权重恒 null：如实「—」
+          var act = el("td");
+          var mid = "equity:CN:" + sym;
+          var addB = iconBtn("star", t("boardAddWatchRow"), "member-watch:" + sym, "member-watch:" + sym);
+          addB.addEventListener("click", function (ev) {
+            if (ev && ev.stopPropagation) ev.stopPropagation();
+            boardWatchAdd(mid, r && r.name, { "sina-boards": sym });
+          });
+          act.appendChild(addB);
+          if (r && r.quotable === true) {   // 预警仅 quotable 行（成分行缺 quotable 就不出——不放假按钮）
+            var bell = iconBtn("bell", t("boardAlertRow"), "member-alert:" + sym, "member-alert:" + sym);
+            bell.addEventListener("click", function (ev) {
+              if (ev && ev.stopPropagation) ev.stopPropagation();
+              openAlertDialog(mid);
+            });
+            act.appendChild(bell);
+          }
+          row.appendChild(act);
+          tbl.appendChild(row);
+        });
+        body.appendChild(tbl);
+        body.appendChild(boardMembersPager(m));
+        return body;
+      }
+      // 成分行点击 → 个股详情：与 38-locate 的 locateJump 同序（gotoPage 换页 → selectInstrument 换资产），
+      // 走现有工作区详情通道；S.detail 已开着时 gotoPage 的 refreshVisible 会先续报旧资产一次——locate 同款既有行为
+      function openMemberDetail(sym) {
+        if (!sym) return;
+        gotoPage("market");
+        selectInstrument("equity:CN:" + sym);
+      }
+      // 成分分页：上游无 total（如实）——上一页看 offset，下一页看 hasMore；到头禁用并说明
+      function boardMembersPager(m) {
+        var off = m && finite(m.offset) ? m.offset : S.board.offset;
+        var lim = m && finite(m.limit) ? m.limit : S.board.limit;
+        var bar = el("div", "topline");
+        bar.appendChild(el("span", "small muted num", tf("boardLoadedRows", (Array.isArray(m && m.page) ? m.page.length : 0) + off)));
+        var prev = el("button", "outline", t("dcPrev"));
+        prev.setAttribute("type", "button");
+        pkey(prev, "board-prev");
+        if (off > 0) prev.addEventListener("click", function () { S.board.offset = Math.max(0, off - lim); boardMembersRefetch(); });
+        else disableWithReason(prev, t("dcFirstPage"), "board-page-first");
+        bar.appendChild(prev);
+        var next = el("button", "outline", t("dcNext"));
+        next.setAttribute("type", "button");
+        pkey(next, "board-next");
+        if (m && m.hasMore === true) next.addEventListener("click", function () { S.board.offset = off + lim; boardMembersRefetch(); });
+        else disableWithReason(next, t("dcLastPage"), "board-page-last");
+        bar.appendChild(next);
+        return bar;
+      }
+      function boardMembersRefetch() {
+        dropStaleIntent("sectorDetail");
+        render();
+        void fetchSection("sectorDetail", sectionParams("sectorDetail"));
+        sendVisibility();
+      }
       /* ---------- 右栏「市场脉搏」 ---------- */
       function block(x) { return x && x.data ? x.data : null; }
       // 右栏各块独立降级（契约 §3.5）：块失败且没有保底数据 → 显示原因；只有过期数据 → 标「缓存」
@@ -8109,6 +8688,7 @@
         else if (S.page === "news") scopes.push("news");
         else if (S.page === "alerts") scopes = [];
         else if (S.page === "funds") scopes.push("funds");   // 刷新只刷当前页（契约增补 §4 refresh 扩 scope）
+        else if (S.page === "sectors") scopes.push("sectors");   // 板块页（V4）：refresh scope 同款扩法
         else if (S.page === "dataCenter") scopes.push("dataCenter");
         else if (S.page === "portfolio") scopes = [];   // 资产页是本地账本域：无引擎刷新 scope，末尾 refreshVisible 重拉分节即刷新
         else if (S.page === "settings" || S.page === "diagnostics") scopes = [];
