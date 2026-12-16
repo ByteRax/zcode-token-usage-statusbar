@@ -4546,6 +4546,7 @@ function createMarketMount(ctx, deps) {
           }
         } else {
           const parsedCsv = la.parseCsv(text);
+          if (parsedCsv.error) return badInput("csv:" + parsedCsv.error.reason + "@r" + parsedCsv.error.row + "c" + parsedCsv.error.col);   // S1.3：格式异常带具体行列，绝不进确认
           if (!parsedCsv.rows.length) return badInput("csv");
           const clean = la.sanitizeCsvRows(parsedCsv.rows);
           sanitizedCount = clean.count;

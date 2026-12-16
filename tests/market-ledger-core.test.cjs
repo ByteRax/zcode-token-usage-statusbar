@@ -47,7 +47,7 @@ function txOf(over) {
     portfolioId: "pf1",
     type: "BUY",
     tradeDate: "2026-01-05",
-    createdAt: "2026-01-05T10:00:00",
+    createdAt: "2026-01-05T10:00:00Z",
     currency: "CNY",
   }, over);
   const v = L.mktLedgerValidateTx(raw);
@@ -61,7 +61,7 @@ function tryTx(over) {
     portfolioId: "pf1",
     type: "BUY",
     tradeDate: "2026-01-05",
-    createdAt: "2026-01-05T10:00:00",
+    createdAt: "2026-01-05T10:00:00Z",
     currency: "CNY",
   }, over);
   return L.mktLedgerValidateTx(raw);
@@ -125,7 +125,7 @@ function baseDoc(over) {
     schema: L.LEDGER_SCHEMA_ID,
     version: L.LEDGER_SCHEMA_VERSION,
     revision: 7,
-    portfolios: [{ id: "pf1", name: "主力", baseCurrency: "CNY", createdAt: "2026-01-01T00:00:00", costingMethod: "WAC" }],
+    portfolios: [{ id: "pf1", name: "主力", baseCurrency: "CNY", createdAt: "2026-01-01T00:00:00Z", costingMethod: "WAC" }],
     transactions: [],
   }, over);
 }
@@ -164,16 +164,16 @@ test("[ML-SCHEMA-02] schema/version/revision 不符与非法 → 只读隔离标
 test("[ML-SCHEMA-03] 上限与重复：组合 ≤20、每组合流水 ≤10000、组合/流水 id 重复、孤儿流水、非 WAC", () => {
   const many = [];
   for (let i = 0; i < L.LEDGER_PORTFOLIOS_MAX + 1; i++) {
-    many.push({ id: "pf" + i, name: "p", baseCurrency: "CNY", createdAt: "2026-01-01", costingMethod: "WAC" });
+    many.push({ id: "pf" + i, name: "p", baseCurrency: "CNY", createdAt: "2026-01-01T00:00:00Z", costingMethod: "WAC" });
   }
   assert.equal(L.mktLedgerNormalizeDoc(baseDoc({ portfolios: many }), null).reason, "too-many-portfolios");
   assert.equal(L.mktLedgerNormalizeDoc(baseDoc({ portfolios: [baseDoc({}).portfolios[0], baseDoc({}).portfolios[0]] }), null).reason, "duplicate-portfolio");
-  assert.equal(L.mktLedgerNormalizeDoc(baseDoc({ portfolios: [{ id: "pf1", name: "主力", baseCurrency: "CNY", createdAt: "2026-01-01", costingMethod: "FIFO" }] }), null).reason, "unsupported-costing");
+  assert.equal(L.mktLedgerNormalizeDoc(baseDoc({ portfolios: [{ id: "pf1", name: "主力", baseCurrency: "CNY", createdAt: "2026-01-01T00:00:00Z", costingMethod: "FIFO" }] }), null).reason, "unsupported-costing");
 
   const cap = L.LEDGER_TX_MAX_PER_PORTFOLIO;
   const txs = [];
   for (let i = 0; i <= cap; i++) {
-    txs.push({ id: "f" + i, portfolioId: "pf1", type: "FEE", feeDecimal: "1", tradeDate: "2026-01-05", createdAt: "2026-01-05T10:00:00", currency: "CNY" });
+    txs.push({ id: "f" + i, portfolioId: "pf1", type: "FEE", feeDecimal: "1", tradeDate: "2026-01-05", createdAt: "2026-01-05T10:00:00Z", currency: "CNY" });
   }
   assert.equal(L.mktLedgerNormalizeDoc(baseDoc({ transactions: txs }), null).reason, "too-many-transactions");
   txs.pop();
@@ -184,7 +184,7 @@ test("[ML-SCHEMA-03] 上限与重复：组合 ≤20、每组合流水 ≤10000�
   assert.equal(L.mktLedgerNormalizeDoc(baseDoc({ transactions: dup }), null).reason, "duplicate-transaction");
   const orphan = txOf({ type: "FEE", feeDecimal: "1", instrumentId: null, portfolioId: "pfX" });
   assert.equal(L.mktLedgerNormalizeDoc(baseDoc({ transactions: [orphan] }), null).reason, "orphan-transaction");
-  const neg = { id: "n1", portfolioId: "pf1", type: "BUY", instrumentId: "equity:SZSE:000001", quantityDecimal: "-5", unitPriceDecimal: "10", tradeDate: "2026-01-05", createdAt: "2026-01-05T10:00:00", currency: "CNY" };
+  const neg = { id: "n1", portfolioId: "pf1", type: "BUY", instrumentId: "equity:SZSE:000001", quantityDecimal: "-5", unitPriceDecimal: "10", tradeDate: "2026-01-05", createdAt: "2026-01-05T10:00:00Z", currency: "CNY" };
   const bad = L.mktLedgerNormalizeDoc(baseDoc({ transactions: [neg] }), null);
   assert.equal(bad.quarantine, true);
   assert.ok(bad.reason.indexOf("transaction@0") === 0, "逐条校验失败 → 隔离并定位 " + bad.reason);
@@ -432,14 +432,14 @@ test("[ML-NEG-02] REVERSAL：镜像冲正精确复原（卖单冲正回滚已实
 
 test("[ML-NEG-03] REVERSAL 乱序导入：按 createdAt 稳定归序后 replay，与直接序逐字段一致", () => {
   const mk = (createdAt, over) => txOf(Object.assign({ createdAt: createdAt, tradeDate: createdAt.slice(0, 10) }, over));
-  const b = mk("2026-01-01T09:00:00", { type: "BUY", instrumentId: "equity:SZSE:000001", quantityDecimal: "100", unitPriceDecimal: "10", feeDecimal: "2" });
-  const s = mk("2026-01-02T09:00:00", { type: "SELL", instrumentId: "equity:SZSE:000001", quantityDecimal: "50", unitPriceDecimal: "13", feeDecimal: "1" });
+  const b = mk("2026-01-01T09:00:00Z", { type: "BUY", instrumentId: "equity:SZSE:000001", quantityDecimal: "100", unitPriceDecimal: "10", feeDecimal: "2" });
+  const s = mk("2026-01-02T09:00:00Z", { type: "SELL", instrumentId: "equity:SZSE:000001", quantityDecimal: "50", unitPriceDecimal: "13", feeDecimal: "1" });
   const state = L.mktLedgerCreateState();
   L.mktLedgerApplyTx(state, b);
   L.mktLedgerApplyTx(state, s);
   const eff = L.mktLedgerEffectsOf(state, s.id);
   const mv = L.mktLedgerReversalMirror(s, eff);
-  const rv = mk("2026-01-03T09:00:00", {
+  const rv = mk("2026-01-03T09:00:00Z", {
     type: "REVERSAL", supersedesId: s.id, instrumentId: s.instrumentId, currency: s.currency,
     quantityDecimal: mv.quantityDecimal, grossDecimal: mv.grossDecimal, feeDecimal: mv.feeDecimal,
   });
@@ -548,8 +548,8 @@ test("[ML-VAL-01] 估值：空仓满覆盖、非法价串、非正汇率、avgCo
 test("[ML-IMP-01] 导入预览：重复 id（批内/对既有）、负数与错币种拒绝、白名单字段归一", () => {
   const e1 = txOf({ type: "FEE", feeDecimal: "1", instrumentId: null });
   const i1 = txOf({ type: "BUY", instrumentId: "equity:SZSE:000001", quantityDecimal: "100", unitPriceDecimal: "10" });
-  const i2bad = { id: "i2", portfolioId: "pf1", type: "BUY", instrumentId: "equity:SZSE:000001", quantityDecimal: "-3", unitPriceDecimal: "10", tradeDate: "2026-01-05", createdAt: "2026-01-05T10:00:00", currency: "CNY" };
-  const i3dup = { id: e1.id, portfolioId: "pf1", type: "FEE", feeDecimal: "9", tradeDate: "2026-01-05", createdAt: "2026-01-05T10:00:00", currency: "CNY" };
+  const i2bad = { id: "i2", portfolioId: "pf1", type: "BUY", instrumentId: "equity:SZSE:000001", quantityDecimal: "-3", unitPriceDecimal: "10", tradeDate: "2026-01-05", createdAt: "2026-01-05T10:00:00Z", currency: "CNY" };
+  const i3dup = { id: e1.id, portfolioId: "pf1", type: "FEE", feeDecimal: "9", tradeDate: "2026-01-05", createdAt: "2026-01-05T10:00:00Z", currency: "CNY" };
   const pv = L.mktLedgerPreviewImport([e1.id, "other1"], [i1, i2bad, i3dup]);
   assert.equal(pv.valid, false);
   assert.equal(pv.duplicates.length, 1, "对既有流水重复");
@@ -685,7 +685,7 @@ test("[ML-PROP-01] property test：种子 20261216，200 事件流，增量 appl
     t.portfolioId = pick(PIDS);
     t.id = "g" + String(n).padStart(5, "0");
     t.tradeDate = "2026-0" + (1 + Math.floor(rnd() * 9)) + "-" + String(1 + Math.floor(rnd() * 28)).padStart(2, "0");
-    t.createdAt = "2026-12-16T10:00:00." + String(n).padStart(6, "0");
+    t.createdAt = "2026-12-16T10:00:00." + String(n % 1000).padStart(3, "0") + "Z";   // S1.2 严格 ISO-Z：毫秒精度单调递增
     if (rnd() < 0.7) t.fxRateDecimal = pick(FXS);
     const v = L.mktLedgerValidateTx(t);
     if (!v.ok) continue;                     // 生成器违规 → 不入流
@@ -710,4 +710,59 @@ test("[ML-PROP-01] property test：种子 20261216，200 事件流，增量 appl
   assert.deepEqual(reordered.map((t) => t.id), kept.map((t) => t.id), "createdAt 单调时归序还原原序");
   const rr = L.mktLedgerReplay(reordered, PROP_BASES);
   assert.equal(JSON.stringify(snapOf(rr.state)), JSON.stringify(replayed), "乱序导入按序 replay 一致");
+});
+
+/* ================================================================== 加固轮 S1 回归（日期/时间戳/CSV 严格/原型/消毒覆盖） */
+test("[ML-HARD-01] 日期真日历校验：非法月末/非闰年 2-29 拒、闰年 2-29 收；月份/日期越界拒（normalizeDoc 载体）", () => {
+  const mk = (d) => ({ schema: "raxbox.market.portfolio/1", version: 1, revision: 1,
+    portfolios: [{ id: "pf1", name: "x", baseCurrency: "CNY", createdAt: d, costingMethod: "WAC" }], transactions: [] });
+  assert.equal(L.mktLedgerNormalizeDoc(mk("2026-01-01T00:00:00Z"), null).ok, true, "合法基线");
+  assert.equal(L.mktLedgerNormalizeDoc(mk("2024-02-29T00:00:00Z"), null).ok, true, "闰年 2-29 收");
+  for (const bad of ["2026-02-30T00:00:00Z", "2025-02-29T00:00:00Z", "2026-04-31T00:00:00Z", "2026-13-01T00:00:00Z", "2026-00-10T00:00:00Z"]) {
+    assert.equal(L.mktLedgerNormalizeDoc(mk(bad), null).ok, false, bad + " → quarantine");
+  }
+});
+
+test("[ML-HARD-02] 时间戳严格 ISO-8601 UTC：无 Z/跨时区偏移/时区越界拒；毫秒变体收（validateTx 载体）", () => {
+  const mk = (createdAt) => ({ id: "h2", portfolioId: "pf1", type: "FEE", feeDecimal: "1", tradeDate: "2026-01-05", currency: "CNY", createdAt });
+  for (const bad of ["2026-01-05T10:00:00", "2026-01-05T10:00:00+08:00", "2026-01-05T24:00:00Z", "2026-01-05T10:60:00Z", "2026-01-05 10:00:00Z", "t1", ""]) {
+    assert.equal(L.mktLedgerValidateTx(mk(bad)).ok, false, JSON.stringify(bad) + " → invalid");
+  }
+  for (const good of ["2026-01-05T10:00:00Z", "2026-01-05T10:00:00.123Z", "2026-01-05T10:00:00.12Z"]) {
+    assert.equal(L.mktLedgerValidateTx(mk(good)).ok, true, JSON.stringify(good) + " → ok");
+  }
+});
+
+test("[ML-HARD-03] CSV 严格解析：未闭合引号/闭合后垃圾/重复表头/列数不一/空行全拒且带行列；合法 CRLF/BOM 仍收", () => {
+  const e = (t) => L.mktLedgerParseCsv(t).error;
+  const e1 = L.mktLedgerParseCsv("a,b\n\"x,y");
+  assert.deepEqual([e1.error.reason, e1.error.row], ["unclosed-quote", 2], "未闭合引号带行号");
+  assert.equal(e("a,\"b\"x\n").reason, "quote-after-close", "闭合引号后跟垃圾拒（静默拼接封口）");
+  const e2 = L.mktLedgerParseCsv("id,type\n1,BUY\r\nid,type\r\n2,SELL\n");
+  assert.deepEqual([e2.error.reason, e2.error.row], ["duplicate-header", 3], "重复表头带行号");
+  const e3 = L.mktLedgerParseCsv("a,b,c\n1,2\n");
+  assert.deepEqual([e3.error.reason, e3.error.row, e3.error.col], ["column-count", 2, 2], "列数不一带行列");
+  const e4 = L.mktLedgerParseCsv("a,b\n1,2\n\n3,4\n");
+  assert.equal(e4.error.reason, "empty-row", "中间空行拒");
+  assert.equal(L.mktLedgerParseCsv("a,b\r\n\"x\",\"y\"\r\n").rows.length, 2, "合法 CRLF 引号行照常收");
+  assert.equal(L.mktLedgerParseCsv("\uFEFFa,b\n1,2\n").rows.length, 2, "BOM 剥离不变");
+  assert.equal(L.mktLedgerParseCsv("a,b\n\"x\",\"y\"\n").rows.length, 2, "正常引号收");
+});
+
+test("[ML-HARD-04] 原型安全：JSON 导入带 __proto__/constructor/prototype 键 → 不污染、不回写；合法未知字段保留", () => {
+  const raw = JSON.parse('{"schema":"raxbox.market.portfolio/1","version":1,"revision":1,"portfolios":[],"transactions":[],"__proto__":{"polluted":true},"constructor":{"x":1},"prototype":{"y":1},"futureField":1}');
+  const r = L.mktLedgerNormalizeDoc(raw, null);
+  assert.equal(r.ok, true, "带危险键的合法文档不隔离");
+  assert.equal(Object.getPrototypeOf(r.doc), Object.prototype, "原型未被换");
+  assert.equal(r.doc.polluted, undefined, "污染载荷不落地");
+  assert.equal(r.doc.futureField, 1, "合法未知字段向前兼容保留");
+});
+
+test("[ML-HARD-05] 消毒前导空白覆盖：\" =cmd\" 转义；\" -5\"（前导空白负数十进制）不转义保往返", () => {
+  const s = L.mktLedgerSanitizeCsvRows([[" =cmd()", " -5", " 5", " -1+1|cmd"]]);
+  assert.equal(s.rows[0][0], "' =cmd()", "前导空白后公式 → 转义");
+  assert.equal(s.rows[0][1], " -5", "前导空白负数十进制不转义（往返保真）");
+  assert.equal(s.rows[0][2], " 5", "普通前导空白数字不动");
+  assert.equal(s.rows[0][3], " -1+1|cmd", "前导空白的 '-' 串是文本形态（Excel/LO 均不求值）不转义——转义反而破坏往返");
+  assert.equal(s.count, 1);
 });

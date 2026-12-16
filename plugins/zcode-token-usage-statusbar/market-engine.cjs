@@ -2817,7 +2817,32 @@ function mktLedgerDivRound(a, b) { return pfDivRound(a, b); }
  
 
 function lfIsId(s) { return typeof s === "string" && /^[0-9A-Za-z._-]{1,64}$/.test(s); }
-function lfIsDate(s) { return typeof s === "string" && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(s); }
+ 
+function lfIsDate(s) {
+  if (typeof s !== "string") return false;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1) return false;
+  const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  const dim = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1];
+  return d <= dim;
+}
+
+
+
+function lfIsTimestamp(s) {
+  if (typeof s !== "string") return false;
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,3})?Z$/.exec(s);
+  if (!m) return false;
+  if (!lfIsDate(m[1])) return false;
+  const hh = Number(m[2]);
+  const mi = Number(m[3]);
+  const ss = Number(m[4]);
+  return hh <= 23 && mi <= 59 && ss <= 59;
+}
 function lfIsShortStr(s, max) { return typeof s === "string" && s.length >= 1 && s.length <= max; }
 function lfIsCurrency(s) { return typeof s === "string" && /^[A-Za-z]{3}$/.test(s); }
 
@@ -2863,8 +2888,8 @@ function mktLedgerValidateTx(raw) {
   if (raw.effectiveDate != null && !lfIsDate(raw.effectiveDate)) {
     return { ok: false, code: "invalid-input", detail: "effectiveDate", txId: raw.id };
   }
-  if (!lfIsShortStr(raw.createdAt, 40)) return { ok: false, code: "invalid-input", detail: "createdAt", txId: raw.id };
-  if (raw.confirmedAt != null && !lfIsShortStr(raw.confirmedAt, 40)) {
+  if (!lfIsTimestamp(raw.createdAt)) return { ok: false, code: "invalid-input", detail: "createdAt", txId: raw.id };
+  if (raw.confirmedAt != null && !lfIsTimestamp(raw.confirmedAt)) {
     return { ok: false, code: "invalid-input", detail: "confirmedAt", txId: raw.id };
   }
   if (raw.fxDate != null && !lfIsDate(raw.fxDate)) {
@@ -3503,7 +3528,7 @@ function mktLedgerNormalizeDoc(raw, prevRevision) {
     pidSeen[p.id] = true;
     if (!lfIsShortStr(p.name, 24)) return { ok: false, quarantine: true, reason: "portfolio-field" };
     if (!lfIsCurrency(p.baseCurrency)) return { ok: false, quarantine: true, reason: "portfolio-field" };
-    if (!lfIsShortStr(p.createdAt, 40)) return { ok: false, quarantine: true, reason: "portfolio-field" };
+    if (!lfIsTimestamp(p.createdAt)) return { ok: false, quarantine: true, reason: "portfolio-field" };
     if (p.costingMethod !== "WAC") return { ok: false, quarantine: true, reason: "unsupported-costing" };
     const np = {
       id: p.id, name: p.name, baseCurrency: p.baseCurrency.toUpperCase(),
@@ -3538,11 +3563,16 @@ function mktLedgerNormalizeDoc(raw, prevRevision) {
   return { ok: true, doc: doc, counts: { portfolios: portfolios.length, transactions: transactions.length, perPortfolio: perPortfolio } };
 }
 
- 
+
+
+
+
+const LF_PROTO_KEYS = { __proto__: true, constructor: true, prototype: true };
 function lfKeepUnknown(norm, raw, known) {
   const keys = Object.keys(raw);
   for (let i = 0; i < keys.length; i++) {
     const k = keys[i];
+    if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
     if (mktIsOwn(known, k) == null && mktIsOwn(norm, k) == null) norm[k] = raw[k];
   }
 }
@@ -3601,6 +3631,8 @@ function mktLedgerImportSort(transactions) {
 
 
 
+
+
 function mktLedgerParseCsv(text) {
   if (typeof text !== "string") return { rows: [] };
   const s = text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text;
@@ -3608,17 +3640,42 @@ function mktLedgerParseCsv(text) {
   let row = [];
   let cell = "";
   let inQ = false;
+  let justClosed = false;   
+  let quoteRow = 0;
+  let quoteCol = 0;
   let dirty = false;
+  const fail = (r1, col, reason) => ({ rows: [], error: { row: r1, col: col, reason: reason } });
+  const closeRow = (r1) => {
+    row.push(cell);
+    cell = "";
+    if (rows.length === 0) { rows.push(row); row = []; return; }
+    if (row.length === 1 && row[0] === "") { row = []; return fail(r1, 0, "empty-row"); }
+    if (row.length !== rows[0].length) { const c = row.length; row = []; return fail(r1, c, "column-count"); }
+    if (row.join("\u0000") === rows[0].join("\u0000")) { row = []; return fail(r1, 0, "duplicate-header"); }
+    rows.push(row);
+    row = [];
+    dirty = false;
+  };
   for (let i = 0; i < s.length; i++) {
     const c = s.charAt(i);
+    const row1 = rows.length + 1;
     if (inQ) {
       if (c === "\"") {
-        if (s.charAt(i + 1) === "\"") { cell += "\""; i += 1; } else { inQ = false; }
+        if (s.charAt(i + 1) === "\"") { cell += "\""; i += 1; } else { inQ = false; justClosed = true; }
       } else {
         cell += c;
       }
-    } else if (c === "\"") {
+      continue;
+    }
+    if (justClosed) {
+      if (c !== "," && c !== "\n" && c !== "\r") return fail(row1, row.length, "quote-after-close");
+      justClosed = false;   
+    }
+    if (c === "\"") {
+      if (cell !== "") return fail(row1, row.length, "quote-after-text");
       inQ = true;
+      quoteRow = row1;
+      quoteCol = row.length;
       dirty = true;
     } else if (c === ",") {
       row.push(cell);
@@ -3626,17 +3683,22 @@ function mktLedgerParseCsv(text) {
       dirty = true;
     } else if (c === "\n" || c === "\r") {
       if (c === "\r" && s.charAt(i + 1) === "\n") i += 1;
-      row.push(cell);
-      rows.push(row);
-      row = [];
-      cell = "";
-      dirty = false;
+      const r = closeRow(row1);
+      if (r && r.error) return r;
     } else {
       cell += c;
       dirty = true;
     }
   }
-  if (dirty || row.length > 0) { row.push(cell); rows.push(row); }
+  if (inQ) return fail(quoteRow, quoteCol, "unclosed-quote");
+  if (dirty || row.length > 0) {
+    row.push(cell);   
+    if (rows.length > 0) {
+      if (row.length !== rows[0].length) return fail(rows.length + 1, row.length - 1, "column-count");
+      if (row.join("\u0000") === rows[0].join("\u0000")) return fail(rows.length + 1, 0, "duplicate-header");
+    }
+    rows.push(row);
+  }
   return { rows: rows };
 }
 
@@ -3650,9 +3712,16 @@ function mktLedgerSanitizeCsvRows(rows) {
       const c = cell == null ? "" : String(cell);
       if (c.length === 0) return c;
       const ch = c.charAt(0);
-       
+      
+
+
+      let first = ch;
+      let k = 0;
+      while (k < c.length && (c.charAt(k) === " " || c.charAt(k) === "\t")) k += 1;
+      first = k < c.length ? c.charAt(k) : "";
       const dangerous = ch === "=" || ch === "+" || ch === "@" || ch === "\t"
-        || (ch === "-" && !/^-?(0|[1-9]\d*)(\.\d{1,8})?$/.test(c));
+        || (ch === "-" && !/^-?(0|[1-9]\d*)(\.\d{1,8})?$/.test(c))
+        || (k > 0 && (first === "=" || first === "+" || first === "@"));
       if (dangerous) {
         sanitized.push({ row: ri, col: ci });
         return "'" + c;

@@ -380,12 +380,12 @@ test("[LM-11] 导入：json 白名单＋批内/对既有重复检测＋整批单
     const pv0 = await act({ action: "ledger.transaction.preview", portfolioId: pf.id, tx: buyTx() });
     await act({ action: "ledger.transaction.confirm", token: pv0.data.token, expectedRevision: pf.revision });
     const mk = (id, over) => Object.assign({ id, type: "BUY", instrumentId: "fund:CN:000002", tradeDate: "2026-12-01",
-      quantityDecimal: "10", unitPriceDecimal: "2", currency: "CNY", createdAt: "2026-12-01T09:00:00" }, over || {});
+      quantityDecimal: "10", unitPriceDecimal: "2", currency: "CNY", createdAt: "2026-12-01T09:00:00Z" }, over || {});
     const json = JSON.stringify([
       mk("imp-001"),
       mk("imp-002", { type: "MERGE" }),   // 不支持类型 → rejected
       mk("imp-001"),                       // 批内重复
-      mk("imp-003", { id: "tx-" + "x".repeat(3), createdAt: "2025-01-01T00:00:00" }),   // 合法（乱序 createdAt）
+      mk("imp-003", { id: "tx-" + "x".repeat(3), createdAt: "2025-01-01T00:00:00Z" }),   // 合法（乱序 createdAt）
     ]);
     const pv = await act({ action: "ledger.import.preview", portfolioId: pf.id, json });
     assert.equal(pv.ok, true, JSON.stringify(pv.error || ""));
@@ -404,9 +404,9 @@ test("[LM-11] 导入：json 白名单＋批内/对既有重复检测＋整批单
     const csvHeader = "id,type,instrumentId,tradeDate,quantityDecimal,unitPriceDecimal,currency,createdAt,portfolioId";
     const csv = [
       csvHeader,
-      `imp-c1,BUY,fund:CN:000003,2026-12-02,5,3,CNY,2026-12-02T09:00:00,${pf.id}`,
-      `imp-c2,BUY,=SUM(A1:A2),2026-12-03,5,3,CNY,2026-12-03T09:00:00,${pf.id}`,   // 公式前缀 → 消毒（进 rejected）
-      `imp-c3,BUY,fund:CN:000003,2026-12-04,5,3,CNY,2026-12-04T09:00:00,pf-other`,   // 跨组合行 → rejected
+      `imp-c1,BUY,fund:CN:000003,2026-12-02,5,3,CNY,2026-12-02T09:00:00Z,${pf.id}`,
+      `imp-c2,BUY,=SUM(A1:A2),2026-12-03,5,3,CNY,2026-12-03T09:00:00Z,${pf.id}`,   // 公式前缀 → 消毒（进 rejected）
+      `imp-c3,BUY,fund:CN:000003,2026-12-04,5,3,CNY,2026-12-04T09:00:00Z,pf-other`,   // 跨组合行 → rejected
     ].join("\r\n");
     const pvCsv = await act({ action: "ledger.import.preview", portfolioId: pf.id, csv });
     assert.equal(pvCsv.ok, true, JSON.stringify(pvCsv.error || ""));

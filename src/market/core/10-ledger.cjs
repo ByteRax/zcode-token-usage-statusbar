@@ -143,7 +143,32 @@ function mktLedgerDivRound(a, b) { return pfDivRound(a, b); }
 /* ------------------------------------------------------- 校验辅助 */
 
 function lfIsId(s) { return typeof s === "string" && /^[0-9A-Za-z._-]{1,64}$/.test(s); }
-function lfIsDate(s) { return typeof s === "string" && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(s); }
+/* S1.1（加固轮）：真日历校验——正则只管形状，2026-02-30 / 2025-02-29 这类非法月末必须在这里拦下。 */
+function lfIsDate(s) {
+  if (typeof s !== "string") return false;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1) return false;
+  const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  const dim = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1];
+  return d <= dim;
+}
+/* S1.2（加固轮）：时间戳严格 ISO-8601 UTC（YYYY-MM-DDTHH:MM:SS[.mmm]Z）——挂载唯一写入方是
+ * toISOString()（恒 Z 结尾），真实账本全兼容；无 Z 的 naive 串与跨Offset 串会让 importSort 的
+ * 字典序比较失去时序含义，一律拒。日期段过 lfIsDate，时段 0-23/0-59/0-59。 */
+function lfIsTimestamp(s) {
+  if (typeof s !== "string") return false;
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,3})?Z$/.exec(s);
+  if (!m) return false;
+  if (!lfIsDate(m[1])) return false;
+  const hh = Number(m[2]);
+  const mi = Number(m[3]);
+  const ss = Number(m[4]);
+  return hh <= 23 && mi <= 59 && ss <= 59;
+}
 function lfIsShortStr(s, max) { return typeof s === "string" && s.length >= 1 && s.length <= max; }
 function lfIsCurrency(s) { return typeof s === "string" && /^[A-Za-z]{3}$/.test(s); }
 
@@ -189,8 +214,8 @@ function mktLedgerValidateTx(raw) {
   if (raw.effectiveDate != null && !lfIsDate(raw.effectiveDate)) {
     return { ok: false, code: "invalid-input", detail: "effectiveDate", txId: raw.id };
   }
-  if (!lfIsShortStr(raw.createdAt, 40)) return { ok: false, code: "invalid-input", detail: "createdAt", txId: raw.id };
-  if (raw.confirmedAt != null && !lfIsShortStr(raw.confirmedAt, 40)) {
+  if (!lfIsTimestamp(raw.createdAt)) return { ok: false, code: "invalid-input", detail: "createdAt", txId: raw.id };
+  if (raw.confirmedAt != null && !lfIsTimestamp(raw.confirmedAt)) {
     return { ok: false, code: "invalid-input", detail: "confirmedAt", txId: raw.id };
   }
   if (raw.fxDate != null && !lfIsDate(raw.fxDate)) {
@@ -829,7 +854,7 @@ function mktLedgerNormalizeDoc(raw, prevRevision) {
     pidSeen[p.id] = true;
     if (!lfIsShortStr(p.name, 24)) return { ok: false, quarantine: true, reason: "portfolio-field" };
     if (!lfIsCurrency(p.baseCurrency)) return { ok: false, quarantine: true, reason: "portfolio-field" };
-    if (!lfIsShortStr(p.createdAt, 40)) return { ok: false, quarantine: true, reason: "portfolio-field" };
+    if (!lfIsTimestamp(p.createdAt)) return { ok: false, quarantine: true, reason: "portfolio-field" };
     if (p.costingMethod !== "WAC") return { ok: false, quarantine: true, reason: "unsupported-costing" };
     const np = {
       id: p.id, name: p.name, baseCurrency: p.baseCurrency.toUpperCase(),
@@ -864,11 +889,16 @@ function mktLedgerNormalizeDoc(raw, prevRevision) {
   return { ok: true, doc: doc, counts: { portfolios: portfolios.length, transactions: transactions.length, perPortfolio: perPortfolio } };
 }
 
-/* 把 raw 上不属于已知白名单的自有键原样拷到 norm（未知未来字段回写不丢）。 */
+/* 把 raw 上不属于已知白名单的自有键原样拷到 norm（未知未来字段回写不丢）。
+ * S1.4（加固轮）：JSON.parse 会把 "__proto__" 造成自有键——直接 norm[k]=raw[k] 会触发原型 setter
+ * 把整份账本对象的原型换掉（D-审计实证 prototype poisoned）。危险键一律丢弃：合法 JSON 语义里
+ * 这三个名字不可能是有意义的业务字段。 */
+const LF_PROTO_KEYS = { __proto__: true, constructor: true, prototype: true };
 function lfKeepUnknown(norm, raw, known) {
   const keys = Object.keys(raw);
   for (let i = 0; i < keys.length; i++) {
     const k = keys[i];
+    if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
     if (mktIsOwn(known, k) == null && mktIsOwn(norm, k) == null) norm[k] = raw[k];
   }
 }
@@ -925,7 +955,9 @@ function mktLedgerImportSort(transactions) {
   return idx.map(function (p) { return p[0]; });
 }
 
-/* CSV 解析（最小 RFC4180 口径）：逗号分隔、双引号包裹、"" 转义、CRLF/LF/CR 换行、BOM 剥离。
+/* CSV 解析（严格 RFC4180，加固轮 S1.3）：逗号分隔、双引号包裹、"" 转义、CRLF/LF/CR 换行、BOM 剥离。
+ * 严格性：未闭合引号 / 闭合引号后跟非法字符 / 重复表头 / 数据行列数与表头不一致 → 返回
+ * { error:{ row, col, reason } }（row 从 1 起、col 为格下标从 0 起；格式异常绝不进入确认入账）。
  * 只切格子不做列映射——列→字段映射是挂载层职责（契约未冻结列序，不猜）。 */
 function mktLedgerParseCsv(text) {
   if (typeof text !== "string") return { rows: [] };
@@ -934,17 +966,42 @@ function mktLedgerParseCsv(text) {
   let row = [];
   let cell = "";
   let inQ = false;
+  let justClosed = false;   // S1.3：闭合引号后下一个字符只允许 , 换行 或 EOF——否则静默拼接（"b"x → bx）
+  let quoteRow = 0;
+  let quoteCol = 0;
   let dirty = false;
+  const fail = (r1, col, reason) => ({ rows: [], error: { row: r1, col: col, reason: reason } });
+  const closeRow = (r1) => {
+    row.push(cell);
+    cell = "";
+    if (rows.length === 0) { rows.push(row); row = []; return; }
+    if (row.length === 1 && row[0] === "") { row = []; return fail(r1, 0, "empty-row"); }
+    if (row.length !== rows[0].length) { const c = row.length; row = []; return fail(r1, c, "column-count"); }
+    if (row.join("\u0000") === rows[0].join("\u0000")) { row = []; return fail(r1, 0, "duplicate-header"); }
+    rows.push(row);
+    row = [];
+    dirty = false;
+  };
   for (let i = 0; i < s.length; i++) {
     const c = s.charAt(i);
+    const row1 = rows.length + 1;
     if (inQ) {
       if (c === "\"") {
-        if (s.charAt(i + 1) === "\"") { cell += "\""; i += 1; } else { inQ = false; }
+        if (s.charAt(i + 1) === "\"") { cell += "\""; i += 1; } else { inQ = false; justClosed = true; }
       } else {
         cell += c;
       }
-    } else if (c === "\"") {
+      continue;
+    }
+    if (justClosed) {
+      if (c !== "," && c !== "\n" && c !== "\r") return fail(row1, row.length, "quote-after-close");
+      justClosed = false;   // 分隔符：落到下方正常分隔/收行分支
+    }
+    if (c === "\"") {
+      if (cell !== "") return fail(row1, row.length, "quote-after-text");
       inQ = true;
+      quoteRow = row1;
+      quoteCol = row.length;
       dirty = true;
     } else if (c === ",") {
       row.push(cell);
@@ -952,17 +1009,22 @@ function mktLedgerParseCsv(text) {
       dirty = true;
     } else if (c === "\n" || c === "\r") {
       if (c === "\r" && s.charAt(i + 1) === "\n") i += 1;
-      row.push(cell);
-      rows.push(row);
-      row = [];
-      cell = "";
-      dirty = false;
+      const r = closeRow(row1);
+      if (r && r.error) return r;
     } else {
       cell += c;
       dirty = true;
     }
   }
-  if (dirty || row.length > 0) { row.push(cell); rows.push(row); }
+  if (inQ) return fail(quoteRow, quoteCol, "unclosed-quote");
+  if (dirty || row.length > 0) {
+    row.push(cell);   // 先收尾格再比列数（加固轮自审修正：先比后收会差一列）
+    if (rows.length > 0) {
+      if (row.length !== rows[0].length) return fail(rows.length + 1, row.length - 1, "column-count");
+      if (row.join("\u0000") === rows[0].join("\u0000")) return fail(rows.length + 1, 0, "duplicate-header");
+    }
+    rows.push(row);
+  }
   return { rows: rows };
 }
 
@@ -976,9 +1038,16 @@ function mktLedgerSanitizeCsvRows(rows) {
       const c = cell == null ? "" : String(cell);
       if (c.length === 0) return c;
       const ch = c.charAt(0);
-      /* '-' 仅在非合法十进制时转义：REVERSAL 镜像金额是合法负数十进制，往返不得损坏（R2-A09 必改对称性）。 */
+      /* '-' 仅在非合法十进制时转义：REVERSAL 镜像金额是合法负数十进制，往返不得损坏（R2-A09 必改对称性）。
+       * S1.5（加固轮）：跳过前导空白再看首字符——个别表格解释器会 trim 后求值；'-' 不走 trim 路径
+       * （带前导空白的负数不是公式形态，转义反而破坏往返）。 */
+      let first = ch;
+      let k = 0;
+      while (k < c.length && (c.charAt(k) === " " || c.charAt(k) === "\t")) k += 1;
+      first = k < c.length ? c.charAt(k) : "";
       const dangerous = ch === "=" || ch === "+" || ch === "@" || ch === "\t"
-        || (ch === "-" && !/^-?(0|[1-9]\d*)(\.\d{1,8})?$/.test(c));
+        || (ch === "-" && !/^-?(0|[1-9]\d*)(\.\d{1,8})?$/.test(c))
+        || (k > 0 && (first === "=" || first === "+" || first === "@"));
       if (dangerous) {
         sanitized.push({ row: ri, col: ci });
         return "'" + c;
