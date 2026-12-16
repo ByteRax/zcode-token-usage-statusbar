@@ -86,8 +86,8 @@ def userscript_rejects(testcase, code, expected=US_OVERLAY):
     return str(ctx.exception)
 
 
-@NEED_NODE
 class VerifyJsTransformTests(unittest.TestCase):
+    @NEED_NODE
     def test_fixed_cases_pass(self):
         results = vjt.verify_jobs(jobs_from(FIXED_CASES))
         for result in results:
@@ -95,6 +95,7 @@ class VerifyJsTransformTests(unittest.TestCase):
                 self.assertTrue(result["ok"], result.get("error"))
                 self.assertTrue(all(result["checks"].values()), result["checks"])
 
+    @NEED_NODE
     def test_residual_lexer_ambiguity_is_caught(self):
         results = vjt.verify_jobs(jobs_from(RESIDUAL_CASES))
         for result in results:
@@ -102,6 +103,7 @@ class VerifyJsTransformTests(unittest.TestCase):
                 self.assertFalse(result["ok"], "已知歧义族必须被裁判咬死")
                 self.assertIn("reconstruct", result.get("error", "") + str(result.get("checks")))
 
+    @NEED_NODE
     def test_hand_corrupted_string_content_is_caught(self):
         # 不依赖词法器现状的手工坏产物：字符串内容 "x/y/*z*/" 被改成 "x/y "。
         original = 'var q = {valueOf(){return 8;}} / 2, m = "x/y/*z*/";'
@@ -111,6 +113,7 @@ class VerifyJsTransformTests(unittest.TestCase):
         self.assertFalse(results[0]["ok"])
         self.assertIn("reconstruct mismatch at byte", results[0]["error"])
 
+    @NEED_NODE
     def test_legal_and_ledger_comments_keep_policy(self):
         # F07（2026-12-15 三轮）：行式 //! / // @license / // @preserve / SPDX 与块式法律注释都保留；
         # # 与 ! 只认紧跟 // 的指令形态（//#、//!）——`// #236` 这类 issue 编号注释不保留（puller 实测误留）。
@@ -134,6 +137,7 @@ class VerifyJsTransformTests(unittest.TestCase):
         for token in ("drop-I", "drop-J", "issue-note"):
             self.assertNotIn(token, kept)
 
+    @NEED_NODE
     def test_crlf_merge_line_number_contract(self):
         # F06 最小反例：被普通字符隔开的 \r 与 \n 不得合并成 CRLF——用例若用旧实现（拼接字符），
         # var b 的行号会整体前移一位。裁判的行号向量来自 acorn Token 偏移，独立于两侧替换实现。
@@ -147,6 +151,7 @@ class VerifyJsTransformTests(unittest.TestCase):
         self.assertFalse(bad["ok"])
         self.assertFalse(bad["checks"].get("lineNumbersEqual", True))
 
+    @NEED_NODE
     def test_hashbang_products_verify(self):
         # acorn 把首行 #! 当行注释上报（text 不含 #! 前缀）：裁判必须保留它，与词法器同 policy。
         source = "#!/usr/bin/env node\nvar q = 1; // drop\n"
@@ -154,6 +159,7 @@ class VerifyJsTransformTests(unittest.TestCase):
         self.assertTrue(result["ok"], result.get("error"))
         self.assertTrue(strip(source).startswith("#!/usr/bin/env node"))
 
+    @NEED_NODE
     def test_overlong_ledger_line_policy_is_mirrored(self):
         # 词法器对台账行前缀有 160 字符哨兵（超长不保留，tests/test_js_strip_comments.py 钉过）：
         # 裁判的重述必须同源，否则超长台账行的产物会被误杀。
@@ -161,6 +167,7 @@ class VerifyJsTransformTests(unittest.TestCase):
         result = vjt.verify_jobs([{"label": "ledger-long", "original": source, "stripped": strip(source)}])[0]
         self.assertTrue(result["ok"], result.get("error"))
 
+    @NEED_NODE
     def test_ledger_comment_after_block_with_newline_stays_green(self):
         # 2.3-rt3 P1：块注释含换行（替身串 '\n'.repeat(units)）后 lineText 必须重置——
         # 否则换行前旧行尾（形如台账行）会被流式判定误当台账前缀造成 false-FAIL
@@ -169,18 +176,21 @@ class VerifyJsTransformTests(unittest.TestCase):
         results = vjt.verify_jobs(jobs)
         self.assertTrue(results[0]["ok"], results[0].get("error"))
 
+    @NEED_NODE
     def test_ledger_prefix_judged_on_replaced_output(self):
         # 同行先有块注释再出现台账行：两边都按「已替换输出」的行前缀判定（替换物算进前缀）。
         source = '/*a*/ var VERSION = "1"; // L\n'
         result = vjt.verify_jobs([{"label": "ledger-prefix", "original": source, "stripped": strip(source)}])[0]
         self.assertTrue(result["ok"], result.get("error"))
 
+    @NEED_NODE
     def test_policy_drift_fails_even_without_corruption(self):
         # 裁判独立重述保留策略：转换器若开始删法律注释（或保留更多），重构校验立刻不匹配。
         jobs = [{"label": "over-strip", "original": "/*! banner */ var a = 1;",
                  "stripped": "  var a = 1;"}]
         self.assertFalse(vjt.verify_jobs(jobs)[0]["ok"])
 
+    @NEED_NODE
     def test_all_six_products_pass_verification(self):
         # §9.5：六个产物逐一验证，禁止用 overlay 的结果代替其它产物。这是转换层的产物级回归。
         jobs, results = vjt.verify_products(ROOT)
@@ -205,6 +215,7 @@ class VerifyJsTransformTests(unittest.TestCase):
             with self.assertRaises(vjt.VerificationError):
                 vjt.verify_jobs(jobs_from({"tiny": "var a = 1; // c"}))
 
+    @NEED_NODE
     def test_userscript_overlay_declaration_is_pinned(self):
         # F04/§12.2：acorn 定位真实 OVERLAY_CODE——正确字面量出现在注释/别的变量里不算，
         # 重复声明、重赋值、解码值不一致全部 fail-closed。
@@ -244,6 +255,7 @@ class VerifyJsTransformTests(unittest.TestCase):
                     tricky_overlay.encode())])
         self.assertTrue(result[0]["ok"] and result[0]["decodedMatches"])
 
+    @NEED_NODE
     def test_userscript_binding_rewrites_and_shadows_are_fail_closed(self):
         # R05 反例一/六＋缺口三/四/五：解构赋值改写绑定、解构声明、参数/catch 解构遮蔽、
         # 函数与类表达式名、for-in/of 左侧目标、let/const 形态、死代码声明——全部必须红。
@@ -271,6 +283,7 @@ class VerifyJsTransformTests(unittest.TestCase):
             with self.subTest(label):
                 self.assertTrue(userscript_rejects(self, code))
 
+    @NEED_NODE
     def test_userscript_property_keys_do_not_count_as_consumption(self):
         # R05 反例二：{OVERLAY_CODE: …} 的 Key 与 obj.OVERLAY_CODE 的非计算属性既不是
         # 声明也不是消费——只有声明＋属性键时必须红（旧实现会把 Key 抵扣成消费），
@@ -289,6 +302,7 @@ class VerifyJsTransformTests(unittest.TestCase):
             decl + "class A { OVERLAY_CODE() {} m() { use(OVERLAY_CODE); } } new A().m();\n")["ok"],
             "类方法体内的消费必须计入")
 
+    @NEED_NODE
     def test_userscript_literal_in_comments_or_decoys_without_consumption_is_red(self):
         # R05 反例三：正确字面量出现在注释/无关函数的返回值/别的字符串里、全树没有
         # 真实声明与消费 → 红。字面量「出现过」不构成任何一环。
@@ -297,12 +311,14 @@ class VerifyJsTransformTests(unittest.TestCase):
         self.assertTrue(userscript_rejects(self, decoy))
         self.assertTrue(userscript_rejects(self, 'var OTHER = ' + userscript_literal() + ';\n'))
 
+    @NEED_NODE
     def test_userscript_injection_reading_other_variable_is_red(self):
         # R05 反例四：注入位置读的是别的变量，OVERLAY_CODE 只是死存储 → 红。
         decl = userscript_declaration()
         self.assertTrue(userscript_rejects(self, decl + "script.textContent = OTHER_CODE;\n"))
         self.assertTrue(userscript_rejects(self, decl + "script.textContent = window.__payload;\n"))
 
+    @NEED_NODE
     def test_userscript_unreachable_consumption_is_not_counted(self):
         # R05 缺口六：return（含裸块内 return）之后的同层语句、恒假字面量分支
         # （if/while/for）里的引用不构成消费；引用先于声明同样不构成消费
@@ -324,6 +340,7 @@ class VerifyJsTransformTests(unittest.TestCase):
         # 对照：恒真分支里的消费是真实可达消费
         self.assertTrue(userscript_result(decl + "if (true) { use(OVERLAY_CODE); }\n")["ok"])
 
+    @NEED_NODE
     def test_real_built_variants_bind_their_own_frozen_overlay_separately(self):
         # R05 反例五：正式版与调试版对各自冻结的 overlay 分别验证——两个都对必须绿，
         # 一个对一个错必须红（调试版拿到正式版的错误期望值时必须失败）。
