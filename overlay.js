@@ -1759,6 +1759,8 @@
       if (!d) return;
     }
     state.data = d;
+     
+    try { if (typeof zuQarFrameWake === "function") zuQarFrameWake(); } catch (e) { }
     for (var i = 0; i < instances.length; i++) {
       try { instances[i].render(d); } catch (e) { FATAL.updateErr = String((e && e.stack) || e); }
     }
@@ -43490,6 +43492,38 @@ var zuPetCompanion = (function () {
     }, ZU_QR_SETTLE_MS);
     if (zuQarWakeT && typeof zuQarWakeT.unref === "function") zuQarWakeT.unref();
   }
+  
+
+
+
+
+
+  var zuQarFrameSig = null;
+  function zuQarFrameWake() {
+    if (stale() || !zuQarEntries.length || !zuQarEnabled()) return;
+    var sources = null, sig = "";
+    try { sources = state && state.data && state.data.quota ? state.data.quota.sources : null; } catch (e) { return; }
+    if (sources && typeof sources === "object") {
+      var ids = Object.keys(sources).sort(), i, id, sv, win;
+      for (i = 0; i < ids.length; i++) {
+        id = ids[i]; sv = sources[id];
+        win = sv && sv.windows && sv.windows.fiveHour;
+        sig += id + ":" + (sv && sv.status ? sv.status : "") + ":" + (sv && sv.stale ? 1 : 0) + ":" +
+          zuQarWinAt(win) + ":" + (win && typeof win.percent === "number" && isFinite(win.percent) ? win.percent : "") + ";";
+      }
+    }
+    if (sig === zuQarFrameSig) return;
+    zuQarFrameSig = sig;
+    var now = Date.now(), wake = false, entry;
+    for (i = 0; i < zuQarEntries.length; i++) {
+      entry = zuQarEntries[i];
+      if (entry.st !== "armed" || entry.sending || entry.earlyDone) continue;
+      if (now - entry.recordedAt < ZU_QR_EARLY_MS) continue;   
+      entry.earlyNext = 0;
+      wake = true;
+    }
+    if (wake) zuQarSettle();
+  }
    
   function zuQarAdopt(entry) {
     for (var i = 0; i < zuQarMirror.length; i++) {
@@ -71673,7 +71707,7 @@ function zuThemeStatsQueue(client, cryptoApi, clock) {
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v802";   // v801 old → v802 new（SnowTale 首份配置落地广播就绪跃迁，themeCapabilityChanged 轻量重同步已打开的面板——修复重启后首次打开设置面板「应用主题」按钮恒灰无法启用）
+    var VERSION = "v804";   // v802 old → v804 new（限额恢复自动续跑事件唤醒：额度窗口签名变化即清早发档位 200ms 内复查，免等 2 分钟整档——12-16 真机恢复确认后白等一档被用户当成没续跑；v803 由 LeekFund 线占用，本线按台账规矩顺延）
     
 
 
