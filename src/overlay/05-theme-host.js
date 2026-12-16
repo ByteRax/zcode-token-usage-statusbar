@@ -324,6 +324,16 @@ function zuThemeHostSnapshot(observation) {
   if (!combined.length) return fail("no_surface");
   var kindOrder = { ledge: 0, capsule: 1, floor: 2 };
   combined.sort(function (a, b) { return (kindOrder[a.kind] !== undefined ? kindOrder[a.kind] : 2) - (kindOrder[b.kind] !== undefined ? kindOrder[b.kind] : 2); });
+  /* Capsule micro-surfaces are decorative snow caps: under region-budget pressure they yield
+   * first (keep the first 6) so every pane's structural ledge and ground stay inside the slice. */
+  if (combined.length > 16) {
+    var capsuleKept = 0, keptRegions = [];
+    for (var ki = 0; ki < combined.length; ki++) {
+      if (combined[ki].kind === "capsule" && ++capsuleKept > 6) continue;
+      keptRegions.push(combined[ki]);
+    }
+    combined = keptRegions;
+  }
   /* 4 panes x (ground + composer + capsule) + sidebar + slack; never silently overwrite a real
    * pane surface with the optional sidebar region. */
   var maxRegions = hasLayered ? 16 : 4;
@@ -402,9 +412,14 @@ function zuThemeCreateHostReader(opts) {
           style.contentVisibility === "hidden" || style.contentVisibility === "auto")) visibleOk = false;
       if (visibleOk && style && style.clipPath && style.clipPath !== "none" && !zuThemeClipLeavesArea(style.clipPath, parent)) visibleOk = false;
       if (clipX || clipY) {
-        var box = parent.getBoundingClientRect();
-        if (clipX) { left = Math.max(left, box.left); right = Math.min(right, box.left + box.width); }
-        if (clipY) { top = Math.max(top, box.top); bottom = Math.min(bottom, box.top + box.height); }
+        /* display:contents generates no box (getBoundingClientRect 0x0) and clips nothing even
+         * when overflow is specified — the plugin's .zu-caps/.zu-main wrappers are exactly that
+         * shape; intersecting with their empty box zeroed real chips out of every surface. */
+        if (style.display !== "contents") {
+          var box = parent.getBoundingClientRect();
+          if (clipX) { left = Math.max(left, box.left); right = Math.min(right, box.left + box.width); }
+          if (clipY) { top = Math.max(top, box.top); bottom = Math.min(bottom, box.top + box.height); }
+        }
       }
       parent = parent.parentElement;
     }
@@ -477,7 +492,7 @@ function zuThemeCreateHostReader(opts) {
           var box = rect(card), leftEdge = Math.max(area.x, box.x), rightEdge = Math.min(area.x + area.width, box.x + box.width);
           var cardStyle = typeof win.getComputedStyle === "function" ? win.getComputedStyle(card) : null;
           var cardRadii = zuThemeParseRadii(cardStyle, box.width, box.height);
-          var capsules = composer.querySelectorAll('[data-testid="composer-status-row"] [data-status-capsule],[data-testid="v4-queue"]');
+          var capsules = composer.querySelectorAll('[data-testid="composer-status-row"] [data-status-capsule],[data-testid="composer-status-row"] .zu-caps [data-zu-key],[data-testid="v4-queue"]');
           if (capsules.length > 32) return fail("no_surface");
           var composerOccluders = [], capsuleEntries = [], minCapTop = box.y;
           for (var c = 0; c < capsules.length; c++) {
@@ -487,15 +502,19 @@ function zuThemeCreateHostReader(opts) {
             var capStyle = typeof win.getComputedStyle === "function" ? win.getComputedStyle(capsules[c]) : null;
             var capRadii = zuThemeParseRadii(capStyle, cap.width, cap.height);
             var capId = typeof capsules[c].getAttribute === "function" ? capsules[c].getAttribute("data-status-capsule") : null;
+            var zuKey = !capId && typeof capsules[c].getAttribute === "function" ? capsules[c].getAttribute("data-zu-key") : null;
             if (hardZones.length >= HARD_ZONE_CAP) return fail("no_surface");   /* 胶囊将失去硬保护：fail closed */
             hardZones.push(cap);
-            composerOccluders.push({ role: capId ? ("capsule." + capId) : "queue", x: cap.x, y: cap.y, width: cap.width, height: cap.height, radii: capRadii });
+            composerOccluders.push({ role: capId ? ("capsule." + capId) : (zuKey ? "capsule.zu." + zuKey : "queue"), x: cap.x, y: cap.y, width: cap.width, height: cap.height, radii: capRadii });
             if (cap.y < minCapTop) minCapTop = cap.y;
-            /* Register independent micro-surface for genuine Git status capsule (not status row or message card). */
-            if (capId === "git") {
+            /* Register an independent micro-surface for every chip-sized status capsule — host
+             * pills and the plugin's own stat chips alike get the Git-capsule treatment: a snow
+             * cap on the pill top plus the Composer drift capped to the gap beneath, so no chip
+             * is buried. Cards and oversized containers stay out via the chip bounds. */
+            if (cap.height <= 64 && cap.width >= 24 && cap.width <= 480) {
               if (!ids.has(capsules[c])) { ids.set(capsules[c], ++nextId); tracked.push(capsules[c]); }
               seen.push(capsules[c]);
-              capsuleEntries.push({ el: capsules[c], rect: cap, radii: capRadii, id: capId });
+              capsuleEntries.push({ el: capsules[c], rect: cap, radii: capRadii, id: capId || (zuKey ? "zu." + zuKey : "queue") });
             }
           }
           var limit = bounds.x + bounds.width - 16, base = Math.min(bounds.y + bounds.height, win.innerHeight);

@@ -1193,7 +1193,7 @@ test("host reader samples anchored DOM only when the view gate is verified", () 
   assert.equal(reader.read().reason, "no_surface");
 });
 
-test("workspace exposes continuous Ground, continuous Composer and independent Git Capsule surfaces", () => {
+test("workspace exposes continuous Ground, continuous Composer and independent chip Capsule surfaces", () => {
   function element(left, top, width, height, attrs = {}) {
     return { isConnected: true, closest: () => null, getAttribute: k => attrs[k] || null, getBoundingClientRect: () => ({ left, top, width, height }) };
   }
@@ -1211,15 +1211,19 @@ test("workspace exposes continuous Ground, continuous Composer and independent G
   const reader = core.zuThemeCreateHostReader({ document, window, readGate: () => gate });
   const surfaces = reader.read().snapshot.surfaces;
   const composer = surfaces.find(s => s.role === "composer");
-  const capsule = surfaces.find(s => s.role === "capsule");
+  const capsules = surfaces.filter(s => s.role === "capsule");
   const ground = surfaces.find(s => s.role === "ground");
-  assert.ok(composer && capsule && ground, "all three independent surfaces registered");
+  assert.ok(composer && capsules.length === 2 && ground, "all three independent surfaces registered");
   assert.equal(composer.kind, "ledge"); assert.equal(composer.rect.y + composer.rect.height, 600);
   assert.equal(composer.raised, undefined);
   assert.equal(composer.occluders.length, 2);
-  assert.equal(capsule.kind, "capsule"); assert.equal(capsule.subtype, "git");
-  assert.equal(capsule.rect.x, 515); assert.equal(capsule.rect.width, 230);
-  assert.equal(capsule.radii.tl, 18); assert.equal(capsule.allowed.pet, true); assert.equal(capsule.allowed.vehicle, true);
+  /* Registration order is preserved within the kind sort: todo first, then git — every
+   * chip-sized capsule gets its own micro-surface now, not just git. */
+  assert.equal(capsules[0].kind, "capsule"); assert.equal(capsules[0].subtype, "todo");
+  assert.equal(capsules[0].rect.x, 400); assert.equal(capsules[0].rect.width, 105);
+  assert.equal(capsules[1].kind, "capsule"); assert.equal(capsules[1].subtype, "git");
+  assert.equal(capsules[1].rect.x, 515); assert.equal(capsules[1].rect.width, 230);
+  assert.equal(capsules[1].radii.tl, 18); assert.equal(capsules[1].allowed.pet, true); assert.equal(capsules[1].allowed.vehicle, true);
   assert.equal(ground.kind, "floor"); assert.equal(ground.rect.x, 0); assert.equal(ground.rect.width, 1184);
   assert.equal(ground.rect.y + ground.rect.height, 800);
   assert.equal(ground.occluders.length, 1);
@@ -1230,6 +1234,43 @@ test("workspace exposes continuous Ground, continuous Composer and independent G
   assert.equal(compScope.some(s => s.role === "capsule"), true);
   caps.length = 0;
   assert.equal(reader.read().snapshot.surfaces.some(s => s.role === "capsule"), false);
+});
+
+test("plugin stat chips (.zu-caps [data-zu-key]) get the Git-capsule treatment; oversized cards stay out", () => {
+  function element(left, top, width, height, attrs = {}) {
+    return { isConnected: true, closest: () => null, getAttribute: k => attrs[k] || null, getBoundingClientRect: () => ({ left, top, width, height }) };
+  }
+  const root = element(0, 0, 1200, 800), timeline = element(0, 40, 1200, 760), dock = element(160, 540, 880, 260);
+  const card = element(160, 600, 880, 180);
+  const caps = [
+    element(300, 550, 90, 32, { "data-zu-key": "speed" }),          /* plugin chip -> zu.speed */
+    element(650, 510, 200, 90),                                     /* card-sized container -> occluder only */
+    element(515, 550, 230, 36, { "data-status-capsule": "git" })    /* host capsule -> git */
+  ];
+  /* Real plugin shape: .zu-caps/.zu-main wrappers are display:contents (no box) yet declare
+   * overflow — the clip walk must not intersect the chip with their empty 0x0 rect. */
+  const contents = { isConnected: true, closest: () => null, getAttribute: () => null,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }), __zuContents: true };
+  caps[0].parentElement = contents;
+  root.querySelectorAll = () => [timeline]; timeline.querySelector = () => dock; timeline.querySelectorAll = () => [];
+  dock.querySelector = () => card; dock.querySelectorAll = () => caps;
+  const document = { visibilityState: "visible", hasFocus: () => true, querySelector: () => root };
+  const window = { innerWidth: 1200, innerHeight: 800, getComputedStyle: el => el && el.__zuContents
+    ? { display: "contents", overflowX: "hidden", overflowY: "hidden", visibility: "visible", opacity: "1" }
+    : { display: "block", visibility: "visible", opacity: "1", borderRadius: "16px" } };
+  const gate = { verified: true, mobile: false, covered: false, modal: false, viewKind: "workspace", appearance: "dark", capabilities: [], channels: [], scope: "workspace" };
+  const reader = core.zuThemeCreateHostReader({ document, window, readGate: () => gate });
+  const surfaces = reader.read().snapshot.surfaces;
+  const caps2 = surfaces.filter(s => s.role === "capsule");
+  assert.equal(caps2.length, 2, "chip and git register, the 90px card does not");
+  assert.equal(caps2[0].subtype, "zu.speed");
+  assert.equal(caps2[0].rect.x, 300); assert.equal(caps2[0].rect.width, 90);
+  assert.equal(caps2[0].maxDepth !== null && Number.isFinite(caps2[0].maxDepth), true, "snow cap depth derived from pill height");
+  const composer = surfaces.find(s => s.role === "composer");
+  const zuOcc = composer.occluders.find(o => o.role === "capsule.zu.speed");
+  assert.ok(zuOcc, "plugin chip is a Composer occluder so the drift caps beneath it");
+  assert.equal(zuOcc.x, 300); assert.equal(zuOcc.width, 90);
+  assert.ok(composer.occluders.some(o => o.role === "queue"), "card stays a plain occluder");
 });
 
 test("composer restricts snow to the dock perimeter and window adds only an empty sidebar edge", () => {
@@ -1369,7 +1410,7 @@ test("Z11 pill-mode inset(0 0 47px) keeps Ground/Composer/Capsule geometry intac
   const surfaces = result.snapshot.surfaces;
   assert.equal(surfaces.filter(s => s.role === "ground").length, 1);
   assert.equal(surfaces.filter(s => s.role === "composer").length, 1);
-  assert.equal(surfaces.filter(s => s.role === "capsule").length, 1);
+  assert.equal(surfaces.filter(s => s.role === "capsule").length, 2, "todo and git both register chip capsules");
   const composer = surfaces.find(s => s.role === "composer");
   assert.ok(composer.rect.y + composer.rect.height <= 800, "composer stays inside the viewport");
   assert.ok(composer.rect.height > 0, "composer keeps a real height");
