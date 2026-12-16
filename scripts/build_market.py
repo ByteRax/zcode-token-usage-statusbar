@@ -44,13 +44,14 @@ def _strip_js_comments(text):
     """去注释：按路径载入同目录共享模块 scripts/js_strip_comments.py，用到时才载入——不依赖调用方把 scripts/
     放进 sys.path，局部检出（只拷了构建脚本、分片数不足以触发去注释的树）也不会在导入期缺文件。"""
     path = Path(__file__).resolve().with_name("js_strip_comments.py")
-    spec = importlib.util.spec_from_file_location("js_strip_comments", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # 2.3-rt2 P1：从刚读到的字节 compile 执行，绕开 __pycache__ 预置 pyc 读通道
+    code = compile(path.read_bytes(), str(path), "exec")
+    module = importlib.util.module_from_spec(importlib.util.spec_from_file_location("js_strip_comments", path))
+    exec(code, module.__dict__)
     return module.strip_js_comments(text)
 
 
-def assemble_bytes(root=ROOT):
+def assemble_bytes(root=ROOT, strip_comments=True):
     root = Path(root)
     chunks = []
     total = 0
@@ -74,7 +75,7 @@ def assemble_bytes(root=ROOT):
     if total == 0:
         raise FileNotFoundError(f"未找到任何 market 模块源码: {root / 'src' / 'market'}")
     raw_bytes = b"".join(chunks)
-    if total >= 3:
+    if strip_comments:
         return _strip_js_comments(raw_bytes.decode("utf-8")).encode("utf-8"), total
     return raw_bytes, total
 

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import shutil
 import sys
 import tempfile
 import unittest
@@ -17,6 +18,8 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = "release-fixture/zcode-token-usage-statusbar"
 HEAD = "0123456789abcdef0123456789abcdef01234567"
+# 在任何测试打补丁之前捕获真实 Popen：对抗测试的工作树/HEAD 变更（commit/tag）要用它绕开只读门。
+REAL_POPEN = subprocess.Popen
 
 
 def load_module(name, path):
@@ -38,13 +41,26 @@ class ReleaseIntegrationTests(unittest.TestCase):
         home = self.base / "home"
         home.mkdir()
         # No real HOME, credentials, git configuration, cache or external command is available.
+        # 唯一放行的外部命令是转换验证裁判的 node（发版 preflight 现在强制要求它，fail-closed）：
+        # 裁判只吃 stdin 的 JSON、跑 vendored acorn 解析，网络仍被 socket 桩拦死。
+        node_dir = os.path.dirname(shutil.which("node") or "")
+        real_popen = subprocess.Popen
+
+        def guarded_popen(args, *rest, **kwargs):
+            # 只放行裁判的 node 与只读的 git cat-file（HEAD 快照构建用，本地对象库、无网络）
+            git_ro = args and args[0] == "git" and args[1:3] == ["cat-file", "blob"]
+            if not (args and git_ro or (args and node_dir and str(args[0]) == shutil.which("node"))):
+                raise AssertionError("external command forbidden")
+            return real_popen(args, *rest, **kwargs)
+
         for patcher in (
                 mock.patch.object(sys, "dont_write_bytecode", True),
                 mock.patch.object(tempfile, "tempdir", str(self.base)),
                 mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home),
                     "XDG_CONFIG_HOME": str(home), "XDG_CACHE_HOME": str(home),
-                    "TMPDIR": str(self.base), "PYTHONDONTWRITEBYTECODE": "1", "PATH": ""}, clear=True),
-                mock.patch.object(subprocess, "Popen", side_effect=AssertionError("external command forbidden")),
+                    "TMPDIR": str(self.base), "PYTHONDONTWRITEBYTECODE": "1",
+                    "PATH": node_dir}, clear=True),
+                mock.patch.object(subprocess, "Popen", side_effect=guarded_popen),
                 mock.patch.object(socket, "socket", side_effect=AssertionError("network forbidden")),
                 mock.patch.object(socket, "create_connection", side_effect=AssertionError("network forbidden"))):
             patcher.start()
@@ -79,8 +95,23 @@ class ReleaseIntegrationTests(unittest.TestCase):
         # 油猴脚本不入库、publish 时按发布源码现建：夹具带真实构建输入
         # （两个构建脚本、mobile 分片与桌面分片），它们不进 ZIP，所以不并入 source_bytes。
         self.script_bytes = {}
-        for name in ("scripts/build_overlay.py", "scripts/build_mobile_userscript.py"):
+        self.script_bytes[".gitattributes"] = b"* text=auto\n"
+        for name in ("scripts/build_overlay.py", "scripts/build_mobile_userscript.py",
+                     "scripts/js_strip_comments.py",
+                     # preflight 的独立转换验证（fail-closed）要求六产物构建链与裁判全套在场
+                     "scripts/verify_js_transform.py", "scripts/verify_js_transform.cjs"):
             self.script_bytes[name] = (ROOT / name).read_bytes()
+        for extra in ("build_quota.py", "build_puller.py", "build_sysmon.py", "build_pet.py", "build_market.py"):
+            self.script_bytes["scripts/" + extra] = (ROOT / "scripts" / extra).read_bytes()
+        for path in sorted((ROOT / "scripts" / "vendor").rglob("*")):
+            if path.is_file():
+                self.script_bytes[path.relative_to(ROOT).as_posix()] = path.read_bytes()
+        # 五个非 overlay 产物用真实分片树：preflight 的产物级绑定要求
+        # 产物字节 == 同一转换的现建输出，真实产物配真实分片才一致（2026-12-15 二轮审查 F2）。
+        for folder in ("src/quota", "src/puller", "src/sysmon", "src/pet", "src/market"):
+            for path in sorted((ROOT / folder).rglob("*")):
+                if path.is_file():
+                    self.script_bytes[path.relative_to(ROOT).as_posix()] = path.read_bytes()
         for folder in ("src/mobile", "src/overlay"):
             for path in sorted((ROOT / folder).glob("*.js")):
                 self.script_bytes[path.relative_to(ROOT).as_posix()] = path.read_bytes()
@@ -120,15 +151,23 @@ class ReleaseIntegrationTests(unittest.TestCase):
         if args in (("git", "rev-parse", "--verify", "HEAD^{commit}"),
                     ("git", "rev-parse", "--verify", "refs/tags/" + self.tag + "^{commit}")):
             return (HEAD + "\n").encode()
-        if args == ("git", "status", "--porcelain", "--untracked-files=all", "--", *self.tool.RELEVANT):
+        # 发布输入完整性（三轮 F02）会把分片枚举与目录追加进 pathspec：按前缀匹配，不锁路径清单
+        if args[:4] == ("git", "status", "--porcelain", "--untracked-files=all") and args[4] == "--":
             return b""
         if len(args) == 4 and args[:3] == ("git", "hash-object", "--"):
             return (self.blob_oid((self.root / args[3]).read_bytes()) + "\n").encode()
-        committed = {**self.script_bytes, **self.source_bytes}
-        if len(args) == 3 and args[:2] == ("git", "rev-parse") and args[2].startswith("HEAD:"):
-            return (self.blob_oid(committed[args[2][len("HEAD:"):]]) + "\n").encode()
-        if len(args) == 4 and args[:3] == ("git", "cat-file", "blob") and args[3].startswith("HEAD:"):
-            return committed[args[3][len("HEAD:"):]]
+        committed = {**self.script_bytes, **self.source_bytes,
+                     # 红队二轮 F02：publish 在 verify() 前先核对根级 release_unpack.py 的已提交身份
+                     "release_unpack.py": (ROOT / "release_unpack.py").read_bytes()}
+        # R04：对象读取按「<任意提交>:<路径>」匹配——发布级固定 SHA 与旧 HEAD 字面量都接受
+        if len(args) == 8 and args[:4] == ("git", "ls-tree", "-r", "--name-only") and args[5] == "--":
+            return ("\n".join(sorted(name for name in committed
+                                     if name.startswith(("src/", "scripts/")))) + "\n").encode()
+        if len(args) == 3 and args[:2] == ("git", "rev-parse") and ":" in args[2]:
+            return (self.blob_oid(committed[args[2].split(":", 1)[1]]) + "\n").encode()
+        if len(args) == 4 and args[:3] == ("git", "cat-file", "blob") and ":" in args[3]:
+            # HEAD 快照构建（三轮 §11）传「<sha>:<path>」：按第一个冒号切，不锁 HEAD 字面量
+            return committed[args[3].split(":", 1)[1]]
         if args == ("git", "remote", "-v"):
             return ("origin https://github.com/" + REPOSITORY + ".git (fetch)\n").encode()
         if args == ("gh", "auth", "status", "--hostname", "github.com"):
@@ -342,17 +381,17 @@ class ReleaseIntegrationTests(unittest.TestCase):
         original_verify = self.tool.verify
         original_preflight = self.tool.preflight
         snapshots = []
-        def checked_verify(asset, manifest, repo):
+        def checked_verify(asset, manifest, repo, root=None):
             snapshots.extend((asset, manifest))
             self.assertNotEqual(asset, self.archive)
             self.assertNotEqual(manifest, self.manifest)
             self.assertEqual(asset.parent, manifest.parent)
             self.assertEqual({path.name: path.read_bytes() for path in snapshots}, expected)
-            return original_verify(asset, manifest, repo)
-        def checked_preflight(root, repo, manifest, asset):
+            return original_verify(asset, manifest, repo, root=root)
+        def checked_preflight(root, repo, manifest, asset, head=None):
             self.assertEqual(asset, snapshots[0])
             self.assertEqual({path.name: path.read_bytes() for path in snapshots}, expected)
-            return original_preflight(root, repo, manifest, asset)
+            return original_preflight(root, repo, manifest, asset, head)
         with mock.patch.object(self.tool, "verify", side_effect=checked_verify), \
                 mock.patch.object(self.tool, "preflight", side_effect=checked_preflight), \
                 mock.patch.object(self.tool, "run", side_effect=self.stub_run):
@@ -383,7 +422,11 @@ class ReleaseIntegrationTests(unittest.TestCase):
             with self.assertRaisesRegex(self.tool.ReleaseError, "--confirm"):
                 self.tool.publish(self.root, REPOSITORY, self.archive, self.manifest, approved=True,
                                   notes_file=self.notes_file)
-        self.assertEqual(self.calls, [])
+        # 红队二轮 F02 后 publish 在 verify 前会先做本地只读 git 器材核对：本用例钉的意图是
+        # 「无确认不发生任何 gh 动作、不进 prelight」——gh 零调用、preflight 的 status 枚举零调用
+        self.assertFalse(any(call[0] == "gh" for call in self.calls), self.calls)
+        self.assertFalse(any(call[:4] == ("git", "status", "--porcelain", "--untracked-files=all")
+                             for call in self.calls), self.calls)
 
     def test_built_asset_tamper_and_expected_source_mismatch_never_extract(self):
         with self.assertRaises(self.tool.ReleaseError):
@@ -401,6 +444,253 @@ class ReleaseIntegrationTests(unittest.TestCase):
             self.helper.unpack(self.archive, self.manifest, REPOSITORY, self.version, self.output)
         self.assertFalse(self.output.exists())
         self.assertEqual(self.calls, [])
+
+
+class ReleaseSnapshotAdversarialTests(unittest.TestCase):
+    """R04 §15 对抗测试：临时真 git 仓库夹具（真实源码、真实构建器、真实转换裁判）。
+    A 组（test_a*）：完整性检查与快照验证之后的被动变化——工作树源码/构建器/验证器被改、
+    分片被删、HEAD 前移、发布输入文件被替换——快照链不得翻转结果，发布照常完成；
+    B 组（test_b*）：冻结 ZIP 条目错、裁判损坏、正式/Debug 油猴内嵌不一致、tag 变化——
+    必须 fail-closed。外部命令只放行转换裁判的 node 与只读 git（含固定 SHA 的
+    ls-tree/cat-file），gh 由进程内桩应答，网络被 socket 桩拦死。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._template_tmp = tempfile.TemporaryDirectory()
+        tbase = Path(cls._template_tmp.name)
+        troot = tbase / "repo"
+        troot.mkdir()
+        source_tool = load_module("adv_source_release_tool", ROOT / "release_tool.py")
+
+        def copy(name, content):
+            destination = troot / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(content)
+
+        # 与 ReleaseIntegrationTests 同口径的显式白名单拷贝（真实源码，不拷仓库本地状态）
+        for name in source_tool.NAMES:
+            relative = name[len(source_tool.PREFIX):] if name.startswith(source_tool.PREFIX) else name
+            source = ROOT / (relative if name.startswith(source_tool.PREFIX)
+                             and relative in source_tool.SYNC_FILES else name)
+            copy(name, source.read_bytes())
+        for name in source_tool.SYNC_FILES:
+            copy(name, (troot / source_tool.PREFIX / name).read_bytes())
+        copy("release_tool.py", (ROOT / "release_tool.py").read_bytes())
+        copy(".gitattributes", b"* text=auto\n")
+        for name in ("scripts/build_overlay.py", "scripts/build_mobile_userscript.py",
+                     "scripts/js_strip_comments.py", "scripts/verify_js_transform.py",
+                     "scripts/verify_js_transform.cjs", "scripts/build_quota.py",
+                     "scripts/build_puller.py", "scripts/build_sysmon.py",
+                     "scripts/build_pet.py", "scripts/build_market.py"):
+            copy(name, (ROOT / name).read_bytes())
+        for path in sorted((ROOT / "scripts" / "vendor").rglob("*")):
+            if path.is_file():
+                copy(path.relative_to(ROOT).as_posix(), path.read_bytes())
+        for folder in ("src/quota", "src/puller", "src/sysmon", "src/pet", "src/market"):
+            for path in sorted((ROOT / folder).rglob("*")):
+                if path.is_file():
+                    copy(path.relative_to(ROOT).as_posix(), path.read_bytes())
+        for folder in ("src/mobile", "src/overlay"):
+            for path in sorted((ROOT / folder).glob("*.js")):
+                copy(path.relative_to(ROOT).as_posix(), path.read_bytes())
+        cls.version = json.loads((troot / source_tool.PREFIX / ".zcode-plugin/plugin.json")
+                                 .read_text(encoding="utf-8"))["version"]
+        cls.tag = "v" + cls.version
+
+        def tgit(*args):
+            return subprocess.check_output(["git", *args], cwd=troot, stderr=subprocess.PIPE).decode()
+
+        tgit("init", "--quiet")
+        tgit("config", "user.name", "Adversarial Fixture")
+        tgit("config", "user.email", "adversarial@example.invalid")
+        tgit("config", "core.autocrlf", "false")
+        tgit("add", ".")
+        tgit("commit", "--quiet", "-m", "fixture")
+        tgit("tag", cls.tag)
+        tgit("remote", "add", "origin", "https://github.com/" + REPOSITORY + ".git")
+        cls._template_base = tbase
+        cls._head = tgit("rev-parse", "HEAD").strip()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._template_tmp.cleanup()
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name).resolve()
+        shutil.copytree(self._template_base, self.base, symlinks=True, dirs_exist_ok=True)
+        self.root = self.base / "repo"
+        self.head = self._head
+        self.calls = []
+        self.notes_file = self.base / "notes.md"
+        self.notes_file.write_bytes("## 新增\n\n- R04 对抗夹具验证发布链固定候选来源。\n".encode("utf-8"))
+        self.tool = load_module("adv_release_tool", ROOT / "release_tool.py")
+        built = self.tool.build(self.root, REPOSITORY, self.base / "release", self.version)
+        self.archive = Path(built["zip"])
+        self.manifest = Path(built["manifest"])
+        node_path = shutil.which("node") or ""
+        allowed_git = {"rev-parse", "status", "hash-object", "cat-file", "ls-tree", "remote"}
+
+        def guarded_popen(args, *rest, **kwargs):
+            git_ro = args and args[0] == "git" and args[1] in allowed_git and "-w" not in args[1:]
+            if not (git_ro or (args and node_path and str(args[0]) == node_path)):
+                raise AssertionError("external command forbidden: " + repr(args[:3]))
+            return REAL_POPEN(args, *rest, **kwargs)
+
+        for patcher in (
+                mock.patch.object(sys, "dont_write_bytecode", True),
+                mock.patch.object(tempfile, "tempdir", str(self.base)),
+                mock.patch.dict(os.environ, {"TMPDIR": str(self.base)}),
+                mock.patch.object(subprocess, "Popen", side_effect=guarded_popen),
+                mock.patch.object(socket, "socket", side_effect=AssertionError("network forbidden")),
+                mock.patch.object(socket, "create_connection", side_effect=AssertionError("network forbidden"))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def git(self, *args):
+        """对抗性变更专用（add/commit/tag）：绕开只读门用真实 Popen 执行。"""
+        with mock.patch.object(subprocess, "Popen", REAL_POPEN):
+            return subprocess.check_output(["git", *args], cwd=self.root, stderr=subprocess.PIPE).decode()
+
+    def gh_stub(self, *args):
+        self.calls.append(args)
+        if args[1:3] == ("auth", "status"):
+            return b""
+        endpoint = args[2]
+        if endpoint == "repos/" + REPOSITORY:
+            return json.dumps({"full_name": REPOSITORY, "permissions": {"push": True}}).encode()
+        if endpoint.endswith("/git/ref/tags/" + self.tag):
+            return json.dumps({"object": {"type": "commit", "sha": self.head}}).encode()
+        if "/releases?" in endpoint:
+            return json.dumps([[]]).encode()
+        self.fail("unexpected gh endpoint: " + repr(args))
+
+    def publish_adversarial(self, mutate=None, marker=("git", "remote", "-v")):
+        """跑一次 dry-run publish；marker 命令出现时（快照验证完成之后、远端资格检查之前）
+        触发一次 mutate 对抗变更。"""
+        fired = []
+        real_run = self.tool.run
+
+        def wrapped_run(root, *args):
+            if args[:1] == ("gh",):
+                return self.gh_stub(*args)
+            if mutate is not None and not fired and tuple(args) == tuple(marker):
+                fired.append(args)
+                mutate()
+            return real_run(root, *args)
+
+        with mock.patch.object(self.tool, "run", side_effect=wrapped_run):
+            return self.tool.publish(self.root, REPOSITORY, self.archive, self.manifest,
+                                     notes_file=self.notes_file)
+
+    def assert_released(self, plan):
+        self.assertTrue(plan["dryRun"])
+        self.assertEqual(plan["commit"], self.head, "计划钉在发布级固定提交上")
+        self.assertFalse(any(call[:2] == ("gh", "release") for call in self.calls))
+        for name in self.tool.USCRIPT_NAMES:
+            self.assertTrue((self.base / "release" / name).is_file(), name)
+
+    def first_shard(self, folder, suffix):
+        return sorted((self.root / folder).glob("*" + suffix))[0]
+
+    # ---- A 组：验证之后的被动变化，快照链照常完成 ----
+
+    def test_a1_worktree_shard_changed_after_verification_does_not_flip_the_release(self):
+        shard = self.first_shard("src/quota", ".cjs")
+        plan = self.publish_adversarial(mutate=lambda: shard.write_bytes(shard.read_bytes() + b"\nvar tampered = 1;\n"))
+        self.assert_released(plan)
+
+    def test_a2_worktree_builder_changed_after_verification_does_not_flip_the_release(self):
+        builder = self.root / "scripts" / "build_quota.py"
+        plan = self.publish_adversarial(mutate=lambda: builder.write_bytes(builder.read_bytes() + b"\n# tampered\n"))
+        self.assert_released(plan)
+
+    def test_a3_worktree_judge_changed_after_verification_does_not_flip_the_release(self):
+        judge = self.root / "scripts" / "verify_js_transform.cjs"
+        plan = self.publish_adversarial(mutate=lambda: judge.write_bytes(b"process.exit(1);\n"))
+        self.assert_released(plan)
+
+    def test_a4_head_advance_after_verification_is_ignored_by_the_pinned_chain(self):
+        def advance():
+            self.git("commit", "--allow-empty", "--quiet", "-m", "concurrent commit")
+        plan = self.publish_adversarial(mutate=advance)
+        self.assert_released(plan)
+        self.assertNotEqual(self.git("rev-parse", "HEAD").strip(), self.head)
+        self.assertEqual(plan["commit"], self.head, "构建与计划全部钉在解析时的提交上")
+
+    def test_a5_worktree_shard_deleted_after_verification_does_not_flip_the_release(self):
+        shard = self.first_shard("src/sysmon", ".cjs")
+        plan = self.publish_adversarial(mutate=lambda: shard.unlink())
+        self.assert_released(plan)
+
+    def test_a6_release_inputs_replaced_after_verification_do_not_reach_the_plan(self):
+        def replace_inputs():
+            self.archive.write_bytes(b"corrupted after verification")
+            self.manifest.write_text("{}")
+        plan = self.publish_adversarial(mutate=replace_inputs)
+        self.assert_released(plan)
+        self.assertEqual(plan["tag"], self.tag, "身份来自校验过的自有快照，而非被替换的输入")
+
+    # ---- B 组：被动之外的变化，必须 fail-closed ----
+
+    def _commit_worktree(self):
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "adversarial state")
+
+    def test_b1_frozen_zip_entry_drift_from_committed_shards_is_rejected(self):
+        # 工作树、HEAD、ZIP 三方一致的「产物字节」被动过：快照上按分片现建的候选
+        # 与冻结 ZIP 条目逐字节比对必须变红（产物级绑定，不只 overlay）。
+        for name in ("quota-client.cjs", self.tool.PREFIX + "quota-client.cjs"):
+            path = self.root / name
+            path.write_bytes(path.read_bytes() + b"\nvar drifted = 1;\n")
+        self._commit_worktree()
+        built = self.tool.build(self.root, REPOSITORY, self.base / "release-b1", self.version)
+        self.archive, self.manifest = Path(built["zip"]), Path(built["manifest"])
+        with self.assertRaisesRegex(self.tool.ReleaseError, "does not match the assembled shards"):
+            self.publish_adversarial()
+        self.assertFalse(any(call[0] == "gh" for call in self.calls))
+
+    def test_b2_broken_committed_judge_fails_closed(self):
+        # 提交进 HEAD 的损坏裁判（快照物化后真实运行）：验证失败必须阻断发布，
+        # 不得视为验证通过。
+        (self.root / "scripts" / "verify_js_transform.cjs").write_bytes(
+            b'process.stderr.write("boom"); process.exit(1);\n')
+        self._commit_worktree()
+        with self.assertRaisesRegex(self.tool.ReleaseError, "transform verification failed"):
+            self.publish_adversarial()
+        self.assertFalse(any(call[0] == "gh" for call in self.calls))
+
+    def test_b3_debug_userscript_embeds_drifted_overlay_is_rejected(self):
+        # 提交进 HEAD 的构建器改动：仅调试版内嵌的 overlay 字面量混入一个空格——
+        # 正式/Debug 内嵌一致性核对（acorn 解码 vs 冻结 ZIP 条目）必须 fail-closed。
+        injection = '''
+
+def build(root=ROOT):
+    root = Path(root)
+    common = assemble(root / "src" / "mobile", root / "src" / "overlay")
+    debug_src = finalize(common, True)
+    marker = "var OVERLAY_CODE = "
+    i = debug_src.index(marker)
+    j = debug_src.index('";', i)
+    debug_src = debug_src[:j] + " " + debug_src[j:]
+    return [(RELEASE_NAME, finalize(common, False).encode("utf-8")),
+            (DEBUG_NAME, debug_src.encode("utf-8"))]
+'''
+        builder = self.root / "scripts" / "build_mobile_userscript.py"
+        builder.write_text(builder.read_text(encoding="utf-8") + injection, encoding="utf-8")
+        self._commit_worktree()
+        with self.assertRaisesRegex(self.tool.ReleaseError, "userscript embed verification failed"):
+            self.publish_adversarial()
+        self.assertFalse(any(call[0] == "gh" for call in self.calls))
+
+    def test_b4_tag_retargeted_mid_publish_is_rejected(self):
+        def retarget():
+            self.git("commit", "--allow-empty", "--quiet", "-m", "move")
+            self.git("tag", "-f", self.tag, "HEAD")
+        with self.assertRaisesRegex(self.tool.ReleaseError, "local tag does not point to HEAD"):
+            self.publish_adversarial(mutate=retarget)
+        self.assertFalse(any(call[0] == "gh" for call in self.calls))
 
 
 if __name__ == "__main__":

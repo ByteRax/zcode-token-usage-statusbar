@@ -3,7 +3,12 @@
 背景：overlay.js 与五个 CJS 产物在构建时去掉注释（包体 −18%）。这是按词法规则工作的扫描器，
 一旦把字符串/模板/正则里的斜杠当成注释、或顺手「压缩」空白，就会静默改掉运行时代码且语法检查
 发现不了。2026-12-15 review 实测过三处：多行模板字面量的行尾空格与空行被删、右括号后的正则被
-当成除号后吞掉整行、`${}` 里的正则含引号导致状态错位。本文件把这些钉成回归，并要求：
+当成除号后吞掉整行、`${}` 里的正则含引号导致状态错位。同日二轮审查（/goal 构建安全 2.0）复现出
+更重的一族：属性调用 obj.if() 被当成控制关键字括号、for await 的控制头没接住——除号被误判成正则
+起点后吞到字符串里，字符串内的注释状内容（`"x/y/*z*/"`）被当真注释删掉，语法合法、语义已变。
+两类已在本文件钉回归；词法层不可完全判定的残余（`{} / 2`、上下文关键字当标识符）由
+scripts/verify_js_transform.py 的独立裁判（vendored acorn）在构建链与发版 preflight 兜底，
+用例见 tests/test_verify_js_transform.py。本文件要求：
 1. 没有注释的输入逐字节原样返回；
 2. 行号不变（空行、缩进、换行数都保留）；
 3. 只保留四类带功能的注释（#!、`//#`、法律注释、VERSION 台账行）；
@@ -33,9 +38,14 @@ EXACT_CASES = [
      "a();   b();\n"),
     ("块注释隔开的两个记号不能粘在一起",
      "function f(){ return/* 值 */x; }\n", "function f(){ return x; }\n"),
-    ("多行块注释换成等量的换行符（行号不变，含 CRLF 与 U+2028）",
+    # F06（2026-12-15 三轮）：按行终止「序列」单位数换成等量 \n——直接拼接原字符会把被普通字符
+    # 隔开的 \r 与 \n 合并成 CRLF（两单位变一），后续行号整体前移。
+    ("多行块注释换成等「行终止序列」数的换行符（行号不变，含 CRLF 与 U+2028）",
      "a();\n/* l1\n l2\r\n l3\u2028 l4 */\nb();\n",
-     "a();\n\n\r\n\u2028\nb();\n"),
+     "a();\n\n\n\n\nb();\n"),
+    ("CR 与 LF 被普通字符隔开的块注释不得合并成 CRLF（行号映射契约最小反例）",
+     "var a = 1; /*\rtext\n*/\nvar b = 2;",
+     "var a = 1; \n\n\nvar b = 2;"),
     ("CRLF 文件的行注释",
      "a(); // c\r\nb();\r\n", "a(); \r\nb();\r\n"),
     ("字符串里的斜杠不是注释",
@@ -79,10 +89,15 @@ EXACT_CASES = [
     ("右花括号后可以是正则（含引号的字符类）",
      'function f() {} /["]/.test(s); // c\n', 'function f() {} /["]/.test(s); \n'),
     # 已知限制（独立审查 2026-12-15 实测）：右花括号不区分「表达式结束」与「语句块结束」，`{} / 2` 的除号会被
-    # 当成正则起点，这一行的行尾注释漏删。方向是安全的（原样吐出、不删代码），且拿对象字面量做除法不是真实
-    # 写法、六个产物里不出现；钉住它是为了防以后有人把它「修」成会删代码的样子。
+    # 当成正则起点，这一行的行尾注释漏删。误判吞进其后字符串时更重：字符串里的注释状内容会被当真注释删掉
+    # （如 `{} / 2, m = "x/y/*z*/"` 把 m 改成 "x/y "），语法合法、语义已变——词法层修不掉这个族
+    # （`}` 的两义性），由 scripts/verify_js_transform.py 独立裁判在构建链与发版 preflight 拦下
+    # （tests/test_verify_js_transform.py 钉死「裁判必须红」）。钉住本例是为了防有人把它「修」成会删代码的样子。
     ("右花括号后的除号被当成正则起点时只漏删注释、不删代码（已知限制）",
      "var q = {} / 2; // x\nvar y = 1; // y\n", "var q = {} / 2; // x\nvar y = 1; \n"),
+    ("行式法律注释与指令保留：//!、@license、@preserve、SPDX（F07）；issue 编号注释不保留",
+     "//! file legal\n// @license MIT\n//  @preserve x\n// SPDX-License-Identifier: MIT\n//# sourceMappingURL=a.map\n// #236 issue note\nvar q = 1; // c\n",
+     "//! file legal\n// @license MIT\n//  @preserve x\n// SPDX-License-Identifier: MIT\n//# sourceMappingURL=a.map\n\nvar q = 1; \n"),
     ("没闭合的法律注释：其后全文原样保留（宁可不删，不冒险）",
      "/*! @license MIT\nvar x = 1; // c\nvar y = 2;\n", "/*! @license MIT\nvar x = 1; // c\nvar y = 2;\n"),
     ("关键字后的正则含引号的字符类",
@@ -115,6 +130,45 @@ EXACT_CASES = [
      "a = b\n// c\n++c\n", "a = b\n\n++c\n"),
     ("没闭合的块注释：只保留它含的换行",
      "a(); /* never closed\nb();\n", "a(); \n\n"),
+    # 2026-12-15 二轮审查修复：属性调用 obj.if() 的 if 不再被当成控制关键字括号——
+    # 此前除号被误判成正则起点吞进其后字符串，字符串内注释状内容被当真注释删掉。
+    ("属性调用的控制关键字同名方法后是除号",
+     'var obj = {if(){return 8;}}; var q = obj.if() / 2, m = "x/y"; // c\n',
+     'var obj = {if(){return 8;}}; var q = obj.if() / 2, m = "x/y"; \n'),
+    ("可选链上的控制关键字同名方法后是除号",
+     'var obj = {while(){return 8;}}; var q = obj?.while() / 2, m = "x/y"; // c\n',
+     'var obj = {while(){return 8;}}; var q = obj?.while() / 2, m = "x/y"; \n'),
+    ("for await 的控制头穿过 await：其后括号内是正则语境",
+     "(async () => {\n    for await (const x of [1])\n        /[/*x*/]/.test(\"x\");\n})();\n",
+     "(async () => {\n    for await (const x of [1])\n        /[/*x*/]/.test(\"x\");\n})();\n"),
+    # 2.3-A1 f02/f03：私有名前缀是属性位，#if/#of 不得当控制/上下文关键字
+    ("私有方法 #if() 后是除号（属性位，不是控制关键字）",
+     'class B { #if(){return 1;} c(){ return this.#if() / 2, m = "x/y"; } } // c\n',
+     'class B { #if(){return 1;} c(){ return this.#if() / 2, m = "x/y"; } } \n'),
+    ("私有字段 #of 后是除号",
+     'class A { #of = 1; m(){ return this.#of / 2, m = "x/y", n = "a/*b*/c"; } }\n',
+     'class A { #of = 1; m(){ return this.#of / 2, m = "x/y", n = "a/*b*/c"; } }\n'),
+    # 2.3-A1 g03：BOM 前缀不破坏 shebang 识别（行内注释照旧保留；BOM 字面量在下行行首）
+    ("BOM 不破坏首行 shebang 识别",
+     "﻿#!/usr/bin/env node // keep\nvar q = 1;\n",
+     "﻿#!/usr/bin/env node // keep\nvar q = 1;\n"),
+    # 2.3-A1 边界语料（BOM 家族 / 小写 SPDX / BigInt 分隔符；LS/PS 用 chr() 运行时构造，见文尾）
+    ("文件头 BOM 逐字节保留",
+     "﻿var a = 1;\n",
+     "﻿var a = 1;\n"),
+    ("行中 BOM（ZWNBSP）逐字节保留",
+     "var a = 1; ﻿var b = 2;\n",
+     "var a = 1; ﻿var b = 2;\n"),
+    ("BOM 后 /*! 块法律注释保留",
+     "﻿/*! keep */\nvar a = 1;\n",
+     "﻿/*! keep */\nvar a = 1;\n"),
+    ("小写 spdx- 前缀的行注释按 SPDX 口径保留",
+     "var a = 1; // spdx-license-identifier: MIT\n",
+     "var a = 1; // spdx-license-identifier: MIT\n"),
+    ("数字分隔 BigInt 后的除号",
+     "var q = 1_000n / 2n; // c\n",
+     "var q = 1_000n / 2n; \n"),
+
 ]
 
 # 求值对照：原文与去注释产物在 vm 里的最后一个表达式必须相同（可 JSON 化的值）。
@@ -126,6 +180,7 @@ EVAL_CASES = [
     "var v = 1; v++ / 2; [10][0] / 5 // 后缀自减与下标后是除号",
     "typeof /k/ === 'object' /* 关键字后 */ ? 're' : 'no'",
     "var n = 0; for (var i = 0; i < 3; i++) { n += i; /* 多\n行 */ } n",
+    "var obj = {if(){return 8;}, while(){return 4;}}; obj.if() / 2 + obj.while() / 2 // 属性调用同名方法",
 ]
 
 NODE = shutil.which("node")
@@ -152,11 +207,12 @@ class StripJsCommentsTests(unittest.TestCase):
                 self.assertEqual(strip(source), expected)
 
     def test_line_count_is_preserved(self):
+        import re
+        term_seq = re.compile(r"\r\n|\r|\n|\u2028|\u2029")
         for name, source, _ in EXACT_CASES:
             with self.subTest(name):
-                # 块注释换成一个空格的情形不增减换行；其余情形换行数逐一相等
-                self.assertEqual(strip(source).count("\n"), source.count("\n"))
-                self.assertEqual(strip(source).count("\r"), source.count("\r"))
+                # F06 契约：行终止「序列」单位数守恒（\r 单位换成 \n，\r/\n 字符数不再各自守恒）
+                self.assertEqual(len(term_seq.findall(strip(source))), len(term_seq.findall(source)))
 
     def test_idempotent(self):
         for name, source, _ in EXACT_CASES:
@@ -180,6 +236,30 @@ class StripJsCommentsTests(unittest.TestCase):
                 stripped = strip(source)
                 self.assertNotEqual(stripped, source, "用例本身必须含会被删掉的注释")
                 self.assertEqual(node_eval(stripped), node_eval(source))
+
+
+
+class LexerUnicodeBoundaryTests(unittest.TestCase):
+    """2.3-A1：LS/PS/BOM/shebang 边界（字符运行时用 chr() 构造，避免源码字面量歧义）。"""
+    LS, PS, BOM = chr(0x2028), chr(0x2029), chr(0xFEFF)
+
+    def test_line_comment_terminated_by_ls_ps(self):
+        for name, terminator in (("LS", self.LS), ("PS", self.PS)):
+            with self.subTest(name):
+                source = "var a = 1; // c" + terminator + "var b = 2;\n"
+                self.assertEqual(strip(source),
+                                 "var a = 1; " + terminator + "var b = 2;\n")
+
+    def test_block_comment_units_and_mixed(self):
+        source = "var a = 1; /*\rtext" + self.LS + "x\r\nyz" + self.PS + "*/\nvar b = 2;\n"
+        self.assertEqual(strip(source), "var a = 1; " + "\n" * 5 + "var b = 2;\n")
+        source = "var a = 1; /*" + self.LS + self.PS + "*/var b = 2;\n"
+        self.assertEqual(strip(source), "var a = 1; " + "\n" * 2 + "var b = 2;\n")
+
+    def test_template_keeps_bare_ls_ps(self):
+        source = "var t = `a" + self.LS + "b" + self.PS + "c`;\n"
+        self.assertEqual(strip(source), source)
+
 
 
 if __name__ == "__main__":

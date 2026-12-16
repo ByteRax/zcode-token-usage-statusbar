@@ -1732,9 +1732,13 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         self.assertEqual(len(check_all.SYNTAX_TARGETS), 29)   # 24 + theme-engine.js + 主题域四个根模块（domain-theme / theme-contract / theme-json / theme-store，v799）
         self.assertIn("domain-theme.cjs", check_all.SYNTAX_TARGETS)
         self.assertIn("plugins/zcode-token-usage-statusbar/market-engine.cjs", check_all.SYNTAX_TARGETS)
+        # 2.3-A9 M11：计数断言对「删一增一」漂移失明——六个转换产物 label 必须逐个在场
+        verify_probe = load_module("check_all_verify_probe", ROOT / "scripts" / "verify_js_transform.py")
+        for label, _builder, _mode, _src in verify_probe.PRODUCT_SPECS:
+            self.assertIn(label, check_all.SYNTAX_TARGETS, f"SYNTAX_TARGETS 缺转换产物 {label}")
         self.assertIn("plugins/zcode-token-usage-statusbar/extension-market.cjs", check_all.SYNTAX_TARGETS)
         root_syntax = len(check_all.syntax_commands("node"))
-        self.assertIn(f"[通过] 语法检查 {root_syntax + 2} 项，构建与副本一致性 8 项，油猴脚本构建 1 项", out)   # 7 个根产物语法 + 2 油猴脚本；桌面一致性 4 条（sync_plugin + WB 副本 + UI 棘轮 + UI Lab）+ 源码约定棘轮 1 条 + 代理文本契约 1 条 + VERSION 顺延 1 条 + 油猴核对 1 条
+        self.assertIn(f"[通过] 语法检查 {root_syntax + 2} 项，构建与副本一致性 9 项，油猴脚本构建 1 项", out)   # 7 个根产物语法 + 2 油猴脚本；桌面一致性 5 条（sync_plugin + 转换验证 + WB 副本 + UI 棘轮 + UI Lab）+ 源码约定棘轮 1 条 + 代理文本契约 1 条 + VERSION 顺延 1 条 + 油猴核对 1 条
         self.assertIn("全部通过", out)
         self.assertIn("[结果] QUICK PASS（只是预检，不是行为回归）", out)
         self.assertEqual(started, [])
@@ -1749,7 +1753,7 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         self.assertEqual(sync[2:], ["sync_plugin.py", "--check"])
         self.assertEqual([call for call in calls if any(part.startswith("build_") and "mobile" not in part for part in call)], [])
         self.assertEqual([c[3] for c in check_all.consistency_commands()],
-                         ["sync_plugin", "sync_workbuddy_plugin", "check_ui_consistency", "ui_lab_build", "check_conventions", "agent_docs", "check_overlay_version"])
+                         ["sync_plugin", "verify_js_transform", "sync_workbuddy_plugin", "check_ui_consistency", "ui_lab_build", "check_conventions", "agent_docs", "check_overlay_version"])
 
 
     def test_builder_failure_markers_from_the_real_sync_plugin_are_recognised(self):
@@ -3437,6 +3441,16 @@ class ImpactRulesQuickIdTests(unittest.TestCase):
             if unknown:
                 bad["single_test:" + name] = unknown
         self.assertEqual(bad, {}, "规则 required_quick 里有预检注册表不认识的逻辑 id")
+
+
+class QuickRequiresContractTests(unittest.TestCase):
+    def test_quick_requires_pins_verification_into_sync_closure(self):
+        # 变异批 2.2-M20：QUICK_REQUIRES 的内容必须钉死——分片族在 quick 里降档为精准步时，
+        # 若闭包漏掉 verify_js_transform，「同步＋转换验证」就被静默拆开（语法检查≠转换验证）
+        self.assertEqual(check_all.QUICK_REQUIRES["sync_plugin"],
+                         ("sync_workbuddy_plugin", "verify_js_transform"))
+        self.assertEqual(set(check_all.QUICK_REQUIRES), {"sync_plugin"},
+                         "已知需闭包的步骤只有 sync_plugin；新增条目须连同测试一起登记")
 
 
 if __name__ == "__main__":
