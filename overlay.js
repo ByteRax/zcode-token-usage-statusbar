@@ -65558,6 +65558,8 @@ function zuSnowCreateSimulation(opts) {
   var plowConfig = { autoClear: false, intervalMin: 3, speed: 1, style: "classic" }, plow = null, plowExit = null, plowClock = 0, activeClock = 0, cleanupGraceUntil = 0;
   var plowStyleSeq = 0, lastPlowWasCapsule = false, lastPlowWasGround = false;
    
+  var plowChain = [], plowChainKind = "manual";
+   
   function plowSurfacesOf(list, viewWidth) {
     return list.map(function (surface, idx) {
       
@@ -65969,6 +65971,7 @@ function zuSnowCreateSimulation(opts) {
     plowConfig.initialized = true;
     plowClock = 0; occupancyDirty = true;
     if (!config.autoClear && plow && plow.kind === "auto") plow = null;
+    if (!config.autoClear) plowChain = [];
     if (!config.autoClear) eventQueue = eventQueue.filter(function (event) { return event.type !== "plow" || event.kind !== "auto"; });
     if (plow) { plow.speed = config.speed; plow.style = config.style; }
     
@@ -66001,6 +66004,21 @@ function zuSnowCreateSimulation(opts) {
     var allowPlow = surfaceAllowed[region];
     if (allowPlow && allowPlow.vehicle === false) return false;
     if (eventQueue.some(function (event) { return event.type === "plow"; }) || treeDrop || sleigh) return enqueueEvent({ type: "plow", kind: kind, region: region });
+    if (!startPlowRoute(kind, region, false)) return false;
+    
+
+
+    plowChain = []; plowChainKind = kind;
+    for (var cr = 0; cr < piles.length; cr++) {
+      if (cr === region || plowSurfaces[cr] !== "capsule" || !(ranges[cr].x1 > ranges[cr].x0)) continue;
+      var allowChain = surfaceAllowed[cr];
+      if (allowChain && allowChain.vehicle === false) continue;
+      if (piles[cr].capTotal() > 0) plowChain.push(cr);
+    }
+    plowChain.sort(function (a, b) { return ranges[a].x0 - ranges[b].x0; });
+    return true;
+  }
+  function startPlowRoute(kind, region, chained) {
     var range = ranges[region], pileWidth = range.x1 - range.x0, plowClass = plowSurfaces[region];
     var model = plowModel(plowConfig.style);
      
@@ -66008,17 +66026,18 @@ function zuSnowCreateSimulation(opts) {
     var usableW = Math.max(12, Math.min(range.x1, span.right) - Math.max(range.x0, span.left));
     var scale = plowClass === "ground" ? 1 : plowClass === "capsule" ? Math.min(0.62, usableW / 150) : Math.min(1, usableW / 260);
     scale = Math.max(model.minScale, Math.min(model.maxScale, scale));
-    
-
-    if (preview) scale = Math.max(model.minScale * 0.5, scale * 0.5);
     var capMax = piles[region].capTotal();
     if (plowClass === "capsule" && capMax <= 0) return false;
     var bodyHalf = model.bodyHalf * scale, margin = 8 * scale;
     var startX, endX, dir;
     if (plowClass === "capsule") {
-       
+      
+
+
+
       dir = (plowStyleSeq++ % 2 === 0) ? 1 : -1;
-      startX = dir > 0 ? Math.max(range.x0, span.left) - bodyHalf * 0.2 : Math.min(range.x1, span.right) + bodyHalf * 0.2;
+      var entryGap = Math.abs(model.blade) * scale + 2;
+      startX = dir > 0 ? Math.max(range.x0, span.left) - entryGap : Math.min(range.x1, span.right) + entryGap;
       endX = dir > 0 ? Math.min(range.x1, span.right) + bodyHalf * 0.2 : Math.max(range.x0, span.left) - bodyHalf * 0.2;
     } else if (plowClass === "ground") {
       
@@ -66039,7 +66058,7 @@ function zuSnowCreateSimulation(opts) {
     var frontMag = Math.abs(frontOffset);
     plow = { kind: kind, region: region, routeClass: plowClass, dir: dir, x: startX, end: endX,
       front: startX + dir * frontMag,
-      frontOffset: frontOffset, scale: scale, model: model,
+      frontOffset: frontOffset, scale: scale, model: model, chained: chained === true,
       baseSpeed: (endX - startX) / baseDuration, speed: plowConfig.speed, style: plowConfig.style, waveMass: 0 };
     plowClock = 0;
     return true;
@@ -66047,6 +66066,7 @@ function zuSnowCreateSimulation(opts) {
   function cancelPlow() {
     var queued = eventQueue.length;
     eventQueue = eventQueue.filter(function (event) { return event.type !== "plow"; });
+    plowChain = [];
     if (!plow && queued === eventQueue.length) return false;
     plow = null; plowClock = 0; return true;
   }
@@ -66371,7 +66391,7 @@ function zuSnowCreateSimulation(opts) {
       }
       else { man.region = manRegion; man.x = manX; man.bottomY = manTop - radii[0]; placedSnowmen.push(man); }
     }
-    piles = next; ranges = nextRanges; ledges = nextLedges; plowSurfaces = plowSurfacesOf(surfaces, width); plow = null; plowClock = 0; sleigh = null; sleighClock = 0; meteors = []; meteorClock = 0; occupancyDirty = true;
+    piles = next; ranges = nextRanges; ledges = nextLedges; plowSurfaces = plowSurfacesOf(surfaces, width); plow = null; plowClock = 0; plowChain = []; sleigh = null; sleighClock = 0; meteors = []; meteorClock = 0; occupancyDirty = true;
     
 
 
@@ -67862,8 +67882,14 @@ function zuSnowCreateSimulation(opts) {
           for (var wc = 0; wc < 12; wc++) pushClump(plow.x + rand(-10, 10) * plow.scale, exitY - rand(2, 14) * plow.scale, -plow.dir * rand(25, 110) * plow.scale, (rand(0, 1) < 0.35 ? -1 : 1) * rand(20, 65) * plow.scale, rand(1.6, 3.2));
           plowExit = { region: plow.region, x: plow.x, y: exitY, dir: plow.dir, scale: plow.scale, style: plow.style, speed: plow.speed, routeClass: plow.routeClass, age: 0, life: 0.72 };
         } else plowExit = { region: plow.region, x: plow.x, y: exitY, dir: plow.dir, scale: plow.scale, style: plow.style, speed: plow.speed, routeClass: "ground", age: 0, life: 0.3 };
+        var chainedLeg = plow.chained === true;
         plow = null; plowClock = 0; cleanupGraceUntil = activeClock + 1.2;
-        if (!preview) { cleansCompleted++; metric("cleansCompleted"); }
+        if (!preview && !chainedLeg) { cleansCompleted++; metric("cleansCompleted"); }
+         
+        while (!plow && plowChain.length) {
+          var nextLeg = plowChain.shift();
+          if (ranges[nextLeg].x1 > ranges[nextLeg].x0) startPlowRoute(plowChainKind, nextLeg, true);
+        }
       }
     }
     if (plowExit) {
@@ -68056,7 +68082,7 @@ function zuSnowCreateSimulation(opts) {
     flakes = []; balls = []; snowmen = []; meteors = []; gifts = []; eventQueue = [];
     clumps = []; glints = []; sparkles = []; bursts = []; prizes = []; auroras = []; flyingGifts = []; cannons = []; parachutes = []; draggedBuddy = null;
     trees.forEach(function (tree) { tree.growth = 0; tree.clock = 0; tree.hungGifts = []; tree.scale = tree.baseScale || 0.84; tree.targetScale = tree.baseScale || 0.84; });
-    pendingStack = null; plow = null; sleigh = null; treeDrop = null;
+    pendingStack = null; plow = null; plowChain = []; sleigh = null; treeDrop = null;
     plowClock = 0; sleighClock = 0; meteorClock = 0; emission = 0; accumulator = 0; activeClock = 0;
     nextLayer = 0; seeded = false; occupancyDirty = true;
     return true;

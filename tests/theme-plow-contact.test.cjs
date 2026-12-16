@@ -92,3 +92,44 @@ test("A05-03 surfY 二分契约：bin 边界与 supportSpan 钳制逐点可复�
     assert.ok(Math.abs(got - own) < 0.01, `bin ${b} 中心 surfY 精确（${got.toFixed(3)} vs ${own.toFixed(3)}）`);
   }
 });
+
+test("铲车链：一次铲雪接力扫空所有胶囊微表面（用户要求：不再只铲一个）", () => {
+  const width = 560, height = 200;
+  const ledge = { id: "ledge", epoch: 0, kind: "ledge", x0: 0, x1: width, top: 80, baseY: 128, legal: true };
+  const capA = { id: "capA", epoch: 0, kind: "capsule", x0: 60, x1: 160, top: 40, baseY: 80, legal: true };
+  const capB = { id: "capB", epoch: 0, kind: "capsule", x0: 240, x1: 340, top: 40, baseY: 80, legal: true };
+  const sim = ctx.zuSnowCreateSimulation({ width, height, maxDepth: 12, surfaces: [ledge, capA, capB], rng: () => 0.5 });
+  /* 不调 configure：密度驱动的自动降雪（含高密度阶段升空的在途雪）会在腿窗内回填扫净的帽，
+   * 把「路线覆盖率」断言污染成随机量。显式 spawn=唯一雪源 → 铲雪窗口完全确定性。 */
+  for (let i = 0; i < 140; i++) {
+    sim.spawn({ region: 0, x: (i * 71) % width, y: 70, vx: 0, vy: 800, mass: 5, layer: 0 });
+    sim.spawn({ region: 1, x: 65 + (i * 29) % 90, y: 30, vx: 0, vy: 800, mass: 5, layer: 0 });
+    sim.spawn({ region: 2, x: 245 + (i * 31) % 90, y: 30, vx: 0, vy: 800, mass: 5, layer: 0 });
+    sim.advance(1 / 60);
+  }
+  for (let i = 0; i < 120; i++) sim.advance(1 / 60);   // 空中雪落定，起点干净
+  const capMass = r => sim.drawSnapshot().piles[r].heights.reduce((a, b) => a + b, 0);
+  const before = [capMass(0), capMass(1), capMass(2)];
+  assert.ok(before[1] > 4 && before[2] > 4, `两枚胶囊顶雪都在场（${before[1].toFixed(1)}/${before[2].toFixed(1)}）`);
+  assert.equal(sim.configurePlow({ autoClear: false, intervalMin: 5, speed: 2, style: "classic" }), true);
+  assert.equal(sim.requestPlow("manual", 0), true, "主路线（ledge）受理");
+  /* 每腿收尾瞬间记该区余雪（无新雪源，腿尾值=该腿路线的净清扫结果）。 */
+  const atLegEnd = {};
+  const visited = new Set();
+  let current = 0, ticks = 0;
+  while (ticks++ < 60 * 60) {
+    sim.advance(1 / 60);
+    const snap = sim.drawSnapshot();
+    if (snap.plow) {
+      visited.add(snap.plow.region);
+      if (snap.plow.region !== current) { atLegEnd[current] = capMass(current); current = snap.plow.region; }
+    } else { atLegEnd[current] = capMass(current); break; }   // 链腿同拍接力：plow 消失即全链跑完
+  }
+  assert.ok(ticks < 60 * 60, "铲车链在有限时间内跑完");
+  assert.deepEqual([...visited].sort((a, b) => a - b), [0, 1, 2], `铲车接力访问了全部三个区域（实际 ${[...visited]}）`);
+  /* 胶囊帽=用户诉求本体：腿尾必须基本清空（起步点已含铲刃前伸量）。
+   * ledge 用 window 路线：右侧进场带是路线设计内不扫区，容忍 40% 余量。 */
+  assert.ok(atLegEnd[1] < Math.max(2, before[1] * 0.05), `胶囊 A 腿尾清空（${before[1].toFixed(1)}→${(atLegEnd[1] ?? -1).toFixed(1)}）`);
+  assert.ok(atLegEnd[2] < Math.max(2, before[2] * 0.05), `胶囊 B 腿尾清空（${before[2].toFixed(1)}→${(atLegEnd[2] ?? -1).toFixed(1)}）`);
+  assert.ok(atLegEnd[0] < before[0] * 0.4, `ledge 被大幅削减（${before[0].toFixed(1)}→${(atLegEnd[0] ?? -1).toFixed(1)}）`);
+});
