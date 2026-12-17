@@ -202,10 +202,11 @@ test("[M2-FS-04] disclosure.list：契约 dataCenter 形状 {list,date,rows,page
     const r2 = await svc.query({ capability: "disclosure.list", params: { list: "lhb", date: "2026-12-15", limit: 5, offset: 0 }, requestId: "t6" });
     assert.equal(t.calls.length, 1, "TTL 内命中 L2：零新增出网");
     assert.equal(r2.data.rows.length, 2);
-    /* 缺 date：services/09 服务层裁决 invalid_data（挂载映射 invalid-input, detail:date） */
-    const bad = await svc.query({ capability: "disclosure.list", params: { list: "lhb" }, requestId: "t7" });
-    assert.equal(bad.error && bad.error.code, "invalid_data");
-    assert.equal(t.calls.length, 1, "入参不合法零出网");
+    /* 缺 date：services/09 解「最近已收盘的 SSE 交易日」后放行（解出值随信封回读；落到具体某天才出网） */
+    const defaulted = await svc.query({ capability: "disclosure.list", params: { list: "lhb" }, requestId: "t7" });
+    assert.equal(defaulted.error, null);
+    assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(defaulted.data.date), "缺省日期已解出");
+    assert.equal(t.calls.length, 2, "缺省日期正常出网一次");
   } finally {
     svc.dispose();
   }

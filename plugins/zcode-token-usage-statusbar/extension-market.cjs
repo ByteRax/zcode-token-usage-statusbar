@@ -165,8 +165,6 @@ const PROVIDER_MIRROR = Object.freeze([
   ["builtin-calendar", "APPROVED", "none", true, "内置央行日程", "Builtin central-bank calendar"],
   ["tickflow", "APPROVED", "required", false, "TickFlow", "TickFlow"],
   ["finnhub", "APPROVED", "required", false, "Finnhub", "Finnhub"],
-  ["bls", "BLOCKED", "none", false, "美国劳工统计局", "U.S. BLS"],
-  ["twelvedata", "BLOCKED", "none", false, "Twelve Data", "Twelve Data"],
   ["jin10", "APPROVED", "required", false, "金十数据", "Jin10"],   /* 2026-12-12 解禁：需 Token、默认关 */
   ["hithink", "APPROVED", "required", false, "同花顺金融数据", "Hithink Finance Data"],   /* 2026-12-12 接入：需 API Key、默认关 */
   ["tiantian", "APPROVED", "none", true, "天天基金", "Tiantian Fund"],   /* 2026-12-16 LeekFund 线：免 key；同日维护者决定默认开 */

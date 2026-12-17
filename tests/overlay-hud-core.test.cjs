@@ -353,7 +353,7 @@ test('F01 部分统计（覆盖披露）：触顶截断时主值改叫样本均�
   assert.equal(m.chart.partialCov, true, '触顶截断：部分统计位成立');
   assert.equal(m.unit, '样本均速 t/s', '不把部分扫描冒充全窗口均速');
   assert.equal(m.sideL, '已统计请求');
-  assert.ok(/部分统计/.test(m.line2), '作用域行如实标注部分统计');
+  assert.ok(/部分统计/.test(m.scope), '标题行作用域标签如实标注部分统计');
   const uncovered = m.chart.pts.filter(p => p.cov === 'uncovered');
   assert.equal(uncovered.length, 4, '4 个未读取桶');
   assert.ok(uncovered.every(p => p.y == null && p.reqs === 0 && p.bar == null), '未读取桶：无点、无伪造零请求微柱');
@@ -371,6 +371,29 @@ test('F01 部分统计（覆盖披露）：触顶截断时主值改叫样本均�
   const m3 = c.zuHudModel(doneInput(c, env, { range: '7d',
     overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: days3 }, coverage: { truncated: true } } }));
   assert.match(m3.chart.cap, /部分时段尚未统计/, '扫描范围外不冒充零请求');
+});
+
+test('F01+ 聚合档第二行（2026-12-17 用户反馈）：模型图例＝各桶明细并集、时间＝截至窗口末笔请求；旧信封不伪造', () => {
+  const c = makeCtx();
+  const tz = -new Date().getTimezoneOffset() * 60000;
+  const day0 = (NOW + tz) - ((NOW + tz) % 86400000) - tz;
+  const days = [];
+  for (let i = 0; i < 7; i++) days.push({ from_ms: day0 - (6 - i) * 86400000, until_ms: day0 - (5 - i) * 86400000,
+    requests: i + 1, eligible: i, output_tokens: (i + 1) * 1000, gen_ms: (i + 1) * 10000, weighted_tps: 100 + i, cov: 'complete',
+    models: i % 2 ? [{ provider_id: 'p', model_id: 'B', n: i + 1 }] : [{ provider_id: 'p', model_id: 'A', n: i + 1 }] });
+  const env = turnEnvelope([turnBlock('t9', NOW - 5000, 150, 2, [{ provider_id: 'p', model_id: 'A', n: 2 }])]);
+  const m = c.zuHudModel(doneInput(c, env, { range: '7d',
+    overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: days },
+      coverage: { truncated: false, from_ms: days[0].from_ms, to_ms: day0 + 3600000 }, asOfMs: NOW } }));
+  assert.deepEqual(plain(m.modelsLine.map(l => l.name)), ['A', 'B'], '桶模式图例＝各桶模型明细并集（先到先列）');
+  assert.ok(/^截至 /.test(m.time), '聚合档时间带「截至」前缀');
+  assert.equal(m.timeFull, new Date(day0 + 3600000).toLocaleString(), '时间 title＝窗口内最后一笔请求时刻');
+  // 旧信封（桶无 models、coverage 无 to_ms）：图例不伪造，时间退查询时刻 asOfMs
+  const mOld = c.zuHudModel(doneInput(c, env, { range: '7d',
+    overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: days.map(d => Object.assign({}, d, { models: undefined })) },
+      coverage: { truncated: false }, asOfMs: NOW } }));
+  assert.equal(mOld.modelsLine.length, 0, '旧信封无模型明细：图例空');
+  assert.ok(/^截至 /.test(mOld.time), '旧信封时间退 asOfMs');
 });
 
 test('V4.4.3 G01/G02 资源独立化：聚合范围不被 Recent 就绪阻塞；聚合加载/空档顶部不落回「轮均」语义', () => {
@@ -393,7 +416,7 @@ test('V4.4.3 G01/G02 资源独立化：聚合范围不被 Recent 就绪阻塞；
     overview: { state: 'loading', data: null } }));
   assert.equal(g2.hero, '—');
   assert.equal(g2.unit, '', '加载中不挂聚合单位标签');
-  assert.equal(g2.line2, '', '没读到数据不标注作用域');
+  assert.equal(g2.scope, '', '没读到数据不标注作用域');
   assert.equal(g2.sideL, '最近实测', '最近完成轮退到右侧如实标注');
   // G02b：聚合空档——同样不落回轮均顶位
   const g3 = c.zuHudModel(doneInput(c, turnEnvelope([lastTurn]), { range: '30d',
@@ -815,9 +838,9 @@ test('V4.4 就地刷新（最小 DOM 桩）：只改变化的字段；Tab 选中
     Object.defineProperty(e, 'innerHTML', { get() { return this._h || ''; }, set(v) { this._h = v; } });
     return e; };
   c.document = { createElement: tag => mk(tag), createElementNS: (ns, tag) => mk(tag), querySelectorAll: () => [], body: mk('body') };   // Lens Portal 挂 body
-  const names = ['title', 'stateLabel', 'pin', 'insight', 'modelsLine', 'line2', 'time', 'hero', 'unit', 'side', 'sideV', 'sideL', 'cap', 'cap2', 'note',
+  const names = ['title', 'scope', 'stateLabel', 'pin', 'insight', 'modelsLine', 'line2', 'time', 'hero', 'unit', 'side', 'sideV', 'sideL', 'cap', 'cap2', 'note',
     'ctls', 'ctlsTitle', 'tabs', 'back', 'tab-recent', 'tab-today', 'tab-7d', 'tab-30d',
-    'chart', 'chartCap', 'axMax', 'axMin', 'plot', 'lens', 'wall', 'body'];   // V4.4 验收：底部图例行整体删除（模型信息在 modelsLine）
+    'chart', 'chartCap', 'axMax', 'axMin', 'plot', 'lens', 'wall', 'body'];   // V4.4 验收：底部图例行整体删除（模型信息在 modelsLine）；scope＝标题行聚合作用域标签
   const fields = {};
   for (const f of names) { fields[f] = mk('div'); fields[f].setAttribute('data-zu-hud-f', f); }
   fields.stateLabel.parentNode = mk('span');

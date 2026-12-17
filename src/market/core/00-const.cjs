@@ -12,8 +12,9 @@ const MKT_PROTOCOL_VERSION = 2;
  * 2026-12-12：金十解禁（登记表 APPROVED、需凭据、默认关闭），mcp.jin10.com 重新入册——适配器自己讲 MCP，
  * 与网关协议去掉 mcp 角色无关（NO_MCP 约束的是网关协议，不是某个上游的接口形态）。
  * Coinbase Exchange、Frankfurter、美国财政部收益率曲线、FRED（官方 API + 公开图表端点）、美联储官方 RSS；
- * 凭据门控的 tickflow / twelvedata / finnhub 主机在册但默认关闭且缺凭据不登记。BLS 日程源被上游反爬
- * 拒绝（403）→ BLOCKED，主机不入册。2026-12-12：同花顺金融数据（fuyao.aicubes.cn，官方 REST、用户自备
+ * 凭据门控的 tickflow / finnhub 主机在册但默认关闭且缺凭据不登记。2026-12-17：bls / twelvedata 按用户令
+ * 退役出登记表（适配器留档不注册；api.twelvedata.com 主机白名单行与预算/凭据档保留，供将来复用）。
+ * 2026-12-12：同花顺金融数据（fuyao.aicubes.cn，官方 REST、用户自备
  * API Key）随「参考 Financial-API 查缺补漏」入册——需凭据、默认关闭、缺 Key 不登记不发请求。
  * 无原型宿主：查表只认自有属性，"__proto__"/"constructor" 穿透不了。 */
 const MKT_HOSTS = [

@@ -16,6 +16,7 @@ const MKT_PROTOCOL_VERSION = 2;
 
 
 
+
 const MKT_HOSTS = [
   "hq.sinajs.cn",
   "stock2.finance.sina.com.cn",
@@ -4539,8 +4540,7 @@ function provCapabilityEntry(manifest, capability) {
 const MKT_PROVIDER_DEFAULTS = {
   sina: true, tencent: true, eastmoney: true,
   coingecko: true, coinbase: true, frankfurter: true, ustreasury: true, fred: true, "fednews": true, "builtin-calendar": true,
-  tickflow: false, finnhub: false,
-  bls: false, twelvedata: false, jin10: false, hithink: false,
+  tickflow: false, finnhub: false, jin10: false, hithink: false,
   
 
   tiantian: true, "eastmoney-data": true,
@@ -4693,25 +4693,6 @@ const MARKET_PROVIDER_ADMISSION = [
     ],
     conditions: ["用户自备 API key（只走 X-Finnhub-Token 请求头）", "默认关闭：设 key 后仍须显式开启才发请求", "条款未归档前缓存按最严：不持久化、不再分发"],
     maintainerNeeds: ["用合法账号实测 quote/metric/market-status/news 并留存样本", "归档服务条款原文并回填 evidence"],
-  },
-   
-  {
-    id: "bls", admission: "BLOCKED", approvedAt: null, updatedAt: "2026-12-09",
-    evidence: [
-      { kind: "smoke", ref: "s2/wire-samples/bls-ics.body / bls-ics-curlua.body：bls.ics 对标识型 UA 与 curl 默认 UA 均返回 HTTP 403（Akamai Access Denied）", date: "2026-12-09" },
-      { kind: "note", note: "调研记录曾记 smoke PASS，主代理复测推翻；不靠伪装浏览器 UA 绕过上游访问控制", date: "2026-12-09" },
-    ],
-    conditions: ["适配器保留为候选；解除 BLOCKED 需上游许可程序化访问或提供官方机器可读端点，并留存真实 smoke"],
-    maintainerNeeds: ["确认 BLS 对自动化访问的政策；取得可用的官方发布日程接口"],
-  },
-  {
-    id: "twelvedata", admission: "BLOCKED", approvedAt: null, updatedAt: "2026-12-09",
-    evidence: [
-      { kind: "spec-missing", note: "官方文档页为 JS 渲染、无机器可读规范可取（openapi.json 404）；响应形状无法独立核实", date: "2026-12-09" },
-      { kind: "smoke-missing", note: "无合法 key，未做真实 smoke", date: "2026-12-09" },
-    ],
-    conditions: ["适配器保留为候选实现；严禁为达数量启用未经验证接口——核实响应形状并留存样本后方可改判"],
-    maintainerNeeds: ["取得官方规范或合法账号样本，逐端点校准适配器"],
   },
    
   {
@@ -7360,6 +7341,7 @@ function mktBlsCreate(instruments) {
 
 
 
+
 "use strict";
 
 const PROV_TF_URL = "https://api.tickflow.org";
@@ -7739,7 +7721,10 @@ function mktTickflowCreate(instruments) {
   };
 }
 
- 
+
+
+
+
 
 function mktTwelveDataCreate(instruments) {
   const all = instruments == null ? MKT_INSTRUMENTS : instruments;
@@ -7756,8 +7741,8 @@ function mktTwelveDataCreate(instruments) {
   const manifest = {
     id: "twelvedata",
     version: "2026.12",
-    authType: "header_apikey",
-    priority: null,
+    authType: "query_api_key",
+    priority: 9,   
     attribution: "Twelve Data",
     admission: "BLOCKED",   
     rateLimit: null,
@@ -7766,7 +7751,8 @@ function mktTwelveDataCreate(instruments) {
       { capability: "instrument.search", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 256 * 1024 } },
       { capability: "quote.latest", instrumentIds: ids.slice(), quality: "live", limits: { maxBodyBytes: 256 * 1024 } },
       { capability: "chart.ohlc", instrumentIds: ids.slice(), quality: "live", limits: { maxBars: 320, maxBodyBytes: 512 * 1024 } },
-      { capability: "calendar.economic", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 512 * 1024 } },
+      
+      
     ],
   };
 
@@ -7882,15 +7868,17 @@ function mktTwelveDataCreate(instruments) {
   async function execute(request, call) {
     const cap = request.capability;
     const key = provLicKeyOf(call, "twelvedata");
-     
-    const headers = { "Authorization": "apikey " + key };
+    
+
+
+    const headers = {};
     const nowMs = call.now != null ? call.now : Date.now();
     try {
       if (cap === "instrument.search") {
         const params = request.params || {};
         const kw = params.keyword != null ? String(params.keyword) : "";
         const limit = params.limit != null ? params.limit : 20;
-        const url = PROV_TD_URL + "/symbol_search?symbol=" + encodeURIComponent(kw) + "&outputsize=" + String(limit);
+        const url = PROV_TD_URL + "/symbol_search?symbol=" + encodeURIComponent(kw) + "&outputsize=" + String(limit) + "&apikey=" + encodeURIComponent(key);
         const body = await provLicFetchJson(url, headers, 256 * 1024, "twelvedata", cap, call, key);
         provTdCheckBiz(body, nowMs);
         const rows = body && Array.isArray(body.data) ? body.data : [];
@@ -7901,7 +7889,7 @@ function mktTwelveDataCreate(instruments) {
         const id = request.instrumentId;
         const sym = symbolFor(id);
         if (!sym) throw mktErr("unsupported", "twelvedata: no symbol for instrument");
-        const body = await provLicFetchJson(PROV_TD_URL + "/quote?symbol=" + encodeURIComponent(sym), headers, 256 * 1024, "twelvedata", cap, call, key);
+        const body = await provLicFetchJson(PROV_TD_URL + "/quote?symbol=" + encodeURIComponent(sym) + "&apikey=" + encodeURIComponent(key), headers, 256 * 1024, "twelvedata", cap, call, key);
         provTdCheckBiz(body, nowMs);
         const q = provTdQuote(id, body, nowMs);
         return { quotes: [q], providerTimestamp: q.providerTimestamp };
@@ -7917,7 +7905,7 @@ function mktTwelveDataCreate(instruments) {
 
         const adjusted = adjust === "none" ? "false" : "true";
         const url = PROV_TD_URL + "/time_series?symbol=" + encodeURIComponent(sym) +
-          "&interval=1day&outputsize=" + String(limit) + "&adjusted=" + adjusted;
+          "&interval=1day&outputsize=" + String(limit) + "&adjusted=" + adjusted + "&apikey=" + encodeURIComponent(key);
         const body = await provLicFetchJson(url, headers, 512 * 1024, "twelvedata", cap, call, key);
         provTdCheckBiz(body, nowMs);
         const rows = body && Array.isArray(body.values) ? body.values : [];
@@ -7933,7 +7921,7 @@ function mktTwelveDataCreate(instruments) {
         if (params.range === "tomorrow") { s1 = provLicUtcDate(nowMs + PROV_TD_MS_DAY); s2 = s1; }
         else if (params.range === "week") { s1 = provLicUtcDate(nowMs); s2 = provLicUtcDate(nowMs + 6 * PROV_TD_MS_DAY); }
         else { s1 = provLicUtcDate(nowMs); s2 = s1; }   
-        const url = PROV_TD_URL + "/earnings_calendar?start_date=" + s1 + "&end_date=" + s2;
+        const url = PROV_TD_URL + "/earnings_calendar?start_date=" + s1 + "&end_date=" + s2 + "&apikey=" + encodeURIComponent(key);
         const body = await provLicFetchJson(url, headers, 512 * 1024, "twelvedata", cap, call, key);
         provTdCheckBiz(body, nowMs);
         const rows = body && Array.isArray(body.earnings_calendar) ? body.earnings_calendar : [];
@@ -14201,6 +14189,8 @@ function mktCreateSectorsService(env) {
 
 
 
+
+
 "use strict";
 
  
@@ -14229,6 +14219,40 @@ const SVC_DC_OFFSET_MAX = 10000;
 const SVC_DC_LIMIT_MAX = 50;
 const SVC_DC_LIMIT_DEFAULT = 20;
 
+
+
+
+
+function svcDcDefaultDate(nowMs) {
+  const now = typeof nowMs === "number" && Number.isFinite(nowMs) ? nowMs : Date.now();
+  const p = mktClockParts(now, MKT_EXCHANGE_TZ.SSE);
+  if (!p) return "";
+  const holidays = mktHolidayTable("SSE", null);
+  const earlyCloses = mktEarlyCloseTable("SSE", null);
+  const sessions = mktTradingDaySessions("SSE", holidays, earlyCloses, p.dateKey, p.weekday);
+  if (sessions != null) {
+    let close = null;
+    for (const s of sessions) {
+      if (s.status === "open" && (close == null || s.end > close)) close = s.end;
+    }
+    if (close != null && p.minuteOfDay >= close) return p.dateKey;
+  }
+  let y = p.year;
+  let mo = p.month;
+  let d = p.day;
+  for (let i = 0; i < 400; i++) {
+    d--;
+    if (d < 1) {
+      mo--;
+      if (mo < 1) { mo = 12; y--; }
+      d = mktDaysInMonth(y, mo);
+    }
+    const key = (y < 0 ? "-" : "") + String(Math.abs(y)).padStart(4, "0") + "-" + String(mo).padStart(2, "0") + "-" + String(d).padStart(2, "0");
+    if (mktTradingDaySessions("SSE", holidays, earlyCloses, key, ((mktUtcWeekdayOf(y, mo, d) + 6) % 7) + 1) != null) return key;
+  }
+  return "";
+}
+
 function mktCreateDisclosureService(deps) {
   const run = deps && typeof deps.run === "function" ? deps.run : null;
   if (!run) throw mktErr("unconfigured", "disclosure service: deps.run (router) required");
@@ -14244,10 +14268,12 @@ function mktCreateDisclosureService(deps) {
     return { ok: false, error: mktErr("invalid_data", "disclosure: invalid " + detail, { detail }) };
   }
 
-  async function list(q) {
+  async function list(q, opts) {
     const query = q == null ? {} : q;
-     
-    const date = typeof query.date === "string" ? query.date : "";
+    
+
+    let date = typeof query.date === "string" ? query.date : "";
+    if (date === "") date = svcDcDefaultDate(opts && opts.nowMs);
     const m = SVC_DC_DATE_RE.exec(date);
     const asDay = m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : null;
     if (!asDay || asDay.getUTCMonth() !== Number(m[2]) - 1 || asDay.getUTCDate() !== Number(m[3])) return invalid("date");

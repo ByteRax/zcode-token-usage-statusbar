@@ -8,7 +8,7 @@ const { loadMarket } = require("./helpers/market-slices.cjs");
 
 const m = loadMarket({
   layers: ["core", "providers", "services"],
-  expose: ["mktCreateDisclosureService", "mktErr", "MarketError", "SVC_DC_ENUM", "SVC_DC_IMPLEMENTED", "SVC_DC_ROW_MAP", "PROV_DC_LISTS", "MKT_QUERY_PARAMS"],
+  expose: ["mktCreateDisclosureService", "mktErr", "MarketError", "SVC_DC_ENUM", "SVC_DC_IMPLEMENTED", "SVC_DC_ROW_MAP", "PROV_DC_LISTS", "MKT_QUERY_PARAMS", "svcDcDefaultDate"],
 });
 
 /* 假路由器：记录每次 run 的请求形态，按 responder 回 {ok, payload|error, providerId, fallbackFrom}。 */
@@ -89,8 +89,8 @@ test("dazong 行归一映射表：大宗字段（价格/成交量额/溢价率/�
   });
 });
 
-test("缺 date / 假日期 → invalid（invalid_data + detail:date，桥层映射 invalid-input），零路由调用", async () => {
-  for (const date of [undefined, "", "20261215", "2026-1-2", "2026-02-30"]) {   // 2026-02-30 会被 Date.UTC 悄悄滚日，双查拦下
+test("假日期 → invalid（invalid_data + detail:date，桥层映射 invalid-input），零路由调用", async () => {
+  for (const date of ["20261215", "2026-1-2", "2026-02-30"]) {   // 2026-02-30 会被 Date.UTC 悄悄滚日，双查拦下
     const run = fakeRun(() => okRouted({ rows: [], total: 0 }));
     const svc = m.mktCreateDisclosureService({ run });
     const res = await svc.list({ list: "lhb", date, limit: 5, offset: 0 });
@@ -99,6 +99,37 @@ test("缺 date / 假日期 → invalid（invalid_data + detail:date，桥层映�
     assert.equal(res.error.detail, "date");
     assert.equal(run.state.requests.length, 0);
   }
+});
+
+test("缺 date → 解「最近已收盘的 SSE 交易日」（契约 §3 date?），信封与路由入参都带解出日期", async () => {
+  const run = fakeRun(() => okRouted({ rows: [], total: 0 }));
+  const svc = m.mktCreateDisclosureService({ run });
+  // 2026-12-17（周四）盘中 10:30 → 上一交易日 2026-12-16（龙虎榜按日披露，盘中查当天必空）
+  const r1 = await svc.list({ list: "lhb", limit: 5, offset: 0 }, { nowMs: Date.UTC(2026, 11, 17, 2, 30) });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.date, "2026-12-16");
+  assert.equal(run.state.requests[0].params.date, "2026-12-16");
+  // 收盘线后（15:00 CN）→ 当天
+  const r2 = await svc.list({ list: "lhb" }, { nowMs: Date.UTC(2026, 11, 17, 7, 0) });
+  assert.equal(r2.date, "2026-12-17");
+  // 周六 → 周五；国庆长假首日 → 9-30；春节连休首日（周一）→ 2-13（连休表 2-16..2-20、2-23 全跳）
+  const cases = [
+    [Date.UTC(2026, 11, 19, 4, 0), "2026-12-18"],
+    [Date.UTC(2026, 9, 1, 4, 0), "2026-09-30"],
+    [Date.UTC(2026, 1, 23, 2, 0), "2026-02-13"],
+  ];
+  for (const [nowMs, want] of cases) {
+    const r = await svc.list({ list: "dazong" }, { nowMs });
+    assert.equal(r.date, want, "nowMs=" + nowMs);
+    assert.equal(run.state.requests[run.state.requests.length - 1].params.date, want);
+  }
+});
+
+test("svcDcDefaultDate 边界：14:59 仍是上一交易日、15:00 起算当天；非法/超界钟面回空串", async () => {
+  assert.equal(m.svcDcDefaultDate(Date.UTC(2026, 11, 17, 6, 59)), "2026-12-16");
+  assert.equal(m.svcDcDefaultDate(Date.UTC(2026, 11, 17, 7, 0)), "2026-12-17");
+  assert.equal(m.svcDcDefaultDate(Date.UTC(2026, 11, 20, 0, 0)), "2026-12-18");   // 周日 → 周五
+  assert.equal(m.svcDcDefaultDate(1e16), "");   // 超出 JS 可表示日期，Intl 抛错 → 解不出，不硬猜
 });
 
 test("未知 list → invalid（detail:list）；缺 list 同罚，零路由调用", async () => {

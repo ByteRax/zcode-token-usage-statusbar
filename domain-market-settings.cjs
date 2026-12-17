@@ -25,16 +25,16 @@ const { LOG, fs, path, setTimeout, opTimeout, clearTimeout, scope, deps: { rando
 var MARKET_CFG_NAME = "market-v4-config.json";
 var MARKET_STATUS_NAME = "market-v4-status.json";
 var MARKET_LOCK_NAME = "market-v4-config.json.lock";
-/* 准入登记镜像（V4-03）：与 src/market/providers/01-admission.cjs 的 16 条登记表同源——
+/* 准入登记镜像（V4-03）：与 src/market/providers/01-admission.cjs 的 18 条登记表同源——
  * 10 个免 key 且实测通过的 APPROVED 源、4 个需凭据的 APPROVED 源（tickflow/finnhub/jin10，金十 2026-12-12
- * 解禁；hithink 2026-12-12 接入，官方规范已核、无凭据未做线上实测）、2 个 BLOCKED 源（bls/twelvedata）。
+ * 解禁；hithink 2026-12-12 接入，官方规范已核）。
+ * bls / twelvedata 已于 2026-12-17 按用户令彻底退役（登记表删行、适配器留档不注册）。
  * 主进程不加载引擎，consent 记录的 admission 取这份镜像的当前登记状态。 */
 var MARKET_PROVIDER_ADMISSION_MIRROR = {
   sina: "APPROVED", tencent: "APPROVED", eastmoney: "APPROVED",
   coingecko: "APPROVED", coinbase: "APPROVED", frankfurter: "APPROVED", ustreasury: "APPROVED",
   fred: "APPROVED", fednews: "APPROVED", "builtin-calendar": "APPROVED",
   tickflow: "APPROVED", finnhub: "APPROVED", jin10: "APPROVED", hithink: "APPROVED",
-  bls: "BLOCKED", twelvedata: "BLOCKED",
   /* LeekFund 线（2026-12-16）：两新源 APPROVED + 默认关闭（免 key、冒烟后转正）。 */
   tiantian: "APPROVED", "eastmoney-data": "APPROVED",
   "sina-boards": "APPROVED",

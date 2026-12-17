@@ -410,8 +410,8 @@ test('引用失效当拍离开行态、下一拍立即重挂——自建行补�
   assert.equal(r.ctx.mounts, 2, '下一拍立即重挂（否则条要多缺席至多 250ms）');
 });
 
-test('VERSION 台账已升版（main v809 之上再升：v810）', () => {
-  // 合并 main v809（每日巡检 2026-12-17 WDA-303 先占 v809）后，主题按需下载线的 overlay 分片仍有大面积代码改动
-  //（引擎与雪专属逻辑移出主包，主题常驻收敛为 Core），VERSION 按台账规矩顺延到 v810；钉当前值。
-  assert.ok(overlay.includes('var VERSION = "v810"'), 'v810（v809 old → v810 new；主题按需下载）');
+test('VERSION 台账已升版（main v812 之上再升：v813）', () => {
+  // 合并 main v812（#975 bls/twelvedata 退役，2026-12-17）后，主题按需下载线的 overlay 分片仍有大面积代码改动
+  //（引擎与雪专属逻辑移出主包，主题常驻收敛为 Core），VERSION 按台账规矩顺延到 v813；钉当前值。
+  assert.ok(overlay.includes('var VERSION = "v813"'), 'v813（v812 old → v813 new；主题按需下载）');
 });
