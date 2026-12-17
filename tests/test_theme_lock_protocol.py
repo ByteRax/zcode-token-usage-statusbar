@@ -109,6 +109,39 @@ class ThemeLockProtocolTest(unittest.TestCase):
             self.assertLess(elapsed, 1.0)
             self.assertEqual([p.name for p in root.glob(".theme-config-*")], [], "不留临时文件")
 
+    def test_write_refuses_when_the_target_changed_under_the_lock(self):
+        # 锁内重读目标字节防丢更新（specs §7）：持锁期间目标被外部改写 → revision_conflict，外部改写的内容不被覆盖、不留临时文件。
+        # 2026-12-17 PR #976 变异复核：这条复核整条拿掉时，其余用例全绿。
+        import contextlib
+        import importlib.util
+        import io
+        import json
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("theme_store_worker_recheck_test",
+                                                      ROOT / "src" / "theme-store-worker.py")
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        with tempfile.TemporaryDirectory(prefix="theme-recheck-") as tmp:
+            root = Path(tmp) / "raxbox-theme"
+            root.mkdir(mode=0o700)   # worker 要求私有目录；默认 umask 022 下会建出 0755 被拒（F2 仅修夹具，不放松生产检查）
+            target = root / "theme-config.json"
+            target.write_bytes(b'{"revision":1}')
+            real_read, reads = worker.read_file, []
+
+            def read_then_swap(path, tol=False):
+                reads.append(1)
+                return real_read(path, tol) if len(reads) == 1 else b'{"revision":99}'   # 首读照常；复核时目标已被外部改写
+
+            command = json.dumps({"action": "write", "text": '{"revision":2}'}).encode("utf-8") + b"\n"
+            stdin = type("Stdin", (), {"buffer": io.BytesIO(command)})()
+            replies = io.StringIO()
+            with mock.patch.object(worker, "read_file", read_then_swap), \
+                    mock.patch.object(sys, "stdin", stdin), contextlib.redirect_stdout(replies):
+                worker.main(str(root))
+            self.assertEqual(json.loads(replies.getvalue().splitlines()[-1]), {"ok": False, "error": "revision_conflict"})
+            self.assertEqual(target.read_bytes(), b'{"revision":1}', "外部改写的内容未被覆盖")
+            self.assertEqual([p.name for p in root.glob(".theme-config-*")], [], "不留临时文件")
+
     def test_failed_replace_leaves_no_temp_file_and_raises(self):
         # 落盘最终失败时：异常照常上抛（__main__ 兜底回 io_error）、目标文件不动、临时文件清掉。
         import contextlib

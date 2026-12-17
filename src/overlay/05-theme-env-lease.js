@@ -30,7 +30,8 @@ function zuThemeEnvRelease(token) {
   return true;
 }
 function zuThemeEnvDispose() {
-  if (G.lease) { try { G.revoke("dispose"); } catch (e) { } if (G.lease) return false; }
-  G.covered = false;
+  var revoke = G.revoke;   // 守卫自己收回令牌再通知会话（会话不重复归还守卫收回的那枚）
+  zuThemeEnvRelease(G.lease); G.covered = false;
+  if (revoke) { try { revoke("dispose"); } catch (e) { } }
   return true;
 }

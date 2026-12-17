@@ -73,7 +73,7 @@
  function vCat(cat, t) {
  if (!xk(cat, ["schema", "channel", "sequence", "issuedAt", "expiresAt", "themes", "packages"])) bad();
  if (cat.schema !== 1 || cat.channel !== t.channel || !isInt(cat.sequence) || cat.sequence < 1) bad();
- const future = new Date(now() + 3e5).toISOString().replace(/\.\d{3}Z$/, "Z");
+ const future = iso(now() + 3e5);
  if (typeof cat.issuedAt !== "string" || typeof cat.expiresAt !== "string" || !ISO.test(cat.issuedAt) || !ISO.test(cat.expiresAt) || !(cat.expiresAt > cat.issuedAt) || cat.issuedAt > future) bad();
  if (!Array.isArray(cat.packages) || !Array.isArray(cat.themes)) bad();
  const te = new Map(), byKey = new Map(), seenT = new Set(), seenK = new Set(), seenA = new Set();
@@ -137,6 +137,10 @@
  return out.sort((a, b) => a.sequence - b.sequence);
  };
  const topEnv = () => { const h = envs(); return h.length ? h[h.length - 1] : null; };
+ /* 时间戳的 ISO 形式（秒级、无毫秒）：清单的 issuedAt 上界校验与过期判定共用。
+  * 清单过期判定（规格 §5：只拦新安装——首装与更新都算，已验证锁离线运行不受影响）。缓存清单过期后，更新意图与
+  * 「有更新」提示都不再采信它（2026-12-17 PR #976 审查：过期信封照常落盘，此前更新意图与列表不复查有效期）。 */
+ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), envExpired = (cat) => cat.expiresAt <= iso(now());
  const locks = () => {
  const names = ls("locks");
  const out = [];
@@ -166,7 +170,7 @@
  const digest = sha(raw), hist = envs(), top = hist.length ? hist[hist.length - 1] : null;
  let replayed = false, idem = false;
  if (top) { if (cat.sequence < top.sequence) replayed = true; else if (cat.sequence === top.sequence) { if (top.digest === digest) idem = true; else replayed = true; } }
- const expired = cat.expiresAt <= new Date(now()).toISOString().replace(/\.\d{3}Z$/, "Z");
+ const expired = envExpired(cat);
  if (!replayed && !idem) { try { wAtom(eP(cat.sequence), envBytes); } catch (e) { return fail(fsErr(e)); } }
  return { ok: true, cat, raw, byKey: st.byKey, inst: st.inst, te: st.te, digest, sequence: cat.sequence, replayed, expired };
  }
@@ -356,7 +360,7 @@
  if (!fl) {
  fl = mkFlight(key);
  flights.set(key, fl);
- fl.promise = runFlight(fl, cp, (n) => { for (const fn of fl.listeners) fn(n); }).finally(() => { flights.delete(key); });
+ fl.promise = runFlight(fl, cp, (n) => { for (const fn of fl.listeners) fn(n); }).finally(() => { if (flights.get(key) === fl) flights.delete(key); }); // 只清自己：落定时表里可能已是另起的新航班
  }
  fl.waiters.add(op.id);
  op.flights.add(fl);
@@ -440,7 +444,7 @@
  if (op.intent === "update") {
  if (!have) throw err("not_installed");
  const top = topEnv();
- if (!top) throw err("offline");
+ if (!top || envExpired(top.cat)) throw err(top ? "expired_catalog" : "offline"); // 缓存清单已过期：不从它装新版本
  const theme = top.cat.themes.find((x) => plain(x) && x.id === op.themeId);
  if (!theme) throw err("not_installed");
  if (!newer(theme.version, have.version)) { keep(); op.same = true; return; }
@@ -671,7 +675,7 @@
  function list(wc) {
  const got = getDoc(), doc = got.ok ? got.doc : null, newest = new Map();
  for (const l of locks()) { const c = newest.get(l.themeId); if (!c || l.catalogSequence > c.catalogSequence) newest.set(l.themeId, l); }
- const top = topEnv();
+ const top = topEnv();   // 过期清单不产生「有更新」（见 envExpired）
  const none = { reclaimable: 0, shared: false }, themes = [Object.assign({ id: "builtin.native", state: "builtin", installedVersion: null, bytes: { raw: 0, compressed: 0 } }, none)];
  const listed = new Set(["builtin.native"]);
  const refsExcept = (skip) => {   // 除 skip 主题外被引用的对象摘要：活动锁、仍可回滚的上一个锁、窗口已载入、进行中操作、其他主题的锁
@@ -697,7 +701,7 @@
   * 没提交成功的版本当成已安装版本（真机：活动 1.0.1 却报已装 1.0.2，卡片不再显示可更新，2026-12-17 #17）。 */
  const lock = newest.get(entry.id), active = !!(doc && doc.lock && doc.lock.themeId === entry.id), run = active ? doc.lock : lock;
  let latest;
- if (top) { const th = top.cat.themes.find((x) => plain(x) && x.id === entry.id); if (th && (!run || newer(th.version, run.version))) latest = { version: th.version, sequence: top.sequence }; }
+ if (top && !envExpired(top.cat)) { const th = top.cat.themes.find((x) => plain(x) && x.id === entry.id); if (th && (!run || newer(th.version, run.version))) latest = { version: th.version, sequence: top.sequence }; }
  themes.push(Object.assign({ id: entry.id, state: active ? "active" : lock ? (latest ? "update" : "installed") : "available", installedVersion: run ? run.version : null, bytes: entry.bytes || { raw: 0, compressed: 0 }, latest }, lock ? freed(entry.id) : none));
  }
  for (const [themeId, lock] of newest) {

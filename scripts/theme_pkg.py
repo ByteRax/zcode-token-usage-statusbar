@@ -1769,6 +1769,10 @@ def _trust_strictness(trust, where, reasons):
             publickey_from_spki(trust["publicKey"])
         except ThemePkgError as exc:
             reasons.append("%s: publicKey 非法（%s）" % (where, exc))
+        else:
+            # keyId 是公钥的派生指纹（suggested_key_id）；对不上的一对要到首次下载才以 unknown_key 暴露——发布期就拦
+            if isinstance(trust.get("keyId"), str) and trust.get("keyId") and trust["keyId"] != suggested_key_id(trust["publicKey"]):
+                reasons.append("%s: keyId 与公钥不匹配（按公钥派生应为 %s）" % (where, suggested_key_id(trust["publicKey"])))
     sources = trust.get("sources")
     if not isinstance(sources, list) or not sources:
         reasons.append("%s: sources 缺失" % where)

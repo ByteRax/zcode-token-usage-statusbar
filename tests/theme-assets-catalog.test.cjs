@@ -89,6 +89,47 @@ test("过期清单 → expired_catalog：新安装被拦、活动锁不变（T14
   assert.equal(s.memfs.existsSync(LOCKS_DIR), false, "不安装");
 });
 
+test("过期清单落盘后不再被采信：更新意图 → expired_catalog，列表不提示「有更新」，活动锁照常（T14）", async () => {
+  /* 2026-12-17 PR #976 审查：过期信封照常落盘（设计如此），但更新意图与 theme-list 此前不复查有效期——缓存清单
+   * 过期后仍能从它装新版本。规格 §5：过期只拦新安装（更新也是新安装），已验证锁离线运行不受影响。 */
+  const s = setup();
+  for (const key of ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.0", "snowtale.schema@1.0.0"]) {
+    const asset = s.built.obj.packages.find((p) => p.id + "@" + p.version === key).assetName;
+    s.transport.push({ match: (url) => url.endsWith(asset), body: s.built.compressed.get(key) });
+  }
+  const shape = { scene: {}, color: {} };
+  const apply = await s.h.request(s.wc, { action: "theme-prepare", protocol: 1, themeId: "snowtale", intent: "apply", expectedRevision: 1, lang: "zh", tokens: shape });
+  let trial = null;
+  for (let i = 0; i < 600 && !trial; i++) { await s.h.flush(4); trial = s.wc.themeEvents.find((e) => e.type === "trial"); }
+  assert.ok(trial, "试用事件到达");
+  const ready = await s.h.request(s.wc, { action: "theme-ready", protocol: 1, operationId: apply.operationId, token: trial.token });
+  assert.equal(ready.ok, true, JSON.stringify(ready));
+  await s.waitTerminal(apply.operationId);
+  const installed = s.store.get().doc;
+  assert.equal(installed.activeThemeId, "snowtale");
+  /* 更高序号、带新版本、但已过期的清单经 theme-check 取回：expired_catalog；信封落盘成为缓存顶层 */
+  const stale = s.fx.buildCatalog({ sequence: 8, versions: { snowtale: "1.0.1" }, expiresAt: "2020-01-01T00:00:00Z", issuedAt: "2019-12-01T00:00:00Z" });
+  s.transport.push({ body: s.fx.sign(stale.bytes) });
+  const check = await s.h.request(s.wc, { action: "theme-check", protocol: 1, themeId: "snowtale" });
+  assert.equal(check.ok, false);
+  assert.equal(check.error, "expired_catalog");
+  assert.deepEqual(s.memfs.readdirSync("/fixture/home/raxbox-theme/assets/catalog"), ["7.env", "8.env"], "过期信封照常落盘");
+  const before = objectCalls(s.transport);
+  const list = await s.h.request(s.wc, { action: "theme-list", protocol: 1 });
+  const card = list.themes.find((x) => x.id === "snowtale");
+  assert.equal(card.state, "active");
+  assert.equal(card.latest, undefined, "过期清单不产生「有更新」");
+  assert.equal(list.catalog.sequence, 8, "目录摘要仍如实报出缓存顶层（含它的有效期）");
+  assert.equal(list.catalog.expiresAt, "2020-01-01T00:00:00Z");
+  const up = await s.h.request(s.wc, { action: "theme-prepare", protocol: 1, themeId: "snowtale", intent: "update", expectedRevision: installed.revision, lang: "zh", tokens: shape });
+  assert.equal(up.ok, true, JSON.stringify(up));
+  assert.equal((await s.waitTerminal(up.operationId)).error, "expired_catalog");
+  assert.equal(objectCalls(s.transport), before, "不从过期清单下载");
+  assert.equal(s.store.get().doc.lock.version, "1.0.0", "活动锁不变");
+  const load = await s.h.request(s.wc, { action: "theme-load", protocol: 1, themeId: "snowtale", lang: "zh", tokens: shape });
+  assert.equal(load.ok, true, JSON.stringify(load), "已验证锁离线运行不受影响");
+});
+
 test("回放：同序号同内容幂等；同序号不同内容、更低序号 → replayed_catalog（T14）", async () => {
   const s = setup();
   await s.h.request(s.wc, { action: "theme-check", protocol: 1, themeId: "snowtale" });

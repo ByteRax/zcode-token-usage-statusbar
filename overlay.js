@@ -60810,8 +60810,9 @@ function zuThemeEnvRelease(token) {
   return true;
 }
 function zuThemeEnvDispose() {
-  if (G.lease) { try { G.revoke("dispose"); } catch (e) { } if (G.lease) return false; }
-  G.covered = false;
+  var revoke = G.revoke;   
+  zuThemeEnvRelease(G.lease); G.covered = false;
+  if (revoke) { try { revoke("dispose"); } catch (e) { } }
   return true;
 }
 

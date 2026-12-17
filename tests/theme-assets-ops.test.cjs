@@ -677,6 +677,36 @@ test("P5 取消后另一窗口立刻重试：退避中的旧航班（最后等�
   assert.equal(objectCalls(s.transport).filter((c) => c.url.endsWith(pixiAsset)).length, 2, "新航班自己下载一次");
 });
 
+test("P5 旧航班落定只清自己：另起的新航班仍在表里，不被旧 promise 的收尾误删", async () => {
+  /* 2026-12-17 PR #976 审查：flights.delete(key) 曾无条件执行——退避中的旧航班落定时，同键的新航班被一并删出表，
+   * 再来的操作会另起一趟并发重复下载（内容经校验、原子落盘，不损坏，只浪费带宽）。 */
+  const s = setup();
+  const pixi = s.built.compressed.get("pixi@8.23.0");
+  const pixiAsset = s.built.obj.packages.find((p) => p.id === "pixi").assetName;
+  s.programCatalog(s.fx, s.built);
+  s.transport.push({ body: s.fx.sign(s.built.bytes) });
+  s.transport.push({ match: matchBuilt(s.built, "pixi@8.23.0"), reset: true });   // A 的首连被重置 → 旧航班进入 1 s 退避
+  s.transport.push({ match: matchBuilt(s.built, "pixi@8.23.0"), drip: [pixi.subarray(0, 16)], pending: true, declared: String(pixi.length) });   // B 的新航班停在中途
+  for (const key of SNOW_PKGS.slice(1)) s.transport.push({ match: matchBuilt(s.built, key), body: s.built.compressed.get(key) });
+  const req = { themeId: "snowtale", intent: "apply", expectedRevision: 1, lang: "zh", tokens: TOKENS };
+  const a = await s.prepare(s.wcA, req);
+  await s.until(() => objectCalls(s.transport).some((c) => c.url.endsWith(pixiAsset)));
+  await s.h.flush(6);
+  assert.equal((await s.h.request(s.wcA, { action: "theme-cancel", protocol: 1, operationId: a.operationId })).ok, true);
+  const b = await s.prepare(s.wcB, req);
+  assert.equal(b.ok, true, JSON.stringify(b));
+  await s.until(() => objectCalls(s.transport).filter((c) => c.url.endsWith(pixiAsset)).length >= 2);
+  await s.h.flush(6);
+  const flightsNow = async () => (await s.h.request(s.wcB, { action: "theme-list", protocol: 1 })).diagnostics.flights;
+  assert.equal(await flightsNow(), 1, "B 的新航班在表");
+  await s.timers.advance(1000);   // 旧航班的退避到点、promise 落定
+  await s.h.flush(12);
+  assert.equal(await flightsNow(), 1, "旧航班落定只清自己：新航班仍在表里");
+  assert.equal((await s.waitTerminal(a.operationId)).stage, "cancelled");
+  assert.equal((await s.h.request(s.wcB, { action: "theme-cancel", protocol: 1, operationId: b.operationId })).ok, true);
+  assert.equal((await s.waitTerminal(b.operationId)).stage, "cancelled");
+});
+
 test("P5 他窗视角：theme-list 的 cancellable 只对发起窗口为真；他窗 theme-cancel 回 unknown_operation", async () => {
   const s = setup();
   const pixi = s.built.compressed.get("pixi@8.23.0");

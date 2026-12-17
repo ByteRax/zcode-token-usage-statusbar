@@ -128,7 +128,7 @@ python3 -B "$T" dry-run --release-dir "$WORK/release" --trust "$WORK/dev-trust.c
   `--key-id` 与信任根不一致时客户端报 `unknown_key`，清单整份拒绝。
 - 换钥：新 `keygen` → 改两份 `theme-trust.cjs` → 随主插件发版。信任根是冷文件，用户完全重启 ZCode 后才用新根；
   旧信任根的客户端验不了新密钥签的清单，所以换钥后先让带新信任根的插件版本铺开，过渡期继续用旧钥签清单。
-- 改信任根要过四桶预算：`theme-trust.cjs` 整个文件计 assets 桶（§5），当前 656 B，四桶合计 136,849 B／137,000 B。
+- 改信任根要过四桶预算：`theme-trust.cjs` 整个文件计 assets 桶（§5），当前 589 B，四桶合计 136,943 B／137,000 B。
 
 ### 4.2 发布顺序
 

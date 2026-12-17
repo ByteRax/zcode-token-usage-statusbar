@@ -146,6 +146,28 @@ test("theme lease transfers the real PC4 slot and releases its canvas and frame"
   sandbox.zuThemeEnvDispose();
 });
 
+test("theme lease dispose takes the token back itself: slot freed, session revoke notified once, lease can be borrowed again", () => {
+  /* 2026-12-17 PR #976 审查：zuThemeEnvDispose 曾依赖会话的 revoke 回调去清租约，而会话按约定不重复归还守卫收回的
+   * 令牌（见 overlay-theme-session 用例）——两边互相等，租约与前景槽位一直被死令牌占着，dispose 恒返回 false。 */
+  vm.runInNewContext(readOverlayPart("05-theme-env-lease.js"), sandbox);
+  sandbox.MY_GEN = 1;
+  sandbox.stale = () => false;
+  const reasons = [];
+  const lease = sandbox.zuThemeEnvAcquire("snow", 1, (reason) => reasons.push(reason));
+  assert.equal(lease.ok, true);
+  assert.equal(sandbox.PC4_ENV_FX_SLOT.holder, lease.token);
+  assert.equal(sandbox.zuThemeEnvOwnsSlot(), true);
+  assert.equal(sandbox.zuThemeEnvDispose(), true, "收回成功");
+  assert.deepEqual(reasons, ["dispose"], "会话收到一次撤销通知");
+  assert.equal(sandbox.PC4_ENV_FX_SLOT.holder, null, "前景槽位释放");
+  assert.equal(sandbox.zuThemeEnvOwnsSlot(), false);
+  assert.equal(sandbox.zuThemeEnvRelease(lease.token), false, "会话事后不重复归还：守卫已收回");
+  const again = sandbox.zuThemeEnvAcquire("snow", 1, () => {});
+  assert.equal(again.ok, true, "槽位可再借");
+  assert.equal(sandbox.zuThemeEnvRelease(again.token), true);
+  assert.equal(sandbox.zuThemeEnvDispose(), true, "无租约时同样成功");
+});
+
 /* ---------- 用例 ---------- */
 
 test("顶层零副作用：分片拼接（core+fx）在无 document/window 的裸 sandbox 可加载，只取符号", () => {

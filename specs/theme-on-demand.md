@@ -64,7 +64,7 @@ __raxExports.X = X;
 
 | 包 | 版本 | deps | 内容 | 导出面 |
 |---|---|---|---|---|
-| `pixi` | `8.23.0` | 无 | `src/theme-engine/vendor/rax-pixi.iife.js` 原样（顶部加 MIT 许可注释）＋ 11 名导出 | `Application, Container, Sprite, Graphics, Texture, CanvasSource, Shader, RendererType, Rectangle, Mesh, Geometry` |
+| `pixi` | `8.23.0` | 无 | `src/theme-engine/vendor/pixi.js/8.23.0/rax-pixi.iife.js` 原样（顶部加 MIT 许可注释）＋ 11 名导出 | `Application, Container, Sprite, Graphics, Texture, CanvasSource, Shader, RendererType, Rectangle, Mesh, Geometry` |
 | `fx` | `1.0.0` | `pixi@8.23.0` | `src/theme-engine/` 下 runtime／motion／integration／renderers／shaders 及 FX 入口 | `raxCreateThemeFxRuntime`、`raxCreateShaderLayer`、`raxCreateSurfaceRegistry` |
 | `snowtale` | `1.0.0` | `pixi@8.23.0`、`fx@1.0.0`、`snowtale.schema@1.0.0` | 雪场景引擎源＋原 overlay 雪专属分片＋场景宿主／设置界面／入口 | `pkg`（见 3.3） |
 | `snowtale.schema` | `1.0.0` | 无 | 由 `src/theme-pack/snowtale/01-config.js` 的 `zuSnowSettingsSpec()` 生成的纯数据 | `schema`（见 7.3） |
@@ -168,7 +168,7 @@ module.exports = {
 | 摘要非 64 位小写十六进制；字节数非正安全整数；单包原始 > 8 MiB 或压缩后 > 8 MiB | `catalog_invalid` |
 | `assetName` 不等于 `<rawSha256>.<br\|gz>` | `catalog_invalid` |
 | 同一 `id@version` 在任一已接受清单（含本地保存的更低序号信封、活动锁、历史锁）里 `rawSha256` 不同 | `version_conflict`（同版本不同内容），整份拒绝 |
-| `now > expiresAt` | `expired_catalog`（只拦新安装；已验证锁离线运行不受影响） |
+| `now > expiresAt` | `expired_catalog`（拦一切新安装——首装与更新都算；缓存清单过期后列表也不再提示「有更新」；已验证锁离线运行不受影响） |
 | `sequence` 小于等于已接受的最高序号且字节不同，或序号相同但摘要不同 | `replayed_catalog` |
 | 序号相同且摘要相同 | 幂等，视为「已是最新」，不落盘新信封 |
 | `format !== "iife-factory"`、`compression` 非 `br`／`gzip` | 该主题 `unsupported_format` |

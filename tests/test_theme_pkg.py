@@ -82,12 +82,15 @@ def _sha256_file(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def _trust_doc(key_id="key-test0000000000", public_key=None, channel="stable",
+def _trust_doc(key_id=None, public_key=None, channel="stable",
                test=False, placeholder=False, catalog_url=None, objects_url=None,
                redirect_hosts=("objects.githubusercontent.com",)):
     if public_key is None:
         public_key = base64.b64encode(
             bytes.fromhex("302a300506032b6570032100") + b"\x01" * 32).decode("ascii")
+    if key_id is None:
+        # keyId 是公钥的派生指纹：release-inputs 校验两者一致，夹具缺省按公钥派生
+        key_id = "key-" + hashlib.sha256(base64.b64decode(public_key)).hexdigest()[:16]
     if catalog_url is None:
         catalog_url = "https://github.com/example/raxbox/releases/download/themes-catalog/stable.json"
     if objects_url is None:
@@ -1247,10 +1250,19 @@ class TestReleaseInputs(unittest.TestCase):
     def test_good_trust_passes(self):
         seed = os.urandom(32)
         pub = self.mod.ed25519_publickey(seed)
-        root = self._root_with_trust(key_id="key-live0000000000",
-                                     public_key=self.mod.spki_base64(pub))
+        root = self._root_with_trust(public_key=self.mod.spki_base64(pub))
         code, out, err = _cli(self.mod, "release-inputs", "--root", str(root))
         self.assertEqual(code, 0, out + err)
+
+    def test_key_id_mismatch_rejected(self):
+        # keyId 必须是公钥的派生指纹（2026-12-17 PR #976 审查）：对不上的一对此前要到首次下载才以 unknown_key 暴露
+        seed = os.urandom(32)
+        pub = self.mod.ed25519_publickey(seed)
+        root = self._root_with_trust(key_id="key-live0000000000", public_key=self.mod.spki_base64(pub))
+        code, out, err = _cli(self.mod, "release-inputs", "--root", str(root))
+        self.assertEqual(code, 1)
+        self.assertIn("keyId", out + err)
+        self.assertIn(self.mod.suggested_key_id(self.mod.spki_base64(pub)), out + err, "指出按公钥派生的正确值")
 
     def test_missing_trust_rejected(self):
         root = _copy_fakeroot(self.td.name)
@@ -1261,7 +1273,7 @@ class TestReleaseInputs(unittest.TestCase):
     def test_trust_copies_mismatch_rejected(self):
         seed = os.urandom(32)
         pub = self.mod.ed25519_publickey(seed)
-        root = self._root_with_trust(key_id="key-live0000000000", public_key=self.mod.spki_base64(pub))
+        root = self._root_with_trust(public_key=self.mod.spki_base64(pub))
         other = root / "plugins/zcode-token-usage-statusbar/theme-trust.cjs"
         doc = self.mod.load_trust(other)
         doc["keyId"] = "key-other000000000"
@@ -1306,7 +1318,7 @@ class TestReleaseInputs(unittest.TestCase):
     def test_assetname_placeholder_in_path_allowed(self):
         seed = os.urandom(32)
         pub = self.mod.ed25519_publickey(seed)
-        root = self._root_with_trust(key_id="key-live0000000000", public_key=self.mod.spki_base64(pub))
+        root = self._root_with_trust(public_key=self.mod.spki_base64(pub))
         code, out, err = _cli(self.mod, "release-inputs", "--root", str(root))
         self.assertEqual(code, 0, out + err)
 

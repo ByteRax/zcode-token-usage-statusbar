@@ -2998,6 +2998,19 @@ test("[theme] 按需交付：能力标记 protocol 2／hostApi 1／channel 真�
   tw.fire("dom-ready"); await trusting.flush();
   assert.deepEqual(tw.wc.stateFrames[tw.wc.stateFrames.length - 1].themeEngine, { protocol: 2, hostApi: 1, channel: true },
     "信任文件就绪：channel=true");
+  /* 形状齐全但带占位／test 标记的信任根：一律按通道未配置处理（specs §4.3）。上面两条分别只钉了「形状残缺的占位根」
+   * 与「生产根」，判定条件被删掉时都不会红（2026-12-17 PR #976 变异复核）。 */
+  const shaped = { schema: 1, channel: "stable", keyId: "key-0000000000000000", publicKey: "cHVi", test: false,
+    sources: [{ id: "github", redirectHosts: ["objects.githubusercontent.com"],
+      catalog: "https://github.com/example/raxbox-themes/releases/download/themes-catalog/<channel>.json",
+      objects: "https://github.com/example/raxbox-themes/releases/download/themes-objects/<assetName>" }] };
+  for (const flag of ["placeholder", "test"]) {
+    const flagged = harness(t, { themeTrustModule: Object.assign({}, shaped, { [flag]: true }) });
+    const fw = overlayWindow(flagged);
+    fw.fire("dom-ready"); await flagged.flush();
+    assert.deepEqual(fw.wc.stateFrames[fw.wc.stateFrames.length - 1].themeEngine, { protocol: 2, hostApi: 1, channel: false },
+      flag + ": true 的信任根：channel=false");
+  }
   /* 仓库里的信任根是生产值（2026-12-17 配置，发布源见 docs/theme-packages.md §4）：同一套形状规则下通道打开——
    * 它退回占位／test 态时这条断言红。只核对能力标记，不发任何请求（下载链由 tests/theme-assets-*.test.cjs 用注入通道验）。 */
   const live = harness(t, { themeTrustModule: require(path.join(mainRuntime.ROOT, "theme-trust.cjs")) });
