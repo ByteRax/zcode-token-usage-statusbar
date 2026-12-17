@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 
@@ -14,6 +15,24 @@ PLUGIN_ROOT = ROOT / "plugins" / "zcode-token-usage-statusbar"
 
 _RUNTIME_BYTES_CACHE = {}
 _HEAD_BYTES_CACHE = {}
+
+
+def real_node():
+    """真 node 可执行文件；这台机器上没有就返回 None（用到它的用例跳过，不报错）。
+    PATH 上有 node 就用它；没有时取 ZUSAGE_TEST_NODE——Windows 开发机常常只有宿主自带的 ZCode.exe、
+    没有独立 node（check_all / deploy_hot 全链靠 --node 指过去），把它指过来，依赖真 node 的用例才验得了。
+    与 scripts/verify_js_transform.py 的默认解析同一条：环境变量指向的文件不存在同样算没有。"""
+    found = shutil.which("node")
+    if found:
+        return found
+    candidate = os.environ.get("ZUSAGE_TEST_NODE")
+    return candidate if candidate and Path(candidate).is_file() else None
+
+
+def node_env():
+    """与 check_all.child_env 同款：node 指向宿主可执行文件时，带 ELECTRON_RUN_AS_NODE=1 它才是 node；
+    对正式 Node 无影响。"""
+    return dict(os.environ, ELECTRON_RUN_AS_NODE="1")
 
 
 def load_module(name, path):

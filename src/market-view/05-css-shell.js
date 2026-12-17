@@ -48,6 +48,13 @@
       --mkt-rise: var(--color-market-fall, #64bc99);
       --mkt-fall: var(--color-market-rise, #e67c7e);
     }
+    /* 浅色主题的 intl 覆盖（每日巡检 2026-12-17 WDA-302）：上一块的回退是深色盘的字面量；宿主不提供
+       --color-market-rise/fall 时，浅色页切到国际配色会把深色粉彩画到浅色底上（2.15:1 / 2.62:1）。
+       特异度 (0,2,1) 高于上一块与 :root：浅色取回浅色盘的一对（绿涨 #178463 / 红跌 #c74f52）。 */
+    html[data-theme="light"][data-colormode="intl"] {
+      --mkt-rise: var(--color-market-fall, #178463);
+      --mkt-fall: var(--color-market-rise, #c74f52);
+    }
     /* 中性色（LF-103）：涨跌不着色——rise/fall 落到前景，涨跌只靠 +/- 符号与文字状态区分；
        热力图换中性梯度（heat-up/down 同落弱化前景，深浅仍由 .t1/.t2 透明度分档，不再分方向）。
        data-colormode 只是属性切换，语义变量原位换值：主题即时生效、无重排闪白。 */

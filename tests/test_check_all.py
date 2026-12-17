@@ -31,19 +31,10 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from tests.helpers.py_test_support import load_module  # noqa: E402
+from tests.helpers.py_test_support import load_module, real_node as _real_node  # noqa: E402
 
 check_all = load_module("check_all_under_test", ROOT / "scripts" / "check_all.py")
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
-
-
-def _real_node():
-    """真 node 可执行文件；这台机器上没有就返回 None（用到它的用例跳过，不报错）。
-
-    PATH 上有 node 就用它；没有时取 ZUSAGE_TEST_NODE——Windows 开发机常常只有宿主自带的 ZCode.exe、
-    没有独立 node（check_all 全链靠 --node 指过去），把它指过来，「合并脚本与 node --check 一致」
-    这条用例才验得了真实节点；两个都没有时这台机器验不了真 node，跳过并写明原因。"""
-    return shutil.which("node") or os.environ.get("ZUSAGE_TEST_NODE") or None
 
 
 def _node_env():
@@ -1567,8 +1558,10 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
             node_verdict = {path: subprocess.run([node, "--check", str(path)], capture_output=True, env=node_env).returncode
                             for path in (ok, ret, bad, shebang, bomshebang)}
             self.assertEqual((node_verdict[ok], node_verdict[ret], node_verdict[bad], node_verdict[shebang]), (0, 0, 1, 0))
+            # 子进程按 UTF-8 解码：text=True 用区域代码页，中文 Windows 不带 PYTHONUTF8 时合并脚本的输出
+            # （坏文件的报错上下文）解不开 GBK，读线程抛 UnicodeDecodeError、stdout 变 None（每日巡检 2026-12-17）
             proc = subprocess.run([node, "-e", check_all.SYNTAX_BATCH_JS, str(ok), str(ret), str(bad), str(none), str(shebang), str(bomshebang)],
-                                  capture_output=True, text=True, timeout=60, env=node_env)
+                                  capture_output=True, encoding="utf-8", errors="replace", timeout=60, env=node_env)
             self.assertEqual(proc.returncode, 1, proc.stderr)
             mark = check_all._SYNTAX_MARK
             self.assertIn(mark + "\t" + str(ok) + "\tok\t", proc.stdout)
@@ -1759,6 +1752,21 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         pkg, = [call for call in calls if any(part.endswith("theme_pkg.py") for part in call)]
         self.assertEqual(pkg[2:], ["scripts/theme_pkg.py", "check", "--root", "."])
 
+    def test_node_flag_reaches_the_transform_verifier(self):
+        # WDA-301（2026-12-17 每日巡检）：独立转换验证的裁判只认转交进来的 Node。PATH 上没有 node 的机器
+        # （Windows 开发机靠 --node 指宿主自带的 ZCode.exe）不转交，这一步就以「node 不可用」红掉整条预检，
+        # 后面的检查一个都不跑。语法检查、油猴构建与它必须拿到同一个 Node。
+        def verifier(steps):
+            return [step for step in steps if step[3] == "verify_js_transform"]
+
+        given, = verifier(check_all.consistency_commands("base-sha", "D:/ZCode/ZCode.exe"))
+        self.assertEqual(given[2][-2:], ["--node", "D:/ZCode/ZCode.exe"])
+        self.assertEqual(given[1], "verify_js_transform.py", "显示名不带机器相关的路径")
+        default, = verifier(check_all.consistency_commands())
+        self.assertEqual(default[2][-2:], ["--node", "node"], "没给 --node 时维持 PATH 上的 node")
+        for step in verifier(check_all.all_quick_steps("D:/ZCode/ZCode.exe", "out-dir")) + \
+                verifier(sum(check_all.quick_stages("D:/ZCode/ZCode.exe", "out-dir"), [])):
+            self.assertEqual(step[2][-2:], ["--node", "D:/ZCode/ZCode.exe"], "预检 DAG 的两条装配路径都要透传")
 
     def test_builder_failure_markers_from_the_real_sync_plugin_are_recognised(self):
         # 两个文件各自的用例都绿、合起来却不认得对方就会退回一条笼统的失败：钉住 check_all 的正则与

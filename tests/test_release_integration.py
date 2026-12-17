@@ -16,6 +16,8 @@ import unittest
 from unittest import mock
 import zipfile
 
+from tests.helpers.py_test_support import real_node
+
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = "release-fixture/zcode-token-usage-statusbar"
 HEAD = "0123456789abcdef0123456789abcdef01234567"
@@ -44,13 +46,16 @@ class ReleaseIntegrationTests(unittest.TestCase):
         # No real HOME, credentials, git configuration, cache or external command is available.
         # 唯一放行的外部命令是转换验证裁判的 node（发版 preflight 现在强制要求它，fail-closed）：
         # 裁判只吃 stdin 的 JSON、跑 vendored acorn 解析，网络仍被 socket 桩拦死。
-        node_dir = os.path.dirname(shutil.which("node") or "")
+        # 裁判用的 node 与验证器同一条解析（PATH 上没有时取 ZUSAGE_TEST_NODE——Windows 开发机只有宿主自带的 ZCode.exe；
+        # WDA-301）：环境被清空，所以这个变量要显式带进沙箱。
+        node_exe = real_node()
+        node_dir = os.path.dirname(node_exe or "")
         real_popen = subprocess.Popen
 
         def guarded_popen(args, *rest, **kwargs):
             # 只放行裁判的 node 与只读的 git cat-file（HEAD 快照构建用，本地对象库、无网络）
             git_ro = args and args[0] == "git" and args[1:3] == ["cat-file", "blob"]
-            if not (args and git_ro or (args and node_dir and str(args[0]) == shutil.which("node"))):
+            if not (args and git_ro or (args and node_exe and str(args[0]) == node_exe)):
                 raise AssertionError("external command forbidden")
             return real_popen(args, *rest, **kwargs)
 
@@ -60,7 +65,8 @@ class ReleaseIntegrationTests(unittest.TestCase):
                 mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home),
                     "XDG_CONFIG_HOME": str(home), "XDG_CACHE_HOME": str(home),
                     "TMPDIR": str(self.base), "PYTHONDONTWRITEBYTECODE": "1",
-                    "PATH": node_dir}, clear=True),
+                    "PATH": node_dir,
+                    **({"ZUSAGE_TEST_NODE": node_exe} if node_exe and not shutil.which("node") else {})}, clear=True),
                 mock.patch.object(subprocess, "Popen", side_effect=guarded_popen),
                 mock.patch.object(socket, "socket", side_effect=AssertionError("network forbidden")),
                 mock.patch.object(socket, "create_connection", side_effect=AssertionError("network forbidden"))):
@@ -574,7 +580,7 @@ class ReleaseSnapshotAdversarialTests(unittest.TestCase):
         built = self.tool.build(self.root, REPOSITORY, self.base / "release", self.version)
         self.archive = Path(built["zip"])
         self.manifest = Path(built["manifest"])
-        node_path = shutil.which("node") or ""
+        node_path = real_node() or ""
         allowed_git = {"rev-parse", "status", "hash-object", "cat-file", "ls-tree", "remote"}
 
         def guarded_popen(args, *rest, **kwargs):
@@ -727,7 +733,9 @@ def build(root=ROOT):
             (DEBUG_NAME, debug_src.encode("utf-8"))]
 '''
         builder = self.root / "scripts" / "build_mobile_userscript.py"
-        builder.write_text(builder.read_text(encoding="utf-8") + injection, encoding="utf-8")
+        # 按字节写：write_text 在 Windows 上把 \n 写成 \r\n，提交后工作树与 HEAD 的行尾门先于本例要验的
+        # 内嵌一致性门触发（每日巡检 2026-12-17）
+        builder.write_bytes((builder.read_text(encoding="utf-8") + injection).encode("utf-8"))
         self._commit_worktree()
         with self.assertRaisesRegex(self.tool.ReleaseError, "userscript embed verification failed"):
             self.publish_adversarial()

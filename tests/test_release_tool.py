@@ -200,7 +200,10 @@ class ReleaseToolTests(unittest.TestCase):
         tgit("config", "user.email", "fixture@example.invalid")
         # 关闭行尾转换：系统级 autocrlf=true（Git for Windows 默认装法）会让测试体里的
         # git checkout -- 把归一成 LF 的文件恢复成 CRLF，误报 runtime copy drift。
+        # core.eol 也要钉成 lf：夹具 .gitattributes 是 `* text=auto`，core.eol 缺省 native 在 Windows 上
+        # 让 checkout 照样写出 CRLF——core.autocrlf=false 管不到属性已判为文本的文件（每日巡检 2026-12-17）。
         tgit("config", "core.autocrlf", "false")
+        tgit("config", "core.eol", "lf")
         tgit("add", ".")
         tgit("commit", "--quiet", "-m", "fixture")
         tgit("tag", "v1.2.3")

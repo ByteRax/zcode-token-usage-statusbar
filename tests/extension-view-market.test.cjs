@@ -1688,6 +1688,31 @@ test("[V4-COLOR] rise/fall classes follow the sign; intl mode flips only the ris
   assert.ok(!m[1].includes("--mkt-warn") && !m[1].includes("--mkt-blue"), "健康色/焦点色不随涨跌模式交换");
 });
 
+/* [V4-COLOR-LIGHT] 涨跌色回退随主题（每日巡检 2026-12-17 WDA-302）：宿主不提供 --color-market-rise/fall
+ * （契约 §9：回退位就是实际取值）。intl 覆盖块只写了一套字面量（深色盘的粉彩），浅色主题切到国际配色时
+ * 涨跌文字落在浅色底上只有 2.15:1 / 2.62:1。浅色要有自己的 intl 覆盖，取浅色盘的那一对。 */
+test("[V4-COLOR] intl mode keeps the light-theme rise/fall fallbacks (no dark pastels on a light page)", () => {
+  const src = fs.readFileSync(SRC, "utf8");
+  const pair = (head) => {
+    const esc = head.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");   // 选择器里的 [ ] " 是正则元字符
+    const block = src.match(new RegExp(esc + "\\{([^}]*)\\}"));   // 只在本块内取，不假设两个变量的先后
+    assert.ok(block, head + " 块存在");
+    const pick = (name) => {
+      const m = block[1].match(new RegExp("--mkt-" + name + ": var\\(--color-market-(?:rise|fall), (#[0-9a-f]{6})\\);"));
+      assert.ok(m, head + " 块里要有 --mkt-" + name + " 的回退");
+      return m[1];
+    };
+    return { rise: pick("rise"), fall: pick("fall") };
+  };
+  const light = pair(":root "), dark = pair('html[data-theme="dark"] ');
+  assert.notDeepEqual(light, dark, "两套主题的回退值本就不同（本用例钉的正是这一点）");
+  const lightIntl = src.match(/html\[data-theme="light"\]\[data-colormode="intl"\] \{([\s\S]*?)\}/);
+  assert.ok(lightIntl, "浅色主题要有 intl 专属覆盖（intl 块写的是深色盘回退）");
+  assert.ok(lightIntl[1].includes(`--mkt-rise: var(--color-market-fall, ${light.fall})`), "浅色＋intl：涨色＝浅色盘的跌色（绿涨）");
+  assert.ok(lightIntl[1].includes(`--mkt-fall: var(--color-market-rise, ${light.rise})`), "浅色＋intl：跌色＝浅色盘的涨色（红跌）");
+  assert.ok(!lightIntl[1].includes(dark.rise) && !lightIntl[1].includes(dark.fall), "浅色覆盖里不得出现深色盘的字面量");
+});
+
 /* ============================ [V4-ALERTS] 预警页：规则/开关/删除/历史/设置与通道 ============================ */
 test("[V4-ALERTS] alerts page renders rules with state and target, wires toggle/delete, and honest channel handling", { timeout: 10000 }, async () => {
   const receipts = [];

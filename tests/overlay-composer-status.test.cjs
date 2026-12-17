@@ -355,7 +355,63 @@ test('自建同位行契约（v805）：行缺席自建、升格即撤、离场�
   assert.ok(overlay.includes('[data-raxbox-composer-row-synth]{display:flex;align-items:center;justify-content:center;gap:8px;min-width:0;max-width:100%;width:100%;padding:0 12px 16px}'), '自建行 CSS（居中＋px-3/pb-4/gap-2 对齐原生行活体基准）');
 });
 
-test('VERSION 台账已升版（main v808 之上再升：v809）', () => {
-  // 主题按需下载线：主题分片大面积重写（引擎与雪专属逻辑移出主包），VERSION 按台账规矩顺延到 v809；钉当前值。
-  assert.ok(overlay.includes('var VERSION = "v809"'), 'v809（v808 old → v809 new）');
+/* ---------- v809（每日巡检 2026-12-17 WDA-303）：自建行在位的稳态节奏 ----------
+ * csTrackReconcile 是实例闭包里的函数：自由变量（csBox/bar/csGroup/csRow/csSynth/csTryAt/csMount）从上下文注入，
+ * 只走「csMode 且引用都在、csRow === csSynth」这一支——其余分支的桩一律抛错，走到即红。时钟可控。 */
+function synthRowReconcile(mountResult) {
+  let now = 1000000;
+  const clock = { now: () => now };
+  const synth = { isConnected: true }, group = {};
+  const ctx = {
+    Date: clock, csWanted: () => true, csMode: true, cardCache: null,
+    csBox: { isConnected: true, parentElement: synth }, bar: { isConnected: true, parentElement: group },
+    csGroup: group, csRow: synth, csSynth: synth, csTryAt: 0, mounts: 0,
+    csMount: () => { ctx.mounts++; return mountResult; },
+    csDetach() { throw new Error('稳态不得 detach'); },
+    releasePads() { throw new Error('稳态不得走到重挂段'); },
+    mountBelowCard() { throw new Error('稳态不得回退悬浮'); },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(sliceOverlay('    function csTrackReconcile() {', '    /* ---------- 定位：重活低频') +
+    '\nthis.reconcile = csTrackReconcile;', ctx);
+  return { ctx, beat(ms) { now += ms; ctx.reconcile(); } };
+}
+
+test('自建行在位的稳态按 250ms 冷却补探原生行，不逐帧重挂（v809）', () => {
+  // v805 的注释写的是「按同款 250ms 冷却节奏重走 csMount」，实现却在成功后把 csTryAt 清零——下一帧立即再挂：
+  // 每帧两次全根 querySelectorAll＋新建 MutationObserver＋十来次样式写；干净会话（正是自建行覆盖的场景）常驻 60Hz
+  const r = synthRowReconcile(true);
+  r.beat(16);
+  assert.equal(r.ctx.mounts, 1, '首拍立即补探一次');
+  for (let i = 0; i < 30; i++) r.beat(16);   // 之后 480ms、每帧 16ms
+  assert.equal(r.ctx.mounts, 2, '480ms 内只再补探 1 次（v805 实现逐帧重挂＝31 次）');
+  r.beat(16); r.beat(16);
+  assert.equal(r.ctx.mounts, 3, '跨过下一个 250ms 才再补探');
+});
+
+test('自建行补探失败同样进冷却（v809）', () => {
+  const r = synthRowReconcile(false);
+  r.beat(16);
+  for (let i = 0; i < 10; i++) r.beat(16);
+  assert.equal(r.ctx.mounts, 1, '补探失败的冷却保持原样（v782 起的行为）');
+});
+
+test('引用失效当拍离开行态、下一拍立即重挂——自建行补探留下的冷却不得拦住重挂（v809）', () => {
+  const r = synthRowReconcile(true);
+  r.beat(16);
+  assert.equal(r.ctx.mounts, 1, '首拍补探一次并进入冷却');
+  r.ctx.csBox.parentElement = null;   // React 整子树重挂：引用失效
+  r.beat(16);
+  assert.equal(r.ctx.csMode, false, '引用失效当拍就离开行态（不等冷却）');
+  assert.equal(r.ctx.csTryAt, 0, '冷却同时清零：下方的重挂路径看得见');
+  r.ctx.csBox.parentElement = r.ctx.csSynth;   // 新子树就位
+  r.ctx.cardCache = {}; r.ctx.releasePads = () => {};
+  r.beat(16);
+  assert.equal(r.ctx.mounts, 2, '下一拍立即重挂（否则条要多缺席至多 250ms）');
+});
+
+test('VERSION 台账已升版（main v809 之上再升：v810）', () => {
+  // 合并 main v809（每日巡检 2026-12-17 WDA-303 先占 v809）后，主题按需下载线的 overlay 分片仍有大面积代码改动
+  //（引擎与雪专属逻辑移出主包，主题常驻收敛为 Core），VERSION 按台账规矩顺延到 v810；钉当前值。
+  assert.ok(overlay.includes('var VERSION = "v810"'), 'v810（v809 old → v810 new；主题按需下载）');
 });

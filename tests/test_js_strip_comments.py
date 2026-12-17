@@ -15,12 +15,11 @@ scripts/verify_js_transform.py 的独立裁判（vendored acorn）在构建链�
 4. 产物能通过 node --check，且在 node 的 vm 里与原文求值结果相同（缺 node 时跳过并如实标注）。
 """
 import json
-import shutil
 import subprocess
 import unittest
 from pathlib import Path
 
-from tests.helpers.py_test_support import load_module
+from tests.helpers.py_test_support import load_module, node_env, real_node
 
 ROOT = Path(__file__).resolve().parents[1]
 strip = load_module("js_strip_comments_under_test", ROOT / "scripts" / "js_strip_comments.py").strip_js_comments
@@ -183,11 +182,14 @@ EVAL_CASES = [
     "var obj = {if(){return 8;}, while(){return 4;}}; obj.if() / 2 + obj.while() / 2 // 属性调用同名方法",
 ]
 
-NODE = shutil.which("node")
+# 对照用的 node 与验证器同一条解析（PATH 上没有时取 ZUSAGE_TEST_NODE——Windows 开发机只有宿主自带的 ZCode.exe；
+# 每日巡检 2026-12-17 WDA-301/274）：此前只认 PATH，这类机器上语法与求值对照整类静默跳过
+NODE = real_node()
 
 
 def node_check(source):
-    return subprocess.run([NODE, "--check", "-"], input=source.encode("utf-8"), capture_output=True).returncode == 0
+    return subprocess.run([NODE, "--check", "-"], input=source.encode("utf-8"), capture_output=True,
+                          env=node_env()).returncode == 0
 
 
 def node_eval(source):
@@ -196,7 +198,7 @@ def node_eval(source):
         "try{const r=vm.runInNewContext(src,{});process.stdout.write(JSON.stringify(r===undefined?null:r))}"
         "catch(e){process.stdout.write('ERR:'+e.name+':'+e.message)}"
     )
-    done = subprocess.run([NODE, "-e", script], input=source.encode("utf-8"), capture_output=True)
+    done = subprocess.run([NODE, "-e", script], input=source.encode("utf-8"), capture_output=True, env=node_env())
     return done.stdout.decode("utf-8", "replace")
 
 
@@ -220,7 +222,7 @@ class StripJsCommentsTests(unittest.TestCase):
                 once = strip(source)
                 self.assertEqual(strip(once), once, "再剥一次不应有任何变化")
 
-    @unittest.skipIf(NODE is None, "node 不可用：语法与求值对照跳过")
+    @unittest.skipIf(NODE is None, "node 不可用（PATH 上没有时用 ZUSAGE_TEST_NODE 指向宿主自带的 node）：语法与求值对照跳过")
     def test_output_is_valid_javascript(self):
         for name, source, expected in EXACT_CASES:
             # 「没闭合的块注释」「#!」两例本身不是合法脚本，只对合法输入要求产物合法
@@ -229,7 +231,7 @@ class StripJsCommentsTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertTrue(node_check(expected), "去注释后的文本必须能通过 node --check")
 
-    @unittest.skipIf(NODE is None, "node 不可用：语法与求值对照跳过")
+    @unittest.skipIf(NODE is None, "node 不可用（PATH 上没有时用 ZUSAGE_TEST_NODE 指向宿主自带的 node）：语法与求值对照跳过")
     def test_evaluation_is_unchanged(self):
         for index, source in enumerate(EVAL_CASES):
             with self.subTest(index):

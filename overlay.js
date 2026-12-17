@@ -64823,7 +64823,7 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v809";   // v808 old → v809 new（主题按需下载：SnowTale 主题常驻收敛为 Core——引擎与雪专属逻辑移出主包，改由签名主题包下载后进隔离世界执行；旧主世界引擎交付链与配置 v1 读取删除）
+    var VERSION = "v810";   // v809 old → v810 new（主题按需下载：SnowTale 主题常驻收敛为 Core——引擎与雪专属逻辑移出主包，改由签名主题包下载后进隔离世界执行；旧主世界引擎交付链与配置 v1 读取删除）
     
 
 
@@ -87312,12 +87312,16 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           
 
 
+
+
+
           if (csTryAt && Date.now() - csTryAt < 250) return;
-          if (csMount()) { csTryAt = 0; return; }
+          csMount();   
           csTryAt = Date.now();
           return;
         }
         csMode = false;   
+        csTryAt = 0;   
       }
       if (!cardCache) return;
       
