@@ -854,7 +854,7 @@ test("[V4-SET3] the Data sources list places Jin10 right before Tencent Quotes w
     await v.flush();
     return v;
   };
-  const TAIL = ["eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar", "tickflow", "finnhub"];   // 2026-12-17 bls/twelvedata 退役出表
+  const TAIL = ["eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar", "tickflow", "finnhub"];   // 共 14 行（金十、同花顺在 HEAD 段）；2026-12-17 bls/twelvedata 退役出表
   // 挂载给的登记表顺序（16 条）：金十第 15、同花顺第 16，都排在两个未准入源之后
   const v = await open(["sina", "tencent"].concat(TAIL, ["jin10", "hithink"]));
   assert.deepEqual(order(v), ["sina", "jin10", "hithink", "tencent"].concat(TAIL),

@@ -279,8 +279,8 @@ test('分区渲染：状态行/损坏行/反馈行/全部控件/数据驱动源�
     assert.ok(h.includes('data-zu-mkt-src="' + id + '"'), '数据源 ' + id);
     assert.ok(h.includes('data-zu-mkt-bad="' + id + '"'), '准入徽标 ' + id);
   });
-  for (const id of ['bls']) {
-    assert.equal(h.includes('data-zu-mkt-src="' + id + '"'), false, 'BLOCKED 源 ' + id + ' 不在可切换表里');
+  for (const id of ['bls', 'twelvedata']) {   // 均已退役：面板可切换表里不得再现
+    assert.equal(h.includes('data-zu-mkt-src="' + id + '"'), false, '已退役源 ' + id + ' 不在可切换表里');
   }
   assert.ok(h.includes('data-zu-mkt-src="jin10"'), '金十（解禁后）在可切换表里');
   assert.ok(h.includes('需凭据'), '需凭据标记在源表');

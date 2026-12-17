@@ -7341,6 +7341,7 @@ function mktBlsCreate(instruments) {
 
 
 
+
 "use strict";
 
 const PROV_TF_URL = "https://api.tickflow.org";
@@ -7743,7 +7744,7 @@ function mktTwelveDataCreate(instruments) {
     authType: "query_api_key",
     priority: 9,   
     attribution: "Twelve Data",
-    admission: "APPROVED",   
+    admission: "BLOCKED",   
     rateLimit: null,
     cachePolicy: { persist: false, redistribute: false, strictest: true },
     capabilities: [

@@ -1,4 +1,5 @@
 /* providers/11-global-licensed.cjs —— 官方授权 REST 适配器批次：tickflow / twelvedata / finnhub。
+ * 鉴权位置各随上游：tickflow/finnhub 走请求头，twelvedata 只认 query 参数 apikey（头方式上游不读）——
  * 三源同为用户自备 API key 的凭据门控源（authType 非 none）：
  *   - 缺凭据直接 mktErr("unconfigured", "<id>: api key required")，零请求（登记门之外的自证防御）；
  *   - 凭据只存在于请求头（X-API-Key / "Authorization: apikey …" / X-Finnhub-Token），绝不进
@@ -8,7 +9,7 @@
  *   - 授权条款未取得：cachePolicy 一律按最严（persist/redistribute=false，strictest，同金十）。
  * 各源字段口径（2026-12 离线编写，凭真实账号准入后实测校准，同金十先例）：
  *   - tickflow：中美港历史 K 线与报价；/v1/quotes 缺价时回退 /v1/klines 末两根归一（不重复伪造）；
- *   - twelvedata：全球股票/ETF/外汇/加密；time_series 原生 adjusted 布尔（只有有/无调整两档），
+ *   - twelvedata：全球股票/ETF/外汇/加密（2026-12-17 退役出登记表，适配器留档不注册）；time_series 原生 adjusted 布尔（只有有/无调整两档），
  *     目录 adjust 词汇 none→adjusted=false、forward/backward→adjusted=true（bars.adjustment 记请求值）；
  *   - finnhub：free 档只声明 search/quote/news/fundamental metric/market-status，
  *     premium-only 的 chart.ohlc 与 calendar.economic 绝不声明。
@@ -416,7 +417,7 @@ function mktTwelveDataCreate(instruments) {
     authType: "query_api_key",
     priority: 9,   // 免费档凭据源：排在免费源之后兜底（同 jin10/hithink 口径）
     attribution: "Twelve Data",
-    admission: "APPROVED",   // 与登记表 01-admission.cjs 一致（2026-12-17 真实冒烟后解禁，免费档三能力）；准入门只看登记表，这里是防误导的元数据
+    admission: "BLOCKED",   // 2026-12-17 冒烟后曾解禁，同日用户令彻底退役：登记表已无此行、适配器留档不注册；复用须重新走准入。准入门只看登记表，这里是防误导的元数据
     rateLimit: null,
     cachePolicy: { persist: false, redistribute: false, strictest: true },
     capabilities: [

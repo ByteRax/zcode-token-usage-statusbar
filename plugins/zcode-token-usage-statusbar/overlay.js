@@ -72534,7 +72534,7 @@ function zuThemeStatsQueue(client, cryptoApi, clock, timers) {
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v812";   // v811 old → v812 new（bls/twelvedata 2026-12-17 用户令彻底退役：⚙ 面板数据源表摘行，登记镜像 18/18）
+    var VERSION = "v812";   // v810 old → v812 new（bls/twelvedata 2026-12-17 用户令彻底退役：⚙ 面板数据源表摘行，登记镜像 18/18；中途 v811 曾热部署未落库，被本号覆盖）
     
 
 

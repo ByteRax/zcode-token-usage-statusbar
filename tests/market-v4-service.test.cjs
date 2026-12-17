@@ -718,7 +718,7 @@ test("[V4-SVC-EXPORT-02] describeRegistry 按门装配的覆盖表：默认门 1
 });
 
 /* 同一事件 id 多行（同一源重复给，或多个源共用一套稳定 id）：按信息量取行，不按先到先得。
- * 当前在册各源的 id 自带前缀（jin10: / bls: / fred: / twelvedata:），内置日程是 fomc: / ecb:，实际互不相撞——
+ * 在册各源的 id 自带前缀（jin10: / fred: 等；bls: / twelvedata: 为退役前的历史留档前缀），内置日程是 fomc: / ecb:，实际互不相撞——
  * 这条锁的是装配层契约：收藏与提醒按稳定 id（PRODUCT.md），预期/实际/修订不混写（DATA_SOURCES.md）。 */
 test("[V4-SVC-CAL-04] 同一 id 多源各给一行时按信息量取行：已修订＞已公布＞等待数据＞待公布（先看状态，再看实际/预期/前值齐不齐，再看 updatedAt 新旧，全同留路由靠前的），与源顺序无关；修订标记穿过归一不丢", async () => {
   const mk = (name, events, priority) => fakeProvider(name, [{ capability: "calendar.economic", instrumentIds: null }], async () => ({ events }), { priority });

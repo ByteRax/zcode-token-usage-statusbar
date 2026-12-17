@@ -1359,7 +1359,7 @@ test("[V4-PROV-ADM-02] 登记门：默认配置下 14 家免 key 源在册（202
   const reg1 = scope.mktBuildRegistry({ config: { providers: everything }, credentialGet: (pid) => (pid === "tickflow" || pid === "finnhub" || pid === "fred" ? "k" : null) });
   assert.ok(reg1.providers.some((p) => p.id === "tickflow"));
   assert.ok(reg1.providers.some((p) => p.id === "finnhub"));
-  assert.equal(reg1.providers.some((p) => p.id === "bls" || p.id === "twelvedata" || p.id === "jin10"), false, "bls=准入门、twelvedata/jin10=凭据门（夹具未给这两家凭据）× 显式启用：仍不登记（fail-closed）");
+  assert.equal(reg1.providers.some((p) => p.id === "bls" || p.id === "twelvedata" || p.id === "jin10"), false, "jin10=凭据门（夹具未给凭据）、bls/twelvedata 已退役＝未知源忽略：显式启用仍不登记（fail-closed）");
   assert.deepEqual(reg1.routes["calendar.economic"], ["builtin-calendar", "fred"]);
   assert.deepEqual(reg1.routes["instrument.search"], ["sina-boards", "coingecko", "tickflow", "finnhub", "tiantian"]);
   assert.deepEqual(reg1.routes["fund.search"], ["tiantian"], "tiantian 的搜索是独立 fund.search 能力（不进 instrument.search）");
