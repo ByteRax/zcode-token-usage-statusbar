@@ -4,8 +4,10 @@
  * 行归一 → 组信封。deps.run 由装配方注入（facade 传 router.run；本文件不持有引擎内部状态）。
  * 入参校验（错误码不新造——引擎 16 码表没有 invalid_input，桥层按契约把 invalid_data + detail 映射为
  * invalid-input，见契约「分节」行「未知 list 值 → invalid-input, detail:list」）：
- *   - date 必填且须 YYYY-MM-DD 真日期（能力白名单里 date 可省，但大宗不带日期 filter 会回 68.7 万行
- *     全量——服务层把 date 提为必填，缺省/非法 → invalid_data + detail:"date"）；
+ *   - date 可省（契约 §3 date?）：给了须 YYYY-MM-DD 真日期（2026-02-30 这类假日期会被 Date.UTC 悄悄
+ *     滚成别的日子，双查拦下）；缺省＝解「最近已收盘的 SSE 交易日」（视图首拉不带 date，解出的日期
+ *     随信封回读填输入框；大宗不带日期 filter 会回 68.7 万行全量，所以缺省也必须落到具体某天）；
+ *     解不出/非法 → invalid_data + detail:"date"；
  *   - list 必须在契约 8 值枚举内（枚举外 → invalid_data + detail:"list"）；枚举内未实现的子列表
  *     （rzrq/gaoguan/xingu/zengfa/peigu/report）放行到路由层，由唯一在册源按 unsupported 收场，不在这里谎报；
  *   - limit 钳 1..50（缺省 20）、offset 钳 0..10000（缺省 0），钳制不报错。
@@ -39,6 +41,40 @@ const SVC_DC_OFFSET_MAX = 10000;
 const SVC_DC_LIMIT_MAX = 50;
 const SVC_DC_LIMIT_DEFAULT = 20;
 
+/* ---------- 缺省日期：最近已收盘的 SSE 交易日（date 缺省时用） ----------
+ * 当天是交易日且已过收盘线（取当日最后一段 open 的 end，SSE＝15:00）→ 当天；否则向前扫最近的
+ * 交易日（周末与内置假日表跳过，SSE 覆盖至 2027-12-31）。盘中不给当天——龙虎榜/大宗按日披露，
+ * 收盘前查当天必空。解不出（钟面异常/扫尽 400 日）回 ""，由调用方按原必填口径拒绝，不硬猜日期。 */
+function svcDcDefaultDate(nowMs) {
+  const now = typeof nowMs === "number" && Number.isFinite(nowMs) ? nowMs : Date.now();
+  const p = mktClockParts(now, MKT_EXCHANGE_TZ.SSE);
+  if (!p) return "";
+  const holidays = mktHolidayTable("SSE", null);
+  const earlyCloses = mktEarlyCloseTable("SSE", null);
+  const sessions = mktTradingDaySessions("SSE", holidays, earlyCloses, p.dateKey, p.weekday);
+  if (sessions != null) {
+    let close = null;
+    for (const s of sessions) {
+      if (s.status === "open" && (close == null || s.end > close)) close = s.end;
+    }
+    if (close != null && p.minuteOfDay >= close) return p.dateKey;
+  }
+  let y = p.year;
+  let mo = p.month;
+  let d = p.day;
+  for (let i = 0; i < 400; i++) {
+    d--;
+    if (d < 1) {
+      mo--;
+      if (mo < 1) { mo = 12; y--; }
+      d = mktDaysInMonth(y, mo);
+    }
+    const key = (y < 0 ? "-" : "") + String(Math.abs(y)).padStart(4, "0") + "-" + String(mo).padStart(2, "0") + "-" + String(d).padStart(2, "0");
+    if (mktTradingDaySessions("SSE", holidays, earlyCloses, key, ((mktUtcWeekdayOf(y, mo, d) + 6) % 7) + 1) != null) return key;
+  }
+  return "";
+}
+
 function mktCreateDisclosureService(deps) {
   const run = deps && typeof deps.run === "function" ? deps.run : null;
   if (!run) throw mktErr("unconfigured", "disclosure service: deps.run (router) required");
@@ -54,10 +90,12 @@ function mktCreateDisclosureService(deps) {
     return { ok: false, error: mktErr("invalid_data", "disclosure: invalid " + detail, { detail }) };
   }
 
-  async function list(q) {
+  async function list(q, opts) {
     const query = q == null ? {} : q;
-    /* date 必填：YYYY-MM-DD 且为真实日（2026-02-30 这类假日期会被 Date.UTC 悄悄滚成别的日子，双查拦下）。 */
-    const date = typeof query.date === "string" ? query.date : "";
+    /* date 可省（契约 §3 date?）：给了按真日期校验（假日期会被 Date.UTC 悄悄滚成别的日子，双查拦下）；
+     * 缺省解「最近已收盘的 SSE 交易日」，解出值回填后走同一校验（恒过）；解不出仍按 invalid:"date" 拒绝。 */
+    let date = typeof query.date === "string" ? query.date : "";
+    if (date === "") date = svcDcDefaultDate(opts && opts.nowMs);
     const m = SVC_DC_DATE_RE.exec(date);
     const asDay = m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : null;
     if (!asDay || asDay.getUTCMonth() !== Number(m[2]) - 1 || asDay.getUTCDate() !== Number(m[3])) return invalid("date");

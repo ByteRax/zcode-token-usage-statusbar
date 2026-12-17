@@ -393,7 +393,10 @@ function mktTickflowCreate(instruments) {
   };
 }
 
-/* ---------- twelvedata：全球股票/ETF/外汇/加密（用户自备 key，Authorization: apikey 头） ---------- */
+/* ---------- twelvedata：全球股票/ETF/外汇/加密（用户自备 key，官方只认 query 参数 apikey——
+ * 2026-12-17 真实冒烟证实：apikey 请求头一律 401「not specified」，头鉴权是适配器早期误设）。
+ * 免费档实测口径：quote 为日级收盘（datetime 纯日期、16 天新鲜度门内），earnings_calendar 为
+ * 付费档专属（403 plan-gated）——免费档只声明检索/最新价/K线三能力。 ---------- */
 
 function mktTwelveDataCreate(instruments) {
   const all = instruments == null ? MKT_INSTRUMENTS : instruments;
@@ -410,17 +413,18 @@ function mktTwelveDataCreate(instruments) {
   const manifest = {
     id: "twelvedata",
     version: "2026.12",
-    authType: "header_apikey",
-    priority: null,
+    authType: "query_api_key",
+    priority: 9,   // 免费档凭据源：排在免费源之后兜底（同 jin10/hithink 口径）
     attribution: "Twelve Data",
-    admission: "BLOCKED",   // 与登记表 01-admission.cjs 一致（未做线上实测，未准入）；准入门只看登记表，这里是防误导的元数据
+    admission: "APPROVED",   // 与登记表 01-admission.cjs 一致（2026-12-17 真实冒烟后解禁，免费档三能力）；准入门只看登记表，这里是防误导的元数据
     rateLimit: null,
     cachePolicy: { persist: false, redistribute: false, strictest: true },
     capabilities: [
       { capability: "instrument.search", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 256 * 1024 } },
       { capability: "quote.latest", instrumentIds: ids.slice(), quality: "live", limits: { maxBodyBytes: 256 * 1024 } },
       { capability: "chart.ohlc", instrumentIds: ids.slice(), quality: "live", limits: { maxBars: 320, maxBodyBytes: 512 * 1024 } },
-      { capability: "calendar.economic", instrumentIds: null, quality: "live", limits: { maxBodyBytes: 512 * 1024 } },
+      // calendar.economic（earnings_calendar）是上游付费档能力（2026-12-17 免 Key 实测 403 plan-gated）：
+      // 免费档不声明——声明一个当前凭据用不了的能力就是误导；升付费档补测后再加回。
     ],
   };
 
@@ -536,15 +540,17 @@ function mktTwelveDataCreate(instruments) {
   async function execute(request, call) {
     const cap = request.capability;
     const key = provLicKeyOf(call, "twelvedata");
-    /* 凭据只走 Authorization 头：apikey 进查询串会落进 URL 日志/代理日志（泄密面） */
-    const headers = { "Authorization": "apikey " + key };
+    /* 凭据走官方 query 参数 apikey（2026-12-17 冒烟证实上游不读任何请求头）。Key 会进 URL——官方
+     * 设计如此；泄密面缓解：错误消息两层清洗（引擎清洗+本出口 provLicScrubErr）、缓存键只含能力
+     * 与参数不含 URL、transport 不落 URL 日志。 */
+    const headers = {};
     const nowMs = call.now != null ? call.now : Date.now();
     try {
       if (cap === "instrument.search") {
         const params = request.params || {};
         const kw = params.keyword != null ? String(params.keyword) : "";
         const limit = params.limit != null ? params.limit : 20;
-        const url = PROV_TD_URL + "/symbol_search?symbol=" + encodeURIComponent(kw) + "&outputsize=" + String(limit);
+        const url = PROV_TD_URL + "/symbol_search?symbol=" + encodeURIComponent(kw) + "&outputsize=" + String(limit) + "&apikey=" + encodeURIComponent(key);
         const body = await provLicFetchJson(url, headers, 256 * 1024, "twelvedata", cap, call, key);
         provTdCheckBiz(body, nowMs);
         const rows = body && Array.isArray(body.data) ? body.data : [];
@@ -555,7 +561,7 @@ function mktTwelveDataCreate(instruments) {
         const id = request.instrumentId;
         const sym = symbolFor(id);
         if (!sym) throw mktErr("unsupported", "twelvedata: no symbol for instrument");
-        const body = await provLicFetchJson(PROV_TD_URL + "/quote?symbol=" + encodeURIComponent(sym), headers, 256 * 1024, "twelvedata", cap, call, key);
+        const body = await provLicFetchJson(PROV_TD_URL + "/quote?symbol=" + encodeURIComponent(sym) + "&apikey=" + encodeURIComponent(key), headers, 256 * 1024, "twelvedata", cap, call, key);
         provTdCheckBiz(body, nowMs);
         const q = provTdQuote(id, body, nowMs);
         return { quotes: [q], providerTimestamp: q.providerTimestamp };
@@ -571,7 +577,7 @@ function mktTwelveDataCreate(instruments) {
          * 都走 adjusted=true，bars.adjustment 记录请求口径 */
         const adjusted = adjust === "none" ? "false" : "true";
         const url = PROV_TD_URL + "/time_series?symbol=" + encodeURIComponent(sym) +
-          "&interval=1day&outputsize=" + String(limit) + "&adjusted=" + adjusted;
+          "&interval=1day&outputsize=" + String(limit) + "&adjusted=" + adjusted + "&apikey=" + encodeURIComponent(key);
         const body = await provLicFetchJson(url, headers, 512 * 1024, "twelvedata", cap, call, key);
         provTdCheckBiz(body, nowMs);
         const rows = body && Array.isArray(body.values) ? body.values : [];
@@ -587,7 +593,7 @@ function mktTwelveDataCreate(instruments) {
         if (params.range === "tomorrow") { s1 = provLicUtcDate(nowMs + PROV_TD_MS_DAY); s2 = s1; }
         else if (params.range === "week") { s1 = provLicUtcDate(nowMs); s2 = provLicUtcDate(nowMs + 6 * PROV_TD_MS_DAY); }
         else { s1 = provLicUtcDate(nowMs); s2 = s1; }   // today 与缺省
-        const url = PROV_TD_URL + "/earnings_calendar?start_date=" + s1 + "&end_date=" + s2;
+        const url = PROV_TD_URL + "/earnings_calendar?start_date=" + s1 + "&end_date=" + s2 + "&apikey=" + encodeURIComponent(key);
         const body = await provLicFetchJson(url, headers, 512 * 1024, "twelvedata", cap, call, key);
         provTdCheckBiz(body, nowMs);
         const rows = body && Array.isArray(body.earnings_calendar) ? body.earnings_calendar : [];

@@ -1286,9 +1286,9 @@ test("[V4-PROV-HT-10] 声明面：只声明目录里登记了同花顺代码的�
 });
 
 /* ============================================================ 准入登记表 · 登记门 · 主机白名单 ============================================ */
-test("[V4-PROV-ADM-01] 准入登记表 20 条如实记录：免 key 且接口实测通过的 11 家 APPROVED；需凭据的 4 家（tickflow/finnhub/jin10/hithink）APPROVED+needsCredential 且默认关；bls/twelvedata BLOCKED", () => {
+test("[V4-PROV-ADM-01] 准入登记表 18 条如实记录：免 key 且接口实测通过的 11 家 APPROVED；需凭据的 4 家（tickflow/finnhub/jin10/hithink）APPROVED+needsCredential 且默认关；bls/twelvedata 2026-12-17 用户令退役出表", () => {
   const table = scope.MARKET_PROVIDER_ADMISSION;
-  assert.equal(table.length, 20);   // 2026-12-16 LeekFund 线：+tiantian / +eastmoney-data / +sina-boards；加固轮：+eastmoney-emdatah5
+  assert.equal(table.length, 18);   // 2026-12-16 LeekFund 线：+tiantian / +eastmoney-data / +sina-boards；加固轮：+eastmoney-emdatah5；2026-12-17：bls/twelvedata 退役出表
   const by = Object.fromEntries(table.map((r) => [r.id, r]));
   const keyless = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar"];
   for (const id of keyless) {
@@ -1301,17 +1301,13 @@ test("[V4-PROV-ADM-01] 准入登记表 20 条如实记录：免 key 且接口实
     assert.equal(by[id].needsCredential, true, id);
     assert.equal(scope.MKT_PROVIDER_DEFAULTS[id], false, id + " 默认关闭");
   }
-  for (const id of ["bls", "twelvedata"]) {
-    assert.equal(by[id].admission, "BLOCKED", id);
-    assert.equal(scope.MKT_PROVIDER_DEFAULTS[id], false, id);
-  }
+  assert.ok(!("bls" in by) && !("twelvedata" in by), "bls/twelvedata 已退役：不在登记表也不在默认启用表");
   for (const rec of table) {
     if (rec.admission === "APPROVED") assert.match(rec.approvedAt, /^\d{4}-\d{2}-\d{2}$/);
     else assert.equal(rec.approvedAt, null, "BLOCKED 从未批准：不得挂批准日期");
     assert.ok(Array.isArray(rec.evidence) && rec.evidence.length > 0, rec.id + " 必须带证据");
     assert.ok(Array.isArray(rec.conditions) && rec.conditions.length > 0, rec.id + " 必须带使用条件");
   }
-  assert.equal(by.bls.admission, "BLOCKED", "BLS 实测 403（Akamai 拒绝非浏览器 UA）：无 key 路径走不通");
   /* FRED 公开图表端点的通过依据必须是「引擎条件」（真实传输 + 缺省 UA + 生产上限），不是 curl 默认 UA 的采样 */
   assert.ok(by.fred.evidence.some((e) => e.kind === "smoke" && /fred-ua-real-url\.json/.test(e.ref || "")), "FRED 须有带项目地址缺省 UA 的真实传输冒烟证据");
   assert.ok(by.fred.evidence.some((e) => /ua-matrix\.log/.test(e.ref || "")), "FRED 须留 UA 判别矩阵证据");
@@ -1363,7 +1359,7 @@ test("[V4-PROV-ADM-02] 登记门：默认配置下 14 家免 key 源在册（202
   const reg1 = scope.mktBuildRegistry({ config: { providers: everything }, credentialGet: (pid) => (pid === "tickflow" || pid === "finnhub" || pid === "fred" ? "k" : null) });
   assert.ok(reg1.providers.some((p) => p.id === "tickflow"));
   assert.ok(reg1.providers.some((p) => p.id === "finnhub"));
-  assert.equal(reg1.providers.some((p) => p.id === "bls" || p.id === "twelvedata" || p.id === "jin10"), false, "BLOCKED × 显式启用：仍不登记（双层 fail-closed）");
+  assert.equal(reg1.providers.some((p) => p.id === "bls" || p.id === "twelvedata" || p.id === "jin10"), false, "bls=准入门、twelvedata/jin10=凭据门（夹具未给这两家凭据）× 显式启用：仍不登记（fail-closed）");
   assert.deepEqual(reg1.routes["calendar.economic"], ["builtin-calendar", "fred"]);
   assert.deepEqual(reg1.routes["instrument.search"], ["sina-boards", "coingecko", "tickflow", "finnhub", "tiantian"]);
   assert.deepEqual(reg1.routes["fund.search"], ["tiantian"], "tiantian 的搜索是独立 fund.search 能力（不进 instrument.search）");
@@ -1460,7 +1456,7 @@ test("[V4-PROV-ADM-04] 适配器 manifest 的 admission 元数据与登记表一
     coingecko: scope.mktCoingeckoCreate, coinbase: scope.mktCoinbaseCreate, frankfurter: scope.mktFrankfurterCreate,
     ustreasury: scope.mktUstreasuryCreate, fred: scope.mktFredCreate, fednews: scope.mktFedNewsCreate,
     "builtin-calendar": scope.mktBuiltinCalendarCreate, tickflow: scope.mktTickflowCreate, finnhub: scope.mktFinnhubCreate,
-    bls: scope.mktBlsCreate, twelvedata: scope.mktTwelveDataCreate, hithink: scope.mktHithinkCreate,
+    hithink: scope.mktHithinkCreate,
   };
   for (const [id, factory] of Object.entries(factories)) {
     assert.equal(typeof factory, "function", id + " 工厂在本用例可见");
@@ -1468,4 +1464,17 @@ test("[V4-PROV-ADM-04] 适配器 manifest 的 admission 元数据与登记表一
     assert.equal(adapter.id, id);
     assert.equal(adapter.manifest.admission, by[id].admission, id + "：manifest.admission 须与登记表一致");
   }
+});
+
+test("[V4-PROV-TD-01] Twelve Data 鉴权走官方 query 参数（2026-12-17 真实冒烟：上游不读任何请求头）——URL 带 apikey、请求头零凭据", async () => {
+  const td = scope.mktTwelveDataCreate(scope.MKT_INSTRUMENTS);
+  const t = fakeTransport([
+    { test: (u) => u.startsWith("https://api.twelvedata.com/symbol_search?"), respond: async () => ok(JSON.stringify({ data: [{ symbol: "AAPL", instrument_name: "Apple Inc.", exchange: "NASDAQ" }] })) },
+  ]);
+  const out = await td.execute({ capability: "instrument.search", params: { keyword: "AAPL", limit: 3 } }, mkCall(t, null, "KEYXYZ123"));
+  assert.equal(out.items.length, 1);
+  assert.equal(t.calls.length, 1);
+  assert.ok(t.calls[0].url.indexOf("&apikey=KEYXYZ123") > 0, "URL 带 apikey 参数：" + t.calls[0].url);
+  const hdrJson = JSON.stringify(t.calls[0].opts.headers || {});
+  assert.ok(hdrJson.indexOf("KEYXYZ123") < 0, "任何请求头都不含凭据原文（上游不读头，带了也白带）： " + hdrJson);
 });

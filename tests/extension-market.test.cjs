@@ -66,7 +66,7 @@ const TOKEN = "SEKTOKEN-alpha-9988";
  * 默认启用集不再是登记表序的前缀（四新源排在表尾），两份清单不能互相推导。 */
 const DEFAULT_ON = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar", "tiantian", "eastmoney-data", "sina-boards", "eastmoney-emdatah5"];
 const FREE = DEFAULT_ON;   // 兼容旧引用（「默认门」相关断言＝默认启用集）
-const ALL_IDS = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar", "tickflow", "finnhub", "bls", "twelvedata", "jin10", "hithink", "tiantian", "sina-boards", "eastmoney-data", "eastmoney-emdatah5"];   // 登记表序
+const ALL_IDS = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar", "tickflow", "finnhub", "jin10", "hithink", "tiantian", "sina-boards", "eastmoney-data", "eastmoney-emdatah5"];   // 登记表序；2026-12-17 bls/twelvedata 退役出表
 const CRED_IDS = ["coingecko", "fred", "tickflow", "finnhub", "jin10", "hithink"];              // 凭据档（登记表顺序；金十 2026-12-12 解禁后有自己的档）
 const PRESET = ["commodity:spot:XAUUSD", "commodity:spot:XAGUSD", "index:SSE:000001", "index:HKEX:HSI",
   "index:US:SPX", "fx:USD:JPY", "crypto:spot:BTCUSD", "macro:US:DGS10"];              // 契约 §8.1 的展示序
@@ -660,7 +660,7 @@ test("[MC-EXT-06] 动作白名单与正常路径（30 个动作：校验、幂�
     assert.equal((await act({ action: "settings.update", values: { market_color_mode: "intl", foreign_key: 1 } })).error.detail, "foreign_key", "非行情键拒绝（detail 指名）");
     assert.equal((await act({ action: "settings.update", values: { market_jin10_token: "abcd12345" } })).error.code, "invalid-input", "凭据键拒绝：绝不进配置文件");
     assert.equal((await act({ action: "settings.update", values: { market_watchlist: { items: [XAU] } } })).error.code, "invalid-input", "自选不经 settings.update 写（专用动作带 revision 纪律）");
-    assert.equal((await act({ action: "settings.update", values: { market_providers: { bls: { enabled: true } } } })).error.code, "unsupported", "BLOCKED 源不可启用");
+    assert.equal((await act({ action: "settings.update", values: { market_providers: { bls: { enabled: true } } } })).error.code, "invalid-input", "已退役源（bls）＝未知源：settings.update 拒绝（fail-closed）");
     assert.equal((await act({ action: "settings.update", values: { market_providers: { jin10: { enabled: true } } } })).ok, true, "金十已准入：可以显式开启（设 Token 前引擎不登记，门原因是凭据）");
     assert.equal((await act({ action: "settings.update", values: { market_providers: { jin10: { enabled: false } } } })).ok, true, "关回去：不留状态");
     assert.equal((await act({ action: "settings.update", values: { market_chip_mode: "events" } })).error.code, "invalid-input", "events / rotate 不在 V4 档位里");
@@ -685,7 +685,7 @@ test("[MC-EXT-06] 动作白名单与正常路径（30 个动作：校验、幂�
     assert.deepEqual(JSON.parse(fs.readFileSync(h.credentialPath, "utf8")), { version: 4, providers: { [PROV]: "abcd12345" } }, "按源分桶");
     assert.equal((await act({ action: "credential.set", providerId: PROV, token: "short" })).error.code, "invalid-input", "短于 8 字符拒绝（上限的边界见下方 4096）");
     assert.equal((await act({ action: "credential.set", providerId: "sina", token: "abcd12345" })).error.code, "invalid-input", "免 key 的源没有凭据档");
-    assert.equal((await act({ action: "credential.set", providerId: "bls", token: "abcd12345" })).error.code, "invalid-input", "BLOCKED 源不收凭据");
+    assert.equal((await act({ action: "credential.set", providerId: "bls", token: "abcd12345" })).error.code, "invalid-input", "已退役源（bls）没有凭据档");
     const settingsProj = await snapOf(h)("settings");
     assert.equal(settingsProj.data.providers.find((p) => p.id === PROV).credentialSet, true);
     assert.equal(settingsProj.data.credentialSet, undefined, "settings 投影只在 providers[] 里出 credentialSet");
@@ -731,8 +731,7 @@ test("[MC-EXT-06] 动作白名单与正常路径（30 个动作：校验、幂�
     assert.equal((await act({ action: "probe", providerId: "tencent", capability: "chart.ohlc" })).error.code, "rate_limit", "冷却是用户级（不分源）");
     assert.equal((await act({ action: "probe", providerId: "sina", capability: "bogus.cap" })).error.code, "invalid-input");
     assert.equal((await act({ action: "probe", providerId: "sina", capability: "trading.clock" })).error.code, "invalid-input", "探测能力白名单外的先过入参校验（全部校验先于冷却与引擎）");
-    assert.equal((await act({ action: "probe", providerId: "bls", capability: "quote.latest" })).error.code, "unsupported", "BLOCKED 源不可探测：准入是硬门，不吃冷却");
-    assert.deepEqual((await act({ action: "probe", providerId: "bls", capability: "quote.latest" })).error, { code: "unsupported", detail: "admission" });
+    assert.equal((await act({ action: "probe", providerId: "bls", capability: "quote.latest" })).error.code, "unsupported", "已退役源（bls）＝登记外的源 id：不可探测");
     assert.equal((await act({ action: "probe", providerId: "nope", capability: "quote.latest" })).error.code, "unsupported", "登记外的源 id 同样不可探测");
 
     // settings.reset（最后执行：整份默认 → fence 引擎；不动凭据）
@@ -1497,10 +1496,7 @@ test("[MC-EXT-14] 经设置启用数据源：逐源 enabled 下发引擎 applyCo
     assert.equal(sina.enabled, false);
     assert.equal(sina.registered, false);
     assert.equal(sina.gateReason, "disabled");
-    const bls = settingsProj.data.providers.find((p) => p.id === "bls");
-    assert.equal(bls.admission, "BLOCKED");
-    assert.equal(bls.gateReason, "admission");
-    assert.equal(bls.defaultEnabled, false);
+    assert.equal(settingsProj.data.providers.find((p) => p.id === "bls"), undefined, "已退役源（bls）不在设置投影里");
     const jin10 = settingsProj.data.providers.find((p) => p.id === "jin10");
     assert.equal([jin10.admission, jin10.enabled, jin10.gateReason, jin10.defaultEnabled, jin10.credentialMode].join(), "APPROVED,false,disabled,false,required",
       "金十已准入但默认关：门原因是未启用，凭据模式 required");
@@ -2216,7 +2212,7 @@ test("[MC-EXT-38] 归一化 market_provider_consents（白名单源、值形状�
     assert.equal((await act({ action: "settings.update", values: { market_provider_consents: { sina: { admission: "BLOCKED", at: 1 } } } })).error.code, "invalid-input",
       "consent 是写入方维护的元数据，页面不能直写");
     // provider.set：单源版同款（false→true 写记录）；BLOCKED 源不可启用
-    assert.equal((await act({ action: "provider.set", providerId: "bls", enabled: true })).error.code, "unsupported");
+    assert.equal((await act({ action: "provider.set", providerId: "bls", enabled: true })).error.code, "invalid-input", "已退役源（bls）＝未知源：provider.set 拒绝");
     assert.deepEqual(await act({ action: "provider.set", providerId: "eastmoney", enabled: true }), { ok: true, data: { enabled: true, registered: true } });
     assert.equal(cfgFileOf(h).market_provider_consents.eastmoney.admission, "APPROVED");
     mount.deactivate();
@@ -2250,9 +2246,7 @@ test("[MC-EXT-39] settings 投影 providers[] 带门结论（记录不匹配 →
     assert.equal(byId.eastmoney.admission, "APPROVED");
     assert.equal(byId[PROV].gateReason, "credential", "启用了但没凭据 → credential");
     assert.equal(byId[PROV].credentialSet, false);
-    assert.equal(byId.bls.admission, "BLOCKED", "未准入的源如实显示 BLOCKED（开关不可用）");
-    assert.equal(byId.bls.gateReason, "admission");
-    assert.equal(byId.bls.registered, false);
+    assert.equal(byId.bls, undefined, "已退役源（bls）不在设置投影里（2026-12-17 用户令删除配置）");
     assert.deepEqual(snap.data.config, { market_enabled: false, market_nav_enabled: true, market_chip_enabled: true,
       market_chip_instrument: XAU, market_chip_mode: "detail", market_chip_template: "", market_chip_portfolio_summary: false,
       market_color_mode: "cn", market_refresh_base_seconds: 30 });
@@ -2800,7 +2794,7 @@ test("[MC-EXT-48] 凭据请求文件：set 落 0600 凭据并回 ack（请求文
     // 未准入的源 / 免 key 的源：回 invalid-input
     writeReq({ id: "cred-2b", action: "set", providerId: "bls", token: "tok-1234567890", ts: Date.now() });
     mount.debugProcessCredentialRequest();
-    assert.equal(ack().error, "invalid-input", "BLOCKED 源不收凭据");
+    assert.equal(ack().error, "invalid-input", "已退役源（bls）不收凭据");
     fs.unlinkSync(ackPath);
     // 过期请求（宿主长时间停机后滞留的明文 Token）：回 expired、凭据不动、请求文件照样删
     writeReq({ id: "cred-2e", action: "set", providerId: PROV, token: "tok-expired-9999", ts: Date.now() - 11 * 60 * 1000 });
@@ -3048,7 +3042,7 @@ test("[MC-EXT-46] 镜像棘轮：挂载层 PROVIDER_MIRROR ＝ 引擎准入表 +
   assert.deepEqual(cov(FREE, XAU, "chart.intraday"), ["sina"], "缺省门：黄金分时由新浪提供");
   assert.deepEqual(cov(["sina"], XAU, "quote.batch"), ["sina"]);
   assert.deepEqual(cov([], XAU, "quote.latest"), [], "全关：没有已启用的报价源");
-  assert.deepEqual(cov(FREE.concat(["bls"]), XAU, "quote.latest"), ["sina", "tencent"], "BLOCKED 的源即便「启用」也不进登记表（准入门）");
+  assert.deepEqual(cov(FREE.concat(["bls"]), XAU, "quote.latest"), ["sina", "tencent"], "已退役源（bls）即便「启用」也不进登记表（未知源忽略）");
   assert.deepEqual(cov(FREE.concat(["jin10"]), XAU, "quote.latest"), ["sina", "tencent", "jin10"], "金十已准入＋有 Token＋显式开启：进登记表，排在免费源之后（优先级 9，只在免费源失败时兜底）");
   {   // 同一门去掉金十的 Token：凭据门拦下，不进登记表（免费源不受影响）
     const g = gates(FREE.concat(["jin10"]));
@@ -4384,8 +4378,7 @@ test("[MC-EXT-V4-18] 设置页与诊断页：字段齐全、legacy 存在性、�
     const jin10Row = s.data.providers.find((p) => p.id === "jin10");
     assert.equal([jin10Row.admission, jin10Row.rights, jin10Row.enabled, jin10Row.defaultEnabled, jin10Row.credentialMode, jin10Row.needsCredential].join(),
       "APPROVED,maintainer-decision,false,false,required,true", "金十（2026-12-12 解禁）：已准入、权利结论是维护者决定、默认关、需凭据");
-    const bls = s.data.providers.find((p) => p.id === "bls");
-    assert.equal([bls.admission, bls.rights, bls.enabled, bls.defaultEnabled].join(), "BLOCKED,not-admitted,false,false", "未准入源如实显示，开关缺省关");
+    assert.equal(s.data.providers.find((p) => p.id === "bls"), undefined, "已退役源（bls）不在设置投影里");
     const finnhubRow = s.data.providers.find((p) => p.id === PROV);
     assert.deepEqual([finnhubRow.credentialMode, finnhubRow.needsCredential, finnhubRow.credentialSet, finnhubRow.consentRecorded],
       ["required", true, true, false], "凭据档：必填、已设置布尔、同意记录未写（没启用过）");
