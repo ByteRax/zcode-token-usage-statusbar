@@ -195,13 +195,39 @@ class PluginPackageTests(unittest.TestCase):
         #      面板＝执行追踪 trace；入口挂 HUD pin 语义，globalThis.ZUsagePerfTracePanel）
         # 断言侧计数再加 1 = 00-ui-d-composer-status.js（issue 903：状态条并入宿主原生状态胶囊行，v779）；
         # 95 = 94 + 05-quota-model-usage-tip.js（额度周期消费联动浮层：外层 IIFE 内、06 之前）
-        # 114 = 95 + 主题引擎与 SnowTale 场景 19 个分片（05-theme-{config,core,document,runtime,native,engine-bridge,
-        #      host,host-watch,env-lease,coordinator,render,client,center,draft,stats,snow-physics,snow-input,snow-audio,
-        #      snow-pack}；docs/theme-engine-pixi-gpu.md，v799）
-        self.assertEqual(len(parts), 114)   # 92（V4.4 §23 经典速度卡五分片退役）+1（重落线合并带入 main 地线新增分片）+1（00-ui-d-composer-status.js）+1（周期消费联动浮层）+19（主题引擎 05-theme-* 分片）
+        # 104 = 114 − 19 + 9（主题按需下载架构，specs/theme-on-demand.md §3.4）：19 个旧主题分片里
+        #      14 个随雪场景迁入 src/theme-pack/snowtale 主题包（含 native 与宿主几何网关 gate——网关归包，
+        #      Core 不持有），保留并重写 5 个（client/center/draft/stats/env-lease），新增 4 个
+        #      （05-theme-{catalog,thumbnail,external,session}.js）；最终主题分片 9 个：
+        #      catalog、thumbnail、external、client、session、draft、stats、center、env-lease
+        self.assertEqual(len(parts), 104)   # 92（V4.4 §23 经典速度卡五分片退役）+1（重落线合并带入 main 地线新增分片）+1（00-ui-d-composer-status.js）+1（周期消费联动浮层）+9（主题常驻分片，按需下载架构）
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
+
+    def test_main_package_manifests_exclude_theme_engine_and_carry_trust_root(self):
+        # T26（specs/theme-on-demand.md §12/§13.2）：主包运行文件清单没有 theme-engine.js
+        # （随包交付链退役），theme-trust.cjs（主题包信任根）在全部派生清单里且归冷文件／restart-hash。
+        sync_spec = importlib.util.spec_from_file_location("sync_plugin_theme_lists", ROOT / "sync_plugin.py")
+        sync_mod = importlib.util.module_from_spec(sync_spec)
+        sync_spec.loader.exec_module(sync_mod)
+        for list_name in ("FILES", "STANDALONE_RUNTIME_FILES", "PLUGIN_RUNTIME_FILES", "RELEASE_PLUGIN_FILES"):
+            self.assertNotIn("theme-engine.js", getattr(sync_mod, list_name), list_name)
+        self.assertNotIn("theme-engine.js", sync_mod.COLD_FILES)
+        self.assertNotIn("theme-engine.js", sync_mod.RESTART_HASH_FILES)
+        for list_name in ("FILES", "STANDALONE_RUNTIME_FILES", "PLUGIN_RUNTIME_FILES",
+                          "RELEASE_PLUGIN_FILES", "COLD_FILES", "RESTART_HASH_FILES"):
+            self.assertIn("theme-trust.cjs", getattr(sync_mod, list_name), list_name)
+        self.assertFalse((ROOT / "theme-engine.js").exists(), "根目录运行文件 theme-engine.js 已删除")
+        self.assertTrue((ROOT / "theme-trust.cjs").is_file(), "主题包信任根随主包分发")
+        self.assertTrue((ROOT / "scripts" / "theme_pkg.py").is_file(), "主题包构建器已登记")
+
+    def test_overlay_has_no_pixi_or_snow_engine_markers(self):
+        # T26（specs/theme-on-demand.md §12/§14）：主包 overlay 不含 Pixi 与雪专属标记——
+        # 它们随独立签名主题包按需下载（隔离世界执行），src/theme-engine、src/theme-pack 不进 overlay.js。
+        overlay = (ROOT / "overlay.js").read_bytes()
+        for marker in (b"RaxPixi", b"zuSnowCreateSimulation", b"raxCreateSnowTaleScene"):
+            self.assertNotIn(marker, overlay)
 
     def test_modular_quota_sources_assemble_byte_identically(self):
         build_spec = importlib.util.spec_from_file_location("build_quota_test", ROOT / "scripts" / "build_quota.py")
@@ -518,7 +544,7 @@ class AntiReworkContractTests(unittest.TestCase):
                 ("build_pet.py", ["--check"]),
                 ("build_theme.py", ["--check"]),
                 ("build_market.py", ["--check"]),
-                ("build_theme_engine.py", ["--check"]),
+                ("theme_pkg.py", ["--check"]),
                 ("build_assets_view.py", ["--check"]),
                 ("build_market_view.py", ["--check"]),   # 市场行情中心视图页（#964 接线时漏更新本清单，每日巡检 2026-12-17）
             ],

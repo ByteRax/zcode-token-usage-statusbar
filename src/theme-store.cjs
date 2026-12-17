@@ -1,7 +1,5 @@
 "use strict";
-
-/* The caller supplies a private application data directory and the shared V1
- * contract. No I/O occurs until get/apply is called. */
+/* Locked theme store: caller supplies a private data dir and the shared V2 contract. */
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
@@ -9,262 +7,203 @@ const { spawn } = require("child_process");
 const readline = require("readline");
 const { TextDecoder } = require("util");
 const { parseThemeJson } = require("./theme-json.cjs");
-
+var MAXR = 9007199254740990;
+var MET = /^[a-z][A-Za-z0-9]{0,31}$/, DAY = /^\d{4}-\d{2}-\d{2}$/, SRC = /^[a-f0-9]{32}$/;
 function createThemeStore({ root, contract, python = (process.platform === "win32" ? "python" : "python3"), clock = () => new Date() }) {
-  if (typeof root !== "string" || !path.isAbsolute(root) || !contract) throw new TypeError("invalid store dependencies");
-  const file = path.join(root, "theme-config.json");
-  const statsFile = path.join(root, "theme-stats.json");
-  function stable(value) {
-    if (Array.isArray(value)) return value.map(stable);
-    if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map(k => [k, stable(value[k])]));
-    return value;
+ if (typeof root !== "string" || !path.isAbsolute(root) || !contract) throw new TypeError("invalid store dependencies");
+ const file = path.join(root, "theme-config.json"), statsFile = path.join(root, "theme-stats.json");
+ var objArg = v => v !== null && typeof v === "object" && !Array.isArray(v);
+ var has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+ var sha256 = b => crypto.createHash("sha256").update(b).digest("hex");
+ var utf8 = b => new TextDecoder("utf-8", { fatal: true }).decode(b);
+ var ymd = () => { const d = clock(); return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-"); };
+ var flat = v => Array.isArray(v) ? "[" + v.map(flat).join(",") + "]" : objArg(v) ? "{" + Object.keys(v).sort().map(k => JSON.stringify(k) + ":" + flat(v[k])).join(",") + "}" : JSON.stringify(v);
+ var bad = error => ({ ok: false, error }), err = error => Object.assign(bad(error), { revision: null });
+ var conflict = doc => ({ ok: false, error: "revision_conflict", doc });
+ var okDoc = cand => contract.validate(cand) ? { ok: true, doc: cand, changed: true } : bad("invalid_config");
+ var metricsOk = v => objArg(v) && Object.keys(v).every(k => MET.test(k) && Number.isSafeInteger(v[k]) && v[k] >= 0);
+ var deltaOk = d => objArg(d) && Object.keys(d).length >= 1 && Object.keys(d).length <= 16 && metricsOk(d);
+ /* stats 文档形状：快路径与事务内同一口径 */
+ var statsOk = doc => !!doc && doc.schemaVersion === 1 && DAY.test(doc.day) && metricsOk(doc.today) && metricsOk(doc.total) && (doc.generation === undefined || Number.isSafeInteger(doc.generation) && doc.generation >= 0) && objArg(doc.sources) && Object.keys(doc.sources).length <= 128 && Object.entries(doc.sources).every(([k, s]) => SRC.test(k) && Number.isSafeInteger(s) && s > 0);
+ /* 不可用文档只分两类：旧 schema（unsupported_schema，含 v1，文件原样保留走重置入口，禁止迁移双轨）
+  * 与其余不可解析／不合规内容（corrupt_config）。 */
+ function parseDocument(bytes) {
+  if (bytes === null) return { ok: true, doc: contract.defaults() };
+  let doc;
+  try { doc = parseThemeJson(utf8(bytes)); }
+  catch (e) { return { ok: false, error: "corrupt_config", corrupt: bytes }; }
+  if (doc && has(doc, "schemaVersion") && doc.schemaVersion !== 2) return bad("unsupported_schema");
+  return contract.validate(doc) ? { ok: true, doc } : { ok: false, error: "corrupt_config", corrupt: bytes };
+ }
+ /* 安全读（O_NOFOLLOW＋lstat/fstat 身份＋65536 上限＋有界 65537B 读，防追加放大），config/stats 共用 */
+ function safeRead(p) {
+  let fd;
+  try {
+   const ri = fs.lstatSync(root);
+   if (!ri.isDirectory() || process.platform !== "win32" && (ri.uid !== process.getuid() || (ri.mode & 0o077) !== 0)) return { error: "io_error" }; // 先验私有根，再碰文件：根不合规时不产生任何「文件不存在」的结论
+   const before = fs.lstatSync(p);
+   if (!before.isFile()) return { error: "io_error" };
+   fd = fs.openSync(p, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+   const st = fs.fstatSync(fd);
+   if (!st.isFile() || st.dev !== before.dev || st.ino !== before.ino || st.size > 65536) return { error: "corrupt_config" };
+   const buf = Buffer.allocUnsafe(65537);
+   return { data: buf.subarray(0, fs.readSync(fd, buf, 0, 65537, null)) };
+  } catch (e) { return { error: "io_error", enoent: !!(e && e.code === "ENOENT") }; }
+  finally { if (fd !== undefined) fs.closeSync(fd); }
+ }
+ function read() {
+  const r = safeRead(file);
+  if (r.data) return parseDocument(r.data);
+  if (r.enoent) return { ok: true, doc: contract.defaults() };
+  return bad(r.error);
+ }
+ function backup(r) {
+  if (!Buffer.isBuffer(r.corrupt)) return;
+  try { fs.writeFileSync(file + ".corrupt-" + sha256(r.corrupt), r.corrupt, { mode: 0o600, flag: "wx" }); }
+  catch (e) { if (!e || e.code !== "EEXIST") throw e; }
+ }
+ function get() {
+  const r = read();
+  if (r.corrupt !== undefined) { try { backup(r); } catch (e) { /* original stays untouched */ } delete r.corrupt; }
+  if (!r.ok) r.revision = null;
+  return r;
+ }
+ function roundTrip(request, vfn) {
+  if (!vfn(request)) return null;
+  try { request = parseThemeJson(JSON.stringify(request)); } catch (e) { return null; }
+  return vfn(request) ? request : null;
+ }
+ function parsed(c) { if (c.ok) return c; backup(c); return bad(c.error); }
+ /* 三类写事务同一道门：当前文档不可用原样返回；修订号不符报冲突；过了门才轮到 step(当前文档, 请求) */
+ var guarded = step => (cur, request) => cur.ok ? (cur.doc.revision === request.expectedRevision ? step(cur.doc, request) : conflict(cur.doc)) : cur;
+ var configTx = (vfn, step, request) => {
+  request = roundTrip(request, vfn);
+  return request ? transaction("config", b => step(parsed(parseDocument(b)), request)) : err("invalid_config");
+ };
+ function apply(request, options) {
+  const schemas = options && objArg(options.schemas) ? options.schemas : {};
+  return configTx(q => contract.validateApply(q), guarded((doc, request) => {
+   const cand = contract.applyDoc(doc, request, schemas);
+   if (!cand) return bad("invalid_config");
+   if (flat(cand) === flat(doc)) return { ok: true, doc, changed: false };
+   if (cand.revision >= MAXR) return bad("invalid_config");
+   cand.revision++; /* 候选组装后必须再过一次 validate 才进 worker（规格 §6.3） */
+   return okDoc(cand);
+  }), request);
+ }
+ function commit(request) {
+  return configTx(q => contract.validateCommit(q), guarded((doc, request) => {
+   if (doc.lock !== null && doc.lock.digest === request.lock.digest) return { ok: true, doc, changed: false };
+   const cand = contract.commitDoc(doc, request.themeId, request.lock, request.settings);
+   return cand ? okDoc(cand) : bad("invalid_config");
+  }), request);
+ }
+ function rollback(request) {
+  return configTx(q => contract.validateRollback(q), guarded((doc, request) => {
+   const cand = contract.rollbackDoc(doc);
+   if (!cand) return bad("no_previous");
+   if (cand.revision >= MAXR) return bad("invalid_config");
+   cand.revision++;
+   return okDoc(cand);
+  }), request);
+ }
+ function reset(request) {
+  if (!request || typeof request !== "object" || Array.isArray(request) || Object.keys(request).length !== 1 || request.confirmed !== true) return err("invalid_request");
+  return transaction("reset", bytes => {
+   if (bytes !== null) { /* 规格 §6.3：旧文件备份 unsupported-<sha256>；备份失败不阻塞修复入口 */
+    try { fs.writeFileSync(file + ".unsupported-" + sha256(bytes), bytes, { mode: 0o600, flag: "wx" }); } catch (e) { /* keep repairing */ }
+   }
+   var revision = 1;
+   if (bytes !== null) {
+    try { const old = parseThemeJson(utf8(bytes)); if (old && Number.isSafeInteger(old.revision) && old.revision >= 0 && old.revision < MAXR) revision = old.revision + 1; } catch (e) { /* unreadable -> 1 */ }
+   }
+   const fresh = contract.defaults();
+   fresh.revision = revision;
+   return contract.validate(fresh) ? { ok: true, doc: fresh, changed: true } : bad("invalid_config");
+  });
+ }
+ async function transaction(kind, update) {
+  let child, timer, closed;
+  try {
+   const resolved = typeof python === "function" ? python() : { exe: python, pre: [] };
+   if (!resolved || typeof resolved.exe !== "string" || !Array.isArray(resolved.pre)) return bad("unavailable");
+   child = spawn(resolved.exe, resolved.pre.concat(["-B", path.join(__dirname, "theme-store-worker.py"), root, kind]), { stdio: ["pipe", "pipe", "ignore"], windowsHide: true }); // Windows 不闪控制台（docs/rules/tests.md §6）
+   closed = new Promise(resolve => child.once("close", resolve));
+   child.on("error", () => {});
+   child.stdin.on("error", () => {});
+   timer = setTimeout(() => child.kill("SIGKILL"), 5000);
+   const lines = readline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+   const first = await lines.next();
+   if (first.done) return bad("io_error");
+   const snapshot = JSON.parse(first.value);
+   if (!has(snapshot, "data") || !(snapshot.data === null || typeof snapshot.data === "string")) return bad("io_error");
+   const result = update(snapshot.data === null ? null : Buffer.from(snapshot.data, "base64"));
+   if (!result.ok || !result.changed) return result;
+   child.stdin.write(JSON.stringify({ action: "write", text: JSON.stringify(result.doc) + "\n" }) + "\n");
+   const reply = await lines.next();
+   if (reply.done) return bad("io_error");
+   const outcome = JSON.parse(reply.value);
+   return outcome.ok ? result : bad(outcome.error || "io_error");
+  } catch (e) { return bad("io_error"); }
+  finally { if (child) child.stdin.end(); if (closed) await closed; if (timer) clearTimeout(timer); }
+ }
+ function readStatsDoc() {
+  const r = safeRead(statsFile);
+  if (!r.data) return null;
+  try { const doc = parseThemeJson(utf8(r.data)); return statsOk(doc) ? doc : null; } catch (e) { return null; }
+ }
+ var view = doc => ({ ok: true, changed: false, day: doc.day, today: doc.today, total: doc.total, generation: doc.generation || 0 });
+ async function stats(batch = null, clear = false) {
+  if (batch !== null) {
+   if (!batch || typeof batch.source !== "string" || !SRC.test(batch.source) || !Number.isSafeInteger(batch.seq) || batch.seq < 1 || !deltaOk(batch.delta) || batch.day !== undefined && (typeof batch.day !== "string" || !DAY.test(batch.day))) return bad("invalid_batch");
+   const g = batch.generation === undefined ? 0 : batch.generation;
+   if (!Number.isSafeInteger(g) || g < 0) return bad("invalid_batch");
+   batch = { source: batch.source, seq: batch.seq, day: batch.day, generation: g, delta: { ...batch.delta } };
   }
-  /* Fields removed from the schema (sound, pc4Interaction) must not brick an existing config:
-   * drop exactly those keys and keep every other value byte-for-byte. Anything else stays invalid. */
-  function migrateRemovedFields(doc) {
-    if (!doc || typeof doc !== "object" || Array.isArray(doc) || doc.schemaVersion !== 1 ||
-        !doc.packSettings || typeof doc.packSettings !== "object" || Array.isArray(doc.packSettings)) return null;
-    const pack = doc.packSettings["builtin.snowtale"];
-    if (!pack || typeof pack !== "object" || Array.isArray(pack)) return null;
-    const removed = ["sound", "pc4Interaction"].filter(k => Object.prototype.hasOwnProperty.call(pack, k));
-    if (!removed.length) return null;
-    const next = JSON.parse(JSON.stringify(doc));
-    removed.forEach(k => { delete next.packSettings["builtin.snowtale"][k]; });
-    return contract.validate(next) ? next : null;
+  /* Node 快路径：纯读与可证 no-op 直接答快照（与锁事务逐字节同结论）；其余全走锁事务 */
+  const snap = readStatsDoc();
+  if (snap) {
+   const day = ymd();
+   if (batch === null && clear === false) { if (day <= snap.day) return view(snap); }
+   else if (batch !== null && clear === false && day <= snap.day) {
+    if (batch.seq <= (snap.sources[batch.source] || 0)) return view(snap);
+    if (!snap.sources[batch.source] && batch.generation !== (snap.generation || 0)) return bad("expired_source");
+   }
   }
-  function migrateLegacyDoc(doc) {
-    if (!doc || typeof doc !== "object" || Array.isArray(doc) || doc.schemaVersion !== 1 ||
-        !doc.packSettings || typeof doc.packSettings !== "object" || Array.isArray(doc.packSettings)) return null;
-    const topKeys = Object.keys(doc);
-    if (topKeys.length !== 5 || !["schemaVersion", "revision", "activeThemeId", "runtime", "packSettings"].every(k => Object.prototype.hasOwnProperty.call(doc, k))) return null;
-    const packKeys = Object.keys(doc.packSettings);
-    if (packKeys.length !== 1 || packKeys[0] !== "builtin.snowtale") return null;
-    const old = doc.packSettings["builtin.snowtale"];
-    if (!old || typeof old !== "object" || Array.isArray(old)) return null;
-    const legacyKeys = ["scope", "density", "flakeSize", "wind", "maxPileDepth", "accumulation", "ledgeSnow",
-      "snowballs", "snowmen", "autoClear", "sweepIntervalMin", "plowStyle", "plowSpeed",
-      "garland", "garlandPalette", "twinkle", "trees", "treePlacement", "sleigh", "santa",
-      "sleighIntervalMin", "gifts", "meteors"];
-    const oldKeys = Object.keys(old);
-    if (oldKeys.length !== legacyKeys.length || !legacyKeys.every(k => Object.prototype.hasOwnProperty.call(old, k))) return null;
-    if (typeof old.ledgeSnow !== "boolean" || typeof old.garland !== "boolean" ||
-        !["classic", "warm", "frost"].includes(old.garlandPalette) ||
-        typeof old.twinkle !== "number" || !Number.isFinite(old.twinkle) || old.twinkle < 0 || old.twinkle > 1) return null;
-    const legacyDensity = { low: 40, medium: 170, high: 340 };
-    const merged = Object.assign({}, contract.defaults().packSettings["builtin.snowtale"], old);
-    if (typeof merged.density === "string") merged.density = legacyDensity[merged.density] || 340;
-    merged.windowSnow = old.ledgeSnow;
-    delete merged.ledgeSnow; delete merged.garland; delete merged.garlandPalette; delete merged.twinkle;
-    const upgraded = { schemaVersion: 1, revision: doc.revision, activeThemeId: doc.activeThemeId,
-      runtime: doc.runtime, packSettings: { "builtin.snowtale": merged } };
-    return contract.validate(upgraded) ? upgraded : null;
-  }
-  function parseDocument(bytes) {
-    if (bytes === null) return { ok: true, doc: contract.defaults() };
-    let text;
-    try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
-    catch (e) { return { ok: false, error: "invalid_config", corrupt: bytes }; }
-    let doc;
-    try { doc = parseThemeJson(text); } catch (e) { return { ok: false, error: "invalid_config", corrupt: bytes }; }
-    if (doc && Object.prototype.hasOwnProperty.call(doc, "schemaVersion") && doc.schemaVersion !== 1) return { ok: false, error: "unsupported_schema" };
-    if (!contract.validate(doc)) {
-      const migrated = migrateRemovedFields(doc) || migrateLegacyDoc(doc);
-      if (migrated && contract.validate(migrated)) return { ok: true, doc: migrated };
-      return { ok: false, error: "invalid_config", corrupt: bytes };
-    }
-    return { ok: true, doc };
-  }
-  function read() {
-    let fd;
-    try {
-      const rootInfo = fs.lstatSync(root);
-      if (!rootInfo.isDirectory() || (process.platform !== "win32" &&
-          (rootInfo.uid !== process.getuid() || (rootInfo.mode & 0o077) !== 0))) return { ok: false, error: "io_error" };
-      const before = fs.lstatSync(file);
-      if (!before.isFile()) return { ok: false, error: "io_error" };
-      fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-      const st = fs.fstatSync(fd);
-      if (!st.isFile() || st.dev !== before.dev || st.ino !== before.ino || st.size > 65536) return { ok: false, error: "invalid_config" };
-      /* 2.1 A09-01：与 readStatsDoc 的 A06-03 修复同口径——fstat 后追加不再经 readFileSync 读到 EOF
-       * 放大为主进程同步阻塞（CP1 实测 48MB→46.5ms）。有界 65537B，截断解析必败走原错误路径。 */
-      const bounded = Buffer.allocUnsafe(65537);
-      const read = fs.readSync(fd, bounded, 0, 65537, null);
-      return parseDocument(bounded.subarray(0, read));
-    } catch (e) {
-      if (e && e.code === "ENOENT") return { ok: true, doc: contract.defaults() };
-      return { ok: false, error: "io_error" };
-    } finally { if (fd !== undefined) fs.closeSync(fd); }
-  }
-  function backup(result) {
-    if (!Buffer.isBuffer(result.corrupt)) return;
-    const digest = crypto.createHash("sha256").update(result.corrupt).digest("hex");
-    try { fs.writeFileSync(file + ".corrupt-" + digest, result.corrupt, { mode: 0o600, flag: "wx" }); }
-    catch (e) { if (!e || e.code !== "EEXIST") throw e; }
-  }
-  function get() {
-    const result = read();
-    if (result.corrupt !== undefined) { try { backup(result); } catch (e) { /* original stays untouched */ } delete result.corrupt; }
-    return result;
-  }
-  async function apply(request) {
-    if (!request || request.protocol !== 1) return { ok: false, error: "protocol_mismatch" };
-    if (!contract.validateApply(request)) return { ok: false, error: "invalid_config" };
-    try { request = parseThemeJson(JSON.stringify(request)); }
-    catch (error) { return { ok: false, error: "invalid_config" }; }
-    if (!contract.validateApply(request)) return { ok: false, error: "invalid_config" };
-    return transaction("config", bytes => {
-      const current = parseDocument(bytes);
-      if (!current.ok) { backup(current); return { ok: false, error: current.error }; }
-      if (current.doc.revision !== request.expectedRevision) return { ok: false, error: "revision_conflict", doc: current.doc };
-      const candidate = { schemaVersion: 1, revision: current.doc.revision, activeThemeId: request.candidate.activeThemeId,
-        runtime: request.candidate.runtime, packSettings: request.candidate.packSettings };
-      if (JSON.stringify(stable(candidate)) === JSON.stringify(stable(current.doc))) return { ok: true, doc: current.doc, changed: false };
-      if (candidate.revision >= 9007199254740990) return { ok: false, error: "invalid_config" };
-      candidate.revision++;
-      return { ok: true, doc: candidate, changed: true };
-    });
-  }
-  async function transaction(kind, update) {
-    let child, timer, closed;
-    try {
-      const resolved = typeof python === "function" ? python() : { exe: python, pre: [] };
-      if (!resolved || typeof resolved.exe !== "string" || !Array.isArray(resolved.pre)) return { ok: false, error: "unavailable" };
-      child = spawn(resolved.exe, resolved.pre.concat(["-B", path.join(__dirname, "theme-store-worker.py"), root], kind === "stats" ? [kind] : []), { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });   // Windows：不闪控制台黑框（docs/rules/tests.md §6）
-      closed = new Promise(resolve => child.once("close", resolve));
-      child.on("error", () => {});
-      child.stdin.on("error", () => {});
-      timer = setTimeout(() => child.kill("SIGKILL"), 5000);
-      const lines = readline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-      const first = await lines.next();
-      if (first.done) return { ok: false, error: "io_error" };
-      const snapshot = JSON.parse(first.value);
-      if (!Object.prototype.hasOwnProperty.call(snapshot, "data") || !(snapshot.data === null || typeof snapshot.data === "string")) return { ok: false, error: "io_error" };
-      const result = update(snapshot.data === null ? null : Buffer.from(snapshot.data, "base64"));
-      if (!result.ok || !result.changed) return result;
-      child.stdin.write(JSON.stringify({ action: "write", text: JSON.stringify(result.doc) + "\n" }) + "\n");
-      const reply = await lines.next();
-      if (reply.done) return { ok: false, error: "io_error" };
-      const outcome = JSON.parse(reply.value);
-      if (!outcome.ok) return { ok: false, error: outcome.error || "io_error" };
-      return result;
-    } catch (e) { return { ok: false, error: "io_error" }; }
-    finally {
-      if (child) child.stdin.end();
-      if (closed) await closed;
-      if (timer) clearTimeout(timer);
-    }
-  }
-  const metrics = ["landedFlakes", "snowmenBuilt", "cleansCompleted"];
-  function empty() { return { landedFlakes: 0, snowmenBuilt: 0, cleansCompleted: 0 }; }
-  function counts(value) {
-    return value && typeof value === "object" && Object.keys(value).length === metrics.length &&
-      metrics.every(key => Number.isSafeInteger(value[key]) && value[key] >= 0);
-  }
-  /* Same safe-read discipline as the config read() (O_NOFOLLOW, lstat/fstat identity, size
-   * cap). Returns null on missing/corrupt/invalid so the caller falls back to the locked
-   * worker transaction, which owns creation, corruption backups and repairs. */
-  function readStatsDoc() {
-    let fd;
-    try {
-      const rootInfo = fs.lstatSync(root);
-      if (!rootInfo.isDirectory() || (process.platform !== "win32" &&
-          (rootInfo.uid !== process.getuid() || (rootInfo.mode & 0o077) !== 0))) return null;
-      const before = fs.lstatSync(statsFile);
-      if (!before.isFile()) return null;
-      fd = fs.openSync(statsFile, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-      const st = fs.fstatSync(fd);
-      if (!st.isFile() || st.dev !== before.dev || st.ino !== before.ino || st.size > 65536) return null;
-      /* 2.1 A06-03：fstat 与读之间文件可被追加——readFileSync 读到 EOF，追加量直接变成主进程
-       * 同步阻塞（CP1 实测 64MB→8ms 且线性放大）。改有界 readSync（首 65537B，与 Python worker
-       * stream.read(65537) 同口径）：截断的 JSON 解析必败 → 走锁事务路径，语义不回退。 */
-      const bounded = Buffer.allocUnsafe(65537);
-      const read = fs.readSync(fd, bounded, 0, 65537, null);
-      const doc = parseThemeJson(new TextDecoder("utf-8", { fatal: true }).decode(bounded.subarray(0, read)));
-      if (!doc || doc.schemaVersion !== 1 || !/^\d{4}-\d{2}-\d{2}$/.test(doc.day) || !counts(doc.today) || !counts(doc.total) ||
-          (doc.generation !== undefined && (!Number.isSafeInteger(doc.generation) || doc.generation < 0)) ||
-          !doc.sources || typeof doc.sources !== "object" || Array.isArray(doc.sources) || Object.keys(doc.sources).length > 128 ||
-          !Object.entries(doc.sources).every(([key, seq]) => /^[a-f0-9]{32}$/.test(key) && Number.isSafeInteger(seq) && seq > 0)) return null;
-      return doc;
-    } catch (e) { return null; }
-    finally { if (fd !== undefined) fs.closeSync(fd); }
-  }
-  function statsView(doc) {
-    return { ok: true, changed: false, day: doc.day, today: doc.today, total: doc.total, generation: doc.generation || 0 };
-  }
-  async function stats(batch = null, clear = false) {
-    if (batch !== null) {
-      if (!batch || typeof batch.source !== "string" || !/^[a-f0-9]{32}$/.test(batch.source) || !Number.isSafeInteger(batch.seq) || batch.seq < 1 ||
-          !counts(batch.delta) || metrics.some(key => batch.delta[key] > 1000000)) return { ok: false, error: "invalid_batch" };
-      if (batch.day !== undefined && (typeof batch.day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(batch.day))) return { ok: false, error: "invalid_batch" };
-      const generation = batch.generation === undefined ? 0 : batch.generation;
-      if (!Number.isSafeInteger(generation) || generation < 0) return { ok: false, error: "invalid_batch" };
-      batch = { source: batch.source, seq: batch.seq, day: batch.day, generation, delta: { ...batch.delta } };
-    }
-    /* Node-side fast paths (Theme Engine 2.0 R14): pure reads and provably-idempotent adds
-     * answer from the snapshot without spawning a Python worker. Outcomes are exactly what
-     * the locked transaction would produce (seq <= last is a no-op; unknown source with a
-     * stale generation is expired). Anything else — writes, clears, day rollover, missing or
-     * corrupt files — still goes through the locked transaction. */
-    const snapshot = readStatsDoc();
-    if (snapshot) {
-      const now = clock();
-      const day = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
-      if (batch === null && clear === false) {
-        if (day <= snapshot.day) return statsView(snapshot);
-        /* rollover must persist -> fall through to the locked transaction */
-      } else if (batch !== null && clear === false) {
-        /* E2：跨日后的可证 no-op 也不走快路径——先经事务统一换日视图，重复包与 get 同帧同答案。 */
-        if (day > snapshot.day) { /* fall through */ }
-        else {
-          if (batch.seq <= (snapshot.sources[batch.source] || 0)) return statsView(snapshot);
-          if (!snapshot.sources[batch.source] && batch.generation !== (snapshot.generation || 0)) return { ok: false, error: "expired_source" };
-        }
-      }
-    }
-    const result = await transaction("stats", bytes => {
-      const now = clock();
-      const day = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
-      const doc = bytes === null ? { schemaVersion: 1, day, today: empty(), total: empty(), sources: {} } : parseThemeJson(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-      if (!doc || doc.schemaVersion !== 1 || !/^\d{4}-\d{2}-\d{2}$/.test(doc.day) || !counts(doc.today) || !counts(doc.total) ||
-          (doc.generation !== undefined && (!Number.isSafeInteger(doc.generation) || doc.generation < 0)) ||
-          !doc.sources || typeof doc.sources !== "object" || Array.isArray(doc.sources) || Object.keys(doc.sources).length > 128 ||
-          !Object.entries(doc.sources).every(([key, seq]) => /^[a-f0-9]{32}$/.test(key) && Number.isSafeInteger(seq) && seq > 0)) return { ok: false, error: "invalid_stats" };
-      var rolled = false;
-      if (day > doc.day) { doc.day = day; doc.today = empty(); rolled = true; }
-      if (clear === true && batch === null) {
-        /* E4（清空代际）：清 sources＋generation++——清空窗口外未提交的旧批次按过期拒绝，
-         * 不会复活清零后的总数；清空后产生的合法新数据由客户端重新准入正常入账。 */
-        doc.today = empty(); doc.total = empty(); doc.day = day;
-        doc.sources = {};
-        doc.generation = (doc.generation || 0) + 1;
-        if (!Number.isSafeInteger(doc.generation)) return { ok: false, error: "stats_overflow" };
-        return { ok: true, changed: true, doc };
-      }
-      /* E3：换日本身也要持久化——即使没有任何新计数（否则磁盘日期永停昨天，快/慢路径视图分裂）。 */
-      if (!batch || batch.seq <= (doc.sources[batch.source] || 0)) return { ok: true, changed: rolled, doc };
-      // Unknown writers must have read the current admission generation. An
-      // evicted writer's first packet can never become a fresh write again.
-      if (!doc.sources[batch.source] && batch.generation !== (doc.generation || 0)) return { ok: false, error: "expired_source" };
-      if (batch.seq !== (doc.sources[batch.source] || 0) + 1) return { ok: false, error: "sequence_gap" };
-      if (!doc.sources[batch.source] && Object.keys(doc.sources).length >= 128) {
-        doc.generation = (doc.generation || 0) + 1;
-        if (!Number.isSafeInteger(doc.generation)) return { ok: false, error: "stats_overflow" };
-        delete doc.sources[Object.keys(doc.sources)[0]];
-      }
-      for (const key of metrics) {
-        doc.total[key] += batch.delta[key];
-        if ((batch.day || day) === doc.day) doc.today[key] += batch.delta[key];
-      }
-      if (!counts(doc.total) || !counts(doc.today)) return { ok: false, error: "stats_overflow" };
-      delete doc.sources[batch.source];
-      doc.sources[batch.source] = batch.seq;
-      return { ok: true, changed: true, doc };
-    });
-    if (!result.ok) return result;
-    const { day, today, total } = result.doc;
-    return { ok: true, changed: result.changed, day, today, total, generation: result.doc.generation || 0 };
-  }
-  return { get, apply, stats };
+  const result = await transaction("stats", bytes => {
+   const day = ymd();
+   let doc = null;
+   try { doc = bytes === null ? {} : parseThemeJson(utf8(bytes)); } catch (e) { /* 解析失败按空账 */ }
+   /* 统计是可丢数据：盘上文档损坏（解析失败／形状不合规）按空账重建——否则连「清空」都永远走不通（P5 磁盘 P1） */
+   if (!statsOk(doc)) doc = { schemaVersion: 1, day, today: {}, total: {}, sources: {} };
+   var rolled = false;
+   if (day > doc.day) { doc.day = day; doc.today = {}; rolled = true; }
+   if (clear === true && batch === null) { /* E4 清空代际：清 sources＋generation++，旧批次过期 */
+    doc.today = {}; doc.total = {}; doc.day = day; doc.sources = {};
+    doc.generation = (doc.generation || 0) + 1;
+    return Number.isSafeInteger(doc.generation) ? { ok: true, changed: true, doc } : bad("stats_overflow");
+   }
+   if (!batch || batch.seq <= (doc.sources[batch.source] || 0)) return { ok: true, changed: rolled, doc }; /* E3 换日也要持久化 */
+   if (!doc.sources[batch.source] && batch.generation !== (doc.generation || 0)) return bad("expired_source");
+   if (batch.seq !== (doc.sources[batch.source] || 0) + 1) return bad("sequence_gap");
+   if (!doc.sources[batch.source] && Object.keys(doc.sources).length >= 128) { /* 128 写手逐出 */
+    doc.generation = (doc.generation || 0) + 1;
+    if (!Number.isSafeInteger(doc.generation)) return bad("stats_overflow");
+    delete doc.sources[Object.keys(doc.sources)[0]];
+   }
+   for (const k of Object.keys(batch.delta)) {
+    doc.total[k] = (doc.total[k] || 0) + batch.delta[k];
+    if ((batch.day || day) === doc.day) doc.today[k] = (doc.today[k] || 0) + batch.delta[k];
+   }
+   if (!metricsOk(doc.total) || !metricsOk(doc.today)) return bad("stats_overflow");
+   delete doc.sources[batch.source];
+   doc.sources[batch.source] = batch.seq;
+   return { ok: true, changed: true, doc };
+  });
+  if (!result.ok) return result;
+  const { day, today, total, generation } = result.doc;
+  return { ok: true, changed: result.changed, day, today, total, generation: generation || 0 };
+ }
+ return { get, apply, commit, rollback, reset, stats };
 }
-
 module.exports = { createThemeStore };

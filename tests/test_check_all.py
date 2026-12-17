@@ -1511,7 +1511,7 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         self.assertEqual(len(calls), 1, "语法检查失败之后不再跑后面的预检")
 
     def test_root_syntax_checks_share_one_node_process(self):
-        # 29 个目标文件（SYNTAX_TARGETS：26 个根产物＋插件目录 3 个）只起一个 node 进程（进程启动是这一阶段的主要开销）；油猴脚本构建产物那两条仍逐个 --check
+        # 29 个目标文件（SYNTAX_TARGETS：27 个根产物＋插件目录 2 个；theme-engine.js 退出主包后由根 theme-trust.cjs 顶替）只起一个 node 进程（进程启动是这一阶段的主要开销）；油猴脚本构建产物那两条仍逐个 --check
         code, out, calls, started, _ = self._run(["--quick"])
         self.assertEqual((code, started), (0, []))
         batch, = [call for call in calls if call[1:2] == ["-e"]]
@@ -1722,7 +1722,9 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("fastfetch-manager.cjs", check_all.SYNTAX_TARGETS)
         self.assertIn("pet-library.cjs", check_all.SYNTAX_TARGETS)
-        self.assertEqual(len(check_all.SYNTAX_TARGETS), 29)   # 24 + theme-engine.js + 主题域四个根模块（domain-theme / theme-contract / theme-json / theme-store，v799）
+        self.assertEqual(len(check_all.SYNTAX_TARGETS), 29)   # 24 + theme-trust.cjs（主题包信任根，替代随包 theme-engine.js；specs/theme-on-demand.md §13.2） + 主题域四个根模块（domain-theme / theme-contract / theme-json / theme-store）
+        self.assertIn("theme-trust.cjs", check_all.SYNTAX_TARGETS)
+        self.assertNotIn("plugins/zcode-token-usage-statusbar/theme-engine.js", check_all.SYNTAX_TARGETS)
         self.assertIn("domain-theme.cjs", check_all.SYNTAX_TARGETS)
         self.assertIn("plugins/zcode-token-usage-statusbar/market-engine.cjs", check_all.SYNTAX_TARGETS)
         # 2.3-A9 M11：计数断言对「删一增一」漂移失明——六个转换产物 label 必须逐个在场
@@ -1731,7 +1733,7 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
             self.assertIn(label, check_all.SYNTAX_TARGETS, f"SYNTAX_TARGETS 缺转换产物 {label}")
         self.assertIn("plugins/zcode-token-usage-statusbar/extension-market.cjs", check_all.SYNTAX_TARGETS)
         root_syntax = len(check_all.syntax_commands("node"))
-        self.assertIn(f"[通过] 语法检查 {root_syntax + 2} 项，构建与副本一致性 9 项，油猴脚本构建 1 项", out)   # 7 个根产物语法 + 2 油猴脚本；桌面一致性 5 条（sync_plugin + 转换验证 + WB 副本 + UI 棘轮 + UI Lab）+ 源码约定棘轮 1 条 + 代理文本契约 1 条 + VERSION 顺延 1 条 + 油猴核对 1 条
+        self.assertIn(f"[通过] 语法检查 {root_syntax + 2} 项，构建与副本一致性 10 项，油猴脚本构建 1 项", out)   # 7 个根产物语法 + 2 油猴脚本；桌面一致性 5 条（sync_plugin + theme_pkg check + 转换验证 + WB 副本 + UI 棘轮 + UI Lab）+ 源码约定棘轮 1 条 + 代理文本契约 1 条 + VERSION 顺延 1 条 + 油猴核对 1 条
         self.assertIn("全部通过", out)
         self.assertIn("[结果] QUICK PASS（只是预检，不是行为回归）", out)
         self.assertEqual(started, [])
@@ -1746,7 +1748,9 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         self.assertEqual(sync[2:], ["sync_plugin.py", "--check"])
         self.assertEqual([call for call in calls if any(part.startswith("build_") and "mobile" not in part for part in call)], [])
         self.assertEqual([c[3] for c in check_all.consistency_commands()],
-                         ["sync_plugin", "verify_js_transform", "sync_workbuddy_plugin", "check_ui_consistency", "ui_lab_build", "check_conventions", "agent_docs", "check_overlay_version"])
+                         ["sync_plugin", "theme_pkg_check", "verify_js_transform", "sync_workbuddy_plugin", "check_ui_consistency", "ui_lab_build", "check_conventions", "agent_docs", "check_overlay_version"])
+        pkg, = [call for call in calls if any(part.endswith("theme_pkg.py") for part in call)]
+        self.assertEqual(pkg[2:], ["scripts/theme_pkg.py", "check", "--root", "."])
 
     def test_node_flag_reaches_the_transform_verifier(self):
         # WDA-301（2026-12-17 每日巡检）：独立转换验证的裁判只认转交进来的 Node。PATH 上没有 node 的机器

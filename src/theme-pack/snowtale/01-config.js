@@ -1,0 +1,77 @@
+/* SnowTale settings schema (spec §7). zuSnowSettingsSpec() is the single source: the signed
+ * snowtale.schema package is generated from it, the pack-side contract derives from it, and
+ * the main process validates stored settings against the same data without running this code.
+ * This factory performs no storage or DOM access. */
+function zuSnowSettingsSpec() {
+  return {
+    schema: 1,
+    key: "snowtale",
+    fields: {
+      scope: { type: "enum", values: ["composer", "workspace", "window"] },
+      density: { type: "number", min: 40, max: 950, legacy: ["low", "medium", "high"] },
+      flakeSize: { type: "number", min: 0.55, max: 1.65 },
+      wind: { type: "number", min: -1, max: 1 },
+      maxPileDepth: { type: "number", min: 10, max: 48 },
+      accumulation: { type: "boolean" }, windowSnow: { type: "boolean" },
+      dockSnow: { type: "boolean" }, cornerSnow: { type: "boolean" },
+      blizzard: { type: "boolean" }, snowballs: { type: "boolean" }, snowmen: { type: "boolean" }, autoClear: { type: "boolean" },
+      sweepIntervalMin: { type: "enum", values: [1, 3, 5, 10] },
+      plowStyle: { type: "enum", values: ["classic", "christmas", "gingerbread", "ice"] },
+      plowSpeed: { type: "number", min: 0.5, max: 2.2 },
+      trees: { type: "boolean" }, treePlacement: { type: "enum", values: ["edges", "floor", "both"] },
+      sleigh: { type: "boolean" }, santa: { type: "boolean" },
+      sleighIntervalMin: { type: "enum", values: [1, 5, 10, 30] }, sleighRelease: { type: "boolean" }, bell: { type: "boolean" },
+      gifts: { type: "boolean" }, meteors: { type: "boolean" },
+      buddyPuppy: { type: "integer", min: 0, max: 3 }, buddyPenguin: { type: "integer", min: 0, max: 3 },
+      buddyReindeer: { type: "integer", min: 0, max: 3 }, buddyGingerbread: { type: "integer", min: 0, max: 3 },
+      buddyPolarBear: { type: "integer", min: 0, max: 3 }, buddyElf: { type: "integer", min: 0, max: 3 }
+    },
+    defaults: {
+      scope: "workspace", density: 340, flakeSize: 1, wind: 0, maxPileDepth: 24,
+      accumulation: true, windowSnow: true, dockSnow: true, cornerSnow: true,
+      blizzard: false, snowballs: true, snowmen: true, autoClear: true, sweepIntervalMin: 3,
+      plowStyle: "classic", plowSpeed: 1,
+      trees: true, treePlacement: "edges", sleigh: true, santa: true, sleighIntervalMin: 10, sleighRelease: true, bell: false,
+      gifts: true, meteors: true,
+      buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 1, buddyGingerbread: 1, buddyPolarBear: 1, buddyElf: 1
+    },
+    stats: { metrics: ["landedFlakes", "snowmenBuilt", "cleansCompleted"] }
+  };
+}
+
+/* Validators derived from the spec; no key, range or default is written twice. */
+function zuSnowSettingsContract() {
+  var spec = zuSnowSettingsSpec(), fields = spec.fields;
+  function copy(value) { return JSON.parse(JSON.stringify(value)); }
+  function exact(value, keys) {
+    return value !== null && typeof value === "object" && !Array.isArray(value) &&
+      Object.keys(value).length === keys.length && keys.every(function (key) { return Object.prototype.hasOwnProperty.call(value, key); });
+  }
+  function validateField(rule, v) {
+    if (rule.type === "boolean") return typeof v === "boolean";
+    if (rule.type === "enum") return rule.values.indexOf(v) >= 0;
+    if (!Number.isFinite(v) || v < rule.min || v > rule.max) return false;
+    return rule.type !== "integer" || Number.isInteger(v);
+  }
+  function validateSettings(value) {
+    try {
+      if (!exact(value, Object.keys(fields))) return false;
+      return Object.keys(fields).every(function (key) {
+        var rule = fields[key], v = value[key];
+        if (key === "density" && typeof v !== "number") return rule.legacy.indexOf(v) >= 0;
+        return validateField(rule, v);
+      });
+    } catch (e) { return false; }
+  }
+  function defaults() { return copy(spec.defaults); }
+  /* Session document the bridge hands to the coordinator: settings plus the mount runtime. */
+  function validateSession(doc) {
+    try {
+      return exact(doc, ["revision", "activeThemeId", "settings", "runtime"]) &&
+        Number.isSafeInteger(doc.revision) && doc.revision >= 0 && doc.activeThemeId === spec.key &&
+        exact(doc.runtime, ["quality"]) && ["adaptive", "balanced", "eco"].indexOf(doc.runtime.quality) >= 0 &&
+        validateSettings(doc.settings);
+    } catch (e) { return false; }
+  }
+  return { spec: spec, validateSettings: validateSettings, validateSession: validateSession, defaults: defaults };
+}

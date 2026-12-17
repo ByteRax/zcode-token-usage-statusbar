@@ -26,6 +26,10 @@ const V2 = REAL.replace(CAP_LINE, "const GIT_FILES_CAP = 61;");   // 业务改�
 const fsReal = require("node:fs");
 const DOMAIN_FILES = fsReal.readdirSync(mainRuntime.ROOT).filter((n) => /^domain-[a-z0-9-]+\.cjs$/.test(n) && n !== "domain-git.cjs").sort();
 const PORCELAIN_61 = ["## main"].concat(Array.from({ length: 61 }, (_, i) => "M  f" + i + ".py")).join("\x00");
+/* 主题信任根的缺省替身＝未配置态（与占位信任根同形，内核装配成 configured:false）。不用仓库里的真文件做缺省：
+ * 夹具把真 https 模块交给主题域，而仓库根目录那份自 2026-12-17 起是生产值——缺省带可用下载通道跑用例，
+ * 哪条用例触发清单请求就会真连 GitHub。要验真文件的用例自己传 opts.themeTrustModule（只看能力标记，不发请求）。 */
+const UNCONFIGURED_TRUST = { placeholder: true, schema: 1, channel: "stable", keyId: "", publicKey: "", sources: [], test: false };
 
 function harness(t, opts = {}) {
   const files = new Map(), dirs = new Set([RT]);   // 内存文件系统：监督核协议路径 + 重启契约里的 .cjs（真实字节）
@@ -111,10 +115,17 @@ function harness(t, opts = {}) {
     require(name) {
       if (name === "./account-core.cjs" || name === "./account-quota.cjs") return require(path.join(__dirname, "..", name));   // 账号管家引擎（真实模块，只读）
       if (name === "./theme-contract.cjs") return require(path.join(mainRuntime.ROOT, "theme-contract.cjs"));
-      if (name === "./theme-store.cjs") return { createThemeStore: ({ contract }) => opts.themeStore || { get: () => ({ ok: true, doc: contract.defaults() }), apply: async () => ({ ok: false, error: "unavailable" }) } };
+      if (name === "./theme-json.cjs") return require(path.join(mainRuntime.ROOT, "theme-json.cjs"));
+      if (name === "./theme-trust.cjs") return opts.themeTrustModule || UNCONFIGURED_TRUST;
+      if (name === "./theme-store.cjs") return { createThemeStore: ({ contract }) => opts.themeStore || {
+        /* v2 存储契约（specs/theme-on-demand.md §6.3）的最小替身：默认文档＋全部动作按不可用回 */
+        get: () => ({ ok: true, doc: { schemaVersion: 2, revision: 1, activeThemeId: "builtin.native", lock: null, previous: null, runtime: { quality: "adaptive" }, settings: {} } }),
+        apply: async () => ({ ok: false, error: "unavailable" }), commit: async () => ({ ok: false, error: "unavailable" }),
+        rollback: async () => ({ ok: false, error: "no_previous" }), reset: async () => ({ ok: false, error: "unavailable" }),
+        stats: async () => ({ ok: false, error: "unavailable" }) } };
       if (name === "./main-supervisor.cjs" && !opts.noSupervisor) return mainRuntime.supervisor();   // 主进程代际监督核（真实模块）
       if (name === "fs") return mockFs;
-      if (["path", "url", "crypto"].includes(name)) return require(name);
+      if (["path", "url", "crypto", "zlib", "https", "vm"].includes(name)) return require(name);
       if (name === "electron") return {
         app: { getPath: () => path.join(FX, "home"), on(ev, fn) { if (!appHandlers.has(ev)) appHandlers.set(ev, []); appHandlers.get(ev).push(fn); } },
         dialog: { showMessageBox: async (owner, options) => { state.dialogs.push(options); return { response: state.dialogResponse === undefined ? 1 : state.dialogResponse }; } },
@@ -213,12 +224,20 @@ function harness(t, opts = {}) {
     files.set(path.join(RT, ".main-gen", "ready", "git.json"), JSON.stringify(manifest));
     return manifest;
   };
-  const addWindow = (gitPaths) => {
-    const wc = { id: windows.length + 1, gitPaths, requests: [], pushes: [], turnText: [], iconPushes: [], stateFrames: [], statsPushes: [], sysmonFrames: [], themePushes: [], pathsReads: 0,
+  const addWindow = (gitPaths, windowOpts = {}) => {
+    const wc = { id: windows.length + 1, gitPaths, requests: [], pushes: [], turnText: [], iconPushes: [], stateFrames: [], statsPushes: [], sysmonFrames: [], themePushes: [], isoCalls: [], jsCalls: [], pathsReads: 0,
       getType: () => "window", isDestroyed: () => false, getURL: () => HOST_URL,
+      isoBehavior: windowOpts.iso || null,   // 隔离世界执行的可编程应答（themeExec 用例：悬挂/失败/正常）
+      executeJavaScriptInIsolatedWorld: async (worldId, scripts, userGesture) => {
+        const call = { worldId, scripts, userGesture, code: scripts[0] && scripts[0].code };
+        wc.isoCalls.push(call);
+        if (wc.isoBehavior) return wc.isoBehavior(call);
+        return "null";
+      },
       executeJavaScript: async (js) => {
+        wc.jsCalls.push(String(js));
         if (js.includes("__zusageGitPaths")) { wc.pathsReads++; return JSON.stringify(wc.gitPaths); }
-        if (js.includes("__zusagePluginRequests")) return wc.requests.splice(0, 8);
+        if (js.includes("__zusagePluginRequests")) return vm.runInNewContext(js, { window: { __zusagePluginRequests: wc.requests } });   // 队列脚本按真实语义执行：常规轮询的 splice(0,8) 与定向取件（只取 theme- 前缀）都作用在 wc.requests 上
         if (wc.wantSids !== undefined && js.includes("__zusageWantSids")) return JSON.stringify({ s: wc.wantSids, w: wc.wantIdents || {}, p: {} });   // 常驻查询泵读本窗的会话需求（wantIdents：会话 → workspaceIdentity；没设 wantSids 的窗口照旧答 null）
         if (js.startsWith("window.__zusageUpdate && window.__zusageUpdate(")) wc.statsPushes.push(js);   // 统计帧（常驻查询泵推送）
         if (js.startsWith("window.__zusageGitState") || js.startsWith("window.__zusagePluginResult")) wc.pushes.push(js);

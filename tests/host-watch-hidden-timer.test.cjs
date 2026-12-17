@@ -12,7 +12,7 @@ const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
 const core = vm.createContext({});
-vm.runInContext(fs.readFileSync(path.join(ROOT, 'src/overlay/05-theme-host-watch.js'), 'utf8'), core);
+vm.runInContext(fs.readFileSync(path.join(ROOT, 'src/theme-pack/snowtale/06-host-watch.js'), 'utf8'), core);
 
 function makeWatch() {
   let visibility = 'visible';

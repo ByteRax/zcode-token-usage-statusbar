@@ -4,10 +4,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const context = vm.createContext({});
-for (const file of ["05-theme-snow-physics.js", "05-theme-snow-input.js", "05-theme-snow-audio.js"]) {
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay", file), "utf8"), context);
-}
+const pack = require("./helpers/theme-pack-load.cjs");
+const context = pack.loadFragments(["10-snow-physics", "14-snow-input", "12-snow-audio"]);
 function fixture(raised) {
   function target() {
     const events = new Map();
@@ -291,8 +289,8 @@ test("updateSurfaces while suspended keeps every handle hidden and resume restor
 });
 
 test("wiring: only a detached host revokes the interaction and the hot migration rebuilds surfaces", () => {
-  const read = name => fs.readFileSync(path.join(__dirname, "../src/overlay", name), "utf8");
-  const documentSource = read("05-theme-document.js"), packSource = read("05-theme-snow-pack.js");
+  const read = name => pack.fragmentSource(name);
+  const documentSource = read("07-document.js"), packSource = read("15-snow-pack.js");
   assert.ok(documentSource.includes('if (invalidation && reason === "detached") invalidation();'), "只有宿主根失联才收回交互手柄");
   assert.ok(!documentSource.includes("if (invalidation) invalidation();") && !documentSource.includes("if (invalidation) invalidation(reason);"),
     "不再对滚动／结构变更等几何过期原因一律销毁");

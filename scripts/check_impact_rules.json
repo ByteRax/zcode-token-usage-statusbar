@@ -564,7 +564,7 @@
         "tests/inject-subagent-turn-text.test.cjs",
         "tests/inject-sync-view-fallback.test.cjs",
         "tests/inject-sysmon.test.cjs",
-        "tests/inject-theme-engine-delivery.test.cjs",
+        "tests/inject-theme-delivery.test.cjs",
         "tests/inject-usage-detail.test.cjs",
         "tests/main-supervisor.test.cjs",
         "tests/market-settings-roundtrip.test.cjs",
@@ -626,6 +626,7 @@
         "tests/test_restart_notice.py",
         "tests/test_runtime_sync_guard.py",
         "tests/test_session_start_channels.py",
+        "tests/test_theme_pkg.py",
         "tests/test_token_rate.py",
         "tests/test_token_rate_db_override.py",
         "tests/test_workbuddy_plugin.py",
@@ -727,6 +728,8 @@
       "dependency_group": "theme",
       "source_globs": [
         "src/theme-engine/**",
+        "src/theme-pack/**",
+        "src/theme-contract.cjs",
         "src/theme-json.cjs",
         "src/theme-store.cjs",
         "src/theme-store-worker.py",
@@ -734,40 +737,43 @@
         "theme-json.cjs",
         "theme-store.cjs",
         "theme-store-worker.py",
-        "theme-engine.js",
+        "theme-trust.cjs",
+        "src/domain-theme.cjs",
         "domain-theme.cjs",
         "plugins/zcode-token-usage-statusbar/theme-contract.cjs",
         "plugins/zcode-token-usage-statusbar/theme-json.cjs",
         "plugins/zcode-token-usage-statusbar/theme-store.cjs",
         "plugins/zcode-token-usage-statusbar/theme-store-worker.py",
-        "plugins/zcode-token-usage-statusbar/theme-engine.js",
+        "plugins/zcode-token-usage-statusbar/theme-trust.cjs",
         "plugins/zcode-token-usage-statusbar/domain-theme.cjs",
-        "src/overlay/05-theme-config.js",
         "scripts/build_theme.py",
-        "scripts/build_theme_engine.py"
+        "scripts/theme_pkg.py"
       ],
       "required_quick": [
         "node-check-domain-theme.cjs",
         "node-check-theme-contract.cjs",
         "node-check-theme-json.cjs",
         "node-check-theme-store.cjs",
-        "node-check-plugins__zcode-token-usage-statusbar__theme-engine.js",
+        "node-check-theme-trust.cjs",
+        "theme_pkg_check",
         "sync_plugin"
       ],
       "node_patterns": [
         "tests/theme-*.test.cjs",
         "tests/overlay-theme-*.test.cjs",
-        "tests/inject-main-runtime.test.cjs"
+        "tests/inject-main-runtime.test.cjs",
+        "tests/inject-theme-delivery.test.cjs"
       ],
       "python_patterns": [
         "tests/test_theme_build.py",
+        "tests/test_theme_pkg.py",
         "tests/test_theme_lock_protocol.py",
         "tests/test_plugin_package.py",
         "tests/test_main_gen_protocol.py",
         "tests/test_plugin_runtime.py"
       ],
       "allow_empty_patterns": [],
-      "reason": "主题引擎与 SnowTale 场景（v799）：PixiJS 运行时源码与生成物、主题域随行模块（契约／JSON／存储／worker）、两份构建器与 05-theme-config（theme-contract.cjs 的唯一源）；05-theme-* 其余浮层分片归 fam_overlay，主进程域通用消费者归 fam_main_domain"
+      "reason": "主题按需下载架构（specs/theme-on-demand.md）：主题包源树（src/theme-engine FX 包、src/theme-pack SnowTale 包）、契约源 src/theme-contract.cjs、信任根 theme-trust.cjs、主题域随行模块（契约／JSON／存储／worker）、构建器 theme_pkg.py；Core 常驻分片与 tests/theme-assets-*.test.cjs、tests/theme-pack-*.test.cjs、tests/theme-catalog.test.cjs、tests/overlay-theme-{session,gate}.test.cjs 由 tests/theme-*.test.cjs、tests/overlay-theme-*.test.cjs 两个宽 glob 覆盖；05-theme-* 其余浮层分片归 fam_overlay，主进程域通用消费者归 fam_main_domain"
     },
     {
       "id": "fam_engine_patch",

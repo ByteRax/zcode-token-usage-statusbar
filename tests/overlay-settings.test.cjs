@@ -1224,7 +1224,7 @@ test('quota row freeze also holds while the theme entry is live: plugin-state pu
   h.inject(); h.boot(); h.tick();
   h.window.__zusageUpdate(h.payload());
   /* 整份 overlay.js 在同一闭包里跑，zuThemeClient 是闭包变量：要走真实启动路径让 client 在用——推一帧带能力标记的插件状态 */
-  const capability = { themeEngine: { protocol: 1 } };
+  const capability = { themeEngine: { protocol: 2 } };   // 规格 §8.6：按需下载链只认 protocol 2（旧 1 是已删除的 theme-engine.js 交付链，推了也不启动 client）
   h.window.__zusagePluginUpdate(capability);
   assert.equal(typeof h.window.__zusageThemeDiag, 'function', '前置：主题 client 已启动（诊断钩子只随在用的 client 挂上）');
   const panel = quotaPanelViaGear(h);

@@ -1,0 +1,523 @@
+/* Pre-baked GPU texture atlas for SnowTale (PixiJS v8).
+ * Every static visual is drawn once at 2x Retina into an offscreen canvas and
+ * uploaded as a cached Pixi.Texture. Zero per-frame canvas/gradient creation. */
+function raxCreateSnowTaleAssets(Pixi, doc, res) {
+  var cache = Object.create(null);
+  /* 资源计数按「唯一 Texture 实例」平账：图集、子帧与别名共享同一实例，Set 去重后
+   * 创建时 +1、destroy 时整组 -N，保证 dispose 后计数严格归零（__raxThemeDiag）。 */
+  var ownedTextures = new Set();
+  function track(tex) {
+    if (res && tex && !ownedTextures.has(tex)) { ownedTextures.add(tex); res.add("textures", 1); }
+    return tex;
+  }
+  function bake(key, w, h, draw, scale) {
+    if (cache[key]) return cache[key];
+    var s = scale || 1;
+    var cv = doc.createElement("canvas");
+    cv.width = Math.max(1, Math.ceil(w * s));
+    cv.height = Math.max(1, Math.ceil(h * s));
+    var ctx = cv.getContext("2d");
+    ctx.save();
+    if (s !== 1) ctx.scale(s, s);
+    draw(ctx, w, h);
+    ctx.restore();
+    var tex = s !== 1 && Pixi.CanvasSource
+      ? new Pixi.Texture({ source: new Pixi.CanvasSource({ resource: cv, resolution: s }) })
+      : Pixi.Texture.from(cv);
+    cache[key] = track(tex);
+    return tex;
+  }
+  /* buildAll 产出的两个顶层可见量：cache 元数据与伙伴图纸（return 的导出面消费）。 */
+  var flakeMeta = Object.create(null);
+  var buddyDefs = Object.create(null);
+  function rr(ctx, x, y, w, h, r) {
+    var rad = Math.min(r || 0, w / 2, h / 2);
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, y, w, h, rad);
+    else {
+      ctx.moveTo(x + rad, y); ctx.arc(x + w - rad, y + rad, rad, -Math.PI / 2, 0);
+      ctx.arc(x + w - rad, y + h - rad, rad, 0, Math.PI / 2);
+      ctx.arc(x + rad, y + h - rad, rad, Math.PI / 2, Math.PI);
+      ctx.arc(x + rad, y + rad, rad, Math.PI, Math.PI * 1.5); ctx.closePath();
+    }
+  }
+
+  /* 部分烘焙失败的兜底：已计数纹理必须随销毁回减（__raxThemeDiag 归零不变量）。 */
+  function destroyAll() {
+    var baked = ownedTextures.size;
+    ownedTextures = new Set();
+    Object.keys(cache).forEach(function (k) {
+      var isSub = /^flake\.(soft|floc|crys)\.[0-9]+$/.test(k) || k === "flake.soft" || k === "flake.crystal";
+      try { if (cache[k] && !cache[k].destroyed) cache[k].destroy(!isSub); } catch (e) { }
+    });
+    cache = Object.create(null);
+    if (res && baked) res.add("textures", -baked);
+  }
+
+  /* 41 行起的全部顶层烘焙在 buildAll 内执行：中途抛错（真实环境＝上下文丢失/画布异常）
+   * 时销毁部分产物再上抛，不让桥的 Canvas2D 回落背上幽灵纹理。 */
+  function buildAll() {
+    /* 1-2. Unified neutral-white snowflake atlas (4 soft grains + 6 irregular flocs + 4 crystals)
+     * Baked once at 2x Retina into a single GPU texture source with generous padding to prevent bleed. */
+    (function buildFlakeAtlas() {
+      var cell = 64, cols = 8, rows = 2, res = 2;
+      var atlasW = cell * cols, atlasH = cell * rows;
+      var cv = doc.createElement("canvas");
+      cv.width = atlasW * res; cv.height = atlasH * res;
+      var c = cv.getContext("2d");
+      c.save(); c.scale(res, res);
+      function mkRng(seed0) {
+        var s = seed0 >>> 0;
+        return function () { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
+      }
+      function softPuff(x, y, r, peakA) {
+        var g = c.createRadialGradient(x, y, 0, x, y, r);
+        /* SnowTale makeFlakeTexture (SnowPhysics.swift:22-39): warm-white core (1,0.99,0.95) and a
+         * warm-gold halo (1,0.84,0.52 @0.22 -> 1,0.80,0.45 @0) at locs 0 / 0.32 / 0.62 / 1. */
+        g.addColorStop(0, "rgba(255,252,242," + peakA.toFixed(3) + ")");
+        g.addColorStop(0.32, "rgba(255,248,232," + (peakA * 0.55).toFixed(3) + ")");
+        g.addColorStop(0.62, "rgba(255,224,170," + (peakA * 0.12).toFixed(3) + ")");
+        g.addColorStop(1, "rgba(255,204,115,0)");
+        c.fillStyle = g;
+        c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
+      }
+      function drawCell(col, row, fn) {
+        c.save();
+        c.beginPath(); c.rect(col * cell + 2, row * cell + 2, cell - 4, cell - 4); c.clip();
+        c.translate(col * cell + cell * 0.5, row * cell + cell * 0.5);
+        fn();
+        c.restore();
+      }
+      /* 4 Soft grains (row 0, cols 0..3): clean neutral-white subtle dots & gentle ellipses */
+      var softSpecs = [
+        { sx: 1.0, sy: 1.0, rot: 0, r: 19, core: 0.52 },
+        { sx: 1.14, sy: 0.86, rot: 0.4, r: 18, core: 0.50 },
+        { sx: 0.88, sy: 1.12, rot: -0.5, r: 20, core: 0.54 },
+        { sx: 1.08, sy: 0.92, rot: 1.1, r: 21, core: 0.56 }
+      ];
+      for (var si = 0; si < 4; si++) {
+        (function (idx, sp) {
+          drawCell(idx, 0, function () {
+            c.rotate(sp.rot); c.scale(sp.sx, sp.sy);
+            softPuff(0, 0, sp.r, 0.96);
+            softPuff(-1.5, -1.0, sp.r * 0.46, 0.42);
+          });
+          flakeMeta["flake.soft." + idx] = { col: idx, row: 0, cell: cell, coreFrac: sp.core };
+        })(si, softSpecs[si]);
+      }
+      /* 6 Irregular snow flocs (row 0 cols 4..7, row 1 cols 0..1): organic multi-clump silhouettes */
+      var flocSeeds = [1019, 2083, 3191, 4273, 5387, 6421];
+      for (var fi = 0; fi < 6; fi++) {
+        (function (idx, seedVal) {
+          var col = idx < 4 ? 4 + idx : idx - 4;
+          var row = idx < 4 ? 0 : 1;
+          var rnd = mkRng(seedVal);
+          drawCell(col, row, function () {
+            var lobes = 5 + (idx % 3);
+            softPuff((rnd() - 0.5) * 3.5, (rnd() - 0.5) * 3.5, 11.5 + rnd() * 3, 0.86);
+            for (var l = 0; l < lobes; l++) {
+              var ang = (l / lobes) * Math.PI * 2 + (rnd() - 0.5) * 0.65;
+              var dist = 4.5 + rnd() * 8.5;
+              var rad = 6.5 + rnd() * 7.5;
+              softPuff(Math.cos(ang) * dist, Math.sin(ang) * dist, rad, 0.46 + rnd() * 0.36);
+            }
+            for (var sp = 0; sp < 4; sp++) {
+              var sa = rnd() * Math.PI * 2, sd = 10 + rnd() * 7.5;
+              softPuff(Math.cos(sa) * sd, Math.sin(sa) * sd, 3.2 + rnd() * 3.0, 0.32 + rnd() * 0.25);
+            }
+          });
+          flakeMeta["flake.floc." + idx] = { col: col, row: row, cell: cell, coreFrac: 0.60 };
+        })(fi, flocSeeds[fi]);
+      }
+      /* 4 SnowTale crystals (row 1, cols 2..5) per makeSparkleFlakeTexture (SnowPhysics.swift:42-80):
+       * 6 arms at 0.45 of the cell, lineWidth 3.4 (at 96px scale) with round caps, two V-branch pairs
+       * per arm at 0.20/0.33 with length 0.11/0.095 of the cell and angle +-pi/3.4, a solid centre
+       * disc, stroke (1,0.99,0.94,0.98) and a warm-gold glow (1,0.88,0.56,0.65) at 0.34 of the cell. */
+      var crysSeeds = [7331, 8447, 9551, 10663];
+      for (var ci = 0; ci < 4; ci++) {
+        (function (idx, seedVal) {
+          var col = 2 + idx, row = 1;
+          var rnd = mkRng(seedVal);
+          drawCell(col, row, function () {
+            c.lineCap = "round"; c.lineJoin = "round";
+            var glow = c.createRadialGradient(0, 0, 0, 0, 0, cell * 0.34);
+            glow.addColorStop(0, "rgba(255,224,143,0.65)");
+            glow.addColorStop(1, "rgba(255,204,107,0)");
+            c.fillStyle = glow;
+            c.beginPath(); c.arc(0, 0, cell * 0.34, 0, Math.PI * 2); c.fill();
+            var unit = cell / 96;
+            for (var arm = 0; arm < 6; arm++) {
+              var a = arm * Math.PI / 3;
+              var len = cell * 0.45;
+              var cos = Math.cos(a), sin = Math.sin(a);
+              c.strokeStyle = "rgba(255,252,240,0.98)";
+              c.lineWidth = 3.4 * unit;
+              c.beginPath(); c.moveTo(0, 0); c.lineTo(cos * len, sin * len); c.stroke();
+              c.lineWidth = 2.4 * unit;
+              for (var pair = 0; pair < 2; pair++) {
+                /* SnowPhysics.swift:66 branches start at s*frac (0.20 / 0.33 of the cell), not at
+                 * a fraction of the 0.45-cell arm. */
+                var at = pair === 0 ? 0.20 : 0.33;
+                var bl = (pair === 0 ? 0.11 : 0.095) * cell;
+                var bx = cos * cell * at, by = sin * cell * at;
+                for (var side = -1; side <= 1; side += 2) {
+                  var ba = a + side * Math.PI / 3.4;
+                  c.beginPath(); c.moveTo(bx, by); c.lineTo(bx + Math.cos(ba) * bl, by + Math.sin(ba) * bl); c.stroke();
+                }
+              }
+            }
+            c.fillStyle = "rgba(255,252,240,0.98)";
+            c.beginPath(); c.arc(0, 0, 5.2 * unit, 0, Math.PI * 2); c.fill();
+            void rnd;
+          });
+          flakeMeta["flake.crys." + idx] = { col: col, row: row, cell: cell, coreFrac: 0.72 };
+        })(ci, crysSeeds[ci]);
+      }
+      c.restore();
+      var baseSource = Pixi.CanvasSource
+        ? new Pixi.CanvasSource({ resource: cv, resolution: res })
+        : Pixi.Texture.from(cv).source;
+      cache["flake.atlas"] = track(new Pixi.Texture({ source: baseSource }));
+      Object.keys(flakeMeta).forEach(function (key) {
+        var m = flakeMeta[key];
+        var tex = track(Pixi.Rectangle
+          ? new Pixi.Texture({ source: baseSource, frame: new Pixi.Rectangle(m.col * m.cell, m.row * m.cell, m.cell, m.cell) })
+          : cache["flake.atlas"]);
+        cache[key] = tex;
+        m.tex = tex;
+      });
+      cache["flake.soft"] = cache["flake.soft.0"];
+      cache["flake.crystal"] = cache["flake.crys.0"];
+    })();
+    /* 3. SnowTale makeBulbTexture: 48x48 additive radial glow (tinted per bulb / glint) */
+    bake("bulb.glow", 48, 48, function (c) {
+      var g = c.createRadialGradient(24, 24, 0, 24, 24, 24);
+      g.addColorStop(0, "rgba(255,255,255,1)");
+      g.addColorStop(0.24, "rgba(255,255,255,0.72)");
+      g.addColorStop(0.56, "rgba(255,255,255,0.18)");
+      g.addColorStop(1, "rgba(255,255,255,0)");
+      c.fillStyle = g; c.fillRect(0, 0, 48, 48);
+    }, 1);
+    /* 4. SnowTale makeSnowballTexture + makeSpeckTexture: 128x128 3D shaded ball + specks */
+    bake("snowball.body", 128, 128, function (c) {
+      c.save(); c.beginPath(); c.arc(64, 64, 63, 0, Math.PI * 2); c.clip();
+      var g = c.createRadialGradient(48.64, 46.08, 0, 64, 64, 70.4);
+      g.addColorStop(0, "rgba(255,255,255,1)");
+      g.addColorStop(0.55, "rgba(240,245,255,1)");
+      g.addColorStop(1, "rgba(173,191,224,1)");
+      c.fillStyle = g; c.fillRect(0, 0, 128, 128); c.restore();
+    }, 1);
+    bake("snowball.specks", 128, 128, function (c) {
+      c.save(); c.beginPath(); c.arc(64, 64, 58, 0, Math.PI * 2); c.clip();
+      var seed = 1337;
+      function rnd() { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; }
+      for (var i = 0; i < 30; i++) {
+        var r = (3 + rnd() * 5) / 2, x = 6 + rnd() * 108, y = 6 + rnd() * 108;
+        c.fillStyle = "rgba(168,186,222," + (0.25 + rnd() * 0.30).toFixed(2) + ")";
+        c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
+      }
+      c.restore();
+    }, 1);
+    /* 5. Heart + white dot particles */
+    bake("fx.dot", 24, 24, function (c) {
+      var g = c.createRadialGradient(12, 12, 0, 12, 12, 12);
+      g.addColorStop(0, "rgba(255,255,255,1)"); g.addColorStop(0.55, "rgba(255,255,255,0.85)"); g.addColorStop(1, "rgba(255,255,255,0)");
+      c.fillStyle = g; c.fillRect(0, 0, 24, 24);
+    }, 1);
+    bake("fx.heart", 24, 24, function (c) {
+      c.fillStyle = "#e63946"; c.beginPath();
+      c.moveTo(12, 20);
+      c.bezierCurveTo(12, 18.5, 4, 14, 4, 8.5);
+      c.bezierCurveTo(4, 5, 6.8, 3, 9.5, 3);
+      c.bezierCurveTo(11, 3, 12, 4.2, 12, 5.2);
+      c.bezierCurveTo(12, 4.2, 13, 3, 14.5, 3);
+      c.bezierCurveTo(17.2, 3, 20, 5, 20, 8.5);
+      c.bezierCurveTo(20, 14, 12, 18.5, 12, 20);
+      c.closePath(); c.fill();
+    }, 2);
+    /* 6. SnowTale 4 gift box styles (makeChristmasGiftBox, 2x Retina) */
+    var giftSizes = [[18, 16], [21, 15], [16, 19], [20, 18]];
+    var giftPal = [
+      { box: "rgba(219,36,46,1)", lid: "rgba(240,56,61,1)", rib: "rgba(250,204,61,1)", dot: "rgba(255,255,255,0.75)" },
+      { box: "rgba(28,128,71,1)", lid: "rgba(41,148,87,1)", rib: "rgba(230,46,56,1)", dot: "rgba(250,219,102,0.75)" },
+      { box: "rgba(245,194,71,1)", lid: "rgba(255,214,97,1)", rib: "rgba(214,31,46,1)", dot: "rgba(255,255,255,0.75)" },
+      { box: "rgba(245,242,235,1)", lid: "rgba(230,41,56,1)", rib: "rgba(36,143,82,1)", dot: "rgba(230,41,56,0.75)" }
+    ];
+    for (var gi = 0; gi < 4; gi++) {
+      (function (idx) {
+        var sz = giftSizes[idx], th = giftPal[idx], w = sz[0], h = sz[1];
+        bake("gift." + idx, 32, 32, function (c) {
+          c.translate(16, 18);
+          rr(c, -w / 2, -h / 2, w, h, 2.5); c.fillStyle = th.box; c.fill();
+          c.strokeStyle = "rgba(0,0,0,0.16)"; c.lineWidth = 0.6; c.stroke();
+          rr(c, -(w + 2.4) / 2, -h / 2 - 0.5, w + 2.4, 4.5, 1.5); c.fillStyle = th.lid; c.fill(); c.stroke();
+          c.fillStyle = th.dot;
+          [-w * 0.26, w * 0.26].forEach(function (dx) { c.beginPath(); c.arc(dx, h * 0.14, 1.4, 0, Math.PI * 2); c.fill(); });
+          c.fillStyle = th.rib;
+          c.fillRect(-1.8, -h / 2 - 1.2, 3.6, h + 2.4);
+          c.fillRect(-(w + 1.8) / 2, -0.6, w + 1.8, 3.2);
+          [-1, 1].forEach(function (sx) {
+            c.save(); c.translate(sx * 3.5, -(h / 2 + 2.6)); c.rotate(sx * 0.35);
+            c.beginPath(); c.ellipse(0, 0, 3.25, 2.1, 0, 0, Math.PI * 2); c.fillStyle = th.rib; c.fill();
+            c.strokeStyle = "rgba(255,255,255,0.35)"; c.lineWidth = 0.5; c.stroke(); c.restore();
+          });
+          c.fillStyle = th.rib; c.beginPath(); c.arc(0, -(h / 2 + 1.8), 2, 0, Math.PI * 2); c.fill();
+        }, 2);
+      })(gi);
+    }
+    /* 7. SnowTale 4 blind-box mini prizes (makeMiniPrizeNode, exact geometry) */
+    for (var pi = 0; pi < 4; pi++) {
+      (function (kind) {
+        bake("prize." + kind, 36, 36, function (c) {
+          c.translate(18, 18);
+          var g = c.createRadialGradient(0, 0, 0, 0, 0, 14);
+          g.addColorStop(0, "rgba(255,224,107,0.48)"); g.addColorStop(1, "rgba(255,224,107,0)");
+          c.fillStyle = g; c.beginPath(); c.arc(0, 0, 14, 0, Math.PI * 2); c.fill();
+          if (kind === 0) {
+            /* Teddy bear */
+            c.fillStyle = "rgba(158,97,51,1)";
+            c.beginPath(); c.arc(-4.6, -6.2, 2.3, 0, Math.PI * 2); c.arc(4.6, -6.2, 2.3, 0, Math.PI * 2); c.arc(0, -1, 5.8, 0, Math.PI * 2); c.fill();
+            c.fillStyle = "rgba(240,209,168,1)"; c.beginPath(); c.ellipse(0, 0.4, 2.7, 2.1, 0, 0, Math.PI * 2); c.fill();
+            c.fillStyle = "rgba(31,31,31,1)"; c.beginPath(); c.arc(-2, -2.4, 1, 0, Math.PI * 2); c.arc(2, -2.4, 1, 0, Math.PI * 2); c.fill();
+            c.fillStyle = "rgba(230,41,56,1)"; c.beginPath(); c.ellipse(0, 5.2, 3.5, 1.6, 0, 0, Math.PI * 2); c.fill();
+          } else if (kind === 1) {
+            /* Candy cane with 3 red stripes */
+            c.strokeStyle = "#ffffff"; c.lineWidth = 3.4; c.lineCap = "round";
+            c.beginPath(); c.moveTo(-1, 7); c.lineTo(-1, -4); c.arc(2.2, -4, 3.2, Math.PI, 0, false); c.stroke();
+            c.fillStyle = "rgba(230,41,56,1)";
+            [4, 0, -4].forEach(function (yy) { rr(c, -2.8, yy - 0.9, 3.6, 1.8, 0.6); c.fill(); });
+          } else if (kind === 2) {
+            /* Golden 5-point star (r 8.2 / 3.6) */
+            c.fillStyle = "rgba(250,204,61,1)"; c.beginPath();
+            for (var s = 0; s < 10; s++) { var a = s * Math.PI / 5 - Math.PI / 2, r = s % 2 ? 3.6 : 8.2; if (!s) c.moveTo(Math.cos(a) * r, Math.sin(a) * r); else c.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
+            c.closePath(); c.fill();
+          } else {
+            /* Golden bell with red clapper & bow */
+            c.fillStyle = "rgba(230,41,56,1)"; c.beginPath(); c.arc(0, 5.2, 2, 0, Math.PI * 2); c.fill();
+            c.fillStyle = "rgba(250,204,61,1)"; c.beginPath();
+            c.moveTo(-6, 4); c.quadraticCurveTo(-5, -5, 0, -6); c.quadraticCurveTo(5, -5, 6, 4); c.closePath(); c.fill();
+            c.fillStyle = "rgba(230,41,56,1)"; c.beginPath(); c.ellipse(0, -6.2, 3.5, 1.5, 0, 0, Math.PI * 2); c.fill();
+          }
+        }, 2);
+      })(pi);
+    }
+    /* 8. SnowTale Christmas tree base (86pt tall, 64pt wide, origin at bottom-center (32,84)) */
+    bake("tree.base", 64, 88, function (c) {
+      c.translate(32, 86);
+      rr(c, -5.5, -14, 11, 14, 2); c.fillStyle = "rgba(112,64,33,1)"; c.fill();
+      var tiers = [
+        [11, 38, 28, "rgba(20,92,51,1)"],
+        [28, 56, 22, "rgba(26,112,64,1)"],
+        [46, 72, 15, "rgba(33,133,74,1)"]
+      ];
+      tiers.forEach(function (t) {
+        var bY = t[0], tY = t[1], hw = t[2];
+        c.fillStyle = t[3]; c.beginPath(); c.moveTo(0, -tY);
+        c.quadraticCurveTo(hw * 0.52, -((bY + tY) * 0.5 - 2), hw, -bY);
+        c.quadraticCurveTo(hw * 0.45, -(bY - 2), 0, -(bY + 3.5));
+        c.quadraticCurveTo(-hw * 0.45, -(bY - 2), -hw, -bY);
+        c.quadraticCurveTo(-hw * 0.52, -((bY + tY) * 0.5 - 2), 0, -tY);
+        c.closePath(); c.fill();
+        c.strokeStyle = "rgba(13,56,31,0.55)"; c.lineWidth = 1; c.stroke();
+        c.strokeStyle = "rgba(245,245,245,0.78)"; c.lineWidth = 2; c.lineCap = "round";
+        c.beginPath(); c.moveTo(-hw * 0.82, -(bY + 2.2)); c.quadraticCurveTo(-hw * 0.45, -(bY + 1.5), -hw * 0.18, -(bY + 6));
+        c.moveTo(hw * 0.2, -(bY + 5.8)); c.quadraticCurveTo(hw * 0.5, -(bY + 1.2), hw * 0.8, -(bY + 2)); c.stroke();
+      });
+      rr(c, -20.5, -9.5, 11, 9.5, 1.5); c.fillStyle = "rgba(219,51,61,1)"; c.fill();
+      c.fillStyle = "rgba(250,204,71,1)"; c.fillRect(-16.1, -9.5, 2.2, 9.5);
+      rr(c, 9, -8.6, 10, 8.6, 1.5); c.fillStyle = "rgba(36,128,71,1)"; c.fill();
+      c.fillStyle = "rgba(250,204,71,1)"; c.fillRect(12.9, -8.6, 2.2, 8.6);
+    }, 2);
+    bake("tree.star", 20, 20, function (c) {
+      c.translate(10, 10); c.fillStyle = "rgba(255,214,56,1)"; c.strokeStyle = "rgba(255,242,166,0.9)"; c.lineWidth = 0.8;
+      c.beginPath();
+      for (var i = 0; i < 10; i++) { var a = i * Math.PI / 5 - Math.PI / 2, r = i % 2 ? 3.2 : 7.2; if (!i) c.moveTo(Math.cos(a) * r, Math.sin(a) * r); else c.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
+      c.closePath(); c.fill(); c.stroke();
+    }, 2);
+    /* 9. SnowTale makeParachuteNode (52x56, anchor at bottom-center (26,54) = buddy waist/feet offset) */
+    bake("parachute", 52, 56, function (c) {
+      c.translate(26, 36);
+      c.strokeStyle = "rgba(245,245,245,0.72)"; c.lineWidth = 1;
+      [-19, -7.5, 7.5, 19].forEach(function (cx) { c.beginPath(); c.moveTo(0, 20); c.lineTo(cx, 0); c.stroke(); });
+      c.fillStyle = "rgba(224,41,56,0.96)"; c.strokeStyle = "rgba(250,209,77,1)"; c.lineWidth = 1.2;
+      c.beginPath(); c.moveTo(-22, 0); c.quadraticCurveTo(0, -28, 22, 0);
+      c.quadraticCurveTo(16.5, -3, 11, 0); c.quadraticCurveTo(5.5, -3, 0, 0);
+      c.quadraticCurveTo(-5.5, -3, -11, 0); c.quadraticCurveTo(-16.5, -3, -22, 0);
+      c.closePath(); c.fill(); c.stroke();
+      c.fillStyle = "rgba(250,245,235,0.96)"; c.beginPath(); c.moveTo(-8.5, -0.5); c.quadraticCurveTo(0, -27, 8.5, -0.5); c.closePath(); c.fill();
+      c.fillStyle = "rgba(250,209,77,1)"; c.beginPath(); c.arc(0, -15, 2.6, 0, Math.PI * 2); c.fill();
+    }, 2);
+    /* 10. SnowTale 6 buddies (exact Swift SnowScene+Buddies.swift RGB colors & geometry, body + articulated pawF + puppy tail) */
+    var buddyInk = {
+      R: "rgba(224,41,56,1)", G: "rgba(41,158,87,1)", Y: "rgba(250,204,66,1)", K: "rgba(31,31,31,1)", C: "rgba(255,158,179,0.74)",
+      F: "rgba(250,250,250,1)", S: "rgba(227,235,247,1)", W: "rgba(237,207,173,1)", N: "rgba(36,54,92,1)", O: "rgba(250,148,36,1)",
+      B: "rgba(184,110,54,1)", Rc: "rgba(148,87,46,1)", Ra: "rgba(235,199,107,1)", Pf: "rgba(250,252,255,1)", Ps: "rgba(217,232,247,1)",
+      Es: "rgba(252,217,189,1)", Eb: "rgba(92,51,31,1)"
+    };
+    function drawBuddyPart(c, p, ox, oy) {
+      var t = p[0];
+      if (t === "e") {
+        c.save(); c.translate(ox + p[1], oy - p[2]); if (p[6]) c.rotate(-p[6]);
+        c.fillStyle = buddyInk[p[5]]; c.beginPath(); c.ellipse(0, 0, p[3] / 2, p[4] / 2, 0, 0, Math.PI * 2); c.fill(); c.restore();
+      } else if (t === "c") {
+        c.fillStyle = buddyInk[p[4]]; c.beginPath(); c.arc(ox + p[1], oy - p[2], p[3], 0, Math.PI * 2); c.fill();
+      } else if (t === "r") {
+        c.save(); c.translate(ox + p[1], oy - p[2]); if (p[7]) c.rotate(-p[7]);
+        rr(c, -p[3] / 2, -p[4] / 2, p[3], p[4], p[5]); c.fillStyle = buddyInk[p[6]]; c.fill(); c.restore();
+      } else if (t === "p" || t === "s") {
+        c.beginPath();
+        for (var i = t === "s" ? 3 : 2; i < p.length; i++) {
+          var seg = p[i];
+          if (seg[0] === "m") c.moveTo(ox + seg[1], oy - seg[2]);
+          else if (seg[0] === "l") c.lineTo(ox + seg[1], oy - seg[2]);
+          else c.quadraticCurveTo(ox + seg[1], oy - seg[2], ox + seg[3], oy - seg[4]);
+        }
+        if (t === "p") { c.closePath(); c.fillStyle = buddyInk[p[1]]; c.fill(); }
+        else { c.strokeStyle = buddyInk[p[1]]; c.lineWidth = p[2]; c.lineCap = "round"; c.stroke(); }
+      }
+    }
+    buddyDefs = Object.assign(buddyDefs, {
+      puppy: {
+        pawAt: [7, 11], tailAt: [-11, 12],
+        tail: [["e", -2, 5, 9, 12, "S", 0.45]],
+        body: [["e", -6, 3, 8, 5, "S"], ["e", -1, 10, 22, 17, "F"], ["e", 6, 3, 8, 5, "F"], ["r", 2, 17, 17, 5, 2.5, "R"], ["r", -4, 13, 4.5, 9, 2, "G", 0.22]],
+        paw: [["e", 3, -2, 8, 5.5, "F"]],
+        headAt: [3, 24],
+        head: [["e", -10.5, 0, 7.5, 11, "W", 0.24], ["e", 10.5, 0, 7.5, 11, "W", -0.24], ["e", 0, 0, 22, 19, "F"],
+          ["c", -3.5, -2.2, 2.4, "C"], ["c", 8.5, -2.2, 2.4, "C"], ["c", 0.2, 1.5, 1.5, "K"], ["c", 6.8, 1.5, 1.5, "K"], ["e", 4, -0.6, 3.4, 2.4, "K"],
+          ["p", "R", ["m", -7, 8], ["q", -3, 19, -9, 20], ["q", 3, 16, 7, 8]], ["r", 0, 8, 17, 4.5, 2.2, "F"], ["c", -9.5, 20, 3.2, "F"]]
+      },
+      penguin: {
+        pawAt: [5, 15],
+        body: [["e", -4, 2, 8, 4, "O"], ["e", 0, 15, 24, 26, "N"], ["e", 2, 13, 16, 18, "F"], ["e", 6, 2, 8, 4, "O"], ["r", 1, 22, 19, 4.5, 2.2, "R"], ["r", -4, 17, 4.5, 8, 1.8, "Y"]],
+        paw: [["e", 5, -2, 7, 13, "N", -0.35]],
+        headAt: [1, 29],
+        head: [["e", 0, 0, 20, 18, "N"], ["e", 2.5, -1.5, 15, 12, "F"], ["c", -1.5, -2.5, 2.1, "C"], ["c", 7.5, -2.5, 2.1, "C"],
+          ["c", 0.5, 1, 1.4, "K"], ["c", 6.5, 1, 1.4, "K"], ["p", "O", ["m", 5, -0.8], ["l", 11.5, -2.2], ["l", 5, -3.8]], ["c", -9, 1, 4.2, "R"]]
+      },
+      reindeer: {
+        pawAt: [7, 10],
+        body: [["c", -11, 13, 4.2, "W"], ["e", -6, 3, 6, 6.5, "K"], ["e", -1, 11, 23, 17, "Rc"], ["e", 1, 9, 13, 9, "W"], ["e", 6, 3, 6, 6.5, "K"], ["r", 2, 18, 15, 4, 2, "G"], ["c", 7, 15.5, 3, "Y"]],
+        paw: [["e", 3, -2, 6.5, 5.5, "Rc"]],
+        headAt: [3, 25],
+        head: [["r", -5, 12, 2.8, 12, 1.4, "Ra", 0.25], ["r", -7.5, 14, 2.2, 6, 1.1, "Ra", 0.8], ["r", 5, 12, 2.8, 12, 1.4, "Ra", -0.25], ["r", 7.5, 14, 2.2, 6, 1.1, "Ra", -0.8],
+          ["e", 0, 0, 20, 18, "Rc"], ["e", 5, -3, 12, 9, "W"], ["c", 0.5, 2, 1.5, "K"], ["c", 6.8, 2, 1.5, "K"], ["c", 9.5, -1.2, 3, "R"]]
+      },
+      gingerbread: {
+        pawAt: [8, 13],
+        body: [["e", -5, 4, 8, 7, "B"], ["e", 0, 12, 21, 19, "B"], ["e", 5, 4, 8, 7, "B"], ["c", 2, 14, 2.2, "R"], ["c", 2, 8.5, 2.2, "G"], ["e", 2, 19, 10, 5, "G"], ["c", 2, 19, 2, "R"]],
+        paw: [["e", 3, 0, 8, 5.5, "B"], ["r", 4.5, 0, 2.2, 5, 1, "F"]],
+        headAt: [1, 27],
+        head: [["e", 0, 0, 20, 18, "B"], ["e", 0, 7.5, 14, 5, "F"], ["c", -2.5, -2, 2.1, "C"], ["c", 7.5, -2, 2.1, "C"],
+          ["c", 0, 1.5, 1.5, "F"], ["c", 6, 1.5, 1.5, "F"], ["c", 0.4, 1.5, 0.8, "K"], ["c", 6.4, 1.5, 0.8, "K"],
+          ["s", "F", 1.6, ["m", 0, -3.2], ["q", 3.2, -6.2, 6.5, -3.2]]]
+      },
+      polarBear: {
+        pawAt: [8, 12],
+        body: [["c", -11, 12, 4.5, "Ps"], ["e", -6, 3.5, 9, 6.5, "Ps"], ["e", 0, 11, 24, 19, "Pf"], ["e", 6, 3.5, 9, 6.5, "Pf"], ["r", 1, 19, 19, 5, 2.5, "R"], ["r", -4, 14, 4.5, 9, 2, "R", 0.18]],
+        paw: [["e", 3, -1, 8, 6, "Pf"]],
+        headAt: [2, 26],
+        head: [["c", -8.5, 7.5, 4.2, "Pf"], ["c", -8.5, 7.5, 2.2, "Ps"], ["c", 8.5, 7.5, 4.2, "Pf"], ["c", 8.5, 7.5, 2.2, "Ps"], ["e", 0, 0, 22, 19, "Pf"],
+          ["e", 3.5, -2.2, 11, 8, "Ps"], ["c", -3.2, -2, 2.3, "C"], ["c", 8.5, -2, 2.3, "C"], ["c", 0.2, 1.6, 1.5, "K"], ["c", 6.8, 1.6, 1.5, "K"], ["e", 4.2, -0.8, 3.8, 2.8, "K"],
+          ["p", "G", ["m", -7, 7], ["q", 0, 19, 7, 7]], ["r", 0, 7.2, 15, 3.8, 1.8, "Y"], ["c", 0, 15.5, 3.2, "Pf"]]
+      },
+      elf: {
+        pawAt: [7, 15],
+        body: [["e", -4.5, 2.5, 8, 4.5, "Eb"], ["p", "G", ["m", -10, 5], ["l", -7, 20], ["l", 7, 20], ["l", 10, 5]], ["r", 0, 11, 17, 3.2, 1, "K"], ["r", 1.5, 11, 4.5, 4.2, 0.8, "Y"], ["e", 5.5, 2.5, 8.5, 4.5, "Eb"], ["e", 0, 19, 18, 6, "R"]],
+        paw: [["e", 2, -1, 7.5, 4.5, "G"], ["c", 5.5, -1, 2.6, "R"]],
+        headAt: [0.5, 27],
+        head: [["p", "Es", ["m", -7, -1], ["l", -13.5, 3], ["l", -7, 3.5]], ["p", "Es", ["m", 7, -1], ["l", 13.5, 3], ["l", 7, 3.5]], ["e", 0, 0, 18, 16.5, "Es"],
+          ["c", -2.8, -2, 2, "C"], ["c", 6.6, -2, 2, "C"], ["c", -0.6, 1.2, 1.4, "K"], ["c", 5, 1.2, 1.4, "K"], ["s", "K", 1.3, ["m", 0, -2.8], ["q", 2.5, -5.2, 5, -2.8]],
+          ["p", "G", ["m", -8, 6], ["q", -2, 18, -10, 19], ["q", 4, 15, 8, 6]], ["r", 0, 6.5, 17, 4, 2, "R"], ["c", -10.5, 19, 2.7, "Y"]]
+      }
+    });
+    Object.keys(buddyDefs).forEach(function (kind) {
+      var def = buddyDefs[kind];
+      /* Body+head texture: 44x56, anchor at (22, 54) = feet origin (0, 0) */
+      bake("buddy." + kind + ".body", 44, 56, function (c) {
+        def.body.forEach(function (p) { drawBuddyPart(c, p, 22, 54); });
+        def.head.forEach(function (p) { drawBuddyPart(c, p, 22 + def.headAt[0], 54 - def.headAt[1]); });
+      }, 2);
+      /* Articulated pawF texture: 24x24, anchor at center (12, 12) = pawF pivot */
+      bake("buddy." + kind + ".paw", 24, 24, function (c) {
+        def.paw.forEach(function (p) { drawBuddyPart(c, p, 12, 12); });
+      }, 2);
+      if (def.tail) {
+        bake("buddy." + kind + ".tail", 24, 24, function (c) {
+          def.tail.forEach(function (p) { drawBuddyPart(c, p, 12, 12); });
+        }, 2);
+      }
+    });
+    /* 11. SnowTale 4 snowplow styles (84x44, anchor at (42, 42) = ground center, blade faces LEFT) */
+    var plowPalettes = {
+      classic: { body: "rgba(250,194,36,1)", trim: "rgba(217,153,20,1)", acc: "rgba(41,46,56,1)", beacon: "rgba(255,115,20,1)", glass: "rgba(168,214,250,1)", blade: "rgba(194,204,219,1)", edge: "rgba(133,143,158,1)" },
+      christmas: { body: "rgba(219,41,51,1)", trim: "rgba(245,199,61,1)", acc: "rgba(36,138,77,1)", beacon: "rgba(255,219,71,1)", glass: "rgba(184,230,255,1)", blade: "rgba(240,204,92,1)", edge: "rgba(184,133,36,1)" },
+      gingerbread: { body: "rgba(189,112,56,1)", trim: "rgba(252,247,240,1)", acc: "rgba(230,56,71,1)", beacon: "rgba(255,117,158,1)", glass: "rgba(194,235,250,1)", blade: "rgba(250,242,235,1)", edge: "rgba(224,56,71,1)" },
+      ice: { body: "rgba(82,184,245,1)", trim: "rgba(219,245,255,1)", acc: "rgba(51,122,204,1)", beacon: "rgba(173,240,255,1)", glass: "rgba(230,250,255,1)", blade: "rgba(209,240,255,1)", edge: "rgba(107,184,235,1)" }
+    };
+    Object.keys(plowPalettes).forEach(function (style) {
+      var pal = plowPalettes[style];
+      bake("plow." + style, 88, 44, function (c) {
+        c.translate(44, 42);
+        c.scale(-1, 1);   /* mirror so blade faces LEFT for right-to-left sweep */
+        /* Cargo */
+        if (style === "christmas") {
+          rr(c, -29.5, -32, 11, 10, 1.5); c.fillStyle = "rgba(36,153,87,1)"; c.fill();
+          c.fillStyle = pal.trim; c.fillRect(-25.25, -32, 2.5, 10);
+          rr(c, -17, -34, 12, 12, 1.5); c.fillStyle = pal.trim; c.fill();
+          c.fillStyle = pal.body; c.fillRect(-12.25, -34, 2.5, 12);
+        } else {
+          c.fillStyle = "rgba(250,250,250,0.98)"; c.beginPath(); c.moveTo(-32, -24); c.quadraticCurveTo(-18, -31, -4, -24); c.closePath(); c.fill();
+        }
+        /* Rear bed */
+        rr(c, -34, -24, 32, 16, 3.5); c.fillStyle = pal.body; c.fill();
+        if (style === "gingerbread") {
+          [-27, -19, -11].forEach(function (sx) { c.save(); c.translate(sx, -13); c.rotate(0.38); rr(c, -1.75, -4.5, 3.5, 9, 1); c.fillStyle = pal.acc; c.fill(); c.restore(); });
+          rr(c, -34, -24.5, 32, 3, 1.5); c.fillStyle = pal.trim; c.fill();
+          [-26, -18, -10].forEach(function (cx) { c.fillStyle = cx === -18 ? "rgba(41,158,87,1)" : pal.acc; c.beginPath(); c.arc(cx, -20, 1.8, 0, Math.PI * 2); c.fill(); });
+        } else if (style === "christmas") {
+          rr(c, -34, -17.5, 32, 3, 1.2); c.fillStyle = pal.trim; c.fill();
+          c.strokeStyle = pal.acc; c.lineWidth = 2.4; c.beginPath(); c.arc(-18, -16, 4.5, 0, Math.PI * 2); c.stroke();
+          c.fillStyle = pal.body; c.beginPath(); c.arc(-18, -20, 1.3, 0, Math.PI * 2); c.fill();
+        } else if (style === "ice") {
+          rr(c, -34, -17.75, 32, 3.5, 1.5); c.fillStyle = pal.trim; c.fill();
+          [-25, -18, -11].forEach(function (sx) { c.fillStyle = "#ffffff"; c.beginPath(); c.arc(sx, -16, 1.6, 0, Math.PI * 2); c.fill(); });
+        } else {
+          [-27, -19, -11].forEach(function (sx) { c.save(); c.translate(sx, -13); c.rotate(0.38); rr(c, -1.75, -4.5, 3.5, 9, 1); c.fillStyle = pal.acc; c.fill(); c.restore(); });
+        }
+        /* Cab + roof trim + glass + beacon cap */
+        rr(c, -1, -30, 24, 22, 4.5); c.fillStyle = pal.body; c.fill();
+        rr(c, -0.5, -31, 23, 3.5, 1.7); c.fillStyle = pal.trim; c.fill();
+        rr(c, 9, -27, 12, 10, 2); c.fillStyle = pal.glass; c.fill();
+        rr(c, 9.25, -34.6, 5.5, 4.2, 1.5); c.fillStyle = pal.beacon; c.fill();
+        /* Chassis / ice runners */
+        if (style === "ice") {
+          c.strokeStyle = pal.trim; c.lineWidth = 3.2; c.lineCap = "round";
+          c.beginPath(); c.moveTo(-35, -2); c.lineTo(24, -2); c.quadraticCurveTo(30, -2, 31, -8); c.stroke();
+          [-20, 14].forEach(function (sx) { rr(c, sx - 1.5, -8, 3, 6, 1); c.fillStyle = pal.trim; c.fill(); });
+        } else {
+          rr(c, -34, -9.5, 60, 5, 2); c.fillStyle = "rgba(41,46,56,1)"; c.fill();
+        }
+        /* Front plow arm & curved blade */
+        rr(c, 21, -7.75, 14, 3.5, 1.5); c.fillStyle = pal.edge; c.fill();
+        c.beginPath(); c.moveTo(32, -18); c.quadraticCurveTo(34, -7, 39, -0.5); c.lineTo(35, -0.5);
+        c.quadraticCurveTo(31, -7, 29, -17); c.closePath(); c.fillStyle = pal.blade; c.fill();
+        c.strokeStyle = pal.edge; c.lineWidth = 0.8; c.stroke();
+      }, 2);
+    });
+    bake("plow.wheel", 16, 16, function (c) {
+      c.translate(8, 8);
+      c.fillStyle = "rgba(31,33,38,1)"; c.beginPath(); c.arc(0, 0, 5.5, 0, Math.PI * 2); c.fill();
+      c.fillStyle = "rgba(158,168,184,1)"; c.beginPath(); c.arc(0, 0, 2.3, 0, Math.PI * 2); c.fill();
+      c.fillStyle = "rgba(31,33,38,1)"; c.fillRect(-1.75, -0.5, 3.5, 1);
+    }, 2);
+  }
+  try { buildAll(); } catch (e) { destroyAll(); throw e; }
+
+  return {
+    get: function (key) { return cache[key] || null; },
+    flakeMeta: function (key) { return flakeMeta[key] || flakeMeta["flake.soft.0"]; },
+    buddyDefs: buddyDefs,
+    destroy: destroyAll
+  };
+}

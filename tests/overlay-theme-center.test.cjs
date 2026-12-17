@@ -1,257 +1,827 @@
 "use strict";
+/* 05-theme-center.js：主题中心面板——卡片、状态行、⋯ 菜单、五类错误区、总开关（T04）、
+ * 进度恢复与键盘/窄屏可达（T23 渲染端部分）。 */
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const ctx = vm.createContext({setTimeout, clearTimeout, });
-for (const file of ["05-theme-config.js", "05-theme-draft.js", "05-theme-center.js"]) vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay", file), "utf8"), ctx);
-function fixture(diagnostics, authority) {
-  const contract = ctx.zuThemeConfigContract(), events = new Map(), nodes = [], listeners = [];
-  let doc = contract.defaults(), request = null;
-  function node(key, value, type) {
-    const attrs = { [key]: value };
-    const item = { attrs, type: type || "", value: "", checked: false, hidden: false, disabled: false, textContent: "",
-      getAttribute(name) { return Object.hasOwn(attrs, name) ? attrs[name] : null; }, setAttribute(name, v) { attrs[name] = String(v); },
-      removeAttribute(name) { delete attrs[name]; }, hasAttribute(name) { return Object.hasOwn(attrs, name); },
-      closest() { return this.hasAttribute("data-theme-tab") || this.hasAttribute("data-theme-action") ? this : null; }, focus() { this.focused = true; } };
-    nodes.push(item); return item;
-  }
-  const tabs = ["library", "custom", "advanced"].map(v => node("data-theme-tab", v));
-  for (const name of ["library", "custom", "advanced"]) node("data-theme-pane", name);
-  const wind = node("data-theme-field", "wind", "range"), snowballs = node("data-theme-field", "snowballs", "checkbox");
-  const snowmen = node("data-theme-field", "snowmen", "checkbox"), reason = node("data-theme-reason", "snowmen");
-  const density = node("data-theme-field", "density", "range"); node("data-theme-value", "density"); node("data-theme-reason", "density");
-  node("data-theme-value", "wind");
-  for (const key of ["accumulation", "windowSnow", "dockSnow", "cornerSnow", "blizzard", "autoClear", "trees", "sleigh", "santa", "gifts", "treePlacement", "sleighIntervalMin", "sweepIntervalMin", "maxPileDepth", "flakeSize", "plowSpeed", "buddyPuppy"]) {
-    const type = ["treePlacement", "sleighIntervalMin", "sweepIntervalMin"].includes(key) ? "select-one" :
-      ["maxPileDepth", "flakeSize", "plowSpeed", "buddyPuppy"].includes(key) ? "range" : "checkbox";
-    node("data-theme-field", key, type); node("data-theme-reason", key);
-    if (type === "range") node("data-theme-value", key);
-  }
-  const master = node("data-theme-master", "", "checkbox");
-  for (const value of ["classic", "christmas", "gingerbread", "ice"]) node("data-theme-field", "plowStyle", "radio").value = value;
-  const actions = Object.fromEntries(["native", "snow", "apply", "reset", "cancel", "rebase"].map(name => [name, node("data-theme-action", name)]));
-  for (const id of ["builtin.native", "builtin.snowtale"]) { node("data-theme-card", id); node("data-theme-current", id); }
-  node("data-theme-availability", ""); node("data-theme-status", "");
-  node("data-theme-diagnostics", ""); node("data-theme-budget", "");
-  const root = { addEventListener(name, fn) { events.set(name, fn); }, removeEventListener(name) { events.delete(name); }, contains(item) { return nodes.includes(item); },
-    querySelectorAll(selector) { const match = /^\[([^\]]+)\]$/.exec(selector); return match ? nodes.filter(item => item.hasAttribute(match[1])) : []; },
-    querySelector(selector) { const match = /^\[([^=\]]+)(?:="([^"]*)")?\]$/.exec(selector); return match ? nodes.find(item => item.hasAttribute(match[1]) && (match[2] === undefined || item.getAttribute(match[1]) === match[2])) || null : null; } };
-  const client = { snapshot: () => JSON.parse(JSON.stringify(doc)), subscribe(fn) { listeners.push(fn); return () => { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); }; },
-    apply(expected, candidate, done) { request = { expected, candidate, done }; } };
-  const center = ctx.zuThemeCreateCenter({ root, client: authority || client, contract, diagnostics, L: (zh, en) => zh, isSnowReady: () => false });
-  function dispatch(name, target, extra = {}) { events.get(name)({ target, preventDefault() {}, ...extra }); }
-  return { center, root, events, listeners, tabs, wind, density, snowballs, snowmen, reason, master, actions, dispatch,
-    setDoc(next) { doc = next; }, get request() { return request; } };
+
+const ROOT = path.resolve(__dirname, "..");
+const dom = require(path.join(ROOT, "tests/helpers/theme-core-dom.cjs"));
+
+const CTX_FILES = ["05-theme-catalog.js", "05-theme-thumbnail.js", "05-theme-client.js", "05-theme-draft.js", "05-theme-center.js"];
+const ctx = vm.createContext({ setTimeout, clearTimeout });
+globalThis.__themeCenterCtx = ctx;
+for (const name of CTX_FILES) {
+  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/overlay", name), "utf8"), ctx, { filename: name });
 }
 
-test("center exposes refresh as a callable lightweight resync entry", () => {
-  const h = fixture();
-  assert.equal(typeof h.center.refresh, "function");
-  h.center.refresh();   // v802: 就绪跃迁轻量重同步入口,空态调用不抛
+function docV2(overrides) {
+  return Object.assign({ schemaVersion: 2, revision: 1, activeThemeId: "builtin.native", lock: null, previous: null,
+    runtime: { quality: "adaptive" }, settings: {} }, overrides);
+}
+
+function clientStub(doc) {
+  const copy = (value) => JSON.parse(JSON.stringify(value));
+  const api = { requests: [], applies: [], subs: [], evtSubs: [], current: doc, loadErr: null };
+  api.snapshot = () => api.current && JSON.parse(JSON.stringify(api.current));
+  api.subscribe = (fn) => { api.subs.push(fn); return () => { const i = api.subs.indexOf(fn); if (i >= 0) api.subs.splice(i, 1); }; };
+  api.onEvent = (fn) => { api.evtSubs.push(fn); return () => { const i = api.evtSubs.indexOf(fn); if (i >= 0) api.evtSubs.splice(i, 1); }; };
+  api.publish = (next) => { api.current = next; api.subs.slice().forEach((fn) => fn(copy(next))); };   // 真客户端把快照作为实参回传订阅者
+  api.emit = (evt) => api.evtSubs.slice().forEach((fn) => fn(evt));
+  api.request = (action, payload, done) => { api.requests.push({ action, payload, done }); return "r" + api.requests.length; };
+  api.apply = (expected, candidate, done) => { api.applies.push({ expected, candidate, done }); return "a" + api.applies.length; };
+  api.loadError = () => api.loadErr;
+  api.lang = () => "zh";
+  api.tokens = () => ({ scene: { "env-sun": "#f6b73c" }, color: { "c-bg": { fallback: "#161616" } } });
+  api.replyList = (listing) => { const req = api.requests.find((r) => r.action === "theme-list" && r.done); if (req) { req.done(listing); req.done = null; } };
+  return api;
+}
+
+function listingFixture(overrides) {
+  return Object.assign({ ok: true,
+    themes: [{ id: "snowtale", state: "available", installedVersion: null, bytes: { raw: 6291456, compressed: 2359296 }, reclaimable: 0, shared: 0 }],
+    operations: [], catalog: { snowtale: { latest: null } }, channel: "stable", diagnostics: {} }, overrides);
+}
+
+function makeFixture(opts) {
+  opts = opts || {};
+  const client = clientStub(opts.doc || docV2());
+  const ctx = opts.ctx || globalThis.__themeCenterCtx;
+  const root = dom.panelFromHtml(ctx.zuThemeCenterHtml((zh) => zh, "pane-1"));
+  const calls = { openSettings: [], closeSettings: 0, navigate: [] };
+  const session = opts.session === null ? null : {
+    statistics: null,
+    status: () => (opts.sessionStatus || { state: "idle" }),
+    openSettings(el) { calls.openSettings.push(el); },
+    closeSettings() { calls.closeSettings++; },
+    applySettingsEdit() {},
+  };
+  const center = ctx.zuThemeCreateCenter({ root, client, L: (zh) => zh, session,
+    navigate: (sec) => calls.navigate.push(sec) });
+  function open(list) {
+    assert.equal(center.open(), true);
+    client.replyList(list || listingFixture());
+    return center;
+  }
+  return { center, root, client, calls, open, docV2 };
+}
+
+const stateOf = (root, id) => root.querySelector(`[data-theme-state="${id}"]`);
+const applyBtn = (root, id) => root.querySelector(`[data-theme-apply="${id}"]`);
+const menuBtn = (root, id) => root.querySelector(`[data-theme-menu="${id}"]`);
+const menuList = (root, id) => root.querySelector(`[data-theme-menu-list="${id}"]`);
+const errorBox = (root, id) => root.querySelector(`[data-theme-error="${id}"]`);
+const master = (root) => root.querySelector("[data-theme-master]");
+
+test("cards render the native default first plus one card per catalog entry with static thumbnails", () => {
+  const { root } = makeFixture();
+  const cards = root.querySelectorAll("[data-theme-card]");
+  assert.equal(cards[0].getAttribute("data-theme-card"), "builtin.native");
+  assert.ok(cards.some((c) => c.getAttribute("data-theme-card") === "snowtale"));
+  const thumb = root.querySelector('[data-theme-card="snowtale"] img');
+  assert.ok(thumb && thumb.getAttribute("src").startsWith("data:image/webp;base64,"), "SnowTale card shows the static thumbnail");
+  assert.ok(root.textContent.includes("SnowTale · 冬日物语"));
+  assert.ok(root.textContent.includes("输入框与工作区飘雪、积雪、雪人与铲雪车"));
+  assert.equal(menuBtn(root, "builtin.native"), null, "the native default has no update menu");
+  assert.ok(menuBtn(root, "snowtale"), "downloadable cards expose the menu");
+  /* 键盘可达（T23）：菜单与按钮都是原生 button，菜单钮带 aria-haspopup/aria-expanded */
+  assert.equal(menuBtn(root, "snowtale").tagName, "button");
+  assert.equal(menuBtn(root, "snowtale").getAttribute("aria-haspopup"), "true");
+  assert.equal(menuBtn(root, "snowtale").getAttribute("aria-expanded"), "false");
+  assert.equal(applyBtn(root, "snowtale").tagName, "button");
 });
 
-test("schema 99 stays byte-identical, stops the scene and reports the unsupported version to an open editor", t => {
-  const os = require("node:os"), root = fs.mkdtempSync(path.join(os.tmpdir(), "theme-version-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  for (const name of ["client", "coordinator"]) vm.runInContext(fs.readFileSync(path.join(__dirname, `../src/overlay/05-theme-${name}.js`), "utf8"), ctx);
-  const file = path.join(root, "theme-config.json"), bytes = '{"schemaVersion":99,"future":true}\n';
-  fs.writeFileSync(file, bytes);
-  const contract = ctx.zuThemeConfigContract(), store = require("../src/theme-store.cjs").createThemeStore({ root, contract });
-  let deliver, stops = 0, watches = 0;
-  const client = ctx.zuThemeCreateClient({ contract, target: {}, isAvailable: () => true,
-    request(action, payload, callback) { deliver = callback; return "read"; } });
-  client.start();
-  const coordinator = ctx.zuThemeCreateCoordinator({ client, contract, runtime: { shutdown() { stops++; } }, createWatch() { watches++; } });
-  coordinator.start();
-  const f = fixture(null, client); f.center.open(); deliver(store.get());
-  assert.equal(stops, 1); assert.equal(watches, 0); assert.equal(client.snapshot(), null);
-  assert.equal(f.actions.apply.disabled, true); assert.equal(f.master.disabled, true);
-  assert.match(f.root.querySelector("[data-theme-status]").textContent, /不支持此主题配置版本/);
-  assert.equal(fs.readFileSync(file, "utf8"), bytes); assert.deepEqual(fs.readdirSync(root), ["theme-config.json"]);
-  f.center.close(); coordinator.dispose(); client.dispose();
-});
-
-test("density slider syncs legacy tier names and numeric values without disabling the editor", () => {
-  /* Regression: sync() referenced densitySliderValue, which used to be undefined, so the whole
-   * editor threw during its first sync and every control stayed disabled with the status text
-   * "主题配置不可用或仍在加载。" even though the client had a valid document. */
-  const contract = ctx.zuThemeConfigContract();
-  /* Legacy tier centres MUST match theme-store.cjs / 05-theme-snow-physics.js legacyDensity
-   * (low 40 / medium 170 / high 340); otherwise the thumb shows a density that is not falling. */
-  for (const [stored, expectedThumb] of [["medium", 170], ["low", 40], ["high", 340], [515, 515]]) {
-    const doc = contract.defaults(); doc.revision = 7; doc.activeThemeId = "builtin.snowtale";
-    doc.packSettings["builtin.snowtale"].density = stored;
-    const f = fixture(null, { snapshot: () => JSON.parse(JSON.stringify(doc)), subscribe() { return () => {}; }, apply() {} });
-    f.center.open();
-    assert.equal(f.master.disabled, false, `master must be usable for density ${JSON.stringify(stored)}`);
-    assert.equal(f.density.disabled, false);
-    assert.equal(f.density.value, String(expectedThumb));
-    assert.equal(f.root.querySelector("[data-theme-status]").textContent, "配置已同步；实际场景状态需单独确认。");
-    f.center.close();
+test("卡片 HTML 标签严格配平：操作按钮不得落进错误区（真浏览器里未闭合的 button 会吞掉后面整行）", () => {
+  /* tests/helpers/theme-core-dom.cjs 是宽松解析器，查得出节点却查不出错配——这里按真解析器的口径核对配平 */
+  const html = ctx.zuThemeCenterHtml((zh) => zh, "pane-1");
+  const voids = new Set(["img", "input", "br", "hr", "meta", "link"]);
+  const stack = [];
+  const re = /<\/?([a-zA-Z][\w-]*)(?:[^>"']|"[^"]*"|'[^']*')*>/g;
+  let m;
+  while ((m = re.exec(html))) {
+    const tag = m[1].toLowerCase();
+    if (voids.has(tag)) continue;
+    if (m[0].startsWith("</")) assert.equal(stack.pop(), tag, "结束标签必须与最近的开始标签配对：" + html.slice(Math.max(0, m.index - 70), m.index + 12));
+    else stack.push(tag);
+  }
+  assert.deepEqual(stack, [], "所有标签闭合");
+  const { root } = makeFixture();
+  for (const id of ["snowtale", "builtin.native"]) {
+    assert.equal(applyBtn(root, id).closest("[data-theme-error]"), null, id + " 的应用按钮不在错误区里");
+    assert.ok(applyBtn(root, id).closest('[data-theme-card="' + id + '"]'), "应用按钮属于本卡片");
   }
 });
 
-test("plow choices keep distinct values, cancel restores the verified choice and apply submits the draft", () => {
-  const f = fixture(); f.center.open(); f.dispatch("click", f.tabs[1]);
-  const radios = f.root.querySelectorAll("[data-theme-field]").filter(item => item.type === "radio");
-  const checked = () => radios.filter(r => r.checked).map(r => r.value);
-  assert.deepEqual(checked(), ["classic"]);
-  radios[2].checked = true; f.dispatch("change", radios[2]);
-  assert.deepEqual(checked(), ["gingerbread"]); assert.equal(f.request, null);
-  f.dispatch("click", f.actions.cancel); assert.deepEqual(checked(), ["classic"]);
-  f.dispatch("click", f.tabs[1]); radios[3].checked = true; f.dispatch("change", radios[3]);
-  f.dispatch("click", f.actions.apply);
-  assert.equal(f.request.candidate.packSettings["builtin.snowtale"].plowStyle, "ice"); f.center.close();
-});
-
-test("merged customize tab shows diagnostics for selected, suspended and last-render data without leaking unknown values", () => {
-  let info = { requested: "builtin.snowtale", effective: null, owner: "pc4", reason: "covered", reduceMotion: true,
-    lastBudget: { regions: 3, particles: 16, pixels: 1200000 } };
-  const editor = fixture(() => info);
-  editor.center.open(); editor.dispatch("click", editor.tabs[1]);
-  const note = editor.root.querySelector("[data-theme-diagnostics]"), budget = editor.root.querySelector("[data-theme-budget]");
-  assert.match(note.textContent, /SnowTale.*未运行.*PC4.*遮挡/);
-  assert.match(note.textContent, /减少动效：开（SnowTale 忽略）/);
-  assert.match(budget.textContent, /上次绘制.*3.*16.*1200000/);
-  info = { ...info, revision: 9, buildGen: 12, capabilities: { sound: false },
-    liveBudget: { regions: 1, frames: 22, objects: 4, armedHandles: 2, pixels: 80000, particles: 8 } };
-  editor.center.sync();
-  assert.match(note.textContent, /配置版本：9.*加载代次：12.*音频：不可用/);
-  assert.doesNotMatch(note.textContent, /伙伴接口/);
-  assert.match(budget.textContent, /当前场景.*80000.*绘制帧数：22.*场景对象：4.*交互控件：2/);
-  assert.doesNotMatch(budget.textContent, /1200000/);
-  info = { requested: "builtin.native", effective: "builtin.native", owner: "constructor", reason: "private-example", lastBudget: { pixels: "private-example" } };
-  editor.center.sync(); assert.doesNotMatch(note.textContent + budget.textContent, /private-example|function Object/);
-  info = null; editor.center.sync(); assert.match(note.textContent, /不可用/); editor.center.close();
-});
-
-test("dependent controls explain disabled states, keep their draft values and respect both gift sources", () => {
-  const f = fixture(); f.center.open(); f.dispatch("click", f.tabs[1]);
-  const field = key => f.root.querySelector(`[data-theme-field="${key}"]`);
-  const toggle = (key, value) => { field(key).checked = value; f.dispatch("change", field(key)); };
-  const check = (key, disabled) => {
-    assert.equal(field(key).disabled, disabled, key);
-    assert.equal(!!f.root.querySelector(`[data-theme-reason="${key}"]`).textContent, disabled, key);
-  };
-  for (const [parent, children] of Object.entries({ snowballs: ["snowmen"],
-    trees: ["treePlacement"], sleigh: ["santa", "sleighIntervalMin"], autoClear: ["sweepIntervalMin"], accumulation: ["maxPileDepth", "windowSnow"] })) {
-    toggle(parent, false); children.forEach(key => check(key, true));
-    toggle(parent, true); children.forEach(key => check(key, false));
-    toggle(parent, false);
-    if (parent === "trees") check("gifts", false);
+test("status line covers every documented stage", () => {
+  const { root, client, open } = makeFixture();
+  open();
+  assert.equal(stateOf(root, "snowtale").textContent, "", "未安装时无状态文案，按钮就是「☁ 应用」");
+  assert.equal(applyBtn(root, "snowtale").textContent, "☁ 应用");
+  const stages = [
+    [{ stage: "resolve" }, "检查中"],
+    [{ stage: "download", received: 36, total: 100 }, "下载中 36%"],
+    [{ stage: "verify" }, "校验中"],
+    [{ stage: "install" }, "正在应用"],
+    [{ stage: "trial" }, "正在应用"],
+    [{ stage: "commit" }, "正在应用"],
+  ];
+  let seq = 0;
+  for (const [extra, text] of stages) {
+    client.emit(Object.assign({ type: "progress", operationId: "op-" + (++seq), themeId: "snowtale", intent: "apply", seq: 1 }, extra));
+    assert.equal(stateOf(root, "snowtale").textContent, text, extra.stage);
   }
-  check("gifts", true);
-  toggle("trees", true); check("gifts", false);
-  toggle("gifts", false);
-  assert.equal(f.request, null); f.dispatch("click", f.actions.apply);
-  const saved = f.request.candidate.packSettings["builtin.snowtale"];
-  assert.equal(saved.santa, true); assert.equal(saved.snowmen, true);
-  assert.equal(saved.sleighIntervalMin, 10); assert.equal(saved.buddyPuppy, 1); assert.equal(saved.windowSnow, true); f.center.close();
+  client.emit({ type: "progress", operationId: "op-x", themeId: "snowtale", intent: "apply", seq: 2, stage: "done" });   // 终态顺带刷新目录
+  client.replyList(listingFixture({ themes: [{ id: "snowtale", state: "installed", installedVersion: "1.0.0", bytes: null, reclaimable: 0, shared: 0 }] }));
+  client.publish(docV2({ revision: 3 }));   // still native: committed snapshot governs
+  assert.equal(stateOf(root, "snowtale").textContent, "已下载 · 应用");
+  client.publish(docV2({ revision: 4, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.0.0", digest: "d1" }, settings: { snowtale: {} } }));
+  assert.equal(stateOf(root, "snowtale").textContent, "使用中");
+  client.emit({ type: "progress", operationId: "op-u", themeId: "snowtale", intent: "update", seq: 3, stage: "done" });   // 再刷一次目录
+  client.replyList(listingFixture({ themes: [{ id: "snowtale", state: "update", installedVersion: "1.0.0", latest: { version: "1.1.0", sequence: 2 }, bytes: null, reclaimable: 0, shared: 0 }] }));   // latest 是版本对象（域 theme-list 的形状）
+  assert.equal(stateOf(root, "snowtale").textContent, "使用中 · 可更新");
+  const updateItem = root.querySelector('[data-theme-menu-item="update"]');
+  assert.equal(updateItem.hidden, false, "可更新时菜单出现「更新并应用」");
 });
 
-test("center preserves native settings until an explicit apply and blocks unavailable SnowTale", () => {
-  const f = fixture(); assert.equal(f.center.open(), true);
-  assert.equal(f.actions.snow.disabled, true);
-  assert.equal(f.master.disabled, true);
-  f.dispatch("click", f.tabs[1]);
-  f.wind.value = "0.5"; f.dispatch("input", f.wind);
-  assert.equal(f.wind.attrs["aria-valuetext"], "右风");
-  assert.equal(f.request, null);
-  f.snowballs.checked = false; f.dispatch("change", f.snowballs);
-  assert.equal(f.snowmen.disabled, true);
-  assert.match(f.reason.textContent, /雪球/);
-  f.dispatch("click", f.actions.apply);
-  assert.equal(f.request.expected, 0);
-  assert.equal(f.request.candidate.activeThemeId, "builtin.native");
-  assert.equal(f.request.candidate.packSettings["builtin.snowtale"].wind, 0.5);
-  f.center.close();
-  assert.equal(f.events.size, 0);
-  assert.equal(f.listeners.length, 0);
+test("已下载 · 应用：点击应用走 theme-prepare(apply)，不发 theme-apply（契约只许切回原生）", () => {
+  const { root, client, open } = makeFixture();
+  open(listingFixture({ themes: [{ id: "snowtale", state: "installed", installedVersion: "1.0.0", latest: null, bytes: null, reclaimable: 0, shared: 0 }] }));
+  assert.equal(stateOf(root, "snowtale").textContent, "已下载 · 应用");
+  root.dispatchEvent("click", applyBtn(root, "snowtale"));
+  const sent = client.requests.filter((r) => r.action === "theme-prepare" || r.action === "theme-apply");
+  assert.deepEqual(sent.map((r) => r.action), ["theme-prepare"], "已安装未启用：核对→试用→提交，不经 theme-apply");
+  assert.equal(sent[0].payload.intent, "apply");
+  assert.equal(sent[0].payload.themeId, "snowtale");
+  assert.equal(sent[0].payload.expectedRevision, 1);
+  assert.deepEqual(client.applies, [], "theme-apply 候选不出现非原生活动主题");
+  assert.equal(stateOf(root, "snowtale").textContent, "正在应用", "请求在途、首个进度事件未到时状态行先给文字反馈（真机：失焦窗口取件最长 5s，此前只灰按钮没有文字）");
+  assert.equal(applyBtn(root, "snowtale").disabled, true);
 });
 
-test("center rebinds a rebuilt settings section without discarding its draft", () => {
-  const old = fixture(), replacement = fixture();
-  old.center.open(); old.dispatch("click", old.tabs[1]);
-  old.wind.value = "0.6"; old.dispatch("input", old.wind);
-  assert.equal(old.center.rebind(replacement.root), true);
-  assert.equal(old.events.size, 0);
-  assert.equal(replacement.wind.value, "0.6");
-  replacement.dispatch("click", replacement.actions.apply);
-  assert.equal(old.request.candidate.packSettings["builtin.snowtale"].wind, 0.6);
-  old.center.close();
-  assert.equal(replacement.events.size, 0);
-  assert.equal(old.listeners.length, 0);
+test("theme-check 结果按版本比较：已是最新不标可更新；有新版才标；更新完成后摘掉（2026-12-17 隔离宿主 #16）", () => {
+  const { root, client, open } = makeFixture();
+  const installed = (state, version, latest) => listingFixture({ themes: [{ id: "snowtale", state, installedVersion: version, latest, bytes: null, reclaimable: 0, shared: 0 }] });
+  open(installed("installed", "1.0.0", null));
+  client.publish(docV2({ revision: 2, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.0.0", digest: "d1" }, settings: { snowtale: {} } }));
+  const check = (latest) => { root.dispatchEvent("click", menuBtn(root, "snowtale")); root.dispatchEvent("click", root.querySelector('[data-theme-menu-item="check"]'));
+    const req = client.requests.filter((r) => r.action === "theme-check" && r.done).at(-1); assert.ok(req); req.done({ ok: true, current: "1.0.0", latest }); req.done = null; };
+  check({ version: "1.0.0", sequence: 2 });   // 域 theme-check 的形状：latest 是 { version, sequence }
+  client.replyList(installed("installed", "1.0.0", null));
+  assert.equal(stateOf(root, "snowtale").textContent, "使用中", "已是最新：检查后不得标可更新");
+  assert.equal(root.querySelector('[data-theme-menu-item="update"]').hidden, true);
+  check({ version: "1.0.1", sequence: 3 });
+  assert.equal(stateOf(root, "snowtale").textContent, "使用中 · 可更新", "有新版才标");
+  assert.equal(root.querySelector('[data-theme-menu-item="update"]').hidden, false);
+  client.publish(docV2({ revision: 3, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.0.1", digest: "d2" }, settings: { snowtale: {} } }));
+  client.emit({ type: "progress", operationId: "op-u", themeId: "snowtale", intent: "update", seq: 3, stage: "done" });
+  client.replyList(installed("installed", "1.0.1", null));
+  assert.equal(stateOf(root, "snowtale").textContent, "使用中", "更新完成后旧的检查结果不再标「可更新」");
+  assert.equal(root.querySelector('[data-theme-menu-item="update"]').hidden, true);
 });
 
-test("center tabs support arrow navigation and stable tabpanel identifiers", () => {
-  const f = fixture(); f.center.open();
-  f.dispatch("keydown", f.tabs[0], { key: "ArrowRight" });
-  assert.equal(f.tabs[1].attrs["aria-selected"], "true");
-  assert.equal(f.tabs[1].focused, true);
-  assert.equal(f.tabs[0].tabIndex, -1);
-  f.center.close();
-  const html = ctx.zuThemeCenterHtml((zh, en) => en, "pane-1");
-  assert.match(html, /aria-controls="zu-theme-pane-1-pane-custom"/);
-  assert.match(html, /role="tabpanel" id="zu-theme-pane-1-pane-custom"/);
-  assert.match(html, /aria-describedby="zu-theme-pane-1-reason-snowmen"/);
-  assert.match(html, /id="zu-theme-pane-1-reason-snowmen"/);
+test("失败的更新：「重试」仍走 update 意图（2026-12-17 隔离宿主 #17：此前固定 apply，重放的是当前版本）", () => {
+  const { root, client, open } = makeFixture();
+  open(listingFixture({ themes: [{ id: "snowtale", state: "active", installedVersion: "1.0.1", latest: { version: "1.0.2", sequence: 3 }, bytes: null, reclaimable: 0, shared: 0 }] }));
+  client.publish(docV2({ revision: 2, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.0.1", digest: "d1" }, settings: { snowtale: {} } }));
+  client.requests.filter((r) => r.action === "theme-prepare").forEach((r) => { r.done = null; });
+  client.emit({ type: "progress", operationId: "op-f", themeId: "snowtale", intent: "update", seq: 6, stage: "failed", error: "init_failed" });
+  const row = root.querySelector('[data-theme-error="snowtale"]');
+  assert.equal(row.hidden, false);
+  assert.match(row.textContent, /初始化失败/);
+  client.requests.length = 0;
+  root.dispatchEvent("click", row.querySelector('[data-theme-error-retry]'));
+  const retry = client.requests.find((r) => r.action === "theme-prepare");
+  assert.ok(retry, "错误区的「重试」发起 theme-prepare");
+  assert.equal(retry.payload.intent, "update", "重试的是失败的那次更新");
+  assert.equal(retry.payload.themeId, "snowtale");
 });
 
-test("open settings rebuilds its theme navigation when capability disappears or returns", () => {
-  const source = fs.readFileSync(path.join(__dirname, "../src/overlay/12-instance-mount-and-boot.js"), "utf8");
-  const match = source.match(/themeCapabilityChanged: function \(\) \{([\s\S]*?)\n      \},\n      rebuild:/);
-  assert.ok(match);
-  let visible = true, built = false, stopped = 0, builds = 0, syncs = 0, activated = 0, started = 0, currentSec = "display";
-  const oldClient = {}, liveClient = {};
-  const sandbox = { zuThemeClient: liveClient, zuThemeCenterInstance: null, zuThemeCenterInstanceClient: null,
-    zuThemeClientRef: () => sandbox.zuThemeClient, panel: { classList: { contains: () => true } },
-    zuThemeCenterStop: () => { stopped++; sandbox.zuThemeCenterInstance = null; sandbox.zuThemeCenterInstanceClient = null; },
-    zuThemeCenterStart: () => { started++; },
-    activeSettingsSec: () => currentSec, zuSectionVisible: () => visible,
-    buildPanel: () => { builds++; sandbox.zuThemeNavAtBuild = visible; }, syncPanel: () => { syncs++; },
-    activateSettingsSec: () => { activated++; }, zuThemeNavAtBuild: built };
-  const callback = vm.runInNewContext("(function () {" + match[1] + "\n})", sandbox);
-  callback();
-  assert.equal(builds, 1);
-  visible = false; sandbox.zuThemeClient = null; callback();
-  assert.equal(stopped, 1); assert.equal(builds, 2);
-  visible = true; sandbox.zuThemeClient = {}; callback();
-  assert.equal(builds, 3); assert.equal(syncs, 3); assert.equal(activated, 3);
-
-  /* Regression: the live client was replaced while the center stayed bound to the disposed one.
-   * The theme section must be rebuilt with the new client instead of rendering disabled forever. */
-  sandbox.zuThemeNavAtBuild = true; visible = true; sandbox.zuThemeClient = liveClient;
-  sandbox.zuThemeCenterInstance = {}; sandbox.zuThemeCenterInstanceClient = oldClient; currentSec = "theme";
-  callback();
-  assert.equal(stopped, 2, "stale center must be closed");
-  assert.equal(started, 1, "theme center must restart with the live client");
-  /* Nav visibility unchanged and client matches the center: nothing to rebuild. */
-  sandbox.zuThemeClient = liveClient;
-  sandbox.zuThemeCenterInstance = {}; sandbox.zuThemeCenterInstanceClient = liveClient;
-  callback();
-  assert.equal(stopped, 2); assert.equal(started, 1);
+test("menu opens with aria state, Escape closes and each item dispatches its action", () => {
+  const { root, client, open } = makeFixture();
+  open(listingFixture({ themes: [{ id: "snowtale", state: "installed", installedVersion: "1.0.0", latest: null, bytes: null, reclaimable: 0, shared: 0 }] }));
+  const btn = menuBtn(root, "snowtale"), list = menuList(root, "snowtale");
+  assert.equal(list.hidden, true);
+  root.dispatchEvent("click", btn);
+  assert.equal(list.hidden, false);
+  assert.equal(btn.getAttribute("aria-expanded"), "true");
+  const items = ["check", "update", "redownload", "version", "remove"].map((n) => root.querySelector(`[data-theme-menu-item="${n}"]`));
+  assert.ok(items.every(Boolean), "检查更新/更新并应用/重新下载/查看版本/删除");
+  assert.equal(items[1].hidden, true, "不可更新时隐藏「更新并应用」");
+  root.dispatchEvent("keydown", items[0], { key: "Escape" });
+  assert.equal(list.hidden, true);
+  assert.equal(btn.getAttribute("aria-expanded"), "false");
+  root.dispatchEvent("click", btn);
+  root.dispatchEvent("click", items[0]);
+  assert.ok(client.requests.some((r) => r.action === "theme-check" && r.payload.themeId === "snowtale"));
+  root.dispatchEvent("click", items[2]);
+  assert.ok(client.requests.some((r) => r.action === "theme-prepare" && r.payload.intent === "redownload"));
+  root.dispatchEvent("click", items[3]);
+  assert.match(stateOf(root, "snowtale").textContent, /1\.0\.0/, "查看版本把已装版本写进状态行");
+  root.dispatchEvent("click", items[4]);
+  client.replyList(listingFixture());   /* 删除前现取目录（#20） */
+  root.dispatchEvent("click", items[4]);
+  const remove = client.requests.find((r) => r.action === "theme-remove");
+  assert.ok(remove, "闲置主题二次确认后删除");
+  assert.deepEqual(JSON.parse(JSON.stringify(remove.payload)), { protocol: 1, themeId: "snowtale", expectedRevision: 1 });
 });
 
-test("the theme section is offered only while the theme client is live (no inert controls before a full restart)", () => {
-  /* Regression (seen in a real browser): with the new overlay on the old bootstrap — the state every user is
-   * in between the update and the restart — no theme client exists, zuThemeCenterStart() returns early and
-   * the section showed its static markup: an enabled master switch and Apply buttons wired to nothing. */
-  const source = fs.readFileSync(path.join(__dirname, "../src/overlay/06-instance-dom-and-styles.js"), "utf8");
-  const start = source.indexOf("    function zuSectionVisible(id) {");
-  assert.notEqual(start, -1, "zuSectionVisible must stay discoverable");
-  const end = source.indexOf("\n    }", start) + "\n    }".length;
-  const fnSource = "(" + source.slice(start, end).trim() + ")";
-  const visible = (client, declared) => {
-    const sandbox = { zuSectionMobileOnly: () => false, zuFeatOn: () => true };
-    if (declared) sandbox.zuThemeClient = client;
-    return vm.runInNewContext(fnSource, sandbox)("theme");
-  };
-  assert.equal(visible(undefined, false), false, "shard sliced without the client (VM sandbox): hidden");
-  assert.equal(visible(null, true), false, "capability absent (old bootstrap before a full restart, or the domain never came up): hidden");
-  assert.equal(visible({}, true), true, "live client: the entry is offered");
-  const other = vm.runInNewContext(fnSource, { zuSectionMobileOnly: () => false, zuFeatOn: () => true });
-  assert.equal(other("display"), true, "sections without a rule stay visible");
-  assert.equal(other("quota"), true, "feature-gated sections keep their own rule");
+test("error zones split the five failure classes and wire retry or repair actions", () => {
+  const codes = [
+    ["offline", /离线/, "retry", "theme-prepare", "apply"],
+    ["no_space", /空间不足/, "retry", "theme-prepare", "apply"],
+    ["integrity_failed", /校验失败/, "retry", "theme-prepare", "redownload"],
+    ["unsupported_host_api", /版本不支持/, "repair", null, "update"],
+    ["init_failed", /初始化失败/, "retry", "theme-prepare", "apply"],
+  ];
+  for (const [code, pattern, action, reqAction, arg] of codes) {
+    const { root, client, calls, open } = makeFixture();
+    open();
+    client.emit({ type: "progress", operationId: "op-e", themeId: "snowtale", intent: "apply", seq: 1, stage: "failed", error: code });
+    const box = errorBox(root, "snowtale");
+    assert.equal(box.hidden, false, code);
+    assert.match(box.textContent, pattern, code + " 文案分离展示");
+    const retry = root.querySelector('[data-theme-card="snowtale"] [data-theme-error-retry]');
+    client.requests.length = 0;
+    root.dispatchEvent("click", retry);
+    if (reqAction) {
+      const req = client.requests.find((r) => r.action === reqAction);
+      assert.ok(req, code + " 重试动作");
+      assert.equal(req.payload.intent || req.payload.themeId, arg);
+    } else {
+      assert.deepEqual(calls.navigate, ["update"], code + " 指向检查插件更新");
+    }
+    client.publish(docV2());   // 下一次快照清掉错误区
+  }
+  const { root, client, open } = makeFixture();
+  open();
+  client.emit({ type: "progress", operationId: "op-c", themeId: "snowtale", intent: "apply", seq: 1, stage: "failed", error: "corrupt_config" });
+  const retry = root.querySelector('[data-theme-card="snowtale"] [data-theme-error-retry]');
+  root.dispatchEvent("click", retry);
+  assert.ok(client.requests.some((r) => r.action === "theme-reset-config" && r.payload.confirmed === true), "配置不可用走重置主题配置");
+});
+
+test("错误表全量对账：每个错误码落到既定文案行与固定动作，未分类与原型键走兜底重试", () => {
+  /* ERROR_ROW 把错误码折成文案行号，动作按行固定（ERROR_ACTION）：这里按 spec §10 逐码对账。 */
+  const R = { o0: ["离线，无法连接主题源。", "重试", "prepare", null], o1: ["存储空间不足。", "重试", "prepare", null],
+    o2: ["下载内容校验失败。", "重新下载", "prepare", "redownload"], o3: ["当前插件版本不支持此主题。", "检查插件更新", "update", null],
+    o4: ["场景初始化失败。", "重试", "prepare", null], o5: ["配置已被其他窗口修改。", "刷新", "refresh", null],
+    o6: ["主题下载通道未配置，请升级插件。", "检查插件更新", "update", null], o7: ["主题配置不可用，原文件已保留。", "重置主题配置", "reset", null],
+    o8: ["文件系统错误。", "重试", "prepare", null], o9: ["操作失败。", "重试", "prepare", null] };
+  const at = (row, codes) => codes.split(" ").map((code) => [code, row]);
+  const table = [].concat(at("o0", "offline not_found timeout"), at("o1", "no_space"),
+    at("o2", "integrity_failed bad_signature unknown_key catalog_invalid version_conflict too_large unsafe_redirect"),
+    at("o3", "unsupported_host_api unsupported_format expired_catalog replayed_catalog"), at("o4", "init_failed"), at("o5", "revision_conflict"),
+    at("o6", "channel_unconfigured"), at("o7", "unsupported_schema corrupt_config"), at("o8", "io_error file_in_use"),
+    [["some_future_error", "o9"], ["constructor", "o9"], ["toString", "o9"], ["__proto__", "o9"], ["", "o9"]]);   // 原型键不得命中表项
+  assert.equal(table.length, 27);
+  for (const [code, key] of table) {
+    const [text, label, action, intent] = R[key];
+    const { root, client, open } = makeFixture();
+    open();
+    client.emit({ type: "progress", operationId: "op-t", themeId: "snowtale", intent: "apply", seq: 1, stage: "failed", error: code });
+    const box = errorBox(root, "snowtale"), retry = root.querySelector('[data-theme-card="snowtale"] [data-theme-error-retry]');
+    assert.equal(box.hidden, false, code);
+    assert.equal(box.querySelector("[data-theme-error-text]").textContent, text, code + " 文案");
+    assert.equal(retry.textContent, label, code + " 动作标签");
+    assert.equal(retry.getAttribute("data-theme-error-action"), action, code + " 动作");
+    assert.equal(retry.getAttribute("data-theme-error-intent"), intent, code + " intent");
+  }
+});
+
+test("T04: master switch on an uninstalled theme downloads first and never shows 使用中 before the commit", () => {
+  const { root, client, open } = makeFixture();
+  open();
+  assert.equal(master(root).checked, false);
+  assert.equal(master(root).disabled, false);
+  master(root).checked = true;
+  root.dispatchEvent("change", master(root));
+  const prepare = client.requests.find((r) => r.action === "theme-prepare");
+  assert.ok(prepare, "未安装时开关触发 theme-prepare");
+  assert.equal(prepare.payload.protocol, 1);
+  assert.equal(prepare.payload.themeId, "snowtale");
+  assert.equal(prepare.payload.intent, "apply");
+  assert.equal(prepare.payload.expectedRevision, 1);
+  assert.equal(prepare.payload.lang, "zh");
+  assert.deepEqual(JSON.parse(JSON.stringify(prepare.payload.tokens)), { scene: { "env-sun": "#f6b73c" }, color: { "c-bg": { fallback: "#161616" } } });
+  assert.equal(master(root).disabled, true, "操作进行中禁用");
+  assert.equal(master(root).getAttribute("aria-busy"), "true");
+  assert.equal(master(root).checked, false, "未提交成功前开关不显示为已启用");
+  assert.notEqual(stateOf(root, "snowtale").textContent, "使用中", "未提交成功前不显示「使用中」");
+  client.emit({ type: "progress", operationId: "op-t", themeId: "snowtale", intent: "apply", seq: 9, stage: "done" });
+  assert.notEqual(stateOf(root, "snowtale").textContent, "使用中");
+  client.publish(docV2({ revision: 2, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.0.0", digest: "d1" }, settings: { snowtale: {} } }));
+  assert.equal(stateOf(root, "snowtale").textContent, "使用中");
+  assert.equal(master(root).checked, true);
+  assert.equal(master(root).disabled, false);
+  assert.equal(master(root).getAttribute("aria-busy"), "false");
+});
+
+test("总开关关了再开（主题已下载未启用）：同样走 theme-prepare(apply)，不发 theme-apply——契约只许 theme-apply 保持当前值或切到原生，否则必回 invalid_config「操作失败」（2026-12-17 隔离宿主 #27）", () => {
+  const { root, client, open } = makeFixture();
+  open(listingFixture({ themes: [{ id: "snowtale", state: "installed", installedVersion: "1.0.0", latest: null, bytes: null, reclaimable: 0, shared: 0 }] }));
+  assert.equal(applyBtn(root, "snowtale").textContent, "应用", "前置：已下载未启用");
+  master(root).checked = true;
+  root.dispatchEvent("change", master(root));
+  assert.equal(client.applies.length, 0, "不发 theme-apply（候选把 activeThemeId 指向非原生主题，applyDoc 必拒）");
+  const prepare = client.requests.filter((r) => r.action === "theme-prepare").at(-1);
+  assert.ok(prepare, "走 theme-prepare：主进程对已安装锁核对→试用→提交");
+  assert.equal(prepare.payload.intent, "apply");
+  assert.equal(prepare.payload.themeId, "snowtale");
+  assert.equal(master(root).checked, false, "提交前开关不显示为已启用");
+  client.publish(docV2({ revision: 2, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.0.0", digest: "d1" }, settings: { snowtale: {} } }));
+  assert.equal(master(root).checked, true, "快照确认后开关显示为已启用");
+});
+
+test("T04: switching back to native cancels this window's running operation before applying", () => {
+  const { root, client, open } = makeFixture();
+  open();
+  client.publish(docV2({ revision: 2, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.0.0", digest: "d1" }, settings: { snowtale: {} } }));
+  client.emit({ type: "progress", operationId: "op-run", themeId: "snowtale", intent: "update", seq: 1, stage: "download", received: 1, total: 9 });
+  assert.equal(master(root).disabled, true, "操作进行中总开关禁用（§9.4.1）");
+  /* 总开关禁用期间切回默认的入口是原生卡片「应用」：先取消本窗口该主题的操作，再 theme-apply 原生 */
+  root.dispatchEvent("click", applyBtn(root, "builtin.native"));
+  const cancel = client.requests.find((r) => r.action === "theme-cancel");
+  assert.ok(cancel && JSON.stringify(cancel.payload) === JSON.stringify({ operationId: "op-run" }), "切回默认先取消本窗口该主题的操作");
+  assert.equal(client.applies.length, 1, "随后 theme-apply 原生");
+  assert.equal(client.applies[0].candidate.activeThemeId, "builtin.native");
+  assert.equal(client.applies[0].expected, 2);
+});
+
+test("reopening the panel restores running progress from theme-list operations", () => {
+  const { root, client, open } = makeFixture();
+  open(listingFixture({ operations: [{ operationId: "op-9", themeId: "snowtale", intent: "apply", stage: "download", received: 40, total: 100, cancellable: true }] }));
+  assert.equal(stateOf(root, "snowtale").textContent, "下载中 40%", "重开面板按 operationId 恢复进度");
+  client.emit({ type: "progress", operationId: "op-9", themeId: "snowtale", intent: "apply", seq: 2, stage: "download", received: 55, total: 100 });
+  assert.equal(stateOf(root, "snowtale").textContent, "下载中 55%");
+});
+
+test("removing the active theme switches back to native first and confirms before theme-remove", () => {
+  const theme = { id: "snowtale", state: "installed", installedVersion: "1.0.0", bytes: { raw: 1434823, compressed: 312109 }, reclaimable: 1434823, shared: false, latest: null };
+  const { root, client, open } = makeFixture();
+  open(listingFixture({ themes: [theme] }));
+  client.publish(docV2({ revision: 3, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.0.0", digest: "d1" }, settings: { snowtale: {} } }));
+  const item = root.querySelector('[data-theme-menu-item="remove"]');
+  root.dispatchEvent("click", menuBtn(root, "snowtale"));
+  root.dispatchEvent("click", item);
+  assert.equal(client.applies.length, 1, "删除当前主题先切回默认");
+  assert.equal(client.applies[0].candidate.activeThemeId, "builtin.native");
+  assert.equal(client.requests.find((r) => r.action === "theme-remove"), undefined, "确认成功前不删除");
+  assert.equal(stateOf(root, "snowtale").textContent, "正在切回默认…", "切回期间状态行说明正在做什么");
+  client.applies[0].done({ ok: true, snapshot: docV2({ revision: 4 }) });
+  client.publish(docV2({ revision: 4, activeThemeId: "builtin.native" }));
+  assert.equal(stateOf(root, "snowtale").textContent, "正在准备删除…", "切回已确认但新目录未回来前仍不进入确认态");
+  root.dispatchEvent("click", item);
+  assert.equal(client.requests.find((r) => r.action === "theme-remove"), undefined, "目录未回来前再点也不删除");
+  client.replyList(listingFixture({ themes: [theme] }));
+  assert.match(stateOf(root, "snowtale").textContent, /^确认删除：可释放约 1\.4 MB$/, "确认前显示实际可释放大小（未压缩字节，一位小数）");
+  assert.equal(item.textContent, "确认删除");
+  root.dispatchEvent("click", item);
+  const remove = client.requests.find((r) => r.action === "theme-remove");
+  assert.ok(remove, "切回默认并确认成功后才删除");
+  assert.equal(remove.payload.themeId, "snowtale");
+});
+
+test("菜单开着时 Escape 只关菜单并截住事件，不再冒泡关掉整个设置面板；没有菜单时放行（2026-12-17 隔离宿主 #21）", () => {
+  const { root, client, open } = makeFixture();
+  open(listingFixture({ themes: [{ id: "snowtale", state: "installed", installedVersion: "1.0.0", latest: null, bytes: null, reclaimable: 0, shared: 0 }] }));
+  const esc = () => { const marks = { pd: false, sp: false }; root.events.get("keydown")({ key: "Escape", target: root, preventDefault() { marks.pd = true; }, stopPropagation() { marks.sp = true; } }); return marks; };
+  const menuOpen = () => menuList(root, "snowtale").hidden === false;
+  root.dispatchEvent("click", menuBtn(root, "snowtale"));
+  assert.equal(menuOpen(), true);
+  const first = esc();
+  assert.equal(menuOpen(), false, "Escape 关菜单");
+  assert.deepEqual(first, { pd: true, sp: true }, "菜单开着：事件被截住，设置面板收不到这下 Escape");
+  const second = esc();
+  assert.deepEqual(second, { pd: false, sp: false }, "菜单已关：Escape 放行，面板照常可关");
+  assert.equal(errorBox(root, "snowtale").hidden, true);
+  assert.equal(client.requests.some((r) => r.action === "theme-remove"), false);
+  /* 键盘箭头在菜单项间移动的逻辑不受影响 */
+  root.dispatchEvent("click", menuBtn(root, "snowtale"));
+  assert.equal(menuOpen(), true);
+  assert.equal(esc().sp, true, "再次打开后同样截住");
+  /* Tab：菜单开着时先收菜单；焦点从菜单项回到 ⋯ 按钮后放行——默认移动把焦点带到卡片里的下一个控件，
+   * 焦点圈不留豁口也不困住用户（P5 复审 2026-12-17：此前一律拦掉，键盘用户永远进不了菜单项） */
+  const tab = (target, shiftKey) => { const marks = { pd: false }; root.events.get("keydown")({ key: "Tab", target, shiftKey: !!shiftKey, preventDefault() { marks.pd = true; }, stopPropagation() {} }); return marks; };
+  root.dispatchEvent("click", menuBtn(root, "snowtale"));
+  assert.equal(menuOpen(), true);
+  assert.equal(root.querySelector('[data-theme-menu-item="check"]').focused, true, "打开即聚焦首个可见菜单项");
+  assert.deepEqual(tab(root.querySelector('[data-theme-menu-item="check"]')), { pd: false }, "菜单项上按 Tab：收菜单、焦点回 ⋯ 按钮、不拦默认移动");
+  assert.equal(menuOpen(), false, "Tab 关菜单");
+  assert.equal(menuBtn(root, "snowtale").focused, true, "焦点回到 ⋯ 按钮");
+  root.dispatchEvent("click", menuBtn(root, "snowtale"));
+  assert.deepEqual(tab(menuBtn(root, "snowtale"), true), { pd: true }, "⋯ 按钮上 Shift+Tab（菜单开着）：同样先收菜单");
+  assert.equal(menuOpen(), false);
+  assert.deepEqual(tab(applyBtn(root, "snowtale")), { pd: false }, "菜单没开：Tab 不拦，照常走焦点圈");
+  /* 方向键在可见项间循环，跳过隐藏的「更新并应用」（NodeList 没有 indexOf：此前在真浏览器里一按就抛 TypeError） */
+  const item = (name) => root.querySelector(`[data-theme-menu-item="${name}"]`);
+  const arrow = (target, key) => { const evt = { key, target, pd: false, preventDefault() { this.pd = true; } }; root.events.get("keydown")(evt); return evt; };
+  root.dispatchEvent("click", menuBtn(root, "snowtale"));
+  assert.equal(arrow(item("check"), "ArrowDown").pd, true);
+  assert.equal(item("redownload").focused, true, "ArrowDown 落到下一个可见项");
+  arrow(item("redownload"), "ArrowUp");
+  assert.equal(item("check").focused, true, "ArrowUp 回到上一项");
+  arrow(item("check"), "ArrowUp");
+  assert.equal(item("remove").focused, true, "首项上 ArrowUp 循环到末项（跳过隐藏的更新项）");
+  arrow(item("remove"), "ArrowDown");
+  assert.equal(item("check").focused, true, "末项上 ArrowDown 循环回首项");
+});
+
+test("已关闭的中心不再响应迟到回执：关面板前发出的 theme-list 回执不会把重开后的分区画成「配置不可用」（2026-12-17 隔离宿主 #24）", () => {
+  const { root, client, center } = makeFixture();
+  assert.equal(center.open(), true, "首开：目录请求悬着未回");
+  const stale = client.requests.find((r) => r.action === "theme-list");
+  center.close();   /* 用户很快关掉面板 */
+  const second = globalThis.__themeCenterCtx.zuThemeCreateCenter({ root, client, L: (zh) => zh, session: null, navigate() {} });
+  assert.equal(second.open(), true, "重开：新中心绑定同一个分区节点");
+  const fresh = client.requests.filter((r) => r.action === "theme-list" && r.done).at(-1);
+  assert.notEqual(fresh, stale, "新中心自己又发了一笔目录请求");
+  fresh.done(listingFixture({ themes: [{ id: "snowtale", state: "installed", installedVersion: "1.0.0", latest: null, bytes: null, reclaimable: 0, shared: 0 }] })); fresh.done = null;
+  assert.equal(stateOf(root, "snowtale").textContent, "已下载 · 应用");
+  stale.done(listingFixture());   /* 旧中心那笔请求的回执这时才到（失焦窗口最长 5 s） */
+  assert.equal(root.querySelector("[data-theme-status]").textContent, "配置已同步。", "不被旧回执改成「配置不可用或仍在加载」");
+  assert.equal(root.querySelector("[data-theme-master]").disabled, false);
+  assert.equal(stateOf(root, "snowtale").textContent, "已下载 · 应用");
+  assert.equal(applyBtn(root, "snowtale").disabled, false);
+  assert.equal(menuBtn(root, "snowtale").disabled, false);
+  second.close();
+});
+
+test("检查更新：在途有文字反馈且防重入；失败进错误区、「重试」仍是检查；已是最新在状态行说明", () => {
+  const { root, client, open, center } = makeFixture();
+  open(listingFixture({ themes: [{ id: "snowtale", state: "installed", installedVersion: "1.0.0", latest: null, bytes: null, reclaimable: 0, shared: 0 }] }));
+  const item = root.querySelector('[data-theme-menu-item="check"]');
+  root.dispatchEvent("click", menuBtn(root, "snowtale")); root.dispatchEvent("click", item);
+  assert.equal(stateOf(root, "snowtale").textContent, "检查中");
+  assert.equal(applyBtn(root, "snowtale").disabled, true, "检查期间按钮禁用");
+  assert.equal(menuBtn(root, "snowtale").disabled, true, "菜单同样禁用");
+  root.dispatchEvent("click", menuBtn(root, "snowtale")); root.dispatchEvent("click", item);
+  assert.equal(client.requests.filter((r) => r.action === "theme-check").length, 1, "防重入：不重复发请求");
+  let req = client.requests.filter((r) => r.action === "theme-check").at(-1);
+  req.done({ ok: false, error: "offline" }); req.done = null;
+  assert.equal(errorBox(root, "snowtale").hidden, false, "检查失败不再静默");
+  assert.match(errorBox(root, "snowtale").textContent, /离线/);
+  assert.equal(stateOf(root, "snowtale").textContent, "已下载 · 应用", "在途态解除");
+  assert.equal(menuBtn(root, "snowtale").disabled, false);
+  root.dispatchEvent("click", errorBox(root, "snowtale").querySelector("[data-theme-error-retry]"));
+  req = client.requests.filter((r) => r.action === "theme-check" && r.done).at(-1);
+  assert.ok(req, "「重试」重新检查");
+  assert.equal(client.requests.some((r) => r.action === "theme-prepare"), false, "而不是去下载");
+  req.done({ ok: true, current: "1.0.0", latest: { version: "1.0.0", sequence: 1 } }); req.done = null;
+  assert.equal(errorBox(root, "snowtale").hidden, true, "检查成功清掉错误行");
+  assert.equal(root.querySelector("[data-theme-status]").textContent, "已是最新版本。", "无新版不再毫无反馈");
+  center.close();
+});
+
+test("卡片体积提示读目录 bytes，与「可释放约」同口径（sizeText）：不足 1 MiB 显示 KB；零字节与原生卡片不显示", () => {
+  const theme = (bytes) => ({ id: "snowtale", state: "available", installedVersion: null, bytes, reclaimable: 0, shared: 0 });
+  const { root, client, open } = makeFixture();
+  open(listingFixture({ themes: [theme({ raw: 1434823, compressed: 312109 })] }));
+  assert.equal(root.querySelector('[data-theme-size="snowtale"]').textContent, "约 305 KB", "首包 312,109 B≈305 KB：此前四舍五入成「约 1 MB」，把下载量说大了三倍（P5 复审 2026-12-17）");
+  client.emit({ type: "progress", operationId: "op-s", themeId: "snowtale", intent: "apply", seq: 1, stage: "done" });   // 操作终态触发重列
+  client.replyList(listingFixture({ themes: [theme({ raw: 1434823, compressed: 1384383 })] }));
+  assert.equal(root.querySelector('[data-theme-size="snowtale"]').textContent, "约 1.3 MB", "满 1 MiB 仍显示一位小数的 MB");
+  assert.equal(root.querySelector('[data-theme-size="builtin.native"]').textContent, "", "原生卡片零资源，不显示体积");
+  client.emit({ type: "progress", operationId: "op-s", themeId: "snowtale", intent: "apply", seq: 1, stage: "done" });   // 操作终态触发重列
+  client.replyList(listingFixture({ themes: [theme({ raw: 0, compressed: 0 })] }));
+  assert.equal(root.querySelector('[data-theme-size="snowtale"]').textContent, "", "零字节不显示体积");
+});
+
+test("他窗操作的终态：目录里已没有的进行中记录被清掉，卡片不再卡在「下载中」", () => {
+  const { root, client, open, center } = makeFixture();
+  open(listingFixture({ operations: [{ operationId: "op-b", themeId: "snowtale", intent: "apply", stage: "download", received: 50, total: 100 }] }));
+  assert.equal(stateOf(root, "snowtale").textContent, "下载中 50%", "别窗发起的下载进度来自目录");
+  assert.equal(applyBtn(root, "snowtale").disabled, true);
+  client.emit({ type: "progress", operationId: "op-b", themeId: "snowtale", intent: "apply", seq: 9, stage: "cancelled" });   // 重列
+  client.replyList(listingFixture());   /* 别窗那笔已结束：目录里不再有 */
+  assert.equal(stateOf(root, "snowtale").textContent, "", "不残留旧进度");
+  assert.equal(applyBtn(root, "snowtale").disabled, false);
+  center.close();
+});
+
+test("删除两段式：切回默认失败即撤销确认态，错误落在被删主题卡上", () => {
+  const theme = { id: "snowtale", state: "active", installedVersion: "1.0.0", bytes: null, reclaimable: 1434823, shared: false, latest: null };
+  const { root, client, open } = makeFixture();
+  open(listingFixture({ themes: [theme] }));
+  client.publish(docV2({ revision: 3, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.0.0", digest: "d1" }, settings: { snowtale: {} } }));
+  const item = root.querySelector('[data-theme-menu-item="remove"]');
+  root.dispatchEvent("click", menuBtn(root, "snowtale")); root.dispatchEvent("click", item);
+  client.applies[0].done({ ok: false, error: "io_error" });
+  assert.equal(stateOf(root, "snowtale").textContent, "使用中", "确认态已撤销：不再挂着「正在切回默认…」");
+  assert.equal(item.textContent, "删除", "菜单项回到「删除」");
+  assert.equal(errorBox(root, "snowtale").hidden, false, "错误归到被删主题");
+  assert.match(errorBox(root, "snowtale").textContent, /文件系统错误/);
+  assert.equal(errorBox(root, "builtin.native").hidden, true);
+  root.dispatchEvent("click", menuBtn(root, "snowtale")); root.dispatchEvent("click", item);
+  assert.equal(client.applies.length, 2, "下一次删除从头开始");
+});
+
+test("⋯ 菜单登记进设置窗子弹窗名单：菜单开着时设置窗的 Escape 处理让位（同 .zu-ep-model-list 先例）", () => {
+  const tooltips = fs.readFileSync(path.join(ROOT, "src/overlay/01-git-and-doc-tooltips.js"), "utf8");
+  assert.match(tooltips, /ZU_SET_CHILD_MODAL_SEL \+= ",\.zu-theme-menu"; \/\* zu-theme-wire \*\//, "主题菜单在子弹窗名单里，否则设置窗的捕获期 Escape 先把面板关了");
+  assert.equal(/ZU_SET_CHILD_MODAL_SEL = "[^"]*\.zu-theme-menu/.test(tooltips), false, "登记行单独成行并带接线标记：混进 234 B 的名单常量定义行又不带标记，常驻体积就漏计了（P5 复审 2026-12-17）");
+});
+
+test("first open with the native theme issues no theme network work beyond the local listing (T01)", () => {
+  const { client, open } = makeFixture();
+  open();
+  assert.deepEqual(client.requests.map((r) => r.action), ["theme-list"]);
+  assert.deepEqual(client.applies, []);
+});
+
+test("settings slot follows the active theme; the native default hides it", () => {
+  const slotHolder = {};
+  const client = clientStub(docV2({ activeThemeId: "snowtale", lock: { themeId: "snowtale", digest: "d1" }, settings: { snowtale: {} } }));
+  const root = dom.panelFromHtml(ctx.zuThemeCenterHtml((zh) => zh, "pane-1"));
+  const seen = [];
+  const session = { statistics: null, status: () => ({}), applySettingsEdit() {},
+    openSettings(el) { seen.push(el); }, closeSettings() { seen.push(null); } };
+  const center = ctx.zuThemeCreateCenter({ root, client, L: (zh) => zh, session, navigate() {} });
+  assert.equal(center.open(), true);
+  client.replyList(listingFixture());
+  const slot = root.querySelector("[data-theme-settings-slot]");
+  assert.equal(slot.hidden, false, "活动主题为可下载主题时显示设置槽");
+  assert.equal(seen[seen.length - 1], slot, "槽元素经 session 下发 ui 消息");
+  client.publish(docV2({ revision: 2, activeThemeId: "builtin.native" }));
+  assert.equal(slot.hidden, true, "原生主题时隐藏");
+  assert.equal(seen[seen.length - 1], null, "关闭时通知 session 撤下表单");
+  center.close();
+});
+
+test("closing the panel applies the settings draft before the form is withdrawn; a failed save shows the card error row", () => {
+  const client = clientStub(docV2({ activeThemeId: "snowtale", lock: { themeId: "snowtale", digest: "d1" }, settings: { snowtale: { density: 340 } } }));
+  const root = dom.panelFromHtml(ctx.zuThemeCenterHtml((zh) => zh, "pane-1"));
+  const order = []; let saveDone = null, draft = false;   // draft＝会话里有待落盘草稿（与会话真实现同型：没有草稿直接返回 false，不回调）
+  const session = { statistics: null, status: () => ({}), openSettings() { order.push("open"); }, closeSettings() { order.push("close"); },
+    applySettingsEdit(done) { order.push("apply"); if (!draft) return false; draft = false; saveDone = done; return true; } };
+  const center = ctx.zuThemeCreateCenter({ root, client, L: (zh) => zh, session, navigate() {} });
+  assert.equal(center.open(), true);
+  client.replyList(listingFixture());
+  assert.deepEqual(order, ["open"], "表单在位期间不落盘（草稿随编辑流进会话）");
+  center.close();
+  assert.deepEqual(order, ["open", "apply", "close"], "关面板：先提交草稿，再撤表单（2026-12-17 隔离宿主 #14：此前没有任何调用方，拖了滑块关面板配置原样不动）");
+  center.close(); order.length = 0; center.open(); client.replyList(listingFixture());
+  order.length = 0; draft = true;   // 用户拖了滑块（edit 流进会话），然后关面板
+  center.close();
+  assert.deepEqual(order, ["apply", "close"]);
+  assert.equal(typeof saveDone, "function");
+  saveDone({ ok: false, error: "io_error" });
+  assert.equal(center.open(), true);
+  client.replyList(listingFixture());
+  const row = root.querySelector('[data-theme-error="snowtale"]');
+  assert.equal(row.hidden, false, "保存失败在主题卡片亮错误行");
+  assert.match(row.textContent, /文件系统错误/);
+  saveDone = null;
+  /* 主题切回原生（槽位因快照撤下）同样先提交草稿 */
+  order.length = 0;
+  client.publish(docV2({ revision: 2, activeThemeId: "builtin.native" }));
+  assert.deepEqual(order, ["apply", "close"]);
+  assert.equal(saveDone, null, "没有草稿时 applySettingsEdit 不回调");
+});
+
+test("unsupported or corrupt config shows the reset repair entry instead of a dead panel", () => {
+  const { root, client, open } = makeFixture();
+  client.loadErr = "unsupported_schema";
+  open();
+  const box = errorBox(root, "snowtale") || root.querySelector("[data-theme-config-error]");
+  const retry = root.querySelector("[data-theme-error-retry]");
+  assert.ok(retry, "配置不可用仍给出修复动作");
+  root.dispatchEvent("click", retry);
+  assert.ok(client.requests.some((r) => r.action === "theme-reset-config"));
+});
+
+test("narrow screens stack the cards via CSS and every menu item is a real button (T23)", () => {
+  const source = fs.readFileSync(path.join(ROOT, "src/overlay/06-instance-dom-and-styles.js"), "utf8");
+  const begin = source.indexOf("/* zu-theme-css-begin */");
+  const end = source.indexOf("/* zu-theme-css-end */");
+  assert.ok(begin >= 0 && end > begin, "06 的主题 CSS 用 zu-theme-css 标记包住");
+  const css = source.slice(begin, end);
+  assert.match(css, /@media\s*\(max-width:\s*480px\)/, "窄屏规则存在");
+  const narrow = css.slice(css.indexOf("@media (max-width:480px)"));
+  assert.match(narrow, /1fr/, "窄屏卡片纵向堆叠");
+  assert.match(css, /zu-theme-state[^}]*white-space:\s*normal/, "状态行允许换行");
+  const { root } = makeFixture();
+  for (const node of root.querySelectorAll("[data-theme-menu-item]")) assert.equal(node.tagName, "button");
+});
+
+/* 宿主预检用的世界桩：外部主题（zprism）节点可见即「前景冲突」，沿用现网「不可选」的行为。 */
+function hostCtx(world) {
+  const beam = { isConnected: true, checkVisibility: () => true, getBoundingClientRect: () => ({ width: 40, height: 20, right: 50, bottom: 30, left: 10, top: 10 }) };
+  const document = { getElementById: (id) => (world.external === "conflict" && id === "zprism-beam" ? beam : null),
+    documentElement: { getAttribute: () => null } };
+  const window = { innerWidth: 1200, innerHeight: 800, matchMedia: () => ({ matches: false }) };
+  const sandbox = vm.createContext({ setTimeout, clearTimeout, document, window });
+  for (const name of CTX_FILES.concat(["05-theme-external.js"])) {
+    vm.runInContext(fs.readFileSync(path.join(ROOT, "src/overlay", name), "utf8"), sandbox, { filename: name });
+  }
+  return sandbox;
+}
+
+test("外部主题前景冲突时禁用「应用」与总开关且点击不发请求；冲突消失后恢复（现网行为）", () => {
+  const world = { external: "conflict" }, sandbox = hostCtx(world);
+  const { root, client, center, open } = makeFixture({ ctx: sandbox });
+  open();
+  assert.equal(applyBtn(root, "snowtale").disabled, true, "外部主题冲突：不可选");
+  assert.equal(master(root).disabled, true, "未启用时开关同样禁用");
+  const clear = makeFixture({ ctx: hostCtx({ external: "none" }) });
+  clear.open();
+  assert.equal(applyBtn(root, "builtin.native").disabled, applyBtn(clear.root, "builtin.native").disabled, "原生卡片的禁用态与预检无关（已启用原生时本就禁用）");
+  root.dispatchEvent("click", applyBtn(root, "snowtale"));
+  master(root).checked = true; root.dispatchEvent("change", master(root));
+  assert.equal(client.requests.some((r) => r.action === "theme-prepare"), false, "点击与开关都不得发起下载");
+  world.external = "none";
+  center.sync();
+  assert.equal(applyBtn(root, "snowtale").disabled, false, "冲突消失后恢复可选");
+  assert.equal(master(root).disabled, false);
+  root.dispatchEvent("click", applyBtn(root, "snowtale"));
+  assert.ok(client.requests.some((r) => r.action === "theme-prepare"), "恢复后照常发起应用");
+});
+
+test("场景运行出错：有上一个锁给「回滚」（theme-rollback），否则「回到默认」", () => {
+  const active = docV2({ revision: 4, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.0.0", digest: "d2" }, settings: { snowtale: {} } });
+  const faulted = { state: "failed", lastFault: { themeId: "snowtale", code: "gpu_context" } };
+  const first = makeFixture({ doc: active, sessionStatus: faulted });
+  first.open();
+  let box = errorBox(first.root, "snowtale");
+  assert.equal(box.hidden, false, "包上报 fault 后错误区可见");
+  assert.match(box.textContent, /场景运行出错/);
+  const retry = first.root.querySelector('[data-theme-card="snowtale"] [data-theme-error-retry]');
+  assert.equal(retry.textContent, "回到默认", "首次应用没有上一个锁：回到默认");
+  first.root.dispatchEvent("click", retry);
+  assert.equal(first.client.applies.length, 1);
+  assert.equal(first.client.applies[0].candidate.activeThemeId, "builtin.native");
+  assert.equal(first.client.requests.some((r) => r.action === "theme-rollback"), false);
+  const second = makeFixture({ doc: Object.assign({}, active, { previous: { themeId: "snowtale", version: "1.0.1", digest: "d1" } }), sessionStatus: faulted });
+  second.open();
+  box = errorBox(second.root, "snowtale");
+  assert.equal(box.hidden, false);
+  const rollback = second.root.querySelector('[data-theme-card="snowtale"] [data-theme-error-retry]');
+  assert.equal(rollback.textContent, "回滚", "有上一个锁：回滚");
+  second.root.dispatchEvent("click", rollback);
+  const req = second.client.requests.find((r) => r.action === "theme-rollback");
+  assert.ok(req, "回滚走 theme-rollback");
+  assert.equal(req.payload.protocol, 1);
+  assert.equal(req.payload.expectedRevision, 4, "带当前 revision：别的窗口改过配置即 revision_conflict");
+  assert.equal(second.client.applies.length, 0, "有上一个锁时不直接切原生");
+  /* 已切回原生后，残留的 lastFault 不得再在该主题卡片上显示出错入口 */
+  second.client.publish(docV2({ revision: 5, activeThemeId: "builtin.native", previous: { themeId: "snowtale", version: "1.0.1", digest: "d1" } }));
+  assert.equal(errorBox(second.root, "snowtale").hidden, true);
+});
+
+test("删除确认区分共用依赖：与其他主题共用的对象标明保留；小于 1 MB 用 KB", () => {
+  const mk = (reclaimable, shared) => listingFixture({ themes: [Object.assign({ id: "snowtale", state: "installed", installedVersion: "1.0.0" },
+    { bytes: { raw: 934983, compressed: 209102 }, reclaimable, shared, latest: null })] });
+  for (const [reclaimable, shared, pattern] of [[934983, true, /可释放约 913 KB，与其他主题共用的依赖会保留$/], [0, true, /^确认删除：可释放约 1 KB，与其他主题共用的依赖会保留$/]]) {
+    const { root, client, open } = makeFixture();
+    open(mk(reclaimable, shared));
+    client.publish(docV2({ revision: 3, activeThemeId: "builtin.native" }));
+    root.dispatchEvent("click", menuBtn(root, "snowtale"));
+    root.dispatchEvent("click", root.querySelector('[data-theme-menu-item="remove"]'));
+    assert.equal(stateOf(root, "snowtale").textContent, "正在准备删除…", "闲置主题：点击后先现取目录，期间不显示旧数字");
+    client.replyList(mk(reclaimable, shared));
+    assert.match(stateOf(root, "snowtale").textContent, pattern);
+    assert.equal(client.requests.some((r) => r.action === "theme-remove"), false, "闲置主题也要二次确认");
+  }
+});
+
+test("删除确认的目录必须现取：主题在用时取到的旧目录不拿来报可释放字节（2026-12-17 隔离宿主 #20）", () => {
+  const fresh = { id: "snowtale", state: "installed", installedVersion: "1.0.0", bytes: { raw: 1434823, compressed: 312109 }, reclaimable: 1434823, shared: false, latest: null };
+  const { root, client, open } = makeFixture();
+  /* 面板打开时主题还在用：窗口持有全部对象，目录只剩 1 KB 可释放、且标共用 */
+  open(listingFixture({ themes: [Object.assign({}, fresh, { state: "active", reclaimable: 1024, shared: true })] }));
+  client.publish(docV2({ revision: 3, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.0.0", digest: "d1" }, settings: { snowtale: {} } }));
+  const item = root.querySelector('[data-theme-menu-item="remove"]');
+  root.dispatchEvent("click", menuBtn(root, "snowtale"));
+  root.dispatchEvent("click", item);
+  client.applies[0].done({ ok: true, snapshot: docV2({ revision: 4 }) });
+  client.publish(docV2({ revision: 4, activeThemeId: "builtin.native" }));
+  assert.equal(stateOf(root, "snowtale").textContent, "正在准备删除…", "切回已确认、目录在途：不显示旧目录的数字");
+  assert.match(stateOf(root, "snowtale").textContent, /准备删除/, "不是旧目录的「切回默认」文案");
+  client.replyList(listingFixture({ themes: [fresh] }));
+  assert.equal(stateOf(root, "snowtale").textContent, "确认删除：可释放约 1.4 MB", "按现取目录显示，不带共用说明");
+  assert.equal(item.textContent, "确认删除");
+  root.dispatchEvent("click", item);
+  assert.ok(client.requests.find((r) => r.action === "theme-remove"), "现取目录回来并确认后才删除");
+  assert.equal(client.requests.filter((r) => r.action === "theme-list").length, 2, "只现取一次");
+});
+
+test("删除前的目录取不到就撤销确认态：不显示旧数字、不删除、后续操作照常", () => {
+  const theme = { id: "snowtale", state: "installed", installedVersion: "1.0.0", bytes: { raw: 1434823, compressed: 312109 }, reclaimable: 1434823, shared: false, latest: null };
+  const { root, client, open } = makeFixture();
+  open(listingFixture({ themes: [theme] }));
+  client.publish(docV2({ revision: 3, activeThemeId: "builtin.native" }));
+  root.dispatchEvent("click", menuBtn(root, "snowtale"));
+  root.dispatchEvent("click", root.querySelector('[data-theme-menu-item="remove"]'));
+  const pending = client.requests.find((r) => r.action === "theme-list" && r.done);
+  assert.ok(pending, "点击删除先现取目录");
+  pending.done({ ok: false, error: "io_error" });
+  pending.done = null;
+  assert.equal(stateOf(root, "snowtale").textContent, "已下载 · 应用", "取不到目录回到常态，不拿旧数字冒充");
+  assert.equal(client.requests.some((r) => r.action === "theme-remove"), false);
+  assert.equal(errorBox(root, "snowtale").hidden, true, "不冒充成卡片错误：那个「重试」会去应用主题");
+  /* 再点一次重新现取，这次回来就进入确认态 */
+  root.dispatchEvent("click", root.querySelector('[data-theme-menu-item="remove"]'));
+  client.replyList(listingFixture({ themes: [theme] }));
+  assert.equal(stateOf(root, "snowtale").textContent, "确认删除：可释放约 1.4 MB");
+});
+
+test("P5 存储读失败（io_error）的载入错误：默认卡片给「文件系统错误。重试」，不引导重置；重试＝重读快照", () => {
+  /* 真实形态：载入错误时没有快照（草稿未开）；客户端自带的有界重试（20×1.2s）早已停 */
+  const { root, client, open, center } = makeFixture();
+  const starts = [];
+  client.start = () => { starts.push(1); client.requests.push({ action: "theme-get", payload: { protocol: 1 }, done: null }); };
+  client.current = null;
+  client.loadErr = "io_error";
+  open();
+  const box = errorBox(root, "builtin.native");
+  assert.equal(box.hidden, false, "默认卡片显示错误区");
+  assert.match(box.textContent, /文件系统错误。/);
+  assert.match(box.textContent, /重试$/);
+  assert.equal(box.querySelector("[data-theme-error-retry]").getAttribute("data-theme-error-action"), "prepare");
+  assert.equal(root.querySelector("[data-theme-master]").disabled, true, "没有配置时控件仍禁用");
+  assert.doesNotMatch(root.querySelector("[data-theme-status]").textContent, /加载/, "不再只说「仍在加载」");
+  assert.equal(errorBox(root, "snowtale").hidden, true, "只显示在默认卡片");
+  root.dispatchEvent("click", box.querySelector("[data-theme-error-retry]"));
+  assert.equal(starts.length, 1, "重试＝重读快照");
+  assert.equal(client.requests.filter((r) => r.action === "theme-reset-config").length, 0, "io_error 不触发重置配置");
+  assert.equal(client.requests.filter((r) => r.action === "theme-prepare").length, 0, "没有配置时不发 prepare");
+  /* 重读成功：快照落地，错误区收起、控件可用 */
+  client.loadErr = null;
+  client.publish(docV2({ revision: 3 }));
+  center.sync();
+  assert.equal(errorBox(root, "builtin.native").hidden, true);
+  assert.equal(root.querySelector("[data-theme-master]").disabled, false);
+});
+
+test("菜单项上按 Escape：关菜单后焦点回到本卡片的 ⋯ 按钮，不落在已隐藏的菜单项上；焦点在菜单之外时不抢（P5 键盘复审 2026-12-17）", () => {
+  const { root, open } = makeFixture();
+  open(listingFixture({ themes: [{ id: "snowtale", state: "installed", installedVersion: "1.0.0", latest: null, bytes: null, reclaimable: 0, shared: 0 }] }));
+  const escOn = (target) => { const evt = { key: "Escape", target, pd: false, sp: false, preventDefault() { this.pd = true; }, stopPropagation() { this.sp = true; } }; root.events.get("keydown")(evt); return evt; };
+  const item = root.querySelector('[data-theme-menu-item="check"]');
+  root.dispatchEvent("click", menuBtn(root, "snowtale"));
+  assert.equal(item.focused, true, "打开即聚焦首个可见菜单项");
+  const first = escOn(item);
+  assert.deepEqual({ pd: first.pd, sp: first.sp }, { pd: true, sp: true }, "事件照旧截住");
+  assert.equal(menuList(root, "snowtale").hidden, true, "菜单关了");
+  assert.equal(menuBtn(root, "snowtale").focused, true, "焦点回到 ⋯ 按钮（真机上此前落在 body：下一下 Tab 从页面头上重新开始）");
+  /* ⋯ 按钮上（菜单开着）按 Escape：同样收菜单，焦点留在按钮上 */
+  menuBtn(root, "snowtale").focused = false;
+  root.dispatchEvent("click", menuBtn(root, "snowtale"));
+  escOn(menuBtn(root, "snowtale"));
+  assert.equal(menuList(root, "snowtale").hidden, true);
+  assert.equal(menuBtn(root, "snowtale").focused, true, "按钮上按 Escape 焦点留在按钮");
+  /* 焦点在菜单之外（总开关）时只关菜单，不把焦点拽走 */
+  menuBtn(root, "snowtale").focused = false;
+  root.dispatchEvent("click", menuBtn(root, "snowtale"));
+  escOn(master(root));
+  assert.equal(menuList(root, "snowtale").hidden, true, "菜单关了");
+  assert.equal(menuBtn(root, "snowtale").focused, false, "焦点原在别处：不抢");
+});
+
+test("「查看版本」是开关：再选一次恢复状态行；该主题有新操作时版本视图让位给进行中状态（P5 键盘复审 2026-12-17）", () => {
+  const { root, client, open, center } = makeFixture();
+  open(listingFixture({ themes: [{ id: "snowtale", state: "installed", installedVersion: "1.0.0", latest: null, bytes: null, reclaimable: 0, shared: 0 }] }));
+  const pick = (name) => { root.dispatchEvent("click", menuBtn(root, "snowtale")); root.dispatchEvent("click", root.querySelector(`[data-theme-menu-item="${name}"]`)); };
+  pick("version");
+  assert.equal(stateOf(root, "snowtale").textContent, "版本 1.0.0");
+  pick("version");
+  assert.equal(stateOf(root, "snowtale").textContent, "已下载 · 应用", "再选一次「查看版本」恢复状态行（此前一直卡在版本号）");
+  pick("version");
+  pick("check");
+  assert.equal(stateOf(root, "snowtale").textContent, "检查中", "检查开始后不再卡在版本视图");
+  client.requests.filter((r) => r.action === "theme-check" && r.done).at(-1).done({ ok: true, current: "1.0.0", latest: { version: "1.0.0", sequence: 1 } });
+  assert.equal(stateOf(root, "snowtale").textContent, "已下载 · 应用", "检查结束也不翻回过期的版本视图");
+  center.close();
+});
+
+test("原生卡片的缩略图位与 SnowTale 缩略图同框同尺寸（共用 .zu-theme-thumb），不再是一块空白", () => {
+  const { root } = makeFixture();
+  const card = root.querySelector('[data-theme-card="builtin.native"]');
+  const thumb = card.children.find((c) => c.hasClass("zu-theme-thumb"));
+  assert.ok(thumb, "原生卡片有缩略图位");
+  assert.equal(thumb.hasClass("zu-thumb-native"), true, "原生位只有虚线框＋一条示意条");
+  assert.equal(thumb.children.length, 0, "位内不再放没有样式的空节点");
+  assert.equal(thumb.getAttribute("aria-hidden"), "true");
+  const snow = root.querySelector('[data-theme-card="snowtale"]');
+  assert.equal(snow.children.find((c) => c.hasClass("zu-thumb-native")), undefined, "SnowTale 卡片仍是真图");
+  const styles = fs.readFileSync(path.join(ROOT, "src/overlay/06-instance-dom-and-styles.js"), "utf8");
+  assert.ok(/& \.zu-theme-thumb,\.zu-thumb-native\{width:100%;aspect-ratio:5\/2;border-radius:6px;border:1px solid var\(--theme-line\)\}/.test(styles), "两种缩略图共用一个尺寸框");
+  assert.ok(/& \.zu-thumb-native\{display:block;border-style:dashed;background:linear-gradient\(var\(--theme-line\),var\(--theme-line\)\) 50% 50%\/76% 12px no-repeat\}/.test(styles), "原生位：虚线框＋居中的示意条");
+});
+
+test("主题分区 CSS：贴底条吸底时盖住滚动容器内边距、⋯ 菜单锚定在操作行下方右对齐；表单栅格样式不再占插件常驻体积（P5 视觉复审 2026-12-17）", () => {
+  const styles = fs.readFileSync(path.join(ROOT, "src/overlay/06-instance-dom-and-styles.js"), "utf8");
+  /* D1：bottom:-1px 只贴到内容盒边，滚动容器 20px 的 padding-bottom 里继续露出表单内容；同 .zu-ep-footer 的 -20/-20 手法 */
+  assert.ok(/padding:0 16px 20px;box-sizing:border-box\}"/.test(styles), "编辑卡片底部留 20px，与贴底条的负外边距配平（滚到底时条下方不多出空白）");
+  assert.ok(/& \.zu-theme-actions\{position:sticky;bottom:-20px;z-index:1;[^}]*margin:16px -16px -20px;padding:12px 16px 20px;/.test(styles), "贴底条吸到滚动容器底边并盖住 20px 内边距；下内边距 20px 让文字避开滚动容器的底部渐隐遮罩");
+  assert.ok(/& \.zu-theme-actions\{[^}]*background:inherit\}/.test(styles), "条底色继承卡片的不透明底（半透明会透出底下滚动的内容）");
+  /* D4：菜单没有 top/left/right，落点跟着行内静态位置走 */
+  assert.ok(/& \.zu-theme-row\{[^}]*position:relative/.test(styles), "操作行是菜单的定位基准");
+  assert.ok(/& \.zu-theme-menu\{position:absolute;[^}]*top:calc\(100% \+ 4px\);right:0;/.test(styles), "菜单挂在操作行正下方、右缘对齐 ⋯ 按钮");
+  assert.equal(/\.zu-theme-menu\{[^}]*margin:4px 0 0/.test(styles), false, "不再用外边距把菜单从静态位置往下推");
+  /* D7：表单的栅格／伙伴卡／底条样式是包内容（21-settings-ui.js 随表单注入），不进 ui 桶 */
+  for (const cls of ["zu-theme-grid", "zu-grid-weather", "zu-grid-buddies", "zu-grid-advanced", "zu-theme-plows", "zu-row-range", "zu-row-checkbox", "zu-row-select", "zu-theme-section", "zu-settings-row"]) {
+    assert.equal(styles.includes("." + cls), false, cls + " 的样式应随包分发，不该在插件样式里");
+  }
 });

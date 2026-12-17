@@ -1,0 +1,579 @@
+# RaxBox Theme Engine 按需下载与 SnowTale 独立热更新规格
+
+状态：P1 定稿（2026-12-17，基线 `f2369b1e`，工作包 `RaxBox-Theme-OnDemand` 的 WORKFLOW／CONTRACT／RELEASE／VERIFY／cases.csv）。
+本文件冻结跨模块接口：包模型、清单与签名、锁与配置文档、主进程动作、隔离世界桥协议、错误分类、UI 状态机与用例映射。
+实现与审查以本规格为准；确需变更先改本规格（在工作树内，本地不提交）。与 CONTRACT.md 的出入统一记在 §2。
+
+## 0. 目标与不变量
+
+目标：主插件包不再携带 Pixi 与 SnowTale 主题代码；常驻 Core 只保留目录、缩略图、设置入口、通用生命周期、存储、下载与外部冲突探测；
+Pixi／FX／SnowTale 作为独立签名包按需下载到 `<data root>/raxbox-theme/assets`，在隔离世界执行，可单独发版、同 PID 热换、失败回滚。
+
+不变量（任何阶段不得破坏）：
+
+1. 默认主题 `builtin.native` 零网络、零引擎读取；未安装主题时启动与打开面板都不触发主题网络请求（T01）。
+2. 下载内容只在隔离世界（`webContents.executeJavaScriptInIsolatedWorld`，world id `1010`）执行；主进程不 `require`／`eval`／`Function` 任何下载字节；下载内容拿不到 `window.zcode`、Node、插件请求队列或任意 IPC（RELEASE「隔离执行」、T25）。
+3. 清单必须通过 Ed25519 验签且全部校验规则通过才允许安装；本地对象每次载入前重新核对实际字节与签名链（T11、T12）。
+4. 配置写入单次原子提交：提交前原版本始终可用；任何失败路径不修改活动锁（T14、T16、T18）。
+5. 严禁削弱签名校验；私钥不进仓库、日志、证据或主包；生产构建拒绝测试密钥、占位地址、未签名产物（RELEASE §8）。
+6. 禁止历史迁移与双轨：旧 `theme-engine.js` 交付链、主世界执行链、config v1 读取与迁移代码全部删除，不保留兼容分支；旧 v1 配置文件原样保留并走「重置主题配置」修复入口，不迁移。
+7. 保留已发布的其他功能：状态条、额度、速度、统计、设置、插件更新链行为不变（T28）；PC4 宠物前景槽位让位逻辑保持。
+8. 仓库规则：Python 3.8+ 标准库、原生 JS/CJS、不加运行时 npm 强依赖；不提交、不推送、不发布、不重启在用宿主。
+
+## 1. 术语
+
+| 术语 | 含义 |
+|---|---|
+| Core | 随主插件分发的常驻主题代码（overlay `05-theme-*` 残留分片、`theme-store.cjs`、`theme-contract.cjs`、`theme-json.cjs`、`domain-theme.cjs`、`theme-trust.cjs`） |
+| 包（package） | 单文件 JS 工厂，`id@version` 唯一标识，原始字节按 `rawSha256` 寻址存放 |
+| 主题（theme） | 目录里的可应用单元，指向入口包并声明依赖闭包；`builtin.native` 为常驻默认主题，不在目录内 |
+| 锁（lock） | 一次成功应用钉住的包集合（主题、版本、每包摘要）；配置文档用 `lock.digest` 引用 |
+| 隔离世界 | 与宿主主世界共享 DOM、JS 全局隔离的执行环境（world id `1010`） |
+| 桥 | Core（主世界）与主题实例（隔离世界）之间带随机数的 `postMessage` 通道 |
+| 操作（operation） | 一次 `prepare`（apply／update／redownload）的内存状态机，含进度、取消与一次性试用令牌 |
+
+## 2. 与 CONTRACT.md 的出入记录
+
+| 条款 | CONTRACT 原文 | 本规格 | 理由 |
+|---|---|---|---|
+| 宿主几何 | Core 提供「受限的 surface 快照」API 给主题 | **宿主几何读取与判定网关整体随 SnowTale 包分发**；Core 只保留外部冲突探测 `zuThemeExternalState`（约 1 KB，源码共用，构建器内联进包），用来沿用现网「检测到其他主题扩展时不可选」；宿主几何网关 `zuThemeReadWorkspaceGate` 不进 overlay（勘误 2026-12-17：Core 没有调用方，视图是否就绪由包内网关在挂载时判定） | `05-theme-host.js`＋`05-theme-host-watch.js` 共 58 KB，留在常驻侧必然超过 137000 B 上限（估算 152–159 KB）。隔离世界与主世界共享 DOM，包内直接读 DOM 不损失几何精度（H01–H32 用例原样迁入包测试） |
+| 设置校验 | 「带校验的设置」 | 设置结构描述以签名 JSON 数据包（`snowtale.schema`）随主题分发，主进程据此校验，不执行主题代码即可写入 | 主进程不能执行下载代码；配置文档校验必须在主进程完成 |
+| 重置入口 | 「展示默认主题及修复入口」 | 修复入口包括：重新下载（对象损坏）、回滚（提交后异常）、重置主题配置（文档不可用，旧文件备份保留） | 旧 v1／损坏文档若只能保留不能重置，面板将永久不可用 |
+| 触发词 | 面板状态「☁ 应用／检查中／下载中 36%／校验中／正在应用／使用中」 | 照用，另加「已下载」「可更新」「已暂停（回滚）」三个展示态 | 回滚与已安装未启用需要可见状态 |
+
+## 3. 包模型
+
+### 3.1 包工厂格式
+
+每个包是单文件 UTF-8 JS，形如：
+
+```js
+/* raxbox-theme-pkg <id>@<version> */
+(function (__raxRequire, __raxExports) {
+"use strict";
+/* 源码按层序拼接，顶层函数互相可见 */
+__raxExports.X = X;
+})
+```
+
+- 包内通过 `__raxRequire("<id>@<version>")` 取依赖的导出对象（冻结），只能取清单 `deps` 里声明的依赖。
+- 顶层不允许出现裸赋值到全局；构建工具用 Node `vm` 空沙箱加载校验「无全局泄漏、导出面正确」。
+- `id`：`/^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/`；`version`：严格 `主.次.修`（`/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/`）；主题 id 不得以 `builtin.` 开头。
+
+### 3.2 首批包与依赖拓扑
+
+| 包 | 版本 | deps | 内容 | 导出面 |
+|---|---|---|---|---|
+| `pixi` | `8.23.0` | 无 | `src/theme-engine/vendor/pixi.js/8.23.0/rax-pixi.iife.js` 原样（顶部加 MIT 许可注释）＋ 11 名导出 | `Application, Container, Sprite, Graphics, Texture, CanvasSource, Shader, RendererType, Rectangle, Mesh, Geometry` |
+| `fx` | `1.0.0` | `pixi@8.23.0` | `src/theme-engine/` 下 runtime／motion／integration／renderers／shaders 及 FX 入口 | `raxCreateThemeFxRuntime`、`raxCreateShaderLayer`、`raxCreateSurfaceRegistry` |
+| `snowtale` | `1.0.0` | `pixi@8.23.0`、`fx@1.0.0`、`snowtale.schema@1.0.0` | 雪场景引擎源＋原 overlay 雪专属分片＋场景宿主／设置界面／入口 | `pkg`（见 3.3） |
+| `snowtale.schema` | `1.0.0` | 无 | 由 `src/theme-pack/snowtale/01-config.js` 的 `zuSnowSettingsSpec()` 生成的纯数据 | `schema`（见 7.3） |
+| `fixture.rain`（仅测试） | `1.0.0` | `pixi@8.23.0`、`fx@1.0.0` | 夹具主题，用于共享依赖与并发用例 | `pkg` |
+
+主题 `snowtale`：`entry = "snowtale@1.0.0"`，`packages`＝其传递闭包。首批只有一个可下载主题。
+
+### 3.3 主题入口导出面
+
+```js
+__raxExports.pkg = {
+  hostApi: 1,                       // 与 Core 的桥协议主版本
+  id: "snowtale", version: "1.0.0",
+  meta: {
+    capabilities: { required: ["dom", "canvas2d"], optional: ["audio"] },
+    channels: ["foreground", "interaction"],
+    settingsKey: "snowtale",
+    statsMetrics: ["landedFlakes", "snowmenBuilt", "cleansCompleted"]
+  },
+  activate: function (boot) { return instance; }   // instance: { handle(message), dispose() }
+};
+```
+
+`boot`（主进程拼装的脚本在隔离世界里组装后传入）：`{ instance, nonce, themeId, version, lockDigest, lang, tokens, post(message) }`。
+`tokens` 是 overlay `ZU_TOKENS` 的纯数据拷贝（`scene`／`color` 两组），`lang` 取 `zh`／`en`：两者由渲染端 Core 随 `theme-load`／`theme-prepare` 请求传入，主进程校验形状（`tokens` 为纯对象，深度 ≤ 4、节点总数 ≤ 256——两顶层组＋全部键，现行 `ZU_TOKENS` 载荷为 88 节点（28 scene＋29 color＋29 fallback＋2 组）、值限定字符串／有限数／布尔／null，字符串 ≤ 64 字符）后以 JSON 字面量嵌进引导脚本，不另存常量。（2026-12-17 勘误：原上限 64 连现行载荷都拒，真机点「应用」即「操作失败」。）
+主题代码不得假设任何插件主世界全局（`instances`、`state`、`pluginRequest`、`PC4_ENV_FX_SLOT`、`zuMascotEnvFx` 等）；这些输入全部经 `boot` 或桥消息提供。
+
+### 3.4 源码布局
+
+```
+src/theme-engine/            FX 包源码（vendor/、runtime/、motion/、integration/、renderers/、shaders/、index.js）
+src/theme-pack/snowtale/     SnowTale 包源码（按文件名序：00-winter-shapes、01-config、02-core、03-runtime、04-coordinator、05-host、
+                             06-host-watch、07-document、10-snow-physics、11-render、12-snow-audio、13-engine-bridge、14-snow-input、
+                             15-snow-pack、20-scene-host、21-settings-ui、40-scene-assets、41-scene-pile-mesh、42-scene、90-entry）
+src/overlay/05-theme-*.js    Core 常驻分片（按文件名序）：05-theme-catalog、05-theme-thumbnail、05-theme-external、05-theme-client、
+                             05-theme-session、05-theme-draft、05-theme-stats、05-theme-center、05-theme-env-lease
+
+SnowTale 包的源码序列＝`src/overlay/05-theme-external.js`（与 Core 共享的外部冲突探测，构建器去注释后内联在最前）＋`src/theme-pack/snowtale/*.js` 按文件名序；测试加载器按同一规则拼装。
+`05-theme-stats.js`（统计去抖与准入队列）留在 Core：包只上报原始增量。
+```
+
+宿主几何网关 `05a-host-gate.js` 只属于包（Core 不调用，不进 overlay）；`zuThemeExternalState` 的源码只在 `05-theme-external.js`，包内不得另存副本（`tests/overlay-theme-gate.test.cjs` 静态看守）。
+
+## 4. 清单、签名信封与信任根
+
+### 4.1 清单原始字节（签名对象，UTF-8 JSON）
+
+```json
+{ "schema": 1, "channel": "stable", "sequence": 7,
+  "issuedAt": "2026-12-17T00:00:00Z", "expiresAt": "2027-01-16T00:00:00Z",
+  "themes": [ { "id": "snowtale", "version": "1.0.0", "hostApi": 1, "entry": "snowtale@1.0.0",
+                "packages": ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.0", "snowtale.schema@1.0.0"],
+                "name": { "zh": "...", "en": "..." }, "rawBytes": 0, "compressedBytes": 0 } ],
+  "packages": [ { "id": "pixi", "version": "8.23.0", "hostApi": 1, "deps": [],
+                  "format": "iife-factory", "compression": "br", "assetName": "<rawSha256>.br",
+                  "compressedBytes": 0, "compressedSha256": "<64 hex>", "rawBytes": 0, "rawSha256": "<64 hex>" } ] }
+```
+
+### 4.2 信封（下载到的文件字节）
+
+```json
+{ "schema": 1, "keyId": "<key id>", "algorithm": "Ed25519",
+  "signature": "<base64, 64 字节>", "catalog": "<base64, 清单原始字节>" }
+```
+
+验签：`schema === 1`、`algorithm === "Ed25519"`、`keyId === trust.keyId`（否则 `unknown_key`）、清单原始字节 ≤ 262144 B、
+`crypto.verify(null, rawCatalog, publicKey, signature)`（否则 `bad_signature`）。签的是 `catalog` 解码后的原始字节，不是重新序列化的 JSON。
+清单用 `parseThemeJson(text, 262144)` 解析（重复键、原型键、非有限数、尾随数据一律拒绝）。
+
+### 4.3 信任根 `theme-trust.cjs`（运行目录文件，随主插件分发）
+
+```js
+module.exports = {
+  schema: 1, channel: "stable", keyId: "<key id>", publicKey: "<base64 SPKI DER>",
+  sources: [ { id: "github", redirectHosts: ["objects.githubusercontent.com"],
+               catalog: "https://github.com/<owner>/<repo>/releases/download/themes-catalog/<channel>.json",
+               objects: "https://github.com/<owner>/<repo>/releases/download/themes-objects/<assetName>" } ],
+  test: false
+};
+```
+
+- `<channel>`、`<assetName>` 是占位符，由主进程替换；主题下载地址只来自本文件。
+- 仓库内跟踪的是**生产信任根**（2026-12-17 配置，上面代码块里的 `<owner>/<repo>` 只是示意）：`keyId`／`publicKey` 对应发布负责人的 Ed25519 密钥对，发布源是本仓库 GitHub Release 的两个滚动标签
+  `themes-catalog`（`<channel>.json` 信封）与 `themes-objects`（`<rawSha256>.<br|gz>`），`redirectHosts` 是 Release 资产 302 的落点。私钥只存发布负责人本机的仓库外目录；
+  密钥保管、换钥与发布顺序见 `docs/theme-packages.md` §4。
+- `placeholder: true`（占位态）或 `test: true`（开发信任文件）时下载通道为「未配置」（错误 `channel_unconfigured`），已安装主题照常离线运行。
+- 开发与隔离实例用 `scripts/theme_pkg.py dev-trust` 生成 `test: true` 的信任文件到仓库外临时目录，部署隔离实例时覆盖运行目录里的这一份。
+  内核测试夹具（`tests/helpers/kernel-fixture.cjs`）缺省给未配置替身而不是仓库里的真文件：夹具把真 `https` 模块交给主题域，带着生产信任根跑用例等于打开真实下载通道。
+- `release_tool.py preflight` 调 `theme_pkg.py release-inputs`：占位态、`test: true`、空公钥、非 https 源、占位主机名一律拒绝（T27）；仓库内是生产值，所以真仓库上这一步必须绿。
+
+### 4.4 清单校验规则（`validateCatalog`，全部在主进程执行）
+
+结构错误→整份清单拒绝；不支持类→仅该主题不可安装（`themes[i]` 记原因）。
+
+| 规则 | 结果 |
+|---|---|
+| `schema !== 1`、`channel !== trust.channel`、`sequence` 非 ≥1 安全整数 | `catalog_invalid` |
+| 时间不是 `YYYY-MM-DDTHH:MM:SSZ`；`expiresAt <= issuedAt`；`issuedAt > now + 5min` | `catalog_invalid` |
+| 主题 id／包 `id@version`／`assetName` 重复或主题闭包里同一包 id 出现两个版本（歧义） | `catalog_invalid` |
+| 依赖缺失、依赖环、入口不在 `packages`、`packages` 与依赖闭包不相等 | `catalog_invalid` |
+| 摘要非 64 位小写十六进制；字节数非正安全整数；单包原始 > 8 MiB 或压缩后 > 8 MiB | `catalog_invalid` |
+| `assetName` 不等于 `<rawSha256>.<br\|gz>` | `catalog_invalid` |
+| 同一 `id@version` 在任一已接受清单（含本地保存的更低序号信封、活动锁、历史锁）里 `rawSha256` 不同 | `version_conflict`（同版本不同内容），整份拒绝 |
+| `now > expiresAt` | `expired_catalog`（拦一切新安装——首装与更新都算；缓存清单过期后列表也不再提示「有更新」；已验证锁离线运行不受影响） |
+| `sequence` 小于等于已接受的最高序号且字节不同，或序号相同但摘要不同 | `replayed_catalog` |
+| 序号相同且摘要相同 | 幂等，视为「已是最新」，不落盘新信封 |
+| `format !== "iife-factory"`、`compression` 非 `br`／`gzip` | 该主题 `unsupported_format` |
+| 包或主题 `hostApi` 不在 Core 支持列表 `[1]` | 该主题 `unsupported_host_api` |
+
+最高序号与每序号信封落盘 `assets/catalog/<sequence>.env`，只在验签与校验全部通过后原子写入；新序号高于旧序号时活动锁不变（T14）。
+
+## 5. 下载与对象存储
+
+数据根 `app.getPath("userData")/raxbox-theme`：
+
+```
+theme-config.json / theme-config.lock / theme-stats.json / theme-stats.lock   （沿用）
+assets/staging/<随机>.part          下载与解压的临时文件，异常退出后可回收
+assets/objects/<rawSha256>          原始包字节，内容寻址、不可变、0600
+assets/locks/<lockDigest>.json      锁文件（含 digest）
+assets/catalog/<sequence>.env       已验签的清单信封
+```
+
+下载规则（主进程自带下载器，依赖经 kernel services 注入 `https`、`zlib`、`crypto`）：
+
+1. 只走 `https:`；每跳校验：无 userinfo、端口等于该源 URL 的端口（缺省即 443）、主机在该源 `redirectHosts` 或源自身主机白名单内；重定向 ≤ 3 跳；否则 `unsafe_redirect`。
+   端口取自信任文件的源 URL：生产信任根恒为缺省端口；开发信任文件（`test: true`）可指向 `https://127.0.0.1:8443` 这类本地源，供隔离实例实测。
+2. 不转发任何凭据、Cookie 或宿主请求头；固定 `User-Agent`；`Accept-Encoding: identity`。
+3. 连接 30 s、总时长 60 s；响应 `Content-Length` 存在时必须等于 `compressedBytes`；流式写入 `staging`，边写边算摘要，超过 `compressedBytes` 立即中止（`too_large`）。
+4. 完成后：字节数与 `compressedSha256` 相符，否则 `integrity_failed`，删临时文件。
+5. 解压：`brotliDecompressSync(buf, { maxOutputLength: rawBytes })` 或 `gunzipSync` 同参；超限解压被拒绝（`too_large`）；解压后字节数与 `rawSha256` 相符，否则 `integrity_failed`。
+6. 落对象：临时文件 → `fs.rename` 到 `objects/<rawSha256>`；目标已存在时重新核对其字节，不符则 `integrity_failed` 且不覆盖。
+7. 同一 `compressedSha256` 的并发下载单飞：按摘要共享一个进行中的 Promise，引用计数；最后一个等待者取消时才中止。镜像源只在网络类错误（`offline`、`not_found`、超时、重置）时切换，校验类错误不切换、不重试。
+8. 自动重试有界：单源网络错误最多重试 2 次，退避 1 s、3 s（虚拟时钟可驱动）；用户手动重试不受此限。
+9. 下载前 `fs.statfsSync(数据根)` 预检可用空间 ≥ `compressedBytes + rawBytes + 16 MiB`；写入遇 `ENOSPC` 归 `no_space`。
+10. 首次实际传输字节、缓存命中字节（为 0）由 `theme-prepare` 终态回执给出：`{ transferred, cached }`。
+
+目录内所有路径由摘要、序号、锁摘要派生并经正则校验后才拼接；请求里的任何字符串都不得成为文件路径的一部分（T25）。
+目录由域在首次落盘时**递归**创建、`0700`（数据根在首次应用前并不存在——磁盘零初始化；非递归 `mkdir` 在缺父链时报 `ENOENT`、在已存在时报 `EEXIST`，两者都会把首装／二次清单打成 `io_error`）；数据根若由域先建必须是私有目录（存储 worker 的 `private root` 检查），文件一律 `0600`。（2026-12-17 隔离实例实测勘误。）
+空间预检在数据根未建时查最近的已存在祖先目录；查不到（平台不支持）则跳过，写入期的 `ENOSPC` 仍归 `no_space`。预检不过时不动网络：除已验签落盘的清单信封外不落任何文件。
+
+可达性与清理：可达集＝活动锁 ∪ `previous` 锁 ∪ 其余锁文件引用的包 ∪ 进行中操作的目标包 ∪ 仍被窗口载入的锁（主进程按 `webContents` 记账）。勘误 2026-12-17：窗口载入记账只对活动锁有效——文档换锁（切回默认／更新提交／回滚／重置）时主进程即清掉旧锁的记账；渲染端会话在快照到达时销毁旧实例，而主进程收不到「卸载」消息，不清账则旧锁永远充当可达锚点（真机：切回原生后删除主题，面板承诺可释放的字节没有释放，还被误报成「与其他主题共用」）。
+删除主题或更新完成后执行一次 GC：先删不可达锁文件，再删不可达对象；信封只在无任何锁引用其序号且序号低于当前最高序号时删除。
+域启动时清扫 `staging`（仅当目录存在且无进行中操作，删除修改时间早于 1 小时的 `.part`）。
+
+## 6. 锁与配置文档 v2
+
+### 6.1 锁
+
+```json
+{ "schema": 1, "themeId": "snowtale", "version": "1.0.0", "hostApi": 1,
+  "catalogSequence": 7, "catalogDigest": "<sha256 清单原始字节>",
+  "packages": [ { "id": "pixi", "version": "8.23.0", "rawSha256": "...", "rawBytes": 0 } ],
+  "digest": "<sha256(规范 JSON，不含 digest)>" }
+```
+
+规范 JSON：对象键按 UTF-16 码元序排序、无空白、数组保序；数字只允许安全整数。`digest` 是去掉 `digest` 字段后规范 JSON 的 sha256 十六进制。
+
+载入前核对（每次 `theme-load`／试用都做，不看 mtime）：锁文件在、每个对象是常规文件（非符号链接）、字节数与 `rawSha256` 相符；
+锁的 `catalogSequence` 信封存在且验签通过、信封清单里对应 `id@version` 的 `rawSha256`／`rawBytes` 与锁一致。任一不符→`integrity_failed`，不执行、显示默认主题与修复入口（T12）。
+
+### 6.2 配置文档
+
+```json
+{ "schemaVersion": 2, "revision": 3,
+  "activeThemeId": "builtin.native" | "snowtale",
+  "lock": null | { ...锁 },
+  "previous": null | { ...锁 },
+  "runtime": { "quality": "adaptive" | "balanced" | "eco" },
+  "settings": { "snowtale": { ...31 键 } }   /* 勘误 2026-12-17（I5）：原写 37 键，基线 snow 表与 defaults 实为 31 键，逐键对账见 tests/theme-pack-settings-contract（overlay-theme-foundation） */ }
+```
+
+精确键集；`builtin.native` ⇔ `lock === null`；非默认主题时 `lock.themeId === activeThemeId`；
+`lock` 与 `previous` 不同时存在相同 `digest`；`settings` 的键必须来自静态目录里的主题 id，值是纯 JSON 对象；`revision` 单调递增安全整数。
+文档用 `parseThemeJson` 往返校验。默认文档＝原生主题、`lock`／`previous` 为 `null`、`settings` 为空对象。
+
+### 6.3 存储 API（`theme-store.cjs`，经 Python worker 文件锁 CAS 原子替换，沿用现有纪律）
+
+```js
+createThemeStore({ root, contract, python, clock })
+  .get()                                                          → { ok, doc } | { ok: false, error, revision: null }
+  .apply({ protocol: 1, expectedRevision, candidate })              // 仅改 runtime／settings，或切回默认主题
+  .commit({ protocol: 1, expectedRevision, themeId, lock })         // 单次原子写入：activeThemeId+lock+previous+revision
+  .rollback({ protocol: 1, expectedRevision })                     // previous ↔ lock 互换；无 previous → no_previous
+  .reset({ confirmed: true })                                      // 旧文件备份为 theme-config.json.unsupported-<sha256>，写默认文档
+  .stats(batch, clear)                                             // 沿用，指标名泛化
+```
+
+- `apply.candidate` 精确键 `{ activeThemeId, runtime, settings }`；`activeThemeId` 只能等于当前值或 `builtin.native`（切回默认时 `lock → previous`、`lock = null`）。
+- `settings` 校验：键属于已安装主题（有锁即可查其 `snowtale.schema` 对象），值按该 schema 校验；查不到 schema → `invalid_config`。
+- `commit` 用**当前文档**的 `runtime`／`settings` 组装候选（不采用下载开始时的快照），再跑 `contract.validate`，最后 CAS；`revision` 不等 → `revision_conflict`。
+- `commit` 可带可选的 `settings`：文档里还没有该主题的设置键时写入（域在首次安装时传结构描述的 `defaults`）。试用事件里的 `settings` 同理取 `defaults`——包挂载按结构描述校验设置，键不全即 `invalid mount payload`（勘误 2026-12-17：此前首次安装提交的是空设置，真机新装必 fault）。
+- 幂等：目标锁摘要已等于活动锁摘要时不写、直接成功。
+- 候选组装后必须再过一次 `validate` 才进 worker。
+- 统计：`delta` 为 1–16 个 `/^[a-z][A-Za-z0-9]{0,31}$/` 指标到非负安全整数的映射；清空代际、128 写手逐出沿用。
+
+## 7. 设置结构描述（`snowtale.schema` 包内容）
+
+```json
+{ "schema": 1, "key": "snowtale",
+  "fields": { "scope": { "type": "enum", "values": ["composer", "workspace", "window"] },
+              "density": { "type": "number", "min": 40, "max": 950, "legacy": ["low", "medium", "high"] },
+              "flakeSize": { "type": "number", "min": 0.55, "max": 1.65 },
+              "buddyPuppy": { "type": "integer", "min": 0, "max": 3 }, "accumulation": { "type": "boolean" } },
+  "defaults": { ...31 键 }, "stats": { "metrics": ["landedFlakes", "snowmenBuilt", "cleansCompleted"] } }
+```
+
+类型：`enum`、`boolean`、`number`（有限、区间内）、`integer`（区间内整数）。`legacy` 只允许出现在 `density` 上。
+`zuSnowSettingsSpec()` 是唯一来源：包内 `validateSettings` 与主进程的通用 `validateSettings(schema, value)` 都从它派生（后者由 `theme-contract.cjs` 实现，按数据驱动）。
+
+## 8. 主进程 `domain-theme.cjs`
+
+冷层 `inject-main.cjs` 只保留最薄注入（服务映射加 `zlib`／`crypto`／`https`／`vm`、`themeServices` 构造、两个执行原语、窗口销毁回调），
+全部主题业务在域内。旧 `THEME_ENGINE`／`deliverThemeEngine`／`loadThemeEngine`／热换块／`themeEngineCache` 整体删除。
+
+### 8.1 请求动作（`pluginRequest`，全部带运行时校验，校验失败回 `invalid_request`）
+
+| 动作 | 请求 | 成功回执 | 失败错误 |
+|---|---|---|---|
+| `theme-get` | `{}` | `{ ok, snapshot }` | `corrupt_config`／`unsupported_schema`（`revision: null`，文档保留） |
+| `theme-apply` | `{ protocol: 1, expectedRevision, candidate }` | `{ ok, changed, snapshot }` | `revision_conflict`、`invalid_config`、`io_error` |
+| `theme-reset-config` | `{ confirmed: true }` | `{ ok, snapshot }` | `io_error` |
+| `theme-list` | `{}` | `{ ok, themes, operations, catalog, channel, diagnostics }`；`themes[]` 每项 `{ id, state, installedVersion, bytes, latest?, reclaimable, shared }`，`reclaimable`＝删除该主题实际可释放的未压缩字节，`shared`＝它的依赖同时被别的主题／活动锁引用（删除时保留） | — |
+| `theme-check` | `{ themeId }` | `{ ok, current, latest? }` | `offline`、`not_installed`、`channel_unconfigured`、清单类错误 |
+| `theme-prepare` | `{ protocol: 1, themeId, intent, expectedRevision, lang, tokens }`，`intent ∈ apply\|update\|redownload` | `{ ok, operationId }` | `busy`、`not_installed`、`channel_unconfigured`、清单类错误 |
+| `theme-cancel` | `{ operationId }` | `{ ok }` | `unknown_operation` |
+| `theme-ready` | `{ operationId, token }` | `{ ok, snapshot }` | `unknown_operation`、`revision_conflict`、`io_error` |
+| `theme-rollback` | `{ protocol: 1, expectedRevision }` | `{ ok, snapshot }` | `no_previous`、`integrity_failed`、`revision_conflict` |
+| `theme-load` | `{ themeId, lang, tokens }` | `{ ok, instance, nonce, lockDigest, version }` | `not_installed`、`integrity_failed`、`unsupported_host` |
+| `theme-remove` | `{ protocol: 1, themeId, expectedRevision }` | `{ ok, snapshot?, freed }` | `revision_conflict`、`busy`、`io_error`、`not_installed` |
+
+勘误 2026-12-17：`theme-fault` 动作删除——它在主进程只计数、没有任何行为，fault 只留在渲染端诊断里由面板读取。被删除的主题若正是 `doc.previous`，不再作为回滚锚点：对象照常回收，此后 `theme-rollback` 回 `integrity_failed`（失败关闭，不复活用户已删除的主题）；仍被窗口载入或进行中操作持有的锁照旧不清理。
+| `theme-stats-get/add/clear` | 沿用 | 沿用 | `io_error` |
+
+- `snapshot`＝`theme-get` 成功体；任何成功的写操作后对所有主窗口 `broadcastTheme(snapshot)`（同一快照只广播一次）。
+- `themeId` 校验 `/^(?!builtin\.)[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/` 且必须在静态目录或已安装锁里出现。
+- `theme-prepare` 语义：`apply`＝已安装则直接核对→试用→提交，未安装先取清单；`update`＝用已验证的最新清单（无缓存清单则 `offline`）；`redownload`＝按当前锁重新下载缺失或损坏的对象。
+- 同一窗口同时只允许一个操作（`busy`）；不同窗口可对同一主题并行，提交时先到先得，后到者命中幂等规则。
+
+### 8.2 操作状态机与进度
+
+```
+resolve → download → verify → install → trial → commit → done
+```
+
+推送 `window.__zusageThemeEvent({ type: "progress", operationId, themeId, intent, seq, stage, received, total, cancellable })`，
+节流 ≤ 10 Hz，终态立即：`stage ∈ done | failed | cancelled`，失败带 `error`、`detail`（已脱敏）与 `transferred`／`cached`。
+`resolve`／`verify`／`install`／`trial`／`commit` 阶段 `received === total`。
+
+| 阶段 | 内容 | 可取消 |
+|---|---|---|
+| resolve | 读锁或取清单并校验；核对 `expectedRevision` 与当前一致，否则 `revision_conflict` | 是 |
+| download | 缺失对象逐个下载（并发 ≤ 2） | 是（引用计数归零才真中止） |
+| verify | 对目标锁的全部对象（含已存在的）重算摘要 | 是 |
+| install | 原子写锁文件；确保清单信封在盘 | 是 |
+| trial | 在发起窗口的隔离世界执行包并推送 `trial`；等 `theme-ready`，超时 8 s → `init_failed` | 是（取消即让渲染端销毁试用实例） |
+| commit | `store.commit`（CAS）→ 广播 | 否 |
+
+提交规则：`doc.revision === op.expectedRevision`，否则 `revision_conflict`（旧请求不得覆盖新设置，T05／T07）；
+目标摘要已等于活动锁摘要→幂等成功；提交后操作记录保留 60 s 供面板查询，之后清除。
+
+### 8.3 隔离世界交付（主进程）
+
+1. 选锁：`doc.activeThemeId === themeId` 取活动锁，否则取该主题已安装的最高序号锁。
+2. 核对（§6.1）全部通过后，按依赖拓扑拼装脚本：引导头（位置卫兵＋`__raxDefine` 加载器＋桥端点）＋各包原文逐字嵌入（外部冲突探测已由构建工具内联在 `snowtale` 包里）＋入口 `activate(boot)`。
+3. `vm.Script` 只编译不运行做语法校验，然后把**同一份内存字符串**交给 `wc.executeJavaScriptInIsolatedWorld(1010, [{ code, url: "zusage-theme://pkg" }], false)`，20 s 超时。
+4. 包原文逐字嵌入：执行的字节就是核对过的字节；主进程不解析、不改写包内容。
+5. 窗口 `destroyed`／`did-navigate`：清除该窗口的操作令牌、订阅与载入记账，卸载试用中的操作；迟到回执一律 `unknown_operation`（T08）。
+
+### 8.4 推送到渲染端
+
+- `window.__zusageThemeEvent(evt)`，`evt.type ∈ progress | trial`。`trial` 携带 `operationId, themeId, lockDigest, instance, nonce, token, settings, runtime`。
+- `window.__zusageThemeSnapshot(snapshot)`：配置变更广播（沿用现有名字与节流）。
+
+### 8.5 静态目录（Core 与主进程各一份，测试对账）
+
+```js
+var ZU_THEME_CATALOG = [
+  { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" },
+    blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" },
+    hostApi: 1, version: "1.0.0", packages: ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.0", "snowtale.schema@1.0.0"],
+    bytes: { raw: 0, compressed: 0 } } ];
+```
+
+`bytes` 由 `theme_pkg.py` 在构建后回填（仅用于面板「约 N MB」提示）。`theme-contract.cjs` 导出 `catalog()`，与 overlay 的 `ZU_THEME_CATALOG` 深相等（测试 `tests/theme-catalog.test.cjs`）。
+
+`theme-list` 的 `themes[i]`：`{ id, state: builtin | available | installed | active | update, installedVersion, bytes, reclaimable, shared, latest? }`。
+
+### 8.5.1 网关 `zuThemeReadWorkspaceGate(doc, win, mobile, busy)`
+
+保持现网签名与返回形状：`{ verified, mobile, covered, modal, viewKind, external, appearance, reduceMotion, busy, capabilities, channels }`；
+失败时 `{ verified: false }`。`verified` 要求：非移动端、页面可见、工作区根／壳／会话帧可见且无 inert／aria-hidden、无可见模态遮挡。
+与现网的唯一差异是能力名泛化：`capabilities = ["dom", "canvas2d"]`＋有 `AudioContext` 时加 `"audio"`（雪专属能力词由包侧在 resolve 时并入）。
+`zuThemeExternalState(doc, win)` 保持现签名与返回值；`zuThemeClipLeavesArea` 是宿主读取专用，留在包的 `05-host.js`，不进网关。
+该文件只含这两个函数，不得引用任何插件闭包名或雪专属词汇；Core 侧用小包装取 `ok = verified && external !== "possible_conflict"` 做下载前能力检查。
+
+### 8.6 能力标记
+
+`plugin-update` 里的 `themeEngine` 改为 `{ protocol: 2, hostApi: 1, channel: boolean }`，仅当信任文件、存储与域自检都就绪时下发；
+渲染端 `zuThemeBoot` 只在 `protocol === 2` 时启动。
+
+## 9. 渲染端 Core
+
+### 9.1 会话状态机（`05-theme-session.js`）
+
+```
+requested(doc) ──► loading ──► ready ──► suspended ──► ready
+                     │            │
+                     ▼            ▼
+                  failed      degraded（首帧超时或 fault）
+```
+
+| 事件 | 动作 |
+|---|---|
+| `snapshot`：活动主题＝原生 | 停实例、移除图层（摘除前打 `data-zu-theme-released`，勘误 #33）、释放槽位 |
+| `snapshot`：活动主题＝T，已有 T 的活动实例 | 不重复载入 |
+| `snapshot`：活动主题＝T，无实例 | `theme-load {themeId}` → 建隐藏图层 → `mount{mode:"live"}` → 首帧后揭开展示 |
+| `trial` 推送 | 建隐藏试用图层与实例，`mount{mode:"trial"}`；首帧→`theme-ready{operationId, token}`（试用首帧不揭示图层）；`progress` 终态 `failed`／`cancelled` 立即销毁对应试用实例 |
+| `progress` 终态 `done` | 等快照到达：快照的锁摘要等于试用锁才转正——发 `promote{}` 给包、揭开展示、旧实例销毁；快照没有切到该锁则销毁未转正的试用实例 |
+| `fault` | 销毁实例、显示默认、记 `lastFault`（`status = failed`）；面板在该主题卡片给「回滚」（有上一个锁）或「回到默认」 |
+| 负载变化 | `zuThemeSession.workChanged()` → 向实例发 `env { busy }`（去抖 150 ms） |
+| 宠物占用前景槽位 | `suspend`；归还后 `resume` |
+| `zuThemeStop`／清理 | `dispose` 全部实例、移除图层（同上，先打释放标记）、解绑监听 |
+
+会话诊断 `zuThemeSession.status()`：`{ themeId, lockDigest, state, instances, lastFault }`。
+
+勘误 2026-12-17（集成期发现，三处）：①**试用忽略遮挡**——插件自己的设置面板在网关遮挡清单里，而应用按钮就在面板里；试用实例若尊重遮挡就永远没有首帧，8 s 后 `init_failed`，主路径必挂。包在试用期间把 `covered`／`modal` 读作 false（`verified` 仍要求），首帧画在隐藏图层里；转正时 Core 发 `promote`，包恢复读遮挡，面板未关则下一拍挂起，观感与现网一致。②转正只认「快照锁摘要＝试用锁摘要」：只比主题 id 时，更新／重下同一主题期间任何一次快照广播都会把未提交的试用当成已转正。③试用期间的 progress 事件不得把试用视为已终结（只认 `done`）。④**同摘要重下**（重新下载在用主题、内容未变，2026-12-17 隔离宿主 #22）：提交不改文档，没有「新快照」可仲裁；而试用期间任何一次同摘要快照广播（面板在 prepare 回执后紧接着的 `theme-list` 就会带来一次）都满足「摘要相等」而提前转正——试用实例一变成 live，首帧就不再发 `theme-ready`，主进程 8 s 后报 `init_failed`，卡片挂假错误。补充规则：试用实例记下起跑时的提交锁摘要（`base`）；`base` 等于试用锁的试用只认操作 `done` 事件转正（`done` 到达当场转正），同摘要快照不构成转正依据。
+
+### 9.2 桥协议
+
+信封：`window.postMessage({ __raxTheme: NONCE, dir: "host" | "pkg", instance, type }, "*")`，其余字段平铺在同一对象上。
+两侧都检查 `event.source === window`、`__raxTheme`／`dir`／`instance` 全等；`data` 只接受纯对象（先浅拷贝再读）。
+只允许下表里的 `type`；其余丢弃并计数（进诊断）。`instance` 与 `nonce` 均为 32 位小写十六进制，由主进程生成。
+
+| 方向 | type | 载荷 | 说明 |
+|---|---|---|---|
+| →包 | `hello` | `{}` | 握手；包回 `ready` |
+| →包 | `mount` | `{ mode, layer, settings, runtime, env, generation }`，`mode ∈ live \| trial \| ui` | `layer` 是 Core 建的图层元素的引用——**实例 id 字符串**：Core 把实例 id 写在图层元素的 `data-zu-theme-instance` 属性上，包按 id 在共享 DOM 里查回同一个元素（勘误 2026-12-17：DOM 节点过不了 `postMessage` 的结构化克隆，浏览器抛 `DataCloneError`，带元素的 `mount` 根本到不了隔离世界）；`trial` 期间包忽略遮挡直到收到 `promote` |
+| →包 | `env` | `{ busy, mobile, panelOpen }` | 仅主世界知道的事实 |
+| →包 | `invalidate` | `{}` | 立即重读宿主几何 |
+| →包 | `promote` | `{}` | 试用转正：包从此恢复读遮挡并立即重读一次（勘误 2026-12-17） |
+| →包 | `settings` | `{ settings, runtime }` | 活动中改设置 |
+| →包 | `suspend`／`resume` | `{}` | 前景槽位让位／归还 |
+| →包 | `ui` | `{ slot, settings, runtime, open, stats? }` | 把设置表单渲染进 Core 提供的 `[data-theme-settings-slot]`；`stats`＝`{ today, total }`（按 `meta.statsMetrics` 键），供包渲染统计卡（勘误 2026-12-17，I5：统计持久数据在主进程，包无读取通道，必须随 ui 下发）；`slot` 同样是实例 id 字符串（Core 写在槽元素的 `data-zu-theme-slot` 属性上，包按 id 查回——勘误 2026-12-17，同 `mount.layer`） |
+| →包 | `statsView` | `{ stats: { today, total } }` | 统计晚到时只回填统计卡：Core 发 `ui` 不等统计往返（取件节拍 1–5 s，开面板槽位会空一阵），查到后再发本消息；包不得重建表单或改动草稿（勘误 2026-12-17 #25） |
+| →包 | `dispose` | `{ reason }` | 拆除；实例随后移除自己的监听 |
+| 包→ | `ready` | `{ hostApi, version }` | 握手完成 |
+| 包→ | `status` | `{ phase, detail? }`，`phase ∈ mounting \| running \| suspended \| degraded` | 状态变化 |
+| 包→ | `firstFrame` | `{ t }` | 首帧渲染完成（试用提交的唯一依据；试用实例的首帧不揭示图层，转正才揭示） |
+| 包→ | `fault` | `{ code, detail? }` | 不可恢复；Core 销毁实例并显示默认 |
+| 包→ | `stats` | `{ delta }` | 只收活动实例的统计 |
+| 包→ | `edit` | `{ settings, runtime, valid }` | 设置表单草稿变化；`runtime`＝表单当前性能模式（勘误 2026-12-17，I5：quality 属 runtime，Core 需随草稿持久化） |
+| 包→ | `statsClear` | `{}` | 设置界面「清空统计」确认后的主进程动作请求（勘误 2026-12-17，I5）；Core 调 theme-stats-clear 后随下一次 `ui` 回填 |
+
+勘误补充（2026-12-17，I5）：包激活后在隔离世界的 `window` 上暴露只读诊断钩子 `window.__raxThemeDiag()`（主世界不可见，expando 按世界隔离），返回 `{ instances, tickers, listeners, textures, canvases, audioContexts, phase, scene, sceneReason, dropped }`（`scene`／`sceneReason`＝包内运行时状态，供隔离实例验收读取），供 T24 泄漏采样按执行上下文取数；dispose 后除 `instances=0` 外必须全零，钩子本身不算泄漏。
+
+勘误 2026-12-17 #26（表单的样式与钩子归属，P5 视觉复审）：设置表单是包内容，它的样式（栅格、铲车样式伙伴卡、分区标题、表单底条）随包分发——包在渲染表单时把 `<style>` 一并写进槽位、随表单清空，不占插件的常驻预算；包内样式一律限定在包自己的根节点 `.zu-theme-form` 之下，不改宿主与其他分区。包的表单**不得复用中心（Core）的查询钩子**：`[data-theme-status]`（中心同步状态行，按属性全局取第一个）、`.zu-theme-actions`（中心唯一的吸底条）等——此前表单借了这两个名字，中心把同步状态写进了表单的底条、两条吸底条叠在一起（隔离宿主实测）。吸底条只有中心一条：吸底偏移按滚动容器的内容盒边算，`bottom:-20px`＋同值负下外边距才贴到容器底边并盖住 20px 内边距（同 `.zu-ep-footer`）。
+勘误 2026-12-17 #30／#31（回滚后的实载实例，P6 真机取证）：①**首帧前任何实例都忽略遮挡**——「试用忽略遮挡」原先只写给试用实例；而回滚（以及任何实载重载）是 Core 直接按 `live` 重新载入，回滚按钮就在设置面板里、面板又在网关遮挡清单里，实载实例尊重遮挡就永远没有首帧：Core 停在 `loading`、卡片显示「使用中」，雪景要等用户关掉面板才回来（隔离宿主实测：关面板后 0.5 s 即 ready）。包改为首帧前把 `covered`／`modal` 读作 false——试用与实载都是；Core 在首帧前一直隐藏图层，这一帧用户看不见——首帧后恢复读遮挡（面板未关则下一拍挂起）；试用实例在转正前继续忽略，隐藏图层里不停帧。②**实载实例首帧到达时面板开着要补发 `ui`**——与转正路径的 #23 同一类：否则回滚后设置槽是空的，要重开面板表单才回来。
+
+勘误 2026-12-17 #32（失焦窗口里的试运行，P6 隔离实例实测）：插件请求队列由内核按窗口状态轮询（规则 28：聚焦 1 s 一拍、失焦但可见 5 s 一拍、每拍 8 条），而「等 `theme-ready`，超时 8 s」是从推送 `trial` 起算的端到端时间。设置面板一打开就入队十几个别的域的请求，`theme-ready` 排在后面：一个 5 s 拍取不完就得再等 5 s，8 s 启动超时先到 → 面板误报「场景初始化失败」，迟到的回执再被回 `unknown_operation`。聚焦窗口（1 s 一拍）碰不到，所以此前真机序列时好时坏。修法在内核冷层（请求通道的节拍归内核管，域文件零改动）：`trial` 事件推出后，该窗口每 500 ms 只取走 `theme-` 前缀的请求，经原路 `domainInvoke("theme", "handleRequest")` 进域；该操作的终态进度一到即停，至多 24 拍（12 s，盖过 8 s）；窗口销毁、离开本地主页也停；同一窗口再次试运行以新的一次为准。**取走即必须分发**——请求已从队列摘除，常规轮询不会再见到它，取件在途时操作收尾也照常进域（迟到的 `theme-ready` 由域按一次性令牌回 `unknown_operation`）。该修复在冷文件 `inject-main.cjs`：需完全重启才生效，只热换域文件不生效（行为回到只等常规通道）。下载阶段的 `theme-cancel` 仍走常规通道（失焦时最多晚 5 s 受理），不在本次范围。
+
+勘误 2026-12-17 #33（快速切换下的空壳图层，P6 隔离实例 100 次切换实测）：图层元素的所有权在 Core，但包的宿主监看里保留着一道 Theme Engine 2.0 时期的「重挂」——读数正常、图层不在文档里、实例未关闭，就把图层挂回宿主表面的父节点。监看沿祖先链观察到 `body`，所以 Core 销毁会话时的 `layer.remove()` 本身就是一次结构变更；而 `dispose` 是 `postMessage` 异步到包的，这一拍读数可能先于 `dispose` 到达：旧逻辑把已销毁实例的图层挂回去，随后包被销毁、清空子节点，留下一个空壳图层（窗口聚焦、每秒一次切换时约 75 次中一次；5 s 节拍下几乎撞不上）。旧引擎同一段重挂带一道 `registry.resolve(config.activeThemeId)` 的门，拆包时丢了。约定：**Core 摘除图层前先打 `data-zu-theme-released`**（`destroy()` 里 `dispose` 投递之后、`remove()` 之前）；包见到标记一律不重挂。宿主自己摘掉图层（实例仍在）时没有标记，照旧挂回。
+
+`stats.delta`：1–16 个 `/^[a-z][A-Za-z0-9]{0,31}$/` 指标到非负安全整数的映射。
+
+### 9.3 统计准入
+
+只收活动实例（`mode === "live"` 且未被取代）的 `stats`，沿用现有队列纪律：会话代际、清空代际、去抖落盘、128 写手逐出。
+面板「统计」卡由包的设置界面按 `meta.statsMetrics` 自行渲染。
+
+### 9.4 面板（`05-theme-center.js`）
+
+结构（保留现有 `.zu-settings-section[data-sec="theme"]`）：
+
+1. **总开关**：`checked = 活动主题 !== "builtin.native"`；操作进行中禁用并 `aria-busy`。开启时若未安装→`theme-prepare(apply)`；
+   关闭＝切回默认（先取消本窗口该主题的操作，再 `theme-apply` 原生）。未提交成功前开关不得显示为「使用中」（T04）。
+2. **主题卡片**（静态目录逐张，原生主题固定第一张「默认」）：静态缩略图（data URL；WebP 360×144、≤ 2400 B——卡片按 5:2＋object-fit:cover 显示，只编码可见中段）、名称、简介、状态行、主按钮、⋯ 菜单。检测到其他主题扩展占据前景（`zuThemeExternalState` 不是 `none`／`detected`）时「应用」与总开关禁用、点击不发请求（沿用现网不可选行为）；视图是否就绪不在 Core 判定。
+3. **状态行**：未安装→「☁ 应用」；`resolve`→「检查中」；`download`→「下载中 36%」；`verify`→「校验中」；
+   `install`／`trial`／`commit`→「正在应用」；已安装未启用→「已下载 · 应用」；使用中→「使用中」；可更新→菜单出现「更新并应用」；失败→错误类别文案＋「重试」。
+4. **⋯ 菜单**：「检查更新」「更新并应用」（可更新时）「重新下载」「查看版本」「删除」。删除当前主题先切回默认并确认成功；只删闲置资源，不删偏好。删除是两段式：第一次点状态行显示「确认删除：可释放约 N MB」（来自 `theme-list.reclaimable`），与其他主题共用依赖时追加「与其他主题共用的依赖会保留」，菜单项变「确认删除」。
+5. **错误区**：离线／空间不足／校验失败／版本不支持／初始化失败五类文案分离线展示，各配重试或修复动作。
+6. **主题设置**：活动主题为可下载主题时显示包渲染的表单（`[data-theme-settings-slot]`）；原生主题时隐藏。
+7. **运行出错**：包上报 `fault` 后（会话 `state = failed`）该主题卡片的错误区显示「场景运行出错」，按钮为「回滚」（`theme-rollback`，有上一个锁时）或「回到默认」；切回默认后不再显示。
+8. **重开面板**：按 `operationId` 从 `theme-list.operations` 恢复进行中的操作与进度（关闭面板不取消任务）。
+9. 键盘可达：菜单与按钮都是原生 `<button>`，带 `aria-expanded`／`aria-haspopup`；窄屏（容器宽 < 480 px）卡片纵向堆叠、状态行换行。
+10. 图层 `pointer-events: none`，主题画布不截获输入；关闭面板＝场景暂停（沿用：设置面板打开即 `covered`）。
+
+## 10. 错误分类
+
+| 错误码 | 类别 | 面板动作 |
+|---|---|---|
+| `offline`、`not_found`、`timeout` | 离线 | 重试 |
+| `no_space` | 空间不足 | 重试 |
+| `integrity_failed`、`bad_signature`、`unknown_key`、`catalog_invalid`、`version_conflict`、`too_large`、`unsafe_redirect` | 校验失败 | 重试／重新下载 |
+| `unsupported_host_api`、`unsupported_format`、`expired_catalog`、`replayed_catalog` | 版本不支持 | 检查插件更新 |
+| `init_failed` | 初始化失败 | 重试 |
+| `revision_conflict` | 配置冲突 | 刷新 |
+| `busy` | — | 按钮禁用 |
+| `channel_unconfigured` | 未配置 | 提示升级插件 |
+| `unsupported_schema`、`corrupt_config` | 配置不可用 | 重置主题配置 |
+| `io_error`、`file_in_use` | 文件系统 | 重试 |
+| `no_previous` | — | 回滚按钮禁用 |
+| `invalid_request`、`unknown_theme`、`unknown_operation` | — | 不展示（诊断计数） |
+
+`detail` 里不得出现本机绝对路径、令牌或会话文本；路径只报相对数据根的部分。
+
+## 11. 安全不变量（审查清单）
+
+1. 下载字节只在隔离世界执行；主进程对下载内容只做字节级校验、解压、落盘与逐字拼装。
+2. 主进程不把任何下载字节交给 `require`／`vm.run*`／`eval`／`new Function`；语法校验只用 `vm.Script` 编译，不运行。
+3. 包内拿不到 `window.zcode`、`__zusagePluginRequests`、`require`／`process`／`module`；桥只认 §9.2 的消息类型，未知类型丢弃。
+4. 路径只由摘要、序号、锁摘要派生并经正则校验；请求里的任何字符串不进入文件路径。
+5. `theme-ready` 令牌一次性、绑定窗口与操作；窗口销毁、导航、取消后迟到回执一律无效。
+6. 每次载入重新核对对象字节与清单信封验签；不看 mtime、不信任锁文件自述。
+7. 信任文件占位态或 `test: true` 时下载通道关闭；`release_tool.py preflight` 拒绝测试信任根与占位地址。
+8. 主题代码不得 weakening 宿主 CSP、证书或签名校验（下载器自带的逐跳校验同样不得放宽）。
+
+## 12. 用例映射（cases.csv → 自动化测试）
+
+| 用例 | 测试 | 层 |
+|---|---|---|
+| T01 | `tests/theme-assets-ops.test.cjs`「干净根：无网络、无对象读取」；`tests/overlay-theme-center.test.cjs` 面板首开零请求 | 主进程／渲染端 |
+| T02 | `theme-assets-ops`「首次应用：下载缺失依赖、进度、首帧后仅提交一次」；`tests/inject-theme-delivery.test.cjs`「#32 试运行期间：窗口队列里的 theme- 请求 500 ms 内被取走并经原路进域回执」（失焦窗口的首帧回执） | 主进程／内核 |
+| T03 | `theme-assets-ops`「断网重启后应用：传输 0 字节」＋`theme-store.test.cjs` 持久化 | 主进程 |
+| T04 | `overlay-theme-center.test.cjs`「未安装时开关触发下载，未就绪不显示使用中」 | 渲染端 |
+| T05 | `theme-assets-ops`「下载中切回默认并送达迟到回执」 | 主进程 |
+| T06 | `theme-assets-ops`「双窗口共享下载，取消其一」 | 主进程 |
+| T07 | `theme-assets-ops`「下载中 revision 变化」 | 主进程 |
+| T08 | `theme-assets-ops`「窗口销毁／导航后无残留」＋`overlay-theme-session.test.cjs` 热重载解绑 | 两端 |
+| T09 | `theme-assets-ops`「离线首次失败保留原主题，重试成功」 | 主进程 |
+| T10 | `theme-assets-download.test.cjs`「超时、截断、重定向异常、有界重试」 | 主进程 |
+| T11 | `theme-assets-catalog.test.cjs`「篡改清单、未知密钥：不安装不执行」 | 主进程 |
+| T12 | `theme-assets-ops`「等长同 mtime 替换：冷加载拒绝并给修复」 | 主进程 |
+| T13 | `theme-assets-download.test.cjs`「错误摘要、超限解压、临时文件回收」 | 主进程 |
+| T14 | `theme-assets-catalog.test.cjs`「过期、回放、依赖环、缺包、API 不匹配」 | 主进程 |
+| T15 | `theme-assets-ops.test.cjs`「无空间、只读、文件占用」 | 主进程 |
+| T16 | `theme-assets-ops.test.cjs`「各边界中断后重启只选完整版本」 | 主进程 |
+| T17 | `theme-assets-ops.test.cjs`「只改雪场景：Pixi 不重下、同 PID 热换、设置保留」＋`test_theme_pkg.py` 两版本构建 | 主进程／Python |
+| T18 | `theme-assets-ops.test.cjs`「引擎异常、首帧超时、提交失败、条件回滚」；`tests/theme-pack-first-frame-gate.test.cjs`（回滚后实载实例首帧前忽略遮挡，#30）；`overlay-theme-session.test.cjs`「面板开着时实载实例重新载入（回滚后）首帧到达即补发 ui」（#31）；`tests/inject-theme-delivery.test.cjs` 的 #32 系列（试运行期间的定向取件：起、停、上限、在途收尾、原语门） | 主进程／包／渲染端／内核 |
+| T19 | `theme-assets-ops.test.cjs`「夹具主题共享 Pixi：删一方不破坏另一方与运行窗口」 | 主进程 |
+| T20 | `tests/theme-pack-scene-host.test.cjs`「T20：WebGL2 不可用时 Canvas2D 回落照常出首帧」；`tests/theme-engine-runtime.test.cjs`「fx-runtime 在 WebGL 失败时回落 Canvas2D」「contextlost 经 canvas DOM 事件接线」 | 包 |
+| T21 | `theme-geometry-contract`／`theme-plow-contact`（随包迁移）＋隔离实例几何取证 | 包／实机 |
+| T22 | `theme-pack-*` 交互用例族（随包迁移）＋基线画面逐项对照 | 包／实机 |
+| T23 | `overlay-theme-center.test.cjs`（深浅色、窄屏、键盘、进度、重试、取消、菜单）＋截图 | 渲染端／实机 |
+| T24 | 隔离实例 100 次切换采样脚本；`tests/theme-pack-layer-remount.test.cjs`＋`overlay-theme-session.test.cjs`「销毁会话先给图层打释放标记再摘除」（#33：快速切换下不残留空壳图层） | 实机／包／渲染端 |
+| T25 | `theme-assets-ops`「非法消息、任意路径、直接提交被拒」＋`overlay-theme-session.test.cjs` 桥校验＋隔离世界探针 | 两端／实机 |
+| T26 | `test_plugin_package.py`／`test_release_integration.py`（ZIP 无引擎与雪专属逻辑、清洁安装） | Python |
+| T27 | `test_theme_pkg.py`（临时签名两版本回读；生产构建拒绝测试信任根）；`test_release_integration.py` 在真仓库上要求 `release-inputs` 绿；`tests/inject-main-runtime.test.cjs`「按需交付：能力标记」钉仓库信任根为生产值（退回占位态即红） | Python／内核 |
+| T28 | 既有非主题套件＋`scripts/check_all.py --quick` | 全量 |
+| T29 | 隔离实例记录（首次下载、离线重启、热换、清理） | 实机 macOS |
+| T30 | 隔离实例记录 | 实机 Windows（无机器时记 BLOCKED） |
+| T31 | 隔离实例性能采样（帧时间 p95、内存、GPU 计数、首帧） | 实机 |
+| T32 | `test_release_integration.py`「主题标签不进插件更新列表」＋`test_theme_pkg.py`「主题构建不动插件版本」 | Python |
+
+## 13. 构建工具与登记变更
+
+### 13.1 `scripts/theme_pkg.py`（替代 `scripts/build_theme_engine.py`）
+
+| 子命令 | 作用 |
+|---|---|
+| `build --root . --out <dir> [--version id=v] [--no-backfill]` | 产出 `objects/<rawSha256>.br`（或 `.gz`）、`build-map.json`（源文件→包映射、各包 raw／compressed 字节与摘要）；回填静态目录 `bytes`（`--no-backfill` 跳过回填——只读构建用，测试对着真实仓库构建一律带它，工作树与构建结果是否同步由 `tests/test_theme_pkg.py` 显式断言，不再由测试悄悄改写工作树；勘误 2026-12-17 #26）；把入口包的 `var PKG_VERSION` 盖成本次版本（声明缺失或多于一处即 `entry_version_mismatch`，勘误 2026-12-17） |
+| `catalog --root . --sequence N --channel stable --out catalog.json` | 生成清单原始字节（只用 `build` 的产物） |
+| `keygen --out <仓库外目录>` | 生成 Ed25519 私钥（0600）并打印公钥；私钥不得落进仓库、证据目录或主包 |
+| `sign --catalog catalog.json --key key.pem --key-id <id> --out catalog.env.json` | 生成信封 |
+| `verify --envelope catalog.env.json --trust theme-trust.cjs [--now iso]` | 按 §4.2／§4.4 校验；退出码 0／1／2 |
+| `dry-run --release-dir <dir> --trust …` | 模拟客户端：验签、逐对象核对摘要与解压结果、依赖闭包；打印发布命令清单但不执行 |
+| `resident --root . --out resident.json` | 生成 §14 的四桶 |
+| `release-inputs --root .` | 供 `release_tool.py preflight` 调用：拒绝占位／测试信任根、非 https 源、主包里的主题包产物或 `theme-engine.js` |
+| `dev-trust --out <仓库外路径> --catalog-url … --objects-url …` | 生成 `test: true` 的开发信任文件 |
+| `rebuild-pixi-iife` | 原 `build_theme_engine.py --rebuild-pixi-iife`（esbuild 0.28.2，校验 SHA256SUMS） |
+| `check --root .` | 构建可复现、vendor 摘要、静态目录对账 |
+
+构建产物目录 `dist/theme/` 不进主包、不进 ZIP、默认被 `.gitignore` 忽略。
+
+### 13.2 登记变更（删除 `theme-engine.js`，新增 `theme-trust.cjs`）
+
+- 删除：`release_tool.py` SYNC_FILES 与 preflight 现建核对、`sync_plugin.py` FILES、`install.py` RUNTIME_FILES、`overlay_install.py` RUNTIME_FILES、
+  `release_unpack.py` PLUGIN_FILES、两份 `plugin.json` 的 `theme-engine.js`、`inject-main.cjs` 七处、`scripts/check_all.py` SYNTAX_TARGETS、
+  `scripts/deploy_hot.py` RENDERER_FILES、`THIRD_PARTY_NOTICES.md` 对应条目改为「随主题包分发」。
+- 新增运行目录文件 `theme-trust.cjs`：进上述全部分发清单与 `LOADER_TRACKED`。
+- `sync_plugin.py` 的构建器清单：`build_theme_engine.py` 换成 `theme_pkg.py`（`--check` 只做一致性，不产出主包文件）。
+- `release_tool.py preflight` 新增 `theme_release_inputs` 检查；`release_unpack.py` 白名单同步。
+- mobile 油猴脚本继续排除 `05-theme` 前缀分片。
+
+## 14. `resident.json` 与体积口径
+
+`{"overlay": <B>, "store": <B>, "assets": <B>, "ui": <B>}`，总和 ≤ 137000 B，由 `theme_pkg.py resident` 生成：
+
+| 桶 | 计入内容 | 口径 |
+|---|---|---|
+| overlay | `src/overlay/05-theme-*.js` 全部残留分片 | 逐分片去注释后的 UTF-8 字节精确求和；再用「排除 `05-theme` 对照构建」的产物字节差交叉验证，误差记录在生成日志 |
+| store | `theme-store.cjs`、`theme-contract.cjs`、`theme-json.cjs`、`theme-store-worker.py` | 运行目录文件字节 |
+| assets | `domain-theme.cjs`、`theme-trust.cjs` | 运行目录文件字节；`domain-theme.cjs` 源在 `src/`，运行副本由 `scripts/build_theme.py` 去注释生成（与存储族同口径） |
+| ui | 静态缩略图 data URL 常量＋`06-instance-dom-and-styles.js` 里 `/* zu-theme-css-begin */ … /* zu-theme-css-end */` 标记之间的样式＋跨分片接线（**本次新增**的接线行，以 `/* zu-theme-wire */` 标记为准：`01` 子弹窗名单登记 ⋯ 菜单、`06` 关面板停中心、`09` 开面板建中心） | 生产变换后字节；接线行按标记行计 |
+
+跨模块代码只计一次：外部冲突探测 `05-theme-external.js` 同时进 overlay 与包，只计 overlay；宿主几何网关不进 overlay。接线行按真值计——非主题分片里带 `/* zu-theme-wire */` 标记的行（去注释后字节）进 ui 桶；新增接线必须单独成行并带标记，不混进既有常量定义行（混进去又不带标记＝漏计；勘误 2026-12-17 #26）。各分片里早于本次的主题钩子行属基线存量、不在本次增量口径内（VERIFY「新增跨模块代码计入且只计一次」）；主进程接线（`inject-main.cjs`／`plugin-updater.cjs` 主题相关行）在日志里留痕，相对基线净减，不另计。构建映射 `build-map.json` 证明 `src/theme-engine/`、`src/theme-pack/` 没有任何文件进 `overlay.js`。
+
+## 15. 已知限制与未做项（P5 复审后，2026-12-17）
+
+以下各项都先复现、评估后判定不在本次修复（性能 P3 或属可接受设计），如实列出，后续版本再议：
+
+1. `list()`／`accept` 每次全量扫描对象目录与锁文件（首装、二次清单、目录请求都走）：对象数是个位数到十几，现阶段可接受；主题数上去之前应改为目录摘要缓存。
+2. 面板 `hostBlocked()` 每次 sync 读一次布局（外部冲突探测）：只在面板打开期间发生，P3。
+3. 对象文件损坏按「缺失」处理：重新下载时直接覆盖损坏对象，不留取证副本（自修复优先于取证）。
+4. 占位信任根下跳过盘上信封的复验：只发生在占位态（渠道未开），生产构建 `release-inputs` 拒绝占位根。
+5. 窗口载入账本按锁摘要登记（`cast()`）：同主题更新提交时，旧摘要的记账随文档换锁被清掉，新实例经 `theme-load` 重新登记；收到快照前仍在跑旧实例的窗口，其对象由文档的 `previous` 锚定，这期间 GC 不会回收。账本不按窗口逐个核对「旧实例是否已换掉」，依赖 `previous` 这条锚点。
+6. 桥的随机数对主世界脚本可见：两个世界共享 DOM，`postMessage` 可被主世界监听。包不因此获得任何特权——包→Core 的消息只经 Core 校验后转为受校验的 `pluginRequest`，Core→包的消息只来自会话。
+7. `chain()` 校验与 `bootScript` 交付之间存在 TOCTOU 窗口：交付时按摘要名重读对象文件、不再次核对内容。利用它需要在本机以同一用户身份、在毫秒级窗口内改写数据目录里的对象——等同已被攻陷的本地会话（此时插件本体同样可被替换），故不单独设防；后续可在交付前对读入字节复核 sha256（约 2 ms）彻底关窗。
+8. 进程被 SIGKILL 时 store 根下的临时文件（`*.part` 之外的事务临时文件）没有清理入口，每次被杀最多遗留一个；对象层的 `.part` 在启动时回收。
+9. 面板 P3：下载中没有独立「取消」按钮（关总开关即取消本窗口对该主题的操作；`theme-list` 的 `cancellable` 只对发起窗口为真）；「使用中 · 可更新」没有主按钮（⋯ 菜单里有「更新并应用」）；旧面板两条已发布提示未保留；原生卡片的强调边框恒在；状态行与按钮都写「使用中」；缩略图只有深色场景一张。
+10. 未在真实环境验证的项：Windows（长路径、文件锁、首次下载、离线重启、热换、清理）；生产发布源的端到端真实下载——信任根与发布源已于 2026-12-17 配置为生产值，但两个滚动标签尚未首发，GitHub 真实网络下的清单拉取、对象下载与 302 跳转校验未实测（隔离实例的下载链是用 `test: true` 开发信任文件对本地 https 源验的）。失焦窗口里试运行被误报失败（5 s 一拍取不完 `theme-ready`）已在隔离实例复现并修复（勘误 #32）；修复后在最终构建上失焦状态重复应用 10/10，内核取走请求后约 0.1 s 到「使用中」（证据目录 P6-32，前后各有一次请求节拍的直接量测），生产宿主上尚未目视。
+11. 失焦窗口里主题请求仍要等请求通道的下一拍（规则 28 既有设计，本次不改）：窗口可见但未聚焦时内核 5 s 才取一次请求，实测排队的主题请求等 3.9–4.0 s 才被取走；刚打开设置面板时面板自己的十几条请求排在前面（每拍取 8 条），头一下操作实测等过 15–23 s——期间卡片显示「正在应用」，不出错、不丢请求。真机上点击本身就让窗口聚焦（回到 1 s 一拍），只有「点完立刻切走」才会碰到；#32 修的是试运行开始之后那一段。取证时别用 `document.hasFocus()` 判断窗口是否失焦（CDP 重载后它恒报 true），看 System Events 的 `AXFocused`，或直接量请求节拍。

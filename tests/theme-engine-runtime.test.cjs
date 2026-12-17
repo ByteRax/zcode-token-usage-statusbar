@@ -51,21 +51,6 @@ function makeMockHost() {
   };
 }
 
-test("theme-engine built IIFE loads cleanly and exposes PixiJS v8 + runtime factories", () => {
-  const src = fs.readFileSync(path.join(ROOT, "theme-engine.js"), "utf8");
-  const ctx = { window: {}, document: { createElement: () => ({ getContext: () => null, style: {} }) }, navigator: { userAgent: "node" }, console };
-  ctx.self = ctx.window; ctx.globalThis = ctx;
-  vm.createContext(ctx);
-  vm.runInContext(src, ctx);
-  assert.equal(typeof ctx.window.RaxPixi, "object");
-  assert.equal(typeof ctx.window.RaxPixi.Application, "function");
-  assert.equal(typeof ctx.window.RaxPixi.CanvasSource, "function");
-  assert.equal(typeof ctx.window.RaxThemeEngine.createThemeFxRuntime, "function");
-  assert.equal(typeof ctx.window.RaxThemeEngine.createSnowTaleScene, "function");
-  assert.equal(typeof ctx.window.RaxThemeEngine.createShaderLayer, "function");
-  assert.equal(typeof ctx.window.RaxThemeEngine.createSurfaceRegistry, "function");
-});
-
 test("fx-clock enforces single rAF, fixed-step simulation, bounded catch-up and zero leak on dispose", () => {
   const ctx = loadEngine();
   const h = makeMockHost();
@@ -154,7 +139,7 @@ test("surface registry caches surfaces without layout reads and identifies ledge
 test("SnowTale reward chain enforces per-wave cap 3, total cap 9, 0.65s overflow burst and 4-kind blind-box prizes", () => {
   const ctx = { console, Math, JSON, Object, Array, Number, String, Set, Map, Float64Array, TypeError };
   vm.createContext(ctx);
-  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/overlay/05-theme-snow-physics.js"), "utf8"), ctx);
+  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/10-snow-physics.js"), "utf8"), ctx);
   let seed = 7;
   const rng = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
   const sim = ctx.zuSnowCreateSimulation({ width: 1000, height: 600, maxDepth: 24, rng, buddies: true,
@@ -221,7 +206,7 @@ test("Pixi renderer disables autoStart ticker and cleans up if disposed mid-init
 test("dockSnow, sleighRelease, bell, blizzard burst and hung-gift growth without legacy 15s wipe all work end to end", () => {
   const ctx = { console, Math, JSON, Object, Array, Number, String, Set, Map, Float64Array, TypeError };
   vm.createContext(ctx);
-  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/overlay/05-theme-snow-physics.js"), "utf8"), ctx);
+  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/10-snow-physics.js"), "utf8"), ctx);
   let seed = 13, bellCount = 0;
   const rng = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
   const sim = ctx.zuSnowCreateSimulation({ width: 1000, height: 600, maxDepth: 24, rng, buddies: true, dockSnow: false, cornerSnow: true,

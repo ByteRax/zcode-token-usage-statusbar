@@ -4,12 +4,12 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const context = vm.createContext({ ZU_DEBUG: [], ZU_TOKENS: { color: { "c-danger": { fallback: "#ff5c5c" }, "c-success": { fallback: "#46bf72" } },
-  scene: { "env-frost": "#bcd8e8", "env-snow-crystal": "#e9f5f9", "env-sun": "#f6b73c", "env-sun-dawn": "#f6d5aa",
-    "env-sun-dusk": "#f4b17d", "env-cloud": "#8699ad", "env-cloud-storm": "#455670", "env-rain": "#7aa7d9", "env-leaf": "#8fae7e" } } });
-for (const name of ["05-theme-core.js", "05-theme-config.js", "05-theme-runtime.js", "05-theme-snow-physics.js", "05-theme-render.js", "05-theme-snow-pack.js"]) {
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay", name), "utf8"), context);
-}
+const pack = require("./helpers/theme-pack-load.cjs");
+const context = pack.loadFragments(["02-core", "01-config", "03-runtime", "10-snow-physics", "11-render", "15-snow-pack"], {
+  ZU_DEBUG: [], PIXI: { Application: class { async init() { throw new Error("no webgl in fixture"); } } }, FX: null,
+  ZU_TOKENS: { color: { "c-danger": { fallback: "#ff5c5c" }, "c-success": { fallback: "#46bf72" } },
+    scene: { "env-frost": "#bcd8e8", "env-snow-crystal": "#e9f5f9", "env-sun": "#f6b73c", "env-sun-dawn": "#f6d5aa",
+      "env-sun-dusk": "#f4b17d", "env-cloud": "#8699ad", "env-cloud-storm": "#455670", "env-rain": "#7aa7d9", "env-leaf": "#8fae7e" } } });
 function setup(options = {}) {
   function target() { const events = new Map(); return { events, addEventListener(name, fn) { events.set(name, fn); }, removeEventListener(name) { events.delete(name); } }; }
   const root = { children: [], appendChild(node) { this.children.push(node); node.parent = this; } };
@@ -31,7 +31,7 @@ function setup(options = {}) {
   const host = { hostId: "zcode", visible: true, focused: true, busy: false, reduceMotion: false, appearance: "dark",
     viewport: { width: 200, height: 100 }, surfaces: [{ id: "a", epoch: 1, rect: { x: 0, y: 0, width: 200, height: 100 } }],
     capabilities: provider.manifest.capabilities.slice(), channels: ["foreground", "interaction"] };
-  const settings = context.zuThemeConfigContract().defaults().packSettings["builtin.snowtale"];
+  const settings = context.zuSnowSettingsContract().defaults();
   return { root, doc, win, frames, runtime, broker, host, settings, get arcs() { return arcs; } };
 }
 
@@ -41,7 +41,7 @@ test("resize releases the old renderer and reprojects real snow only across matc
   t.after(() => { context.zuSnowCreateSimulation = original; });
   const f = setup(), surface = f.host.surfaces[0];
   surface.sourceId = "timeline.7"; surface.id = "timeline.7:0,0,200,100";
-  const config = { revision: 1, activeThemeId: "builtin.snowtale", settings: f.settings };
+  const config = { revision: 1, activeThemeId: "snowtale", settings: f.settings };
   assert.ok((await f.runtime.reconcile(config, f.host)).ok);
   const first = scenes[0], canvas = f.root.children[0];
   for (let i = 0; i < 240; i++) first.advance(1 / 60);
@@ -70,8 +70,8 @@ test("resize releases the old renderer and reprojects real snow only across matc
 test("missing actor bridge and audio do not block snow, but missing particles must fail closed", async () => {
   let reads = 0;
   const f = setup({ listenActors() { reads++; } });
-  f.host.capabilities = f.host.capabilities.filter(name => name !== "sound");
-  const config = { revision: 1, activeThemeId: "builtin.snowtale", settings: { ...f.settings } };
+  f.host.capabilities = f.host.capabilities.filter(name => name !== "audio");
+  const config = { revision: 1, activeThemeId: "snowtale", settings: { ...f.settings } };
   assert.ok((await f.runtime.reconcile(config, f.host)).ok);
   assert.equal(f.root.children.length, 1); assert.equal(f.frames.size, 1); assert.equal(reads, 0);
   f.host.capabilities = f.host.capabilities.filter(name => name !== "particles");
@@ -81,17 +81,17 @@ test("missing actor bridge and audio do not block snow, but missing particles mu
 
 test("SnowTale animation ignores the host reduced-motion preference but still honors eco", async () => {
   const f = setup(); f.host.reduceMotion = true;
-  assert.ok((await f.runtime.reconcile({ revision: 1, activeThemeId: "builtin.snowtale", settings: f.settings }, f.host)).ok);
+  assert.ok((await f.runtime.reconcile({ revision: 1, activeThemeId: "snowtale", settings: f.settings }, f.host)).ok);
   assert.equal(f.frames.size, 1);
   f.runtime.shutdown(); assert.equal(f.frames.size, 0);
   const eco = setup(); eco.host.reduceMotion = true;
-  assert.ok((await eco.runtime.reconcile({ revision: 1, activeThemeId: "builtin.snowtale", settings: eco.settings, runtime: { quality: "eco" } }, eco.host)).ok);
+  assert.ok((await eco.runtime.reconcile({ revision: 1, activeThemeId: "snowtale", settings: eco.settings, runtime: { quality: "eco" } }, eco.host)).ok);
   assert.equal(eco.frames.size, 0); eco.runtime.shutdown();
 });
 
 test("snow provider mounts one static eco canvas and returns both leases on shutdown", async () => {
   const f = setup();
-  const result = await f.runtime.reconcile({ revision: 1, activeThemeId: "builtin.snowtale", settings: f.settings, runtime: { quality: "eco" } }, f.host);
+  const result = await f.runtime.reconcile({ revision: 1, activeThemeId: "snowtale", settings: f.settings, runtime: { quality: "eco" } }, f.host);
   assert.equal(result.ok, true);
   assert.equal(f.root.children.length, 1);
   assert.equal(f.frames.size, 0);
@@ -112,7 +112,7 @@ test("snow provider mounts one static eco canvas and returns both leases on shut
 test("long-frame degradation releases interaction and does not report ready on an identical update", async () => {
   let clock = 0;
   const f = setup({ now: () => { clock += 60; return clock; } });
-  const config = { revision: 1, activeThemeId: "builtin.snowtale", settings: f.settings };
+  const config = { revision: 1, activeThemeId: "snowtale", settings: f.settings };
   assert.equal((await f.runtime.reconcile(config, f.host)).ok, true);
   const originalCanvas = f.root.children[0];
   assert.equal((await f.runtime.reconcile(config, f.host)).ok, true);
@@ -134,7 +134,7 @@ test("long-frame degradation releases interaction and does not report ready on a
 
 test("budget cooldown remount stays static without interaction lease until recovery", async () => {
   const sample = setup({});
-  const config = { revision: 1, activeThemeId: "builtin.snowtale", settings: { ...sample.settings } };
+  const config = { revision: 1, activeThemeId: "snowtale", settings: { ...sample.settings } };
   const limited = { ...sample.host, budgetLimited: true, reduceMotion: true };
   assert.ok((await sample.runtime.reconcile(config, limited)).ok);
   assert.equal(sample.frames.size, 0);
@@ -148,7 +148,7 @@ test("budget cooldown remount stays static without interaction lease until recov
 
 test("snow renderer pagehide revokes the active scene and both leases while blur keeps playing", async () => {
   const f = setup();
-  assert.equal((await f.runtime.reconcile({ revision: 1, activeThemeId: "builtin.snowtale", settings: f.settings }, f.host)).ok, true);
+  assert.equal((await f.runtime.reconcile({ revision: 1, activeThemeId: "snowtale", settings: f.settings }, f.host)).ok, true);
   assert.equal(f.frames.size, 1);
   assert.equal(f.win.events.has("blur"), false, "blur must not tear down active scene");
   f.win.events.get("pagehide")();
@@ -159,35 +159,39 @@ test("snow renderer pagehide revokes the active scene and both leases while blur
   assert.equal(f.broker.acquire("interaction", "other", 7).ok, true);
 });
 
-test("the real zcode host satisfies every SnowTale capability so Apply is never disabled", () => {
-  /* Regression: a removed capability (garland, optional-pc4) left behind in the manifest or the
-   * host list made registry.resolve fail the WHOLE pack with "unsupported_capability", which
-   * disabled the Apply button and the master switch for the entire theme. */
+test("the generic gate plus the pack-declared scene capabilities satisfy every SnowTale capability", () => {
+  /* 规格拆分后网关只报 dom/canvas2d(+audio)；registry 的「manifest ⊆ host」检查由 07-document
+   * 的能力并组（gate ∪ manifest）保持语义。这里钉住两侧清单与并组后的可解析性。 */
   const provider = context.zuThemeSnowProvider({ document: { visibilityState: "visible" }, window: {}, root: { children: [] },
     rng: () => 0.5, now: () => 0, isCurrent: () => true });
   const registry = context.zuThemeRegistry();
   assert.equal(registry.register(provider).ok, true); registry.freeze();
-  const hostSource = fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-host.js"), "utf8");
-  const match = hostSource.match(/capabilities:\s*\[([^\]]*)\]\.concat\(/);
-  assert.ok(match, "host capability list must stay discoverable");
+  const gateText = pack.gateSource();
+  const match = gateText.match(/capabilities:\s*\[([^\]]*)\]/);
+  assert.ok(match, "gate capability list must stay discoverable");
   const declared = match[1].split(",").map(s => s.trim().replace(/^"|"$/g, "")).filter(Boolean);
-  const hostCaps = declared.concat("sound");   // AudioContext is present in the real renderer
-  const result = registry.resolve("builtin.snowtale", { hostId: "zcode", channels: ["foreground", "interaction"], capabilities: hostCaps });
-  assert.equal(result.ok, true, `SnowTale must resolve against the real host capabilities; got ${result.reason}`);
-  const missing = provider.manifest.capabilities.filter(cap => hostCaps.indexOf(cap) < 0 && provider.optionalCapabilities.indexOf(cap) < 0);
-  assert.equal(JSON.stringify(missing), "[]", "every manifest capability is either hosted or explicitly optional");
-  /* Removed capabilities must not creep back in (user request: no garland, no optional-pc4). An extra
-   * host entry resolves fine, so "resolve ok" alone cannot catch it — pin both lists exactly. */
-  assert.equal(JSON.stringify(declared), JSON.stringify(["particles", "accumulation", "snowballs", "snowmen", "plow", "trees", "sleigh", "gifts", "meteors"]), "host capability list is exactly the shipped set");
-  assert.equal(JSON.stringify(provider.manifest.capabilities), JSON.stringify(["particles", "accumulation", "snowballs", "snowmen", "plow", "trees", "sleigh", "gifts", "meteors", "sound"]), "manifest capabilities are exactly the shipped set");
-  assert.equal(JSON.stringify(provider.optionalCapabilities), JSON.stringify(["sound"]));
+  assert.equal(JSON.stringify(declared), JSON.stringify(["dom", "canvas2d"]), "gate reports exactly the generic capability set");
+  const gateCaps = declared.concat("audio");   // AudioContext is present in the real renderer
+  assert.equal(JSON.stringify(provider.manifest.capabilities), JSON.stringify(["particles", "accumulation", "snowballs", "snowmen", "plow", "trees", "sleigh", "gifts", "meteors", "audio"]), "manifest capabilities are exactly the shipped set (audio, not sound)");
+  assert.equal(JSON.stringify(provider.optionalCapabilities), JSON.stringify(["audio"]));
+  const composed = gateCaps.concat(provider.manifest.capabilities);
+  const result = registry.resolve("snowtale", { hostId: "zcode", channels: ["foreground", "interaction"], capabilities: composed });
+  assert.equal(result.ok, true, `SnowTale must resolve against the composed capability set; got ${result.reason}`);
+  /* 可选能力缺失只降级不拒绝：网关无 audio 时 resolve 仍通过，铃铛在 provider.mount 内降级。 */
+  const withoutAudio = registry.resolve("snowtale", { hostId: "zcode", channels: ["foreground", "interaction"], capabilities: declared.concat(provider.manifest.capabilities) });
+  assert.equal(withoutAudio.ok, true, "missing optional audio must not fail resolve");
+  /* 已移除的能力（garland/optional-pc4）不得回潮：清单必须是精确集合，多出的 host 项无害但清单多一项即失败。 */
+  const extra = registry.resolve("snowtale", { hostId: "zcode", channels: ["foreground", "interaction"], capabilities: composed.concat("garland") });
+  assert.equal(extra.ok, true, "an extra host entry still resolves; the manifest list is the pin");
+  const bloated = { ...provider.manifest, capabilities: provider.manifest.capabilities.concat("garland") };
+  assert.equal(registry.register({ manifest: bloated, validateSettings: () => true, create: () => ({}) }).ok, false, "manifest capability list must stay exactly the shipped set");
 });
 
 /* WDA-273（每日巡检 2026-12-16）：真实接线——同一配置下宿主几何变了（滚动），reconcile 走 provider.updateHost 热迁移，
  * 手柄按新矩形原地重建、场景不重挂；宿主没变的 reconcile 不丢手柄、也不无谓重建；只有宿主根失联（不带原因的
  * 失效通知）才真正销毁。以前 document 层对滚动也发失效通知、输入层 dispose 后无法重挂：首次滚动后 ❄ 与场景菜单永久消失。 */
 test("WDA-273: a host-only reconcile moves the handles to the new rects without remounting; an unchanged host keeps them", async t => {
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-snow-input.js"), "utf8"), context);
+  vm.runInContext(pack.fragmentSource("14-snow-input.js"), context);
   const original = context.zuSnowCreateSimulation, scenes = [];
   context.zuSnowCreateSimulation = options => { const scene = original(options); scenes.push(scene); return scene; };
   t.after(() => { context.zuSnowCreateSimulation = original; });
@@ -195,7 +199,7 @@ test("WDA-273: a host-only reconcile moves the handles to the new rects without 
   const f = setup({ enableInteraction: true, subscribeInteractionInvalidation(fn) { invalidate = fn; return () => { invalidate = null; }; } });
   const surface = f.host.surfaces[0];
   surface.sourceId = "timeline.7"; surface.id = "timeline.7:0,0,200,100";
-  const config = { revision: 1, activeThemeId: "builtin.snowtale", settings: f.settings };
+  const config = { revision: 1, activeThemeId: "snowtale", settings: f.settings };
   assert.ok((await f.runtime.reconcile(config, f.host)).ok);
   assert.equal(typeof invalidate, "function", "交互层挂上并订阅了失效通知");
   const handles = () => f.root.children.filter(node => typeof node.getAttribute("data-zu-theme-snow-handle") === "string");

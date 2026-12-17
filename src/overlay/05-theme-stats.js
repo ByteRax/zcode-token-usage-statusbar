@@ -1,100 +1,13 @@
-function zuThemeStatsQueue(client, cryptoApi, clock, timers) {
-  var queuedDay = null, backlog = [], draining = false;   /* R1a-06：attempted 死变量已清（A06-02 去 firstAttempt 门后仅写不读） */
-  var source = null, sequence = 0, pending = null, sending = false, failed = false, queued = empty(), waiting = [];
-  /* Dual threshold (count + time): entertainment stats must not spawn a store transaction per
-   * 64 flakes under dense snowfall. Batches go out at STATS_FLUSH_COUNT records or after
-   * STATS_FLUSH_MS with unsaved data; rare special events still flush immediately. */
-  var STATS_FLUSH_COUNT = 256, STATS_FLUSH_MS = 30000, STATS_RECEIPT_TIMEOUT_MS = 60000;
-  var setTimer = timers && typeof timers.setTimeout === "function" ? timers.setTimeout : null;
-  var clearTimer = timers && typeof timers.clearTimeout === "function" ? timers.clearTimeout : null;
-  var tickTimer = null;
-  function empty() { return { landedFlakes: 0, snowmenBuilt: 0, cleansCompleted: 0 }; }
-  function count() { return queued.landedFlakes + queued.snowmenBuilt + queued.cleansCompleted; }
-  function armTick() {
-    if (!setTimer || tickTimer !== null) return;
-    /* 复审 E1：到期失败后数据停在 pending/backlog——tick 必须对「任何未保存状态」保持武装，
-     * 否则首次 io_error 之后队列再无事件，120 秒内没有同批次恢复机会。 */
-    if (!count() && !pending && !backlog.length) return;
-    tickTimer = setTimer(function () {
-      tickTimer = null;
-      if (count() > 0 || pending || backlog.length) flush();
-    }, STATS_FLUSH_MS);
-  }
-  function disarmTick() {
-    if (tickTimer !== null && clearTimer) { try { clearTimer(tickTimer); } catch (error) { } tickTimer = null; }
-  }
-  function finish(ok) {
-    var callbacks = waiting; waiting = [];
-    if (!count() && !pending && !backlog.length) disarmTick();
-    else armTick();   /* 失败收尾（pending/backlog 残留）同样 re-arm：有界恢复窗口 */
-    callbacks.forEach(function (callback) { try { callback(ok); } catch (error) { } });
-  }
-  function flush(done) {
-    if (done) waiting.push(done);
-    draining = true;
-    if (sending) return;
-    if (!pending && !backlog.length && !count()) { draining = false; disarmTick(); finish(true); return; }
-    try {
-      if (!source) source = Array.from(cryptoApi.getRandomValues(new Uint8Array(16)), function (byte) { return byte.toString(16).padStart(2, "0"); }).join("");
-      if (!pending && backlog.length) {
-        var previous = backlog.shift();
-        pending = { source: source, seq: ++sequence, day: previous.day, delta: previous.delta };
-      }
-      if (!pending) { pending = { source: source, seq: ++sequence, day: queuedDay, delta: queued }; queued = empty(); }
-      draining = count() > 0;
-      sending = true;
-      /* 2.1 R1b-01（第三种楔死形态：回执丢失型）：传输层回调表（32 FIFO，1Hz 每拍拉 8 条）在
-       * 请求在途期间积压满即逐出回调——done 永不到达，sending 永真、tick 不再重发、query 永挂。
-       * 回执看门狗（60s＝远大于正常 spawn 往返）超时按 io_error 语义上浮，走既有退避/重 Pin
-       * 路径；迟到回执被 answered 门先到先算，双达不再二次进状态机。 */
-      var watchdog = null, answered = false;
-      if (setTimer) watchdog = setTimer(function () {
-        watchdog = null;
-        if (answered || !sending) return;
-        answered = true;
-        sending = false; failed = true;
-        finish(false);
-      }, STATS_RECEIPT_TIMEOUT_MS);
-      client.stats("add", pending, function (result) {
-        if (answered) return;   // 看门狗已裁决：迟到回执不再进状态机（pending 已按失败退避）
-        answered = true;
-        if (watchdog !== null && clearTimer) { try { clearTimer(watchdog); } catch (e) { } watchdog = null; }
-        sending = false; failed = !result || !result.ok;
-        if (failed) {
-          /* 2.1 A06-02：expired_source 是服务端「身份过期」的明确语义，与是否首投无关——
-           * 首投瞬时失败（io_error）后 attempted 不复位，旧 firstAttempt 门会把这个唯一
-           * 的自愈出口永久闩死（clear 后管线楔死，exp1 场景 A）。保留 seq>1 门：seq=1 批
-           * 的重 Pin 走 client 层 admission 删除（A06-01）。 */
-          if (result && result.error === "expired_source" && pending.seq > 1) {
-            backlog.unshift({ day: pending.day, delta: pending.delta });
-            pending = source = null; sequence = 0;
-          }
-          finish(false); return;
-        }
-        pending = null;
-        if (backlog.length || (count() && (draining || waiting.length || count() >= STATS_FLUSH_COUNT))) flush(); else finish(true);
-      });
-    } catch (error) { sending = false; failed = true; finish(false); }
-  }
-  function record(metric) {
-    if (!Object.prototype.hasOwnProperty.call(queued, metric)) return;
-    var now = clock ? clock() : new Date();
-    var day = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
-    if ((queuedDay !== day || queued[metric] >= 1000000) && count()) {
-      backlog.push({ day: queuedDay, delta: queued });
-      queued = empty(); flush();
-    }
-    queuedDay = day;
-    queued[metric]++;
-    if (count() >= STATS_FLUSH_COUNT) flush();
-    else if (metric !== "landedFlakes") flush();
-    else armTick();
-  }
-  function query(clear, done) {
-    flush(function (ok) {
-      if (!ok) { done({ ok: false, error: "unsaved" }); return; }
-      client.stats(clear ? "clear" : "get", clear, done);
-    });
-  }
-  return { record: record, flush: flush, query: query, unsaved: function () { return failed || !!pending || backlog.length > 0 || count() > 0; } };
-}
+/* 05-theme-stats.js —— 场景统计队列（§9.3，Core 常驻）。包报原始增量，Core 去抖落盘：
+ * 双阈值（计数 256 或 30 秒 tick）、60 秒回执看门狗、跨日拆批、expired_source 重置重新准入；
+ * 包只报 +1：高频指标 landedFlakes 走 30 秒 tick，罕见事件（堆雪人／铲雪完成）即时落盘（沿用旧队列纪律）。 */
+ function zuThemeStatsQueue(client, cryptoApi, clock, timers) { var day = null, backlog = [], drain = false, src = null, seq = 0, pen = null, sending = false, failed = false, q = {}, wait = []; var COUNT = 256, MS = 30000, TIMEOUT = 60000, st = timers || {}, tick = null; function total() { var t = 0, k; for (k in q) t += q[k]; return t; } function arm() { if (!st.setTimeout || tick !== null || (!total() && !pen && !backlog.length)) return; tick = st.setTimeout(function () { tick = null; if (total() > 0 || pen || backlog.length) flush(); }, MS); } function settle(ok) { var list = wait; wait = []; if (!total() && !pen && !backlog.length) { if (tick !== null && st.clearTimeout) { try { st.clearTimeout(tick); } catch (e) { } tick = null; } } else arm();   /* 失败收尾（pen/backlog 残留）同样 re-arm：有界恢复窗口 */
+ list.forEach(function (cb) { try { cb(ok); } catch (e) { } }); } function flush(done) { if (done) wait.push(done); drain = true; if (sending) return; if (!pen && !backlog.length && !total()) { drain = false; settle(true); return; } try { if (!src) src = Array.from(cryptoApi.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join(""); if (!pen && backlog.length) { var prev = backlog.shift(); pen = { source: src, seq: ++seq, day: prev.day, delta: prev.delta }; } if (!pen) { pen = { source: src, seq: ++seq, day: day, delta: q }; q = {}; } drain = total() > 0; sending = true;
+ /* 回执看门狗：传输层回调表（32 FIFO）满时回调被逐出——done 永不到达即永挂。
+       * 60s 无回执按 io_error 语义上浮；迟到回执被 answered 门先到先算（双达安全）。 */
+ var answered = false, dog = st.setTimeout ? st.setTimeout(function () { if (answered || !sending) return; answered = true; sending = false; failed = true; settle(false); }, TIMEOUT) : null; client.stats("add", pen, function (result) { if (answered) return;   /* 看门狗已裁决：迟到回执不再进状态机 */
+ answered = true; if (dog !== null && st.clearTimeout) { try { st.clearTimeout(dog); } catch (e) { } } sending = false; failed = !result || !result.ok; if (failed) {
+ /* expired_source＝服务端身份过期：seq>1 批退回 backlog 并重置序列（清空后重新准入）；
+           * seq=1 批的重 Pin 走 client 层 admission 删除。 */
+ if (result && result.error === "expired_source" && pen.seq > 1) { backlog.unshift({ day: pen.day, delta: pen.delta }); pen = src = null; seq = 0; } settle(false); return; } pen = null; if (backlog.length || (total() && (drain || wait.length || total() >= COUNT))) flush(); else settle(true); }); } catch (error) { sending = false; failed = true; settle(false); } } function record(metric, value) { if (typeof metric !== "string" || !/^[a-z][A-Za-z0-9]{0,31}$/.test(metric)) return; var amount = 1; if (value !== undefined) { if (!Number.isSafeInteger(value) || value < 1) return;   /* 非法增量拒绝（会话层已过滤，双道防线） */
+ amount = value; } var now = clock ? clock() : new Date(); var today = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-"); if ((day !== today || total() + amount >= 1000000) && total()) { backlog.push({ day: day, delta: q }); q = {}; flush(); } day = today; q[metric] = (q[metric] || 0) + amount; if (total() >= COUNT) flush(); else if (metric === "landedFlakes") arm(); else flush(); } function query(clear, done) { flush(function (ok) { if (!ok) { done({ ok: false, error: "unsaved" }); return; } client.stats(clear ? "clear" : "get", clear, done); }); } return { record: record, flush: flush, query: query, unsaved: () => failed || !!pen || backlog.length > 0 || total() > 0 }; }

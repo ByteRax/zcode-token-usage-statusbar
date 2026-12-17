@@ -3434,6 +3434,8 @@
    * 顶层零 DOM 副作用：首次打开桌面设置窗时才创建遮罩节点。 */
   /* v704 追加 .zu-ep-model-list：增强模型候选下拉开着时面板 Esc 让位（只关菜单不关面板），关闭时不可见不占用 */
   var ZU_SET_CHILD_MODAL_SEL = ".zu-arc-logdlg,.zu-compact-dlg,.zu-mp-ov,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-pico-ov,.zusage-enhance-full,.zu-ep-model-list";
+  /* 主题 ⋯ 菜单（05-theme-center.js）：开着时设置窗的 Escape 与焦点圈让位，由中心全权处理。登记单独成行并带接线标记——常驻体积按标记行计（规格 §14）。 */
+  ZU_SET_CHILD_MODAL_SEL += ",.zu-theme-menu"; /* zu-theme-wire */
   var ZU_SET_OWN_DIALOG_SEL = ".zu-arc-logdlg,.zusage-panel,.zu-settings-backdrop,.zu-compact-dlg,.zu-mp-ov,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-pico-ov,.zusage-enhance-full,#zu-ah-panel";
   var zuSettingsCoord = (function () {
     var active = null;

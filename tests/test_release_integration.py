@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import shutil
@@ -106,9 +107,9 @@ class ReleaseIntegrationTests(unittest.TestCase):
                      "scripts/js_strip_comments.py",
                      # preflight 的独立转换验证（fail-closed）要求六产物构建链与裁判全套在场
                      "scripts/verify_js_transform.py", "scripts/verify_js_transform.cjs",
-                     # 2.1 A07-01：theme-engine.js 源一致性核对要求引擎构建器在场
-                     "scripts/build_theme_engine.py"):
+                     ):   # 主题包预检的裁决器位置放替身（真裁决器要主题源与严格信任根，夹具里必红）
             self.script_bytes[name] = (ROOT / name).read_bytes()
+        self.script_bytes["scripts/theme_pkg.py"] = (ROOT / "tests" / "fixtures" / "theme-pkg" / "theme-pkg-preflight-stub.py").read_bytes()
         for extra in ("build_quota.py", "build_puller.py", "build_sysmon.py", "build_pet.py", "build_market.py"):
             self.script_bytes["scripts/" + extra] = (ROOT / "scripts" / extra).read_bytes()
         for path in sorted((ROOT / "scripts" / "vendor").rglob("*")):
@@ -123,10 +124,15 @@ class ReleaseIntegrationTests(unittest.TestCase):
         for folder in ("src/mobile", "src/overlay"):
             for path in sorted((ROOT / folder).glob("*.js")):
                 self.script_bytes[path.relative_to(ROOT).as_posix()] = path.read_bytes()
-        # 2.1 A07-01：theme-engine 源一致性核对要求引擎分片树（含 vendor 的 iife/LICENSE/SHA256SUMS）在场
-        for path in sorted((ROOT / "src/theme-engine").rglob("*")):
-            if path.is_file():
-                self.script_bytes[path.relative_to(ROOT).as_posix()] = path.read_bytes()
+        # 主题包发布输入预检（specs/theme-on-demand.md §13.2）：主题包源树与契约源入环——
+        # preflight 的 committed/byte 环按存在文件核对，夹具带真实树（含 vendor 的 iife/LICENSE/SHA256SUMS）
+        for folder in ("src/theme-engine", "src/theme-pack"):
+            for path in sorted((ROOT / folder).rglob("*")):
+                if path.is_file():
+                    self.script_bytes[path.relative_to(ROOT).as_posix()] = path.read_bytes()
+        for extra in ("src/theme-contract.cjs", "theme-trust.cjs"):
+            if (ROOT / extra).is_file():
+                self.script_bytes[extra] = (ROOT / extra).read_bytes()
         for name, content in self.script_bytes.items():
             destination = self.root / name
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -182,6 +188,11 @@ class ReleaseIntegrationTests(unittest.TestCase):
             return committed[args[3].split(":", 1)[1]]
         if args == ("git", "remote", "-v"):
             return ("origin https://github.com/" + REPOSITORY + ".git (fetch)\n").encode()
+        # 主题包发布输入预检（specs/theme-on-demand.md §13）：preflight 经 run() 调被发布仓库自己的
+        # theme_pkg.py release-inputs——与 gh 同款按桩裁决，夹具不执行仓内 python。
+        if len(args) == 6 and args[1:4] == ("-B", "scripts/theme_pkg.py", "release-inputs") \
+                and args[5] == str(self.root):
+            return b"theme release inputs ok\n"
         if args == ("gh", "auth", "status", "--hostname", "github.com"):
             return b""
         if args[:2] == ("gh", "api"):
@@ -255,6 +266,20 @@ class ReleaseIntegrationTests(unittest.TestCase):
         for name in self.tool.SYNC_FILES:
             self.assertEqual((self.root / name).read_bytes(), (plugin_root / name).read_bytes())
         self.assertEqual(self.calls, [])
+
+    def test_theme_on_demand_zip_has_no_engine_and_declares_trust_root(self):
+        # T26（specs/theme-on-demand.md §12）：主包 ZIP 无 theme-engine.js、信任根 theme-trust.cjs 在包内。
+        self.assertNotIn("theme-engine.js", self.tool.SYNC_FILES)
+        self.assertIn("theme-trust.cjs", self.tool.SYNC_FILES)
+        self.assertNotIn(self.tool.PREFIX + "theme-engine.js", self.tool.NAMES)
+        self.assertIn(self.tool.PREFIX + "theme-trust.cjs", self.tool.NAMES)
+        with zipfile.ZipFile(self.archive) as archive:
+            names = archive.namelist()
+            overlay = archive.read(self.tool.PREFIX + "overlay.js")
+        self.assertNotIn(self.tool.PREFIX + "theme-engine.js", names)
+        self.assertIn(self.tool.PREFIX + "theme-trust.cjs", names)
+        for marker in (b"RaxPixi", b"zuSnowCreateSimulation", b"raxCreateSnowTaleScene"):
+            self.assertNotIn(marker, overlay)   # ZIP 里的 overlay 与真实仓库同字节（NAMES 白名单拷贝）
 
     def test_root_tool_uses_adjacent_real_helper_for_complete_release(self):
         script = self.root / "release_tool.py"
@@ -498,15 +523,20 @@ class ReleaseSnapshotAdversarialTests(unittest.TestCase):
                      "scripts/js_strip_comments.py", "scripts/verify_js_transform.py",
                      "scripts/verify_js_transform.cjs", "scripts/build_quota.py",
                      "scripts/build_puller.py", "scripts/build_sysmon.py",
-                     "scripts/build_pet.py", "scripts/build_market.py",
-                     "scripts/build_theme_engine.py"):   # 2.1 A07-01：引擎源一致性核对的构建器
+                     "scripts/build_pet.py", "scripts/build_market.py"):
             copy(name, (ROOT / name).read_bytes())
+        # 主题包发布输入预检的裁决器位置（specs/theme-on-demand.md §13）放替身：夹具不带主题源与信任根
+        copy("scripts/theme_pkg.py", (ROOT / "tests" / "fixtures" / "theme-pkg" / "theme-pkg-preflight-stub.py").read_bytes())
         for path in sorted((ROOT / "scripts" / "vendor").rglob("*")):
             if path.is_file():
                 copy(path.relative_to(ROOT).as_posix(), path.read_bytes())
-        for path in sorted((ROOT / "src/theme-engine").rglob("*")):   # 2.1 A07-01：引擎分片树（含 vendor）
-            if path.is_file():
-                copy(path.relative_to(ROOT).as_posix(), path.read_bytes())
+        for folder in ("src/theme-engine", "src/theme-pack"):   # 主题包源树入环（含 vendor）
+            for path in sorted((ROOT / folder).rglob("*")):
+                if path.is_file():
+                    copy(path.relative_to(ROOT).as_posix(), path.read_bytes())
+        for extra in ("src/theme-contract.cjs", "theme-trust.cjs"):
+            if (ROOT / extra).is_file():
+                copy(extra, (ROOT / extra).read_bytes())
         for folder in ("src/quota", "src/puller", "src/sysmon", "src/pet", "src/market"):
             for path in sorted((ROOT / folder).rglob("*")):
                 if path.is_file():
@@ -596,6 +626,10 @@ class ReleaseSnapshotAdversarialTests(unittest.TestCase):
         def wrapped_run(root, *args):
             if args[:1] == ("gh",):
                 return self.gh_stub(*args)
+            if args[1:4] == ("-B", "scripts/theme_pkg.py", "release-inputs"):
+                # 主题包发布输入预检走桩：对抗夹具不执行仓内 python（specs/theme-on-demand.md §13）
+                self.calls.append(args)
+                return b"theme release inputs ok\n"
             if mutate is not None and not fired and tuple(args) == tuple(marker):
                 fired.append(args)
                 mutate()
@@ -714,6 +748,67 @@ def build(root=ROOT):
         with self.assertRaisesRegex(self.tool.ReleaseError, "local tag does not point to HEAD"):
             self.publish_adversarial(mutate=retarget)
         self.assertFalse(any(call[0] == "gh" for call in self.calls))
+
+
+class ThemeOnDemandReleaseBoundaryTests(unittest.TestCase):
+    """T32（specs/theme-on-demand.md §12）：主题包发布面与插件更新面互不越界——
+    插件更新器只认 vX.Y.Z 稳定标签（themes-catalog／themes-objects 这类主题标签一律忽略），
+    主题包构建链不写插件身份文件与主包产物。"""
+
+    @staticmethod
+    def _stable_pattern():
+        source = (ROOT / "plugin-release.cjs").read_text(encoding="utf-8")
+        match = re.search(r"const STABLE = /(.+?)/;", source)
+        assert match, "plugin-release.cjs 缺 const STABLE 版本门"
+        return match.group(1)
+
+    def test_updater_stable_gate_ignores_theme_release_tags(self):
+        # 与 plugin-release.cjs 的 tag_name 派生同款：剥掉前导 v 后必须整体命中 STABLE，
+        # 否则该 Release 不是插件版本（主题目录／对象标签走独立下载通道，不进更新列表）。
+        pattern = self._stable_pattern()
+
+        def accepts(tag):
+            version = tag[1:] if tag.startswith("v") else ""
+            return re.fullmatch(pattern, version) is not None
+
+        for tag in ("v1.2.3", "v1.0.34"):
+            self.assertTrue(accepts(tag), tag)
+        for tag in ("themes-catalog/1.0.0", "themes-catalog", "vthemes-catalog-1.0.0",
+                    "themes-objects/3f79bb7b435b05321651daefd374cdc681dc06fa",
+                    "themes-catalog-v1.0.0", "v1.2.3-themes", "theme-pkg/v1.2.3"):
+            self.assertFalse(accepts(tag), tag)
+        source = (ROOT / "plugin-release.cjs").read_text(encoding="utf-8")
+        self.assertEqual(source.count("const STABLE = "), 1, "版本门只有一处，主题标签不得另开通道")
+
+    def test_theme_package_tool_does_not_touch_plugin_identity_or_zip(self):
+        # 主题包构建／检查只写 dist/theme（不入库、不进主包）：插件身份（两份 plugin.json、
+        # marketplace.json）与主包产物（根与插件副本 overlay.js、plugins/ 全树）字节不变、零新增文件。
+        identity = ("marketplace.json",
+                    "plugins/zcode-token-usage-statusbar/.zcode-plugin/plugin.json",
+                    "plugins/zcode-token-usage-statusbar/.claude-plugin/plugin.json",
+                    "overlay.js", "plugins/zcode-token-usage-statusbar/overlay.js")
+        plugin_root = ROOT / "plugins" / "zcode-token-usage-statusbar"
+
+        def plugin_tree():
+            return {path.relative_to(plugin_root).as_posix(): path.read_bytes()
+                    for path in plugin_root.rglob("*") if path.is_file()}
+
+        tree_before = plugin_tree()
+        identity_before = {rel: (ROOT / rel).read_bytes() for rel in identity}
+        # 真仓库上跑真裁决器：check（开发期口径）与 release-inputs 都必须绿——仓库内信任根自 2026-12-17
+        # 起是生产值（规格 §4.3），退回占位／测试态时这条红。「占位／测试信任根必被拒」由
+        # tests/test_theme_pkg.py 的 TestReleaseInputs 在夹具根上钉。
+        for args, expected in ((["check", "--root", "."], 0),
+                               (["release-inputs", "--root", "."], 0)):
+            result = subprocess.run([sys.executable, "-B", "scripts/theme_pkg.py", *args],
+                                    cwd=ROOT, capture_output=True)
+            self.assertEqual(result.returncode, expected,
+                             "theme_pkg {} 退出 {}（预期 {}）: {}".format(
+                                 args[0], result.returncode, expected,
+                                 (result.stdout + result.stderr).decode("utf-8", errors="replace")[-600:]))
+        self.assertEqual(plugin_tree(), tree_before, "主题包工具不得写 plugins/ 生成物副本")
+        self.assertEqual({rel: (ROOT / rel).read_bytes() for rel in identity}, identity_before,
+                         "主题包工具不得改插件版本与主包产物")
 
 
 if __name__ == "__main__":

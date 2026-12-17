@@ -1,0 +1,290 @@
+/* SnowTale settings form (spec §9.2 ui / §9.3). Ported from the overlay theme center's
+ * 「自定义设置」pane: 31 settings fields in seven sections, plow style previews, a statistics
+ * card fed by the ui message and a diagnostics card fed by the live session status. Draft
+ * changes are streamed to Core as edit { settings, valid }; persistence stays Core-side.
+ * The form's stylesheet ships with the package (P5 visual review 2026-12-17): the grid / plow cards / form footer
+ * are package content, so their CSS is injected into the slot with the form and leaves with it instead of
+ * living in the plugin's resident budget. Everything is scoped under .zu-theme-form and the form never
+ * reuses the center's hooks ([data-theme-status], .zu-theme-actions) — the center queries those globally. */
+function zuThemeSettingsCss() {
+  return '<style>' +
+    '.zu-theme-form{container:zu-form/inline-size}' +
+    '.zu-theme-form .zu-theme-section{margin:18px 0 4px;padding:12px 0 0;border-top:1px solid var(--theme-line)}' +
+    '.zu-theme-form .zu-theme-section:first-child{margin-top:4px;padding-top:0;border-top:0}' +
+    '.zu-theme-form .zu-theme-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,max(170px,26%)),1fr));gap:2px 20px}' +
+    '.zu-theme-form .zu-theme-grid.zu-grid-weather,.zu-theme-form .zu-theme-grid.zu-grid-buddies,.zu-theme-form .zu-theme-grid.zu-grid-advanced{grid-template-columns:repeat(2,minmax(0,1fr))}' +
+    '.zu-theme-form .zu-theme-grid.zu-grid-advanced{margin-bottom:12px}' +
+    '.zu-theme-form .zu-theme-grid>label{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin:0;padding:8px 0;border-radius:0;min-width:0}' +
+    '.zu-theme-form .zu-theme-grid>label>span:first-child{flex:0 0 auto;padding-top:0;white-space:nowrap}' +
+    '.zu-theme-form .zu-theme-grid>label.zu-row-range{grid-column:span 2}' +
+    '.zu-theme-form .zu-theme-grid.zu-grid-weather>label.zu-row-range,.zu-theme-form .zu-theme-grid.zu-grid-buddies>label.zu-row-range,.zu-theme-form .zu-theme-grid.zu-grid-advanced>label.zu-row-range{grid-column:auto}' +
+    '.zu-theme-form .zu-theme-grid>label>input[type=range]{flex:1 1 0;min-width:0;max-width:none}' +
+    '.zu-theme-form .zu-theme-grid>label>output{flex:0 0 5ch;min-width:5ch;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}' +
+    '.zu-theme-form .zu-theme-grid>label>input[type=checkbox]{margin-left:auto}' +
+    '.zu-theme-form .zu-theme-grid>label>select{flex:0 1 auto;min-width:0;max-width:100%;margin-left:auto}' +
+    '.zu-theme-form .zu-theme-grid>label>[data-theme-reason]:not(:empty){flex-basis:100%;white-space:normal;margin:0}' +
+    '.zu-theme-form .zu-theme-grid>.zu-theme-plows{grid-column:1/-1;width:100%}' +
+    '.zu-theme-form .zu-theme-plows{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,84px),1fr));gap:8px;min-width:0;border:0;padding:8px 0;margin:0}' +
+    '.zu-theme-form .zu-theme-plows>legend{padding:0;margin:0 0 8px;font-weight:600}' +
+    '.zu-theme-form .zu-theme-plows>label{display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 2px;overflow-wrap:anywhere;border:1px solid var(--theme-line);border-radius:8px;cursor:pointer}' +
+    '.zu-theme-form .zu-theme-plows>label:has(:checked){border-color:var(--theme-accent);background:color-mix(in srgb,var(--theme-accent) 12%,transparent)}' +
+    '.zu-theme-form .zu-theme-plows>label>canvas{width:40px;height:32px;pointer-events:none}' +
+    '.zu-theme-form .zu-theme-form-foot{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;margin:12px 0 0;padding:12px 0 0;border-top:1px solid var(--theme-line)}' +
+    '.zu-theme-form .zu-theme-form-foot>[data-theme-form-status]{flex:1 1 180px;margin:0}' +
+    '@container zu-form (max-width:519px){.zu-theme-form .zu-theme-grid,.zu-theme-form .zu-theme-grid.zu-grid-weather,.zu-theme-form .zu-theme-grid.zu-grid-buddies,.zu-theme-form .zu-theme-grid.zu-grid-advanced{grid-template-columns:minmax(0,1fr)}.zu-theme-form .zu-theme-grid>label.zu-row-range{grid-column:auto}}' +
+    '</style>';
+}
+function zuThemeSettingsHtml(L) {
+  var fields = [
+    ["density", "range", "下雪强度", "Snow density", "40|950|115"],
+    ["flakeSize", "range", "雪花大小", "Flake size", "0.55|1.65|0.05"],
+    ["wind", "range", "风向", "Wind", "-1|1|0.05"],
+    ["maxPileDepth", "range", "积雪厚度", "Maximum snow depth", "10|48|1"],
+    ["accumulation", "checkbox", "积雪", "Accumulation"], ["windowSnow", "checkbox", "窗口积雪", "Window snow"],
+    ["dockSnow", "checkbox", "Dock 积雪", "Dock snow"], ["cornerSnow", "checkbox", "角落积雪", "Corner snow"],
+    ["blizzard", "checkbox", "暴雪爆发", "Blizzard burst"],
+    ["snowballs", "checkbox", "雪球", "Snowballs"], ["snowmen", "checkbox", "雪人", "Snowmen"],
+    ["autoClear", "checkbox", "自动清扫", "Automatic clearing"],
+    ["sweepIntervalMin", "select", "清扫间隔（分钟）", "Sweep interval (minutes)", "1|3|5|10"],
+    ["plowStyle", "select", "铲车样式", "Plow style", "classic|christmas|gingerbread|ice"],
+    ["plowSpeed", "range", "铲车速度", "Plow speed", "0.5|2.2|0.1"],
+    ["trees", "checkbox", "圣诞树", "Trees"], ["treePlacement", "select", "树的位置", "Tree placement", "edges|floor|both"],
+    ["sleigh", "checkbox", "雪橇", "Sleigh"], ["santa", "checkbox", "圣诞老人", "Santa"],
+    ["sleighIntervalMin", "select", "雪橇间隔（分钟）", "Sleigh interval (minutes)", "1|5|10|30"],
+    ["sleighRelease", "checkbox", "定时附带圣诞老人", "Release Santa with the sleigh"], ["bell", "checkbox", "铃铛", "Bell"],
+    ["gifts", "checkbox", "礼物", "Gifts"], ["meteors", "checkbox", "流星", "Meteors"],
+    ["buddyPuppy", "range", "小狗数量", "Puppy count", "0|3|1"], ["buddyPenguin", "range", "企鹅数量", "Penguin count", "0|3|1"],
+    ["buddyReindeer", "range", "麋鹿数量", "Reindeer count", "0|3|1"], ["buddyGingerbread", "range", "姜饼人数量", "Gingerbread count", "0|3|1"],
+    ["buddyPolarBear", "range", "北极熊数量", "Polar bear count", "0|3|1"], ["buddyElf", "range", "小精灵数量", "Elf count", "0|3|1"]
+  ];
+  var options = { low: ["低", "Low"], medium: ["中", "Medium"], high: ["高", "High"], classic: ["经典", "Classic"],
+    christmas: ["圣诞", "Christmas"], gingerbread: ["姜饼", "Gingerbread"], ice: ["冰晶", "Ice"],
+    edges: ["边缘", "Edges"], floor: ["底部", "Floor"], both: ["两者", "Both"] };
+  function row(field) {
+    var key = field[0], type = field[1], title = L(field[2], field[3]);
+    /* 控件里的 void 元素写成自闭合（<input … />）：测试夹具的 HTML 解析器按显式闭合配平。 */
+    if (key === "plowStyle") return '<fieldset class="zu-theme-plows"><legend>' + title + '</legend>' + field[4].split("|").map(function (style) {
+      return '<label><input type="radio" name="zu-theme-plow" data-theme-field="plowStyle" value="' + style + '" />' +
+        '<canvas aria-hidden="true" width="80" height="64" data-theme-plow="' + style + '"></canvas>' + L(options[style][0], options[style][1]) + '</label>';
+    }).join("") + '</fieldset>';
+    var input = '<input data-theme-field="' + key + '" type="checkbox" />';
+    if (type === "select") input = '<select data-theme-field="' + key + '">' + field[4].split("|").map(function (value) {
+      var name = options[value]; return '<option value="' + value + '">' + (name ? L(name[0], name[1]) : value) + '</option>';
+    }).join("") + '</select>';
+    if (type === "range") {
+      var range = field[4].split("|");
+      input = '<input data-theme-field="' + key + '" type="range" min="' + range[0] + '" max="' + range[1] + '" step="' + range[2] + '" /><output data-theme-value="' + key + '"></output>';
+    }
+    return '<label class="zu-settings-row zu-row-' + type + '"><span>' + title + '</span>' + input + '<span class="pnote" data-theme-reason="' + key + '"></span></label>';
+  }
+  var sections = [
+    { title: ["天气", "Weather"], keys: ["density", "flakeSize", "wind", "maxPileDepth"] },
+    { title: ["积雪", "Snow"], keys: ["accumulation", "windowSnow", "dockSnow", "cornerSnow", "blizzard", "snowballs", "snowmen"] },
+    { title: ["清扫", "Clearing"], keys: ["autoClear", "sweepIntervalMin", "plowStyle", "plowSpeed"] },
+    { title: ["圣诞", "Christmas"], keys: ["trees", "treePlacement", "gifts", "meteors"] },
+    { title: ["雪橇", "Sleigh"], keys: ["sleigh", "santa", "sleighIntervalMin", "sleighRelease", "bell"] },
+    { title: ["伙伴数量", "Companion counts"], keys: ["buddyPuppy", "buddyPenguin", "buddyReindeer", "buddyGingerbread", "buddyPolarBear", "buddyElf"] }
+  ];
+  function groupRows(list) {
+    var byKey = {}; list.forEach(function (field) { byKey[field[0]] = field; });
+    return sections.map(function (section) {
+      var body = section.keys.map(function (key) { return byKey[key]; }).filter(Boolean).map(row).join("");
+      return '<p class="cap zu-theme-section">' + L(section.title[0], section.title[1]) + '</p><div class="zu-theme-grid' +
+        (section.keys[0] === "buddyPuppy" ? ' zu-grid-buddies' : section.keys[0] === "density" ? ' zu-grid-weather' : '') + '">' + body + '</div>';
+    }).join("");
+  }
+  return zuThemeSettingsCss() + '<div class="zu-theme-form">' + groupRows(fields) +
+    '<p class="cap zu-theme-section">' + L("高级", "Advanced") + '</p><div class="zu-theme-grid zu-grid-advanced">' +
+    '<label class="zu-settings-row zu-row-select"><span>' + L("作用范围", "Scope") + '</span><select data-theme-field="scope">' +
+    '<option value="composer">' + L("输入框周围", "Composer") + '</option><option value="workspace">' + L("工作区", "Workspace") + '</option><option value="window">' + L("本窗口安全区域", "Safe window areas") + '</option></select></label>' +
+    '<label class="zu-settings-row zu-row-select"><span>' + L("性能模式", "Performance") + '</span><select data-theme-field="quality">' +
+    '<option value="adaptive">' + L("自适应", "Adaptive") + '</option><option value="balanced">' + L("平衡", "Balanced") + '</option><option value="eco">' + L("节能", "Eco") + '</option></select></label></div>' +
+    '<div class="zu-theme-cards">' +
+    '<section class="zu-theme-card"><h4>' + L("兼容性诊断", "Compatibility diagnostics") + '</h4><p data-theme-diagnostics></p><p data-theme-budget></p></section>' +
+    '<section class="zu-theme-card"><h4>' + L("今日场景统计", "Scene statistics") + '</h4><p data-theme-stats role="status"></p><button type="button" data-theme-action="stats-clear">' + L("清空统计", "Clear statistics") + '</button></section>' +
+    '</div>' +
+    '<button type="button" data-theme-action="stats-confirm" hidden>' + L("确认清空今日和累计统计", "Confirm clearing today and all-time counts") + '</button>' +
+    '<div class="zu-theme-form-foot"><p class="pnote" data-theme-form-status role="status" aria-live="polite"></p>' +
+    '<button type="button" data-theme-action="reset">' + L("恢复默认草稿", "Reset draft") + '</button></div></div>';
+}
+
+function zuThemeCreateSettingsUi(opts) {
+  var slot = opts.slot, post = opts.post, contract = opts.contract, L = opts.L || function (zh) { return zh; };
+  var statusOf = typeof opts.status === "function" ? opts.status : function () { return null; };
+  var opened = false, draft = null, quality = "adaptive", stats = null, pendingConfirm = false;
+  var numeric = ["density", "flakeSize", "wind", "maxPileDepth", "plowSpeed", "sweepIntervalMin", "sleighIntervalMin",
+    "buddyPuppy", "buddyPenguin", "buddyReindeer", "buddyGingerbread", "buddyPolarBear", "buddyElf"];
+  function copy(value) { return JSON.parse(JSON.stringify(value)); }
+  function emitEdit() {
+    if (typeof post !== "function") return;
+    /* runtime.quality 随草稿一起上送（规格 §9.2 勘误：edit 载荷含 runtime），Core 合并持久化。 */
+    /* post 与桥端点同型 (type, payload)——信封由 20-scene-host 的 send 统一组。此前这里是旧引擎的单参
+     * post({...}) 写法：组出的帧 type 是整个载荷对象，Core 按「未知类型」丢弃，草稿永远到不了会话
+     * （2026-12-17 隔离宿主 #15；包内单测的单参 post 桩把它编码成了绿灯）。 */
+    post("edit", { settings: copy(draft), runtime: { quality: quality }, valid: contract.validateSettings(draft) === true });
+  }
+  /* The slider stores the numeric density (40..950); legacy tier names map with the SAME
+   * table the runtime uses, so the thumb shows what is actually falling. */
+  function densitySliderValue(value) {
+    if (typeof value === "number") return value;
+    return { low: 40, medium: 170, high: 340 }[value] || 340;
+  }
+  function valueText(key, value) {
+    if (key === "density") return value === "low" ? L("微雪", "Dusting") : value === "medium" ? L("中雪", "Moderate") :
+      value === "high" ? L("暴雪", "Blizzard") : value < 140 ? L("微雪", "Dusting") : value < 280 ? L("小雪", "Light") :
+      value < 460 ? L("中雪", "Moderate") : value < 700 ? L("大雪", "Heavy") : L("暴雪", "Blizzard");
+    if (key === "wind") return Math.abs(value) < 0.08 ? L("无风", "Calm") : (value < 0 ? L("左风", "Left") : L("右风", "Right")) + (Math.abs(value) > 0.55 ? L("强", " strong") : "");
+    if (key === "flakeSize") return value < 0.75 ? L("细雪", "Fine") : value < 0.95 ? L("轻盈", "Light") :
+      value < 1.18 ? L("适中", "Medium") : value < 1.42 ? L("蓬松", "Fluffy") : L("鹅毛", "Feather");
+    if (key === "maxPileDepth") return value + L(" 像素", " pixels");
+    if (key === "plowSpeed") return value + "×";
+    return String(value);
+  }
+  function dependencyOf(key, values) {
+    if (key === "snowmen" && !values.snowballs) return L("请先开启雪球。", "Enable snowballs first.");
+    if ((key === "maxPileDepth" || key === "windowSnow" || key === "dockSnow" || key === "cornerSnow") && !values.accumulation) return L("请先开启积雪。", "Enable accumulation first.");
+    if (key === "gifts" && !values.trees && !values.sleigh) return L("请先开启圣诞树或雪橇。", "Enable trees or the sleigh first.");
+    if (key === "sweepIntervalMin" && !values.autoClear) return L("自动清扫关闭。", "Automatic clearing is off.");
+    if (key === "treePlacement" && !values.trees) return L("请先开启圣诞树。", "Enable trees first.");
+    if ((key === "santa" || key === "sleighIntervalMin" || key === "sleighRelease" || key === "bell") && !values.sleigh) return L("请先开启雪橇。", "Enable sleigh first.");
+    return "";
+  }
+  function renderStats() {
+    var note = slot.querySelector("[data-theme-stats]");
+    if (!note) return;
+    function summary(values) {
+      /* 缺键按 0：ui 先带空账到（统计往返主进程晚到，由 statsView 回填），不能出 undefined */
+      return L("落雪 ", "Landed flakes ") + (values.landedFlakes || 0) + L("，雪人 ", ", snowmen ") + (values.snowmenBuilt || 0) + L("，清扫 ", ", cleanups ") + (values.cleansCompleted || 0);
+    }
+    if (!stats || !stats.today || !stats.total) { note.textContent = L("统计不可用", "Statistics unavailable"); return; }
+    note.textContent = L("今日：", "Today: ") + summary(stats.today) + L("。累计：", ". All time: ") + summary(stats.total);
+  }
+  function renderDiagnostics() {
+    var note = slot.querySelector("[data-theme-diagnostics]"), budget = slot.querySelector("[data-theme-budget]");
+    if (!note || !budget) return;
+    var info = null;
+    try { info = statusOf(); } catch (e) { }
+    var unknown = L("未知", "Unknown");
+    var external = { none: L("未检测到", "Not detected"), detected: L("检测到配色", "Palette detected"), possible_conflict: L("前景冲突，已让出", "Foreground conflict; yielded") };
+    var reasons = { covered: L("界面遮挡，场景暂停", "Paused while covered"), blur: L("窗口失焦", "Window unfocused"),
+      hidden: L("窗口隐藏", "Window hidden"), lease_busy: L("前景已占用", "Foreground occupied"), no_surface: L("没有安全区域", "No safe area"),
+      budget_long_frame: L("慢帧降级", "Reduced after slow frames"), mount_failed: L("场景加载失败", "Scene failed to load"),
+      unsupported_capability: L("宿主能力不足", "Unsupported capability"), unverified_view: L("视图尚未确认", "View not verified"),
+      context_lost_timeout: L("GPU 上下文丢失，已回退兼容模式", "GPU context lost; fell back"), resume_refused: L("后端拒绝恢复，已重挂", "Backend refused resume; remounted"),
+      update_refused: L("后端拒绝热迁移，已重挂", "Backend refused hot-update; remounted"), interaction_suspend_failed: L("交互挂起失败，已重挂", "Interaction suspend failed; remounted"),
+      host_changed: L("宿主视图已切换", "Host view changed"), host_unavailable: L("宿主视图暂不可用", "Host view unavailable"),
+      invalid_config: L("配置无效，已回退默认", "Invalid config; defaults restored"), lease_release_failed: L("前景释放失败，已重挂", "Foreground release failed; remounted"),
+      revision_conflict: L("配置版本冲突，已重载", "Config revision conflict; reloaded"), superseded: L("被新配置取代", "Superseded by newer config"),
+      revoked: L("场景被重置", "Scene reset") };
+    note.textContent = !info || !info.requested ? L("运行状态暂不可用", "Runtime status unavailable") :
+      L("已选择：", "Selected: ") + (info.requested === "snowtale" ? "SnowTale" : info.requested) + L(" · 当前：", " · Active: ") + (info.effective ? "SnowTale" : L("未运行", "Inactive")) +
+      L(" · 减少动效：", " · Reduced motion: ") +
+      (info.reduceMotion === true ? L("开（SnowTale 忽略）", "On (SnowTale ignores it)") : info.reduceMotion === false ? L("关", "Off") : unknown) +
+      L(" · 外部主题：", " · External theme: ") + (Object.prototype.hasOwnProperty.call(external, info.external) ? external[info.external] : unknown) +
+      (Object.prototype.hasOwnProperty.call(reasons, info.reason) ? " · " + reasons[info.reason] : "");
+    if (info && Number.isSafeInteger(info.generation)) note.textContent += L(" · 加载代次：", " · Generation: ") + info.generation;
+    if (info && info.capabilities) {
+      function support(value) { return value === true ? L("支持", "Supported") : value === false ? L("不可用", "Unavailable") : unknown; }
+      note.textContent += L(" · 音频：", " · Audio: ") + support(info.capabilities.audio);
+    }
+    var last = info && (info.liveBudget || info.lastBudget);
+    function count(value) { return Number.isSafeInteger(value) && value >= 0; }
+    budget.textContent = last && [last.regions, last.particles, last.pixels].every(count) ? (info.liveBudget ? L("当前场景：", "Current scene: ") : L("上次绘制：", "Last render: ")) + last.regions + L(" 个区域，", " regions, ") + last.particles +
+      L(" 个粒子，", " particles, ") + last.pixels + L(" 个画布像素", " backing pixels") : L("暂无场景绘制记录", "No scene rendered yet");
+    if (last && count(last.frames) && count(last.objects)) budget.textContent += L(" · 绘制帧数：", " · Frames drawn: ") + last.frames + L(" · 场景对象：", " · Objects: ") + last.objects;
+  }
+  function sync() {
+    if (!opened || !draft) return;
+    slot.querySelectorAll("[data-theme-field]").forEach(function (input) {
+      var key = input.getAttribute("data-theme-field"), value = key === "quality" ? quality : draft[key];
+      if (value === undefined) return;
+      if (input.getAttribute("type") === "radio") input.checked = value === input.value;
+      else if (input.getAttribute("type") === "checkbox") input.checked = value === true;
+      else input.value = String(key === "density" ? densitySliderValue(value) : value);
+      if (input.getAttribute("type") === "range") input.setAttribute("aria-valuetext", valueText(key, typeof value === "number" ? value : draft[key]));
+      var output = slot.querySelector('[data-theme-value="' + key + '"]');
+      if (output) output.textContent = input.getAttribute("type") === "range" ? valueText(key, typeof value === "number" ? value : draft[key]) : String(value);
+      var reason = slot.querySelector('[data-theme-reason="' + key + '"]');
+      var dependency = dependencyOf(key, draft);
+      input.disabled = !!dependency;
+      if (reason) reason.textContent = dependency;
+    });
+    renderStats();
+    renderDiagnostics();
+    var status = slot.querySelector("[data-theme-form-status]");
+    if (status) status.textContent = contract.validateSettings(draft) ? L("有未保存的更改会随面板关闭应用到配置。", "Unsaved changes are applied to the config when the panel closes.") :
+      L("草稿无效，已暂停应用。", "Invalid draft; applying is paused.");
+  }
+  function edit(input) {
+    if (!draft) return;
+    var key = input.getAttribute("data-theme-field"), value = input.getAttribute("type") === "checkbox" ? !!input.checked : input.value;
+    if (numeric.indexOf(key) >= 0) value = Number(value);
+    if (key === "quality") quality = value;
+    else if (Object.prototype.hasOwnProperty.call(draft, key)) draft[key] = value;
+    else return;
+    emitEdit();
+    sync();
+  }
+  function click(event) {
+    var target = event.target && event.target.closest ? event.target.closest("[data-theme-action]") : null;
+    if (!target || !slot.contains(target) || target.disabled) return;
+    var action = target.getAttribute("data-theme-action");
+    if (action === "stats-clear" || action === "stats-confirm") {
+      var confirmButton = slot.querySelector('[data-theme-action="stats-confirm"]');
+      if (!confirmButton) return;
+      if (action === "stats-clear") { pendingConfirm = !pendingConfirm; confirmButton.hidden = !pendingConfirm; return; }
+      if (!confirmButton.hidden) { pendingConfirm = false; confirmButton.hidden = true; if (typeof opts.statsClear === "function") opts.statsClear(); }
+      return;
+    }
+    if (action === "reset") { draft = contract.defaults(); emitEdit(); sync(); }
+  }
+  function paintPreviews() {
+    var thumbnail = slot.querySelector("[data-theme-snow-thumbnail]");
+    if (thumbnail) { try { zuThemePaintSnowThumbnail(thumbnail); } catch (error) { thumbnail.hidden = true; } }
+    slot.querySelectorAll("[data-theme-plow]").forEach(function (canvas) {
+      try {
+        var ctx = canvas.getContext("2d");
+        ctx.setTransform(2, 0, 0, 2, 44, 60);
+        zuThemePaintPlow(ctx, canvas.getAttribute("data-theme-plow"));
+      } catch (error) { /* The labelled radio remains usable without canvas. */ }
+    });
+  }
+  function changeHandler(event) {
+    var target = event.target;
+    if (!target || target.disabled || !slot.contains(target)) return;
+    if (target.getAttribute("type") === "radio" && (!target.checked || event.type === "input")) return;
+    if (target.hasAttribute("data-theme-field")) edit(target);
+  }
+  function inputHandler(event) {
+    var target = event.target;
+    if (!target || target.disabled || !slot.contains(target)) return;
+    if (target.hasAttribute("data-theme-field")) edit(target);
+  }
+  function bind() {
+    slot.addEventListener("click", click);
+    slot.addEventListener("change", changeHandler);
+    slot.addEventListener("input", inputHandler);
+  }
+  function unbind() {
+    slot.removeEventListener("click", click);
+    slot.removeEventListener("change", changeHandler);
+    slot.removeEventListener("input", inputHandler);
+  }
+  function open(payload) {
+    draft = payload && payload.settings && contract.validateSettings(payload.settings) ? copy(payload.settings) : contract.defaults();
+    quality = payload && payload.runtime && payload.runtime.quality ? payload.runtime.quality : "adaptive";
+    stats = payload && payload.stats ? payload.stats : null;
+    if (!opened) { opened = true; bind(); }
+    slot.innerHTML = zuThemeSettingsHtml(L);
+    paintPreviews();
+    sync();
+    return true;
+  }
+  function close() {
+    if (opened) unbind();
+    opened = false; draft = null; stats = null; pendingConfirm = false;
+    try { slot.innerHTML = ""; } catch (e) { }
+  }
+  return { open: open, close: close, refresh: function (payload) { return open(payload); }, sync: sync,
+    stats: function (view) { stats = view; renderStats(); } };
+}

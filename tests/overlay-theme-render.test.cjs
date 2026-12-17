@@ -4,13 +4,11 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const context = vm.createContext({ ZU_DEBUG: [], ZU_TOKENS: { color: { "c-danger": { fallback: "#ff5c5c" }, "c-success": { fallback: "#46bf72" }, "c-warning": { fallback: "#ff8a30" }, "c-text-inverse": { fallback: "#000" } },
+const pack = require("./helpers/theme-pack-load.cjs");
+const context = pack.loadFragments(["02-core", "10-snow-physics", "11-render"], { ZU_DEBUG: [], ZU_TOKENS: { color: { "c-danger": { fallback: "#ff5c5c" }, "c-success": { fallback: "#46bf72" }, "c-warning": { fallback: "#ff8a30" }, "c-text-inverse": { fallback: "#000" } },
   scene: { "env-frost": "#bcd8e8", "env-snow-crystal": "#e9f5f9", "env-sun": "#f6b73c", "env-sun-dawn": "#f6d5aa",
     "env-sun-dusk": "#f4b17d", "env-cloud": "#8699ad", "env-cloud-storm": "#455670", "env-rain": "#7aa7d9", "env-leaf": "#8fae7e",
     "env-splash": "#c0e6f5", "env-heat": "#e2a23c", "env-heat-glow": "#ffc47c", "env-ripple": "#a8d6e6", "env-sun-dawn": "#f6d5aa" } } });
-for (const file of ["05-theme-core.js", "05-theme-snow-physics.js", "05-theme-render.js"]) {
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay", file), "utf8"), context);
-}
 function fixture(extra = {}) {
   const frames = new Map(), clips = [], shapes = [], paints = [], arcs = [], strokes = [], transforms = [], root = { children: [], appendChild(node) { this.children.push(node); node.parent = this; } };
   let next = 0, draws = 0, advances = 0, parks = 0, current = true, elapsed = 0, depth = 0;
@@ -192,17 +190,17 @@ test("plow adapts its shape to narrow regions and stays within their edges", () 
 
 test("the breathing Christmas garland strand has been removed from every renderer", () => {
   /* 用户明确要求移除彩灯串：Canvas2D 与 Pixi 两条渲染路径都不得再创建灯串、灯泡或辉光。 */
-  const rendererSource = fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-render.js"), "utf8");
-  const sceneSource = fs.readFileSync(path.join(__dirname, "../src/theme-engine/scenes/snowtale/snow-scene.js"), "utf8");
+  const rendererSource = pack.fragmentSource("11-render.js");
+  const sceneSource = pack.fragmentSource("42-scene.js");
   assert.equal(/function drawGarland|garlandBulbs\.push|GARLAND_PALETTES/.test(rendererSource + sceneSource), false);
-  const configSource = fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-config.js"), "utf8");
+  const configSource = pack.fragmentSource("01-config.js");
   assert.equal(/garland|twinkle/.test(configSource), false, "garland settings no longer exist in the config contract");
-  /* The host must not advertise garland either: the registry rejects unknown capabilities as a
-   * whole ("unsupported_capability"), which disables the Apply button for the entire theme. */
-  const hostSource = fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-host.js"), "utf8");
-  const capList = hostSource.match(/capabilities:\s*\[([^\]]*)\]/);
-  assert.ok(capList, "host capability list must stay discoverable");
-  assert.equal(/garland/.test(capList[1]), false, "host no longer advertises the removed garland capability");
+  /* The generic gate must not advertise garland either: the registry rejects unknown
+   * capabilities as a whole ("unsupported_capability"), which would disable the whole theme. */
+  const gateText = pack.gateSource();
+  const capList = gateText.match(/capabilities:\s*\[([^\]]*)\]/);
+  assert.ok(capList, "gate capability list must stay discoverable");
+  assert.equal(/garland/.test(capList[1]), false, "gate no longer advertises the removed garland capability");
   /* 两条渲染路径都不再接受 garland 配置：即使外部传入 enabled:true 也不画灯串。 */
   const legacy = fixture({ garland: { enabled: true, palette: "classic", twinkle: 1 } });
   legacy.host.reduceMotion = true;

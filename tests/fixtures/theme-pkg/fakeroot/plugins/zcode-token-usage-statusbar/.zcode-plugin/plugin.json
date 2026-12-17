@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "name": "fakeroot-token-usage-statusbar",
+  "packageLayout": {
+    "schemaVersion": 1,
+    "files": [
+      "domain-theme.cjs",
+      "src/overlay/05-theme-catalog.js",
+      "theme-contract.cjs",
+      "theme-json.cjs",
+      "theme-store-worker.py",
+      "theme-store.cjs"
+    ]
+  }
+}

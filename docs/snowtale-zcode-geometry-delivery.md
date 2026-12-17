@@ -1,5 +1,13 @@
 # SnowTale × ZCode 多层雪面空间一致性修复 · 交付报告
 
+> **交付形态更新（2026-12-17，specs/theme-on-demand.md）**：本报告是 2026-12-14 几何修复工作包的历史记录，
+> 文中 `05-theme-host.js`、`05-theme-host-watch.js`、`05-theme-engine-bridge.js`、`05-theme-snow-*.js` 等路径与
+> 「主进程注入 theme-engine.js、主世界执行」的表述均指**当时的旧交付链**，仅作取证回溯，不再是现状。
+> 按需下载架构下：雪场景与宿主几何读取整体随 `snowtale` 签名主题包分发（源码现位于
+> `src/theme-pack/snowtale/`，网关为包内分片 `05a-host-gate.js`，Core 不持有），主题包经 Ed25519 验签后下载到数据目录、
+> 在隔离世界执行，H01–H32 的几何用例原样迁入包测试；包模型与下载规则见 specs/theme-on-demand.md 与
+> `docs/theme-packages.md`，第 8 节的 `scripts/build_theme_engine.py` 命令已由 `scripts/theme_pkg.py` 取代。
+
 - 工作包：`/Users/hmey/Downloads/SnowTale-ZCode-Geometry-Goal/01-GOAL.md`
 - 工作树：`/Users/hmey/.codex/worktrees/raxbox-theme-v1/zcode-token-usage-statusbar`
 - 证据根目录：`/Users/hmey/.codex/worktrees/raxbox-theme-v1/evidence/geometry-goal/`（下文 `EV/`）

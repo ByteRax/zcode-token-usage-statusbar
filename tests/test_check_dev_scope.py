@@ -32,6 +32,9 @@ check_all = base.check_all
 USERSCRIPT_STEPS = ("build_mobile_userscript", "node-check-zusage-mobile.user.js",
                     "node-check-zusage-mobile.debug.user.js", "build_mobile_userscript_check")
 UI_STEPS = ("check_ui_consistency", "ui_lab_build", "check_overlay_version")
+# 主题包发布输入检查（scripts/theme_pkg.py check，specs/theme-on-demand.md §13）：规则只在主题输入改动时点名它，
+# 与本次改动无关时同 UI／油猴步骤一样不跑，并如实列进 skipped
+THEME_STEPS = ("theme_pkg_check",)
 
 
 D1, D2, D3 = "1" * 64, "2" * 64, "3" * 64
@@ -93,7 +96,7 @@ class ScopedPreflightTests(_ScopeFixture):
         self.assertTrue({"node-check-overlay.js", "node-check-inject-main.cjs", "node-check-pet-library.cjs",
                          "node-check-plugins__zcode-token-usage-statusbar__market-engine.cjs"} <= set(ran), ran)
         # 与这次改动无关的预检不跑
-        for absent in UI_STEPS + USERSCRIPT_STEPS:
+        for absent in UI_STEPS + USERSCRIPT_STEPS + THEME_STEPS:
             self.assertNotIn(absent, ran, "只跑计划要求的预检")
         self.assertIn("按需预检", out)
         self.assertIn("跳过", out)
@@ -104,7 +107,7 @@ class ScopedPreflightTests(_ScopeFixture):
         self.assertEqual(pre["reasons"]["agent_docs"], "always")
         self.assertEqual(pre["reasons"]["check_conventions"], "always")
         self.assertEqual(sorted(pre["ran"]), sorted(ran))
-        self.assertEqual(sorted(pre["skipped"]), sorted(UI_STEPS + USERSCRIPT_STEPS))
+        self.assertEqual(sorted(pre["skipped"]), sorted(UI_STEPS + USERSCRIPT_STEPS + THEME_STEPS))
         self.assertEqual(report["coverage"], {
             "preflight": "scoped", "tests": "subset",
             "unverified": {"preflight_steps": report["preflight"]["skipped"],

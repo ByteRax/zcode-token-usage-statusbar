@@ -1,194 +1,43 @@
-/* The authority stays in the main process; this client starts only on demand. */
-function zuThemeCreateClient(opts) {
-  var contract = opts.contract, target = opts.target, request = opts.request, forget = opts.forget;
-  var setTimer = typeof opts.setTimeout === "function" ? opts.setTimeout : null;
-  var clearTimer = typeof opts.clearTimeout === "function" ? opts.clearTimeout : null;
-  var current = null, fingerprint = null, loadError = null, disposed = false, started = false, pending = [], subscribers = [];
-  var retryTimer = null, retryCount = 0;
-  function available() {
-    try { return typeof opts.isAvailable === "function" && opts.isAvailable() === true; } catch (e) { return false; }
-  }
-  function canonical(value) {
-    if (Array.isArray(value)) return value.map(canonical);
-    if (value && typeof value === "object") {
-      var sorted = Object.create(null);
-      Object.keys(value).sort().forEach(function (key) { sorted[key] = canonical(value[key]); });
-      return sorted;
-    }
-    return value;
-  }
-  function snapshot() { return current ? JSON.parse(JSON.stringify(current)) : null; }
-  function accept(doc) {
-    if (disposed) return "invalid";
-    if (retryTimer !== null) { (clearTimer || function (id) { clearTimeout(id); })(retryTimer); retryTimer = null; }
-    try { if (!contract.validate(doc)) return "invalid"; } catch (e) { return "invalid"; }
-    var copy, key;
-    try { copy = JSON.parse(JSON.stringify(doc)); key = JSON.stringify(canonical(copy)); } catch (e) { return "invalid"; }
-    if (current && copy.revision < current.revision) return "stale";
-    if (current && copy.revision === current.revision && key !== fingerprint) return "invalid";
-    if (current && copy.revision === current.revision) return "accepted";
-    /* v802: 首份配置落地是就绪跃迁（雪域从不可应用到可应用）。广播一次能力变化，
-     * 让已打开的设置面板重同步 SnowTale 按钮态；后续 revision 只更新数据不广播。 */
-    var firstDoc = current === null;
-    current = copy; fingerprint = key; loadError = null;
-    subscribers.slice().forEach(function (fn) { try { fn(snapshot()); } catch (e) { /* isolate subscribers */ } });
-    if (firstDoc && typeof zuThemeNotifyCapability === "function") zuThemeNotifyCapability();
-    return "accepted";
-  }
-  function send(action, payload, done) {
-    if (disposed || !started || !available()) { if (done) done({ ok: false, error: "unavailable" }); return; }
-    var entry = { id: "", settled: false };
-    pending.push(entry);
-    /* 2.1 R2-01/R1b-01 统一回执看门狗：传输层回调表（32 FIFO，主进程 1Hz 每拍拉 8 条）满时
-     * 回调被逐出——done 永不到达，调用方（统计队列 sending 门/面板 query）永挂。60s 无回执
-     * 按不可用裁决并置 settled：迟到真回执被既有 settled 守卫短路（双达安全），计时器一并清除。 */
-    var watchdog = setTimer ? setTimer(function () {
-      if (entry.settled) return;
-      entry.settled = true;
-      var index = pending.indexOf(entry); if (index >= 0) pending.splice(index, 1);
-      if (done) done({ ok: false, error: "receipt_timeout" });
-    }, 60000) : null;
-    var disarmWatchdog = function () {
-      if (watchdog !== null && clearTimer) { try { clearTimer(watchdog); } catch (e) { } watchdog = null; }
-    };
-    try {
-      entry.id = request(action, payload, function (result) {
-        if (entry.settled) return;
-        entry.settled = true;
-        disarmWatchdog();
-        var index = pending.indexOf(entry); if (index >= 0) pending.splice(index, 1);
-        if (disposed) return;
-        if (!available()) { if (done) done({ ok: false, error: "unavailable" }); scheduleRetry(); return; }
-        if (result && result.doc && (result.ok || result.error === "revision_conflict")) {
-          var accepted = accept(result.doc);
-          if (accepted === "invalid") { if (done) done({ ok: false, error: "invalid_config" }); return; }
-          if (accepted === "stale") result = Object.assign({}, result, { doc: snapshot() });
-        }
-        if (done) done(result || { ok: false, error: "unavailable" });
-      });
-      if (!entry.id && !entry.settled) {
-        entry.settled = true; pending.splice(pending.indexOf(entry), 1);
-        if (done) done({ ok: false, error: "unavailable" });
-      }
-    } catch (e) {
-      entry.settled = true;
-      var index = pending.indexOf(entry); if (index >= 0) pending.splice(index, 1);
-      if (done) done({ ok: false, error: "unavailable" });
-    }
-  }
-  function receive(doc) { if (available()) accept(doc); }
-  function scheduleRetry() {
-    /* The host's theme domain can be unavailable long after boot (plugin state arrives late),
-     * and a failed first theme-get used to leave the client empty forever: the whole theme
-     * editor then rendered permanently disabled. Bounded retry until the first doc lands. */
-    if (retryTimer === null && setTimer && !disposed && !current && retryCount < 20) {
-      retryCount++;
-      retryTimer = setTimer(function () { retryTimer = null; if (!disposed && !current) start(); }, 1200);
-    }
-  }
-  function start(done) {
-    if (disposed) { if (done) done({ ok: false, error: "unavailable" }); return; }
-    if (!available()) { if (done) done({ ok: false, error: "unavailable" }); scheduleRetry(); return; }
-    if (!started) { started = true; target.__zusageThemeSnapshot = receive; }
-    send("theme-get", { protocol: 1 }, function (result) {
-      if (!disposed && !current && !result.ok) {
-        loadError = result.error || "unavailable";
-        subscribers.slice().forEach(function (fn) { try { fn(null); } catch (e) { } });
-        scheduleRetry();
-      }
-      if (done) done(result);
-    });
-  }
-  function apply(expectedRevision, candidate, done) {
-    var payload = { protocol: 1, expectedRevision: expectedRevision, candidate: candidate };
-    if (!contract.validateApply(payload)) { if (done) done({ ok: false, error: "invalid_config" }); return; }
-    send("theme-apply", payload, done);
-  }
-  function subscribe(fn) {
-    if (disposed || typeof fn !== "function") return function () {};
-    subscribers.push(fn);
-    return function () { var index = subscribers.indexOf(fn); if (index >= 0) subscribers.splice(index, 1); };
-  }
-  function dispose() {
-    if (disposed) return;
-    disposed = true;
-    if (retryTimer !== null) { (clearTimer || function (id) { clearTimeout(id); })(retryTimer); retryTimer = null; }
-    if (target.__zusageThemeSnapshot === receive) delete target.__zusageThemeSnapshot;
-    pending.forEach(function (entry) { entry.settled = true; try { if (entry.id && typeof forget === "function") forget(entry.id); } catch (e) { /* continue cleanup */ } });
-    pending = []; subscribers = []; current = null; fingerprint = null;
-  }
-  var admissions = new WeakMap();
-  function stats(action, batch, done) {
-    if (action === "add" && batch.seq === 1 && !admissions.has(batch)) {
-      send("theme-stats-get", { protocol: 1 }, function (snapshot) {
-        if (!snapshot.ok) { done(snapshot); return; }
-        // Pin this generation across uncertain delivery. Only an explicit
-        // rejection of the very first attempt permits a new admission.
-        admissions.set(batch, snapshot.generation || 0);
-        stats(action, batch, function (result) {
-          if (result.error === "expired_source") admissions.delete(batch);
-          done(result);
-        });
-      });
-    } else if (action === "add") {
-      var payload = admissions.has(batch) ? Object.assign({}, batch, { generation: admissions.get(batch) }) : batch;
-      send("theme-stats-add", { protocol: 1, batch: payload }, function (result) {
-        /* 2.1 A06-01：已钉 admission 的重试也走本分支——expired_source 必须删除 admission，
-         * 否则 seq=1 批永远携带钉死的旧 generation 重发、clear 后永不重 Pin（管线楔死）。
-         * 与 get 分支（:116）同一语义。 */
-        if (result && result.error === "expired_source") admissions.delete(batch);
-        done(result);
-      });
-    }
-    else if (action === "get") send("theme-stats-get", { protocol: 1 }, done);
-    else if (action === "clear" && batch === true) send("theme-stats-clear", { protocol: 1, confirmed: true }, done);
-    else done({ ok: false, error: "invalid_request" });
-  }
-  /* Lazy GPU-runtime asset transport: one bounded request; the main process executes the
-   * fixed local theme-engine.js on this verified document or replies {ok:false}. */
-  function requestEngine(done) { send("theme-engine-load", { protocol: 1 }, done); }
-  return { start: start, apply: apply, stats: stats, requestEngine: requestEngine, subscribe: subscribe, snapshot: snapshot, loadError: function () { return loadError; }, dispose: dispose };
-}
-
-var zuThemeClient = null;
-var zuThemeSession = null;
-function zuThemeNotifyCapability() {
-  try { if (typeof instances !== "undefined" && Array.isArray(instances)) instances.forEach(function (instance) {
-    if (instance && typeof instance.themeCapabilityChanged === "function") instance.themeCapabilityChanged();
-  }); } catch (e) { }
-}
-function zuThemeStop() {
-  /* The settings center captures `client` at creation. A disposed client keeps
+/* 05-theme-client.js —— 主题域客户端（§8.1/§8.4/§8.6）。权威在主进程；plugin-update 广播
+ * themeEngine.protocol === 2 才启动。v2 文档 schemaVersion 2；事件入口 __zusageThemeEvent
+ * （progress|trial）与快照广播 __zusageThemeSnapshot；theme-load/prepare 随带 lang/tokens
+ * （纯数据拷贝）。旧 theme-engine.js 交付链整体删除。 */
+ function zuThemeTokensPayload() {
+ /* ZU_TOKENS 纯数据拷贝（scene／color 两组用到的值；包内按 color[k].fallback 形状取值）。
+   * 缺席 ZU_TOKENS 的切片沙箱给空表，主进程照常接受空 tokens。 */
+ var out = { scene: {}, color: {} }, k; try { if (typeof ZU_TOKENS !== "undefined" && ZU_TOKENS) { for (k in ZU_TOKENS.scene) if (typeof ZU_TOKENS.scene[k] === "string") out.scene[k] = ZU_TOKENS.scene[k]; for (k in ZU_TOKENS.color) if (ZU_TOKENS.color[k] && typeof ZU_TOKENS.color[k].fallback === "string") out.color[k] = { fallback: ZU_TOKENS.color[k].fallback }; } } catch (e) { /* keep the partial copy */ } return out; } function zuThemeQuality(v) { return v && typeof v === "object" && !Array.isArray(v) && ["adaptive", "balanced", "eco"].indexOf(v.quality) >= 0; } function zuThemePlainObject(v) { return !!v && typeof v === "object" && !Array.isArray(v); }
+ var UNAVAIL = Object.freeze({ ok: false, error: "unavailable" }); /* 「不可用」回执全主题分片共用一份（只读；接收方只读不写） */
+ function zuThemeClone(v) { return JSON.parse(JSON.stringify(v)); } function zuThemeSettingsOk(settings) { if (!zuThemePlainObject(settings)) return false; for (var k in settings) if (Object.prototype.hasOwnProperty.call(settings, k) && !zuThemePlainObject(settings[k])) return false; return true; } function zuThemeValidDoc(doc) {
+ /* 主进程权威校验的渲染端镜像：结构性检查（不执行任何主题数据），不合法即拒收。 */
+ return !!zuThemePlainObject(doc) && doc.schemaVersion === 2 && Number.isSafeInteger(doc.revision) && doc.revision >= 0 && typeof doc.activeThemeId === "string" && doc.activeThemeId !== "" &&
+ (doc.lock === null || (zuThemePlainObject(doc.lock) && typeof doc.lock.digest === "string")) && zuThemeQuality(doc.runtime) && zuThemeSettingsOk(doc.settings); } function zuThemeCanonical(v) { if (Array.isArray(v)) return v.map(zuThemeCanonical); if (v && typeof v === "object") { var r = Object.create(null); Object.keys(v).sort().forEach(function (k) { r[k] = zuThemeCanonical(v[k]); }); return r; } return v; }
+function zuThemeValidCandidate(candidate) {
+ /* theme-apply 候选的轻量形状检查；权威校验在主进程。 */
+ return !!zuThemePlainObject(candidate) && typeof candidate.activeThemeId === "string" && candidate.activeThemeId !== "" && zuThemeQuality(candidate.runtime) && zuThemeSettingsOk(candidate.settings); } function zuThemeCreateClient(opts) { var target = opts.target, request = opts.request, forget = opts.forget; var lang = opts.lang === "en" ? "en" : "zh", tokens = zuThemeTokensPayload(); var on = typeof opts.setTimeout === "function" ? opts.setTimeout : null, off = typeof opts.clearTimeout === "function" ? opts.clearTimeout : null; function listen(list, fn) { if (disposed || typeof fn !== "function") return function () { }; list.push(fn); return function () { var i = list.indexOf(fn); if (i >= 0) list.splice(i, 1); }; } function fire(list, arg) { list.slice().forEach(function (fn) { try { fn(arg); } catch (e) { } }); }
+ var cur = null, fp = null, loadError = null, disposed = false, started = false, inflight = [], subs = [], evtSubs = [], retryTimer = null, retries = 0; function available() { try { return typeof opts.isAvailable === "function" && opts.isAvailable() === true; } catch (e) { return false; } } function snapshot() { return cur ? zuThemeClone(cur) : null; } function accept(doc) { if (disposed) return "invalid"; if (retryTimer !== null) { (off || clearTimeout)(retryTimer); retryTimer = null; } if (!zuThemeValidDoc(doc)) return "invalid"; var copy, key; try { copy = zuThemeClone(doc); key = JSON.stringify(zuThemeCanonical(copy)); } catch (e) { return "invalid"; } if (cur && copy.revision < cur.revision) return "stale"; if (cur && copy.revision === cur.revision && key !== fp) return "invalid"; if (cur && copy.revision === cur.revision) return "accepted";
+ /* 首份配置落地是就绪跃迁：广播一次能力变化（面板重同步），后续 revision 只更新数据。 */
+ var first = cur === null; cur = copy; fp = key; loadError = null; fire(subs, snapshot()); if (first && typeof zuThemeNotifyCapability === "function") zuThemeNotifyCapability(); return "accepted"; } function send(action, payload, done) { if (disposed || !started || !available()) { if (done) done(UNAVAIL); return; } var entry = { id: "", settled: false }; inflight.push(entry);
+ /* 回执看门狗：传输层回调表（32 FIFO）满时回调被逐出——done 永不到达即永挂。
+     * 60s 无回执按不可用裁决并置 settled：迟到真回执被 settled 守卫短路（双达安全）。 */
+ var dog = on ? on(function () { if (entry.settled) return; entry.settled = true; var i = inflight.indexOf(entry); if (i >= 0) inflight.splice(i, 1); if (done) done({ ok: false, error: "receipt_timeout" }); }, 60000) : null; try { entry.id = request(action, payload, function (result) { if (entry.settled) return; entry.settled = true; if (dog !== null && off) { try { off(dog); } catch (e) { } } var i = inflight.indexOf(entry); if (i >= 0) inflight.splice(i, 1); if (disposed) return; if (!available()) { if (done) done(UNAVAIL); retry(); return; }
+ /* 成功回执与 revision_conflict 都可能携带权威 snapshot：先落账再回调用方（§8.1）。 */
+ if (result && result.snapshot !== undefined && (result.ok || result.error === "revision_conflict")) { var verdict = accept(result.snapshot); if (verdict === "invalid") { if (done) done({ ok: false, error: "corrupt_config" }); return; } if (verdict === "stale") result = Object.assign({}, result, { snapshot: snapshot() }); } if (done) done(result || UNAVAIL); }); if (!entry.id && !entry.settled) { entry.settled = true; inflight.splice(inflight.indexOf(entry), 1); if (done) done(UNAVAIL); } } catch (e) { entry.settled = true; inflight.splice(inflight.indexOf(entry), 1); if (done) done(UNAVAIL); } } function receive(doc) { if (available()) accept(doc); } function retry() {
+ /* 主题域可能晚于 boot 就绪（插件状态晚到）；首份配置落地前的有界重试。 */
+ if (retryTimer === null && on && !disposed && !cur && retries < 20) { retries++; retryTimer = on(function () { retryTimer = null; if (!disposed && !cur) start(); }, 1200); } } function handleEvent(evt) {
+ /* §8.4 推送入口：type 只认 progress|trial 且必须带 operationId；其余丢弃。 */
+ if (disposed || !available() || !evt || typeof evt !== "object" || Array.isArray(evt) || (evt.type !== "progress" && evt.type !== "trial") || typeof evt.operationId !== "string" || !evt.operationId) return; fire(evtSubs, evt); } function start(done) { if (disposed) { if (done) done(UNAVAIL); return; } if (!available()) { if (done) done(UNAVAIL); retry(); return; } if (!started) { started = true; target.__zusageThemeSnapshot = receive; target.__zusageThemeEvent = handleEvent; } send("theme-get", { protocol: 1 }, function (result) { if (!disposed && !cur && !result.ok) { loadError = result.error || "unavailable"; fire(subs, null); retry(); } if (done) done(result); }); } function apply(expectedRevision, candidate, done) { if (!zuThemeValidCandidate(candidate)) { if (done) done({ ok: false, error: "invalid_config" }); return; } send("theme-apply", { protocol: 1, expectedRevision: expectedRevision, candidate: candidate }, done); }  function dispose() { if (disposed) return; disposed = true; if (retryTimer !== null) { (off || clearTimeout)(retryTimer); retryTimer = null; } if (target.__zusageThemeSnapshot === receive) delete target.__zusageThemeSnapshot; if (target.__zusageThemeEvent === handleEvent) delete target.__zusageThemeEvent; inflight.forEach(function (entry) { entry.settled = true; try { if (entry.id && typeof forget === "function") forget(entry.id); } catch (e) { } }); inflight = []; subs = []; evtSubs = []; cur = null; fp = null; } var pinned = new WeakMap(); function stats(action, batch, done) { if (action === "add" && batch.seq === 1 && !pinned.has(batch)) {
+ /* 会话代际准入：seq=1 批先 get 再 Pin 本批 generation；只有显式拒绝才允许重新准入。 */
+ send("theme-stats-get", { protocol: 1 }, function (view) { if (!view.ok) { done(view); return; } pinned.set(batch, view.generation || 0); stats(action, batch, function (result) { if (result.error === "expired_source") pinned.delete(batch); done(result); }); }); } else if (action === "add") { var payload = pinned.has(batch) ? Object.assign({}, batch, { generation: pinned.get(batch) }) : batch; send("theme-stats-add", { protocol: 1, batch: payload }, function (result) {
+ /* 已钉 admission 的重试同样要删：expired_source 不删则 seq=1 批永带旧代际（管线楔死）。 */
+ if (result && result.error === "expired_source") pinned.delete(batch); done(result); }); } else if (action === "get") send("theme-stats-get", { protocol: 1 }, done); else if (action === "clear" && batch === true) send("theme-stats-clear", { protocol: 1, confirmed: true }, done); else done({ ok: false, error: "invalid_request" }); } return { start: start, dispose: dispose, request: send, apply: apply, stats: stats, snapshot: snapshot, loadError: () => loadError, lang: () => lang, tokens: () => JSON.parse(JSON.stringify(tokens)),
+ subscribe: (fn) => listen(subs, fn), onEvent: (fn) => listen(evtSubs, fn) }; } var zuThemeClient = null, zuThemeSession = null; function zuThemeNotifyCapability() { try { if (typeof instances !== "undefined" && Array.isArray(instances)) instances.forEach(function (instance) { if (instance && typeof instance.themeCapabilityChanged === "function") instance.themeCapabilityChanged(); }); } catch (e) { } } function zuThemeStop() {
+ /* The settings center captures `client` at creation. A disposed client keeps
    * returning a null snapshot, so the center must be rebuilt with the next client. */
-  if (typeof zuThemeCenterStop === "function") { try { zuThemeCenterStop(); } catch (e) { } }
-  if (zuThemeSession) { try { zuThemeSession.dispose(); } catch (error) { } zuThemeSession = null; }
-  if (zuThemeClient) zuThemeClient.dispose();
-  zuThemeClient = null;
-  try { if (window.__zusageThemeDiag) delete window.__zusageThemeDiag; } catch (e) { }
-  zuThemeNotifyCapability();
-}
-function zuThemeBoot() {
-  if (typeof stale !== "function" || stale() || typeof mobileMode === "undefined" || mobileMode ||
-      typeof state === "undefined" || !state.pluginUpdate || !state.pluginUpdate.themeEngine ||
-      state.pluginUpdate.themeEngine.protocol !== 1) { zuThemeStop(); return; }
-  if (zuThemeClient || typeof window === "undefined" || typeof pluginRequest !== "function" || typeof zuThemeConfigContract !== "function") return;
-  zuThemeClient = zuThemeCreateClient({ target: window, contract: zuThemeConfigContract(), request: pluginRequest,
-    forget: typeof forgetPluginRequest === "function" ? forgetPluginRequest : null,
-    setTimeout: function (fn, ms) { return typeof window.setTimeout === "function" ? window.setTimeout(fn, ms) : null; },
-    clearTimeout: function (id) { if (typeof window.clearTimeout === "function") window.clearTimeout(id); },
-    isAvailable: function () { return !stale() && !!(state.pluginUpdate && state.pluginUpdate.themeEngine && state.pluginUpdate.themeEngine.protocol === 1); } });
-  zuThemeClient.start();
-  if (typeof zuThemeConnectDocument === "function" && typeof document !== "undefined") {
-    try { zuThemeSession = zuThemeConnectDocument(zuThemeClient, document, window, MY_GEN); } catch (error) { zuThemeSession = null; }
-  }
-  zuThemeNotifyCapability();
-  /* Read-only diagnostics on the live generation (CDP acceptance; no mutation path). */
-  try { window.__zusageThemeDiag = function () {
-    var out = { client: !!zuThemeClient, revision: null, loadError: null };
-    if (zuThemeClient) { var snap = zuThemeClient.snapshot(); out.revision = snap && snap.revision; out.loadError = zuThemeClient.loadError(); }
-    if (zuThemeSession) { out.canSelectSnow = zuThemeSession.canSelectSnow(); out.status = zuThemeSession.status(); }
-    return out;
-  }; } catch (e) { }
-}
+ if (typeof zuThemeCenterStop === "function") { try { zuThemeCenterStop(); } catch (e) { } } if (zuThemeSession) { try { zuThemeSession.dispose(); } catch (error) { } zuThemeSession = null; } if (zuThemeClient) zuThemeClient.dispose(); zuThemeClient = null; try { if (window.__zusageThemeDiag) delete window.__zusageThemeDiag; } catch (e) { } zuThemeNotifyCapability(); } function zuThemeBoot() {
+ /* §8.6 能力标记：只认 protocol === 2（旧 1 是已删除的 theme-engine.js 交付链）。
+   * 协议缺席或不匹配一律 zuThemeStop——更新后完全重启前的窗口保持零主题足迹。 */
+ if (typeof stale !== "function" || stale() || typeof mobileMode === "undefined" || mobileMode || typeof state === "undefined" || !state.pluginUpdate || !state.pluginUpdate.themeEngine || state.pluginUpdate.themeEngine.protocol !== 2) { zuThemeStop(); return; } if (zuThemeClient || typeof window === "undefined" || typeof pluginRequest !== "function") return; zuThemeClient = zuThemeCreateClient({ target: window, request: pluginRequest, forget: typeof forgetPluginRequest === "function" ? forgetPluginRequest : null, lang: state.lang === "en" ? "en" : "zh", setTimeout: function (fn, ms) { return typeof window.setTimeout === "function" ? window.setTimeout(fn, ms) : null; }, clearTimeout: function (id) { if (typeof window.clearTimeout === "function") window.clearTimeout(id); }, isAvailable: () => !stale() && !!(state.pluginUpdate && state.pluginUpdate.themeEngine && state.pluginUpdate.themeEngine.protocol === 2) }); zuThemeClient.start(); if (typeof zuThemeCreateSession === "function" && typeof document !== "undefined") { try { zuThemeSession = zuThemeCreateSession({ client: zuThemeClient, document: document, window: window, generation: MY_GEN }); } catch (error) { zuThemeSession = null; } } zuThemeNotifyCapability();
+ /* Read-only diagnostics on the live generation (CDP acceptance; no mutation path). */
+ try { window.__zusageThemeDiag = function () { var out = { client: !!zuThemeClient, revision: null, loadError: null }; if (zuThemeClient) { var snap = zuThemeClient.snapshot(); out.revision = snap && snap.revision; out.loadError = zuThemeClient.loadError(); } if (zuThemeSession) out.status = zuThemeSession.status(); return out; }; } catch (e) { } }
 /* Read-only: returns the live client identity so callers can verify a center is bound to it. */
-function zuThemeClientRef() { return zuThemeClient; }
+ function zuThemeClientRef() { return zuThemeClient; }

@@ -1,0 +1,1 @@
+# fakeroot fixture worker stub

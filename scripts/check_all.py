@@ -78,8 +78,8 @@ from collections import deque
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SYNTAX_TARGETS = ("overlay.js", "inject-main.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-supporters.cjs", "domain-stats-pump.cjs", "domain-performance.cjs", "domain-theme.cjs", "quota-client.cjs", "model-puller.cjs", "sysmon-client.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "theme-contract.cjs", "theme-json.cjs", "theme-store.cjs",
-               "plugins/zcode-token-usage-statusbar/market-engine.cjs", "plugins/zcode-token-usage-statusbar/theme-engine.js",
+SYNTAX_TARGETS = ("overlay.js", "inject-main.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-supporters.cjs", "domain-stats-pump.cjs", "domain-performance.cjs", "domain-theme.cjs", "quota-client.cjs", "model-puller.cjs", "sysmon-client.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "theme-contract.cjs", "theme-json.cjs", "theme-store.cjs", "theme-trust.cjs",
+               "plugins/zcode-token-usage-statusbar/market-engine.cjs",
                "plugins/zcode-token-usage-statusbar/extension-market.cjs")
 USERSCRIPTS = ("zusage-mobile.user.js", "zusage-mobile.debug.user.js")
 USERSCRIPT_SCRIPT = "scripts/build_mobile_userscript.py"
@@ -340,14 +340,19 @@ def _run_quick_stage(stage, popen, work_dir, mem_mb, deadline):
 
 
 def consistency_commands(base_ref=None, node="node"):
-    """构建与副本一致性。六个 build_*.py 的构建校验由 sync_plugin.py --check 在进程内各跑一次（同一个
-    main(["--check"])），它同时核对根文件、6 处分发清单与全部插件副本；失败时点名是哪个构建器，这里据此
-    给出独立的失败名。standalone 的 build_*.py --check 原始 CLI 不变。base_ref 只透传给 VERSION 顺延检查；
+    """构建与副本一致性。六个 build_*.py（外加 theme_pkg.py 的一致性口径）的构建校验由 sync_plugin.py --check
+    在进程内各跑一次（同一个 main(["--check"])），它同时核对根文件、6 处分发清单与全部插件副本；失败时点名是
+    哪个构建器，这里据此给出独立的失败名。主题包的主包排除与构建可复现另由 theme_pkg.py check 独立裁决。
+    standalone 的 build_*.py --check 原始 CLI 不变。base_ref 只透传给 VERSION 顺延检查；
     node 只透传给独立转换验证——裁判只认转交进来的 Node，PATH 上没有 node 的机器（Windows 开发机靠 --node
     指宿主自带的 ZCode.exe）不转交就在这一步整条红。"""
     py = sys.executable
     return [
         ("一致性", "sync_plugin.py --check", [py, "-B", "sync_plugin.py", "--check"], "sync_plugin"),
+        # 主题包发布输入检查（specs/theme-on-demand.md §13）：vendor 摘要＋构建可复现＋主包排除
+        # （无 theme-engine.js、无 Pixi／雪专属标记、主题包源码不进 overlay.js）。开发期只调 check；
+        # release-inputs（信任根严格性）仅 release_tool.py preflight 调用。
+        ("一致性", "theme_pkg.py check", [py, "-B", "scripts/theme_pkg.py", "check", "--root", "."], "theme_pkg_check"),
         # 独立转换验证（2026-12-15 构建安全审查）：六个拼接产物由 vendored acorn 裁判证明「只删了注释」。
         # 失败或 node/裁判缺失即红（fail-closed）；词法器/构建脚本/分片改动都会经这里核对转换语义。
         ("一致性", "verify_js_transform.py",
@@ -416,6 +421,7 @@ QUICK_ALWAYS = ("agent_docs", "check_conventions")
 # 失败归属：这一步红了该找谁（报告 failed_steps[].owner）；sync_plugin 的失败点名到具体构建器，见 step_owner
 STEP_OWNERS = {
     "sync_plugin": "分发清单与插件副本（sync_plugin.py）",
+    "theme_pkg_check": "主题包发布输入（scripts/theme_pkg.py check，specs/theme-on-demand.md §13）",
     "verify_js_transform": "转换安全验证（scripts/verify_js_transform.py + vendored acorn）",
     "sync_workbuddy_plugin": "WorkBuddy 插件副本（scripts/sync_workbuddy_plugin.py）",
     "check_ui_consistency": "UI 设计系统一致性（specs/ui-design-system.md）",

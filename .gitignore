@@ -31,3 +31,5 @@ zusage-mobile.debug.user.js
 
 .idea/
 .DS_Store
+# 主题按需分发构建产物（objects/<rawSha256>.<br|gz>、build-map.json、sizes.json）：不进主包、不进 ZIP
+dist/theme/

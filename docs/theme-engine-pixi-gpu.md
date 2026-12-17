@@ -1,9 +1,17 @@
 # SnowTale Theme FX Runtime · PixiJS v8 GPU 重构说明
 
+> **交付形态更新（2026-12-17，specs/theme-on-demand.md）**：本文第三～七节的性能实测与审查记录仍然有效；
+> 第八节起涉及交付链的描述已按需下载架构改写。Pixi 与 SnowTale 场景不再是主包文件：
+> `theme-engine.js` 主包交付链（`scripts/build_theme_engine.py` 构建、`sync_plugin.FILES` 登记、主进程事务注入、
+> 主世界执行）整体退役，改为 `scripts/theme_pkg.py` 构建独立签名主题包（`pixi`／`fx`／`snowtale`），
+> 经 Ed25519 验签后按需下载到数据目录，在**隔离世界**（world id 1010）执行；雪场景源码移至
+> `src/theme-pack/snowtale/`，overlay 侧只保留 9 个主题常驻分片。包模型、清单验签、锁与下载规则见
+> specs/theme-on-demand.md 与 `docs/theme-packages.md`。
+
 ## 一、架构
 
 ```
-src/theme-engine/                  ← 独立视觉引擎（不进 overlay.js 拼接）
+src/theme-engine/                  ← FX 包源码（不进 overlay.js 拼接，也不进主插件包）
 ├── runtime/
 │   ├── fx-runtime.js              统一生命周期：mount/update/resize/setTheme/setQuality/pause/resume/dispose/getStatus
 │   ├── fx-clock.js                单一 rAF、固定步长 1/60、有界补帧（maxSteps=4）、墙钟跳变不加速
@@ -16,22 +24,28 @@ src/theme-engine/                  ← 独立视觉引擎（不进 overlay.js �
 ├── renderers/
 │   ├── pixi-renderer.js           PixiJS v8 WebGL2 适配器、纹理缓存、context lost/restored
 │   └── webgl2-renderer.js         未来 Prism/wallpaper 的原生 WebGL2 Shader Layer 接口
-├── scenes/snowtale/
-│   ├── snow-assets.js             2× Retina 预烘焙纹理图集（零逐帧创建 canvas/gradient）
-│   └── snow-scene.js              五组功能的完整 GPU 场景、对象池、脏更新、表面遮罩
-├── vendor/pixi.js/8.23.0/         vendored PixiJS（MIT，SHA-512 校验）
+├── vendor/pixi.js/8.23.0/         vendored PixiJS（MIT，SHA-512 校验）→ pixi 包原样内嵌
 └── index.js
 
-scripts/build_theme_engine.py      零 npm 依赖构建器 → theme-engine.js（IIFE，~993KB）
-src/overlay/05-theme-engine-bridge.js   overlay 侧薄桥接，Pixi 不可用时 fail-closed 回落 Canvas2D
+src/theme-pack/snowtale/           SnowTale 包源码（按文件名序：雪场景、宿主几何、设置界面、入口等）
+scripts/theme_pkg.py               主题包构建器：build/catalog/sign/verify/check 等（specs/theme-on-demand.md §13.1）
+src/overlay/05-theme-external.js    外部主题冲突探测（与 Core 共享：进 overlay 供面板预检，也内联进 snowtale 包）
 ```
 
 ## 二、渲染链路与降级
 
-注入顺序（v802 懒加载后）：核心串 `turn-stats.js` → `overlay.js`（一个事务）；`theme-engine.js` 为独立事务、按需注入（SnowTale 激活或已启用窗口；引擎自身更新走独立热换，不再整串重注入）。
-`zuThemeSnowProvider.mount` 优先创建 Pixi 运行时；WebGL2 不可用、CSP 阻塞或初始化失败时自动回落到既有 Canvas2D 渲染器（`zuThemeCreateRenderer`），场景不会黑屏。切换时保证同一 layer 只保留一个活跃画布。
+主包只携带 overlay 常驻分片（turn-stats.js → overlay.js 一个事务）；主题包字节经清单验签后逐字拼装、
+在隔离世界里执行，与状态条核心注入相互独立——主题包缺失、损坏或执行失败时，状态条本体不受任何影响，
+雪景回落原生外观并给出修复入口。
+渲染链路本身不变：SnowTale 场景优先创建 Pixi 运行时；WebGL2 不可用、CSP 阻塞或初始化失败时自动回落到
+Canvas2D 渲染器，场景不会黑屏。切换时保证同一 layer 只保留一个活跃画布。
 
-`theme-engine.js` 已登记进 `sync_plugin.FILES`（根正本 → 插件副本 → 运行目录）、`release_tool.SYNC_FILES`、`release_unpack.PLUGIN_FILES`、两份 `plugin.json` 的 `packageLayout.files`、`check_all.SYNTAX_TARGETS` 与 `deploy_hot.RENDERER_FILES`。
+`theme-trust.cjs`（信任根）已登记进 `sync_plugin.FILES` 与 `COLD_FILES`（根正本 → 插件副本 → 运行目录）、
+`install.py.RUNTIME_FILES`、`overlay_install.py.RUNTIME_FILES`、`release_tool.SYNC_FILES`、
+`release_unpack.PLUGIN_FILES`、两份 `plugin.json` 的 `packageLayout.files`、`check_all.SYNTAX_TARGETS`、
+`deploy_hot.COLD_FILES` 与 restart-hash 名单；主题包构建器 `scripts/theme_pkg.py` 取代
+`scripts/build_theme_engine.py` 进 `sync_plugin._BUNDLE_BUILDERS`，发布预检由
+`release_tool.py preflight → theme_pkg.py release-inputs` 裁决。
 
 ## 三、实测性能（PixiJS 8.23.0 WebGL2）
 
@@ -159,11 +173,11 @@ src/overlay/05-theme-engine-bridge.js   overlay 侧薄桥接，Pixi 不可用时
 
 ## 八、Theme Engine 2.0 · Lean Runtime（2026-12-16，面向用户的运行说明）
 
-### 8.1 按需加载：默认（原生外观）零主题负担
+### 8.1 按需下载：默认（原生外观）零主题负担
 
-- 状态条默认是「原生外观」（builtin.native）。**默认状态下启动指纹/注入链对主题引擎零 stat、零读取、零传输、零执行**（theme-engine.js 已退出 LOADER_TRACKED 启动指纹）：`theme-engine.js`（约 1MB 的 GPU 运行时）只在真正启用 SnowTale 主题后才会由主进程按需注入，且与状态条核心注入相互独立——主题文件缺失、损坏或执行失败时，状态条本体不受任何影响，雪景自动回落到 Canvas2D 渲染器。
-- 在设置面板「主题 → 应用主题」启用 SnowTale 时，引擎立即按需加载（无需重启）；切回「应用原生」后主题资源全部释放。
-- 主进程按本地配置文件判定是否注入引擎，渲染端不能指定任何路径或代码；注入只发生在本地宿主页面上。
+- 状态条默认是「原生外观」（builtin.native）。**默认状态下启动与打开面板对主题零网络、零引擎读取**（主包运行文件已无 `theme-engine.js`，下载通道未配置/未安装主题时不发任何主题请求）：Pixi 与 SnowTale 主题包（数 MB 级，Ed25519 签名）只在用户真正应用 SnowTale 主题时才按需下载到本地数据目录，并在隔离世界执行，与状态条核心注入相互独立——主题包缺失、损坏或执行失败时，状态条本体不受任何影响，界面回落原生外观并给出修复入口。
+- 在设置面板「主题」应用 SnowTale 时立即下载/核对并应用（无需重启）；切回「应用原生」后主题实例与图层全部释放。
+- 主进程按本地锁与配置文档判定载入哪个主题，渲染端不能指定任何路径或代码；下载与执行只发生在本地宿主页面上，主题包字节对主进程不可执行（只做字节级校验、解压、落盘与逐字拼装）。
 
 ### 8.2 质量档位与自适应降级
 
@@ -180,7 +194,7 @@ src/overlay/05-theme-engine-bridge.js   overlay 侧薄桥接，Pixi 不可用时
 
 ### 8.4 冷更新与统计隐私
 
-- `overlay.js` / `turn-stats.js` / `theme-engine.js` 属热文件（改动随心跳自动重注入）；但 **更新或升级安装后首次启动前，主题引擎属于冷文件链的一部分——若插件要求完全重启，请完全退出 ZCode 再打开**（发版说明会标注）。
+- `overlay.js` / `turn-stats.js` 属热文件（改动随心跳自动重注入）；主题包本身是独立签名的可热换单元（同 PID 内核换、失败回滚，specs/theme-on-demand.md §0），与主包发版节奏解耦；信任根 `theme-trust.cjs` 属冷文件链——**更新或升级安装后若插件要求完全重启，请完全退出 ZCode 再打开**（发版说明会标注）。
 - 娱乐统计（落雪数 / 雪人数 / 清扫次数）按「数量 ≥256 或 30 秒」双阈值批量落盘，只写本机 userData 目录，不上传、不记录任何聊天内容；在主题面板可查看与清空。
 
 ### 8.5 恢复原生外观
