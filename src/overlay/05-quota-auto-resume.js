@@ -42,7 +42,11 @@
  * 非会话区，自然找不到 composer 而不武装）；锚文本解析不出重置时刻时按额度源 fiveHour 窗口兜底（撞限
  * 时刻窗口的 resetsAt 恰为限额重置时刻，与错误正文同一句时刻；额度数据缺席/无 ok 且未 stale 的源仍不
  * 武装，fail-closed 口径不变）。早发路径豁免空闲门（维护者拍板 2026-12-08）：重置已发生+开关已开=
- * 明确授权尽快续跑，发完照旧切回原会话；到点路径照旧等用户空闲。 */
+ * 明确授权尽快续跑，发完照旧切回原会话；到点路径照旧等用户空闲。
+ * v811 早发唯一源归属（12-17 真机：续期先于武装，旧窗没赶上见证，早发干等到点 19:06）：清单里带
+ * fiveHour 窗的源（总数不看新鲜度/状态）只有一个时，唯一性即归属——它必是本次中断的套餐，fresh、
+ * ok、旧窗不在带内（被撤或换新）且已用 ≤90% 即认恢复，不等见证表；多源清单维持 v657 fail-closed
+ * （没见证过仍不计，别家账号的空窗不顶替）。到点路径与 AND 方向原样。 */
   var ZU_QR_BANNER_SEL = '[data-testid="v4-session-quota-banner"], [data-testid="conversation-credits-buy"]';
   var ZU_QR_INPUT_SEL = '[data-testid="v4-composer-input"]';
   var ZU_QR_STOP_SEL = '[data-testid="v4-stop"]';
@@ -608,7 +612,10 @@
    * 否则 stale 数据会变成假阳性早发。v657：早发路径另认见证过同窗窗口的源（bound，zuQarBoundFor）——窗口
    * 已不在匹配带内（重置卡核销后被撤或换成新窗）时，已用 ≤90% 同样算恢复；到点路径与没见证过的源照旧不计。
    * 带外分支只看窗口形状、不核对被限原因：会话若被别种限额打断而其重置时刻恰与某源见证过的窗口同带，
-   * 可能提前发一条注定失败的「继续」（到点路径照常兜底）。 */
+   * 可能提前发一条注定失败的「继续」（到点路径照常兜底）。
+   * v811 唯一源归属：带外且没见证过的源，若它是清单里唯一带 fiveHour 窗的源（winTotal 不看新鲜度/状态），
+   * 唯一性即归属——它必是本次中断的套餐；fresh、ok、已用 ≤90% 时投一票恢复。多源清单维持 v657
+   * fail-closed（没见证过仍不计）；忙源（>90%）不投也不挡；到点路径照旧不认带外源。 */
   function zuQarQuotaRecovered(resetAt, forEarly, bound) {
     try {
       /* 数据整体缺席（quota_enabled 关 / 无任何源）：到点路径按宿主时刻放行；早发路径 fail-closed——
@@ -616,6 +623,12 @@
       if (typeof state !== "object" || !state || !state.data) return forEarly ? false : true;
       var quota = state.data.quota;
       if (!quota || typeof quota !== "object" || !quota.sources || typeof quota.sources !== "object") return forEarly ? false : true;
+      var winTotal = 0, id;
+      for (id in quota.sources) {
+        if (!Object.prototype.hasOwnProperty.call(quota.sources, id)) continue;
+        var sv0 = quota.sources[id];
+        if (sv0 && sv0.windows && sv0.windows.fiveHour) winTotal++;
+      }
       var matched = 0, recovered = 0, sid, spare;
       for (sid in quota.sources) {
         if (!Object.prototype.hasOwnProperty.call(quota.sources, sid)) continue;
@@ -629,9 +642,12 @@
         var rAt = zuQarWinAt(win);
         spare = typeof win.percent === "number" && isFinite(win.percent) && win.percent <= 90;
         if (Math.abs(rAt - resetAt) > ZU_QR_WIN_MATCH_MS) {
-          if (!forEarly || !bound || !bound["src:" + sid]) continue;   // 带外窗口：只认早发路径里见证过同窗的源
-          matched++;
-          if (spare) recovered++;
+          if (forEarly && bound && bound["src:" + sid]) {   // v657：早发认见证过的源，窗口被撤/前移时 ≤90% 算恢复；忙窗照旧挡早发（到点路径不认带外源）
+            matched++;
+            if (spare) recovered++;
+            continue;
+          }
+          if (forEarly && spare && winTotal === 1) { matched++; recovered++; }   // v811：唯一源即归属
           continue;
         }
         matched++;
