@@ -43398,6 +43398,10 @@ scripts/js_strip_comments.py so the license ships with every distributed copy.
 
 
 
+
+
+
+
   var ZU_QR_BANNER_SEL = '[data-testid="v4-session-quota-banner"], [data-testid="conversation-credits-buy"]';
   var ZU_QR_INPUT_SEL = '[data-testid="v4-composer-input"]';
   var ZU_QR_STOP_SEL = '[data-testid="v4-stop"]';
@@ -43964,6 +43968,9 @@ scripts/js_strip_comments.py so the license ships with every distributed copy.
 
 
 
+
+
+
   function zuQarQuotaRecovered(resetAt, forEarly, bound) {
     try {
       
@@ -43971,6 +43978,12 @@ scripts/js_strip_comments.py so the license ships with every distributed copy.
       if (typeof state !== "object" || !state || !state.data) return forEarly ? false : true;
       var quota = state.data.quota;
       if (!quota || typeof quota !== "object" || !quota.sources || typeof quota.sources !== "object") return forEarly ? false : true;
+      var winTotal = 0, id;
+      for (id in quota.sources) {
+        if (!Object.prototype.hasOwnProperty.call(quota.sources, id)) continue;
+        var sv0 = quota.sources[id];
+        if (sv0 && sv0.windows && sv0.windows.fiveHour) winTotal++;
+      }
       var matched = 0, recovered = 0, sid, spare;
       for (sid in quota.sources) {
         if (!Object.prototype.hasOwnProperty.call(quota.sources, sid)) continue;
@@ -43984,9 +43997,12 @@ scripts/js_strip_comments.py so the license ships with every distributed copy.
         var rAt = zuQarWinAt(win);
         spare = typeof win.percent === "number" && isFinite(win.percent) && win.percent <= 90;
         if (Math.abs(rAt - resetAt) > ZU_QR_WIN_MATCH_MS) {
-          if (!forEarly || !bound || !bound["src:" + sid]) continue;   
-          matched++;
-          if (spare) recovered++;
+          if (forEarly && bound && bound["src:" + sid]) {   
+            matched++;
+            if (spare) recovered++;
+            continue;
+          }
+          if (forEarly && spare && winTotal === 1) { matched++; recovered++; }   
           continue;
         }
         matched++;
@@ -64857,7 +64873,7 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v813";   // v812 old → v813 new（主题按需下载：SnowTale 主题常驻收敛为 Core——引擎与雪专属逻辑移出主包，改由签名主题包下载后进隔离世界执行；旧主世界引擎交付链与配置 v1 读取删除）
+    var VERSION = "v814";   // v813 old → v814 new（限额恢复早发唯一源归属：续期/核销先于武装、旧窗无见证时，唯一带 fiveHour 窗的 fresh 源旧窗不在带内且已用 ≤90% 即认恢复；v813 已被主题按需下载线 PR 976 占用，本线跳至 v814）
     
 
 

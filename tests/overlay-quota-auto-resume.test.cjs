@@ -2253,17 +2253,24 @@ test('恢复使用后换成约 5 小时后的新窗：已用 ≤90% 同样算恢
   assert.deepEqual(f.sess.input.api.setCalls, [RESUME_TEXT], '恰好 90% 算恢复');
 });
 
-test('从未同窗的源不早发（fail-closed）：别家账号的空窗 / 与本次中断无关的窗口不构成恢复依据', () => {
-  // 没见证过旧窗口（如开关在核销之后才打开）：空窗不早发
+test('从未同窗的源不早发（fail-closed）：多源清单里别家账号的空窗 / 与本次中断无关的窗口不构成恢复依据', () => {
+  // 没见证过旧窗口（如开关在核销之后才打开），且清单里有第二家带 fiveHour 窗的源：唯一性不成立，
+  // 空窗不顶替（v811 把「单源无见证」判给唯一源归属，见文末 v811 组）
   let f = armedEarly();
-  f.sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(0, null) } });
+  f.sb.state.data = sourcesOf({
+    bigmodel: { status: 'ok', windows: winOf(0, null) },
+    other: { status: 'ok', windows: winOf(0, null) },
+  });
   f.sb.zuQarProcess(Date.now());
   assert.deepEqual(f.sess.input.api.setCalls, [], '未见证：无匹配不早发');
   assert.equal(f.e.st, 'armed');
   assert.equal(seenOf(f.sb), null, '空窗不留见证');
-  // 见证过的窗口与记录重置时刻差超过匹配带：不算同窗，它被撤也与这次中断无关
+  // 见证过的窗口与记录重置时刻差超过匹配带：不算同窗，它被撤也与这次中断无关（多源清单维持 v657 口径）
   f = armedEarly();
-  f.sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, f.e.resetAt + 5 * 3600000) } });
+  f.sb.state.data = sourcesOf({
+    bigmodel: { status: 'ok', windows: winOf(100, f.e.resetAt + 5 * 3600000) },
+    other: { status: 'ok', windows: winOf(0, null) },
+  });
   f.sb.zuQarProcess(Date.now());
   assert.ok(seenOf(f.sb), '带外窗口照样留见证（见证只陈述见过的窗口）');
   f.sb.state.data.quota.sources.bigmodel.windows = winOf(0, null);
@@ -2271,7 +2278,10 @@ test('从未同窗的源不早发（fail-closed）：别家账号的空窗 / 与
   assert.deepEqual(f.sess.input.api.setCalls, [], '带外窗口被撤：不早发');
   // 过去方向同理：见证过的是几小时前就结束的旧窗口（见证仍在保留期内），与这次中断无关
   f = armedEarly();
-  f.sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, f.e.resetAt - 5 * 3600000) } });
+  f.sb.state.data = sourcesOf({
+    bigmodel: { status: 'ok', windows: winOf(100, f.e.resetAt - 5 * 3600000) },
+    other: { status: 'ok', windows: winOf(0, null) },
+  });
   f.sb.zuQarProcess(Date.now());
   assert.ok(seenOf(f.sb), '过去方向的带外窗口照样留见证');
   f.sb.state.data.quota.sources.bigmodel.windows = winOf(0, null);
@@ -2358,9 +2368,70 @@ test('匹配带的恰等边界：恰好差满 ZU_QR_WIN_MATCH_MS 的窗口按带
   assert.deepEqual(f.sess.input.api.setCalls, [RESUME_TEXT], '早发：算带内，前移超过 5 分钟即恢复');
 });
 
-test('早发尝试内的复核按早发口径：没有见证的无匹配窗口不放行，强刷后按早发预算重试', () => {
+/* ---------- v811 早发唯一源归属（2026-12-17 真机：续期先于武装，旧窗没赶上见证） ----------
+ * 单源用户点宿主「续期」/自动核销后：清单里唯一的套餐源变成核销形状 {percent:≤90, resetsAt:null}
+ * 或新窗形状（重置时刻前移、已用低）。此时没有见证可用（旧窗从未被见过），唯一性即归属——它必是
+ * 本次中断的套餐，余量即恢复，早发不再干等到点。多源清单维持 v657 fail-closed。 */
+test('v811 唯一源归属：单源无见证时核销形状与新窗余量都算恢复，早发不等横幅时刻', () => {
+  // 12-17 真机形状：18:03 撞限、18:05 续期、18:07 武装——{percent:1, resetsAt:null}，旧窗从未被见证
+  let f = armedEarly();
+  f.sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(0, null) } });
+  f.sb.zuQarProcess(Date.now());
+  assert.deepEqual(f.sess.input.api.setCalls, [RESUME_TEXT], '唯一源核销形状：早发');
+  assert.equal(f.sess.send._clicked, 1);
+  assert.equal(f.sb.zuQarEntries.length, 0, '发送后条目终结');
+  // 新窗形状（已用 3%、重置时刻前移约 5 小时）同样算恢复
+  f = armedEarly();
+  f.sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(3, f.e.resetAt + 5 * 3600000) } });
+  f.sb.zuQarProcess(Date.now());
+  assert.deepEqual(f.sess.input.api.setCalls, [RESUME_TEXT], '唯一源新窗余量：早发');
+});
+
+test('v811 唯一源归属的守门：忙窗、非 fresh、非 ok、多源清单都不构成早发依据', () => {
+  // 唯一源但已用 100%（有窗形状、无重置时刻）：percent 守门——余量才有资格当恢复证据
+  let f = armedEarly();
+  f.sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, null) } });
+  f.sb.zuQarProcess(Date.now());
+  assert.deepEqual(f.sess.input.api.setCalls, [], '唯一源忙窗：不早发');
+  assert.equal(f.e.st, 'armed');
+  // 唯一源但数据陈旧：不早发（fresh 要求不因唯一性放宽）
+  f = armedEarly();
+  f.sb.state.data = sourcesOf({ bigmodel: { status: 'ok', stale: true, windows: winOf(0, null) } });
+  f.sb.zuQarProcess(Date.now());
+  assert.deepEqual(f.sess.input.api.setCalls, [], '唯一源 stale：不早发');
+  // 唯一源但非 ok：不早发
+  f = armedEarly();
+  f.sb.state.data = sourcesOf({ bigmodel: { status: 'error', windows: winOf(0, null) } });
+  f.sb.zuQarProcess(Date.now());
+  assert.deepEqual(f.sess.input.api.setCalls, [], '唯一源非 ok：不早发');
+  // 两个带 fiveHour 窗的源：唯一性不成立，没见证过的空窗不顶替（v657 口径原样）
+  f = armedEarly();
+  f.sb.state.data = sourcesOf({
+    bigmodel: { status: 'ok', windows: winOf(0, null) },
+    other: { status: 'ok', windows: winOf(0, null) },
+  });
+  f.sb.zuQarProcess(Date.now());
+  assert.deepEqual(f.sess.input.api.setCalls, [], '多源无见证：不早发');
+  assert.equal(f.e.st, 'armed');
+  // 唯一 fresh 源空窗，但另一家 stale 忙窗在场：总数按窗口在不在算（不看新鲜度），唯一性不成立
+  f = armedEarly();
+  f.sb.state.data = sourcesOf({
+    bigmodel: { status: 'ok', windows: winOf(0, null) },
+    other: { status: 'ok', stale: true, windows: winOf(100, f.e.resetAt) },
+  });
+  f.sb.zuQarProcess(Date.now());
+  assert.deepEqual(f.sess.input.api.setCalls, [], '唯一 fresh 源 + 别家 stale 忙窗：不早发');
+});
+
+test('v811 到点路径不认唯一源归属：带外源照旧不计，无匹配仍按宿主横幅时刻放行', () => {
+  const f = armedEarly();
+  f.sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(0, null) } });
+  assert.equal(f.sb.zuQarQuotaRecovered(f.e.resetAt, false, f.sb.zuQarBoundFor(f.e.resetAt)), true, '到点：无匹配放行（宿主时刻权威，唯一源归属不改变到点口径）');
+});
+
+test('早发尝试内的复核按早发口径：没有证据的无匹配窗口不放行，强刷后按早发预算重试', () => {
   const { sess, sb, e } = armedEarly();
-  sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(0, null) } });   // 窗口被撤，但从没见证过旧窗口
+  sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, null) } });   // 忙窗且无重置时刻：从没见证过、余量守门也不过（v811 起单源空窗已算恢复，本用例改用忙窗保住「无匹配≠放行」的本意）
   sb.zuQarAttempt(e, Date.now(), true);
   assert.deepEqual(sess.input.api.setCalls, [], '无匹配不构成早发依据（到点口径的「无匹配放行」不适用于早发）');
   assert.deepEqual(sb.__reqs.map((r) => r.action), ['quota-refresh']);
@@ -2473,7 +2544,11 @@ test('见证按保留时长过期：恰好满保留时长仍作数（边界含�
     sb.zuQarBoot();
     const en = sb.zuQarEntries[0];
     const t = Date.now();
-    sb.state.data = sourcesOf({ bigmodel: { status: 'ok', windows: winOf(100, en.resetAt) } });
+    // 第二家空窗让唯一性不成立（v811 起单源清单的早发不依赖见证，「过期不作数」的效果只有在多源清单里才可观察）
+    sb.state.data = sourcesOf({
+      bigmodel: { status: 'ok', windows: winOf(100, en.resetAt) },
+      other: { status: 'ok', windows: winOf(0, null) },
+    });
     sb.zuQarProcess(t);   // 记下见证
     assert.ok(seenOf(sb), '见证落盘');
     en.recordedAt = t - sb.ZU_QR_EARLY_MS - 1000;
