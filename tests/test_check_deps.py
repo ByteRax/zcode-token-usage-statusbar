@@ -440,9 +440,11 @@ class CheckDepsRealRepoSmokeTests(unittest.TestCase):
         for info in usage.values():
             self.assertIn(info["mode"], ("whole", "parts", "none", "unknown"))
             counts[info["mode"]] = counts.get(info["mode"], 0) + 1
-        # 整份读取是大头（含产物字面量直读与 helper 全量），但不应吞掉全部分片级测试
+        # 整份读取是大头（含产物字面量直读与 helper 全量），但不应吞掉全部分片级测试。
+        # 上限 160→170（2026-12-17，主题按需下载）：雪物理／音频源码移到 src/theme-pack 后，直接读包源的用例按
+        # 保守原则归 whole（snow-audio／snow-pile 由 parts 转 whole，另加 gate／session 两条新用例），159→163。
         self.assertGreaterEqual(counts.get("whole", 0), 60)
-        self.assertLessEqual(counts.get("whole", 0), 160)
+        self.assertLessEqual(counts.get("whole", 0), 170)
         self.assertGreater(counts.get("parts", 0), 20)
         print("\n[check_deps 真实仓库冒烟] fam_overlay={} 分布: {}".format(len(fam_files), counts))
         kept, out = check_deps.refine_overlay_tests(
