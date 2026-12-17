@@ -27,6 +27,8 @@
       ".zu-perf-hud .zu-hud-top{display:flex;align-items:center;gap:8px;min-width:0}" +
       ".zu-perf-hud .zu-hud-title{display:inline-flex;align-items:center;gap:6px;font-weight:650;min-width:0}" +
       ".zu-perf-hud .zu-hud-title .zu-ico{color:var(--zu-ui-c-success,var(--color-success,#40bd83))}" +
+      "/* 聚合作用域标签：紧跟标题、低强调一行；放不下自己截断，不挤右侧门与四档 Tab */" +
+      ".zu-perf-hud .zu-hud-agg-note{font-size:var(--zu-ui-fs-sm);white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}" +
       ".zu-perf-hud .zu-hud-state{display:inline-flex;align-items:center;gap:5px;margin-left:auto;white-space:nowrap;font-size:var(--zu-ui-fs-sm)}" +
       ".zu-perf-hud .zu-hud-dot{width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block;flex:0 0 auto}" +
       ".zu-perf-hud .zu-hud-c-success{color:var(--zu-ui-c-success,var(--color-success,#40bd83))}" +
@@ -63,7 +65,7 @@
       "/* 顶层提示行（固定节点，空时隐藏不占位） */" +
       ".zu-perf-hud .zu-hud-note{margin-top:4px;font-size:var(--zu-ui-fs-sm);min-width:0;overflow-wrap:anywhere}" +
       ".zu-perf-hud .zu-hud-cap .zu-hud-band{font-weight:600}" +
-      "/* 趋势控制行：左侧标题（下钻时变「‹ 返回轮次」），右侧轻量 Tab（无外层边框，§10） */" +
+      "/* 趋势控制行：左侧标题（下钻时变「‹ 返回轮次」）；四档 Tab 已上移标题行最右（无外层边框，§10） */" +
       ".zu-perf-hud .zu-hud-ctls{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:8px 0 0;min-width:0}" +
       ".zu-perf-hud .zu-hud-ctls-title{font-weight:650;min-width:0;overflow-wrap:anywhere}" +
       "/* 趋势标题旁的一次性单位（低强调、同一行、不新增行高）；左组让标题与单位贴在一起，窄屏时标题自己换行 */" +
@@ -191,12 +193,21 @@
     var h = '<div class="zu-perf-hud" data-zu-hud-state="' + zuHudEsc(m.state) + '" data-zu-hud-view="' + zuHudEsc(m.view || "state") +
       '" data-zu-hud-enrich="' + zuHudEsc(m.enrich) + '" data-zu-hud-pinned="' + (m.pinned ? "1" : "0") + '" role="group" aria-label="' +
       zuHudEsc(L("生成性能", "Generation performance")) + '">' + zuHudCss();
+    /* 标题行：左侧＝标题＋聚合作用域标签；右侧＝状态、洞察、图钉，最右为时间尺度四档 Tab（下钻时隐藏） */
+    var drill = m.chart.mode === "drill";
     h += '<div class="zu-hud-top"><span class="zu-hud-title">' + zuIcon("performance", 16, "zu-hud-ico") + "<span data-zu-hud-f=\"title\">" + zuHudEsc(m.title) + '</span></span>' +
+      '<span class="zu-hud-dim zu-hud-agg-note" data-zu-hud-f="scope"' + (m.scope ? "" : " hidden") + '></span>' +
       '<span class="zu-hud-state' + color + '" aria-live="polite"><i class="zu-hud-dot" aria-hidden="true"></i><span data-zu-hud-f="stateLabel">' + zuHudEsc(m.label) + "</span></span>" +
       '<button type="button" class="zu-hud-btn zu-hud-insight" data-zu-hud-act="center" data-zu-hud-f="insight"' + (m.center ? "" : " hidden") +
       ' aria-label="' + zuHudEsc(L("打开性能洞察", "Open performance insights")) + '" title="' + zuHudEsc(L("打开性能洞察", "Open performance insights")) + '">' + zuIcon("chartLine", 14) + "</button>" +
       '<button type="button" class="zu-hud-btn zu-hud-pin" data-zu-hud-act="pin" data-zu-hud-f="pin" aria-pressed="' + (m.pinned ? "true" : "false") +
-      '" aria-label="' + zuHudEsc(pinLabel) + '" title="' + zuHudEsc(pinLabel) + '">' + zuIcon("pin", 14) + "</button></div>";
+      '" aria-label="' + zuHudEsc(pinLabel) + '" title="' + zuHudEsc(pinLabel) + '">' + zuIcon("pin", 14) + "</button>" +
+      '<span class="zu-hud-tabs" data-zu-hud-f="tabs"' + (drill ? " hidden" : "") + '>';
+    for (var ri = 0; ri < ZU_HUD_RANGES.length; ri++) {
+      var rg = ZU_HUD_RANGES[ri];
+      h += '<button type="button" class="zu-hud-btn zu-hud-tab" data-zu-hud-act="range-' + rg + '" data-zu-hud-f="tab-' + rg + '" aria-pressed="' + (m.range === rg ? "true" : "false") + '">' + zuHudEsc(zuHudRangeLabel(rg)) + "</button>";
+    }
+    h += '</span></div>';
     h += '<div class="zu-hud-meta"><span class="zu-hud-models" data-zu-hud-f="modelsLine"' + (m.modelsLine && m.modelsLine.length ? "" : " hidden") + '></span>' +
       '<span data-zu-hud-f="line2"' + (m.modelsLine && m.modelsLine.length ? " hidden" : "") + '></span>' +
       '<span class="zu-hud-dim zu-hud-time" data-zu-hud-f="time">' + zuHudEsc(m.time) + "</span></div>";
@@ -204,16 +215,10 @@
       '<div class="zu-hud-side" data-zu-hud-f="side"' + (m.sideV ? "" : " hidden") + '><b data-zu-hud-f="sideV">' + zuHudEsc(m.sideV) + '</b><br><span class="zu-hud-dim" data-zu-hud-f="sideL">' + zuHudEsc(m.sideL) + "</span></div></div>";
     h += '<div class="zu-hud-cap"><span' + (zuHudCapClass(m) ? ' class="' + zuHudCapClass(m) + '"' : '') + ' data-zu-hud-f="cap">' + zuHudEsc(m.cap) + '</span><span class="zu-hud-dim" data-zu-hud-f="cap2">' + zuHudEsc(m.cap2) + "</span></div>";
     h += '<div class="zu-hud-note zu-hud-dim" data-zu-hud-f="note"' + (m.note ? "" : " hidden") + ">" + zuHudEsc(m.note) + "</div>";
-    /* 趋势控制行：下钻时左侧变「‹ 返回轮次 + 轮摘要」，否则是「性能趋势」；右侧四档 Tab */
-    var drill = m.chart.mode === "drill";
+    /* 趋势控制行：下钻时左侧变「‹ 返回轮次 + 轮摘要」，否则是「性能趋势」；四档 Tab 已上移标题行最右 */
     h += '<div class="zu-hud-ctls" data-zu-hud-f="ctls"><span class="zu-hud-ctls-l"><span class="zu-hud-ctls-title" data-zu-hud-f="ctlsTitle">' + zuHudEsc(L("性能趋势", "Performance trend")) + '</span>' +
       '<span class="zu-hud-ctls-unit" aria-hidden="true">t/s</span></span>' +
-      '<span class="zu-hud-tabs" data-zu-hud-f="tabs"' + (drill ? " hidden" : "") + '>';
-    for (var ri = 0; ri < ZU_HUD_RANGES.length; ri++) {
-      var rg = ZU_HUD_RANGES[ri];
-      h += '<button type="button" class="zu-hud-btn zu-hud-tab" data-zu-hud-act="range-' + rg + '" data-zu-hud-f="tab-' + rg + '" aria-pressed="' + (m.range === rg ? "true" : "false") + '">' + zuHudEsc(zuHudRangeLabel(rg)) + "</button>";
-    }
-    h += '</span><button type="button" class="zu-hud-btn zu-hud-back" data-zu-hud-act="back" data-zu-hud-f="back"' + (drill ? "" : " hidden") + '>‹ ' + zuHudEsc(L("返回轮次", "Back to turns")) + "</button></div>";
+      '<button type="button" class="zu-hud-btn zu-hud-back" data-zu-hud-act="back" data-zu-hud-f="back"' + (drill ? "" : " hidden") + '>‹ ' + zuHudEsc(L("返回轮次", "Back to turns")) + "</button></div>";
     /* 请求趋势图可聚焦（方向键切换选择），role=slider 把「第几个选择」暴露给读屏 */
     /* tabindex/role 不写死在初串：loading 态的 HUD 不可 Tab 进入（V4.1 纪律），由 zuHudSync 按图种补/撤 */
     h += '<div class="zu-hud-chart' + (m.chart.color ? " zu-hud-c-" + m.chart.color : "") + '" data-zu-hud-f="chart"' + (m.chart.mode === "none" ? " hidden" : "") +
@@ -1340,6 +1345,8 @@
     zuHudHidden(f.modelsLine, !ml);
     zuHudHidden(f.line2, !!ml);
     if (!ml) zuHudText(f.line2, m.line2);
+    /* 聚合作用域标签（标题行标题右侧）：只在聚合档读到作用域时有值 */
+    if (f.scope) { zuHudHidden(f.scope, !m.scope); zuHudText(f.scope, m.scope || ""); }
     zuHudText(f.time, m.time); zuHudAria(f.time, "title", m.timeFull || "");
     if (f.hero) { zuHudText(f.hero, m.hero); var hc = zuHudHeroClass(m); if (f.hero.className !== hc) f.hero.className = hc; }
     if (f.cap) { var capCls = zuHudCapClass(m); if (f.cap.className !== capCls) f.cap.className = capCls; }

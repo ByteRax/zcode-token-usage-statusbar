@@ -13361,7 +13361,8 @@ function zuMktSettingsSync(panelEl) {
       title: L("生成性能", "Generation performance"),
       hero: "—", unit: "", bandCls: "", heroColor: "", cap: "", capTone: "", capCls: "", cap2: "", sideV: "", sideL: "", sideTone: "", line2: "", time: "", timeFull: "",
       modelsLine: [], range: range, drill: !!drillId,
-      scope: "", evicted: evicted, pinned: !!input.pinned, center: !!input.centerAvail,
+      scope: "",    
+      evicted: evicted, pinned: !!input.pinned, center: !!input.centerAvail,
       enrich: en ? en.state : "none", enrichReason: en && en.reason || "",
       chart: { mode: "none", n: 0, pts: [], min: 0, max: 0, lo: 0, hi: 0, avg: null, xLabels: [], selIdx: -1, hovering: false, locked: false, legend: [], color: "success", cap: "", drillTurn: null },
       body: { kind: "notice", tone: "", text: "" }, note: "" };
@@ -13466,7 +13467,15 @@ function zuMktSettingsSync(panelEl) {
         } else {
           c.skeleton = true; c.cap = ""; return;
         }
-        legendKeys = [];   
+        
+
+
+        for (i = 0; i < pts.length; i++) {
+          var bm = pts[i].models || [];
+          for (var bj = 0; bj < bm.length; bj++) {
+            if (bm[bj]) legendPush(bm[bj].provider_id, bm[bj].model_id);
+          }
+        }
       }
       var lo = Infinity, hi = -Infinity, maxReqs = 0;
       for (i = 0; i < pts.length; i++) {
@@ -13534,6 +13543,13 @@ function zuMktSettingsSync(panelEl) {
         for (i = 0; i < pts.length; i++) {
           var ptD = pts[i], has = false;
           if (c.mode === "drill") has = ptD.key === input.focusModel;
+          else if (ptD.models) {   
+            if (ptD.key === input.focusModel) has = true;
+            else for (var fb = 0; fb < ptD.models.length; fb++) {
+              if ((ptD.models[fb].provider_id == null ? "" : String(ptD.models[fb].provider_id)) + "\x1f" +
+                  (ptD.models[fb].model_id == null ? "" : String(ptD.models[fb].model_id)) === input.focusModel) { has = true; break; }
+            }
+          }
           else if (ptD.turn) {
             if (ptD.key === input.focusModel) has = true;
             else for (var fm = 0; fm < ptD.turn.models.length; fm++) {
@@ -13567,8 +13583,18 @@ function zuMktSettingsSync(panelEl) {
       if (chB.scopeEffect) {
         var scopeLabel = chB.scopeEffect === "project" ? L("当前项目", "current project")
           : chB.scopeEffect === "all" ? L("全部项目", "all projects") : L("当前会话", "current session");
-        m.line2 = scopeLabel + (range === "today" ? L(" · 小时聚合", " · hourly") : L(" · 按日聚合", " · daily")) +
+         
+        m.scope = scopeLabel + (range === "today" ? L(" · 小时聚合", " · hourly") : L(" · 按日聚合", " · daily")) +
           (partialCov ? L(" · 部分统计", " · partial") : "");
+      }
+      
+
+      if (chB.legend && chB.legend.length) m.modelsLine = chB.legend;
+      var covTo = input.overview && input.overview.coverage && zuHudIsNum(input.overview.coverage.to_ms)
+        ? input.overview.coverage.to_ms : (input.overview && input.overview.asOfMs);
+      if (zuHudIsNum(covTo)) {
+        m.time = L("截至 ", "as of ") + zuHudFullStamp(covTo);
+        m.timeFull = new Date(covTo).toLocaleString();
       }
       m.cap2 = zuHudPos(sess.avg_tps) ? L("会话均速（当前会话） ", "session avg (this session) ") + sess.avg_tps.toFixed(1) + L(" t/s", " t/s") : "";
       fillBody();
@@ -13815,6 +13841,8 @@ function zuMktSettingsSync(panelEl) {
       ".zu-perf-hud .zu-hud-top{display:flex;align-items:center;gap:8px;min-width:0}" +
       ".zu-perf-hud .zu-hud-title{display:inline-flex;align-items:center;gap:6px;font-weight:650;min-width:0}" +
       ".zu-perf-hud .zu-hud-title .zu-ico{color:var(--zu-ui-c-success,var(--color-success,#40bd83))}" +
+      "/* 聚合作用域标签：紧跟标题、低强调一行；放不下自己截断，不挤右侧门与四档 Tab */" +
+      ".zu-perf-hud .zu-hud-agg-note{font-size:var(--zu-ui-fs-sm);white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}" +
       ".zu-perf-hud .zu-hud-state{display:inline-flex;align-items:center;gap:5px;margin-left:auto;white-space:nowrap;font-size:var(--zu-ui-fs-sm)}" +
       ".zu-perf-hud .zu-hud-dot{width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block;flex:0 0 auto}" +
       ".zu-perf-hud .zu-hud-c-success{color:var(--zu-ui-c-success,var(--color-success,#40bd83))}" +
@@ -13851,7 +13879,7 @@ function zuMktSettingsSync(panelEl) {
       "/* 顶层提示行（固定节点，空时隐藏不占位） */" +
       ".zu-perf-hud .zu-hud-note{margin-top:4px;font-size:var(--zu-ui-fs-sm);min-width:0;overflow-wrap:anywhere}" +
       ".zu-perf-hud .zu-hud-cap .zu-hud-band{font-weight:600}" +
-      "/* 趋势控制行：左侧标题（下钻时变「‹ 返回轮次」），右侧轻量 Tab（无外层边框，§10） */" +
+      "/* 趋势控制行：左侧标题（下钻时变「‹ 返回轮次」）；四档 Tab 已上移标题行最右（无外层边框，§10） */" +
       ".zu-perf-hud .zu-hud-ctls{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:8px 0 0;min-width:0}" +
       ".zu-perf-hud .zu-hud-ctls-title{font-weight:650;min-width:0;overflow-wrap:anywhere}" +
       "/* 趋势标题旁的一次性单位（低强调、同一行、不新增行高）；左组让标题与单位贴在一起，窄屏时标题自己换行 */" +
@@ -13979,12 +14007,21 @@ function zuMktSettingsSync(panelEl) {
     var h = '<div class="zu-perf-hud" data-zu-hud-state="' + zuHudEsc(m.state) + '" data-zu-hud-view="' + zuHudEsc(m.view || "state") +
       '" data-zu-hud-enrich="' + zuHudEsc(m.enrich) + '" data-zu-hud-pinned="' + (m.pinned ? "1" : "0") + '" role="group" aria-label="' +
       zuHudEsc(L("生成性能", "Generation performance")) + '">' + zuHudCss();
+     
+    var drill = m.chart.mode === "drill";
     h += '<div class="zu-hud-top"><span class="zu-hud-title">' + zuIcon("performance", 16, "zu-hud-ico") + "<span data-zu-hud-f=\"title\">" + zuHudEsc(m.title) + '</span></span>' +
+      '<span class="zu-hud-dim zu-hud-agg-note" data-zu-hud-f="scope"' + (m.scope ? "" : " hidden") + '></span>' +
       '<span class="zu-hud-state' + color + '" aria-live="polite"><i class="zu-hud-dot" aria-hidden="true"></i><span data-zu-hud-f="stateLabel">' + zuHudEsc(m.label) + "</span></span>" +
       '<button type="button" class="zu-hud-btn zu-hud-insight" data-zu-hud-act="center" data-zu-hud-f="insight"' + (m.center ? "" : " hidden") +
       ' aria-label="' + zuHudEsc(L("打开性能洞察", "Open performance insights")) + '" title="' + zuHudEsc(L("打开性能洞察", "Open performance insights")) + '">' + zuIcon("chartLine", 14) + "</button>" +
       '<button type="button" class="zu-hud-btn zu-hud-pin" data-zu-hud-act="pin" data-zu-hud-f="pin" aria-pressed="' + (m.pinned ? "true" : "false") +
-      '" aria-label="' + zuHudEsc(pinLabel) + '" title="' + zuHudEsc(pinLabel) + '">' + zuIcon("pin", 14) + "</button></div>";
+      '" aria-label="' + zuHudEsc(pinLabel) + '" title="' + zuHudEsc(pinLabel) + '">' + zuIcon("pin", 14) + "</button>" +
+      '<span class="zu-hud-tabs" data-zu-hud-f="tabs"' + (drill ? " hidden" : "") + '>';
+    for (var ri = 0; ri < ZU_HUD_RANGES.length; ri++) {
+      var rg = ZU_HUD_RANGES[ri];
+      h += '<button type="button" class="zu-hud-btn zu-hud-tab" data-zu-hud-act="range-' + rg + '" data-zu-hud-f="tab-' + rg + '" aria-pressed="' + (m.range === rg ? "true" : "false") + '">' + zuHudEsc(zuHudRangeLabel(rg)) + "</button>";
+    }
+    h += '</span></div>';
     h += '<div class="zu-hud-meta"><span class="zu-hud-models" data-zu-hud-f="modelsLine"' + (m.modelsLine && m.modelsLine.length ? "" : " hidden") + '></span>' +
       '<span data-zu-hud-f="line2"' + (m.modelsLine && m.modelsLine.length ? " hidden" : "") + '></span>' +
       '<span class="zu-hud-dim zu-hud-time" data-zu-hud-f="time">' + zuHudEsc(m.time) + "</span></div>";
@@ -13993,15 +14030,9 @@ function zuMktSettingsSync(panelEl) {
     h += '<div class="zu-hud-cap"><span' + (zuHudCapClass(m) ? ' class="' + zuHudCapClass(m) + '"' : '') + ' data-zu-hud-f="cap">' + zuHudEsc(m.cap) + '</span><span class="zu-hud-dim" data-zu-hud-f="cap2">' + zuHudEsc(m.cap2) + "</span></div>";
     h += '<div class="zu-hud-note zu-hud-dim" data-zu-hud-f="note"' + (m.note ? "" : " hidden") + ">" + zuHudEsc(m.note) + "</div>";
      
-    var drill = m.chart.mode === "drill";
     h += '<div class="zu-hud-ctls" data-zu-hud-f="ctls"><span class="zu-hud-ctls-l"><span class="zu-hud-ctls-title" data-zu-hud-f="ctlsTitle">' + zuHudEsc(L("性能趋势", "Performance trend")) + '</span>' +
       '<span class="zu-hud-ctls-unit" aria-hidden="true">t/s</span></span>' +
-      '<span class="zu-hud-tabs" data-zu-hud-f="tabs"' + (drill ? " hidden" : "") + '>';
-    for (var ri = 0; ri < ZU_HUD_RANGES.length; ri++) {
-      var rg = ZU_HUD_RANGES[ri];
-      h += '<button type="button" class="zu-hud-btn zu-hud-tab" data-zu-hud-act="range-' + rg + '" data-zu-hud-f="tab-' + rg + '" aria-pressed="' + (m.range === rg ? "true" : "false") + '">' + zuHudEsc(zuHudRangeLabel(rg)) + "</button>";
-    }
-    h += '</span><button type="button" class="zu-hud-btn zu-hud-back" data-zu-hud-act="back" data-zu-hud-f="back"' + (drill ? "" : " hidden") + '>‹ ' + zuHudEsc(L("返回轮次", "Back to turns")) + "</button></div>";
+      '<button type="button" class="zu-hud-btn zu-hud-back" data-zu-hud-act="back" data-zu-hud-f="back"' + (drill ? "" : " hidden") + '>‹ ' + zuHudEsc(L("返回轮次", "Back to turns")) + "</button></div>";
      
      
     h += '<div class="zu-hud-chart' + (m.chart.color ? " zu-hud-c-" + m.chart.color : "") + '" data-zu-hud-f="chart"' + (m.chart.mode === "none" ? " hidden" : "") +
@@ -15128,6 +15159,8 @@ function zuMktSettingsSync(panelEl) {
     zuHudHidden(f.modelsLine, !ml);
     zuHudHidden(f.line2, !!ml);
     if (!ml) zuHudText(f.line2, m.line2);
+     
+    if (f.scope) { zuHudHidden(f.scope, !m.scope); zuHudText(f.scope, m.scope || ""); }
     zuHudText(f.time, m.time); zuHudAria(f.time, "title", m.timeFull || "");
     if (f.hero) { zuHudText(f.hero, m.hero); var hc = zuHudHeroClass(m); if (f.hero.className !== hc) f.hero.className = hc; }
     if (f.cap) { var capCls = zuHudCapClass(m); if (f.cap.className !== capCls) f.cap.className = capCls; }
@@ -72501,7 +72534,7 @@ function zuThemeStatsQueue(client, cryptoApi, clock, timers) {
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v809";   // v808 old → v809 new（每日巡检 2026-12-17 WDA-303：自建同位胶囊行在位时补探原生行改按 250ms 冷却，不再逐帧重挂）
+    var VERSION = "v810";   // v809 old → v810 new（HUD 验收反馈：聚合作用域标签上移标题行、四档 Tab 移标题行最右、聚合档第二行列模型图例与截至时间）
     
 
 

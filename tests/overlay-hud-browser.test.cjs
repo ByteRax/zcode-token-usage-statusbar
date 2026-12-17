@@ -99,7 +99,7 @@ const READ_HUD = `(() => {
   const f = k => { const e = h.querySelector('[data-zu-hud-f=' + k + ']'); return e ? e.textContent : null; };
   const r = t.getBoundingClientRect();
   return { state: h.getAttribute('data-zu-hud-state'), enrich: h.getAttribute('data-zu-hud-enrich'), pinned: h.getAttribute('data-zu-hud-pinned') === '1',
-    hero: f('hero'), unit: f('unit'), cap: f('cap'), cap2: f('cap2'), line2: f('line2'), sideV: f('sideV'), sideL: f('sideL'), title: f('title'), label: f('stateLabel'),
+    hero: f('hero'), unit: f('unit'), cap: f('cap'), cap2: f('cap2'), line2: f('line2'), scope: f('scope'), sideV: f('sideV'), sideL: f('sideL'), title: f('title'), label: f('stateLabel'),
     time: f('time'), view: h.getAttribute('data-zu-hud-view'), axMax: f('axMax'), axMin: f('axMin'),
     modelsLine: [...h.querySelectorAll('[data-zu-hud-f=modelsLine] .zu-hud-lg-i')].map(e => ({ text: e.textContent.trim(), bg: (e.querySelector('.zu-hud-dot') || {}).style ? e.querySelector('.zu-hud-dot').style.backgroundColor : '' })),
     tabPressed: [...h.querySelectorAll('.zu-hud-tab')].map(e => e.getAttribute('aria-pressed')),
@@ -774,7 +774,7 @@ test('F01/F08 聚合档：触顶截断→样本均速/已统计/部分统计＋�
   let hud = await b.evaluate(READ_HUD);
   assert.equal(hud.unit, '样本均速 t/s', '触顶截断：不把部分扫描冒充全窗口均速');
   assert.equal(hud.sideL, '已统计请求');
-  assert.ok(/部分统计/.test(hud.line2), '作用域行如实标注部分统计');
+  assert.ok(/部分统计/.test(hud.scope), '标题行作用域标签如实标注部分统计');
   const geo = await b.evaluate(`(() => { const h = document.querySelector('.zusage-tip-root .zu-perf-hud');
     return { dots: h.querySelectorAll('.zu-hud-pt').length, bars: h.querySelectorAll('svg rect[data-zu-hud-bar]').length }; })()`);
   assert.equal(geo.dots, 10, '10 个未读取桶不画速度点');

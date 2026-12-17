@@ -597,7 +597,8 @@
       title: L("生成性能", "Generation performance"),
       hero: "—", unit: "", bandCls: "", heroColor: "", cap: "", capTone: "", capCls: "", cap2: "", sideV: "", sideL: "", sideTone: "", line2: "", time: "", timeFull: "",
       modelsLine: [], range: range, drill: !!drillId,
-      scope: "", evicted: evicted, pinned: !!input.pinned, center: !!input.centerAvail,
+      scope: "",   /* 聚合作用域标签（如「全部项目 · 按日聚合」），渲染在标题行标题右侧；空＝隐藏 */
+      evicted: evicted, pinned: !!input.pinned, center: !!input.centerAvail,
       enrich: en ? en.state : "none", enrichReason: en && en.reason || "",
       chart: { mode: "none", n: 0, pts: [], min: 0, max: 0, lo: 0, hi: 0, avg: null, xLabels: [], selIdx: -1, hovering: false, locked: false, legend: [], color: "success", cap: "", drillTurn: null },
       body: { kind: "notice", tone: "", text: "" }, note: "" };
@@ -702,7 +703,15 @@
         } else {
           c.skeleton = true; c.cap = ""; return;
         }
-        legendKeys = [];   // 桶模式统一绿点：图例换「小时/日汇总」提示，不列模型（§10.2）
+        /* 桶模式图例（2026-12-17 用户反馈）：聚合档第二行也列模型——各桶模型明细并集、
+         * 先到先列（上限 4 与轮模式同）。桶点仍是统一绿点（环分段不进桶图），图例只标
+         * 「这个窗口里出现过哪些模型」，色与 Hover Lens 的模型点同源。旧信封无 models 即空。 */
+        for (i = 0; i < pts.length; i++) {
+          var bm = pts[i].models || [];
+          for (var bj = 0; bj < bm.length; bj++) {
+            if (bm[bj]) legendPush(bm[bj].provider_id, bm[bj].model_id);
+          }
+        }
       }
       var lo = Infinity, hi = -Infinity, maxReqs = 0;
       for (i = 0; i < pts.length; i++) {
@@ -752,7 +761,7 @@
       } else if (c.mode === "drill" && drillTurn) {
         for (i = 0; i < pts.length; i++) c.xLabels.push({ x: pts[i].x, text: pts[i].t ? zuHudClock(pts[i].t) : "" });
       }
-      /* 图例：轮/下钻列窗口内出现过的模型（撞色顺延）；桶模式不列模型（图例左半边仍给均速/请求数） */
+      /* 图例：轮/下钻列窗口内出现过的模型（撞色顺延）；桶模式列各桶模型明细并集（2026-12-17 用户反馈） */
       c.legend = zuHudLegend(legendKeys);
       c.truncated = pool.truncated;
       c.src = pool.src;
@@ -770,6 +779,13 @@
         for (i = 0; i < pts.length; i++) {
           var ptD = pts[i], has = false;
           if (c.mode === "drill") has = ptD.key === input.focusModel;
+          else if (ptD.models) {   // 桶模式：该时段模型明细里有就算命中（§16.4 目前无入口，行为补全备用）
+            if (ptD.key === input.focusModel) has = true;
+            else for (var fb = 0; fb < ptD.models.length; fb++) {
+              if ((ptD.models[fb].provider_id == null ? "" : String(ptD.models[fb].provider_id)) + "\x1f" +
+                  (ptD.models[fb].model_id == null ? "" : String(ptD.models[fb].model_id)) === input.focusModel) { has = true; break; }
+            }
+          }
           else if (ptD.turn) {
             if (ptD.key === input.focusModel) has = true;
             else for (var fm = 0; fm < ptD.turn.models.length; fm++) {
@@ -803,8 +819,18 @@
       if (chB.scopeEffect) {
         var scopeLabel = chB.scopeEffect === "project" ? L("当前项目", "current project")
           : chB.scopeEffect === "all" ? L("全部项目", "all projects") : L("当前会话", "current session");
-        m.line2 = scopeLabel + (range === "today" ? L(" · 小时聚合", " · hourly") : L(" · 按日聚合", " · daily")) +
+        /* 聚合作用域标签走 m.scope（标题行标题右侧），不再占 line2（meta 行留给模型/错误等态语义） */
+        m.scope = scopeLabel + (range === "today" ? L(" · 小时聚合", " · hourly") : L(" · 按日聚合", " · daily")) +
           (partialCov ? L(" · 部分统计", " · partial") : "");
+      }
+      /* 聚合档第二行（2026-12-17 用户反馈）：模型图例＋截至时间，与「最近」档同一行位。
+       * 时间＝窗口内最后一笔请求的开始时刻（coverage.to_ms），信封没带就退查询时刻 asOfMs。 */
+      if (chB.legend && chB.legend.length) m.modelsLine = chB.legend;
+      var covTo = input.overview && input.overview.coverage && zuHudIsNum(input.overview.coverage.to_ms)
+        ? input.overview.coverage.to_ms : (input.overview && input.overview.asOfMs);
+      if (zuHudIsNum(covTo)) {
+        m.time = L("截至 ", "as of ") + zuHudFullStamp(covTo);
+        m.timeFull = new Date(covTo).toLocaleString();
       }
       m.cap2 = zuHudPos(sess.avg_tps) ? L("会话均速（当前会话） ", "session avg (this session) ") + sess.avg_tps.toFixed(1) + L(" t/s", " t/s") : "";
       fillBody();
