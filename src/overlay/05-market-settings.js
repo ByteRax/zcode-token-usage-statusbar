@@ -9,7 +9,7 @@
  * 打开重新 get。
  * 数据源表数据驱动：名称表 ZU_MKT_SOURCES 覆盖全部 APPROVED 源（[id, zh, en, needsCredential]，与
  * src/market/providers/01-admission.cjs 同源，一致性由 tests/overlay-market-settings.test.cjs 锁定）；
- * BLOCKED 源（bls/twelvedata）不显示为可切换项。需凭据的源（tickflow/finnhub/jin10/hithink）走「按数据源」凭据行：
+ * 已退役源（bls/twelvedata，2026-12-17 用户令删除配置）不显示为可切换项。需凭据的源（tickflow/finnhub/jin10/hithink）走「按数据源」凭据行：
  * 选源 → 粘贴 Token → 保存/清除，经主进程 market-credential-write {action, providerId, token} 落请求文件、
  * 挂载执行凭据事务并回执；凭据状态读 status.credentialSet[providerId] 布尔，Token 只写不读、不进日志。
  * 「打开行情工作区」按钮复用 05-market-nav.js 的 zuMktNavOpen（直开优先 + open-ext-view 兜底，跨片 typeof

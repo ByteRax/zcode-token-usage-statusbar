@@ -7382,8 +7382,6 @@
         finnhub: "https://finnhub.io/dashboard",   // Finnhub＝控制台（API Key 在这里）
       };
       function providerRow(p) {
-        var left = el("div", "grow");
-        left.appendChild(el("div", null, sourceName(p.id)));
         var note = el("div", "small muted");
         var gate = p.gateReason;
         var active = !!p.enabled && p.registered !== false;
@@ -7392,6 +7390,20 @@
         note.textContent += " · " + (p.consentRecorded === true ? t("consentOk") : t("consentNo"));   // 同意记录可读说明（I）
         note.textContent += " · " + t("attributionLabel") + " " + (p.attribution || sourceName(p.id)) +
           " · " + t("rightsLabel") + " " + rightsText(p.rights);
+        // 启用开关（BLOCKED 禁用；未生效只说明原因，点了也以回执为准）——统一放标题行最右、与标题垂直居中（2026-12-17 用户令：
+        // 带凭据的源开关原来跟在凭据行尾，折行后悬在 Token 行中间，看着像 Token 的一部分）
+        var sw = makeSwitch(!!p.enabled, sourceName(p.id), function () {
+          if (p.admission !== "APPROVED") return;
+          void doAction({ action: "provider.set", providerId: p.id, enabled: !p.enabled });
+        }, "provider-enabled:" + p.id);
+        if (p.admission !== "APPROVED") {
+          disableWithReason(sw, tf("provGate", t("gate_" + (gate || "admission")) !== "gate_" + (gate || "admission") ? t("gate_" + (gate || "admission")) : t("gate_admission")), "prov:" + p.id);
+        }
+        var left = el("div", "grow");
+        var titleLine = el("div", "flex");
+        titleLine.appendChild(el("div", "grow", sourceName(p.id)));
+        titleLine.appendChild(sw);
+        left.appendChild(titleLine);
         left.appendChild(note);
         // 能力标签
         if (Array.isArray(p.capabilities) && p.capabilities.length) {
@@ -7405,9 +7417,6 @@
         }
         var row = el("div", "form-row");
         row.appendChild(left);
-        // 准入徽标
-        row.appendChild(el("span", "badge " + (p.admission === "APPROVED" ? "badge-ok" : "badge-err"),
-          p.admission === "APPROVED" ? t("provAdmission") : t("provBlocked")));
         // 凭据（credentialMode 非 none 才显示；只写不读，Token 不回显，只有 credentialSet 布尔 —— I）
         var credHint = null;   // 草稿不过关的原因直接写在这一行下面（灰色「保存」的原因只有悬停才看得到）
         if (p.credentialMode !== "none") {
@@ -7476,15 +7485,6 @@
           cred.appendChild(clearB);
           row.appendChild(cred);
         }
-        // 启用开关（BLOCKED 禁用；未生效只说明原因，点了也以回执为准）
-        var sw = makeSwitch(!!p.enabled, sourceName(p.id), function () {
-          if (p.admission !== "APPROVED") return;
-          void doAction({ action: "provider.set", providerId: p.id, enabled: !p.enabled });
-        }, "provider-enabled:" + p.id);
-        if (p.admission !== "APPROVED") {
-          disableWithReason(sw, tf("provGate", t("gate_" + (gate || "admission")) !== "gate_" + (gate || "admission") ? t("gate_" + (gate || "admission")) : t("gate_admission")), "prov:" + p.id);
-        }
-        row.appendChild(sw);
         if (credHint) row.appendChild(credHint);
         return row;
       }

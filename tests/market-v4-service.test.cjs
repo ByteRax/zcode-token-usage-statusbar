@@ -631,8 +631,8 @@ test("[V4-SVC-EXPORT-01] 引擎整包导出：VERSION 4.0.0 / 协议 2 / 默认�
   const eng = require(ENGINE);
   assert.equal(eng.VERSION, "4.0.0");
   assert.equal(eng.PROTOCOL_VERSION, 2);
-  assert.equal(eng.PROVIDER_ADMISSION.length, 20);   // 2026-12-16 P2 波：+sina-boards → 19 条；加固轮：+eastmoney-emdatah5 → 20 条
-  assert.deepEqual(Object.keys(eng.PROVIDER_DEFAULTS).sort(), ["bls", "builtin-calendar", "coinbase", "coingecko", "eastmoney", "eastmoney-data", "eastmoney-emdatah5", "fednews", "finnhub", "frankfurter", "fred", "hithink", "jin10", "sina", "sina-boards", "tencent", "tiantian", "tickflow", "twelvedata", "ustreasury"]);
+  assert.equal(eng.PROVIDER_ADMISSION.length, 18);   // 2026-12-16 P2 波：+sina-boards → 19 条；加固轮 → 20 条；2026-12-17 bls/twelvedata 退役 → 18 条
+  assert.deepEqual(Object.keys(eng.PROVIDER_DEFAULTS).sort(), ["builtin-calendar", "coinbase", "coingecko", "eastmoney", "eastmoney-data", "eastmoney-emdatah5", "fednews", "finnhub", "frankfurter", "fred", "hithink", "jin10", "sina", "sina-boards", "tencent", "tiantian", "tickflow", "ustreasury"]);
   assert.ok(eng.CAPABILITIES.includes("trading.clock") && eng.CAPABILITIES.includes("macro.series") && eng.CAPABILITIES.includes("calendar.trading"));
   assert.deepEqual(eng.LOCAL_CAPABILITIES, ["trading.clock"]);
   assert.equal(eng.LIMITS.batchMax, 32);
@@ -695,7 +695,7 @@ test("[V4-SVC-EXPORT-02] describeRegistry 按门装配的覆盖表：默认门 1
     "只给 finnhub 凭据：个股报价与基本面可用，批量/K 线仍无源（那是 tickflow 的能力）");
   assert.deepEqual(withCred.routes["calendar.trading"], ["finnhub"], "路由随门变化：交易日历变得可达");
   assert.equal(withCred.providers.some((p) => p.id === "tickflow"), false, "启用但没给 tickflow 凭据：仍不在册");
-  assert.equal(withCred.providers.some((p) => p.id === "bls" || p.id === "jin10" || p.id === "twelvedata"), false, "BLOCKED 源永不在册");
+  assert.equal(withCred.providers.some((p) => p.id === "jin10"), false, "jin10 需凭据但夹具未给：永不在册（bls/twelvedata 2026-12-17 已退役出表）");
   /* 同意门（第三道门）：记录与登记状态不符的源被拦下——与 facade 登记装配同规则（roundtrip「D27 consent 门」的镜像面） */
   const consentBlocked = eng.describeRegistry({ providers: defaults, consents: { sina: { admission: "BLOCKED", at: 1 } } });
   assert.equal(consentBlocked.providers.some((p) => p.id === "sina"), false, "consent.admission ≠ 登记状态 → 不在册");
@@ -718,7 +718,7 @@ test("[V4-SVC-EXPORT-02] describeRegistry 按门装配的覆盖表：默认门 1
 });
 
 /* 同一事件 id 多行（同一源重复给，或多个源共用一套稳定 id）：按信息量取行，不按先到先得。
- * 当前在册各源的 id 自带前缀（jin10: / bls: / fred: / twelvedata:），内置日程是 fomc: / ecb:，实际互不相撞——
+ * 在册各源的 id 自带前缀（jin10: / fred: 等；bls: / twelvedata: 为退役前的历史留档前缀），内置日程是 fomc: / ecb:，实际互不相撞——
  * 这条锁的是装配层契约：收藏与提醒按稳定 id（PRODUCT.md），预期/实际/修订不混写（DATA_SOURCES.md）。 */
 test("[V4-SVC-CAL-04] 同一 id 多源各给一行时按信息量取行：已修订＞已公布＞等待数据＞待公布（先看状态，再看实际/预期/前值齐不齐，再看 updatedAt 新旧，全同留路由靠前的），与源顺序无关；修订标记穿过归一不丢", async () => {
   const mk = (name, events, priority) => fakeProvider(name, [{ capability: "calendar.economic", instrumentIds: null }], async () => ({ events }), { priority });

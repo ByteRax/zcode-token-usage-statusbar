@@ -45,15 +45,15 @@ const cfgPath = (dir) => path.join(dir, "market-v4-config.json");
 const statusPath = (dir) => path.join(dir, "market-v4-status.json");
 const SCHEMA = "raxbox.market.config/4";
 
-/* 准入镜像（与 src/market/providers/01-admission.cjs 的 20 条登记同源；一致性另有专项用例对构建产物锁定） */
+/* 准入镜像（与 src/market/providers/01-admission.cjs 的 18 条登记同源；一致性另有专项用例对构建产物锁定） */
 const APPROVED_FREE = ["sina", "tencent", "eastmoney", "coingecko", "coinbase", "frankfurter", "ustreasury", "fred", "fednews", "builtin-calendar",
   "tiantian", "eastmoney-data", "sina-boards", "eastmoney-emdatah5"];   // 2026-12-16 维护者决定：四新源默认开（免 key、冒烟留证通过）
-const APPROVED_CRED = ["tickflow", "finnhub", "jin10", "hithink"];   // 2026-12-12 金十解禁进需凭据组；同日同花顺接入（需 API Key）
-const BLOCKED = ["bls", "twelvedata"];
+const APPROVED_CRED = ["tickflow", "finnhub", "jin10", "hithink"];   // 2026-12-12 金十解禁进需凭据组；同日同花顺接入
+const BLOCKED = [];   // bls/twelvedata 2026-12-17 按用户令退役出登记表（不是 BLOCKED，是整行不存在）
 const DEFAULT_OFF = [];   // 机制保留给未来「APPROVED 但默认关」源（当前为空）
 
 /* 回执里 config 的全默认形状（契约 §8.1：缺省 chip 档 detail；20 源按 PROVIDER_DEFAULTS；
- * 自选缺失 → 精选预设 8 项 + 内置组 indices/metals/crypto） */
+ * 自选缺失 → 精选预设 8 项 + 内置组 indices/metals/crypto；2026-12-17 bls/twelvedata 退役出表 */
 function defaultProviders() {
   const out = {};
   for (const id of APPROVED_FREE) out[id] = { enabled: true };
@@ -123,7 +123,7 @@ function makeEnv({ dir, mainState = true, localPage = true, extra = {} } = {}) {
 }
 const resultOf = (env) => env.deliveries.length ? env.deliveries[env.deliveries.length - 1].result : undefined;
 
-test("准入镜像一致性：域内 16 条镜像 ↔ 构建产物 PROVIDER_ADMISSION / PROVIDER_DEFAULTS（同源锁定）", () => {
+test("准入镜像一致性：域内 18 条镜像 ↔ 构建产物 PROVIDER_ADMISSION / PROVIDER_DEFAULTS（同源锁定）", () => {
   const engine = require("../plugins/zcode-token-usage-statusbar/market-engine.cjs");
   const sb = { JSON, Object, Array, String, Number, Math, Promise, Date, fs, path, process, setTimeout, clearTimeout, opTimeout: setTimeout };
   vm.createContext(sb);
@@ -131,7 +131,7 @@ test("准入镜像一致性：域内 16 条镜像 ↔ 构建产物 PROVIDER_ADMI
   const mirror = sb.MARKET_PROVIDER_ADMISSION_MIRROR;
   const engineById = {};
   for (const rec of engine.PROVIDER_ADMISSION) engineById[rec.id] = rec.admission;
-  assert.deepEqual(Object.keys(mirror).sort(), Object.keys(engineById).sort(), "镜像 id 集合 = 引擎登记表 id 集合（16 条）");
+  assert.deepEqual(Object.keys(mirror).sort(), Object.keys(engineById).sort(), "镜像 id 集合 = 引擎登记表 id 集合（18 条）");
   for (const id of Object.keys(engineById)) assert.equal(mirror[id], engineById[id], "镜像准入状态与引擎登记一致: " + id);
   /* 「APPROVED 且需凭据」的源（market-credential-write 门）：与引擎 needsCredential 标记一致 */
   const credIds = Object.keys(sb.MARKET_PROVIDER_NEEDS_CREDENTIAL);
@@ -449,7 +449,7 @@ test("market-config-set：market_providers 只带一个源按源合并，不冲�
   assert.equal(prov.tickflow.enabled, false, "需凭据源默认关");
   assert.equal(prov.finnhub.enabled, false);
   assert.equal(prov.jin10.enabled, false, "需凭据源 jin10 默认关（2026-12-12 解禁进需凭据组）");
-  assert.equal(prov.bls.enabled, false, "BLOCKED 源默认关");
+  assert.equal(prov.bls, undefined, "已退役源（bls）不在 providers 配置里");
   // 对照组：同一路径点名 tencent:false → 只有它翻
   await env.call({ action: "market-config-set", requestId: "p2", patch: { market_providers: { tencent: { enabled: false } } } });
   const cfg = resultOf(env).config.market_providers;
@@ -964,7 +964,7 @@ test("market-credential-write：set 落 0600 请求文件并等 ack 回执（ack
   // providerId 门（契约 §8 动作 5）：非「APPROVED 且需凭据」的源 → invalid-input，请求文件不落
   for (const [label, credential] of [
     ["免 key 源 sina", { action: "set", providerId: "sina", token: "tok-1234567890" }],
-    ["BLOCKED 源 bls", { action: "set", providerId: "bls", token: "tok-1234567890" }],
+    ["已退役源 bls", { action: "set", providerId: "bls", token: "tok-1234567890" }],
     ["未登记源 ghost", { action: "set", providerId: "ghost", token: "tok-1234567890" }],
     ["缺 providerId", { action: "set", token: "tok-1234567890" }],
     ["短 token", { action: "set", providerId: "finnhub", token: "short" }],

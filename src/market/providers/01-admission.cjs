@@ -23,8 +23,7 @@
 const MKT_PROVIDER_DEFAULTS = {
   sina: true, tencent: true, eastmoney: true,
   coingecko: true, coinbase: true, frankfurter: true, ustreasury: true, fred: true, "fednews": true, "builtin-calendar": true,
-  tickflow: false, finnhub: false,
-  bls: false, twelvedata: false, jin10: false, hithink: false,
+  tickflow: false, finnhub: false, jin10: false, hithink: false,
   /* LeekFund 线（LK-06）：2026-12-16 维护者决定——四源冒烟留证通过、准入 APPROVED，默认改为开启
    * （新安装开总开关即可用；用户仍可在设置的数据源中心逐源关闭）。原「默认关闭」决策记录在各自行 evidence。 */
   tiantian: true, "eastmoney-data": true,
@@ -177,25 +176,6 @@ const MARKET_PROVIDER_ADMISSION = [
     ],
     conditions: ["用户自备 API key（只走 X-Finnhub-Token 请求头）", "默认关闭：设 key 后仍须显式开启才发请求", "条款未归档前缓存按最严：不持久化、不再分发"],
     maintainerNeeds: ["用合法账号实测 quote/metric/market-status/news 并留存样本", "归档服务条款原文并回填 evidence"],
-  },
-  /* ================= V4 BLOCKED ================= */
-  {
-    id: "bls", admission: "BLOCKED", approvedAt: null, updatedAt: "2026-12-09",
-    evidence: [
-      { kind: "smoke", ref: "s2/wire-samples/bls-ics.body / bls-ics-curlua.body：bls.ics 对标识型 UA 与 curl 默认 UA 均返回 HTTP 403（Akamai Access Denied）", date: "2026-12-09" },
-      { kind: "note", note: "调研记录曾记 smoke PASS，主代理复测推翻；不靠伪装浏览器 UA 绕过上游访问控制", date: "2026-12-09" },
-    ],
-    conditions: ["适配器保留为候选；解除 BLOCKED 需上游许可程序化访问或提供官方机器可读端点，并留存真实 smoke"],
-    maintainerNeeds: ["确认 BLS 对自动化访问的政策；取得可用的官方发布日程接口"],
-  },
-  {
-    id: "twelvedata", admission: "BLOCKED", approvedAt: null, updatedAt: "2026-12-09",
-    evidence: [
-      { kind: "spec-missing", note: "官方文档页为 JS 渲染、无机器可读规范可取（openapi.json 404）；响应形状无法独立核实", date: "2026-12-09" },
-      { kind: "smoke-missing", note: "无合法 key，未做真实 smoke", date: "2026-12-09" },
-    ],
-    conditions: ["适配器保留为候选实现；严禁为达数量启用未经验证接口——核实响应形状并留存样本后方可改判"],
-    maintainerNeeds: ["取得官方规范或合法账号样本，逐端点校准适配器"],
   },
   /* ================= 2026-12-12 解禁：真实冒烟已做 ================= */
   {
