@@ -63,7 +63,8 @@ expired_catalog／replayed_catalog／integrity_failed／too_large…）；`2` �
 
 `release-inputs` ＝ `check` ＋信任根严格性：根目录与 `plugins/zcode-token-usage-statusbar/` 两份
 `theme-trust.cjs` 内容必须一致；不得 `placeholder: true`／`test: true`；`keyId`／`publicKey` 非空且
-公钥是合法 SPKI；所有源 URL 必须 https 且主机名非占位词（`<…>`、`YOUR_`、`*.invalid`；
+公钥是合法 SPKI，`keyId` 必须等于公钥的派生指纹（`keygen` 打印的 `suggestedKeyId`；对不上在发布期就拦，
+否则要到首次下载才报 `unknown_key`）；所有源 URL 必须 https 且主机名非占位词（`<…>`、`YOUR_`、`*.invalid`；
 URL 路径里的 `<assetName>`／`<channel>` 占位符按设计保留）。另扫描两份 `plugin.json` 的
 `packageLayout.files`：列出 `theme-engine.js`、文件内容含引擎标记子串即拒绝。
 
@@ -162,7 +163,7 @@ python3 -B "$T" dry-run --release-dir "$WORK/release" --trust "$WORK/dev-trust.c
 
 ## 7. 测试与已知边界
 
-定向测试：`python3 -B -m unittest tests.test_theme_pkg`（88 例：Ed25519 与 Node 互操作、§4.4 全部
+定向测试：`python3 -B -m unittest tests.test_theme_pkg`（Ed25519 与 Node 互操作、§4.4 全部
 校验规则、T27 两版本演练、resident 四桶、release-inputs/dev-trust 拒绝项、真实 pixi 体积记录）。
 
 边界：build 期的 vm 校验是「求值＝工厂函数＋沙箱零泄漏」，不执行包体（Pixi 初始化需要浏览器

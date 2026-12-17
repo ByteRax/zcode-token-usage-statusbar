@@ -5,7 +5,7 @@
 > `theme-engine.js` 主包交付链（`scripts/build_theme_engine.py` 构建、`sync_plugin.FILES` 登记、主进程事务注入、
 > 主世界执行）整体退役，改为 `scripts/theme_pkg.py` 构建独立签名主题包（`pixi`／`fx`／`snowtale`），
 > 经 Ed25519 验签后按需下载到数据目录，在**隔离世界**（world id 1010）执行；雪场景源码移至
-> `src/theme-pack/snowtale/`，overlay 侧只保留 10 个主题常驻分片。包模型、清单验签、锁与下载规则见
+> `src/theme-pack/snowtale/`，overlay 侧只保留 9 个主题常驻分片。包模型、清单验签、锁与下载规则见
 > specs/theme-on-demand.md 与 `docs/theme-packages.md`。
 
 ## 一、架构
