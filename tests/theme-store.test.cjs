@@ -634,7 +634,9 @@ test("store spawns its Python worker with windowsHide and the transaction kind",
 
 test("P5 损坏的统计文档按空账重建：批次可重新准入并落盘为合法文档，「清空」也走得通；合法文档不重建", async t => {
   const root = makeRoot(t, "theme-stats-corrupt-");   // mkdtemp：私有（0700）根
-  const store = createThemeStore({ root, contract, python: pythonExe() });
+  // 时钟钉在夹具文件的 day（2026-12-17）：缺省真实时钟时重建写的是今天、换日判定还会滚动清 today——合并次日整例必红
+  // （每日巡检 2026-12-18 WDA-332；同文件快路径用例在 12-17 的巡检里已按同款钉过，钉的是它自己夹具的 2026-12-16）
+  const store = createThemeStore({ root, contract, clock: () => new Date(2026, 11, 17, 12), python: pythonExe() });
   const file = path.join(root, "theme-stats.json"), source = "a".repeat(32), batch = { source, seq: 1, delta: { landedFlakes: 6 } };
   const corrupt = [
     '{"schemaVersion":1,"day":"2026-12-17","today":{"landedFlakes":"many"},"total":{},"sources":{}}',   // 形状不合规

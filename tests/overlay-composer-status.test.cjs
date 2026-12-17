@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
-const { readOverlayPart, sliceOverlay } = require('./helpers/overlay-extract.cjs');
+const { readOverlayPart, readOverlayProduct, sliceOverlay } = require('./helpers/overlay-extract.cjs');
 
 /* v779（issue #903）并入 Composer 原生工具栏：
  * 1) 纯函数层（00-ui-d 分片）VM 全覆盖——归一、隐藏壳排除、锚点发现与回退、自测宽帽数学、分界线显隐；
@@ -410,8 +410,14 @@ test('引用失效当拍离开行态、下一拍立即重挂——自建行补�
   assert.equal(r.ctx.mounts, 2, '下一拍立即重挂（否则条要多缺席至多 250ms）');
 });
 
-test('VERSION 台账已升版（main v812 之上再升：v813）', () => {
-  // 合并 main v812（#975 bls/twelvedata 退役，2026-12-17）后，主题按需下载线的 overlay 分片仍有大面积代码改动
-  //（引擎与雪专属逻辑移出主包，主题常驻收敛为 Core），VERSION 按台账规矩顺延到 v813；钉当前值。
-  assert.ok(overlay.includes('var VERSION = "v813"'), 'v813（v812 old → v813 new；主题按需下载）');
+test('VERSION：产物带着 06 分片声明的代际值（不写死代际号）', () => {
+  // 这里曾把代际值写死成字面量（v808 → v809 → v813），每次升代际都得手改：#977 升到 v814 时漏改，主线确定性红
+  // （每日巡检 2026-12-18 WDA-331）。PR #848 之后测试树只留「恰一处」计数锁、不再钉代际值；这里改为从 06 分片现读
+  // 声明值、再核对构建产物 overlay.js——升代际不必再动本文件，分片改了没重建照样红（本文件其余断言读的是分片拼接，
+  // 那一份与分片永远自洽，拿它比对等于恒真）。升号本身由 check_overlay_version 把关。取值形态与它的 VERSION_RE 同款
+  // （整数或点分热修号），行首锚定防先取到注释里的同形文字。
+  const declared = readOverlayPart('06-instance-dom-and-styles.js').match(/^[ \t]*var VERSION = "(v[0-9]+(?:\.[0-9]+)*)"/m);
+  assert.ok(declared, '06 分片声明 var VERSION');
+  assert.ok(readOverlayProduct().includes('var VERSION = "' + declared[1] + '"'),
+    '构建产物带着 06 分片声明的 ' + declared[1] + '（不一致＝分片改了没重建）');
 });
