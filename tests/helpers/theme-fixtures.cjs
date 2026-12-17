@@ -49,9 +49,14 @@ function createTimers() {
 }
 
 /* ---------- 内存 fs：域只用到这些方法；失败注入一次性消费，钩子在写入前触发 ---------- */
+/* 键统一成 POSIX 形式（分隔符一律 "/"），与宿主无关：域经 path.join 在 Windows 上给出反斜杠路径，真实 fs 两种
+ * 分隔符都认；这里过去按字符串原样取键，测试里用 "/" 拼的路径在 Windows 上找不到域写的文件（16 条只在 Windows 上红），
+ * parents() 还会因为根目录 "/" 永远不等于 path.sep 而死循环。 */
+const canon = (p) => { const s = String(p); return path.sep === "/" ? s : s.split(path.sep).join("/"); };
+const parentOf = (key) => key.slice(0, Math.max(0, key.lastIndexOf("/"))) || "/";
 function createMemFs(timers) {
   const files = new Map();   // p -> { data: Buffer, mode, mtime, symlink }
-  const dirs = new Set([path.sep]);
+  const dirs = new Set(["/"]);
   const calls = [];
   const failQueue = [];
   const hooks = {};
@@ -67,13 +72,12 @@ function createMemFs(timers) {
       }
     }
   }
-  function parents(p) {
-    let cur = path.dirname(p);
+  function parents(key) {
     const made = [];
-    while (cur && cur !== path.sep && !dirs.has(cur)) { made.push(cur); cur = path.dirname(cur); }
+    for (let cur = parentOf(key); cur !== "/" && !dirs.has(cur); cur = parentOf(cur)) made.push(cur);
     for (const d of made.reverse()) dirs.add(d);
   }
-  const entry = (p) => files.get(String(p));
+  const entry = (p) => files.get(canon(p));
   const mem = {
     ROOT_DIRS: dirs, files, calls, failQueue, hooks, state,
     failNext(op, opts = {}) { failQueue.push({ op, pathRe: opts.pathRe || null, code: opts.code || "ENOSPC" }); },
@@ -81,29 +85,29 @@ function createMemFs(timers) {
     setMtime(p, ms) { const e = entry(p); if (e) e.mtime = ms; },
     snapshot() { return [...files.keys()].filter((p) => !p.endsWith(".part")).sort(); },
     bytesOnDisk() { let n = 0; for (const e of files.values()) n += e.data.length; return n; },
-    existsSync(p) { const key = String(p); calls.push({ op: "exists", p: key }); return files.has(key) || dirs.has(key); },
+    existsSync(p) { const key = canon(p); calls.push({ op: "exists", p: key }); return files.has(key) || dirs.has(key); },
     /* 与真实 fs.mkdirSync 同语义：不带 recursive 时父目录不存在＝ENOENT、目录已存在＝EEXIST；
      * 带 recursive 时补齐缺失的父链且已存在不报错。（原先无条件成功——真机首装因非递归 mkdir 失败，这里却全绿。） */
     mkdirSync(p, opts) {
-      const key = String(p), recursive = !!(opts && opts.recursive);
+      const key = canon(p), recursive = !!(opts && opts.recursive);
       calls.push({ op: "mkdir", p: key, recursive, mode: opts && opts.mode });
       if (files.has(key)) throw Object.assign(new Error("EEXIST: " + key), { code: "EEXIST" });
       if (dirs.has(key)) { if (!recursive) throw Object.assign(new Error("EEXIST: " + key), { code: "EEXIST" }); return; }
-      if (!recursive && !dirs.has(path.dirname(key))) throw enoent(key);
+      if (!recursive && !dirs.has(parentOf(key))) throw enoent(key);
       parents(key); dirs.add(key);
     },
     readFileSync(p) {
-      const key = String(p); calls.push({ op: "read", p: key }); failFor("readFileSync", key);
+      const key = canon(p); calls.push({ op: "read", p: key }); failFor("readFileSync", key);
       const e = entry(key); if (!e) throw enoent(key); return Buffer.from(e.data);
     },
     writeFileSync(p, data, opts) {
-      const key = String(p); calls.push({ op: "write", p: key }); failFor("writeFileSync", key);
+      const key = canon(p); calls.push({ op: "write", p: key }); failFor("writeFileSync", key);
       if (hooks.writeFileSync) hooks.writeFileSync(key, data);
       parents(key);
       files.set(key, { data: Buffer.isBuffer(data) ? Buffer.from(data) : Buffer.from(String(data), "utf8"), mode: opts && opts.mode !== undefined ? opts.mode : 0o600, mtime: now(), symlink: false });
     },
     appendFileSync(p, data) {
-      const key = String(p); calls.push({ op: "append", p: key }); failFor("appendFileSync", key);
+      const key = canon(p); calls.push({ op: "append", p: key }); failFor("appendFileSync", key);
       const e = entry(key);
       if (!e) throw enoent(key);
       const tail = Buffer.isBuffer(data) ? data : Buffer.from(String(data), "utf8");
@@ -111,23 +115,23 @@ function createMemFs(timers) {
       e.mtime = now();
     },
     renameSync(from, to) {
-      const a = String(from), b = String(to); calls.push({ op: "rename", p: a }); failFor("renameSync", a);
+      const a = canon(from), b = canon(to); calls.push({ op: "rename", p: a }); failFor("renameSync", a);
       if (hooks.renameSync) hooks.renameSync(a, b);
       const e = entry(a); if (!e) throw enoent(a);
       files.delete(a); parents(b); files.set(b, e);
     },
-    unlinkSync(p) { const key = String(p); calls.push({ op: "unlink", p: key }); failFor("unlinkSync", key); if (!files.delete(key)) throw enoent(key); },
+    unlinkSync(p) { const key = canon(p); calls.push({ op: "unlink", p: key }); failFor("unlinkSync", key); if (!files.delete(key)) throw enoent(key); },
     readdirSync(p) {
-      const base = String(p); calls.push({ op: "readdir", p: base }); failFor("readdirSync", base);
-      const prefix = base.endsWith(path.sep) ? base : base + path.sep;
+      const base = canon(p); calls.push({ op: "readdir", p: base }); failFor("readdirSync", base);
+      const prefix = base.endsWith("/") ? base : base + "/";
       const names = new Set();
-      for (const k of files.keys()) if (k.startsWith(prefix)) names.add(k.slice(prefix.length).split(path.sep)[0]);
-      for (const d of dirs) if (d.startsWith(prefix) && d !== base) names.add(d.slice(prefix.length).split(path.sep)[0]);
+      for (const k of files.keys()) if (k.startsWith(prefix)) names.add(k.slice(prefix.length).split("/")[0]);
+      for (const d of dirs) if (d.startsWith(prefix) && d !== base) names.add(d.slice(prefix.length).split("/")[0]);
       if (!names.size && !dirs.has(base)) throw enoent(base);
       return [...names];
     },
     statSync(p) {
-      const key = String(p); calls.push({ op: "stat", p: key }); failFor("statSync", key);
+      const key = canon(p); calls.push({ op: "stat", p: key }); failFor("statSync", key);
       const e = entry(key);
       if (e) {
         if (e.symlink) throw enoent(key);   // statSync 跟随链接：夹具里的链接一律悬空
@@ -137,13 +141,13 @@ function createMemFs(timers) {
       throw enoent(key);
     },
     lstatSync(p) {
-      const key = String(p); calls.push({ op: "lstat", p: key }); failFor("lstatSync", key);
+      const key = canon(p); calls.push({ op: "lstat", p: key }); failFor("lstatSync", key);
       const e = entry(key);
       if (e) return { isFile: () => !e.symlink, isDirectory: () => false, isSymbolicLink: () => !!e.symlink, size: e.data.length, mtimeMs: e.mtime, mode: e.mode };
       if (dirs.has(key)) return { isFile: () => false, isDirectory: () => true, isSymbolicLink: () => false, size: 0, mtimeMs: now(), mode: 0o755 };
       throw enoent(key);
     },
-    rmSync(p, opts) { const key = String(p); if (files.delete(key) || dirs.delete(key)) return; if (!(opts && opts.force)) throw enoent(key); },
+    rmSync(p, opts) { const key = canon(p); if (files.delete(key) || dirs.delete(key)) return; if (!(opts && opts.force)) throw enoent(key); },
     chmodSync(p, mode) { const e = entry(p); if (e) e.mode = mode; },
     statfsSync() { return { bsize: 4096, bavail: Math.floor(state.freeBytes / 4096), blocks: 1048576, bfree: Math.floor(state.freeBytes / 4096) }; },
   };
