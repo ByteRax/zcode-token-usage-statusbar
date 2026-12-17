@@ -27,13 +27,13 @@
       "name": "zcode-token-usage-statusbar",
       "source": {
         "path": "plugins/zcode-token-usage-statusbar",
-        "sha256": "2f9a5f459a2b57588185d9d713e4a5bcded8c287457d78e99d5c8457b68bd5a4",
+        "sha256": "a4f4f1fd544e0c16d9bdbf39dcf284caf5ea770fc97cc314129335a4a7247975",
         "source": "url",
         "stripRoot": false,
         "type": "zip",
-        "url": "https://github.com/ByteRax/zcode-token-usage-statusbar/releases/download/v1.5.34/zcode-token-usage-statusbar-v1.5.34.zip"
+        "url": "https://github.com/ByteRax/zcode-token-usage-statusbar/releases/download/v1.5.35/zcode-token-usage-statusbar-v1.5.35.zip"
       },
-      "version": "1.5.34"
+      "version": "1.5.35"
     }
   ]
 }
