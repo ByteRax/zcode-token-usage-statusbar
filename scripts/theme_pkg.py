@@ -15,6 +15,9 @@
   rebuild-pixi-iife  显式 vendor 重建（esbuild 0.28.2，SHA256SUMS 钉值校验）
   check           vendor 摘要＋构建可复现＋build-map 对账＋主包排除＋overlay 映射
 
+通用参数 --node <可执行文件>：压缩/校验/兜底解析用的 node（PATH 上没有 node 的机器，如 Windows 开发机指向宿主
+自带的 ZCode.exe）。缺省先找 PATH 上的 node，其次环境变量 ZUSAGE_TEST_NODE——与 scripts/verify_js_transform.py 同一条。
+
 纪律：Python 3.8+ 标准库；压缩/解压/语法与 vm 校验经子进程调 node（zlib/vm）；Ed25519 为
 RFC 8032 纯 Python 实现（hashlib.sha512），与 Node crypto 双向互操作（测试锁定）。私钥不进
 仓库、日志、证据或主包；默认全部离线，rebuild-pixi-iife 除外。
@@ -340,47 +343,103 @@ def _canonical_json_bytes(obj):
 
 
 # --------------------------------------------------------------------------
+# Node 解析与子进程（压缩/解压、语法检查、vm 校验、schema 提取、信任根兜底解析）
+# --------------------------------------------------------------------------
+
+# 与 scripts/verify_js_transform.py 同一条约定：调用方显式指定（--node / set_node）→ PATH 上的 node → 环境变量
+# ZUSAGE_TEST_NODE。Windows 开发机 PATH 上通常没有 node，只有宿主自带的 Electron（带 ELECTRON_RUN_AS_NODE=1 当 Node
+# 用）：check_all.py 把 --node 转交进来；进程内调用方（sync_plugin 的构建器入口、发版链、测试）没有 --node 可传，靠
+# 环境变量指过来。此前四处各自 shutil.which("node")：这类机器上 build/catalog/sign/dry-run 一律 node_missing、check 的
+# 「构建可复现」一节每次预检都 SKIP、生产信任根解析不了——release-inputs 必红（每日巡检 2026-12-18 WDA-333）。
+NODE_ENV_VAR = "ZUSAGE_TEST_NODE"
+_NODE_DEFAULT = "node"
+_node_override = None
+
+
+def set_node(executable):
+    """指定 node 可执行文件；传 None 或默认名 node 恢复默认解析（PATH 上的 node，其次 ZUSAGE_TEST_NODE）。"""
+    global _node_override
+    _node_override = executable or None
+
+
+def node_executable():
+    """node 可执行文件；找不到返回 None，由调用方按环境缺失处理。显式指定的不回落：路径不存在就是环境缺失，
+    不静默换用别的 node——「用哪个 node 做压缩/校验」不能取决于机器环境。不带分隔符的名字按 PATH 解析。"""
+    executable = _node_override
+    if executable and executable != _NODE_DEFAULT:
+        if os.sep in executable or (os.altsep and os.altsep in executable):
+            return executable if Path(executable).is_file() else None
+        return shutil.which(executable)
+    found = shutil.which(_NODE_DEFAULT)
+    if found:
+        return found
+    candidate = os.environ.get(NODE_ENV_VAR)
+    return candidate if candidate and Path(candidate).is_file() else None
+
+
+def require_node():
+    node = node_executable()
+    if not node:
+        raise ThemePkgError("node_missing", "本机无 node（构建期压缩/校验依赖 node zlib/vm；PATH 上没有时用 --node 或环境变量 %s 指过来）" % NODE_ENV_VAR)
+    return node
+
+
+def node_env():
+    """node 子进程环境。--node / 环境变量指向宿主的 Electron 时必须带 ELECTRON_RUN_AS_NODE=1：缺了它 Electron 以
+    完整客户端身份启动；对正式 Node 无影响。"""
+    return dict(os.environ, ELECTRON_RUN_AS_NODE="1")
+
+
+def _run_node(argv, timeout):
+    """跑 node 子进程（经 require_node 解析、带 ELECTRON_RUN_AS_NODE）；超时归 ThemePkgError——TimeoutExpired 此前
+    逃出 run_check（只接 ThemePkgError），node 一挂起 check 就以 traceback 崩掉（每日巡检 2026-12-18 WDA-336）。"""
+    try:
+        return subprocess.run([require_node(), *argv], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              timeout=timeout, env=node_env())
+    except subprocess.TimeoutExpired:
+        raise ThemePkgError("node_timeout", "node 子进程超时（%ss）：%s" % (timeout, argv[0] if argv else "")) from None
+
+
+# --------------------------------------------------------------------------
 # 信任根加载（theme-trust.cjs：module.exports = {...}；纯文本优先，node 兜底）
 # --------------------------------------------------------------------------
+
+# 纯文本路径认的形状：行首的 `module.exports = <严格 JSON>`，前面可以有 "use strict"; 与注释——仓库里的生产信任根
+# 和 dev-trust 的产物都是这个形状。此前只认「整文件以 module.exports 开头」，两份真实文件都走不通、全靠 node 兜底；
+# 没有 PATH node 的机器（Windows 开发机）release-inputs 直接判信任根无法解析（每日巡检 2026-12-18 WDA-334）。
+_MODULE_EXPORTS_RE = re.compile(r"(?m)^[ \t]*module\.exports\s*=")
+# 定位赋值前先把块注释（含没闭合的）抹成等长空白：注释里行首的 module.exports = {...} 不算赋值——node 对没闭合的
+# 块注释判语法错误，纯文本路径不能替它放行。只抹定位用的副本，取值仍从原文切（与 node 的结论一致）。
+_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/|/\*(?:(?!\*/).)*\Z", re.S)
+
+
+def _blank_block_comments(text):
+    return _BLOCK_COMMENT_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
+
 
 def load_trust(path):
     path = Path(path)
     if not path.is_file():
         raise ThemePkgError("trust_unreadable", "信任文件缺失: %s" % path.name)
-    text = path.read_text(encoding="utf-8")
-    stripped = text.strip()
-    candidate = None
-    if stripped.startswith("module.exports"):
-        eq = stripped.find("=")
-        candidate = stripped[eq + 1:].strip().rstrip(";").strip()
-    else:
-        candidate = stripped
+    text = path.read_text(encoding="utf-8-sig")   # 带 BOM 的文件 node 认，纯文本路径同样认
+    match = _MODULE_EXPORTS_RE.search(_blank_block_comments(text))
+    candidate = text[match.end():].strip().rstrip(";").strip() if match else text.strip()
     try:
         return json.loads(candidate)
     except (json.JSONDecodeError, ValueError):
         pass
-    node = shutil.which("node")
-    if node:
-        proc = subprocess.run(
-            [node, "-e", "process.stdout.write(JSON.stringify(require(process.argv[1])))", str(Path(path).resolve())],   # 相对路径须先解析：require 把不带 ./ 的相对名当裸模块名
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    # JS 字面量（裸键、尾逗号）只有 node 认——生产信任根就是这种写法；信任根不做宽松的文本解析
+    if node_executable():
+        proc = _run_node(["-e", "process.stdout.write(JSON.stringify(require(process.argv[1])))", str(path.resolve())],   # 相对路径须先解析：require 把不带 ./ 的相对名当裸模块名
+                         timeout=30)
         if proc.returncode == 0:
             try:
                 return json.loads(proc.stdout.decode("utf-8"))
             except ValueError:
                 pass
-    raise ThemePkgError("trust_unreadable", "信任文件无法解析为 JSON: %s" % path.name)
-
-
-# --------------------------------------------------------------------------
-# node 子进程助手（压缩/解压、语法检查、vm 校验、schema 提取）
-# --------------------------------------------------------------------------
-
-def require_node():
-    node = shutil.which("node")
-    if not node:
-        raise ThemePkgError("node_missing", "本机无 node（构建期压缩/校验依赖 node zlib/vm）")
-    return node
+        raise ThemePkgError("trust_unreadable", "信任文件无法解析为 JSON: %s" % path.name)
+    raise ThemePkgError("trust_unreadable", "信任文件无法解析为 JSON（纯文本只认 module.exports = <严格 JSON>，JS 字面量要有 node；"
+                                            "本机没有——用 --node 或环境变量 %s 指过来）: %s" % (NODE_ENV_VAR, path.name))
 
 
 def _node_tempfile(data, suffix):
@@ -403,14 +462,14 @@ _ZLIB_SCRIPT = (
 
 
 def _node_zlib(op, fmt, data, max_output=None):
-    node = require_node()
+    require_node()   # 先解析再落临时文件：node 缺失时不留残留
     src = _node_tempfile(data, ".bin")
     dst = _node_tempfile(b"", ".out")
     try:
-        argv = [node, "-e", _ZLIB_SCRIPT, op, fmt, str(src), str(dst)]
+        argv = ["-e", _ZLIB_SCRIPT, op, fmt, str(src), str(dst)]
         if max_output is not None:
             argv.append(str(max_output))
-        proc = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        proc = _run_node(argv, timeout=120)
         if proc.returncode != 0:
             err = proc.stderr.decode("utf-8", "replace")
             if "ERR_BUFFER_TOO_LARGE" in err or "exceeds the maximum" in err:
@@ -433,15 +492,13 @@ def decompress_bytes(data, fmt, max_output=None):
 
 
 def node_syntax_check(path):
-    node = require_node()
-    proc = subprocess.run([node, "--check", str(path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    proc = _run_node(["--check", str(path)], timeout=60)
     if proc.returncode != 0:
         raise ThemePkgError("syntax_error", "node --check 失败: %s" % proc.stderr.decode("utf-8", "replace")[:400])
 
 
 def node_vm_factory_check(path):
     """空沙箱求值包文件：完成值必须是工厂函数，且沙箱零全局泄漏（不执行包体）。"""
-    node = require_node()
     script = (
         "const fs=require('fs'),vm=require('vm');"
         "const sb={};vm.createContext(sb);"
@@ -451,14 +508,13 @@ def node_vm_factory_check(path):
         "if(leak.length){console.error('global leak: '+leak.join(','));process.exit(4);}"
         "process.stdout.write('ok');"
     )
-    proc = subprocess.run([node, "-e", script, str(path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    proc = _run_node(["-e", script, str(path)], timeout=60)
     if proc.returncode != 0:
         raise ThemePkgError("package_invalid", "vm 工厂校验失败: %s" % proc.stderr.decode("utf-8", "replace")[:400])
 
 
 def node_extract_schema(config_path):
     """node vm 执行 01-config.js，取 zuSnowSettingsSpec() 输出（不落盘、不进包）。"""
-    node = require_node()
     script = (
         "const fs=require('fs'),vm=require('vm');"
         "const sb={};vm.createContext(sb);"
@@ -467,8 +523,7 @@ def node_extract_schema(config_path):
         "if(!spec){console.error('zuSnowSettingsSpec() 未返回对象');process.exit(3);}"
         "process.stdout.write(JSON.stringify(spec));"
     )
-    proc = subprocess.run([node, "-e", script, str(config_path)],
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    proc = _run_node(["-e", script, str(config_path)], timeout=60)
     if proc.returncode != 0:
         raise ThemePkgError("schema_extract_failed", "提取 zuSnowSettingsSpec 失败: %s"
                             % proc.stderr.decode("utf-8", "replace")[:400])
@@ -1625,7 +1680,7 @@ def run_check(root, build_dir=None, out=None):
     build_dir = Path(build_dir or (root / "dist" / "theme")).resolve()
     say = out or print
     failures = 0
-    node = shutil.which("node")
+    node = node_executable()
 
     # 1. vendor 摘要
     if not VENDOR.is_dir() and not (Path(root) / "src/theme-engine/vendor/pixi.js/8.23.0").is_dir():
@@ -2019,9 +2074,18 @@ def parse_args(argv):
         return None, None, "未知子命令: %s" % command
     spec = _COMMAND_SPEC[command]
     args = {}
-    i = 1
-    while i < len(argv):
-        token = argv[i]
+    rest = list(argv[1:])
+    # --node 对所有子命令通用：压缩/校验/兜底解析用的 node（PATH 上没有 node 的机器）。缺省 PATH 上的 node，其次
+    # 环境变量 ZUSAGE_TEST_NODE；进程内调用方（sync_plugin 的构建器入口、发版链）没有这个参数可传，走同一条默认解析
+    if "--node" in rest:
+        at = rest.index("--node")
+        if at + 1 >= len(rest):
+            return None, None, "%s：--node 缺少值" % command
+        args["--node"] = rest[at + 1]
+        del rest[at:at + 2]
+    i = 0
+    while i < len(rest):
+        token = rest[i]
         if token not in spec:
             return None, None, "%s：未知参数 %s" % (command, token)
         takes = spec[token]
@@ -2029,9 +2093,9 @@ def parse_args(argv):
             args[token] = True
             i += 1
             continue
-        if i + 1 >= len(argv):
+        if i + 1 >= len(rest):
             return None, None, "%s：%s 缺少值" % (command, token)
-        value = argv[i + 1]
+        value = rest[i + 1]
         if takes == "*":
             args.setdefault(token, []).append(value)
         else:
@@ -2045,11 +2109,13 @@ def main(argv=None, root=None):
     --check 都只做一致性校验，不产出主包文件（规格 §13.2）。"""
     argv = list(sys.argv[1:] if argv is None else argv)
     if root is not None:
+        set_node(None)   # 构建器入口没有 --node 可传：按默认解析，不继承同进程此前 CLI 调用留下的显式指定
         return cmd_check({"--root": str(root), "--build-dir": None})
     command, args, error = parse_args(argv)
     if error:
         print("theme_pkg: %s" % error, file=sys.stderr)
         return 2
+    set_node(args.get("--node"))
     handlers = {
         "build": cmd_build, "catalog": cmd_catalog, "keygen": cmd_keygen, "sign": cmd_sign,
         "verify": cmd_verify, "dry-run": cmd_dry_run, "resident": cmd_resident,

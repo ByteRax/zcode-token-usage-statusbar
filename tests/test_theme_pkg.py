@@ -25,12 +25,18 @@ import unittest.mock
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
+from tests.helpers.py_test_support import node_env, real_node
+
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "theme-pkg"
 FAKEROOT_SRC = FIXTURES / "fakeroot"
 LOADER = FIXTURES / "pkg-loader.cjs"
 HARNESS = ROOT / "tests" / "helpers" / "theme-release-harness.cjs"
-NODE = shutil.which("node")
+# PATH 上的 node，其次 ZUSAGE_TEST_NODE（与工具、其余约 70 个 py 测试文件同一条解析）。此前这里自己
+# shutil.which("node")：PATH 无 node 的 Windows 开发机上连环境变量指过来的宿主 node 也不认（每日巡检 2026-12-18）。
+NODE = real_node()
+# 这些子命令离了 node 跑不了（压缩/解压/vm 校验）：没有 node 的机器按本文件文档说明 skip，不留一串 build 失败的假红
+NODE_COMMANDS = frozenset({"build", "catalog", "dry-run", "verify"})
 
 NOW_V1 = "2026-12-17T00:00:00Z"
 NOW_V2 = "2026-12-18T00:00:00Z"
@@ -44,6 +50,8 @@ def _load_mod():
 
 
 def _cli(mod, *args):
+    if args and args[0] in NODE_COMMANDS and NODE is None:
+        raise unittest.SkipTest("node 缺失（PATH 或 ZUSAGE_TEST_NODE）：%s 依赖 node" % args[0])
     out, err = io.StringIO(), io.StringIO()
     with redirect_stdout(out), redirect_stderr(err):
         code = mod.main(list(args))
@@ -53,7 +61,8 @@ def _cli(mod, *args):
 def _node(*args, check=True):
     if NODE is None:
         raise unittest.SkipTest("node 缺失")
-    proc = subprocess.run([NODE, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    proc = subprocess.run([NODE, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+                          env=node_env())   # NODE 指向宿主 Electron 时缺了 ELECTRON_RUN_AS_NODE 它就不是 node
     if check and proc.returncode != 0:
         raise AssertionError("node %s failed: %s" % (args[0], proc.stderr.decode("utf-8", "replace")))
     return proc
@@ -1589,6 +1598,221 @@ class TestToolOutputMeetsDomain(unittest.TestCase):
         self.assertEqual(result["transferred"], expected, "实际传输字节＝闭包压缩字节")
         self.assertEqual(result["objects"], 4)
         self.assertGreaterEqual(result["schemaFields"], 1, "主进程取到了结构描述")
+
+
+class TestNodeResolution(unittest.TestCase):
+    """Node 解析与子进程（每日巡检 2026-12-18 WDA-333）：PATH 上没有 node 的 Windows 开发机靠 --node / ZUSAGE_TEST_NODE
+    指向宿主自带的 Electron——与 scripts/verify_js_transform.py、tests/helpers/py_test_support.real_node 同一条约定。
+    此前工具里四处各自 shutil.which("node")：这类机器上 build/catalog/sign/dry-run 一律 node_missing、check 的
+    「构建可复现」一节每次预检都 SKIP（门禁零覆盖）。"""
+
+    def setUp(self):
+        self.mod = _load_mod()
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+        self.addCleanup(self.mod.set_node, None)
+
+    def test_file_node_variable_uses_the_shared_resolution(self):
+        # 本文件的 NODE 必须与公共夹具 real_node() 同值：它若绕开公共解析（曾经自己 shutil.which），PATH 无 node、
+        # 环境变量指着宿主 Electron 的机器上整文件静默跳过——两批「Windows 修复」在这类机器上就是 0 条被验
+        self.assertEqual(NODE, real_node())
+
+    def test_env_var_is_used_when_path_has_no_node(self):
+        with unittest.mock.patch.dict(os.environ, {self.mod.NODE_ENV_VAR: sys.executable}), \
+                unittest.mock.patch.object(self.mod.shutil, "which", lambda name: None):
+            self.assertEqual(self.mod.node_executable(), sys.executable)
+            self.assertEqual(self.mod.require_node(), sys.executable)
+
+    def test_path_node_wins_over_env_var(self):
+        with unittest.mock.patch.dict(os.environ, {self.mod.NODE_ENV_VAR: sys.executable}), \
+                unittest.mock.patch.object(self.mod.shutil, "which", lambda name: "/fake/bin/node" if name == "node" else None):
+            self.assertEqual(self.mod.node_executable(), "/fake/bin/node")
+
+    def test_env_var_pointing_nowhere_is_not_a_node(self):
+        with unittest.mock.patch.dict(os.environ, {self.mod.NODE_ENV_VAR: str(Path(self.td.name) / "no-such-node")}), \
+                unittest.mock.patch.object(self.mod.shutil, "which", lambda name: None):
+            self.assertIsNone(self.mod.node_executable())
+            with self.assertRaises(self.mod.ThemePkgError) as ctx:
+                self.mod.require_node()
+            self.assertEqual(ctx.exception.code, "node_missing")
+
+    def test_explicit_node_missing_does_not_fall_back(self):
+        # 「用哪个 node」不能取决于机器环境：显式路径不存在就是环境缺失，不静默换用 PATH / 环境变量里的 node
+        self.mod.set_node(str(Path(self.td.name) / "no-such-node"))
+        with unittest.mock.patch.dict(os.environ, {self.mod.NODE_ENV_VAR: sys.executable}), \
+                unittest.mock.patch.object(self.mod.shutil, "which", lambda name: "/fake/bin/node" if name == "node" else None):
+            self.assertIsNone(self.mod.node_executable())
+
+    def test_default_name_node_means_default_resolution(self):
+        self.mod.set_node("node")
+        with unittest.mock.patch.dict(os.environ, {self.mod.NODE_ENV_VAR: sys.executable}), \
+                unittest.mock.patch.object(self.mod.shutil, "which", lambda name: None):
+            self.assertEqual(self.mod.node_executable(), sys.executable)
+
+    def test_cli_node_option_is_accepted_by_every_subcommand(self):
+        for command in self.mod._COMMAND_SPEC:
+            parsed, args, error = self.mod.parse_args([command, "--node", sys.executable])
+            self.assertIsNone(error, command)
+            self.assertEqual((parsed, args["--node"]), (command, sys.executable))
+
+    def test_node_subprocess_runs_with_electron_run_as_node(self):
+        seen = {}
+
+        def fake_run(argv, stdout, stderr, timeout, env=None):
+            seen.update(argv=argv, env=env, timeout=timeout)
+            return subprocess.CompletedProcess(argv, 0, b"ok", b"")
+
+        self.mod.set_node(sys.executable)
+        # 宿主/测试包装器可能已经往环境里注入了 ELECTRON_RUN_AS_NODE：断言的是工具自己给子进程加的那一份，先摘掉
+        with unittest.mock.patch.dict(os.environ, {}, clear=False), \
+                unittest.mock.patch.object(self.mod.subprocess, "run", fake_run):
+            os.environ.pop("ELECTRON_RUN_AS_NODE", None)
+            self.mod._run_node(["-e", "0"], timeout=5)
+        self.assertEqual(seen["argv"], [sys.executable, "-e", "0"])
+        self.assertEqual(seen["env"].get("ELECTRON_RUN_AS_NODE"), "1", "指向宿主 Electron 时缺了它就以客户端身份启动")
+        self.assertEqual(seen["timeout"], 5)
+
+    def test_node_timeout_is_a_tool_error_not_a_traceback(self):
+        # WDA-336：node 挂起时 TimeoutExpired 曾逃出 run_check（只接 ThemePkgError），check 以 traceback 崩掉
+        def hang(*_args, **_kwargs):
+            raise subprocess.TimeoutExpired(cmd="node", timeout=5)
+
+        self.mod.set_node(sys.executable)
+        with unittest.mock.patch.object(self.mod.subprocess, "run", hang), self.assertRaises(self.mod.ThemePkgError) as ctx:
+            self.mod._run_node(["-e", "0"], timeout=5)
+        self.assertEqual(ctx.exception.code, "node_timeout")
+
+    def test_builder_entry_resets_an_explicit_node(self):
+        # 构建器入口（sync_plugin 进程内调用）没有 --node 可传：不得继承同进程此前 CLI 调用留下的显式指定
+        self.mod.set_node(sys.executable)
+        with unittest.mock.patch.object(self.mod, "cmd_check", return_value=0) as check:
+            self.assertEqual(self.mod.main([], root=self.td.name), 0)
+        check.assert_called_once_with({"--root": self.td.name, "--build-dir": None})
+        self.assertIsNone(self.mod._node_override)
+
+    def test_cli_node_option_reaches_the_tool(self):
+        # --node 经 main 传进解析：显式指向不存在的路径＝没有 node，不回落到环境变量指过来的宿主 node
+        root = _copy_fakeroot(self.td.name)
+        code, out, err = _cli(self.mod, "check", "--root", str(root), "--build-dir", str(Path(self.td.name) / "no-dist"),
+                              "--node", str(Path(self.td.name) / "no-such-node"))
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("deterministic: SKIP（node 缺失", out)
+
+    @unittest.skipIf(NODE is None, "node 缺失")
+    def test_cli_node_option_real_node_runs_deterministic(self):
+        root = _copy_fakeroot(self.td.name)
+        code, out, err = _cli(self.mod, "check", "--root", str(root), "--build-dir", str(Path(self.td.name) / "no-dist"),
+                              "--node", NODE)
+        self.assertEqual(code, 0, out + err)
+        self.assertRegex(out, r"(?m)^deterministic: OK")
+
+    @unittest.skipIf(NODE is None, "node 缺失：可复现一节没有 node 只能 SKIP")
+    def test_check_deterministic_section_runs_when_node_is_resolvable(self):
+        # 有 node 可用（PATH 或 ZUSAGE_TEST_NODE）时「构建可复现」一节必须真跑；没有 node 才允许 SKIP
+        lines = []
+        failures = self.mod.run_check(ROOT, out=lines.append)
+        text = "\n".join(lines)
+        self.assertNotIn("deterministic: SKIP（node 缺失", text, "有 node 可用时可复现一节不得 SKIP")
+        self.assertRegex(text, r"(?m)^deterministic: (OK|FAIL)")
+        self.assertEqual(failures, 0, text)
+
+
+class TestLoadTrust(unittest.TestCase):
+    """load_trust 纯文本路径（每日巡检 2026-12-18 WDA-334）：仓库里的生产信任根与 dev-trust 的产物都带
+    "use strict"; / 注释前导。此前快路径只认「整文件以 module.exports 开头」——两份真实文件都走不通、全靠 node 兜底；
+    没有 PATH node 的机器（Windows 开发机）release-inputs 直接判信任根无法解析。"""
+
+    def setUp(self):
+        self.mod = _load_mod()
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+
+    def _without_node(self):
+        """让工具既找不到 PATH node、也找不到环境变量指的 node——只剩纯文本路径。"""
+        return (unittest.mock.patch.object(self.mod.shutil, "which", lambda name: None),
+                unittest.mock.patch.dict(os.environ, {self.mod.NODE_ENV_VAR: ""}))
+
+    def test_prologue_before_module_exports_is_read_as_text(self):
+        path = Path(self.td.name) / "theme-trust.cjs"
+        path.write_text('"use strict";\n/* 主题包信任根（docs/theme-packages.md §4） */\nmodule.exports = '
+                        + json.dumps(_trust_doc(), sort_keys=True) + ';\n', encoding="utf-8")
+        which, env = self._without_node()
+        with which, env:
+            doc = self.mod.load_trust(path)
+        self.assertEqual(doc, _trust_doc())
+
+    def test_dev_trust_output_round_trips_without_node(self):
+        out = Path(self.td.name) / "theme-trust.cjs"
+        seed = os.urandom(32)
+        pub = self.mod.spki_base64(self.mod.ed25519_publickey(seed))
+        code, out_s, err = _cli(self.mod, "dev-trust", "--out", str(out), "--key-id", "key-dev0000000000",
+                                "--public-key", pub, "--catalog-url", "https://127.0.0.1:8443/stable.json",
+                                "--objects-url", "https://127.0.0.1:8443/<assetName>")
+        self.assertEqual(code, 0, out_s + err)
+        which, env = self._without_node()
+        with which, env:
+            doc = self.mod.load_trust(out)
+        self.assertIs(doc["test"], True)
+        self.assertEqual(doc["keyId"], "key-dev0000000000")
+
+    def test_js_literal_trust_without_node_fails_closed_and_names_the_cause(self):
+        # 生产信任根是 JS 字面量（裸键、尾逗号）：纯文本路径不解析它（信任根不做宽松解析），没有 node 就 fail-closed
+        path = Path(self.td.name) / "theme-trust.cjs"
+        path.write_text('"use strict";\nmodule.exports = { schema: 1, keyId: "k", sources: [], test: false, };\n', encoding="utf-8")
+        which, env = self._without_node()
+        with which, env, self.assertRaises(self.mod.ThemePkgError) as ctx:
+            self.mod.load_trust(path)
+        self.assertEqual(ctx.exception.code, "trust_unreadable")
+        self.assertIn(self.mod.NODE_ENV_VAR, str(ctx.exception), "报错要指路：怎么把 node 指过来")
+
+    def test_assignment_inside_an_unclosed_block_comment_is_not_a_trust_file(self):
+        # 终审 2026-12-18 MINOR：块注释里行首的 module.exports = {...} 不算赋值——node 对没闭合的块注释判语法错误，
+        # 纯文本路径不得替它放行；有 node、没 node 两条路都 fail-closed
+        path = Path(self.td.name) / "theme-trust.cjs"
+        path.write_text("/* 备用的伪信任根\nmodule.exports = " + json.dumps(_trust_doc(test=True), sort_keys=True) + ";\n",
+                        encoding="utf-8")
+        which, env = self._without_node()
+        with which, env, self.assertRaises(self.mod.ThemePkgError) as ctx:
+            self.mod.load_trust(path)
+        self.assertEqual(ctx.exception.code, "trust_unreadable")
+        with self.assertRaises(self.mod.ThemePkgError):
+            self.mod.load_trust(path)   # 有 node 时同判（node：没闭合的块注释是语法错误）
+
+    def test_closed_block_comment_does_not_hide_the_real_assignment(self):
+        path = Path(self.td.name) / "theme-trust.cjs"
+        doc = _trust_doc()
+        path.write_text("/*\nmodule.exports = {\"test\": true}\n*/\nmodule.exports = " + json.dumps(doc, sort_keys=True) + ";\n",
+                        encoding="utf-8")
+        which, env = self._without_node()
+        with which, env:
+            self.assertEqual(self.mod.load_trust(path), doc)
+
+    def test_bom_before_a_first_line_assignment_is_tolerated(self):
+        path = Path(self.td.name) / "theme-trust.cjs"
+        path.write_bytes(b"\xef\xbb\xbf" + _trust_text().encode("utf-8"))
+        which, env = self._without_node()
+        with which, env:
+            self.assertEqual(self.mod.load_trust(path), _trust_doc())
+
+    def test_resident_command_is_not_gated_on_node(self):
+        # resident 是纯 Python：把它算进「依赖 node 的子命令」会让无 node 机器白跳两条用例（终审 2026-12-18 MINOR）
+        self.assertNotIn("resident", NODE_COMMANDS)
+        for command in ("build", "catalog", "dry-run", "verify"):
+            self.assertIn(command, NODE_COMMANDS)
+
+    @unittest.skipIf(NODE is None, "node 缺失：生产信任根是 JS 字面量，需 node 解析")
+    def test_repository_trust_roots_load_and_agree(self):
+        docs = [self.mod.load_trust(ROOT / "theme-trust.cjs"),
+                self.mod.load_trust(ROOT / "plugins" / "zcode-token-usage-statusbar" / "theme-trust.cjs")]
+        self.assertEqual(docs[0], docs[1], "根目录与插件副本两份信任根内容一致")
+        self.assertEqual(docs[0]["schema"], 1)
+        self.assertIsInstance(docs[0]["sources"], list)
+
+    @unittest.skipIf(NODE is None, "node 缺失：生产信任根是 JS 字面量，需 node 解析")
+    def test_release_inputs_pass_on_this_repository(self):
+        # 发版预检（release_tool.theme_release_inputs）调的就是它：本机此前恒红（信任根无法解析）
+        code, out, err = _cli(self.mod, "release-inputs", "--root", str(ROOT))
+        self.assertEqual(code, 0, out + err)
 
 
 class TestGitignoreEntry(unittest.TestCase):

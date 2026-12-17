@@ -4,6 +4,7 @@ import copy
 import hashlib
 import importlib.util
 import json
+import locale
 import os
 from pathlib import Path
 import re
@@ -798,14 +799,18 @@ class ThemeOnDemandReleaseBoundaryTests(unittest.TestCase):
         # 真仓库上跑真裁决器：check（开发期口径）与 release-inputs 都必须绿——仓库内信任根自 2026-12-17
         # 起是生产值（规格 §4.3），退回占位／测试态时这条红。「占位／测试信任根必被拒」由
         # tests/test_theme_pkg.py 的 TestReleaseInputs 在夹具根上钉。
-        for args, expected in ((["check", "--root", "."], 0),
-                               (["release-inputs", "--root", "."], 0)):
+        steps = [["check", "--root", "."]]
+        if real_node() is not None:   # 生产信任根是 JS 字面量，release-inputs 的解析兜底要 node；没有 node 的机器把 check 与身份断言跑到
+            steps.append(["release-inputs", "--root", "."])
+        for args in steps:
+            expected = 0
             result = subprocess.run([sys.executable, "-B", "scripts/theme_pkg.py", *args],
                                     cwd=ROOT, capture_output=True)
+            # 子进程写管道用区域代码页（中文 Windows 是 GBK）：按 UTF-8 解只剩一串替换符，裁决器的「哪一项不通过」读不出来
+            child_out = (result.stdout + result.stderr).decode(locale.getpreferredencoding(False), errors="replace")
             self.assertEqual(result.returncode, expected,
                              "theme_pkg {} 退出 {}（预期 {}）: {}".format(
-                                 args[0], result.returncode, expected,
-                                 (result.stdout + result.stderr).decode("utf-8", errors="replace")[-600:]))
+                                 args[0], result.returncode, expected, child_out[-600:]))
         self.assertEqual(plugin_tree(), tree_before, "主题包工具不得写 plugins/ 生成物副本")
         self.assertEqual({rel: (ROOT / rel).read_bytes() for rel in identity}, identity_before,
                          "主题包工具不得改插件版本与主包产物")
