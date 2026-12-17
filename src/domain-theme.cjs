@@ -139,8 +139,9 @@
  const topEnv = () => { const h = envs(); return h.length ? h[h.length - 1] : null; };
  /* 时间戳的 ISO 形式（秒级、无毫秒）：清单的 issuedAt 上界校验与过期判定共用。
   * 清单过期判定（规格 §5：只拦新安装——首装与更新都算，已验证锁离线运行不受影响）。缓存清单过期后，更新意图与
-  * 「有更新」提示都不再采信它（2026-12-17 PR #976 审查：过期信封照常落盘，此前更新意图与列表不复查有效期）。 */
- const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), envExpired = (cat) => cat.expiresAt <= iso(now());
+ * 「有更新」提示都不再采信它（2026-12-17 PR #976 审查：过期信封照常落盘，此前更新意图与列表不复查有效期）。
+ * 边界与规格、发布工具同为 now > expiresAt：expiresAt 那一秒仍有效（此前写成 <=，比规格早一秒；第二轮审查对齐）。 */
+const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), envExpired = (cat) => cat.expiresAt < iso(now());
  const locks = () => {
  const names = ls("locks");
  const out = [];

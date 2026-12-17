@@ -146,7 +146,7 @@ test("theme lease transfers the real PC4 slot and releases its canvas and frame"
   sandbox.zuThemeEnvDispose();
 });
 
-test("theme lease dispose takes the token back itself: slot freed, session revoke notified once, lease can be borrowed again", () => {
+test("theme lease dispose takes the token back itself: slot freed, session revoke notified once, lease can be borrowed again", (t) => {
   /* 2026-12-17 PR #976 审查：zuThemeEnvDispose 曾依赖会话的 revoke 回调去清租约，而会话按约定不重复归还守卫收回的
    * 令牌（见 overlay-theme-session 用例）——两边互相等，租约与前景槽位一直被死令牌占着，dispose 恒返回 false。 */
   vm.runInNewContext(readOverlayPart("05-theme-env-lease.js"), sandbox);
@@ -154,6 +154,7 @@ test("theme lease dispose takes the token back itself: slot freed, session revok
   sandbox.stale = () => false;
   const reasons = [];
   const lease = sandbox.zuThemeEnvAcquire("snow", 1, (reason) => reasons.push(reason));
+  t.after(() => { try { sandbox.zuThemeEnvDispose(); } catch (e) { } sandbox.PC4_ENV_FX_SLOT.holder = null; });   // 槽位是文件级共享的：断言失败中断时不把死令牌留给下一条用例
   assert.equal(lease.ok, true);
   assert.equal(sandbox.PC4_ENV_FX_SLOT.holder, lease.token);
   assert.equal(sandbox.zuThemeEnvOwnsSlot(), true);

@@ -140,7 +140,8 @@
  
 
 
- const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), envExpired = (cat) => cat.expiresAt <= iso(now());
+
+const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), envExpired = (cat) => cat.expiresAt < iso(now());
  const locks = () => {
  const names = ls("locks");
  const out = [];

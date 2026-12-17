@@ -11,7 +11,15 @@ const LOCKS_DIR = "/fixture/home/raxbox-theme/assets/locks";
 const objectCalls = (transport) => transport.calls.filter((c) => /\.(br|gz)$/.test(c.url)).length;
 
 /* 标准夹具：信任根就绪、transport 首个行为 = 指定清单信封（skipCatalog 时由用例自排队列） */
-function setup({ catalogOpts, behaviors = [], skipCatalog = false } = {}) {
+/* 冻结钟：域里 Date.now() 恒为 t；无参 new Date() 也取 t（域只用了这两种）。过期与签发上界按秒比，边界用例不能靠真时钟撞秒。 */
+function frozenClock(t) {
+  return class FrozenDate extends Date {
+    constructor(...a) { super(...(a.length ? a : [t])); }
+    static now() { return t; }
+  };
+}
+
+function setup({ catalogOpts, behaviors = [], skipCatalog = false, now } = {}) {
   const timers = createTimers();
   const memfs = createMemFs(timers);
   const fx = createCatalogFixture();
@@ -20,7 +28,7 @@ function setup({ catalogOpts, behaviors = [], skipCatalog = false } = {}) {
   if (!skipCatalog) transport.push({ body: fx.sign(built.bytes) });
   for (const b of behaviors) transport.push(b);
   const store = createFakeStore();
-  const h = loadThemeDomain({ deps: { themeTrust: { configured: true, trust: fx.trust }, themeStore: store, transport }, services: { fs: memfs, timers } });
+  const h = loadThemeDomain({ deps: { themeTrust: { configured: true, trust: fx.trust }, themeStore: store, transport }, services: Object.assign({ fs: memfs, timers }, now === undefined ? {} : { Date: frozenClock(now) }) });
   const wc = makeWindow(1);
   const waitTerminal = async (operationId, { budget = 600 } = {}) => {
     for (let i = 0; i < budget; i++) {
@@ -87,6 +95,29 @@ test("过期清单 → expired_catalog：新安装被拦、活动锁不变（T14
   assert.equal(op.error, "expired_catalog");
   assert.equal(s.store.get().doc.activeThemeId, "builtin.native", "活动锁不变（T14）");
   assert.equal(s.memfs.existsSync(LOCKS_DIR), false, "不安装");
+});
+
+test("过期边界：now 等于 expiresAt 的那一秒清单仍有效，下一秒才判过期（规格 §5：now > expiresAt）", async () => {
+  const at = (ms) => setup({ catalogOpts: { issuedAt: "2026-12-01T00:00:00Z", expiresAt: "2026-12-17T12:00:05Z" }, now: ms });
+  const same = at(Date.parse("2026-12-17T12:00:05.000Z"));
+  const fresh = await same.h.request(same.wc, { action: "theme-check", protocol: 1, themeId: "snowtale" });
+  assert.equal(fresh.ok, true, "相等那一秒未过期");
+  assert.equal(fresh.latest.version, "1.0.0");
+  const next = at(Date.parse("2026-12-17T12:00:06.000Z"));
+  const reply = await next.h.request(next.wc, { action: "theme-check", protocol: 1, themeId: "snowtale" });
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, "expired_catalog", "过一秒判过期");
+});
+
+test("签发时间上界：issuedAt 等于 now+5 分钟的同一秒可接受，再晚一秒才 catalog_invalid", async () => {
+  const at = async (issuedAt) => {
+    const s = setup({ catalogOpts: { issuedAt, expiresAt: "2027-01-16T12:05:00Z" }, now: Date.parse("2026-12-17T12:00:00Z") });
+    return s.h.request(s.wc, { action: "theme-check", protocol: 1, themeId: "snowtale" });
+  };
+  assert.equal((await at("2026-12-17T12:05:00Z")).ok, true, "恰好 now + 5 分钟：接受");
+  const reply = await at("2026-12-17T12:05:01Z");
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, "catalog_invalid", "超过上界一秒：拒绝");
 });
 
 test("过期清单落盘后不再被采信：更新意图 → expired_catalog，列表不提示「有更新」，活动锁照常（T14）", async () => {

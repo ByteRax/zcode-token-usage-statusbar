@@ -19,11 +19,11 @@ function withMirror(trust, host) {
   return t;
 }
 
-function setup({ port = "", trust, freeBytes } = {}) {
+function setup({ port = "", trust, freeBytes, catalogOpts } = {}) {
   const timers = createTimers();
   const memfs = createMemFs(timers);
   const fx = createCatalogFixture({ port });
-  const built = fx.buildCatalog();
+  const built = fx.buildCatalog(catalogOpts);
   if (freeBytes !== undefined) memfs.state.freeBytes = freeBytes;
   const transport = createTransport(timers);
   transport.push({ body: fx.sign(built.bytes) });   // 目录信封恒是第一个行为
@@ -91,6 +91,19 @@ test("错误摘要（等长完整字节但 sha256 不符）→ integrity_failed�
   const objectsOnDisk = s.memfs.snapshot().filter((p) => p.startsWith(OBJECTS_DIR + "/"));
   assert.ok(objectsOnDisk.length >= 1 && objectsOnDisk.length <= 3, "坏对象不落盘、已完成的兄弟对象保留（实际 " + objectsOnDisk.length + "）");
   assert.equal(objectsOnDisk.some((p) => p.endsWith(pixiEntry.rawSha256)), false, "错误摘要的对象不落盘");
+});
+
+test("清单的原始摘要与解压字节不符 → integrity_failed（原始层校验独立于压缩层；签名方写错 rawSha256 的情形）", async () => {
+  const wrong = "ab".repeat(32);
+  const s = setup({ catalogOpts: { mutate: (o) => { const p = o.packages.find((x) => x.id === "fx"); p.rawSha256 = wrong; p.assetName = wrong + ".br"; } } });
+  for (const key of SNOW_PKGS) s.bodyPkg(key);   // 压缩字节与压缩摘要都对：只有解压后的原始摘要对不上清单
+  const id = await s.prepare();
+  const op = await s.waitTerminal(id);
+  assert.equal(op.error, "integrity_failed");
+  await s.h.flush(30);
+  assert.equal(s.memfs.readdirSync(STAGING_DIR).filter((n) => n.endsWith(".part")).length, 0, "临时文件已回收");
+  assert.equal(s.memfs.snapshot().filter((p) => p.endsWith(wrong)).length, 0, "原始层不符的对象不落盘");
+  assert.equal(s.memfs.existsSync("/fixture/home/raxbox-theme/assets/locks"), false, "不安装");
 });
 
 test("流式超限：超过 compressedBytes 立即中止（too_large，T13）", async () => {

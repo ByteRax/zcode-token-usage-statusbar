@@ -488,6 +488,7 @@ function loadThemeDomain({ deps = {}, services = {} } = {}) {
     LOG: (...a) => logs.push(a.map((x) => (x && x.message) || String(x)).join(" ")),
     setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout, opTimeout: timers.opTimeout });
   const sandbox = { module: { exports: {} }, __zusageBind: bind, Buffer, URL };
+  if (services.Date) sandbox.Date = services.Date;   /* 可控时钟：边界用例把域里的 Date 换成冻结钟（只换域上下文的，夹具与 node:test 不受影响） */
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "..", "domain-theme.cjs"), "utf8"), sandbox, { filename: "domain-theme.cjs" });
   const inst = sandbox.module.exports.create();
   inst.activate(scope);
