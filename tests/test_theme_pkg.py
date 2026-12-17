@@ -113,6 +113,13 @@ def _write_trust(path, **kwargs):
     return _trust_doc(**kwargs)
 
 
+def _write_lf(path, text):
+    """按 LF 落盘改写包源文件。构建器拒收带 CRLF 的源（package_invalid，保证各平台字节与摘要一致），
+    而 Windows 上 Path.write_text 会把 \\n 写成 \\r\\n——不改这里，改源文件的用例在 Windows 上全红。"""
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+
+
 class _Ceremony:
     """fakeroot 上的 build → catalog → sign 一条龙助手。"""
 
@@ -280,7 +287,8 @@ class TestEd25519NodeInterop(unittest.TestCase):
         self.assertEqual(code, 0, err)
         pem = outdir / "theme-release-key.pem"
         self.assertTrue(pem.is_file())
-        self.assertEqual(oct(os.stat(pem).st_mode & 0o777), "0o600")
+        if os.name != "nt":   # Windows 没有 POSIX 权限位（chmod 不改 0666）：0600 只在类 Unix 上成立
+            self.assertEqual(oct(os.stat(pem).st_mode & 0o777), "0o600")
         m = re.search(r"publicKey: (\S+)", out)
         self.assertIsNotNone(m, out)
         seed = self.mod.pkcs8_pem_seed(pem.read_text(encoding="utf-8"))
@@ -659,7 +667,7 @@ class TestBuildCommand(unittest.TestCase):
             with self.subTest(needle=needle), tempfile.TemporaryDirectory() as td:
                 cer = _Ceremony(self.mod, td)
                 entry = cer.root / "src/theme-pack/snowtale/90-entry.js"
-                entry.write_text(mutate(entry.read_text(encoding="utf-8")), encoding="utf-8")
+                _write_lf(entry, mutate(entry.read_text(encoding="utf-8")))
                 code, out, err = _cli(self.mod, "build", "--root", str(cer.root), "--out", str(cer.dist))
                 self.assertEqual(code, 1, out + err)
                 self.assertIn("entry_version_mismatch", out + err)
@@ -1071,8 +1079,8 @@ class TestTwoVersionDrill(unittest.TestCase):
         snow1 = [p for p in map1["packages"] if p["id"] == "snowtale"][0]
         # ---- v2：只改夹具 snowtale 的一个源文件并升版本 ----
         shapes = cer.root / "src/theme-pack/snowtale/00-shapes.js"
-        shapes.write_text(shapes.read_text(encoding="utf-8").replace(
-            '["flake", "drift", "snowman"]', '["flake", "drift", "snowman", "icicle"]'), encoding="utf-8")
+        _write_lf(shapes, shapes.read_text(encoding="utf-8").replace(
+            '["flake", "drift", "snowman"]', '["flake", "drift", "snowman", "icicle"]'))
         cer.dist = cer.td / "rel-dist-v2"
         cer.build(extra=("--version", "snowtale=1.0.1"))
         cat2 = cer.catalog(2, now=NOW_V2)
@@ -1130,8 +1138,7 @@ class TestTwoVersionDrill(unittest.TestCase):
         self.assertEqual(code, 0, err)
         # 不升版本只改内容 → 同 id@version 不同摘要 → version_conflict
         shapes = cer.root / "src/theme-pack/snowtale/00-shapes.js"
-        shapes.write_text(shapes.read_text(encoding="utf-8").replace(
-            '"snowman"', '"snowman-x"'), encoding="utf-8")
+        _write_lf(shapes, shapes.read_text(encoding="utf-8").replace('"snowman"', '"snowman-x"'))
         cer.dist = cer.td / "rel-dist-v2"
         cer.build()
         cat2 = cer.catalog(2, now=NOW_V2)
