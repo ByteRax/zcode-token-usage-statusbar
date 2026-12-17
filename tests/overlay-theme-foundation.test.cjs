@@ -5,39 +5,106 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const { readOverlaySource } = require("./helpers/overlay-extract.cjs");
+const pack = require("./helpers/theme-pack-load.cjs");
 
-const source = fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-core.js"), "utf8");
-const core = vm.createContext({});
-vm.runInContext(source, core);
-vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-config.js"), "utf8"), core);
-vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-client.js"), "utf8"), core);
-vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-host.js"), "utf8"), core);
-vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-host-watch.js"), "utf8"), core);
-vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-runtime.js"), "utf8"), core);
-vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-native.js"), "utf8"), core);
-vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-coordinator.js"), "utf8"), core);
+/* 基线对账夹具：逐键取自迁移前 theme-contract.cjs / 05-theme-config.js 的 snow 表与 defaults
+ * （规格 §7 勘误为 31 键，键名/取值域/默认值必须与基线一致——这里复制基线原文做差分）。 */
+const BASELINE_SNOW = {
+  scope: ["composer", "workspace", "window"], density: { min: 40, max: 950, legacy: ["low", "medium", "high"] },
+  flakeSize: [0.55, 1.65], wind: [-1, 1], maxPileDepth: [10, 48],
+  accumulation: "boolean", windowSnow: "boolean", dockSnow: "boolean", cornerSnow: "boolean",
+  blizzard: "boolean", snowballs: "boolean", snowmen: "boolean", autoClear: "boolean",
+  sweepIntervalMin: [1, 3, 5, 10], plowStyle: ["classic", "christmas", "gingerbread", "ice"], plowSpeed: [0.5, 2.2],
+  trees: "boolean", treePlacement: ["edges", "floor", "both"], sleigh: "boolean", santa: "boolean",
+  sleighIntervalMin: [1, 5, 10, 30], sleighRelease: "boolean", bell: "boolean",
+  gifts: "boolean", meteors: "boolean",
+  buddyPuppy: [0, 3], buddyPenguin: [0, 3], buddyReindeer: [0, 3], buddyGingerbread: [0, 3], buddyPolarBear: [0, 3], buddyElf: [0, 3]
+};
+/* 基线表里以数组书写的枚举键（其余数组键是数值区间）。 */
+const BASELINE_ENUM_KEYS = ["scope", "sweepIntervalMin", "plowStyle", "treePlacement", "sleighIntervalMin"];
+const BASELINE_DEFAULTS = { scope: "workspace", density: 340, flakeSize: 1, wind: 0, maxPileDepth: 24,
+  accumulation: true, windowSnow: true, dockSnow: true, cornerSnow: true,
+  blizzard: false, snowballs: true, snowmen: true, autoClear: true, sweepIntervalMin: 3,
+  plowStyle: "classic", plowSpeed: 1,
+  trees: true, treePlacement: "edges", sleigh: true, santa: true, sleighIntervalMin: 10, sleighRelease: true, bell: false,
+  gifts: true, meteors: true,
+  buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 1, buddyGingerbread: 1, buddyPolarBear: 1, buddyElf: 1 };
 
-test("statistics re-pin to the current generation after expired_source on ANY branch (A06-01 楔死修复)", () => {
-  /* 2.1 A06-01 契约变更：expired_source 在「已钉 admission」分支同样删除 admission → 下一拍重 get
-   * 重 Pin 到当前 generation。旧契约（lost receipt 后永钉原 generation）正是 exp1 场景 B 的楔死根因：
-   * clear 后 seq=1 批永带旧 generation 重发、永被拒、管线永停 unsaved。重 Pin 语义与 v803 get 分支
-   * 既有自愈一致（在途未落盘批次以当前 generation 落账），非放宽——unavailable（丢失回执）仍不删
-   * admission（observed[1..2]=5,5 钉住不动），只有服务端明确的 expired 才换钉。 */
-  const observed = [];
-  let generation = 4, reply;
-  const client = core.zuThemeCreateClient({ target: {}, contract: core.zuThemeConfigContract(), isAvailable: () => true,
-    request(action, payload, done) {
-      if (action === "theme-stats-add") { observed.push(payload.batch.generation); done(reply); }
-      else done({ ok: true, generation });
-      return "request";
-    } });
-  client.start();
-  const batch = { seq: 1 };
-  for (const error of ["expired_source", "unavailable", "expired_source", "expired_source"]) {
-    reply = { ok: false, error }; client.stats("add", batch, () => {}); generation++;
+const core = pack.loadFragments(["external", "gate", "01-config", "02-core", "03-runtime", "04-coordinator", "05-host", "06-host-watch", "07-document"], { L: zh => zh });
+
+/* 包侧会话文档（07-document.docSnapshot 的形状）。 */
+function sessionDoc(contract, revision, overrides = {}) {
+  return Object.assign({ revision, activeThemeId: "snowtale", settings: contract.defaults(), runtime: { quality: "adaptive" } }, overrides);
+}
+
+function manifest(id, host = "fixture") {
+  return { schemaVersion: 1, id, version: "1.0.0", engineApi: 1,
+    name: { zh: "测试", en: "Test" }, supportedHosts: [host], channels: ["palette"],
+    capabilities: ["test-palette"], requiresPet: false, network: false,
+    settingsKey: id, assets: [] };
+}
+
+test("settings schema keeps every baseline key, range and default (37→31 勘误对账)", () => {
+  const contract = core.zuSnowSettingsContract(), spec = contract.spec;
+  assert.equal(spec.schema, 1);
+  assert.equal(spec.key, "snowtale");
+  assert.equal(JSON.stringify(Object.keys(spec.fields).sort()), JSON.stringify(Object.keys(BASELINE_SNOW).sort()));
+  for (const [key, baseline] of Object.entries(BASELINE_SNOW)) {
+    const field = spec.fields[key];
+    if (key === "density") { assert.equal(field.type, "number"); assert.equal(field.min, baseline.min); assert.equal(field.max, baseline.max); assert.equal(JSON.stringify(field.legacy), JSON.stringify(baseline.legacy)); continue; }
+    if (baseline === "boolean") { assert.equal(field.type, "boolean"); continue; }
+    if (key.startsWith("buddy")) { assert.equal(field.type, "integer"); assert.equal(field.min, baseline[0]); assert.equal(field.max, baseline[1]); continue; }
+    if (BASELINE_ENUM_KEYS.includes(key)) { assert.equal(field.type, "enum"); assert.equal(JSON.stringify(field.values), JSON.stringify(baseline)); continue; }
+    assert.equal(field.type, "number");
+    assert.equal(field.min, baseline[0]);
+    assert.equal(field.max, baseline[1]);
+    assert.equal(field.type, key.startsWith("buddy") ? "integer" : "number");
+    assert.equal(field.min, baseline[0]);
+    assert.equal(field.max, baseline[1]);
   }
-  assert.deepEqual(observed, [4, 5, 5, 7]);   // expired(4)→重 Pin 5；unavailable 不动钉；expired(5)→重 Pin 7；expired(7)→删钉（下次重 Pin 8）
+  assert.equal(JSON.stringify(contract.defaults()), JSON.stringify(BASELINE_DEFAULTS));
+  const doc = sessionDoc(contract, 0);
+  assert.equal(contract.validateSession(doc), true);
+  for (const value of [NaN, Infinity, 0.49, 2.21, "1"]) {
+    const copy = contract.defaults(); copy.plowSpeed = value;
+    assert.equal(contract.validateSettings(copy), false);
+  }
+  for (const mutation of [
+    s => { delete s.gifts; },
+    s => { s.sweepIntervalMin = 2; },
+    s => { s.gifts = 0; },
+    s => { s.scope = "desktop"; },
+    s => { s.density = "extreme"; },
+    s => { s.buddyPuppy = 1.5; },
+    s => { s.buddyPenguin = -1; },
+    s => { s.flakeSize = 1.7; },
+    s => { s.wind = 1.01; },
+    s => { s.maxPileDepth = 9; },
+    s => { s.treePlacement = "center"; },
+    s => { s.sleighIntervalMin = 7; },
+    s => { s.plowStyle = "hover"; },
+    s => { s.accumulation = "yes"; }
+  ]) {
+    const copy = contract.defaults(); mutation(copy);
+    assert.equal(contract.validateSettings(copy), false, JSON.stringify(copy));
+  }
+  for (const value of [40, 950, 340.5, "low", "medium", "high"]) {
+    const copy = contract.defaults(); copy.density = value;
+    assert.equal(contract.validateSettings(copy), true, "density " + value);
+  }
+  for (const value of [0.5, 2.2]) {
+    const copy = contract.defaults(); copy.plowSpeed = value;
+    assert.equal(contract.validateSettings(copy), true, "plowSpeed " + value);
+  }
+  const fractionalDepth = contract.defaults();
+  fractionalDepth.maxPileDepth = 24.5;
+  assert.equal(contract.validateSettings(fractionalDepth), true, "非整数深度仍合法（基线语义）");
+  for (const bad of [null, undefined, "snow", [], {}, { ...BASELINE_DEFAULTS, extra: true }]) {
+    assert.equal(contract.validateSettings(bad), false);
+  }
+  assert.equal(contract.validateSession({ ...sessionDoc(contract, 1), activeThemeId: "builtin.native" }), false);
+  assert.equal(contract.validateSession({ ...sessionDoc(contract, 1), runtime: { quality: "invalid" } }), false);
+  assert.equal(contract.validateSession({ ...sessionDoc(contract, -1) }), false);
 });
 
 test("external palette needs active rules, yields to a visible owner and never mutates foreign markers", () => {
@@ -57,36 +124,15 @@ test("external palette needs active rules, yields to a visible owner and never m
   assert.equal(core.zuThemeExternalState({ getElementById() { throw Error("unavailable"); } }, win), "unknown");
 });
 
-test("workspace gate distinguishes hidden portal shells from visible covers and rejects ambiguous hosts", () => {
-  const node = child => ({ isConnected: true, checkVisibility: () => true, closest: () => null, querySelector: () => child,
-    getBoundingClientRect: () => ({ left: 0, top: 0, right: 400, bottom: 200, width: 400, height: 200 }) });
-  const frame = node(node()), root = node(node(frame)), portal = node();
-  const roots = [root], covers = [portal];
-  const doc = { visibilityState: "visible", hasFocus: () => true, documentElement: { classList: { contains: () => true } },
-    querySelectorAll: selector => selector.startsWith("[data-root-") ? roots : covers };
-  const win = { innerWidth: 800, innerHeight: 600, matchMedia: () => ({ matches: false }) };
-  const read = () => core.zuThemeReadWorkspaceGate(doc, win, false, false);
-  portal.checkVisibility = () => false;
-  assert.equal(read().covered, false); assert.equal(read().appearance, "dark");
-  portal.checkVisibility = () => true; assert.equal(read().covered, true);
-  /* A parked plugin sandbox webview keeps a layout box but must not suspend the scene forever. */
-  portal.tagName = "WEBVIEW"; portal.closest = sel => sel === '[data-sandbox-page-parking="true"]' ? {} : null;
-  assert.equal(read().covered, false);
-  portal.closest = () => null; assert.equal(read().covered, true);
-  portal.tagName = "DIV"; portal.closest = () => null;
-  portal.getBoundingClientRect = () => ({ width: 0, height: 0 }); assert.equal(read().covered, false);
-  /* VisibleClip: pill-mode inset(0 0 47px) on the timeline must not hide the composer. */
+test("VisibleClip：timeline 的 inset 裁剪只要还给输入框留面积就不算遮挡（宿主几何判定留在包内 05-host.js）", () => {
+  /* 网关 zuThemeReadWorkspaceGate 的可见性／遮挡／停车 webview／隐藏页判定由 tests/overlay-theme-gate.test.cjs 直证；
+   * 网关只随 SnowTale 包分发（规格 §3.4），Core 不持有。 */
   const box = { getBoundingClientRect: () => ({ width: 1000, height: 1140 }) };
   assert.equal(core.zuThemeClipLeavesArea("inset(0px 0px 47px)", box), true);
   assert.equal(core.zuThemeClipLeavesArea("inset(100%)", box), false);
   assert.equal(core.zuThemeClipLeavesArea("inset(600px 0 600px 0)", box), false);
   assert.equal(core.zuThemeClipLeavesArea("circle(50%)", box), true, "non-inset shapes stay permissive");
   assert.equal(core.zuThemeClipLeavesArea("inset(calc(1px + 2%) 0 0 0)", box), true, "calc stays permissive");
-  roots.push(root); assert.equal(read().verified, false); roots.pop();
-  frame.isConnected = false; assert.equal(read().verified, false); frame.isConnected = true;
-  /* 用户明确要求失焦后持续播放，仅在页面不可见（hidden）时停止验证。 */
-  doc.hasFocus = () => false; assert.equal(read().verified, true);
-  doc.visibilityState = "hidden"; assert.equal(read().verified, false);
 });
 
 test("resource scopes release in reverse order once, including failed disposers", () => {
@@ -102,6 +148,19 @@ test("resource scopes release in reverse order once, including failed disposers"
   assert.deepEqual(calls, ["child", "second", "first", "late"]);
 });
 
+test("resource counters only move in balanced pairs and clamp at zero", () => {
+  const res = core.zuThemeResCounter();
+  res.add("listeners", 2); res.add("listeners", 1);
+  assert.equal(res.get("listeners"), 3);
+  res.add("listeners", -4);
+  assert.equal(res.get("listeners"), 0, "不得出现负计数");
+  res.set("canvases", 2); res.set("canvases", -1);
+  assert.equal(res.get("canvases"), 0);
+  res.add("tickers", 1);
+  /* all() 保留显式零桶：诊断钩子按「全零＝干净」判定，桶不得凭空消失。 */
+  assert.deepEqual({ ...res.all() }, { listeners: 0, canvases: 0, tickers: 1 });
+});
+
 test("foreground lease is exclusive and stale tokens cannot release a newer owner", () => {
   const broker = core.zuThemeLeaseBroker();
   const old = broker.acquire("foreground", "old", 1);
@@ -115,153 +174,15 @@ test("foreground lease is exclusive and stale tokens cannot release a newer owne
   assert.equal(broker.release(next.token), true);
 });
 
-test("theme and PC4 production slot transfer without bypassing ownership", () => {
-  const source = fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-env-lease.js"), "utf8");
-  const pet = {}, slot = { holder: pet };
-  pet.ownsSlot = () => slot.holder === pet;
-  let disposed = 0, stale = false;
-  const context = vm.createContext({ MY_GEN: 7, PC4_ENV_FX_SLOT: slot, zuMascotEnvFx: pet,
-    stale: () => stale, zuMascotEnvFxDispose() { disposed++; slot.holder = null; } });
-  vm.runInContext(source, context);
-  const first = context.zuThemeEnvAcquire("snow", 7, () => {});
-  assert.equal(first.ok, true);
-  assert.equal(disposed, 1);
-  assert.equal(slot.holder, first.token);
-  assert.equal(context.zuThemeEnvAcquire("another", 7, () => {}).reason, "lease_busy");
-  assert.equal(context.zuThemeEnvRelease(first.token), true);
-  let next;
-  next = context.zuThemeEnvAcquire("new", 7, () => context.zuThemeEnvRelease(next.token));
-  assert.equal(context.zuThemeEnvRelease(first.token), false);
-  assert.equal(slot.holder, next.token);
-  context.zuThemeEnvDispose();
-  assert.equal(slot.holder, null);
-  stale = true;
-  assert.equal(context.zuThemeEnvAcquire("old", 7, () => {}).reason, "stale_generation");
-});
-
-test("covered state parks PC4 and does not dispose a foreign slot owner", () => {
-  const source = fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-env-lease.js"), "utf8");
-  const pet = {}, foreign = {}, slot = { holder: pet };
-  pet.ownsSlot = () => slot.holder === pet;
-  let disposed = 0;
-  const context = vm.createContext({ MY_GEN: 1, PC4_ENV_FX_SLOT: slot, zuMascotEnvFx: pet,
-    stale: () => false, zuMascotEnvFxDispose() { disposed++; slot.holder = null; } });
-  vm.runInContext(source, context);
-  assert.equal(context.zuThemeEnvSetCovered(1, true), true);
-  assert.equal(disposed, 1);
-  assert.equal(context.zuThemeEnvOwnsSlot(), true);
-  assert.equal(context.zuThemeEnvAcquire("snow", 1, () => {}).reason, "covered");
-  assert.equal(context.zuThemeEnvSetCovered(1, false), true);
-  slot.holder = foreign;
-  assert.equal(context.zuThemeEnvAcquire("snow", 1, () => {}).reason, "lease_busy");
-  assert.equal(slot.holder, foreign);
-  assert.equal(disposed, 1);
-});
-
-test("covered foreground only suspends: a covered state blocks fresh leases and keeps the holder", () => {
-  const slot = { holder: null }, ctx = vm.createContext({ MY_GEN: 7, stale: () => false, PC4_ENV_FX_SLOT: slot });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-env-lease.js"), "utf8"), ctx);
-  const lease = ctx.zuThemeEnvAcquire("theme", 7, () => ctx.zuThemeEnvRelease(lease.token));
-  assert.ok(lease.ok);
-  ctx.zuThemeEnvSetCovered(7, true);
-  /* Another modal must not revoke the live scene: the lease survives so uncovering resumes
-   * without rebuilding Pixi (the old revoke caused a visible blink on every dialog). */
-  assert.equal(slot.holder, lease.token);
-  assert.equal(ctx.zuThemeEnvAcquire("snow", 7, () => {}).reason, "covered");
-  assert.ok(ctx.zuThemeEnvOwnsSlot()); ctx.zuThemeEnvSetCovered(7, false); assert.equal(ctx.zuThemeEnvOwnsSlot(), true);
-  ctx.zuThemeEnvRelease(lease.token); assert.equal(ctx.zuThemeEnvOwnsSlot(), false);
-});
-
-test("covered state keeps the theme lease so the scene survives a modal", () => {
-  const source = fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-env-lease.js"), "utf8");
-  const slot = { holder: null }, events = [];
-  const context = vm.createContext({ MY_GEN: 1, PC4_ENV_FX_SLOT: slot, stale: () => false });
-  vm.runInContext(source, context);
-  let lease;
-  lease = context.zuThemeEnvAcquire("snow", 1, () => { events.push(slot.holder === lease.token); context.zuThemeEnvRelease(lease.token); });
-  assert.equal(context.zuThemeEnvSetCovered(1, true), true);
-  assert.deepEqual(events, []);
-  assert.equal(slot.holder, lease.token);
-  assert.equal(context.zuThemeEnvOwnsSlot(), true);
-  assert.equal(context.zuThemeEnvSetCovered(1, false), true);
-  context.zuThemeEnvRelease(lease.token);
-  const broken = context.zuThemeEnvAcquire("snow", 1, () => { throw new Error("failure"); });
-  assert.ok(broken.ok);
-  /* No revoke on covered: a throwing revoke callback is never reached, the lease stays. */
-  assert.equal(context.zuThemeEnvSetCovered(1, true), true);
-  assert.equal(slot.holder, broken.token);
-  assert.equal(context.zuThemeEnvOwnsSlot(), true);
-  context.zuThemeEnvRelease(broken.token);
-  context.zuThemeEnvDispose();
-});
-
-test("runtime foreground keeps the PC4 slot and the live scene across a covered modal", async () => {
-  const slot = { holder: null }, events = [];
-  const context = vm.createContext({ MY_GEN: 1, PC4_ENV_FX_SLOT: slot, stale: () => false });
-  for (const file of ["05-theme-core.js", "05-theme-env-lease.js", "05-theme-runtime.js"]) {
-    vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay", file), "utf8"), context);
-  }
-  const registry = context.zuThemeRegistry();
-  const info = { ...manifest("test.foreground"), channels: ["foreground"] };
-  registry.register({ manifest: info, validateSettings: () => true, create: () => ({
-    prepare(ctx) { ctx.scope.defer(() => events.push(slot.holder ? "resource-before-lease" : "resource-after-lease")); },
-    mount() { events.push("mount"); }, dispose() { events.push("dispose"); }
-  }) });
-  const runtime = context.zuThemeRuntime({ registry, broker: context.zuThemeProductionBroker(), generation: 1,
-    AbortController, isCurrent: () => true });
-  const config = { revision: 1, activeThemeId: "test.foreground", settings: {} };
-  const host = { hostId: "fixture", capabilities: ["test-palette"], channels: ["foreground"], visible: true, focused: true };
-  assert.equal(slot.holder, null);
-  assert.equal((await runtime.reconcile(config, host)).ok, true);
-  assert.ok(slot.holder);
-  assert.equal(context.zuThemeEnvSetCovered(1, true), true);
-  /* Covered only hides: no dispose, lease survives, runtime reports suspended. */
-  assert.deepEqual(events, ["mount"]);
-  assert.ok(slot.holder);
-  assert.equal(context.zuThemeEnvSetCovered(1, false), true);
-  assert.equal((await runtime.reconcile(config, host)).ok, true);
-  assert.deepEqual(events, ["mount"]);
-  runtime.shutdown();
-  assert.equal(slot.holder, null);
-  assert.deepEqual(events, ["mount", "dispose", "resource-before-lease"]);
-  let finishMount, pendingDisposed = 0, lateResourceReleased = 0;
-  const secondRegistry = context.zuThemeRegistry();
-  secondRegistry.register({ manifest: info, validateSettings: () => true, create: () => ({
-    prepare() {}, mount(ctx) { return new Promise(resolve => { finishMount = resolve; }).then(() => { ctx.scope.defer(() => { lateResourceReleased++; }); }); }, dispose() { pendingDisposed++; }
-  }) });
-  const second = context.zuThemeRuntime({ registry: secondRegistry, broker: context.zuThemeProductionBroker(), generation: 1,
-    AbortController, isCurrent: () => true });
-  const pending = second.reconcile(config, host);
-  await Promise.resolve();
-  assert.ok(slot.holder);
-  assert.equal(context.zuThemeEnvSetCovered(1, true), true);
-  /* In-flight mount is not aborted by a modal either: the lease stays, the scene suspends
-   * once mounted. This is what keeps the canvas from blinking on dialog open/close. */
-  assert.equal(pendingDisposed, 0);
-  assert.ok(slot.holder);
-  finishMount();
-  assert.equal((await pending).ok, true);
-  assert.equal(lateResourceReleased, 0);
-  second.shutdown();
-  assert.equal(lateResourceReleased, 1);
-  assert.equal(second.status().reason, null);
-  context.zuThemeEnvSetCovered(1, false);
-});
-
 test("runtime host-only mutation hot-updates geometry without remounting the provider", async () => {
-  const context = vm.createContext({ MY_GEN: 1, PC4_ENV_FX_SLOT: { holder: null }, stale: () => false });
-  for (const file of ["05-theme-core.js", "05-theme-env-lease.js", "05-theme-runtime.js"]) {
-    vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay", file), "utf8"), context);
-  }
-  const registry = context.zuThemeRegistry();
+  const registry = core.zuThemeRegistry(), broker = core.zuThemeLeaseBroker();
   const events = [];
   registry.register({ manifest: { ...manifest("test.hotgeo"), channels: ["foreground"] }, validateSettings: () => true, create: () => ({
     prepare() {}, mount() { events.push("mount"); },
     updateHost(host) { events.push("updateHost:" + host.hardZones.length); return true; },
     dispose() { events.push("dispose"); }
   }) });
-  const runtime = context.zuThemeRuntime({ registry, broker: context.zuThemeProductionBroker(), generation: 1,
-    AbortController, isCurrent: () => true });
+  const runtime = core.zuThemeRuntime({ registry, broker, generation: 1, AbortController, isCurrent: () => true });
   const config = { revision: 1, activeThemeId: "test.hotgeo", settings: {} };
   const host = { hostId: "fixture", capabilities: ["test-palette"], channels: ["foreground"], visible: true, focused: true, hardZones: [] };
   assert.equal((await runtime.reconcile(config, host)).ok, true);
@@ -275,17 +196,10 @@ test("runtime host-only mutation hot-updates geometry without remounting the pro
   runtime.shutdown();
 });
 
-function manifest(id, host = "fixture") {
-  return { schemaVersion: 1, id, version: "1.0.0", engineApi: 1,
-    name: { zh: "测试", en: "Test" }, supportedHosts: [host], channels: ["palette"],
-    capabilities: ["test-palette"], requiresPet: false, network: false,
-    settingsKey: id, assets: [] };
-}
-
 test("coordinator keeps the live scene on unsafe host events and ignores disposed watcher callbacks", async () => {
-  const contract = core.zuThemeConfigContract(), registry = core.zuThemeRegistry(), broker = core.zuThemeLeaseBroker();
+  const contract = core.zuSnowSettingsContract(), registry = core.zuThemeRegistry(), broker = core.zuThemeLeaseBroker();
   const events = [], watchers = [];
-  const info = { ...manifest("builtin.snowtale"), settingsKey: "builtin.snowtale" };
+  const info = { ...manifest("snowtale"), settingsKey: "snowtale" };
   registry.register({ manifest: info, validateSettings: contract.validateSettings, create: () => ({
     prepare(ctx) { ctx.scope.defer(() => events.push("release")); }, mount() { events.push("mount"); }, dispose() { events.push("dispose"); },
     /* Real providers hot-update geometry on host-only changes; without this the runtime would
@@ -295,24 +209,25 @@ test("coordinator keeps the live scene on unsafe host events and ignores dispose
   registry.freeze();
   const runtime = core.zuThemeRuntime({ registry, broker, generation: 1, AbortController, isCurrent: () => true });
   let listener, unsubscribe = 0;
-  const client = { subscribe(fn) { listener = fn; return () => { unsubscribe++; }; }, snapshot: () => contract.defaults() };
-  const coordinator = core.zuThemeCreateCoordinator({ client, registry, runtime, contract, createWatch(callbacks) {
+  const client = { subscribe(fn) { listener = fn; return () => { unsubscribe++; }; }, snapshot: () => null };
+  const coordinator = core.zuThemeCreateCoordinator({ client, registry, runtime, contract: { validate: contract.validateSession }, createWatch(callbacks) {
     const watcher = { callbacks, start: () => true, invalidate: () => {}, dispose() { events.push("watch-dispose"); } };
     watchers.push(watcher); return watcher;
   } });
   assert.equal(coordinator.start(), true);
   assert.equal(watchers.length, 0);
-  const doc = contract.defaults(); doc.revision = 1; doc.activeThemeId = "builtin.snowtale";
+  const doc = sessionDoc(contract, 2);
   listener(doc);
   const host = { hostId: "fixture", capabilities: ["test-palette"], channels: ["palette"], visible: true, focused: true };
   watchers[0].callbacks.onSnapshot({ ok: true, snapshot: host });
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(runtime.status().effective, "builtin.snowtale");
+  assert.equal(runtime.status().effective, "snowtale");
   watchers[0].callbacks.onUnsafe("covered");
   /* Scrolling/typing/dialog mutations must not tear the scene down (no blink). */
   assert.deepEqual(events, ["mount"]);
-  assert.equal(runtime.status().effective, "builtin.snowtale");
-  const native = contract.defaults(); native.revision = 2; listener(native);
+  assert.equal(runtime.status().effective, "snowtale");
+  const native = sessionDoc(contract, 3, { activeThemeId: "builtin.native" });
+  listener(native);
   assert.equal(watchers.length, 1);
   watchers[0].callbacks.onSnapshot({ ok: true, snapshot: host });
   await new Promise(resolve => setImmediate(resolve));
@@ -322,10 +237,9 @@ test("coordinator keeps the live scene on unsafe host events and ignores dispose
 });
 
 test("coordinator releases failed watchers and can create a fresh watcher on a later update", () => {
-  const contract = core.zuThemeConfigContract(), doc = contract.defaults(), watchers = [], stopped = [];
-  doc.activeThemeId = "builtin.snowtale";
+  const contract = core.zuSnowSettingsContract(), doc = sessionDoc(contract, 0), watchers = [], stopped = [];
   let listener;
-  const coordinator = core.zuThemeCreateCoordinator({ contract,
+  const coordinator = core.zuThemeCreateCoordinator({ contract: { validate: contract.validateSession },
     client: { subscribe(fn) { listener = fn; return () => { throw new Error("unsubscribe"); }; }, snapshot: () => doc },
     registry: { resolve() { throw new Error("registry"); } },
     runtime: { shutdown(reason) { stopped.push(reason); }, reconcile() {} },
@@ -359,12 +273,11 @@ test("coordinator unsubscribes if its initial snapshot fails", () => {
 });
 
 test("coordinator rebuilds a watcher after the host root is replaced", async () => {
-  const contract = core.zuThemeConfigContract(), doc = contract.defaults(), watchers = [], stopped = [];
-  doc.activeThemeId = "builtin.snowtale";
-  const coordinator = core.zuThemeCreateCoordinator({ contract,
+  const contract = core.zuSnowSettingsContract(), doc = sessionDoc(contract, 0), watchers = [], stopped = [];
+  const coordinator = core.zuThemeCreateCoordinator({ contract: { validate: contract.validateSession },
     setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: id => clearTimeout(id),
     client: { subscribe(fn) { listener = fn; return () => {}; }, snapshot: () => doc },
-    registry: { resolve() { return { ok: true, provider: { manifest: { settingsKey: "builtin.snowtale" } } }; } },
+    registry: { resolve() { return { ok: true, provider: { manifest: { settingsKey: "snowtale" } } }; } },
     runtime: { shutdown(reason) { stopped.push(reason); }, reconcile() { return Promise.resolve({ ok: true }); } },
     createWatch(callbacks) {
       const watcher = { callbacks, start: () => true, invalidate() {}, dispose() { this.closed = true; } };
@@ -385,14 +298,13 @@ test("coordinator rebuilds a watcher after the host root is replaced", async () 
 });
 
 test("coordinator retries a missing host root fast, then keeps slow-probing instead of giving up", () => {
-  const contract = core.zuThemeConfigContract(), doc = contract.defaults(), watchers = [], stopped = [], timers = [];
-  doc.activeThemeId = "builtin.snowtale";
+  const contract = core.zuSnowSettingsContract(), doc = sessionDoc(contract, 0), watchers = [], stopped = [], timers = [];
   let seq = 0;
-  const coordinator = core.zuThemeCreateCoordinator({ contract,
+  const coordinator = core.zuThemeCreateCoordinator({ contract: { validate: contract.validateSession },
     setTimeout(fn) { const id = ++seq; timers.push({ id, fn }); return id; },
     clearTimeout(id) { const i = timers.findIndex(t => t.id === id); if (i >= 0) timers.splice(i, 1); },
     client: { subscribe() { return () => {}; }, snapshot: () => doc },
-    registry: { resolve() { return { ok: true, provider: { manifest: { settingsKey: "builtin.snowtale" } } }; } },
+    registry: { resolve() { return { ok: true, provider: { manifest: { settingsKey: "snowtale" } } }; } },
     runtime: { shutdown(reason) { stopped.push(reason); }, reconcile() { return Promise.resolve({ ok: true }); } },
     createWatch(callbacks) {
       if (watchers.length >= 1 && watchers.length < 3) return null;
@@ -419,14 +331,13 @@ test("coordinator retries a missing host root fast, then keeps slow-probing inst
 });
 
 test("coordinator dispose leaves no retry timer and ignores duplicate onStopped", () => {
-  const contract = core.zuThemeConfigContract(), doc = contract.defaults(), watchers = [], timers = [];
-  doc.activeThemeId = "builtin.snowtale";
+  const contract = core.zuSnowSettingsContract(), doc = sessionDoc(contract, 0), watchers = [], timers = [];
   let seq = 0;
-  const coordinator = core.zuThemeCreateCoordinator({ contract,
+  const coordinator = core.zuThemeCreateCoordinator({ contract: { validate: contract.validateSession },
     setTimeout(fn) { const id = ++seq; timers.push({ id, fn }); return id; },
     clearTimeout(id) { const i = timers.findIndex(t => t.id === id); if (i >= 0) timers.splice(i, 1); },
     client: { subscribe() { return () => {}; }, snapshot: () => doc },
-    registry: { resolve() { return { ok: true, provider: { manifest: { settingsKey: "builtin.snowtale" } } }; } },
+    registry: { resolve() { return { ok: true, provider: { manifest: { settingsKey: "snowtale" } } }; } },
     runtime: { shutdown() {}, reconcile() { return Promise.resolve({ ok: true }); } },
     createWatch(callbacks) {
       const watcher = { callbacks, start: () => true, invalidate() {}, dispose() { this.closed = true; } };
@@ -441,9 +352,11 @@ test("coordinator dispose leaves no retry timer and ignores duplicate onStopped"
   assert.equal(timers.length, 0, "dispose must clear the pending retry timer");
 });
 
-test("switching to native releases the previous scene and acquires no channel", async () => {
+test("switching to an empty provider releases the previous scene and acquires no channel", async () => {
   const registry = core.zuThemeRegistry(), broker = core.zuThemeLeaseBroker(), events = [];
-  assert.equal(registry.register(core.zuThemeNativeProvider()).ok, true);
+  registry.register({ manifest: { ...manifest("test.idle"), channels: [] }, validateSettings: () => true, create: () => ({
+    prepare() {}, mount() {}, dispose() {}
+  }) });
   registry.register({ manifest: manifest("test.scene"), validateSettings: () => true, create: () => ({
     prepare(ctx) { ctx.scope.defer(() => events.push("released")); },
     mount() { events.push("mounted"); }, dispose() { events.push("disposed"); }
@@ -452,11 +365,10 @@ test("switching to native releases the previous scene and acquires no channel", 
   const host = { hostId: "fixture", capabilities: ["test-palette"], channels: ["palette"], visible: true, focused: true };
   const runtime = core.zuThemeRuntime({ registry, broker, generation: 1, AbortController, isCurrent: () => true });
   assert.equal((await runtime.reconcile({ revision: 1, activeThemeId: "test.scene", settings: {} }, host)).ok, true);
-  assert.equal((await runtime.reconcile({ revision: 2, activeThemeId: "builtin.native", settings: {} }, host)).ok, true);
+  assert.equal((await runtime.reconcile({ revision: 2, activeThemeId: "test.idle", settings: {} }, host)).ok, true);
   assert.deepEqual(events, ["mounted", "disposed", "released"]);
-  assert.equal(runtime.status().effective, "builtin.native");
+  assert.equal(runtime.status().effective, "test.idle");
   assert.equal(broker.acquire("palette", "other", 1).ok, true);
-  assert.equal(core.zuThemeNativeProvider().validateSettings({ unexpected: true }), false);
   runtime.shutdown();
 });
 
@@ -744,45 +656,6 @@ test("in-flight config mutation cannot change the committed theme identity", asy
   runtime.shutdown();
 });
 
-test("V1 config accepts only complete schema values and bounded finite numbers", () => {
-  const contract = core.zuThemeConfigContract();
-  const doc = { schemaVersion: 1, revision: 0, activeThemeId: "builtin.native", runtime: { quality: "adaptive" },
-    packSettings: { "builtin.snowtale": { scope: "workspace", density: 340, flakeSize: 1, wind: 0, maxPileDepth: 24,
-      accumulation: true, windowSnow: true, dockSnow: true, cornerSnow: true, blizzard: false, snowballs: true, snowmen: true, autoClear: true, sweepIntervalMin: 3,
-      plowStyle: "classic", plowSpeed: 1, trees: true,
-      treePlacement: "edges", sleigh: true, santa: true, sleighIntervalMin: 10, sleighRelease: true, bell: false, gifts: true, meteors: true,
-      buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 1, buddyGingerbread: 1, buddyPolarBear: 1, buddyElf: 1 } } };
-  assert.equal(contract.validate(doc), true);
-  assert.deepEqual(JSON.parse(JSON.stringify(contract.defaults())), doc);
-  const request = { protocol: 1, expectedRevision: 0, candidate: {
-    activeThemeId: doc.activeThemeId, runtime: doc.runtime, packSettings: doc.packSettings } };
-  assert.equal(contract.validateApply(request), true);
-  assert.equal(contract.validateApply({ ...request, protocol: 2 }), false);
-  assert.equal(contract.validateApply({ ...request, expectedRevision: -1 }), false);
-  assert.equal(contract.validateApply({ ...request, candidate: { ...request.candidate, revision: 0 } }), false);
-  for (const value of [NaN, Infinity, 0.49, 2.21, "1"]) {
-    const copy = structuredClone(doc); copy.packSettings["builtin.snowtale"].plowSpeed = value;
-    assert.equal(contract.validate(copy), false);
-  }
-  for (const mutation of [
-    d => { d.revision = -1; }, d => { d.schemaVersion = 2; }, d => { d.enabled = true; },
-    d => { delete d.packSettings["builtin.snowtale"].gifts; },
-    d => { d.packSettings["builtin.snowtale"].sweepIntervalMin = 2; },
-    d => { d.packSettings["builtin.snowtale"].gifts = 0; },
-    d => { Object.defineProperty(d.runtime, "__proto__", { value: {}, enumerable: true }); }
-  ]) {
-    const copy = structuredClone(doc); mutation(copy);
-    assert.equal(contract.validate(copy), false);
-  }
-  for (const value of [0.5, 2.2]) {
-    const copy = structuredClone(doc); copy.packSettings["builtin.snowtale"].plowSpeed = value;
-    assert.equal(contract.validate(copy), true);
-  }
-  const fractionalDepth = structuredClone(doc);
-  fractionalDepth.packSettings["builtin.snowtale"].maxPileDepth = 24.5;
-  assert.equal(contract.validate(fractionalDepth), true);
-});
-
 test("invalid settings do not advance the accepted revision", async () => {
   const registry = core.zuThemeRegistry();
   registry.register({ manifest: manifest("test.revision"), validateSettings: s => s.valid === true,
@@ -822,198 +695,12 @@ test("same revision cannot represent two different verified settings", async () 
   runtime.shutdown();
 });
 
-test("theme client accepts monotonic snapshots, preserves conflicts and cleans up callbacks", () => {
-  const contract = core.zuThemeConfigContract(), callbacks = {}, forgotten = [], sent = [], target = {}, notices = [];
-  let seq = 0;
-  const client = core.zuThemeCreateClient({ contract, target, isAvailable: () => true, request(action, body, callback) {
-    const id = String(++seq); callbacks[id] = callback; sent.push({ action, body, id }); return id;
-  }, forget(id) { forgotten.push(id); delete callbacks[id]; } });
-  client.subscribe(doc => notices.push(doc.revision));
-  assert.equal(target.__zusageThemeSnapshot, undefined);
-  client.start();
-  assert.equal(sent[0].action, "theme-get");
-  const doc = contract.defaults();
-  callbacks[sent[0].id]({ ok: true, doc });
-  assert.equal(client.snapshot().revision, 0);
-  const newer = JSON.parse(JSON.stringify(doc)); newer.revision = 1;
-  target.__zusageThemeSnapshot(newer);
-  target.__zusageThemeSnapshot(doc);
-  assert.equal(client.snapshot().revision, 1);
-  assert.deepEqual(notices, [0, 1]);
-  let conflict;
-  client.apply(0, { activeThemeId: doc.activeThemeId, runtime: doc.runtime, packSettings: doc.packSettings }, result => { conflict = result; });
-  callbacks[sent[1].id]({ ok: false, error: "revision_conflict", doc: newer });
-  assert.equal(conflict.error, "revision_conflict");
-  client.start();
-  const late = callbacks[sent[2].id];
-  client.dispose();
-  assert.deepEqual(forgotten, [sent[2].id]);
-  assert.equal(target.__zusageThemeSnapshot, undefined);
-  late({ ok: true, doc: newer });
-  assert.equal(client.snapshot(), null);
-});
-
-test("theme client broadcasts the ready transition once on the first accepted doc only", () => {
-  const contract = core.zuThemeConfigContract(), callbacks = {}, sent = [], target = {};
-  let seq = 0;
-  const client = core.zuThemeCreateClient({ contract, target, isAvailable: () => true, request(action, body, callback) {
-    const id = String(++seq); callbacks[id] = callback; sent.push({ action, id }); return id;
-  } });
-  const capabilityNotices = [];
-  const live = core.zuThemeNotifyCapability;
-  core.zuThemeNotifyCapability = function () { capabilityNotices.push(capabilityNotices.length); };
-  try {
-    client.start();
-    assert.equal(sent[0].action, "theme-get");
-    const doc = contract.defaults();
-    callbacks[sent[0].id]({ ok: true, doc });
-    assert.deepEqual(capabilityNotices, [0]);   // 首份落地广播一次(v802 就绪跃迁)
-    target.__zusageThemeSnapshot(JSON.parse(JSON.stringify(doc)));   // 同 revision 重复不广播
-    const newer = JSON.parse(JSON.stringify(doc)); newer.revision = 1;
-    target.__zusageThemeSnapshot(newer);                             // 后续 revision 只更新数据
-    assert.equal(client.snapshot().revision, 1);
-    assert.deepEqual(capabilityNotices, [0]);
-  } finally { core.zuThemeNotifyCapability = live; }
-  client.dispose();
-});
-
-test("theme client does not issue requests to an old loader", () => {
-  const target = {}, calls = [], results = [];
-  const client = core.zuThemeCreateClient({ contract: core.zuThemeConfigContract(), target,
-    isAvailable: () => false, request: () => calls.push("request") });
-  client.start(result => results.push(result.error));
-  assert.deepEqual(calls, []);
-  assert.deepEqual(results, ["unavailable"]);
-  assert.equal(target.__zusageThemeSnapshot, undefined);
-});
-
-test("theme client handles late replies, capability loss and cleanup failures", () => {
-  const contract = core.zuThemeConfigContract(), callbacks = {}, forgotten = [], target = {};
-  let available = true, seq = 0;
-  const client = core.zuThemeCreateClient({ contract, target, isAvailable: () => available,
-    request(action, body, callback) { callbacks[++seq] = callback; return String(seq); },
-    forget(id) { forgotten.push(id); if (id === "2") throw new Error("forget failed"); } });
-  let reply;
-  client.start(result => { reply = result; });
-  const newer = contract.defaults(); newer.revision = 2;
-  target.__zusageThemeSnapshot(newer);
-  const older = contract.defaults(); older.revision = 1;
-  callbacks[1]({ ok: true, doc: older });
-  assert.equal(reply.ok, true);
-  assert.equal(reply.doc.revision, 2);
-  const conflict = contract.defaults(); conflict.revision = 2; conflict.runtime.quality = "eco";
-  target.__zusageThemeSnapshot(conflict);
-  assert.equal(client.snapshot().runtime.quality, "adaptive");
-  client.start(); client.start();
-  available = false;
-  const latePush = contract.defaults(); latePush.revision = 3;
-  target.__zusageThemeSnapshot(latePush);
-  assert.equal(client.snapshot().revision, 2);
-  let denied;
-  client.apply(2, { activeThemeId: newer.activeThemeId, runtime: newer.runtime, packSettings: newer.packSettings }, result => { denied = result; });
-  assert.equal(denied.error, "unavailable");
-  assert.equal(seq, 3);
-  client.dispose();
-  assert.deepEqual(forgotten, ["2", "3"]);
-  assert.equal(client.snapshot(), null);
-});
-
-test("production client slice boots only after capability and cleans its generation", () => {
-  const generated = readOverlaySource();   // 带注释的分片拼接：产物去注释后分片源码无法原样定位，行数与产物逐行对应
-  const clientSource = fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-client.js"), "utf8");
-  const start = generated.indexOf(clientSource);
-  assert.notEqual(start, -1, "built overlay must contain the client source");
-  const requests = [], forgotten = [], target = {}, state = { pluginUpdate: null };
-  const sandbox = vm.createContext({ window: target, state, mobileMode: false, stale: () => false,
-    pluginRequest(action, payload, callback) { requests.push({ action, payload, callback }); return "request-1"; },
-    forgetPluginRequest(id) { forgotten.push(id); } });
-  let centerStops = 0;
-  sandbox.zuThemeCenterStop = () => { centerStops++; };
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-config.js"), "utf8"), sandbox);
-  vm.runInContext(generated.slice(start, start + clientSource.length), sandbox);
-  sandbox.zuThemeBoot();
-  assert.equal(requests.length, 0);
-  state.pluginUpdate = { themeEngine: { protocol: 1 } };
-  sandbox.zuThemeBoot(); sandbox.zuThemeBoot();
-  assert.equal(requests.length, 1);
-  assert.equal(requests[0].action, "theme-get");
-  assert.equal(typeof target.__zusageThemeSnapshot, "function");
-  assert.equal(centerStops, 1, "booting a fresh client must close a center bound to an older client");
-  const liveClient = sandbox.zuThemeClientRef();
-  assert.ok(liveClient && typeof liveClient.snapshot === "function", "client ref exposes the live client");
-  state.pluginUpdate = {};
-  sandbox.zuThemeBoot();
-  assert.equal(target.__zusageThemeSnapshot, undefined);
-  assert.deepEqual(forgotten, ["request-1"]);
-  assert.equal(centerStops, 2, "stopping the client must also close its center");
-  assert.equal(sandbox.zuThemeClientRef(), null);
-  assert.equal(liveClient.snapshot(), null, "the replaced client is disposed");
-  assert.equal(target.__zusageThemeDiag, undefined, "the read-only diagnostic hook is removed with its generation");
-});
-
-test("production client slice retries a failed first theme-get until the doc lands, with a bounded retry budget", () => {
-  /* 回归：主题域可能晚于浮层上线（旧引导层／域未就绪时首发 theme-get 失败）。首败后若不重试，
-   * client 永远是空的，整个主题编辑器永久禁用。重试经 window.setTimeout 排程，这里换成手动队列。 */
-  const generated = readOverlaySource();
-  const clientSource = fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-client.js"), "utf8");
-  const start = generated.indexOf(clientSource);
-  assert.notEqual(start, -1, "built overlay must contain the client source");
-  const timers = []; let seq = 0;
-  const target = { setTimeout(fn, ms) { timers.push({ fn, ms, id: ++seq }); return seq; }, clearTimeout(id) { const i = timers.findIndex(t => t.id === id); if (i >= 0) timers.splice(i, 1); } };
-  const replies = [];
-  const sandbox = vm.createContext({ window: target, state: { pluginUpdate: { themeEngine: { protocol: 1 } } }, mobileMode: false, stale: () => false,
-    pluginRequest(action, payload, callback) { replies.push({ action, payload, callback }); return "request-" + replies.length; },
-    forgetPluginRequest() { } });
-  sandbox.zuThemeCenterStop = () => { };
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-config.js"), "utf8"), sandbox);
-  vm.runInContext(generated.slice(start, start + clientSource.length), sandbox);
-  const fail = () => { replies[replies.length - 1].callback({ ok: false, error: "unavailable" }); };
-  sandbox.zuThemeBoot();
-  assert.equal(replies.length, 1);
-  fail();                                                                   // 首发：域不可用
-  assert.equal(sandbox.zuThemeClientRef().snapshot(), null, "失败的首发不留下快照");
-  assert.equal(sandbox.zuThemeClientRef().loadError(), "unavailable");
-  assert.equal(timers.length, 1, "首败排一次重试"); assert.equal(timers[0].ms, 1200);
-  const { runtime, packSettings } = sandbox.zuThemeConfigContract().defaults();
-  const doc = { schemaVersion: 1, revision: 0, activeThemeId: "builtin.native", runtime, packSettings };
-  let attempts = 0;
-  while (timers.length) {                                                   // 域一直不上线：重试有界（首发之外至多 20 次）
-    assert.ok(++attempts <= 20, "重试次数有上限");
-    timers.shift().fn();
-    assert.equal(replies.length, attempts + 1, "每次重试发一次 theme-get");
-    fail();
-  }
-  assert.equal(attempts, 20); assert.equal(replies.length, 21);
-  assert.equal(timers.length, 0, "预算用尽后不再排程");
-  assert.equal(sandbox.zuThemeClientRef().snapshot(), null);
-  /* 域中途上线的常规路径（新的一代 client）：一败一重试即恢复，且不再排程 */
-  const second = vm.createContext({ window: target, state: { pluginUpdate: { themeEngine: { protocol: 1 } } }, mobileMode: false, stale: () => false,
-    pluginRequest(action, payload, callback) { replies.push({ action, payload, callback }); return "request-" + replies.length; },
-    forgetPluginRequest() { } });
-  second.zuThemeCenterStop = () => { };
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-config.js"), "utf8"), second);
-  vm.runInContext(generated.slice(start, start + clientSource.length), second);
-  second.zuThemeBoot(); fail();
-  assert.equal(timers.length, 1);
-  timers.shift().fn();
-  replies[replies.length - 1].callback({ ok: true, doc });
-  assert.equal(second.zuThemeClientRef().snapshot().revision, 0, "重试拿到文档后 client 可用");
-  assert.equal(second.zuThemeClientRef().loadError(), null);
-  assert.equal(timers.length, 0, "成功后不再排程");
-});
-
 test("budget recovery requires thirty uninterrupted visible seconds and permits one probe per session", () => {
-  const sandbox = vm.createContext({});
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-document.js"), "utf8"), sandbox);
-  assert.equal(sandbox.zuThemeWorkActive([]), true);
-  assert.equal(sandbox.zuThemeWorkActive([{ themeBusy: () => false }, { themeBusy: () => false }]), false);
-  assert.equal(sandbox.zuThemeWorkActive([{ themeBusy: () => false }, { themeBusy: () => true }]), true);
-  assert.equal(sandbox.zuThemeWorkActive([{ themeBusy: () => false }, {}]), true);
   let time = 0, visible = true, probes = 0, next = 0;
   const timers = new Map();
   const win = { performance: { now: () => time }, setTimeout(callback, delay) { timers.set(++next, { callback, delay }); return next; },
     clearTimeout(id) { timers.delete(id); } };
-  const recovery = sandbox.zuThemeRecovery(win, () => visible, () => probes++);
+  const recovery = core.zuThemeRecovery(win, () => visible, () => probes++);
   function take() { const [id, timer] = timers.entries().next().value; timers.delete(id); return timer; }
   recovery.degrade(); assert.equal(recovery.limited(), true);
   const staleTimer = take(); assert.equal(staleTimer.delay, 30000);
@@ -1025,46 +712,6 @@ test("budget recovery requires thirty uninterrupted visible seconds and permits 
   assert.equal(probes, 1); assert.equal(recovery.limited(), false);
   recovery.degrade(); recovery.resume(); assert.equal(timers.size, 0); assert.equal(recovery.limited(), true);
   recovery.reset(); recovery.degrade(); assert.equal(timers.size, 1); recovery.reset(); assert.equal(timers.size, 0);
-});
-
-test("built document session stays dormant on native and cleans an unsupported requested scene", () => {
-  const generated = readOverlaySource();   // 带注释的分片拼接：产物去注释后分片源码无法原样定位，行数与产物逐行对应
-  const sandbox = vm.createContext({ stale: () => false, mobileMode: false, L: zh => zh, MY_GEN: 7 });
-  for (const name of ["config", "core", "coordinator", "native", "runtime", "host", "host-watch", "snow-pack", "env-lease", "document"]) {
-    const part = fs.readFileSync(path.join(__dirname, `../src/overlay/05-theme-${name}.js`), "utf8");
-    const start = generated.indexOf(part); assert.notEqual(start, -1);
-    vm.runInContext(generated.slice(start, start + part.length), sandbox);
-  }
-  let reads = 0, subscribed, frame, observers = 0, attached = 0;
-  const events = new Set();
-  const docEvents = new Map();
-  const target = { addEventListener(name, listener) { events.add(listener); }, removeEventListener(name, listener) { events.delete(listener); } };
-  const root = { isConnected: true, parentElement: { parentElement: null, appendChild() { attached++; } } };
-  const doc = { ...target, addEventListener(name, listener) { docEvents.set(name, listener); target.addEventListener(name, listener); }, visibilityState: "visible", hasFocus: () => true, querySelector() { reads++; return root; },
-    querySelectorAll: () => [], createElement: () => ({ style: {}, setAttribute() {}, remove() {} }) };
-  class Observer { constructor() { observers++; } observe() {} disconnect() { observers--; } }
-  const winEvents = new Map();
-  const win = { ...target, addEventListener(name, listener) { winEvents.set(name, listener); target.addEventListener(name, listener); }, AbortController, MutationObserver: Observer, ResizeObserver: Observer,
-    requestAnimationFrame(callback) { frame = callback; return 1; }, cancelAnimationFrame() { frame = null; } };
-  const config = sandbox.zuThemeConfigContract().defaults();
-  const client = { snapshot: () => config, subscribe(callback) { subscribed = callback; return () => { subscribed = null; }; } };
-  const session = sandbox.zuThemeConnectDocument(client, doc, win, 7);
-  assert.ok(session); assert.equal(reads, 0); assert.equal(events.size, 0); assert.equal(observers, 0);
-  config.activeThemeId = "builtin.snowtale"; config.revision++; subscribed(config);
-  assert.equal(observers, 2); frame(); assert.equal(session.status().reason, "unverified_view"); assert.equal(attached, 0);
-  const slot = sandbox.PC4_ENV_FX_SLOT = { holder: null };
-  const pet = { ownsSlot: () => slot.holder === pet };
-  sandbox.zuMascotEnvFx = slot.holder = pet;
-  sandbox.zuMascotEnvFxDispose = () => { slot.holder = null; };
-  doc.visibilityState = "hidden"; docEvents.get("visibilitychange")();
-  assert.equal(slot.holder, null); assert.ok(sandbox.zuThemeEnvOwnsSlot());
-  doc.visibilityState = "visible"; docEvents.get("visibilitychange")(); frame();
-  assert.equal(sandbox.zuThemeEnvOwnsSlot(), false);
-  doc.visibilityState = "hidden"; docEvents.get("visibilitychange")(); assert.ok(sandbox.zuThemeEnvOwnsSlot());
-  config.activeThemeId = "builtin.native"; config.revision++; subscribed(config);
-  assert.equal(sandbox.zuThemeEnvOwnsSlot(), false);
-  assert.equal(observers, 0); assert.equal(events.size, 0); assert.equal(session.status().reason, "native");
-  session.dispose(); assert.equal(subscribed, null);
 });
 
 test("host snapshots fail closed on obscured or unverified surfaces", () => {
@@ -1295,7 +942,7 @@ test("composer restricts snow to the dock perimeter and window adds only an empt
   const resized = reader.read().snapshot;
   assert.deepEqual(resized.surfaces.map(s => s.id).sort(), composer.surfaces.map(s => s.id).sort());
   const physics = vm.createContext({});
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-snow-physics.js"), "utf8"), physics);
+  vm.runInContext(fs.readFileSync(path.join(pack.PACK_DIR, "10-snow-physics.js"), "utf8"), physics);
   for (const ledgeSnow of [true, false]) {
     const surfaces = resized.surfaces.map(({ id, epoch, kind, rect }) => ({ id, epoch, kind, legal: true,
       x0: rect.x, x1: rect.x + rect.width, top: rect.y, baseY: rect.y + rect.height }));
@@ -1420,10 +1067,9 @@ test("Z11 pill-mode inset(0 0 47px) keeps Ground/Composer/Capsule geometry intac
  * canvas in a separate layer. This static contract guards against a future "fix" that reaches
  * into the host stylesheet to make snow visible. */
 test("Z09 SnowTale never rewrites host Dock ::after or the plugin pill clip-path", () => {
-  const fs = require("node:fs"), path = require("node:path");
-  const files = ["05-theme-host.js", "05-theme-host-watch.js", "05-theme-render.js", "05-theme-snow-pack.js", "05-theme-engine-bridge.js"];
+  const files = ["05-host.js", "06-host-watch.js", "11-render.js", "15-snow-pack.js", "13-engine-bridge.js"];
   for (const file of files) {
-    const src = fs.readFileSync(path.join(__dirname, "../src/overlay", file), "utf8");
+    const src = pack.fragmentSource(file);
     assert.equal(/::after|::before/.test(src), false, file + " must not touch pseudo-elements");
     assert.equal(/insertRule|deleteRule|styleSheets/.test(src), false, file + " must not edit host stylesheets");
     assert.equal(/clipPath\s*=\s*""/.test(src), false, file + " must not clear the host clip-path");

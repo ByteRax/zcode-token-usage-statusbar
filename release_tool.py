@@ -47,7 +47,7 @@ VERIFICATION_SOURCES = ("scripts/verify_js_transform.py", "scripts/verify_js_tra
                         "scripts/build_quota.py", "scripts/build_puller.py", "scripts/build_sysmon.py",
                         "scripts/build_pet.py", "scripts/build_market.py")
 SYNC_FILES = ("usage_mcp.py", "zusage.py", "patch_install.py", "install_monitor.py",
-              "inject-main.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-stats-pump.cjs", "domain-supporters.cjs", "domain-performance.cjs", "domain-theme.cjs", "theme-contract.cjs", "theme-json.cjs", "theme-store.cjs", "theme-store-worker.py", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "plugin-updater.cjs", "runtime_lock.py", "usage_stats.py", "turn-stats.js", "overlay.js", "theme-engine.js",
+              "inject-main.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-stats-pump.cjs", "domain-supporters.cjs", "domain-performance.cjs", "domain-theme.cjs", "theme-contract.cjs", "theme-json.cjs", "theme-store.cjs", "theme-store-worker.py", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "plugin-updater.cjs", "runtime_lock.py", "usage_stats.py", "turn-stats.js", "overlay.js", "theme-trust.cjs",
               "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "release_unpack.py", "token_rate.py", "renderer_bridge.py", "token_pricing.py",
 
               "pending_zip_patch.py", "resmon_tool.py")
@@ -458,17 +458,17 @@ def assemble_overlay(root):
     return assembled
 
 
-def assemble_theme_engine(root):
-    """2.1 A07-01：theme-engine.js 与 overlay.js 同款源一致性核对——用被发布仓库自己的引擎
-    构建器现建（build_theme_engine.assemble_bytes，root 形态）。改 src/theme-engine 不重建
-    即发布（陈旧/损坏引擎静默过期）在此被拦下；注入端语法门只兜崩溃不兜过期。"""
-    path = root / "scripts" / "build_theme_engine.py"
-    builder = _module_from_verified_source(path, "release_tool_engine_builder")
+def theme_release_inputs(root):
+    """按需下载架构的发布输入预检（specs/theme-on-demand.md §13/§4.3）：主包排除、构建可复现、
+    vendor 摘要由被发布仓库自己的 theme_pkg.py `check` 裁决，信任根严格性（拒绝占位态、
+    test: true、空公钥、非 https 源、占位主机名）由 `release-inputs` 追加裁决——主包不再携带
+    Pixi 与主题代码后，引擎源一致性核对由这道包级预检取代。非零退出即预检失败并透传输出。"""
     try:
-        assembled, _ = builder.assemble_bytes(root)
-    except (ValueError, OSError) as error:
-        raise ReleaseError(f"theme engine assembly failed: {error}") from None
-    return assembled
+        run(root, sys.executable, "-B", "scripts/theme_pkg.py", "release-inputs", "--root", str(root))
+    except ReleaseError as error:
+        raise ReleaseError(
+            "theme release inputs preflight failed (scripts/theme_pkg.py release-inputs); 裁决器输出:\n"
+            + str(error)) from None
 
 
 def _load_transform_verifier(root):
@@ -626,20 +626,28 @@ def preflight(root, repo, manifest, asset, head=None):
     # 逐字节循环就被整个空转。静态元组核对不需要执行任何仓内代码。
     _require_equipment_committed(root, head, (*VERIFICATION_SOURCES, USCRIPT_BUILDER,
                                               "scripts/build_overlay.py", "scripts/js_strip_comments.py",
-                                              "scripts/build_theme_engine.py"))   # 2.1 A07-01：引擎构建器同为发布器材
+                                              "scripts/theme_pkg.py"))   # 主题包发布输入预检的裁决器同为发布器材（specs/theme-on-demand.md §13）
     # 六个构建器实际消费的分片文件逐一进发布输入完整性（2026-12-15 三轮 F02）：
     # 按枚举清单查脏/未跟踪，再进下面的已提交与逐字节循环——目录名不算字节级证明。
     bundle_files = _load_transform_verifier(root).bundle_source_files(root)
     # 目录级 pathspec 兜住「分片被删除」（枚举只能看见现存文件，删除要靠产品源码目录本身）
     bundle_dirs = sorted({spec[3] for spec in _load_transform_verifier(root).PRODUCT_SPECS})
-    # 2.1 A07-01：theme-engine 源树同口径入环——分片改了不重建，preflight 的引擎源一致性
-    # 核对（下方 assemble_theme_engine）拿到的就是过期原文， committed/byte 环必须同样覆盖。
-    engine_src_dir = Path(root) / "src" / "theme-engine"
-    engine_files = sorted(str(p.relative_to(root).as_posix()) for p in engine_src_dir.rglob("*.js") if p.is_file()) if engine_src_dir.is_dir() else []
+    # 按需下载架构（specs/theme-on-demand.md §13.2）：主题包源树同口径入环——分片改了不重建，
+    # 预检的 release-inputs 裁决（下方 theme_release_inputs）拿到的就是过期原文，
+    # committed/byte 环必须同样覆盖；目录级 pathspec 同款兜住整树被删。
+    theme_src_dirs = ("src/theme-engine", "src/theme-pack")
+    theme_src_present = tuple(directory for directory in theme_src_dirs if (Path(root) / directory).is_dir())
+    theme_files = sorted(
+        str(path.relative_to(root).as_posix())
+        for directory in theme_src_present
+        for path in (Path(root) / directory).rglob("*") if path.is_file())
+    for extra in ("src/theme-contract.cjs", "theme-trust.cjs"):
+        if (Path(root) / extra).is_file():
+            theme_files.append(extra)
     require(not run(root, "git", "status", "--porcelain", "--untracked-files=all",
-                   "--", *RELEVANT, *bundle_files, *bundle_dirs, *engine_files),
+                   "--", *RELEVANT, *bundle_files, *bundle_dirs, *theme_src_present, *theme_files),
             "relevant git files are dirty or untracked")
-    for name in (".gitattributes", *NAMES, *userscript_inputs(root), *VERIFICATION_SOURCES, *bundle_files, *engine_files):
+    for name in (".gitattributes", *NAMES, *userscript_inputs(root), *VERIFICATION_SOURCES, *bundle_files, *theme_files):
         # 先比经 git 清洗过滤器（CRLF→LF 归一化）后的 blob OID，区分“内容未提交”；
         # 再要求逐字节一致：发布包取的是工作区字节，Windows 的 CRLF 检出会让同一 tag
         # 打出不同产物。.gitattributes 已固定 eol=lf，旧检出须按 maintaining.md 重新检出。
@@ -657,11 +665,9 @@ def preflight(root, repo, manifest, asset, head=None):
     for name in ("overlay.js", PREFIX + "overlay.js"):
         require(assembled == (data[name] if name in data else read_file(root / name)),
                 "overlay.js does not match the assembled src/overlay shards; run sync_plugin.py and commit")
-    # 2.1 A07-01：theme-engine.js 同款源一致性核对——改 src/theme-engine 不重建就提交/发布在此被拦下。
-    engine_assembled = assemble_theme_engine(root)
-    for name in ("theme-engine.js", PREFIX + "theme-engine.js"):
-        require(engine_assembled == (data[name] if name in data else read_file(root / name)),
-                "theme-engine.js does not match the assembled src/theme-engine sources; run python3 scripts/build_theme_engine.py and commit")
+    # 按需下载架构（specs/theme-on-demand.md §13）：主题包发布输入预检——主包排除、构建可
+    # 复现、vendor 摘要与信任根严格性由被发布仓库自己的 theme_pkg.py 裁决，非零退出即预检失败。
+    theme_release_inputs(root)
     # R04 快照段：输入枚举、六产物候选、油猴候选全部出自固定提交树——这一步之后工作树
     # 再怎么变都影响不了本链。转换证明升级为「快照候选 == 冻结 ZIP 条目」，油猴在快照上
     # 单次构建并核对内嵌（fail-closed：快照目录在 finally 清理，此时尚无任何产物落盘）。

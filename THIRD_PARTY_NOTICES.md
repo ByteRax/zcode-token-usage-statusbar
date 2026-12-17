@@ -2,10 +2,11 @@
 
 本文件记录本项目参考或迁移的第三方设计与相应许可声明。本文件**不进任何分发包**（插件包与 Release ZIP 的文件集白名单不含它），随源码仓库分发。
 
-> 自 Theme Engine 2.0（2026-12-16）起，随包**分发**的两份产物在文件头部内嵌了各自实际携带的第三方 MIT 许可文本，满足「许可随实质性副本分发」：
-> - `overlay.js`：SnowTale 移植部分（05-theme-snow-physics.js 分片头部 /*! @license 块）的 MIT 与提交钉，以及 Lucide 图标几何数据（05-project-icons-registry.js 分片头部）的 ISC；
-> - `theme-engine.js`（scripts/build_theme_engine.py 产物头）：内嵌 PixiJS v8.23.0 完整 MIT（逐字取自 vendored `LICENSE`，单一事实来源）与 SnowTale MIT。
-> 本文件仍是完整的溯源记录（版本、tarball、哈希、参考范围），两处许可文本与之同源。
+> 自主题按需下载架构（2026-12-17，specs/theme-on-demand.md）起，主插件包不再携带 Pixi 与 SnowTale 主题代码：`theme-engine.js` 交付链退役，PixiJS 与 SnowTale 随独立签名的主题包按需下载分发（见 `docs/theme-packages.md`），`overlay.js` 与主包运行文件不含两者任何字节。许可文本随主题包内的实际副本分发，满足「许可随实质性副本分发」：
+> - `overlay.js`：Lucide 图标几何数据（05-project-icons-registry.js 分片头部）的 ISC；
+> - `snowtale` 主题包：SnowTale 移植部分（`src/theme-pack/snowtale/10-snow-physics.js` 源文件头部 /*! @license 块）的 MIT 与提交钉；
+> - `pixi` 主题包：PixiJS v8.23.0 完整 MIT（vendored IIFE 顶部许可注释，逐字取自 vendored `LICENSE`，单一事实来源）。
+> 本文件仍是完整的溯源记录（版本、tarball、哈希、参考范围），包内许可文本与之同源。
 
 ## xhwxt/zcode-token-usage-statusbar（本项目上游，MIT）
 
@@ -281,7 +282,7 @@ SOFTWARE.
 
 ## PixiJS v8.23.0（vendored 2D GPU 渲染引擎，MIT）
 
-本插件的独立 Theme FX Runtime（`src/theme-engine/` → `theme-engine.js`）内嵌了固定版本 [PixiJS](https://github.com/pixijs/pixijs) `v8.23.0`（来源 `https://registry.npmjs.org/pixi.js/-/pixi.js-8.23.0.tgz`，产物 SHA-256 见 `src/theme-engine/vendor/pixi.js/8.23.0/SHA256SUMS`；上游 tarball 的导入时 SHA-512 溯源见同目录 `SHA512SUMS`），仅使用其 WebGL2 2D 渲染核心，运行期零 CDN、零联网，WebGL 不可用时自动降级为原生 Canvas2D。**分发形态**：`theme-engine.js` 是随包分发的实际副本，其文件头部逐字内嵌上方的 MIT 许可文本（构建器从 vendored `LICENSE` 读取嵌入，`tests/test_theme_engine_builder.py` 守护）。
+本插件的主题渲染层（`src/theme-engine/`，构建为 `pixi@8.23.0` 等签名主题包）内嵌了固定版本 [PixiJS](https://github.com/pixijs/pixijs) `v8.23.0`（来源 `https://registry.npmjs.org/pixi.js/-/pixi.js-8.23.0.tgz`，产物 SHA-256 见 `src/theme-engine/vendor/pixi.js/8.23.0/SHA256SUMS`；上游 tarball 的导入时 SHA-512 溯源见同目录 `SHA512SUMS`），仅使用其 WebGL2 2D 渲染核心，运行期零 CDN、零联网，WebGL 不可用时自动降级为原生 Canvas2D。**分发形态**：PixiJS 不在主插件包内，随 `pixi` 签名主题包按需下载分发到本地数据目录（隔离世界执行）；包内 IIFE 顶部逐字内嵌上方的 MIT 许可文本（构建器 `scripts/theme_pkg.py` 从 vendored `LICENSE` 读取嵌入，`tests/test_theme_pkg.py` 守护）。
 
 ```
 The MIT License
@@ -319,10 +320,10 @@ THE SOFTWARE.
 
 ## zeyu-snowtale/SnowTale（SnowTale 冬日物语主题算法与视觉参考，MIT）
 
-本插件内置的 SnowTale 主题（`src/overlay/05-theme-snow-physics.js`、`src/overlay/05-theme-render.js`、`src/theme-engine/scenes/snowtale/`）参考并移植了 [zeyu-snowtale/SnowTale](https://github.com/zeyu-snowtale/SnowTale)（提交 `55524ebb2b6dee7c82551109753477957b56e139`）的三层景深雪花纹理、高度场积雪松弛、雪球与三球雪人、六种桌面伙伴几何与行为状态机、降落伞、雪球大炮、四种主题铲雪车、挂礼成长圣诞树、盲盒小奖品以及驯鹿雪橇算法。不包含上游音乐或外部媒体文件。
+本插件的 SnowTale 主题（`src/theme-pack/snowtale/` 的雪场景包源码——含 10-snow-physics、11-render 等分片，渲染层见 `src/theme-engine/`）参考并移植了 [zeyu-snowtale/SnowTale](https://github.com/zeyu-snowtale/SnowTale)（提交 `55524ebb2b6dee7c82551109753477957b56e139`）的三层景深雪花纹理、高度场积雪松弛、雪球与三球雪人、六种桌面伙伴几何与行为状态机、降落伞、雪球大炮、四种主题铲雪车、挂礼成长圣诞树、盲盒小奖品以及驯鹿雪橇算法。不包含上游音乐或外部媒体文件。
 
 - 与实现保持一致（2026-12-16 校正）：上游的「呼吸圣诞彩灯串」未随本插件分发——该功能已按产品决定自主题引擎移除，不再列入移植范围；本清单早前版本对该功能的提及作废。
-- **分发形态**：`overlay.js` 与 `theme-engine.js` 是随包分发的实际副本，两者文件头部均内嵌上方 MIT 许可文本与提交钉（分别由 scripts/build_overlay.py、scripts/build_theme_engine.py 生成并守护）。
+- **分发形态**：SnowTale 不在主插件包内（`overlay.js` 不含雪场景字节），随 `snowtale` 签名主题包按需下载分发到本地数据目录（隔离世界执行）；包内源文件头部内嵌上方 MIT 许可文本与提交钉（由构建器 `scripts/theme_pkg.py` 拼包并守护）。
 
 ```
 MIT License

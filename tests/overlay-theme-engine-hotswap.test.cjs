@@ -1,43 +1,200 @@
 'use strict';
-/* 2.1 R05 引擎热换受控重建回归（全真 runtime 链路）：活跃 Pixi 后端在收到主进程 loaded 事件且
- * __build 变化时经 ctx.revoke 真实释放本轮（provider.dispose → 旧后端 dispose，无双画布/双 RAF
- * 驻留），geometryState 保留模拟器状态；同 build / eco-Canvas2D 不触发。反例源自 CP1 审查
- * A02-01/A02-02（evidence/review/agent-02-render-lifecycle-findings.md）：仅重执行 IIFE 不构成
- * 活跃场景热更新。夹具形态取自 overlay-theme-snow-pack.test.cjs（真 registry/broker/runtime）。 */
+/* 引擎更新链改造后的回归（规格 §8.3/§13.2）：旧「主世界 theme-engine.js + zusage-theme-engine-loaded
+ * 热换事件」链路已整体删除，引擎更新改为整实例替换（Core 重新 theme-load → 新实例 mount → 旧实例
+ * dispose）。本文件钉住三件事：
+ * 1) 实例替换：新实例接管后旧实例真实释放（无双画布/双 RAF/残留监听），会话状态经 geometryState 保留语义
+ *    由「新 mount 携带 ctx.geometryState」链路继续成立；
+ * 2) A04-02：GPU 上下文丢失 → pause/恢复，20s 不可恢复 → 受控回退 Canvas2D ＋ 60s 冷却门（无永久锁）；
+ * 3) A02-03：Pixi 初始化挂起 15s 被裁决失败并 dispose（不叠加泄漏）；
+ * 4) A02-04：updateHost/resume/suspend 的后端拒绝如实上浮（C4 裁决消费）。
+ * 反例源自 CP1 审查 A02-01/A02-02：仅重执行 IIFE 不构成引擎更新；删除事件链后由实例替换承载同一验收目标。 */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const pack = require('./helpers/theme-pack-load.cjs');
 
-const context = vm.createContext({ ZU_DEBUG: [], ZU_TOKENS: { color: { 'c-danger': { fallback: '#ff5c5c' } },
+const TOKENS = { color: { 'c-danger': { fallback: '#ff5c5c' }, 'c-success': { fallback: '#46bf72' }, 'c-warning': { fallback: '#ff8a30' }, 'c-text-inverse': { fallback: '#000' } },
   scene: { 'env-frost': '#bcd8e8', 'env-snow-crystal': '#e9f5f9', 'env-sun': '#f6b73c', 'env-sun-dawn': '#f6d5aa',
-    'env-sun-dusk': '#f4b17d', 'env-cloud': '#8699ad', 'env-cloud-storm': '#455670', 'env-rain': '#7aa7d9', 'env-leaf': '#8fae7e' } } });
-for (const name of ['05-theme-core.js', '05-theme-config.js', '05-theme-runtime.js', '05-theme-snow-physics.js',
-  '05-theme-render.js', '05-theme-engine-bridge.js', '05-theme-snow-pack.js']) {
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../src/overlay', name), 'utf8'), context);
-}
-const realCreateEngineRenderer = context.zuThemeCreateEngineRenderer;   // 真工厂（含 A04-02 冷却门）；各用例桩化后用它还原
+    'env-sun-dusk': '#f4b17d', 'env-cloud': '#8699ad', 'env-cloud-storm': '#455670', 'env-rain': '#7aa7d9', 'env-leaf': '#8fae7e',
+    'env-splash': '#c0e6f5', 'env-heat': '#e2a23c', 'env-heat-glow': '#ffc47c' } };
 
-function setup() {
+/* 失败型 Pixi（无 WebGL2）：bridge 挂载失败 → provider 走 Canvas2D 回落（T20 的「WebGL2 不可用」半边）。 */
+const FAILING_PIXI = { Application: class { async init() { throw new Error('no webgl'); } }, Container: class {}, Sprite: class {},
+  Texture: class { static from() { return {}; } }, CanvasSource: class {}, Shader: class {}, RendererType: { WEBGL: 1 }, Rectangle: class {}, Mesh: class {}, Geometry: class {} };
+
+/* ---- 实例替换（旧 R05 热换用例的替代承载，见文件头） ---- */
+
+function makeFakeFx() {
+  const created = [];
+  return { created, stub: {
+    raxCreateThemeFxRuntime() {
+      const runtime = { events: { on: () => () => {} }, setScene() {}, mount: async () => false,
+        getStatus: () => ({ renderer: 'none', frames: 0 }), pause() {}, resume() {}, dispose() {} };
+      created.push(runtime);
+      return runtime;
+    },
+    raxCreateShaderLayer: () => ({}), raxCreateSurfaceRegistry: () => ({})
+  } };
+}
+
+function makeInstanceReplacementHarness() {
+  const dom = pack.makeThemeDom({}, { make2dContext: () => ({ setTransform() {}, clearRect() {}, save() {}, restore() {}, beginPath() {}, closePath() {}, rect() {}, clip() {}, moveTo() {}, lineTo() {}, fill() {}, stroke() {}, arc() {}, fillRect() {}, translate() {}, scale() {}, rotate() {}, quadraticCurveTo() {}, roundRect() {}, ellipse() {}, createRadialGradient: () => ({ addColorStop() {} }), createLinearGradient: () => ({ addColorStop() {} }) }) });
+  const fx = makeFakeFx();
+  const { exports } = pack.loadPack({ pixi: FAILING_PIXI, fx: fx.stub,
+    globals: { window: dom.win, document: dom.doc, performance: dom.win.performance, ZU_DEBUG: [], ZU_TOKENS: TOKENS, L: (zh) => zh } });
+  const sent = [];
+  const defaults = { scope: 'workspace', density: 340, flakeSize: 1, wind: 0, maxPileDepth: 24, accumulation: true, windowSnow: true, dockSnow: true, cornerSnow: true, blizzard: false, snowballs: true, snowmen: true, autoClear: true, sweepIntervalMin: 3, plowStyle: 'classic', plowSpeed: 1, trees: true, treePlacement: 'edges', sleigh: true, santa: true, sleighIntervalMin: 10, sleighRelease: true, bell: false, gifts: true, meteors: true, buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 1, buddyGingerbread: 1, buddyPolarBear: 1, buddyElf: 1 };
+  function boot(n) {
+    return { instance: String(n).repeat(32), nonce: String(n + 1).repeat(32), themeId: 'snowtale', version: '1.0.0',
+      lockDigest: 'c'.repeat(64), lang: 'zh', tokens: TOKENS, post: (m) => sent.push({ n, ...m }) };
+  }
+  function envelope(n, type, extra) { return Object.assign({ __raxTheme: String(n + 1).repeat(32), dir: 'host', instance: String(n).repeat(32), type }, extra); }
+  async function pump(rounds = 6) {
+    for (let i = 0; i < rounds && dom.win.rafFrames.size; i++) {
+      const list = [...dom.win.rafFrames.entries()]; dom.win.rafFrames.clear();
+      for (const [, fn] of list) fn(i * 50);
+    }
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+    for (let i = 0; i < rounds && dom.win.rafFrames.size; i++) {
+      const list = [...dom.win.rafFrames.entries()]; dom.win.rafFrames.clear();
+      for (const [, fn] of list) fn(500 + i * 50);
+    }
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  }
+  return { dom, fx, exports, sent, defaults, boot, envelope, pump };
+}
+
+const mountMsg = (defaults, generation) => ({ mode: 'live', generation, layer: null, settings: defaults, runtime: { quality: 'adaptive' }, env: { busy: false, mobile: false, panelOpen: false } });
+
+test('实例替换：新实例接管后旧实例真实释放，画布/RAF/监听不叠加', async () => {
+  const h = makeInstanceReplacementHarness();
+  const layers = [h.dom.makeLayer(), h.dom.makeLayer()];
+  const inst1 = activateOnce(h, 1, layers[0]);
+  await h.pump();
+  assert.ok(h.sent.some(m => m.type === 'firstFrame'), '旧实例首帧真实渲染后发 firstFrame');
+  /* 第二实例接管（隔离世界里 __raxThemeDiag 被新实例覆盖；旧实例句柄仍可直驱）。 */
+  const diag1 = h.dom.win.__raxThemeDiag();
+  assert.equal(diag1.canvases, 1);
+  const inst2 = activateOnce(h, 3, layers[1]);
+  await h.pump();
+  assert.ok(h.sent.filter(m => m.type === 'firstFrame').length >= 2, '新实例独立出首帧');
+  const diag2 = h.dom.win.__raxThemeDiag;
+  assert.equal(diag2.__zuInstance, String(3).repeat(32), '诊断钩子随新实例换代');
+  inst1.dispose();
+  await h.pump();
+  const afterOldDispose = h.dom.win.__raxThemeDiag();
+  assert.equal(h.dom.win.__raxThemeDiag.__zuInstance, String(3).repeat(32), '旧实例不得摘掉新实例的钩子');
+  assert.ok(afterOldDispose.canvases <= 1, '旧实例 dispose 后画布不叠加');
+  inst2.dispose();
+  await h.pump();
+  const afterAll = h.dom.win.__raxThemeDiag ? h.dom.win.__raxThemeDiag() : { canvases: 0, tickers: 0, listeners: 0 };
+  assert.equal(afterAll.canvases, 0, '全部 dispose 后画布归零');
+  assert.equal(afterAll.tickers, 0, 'RAF 归零');
+  assert.equal(afterAll.listeners, 0, '监听归零');
+  assert.equal(h.dom.win.rafFrames.size, 0, '夹具侧 RAF 句柄归零');
+  assert.equal(h.dom.docEvents.size, 0, 'document 监听归零');
+  assert.equal(h.dom.winEvents.size, 0, 'window 监听归零');
+});
+
+/* activate 的便捷包装：注入 layer 并完成 mount。 */
+function activateOnce(h, n, layer) {
+  const instance = h.exports.pkg.activate(h.boot(n));
+  const msg = h.envelope(n, 'mount', mountMsg(h.defaults, n));
+  msg.layer = layer;
+  instance.handle(msg);
+  return instance;
+}
+
+/* ---- A04-02：context 丢失受控行为（bridge 直驱，FX 桩返回带事件总线的假 runtime） ---- */
+
+function bridgeContext(extraFx) {
+  const dom = pack.makeThemeDom({});
+  const fxStub = Object.assign({
+    raxCreateThemeFxRuntime: () => { throw new Error('bridge test must inject a runtime'); },
+    raxCreateShaderLayer: () => ({}), raxCreateSurfaceRegistry: () => ({})
+  }, extraFx || {});
+  return pack.loadFragments(['02-core', '10-snow-physics', '11-render', '12-snow-audio', '13-engine-bridge', '40-scene-assets', '41-scene-pile-mesh', '42-scene'],
+    { window: dom.win, document: dom.doc, performance: dom.win.performance, ZU_DEBUG: [], ZU_TOKENS: TOKENS, L: (zh) => zh, PIXI: FAILING_PIXI, FX: fxStub });
+}
+
+test('A04-02 context 丢失：pause→恢复 resume；持续丢失触发受控回退与冷却门', async () => {
+  const timers = new Map(); let timerId = 0;
+  const bus = { handlers: new Map(), on(n, fn) { (this.handlers.get(n) || this.handlers.set(n, []).get(n)).push(fn); return () => {}; }, emit(n) { for (const fn of this.handlers.get(n) || []) fn(); } };
+  const paused = [], resumed = [], faults = [];
+  const fakeRuntime = { events: bus,
+    setScene() { }, mount: async () => true, getStatus: () => ({ renderer: 'pixi' }),
+    pause(reason) { paused.push(reason); }, resume(reason) { resumed.push(reason); },
+    update() { }, resize() { }, setTheme() { }, setQuality() { }, setReducedMotion() { }, dispose() { } };
+  const ctx = bridgeContext({ raxCreateThemeFxRuntime: () => fakeRuntime });
+  const win = { setTimeout(fn) { timers.set(++timerId, fn); return timerId; }, clearTimeout(id) { timers.delete(id); }, devicePixelRatio: 1 };
+  const doc = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} };
+  const root = { appendChild() { }, querySelectorAll: () => [] };
+  const bridge = ctx.zuThemeCreatePixiRenderer({ document: doc, window: win, root,
+    quality: 'adaptive', isCurrent: () => true,
+    onFault: (reason) => faults.push(reason), scope: { defer() { } } });
+  assert.notEqual(bridge, null);
+  assert.equal(await bridge.mount({ viewport: { width: 200, height: 100 } }), true);
+  const onLost = bus.handlers.get('contextlost') || [], onRestored = bus.handlers.get('contextrestored') || [];
+  assert.ok(onLost.length >= 1 && onRestored.length >= 1, 'bridge 订阅 runtime 的 context 事件');
+  /* 快速恢复：pause → resume，无故障回退 */
+  onLost[0]();
+  assert.deepEqual(paused, ['context_lost']);
+  onRestored[0]();
+  assert.deepEqual(resumed, ['context_restored']);
+  assert.deepEqual(faults, []);
+  /* 持续丢失：20s 计时器到期 → onFault＋冷却戳 */
+  onLost[0]();
+  assert.equal(timers.size >= 1, true, '丢失计时器在场');
+  for (const [, fn] of [...timers.entries()]) fn();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(faults, ['context_lost_timeout'], '20s 不可恢复 → 受控回退');
+  assert.ok(ctx.ZU_THEME_ENGINE.contextLostCooldownUntil > 0, '冷却戳已置位');
+  /* 冷却门：工厂在冷却期内拒绝创建 Pixi */
+  assert.equal(ctx.zuThemeCreateEngineRenderer({ quality: 'adaptive' }), null, '冷却期内工厂拒绝 Pixi');
+  ctx.ZU_THEME_ENGINE.contextLostCooldownUntil = 0;
+  const again = ctx.zuThemeCreateEngineRenderer({ quality: 'adaptive', window: { devicePixelRatio: 1, setTimeout, clearTimeout }, document: doc, root });
+  assert.notEqual(again, null, '冷却到期恢复创建（无永久锁）');
+  again.dispose();
+  bridge.dispose();
+});
+
+test('A02-03 init 超时：挂起的 runtime.mount 15s 后被裁决失败并 dispose', async () => {
+  const timers = new Map(); let timerId = 0;
+  let disposedCount = 0;
+  const hangingRuntime = { events: { on: () => () => { } },
+    setScene() { }, mount: () => new Promise(() => { }), getStatus: () => ({ renderer: 'pixi' }),
+    pause() { }, resume() { }, update() { }, resize() { }, setTheme() { }, setQuality() { }, setReducedMotion() { },
+    dispose() { disposedCount++; } };
+  const ctx = bridgeContext({ raxCreateThemeFxRuntime: () => hangingRuntime });
+  const win = { setTimeout(fn) { timers.set(++timerId, fn); return timerId; }, clearTimeout(id) { timers.delete(id); }, devicePixelRatio: 1 };
+  const doc = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} };
+  const root = { appendChild() { }, querySelectorAll: () => [] };
+  const bridge = ctx.zuThemeCreatePixiRenderer({ document: doc, window: win, root,
+    quality: 'adaptive', isCurrent: () => true, onFault() { }, scope: { defer() { } } });
+  const mountPromise = bridge.mount({ viewport: { width: 200, height: 100 } });
+  const pending = [...timers.entries()];
+  assert.ok(pending.length >= 1, '初始化超时计时器在场');
+  for (const [, fn] of pending) fn();   // 15s 超时到期
+  assert.equal(await mountPromise, false, '挂起的 mount 被超时裁决为失败');
+  assert.ok(disposedCount >= 1, 'runtime 已被 dispose（GPU 资源不悬挂）');
+  assert.equal(bridge.ready, false);
+});
+
+test('A02-04 C4 裁决消费：updateHost/resume/suspend 拒绝如实上浮', async () => {
+  const dom = pack.makeThemeDom({}, { make2dContext: pack.makeCtxStub });
+  const fx = makeFakeFx();
+  const context = pack.loadFragments(['02-core', '01-config', '03-runtime', '10-snow-physics', '11-render', '12-snow-audio', '13-engine-bridge', '14-snow-input', '15-snow-pack'],
+    { window: dom.win, document: dom.doc, performance: dom.win.performance, ZU_DEBUG: [], ZU_TOKENS: TOKENS, L: (zh) => zh, PIXI: FAILING_PIXI, FX: fx.stub });
+  context.zuThemeCreateEngineRenderer = () => null;   // Canvas2D 在场（真实口径：eco/无 WebGL2）
   function target() { const events = new Map(); return { events, addEventListener(name, fn) { events.set(name, fn); }, removeEventListener(name) { events.delete(name); } }; }
-  const root = { children: [], appendChild(node) { this.children.push(node); node.parent = this; },
-    querySelectorAll: () => [] };
-  let arcs = 0;
-  const ctx = { setTransform() {}, clearRect() {}, save() {}, beginPath() {}, rect() {}, clip() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, fillRect() {}, stroke() {}, arc() { arcs++; }, restore() {}, translate() {}, scale() {}, rotate() {}, quadraticCurveTo() {}, roundRect() {}, ellipse() { arcs++; } };
-  const doc = Object.assign(target(), { visibilityState: 'visible', hasFocus: () => true,
-    createElement() {
-      const attributes = new Map();
-      return Object.assign(target(), { style: {}, setAttribute(key, value) { attributes.set(key, value); }, getAttribute(key) { return attributes.get(key); },
-        getContext: () => ctx, remove() { this.parent.children = this.parent.children.filter(item => item !== this); } });
-    } });
-  const frames = new Map(); let frame = 0;
-  const win = Object.assign(target(), { devicePixelRatio: 2, requestAnimationFrame(fn) { frames.set(++frame, fn); return frame; }, cancelAnimationFrame(id) { frames.delete(id); } });
+  const root = { children: [], appendChild(node) { this.children.push(node); node.parent = this; }, querySelectorAll: () => [] };
   const mountSpy = { count: 0, instances: [] };
   const mountCtxs = [];
-  const provider = context.zuThemeSnowProvider({ document: doc, window: win, root, rng: () => 0.5, now: () => Date.now(), isCurrent: gen => gen === 7,
+  const provider = context.zuThemeSnowProvider({ document: dom.doc, window: dom.win, root, rng: () => 0.5, now: () => Date.now(), isCurrent: (gen) => gen === 7,
     enableInteraction: false });
-  if (globalThis.__wrapCreate !== false) {
+  {
     const realProviderCreate = provider.create.bind(provider);
     provider.create = () => {   // 桩实例级 mount（manifest.create 产物才是 runtime 持有的 provider）
       const inst = realProviderCreate();
@@ -52,194 +209,31 @@ function setup() {
   const host = { hostId: 'zcode', visible: true, focused: true, busy: false, reduceMotion: false, appearance: 'dark',
     viewport: { width: 200, height: 100 }, surfaces: [{ id: 'a', epoch: 1, rect: { x: 0, y: 0, width: 200, height: 100 } }],
     capabilities: provider.manifest.capabilities.slice(), channels: ['foreground', 'interaction'] };
-  const settings = context.zuThemeConfigContract().defaults().packSettings['builtin.snowtale'];
-  return { root, doc, win, frames, runtime, host, settings, provider, mountSpy, mountCtxs };
-}
-
-function fakePixiFactory(buildOf) {
-  const created = [];
-  context.zuThemeCreateEngineRenderer = () => {
-    const fake = { kind: 'pixi', __zuEngineBuild: buildOf(), disposed: false,
-      mount: async () => true, dispose() { this.disposed = true; }, suspend() { }, resume() { }, updateHost() { return true; },
-      get canvas() { return {}; } };
-    created.push(fake);
-    return fake;
-  };
-  return created;
-}
-
-const microtasks = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
-
-test('R05 热换：loaded 事件 build 变化 → 真实 revoke 释放旧后端，geometryState 保留', async () => {
-  let build = 'v1';
-  const created = fakePixiFactory(() => build);
-  const f = setup();
-  const config = { revision: 1, activeThemeId: 'builtin.snowtale', settings: f.settings };
-  const r1 = await f.runtime.reconcile(config, f.host);
-  assert.ok(r1.ok);
-  console.error('DBG ZU_DEBUG after mount:', JSON.stringify(context.ZU_DEBUG));
-  await microtasks();
-  assert.equal(created.length, 1, 'armPixi 候选已创建并提交');
-  assert.equal(created[0].disposed, false);
-  const onLoaded = f.win.events.get('zusage-theme-engine-loaded');
-  assert.equal(typeof onLoaded, 'function', 'pack 注册热换 loaded 监听（A02-02 反例：旧实现无触发器）');
-  const originalSim = f.mountSpy.instances[0].geometryState();   // 派发前取样（dispose 后 pack 的 geometryState() 返 null）
-  build = 'v2';
-  onLoaded({ detail: { build: 'v2' } });
-  await microtasks();
-  assert.equal(created[0].disposed, true, '旧 Pixi 后端经真实释放链 dispose（无双画布/双 RAF 驻留）');
-  /* 重建后新后端接续：下一轮 reconcile 以新 build 候选接管；R1a-02：runtime 捕获几何——
-   * 新 mount 的 ctx.geometryState 必须仍是同一 simulation 对象（积雪/铲车/雪橇跨重建保留） */
-  assert.ok((await f.runtime.reconcile(config, f.host)).ok);
-  await microtasks();
-  assert.ok(created.length >= 2, '重建创建新候选');
-  assert.equal(created[created.length - 1].disposed, false, '新后端在场');
-  const rebuildCtx = f.mountCtxs[f.mountCtxs.length - 1];
-  assert.ok(rebuildCtx && rebuildCtx.geometryState === originalSim, '重建复用同一 simulation（AD-1：状态不重播；R1a-02 修复后 revoke 捕获几何）');
-  f.runtime.shutdown();
-});
-
-test('R05 热换：同 build 事件不触发重建', async () => {
-  let build = 'v1';
-  const created = fakePixiFactory(() => build);
-  const f = setup();
-  const config = { revision: 1, activeThemeId: 'builtin.snowtale', settings: f.settings };
-  assert.ok((await f.runtime.reconcile(config, f.host)).ok);
-  await microtasks();
-  const onLoaded = f.win.events.get('zusage-theme-engine-loaded');
-  onLoaded({ detail: { build: 'v1' } });
-  await microtasks();
-  assert.equal(created[0].disposed, false, '同 build 不 revoke 不 dispose');
-  f.runtime.shutdown();
-});
-
-test('R05 热换：eco/Canvas2D 在场时事件不触发重建', async () => {
-  context.zuThemeCreateEngineRenderer = () => null;   // eco：引擎工厂返回 null（真实口径）
-  const f = setup();
-  const settings = f.settings;
-  const config = { revision: 1, activeThemeId: 'builtin.snowtale', settings, runtime: { quality: 'eco' } };
-  assert.ok((await f.runtime.reconcile(config, f.host)).ok);
-  await microtasks();
-  const onLoaded = f.win.events.get('zusage-theme-engine-loaded');
-  onLoaded({ detail: { build: 'v9' } });
-  await microtasks();
-  assert.equal(f.frames.size + f.root.children.length > 0, true, 'Canvas2D 场不受影响');
-  f.runtime.shutdown();
-  context.zuThemeCreateEngineRenderer = realCreateEngineRenderer;   // 还原真工厂（后续用例要过冷却门）
-});
-
-
-/* 2.1 A04-02：bridge 的 context 丢失受控行为——丢失即 runtime.pause、恢复即 resume；
- * 持续丢失 20s → onFault(context_lost_timeout) ＋ ZU_THEME_ENGINE 冷却戳（工厂 60s 内拒绝 Pixi）。 */
-test("A04-02 context 丢失：pause→恢复 resume；持续丢失触发受控回退与冷却门", async () => {
-  function target() { const events = new Map(); return { events, addEventListener(n, fn) { events.set(n, fn); }, removeEventListener(n) { events.delete(n); } }; }
-  const timers = new Map(); let timerId = 0;
-  const doc = Object.assign(target(), { visibilityState: "visible" });
-  const win = Object.assign(target(), {
-    setTimeout(fn) { timers.set(++timerId, fn); return timerId; },
-    clearTimeout(id) { timers.delete(id); },
-    devicePixelRatio: 1,
-  });
-  const bus = { handlers: new Map(), on(n, fn) { (this.handlers.get(n) || this.handlers.set(n, []).get(n)).push(fn); return () => {}; }, emit(n) { for (const fn of this.handlers.get(n) || []) fn(); } };
-  const paused = [], resumed = [], faults = [];
-  const fakeRuntime = { events: bus,
-    setScene() { }, mount: async () => true, getStatus: () => ({ renderer: "pixi" }),
-    pause(reason) { paused.push(reason); }, resume(reason) { resumed.push(reason); },
-    update() { }, resize() { }, setTheme() { }, setQuality() { }, setReducedMotion() { }, dispose() { } };
-  const fakeScene = {};
-  win.RaxPixi = { Application: function () { this.stage = { addChild() {} }; this.canvas = { style: {}, setAttribute() {}, parentNode: null, addEventListener() {} }; this.renderer = { type: 1 }; } };
-  win.RaxThemeEngine = { __build: "v1",
-    createThemeFxRuntime: () => fakeRuntime, createSnowTaleScene: () => fakeScene };
-  const root = { appendChild() { }, querySelectorAll: () => [] };
-  const bridge = context.zuThemeCreatePixiRenderer({ document: doc, window: win, root,
-    quality: "adaptive", isCurrent: () => true,
-    onFault: (reason) => faults.push(reason), scope: { defer() { } } });
-  assert.notEqual(bridge, null);
-  assert.equal(await bridge.mount({ viewport: { width: 200, height: 100 } }), true);
-  const onLost = bus.handlers.get("contextlost") || [], onRestored = bus.handlers.get("contextrestored") || [];
-  assert.ok(onLost.length >= 1 && onRestored.length >= 1, "bridge 订阅 runtime 的 context 事件");
-  /* 快速恢复：pause → resume，无故障回退 */
-  onLost[0]();
-  assert.deepEqual(paused, ["context_lost"]);
-  onRestored[0]();
-  assert.deepEqual(resumed, ["context_restored"]);
-  assert.deepEqual(faults, []);
-  /* 持续丢失：20s 计时器到期 → onFault＋冷却戳 */
-  onLost[0]();
-  assert.equal(timers.size >= 1, true, "丢失计时器在场");
-  for (const [, fn] of [...timers.entries()]) fn();
-  await new Promise((r) => setImmediate(r));
-  assert.deepEqual(faults, ["context_lost_timeout"], "20s 不可恢复 → 受控回退");
-  assert.ok(context.ZU_THEME_ENGINE.contextLostCooldownUntil > 0, "冷却戳已置位");
-  /* 冷却门：工厂在冷却期内拒绝创建 Pixi */
-  assert.equal(context.zuThemeCreateEngineRenderer({ quality: "adaptive" }), null, "冷却期内工厂拒绝 Pixi");
-  context.ZU_THEME_ENGINE.contextLostCooldownUntil = 0;
-  const win2 = Object.assign(target(), { devicePixelRatio: 1 });
-  win2.RaxPixi = { Application: function () { this.stage = { addChild() {} }; this.canvas = { style: {}, setAttribute() {}, parentNode: null, addEventListener() {} }; this.renderer = { type: 1 }; } };
-  win2.RaxThemeEngine = { __build: "v2", createThemeFxRuntime: () => fakeRuntime, createSnowTaleScene: () => fakeScene };
-  const again = context.zuThemeCreateEngineRenderer({ quality: "adaptive", window: win2, document: doc, root });
-  assert.notEqual(again, null, "冷却到期恢复创建（无永久锁）");
-  again.dispose();
-  bridge.dispose();
-});
-
-/* 2.1 A02-03：Pixi 初始化超时——mount 挂起 15s 后按失败处置（dispose→Canvas2D 回落），不叠加泄漏。 */
-test("A02-03 init 超时：挂起的 runtime.mount 15s 后被裁决失败并 dispose", async () => {
-  function target() { const events = new Map(); return { events, addEventListener(n, fn) { events.set(n, fn); }, removeEventListener(n) { events.delete(n); } }; }
-  const timers = new Map(); let timerId = 0;
-  const doc = Object.assign(target(), { visibilityState: "visible" });
-  const win = Object.assign(target(), {
-    setTimeout(fn) { timers.set(++timerId, fn); return timerId; },
-    clearTimeout(id) { timers.delete(id); },
-    devicePixelRatio: 1,
-  });
-  let disposedCount = 0;
-  const hangingRuntime = { events: { on: () => () => { } },
-    setScene() { }, mount: () => new Promise(() => { }), getStatus: () => ({ renderer: "pixi" }),
-    pause() { }, resume() { }, update() { }, resize() { }, setTheme() { }, setQuality() { }, setReducedMotion() { },
-    dispose() { disposedCount++; } };
-  win.RaxPixi = { Application: function () { this.stage = { addChild() {} }; this.canvas = { style: {}, setAttribute() {}, parentNode: null, addEventListener() {} }; this.renderer = { type: 1 }; } };
-  win.RaxThemeEngine = { __build: "v1", createThemeFxRuntime: () => hangingRuntime, createSnowTaleScene: () => ({}) };
-  const root = { appendChild() { }, querySelectorAll: () => [] };
-  const bridge = context.zuThemeCreatePixiRenderer({ document: doc, window: win, root,
-    quality: "adaptive", isCurrent: () => true, onFault() { }, scope: { defer() { } } });
-  const mountPromise = bridge.mount({ viewport: { width: 200, height: 100 } });
-  const pending = [...timers.entries()];
-  assert.ok(pending.length >= 1, "初始化超时计时器在场");
-  for (const [, fn] of pending) fn();   // 15s 超时到期
-  assert.equal(await mountPromise, false, "挂起的 mount 被超时裁决为失败");
-  assert.ok(disposedCount >= 1, "runtime 已被 dispose（GPU 资源不悬挂）");
-  assert.equal(bridge.ready, false);
-});
-
-
-test('A02-04 C4 裁决消费：updateHost/resume/suspend 拒绝如实上浮', async () => {
-  context.zuThemeCreateEngineRenderer = () => null;   // Canvas2D 在场
-  const f = setup();
-  const config = { revision: 1, activeThemeId: 'builtin.snowtale', settings: f.settings };
-  assert.ok((await f.runtime.reconcile(config, f.host)).ok);
-  /* A02-04：updateHost/resume/suspend 的后端拒绝必须如实上浮（runtime 持有的是 create() 产物实例，patch 实例） */
-  const inst = f.mountSpy.instances[f.mountSpy.instances.length - 1];
+  const settings = context.zuSnowSettingsContract().defaults();
+  const config = { revision: 1, activeThemeId: 'snowtale', settings };
+  assert.ok((await runtime.reconcile(config, host)).ok);
+  /* A02-04：updateHost/resume/suspend 的后端拒绝必须如实上浮（runtime 持有的是 create() 产物实例） */
+  const inst = mountSpy.instances[mountSpy.instances.length - 1];
   assert.ok(inst, '活跃 provider 实例在场');
   const realUpdate = inst.updateHost;
   inst.updateHost = () => false;
-  const movedHost = { ...f.host, viewport: { width: 260, height: 130 },
+  const movedHost = { ...host, viewport: { width: 260, height: 130 },
     surfaces: [{ id: 'a', epoch: 2, rect: { x: 0, y: 0, width: 260, height: 130 } }] };
-  const mountsBefore = f.mountSpy.count;
-  const refused = await f.runtime.reconcile(config, movedHost);
+  const mountsBefore = mountSpy.count;
+  const refused = await runtime.reconcile(config, movedHost);
   /* C4 回落语义：拒绝 → hostOnlyChange 为假 → 落穿整组重挂（新实例接管，geometryState 保积雪） */
   assert.ok(refused === true || (refused && refused.ok === true), '拒绝后落穿重挂恢复');
-  assert.ok(f.mountSpy.count > mountsBefore, '拒绝触发重挂（fresh provider instance）');
+  assert.ok(mountSpy.count > mountsBefore, '拒绝触发重挂（fresh provider instance）');
   inst.updateHost = realUpdate;
   /* resume 拒绝：resume_refused 走失败路径（patch 重挂后的最新实例） */
-  const latest = f.mountSpy.instances[f.mountSpy.instances.length - 1];
+  const latest = mountSpy.instances[mountSpy.instances.length - 1];
   latest.resume = () => false;
-  f.runtime.park('covered');
-  const resumeRefused = await f.runtime.reconcile(config, f.host);
+  runtime.park('covered');
+  const resumeRefused = await runtime.reconcile(config, host);
   assert.ok(resumeRefused === false || resumeRefused.ok === false, 'resume 拒绝走失败路径');
   latest.resume = () => true;
   /* suspend 拒绝：park false 且状态不虚报 suspended */
   latest.suspend = () => false;
-  assert.equal(f.runtime.park('covered'), false, 'suspend 拒绝 park 返回 false');
-  f.runtime.shutdown();
+  assert.equal(runtime.park('covered'), false, 'suspend 拒绝 park 返回 false');
+  runtime.shutdown();
 });

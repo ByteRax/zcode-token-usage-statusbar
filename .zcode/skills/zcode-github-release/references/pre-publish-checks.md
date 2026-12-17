@@ -54,7 +54,7 @@ print("VERSION=%s 链长=%d OK" % (cur, len(items)))
 PY
 ```
 
-- 台账须按合入时间线严格递增且末项等于 VERSION；标签仅整数号或单层点分热修号，不接受字母后缀。
+- 台账须按合入时间线严格递增且末项等于 VERSION；标签仅整数号或单层点分热修号。
 - 格式无效、缺项、乱序或重复时检查返回非零退出码；源码只允许一次 VERSION 赋值。
 - 运行内嵌 Python 脚本核对 VERSION 台账：单次赋值、单 var 声明、带台账注释、格式、递增、末项一致，失败非零退出。
 - 撞号/乱序修复：在 src/overlay/06-instance-dom-and-styles.js 重排后跑 sync_plugin.py 重建，并同步所有断言该代际号的测试。
@@ -84,7 +84,7 @@ done
 
 ## 重启要求
 ```bash
-git diff --name-only PREV_TAG..TARGET -- inject-main.cjs main-supervisor.cjs domain-git.cjs domain-turn-text.cjs domain-release-notes.cjs domain-usage-detail.cjs domain-project-icons.cjs domain-market-settings.cjs domain-stats-pump.cjs domain-resmon.cjs domain-enhance.cjs domain-quota-detail.cjs domain-settings.cjs domain-sysmon.cjs domain-supporters.cjs domain-performance.cjs domain-theme.cjs account-core.cjs account-quota.cjs account-remote.cjs plugin-updater.cjs plugin-release.cjs plugin-storage.cjs quota-client.cjs model-puller.cjs engine-patch.cjs sysmon-client.cjs python-runtime.cjs pet-library.cjs mobile-relay.cjs fastfetch-manager.cjs theme-contract.cjs theme-json.cjs theme-store.cjs theme-store-worker.py renderer_bridge.py patch_install.py pending_zip_patch.py
+git diff --name-only PREV_TAG..TARGET -- inject-main.cjs main-supervisor.cjs domain-git.cjs domain-turn-text.cjs domain-release-notes.cjs domain-usage-detail.cjs domain-project-icons.cjs domain-market-settings.cjs domain-stats-pump.cjs domain-resmon.cjs domain-enhance.cjs domain-quota-detail.cjs domain-settings.cjs domain-sysmon.cjs domain-supporters.cjs domain-performance.cjs domain-theme.cjs account-core.cjs account-quota.cjs account-remote.cjs plugin-updater.cjs plugin-release.cjs plugin-storage.cjs quota-client.cjs model-puller.cjs engine-patch.cjs sysmon-client.cjs python-runtime.cjs pet-library.cjs mobile-relay.cjs fastfetch-manager.cjs theme-contract.cjs theme-json.cjs theme-store.cjs theme-store-worker.py theme-trust.cjs renderer_bridge.py patch_install.py pending_zip_patch.py
 ```
 
 无输出：不例行追加重启声明；确需写「无需重启」时，按 [install-release.md §8](../../../../docs/rules/install-release.md) 核实实际加载路径。

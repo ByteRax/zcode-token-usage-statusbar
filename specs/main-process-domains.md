@@ -9,10 +9,10 @@
 
 | 类别 | 文件 | 生效方式 |
 |---|---|---|
-| 冷文件 | `inject-main.cjs`（引导层）、`main-supervisor.cjs`（监督核）、`account-core.cjs`、`account-quota.cjs`、`account-remote.cjs`；主题域随行模块 `theme-contract.cjs`、`theme-json.cjs`、`theme-store.cjs`（引导层 `require` contract／store，json 由 store 间接 `require`，经 `deps` 注入 `theme` 域）与 `theme-store-worker.py`（由 `theme-store.cjs` 以 Python 子进程拉起；v799） | 完全重启 ZCode；只报告待重启，不自行重启 |
-| 主进程业务域 | `domain-<组>.cjs`（现有 `git`、`turn-text`、`release-notes`、`usage-detail`、`project-icons`、`market-settings`、`stats-pump`、`resmon`、`enhance`、`quota-detail`、`settings`、`sysmon`、`supporters`、`theme`） | 整组部署＋就绪清单 → 监督核换代，零重启 |
+| 冷文件 | `inject-main.cjs`（引导层）、`main-supervisor.cjs`（监督核）、`account-core.cjs`、`account-quota.cjs`、`account-remote.cjs`；主题域随行模块 `theme-contract.cjs`、`theme-json.cjs`、`theme-store.cjs`（引导层 `require` contract／store，json 由 store 间接 `require`，经 `deps` 注入 `theme` 域）、`theme-trust.cjs`（主题包信任根，由引导层 `require`；specs/theme-on-demand.md §4.3）与 `theme-store-worker.py`（由 `theme-store.cjs` 以 Python 子进程拉起；v799） | 完全重启 ZCode；只报告待重启，不自行重启 |
+| 主进程业务域 | `domain-<组>.cjs`（现有 `git`、`turn-text`、`release-notes`、`usage-detail`、`project-icons`、`market-settings`、`stats-pump`、`resmon`、`enhance`、`quota-detail`、`settings`、`sysmon`、`supporters`、`theme`；其中 `domain-theme.cjs` 的运行副本由 `scripts/build_theme.py` 从 `src/domain-theme.cjs` 去注释生成，常驻体积按运行副本计，specs/theme-on-demand.md §14） | 整组部署＋就绪清单 → 监督核换代，零重启 |
 | 主进程热换子模块 | `quota-client.cjs`、`model-puller.cjs`、`plugin-updater.cjs`、`plugin-release.cjs`、`plugin-storage.cjs`、`engine-patch.cjs`、`sysmon-client.cjs`、`mobile-relay.cjs`、`python-runtime.cjs`、`pet-library.cjs` | loader 按 mtime 轮询 `require.cache` 热换（既有机制） |
-| 渲染端／Python | `overlay.js`、`theme-engine.js`（PixiJS 运行时，与 overlay 同按 mtime 轮询、同串重注入）、`turn-stats.js`、`zusage.py` 等 | 重注入／重启常驻进程（既有机制） |
+| 渲染端／Python | `overlay.js`、`turn-stats.js`、`zusage.py` 等（Pixi 与主题代码已改为独立签名包按需下载到数据目录、隔离世界执行，specs/theme-on-demand.md；主包渲染侧不再有引擎热文件） | 重注入／重启常驻进程（既有机制） |
 
 主进程业务改动应落在域文件里：引导层只保留启动契约、稳定事件路由和各域的转发函数，监督核只管代际。
 这两个冷文件本身变了才需要重启。域文件的冷热口径与热换子模块相同：同步时照记重启标记，监督核确认加载后才销账。

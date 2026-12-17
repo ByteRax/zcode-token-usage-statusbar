@@ -46,7 +46,7 @@ FILES = [
     "fastfetch-manager.cjs",
     "release_unpack.py",
     "runtime_lock.py", "usage_stats.py", "turn-stats.js",
-    "overlay.js", "theme-engine.js", "token_rate.py", "renderer_bridge.py", "token_pricing.py",
+    "overlay.js", "theme-trust.cjs", "token_rate.py", "renderer_bridge.py", "token_pricing.py",
     "pending_zip_patch.py", "resmon_tool.py",
 ]
 
@@ -110,6 +110,8 @@ COLD_FILES = (
     "pet-library.cjs",
     # 监督核是真冷文件；域文件与热主模块同款：同步时照常记重启标记，新 loader 确认加载后才销账
     "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-supporters.cjs", "domain-stats-pump.cjs", "domain-performance.cjs", "domain-theme.cjs", "theme-contract.cjs", "theme-json.cjs", "theme-store.cjs", "theme-store-worker.py",
+    # 主题包信任根（specs/theme-on-demand.md §4.3）：inject-main.cjs require 的冷文件
+    "theme-trust.cjs",
 )
 # - 关闭热重载时同样只能重启生效的热文件（overlay_install.py 的 hot_reload:false 分支与
 #   plugin-updater.cjs recordRestart 的条件分支同款）
@@ -221,7 +223,7 @@ _BUNDLE_BUILDERS = (
     ("build_pet.py", "sync_build_pet"),
     ("build_theme.py", "sync_build_theme"),
     ("build_market.py", "sync_build_market"),   # 市场行情引擎：产物在插件目录，六层子目录拼接
-    ("build_theme_engine.py", "sync_build_theme_engine"),   # Theme FX Runtime：PixiJS v8 + 运行时，产物在插件目录
+    ("theme_pkg.py", "sync_theme_pkg"),   # 主题包构建器（specs/theme-on-demand.md §13.1）：--check 只做一致性，不产出主包文件
     ("build_assets_view.py", "sync_build_assets_view"),   # 会话资源中心视图页：产物在插件目录，页面源码分片拼接
     ("build_market_view.py", "sync_build_market_view"),   # 市场行情中心视图页：产物在插件目录，页面源码分片拼接
 )

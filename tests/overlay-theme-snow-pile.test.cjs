@@ -4,8 +4,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const context = vm.createContext({});
-vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-snow-physics.js"), "utf8"), context);
+const pack = require("./helpers/theme-pack-load.cjs");
+const context = pack.loadFragments(["10-snow-physics"]);
 
 test("bounded pile conserves deposited and extracted mass over 10000 deterministic operations", () => {
   const surface = { id: "ledge", epoch: 1, x0: 0, x1: 1200, baseY: 100, legal: true };

@@ -6,16 +6,17 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const ROOT = path.resolve(__dirname, "..");
+const PACK_DIR = path.join(ROOT, "src", "theme-pack", "snowtale");
 function loadPhysics() {
   const ctx = { console, Math, JSON, Object, Array, Number, String, Set, Map, Float64Array, TypeError };
   vm.createContext(ctx);
-  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/overlay/05-theme-snow-physics.js"), "utf8"), ctx, { filename: "05-theme-snow-physics.js" });
+  vm.runInContext(fs.readFileSync(path.join(PACK_DIR, "10-snow-physics.js"), "utf8"), ctx, { filename: "10-snow-physics.js" });
   return ctx;
 }
 function loadHost() {
   const ctx = { console, Math, JSON, Object, Array, Number, String, TypeError };
   vm.createContext(ctx);
-  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/overlay/05-theme-host.js"), "utf8"), ctx, { filename: "05-theme-host.js" });
+  vm.runInContext(fs.readFileSync(path.join(PACK_DIR, "05-host.js"), "utf8"), ctx, { filename: "05-host.js" });
   return ctx;
 }
 function rngFactory(seed) {

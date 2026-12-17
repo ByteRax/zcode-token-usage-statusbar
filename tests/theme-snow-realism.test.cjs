@@ -10,14 +10,14 @@ const ROOT = path.resolve(__dirname, "..");
 function loadPileMesh() {
   const ctx = { console, Math, JSON, Object, Array, Number, String, Float32Array, Float64Array, Uint16Array, TypeError };
   vm.createContext(ctx);
-  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-engine/scenes/snowtale/snow-pile-mesh.js"), "utf8"), ctx, { filename: "snow-pile-mesh.js" });
+  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/41-scene-pile-mesh.js"), "utf8"), ctx, { filename: "41-scene-pile-mesh.js" });
   return ctx;
 }
 
 function loadPhysics() {
   const ctx = { console, Math, JSON, Object, Array, Number, String, Set, Map, Float64Array, TypeError };
   vm.createContext(ctx);
-  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/overlay/05-theme-snow-physics.js"), "utf8"), ctx, { filename: "05-theme-snow-physics.js" });
+  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/10-snow-physics.js"), "utf8"), ctx, { filename: "10-snow-physics.js" });
   return ctx;
 }
 
@@ -25,10 +25,10 @@ function loadSceneBundle() {
   const ctx = { console, Math, JSON, Object, Array, Number, String, Set, Map, Float32Array, Float64Array, Uint16Array, TypeError, Error, window: { devicePixelRatio: 2 } };
   vm.createContext(ctx);
   for (const rel of [
-    "src/overlay/05-theme-snow-physics.js",
-    "src/theme-engine/scenes/snowtale/snow-assets.js",
-    "src/theme-engine/scenes/snowtale/snow-pile-mesh.js",
-    "src/theme-engine/scenes/snowtale/snow-scene.js"
+    "src/theme-pack/snowtale/10-snow-physics.js",
+    "src/theme-pack/snowtale/40-scene-assets.js",
+    "src/theme-pack/snowtale/41-scene-pile-mesh.js",
+    "src/theme-pack/snowtale/42-scene.js"
   ]) {
     vm.runInContext(fs.readFileSync(path.join(ROOT, rel), "utf8"), ctx, { filename: rel });
   }

@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v808";   // v805 old → v808 new（v806/v807 本线占用；合并 main v805 后保持 v808——加固轮 emdatah5 波：数据源表增 eastmoney-emdatah5 行，牛熊风向标冒烟留证、默认关）
+    var VERSION = "v809";   // v808 old → v809 new（主题按需下载：SnowTale 主题常驻收敛为 Core——引擎与雪专属逻辑移出主包，改由签名主题包下载后进隔离世界执行；旧主世界引擎交付链与配置 v1 读取删除）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -1386,49 +1386,34 @@
       ".zu-settings label{align-items:flex-start;gap:14px;margin:0;padding:12px 14px;border-radius:0}" +
       ".zu-settings label>span{padding-top:1px}" +
       ".zu-settings label>input{flex:0 0 auto;margin-top:4px}" +
-      ".zu-settings .zu-theme-preview{position:relative;width:100%;aspect-ratio:640/126;overflow:hidden;background:var(--zu-ui-c-input,var(--color-input,transparent));border:1px solid var(--zu-ui-c-border,var(--color-border,#666));border-radius:8px;box-sizing:border-box}" +
-      ".zu-settings .zu-theme-header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:8px;padding:0 4px}.zu-settings .zu-theme-header .zu-theme-master{display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600}.zu-settings .zu-theme-header .cap{margin:0}.zu-settings .zu-theme-header .pnote{margin:2px 0 0}.zu-settings .zu-settings-card.zu-theme-editor{margin-top:16px;overflow:visible;padding:0 16px;box-sizing:border-box;--theme-line:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.08)));--theme-accent:var(--zu-ui-c-primary,var(--color-primary,var(--color-brand,#888)))}" +
-      ".zu-settings .zu-theme-plows{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,84px),1fr));gap:8px;min-width:0;border:0;padding:8px 0;margin:0}.zu-settings .zu-theme-plows label{display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 2px;overflow-wrap:anywhere;border:1px solid var(--theme-line);border-radius:8px;cursor:pointer}.zu-settings .zu-theme-plows label:has(:checked){border-color:var(--theme-accent);background:color-mix(in srgb,var(--theme-accent) 12%,transparent)}.zu-settings .zu-theme-plows canvas{width:40px;height:32px;pointer-events:none}" +
-      ".zu-settings .zu-theme-editor [hidden]{display:none!important}.zu-settings .zu-theme-editor [role=tablist],.zu-settings .zu-theme-editor [role=group]{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:12px 0}.zu-settings .zu-theme-editor .zu-theme-actions .pnote{flex:1 1 240px;margin:0;min-height:18px}" +
-      ".zu-settings .zu-theme-editor [role=tablist]{border-bottom:1px solid var(--theme-line);margin-bottom:16px}.zu-settings .zu-theme-editor button{min-height:32px;padding:5px 12px;border:1px solid var(--theme-line);border-radius:8px;cursor:pointer;color:inherit;font:inherit;line-height:1.4}" +
-      ".zu-settings .zu-theme-editor button:disabled{opacity:.55;cursor:default}.zu-settings .zu-theme-editor button:hover:not(:disabled){background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}.zu-settings .zu-theme-editor button:focus-visible{outline:2px solid var(--theme-accent);outline-offset:2px}" +
-      ".zu-settings .zu-theme-editor :is([aria-selected=true],[aria-pressed=true],[data-theme-action=apply]){border-color:var(--theme-accent);background:color-mix(in srgb,var(--theme-accent) 15%,transparent);font-weight:600}" +
-      ".zu-settings .zu-theme-thumbnail{position:relative;width:100%;aspect-ratio:5/2;overflow:hidden;border-radius:6px;background:color-mix(in srgb,currentColor 7%,transparent);pointer-events:none}.zu-settings .zu-theme-thumbnail:before{content:'';position:absolute;inset:0 76% 0 0;background:currentColor;opacity:.1}.zu-settings .zu-theme-thumbnail>span{position:absolute;inset:18% 10% 18% 33%;background:linear-gradient(currentColor,currentColor) left top/72% 8% no-repeat,linear-gradient(currentColor,currentColor) left 25%/95% 6% no-repeat,linear-gradient(currentColor,currentColor) left 44%/54% 6% no-repeat,linear-gradient(currentColor,currentColor) left bottom/100% 22% no-repeat;opacity:.25}" +
-      ".zu-settings .zu-theme-thumbnail canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;background:color-mix(in srgb,var(--theme-accent) 24%,transparent);filter:drop-shadow(0 1px 1px color-mix(in srgb,currentColor 35%,transparent))}" +
-      ".zu-settings .zu-theme-editor [data-theme-pane=library]{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,max(240px,calc(50% - 8px))),1fr));gap:16px}.zu-settings .zu-theme-editor [data-theme-availability]{grid-column:1/-1}" +
-      ".zu-settings .zu-theme-editor [data-theme-card]{display:flex;flex-direction:column;align-items:flex-start;gap:12px;margin:0;padding:16px;border-radius:10px;border:1px solid var(--theme-line);font-weight:600}.zu-settings .zu-theme-editor [data-theme-card][aria-current=true]{border-color:var(--theme-accent)}.zu-settings .zu-theme-editor [data-theme-card] button{margin-top:auto}" +
-      ".zu-settings .zu-theme-editor [data-theme-current]{font-weight:400}.zu-settings .zu-theme-editor [data-theme-reason]:empty{display:none}.zu-settings .zu-theme-editor label.zu-settings-row{align-items:center;flex-wrap:wrap;padding:12px 0}.zu-settings .zu-theme-editor label.zu-settings-row>span:first-child{flex:1 1 120px}" +
-      /* Controls flow in columns instead of one per row. Runs of the same kind share a flex-wrap
-       * container; the per-kind column count keeps sliders wide enough to drag and lets plain
-       * toggles pair up. */
-      ".zu-settings .zu-theme-section{margin:18px 0 4px;padding-top:12px;border-top:1px solid var(--theme-line)}" +
-      ".zu-settings .zu-theme-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px 20px}" +
-      ".zu-settings .zu-theme-grid>label.zu-settings-row{display:flex;align-items:center;flex-wrap:nowrap;gap:8px;margin:0;padding:8px 0;min-width:0}" +
-      ".zu-settings .zu-theme-grid>label>span:first-child{flex:0 0 auto;white-space:nowrap}" +
-      ".zu-settings .zu-theme-grid.zu-grid-weather,.zu-settings .zu-theme-grid.zu-grid-buddies{grid-template-columns:repeat(2,minmax(0,1fr))}" +
-      ".zu-settings .zu-theme-grid>label.zu-row-range{grid-column:span 2}" +
-      ".zu-settings .zu-theme-grid.zu-grid-weather>label.zu-row-range,.zu-settings .zu-theme-grid.zu-grid-buddies>label.zu-row-range{grid-column:span 1}" +
-      ".zu-settings .zu-theme-grid>label.zu-row-range>input[type=range]{flex:1 1 0;min-width:0;max-width:none}" +
-      ".zu-settings .zu-theme-grid>label.zu-row-range>output{flex:0 0 5ch;min-width:5ch;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}" +
-      ".zu-settings .zu-theme-grid>label.zu-row-checkbox>input[type=checkbox]{margin-left:auto}" +
-      ".zu-settings .zu-theme-grid>label.zu-row-select>select{flex:0 1 auto;min-width:0;max-width:100%;margin-left:auto}" +
-      ".zu-settings .zu-theme-grid>label>[data-theme-reason]:not(:empty){flex-basis:100%;order:3;white-space:normal;margin:0}" +
-      ".zu-settings .zu-theme-grid>label:has([data-theme-reason]:not(:empty)){flex-wrap:wrap}" +
-      ".zu-settings .zu-theme-grid>.zu-theme-plows{grid-column:1/-1;width:100%}.zu-settings .zu-theme-editor [data-theme-reason]:not(:empty){flex-basis:100%;order:3}" +
-      ".zu-settings .zu-grid-advanced{grid-template-columns:repeat(2,minmax(0,1fr));margin-bottom:12px}" +
-      ".zu-settings .zu-theme-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:4px 0 8px}" +
-      ".zu-settings .zu-theme-card{display:flex;flex-direction:column;gap:8px;min-width:0;margin:0;padding:12px 14px;border:1px solid var(--theme-line);border-radius:10px}" +
-      ".zu-settings .zu-theme-card h4{margin:0;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));font-weight:600;line-height:1.4}" +
-      ".zu-settings .zu-theme-card p{margin:0;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));line-height:1.6;overflow-wrap:anywhere}" +
-      ".zu-settings .zu-theme-card button{align-self:flex-start;margin-top:auto}" +
-      /* The sticky bar must read as part of the settings card: same surface colour as the panel
-       * (not the darker --zu-ui-c-bg), and bleed 16px left/right so its edges line up with the
-       * card's inner padding instead of floating 16px wider than the content above it. */
-      ".zu-settings .zu-theme-actions{position:sticky;bottom:-1px;z-index:1;display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;margin:16px -16px 0;padding:12px 16px;border-top:1px solid var(--theme-line);background:inherit}" +
-      ".zu-settings .zu-theme-actions>button{margin-left:auto}" +
-      ".zu-settings .zu-theme-actions>button+button{margin-left:0}" +
-      ".zu-settings .zu-theme-actions [data-theme-status]{flex:1 1 100%;margin:0 0 2px}" +
-      ".zu-settings .zu-theme-editor input[type=range]{flex:1 1 160px;min-width:0;max-width:320px;accent-color:var(--theme-accent)}.zu-settings .zu-theme-editor output{order:3;flex:0 0 6ch;min-width:6ch;text-align:right;font-variant-numeric:tabular-nums}.zu-settings .zu-theme-actions [data-theme-status]{flex:1 1 180px;margin:0}.zu-settings:has(.zu-theme-editor) .zu-settings-body{scroll-padding-bottom:72px}.zu-settings .zu-theme-editor{padding-bottom:8px}" +
+      /* 主题分区样式：构建工具按 zu-theme-css 标记测 ui 桶体积（规格 §14）——标记之间连注释带空白都按原文字节计，
+       * 所以里面只放字面量；说明都写在这里。其他分区共用的 .zu-theme-title/.zu-theme-langs 在标记外。
+       * 基础规则整块嵌套在 .zu-settings 下（CSS 嵌套，Chromium 120+）：语义与特异性同 .zu-settings .zu-theme-* 逐条一致，只是不逐条重写前缀。
+       * 贴底条（P5 视觉复审 2026-12-17）：吸底偏移按滚动容器的内容盒边算，bottom:-1px 只贴到内容盒、20px 的 padding-bottom 里继续露出滚动内容；
+       * 这里同 .zu-ep-footer 的手法——编辑卡片底部留 20px、条用 -20px 的 bottom 与下外边距，吸底时正好盖到滚动容器底边。
+       * 条的下内边距留 20px：面板还有更多内容时滚动容器带一道 20px 的底部渐隐遮罩（zu-settings-more），
+       * 文字底边必须落在遮罩之上，否则吸底时状态文字下半截发虚（P5 视觉复验 2026-12-17）。
+       * 包的设置表单（栅格／伙伴卡／表单底条）样式不在这里：随包分发、打开时注入槽位（规格 §9.2 勘误 #26），不占 ui 桶。
+       * 末尾 @media (max-width:480px)（§9.4.9 窄屏）：卡片纵向单列、操作行换行、菜单拉满整行。 */
+      /* zu-theme-css-begin */
+      ".zu-settings{& .zu-theme-header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:8px;padding:0 4px}& .zu-theme-header .zu-theme-master{display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600}" +
+      "& .zu-settings-card.zu-theme-editor{--theme-line:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.08)));--theme-accent:var(--zu-ui-c-primary,var(--color-primary,var(--color-brand,#888)));--fs-xs:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));margin-top:16px;overflow:visible;padding:0 16px 20px;box-sizing:border-box}" +
+      "& .zu-theme-editor [hidden]{display:none!important}& .zu-theme-editor button{min-height:32px;padding:5px 12px;border:1px solid var(--theme-line);border-radius:8px;cursor:pointer;color:inherit;font:inherit;line-height:1.4}" +
+      "& .zu-theme-editor button:disabled{opacity:.55;cursor:default}& .zu-theme-editor button:focus-visible{outline:2px solid var(--theme-accent);outline-offset:2px}" +
+      "& .zu-theme-card{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:10px;min-width:0;margin:0;padding:14px 16px;border:1px solid var(--theme-line);border-radius:10px;font-weight:600}" +
+      "& .zu-theme-card[data-theme-card=builtin.native]{border-color:color-mix(in srgb,var(--theme-accent) 35%,var(--theme-line))}& .zu-theme-card h4{margin:0;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));font-weight:600;line-height:1.4}" +
+      "& .zu-theme-card p{margin:0;font-size:var(--fs-xs);line-height:1.6;overflow-wrap:anywhere}& .zu-theme-card button{align-self:flex-start;margin-top:auto}" +
+      "& .zu-theme-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:16px;margin:4px 0 8px}" +
+      "& .zu-theme-thumb,.zu-thumb-native{width:100%;aspect-ratio:5/2;border-radius:6px;border:1px solid var(--theme-line)}& .zu-theme-thumb{object-fit:cover;pointer-events:none}& .zu-thumb-native{display:block;border-style:dashed;background:linear-gradient(var(--theme-line),var(--theme-line)) 50% 50%/76% 12px no-repeat}" +
+      "& .zu-theme-size:empty,& .zu-theme-state:empty{display:none}& .zu-theme-state{font-weight:600;white-space:normal}" +
+      "& .zu-theme-error{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--zu-ui-c-danger,var(--color-destructive,#ff5c5c)) 45%,var(--theme-line));border-radius:8px;color:var(--zu-ui-c-danger,var(--color-destructive,#ff5c5c));font-weight:400}" +
+      "& .zu-theme-row{position:relative;display:flex;align-items:center;gap:8px;width:100%;margin-top:auto}& .zu-theme-row .zu-theme-apply{flex:1 1 auto}& .zu-theme-menu-btn{flex:0 0 auto;min-width:34px}" +
+      "& .zu-theme-menu{position:absolute;top:calc(100% + 4px);right:0;display:flex;flex-direction:column;align-items:stretch;gap:2px;min-width:9em;padding:4px;border:1px solid var(--theme-line);border-radius:8px;background:var(--zu-ui-c-popover,var(--color-popover,var(--zu-ui-c-surface,var(--color-card,#2b2b2b))));box-shadow:var(--zu-ui-sh-popover,0 6px 20px rgba(0,0,0,.35));z-index:5}" +
+      "& .zu-theme-menu button{border:0;background:none;text-align:left;white-space:nowrap}& .zu-theme-settings{margin:12px 0 4px;padding:12px;border:1px dashed var(--theme-line);border-radius:8px;min-height:56px}" +
+      "& .zu-theme-actions{position:sticky;bottom:-20px;z-index:1;display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;margin:16px -16px -20px;padding:12px 16px 20px;border-top:1px solid var(--theme-line);background:inherit}" +
+      "& .zu-theme-actions>button{margin-left:auto}& .zu-theme-actions [data-theme-status]{flex:1 1 180px;margin:0}&:has(.zu-theme-editor) .zu-settings-body{scroll-padding-bottom:72px}}" +
+      "@media (max-width:480px){.zu-settings .zu-theme-cards{grid-template-columns:minmax(0,1fr)}.zu-settings .zu-theme-row{flex-wrap:wrap}.zu-settings .zu-theme-menu{left:8px;right:8px;min-width:0}.zu-settings .zu-theme-menu button{width:100%}}" +
+/* zu-theme-css-end */
       /* 说明帽 72ch → 100%——面板放大后右侧留白过大（12-05 用户要求）；em 在 span(flex:1) 内，随行宽自动换行 */
       ".zu-settings label em{max-width:100%}" +
       /* v613 自动使用 5 小时重置卡：参数卡与状态行。
@@ -3500,6 +3485,7 @@
     }
     function closeSettings(restoreFocus) {
       if (typeof zuAccountHubSecStop === "function") zuAccountHubSecStop();
+      if (typeof zuThemeCenterStop === "function") zuThemeCenterStop(); /* zu-theme-wire */   /* 关面板＝主题设置会话结束：中心 close 先落盘设置草稿再撤表单；重开面板按权威快照重建（2026-12-17 隔离宿主 #14） */
       if (typeof zuPetCenter !== "undefined" && zuPetCenter && typeof zuPetCenter.endPeek === "function") { try { zuPetCenter.endPeek(); } catch (ePcPeek) { } }   /* v591：关设置即结束「发送测试通知」的临时让位 */
       if (typeof epTest !== "undefined" && epTest && epTest.id && typeof epTestStop === "function") epTestStop(L("测试已取消。", "Test cancelled."));
       panel.classList.remove("open");

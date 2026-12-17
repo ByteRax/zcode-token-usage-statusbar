@@ -64,7 +64,7 @@ HOT_FILES = ("overlay.js", "turn-stats.js", "zusage.py", "token_rate.py", "usage
              "quota-client.cjs", "model-puller.cjs", "plugin-updater.cjs", "plugin-release.cjs",
              "plugin-storage.cjs", "engine-patch.cjs", "sysmon-client.cjs", "mobile-relay.cjs",
              "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs")
-COLD_FILES = ("inject-main.cjs", "main-supervisor.cjs", "account-core.cjs", "account-quota.cjs", "account-remote.cjs")   # main-supervisor 是主进程监督核；后三个由 loader 引入（account-remote 为首用懒加载），随客户端重启生效
+COLD_FILES = ("inject-main.cjs", "main-supervisor.cjs", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "theme-trust.cjs")   # main-supervisor 是主进程监督核；中间三个由 loader 引入（account-remote 为首用懒加载）；theme-trust.cjs 是主题包信任根（specs/theme-on-demand.md §4.3），都随客户端重启生效
 # 主进程业务域（domain-<组>.cjs）：引导层里的监督核按代际装配，可热部署——整组写完后才发布就绪清单
 # （runtime_lock.publish_domain_ready），监督核核对、排水、换代、提交之后才销重启标记。组的归属以运行目录
 # 引导层登记的 MAIN_DOMAINS 为准；引导层没有监督核时这些文件只是惰性文件，本工具不部署。
@@ -91,7 +91,7 @@ NONDEPLOY_FILES = tuple(sorted((set(_LEDGER_FILES) | set(_LEDGER_PLUGIN_ONLY))
 # 可用 --files 点名的全集（SYNC_ONLY 与 cold 同款：可点名，但只报告不动）
 DEPLOYABLE_FILES = tuple(sorted(set(HOT_FILES) | set(COLD_FILES) | set(DOMAIN_FILES) | set(SYNC_ONLY_FILES)
                                 | set(PLUGIN_COLD_FILES) | set(PLUGIN_VIEW_FILES)))
-RENDERER_FILES = ("overlay.js", "turn-stats.js", "theme-engine.js")   # theme-engine.js：Theme FX Runtime IIFE（PixiJS v8），渲染侧热文件
+RENDERER_FILES = ("overlay.js", "turn-stats.js")   # PixiJS 与主题代码已改为独立签名包按需下载（specs/theme-on-demand.md），主包渲染侧不再有引擎热文件
 PYTHON_DAEMON = "zusage.py"
 # 按命令行认状态条的常驻进程（pgrep -f 的扩展正则）：脚本方式与模块方式两种启动写法，且以 serve 结尾。
 # 行尾空白用 POSIX 字符类 [[:space:]] 而不是 \s：GNU（Linux）与 BSD（macOS）的正则都认前者，后者是各自的扩展。

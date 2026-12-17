@@ -14,7 +14,7 @@ const vm = require("node:vm");
 
 const ROOT = path.resolve(__dirname, "..");
 const ctx = vm.createContext({});
-vm.runInContext(fs.readFileSync(path.join(ROOT, "src/overlay/05-theme-snow-physics.js"), "utf8"), ctx);
+vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/10-snow-physics.js"), "utf8"), ctx);
 
 /* 渲染端 surfY 的逐行复制（05-theme-render.js drawPlow）——锚定采样契约本体 */
 function surfYAt(pileP, x, fallback) {

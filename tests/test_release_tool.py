@@ -156,10 +156,11 @@ class ReleaseToolTests(unittest.TestCase):
             (troot / "scripts" / name).write_bytes((ROOT / "scripts" / name).read_bytes())
         shutil.copytree(ROOT / "scripts" / "vendor", troot / "scripts" / "vendor")
         shutil.copytree(ROOT / "src" / "mobile", troot / "src" / "mobile")
-        # 2.1 A07-01：theme-engine.js 源一致性核对——夹具携带真实引擎源树（含 vendor）与构建器，
-        # troot/theme-engine.js（白名单拷贝）即现建结果，preflight 的引擎核对得绿。
-        shutil.copytree(ROOT / "src" / "theme-engine", troot / "src" / "theme-engine")
-        (troot / "scripts" / "build_theme_engine.py").write_bytes((ROOT / "scripts" / "build_theme_engine.py").read_bytes())
+        # 主题包发布输入预检（specs/theme-on-demand.md §13）：夹具携带 theme_pkg.py 替身——真裁决器
+        # 要主题源与严格信任根，临时最小仓库里必红；替身退出 0 只为让发布流程用例跑通。
+        # 信任根 theme-trust.cjs 经 SYNC_FILES 白名单拷贝进夹具，preflight 的器材核对得绿；
+        # 「裁决器非零即拦发布」由 test_preflight_blocks_when_theme_release_inputs_fail 钉住。
+        (troot / "scripts" / "theme_pkg.py").write_bytes((ROOT / "tests" / "fixtures" / "theme-pkg" / "theme-pkg-preflight-stub.py").read_bytes())
         (troot / "src" / "overlay").mkdir(parents=True)
         (troot / "src" / "overlay" / "00-boot.js").write_bytes(b"(() => { window.exact = 'fixture'; })();\n")
         # 其余五个拼接产物的最小分片：转换验证逐一拼这些分片并跑裁判（单分片夹具不再受
@@ -192,14 +193,6 @@ class ReleaseToolTests(unittest.TestCase):
         # 夹具的两份 overlay.js（根与插件副本）写成同一份最小分片的内容
         for name in ("overlay.js", tool.PREFIX + "overlay.js"):
             (troot / name).write_bytes((troot / "src" / "overlay" / "00-boot.js").read_bytes())
-        # 2.1 A07-01：两份 theme-engine.js 写成夹具引擎源树（真实树拷贝）的现建结果——
-        # 白名单拷贝的 70 字节轻量桩过不了新的源一致性核对（与 overlay 同款处理）。
-        engine_spec = importlib.util.spec_from_file_location("fx_theme_engine", troot / "scripts" / "build_theme_engine.py")
-        engine_mod = importlib.util.module_from_spec(engine_spec)
-        engine_spec.loader.exec_module(engine_mod)
-        engine_data = engine_mod.assemble_bytes(troot)[0]
-        for name in ("theme-engine.js", tool.PREFIX + "theme-engine.js"):
-            (troot / name).write_bytes(engine_data)
         def tgit(*args):
             return subprocess.check_output(["git", *args], cwd=troot, stderr=subprocess.PIPE).decode()
         tgit("init", "--quiet")
@@ -1214,6 +1207,23 @@ print("bounded unclosed notes completed")
         with self.assertRaisesRegex(tool.ReleaseError, "transform verification failed"):
             tool.publish(self.root, REPO, Path(built["zip"]), Path(built["manifest"]), True, REPO + "/v1.2.3",
                          notes_file=self.notes_file)
+        self.assertEqual(self.calls(), [])
+
+    def test_preflight_blocks_when_theme_release_inputs_fail(self):
+        # 主题包发布输入预检 fail-closed：被发布仓库的 theme_pkg.py release-inputs 非零退出时，
+        # 发布必须停在 preflight，且不碰 gh（占位／测试信任根、主包残留引擎都会走到这里）。
+        built = tool.build(self.root, REPO, self.base / "out-theme-red")
+        inner = tool.run
+
+        def rejecting_run(root, *args):
+            if len(args) >= 3 and tuple(args[1:4]) == ("-B", "scripts/theme_pkg.py", "release-inputs"):
+                raise tool.ReleaseError("command failed: theme_pkg release-inputs\nplaceholder: true")
+            return inner(root, *args)
+
+        with mock.patch.object(tool, "run", side_effect=rejecting_run):
+            with self.assertRaisesRegex(tool.ReleaseError, "theme release inputs preflight failed"):
+                tool.publish(self.root, REPO, Path(built["zip"]), Path(built["manifest"]), True, REPO + "/v1.2.3",
+                             notes_file=self.notes_file)
         self.assertEqual(self.calls(), [])
 
     def test_userscript_embed_consistency_rejects_drifted_embed(self):

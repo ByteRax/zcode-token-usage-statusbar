@@ -60,14 +60,13 @@
        * snapshot stays null forever and every control renders disabled. */
       if (zuThemeCenterInstance && typeof zuThemeClientRef === "function" && zuThemeClientRef() !== zuThemeCenterInstanceClient) zuThemeCenterStop();
       if (zuThemeCenterInstance || typeof zuThemeCreateCenter !== "function" || typeof zuThemeClient === "undefined" || !zuThemeClient ||
-          typeof zuThemeConfigContract !== "function" || !zuSectionVisible("theme")) return;
+          !zuSectionVisible("theme")) return;
       var section = panel.querySelector('.zu-settings-section[data-sec="theme"]');
       if (!section) return;
       try {
-        zuThemeCenterInstance = zuThemeCreateCenter({ root: section, client: zuThemeClient, contract: zuThemeConfigContract(), L: L,
-          statistics: typeof zuThemeSession !== "undefined" && zuThemeSession ? zuThemeSession.statistics : null,
-          diagnostics: function () { return typeof zuThemeSession !== "undefined" && zuThemeSession ? zuThemeSession.status() : null; },
-          isSnowReady: function () { return typeof zuThemeSession !== "undefined" && !!zuThemeSession && zuThemeSession.canSelectSnow(); } });
+        zuThemeCenterInstance = zuThemeCreateCenter({ root: section, client: zuThemeClient, L: L, /* zu-theme-wire */
+          session: typeof zuThemeSession !== "undefined" ? zuThemeSession : null, /* zu-theme-wire */
+          navigate: function (sec) { try { activateSettingsSec(sec); } catch (eNav) { } } }); /* zu-theme-wire */
         zuThemeCenterInstanceClient = zuThemeClient;
         if (!zuThemeCenterInstance.open()) zuThemeCenterStop();
       } catch (e) { zuThemeCenterStop(); }

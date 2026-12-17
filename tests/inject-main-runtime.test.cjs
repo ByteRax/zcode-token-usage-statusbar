@@ -480,10 +480,15 @@ const noteReplies = (wc, id) => wc.pushes.filter((js) => js.includes('"id":"' + 
 const parseReply = (js) => JSON.parse(js.slice(js.indexOf("__zusagePluginResult(") + "__zusagePluginResult(".length, -1));   // 取掉外层的 window.__zusagePluginResult( … )
 
 test("[theme] kernel routes requests and broadcasts only to trusted windows", async t => {
-  const doc = require("../theme-contract.cjs").zuThemeConfigContract().defaults();
+  /* v2 契约（specs/theme-on-demand.md §6.2/§8.1）：快照形状 { ok, snapshot }；apply 走完整候选校验 */
+  const doc = { schemaVersion: 2, revision: 0, activeThemeId: "builtin.native", lock: null, previous: null, runtime: { quality: "adaptive" }, settings: {} };
   const h = harness(t, { themeStore: {
     get: () => ({ ok: true, doc }),
-    apply: async () => ({ ok: true, changed: true, doc: { ...doc, revision: 1 } })
+    apply: async (req) => ({ ok: true, changed: true, doc: { ...doc, revision: doc.revision + 1, runtime: req.candidate.runtime } }),
+    commit: async () => ({ ok: false, error: "unavailable" }),
+    rollback: async () => ({ ok: false, error: "no_previous" }),
+    reset: async () => ({ ok: false, error: "unavailable" }),
+    stats: async () => ({ ok: false, error: "unavailable" }),
   } });
   assert.equal(h.group("theme").state, "ACTIVE");
   const first = h.addWindow(), second = h.addWindow(), outside = h.addWindow(), embedded = h.addWindow(), gone = h.addWindow();
@@ -491,10 +496,11 @@ test("[theme] kernel routes requests and broadcasts only to trusted windows", as
   embedded.getType = () => "webview";
   gone.isDestroyed = () => true;
   first.requests.push({ action: "theme-get", protocol: 1, requestId: "theme-get" });
-  first.requests.push({ action: "theme-apply", protocol: 1, requestId: "theme-set", expectedRevision: 0, candidate: {} });
+  first.requests.push({ action: "theme-apply", protocol: 1, requestId: "theme-set", expectedRevision: 0,
+    candidate: { activeThemeId: "builtin.native", runtime: { quality: "eco" }, settings: {} } });
   await h.api.pollPluginRequests(); await h.flush();
-  assert.equal(parseReply(noteReplies(first, "theme-get")[0]).doc.revision, 0);
-  assert.equal(parseReply(noteReplies(first, "theme-set")[0]).doc.revision, 1);
+  assert.equal(parseReply(noteReplies(first, "theme-get")[0]).snapshot.revision, 0, "snapshot 就是 v2 文档本身");
+  assert.equal(parseReply(noteReplies(first, "theme-set")[0]).snapshot.revision, 1);
   assert.equal(first.themePushes.length, 1);
   assert.equal(second.themePushes.length, 1);
   assert.equal(outside.themePushes.length, 0);
@@ -2919,8 +2925,8 @@ const overlayWindow = (h, { failFirst = false } = {}) => {
   let failNext = failFirst;
   wc.executeJavaScript = async (js) => {
     const text = String(js);
-    /* 记录两类注入事务：核心串（sourceURL 标记）与懒加载的 theme-engine.js 本体
-     * （Theme Engine 2.0 起引擎不再拼进核心串，而是独立事务；尾部 window.RaxThemeEngine 导出是它的指纹）。 */
+    /* 记录注入事务：核心串（sourceURL 标记）；按需主题交付后不再有任何独立引擎串，
+     * 旧指纹（window.RaxThemeEngine = {）保留在匹配里用于断言它不再出现。 */
     if (text.includes("//# sourceURL=zusage-overlay.js") || text.includes("window.RaxThemeEngine = {")) {
       transfers.push(text);
       if (failNext) { failNext = false; throw new Error("injection failed"); }
@@ -2970,39 +2976,31 @@ test("[overlay] a hot reload (reload=true) always transfers, even for a document
   assert.ok(w.transfers[1].includes("__zusageDispose"), "热更带清理前缀");
 });
 
-test("[theme] native cold runs zero engine code; a saved snowtale gets a separate engine transaction after core; an engine change hot-swaps the engine only", async (t) => {
-  const engine = mainRuntime.readRuntimeModule("theme-engine.js"), overlay = mainRuntime.readRuntimeModule("overlay.js");
+test("[theme] 按需交付：能力标记 protocol 2／hostApi 1／channel 真值，native 冷启动零主题执行，域缺席不下发标记", async (t) => {
+  const overlay = mainRuntime.readRuntimeModule("overlay.js");
   const h = harness(t);
-  assert.equal(h.group("theme").state, "ACTIVE");
+  assert.equal(h.group("theme").state, "ACTIVE", "主题域在占位信任根下照常装配（通道未配置≠域停用）");
   const w = overlayWindow(h);
   w.fire("dom-ready"); await h.flush();
-  /* native（缺省配置）：核心串不含引擎全文，引擎零读取零传输（G1/T012：native 冷启动零主题执行）。 */
+  /* native（缺省配置）：核心串只有一串，任何主题包／旧引擎串都不再由冷层交付。 */
   assert.equal(w.transfers.length, 1, "native 冷启动只有核心一串");
-  assert.ok(!w.transfers[0].includes(engine), "native 不传输 theme-engine.js");
   assert.ok(w.transfers[0].includes(overlay), "核心串含 overlay.js 全文");
-  assert.deepEqual(w.wc.stateFrames[w.wc.stateFrames.length - 1].themeEngine, { protocol: 1 }, "主题域在用：状态帧带能力标记");
-  /* 保存 SnowTale 的第二个窗口：核心事务先行（先 ready），引擎作为独立事务随后单独传输。 */
-  const snowDoc = Object.assign(require(path.join(mainRuntime.ROOT, "theme-contract.cjs")).zuThemeConfigContract().defaults(), { activeThemeId: "builtin.snowtale" });
-  const snow = harness(t, { themeStore: { get: () => ({ ok: true, doc: snowDoc }), apply: async () => ({ ok: false, error: "unavailable" }), stats: async () => ({ ok: false, error: "unavailable" }) } });
-  const s = overlayWindow(snow);
-  s.fire("dom-ready"); await snow.flush();
-  assert.equal(s.transfers.length, 2, "SnowTale：核心串之后引擎单独一串");
-  assert.ok(!s.transfers[0].includes(engine), "核心串（先 ready）不含引擎");
-  assert.ok(s.transfers[1].includes(engine), "第二串是 theme-engine.js 全文");
-  assert.ok(!s.transfers[1].includes(overlay), "引擎串不带 overlay（不重复大脚本注入）");
-  /* 引擎 mtime 变化：只对已注入引擎的窗口重执行引擎本体（IIFE 幂等），native 窗口与核心串零动作。 */
-  h.state.mtimes[path.join(RT, "theme-engine.js")] = 9;   // native 窗口：sent 记录为空，整串不重注
-  h.api.hotTickBody(); await h.flush();
-  assert.equal(w.transfers.length, 1, "引擎变更不触发 native 窗口重注入");
-  snow.state.mtimes[path.join(RT, "theme-engine.js")] = 11;
-  snow.api.hotTickBody(); await snow.flush();
-  assert.equal(s.transfers.length, 3, "引擎变更触发引擎单独热换");
-  assert.ok(s.transfers[2].includes(engine), "热换串是引擎本体");
-  assert.ok(!s.transfers[2].includes(overlay), "引擎热换不重注 overlay");
-  /* 主题域缺席：不广告能力；native 配置下引擎依旧零传输。 */
+  assert.ok(!w.transfers[0].includes("window.RaxThemeEngine = {"), "旧引擎串不再出现");
+  assert.deepEqual(w.wc.stateFrames[w.wc.stateFrames.length - 1].themeEngine, { protocol: 2, hostApi: 1, channel: false },
+    "仓库内信任根是占位态：能力标记下发但 channel=false（specs §8.6）");
+  /* 信任文件就绪（形状完整、非占位非 test）：channel 翻真。 */
+  const trusting = harness(t, { themeTrustModule: { schema: 1, channel: "stable", keyId: "k", publicKey: "cHVi",
+    sources: [{ id: "github", redirectHosts: ["objects.githubusercontent.com"],
+      catalog: "https://github.com/example/raxbox-themes/releases/download/themes-catalog/<channel>.json",
+      objects: "https://github.com/example/raxbox-themes/releases/download/themes-objects/<assetName>" }], test: false } });
+  assert.equal(trusting.group("theme").state, "ACTIVE");
+  const tw = overlayWindow(trusting);
+  tw.fire("dom-ready"); await trusting.flush();
+  assert.deepEqual(tw.wc.stateFrames[tw.wc.stateFrames.length - 1].themeEngine, { protocol: 2, hostApi: 1, channel: true },
+    "信任文件就绪：channel=true");
+  /* 主题域缺席：不广告能力，浮层保持零动作。 */
   const missing = harness(t, { domains: { "domain-theme.cjs": null } });
   const m = overlayWindow(missing);
   m.fire("dom-ready"); await missing.flush();
-  assert.equal(m.wc.stateFrames[m.wc.stateFrames.length - 1].themeEngine, undefined, "主题域缺席：不广告能力，浮层保持零动作");
-  assert.ok(!m.transfers[0].includes(engine), "域缺席且 native：引擎零传输");
+  assert.equal(m.wc.stateFrames[m.wc.stateFrames.length - 1].themeEngine, undefined, "主题域缺席：不下发能力标记");
 });

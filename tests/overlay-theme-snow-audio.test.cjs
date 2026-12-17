@@ -4,8 +4,8 @@ const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const fs = require("node:fs");
 const path = require("node:path");
-const sandbox = vm.createContext({});
-vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/overlay/05-theme-snow-audio.js"), "utf8"), sandbox);
+const pack = require("./helpers/theme-pack-load.cjs");
+const sandbox = pack.loadFragments(["12-snow-audio"]);
 
 function fixture(suspended) {
   const counts = { created: 0, closed: 0, played: 0, connected: 0 };

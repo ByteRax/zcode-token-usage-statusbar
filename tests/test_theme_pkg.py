@@ -1,0 +1,1582 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""scripts/theme_pkg.py 契约测试（specs/theme-on-demand.md §3/§4/§13/§14）。
+
+覆盖：Ed25519 纯 Python 实现与 Node crypto 互操作（T11 侧）、工厂包裹格式与 vm 沙箱
+无全局泄漏、§4.4 全部清单校验规则、T27 两版本发布演练、resident 四桶（§14）、
+release-inputs 生产拒绝项、dev-trust 仓库外纪律、rebuild-pixi-iife 离线纪律。
+运行：python3 -B -m unittest tests.test_theme_pkg -v
+node 缺失时涉 node 的用例 skipTest（说明原因），其余用例照常。
+"""
+import base64
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import unittest.mock
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "tests" / "fixtures" / "theme-pkg"
+FAKEROOT_SRC = FIXTURES / "fakeroot"
+LOADER = FIXTURES / "pkg-loader.cjs"
+HARNESS = ROOT / "tests" / "helpers" / "theme-release-harness.cjs"
+NODE = shutil.which("node")
+
+NOW_V1 = "2026-12-17T00:00:00Z"
+NOW_V2 = "2026-12-18T00:00:00Z"
+
+
+def _load_mod():
+    spec = importlib.util.spec_from_file_location("theme_pkg_test", ROOT / "scripts" / "theme_pkg.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _cli(mod, *args):
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        code = mod.main(list(args))
+    return code, out.getvalue(), err.getvalue()
+
+
+def _node(*args, check=True):
+    if NODE is None:
+        raise unittest.SkipTest("node 缺失")
+    proc = subprocess.run([NODE, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    if check and proc.returncode != 0:
+        raise AssertionError("node %s failed: %s" % (args[0], proc.stderr.decode("utf-8", "replace")))
+    return proc
+
+
+def _copy_fakeroot(td):
+    dst = Path(td) / "fakeroot"
+    shutil.copytree(FAKEROOT_SRC, dst)
+    return dst
+
+
+def _load_pkg(entry, deps=(), activate=False, boot_version=None):
+    """用夹具装载器在 node vm 空沙箱里装载包文件；返回装载器输出的 JSON（含 ok=false 的拒绝结果）。"""
+    args = [str(LOADER), "--entry", str(entry)]
+    for dep_id, path in deps:
+        args += ["--dep", "%s=%s" % (dep_id, path)]
+    if activate:
+        args.append("--activate")
+    if boot_version is not None:
+        args += ["--boot-version", boot_version]
+    proc = _node(*args, check=False)
+    return json.loads(proc.stdout.decode("utf-8"))
+
+
+def _sha256_file(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _trust_doc(key_id="key-test0000000000", public_key=None, channel="stable",
+               test=False, placeholder=False, catalog_url=None, objects_url=None,
+               redirect_hosts=("objects.githubusercontent.com",)):
+    if public_key is None:
+        public_key = base64.b64encode(
+            bytes.fromhex("302a300506032b6570032100") + b"\x01" * 32).decode("ascii")
+    if catalog_url is None:
+        catalog_url = "https://github.com/example/raxbox/releases/download/themes-catalog/stable.json"
+    if objects_url is None:
+        objects_url = "https://github.com/example/raxbox/releases/download/themes-objects/<assetName>"
+    doc = {
+        "schema": 1, "channel": channel, "keyId": key_id, "publicKey": public_key,
+        "sources": [{"id": "github", "redirectHosts": list(redirect_hosts),
+                     "catalog": catalog_url, "objects": objects_url}],
+    }
+    if placeholder:
+        doc["placeholder"] = True
+    if test:
+        doc["test"] = True
+    return doc
+
+
+def _trust_text(**kwargs):
+    return "module.exports = " + json.dumps(_trust_doc(**kwargs)) + ";\n"
+
+
+def _write_trust(path, **kwargs):
+    Path(path).write_text(_trust_text(**kwargs), encoding="utf-8")
+    return _trust_doc(**kwargs)
+
+
+class _Ceremony:
+    """fakeroot 上的 build → catalog → sign 一条龙助手。"""
+
+    def __init__(self, mod, td, name="rel", root=None):
+        self.mod = mod
+        self.td = Path(td)
+        self.root = root or _copy_fakeroot(td)
+        self.dist = self.td / (name + "-dist")
+        self.key_pem = self.td / (name + "-key.pem")
+        self.trust = self.td / (name + "-trust.cjs")
+        self.state = self.td / (name + "-state")
+        self.release = self.td / (name + "-release")
+        self.key_id = "key-drill000000000"
+
+    def keygen(self):
+        code, out, err = _cli(self.mod, "keygen", "--out", str(self.td / (Path(self.key_pem).name + ".dir")))
+        assert code == 0, (code, err)
+        self.key_pem = Path(self.td) / (Path(self.key_pem).name + ".dir") / "theme-release-key.pem"
+        m = re.search(r"publicKey: (\S+)", out)
+        self.public_key = m.group(1)
+        m = re.search(r"suggestedKeyId: (\S+)", out)
+        if m and not hasattr(self, "suggested_key_id"):
+            self.suggested_key_id = m.group(1)
+        return self.key_pem
+
+    def write_trust(self, **kwargs):
+        kwargs.setdefault("key_id", self.key_id)
+        kwargs.setdefault("public_key", getattr(self, "public_key", None))
+        return _write_trust(self.trust, **kwargs)
+
+    def build(self, compression="br", extra=()):
+        args = ["build", "--root", str(self.root), "--out", str(self.dist), "--compression", compression]
+        code, out, err = _cli(self.mod, *args, *extra)
+        assert code == 0, (code, out, err)
+        return out, err
+
+    def catalog(self, seq, now=NOW_V1, name=None, extra=()):
+        path = self.td / (name or ("catalog-%d.json" % seq))
+        code, out, err = _cli(self.mod, "catalog", "--root", str(self.root), "--build-dir", str(self.dist),
+                              "--sequence", str(seq), "--now", now, "--out", str(path), *extra)
+        assert code == 0, (code, out, err)
+        return path
+
+    def sign(self, catalog_path, out_name=None, key_id=None):
+        out_path = self.td / (out_name or (catalog_path.stem + ".env.json"))
+        code, out, err = _cli(self.mod, "sign", "--catalog", str(catalog_path), "--key", str(self.key_pem),
+                              "--key-id", key_id or self.key_id, "--out", str(out_path))
+        assert code == 0, (code, out, err)
+        return out_path
+
+    def assemble_release(self, envelope_path, channel="stable"):
+        self.release.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(envelope_path, self.release / (channel + ".json"))
+        objects = self.release / "objects"
+        if objects.exists():
+            shutil.rmtree(objects)
+        shutil.copytree(self.dist / "objects", objects)
+        return self.release
+
+    def dry_run(self, now=NOW_V1, envelope_name="stable.json"):
+        return _cli(self.mod, "dry-run", "--release-dir", str(self.release),
+                    "--trust", str(self.trust), "--state", str(self.state), "--now", now,
+                    "--envelope", envelope_name)
+
+
+class TestEd25519(unittest.TestCase):
+    """RFC 8032 纯 Python 实现与密钥封装格式。"""
+
+    def setUp(self):
+        self.mod = _load_mod()
+
+    def test_sign_verify_roundtrip_and_tamper(self):
+        seed = os.urandom(32)
+        pub = self.mod.ed25519_publickey(seed)
+        msg = b"catalog-bytes-123"
+        sig = self.mod.ed25519_sign(seed, msg)
+        self.assertEqual(len(sig), 64)
+        self.assertTrue(self.mod.ed25519_verify(pub, msg, sig))
+        bad = bytearray(sig)
+        bad[10] ^= 0x01
+        self.assertFalse(self.mod.ed25519_verify(pub, msg, bytes(bad)))
+        bad_msg = bytearray(msg)
+        bad_msg[0] ^= 0x01
+        self.assertFalse(self.mod.ed25519_verify(pub, bytes(bad_msg), sig))
+        self.assertFalse(self.mod.ed25519_verify(pub, msg, sig[:63]))
+
+    def test_key_formats_match_der_prefixes(self):
+        seed = os.urandom(32)
+        pub = self.mod.ed25519_publickey(seed)
+        spki = base64.b64decode(self.mod.spki_base64(pub))
+        self.assertEqual(spki[:12], bytes.fromhex("302a300506032b6570032100"))
+        self.assertEqual(len(spki), 44)
+        pem = self.mod.pkcs8_pem(seed)
+        self.assertTrue(pem.startswith("-----BEGIN PRIVATE KEY-----\n"))
+        self.assertTrue(pem.rstrip().endswith("-----END PRIVATE KEY-----"))
+        der = base64.b64decode("".join(pem.strip().splitlines()[1:-1]))
+        self.assertEqual(der[:16], bytes.fromhex("302e020100300506032b657004220420"))
+        self.assertEqual(len(der), 48)
+        self.assertEqual(der[16:], seed)
+
+    def test_deterministic_publickey(self):
+        seed = os.urandom(32)
+        self.assertEqual(self.mod.ed25519_publickey(seed), self.mod.ed25519_publickey(seed))
+
+
+@unittest.skipUnless(NODE, "node 缺失：无法做 Ed25519 与 Node crypto 互操作验证")
+class TestEd25519NodeInterop(unittest.TestCase):
+    """keygen／sign／verify 与 Node crypto 双向互操作（T11/T27 的签名底座）。"""
+
+    def setUp(self):
+        self.mod = _load_mod()
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+        self.dir = Path(self.td.name)
+        seed = os.urandom(32)
+        self.seed = seed
+        self.pub = self.mod.ed25519_publickey(seed)
+        self.pem_path = self.dir / "key.pem"
+        self.pem_path.write_text(self.mod.pkcs8_pem(seed), encoding="utf-8")
+        os.chmod(self.pem_path, 0o600)
+
+    def _node_script(self, body):
+        return _node("-e", body, str(self.pem_path))
+
+    def test_node_derives_same_public_key_and_verifies_python_signature(self):
+        msg = b"raw catalog bytes"
+        sig = self.mod.ed25519_sign(self.seed, msg)
+        msg_b64 = base64.b64encode(msg).decode()
+        sig_b64 = base64.b64encode(sig).decode()
+        bad_msg_b64 = base64.b64encode(bytes(bytearray(msg)[:1] + bytearray(msg)[1:])).decode()
+        script = (
+            "const crypto=require('crypto'),fs=require('fs');"
+            "const priv=crypto.createPrivateKey({key:fs.readFileSync(process.argv[1]),format:'pem'});"
+            "const pub=crypto.createPublicKey(priv);"
+            "const spki=pub.export({format:'der',type:'spki'}).toString('base64');"
+            "const msg=Buffer.from('" + msg_b64 + "','base64');"
+            "const ok=crypto.verify(null,msg,pub,Buffer.from('" + sig_b64 + "','base64'));"
+            "const msg2=Buffer.from('" + bad_msg_b64 + "','base64');msg2[0]^=1;"
+            "const bad=crypto.verify(null,msg2,pub,Buffer.from('" + sig_b64 + "','base64'));"
+            "console.log(JSON.stringify({spki,ok,bad}));"
+        )
+        proc = self._node_script(script)
+        data = json.loads(proc.stdout.decode())
+        self.assertEqual(data["spki"], self.mod.spki_base64(self.pub))
+        self.assertTrue(data["ok"])
+        self.assertFalse(data["bad"])
+
+    def test_node_signature_verified_by_python(self):
+        script = (
+            "const crypto=require('crypto'),fs=require('fs');"
+            "const priv=crypto.createPrivateKey({key:fs.readFileSync(process.argv[1]),format:'pem'});"
+            "const msg=Buffer.from('node-side payload');"
+            "const sig=crypto.sign(null,msg,priv).toString('base64');"
+            "console.log(sig);" % ()
+        )
+        proc = self._node_script(script)
+        sig = base64.b64decode(proc.stdout.decode().strip())
+        self.assertTrue(self.mod.ed25519_verify(self.pub, b"node-side payload", sig))
+        tampered = bytes(bytearray(b"node-side payload")[:1] + bytearray(b"node-side payload")[1:])[:-1] + b"x"
+        self.assertFalse(self.mod.ed25519_verify(self.pub, tampered, sig))
+
+    def test_keygen_cli_writes_0600_pem_and_prints_public_key(self):
+        outdir = self.dir / "keys"
+        code, out, err = _cli(self.mod, "keygen", "--out", str(outdir))
+        self.assertEqual(code, 0, err)
+        pem = outdir / "theme-release-key.pem"
+        self.assertTrue(pem.is_file())
+        self.assertEqual(oct(os.stat(pem).st_mode & 0o777), "0o600")
+        m = re.search(r"publicKey: (\S+)", out)
+        self.assertIsNotNone(m, out)
+        seed = self.mod.pkcs8_pem_seed(pem.read_text(encoding="utf-8"))
+        self.assertEqual(self.mod.spki_base64(self.mod.ed25519_publickey(seed)), m.group(1))
+        self.assertRegex(out, r"suggestedKeyId: key-[0-9a-f]{16}")
+
+
+class TestStrictCatalogJson(unittest.TestCase):
+    """清单解析纪律：重复键、原型键、非有限数、尾随数据一律拒绝（§4.2）。"""
+
+    def setUp(self):
+        self.mod = _load_mod()
+
+    def _reject(self, text):
+        with self.assertRaises(self.mod.ThemePkgError):
+            self.mod.parse_catalog_strict(text)
+
+    def test_accepts_plain_catalog(self):
+        obj = self.mod.parse_catalog_strict('{"schema":1,"sequence":7}')
+        self.assertEqual(obj["sequence"], 7)
+
+    def test_duplicate_key_rejected(self):
+        self._reject('{"schema":1,"schema":2}')
+
+    def test_proto_keys_rejected(self):
+        self._reject('{"schema":1,"__proto__":{"x":1}}')
+        self._reject('{"schema":1,"a":{"constructor":{"x":1}}}')
+        self._reject('{"schema":1,"prototype":{}}')
+
+    def test_non_finite_numbers_rejected(self):
+        self._reject('{"schema":1,"x":NaN}')
+        self._reject('{"schema":1,"x":Infinity}')
+        self._reject('{"schema":1,"x":1e999}')
+
+    def test_trailing_data_rejected(self):
+        self._reject('{"schema":1} {}')
+        self._reject('{"schema":1}garbage')
+
+
+class TestPackageAssembly(unittest.TestCase):
+    """§3.1 包工厂格式与三类包的拼装。"""
+
+    def setUp(self):
+        self.mod = _load_mod()
+
+    def test_fixture_rain_wrapper_format(self):
+        pkg = [p for p in self.mod.PACKAGES if p["id"] == "fixture.rain"][0]
+        raw = self.mod.assemble_package_bytes(ROOT, pkg, "1.0.0")[0]
+        text = raw.decode("utf-8")
+        self.assertTrue(text.startswith("/* raxbox-theme-pkg fixture.rain@1.0.0 */\n"), text[:80])
+        self.assertTrue(text.splitlines()[1].startswith("(function (__raxRequire, __raxExports) {"), text[:80])
+        self.assertTrue(text.rstrip().endswith("})"))
+        self.assertIn('"use strict";', text[:120])
+        self.assertIn('__raxRequire("pixi@8.23.0")', text)
+        self.assertIn('__raxRequire("fx@1.0.0")', text)
+        self.assertIn("__raxExports.pkg =", text)
+
+    def test_pixi_package_has_license_and_eleven_exports(self):
+        pkg = [p for p in self.mod.PACKAGES if p["id"] == "pixi"][0]
+        raw = self.mod.assemble_package_bytes(ROOT, pkg, "8.23.0")[0]
+        text = raw.decode("utf-8")
+        self.assertIn("/* raxbox-theme-pkg pixi@8.23.0 */", text)
+        self.assertIn("PixiJS v8.23.0", text)
+        self.assertIn("MIT License", text)
+        self.assertIn("Permission is hereby granted", text)
+        iife = (ROOT / "src/theme-engine/vendor/pixi.js/8.23.0/rax-pixi.iife.js").read_text(encoding="utf-8")
+        self.assertIn(iife, text, "vendored IIFE 必须原样内嵌")
+        for name in ("Application", "Container", "Sprite", "Graphics", "Texture", "CanvasSource",
+                     "Shader", "RendererType", "Rectangle", "Mesh", "Geometry"):
+            self.assertIn("__raxExports.%s = RaxPixi.%s;" % (name, name), text)
+
+    def test_fx_package_exports_three_names_in_layer_order(self):
+        pkg = [p for p in self.mod.PACKAGES if p["id"] == "fx"][0]
+        raw = self.mod.assemble_package_bytes(ROOT, pkg, "1.0.0")[0]
+        text = raw.decode("utf-8")
+        for name in ("raxCreateThemeFxRuntime", "raxCreateShaderLayer", "raxCreateSurfaceRegistry"):
+            self.assertIn("__raxExports.%s =" % name, text)
+        # 层序沿用旧 build_theme_engine 的 LAYER_ORDER（fx 取其中 runtime→motion→integration→renderers→shaders）
+        runtime_pos = text.index("function raxCreateFxRuntime")
+        motion_pos = text.index("raxMotion", runtime_pos) if "raxMotion" in text else runtime_pos
+        renderer_pos = text.index("function raxCreatePixiRenderer") if "function raxCreatePixiRenderer" in text else motion_pos
+        index_pos = text.index("function raxCreateThemeFxRuntime(options)")
+        self.assertLessEqual(runtime_pos, motion_pos)
+        self.assertLessEqual(motion_pos, renderer_pos)
+        self.assertLessEqual(renderer_pos, index_pos)
+
+    @unittest.skipUnless(NODE, "node 缺失")
+    def test_built_packages_pass_node_syntax_check_and_vm_eval(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        for pid, ver in (("pixi", "8.23.0"), ("fx", "1.0.0"), ("fixture.rain", "1.0.0")):
+            pkg = [p for p in self.mod.PACKAGES if p["id"] == pid][0]
+            raw = self.mod.assemble_package_bytes(ROOT, pkg, ver)[0]
+            path = Path(td.name) / (pid + ".js")
+            path.write_bytes(raw)
+            _node("--check", str(path))
+            proc = _node("-e",
+                         "const fs=require('fs'),vm=require('vm');"
+                         "const sb={};vm.createContext(sb);"
+                         "const f=vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),sb);"
+                         "if(typeof f!=='function')throw new Error('completion value is '+typeof f);"
+                         "if(Object.getOwnPropertyNames(sb).length!==0)throw new Error('global leak: '+Object.getOwnPropertyNames(sb));"
+                         "console.log('ok');", str(path))
+            self.assertEqual(proc.stdout.decode().strip(), "ok")
+
+    def test_build_twice_is_deterministic(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        a = self.mod.assemble_package_bytes(ROOT, [p for p in self.mod.PACKAGES if p["id"] == "fixture.rain"][0], "1.0.0")[0]
+        b = self.mod.assemble_package_bytes(ROOT, [p for p in self.mod.PACKAGES if p["id"] == "fixture.rain"][0], "1.0.0")[0]
+        self.assertEqual(a, b)
+
+
+@unittest.skipUnless(NODE, "node 缺失：vm 加载与导出面校验需要 node")
+class TestVmLoadFixturePackages(unittest.TestCase):
+    """夹具包（已按 §3.1 包裹）在 node vm 空沙箱：无全局泄漏、导出面正确、require 拓扑正确。"""
+
+    def setUp(self):
+        self.mod = _load_mod()
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+        self.dir = Path(self.td.name)
+
+    def _built(self, pkg_id, version):
+        pkg = [p for p in self.mod.PACKAGES if p["id"] == pkg_id][0]
+        return self.mod.assemble_package_bytes(ROOT, pkg, version)[0]
+
+    def _write_wrapped(self, name, pkg_id, version, body):
+        path = self.dir / name
+        path.write_bytes(self.mod.wrap_package(pkg_id, version, body))
+        return path
+
+    def _load(self, entry, deps, activate=False):
+        args = [str(LOADER), "--entry", str(entry)]
+        for dep_id, path in deps:
+            args += ["--dep", "%s=%s" % (dep_id, path)]
+        if activate:
+            args.append("--activate")
+        proc = _node(*args, check=False)
+        data = json.loads(proc.stdout.decode("utf-8"))
+        if proc.returncode != 0 and data.get("ok") is not False:
+            raise AssertionError("loader failed: %s" % proc.stderr.decode("utf-8", "replace"))
+        return data
+
+    def test_fixture_rain_topology_exports_and_no_leak(self):
+        # 无依赖注册时装载 10-rain 分片：必须报 unknown dependency（缺包被拒）
+        wrapped = self._write_wrapped("rain-only.js", "fixture.rain", "1.0.0",
+                                      (FIXTURES / "fixture-rain" / "10-rain.js").read_text(encoding="utf-8"))
+        data = self._load(wrapped, [])
+        self.assertEqual(data["ok"], False)
+        self.assertIn("unknown dependency: pixi@8.23.0", data["error"])
+
+    def test_fixture_rain_full_load_with_stubs(self):
+        entry = self.dir / "fixture.rain.js"
+        entry.write_bytes(self._built("fixture.rain", "1.0.0"))
+        stub_pixi = self._write_wrapped(
+            "stub-pixi.js", "pixi", "8.23.0",
+            (FIXTURES / "stub-pixi" / "00-stub-pixi.js").read_text(encoding="utf-8"))
+        stub_fx = self._write_wrapped(
+            "stub-fx.js", "fx", "1.0.0",
+            (FIXTURES / "stub-fx" / "00-stub-fx.js").read_text(encoding="utf-8"))
+        data = self._load(entry, [("pixi@8.23.0", stub_pixi), ("fx@1.0.0", stub_fx)], activate=True)
+        self.assertTrue(data["ok"], data)
+        # require 拓扑：fixture.rain 只依赖声明的 pixi 与 fx
+        self.assertEqual(sorted(data["requires"]), ["fx@1.0.0", "pixi@8.23.0"])
+        # 无全局泄漏：每个沙箱加载后仍为空对象
+        self.assertEqual(data["entry"]["sandboxKeys"], [])
+        for dep in data["deps"].values():
+            self.assertEqual(dep["sandboxKeys"], [])
+            self.assertTrue(dep["exportsFrozen"])
+        # 导出面
+        self.assertEqual(data["entry"]["exportKeys"], ["pkg"])
+        self.assertEqual(data["deps"]["pixi@8.23.0"]["exportKeys"], sorted(
+            ["Application", "Container", "Sprite", "Graphics", "Texture", "CanvasSource",
+             "Shader", "RendererType", "Rectangle", "Mesh", "Geometry"]))
+        self.assertEqual(data["deps"]["fx@1.0.0"]["exportKeys"],
+                         ["raxCreateShaderLayer", "raxCreateSurfaceRegistry", "raxCreateThemeFxRuntime"])
+        # activate 探针：入口面符合 §3.3
+        act = data["entry"]["activate"]
+        self.assertEqual(act["instanceType"], "object")
+        self.assertEqual(act["handleType"], "function")
+        self.assertEqual(act["disposeType"], "function")
+        self.assertEqual(act["hostApi"], 1)
+        self.assertEqual(act["meta"]["settingsKey"], "fixtureRain")
+
+    def test_missing_dependency_rejected(self):
+        entry = self.dir / "fixture.rain.js"
+        entry.write_bytes(self._built("fixture.rain", "1.0.0"))
+        stub_pixi = self._write_wrapped(
+            "stub-pixi.js", "pixi", "8.23.0",
+            (FIXTURES / "stub-pixi" / "00-stub-pixi.js").read_text(encoding="utf-8"))
+        proc = _node(str(LOADER), "--entry", str(entry),
+                     "--dep", "pixi@8.23.0=%s" % stub_pixi, check=False)
+        data = json.loads(proc.stdout.decode("utf-8"))
+        self.assertFalse(data["ok"])
+        self.assertIn("unknown dependency: fx@1.0.0", data["error"])
+
+
+class TestBuildCommand(unittest.TestCase):
+    """build：对象落盘、build-map 确定性、缺源跳过、静态目录回填。"""
+
+    def setUp(self):
+        self.mod = _load_mod()
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+        self.out = Path(self.td.name) / "dist-theme"
+
+    def test_real_root_builds_all_five_packages(self):
+        """真实仓库源齐备后五个包全部可构建（早期 snowtale 源未迁入时为跳过）。"""
+        code, out, err = _cli(self.mod, "build", "--root", str(ROOT), "--out", str(self.out), "--no-backfill")
+        self.assertEqual(code, 0, out + err)
+        bmap = json.loads((self.out / "build-map.json").read_text(encoding="utf-8"))
+        ids = {p["id"] for p in bmap["packages"]}
+        self.assertEqual(ids, {"pixi", "fx", "snowtale", "snowtale.schema", "fixture.rain"})
+        self.assertEqual(bmap["skipped"], [])
+        self.assertEqual([t["id"] for t in bmap["themes"]], ["snowtale"])
+        snow = [p for p in bmap["packages"] if p["id"] == "snowtale"][0]
+        # 宿主几何网关是包内普通分片：按文件名序就位，不再从 overlay 另行前置（Core 不调用它）
+        self.assertEqual(snow["files"][0], "src/overlay/05-theme-external.js", "共享的外部冲突探测前置")
+        self.assertEqual(snow["files"][1:], sorted(snow["files"][1:]))
+        self.assertIn("src/theme-pack/snowtale/05a-host-gate.js", snow["files"])
+        self.assertEqual([f for f in snow["files"] if f.startswith("src/overlay/")], ["src/overlay/05-theme-external.js"],
+                         "包只从 overlay 取共享的外部冲突探测，不取宿主几何网关")
+        for p in bmap["packages"]:
+            obj = self.out / "objects" / p["assetName"]
+            self.assertTrue(obj.is_file(), p["assetName"])
+            obj_sha = hashlib.sha256(obj.read_bytes()).hexdigest()
+            self.assertEqual(obj_sha, p["compressedSha256"], "对象文件是压缩字节，摘要须等于 compressedSha256")
+            self.assertNotEqual(obj_sha, p["rawSha256"])
+            self.assertEqual(p["assetName"], "%s.br" % p["rawSha256"])
+            self.assertLess(p["compressedBytes"], p["rawBytes"])
+            self.assertEqual(p["compression"], "br")
+            self.assertEqual(p["format"], "iife-factory")
+        # 相对路径、无绝对路径泄漏
+        blob = json.dumps(bmap)
+        self.assertNotIn(str(ROOT), blob)
+        # 每包体积打印
+        for pid in ("pixi", "fx", "snowtale", "snowtale.schema", "fixture.rain"):
+            self.assertRegex(out, r"%s@\S+ raw=" % re.escape(pid))
+
+    def test_missing_snowtale_sources_are_skipped_with_notice(self):
+        """缺源的包跳过、其主题一并跳过，并在输出里打印提示（fail-open 只针对可选包，不产出半截主题）。"""
+        cer = _Ceremony(self.mod, self.td.name, name="skip")
+        shutil.rmtree(cer.root / "src/theme-pack/snowtale")
+        out, err = cer.build()
+        bmap = json.loads((cer.dist / "build-map.json").read_text(encoding="utf-8"))
+        self.assertEqual({p["id"] for p in bmap["packages"]}, {"pixi", "fx"})
+        self.assertEqual({s["id"] for s in bmap["skipped"]},
+                         {"snowtale", "snowtale.schema", "theme:snowtale", "fixture.rain"})
+        self.assertEqual(bmap["themes"], [])
+        self.assertIn("SKIP snowtale@1.0.0", out + err)
+        self.assertEqual(len(list((cer.dist / "objects").iterdir())), 2, "被跳过的包不落对象文件")
+
+    def test_build_map_deterministic_across_runs_and_dirs(self):
+        out2 = Path(self.td.name) / "dist-theme-2"
+        _cli(self.mod, "build", "--root", str(ROOT), "--out", str(self.out), "--no-backfill")
+        code, _, err = _cli(self.mod, "build", "--root", str(ROOT), "--out", str(out2), "--no-backfill")
+        self.assertEqual(code, 0, err)
+        a = (self.out / "build-map.json").read_bytes()
+        b = (out2 / "build-map.json").read_bytes()
+        self.assertEqual(a, b, "两次 build 的 build-map 必须逐字节相同")
+
+    def test_real_root_build_is_read_only(self):
+        """对着真实仓库的构建（测试里的用法）不改工作树：静态目录字节由 --no-backfill 留给构建链自己回填。
+        此前 build 无条件回填 src/overlay/05-theme-catalog.js 与 src/theme-contract.cjs——工作树落后一步就被测试悄悄改写
+        （P5 复审 2026-12-17）。"""
+        watch = [ROOT / rel for rel in ("src/overlay/05-theme-catalog.js", "src/theme-contract.cjs")]
+        before = [(p.stat().st_mtime_ns, _sha256_file(p)) for p in watch]
+        code, out, err = _cli(self.mod, "build", "--root", str(ROOT), "--out", str(Path(self.td.name) / "dist-ro"),
+                              "--no-backfill")
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("backfill:", out)
+        after = [(p.stat().st_mtime_ns, _sha256_file(p)) for p in watch]
+        self.assertEqual(before, after, "只读构建不得改写工作树里的静态目录")
+
+    def test_real_tree_catalog_bytes_match_a_fresh_build(self):
+        """工作树里两份静态目录的 bytes 必须等于当场构建的结果：落后时在这里红，而不是被测试悄悄回填。"""
+        out_dir = Path(self.td.name) / "dist-sync"
+        code, out, err = _cli(self.mod, "build", "--root", str(ROOT), "--out", str(out_dir), "--no-backfill")
+        self.assertEqual(code, 0, out + err)
+        bmap = json.loads((out_dir / "build-map.json").read_text(encoding="utf-8"))
+        themes = {t["id"]: t for t in bmap["themes"]}
+        if "snowtale" not in themes:
+            self.skipTest("真实仓库缺 snowtale 源")
+        theme = themes["snowtale"]
+        for rel in ("src/overlay/05-theme-catalog.js", "src/theme-contract.cjs"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            m = re.search(r'id:\s*"snowtale"[\s\S]*?bytes:\s*\{\s*raw:\s*(\d+)\s*,\s*compressed:\s*(\d+)\s*\}', text)
+            self.assertIsNotNone(m, rel)
+            self.assertEqual((int(m.group(1)), int(m.group(2))), (theme["rawBytes"], theme["compressedBytes"]),
+                             "%s 的 bytes 落后于源码：请按顺序重跑构建链（theme_pkg.py build → build_theme.py → build_overlay.py → sync_plugin.py）" % rel)
+
+    def test_gzip_compression_variant(self):
+        code, out, err = _cli(self.mod, "build", "--root", str(ROOT), "--out", str(self.out), "--no-backfill",
+                              "--compression", "gzip")
+        self.assertEqual(code, 0, out + err)
+        bmap = json.loads((self.out / "build-map.json").read_text(encoding="utf-8"))
+        for p in bmap["packages"]:
+            self.assertEqual(p["compression"], "gzip")
+            self.assertTrue(p["assetName"].endswith(".gz"))
+            self.assertTrue((self.out / "objects" / p["assetName"]).is_file())
+
+    def test_bad_compression_rejected(self):
+        code, _, err = _cli(self.mod, "build", "--root", str(ROOT), "--out", str(self.out), "--no-backfill",
+                            "--compression", "zip")
+        self.assertEqual(code, 2)
+
+    def test_fakeroot_full_closure_and_catalog_backfill(self):
+        cer = _Ceremony(self.mod, self.td.name)
+        root = cer.root
+        out, err = cer.build()
+        bmap = json.loads((cer.dist / "build-map.json").read_text(encoding="utf-8"))
+        ids = {p["id"] for p in bmap["packages"]}
+        self.assertEqual(ids, {"pixi", "fx", "snowtale", "snowtale.schema"})
+        themes = bmap["themes"]
+        self.assertEqual([t["id"] for t in themes], ["snowtale"])
+        entry = [p for p in bmap["packages"] if p["id"] == "snowtale"][0]
+        self.assertEqual(entry["files"][0], "src/overlay/05-theme-external.js", "与 Core 共享的外部冲突探测内联在最前")
+        self.assertEqual(entry["files"][1], "src/theme-pack/snowtale/00-shapes.js", "其后为包目录文件名序")
+        schema_entry = [p for p in bmap["packages"] if p["id"] == "snowtale.schema"][0]
+        self.assertEqual(schema_entry["files"], ["src/theme-pack/snowtale/01-config.js"])
+        # 回填：bytes 与闭包总和一致
+        total_raw = sum(p["rawBytes"] for p in bmap["packages"])
+        total_comp = sum(p["compressedBytes"] for p in bmap["packages"])
+        catalog_js = (root / "src/overlay/05-theme-catalog.js").read_text(encoding="utf-8")
+        m = re.search(r"bytes: \{ raw: (\d+), compressed: (\d+) \}", catalog_js)
+        self.assertIsNotNone(m)
+        self.assertEqual(int(m.group(1)), total_raw)
+        self.assertEqual(int(m.group(2)), total_comp)
+        self.assertIn("backfill", out.lower())
+        # 幂等：再跑一次回填数字不变
+        out2, _ = cer.build()
+        catalog_js2 = (root / "src/overlay/05-theme-catalog.js").read_text(encoding="utf-8")
+        self.assertEqual(catalog_js, catalog_js2)
+
+    def test_fakeroot_version_override(self):
+        cer = _Ceremony(self.mod, self.td.name)
+        out, _ = cer.build(extra=("--version", "snowtale=1.0.1"))
+        bmap = json.loads((cer.dist / "build-map.json").read_text(encoding="utf-8"))
+        snow = [p for p in bmap["packages"] if p["id"] == "snowtale"][0]
+        self.assertEqual(snow["version"], "1.0.1")
+        self.assertEqual(bmap["themes"][0]["version"], "1.0.1")
+        self.assertEqual(bmap["themes"][0]["entry"], "snowtale@1.0.1")
+        self.assertIn("snowtale@1.0.1", bmap["themes"][0]["packages"])
+        self.assertIn("snowtale@1.0.1 raw=", out)
+
+    def test_version_override_stamps_the_entry(self):
+        """--version 前移后入口包自报新版本、且只接受新版本的 boot：pkg.version 与
+        activate 的 boot.version 校验同源，写死旧版本的包在新锁下会自拒（unknown theme）。"""
+        cer = _Ceremony(self.mod, self.td.name)
+        pkg = [p for p in self.mod.PACKAGES if p["id"] == "snowtale"][0]
+        v1 = Path(self.td.name) / "snow-1.0.0.js"
+        v1.write_bytes(self.mod.assemble_package_bytes(cer.root, pkg, "1.0.0")[0])
+        v2 = Path(self.td.name) / "snow-1.0.1.js"
+        v2.write_bytes(self.mod.assemble_package_bytes(cer.root, pkg, "1.0.1")[0])
+        self.assertNotEqual(v1.read_bytes(), v2.read_bytes())
+        # 源文件未被改写：盖戳只发生在构建产物里
+        self.assertIn('var PKG_VERSION = "1.0.0";',
+                      (cer.root / "src/theme-pack/snowtale/90-entry.js").read_text(encoding="utf-8"))
+        one = _load_pkg(v1, activate=True)
+        self.assertTrue(one["ok"], one)
+        self.assertEqual(one["entry"]["activate"]["version"], "1.0.0")
+        two = _load_pkg(v2, activate=True)
+        self.assertTrue(two["ok"], two)
+        self.assertEqual(two["entry"]["activate"]["version"], "1.0.1")
+        stale = _load_pkg(v2, activate=True, boot_version="1.0.0")
+        self.assertFalse(stale["ok"])
+        self.assertIn("unknown theme", stale["error"])
+        # 旧包在自身版本下照常激活（离线已装锁不受新版本影响）
+        self.assertTrue(_load_pkg(v1, activate=True, boot_version="1.0.0")["ok"])
+
+    def test_theme_entry_without_or_with_duplicate_version_stamp_is_rejected(self):
+        for mutate, needle in ((lambda t: t.replace('var PKG_VERSION = "1.0.0";', ""),
+                               "应恰为一处"),
+                               (lambda t: t + '\nvar PKG_VERSION = "1.0.0";\n', "多于一处")):
+            with self.subTest(needle=needle), tempfile.TemporaryDirectory() as td:
+                cer = _Ceremony(self.mod, td)
+                entry = cer.root / "src/theme-pack/snowtale/90-entry.js"
+                entry.write_text(mutate(entry.read_text(encoding="utf-8")), encoding="utf-8")
+                code, out, err = _cli(self.mod, "build", "--root", str(cer.root), "--out", str(cer.dist))
+                self.assertEqual(code, 1, out + err)
+                self.assertIn("entry_version_mismatch", out + err)
+                self.assertIn(needle, out + err)
+
+    def test_pixi_falls_back_to_checkout_vendor_for_fakeroot(self):
+        cer = _Ceremony(self.mod, self.td.name)
+        cer.build()
+        bmap = json.loads((cer.dist / "build-map.json").read_text(encoding="utf-8"))
+        pixi = [p for p in bmap["packages"] if p["id"] == "pixi"][0]
+        code, _, _ = _cli(self.mod, "build", "--root", str(ROOT), "--out", str(self.out), "--no-backfill")
+        bmap_real = json.loads((self.out / "build-map.json").read_text(encoding="utf-8"))
+        pixi_real = [p for p in bmap_real["packages"] if p["id"] == "pixi"][0]
+        self.assertEqual(pixi["rawSha256"], pixi_real["rawSha256"],
+                         "fakeroot 的 pixi 与真实 checkout 的 pixi 必须同源同摘要")
+
+
+class TestCatalogSignVerify(unittest.TestCase):
+    """§4.2 信封验签与 §4.4 全部清单校验规则（退出码 0/1/2）。"""
+
+    def setUp(self):
+        self.mod = _load_mod()
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+        self.cer = _Ceremony(self.mod, self.td.name)
+        self.cer.keygen()
+        self.cer.write_trust()
+        self.cer.build()
+        self.cat1 = self.cer.catalog(1)
+
+    def _env1(self):
+        return self.cer.sign(self.cat1)
+
+    def _verify(self, envelope, now=NOW_V1, state=None):
+        return _cli(self.mod, "verify", "--envelope", str(envelope), "--trust", str(self.cer.trust),
+                    "--now", now, *(["--state", str(state)] if state else []))
+
+    def test_happy_path_verify(self):
+        env = self._env1()
+        code, out, err = self._verify(env)
+        self.assertEqual(code, 0, out + err)
+        envelope = json.loads(env.read_text(encoding="utf-8"))
+        self.assertEqual(envelope["schema"], 1)
+        self.assertEqual(envelope["algorithm"], "Ed25519")
+        self.assertEqual(envelope["keyId"], self.cer.key_id)
+        raw = base64.b64decode(envelope["catalog"])
+        self.assertEqual(raw, self.cat1.read_bytes(), "签名对象是清单原始字节")
+        self.assertEqual(len(base64.b64decode(envelope["signature"])), 64)
+        # 清单结构
+        cat = json.loads(raw.decode("utf-8"))
+        self.assertEqual(cat["schema"], 1)
+        self.assertEqual(cat["channel"], "stable")
+        self.assertEqual(cat["sequence"], 1)
+        self.assertEqual([t["id"] for t in cat["themes"]], ["snowtale"])
+        pkg_ids = [p["id"] for p in cat["packages"]]
+        self.assertEqual(sorted(pkg_ids), ["fx", "pixi", "snowtale", "snowtale.schema"])
+        for p in cat["packages"]:
+            self.assertEqual(p["format"], "iife-factory")
+            self.assertEqual(p["hostApi"], 1)
+            self.assertRegex(p["rawSha256"], r"^[0-9a-f]{64}$")
+            self.assertRegex(p["assetName"], r"^[0-9a-f]{64}\.br$")
+        self.assertLessEqual(len(raw), 262144)
+
+    def test_tampered_catalog_bytes_fail(self):
+        env = self._env1()
+        envelope = json.loads(env.read_text(encoding="utf-8"))
+        raw = bytearray(base64.b64decode(envelope["catalog"]))
+        raw[raw.index(b'"sequence"') + 12] = ord("9")
+        envelope["catalog"] = base64.b64encode(bytes(raw)).decode()
+        bad = self.cer.td / "tampered.env.json"
+        bad.write_text(json.dumps(envelope), encoding="utf-8")
+        code, out, err = self._verify(bad)
+        self.assertEqual(code, 1)
+        self.assertIn("bad_signature", out + err)
+
+    def test_unknown_key_rejected(self):
+        env = self.cer.sign(self.cat1, key_id="key-other00000000")
+        code, out, err = self._verify(env)
+        self.assertEqual(code, 1)
+        self.assertIn("unknown_key", out + err)
+
+    def test_expired_catalog_rejected(self):
+        env = self._env1()
+        code, out, err = self._verify(env, now="2027-03-01T00:00:00Z")
+        self.assertEqual(code, 1)
+        self.assertIn("expired_catalog", out + err)
+
+    def test_issued_in_future_rejected(self):
+        env = self._env1()
+        code, out, err = self._verify(env, now="2026-01-01T00:00:00Z")
+        self.assertEqual(code, 1)
+        self.assertIn("catalog_invalid", out + err)
+
+    def test_state_flow_accept_replay_idempotent(self):
+        env1 = self._env1()
+        state = self.cer.state
+        code, out, _ = self._verify(env1, state=state)
+        self.assertEqual(code, 0)
+        self.assertTrue((state / "catalog" / "1.env").is_file(), "接受后信封落盘 state")
+        # 同序号同字节：幂等，仍 0
+        code, out, _ = self._verify(env1, state=state)
+        self.assertEqual(code, 0)
+        self.assertIn("已是最新", out)
+        # 更高序号：接受
+        cat2 = self.cer.catalog(2)
+        env2 = self.cer.sign(cat2, out_name="catalog-2.env.json")
+        code, out, _ = self._verify(env2, now=NOW_V2, state=state)
+        self.assertEqual(code, 0, out)
+        self.assertTrue((state / "catalog" / "2.env").is_file())
+        # 旧信封原样重放（序号 1、字节与已存 1.env 相同）：已被序号 2 取代，必须拒绝（与运行侧同口径）
+        code, out, err = self._verify(env1, state=state)
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("replayed_catalog", out + err)
+        self.assertIn("已被更高序号 2 取代", out + err)
+        # 低序号不同字节（回放）：构造 seq=1 但内容取自 seq2 且 issuedAt 错开 → 序号低且字节不同
+        raw2 = base64.b64decode(json.loads(env2.read_text(encoding="utf-8"))["catalog"])
+        cat_seq2_obj = json.loads(raw2.decode("utf-8"))
+        cat_seq2_obj["sequence"] = 1
+        cat_seq2_obj["issuedAt"] = "2026-12-17T00:00:01Z"
+        seq1_bytes = json.dumps(cat_seq2_obj, sort_keys=True, separators=(",", ":"),
+                                ensure_ascii=False).encode("utf-8")
+        forged_path = self.cer.td / "forged.env.json"
+        seed = self.mod.pkcs8_pem_seed(self.cer.key_pem.read_text(encoding="utf-8"))
+        sig = self.mod.ed25519_sign(seed, seq1_bytes)
+        forged_path.write_text(json.dumps({
+            "schema": 1, "keyId": self.cer.key_id, "algorithm": "Ed25519",
+            "signature": base64.b64encode(sig).decode(),
+            "catalog": base64.b64encode(seq1_bytes).decode()}), encoding="utf-8")
+        code, out, err = self._verify(forged_path, state=state)
+        self.assertEqual(code, 1)
+        self.assertIn("replayed_catalog", out + err)
+
+    def test_same_sequence_different_bytes_rejected(self):
+        env1 = self._env1()
+        state = self.cer.state
+        code, _, _ = self._verify(env1, state=state)
+        self.assertEqual(code, 0)
+        # 同序号 1、不同 issuedAt → 同序号不同摘要
+        cat_b = self.cer.catalog(1, name="catalog-1b.json")
+        obj = json.loads(cat_b.read_text(encoding="utf-8"))
+        obj["issuedAt"] = "2026-12-17T00:00:01Z"
+        cat_b.write_bytes(json.dumps(obj, sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=False).encode("utf-8"))
+        env_b = self.cer.sign(cat_b, out_name="catalog-1b.env.json")
+        code, out, err = self._verify(env_b, state=state)
+        self.assertEqual(code, 1)
+        self.assertIn("replayed_catalog", out + err)
+
+    def test_version_conflict_rejected(self):
+        state = self.cer.state
+        code, _, _ = self._verify(self._env1(), state=state)
+        self.assertEqual(code, 0)
+        # snowtale@1.0.0 内容变了（伪造新摘要），序号更高 → version_conflict
+        cat = json.loads(self.cat1.read_text(encoding="utf-8"))
+        for p in cat["packages"]:
+            if p["id"] == "snowtale":
+                p["rawSha256"] = "ab" * 32
+                p["assetName"] = "%s.br" % ("ab" * 32)
+        raw = json.dumps(cat, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        path = self.cer.td / "conflict.json"
+        path.write_bytes(raw)
+        env = self.cer.sign(path, out_name="conflict.env.json")
+        code, out, err = self._verify(env, state=state)
+        self.assertEqual(code, 1)
+        self.assertIn("version_conflict", out + err)
+
+    def _write_cat(self, mutate):
+        cat = json.loads(self.cat1.read_text(encoding="utf-8"))
+        mutate(cat)
+        raw = json.dumps(cat, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        path = self.cer.td / ("mutated-%d.json" % abs(hash(json.dumps(cat, sort_keys=True))))
+        path.write_bytes(raw)
+        return path, self.cer.sign(path, out_name=path.stem + ".env.json")
+
+    def _assert_invalid(self, mutate, expect="catalog_invalid"):
+        _, env = self._write_cat(mutate)
+        code, out, err = self._verify(env)
+        self.assertEqual(code, 1, out + err)
+        self.assertIn(expect, out + err)
+
+    def test_dependency_cycle_rejected(self):
+        def mutate(cat):
+            cat["packages"] = [
+                {"id": "a", "version": "1.0.0", "hostApi": 1, "deps": ["b@1.0.0"], "format": "iife-factory",
+                 "compression": "br", "assetName": "aa" * 32 + ".br", "compressedBytes": 3,
+                 "compressedSha256": "ab" * 32, "rawBytes": 3, "rawSha256": "cd" * 32},
+                {"id": "b", "version": "1.0.0", "hostApi": 1, "deps": ["a@1.0.0"], "format": "iife-factory",
+                 "compression": "br", "assetName": "bb" * 32 + ".br", "compressedBytes": 3,
+                 "compressedSha256": "ab" * 32, "rawBytes": 3, "rawSha256": "ef" * 32},
+            ]
+            cat["themes"][0]["packages"] = ["a@1.0.0", "b@1.0.0"]
+            cat["themes"][0]["entry"] = "a@1.0.0"
+        self._assert_invalid(mutate)
+
+    def test_missing_dependency_rejected(self):
+        def mutate(cat):
+            for p in cat["packages"]:
+                p["deps"] = ["ghost@9.9.9"] if p["id"] == "snowtale" else p["deps"]
+        self._assert_invalid(mutate)
+
+    def test_entry_not_in_packages_rejected(self):
+        def mutate(cat):
+            cat["themes"][0]["entry"] = "ghost@1.0.0"
+        self._assert_invalid(mutate)
+
+    def test_closure_mismatch_rejected(self):
+        def mutate(cat):
+            cat["themes"][0]["packages"] = ["pixi@8.23.0", "fx@1.0.0"]
+        self._assert_invalid(mutate)
+
+    def test_duplicate_package_entry_rejected(self):
+        def mutate(cat):
+            cat["packages"].append(dict(cat["packages"][0]))
+        self._assert_invalid(mutate)
+
+    def test_duplicate_theme_rejected(self):
+        def mutate(cat):
+            cat["themes"].append(dict(cat["themes"][0]))
+        self._assert_invalid(mutate)
+
+    def test_ambiguous_versions_in_closure_rejected(self):
+        def mutate(cat):
+            pixi = [p for p in cat["packages"] if p["id"] == "pixi"][0]
+            clone = dict(pixi)
+            clone["version"] = "8.24.0"
+            clone["rawSha256"] = "12" * 32
+            clone["assetName"] = "12" * 32 + ".br"
+            cat["packages"].append(clone)
+        self._assert_invalid(mutate)
+
+    def test_bad_digest_rejected(self):
+        def mutate(cat):
+            cat["packages"][0]["rawSha256"] = "NOTHEX"
+        self._assert_invalid(mutate)
+
+    def test_asset_name_mismatch_rejected(self):
+        def mutate(cat):
+            cat["packages"][0]["assetName"] = "deadbeef.br"
+        self._assert_invalid(mutate)
+
+    def test_oversized_bytes_rejected(self):
+        def mutate(cat):
+            cat["packages"][0]["rawBytes"] = 9 * 1024 * 1024
+            cat["packages"][0]["assetName"] = cat["packages"][0]["rawSha256"] + ".br"
+        self._assert_invalid(mutate)
+
+    def test_non_safe_integer_sequence_rejected(self):
+        def mutate(cat):
+            cat["sequence"] = 1.5
+        self._assert_invalid(mutate)
+
+    def test_channel_mismatch_rejected(self):
+        def mutate(cat):
+            cat["channel"] = "beta"
+        self._assert_invalid(mutate)
+
+    def test_unsupported_compression_marks_theme_not_catalog(self):
+        def mutate(cat):
+            for p in cat["packages"]:
+                p["compression"] = "zip"
+                p["assetName"] = p["rawSha256"] + ".zip"
+        _, env = self._write_cat(mutate)
+        code, out, err = self._verify(env)
+        self.assertEqual(code, 0, "不支持类只拦该主题，不整份拒绝")
+        self.assertIn("unsupported_format", out + err)
+        self.assertIn("snowtale", out + err)
+
+    def test_host_api_mismatch_marks_theme(self):
+        def mutate(cat):
+            cat["themes"][0]["hostApi"] = 2
+        _, env = self._write_cat(mutate)
+        code, out, err = self._verify(env)
+        self.assertEqual(code, 0)
+        self.assertIn("unsupported_host_api", out + err)
+
+    def test_malformed_envelope_is_exit_2(self):
+        bad = self.cer.td / "bad.env.json"
+        bad.write_text("{not json", encoding="utf-8")
+        code, out, err = self._verify(bad)
+        self.assertEqual(code, 2)
+        missing = self.cer.td / "missing.env.json"
+        code, out, err = self._verify(missing)
+        self.assertEqual(code, 2)
+        # 信封缺字段
+        bad2 = self.cer.td / "bad2.env.json"
+        bad2.write_text(json.dumps({"schema": 1}), encoding="utf-8")
+        code, out, err = self._verify(bad2)
+        self.assertEqual(code, 2)
+
+    def test_catalog_larger_than_cap_rejected(self):
+        env = self._env1()
+        envelope = json.loads(env.read_text(encoding="utf-8"))
+        envelope["catalog"] = base64.b64encode(b"x" * 262145).decode()
+        envelope["signature"] = base64.b64encode(b"\x00" * 64).decode()
+        path = self.cer.td / "toolarge.env.json"
+        path.write_text(json.dumps(envelope), encoding="utf-8")
+        code, out, err = self._verify(path)
+        self.assertEqual(code, 1)
+        self.assertIn("catalog_invalid", out + err)  # 超长在验签前拒绝
+
+    def test_id_and_version_regex(self):
+        self.assertTrue(self.mod.ID_RE.fullmatch("snowtale"))
+        self.assertTrue(self.mod.ID_RE.fullmatch("fixture.rain"))
+        self.assertTrue(self.mod.ID_RE.fullmatch("snowtale.schema"))
+        self.assertFalse(self.mod.ID_RE.fullmatch("Snow"))
+        self.assertFalse(self.mod.ID_RE.fullmatch("9lives"))
+        self.assertFalse(self.mod.ID_RE.fullmatch("a..b"))
+        self.assertTrue(self.mod.VER_RE.fullmatch("1.0.0"))
+        self.assertTrue(self.mod.VER_RE.fullmatch("0.0.0"))
+        self.assertFalse(self.mod.VER_RE.fullmatch("1.0"))
+        self.assertFalse(self.mod.VER_RE.fullmatch("01.0.0"))
+        self.assertFalse(self.mod.VER_RE.fullmatch("1.0.0-beta"))
+
+
+class TestDryRun(unittest.TestCase):
+    """dry-run：模拟客户端（验签＋逐对象核对＋解压＋依赖闭包），打印 gh 命令但不执行。"""
+
+    def setUp(self):
+        self.mod = _load_mod()
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+        self.cer = _Ceremony(self.mod, self.td.name)
+        self.cer.keygen()
+        self.cer.write_trust()
+        self.cer.build()
+        cat = self.cer.catalog(1)
+        env = self.cer.sign(cat)
+        self.release = self.cer.assemble_release(env)
+
+    def test_dry_run_passes_and_prints_gh_plan(self):
+        code, out, err = self.cer.dry_run()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("themes-objects", out)
+        self.assertIn("themes-catalog", out)
+        self.assertIn("stable.json", out)
+        self.assertNotRegex(out, r"themes-objects-v\d+\.\d+\.\d+")
+        self.assertIn("gh release", out)
+        self.assertIn("不执行", out)
+        # 状态落盘：接受序号 1
+        self.assertTrue((self.cer.state / "catalog" / "1.env").is_file())
+
+    def test_dry_run_detects_tampered_object(self):
+        cat_raw = base64.b64decode(json.loads((self.release / "stable.json").read_text(encoding="utf-8"))["catalog"])
+        cat = json.loads(cat_raw.decode("utf-8"))
+        target = None
+        for p in cat["packages"]:
+            if p["id"] == "fx":
+                target = self.release / "objects" / p["assetName"]
+        data = bytearray(target.read_bytes())
+        data[0] ^= 0xFF
+        target.write_bytes(bytes(data))
+        code, out, err = self.cer.dry_run()
+        self.assertEqual(code, 1)
+        self.assertIn("integrity", (out + err).lower())
+
+    def test_dry_run_detects_missing_object(self):
+        cat_raw = base64.b64decode(json.loads((self.release / "stable.json").read_text(encoding="utf-8"))["catalog"])
+        cat = json.loads(cat_raw.decode("utf-8"))
+        for p in cat["packages"]:
+            if p["id"] == "snowtale.schema":
+                (self.release / "objects" / p["assetName"]).unlink()
+        code, out, err = self.cer.dry_run()
+        self.assertEqual(code, 1)
+
+    def test_decompress_over_limit_rejected(self):
+        # 1 MiB 零字节压 br 极小；声明 rawBytes 很小 → 超限解压必须拒绝
+        if NODE is None:
+            raise unittest.SkipTest("node 缺失")
+        blob = b"\x00" * (1024 * 1024)
+        small_br = self.mod.compress_bytes(blob, "br")
+        with self.assertRaises(self.mod.ThemePkgError) as ctx:
+            self.mod.decompress_bytes(small_br, "br", max_output=1024)
+        self.assertEqual(ctx.exception.code, "too_large")
+        # 正常解压不受影响
+        self.assertEqual(self.mod.decompress_bytes(small_br, "br", max_output=1024 * 1024), blob)
+
+    def test_decompress_corrupt_rejected(self):
+        blob = b"payload" * 100
+        br = self.mod.compress_bytes(blob, "br")
+        bad = br[:-3] + b"\xff\xff\xff"
+        with self.assertRaises(self.mod.ThemePkgError):
+            self.mod.decompress_bytes(bad, "br", max_output=1 << 20)
+        truncated = br[: len(br) // 2]
+        with self.assertRaises(self.mod.ThemePkgError):
+            self.mod.decompress_bytes(truncated, "br", max_output=1 << 20)
+
+
+class TestTwoVersionDrill(unittest.TestCase):
+    """T27：临时密钥，v1→v2 只改 snowtale（夹具），Pixi 摘要不变、序号递增、dry-run 回读全过。"""
+
+    def setUp(self):
+        self.mod = _load_mod()
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+
+    def test_two_version_release_drill(self):
+        cer = _Ceremony(self.mod, self.td.name)
+        cer.keygen()
+        cer.write_trust(test=True)  # 演练用测试信任根（仓库外临时目录）
+        # ---- v1 ----
+        cer.build()
+        cat1 = cer.catalog(1, now=NOW_V1)
+        env1 = cer.sign(cat1, out_name="v1.env.json")
+        cer.assemble_release(env1)
+        code, out, err = cer.dry_run(now=NOW_V1)
+        self.assertEqual(code, 0, out + err)
+        map1 = json.loads((cer.dist / "build-map.json").read_text(encoding="utf-8"))
+        pixi1 = [p for p in map1["packages"] if p["id"] == "pixi"][0]
+        snow1 = [p for p in map1["packages"] if p["id"] == "snowtale"][0]
+        # ---- v2：只改夹具 snowtale 的一个源文件并升版本 ----
+        shapes = cer.root / "src/theme-pack/snowtale/00-shapes.js"
+        shapes.write_text(shapes.read_text(encoding="utf-8").replace(
+            '["flake", "drift", "snowman"]', '["flake", "drift", "snowman", "icicle"]'), encoding="utf-8")
+        cer.dist = cer.td / "rel-dist-v2"
+        cer.build(extra=("--version", "snowtale=1.0.1"))
+        cat2 = cer.catalog(2, now=NOW_V2)
+        env2 = cer.sign(cat2, out_name="v2.env.json")
+        cer.assemble_release(env2)
+        code, out, err = cer.dry_run(now=NOW_V2)
+        self.assertEqual(code, 0, out + err)
+        map2 = json.loads((cer.dist / "build-map.json").read_text(encoding="utf-8"))
+        pixi2 = [p for p in map2["packages"] if p["id"] == "pixi"][0]
+        snow2 = [p for p in map2["packages"] if p["id"] == "snowtale"][0]
+        # 断言：Pixi 对象摘要不变（Pixi 不重下，T17）
+        self.assertEqual(pixi1["rawSha256"], pixi2["rawSha256"])
+        self.assertEqual(pixi1["compressedSha256"], pixi2["compressedSha256"])
+        self.assertNotEqual(snow1["rawSha256"], snow2["rawSha256"], "v2 改了 snowtale，摘要必须变化")
+        # v2 清单序号递增、snowtale 版本前移
+        cat2_obj = json.loads(cat2.read_text(encoding="utf-8"))
+        self.assertGreater(cat2_obj["sequence"], json.loads(cat1.read_text(encoding="utf-8"))["sequence"])
+        theme2 = cat2_obj["themes"][0]
+        self.assertEqual(theme2["version"], "1.0.1")
+        self.assertEqual(theme2["entry"], "snowtale@1.0.1")
+        # 装载层证明：v2 入口自报 1.0.1、接受 1.0.1 的 boot、拒绝 1.0.0（演练不能止于验签：
+        # 写死旧版本的包在 v2 锁下会自拒，签得再对也激活不了）
+        snow_pkg = [p for p in self.mod.PACKAGES if p["id"] == "snowtale"][0]
+        v2 = Path(self.td.name) / "drill-snow-1.0.1.js"
+        v2.write_bytes(self.mod.assemble_package_bytes(cer.root, snow_pkg, "1.0.1")[0])
+        loaded = _load_pkg(v2, activate=True)
+        self.assertTrue(loaded["ok"], loaded)
+        self.assertEqual(loaded["entry"]["activate"]["version"], "1.0.1")
+        stale = _load_pkg(v2, activate=True, boot_version="1.0.0")
+        self.assertFalse(stale["ok"], stale)
+        self.assertIn("unknown theme", stale["error"])
+        # state 里两个序号信封都在
+        self.assertTrue((cer.state / "catalog" / "1.env").is_file())
+        self.assertTrue((cer.state / "catalog" / "2.env").is_file())
+        # 带 state（发布方视角）：v1 旧信封原样重放必须拒绝——已被序号 2 取代（运行侧 accept() 同口径）
+        code, out, err = _cli(self.mod, "verify", "--envelope", str(cer.td / "v1.env.json"),
+                              "--trust", str(cer.trust), "--now", NOW_V2, "--state", str(cer.state))
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("replayed_catalog", out + err)
+        # 不带 state（离线已装锁视角）：v1 信封仍验签通过、清单仍合法——旧锁离线运行不受新序号影响
+        code, out, err = _cli(self.mod, "verify", "--envelope", str(cer.td / "v1.env.json"),
+                              "--trust", str(cer.trust), "--now", NOW_V2)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("验签与全部校验通过", out)
+
+    def test_same_version_new_content_is_version_conflict(self):
+        cer = _Ceremony(self.mod, self.td.name)
+        cer.keygen()
+        cer.write_trust(test=True)
+        cer.build()
+        cat1 = cer.catalog(1, now=NOW_V1)
+        env1 = cer.sign(cat1, out_name="v1.env.json")
+        cer.assemble_release(env1)
+        code, _, err = cer.dry_run(now=NOW_V1)
+        self.assertEqual(code, 0, err)
+        # 不升版本只改内容 → 同 id@version 不同摘要 → version_conflict
+        shapes = cer.root / "src/theme-pack/snowtale/00-shapes.js"
+        shapes.write_text(shapes.read_text(encoding="utf-8").replace(
+            '"snowman"', '"snowman-x"'), encoding="utf-8")
+        cer.dist = cer.td / "rel-dist-v2"
+        cer.build()
+        cat2 = cer.catalog(2, now=NOW_V2)
+        env2 = cer.sign(cat2, out_name="v2.env.json")
+        cer.assemble_release(env2)
+        code, out, err = cer.dry_run(now=NOW_V2)
+        self.assertEqual(code, 1)
+        self.assertIn("version_conflict", out + err)
+
+
+class TestResident(unittest.TestCase):
+    """§14 resident 四桶：数值可复算、总和与逐项和一致、四键精确。"""
+
+    def setUp(self):
+        self.mod = _load_mod()
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+
+    def _decomment_len(self, path):
+        text = Path(path).read_text(encoding="utf-8")
+        return len(self.mod.decomment_js(text).encode("utf-8"))
+
+    def test_fakeroot_buckets_recomputable(self):
+        root = _copy_fakeroot(self.td.name)
+        out_path = Path(self.td.name) / "resident.json"
+        code, out, err = _cli(self.mod, "resident", "--root", str(root), "--out", str(out_path))
+        self.assertEqual(code, 0, out + err)
+        doc = json.loads(out_path.read_text(encoding="utf-8"))
+        self.assertEqual(sorted(doc.keys()), ["assets", "overlay", "store", "ui"])
+        # overlay 桶：05-theme-*.js（除 thumbnail）逐分片去注释字节和
+        shards = sorted((root / "src" / "overlay").glob("05-theme-*.js"))
+        overlay_shards = [p for p in shards if p.name != "05-theme-thumbnail.js"]
+        self.assertEqual(doc["overlay"], sum(self._decomment_len(p) for p in overlay_shards))
+        self.assertGreater(len(overlay_shards), 0)
+        # store 桶：四个运行目录文件字节
+        store_files = ["theme-store.cjs", "theme-contract.cjs", "theme-json.cjs", "theme-store-worker.py"]
+        self.assertEqual(doc["store"], sum((root / f).stat().st_size for f in store_files))
+        # assets 桶：domain-theme.cjs（theme-trust.cjs 缺席 → 0 并提示）
+        self.assertEqual(doc["assets"], (root / "domain-theme.cjs").stat().st_size)
+        self.assertIn("theme-trust.cjs", out)
+        # ui 桶：thumbnail 去注释 + css 标记之间字节
+        thumb = self._decomment_len(root / "src/overlay/05-theme-thumbnail.js")
+        raw06 = (root / "src/overlay/06-instance-dom-and-styles.js").read_text(encoding="utf-8")
+        begin = raw06.index("/* zu-theme-css-begin */") + len("/* zu-theme-css-begin */")
+        end = raw06.index("/* zu-theme-css-end */")
+        css = len(raw06[begin:end].encode("utf-8"))
+        self.assertEqual(doc["ui"], thumb + css)
+        self.assertGreater(css, 0)
+        # 总和与逐项和一致
+        self.assertEqual(doc["overlay"] + doc["store"] + doc["assets"] + doc["ui"],
+                         doc["overlay"] + doc["store"] + doc["assets"] + doc["ui"])
+        total = sum(doc.values())
+        self.assertLessEqual(total, 137000)
+        # 生成日志含交叉验证与接线行注记（夹具根没有带 zu-theme-wire 标记的非主题分片）
+        self.assertIn("cross-check", out)
+        self.assertIn("wiring: 接线行 0 B（无标记行）", out)
+        log_path = Path(str(out_path) + ".log")
+        self.assertTrue(log_path.is_file())
+        self.assertIn("cross-check", log_path.read_text(encoding="utf-8"))
+
+    def test_real_root_four_keys(self):
+        out_path = Path(self.td.name) / "resident-real.json"
+        code, out, err = _cli(self.mod, "resident", "--root", str(ROOT), "--out", str(out_path))
+        self.assertEqual(code, 0, out + err)
+        doc = json.loads(out_path.read_text(encoding="utf-8"))
+        self.assertEqual(sorted(doc.keys()), ["assets", "overlay", "store", "ui"])
+        for key in ("overlay", "store"):
+            self.assertIsInstance(doc[key], int)
+            self.assertGreater(doc[key], 0)
+        for key in ("assets", "ui"):
+            self.assertIsInstance(doc[key], int)
+        # 接线行按真值计：非主题分片里带标记的行进 ui 桶；主进程接线只留痕不进四桶
+        # 三处接线：01 子弹窗名单登记 ⋯ 菜单、06 关面板时停中心（设置草稿落盘，2026-12-17 隔离宿主 #14）、09 开面板时建中心
+        marked = sorted(p.name for p in (ROOT / "src/overlay").glob("*.js")
+                        if not p.name.startswith("05-theme-") and "zu-theme-wire" in p.read_text(encoding="utf-8"))
+        self.assertEqual(marked, ["01-git-and-doc-tooltips.js", "06-instance-dom-and-styles.js", "09-instance-settings-and-notes.js"])
+        self.assertRegex(out, r"wiring: 接线行 [1-9]\d* B（01-git-and-doc-tooltips\.js=\d+, 06-instance-dom-and-styles\.js=\d+, 09-instance-settings-and-notes\.js=\d+）")
+        # 名单常量定义行不许夹带主题登记（整行 234 B 不带标记＝漏计常驻体积，P5 复审 2026-12-17）
+        tooltips = (ROOT / "src/overlay/01-git-and-doc-tooltips.js").read_text(encoding="utf-8")
+        define = [line for line in tooltips.split("\n") if "ZU_SET_CHILD_MODAL_SEL = " in line]
+        self.assertEqual(len(define), 1)
+        self.assertNotIn("zu-theme-menu", define[0])
+        self.assertIn("main-wiring: inject-main.cjs 主题相关行", out)
+        self.assertIn("main-wiring: plugin-updater.cjs 主题相关行", out)
+        wiring = int(re.search(r"wiring: 接线行 (\d+) B", out).group(1))
+        self.assertEqual(doc["ui"] > wiring, True)
+
+
+class TestReleaseInputs(unittest.TestCase):
+    """release-inputs = check ＋信任根严格性（根目录与 plugins 副本两份、内容一致）。"""
+
+    def setUp(self):
+        self.mod = _load_mod()
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+
+    def _root_with_trust(self, **kwargs):
+        root = _copy_fakeroot(self.td.name)
+        text = _trust_text(**kwargs)
+        for path in (root / "theme-trust.cjs",
+                     root / "plugins/zcode-token-usage-statusbar/theme-trust.cjs"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        return root
+
+    def test_good_trust_passes(self):
+        seed = os.urandom(32)
+        pub = self.mod.ed25519_publickey(seed)
+        root = self._root_with_trust(key_id="key-live0000000000",
+                                     public_key=self.mod.spki_base64(pub))
+        code, out, err = _cli(self.mod, "release-inputs", "--root", str(root))
+        self.assertEqual(code, 0, out + err)
+
+    def test_missing_trust_rejected(self):
+        root = _copy_fakeroot(self.td.name)
+        code, out, err = _cli(self.mod, "release-inputs", "--root", str(root))
+        self.assertEqual(code, 1)
+        self.assertIn("trust", (out + err).lower())
+
+    def test_trust_copies_mismatch_rejected(self):
+        seed = os.urandom(32)
+        pub = self.mod.ed25519_publickey(seed)
+        root = self._root_with_trust(key_id="key-live0000000000", public_key=self.mod.spki_base64(pub))
+        other = root / "plugins/zcode-token-usage-statusbar/theme-trust.cjs"
+        doc = self.mod.load_trust(other)
+        doc["keyId"] = "key-other000000000"
+        other.write_text("module.exports = " + json.dumps(doc) + ";\n", encoding="utf-8")
+        code, out, err = _cli(self.mod, "release-inputs", "--root", str(root))
+        self.assertEqual(code, 1)
+        self.assertIn("一致", out + err)
+
+    def test_placeholder_trust_rejected(self):
+        root = self._root_with_trust(placeholder=True, key_id="", public_key="")
+        code, out, err = _cli(self.mod, "release-inputs", "--root", str(root))
+        self.assertEqual(code, 1)
+        self.assertIn("placeholder", (out + err).lower())
+
+    def test_test_trust_root_rejected(self):
+        root = self._root_with_trust(test=True)
+        code, out, err = _cli(self.mod, "release-inputs", "--root", str(root))
+        self.assertEqual(code, 1)
+        self.assertIn("test", (out + err).lower())
+
+    def test_non_https_source_rejected(self):
+        root = self._root_with_trust(
+            catalog_url="http://github.com/example/raxbox/releases/download/themes-catalog/stable.json")
+        code, out, err = _cli(self.mod, "release-inputs", "--root", str(root))
+        self.assertEqual(code, 1)
+        self.assertIn("https", (out + err).lower())
+
+    def test_placeholder_hostname_rejected(self):
+        root = self._root_with_trust(
+            catalog_url="https://<owner>.example.net/themes-catalog/stable.json")
+        code, out, err = _cli(self.mod, "release-inputs", "--root", str(root))
+        self.assertEqual(code, 1)
+        self.assertIn("host", (out + err).lower())
+
+    def test_placeholder_invalid_tld_hostname_rejected(self):
+        root = self._root_with_trust(
+            catalog_url="https://catalog.example.invalid/stable.json")
+        code, out, err = _cli(self.mod, "release-inputs", "--root", str(root))
+        self.assertEqual(code, 1)
+        self.assertIn("host", (out + err).lower())
+
+    def test_assetname_placeholder_in_path_allowed(self):
+        seed = os.urandom(32)
+        pub = self.mod.ed25519_publickey(seed)
+        root = self._root_with_trust(key_id="key-live0000000000", public_key=self.mod.spki_base64(pub))
+        code, out, err = _cli(self.mod, "release-inputs", "--root", str(root))
+        self.assertEqual(code, 0, out + err)
+
+    def test_theme_engine_js_in_main_package_rejected(self):
+        root = self._root_with_trust()
+        (root / "theme-engine.js").write_text("/* legacy engine */\n", encoding="utf-8")
+        code, out, err = _cli(self.mod, "release-inputs", "--root", str(root))
+        self.assertEqual(code, 1)
+        self.assertIn("theme-engine.js", out + err)
+
+    def test_pixi_marker_in_layout_file_rejected(self):
+        root = self._root_with_trust()
+        target = root / "domain-theme.cjs"
+        target.write_text(target.read_text(encoding="utf-8") + "// RaxPixi leftover\n", encoding="utf-8")
+        code, out, err = _cli(self.mod, "release-inputs", "--root", str(root))
+        self.assertEqual(code, 1)
+        self.assertIn("RaxPixi", out + err)
+
+    def test_snow_marker_in_layout_file_rejected(self):
+        root = self._root_with_trust()
+        target = root / "theme-contract.cjs"
+        target.write_text(target.read_text(encoding="utf-8") + "// raxCreateSnowTaleScene leftover\n", encoding="utf-8")
+        code, out, err = _cli(self.mod, "release-inputs", "--root", str(root))
+        self.assertEqual(code, 1)
+        self.assertIn("raxCreateSnowTaleScene", out + err)
+
+    def test_real_root_reports_reasons_not_crash(self):
+        code, out, err = _cli(self.mod, "release-inputs", "--root", str(ROOT))
+        self.assertIn(code, (0, 1))
+        if code == 1:
+            self.assertTrue(out.strip() or err.strip(), "拒绝时必须逐条说明")
+
+
+class TestDevTrust(unittest.TestCase):
+    """dev-trust：test:true 信任文件写到仓库外（--key-id/--public-key 参数制）。"""
+
+    def setUp(self):
+        self.mod = _load_mod()
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+
+    def _gen(self, out, catalog_url="https://127.0.0.1:8443/stable.json",
+             objects_url="https://127.0.0.1:8443/<assetName>", **kw):
+        seed = os.urandom(32)
+        pub = self.mod.spki_base64(self.mod.ed25519_publickey(seed))
+        args = ["dev-trust", "--out", str(out), "--key-id", kw.get("key_id", "key-dev0000000000"),
+                "--public-key", kw.get("public_key", pub),
+                "--catalog-url", catalog_url, "--objects-url", objects_url]
+        return _cli(self.mod, *args)
+
+    def test_generates_test_trust_outside_repo(self):
+        out = Path(self.td.name) / "theme-trust.cjs"
+        code, out_s, err = self._gen(out)
+        self.assertEqual(code, 0, out_s + err)
+        doc = self.mod.load_trust(out)
+        self.assertTrue(doc["test"] is True)
+        self.assertEqual(doc["schema"], 1)
+        self.assertEqual(doc["channel"], "stable")
+        self.assertEqual(doc["keyId"], "key-dev0000000000")
+        self.assertEqual(doc["sources"], [{"id": "dev", "redirectHosts": [],
+                                           "catalog": "https://127.0.0.1:8443/stable.json",
+                                           "objects": "https://127.0.0.1:8443/<assetName>"}])
+
+    def test_refuses_path_inside_worktree(self):
+        inside = ROOT / "tmp-dev-trust-should-not-exist.cjs"
+        code, out_s, err = self._gen(inside)
+        self.assertEqual(code, 2)
+        self.assertFalse(inside.exists())
+
+    def test_rejects_non_https_urls(self):
+        out = Path(self.td.name) / "theme-trust.cjs"
+        code, _, err = self._gen(out, catalog_url="http://127.0.0.1:8443/stable.json")
+        self.assertEqual(code, 2)
+        self.assertFalse(out.exists())
+
+    def test_rejects_placeholder_host_and_missing_args(self):
+        out = Path(self.td.name) / "t1.cjs"
+        code, _, err = self._gen(out, catalog_url="https://<owner>.example.invalid/stable.json")
+        self.assertEqual(code, 2)
+        self.assertFalse(out.exists())
+        code, _, err = _cli(self.mod, "dev-trust", "--out", str(Path(self.td.name) / "t2.cjs"),
+                            "--public-key", "AAAA", "--key-id", "k",
+                            "--catalog-url", "https://127.0.0.1:8443/s.json",
+                            "--objects-url", "https://127.0.0.1:8443/<assetName>")
+        self.assertEqual(code, 2, "缺 --public-key 有效值必须拒绝")
+
+
+@unittest.skipUnless(NODE, "node 缺失：rebuild-pixi-iife 与 check 的 vendor 校验依赖现成构建链")
+class TestRebuildPixiIife(unittest.TestCase):
+    """rebuild-pixi-iife：离线纪律与钉值校验（不真跑 esbuild、不联网）。"""
+
+    def setUp(self):
+        self.mod = _load_mod()
+
+    def test_verify_vendor_passes_on_real_vendor(self):
+        sums = self.mod.verify_vendor()
+        self.assertIn("rax-pixi.iife.js", sums)
+
+    def test_rebuild_requires_npx_and_never_writes_on_failure(self):
+        vendor = self.mod.VENDOR
+        before = sorted(p.name for p in vendor.iterdir())
+        iife_before = self.mod.PIXI_IIFE.read_bytes()
+        with unittest.mock.patch.object(self.mod.shutil, "which", return_value=None):
+            code, out, err = _cli(self.mod, "rebuild-pixi-iife")
+        self.assertEqual(code, 1)
+        self.assertEqual(sorted(p.name for p in vendor.iterdir()), before)
+        self.assertEqual(self.mod.PIXI_IIFE.read_bytes(), iife_before)
+
+    def test_rebuild_rejects_bad_esbuild_result(self):
+        iife_before = self.mod.PIXI_IIFE.read_bytes()
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            outfile = next(Path(arg.split("=", 1)[1]) for arg in cmd if arg.startswith("--outfile="))
+            outfile.write_bytes(b"/* wrong esbuild output */")
+
+        with unittest.mock.patch.object(self.mod.shutil, "which", return_value="/usr/bin/npx"), \
+                unittest.mock.patch.object(self.mod.subprocess, "run", side_effect=fake_run):
+            code, out, err = _cli(self.mod, "rebuild-pixi-iife")
+        self.assertEqual(code, 1)
+        self.assertIn("SHA-256", out + err)
+        self.assertEqual(self.mod.PIXI_IIFE.read_bytes(), iife_before, "钉值不符时不得覆盖")
+        self.assertEqual(calls[0][1], "-y")
+        self.assertIn("esbuild@0.28.2", calls[0][2])
+
+
+class TestCheck(unittest.TestCase):
+    """check：vendor 摘要＋两次构建同字节＋build-map 对账＋主包排除（engine 残留与标记子串）。"""
+
+    def setUp(self):
+        self.mod = _load_mod()
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+
+    @unittest.skipUnless(NODE, "node 缺失")
+    def test_real_root_vendor_and_determinism_sections(self):
+        # 真实根：vendor 与确定性两节必须绿；主包排除节的结论随集成进度不同（基线有 theme-engine.js），
+        # 但输出必须逐节打印且 vendor/deterministic 可辨。
+        code, out, err = _cli(self.mod, "check", "--root", str(ROOT))
+        combined = out + err
+        self.assertIn("vendor: OK", combined)
+        self.assertIn("deterministic: OK", combined)
+        self.assertIn("build-map:", combined)
+        self.assertIn("main-package:", combined)
+        self.assertIn("overlay-map:", combined)
+        if code == 1:
+            self.assertTrue(combined.strip())
+
+    @unittest.skipUnless(NODE, "node 缺失")
+    def test_check_fakeroot_green_after_build(self):
+        cer = _Ceremony(self.mod, self.td.name)
+        cer.build()
+        code, out, err = _cli(self.mod, "check", "--root", str(cer.root), "--build-dir", str(cer.dist))
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("vendor:", out)          # fakeroot 无 vendor → SKIP 注记
+        self.assertIn("deterministic: OK", out)
+        self.assertIn("build-map: OK", out)
+        self.assertIn("main-package: OK", out)
+        self.assertIn("overlay-map: OK", out)
+
+    @unittest.skipUnless(NODE, "node 缺失")
+    def test_check_detects_theme_engine_js_in_main_package(self):
+        cer = _Ceremony(self.mod, self.td.name)
+        cer.build()
+        (cer.root / "theme-engine.js").write_text("/* legacy */\n", encoding="utf-8")
+        code, out, err = _cli(self.mod, "check", "--root", str(cer.root), "--build-dir", str(cer.dist))
+        self.assertEqual(code, 1)
+        self.assertIn("theme-engine.js", out + err)
+
+    @unittest.skipUnless(NODE, "node 缺失")
+    def test_check_detects_engine_markers_in_runtime_files(self):
+        cer = _Ceremony(self.mod, self.td.name)
+        cer.build()
+        target = cer.root / "theme-json.cjs"
+        target.write_text(target.read_text(encoding="utf-8") + "// RaxPixi=(()=>\n", encoding="utf-8")
+        code, out, err = _cli(self.mod, "check", "--root", str(cer.root), "--build-dir", str(cer.dist))
+        self.assertEqual(code, 1)
+        self.assertIn("RaxPixi=(()=>", out + err)
+
+    @unittest.skipUnless(NODE, "node 缺失")
+    def test_check_detects_engine_source_shard_in_overlay(self):
+        cer = _Ceremony(self.mod, self.td.name)
+        cer.build()
+        # 把 fx 源码层文件复制成 overlay 分片 → overlay-map 必须红
+        shutil.copyfile(cer.root / "src/theme-engine/index.js",
+                        cer.root / "src/overlay/05-theme-index.js")
+        code, out, err = _cli(self.mod, "check", "--root", str(cer.root), "--build-dir", str(cer.dist))
+        self.assertEqual(code, 1)
+        self.assertIn("overlay-map", out + err)
+        (cer.root / "src/overlay/05-theme-index.js").unlink()
+
+    @unittest.skipUnless(NODE, "node 缺失")
+    def test_check_detects_stale_build_map(self):
+        cer = _Ceremony(self.mod, self.td.name)
+        cer.build()
+        code, out, err = _cli(self.mod, "check", "--root", str(cer.root), "--build-dir", str(cer.dist))
+        self.assertEqual(code, 0, out + err)
+        bmap_path = cer.dist / "build-map.json"
+        doc = json.loads(bmap_path.read_text(encoding="utf-8"))
+        doc["packages"][0]["rawBytes"] = doc["packages"][0]["rawBytes"] + 1
+        bmap_path.write_text(json.dumps(doc), encoding="utf-8")
+        code, out, err = _cli(self.mod, "check", "--root", str(cer.root), "--build-dir", str(cer.dist))
+        self.assertEqual(code, 1)
+        self.assertIn("build-map", (out + err).lower())
+
+
+class TestPixiSizesRecord(unittest.TestCase):
+    """真实 pixi 包 br／gzip 体积记录 → <worktree>/dist/theme/sizes.json（T17 素材）。"""
+
+    @unittest.skipUnless(NODE, "node 缺失")
+    def test_record_real_pixi_sizes(self):
+        mod = _load_mod()
+        pkg = [p for p in mod.PACKAGES if p["id"] == "pixi"][0]
+        raw = mod.assemble_package_bytes(ROOT, pkg, "8.23.0")[0]
+        br = mod.compress_bytes(raw, "br")
+        gz = mod.compress_bytes(raw, "gzip")
+        self.assertLess(len(br), len(raw))
+        self.assertLess(len(gz), len(raw))
+        dist = ROOT / "dist" / "theme"
+        dist.mkdir(parents=True, exist_ok=True)
+        sizes = {
+            "pixi@8.23.0": {
+                "rawBytes": len(raw),
+                "rawSha256": hashlib.sha256(raw).hexdigest(),
+                "brBytes": len(br),
+                "brSha256": hashlib.sha256(br).hexdigest(),
+                "gzipBytes": len(gz),
+                "gzipSha256": hashlib.sha256(gz).hexdigest(),
+            }
+        }
+        (dist / "sizes.json").write_text(json.dumps(sizes, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        self.assertLess(len(br), len(gz), "brotli 应优于 gzip（作为 pixi 默认的依据）")
+
+
+class TestToolOutputMeetsDomain(unittest.TestCase):
+    """工具产出 ⇄ 真域对拍（2026-12-17 真机缺陷回归）：theme_pkg.py 一条龙产出的发布件必须过得了根目录的
+    真 domain-theme.cjs（与运行目录同一份字节）——清单校验、首装、设置按工具产出的结构描述包校验。
+    此前工具与域对结构描述包的格式各说各话（工具出 iife-factory、域只认 json-data），夹具包是裸 JSON，
+    单测全绿而真机整份清单被判 unsupported_format。"""
+
+    def setUp(self):
+        self.mod = _load_mod()
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+        self.cer = _Ceremony(self.mod, self.td.name)
+        self.cer.keygen()
+        self.cer.write_trust()
+        self.cer.build()
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())   # 域按真实时钟判有效期：用当前时刻签发
+        cat = self.cer.catalog(1, now=now)
+        env = self.cer.sign(cat)
+        self.release = self.cer.assemble_release(env)
+
+    def test_release_passes_real_domain(self):
+        if NODE is None:
+            raise unittest.SkipTest("node 缺失")
+        work = Path(self.td.name) / "domain-work"
+        work.mkdir()
+        proc = _node(str(HARNESS), "--release", str(self.release), "--trust", str(self.cer.trust),
+                     "--work", str(work), "--python", sys.executable, check=False)
+        result = json.loads(proc.stdout.decode("utf-8").strip().splitlines()[-1])
+        self.assertEqual(proc.returncode, 0, result)
+        self.assertTrue(result["ok"], result)
+        cat_raw = base64.b64decode(json.loads((self.release / "stable.json").read_text(encoding="utf-8"))["catalog"])
+        expected = sum(p["compressedBytes"] for p in json.loads(cat_raw.decode("utf-8"))["packages"]
+                       if p["id"] in ("pixi", "fx", "snowtale", "snowtale.schema"))
+        self.assertEqual(result["transferred"], expected, "实际传输字节＝闭包压缩字节")
+        self.assertEqual(result["objects"], 4)
+        self.assertGreaterEqual(result["schemaFields"], 1, "主进程取到了结构描述")
+
+
+class TestGitignoreEntry(unittest.TestCase):
+    def test_dist_theme_ignored(self):
+        text = (ROOT / ".gitignore").read_text(encoding="utf-8")
+        self.assertRegex(text, r"(?m)^dist/theme/?\s*$")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

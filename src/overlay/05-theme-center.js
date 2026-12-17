@@ -1,349 +1,70 @@
-/* Theme Center uses the existing settings shell and the authoritative client. */
-function zuThemeCenterHtml(L, scope) {
-  var idBase = "zu-theme-" + String(scope == null ? "standalone" : scope).replace(/[^a-zA-Z0-9_-]/g, "_");
-  var fields = [
-    ["density", "range", "下雪强度", "Snow density", "40|950|115"],
-    ["flakeSize", "range", "雪花大小", "Flake size", "0.55|1.65|0.05"],
-    ["wind", "range", "风向", "Wind", "-1|1|0.05"],
-    ["maxPileDepth", "range", "积雪厚度", "Maximum snow depth", "10|48|1"],
-    ["accumulation", "checkbox", "积雪", "Accumulation"], ["windowSnow", "checkbox", "窗口积雪", "Window snow"],
-    ["dockSnow", "checkbox", "Dock 积雪", "Dock snow"], ["cornerSnow", "checkbox", "角落积雪", "Corner snow"],
-    ["blizzard", "checkbox", "暴雪爆发", "Blizzard burst"],
-    ["snowballs", "checkbox", "雪球", "Snowballs"], ["snowmen", "checkbox", "雪人", "Snowmen"],
-    ["autoClear", "checkbox", "自动清扫", "Automatic clearing"],
-    ["sweepIntervalMin", "select", "清扫间隔（分钟）", "Sweep interval (minutes)", "1|3|5|10"],
-    ["plowStyle", "select", "铲车样式", "Plow style", "classic|christmas|gingerbread|ice"],
-    ["plowSpeed", "range", "铲车速度", "Plow speed", "0.5|2.2|0.1"],
-    ["trees", "checkbox", "圣诞树", "Trees"], ["treePlacement", "select", "树的位置", "Tree placement", "edges|floor|both"],
-    ["sleigh", "checkbox", "雪橇", "Sleigh"], ["santa", "checkbox", "圣诞老人", "Santa"],
-    ["sleighIntervalMin", "select", "雪橇间隔（分钟）", "Sleigh interval (minutes)", "1|5|10|30"],
-    ["sleighRelease", "checkbox", "定时附带圣诞老人", "Release Santa with the sleigh"], ["bell", "checkbox", "铃铛", "Bell"],
-    ["gifts", "checkbox", "礼物", "Gifts"], ["meteors", "checkbox", "流星", "Meteors"],
-    ["buddyPuppy", "range", "小狗数量", "Puppy count", "0|3|1"], ["buddyPenguin", "range", "企鹅数量", "Penguin count", "0|3|1"],
-    ["buddyReindeer", "range", "麋鹿数量", "Reindeer count", "0|3|1"], ["buddyGingerbread", "range", "姜饼人数量", "Gingerbread count", "0|3|1"],
-    ["buddyPolarBear", "range", "北极熊数量", "Polar bear count", "0|3|1"], ["buddyElf", "range", "小精灵数量", "Elf count", "0|3|1"]
-  ];
-  var options = { low: ["低", "Low"], medium: ["中", "Medium"], high: ["高", "High"], classic: ["经典", "Classic"],
-    christmas: ["圣诞", "Christmas"], gingerbread: ["姜饼", "Gingerbread"], ice: ["冰晶", "Ice"], warm: ["暖光", "Warm"],
-    candy: ["糖果", "Candy"], edges: ["边缘", "Edges"], floor: ["底部", "Floor"], both: ["两者", "Both"] };
-  function thumbnail(snow) {
-    return '<span class="zu-theme-thumbnail" aria-hidden="true"><span></span>' +
-      (snow ? '<canvas width="480" height="192" data-theme-snow-thumbnail></canvas>' : '') + '</span>';
-  }
-  function row(field) {
-    var key = field[0], type = field[1], title = L(field[2], field[3]);
-    if (key === "plowStyle") return '<fieldset class="zu-theme-plows"><legend>' + title + '</legend>' + field[4].split("|").map(function (style) {
-      return '<label><input type="radio" name="' + idBase + '-plow" data-theme-field="plowStyle" value="' + style + '">' +
-        '<canvas aria-hidden="true" width="80" height="64" data-theme-plow="' + style + '"></canvas>' + L(options[style][0], options[style][1]) + '</label>';
-    }).join("") + '</fieldset>';
-    var input = '<input data-theme-field="' + key + '" type="checkbox">';
-    if (type === "select") input = '<select data-theme-field="' + key + '">' + field[4].split("|").map(function (value) {
-      var name = options[value]; return '<option value="' + value + '">' + (name ? L(name[0], name[1]) : value) + '</option>';
-    }).join("") + '</select>';
-    if (type === "range") {
-      var range = field[4].split("|");
-      /* Tier hints used to render as a column between the slider and its value; the user asked
-       * for it to go so the slider can run to the right edge. The current tier is still spoken
-       * via aria-valuetext and shown in the value output. */
-      input = '<input data-theme-field="' + key + '" type="range" min="' + range[0] + '" max="' + range[1] + '" step="' + range[2] + '"><output data-theme-value="' + key + '"></output>';
-    }
-    input = input.replace(/^(<input|<select)/, '$1 aria-describedby="' + idBase + '-reason-' + key + '"');
-    return '<label class="zu-settings-row zu-row-' + type + '"><span>' + title + '</span>' + input + '<span class="pnote" id="' + idBase + '-reason-' + key + '" data-theme-reason="' + key + '"></span></label>';
-  }
-  /* Controls are laid out on a fixed three-column grid inside semantic sections, so every
-   * row has the same column edges and row rhythm instead of wrapping by leftover width.
-   * The plow-style fieldset spans the full row (four illustrated choices side by side). */
-  var sections = [
-    { title: ["天气", "Weather"], keys: ["density", "flakeSize", "wind", "maxPileDepth"] },
-    { title: ["积雪", "Snow"], keys: ["accumulation", "windowSnow", "dockSnow", "cornerSnow", "blizzard", "snowballs", "snowmen"] },
-    { title: ["清扫", "Clearing"], keys: ["autoClear", "sweepIntervalMin", "plowStyle", "plowSpeed"] },
-    { title: ["圣诞", "Christmas"], keys: ["trees", "treePlacement", "gifts", "meteors"] },
-    { title: ["雪橇", "Sleigh"], keys: ["sleigh", "santa", "sleighIntervalMin", "sleighRelease", "bell"] },
-    { title: ["伙伴数量", "Companion counts"], keys: ["buddyPuppy", "buddyPenguin", "buddyReindeer", "buddyGingerbread", "buddyPolarBear", "buddyElf"] }
-  ];
-  function groupRows(list) {
-    var byKey = {}; list.forEach(function (field) { byKey[field[0]] = field; });
-    return sections.map(function (section) {
-      var body = section.keys.map(function (key) { return byKey[key]; }).filter(Boolean).map(row).join("");
-      return '<p class="cap zu-theme-section">' + L(section.title[0], section.title[1]) + '</p><div class="zu-theme-grid' +
-        (section.keys[0] === "buddyPuppy" ? ' zu-grid-buddies' : section.keys[0] === "density" ? ' zu-grid-weather' : '') + '">' + body + '</div>';
-    }).join("");
-  }
-  return '<div class="zu-theme-header"><div><div class="cap">' + L("主题", "Theme") + '</div><div class="pnote">' + L("工作空间外观与交互场景", "Workspace appearance and interactive scenes") + '</div></div>' +
-    '<label class="zu-theme-master"><input type="checkbox" data-theme-master> ' + L("启用主题", "Enable theme") + '</label></div>' +
-    '<div class="zu-settings-card zu-theme-editor">' +
-    '<div role="tablist" aria-label="' + L("主题设置", "Theme settings") + '">' +
-    '<button type="button" role="tab" id="' + idBase + '-tab-library" aria-controls="' + idBase + '-pane-library" data-theme-tab="library">' + L("主题库", "Library") + '</button></div>' +
-    '<div role="tabpanel" id="' + idBase + '-pane-library" aria-labelledby="' + idBase + '-tab-library" data-theme-pane="library"><p data-theme-card="builtin.native">' + thumbnail(false) + L("原生外观", "Native") + ' <span data-theme-current="builtin.native"></span> <button type="button" data-theme-action="native">' + L("应用原生", "Apply native") + '</button></p>' +
-    /* "自定义设置" sits directly to the right of the SnowTale "应用主题" button (user request);
-     * it is still a real tab so keyboard/ARIA behaviour and pane switching stay intact. */
-    '<p data-theme-card="builtin.snowtale">' + thumbnail(true) + 'SnowTale · ' + L("冬日物语", "Winter story") + ' <span data-theme-current="builtin.snowtale"></span> <span data-theme-card-actions><button type="button" data-theme-action="snow">' + L("应用主题", "Apply theme") + '</button>' +
-    '<button type="button" role="tab" id="' + idBase + '-tab-custom" aria-controls="' + idBase + '-pane-custom" data-theme-tab="custom">' + L("自定义设置", "Customize") + '</button></span></p>' +
-    '<p class="pnote" data-theme-availability></p></div>' +
-    '<div role="tabpanel" id="' + idBase + '-pane-custom" aria-labelledby="' + idBase + '-tab-custom" data-theme-pane="custom" hidden>' +
-    groupRows(fields) +
-    /* Merged: the former "Advanced" pane now lives inside the single "自定义设置" tab.
-     * Same section rhythm as the controls above: one section title, a two-column grid for the
-     * two selects, then three information cards side by side. */
-    '<p class="cap zu-theme-section">' + L("高级", "Advanced") + '</p><div class="zu-theme-grid zu-grid-advanced">' +
-    '<label class="zu-settings-row zu-row-select"><span>' + L("作用范围", "Scope") + '</span><select data-theme-field="scope">' +
-    '<option value="composer">' + L("输入框周围", "Composer") + '</option><option value="workspace">' + L("工作区", "Workspace") + '</option><option value="window">' + L("本窗口安全区域", "Safe window areas") + '</option></select></label>' +
-    '<label class="zu-settings-row zu-row-select"><span>' + L("性能模式", "Performance") + '</span><select data-theme-field="quality">' +
-    '<option value="adaptive">' + L("自适应", "Adaptive") + '</option><option value="balanced">' + L("平衡", "Balanced") + '</option><option value="eco">' + L("节能", "Eco") + '</option></select></label></div>' +
-    '<div class="zu-theme-cards">' +
-    '<section class="zu-theme-card"><h4>' + L("兼容性诊断", "Compatibility diagnostics") + '</h4><p data-theme-diagnostics></p><p data-theme-budget></p></section>' +
-    '<section class="zu-theme-card"><h4>' + L("今日场景统计", "Scene statistics") + '</h4><p data-theme-stats role="status"></p><button type="button" data-theme-action="stats-clear">' + L("清空统计", "Clear statistics") + '</button></section>' +
-    '<section class="zu-theme-card"><h4>' + L("恢复原生外观", "Restore native appearance") + '</h4><p class="pnote">' + L("停用 SnowTale，回到 ZCode 原生样式。", "Turn SnowTale off and return to the native ZCode look.") + '</p><button type="button" data-theme-action="native">' + L("恢复原生外观", "Restore native appearance") + '</button></section>' +
-    '</div>' +
-    '<button type="button" data-theme-action="stats-confirm" hidden>' + L("确认清空今日和累计统计", "Confirm clearing today and all-time counts") + '</button></div>' +
-    '<div class="zu-theme-actions"><p class="pnote" data-theme-status role="status" aria-live="polite"></p>' +
-    '<button type="button" data-theme-action="rebase" hidden>' + L("将我的修改合入最新草稿", "Merge my edits into the latest draft") + '</button> ' +
-    '<button type="button" data-theme-action="reset">' + L("恢复默认草稿", "Reset draft") + '</button> ' +
-    '<button type="button" data-theme-action="cancel">' + L("取消", "Cancel") + '</button> ' +
-    '<button type="button" data-theme-action="apply">' + L("应用设置", "Apply settings") + '</button></div></div>';
-}
-
-function zuThemeCreateCenter(opts) {
-  var root = opts.root, client = opts.client, contract = opts.contract, L = opts.L, draft = null, waiting = null, opened = false;
-  var statsTicket = 0, showingStats = false;
-  function loadStats(clear) {
-    var note = root.querySelector("[data-theme-stats]"), ticket = ++statsTicket;
-    if (!note) return;
-    note.textContent = L("正在读取统计…", "Loading statistics…");
-    function show(result) {
-      if (!opened || ticket !== statsTicket) return;
-      if (!result || !result.ok || !result.today || !result.total) {
-        note.textContent = result && result.error === "unsaved" ? L("统计未保存", "Statistics not saved") : L("统计不可用", "Statistics unavailable"); return;
-      }
-      function summary(values) { return L("落雪 ", "Landed flakes ") + values.landedFlakes + L("，雪人 ", ", snowmen ") + values.snowmenBuilt + L("，清扫 ", ", cleanups ") + values.cleansCompleted; }
-      note.textContent = L("今日：", "Today: ") + summary(result.today) + L("。累计：", ". All time: ") + summary(result.total);
-    }
-    try { if (opts.statistics) opts.statistics.query(clear, show); else show(null); } catch (error) { show(null); }
-  }
-  var tabs = ["library", "custom"], numeric = ["density", "flakeSize", "wind", "maxPileDepth", "plowSpeed", "sweepIntervalMin", "sleighIntervalMin",
-    "buddyPuppy", "buddyPenguin", "buddyReindeer", "buddyGingerbread", "buddyPolarBear", "buddyElf"];
-  function ready() { try { return typeof opts.isSnowReady === "function" && opts.isSnowReady() === true; } catch (e) { return false; } }
-  function safeSnapshot() { try { return client.snapshot(); } catch (e) { return null; } }
-  function diagnostics() {
-    var note = root.querySelector("[data-theme-diagnostics]"), budget = root.querySelector("[data-theme-budget]"), info;
-    if (!note || !budget) return;
-    try { info = opts.diagnostics && opts.diagnostics(); } catch (error) { info = null; }
-    var unknown = L("未知", "Unknown");
-    function name(id) { return id === "builtin.native" ? L("原生", "Native") : id === "builtin.snowtale" ? "SnowTale" : unknown; }
-    var owners = { none: L("空闲", "Idle"), theme: "SnowTale", pc4: "PC4", other: L("其他应用层", "Other layer") };
-    var external = { none: L("未检测到", "Not detected"), detected: L("检测到配色", "Palette detected"), possible_conflict: L("前景冲突，已让出", "Foreground conflict; yielded") };
-    var reasons = { covered: L("界面遮挡，场景暂停", "Paused while covered"), blur: L("窗口失焦", "Window unfocused"),
-      hidden: L("窗口隐藏", "Window hidden"), lease_busy: L("前景已占用", "Foreground occupied"), no_surface: L("没有安全区域", "No safe area"),
-      budget_long_frame: L("慢帧降级", "Reduced after slow frames"), mount_failed: L("场景加载失败", "Scene failed to load"),
-      unsupported_capability: L("宿主能力不足", "Unsupported capability"), unverified_view: L("视图尚未确认", "View not verified"),
-      /* 2.1 R16/R3-04：reason 全集对齐 runtime 实际产生者（此前新增原因落 unknown、既有原因无文案） */
-      engine_hot_swap: L("引擎已热更新，重建场景", "Engine hot-swapped; rebuilding"),
-      context_lost_timeout: L("GPU 上下文丢失，已回退兼容模式", "GPU context lost; fell back"), resume_refused: L("后端拒绝恢复，已重挂", "Backend refused resume; remounted"),
-      update_refused: L("后端拒绝热迁移，已重挂", "Backend refused hot-update; remounted"), interaction_suspend_failed: L("交互挂起失败，已重挂", "Interaction suspend failed; remounted"),
-      host_changed: L("宿主视图已切换", "Host view changed"), host_unavailable: L("宿主视图暂不可用", "Host view unavailable"),
-      invalid_config: L("配置无效，已回退默认", "Invalid config; defaults restored"), lease_release_failed: L("前景释放失败，已重挂", "Foreground release failed; remounted"),
-      revision_conflict: L("配置版本冲突，已重载", "Config revision conflict; reloaded"), superseded: L("被新配置取代", "Superseded by newer config"),
-      revoked: L("场景被重置", "Scene reset") };
-    note.textContent = !info || !info.requested ? L("运行状态暂不可用", "Runtime status unavailable") :
-      L("已选择：", "Selected: ") + name(info.requested) + L(" · 当前：", " · Active: ") + (info.effective ? name(info.effective) : L("未运行", "Inactive")) +
-      L(" · 前景：", " · Foreground: ") + (Object.hasOwn(owners, info.owner) ? owners[info.owner] : unknown) + L(" · 减少动效：", " · Reduced motion: ") +
-      (info.reduceMotion === true ? L("开（SnowTale 忽略）", "On (SnowTale ignores it)") : info.reduceMotion === false ? L("关", "Off") : unknown) +
-      L(" · 外部主题：", " · External theme: ") + (Object.hasOwn(external, info.external) ? external[info.external] : unknown) +
-      (Object.hasOwn(reasons, info.reason) ? " · " + reasons[info.reason] : "");
-    function count(value) { return Number.isSafeInteger(value) && value >= 0; }
-    if (info && count(info.revision) && count(info.buildGen)) note.textContent += L(" · 配置版本：", " · Revision: ") + info.revision + L(" · 加载代次：", " · Generation: ") + info.buildGen;
-    if (info && info.capabilities) {
-      function support(value) { return value === true ? L("支持", "Supported") : value === false ? L("不可用", "Unavailable") : unknown; }
-      note.textContent += L(" · 音频：", " · Audio: ") + support(info.capabilities.sound);
-    }
-    var last = info && (info.liveBudget || info.lastBudget);
-    budget.textContent = last && [last.regions, last.particles, last.pixels].every(count) ? (info.liveBudget ? L("当前场景：", "Current scene: ") : L("上次绘制：", "Last render: ")) + last.regions + L(" 个区域，", " regions, ") + last.particles +
-      L(" 个粒子，", " particles, ") + last.pixels + L(" 个画布像素", " backing pixels") : L("暂无场景绘制记录", "No scene rendered yet");
-    if (last && count(last.frames) && count(last.objects)) budget.textContent += L(" · 绘制帧数：", " · Frames drawn: ") + last.frames + L(" · 场景对象：", " · Objects: ") + last.objects;
-    if (info && info.liveBudget && count(last.armedHandles)) budget.textContent += L(" · 交互控件：", " · Active controls: ") + last.armedHandles;
-    if (last && Array.isArray(last.failedModules) && last.failedModules.length) {
-      budget.textContent += L(" · 绘制失败的模块数：", " · Failed render modules: ") + last.failedModules.length;
-    }
-  }
-  function sync() {
-    var s = draft && draft.state(), usable = !!(s && s.open), values = usable ? s.draft.packSettings["builtin.snowtale"] : null;
-    if (usable && s.tab === "custom") {
-      diagnostics();
-      if (!showingStats) { showingStats = true; loadStats(false); }
-    } else if (showingStats) {
-      showingStats = false; statsTicket++;
-      var confirmation = root.querySelector('[data-theme-action="stats-confirm"]'); if (confirmation) confirmation.hidden = true;
-    }
-    root.querySelectorAll("[data-theme-tab]").forEach(function (button) {
-      var selected = usable && button.getAttribute("data-theme-tab") === s.tab;
-      button.setAttribute("aria-selected", selected ? "true" : "false"); button.tabIndex = selected ? 0 : -1; button.disabled = !usable;
-    });
-    root.querySelectorAll("[data-theme-pane]").forEach(function (pane) { pane.hidden = !usable || pane.getAttribute("data-theme-pane") !== s.tab; });
-    root.querySelectorAll("[data-theme-field]").forEach(function (input) {
-      var key = input.getAttribute("data-theme-field"), value = usable ? (key === "quality" ? s.draft.runtime.quality : values[key]) : null;
-      if (usable) {
-        if (input.type === "radio") input.checked = value === input.value;
-        else if (input.type === "checkbox") input.checked = value === true;
-        else input.value = String(key === "density" ? densitySliderValue(value) : value);
-        if (input.type === "range") {
-          var valueText = key === "density" ? (value === "low" ? L("微雪", "Dusting") : value === "medium" ? L("中雪", "Moderate") :
-              value === "high" ? L("暴雪", "Blizzard") : value < 140 ? L("微雪", "Dusting") : value < 280 ? L("小雪", "Light") :
-              value < 460 ? L("中雪", "Moderate") : value < 700 ? L("大雪", "Heavy") : L("暴雪", "Blizzard")) :
-            key === "wind" ? (Math.abs(value) < 0.08 ? L("无风", "Calm") : (value < 0 ? L("左风", "Left") : L("右风", "Right")) + (Math.abs(value) > 0.55 ? L("强", " strong") : "")) :
-            key === "flakeSize" ? (value < 0.75 ? L("细雪", "Fine") : value < 0.95 ? L("轻盈", "Light") :
-              value < 1.18 ? L("适中", "Medium") : value < 1.42 ? L("蓬松", "Fluffy") : L("鹅毛", "Feather")) :
-            key === "maxPileDepth" ? value + L(" 像素", " pixels") : key === "twinkle" ? Math.round(value * 100) + "%" :
-            key === "plowSpeed" ? value + "×" : String(value);
-          input.setAttribute("aria-valuetext", valueText);
-        }
-        var output = root.querySelector('[data-theme-value="' + key + '"]'); if (output) output.textContent = input.type === "range" ? valueText : String(value);
-      }
-      var reason = root.querySelector('[data-theme-reason="' + key + '"]');
-      var dependency = !usable ? "" : key === "snowmen" && !values.snowballs ? L("请先开启雪球。", "Enable snowballs first.") :
-        (key === "maxPileDepth" || key === "windowSnow" || key === "dockSnow" || key === "cornerSnow") && !values.accumulation ? L("请先开启积雪。", "Enable accumulation first.") :
-        key === "gifts" && !values.trees && !values.sleigh ? L("请先开启圣诞树或雪橇。", "Enable trees or the sleigh first.") :
-        key === "sweepIntervalMin" && !values.autoClear ? L("自动清扫关闭。", "Automatic clearing is off.") :
-        key === "treePlacement" && !values.trees ? L("请先开启圣诞树。", "Enable trees first.") :
-        (key === "santa" || key === "sleighIntervalMin" || key === "sleighRelease" || key === "bell") && !values.sleigh ? L("请先开启雪橇。", "Enable sleigh first.") : "";
-      input.disabled = !usable || s.pending || !!dependency;
-      if (reason) reason.textContent = dependency;
-    });
-    ["builtin.native", "builtin.snowtale"].forEach(function (id) {
-      var card = root.querySelector('[data-theme-card="' + id + '"]'), current = root.querySelector('[data-theme-current="' + id + '"]');
-      var selected = usable && s.verified.activeThemeId === id;
-      if (card) { if (selected) card.setAttribute("aria-current", "true"); else card.removeAttribute("aria-current"); }
-      if (current) current.textContent = selected ? L("已选择，效果待确认", "Selected; effect not yet verified") : "";
-    });
-    var master = root.querySelector("[data-theme-master]"), selectable = usable && s.tab === "library" && ready();
-    if (master) { master.checked = usable && s.verified.activeThemeId !== "builtin.native"; master.disabled = !usable || s.pending || s.conflict || s.dirty || (!master.checked && !selectable); }
-    ["native", "snow", "apply", "reset", "cancel", "rebase"].forEach(function (name) {
-      var button = root.querySelector('[data-theme-action="' + name + '"]'); if (!button) return;
-      button.disabled = !usable || s.pending || (name === "snow" && !selectable) ||
-        ((name === "native" || name === "snow") && (s.conflict || s.dirty)) || (name === "apply" && s.conflict);
-      if (name === "rebase") button.hidden = !usable || !s.conflict;
-    });
-    var availability = root.querySelector("[data-theme-availability]");
-    if (availability) availability.textContent = selectable ? L("关闭设置后，将在可用的工作区显示场景。", "Close settings to show the scene in an available workspace.") : L("SnowTale 场景尚未就绪，暂不可应用。", "SnowTale is not ready to apply.");
-    var status = root.querySelector("[data-theme-status]");
-    var loadError = !usable && typeof client.loadError === "function" && client.loadError();
-    if (status) status.textContent = loadError === "unsupported_schema" ? L("不支持此主题配置版本。已停用场景，原文件保留。", "Unsupported theme configuration version. Scene disabled; original file preserved.") :
-      loadError === "invalid_config" ? L("主题配置损坏。已停用场景，原文件保留。", "Invalid theme configuration. Scene disabled; original file preserved.") :
-      !usable ? L("主题配置不可用或仍在加载。", "Theme configuration is unavailable or loading.") :
-      s.pending ? L("正在保存…", "Saving…") : s.conflict ? L("其他窗口已更改配置。合并时同一项以你的修改为准，确认后再应用；取消可读取最新配置。", "Another window changed settings. Your edits win on overlapping fields. Review before applying, or cancel to reload.") :
-      s.error ? L("保存失败，请重试。", "Save failed; try again.") : s.dirty ? L("有未保存的更改。", "Unsaved changes.") :
-      L("配置已同步；实际场景状态需单独确认。", "Configuration is synchronized; scene status must be verified separately.");
-  }
-  function edit(input) {
-    var s = draft && draft.state(); if (!s || !s.open) return;
-    var key = input.getAttribute("data-theme-field"), value = input.type === "checkbox" ? !!input.checked : input.value;
-    if (numeric.indexOf(key) >= 0) value = Number(value);
-    if (key === "quality") s.draft.runtime.quality = value;
-    else if (Object.prototype.hasOwnProperty.call(s.draft.packSettings["builtin.snowtale"], key)) s.draft.packSettings["builtin.snowtale"][key] = value;
-    else return;
-    if (!draft.update(s.draft)) sync();
-  }
-  function activateTheme(id) {
-    var s = draft && draft.state();
-    if (!s || !s.open || s.pending || s.conflict || s.dirty || (id === "builtin.snowtale" && !ready())) { sync(); return; }
-    s.draft.activeThemeId = id;
-    if (draft.update(s.draft)) draft.apply();
-  }
-  function click(event) {
-    var target = event.target && event.target.closest ? event.target.closest("[data-theme-tab],[data-theme-action]") : null;
-    if (!target || !root.contains(target) || target.disabled) return;
-    var tab = target.getAttribute("data-theme-tab"), action = target.getAttribute("data-theme-action");
-    if (tab) { draft.setTab(tab); return; }
-    if (action === "stats-clear" || action === "stats-confirm") {
-      var confirmButton = root.querySelector('[data-theme-action="stats-confirm"]');
-      if (!showingStats || !confirmButton) return;
-      if (action === "stats-clear") { confirmButton.hidden = !confirmButton.hidden; return; }
-      if (!confirmButton.hidden) { confirmButton.hidden = true; loadStats(true); }
-      return;
-    }
-    if (action === "native") activateTheme("builtin.native");
-    else if (action === "snow") activateTheme("builtin.snowtale");
-    else if (action === "apply") draft.apply();
-    else if (action === "rebase") draft.rebase();
-    else if (action === "cancel") { draft.close(); draft.begin(); }
-    else if (action === "reset") {
-      var defaults = contract.defaults();
-      draft.update({ activeThemeId: defaults.activeThemeId, runtime: defaults.runtime, packSettings: defaults.packSettings });
-    }
-  }
-  function change(event) {
-    var target = event.target;
-    if (!target || target.disabled || !root.contains(target)) return;
-    if (target.type === "radio" && (!target.checked || event.type === "input")) return;
-    if (target.hasAttribute("data-theme-master")) { activateTheme(target.checked ? "builtin.snowtale" : "builtin.native"); return; }
-    if (target.hasAttribute("data-theme-field")) edit(target);
-  }
-  /* The slider stores the numeric density (40..950). Documents written by older builds may
-   * still carry a legacy tier name; map it with the SAME table the runtime and theme-store use
-   * (theme-store.cjs legacyDensity / 05-theme-snow-physics.js legacyDensity), so the thumb shows
-   * what is actually falling and pressing Apply does not silently change the density. */
-  function densitySliderValue(value) {
-    if (typeof value === "number") return value;
-    return { low: 40, medium: 170, high: 340 }[value] || 340;
-  }
-  function keydown(event) {
-    var target = event.target, tab = target && target.getAttribute && target.getAttribute("data-theme-tab");
-    var index = tabs.indexOf(tab), next = index;
-    if (index < 0 || target.disabled || !draft || !draft.state().open) return;
-    if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
-    else if (event.key === "ArrowLeft") next = (index + tabs.length - 1) % tabs.length;
-    else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = tabs.length - 1;
-    else return;
-    event.preventDefault(); draft.setTab(tabs[next]);
-    var button = root.querySelector('[data-theme-tab="' + tabs[next] + '"]'); if (button && button.focus) button.focus();
-  }
-  function bind() {
-    var thumbnail = root.querySelector("[data-theme-snow-thumbnail]");
-    if (thumbnail) {
-      try { zuThemePaintSnowThumbnail(thumbnail); } catch (error) { thumbnail.hidden = true; }
-    }
-    root.querySelectorAll("[data-theme-plow]").forEach(function (canvas) {
-      try {
-        var ctx = canvas.getContext("2d");
-        ctx.setTransform(2, 0, 0, 2, 44, 60);
-        zuThemePaintPlow(ctx, canvas.getAttribute("data-theme-plow"));
-      } catch (error) { /* The labelled radio remains usable without canvas. */ }
-    });
-    root.addEventListener("click", click); root.addEventListener("change", change); root.addEventListener("input", change); root.addEventListener("keydown", keydown);
-  }
-  function unbind() { root.removeEventListener("click", click); root.removeEventListener("change", change); root.removeEventListener("input", change); root.removeEventListener("keydown", keydown); }
-  function open() {
-    if (opened) return false;
-    opened = true;
-    draft = zuThemeCreateDraft({ client: client, contract: contract, onChange: sync });
-    bind();
-    if (!draft.begin()) {
-      try { waiting = client.subscribe(function () {
-        if (opened && draft && !draft.state().open && safeSnapshot() && draft.begin() && waiting) { var stop = waiting; waiting = null; stop(); }
-        sync();
-      }); } catch (e) { }
-      var retried = safeSnapshot() && draft.begin();
-      if (!retried) {
-        /* The doc may not have arrived yet (boot-time theme-get is async). Wait for it. */
-        setTimeout(function () {
-          if (opened && draft && !draft.state().open) { try { draft.begin(); } catch (e) { } sync(); }
-        }, 3000);
-      }
-    }
-    sync(); return true;
-  }
-  function close() {
-    if (!opened) return;
-    opened = false;
-    if (waiting) { try { waiting(); } catch (e) { } waiting = null; }
-    if (draft) draft.close(); draft = null;
-    unbind();
-  }
-  function rebind(nextRoot) {
-    if (!opened || !nextRoot || typeof nextRoot.addEventListener !== "function") return false;
-    unbind(); root = nextRoot; showingStats = false; statsTicket++; bind(); sync();
-    return true;
-  }
-  /* v802: refresh 与 sync 同体——就绪跃迁(首份配置落地)时由 capabilityChanged 调用的轻量重同步,不动草稿。 */
-  return { open: open, close: close, rebind: rebind, sync: sync, refresh: sync };
-}
+/* 05-theme-center.js —— 主题中心（§9.4）。总开关＋卡片（原生第一张「默认」＋静态目录）、
+ * 状态行（☁ 应用／检查中／下载中 N%／校验中／正在应用／已下载 · 应用／使用中／可更新）、
+ * ⋯菜单（检查更新／更新并应用／重新下载／查看版本／删除）、五类错误区、包渲染设置槽、
+ * 重开面板按 operationId 恢复进度。数据源：client 快照＋theme-list＋progress 事件。
+ * 删除当前主题先切回默认并确认成功；未提交成功前不显示「使用中」（T04）。 */
+ function zuThemeCenterHtml(L, slot) { var id = ' data-theme-size="', A = '<button'; function card(e) { var native = e.id === "builtin.native"; return '<section class="zu-theme-card" data-theme-card="' + e.id + '">' +
+ (native ? '<span class="zu-theme-thumb zu-thumb-native" aria-hidden="true"></span>' : '<img class="zu-theme-thumb" src="' + ZU_THEME_THUMBNAIL_SNOWTALE + '" alt="" loading="lazy">') + '<h4>' + L(e.name.zh, e.name.en) + '</h4><p class="pnote">' + L(e.blurb.zh, e.blurb.en) + '</p>' + '<p class="zu-theme-size pnote"' + id + e.id + '"></p><p class="zu-theme-state" data-theme-state="' + e.id + '" role="status"></p>' + '<p class="zu-theme-error" data-theme-error="' + e.id + '" role="status" hidden><span data-theme-error-text></span> ' + A + ' data-theme-error-retry></button></p>' + '<div class="zu-theme-row">' + A + ' class="zu-theme-apply" data-theme-apply="' + e.id + '"></button>' + (native ? "" : A + ' class="zu-theme-menu-btn" data-theme-menu="' + e.id + '" aria-haspopup="true" aria-expanded="false" aria-label="' + L("更多操作", "More actions") + '">⋯</button>' + '<span class="zu-theme-menu" data-theme-menu-list="' + e.id + '" hidden role="menu" aria-label="' + L("主题操作", "Theme actions") + '">' +
+ [["check", "检查更新", "Check for updates"], ["update", "更新并应用", "Update and apply", 1], ["redownload", "重新下载", "Download again"],
+ ["version", "查看版本", "Version info"], ["remove", "删除", "Remove"]].map((m) => A + ' role="menuitem" data-theme-menu-item="' + m[0] + '"' + (m[3] ? " hidden" : "") + ">" + L(m[1], m[2]) + "</button>").join("") + "</span>") + "</div></section>"; } var native = { id: "builtin.native", name: { zh: "原生外观", en: "Native" }, blurb: { zh: "ZCode 原生样式，零网络、零场景资源。", en: "The native ZCode look; no network, no scene assets." } }; return '<div class="zu-theme-header"><div><div class="cap">' + L("主题", "Theme") + '</div><div class="pnote">' + L("工作空间外观与交互场景", "Workspace appearance and interactive scenes") + '</div></div>' + '<label class="zu-theme-master"><input type="checkbox" data-theme-master aria-busy="false"> ' + L("启用主题", "Enable theme") + '</label></div>' + '<div class="zu-settings-card zu-theme-editor"><div class="zu-theme-cards">' + card(native) + ZU_THEME_CATALOG.map(card).join("") + '</div>' + '<div class="zu-theme-settings" data-theme-settings-slot hidden></div>' + '<div class="zu-theme-actions"><p class="pnote" data-theme-status role="status" aria-live="polite"></p>' + A + ' data-theme-action="rebase" hidden>' + L("将我的修改合入最新草稿", "Merge my edits into the latest draft") + '</button></div></div>'; } function zuThemeCreateCenter(opts) { var root = opts.root, client = opts.client, L = opts.L; var session = opts.session || null, navigate = typeof opts.navigate === "function" ? opts.navigate : null; var draft = null, waiting = null, opened = false, unsubs = []; var listing = null, checks = {}, progress = new Map(), errors = new Map(), inflight = {}, versionView = null, armed = null, slotOn = false, note = null, poll = null; function q(sel) { return root.querySelector(sel); } function f(a, i) { return '[data-theme-' + a + '="' + i + '"]'; } function ga(el, a) { return el.getAttribute("data-theme-" + a); }
+ function sd() { return draft && draft.state(); } function loadErr() { try { return client.loadError && client.loadError(); } catch (e) { return null; } } function fatal(code) { return code === "unsupported_schema" || code === "corrupt_config" || code === "io_error"; }   /* 载入错误统一显示在默认卡片的错误区 */ function snap() { try { return client.snapshot(); } catch (e) { return null; } } function verified() { var s = sd(); return s && s.open ? s.verified : null; } function usable() { var s = sd(); return !!(s && s.open); } function blocked() { var s = sd(); return !usable() || !!(s && s.open && (s.pending || s.conflict)); }
+ /* 宿主预检（沿用现网「外部主题冲突时不可选」）：只读外部冲突探测；视图是否就绪交给包内网关——
+  * 试用实例在遮挡下也出首帧（07-document readGate），Core 不再持有宿主几何网关。 */
+ function hostBlocked() { if (typeof zuThemeExternalState !== "function" || typeof document === "undefined") return false; try { var ext = zuThemeExternalState(document, window); return ext !== "none" && ext !== "detected"; } catch (e) { return true; } }
+ /* 场景运行出错（包上报 fault，实例已拆）：有上一个锁给「回滚」，否则「回到默认」（§9.4、T18）。 */
+ function sessionFault(id) { if (!session || typeof session.status !== "function") return false; try { var st = session.status(); return !!st && st.state === "failed" && !!st.lastFault && st.lastFault.themeId === id; } catch (e) { return false; } }
+ function faultView(doc) { return doc && doc.previous ? { text: "场景运行出错，可以回到上一个版本。", textEn: "The scene stopped after an error; you can go back to the previous version.", label: "回滚", labelEn: "Roll back", action: "rollback" } : { text: "场景运行出错。", textEn: "The scene stopped after an error.", label: "回到默认", labelEn: "Use native", action: "native" }; }
+ function faultOf(id, doc) { return sessionFault(id) ? faultView(doc) : null; } function ids() { return ZU_THEME_CATALOG.map((e) => e.id); } function info(id) { var themes = listing && Array.isArray(listing.themes) ? listing.themes : [], i; for (i = 0; i < themes.length; i++) if (themes[i] && themes[i].id === id) return themes[i]; var doc = verified(); if (doc && doc.activeThemeId === id && doc.lock) return { id: id, state: "active", installedVersion: doc.lock.version || null, latest: null, bytes: null }; return { id: id, state: "available", installedVersion: null, latest: null, bytes: null }; } function installed(id) { var s = info(id).state; return s === "installed" || s === "update" || s === "active"; } /* latest 是版本对象 { version, sequence }（域的 theme-list／theme-check 同形）。旧写法拿对象和版本串比，恒为真：
+    * 点过一次「检查更新」卡片就永远标「可更新」，更新完也不摘（2026-12-17 隔离宿主 #16）。 */
+ function updatable(id) { var i = info(id), c = checks[id], have = i.installedVersion || (c && c.current) || null, latest = c && c.latest ? c.latest.version : i.latest && i.latest.version; return !!(have && latest && latest !== have); } function rank(stage) { return stage === "done" || stage === "failed" || stage === "cancelled" ? 2 : 1; } function opFor(id) {
+ /* 同主题多操作记录时以最新写入为准（每窗口每主题同时只有一个进行中操作）。 */
+ var found = null; progress.forEach(function (op) { if (op.themeId === id) found = op; }); return found; } function runningOp(id) { var op = opFor(id); return op && rank(op.stage) === 1 ? op : null; } function busyTheme(id) { return !!inflight[id] || !!runningOp(id); } function anyBusy() { var busy = Object.keys(inflight).length > 0; progress.forEach(function (op) { if (rank(op.stage) === 1) busy = true; }); return busy; }
+ /* 错误分类（§10）：错误码 → 文案行号；每行动作固定（ERROR_ACTION）：retry=prepare／
+   * update=转插件更新分区／reset=重置配置／refresh=重读草稿；未分类错误走第 9 行兜底。 */
+  var ERROR_ROW = { offline: 0, not_found: 0, timeout: 0, no_space: 1, integrity_failed: 2, bad_signature: 2, unknown_key: 2, catalog_invalid: 2, version_conflict: 2, too_large: 2, unsafe_redirect: 2,
+ unsupported_host_api: 3, unsupported_format: 3, expired_catalog: 3, replayed_catalog: 3, init_failed: 4, revision_conflict: 5, channel_unconfigured: 6,
+ unsupported_schema: 7, corrupt_config: 7, io_error: 8, file_in_use: 8 };
+  var ERROR_ACTION = ["prepare", "prepare", ["prepare", "redownload"], "update", "prepare", "refresh", "update", "reset", "prepare", "prepare"];
+ var ERROR_ROWS = [
+ ["离线，无法连接主题源。", "Offline; the theme source is unreachable.", "重试", "Retry"],
+ ["存储空间不足。", "Not enough storage space.", "重试", "Retry"],
+ ["下载内容校验失败。", "The download failed verification.", "重新下载", "Download again"],
+ ["当前插件版本不支持此主题。", "This ZCode build cannot use this theme.", "检查插件更新", "Check for plugin updates"],
+ ["场景初始化失败。", "The scene failed to initialize.", "重试", "Retry"],
+ ["配置已被其他窗口修改。", "Another window changed the configuration.", "刷新", "Refresh"],
+ ["主题下载通道未配置，请升级插件。", "The theme channel is not configured; upgrade the plugin.", "检查插件更新", "Check for plugin updates"],
+ ["主题配置不可用，原文件已保留。", "The theme configuration is unusable; the original file is kept.", "重置主题配置", "Reset theme configuration"],
+ ["文件系统错误。", "A filesystem error occurred.", "重试", "Retry"],
+ ["操作失败。", "The operation failed.", "重试", "Retry"]];
+ function errorView(error) {
+ var row = Object.prototype.hasOwnProperty.call(ERROR_ROW, error) ? ERROR_ROW[error] : 9, base = ERROR_ROWS[row], act = ERROR_ACTION[row];
+ return { text: base[0], textEn: base[1], label: base[2], labelEn: base[3], action: Array.isArray(act) ? act[0] : act, intent: Array.isArray(act) ? act[1] || null : null };
+ } function bad(id, r) { if (!r || !r.ok) { errors.set(id, { error: r && r.error || "unavailable" }); return true; } return false; } function request(action, payload, done) { try { return client.request(action, payload, function (result) { if (result && result.snapshot !== undefined) sync(); if (done) done(result); }); } catch (e) { if (done) done(UNAVAIL); return null; } } function prepare(id, intent) { var doc = verified(); inflight[id] = true; errors.delete(id); versionView = note = null; sync(); request("theme-prepare", { protocol: 1, themeId: id, intent: intent, expectedRevision: doc ? doc.revision : 0, lang: client.lang(), tokens: client.tokens() }, function (result) { delete inflight[id]; bad(id, result); sync(); relist(); }); } function applyCandidate(id, done) { var s = sd(); if (!s || !s.open || s.pending || s.conflict) { sync(); return false; } s.draft.activeThemeId = id; if (!draft.update(s.draft)) { sync(); return false; } return draft.apply(function (result) { if (result && !result.ok && result.error !== "revision_conflict") { if (armed && armed.stage === "switching" && id === "builtin.native") { errors.set(armed.id, { error: result.error }); armed = null; } else errors.set(id, { error: result.error }); } sync(); if (done) done(result); }) !== false; } /* 检查更新：请求在途给文字反馈并防重入；失败进错误区（「重试」仍是检查）；已是最新在状态行说明（规格 §9.4.3、§10）。 */
+ function check(id) { if (inflight[id]) return; inflight[id] = "check"; versionView = note = null; errors.delete(id); sync(); request("theme-check", { themeId: id }, function (result) { delete inflight[id]; if (bad(id, result)) errors.get(id).intent = "check"; else { checks[id] = result; if (installed(id) && !updatable(id)) note = [id, L("已是最新版本。", "You are up to date.")]; } sync(); }); } function armedList(a) { relist(function (r) { if (armed === a) { if (r && r.ok) a.stage = "ready"; else armed = null; } sync(); }); } function relist(done) { if (!opened) return; request("theme-list", {}, function (result) { if (result && result.ok) listing = result;
+ var ops = (result && result.operations) || []; progress.forEach(function (op, key) { if (rank(op.stage) === 1 && !ops.some(function (o) { return o && o.operationId === key; })) progress.delete(key); }); ops.forEach(function (op) { if (op && op.operationId && (!progress.has(op.operationId) || (rank(op.stage) === 2 && rank(progress.get(op.operationId).stage) === 1))) progress.set(op.operationId, op); }); if (opened && poll === null && ops.some(function (o) { return o && rank(o.stage) === 1 && !inflight[o.themeId]; })) poll = setTimeout(function () { poll = null; relist(); }, 2000); sync(); if (done) done(result); }); } function sizeText(bytes) { bytes = Number(bytes) || 0; return bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(bytes / 1024)) + " KB"; }
+ /* 删除确认（CONTRACT「显示实际可释放大小，区分共享依赖」）：可释放字节与共用标记来自 theme-list，且必须是为删除现取的：先前目录是主题还在用时取的，会把 1.4 MB 报成 1 KB（2026-12-17 隔离宿主 #20）。 */
+ function stateLine(id) { if (armed && armed.id === id) { var meta = info(id); return armed.stage === "switching" ? (armed.was && !armed.req ? L("正在切回默认…", "Switching to native…") : L("正在准备删除…", "Preparing removal…")) : L("确认删除：可释放约 ", "Confirm removal: frees about ") + sizeText(meta.reclaimable) + (meta.shared ? L("，与其他主题共用的依赖会保留", "; dependencies shared with other themes are kept") : ""); } if (versionView === id) { var i = info(id); return i.installedVersion ? L("版本 ", "Version ") + i.installedVersion : L("未安装", "Not installed"); } var applying = L("正在应用", "Applying"); if (inflight[id]) return inflight[id] === "check" ? L("检查中", "Checking") : applying;   /* 请求在途（主进程 1s 节拍取件，失焦窗口最长 5s）：点下去先给文字反馈，不能只灰按钮 */ var op = runningOp(id); if (op) { if (op.stage === "resolve") return L("检查中", "Checking"); if (op.stage === "download") { var total = Number(op.total) || 0; return L("下载中 ", "Downloading ") + (total > 0 ? Math.min(100, Math.max(0, Math.round((Number(op.received) || 0) / total * 100))) : 0) + "%"; } if (op.stage === "verify") return L("校验中", "Verifying"); return applying;   /* install | trial | commit */
+ } var doc = verified(), active = !!(doc && doc.activeThemeId === id); if (active) return updatable(id) ? L("使用中 · 可更新", "In use · update available") : L("使用中", "In use"); if (installed(id)) return updatable(id) ? L("已下载 · 可更新", "Downloaded · update available") : L("已下载 · 应用", "Downloaded · apply"); return ""; } function syncCard(id) { var doc = verified(), s = draft && draft.state(), active = !!(doc && doc.activeThemeId === id); var node = q(f('state', id)); if (node) node.textContent = stateLine(id); node = q(f('size', id)); if (node) { var bytes = info(id).bytes, sum = bytes && (bytes.compressed || bytes.raw) || 0; node.textContent = sum ? L("约 ", "About ") + sizeText(sum) : ""; } node = q(f('apply', id)); if (node) { node.disabled = blocked() || busyTheme(id) || (id === "builtin.native" ? active : anyBusy()); node.textContent = id === "builtin.native" ? L("应用", "Apply") : active ? L("使用中", "In use") : installed(id) ? L("应用", "Apply") : L("☁ 应用", "☁ Apply");
+   node.disabled = node.disabled || (id !== "builtin.native" && hostBlocked()); } node = q(f('error', id)); if (node) { var loadError = loadErr(), failure = errors.get(id) || (fatal(loadError) && id === "builtin.native" ? { error: loadError } : null); var view = failure && !runningOp(id) ? errorView(failure.error) : active && faultOf(id, doc) || null; node.hidden = !view; if (view) { var text = node.querySelector("[data-theme-error-text]"), retry = node.querySelector("[data-theme-error-retry]"); if (text) text.textContent = L(view.text, view.textEn); if (retry) { retry.textContent = L(view.label, view.labelEn); retry.setAttribute("data-theme-error-action", view.action); if (view.intent) retry.setAttribute("data-theme-error-intent", view.intent); else retry.removeAttribute("data-theme-error-intent"); } } } node = q(f('menu', id)); if (node) { node.disabled = !usable() || anyBusy(); var list = q(f('menu-list', id)); node.setAttribute("aria-expanded", list && !list.hidden ? "true" : "false"); var updateItem = list.querySelector('[data-theme-menu-item="update"]'); if (updateItem) updateItem.hidden = !updatable(id); var removeItem = list.querySelector('[data-theme-menu-item="remove"]'); if (removeItem) removeItem.textContent = armed && armed.id === id && armed.stage === "ready" ? L("确认删除", "Confirm removal") : L("删除", "Remove"); } } /* 槽位撤下（关面板／切分区／换主题）＝落盘设置草稿：表单在包里，草稿经 edit 流到会话；此前没有任何调用方，
+    * 真机上拖了滑块关面板，配置原样不动（2026-12-17 隔离宿主 #14）。保存失败亮卡片错误行；草稿留在会话里下次关闭再试。 */
+ function dropSlot() { if (!slotOn) return; slotOn = false; var id = verified(); id = id ? id.activeThemeId : null; try { session.applySettingsEdit(function (result) { if (bad(id, result) && opened) sync(); }); } catch (e) { } try { session.closeSettings(); } catch (e) { } }
+function sync() { if (!opened) return;   /* #24：关面板前发出的请求迟到回执会把共用分区重绘成「配置不可用」并禁用全部控件（2026-12-17 隔离宿主） */ var s = sd();
+ /* 删除当前主题的两段式确认：快照确认已切回默认后，「确认删除」置为可执行。
+     * 放在 sync 里：草稿经订阅在中心之后吸收快照，其 onChange 触发的这轮 sync 才看到新权威。 */
+ var doc = verified(); if (armed && armed.stage === "switching" && doc && doc.activeThemeId !== armed.id && !armed.req) { armed.req = true; armedList(armed); } var master = q("[data-theme-master]"); if (master) { var busy = anyBusy(); master.checked = !!(s && s.open && doc && doc.activeThemeId !== "builtin.native"); master.disabled = blocked() || busy || (!master.checked && hostBlocked()); master.setAttribute("aria-busy", busy ? "true" : "false"); } ids().forEach(syncCard); syncCard("builtin.native"); var rebase = q('[data-theme-action="rebase"]'); if (rebase) rebase.hidden = !(s && s.open && s.conflict); var status = q("[data-theme-status]"); if (status) { var loadError = !usable() && loadErr(); status.textContent = !usable() ? (fatal(loadError) ? "" : L("主题配置不可用或仍在加载。", "Theme configuration is unavailable or loading.")) : s.pending ? L("正在保存…", "Saving…") : s.conflict ? L("其他窗口已更改配置。合并时同一项以你的修改为准，确认后再应用；取消可读取最新配置。", "Another window changed settings. Your edits win on overlapping fields. Review before applying, or cancel to reload.") : s.error ? L("保存失败，请重试。", "Save failed; try again.") : s.dirty ? L("有未保存的更改。", "Unsaved changes.") : note ? note[1] : L("配置已同步。", "Configuration is synchronized."); } var slot = q("[data-theme-settings-slot]"); if (slot) { var want = !!(opened && session && doc && doc.activeThemeId && doc.activeThemeId !== "builtin.native"); slot.hidden = !want; if (want && !slotOn) { slotOn = true; try { session.openSettings(slot); } catch (e) { } } else if (!want) dropSlot(); } } function menuItems(list) { return Array.prototype.filter.call(list.querySelectorAll("[data-theme-menu-item]"), function (it) { return !it.hidden; }); } function closeMenus() { var was = false; root.querySelectorAll("[data-theme-menu-list]").forEach(function (list) { if (!list.hidden) was = true; list.hidden = true; }); root.querySelectorAll("[data-theme-menu]").forEach(function (button) { button.setAttribute("aria-expanded", "false"); }); return was; } function applyNative(done) { var doc = verified(); if (doc && doc.activeThemeId && doc.activeThemeId !== "builtin.native") { var victims = []; progress.forEach(function (op) { if (op.themeId === doc.activeThemeId && rank(op.stage) === 1 && op.cancellable !== false) victims.push(op.operationId); }); victims.forEach(function (operationId) { request("theme-cancel", { operationId: operationId }, function () { }); }); } armed = null; applyCandidate("builtin.native", done); } function masterChange(checked) { if (!checked) { applyNative(); return; } if (hostBlocked()) { sync(); return; } var target = null, list = ids(), i; for (i = 0; i < list.length; i++) if (installed(list[i])) { target = list[i]; break; } if (!target && list.length) target = list[0]; if (!target) return;   /* 已下载未启用同样走 theme-prepare(apply)：theme-apply 的候选只能保持当前值或切到原生（§6.3），
+ * 对已下载主题发它必回 invalid_config「操作失败」——关了总开关再开就回不到主题（2026-12-17 隔离宿主 #27） */ prepare(target, "apply"); } function menuItem(id, action) {
+ if (action === "check") { check(id); return; } if (action === "update") { prepare(id, "update"); return; } if (action === "redownload") { prepare(id, "redownload"); return; } if (action === "version") { versionView = versionView === id ? null : id; sync(); return; } if (action !== "remove") return; var doc = verified(); if (!doc) return; if (!armed || armed.id !== id) { armed = { id: id, stage: "switching", was: doc.activeThemeId === id }; if (armed.was && applyCandidate("builtin.native") === false) armed = null;   /* 不走 applyNative：保留两段式确认状态 */
+ sync(); return; } if (armed.stage === "switching") return;// 切回默认未确认成功前不删除
+ armed = null; versionView = null; request("theme-remove", { protocol: 1, themeId: id, expectedRevision: doc.revision }, function (result) { bad(id, result); sync(); relist(); }); } function errorRetry(id) { var doc = verified(), failure = errors.get(id), loadError = loadErr(), view = failure ? errorView(failure.error) : faultOf(id, doc); if (!view && fatal(loadError)) view = errorView(loadError); if (!view) return; if (view.action === "update") { if (navigate) navigate("update"); return; }
+ if (view.action === "rollback" || view.action === "native") { if (view.action === "native" || !doc) { if (doc) applyNative(); return; } request("theme-rollback", { protocol: 1, expectedRevision: doc.revision }, function (result) { bad(id, result); sync(); }); return; } if (view.action === "reset") { request("theme-reset-config", { confirmed: true }, function (result) { if (result && result.ok) errors.delete(id); sync(); relist(); }); return; } if (view.action === "refresh") { if (draft) { draft.close(); draft.begin(); } relist(); sync(); return; } var intent = view.intent || (failure && failure.intent) || "apply"; if (!doc) { errors.delete(id); client.start(); sync(); return; }   /* 首份配置没落地：重试＝重读快照（客户端自带的有界重试早已停）；「重置」在上一分支，不经这里 */ if (intent === "check") check(id); else prepare(id, intent); } function click(event) {   /* 错误类别自带的意图（校验失败＝重新下载）优先，其次失败那次的意图 */ var target = event.target && event.target.closest ? event.target.closest("[data-theme-apply],[data-theme-menu],[data-theme-menu-item],[data-theme-error-retry],[data-theme-action]") : null; if (!target || !root.contains(target) || target.disabled) return; closeMenus(); var applyId = ga(target, "apply"); if (applyId) { if (applyId === "builtin.native") { applyNative(); return; } if (hostBlocked()) return; var doc = verified(); if (doc && doc.activeThemeId === applyId) return;// 使用中：已提交权威为准（T04）
+ /* 已下载未启用的主题同样走 theme-prepare(apply)：主进程对已安装锁直接核对→试用→提交（规格 §8.1）。
+  * theme-apply 的 activeThemeId 只能等于当前值或 builtin.native（§6.3）——此前这里对已安装主题发 theme-apply，
+  * 契约必回 invalid_config，面板只见「操作失败」（2026-12-17 隔离实例实测）。 */
+ prepare(applyId, "apply"); return; } var menuId = ga(target, "menu"); if (menuId) { var list = q(f('menu-list', menuId)); if (list) { var expand = list.hidden, first = menuItems(list)[0]; closeMenus(); list.hidden = !expand; target.setAttribute("aria-expanded", expand ? "true" : "false"); if (expand && first) first.focus(); } return; } var item = ga(target, "menu-item"); if (item) { menuItem(ga(target.closest("[data-theme-card]"), "card"), item); return; } if (target.hasAttribute("data-theme-error-retry")) { var card = target.closest("[data-theme-card]"); errorRetry(card ? ga(card, "card") : (ids()[0] || "builtin.native")); return; } if (ga(target, "action") === "rebase") { if (draft) draft.rebase(); sync(); } } function change(event) { var target = event.target; if (!target || target.disabled || !root.contains(target)) return; if (target.hasAttribute && target.hasAttribute("data-theme-master")) masterChange(target.checked === true); } function keydown(event) { var target = event.target, card = target && target.closest ? target.closest("[data-theme-card]") : null, btn = card && card.querySelector("[data-theme-menu]"); if (event.key === "Escape") {
+   /* 菜单在 zuSettingsCoord 的子弹窗名单里（.zu-theme-menu）：开着时设置窗的 Escape 与焦点圈让位，由这里全权处理——
+    * Escape 只关菜单并截住（不截会冒泡到设置面板，把整个面板一起关掉）；Tab 把焦点交回 ⋯ 按钮再放行，焦点圈不留豁口（2026-12-17 隔离宿主 #21）。
+    * 焦点原在菜单里（菜单项或 ⋯ 按钮）时，Escape 后落到 ⋯ 按钮上——菜单项随菜单隐藏后焦点会掉到 body，
+    * 下一下 Tab 从页面头上重新开始（P5 键盘复审 2026-12-17）；焦点在别处只关菜单、不抢。 */
+   if (closeMenus() && event.stopPropagation) { if (btn && target.closest("[data-theme-menu],[data-theme-menu-list]")) btn.focus(); if (event.preventDefault) event.preventDefault(); event.stopPropagation(); } return; }
+   if (event.key === "Tab") { if (btn && btn.getAttribute("aria-expanded") === "true") { closeMenus(); btn.focus(); if (event.preventDefault && !ga(target, "menu-item")) event.preventDefault(); } return; }
+   if (!target || !target.getAttribute || !ga(target, "menu-item")) return; var list = target.closest("[data-theme-menu-list]"); if (!list || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return; var items = menuItems(list), index = items.indexOf(target); if (index < 0) return; event.preventDefault(); var next = items[(index + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]; if (next && next.focus) next.focus(); } function bind() { root.addEventListener("click", click); root.addEventListener("change", change); root.addEventListener("keydown", keydown); } function unbind() { root.removeEventListener("click", click); root.removeEventListener("change", change); root.removeEventListener("keydown", keydown); } function open() { if (opened) return false; opened = true; bind(); if (session && session.watch) session.watch(sync); draft = zuThemeCreateDraft({ client: client, onChange: function () { sync(); } }); unsubs.push(client.subscribe(function () { sync(); })); unsubs.push(client.onEvent(function (evt) { if (evt.type !== "progress") return; progress.set(evt.operationId, evt); if (evt.stage === "failed" && evt.themeId) errors.set(evt.themeId, { error: evt.error || "unavailable", intent: evt.intent });   /* 记下失败的意图：更新失败后「重试」仍重试更新，不是重放当前版本（2026-12-17 隔离宿主 #17） */ if (evt.stage === "done" || evt.stage === "cancelled") { if (evt.themeId) { errors.delete(evt.themeId); delete inflight[evt.themeId]; } relist(); } sync(); })); if (!draft.begin()) { try { waiting = client.subscribe(function () { if (opened && draft && !draft.state().open && snap() && draft.begin() && waiting) { var stop = waiting; waiting = null; stop(); } sync(); }); unsubs.push(waiting); } catch (e) { } if (!(snap() && draft.begin())) { setTimeout(function () { if (opened && draft && !draft.state().open) { try { draft.begin(); } catch (e) { } sync(); } }, 3000); } } relist(); sync(); return true; } function close() { if (!opened) return; opened = false; if (session && session.watch) session.watch(null); if (slotOn && session) dropSlot(); unsubs.forEach(function (u) { try { u(); } catch (e) { } }); unsubs = []; if (waiting) { try { waiting(); } catch (e) { } waiting = null; } if (draft) draft.close(); draft = null; progress = new Map(); errors = new Map(); inflight = {}; versionView = null; armed = null; note = null; if (poll !== null) clearTimeout(poll); poll = null; unbind(); } function rebind(nextRoot) { if (!opened || !nextRoot || typeof nextRoot.addEventListener !== "function") return false; unbind(); root = nextRoot; bind(); sync(); return true; } return { open: open, close: close, rebind: rebind, sync: sync, refresh: sync }; }

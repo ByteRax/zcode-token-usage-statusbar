@@ -355,8 +355,7 @@ test('自建同位行契约（v805）：行缺席自建、升格即撤、离场�
   assert.ok(overlay.includes('[data-raxbox-composer-row-synth]{display:flex;align-items:center;justify-content:center;gap:8px;min-width:0;max-width:100%;width:100%;padding:0 12px 16px}'), '自建行 CSS（居中＋px-3/pb-4/gap-2 对齐原生行活体基准）');
 });
 
-test('VERSION 台账已升版（main v805 之上再升：v808）', () => {
-  // 合并 main v805（宿主状态胶囊行缺席时自建同位行）后，本线 overlay 分片仍有代码改动（05-market-settings
-  // 数据源表增 eastmoney-emdatah5 行），VERSION 按台账规矩顺延到 v808（v806/v807 本线占用）；钉当前值。
-  assert.ok(overlay.includes('var VERSION = "v808"'), 'v808（v805 old → v808 new；main 的 v805 自建同位行改动原样并入）');
+test('VERSION 台账已升版（main v808 之上再升：v809）', () => {
+  // 主题按需下载线：主题分片大面积重写（引擎与雪专属逻辑移出主包），VERSION 按台账规矩顺延到 v809；钉当前值。
+  assert.ok(overlay.includes('var VERSION = "v809"'), 'v809（v808 old → v809 new）');
 });
