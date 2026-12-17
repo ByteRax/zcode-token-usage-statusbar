@@ -50,8 +50,8 @@ expired_catalog／replayed_catalog／integrity_failed／too_large…）；`2` �
 `catalog` 只消费 `build` 产物（build-map＋objects）；`verify`／`dry-run` 接受信封后把
 `<sequence>.env` 原子落盘 `--state` 目录（模拟客户端接受状态），同序号同字节为幂等「已是最新」。
 
-`check` 四节＋overlay 映射（开发期与 `check_all.py --quick` 只调它；仓库内信任文件是占位态，
-`release-inputs` 必红是预期）：
+`check` 四节＋overlay 映射（开发期与 `check_all.py --quick` 只调它。仓库内信任文件自 2026-12-17 起是生产值，
+`release-inputs` 在真仓库上必须绿；它红说明信任根或发布输入出了问题）：
 
 - `vendor:` SHA256SUMS 钉值核对（本树无 vendor 时 SKIP，pixi 由工具 checkout 回退）；
 - `deterministic:` 两次完整构建 build-map 与对象摘要逐字节相同；
@@ -69,7 +69,7 @@ URL 路径里的 `<assetName>`／`<channel>` 占位符按设计保留）。另�
 
 ## 3. 样板命令序列（keygen → build → catalog → sign → dev-trust → verify → dry-run）
 
-私钥只放仓库外临时目录（示例 `$WORK`），用后删除：
+演练序列：用一次性密钥，私钥只放仓库外临时目录（示例 `$WORK`），用后删除；生产密钥的保管见 §4.1。
 
 ```sh
 WORK=$(mktemp -d) && cd "$WORK"
@@ -113,7 +113,30 @@ python3 -B "$T" dry-run --release-dir "$WORK/release" --trust "$WORK/dev-trust.c
 - `themes-catalog`：资产 `stable.json`（信封）；对象回读校验通过后再发布。
 
 真实发布用 `release_tool.py preflight`（内部调 `release-inputs`）把关：占位／测试信任根、
-非 https 源、主包引擎残留任一存在即拒绝。
+非 https 源、主包引擎残留任一存在即拒绝。仓库内信任根自 2026-12-17 起是生产值（§4.1），真仓库上这一步必须绿。
+
+### 4.1 生产密钥与信任根
+
+- 信任根 `theme-trust.cjs`：根目录正本，`python3 -B sync_plugin.py` 同步到 `plugins/zcode-token-usage-statusbar/`，
+  两份字节必须一致。`keyId`／`publicKey` 是发布密钥对的公钥部分，可以公开。`sources` 指向本仓库 GitHub Release 的
+  两个滚动标签；`redirectHosts` 是 Release 资产 302 的落点 `release-assets.githubusercontent.com`
+  （2026-12-17 对已发的 Release 资产实测；与 `plugin-release.cjs` 的 `downloadHosts` 是同一组主机），
+  `objects.githubusercontent.com` 一并放行以兼容旧式跳转。GitCode 镜像未启用（资产直链格式未核实）。
+- 私钥：发布负责人用 `keygen --out <仓库外目录>` 一次性生成，长期保管在本机仓库外目录（0600），
+  **不得**进仓库、日志、证据目录、主包或 CI Secret（自动签名未配置）。私钥丢失或泄露＝作废该 `keyId`，走下面的换钥流程。
+- 签名：`sign --catalog catalog.json --key <私钥路径> --key-id <信任根里的 keyId> --out stable.json`；
+  `--key-id` 与信任根不一致时客户端报 `unknown_key`，清单整份拒绝。
+- 换钥：新 `keygen` → 改两份 `theme-trust.cjs` → 随主插件发版。信任根是冷文件，用户完全重启 ZCode 后才用新根；
+  旧信任根的客户端验不了新密钥签的清单，所以换钥后先让带新信任根的插件版本铺开，过渡期继续用旧钥签清单。
+- 改信任根要过四桶预算：`theme-trust.cjs` 整个文件计 assets 桶（§5），当前 656 B，四桶合计 136,849 B／137,000 B。
+
+### 4.2 发布顺序
+
+1. `build --root .` → `catalog --sequence <N>`（高于客户端已接受的最高序号）→ `sign`；
+2. 先发 `themes-objects`：上传全部 `<rawSha256>.<br|gz>`，逐个回读核对摘要（资产名内容寻址，重复上传无害）；
+3. `dry-run --release-dir <dir> --trust theme-trust.cjs` 在本地按客户端口径过一遍，它打印的 `gh release …` 命令就是发布清单；
+4. 对象回读校验通过后再发 `themes-catalog`：`stable.json` 是同名覆盖（`--clobber`）；
+5. 最后才发主插件。顺序反了会出现「插件已到、清单 404」的窗口：面板拉清单得到 `not_found`（网络类错误，可重试），已安装主题不受影响。
 
 ## 5. resident 体积口径（§14）
 

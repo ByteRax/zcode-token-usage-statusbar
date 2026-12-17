@@ -2979,7 +2979,7 @@ test("[overlay] a hot reload (reload=true) always transfers, even for a document
 test("[theme] 按需交付：能力标记 protocol 2／hostApi 1／channel 真值，native 冷启动零主题执行，域缺席不下发标记", async (t) => {
   const overlay = mainRuntime.readRuntimeModule("overlay.js");
   const h = harness(t);
-  assert.equal(h.group("theme").state, "ACTIVE", "主题域在占位信任根下照常装配（通道未配置≠域停用）");
+  assert.equal(h.group("theme").state, "ACTIVE", "主题域在未配置信任根下照常装配（通道未配置≠域停用）");
   const w = overlayWindow(h);
   w.fire("dom-ready"); await h.flush();
   /* native（缺省配置）：核心串只有一串，任何主题包／旧引擎串都不再由冷层交付。 */
@@ -2987,7 +2987,7 @@ test("[theme] 按需交付：能力标记 protocol 2／hostApi 1／channel 真�
   assert.ok(w.transfers[0].includes(overlay), "核心串含 overlay.js 全文");
   assert.ok(!w.transfers[0].includes("window.RaxThemeEngine = {"), "旧引擎串不再出现");
   assert.deepEqual(w.wc.stateFrames[w.wc.stateFrames.length - 1].themeEngine, { protocol: 2, hostApi: 1, channel: false },
-    "仓库内信任根是占位态：能力标记下发但 channel=false（specs §8.6）");
+    "夹具缺省信任根是未配置态：能力标记下发但 channel=false（specs §8.6）");
   /* 信任文件就绪（形状完整、非占位非 test）：channel 翻真。 */
   const trusting = harness(t, { themeTrustModule: { schema: 1, channel: "stable", keyId: "k", publicKey: "cHVi",
     sources: [{ id: "github", redirectHosts: ["objects.githubusercontent.com"],
@@ -2998,6 +2998,13 @@ test("[theme] 按需交付：能力标记 protocol 2／hostApi 1／channel 真�
   tw.fire("dom-ready"); await trusting.flush();
   assert.deepEqual(tw.wc.stateFrames[tw.wc.stateFrames.length - 1].themeEngine, { protocol: 2, hostApi: 1, channel: true },
     "信任文件就绪：channel=true");
+  /* 仓库里的信任根是生产值（2026-12-17 配置，发布源见 docs/theme-packages.md §4）：同一套形状规则下通道打开——
+   * 它退回占位／test 态时这条断言红。只核对能力标记，不发任何请求（下载链由 tests/theme-assets-*.test.cjs 用注入通道验）。 */
+  const live = harness(t, { themeTrustModule: require(path.join(mainRuntime.ROOT, "theme-trust.cjs")) });
+  const lw = overlayWindow(live);
+  lw.fire("dom-ready"); await live.flush();
+  assert.deepEqual(lw.wc.stateFrames[lw.wc.stateFrames.length - 1].themeEngine, { protocol: 2, hostApi: 1, channel: true },
+    "仓库信任根（生产值）：channel=true");
   /* 主题域缺席：不广告能力，浮层保持零动作。 */
   const missing = harness(t, { domains: { "domain-theme.cjs": null } });
   const m = overlayWindow(missing);

@@ -795,11 +795,11 @@ class ThemeOnDemandReleaseBoundaryTests(unittest.TestCase):
 
         tree_before = plugin_tree()
         identity_before = {rel: (ROOT / rel).read_bytes() for rel in identity}
-        # 真仓库上跑真裁决器：check（开发期口径）必须绿；release-inputs 在仓库内信任根还是占位态时
-        # 必须红（规格 §4.3：生产构建拒绝占位／测试信任根），信任根配置为生产值后才转绿。
-        trust_placeholder = b"placeholder: true" in (ROOT / "theme-trust.cjs").read_bytes()
+        # 真仓库上跑真裁决器：check（开发期口径）与 release-inputs 都必须绿——仓库内信任根自 2026-12-17
+        # 起是生产值（规格 §4.3），退回占位／测试态时这条红。「占位／测试信任根必被拒」由
+        # tests/test_theme_pkg.py 的 TestReleaseInputs 在夹具根上钉。
         for args, expected in ((["check", "--root", "."], 0),
-                               (["release-inputs", "--root", "."], 1 if trust_placeholder else 0)):
+                               (["release-inputs", "--root", "."], 0)):
             result = subprocess.run([sys.executable, "-B", "scripts/theme_pkg.py", *args],
                                     cwd=ROOT, capture_output=True)
             self.assertEqual(result.returncode, expected,

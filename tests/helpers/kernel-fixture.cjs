@@ -26,6 +26,10 @@ const V2 = REAL.replace(CAP_LINE, "const GIT_FILES_CAP = 61;");   // 业务改�
 const fsReal = require("node:fs");
 const DOMAIN_FILES = fsReal.readdirSync(mainRuntime.ROOT).filter((n) => /^domain-[a-z0-9-]+\.cjs$/.test(n) && n !== "domain-git.cjs").sort();
 const PORCELAIN_61 = ["## main"].concat(Array.from({ length: 61 }, (_, i) => "M  f" + i + ".py")).join("\x00");
+/* 主题信任根的缺省替身＝未配置态（与占位信任根同形，内核装配成 configured:false）。不用仓库里的真文件做缺省：
+ * 夹具把真 https 模块交给主题域，而仓库根目录那份自 2026-12-17 起是生产值——缺省带可用下载通道跑用例，
+ * 哪条用例触发清单请求就会真连 GitHub。要验真文件的用例自己传 opts.themeTrustModule（只看能力标记，不发请求）。 */
+const UNCONFIGURED_TRUST = { placeholder: true, schema: 1, channel: "stable", keyId: "", publicKey: "", sources: [], test: false };
 
 function harness(t, opts = {}) {
   const files = new Map(), dirs = new Set([RT]);   // 内存文件系统：监督核协议路径 + 重启契约里的 .cjs（真实字节）
@@ -112,7 +116,7 @@ function harness(t, opts = {}) {
       if (name === "./account-core.cjs" || name === "./account-quota.cjs") return require(path.join(__dirname, "..", name));   // 账号管家引擎（真实模块，只读）
       if (name === "./theme-contract.cjs") return require(path.join(mainRuntime.ROOT, "theme-contract.cjs"));
       if (name === "./theme-json.cjs") return require(path.join(mainRuntime.ROOT, "theme-json.cjs"));
-      if (name === "./theme-trust.cjs") { if (opts.themeTrustModule) return opts.themeTrustModule; return require(path.join(mainRuntime.ROOT, "theme-trust.cjs")); }
+      if (name === "./theme-trust.cjs") return opts.themeTrustModule || UNCONFIGURED_TRUST;
       if (name === "./theme-store.cjs") return { createThemeStore: ({ contract }) => opts.themeStore || {
         /* v2 存储契约（specs/theme-on-demand.md §6.3）的最小替身：默认文档＋全部动作按不可用回 */
         get: () => ({ ok: true, doc: { schemaVersion: 2, revision: 1, activeThemeId: "builtin.native", lock: null, previous: null, runtime: { quality: "adaptive" }, settings: {} } }),

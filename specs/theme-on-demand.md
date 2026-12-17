@@ -147,9 +147,13 @@ module.exports = {
 ```
 
 - `<channel>`、`<assetName>` 是占位符，由主进程替换；主题下载地址只来自本文件。
-- 仓库内跟踪的是**占位态**：`placeholder: true`、`keyId`／`publicKey` 为空。占位态或 `test: true` 时下载通道为「未配置」（错误 `channel_unconfigured`），已安装主题照常离线运行。
+- 仓库内跟踪的是**生产信任根**（2026-12-17 配置，上面代码块里的 `<owner>/<repo>` 只是示意）：`keyId`／`publicKey` 对应发布负责人的 Ed25519 密钥对，发布源是本仓库 GitHub Release 的两个滚动标签
+  `themes-catalog`（`<channel>.json` 信封）与 `themes-objects`（`<rawSha256>.<br|gz>`），`redirectHosts` 是 Release 资产 302 的落点。私钥只存发布负责人本机的仓库外目录；
+  密钥保管、换钥与发布顺序见 `docs/theme-packages.md` §4。
+- `placeholder: true`（占位态）或 `test: true`（开发信任文件）时下载通道为「未配置」（错误 `channel_unconfigured`），已安装主题照常离线运行。
 - 开发与隔离实例用 `scripts/theme_pkg.py dev-trust` 生成 `test: true` 的信任文件到仓库外临时目录，部署隔离实例时覆盖运行目录里的这一份。
-- `release_tool.py preflight` 调 `theme_pkg.py release-inputs`：占位态、`test: true`、空公钥、非 https 源、占位主机名一律拒绝（T27）。
+  内核测试夹具（`tests/helpers/kernel-fixture.cjs`）缺省给未配置替身而不是仓库里的真文件：夹具把真 `https` 模块交给主题域，带着生产信任根跑用例等于打开真实下载通道。
+- `release_tool.py preflight` 调 `theme_pkg.py release-inputs`：占位态、`test: true`、空公钥、非 https 源、占位主机名一律拒绝（T27）；仓库内是生产值，所以真仓库上这一步必须绿。
 
 ### 4.4 清单校验规则（`validateCatalog`，全部在主进程执行）
 
@@ -508,7 +512,7 @@ requested(doc) ──► loading ──► ready ──► suspended ──► r
 | T24 | 隔离实例 100 次切换采样脚本；`tests/theme-pack-layer-remount.test.cjs`＋`overlay-theme-session.test.cjs`「销毁会话先给图层打释放标记再摘除」（#33：快速切换下不残留空壳图层） | 实机／包／渲染端 |
 | T25 | `theme-assets-ops`「非法消息、任意路径、直接提交被拒」＋`overlay-theme-session.test.cjs` 桥校验＋隔离世界探针 | 两端／实机 |
 | T26 | `test_plugin_package.py`／`test_release_integration.py`（ZIP 无引擎与雪专属逻辑、清洁安装） | Python |
-| T27 | `test_theme_pkg.py`（临时签名两版本回读；生产构建拒绝测试信任根） | Python |
+| T27 | `test_theme_pkg.py`（临时签名两版本回读；生产构建拒绝测试信任根）；`test_release_integration.py` 在真仓库上要求 `release-inputs` 绿；`tests/inject-main-runtime.test.cjs`「按需交付：能力标记」钉仓库信任根为生产值（退回占位态即红） | Python／内核 |
 | T28 | 既有非主题套件＋`scripts/check_all.py --quick` | 全量 |
 | T29 | 隔离实例记录（首次下载、离线重启、热换、清理） | 实机 macOS |
 | T30 | 隔离实例记录 | 实机 Windows（无机器时记 BLOCKED） |
@@ -571,5 +575,5 @@ requested(doc) ──► loading ──► ready ──► suspended ──► r
 7. `chain()` 校验与 `bootScript` 交付之间存在 TOCTOU 窗口：交付时按摘要名重读对象文件、不再次核对内容。利用它需要在本机以同一用户身份、在毫秒级窗口内改写数据目录里的对象——等同已被攻陷的本地会话（此时插件本体同样可被替换），故不单独设防；后续可在交付前对读入字节复核 sha256（约 2 ms）彻底关窗。
 8. 进程被 SIGKILL 时 store 根下的临时文件（`*.part` 之外的事务临时文件）没有清理入口，每次被杀最多遗留一个；对象层的 `.part` 在启动时回收。
 9. 面板 P3：下载中没有独立「取消」按钮（关总开关即取消本窗口对该主题的操作；`theme-list` 的 `cancellable` 只对发起窗口为真）；「使用中 · 可更新」没有主按钮（⋯ 菜单里有「更新并应用」）；旧面板两条已发布提示未保留；原生卡片的强调边框恒在；状态行与按钮都写「使用中」；缩略图只有深色场景一张。
-10. 未在真实环境验证的项：Windows（长路径、文件锁、首次下载、离线重启、热换、清理）；生产信任根与真实网络。失焦窗口里试运行被误报失败（5 s 一拍取不完 `theme-ready`）已在隔离实例复现并修复（勘误 #32）；修复后在最终构建上失焦状态重复应用 10/10，内核取走请求后约 0.1 s 到「使用中」（证据目录 P6-32，前后各有一次请求节拍的直接量测），生产宿主上尚未目视。
+10. 未在真实环境验证的项：Windows（长路径、文件锁、首次下载、离线重启、热换、清理）；生产发布源的端到端真实下载——信任根与发布源已于 2026-12-17 配置为生产值，但两个滚动标签尚未首发，GitHub 真实网络下的清单拉取、对象下载与 302 跳转校验未实测（隔离实例的下载链是用 `test: true` 开发信任文件对本地 https 源验的）。失焦窗口里试运行被误报失败（5 s 一拍取不完 `theme-ready`）已在隔离实例复现并修复（勘误 #32）；修复后在最终构建上失焦状态重复应用 10/10，内核取走请求后约 0.1 s 到「使用中」（证据目录 P6-32，前后各有一次请求节拍的直接量测），生产宿主上尚未目视。
 11. 失焦窗口里主题请求仍要等请求通道的下一拍（规则 28 既有设计，本次不改）：窗口可见但未聚焦时内核 5 s 才取一次请求，实测排队的主题请求等 3.9–4.0 s 才被取走；刚打开设置面板时面板自己的十几条请求排在前面（每拍取 8 条），头一下操作实测等过 15–23 s——期间卡片显示「正在应用」，不出错、不丢请求。真机上点击本身就让窗口聚焦（回到 1 s 一拍），只有「点完立刻切走」才会碰到；#32 修的是试运行开始之后那一段。取证时别用 `document.hasFocus()` 判断窗口是否失焦（CDP 重载后它恒报 true），看 System Events 的 `AXFocused`，或直接量请求节拍。
