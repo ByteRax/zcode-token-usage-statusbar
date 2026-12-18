@@ -3,9 +3,9 @@
 > **交付形态更新（2026-12-17，specs/theme-on-demand.md）**：本文第三～七节的性能实测与审查记录仍然有效；
 > 第八节起涉及交付链的描述已按需下载架构改写。Pixi 与 SnowTale 场景不再是主包文件：
 > `theme-engine.js` 主包交付链（`scripts/build_theme_engine.py` 构建、`sync_plugin.FILES` 登记、主进程事务注入、
-> 主世界执行）整体退役，改为 `scripts/theme_pkg.py` 构建独立签名主题包（`pixi`／`fx`／`snowtale`），
-> 经 Ed25519 验签后按需下载到数据目录，在**隔离世界**（world id 1010）执行；雪场景源码移至
-> `src/theme-pack/snowtale/`，overlay 侧只保留 9 个主题常驻分片。包模型、清单验签、锁与下载规则见
+> 主世界执行）整体退役，改为 `scripts/theme_pkg.py` 构建独立主题包（`pixi`／`fx`／`snowtale`），
+> 经清单校验与内容寻址摘要把关后按需下载到数据目录，在**隔离世界**（world id 1010）执行；雪场景源码移至
+> `src/theme-pack/snowtale/`，overlay 侧只保留 9 个主题常驻分片。包模型、清单校验、锁与下载规则见
 > specs/theme-on-demand.md 与 `docs/theme-packages.md`。
 
 ## 一、架构
@@ -28,13 +28,13 @@ src/theme-engine/                  ← FX 包源码（不进 overlay.js 拼接�
 └── index.js
 
 src/theme-pack/snowtale/           SnowTale 包源码（按文件名序：雪场景、宿主几何、设置界面、入口等）
-scripts/theme_pkg.py               主题包构建器：build/catalog/sign/verify/check 等（specs/theme-on-demand.md §13.1）
+scripts/theme_pkg.py               主题包构建器：build/catalog/dry-run/check 等（specs/theme-on-demand.md §13.1）
 src/overlay/05-theme-external.js    外部主题冲突探测（与 Core 共享：进 overlay 供面板预检，也内联进 snowtale 包）
 ```
 
 ## 二、渲染链路与降级
 
-主包只携带 overlay 常驻分片（turn-stats.js → overlay.js 一个事务）；主题包字节经清单验签后逐字拼装、
+主包只携带 overlay 常驻分片（turn-stats.js → overlay.js 一个事务）；主题包字节经清单校验后逐字拼装、
 在隔离世界里执行，与状态条核心注入相互独立——主题包缺失、损坏或执行失败时，状态条本体不受任何影响，
 雪景回落原生外观并给出修复入口。
 渲染链路本身不变：SnowTale 场景优先创建 Pixi 运行时；WebGL2 不可用、CSP 阻塞或初始化失败时自动回落到
@@ -175,7 +175,7 @@ Canvas2D 渲染器，场景不会黑屏。切换时保证同一 layer 只保留�
 
 ### 8.1 按需下载：默认（原生外观）零主题负担
 
-- 状态条默认是「原生外观」（builtin.native）。**默认状态下启动与打开面板对主题零网络、零引擎读取**（主包运行文件已无 `theme-engine.js`，下载通道未配置/未安装主题时不发任何主题请求）：Pixi 与 SnowTale 主题包（数 MB 级，Ed25519 签名）只在用户真正应用 SnowTale 主题时才按需下载到本地数据目录，并在隔离世界执行，与状态条核心注入相互独立——主题包缺失、损坏或执行失败时，状态条本体不受任何影响，界面回落原生外观并给出修复入口。
+- 状态条默认是「原生外观」（builtin.native）。**默认状态下启动与打开面板对主题零网络、零引擎读取**（主包运行文件已无 `theme-engine.js`，下载通道未配置/未安装主题时不发任何主题请求）：Pixi 与 SnowTale 主题包（数 MB 级）只在用户真正应用 SnowTale 主题时才按需下载到本地数据目录，并在隔离世界执行，与状态条核心注入相互独立——主题包缺失、损坏或执行失败时，状态条本体不受任何影响，界面回落原生外观并给出修复入口。
 - 在设置面板「主题」应用 SnowTale 时立即下载/核对并应用（无需重启）；切回「应用原生」后主题实例与图层全部释放。
 - 主进程按本地锁与配置文档判定载入哪个主题，渲染端不能指定任何路径或代码；下载与执行只发生在本地宿主页面上，主题包字节对主进程不可执行（只做字节级校验、解压、落盘与逐字拼装）。
 
@@ -194,7 +194,7 @@ Canvas2D 渲染器，场景不会黑屏。切换时保证同一 layer 只保留�
 
 ### 8.4 冷更新与统计隐私
 
-- `overlay.js` / `turn-stats.js` 属热文件（改动随心跳自动重注入）；主题包本身是独立签名的可热换单元（同 PID 内核换、失败回滚，specs/theme-on-demand.md §0），与主包发版节奏解耦；信任根 `theme-trust.cjs` 属冷文件链——**更新或升级安装后若插件要求完全重启，请完全退出 ZCode 再打开**（发版说明会标注）。
+- `overlay.js` / `turn-stats.js` 属热文件（改动随心跳自动重注入）；主题包本身是独立可热换单元（同 PID 内核换、失败回滚，specs/theme-on-demand.md §0），与主包发版节奏解耦；信任根 `theme-trust.cjs` 属冷文件链——**更新或升级安装后若插件要求完全重启，请完全退出 ZCode 再打开**（发版说明会标注）。
 - 娱乐统计（落雪数 / 雪人数 / 清扫次数）按「数量 ≥256 或 30 秒」双阈值批量落盘，只写本机 userData 目录，不上传、不记录任何聊天内容；在主题面板可查看与清空。
 
 ### 8.5 恢复原生外观

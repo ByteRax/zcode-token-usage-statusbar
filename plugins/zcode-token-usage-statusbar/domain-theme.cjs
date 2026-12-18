@@ -8,7 +8,7 @@
  module.exports = { id: "theme", abi: 1, dependencies: [], stateVersion: 1,
  create() {
  const TC = themeContract;
- const CAT_MAX = 262144, ENV_MAX = 393216, LOCK_MAX = 65536, PKG_MAX = 8 * 1024 * 1024;
+ const CAT_MAX = 262144, LOCK_MAX = 65536, PKG_MAX = 8 * 1024 * 1024;
  const BOOT_MS = 8000, CONN_MS = 30000, TOTAL_MS = 60000, RETRY = [1000, 3000], HOPS = 3, PUSH_MS = 100, KEEP_MS = 60000, STAGE_AGE = 3600e3, UA = "zusage-theme/2";
  const HEX = /^[0-9a-f]{64}$/, ID = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/, TID = /^(?!builtin\.)[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/, VER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/, ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/, MET = /^[a-z][A-Za-z0-9]{0,31}$/, ASSET = /^([0-9a-f]{64})\.(br|gz)$/;
  const ops = new Map(), flights = new Map(), tTok = new Map(), loaded = new Map();
@@ -24,7 +24,7 @@
  const newer = (a, b) => { const p = (v) => (VER.test(String(v)) ? String(v).split(".").map(Number) : null), x = p(a), y = p(b); return !!x && !!y && (x[0] !== y[0] ? x[0] > y[0] : x[1] !== y[1] ? x[1] > y[1] : x[2] > y[2]); };
  const oP = (d) => { if (!HEX.test(d)) throw err("io_error", "bad object digest"); return path.join(assetsRoot, "objects", d); };
  const lP = (d) => { if (!HEX.test(d)) throw err("io_error", "bad lock digest"); return path.join(assetsRoot, "locks", d + ".json"); };
- const eP = (n) => { if (!isInt(n) || n < 1) throw err("io_error", "bad sequence"); return path.join(assetsRoot, "catalog", n + ".env"); };
+ const eP = (n) => { if (!isInt(n) || n < 1) throw err("io_error", "bad sequence"); return path.join(assetsRoot, "catalog", n + ".json"); };
  const stg = () => path.join(assetsRoot, "staging");
  const fsErr = (e) => (e && e.code === "ENOSPC" ? "no_space" : e && (e.code === "EBUSY" || e.code === "ETXTBSY") ? "file_in_use" : "io_error");
  const wAtom = (abs, data) => { 
@@ -54,19 +54,6 @@
  const objUrl = (s, a) => { if (!ASSET.test(a)) throw bad(); const b = s.ou; return b.indexOf("<assetName>") >= 0 ? b.split("<assetName>").join(a) : b.endsWith("/") ? b + a : b + "/" + a; };
  const hopOk = (url, s) => { const g = pUrl(url); return !g || g.port !== s.port || s.hs.indexOf(g.host) < 0 ? err("unsafe_redirect") : null; }; 
  const redir = (loc, base) => { if (typeof loc !== "string" || loc.length > 2048) return null; if (loc.indexOf("https://") === 0) return loc; const b = pUrl(base); return !b || loc.indexOf("/") !== 0 ? null : "https://" + b.host + (b.port === 443 ? "" : ":" + b.port) + loc; };
- function vEnv(raw, env) {
- const t = trustOk() ? themeTrust.trust : null;
- if (!xk(env, ["schema", "keyId", "algorithm", "signature", "catalog"]) || env.schema !== 1 || env.algorithm !== "Ed25519") return "catalog_invalid";
- if (!t || env.keyId !== t.keyId) return "unknown_key";
- if (typeof env.catalog !== "string" || typeof env.signature !== "string") return "catalog_invalid";
- let body, sig, pub;
- try { body = Buffer.from(env.catalog, "base64"); sig = Buffer.from(env.signature, "base64"); pub = crypto.createPublicKey({ key: Buffer.from(t.publicKey, "base64"), format: "der", type: "spki" }); } catch (e) { return "catalog_invalid"; }
- if (body.length > CAT_MAX || (raw && Buffer.compare(body, raw) !== 0)) return "catalog_invalid";
- if (sig.length !== 64) return "bad_signature";
- let ok = false;
- try { ok = crypto.verify(null, body, pub, sig); } catch (e) {}
- return ok ? null : "bad_signature"; 
- }
  const bad = () => { throw err("catalog_invalid"); };
  const catJson = (raw) => parseThemeJson(raw.toString("utf8"), CAT_MAX);
  const catJsonOf = (raw) => { try { return catJson(raw); } catch (e) { return null; } };
@@ -122,26 +109,25 @@
  return { byKey, inst, te };
  }
  const ls = (sub) => { try { return fs.readdirSync(path.join(assetsRoot, sub)); } catch (e) { return []; } };
- const envs = () => {
+ const cats = () => {
  const names = ls("catalog");
  const out = [];
  for (const name of names) {
- const m = /^([0-9]{1,9})\.env$/.exec(name);
+ const m = /^([0-9]{1,9})\.json$/.exec(name);
  if (!m) continue;
  try {
- const envBytes = fs.readFileSync(path.join(assetsRoot, "catalog", name)), env = parseThemeJson(envBytes.toString("utf8"), ENV_MAX), raw = Buffer.from(env.catalog, "base64"), cat = catJsonOf(raw);
- if (trustOk() && vEnv(null, env)) continue;
- if (cat) out.push({ sequence: Number(m[1]), digest: sha(raw), bytes: raw, cat, envBytes });
+ const bytes = fs.readFileSync(path.join(assetsRoot, "catalog", name)), cat = catJsonOf(bytes);
+ if (cat) out.push({ sequence: Number(m[1]), digest: sha(bytes), bytes, cat });
  } catch (e) {}
  }
  return out.sort((a, b) => a.sequence - b.sequence);
  };
- const topEnv = () => { const h = envs(); return h.length ? h[h.length - 1] : null; };
+ const topCat = () => { const h = cats(); return h.length ? h[h.length - 1] : null; };
  
 
 
 
-const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), envExpired = (cat) => cat.expiresAt < iso(now());
+const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExpired = (cat) => cat.expiresAt < iso(now());
  const locks = () => {
  const names = ls("locks");
  const out = [];
@@ -152,27 +138,24 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), envExp
  return out;
  };
  const locksWith = (t) => locks().filter((l) => l.themeId === t).sort((a, b) => b.catalogSequence - a.catalogSequence);
- function accept(envBytes) {
+ function accept(raw) {
  if (!trustOk()) return fail("channel_unconfigured");
- let env, raw, cat, st;
- try { env = parseThemeJson(envBytes.toString("utf8"), ENV_MAX); raw = Buffer.from(env.catalog, "base64"); } catch (e) { return fail("catalog_invalid"); }
- const sigErr = vEnv(raw, env);
- if (sigErr) return fail(sigErr);
- cat = catJsonOf(raw);
+ const cat = catJsonOf(raw);
  if (!cat) return fail("catalog_invalid");
+ let st;
  try { st = vCat(cat, themeTrust.trust); } catch (e) { return fail(e.code || "catalog_invalid"); }
  const known = new Map();
  const rec = (k, d) => { if (known.has(k) && known.get(k) !== d) throw err("version_conflict"); known.set(k, d); };
  try {
- for (const s of envs()) for (const p of s.cat.packages) rec(keyOf(p), p.rawSha256);
+ for (const s of cats()) for (const p of s.cat.packages) rec(keyOf(p), p.rawSha256);
  for (const l of locks()) for (const p of l.packages) rec(keyOf(p), p.rawSha256);
  for (const p of cat.packages) rec(keyOf(p), p.rawSha256);
  } catch (e) { return fail(e.code || "version_conflict"); }
- const digest = sha(raw), hist = envs(), top = hist.length ? hist[hist.length - 1] : null;
+ const digest = sha(raw), hist = cats(), top = hist.length ? hist[hist.length - 1] : null;
  let replayed = false, idem = false;
  if (top) { if (cat.sequence < top.sequence) replayed = true; else if (cat.sequence === top.sequence) { if (top.digest === digest) idem = true; else replayed = true; } }
- const expired = envExpired(cat);
- if (!replayed && !idem) { try { wAtom(eP(cat.sequence), envBytes); } catch (e) { return fail(fsErr(e)); } }
+ const expired = catExpired(cat);
+ if (!replayed && !idem) { try { wAtom(eP(cat.sequence), raw); } catch (e) { return fail(fsErr(e)); } }
  return { ok: true, cat, raw, byKey: st.byKey, inst: st.inst, te: st.te, digest, sequence: cat.sequence, replayed, expired };
  }
  const objOk = (p) => {
@@ -181,7 +164,7 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), envExp
  return lst.isFile() && !lst.isSymbolicLink() && fs.statSync(f).size === p.rawBytes && sha(fs.readFileSync(f)) === p.rawSha256;
  } catch (e) { return false; }
  };
- const envLoad = (seq) => { const env = parseThemeJson(fs.readFileSync(eP(seq)).toString("utf8"), ENV_MAX), raw = Buffer.from(env.catalog, "base64"); return { env, raw, cat: catJson(raw) }; };
+ const catLoad = (seq) => { const raw = fs.readFileSync(eP(seq)); return { raw, cat: catJson(raw) }; };
  function chain(lock) {
  const no = () => ({ error: "integrity_failed" });
  try {
@@ -191,8 +174,8 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), envExp
  if (!TC.validateLock(disk) || disk.digest !== lock.digest) return no();
  for (const p of lock.packages) if (!objOk(p)) return no();
  let e;
- try { e = envLoad(lock.catalogSequence); } catch (e2) { return no(); }
- if (sha(e.raw) !== lock.catalogDigest || (trustOk() && vEnv(e.raw, e.env))) return no();
+ try { e = catLoad(lock.catalogSequence); } catch (e2) { return no(); }
+ if (sha(e.raw) !== lock.catalogDigest) return no();
  const theme = Array.isArray(e.cat.themes) ? e.cat.themes.find((x) => plain(x) && x.id === lock.themeId && x.version === lock.version) : null;
  if (!theme) return no();
  for (const p of lock.packages) {
@@ -203,7 +186,7 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), envExp
  } catch (e3) { return no(); }
  }
  const pickLock = (doc, t) => (doc && doc.lock && doc.lock.themeId === t ? doc.lock : locksWith(t)[0] || null);
- const keyMap = (list) => { const m = new Map(); for (const p of list) m.set(keyOf(p), p); return m; }, envByKey = (lock) => keyMap(envLoad(lock.catalogSequence).cat.packages);
+ const keyMap = (list) => { const m = new Map(); for (const p of list) m.set(keyOf(p), p); return m; }, catByKey = (lock) => keyMap(catLoad(lock.catalogSequence).cat.packages);
  function topo(cat, theme) {
  const byKey = keyMap(cat.packages), done = new Set(), mark = new Set(), out = [];
  const visit = (k) => {
@@ -431,12 +414,12 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), envExp
  tr: 0, cached: 0, lock: null, byKey: null, instance: null, nonce: null, token: null, error: null, detail: null, finished: false,
  lp: 0, rdy: null, cjc: null, tt: null, dw: [], flights: new Set() });
  const getDoc = () => themeStore.get();
- const pullCat = async () => { if (!trustOk() || !srcs().length) throw err("channel_unconfigured"); return accept(await fEnv(srcs())); };
+ const pullCat = async () => { if (!trustOk() || !srcs().length) throw err("channel_unconfigured"); return accept(await fCat(srcs())); };
  async function resolve(op) {
  const got = getDoc();
  if (!got.ok) throw err(cfgErr(got.error));
  if (got.doc.revision !== op.rev) throw err("revision_conflict");
- const have = pickLock(got.doc, op.themeId), keep = () => { op.lock = have; op.byKey = envByKey(have); };
+ const have = pickLock(got.doc, op.themeId), keep = () => { op.lock = have; op.byKey = catByKey(have); };
  if (op.intent === "redownload") {
  if (!have) throw err("not_installed");
  keep();
@@ -444,8 +427,8 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), envExp
  }
  if (op.intent === "update") {
  if (!have) throw err("not_installed");
- const top = topEnv();
- if (!top || envExpired(top.cat)) throw err(top ? "expired_catalog" : "offline"); 
+ const top = topCat();
+ if (!top || catExpired(top.cat)) throw err(top ? "expired_catalog" : "offline"); 
  const theme = top.cat.themes.find((x) => plain(x) && x.id === op.themeId);
  if (!theme) throw err("not_installed");
  if (!newer(theme.version, have.version)) { keep(); op.same = true; return; }
@@ -463,7 +446,7 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), envExp
  op.lock = mkLock(accepted.cat, accepted.raw, accepted.cat.themes.find((x) => x.id === op.themeId));
  op.byKey = accepted.byKey;
  }
- async function fEnv(sources) {
+ async function fCat(sources) {
  let last = null;
  for (const s of sources) {
  try {
@@ -473,7 +456,7 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), envExp
  const chunk = await res.read();
  if (chunk === null || chunk === undefined) break;
  size += chunk.length;
- if (size > ENV_MAX) throw err("too_large");
+ if (size > CAT_MAX) throw err("too_large");
  chunks.push(chunk);
  }
  return Buffer.concat(chunks);
@@ -607,9 +590,10 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), envExp
  for (const l of anchors) { for (const p of l.packages) reach.add(p.rawSha256); seqs.add(l.catalogSequence); }
  const names = ls("objects");
  for (const name of names) if (HEX.test(name) && !reach.has(name)) { try { fs.unlinkSync(oP(name)); } catch (e) {} }
- const hist = envs(), maxSeq = hist.length ? hist[hist.length - 1].sequence : 0;
+ const hist = cats(), maxSeq = hist.length ? hist[hist.length - 1].sequence : 0;
  for (const s of hist) if (s.sequence < maxSeq && !seqs.has(s.sequence)) { try { fs.unlinkSync(eP(s.sequence)); } catch (e) {} }
- }
+ for (const name of ls("catalog")) if (/^[0-9]{1,9}\.env$/.test(name)) { try { fs.unlinkSync(path.join(assetsRoot, "catalog", name)); } catch (e) {} }   
+}
  function bootScript(lock, cat, theme, lang, tokens, instance, nonce) {   
  const boot = { instance, nonce, themeId: lock.themeId, version: lock.version, lockDigest: lock.digest, lang: lang === "en" ? "en" : "zh", tokens };
  const L = ["(function(){", "var BOOT=" + JSON.stringify(boot) + ";", "var M=Object.create(null);",
@@ -676,7 +660,7 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), envExp
  function list(wc) {
  const got = getDoc(), doc = got.ok ? got.doc : null, newest = new Map();
  for (const l of locks()) { const c = newest.get(l.themeId); if (!c || l.catalogSequence > c.catalogSequence) newest.set(l.themeId, l); }
- const top = topEnv();   
+ const top = topCat();   
  const none = { reclaimable: 0, shared: false }, themes = [Object.assign({ id: "builtin.native", state: "builtin", installedVersion: null, bytes: { raw: 0, compressed: 0 } }, none)];
  const listed = new Set(["builtin.native"]);
  const refsExcept = (skip) => {   
@@ -702,7 +686,7 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), envExp
 
  const lock = newest.get(entry.id), active = !!(doc && doc.lock && doc.lock.themeId === entry.id), run = active ? doc.lock : lock;
  let latest;
- if (top && !envExpired(top.cat)) { const th = top.cat.themes.find((x) => plain(x) && x.id === entry.id); if (th && (!run || newer(th.version, run.version))) latest = { version: th.version, sequence: top.sequence }; }
+ if (top && !catExpired(top.cat)) { const th = top.cat.themes.find((x) => plain(x) && x.id === entry.id); if (th && (!run || newer(th.version, run.version))) latest = { version: th.version, sequence: top.sequence }; }
  themes.push(Object.assign({ id: entry.id, state: active ? "active" : lock ? (latest ? "update" : "installed") : "available", installedVersion: run ? run.version : null, bytes: entry.bytes || { raw: 0, compressed: 0 }, latest }, lock ? freed(entry.id) : none));
  }
  for (const [themeId, lock] of newest) {

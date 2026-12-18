@@ -62,7 +62,7 @@ test("真桥栈：trial → hello/mount 过桥 → 真包首帧 → theme-ready 
   const built = fx.buildCatalog({ rawText: (id) => sources[id] });
   const h = loadThemeDomain({ deps: { themeTrust: { configured: true, trust: clone(fx.trust) }, themeStore: createFakeStore() } });
   const wc = makeWindow(1);
-  h.transport.push({ body: fx.sign(built.bytes) });
+  h.transport.push({ body: built.bytes });
   for (const p of built.obj.packages) h.transport.push({ match: (url) => url.endsWith(p.assetName), body: built.compressed.get(p.id + "@" + p.version) });
   const tokens = realTokensPayload();
   const reply = await h.request(wc, { action: "theme-prepare", protocol: 1, themeId: "snowtale", intent: "apply", expectedRevision: 1, lang: "zh", tokens });

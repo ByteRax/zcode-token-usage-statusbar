@@ -29,7 +29,7 @@ const PORCELAIN_61 = ["## main"].concat(Array.from({ length: 61 }, (_, i) => "M 
 /* 主题信任根的缺省替身＝未配置态（与占位信任根同形，内核装配成 configured:false）。不用仓库里的真文件做缺省：
  * 夹具把真 https 模块交给主题域，而仓库根目录那份自 2026-12-17 起是生产值——缺省带可用下载通道跑用例，
  * 哪条用例触发清单请求就会真连 GitHub。要验真文件的用例自己传 opts.themeTrustModule（只看能力标记，不发请求）。 */
-const UNCONFIGURED_TRUST = { placeholder: true, schema: 1, channel: "stable", keyId: "", publicKey: "", sources: [], test: false };
+const UNCONFIGURED_TRUST = { placeholder: true, schema: 1, channel: "stable", sources: [], test: false };
 
 function harness(t, opts = {}) {
   const files = new Map(), dirs = new Set([RT]);   // 内存文件系统：监督核协议路径 + 重启契约里的 .cjs（真实字节）

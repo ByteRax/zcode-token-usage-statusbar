@@ -1,5 +1,5 @@
 "use strict";
-/* 主题按需交付域的测试夹具（specs/theme-on-demand.md §12；本仓库内密钥只活在测试进程内存里）。
+/* 主题按需交付域的测试夹具（specs/theme-on-demand.md §12）。
  * 提供六类替身：
  * - createMemFs：内存文件系统（域的全部 fs 面），带一次性失败注入（ENOSPC/EACCES/EPERM/EBUSY）、
  *   边界中断钩子（rename/writeFileSync 后打断）、符号链接标记与虚拟 mtime；
@@ -7,7 +7,7 @@
  * - createTransport：假下载通道（可编程：超时、截断、错误摘要、404、5xx、重定向、逐块滴流、reset）；
  * - createFakeStore：v2 配置文档存储（冻结接口 specs §6.3：get/apply/commit/rollback/reset/stats），
  *   不依赖 src/theme-store.cjs 的真实实现；
- * - createCatalogFixture：真实 Ed25519 密钥（内存）＋合成包工厂＋签名清单/信封；
+ * - createCatalogFixture：合成包工厂＋清单原始字节（无签名层，分发的就是清单字节本身）；
  * - loadThemeDomain / makeWindow：vm 装载 domain-theme.cjs 并接上全部替身。 */
 const fs = require("node:fs");
 const path = require("node:path");
@@ -315,7 +315,7 @@ function createFakeStore({ doc, fail: failSpec } = {}) {
   };
 }
 
-/* ---------- 合成包与签名清单（真实 Ed25519，密钥只在内存） ---------- */
+/* ---------- 合成包与清单（无签名层：分发与落盘都是清单原始字节） ---------- */
 const SCHEMA_OBJ = { schema: 1, key: "snowtale",
   fields: { scope: { type: "enum", values: ["composer", "workspace", "window"] },
     density: { type: "number", min: 40, max: 950 }, flakeSize: { type: "number", min: 0.55, max: 1.65 },
@@ -377,10 +377,8 @@ function schemaPackage(spec, idAtVersion) {
     + JSON.stringify(spec) + ";\n})\n";
 }
 
-function createCatalogFixture({ now = Date.now(), keyId = "test-key-1", catalogHost = "catalog.test.example", objectsHost = "objects.test.example", port = "" } = {}) {
-  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
-  const trust = { schema: 1, channel: "stable", keyId,
-    publicKey: publicKey.export({ type: "spki", format: "der" }).toString("base64"),
+function createCatalogFixture({ now = Date.now(), catalogHost = "catalog.test.example", objectsHost = "objects.test.example", port = "" } = {}) {
+  const trust = { schema: 1, channel: "stable",
     sources: [{ id: "test-primary", redirectHosts: [objectsHost],
       catalog: "https://" + catalogHost + port + "/releases/<channel>.json",
       objects: "https://" + objectsHost + port + "/<assetName>" }],
@@ -395,7 +393,7 @@ function createCatalogFixture({ now = Date.now(), keyId = "test-key-1", catalogH
     if (id === "snowtale.schema") return schemaPackage(SCHEMA_OBJ, "snowtale.schema@1.0.0");
     throw new Error("unknown fixture package " + id);
   }
-  /* 构建清单原始字节；opts.mutate(obj) 在签名前改写（做坏清单用）；opts.rawText(id, version) 改写包体原文 */
+  /* 构建清单原始字节；opts.mutate(obj) 在序列化前改写（做坏清单用）；opts.rawText(id, version) 改写包体原文 */
   function buildCatalog(opts = {}) {
     const sv = (opts.versions && opts.versions.snowtale) || "1.0.0";
     const ids = [["pixi", "8.23.0"], ["fx", "1.0.0"], ["snowtale", sv], ["snowtale.schema", "1.0.0"], ["fixture.rain", "1.0.0"]];
@@ -427,12 +425,7 @@ function createCatalogFixture({ now = Date.now(), keyId = "test-key-1", catalogH
     if (opts.mutate) opts.mutate(obj);
     return { obj, bytes: Buffer.from(JSON.stringify(obj), "utf8"), raw, compressed };
   }
-  function sign(catalogBytes, opts = {}) {
-    return JSON.stringify({ schema: 1, keyId: opts.keyId || keyId, algorithm: "Ed25519",
-      signature: crypto.sign(null, catalogBytes, opts.key || privateKey).toString("base64"),
-      catalog: catalogBytes.toString("base64") });
-  }
-  return { trust, buildCatalog, sign, rawSource, privateKey, publicKeySpki: trust.publicKey, keyId };
+  return { trust, buildCatalog, rawSource };
 }
 
 /* ---------- 窗口替身（双窗口、可编程隔离世界应答） ---------- */

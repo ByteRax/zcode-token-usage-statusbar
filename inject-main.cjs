@@ -4185,7 +4185,6 @@ function loadThemeTrust() {
 }
 function isThemeTrustShaped(t) {
   if (!t || typeof t !== "object" || t.schema !== 1 || typeof t.channel !== "string" || !t.channel) return false;
-  if (typeof t.keyId !== "string" || !t.keyId || typeof t.publicKey !== "string" || !t.publicKey) return false;
   if (!Array.isArray(t.sources) || !t.sources.length) return false;
   for (const s of t.sources) {
     if (!s || typeof s !== "object" || typeof s.id !== "string" || !s.id) return false;

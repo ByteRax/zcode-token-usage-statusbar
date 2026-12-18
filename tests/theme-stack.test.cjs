@@ -30,7 +30,7 @@ async function startOrigin(fx) {
     const pathname = new URL(req.url, "https://127.0.0.1").pathname;
     state.hits.push(pathname);
     const built = state.built;
-    const body = pathname === "/releases/stable.json" ? Buffer.from(fx.sign(built.bytes))
+    const body = pathname === "/releases/stable.json" ? Buffer.from(built.bytes)
       : (() => { const p = built.obj.packages.find((x) => x.assetName === pathname.slice(1)); return p ? built.compressed.get(p.id + "@" + p.version) : null; })();
     if (!body) { res.writeHead(404); res.end("not found"); return; }
     res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(body.length) });
@@ -118,7 +118,7 @@ test("真栈首装：数据根不存在→首次应用自建私有目录链，�
     assert.equal(fs.statSync(s.root).mode & 0o777, 0o700, "数据根由域先建时必须是私有目录（存储 worker 的 private root 检查）");
     for (const f of walkFiles(s.root)) assert.equal(fs.statSync(f).mode & 0o777, 0o600, "文件一律 0600：" + f);
   }
-  assert.deepEqual(listDir(path.join(assets, "catalog")), ["7.env"], "清单信封按序号落盘");
+  assert.deepEqual(listDir(path.join(assets, "catalog")), ["7.json"], "清单按序号落盘");
   assert.equal(listDir(path.join(assets, "objects")).length, 4, "闭包四对象各一份");
   assert.equal(listDir(path.join(assets, "locks")).length, 1, "一把锁");
   assert.deepEqual(listDir(path.join(assets, "staging")), [], "暂存目录清空");
@@ -187,11 +187,11 @@ test("真栈热更新：第二版清单写入已存在的目录链、只下变�
   assert.notEqual(snow(next).rawSha256, snow(s.built).rawSha256, "用例自检：新版包字节确实不同");
   const rev = await s.revision();
   const hits0 = s.origin.hits.length;
-  /* check 拉新清单：信封 8 写进已存在的 catalog 目录（此前非递归 mkdir 报 EEXIST＝io_error，二次清单必败） */
+  /* check 拉新清单：清单 8 写进已存在的 catalog 目录（此前非递归 mkdir 报 EEXIST＝io_error，二次清单必败） */
   const check = await s.h.request(s.wc, { action: "theme-check", protocol: 1, themeId: "snowtale", lang: "zh", tokens: TOKENS });
   assert.equal(check.ok, true, JSON.stringify(check));
   assert.deepEqual(JSON.parse(JSON.stringify(check.latest)), { version: "1.0.1", sequence: 8 }, "回执来自域所在的 vm realm，按值比较");
-  assert.deepEqual(listDir(path.join(s.root, "assets", "catalog")), ["7.env", "8.env"]);
+  assert.deepEqual(listDir(path.join(s.root, "assets", "catalog")), ["7.json", "8.json"]);
   assert.deepEqual(s.origin.hits.slice(hits0), ["/releases/stable.json"], "check 只取清单");
   const seen = s.trials().length;
   const reply = await s.prepare({ intent: "update", expectedRevision: rev });

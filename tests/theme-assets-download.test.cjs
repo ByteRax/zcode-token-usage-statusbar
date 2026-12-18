@@ -26,7 +26,7 @@ function setup({ port = "", trust, freeBytes, catalogOpts } = {}) {
   const built = fx.buildCatalog(catalogOpts);
   if (freeBytes !== undefined) memfs.state.freeBytes = freeBytes;
   const transport = createTransport(timers);
-  transport.push({ body: fx.sign(built.bytes) });   // 目录信封恒是第一个行为
+  transport.push({ body: built.bytes });   // 目录清单恒是第一个行为
   const h = loadThemeDomain({ deps: { themeTrust: { configured: true, trust: trust || cloneTrust(fx.trust) }, transport }, services: { fs: memfs, timers } });
   const wc = makeWindow(1);
   const entryOf = (key) => built.obj.packages.find((p) => p.id + "@" + p.version === key);
@@ -123,7 +123,7 @@ test("解压超限（声明 rawBytes 小于真实解压输出）→ too_large（
   const fx = createCatalogFixture();
   const built = fx.buildCatalog({ mutate: (o) => { o.packages.find((p) => p.id === "pixi").rawBytes = 64; } });
   const transport = createTransport(timers);
-  transport.push({ body: fx.sign(built.bytes) });
+  transport.push({ body: built.bytes });
   for (const key of SNOW_PKGS) transport.push({ match: (url) => url.endsWith(built.obj.packages.find((p) => p.id + "@" + p.version === key).assetName), body: built.compressed.get(key) });
   const h = loadThemeDomain({ deps: { themeTrust: { configured: true, trust: cloneTrust(fx.trust) }, transport }, services: { fs: memfs, timers } });
   const wc = makeWindow(1);
@@ -219,7 +219,7 @@ test("镜像切换：网络类错误切第二源成功；校验类错误不切�
   const built = fx.buildCatalog();
   const trust = withMirror(fx.trust, "mirror.test.example");
   const transport = createTransport(timers);
-  transport.push({ body: fx.sign(built.bytes) });
+  transport.push({ body: built.bytes });
   const asset = (key) => built.obj.packages.find((p) => p.id + "@" + p.version === key).assetName;
   transport.push({ match: (url) => url.includes("objects.test.example") && url.endsWith(asset("pixi@8.23.0")), reset: true });
   transport.push({ match: (url) => url.includes("mirror.test.example") && url.endsWith(asset("pixi@8.23.0")), body: built.compressed.get("pixi@8.23.0") });
@@ -240,7 +240,7 @@ test("镜像切换：网络类错误切第二源成功；校验类错误不切�
   assert.ok(transport.calls.some((c) => c.url.includes("mirror.test.example") && /\.(br|gz)$/.test(c.url)), "镜像源下载了对象");
   /* 校验类错误不切镜像：pixi 截断，镜像零调用 */
   const transport2 = createTransport(timers);
-  transport2.push({ body: fx.sign(built.bytes) });
+  transport2.push({ body: built.bytes });
   transport2.push({ match: (url) => url.includes("objects.test.example") && url.endsWith(asset("pixi@8.23.0")), declared: "999999", body: Buffer.alloc(8) });
   transport2.push({ match: (url) => url.includes("mirror.test.example") && url.endsWith(asset("pixi@8.23.0")), body: built.compressed.get("pixi@8.23.0") });
   for (const key of SNOW_PKGS.slice(1)) transport2.push({ match: (url) => url.endsWith(asset(key)), body: built.compressed.get(key) });

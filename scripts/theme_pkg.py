@@ -4,11 +4,8 @@
 
 子命令（§13.1）：
   build           产出 objects/<rawSha256>.<br|gz> 与 build-map.json，回填静态目录 bytes
-  catalog         由 build 产物生成签名用清单原始字节
-  keygen          生成 Ed25519 私钥（0600，仅仓库外）并打印公钥
-  sign            生成签名信封（签清单原始字节，不重序列化）
-  verify          按 §4.2／§4.4 校验信封；退出码 0 通过／1 拒绝／2 用法或 IO 错误
-  dry-run         模拟客户端：验签＋逐对象核对摘要与解压＋依赖闭包；打印 gh 命令但不执行
+  catalog         由 build 产物生成清单原始字节（即发布资产 stable.json）
+  dry-run         模拟客户端：清单校验＋逐对象核对摘要与解压＋依赖闭包；打印 gh 命令但不执行
   resident        生成 §14 四桶 resident.json
   release-inputs  check ＋信任根严格性（release_tool.py preflight 调用）
   dev-trust       生成 test:true 开发信任文件（仅仓库外）
@@ -18,11 +15,9 @@
 通用参数 --node <可执行文件>：压缩/校验/兜底解析用的 node（PATH 上没有 node 的机器，如 Windows 开发机指向宿主
 自带的 ZCode.exe）。缺省先找 PATH 上的 node，其次环境变量 ZUSAGE_TEST_NODE——与 scripts/verify_js_transform.py 同一条。
 
-纪律：Python 3.8+ 标准库；压缩/解压/语法与 vm 校验经子进程调 node（zlib/vm）；Ed25519 为
-RFC 8032 纯 Python 实现（hashlib.sha512），与 Node crypto 双向互操作（测试锁定）。私钥不进
-仓库、日志、证据或主包；默认全部离线，rebuild-pixi-iife 除外。
+纪律：Python 3.8+ 标准库；压缩/解压/语法与 vm 校验经子进程调 node（zlib/vm）；
+默认全部离线，rebuild-pixi-iife 除外。
 """
-import base64
 import hashlib
 import importlib.util
 import json
@@ -146,163 +141,6 @@ def decomment_js(text):
 
 
 # --------------------------------------------------------------------------
-# Ed25519（RFC 8032，纯 Python；与 Node crypto 互操作由 tests/test_theme_pkg.py 锁定）
-# --------------------------------------------------------------------------
-
-_P = 2 ** 255 - 19
-_L = 2 ** 252 + 27742317777372353535851937790883648493
-_D = (-121665 * pow(121666, _P - 2, _P)) % _P
-_I = pow(2, (_P - 1) // 4, _P)
-
-
-def _inv(x):
-    return pow(x, _P - 2, _P)
-
-
-def _xrecover(y):
-    xx = (y * y - 1) * _inv(_D * y * y + 1)
-    x = pow(xx, (_P + 3) // 8, _P)
-    if (x * x - xx) % _P != 0:
-        x = (x * _I) % _P
-    if x % 2 != 0:
-        x = _P - x
-    return x
-
-
-_BY = (4 * _inv(5)) % _P
-_BX = _xrecover(_BY)
-_BASE = (_BX, _BY, 1, (_BX * _BY) % _P)
-_IDENT = (0, 1, 1, 0)
-
-
-def _edwards_add(p1, p2):
-    x1, y1, z1, t1 = p1
-    x2, y2, z2, t2 = p2
-    a = ((y1 - x1) * (y2 - x2)) % _P
-    b = ((y1 + x1) * (y2 + x2)) % _P
-    c = (2 * t1 * t2 * _D) % _P
-    dd = (2 * z1 * z2) % _P
-    e = b - a
-    f = dd - c
-    g = dd + c
-    h = b + a
-    return ((e * f) % _P, (g * h) % _P, (f * g) % _P, (e * h) % _P)
-
-
-def _scalarmult(point, e):
-    q = _IDENT
-    while e > 0:
-        if e & 1:
-            q = _edwards_add(q, point)
-        point = _edwards_add(point, point)
-        e >>= 1
-    return q
-
-
-def _point_compress(pt):
-    x, y, z, _t = pt
-    zi = _inv(z)
-    x = x * zi % _P
-    y = y * zi % _P
-    return int.to_bytes(y | ((x & 1) << 255), 32, "little")
-
-
-def _point_decompress(data):
-    if len(data) != 32:
-        raise ValueError("bad point length")
-    y = int.from_bytes(data, "little")
-    sign = y >> 255
-    y &= (1 << 255) - 1
-    if y >= _P:
-        raise ValueError("bad point")
-    xx = (y * y - 1) * _inv(_D * y * y + 1) % _P
-    x = pow(xx, (_P + 3) // 8, _P)
-    if (x * x - xx) % _P != 0:
-        x = (x * _I) % _P
-    if (x * x - xx) % _P != 0:
-        raise ValueError("not on curve")
-    if x == 0 and sign:
-        raise ValueError("bad sign")
-    if x & 1 != sign:
-        x = _P - x
-    return (x, y, 1, x * y % _P)
-
-
-def _secret_scalar(seed):
-    h = hashlib.sha512(seed).digest()
-    a = int.from_bytes(h[:32], "little")
-    a &= (1 << 254) - 8
-    a |= (1 << 254)
-    return a, h[32:]
-
-
-def ed25519_publickey(seed):
-    a, _ = _secret_scalar(seed)
-    return _point_compress(_scalarmult(_BASE, a))
-
-
-def ed25519_sign(seed, msg):
-    a, prefix = _secret_scalar(seed)
-    r = int.from_bytes(hashlib.sha512(prefix + msg).digest(), "little") % _L
-    r_point = _point_compress(_scalarmult(_BASE, r))
-    pub = _point_compress(_scalarmult(_BASE, a))
-    k = int.from_bytes(hashlib.sha512(r_point + pub + msg).digest(), "little") % _L
-    s = (r + k * a) % _L
-    return r_point + int.to_bytes(s, 32, "little")
-
-
-def ed25519_verify(pub, msg, sig):
-    if len(sig) != 64 or len(pub) != 32:
-        return False
-    try:
-        a_point = _point_decompress(pub)
-        r_point = _point_decompress(sig[:32])
-    except ValueError:
-        return False
-    s = int.from_bytes(sig[32:], "little")
-    if s >= _L:
-        return False
-    k = int.from_bytes(hashlib.sha512(sig[:32] + pub + msg).digest(), "little") % _L
-    left = _scalarmult(_BASE, s)
-    right = _edwards_add(r_point, _scalarmult(a_point, k))
-    return _point_compress(left) == _point_compress(right)
-
-
-SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
-PKCS8_PREFIX = bytes.fromhex("302e020100300506032b657004220420")
-
-
-def spki_base64(pub):
-    return base64.b64encode(SPKI_PREFIX + pub).decode("ascii")
-
-
-def publickey_from_spki(b64_text):
-    raw = base64.b64decode(b64_text, validate=True)
-    if len(raw) != 44 or raw[:12] != SPKI_PREFIX:
-        raise ThemePkgError("bad_public_key", "公钥必须是 44 字节 SPKI DER（302a300506032b6570032100 + 32 字节）的 base64")
-    return raw[12:]
-
-
-def pkcs8_pem(seed):
-    der = PKCS8_PREFIX + seed
-    b64 = base64.b64encode(der).decode("ascii")
-    lines = [b64[i:i + 64] for i in range(0, len(b64), 64)]
-    return "-----BEGIN PRIVATE KEY-----\n" + "\n".join(lines) + "\n-----END PRIVATE KEY-----\n"
-
-
-def pkcs8_pem_seed(pem_text):
-    body = "".join(line for line in pem_text.strip().splitlines() if "-----" not in line)
-    der = base64.b64decode(body, validate=True)
-    if len(der) != 48 or der[:16] != PKCS8_PREFIX:
-        raise ThemePkgError("bad_private_key", "私钥必须是 48 字节 PKCS#8 DER 的 PEM")
-    return der[16:]
-
-
-def suggested_key_id(public_key_b64):
-    return "key-" + hashlib.sha256(base64.b64decode(public_key_b64)).hexdigest()[:16]
-
-
-# --------------------------------------------------------------------------
 # 清单严格解析（parseThemeJson 纪律：重复键、原型键、非有限数、尾随数据一律拒绝）
 # --------------------------------------------------------------------------
 
@@ -349,7 +187,7 @@ def _canonical_json_bytes(obj):
 # 与 scripts/verify_js_transform.py 同一条约定：调用方显式指定（--node / set_node）→ PATH 上的 node → 环境变量
 # ZUSAGE_TEST_NODE。Windows 开发机 PATH 上通常没有 node，只有宿主自带的 Electron（带 ELECTRON_RUN_AS_NODE=1 当 Node
 # 用）：check_all.py 把 --node 转交进来；进程内调用方（sync_plugin 的构建器入口、发版链、测试）没有 --node 可传，靠
-# 环境变量指过来。此前四处各自 shutil.which("node")：这类机器上 build/catalog/sign/dry-run 一律 node_missing、check 的
+# 环境变量指过来。此前四处各自 shutil.which("node")：这类机器上 build/catalog/dry-run 一律 node_missing、check 的
 # 「构建可复现」一节每次预检都 SKIP、生产信任根解析不了——release-inputs 必红（每日巡检 2026-12-18 WDA-333）。
 NODE_ENV_VAR = "ZUSAGE_TEST_NODE"
 _NODE_DEFAULT = "node"
@@ -713,7 +551,7 @@ def stamp_entry_version(body, version, pkg_id):
     """把入口包源里的 `var PKG_VERSION = "x.y.z";` 改写为本次构建版本；返回改写后的正文。
 
     pkg.version 与 activate 的 boot.version 校验共用这一处声明，--version 前移时两者同步变化，
-    已签名的新版本主题才不会在载入时自拒（写死版本号的包在 1.0.1 锁下会抛 unknown theme）。
+    新版本主题才不会在载入时自拒（写死版本号的包在 1.0.1 锁下会抛 unknown theme）。
     声明多于一处即拒；没有声明的包原样返回（由 build_all 对主题入口包另行把关）。"""
     declared = ENTRY_VERSION_RE.findall(body)
     if len(declared) > 1:
@@ -839,7 +677,7 @@ def build_all(root, compression="br", overrides=None, out_dir=None, quiet=False)
         raw, files, source_root = assemble_package_bytes(root, pkg, version)
         if any(theme["entryPackage"] == pkg["id"] for theme in THEMES):
             # 主题入口包必须带且只带一处版本声明，且盖戳后自报的就是本次构建版本：
-            # 包的 activate 校验 boot.version === pkg.version，两者漂移会让已签名主题在载入时自拒。
+            # 包的 activate 校验 boot.version === pkg.version，两者漂移会让已安装主题在载入时自拒。
             stamped = re.findall(rb'^var PKG_VERSION = "([^"]+)";$', raw, re.M)
             if stamped != [version.encode("ascii")]:
                 raise ThemePkgError("entry_version_mismatch", "入口包 %s 的版本声明为 %s，应恰为一处且等于构建版本 %s"
@@ -1210,21 +1048,20 @@ def validate_catalog(catalog, trust, now_dt, state_dir=None):
 
     # —— 状态类规则（需要已接受清单/锁） ——
     state_nodes = {}
-    state_envelopes = {}   # sequence -> sha256(raw catalog bytes)
+    state_catalogs = {}   # sequence -> sha256(raw catalog bytes)
     max_sequence = 0
     if state_dir is not None:
         cat_dir = Path(state_dir) / "catalog"
         if cat_dir.is_dir():
-            for env_path in sorted(cat_dir.glob("*.env")):
+            for cat_path in sorted(cat_dir.glob("*.json")):
                 try:
-                    env = json.loads(env_path.read_text(encoding="utf-8"))
-                    raw = base64.b64decode(env["catalog"])
+                    raw = cat_path.read_bytes()
                     doc = json.loads(raw.decode("utf-8"))
                 except Exception:
                     continue
                 seq = doc.get("sequence")
                 if isinstance(seq, int) and not isinstance(seq, bool):
-                    state_envelopes[seq] = sha256_hex(raw)
+                    state_catalogs[seq] = sha256_hex(raw)
                     max_sequence = max(max_sequence, seq)
                     for p in doc.get("packages", []):
                         if isinstance(p, dict) and "id" in p and "version" in p:
@@ -1248,68 +1085,40 @@ def validate_catalog(catalog, trust, now_dt, state_dir=None):
         return "expired_catalog", ["now > expiresAt（只拦新安装，已验证锁离线运行不受影响）"], []
 
     raw_digest = catalog.get("_rawSha256")   # 由调用方注入（sha256(原始字节)）
-    if sequence in state_envelopes:
+    if sequence in state_catalogs:
         if raw_digest is None:
             return None, reasons, theme_marks
-        if state_envelopes[sequence] != raw_digest:
+        if state_catalogs[sequence] != raw_digest:
             return "replayed_catalog", ["序号 %d 相同但摘要不同" % sequence], []
-        if sequence < max_sequence:   # 旧信封原样重放（与运行侧 accept() 同口径：低于已接受最高序号即回放）
-            return "replayed_catalog", ["序号 %d 的旧信封已被更高序号 %d 取代" % (sequence, max_sequence)], []
+        if sequence < max_sequence:   # 旧清单原样重放（与运行侧 accept() 同口径：低于已接受最高序号即回放）
+            return "replayed_catalog", ["序号 %d 的旧清单已被更高序号 %d 取代" % (sequence, max_sequence)], []
         return None, [], []               # 幂等：同序号同摘要且就是已接受最高序号
     if sequence <= max_sequence:
-        return "replayed_catalog", ["序号 %d 低于已接受最高序号 %d 且无同序号信封" % (sequence, max_sequence)], []
+        return "replayed_catalog", ["序号 %d 低于已接受最高序号 %d 且无同序号清单" % (sequence, max_sequence)], []
 
     return None, reasons, theme_marks
 
 
 # --------------------------------------------------------------------------
-# 信封验签（§4.2）与 verify / dry-run
+# 清单校验（§4.4）与 dry-run
 # --------------------------------------------------------------------------
 
-def verify_envelope(envelope_bytes, trust, now_dt, state_dir=None, write_state=False,
-                    label="catalog"):
-    """返回 (exit_code, lines)。exit_code: 0 通过（含幂等）、1 拒绝、2 输入错误。"""
+def verify_catalog(catalog_bytes, trust, now_dt, state_dir=None, write_state=False,
+                   label="catalog"):
+    """按客户端口径校验清单原始字节。返回 (exit_code, lines)。exit_code: 0 通过（含幂等）、1 拒绝。"""
     lines = []
-    try:
-        envelope = json.loads(envelope_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as exc:
-        return 2, ["输入错误: 信封不是合法 JSON: %s" % exc]
-    if not isinstance(envelope, dict):
-        return 2, ["输入错误: 信封顶层不是对象"]
-    for field in ("schema", "keyId", "algorithm", "signature", "catalog"):
-        if field not in envelope:
-            return 2, ["输入错误: 信封缺少字段 %s" % field]
-    if envelope["schema"] != 1 or envelope["algorithm"] != "Ed25519":
-        return 1, ["REJECT bad_envelope: schema/algorithm 不支持（仅 schema=1 + Ed25519）"]
-    try:
-        raw = base64.b64decode(envelope["catalog"], validate=True)
-        signature = base64.b64decode(envelope["signature"], validate=True)
-    except Exception as exc:
-        return 2, ["输入错误: 信封 base64 解码失败: %s" % exc]
-    if len(signature) != 64:
-        return 2, ["输入错误: signature 不是 64 字节"]
-    trust_key_id = trust.get("keyId")
-    if not trust_key_id or envelope["keyId"] != trust_key_id:
-        return 1, ["REJECT unknown_key: keyId %r 不在信任根" % (envelope["keyId"],)]
-    if not trust.get("publicKey"):
-        return 1, ["REJECT unknown_key: 信任根公钥为空（占位态）"]
-    try:
-        public_key = publickey_from_spki(trust["publicKey"])
-    except ThemePkgError as exc:
-        return 1, ["REJECT unknown_key: %s" % exc]
+    raw = catalog_bytes
     if len(raw) > CATALOG_MAX_BYTES:
         return 1, ["REJECT catalog_invalid: 清单原始字节 %d > %d B" % (len(raw), CATALOG_MAX_BYTES)]
-    if not ed25519_verify(public_key, raw, signature):
-        return 1, ["REJECT bad_signature: 清单原始字节验签失败"]
     try:
         catalog = parse_catalog_strict(raw.decode("utf-8"))
-    except ThemePkgError as exc:
-        return 1, ["REJECT %s: %s" % (exc.code, exc)]
+    except (UnicodeDecodeError, ThemePkgError) as exc:
+        return 1, ["REJECT catalog_invalid: %s" % exc]
     catalog["_rawSha256"] = sha256_hex(raw)
     reject, reasons, theme_marks = validate_catalog(catalog, trust, now_dt, state_dir)
     if reject is None and catalog["_rawSha256"] == state_digest_for(catalog.get("sequence"), state_dir) \
             and state_dir is not None:
-        lines.append("OK %s: 已是最新（序号 %d 相同且摘要相同，幂等，不落盘新信封）" % (label, catalog.get("sequence")))
+        lines.append("OK %s: 已是最新（序号 %d 相同且摘要相同，幂等，不重复落盘）" % (label, catalog.get("sequence")))
         return 0, lines
     if reject is not None:
         for reason in reasons:
@@ -1321,12 +1130,12 @@ def verify_envelope(envelope_bytes, trust, now_dt, state_dir=None, write_state=F
         lines.append("THEME-UNSUPPORTED %s: %s（该主题不可安装，其余有效）" % (tid, code))
     if write_state and state_dir is not None:
         seq = catalog.get("sequence")
-        env_dir = Path(state_dir) / "catalog"
-        atomic_write_bytes(env_dir / ("%d.env" % seq), envelope_bytes)
-        lines.append("OK %s: 验签与全部校验通过（sequence=%d, themes=%d）；信封落盘 %s"
-                     % (label, seq, len(catalog.get("themes", [])), env_dir / ("%d.env" % seq)))
+        cat_dir = Path(state_dir) / "catalog"
+        atomic_write_bytes(cat_dir / ("%d.json" % seq), raw)
+        lines.append("OK %s: 全部校验通过（sequence=%d, themes=%d）；清单落盘 %s"
+                     % (label, seq, len(catalog.get("themes", [])), cat_dir / ("%d.json" % seq)))
     else:
-        lines.append("OK %s: 验签与全部校验通过（sequence=%d, themes=%d）"
+        lines.append("OK %s: 全部校验通过（sequence=%d, themes=%d）"
                      % (label, catalog.get("sequence"), len(catalog.get("themes", []))))
     return 0, lines
 
@@ -1334,12 +1143,11 @@ def verify_envelope(envelope_bytes, trust, now_dt, state_dir=None, write_state=F
 def state_digest_for(sequence, state_dir):
     if state_dir is None:
         return None
-    path = Path(state_dir) / "catalog" / ("%d.env" % sequence)
+    path = Path(state_dir) / "catalog" / ("%d.json" % sequence)
     if not path.is_file():
         return None
     try:
-        env = json.loads(path.read_text(encoding="utf-8"))
-        return sha256_hex(base64.b64decode(env["catalog"]))
+        return sha256_hex(path.read_bytes())
     except Exception:
         return None
 
@@ -1351,74 +1159,6 @@ def _parse_now(text):
         return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
     except ValueError:
         raise ThemePkgError("bad_usage", "--now 需要 YYYY-MM-DDTHH:MM:SSZ 格式: %r" % text)
-
-
-def cmd_keygen(args):
-    out = Path(args.get("--out", "")).resolve()
-    if not out:
-        print("theme_pkg keygen: 需要 --out <仓库外目录>", file=sys.stderr)
-        return 2
-    if is_inside_checkout(out):
-        print("theme_pkg keygen: 拒绝把私钥写进仓库（--out 必须在仓库外）", file=sys.stderr)
-        return 2
-    seed = os.urandom(32)
-    pub = ed25519_publickey(seed)
-    pub_b64 = spki_base64(pub)
-    pem_path = out / "theme-release-key.pem"
-    atomic_write_bytes(pem_path, pkcs8_pem(seed).encode("utf-8"), mode=0o600)
-    print("privateKey: %s (mode 0600)" % pem_path)
-    print("publicKey: %s" % pub_b64)
-    print("suggestedKeyId: %s" % suggested_key_id(pub_b64))
-    print("注意: 私钥不得进仓库、日志、证据或主包。")
-    return 0
-
-
-def cmd_sign(args):
-    catalog_path = Path(args.get("--catalog", ""))
-    key_path = Path(args.get("--key", ""))
-    key_id = args.get("--key-id")
-    out_path = args.get("--out")
-    if not catalog_path.is_file():
-        print("theme_pkg sign: --catalog 文件缺失", file=sys.stderr)
-        return 2
-    if not key_path.is_file() or not key_id or not out_path:
-        print("theme_pkg sign: 需要 --catalog <file> --key <pem> --key-id <id> --out <file>", file=sys.stderr)
-        return 2
-    try:
-        seed = pkcs8_pem_seed(key_path.read_text(encoding="utf-8"))
-    except ThemePkgError as exc:
-        print("theme_pkg sign: %s" % exc, file=sys.stderr)
-        return 2
-    raw = catalog_path.read_bytes()
-    signature = ed25519_sign(seed, raw)
-    envelope = {
-        "schema": 1, "keyId": key_id, "algorithm": "Ed25519",
-        "signature": base64.b64encode(signature).decode("ascii"),
-        "catalog": base64.b64encode(raw).decode("ascii"),
-    }
-    atomic_write_bytes(out_path, _canonical_json_bytes(envelope) + b"\n")
-    print("sign: %s -> %s (keyId=%s, catalog %d B)" % (catalog_path, out_path, key_id, len(raw)))
-    return 0
-
-
-def cmd_verify(args):
-    envelope_path = Path(args.get("--envelope", ""))
-    trust_path = args.get("--trust")
-    if not envelope_path.is_file() or not trust_path:
-        print("theme_pkg verify: 需要 --envelope <file> --trust <theme-trust.cjs>", file=sys.stderr)
-        return 2
-    try:
-        trust = load_trust(trust_path)
-        now_dt = _parse_now(args.get("--now"))
-        envelope_bytes = envelope_path.read_bytes()
-    except ThemePkgError as exc:
-        print("theme_pkg verify: [%s] %s" % (exc.code, exc), file=sys.stderr)
-        return 2
-    state_dir = args.get("--state")
-    code, lines = verify_envelope(envelope_bytes, trust, now_dt, state_dir=state_dir, write_state=True)
-    for line in lines:
-        print(line)
-    return code
 
 
 def cmd_catalog(args):
@@ -1458,13 +1198,13 @@ def cmd_catalog(args):
 def cmd_dry_run(args):
     release_dir = Path(args.get("--release-dir", "")).resolve()
     trust_path = args.get("--trust")
-    envelope_name = args.get("--envelope", "stable.json")
+    catalog_name = args.get("--catalog", "stable.json")
     if not release_dir.is_dir() or not trust_path:
         print("theme_pkg dry-run: 需要 --release-dir <dir> --trust <theme-trust.cjs>", file=sys.stderr)
         return 2
-    envelope_path = release_dir / envelope_name
-    if not envelope_path.is_file():
-        print("theme_pkg dry-run: 信封缺失: %s" % envelope_path, file=sys.stderr)
+    catalog_path = release_dir / catalog_name
+    if not catalog_path.is_file():
+        print("theme_pkg dry-run: 清单缺失: %s" % catalog_path, file=sys.stderr)
         return 2
     try:
         trust = load_trust(trust_path)
@@ -1473,14 +1213,14 @@ def cmd_dry_run(args):
         print("theme_pkg dry-run: [%s] %s" % (exc.code, exc), file=sys.stderr)
         return 2
     state_dir = args.get("--state")
-    code, lines = verify_envelope(envelope_path.read_bytes(), trust, now_dt, state_dir=state_dir,
-                                  write_state=True, label="dry-run")
+    catalog_bytes = catalog_path.read_bytes()
+    code, lines = verify_catalog(catalog_bytes, trust, now_dt, state_dir=state_dir,
+                                 write_state=True, label="dry-run")
     for line in lines:
         print(line)
     if code != 0:
         return code
-    env = json.loads(envelope_path.read_text(encoding="utf-8"))
-    catalog = parse_catalog_strict(base64.b64decode(env["catalog"]).decode("utf-8"))
+    catalog = parse_catalog_strict(catalog_bytes.decode("utf-8"))
     objects_dir = release_dir / "objects"
     # 逐对象核对：存在、字节数、compressedSha256、限长解压、rawBytes、rawSha256
     for p in catalog["packages"]:
@@ -1516,7 +1256,7 @@ def cmd_dry_run(args):
             print("REJECT catalog_invalid: %s packages 与闭包不相等" % t["id"])
             return 1
         print("closure OK %s（%s）" % (t["id"], " -> ".join(t["packages"])))
-    # gh 发布命令清单（只打印，不执行）：先不可变对象、逐源回读，再发布签名目录（RELEASE §7）
+    # gh 发布命令清单（只打印，不执行）：先不可变对象、逐源回读，再发布清单（RELEASE §7）
     assets = sorted(p["assetName"] for p in catalog["packages"])
     print("")
     print("# 发布命令清单（仅打印，不执行；先对象后目录，逐源回读校验后再发布 stable.json）：")
@@ -1526,11 +1266,11 @@ def cmd_dry_run(args):
         print("  %s \\" % (objects_dir / name))
     print("gh release upload themes-objects %s --clobber" % " ".join(str(objects_dir / n) for n in assets))
     print("gh release create themes-catalog --title \"raxbox themes catalog (rolling)\" \\")
-    print("  --notes \"signed themes catalog (channel=%s)\" \\" % catalog["channel"])
-    print("  %s" % envelope_path)
-    print("gh release upload themes-catalog %s --clobber" % envelope_path)
+    print("  --notes \"themes catalog (channel=%s)\" \\" % catalog["channel"])
+    print("  %s" % catalog_path)
+    print("gh release upload themes-catalog %s --clobber" % catalog_path)
     print("# 标签 themes-catalog / themes-objects 为滚动发布，不匹配插件更新器的 vX.Y.Z 模式，不会被误选。")
-    print("dry-run OK：验签、全部对象与依赖闭包核对通过（未执行任何发布命令）。")
+    print("dry-run OK：清单、全部对象与依赖闭包核对通过（未执行任何发布命令）。")
     return 0
 
 
@@ -1812,22 +1552,9 @@ def _check_url_source(url, field, reasons, what):
 
 def _trust_strictness(trust, where, reasons):
     if trust.get("placeholder") is True:
-        reasons.append("%s: 占位态信任根（placeholder: true）——发布前必须配置真实 keyId/公钥" % where)
+        reasons.append("%s: 占位态信任根（placeholder: true）——发布前必须配置真实发布源" % where)
     if trust.get("test") is True:
         reasons.append("%s: 测试信任根（test: true）不得进入生产发布" % where)
-    if not trust.get("keyId") or not isinstance(trust.get("keyId"), str):
-        reasons.append("%s: keyId 为空（视为占位态）" % where)
-    if not trust.get("publicKey") or not isinstance(trust.get("publicKey"), str):
-        reasons.append("%s: publicKey 为空（视为占位态）" % where)
-    else:
-        try:
-            publickey_from_spki(trust["publicKey"])
-        except ThemePkgError as exc:
-            reasons.append("%s: publicKey 非法（%s）" % (where, exc))
-        else:
-            # keyId 是公钥的派生指纹（suggested_key_id）；对不上的一对要到首次下载才以 unknown_key 暴露——发布期就拦
-            if isinstance(trust.get("keyId"), str) and trust.get("keyId") and trust["keyId"] != suggested_key_id(trust["publicKey"]):
-                reasons.append("%s: keyId 与公钥不匹配（按公钥派生应为 %s）" % (where, suggested_key_id(trust["publicKey"])))
     sources = trust.get("sources")
     if not isinstance(sources, list) or not sources:
         reasons.append("%s: sources 缺失" % where)
@@ -1921,13 +1648,10 @@ def cmd_release_inputs(args):
 
 def cmd_dev_trust(args):
     out = args.get("--out")
-    key_id = args.get("--key-id")
-    public_key = args.get("--public-key")
     catalog_url = args.get("--catalog-url")
     objects_url = args.get("--objects-url")
-    if not (out and key_id and public_key and catalog_url and objects_url):
-        print("theme_pkg dev-trust: 需要 --out <仓库外路径> --key-id <id> --public-key <base64 SPKI> "
-              "--catalog-url <url> --objects-url <url>", file=sys.stderr)
+    if not (out and catalog_url and objects_url):
+        print("theme_pkg dev-trust: 需要 --out <仓库外路径> --catalog-url <url> --objects-url <url>", file=sys.stderr)
         return 2
     out_path = Path(out).expanduser()
     if is_inside_checkout(out_path):
@@ -1936,16 +1660,12 @@ def cmd_dev_trust(args):
     reasons = []
     _check_url_source(catalog_url, "catalog-url", reasons, "dev-trust")
     _check_url_source(objects_url, "objects-url", reasons, "dev-trust")
-    try:
-        publickey_from_spki(public_key)
-    except ThemePkgError as exc:
-        reasons.append("publicKey 非法（%s）" % exc)
     if reasons:
         for reason in reasons:
             print("theme_pkg dev-trust: %s" % reason, file=sys.stderr)
         return 2
     doc = {
-        "schema": 1, "channel": "stable", "keyId": key_id, "publicKey": public_key,
+        "schema": 1, "channel": "stable",
         "sources": [{"id": "dev", "redirectHosts": [], "catalog": catalog_url, "objects": objects_url}],
         "test": True,
     }
@@ -1953,7 +1673,7 @@ def cmd_dev_trust(args):
             "// 仅用于开发与隔离实例，绝不进仓库、绝不随生产包分发。\n"
             "module.exports = " + json.dumps(doc, sort_keys=True) + ";\n")
     atomic_write_text(out_path, text)
-    print("dev-trust: %s（test: true, keyId=%s, sources=dev）" % (out_path, key_id))
+    print("dev-trust: %s（test: true, sources=dev）" % out_path)
     return 0
 
 
@@ -2054,13 +1774,10 @@ _COMMAND_SPEC = {
     "build": {"--root": 1, "--out": 1, "--compression": 1, "--version": "*", "--no-backfill": 0},
     "catalog": {"--root": 1, "--build-dir": 1, "--sequence": 1, "--channel": 1, "--out": 1,
                 "--now": 1, "--include-fixtures": 0},
-    "keygen": {"--out": 1},
-    "sign": {"--catalog": 1, "--key": 1, "--key-id": 1, "--out": 1},
-    "verify": {"--envelope": 1, "--trust": 1, "--now": 1, "--state": 1},
-    "dry-run": {"--release-dir": 1, "--trust": 1, "--now": 1, "--state": 1, "--envelope": 1},
+    "dry-run": {"--release-dir": 1, "--trust": 1, "--now": 1, "--state": 1, "--catalog": 1},
     "resident": {"--root": 1, "--out": 1},
     "release-inputs": {"--root": 1},
-    "dev-trust": {"--out": 1, "--key-id": 1, "--public-key": 1, "--catalog-url": 1, "--objects-url": 1},
+    "dev-trust": {"--out": 1, "--catalog-url": 1, "--objects-url": 1},
     "rebuild-pixi-iife": {},
     "check": {"--root": 1, "--build-dir": 1},
 }
@@ -2068,7 +1785,7 @@ _COMMAND_SPEC = {
 
 def parse_args(argv):
     if not argv:
-        return None, None, "缺少子命令（build|catalog|keygen|sign|verify|dry-run|resident|release-inputs|dev-trust|rebuild-pixi-iife|check）"
+        return None, None, "缺少子命令（build|catalog|dry-run|resident|release-inputs|dev-trust|rebuild-pixi-iife|check）"
     command = argv[0]
     if command not in _COMMAND_SPEC:
         return None, None, "未知子命令: %s" % command
@@ -2117,8 +1834,7 @@ def main(argv=None, root=None):
         return 2
     set_node(args.get("--node"))
     handlers = {
-        "build": cmd_build, "catalog": cmd_catalog, "keygen": cmd_keygen, "sign": cmd_sign,
-        "verify": cmd_verify, "dry-run": cmd_dry_run, "resident": cmd_resident,
+        "build": cmd_build, "catalog": cmd_catalog, "dry-run": cmd_dry_run, "resident": cmd_resident,
         "release-inputs": cmd_release_inputs, "dev-trust": cmd_dev_trust,
         "rebuild-pixi-iife": cmd_rebuild_pixi_iife, "check": cmd_check,
     }

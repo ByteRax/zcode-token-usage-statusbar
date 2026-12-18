@@ -1,16 +1,16 @@
 "use strict";
-/* 清单、签名信封与信任根（specs/theme-on-demand.md §4）：验签、全部校验规则、失败不安装不执行、
- * 活动锁不被清单类失败改动（T11、T14）。全部走真实 Ed25519 验签与真域文件。 */
+/* 清单与信任根（specs/theme-on-demand.md §4）：全部校验规则、失败不安装不执行、
+ * 活动锁不被清单类失败改动（T11、T14）。分发与落盘都是清单原始字节（无签名层）。 */
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createTimers, createMemFs, createTransport, createCatalogFixture, createFakeStore,
   makeWindow, loadThemeDomain } = require("./helpers/theme-fixtures.cjs");
 
-const CATALOG_ENV = "/fixture/home/raxbox-theme/assets/catalog/7.env";
+const CATALOG_FILE = "/fixture/home/raxbox-theme/assets/catalog/7.json";
 const LOCKS_DIR = "/fixture/home/raxbox-theme/assets/locks";
 const objectCalls = (transport) => transport.calls.filter((c) => /\.(br|gz)$/.test(c.url)).length;
 
-/* 标准夹具：信任根就绪、transport 首个行为 = 指定清单信封（skipCatalog 时由用例自排队列） */
+/* 标准夹具：信任根就绪、transport 首个行为 = 指定清单字节（skipCatalog 时由用例自排队列） */
 /* 冻结钟：域里 Date.now() 恒为 t；无参 new Date() 也取 t（域只用了这两种）。过期与签发上界按秒比，边界用例不能靠真时钟撞秒。 */
 function frozenClock(t) {
   return class FrozenDate extends Date {
@@ -25,7 +25,7 @@ function setup({ catalogOpts, behaviors = [], skipCatalog = false, now } = {}) {
   const fx = createCatalogFixture();
   const built = fx.buildCatalog(catalogOpts);
   const transport = createTransport(timers);
-  if (!skipCatalog) transport.push({ body: fx.sign(built.bytes) });
+  if (!skipCatalog) transport.push({ body: built.bytes });
   for (const b of behaviors) transport.push(b);
   const store = createFakeStore();
   const h = loadThemeDomain({ deps: { themeTrust: { configured: true, trust: fx.trust }, themeStore: store, transport }, services: Object.assign({ fs: memfs, timers }, now === undefined ? {} : { Date: frozenClock(now) }) });
@@ -48,43 +48,25 @@ function setup({ catalogOpts, behaviors = [], skipCatalog = false, now } = {}) {
   return { h, wc, fx, built, memfs, timers, transport, store, waitTerminal, waitObjectCalls };
 }
 
-test("验签通过的清单被接受：信封按序号原子落盘，theme-check 给出 latest", async () => {
+test("校验通过的清单被接受：按序号原子落盘，theme-check 给出 latest", async () => {
   const s = setup();
   const reply = await s.h.request(s.wc, { action: "theme-check", protocol: 1, themeId: "snowtale" });
-  assert.equal(reply.ok, true, "验签与校验全过");
+  assert.equal(reply.ok, true, "全部校验通过");
   assert.equal(reply.current, null, "未安装无 current");
   assert.equal(reply.latest.version, "1.0.0");
-  assert.equal(JSON.parse(s.memfs.readFileSync(CATALOG_ENV, "utf8")).schema, 1, "信封已落盘");
-  assert.deepEqual(s.memfs.readdirSync("/fixture/home/raxbox-theme/assets/catalog"), ["7.env"]);
+  assert.equal(JSON.parse(s.memfs.readFileSync(CATALOG_FILE, "utf8")).schema, 1, "清单原始字节已落盘");
+  assert.deepEqual(s.memfs.readdirSync("/fixture/home/raxbox-theme/assets/catalog"), ["7.json"]);
 });
 
-test("篡改清单一个字节 → bad_signature：不安装、不下载（T11）", async () => {
+test("清单字节损坏（截断致 JSON 非法）→ catalog_invalid：不安装、不下载（T11）", async () => {
   const s = setup({ skipCatalog: true });
-  const bytes = Buffer.from(s.built.bytes);
-  bytes[20] ^= 0x01;
-  const env = JSON.parse(s.fx.sign(s.built.bytes));
-  const forged = JSON.stringify({ schema: 1, keyId: env.keyId, algorithm: "Ed25519", signature: env.signature, catalog: bytes.toString("base64") });
-  s.transport.push({ body: forged });
+  s.transport.push({ body: s.built.bytes.slice(0, s.built.bytes.length - 5) });
   const reply = await s.h.request(s.wc, { action: "theme-check", protocol: 1, themeId: "snowtale" });
   assert.equal(reply.ok, false);
-  assert.equal(reply.error, "bad_signature");
+  assert.equal(reply.error, "catalog_invalid");
   assert.equal(objectCalls(s.transport), 0, "零对象下载");
   assert.equal(s.store.get().doc.activeThemeId, "builtin.native", "活动配置不变");
   assert.equal(s.memfs.existsSync(LOCKS_DIR), false, "无锁文件");
-});
-
-test("换签名（别的密钥签同一清单）→ bad_signature；未知 keyId → unknown_key（T11）", async () => {
-  const other = createCatalogFixture({ keyId: "other-key" });
-  const s = setup({ skipCatalog: true });
-  s.transport.push({ body: other.sign(s.built.bytes, { keyId: s.fx.keyId }) });   // keyId 匹配、密钥不对 → bad_signature
-  const r1 = await s.h.request(s.wc, { action: "theme-check", protocol: 1, themeId: "snowtale" });
-  assert.equal(r1.ok, false);
-  assert.equal(r1.error, "bad_signature");
-  s.transport.push({ body: other.sign(s.built.bytes, { keyId: "nope" }) });
-  const r2 = await s.h.request(s.wc, { action: "theme-check", protocol: 1, themeId: "snowtale" });
-  assert.equal(r2.ok, false);
-  assert.equal(r2.error, "unknown_key");
-  assert.equal(s.store.get().doc.activeThemeId, "builtin.native", "活动锁不变");
 });
 
 test("过期清单 → expired_catalog：新安装被拦、活动锁不变（T14）", async () => {
@@ -121,7 +103,7 @@ test("签发时间上界：issuedAt 等于 now+5 分钟的同一秒可接受，�
 });
 
 test("过期清单落盘后不再被采信：更新意图 → expired_catalog，列表不提示「有更新」，活动锁照常（T14）", async () => {
-  /* 2026-12-17 PR #976 审查：过期信封照常落盘（设计如此），但更新意图与 theme-list 此前不复查有效期——缓存清单
+  /* 2026-12-17 PR #976 审查：过期清单照常落盘（设计如此），但更新意图与 theme-list 此前不复查有效期——缓存清单
    * 过期后仍能从它装新版本。规格 §5：过期只拦新安装（更新也是新安装），已验证锁离线运行不受影响。 */
   const s = setup();
   for (const key of ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.0", "snowtale.schema@1.0.0"]) {
@@ -138,13 +120,13 @@ test("过期清单落盘后不再被采信：更新意图 → expired_catalog，
   await s.waitTerminal(apply.operationId);
   const installed = s.store.get().doc;
   assert.equal(installed.activeThemeId, "snowtale");
-  /* 更高序号、带新版本、但已过期的清单经 theme-check 取回：expired_catalog；信封落盘成为缓存顶层 */
+  /* 更高序号、带新版本、但已过期的清单经 theme-check 取回：expired_catalog；清单落盘成为缓存顶层 */
   const stale = s.fx.buildCatalog({ sequence: 8, versions: { snowtale: "1.0.1" }, expiresAt: "2020-01-01T00:00:00Z", issuedAt: "2019-12-01T00:00:00Z" });
-  s.transport.push({ body: s.fx.sign(stale.bytes) });
+  s.transport.push({ body: stale.bytes });
   const check = await s.h.request(s.wc, { action: "theme-check", protocol: 1, themeId: "snowtale" });
   assert.equal(check.ok, false);
   assert.equal(check.error, "expired_catalog");
-  assert.deepEqual(s.memfs.readdirSync("/fixture/home/raxbox-theme/assets/catalog"), ["7.env", "8.env"], "过期信封照常落盘");
+  assert.deepEqual(s.memfs.readdirSync("/fixture/home/raxbox-theme/assets/catalog"), ["7.json", "8.json"], "过期清单照常落盘");
   const before = objectCalls(s.transport);
   const list = await s.h.request(s.wc, { action: "theme-list", protocol: 1 });
   const card = list.themes.find((x) => x.id === "snowtale");
@@ -164,21 +146,21 @@ test("过期清单落盘后不再被采信：更新意图 → expired_catalog，
 test("回放：同序号同内容幂等；同序号不同内容、更低序号 → replayed_catalog（T14）", async () => {
   const s = setup();
   await s.h.request(s.wc, { action: "theme-check", protocol: 1, themeId: "snowtale" });
-  assert.ok(s.memfs.existsSync(CATALOG_ENV));
-  s.transport.push({ body: s.fx.sign(s.built.bytes) });
+  assert.ok(s.memfs.existsSync(CATALOG_FILE));
+  s.transport.push({ body: s.built.bytes });
   const r1 = await s.h.request(s.wc, { action: "theme-check", protocol: 1, themeId: "snowtale" });
   assert.equal(r1.ok, true, "同序号同摘要幂等：视为已是最新");
   const other = s.fx.buildCatalog({ sequence: 7, mutate: (o) => { o.themes[0].name.zh = "改"; } });
-  s.transport.push({ body: s.fx.sign(other.bytes) });
+  s.transport.push({ body: other.bytes });
   const r2 = await s.h.request(s.wc, { action: "theme-check", protocol: 1, themeId: "snowtale" });
   assert.equal(r2.ok, false);
   assert.equal(r2.error, "replayed_catalog");
   const lower = s.fx.buildCatalog({ sequence: 6 });
-  s.transport.push({ body: s.fx.sign(lower.bytes) });
+  s.transport.push({ body: lower.bytes });
   const r3 = await s.h.request(s.wc, { action: "theme-check", protocol: 1, themeId: "snowtale" });
   assert.equal(r3.ok, false);
   assert.equal(r3.error, "replayed_catalog");
-  assert.deepEqual(s.memfs.readdirSync("/fixture/home/raxbox-theme/assets/catalog"), ["7.env"], "不落盘新信封");
+  assert.deepEqual(s.memfs.readdirSync("/fixture/home/raxbox-theme/assets/catalog"), ["7.json"], "不重复落盘");
   assert.equal(s.store.get().doc.activeThemeId, "builtin.native", "活动锁不变");
 });
 
@@ -216,17 +198,17 @@ test("歧义：同一主题闭包内同一包 id 两个版本 → catalog_invali
 test("同版本不同内容 → version_conflict 整份拒绝（T14）", async () => {
   const s = setup();
   await s.h.request(s.wc, { action: "theme-check", protocol: 1, themeId: "snowtale" });
-  /* 同一信任根签的更高序号清单：pixi@8.23.0 换了内容（rawSha256 变化） */
+  /* 更高序号清单：pixi@8.23.0 换了内容（rawSha256 变化） */
   const rebuilt = s.fx.buildCatalog({ sequence: 8, mutate: (o) => {
     const pixi = o.packages.find((p) => p.id === "pixi");
     pixi.rawSha256 = "aa".repeat(32);
     pixi.assetName = "aa".repeat(32) + ".br";
   } });
-  s.transport.push({ body: s.fx.sign(rebuilt.bytes) });
+  s.transport.push({ body: rebuilt.bytes });
   const reply = await s.h.request(s.wc, { action: "theme-check", protocol: 1, themeId: "snowtale" });
   assert.equal(reply.ok, false);
   assert.equal(reply.error, "version_conflict");
-  assert.deepEqual(s.memfs.readdirSync("/fixture/home/raxbox-theme/assets/catalog"), ["7.env"], "冲突清单不落盘");
+  assert.deepEqual(s.memfs.readdirSync("/fixture/home/raxbox-theme/assets/catalog"), ["7.json"], "冲突清单不落盘");
   assert.equal(s.store.get().doc.activeThemeId, "builtin.native", "活动锁不变");
 });
 
@@ -238,7 +220,7 @@ test("hostApi 不匹配只拦该主题（unsupported_host_api），另一主题�
   assert.equal(badOp.error, "unsupported_host_api");
   assert.equal(objectCalls(s.transport), 0, "坏主题零下载");
   assert.equal(s.store.get().doc.activeThemeId, "builtin.native");
-  s.transport.push({ body: s.fx.sign(s.built.bytes) });   // 未安装主题的 apply 重新取清单（同序号同摘要幂等）
+  s.transport.push({ body: s.built.bytes });   // 未安装主题的 apply 重新取清单（同序号同摘要幂等）
   for (const key of ["pixi@8.23.0", "fx@1.0.0", "fixture.rain@1.0.0"]) s.transport.push({ body: s.built.compressed.get(key) });
   const good = await s.h.request(s.wc, { action: "theme-prepare", protocol: 1, themeId: "fixture.rain", intent: "apply", expectedRevision: 1, lang: "zh", tokens: { scene: {}, color: {} } });
   assert.equal(good.ok, true);
@@ -317,7 +299,7 @@ test("解析层防复用：重复键、__proto__ 键、尾随数据 → catalog_
     const bad = patch[1](built.bytes);
     const timers = createTimers();
     const transport = createTransport(timers);
-    transport.push({ body: fx.sign(bad) });
+    transport.push({ body: bad });
     const h = loadThemeDomain({ deps: { themeTrust: { configured: true, trust: fx.trust }, transport }, services: { fs: createMemFs(timers), timers } });
     const reply = await h.request(makeWindow(1), { action: "theme-check", protocol: 1, themeId: "snowtale" });
     assert.equal(reply.ok, false, patch[0]);

@@ -21,7 +21,7 @@ function setup({ deps = {}, fail } = {}) {
     themeTrust: { configured: true, trust: clone(fx.trust) } }, deps), services: { fs: memfs, timers } });
   const wc = makeWindow(1);
   const install = async () => {
-    transport.push({ body: fx.sign(built.bytes) });
+    transport.push({ body: built.bytes });
     for (const key of SNOW_PKGS) {
       const asset = built.obj.packages.find((p) => p.id + "@" + p.version === key).assetName;
       transport.push({ match: (url) => url.endsWith(asset), body: built.compressed.get(key) });
@@ -176,7 +176,7 @@ test("结构描述包（§4.4）：包格式只认 iife-factory；主进程按�
   /* json-data 声明 → 该主题 unsupported_format（规格 §4.4：format !== "iife-factory"） */
   const odd = setup();
   const oddBuilt = odd.fx.buildCatalog({ mutate: (obj) => { obj.packages.find((p) => p.id === "snowtale.schema").format = "json-data"; } });
-  odd.transport.push({ body: odd.fx.sign(oddBuilt.bytes) });
+  odd.transport.push({ body: oddBuilt.bytes });
   const r = await odd.h.request(odd.wc, { action: "theme-prepare", protocol: 1, themeId: "snowtale", intent: "apply", expectedRevision: 1, lang: "zh", tokens: TOKENS });
   let op = null;
   for (let i = 0; i < 200 && !(op && op.finished); i++) { await odd.h.flush(4); op = odd.h.inst.api.debugOps().get(r.operationId); }
@@ -190,7 +190,7 @@ test("结构描述包（§4.4）：包格式只认 iife-factory；主进程按�
   const extra = shell.replace(";\n})\n", ";\n__raxExports.extra = 1;\n})\n");
   const tBuilt = tampered.fx.buildCatalog({ rawText: (id) => (id === "snowtale.schema" ? extra : undefined) });
   assert.notEqual(tBuilt.raw.get("snowtale.schema@1.0.0").toString("utf8"), shell);
-  tampered.transport.push({ body: tampered.fx.sign(tBuilt.bytes) });
+  tampered.transport.push({ body: tBuilt.bytes });
   for (const key of SNOW_PKGS) {
     const asset = tBuilt.obj.packages.find((p) => p.id + "@" + p.version === key).assetName;
     tampered.transport.push({ match: (url) => url.endsWith(asset), body: tBuilt.compressed.get(key) });
