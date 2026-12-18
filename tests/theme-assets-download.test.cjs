@@ -8,7 +8,7 @@ const assert = require("node:assert/strict");
 const { createTimers, createMemFs, createTransport, createCatalogFixture,
   makeWindow, loadThemeDomain } = require("./helpers/theme-fixtures.cjs");
 
-const SNOW_PKGS = ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.0", "snowtale.schema@1.0.0"];
+const SNOW_PKGS = ["pixi@8.23.0", "fx@1.0.1", "snowtale@1.0.1", "snowtale.schema@1.0.0"];
 const STAGING_DIR = "/fixture/home/raxbox-theme/assets/staging";
 const OBJECTS_DIR = "/fixture/home/raxbox-theme/assets/objects";
 const opOf = (h, id) => h.inst.api.debugOps().get(id);

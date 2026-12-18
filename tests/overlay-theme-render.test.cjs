@@ -77,6 +77,7 @@ test("renderer clips to approved regions, respects pixel budget and tears down i
   assert.equal(f.root.children.length, 1);
   assert.ok(f.root.children[0].width * f.root.children[0].height <= 8000000);
   assert.match(f.root.children[0].style.cssText, /pointer-events:none/);
+  assert.ok(!/app-region\s*:\s*no-drag/.test(f.root.children[0].style.cssText), "全屏主题画布不得声明 no-drag（会禁用宿主窗口标题栏拖拽）");
   assert.equal(f.frames.size, 1);
   f.tick(0); f.tick(10); f.tick(40);
   assert.equal(f.draws, 2);

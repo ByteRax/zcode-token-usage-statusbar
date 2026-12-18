@@ -377,17 +377,17 @@ def node_extract_schema(config_path):
 
 PACKAGES = [
     {"id": "pixi", "version": "8.23.0", "hostApi": 1, "deps": [], "kind": "pixi"},
-    {"id": "fx", "version": "1.0.0", "hostApi": 1, "deps": ["pixi@8.23.0"], "kind": "layers",
+    {"id": "fx", "version": "1.0.1", "hostApi": 1, "deps": ["pixi@8.23.0"], "kind": "layers",
      "layers": FX_LAYERS, "index": "src/theme-engine/index.js",
      "exports": ["raxCreateThemeFxRuntime", "raxCreateShaderLayer", "raxCreateSurfaceRegistry"]},
-    {"id": "snowtale", "version": "1.0.0", "hostApi": 1,
-     "deps": ["pixi@8.23.0", "fx@1.0.0", "snowtale.schema@1.0.0"], "kind": "files",
+    {"id": "snowtale", "version": "1.0.1", "hostApi": 1,
+     "deps": ["pixi@8.23.0", "fx@1.0.1", "snowtale.schema@1.0.0"], "kind": "files",
      # prefix＝与 Core 共享源码的文件（外部冲突探测）：进 overlay 供面板预检，同时内联进包。
      "prefix": "src/overlay/05-theme-external.js", "dir": "src/theme-pack/snowtale"},
     {"id": "snowtale.schema", "version": "1.0.0", "hostApi": 1, "deps": [], "kind": "schema",
      "config": "src/theme-pack/snowtale/01-config.js", "exports": ["schema"]},
     {"id": "fixture.rain", "version": "1.0.0", "hostApi": 1,
-     "deps": ["pixi@8.23.0", "fx@1.0.0"], "kind": "files",
+     "deps": ["pixi@8.23.0", "fx@1.0.1"], "kind": "files",
      "dir": "tests/fixtures/theme-pkg/fixture-rain"},
 ]
 

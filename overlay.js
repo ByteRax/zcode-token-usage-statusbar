@@ -60676,7 +60676,7 @@ function zuRcTopMenuKey(e) {
 
 
 
- var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.0.0", packages: ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.0", "snowtale.schema@1.0.0"], bytes: { raw: 1438046, compressed: 312427 } } ];
+ var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.0.1", packages: ["pixi@8.23.0", "fx@1.0.1", "snowtale@1.0.1", "snowtale.schema@1.0.0"], bytes: { raw: 1438259, compressed: 312410 } } ];
 
 
 
@@ -64873,7 +64873,7 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v816";   // v815 old → v816 new（主题包去签名：错误表退役 bad_signature/unknown_key 两码，specs/theme-on-demand.md §10 同步收口）
+    var VERSION = "v817";   // v816 → v817（fx/snowtale@1.0.1：全屏画布去 no-drag 恢复窗拖，静态目录与包清单版本同步前移）
     
 
 

@@ -213,7 +213,7 @@ class TestPackageAssembly(unittest.TestCase):
         self.assertTrue(text.rstrip().endswith("})"))
         self.assertIn('"use strict";', text[:120])
         self.assertIn('__raxRequire("pixi@8.23.0")', text)
-        self.assertIn('__raxRequire("fx@1.0.0")', text)
+        self.assertIn('__raxRequire("fx@1.0.1")', text)
         self.assertIn("__raxExports.pkg =", text)
 
     def test_pixi_package_has_license_and_eleven_exports(self):
@@ -249,7 +249,7 @@ class TestPackageAssembly(unittest.TestCase):
     def test_built_packages_pass_node_syntax_check_and_vm_eval(self):
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
-        for pid, ver in (("pixi", "8.23.0"), ("fx", "1.0.0"), ("fixture.rain", "1.0.0")):
+        for pid, ver in (("pixi", "8.23.0"), ("fx", "1.0.1"), ("fixture.rain", "1.0.0")):
             pkg = [p for p in self.mod.PACKAGES if p["id"] == pid][0]
             raw = self.mod.assemble_package_bytes(ROOT, pkg, ver)[0]
             path = Path(td.name) / (pid + ".js")
@@ -318,12 +318,12 @@ class TestVmLoadFixturePackages(unittest.TestCase):
             "stub-pixi.js", "pixi", "8.23.0",
             (FIXTURES / "stub-pixi" / "00-stub-pixi.js").read_text(encoding="utf-8"))
         stub_fx = self._write_wrapped(
-            "stub-fx.js", "fx", "1.0.0",
+            "stub-fx.js", "fx", "1.0.1",
             (FIXTURES / "stub-fx" / "00-stub-fx.js").read_text(encoding="utf-8"))
-        data = self._load(entry, [("pixi@8.23.0", stub_pixi), ("fx@1.0.0", stub_fx)], activate=True)
+        data = self._load(entry, [("pixi@8.23.0", stub_pixi), ("fx@1.0.1", stub_fx)], activate=True)
         self.assertTrue(data["ok"], data)
         # require 拓扑：fixture.rain 只依赖声明的 pixi 与 fx
-        self.assertEqual(sorted(data["requires"]), ["fx@1.0.0", "pixi@8.23.0"])
+        self.assertEqual(sorted(data["requires"]), ["fx@1.0.1", "pixi@8.23.0"])
         # 无全局泄漏：每个沙箱加载后仍为空对象
         self.assertEqual(data["entry"]["sandboxKeys"], [])
         for dep in data["deps"].values():
@@ -334,7 +334,7 @@ class TestVmLoadFixturePackages(unittest.TestCase):
         self.assertEqual(data["deps"]["pixi@8.23.0"]["exportKeys"], sorted(
             ["Application", "Container", "Sprite", "Graphics", "Texture", "CanvasSource",
              "Shader", "RendererType", "Rectangle", "Mesh", "Geometry"]))
-        self.assertEqual(data["deps"]["fx@1.0.0"]["exportKeys"],
+        self.assertEqual(data["deps"]["fx@1.0.1"]["exportKeys"],
                          ["raxCreateShaderLayer", "raxCreateSurfaceRegistry", "raxCreateThemeFxRuntime"])
         # activate 探针：入口面符合 §3.3
         act = data["entry"]["activate"]
@@ -354,7 +354,7 @@ class TestVmLoadFixturePackages(unittest.TestCase):
                      "--dep", "pixi@8.23.0=%s" % stub_pixi, check=False)
         data = json.loads(proc.stdout.decode("utf-8"))
         self.assertFalse(data["ok"])
-        self.assertIn("unknown dependency: fx@1.0.0", data["error"])
+        self.assertIn("unknown dependency: fx@1.0.1", data["error"])
 
 
 class TestBuildCommand(unittest.TestCase):
@@ -409,7 +409,7 @@ class TestBuildCommand(unittest.TestCase):
         self.assertEqual({s["id"] for s in bmap["skipped"]},
                          {"snowtale", "snowtale.schema", "theme:snowtale", "fixture.rain"})
         self.assertEqual(bmap["themes"], [])
-        self.assertIn("SKIP snowtale@1.0.0", out + err)
+        self.assertIn("SKIP snowtale@1.0.1", out + err)
         self.assertEqual(len(list((cer.dist / "objects").iterdir())), 2, "被跳过的包不落对象文件")
 
     def test_build_map_deterministic_across_runs_and_dirs(self):
@@ -496,14 +496,14 @@ class TestBuildCommand(unittest.TestCase):
 
     def test_fakeroot_version_override(self):
         cer = _Ceremony(self.mod, self.td.name)
-        out, _ = cer.build(extra=("--version", "snowtale=1.0.1"))
+        out, _ = cer.build(extra=("--version", "snowtale=1.0.2"))
         bmap = json.loads((cer.dist / "build-map.json").read_text(encoding="utf-8"))
         snow = [p for p in bmap["packages"] if p["id"] == "snowtale"][0]
-        self.assertEqual(snow["version"], "1.0.1")
-        self.assertEqual(bmap["themes"][0]["version"], "1.0.1")
-        self.assertEqual(bmap["themes"][0]["entry"], "snowtale@1.0.1")
-        self.assertIn("snowtale@1.0.1", bmap["themes"][0]["packages"])
-        self.assertIn("snowtale@1.0.1 raw=", out)
+        self.assertEqual(snow["version"], "1.0.2")
+        self.assertEqual(bmap["themes"][0]["version"], "1.0.2")
+        self.assertEqual(bmap["themes"][0]["entry"], "snowtale@1.0.2")
+        self.assertIn("snowtale@1.0.2", bmap["themes"][0]["packages"])
+        self.assertIn("snowtale@1.0.2 raw=", out)
 
     def test_version_override_stamps_the_entry(self):
         """--version 前移后入口包自报新版本、且只接受新版本的 boot：pkg.version 与
@@ -660,7 +660,7 @@ class TestCatalogVerify(unittest.TestCase):
         state = self.cer.state
         code, _ = self._verify(self.cat1, state=state)
         self.assertEqual(code, 0)
-        # snowtale@1.0.0 内容变了（伪造新摘要），序号更高 → version_conflict
+        # snowtale@1.0.1 内容变了（伪造新摘要），序号更高 → version_conflict
         cat = json.loads(self.cat1.read_text(encoding="utf-8"))
         for p in cat["packages"]:
             if p["id"] == "snowtale":
@@ -711,7 +711,7 @@ class TestCatalogVerify(unittest.TestCase):
 
     def test_closure_mismatch_rejected(self):
         def mutate(cat):
-            cat["themes"][0]["packages"] = ["pixi@8.23.0", "fx@1.0.0"]
+            cat["themes"][0]["packages"] = ["pixi@8.23.0", "fx@1.0.1"]
         self._assert_invalid(mutate)
 
     def test_duplicate_package_entry_rejected(self):
@@ -899,7 +899,7 @@ class TestTwoVersionDrill(unittest.TestCase):
         _write_lf(shapes, shapes.read_text(encoding="utf-8").replace(
             '["flake", "drift", "snowman"]', '["flake", "drift", "snowman", "icicle"]'))
         cer.dist = cer.td / "rel-dist-v2"
-        cer.build(extra=("--version", "snowtale=1.0.1"))
+        cer.build(extra=("--version", "snowtale=1.0.2"))
         cat2 = cer.catalog(2, now=NOW_V2)
         cer.assemble_release(cat2)
         code, out, err = cer.dry_run(now=NOW_V2)
@@ -915,17 +915,17 @@ class TestTwoVersionDrill(unittest.TestCase):
         cat2_obj = json.loads(cat2.read_text(encoding="utf-8"))
         self.assertGreater(cat2_obj["sequence"], json.loads(cat1.read_text(encoding="utf-8"))["sequence"])
         theme2 = cat2_obj["themes"][0]
-        self.assertEqual(theme2["version"], "1.0.1")
-        self.assertEqual(theme2["entry"], "snowtale@1.0.1")
-        # 装载层证明：v2 入口自报 1.0.1、接受 1.0.1 的 boot、拒绝 1.0.0（演练不能止于清单校验：
+        self.assertEqual(theme2["version"], "1.0.2")
+        self.assertEqual(theme2["entry"], "snowtale@1.0.2")
+        # 装载层证明：v2 入口自报 1.0.2、接受 1.0.2 的 boot、拒绝 1.0.1（演练不能止于清单校验：
         # 写死旧版本的包在 v2 锁下会自拒，装上了也激活不了）
         snow_pkg = [p for p in self.mod.PACKAGES if p["id"] == "snowtale"][0]
-        v2 = Path(self.td.name) / "drill-snow-1.0.1.js"
-        v2.write_bytes(self.mod.assemble_package_bytes(cer.root, snow_pkg, "1.0.1")[0])
+        v2 = Path(self.td.name) / "drill-snow-1.0.2.js"
+        v2.write_bytes(self.mod.assemble_package_bytes(cer.root, snow_pkg, "1.0.2")[0])
         loaded = _load_pkg(v2, activate=True)
         self.assertTrue(loaded["ok"], loaded)
-        self.assertEqual(loaded["entry"]["activate"]["version"], "1.0.1")
-        stale = _load_pkg(v2, activate=True, boot_version="1.0.0")
+        self.assertEqual(loaded["entry"]["activate"]["version"], "1.0.2")
+        stale = _load_pkg(v2, activate=True, boot_version="1.0.1")
         self.assertFalse(stale["ok"], stale)
         self.assertIn("unknown theme", stale["error"])
         # state 里两个序号清单都在

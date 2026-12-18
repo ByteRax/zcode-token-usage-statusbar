@@ -53,7 +53,7 @@ test("theme-load 的引导脚本同样带 32 位 boot id，且隔离世界脚本
   const h = loadThemeDomain({ deps: { themeTrust: { configured: true, trust: clone(fx.trust) }, themeStore: createFakeStore() } });
   const wc = makeWindow(1);
   h.transport.push({ body: built.bytes });
-  for (const key of ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.0", "snowtale.schema@1.0.0"]) {
+  for (const key of ["pixi@8.23.0", "fx@1.0.1", "snowtale@1.0.1", "snowtale.schema@1.0.0"]) {
     const p = built.obj.packages.find((x) => x.id + "@" + x.version === key);
     h.transport.push({ match: (url) => url.endsWith(p.assetName), body: built.compressed.get(key) });
   }
