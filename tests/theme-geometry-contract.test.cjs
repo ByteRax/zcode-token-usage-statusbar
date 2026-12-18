@@ -75,6 +75,57 @@ test("S06 Composer height field stays continuous and is not split by the capsule
   assert.ok(capAt(350) > 20, "free composer span keeps full depth cap");
   assert.ok(capAt(600) >= 0 && capAt(600) < capAt(350), "capsule shadow only limits local cap");
   assert.equal(snap.binEdges.length, snap.capProfile.length);
+  /* Composer snow capacity tapers to zero at the rounded card edges so the pile contour
+   * closes with a soft rounded foot instead of ending in a flat vertical cliff. */
+  assert.equal(snap.capProfile[0], 0, "left edge cap tapers to zero: " + snap.capProfile[0]);
+  assert.equal(snap.capProfile[snap.capProfile.length - 1], 0, "right edge cap tapers to zero: " + snap.capProfile[snap.capProfile.length - 1]);
+  const leftCurveEnd = snap.binEdges.findIndex(e => e[0] >= 232);
+  const rightCurveStart = snap.binEdges.findIndex(e => e[1] > 968);
+  assert.ok(snap.capProfile[leftCurveEnd] > 23, "left corner radius restores full depth just after the curve: " + snap.capProfile[leftCurveEnd]);
+  assert.ok(snap.capProfile[Math.max(0, rightCurveStart - 1)] > 23, "right corner radius restores full depth just after the curve: " + snap.capProfile[Math.max(0, rightCurveStart - 1)]);
+  /* Outer corners stay capped at zero even when a mid-span mound grows over 1.6x maxDepth. */
+  const mound = ctx.zuSnowCreatePile({ id: "mound", epoch: 1, x0: 200, x1: 1000, top: 560, baseY: 660, legal: true,
+    role: "composer", radii: { tl: 32, tr: 32, br: 32, bl: 32 } }, 24, 300);
+  for (let i = 0; i < 120; i++) mound.deposit(600, 200);
+  const grown = mound.snapshot();
+  assert.ok(grown.capProfile[Math.floor(grown.capProfile.length / 2)] > 24, "mid-span mound grows past the base depth cap");
+  assert.equal(grown.capProfile[0], 0, "left corner stays zero under a grown mound: " + grown.capProfile[0]);
+  assert.equal(grown.capProfile[grown.capProfile.length - 1], 0, "right corner stays zero under a grown mound: " + grown.capProfile[grown.capProfile.length - 1]);
+  /* Geometry migration must not restore a grown mound cap past the target corner's taper. */
+  let seed = 1;
+  const rng = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  const surfaceAt = x0 => ({ id: "p.composer", epoch: 1, kind: "ledge", role: "composer", x0, x1: x0 + 800,
+    top: 560, baseY: 660, legal: true, radii: { tl: 32, tr: 32, br: 32, bl: 32 } });
+  const migrateSim = ctx.zuSnowCreateSimulation({ width: 1200, height: 800, maxDepth: 24, rng, buddies: false, surfaces: [surfaceAt(200)] });
+  migrateSim.configure({ density: "medium", flakeSize: 1, wind: 0, busy: false });
+  for (let i = 0; i < 300; i++) {
+    for (let k = 0; k < 5; k++) migrateSim.spawn({ x: 231.5, y: 400, vx: 0, vy: 600, mass: 40, layer: 1, region: 0 });
+    migrateSim.advance(1 / 60);
+  }
+  assert.ok(migrateSim.snapshot().piles[0].capProfile.slice(0, 14).some(c => c > 24), "pre-migration mound grew beyond base depth");
+  assert.equal(migrateSim.setGeometry([surfaceAt(230)], { width: 1200, height: 800 }), true);
+  const migrated = migrateSim.snapshot().piles[0];
+  assert.ok(migrated.capProfile[0] < 1, "new left corner cap stays near zero after migration: " + migrated.capProfile[0]);
+  assert.ok(migrated.heights[0] < 1, "new left corner height stays near zero after migration: " + migrated.heights[0]);
+  /* A grown mound inside the non-zero corner taper is capped by the target corner ceiling,
+   * not rescaled twice. */
+  const taperSim = ctx.zuSnowCreateSimulation({ width: 1200, height: 800, maxDepth: 24, rng, buddies: false, surfaces: [surfaceAt(200)] });
+  taperSim.configure({ density: "medium", flakeSize: 1, wind: 0, busy: false });
+  for (let i = 0; i < 200; i++) {
+    for (let k = 0; k < 5; k++) taperSim.spawn({ x: 240, y: 400, vx: 0, vy: 600, mass: 40, layer: 1, region: 0 });
+    taperSim.advance(1 / 60);
+  }
+  assert.equal(taperSim.setGeometry([surfaceAt(220)], { width: 1200, height: 800 }), true);
+  const tapered = taperSim.snapshot().piles[0];
+  const taperIdx = tapered.binEdges.findIndex(e => 240 >= e[0] && 240 < e[1]);
+  const taperCeiling = 24 * 1.6 * (0.5 - 0.5 * Math.cos(Math.PI * (tapered.binEdges[taperIdx][0] - 220) / 32));
+  assert.ok(Math.abs(tapered.capProfile[taperIdx] - taperCeiling) < 1e-6,
+    "migrated mound cap equals target corner ceiling (no double scale): " + tapered.capProfile[taperIdx] + " vs " + taperCeiling);
+  /* Tiny radii share the same curve threshold as topCurveY (0.01). */
+  const tiny = ctx.zuSnowCreatePile({ id: "tiny", epoch: 1, x0: 0, x1: 300, top: 560, baseY: 660, legal: true,
+    role: "composer", radii: { tl: 1, tr: 1, br: 0, bl: 0 } }, 24, 200).snapshot();
+  assert.equal(tiny.capProfile[0], 0, "tiny radius still tapers the outer corner to zero: " + tiny.capProfile[0]);
+  assert.equal(tiny.capProfile[tiny.capProfile.length - 1], 0, "tiny radius still tapers the right corner to zero: " + tiny.capProfile[tiny.capProfile.length - 1]);
 });
 
 test("S08/S10 Git Capsule owns a rounded thin height field and independent ledger", () => {
