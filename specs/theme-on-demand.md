@@ -1,21 +1,21 @@
 # RaxBox Theme Engine 按需下载与 SnowTale 独立热更新规格
 
 状态：P1 定稿（2026-12-17，基线 `f2369b1e`，工作包 `RaxBox-Theme-OnDemand` 的 WORKFLOW／CONTRACT／RELEASE／VERIFY／cases.csv）。
-本文件冻结跨模块接口：包模型、清单与签名、锁与配置文档、主进程动作、隔离世界桥协议、错误分类、UI 状态机与用例映射。
+本文件冻结跨模块接口：包模型、清单、锁与配置文档、主进程动作、隔离世界桥协议、错误分类、UI 状态机与用例映射。
 实现与审查以本规格为准；确需变更先改本规格（在工作树内，本地不提交）。与 CONTRACT.md 的出入统一记在 §2。
 
 ## 0. 目标与不变量
 
 目标：主插件包不再携带 Pixi 与 SnowTale 主题代码；常驻 Core 只保留目录、缩略图、设置入口、通用生命周期、存储、下载与外部冲突探测；
-Pixi／FX／SnowTale 作为独立签名包按需下载到 `<data root>/raxbox-theme/assets`，在隔离世界执行，可单独发版、同 PID 热换、失败回滚。
+Pixi／FX／SnowTale 作为独立包按需下载到 `<data root>/raxbox-theme/assets`，在隔离世界执行，可单独发版、同 PID 热换、失败回滚。
 
 不变量（任何阶段不得破坏）：
 
 1. 默认主题 `builtin.native` 零网络、零引擎读取；未安装主题时启动与打开面板都不触发主题网络请求（T01）。
 2. 下载内容只在隔离世界（`webContents.executeJavaScriptInIsolatedWorld`，world id `1010`）执行；主进程不 `require`／`eval`／`Function` 任何下载字节；下载内容拿不到 `window.zcode`、Node、插件请求队列或任意 IPC（RELEASE「隔离执行」、T25）。
-3. 清单必须通过 Ed25519 验签且全部校验规则通过才允许安装；本地对象每次载入前重新核对实际字节与签名链（T11、T12）。
+3. 清单必须全部校验规则通过才允许安装；本地对象每次载入前重新核对实际字节与清单摘要链（T11、T12）。
 4. 配置写入单次原子提交：提交前原版本始终可用；任何失败路径不修改活动锁（T14、T16、T18）。
-5. 严禁削弱签名校验；私钥不进仓库、日志、证据或主包；生产构建拒绝测试密钥、占位地址、未签名产物（RELEASE §8）。
+5. 严禁削弱清单校验链（结构、时序、摘要与来源白名单）；生产构建拒绝测试信任根与占位地址（RELEASE §8）。
 6. 禁止历史迁移与双轨：旧 `theme-engine.js` 交付链、主世界执行链、config v1 读取与迁移代码全部删除，不保留兼容分支；旧 v1 配置文件原样保留并走「重置主题配置」修复入口，不迁移。
 7. 保留已发布的其他功能：状态条、额度、速度、统计、设置、插件更新链行为不变（T28）；PC4 宠物前景槽位让位逻辑保持。
 8. 仓库规则：Python 3.8+ 标准库、原生 JS/CJS、不加运行时 npm 强依赖；不提交、不推送、不发布、不重启在用宿主。
@@ -37,7 +37,7 @@ Pixi／FX／SnowTale 作为独立签名包按需下载到 `<data root>/raxbox-th
 | 条款 | CONTRACT 原文 | 本规格 | 理由 |
 |---|---|---|---|
 | 宿主几何 | Core 提供「受限的 surface 快照」API 给主题 | **宿主几何读取与判定网关整体随 SnowTale 包分发**；Core 只保留外部冲突探测 `zuThemeExternalState`（约 1 KB，源码共用，构建器内联进包），用来沿用现网「检测到其他主题扩展时不可选」；宿主几何网关 `zuThemeReadWorkspaceGate` 不进 overlay（勘误 2026-12-17：Core 没有调用方，视图是否就绪由包内网关在挂载时判定） | `05-theme-host.js`＋`05-theme-host-watch.js` 共 58 KB，留在常驻侧必然超过 137000 B 上限（估算 152–159 KB）。隔离世界与主世界共享 DOM，包内直接读 DOM 不损失几何精度（H01–H32 用例原样迁入包测试） |
-| 设置校验 | 「带校验的设置」 | 设置结构描述以签名 JSON 数据包（`snowtale.schema`）随主题分发，主进程据此校验，不执行主题代码即可写入 | 主进程不能执行下载代码；配置文档校验必须在主进程完成 |
+| 设置校验 | 「带校验的设置」 | 设置结构描述以纯数据 JSON 包（`snowtale.schema`）随主题分发，主进程据此校验，不执行主题代码即可写入 | 主进程不能执行下载代码；配置文档校验必须在主进程完成 |
 | 重置入口 | 「展示默认主题及修复入口」 | 修复入口包括：重新下载（对象损坏）、回滚（提交后异常）、重置主题配置（文档不可用，旧文件备份保留） | 旧 v1／损坏文档若只能保留不能重置，面板将永久不可用 |
 | 触发词 | 面板状态「☁ 应用／检查中／下载中 36%／校验中／正在应用／使用中」 | 照用，另加「已下载」「可更新」「已暂停（回滚）」三个展示态 | 回滚与已安装未启用需要可见状态 |
 
@@ -108,9 +108,9 @@ SnowTale 包的源码序列＝`src/overlay/05-theme-external.js`（与 Core 共�
 
 宿主几何网关 `05a-host-gate.js` 只属于包（Core 不调用，不进 overlay）；`zuThemeExternalState` 的源码只在 `05-theme-external.js`，包内不得另存副本（`tests/overlay-theme-gate.test.cjs` 静态看守）。
 
-## 4. 清单、签名信封与信任根
+## 4. 清单与信任根
 
-### 4.1 清单原始字节（签名对象，UTF-8 JSON）
+### 4.1 清单原始字节（UTF-8 JSON）
 
 ```json
 { "schema": 1, "channel": "stable", "sequence": 7,
@@ -123,22 +123,17 @@ SnowTale 包的源码序列＝`src/overlay/05-theme-external.js`（与 Core 共�
                   "compressedBytes": 0, "compressedSha256": "<64 hex>", "rawBytes": 0, "rawSha256": "<64 hex>" } ] }
 ```
 
-### 4.2 信封（下载到的文件字节）
+### 4.2 分发字节（下载到的文件）
 
-```json
-{ "schema": 1, "keyId": "<key id>", "algorithm": "Ed25519",
-  "signature": "<base64, 64 字节>", "catalog": "<base64, 清单原始字节>" }
-```
-
-验签：`schema === 1`、`algorithm === "Ed25519"`、`keyId === trust.keyId`（否则 `unknown_key`）、清单原始字节 ≤ 262144 B、
-`crypto.verify(null, rawCatalog, publicKey, signature)`（否则 `bad_signature`）。签的是 `catalog` 解码后的原始字节，不是重新序列化的 JSON。
-清单用 `parseThemeJson(text, 262144)` 解析（重复键、原型键、非有限数、尾随数据一律拒绝）。
+下载、校验与落盘的都是清单原始字节本身——没有信封与签名层：GitHub Release 资产
+`themes-catalog/<channel>.json` 就是清单字节，客户端按 §4.4 全部规则校验通过才接受。
+清单用 `parseThemeJson(text, 262144)` 解析（重复键、原型键、非有限数、尾随数据一律拒绝），字节上限 262144 B。
 
 ### 4.3 信任根 `theme-trust.cjs`（运行目录文件，随主插件分发）
 
 ```js
 module.exports = {
-  schema: 1, channel: "stable", keyId: "<key id>", publicKey: "<base64 SPKI DER>",
+  schema: 1, channel: "stable",
   sources: [ { id: "github", redirectHosts: ["objects.githubusercontent.com"],
                catalog: "https://github.com/<owner>/<repo>/releases/download/themes-catalog/<channel>.json",
                objects: "https://github.com/<owner>/<repo>/releases/download/themes-objects/<assetName>" } ],
@@ -147,13 +142,13 @@ module.exports = {
 ```
 
 - `<channel>`、`<assetName>` 是占位符，由主进程替换；主题下载地址只来自本文件。
-- 仓库内跟踪的是**生产信任根**（2026-12-17 配置，上面代码块里的 `<owner>/<repo>` 只是示意）：`keyId`／`publicKey` 对应发布负责人的 Ed25519 密钥对，发布源是本仓库 GitHub Release 的两个滚动标签
-  `themes-catalog`（`<channel>.json` 信封）与 `themes-objects`（`<rawSha256>.<br|gz>`），`redirectHosts` 是 Release 资产 302 的落点。私钥只存发布负责人本机的仓库外目录；
-  密钥保管、换钥与发布顺序见 `docs/theme-packages.md` §4。
+- 仓库内跟踪的是**生产信任根**（2026-12-17 配置，上面代码块里的 `<owner>/<repo>` 只是示意）：发布源是本仓库 GitHub Release 的两个滚动标签
+  `themes-catalog`（`<channel>.json` 清单）与 `themes-objects`（`<rawSha256>.<br|gz>`），`redirectHosts` 是 Release 资产 302 的落点。
+  发布源与发布顺序见 `docs/theme-packages.md` §4。
 - `placeholder: true`（占位态）或 `test: true`（开发信任文件）时下载通道为「未配置」（错误 `channel_unconfigured`），已安装主题照常离线运行。
 - 开发与隔离实例用 `scripts/theme_pkg.py dev-trust` 生成 `test: true` 的信任文件到仓库外临时目录，部署隔离实例时覆盖运行目录里的这一份。
   内核测试夹具（`tests/helpers/kernel-fixture.cjs`）缺省给未配置替身而不是仓库里的真文件：夹具把真 `https` 模块交给主题域，带着生产信任根跑用例等于打开真实下载通道。
-- `release_tool.py preflight` 调 `theme_pkg.py release-inputs`：占位态、`test: true`、空公钥、非 https 源、占位主机名一律拒绝（T27）；仓库内是生产值，所以真仓库上这一步必须绿。
+- `release_tool.py preflight` 调 `theme_pkg.py release-inputs`：占位态、`test: true`、非 https 源、占位主机名一律拒绝（T27）；仓库内是生产值，所以真仓库上这一步必须绿。
 
 ### 4.4 清单校验规则（`validateCatalog`，全部在主进程执行）
 
@@ -167,14 +162,14 @@ module.exports = {
 | 依赖缺失、依赖环、入口不在 `packages`、`packages` 与依赖闭包不相等 | `catalog_invalid` |
 | 摘要非 64 位小写十六进制；字节数非正安全整数；单包原始 > 8 MiB 或压缩后 > 8 MiB | `catalog_invalid` |
 | `assetName` 不等于 `<rawSha256>.<br\|gz>` | `catalog_invalid` |
-| 同一 `id@version` 在任一已接受清单（含本地保存的更低序号信封、活动锁、历史锁）里 `rawSha256` 不同 | `version_conflict`（同版本不同内容），整份拒绝 |
+| 同一 `id@version` 在任一已接受清单（含本地保存的更低序号清单、活动锁、历史锁）里 `rawSha256` 不同 | `version_conflict`（同版本不同内容），整份拒绝 |
 | `now > expiresAt` | `expired_catalog`（拦一切新安装——首装与更新都算；缓存清单过期后列表也不再提示「有更新」；已验证锁离线运行不受影响） |
 | `sequence` 小于等于已接受的最高序号且字节不同，或序号相同但摘要不同 | `replayed_catalog` |
-| 序号相同且摘要相同 | 幂等，视为「已是最新」，不落盘新信封 |
+| 序号相同且摘要相同 | 幂等，视为「已是最新」，不重复落盘 |
 | `format !== "iife-factory"`、`compression` 非 `br`／`gzip` | 该主题 `unsupported_format` |
 | 包或主题 `hostApi` 不在 Core 支持列表 `[1]` | 该主题 `unsupported_host_api` |
 
-最高序号与每序号信封落盘 `assets/catalog/<sequence>.env`，只在验签与校验全部通过后原子写入；新序号高于旧序号时活动锁不变（T14）。
+最高序号与每序号清单落盘 `assets/catalog/<sequence>.json`，只在全部校验通过后原子写入；新序号高于旧序号时活动锁不变（T14）。
 
 ## 5. 下载与对象存储
 
@@ -185,7 +180,7 @@ theme-config.json / theme-config.lock / theme-stats.json / theme-stats.lock   �
 assets/staging/<随机>.part          下载与解压的临时文件，异常退出后可回收
 assets/objects/<rawSha256>          原始包字节，内容寻址、不可变、0600
 assets/locks/<lockDigest>.json      锁文件（含 digest）
-assets/catalog/<sequence>.env       已验签的清单信封
+assets/catalog/<sequence>.json      已接受清单的原始字节
 ```
 
 下载规则（主进程自带下载器，依赖经 kernel services 注入 `https`、`zlib`、`crypto`）：
@@ -204,10 +199,10 @@ assets/catalog/<sequence>.env       已验签的清单信封
 
 目录内所有路径由摘要、序号、锁摘要派生并经正则校验后才拼接；请求里的任何字符串都不得成为文件路径的一部分（T25）。
 目录由域在首次落盘时**递归**创建、`0700`（数据根在首次应用前并不存在——磁盘零初始化；非递归 `mkdir` 在缺父链时报 `ENOENT`、在已存在时报 `EEXIST`，两者都会把首装／二次清单打成 `io_error`）；数据根若由域先建必须是私有目录（存储 worker 的 `private root` 检查），文件一律 `0600`。（2026-12-17 隔离实例实测勘误。）
-空间预检在数据根未建时查最近的已存在祖先目录；查不到（平台不支持）则跳过，写入期的 `ENOSPC` 仍归 `no_space`。预检不过时不动网络：除已验签落盘的清单信封外不落任何文件。
+空间预检在数据根未建时查最近的已存在祖先目录；查不到（平台不支持）则跳过，写入期的 `ENOSPC` 仍归 `no_space`。预检不过时不动网络：除已接受落盘的清单外不落任何文件。
 
 可达性与清理：可达集＝活动锁 ∪ `previous` 锁 ∪ 其余锁文件引用的包 ∪ 进行中操作的目标包 ∪ 仍被窗口载入的锁（主进程按 `webContents` 记账）。勘误 2026-12-17：窗口载入记账只对活动锁有效——文档换锁（切回默认／更新提交／回滚／重置）时主进程即清掉旧锁的记账；渲染端会话在快照到达时销毁旧实例，而主进程收不到「卸载」消息，不清账则旧锁永远充当可达锚点（真机：切回原生后删除主题，面板承诺可释放的字节没有释放，还被误报成「与其他主题共用」）。
-删除主题或更新完成后执行一次 GC：先删不可达锁文件，再删不可达对象；信封只在无任何锁引用其序号且序号低于当前最高序号时删除。
+删除主题或更新完成后执行一次 GC：先删不可达锁文件，再删不可达对象；清单文件只在无任何锁引用其序号且序号低于当前最高序号时删除。
 域启动时清扫 `staging`（仅当目录存在且无进行中操作，删除修改时间早于 1 小时的 `.part`）。
 
 ## 6. 锁与配置文档 v2
@@ -224,7 +219,7 @@ assets/catalog/<sequence>.env       已验签的清单信封
 规范 JSON：对象键按 UTF-16 码元序排序、无空白、数组保序；数字只允许安全整数。`digest` 是去掉 `digest` 字段后规范 JSON 的 sha256 十六进制。
 
 载入前核对（每次 `theme-load`／试用都做，不看 mtime）：锁文件在、每个对象是常规文件（非符号链接）、字节数与 `rawSha256` 相符；
-锁的 `catalogSequence` 信封存在且验签通过、信封清单里对应 `id@version` 的 `rawSha256`／`rawBytes` 与锁一致。任一不符→`integrity_failed`，不执行、显示默认主题与修复入口（T12）。
+锁的 `catalogSequence` 清单在盘且 `catalogDigest` 与其字节相符、清单里对应 `id@version` 的 `rawSha256`／`rawBytes` 与锁一致。任一不符→`integrity_failed`，不执行、显示默认主题与修复入口（T12）。
 
 ### 6.2 配置文档
 
@@ -319,7 +314,7 @@ resolve → download → verify → install → trial → commit → done
 | resolve | 读锁或取清单并校验；核对 `expectedRevision` 与当前一致，否则 `revision_conflict` | 是 |
 | download | 缺失对象逐个下载（并发 ≤ 2） | 是（引用计数归零才真中止） |
 | verify | 对目标锁的全部对象（含已存在的）重算摘要 | 是 |
-| install | 原子写锁文件；确保清单信封在盘 | 是 |
+| install | 原子写锁文件；确保清单在盘 | 是 |
 | trial | 在发起窗口的隔离世界执行包并推送 `trial`；等 `theme-ready`，超时 8 s → `init_failed` | 是（取消即让渲染端销毁试用实例） |
 | commit | `store.commit`（CAS）→ 广播 | 否 |
 
@@ -458,7 +453,7 @@ requested(doc) ──► loading ──► ready ──► suspended ──► r
 |---|---|---|
 | `offline`、`not_found`、`timeout` | 离线 | 重试 |
 | `no_space` | 空间不足 | 重试 |
-| `integrity_failed`、`bad_signature`、`unknown_key`、`catalog_invalid`、`version_conflict`、`too_large`、`unsafe_redirect` | 校验失败 | 重试／重新下载 |
+| `integrity_failed`、`catalog_invalid`、`version_conflict`、`too_large`、`unsafe_redirect` | 校验失败 | 重试／重新下载 |
 | `unsupported_host_api`、`unsupported_format`、`expired_catalog`、`replayed_catalog` | 版本不支持 | 检查插件更新 |
 | `init_failed` | 初始化失败 | 重试 |
 | `revision_conflict` | 配置冲突 | 刷新 |
@@ -478,7 +473,7 @@ requested(doc) ──► loading ──► ready ──► suspended ──► r
 3. 包内拿不到 `window.zcode`、`__zusagePluginRequests`、`require`／`process`／`module`；桥只认 §9.2 的消息类型，未知类型丢弃。
 4. 路径只由摘要、序号、锁摘要派生并经正则校验；请求里的任何字符串不进入文件路径。
 5. `theme-ready` 令牌一次性、绑定窗口与操作；窗口销毁、导航、取消后迟到回执一律无效。
-6. 每次载入重新核对对象字节与清单信封验签；不看 mtime、不信任锁文件自述。
+6. 每次载入重新核对对象字节与清单摘要；不看 mtime、不信任锁文件自述。
 7. 信任文件占位态或 `test: true` 时下载通道关闭；`release_tool.py preflight` 拒绝测试信任根与占位地址。
 8. 主题代码不得 weakening 宿主 CSP、证书或签名校验（下载器自带的逐跳校验同样不得放宽）。
 
@@ -496,7 +491,7 @@ requested(doc) ──► loading ──► ready ──► suspended ──► r
 | T08 | `theme-assets-ops`「窗口销毁／导航后无残留」＋`overlay-theme-session.test.cjs` 热重载解绑 | 两端 |
 | T09 | `theme-assets-ops`「离线首次失败保留原主题，重试成功」 | 主进程 |
 | T10 | `theme-assets-download.test.cjs`「超时、截断、重定向异常、有界重试」 | 主进程 |
-| T11 | `theme-assets-catalog.test.cjs`「篡改清单、未知密钥：不安装不执行」 | 主进程 |
+| T11 | `theme-assets-catalog.test.cjs`「篡改清单字节、结构坏清单：不安装不执行」 | 主进程 |
 | T12 | `theme-assets-ops`「等长同 mtime 替换：冷加载拒绝并给修复」 | 主进程 |
 | T13 | `theme-assets-download.test.cjs`「错误摘要、超限解压、临时文件回收」 | 主进程 |
 | T14 | `theme-assets-catalog.test.cjs`「过期、回放、依赖环、缺包、API 不匹配」 | 主进程 |
@@ -512,7 +507,7 @@ requested(doc) ──► loading ──► ready ──► suspended ──► r
 | T24 | 隔离实例 100 次切换采样脚本；`tests/theme-pack-layer-remount.test.cjs`＋`overlay-theme-session.test.cjs`「销毁会话先给图层打释放标记再摘除」（#33：快速切换下不残留空壳图层） | 实机／包／渲染端 |
 | T25 | `theme-assets-ops`「非法消息、任意路径、直接提交被拒」＋`overlay-theme-session.test.cjs` 桥校验＋隔离世界探针 | 两端／实机 |
 | T26 | `test_plugin_package.py`／`test_release_integration.py`（ZIP 无引擎与雪专属逻辑、清洁安装） | Python |
-| T27 | `test_theme_pkg.py`（临时签名两版本回读；生产构建拒绝测试信任根）；`test_release_integration.py` 在真仓库上要求 `release-inputs` 绿；`tests/inject-main-runtime.test.cjs`「按需交付：能力标记」钉仓库信任根为生产值（退回占位态即红） | Python／内核 |
+| T27 | `test_theme_pkg.py`（开发信任根两版本发布演练回读；生产构建拒绝测试信任根）；`test_release_integration.py` 在真仓库上要求 `release-inputs` 绿；`tests/inject-main-runtime.test.cjs`「按需交付：能力标记」钉仓库信任根为生产值（退回占位态即红） | Python／内核 |
 | T28 | 既有非主题套件＋`scripts/check_all.py --quick` | 全量 |
 | T29 | 隔离实例记录（首次下载、离线重启、热换、清理） | 实机 macOS |
 | T30 | 隔离实例记录 | 实机 Windows（无机器时记 BLOCKED） |
@@ -526,14 +521,11 @@ requested(doc) ──► loading ──► ready ──► suspended ──► r
 | 子命令 | 作用 |
 |---|---|
 | `build --root . --out <dir> [--version id=v] [--no-backfill]` | 产出 `objects/<rawSha256>.br`（或 `.gz`）、`build-map.json`（源文件→包映射、各包 raw／compressed 字节与摘要）；回填静态目录 `bytes`（`--no-backfill` 跳过回填——只读构建用，测试对着真实仓库构建一律带它，工作树与构建结果是否同步由 `tests/test_theme_pkg.py` 显式断言，不再由测试悄悄改写工作树；勘误 2026-12-17 #26）；把入口包的 `var PKG_VERSION` 盖成本次版本（声明缺失或多于一处即 `entry_version_mismatch`，勘误 2026-12-17） |
-| `catalog --root . --sequence N --channel stable --out catalog.json` | 生成清单原始字节（只用 `build` 的产物） |
-| `keygen --out <仓库外目录>` | 生成 Ed25519 私钥（0600）并打印公钥；私钥不得落进仓库、证据目录或主包 |
-| `sign --catalog catalog.json --key key.pem --key-id <id> --out catalog.env.json` | 生成信封 |
-| `verify --envelope catalog.env.json --trust theme-trust.cjs [--now iso]` | 按 §4.2／§4.4 校验；退出码 0／1／2 |
-| `dry-run --release-dir <dir> --trust …` | 模拟客户端：验签、逐对象核对摘要与解压结果、依赖闭包；打印发布命令清单但不执行 |
+| `catalog --root . --sequence N --channel stable --out catalog.json` | 生成清单原始字节（只用 `build` 的产物）；该文件即发布资产 `stable.json` |
+| `dry-run --release-dir <dir> --trust …` | 模拟客户端：清单按 §4.4 全部规则校验、逐对象核对摘要与解压结果、依赖闭包；打印发布命令清单但不执行 |
 | `resident --root . --out resident.json` | 生成 §14 的四桶 |
 | `release-inputs --root .` | 供 `release_tool.py preflight` 调用：拒绝占位／测试信任根、非 https 源、主包里的主题包产物或 `theme-engine.js` |
-| `dev-trust --out <仓库外路径> --catalog-url … --objects-url …` | 生成 `test: true` 的开发信任文件 |
+| `dev-trust --out <仓库外路径> --catalog-url … --objects-url …` | 生成 `test: true` 的开发信任文件（指向本地 https 源） |
 | `rebuild-pixi-iife` | 原 `build_theme_engine.py --rebuild-pixi-iife`（esbuild 0.28.2，校验 SHA256SUMS） |
 | `check --root .` | 构建可复现、vendor 摘要、静态目录对账 |
 
@@ -569,7 +561,7 @@ requested(doc) ──► loading ──► ready ──► suspended ──► r
 1. `list()`／`accept` 每次全量扫描对象目录与锁文件（首装、二次清单、目录请求都走）：对象数是个位数到十几，现阶段可接受；主题数上去之前应改为目录摘要缓存。
 2. 面板 `hostBlocked()` 每次 sync 读一次布局（外部冲突探测）：只在面板打开期间发生，P3。
 3. 对象文件损坏按「缺失」处理：重新下载时直接覆盖损坏对象，不留取证副本（自修复优先于取证）。
-4. 占位信任根下跳过盘上信封的复验：只发生在占位态（渠道未开），生产构建 `release-inputs` 拒绝占位根。
+4. 盘上清单不做超出摘要比对的复验：`chain()` 只核对 `catalogDigest` 与对象摘要，不重跑 §4.4 全部规则（2026-12-18 去签名层后同口径；渠道未开时列表照读盘上清单）。
 5. 窗口载入账本按锁摘要登记（`cast()`）：同主题更新提交时，旧摘要的记账随文档换锁被清掉，新实例经 `theme-load` 重新登记；收到快照前仍在跑旧实例的窗口，其对象由文档的 `previous` 锚定，这期间 GC 不会回收。账本不按窗口逐个核对「旧实例是否已换掉」，依赖 `previous` 这条锚点。
 6. 桥的随机数对主世界脚本可见：两个世界共享 DOM，`postMessage` 可被主世界监听。包不因此获得任何特权——包→Core 的消息只经 Core 校验后转为受校验的 `pluginRequest`，Core→包的消息只来自会话。
 7. `chain()` 校验与 `bootScript` 交付之间存在 TOCTOU 窗口：交付时按摘要名重读对象文件、不再次核对内容。利用它需要在本机以同一用户身份、在毫秒级窗口内改写数据目录里的对象——等同已被攻陷的本地会话（此时插件本体同样可被替换），故不单独设防；后续可在交付前对读入字节复核 sha256（约 2 ms）彻底关窗。

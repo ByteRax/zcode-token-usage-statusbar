@@ -3,8 +3,8 @@
 > **交付形态更新（2026-12-17，specs/theme-on-demand.md）**：本文第三～七节的性能实测与审查记录仍然有效；
 > 第八节起涉及交付链的描述已按需下载架构改写。Pixi 与 SnowTale 场景不再是主包文件：
 > `theme-engine.js` 主包交付链（`scripts/build_theme_engine.py` 构建、`sync_plugin.FILES` 登记、主进程事务注入、
-> 主世界执行）整体退役，改为 `scripts/theme_pkg.py` 构建独立签名主题包（`pixi`／`fx`／`snowtale`），
-> 经 Ed25519 验签后按需下载到数据目录，在**隔离世界**（world id 1010）执行；雪场景源码移至
+> 主世界执行）整体退役，改为 `scripts/theme_pkg.py` 构建独立主题包（`pixi`／`fx`／`snowtale`），
+> 经清单校验与内容寻址摘要把关后按需下载到数据目录，在**隔离世界**（world id 1010）执行；雪场景源码移至
 > `src/theme-pack/snowtale/`，overlay 侧只保留 9 个主题常驻分片。包模型、清单验签、锁与下载规则见
 > specs/theme-on-demand.md 与 `docs/theme-packages.md`。
 
@@ -28,7 +28,7 @@ src/theme-engine/                  ← FX 包源码（不进 overlay.js 拼接�
 └── index.js
 
 src/theme-pack/snowtale/           SnowTale 包源码（按文件名序：雪场景、宿主几何、设置界面、入口等）
-scripts/theme_pkg.py               主题包构建器：build/catalog/sign/verify/check 等（specs/theme-on-demand.md §13.1）
+scripts/theme_pkg.py               主题包构建器：build/catalog/dry-run/check 等（specs/theme-on-demand.md §13.1）
 src/overlay/05-theme-external.js    外部主题冲突探测（与 Core 共享：进 overlay 供面板预检，也内联进 snowtale 包）
 ```
 

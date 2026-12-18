@@ -271,11 +271,11 @@ test("错误表全量对账：每个错误码落到既定文案行与固定动�
     o8: ["文件系统错误。", "重试", "prepare", null], o9: ["操作失败。", "重试", "prepare", null] };
   const at = (row, codes) => codes.split(" ").map((code) => [code, row]);
   const table = [].concat(at("o0", "offline not_found timeout"), at("o1", "no_space"),
-    at("o2", "integrity_failed bad_signature unknown_key catalog_invalid version_conflict too_large unsafe_redirect"),
+    at("o2", "integrity_failed catalog_invalid version_conflict too_large unsafe_redirect"),
     at("o3", "unsupported_host_api unsupported_format expired_catalog replayed_catalog"), at("o4", "init_failed"), at("o5", "revision_conflict"),
     at("o6", "channel_unconfigured"), at("o7", "unsupported_schema corrupt_config"), at("o8", "io_error file_in_use"),
     [["some_future_error", "o9"], ["constructor", "o9"], ["toString", "o9"], ["__proto__", "o9"], ["", "o9"]]);   // 原型键不得命中表项
-  assert.equal(table.length, 27);
+  assert.equal(table.length, 25);
   for (const [code, key] of table) {
     const [text, label, action, intent] = R[key];
     const { root, client, open } = makeFixture();

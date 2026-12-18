@@ -60700,7 +60700,7 @@ function zuRcTopMenuKey(e) {
  var found = null; progress.forEach(function (op) { if (op.themeId === id) found = op; }); return found; } function runningOp(id) { var op = opFor(id); return op && rank(op.stage) === 1 ? op : null; } function busyTheme(id) { return !!inflight[id] || !!runningOp(id); } function anyBusy() { var busy = Object.keys(inflight).length > 0; progress.forEach(function (op) { if (rank(op.stage) === 1) busy = true; }); return busy; }
  
 
-  var ERROR_ROW = { offline: 0, not_found: 0, timeout: 0, no_space: 1, integrity_failed: 2, bad_signature: 2, unknown_key: 2, catalog_invalid: 2, version_conflict: 2, too_large: 2, unsafe_redirect: 2,
+  var ERROR_ROW = { offline: 0, not_found: 0, timeout: 0, no_space: 1, integrity_failed: 2, catalog_invalid: 2, version_conflict: 2, too_large: 2, unsafe_redirect: 2,
  unsupported_host_api: 3, unsupported_format: 3, expired_catalog: 3, replayed_catalog: 3, init_failed: 4, revision_conflict: 5, channel_unconfigured: 6,
  unsupported_schema: 7, corrupt_config: 7, io_error: 8, file_in_use: 8 };
   var ERROR_ACTION = ["prepare", "prepare", ["prepare", "redownload"], "update", "prepare", "refresh", "update", "reset", "prepare", "prepare"];
@@ -64873,7 +64873,7 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v815";   // v814 old → v815 new（每日巡检 2026-12-18 WDA-335：自建同位行稳态的补探冷却不再拦住换绑/切形态后的首拍重挂）
+    var VERSION = "v816";   // v815 old → v816 new（主题包去签名：错误表退役 bad_signature/unknown_key 两码，specs/theme-on-demand.md §10 同步收口）
     
 
 

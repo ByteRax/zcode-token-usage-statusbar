@@ -2,13 +2,11 @@
 # -*- coding: utf-8 -*-
 """scripts/theme_pkg.py 契约测试（specs/theme-on-demand.md §3/§4/§13/§14）。
 
-覆盖：Ed25519 纯 Python 实现与 Node crypto 互操作（T11 侧）、工厂包裹格式与 vm 沙箱
-无全局泄漏、§4.4 全部清单校验规则、T27 两版本发布演练、resident 四桶（§14）、
-release-inputs 生产拒绝项、dev-trust 仓库外纪律、rebuild-pixi-iife 离线纪律。
+覆盖：工厂包裹格式与 vm 沙箱无全局泄漏、§4.4 全部清单校验规则、T27 两版本发布演练、
+resident 四桶（§14）、release-inputs 生产拒绝项、dev-trust 仓库外纪律、rebuild-pixi-iife 离线纪律。
 运行：python3 -B -m unittest tests.test_theme_pkg -v
 node 缺失时涉 node 的用例 skipTest（说明原因），其余用例照常。
 """
-import base64
 import hashlib
 import importlib.util
 import io
@@ -36,7 +34,7 @@ HARNESS = ROOT / "tests" / "helpers" / "theme-release-harness.cjs"
 # shutil.which("node")：PATH 无 node 的 Windows 开发机上连环境变量指过来的宿主 node 也不认（每日巡检 2026-12-18）。
 NODE = real_node()
 # 这些子命令离了 node 跑不了（压缩/解压/vm 校验）：没有 node 的机器按本文件文档说明 skip，不留一串 build 失败的假红
-NODE_COMMANDS = frozenset({"build", "catalog", "dry-run", "verify"})
+NODE_COMMANDS = frozenset({"build", "catalog", "dry-run"})
 
 NOW_V1 = "2026-12-17T00:00:00Z"
 NOW_V2 = "2026-12-18T00:00:00Z"
@@ -91,21 +89,14 @@ def _sha256_file(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def _trust_doc(key_id=None, public_key=None, channel="stable",
-               test=False, placeholder=False, catalog_url=None, objects_url=None,
+def _trust_doc(channel="stable", test=False, placeholder=False, catalog_url=None, objects_url=None,
                redirect_hosts=("objects.githubusercontent.com",)):
-    if public_key is None:
-        public_key = base64.b64encode(
-            bytes.fromhex("302a300506032b6570032100") + b"\x01" * 32).decode("ascii")
-    if key_id is None:
-        # keyId 是公钥的派生指纹：release-inputs 校验两者一致，夹具缺省按公钥派生
-        key_id = "key-" + hashlib.sha256(base64.b64decode(public_key)).hexdigest()[:16]
     if catalog_url is None:
         catalog_url = "https://github.com/example/raxbox/releases/download/themes-catalog/stable.json"
     if objects_url is None:
         objects_url = "https://github.com/example/raxbox/releases/download/themes-objects/<assetName>"
     doc = {
-        "schema": 1, "channel": channel, "keyId": key_id, "publicKey": public_key,
+        "schema": 1, "channel": channel,
         "sources": [{"id": "github", "redirectHosts": list(redirect_hosts),
                      "catalog": catalog_url, "objects": objects_url}],
     }
@@ -133,33 +124,18 @@ def _write_lf(path, text):
 
 
 class _Ceremony:
-    """fakeroot 上的 build → catalog → sign 一条龙助手。"""
+    """fakeroot 上的 build → catalog 一条龙助手。"""
 
     def __init__(self, mod, td, name="rel", root=None):
         self.mod = mod
         self.td = Path(td)
         self.root = root or _copy_fakeroot(td)
         self.dist = self.td / (name + "-dist")
-        self.key_pem = self.td / (name + "-key.pem")
         self.trust = self.td / (name + "-trust.cjs")
         self.state = self.td / (name + "-state")
         self.release = self.td / (name + "-release")
-        self.key_id = "key-drill000000000"
-
-    def keygen(self):
-        code, out, err = _cli(self.mod, "keygen", "--out", str(self.td / (Path(self.key_pem).name + ".dir")))
-        assert code == 0, (code, err)
-        self.key_pem = Path(self.td) / (Path(self.key_pem).name + ".dir") / "theme-release-key.pem"
-        m = re.search(r"publicKey: (\S+)", out)
-        self.public_key = m.group(1)
-        m = re.search(r"suggestedKeyId: (\S+)", out)
-        if m and not hasattr(self, "suggested_key_id"):
-            self.suggested_key_id = m.group(1)
-        return self.key_pem
 
     def write_trust(self, **kwargs):
-        kwargs.setdefault("key_id", self.key_id)
-        kwargs.setdefault("public_key", getattr(self, "public_key", None))
         return _write_trust(self.trust, **kwargs)
 
     def build(self, compression="br", extra=()):
@@ -175,137 +151,19 @@ class _Ceremony:
         assert code == 0, (code, out, err)
         return path
 
-    def sign(self, catalog_path, out_name=None, key_id=None):
-        out_path = self.td / (out_name or (catalog_path.stem + ".env.json"))
-        code, out, err = _cli(self.mod, "sign", "--catalog", str(catalog_path), "--key", str(self.key_pem),
-                              "--key-id", key_id or self.key_id, "--out", str(out_path))
-        assert code == 0, (code, out, err)
-        return out_path
-
-    def assemble_release(self, envelope_path, channel="stable"):
+    def assemble_release(self, catalog_path, channel="stable"):
         self.release.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(envelope_path, self.release / (channel + ".json"))
+        shutil.copyfile(catalog_path, self.release / (channel + ".json"))
         objects = self.release / "objects"
         if objects.exists():
             shutil.rmtree(objects)
         shutil.copytree(self.dist / "objects", objects)
         return self.release
 
-    def dry_run(self, now=NOW_V1, envelope_name="stable.json"):
+    def dry_run(self, now=NOW_V1, catalog_name="stable.json"):
         return _cli(self.mod, "dry-run", "--release-dir", str(self.release),
                     "--trust", str(self.trust), "--state", str(self.state), "--now", now,
-                    "--envelope", envelope_name)
-
-
-class TestEd25519(unittest.TestCase):
-    """RFC 8032 纯 Python 实现与密钥封装格式。"""
-
-    def setUp(self):
-        self.mod = _load_mod()
-
-    def test_sign_verify_roundtrip_and_tamper(self):
-        seed = os.urandom(32)
-        pub = self.mod.ed25519_publickey(seed)
-        msg = b"catalog-bytes-123"
-        sig = self.mod.ed25519_sign(seed, msg)
-        self.assertEqual(len(sig), 64)
-        self.assertTrue(self.mod.ed25519_verify(pub, msg, sig))
-        bad = bytearray(sig)
-        bad[10] ^= 0x01
-        self.assertFalse(self.mod.ed25519_verify(pub, msg, bytes(bad)))
-        bad_msg = bytearray(msg)
-        bad_msg[0] ^= 0x01
-        self.assertFalse(self.mod.ed25519_verify(pub, bytes(bad_msg), sig))
-        self.assertFalse(self.mod.ed25519_verify(pub, msg, sig[:63]))
-
-    def test_key_formats_match_der_prefixes(self):
-        seed = os.urandom(32)
-        pub = self.mod.ed25519_publickey(seed)
-        spki = base64.b64decode(self.mod.spki_base64(pub))
-        self.assertEqual(spki[:12], bytes.fromhex("302a300506032b6570032100"))
-        self.assertEqual(len(spki), 44)
-        pem = self.mod.pkcs8_pem(seed)
-        self.assertTrue(pem.startswith("-----BEGIN PRIVATE KEY-----\n"))
-        self.assertTrue(pem.rstrip().endswith("-----END PRIVATE KEY-----"))
-        der = base64.b64decode("".join(pem.strip().splitlines()[1:-1]))
-        self.assertEqual(der[:16], bytes.fromhex("302e020100300506032b657004220420"))
-        self.assertEqual(len(der), 48)
-        self.assertEqual(der[16:], seed)
-
-    def test_deterministic_publickey(self):
-        seed = os.urandom(32)
-        self.assertEqual(self.mod.ed25519_publickey(seed), self.mod.ed25519_publickey(seed))
-
-
-@unittest.skipUnless(NODE, "node 缺失：无法做 Ed25519 与 Node crypto 互操作验证")
-class TestEd25519NodeInterop(unittest.TestCase):
-    """keygen／sign／verify 与 Node crypto 双向互操作（T11/T27 的签名底座）。"""
-
-    def setUp(self):
-        self.mod = _load_mod()
-        self.td = tempfile.TemporaryDirectory()
-        self.addCleanup(self.td.cleanup)
-        self.dir = Path(self.td.name)
-        seed = os.urandom(32)
-        self.seed = seed
-        self.pub = self.mod.ed25519_publickey(seed)
-        self.pem_path = self.dir / "key.pem"
-        self.pem_path.write_text(self.mod.pkcs8_pem(seed), encoding="utf-8")
-        os.chmod(self.pem_path, 0o600)
-
-    def _node_script(self, body):
-        return _node("-e", body, str(self.pem_path))
-
-    def test_node_derives_same_public_key_and_verifies_python_signature(self):
-        msg = b"raw catalog bytes"
-        sig = self.mod.ed25519_sign(self.seed, msg)
-        msg_b64 = base64.b64encode(msg).decode()
-        sig_b64 = base64.b64encode(sig).decode()
-        bad_msg_b64 = base64.b64encode(bytes(bytearray(msg)[:1] + bytearray(msg)[1:])).decode()
-        script = (
-            "const crypto=require('crypto'),fs=require('fs');"
-            "const priv=crypto.createPrivateKey({key:fs.readFileSync(process.argv[1]),format:'pem'});"
-            "const pub=crypto.createPublicKey(priv);"
-            "const spki=pub.export({format:'der',type:'spki'}).toString('base64');"
-            "const msg=Buffer.from('" + msg_b64 + "','base64');"
-            "const ok=crypto.verify(null,msg,pub,Buffer.from('" + sig_b64 + "','base64'));"
-            "const msg2=Buffer.from('" + bad_msg_b64 + "','base64');msg2[0]^=1;"
-            "const bad=crypto.verify(null,msg2,pub,Buffer.from('" + sig_b64 + "','base64'));"
-            "console.log(JSON.stringify({spki,ok,bad}));"
-        )
-        proc = self._node_script(script)
-        data = json.loads(proc.stdout.decode())
-        self.assertEqual(data["spki"], self.mod.spki_base64(self.pub))
-        self.assertTrue(data["ok"])
-        self.assertFalse(data["bad"])
-
-    def test_node_signature_verified_by_python(self):
-        script = (
-            "const crypto=require('crypto'),fs=require('fs');"
-            "const priv=crypto.createPrivateKey({key:fs.readFileSync(process.argv[1]),format:'pem'});"
-            "const msg=Buffer.from('node-side payload');"
-            "const sig=crypto.sign(null,msg,priv).toString('base64');"
-            "console.log(sig);" % ()
-        )
-        proc = self._node_script(script)
-        sig = base64.b64decode(proc.stdout.decode().strip())
-        self.assertTrue(self.mod.ed25519_verify(self.pub, b"node-side payload", sig))
-        tampered = bytes(bytearray(b"node-side payload")[:1] + bytearray(b"node-side payload")[1:])[:-1] + b"x"
-        self.assertFalse(self.mod.ed25519_verify(self.pub, tampered, sig))
-
-    def test_keygen_cli_writes_0600_pem_and_prints_public_key(self):
-        outdir = self.dir / "keys"
-        code, out, err = _cli(self.mod, "keygen", "--out", str(outdir))
-        self.assertEqual(code, 0, err)
-        pem = outdir / "theme-release-key.pem"
-        self.assertTrue(pem.is_file())
-        if os.name != "nt":   # Windows 没有 POSIX 权限位（chmod 不改 0666）：0600 只在类 Unix 上成立
-            self.assertEqual(oct(os.stat(pem).st_mode & 0o777), "0o600")
-        m = re.search(r"publicKey: (\S+)", out)
-        self.assertIsNotNone(m, out)
-        seed = self.mod.pkcs8_pem_seed(pem.read_text(encoding="utf-8"))
-        self.assertEqual(self.mod.spki_base64(self.mod.ed25519_publickey(seed)), m.group(1))
-        self.assertRegex(out, r"suggestedKeyId: key-[0-9a-f]{16}")
+                    "--catalog", catalog_name)
 
 
 class TestStrictCatalogJson(unittest.TestCase):
@@ -697,37 +555,35 @@ class TestBuildCommand(unittest.TestCase):
                          "fakeroot 的 pixi 与真实 checkout 的 pixi 必须同源同摘要")
 
 
-class TestCatalogSignVerify(unittest.TestCase):
-    """§4.2 信封验签与 §4.4 全部清单校验规则（退出码 0/1/2）。"""
+class TestCatalogVerify(unittest.TestCase):
+    """§4.4 全部清单校验规则（verify_catalog：0 通过／1 拒绝，无签名层）。"""
 
     def setUp(self):
         self.mod = _load_mod()
         self.td = tempfile.TemporaryDirectory()
         self.addCleanup(self.td.cleanup)
         self.cer = _Ceremony(self.mod, self.td.name)
-        self.cer.keygen()
         self.cer.write_trust()
         self.cer.build()
         self.cat1 = self.cer.catalog(1)
+        self.trust = self.mod.load_trust(self.cer.trust)
 
-    def _env1(self):
-        return self.cer.sign(self.cat1)
+    def _verify(self, catalog, now=NOW_V1, state=None):
+        if isinstance(catalog, bytes):
+            raw = catalog
+        else:
+            raw = Path(catalog).read_bytes()
+        return self.mod.verify_catalog(raw, self.trust, self.mod._parse_now(now),
+                                       state_dir=state, write_state=True)
 
-    def _verify(self, envelope, now=NOW_V1, state=None):
-        return _cli(self.mod, "verify", "--envelope", str(envelope), "--trust", str(self.cer.trust),
-                    "--now", now, *(["--state", str(state)] if state else []))
+    def _msg(self, lines):
+        return "\n".join(lines)
 
     def test_happy_path_verify(self):
-        env = self._env1()
-        code, out, err = self._verify(env)
-        self.assertEqual(code, 0, out + err)
-        envelope = json.loads(env.read_text(encoding="utf-8"))
-        self.assertEqual(envelope["schema"], 1)
-        self.assertEqual(envelope["algorithm"], "Ed25519")
-        self.assertEqual(envelope["keyId"], self.cer.key_id)
-        raw = base64.b64decode(envelope["catalog"])
-        self.assertEqual(raw, self.cat1.read_bytes(), "签名对象是清单原始字节")
-        self.assertEqual(len(base64.b64decode(envelope["signature"])), 64)
+        code, lines = self._verify(self.cat1)
+        self.assertEqual(code, 0, self._msg(lines))
+        raw = self.cat1.read_bytes()
+        self.assertLessEqual(len(raw), 262144)
         # 清单结构
         cat = json.loads(raw.decode("utf-8"))
         self.assertEqual(cat["schema"], 1)
@@ -741,96 +597,68 @@ class TestCatalogSignVerify(unittest.TestCase):
             self.assertEqual(p["hostApi"], 1)
             self.assertRegex(p["rawSha256"], r"^[0-9a-f]{64}$")
             self.assertRegex(p["assetName"], r"^[0-9a-f]{64}\.br$")
-        self.assertLessEqual(len(raw), 262144)
 
-    def test_tampered_catalog_bytes_fail(self):
-        env = self._env1()
-        envelope = json.loads(env.read_text(encoding="utf-8"))
-        raw = bytearray(base64.b64decode(envelope["catalog"]))
-        raw[raw.index(b'"sequence"') + 12] = ord("9")
-        envelope["catalog"] = base64.b64encode(bytes(raw)).decode()
-        bad = self.cer.td / "tampered.env.json"
-        bad.write_text(json.dumps(envelope), encoding="utf-8")
-        code, out, err = self._verify(bad)
+    def test_malformed_catalog_rejected(self):
+        code, lines = self._verify(b"{not json")
         self.assertEqual(code, 1)
-        self.assertIn("bad_signature", out + err)
-
-    def test_unknown_key_rejected(self):
-        env = self.cer.sign(self.cat1, key_id="key-other00000000")
-        code, out, err = self._verify(env)
-        self.assertEqual(code, 1)
-        self.assertIn("unknown_key", out + err)
+        self.assertIn("catalog_invalid", self._msg(lines))
 
     def test_expired_catalog_rejected(self):
-        env = self._env1()
-        code, out, err = self._verify(env, now="2027-03-01T00:00:00Z")
+        code, lines = self._verify(self.cat1, now="2027-03-01T00:00:00Z")
         self.assertEqual(code, 1)
-        self.assertIn("expired_catalog", out + err)
+        self.assertIn("expired_catalog", self._msg(lines))
 
     def test_issued_in_future_rejected(self):
-        env = self._env1()
-        code, out, err = self._verify(env, now="2026-01-01T00:00:00Z")
+        code, lines = self._verify(self.cat1, now="2026-01-01T00:00:00Z")
         self.assertEqual(code, 1)
-        self.assertIn("catalog_invalid", out + err)
+        self.assertIn("catalog_invalid", self._msg(lines))
 
     def test_state_flow_accept_replay_idempotent(self):
-        env1 = self._env1()
         state = self.cer.state
-        code, out, _ = self._verify(env1, state=state)
+        code, lines = self._verify(self.cat1, state=state)
         self.assertEqual(code, 0)
-        self.assertTrue((state / "catalog" / "1.env").is_file(), "接受后信封落盘 state")
+        self.assertTrue((state / "catalog" / "1.json").is_file(), "接受后清单落盘 state")
         # 同序号同字节：幂等，仍 0
-        code, out, _ = self._verify(env1, state=state)
+        code, lines = self._verify(self.cat1, state=state)
         self.assertEqual(code, 0)
-        self.assertIn("已是最新", out)
+        self.assertIn("已是最新", self._msg(lines))
         # 更高序号：接受
         cat2 = self.cer.catalog(2)
-        env2 = self.cer.sign(cat2, out_name="catalog-2.env.json")
-        code, out, _ = self._verify(env2, now=NOW_V2, state=state)
-        self.assertEqual(code, 0, out)
-        self.assertTrue((state / "catalog" / "2.env").is_file())
-        # 旧信封原样重放（序号 1、字节与已存 1.env 相同）：已被序号 2 取代，必须拒绝（与运行侧同口径）
-        code, out, err = self._verify(env1, state=state)
-        self.assertEqual(code, 1, out + err)
-        self.assertIn("replayed_catalog", out + err)
-        self.assertIn("已被更高序号 2 取代", out + err)
+        code, lines = self._verify(cat2, now=NOW_V2, state=state)
+        self.assertEqual(code, 0, self._msg(lines))
+        self.assertTrue((state / "catalog" / "2.json").is_file())
+        # 旧清单原样重放（序号 1、字节与已存 1.json 相同）：已被序号 2 取代，必须拒绝（与运行侧同口径）
+        code, lines = self._verify(self.cat1, state=state)
+        self.assertEqual(code, 1)
+        self.assertIn("replayed_catalog", self._msg(lines))
+        self.assertIn("已被更高序号 2 取代", self._msg(lines))
         # 低序号不同字节（回放）：构造 seq=1 但内容取自 seq2 且 issuedAt 错开 → 序号低且字节不同
-        raw2 = base64.b64decode(json.loads(env2.read_text(encoding="utf-8"))["catalog"])
-        cat_seq2_obj = json.loads(raw2.decode("utf-8"))
+        cat_seq2_obj = json.loads(cat2.read_text(encoding="utf-8"))
         cat_seq2_obj["sequence"] = 1
         cat_seq2_obj["issuedAt"] = "2026-12-17T00:00:01Z"
         seq1_bytes = json.dumps(cat_seq2_obj, sort_keys=True, separators=(",", ":"),
                                 ensure_ascii=False).encode("utf-8")
-        forged_path = self.cer.td / "forged.env.json"
-        seed = self.mod.pkcs8_pem_seed(self.cer.key_pem.read_text(encoding="utf-8"))
-        sig = self.mod.ed25519_sign(seed, seq1_bytes)
-        forged_path.write_text(json.dumps({
-            "schema": 1, "keyId": self.cer.key_id, "algorithm": "Ed25519",
-            "signature": base64.b64encode(sig).decode(),
-            "catalog": base64.b64encode(seq1_bytes).decode()}), encoding="utf-8")
-        code, out, err = self._verify(forged_path, state=state)
+        code, lines = self._verify(seq1_bytes, state=state)
         self.assertEqual(code, 1)
-        self.assertIn("replayed_catalog", out + err)
+        self.assertIn("replayed_catalog", self._msg(lines))
 
     def test_same_sequence_different_bytes_rejected(self):
-        env1 = self._env1()
         state = self.cer.state
-        code, _, _ = self._verify(env1, state=state)
+        code, _ = self._verify(self.cat1, state=state)
         self.assertEqual(code, 0)
         # 同序号 1、不同 issuedAt → 同序号不同摘要
-        cat_b = self.cer.catalog(1, name="catalog-1b.json")
-        obj = json.loads(cat_b.read_text(encoding="utf-8"))
+        obj = json.loads(self.cat1.read_text(encoding="utf-8"))
         obj["issuedAt"] = "2026-12-17T00:00:01Z"
+        cat_b = self.cer.td / "catalog-1b.json"
         cat_b.write_bytes(json.dumps(obj, sort_keys=True, separators=(",", ":"),
                                      ensure_ascii=False).encode("utf-8"))
-        env_b = self.cer.sign(cat_b, out_name="catalog-1b.env.json")
-        code, out, err = self._verify(env_b, state=state)
+        code, lines = self._verify(cat_b, state=state)
         self.assertEqual(code, 1)
-        self.assertIn("replayed_catalog", out + err)
+        self.assertIn("replayed_catalog", self._msg(lines))
 
     def test_version_conflict_rejected(self):
         state = self.cer.state
-        code, _, _ = self._verify(self._env1(), state=state)
+        code, _ = self._verify(self.cat1, state=state)
         self.assertEqual(code, 0)
         # snowtale@1.0.0 内容变了（伪造新摘要），序号更高 → version_conflict
         cat = json.loads(self.cat1.read_text(encoding="utf-8"))
@@ -839,12 +667,9 @@ class TestCatalogSignVerify(unittest.TestCase):
                 p["rawSha256"] = "ab" * 32
                 p["assetName"] = "%s.br" % ("ab" * 32)
         raw = json.dumps(cat, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-        path = self.cer.td / "conflict.json"
-        path.write_bytes(raw)
-        env = self.cer.sign(path, out_name="conflict.env.json")
-        code, out, err = self._verify(env, state=state)
+        code, lines = self._verify(raw, state=state)
         self.assertEqual(code, 1)
-        self.assertIn("version_conflict", out + err)
+        self.assertIn("version_conflict", self._msg(lines))
 
     def _write_cat(self, mutate):
         cat = json.loads(self.cat1.read_text(encoding="utf-8"))
@@ -852,13 +677,12 @@ class TestCatalogSignVerify(unittest.TestCase):
         raw = json.dumps(cat, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         path = self.cer.td / ("mutated-%d.json" % abs(hash(json.dumps(cat, sort_keys=True))))
         path.write_bytes(raw)
-        return path, self.cer.sign(path, out_name=path.stem + ".env.json")
+        return path
 
     def _assert_invalid(self, mutate, expect="catalog_invalid"):
-        _, env = self._write_cat(mutate)
-        code, out, err = self._verify(env)
-        self.assertEqual(code, 1, out + err)
-        self.assertIn(expect, out + err)
+        code, lines = self._verify(self._write_cat(mutate))
+        self.assertEqual(code, 1, self._msg(lines))
+        self.assertIn(expect, self._msg(lines))
 
     def test_dependency_cycle_rejected(self):
         def mutate(cat):
@@ -941,44 +765,22 @@ class TestCatalogSignVerify(unittest.TestCase):
             for p in cat["packages"]:
                 p["compression"] = "zip"
                 p["assetName"] = p["rawSha256"] + ".zip"
-        _, env = self._write_cat(mutate)
-        code, out, err = self._verify(env)
+        code, lines = self._verify(self._write_cat(mutate))
         self.assertEqual(code, 0, "不支持类只拦该主题，不整份拒绝")
-        self.assertIn("unsupported_format", out + err)
-        self.assertIn("snowtale", out + err)
+        self.assertIn("unsupported_format", self._msg(lines))
+        self.assertIn("snowtale", self._msg(lines))
 
     def test_host_api_mismatch_marks_theme(self):
         def mutate(cat):
             cat["themes"][0]["hostApi"] = 2
-        _, env = self._write_cat(mutate)
-        code, out, err = self._verify(env)
+        code, lines = self._verify(self._write_cat(mutate))
         self.assertEqual(code, 0)
-        self.assertIn("unsupported_host_api", out + err)
-
-    def test_malformed_envelope_is_exit_2(self):
-        bad = self.cer.td / "bad.env.json"
-        bad.write_text("{not json", encoding="utf-8")
-        code, out, err = self._verify(bad)
-        self.assertEqual(code, 2)
-        missing = self.cer.td / "missing.env.json"
-        code, out, err = self._verify(missing)
-        self.assertEqual(code, 2)
-        # 信封缺字段
-        bad2 = self.cer.td / "bad2.env.json"
-        bad2.write_text(json.dumps({"schema": 1}), encoding="utf-8")
-        code, out, err = self._verify(bad2)
-        self.assertEqual(code, 2)
+        self.assertIn("unsupported_host_api", self._msg(lines))
 
     def test_catalog_larger_than_cap_rejected(self):
-        env = self._env1()
-        envelope = json.loads(env.read_text(encoding="utf-8"))
-        envelope["catalog"] = base64.b64encode(b"x" * 262145).decode()
-        envelope["signature"] = base64.b64encode(b"\x00" * 64).decode()
-        path = self.cer.td / "toolarge.env.json"
-        path.write_text(json.dumps(envelope), encoding="utf-8")
-        code, out, err = self._verify(path)
+        code, lines = self._verify(b"x" * 262145)
         self.assertEqual(code, 1)
-        self.assertIn("catalog_invalid", out + err)  # 超长在验签前拒绝
+        self.assertIn("catalog_invalid", self._msg(lines))
 
     def test_id_and_version_regex(self):
         self.assertTrue(self.mod.ID_RE.fullmatch("snowtale"))
@@ -995,19 +797,17 @@ class TestCatalogSignVerify(unittest.TestCase):
 
 
 class TestDryRun(unittest.TestCase):
-    """dry-run：模拟客户端（验签＋逐对象核对＋解压＋依赖闭包），打印 gh 命令但不执行。"""
+    """dry-run：模拟客户端（清单校验＋逐对象核对＋解压＋依赖闭包），打印 gh 命令但不执行。"""
 
     def setUp(self):
         self.mod = _load_mod()
         self.td = tempfile.TemporaryDirectory()
         self.addCleanup(self.td.cleanup)
         self.cer = _Ceremony(self.mod, self.td.name)
-        self.cer.keygen()
         self.cer.write_trust()
         self.cer.build()
         cat = self.cer.catalog(1)
-        env = self.cer.sign(cat)
-        self.release = self.cer.assemble_release(env)
+        self.release = self.cer.assemble_release(cat)
 
     def test_dry_run_passes_and_prints_gh_plan(self):
         code, out, err = self.cer.dry_run()
@@ -1019,11 +819,10 @@ class TestDryRun(unittest.TestCase):
         self.assertIn("gh release", out)
         self.assertIn("不执行", out)
         # 状态落盘：接受序号 1
-        self.assertTrue((self.cer.state / "catalog" / "1.env").is_file())
+        self.assertTrue((self.cer.state / "catalog" / "1.json").is_file())
 
     def test_dry_run_detects_tampered_object(self):
-        cat_raw = base64.b64decode(json.loads((self.release / "stable.json").read_text(encoding="utf-8"))["catalog"])
-        cat = json.loads(cat_raw.decode("utf-8"))
+        cat = json.loads((self.release / "stable.json").read_text(encoding="utf-8"))
         target = None
         for p in cat["packages"]:
             if p["id"] == "fx":
@@ -1036,8 +835,7 @@ class TestDryRun(unittest.TestCase):
         self.assertIn("integrity", (out + err).lower())
 
     def test_dry_run_detects_missing_object(self):
-        cat_raw = base64.b64decode(json.loads((self.release / "stable.json").read_text(encoding="utf-8"))["catalog"])
-        cat = json.loads(cat_raw.decode("utf-8"))
+        cat = json.loads((self.release / "stable.json").read_text(encoding="utf-8"))
         for p in cat["packages"]:
             if p["id"] == "snowtale.schema":
                 (self.release / "objects" / p["assetName"]).unlink()
@@ -1068,7 +866,7 @@ class TestDryRun(unittest.TestCase):
 
 
 class TestTwoVersionDrill(unittest.TestCase):
-    """T27：临时密钥，v1→v2 只改 snowtale（夹具），Pixi 摘要不变、序号递增、dry-run 回读全过。"""
+    """T27：开发信任根，v1→v2 只改 snowtale（夹具），Pixi 摘要不变、序号递增、dry-run 回读全过。"""
 
     def setUp(self):
         self.mod = _load_mod()
@@ -1077,13 +875,11 @@ class TestTwoVersionDrill(unittest.TestCase):
 
     def test_two_version_release_drill(self):
         cer = _Ceremony(self.mod, self.td.name)
-        cer.keygen()
         cer.write_trust(test=True)  # 演练用测试信任根（仓库外临时目录）
         # ---- v1 ----
         cer.build()
         cat1 = cer.catalog(1, now=NOW_V1)
-        env1 = cer.sign(cat1, out_name="v1.env.json")
-        cer.assemble_release(env1)
+        cer.assemble_release(cat1)
         code, out, err = cer.dry_run(now=NOW_V1)
         self.assertEqual(code, 0, out + err)
         map1 = json.loads((cer.dist / "build-map.json").read_text(encoding="utf-8"))
@@ -1096,8 +892,7 @@ class TestTwoVersionDrill(unittest.TestCase):
         cer.dist = cer.td / "rel-dist-v2"
         cer.build(extra=("--version", "snowtale=1.0.1"))
         cat2 = cer.catalog(2, now=NOW_V2)
-        env2 = cer.sign(cat2, out_name="v2.env.json")
-        cer.assemble_release(env2)
+        cer.assemble_release(cat2)
         code, out, err = cer.dry_run(now=NOW_V2)
         self.assertEqual(code, 0, out + err)
         map2 = json.loads((cer.dist / "build-map.json").read_text(encoding="utf-8"))
@@ -1113,8 +908,8 @@ class TestTwoVersionDrill(unittest.TestCase):
         theme2 = cat2_obj["themes"][0]
         self.assertEqual(theme2["version"], "1.0.1")
         self.assertEqual(theme2["entry"], "snowtale@1.0.1")
-        # 装载层证明：v2 入口自报 1.0.1、接受 1.0.1 的 boot、拒绝 1.0.0（演练不能止于验签：
-        # 写死旧版本的包在 v2 锁下会自拒，签得再对也激活不了）
+        # 装载层证明：v2 入口自报 1.0.1、接受 1.0.1 的 boot、拒绝 1.0.0（演练不能止于清单校验：
+        # 写死旧版本的包在 v2 锁下会自拒，装上了也激活不了）
         snow_pkg = [p for p in self.mod.PACKAGES if p["id"] == "snowtale"][0]
         v2 = Path(self.td.name) / "drill-snow-1.0.1.js"
         v2.write_bytes(self.mod.assemble_package_bytes(cer.root, snow_pkg, "1.0.1")[0])
@@ -1124,28 +919,26 @@ class TestTwoVersionDrill(unittest.TestCase):
         stale = _load_pkg(v2, activate=True, boot_version="1.0.0")
         self.assertFalse(stale["ok"], stale)
         self.assertIn("unknown theme", stale["error"])
-        # state 里两个序号信封都在
-        self.assertTrue((cer.state / "catalog" / "1.env").is_file())
-        self.assertTrue((cer.state / "catalog" / "2.env").is_file())
-        # 带 state（发布方视角）：v1 旧信封原样重放必须拒绝——已被序号 2 取代（运行侧 accept() 同口径）
-        code, out, err = _cli(self.mod, "verify", "--envelope", str(cer.td / "v1.env.json"),
-                              "--trust", str(cer.trust), "--now", NOW_V2, "--state", str(cer.state))
-        self.assertEqual(code, 1, out + err)
-        self.assertIn("replayed_catalog", out + err)
-        # 不带 state（离线已装锁视角）：v1 信封仍验签通过、清单仍合法——旧锁离线运行不受新序号影响
-        code, out, err = _cli(self.mod, "verify", "--envelope", str(cer.td / "v1.env.json"),
-                              "--trust", str(cer.trust), "--now", NOW_V2)
-        self.assertEqual(code, 0, out + err)
-        self.assertIn("验签与全部校验通过", out)
+        # state 里两个序号清单都在
+        self.assertTrue((cer.state / "catalog" / "1.json").is_file())
+        self.assertTrue((cer.state / "catalog" / "2.json").is_file())
+        # 带 state（发布方视角）：v1 旧清单原样重放必须拒绝——已被序号 2 取代（运行侧 accept() 同口径）
+        trust = self.mod.load_trust(cer.trust)
+        code, lines = self.mod.verify_catalog(cat1.read_bytes(), trust, self.mod._parse_now(NOW_V2),
+                                              state_dir=cer.state)
+        self.assertEqual(code, 1, "\n".join(lines))
+        self.assertIn("replayed_catalog", "\n".join(lines))
+        # 不带 state（离线已装锁视角）：v1 清单仍全部校验通过——旧锁离线运行不受新序号影响
+        code, lines = self.mod.verify_catalog(cat1.read_bytes(), trust, self.mod._parse_now(NOW_V2))
+        self.assertEqual(code, 0, "\n".join(lines))
+        self.assertIn("全部校验通过", "\n".join(lines))
 
     def test_same_version_new_content_is_version_conflict(self):
         cer = _Ceremony(self.mod, self.td.name)
-        cer.keygen()
         cer.write_trust(test=True)
         cer.build()
         cat1 = cer.catalog(1, now=NOW_V1)
-        env1 = cer.sign(cat1, out_name="v1.env.json")
-        cer.assemble_release(env1)
+        cer.assemble_release(cat1)
         code, _, err = cer.dry_run(now=NOW_V1)
         self.assertEqual(code, 0, err)
         # 不升版本只改内容 → 同 id@version 不同摘要 → version_conflict
@@ -1154,8 +947,7 @@ class TestTwoVersionDrill(unittest.TestCase):
         cer.dist = cer.td / "rel-dist-v2"
         cer.build()
         cat2 = cer.catalog(2, now=NOW_V2)
-        env2 = cer.sign(cat2, out_name="v2.env.json")
-        cer.assemble_release(env2)
+        cer.assemble_release(cat2)
         code, out, err = cer.dry_run(now=NOW_V2)
         self.assertEqual(code, 1)
         self.assertIn("version_conflict", out + err)
@@ -1257,21 +1049,9 @@ class TestReleaseInputs(unittest.TestCase):
         return root
 
     def test_good_trust_passes(self):
-        seed = os.urandom(32)
-        pub = self.mod.ed25519_publickey(seed)
-        root = self._root_with_trust(public_key=self.mod.spki_base64(pub))
+        root = self._root_with_trust()
         code, out, err = _cli(self.mod, "release-inputs", "--root", str(root))
         self.assertEqual(code, 0, out + err)
-
-    def test_key_id_mismatch_rejected(self):
-        # keyId 必须是公钥的派生指纹（2026-12-17 PR #976 审查）：对不上的一对此前要到首次下载才以 unknown_key 暴露
-        seed = os.urandom(32)
-        pub = self.mod.ed25519_publickey(seed)
-        root = self._root_with_trust(key_id="key-live0000000000", public_key=self.mod.spki_base64(pub))
-        code, out, err = _cli(self.mod, "release-inputs", "--root", str(root))
-        self.assertEqual(code, 1)
-        self.assertIn("keyId", out + err)
-        self.assertIn(self.mod.suggested_key_id(self.mod.spki_base64(pub)), out + err, "指出按公钥派生的正确值")
 
     def test_missing_trust_rejected(self):
         root = _copy_fakeroot(self.td.name)
@@ -1280,19 +1060,17 @@ class TestReleaseInputs(unittest.TestCase):
         self.assertIn("trust", (out + err).lower())
 
     def test_trust_copies_mismatch_rejected(self):
-        seed = os.urandom(32)
-        pub = self.mod.ed25519_publickey(seed)
-        root = self._root_with_trust(public_key=self.mod.spki_base64(pub))
+        root = self._root_with_trust()
         other = root / "plugins/zcode-token-usage-statusbar/theme-trust.cjs"
         doc = self.mod.load_trust(other)
-        doc["keyId"] = "key-other000000000"
+        doc["channel"] = "beta"
         other.write_text("module.exports = " + json.dumps(doc) + ";\n", encoding="utf-8")
         code, out, err = _cli(self.mod, "release-inputs", "--root", str(root))
         self.assertEqual(code, 1)
         self.assertIn("一致", out + err)
 
     def test_placeholder_trust_rejected(self):
-        root = self._root_with_trust(placeholder=True, key_id="", public_key="")
+        root = self._root_with_trust(placeholder=True)
         code, out, err = _cli(self.mod, "release-inputs", "--root", str(root))
         self.assertEqual(code, 1)
         self.assertIn("placeholder", (out + err).lower())
@@ -1325,9 +1103,7 @@ class TestReleaseInputs(unittest.TestCase):
         self.assertIn("host", (out + err).lower())
 
     def test_assetname_placeholder_in_path_allowed(self):
-        seed = os.urandom(32)
-        pub = self.mod.ed25519_publickey(seed)
-        root = self._root_with_trust(public_key=self.mod.spki_base64(pub))
+        root = self._root_with_trust()
         code, out, err = _cli(self.mod, "release-inputs", "--root", str(root))
         self.assertEqual(code, 0, out + err)
 
@@ -1362,7 +1138,7 @@ class TestReleaseInputs(unittest.TestCase):
 
 
 class TestDevTrust(unittest.TestCase):
-    """dev-trust：test:true 信任文件写到仓库外（--key-id/--public-key 参数制）。"""
+    """dev-trust：test:true 信任文件写到仓库外。"""
 
     def setUp(self):
         self.mod = _load_mod()
@@ -1370,13 +1146,9 @@ class TestDevTrust(unittest.TestCase):
         self.addCleanup(self.td.cleanup)
 
     def _gen(self, out, catalog_url="https://127.0.0.1:8443/stable.json",
-             objects_url="https://127.0.0.1:8443/<assetName>", **kw):
-        seed = os.urandom(32)
-        pub = self.mod.spki_base64(self.mod.ed25519_publickey(seed))
-        args = ["dev-trust", "--out", str(out), "--key-id", kw.get("key_id", "key-dev0000000000"),
-                "--public-key", kw.get("public_key", pub),
-                "--catalog-url", catalog_url, "--objects-url", objects_url]
-        return _cli(self.mod, *args)
+             objects_url="https://127.0.0.1:8443/<assetName>"):
+        return _cli(self.mod, "dev-trust", "--out", str(out),
+                    "--catalog-url", catalog_url, "--objects-url", objects_url)
 
     def test_generates_test_trust_outside_repo(self):
         out = Path(self.td.name) / "theme-trust.cjs"
@@ -1386,7 +1158,8 @@ class TestDevTrust(unittest.TestCase):
         self.assertTrue(doc["test"] is True)
         self.assertEqual(doc["schema"], 1)
         self.assertEqual(doc["channel"], "stable")
-        self.assertEqual(doc["keyId"], "key-dev0000000000")
+        self.assertNotIn("keyId", doc)
+        self.assertNotIn("publicKey", doc)
         self.assertEqual(doc["sources"], [{"id": "dev", "redirectHosts": [],
                                            "catalog": "https://127.0.0.1:8443/stable.json",
                                            "objects": "https://127.0.0.1:8443/<assetName>"}])
@@ -1409,10 +1182,8 @@ class TestDevTrust(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertFalse(out.exists())
         code, _, err = _cli(self.mod, "dev-trust", "--out", str(Path(self.td.name) / "t2.cjs"),
-                            "--public-key", "AAAA", "--key-id", "k",
-                            "--catalog-url", "https://127.0.0.1:8443/s.json",
-                            "--objects-url", "https://127.0.0.1:8443/<assetName>")
-        self.assertEqual(code, 2, "缺 --public-key 有效值必须拒绝")
+                            "--catalog-url", "https://127.0.0.1:8443/s.json")
+        self.assertEqual(code, 2, "缺 --objects-url 必须拒绝")
 
 
 @unittest.skipUnless(NODE, "node 缺失：rebuild-pixi-iife 与 check 的 vendor 校验依赖现成构建链")
@@ -1574,13 +1345,11 @@ class TestToolOutputMeetsDomain(unittest.TestCase):
         self.td = tempfile.TemporaryDirectory()
         self.addCleanup(self.td.cleanup)
         self.cer = _Ceremony(self.mod, self.td.name)
-        self.cer.keygen()
         self.cer.write_trust()
         self.cer.build()
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())   # 域按真实时钟判有效期：用当前时刻签发
         cat = self.cer.catalog(1, now=now)
-        env = self.cer.sign(cat)
-        self.release = self.cer.assemble_release(env)
+        self.release = self.cer.assemble_release(cat)
 
     def test_release_passes_real_domain(self):
         if NODE is None:
@@ -1592,8 +1361,8 @@ class TestToolOutputMeetsDomain(unittest.TestCase):
         result = json.loads(proc.stdout.decode("utf-8").strip().splitlines()[-1])
         self.assertEqual(proc.returncode, 0, result)
         self.assertTrue(result["ok"], result)
-        cat_raw = base64.b64decode(json.loads((self.release / "stable.json").read_text(encoding="utf-8"))["catalog"])
-        expected = sum(p["compressedBytes"] for p in json.loads(cat_raw.decode("utf-8"))["packages"]
+        cat = json.loads((self.release / "stable.json").read_text(encoding="utf-8"))
+        expected = sum(p["compressedBytes"] for p in cat["packages"]
                        if p["id"] in ("pixi", "fx", "snowtale", "snowtale.schema"))
         self.assertEqual(result["transferred"], expected, "实际传输字节＝闭包压缩字节")
         self.assertEqual(result["objects"], 4)
@@ -1603,7 +1372,7 @@ class TestToolOutputMeetsDomain(unittest.TestCase):
 class TestNodeResolution(unittest.TestCase):
     """Node 解析与子进程（每日巡检 2026-12-18 WDA-333）：PATH 上没有 node 的 Windows 开发机靠 --node / ZUSAGE_TEST_NODE
     指向宿主自带的 Electron——与 scripts/verify_js_transform.py、tests/helpers/py_test_support.real_node 同一条约定。
-    此前工具里四处各自 shutil.which("node")：这类机器上 build/catalog/sign/dry-run 一律 node_missing、check 的
+    此前工具里四处各自 shutil.which("node")：这类机器上 build/catalog/dry-run 一律 node_missing、check 的
     「构建可复现」一节每次预检都 SKIP（门禁零覆盖）。"""
 
     def setUp(self):
@@ -1743,22 +1512,19 @@ class TestLoadTrust(unittest.TestCase):
 
     def test_dev_trust_output_round_trips_without_node(self):
         out = Path(self.td.name) / "theme-trust.cjs"
-        seed = os.urandom(32)
-        pub = self.mod.spki_base64(self.mod.ed25519_publickey(seed))
-        code, out_s, err = _cli(self.mod, "dev-trust", "--out", str(out), "--key-id", "key-dev0000000000",
-                                "--public-key", pub, "--catalog-url", "https://127.0.0.1:8443/stable.json",
+        code, out_s, err = _cli(self.mod, "dev-trust", "--out", str(out),
+                                "--catalog-url", "https://127.0.0.1:8443/stable.json",
                                 "--objects-url", "https://127.0.0.1:8443/<assetName>")
         self.assertEqual(code, 0, out_s + err)
         which, env = self._without_node()
         with which, env:
             doc = self.mod.load_trust(out)
         self.assertIs(doc["test"], True)
-        self.assertEqual(doc["keyId"], "key-dev0000000000")
 
     def test_js_literal_trust_without_node_fails_closed_and_names_the_cause(self):
         # 生产信任根是 JS 字面量（裸键、尾逗号）：纯文本路径不解析它（信任根不做宽松解析），没有 node 就 fail-closed
         path = Path(self.td.name) / "theme-trust.cjs"
-        path.write_text('"use strict";\nmodule.exports = { schema: 1, keyId: "k", sources: [], test: false, };\n', encoding="utf-8")
+        path.write_text('"use strict";\nmodule.exports = { schema: 1, channel: "stable", sources: [], test: false, };\n', encoding="utf-8")
         which, env = self._without_node()
         with which, env, self.assertRaises(self.mod.ThemePkgError) as ctx:
             self.mod.load_trust(path)
@@ -1797,7 +1563,7 @@ class TestLoadTrust(unittest.TestCase):
     def test_resident_command_is_not_gated_on_node(self):
         # resident 是纯 Python：把它算进「依赖 node 的子命令」会让无 node 机器白跳两条用例（终审 2026-12-18 MINOR）
         self.assertNotIn("resident", NODE_COMMANDS)
-        for command in ("build", "catalog", "dry-run", "verify"):
+        for command in ("build", "catalog", "dry-run"):
             self.assertIn(command, NODE_COMMANDS)
 
     @unittest.skipIf(NODE is None, "node 缺失：生产信任根是 JS 字面量，需 node 解析")

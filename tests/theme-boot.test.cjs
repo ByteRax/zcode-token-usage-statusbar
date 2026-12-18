@@ -23,7 +23,7 @@ test("域拼装的引导脚本在空沙箱里激活真包：boot id 32 位十六
   const built = fx.buildCatalog({ rawText: (id) => sources[id] });
   const h = loadThemeDomain({ deps: { themeTrust: { configured: true, trust: clone(fx.trust) }, themeStore: createFakeStore() } });
   const wc = makeWindow(1);
-  h.transport.push({ body: fx.sign(built.bytes) });
+  h.transport.push({ body: built.bytes });
   for (const p of built.obj.packages) h.transport.push({ match: (url) => url.endsWith(p.assetName), body: built.compressed.get(p.id + "@" + p.version) });
   const tokens = realTokensPayload();
   const reply = await h.request(wc, { action: "theme-prepare", protocol: 1, themeId: "snowtale", intent: "apply", expectedRevision: 1, lang: "zh", tokens });
@@ -52,7 +52,7 @@ test("theme-load 的引导脚本同样带 32 位 boot id，且隔离世界脚本
   const built = fx.buildCatalog();
   const h = loadThemeDomain({ deps: { themeTrust: { configured: true, trust: clone(fx.trust) }, themeStore: createFakeStore() } });
   const wc = makeWindow(1);
-  h.transport.push({ body: fx.sign(built.bytes) });
+  h.transport.push({ body: built.bytes });
   for (const key of ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.0", "snowtale.schema@1.0.0"]) {
     const p = built.obj.packages.find((x) => x.id + "@" + x.version === key);
     h.transport.push({ match: (url) => url.endsWith(p.assetName), body: built.compressed.get(key) });

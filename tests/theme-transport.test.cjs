@@ -25,7 +25,7 @@ async function startOrigin(fx, built) {
     if (f.status) { res.writeHead(f.status); res.end("nope"); return; }
     if (f.redirect) { res.writeHead(302, { location: f.redirect }); res.end(); return; }
     const moved = pathname.startsWith("/moved-") ? pathname.slice(7) : "";   // 重定向落点：同一对象的别名路径
-    const body = pathname === "/releases/stable.json" ? Buffer.from(fx.sign(built.bytes)) : byName.get(moved || pathname.slice(1));
+    const body = pathname === "/releases/stable.json" ? Buffer.from(built.bytes) : byName.get(moved || pathname.slice(1));
     if (!body) { res.writeHead(404); res.end("not found"); return; }
     const payload = Buffer.from(body);
     if (f.tamper) payload[Math.floor(payload.length / 2)] ^= 1;   // 修改一个字节
@@ -85,7 +85,7 @@ test("首次下载走真 TLS：清单 → 四个对象 → 校验 → 安装 →
   const op = await s.terminal(reply.operationId);
   assert.equal(op.stage, "done", JSON.stringify(op));
   const total = SNOW_PKGS.reduce((n, k) => n + s.bytes(k), 0);
-  assert.equal(op.tr, total, "实际传输字节＝闭包压缩字节（清单信封另计）");
+  assert.equal(op.tr, total, "实际传输字节＝闭包压缩字节（清单字节另计）");
   for (const key of SNOW_PKGS) {
     assert.equal(s.hits.filter((p) => p === "/" + s.asset(key)).length, 1, key + " 恰好下载一次");
   }

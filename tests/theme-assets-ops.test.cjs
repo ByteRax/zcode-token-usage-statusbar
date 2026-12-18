@@ -44,7 +44,7 @@ function setup({ doc, fail, themeExec } = {}) {
     for (let i = 0; i < budget; i++) { await h.flush(4); if (fn()) return true; }
     throw new Error("condition did not hold in time");
   };
-  const programCatalog = (fixture, catalogBuilt) => transport.push({ body: fixture.sign(catalogBuilt.bytes) });
+  const programCatalog = (fixture, catalogBuilt) => transport.push({ body: catalogBuilt.bytes });
   /* 对象行为用 match 绑定到目标 assetName：并发 ≤2 下请求到达顺序不定，FIFO 会错位 */
   const programObjects = (catalogBuilt, keys) => {
     for (const key of keys) {
@@ -124,11 +124,11 @@ test("T02 首次应用：缺失依赖下载、进度事件、首帧后仅提交�
   assert.equal(done.transferred, total);
   assert.equal(done.cached, 0);
   assert.ok(evts.every((e, i) => i === 0 || e.seq > evts[i - 1].seq), "seq 单调");
-  /* 落盘形态：对象 4 个、锁 1 个、信封 1 份 */
+  /* 落盘形态：对象 4 个、锁 1 个、清单 1 份 */
   assert.equal(s.memfs.snapshot().filter((p) => p.startsWith(ASSETS + "/objects/")).length, 4);
   const lockDigest = out.ready.snapshot.lock.digest;
   assert.equal(s.memfs.existsSync(ASSETS + "/locks/" + lockDigest + ".json"), true);
-  assert.ok(s.memfs.existsSync(ASSETS + "/catalog/7.env"));
+  assert.ok(s.memfs.existsSync(ASSETS + "/catalog/7.json"));
   /* 广播恰一次（同一快照） */
   assert.equal(s.h.broadcasts.length, 1);
   assert.equal(s.h.broadcasts[0].activeThemeId, "snowtale");
@@ -215,7 +215,7 @@ test("T06 双窗口共享下载：取消其一另一成功，每摘要恰一次�
   const pixi = s.built.compressed.get("pixi@8.23.0");
   const pixiAsset = s.built.obj.packages.find((p) => p.id === "pixi").assetName;
   s.programCatalog(s.fx, s.built);
-  s.transport.push({ body: s.fx.sign(s.built.bytes) });   // 第二个窗口的 resolve 也要取清单（同序号幂等）
+  s.transport.push({ body: s.built.bytes });   // 第二个窗口的 resolve 也要取清单（同序号幂等）
   s.transport.push({ match: matchBuilt(s.built, "pixi@8.23.0"), drip: [pixi.subarray(0, 16), pixi.subarray(16)], declared: String(pixi.length) });   // 慢流：两窗共享同一飞行
   for (const key of SNOW_PKGS.slice(1)) s.transport.push({ match: matchBuilt(s.built, key), body: s.built.compressed.get(key) });
   const a = await s.prepare(s.wcA, { themeId: "snowtale", intent: "apply", expectedRevision: 1, lang: "zh", tokens: TOKENS });
@@ -327,8 +327,8 @@ test("T15 空间预检（§5.9）：可用空间不足 Σ(compressed+raw)+16 MiB
   const op = await s.waitTerminal(r.operationId);
   assert.equal(op.error, "no_space");
   assert.equal(op.tr, 0, "一字节都没传");
-  /* 清单取回即验签落盘是 §5 既定顺序（信封先于对象）；除此之外不建目录、不落对象、不进暂存 */
-  assert.ok(s.memfs.calls.filter((c) => c.op === "write" || c.op === "rename").every((c) => /\/catalog\/[0-9]+\.env(\.tmp-[0-9a-f]+)?$/.test(c.p)), "除清单信封外不落任何文件");
+  /* 清单取回即校验落盘是 §5 既定顺序（清单先于对象）；除此之外不建目录、不落对象、不进暂存 */
+  assert.ok(s.memfs.calls.filter((c) => c.op === "write" || c.op === "rename").every((c) => /\/catalog\/[0-9]+\.json(\.tmp-[0-9a-f]+)?$/.test(c.p)), "除清单外不落任何文件");
   assert.deepEqual(s.memfs.calls.filter((c) => c.op === "mkdir").map((c) => c.p), [ASSETS + "/catalog"]);
   assert.equal(s.store.get().doc.activeThemeId, "builtin.native", "原主题保持");
   /* 恰好够（文件系统按块计：向上取整到 4096 的整块）：预检放行，照常下载到首帧 */
@@ -423,7 +423,7 @@ test("T17 只改雪场景：Pixi 不重下；同 PID 提交后广播；设置保
   const built2 = s.fx.buildCatalog({ sequence: 8, versions: { snowtale: "1.0.1" } });
   assert.equal(built2.obj.packages.find((p) => p.id === "pixi").rawSha256,
     s.built.obj.packages.find((p) => p.id === "pixi").rawSha256, "pixi 字节不变");
-  s.transport.push({ body: s.fx.sign(built2.bytes) });
+  s.transport.push({ body: built2.bytes });
   const check = await s.h.request(s.wcA, { action: "theme-check", protocol: 1, themeId: "snowtale" });
   assert.equal(check.ok, true);
   assert.equal(check.latest.version, "1.0.1");
@@ -472,7 +472,7 @@ test("T18 引擎异常／首帧超时 → init_failed 原版本保持；提交�
   s = setup();
   await install(s, s.wcA);
   const built2 = s.fx.buildCatalog({ sequence: 8, versions: { snowtale: "1.0.1" } });
-  s.transport.push({ body: s.fx.sign(built2.bytes) });
+  s.transport.push({ body: built2.bytes });
   const check = await s.h.request(s.wcA, { action: "theme-check", protocol: 1, themeId: "snowtale" });
   assert.equal(check.ok, true);
   const rev = s.store.get().doc.revision;
@@ -595,7 +595,7 @@ test("同窗口单操作（busy）；不同窗口同主题并行先到先得", a
   const pixi = s.built.compressed.get("pixi@8.23.0");
   const pixiAsset = s.built.obj.packages.find((p) => p.id === "pixi").assetName;
   s.programCatalog(s.fx, s.built);
-  s.transport.push({ body: s.fx.sign(s.built.bytes) });   // B 的 resolve 取清单（幂等）
+  s.transport.push({ body: s.built.bytes });   // B 的 resolve 取清单（幂等）
   s.transport.push({ match: matchBuilt(s.built, "pixi@8.23.0"), drip: [pixi.subarray(0, 16), pixi.subarray(16)], declared: String(pixi.length) });
   for (const key of SNOW_PKGS.slice(1)) s.transport.push({ match: matchBuilt(s.built, key), body: s.built.compressed.get(key) });
   const a = await s.prepare(s.wcA, { themeId: "snowtale", intent: "apply", expectedRevision: 1, lang: "zh", tokens: TOKENS });
@@ -628,7 +628,7 @@ test("theme-ready 形状校验与引导脚本（隔离世界交付面）", async
   assert.deepEqual(trial.settings, SCHEMA_OBJ.defaults);
   assert.deepEqual(trial.runtime, { quality: "adaptive" });
   /* theme-load 的引导脚本（I5 定稿）：位置卫兵只由冷层 themeExec 前置（inject-theme-delivery.test.cjs 直证），
-   * 域拼装件不再自带一份；message 监听/信封校验/未知类型丢弃由包自装——
+   * 域拼装件不再自带一份；message 监听/消息校验/未知类型丢弃由包自装——
    * 脚本不含 addEventListener 与类型白名单；boot.post 单参投递；boot.instance 先于 activate 取真值；收尾返回 instance */
   const iso = s.wcA.isoCalls[s.wcA.isoCalls.length - 1];
   const code = iso.code;
@@ -653,7 +653,7 @@ test("P5 取消后另一窗口立刻重试：退避中的旧航班（最后等�
   const pixi = s.built.compressed.get("pixi@8.23.0");
   const pixiAsset = s.built.obj.packages.find((p) => p.id === "pixi").assetName;
   s.programCatalog(s.fx, s.built);
-  s.transport.push({ body: s.fx.sign(s.built.bytes) });   // 另一窗口 resolve 再取一次清单
+  s.transport.push({ body: s.built.bytes });   // 另一窗口 resolve 再取一次清单
   s.transport.push({ match: matchBuilt(s.built, "pixi@8.23.0"), reset: true });   // 首连被重置 → 航班进入退避
   for (const key of SNOW_PKGS) s.transport.push({ match: matchBuilt(s.built, key), body: s.built.compressed.get(key) });
   const a = await s.prepare(s.wcA, { themeId: "snowtale", intent: "apply", expectedRevision: 1, lang: "zh", tokens: TOKENS });
@@ -684,7 +684,7 @@ test("P5 旧航班落定只清自己：另起的新航班仍在表里，不被�
   const pixi = s.built.compressed.get("pixi@8.23.0");
   const pixiAsset = s.built.obj.packages.find((p) => p.id === "pixi").assetName;
   s.programCatalog(s.fx, s.built);
-  s.transport.push({ body: s.fx.sign(s.built.bytes) });
+  s.transport.push({ body: s.built.bytes });
   s.transport.push({ match: matchBuilt(s.built, "pixi@8.23.0"), reset: true });   // A 的首连被重置 → 旧航班进入 1 s 退避
   s.transport.push({ match: matchBuilt(s.built, "pixi@8.23.0"), drip: [pixi.subarray(0, 16)], pending: true, declared: String(pixi.length) });   // B 的新航班停在中途
   for (const key of SNOW_PKGS.slice(1)) s.transport.push({ match: matchBuilt(s.built, key), body: s.built.compressed.get(key) });

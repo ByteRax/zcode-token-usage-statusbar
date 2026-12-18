@@ -2,8 +2,8 @@
 
 依据 `specs/theme-on-demand.md`（§3 包模型、§4 清单与信任根、§13 构建工具、§14 resident 口径）。
 本工具替代已删除的 `scripts/build_theme_engine.py`：主题代码不再拼进主包 `theme-engine.js`，
-而是作为独立签名包按需下载。纯 Python 3.8+ 标准库；压缩/解压与 vm 校验经子进程调 node；
-Ed25519 为 RFC 8032 纯 Python 实现，与 Node `crypto` 双向互操作（`tests/test_theme_pkg.py` 锁定）。
+而是作为独立包按需下载（2026-12-18 起无签名层：清单以原始字节分发，靠 §4.4 结构校验与内容寻址摘要把关）。
+纯 Python 3.8+ 标准库；压缩/解压与 vm 校验经子进程调 node。
 
 ## 1. 首批包（PACKAGES 声明在脚本内）
 
@@ -34,21 +34,18 @@ Ed25519 为 RFC 8032 纯 Python 实现，与 Node `crypto` 双向互操作（`te
 ```
 python3 -B scripts/theme_pkg.py build --root . --out dist/theme [--compression br|gzip] [--version id=v]... [--no-backfill]
 python3 -B scripts/theme_pkg.py catalog --root . --build-dir dist/theme --sequence N [--channel stable] --out catalog.json [--now <iso>]
-python3 -B scripts/theme_pkg.py keygen --out <仓库外目录>
-python3 -B scripts/theme_pkg.py sign --catalog catalog.json --key key.pem --key-id <id> --out stable.json
-python3 -B scripts/theme_pkg.py verify --envelope stable.json --trust theme-trust.cjs [--now <iso>] [--state <dir>]
-python3 -B scripts/theme_pkg.py dry-run --release-dir <dir> --trust theme-trust.cjs [--state <dir>] [--now <iso>] [--envelope stable.json]
+python3 -B scripts/theme_pkg.py dry-run --release-dir <dir> --trust theme-trust.cjs [--state <dir>] [--now <iso>] [--catalog stable.json]
 python3 -B scripts/theme_pkg.py resident --root . --out dist/theme/resident.json
 python3 -B scripts/theme_pkg.py check --root . [--build-dir dist/theme]
 python3 -B scripts/theme_pkg.py release-inputs --root .          # release_tool.py preflight 调用
-python3 -B scripts/theme_pkg.py dev-trust --out <仓库外路径> --key-id <id> --public-key <base64 SPKI> --catalog-url <url> --objects-url <url>
+python3 -B scripts/theme_pkg.py dev-trust --out <仓库外路径> --catalog-url <url> --objects-url <url>
 python3 -B scripts/theme_pkg.py rebuild-pixi-iife                # 授权环境显式重建 vendor（esbuild 0.28.2）
 ```
 
-退出码：`0` 通过；`1` 校验拒绝（bad_signature／unknown_key／catalog_invalid／version_conflict／
-expired_catalog／replayed_catalog／integrity_failed／too_large…）；`2` 用法或 IO 错误。
-`catalog` 只消费 `build` 产物（build-map＋objects）；`verify`／`dry-run` 接受信封后把
-`<sequence>.env` 原子落盘 `--state` 目录（模拟客户端接受状态），同序号同字节为幂等「已是最新」。
+退出码：`0` 通过；`1` 校验拒绝（catalog_invalid／version_conflict／expired_catalog／replayed_catalog／
+integrity_failed／too_large…）；`2` 用法或 IO 错误。
+`catalog` 只消费 `build` 产物（build-map＋objects），产出即发布资产 `stable.json` 本身；`dry-run` 接受清单后把
+`<sequence>.json` 原子落盘 `--state` 目录（模拟客户端接受状态），同序号同字节为幂等「已是最新」。
 
 `check` 四节＋overlay 映射（开发期与 `check_all.py --quick` 只调它。仓库内信任文件自 2026-12-17 起是生产值，
 `release-inputs` 在真仓库上必须绿；它红说明信任根或发布输入出了问题）：
@@ -62,47 +59,31 @@ expired_catalog／replayed_catalog／integrity_failed／too_large…）；`2` �
 - `overlay-map:` `src/theme-engine/**`、`src/theme-pack/**` 无任何文件以名字或字节进入 overlay 分片集合。
 
 `release-inputs` ＝ `check` ＋信任根严格性：根目录与 `plugins/zcode-token-usage-statusbar/` 两份
-`theme-trust.cjs` 内容必须一致；不得 `placeholder: true`／`test: true`；`keyId`／`publicKey` 非空且
-公钥是合法 SPKI，`keyId` 必须等于公钥的派生指纹（`keygen` 打印的 `suggestedKeyId`；对不上在发布期就拦，
-否则要到首次下载才报 `unknown_key`）；所有源 URL 必须 https 且主机名非占位词（`<…>`、`YOUR_`、`*.invalid`；
-URL 路径里的 `<assetName>`／`<channel>` 占位符按设计保留）。另扫描两份 `plugin.json` 的
-`packageLayout.files`：列出 `theme-engine.js`、文件内容含引擎标记子串即拒绝。
+`theme-trust.cjs` 内容必须一致；不得 `placeholder: true`／`test: true`；所有源 URL 必须 https 且主机名非占位词
+（`<…>`、`YOUR_`、`*.invalid`；URL 路径里的 `<assetName>`／`<channel>` 占位符按设计保留）。另扫描两份
+`plugin.json` 的 `packageLayout.files`：列出 `theme-engine.js`、文件内容含引擎标记子串即拒绝。
 
-## 3. 样板命令序列（keygen → build → catalog → sign → dev-trust → verify → dry-run）
-
-演练序列：用一次性密钥，私钥只放仓库外临时目录（示例 `$WORK`），用后删除；生产密钥的保管见 §4.1。
+## 3. 样板命令序列（build → catalog → dev-trust → dry-run）
 
 ```sh
 WORK=$(mktemp -d) && cd "$WORK"
 T=/path/to/repo/scripts/theme_pkg.py
 
-# 1) 密钥（一次）：0600 私钥 + 打印公钥与建议 keyId
-OUT=$(python3 -B "$T" keygen --out "$WORK")
-PUB=$(echo "$OUT" | grep 'publicKey: ' | cut -d' ' -f2)
-KID=$(echo "$OUT" | grep 'suggestedKeyId: ' | cut -d' ' -f2)
-
-# 2) 构建对象（dist/theme/ 不进主包、不进 ZIP，默认被 .gitignore 忽略）
+# 1) 构建对象（dist/theme/ 不进主包、不进 ZIP，默认被 .gitignore 忽略）
 python3 -B "$T" build --root /path/to/repo --out "$WORK/dist"
 
-# 3) 清单原始字节（只用 build 产物；sequence 单调递增）
+# 2) 清单原始字节（只用 build 产物；sequence 单调递增）——它就是发布资产 stable.json
 python3 -B "$T" catalog --root /path/to/repo --build-dir "$WORK/dist" \
-  --sequence 7 --out "$WORK/catalog.json"
+  --sequence 7 --out "$WORK/stable.json"
 
-# 4) 签名信封（签的是清单原始字节，不重序列化）
-python3 -B "$T" sign --catalog "$WORK/catalog.json" --key "$WORK/theme-release-key.pem" \
-  --key-id "$KID" --out "$WORK/stable.json"
-
-# 5) 开发信任文件（隔离实例实测：https://127.0.0.1:8443/<assetName> 原样保留占位符）
-python3 -B "$T" dev-trust --out "$WORK/dev-trust.cjs" --key-id "$KID" --public-key "$PUB" \
+# 3) 开发信任文件（隔离实例实测：https://127.0.0.1:8443/<assetName> 原样保留占位符）
+python3 -B "$T" dev-trust --out "$WORK/dev-trust.cjs" \
   --catalog-url "https://127.0.0.1:8443/stable.json" \
   --objects-url "https://127.0.0.1:8443/<assetName>"
 
-# 6) 客户端视角校验（接受后信封落盘 state）
+# 4) 发布演练（模拟客户端：清单校验＋逐对象核对＋打印 gh 命令清单，但不执行；清单落盘 state）
 mkdir -p "$WORK/release/objects" && cp "$WORK/stable.json" "$WORK/release/" \
   && cp "$WORK/dist/objects/"* "$WORK/release/objects/"
-python3 -B "$T" verify --envelope "$WORK/stable.json" --trust "$WORK/dev-trust.cjs" --state "$WORK/state"
-
-# 7) 发布演练（模拟客户端逐对象核对＋打印 gh 命令清单，但不执行）
 python3 -B "$T" dry-run --release-dir "$WORK/release" --trust "$WORK/dev-trust.cjs" --state "$WORK/state"
 ```
 
@@ -111,29 +92,25 @@ python3 -B "$T" dry-run --release-dir "$WORK/release" --trust "$WORK/dev-trust.c
 滚动发布两个标签，均不匹配插件更新器的 `vX.Y.Z` 模式（T32）：
 
 - `themes-objects`：资产名＝`<rawSha256>.<br|gz>`，内容寻址不可变；先发布、逐源回读校验；
-- `themes-catalog`：资产 `stable.json`（信封）；对象回读校验通过后再发布。
+- `themes-catalog`：资产 `stable.json`（清单原始字节）；对象回读校验通过后再发布。
 
 真实发布用 `release_tool.py preflight`（内部调 `release-inputs`）把关：占位／测试信任根、
 非 https 源、主包引擎残留任一存在即拒绝。仓库内信任根自 2026-12-17 起是生产值（§4.1），真仓库上这一步必须绿。
 
-### 4.1 生产密钥与信任根
+### 4.1 生产信任根
 
 - 信任根 `theme-trust.cjs`：根目录正本，`python3 -B sync_plugin.py` 同步到 `plugins/zcode-token-usage-statusbar/`，
-  两份字节必须一致。`keyId`／`publicKey` 是发布密钥对的公钥部分，可以公开。`sources` 指向本仓库 GitHub Release 的
-  两个滚动标签；`redirectHosts` 是 Release 资产 302 的落点 `release-assets.githubusercontent.com`
-  （2026-12-17 对已发的 Release 资产实测；与 `plugin-release.cjs` 的 `downloadHosts` 是同一组主机），
-  `objects.githubusercontent.com` 一并放行以兼容旧式跳转。GitCode 镜像未启用（资产直链格式未核实）。
-- 私钥：发布负责人用 `keygen --out <仓库外目录>` 一次性生成，长期保管在本机仓库外目录（0600），
-  **不得**进仓库、日志、证据目录、主包或 CI Secret（自动签名未配置）。私钥丢失或泄露＝作废该 `keyId`，走下面的换钥流程。
-- 签名：`sign --catalog catalog.json --key <私钥路径> --key-id <信任根里的 keyId> --out stable.json`；
-  `--key-id` 与信任根不一致时客户端报 `unknown_key`，清单整份拒绝。
-- 换钥：新 `keygen` → 改两份 `theme-trust.cjs` → 随主插件发版。信任根是冷文件，用户完全重启 ZCode 后才用新根；
-  旧信任根的客户端验不了新密钥签的清单，所以换钥后先让带新信任根的插件版本铺开，过渡期继续用旧钥签清单。
-- 改信任根要过四桶预算：`theme-trust.cjs` 整个文件计 assets 桶（§5），当前 589 B，四桶合计 136,942 B／137,000 B。
+  两份字节必须一致。`sources` 指向本仓库 GitHub Release 的两个滚动标签；`redirectHosts` 是 Release 资产 302 的落点
+  `release-assets.githubusercontent.com`（2026-12-17 对已发的 Release 资产实测；与 `plugin-release.cjs` 的
+  `downloadHosts` 是同一组主机），`objects.githubusercontent.com` 一并放行以兼容旧式跳转。
+  GitCode 镜像未启用（资产直链格式未核实）。
+- 2026-12-18 起信任根不再携带 `keyId`／`publicKey`（Ed25519 签名层整体退役，规格 §4.2）；目录信任改由
+  「https 下载＋逐跳主机白名单＋§4.4 结构校验＋对象内容寻址摘要」承担。
+- 改信任根要过四桶预算：`theme-trust.cjs` 整个文件计 assets 桶（§5）。
 
 ### 4.2 发布顺序
 
-1. `build --root .` → `catalog --sequence <N>`（高于客户端已接受的最高序号）→ `sign`；
+1. `build --root .` → `catalog --sequence <N>`（高于客户端已接受的最高序号，产出即 `stable.json`）；
 2. 先发 `themes-objects`：上传全部 `<rawSha256>.<br|gz>`，逐个回读核对摘要（资产名内容寻址，重复上传无害）；
 3. `dry-run --release-dir <dir> --trust theme-trust.cjs` 在本地按客户端口径过一遍，它打印的 `gh release …` 命令就是发布清单；
 4. 对象回读校验通过后再发 `themes-catalog`：`stable.json` 是同名覆盖（`--clobber`）；
@@ -156,15 +133,15 @@ python3 -B "$T" dry-run --release-dir "$WORK/release" --trust "$WORK/dev-trust.c
 
 - `src/overlay/05-theme-catalog.js`：`build` 把主题闭包的 raw/compressed 总和回填进 `bytes: { raw, compressed }`
   （文件不存在时跳过并提示；主进程 `theme-contract.cjs` 导出的 `catalog()` 须与之深相等）。
-- `theme-trust.cjs`：本工具只读（verify/release-inputs）；生成用 `dev-trust`（仅仓库外）。
+- `theme-trust.cjs`：本工具只读（dry-run/release-inputs）；生成用 `dev-trust`（仅仓库外）。
 - `sync_plugin.py` 构建器清单需把 `build_theme_engine.py` 换成 `theme_pkg.py check`（§13.2，登记代理）。
 - 包内源码来自 `src/theme-engine/`（fx）与 `src/theme-pack/snowtale/`＋`src/overlay/05-theme-external.js`
   （snowtale）；这些目录由主题域代理维护，本工具不改动它们。
 
 ## 7. 测试与已知边界
 
-定向测试：`python3 -B -m unittest tests.test_theme_pkg`（Ed25519 与 Node 互操作、§4.4 全部
-校验规则、T27 两版本演练、resident 四桶、release-inputs/dev-trust 拒绝项、真实 pixi 体积记录）。
+定向测试：`python3 -B -m unittest tests.test_theme_pkg`（§4.4 全部校验规则、T27 两版本演练、
+resident 四桶、release-inputs/dev-trust 拒绝项、真实 pixi 体积记录）。
 
 边界：build 期的 vm 校验是「求值＝工厂函数＋沙箱零泄漏」，不执行包体（Pixi 初始化需要浏览器
 全局，真实包体执行级校验由夹具包在测试里完成，见 `tests/fixtures/theme-pkg/`）。

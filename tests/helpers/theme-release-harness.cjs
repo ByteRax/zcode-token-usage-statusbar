@@ -2,7 +2,7 @@
 "use strict";
 /* 工具产出 ⇄ 真域 对拍桩（tests/test_theme_pkg.py 调用）：
  *   node theme-release-harness.cjs --release <发布件目录：stable.json＋objects/> --trust <dev-trust.cjs> --work <空目录> [--python <解释器>]
- * 把 scripts/theme_pkg.py 一条龙（build → catalog → sign）产出的发布件，经假 transport（按文件字节应答）喂给
+ * 把 scripts/theme_pkg.py 一条龙（build → catalog）产出的发布件，经假 transport（按文件字节应答）喂给
  * 根目录的真 domain-theme.cjs（与运行目录同一份字节）＋真存储（theme-store.cjs＋Python worker）＋真文件系统：
  * theme-check → 首装 → theme-apply（设置按工具产出的结构描述包校验）。打印一行 JSON；任何一步不符 ok=false 并以 1 退出。
  * 2026-12-17 真机缺陷回归：打包工具与域对「结构描述包」的格式口径曾各说各话（工具出 iife-factory，

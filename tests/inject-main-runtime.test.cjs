@@ -2989,7 +2989,7 @@ test("[theme] 按需交付：能力标记 protocol 2／hostApi 1／channel 真�
   assert.deepEqual(w.wc.stateFrames[w.wc.stateFrames.length - 1].themeEngine, { protocol: 2, hostApi: 1, channel: false },
     "夹具缺省信任根是未配置态：能力标记下发但 channel=false（specs §8.6）");
   /* 信任文件就绪（形状完整、非占位非 test）：channel 翻真。 */
-  const trusting = harness(t, { themeTrustModule: { schema: 1, channel: "stable", keyId: "k", publicKey: "cHVi",
+  const trusting = harness(t, { themeTrustModule: { schema: 1, channel: "stable",
     sources: [{ id: "github", redirectHosts: ["objects.githubusercontent.com"],
       catalog: "https://github.com/example/raxbox-themes/releases/download/themes-catalog/<channel>.json",
       objects: "https://github.com/example/raxbox-themes/releases/download/themes-objects/<assetName>" }], test: false } });
@@ -3000,7 +3000,7 @@ test("[theme] 按需交付：能力标记 protocol 2／hostApi 1／channel 真�
     "信任文件就绪：channel=true");
   /* 形状齐全但带占位／test 标记的信任根：一律按通道未配置处理（specs §4.3）。上面两条分别只钉了「形状残缺的占位根」
    * 与「生产根」，判定条件被删掉时都不会红（2026-12-17 PR #976 变异复核）。 */
-  const shaped = { schema: 1, channel: "stable", keyId: "key-0000000000000000", publicKey: "cHVi", test: false,
+  const shaped = { schema: 1, channel: "stable", test: false,
     sources: [{ id: "github", redirectHosts: ["objects.githubusercontent.com"],
       catalog: "https://github.com/example/raxbox-themes/releases/download/themes-catalog/<channel>.json",
       objects: "https://github.com/example/raxbox-themes/releases/download/themes-objects/<assetName>" }] };
