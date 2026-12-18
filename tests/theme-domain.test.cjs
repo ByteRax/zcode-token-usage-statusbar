@@ -7,7 +7,7 @@ const { createTimers, createMemFs, createTransport, createCatalogFixture, create
   makeWindow, loadThemeDomain, clone, realTokensPayload, tokenNodes, schemaPackage, SCHEMA_OBJ } = require("./helpers/theme-fixtures.cjs");
 
 const ASSETS = "/fixture/home/raxbox-theme/assets";
-const SNOW_PKGS = ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.0", "snowtale.schema@1.0.0"];
+const SNOW_PKGS = ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.1", "snowtale.schema@1.0.0"];
 const TOKENS = { scene: { "s-bg": "#fff" }, color: {} };
 
 function setup({ deps = {}, fail } = {}) {

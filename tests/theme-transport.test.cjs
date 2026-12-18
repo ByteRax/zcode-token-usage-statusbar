@@ -11,7 +11,7 @@ const tls = require("./helpers/market-tls-fixture.cjs");
 const { createCatalogFixture, loadThemeDomain, makeWindow, createFakeStore, trialEvent } = require("./helpers/theme-fixtures.cjs");
 
 const TOKENS = { scene: { "s-bg": "#fff" }, color: { "c-text": "#111" } };
-const SNOW_PKGS = ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.0", "snowtale.schema@1.0.0"];
+const SNOW_PKGS = ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.1", "snowtale.schema@1.0.0"];
 /* 用例的信任包装：只把回环自签证书加进信任材料（夹具证书没有 127.0.0.1 的 SAN，主机名校验在包装里放行）。 */
 const trusted = { request(o, cb) { return https.request(Object.assign({}, o, { ca: tls.cert, checkServerIdentity: () => undefined }), cb); } };
 

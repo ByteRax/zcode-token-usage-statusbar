@@ -53,7 +53,7 @@ test("校验通过的清单被接受：按序号原子落盘，theme-check 给�
   const reply = await s.h.request(s.wc, { action: "theme-check", protocol: 1, themeId: "snowtale" });
   assert.equal(reply.ok, true, "全部校验通过");
   assert.equal(reply.current, null, "未安装无 current");
-  assert.equal(reply.latest.version, "1.0.0");
+  assert.equal(reply.latest.version, "1.0.1");
   assert.equal(JSON.parse(s.memfs.readFileSync(CATALOG_FILE, "utf8")).schema, 1, "清单原始字节已落盘");
   assert.deepEqual(s.memfs.readdirSync("/fixture/home/raxbox-theme/assets/catalog"), ["7.json"]);
 });
@@ -84,7 +84,7 @@ test("过期边界：now 等于 expiresAt 的那一秒清单仍有效，下一�
   const same = at(Date.parse("2026-12-17T12:00:05.000Z"));
   const fresh = await same.h.request(same.wc, { action: "theme-check", protocol: 1, themeId: "snowtale" });
   assert.equal(fresh.ok, true, "相等那一秒未过期");
-  assert.equal(fresh.latest.version, "1.0.0");
+  assert.equal(fresh.latest.version, "1.0.1");
   const next = at(Date.parse("2026-12-17T12:00:06.000Z"));
   const reply = await next.h.request(next.wc, { action: "theme-check", protocol: 1, themeId: "snowtale" });
   assert.equal(reply.ok, false);
@@ -106,7 +106,7 @@ test("过期清单落盘后不再被采信：更新意图 → expired_catalog，
   /* 2026-12-17 PR #976 审查：过期清单照常落盘（设计如此），但更新意图与 theme-list 此前不复查有效期——缓存清单
    * 过期后仍能从它装新版本。规格 §5：过期只拦新安装（更新也是新安装），已验证锁离线运行不受影响。 */
   const s = setup();
-  for (const key of ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.0", "snowtale.schema@1.0.0"]) {
+  for (const key of ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.1", "snowtale.schema@1.0.0"]) {
     const asset = s.built.obj.packages.find((p) => p.id + "@" + p.version === key).assetName;
     s.transport.push({ match: (url) => url.endsWith(asset), body: s.built.compressed.get(key) });
   }
@@ -121,7 +121,7 @@ test("过期清单落盘后不再被采信：更新意图 → expired_catalog，
   const installed = s.store.get().doc;
   assert.equal(installed.activeThemeId, "snowtale");
   /* 更高序号、带新版本、但已过期的清单经 theme-check 取回：expired_catalog；清单落盘成为缓存顶层 */
-  const stale = s.fx.buildCatalog({ sequence: 8, versions: { snowtale: "1.0.1" }, expiresAt: "2020-01-01T00:00:00Z", issuedAt: "2019-12-01T00:00:00Z" });
+  const stale = s.fx.buildCatalog({ sequence: 8, versions: { snowtale: "1.0.2" }, expiresAt: "2020-01-01T00:00:00Z", issuedAt: "2019-12-01T00:00:00Z" });
   s.transport.push({ body: stale.bytes });
   const check = await s.h.request(s.wc, { action: "theme-check", protocol: 1, themeId: "snowtale" });
   assert.equal(check.ok, false);
@@ -138,7 +138,7 @@ test("过期清单落盘后不再被采信：更新意图 → expired_catalog，
   assert.equal(up.ok, true, JSON.stringify(up));
   assert.equal((await s.waitTerminal(up.operationId)).error, "expired_catalog");
   assert.equal(objectCalls(s.transport), before, "不从过期清单下载");
-  assert.equal(s.store.get().doc.lock.version, "1.0.0", "活动锁不变");
+  assert.equal(s.store.get().doc.lock.version, "1.0.1", "活动锁不变");
   const load = await s.h.request(s.wc, { action: "theme-load", protocol: 1, themeId: "snowtale", lang: "zh", tokens: shape });
   assert.equal(load.ok, true, JSON.stringify(load), "已验证锁离线运行不受影响");
 });
@@ -166,7 +166,7 @@ test("回放：同序号同内容幂等；同序号不同内容、更低序号 �
 
 test("依赖环 → catalog_invalid（T14）", async () => {
   const s = setup({ catalogOpts: { mutate: (o) => {
-    o.packages.find((p) => p.id === "fx").deps = ["pixi@8.23.0", "snowtale@1.0.0"];
+    o.packages.find((p) => p.id === "fx").deps = ["pixi@8.23.0", "snowtale@1.0.1"];
   } } });
   const reply = await s.h.request(s.wc, { action: "theme-check", protocol: 1, themeId: "snowtale" });
   assert.equal(reply.ok, false);

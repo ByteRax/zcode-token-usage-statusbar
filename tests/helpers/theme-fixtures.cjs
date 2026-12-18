@@ -395,7 +395,7 @@ function createCatalogFixture({ now = Date.now(), catalogHost = "catalog.test.ex
   }
   /* 构建清单原始字节；opts.mutate(obj) 在序列化前改写（做坏清单用）；opts.rawText(id, version) 改写包体原文 */
   function buildCatalog(opts = {}) {
-    const sv = (opts.versions && opts.versions.snowtale) || "1.0.0";
+    const sv = (opts.versions && opts.versions.snowtale) || "1.0.1";
     const ids = [["pixi", "8.23.0"], ["fx", "1.0.0"], ["snowtale", sv], ["snowtale.schema", "1.0.0"], ["fixture.rain", "1.0.0"]];
     const raw = new Map(), compressed = new Map(), packages = [];
     for (const [id, version] of ids) {
@@ -460,7 +460,7 @@ function loadThemeDomain({ deps = {}, services = {} } = {}) {
   /* 真契约（canonicalJson/lockDigest/validateLock/validateSchemaAsset 与生产同源）＋夹具扩展目录 */
   const fakeContract = Object.assign(require("../../theme-contract.cjs").zuThemeContract(), { catalog: () => [
     { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "雪", en: "Snow" }, hostApi: 1, version: "1.0.0",
-      packages: ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.0", "snowtale.schema@1.0.0"], bytes: { raw: 0, compressed: 0 } },
+      packages: ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.1", "snowtale.schema@1.0.0"], bytes: { raw: 0, compressed: 0 } },
     { id: "fixture.rain", name: { zh: "夹具雨", en: "Fixture Rain" }, blurb: { zh: "雨", en: "Rain" }, hostApi: 1, version: "1.0.0",
       packages: ["pixi@8.23.0", "fx@1.0.0", "fixture.rain@1.0.0"], bytes: { raw: 0, compressed: 0 } }] });
   const baseDeps = {

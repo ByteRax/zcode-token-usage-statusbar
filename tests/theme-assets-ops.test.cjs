@@ -7,7 +7,7 @@ const vm = require("node:vm");
 const { createTimers, createMemFs, createTransport, createCatalogFixture, createFakeStore,
   makeWindow, loadThemeDomain, trialEvent, progressEvents, clone, SCHEMA_OBJ } = require("./helpers/theme-fixtures.cjs");
 
-const SNOW_PKGS = ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.0", "snowtale.schema@1.0.0"];
+const SNOW_PKGS = ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.1", "snowtale.schema@1.0.0"];
 const RAIN_PKGS = ["pixi@8.23.0", "fx@1.0.0", "fixture.rain@1.0.0"];
 const ASSETS = "/fixture/home/raxbox-theme/assets";
 const TOKENS = { scene: { "s-bg": "#fff" }, color: { "c-text": "#111" } };
@@ -419,16 +419,16 @@ test("T17 只改雪场景：Pixi 不重下；同 PID 提交后广播；设置保
     candidate: { activeThemeId: "builtin.native", runtime: { quality: "adaptive" },
       settings: { snowtale: { scope: "window", density: 500, flakeSize: 1.2, buddyPuppy: 2, accumulation: false } } } });
   const rev3 = s.store.get().doc.revision;
-  /* 新清单：seq 8，snowtale@1.0.1（pixi/fx/schema 字节不变） */
-  const built2 = s.fx.buildCatalog({ sequence: 8, versions: { snowtale: "1.0.1" } });
+  /* 新清单：seq 8，snowtale@1.0.2（pixi/fx/schema 字节不变） */
+  const built2 = s.fx.buildCatalog({ sequence: 8, versions: { snowtale: "1.0.2" } });
   assert.equal(built2.obj.packages.find((p) => p.id === "pixi").rawSha256,
     s.built.obj.packages.find((p) => p.id === "pixi").rawSha256, "pixi 字节不变");
   s.transport.push({ body: built2.bytes });
   const check = await s.h.request(s.wcA, { action: "theme-check", protocol: 1, themeId: "snowtale" });
   assert.equal(check.ok, true);
-  assert.equal(check.latest.version, "1.0.1");
+  assert.equal(check.latest.version, "1.0.2");
   const callsBefore = objectCalls(s.transport).length;
-  s.transport.push({ match: matchBuilt(built2, "snowtale@1.0.1"), body: built2.compressed.get("snowtale@1.0.1") });
+  s.transport.push({ match: matchBuilt(built2, "snowtale@1.0.2"), body: built2.compressed.get("snowtale@1.0.2") });
   const reply = await s.prepare(s.wcA, { themeId: "snowtale", intent: "update", expectedRevision: rev3, lang: "zh", tokens: TOKENS });
   assert.equal(reply.ok, true);
   const trial = await s.untilTrial(s.wcA);
@@ -436,17 +436,17 @@ test("T17 只改雪场景：Pixi 不重下；同 PID 提交后广播；设置保
   assert.equal(ready.ok, true, JSON.stringify(ready));
   await s.waitTerminal(reply.operationId);
   const newCalls = objectCalls(s.transport).slice(callsBefore);
-  assert.equal(newCalls.length, 1, "只下载 snowtale@1.0.1");
+  assert.equal(newCalls.length, 1, "只下载 snowtale@1.0.2");
   const doc = s.store.get().doc;
-  assert.equal(doc.lock.version, "1.0.1");
+  assert.equal(doc.lock.version, "1.0.2");
   assert.deepEqual(doc.settings.snowtale, { scope: "window", density: 500, flakeSize: 1.2, buddyPuppy: 2, accumulation: false }, "设置保留");
   assert.equal(doc.revision, rev3 + 1);
   assert.ok(s.h.broadcasts.length >= 1, "提交后广播");
-  /* 同 PID 热换：活动主题 theme-load 交付 1.0.1 引导脚本 */
+  /* 同 PID 热换：活动主题 theme-load 交付 1.0.2 引导脚本 */
   const load = await s.h.request(s.wcA, { action: "theme-load", protocol: 1, themeId: "snowtale", lang: "zh", tokens: TOKENS });
   assert.equal(load.ok, true);
-  assert.equal(load.version, "1.0.1");
-  assert.ok(s.wcA.isoCalls[s.wcA.isoCalls.length - 1].code.includes("__snowtaleVersion = \"1.0.1\""));
+  assert.equal(load.version, "1.0.2");
+  assert.ok(s.wcA.isoCalls[s.wcA.isoCalls.length - 1].code.includes("__snowtaleVersion = \"1.0.2\""));
 });
 
 test("T18 引擎异常／首帧超时 → init_failed 原版本保持；提交后可条件回滚", async () => {
@@ -471,24 +471,24 @@ test("T18 引擎异常／首帧超时 → init_failed 原版本保持；提交�
   /* 两版提交后回滚 */
   s = setup();
   await install(s, s.wcA);
-  const built2 = s.fx.buildCatalog({ sequence: 8, versions: { snowtale: "1.0.1" } });
+  const built2 = s.fx.buildCatalog({ sequence: 8, versions: { snowtale: "1.0.2" } });
   s.transport.push({ body: built2.bytes });
   const check = await s.h.request(s.wcA, { action: "theme-check", protocol: 1, themeId: "snowtale" });
   assert.equal(check.ok, true);
   const rev = s.store.get().doc.revision;
-  s.transport.push({ match: matchBuilt(built2, "snowtale@1.0.1"), body: built2.compressed.get("snowtale@1.0.1") });
+  s.transport.push({ match: matchBuilt(built2, "snowtale@1.0.2"), body: built2.compressed.get("snowtale@1.0.2") });
   const r3 = await s.prepare(s.wcA, { themeId: "snowtale", intent: "update", expectedRevision: rev, lang: "zh", tokens: TOKENS });
   const trial3 = await s.untilTrial(s.wcA);
   const ready3 = await s.h.request(s.wcA, { action: "theme-ready", protocol: 1, operationId: r3.operationId, token: trial3.token });
   assert.equal(ready3.ok, true);
   await s.waitTerminal(r3.operationId);
   const before = s.store.get().doc;
-  assert.equal(before.lock.version, "1.0.1");
-  assert.equal(before.previous.version, "1.0.0");
+  assert.equal(before.lock.version, "1.0.2");
+  assert.equal(before.previous.version, "1.0.1");
   const rb = await s.h.request(s.wcA, { action: "theme-rollback", protocol: 1, expectedRevision: before.revision });
   assert.equal(rb.ok, true, JSON.stringify(rb));
-  assert.equal(rb.snapshot.lock.version, "1.0.0", "回到上一版本");
-  assert.equal(s.store.get().doc.previous.version, "1.0.1");
+  assert.equal(rb.snapshot.lock.version, "1.0.1", "回到上一版本");
+  assert.equal(s.store.get().doc.previous.version, "1.0.2");
 });
 
 test("T19 夹具主题共享 Pixi：删一方不破坏另一方；窗口载入记账只对活动锁有效（文档换锁即清账）", async () => {

@@ -413,7 +413,7 @@ class TestBuildCommand(unittest.TestCase):
                          {"snowtale", "snowtale.schema", "theme:snowtale",
                           "frostrink", "frostrink.schema", "theme:frostrink", "fixture.rain"})
         self.assertEqual(bmap["themes"], [])
-        self.assertIn("SKIP snowtale@1.0.0", out + err)
+        self.assertIn("SKIP snowtale@1.0.1", out + err)
         self.assertEqual(len(list((cer.dist / "objects").iterdir())), 2, "被跳过的包不落对象文件")
 
     def test_build_map_deterministic_across_runs_and_dirs(self):
@@ -502,14 +502,14 @@ class TestBuildCommand(unittest.TestCase):
 
     def test_fakeroot_version_override(self):
         cer = _Ceremony(self.mod, self.td.name)
-        out, _ = cer.build(extra=("--version", "snowtale=1.0.1"))
+        out, _ = cer.build(extra=("--version", "snowtale=1.0.2"))
         bmap = json.loads((cer.dist / "build-map.json").read_text(encoding="utf-8"))
         snow = [p for p in bmap["packages"] if p["id"] == "snowtale"][0]
-        self.assertEqual(snow["version"], "1.0.1")
-        self.assertEqual(bmap["themes"][0]["version"], "1.0.1")
-        self.assertEqual(bmap["themes"][0]["entry"], "snowtale@1.0.1")
-        self.assertIn("snowtale@1.0.1", bmap["themes"][0]["packages"])
-        self.assertIn("snowtale@1.0.1 raw=", out)
+        self.assertEqual(snow["version"], "1.0.2")
+        self.assertEqual(bmap["themes"][0]["version"], "1.0.2")
+        self.assertEqual(bmap["themes"][0]["entry"], "snowtale@1.0.2")
+        self.assertIn("snowtale@1.0.2", bmap["themes"][0]["packages"])
+        self.assertIn("snowtale@1.0.2 raw=", out)
 
     def test_version_override_stamps_the_entry(self):
         """--version 前移后入口包自报新版本、且只接受新版本的 boot：pkg.version 与
@@ -666,7 +666,7 @@ class TestCatalogVerify(unittest.TestCase):
         state = self.cer.state
         code, _ = self._verify(self.cat1, state=state)
         self.assertEqual(code, 0)
-        # snowtale@1.0.0 内容变了（伪造新摘要），序号更高 → version_conflict
+        # snowtale@1.0.1 内容变了（伪造新摘要），序号更高 → version_conflict
         cat = json.loads(self.cat1.read_text(encoding="utf-8"))
         for p in cat["packages"]:
             if p["id"] == "snowtale":
@@ -905,7 +905,7 @@ class TestTwoVersionDrill(unittest.TestCase):
         _write_lf(shapes, shapes.read_text(encoding="utf-8").replace(
             '["flake", "drift", "snowman"]', '["flake", "drift", "snowman", "icicle"]'))
         cer.dist = cer.td / "rel-dist-v2"
-        cer.build(extra=("--version", "snowtale=1.0.1"))
+        cer.build(extra=("--version", "snowtale=1.0.2"))
         cat2 = cer.catalog(2, now=NOW_V2)
         cer.assemble_release(cat2)
         code, out, err = cer.dry_run(now=NOW_V2)
@@ -921,17 +921,17 @@ class TestTwoVersionDrill(unittest.TestCase):
         cat2_obj = json.loads(cat2.read_text(encoding="utf-8"))
         self.assertGreater(cat2_obj["sequence"], json.loads(cat1.read_text(encoding="utf-8"))["sequence"])
         theme2 = cat2_obj["themes"][0]
-        self.assertEqual(theme2["version"], "1.0.1")
-        self.assertEqual(theme2["entry"], "snowtale@1.0.1")
-        # 装载层证明：v2 入口自报 1.0.1、接受 1.0.1 的 boot、拒绝 1.0.0（演练不能止于清单校验：
+        self.assertEqual(theme2["version"], "1.0.2")
+        self.assertEqual(theme2["entry"], "snowtale@1.0.2")
+        # 装载层证明：v2 入口自报 1.0.2、接受 1.0.2 的 boot、拒绝 1.0.1（演练不能止于清单校验：
         # 写死旧版本的包在 v2 锁下会自拒，装上了也激活不了）
         snow_pkg = [p for p in self.mod.PACKAGES if p["id"] == "snowtale"][0]
-        v2 = Path(self.td.name) / "drill-snow-1.0.1.js"
-        v2.write_bytes(self.mod.assemble_package_bytes(cer.root, snow_pkg, "1.0.1")[0])
+        v2 = Path(self.td.name) / "drill-snow-1.0.2.js"
+        v2.write_bytes(self.mod.assemble_package_bytes(cer.root, snow_pkg, "1.0.2")[0])
         loaded = _load_pkg(v2, activate=True)
         self.assertTrue(loaded["ok"], loaded)
-        self.assertEqual(loaded["entry"]["activate"]["version"], "1.0.1")
-        stale = _load_pkg(v2, activate=True, boot_version="1.0.0")
+        self.assertEqual(loaded["entry"]["activate"]["version"], "1.0.2")
+        stale = _load_pkg(v2, activate=True, boot_version="1.0.1")
         self.assertFalse(stale["ok"], stale)
         self.assertIn("unknown theme", stale["error"])
         # state 里两个序号清单都在
