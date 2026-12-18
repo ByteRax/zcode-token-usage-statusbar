@@ -1,4 +1,4 @@
-/* Thin bridge into the Theme FX package (fx@1.0.0) and the in-pack GPU scene (42-scene).
+/* Thin bridge into the Theme FX package (fx@1.0.1) and the in-pack GPU scene (42-scene).
  * Zero raw colors, zero Pixi drawing code here; fails closed to Canvas2D. The renderer
  * dependencies arrive through the package loader (__raxRequire, bound in 90-entry); there
  * is no window.RaxThemeEngine / window.RaxPixi and no engine hot-swap listener — engine

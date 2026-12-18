@@ -65,19 +65,19 @@ __raxExports.X = X;
 | 包 | 版本 | deps | 内容 | 导出面 |
 |---|---|---|---|---|
 | `pixi` | `8.23.0` | 无 | `src/theme-engine/vendor/pixi.js/8.23.0/rax-pixi.iife.js` 原样（顶部加 MIT 许可注释）＋ 11 名导出 | `Application, Container, Sprite, Graphics, Texture, CanvasSource, Shader, RendererType, Rectangle, Mesh, Geometry` |
-| `fx` | `1.0.0` | `pixi@8.23.0` | `src/theme-engine/` 下 runtime／motion／integration／renderers／shaders 及 FX 入口 | `raxCreateThemeFxRuntime`、`raxCreateShaderLayer`、`raxCreateSurfaceRegistry` |
-| `snowtale` | `1.0.0` | `pixi@8.23.0`、`fx@1.0.0`、`snowtale.schema@1.0.0` | 雪场景引擎源＋原 overlay 雪专属分片＋场景宿主／设置界面／入口 | `pkg`（见 3.3） |
+| `fx` | `1.0.1` | `pixi@8.23.0` | `src/theme-engine/` 下 runtime／motion／integration／renderers／shaders 及 FX 入口 | `raxCreateThemeFxRuntime`、`raxCreateShaderLayer`、`raxCreateSurfaceRegistry` |
+| `snowtale` | `1.0.1` | `pixi@8.23.0`、`fx@1.0.1`、`snowtale.schema@1.0.0` | 雪场景引擎源＋原 overlay 雪专属分片＋场景宿主／设置界面／入口 | `pkg`（见 3.3） |
 | `snowtale.schema` | `1.0.0` | 无 | 由 `src/theme-pack/snowtale/01-config.js` 的 `zuSnowSettingsSpec()` 生成的纯数据 | `schema`（见 7.3） |
-| `fixture.rain`（仅测试） | `1.0.0` | `pixi@8.23.0`、`fx@1.0.0` | 夹具主题，用于共享依赖与并发用例 | `pkg` |
+| `fixture.rain`（仅测试） | `1.0.0` | `pixi@8.23.0`、`fx@1.0.1` | 夹具主题，用于共享依赖与并发用例 | `pkg` |
 
-主题 `snowtale`：`entry = "snowtale@1.0.0"`，`packages`＝其传递闭包。首批只有一个可下载主题。
+主题 `snowtale`：`entry = "snowtale@1.0.1"`，`packages`＝其传递闭包。首批只有一个可下载主题。
 
 ### 3.3 主题入口导出面
 
 ```js
 __raxExports.pkg = {
   hostApi: 1,                       // 与 Core 的桥协议主版本
-  id: "snowtale", version: "1.0.0",
+  id: "snowtale", version: "1.0.1",
   meta: {
     capabilities: { required: ["dom", "canvas2d"], optional: ["audio"] },
     channels: ["foreground", "interaction"],
@@ -115,8 +115,8 @@ SnowTale 包的源码序列＝`src/overlay/05-theme-external.js`（与 Core 共�
 ```json
 { "schema": 1, "channel": "stable", "sequence": 7,
   "issuedAt": "2026-12-17T00:00:00Z", "expiresAt": "2027-01-16T00:00:00Z",
-  "themes": [ { "id": "snowtale", "version": "1.0.0", "hostApi": 1, "entry": "snowtale@1.0.0",
-                "packages": ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.0", "snowtale.schema@1.0.0"],
+  "themes": [ { "id": "snowtale", "version": "1.0.1", "hostApi": 1, "entry": "snowtale@1.0.1",
+                "packages": ["pixi@8.23.0", "fx@1.0.1", "snowtale@1.0.1", "snowtale.schema@1.0.0"],
                 "name": { "zh": "...", "en": "..." }, "rawBytes": 0, "compressedBytes": 0 } ],
   "packages": [ { "id": "pixi", "version": "8.23.0", "hostApi": 1, "deps": [],
                   "format": "iife-factory", "compression": "br", "assetName": "<rawSha256>.br",
@@ -210,7 +210,7 @@ assets/catalog/<sequence>.json      已接受清单的原始字节
 ### 6.1 锁
 
 ```json
-{ "schema": 1, "themeId": "snowtale", "version": "1.0.0", "hostApi": 1,
+{ "schema": 1, "themeId": "snowtale", "version": "1.0.1", "hostApi": 1,
   "catalogSequence": 7, "catalogDigest": "<sha256 清单原始字节>",
   "packages": [ { "id": "pixi", "version": "8.23.0", "rawSha256": "...", "rawBytes": 0 } ],
   "digest": "<sha256(规范 JSON，不含 digest)>" }
@@ -340,7 +340,7 @@ resolve → download → verify → install → trial → commit → done
 var ZU_THEME_CATALOG = [
   { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" },
     blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" },
-    hostApi: 1, version: "1.0.0", packages: ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.0", "snowtale.schema@1.0.0"],
+    hostApi: 1, version: "1.0.1", packages: ["pixi@8.23.0", "fx@1.0.1", "snowtale@1.0.1", "snowtale.schema@1.0.0"],
     bytes: { raw: 0, compressed: 0 } } ];
 ```
 
