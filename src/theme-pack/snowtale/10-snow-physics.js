@@ -366,9 +366,10 @@ function zuSnowCreatePile(surface, maxDepth, binLimit) {
   function growCap(x, value) {
     if (!Number.isFinite(x) || x < x0 || x > x1 || !Number.isFinite(value) || value <= 0) return false;
     var idx = indexAt(x);
-    var capCeiling = Math.min(value, surfaceMaxDepth * 1.6) * cornerProfile[idx];
-    if (capCeiling <= capProfile[idx]) return false;
-    capProfile[idx] = capCeiling;
+    var capCeiling = surfaceMaxDepth * 1.6 * cornerProfile[idx];
+    var nextCap = Math.min(value, capCeiling);
+    if (nextCap <= capProfile[idx]) return false;
+    capProfile[idx] = nextCap;
     return true;
   }
   function importSegment(left, right, mass) {

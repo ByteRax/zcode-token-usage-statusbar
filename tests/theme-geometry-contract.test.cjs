@@ -107,6 +107,20 @@ test("S06 Composer height field stays continuous and is not split by the capsule
   const migrated = migrateSim.snapshot().piles[0];
   assert.ok(migrated.capProfile[0] < 1, "new left corner cap stays near zero after migration: " + migrated.capProfile[0]);
   assert.ok(migrated.heights[0] < 1, "new left corner height stays near zero after migration: " + migrated.heights[0]);
+  /* A grown mound inside the non-zero corner taper is capped by the target corner ceiling,
+   * not rescaled twice. */
+  const taperSim = ctx.zuSnowCreateSimulation({ width: 1200, height: 800, maxDepth: 24, rng, buddies: false, surfaces: [surfaceAt(200)] });
+  taperSim.configure({ density: "medium", flakeSize: 1, wind: 0, busy: false });
+  for (let i = 0; i < 200; i++) {
+    for (let k = 0; k < 5; k++) taperSim.spawn({ x: 240, y: 400, vx: 0, vy: 600, mass: 40, layer: 1, region: 0 });
+    taperSim.advance(1 / 60);
+  }
+  assert.equal(taperSim.setGeometry([surfaceAt(220)], { width: 1200, height: 800 }), true);
+  const tapered = taperSim.snapshot().piles[0];
+  const taperIdx = tapered.binEdges.findIndex(e => 240 >= e[0] && 240 < e[1]);
+  const taperCeiling = 24 * 1.6 * (0.5 - 0.5 * Math.cos(Math.PI * (tapered.binEdges[taperIdx][0] - 220) / 32));
+  assert.ok(Math.abs(tapered.capProfile[taperIdx] - taperCeiling) < 1e-6,
+    "migrated mound cap equals target corner ceiling (no double scale): " + tapered.capProfile[taperIdx] + " vs " + taperCeiling);
   /* Tiny radii share the same curve threshold as topCurveY (0.01). */
   const tiny = ctx.zuSnowCreatePile({ id: "tiny", epoch: 1, x0: 0, x1: 300, top: 560, baseY: 660, legal: true,
     role: "composer", radii: { tl: 1, tr: 1, br: 0, bl: 0 } }, 24, 200).snapshot();
