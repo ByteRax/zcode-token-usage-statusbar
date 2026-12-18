@@ -592,7 +592,8 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  for (const name of names) if (HEX.test(name) && !reach.has(name)) { try { fs.unlinkSync(oP(name)); } catch (e) {} }
  const hist = cats(), maxSeq = hist.length ? hist[hist.length - 1].sequence : 0;
  for (const s of hist) if (s.sequence < maxSeq && !seqs.has(s.sequence)) { try { fs.unlinkSync(eP(s.sequence)); } catch (e) {} }
- }
+ for (const name of ls("catalog")) if (/^[0-9]{1,9}\.env$/.test(name)) { try { fs.unlinkSync(path.join(assetsRoot, "catalog", name)); } catch (e) {} }   // 退役信封（v816 前的 <seq>.env）顺带回收
+}
  function bootScript(lock, cat, theme, lang, tokens, instance, nonce) {   // 位置卫兵由冷层 themeExec 统一前置
  const boot = { instance, nonce, themeId: lock.themeId, version: lock.version, lockDigest: lock.digest, lang: lang === "en" ? "en" : "zh", tokens };
  const L = ["(function(){", "var BOOT=" + JSON.stringify(boot) + ";", "var M=Object.create(null);",
