@@ -10,10 +10,10 @@
 | 包 | 版本 | deps | 源 | 导出面 |
 |---|---|---|---|---|
 | `pixi` | 8.23.0 | 无 | `src/theme-engine/vendor/pixi.js/8.23.0/rax-pixi.iife.js` 原样＋顶部 MIT 许可注释＋11 名导出 | Application, Container, Sprite, Graphics, Texture, CanvasSource, Shader, RendererType, Rectangle, Mesh, Geometry |
-| `fx` | 1.0.1 | pixi | `src/theme-engine/` 的 runtime→motion→integration→renderers（→shaders 若存在）层＋index.js（层序沿用原 LAYER_ORDER） | raxCreateThemeFxRuntime, raxCreateShaderLayer, raxCreateSurfaceRegistry |
-| `snowtale` | 1.0.1 | pixi, fx, snowtale.schema | `src/overlay/05-theme-external.js`（与 Core 共享的外部冲突探测）去注释前置＋`src/theme-pack/snowtale/*.js` 按文件名序（含宿主几何网关 `05a-host-gate.js`，只属于包） | pkg（§3.3） |
+| `fx` | 1.1.0 | pixi | `src/theme-engine/` 的 runtime→motion→integration→renderers（→shaders 若存在）层＋index.js（层序沿用原 LAYER_ORDER） | raxCreateThemeFxRuntime, raxCreateShaderLayer, raxCreateSurfaceRegistry, raxCreateInstancedQuadBatch |
+| `snowtale` | 1.2.0 | pixi, fx@1.1.0, snowtale.schema | `src/overlay/05-theme-external.js`（与 Core 共享的外部冲突探测）去注释前置＋`src/theme-pack/snowtale/*.js` 按文件名序（含宿主几何网关 `05a-host-gate.js`，只属于包） | pkg（§3.3） |
 | `snowtale.schema` | 1.0.0 | 无 | node vm 执行 `src/theme-pack/snowtale/01-config.js` 取 `zuSnowSettingsSpec()`，键排序紧凑 JSON | schema |
-| `fixture.rain`（仅测试） | 1.0.0 | pixi, fx | `tests/fixtures/theme-pkg/fixture-rain/*.js` | pkg |
+| `fixture.rain`（仅测试） | 1.0.1 | pixi, fx@1.1.0 | `tests/fixtures/theme-pkg/fixture-rain/*.js` | pkg |
 
 包工厂格式（§3.1）：单文件 `(function (__raxRequire, __raxExports) { "use strict"; … })` 表达式，
 头部 `/* raxbox-theme-pkg <id>@<version> */`；依赖只经 `__raxRequire("<id>@<version>")` 取冻结导出。

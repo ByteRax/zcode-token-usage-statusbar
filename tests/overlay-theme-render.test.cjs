@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const pack = require("./helpers/theme-pack-load.cjs");
-const context = pack.loadFragments(["02-core", "10-snow-physics", "11-render"], { ZU_DEBUG: [], ZU_TOKENS: { color: { "c-danger": { fallback: "#ff5c5c" }, "c-success": { fallback: "#46bf72" }, "c-warning": { fallback: "#ff8a30" }, "c-text-inverse": { fallback: "#000" } },
+const context = pack.loadFragments(["02-core", "10-snow-physics", "11-render", "39-snow-display", "43-decor-layout"], { ZU_DEBUG: [], ZU_TOKENS: { color: { "c-danger": { fallback: "#ff5c5c" }, "c-success": { fallback: "#46bf72" }, "c-warning": { fallback: "#ff8a30" }, "c-text-inverse": { fallback: "#000" } },
   scene: { "env-frost": "#bcd8e8", "env-snow-crystal": "#e9f5f9", "env-sun": "#f6b73c", "env-sun-dawn": "#f6d5aa",
     "env-sun-dusk": "#f4b17d", "env-cloud": "#8699ad", "env-cloud-storm": "#455670", "env-rain": "#7aa7d9", "env-leaf": "#8fae7e",
     "env-splash": "#c0e6f5", "env-heat": "#e2a23c", "env-heat-glow": "#ffc47c", "env-ripple": "#a8d6e6", "env-sun-dawn": "#f6d5aa" } } });
@@ -322,18 +322,23 @@ test("reduced motion draws once without scheduling and stale generation removes 
   assert.equal(stale.draws, 0);
 });
 
-test("A05-01 baseProfile 积雪顶线平滑：低通混合＋二次曲线（不再直角阶梯，物理 heights 只读）", () => {
+test("A05-01 baseProfile 积雪顶线：取自与 GPU 共用的显示轮廓（39-snow-display，≤3.5px 采样的 PCHIP 折线，不再直角阶梯；物理 heights 只读）", () => {
   const calls = [];
   const heights = [4, 6, 8, 10, 8, 6, 4];   // 中心峰轮廓
   const binEdges = heights.map((_, i) => [i * 10, i * 10 + 10]);
   const baseProfile = heights.map((_, i) => 100 + (i > 1 && i < 5 ? 6 : 0));   // 圆角台沿基线
   const snapshot = { piles: [{ x0: 0, x1: 70, baseY: 100, binWidth: 10, binEdges, heights, baseProfile }], flakes: [], viewport: { height: 100 } };
   const ctx = { beginPath() {}, moveTo(...a) { calls.push(["m", ...a]); }, lineTo(...a) { calls.push(["l", ...a]); },
-    quadraticCurveTo(...a) { calls.push(["q", ...a]); }, closePath() {}, fill() {},
+    quadraticCurveTo(...a) { calls.push(["q", ...a]); }, closePath() {}, fill() {}, stroke() {},   /* SnowFX v2：顶缘窄亮边多一次描边 */
     createLinearGradient: () => ({ addColorStop() {} }), save() {}, restore() {},
     set globalAlpha(v) { this._alpha = v; }, get globalAlpha() { return this._alpha; } };
   context.zuThemePaintSnow(ctx, snapshot, false);
-  const quads = calls.filter((c) => c[0] === "q");
-  assert.ok(quads.length >= 3, `baseProfile 顶线走二次平滑（实测 ${quads.length} 段；旧实现 0 段直角阶梯）`);
+  /* SnowFX v2：顶线不再自带一套平滑，而是逐点取自共用显示轮廓（GPU 网格画的就是这条折线）。 */
+  /* Array.from：vm 上下文里 .map 的结果是跨 realm 数组，deepEqual 会因原型不同而误判。 */
+  const nodes = Array.from(context.raxSnowBuildPileSegments(snapshot.piles[0], 48, 1, 1200)[0].points, (p) => p.h > 0.02 ? [p.x, p.base - Math.max(1.8, p.h)] : null).filter(Boolean);
+  assert.ok(nodes.length >= 14, `顶线采样 ≥14 个节点（实测 ${nodes.length}；旧实现 7 个直角台阶）`);
+  assert.ok(nodes.every((n, i) => i === 0 || (n[0] > nodes[i - 1][0] && n[0] - nodes[i - 1][0] <= 3.5 + 1e-9)), "相邻节点 x 严格递增且间距 ≤3.5px");
+  const top = calls.filter((c) => c[0] === "m" || c[0] === "l").slice(0, nodes.length).map((c) => [c[1], c[2]]);
+  assert.deepEqual(top, nodes, "Canvas2D 顶线逐点＝共用显示轮廓的节点（与 GPU 同源，顶线差为 0）");
   assert.deepEqual(heights, [4, 6, 8, 10, 8, 6, 4], "物理 heights 只读不写（平滑仅显示层）");
 });

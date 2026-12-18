@@ -206,14 +206,14 @@ class TestPackageAssembly(unittest.TestCase):
 
     def test_fixture_rain_wrapper_format(self):
         pkg = [p for p in self.mod.PACKAGES if p["id"] == "fixture.rain"][0]
-        raw = self.mod.assemble_package_bytes(ROOT, pkg, "1.0.0")[0]
+        raw = self.mod.assemble_package_bytes(ROOT, pkg, "1.0.1")[0]
         text = raw.decode("utf-8")
-        self.assertTrue(text.startswith("/* raxbox-theme-pkg fixture.rain@1.0.0 */\n"), text[:80])
+        self.assertTrue(text.startswith("/* raxbox-theme-pkg fixture.rain@1.0.1 */\n"), text[:80])
         self.assertTrue(text.splitlines()[1].startswith("(function (__raxRequire, __raxExports) {"), text[:80])
         self.assertTrue(text.rstrip().endswith("})"))
         self.assertIn('"use strict";', text[:120])
         self.assertIn('__raxRequire("pixi@8.23.0")', text)
-        self.assertIn('__raxRequire("fx@1.0.1")', text)
+        self.assertIn('__raxRequire("fx@1.1.0")', text)
         self.assertIn("__raxExports.pkg =", text)
 
     def test_pixi_package_has_license_and_eleven_exports(self):
@@ -230,11 +230,11 @@ class TestPackageAssembly(unittest.TestCase):
                      "Shader", "RendererType", "Rectangle", "Mesh", "Geometry"):
             self.assertIn("__raxExports.%s = RaxPixi.%s;" % (name, name), text)
 
-    def test_fx_package_exports_three_names_in_layer_order(self):
+    def test_fx_package_exports_four_names_in_layer_order(self):
         pkg = [p for p in self.mod.PACKAGES if p["id"] == "fx"][0]
-        raw = self.mod.assemble_package_bytes(ROOT, pkg, "1.0.0")[0]
+        raw = self.mod.assemble_package_bytes(ROOT, pkg, "1.1.0")[0]
         text = raw.decode("utf-8")
-        for name in ("raxCreateThemeFxRuntime", "raxCreateShaderLayer", "raxCreateSurfaceRegistry"):
+        for name in ("raxCreateThemeFxRuntime", "raxCreateShaderLayer", "raxCreateSurfaceRegistry", "raxCreateInstancedQuadBatch"):
             self.assertIn("__raxExports.%s =" % name, text)
         # 层序沿用旧 build_theme_engine 的 LAYER_ORDER（fx 取其中 runtime→motion→integration→renderers→shaders）
         runtime_pos = text.index("function raxCreateFxRuntime")
@@ -249,7 +249,7 @@ class TestPackageAssembly(unittest.TestCase):
     def test_built_packages_pass_node_syntax_check_and_vm_eval(self):
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
-        for pid, ver in (("pixi", "8.23.0"), ("fx", "1.0.1"), ("fixture.rain", "1.0.0")):
+        for pid, ver in (("pixi", "8.23.0"), ("fx", "1.1.0"), ("fixture.rain", "1.0.1")):
             pkg = [p for p in self.mod.PACKAGES if p["id"] == pid][0]
             raw = self.mod.assemble_package_bytes(ROOT, pkg, ver)[0]
             path = Path(td.name) / (pid + ".js")
@@ -267,8 +267,8 @@ class TestPackageAssembly(unittest.TestCase):
     def test_build_twice_is_deterministic(self):
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
-        a = self.mod.assemble_package_bytes(ROOT, [p for p in self.mod.PACKAGES if p["id"] == "fixture.rain"][0], "1.0.0")[0]
-        b = self.mod.assemble_package_bytes(ROOT, [p for p in self.mod.PACKAGES if p["id"] == "fixture.rain"][0], "1.0.0")[0]
+        a = self.mod.assemble_package_bytes(ROOT, [p for p in self.mod.PACKAGES if p["id"] == "fixture.rain"][0], "1.0.1")[0]
+        b = self.mod.assemble_package_bytes(ROOT, [p for p in self.mod.PACKAGES if p["id"] == "fixture.rain"][0], "1.0.1")[0]
         self.assertEqual(a, b)
 
 
@@ -305,7 +305,7 @@ class TestVmLoadFixturePackages(unittest.TestCase):
 
     def test_fixture_rain_topology_exports_and_no_leak(self):
         # 无依赖注册时装载 10-rain 分片：必须报 unknown dependency（缺包被拒）
-        wrapped = self._write_wrapped("rain-only.js", "fixture.rain", "1.0.0",
+        wrapped = self._write_wrapped("rain-only.js", "fixture.rain", "1.0.1",
                                       (FIXTURES / "fixture-rain" / "10-rain.js").read_text(encoding="utf-8"))
         data = self._load(wrapped, [])
         self.assertEqual(data["ok"], False)
@@ -313,17 +313,17 @@ class TestVmLoadFixturePackages(unittest.TestCase):
 
     def test_fixture_rain_full_load_with_stubs(self):
         entry = self.dir / "fixture.rain.js"
-        entry.write_bytes(self._built("fixture.rain", "1.0.0"))
+        entry.write_bytes(self._built("fixture.rain", "1.0.1"))
         stub_pixi = self._write_wrapped(
             "stub-pixi.js", "pixi", "8.23.0",
             (FIXTURES / "stub-pixi" / "00-stub-pixi.js").read_text(encoding="utf-8"))
         stub_fx = self._write_wrapped(
-            "stub-fx.js", "fx", "1.0.1",
+            "stub-fx.js", "fx", "1.1.0",
             (FIXTURES / "stub-fx" / "00-stub-fx.js").read_text(encoding="utf-8"))
-        data = self._load(entry, [("pixi@8.23.0", stub_pixi), ("fx@1.0.1", stub_fx)], activate=True)
+        data = self._load(entry, [("pixi@8.23.0", stub_pixi), ("fx@1.1.0", stub_fx)], activate=True)
         self.assertTrue(data["ok"], data)
         # require 拓扑：fixture.rain 只依赖声明的 pixi 与 fx
-        self.assertEqual(sorted(data["requires"]), ["fx@1.0.1", "pixi@8.23.0"])
+        self.assertEqual(sorted(data["requires"]), ["fx@1.1.0", "pixi@8.23.0"])
         # 无全局泄漏：每个沙箱加载后仍为空对象
         self.assertEqual(data["entry"]["sandboxKeys"], [])
         for dep in data["deps"].values():
@@ -334,8 +334,9 @@ class TestVmLoadFixturePackages(unittest.TestCase):
         self.assertEqual(data["deps"]["pixi@8.23.0"]["exportKeys"], sorted(
             ["Application", "Container", "Sprite", "Graphics", "Texture", "CanvasSource",
              "Shader", "RendererType", "Rectangle", "Mesh", "Geometry"]))
-        self.assertEqual(data["deps"]["fx@1.0.1"]["exportKeys"],
-                         ["raxCreateShaderLayer", "raxCreateSurfaceRegistry", "raxCreateThemeFxRuntime"])
+        self.assertEqual(data["deps"]["fx@1.1.0"]["exportKeys"],
+                         ["raxCreateInstancedQuadBatch", "raxCreateShaderLayer", "raxCreateSurfaceRegistry",
+                         "raxCreateThemeFxRuntime"])
         # activate 探针：入口面符合 §3.3
         act = data["entry"]["activate"]
         self.assertEqual(act["instanceType"], "object")
@@ -346,7 +347,7 @@ class TestVmLoadFixturePackages(unittest.TestCase):
 
     def test_missing_dependency_rejected(self):
         entry = self.dir / "fixture.rain.js"
-        entry.write_bytes(self._built("fixture.rain", "1.0.0"))
+        entry.write_bytes(self._built("fixture.rain", "1.0.1"))
         stub_pixi = self._write_wrapped(
             "stub-pixi.js", "pixi", "8.23.0",
             (FIXTURES / "stub-pixi" / "00-stub-pixi.js").read_text(encoding="utf-8"))
@@ -354,7 +355,7 @@ class TestVmLoadFixturePackages(unittest.TestCase):
                      "--dep", "pixi@8.23.0=%s" % stub_pixi, check=False)
         data = json.loads(proc.stdout.decode("utf-8"))
         self.assertFalse(data["ok"])
-        self.assertIn("unknown dependency: fx@1.0.1", data["error"])
+        self.assertIn("unknown dependency: fx@1.1.0", data["error"])
 
 
 class TestBuildCommand(unittest.TestCase):
@@ -409,7 +410,7 @@ class TestBuildCommand(unittest.TestCase):
         self.assertEqual({s["id"] for s in bmap["skipped"]},
                          {"snowtale", "snowtale.schema", "theme:snowtale", "fixture.rain"})
         self.assertEqual(bmap["themes"], [])
-        self.assertIn("SKIP snowtale@1.0.1", out + err)
+        self.assertIn("SKIP snowtale@1.2.0", out + err)
         self.assertEqual(len(list((cer.dist / "objects").iterdir())), 2, "被跳过的包不落对象文件")
 
     def test_build_map_deterministic_across_runs_and_dirs(self):
@@ -660,7 +661,7 @@ class TestCatalogVerify(unittest.TestCase):
         state = self.cer.state
         code, _ = self._verify(self.cat1, state=state)
         self.assertEqual(code, 0)
-        # snowtale@1.0.1 内容变了（伪造新摘要），序号更高 → version_conflict
+        # snowtale@1.2.0 内容变了（伪造新摘要），序号更高 → version_conflict
         cat = json.loads(self.cat1.read_text(encoding="utf-8"))
         for p in cat["packages"]:
             if p["id"] == "snowtale":
@@ -711,7 +712,7 @@ class TestCatalogVerify(unittest.TestCase):
 
     def test_closure_mismatch_rejected(self):
         def mutate(cat):
-            cat["themes"][0]["packages"] = ["pixi@8.23.0", "fx@1.0.1"]
+            cat["themes"][0]["packages"] = ["pixi@8.23.0", "fx@1.1.0"]
         self._assert_invalid(mutate)
 
     def test_duplicate_package_entry_rejected(self):
@@ -1138,6 +1139,14 @@ class TestReleaseInputs(unittest.TestCase):
         code, out, err = _cli(self.mod, "release-inputs", "--root", str(root))
         self.assertEqual(code, 1)
         self.assertIn("raxCreateSnowTaleScene", out + err)
+
+    def test_instanced_batch_marker_in_layout_file_rejected(self):
+        root = self._root_with_trust()
+        target = root / "domain-theme.cjs"
+        target.write_text(target.read_text(encoding="utf-8") + "// raxCreateInstancedQuadBatch leftover\n", encoding="utf-8")
+        code, out, err = _cli(self.mod, "release-inputs", "--root", str(root))
+        self.assertEqual(code, 1)
+        self.assertIn("raxCreateInstancedQuadBatch", out + err)
 
     def test_real_root_reports_reasons_not_crash(self):
         code, out, err = _cli(self.mod, "release-inputs", "--root", str(ROOT))

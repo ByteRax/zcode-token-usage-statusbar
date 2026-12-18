@@ -2,7 +2,7 @@
  * dependencies are resolved once here, the overlay design tokens and the language selector
  * are bound per activation from `boot`, and the exported surface is exactly `pkg`. */
 var PIXI = __raxRequire("pixi@8.23.0");
-var FX = __raxRequire("fx@1.0.1");
+var FX = __raxRequire("fx@1.1.0");
 var SNOW_SCHEMA = __raxRequire("snowtale.schema@1.0.0").schema;
 /* Bound by activate(); every module above reads these through the shared factory scope.
  * ZU_TOKENS is the pure { scene, color } copy the main process ships in boot (the render
@@ -11,7 +11,7 @@ var ZU_TOKENS = null;
 var L = null;
 /* 包版本只在这一处声明；构建器按本次构建版本盖戳（scripts/theme_pkg.py），pkg.version 与
  * activate 的 boot.version 校验因此随 --version 同步前移。 */
-var PKG_VERSION = "1.0.1";
+var PKG_VERSION = "1.2.0";
 
 __raxExports.pkg = {
   hostApi: 1,

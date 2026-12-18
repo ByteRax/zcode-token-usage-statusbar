@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const pack = require("./helpers/theme-pack-load.cjs");
-const context = pack.loadFragments(["02-core", "01-config", "03-runtime", "10-snow-physics", "11-render", "15-snow-pack"], {
+const context = pack.loadFragments(["02-core", "01-config", "03-runtime", "10-snow-physics", "11-render", "15-snow-pack", "39-snow-display", "43-decor-layout"], {
   ZU_DEBUG: [], PIXI: { Application: class { async init() { throw new Error("no webgl in fixture"); } } }, FX: null,
   ZU_TOKENS: { color: { "c-danger": { fallback: "#ff5c5c" }, "c-success": { fallback: "#46bf72" } },
     scene: { "env-frost": "#bcd8e8", "env-snow-crystal": "#e9f5f9", "env-sun": "#f6b73c", "env-sun-dawn": "#f6d5aa",
@@ -79,14 +79,47 @@ test("missing actor bridge and audio do not block snow, but missing particles mu
   assert.equal(f.root.children.length + f.frames.size, 0); f.runtime.shutdown();
 });
 
-test("SnowTale animation ignores the host reduced-motion preference but still honors eco", async () => {
+test("SnowTale honors the host reduced-motion preference with one static frame, exactly like eco (SnowFX v2 · I03)", async () => {
   const f = setup(); f.host.reduceMotion = true;
   assert.ok((await f.runtime.reconcile({ revision: 1, activeThemeId: "snowtale", settings: f.settings }, f.host)).ok);
-  assert.equal(f.frames.size, 1);
-  f.runtime.shutdown(); assert.equal(f.frames.size, 0);
+  assert.equal(f.root.children.length, 1, "静态画面仍画一帧");
+  assert.equal(f.frames.size, 0, "不排动画帧");
+  assert.equal(f.broker.acquire("interaction", "other", 7).ok, true, "静态画面不占交互通道");
+  f.broker.release(f.broker.acquire("foreground", "other", 7).token);
+  f.runtime.shutdown(); assert.equal(f.frames.size, 0); assert.equal(f.root.children.length, 0);
   const eco = setup(); eco.host.reduceMotion = true;
   assert.ok((await eco.runtime.reconcile({ revision: 1, activeThemeId: "snowtale", settings: eco.settings, runtime: { quality: "eco" } }, eco.host)).ok);
   assert.equal(eco.frames.size, 0); eco.runtime.shutdown();
+});
+
+test("减少动态效果稳态：宿主几何变化只热迁移（同一场景、雪保留、不排动画帧）；偏好翻转为关才整组重配并占回交互通道", async t => {
+  const original = context.zuSnowCreateSimulation, scenes = [];
+  context.zuSnowCreateSimulation = options => { const scene = original(options); scenes.push(scene); return scene; };
+  t.after(() => { context.zuSnowCreateSimulation = original; });
+  const f = setup(); f.host.reduceMotion = true;
+  const config = { revision: 1, activeThemeId: "snowtale", settings: f.settings };
+  assert.ok((await f.runtime.reconcile(config, f.host)).ok);
+  assert.equal(scenes.length, 1);
+  assert.equal(f.frames.size, 0, "静态：不排动画帧");
+  const probe = f.broker.acquire("interaction", "other", 7);
+  assert.equal(probe.ok, true, "静态画面不占交互通道");
+  f.broker.release(probe.token);
+  f.broker.release(f.broker.acquire("foreground", "other", 7).token);
+  for (let i = 0; i < 240; i++) scenes[0].advance(1 / 60);
+  const mass = scenes[0].ledger().pile; assert.ok(mass > 0);
+  /* 视口变化（SnowFX v2 回归：稳态 true 曾被当成翻转，每次几何变化都整组重挂，重挂链里几何保留有竞态会丢雪） */
+  f.host.surfaces[0].rect = { x: 0, y: 0, width: 300, height: 100 }; f.host.viewport = { width: 300, height: 100 };
+  const moved = await f.runtime.reconcile(config, f.host);
+  assert.ok(moved.ok, JSON.stringify(moved));
+  assert.equal(scenes.length, 1, "几何热迁移：同一场景，不重挂");
+  assert.ok(Math.abs(scenes[0].ledger().pile - mass) <= mass * 0.15 + 1e-8, "雪保留（容许迁移洒落 15% 以内）：" + mass + " → " + scenes[0].ledger().pile);
+  assert.equal(f.frames.size, 0, "仍是静态");
+  /* 偏好翻转为关：整组重配 → 动画帧与交互通道回来 */
+  f.host.reduceMotion = false;
+  assert.ok((await f.runtime.reconcile(config, f.host)).ok);
+  assert.equal(f.broker.acquire("interaction", "other", 7).reason, "lease_busy", "翻转为动后占交互通道");
+  assert.equal(f.frames.size, 1, "动画帧恢复");
+  f.runtime.shutdown(); assert.equal(f.frames.size + f.root.children.length, 0);
 });
 
 test("snow provider mounts one static eco canvas and returns both leases on shutdown", async () => {

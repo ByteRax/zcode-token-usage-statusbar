@@ -1,4 +1,21 @@
 /* Own small edge handles only; the caller revokes them before releasing its lease. */
+
+/* 宿主控件守卫（SnowFX v2 · I01）：按下／悬停落在这类元素上时一律不触发场景抓取（礼物、伙伴、树、雪人、
+ * 滚雪），中文输入法、选区与复制、拖附件、发送／停止、弹窗、滚动条与全部 ARIA 控件都在其中。只做 closest
+ * 选择器匹配，不读节点内容；选择器不合法时保守地当作宿主控件（放行给宿主）。 */
+var ZU_SNOW_HOST_CONTROLS = [
+  "button", "input", "textarea", "select", "label", "summary", "option", "dialog", "img", "video", "audio", "iframe",
+  "a[href]", "[contenteditable]:not([contenteditable=false])", "[tabindex]:not([tabindex=\"-1\"])", "[draggable=true]",
+  "[role=button]", "[role=tab]", "[role=tablist]", "[role=option]", "[role=switch]", "[role=checkbox]", "[role=radio]",
+  "[role=menu]", "[role=menuitem]", "[role=menuitemcheckbox]", "[role=menuitemradio]", "[role=combobox]", "[role=listbox]",
+  "[role=textbox]", "[role=slider]", "[role=link]", "[role=dialog]", "[role=alertdialog]", "[role=treeitem]", "[role=gridcell]",
+  "[aria-modal=true]", "[role=scrollbar]", "[data-radix-popper-content-wrapper]", ".zu-mascot-stage"
+].join(",");
+function zuSnowIsHostControl(target) {
+  if (!target || typeof target.closest !== "function") return false;
+  try { return !!target.closest(ZU_SNOW_HOST_CONTROLS); } catch (e) { return true; }
+}
+
 function zuSnowCreateInput(opts) {
   var res = opts.res || null;
   var handles = [], bindings = [], active = null, buddyDrag = null, treeDrag = null, snowDrag = null, disposed = false, mounted = false, unwatch = null;
@@ -97,9 +114,7 @@ function zuSnowCreateInput(opts) {
       var sceneButton = null;
       var hasLedge = surfaces.some(function (surface) { return surface.kind === "ledge"; });
       /* Direct buddy drag/tap, gift click, and tree tap without blocking host controls. */
-      function isHostControl(target) {
-        return !!(target && target.closest && target.closest('button,input,textarea,[contenteditable=true],a[href],[role=menu],.zu-mascot-stage'));
-      }
+      var isHostControl = zuSnowIsHostControl;
       if (typeof opts.simulation.grabBuddy === "function") {
         listen(opts.document, "pointerdown", function (event) {
           if (!allowed() || active || buddyDrag || event.button !== 0 || isHostControl(event.target) ||

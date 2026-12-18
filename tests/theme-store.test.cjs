@@ -42,7 +42,7 @@ test("contract exposes the v2 schema version, static catalog and default documen
   const [entry] = contract.catalog();
   assert.deepEqual(entry, { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" },
     blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" },
-    hostApi: 1, version: "1.0.1", packages: ["pixi@8.23.0", "fx@1.0.1", "snowtale@1.0.1", "snowtale.schema@1.0.0"],
+    hostApi: 1, version: "1.2.0", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.0", "snowtale.schema@1.0.0"],
     bytes: entry.bytes });   // bytes 由 theme_pkg.py build 回填闭包实测值：只锁形状，不写死数字
   assert.deepEqual(Object.keys(entry.bytes).sort(), ["compressed", "raw"]);
   assert.ok(Number.isSafeInteger(entry.bytes.raw) && entry.bytes.raw >= 0 && Number.isSafeInteger(entry.bytes.compressed) && entry.bytes.compressed >= 0);

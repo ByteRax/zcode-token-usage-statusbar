@@ -87,7 +87,7 @@ function zuThemeRuntime(opts) {
       /* B6：appearance 不在此列——两个后端都有 setAppearance/updateHost 热换路径，把纯外观变化
        * 打进重挂会重建 simulation（积雪/车辆/伙伴全部重来）。真正的租约字段（交互通道/能力/预算
        * 限制）变化仍然整组重配。 */
-      if (active.host.budgetLimited !== hostCopy.budgetLimited ||
+      if (active.host.budgetLimited !== hostCopy.budgetLimited || active.host.reduceMotion !== hostCopy.reduceMotion ||
           JSON.stringify(active.host.capabilities) !== JSON.stringify(hostCopy.capabilities) ||
           JSON.stringify(active.host.channels) !== JSON.stringify(hostCopy.channels)) return false;
       if (typeof active.provider.updateHost !== "function") return false;
@@ -193,7 +193,7 @@ function zuThemeRuntime(opts) {
       captureGeometry(active);
       release(active, "replaced"); active = null; state.effective = null;
       for (var i = 0; i < def.manifest.channels.length; i++) {
-        if (hostCopy.budgetLimited === true && def.manifest.channels[i] === "interaction") continue;
+        if ((hostCopy.budgetLimited === true || hostCopy.reduceMotion === true) && def.manifest.channels[i] === "interaction") continue;   /* 静态画面（预算受限／减少动态效果）不占交互通道 */
         var lease = broker.acquire(def.manifest.channels[i], themeId, generation, revoke);
         if (!lease.ok) throw new Error("lease_busy");
         run.leases.push(lease.token);

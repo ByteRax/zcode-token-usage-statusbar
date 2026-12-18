@@ -60886,7 +60886,7 @@ function zuRcTopMenuKey(e) {
 
 
 
- var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.0.1", packages: ["pixi@8.23.0", "fx@1.0.1", "snowtale@1.0.1", "snowtale.schema@1.0.0"], bytes: { raw: 1438259, compressed: 312410 } } ];
+ var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.2.0", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.0", "snowtale.schema@1.0.0"], bytes: { raw: 1502499, compressed: 327154 } } ];
 
 
 
@@ -65083,7 +65083,7 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v818";   // v817 old → v818 new（issue 982 多来源额度监控：显示位置加状态栏一格、来源模式跟随/仅固定/当前加固定、固定来源多选列表与折叠、订阅改固定集合数组；v817 号已被主线 fx/snowtale@1.0.1 占用，顺延避撞）
+    var VERSION = "v819";   // v818 old → v819 new（SnowFX v2：FX 1.1.0 实例化雪花批＋画质阶梯，SnowTale 1.2.0 显示轮廓／装饰布局／冻结契约（并入主线圆角容量收束与全屏画布去 no-drag 两项修复），Core 内置目录登记 snowtale 1.2.0；specs/snowtale-scene-v2.md。v818 已被额度多来源 PR 990 占用，本线跳至 v819）
     
 
 

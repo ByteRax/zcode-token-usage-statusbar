@@ -48,7 +48,7 @@ test('装载器拼装的包工厂在空沙箱加载后导出面恰为 pkg（规�
   assert.deepEqual(Object.keys(exports), ['pkg']);
   assert.equal(exports.pkg.hostApi, 1);
   assert.equal(exports.pkg.id, 'snowtale');
-  assert.equal(exports.pkg.version, '1.0.1');
+  assert.equal(exports.pkg.version, '1.2.0');
   assert.equal(JSON.stringify(exports.pkg.meta.capabilities), JSON.stringify({ required: ['dom', 'canvas2d'], optional: ['audio'] }));
   assert.equal(JSON.stringify(exports.pkg.meta.channels), JSON.stringify(['foreground', 'interaction']));
   assert.equal(exports.pkg.meta.settingsKey, 'snowtale');
@@ -62,14 +62,14 @@ test('装载器拼装的包工厂在空沙箱加载后导出面恰为 pkg（规�
 
 test('工厂只取清单声明的三个依赖；pixi 桩缺任一 11 名即装载失败', () => {
   const required = [];
-  const requireSpy = (id) => { required.push(id); if (id === 'pixi@8.23.0') return makePixiStub(); if (id === 'fx@1.0.1') return makeFxStub().stub; return { schema: null }; };
+  const requireSpy = (id) => { required.push(id); if (id === 'pixi@8.23.0') return makePixiStub(); if (id === 'fx@1.1.0') return makeFxStub().stub; return { schema: null }; };
   const exports1 = {};
   const sandbox1 = { __raxExports: exports1 };
   const vm = require('node:vm');
   vm.createContext(sandbox1);
-  const factory = vm.runInContext('(' + pack.buildPackFactorySource() + ')', sandbox1, { filename: 'snowtale@1.0.1' });
+  const factory = vm.runInContext('(' + pack.buildPackFactorySource() + ')', sandbox1, { filename: 'snowtale@1.2.0' });
   factory(requireSpy, exports1);
-  assert.equal(JSON.stringify([...required].sort()), JSON.stringify(['fx@1.0.1', 'pixi@8.23.0', 'snowtale.schema@1.0.0']), '依赖取用恰为清单闭包');
+  assert.equal(JSON.stringify([...required].sort()), JSON.stringify(['fx@1.1.0', 'pixi@8.23.0', 'snowtale.schema@1.0.0']), '依赖取用恰为清单闭包');
   /* Pixi 11 名是导出面契约：加载器桩按这 11 名供给，缺名在渲染器创建处显式失败（bridge 判 null）。 */
   const pixi = makePixiStub();
   for (const name of PIXI_NAMES) assert.equal(typeof pixi[name], 'function', 'pixi.' + name);
@@ -79,7 +79,7 @@ test('工厂只取清单声明的三个依赖；pixi 桩缺任一 11 名即装�
 
 test('boot 校验拒绝坏参数（nonce/主题/语言/tokens/lockDigest）', () => {
   const { exports } = pack.loadPack({ pixi: makePixiStub(), fx: makeFxStub().stub });
-  const good = { instance: 'a'.repeat(32), nonce: 'b'.repeat(32), themeId: 'snowtale', version: '1.0.1', lockDigest: 'c'.repeat(64), lang: 'zh', tokens: pack.PACK_TOKENS, post: () => {} };
+  const good = { instance: 'a'.repeat(32), nonce: 'b'.repeat(32), themeId: 'snowtale', version: '1.2.0', lockDigest: 'c'.repeat(64), lang: 'zh', tokens: pack.PACK_TOKENS, post: () => {} };
   assert.equal(typeof exports.pkg.activate(good).handle, 'function');
   for (const mutate of [
     b => { b.instance = 'zz'; },
@@ -160,11 +160,11 @@ test('装载序与源码布局符合规格 §3.4（共享探测前置＋文件�
   assert.equal(JSON.stringify(names), JSON.stringify(sorted), '文件名序即装载序');
   for (const expected of ['01-config.js', '02-core.js', '03-runtime.js', '05-host.js', '05a-host-gate.js', '06-host-watch.js', '10-snow-physics.js',
     '11-render.js', '12-snow-audio.js', '13-engine-bridge.js', '14-snow-input.js', '15-snow-pack.js',
-    '20-scene-host.js', '21-settings-ui.js', '40-scene-assets.js', '41-scene-pile-mesh.js', '42-scene.js']) {
+    '20-scene-host.js', '21-settings-ui.js', '39-snow-display.js', '40-scene-assets.js', '41-scene-pile-mesh.js', '42-scene.js', '43-decor-layout.js', '44-snow-ladder.js', '45-snow-flake-batch.js']) {
     assert.ok(names.includes(expected), expected + ' in pack layout');
   }
   const source = pack.buildPackFactorySource();
-  assert.ok(source.startsWith('/* raxbox-theme-pkg snowtale@1.0.1 */'), '包文件头标识');
+  assert.ok(source.startsWith('/* raxbox-theme-pkg snowtale@1.2.0 */'), '包文件头标识');
   assert.ok(source.indexOf('(function (__raxRequire, __raxExports) {') > 0, '工厂签名');
   assert.equal(pack.fragmentSource('gate'), pack.gateSource(), "name='gate' 即 05a-host-gate.js");
   assert.equal(source.split(pack.gateSource()).length, 2, '网关只装载一次（包内分片，不再另行前置）');

@@ -1,4 +1,7 @@
-/* Theme FX Runtime — one clock, one renderer, one lifecycle per window. */
+/* Theme FX Runtime — one clock, one renderer, one lifecycle per window.
+ * fx 1.1.0 (SnowFX v2): reports the live GL facts recorded by the renderer (init / restore only)
+ * and the CPU cost of the per-frame submit (scene + renderer) over a bounded ring — the numbers
+ * the scene package needs to run and judge instancing/batching A/B in the real host. */
 function raxCreateFxRuntime(opts) {
   var win = opts.window, doc = opts.document, root = opts.root;
   var Pixi = opts.Pixi, quality = raxCreateQuality({ level: opts.quality || "medium", tiers: opts.tiers,
@@ -7,6 +10,19 @@ function raxCreateFxRuntime(opts) {
   var renderer = null, canvasFallback = null, resize = null, visibility = null, clock = null;
   var state = "created", paused = false, hidden = false, disposed = false, scene = null, theme = null;
   var status = { renderer: "none", frames: 0, degraded: false, contextLost: 0, contextLostNow: false, contextRestored: 0, lastContextReason: null };
+  var perf = win && win.performance && typeof win.performance.now === "function" ? win.performance : (typeof performance !== "undefined" && performance && typeof performance.now === "function" ? performance : { now: function () { return Date.now(); } });
+  var COST_RING = 120, costRing = new Float32Array(COST_RING), costIndex = 0, costCount = 0, costLast = 0;
+  function recordCost(ms) {
+    costLast = ms; costRing[costIndex] = ms; costIndex = (costIndex + 1) % COST_RING;
+    if (costCount < COST_RING) costCount++;
+  }
+  function frameCost() {
+    if (!costCount) return { samples: 0, lastMs: 0, p50Ms: 0, p95Ms: 0, maxMs: 0 };
+    var copy = Array.prototype.slice.call(costRing, 0, costCount).sort(function (a, b) { return a - b; });
+    function pick(q) { return copy[Math.min(copy.length - 1, Math.floor(copy.length * q))]; }
+    return { samples: costCount, lastMs: Math.round(costLast * 1000) / 1000, p50Ms: Math.round(pick(0.5) * 1000) / 1000,
+      p95Ms: Math.round(pick(0.95) * 1000) / 1000, maxMs: Math.round(copy[copy.length - 1] * 1000) / 1000 };
+  }
   function makeClock() {
     return raxCreateClock({ window: win, fixedStep: opts.fixedStep || 1 / 60, maxSteps: 4,
       onSim: function (dt, t) {
@@ -14,13 +30,19 @@ function raxCreateFxRuntime(opts) {
         catch (e) { try { win.__raxDiag = { stage: "scene-step-threw", error: String(e && e.message || e), stack: String(e && e.stack || "").slice(0, 600) }; } catch (err) { } throw e; }
       },
       onFrame: function (dt, t, sim) {
+        var t0 = perf.now();
         try {
           if (renderer && renderer.ready) { if (scene && scene.render) scene.render(renderer, sim); renderer.render(); status.frames++; }
           else if (canvasFallback && canvasFallback.redraw) canvasFallback.redraw();
-          quality.observe(dt * 1000);
+          /* A frame submitted while the context is lost costs nothing on the GPU: the renderer skips
+           * it, and the interval is ignored by the quality governor so a restore is not read as a
+           * long-frame storm. */
+          quality.observe(renderer && renderer.contextLost ? NaN : dt * 1000);
         } catch (e) {
           try { win.__raxDiag = { stage: "scene-render-threw", error: String(e && e.message || e), stack: String(e && e.stack || "").slice(0, 600) }; } catch (err) { }
           throw e;
+        } finally {
+          recordCost(perf.now() - t0);
         }
       },
       onFault: function (reason) { events.emit("fault", reason); if (opts.onFault) opts.onFault(reason); } });
@@ -81,7 +103,11 @@ function raxCreateFxRuntime(opts) {
     setReducedMotion: function (v) { motion.setReduced(v); if (scene && scene.setReducedMotion) scene.setReducedMotion(v); },
     pause: function (reason) { paused = true; if (clock) clock.stop(); events.emit("pause", reason || "user"); },
     resume: function (reason) { paused = false; if (clock && !hidden && state === "ready") { clock.park(); clock.start(); } events.emit("resume", reason || "user"); },
-    getStatus: function () { return { state: state, renderer: status.renderer, quality: quality.level, paused: paused, hidden: hidden, frames: status.frames, lastError: status.lastError || null,
+    getStatus: function () {
+      var rendererStats = renderer && typeof renderer.stats === "function" ? renderer.stats() : null;
+      return { state: state, renderer: status.renderer, quality: quality.level, paused: paused, hidden: hidden, frames: status.frames, lastError: status.lastError || null,
+      /* fx 1.1.0：实际 GL 事实（渲染器在初始化／上下文恢复时各读一次，不逐帧查询）与本帧提交耗时。 */
+      gl: rendererStats ? (rendererStats.gl || null) : null, glReads: rendererStats ? rendererStats.glReads : 0, frameCost: frameCost(),
       degraded: status.degraded, contextLost: status.contextLost, contextLostNow: status.contextLostNow === true,
         contextRestored: status.contextRestored || 0, lastContextReason: status.lastContextReason || null,
         activeTracks: motion.active, budget: quality.budget("particles", 0) }; },
