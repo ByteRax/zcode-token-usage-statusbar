@@ -13474,7 +13474,7 @@ function zuMktSettingsSync(panelEl) {
     }
     for (i = 0; i < rows.length; i++) {
       var p = rows[i].p, rq = p;
-      pts.push({ x: rows.length > 1 ? i / (rows.length - 1) : 1, y: zuHudIsNum(p.tps) && p.tps >= 0 ? p.tps : null, t: zuHudPos(p.at) || null,
+      pts.push({ x: rows.length > 1 ? i / (rows.length - 1) : 1, y: zuHudIsNum(p.tps) && p.tps >= 0 ? p.tps : null, t: zuHudPos(p.at) || zuHudPos(p.completed_at) || null,
         key: (p.provider_id == null ? "" : String(p.provider_id)) + "\x1f" + (p.model_id == null ? "" : String(p.model_id)),
         reqs: 1, eligible: p.tps != null ? 1 : 0, out: zuHudIsNum(p.output_tokens) ? p.output_tokens : 0, gen: zuHudPos(p.gen_ms),
         spdOut: zuHudIsNum(p.output_tokens) ? p.output_tokens : 0, spdGen: zuHudPos(p.gen_ms), segs: null, req: rq, turn: rows[i].turn });
@@ -13485,7 +13485,7 @@ function zuMktSettingsSync(panelEl) {
 
   function zuHudFingerprint(range, extra) {
     var e = extra || {};
-    return [range, e.gen | 0, e.sid || "", e.scope || "", e.gran || "", e.filter || "", e.asOf | 0, e.turns | 0, e.rev || ""].join("|");
+    return [range, e.gen | 0, e.sid || "", e.scope || "", e.gran || "", e.filter || "", e.asOf | 0, e.turns || "", e.rev || ""].join("|");
   }
 
   
@@ -13729,6 +13729,11 @@ function zuMktSettingsSync(panelEl) {
       if (cmpOn) {   
         c.compare = cmpIds.map(function (k) {
           return { key: k, pts: pts.map(function (pe) {
+             
+            if (mode0 === "requests") {
+              var own = pe.cov !== "uncovered" && pe.key === k;
+              return { x: pe.x, t: pe.t, y: own ? pe.y : null, reqs: own ? (pe.reqs | 0) : 0 };
+            }
             var e = pe.cov === "uncovered" ? null : ((pe.turn ? pe.turn.modelStats : pe.modelStats) || {})[k];
             return { x: pe.x, t: pe.t, y: e ? zuHudModelTps(e) : null, reqs: e ? e.requests | 0 : 0 };
           }) };
@@ -13851,7 +13856,7 @@ function zuMktSettingsSync(panelEl) {
       if (m.rank.rows[ri].isLast) { m.rank.lastRank = ri; m.rank.lastListed = true; }
     }
      
-    m.filterLost = !!(filterKey && rgHas && !rgE.some(function (e) { return e && zuHudKeyOf(e.provider_id, e.model_id) === filterKey; }));
+    m.filterLost = !!(filterKey && rgHas && !m.chart.rankLegacy && !rgE.some(function (e) { return e && zuHudKeyOf(e.provider_id, e.model_id) === filterKey; }));   
      
     var rgState = range === "recent" ? (en ? en.state : "none") : (input.overview ? input.overview.state : (en ? en.state : "none"));
     m.rank.fail = !rgHas && rgState !== "" && rgState !== "none" && rgState !== "loading" && rgState !== "ready";
@@ -13863,12 +13868,19 @@ function zuMktSettingsSync(panelEl) {
     if (m.chart.mode !== "none" && !(m.chart.skeleton)) {
        
       m.stats = zuHudStatsRow(m.chart.compare ? [].concat.apply([], m.chart.compare.map(function (s) { return s.pts.map(function (p) { return { y: p.y, reqs: p.reqs, out: 0, gen: 0, spdOut: 0, spdGen: 0 }; }); })) : m.chart.pts,
-        filterKey ? 1 : (byReq(m.chart.mode) ? m.chart.legend.length : rgCount));
+        filterKey ? 1 : m.chart.compare ? m.chart.compare.length : (byReq(m.chart.mode) ? m.chart.legend.length : rgCount));
        
       if (m.chart.compare) {
         var cOut = 0, cGen = 0;
+        var reqModeC = m.chart.mode === "requests";   
         for (ri = 0; ri < m.chart.compare.length; ri++) for (var rj = 0; rj < m.chart.pts.length; rj++) {
-          var cE = m.chart.pts[rj].turn ? m.chart.pts[rj].turn.modelStats[m.chart.compare[ri].key] : m.chart.pts[rj].modelStats[m.chart.compare[ri].key];
+          var peC = m.chart.pts[rj], cE = null;
+          if (peC.cov !== "uncovered") {   
+             
+            if (reqModeC) { if (peC.key === m.chart.compare[ri].key) cE = { output_tokens: peC.out, gen_ms: peC.gen }; }
+            else if (peC.turn) cE = peC.turn.modelStats[m.chart.compare[ri].key];
+            else if (peC.modelStats) cE = peC.modelStats[m.chart.compare[ri].key];
+          }
           if (cE && cE.gen_ms > 0) { cOut += cE.output_tokens; cGen += cE.gen_ms; }
         }
         m.stats.avg = cGen > 0 ? cOut * 1000 / cGen : null;
@@ -13896,9 +13908,10 @@ function zuMktSettingsSync(panelEl) {
       spanB = spl;
     }
     m.chart.rangeText = spanA ? spanA + " – " + spanB : "";
-    m.fp = zuHudFingerprint(range, { gen: input.gen, sid: input.sid, scope: m.chart.scopeEffect || "", gran: m.chart.mode + "/" + m.chart.kind,
-      filter: filterKey, asOf: range === "recent" ? (en ? en.at : 0) : (input.overview ? input.overview.asOfMs : 0),
-      turns: turns.length, rev: range !== "recent" && input.overview && input.overview.data ? input.overview.data.revision : "" });
+    m.sid = input.sid || "";
+    m.fp = zuHudFingerprint(range, { gen: input.gen, sid: input.sid, scope: m.chart.scopeEffect || "", gran: m.chart.mode,
+      filter: filterKey, asOf: range === "recent" ? (input.enrich && (input.enrich.asOfMs || input.enrich.as_of_ms) || 0) : (input.overview ? input.overview.asOfMs : 0),
+      turns: turns.map(function (t2) { return t2.id; }).join(","), rev: range !== "recent" && input.overview && input.overview.data ? input.overview.data.revision : "" });
      
     var setLegendRow = function () {
       m.legendRow = m.chart.mode === "none" ? null : zuHudLegendRow(m.chart.legend, m.chart.emph,
@@ -14845,7 +14858,7 @@ function zuMktSettingsSync(panelEl) {
   }
   function zuHudNote(hud, n) { hud.rankNote = n; hud.rankNoteAt = Date.now(); }
   function zuHudResetSel(hud) {
-    if (hud) { hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1; hud.selGen = (hud.selGen | 0) + 1; hud.rankOpen = false; hud.locateAt = 0; }
+    if (hud) { hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1; hud.selGen = (hud.selGen | 0) + 1; hud.rankOpen = false; hud.locateAt = 0; hud.focusModel = ""; }
     if (typeof zuHudLensHide === "function") zuHudLensHide();   
   }
   
@@ -15971,7 +15984,7 @@ function zuMktSettingsSync(panelEl) {
     if (f.sortShare) { zuHudText(f.sortShare, rk && rk.sort === "share" ? L("占比 ↓", "share ↓") : L("占比", "share")); zuHudSetPressed(f.sortShare, !!(rk && rk.sort === "share")); zuHudAria(f.sortShare, "aria-label", L("按请求占比排序", "Sort by request share")); }
     if (f.search) {
       if (hud) zuHudWireSearch(f.search, hud, root);
-      if (f.search.value !== m.query) f.search.value = m.query;
+      if (!f.search.__zuHudIme && f.search.value !== m.query) f.search.value = m.query;   
     }
     if (f.rankList) {
       var rsig = rk ? rk.rows.map(function (r) { return r.key + "," + r.tps + "," + r.share + "," + r.selected + "," + r.inCompare + "," + r.color + "," + r.isLast + "," + !!r.dup; }).join("|") + "#" + rk.sort + "#" + rk.loaded + "#" + !!rk.fail + "#" + rk.query + "#" + cmpOn + "#" + (m.chart.avg ? m.chart.avg.tps : "") : "none";
@@ -16126,7 +16139,7 @@ function zuMktSettingsSync(panelEl) {
 
   function zuHudEnrichView(hud) {
     return { state: hud.enrich, reason: hud.enrichReason, data: hud.enrich === "ready" ? hud.enrichData : null,
-      at: hud.enrichAt || 0 };
+      at: hud.enrichAt || 0, asOfMs: hud.enrichAsOfMs || 0 };
   }
   function zuHudEnrich(hud, sid, now, remote) {
     if (!hud) return { state: "none", reason: "", data: null };
@@ -16186,7 +16199,7 @@ function zuMktSettingsSync(panelEl) {
         hud.enrichPending = false;
         if (reply && reply.ok === true && perf && perf.v === 1 && perf.ok === true && perf.data && perf.data.session_id === sid) {
           hud.enrichAt = at;    
-          hud.enrich = "ready"; hud.enrichData = perf.data; hud.enrichReason = ""; hud.enrichNextAt = at + ZU_HUD_ENRICH_TTL_MS;
+          hud.enrich = "ready"; hud.enrichData = perf.data; hud.enrichAsOfMs = perf.as_of_ms || 0; hud.enrichReason = ""; hud.enrichNextAt = at + ZU_HUD_ENRICH_TTL_MS;
         } else {
            
           hud.enrichNextAt = at + ZU_HUD_ENRICH_TTL_MS * 3;
@@ -16262,7 +16275,7 @@ function zuMktSettingsSync(panelEl) {
     input.banner = zuHudBanner(hud, input.sid, now);
     input.runningSubagents = st && Array.isArray(st.runningSubagents) ? st.runningSubagents.length : 0;
     input.hasReasoning = !!(st && Array.isArray(st.kinds) && st.kinds.indexOf("reasoning") >= 0);
-    input.enrich = input.enrichWant ? zuHudEnrich(hud, input.sid, now, input.remote) : (hud.enrich === "ready" ? zuHudEnrichView(hud) : { state: "none", reason: "", data: null });
+    input.enrich = input.enrichWant ? zuHudEnrich(hud, input.sid, now, input.remote) : (hud.enrich === "ready" ? zuHudEnrichView(hud) : { state: "none", reason: "", data: null, asOfMs: 0 });
     
 
     if (hud.selSid !== (input.sid || "")) {
@@ -65720,7 +65733,7 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v826";   // v825 old → v826 new（V4.5 验收反馈十：line2 状态行常驻一行高（空时 visibility 藏字不藏行）——工具运行中悬停历史轮次面板高度不再跳）
+    var VERSION = "v827";   // v826 old → v827 new（review-fix-merge 四路审查修复：比较×未读取桶Σ÷Σ防护、比较×请求粒度按请求自身取值、旧信封不判筛选丢失、指纹按成员 id 集＋快照截止、IME 合成中不回写、预热按会话记账＋chip 面板守卫、chip Esc 与主浮层同语义、resetSel 清 focusModel）
     
 
 
@@ -73205,15 +73218,20 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
 
     var ZU_HUD_OV_PREWARM_RANGES = ["today", "7d", "30d"];
     var hudPrewarmOvTimer = null, hudPrewarmOvDone = false, hudPrewarmOvTries = 0;
+    function zuHudHudPanelOpen() {    
+      var t2 = typeof tpsTip !== "undefined" ? tpsTip : null;
+      return !!(tip && tip.style && tip.style.display === "block") ||
+        !!(t2 && t2.style && t2.style.display === "block" && t2.querySelector && t2.querySelector(".zu-perf-hud"));
+    }
+    function hudPrewarmOvDefer() {    
+      hudPrewarmOvTries++;
+      if (hudPrewarmOvTries > 4) { hudPrewarmOvDone = true; return; }
+      if (!hudPrewarmOvTimer) hudPrewarmOvTimer = setTimeout(function () { hudPrewarmOvTimer = null; zuHudPrewarmOverview(); }, 60000);
+    }
     function zuHudPrewarmOverview() {
-      if (typeof document === "undefined" || !document.visibilityState || document.visibilityState !== "visible") return;
       if (hudPrewarmOvDone) return;
-      if (!(hudSt && hudSt.model && hudSt.model.enrich === "ready")) return;   
-      if (tip && tip.style && tip.style.display === "block") {
-        hudPrewarmOvTries++;
-        if (hudPrewarmOvTries <= 2) hudPrewarmOvTimer = setTimeout(function () { hudPrewarmOvTimer = null; zuHudPrewarmOverview(); }, 60000);
-        return;
-      }
+      if (typeof document === "undefined" || !document.visibilityState || document.visibilityState !== "visible" ||
+          !(hudSt && hudSt.model && hudSt.model.enrich === "ready") || zuHudHudPanelOpen()) { hudPrewarmOvDefer(); return; }
       hudPrewarmOvDone = true;
       for (var i = 0; i < ZU_HUD_OV_PREWARM_RANGES.length; i++) {
         try { if (typeof zuHudOverviewEnsure === "function") zuHudOverviewEnsure(hudSt, { range: ZU_HUD_OV_PREWARM_RANGES[i], sid: hudSt.shownSid || "" }, Date.now()); } catch (eOv) { }
@@ -73223,12 +73241,13 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
       if (typeof document === "undefined" || !document.visibilityState || document.visibilityState !== "visible") return;
       var sid = String((hudSt && hudSt.shownSid) || (lastView && lastView.session && lastView.session.sid) || pickedSid || "");
       if (!sid || sid === "draft" || hudPrewarmSid === sid) return;
-      if (hudSt && hudSt.model && hudSt.model.enrich && hudSt.model.enrich !== "none") { hudPrewarmSid = sid; return; }   
+      if (hudSt && hudSt.model && hudSt.model.sid === sid && hudSt.model.enrich && hudSt.model.enrich !== "none") { hudPrewarmSid = sid; return; }   
       if (hudPrewarmTimer) return;
       hudPrewarmTimer = setTimeout(function () {
         hudPrewarmTimer = null;
         if (hudPrewarmSid === sid) return;
-        if (tip && tip.style && tip.style.display === "block") { hudPrewarmSid = sid; return; }   
+        if (typeof document === "undefined" || !document.visibilityState || document.visibilityState !== "visible") return;   
+        if (zuHudHudPanelOpen()) { hudPrewarmSid = sid; return; }   
         hudPrewarmSid = sid; hudPrewarmNow = true;
         try {
           if (typeof zuHudBuild === "function") zuHudBuild(null, false);
@@ -83925,9 +83944,11 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           }
           if (hs && typeof zuHudAct === "function") return zuHudAct(hs, tpsTip, name, arguments[1]);
         },
-        esc: function () {    
+        esc: function () {   
+
           var hs = zuHudStChip();
-          return !!(hs && typeof zuHudClearSel === "function" && zuHudClearSel(hs, tpsTip));
+          if (!hs || typeof zuHudClearSel !== "function") return false;
+          return !!(typeof zuHudHasLayers === "function" && zuHudHasLayers(hs) && zuHudClearSel(hs, tpsTip));
         },
         kick: function () {    
           var hs = zuHudStChip();

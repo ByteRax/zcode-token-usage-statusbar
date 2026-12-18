@@ -526,9 +526,11 @@
           }
           if (hs && typeof zuHudAct === "function") return zuHudAct(hs, tpsTip, name, arguments[1]);
         },
-        esc: function () {   /* 性能 HUD：Escape 逐层退出（V4.5：排行覆盖页／锁定／下钻／比较／筛选／搜索；返回 true＝已处理，浮层不收） */
+        esc: function () {   /* 性能 HUD：Escape 逐层退出（V4.5：排行覆盖页／锁定／下钻／比较／筛选／搜索；返回 true＝已处理，浮层不收）。
+          只有裸选中不算层——与主浮层同语义走收起链（审查 12-18：清掉裸选中还留着浮层要多按一次 Esc） */
           var hs = zuHudStChip();
-          return !!(hs && typeof zuHudClearSel === "function" && zuHudClearSel(hs, tpsTip));
+          if (!hs || typeof zuHudClearSel !== "function") return false;
+          return !!(typeof zuHudHasLayers === "function" && zuHudHasLayers(hs) && zuHudClearSel(hs, tpsTip));
         },
         kick: function () {   /* 浮层一打开补一拍：关着时装的模型不发请求级明细（同 08 的 zuHudOpenKick） */
           var hs = zuHudStChip();

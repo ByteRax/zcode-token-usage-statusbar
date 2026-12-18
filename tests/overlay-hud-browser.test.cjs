@@ -1550,7 +1550,7 @@ test('V4.5 排行交互（真实点击／键盘，models:20:x）：点行筛选�
   const all = hud.rankRows.length;
   assert.ok(all > 20, `前提：排行有 ${all} 行（20 个模型＋同名双供应商＋未知＋中文名）`);
   assert.equal(hud.rankRows.find(r => r.name === 'Model-02').v, '—', '有请求无速度的模型：均速「—」、仍计占比并置底');
-  assert.ok(/其他|模型未知/.test(hud.rankRows[all - 1].name) || hud.rankRows.some(r => r.name === '模型未知'), '未知身份归「模型未知」行');
+  assert.ok(hud.rankRows.some(r => r.name === '模型未知'), '未知身份单独成行「模型未知」（不折入「其他」，与规格一致）');
   await b.evaluate(`document.querySelector('.zu-hud-chart .zu-hud-plot').__probeMark = 1; true`);
   const sent0 = await perfRequests(b);
   /* 点第一行（最快模型）＝筛选：图只剩它在的那几格、主值与统计行改讲它 */
@@ -1592,6 +1592,11 @@ test('V4.5 排行交互（真实点击／键盘，models:20:x）：点行筛选�
   await delay(250);
   hud = await b.evaluate(READ_HUD);
   assert.equal(hud.rankRows.length, all, '合成中：榜单不应用查询');
+  const atIme = await center(b, '.zu-hud-chart');   // 合成中触发一次就地刷新（悬停联动与心跳同走 zuHudSync）：不回写、不打断合成
+  await glide(b, atIme, { x: atIme.x - 40, y: atIme.y }); await delay(250);
+  assert.equal(await b.evaluate(`document.querySelector('.zu-hud-search').value`), '认知', '合成中不回写搜索框值（每拍回写会掐断输入法，审查 12-18）');
+  hud = await b.evaluate(READ_HUD);
+  assert.equal(hud.rankRows.length, all, '就地刷新后合成仍未被应用');
   await b.call('Input.insertText', { text: '认知' });
   await delay(250);
   hud = await b.evaluate(READ_HUD);
@@ -1603,6 +1608,18 @@ test('V4.5 排行交互（真实点击／键盘，models:20:x）：点行筛选�
   hud = await b.evaluate(READ_HUD);
   assert.equal(hud.rankRows.length, all, 'Esc 先清查询');
   assert.equal(await b.evaluate(HUD_SHOWN), true, '清查询不收浮层');
+  /* 带查询点定位（审查钉 12-18）：查询排除目标行时，定位顺带清查询（明确可见，不悄悄滚到别处） */
+  const lastName = await b.evaluate(`(() => { const r = document.querySelector('.zu-hud-rank-row[data-zu-hud-last="1"] .zu-hud-rk-name'); return r ? r.textContent.trim() : ''; })()`);
+  assert.ok(lastName, '前提：拿到「最近使用」行的名字');
+  const lastQ = lastName.split(' · ')[0].split(' / ').pop().trim();   // 显示名可能带消歧后缀「 · 供应商」或前缀「供应商 / 」，查询按纯模型名匹配
+  await b.evaluate(`(() => { const i = document.querySelector('.zu-hud-search'); i.focus(); i.value = ${JSON.stringify(lastQ)}; i.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
+  await delay(200);
+  hud = await b.evaluate(READ_HUD);
+  assert.ok(hud.rankRows.length > 0 && hud.rankRows.length < all && hud.rankRows.some(r => r.last === '1'), '前提：查询已应用（只剩含目标行的少数行，同名族一并命中） q=' + lastQ + ' rows=' + hud.rankRows.length);
+  await clickStable(b, '[data-zu-hud-f="locate"]');
+  hud = await b.evaluate(READ_HUD);
+  assert.equal(hud.rankRows.length, all, '定位顺带清了查询');
+  assert.equal(await b.evaluate(HUD_SHOWN), true, '定位不收浮层');
   /* 定位：按占比排序（「最近使用」的模型请求数少、排在榜单下部，得滚动才看得到），滚回顶部后点定位按钮——只滚左栏 */
   await clickStable(b, '[data-zu-hud-act="sort-share"]');
   await b.evaluate(`(() => { const l = document.querySelector('[data-zu-hud-f=rankList]'); l.scrollTop = 0; return true; })()`);
@@ -1645,6 +1662,11 @@ test('V4.5 比较（真实点击，models:10:x）：初选 2 个、选第 3 个�
   await clickRow(b, third);
   c = await cmp();
   assert.equal(c.checked, 3, '第三个加入'); assert.equal(c.txt, '3/3 ✓');
+  /* 瞬时聚焦压暗（审查钉 12-18）：悬停成员行 → 其他成员的图点进 0.45 次要档（深色下不再近黑），聚焦成员不压暗 */
+  const rMem = await center(b, '.zu-hud-rank-row[aria-pressed="true"]');
+  await glide(b, rMem, { x: rMem.x, y: rMem.y }); await delay(250);
+  const dimmed = await b.evaluate(`(() => { const pts = document.querySelectorAll('.zu-perf-hud .zu-hud-pt'); let n = 0; for (let i = 0; i < pts.length; i++) if (pts[i].style.opacity === '0.45') n++; return { n: n, total: pts.length }; })()`);
+  assert.ok(dimmed.n > 0 && dimmed.n < dimmed.total, '其他成员图点 0.45 压暗、聚焦成员不压暗 ' + JSON.stringify(dimmed));
   const fourth = await b.evaluate(`[...document.querySelectorAll('.zu-hud-rank-row')].findIndex(e => e.getAttribute('aria-pressed') !== 'true')`);
   await clickRow(b, fourth);
   c = await cmp();
@@ -1759,7 +1781,7 @@ test('V4.5 今天档柱状数值标签：不画进任何柱身、互不叠字（
   await openHud(b);
   await roundTrip(b, domain);
   await clickStable(b, '[data-zu-hud-act="range-today"]');
-  const vals = [122.6, 142.4, null, 133.3, 147.4, 133.0, 69.3, 72.7, 53.3, 63.2, 50.4, 57.7, 63.2, 51.3];   // 10:00 起；null＝内核对无请求桶给 null
+  const vals = [122.6, 142.4, null, 133.3, 147.4, 133.0, 69.3, 72.7, 53.3, 63.2, 50.4, 57.7, 63.2, 51.3];   // 00:00 起 14 桶（其中 1 桶无请求＝null）；null＝内核对无请求桶给 null
   await roundTripOverview(b, domain, reply => {
     const tz = -new Date().getTimezoneOffset() * 60000;
     const day0 = (Date.now() + tz) - ((Date.now() + tz) % 86400000) - tz;
@@ -1777,7 +1799,7 @@ test('V4.5 今天档柱状数值标签：不画进任何柱身、互不叠字（
     reply.perf.coverage = { eligible: 1400, total: 1400, truncated: false, from_ms: day0 + 10 * 3600000, to_ms: Date.now() };
   });
   const d = await b.evaluate(TODAY_LABEL_READ);
-  assert.ok(d.bars >= 13, `前提：14 根有请求的柱（实际 ${d.bars}；23:00 是进行中的小时，回包落到下一小时时会少一根）`);
+  assert.ok(d.bars >= 13, `前提：14 桶里至少 13 根有请求的柱（实际 ${d.bars}；23:00 是进行中的小时，回包落到下一小时时会少一根）`);
   assert.equal(d.dots, 13, '点＝有请求的 13 个桶（无请求桶没有伪造的点）');
   assert.deepEqual(d.texts.filter(t => t === '0.0'), [], '无请求桶不出「0.0」标签');
   assert.ok(d.n >= 9, `有请求的桶大多有标签（${d.n}/14）`);

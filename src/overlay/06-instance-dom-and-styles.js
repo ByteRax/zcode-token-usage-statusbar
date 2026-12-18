@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v826";   // v825 old → v826 new（V4.5 验收反馈十：line2 状态行常驻一行高（空时 visibility 藏字不藏行）——工具运行中悬停历史轮次面板高度不再跳）
+    var VERSION = "v827";   // v826 old → v827 new（review-fix-merge 四路审查修复：比较×未读取桶Σ÷Σ防护、比较×请求粒度按请求自身取值、旧信封不判筛选丢失、指纹按成员 id 集＋快照截止、IME 合成中不回写、预热按会话记账＋chip 面板守卫、chip Esc 与主浮层同语义、resetSel 清 focusModel）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

@@ -682,7 +682,7 @@
   }
   function zuHudNote(hud, n) { hud.rankNote = n; hud.rankNoteAt = Date.now(); }
   function zuHudResetSel(hud) {
-    if (hud) { hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1; hud.selGen = (hud.selGen | 0) + 1; hud.rankOpen = false; hud.locateAt = 0; }
+    if (hud) { hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1; hud.selGen = (hud.selGen | 0) + 1; hud.rankOpen = false; hud.locateAt = 0; hud.focusModel = ""; }
     if (typeof zuHudLensHide === "function") zuHudLensHide();   // 浮层收起：Lens 一并藏（Portal 在 body 级，不随 HUD DOM 消亡）
   }
   /* 时间尺度切换 / 返回主图（主浮层与精简 chip 的浮层共用）。范围切换＝「图表语义」切换，
@@ -1808,7 +1808,7 @@
     if (f.sortShare) { zuHudText(f.sortShare, rk && rk.sort === "share" ? L("占比 ↓", "share ↓") : L("占比", "share")); zuHudSetPressed(f.sortShare, !!(rk && rk.sort === "share")); zuHudAria(f.sortShare, "aria-label", L("按请求占比排序", "Sort by request share")); }
     if (f.search) {
       if (hud) zuHudWireSearch(f.search, hud, root);
-      if (f.search.value !== m.query) f.search.value = m.query;
+      if (!f.search.__zuHudIme && f.search.value !== m.query) f.search.value = m.query;   // 输入法合成中不回写，别打断组词（审查 12-18）
     }
     if (f.rankList) {
       var rsig = rk ? rk.rows.map(function (r) { return r.key + "," + r.tps + "," + r.share + "," + r.selected + "," + r.inCompare + "," + r.color + "," + r.isLast + "," + !!r.dup; }).join("|") + "#" + rk.sort + "#" + rk.loaded + "#" + !!rk.fail + "#" + rk.query + "#" + cmpOn + "#" + (m.chart.avg ? m.chart.avg.tps : "") : "none";
@@ -1963,7 +1963,7 @@
    * （不闪回降级态）；失败退避 30 秒不频繁重试；会话已切换或有更新请求在途的回包丢弃。 */
   function zuHudEnrichView(hud) {
     return { state: hud.enrich, reason: hud.enrichReason, data: hud.enrich === "ready" ? hud.enrichData : null,
-      at: hud.enrichAt || 0 };
+      at: hud.enrichAt || 0, asOfMs: hud.enrichAsOfMs || 0 };
   }
   function zuHudEnrich(hud, sid, now, remote) {
     if (!hud) return { state: "none", reason: "", data: null };
@@ -2023,7 +2023,7 @@
         hud.enrichPending = false;
         if (reply && reply.ok === true && perf && perf.v === 1 && perf.ok === true && perf.data && perf.data.session_id === sid) {
           hud.enrichAt = at;   /* F09：enrichAt＝最近一次「有效数据」的到达时刻；失败不顶掉它，note 才不把失败时刻说成数据时刻 */
-          hud.enrich = "ready"; hud.enrichData = perf.data; hud.enrichReason = ""; hud.enrichNextAt = at + ZU_HUD_ENRICH_TTL_MS;
+          hud.enrich = "ready"; hud.enrichData = perf.data; hud.enrichAsOfMs = perf.as_of_ms || 0; hud.enrichReason = ""; hud.enrichNextAt = at + ZU_HUD_ENRICH_TTL_MS;
         } else {
           /* WP03 SWR（R08）：已有合法快照时刷新失败不清空——保留图表与底部耗时，退避重试 */
           hud.enrichNextAt = at + ZU_HUD_ENRICH_TTL_MS * 3;
@@ -2099,7 +2099,7 @@
     input.banner = zuHudBanner(hud, input.sid, now);
     input.runningSubagents = st && Array.isArray(st.runningSubagents) ? st.runningSubagents.length : 0;
     input.hasReasoning = !!(st && Array.isArray(st.kinds) && st.kinds.indexOf("reasoning") >= 0);
-    input.enrich = input.enrichWant ? zuHudEnrich(hud, input.sid, now, input.remote) : (hud.enrich === "ready" ? zuHudEnrichView(hud) : { state: "none", reason: "", data: null });
+    input.enrich = input.enrichWant ? zuHudEnrich(hud, input.sid, now, input.remote) : (hud.enrich === "ready" ? zuHudEnrichView(hud) : { state: "none", reason: "", data: null, asOfMs: 0 });
     /* 选择（V4.1/V4.4）：换会话清全部；范围变化清锁定与下钻；下钻的轮滑出窗口（快照里
      * 找不到）就退出下钻；锁定的对象滑出窗口释放并提示一次。明细没到位时窗口未知，不判淘汰。 */
     if (hud.selSid !== (input.sid || "")) {

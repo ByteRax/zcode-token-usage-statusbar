@@ -1461,7 +1461,7 @@ class PerfOverviewModelStatsTests(EnvCase):
                          "昨天最后一条（st 最大）是奇数 i → REASON")
 
     def test_overview_model_stats_cap_fifty(self):
-        """65 个身份（:x 再加 2 个）→ 范围级 50 组＋other、model_stats_truncated；桶里只引用这 50 组与 other。"""
+        """68 个身份（65 名＋B/Model-01 同名族＋空串身份＋星火，:x 变体）→ 范围级 50 组＋other、model_stats_truncated；桶里只引用这 50 组与 other。"""
         db = self.use_db("models:65:x")
         env = self._cli(db, {"scope": {"kind": "project", "session_id": fx.SID["models"]},
                              "granularity": "day", "days": 30, "tz_offset_min": self._tz(), "query_id": "hud-30d"})

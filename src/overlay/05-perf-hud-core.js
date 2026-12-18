@@ -723,7 +723,7 @@
     }
     for (i = 0; i < rows.length; i++) {
       var p = rows[i].p, rq = p;
-      pts.push({ x: rows.length > 1 ? i / (rows.length - 1) : 1, y: zuHudIsNum(p.tps) && p.tps >= 0 ? p.tps : null, t: zuHudPos(p.at) || null,
+      pts.push({ x: rows.length > 1 ? i / (rows.length - 1) : 1, y: zuHudIsNum(p.tps) && p.tps >= 0 ? p.tps : null, t: zuHudPos(p.at) || zuHudPos(p.completed_at) || null,
         key: (p.provider_id == null ? "" : String(p.provider_id)) + "\x1f" + (p.model_id == null ? "" : String(p.model_id)),
         reqs: 1, eligible: p.tps != null ? 1 : 0, out: zuHudIsNum(p.output_tokens) ? p.output_tokens : 0, gen: zuHudPos(p.gen_ms),
         spdOut: zuHudIsNum(p.output_tokens) ? p.output_tokens : 0, spdGen: zuHudPos(p.gen_ms), segs: null, req: rq, turn: rows[i].turn });
@@ -734,7 +734,7 @@
    * 轮池规模、数据修订任一项变了就不是同一份统计（切档／切会话／回包换代时三者同一拍换）。 */
   function zuHudFingerprint(range, extra) {
     var e = extra || {};
-    return [range, e.gen | 0, e.sid || "", e.scope || "", e.gran || "", e.filter || "", e.asOf | 0, e.turns | 0, e.rev || ""].join("|");
+    return [range, e.gen | 0, e.sid || "", e.scope || "", e.gran || "", e.filter || "", e.asOf | 0, e.turns || "", e.rev || ""].join("|");
   }
 
   /* 展示模型（V4.4 Turn Lens Compact）：输入 = 实例侧装好的真实视图，输出 = 纯数据（HTML
@@ -978,6 +978,11 @@
       if (cmpOn) {   // 比较：每个模型一条序列，按同一格（轮／桶）对齐；没有样本的格是 null（只画实点、不跨空档连线）
         c.compare = cmpIds.map(function (k) {
           return { key: k, pts: pts.map(function (pe) {
+            /* 请求粒度：每格就是一条请求，序列取它自己的速度与归属（轮级合计会在同轮每格重复并串到别的模型） */
+            if (mode0 === "requests") {
+              var own = pe.cov !== "uncovered" && pe.key === k;
+              return { x: pe.x, t: pe.t, y: own ? pe.y : null, reqs: own ? (pe.reqs | 0) : 0 };
+            }
             var e = pe.cov === "uncovered" ? null : ((pe.turn ? pe.turn.modelStats : pe.modelStats) || {})[k];
             return { x: pe.x, t: pe.t, y: e ? zuHudModelTps(e) : null, reqs: e ? e.requests | 0 : 0 };
           }) };
@@ -1100,7 +1105,7 @@
       if (m.rank.rows[ri].isLast) { m.rank.lastRank = ri; m.rank.lastListed = true; }
     }
     /* 筛选的模型不在本范围（切档后丢失）：实例侧据此清筛选并提示；数据没到位时不判丢失 */
-    m.filterLost = !!(filterKey && rgHas && !rgE.some(function (e) { return e && zuHudKeyOf(e.provider_id, e.model_id) === filterKey; }));
+    m.filterLost = !!(filterKey && rgHas && !m.chart.rankLegacy && !rgE.some(function (e) { return e && zuHudKeyOf(e.provider_id, e.model_id) === filterKey; }));   // 旧信封名单可能被折并，不判丢失
     /* 左栏占位文案的数据来源状态：读取中写「读取中…」；域不可用／出错写与图注同一句话，不冒充还在读 */
     var rgState = range === "recent" ? (en ? en.state : "none") : (input.overview ? input.overview.state : (en ? en.state : "none"));
     m.rank.fail = !rgHas && rgState !== "" && rgState !== "none" && rgState !== "loading" && rgState !== "ready";
@@ -1112,12 +1117,19 @@
     if (m.chart.mode !== "none" && !(m.chart.skeleton)) {
       /* 模型数＝当前图上出现的模型：下钻／请求粒度取图例（图上出现过的），其余取范围级名单；筛选态恒为 1 */
       m.stats = zuHudStatsRow(m.chart.compare ? [].concat.apply([], m.chart.compare.map(function (s) { return s.pts.map(function (p) { return { y: p.y, reqs: p.reqs, out: 0, gen: 0, spdOut: 0, spdGen: 0 }; }); })) : m.chart.pts,
-        filterKey ? 1 : (byReq(m.chart.mode) ? m.chart.legend.length : rgCount));
+        filterKey ? 1 : m.chart.compare ? m.chart.compare.length : (byReq(m.chart.mode) ? m.chart.legend.length : rgCount));
       /* 比较模式的主值＝集合内各模型合计的加权（Σ分子÷Σ分母），不是各模型均速的平均 */
       if (m.chart.compare) {
         var cOut = 0, cGen = 0;
+        var reqModeC = m.chart.mode === "requests";   // 请求粒度先判（请求点也带 turn，但 Σ÷Σ 要按请求自身累计，不取轮级合计——M1）
         for (ri = 0; ri < m.chart.compare.length; ri++) for (var rj = 0; rj < m.chart.pts.length; rj++) {
-          var cE = m.chart.pts[rj].turn ? m.chart.pts[rj].turn.modelStats[m.chart.compare[ri].key] : m.chart.pts[rj].modelStats[m.chart.compare[ri].key];
+          var peC = m.chart.pts[rj], cE = null;
+          if (peC.cov !== "uncovered") {   // B1（审查 12-18）：uncovered 桶两键皆无，无防护直接崩
+            /* 请求粒度先判（请求点也带 turn，但 Σ÷Σ 要按请求自身累计，不取轮级合计——M1） */
+            if (reqModeC) { if (peC.key === m.chart.compare[ri].key) cE = { output_tokens: peC.out, gen_ms: peC.gen }; }
+            else if (peC.turn) cE = peC.turn.modelStats[m.chart.compare[ri].key];
+            else if (peC.modelStats) cE = peC.modelStats[m.chart.compare[ri].key];
+          }
           if (cE && cE.gen_ms > 0) { cOut += cE.output_tokens; cGen += cE.gen_ms; }
         }
         m.stats.avg = cGen > 0 ? cOut * 1000 / cGen : null;
@@ -1145,9 +1157,10 @@
       spanB = spl;
     }
     m.chart.rangeText = spanA ? spanA + " – " + spanB : "";
-    m.fp = zuHudFingerprint(range, { gen: input.gen, sid: input.sid, scope: m.chart.scopeEffect || "", gran: m.chart.mode + "/" + m.chart.kind,
-      filter: filterKey, asOf: range === "recent" ? (en ? en.at : 0) : (input.overview ? input.overview.asOfMs : 0),
-      turns: turns.length, rev: range !== "recent" && input.overview && input.overview.data ? input.overview.data.revision : "" });
+    m.sid = input.sid || "";
+    m.fp = zuHudFingerprint(range, { gen: input.gen, sid: input.sid, scope: m.chart.scopeEffect || "", gran: m.chart.mode,
+      filter: filterKey, asOf: range === "recent" ? (input.enrich && (input.enrich.asOfMs || input.enrich.as_of_ms) || 0) : (input.overview ? input.overview.asOfMs : 0),
+      turns: turns.map(function (t2) { return t2.id; }).join(","), rev: range !== "recent" && input.overview && input.overview.data ? input.overview.data.revision : "" });
     /* V4.5 右栏图例行只列强调的几枚（其余折「其他 N 个」）：集合与着色用的 chart.emph 同一份；聚合档在下面提前返回，故单独成函数 */
     var setLegendRow = function () {
       m.legendRow = m.chart.mode === "none" ? null : zuHudLegendRow(m.chart.legend, m.chart.emph,

@@ -1897,7 +1897,7 @@ class PerfModelStatsTests(EnvCase):
 
     def test_model_stats_fold_and_range_cap(self):
         """单轮 >12 个身份折入 other 并标 model_stats_folded；范围级 >50 组折入 other 并标
-        model_stats_truncated（65 个身份实测）。"""
+        model_stats_truncated（夹具 68 个身份实测）。"""
         out, folded = zusage._perf_model_stats_out({("p", "m%02d" % i): [i + 1, i, 10 * (i + 1), 1000] for i in range(13)}, 12)
         self.assertTrue(folded)
         self.assertEqual(len(out), 13, "12 组＋other")

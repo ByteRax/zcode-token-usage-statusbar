@@ -3390,19 +3390,24 @@
      * 跨开关浮层存活，过期后本就「先画旧数据再后台刷新」）。后台/最小化窗口不预热。 */
     var hudPrewarmSid = "", hudPrewarmNow = false, hudPrewarmTimer = null;
     /* 汇总档（今天／7 天／30 天）预热：会话就绪 40 秒后、面板关着、明细已就绪时，把三个档的汇总各查一次
-     * （30 天扫描实测 ~0.9 秒）。放 40 秒后＝用户此刻多半还没开面板；开着则再等两拍（每次 60 秒），两次都
-     * 开着就算了——正在用面板时切档自会查询。每会话一轮。 */
+     * （30 天扫描实测 ~0.9 秒）。放 40 秒后＝用户此刻多半还没开面板；不满足条件就顺延重试（每次 60 秒、至多
+     * 4 次）——正在用面板时切档自会查询，不丢这一轮预热。每会话一轮。 */
     var ZU_HUD_OV_PREWARM_RANGES = ["today", "7d", "30d"];
     var hudPrewarmOvTimer = null, hudPrewarmOvDone = false, hudPrewarmOvTries = 0;
+    function zuHudHudPanelOpen() {   /* 主浮层或精简 chip 的浮层正显示性能 HUD（chip 浮层同用 tpsTip，要看内容认） */
+      var t2 = typeof tpsTip !== "undefined" ? tpsTip : null;
+      return !!(tip && tip.style && tip.style.display === "block") ||
+        !!(t2 && t2.style && t2.style.display === "block" && t2.querySelector && t2.querySelector(".zu-perf-hud"));
+    }
+    function hudPrewarmOvDefer() {   /* 有界顺延：至多 4 次（约 4 分钟）后放弃；看不见／明细未就绪／面板开着都再等一拍，不静默丢弃 */
+      hudPrewarmOvTries++;
+      if (hudPrewarmOvTries > 4) { hudPrewarmOvDone = true; return; }
+      if (!hudPrewarmOvTimer) hudPrewarmOvTimer = setTimeout(function () { hudPrewarmOvTimer = null; zuHudPrewarmOverview(); }, 60000);
+    }
     function zuHudPrewarmOverview() {
-      if (typeof document === "undefined" || !document.visibilityState || document.visibilityState !== "visible") return;
       if (hudPrewarmOvDone) return;
-      if (!(hudSt && hudSt.model && hudSt.model.enrich === "ready")) return;   // 明细先到位（域与常驻已被它拉起）
-      if (tip && tip.style && tip.style.display === "block") {
-        hudPrewarmOvTries++;
-        if (hudPrewarmOvTries <= 2) hudPrewarmOvTimer = setTimeout(function () { hudPrewarmOvTimer = null; zuHudPrewarmOverview(); }, 60000);
-        return;
-      }
+      if (typeof document === "undefined" || !document.visibilityState || document.visibilityState !== "visible" ||
+          !(hudSt && hudSt.model && hudSt.model.enrich === "ready") || zuHudHudPanelOpen()) { hudPrewarmOvDefer(); return; }
       hudPrewarmOvDone = true;
       for (var i = 0; i < ZU_HUD_OV_PREWARM_RANGES.length; i++) {
         try { if (typeof zuHudOverviewEnsure === "function") zuHudOverviewEnsure(hudSt, { range: ZU_HUD_OV_PREWARM_RANGES[i], sid: hudSt.shownSid || "" }, Date.now()); } catch (eOv) { }
@@ -3412,12 +3417,13 @@
       if (typeof document === "undefined" || !document.visibilityState || document.visibilityState !== "visible") return;
       var sid = String((hudSt && hudSt.shownSid) || (lastView && lastView.session && lastView.session.sid) || pickedSid || "");
       if (!sid || sid === "draft" || hudPrewarmSid === sid) return;
-      if (hudSt && hudSt.model && hudSt.model.enrich && hudSt.model.enrich !== "none") { hudPrewarmSid = sid; return; }   // 已有数据／在途／已降级：等打开装配
+      if (hudSt && hudSt.model && hudSt.model.sid === sid && hudSt.model.enrich && hudSt.model.enrich !== "none") { hudPrewarmSid = sid; return; }   // 本会话已有数据／在途／已降级：等打开装配（关面板不重建模型，旧会话状态不替新会话记账）
       if (hudPrewarmTimer) return;
       hudPrewarmTimer = setTimeout(function () {
         hudPrewarmTimer = null;
         if (hudPrewarmSid === sid) return;
-        if (tip && tip.style && tip.style.display === "block") { hudPrewarmSid = sid; return; }   // 开着：打开装配在发
+        if (typeof document === "undefined" || !document.visibilityState || document.visibilityState !== "visible") return;   // 排程后转后台：不记账，可见后再由 tick 重排
+        if (zuHudHudPanelOpen()) { hudPrewarmSid = sid; return; }   // 开着（主浮层或 chip）：打开装配在发
         hudPrewarmSid = sid; hudPrewarmNow = true;
         try {
           if (typeof zuHudBuild === "function") zuHudBuild(null, false);

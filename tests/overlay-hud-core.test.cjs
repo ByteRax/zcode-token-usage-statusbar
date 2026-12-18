@@ -836,6 +836,8 @@ test('V4.5 浮层内容串：标题行＋统计行＋双栏（左排行／右图
   for (const rule of ['.zu-perf-hud .zu-hud-chip-more{', '@container zuhud (max-width:559px)', '@media (prefers-reduced-motion:reduce){.zu-perf-hud *{animation:none!important;transition:none!important}}'])
     assert.ok(h.includes(rule), '样式表后段规则在场：' + rule.slice(0, 48));
   assert.doesNotMatch(h, /class="zu-hud-seg (zu-hud-seg-gran|zu-hud-segc)|class="zu-hud-seg" role="group"/, '图种／粒度按钮组不与耗时进度条共用类名 zu-hud-seg');
+  assert.match(core, /模型正在思考，还没有可见输出/, '思考中文案按用户口径（12-18 验收反馈：不再用「宿主已提供推理行」开发腔）');
+  assert.match(core, /思考内容不显示，正文还没开始/, '第二行文案同步钉住');
   const chipHtml = c.zuHudChipsHtml(c.zuHudLegend([{ provider: 'p', model: '<b>A</b>' }]));
   assert.ok(chipHtml.includes('&lt;b&gt;A&lt;/b&gt;') && !chipHtml.includes('<b>'), '模型名全程转义（图例 chips 与模型行走同一渲染函数）');
   assert.ok(h.includes('窗口均速 t/s'), '主值单位＝窗口均速（V4.4「轮均 t/s」已被替代）');
@@ -1834,7 +1836,8 @@ test('V4.5 排行进模型：范围级 model_stats → 左栏行（带身份色�
   assert.equal(m.filterLost, false);
   assert.deepEqual(plain(Object.keys(m.chart.emph)), [K('p', 'B')], '默认强调：最近使用与请求最多都是 B');
   assert.equal(m.ct, '最近 2 轮'); assert.equal(m.chart.kind, 'bars');
-  assert.equal(m.fp, c.zuHudFingerprint('recent', { gen: 0, sid: '', scope: '', gran: 'turns/bars', filter: '', asOf: 0, turns: 2, rev: '' }), '范围指纹：档位／粒度／轮池规模');
+  assert.equal(m.fp, c.zuHudFingerprint('recent', { gen: 0, sid: '', scope: '', gran: 'turns', filter: '', asOf: 0, turns: 't1,t2', rev: '' }), '范围指纹：档位／粒度（不含图种）／轮池成员 id 集');
+  assert.notEqual(c.zuHudModel(doneInput(c, Object.assign(rankEnv(), { as_of_ms: 123456 }))).fp, m.fp, '快照截止（as_of_ms）变了：指纹变');
   const single = turnEnvelope([turnBlock('t1', NOW - 10000, 250, 2, [{ provider_id: 'p', model_id: 'A', n: 2 }], { speed_output_tokens: 1000, speed_gen_ms: 4000, model_stats: [statsEntry('p', 'A', 2, 2, 1000, 4000)] })],
     { model_stats: [statsEntry('p', 'A', 2, 2, 1000, 4000)], last_model: { provider_id: 'p', model_id: 'A' } });
   assert.equal(c.zuHudModel(doneInput(c, single)).rank.single, true, '单模型范围');
@@ -1890,6 +1893,9 @@ test('V4.5 旧信封兜底：没有 model_stats 时排行只出请求数与占�
   const mo = c.zuHudModel(ovf);
   assert.deepEqual(plain(mo.rank.rows.map(r => [r.name, r.requests])), [['A', 3], ['其他', 1], ['B', 1]], '桶的 models＋models_other_n 兜底（无速度并列按身份键：「其他」在前）');
   assert.equal(mo.stats.models, 3);
+  const ovfZ = doneInput(c, turnEnvelope(turnsOf(c, [100])), { range: '7d', filterKey: K('p', 'Zzz'), overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: [
+    { from_ms: NOW - 2 * 86400000, until_ms: NOW - 86400000, requests: 5, eligible: 5, output_tokens: 5000, gen_ms: 50000, weighted_tps: 100, models: [{ provider_id: 'p', model_id: 'A', n: 3 }, { provider_id: 'p', model_id: 'B', n: 1 }], models_other_n: 2 }] } } });
+  assert.equal(c.zuHudModel(ovfZ).filterLost, false, '旧信封名单可能被折并不全：不判「筛选丢失」（新信封才如实判）');
 });
 
 test('V4.5 比较模式：集合 2–3 个模型按同一格对齐成序列（缺样本是 null）、图例只列集合、标题、比较均速＝Σ÷Σ；不足两个只引导', () => {
@@ -1903,9 +1909,23 @@ test('V4.5 比较模式：集合 2–3 个模型按同一格对齐成序列（�
   assert.deepEqual(plain(m.chart.legend.map(l => l.key)), [K('p', 'A'), K('p', 'B')], '比较图例只列集合');
   assert.equal(m.ct, '模型速度对比');
   assert.equal(m.stats.avg, 3000 * 1000 / 14000, '比较均速＝集合内分子分母合计（不是各模型均速的平均）');
+  assert.equal(m.stats.models, 2, '统计行「模型数」＝比较集合大小（不是全范围模型数）');
   const mp = c.zuHudModel(doneInput(c, env, { compareOn: true, compareIds: [K('p', 'A')] }));
   assert.equal(mp.compare.pending, true, '只选了一个：引导补选'); assert.equal(mp.chart.kind, 'bars', '图照常');
   assert.equal(mp.chart.compare, null);
+});
+
+test('V4.5 比较×聚合桶（B1）：未读取的桶不参与Σ÷Σ也不崩；比较序列在未读取桶上是空档', () => {
+  const c = makeCtx();
+  const tz = -new Date().getTimezoneOffset() * 60000;
+  const day0 = (NOW + tz) - ((NOW + tz) % 86400000) - tz;
+  const bk = (i, cov) => ({ from_ms: day0 + i * 3600000, until_ms: day0 + (i + 1) * 3600000, requests: 2, eligible: 2, output_tokens: 1000, gen_ms: 4000, weighted_tps: 250, cov, model_stats: [A, B] });
+  const A = statsEntry('p', 'A', 2, 2, 1000, 4000), B = statsEntry('p', 'B', 2, 2, 2000, 10000);
+  const m = c.zuHudModel(doneInput(c, rankEnv(), { range: 'today', compareOn: true, compareIds: [K('p', 'A'), K('p', 'B')],
+    overview: { state: 'ready', data: { bucket: 'hour', scope_effective: 'project', model_stats: [A, B], buckets: [bk(0, 'complete'), bk(1, 'uncovered'), bk(2, 'complete')] }, coverage: { truncated: false }, asOfMs: NOW } }));
+  assert.equal(m.chart.kind, 'compare');
+  assert.deepEqual(plain(m.chart.compare[0].pts.map(p => p.y)), [250, null, 250], '未读取桶在比较序列里是空档');
+  assert.equal(m.stats.avg, (1000 + 1000 + 2000 + 2000) * 1000 / (4000 + 10000 + 4000 + 10000), 'Σ÷Σ 只累计已读桶（未读取桶不崩、也不计进分子分母）');
 });
 
 test('V4.5 排行行标记（12-18 用户反馈）：不再有窗口均速参考刻度线；选中／比较成员行带身份色 16% 浅底变量（--zu-rk-tint）', () => {
@@ -2031,6 +2051,12 @@ test('V4.5 最近档请求粒度门：轮池每轮逐次明细都完整才可用
     turnBlock('t2', NOW - 10000, 100, 1, [{ provider_id: 'p', model_id: 'B', n: 1 }], { preview: [prevItem('c', NOW - 10000, 100, 'B')] }),
   ];
   assert.deepEqual(plain(c.zuHudRequestGranular(c.zuHudTurnList(turnEnvelope(okTurns)))), { ok: true, reason: '' });
+  assert.deepEqual(plain(c.zuHudRequestGranular(c.zuHudTurnList(turnEnvelope([
+    turnBlock('t1', NOW - 30000, 100, 2, [{ provider_id: 'p', model_id: 'A', n: 2 }], { preview: [prevItem('a', NOW - 30000, 80, 'A')], reqs_truncated: true }),
+  ])))), { ok: false, reason: 'truncated' }, '门条件：请求计数被截断同样拦（三项任一即拦）');
+  assert.deepEqual(plain(c.zuHudRequestGranular(c.zuHudTurnList(turnEnvelope([
+    turnBlock('t1', NOW - 30000, 100, 2, [{ provider_id: 'p', model_id: 'A', n: 2 }], { preview: [prevItem('a', NOW - 30000, 80, 'A')], sub_truncated: true }),
+  ])))), { ok: false, reason: 'truncated' }, '门条件：子请求被截断同样拦（三项任一即拦）');
   const m = c.zuHudModel(doneInput(c, turnEnvelope(okTurns), { gran: 'request' }));
   assert.equal(m.chart.mode, 'requests'); assert.equal(m.chart.gran, 'request'); assert.equal(m.chart.granOk, true);
   assert.equal(m.chart.n, 3, '每点一请求'); assert.equal(m.ct, '最近 3 次请求');
@@ -2044,6 +2070,20 @@ test('V4.5 最近档请求粒度门：轮池每轮逐次明细都完整才可用
   assert.equal(bad.chart.mode, 'turns', '门不过：仍是每点一轮');
   const mf = c.zuHudModel(doneInput(c, turnEnvelope(okTurns), { gran: 'request', filterKey: K('p', 'A') }));
   assert.deepEqual(plain(mf.chart.pts.map(p => p.y)), [80, 120, null], '请求粒度下筛选只留该模型的请求点');
+  /* 比较×请求粒度（M1，审查 12-18）：序列与Σ÷Σ都按请求自身取值，不取轮级合计 */
+  const mc = c.zuHudModel(doneInput(c, turnEnvelope(okTurns), { gran: 'request', compareOn: true, compareIds: [K('p', 'A'), K('p', 'B')] }));
+  assert.deepEqual(plain(mc.chart.compare[0].pts.map(p => p.y)), [80, 120, null], 'A 的序列只取 A 自己的请求');
+  assert.deepEqual(plain(mc.chart.compare[1].pts.map(p => p.y)), [null, null, 100], 'B 的序列只取 B 自己的请求');
+  assert.equal(mc.stats.avg, 900 * 1000 / 9000, '比较均速按请求自身分子分母累计（每条 300tok/3s）');
+  /* 请求点时刻兜底（m3）：旧信封预览缺 at 时退 completed_at */
+  const mt = c.zuHudModel(doneInput(c, turnEnvelope([turnBlock('t1', NOW - 30000, 90, 1, [{ provider_id: 'p', model_id: 'A', n: 1 }], { preview: [Object.assign(prevItem('a', 0, 90, 'A'), { at: undefined, completed_at: NOW - 30000 })] })]), { gran: 'request' }));
+  assert.equal(mt.chart.mode, 'requests');
+  assert.equal(mt.chart.pts[0].t, NOW - 30000, '请求点时刻：at 缺时退 completed_at');
+  /* 请求粒度只在最近档生效：聚合档忽略 gran，照常每点一桶 */
+  const tzg = -new Date().getTimezoneOffset() * 60000;
+  const day0g = (NOW + tzg) - ((NOW + tzg) % 86400000) - tzg;
+  const mag = c.zuHudModel(doneInput(c, turnEnvelope(okTurns), { gran: 'request', range: '7d', overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: [{ from_ms: day0g, until_ms: day0g + 86400000, requests: 4, eligible: 4, output_tokens: 4000, gen_ms: 20000, weighted_tps: 200 }] }, coverage: { truncated: false }, asOfMs: NOW } }));
+  assert.equal(mag.chart.mode, 'buckets', '聚合档忽略请求粒度：照常每点一桶');
 });
 
 test('V4.5 图种默认与手动：最近档柱状；今天档按密度（有请求的桶 ≤16 柱、否则折线）；7/30 天折线；手动选择优先；柱状图纵轴从 0 起、2000+ 不裁', () => {
@@ -2065,6 +2105,8 @@ test('V4.5 图种默认与手动：最近档柱状；今天档按密度（有请
   assert.equal(span7[0], c.zuHudDayShort(day0 - 6 * 86400000), '时间跨度来自数据（首个有请求的桶；日档首尾都写日期）');
   assert.equal(span7[1], c.zuHudDayShort(day0 + 3600000), '日档末尾写今天的日期（zuHudStamp 对今天只给「00:00」，读不出是哪天）');
   assert.equal(m7.ct, '7 天 · 日均速度');
+  const mToday2 = c.zuHudModel(doneInput(c, env7(), ov(12)));
+  assert.equal(mToday2.chart.rangeText.split(' – ')[0], c.zuHudClock(day0), '今天档跨度起点＝钟点 HH:mm（小时档首尾都写钟点）');
   const mFast = c.zuHudModel(doneInput(c, turnEnvelope([turnBlock('t1', NOW - 10000, 2345.6, 1, [{ provider_id: 'p', model_id: 'A', n: 1 }], { speed_output_tokens: 23456, speed_gen_ms: 10000 })])));
   assert.deepEqual(plain([mFast.chart.lo, mFast.chart.hi]), [0, 2400], '最近档峰值 2345.6：柱状图封顶到 2400，不裁');
   function env7() { return turnEnvelope(turnsOf(c, [100])); }
@@ -2075,6 +2117,7 @@ test('V4.5 范围指纹：档位、会话代次、粒度、筛选、快照截止
   const base = { gen: 3, sid: 's1', scope: '', gran: 'turns/bars', filter: '', asOf: 100, turns: 2, rev: '' };
   const fp = c.zuHudFingerprint('recent', base);
   assert.equal(fp, c.zuHudFingerprint('recent', Object.assign({}, base)), '同输入同指纹');
+  assert.notEqual(fp, c.zuHudFingerprint('recent', Object.assign({}, base, { turns: 't9,t2' })), '轮池成员 id 集变了：指纹变');
   for (const patch of [{ gen: 4 }, { sid: 's2' }, { gran: 'turns/trend' }, { filter: 'p\x1fA' }, { asOf: 101 }, { turns: 3 }, { rev: '9:1' }]) {
     assert.notEqual(fp, c.zuHudFingerprint('recent', Object.assign({}, base, patch)), JSON.stringify(patch));
   }

@@ -40,7 +40,6 @@ MIX_A, MIX_B = "Mix-A", "Mix-B"
 MODELS_PROVIDER = "acct-synthetic-models"
 MODELS_PROVIDER_B = "acct-synthetic-models-b"
 MODELS_DAY_MS = 86400000
-MODELS_TURNS = 12          # 完成轮数（≤ 轮池 20：最近档读得到全部）
 MODELS_LOCAL_HOUR = 10     # 最近 11 轮的本地钟点（昨天及更早，永远是完整过去日）
 # 各会话数据的起始小时（相对 T0）：互不重叠，时间窗查询可以按小时隔离单个会话
 BASE_H = {"a": 0, "b": 5, "hist": 6, "aux": 7, "ttft": 8, "retry": 9, "cover": 10, "reason": 11, "goal": 12,
@@ -746,6 +745,8 @@ def _models_plan(count, extras=False, now=None):
     if extras:
         spec.append(("", "", [(400, 4000)], True))   # 未知身份：provider/model 都是空串（列非空，实库的「无身份」形态）
     if count >= 2:
+        # count=4 时 names[count-1]＝「最快模型」与上面「仅子代理」的 Model-03 是同一身份（1200tok×2 会同时
+        # 给到它，破坏「仅子代理」前提）；现役调用方只用 1/2/5/10/20/50/65，别用 4。
         spec.append((names[count - 1], MODELS_PROVIDER, [(1200, 4000)] * 2, True))
     else:
         spec.append((names[0], MODELS_PROVIDER, [(120, 4000)] * 3, True))
