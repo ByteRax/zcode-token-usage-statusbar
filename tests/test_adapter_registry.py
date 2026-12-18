@@ -368,15 +368,16 @@ class RegistryAdaptersTests(AdapterRegistryBase):
 
     def test_builtin_entries_stable(self):
         entries = zusage.registry_adapters()
-        self.assertEqual(entries, [{"host_id": "workbuddy", "builtin": True},
+        self.assertEqual(entries, [{"host_id": "minimax", "builtin": True},
+                                   {"host_id": "workbuddy", "builtin": True},
                                    {"host_id": "zcode", "builtin": True}])
 
     def test_registry_adapters_lists_injected(self):
         zusage.registry_register(fake_reader_mod.FAKE_HOST_ID, lambda: None)
         entries = zusage.registry_adapters()
         self.assertEqual([e["host_id"] for e in entries],
-                         ["fake-contract", "workbuddy", "zcode"])
-        self.assertEqual([e["builtin"] for e in entries], [False, True, True])
+                         ["fake-contract", "minimax", "workbuddy", "zcode"])
+        self.assertEqual([e["builtin"] for e in entries], [False, True, True, True])
 
     def test_registry_adapters_pure(self):
         before = sorted(os.listdir(self.tmp.name))

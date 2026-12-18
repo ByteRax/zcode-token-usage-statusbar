@@ -2,7 +2,7 @@
 """Token 用量 MCP server（stdio, 零依赖；注册名 zcode-token-usage-statusbar）。
 
 提供工具 token_usage(scope, host)：current(默认)/today/days:N/sessions[:N]/models[:days]/session:<id前缀>/workspace:<目录关键词>。
-host 缺省跟随配置（zcode | workbuddy），也可在单次调用里显式指定。
+host 缺省跟随配置，也可在单次调用里显式指定。MiniMax Code 支持 today、week、days:N、sessions:N、models:N、workspace:<项目 ID> 与 session:<完整 ID>。
 协议仅实现 initialize / tools/list / tools/call；调试信息只走 stderr。
 
 启动时附带一项安装链补救（issue #163）：待替换 asar 包（客户端运行中安装遗留）的
@@ -96,6 +96,11 @@ def tool_token_usage(scope: str = "current", host: str = "") -> str:
         con.close()
 
 
+_DATA_HOSTS = [host for host in zusage.HOSTS if host != "minimax" or zusage.host_caps(host)["tokens"]]
+_MINIMAX_NOTE = (L(" MiniMax Code 支持 today、week、days:N、sessions:N、models:N、workspace:<项目 ID> 和 session:<完整 ID>。",
+                   " MiniMax Code supports today, week, days:N, sessions:N, models:N, workspace:<project ID> and session:<exact ID>.")
+                 if "minimax" in _DATA_HOSTS else "")
+
 TOOLS = [
     {
         "name": "token_usage",
@@ -113,7 +118,7 @@ TOOLS = [
               "scope: current(current session+today, default), today, week, days:N(last N days per day), "
               "sessions:N(last N sessions), models:days(by model), session:<id prefix>(specific session, with per-model and subagent details), "
               "workspace:<dir keyword>(aggregate a workspace's main sessions+subagents, with per-session and per-model details).")
-        ),
+        ) + _MINIMAX_NOTE,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -123,9 +128,8 @@ TOOLS = [
                 },
                 "host": {
                     "type": "string",
-                    "enum": list(zusage.HOSTS),
-                    "description": L("数据源宿主，缺省跟随配置（zcode | workbuddy）",
-                                     "Data-source host; defaults to config (zcode | workbuddy)"),
+                    "enum": _DATA_HOSTS,
+                    "description": L("数据源宿主，缺省跟随配置", "Data-source host; defaults to config"),
                 },
             },
         },
@@ -516,7 +520,10 @@ def main():
                 reply(req_id, {"content": [{"type": "text", "text": text}], "isError": False})
             except Exception as e:  # noqa: BLE001
                 hint = ""
-                if isinstance(e, sqlite3.OperationalError):
+                requested = args.get("host")
+                if (zusage.normalize_host(requested) if requested else zusage.resolve_host()) == "minimax":
+                    e = zusage.minimax_error(e)
+                elif isinstance(e, sqlite3.OperationalError):
                     # 库结构漂移（宿主升级改列/表）给出可行动提示，与 zusage.py CLI 同款；
                     # 宿主名按当前判定取值，不把 WorkBuddy 的漂移说成 ZCode 升级。
                     label = zusage.host_label()
@@ -551,7 +558,8 @@ if __name__ == "__main__":
         sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
-    enforce_single_instance()
-    revive_finalize_monitor()
-    start_agent_overlay()
+    if zusage.detect_agent() != "minimax":
+        enforce_single_instance()
+        revive_finalize_monitor()
+        start_agent_overlay()
     main()

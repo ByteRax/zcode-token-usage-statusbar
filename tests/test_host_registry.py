@@ -117,11 +117,11 @@ class H02CoexistenceTests(HostRegistryBase):
                 mock.patch.object(zusage, "workbuddy_db_path", return_value=db):
             self.assertEqual(zusage.resolve_host(cfg=CFG), zusage.HOST_ZCODE)
 
-    def test_registry_lists_both_hosts_stable_order(self):
+    def test_registry_lists_hosts_stable_order(self):
         first = zusage.registry_describe()
         second = zusage.registry_describe()
         self.assertEqual([h["host"] for h in first["hosts"]],
-                         [zusage.HOST_ZCODE, zusage.HOST_WORKBUDDY])
+                         [zusage.HOST_ZCODE, zusage.HOST_WORKBUDDY, zusage.HOST_MINIMAX])
         self.assertEqual(first, second, "registry_describe 纯函数：两次调用一致")
 
     def test_override_parameter_is_per_call(self):
@@ -160,11 +160,11 @@ class H03FailClosedTests(HostRegistryBase):
 
 
 class H04CapabilityTests(HostRegistryBase):
-    def test_caps_have_full_key_set_both_hosts(self):
+    def test_caps_have_full_key_set_all_hosts(self):
         expected = set(zusage.HOST_CAPS[zusage.HOST_ZCODE])
         for host in zusage.HOSTS:
             self.assertEqual(set(zusage.host_caps(host)), expected,
-                             "能力表键集两宿主一致；不可得=False 而非缺键（无假零/无缺键歧义）")
+                             "能力表键集各宿主一致，不可得=False")
 
     def test_wb_runtime_degradation_marks_unavailable(self):
         with mock.patch.object(zusage, "_wb_usage", None):
@@ -213,7 +213,7 @@ class H04CapabilityTests(HostRegistryBase):
     def test_registry_agents_stable_order(self):
         # R08R 第一轮：agents 顺序未锁定（AGENTS + (AGENT_CLI,) 的拼接形态）
         self.assertEqual([a["agent"] for a in zusage.registry_agents()],
-                         [zusage.AGENT_ZCODE, zusage.AGENT_WORKBUDDY, zusage.AGENT_CLI])
+                         [zusage.AGENT_ZCODE, zusage.AGENT_WORKBUDDY, zusage.AGENT_MINIMAX, zusage.AGENT_CLI])
 
     def test_registry_shape_stable(self):
         describe = zusage.registry_describe()

@@ -33,7 +33,8 @@ def main(check_only=False):
     if missing:
         print("根文件缺失:", ", ".join(missing))
         return 1
-    DEST.mkdir(parents=True, exist_ok=True)
+    if not check_only:
+        DEST.mkdir(parents=True, exist_ok=True)
     drift = []
     for name in FILES:
         src, dst = ROOT / name, DEST / name

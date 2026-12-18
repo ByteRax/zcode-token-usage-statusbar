@@ -102,12 +102,12 @@ class NoProductionAutoRegistrationTests(unittest.TestCase):
         self.addCleanup(patch.stop)
 
     def test_registry_contains_exactly_builtin_hosts(self):
-        """registry_describe() 收录的宿主恰为内置两宿主：fake host 不在生产注册表。"""
+        """registry_describe() 只收录内置宿主，fake host 不在生产注册表。"""
         describe = zusage.registry_describe()
         self.assertEqual([h["host"] for h in describe["hosts"]],
                          list(zusage.HOSTS))
         self.assertEqual(set(h["host"] for h in describe["hosts"]),
-                         {"zcode", "workbuddy"})
+                         {"zcode", "workbuddy", "minimax"})
         self.assertNotIn("raxbox-fake-unknown", describe["aliases"])
 
     def test_production_sources_do_not_mention_fake_host(self):

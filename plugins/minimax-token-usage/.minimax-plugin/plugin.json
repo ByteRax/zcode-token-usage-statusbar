@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "name": "minimax-token-usage",
+  "displayName": "用量状态栏",
+  "version": "0.3.41",
+  "description": "查看本轮、会话、工具、模型与上下文，打开原生统计面板查看历史用量、费用和趋势，用齿轮调整状态栏。",
+  "author": "ByteRax",
+  "icon": "icon.png",
+  "category": "Other",
+  "exampleQueries": [],
+  "apps": [],
+  "mcpServers": [],
+  "skills": [],
+  "hooks": ["hooks/hooks.json"]
+}
