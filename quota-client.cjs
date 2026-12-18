@@ -1004,12 +1004,19 @@ function teamSelectionOf(j, fam) {
 
 
 const TEAM_PAT_REFRESH_LEAD = 120 * 1000;
-const TEAM_PAT_CLIENT = { clientType: "zcode", clientVersion: "3.18.0" };
 const teamPatCache = new Map();   
 function teamPatCacheGet(key, now) {
   const c = teamPatCache.get(key);
   if (c && c.expiresAt - TEAM_PAT_REFRESH_LEAD > now) return c;
   return null;
+}
+
+
+
+const TEAM_PAT_CLIENT_VERSION_FALLBACK = "3.18.0";
+function teamPatBody(j) {
+  const hostVersion = String((j && j.hostVersion) || "").trim();
+  return JSON.stringify({ clientType: "zcode", clientVersion: hostVersion || TEAM_PAT_CLIENT_VERSION_FALLBACK });
 }
 async function ensureTeamPat(j, fam, sel, loginToken, ctl) {
   const bizOrigin = fam === "bigmodel" ? "https://bigmodel.cn" : "https://api.z.ai";
@@ -1050,7 +1057,7 @@ async function ensureTeamPat(j, fam, sel, loginToken, ctl) {
       raw = await j.http.post(keysUrl + "/" + encodeURIComponent(teamKeyId) + "/access_tokens", {
         authorization: "Bearer " + loginToken,
         "content-type": "application/json",
-      }, ctl, JSON.stringify(TEAM_PAT_CLIENT));
+      }, ctl, teamPatBody(j));
       lastErr = null;    
       break;
     } catch (e) {
@@ -4002,9 +4009,13 @@ function createQuotaClient(opts) {
 
    
   const settingPath = o.settingPath || path.join(os.homedir(), ".zcode", "v2", "setting.json");
+  
+
+
+  const hostVersion = String(o.hostVersion || "").trim();
   const j = {
     env, now, fetchImpl, readFile, secrets: { sources: {} }, customCfgPath, log, http, extras,
-    credsPath, settingPath,
+    credsPath, settingPath, hostVersion,
     customProviderOf: (pid) => resolveCustomProvider(pid, readFile, customCfgPath, builtinCfgPath),
     familyApiKeyOf: (family, pid) => resolveFamilyApiKey(family, pid, readFile, customCfgPath, builtinCfgPath),
     altPreferredFams: new Set(),   

@@ -41,7 +41,7 @@ function deferred() {
   return { promise, resolve };
 }
 
-function makeTeamClient(t, { setting = SETTING, fam = "bigmodel", creds, calls, monitor = null, patTtlSec = 3600, patExpiresAtSec, patExpiresUnit = "s", keyIdRaw, patExpiresRaw, patExpiresInRaw, rttMs = 0, stampFromClock = false, patFailFirst = null } = {}) {
+function makeTeamClient(t, { setting = SETTING, fam = "bigmodel", creds, calls, monitor = null, patTtlSec = 3600, patExpiresAtSec, patExpiresUnit = "s", keyIdRaw, patExpiresRaw, patExpiresInRaw, rttMs = 0, stampFromClock = false, patFailFirst = null, hostVersion } = {}) {
   const credsPath = "/virtual/team/credentials.json";
   const clock = { t: T0 };
   const client = Q.createQuotaClient({
@@ -49,6 +49,8 @@ function makeTeamClient(t, { setting = SETTING, fam = "bigmodel", creds, calls, 
     now: () => clock.t,
     settingPath: "/virtual/team/setting.json",
     credsPath,
+    /* hostVersion：换发体 clientVersion 的宿主版本（issue #941 后续，生产由 inject-main 装配时注入）；不传＝装配方没给 */
+    ...(hostVersion === undefined ? {} : { hostVersion }),
     readFile: (p) => {
       /* 基名匹配：客户端经 path.resolve 归一路径，POSIX 形状虚拟路径在 Windows 解析
        * 成 <盘>:\virtual\...，精确等值比较恒失配（v416 改平台无关基名等值） */
@@ -184,7 +186,7 @@ test("team: zai 家族走 api.z.ai + Bearer", async (t) => {
   const calls = [];
   const setting = { providerFamilyConnectionSelections: { zai: { kind: "team-coding-plan", organizationId: "org-z", projectId: "proj-z" } } };
   const { client, clock } = makeTeamClient(t, {
-    setting, fam: "zai",
+    setting, fam: "zai", hostVersion: "3.19.1",
     creds: { "oauth:zai:access_token": tc.entry },
     calls,
   });
@@ -200,13 +202,14 @@ test("team: zai 家族走 api.z.ai + Bearer", async (t) => {
   assert.equal(monitor.length, 1);
   assert.equal(monitor[0].headers.authorization, "pat.team.token");         // Z.ai PAT 同样裸头
   assert.equal(monitor[0].headers["Bigmodel-Organization"], "org-z");
-  /* issue #941：zai 家族同走 ensureTeamPat，换发请求体同样必须是 TEAM_PAT_CLIENT 的 JSON
-   * （变异「只让 bigmodel 带 body、zai 不带」在只断言 bigmodel 的用例下存活）。
+  /* issue #941：zai 家族同走 ensureTeamPat，换发请求体同样必须带 body，clientVersion 取注入的宿主版本
+   * （变异「只让 bigmodel 带 body、zai 不带」在只断言 bigmodel 的用例下存活；两族注入不同版本号，
+   * 防住「换发体写死一个版本」）。
    * org-z/proj-z 的缓存键须在本文件内独占：PAT 按 家族|机构|项目 模块级缓存，同键的前序用例会让这里一次都不换发 */
   const pat = teamPatCalls(calls);
   assert.equal(pat.length, 1);
   assert.ok(pat[0].url.indexOf("https://api.z.ai/") === 0, "换发请求必须发往 Z.ai 域");
-  assert.equal(pat[0].body, JSON.stringify({ clientType: "zcode", clientVersion: "3.18.0" }), "zai 换发请求体必须是 TEAM_PAT_CLIENT 的 JSON");
+  assert.equal(pat[0].body, JSON.stringify({ clientType: "zcode", clientVersion: "3.19.1" }), "zai 换发请求体的 clientVersion 必须是注入的宿主版本");
   assert.equal(client.view().sources["zai-team"].status, "ok");
 });
 
@@ -341,17 +344,31 @@ test("team: access_tokens 换发 URL 带的是条目 apiKey，不是 undefined�
 
 test("team: access_tokens 换发带 body clientType/clientVersion（issue #941）", async (t) => {
   /* 线上实测：不带 body → code 400「请求参数格式错误」，整条团队链落到 unsupported；带 body → 200。
-   * TEAM_PAT_CLIENT 定义了却从未传给 post；上面的桩按 URL 匹配 /access_tokens 直接放行、不看请求体，
-   * 此前没暴露；这里断言真实请求体。 */
+   * 此前换发体定义了却从未传给 post；上面的桩按 URL 匹配 /access_tokens 直接放行、不看请求体，
+   * 此前没暴露；这里断言真实请求体。clientVersion 取注入的宿主版本（issue #941 后续：不再写死 3.18.0）。 */
   const tc = TEAM_CREDS(Q, "plan.team.key");
   const calls = [];
-  const { client, clock } = makeTeamClient(t, { setting: teamSel("org-body", "proj-body"), fam: "bigmodel", creds: { "oauth:bigmodel:access_token": tc.entry }, calls });
+  const { client, clock } = makeTeamClient(t, { setting: teamSel("org-body", "proj-body"), fam: "bigmodel", creds: { "oauth:bigmodel:access_token": tc.entry }, calls, hostVersion: "4.2.1" });
   Q.setDefaultDecryptCtx({ credsPath: "/virtual/team/credentials.json", credsDir: "/virtual/team", env: { ZCODE_CREDENTIAL_SECRET: tc.env } });
   await teamFirstRound(client, clock);
   const pat = teamPatCalls(calls);
   assert.equal(pat.length, 1);
-  assert.equal(pat[0].body, JSON.stringify({ clientType: "zcode", clientVersion: "3.18.0" }), "换发请求体必须是 TEAM_PAT_CLIENT 的 JSON");
+  assert.equal(pat[0].body, JSON.stringify({ clientType: "zcode", clientVersion: "4.2.1" }), "换发请求体必须带 clientType 与宿主当前版本");
   assert.equal(pat[0].headers["content-type"], "application/json");
+  assert.equal(client.view().sources["bigmodel-team"].status, "ok");
+});
+
+test("team: 装配方未注入宿主版本时换发体回落改动前的固定值（旧引导层热换窗口行为不变）", async (t) => {
+  /* 不注入 hostVersion＝仍在跑的旧引导层装配新模块（完全重启之前）：请求体必须与改动前逐字节相同，
+   * 不因升级在重启前改变已上线的行为。变异「未注入时省略 clientVersion」或「换一个回落值」在这里被抓住。 */
+  const tc = TEAM_CREDS(Q, "plan.team.key");
+  const calls = [];
+  const { client, clock } = makeTeamClient(t, { setting: teamSel("org-nover", "proj-nover"), fam: "bigmodel", creds: { "oauth:bigmodel:access_token": tc.entry }, calls });
+  Q.setDefaultDecryptCtx({ credsPath: "/virtual/team/credentials.json", credsDir: "/virtual/team", env: { ZCODE_CREDENTIAL_SECRET: tc.env } });
+  await teamFirstRound(client, clock);
+  const pat = teamPatCalls(calls);
+  assert.equal(pat.length, 1);
+  assert.deepEqual(JSON.parse(pat[0].body), { clientType: "zcode", clientVersion: "3.18.0" });
   assert.equal(client.view().sources["bigmodel-team"].status, "ok");
 });
 

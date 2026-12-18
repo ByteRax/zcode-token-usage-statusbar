@@ -142,12 +142,19 @@ function teamSelectionOf(j, fam) {
  * PAT 按 fam|org|project 缓存到过期前 2 分钟；密钥 ID 稳定一并缓存。链上任一环节失败
  * 按既有分类抛出（auth_failed/unsupported/network_error…），fail-closed 零请求降级。 */
 const TEAM_PAT_REFRESH_LEAD = 120 * 1000;
-const TEAM_PAT_CLIENT = { clientType: "zcode", clientVersion: "3.18.0" };
 const teamPatCache = new Map();   // fam|org|project → { pat, expiresAt(ms), apiKey }
 function teamPatCacheGet(key, now) {
   const c = teamPatCache.get(key);
   if (c && c.expiresAt - TEAM_PAT_REFRESH_LEAD > now) return c;
   return null;
+}
+/* 换发体：clientType 恒 "zcode"；clientVersion 取宿主当前版本（issue #941 后续，此前写死 3.18.0）。
+ * 额度模块不依赖 electron（结构锁只许 crypto/fs/os/path），版本由装配方注入 j.hostVersion；未注入时
+ * （新模块热换进仍在跑的旧引导层、完全重启之前）沿用改动前的固定值，混部窗口行为不变。 */
+const TEAM_PAT_CLIENT_VERSION_FALLBACK = "3.18.0";
+function teamPatBody(j) {
+  const hostVersion = String((j && j.hostVersion) || "").trim();
+  return JSON.stringify({ clientType: "zcode", clientVersion: hostVersion || TEAM_PAT_CLIENT_VERSION_FALLBACK });
 }
 async function ensureTeamPat(j, fam, sel, loginToken, ctl) {
   const bizOrigin = fam === "bigmodel" ? "https://bigmodel.cn" : "https://api.z.ai";
@@ -180,15 +187,15 @@ async function ensureTeamPat(j, fam, sel, loginToken, ctl) {
   const teamKeyId = teamKey.apiKey.trim();
   if (teamKeyId === "." || teamKeyId === "..") throw qErr("unsupported", "team api key missing");
   /* ③ PAT 签发（Bearer 业务 token；429/5xx 一次重试，与宿主 MAX_TOKEN_ISSUE_ATTEMPTS 对齐）。
-   * body 必带 clientType/clientVersion：不带时服务端回 400「请求参数格式错误」，整条团队链落到
-   * unsupported（issue #941） */
+   * body 必带（clientType，外加宿主当前版本 clientVersion）：不带时服务端回 400「请求参数格式错误」，
+   * 整条团队链落到 unsupported（issue #941） */
   let raw = null, lastErr = null;
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       raw = await j.http.post(keysUrl + "/" + encodeURIComponent(teamKeyId) + "/access_tokens", {
         authorization: "Bearer " + loginToken,
         "content-type": "application/json",
-      }, ctl, JSON.stringify(TEAM_PAT_CLIENT));
+      }, ctl, teamPatBody(j));
       lastErr = null;   /* 重试成功就采用重试结果：不清的话循环外仍把上一次的错抛出，重试形同虚设（每日巡检 2026-12-16 WDA-272） */
       break;
     } catch (e) {

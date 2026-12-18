@@ -275,6 +275,31 @@ test("main bridge: initialized paths and directory watchers use shared resolutio
   assert.equal(clients[0].secretsPath, path.join("/fixture-runtime", "quota-secrets.json"));   /* 沙箱里是真 path：win32 是反斜杠形态 */
 });
 
+test("main bridge: createQuotaClient receives the host app version as hostVersion (team PAT clientVersion, issue #941)", () => {
+  /* 团队 PAT 换发体的 clientVersion 取宿主当前版本：额度模块不依赖 electron（结构锁），版本由内核装配时注入。
+   * 变异「不注入」「注入别的东西」在这里被抓住；宿主 app 没有 getVersion 或读取抛错时给空串，
+   * 模块回落改动前的固定值。 */
+  const source = fs.readFileSync(path.join(__dirname, "../inject-main.cjs"), "utf8");
+  const start = source.indexOf("const QUOTA_SECRETS");
+  const snippet = source.slice(start, source.indexOf("\nfunction initQuotaSubsystem()", start));
+  function assemble(app) {
+    const clients = [];
+    const sandbox = {
+      require() { return { resolveQuotaPaths: () => ({}), createQuotaClient(o) { clients.push(o); return {}; } }; },
+      resolveHostQuotaPaths: () => ({}), app, HERE: "/fixture-runtime", path, quotaClient: null,
+      fs: { watch() { return { on() {} }; } }, LOG() {},
+      quotaEnabled: () => true, resetBadgeEnabled: () => true, quotaDataEnabled: () => true,
+      setInterval() {}, setTimeout() {}, clearTimeout() {}, Set, Map,
+    };
+    vm.runInNewContext(snippet, sandbox);
+    sandbox.createQuotaClientInstance();
+    return clients[0];
+  }
+  assert.equal(assemble({ getPath: () => "/fixture-home", getVersion: () => "4.2.1" }).hostVersion, "4.2.1", "注入的必须是宿主当前版本");
+  assert.equal(assemble({ getPath: () => "/fixture-home" }).hostVersion, "", "宿主没有 getVersion 时给空串，不抛");
+  assert.equal(assemble({ getPath: () => "/fixture-home", getVersion() { throw new Error("boom"); } }).hostVersion, "", "读版本抛错时给空串，不抛");
+});
+
 /* ---------- issue #205：主进程 env 没有 ZCODE_*（宿主只注入 CLI 子进程），数据目录
  * 迁移后 ~/.zcode/v2 下读不到 provider_config/credentials，模板创建供应商拿不到
  * builtin baseUrl → 额度 chip 判 unsupported。resolveHostQuotaPaths 与宿主 bootstrap
