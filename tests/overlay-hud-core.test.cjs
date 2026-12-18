@@ -1909,7 +1909,9 @@ test('V4.5 比较模式：集合 2–3 个模型按同一格对齐成序列（�
   assert.deepEqual(plain(m.chart.legend.map(l => l.key)), [K('p', 'A'), K('p', 'B')], '比较图例只列集合');
   assert.equal(m.ct, '模型速度对比');
   assert.equal(m.stats.avg, 3000 * 1000 / 14000, '比较均速＝集合内分子分母合计（不是各模型均速的平均）');
-  assert.equal(m.stats.models, 2, '统计行「模型数」＝比较集合大小（不是全范围模型数）');
+  /* 范围故意放 3 个模型：集合 2 成员时「模型数」＝2（比较集合大小），不取全范围模型数 3（复审 12-18：恰 2 模型夹具区分不了两口径） */
+  const m3m = c.zuHudModel(doneInput(c, rankEnv({ model_stats: [statsEntry('p', 'B', 5, 4, 2000, 10000), statsEntry('p', 'A', 2, 2, 1000, 4000), statsEntry('p', 'C', 1, 1, 500, 5000)] }), { compareOn: true, compareIds: [K('p', 'A'), K('p', 'B')] }));
+  assert.equal(m3m.stats.models, 2, '统计行「模型数」＝比较集合大小（范围 3 个模型也不取全范围数）');
   const mp = c.zuHudModel(doneInput(c, env, { compareOn: true, compareIds: [K('p', 'A')] }));
   assert.equal(mp.compare.pending, true, '只选了一个：引导补选'); assert.equal(mp.chart.kind, 'bars', '图照常');
   assert.equal(mp.chart.compare, null);

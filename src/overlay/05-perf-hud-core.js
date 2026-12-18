@@ -731,7 +731,7 @@
     return pts;
   }
   /* 范围指纹：排行、图、统计行共用的身份串——档位、会话代次、会话、实际作用域、粒度、筛选、快照截止、
-   * 轮池规模、数据修订任一项变了就不是同一份统计（切档／切会话／回包换代时三者同一拍换）。 */
+   * 轮池成员 id 集、数据修订任一项变了就不是同一份统计（切档／切会话／回包换代时三者同一拍换）。 */
   function zuHudFingerprint(range, extra) {
     var e = extra || {};
     return [range, e.gen | 0, e.sid || "", e.scope || "", e.gran || "", e.filter || "", e.asOf | 0, e.turns || "", e.rev || ""].join("|");
