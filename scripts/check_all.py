@@ -344,15 +344,17 @@ def consistency_commands(base_ref=None, node="node"):
     在进程内各跑一次（同一个 main(["--check"])），它同时核对根文件、6 处分发清单与全部插件副本；失败时点名是
     哪个构建器，这里据此给出独立的失败名。主题包的主包排除与构建可复现另由 theme_pkg.py check 独立裁决。
     standalone 的 build_*.py --check 原始 CLI 不变。base_ref 只透传给 VERSION 顺延检查；
-    node 只透传给独立转换验证——裁判只认转交进来的 Node，PATH 上没有 node 的机器（Windows 开发机靠 --node
-    指宿主自带的 ZCode.exe）不转交就在这一步整条红。"""
+    node 透传给独立转换验证与 theme_pkg.py check——它们只认转交进来（或环境变量 ZUSAGE_TEST_NODE 指过来）的 Node，
+    PATH 上没有 node 的机器（Windows 开发机靠 --node 指宿主自带的 ZCode.exe）不转交，前者整条红、后者的
+    「构建可复现」一节恒 SKIP（每日巡检 2026-12-18 WDA-333）。"""
     py = sys.executable
     return [
         ("一致性", "sync_plugin.py --check", [py, "-B", "sync_plugin.py", "--check"], "sync_plugin"),
         # 主题包发布输入检查（specs/theme-on-demand.md §13）：vendor 摘要＋构建可复现＋主包排除
         # （无 theme-engine.js、无 Pixi／雪专属标记、主题包源码不进 overlay.js）。开发期只调 check；
         # release-inputs（信任根严格性）仅 release_tool.py preflight 调用。
-        ("一致性", "theme_pkg.py check", [py, "-B", "scripts/theme_pkg.py", "check", "--root", "."], "theme_pkg_check"),
+        ("一致性", "theme_pkg.py check",
+         [py, "-B", "scripts/theme_pkg.py", "check", "--root", ".", "--node", node], "theme_pkg_check"),
         # 独立转换验证（2026-12-15 构建安全审查）：六个拼接产物由 vendored acorn 裁判证明「只删了注释」。
         # 失败或 node/裁判缺失即红（fail-closed）；词法器/构建脚本/分片改动都会经这里核对转换语义。
         ("一致性", "verify_js_transform.py",
