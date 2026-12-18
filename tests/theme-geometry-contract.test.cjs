@@ -107,6 +107,11 @@ test("S06 Composer height field stays continuous and is not split by the capsule
   const migrated = migrateSim.snapshot().piles[0];
   assert.ok(migrated.capProfile[0] < 1, "new left corner cap stays near zero after migration: " + migrated.capProfile[0]);
   assert.ok(migrated.heights[0] < 1, "new left corner height stays near zero after migration: " + migrated.heights[0]);
+  /* Tiny radii share the same curve threshold as topCurveY (0.01). */
+  const tiny = ctx.zuSnowCreatePile({ id: "tiny", epoch: 1, x0: 0, x1: 300, top: 560, baseY: 660, legal: true,
+    role: "composer", radii: { tl: 1, tr: 1, br: 0, bl: 0 } }, 24, 200).snapshot();
+  assert.equal(tiny.capProfile[0], 0, "tiny radius still tapers the outer corner to zero: " + tiny.capProfile[0]);
+  assert.equal(tiny.capProfile[tiny.capProfile.length - 1], 0, "tiny radius still tapers the right corner to zero: " + tiny.capProfile[tiny.capProfile.length - 1]);
 });
 
 test("S08/S10 Git Capsule owns a rounded thin height field and independent ledger", () => {

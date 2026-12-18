@@ -129,11 +129,11 @@ function zuSnowCreatePile(surface, maxDepth, binLimit) {
        * across each corner radius, measured from the bin's outer edge so the very first/last
        * bin gets zero capacity. Snow then starts and ends with a zero-height foot instead of a
        * plateau sliced off by a vertical wall at the card edge. */
-      if (radii.tl > 1 && bins[bi].left < x0 + radii.tl) {
+      if (radii.tl > 0.01 && bins[bi].left < x0 + radii.tl) {
         var cL = Math.max(0, Math.min(1, (bins[bi].left - x0) / radii.tl));
         cornerScale = Math.min(cornerScale, 0.5 - 0.5 * Math.cos(Math.PI * cL));
       }
-      if (radii.tr > 1 && bins[bi].right > x1 - radii.tr) {
+      if (radii.tr > 0.01 && bins[bi].right > x1 - radii.tr) {
         var cR = Math.max(0, Math.min(1, (x1 - bins[bi].right) / radii.tr));
         cornerScale = Math.min(cornerScale, 0.5 - 0.5 * Math.cos(Math.PI * cR));
       }
