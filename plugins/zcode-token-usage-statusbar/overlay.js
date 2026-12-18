@@ -65733,11 +65733,7 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-<<<<<<< HEAD
     var VERSION = "v827";   // v826 old → v827 new（review-fix-merge 四路审查修复：比较×未读取桶Σ÷Σ防护、比较×请求粒度按请求自身取值、旧信封不判筛选丢失、指纹按成员 id 集＋快照截止、IME 合成中不回写、预热按会话记账＋chip 面板守卫、chip Esc 与主浮层同语义、resetSel 清 focusModel）
-=======
-    var VERSION = "v815";   // v814 old → v815 new（每日巡检 2026-12-18 WDA-335：自建同位行稳态的补探冷却不再拦住换绑/切形态后的首拍重挂）
->>>>>>> fork/main
     
 
 
