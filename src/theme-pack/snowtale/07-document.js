@@ -182,7 +182,7 @@ function zuThemeConnectDocument(opts) {
     result.protectedTruncated = verifiedHost ? verifiedHost.protectedTruncated === true : null;
     result.appearance = verifiedHost ? (verifiedHost.appearance === "light" ? "light" : "dark") : null;   /* T23：深浅色现读值，供真机取证 */
     result.external = zuThemeExternalState(doc, win);
-    result.reduceMotion = typeof win.matchMedia === "function" ? win.matchMedia("(prefers-reduced-motion: reduce)").matches : null;
+    result.reduceMotion = false;   /* 全局规则（站长 2026-12-18 裁定）：所有动画忽略系统「减少动态效果」 */
     if (recovery.limited() && result.status === "ready") { result.status = "degraded"; result.reason = "budget_long_frame"; }
     return result;
   }

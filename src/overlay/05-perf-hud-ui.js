@@ -135,7 +135,6 @@
       ".zu-perf-hud .zu-hud-skel-bars i{width:12px;border-radius:6px;background:color-mix(in srgb, var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa)) 13%, transparent);animation:zuHudSkelPulse 1.3s ease-in-out infinite}" +
       ".zu-perf-hud .zu-hud-chart-skeleton::after{content:attr(data-zu-hud-skel);position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding-top:38px;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:var(--zu-ui-fs-sm)}" +
       "@keyframes zuHudSkelPulse{0%,100%{opacity:.45}50%{opacity:1}}" +
-      "@media (prefers-reduced-motion:reduce){.zu-perf-hud .zu-hud-skel-bars i{animation:none}}" +
 
       ".zu-perf-hud .zu-hud-seg{display:flex;gap:2px;height:8px;border-radius:3px;overflow:hidden;background:" + surface + ";margin:9px 0 0}" +
       ".zu-perf-hud .zu-hud-seg i{display:block;min-width:2px;height:100%;background:currentColor}" +
@@ -146,7 +145,6 @@
       "@media (max-width:340px){.zu-perf-hud .zu-hud-ctls-unit{display:none}}" +
       "@media (max-width:480px){.zu-perf-hud .zu-hud-side{max-width:100%;text-align:left;margin-left:0}" +
       "}}" +
-      "@media (prefers-reduced-motion:reduce){.zu-perf-hud *{animation:none!important;transition:none!important}}" +
       "</style>";
   }
   function zuHudHeroClass(m) {

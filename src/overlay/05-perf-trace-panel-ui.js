@@ -106,7 +106,6 @@
       ".zu-trace-c-purple{color:var(--zu-ui-c-chart-3,var(--color-usage-chart-3,#7b5ce5))}" +
       ".zu-trace-c-faint{color:" + dim + "}" +
       ".zu-trace-dim{color:" + dim + "}" +
-      "@media (prefers-reduced-motion:reduce){.zu-trace-panel *{animation:none!important;transition:none!important}}" +
       "</style>";
   }
   /* 面板骨架：头部（标题/跟随钮/状态行/关闭钮）、滚动区（KPI/路径/实时/瀑布/详情）、页脚

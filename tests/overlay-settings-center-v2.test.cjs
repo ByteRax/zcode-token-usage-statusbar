@@ -303,7 +303,7 @@ test('八处自有层登记点对称：.zu-settings-backdrop 完整登记且设�
   assert.ok(s06.includes('@media (max-width:719px){.panel.zu-settings{--zu-set-px:12px}}'));
   assert.ok(s06.includes('@media (max-height:599px){.panel.zu-settings{--zu-set-pt:32px;--zu-set-pb:32px}}'));
   assert.ok(s06.includes('@media (max-height:359px){.panel.zu-settings{--zu-set-pt:12px;--zu-set-pb:12px;--zu-set-top-safe:12px}'));
-  assert.ok(s06.includes('@media (prefers-reduced-motion:reduce){.zu-settings-backdrop.open,.panel.zu-settings.open{animation:none}}'));
+  assert.ok(!s06.includes('@media (prefers-reduced-motion'), '全局规则（站长 2026-12-18 裁定）：不设减少动效降级');
 
   // v656：面板上限 920×720 → 1104×1036（12-05 用户要求放大；这批改动曾只存在于运行目录、被清掉过一次，故整串锁住）。
   // specs/settings-center-v2.md §2.1 的 P / Q 公式与此同源；宽度另有浏览器行为锁（tests/overlay-pill-theme.test.cjs 的 expectedW）

@@ -606,7 +606,7 @@ test('v716 终态标记：错误带真实原因可重试、空态中性无按钮
   assert.doesNotMatch(empty, /加载|失败|超时/, '空态不显示失败也不伪装加载');
 });
 
-test('v716 statGroupCore 骨架样式锁：动画参数、reduced-motion、236px 等高、Token 作用域', () => {
+test('v716 statGroupCore 骨架样式锁：动画参数、无减少动效降级（全局规则）、236px 等高、Token 作用域', () => {
   const shard = fs.readFileSync(path.join(__dirname, '../src/overlay/07-instance-render-and-tips.js'), 'utf8');
   const a = shard.indexOf('    function statGroupCore(variant) {'), b = shard.indexOf('    /* v300：', a);
   assert.ok(a >= 0 && b > a);
@@ -616,7 +616,7 @@ test('v716 statGroupCore 骨架样式锁：动画参数、reduced-motion、236px
   assert.ok(css.includes('@keyframes zu-chart-skl-pulse{0%,100%{opacity:.55}50%{opacity:1}}'), '呼吸动画：0.55↔1');
   assert.ok(css.includes('@keyframes zu-chart-skl-spin{to{transform:rotate(360deg)}}'), '转圈动画注册');
   assert.ok(css.includes('zu-chart-skl-pulse 1.65s ease-in-out 150ms infinite'), 'P0 参数：1.65s/ease-in-out/150ms 延迟');
-  assert.ok(/@media \(prefers-reduced-motion:reduce\)\{.*animation:none\}\}/.test(css), 'reduced-motion 停全部加载动画');
+  assert.ok(!css.includes('prefers-reduced-motion'), '全局规则（站长 2026-12-18 裁定）：骨架不设减少动效降级');
   assert.ok(css.includes('.zu-chart-skl-plot{position:relative;display:flex;flex-direction:column;justify-content:space-between;height:236px'), '绘图区 236px 与成功态等高');
   assert.ok(css.includes('.zu-chart-loading{position:relative'), '骨架容器定位（status 角标锚）');
   assert.ok(css.includes('.zu-chart-live{display:inline-flex'), '刷新轻提示节点样式');

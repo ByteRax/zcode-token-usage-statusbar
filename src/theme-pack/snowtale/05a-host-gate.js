@@ -25,7 +25,7 @@ function zuThemeReadWorkspaceGate(doc, win, mobile, busy) {
   for (var i = 0; i < covers.length; i++) { if (parked(covers[i]) || !visible(covers[i])) continue; covered = true; break; }
   return { verified: true, mobile: false, covered: covered, modal: covered, viewKind: "workspace", external: zuThemeExternalState(doc, win),
    appearance: doc.documentElement.classList.contains("dark") ? "dark" : "light",
-   reduceMotion: win.matchMedia("(prefers-reduced-motion: reduce)").matches !== false, busy: busy !== false,
+   reduceMotion: false,   /* 全局规则（站长 2026-12-18 裁定）：所有动画忽略系统「减少动态效果」 */ busy: busy !== false,
    capabilities: ["dom", "canvas2d"].concat(typeof win.AudioContext === "function" ? ["audio"] : []), channels: ["foreground", "interaction"] };
  } catch (error) { return { verified: false }; }
 }

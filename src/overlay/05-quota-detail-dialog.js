@@ -199,8 +199,7 @@
     ".zu-qd-rtable tr>td:nth-child(1){grid-area:time;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#9ca3af));font-size:calc(var(--ui-font-size,14px) - 2px)}" +
     ".zu-qd-rtable tr>td:nth-child(2){grid-area:tool}.zu-qd-rtable tr>td:nth-child(3){grid-area:sess}.zu-qd-rtable tr>td:last-child{grid-area:act;align-self:center;text-align:right}" +
     ".zu-qd-rtable tr>td:nth-child(n+4):not(:last-child){display:none}" +
-    ".zu-qd-ctable th:nth-child(2),.zu-qd-ctable th:nth-child(3),.zu-qd-ctable th:nth-child(4){width:auto}.zu-qd-ctable .zu-qd-cell{white-space:normal}}" +
-    "@media (prefers-reduced-motion:reduce){.zu-qd-skel{animation:none}.zu-qd-dlg,.zu-qd-card,.zu-qd-drawer{transition:none}}";
+    ".zu-qd-ctable th:nth-child(2),.zu-qd-ctable th:nth-child(3),.zu-qd-ctable th:nth-child(4){width:auto}.zu-qd-ctable .zu-qd-cell{white-space:normal}}"
 
   function zuQdEnsureStyle() {
     var doc = zuQdDoc();

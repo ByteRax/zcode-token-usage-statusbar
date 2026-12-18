@@ -348,15 +348,14 @@ test('D+ §8.3 预览雷闪：真实雷闪折线（≥2 段 lineTo 的 stroke，
   pumpTicks(sandbox, 300, 100);   // 30s 动态帧
   // 真实雷闪绘制语义：主枝（4 段 lineTo）+ 侧枝（2 段）折线；普通雨线只有 1 段 lineTo
   assert.ok(recCtx.multiSegmentStrokes >= 2, '雷雨预览画出真实雷闪主/侧枝折线（不再把雨线 stroke 误当雷闪）');
-  // reduced 场景：reduced-motion 时全部帧 dt=0 → 不排期不闪（严格计数，不是 assert.ok(true)）
+  // 全局规则（站长 2026-12-18 裁定）：系统减少动态效果被忽略——同款 emulate reduce 下照常排期动画并画雷闪
   sandbox.zuPetEnv.dispose();
   const { sandbox: sb2, recCtx: recCtx2 } = bootHubFx();
   sb2.matchMedia = () => ({ matches: true });
   const chips2 = sb2.zuPetCenterSec.querySelectorAll('.zu-pe4-prev-chip');
   chips2[3].fire('click');
-  pumpTicks(sb2, 50, 100);
-  assert.equal(recCtx2.multiSegmentStrokes, 0, 'reduced 无雷闪折线');
-  assert.ok(recCtx2.strokes > 0, 'reduced 静态帧画冻结雨相（dt=0 不推进、不排期）');
+  pumpTicks(sb2, 300, 100);
+  assert.ok(recCtx2.multiSegmentStrokes >= 2, 'emulate reduce 仍画真实雷闪折线（全局规则：忽略减少动效）');
   sb2.zuPetEnv.dispose();
 });
 

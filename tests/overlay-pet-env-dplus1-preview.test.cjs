@@ -622,32 +622,25 @@ test('F09 热重载/卸载：dispose 后可见性登记撤销、在途回调零�
 });
 
 /* =================================================================== F10 */
-test('F10 reduce-motion：静态补帧一帧后停车（rAF 回调不再发生）；手动固定按需补一帧再停', () => {
-  const { sb, panel, section, root, ctx, backing } = bootCenterPanel({ reduce: true });
+test('F10 全局规则：系统减少动态效果被忽略——emulate reduce 下预览照常持续动画（rAF 自续约）', () => {
+  const { sb, doc, panel, section, root, ctx, backing } = bootCenterPanel({ reduce: true });
   const canvas = mountPanel(sb, panel, section, root, ctx);
   assert.equal(sb.rafQueue.length, 1, '挂载乐观臂一次');
-  const rafBefore = sb.rafCount;
   sb.__monoT = 100;
   sb.rafQueue.splice(0).forEach((cb) => cb(100));
-  const draws = () => sb.__draws.filter((d) => d.tag === 'preview');
-  const dn = () => sb.__dnPhases.filter((d) => d.tag === 'preview');
-  assert.equal(dn().length, 1, '恰一帧静态补帧（昼夜页走核心 dayNight 通道）');
-  assert.equal(draws().length, 0, '昼夜页无天气绘制');
-  assert.equal(sb.rafQueue.length, 0, '停车：无续排句柄（核心 staticPermanent 不进循环+RM 链不再续）');
+  const clearsAt0 = ctx.clears;
+  assert.ok(ctx.clears >= 1, '昼夜页真绘制（dayNight 通道，clearRect 计数）');
+  assert.equal(sb.rafQueue.length, 1, '全局规则：reduce 被忽略——rAF 自续约（不停车）');
   sb.__monoT = 3000;
   sb.rafQueue.splice(0).forEach((cb) => cb(3000));
-  assert.equal(dn().length, 1, '停车后无新帧（dt=0≠持续渲染）');
-  assert.equal(sb.rafCount - rafBefore, 0, '零新增 rAF 回调');
-  assert.ok(backing.writes <= 2, 'backing 写有界');
-  // 手动固定仍可用（用户操作按需补一帧）
+  assert.ok(ctx.clears > clearsAt0, '持续渲染：第二拍仍有真绘制');
+  assert.ok(sb.rafQueue.length >= 1, '续约仍在（昼夜页核心自调度＋期限链双句柄）');
+  // 手动固定切到霜雾（静态类目）：按类目语义补一帧后停车——这是类目停车，不是减少动效
   const chips = root.querySelectorAll('.zu-pe4-prev-chip');
   chips[5].fire('click');   // 霜雾
   sb.__monoT = 3100;
   sb.rafQueue.splice(0).forEach((cb) => cb(3100));
-  assert.equal(draws().length, 1, '手动操作补一帧');
-  assert.equal(draws()[0].cat, 'frost', '补的是点选的霜雾场景');
-  assert.equal(draws()[0].dt, 0, '静态帧 dt=0');
-  assert.equal(sb.rafQueue.length, 0, '补帧后再停车（核心 frost 停车）');
+  assert.equal(sb.rafQueue.length, 0, '霜雾按类目语义单帧停车（与 reduce 无关）');
   sb.zuPetEnv.dispose();
 });
 

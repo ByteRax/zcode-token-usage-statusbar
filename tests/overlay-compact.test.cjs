@@ -594,15 +594,9 @@ test('v316 视格契约：胶囊按钮 flex 居中/40px/无边框/中性叠加�
   assert.match(source, /<path d="M5 11h14"\/><path d="M5 13h14"\/><path d="M12 2v6"\/><path d="m9 5 3 3 3-3"\/>/);
   assert.match(source, /<path d="M12 22v-6"\/><path d="m9 19 3-3 3 3"\/><\/svg>/);
   assert.match(source, /b\.appendChild\(document\.createTextNode\(L\("压缩上下文", "Compact context"\)\)\)/);
-  /* reduced-motion 组关按钮过渡：组必须整体排在受控基础规则之后（@media 不增特异性，
-   * 同特异性源序后者胜——前置会被按钮 transition 基础规则压成死代码，R1 审查实锤），
-   * 用源序断言锁位置，字符串存在性测不出级联失效。 */
-  assert.match(source, /\.it,\.btn,\.ttab,\.panel label,\.zu-compact-btn\{transition:none\}/);
-  const rmGroupAt = source.indexOf('@media (prefers-reduced-motion:reduce){.exc,.dot');
-  const btnTransitionAt = source.indexOf('.zu-compact-btn{display:flex');
-  assert.ok(rmGroupAt > -1, 'reduced-motion 组存在');
-  assert.ok(btnTransitionAt > -1, '按钮基础规则存在');
-  assert.ok(rmGroupAt > btnTransitionAt, 'reduced-motion 组必须后置（否则死代码）');
+  /* 全局规则（站长 2026-12-18 裁定）：所有动画忽略系统「减少动态效果」——紧凑弹窗不再有
+   * reduced-motion 降级组，守卫断言其缺席（tests/ignore-reduced-motion.test.cjs 全仓扫描）。 */
+  assert.ok(!source.includes('@media (prefers-reduced-motion'), '不设减少动效降级');
 });
 
 test('v179 阈值行：补丁生效时钉在按钮之后，推送变化原地改字，未生效即摘除', () => {

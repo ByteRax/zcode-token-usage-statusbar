@@ -911,7 +911,7 @@
   /* SPD_V2_BLOCK_END */
   /* 思考态动效图标（用户提供的设计稿）：呼吸脑轮廓 + 流动信号 + 脉冲节点，纯 CSS
    * 动画内嵌在 SVG 里（样式随节点走，不依赖外部样式表，宿主清 head 也不受影响）。
-   * 类名一律 zu-tk-* 前缀，防与宿主/插件其它样式互相污染；prefers-reduced-motion
+   * 类名一律 zu-tk-* 前缀，防与宿主/插件其它样式互相污染；按全局规则（站长 2026-12-18 裁定）不设减少动效降级，
    * 时停播（动画 none，信号线半透明保持可读）。 */
   function zuIcoThinking() {
     return '<svg class="ico zu-think" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">' +
@@ -923,7 +923,6 @@
       '@keyframes zuTkBreathe{0%,100%{opacity:.65}50%{opacity:1}}' +
       '@keyframes zuTkFlow{from{stroke-dashoffset:21}to{stroke-dashoffset:0}}' +
       '@keyframes zuTkPulse{0%,60%,100%{opacity:.35;transform:scale(.8)}25%{opacity:1;transform:scale(1.2)}}' +
-      '@media(prefers-reduced-motion:reduce){.zu-tk-brain,.zu-tk-signal,.zu-tk-node{animation:none}.zu-tk-signal{opacity:.7}}' +
       '</style>' +
       '<g stroke-linecap="round" stroke-linejoin="round">' +
       '<g class="zu-tk-brain" stroke="currentColor" stroke-width="1.75">' +
