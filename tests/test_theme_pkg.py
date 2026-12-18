@@ -782,6 +782,15 @@ class TestCatalogVerify(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("catalog_invalid", self._msg(lines))
 
+    def test_valid_json_over_cap_rejected(self):
+        # 合法 JSON 但超 262144 B：必须走独立的封顶分支拒绝（消息带字节数），而不是靠解析/结构校验碰巧回 catalog_invalid
+        raw = b'{"schema":1,"sequence":1,"pad":"' + b"a" * 262200 + b'"}'
+        self.assertGreater(len(raw), 262144)
+        code, lines = self._verify(raw)
+        self.assertEqual(code, 1)
+        self.assertIn("catalog_invalid", self._msg(lines))
+        self.assertIn("清单原始字节", self._msg(lines), "必须是封顶分支的拒绝消息")
+
     def test_id_and_version_regex(self):
         self.assertTrue(self.mod.ID_RE.fullmatch("snowtale"))
         self.assertTrue(self.mod.ID_RE.fullmatch("fixture.rain"))

@@ -3011,6 +3011,15 @@ test("[theme] 按需交付：能力标记 protocol 2／hostApi 1／channel 真�
     assert.deepEqual(fw.wc.stateFrames[fw.wc.stateFrames.length - 1].themeEngine, { protocol: 2, hostApi: 1, channel: false },
       flag + ": true 的信任根：channel=false");
   }
+  /* 形状齐全但源是 http（非 https）：冷层形状检查即拒，通道不开——这条防线独立于域内 pUrl 的兜底过滤。 */
+  const insecure = harness(t, { themeTrustModule: { schema: 1, channel: "stable", test: false,
+    sources: [{ id: "github", redirectHosts: [],
+      catalog: "http://github.com/example/raxbox-themes/releases/download/themes-catalog/<channel>.json",
+      objects: "http://github.com/example/raxbox-themes/releases/download/themes-objects/<assetName>" }] } });
+  const iw = overlayWindow(insecure);
+  iw.fire("dom-ready"); await insecure.flush();
+  assert.deepEqual(iw.wc.stateFrames[iw.wc.stateFrames.length - 1].themeEngine, { protocol: 2, hostApi: 1, channel: false },
+    "http 源的信任根：channel=false（形状层拒绝）");
   /* 仓库里的信任根是生产值（2026-12-17 配置，发布源见 docs/theme-packages.md §4）：同一套形状规则下通道打开——
    * 它退回占位／test 态时这条断言红。只核对能力标记，不发任何请求（下载链由 tests/theme-assets-*.test.cjs 用注入通道验）。 */
   const live = harness(t, { themeTrustModule: require(path.join(mainRuntime.ROOT, "theme-trust.cjs")) });
