@@ -75,6 +75,22 @@ test("S06 Composer height field stays continuous and is not split by the capsule
   assert.ok(capAt(350) > 20, "free composer span keeps full depth cap");
   assert.ok(capAt(600) >= 0 && capAt(600) < capAt(350), "capsule shadow only limits local cap");
   assert.equal(snap.binEdges.length, snap.capProfile.length);
+  /* Composer snow capacity tapers to zero at the rounded card edges so the pile contour
+   * closes with a soft rounded foot instead of ending in a flat vertical cliff. */
+  assert.equal(snap.capProfile[0], 0, "left edge cap tapers to zero: " + snap.capProfile[0]);
+  assert.equal(snap.capProfile[snap.capProfile.length - 1], 0, "right edge cap tapers to zero: " + snap.capProfile[snap.capProfile.length - 1]);
+  const leftCurveEnd = snap.binEdges.findIndex(e => e[0] >= 232);
+  const rightCurveStart = snap.binEdges.findIndex(e => e[1] > 968);
+  assert.ok(snap.capProfile[leftCurveEnd] > 23, "left corner radius restores full depth just after the curve: " + snap.capProfile[leftCurveEnd]);
+  assert.ok(snap.capProfile[Math.max(0, rightCurveStart - 1)] > 23, "right corner radius restores full depth just after the curve: " + snap.capProfile[Math.max(0, rightCurveStart - 1)]);
+  /* Outer corners stay capped at zero even when a mid-span mound grows over 1.6x maxDepth. */
+  const mound = ctx.zuSnowCreatePile({ id: "mound", epoch: 1, x0: 200, x1: 1000, top: 560, baseY: 660, legal: true,
+    role: "composer", radii: { tl: 32, tr: 32, br: 32, bl: 32 } }, 24, 300);
+  for (let i = 0; i < 120; i++) mound.deposit(600, 200);
+  const grown = mound.snapshot();
+  assert.ok(grown.capProfile[Math.floor(grown.capProfile.length / 2)] > 24, "mid-span mound grows past the base depth cap");
+  assert.equal(grown.capProfile[0], 0, "left corner stays zero under a grown mound: " + grown.capProfile[0]);
+  assert.equal(grown.capProfile[grown.capProfile.length - 1], 0, "right corner stays zero under a grown mound: " + grown.capProfile[grown.capProfile.length - 1]);
 });
 
 test("S08/S10 Git Capsule owns a rounded thin height field and independent ledger", () => {
