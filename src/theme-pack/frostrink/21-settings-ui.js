@@ -1,0 +1,167 @@
+/* FrostRink settings UI (spec §9.2 ui / §9.3).
+ * Styles are strictly scoped under .zu-theme-form and injected into the Core-provided
+ * [data-theme-settings-slot], leaving cleanly on close. Never reuses Core hooks
+ * ([data-theme-status], .zu-theme-actions). */
+function zuFrostRinkSettingsCss() {
+  return '<style>' +
+    '.zu-theme-form{container:zu-form/inline-size}' +
+    '.zu-theme-form .zu-theme-section{margin:16px 0 4px;padding:12px 0 0;border-top:1px solid var(--theme-line)}' +
+    '.zu-theme-form .zu-theme-section:first-child{margin-top:4px;padding-top:0;border-top:0}' +
+    '.zu-theme-form .zu-theme-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 20px}' +
+    '.zu-theme-form .zu-theme-grid>label{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin:0;padding:8px 0;min-width:0}' +
+    '.zu-theme-form .zu-theme-grid>label>span:first-child{flex:0 0 auto;white-space:nowrap}' +
+    '.zu-theme-form .zu-theme-grid>label>input[type=range]{flex:1 1 0;min-width:0}' +
+    '.zu-theme-form .zu-theme-grid>label>output{flex:0 0 5ch;min-width:5ch;text-align:right;font-variant-numeric:tabular-nums}' +
+    '.zu-theme-form .zu-theme-grid>label>input[type=checkbox]{margin-left:auto}' +
+    '.zu-theme-form .zu-theme-grid>label>select{flex:0 1 auto;min-width:0;max-width:100%;margin-left:auto}' +
+    '.zu-theme-form .zu-fr-scenes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;border:0;padding:6px 0 2px;margin:0}' +
+    '.zu-theme-form .zu-fr-scenes>legend{padding:0;margin:0 0 6px;font-weight:600}' +
+    '.zu-theme-form .zu-fr-scenes>label{display:flex;flex-direction:column;align-items:center;gap:4px;padding:10px 6px;border:1px solid var(--theme-line);border-radius:8px;cursor:pointer;text-align:center}' +
+    '.zu-theme-form .zu-fr-scenes>label:has(:checked){border-color:var(--theme-accent);background:color-mix(in srgb,var(--theme-accent) 12%,transparent)}' +
+    '.zu-theme-form .zu-theme-form-foot{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;margin:12px 0 0;padding:12px 0 0;border-top:1px solid var(--theme-line)}' +
+    '.zu-theme-form .zu-theme-form-foot>[data-theme-form-status]{flex:1 1 180px;margin:0}' +
+    '@container zu-form (max-width:519px){.zu-theme-form .zu-theme-grid,.zu-theme-form .zu-fr-scenes{grid-template-columns:minmax(0,1fr)}}' +
+    '</style>';
+}
+
+function zuFrostRinkSettingsHtml(L) {
+  return zuFrostRinkSettingsCss() + '<div class="zu-theme-form">' +
+    '<p class="cap zu-theme-section">' + L("待机动画场景", "Idle scene") + '</p>' +
+    '<fieldset class="zu-fr-scenes"><legend>' + L("选择冰面小动画", "Choose ice animation") + '</legend>' +
+    '<label><input type="radio" name="zu-fr-scene" data-theme-field="scene" value="hockey" /><span>' + L("像素冰球赛", "Pixel Ice Hockey") + '</span></label>' +
+    '<label><input type="radio" name="zu-fr-scene" data-theme-field="scene" value="kite" /><span>' + L("冬日放风筝", "Winter Kites") + '</span></label>' +
+    '<label><input type="radio" name="zu-fr-scene" data-theme-field="scene" value="random" /><span>' + L("随机轮换", "Random") + '</span></label>' +
+    '</fieldset>' +
+    '<p class="cap zu-theme-section">' + L("冰霜外观与触发", "Frost look & trigger") + '</p>' +
+    '<div class="zu-theme-grid">' +
+    '<label class="zu-settings-row zu-row-select"><span>' + L("闲置触发时间", "Idle delay") + '</span><select data-theme-field="idleSeconds">' +
+    '<option value="10">' + L("10 秒", "10s") + '</option><option value="30">' + L("30 秒", "30s") + '</option>' +
+    '<option value="60">' + L("1 分钟", "1m") + '</option><option value="180">' + L("3 分钟", "3m") + '</option></select></label>' +
+    '<label class="zu-settings-row zu-row-checkbox"><span>' + L("仅输入框为空时结霜", "Only when input is empty") + '</span><input type="checkbox" data-theme-field="onlyWhenEmpty" /></label>' +
+    '<label class="zu-settings-row zu-row-range"><span>' + L("结霜不透明度", "Frost opacity") + '</span><input type="range" data-theme-field="frostOpacity" min="0.35" max="0.95" step="0.05" /><output data-theme-value="frostOpacity"></output></label>' +
+    '<label class="zu-settings-row zu-row-range"><span>' + L("毛玻璃模糊度", "Frost blur") + '</span><input type="range" data-theme-field="blurPx" min="0" max="10" step="1" /><output data-theme-value="blurPx"></output></label>' +
+    '<label class="zu-settings-row zu-row-checkbox"><span>' + L("边缘霜花与冰裂纹", "Frost crystals & cracks") + '</span><input type="checkbox" data-theme-field="frostCracks" /></label>' +
+    '<label class="zu-settings-row zu-row-select"><span>' + L("像素倍率", "Pixel scale") + '</span><select data-theme-field="pixelScale">' +
+    '<option value="2">' + L("复古像素 (2×)", "Retro pixel (2×)") + '</option><option value="1">' + L("细腻像素 (1×)", "Crisp pixel (1×)") + '</option></select></label>' +
+    '<label class="zu-settings-row zu-row-select"><span>' + L("性能模式", "Performance") + '</span><select data-theme-field="quality">' +
+    '<option value="adaptive">' + L("自适应", "Adaptive") + '</option><option value="balanced">' + L("平衡", "Balanced") + '</option><option value="eco">' + L("节能", "Eco") + '</option></select></label>' +
+    '</div>' +
+    '<div class="zu-theme-cards">' +
+    '<section class="zu-theme-card"><h4>' + L("运行状态", "Runtime status") + '</h4><p data-theme-diagnostics></p></section>' +
+    '<section class="zu-theme-card"><h4>' + L("今日待机统计", "Idle statistics") + '</h4><p data-theme-stats role="status"></p><button type="button" data-theme-action="stats-clear">' + L("清空统计", "Clear statistics") + '</button></section>' +
+    '</div>' +
+    '<button type="button" data-theme-action="stats-confirm" hidden>' + L("确认清空今日和累计统计", "Confirm clearing today and all-time counts") + '</button>' +
+    '<div class="zu-theme-form-foot"><p class="pnote" data-theme-form-status role="status" aria-live="polite"></p>' +
+    '<button type="button" data-theme-action="reset">' + L("恢复默认草稿", "Reset draft") + '</button></div></div>';
+}
+
+function zuFrostRinkCreateSettingsUi(opts) {
+  var slot = opts.slot, post = opts.post, contract = opts.contract, L = opts.L || function (zh) { return zh; };
+  var statusOf = typeof opts.status === "function" ? opts.status : function () { return null; };
+  var opened = false, draft = null, quality = "adaptive", stats = null, pendingConfirm = false;
+  var numeric = ["idleSeconds", "frostOpacity", "blurPx", "pixelScale"];
+
+  function copy(v) { return JSON.parse(JSON.stringify(v)); }
+  function emitEdit() {
+    if (typeof post !== "function") return;
+    post("edit", { settings: copy(draft), runtime: { quality: quality }, valid: contract.validateSettings(draft) === true });
+  }
+  function valueText(key, value) {
+    if (key === "frostOpacity") return Math.round(Number(value) * 100) + "%";
+    if (key === "blurPx") return value + "px";
+    return String(value);
+  }
+  function renderStats() {
+    var node = slot.querySelector("[data-theme-stats]");
+    if (!node) return;
+    function summary(v) {
+      return L("结霜 ", "Freezes ") + (v.freezeCount || 0) + L("，进球 ", ", goals ") + (v.goalsScored || 0) + L("，融冰 ", ", thaws ") + (v.thawCount || 0);
+    }
+    if (!stats || !stats.today || !stats.total) { node.textContent = L("统计不可用", "Statistics unavailable"); return; }
+    node.textContent = L("今日：", "Today: ") + summary(stats.today) + L("。累计：", ". All time: ") + summary(stats.total);
+  }
+  function renderDiagnostics() {
+    var node = slot.querySelector("[data-theme-diagnostics]");
+    if (!node) return;
+    var info = null;
+    try { info = statusOf(); } catch (e) { }
+    if (!info) { node.textContent = L("运行状态暂不可用", "Runtime status unavailable"); return; }
+    var sceneLabel = info.scene === "kite" ? L("冬日放风筝", "Winter Kites") : L("像素冰球赛", "Pixel Ice Hockey");
+    node.textContent = L("场景：", "Scene: ") + sceneLabel +
+      L(" · 状态：", " · State: ") + (info.effective ? L("已结霜运行中", "Frozen & playing") : L("待机等待中", "Waiting for idle")) +
+      L(" · 绘制帧数：", " · Frames: ") + (info.frames || 0);
+  }
+  function sync() {
+    if (!opened || !draft) return;
+    slot.querySelectorAll("[data-theme-field]").forEach(function (input) {
+      var key = input.getAttribute("data-theme-field"), value = key === "quality" ? quality : draft[key];
+      if (value === undefined) return;
+      if (input.getAttribute("type") === "radio") input.checked = String(value) === input.value;
+      else if (input.getAttribute("type") === "checkbox") input.checked = value === true;
+      else input.value = String(value);
+      var out = slot.querySelector('[data-theme-value="' + key + '"]');
+      if (out) out.textContent = valueText(key, value);
+    });
+    renderStats();
+    renderDiagnostics();
+    var status = slot.querySelector("[data-theme-form-status]");
+    if (status) status.textContent = contract.validateSettings(draft)
+      ? L("有未保存的更改会随面板关闭应用到配置。", "Unsaved changes are applied when the panel closes.")
+      : L("草稿无效，已暂停应用。", "Invalid draft; applying is paused.");
+  }
+  function edit(input) {
+    if (!draft) return;
+    var key = input.getAttribute("data-theme-field");
+    var value = input.getAttribute("type") === "checkbox" ? !!input.checked : input.value;
+    if (numeric.indexOf(key) >= 0) value = Number(value);
+    if (key === "quality") quality = value;
+    else if (Object.prototype.hasOwnProperty.call(draft, key)) draft[key] = value;
+    else return;
+    emitEdit();
+    sync();
+  }
+  function click(event) {
+    var target = event.target && event.target.closest ? event.target.closest("[data-theme-action]") : null;
+    if (!target || !slot.contains(target) || target.disabled) return;
+    var action = target.getAttribute("data-theme-action");
+    if (action === "stats-clear" || action === "stats-confirm") {
+      var confirmButton = slot.querySelector('[data-theme-action="stats-confirm"]');
+      if (!confirmButton) return;
+      if (action === "stats-clear") { pendingConfirm = !pendingConfirm; confirmButton.hidden = !pendingConfirm; return; }
+      if (!confirmButton.hidden) { pendingConfirm = false; confirmButton.hidden = true; if (typeof opts.statsClear === "function") opts.statsClear(); }
+      return;
+    }
+    if (action === "reset") { draft = contract.defaults(); emitEdit(); sync(); }
+  }
+  function changeHandler(event) {
+    var target = event.target;
+    if (!target || target.disabled || !slot.contains(target)) return;
+    if (target.getAttribute("type") === "radio" && (!target.checked || event.type === "input")) return;
+    if (target.hasAttribute("data-theme-field")) edit(target);
+  }
+  function bind() {
+    slot.addEventListener("click", click);
+    slot.addEventListener("change", changeHandler);
+    slot.addEventListener("input", changeHandler);
+  }
+  function unbind() {
+    slot.removeEventListener("click", click);
+    slot.removeEventListener("change", changeHandler);
+    slot.removeEventListener("input", changeHandler);
+  }
+  function open(payload) {
+    draft = payload && payload.settings && contract.validateSettings(payload.settings) ? copy(payload.settings) : contract.defaults();
+    quality = payload && payload.runtime && payload.runtime.quality ? payload.runtime.quality : "adaptive";
+    stats = payload && payload.stats ? payload.stats : null;
+    if (!opened) { opened = true; bind(); }
+    slot.innerHTML = zuFrostRinkSettingsHtml(L);
+    sync();
+    return true;
+  }
+  function close() {
+    if (opened) unbind();
+    opened = false; draft = null; stats = null; pendingConfirm = false;
+    try { slot.innerHTML = ""; } catch (e) { }
+  }
+  return { open: open, close: close, refresh: function (p) { return open(p); }, sync: sync, stats: function (v) { stats = v; renderStats(); } };
+}

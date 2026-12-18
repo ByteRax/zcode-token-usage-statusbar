@@ -65,7 +65,8 @@ PIXI_EXPORTS = ["Application", "Container", "Sprite", "Graphics", "Texture", "Ca
                 "Shader", "RendererType", "Rectangle", "Mesh", "Geometry"]
 
 # check／release-inputs 的主包排除标记（登记代理 2026-12-17 口径；布局扫描另加 pixi 产物标记）。
-CHECK_MARKERS = ("RaxPixi=(()=>", "raxCreateSnowTaleScene", "zuSnowCreateSimulation", "raxCreateThemeFxRuntime")
+CHECK_MARKERS = ("RaxPixi=(()=>", "raxCreateSnowTaleScene", "zuSnowCreateSimulation",
+                 "raxCreateThemeFxRuntime", "zuFrostRinkCreateInstance")
 LAYOUT_MARKERS = CHECK_MARKERS + ("RaxPixi", "pixi.min.mjs", "rax-pixi.iife")
 RUNTIME_MARKER_FILES = ("overlay.js", "inject-main.cjs", "domain-theme.cjs", "theme-store.cjs",
                         "theme-contract.cjs", "theme-json.cjs", "theme-trust.cjs")
@@ -351,24 +352,25 @@ def node_vm_factory_check(path):
         raise ThemePkgError("package_invalid", "vm 工厂校验失败: %s" % proc.stderr.decode("utf-8", "replace")[:400])
 
 
-def node_extract_schema(config_path):
-    """node vm 执行 01-config.js，取 zuSnowSettingsSpec() 输出（不落盘、不进包）。"""
+def node_extract_schema(config_path, spec_fn="zuSnowSettingsSpec"):
+    """node vm 执行 01-config.js，取 <spec_fn>() 输出（不落盘、不进包）。"""
     script = (
         "const fs=require('fs'),vm=require('vm');"
+        "const fn=process.argv[2];"
         "const sb={};vm.createContext(sb);"
         "vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),sb,{filename:process.argv[1]});"
-        "const spec=vm.runInContext('typeof zuSnowSettingsSpec===\"function\"?zuSnowSettingsSpec():null',sb);"
-        "if(!spec){console.error('zuSnowSettingsSpec() 未返回对象');process.exit(3);}"
+        "const spec=vm.runInContext('typeof '+fn+'===\"function\"?'+fn+'():null',sb);"
+        "if(!spec){console.error(fn+'() 未返回对象');process.exit(3);}"
         "process.stdout.write(JSON.stringify(spec));"
     )
-    proc = _run_node(["-e", script, str(config_path)], timeout=60)
+    proc = _run_node(["-e", script, str(config_path), spec_fn], timeout=60)
     if proc.returncode != 0:
-        raise ThemePkgError("schema_extract_failed", "提取 zuSnowSettingsSpec 失败: %s"
-                            % proc.stderr.decode("utf-8", "replace")[:400])
+        raise ThemePkgError("schema_extract_failed", "提取 %s 失败: %s"
+                            % (spec_fn, proc.stderr.decode("utf-8", "replace")[:400]))
     try:
         return json.loads(proc.stdout.decode("utf-8"))
     except ValueError as exc:
-        raise ThemePkgError("schema_extract_failed", "zuSnowSettingsSpec 输出非 JSON: %s" % exc) from None
+        raise ThemePkgError("schema_extract_failed", "%s 输出非 JSON: %s" % (spec_fn, exc)) from None
 
 
 # --------------------------------------------------------------------------
@@ -385,7 +387,12 @@ PACKAGES = [
      # prefix＝与 Core 共享源码的文件（外部冲突探测）：进 overlay 供面板预检，同时内联进包。
      "prefix": "src/overlay/05-theme-external.js", "dir": "src/theme-pack/snowtale"},
     {"id": "snowtale.schema", "version": "1.0.0", "hostApi": 1, "deps": [], "kind": "schema",
-     "config": "src/theme-pack/snowtale/01-config.js", "exports": ["schema"]},
+     "config": "src/theme-pack/snowtale/01-config.js", "specFn": "zuSnowSettingsSpec", "exports": ["schema"]},
+    {"id": "frostrink", "version": "1.0.0", "hostApi": 1,
+     "deps": ["frostrink.schema@1.0.0"], "kind": "files",
+     "prefix": "src/overlay/05-theme-external.js", "dir": "src/theme-pack/frostrink"},
+    {"id": "frostrink.schema", "version": "1.0.0", "hostApi": 1, "deps": [], "kind": "schema",
+     "config": "src/theme-pack/frostrink/01-config.js", "specFn": "zuFrostRinkSettingsSpec", "exports": ["schema"]},
     {"id": "fixture.rain", "version": "1.0.0", "hostApi": 1,
      "deps": ["pixi@8.23.0", "fx@1.0.0"], "kind": "files",
      "dir": "tests/fixtures/theme-pkg/fixture-rain"},
@@ -394,6 +401,8 @@ PACKAGES = [
 THEMES = [
     {"id": "snowtale", "entryPackage": "snowtale",
      "name": {"zh": "SnowTale · 冬日物语", "en": "SnowTale"}},
+    {"id": "frostrink", "entryPackage": "frostrink",
+     "name": {"zh": "FrostRink · 冰霜待机", "en": "FrostRink"}},
 ]
 
 
@@ -539,7 +548,7 @@ def assemble_package_bytes(root, pkg, version):
         path, source_root = _root_or_checkout(root, config_rel)
         if path is None:
             raise ThemePkgError("source_missing", "缺少设置结构描述源: %s" % config_rel)
-        spec = node_extract_schema(path)
+        spec = node_extract_schema(path, pkg.get("specFn", "zuSnowSettingsSpec"))
         json_text = json.dumps(spec, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         body = "__raxExports.schema = %s;\n" % json_text
         return wrap_package(pkg["id"], version, body, []), [config_rel], source_root

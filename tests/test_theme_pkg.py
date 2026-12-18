@@ -366,15 +366,15 @@ class TestBuildCommand(unittest.TestCase):
         self.addCleanup(self.td.cleanup)
         self.out = Path(self.td.name) / "dist-theme"
 
-    def test_real_root_builds_all_five_packages(self):
-        """真实仓库源齐备后五个包全部可构建（早期 snowtale 源未迁入时为跳过）。"""
+    def test_real_root_builds_all_packages(self):
+        """真实仓库源齐备后全部声明包均可构建（包含 snowtale 与 frostrink 及其 schema）。"""
         code, out, err = _cli(self.mod, "build", "--root", str(ROOT), "--out", str(self.out), "--no-backfill")
         self.assertEqual(code, 0, out + err)
         bmap = json.loads((self.out / "build-map.json").read_text(encoding="utf-8"))
         ids = {p["id"] for p in bmap["packages"]}
-        self.assertEqual(ids, {"pixi", "fx", "snowtale", "snowtale.schema", "fixture.rain"})
+        self.assertEqual(ids, {"pixi", "fx", "snowtale", "snowtale.schema", "frostrink", "frostrink.schema", "fixture.rain"})
         self.assertEqual(bmap["skipped"], [])
-        self.assertEqual([t["id"] for t in bmap["themes"]], ["snowtale"])
+        self.assertEqual([t["id"] for t in bmap["themes"]], ["frostrink", "snowtale"])
         snow = [p for p in bmap["packages"] if p["id"] == "snowtale"][0]
         # 宿主几何网关是包内普通分片：按文件名序就位，不再从 overlay 另行前置（Core 不调用它）
         self.assertEqual(snow["files"][0], "src/overlay/05-theme-external.js", "共享的外部冲突探测前置")
@@ -382,6 +382,9 @@ class TestBuildCommand(unittest.TestCase):
         self.assertIn("src/theme-pack/snowtale/05a-host-gate.js", snow["files"])
         self.assertEqual([f for f in snow["files"] if f.startswith("src/overlay/")], ["src/overlay/05-theme-external.js"],
                          "包只从 overlay 取共享的外部冲突探测，不取宿主几何网关")
+        frost = [p for p in bmap["packages"] if p["id"] == "frostrink"][0]
+        self.assertEqual(frost["deps"], ["frostrink.schema@1.0.0"], "frostrink 纯 Canvas2D，零 pixi/fx 依赖")
+        self.assertEqual(frost["files"][0], "src/overlay/05-theme-external.js")
         for p in bmap["packages"]:
             obj = self.out / "objects" / p["assetName"]
             self.assertTrue(obj.is_file(), p["assetName"])
@@ -396,7 +399,7 @@ class TestBuildCommand(unittest.TestCase):
         blob = json.dumps(bmap)
         self.assertNotIn(str(ROOT), blob)
         # 每包体积打印
-        for pid in ("pixi", "fx", "snowtale", "snowtale.schema", "fixture.rain"):
+        for pid in ("pixi", "fx", "snowtale", "snowtale.schema", "frostrink", "frostrink.schema", "fixture.rain"):
             self.assertRegex(out, r"%s@\S+ raw=" % re.escape(pid))
 
     def test_missing_snowtale_sources_are_skipped_with_notice(self):
@@ -407,7 +410,8 @@ class TestBuildCommand(unittest.TestCase):
         bmap = json.loads((cer.dist / "build-map.json").read_text(encoding="utf-8"))
         self.assertEqual({p["id"] for p in bmap["packages"]}, {"pixi", "fx"})
         self.assertEqual({s["id"] for s in bmap["skipped"]},
-                         {"snowtale", "snowtale.schema", "theme:snowtale", "fixture.rain"})
+                         {"snowtale", "snowtale.schema", "theme:snowtale",
+                          "frostrink", "frostrink.schema", "theme:frostrink", "fixture.rain"})
         self.assertEqual(bmap["themes"], [])
         self.assertIn("SKIP snowtale@1.0.0", out + err)
         self.assertEqual(len(list((cer.dist / "objects").iterdir())), 2, "被跳过的包不落对象文件")
@@ -443,13 +447,15 @@ class TestBuildCommand(unittest.TestCase):
         themes = {t["id"]: t for t in bmap["themes"]}
         if "snowtale" not in themes:
             self.skipTest("真实仓库缺 snowtale 源")
-        theme = themes["snowtale"]
-        for rel in ("src/overlay/05-theme-catalog.js", "src/theme-contract.cjs"):
-            text = (ROOT / rel).read_text(encoding="utf-8")
-            m = re.search(r'id:\s*"snowtale"[\s\S]*?bytes:\s*\{\s*raw:\s*(\d+)\s*,\s*compressed:\s*(\d+)\s*\}', text)
-            self.assertIsNotNone(m, rel)
-            self.assertEqual((int(m.group(1)), int(m.group(2))), (theme["rawBytes"], theme["compressedBytes"]),
-                             "%s 的 bytes 落后于源码：请按顺序重跑构建链（theme_pkg.py build → build_theme.py → build_overlay.py → sync_plugin.py）" % rel)
+        for tid in ("snowtale", "frostrink"):
+            self.assertIn(tid, themes, "真实仓库应构建出 %s" % tid)
+            theme = themes[tid]
+            for rel in ("src/overlay/05-theme-catalog.js", "src/theme-contract.cjs"):
+                text = (ROOT / rel).read_text(encoding="utf-8")
+                m = re.search(r'id:\s*"%s"[\s\S]*?bytes:\s*\{\s*raw:\s*(\d+)\s*,\s*compressed:\s*(\d+)\s*\}' % re.escape(tid), text)
+                self.assertIsNotNone(m, "%s (%s)" % (rel, tid))
+                self.assertEqual((int(m.group(1)), int(m.group(2))), (theme["rawBytes"], theme["compressedBytes"]),
+                                 "%s (%s) 的 bytes 落后于源码：请按顺序重跑构建链（theme_pkg.py build → build_theme.py → build_overlay.py → sync_plugin.py）" % (rel, tid))
 
     def test_gzip_compression_variant(self):
         code, out, err = _cli(self.mod, "build", "--root", str(ROOT), "--out", str(self.out), "--no-backfill",

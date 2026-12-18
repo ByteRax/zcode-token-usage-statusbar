@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v828";   // v827 old → v828 new（验收反馈：统计行数值字号 14→18px＝base+4，随设置字号档联动）
+    var VERSION = "v829";   // v828 old → v829 new（FrostRink 冰霜待机主题上架：frostrink@1.0.0 与 frostrink.schema@1.0.0 进静态目录与打包链，主题卡缩略图改 ZU_THEME_THUMBNAILS 查表）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
