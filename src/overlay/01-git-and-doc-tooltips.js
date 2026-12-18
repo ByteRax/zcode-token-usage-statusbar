@@ -201,9 +201,14 @@
       var selection = instances[i].getQuotaSelection && instances[i].getQuotaSelection();
       if (selection) panes[instances[i].pid] = selection;
     }
-    var fixedSourceId = instances.length && state.quotaEnabled && state.quotaDisplay === "floating" ? state.quotaFloatSource : "";
-    var req = { panes: panes, fixedSourceId: fixedSourceId };
-    var sig = JSON.stringify(req);
+    /* issue 982 多来源额度监控：固定来源按「集合」订阅——仅「仅固定」「当前＋固定」且额度开启、本窗有存活
+     * 输入实例时上报生效固定集合；关闭、跟随当前、实例清空一律上报空集合，主动释放主进程上一轮记下的旧值。
+     * 签名只取「panes＋去重排序后的集合」：重排固定顺序、切换显示位置、窗口变宽变窄都不改变签名、不重报，
+     * 主进程侧也就不会多一次拉取。fixedSourceIds 数组是新协议（权威，空数组也是明确语义）；fixedSourceId
+     * 兼容只认单值的旧主进程＝首个稳定成员或空串（同样不随显示顺序变）。 */
+    var pinned = instances.length && state.quotaEnabled ? zuQuotaPinnedSubset(state.quotaSourceMode, state.quotaPinnedSources) : [];
+    var req = { panes: panes, fixedSourceIds: pinned, fixedSourceId: zuQuotaLegacyFixedId(pinned) };
+    var sig = JSON.stringify(panes) + "|" + zuQuotaSubSignature(pinned);
     if (sig === quotaSelectionsSig) return;
     quotaSelectionsSig = sig;
     FATAL.quotaSelections = { time: new Date().toISOString(), panes: panes };
@@ -381,7 +386,7 @@
       no_plan: L("当前账号未订阅编码套餐", "No coding plan on this account"),
     }[st] || "";
   }
-    function quotaTipHTML(d, el) {   // el=chip 元素：v603 自动续跑状态行按 pane 归属取（无 el 不显示该行）
+    function quotaTipHTML(d, el) {   // el=chip 元素：v603 自动续跑状态行按 pane 归属取（无 el 不显示该行）；d.legacy=true 跳过联动布局（issue 982 组面板内嵌片段）
       var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
       var row = function (label, text) { return zuRtRow(label, text); };
       /* v371：标题（套餐名/供应商名，远端可控）补 anywhere 断行——无空格长串曾撑破 520px 帽，
@@ -391,6 +396,10 @@
         ".zusage-quota-tip .qt-cur{color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));font-weight:600}" +
         ".zusage-quota-tip .qt-warn{color:#f5b944}" +
         '.zusage-quota-tip .qt-note{margin-top:8px;padding-top:7px;border-top:1px solid var(--color-popover-border,var(--color-border,transparent));color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));overflow-wrap:anywhere}</style>';
+      /* issue 982 多来源组面板：锚是额度组（工具栏 chip / 状态栏格 / 浮窗）或其 +N 子项时显示全部来源清单，
+       * 每行「↻ 只刷新这一个来源」「点名称就地展开完整明细」。渲染所需的名称与摘要由实例层预先算好放进
+       * d.group[i]（本函数在外层闭包，调不到实例闭包的解析函数）。 */
+      if (d.mode && d.mode.kind === "group") return quotaGroupTipHTML(d, css);
     var rem = d.floating || state.quotaRemain === 1;
     if (d.mode.kind === "unavailable") {
       return css + '<div class="qt-h">' + esc(d.title) + '</div><div class="qt-note">' + esc(d.mode.aria) + "</div>";
@@ -429,7 +438,7 @@
     var q = d.q || {};
     /* v756：套餐消费周期联动布局（协议冻结 v1 §5.2/§5.3，渲染器在 05-quota-model-usage-tip 分片）。
      * team/info/unavailable 分支与旧主进程（无 modelUsage）保持上方 legacy 输出逐字节不变。 */
-    if (q.modelUsage && q.modelUsage.v === 1 && d.mode && (d.mode.kind === "value" || d.mode.kind === "balance" || d.mode.kind === "quota") &&
+    if (!d.legacy && q.modelUsage && q.modelUsage.v === 1 && d.mode && (d.mode.kind === "value" || d.mode.kind === "balance" || d.mode.kind === "quota") &&
         typeof quotaModelUsageHTML === "function") {
       return quotaModelUsageHTML(d, el);
     }
@@ -509,6 +518,39 @@
       L("悬停即拉新（1 分钟一次）。", " Hovering refreshes once per minute.") + "</div>";
     return out;
   }
+  /* issue 982 多来源组面板（模块级，quotaTipHTML 的 group 分支）：d.group[i] = { id, name, summary, view, current, refreshable }
+   * 由实例层预算（本函数在外层闭包，调不到实例闭包的解析函数），d.open = 就地展开的来源 id。↻ 与名称都是原生
+   * button（键盘可达）；点击处理在实例层（11 分片 onQuotaTipClick，经 listenGlobal 挂 quotaTip、随实例销毁摘除）。
+   * 展开片段复用 quotaTipHTML 的完整明细并带 legacy：不触发联动布局接管壳——壳的锚始终是额度组，
+   * detach 健康检查不受影响。样式与上方 css 同一套 Token 包装，不新增颜色字面量。 */
+  function quotaGroupTipHTML(d, css) {
+    var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
+    var gcss = '<style>.zusage-quota-tip .zu-qt-group{display:flex;flex-direction:column;gap:6px}' +
+      '.zusage-quota-tip .zu-qt-gitem{display:flex;align-items:center;gap:8px;min-width:0}' +
+      '.zusage-quota-tip .zu-qt-grefresh{flex:0 0 auto;font:inherit;cursor:pointer;background:none;border:0;padding:0 2px;color:inherit}' +
+      '.zusage-quota-tip .zu-qt-grefresh:disabled{opacity:.4;cursor:default}' +
+      '.zusage-quota-tip .zu-qt-gname{flex:0 1 auto;min-width:0;font:inherit;cursor:pointer;background:none;border:0;padding:0;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));font-weight:600;text-align:left;overflow-wrap:anywhere}' +
+      '.zusage-quota-tip .zu-qt-gcur{font-weight:400;opacity:.8}' +
+      '.zusage-quota-tip .zu-qt-gval{flex:1 1 auto;min-width:0;text-align:right;white-space:nowrap}' +
+      '.zusage-quota-tip .zu-qt-gdetail{margin:2px 0 4px 22px;padding:6px 0 0;border-top:1px solid var(--color-popover-border,var(--color-border,transparent))}' +
+      '.zusage-quota-tip .zu-qt-gdetail .qt-h{display:none}</style>';
+    var group = Array.isArray(d.group) ? d.group : [], rows = "";
+    group.forEach(function (g) {
+      var open = !!d.open && d.open === g.id;
+      rows += '<div class="zu-qt-gitem" role="listitem">' +
+        '<button type="button" class="zu-qt-grefresh" data-zusage-refresh="' + esc(g.id) + '" aria-label="' + esc(L("刷新 ", "Refresh ") + g.name) +
+          '" title="' + esc(L("只刷新这一个来源", "Refresh this source only")) + '"' + (g.refreshable ? "" : " disabled") + '>↻</button>' +
+        '<button type="button" class="zu-qt-gname" data-zusage-detail="' + esc(g.id) + '" aria-expanded="' + (open ? "true" : "false") +
+          '" title="' + esc(L("展开或收起完整明细", "Expand or collapse full details")) + '">' + esc(g.name) +
+          (g.current ? ' <span class="zu-qt-gcur">' + L("（当前）", " (current)") + "</span>" : "") + '</button>' +
+        '<span class="zu-qt-gval">' + (g.summary || "") + "</span></div>" +
+        (open && g.view ? '<div class="zu-qt-gdetail" data-zusage-gdetail="' + esc(g.id) + '">' +
+          quotaTipHTML(Object.assign({}, g.view, { legacy: true }), null) + "</div>" : "");
+    });
+    return (css || "") + gcss + '<div class="qt-h">' + L("套餐额度", "Plan quota") + " · " + group.length +
+      L(" 个来源", " sources") + '</div><div class="zu-qt-group" role="list">' + rows + '</div>' +
+      '<div class="qt-note">' + L("点 ↻ 只刷新这一个来源；点名称展开或收起完整明细；Esc 关闭。", "↻ refreshes that source only; click a name to expand or collapse its details; Esc closes.") + "</div>";
+  }
   /* v793-R1：摆放从 showQuotaTip 抽出——mu 倒计时状态翻转（到点）会改行高，05 分片要在翻转后重摆；
    * 摆放算法只此一份，防止两处漂移。 */
   function zuTipPlace(el) {
@@ -547,7 +589,18 @@
     quotaTip.style.display = "none";
     quotaTipFor = null;
   }
-  function onQuotaEnter() { showQuotaTip(this); }
+  function onQuotaEnter() {
+    /* issue 982 多来源组：指针停在某个来源子项上时，明细对准该子项（精确命中）；否则锚本身（单项＝完整明细，
+     * 两项及以上＝来源清单）。子项记录在锚的 __zuHoverSub 上（11 分片的 mousemove 委托写、mouseleave 清）。
+     * Esc 关闭后的还焦会再触发 focus：抑制窗内不重开。 */
+    var anchor = this, sub = null;
+    if (anchor && anchor.__zuEscGuardUntil && Date.now() < anchor.__zuEscGuardUntil) return;
+    if (anchor && anchor.__zuQ && anchor.__zuQ.group && anchor.__zuHoverSub) {
+      var s = anchor.__zuHoverSub;
+      if (s.isConnected && s !== anchor && s.__zuQ && s.__zuQ.mode) sub = s;   // 残缺视图（不应出现）回落到锚本身
+    }
+    showQuotaTip(sub || anchor);
+  }
   /* ---------- v135 重置卡徽标 tooltip：每账号分组的逐卡明细 ----------
    * 复用 quotaTip 的浮层模式（同 .tip 样式/上方弹出/签名幂等）；滚动豁免与伪 leave
    * 甄别与 quotaTip 同链。内容只读 el.__zuR（syncResetBadge 写入的徽标视图）。 */

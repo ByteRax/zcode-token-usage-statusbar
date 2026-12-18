@@ -1738,6 +1738,11 @@
       if (!option) return;
       e.stopPropagation();
       var key = option.dataset.zuKey;
+      if (key === "quota") {   // issue 982：状态栏额度格被折叠进菜单——以 ··· 按钮为锚打开来源面板（它不走统计卡 tooltip）
+        closeMore(false);
+        if (typeof quotaBarOpen === "function") quotaBarOpen();
+        return;
+      }
       if (key === "sub") {
         if (subPopOpen() && subPopEntry === moreButton && subPopMode === "pinned") {
           closeMore(true);   // pinned 再点入口=关浮层，焦点归还 ⋯ 按钮（对齐 .zu-sub 的 re-click 契约）

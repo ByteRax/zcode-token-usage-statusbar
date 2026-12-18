@@ -4097,6 +4097,16 @@
         if (sysFace) it(sysFace, "\x01" + sysmonTipHtml(state.sysmonCfg, scopedSysFrame));
       }
 
+      /* issue 982 状态栏额度格：显示位置选「状态栏」且额度开启时渲染（精简主题条隐藏，额度回工具栏 chip，见 11 分片）。
+       * 整组只占一个格——随状态条的默认 / 药丸 / 并入原生行布局走，排序与折叠同其它格（键 quota，00 分片
+       * ZU_BAR_KEYS）。格不挂状态条的统计卡 tooltip（第二参为空），交互（悬停 / 点击 / 键盘命中精确来源）
+       * 由 11 分片 quotaBarSync 在条面写入后绑定；面串与工具栏多来源 chip 同一套子项规则。 */
+      barItemKey = "quota";
+      if (state.quotaEnabled && state.quotaDisplay === "statusbar" && state.theme !== "compact" && typeof quotaBarFaceHtml === "function") {
+        var quotaFace = quotaBarFaceHtml();
+        if (quotaFace) it(quotaFace.html, null, "zu-qbar", 'role="group" aria-label="' + escAttr(quotaFace.aria) + '"');
+      }
+
       /* 一格一组，按稳定 key 排序后提示内容继续与 .it 下标严格对应。 */
       var ordered = zuBarSortItems(tips.map(function (entry, i) {
         return {key: entry.key, index: i, html: items[i], tip: entry.content};
