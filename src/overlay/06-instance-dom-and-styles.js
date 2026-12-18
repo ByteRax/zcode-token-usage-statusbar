@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v816";   // v815 old → v816 new（主题包去签名：错误表退役 bad_signature/unknown_key 两码，specs/theme-on-demand.md §10 同步收口）
+    var VERSION = "v828";   // v827 old → v828 new（验收反馈：统计行数值字号 14→18px＝base+4，随设置字号档联动）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -1407,7 +1407,7 @@
       "& .zu-theme-thumb,.zu-thumb-native{width:100%;aspect-ratio:5/2;border-radius:6px;border:1px solid var(--theme-line)}& .zu-theme-thumb{object-fit:cover;pointer-events:none}& .zu-thumb-native{display:block;border-style:dashed;background:linear-gradient(var(--theme-line),var(--theme-line)) 50% 50%/76% 12px no-repeat}" +
       "& .zu-theme-size:empty,& .zu-theme-state:empty{display:none}& .zu-theme-state{font-weight:600;white-space:normal}" +
       "& .zu-theme-error{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--zu-ui-c-danger,var(--color-destructive,#ff5c77)) 45%,var(--theme-line));border-radius:8px;color:var(--zu-ui-c-danger,var(--color-destructive,#ff5c77));font-weight:400}" +
-      "& .zu-theme-row{position:relative;display:flex;align-items:center;gap:8px;width:100%;margin-top:auto}& .zu-theme-row .zu-theme-apply{flex:1 1 auto}& .zu-theme-menu-btn{flex:0 0 auto;min-width:34px}" +
+      "& .zu-theme-row{position:relative;display:flex;align-items:center;gap:8px;width:100%;margin-top:auto}& .zu-theme-row .zu-theme-apply{flex:1 1 auto}& .zu-theme-config{flex:0 0 auto}& .zu-theme-menu-btn{flex:0 0 auto;min-width:34px}" +
       "& .zu-theme-menu{position:absolute;top:calc(100% + 4px);right:0;display:flex;flex-direction:column;align-items:stretch;gap:2px;min-width:9em;padding:4px;border:1px solid var(--theme-line);border-radius:8px;background:var(--zu-ui-c-surface-alt,var(--color-popover,#2b2b2b));box-shadow:var(--zu-ui-sh-popover,0 6px 20px rgba(0,0,0,.35));z-index:5}" +
       "& .zu-theme-menu button{border:0;background:none;text-align:left;white-space:nowrap}& .zu-theme-settings{margin:12px 0 4px;padding:12px;border:1px dashed var(--theme-line);border-radius:8px;min-height:56px}" +
       "& .zu-theme-actions{position:sticky;bottom:-20px;z-index:1;display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;margin:16px -16px -20px;padding:12px 16px 20px;border-top:1px solid var(--theme-line);background:inherit}" +

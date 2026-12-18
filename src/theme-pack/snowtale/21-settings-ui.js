@@ -8,6 +8,10 @@
  * reuses the center's hooks ([data-theme-status], .zu-theme-actions) — the center queries those globally. */
 function zuThemeSettingsCss() {
   return '<style>' +
+    '.zu-theme-config-ov{position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.45);-webkit-app-region:no-drag}' +
+    '.zu-theme-config-card{display:flex;flex-direction:column;width:min(760px,calc(100vw - 32px));max-height:82vh;overflow:hidden;border:1px solid var(--theme-line);border-radius:12px;background:var(--zu-ui-c-surface,var(--color-card,#13161e));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));box-sizing:border-box}' +
+    '.zu-theme-config-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex:0 0 auto;padding:10px 14px;border-bottom:1px solid var(--theme-line)}.zu-theme-config-title{font-weight:600;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));line-height:1.4}.zu-theme-config-close{flex:0 0 auto;min-width:32px;min-height:32px;padding:4px 9px}' +
+    '.zu-theme-config-card .zu-theme-settings{margin:0;padding:12px 16px;border:0;min-height:0;overflow:auto;box-sizing:border-box}.zu-theme-config-card .zu-theme-settings[hidden]{display:none}' +
     '.zu-theme-form{container:zu-form/inline-size}' +
     '.zu-theme-form .zu-theme-section{margin:18px 0 4px;padding:12px 0 0;border-top:1px solid var(--theme-line)}' +
     '.zu-theme-form .zu-theme-section:first-child{margin-top:4px;padding-top:0;border-top:0}' +

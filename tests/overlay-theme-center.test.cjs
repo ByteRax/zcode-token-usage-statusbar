@@ -517,9 +517,9 @@ test("删除两段式：切回默认失败即撤销确认态，错误落在被�
   assert.equal(client.applies.length, 2, "下一次删除从头开始");
 });
 
-test("⋯ 菜单登记进设置窗子弹窗名单：菜单开着时设置窗的 Escape 处理让位（同 .zu-ep-model-list 先例）", () => {
+test("⋯ 菜单与配置弹层登记进设置窗子弹窗名单：开着时设置窗的 Escape 处理让位（同 .zu-ep-model-list 先例）", () => {
   const tooltips = fs.readFileSync(path.join(ROOT, "src/overlay/01-git-and-doc-tooltips.js"), "utf8");
-  assert.match(tooltips, /ZU_SET_CHILD_MODAL_SEL \+= ",\.zu-theme-menu"; \/\* zu-theme-wire \*\//, "主题菜单在子弹窗名单里，否则设置窗的捕获期 Escape 先把面板关了");
+  assert.match(tooltips, /ZU_SET_CHILD_MODAL_SEL \+= ",\.zu-theme-menu,\.zu-theme-config-ov"; \/\* zu-theme-wire \*\//, "主题菜单与配置弹层在子弹窗名单里，否则设置窗的捕获期 Escape 先把面板关了");
   assert.equal(/ZU_SET_CHILD_MODAL_SEL = "[^"]*\.zu-theme-menu/.test(tooltips), false, "登记行单独成行并带接线标记：混进 234 B 的名单常量定义行又不带标记，常驻体积就漏计了（P5 复审 2026-12-17）");
 });
 
@@ -530,8 +530,7 @@ test("first open with the native theme issues no theme network work beyond the l
   assert.deepEqual(client.applies, []);
 });
 
-test("settings slot follows the active theme; the native default hides it", () => {
-  const slotHolder = {};
+test("config button appears only on the active downloadable card; native has none; clicking opens the config overlay and registers the slot", () => {
   const client = clientStub(docV2({ activeThemeId: "snowtale", lock: { themeId: "snowtale", digest: "d1" }, settings: { snowtale: {} } }));
   const root = dom.panelFromHtml(ctx.zuThemeCenterHtml((zh) => zh, "pane-1"));
   const seen = [];
@@ -541,15 +540,45 @@ test("settings slot follows the active theme; the native default hides it", () =
   assert.equal(center.open(), true);
   client.replyList(listingFixture());
   const slot = root.querySelector("[data-theme-settings-slot]");
-  assert.equal(slot.hidden, false, "活动主题为可下载主题时显示设置槽");
+  const ov = root.querySelector("[data-theme-config-ov]");
+  const configBtn = (id) => root.querySelector(`[data-theme-config="${id}"]`);
+  assert.equal(configBtn("builtin.native"), null, "原生卡片没有配置按钮");
+  assert.equal(configBtn("snowtale").hidden, false, "使用中主题卡片显示配置按钮");
+  assert.equal(slot.hidden, true, "未打开配置弹层前设置槽隐藏");
+  assert.equal(ov.hidden, true, "配置弹层初始关闭");
+  root.dispatchEvent("click", configBtn("snowtale"));
+  assert.equal(ov.hidden, false, "点击配置按钮打开设置窗内弹层");
+  assert.equal(slot.hidden, false, "弹层内显示包渲染设置槽");
   assert.equal(seen[seen.length - 1], slot, "槽元素经 session 下发 ui 消息");
+  let escPrevented = false, escStopped = false;
+  root.dispatchEvent("keydown", ov, { key: "Escape", preventDefault() { escPrevented = true; }, stopPropagation() { escStopped = true; } });
+  assert.equal(ov.hidden, true, "Escape 收起配置弹层");
+  assert.equal(escPrevented, true, "弹层 Escape 阻止默认");
+  assert.equal(escStopped, true, "弹层 Escape 不冒泡关掉设置面板");
+  const opensBefore = seen.filter((x) => x === slot).length;
+  root.dispatchEvent("click", configBtn("snowtale"));
+  root.dispatchEvent("click", configBtn("snowtale"));
+  assert.equal(ov.hidden, false, "重复点击配置按钮保持弹层打开");
+  assert.equal(seen.filter((x) => x === slot).length, opensBefore + 1, "重复点击不重复注册槽位");
+  root.dispatchEvent("click", ov);
+  assert.equal(ov.hidden, true, "点遮罩收起弹层");
+  assert.equal(slot.hidden, true, "点遮罩撤下表单");
+  root.dispatchEvent("click", configBtn("snowtale"));
+  assert.equal(ov.hidden, false);
+  root.dispatchEvent("click", root.querySelector("[data-theme-config-close]"));
+  assert.equal(ov.hidden, true, "关闭按钮收起弹层");
+  assert.equal(slot.hidden, true, "收起时撤下表单");
+  root.dispatchEvent("click", configBtn("snowtale"));
+  assert.equal(ov.hidden, false);
   client.publish(docV2({ revision: 2, activeThemeId: "builtin.native" }));
-  assert.equal(slot.hidden, true, "原生主题时隐藏");
-  assert.equal(seen[seen.length - 1], null, "关闭时通知 session 撤下表单");
+  assert.equal(ov.hidden, true, "切回原生时配置弹层收起");
+  assert.equal(configBtn("snowtale").hidden, true, "未启用主题不显示配置按钮");
+  assert.equal(slot.hidden, true, "原生主题时设置槽隐藏");
+  assert.equal(seen[seen.length - 1], null, "原生切回时通知 session 撤下表单");
   center.close();
 });
 
-test("closing the panel applies the settings draft before the form is withdrawn; a failed save shows the card error row", () => {
+test("closing the config overlay applies the settings draft before the form is withdrawn; a failed save shows the card error row", () => {
   const client = clientStub(docV2({ activeThemeId: "snowtale", lock: { themeId: "snowtale", digest: "d1" }, settings: { snowtale: { density: 340 } } }));
   const root = dom.panelFromHtml(ctx.zuThemeCenterHtml((zh) => zh, "pane-1"));
   const order = []; let saveDone = null, draft = false;   // draft＝会话里有待落盘草稿（与会话真实现同型：没有草稿直接返回 false，不回调）
@@ -558,25 +587,31 @@ test("closing the panel applies the settings draft before the form is withdrawn;
   const center = ctx.zuThemeCreateCenter({ root, client, L: (zh) => zh, session, navigate() {} });
   assert.equal(center.open(), true);
   client.replyList(listingFixture());
-  assert.deepEqual(order, ["open"], "表单在位期间不落盘（草稿随编辑流进会话）");
-  center.close();
-  assert.deepEqual(order, ["open", "apply", "close"], "关面板：先提交草稿，再撤表单（2026-12-17 隔离宿主 #14：此前没有任何调用方，拖了滑块关面板配置原样不动）");
+  assert.deepEqual(order, [], "配置弹层未打开时不渲染表单");
+  const configBtn = root.querySelector('[data-theme-config="snowtale"]');
+  root.dispatchEvent("click", configBtn);
+  assert.deepEqual(order, ["open"], "打开配置弹层：表单在位期间不落盘（草稿随编辑流进会话）");
+  root.dispatchEvent("click", root.querySelector("[data-theme-config-close]"));
+  assert.deepEqual(order, ["open", "apply", "close"], "关弹层：先提交草稿，再撤表单（2026-12-17 隔离宿主 #14：此前没有任何调用方，拖了滑块关面板配置原样不动）");
   center.close(); order.length = 0; center.open(); client.replyList(listingFixture());
-  order.length = 0; draft = true;   // 用户拖了滑块（edit 流进会话），然后关面板
-  center.close();
-  assert.deepEqual(order, ["apply", "close"]);
+  order.length = 0; draft = true;   // 用户拖了滑块（edit 流进会话），然后关弹层
+  root.dispatchEvent("click", root.querySelector('[data-theme-config="snowtale"]'));
+  root.dispatchEvent("click", root.querySelector("[data-theme-config-close]"));
+  assert.deepEqual(order, ["open", "apply", "close"]);
   assert.equal(typeof saveDone, "function");
   saveDone({ ok: false, error: "io_error" });
-  assert.equal(center.open(), true);
-  client.replyList(listingFixture());
+  /* 保存失败回执在主题卡片亮错误行（草稿留在会话里下次关闭再试；这轮弹层已关，卡片错误由下一次同步呈现） */
+  client.publish(docV2({ revision: 3, activeThemeId: "snowtale", lock: { themeId: "snowtale", digest: "d1" }, settings: { snowtale: { density: 340 } } }));
   const row = root.querySelector('[data-theme-error="snowtale"]');
   assert.equal(row.hidden, false, "保存失败在主题卡片亮错误行");
   assert.match(row.textContent, /文件系统错误/);
   saveDone = null;
-  /* 主题切回原生（槽位因快照撤下）同样先提交草稿 */
+  /* 关设置面板时草稿同样先提交，配置弹层随面板收起 */
   order.length = 0;
-  client.publish(docV2({ revision: 2, activeThemeId: "builtin.native" }));
-  assert.deepEqual(order, ["apply", "close"]);
+  root.dispatchEvent("click", root.querySelector('[data-theme-config="snowtale"]'));
+  center.close();
+  assert.equal(root.querySelector("[data-theme-config-ov]").hidden, true, "关设置面板时配置弹层收起");
+  assert.deepEqual(order, ["open", "apply", "close"]);
   assert.equal(saveDone, null, "没有草稿时 applySettingsEdit 不回调");
 });
 
@@ -824,4 +859,25 @@ test("主题分区 CSS：贴底条吸底时盖住滚动容器内边距、⋯ 菜
   for (const cls of ["zu-theme-grid", "zu-grid-weather", "zu-grid-buddies", "zu-grid-advanced", "zu-theme-plows", "zu-row-range", "zu-row-checkbox", "zu-row-select", "zu-theme-section", "zu-settings-row"]) {
     assert.equal(styles.includes("." + cls), false, cls + " 的样式应随包分发，不该在插件样式里");
   }
+});
+
+test("config overlay closes when the session openSettings throws and on switching to another downloadable theme", () => {
+  const client = clientStub(docV2({ activeThemeId: "snowtale", lock: { themeId: "snowtale", digest: "d1" }, settings: { snowtale: {} } }));
+  const root = dom.panelFromHtml(ctx.zuThemeCenterHtml((zh) => zh, "pane-1"));
+  const thrown = [];
+  let fail = true;
+  const session = { statistics: null, status: () => ({}), applySettingsEdit() {},
+    openSettings(el) { thrown.push(el); if (fail) throw new Error("no session"); }, closeSettings() {} };
+  const center = ctx.zuThemeCreateCenter({ root, client, L: (zh) => zh, session, navigate() {} });
+  assert.equal(center.open(), true);
+  client.replyList(listingFixture());
+  const ov = root.querySelector("[data-theme-config-ov]");
+  root.dispatchEvent("click", root.querySelector('[data-theme-config="snowtale"]'));
+  assert.equal(ov.hidden, true, "session 抛错时不残留可见弹层");
+  fail = false;
+  root.dispatchEvent("click", root.querySelector('[data-theme-config="snowtale"]'));
+  assert.equal(ov.hidden, false, "恢复后可重开");
+  const list2 = { ok: true, themes: [{ id: "other", state: "active" }], operations: [], catalog: {} };
+  client.publish(docV2({ revision: 2, activeThemeId: "other", lock: { themeId: "other", digest: "d2" }, settings: { other: {} } }));
+  assert.equal(ov.hidden, true, "切到另一个非原生主题时旧配置弹层收起");
 });
