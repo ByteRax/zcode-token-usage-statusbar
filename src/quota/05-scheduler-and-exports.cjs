@@ -135,9 +135,13 @@ function createQuotaClient(opts) {
 
   /* 团队套餐选择所在的 setting.json：恒在 HOME/.zcode/v2（不随 dataBaseDir 迁移）；测试可注入 */
   const settingPath = o.settingPath || path.join(os.homedir(), ".zcode", "v2", "setting.json");
+  /* 宿主 appVersion：团队 PAT 换发体 clientVersion（issue #941 后续，此前写死 3.18.0）。额度模块不依赖
+   * electron 等进程/网络模块（结构锁只许 crypto/fs/os/path），版本由装配方（inject-main 的
+   * createQuotaClientInstance）经 opts 注入；测试可直接给 o.hostVersion。未注入时模块内回落改动前的固定值。 */
+  const hostVersion = String(o.hostVersion || "").trim();
   const j = {
     env, now, fetchImpl, readFile, secrets: { sources: {} }, customCfgPath, log, http, extras,
-    credsPath, settingPath,
+    credsPath, settingPath, hostVersion,
     customProviderOf: (pid) => resolveCustomProvider(pid, readFile, customCfgPath, builtinCfgPath),
     familyApiKeyOf: (family, pid) => resolveFamilyApiKey(family, pid, readFile, customCfgPath, builtinCfgPath),
     altPreferredFams: new Set(),   // 实例级：宿主旧键判死后改读新式键的家族偏好（03 适配器 failover 写入）

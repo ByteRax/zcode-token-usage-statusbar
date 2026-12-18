@@ -1489,6 +1489,9 @@ function createQuotaClientInstance() {
       resetList: true,   // v135：bigmodel 族并行查网页控制台列表端点（近 7 天过期卡 + 上次重置）
       quotaDetailPrefs: (typeof quotaDetailPrefs === "function" ? quotaDetailPrefs : undefined), runtimeDir: HERE,   // 套餐额度消耗明细：偏好真值与快照文件目录（typeof 守卫：切片沙箱无该函数）
       saveSecrets: (mutate) => writeQuotaSecrets(mutate),   // issue #399 千问登录完成持久化（内部自带 credentialsChanged+tick+补推）
+      /* 团队 PAT 换发体 clientVersion 取宿主当前版本（issue #941 后续）：额度模块不依赖 electron，版本在这里注入；
+       * 读不到给空串，模块回落改动前的固定值（新模块热换进仍在跑的旧引导层时拿不到这一项，也是同样回落） */
+      hostVersion: (function () { try { return typeof app.getVersion === "function" ? String(app.getVersion() || "") : ""; } catch (e) { return ""; } })(),
 
       log: (...a) => LOG("[quota]", ...a),
       onUpdate: () => {   // 刷新开始/结算及解冻时同步源状态与最近成功快照
