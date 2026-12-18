@@ -15864,6 +15864,7 @@ function zuMktSettingsSync(panelEl) {
     el.__zuHudIme = false;
     el.addEventListener("compositionstart", function () { el.__zuHudIme = true; });
     el.addEventListener("compositionend", function () { el.__zuHudIme = false; zuHudSetQuery(hud, root, el.value); });
+    el.addEventListener("blur", function () { if (el.__zuHudIme) el.__zuHudIme = false; });   
     el.addEventListener("input", function () { if (!el.__zuHudIme) zuHudSetQuery(hud, root, el.value); });
     el.addEventListener("keydown", function (e) {
       if (e.isComposing || el.__zuHudIme) return;
@@ -73249,6 +73250,7 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
         if (typeof document === "undefined" || !document.visibilityState || document.visibilityState !== "visible") return;   
         if (zuHudHudPanelOpen()) { hudPrewarmSid = sid; return; }   
         hudPrewarmSid = sid; hudPrewarmNow = true;
+        hudPrewarmOvDone = false; hudPrewarmOvTries = 0;   
         try {
           if (typeof zuHudBuild === "function") zuHudBuild(null, false);
           if (!hudPrewarmOvDone && !hudPrewarmOvTimer) hudPrewarmOvTimer = setTimeout(function () { hudPrewarmOvTimer = null; zuHudPrewarmOverview(); }, 40000);

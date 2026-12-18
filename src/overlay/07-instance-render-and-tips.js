@@ -3425,6 +3425,7 @@
         if (typeof document === "undefined" || !document.visibilityState || document.visibilityState !== "visible") return;   // 排程后转后台：不记账，可见后再由 tick 重排
         if (zuHudHudPanelOpen()) { hudPrewarmSid = sid; return; }   // 开着（主浮层或 chip）：打开装配在发
         hudPrewarmSid = sid; hudPrewarmNow = true;
+        hudPrewarmOvDone = false; hudPrewarmOvTries = 0;   // 汇总预热预算按会话记账（复审 12-18：实例级不复位会锁死长命实例的后续会话）
         try {
           if (typeof zuHudBuild === "function") zuHudBuild(null, false);
           if (!hudPrewarmOvDone && !hudPrewarmOvTimer) hudPrewarmOvTimer = setTimeout(function () { hudPrewarmOvTimer = null; zuHudPrewarmOverview(); }, 40000);

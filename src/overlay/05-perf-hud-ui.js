@@ -1688,6 +1688,7 @@
     el.__zuHudIme = false;
     el.addEventListener("compositionstart", function () { el.__zuHudIme = true; });
     el.addEventListener("compositionend", function () { el.__zuHudIme = false; zuHudSetQuery(hud, root, el.value); });
+    el.addEventListener("blur", function () { if (el.__zuHudIme) el.__zuHudIme = false; });   // 宿主怪癖兜底（01 同款）：compositionend 不派发时复位，豁免不卡死整个元素生命周期
     el.addEventListener("input", function () { if (!el.__zuHudIme) zuHudSetQuery(hud, root, el.value); });
     el.addEventListener("keydown", function (e) {
       if (e.isComposing || el.__zuHudIme) return;
