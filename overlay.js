@@ -64873,7 +64873,7 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v814";   // v813 old → v814 new（限额恢复早发唯一源归属：续期/核销先于武装、旧窗无见证时，唯一带 fiveHour 窗的 fresh 源旧窗不在带内且已用 ≤90% 即认恢复；v813 已被主题按需下载线 PR 976 占用，本线跳至 v814）
+    var VERSION = "v815";   // v814 old → v815 new（每日巡检 2026-12-18 WDA-335：自建同位行稳态的补探冷却不再拦住换绑/切形态后的首拍重挂）
     
 
 
@@ -87258,6 +87258,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
     }
     function csDetach() {   
       csMode = false; csRow = null;
+      csTryAt = 0;   
       if (csRowMo) { try { csRowMo.disconnect(); } catch (eMoD) { } csRowMo = null; }   
       try {   
         var stgAll = document.querySelectorAll(".zu-mascot-stage");
@@ -87769,6 +87770,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       
 
       csMode = false;
+      csTryAt = 0;   
       detRootEl = el ? findDetRoot() : null;
       if (composer) {
         var c = composerCardOf(composer);

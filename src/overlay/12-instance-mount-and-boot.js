@@ -387,6 +387,7 @@
     }
     function csDetach() {   // 摘并入形态（切 standalone/off/药丸/精简）：容器随离场，bar 交回调用方重挂
       csMode = false; csRow = null;
+      csTryAt = 0;   // v815（每日巡检 2026-12-18 WDA-335）：自建行稳态的补探冷却几乎恒热，离场即清——切回行态的首拍要立即重挂
       if (csRowMo) { try { csRowMo.disconnect(); } catch (eMoD) { } csRowMo = null; }   // 先摘观察器再拆容器（防自愈回插）
       try {   // v784：还原与 csMascotLift 同款选取（跳过自由停放 fixed 舞台），防锚定舞台抬升残留
         var stgAll = document.querySelectorAll(".zu-mascot-stage");
@@ -898,6 +899,7 @@
       /* v779：换 composer 只作废 csMode（下帧 csTrackReconcile 重挂）；csRow 保留——宿主胶囊行跨换绑存活，
        * 置空会让「重挂前的瞬态窗口」跌进独立行回退，条在两形态间来回翻（hover 闪烁根因） */
       csMode = false;
+      csTryAt = 0;   // v815：同 csDetach——换绑输入区（切会话/宿主重挂）后的首拍不得被上一会话留下的补探冷却拦住
       detRootEl = el ? findDetRoot() : null;
       if (composer) {
         var c = composerCardOf(composer);

@@ -410,6 +410,75 @@ test('引用失效当拍离开行态、下一拍立即重挂——自建行补�
   assert.equal(r.ctx.mounts, 2, '下一拍立即重挂（否则条要多缺席至多 250ms）');
 });
 
+/* ---------- v815（每日巡检 2026-12-18 WDA-335）：自建行稳态留下的冷却不得拦住换绑/切形态后的首拍重挂 ----------
+ * v809 让补探成功也进冷却——自建行稳态下 csTryAt 几乎恒在 250ms 内（每次到期即重探）。setComposer（切会话、宿主重挂
+ * 输入区）与 csDetach（切 standalone/off/药丸）都只把 csMode 置回 false、不清 csTryAt：紧接着走重挂段要等冷却过期，
+ * 条在新会话/新形态里至多缺席 250ms。两个入口都要把冷却一并清零（引用失效支路 v809 已清）。
+ * 三个函数都是实例闭包里的：自由变量从上下文注入，只走本组用例的路径——其余分支的桩一律抛错，走到即红。 */
+function rebindHarness(mountOk = true) {
+  let now = 1000000;
+  const card = {};
+  const ctx = {
+    Date: { now: () => now }, csWanted: () => true, csMode: true, cardCache: card, cardMode: false, csTryAt: 0, mounts: 0,
+    csBox: { isConnected: true, parentElement: null, remove() {} },
+    bar: { isConnected: true, parentElement: null, style: {}, classList: { contains: () => false } },
+    csGroup: {}, csRow: null, csSynth: { isConnected: true }, csRowMo: null, lastPos: [0, 0], cardHost: null, detRootEl: null,
+    composer: { isConnected: true, parentElement: null }, quotaFloatCache: null,
+    document: { body: {}, querySelectorAll: () => [] },
+    csMount: () => { ctx.mounts++; return mountOk; },
+    releasePads() {}, cancelGitRefresh() {}, clearPillSurface() {}, csSynthRemove() {}, csLooseClean() {},
+    findDetRoot: () => null, composerCardOf: () => card,
+    mountBelowCard() { throw new Error('换绑后的首拍必须走行态重挂，不得回退悬浮'); },
+    mountInCard() { throw new Error('不得走卡内形态'); },
+  };
+  ctx.csBox.parentElement = ctx.csSynth; ctx.csRow = ctx.csSynth; ctx.bar.parentElement = ctx.csGroup;
+  vm.createContext(ctx);
+  vm.runInContext(sliceOverlay('    function csDetach() {', '    /* v805 自建同位胶囊行') + '\n' +
+    sliceOverlay('    function csTrackReconcile() {', '    /* ---------- 定位：重活低频') + '\n' +
+    sliceOverlay('    function setComposer(el) {', '    /* ---------- v582 ZCode 增强') +
+    '\nthis.reconcile = csTrackReconcile; this.rebind = setComposer;', ctx);
+  return { ctx, beat(ms) { now += ms; ctx.reconcile(); } };
+}
+
+test('自建行稳态下换绑 composer：冷却一并清零，下一拍立即重挂（v815）', () => {
+  const r = rebindHarness();
+  r.beat(16);   // 首拍补探一次并进入冷却（稳态：冷却几乎恒热）
+  assert.equal(r.ctx.mounts, 1);
+  assert.ok(r.ctx.csTryAt > 0, '补探后进入冷却');
+  r.ctx.rebind({ isConnected: true, parentElement: null });   // 切会话 / 宿主重挂输入区
+  assert.equal(r.ctx.csMode, false);
+  r.beat(16);
+  assert.equal(r.ctx.mounts, 2, '换绑后的首拍必须重挂（冷却不清＝条在新会话里至多缺席 250ms）');
+  assert.equal(r.ctx.csTryAt, 0, '重挂成功即清冷却');
+});
+
+test('自建行稳态下切形态再切回：csDetach 清冷却，切回行态的首拍即重挂（v815）', () => {
+  const r = rebindHarness();
+  r.beat(16);
+  assert.equal(r.ctx.mounts, 1);
+  let wanted = false;
+  r.ctx.csWanted = () => wanted;
+  r.beat(16);   // 切 standalone/off/药丸：csDetach
+  assert.equal(r.ctx.csMode, false);
+  assert.equal(r.ctx.csRow, null);
+  wanted = true;   // 切回行态
+  r.beat(16);
+  assert.equal(r.ctx.mounts, 2, '切回行态的首拍必须重挂');
+});
+
+test('换绑后首试立即、失败仍按 250ms 冷却重试（v815 清冷却不等于放开限频）', () => {
+  const r = rebindHarness(false);
+  r.beat(16);
+  assert.equal(r.ctx.mounts, 1);   // 稳态补探（失败同样进冷却）
+  r.ctx.rebind({ isConnected: true, parentElement: null });
+  r.beat(16);
+  assert.equal(r.ctx.mounts, 2, '换绑后首试立即');
+  for (let i = 0; i < 10; i++) r.beat(16);   // 160ms
+  assert.equal(r.ctx.mounts, 2, '失败后 250ms 内不再重试');
+  r.beat(120);
+  assert.equal(r.ctx.mounts, 3, '冷却过期才再试');
+});
+
 test('VERSION：产物带着 06 分片声明的代际值（不写死代际号）', () => {
   // 这里曾把代际值写死成字面量（v808 → v809 → v813），每次升代际都得手改：#977 升到 v814 时漏改，主线确定性红
   // （每日巡检 2026-12-18 WDA-331）。PR #848 之后测试树只留「恰一处」计数锁、不再钉代际值；这里改为从 06 分片现读
