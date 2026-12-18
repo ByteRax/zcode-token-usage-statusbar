@@ -1099,6 +1099,37 @@ test('completed output without model duration explains missing basis and never d
   }
 });
 
+test('no host model duration falls back to active − tool window estimate (direct tool-call turns)', () => {
+  // 2026-12-18：宿主对直出工具调用的请求不记首字，整轮 modelDurationMs 缺失或为 0
+  // （真机投影实证：GLM-5.3-FlashX 主轮库内缺首字 38%，m=0 而 toolDurationMs 在场）。
+  // 兜底估窗＝活跃 − 工具；工具记账也缺（真实存在无 t 的完成轮）或估窗出不了
+  // [200ms,1h) 时保持 null → 文案照旧，宁缺毋假。
+  const tracker = createTracker({ now: () => 0 });
+  // 基本估窗：1000 token ÷ (5000−3000)ms = 500 t/s
+  tracker.ingest(snapshot(1, [header('completedSuccess', { outputTokens: 1000, activeMs: 5000, toolDurationMs: 3000 }), text('reply')]));
+  let s = tracker.get('t');
+  assert.equal(s.modelMs, 2000);
+  assert.equal(s.tokenRate, 500);
+  assert.match(format(s), /⚡ 500\.0 token\/s · 输出 1,000 token · 耗时 5\.0s/);
+  // modelDurationMs=0（宿主算不出但字段在场）同样触发估窗
+  tracker.ingest(snapshot(2, [header('completedSuccess', { outputTokens: 1000, modelDurationMs: 0, activeMs: 5000, toolDurationMs: 2500 }), text('reply')]));
+  assert.equal(tracker.get('t').tokenRate, 400);
+  // 宿主值有效时优先，不估
+  tracker.ingest(snapshot(3, [header('completedSuccess', { outputTokens: 1000, modelDurationMs: 2000, activeMs: 9000, toolDurationMs: 3000 }), text('reply')]));
+  assert.equal(tracker.get('t').modelMs, 2000);
+  // 工具时长 ≥ 活跃时长（记账重叠）：估窗非正 → 保持缺失
+  tracker.ingest(snapshot(4, [header('completedSuccess', { outputTokens: 1000, activeMs: 5000, toolDurationMs: 6000 }), text('reply')]));
+  s = tracker.get('t');
+  assert.equal(s.tokenRate, null);
+  assert.match(format(s), /生成时长缺失/);
+  // 估窗 <200ms：同样保持缺失
+  tracker.ingest(snapshot(5, [header('completedSuccess', { outputTokens: 1000, activeMs: 5000, toolDurationMs: 4900 }), text('reply')]));
+  assert.equal(tracker.get('t').tokenRate, null);
+  // activeMs 缺失走 endedAt−startedAt 路径：1000 ÷ (5000−1000)ms = 250 t/s
+  tracker.ingest(snapshot(6, [header('completedSuccess', { outputTokens: 1000, startedAt: 0, endedAt: 5000, toolDurationMs: 1000 }), text('reply')]));
+  assert.equal(tracker.get('t').tokenRate, 250);
+});
+
 test('isCompact flags turns containing a compact timelineMarker (header executionKind stays agent on real hosts)', () => {
   const tracker = createTracker({ now: () => 0 });
   tracker.ingest(snapshot(1, [header('completedSuccess', { outputTokens: 0 }),

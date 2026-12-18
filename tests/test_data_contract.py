@@ -211,22 +211,28 @@ class DataContractTests(unittest.TestCase):
         return self.fetch(rid)
 
     def test_D06_first_token_window_guards_and_started_window_fallback(self):
-        """D06: first_token_at 缺失/非正、completed<=first_token 一律无窗（None）；
-        含思考或 Claude 系列默认窗口前移到 started_at，且 started 无效同样是 None
-        （v540：不再静默回退 ct-ft 虚高）；无思考行窗口=ct-ft。"""
+        """D06: 首字有效按思考形态选窗（含思考/Claude 非 covers 用 started_at，且 started
+        无效同样是 None——v540：不静默回退 ct-ft 虚高）；首字缺失/非正（宿主对直出工具
+        调用的请求常不记首字）回退 started_at 取最宽诚实窗口（2026-12-18 放宽 v540 的
+        「缺首字即 unrated」），started_at 也无效才无窗；completed<=first_token 视为
+        损坏行不兜底；无思考行窗口=ct-ft。"""
         # 无思考：completed_at - first_token_at
         row = self._gen("ok", BASE + 1000, BASE + 3000)
         self.assertEqual(usage_stats.row_gen_ms(row), 2000)
-        # 首字缺失 / 首字非正 / 完成不晚于首字：全部无窗
-        self.assertIsNone(usage_stats.row_gen_ms(self._gen("no_ft", None, BASE + 3000)))
-        self.assertIsNone(usage_stats.row_gen_ms(self._gen("zero_ft", 0, BASE + 3000)))
-        self.assertIsNone(usage_stats.row_gen_ms(self._gen("neg_ft", -5, BASE + 3000)))
+        # 首字缺失/非正：回退 started_at 窗口（ct - st = 3000）
+        self.assertEqual(usage_stats.row_gen_ms(self._gen("no_ft", None, BASE + 3000)), 3000)
+        self.assertEqual(usage_stats.row_gen_ms(self._gen("zero_ft", 0, BASE + 3000)), 3000)
+        self.assertEqual(usage_stats.row_gen_ms(self._gen("neg_ft", -5, BASE + 3000)), 3000)
+        # started_at 也无效（缺失/不早于完成）：才回到无窗
+        self.assertIsNone(usage_stats.row_gen_ms(self._gen("no_ft_no_st", None, BASE + 3000, st=None)))
+        self.assertIsNone(usage_stats.row_gen_ms(self._gen("no_ft_eq_st", None, BASE + 3000, st=BASE + 3000)))
+        # 完成不晚于首字（首字在场但被反超＝损坏行）：无窗，不兜底
         self.assertIsNone(usage_stats.row_gen_ms(self._gen("eq", BASE + 3000, BASE + 3000)))
         self.assertIsNone(usage_stats.row_gen_ms(self._gen("back", BASE + 3000, BASE + 1000)))
-        # 缺首字的行在 request_stats 里是 missingGenerationWindow（不是 0 速率）
+        # 缺首字行经回退后可评分：genMs=ct-st，不再是 missingGenerationWindow
         item = usage_stats.request_stats(self.fetch("no_ft"))
-        self.assertIsNone(item["genMs"])
-        self.assertEqual(item["rateUnavailableReason"], "missingGenerationWindow")
+        self.assertEqual(item["genMs"], 3000)
+        self.assertIsNone(item["rateUnavailableReason"])
         # 含思考默认 started 窗口：ct - st
         row = self._gen("think", BASE + 1000, BASE + 5000, st=BASE, reasoning=200)
         self.assertEqual(usage_stats.row_gen_ms(row), 5000)
@@ -336,11 +342,11 @@ class CrossProjectionTests(unittest.TestCase):
             "insert into model_usage values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             ("r3", "s", "turn1", "main_turn", "", "account:test", "claude-opus-5-5", "completed",
              BASE + 200000, BASE + 201000, BASE + 205000, 5000, 4000, 500, 250, 0, 0, 0, 750, 0, 0, 0))
-        # r4 缺首字（不可评分，只进总量；completed_at 最新 → last 行）
+        # r4 无窗（缺首字且缺 started_at：不可评分，只进总量；completed_at 最新 → last 行）
         con.execute(
             "insert into model_usage values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             ("r4", "s", "turn2", "main_turn", "", "account:test", "GLM-5.3", "completed",
-             BASE + 300000, None, BASE + 306173, 6173, None, None, 11, 0, None, 0, 11, 0, 0, 0))
+             None, None, BASE + 306173, None, None, None, 11, 0, None, 0, 11, 0, 0, 0))
         rows = con.execute(
             "select * from model_usage where status='completed' order by id").fetchall()
 
