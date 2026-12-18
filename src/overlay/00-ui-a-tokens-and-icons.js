@@ -124,7 +124,7 @@ var ZU_TOKENS = {
     "sh-popover": "0 10px 28px rgba(0,0,0,.5),0 2px 6px rgba(0,0,0,.3)",
     "sh-panel": "inset 0 1px 0 rgba(255,255,255,.05),0 4px 14px rgba(0,0,0,.38),0 1px 3px rgba(0,0,0,.28)"
   },
-  /* 动效族：时长与缓动；prefers-reduced-motion 的降级沿用各组件既有规则。 */
+  /* 动效族：时长与缓动。全局规则（站长 2026-12-18 裁定）：所有动画忽略系统「减少动态效果」，不设降级。 */
   dur: {
     "dur-fast": "120ms",
     "dur-base": "180ms",

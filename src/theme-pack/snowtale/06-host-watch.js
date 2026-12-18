@@ -202,10 +202,7 @@ function zuThemeCreateHostWatch(opts) {
       }
       /* SnowFX v2（I03）：系统「减少动态效果」偏好翻转只标脏——下一次读取带出新的 reduceMotion，它参与
        * 关键观测（05-host），运行时据此在动画与静态画面之间整组重配。V1 曾有意忽略该偏好。 */
-      try {
-        var motionQuery = typeof win.matchMedia === "function" ? win.matchMedia("(prefers-reduced-motion: reduce)") : null;
-        if (motionQuery && typeof motionQuery.addEventListener === "function") bind(motionQuery, "change", function () { mark("reduced_motion", false); }, false);
-      } catch (e) { }
+      /* 全局规则（站长 2026-12-18 裁定）：所有动画忽略系统「减少动态效果」——不再监听该媒体查询。 */
       mutation = new opts.MutationObserver(function (records) {
         // The top bar's absolutely positioned meter fill cannot move a host surface.
         if (records && records.length) {

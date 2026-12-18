@@ -36,7 +36,7 @@
 ### 2.4 主题、遮罩与动效
 - 配色全部复用现有 `--zu-ui-c-*` 与宿主语义变量包装契约；设置面板显式关闭 `backdrop-filter`（覆盖通用 `.panel` 的 blur，不修改 `.panel` 通用类）。
 - 遮罩 `.zu-settings-backdrop` 禁止 `backdrop-filter: blur`，深色为等效黑 `28%`（`color-mix(in srgb, black 28%, transparent)`），浅色 `.zu-light` 为等效黑 `16%`（`color-mix(in srgb, black 16%, transparent)`），随 `applyTheme` 实时切换，不重建 DOM、不丢失输入或焦点。
-- 打开过渡使用 `120ms`（`--zu-ui-dur-fast, 120ms`）仅 `opacity`/`transform` 动画，并在 `@media (prefers-reduced-motion: reduce)` 下完全关闭动画。
+- 打开过渡使用 `120ms`（`--zu-ui-dur-fast, 120ms`）仅 `opacity`/`transform` 动画，（全局规则，站长 2026-12-18 裁定：所有动画忽略系统「减少动态效果」，不再有 reduced-motion 降级。）
 
 ## 3. 文档级协调器、模态语义与入口统一
 

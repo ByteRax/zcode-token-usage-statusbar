@@ -82,15 +82,14 @@
 - 帧时、预算、上传字节、实际 GL 版本与 GLSL 变体只在 `window.__raxSnowDebug = true`（隔离世界内）时出现在
   `__raxSceneStats().debug`；默认为 `null`。不上传遥测。
 
-## 6. 减少动态效果（I03）
+## 6. 减少动态效果（全局规则，2026-12-18 站长裁定）
 
-系统「减少动态效果」开启时与 `eco` 同义：只画一帧、不排动画帧、不占交互通道。`reduceMotion` 参与宿主关键观测
-（`05-host.js`），偏好翻转由 `matchMedia` 的 change 事件标脏重读，运行时据此整组重配（`03-runtime.js` 的 hostOnlyChange）。
-v1 曾有意忽略该偏好。
-
-冻结的契约：`freeze()` 画一帧再停时钟（`mount()` 启动的时钟在下一个 rAF 之前就被停掉，不在冻结里补这一帧，换掉过渡
-Canvas2D 之后留下的就是空白画布）；这一帧同时就是首帧，`onFirstFrame` 在这里发出。之后的宿主几何／外观变化、遮挡揭开、
-上下文恢复、窗口 resize、隐藏再显示都只补一帧、不重启时钟；被面板盖住期间不补帧（揭开时补）。
+**站长裁定（2026-12-18）：全局规则——本插件所有动画效果一律忽略系统「减少动态效果」。**
+场景不再实现「reduce 冻结为静帧」：宿主门控里的 `reduceMotion` 恒为 `false`（05a-host-gate／07-document），
+06-host-watch 不再监听该媒体查询，13-engine-bridge 的 reduce 冻结分支成为死路径（保留给 covered
+等其它冻结原因使用）。测试侧以 `tests/ignore-reduced-motion.test.cjs` 守卫：`src/` 出现任何
+`prefers-reduced-motion` 即红。历史行为（v2 曾按工作包规格实现「reduce＝冻结一帧」）随本裁定退役；
+质量阶梯、预滚、首帧完整性的其余语义不变。
 
 ## 7. 输入守卫（I01）
 

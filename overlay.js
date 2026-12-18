@@ -7331,7 +7331,6 @@ function zuCsSideOf(key, nativeAfter, order) {
       '@keyframes zuTkBreathe{0%,100%{opacity:.65}50%{opacity:1}}' +
       '@keyframes zuTkFlow{from{stroke-dashoffset:21}to{stroke-dashoffset:0}}' +
       '@keyframes zuTkPulse{0%,60%,100%{opacity:.35;transform:scale(.8)}25%{opacity:1;transform:scale(1.2)}}' +
-      '@media(prefers-reduced-motion:reduce){.zu-tk-brain,.zu-tk-signal,.zu-tk-node{animation:none}.zu-tk-signal{opacity:.7}}' +
       '</style>' +
       '<g stroke-linecap="round" stroke-linejoin="round">' +
       '<g class="zu-tk-brain" stroke="currentColor" stroke-width="1.75">' +
@@ -14144,7 +14143,6 @@ function zuMktSettingsSync(panelEl) {
       ".zu-perf-hud .zu-hud-skel-bars i{width:12px;border-radius:6px;background:color-mix(in srgb, var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa)) 13%, transparent);animation:zuHudSkelPulse 1.3s ease-in-out infinite}" +
       ".zu-perf-hud .zu-hud-chart-skeleton::after{content:attr(data-zu-hud-skel);position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding-top:38px;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:var(--zu-ui-fs-sm)}" +
       "@keyframes zuHudSkelPulse{0%,100%{opacity:.45}50%{opacity:1}}" +
-      "@media (prefers-reduced-motion:reduce){.zu-perf-hud .zu-hud-skel-bars i{animation:none}}" +
 
       ".zu-perf-hud .zu-hud-seg{display:flex;gap:2px;height:8px;border-radius:3px;overflow:hidden;background:" + surface + ";margin:9px 0 0}" +
       ".zu-perf-hud .zu-hud-seg i{display:block;min-width:2px;height:100%;background:currentColor}" +
@@ -14155,7 +14153,6 @@ function zuMktSettingsSync(panelEl) {
       "@media (max-width:340px){.zu-perf-hud .zu-hud-ctls-unit{display:none}}" +
       "@media (max-width:480px){.zu-perf-hud .zu-hud-side{max-width:100%;text-align:left;margin-left:0}" +
       "}}" +
-      "@media (prefers-reduced-motion:reduce){.zu-perf-hud *{animation:none!important;transition:none!important}}" +
       "</style>";
   }
   function zuHudHeroClass(m) {
@@ -21410,7 +21407,6 @@ function zuPatchTeardownDispose() {
       ".zu-trace-c-purple{color:var(--zu-ui-c-chart-3,var(--color-usage-chart-3,#7b5ce5))}" +
       ".zu-trace-c-faint{color:" + dim + "}" +
       ".zu-trace-dim{color:" + dim + "}" +
-      "@media (prefers-reduced-motion:reduce){.zu-trace-panel *{animation:none!important;transition:none!important}}" +
       "</style>";
   }
   
@@ -30009,9 +30005,7 @@ var zuPetEnv = (function () {
   function prevReduceMotion() {
     
 
-    try {
-      if (typeof matchMedia === "function") return matchMedia("(prefers-reduced-motion: reduce)").matches === true;
-    } catch (e) { }
+     
     return false;
   }
    
@@ -35061,7 +35055,6 @@ var zuPetCompanion = (function () {
     ".zu-mascot-hab-wrap[data-hab-light=\"warm\"]::before{background:radial-gradient(circle,var(--zu-ui-c-warning,var(--color-warning,#ff8a30)) 0%,transparent 72%)}" +
     ".zu-mascot-habitat{position:relative;display:block;width:28px;height:28px;image-rendering:pixelated;pointer-events:none}" +
     "@keyframes zu-hab-glow{0%,100%{opacity:0.18;transform:translate(-50%,-50%) scale(0.95)}50%{opacity:0.36;transform:translate(-50%,-50%) scale(1.08)}}" +
-    "@media (prefers-reduced-motion:reduce){.zu-mascot-hab-wrap[data-hab-light]::before{animation:none}}" +
     ".zu-mascot-actor{position:absolute;left:0;bottom:-1px;width:72px;height:56px;pointer-events:auto;" +
     "cursor:grab;touch-action:none;-webkit-app-region:no-drag;user-select:none}" +
     ".zu-mascot-actor:active{cursor:grabbing}" +
@@ -35301,9 +35294,8 @@ var zuPetCompanion = (function () {
 
    
   function zuMascotSystemReducedMotion() {
-    try {
-      return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    } catch (e) { return false; }
+     
+    return false;
   }
 
   function zuMascotBuildLayers(kind, pose, tickIdx, opts) {
@@ -36545,13 +36537,9 @@ var zuPetCompanion = (function () {
       walkB(zuMascotPreviewRec);
       if (typeof zuPetLookSyncArm === "function") { try { zuPetLookSyncArm(); } catch (eB3) { } }
     };
-    var onReduced = function () { zuMascotReducedBroadcast(); };
-    var mq = null;
-    try { mq = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-reduced-motion: reduce)") : null; } catch (e3) { }
+     
     window.addEventListener("blur", onBlue, false);
-    if (mq && typeof mq.addEventListener === "function") mq.addEventListener("change", onReduced);
-    else if (mq && typeof mq.addListener === "function") mq.addListener(onReduced);
-    zuMascotPetUiListeners = [[window, "blur", onBlue, false], [mq || null, "change", onReduced, null]];
+    zuMascotPetUiListeners = [[window, "blur", onBlue, false]];
     zuMascotPetUiOn = true;
   }
 
@@ -45245,8 +45233,7 @@ scripts/js_strip_comments.py so the license ships with every distributed copy.
     ".zu-qd-rtable tr>td:nth-child(1){grid-area:time;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#9ca3af));font-size:calc(var(--ui-font-size,14px) - 2px)}" +
     ".zu-qd-rtable tr>td:nth-child(2){grid-area:tool}.zu-qd-rtable tr>td:nth-child(3){grid-area:sess}.zu-qd-rtable tr>td:last-child{grid-area:act;align-self:center;text-align:right}" +
     ".zu-qd-rtable tr>td:nth-child(n+4):not(:last-child){display:none}" +
-    ".zu-qd-ctable th:nth-child(2),.zu-qd-ctable th:nth-child(3),.zu-qd-ctable th:nth-child(4){width:auto}.zu-qd-ctable .zu-qd-cell{white-space:normal}}" +
-    "@media (prefers-reduced-motion:reduce){.zu-qd-skel{animation:none}.zu-qd-dlg,.zu-qd-card,.zu-qd-drawer{transition:none}}";
+    ".zu-qd-ctable th:nth-child(2),.zu-qd-ctable th:nth-child(3),.zu-qd-ctable th:nth-child(4){width:auto}.zu-qd-ctable .zu-qd-cell{white-space:normal}}"
 
   function zuQdEnsureStyle() {
     var doc = zuQdDoc();
@@ -60737,8 +60724,7 @@ function zuRcTopMenuKey(e) {
     "color:var(--zu-ui-c-success,var(--color-success,inherit))}" +
     ".zu-tbr .zu-tbr-dot{width:8px;height:8px;border-radius:50%;background:currentColor;" +
     "animation:zuTbrPulse 1.2s ease-in-out infinite}" +
-    "@keyframes zuTbrPulse{0%,100%{opacity:1}50%{opacity:.35}}" +
-    "@media (prefers-reduced-motion:reduce){.zu-tbr .zu-tbr-dot{animation:none}}";
+    "@keyframes zuTbrPulse{0%,100%{opacity:1}50%{opacity:.35}}";
   var zuTbrTimer = 0, zuTbrStyleEl = null;
   function zuTbrFails() {
     FATAL.tbrErr = (FATAL.tbrErr || 0) + 1;
@@ -60886,7 +60872,7 @@ function zuRcTopMenuKey(e) {
 
 
 
- var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.2.0", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.0", "snowtale.schema@1.0.0"], bytes: { raw: 1502499, compressed: 327154 } } ];
+ var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.2.1", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.1", "snowtale.schema@1.0.0"], bytes: { raw: 1502032, compressed: 327068 } } ];
 
 
 
@@ -62634,8 +62620,7 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
     ".zu-ud-empty{padding:26px 8px;text-align:center;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#adadad));font-size:calc(var(--ui-font-size,14px) - 1px)}" +
     ".zu-ud-errline{padding:26px 8px;text-align:center;color:var(--zu-ui-c-danger,var(--color-destructive,#ef4444));font-size:calc(var(--ui-font-size,14px) - 1px)}" +
     ".zu-ud-skel{height:12px;border-radius:6px;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)));animation:zuUdPulse 1.4s ease-in-out infinite;margin:9px 0}" +
-    "@keyframes zuUdPulse{0%{opacity:.45}50%{opacity:.95}100%{opacity:.45}}" +
-    "@media (prefers-reduced-motion:reduce){.zu-ud-skel{animation:none}}";
+    "@keyframes zuUdPulse{0%{opacity:.45}50%{opacity:.95}100%{opacity:.45}}"
 
   function zuUdEnsureStyle() {
     var doc = zuUdDoc();
@@ -64518,10 +64503,7 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
     "transition:transform 75ms cubic-bezier(.22,1,.36,1),opacity 70ms ease}" +
     ZU_CARET_SEL + "[" + ZU_CARET_VIS_ATTR + '="1"]{opacity:1;visibility:visible;animation:zuCaretBlink 1.05s step-end infinite}' +
     ZU_CARET_SEL + "[" + ZU_CARET_VIS_ATTR + '="1"][' + ZU_CARET_TYP_ATTR + '="1"]{animation:none;opacity:1}' +
-    "@keyframes zuCaretBlink{0%,100%{opacity:1}50%{opacity:0}}" +
-    "@media (prefers-reduced-motion:reduce){" +
-    ZU_CARET_SEL + "{transition:none!important}" +
-    ZU_CARET_SEL + "[" + ZU_CARET_VIS_ATTR + '="1"]{animation:none!important;opacity:1!important}}';
+    "@keyframes zuCaretBlink{0%,100%{opacity:1}50%{opacity:0}}";
 
   var zuCaretStyleEl = null;
   var zuCaretCtl = null;
@@ -65083,7 +65065,7 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v819";   // v818 old → v819 new（SnowFX v2：FX 1.1.0 实例化雪花批＋画质阶梯，SnowTale 1.2.0 显示轮廓／装饰布局／冻结契约（并入主线圆角容量收束与全屏画布去 no-drag 两项修复），Core 内置目录登记 snowtale 1.2.0；specs/snowtale-scene-v2.md。v818 已被额度多来源 PR 990 占用，本线跳至 v819）
+    var VERSION = "v820";   // v819 old → v820 new（全局规则：所有动画忽略系统「减少动态效果」——CSS 降级块与 JS 判定全部移除；v819 已随上一合并占用）
     
 
 
@@ -65349,15 +65331,12 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
       ".zu-substat{flex:0 0 auto;white-space:nowrap;cursor:help;font-size:12px;line-height:1.4;font-weight:600;font-variant-numeric:tabular-nums;margin-left:auto;padding-left:10px}" +
       
 
-
       "@keyframes zu-loading-shimmer{0%{background-position:200% 0}to{background-position:-200% 0}}" +
       ".zu-live.zu-shimmer{background-image:linear-gradient(90deg,var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3)) 35%,var(--zu-ui-c-text,var(--color-foreground,#e9edf4)) 50%,var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3)) 65%);color:#0000;-webkit-text-fill-color:transparent;background-position:200% 0;background-size:200% 100%;-webkit-background-clip:text;background-clip:text;font-weight:500;animation:1.4s linear infinite zu-loading-shimmer;display:inline-block}" +
-      "@media (prefers-reduced-motion:reduce){.zu-live.zu-shimmer{animation:none;background-position:50% 0}}" +
       
 
       "@keyframes zu-est-pulse{0%,100%{opacity:1}50%{opacity:.72}}" +
       ".zu-live.zu-est{animation:1.8s ease-in-out infinite zu-est-pulse}" +
-      "@media (prefers-reduced-motion:reduce){.zu-live.zu-est{animation:none}}" +
       ".dim{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font-weight:400}" +
       
 
@@ -65679,7 +65658,6 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
       ".zu-quota-float[data-zusage-qstyle=battery] .zu-qfloat-track{height:6px;border-radius:1px}" +
       ".zu-quota-float[data-zusage-qstyle=segments] .zu-qfloat-track{height:9px;border-radius:0;" +
       "mask:repeating-linear-gradient(90deg,#000 0 calc(20% - 2px),transparent calc(20% - 2px) 20%)}" +
-      "@media(prefers-reduced-motion:reduce){.zu-quota-float .zu-qseg{animation:none}}" +
        
       ".zu-qmeasure{display:inline-flex;align-items:center;gap:5px;height:1.75rem;padding:0 3px;border-radius:.5rem;white-space:nowrap;box-sizing:border-box;" +
       "font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);font-size:calc(var(--text-ui-base,var(--ui-font-size,14px)) - 1px);font-weight:700;font-variant-numeric:tabular-nums}" +
@@ -66151,7 +66129,6 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
       "@media (max-width:719px){.panel.zu-settings{--zu-set-px:12px}}" +
       "@media (max-height:599px){.panel.zu-settings{--zu-set-pt:32px;--zu-set-pb:32px}}" +
       "@media (max-height:359px){.panel.zu-settings{--zu-set-pt:12px;--zu-set-pb:12px;--zu-set-top-safe:12px}.zu-settings .zu-settings-head,.zu-settings .zu-settings-foot{min-height:40px;padding-top:4px;padding-bottom:4px}}" +
-      "@media (prefers-reduced-motion:reduce){.zu-settings-backdrop.open,.panel.zu-settings.open{animation:none}}" +
       ".zu-settings .zu-settings-head{flex:0 0 auto;min-height:48px;box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:12px;" +
       "padding:8px 12px 8px 16px;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)))}" +
       ".zu-settings .phead{margin:0;font-size:var(--ui-font-size,14px);font-weight:600;min-width:0;flex-wrap:wrap}" +
@@ -66287,8 +66264,6 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
       "@keyframes zuPetIndet{from{margin-left:-40%}to{margin-left:100%}}" +
       ".zu-pet-lib-foot{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}" +
       "@media (max-width:480px){.zu-pet-lib-card{padding:10px;gap:8px}.zu-pet-lib-foot .zu-pet-lib-btn{flex:1 1 auto}}" +
-       
-      "@media (prefers-reduced-motion:reduce){.zu-pet-lib-bar{animation:none;transition:none}.zu-pet-lib-dlg,.zu-pet-lib-card,.zu-pet-lib-btn,.zu-pet-lib-link,.zu-pet-lib-x{animation:none;transition:none}}" +
       
 
 
@@ -66698,7 +66673,6 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
       ".zu-rc .zu-rc-ff-prog i{display:block;height:100%;border-radius:999px;background:var(--zu-ui-c-chart-1,var(--color-usage-chart-1,#4099ff));transition:width .2s ease}" +
       ".zu-rc .zu-rc-ff-prog-ind i{width:38%;animation:zuRcFfSlide 1.3s ease-in-out infinite}" +
       "@keyframes zuRcFfSlide{0%{transform:translateX(-100%)}100%{transform:translateX(270%)}}" +
-      "@media (prefers-reduced-motion:reduce){.zu-rc .zu-rc-ff-prog-ind i{animation:none;width:45%}}" +
       ".zu-rc .zu-rc-ff-btns{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:9px;min-width:0}" +
       ".zu-rc .zu-rc-ff-btn{max-width:100%;white-space:normal;text-align:center;overflow-wrap:anywhere}" +
       ".zu-rc .zu-rc-ff-live{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}" +
@@ -66813,7 +66787,6 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
       
 
       ".zu-mp-ov.zu-light .zu-sup-status-warn,.zu-mp-ov.zu-light .zu-sup-cta,.zu-mp-ov.zu-light .zu-sup-statebox svg,.zu-mp-ov.zu-light .zu-cs-supnav-btn,.zu-sup-ov.zu-light .zu-mp-title>span{color:#946200}" +
-      "@media (prefers-reduced-motion:reduce){.zu-sup-ov *{scroll-behavior:auto!important}.zu-sup-avatar{transition:none!important}.zu-sup-refresh.zu-sup-spin svg{animation:none!important}}" +
       
 
       ".zu-sub{cursor:pointer}" +
@@ -67659,12 +67632,7 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
       
 
 
-      ".zusage-root.zu-caps .zu-gear{padding:0 9px}" +
-      
-
-
-      "@media (prefers-reduced-motion:reduce){.exc,.dot,.zu-compact-dlg,.zu-compact-card{animation:none}" +
-      ".it,.btn,.ttab,.panel label,.zu-compact-btn{transition:none}.zu-ext-ctx-btn,.zu-ext-ctx-btn + .zu-compact-btn{transition:none}}";
+      ".zusage-root.zu-caps .zu-gear{padding:0 9px}";
 
     
 
@@ -71528,7 +71496,6 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
         V + ' .zu-chart-terminal .zu-chart-refresh{margin-top:6px;display:inline-flex;align-items:center;gap:4px}' +
         '@keyframes zu-chart-skl-pulse{0%,100%{opacity:.55}50%{opacity:1}}' +
         '@keyframes zu-chart-skl-spin{to{transform:rotate(360deg)}}' +
-        '@media (prefers-reduced-motion:reduce){' + V + ' .zu-chart-loading .zu-chart-freshness,' + V + ' .zu-chart-loading .zu-chart-controls,' + V + ' .zu-chart-loading .zu-chart-body,' + V + ' .zu-chart-live .zu-ico{animation:none}}' +
         [rankColors[2], rankColors[1], rankColors[0], rankColors[3], rankColors[4], rankColors[5]].map(function (c, i) { return V + ' .zu-chart-color-' + i + '{background:' + c + '}'; }).join('') +
         V + '[data-zu-mode="narrow"] .zu-chart-body,' + V + '[data-zu-mode="tiny"] .zu-chart-body{grid-template-columns:minmax(0,1fr)}' +
          

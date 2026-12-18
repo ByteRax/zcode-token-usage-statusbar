@@ -21,10 +21,7 @@
     "transition:transform 75ms cubic-bezier(.22,1,.36,1),opacity 70ms ease}" +
     ZU_CARET_SEL + "[" + ZU_CARET_VIS_ATTR + '="1"]{opacity:1;visibility:visible;animation:zuCaretBlink 1.05s step-end infinite}' +
     ZU_CARET_SEL + "[" + ZU_CARET_VIS_ATTR + '="1"][' + ZU_CARET_TYP_ATTR + '="1"]{animation:none;opacity:1}' +
-    "@keyframes zuCaretBlink{0%,100%{opacity:1}50%{opacity:0}}" +
-    "@media (prefers-reduced-motion:reduce){" +
-    ZU_CARET_SEL + "{transition:none!important}" +
-    ZU_CARET_SEL + "[" + ZU_CARET_VIS_ATTR + '="1"]{animation:none!important;opacity:1!important}}';
+    "@keyframes zuCaretBlink{0%,100%{opacity:1}50%{opacity:0}}";
 
   var zuCaretStyleEl = null;
   var zuCaretCtl = null;

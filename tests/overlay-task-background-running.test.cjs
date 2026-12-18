@@ -702,7 +702,7 @@ test('属性测试：随机扰动（宿主往槽里塞 svg / 换标题 / 挪走 
   assert.ok(rows.length >= 1, '扰动序列保留了行');
 });
 
-test('样式串：铺满行首图标位（绝对定位 16×16）、绿色 success Token → 宿主变量 → 继承的回退链、8px 圆点呼吸脉冲与 reduced-motion 静止、指针穿透；无内嵌 svg 与裸颜色', () => {
+test('样式串：铺满行首图标位（绝对定位 16×16）、绿色 success Token → 宿主变量 → 继承的回退链、8px 圆点呼吸脉冲（全局规则：不设减少动效降级）、指针穿透；无内嵌 svg 与裸颜色', () => {
   const css = SRC.match(/var ZU_TBR_STYLE =\s*([\s\S]*?);\n  var zuTbrTimer/);
   assert.ok(css, '样式常量存在');
   const style = css[1];
@@ -712,7 +712,7 @@ test('样式串：铺满行首图标位（绝对定位 16×16）、绿色 succes
   assert.match(style, /\.zu-tbr-dot\{width:8px;height:8px;border-radius:50%;background:currentColor;/, '8px 实心圆点（issue #578 去 spinner 化）');
   assert.match(style, /animation:zuTbrPulse 1\.2s ease-in-out infinite/, '呼吸脉冲（不再与宿主 loading 同款旋转）');
   assert.match(style, /@keyframes zuTbrPulse\{0%,100%\{opacity:1\}50%\{opacity:\.35\}\}/, '呼吸幅度 1↔0.35（变异审查 V10：幅度归零会退化为静态点、失去与宿主静态状态点的区分）');
-  assert.match(style, /prefers-reduced-motion:reduce\)\{\.zu-tbr \.zu-tbr-dot\{animation:none\}\}/);
+  assert.ok(!style.includes('prefers-reduced-motion'), '全局规则（站长 2026-12-18 裁定）：不设减少动效降级');
   assert.ok(!/<svg/.test(SRC), '分片不得内嵌 svg（设计系统棘轮 inline-svg）');
   assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(style) && !/rgba?\(/.test(style) && !/hsla?\(/.test(style), '样式不得有裸颜色');
   assert.ok(!/z-index/.test(style), '标识不涉及层级');

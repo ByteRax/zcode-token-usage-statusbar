@@ -2238,7 +2238,7 @@
         /* ---------- v716 Skeleton 加载体验 ----------
          * 结构化骨架：布局复用成功态盒模型（freshness/controls/body/plot/ranks），
          * 呼吸动画只挂三个区块容器（实例数 3，块本身静止），150ms 延迟内为静态骨架；
-         * prefers-reduced-motion 停全部动画保留静态占位。颜色全走已登记语义 Token
+         * 按全局规则（站长 2026-12-18 裁定）不设减少动效降级。颜色全走已登记语义 Token
          * （surface-hover/border/tag-text/accent），无新增色字面量；字号走 v715 局部变量。 */
         V + ' .zu-chart-loading{position:relative;min-width:0}' +
         V + ' .zu-chart-loading .zu-chart-freshness,' + V + ' .zu-chart-loading .zu-chart-controls,' + V + ' .zu-chart-loading .zu-chart-body{animation:zu-chart-skl-pulse 1.65s ease-in-out 150ms infinite}' +
@@ -2265,7 +2265,6 @@
         V + ' .zu-chart-terminal .zu-chart-refresh{margin-top:6px;display:inline-flex;align-items:center;gap:4px}' +
         '@keyframes zu-chart-skl-pulse{0%,100%{opacity:.55}50%{opacity:1}}' +
         '@keyframes zu-chart-skl-spin{to{transform:rotate(360deg)}}' +
-        '@media (prefers-reduced-motion:reduce){' + V + ' .zu-chart-loading .zu-chart-freshness,' + V + ' .zu-chart-loading .zu-chart-controls,' + V + ' .zu-chart-loading .zu-chart-body,' + V + ' .zu-chart-live .zu-ico{animation:none}}' +
         [rankColors[2], rankColors[1], rankColors[0], rankColors[3], rankColors[4], rankColors[5]].map(function (c, i) { return V + ' .zu-chart-color-' + i + '{background:' + c + '}'; }).join('') +
         V + '[data-zu-mode="narrow"] .zu-chart-body,' + V + '[data-zu-mode="tiny"] .zu-chart-body{grid-template-columns:minmax(0,1fr)}' +
         /* 次级与效率行去底色；浅色双形态压过共享浅底规则。 */

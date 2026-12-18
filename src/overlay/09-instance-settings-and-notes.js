@@ -1667,7 +1667,7 @@
       function renderSupAll() {
         var n = supRows().length;
         refreshBtn.disabled = supView.kind === "unavailable" || inflight;
-        refreshBtn.classList.toggle("zu-sup-spin", inflight);   /* v701：刷新中轻量旋转（prefers-reduced-motion 下 CSS 关闭） */
+        refreshBtn.classList.toggle("zu-sup-spin", inflight);   /* v701：刷新中轻量旋转（全局规则：不设减少动效降级） */
         /* 状态行 */
         if (supView.kind === "ready" && supView.refreshing) {
           statusEl.hidden = false;

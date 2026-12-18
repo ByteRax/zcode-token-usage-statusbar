@@ -443,9 +443,7 @@ var zuPetEnv = (function () {
   function prevReduceMotion() {
     /* v744 合并：环境面板/天气预览属环境层，尊重真实系统偏好（PE-018 暂停轮播）；
      * 「宠物系统忽略」范围只覆盖宠物物理与摆件交互（见 05-pixel-mascot zuMascotReducedMotion 收口注释）。 */
-    try {
-      if (typeof matchMedia === "function") return matchMedia("(prefers-reduced-motion: reduce)").matches === true;
-    } catch (e) { }
+    /* 全局规则（站长 2026-12-18 裁定）：所有动画忽略系统「减少动态效果」——恒返回 false。 */
     return false;
   }
   /* 单调毫秒（期限链计时用；墙钟回拨不影响剩余量计算）。 */
