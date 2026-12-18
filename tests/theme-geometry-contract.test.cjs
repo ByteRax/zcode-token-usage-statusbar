@@ -91,6 +91,22 @@ test("S06 Composer height field stays continuous and is not split by the capsule
   assert.ok(grown.capProfile[Math.floor(grown.capProfile.length / 2)] > 24, "mid-span mound grows past the base depth cap");
   assert.equal(grown.capProfile[0], 0, "left corner stays zero under a grown mound: " + grown.capProfile[0]);
   assert.equal(grown.capProfile[grown.capProfile.length - 1], 0, "right corner stays zero under a grown mound: " + grown.capProfile[grown.capProfile.length - 1]);
+  /* Geometry migration must not restore a grown mound cap past the target corner's taper. */
+  let seed = 1;
+  const rng = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  const surfaceAt = x0 => ({ id: "p.composer", epoch: 1, kind: "ledge", role: "composer", x0, x1: x0 + 800,
+    top: 560, baseY: 660, legal: true, radii: { tl: 32, tr: 32, br: 32, bl: 32 } });
+  const migrateSim = ctx.zuSnowCreateSimulation({ width: 1200, height: 800, maxDepth: 24, rng, buddies: false, surfaces: [surfaceAt(200)] });
+  migrateSim.configure({ density: "medium", flakeSize: 1, wind: 0, busy: false });
+  for (let i = 0; i < 300; i++) {
+    for (let k = 0; k < 5; k++) migrateSim.spawn({ x: 231.5, y: 400, vx: 0, vy: 600, mass: 40, layer: 1, region: 0 });
+    migrateSim.advance(1 / 60);
+  }
+  assert.ok(migrateSim.snapshot().piles[0].capProfile.slice(0, 14).some(c => c > 24), "pre-migration mound grew beyond base depth");
+  assert.equal(migrateSim.setGeometry([surfaceAt(230)], { width: 1200, height: 800 }), true);
+  const migrated = migrateSim.snapshot().piles[0];
+  assert.ok(migrated.capProfile[0] < 1, "new left corner cap stays near zero after migration: " + migrated.capProfile[0]);
+  assert.ok(migrated.heights[0] < 1, "new left corner height stays near zero after migration: " + migrated.heights[0]);
 });
 
 test("S08/S10 Git Capsule owns a rounded thin height field and independent ledger", () => {
