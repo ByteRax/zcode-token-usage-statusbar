@@ -524,11 +524,11 @@
             requestHostAction("nativeContext", "open-ext-view", { viewId: "performance" });
             return true;
           }
-          if (hs && typeof zuHudAct === "function") return zuHudAct(hs, tpsTip, name);
+          if (hs && typeof zuHudAct === "function") return zuHudAct(hs, tpsTip, name, arguments[1]);
         },
-        esc: function () {   /* 性能 HUD V4.1：锁定着请求时 Escape 先解除锁定（返回 true＝已处理，浮层不收） */
+        esc: function () {   /* 性能 HUD：Escape 逐层退出（V4.5：排行覆盖页／锁定／下钻／比较／筛选／搜索；返回 true＝已处理，浮层不收） */
           var hs = zuHudStChip();
-          return !!(hs && hs.lockId && typeof zuHudClearSel === "function" && zuHudClearSel(hs, tpsTip));
+          return !!(hs && typeof zuHudClearSel === "function" && zuHudClearSel(hs, tpsTip));
         },
         kick: function () {   /* 浮层一打开补一拍：关着时装的模型不发请求级明细（同 08 的 zuHudOpenKick） */
           var hs = zuHudStChip();

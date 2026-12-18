@@ -172,7 +172,7 @@ test('V4.4 混合模型比例环数据：按请求数占比、≤4 段＋其他�
   assert.equal(five[4].key, '', '汇总段无身份键');
 });
 
-test('V4.4 最近完成（轮次主图）：主值轮均 t/s、时间行「本轮 N 次请求」、模型行、混合不比较、耗时＝轮块互斥构成', () => {
+test('V4.5 最近完成（轮次主图）：主值＝窗口均速、统计行、模型行、所述轮身份进耗时区、耗时＝轮块互斥构成（V4.4「主值＝所选轮」已被替代）', () => {
   const c = makeCtx();
   const env = turnEnvelope([
     turnBlock('t1', NOW - 30000, 120, 3, [{ provider_id: 'p', model_id: 'GLM-5.3-FlashX', n: 3 }], { preview: [prevItem('a', NOW - 30000, 100), prevItem('b', NOW - 20000, 130), prevItem('c', NOW - 10000, 140)] }),
@@ -180,13 +180,20 @@ test('V4.4 最近完成（轮次主图）：主值轮均 t/s、时间行「本�
   ]);
   const m = c.zuHudModel(doneInput(c, env));
   assert.equal(m.state, 'idle'); assert.equal(m.label, '最近完成');
-  assert.equal(m.hero, '160.0'); assert.equal(m.unit, '轮均 t/s');
-  assert.ok(/较快/.test(m.cap), '档位文字走十档色同源');
-  assert.equal(m.cap2, '会话均速 128.8 t/s');
-  assert.equal(m.time, c.zuHudDayStamp(NOW - 10000) + ' · 本轮 2 次请求', '时间行带完整日期（yyyy-MM-dd HH:mm）');
+  assert.equal(m.hero, '100.0', 'V4.5：主值＝窗口均速 2500token/25s（手算），不随所选轮变');
+  assert.equal(m.unit, '窗口均速 t/s');
+  assert.ok(m.cap && m.capCls, '档位文字走十档色同源');
+  assert.equal(m.cap2, '', 'V4.5 验收反馈：会话均速四个档都不再显示');
+  assert.deepEqual(plain(m.stats), { avg: 100, latest: 160, hi: 160, lo: 120, reqs: 5, models: 2 }, '统计行：最新/最高/最低轮、请求数、模型数');
+  assert.equal(m.statsLabels[0][0], '最新轮', '辅助格按当前图的有效粒度标注');
+  assert.equal(m.ct, '最近 2 轮', '右栏标题写最近 N 轮');
+  assert.equal(m.time, '', '「本轮 N 次请求」不再占顶部时间行');
+  assert.equal(m.bodySub, '2 个模型 · 本轮 2 次请求 · 160.0 t/s', '所述轮的模型构成、请求数、轮均速在标题旁（V4.5 验收反馈：日期时刻前缀已删）；标题不带「耗时」');
+  assert.equal(m.bodyTitle, '最近轮次', '底部标题＝最近轮次');
   assert.deepEqual(plain(m.modelsLine.map(x => x.name)), ['GLM-5.3-FlashX', 'GLM-5.4'], '模型行显示完整模型名（截短简称已退役，chips 不再剥共享前缀）');
-  assert.equal(m.sideV, '2 个模型'); assert.equal(m.sideL, '混合模型 · 不比较');
   const ch = m.chart;
+  assert.equal(ch.kind, 'bars', '最近档默认柱状图');
+  assert.deepEqual(plain([ch.lo, ch.hi]), [0, 160], '柱状图纵轴从 0 起、按真实峰值封顶（160 已是整档）');
   assert.equal(ch.mode, 'turns'); assert.equal(ch.n, 2);
   assert.deepEqual(plain(ch.pts.map(p => p.y)), [120, 160]);
   assert.deepEqual(plain(ch.pts.map(p => p.reqs)), [3, 2]);
@@ -213,13 +220,13 @@ test('子代理口径（2026-12-14）：时间行「3+2 次请求」、轮对象
   assert.equal(turns[0].subReqs, 2, '轮对象映射 sub_requests');
   assert.equal(turns[0].preview.some(p => p.sub), true, '预览子行带标记');
   const m = c.zuHudModel(doneInput(c, env, { selId: 't1' }));
-  assert.match(m.time, /本轮 3\+2 次请求/, '时间行主+子计数');
+  assert.match(m.bodySub, /本轮 3\+2 次请求/, 'V4.5：所述轮的请求数（主+子）在耗时区标题旁');
   const envPlain = turnEnvelope([turnBlock('t2', NOW - 10000, 120, 3, [{ provider_id: 'p', model_id: 'M', n: 3 }])]);
   const m2 = c.zuHudModel(doneInput(c, envPlain, { selId: 't2' }));
-  assert.match(m2.time, /本轮 3 次请求/, '无子轮不加尾注');
+  assert.match(m2.bodySub, /本轮 3 次请求/, '无子轮不加尾注');
 });
 
-test('气泡上横移不换点、只让开（2026-12-14）：气泡 pointermove 不改悬停；绘图区照常换点', () => {
+test('V4.5 气泡不拦指针：气泡上没有任何指针监听，「进气泡」时所述点不动（指针其实还在绘图区上）；让位／尾巴／可点光标全部退役', () => {
   const c = mkDomCtx();
   const hud = c.zuHudState();
   const input = doneInput(c, turnEnvelope(turnsOf(c, [40, 200])));
@@ -231,11 +238,14 @@ test('气泡上横移不换点、只让开（2026-12-14）：气泡 pointermove 
   assert.equal(hud.hoverIdx, 1, '前提：绘图区悬停照常换点');
   const lens = c.document.body.children.filter(x => x.classList.contains('zu-hud-lens')).pop();
   assert.ok(lens, '前提：气泡已挂 body');
-  const offX = p1.x / 100 * 200 - 150;   // 分界线（XPAD=3 → 100px）左侧、点 0 列上空：旧「跟手换点」在此会变 hoverIdx=0
-  assert.equal(c.zuHudIndexAt(dom.plot, offX), 0, '前提：落点确在点 0 列（变异杀手的判别前提）');
-  ptrMove(lens, offX, Math.max(4, p1.y / 100 * 100 - 30));   // 气泡上横移
-  assert.equal(hud.hoverIdx, 1, '气泡上的 pointermove 不改悬停（所述点不动，折线不跟着跳）');
-  assert.equal(c.ZU_HUD_LENS.last && c.ZU_HUD_LENS.last.sel, 1, '让开重定位用的仍是原所述点');
+  const listeners = Object.keys(lens.listeners || {});
+  assert.equal(listeners.length, 0, '气泡不挂任何监听（mousedown／click／pointerleave／pointermove 全部退役）');
+  const offX = p1.x / 100 * 200 - 150;   // 旧「跟手换点」会在这里换成点 0：现在事件到不了气泡、也不转发
+  assert.equal(c.zuHudIndexAt(dom.plot, offX), 0, '前提：落点确在点 0 列');
+  ptrMove(lens, offX, Math.max(4, p1.y / 100 * 100 - 30));
+  assert.equal(hud.hoverIdx, 1, '气泡上的 pointermove 不改悬停（所述点不动）');
+  assert.match(ui, /\.zu-hud-lens\{[^}]*pointer-events:none/, '样式声明气泡不拦指针');
+  assert.doesNotMatch(ui, /zu-hud-lens-tail|zu-hud-click|__zuHudSynthAt|__zuHudPtrX|__zuHudLensDodge/, '让位／尾巴／可点光标／合成离开守卫在源码里零实现');
 });
 
 test('预览瘦身后旧轮下钻的锁定不被清（2026-12-14 N1）：drillId 仍在池内时，已读下钻全量列表参与查找', () => {
@@ -267,43 +277,44 @@ test('预览瘦身后旧轮下钻的锁定不被清（2026-12-14 N1）：drillId
   assert.equal(hud.lockId, '', '下钻列表与预览都没有的请求：照常判滑出');
 });
 
-test('V4.4.3 G03：最新轮被读取预算截断时主值单位标注「样本」；完整轮保持「轮均 t/s」', () => {
+test('V4.5 G03：池里有轮被读取预算截断时主值单位标注「样本」；所述轮请求数带「≥」（V4.4「最新轮完整就不背样本口径」已被替代）', () => {
   const c = makeCtx();
   const envT = turnEnvelope([
     turnBlock('t1', NOW - 30000, 120, 3, [{ provider_id: 'p', model_id: 'GLM-5.3-FlashX', n: 3 }]),
     turnBlock('t2', NOW - 10000, 160, 2, [{ provider_id: 'p', model_id: 'GLM-5.3-FlashX', n: 2 }], { reqs_truncated: true }),
   ]);
   const mt = c.zuHudModel(doneInput(c, envT));
-  assert.equal(mt.hero, '160.0');
-  assert.equal(mt.unit, '轮均 t/s（样本）', '截断轮的加权只覆盖前 1000 次请求：不冒充全轮均速');
-  // 截断在中间轮、最新轮完整：主值单位回到轮均
+  assert.equal(mt.hero, '100.0');
+  assert.equal(mt.unit, '样本均速 t/s', '截断轮的加权只覆盖前 1000 次请求：窗口均速不冒充全量');
+  // 截断在中间轮：窗口均速同样只覆盖已读样本
   const envM = turnEnvelope([
     turnBlock('t1', NOW - 30000, 120, 3, [{ provider_id: 'p', model_id: 'GLM-5.3-FlashX', n: 3 }], { reqs_truncated: true }),
     turnBlock('t2', NOW - 10000, 160, 2, [{ provider_id: 'p', model_id: 'GLM-5.3-FlashX', n: 2 }]),
   ]);
   const mm = c.zuHudModel(doneInput(c, envM));
-  assert.equal(mm.unit, '轮均 t/s', '最新轮完整读取：不背前面轮的样本口径');
-  assert.equal(mm.time.includes('≥'), false, '完整轮请求数不加「≥」');
-  // idle 主图选中截断轮：时间行请求数带「≥」（读到 1000 只是下界）
-  const mtTime = mt.time;
-  assert.ok(/≥ 2 次请求/.test(mtTime), '截断轮时间行披露「≥ N 次请求」，实际 ' + mtTime);
+  assert.equal(mm.unit, '样本均速 t/s', '池里任一轮截断：窗口均速就只覆盖已读样本');
+  assert.equal(mm.bodySub.includes('≥'), false, '完整轮请求数不加「≥」');
+  // 所述轮是截断轮：耗时区标题旁请求数带「≥」（读到 1000 只是下界）
+  assert.ok(/≥ 2 次请求/.test(mt.bodySub), '截断轮披露「≥ N 次请求」，实际 ' + mt.bodySub);
 });
 
 test('V4.4 单模型轮基准与"须线退役"纵轴钉：单模型显示较同模型历史、混合不比较；纵轴只按显示点、轮内极值不拉轴', () => {
   const c = makeCtx();
   const single = turnEnvelope([turnBlock('t1', NOW - 10000, 120, 1, [{ provider_id: 'p', model_id: 'GLM-5.3-FlashX', n: 1 }])]);
   const ms = c.zuHudModel(doneInput(c, single));
-  // V4.4.1 R13：轮均速度不再与请求级历史基准混用——单模型轮右侧只报身份
-  assert.equal(ms.sideV, 'GLM-5.3-FlashX', '单模型轮右侧＝模型名（基准粒度混用已移除）');
-  assert.equal(ms.sideL, '单模型轮');
+  // V4.4.1 R13：轮均速度不再与请求级历史基准混用——只报身份；V4.5 起身份落在耗时区标题旁（主值区让给统计行）
+  assert.match(ms.bodySub, /GLM-5\.3-FlashX · 本轮 1 次请求 · 120\.0 t\/s$/, '单模型轮：模型名＋请求数＋轮均速');
+  assert.equal(ms.sideV, '', 'V4.5：最近完成态不再出右侧辅值');
   assert.deepEqual(plain(ms.modelsLine.map(x => x.name)), ['GLM-5.3-FlashX']);
   // 须线退役（§12.2）：轮块带着 ±500 的轮内极值，主图纵轴仍只按显示点（120、160）取整留白
   const wild = turnEnvelope([
     turnBlock('t1', NOW - 30000, 120, 1, [{ provider_id: 'p', model_id: 'A', n: 1 }], { min_tps: 5, max_tps: 900 }),
     turnBlock('t2', NOW - 10000, 160, 1, [{ provider_id: 'p', model_id: 'A', n: 1 }], { min_tps: 8, max_tps: 950 }),
   ]);
-  const mw = c.zuHudModel(doneInput(c, wild));
-  assert.deepEqual(plain([mw.chart.lo, mw.chart.hi]), [120, 160], '轴只按显示点（120/160 已是整档），轮内 min/max 5/950 完全不参与');
+  const mw = c.zuHudModel(doneInput(c, wild, { chartKind: 'trend' }));
+  assert.deepEqual(plain([mw.chart.lo, mw.chart.hi]), [120, 160], '折线图轴只按显示点（120/160 已是整档），轮内 min/max 5/950 完全不参与');
+  const mwBar = c.zuHudModel(doneInput(c, wild));
+  assert.deepEqual(plain([mwBar.chart.lo, mwBar.chart.hi]), [0, 160], '柱状图从 0 起、按显示点封顶（160 已是整档），轮内 min/max 5/950 同样不参与');
   assert.doesNotMatch(ui + core, /whisker/i, '须线在两分片中零实现（§12）');
 });
 
@@ -352,7 +363,8 @@ test('F01 部分统计（覆盖披露）：触顶截断时主值改叫样本均�
       coverage: { eligible: 25, total: 20000, truncated: true }, asOfMs: NOW } }));
   assert.equal(m.chart.partialCov, true, '触顶截断：部分统计位成立');
   assert.equal(m.unit, '样本均速 t/s', '不把部分扫描冒充全窗口均速');
-  assert.equal(m.sideL, '已统计请求');
+  assert.equal(m.sideV, '', 'V4.5：请求数由统计行「请求数」格唯一承载，主值旁不再重复挂一份');
+  assert.ok(m.stats && m.stats.reqs === 18, `统计行请求数＝未读取桶之外各桶的合计 5+6+7（实际 ${m.stats && m.stats.reqs}）`);
   assert.ok(/部分统计/.test(m.scope), '标题行作用域标签如实标注部分统计');
   const uncovered = m.chart.pts.filter(p => p.cov === 'uncovered');
   assert.equal(uncovered.length, 4, '4 个未读取桶');
@@ -364,13 +376,31 @@ test('F01 部分统计（覆盖披露）：触顶截断时主值改叫样本均�
   const m2 = c.zuHudModel(doneInput(c, env, { range: '7d',
     overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: days2 }, coverage: { truncated: false } } }));
   assert.equal(m2.unit, '窗口均速 t/s');
-  assert.equal(m2.sideL, '范围内请求');
+  assert.equal(m2.sideV, '', '完整口径同样不挂（请求数在辅助格）');
   assert.equal(m2.chart.partialCov, false);
   // 全部桶都未读取：不说「还没有请求」，说「部分时段尚未统计」
   const days3 = days.map(d => Object.assign({}, d, { requests: 0, eligible: 0, weighted_tps: null, cov: 'uncovered' }));
   const m3 = c.zuHudModel(doneInput(c, env, { range: '7d',
     overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: days3 }, coverage: { truncated: true } } }));
   assert.match(m3.chart.cap, /部分时段尚未统计/, '扫描范围外不冒充零请求');
+});
+
+test('V4.5 聚合桶身份色（12-18 用户反馈：柱子怎么都是灰色）：桶点带「请求最多模型」的身份键、并列取键序小者；聚合档无筛选不给强调集合（每根柱都亮身份色）', () => {
+  const c = makeCtx();
+  const tz = -new Date().getTimezoneOffset() * 60000;
+  const day0 = (NOW + tz) - ((NOW + tz) % 86400000) - tz;
+  const mkDay = (models) => ({ from_ms: day0, until_ms: day0 + 86400000, requests: 9, eligible: 9, output_tokens: 9000, gen_ms: 90000, weighted_tps: 100, cov: 'complete', models });
+  const env = turnEnvelope([turnBlock('t9', NOW - 5000, 150, 2, [{ provider_id: 'p', model_id: 'A', n: 2 }])]);
+  const ov = (days) => ({ state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: days,
+    model_stats: [statsEntry('p', 'A', 5, 5, 5000, 50000), statsEntry('p', 'B', 4, 4, 4000, 40000)] }, coverage: { truncated: false }, asOfMs: NOW });
+  const m1 = c.zuHudModel(doneInput(c, env, { range: '7d', overview: ov([mkDay([{ provider_id: 'p', model_id: 'A', n: 3 }, { provider_id: 'p', model_id: 'B', n: 5 }])]) }));
+  assert.equal(m1.chart.pts[0].key, K('p', 'B'), '桶柱身份键＝该桶请求最多的模型（B 5 > A 3）');
+  const m2 = c.zuHudModel(doneInput(c, env, { range: '7d', overview: ov([mkDay([{ provider_id: 'p', model_id: 'B', n: 2 }, { provider_id: 'p', model_id: 'A', n: 2 }])]) }));
+  assert.equal(m2.chart.pts[0].key, K('p', 'A'), '并列 2:2：取身份键序小者（确定性）');
+  assert.equal(m2.chart.emph, null, '聚合档无筛选：不给强调集合（每根柱都按主模型亮色，不按最近使用／请求最多变暗）');
+  assert.equal(m2.chart.legend.some(l => l.key === K('p', 'A')) && m2.chart.legend.some(l => l.key === K('p', 'B')), true, '图例仍列各桶出现过的模型');
+  const mf = c.zuHudModel(doneInput(c, env, { range: '7d', filterKey: K('p', 'A'), overview: ov([mkDay([{ provider_id: 'p', model_id: 'A', n: 3 }, { provider_id: 'p', model_id: 'B', n: 5 }])]) }));
+  assert.deepEqual(plain(Object.keys(mf.chart.emph)), [K('p', 'A')], '筛选态：强调集合＝所选模型（其余模型的桶变暗）');
 });
 
 test('F01+ 聚合档第二行（2026-12-17 用户反馈）：模型图例＝各桶明细并集、时间＝截至窗口末笔请求；旧信封不伪造', () => {
@@ -386,14 +416,15 @@ test('F01+ 聚合档第二行（2026-12-17 用户反馈）：模型图例＝各�
     overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: days },
       coverage: { truncated: false, from_ms: days[0].from_ms, to_ms: day0 + 3600000 }, asOfMs: NOW } }));
   assert.deepEqual(plain(m.modelsLine.map(l => l.name)), ['A', 'B'], '桶模式图例＝各桶模型明细并集（先到先列）');
-  assert.ok(/^截至 /.test(m.time), '聚合档时间带「截至」前缀');
-  assert.equal(m.timeFull, new Date(day0 + 3600000).toLocaleString(), '时间 title＝窗口内最后一笔请求时刻');
+  assert.match(m.asOf, /\d{4}-\d{2}-\d{2} /, '聚合档截至时间（V4.5 验收反馈：放右栏脚右下角，不再占主值区）');
+  assert.equal(m.asOfFull, new Date(day0 + 3600000).toLocaleString(), '截至 title＝窗口内最后一笔请求时刻');
+  assert.equal(m.time == null || m.time === '', true, '主值区不再挂截至时间行');
   // 旧信封（桶无 models、coverage 无 to_ms）：图例不伪造，时间退查询时刻 asOfMs
   const mOld = c.zuHudModel(doneInput(c, env, { range: '7d',
     overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: days.map(d => Object.assign({}, d, { models: undefined })) },
       coverage: { truncated: false }, asOfMs: NOW } }));
   assert.equal(mOld.modelsLine.length, 0, '旧信封无模型明细：图例空');
-  assert.ok(/^截至 /.test(mOld.time), '旧信封时间退 asOfMs');
+  assert.ok(mOld.asOf && mOld.asOf.length > 0, '旧信封截至时间退 asOfMs');
 });
 
 test('V4.4.3 G01/G02 资源独立化：聚合范围不被 Recent 就绪阻塞；聚合加载/空档顶部不落回「轮均」语义', () => {
@@ -554,7 +585,7 @@ test('V4.4 图例聚焦（§16.4）：focusModel 高亮含该模型的轮（其�
   assert.notEqual(m3.chart.pts[0].dim, true); assert.notEqual(m3.chart.pts[1].dim, true); assert.notEqual(m3.chart.pts[2].dim, true);
 });
 
-test('V4.4 下钻（逐次请求）：多请求轮点击进下钻、每点一请求、微柱关、单请求 hero、有界预览如实标注；Esc 分层', () => {
+test('V4.5 下钻（逐次请求）：多请求轮点击进下钻、每点一请求、微柱关、主值恒整轮真值、所选请求速度进耗时区、有界预览如实标注；Esc 分层', () => {
   const c = makeCtx();
   const t1 = turnBlock('t1', NOW - 30000, 100, 24, [{ provider_id: 'p', model_id: 'A', n: 24 }], {
     preview: [prevItem('a', NOW - 30000, 60), prevItem('m', NOW - 20000, 200), prevItem('z', NOW - 10000, 110)], preview_truncated: true });
@@ -565,8 +596,8 @@ test('V4.4 下钻（逐次请求）：多请求轮点击进下钻、每点一请
   assert.deepEqual(plain(m.chart.pts.map(p => p.y)), [60, 200, 110]);
   assert.equal(m.chart.barsOff, true, '下钻隐藏微柱且不改绘图区几何');
   assert.equal(m.chart.avg.tps, 100, '本轮均速＝900token/9s 手算');
-  assert.equal(m.hero, '110.0'); assert.equal(m.unit, ' t/s', '下钻主值＝所选请求实测（请求级 t/s，不是轮均）');
-  assert.match(m.time, /请求 3\/3/);
+  assert.equal(m.hero, '100.0', 'V4.5：下钻主值仍是整轮真值（100.0），不随所选请求变（V4.4「单请求 hero」已被替代）');
+  assert.match(m.bodySub, /M1 · 单次请求 3\/3 · 110\.0 t\/s$/, '所选请求的模型、序号、请求级速度在耗时区标题旁');
   assert.match(m.note, /预览最近 3 次请求/, '截断如实标记（不冒充全量）');
   const model = c.zuHudModel(doneInput(c, env, { drillId: 'gone' }));
   assert.equal(model.chart.mode, 'turns', '下钻的轮已滑出窗口：回落主图（实例侧随后清 drillId）');
@@ -779,7 +810,7 @@ test('V4.4 状态机不劫持主图：重试/工具带着选择时仍讲完成�
   assert.match(loading.chart.cap, /读取性能趋势/);
 });
 
-test('V4.4 浮层内容串：四区信息架构（无 metrics 三列、无请求/轮次 Tab、无经典速度卡、无底部操作行）、洞察图标、Lens 容器、转义与英文', () => {
+test('V4.5 浮层内容串：标题行＋统计行＋双栏（左排行／右图表）＋底部耗时；无 metrics 三列、无请求/轮次 Tab、无经典速度卡、无底部操作行；洞察图标、Lens 容器、转义', () => {
   const c = makeCtx();
   const env = turnEnvelope([
     turnBlock('t1', NOW - 30000, 100, 2, [{ provider_id: 'p', model_id: '<b>A</b>', n: 2 }]),
@@ -787,18 +818,27 @@ test('V4.4 浮层内容串：四区信息架构（无 metrics 三列、无请求
   ]);
   const m = c.zuHudModel(doneInput(c, env, { centerAvail: true, pinned: true }));
   const h = c.zuHudHtml(m);
-  assert.doesNotMatch(ui + core, /<svg/i, '两个分片的源码不写 <svg 字面量（UI 棘轮按行计数）：主 SVG、比例环、Lens 迷你图、图例微图元全走 createElementNS');
+  assert.doesNotMatch(ui + core, /<svg/i, '两个分片的源码不写 <svg 字面量（UI 棘轮按行计数）：主 SVG、比例环、Lens 迷你图全走 createElementNS');
   assert.doesNotMatch(h, /lgAvg|lgReqs|lgSep/, '图例行相关字段不再出现在内容串里（验收反馈：整行删除）');
   assert.doesNotMatch(h, /经典速度卡|Classic speed card/, '经典速度卡入口退役（§23）');
-  assert.doesNotMatch(h, /data-zu-hud-f="m0l"|zu-hud-scope|data-zu-hud-act="classic"/, '常驻三列、请求/轮次 Tab、classic 动作全部不存在');
+  assert.doesNotMatch(h, /data-zu-hud-f="m0l"|zu-hud-scope|data-zu-hud-act="classic"|zu-hud-ctls|zu-hud-meta"/, '常驻三列、请求/轮次 Tab、classic 动作、旧趋势控制行与 meta 行全部不存在');
   assert.ok(h.includes('data-zu-hud-act="range-recent"') && h.includes('data-zu-hud-act="range-30d"'), '四档时间尺度 Tab');
   assert.ok(h.includes('zu-hud-insight'), '顶部洞察图标（§22）');
   assert.ok(h.includes('zu-hud-lens'), 'Hover Lens 容器');
-  assert.ok(h.includes('zu-hud-lg-sep'), '图例竖线分隔（§16.2）');
-  assert.ok(h.includes('请求数'), '请求数图例');
+  for (const part of ['data-zu-hud-f="stats"', 'data-zu-hud-f="stat-4"', 'data-zu-hud-f="split"', 'data-zu-hud-f="rankList"', 'data-zu-hud-f="search"',
+    'data-zu-hud-act="sort-speed"', 'data-zu-hud-act="sort-share"', 'data-zu-hud-act="compare"', 'data-zu-hud-act="kind-bars"', 'data-zu-hud-act="kind-trend"',
+    'data-zu-hud-act="gran-request"', 'data-zu-hud-act="rank-toggle"', 'data-zu-hud-act="locate"', 'data-zu-hud-f="ct"', 'data-zu-hud-f="avgLine"',
+    'data-zu-hud-f="rangeText"', 'data-zu-hud-f="bodySub"']) assert.ok(h.includes(part), 'V4.5 结构含 ' + part);
+  /* 样式表必须闭合且后面紧跟内容：CSS 字符串某一行漏写 +，JavaScript 会把后半段样式当成另一条语句整个丢掉（连 </style>），
+     浏览器随后把整份 HUD 内容当成样式文本——DOM 里只剩一个空的 .zu-perf-hud（2026-12-17 实踩；node --check 查不出，语法完全合法） */
+  assert.equal(h.split('</style>').length, 2, '样式表只闭合一次');
+  assert.ok(h.includes('</style><div class="zu-hud-top">'), '样式表闭合后紧跟标题行');
+  for (const rule of ['.zu-perf-hud .zu-hud-chip-more{', '@container zuhud (max-width:559px)', '@media (prefers-reduced-motion:reduce){.zu-perf-hud *{animation:none!important;transition:none!important}}'])
+    assert.ok(h.includes(rule), '样式表后段规则在场：' + rule.slice(0, 48));
+  assert.doesNotMatch(h, /class="zu-hud-seg (zu-hud-seg-gran|zu-hud-segc)|class="zu-hud-seg" role="group"/, '图种／粒度按钮组不与耗时进度条共用类名 zu-hud-seg');
   const chipHtml = c.zuHudChipsHtml(c.zuHudLegend([{ provider: 'p', model: '<b>A</b>' }]));
   assert.ok(chipHtml.includes('&lt;b&gt;A&lt;/b&gt;') && !chipHtml.includes('<b>'), '模型名全程转义（图例 chips 与模型行走同一渲染函数）');
-  assert.ok(h.includes('轮均 t/s'));
+  assert.ok(h.includes('窗口均速 t/s'), '主值单位＝窗口均速（V4.4「轮均 t/s」已被替代）');
   const en = c.zuHudModel(doneInput(c, env, { centerAvail: true }));
   const he = c.zuHudHtml(Object.assign({}, en, { center: true }));
   // 英文跟随语言（makeCtx 的 lang 参数在 ctx 级，这里用中文默认即可；只钉结构）
@@ -1146,8 +1186,8 @@ test('主图数值标签：标注值＝该轮真实加权 tps；标签层不占�
   const hud = c.zuHudState();
   const input = doneInput(c, env);
   hud.input = input; hud.model = c.zuHudModel(input);
-  const plot = mkLabelEl('div');
-  const root = mkLabelEl('div'); root.classList.add('zu-perf-hud');
+  const plot = mkLabelEl('div', 588, 233);   // 真实绘图区尺寸（V4.5 柱状把大柱登记为标签障碍：386x70 的老桩会挤到标签藏匿，量不出「全部标注」）
+  const root = mkLabelEl('div', 588, 233); root.classList.add('zu-perf-hud');
   const names = ['plot', 'chart', 'ctls', 'ctlsTitle', 'tabs', 'back', 'axMax', 'axMin', 'chartCap', 'bodyTitle', 'barRow', 'wall', 'body', 'title', 'stateLabel', 'pin', 'insight', 'modelsLine', 'line2', 'time', 'hero', 'unit', 'side', 'sideV', 'sideL', 'cap', 'cap2', 'note'];
   const fields = {};
   for (const f of names) { fields[f] = f === 'plot' ? plot : mkLabelEl('div'); fields[f].setAttribute('data-zu-hud-f', f); }
@@ -1421,7 +1461,9 @@ test('贴线门（不依赖浏览器）：指针离折线 16px 内算悬停、17
 test('贴线门接进指针监听（不依赖浏览器）：离线远＝没悬停（回到最新一轮）、带内＝悬停；点击不看远近', () => {
   const c = mkDomCtx();
   const hud = c.zuHudState();
-  const input = doneInput(c, turnEnvelope(turnsOf(c, [100, 100, 100])));
+  // V4.5：贴线门只管折线图（最近档默认柱状图整列可悬停）——这里显式选折线图：首拍模型直接读输入，之后就地重算从运行态回填
+  hud.chartKind = 'trend';
+  const input = doneInput(c, turnEnvelope(turnsOf(c, [100, 100, 100])), { chartKind: 'trend' });
   hud.input = input; hud.model = c.zuHudModel(input);
   const { plot } = mkHudDom();
   c.zuHudPlotSync(plot, hud.model.chart, hud);
@@ -1650,9 +1692,10 @@ test('方向键无处可去（不依赖浏览器）：整张图都没有有速�
   assert.equal(hud.hoverIdx, 1, 'End：最新一轮没有速度 → 往回收到最近的有效轮');
 });
 
-test('气泡停留分支（不依赖浏览器）：同一个点周期拍重算时纵向不动；探入不足 10px、换点、横向不在气泡上时照旧完整定位', () => {
+test('V4.5 气泡定位（不依赖浏览器）：按所述点定位——同一个点周期拍重算位置不动，换点跟着走；没有让位、尾巴与停留分支', () => {
   const c = mkDomCtx();
   const hud = c.zuHudState();
+  hud.chartKind = 'trend';   // 折线图几何（贴线门只管折线图）；图种来自运行态——就地重算会从运行态回填输入
   const input = doneInput(c, turnEnvelope(turnsOf(c, [100, 110, 120])));
   hud.input = input; hud.model = c.zuHudModel(input);
   const { plot } = mkHudDom();
@@ -1664,117 +1707,50 @@ test('气泡停留分支（不依赖浏览器）：同一个点周期拍重算�
   ptrMove(plot, 100, 50);
   assert.equal(hud.hoverIdx, 1, '前提：停在中间那轮');
   sync();
-  assert.notEqual(lens.style.top, undefined);
   assert.equal(lens.hidden, false, '气泡显示');
   const placed = lens.style.top;
-  /* 指针停在气泡里（探入底边 30px）：同一个点重算，纵向不动 */
-  plot.__zuHudPtrX = 100; plot.__zuHudPtrY = 30;
-  lens.style.top = '123px';
   sync();
-  assert.equal(lens.style.top, '123px', '同一个点、指针停在气泡里：纵向不动');
-  /* 只探入底边 5px：多半是指针上移时刚被盖住 → 完整定位、让开指针 */
-  plot.__zuHudPtrY = 55;
-  lens.style.top = '123px';
-  sync();
-  assert.notEqual(lens.style.top, '123px', '探入不足 10px：完整定位');
-  /* 横向不在气泡上：完整定位 */
-  plot.__zuHudPtrY = 30; plot.__zuHudPtrX = 10;
-  lens.style.top = '123px';
-  sync();
-  assert.notEqual(lens.style.top, '123px', '横向不在气泡上：完整定位');
-  /* 换了点：完整定位（气泡上横向跟手要让开指针） */
-  plot.__zuHudPtrX = 100;
-  lens.style.top = '123px';
+  assert.equal(lens.style.top, placed, '同一个点周期拍重算：位置不动');
   hud.hoverIdx = 2; hud.selId = 't2';
   hud.model = c.zuHudModel(Object.assign({}, input, { hoverIdx: 2, selId: 't2' }));
   sync();
-  assert.notEqual(lens.style.top, '123px', '换点：完整定位');
-  assert.equal(placed !== undefined, true);
+  assert.notEqual(lens.style.top, placed, '换点：气泡跟着所述点走');
+  assert.equal(lens.classList.contains('zu-hud-lens-tail'), false, '没有尾巴');
+  assert.equal(lens.classList.contains('zu-hud-click'), false, '没有可点光标');
 });
 
-test('气泡离开后的指针坐标与按键守卫（不依赖浏览器）：真离开就作废坐标、合成离开不动；只有换点的键才武装守卫', () => {
+test('V4.5 键盘换点与锁定（不依赖浏览器）：方向键一步一格、Home／End 到头、空格／回车锁定；已在尽头再按不动；汇总档的桶点没有可点对象（v761 的「合成离开守卫」随气泡不拦指针退役）', () => {
   const c = mkDomCtx();
   const hud = c.zuHudState();
   const input = doneInput(c, turnEnvelope(turnsOf(c, [100, 110, 120])));
   hud.input = input; hud.model = c.zuHudModel(input);
-  const dom = mkHudDom();
-  const { plot } = dom;
-  const card = mkLabelEl('div'); card.classList.add('tip');
-  const inCard = mkLabelEl('span');
-  card.contains = x => x === inCard;
-  plot.contains = () => false;
-  const baseClosest = plot.closest;
-  plot.closest = sel => (sel === '.tip' ? card : baseClosest(sel));
+  const { plot } = mkHudDom();
   c.zuHudPlotSync(plot, hud.model.chart, hud);
-  const lens = c.document.body.children.filter(x => x.classList.contains('zu-hud-lens')).pop();
-  ptrMove(plot, 100, 50);
-  assert.equal(hud.hoverIdx, 1, '前提：悬停中');
-  assert.equal(plot.__zuHudPtrX, 100, '绘图区记下指针坐标（气泡定位用）');
-  plot.__zuHudPtrX = 100; plot.__zuHudPtrY = 30;   // 指针停在气泡上
-  const leave = () => { for (const fn of (lens.listeners.pointerleave || []).slice()) fn({ relatedTarget: inCard }); };
-  plot.__zuHudSynthAt = Date.now();
-  leave();
-  assert.equal(hud.hoverIdx, 1, '换点的键之后 600ms 内的合成离开：悬停保持');
-  assert.equal(plot.__zuHudPtrY, 30, '坐标也保持（指针其实没动）');
-  plot.__zuHudSynthAt = Date.now() - 700;
-  leave();
-  assert.equal(hud.hoverIdx, -1, '真鼠标从气泡走进卡面空白：收起');
-  assert.equal(plot.__zuHudPtrX, null, '指针坐标作废：其后键盘换点不再按旧坐标重锚');
-  assert.equal(plot.__zuHudPtrY, null);
-  /* 离卡／离窗（relatedTarget 在卡外）：同样作废坐标并收起；但 600ms 内刚换过点的合成离开照样不收——气泡探出卡面时它会落到卡外 */
-  ptrMove(plot, 100, 50);
-  assert.equal(hud.hoverIdx, 1, '前提：又回到悬停');
-  plot.__zuHudPtrX = 100; plot.__zuHudPtrY = 30;
-  plot.__zuHudSynthAt = Date.now();
-  for (const fn of (lens.listeners.pointerleave || []).slice()) fn({ relatedTarget: null });   // 落到卡外的合成离开
-  assert.equal(hud.hoverIdx, 1, '刚换过点：落到卡外的合成离开也不收');
-  assert.equal(plot.__zuHudPtrY, 30, '坐标保持');
-  plot.__zuHudSynthAt = Date.now() - 700;
-  for (const fn of (lens.listeners.pointerleave || []).slice()) fn({ relatedTarget: null });
-  assert.equal(hud.hoverIdx, -1, '真离开卡面：收起');
-  assert.equal(plot.__zuHudPtrX, null, '坐标作废');
-  assert.equal(plot.__zuHudPtrY, null);
-  /* 按键守卫：只有换点/锁定的键才记时刻 */
   const key = (k) => { for (const fn of (plot.listeners.keydown || []).slice()) fn({ key: k, shiftKey: false, preventDefault() {}, stopPropagation() {} }); };
-  plot.__zuHudSynthAt = undefined;
-  key('Shift');
-  assert.equal(plot.__zuHudSynthAt, undefined, '与换点无关的键不武装守卫');
-  key('Tab');
-  assert.equal(plot.__zuHudSynthAt, undefined);
+  { const q = c.zuHudPtAt(hud.model.chart, hud.model.chart.pts[0]); ptrMove(plot, q.x / 100 * 200, q.y / 100 * 100); }
+  assert.equal(hud.hoverIdx, 0, '前提：停在第一轮');
   key('ArrowRight');
-  assert.equal(typeof plot.__zuHudSynthAt, 'number', '方向键换点成功：武装守卫');
-  c.zuHudClearSel(hud, plot);
-  plot.__zuHudSynthAt = undefined;
+  assert.equal(hud.hoverIdx, 1, '方向键一步一格');
   key('End');
-  assert.equal(typeof plot.__zuHudSynthAt, 'number', 'End 武装守卫');
-  /* 没动就不武装：所在点已是最新（再按右键无处可去）时按键，随后真鼠标离开必须收 */
-  c.zuHudClearSel(hud, plot);
-  { const q = c.zuHudPtAt(hud.model.chart, hud.model.chart.pts[2]); ptrMove(plot, q.x / 100 * 200, q.y / 100 * 100); }   // 最右一轮（最新）的圆点上
-  assert.equal(hud.hoverIdx, 2, '前提：停在最新一轮');
-  plot.__zuHudSynthAt = undefined;
+  assert.equal(hud.hoverIdx, 2, 'End 到最新一轮');
   key('ArrowRight');
   assert.equal(hud.hoverIdx, 2, '已在最右：没动');
-  assert.equal(plot.__zuHudSynthAt, undefined, '没动就不武装守卫');
+  c.zuHudClearSel(hud, plot);
+  key('Home');
+  assert.equal(hud.hoverIdx, 0, 'Home 到最早一轮');
+  key('ArrowLeft');
+  assert.equal(hud.hoverIdx, 0, '已在最左：没动');
   key('End');
-  assert.equal(plot.__zuHudSynthAt, undefined, 'End 也没动：同样不武装');
-  plot.__zuHudPtrX = 100; plot.__zuHudPtrY = 30;
-  for (const fn of (lens.listeners.pointerleave || []).slice()) fn({ relatedTarget: inCard });
-  assert.equal(hud.hoverIdx, -1, '随后真鼠标离开气泡：照收（没有被吞掉）');
-  /* 空格／回车：锁定成功才算动了；汇总档的桶点没有可点对象，按了什么都没动 → 不武装 */
-  plot.__zuHudSynthAt = undefined;
   key(' ');
   assert.equal(hud.lockId, 't2', '轮模式：空格锁定当前所述点');
-  assert.equal(typeof plot.__zuHudSynthAt, 'number', '锁定成功：武装守卫');
-  assert.equal(c.zuHudLockAt(hud, plot, 2), true, '再按一次解除锁定：也算动了');
+  assert.equal(c.zuHudLockAt(hud, plot, 2), true, '再按一次解除锁定');
   assert.equal(hud.lockId, '');
-  plot.__zuHudSynthAt = undefined;
   assert.equal(c.zuHudLockAt(hud, plot, 99), false, '没有这个点：没动');
-  assert.equal(plot.__zuHudSynthAt, undefined);
   /* 汇总档：桶点没有可点对象 */
   const tz = -new Date().getTimezoneOffset() * 60000;
   const day0 = (NOW + tz) - ((NOW + tz) % 86400000) - tz;
   const days = [0, 1, 2].map(i => ({ from_ms: day0 - (2 - i) * 86400000, until_ms: day0 - (1 - i) * 86400000, requests: i + 1, eligible: i + 1, output_tokens: (i + 1) * 1000, gen_ms: (i + 1) * 10000, weighted_tps: 100 + i * 20, ongoing: i === 2 }));
-  hud.drillId = ''; hud.range = '7d'; hud.hoverIdx = -1; hud.selId = ''; hud.lockId = ''; plot.__zuHudPtrX = null; plot.__zuHudPtrY = null;
+  hud.drillId = ''; hud.range = '7d'; hud.hoverIdx = -1; hud.selId = ''; hud.lockId = '';
   hud.input = doneInput(c, turnEnvelope(turnsOf(c, [100])), { range: '7d', overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: days } } });
   hud.model = c.zuHudModel(hud.input);
   c.zuHudPlotSync(plot, hud.model.chart, hud);
@@ -1782,10 +1758,325 @@ test('气泡离开后的指针坐标与按键守卫（不依赖浏览器）：�
   const bpos = c.zuHudPtAt(hud.model.chart, hud.model.chart.pts[1]);
   ptrMove(plot, bpos.x / 100 * 200, bpos.y / 100 * 100);
   assert.equal(hud.hoverIdx, 1, '前提：悬停一个桶');
-  plot.__zuHudSynthAt = undefined;
   key(' ');
   assert.equal(hud.lockId, '', '桶点没有可点对象：什么都没动');
-  assert.equal(plot.__zuHudSynthAt, undefined, '没动就不武装守卫');
   key('Enter');
-  assert.equal(plot.__zuHudSynthAt, undefined, '回车同样');
+  assert.equal(hud.lockId, '', '回车同样');
+});
+
+/* ---------- V4.5 双栏：排行、统计行、筛选、比较、模型强调、粒度门、范围指纹 ---------- */
+const statsEntry = (p, m, requests, eligible, out, gen) => ({ provider_id: p, model_id: m, requests, eligible, output_tokens: out, gen_ms: gen });
+const K = (p, m) => p + '\x1f' + m;
+function rankEnv(extra) {   // 两轮：t1＝A 的加权反例（100tok/1s＋900tok/3s），t2＝B 五条请求
+  const tA = turnBlock('t1', NOW - 30000, 250, 2, [{ provider_id: 'p', model_id: 'A', n: 2 }], { speed_output_tokens: 1000, speed_gen_ms: 4000, model_stats: [statsEntry('p', 'A', 2, 2, 1000, 4000)] });
+  const tB = turnBlock('t2', NOW - 10000, 200, 5, [{ provider_id: 'p', model_id: 'B', n: 5 }], { speed_output_tokens: 2000, speed_gen_ms: 10000, model_stats: [statsEntry('p', 'B', 5, 4, 2000, 10000)] });
+  return turnEnvelope([tA, tB], Object.assign({ model_stats: [statsEntry('p', 'B', 5, 4, 2000, 10000), statsEntry('p', 'A', 2, 2, 1000, 4000)],
+    last_model: { provider_id: 'p', model_id: 'B' } }, extra || {}));
+}
+
+test('V4.5 排行（纯函数）：均速＝Σ输出×1000÷Σ生成毫秒的未舍入值（100tok/1s＋900tok/3s＝250，不是 200）；无速度置底仍计占比；排序、并列稳定键、搜索', () => {
+  const c = makeCtx();
+  const entries = [statsEntry('p', 'A', 2, 2, 1000, 4000), statsEntry('p', 'B', 5, 4, 2000, 10000), statsEntry('p', 'C', 9, 0, 0, 0), statsEntry('q', 'A', 3, 3, 900, 9000)];
+  const r = c.zuHudRank(entries, {});
+  assert.equal(r.total, 19, '占比分母＝未过滤范围的总观察请求');
+  assert.deepEqual(plain(r.rows.map(x => x.key)), [K('p', 'A'), K('p', 'B'), K('q', 'A'), K('p', 'C')], '均速降序，无速度者置底');
+  assert.equal(r.rows[0].tps, 250, '加权反例：未舍入的 250');
+  assert.equal(r.rows[2].tps, 100);
+  assert.equal(r.rows[3].tps, null, '分母为 0 → null（显示「—」，不补 0）');
+  assert.ok(Math.abs(r.rows[3].share - 9 / 19 * 100) < 1e-9, '无速度但有请求仍计占比');
+  assert.equal(r.count, 4);
+  const byShare = c.zuHudRank(entries, { sort: 'share' });
+  assert.deepEqual(plain(byShare.rows.map(x => x.key)), [K('p', 'C'), K('p', 'B'), K('q', 'A'), K('p', 'A')], '占比降序');
+  assert.deepEqual(plain(c.zuHudRank(entries, { query: 'a' }).rows.map(x => x.key)), [K('p', 'A'), K('q', 'A')], '搜索匹配模型名（大小写不敏感），不改占比分母');
+  assert.deepEqual(plain(c.zuHudRank(entries, { query: ' Q ' }).rows.map(x => x.key)), [K('q', 'A')], '搜索匹配供应商、首尾空白忽略');
+  assert.equal(c.zuHudRank(entries, { query: 'zzz' }).rows.length, 0, '空结果');
+  const tie = c.zuHudRank([statsEntry('p', 'Z', 2, 2, 1000, 4000), statsEntry('p', 'Y', 2, 2, 1000, 4000), statsEntry('o', 'X', 2, 2, 1000, 4000)], {});
+  assert.deepEqual(plain(tie.rows.map(x => x.key)), [K('o', 'X'), K('p', 'Y'), K('p', 'Z')], '均速与请求数都相同：按身份键升序（稳定）');
+  const reqTie = c.zuHudRank([statsEntry('p', 'Z', 1, 1, 1000, 4000), statsEntry('p', 'Y', 3, 1, 1000, 4000)], {});
+  assert.deepEqual(plain(reqTie.rows.map(x => x.key)), [K('p', 'Y'), K('p', 'Z')], '均速相同：请求数多者在前');
+  const other = c.zuHudRank([{ provider_id: null, model_id: 'other', requests: 7, eligible: 7, output_tokens: 700, gen_ms: 7000 }], {});
+  assert.equal(other.rows[0].name, '其他', '折并的 other 行显示「其他」');
+  assert.equal(other.rows[0].other, true);
+  assert.equal(c.zuHudModelTps(statsEntry('p', 'M', 1, 1, 500, 0)), null);
+  assert.equal(c.zuHudModelTps(null), null);
+});
+
+test('V4.5 模型强调与比较集合（纯函数）：最近使用＋请求最多（相同只算一个）；比较 2–3 个、第四个提示不动、最后一个不移', () => {
+  const c = makeCtx();
+  const entries = [statsEntry('p', 'A', 2, 2, 1000, 4000), statsEntry('p', 'B', 5, 4, 2000, 10000), statsEntry('p', 'C', 3, 3, 900, 9000)];
+  assert.deepEqual(Object.keys(c.zuHudEmphasis(entries, K('p', 'A'))).sort(), [K('p', 'A'), K('p', 'B')], '最近使用 A＋请求最多 B');
+  assert.deepEqual(Object.keys(c.zuHudEmphasis(entries, K('p', 'B'))), [K('p', 'B')], '两者相同：只算一个');
+  assert.deepEqual(Object.keys(c.zuHudEmphasis([], '')).length === 0 ? [] : ['x'], [], '没有数据：空集合');
+  let st = { ids: [], note: '' };
+  for (const k of [K('p', 'A'), K('p', 'B'), K('p', 'C')]) st = c.zuHudCompareToggle(st.ids, k);
+  assert.deepEqual(plain(st.ids), [K('p', 'A'), K('p', 'B'), K('p', 'C')]);
+  st = c.zuHudCompareToggle(st.ids, K('p', 'D'));
+  assert.equal(st.note, 'full', '第四个：提示，不动集合'); assert.equal(st.ids.length, 3);
+  st = c.zuHudCompareToggle(st.ids, K('p', 'A'));
+  assert.deepEqual(plain(st.ids), [K('p', 'B'), K('p', 'C')], '再点已在集合里的：移除');
+  st = c.zuHudCompareToggle(st.ids, K('p', 'C'));
+  assert.deepEqual(plain(st.ids), [K('p', 'B')], '再移一个');
+  st = c.zuHudCompareToggle(st.ids, K('p', 'B'));
+  assert.equal(st.note, 'last', '集合里最后一个：不移（至少留一个）'); assert.deepEqual(plain(st.ids), [K('p', 'B')]);
+});
+
+test('V4.5 排行进模型：范围级 model_stats → 左栏行（带身份色）、占比分母、最近使用定位、统计行、右栏标题与指纹', () => {
+  const c = makeCtx();
+  const env = rankEnv();
+  const m = c.zuHudModel(doneInput(c, env));
+  assert.deepEqual(plain(m.rank.rows.map(r => r.name)), ['A', 'B'], '左栏按均速排序（A 250 > B 200）');
+  assert.equal(m.rank.total, 7, '占比分母＝未过滤范围的总观察请求');
+  assert.ok(Math.abs(m.rank.rows[1].share - 5 / 7 * 100) < 1e-9);
+  assert.ok(m.rank.rows[0].color, '行带身份色');
+  assert.equal(m.rank.lastKey, K('p', 'B'), '最近使用＝信封 last_model'); assert.equal(m.rank.lastRank, 1, '它在左栏的位置');
+  assert.equal(m.rank.single, false); assert.equal(m.rank.loaded, true); assert.equal(m.rank.truncated, false);
+  assert.equal(m.hero, (3000 * 1000 / 14000).toFixed(1), '主值＝窗口均速 3000tok/14s');
+  assert.equal(m.filterLost, false);
+  assert.deepEqual(plain(Object.keys(m.chart.emph)), [K('p', 'B')], '默认强调：最近使用与请求最多都是 B');
+  assert.equal(m.ct, '最近 2 轮'); assert.equal(m.chart.kind, 'bars');
+  assert.equal(m.fp, c.zuHudFingerprint('recent', { gen: 0, sid: '', scope: '', gran: 'turns/bars', filter: '', asOf: 0, turns: 2, rev: '' }), '范围指纹：档位／粒度／轮池规模');
+  const single = turnEnvelope([turnBlock('t1', NOW - 10000, 250, 2, [{ provider_id: 'p', model_id: 'A', n: 2 }], { speed_output_tokens: 1000, speed_gen_ms: 4000, model_stats: [statsEntry('p', 'A', 2, 2, 1000, 4000)] })],
+    { model_stats: [statsEntry('p', 'A', 2, 2, 1000, 4000)], last_model: { provider_id: 'p', model_id: 'A' } });
+  assert.equal(c.zuHudModel(doneInput(c, single)).rank.single, true, '单模型范围');
+  const folded = rankEnv({ model_stats: [statsEntry('p', 'B', 5, 4, 2000, 10000), { provider_id: null, model_id: 'other', requests: 40, eligible: 40, output_tokens: 4000, gen_ms: 40000 }], model_stats_truncated: true });
+  const mf = c.zuHudModel(doneInput(c, folded));
+  assert.equal(mf.rank.truncated, true, '信封标了截断：排行如实带截断位');
+  assert.equal(mf.rank.rows.filter(r => r.other).length, 1, 'other 行照常列出');
+});
+
+test('V4.5 筛选：点选一个模型后图与统计行只看它（每格取它在该格的分子分母；没有的格是空档不插值）；分母不变；丢失如实标出；悬停不改统计', () => {
+  const c = makeCtx();
+
+  const env = rankEnv();
+  const mf = c.zuHudModel(doneInput(c, env, { filterKey: K('p', 'A') }));
+  assert.deepEqual(plain(mf.chart.pts.map(p => p.y)), [250, null], 'B 的那一轮对 A 是空档');
+  assert.deepEqual(plain([mf.chart.pts[0].reqs, mf.chart.pts[1].reqs]), [2, 0]);
+  assert.equal(mf.hero, '250.0'); assert.equal(mf.unit, '模型均速 t/s');
+  assert.deepEqual(plain([mf.stats.avg, mf.stats.latest, mf.stats.hi, mf.stats.lo, mf.stats.reqs, mf.stats.models]), [250, 250, 250, 250, 2, 1]);
+  assert.equal(mf.rank.total, 7, '筛选不改占比分母');
+  assert.equal(mf.rank.rows[0].selected, true); assert.equal(mf.rank.rows[1].selected, false);
+  assert.deepEqual(plain(Object.keys(mf.chart.emph)), [K('p', 'A')], '筛选态强调所选');
+  assert.equal(mf.chart.pts[0].segs, null);
+  const mh = c.zuHudModel(doneInput(c, env, { filterKey: K('p', 'A'), hoverIdx: 0, selId: 't1' }));
+  assert.equal(mh.hero, mf.hero, '悬停不改主值');
+  assert.deepEqual(plain(mh.stats), plain(mf.stats), '悬停不改统计行');
+  assert.equal(c.zuHudModel(doneInput(c, env, { filterKey: K('p', 'Zzz') })).filterLost, true, '筛选的模型不在本范围：标丢失（实例侧清筛选并提示）');
+  const mixed = turnEnvelope([
+    turnBlock('t1', NOW - 30000, 180, 4, [{ provider_id: 'p', model_id: 'A', n: 3 }, { provider_id: 'p', model_id: 'B', n: 1 }], { model_stats: [statsEntry('p', 'A', 3, 3, 1500, 15000), statsEntry('p', 'B', 1, 1, 600, 2000)] }),
+    turnBlock('t2', NOW - 10000, 100, 1, [{ provider_id: 'p', model_id: 'B', n: 1 }], { model_stats: [statsEntry('p', 'B', 1, 1, 500, 5000)] }),
+  ], { model_stats: [statsEntry('p', 'A', 3, 3, 1500, 15000), statsEntry('p', 'B', 2, 2, 1100, 7000)], last_model: { provider_id: 'p', model_id: 'B' } });
+  const mm = c.zuHudModel(doneInput(c, mixed, { filterKey: K('p', 'B') }));
+  assert.deepEqual(plain(mm.chart.pts.map(p => p.y)), [300, 100], '混合轮里取 B 自己的分子分母（600tok/2s＝300），不拿整轮均速');
+  assert.equal(mm.stats.avg, 1100 * 1000 / 7000, '模型均速＝它在整个范围的 Σ÷Σ');
+  assert.equal(mm.chart.pts[0].segs, null, '筛选态不画比例环');
+});
+
+test('V4.5 旧信封兜底：没有 model_stats 时排行只出请求数与占比（取 models[].n）、均速列 null；最近使用退回最新轮最后一条主请求', () => {
+  const c = makeCtx();
+  const env = turnEnvelope([
+    turnBlock('t1', NOW - 30000, 120, 3, [{ provider_id: 'p', model_id: 'A', n: 2 }, { provider_id: 'p', model_id: 'B', n: 1 }]),
+    turnBlock('t2', NOW - 10000, 160, 2, [{ provider_id: 'p', model_id: 'B', n: 2 }], { preview: [prevItem('x1', NOW - 15000, 90, 'B'), prevItem('x2', NOW - 10000, 160, 'B')] }),
+  ]);
+  const m = c.zuHudModel(doneInput(c, env));
+  assert.equal(m.rank.loaded, true);
+  assert.deepEqual(plain(m.rank.rows.map(r => [r.name, r.requests, r.tps])), [['B', 3, null], ['A', 2, null]], '请求数真实、均速只能 null');
+  assert.ok(Math.abs(m.rank.rows[0].share - 60) < 1e-9);
+  assert.equal(m.rank.lastKey, K('p', 'B'), '没有 last_model：取最新轮预览里最后一条主请求');
+  const mOld = c.zuHudModel(doneInput(c, env, { filterKey: K('p', 'B') }));
+  assert.deepEqual(plain(mOld.chart.pts.map(p => p.y)), [null, null], '旧信封没有每模型分子分母：筛选后都是空档（不编数）');
+  assert.equal(mOld.filterLost, false, '模型在范围里（只是没有明细）');
+  const ovf = doneInput(c, turnEnvelope(turnsOf(c, [100])), { range: '7d', overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: [
+    { from_ms: NOW - 2 * 86400000, until_ms: NOW - 86400000, requests: 5, eligible: 5, output_tokens: 5000, gen_ms: 50000, weighted_tps: 100, models: [{ provider_id: 'p', model_id: 'A', n: 3 }, { provider_id: 'p', model_id: 'B', n: 1 }], models_other_n: 1 }] } } });
+  const mo = c.zuHudModel(ovf);
+  assert.deepEqual(plain(mo.rank.rows.map(r => [r.name, r.requests])), [['A', 3], ['其他', 1], ['B', 1]], '桶的 models＋models_other_n 兜底（无速度并列按身份键：「其他」在前）');
+  assert.equal(mo.stats.models, 3);
+});
+
+test('V4.5 比较模式：集合 2–3 个模型按同一格对齐成序列（缺样本是 null）、图例只列集合、标题、比较均速＝Σ÷Σ；不足两个只引导', () => {
+  const c = makeCtx();
+  const env = rankEnv();
+  const m = c.zuHudModel(doneInput(c, env, { compareOn: true, compareIds: [K('p', 'A'), K('p', 'B')] }));
+  assert.equal(m.chart.kind, 'compare'); assert.equal(m.compare.on, true); assert.equal(m.compare.pending, false);
+  assert.equal(m.chart.compare.length, 2);
+  assert.deepEqual(plain(m.chart.compare[0].pts.map(p => p.y)), [250, null], 'A 只在第一轮有样本');
+  assert.deepEqual(plain(m.chart.compare[1].pts.map(p => p.y)), [null, 200], 'B 只在第二轮有样本');
+  assert.deepEqual(plain(m.chart.legend.map(l => l.key)), [K('p', 'A'), K('p', 'B')], '比较图例只列集合');
+  assert.equal(m.ct, '模型速度对比');
+  assert.equal(m.stats.avg, 3000 * 1000 / 14000, '比较均速＝集合内分子分母合计（不是各模型均速的平均）');
+  const mp = c.zuHudModel(doneInput(c, env, { compareOn: true, compareIds: [K('p', 'A')] }));
+  assert.equal(mp.compare.pending, true, '只选了一个：引导补选'); assert.equal(mp.chart.kind, 'bars', '图照常');
+  assert.equal(mp.chart.compare, null);
+});
+
+test('V4.5 排行行标记（12-18 用户反馈）：不再有窗口均速参考刻度线；选中／比较成员行带身份色 16% 浅底变量（--zu-rk-tint）', () => {
+  const c = makeCtx();
+  const m = c.zuHudModel(doneInput(c, rankEnv(), { filterKey: K('p', 'A') }));
+  const html = c.zuHudRankRowsHtml(m);
+  assert.equal(html.includes('zu-hud-rk-ref'), false, '窗口均速参考刻度线已去除');
+  assert.equal(html.includes('--zu-rk-tint'), true, '行内带 tint 变量（身份色 16% 浅底）');
+  const on = html.split('aria-pressed="true"').length - 1;
+  assert.equal(on, 1, '只有所选行是选中态');
+  const mCmp = c.zuHudModel(doneInput(c, rankEnv(), { compareOn: true, compareIds: [K('p', 'A'), K('p', 'B')] }));
+  const htmlCmp = c.zuHudRankRowsHtml(mCmp);
+  assert.equal(htmlCmp.split('--zu-rk-tint').length - 1 >= 2, true, '比较成员行同样带 tint');
+});
+
+test('V4.5 右栏图例行（纯函数 zuHudLegendRow，预览口径）：默认只列强调集合（最近使用＋请求最多）、其余折「其他 N 个」；筛选态只列所选；比较模式列集合；聚合档无筛选＝整行一句', () => {
+  const c = makeCtx();
+  const lg = names => names.map(n => ({ key: K('p', n), name: n, provider: 'p' }));
+  const r0 = c.zuHudLegendRow(lg(['A', 'B', 'C', 'D']), c.zuHudKeySet([K('p', 'C'), K('p', 'A')]), {});
+  assert.deepEqual(plain(r0.items.map(l => l.key)), [K('p', 'A'), K('p', 'C')], '只列强调集合里的（按图例自身顺序，最多两枚）');
+  assert.deepEqual(plain([r0.rest, r0.all, r0.filtered, r0.compare]), [2, false, false, false], '其余 2 个折并；不是聚合整行');
+  const r1 = c.zuHudLegendRow(lg(['A', 'B']), c.zuHudKeySet([K('p', 'A')]), { filterKey: K('p', 'B') });
+  assert.deepEqual(plain(r1.items.map(l => l.key)), [K('p', 'B')], '筛选态只列所选的那个（不看强调）');
+  assert.deepEqual(plain([r1.rest, r1.filtered]), [1, true]);
+  const r2 = c.zuHudLegendRow(lg(['A', 'B', 'C']), {}, { compareOn: true, compareIds: [K('p', 'C'), K('p', 'X'), K('p', 'A')] });
+  assert.deepEqual(plain(r2.items.map(l => l.key)), [K('p', 'A'), K('p', 'C')], '比较模式列集合里在图上出现过的（不在图上的不伪造 chip）');
+  assert.deepEqual(plain([r2.rest, r2.compare, r2.all]), [1, true, false]);
+  const r3 = c.zuHudLegendRow(lg(['A', 'B']), c.zuHudKeySet([K('p', 'A')]), { buckets: true });
+  assert.deepEqual(plain([r3.all, r3.items.length, r3.rest]), [true, 0, 2], '聚合档无筛选：不出 chips，整行一句「全部模型 · 加权均速」');
+  assert.equal(c.zuHudLegendRow(lg(['A']), {}, { buckets: true, filterKey: K('p', 'A') }).all, false, '聚合档有筛选：照常列所选');
+  assert.equal(c.zuHudLegendRow(lg(['A']), {}, { buckets: true, compareOn: true, compareIds: [K('p', 'A')] }).all, false, '聚合档比较模式：照常列集合');
+  assert.equal(c.zuHudLegendRow(null, null, {}).items.length, 0, '没有图例：空行');
+  /* 进模型：最近档两模型——最近使用 B、请求最多也是 B（同一身份只算一个）→ 图例只列 B，A 折「其他 1 个」 */
+  const m = c.zuHudModel(doneInput(c, rankEnv()));
+  assert.deepEqual(plain(m.legendRow.items.map(l => l.key)), [K('p', 'B')], '模型行＝图上出现过的全部模型（左栏用）；图例行只列强调的');
+  assert.deepEqual(plain(m.modelsLine.map(l => l.key)), [K('p', 'A'), K('p', 'B')]);
+  assert.equal(m.legendRow.rest, 1);
+  const mf = c.zuHudModel(doneInput(c, rankEnv(), { filterKey: K('p', 'A') }));
+  assert.deepEqual(plain(mf.legendRow.items.map(l => l.key)), [K('p', 'A')], '筛选 A：图例只列 A');
+  assert.equal(mf.legendRow.filtered, true); assert.equal(mf.legendRow.rest, 1);
+  const mc = c.zuHudModel(doneInput(c, rankEnv(), { compareOn: true, compareIds: [K('p', 'A'), K('p', 'B')] }));
+  assert.deepEqual(plain(mc.legendRow.items.map(l => l.key)), [K('p', 'A'), K('p', 'B')], '比较模式：图例列集合');
+  assert.equal(mc.legendRow.rest, 0); assert.equal(mc.legendRow.compare, true);
+  /* 聚合档进模型 */
+  const tz = -new Date().getTimezoneOffset() * 60000;
+  const day0 = (NOW + tz) - ((NOW + tz) % 86400000) - tz;
+  const days = [0, 1].map(i => ({ from_ms: day0 - (2 - i) * 86400000, until_ms: day0 - (1 - i) * 86400000, requests: i + 1, eligible: i + 1, output_tokens: (i + 1) * 1000,
+    gen_ms: (i + 1) * 10000, weighted_tps: 100 + i, cov: 'complete', models: [{ provider_id: 'p', model_id: i ? 'B' : 'A', n: i + 1 }] }));
+  const mo = c.zuHudModel(doneInput(c, rankEnv(), { range: '7d', overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: days, model_stats: [statsEntry('p', 'A', 1, 1, 1000, 10000), statsEntry('p', 'B', 2, 2, 2000, 20000)] },
+    coverage: { truncated: false, from_ms: days[0].from_ms, to_ms: day0 + 3600000 }, asOfMs: NOW } }));
+  assert.equal(mo.chart.mode, 'buckets', '前提：聚合档');
+  assert.deepEqual(plain([mo.legendRow.all, mo.legendRow.items.length]), [true, 0], '聚合档无筛选：图例行整行一句');
+  const mov = c.zuHudModel(doneInput(c, rankEnv(), { range: '7d', filterKey: K('p', 'B'), overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: days, model_stats: [statsEntry('p', 'A', 1, 1, 1000, 10000), statsEntry('p', 'B', 2, 2, 2000, 20000)] },
+    coverage: { truncated: false, from_ms: days[0].from_ms, to_ms: day0 + 3600000 }, asOfMs: NOW } }));
+  assert.deepEqual(plain(mov.legendRow.items.map(l => l.key)), [K('p', 'B')], '聚合档筛选：只列所选');
+  assert.equal(mov.legendRow.all, false, '聚合档筛选：不是整行一句');
+  const mnone = c.zuHudModel(doneInput(c, rankEnv(), { range: '7d', overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: [] }, coverage: { truncated: false }, asOfMs: NOW } }));
+  assert.equal(mnone.chart.mode, 'none', '前提：没有可画的桶');
+  assert.equal(mnone.legendRow, null, '没有图就没有图例行');
+});
+
+test('V4.5 同一份身份色与同名消歧：下钻／筛选／比较只列子集时，身份色仍按范围级全部身份做一次撞色顺延（左栏排行、图例、点同色）；下钻图例列本轮出现过的模型；两家同名带「供应商 /」；比较模式主值口径＝比较均速', () => {
+  const c = makeCtx();
+  const seen = {}; let pair = null;
+  for (let i = 0; i < 600 && !pair; i++) {   // 找一对撞色身份（V3 十色哈希）
+    const k = K('p', 'M' + i), col = c.zuHudModelColor(k);
+    if (col && seen[col]) pair = [seen[col], k].sort(); else if (col) seen[col] = k;
+  }
+  assert.ok(pair, '前提：找到一对撞色身份');
+  const [kX, kY] = pair, nm = k => k.split('\x1f')[1];   // kY 按身份键排后：全量里由它顺延
+  const st = (k, n) => { const [p, m] = k.split('\x1f'); return statsEntry(p, m, n, n, n * 500, n * 5000); };
+  const tX = turnBlock('t1', NOW - 30000, 100, 2, [{ provider_id: 'p', model_id: nm(kX), n: 2 }], { model_stats: [st(kX, 2)], preview: [prevItem('a', NOW - 30000, 100, nm(kX)), prevItem('b', NOW - 29000, 100, nm(kX))] });
+  const tY = turnBlock('t2', NOW - 10000, 100, 2, [{ provider_id: 'p', model_id: nm(kY), n: 2 }], { model_stats: [st(kY, 2)], preview: [prevItem('c', NOW - 10000, 100, nm(kY)), prevItem('d', NOW - 9000, 100, nm(kY))] });
+  const env = turnEnvelope([tX, tY], { model_stats: [st(kX, 2), st(kY, 2)], last_model: { provider_id: 'p', model_id: nm(kY) } });
+  const full = c.zuHudModel(doneInput(c, env));
+  const col = {}; full.chart.legend.forEach(l => { col[l.key] = l.color; });
+  assert.equal(col[kX], c.zuHudModelColor(kX), '前提：键序在前的保留原色');
+  assert.notEqual(col[kY], c.zuHudModelColor(kY), '前提：撞色的后者在全量里顺延到别的色');
+  assert.equal(full.rank.rows.find(r => r.key === kY).color, col[kY], '左栏排行的色与图例同一份');
+  assert.equal(full.unit, '窗口均速 t/s');
+  /* 下钻只列本轮的 kY：若按子集各自顺延，kY 会拿回原色（与 kX 同色，左栏却是另一种）——12-17 实测下钻图 */
+  const dr = c.zuHudModel(doneInput(c, env, { drillId: 't2' }));
+  assert.deepEqual(plain(dr.chart.legend.map(l => l.key)), [kY], '下钻图例列本轮请求点出现过的模型');
+  assert.equal(dr.chart.legend[0].color, col[kY], '下钻图例色＝全量顺延后的色');
+  assert.deepEqual(plain([dr.legendRow.items.length, dr.legendRow.items[0].key, dr.legendRow.items[0].color]), [1, kY, col[kY]]);
+  const fl = c.zuHudModel(doneInput(c, env, { filterKey: kY }));
+  assert.equal(fl.chart.legend.find(l => l.key === kY).color, col[kY], '筛选态图例色同上');
+  const cm = c.zuHudModel(doneInput(c, env, { compareOn: true, compareIds: [kX, kY] }));
+  assert.deepEqual(plain(cm.chart.legend.map(l => l.color)), [col[kX], col[kY]], '比较模式两条序列色同上');
+  assert.equal(cm.unit, '比较均速 t/s', '比较模式主值口径写明是比较均速（值是集合内 Σ÷Σ，不是全窗口）');
+  /* 同名不同供应商：两家都有 Same */
+  const pS = turnBlock('s1', NOW - 30000, 250, 2, [{ provider_id: 'p', model_id: 'Same', n: 2 }], { preview: [prevItem('a', NOW - 30000, 100, 'Same'), prevItem('b', NOW - 29000, 200, 'Same')] });
+  const qS = turnBlock('s2', NOW - 10000, 250, 3, [{ provider_id: 'q', model_id: 'Same', n: 3 }], { preview: [Object.assign(prevItem('e', NOW - 10000, 250, 'Same'), { provider_id: 'q' })] });
+  const env2 = turnEnvelope([pS, qS], { model_stats: [statsEntry('p', 'Same', 2, 2, 1000, 4000), statsEntry('q', 'Same', 3, 3, 1500, 6000)], last_model: { provider_id: 'p', model_id: 'Same' } });
+  const m2 = c.zuHudModel(doneInput(c, env2));
+  assert.equal(m2.rank.rows.filter(r => r.dup).length, 2, '两家同名的两行都要消歧');
+  assert.equal(m2.legendRow.items.filter(l => l.dup).length, 2, '图例 chips 同理（最近使用 p/Same＋请求最多 q/Same）');
+  assert.equal(c.zuHudModel(doneInput(c, env2, { filterKey: K('q', 'Same') })).legendRow.items[0].dup, true, '筛选到同名模型：仍带前缀');
+  assert.equal(c.zuHudModel(doneInput(c, rankEnv())).rank.rows.some(r => r.dup), false, '名字唯一的范围不带前缀');
+});
+
+test('V4.5 筛选／比较集合按本范围核对（zuHudValidateSel）：数据到位那一拍就清掉不在本范围的筛选并提示（回包走的 zuHudResync 不经过 zuHudPrepare）；旧信封不核对', () => {
+  const c = makeCtx();
+  const m = c.zuHudModel(doneInput(c, rankEnv(), { filterKey: K('p', 'A') }));
+  assert.equal(m.rank.legacy, false, '新信封：名单来自范围级 model_stats');
+  const hud = { filterKey: K('p', 'ZZZ'), compareIds: [K('p', 'A'), K('p', 'Q')], rankNote: '', rankNoteAt: 0 };
+  assert.equal(c.zuHudValidateSel(hud, m), true, '有变化');
+  assert.equal(hud.filterKey, '', '不在本范围的筛选已清'); assert.deepEqual(plain(hud.compareIds), [K('p', 'A')], '不在本范围的比较成员已移出'); assert.equal(hud.rankNote, 'dropped');
+  const ok = { filterKey: K('p', 'A'), compareIds: [K('p', 'B')], rankNote: '', rankNoteAt: 0 };
+  assert.equal(c.zuHudValidateSel(ok, m), false, '都在本范围：不动'); assert.equal(ok.filterKey, K('p', 'A'));
+  const mo = c.zuHudModel(doneInput(c, turnEnvelope([turnBlock('t1', NOW - 30000, 100, 2, [{ provider_id: 'p', model_id: 'A', n: 2 }])]), { filterKey: K('p', 'A') }));
+  assert.equal(mo.rank.legacy, true, '旧信封：名单来自 models[].n');
+  const old = { filterKey: K('p', 'A'), compareIds: [], rankNote: '', rankNoteAt: 0 };
+  assert.equal(c.zuHudValidateSel(old, mo), false, '旧信封不核对（名单可能已被折并）'); assert.equal(old.filterKey, K('p', 'A'));
+  assert.equal(c.zuHudValidateSel({ filterKey: 'x' }, null), false, '没有模型：不动');
+});
+
+test('V4.5 最近档请求粒度门：轮池每轮逐次明细都完整才可用；不可用时置灰原因如实、图仍是每点一轮', () => {
+  const c = makeCtx();
+  assert.deepEqual(plain(c.zuHudRequestGranular([])), { ok: false, reason: 'none' });
+  const okTurns = [
+    turnBlock('t1', NOW - 30000, 100, 2, [{ provider_id: 'p', model_id: 'A', n: 2 }], { preview: [prevItem('a', NOW - 30000, 80, 'A'), prevItem('b', NOW - 25000, 120, 'A')] }),
+    turnBlock('t2', NOW - 10000, 100, 1, [{ provider_id: 'p', model_id: 'B', n: 1 }], { preview: [prevItem('c', NOW - 10000, 100, 'B')] }),
+  ];
+  assert.deepEqual(plain(c.zuHudRequestGranular(c.zuHudTurnList(turnEnvelope(okTurns)))), { ok: true, reason: '' });
+  const m = c.zuHudModel(doneInput(c, turnEnvelope(okTurns), { gran: 'request' }));
+  assert.equal(m.chart.mode, 'requests'); assert.equal(m.chart.gran, 'request'); assert.equal(m.chart.granOk, true);
+  assert.equal(m.chart.n, 3, '每点一请求'); assert.equal(m.ct, '最近 3 次请求');
+  assert.deepEqual(plain(m.chart.pts.map(p => p.y)), [80, 120, 100]);
+  assert.equal(m.statsLabels[0][0], '最新请求', '辅助格按请求粒度标注');
+  assert.equal(m.bodySub, 'B · 单次请求 3/3 · 100.0 t/s');
+  const bad = c.zuHudModel(doneInput(c, turnEnvelope([
+    turnBlock('t1', NOW - 30000, 100, 9, [{ provider_id: 'p', model_id: 'A', n: 9 }], { preview: [prevItem('a', NOW - 30000, 100, 'A')], preview_truncated: true }),
+  ]), { gran: 'request' }));
+  assert.equal(bad.chart.granOk, false); assert.equal(bad.chart.granReason, 'truncated'); assert.equal(bad.chart.gran, 'turn');
+  assert.equal(bad.chart.mode, 'turns', '门不过：仍是每点一轮');
+  const mf = c.zuHudModel(doneInput(c, turnEnvelope(okTurns), { gran: 'request', filterKey: K('p', 'A') }));
+  assert.deepEqual(plain(mf.chart.pts.map(p => p.y)), [80, 120, null], '请求粒度下筛选只留该模型的请求点');
+});
+
+test('V4.5 图种默认与手动：最近档柱状；今天档按密度（有请求的桶 ≤16 柱、否则折线）；7/30 天折线；手动选择优先；柱状图纵轴从 0 起、2000+ 不裁', () => {
+  const c = makeCtx();
+  const tz = -new Date().getTimezoneOffset() * 60000;
+  const day0 = (NOW + tz) - ((NOW + tz) % 86400000) - tz;
+  const hours = n => Array.from({ length: n }, (_, i) => ({ from_ms: day0 + i * 3600000, until_ms: day0 + (i + 1) * 3600000, requests: 2, eligible: 2, output_tokens: 2000, gen_ms: 10000, weighted_tps: 200 }));
+  const ov = (n, extra) => Object.assign({ range: 'today', overview: { state: 'ready', data: { bucket: 'hour', scope_effective: 'project', buckets: hours(n) } } }, extra || {});
+  assert.equal(c.zuHudModel(doneInput(c, env7(), ov(12))).chart.kind, 'bars', '今天 12 个有请求的桶：柱状');
+  assert.equal(c.zuHudModel(doneInput(c, env7(), ov(20))).chart.kind, 'trend', '今天 20 个：折线');
+  assert.equal(c.zuHudModel(doneInput(c, env7(), ov(12, { chartKind: 'trend' }))).chart.kind, 'trend', '手动选择优先');
+  const days = Array.from({ length: 7 }, (_, i) => ({ from_ms: day0 - (6 - i) * 86400000, until_ms: day0 - (5 - i) * 86400000, requests: 1, eligible: 1, output_tokens: 1000, gen_ms: 500, weighted_tps: 2000 }));
+  const m7 = c.zuHudModel(doneInput(c, env7(), { range: '7d', overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: days } } }));
+  assert.equal(m7.chart.kind, 'trend', '7 天默认折线（桶再少也是）');
+  const m7b = c.zuHudModel(doneInput(c, env7(), { range: '7d', chartKind: 'bars', overview: { state: 'ready', data: { bucket: 'day', scope_effective: 'all', buckets: days } } }));
+  assert.equal(m7b.chart.kind, 'bars'); assert.equal(m7b.chart.barsOff, true, '柱状图不画请求量微柱（柱本身就是主体）');
+  assert.deepEqual(plain([m7b.chart.lo, m7b.chart.hi]), [0, 2000], '峰值 2000：零基线、不被裁');
+  const span7 = m7b.chart.rangeText.split(' – ');
+  assert.equal(span7[0], c.zuHudDayShort(day0 - 6 * 86400000), '时间跨度来自数据（首个有请求的桶；日档首尾都写日期）');
+  assert.equal(span7[1], c.zuHudDayShort(day0 + 3600000), '日档末尾写今天的日期（zuHudStamp 对今天只给「00:00」，读不出是哪天）');
+  assert.equal(m7.ct, '7 天 · 日均速度');
+  const mFast = c.zuHudModel(doneInput(c, turnEnvelope([turnBlock('t1', NOW - 10000, 2345.6, 1, [{ provider_id: 'p', model_id: 'A', n: 1 }], { speed_output_tokens: 23456, speed_gen_ms: 10000 })])));
+  assert.deepEqual(plain([mFast.chart.lo, mFast.chart.hi]), [0, 2400], '最近档峰值 2345.6：柱状图封顶到 2400，不裁');
+  function env7() { return turnEnvelope(turnsOf(c, [100])); }
+});
+
+test('V4.5 范围指纹：档位、会话代次、粒度、筛选、快照截止、数据修订任一不同就不是同一份统计', () => {
+  const c = makeCtx();
+  const base = { gen: 3, sid: 's1', scope: '', gran: 'turns/bars', filter: '', asOf: 100, turns: 2, rev: '' };
+  const fp = c.zuHudFingerprint('recent', base);
+  assert.equal(fp, c.zuHudFingerprint('recent', Object.assign({}, base)), '同输入同指纹');
+  for (const patch of [{ gen: 4 }, { sid: 's2' }, { gran: 'turns/trend' }, { filter: 'p\x1fA' }, { asOf: 101 }, { turns: 3 }, { rev: '9:1' }]) {
+    assert.notEqual(fp, c.zuHudFingerprint('recent', Object.assign({}, base, patch)), JSON.stringify(patch));
+  }
+  assert.notEqual(fp, c.zuHudFingerprint('7d', base), '档位不同');
 });

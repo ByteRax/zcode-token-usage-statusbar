@@ -1789,5 +1789,153 @@ class PerfRecentTests(EnvCase):
         self.assertEqual(body["error"]["code"], "INVALID_REQUEST")
 
 
+class PerfModelStatsTests(EnvCase):
+    """V4.5 双栏排行的数据增量（specs/raxbox-performance.md §8 V4.5「数据增量」）：轮块与最近档
+    范围级 model_stats 只增不改——每模型 requests／eligible／output_tokens／gen_ms 取自与轮均
+    速度同一条有效请求流；last_model 是最近完成轮的最后一条主请求。"""
+
+    TZ = 480
+
+    def _recent(self, sid):
+        return zusage._perf_recent(self.ctx(), sid, self.TZ)["data"]
+
+    def _by_key(self, entries):
+        return {(m["provider_id"], m["model_id"]): m for m in entries}
+
+    def _expected(self, count, extras):
+        """按夹具自己的行逐条走 _perf_request_metrics 累出来的期望（不另抄一份常数）。"""
+        acc = {}
+        for row in fx._models_plan(count, extras)["requests"]:
+            m = zusage._perf_request_metrics(row, frozenset())
+            key = (row["provider_id"], row["model_id"])
+            e = acc.setdefault(key, [0, 0, 0, 0])
+            e[0] += 1
+            if m["eligible"]:
+                e[1] += 1
+                e[2] += m["output_tokens"]
+                e[3] += m["gen_ms"]
+        return acc
+
+    def test_turn_block_model_stats_weighted_not_averaged(self):
+        """算术：Model-00 同一轮 100tok/1s 与 900tok/3s → Σ1000tok/Σ4s = 250.0（不是 200）；
+        既有 models[].n 原义不变；无速度身份 requests 照计、eligible=0、gen_ms=0。"""
+        db = self.use_db("models:10:x")
+        turns = {t["turn_id"]: t for t in self._recent(fx.SID["models"])["turns"]}
+        stats = self._by_key(turns["turn_models_00"]["model_stats"])
+        m0 = stats[(fx.MODELS_PROVIDER, "Model-00")]
+        self.assertEqual((m0["requests"], m0["eligible"], m0["output_tokens"], m0["gen_ms"]), (2, 2, 1000, 4000))
+        self.assertEqual(m0["output_tokens"] * 1000.0 / m0["gen_ms"], 250.0)
+        self.assertNotEqual(m0["output_tokens"] * 1000.0 / m0["gen_ms"], 200.0)
+        self.assertEqual([(m["provider_id"], m["model_id"], m["n"]) for m in turns["turn_models_00"]["models"]],
+                         [(fx.MODELS_PROVIDER, "Model-00", 2)], "既有 models 原义不变")
+        self.assertNotIn("model_stats_folded", turns["turn_models_00"])
+        slow_turn = [t for t in turns.values() if any(m["model_id"] == "Model-02" for m in t["model_stats"])][0]
+        slow = self._by_key(slow_turn["model_stats"])[(fx.MODELS_PROVIDER, "Model-02")]
+        self.assertEqual((slow["requests"], slow["eligible"], slow["output_tokens"], slow["gen_ms"]), (3, 0, 0, 0),
+                         "无生成窗口的请求：计入 requests，不进分子分母")
+        for t in turns.values():
+            self.assertEqual(sum(m["requests"] for m in t["model_stats"]), sum(m["n"] for m in t["models"]),
+                             "requests 与 models[].n 同口径（主＋确认归属的子代理）")
+            self.assertEqual(sum(m["eligible"] for m in t["model_stats"]), t["req_eligible"])
+            self.assertEqual(sum(m["output_tokens"] for m in t["model_stats"]), t["speed_output_tokens"])
+            self.assertEqual(sum(m["gen_ms"] for m in t["model_stats"]), t["speed_gen_ms"],
+                             "各模型分子分母之和＝轮级分子分母（同一条有效请求流）")
+
+    def test_recent_model_stats_merge_pool_turns_and_subagent(self):
+        """范围级 model_stats＝轮池入选轮的按模型合计（不多扫一行）：与夹具逐条累加逐值相等、
+        按请求数降序再按身份键；仅子代理身份（确认归属）进最新轮；同名不同供应商是两行。"""
+        db = self.use_db("models:10:x")
+        data = self._recent(fx.SID["models"])
+        self.assertIn("model_stats", data, "recent 信封带范围级 model_stats")
+        self.assertNotIn("model_stats_truncated", data)
+        got = self._by_key(data["model_stats"])
+        want = self._expected(10, True)
+        self.assertEqual(set(got), set(want), "身份集合与夹具一致（含子代理、同名双供应商、未知身份）")
+        for key, (n, e, out, gen) in want.items():
+            self.assertEqual((got[key]["requests"], got[key]["eligible"], got[key]["output_tokens"], got[key]["gen_ms"]),
+                             (n, e, out, gen), key)
+        order = [(m["requests"], repr((m["provider_id"], m["model_id"]))) for m in data["model_stats"]]
+        self.assertEqual(order, sorted(order, key=lambda x: (-x[0], x[1])), "请求数降序、再按身份键")
+        sub = got[(fx.MODELS_PROVIDER, "Model-03")]
+        self.assertEqual((sub["requests"], sub["eligible"], sub["output_tokens"], sub["gen_ms"]), (2, 2, 600, 6000))
+        latest = self._by_key(data["turns"][-1]["model_stats"])
+        self.assertEqual(latest[(fx.MODELS_PROVIDER, "Model-03")]["requests"], 2, "仅子代理身份经确认归属进轮块")
+        self.assertIn((fx.MODELS_PROVIDER_B, "Model-01"), got, "同名不同供应商是独立一行")
+        self.assertIn(("", ""), got, "未知身份（空串）归自己一行，不丢")
+
+    def test_snapshot_and_recent_agree_on_model_stats(self):
+        db = self.use_db("models:5")
+        recent = self._recent(fx.SID["models"])
+        snap = zusage._perf_snapshot(self.ctx(), fx.SID["models"], self.TZ)["data"]
+        self.assertEqual(recent["model_stats"], snap["model_stats"], "snapshot 与 recent 同一份口径")
+        self.assertEqual(recent["last_model"], snap["last_model"])
+
+    def test_last_model_is_latest_main_request_of_latest_turn(self):
+        db = self.use_db("models:10:x")
+        data = self._recent(fx.SID["models"])
+        self.assertEqual(data["last_model"], {"provider_id": fx.MODELS_PROVIDER_B, "model_id": "Model-01"},
+                         "最新轮最后一条主请求（不是子代理、不是最快模型）")
+        # 没有完成轮的会话：退回 latest_request 的身份；没有任何请求：null
+        cover = zusage._perf_recent(self.ctx(), fx.SID["cover"], self.TZ)["data"]
+        self.assertEqual(cover["turns"], [])
+        self.assertEqual(cover["last_model"], {"provider_id": fx.PROVIDER, "model_id": fx.COVER})
+        self.assertEqual(cover["model_stats"], [])
+        aux = zusage._perf_recent(self.ctx(), fx.SID["scale"], self.TZ)["data"]
+        self.assertIsNone(aux["last_model"])
+        self.assertEqual(aux["model_stats"], [])
+
+    def test_turn_block_model_stats_cover_only_rows_read(self):
+        """轮被读取预算截断时：model_stats 只覆盖传进来的行（与轮级分子分母同一集合）。"""
+        plan = fx._models_plan(5, False)
+        rows = [r for r in plan["requests"] if r["turn_id"] == plan["latest_turn"]]
+        turn = [t for t in plan["turns"] if t["turn_id"] == plan["latest_turn"]][0]
+        full = zusage._perf_turn_block(turn, rows, [], frozenset())
+        part = zusage._perf_turn_block(turn, rows[:1], [], frozenset())
+        self.assertEqual(sum(m["output_tokens"] for m in full["model_stats"]), full["speed_output_tokens"])
+        self.assertEqual(sum(m["gen_ms"] for m in part["model_stats"]), part["speed_gen_ms"])
+        self.assertEqual(sum(m["requests"] for m in part["model_stats"]), 1)
+
+    def test_model_stats_fold_and_range_cap(self):
+        """单轮 >12 个身份折入 other 并标 model_stats_folded；范围级 >50 组折入 other 并标
+        model_stats_truncated（65 个身份实测）。"""
+        out, folded = zusage._perf_model_stats_out({("p", "m%02d" % i): [i + 1, i, 10 * (i + 1), 1000] for i in range(13)}, 12)
+        self.assertTrue(folded)
+        self.assertEqual(len(out), 13, "12 组＋other")
+        self.assertEqual(out[-1]["provider_id"], None)
+        self.assertEqual(out[-1]["model_id"], "other")
+        self.assertEqual(out[-1]["requests"], 1, "请求数最少的第 13 组折入 other")
+        db = self.use_db("models:65:x")
+        data = self._recent(fx.SID["models"])
+        self.assertTrue(data["model_stats_truncated"])
+        self.assertEqual(len(data["model_stats"]), 51, "50 组＋other")
+        other = data["model_stats"][-1]
+        self.assertEqual((other["provider_id"], other["model_id"]), (None, "other"))
+        kept_min = min(m["requests"] for m in data["model_stats"][:-1])
+        self.assertGreaterEqual(kept_min, 3, "留下的都是请求数最多的组（夹具里每组 ≥3 条，最快模型 2 条）")
+        want = self._expected(65, True)
+        self.assertEqual(sum(m["requests"] for m in data["model_stats"]), sum(v[0] for v in want.values()),
+                         "折并不丢请求数")
+        # 单轮折并在真实路径上：给第一个历史轮再插 13 个单请求身份（落在该轮墙钟内）
+        con = sqlite3.connect(str(db))
+        base, end = con.execute("select started_at, completed_at from turn_usage where session_id = ?"
+                                " and turn_id = 'turn_models_00'", (fx.SID["models"],)).fetchone()
+        for i in range(13):
+            st = base + 5000 + i * 6000
+            self.assertLess(st + 4500, end, "插入行必须落在轮墙钟内")
+            con.execute("insert into model_usage (id, logical_request_id, session_id, turn_id, query_source,"
+                        " provider_id, model_id, status, started_at, first_token_at, completed_at, output_tokens)"
+                        " values (?,?,?,?,?,?,?,?,?,?,?,?)",
+                        ("zx%02d" % i, "lr-zx%02d" % i, fx.SID["models"], "turn_models_00", "main_turn",
+                         fx.MODELS_PROVIDER, "Model-z%02d" % i, "completed", st, st + 500, st + 4500, 400))
+        con.commit()
+        con.close()
+        turns = {t["turn_id"]: t for t in self._recent(fx.SID["models"])["turns"]}
+        blk = turns["turn_models_00"]
+        self.assertTrue(blk["model_stats_folded"])
+        self.assertEqual(len(blk["model_stats"]), 13)
+        self.assertEqual(sum(m["requests"] for m in blk["model_stats"]), sum(m["n"] for m in blk["models"]),
+                         "折并后 requests 总数不变")
+
+
 if __name__ == "__main__":
     unittest.main()

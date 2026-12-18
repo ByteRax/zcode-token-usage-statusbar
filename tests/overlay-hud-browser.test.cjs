@@ -59,12 +59,12 @@ function realDomain(env) {
     forget: () => sandbox.forgetPerfWindow(1),
   };
 }
-async function setup(t) {
+async function setup(t, variant = 'full', sid = SID) {
   OV_FED.clear();   // 请求 id 每页从头编号：跨用例共用会把本用例的 overview 请求误判成「已喂回」
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zusage-hud-browser-'));
-  cp.execFileSync(PY, ['-B', path.join(ROOT, 'tests', 'helpers', 'perf_fixture.py'), dir, 'full'], { stdio: 'pipe' });
+  cp.execFileSync(PY, ['-B', path.join(ROOT, 'tests', 'helpers', 'perf_fixture.py'), dir, variant], { stdio: 'pipe' });
   const env = pyEnv(dir);
-  const frame = Object.assign({}, pyRun(['json', SID], env), { mine: SID, scope_bindings: {}, remote_evidence: false });
+  const frame = Object.assign({}, pyRun(['json', sid], env), { mine: sid, scope_bindings: {}, remote_evidence: false });
   const perf = pyRun(['perf', 'snapshot', JSON.stringify({ session_id: SID, tz_offset_min: -new Date().getTimezoneOffset() })], env);
   const domain = realDomain(env);
   const b = await fx.startBrowser(t);
@@ -72,6 +72,7 @@ async function setup(t) {
   return { b, frame, perf, domain, dir };
 }
 async function load(b, { frame, sid = SID, sidB = 'sid_b', width = 1200, ls = HUD_LS, theme = 'light', narrow = false, dsf = 1, paneStyle = '', hostTheme = false } = {}) {
+  OV_FED.clear();   // 重新装页后请求 id 从头编号：上一页喂过的 id 会把这一页的 overview 请求误判成「已喂回」（12-17 实测深色 30 天一直停在读取中）
   await b.call('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: dsf, mobile: false });
   const token = Math.random().toString(36).slice(2);
   await b.call('Page.navigate', { url: b.url + '?case=' + token });
@@ -93,15 +94,27 @@ async function load(b, { frame, sid = SID, sidB = 'sid_b', width = 1200, ls = HU
   await delay(250);
 }
 /* ---------- 页面侧读取与指针／键盘 ---------- */
-const READ_HUD = `(() => {
-  const t = document.querySelector('.zusage-tip-root'), h = t && t.querySelector('.zu-perf-hud');
+/* 探针按容器参数化：主浮层（.zusage-tip-root）与精简 chip 的浮层（.zusage-tps-tip）装的是同一套 HUD */
+const hudRead = rootSel => `(() => {
+  const t = document.querySelector('${rootSel}'), h = t && t.querySelector('.zu-perf-hud');
   if (!h || t.style.display !== 'block') return null;
   const f = k => { const e = h.querySelector('[data-zu-hud-f=' + k + ']'); return e ? e.textContent : null; };
   const r = t.getBoundingClientRect();
   return { state: h.getAttribute('data-zu-hud-state'), enrich: h.getAttribute('data-zu-hud-enrich'), pinned: h.getAttribute('data-zu-hud-pinned') === '1',
     hero: f('hero'), unit: f('unit'), cap: f('cap'), cap2: f('cap2'), line2: f('line2'), scope: f('scope'), sideV: f('sideV'), sideL: f('sideL'), title: f('title'), label: f('stateLabel'),
     time: f('time'), view: h.getAttribute('data-zu-hud-view'), axMax: f('axMax'), axMin: f('axMin'),
-    modelsLine: [...h.querySelectorAll('[data-zu-hud-f=modelsLine] .zu-hud-lg-i')].map(e => ({ text: e.textContent.trim(), bg: (e.querySelector('.zu-hud-dot') || {}).style ? e.querySelector('.zu-hud-dot').style.backgroundColor : '' })),
+    modelsLine: [...h.querySelectorAll('[data-zu-hud-f=modelsLine] .zu-hud-lg-i,[data-zu-hud-f=modelsLine] .zu-hud-chip')].map(e => ({ text: e.textContent.trim(), bg: (e.querySelector('.zu-hud-dot') || {}).style ? e.querySelector('.zu-hud-dot').style.backgroundColor : '' })),
+    /* V4.5 双栏：统计行、排行、右栏标题、图种、柱层、限高与量测 */
+    bodySub: f('bodySub'), ct: f('ct'), avgLine: f('avgLine'), rangeText: f('rangeText'), rankTitle: f('rankTitle'), rankLast: f('rankLast'),
+    stats: [...h.querySelectorAll('.zu-hud-stat')].filter(e => !e.hidden && getComputedStyle(e).display !== 'none').map(e => e.textContent.replace(/\s+/g, ' ').trim()),
+    kind: h.getAttribute('data-zu-hud-kind'), low: h.getAttribute('data-zu-hud-low'), rankOpen: h.getAttribute('data-zu-hud-rank-open'), filtered: h.getAttribute('data-zu-hud-filter'),
+    barEls: h.querySelectorAll('.zu-hud-bar').length,
+    rankRows: [...h.querySelectorAll('.zu-hud-rank-row')].map(e => ({ name: (e.querySelector('.zu-hud-rk-name') || {}).textContent || '', v: (e.querySelector('b') || {}).textContent || '', main: (e.querySelector('b') || {}).textContent || '',
+      share: (e.querySelector('.zu-hud-share') || {}).textContent || '', alt: (e.querySelector('.zu-hud-share') || {}).textContent || '', sel: e.getAttribute('aria-pressed'), lit: e.classList.contains('zu-hud-lit'), last: e.getAttribute('data-zu-hud-last') })),
+    /* 可聚焦控件数与左栏一次性提示 */
+    focusables: [...h.querySelectorAll('button.zu-hud-btn,input.zu-hud-search')].filter(e => !e.hidden && !e.disabled).length, rankNote: (h.querySelector('.zu-hud-rank-note') || {}).textContent || '',
+    listScroll: (h.querySelector('[data-zu-hud-f=rankList]') || {}).scrollTop || 0,
+    tipH: Math.round(r.height), rootH: h.getBoundingClientRect().height, tipTop: r.top, maxH: t.style.getPropertyValue('--zu-hud-max-h'), splitH: Math.round((h.querySelector('[data-zu-hud-f=split]').getBoundingClientRect()).height),
     tabPressed: [...h.querySelectorAll('.zu-hud-tab')].map(e => e.getAttribute('aria-pressed')),
     tabCount: h.querySelectorAll('.zu-hud-tab').length,
     backHidden: h.querySelector('[data-zu-hud-f=back]').hidden,
@@ -123,11 +136,35 @@ const READ_HUD = `(() => {
     pinLabel: (h.querySelector('[data-zu-hud-act="pin"]') || {}).getAttribute ? h.querySelector('[data-zu-hud-act="pin"]').getAttribute('aria-label') : null,
     nodes: h.querySelectorAll('*').length, svgs: h.querySelectorAll('svg').length,
     w: Math.round(r.width), h: Math.round(r.height), left: r.left, top: r.top, right: r.right, bottom: r.bottom,
+    anchorTop: (c => c ? c.getBoundingClientRect().top : null)(document.querySelector('#pane-a .zusage-root .zu-main > .it.zu-speed')),
+    anchorBottom: (c => c ? c.getBoundingClientRect().bottom : null)(document.querySelector('#pane-a .zusage-root .zu-main > .it.zu-speed')),
+    chipTop: (c => c ? c.getBoundingClientRect().top : null)(document.querySelector('.zu-tsb')), chipBottom: (c => c ? c.getBoundingClientRect().bottom : null)(document.querySelector('.zu-tsb')),
     overflowX: t.scrollWidth > t.clientWidth + 1, inView: r.left >= 0 && r.top >= 0 && r.right <= innerWidth + 0.5 && r.bottom <= innerHeight + 0.5, vw: innerWidth,
     classic: !!t.querySelector('.zu-sv3-root'),
     metricsGone: !h.querySelector('.zu-hud-mv'), scopeGone: !h.querySelector('.zu-hud-scope-btn'), classicBtnGone: !h.querySelector('[data-zu-hud-act="classic"]'),
     textColor: getComputedStyle(h).color, heroColor: getComputedStyle(h.querySelector('[data-zu-hud-f=hero]')).color, tipBg: getComputedStyle(t).backgroundColor };
 })()`;
+const READ_HUD = hudRead('.zusage-tip-root');
+const READ_TPS = hudRead('.zusage-tps-tip');
+/* 截图只在设了 ZUSAGE_HUD_SHOTS=<目录> 时落盘（验收矩阵取证用；平时零开销） */
+const SHOTS = process.env.ZUSAGE_HUD_SHOTS || '';
+async function shot(b, name) {
+  if (!SHOTS) return;
+  const r = await b.call('Page.captureScreenshot', { format: 'png' });
+  fs.mkdirSync(SHOTS, { recursive: true });
+  fs.writeFileSync(path.join(SHOTS, name + '.png'), Buffer.from(r.data, 'base64'));
+}
+/* 任一入口的 HUD 回执链：截获最近一条 perf-recent/snapshot 请求 → 真实域 → 喂回（容器不限） */
+async function roundTripAny(b, domain, mutate, sel = '.zu-perf-hud') {
+  const request = await b.evaluate(`(() => { const q = (window.__zusagePluginRequests || []).filter(x => x.action === 'perf-recent' || x.action === 'perf-snapshot'); const r = q[q.length - 1]; return r ? { requestId: r.requestId, sessionId: r.sessionId, action: r.action } : null; })()`);
+  assert.ok(request, 'HUD 没有发出 recent/snapshot 请求');
+  const delivery = await domain.ask(request);
+  if (mutate) mutate(delivery.result);
+  await b.evaluate(`window.__zusagePluginResult(${JSON.stringify(Object.assign({ id: delivery.requestId }, delivery.result))})`);
+  await b.waitFor(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); return !!e && e.getAttribute('data-zu-hud-enrich') !== 'loading'; })()`, '回执喂回后 HUD 仍停在读取中', 120);
+  await delay(250);
+  return { request, reply: delivery.result };
+}
 const HUD_SHOWN = `(() => { const t = document.querySelector('.zusage-tip-root'); return !!t && t.style.display === 'block' && !!t.querySelector('.zu-perf-hud'); })()`;
 async function center(b, sel) {
   return b.evaluate(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
@@ -169,7 +206,7 @@ async function openHud(b) {
 const perfRequests = b => b.evaluate(`(window.__zusagePluginRequests || []).filter(x => x.action === 'perf-recent' || x.action === 'perf-snapshot').length`);
 /* overview 回包：真实 perf-overview 请求 → 真实性能域 → 回执喂回（WP04 链路） */
 const OV_FED = new Set();   // 已喂回的 overview requestId（轮询跳过）
-async function roundTripOverview(b, domain, mutate) {
+async function roundTripOverview(b, domain, mutate, out) {
   // 帧泵每帧清请求队列：轮询抓 perf-overview 请求（截获后立即以真实域回包喂回）
   let request = null;
   for (let i = 0; i < 30 && !request; i++) {
@@ -180,6 +217,7 @@ async function roundTripOverview(b, domain, mutate) {
   OV_FED.add(request.requestId);
   const delivery = await domain.ask(Object.assign({ action: 'perf-overview', requestId: request.requestId }, request.query ? { query: request.query } : {}));
   if (mutate) mutate(delivery.result);
+  if (out) out.reply = delivery.result;   // 调用方要拿真实回包做手算对账时传个盒子进来
   await b.evaluate(`window.__zusagePluginResult(${JSON.stringify(Object.assign({ id: delivery.requestId }, delivery.result))})`);
   await delay(250);
   return true;
@@ -200,17 +238,19 @@ async function feedOverview(b, domain, request) {
   await b.evaluate(`window.__zusagePluginResult(${JSON.stringify(Object.assign({ id: delivery.requestId }, delivery.result))})`);
   await delay(250);
 }
-async function roundTrip(b, domain, mutate) {
-  /* F07：渲染端默认先发 perf-recent；真实域两条都认识，喂回链路同一套 */
-  const request = await b.evaluate(`(() => { const q = (window.__zusagePluginRequests || []).filter(x => x.action === 'perf-recent' || x.action === 'perf-snapshot'); const r = q[q.length - 1]; return r ? { requestId: r.requestId, sessionId: r.sessionId, action: r.action } : null; })()`);
-  assert.ok(request, 'HUD 没有发出 recent/snapshot 请求');
-  const delivery = await domain.ask(request);
-  if (mutate) mutate(delivery.result);
-  await b.evaluate(`window.__zusagePluginResult(${JSON.stringify(Object.assign({ id: delivery.requestId }, delivery.result))})`);
-  await b.waitFor(`document.querySelector('.zusage-tip-root .zu-perf-hud').getAttribute('data-zu-hud-enrich') !== 'loading'`, '回执喂回后 HUD 仍停在读取中', 120);
-  await delay(250);
-  return { request, reply: delivery.result };
+/* 等 HUD 把在途的汇总请求都喂回、不再显示读取中（切档／进比较后数据面到位再截图或断言） */
+async function settle(b, domain) {
+  for (let i = 0; i < 40; i++) {
+    if ((await pendingOverviews(b)).length) { await roundTripOverview(b, domain); continue; }
+    const busy = await b.evaluate(`(() => { const h = document.querySelector('.zu-perf-hud'); if (!h) return true; const cap = h.querySelector('[data-zu-hud-f=chartCap]'), emp = h.querySelector('.zu-hud-rank-empty');
+      return h.getAttribute('data-zu-hud-enrich') === 'loading' || !!(cap && !cap.hidden && /读取中/.test(cap.textContent)) || !!(emp && /读取中/.test(emp.textContent)); })()`);
+    if (!busy) return true;
+    await delay(150);
+  }
+  return false;
 }
+/* F07：渲染端默认先发 perf-recent；真实域两条都认识，喂回链路同一套（主浮层） */
+const roundTrip = (b, domain, mutate) => roundTripAny(b, domain, mutate, '.zusage-tip-root .zu-perf-hud');
 /* 合成信封：混合模型三轮（A→B→A）＋一个预览完整的下钻轮。走真实通道喂回。 */
 function synthEnvelope(sid, now) {
   const prev = (id, at, tps, model) => ({ id, at, status: 'completed', provider_id: 'p', model_id: model, tps, ttft_ms: 900, gen_ms: 3000, output_tokens: 300 });
@@ -255,7 +295,7 @@ test('V4.4 悬停打开走真实链路：轮次主图、模型行、耗时构成
     const tag = `${theme}/${width}`;
     await load(b, { frame, width, narrow, theme, hostTheme: true });
     await openHud(b);
-    const wantW = Math.min(560, width - 24);   // 未固定与固定同宽 560（2026-12-11 用户要求；此前未固定 420、固定才撑到 560）
+    const wantW = Math.min(width >= 1200 ? 960 : 880, width - 24);   // V4.5：双栏默认 880（视口 ≥1200 时 960），未固定与固定同宽
     const before = await b.evaluate(READ_HUD);
     assert.equal(before.enrich, 'loading', `${tag}：主进程还没回包，如实显示读取中`);
     assert.equal(before.w, wantW, `${tag}：HUD 宽度`);
@@ -277,17 +317,43 @@ test('V4.4 悬停打开走真实链路：轮次主图、模型行、耗时构成
     assert.equal(hud.enrich, 'ready');
     assert.equal(hud.state, 'idle', tag);
     assert.equal(hud.title, '生成性能'); assert.equal(hud.label, '最近完成');
-    /* 真实夹具三轮（旧 → 新）：turn_weighted(166.7) / turn_parallel(100) / turn_mixed(100)。主值＝最新轮加权 */
-    assert.equal(hud.hero, '100.0', `${tag}：主值＝最新完成轮的加权速度`);
-    assert.equal(hud.unit, '轮均 t/s', `${tag}：单位标注轮均`);
-    assert.ok(hud.sideV === 'Model-Fast' || hud.sideV === '—', `${tag}：单模型轮右侧＝模型名（样本不足时基准建立中）`);
-    assert.ok(hud.sideL === '单模型轮' || hud.sideL === '基准建立中', `${tag}：右侧说明如实（${hud.sideL}）`);
-    assert.equal(hud.modelsLine.length, 1, `${tag}：模型行一个身份`);
+    /* 真实夹具三轮（旧 → 新）：turn_weighted / turn_parallel / turn_mixed。V4.5：主值＝窗口均速（Σ分子÷Σ分母，取回包里三轮的
+     * 轮级分子分母手算），不再随所选轮变（V4.4「主值＝最新轮加权」已被替代） */
+    const T = reply.perf.data.turns, wAvg = T.reduce((a, tn) => a + tn.speed_output_tokens, 0) * 1000 / T.reduce((a, tn) => a + tn.speed_gen_ms, 0);
+    assert.equal(hud.hero, wAvg.toFixed(1), `${tag}：主值＝窗口均速（${wAvg.toFixed(2)}）`);
+    assert.equal(hud.unit, '窗口均速 t/s', `${tag}：单位标注窗口均速`);
+    assert.equal(hud.sideV, '', `${tag}：最近完成态不再出右侧辅值（主值区让给统计行）`);
+    {   // line2 状态行常驻一行高：闲置态藏字不藏行——实时态↔查看态切换面板高度不跳（12-18 用户反馈）。
+      // 面板每帧重建，测量可能撞上未挂载的瞬时节点（量到 0）：重试取稳定值。低高度档按规格整行收掉，跳过。
+      if (hud.low === '1') { await shot(b, 'v45-hover-low-line2-collapsed'); continue; }
+      let l2 = null;
+      for (let i = 0; i < 8; i++) {
+        l2 = await b.evaluate(`(() => { const e = document.querySelector('.zusage-tip-root [data-zu-hud-f=line2]'); if (!e || !e.isConnected) return { h: 0, vis: '', mh: '' };
+          const cs = getComputedStyle(e); return { h: Math.round(e.getBoundingClientRect().height * 10) / 10, vis: cs.visibility, mh: cs.minHeight }; })()`);
+        if (l2.h > 0) break;
+        await delay(150);
+      }
+      assert.equal(l2.vis, 'hidden', `${tag}：闲置态 line2 藏字`); assert.ok(l2.h >= 18 && l2.h <= 21, `${tag}：闲置态 line2 仍占一行（${l2.h}px）`);
+      assert.equal(parseFloat(l2.mh) > 15, true, 'min-height 占位生效');
+      await shot(b, `v45-hover-line2-reserved-${tag.replace('/', '-')}`);
+    }
+    const wantCells = hud.low === '1' ? 2 : (width - 24 >= 720 ? 5 : 3);   // 低高度档留前 2 个辅助格；可用宽不足约 720 留前 3 个
+    assert.equal(hud.stats.length, wantCells, `${tag}：统计行可见辅助格 ${wantCells} 个（低高度档／窄容器按档收起）`);
+    assert.equal(hud.stats[0].replace('最新轮', ''), '100.0', `${tag}：最新轮＝turn_mixed 的轮均（${hud.stats[0]}）`);
+    const reqCell = hud.stats.find(x => /请求数/.test(x));   // 窄屏与低高度档收起后几个辅助格：在场的才核
+    if (reqCell) assert.equal(reqCell.replace('请求数', ''), String(T.reduce((a, tn) => a + tn.requests, 0)), `${tag}：请求数＝三轮请求数之和`);
+    assert.equal(hud.modelsLine.length, 1, `${tag}：图例一个身份`);
     assert.match(hud.modelsLine[0].text, /Model-Fast/);
-    assert.equal(hud.time.includes('本轮 1 次请求'), true, `${tag}：时间行带本轮请求数`);
-    assert.equal(hud.chartSvg, true, `${tag}：轮次曲线已画`);
+    assert.equal(hud.bodySub.includes('本轮 1 次请求'), true, `${tag}：所述轮的请求数在耗时区标题旁`);
+    assert.equal(hud.time, '', `${tag}：顶部时间行不再放「本轮 N 次请求」`);
+    assert.equal(hud.kind, 'bars', `${tag}：最近档默认柱状图`);
+    assert.equal(hud.chartSvg, true, `${tag}：主图 SVG 已画（参考线与均速虚线）`);
     assert.equal(hud.dots.length, 3, `${tag}：三个完成轮三个点`);
-    assert.ok(hud.bars >= 1, `${tag}：内嵌微柱画在主图 SVG 里`);
+    assert.equal(hud.barEls, 3, `${tag}：三根柱（HTML 层）`);
+    assert.equal(hud.bars, 0, `${tag}：柱状图不画请求量微柱`);
+    assert.equal(hud.ct, '最近 3 轮', `${tag}：右栏标题写最近 N 轮`);
+    assert.equal(hud.rankRows.length, 1, `${tag}：左栏排行一个模型`);
+    assert.match(hud.rankRows[0].name, /Model-Fast/);
     assert.equal(hud.chartCap, '', `${tag}：就绪后无图注`);
     /* X 轴标签：HUD 刚打开（图上还没移动过指针）也必须按真实宽度落位——不能停在「宽度为 0 的首次同步」
      * 结果上（那会把所有标签塌到左边并误丢中间标签）。 */
@@ -306,8 +372,8 @@ test('V4.4 悬停打开走真实链路：轮次主图、模型行、耗时构成
     assert.equal(hud.w, wantW, `${tag}：回包后宽度不变`);
     assert.equal(hud.overflowX, false); assert.equal(hud.inView, true, `${tag}：高度增长后仍在视口内`);
     assert.equal(await b.evaluate(`document.querySelector('.zusage-tip-root .zu-perf-hud').__probeMark`), 1, `${tag}：回包是就地刷新，根节点没被替换`);
-    assert.ok(hud.nodes < 220, `${tag}：HUD 子树节点数有界（${hud.nodes}）`);
-    assert.equal(hud.svgs, 4, `${tag}：标题/洞察/图钉三图标＋主图（图例行删除后微图元 SVG 不存在）`);
+    assert.ok(hud.nodes < 420, `${tag}：HUD 子树节点数有界（V4.5 双栏：排行行＋统计格＋图表头控件；${hud.nodes}）`);
+    assert.equal(hud.svgs, 7, `${tag}：标题/洞察/图钉三图标＋柱状/趋势两图种图标＋排行关闭图标＋主图`);
     assert.notEqual(hud.heroColor, hud.textColor, `${tag}：速度数值按档位着色`);
     assert.equal(hud.tipBg, theme === 'dark' ? 'rgb(43, 43, 43)' : 'rgb(240, 240, 240)', `${tag}：浮层底色跟随宿主主题`);
     const sent = await perfRequests(b);
@@ -571,8 +637,8 @@ test('V4.4 下钻与锁定（真实点击/键盘）：点多请求轮进下钻�
   assert.equal(hud.bars, 0, '下钻隐藏微柱');
 
   assert.ok(hud.hero === '—' || /^\d/.test(hud.hero), '下钻主值＝所选请求（无窗口的请求如实 —）');
-  assert.ok(hud.unit === '' || hud.unit === ' t/s', '有实测才有 t/s 单位');
-  assert.match(hud.time, /请求 3\/3/, '默认选中最新请求');
+  assert.equal(hud.unit, '本轮均速 t/s', 'V4.5：下钻主值是这一轮的整轮真值、口径写明「本轮均速」（不随所选请求变，也不冒充整个窗口）');
+  assert.match(hud.bodySub, /单次请求 3\/3 · —$/, '默认选中最新请求：所述请求的序号与速度在耗时区标题旁（无窗口的请求如实 —）');
   /* 点第二个请求锁定（坐标在联动稳定后重取） */
   await clickStable(b, '.zu-hud-chart');
   hud = await b.evaluate(READ_HUD);
@@ -580,10 +646,10 @@ test('V4.4 下钻与锁定（真实点击/键盘）：点多请求轮进下钻�
   assert.equal(hud.view, 'history', '锁定后是历史视图');
   assert.match(hud.label, /已锁定/, '标签「已锁定」');
   /* 方向键在下钻里移动选择：默认选中的最新请求没有速度、不画点，向右已在末尾；向左移到有速度的请求才算真的动了 */
-  const timeBefore = hud.time;
+  const timeBefore = hud.bodySub;
   await press(b, 'ArrowLeft');
   hud = await b.evaluate(READ_HUD);
-  assert.notEqual(hud.time, timeBefore, '方向键移动了选择');
+  assert.notEqual(hud.bodySub, timeBefore, '方向键移动了选择');
   assert.equal(hud.dots.filter(d => d.sel).length, 1, '移动后有且只有一个点被选中');
   /* Esc：先解锁 */
   await press(b, 'Escape');
@@ -595,7 +661,7 @@ test('V4.4 下钻与锁定（真实点击/键盘）：点多请求轮进下钻�
   hud = await b.evaluate(READ_HUD);
   assert.equal(hud.backHidden, true, 'Esc 退出下钻');
   assert.equal(hud.dots.length, 3, '主图三轮');
-  assert.equal(hud.bars >= 1, true, '微柱恢复');
+  assert.equal(hud.barEls, 3, '柱状图的柱恢复（V4.5：最近档默认柱状，不画请求量微柱）');
   /* 单请求轮锁定走键盘（End 到最新轮 + Enter；turn_mixed 1 次请求——单请求轮点击/回车＝锁定） */
   await b.evaluate(`document.querySelector('.zusage-tip-root .zu-hud-chart').focus(); true`);
   await press(b, 'End');
@@ -617,7 +683,7 @@ test('V4.4 混合模型（合成信封走真实通道）：模型行多身份、
   let hud = await b.evaluate(READ_HUD);
   assert.equal(hud.dots.length, 3);
   assert.ok(hud.prings >= 2, `混合轮画比例环（${hud.prings} 个环）`);
-  /* 模型行＝图上出现过的全部模型（2026-12-11 用户要求：各轮模型不同时圆点代表谁要看得出）。
+  /* V4.5 图例行（右栏，chips 是按钮）＝图上出现过的全部模型（2026-12-11 用户要求：各轮模型不同时圆点代表谁要看得出）。
    * 所选轮 mix3 只有 Alpha，但 mix1/mix2 带 Beta——旧行为只列所选轮，Beta 的圆点就对不上号。 */
   assert.deepEqual(hud.modelsLine.map(m => m.text), ['Alpha', 'Beta'], '模型行列全图出现过的模型（按身份键排序）');
   for (const m of hud.modelsLine) assert.ok(m.bg && m.bg !== 'rgba(0, 0, 0, 0)', `身份色非空（${m.bg}）——调色板资产必须在`);
@@ -627,7 +693,7 @@ test('V4.4 混合模型（合成信封走真实通道）：模型行多身份、
     .concat([...document.querySelectorAll('.zusage-tip-root .zu-hud-plot .zu-hud-pring circle')].map(e => getComputedStyle(e).stroke))`);
   for (const m of hud.modelsLine) assert.ok(dotColors.includes(m.bg), `模型行色 ${m.bg} 与圆点同源（圆点色：${dotColors.join(',')}）`);
   /* 色点与文字垂直居中（此前条目无样式，行内色点底边贴基线、看着偏下） */
-  const aligned = await b.evaluate(`[...document.querySelectorAll('.zusage-tip-root [data-zu-hud-f=modelsLine] .zu-hud-lg-i')].map(e => {
+  const aligned = await b.evaluate(`[...document.querySelectorAll('.zusage-tip-root [data-zu-hud-f=modelsLine] .zu-hud-chip')].map(e => {
     const c = e.getBoundingClientRect(), d = e.querySelector('.zu-hud-dot').getBoundingClientRect();
     return { display: getComputedStyle(e).display, off: Math.abs((d.top + d.height / 2) - (c.top + c.height / 2)), text: e.textContent.trim() }; })`);
   for (const a of aligned) assert.ok(a.display === 'inline-flex' || a.display === 'flex', `模型条目横向排列（${a.display}）`);
@@ -690,7 +756,7 @@ test('V4.4 空态与旧信封回退：无轮如实说；旧主进程信封（无
   assert.equal(bare.overflowX, false);
 });
 
-test('V4.4 固定与收起：固定按钮、外点收起、Esc 收起（无选择时走既有收起链）；固定态宽度 560（与未固定同宽）', { skip: fx.skipReason, timeout: 180000 }, async t => {
+test('V4.5 固定与收起：固定按钮、外点收起、Esc 收起（无选择时走既有收起链）；固定态与未固定同宽（880／视口 ≥1200 时 960）', { skip: fx.skipReason, timeout: 180000 }, async t => {
   const { b, frame, domain } = await setup(t);
   await load(b, { frame, hostTheme: true });
   const pt = await openHud(b);
@@ -698,7 +764,7 @@ test('V4.4 固定与收起：固定按钮、外点收起、Esc 收起（无选�
   await clickStable(b, '[data-zu-hud-act="pin"]');
   let hud = await b.evaluate(READ_HUD);
   assert.equal(hud.pinned, true, '固定');
-  assert.equal(hud.w, Math.min(560, hud.vw - 24), '固定态宽度 560（固定不再撑宽：未固定已是 560）');
+  assert.equal(hud.w, Math.min(hud.vw >= 1200 ? 960 : 880, hud.vw - 24), '固定态与未固定同宽（V4.5：固定只改关闭策略）');
   await clickStable(b, '[data-zu-hud-act="pin"]');   // 撑宽后按钮挪位，重取再点
   hud = await b.evaluate(READ_HUD);
   assert.equal(hud.pinned, false, '再点解除');
@@ -773,12 +839,14 @@ test('F01/F08 聚合档：触顶截断→样本均速/已统计/部分统计＋�
   assert.equal(fed, true, 'overview 回包已喂回');
   let hud = await b.evaluate(READ_HUD);
   assert.equal(hud.unit, '样本均速 t/s', '触顶截断：不把部分扫描冒充全窗口均速');
-  assert.equal(hud.sideL, '已统计请求');
+  assert.equal(hud.sideV, '', 'V4.5：请求数由统计行「请求数」格唯一承载，主值旁不再重复挂一份');
+  assert.ok(hud.stats.some(x => /请求数/.test(x)), '统计行请求数格在场');
   assert.ok(/部分统计/.test(hud.scope), '标题行作用域标签如实标注部分统计');
   const geo = await b.evaluate(`(() => { const h = document.querySelector('.zusage-tip-root .zu-perf-hud');
-    return { dots: h.querySelectorAll('.zu-hud-pt').length, bars: h.querySelectorAll('svg rect[data-zu-hud-bar]').length }; })()`);
+    return { dots: h.querySelectorAll('.zu-hud-pt').length, bars: h.querySelectorAll('svg rect[data-zu-hud-bar]').length, barEls: h.querySelectorAll('.zu-hud-bar').length }; })()`);
   assert.equal(geo.dots, 10, '10 个未读取桶不画速度点');
-  assert.equal(geo.bars, 10, '未读取桶不画伪造的零请求微柱');
+  assert.equal(geo.barEls, 10, '未读取桶不画伪造的零请求柱（V4.5：今天 10 个有请求的桶走柱状图，柱在 HTML 层）');
+  assert.equal(geo.bars, 0, '柱状图不画请求量微柱');
   /* F08：overview 拉掉（loading）后底部仍画最近完成轮——完成轮数据独立于图表 */
   await load(b, { frame, hostTheme: true });
   await openHud(b);
@@ -839,7 +907,7 @@ test('F11/F12/F10 Lens：同速不同 TTFT 必换内容（详情签名缓存）�
 
 /* 挨着折线才显示（2026-12-12 用户要求）：指针离折线上下超过约 16px 就不出气泡——气泡、竖准线、顶部大数字都回到最新一轮；
  * 回到线附近照常显示。点击与方向键不受影响，照旧按横坐标命中。 */
-test('挨着折线才显示：离线远不出气泡并回到最新一轮；回到线附近重现；点击仍按横坐标命中', { skip: fx.skipReason, timeout: 240000 }, async t => {
+test('V4.5 贴线门只管折线图：柱状图按横坐标命中整列（离线远也出气泡）；切到折线图后离线远不出气泡并回到最新一轮、回到线附近重现；点击仍按横坐标命中', { skip: fx.skipReason, timeout: 240000 }, async t => {
   const { b, frame, domain } = await setup(t);
   await load(b, { frame, narrow: true, paneStyle: { left: '640px', width: '440px' }, hostTheme: true });
   await openHud(b);
@@ -851,6 +919,18 @@ test('挨着折线才显示：离线远不出气泡并回到最新一轮；回�
       dots: [...plot.querySelectorAll('.zu-hud-pt')].map(e => ({ i: Number(e.getAttribute('data-zu-hud-i')), x: r.left + parseFloat(e.style.left) / 100 * r.width, y: r.top + parseFloat(e.style.top) / 100 * r.height })),
       hero: (h => h ? h.textContent : null)(document.querySelector('.zu-perf-hud [data-zu-hud-f=hero]')) }; })()`);
   const R = v => Math.round(v);
+  /* V4.5：最近档默认柱状图——按横坐标命中整列，离点远也出气泡 */
+  {
+    const gB = await state(2, 2), dB = gB.dots[0];
+    const far = dB.y - gB.plot.t > 40 ? { x: R(dB.x), y: R(gB.plot.t + 6) } : { x: R(dB.x), y: R(gB.plot.b - 6) };
+    await glide(b, await center(b, CELL), far); await delay(150);
+    const g = await state(far.x, far.y);
+    assert.equal(g.shown, true, '柱状图：离点远也出气泡（整列可悬停）'); assert.equal(g.sel, 0, '柱状图：命中那一列');
+    await park(b);
+  }
+  await openHud(b);
+  await clickStable(b, '[data-zu-hud-act="kind-trend"]');   // 真实点击切折线图
+  assert.equal(await b.evaluate(`document.querySelector('.zusage-tip-root .zu-perf-hud').getAttribute('data-zu-hud-kind')`), 'trend', '已切到折线图');
   const g0 = await state(2, 2);
   assert.ok(g0.dots.length >= 3, '夹具至少三个点 ' + JSON.stringify(g0.dots));
   const latest = g0.hero, H = g0.plot.b - g0.plot.t;
@@ -864,7 +944,7 @@ test('挨着折线才显示：离线远不出气泡并回到最新一轮；回�
     assert.equal(g.shown, false, '离线远：不出气泡 ' + JSON.stringify({ far, d }));
     assert.equal(g.selDot, g0.selDot, '离线远：选中态回到没悬停时 ' + JSON.stringify({ sel: g.sel, sel0: g0.sel }));
     assert.equal(g.sel, g0.sel, '离线远：命中回到没悬停时');
-    assert.equal(g.hero, latest, '离线远：顶部大数字回到最新一轮');
+    assert.equal(g.hero, latest, 'V4.5：主值恒为窗口均速，不随悬停变（命中回到没悬停时见上一条）');
     const below = far.y > d.y, off = below ? -12 : 12;   // 回到线的另一侧 12px（带内）；那一侧出绘图区就回到远落点这一侧
     const near = { x: R(d.x), y: R(d.y + (d.y + off >= g0.plot.t + 2 && d.y + off <= g0.plot.b - 2 ? off : -off)) };
     await glide(b, at, near); at = near; await delay(150);
@@ -897,9 +977,9 @@ test('挨着折线才显示：离线远不出气泡并回到最新一轮；回�
 });
 
 /* 气泡定位（真实指针）：首选所述点正上方。2026-12-11 用户反馈——点贴着窗口右缘时，旧候选评分把气泡放到点的
- * 左侧，压住左边的邻点没法选。两件事只有真实指针才验得了：气泡永不压在指针上（压住＝绘图区收不到 pointermove、
- * 悬停冻住）；指针从绘图区上移进气泡不断悬停、可点（v761 可停留可点击）。 */
-test('气泡定位（真实指针）：首选所述点正上方——点贴窗口右缘也横移不跳侧、邻点不被压；指针永不被气泡压住；上移进气泡不断悬停可点；窗口太矮退回候选评分', { skip: fx.skipReason, timeout: 240000 }, async t => {
+ * 左侧，压住左边的邻点没法选。V4.5 起气泡不拦指针（pointer-events:none）：指针移到气泡所在位置时其实还落在绘图区上，
+ * 悬停不断、点击照旧下钻／锁定；气泡按点定位，不再「让开指针」。只有真实指针才验得了命中测试与点击落点。 */
+test('V4.5 气泡定位（真实指针）：首选所述点正上方——点贴窗口右缘也横移不跳侧、邻点不被压；气泡不拦指针（进气泡不断悬停、点击照旧命中）；窗口太矮退回候选评分', { skip: fx.skipReason, timeout: 240000 }, async t => {
   const { b, frame, domain } = await setup(t);
   /* 单窗格挪到视口右侧：绘图区右端贴近窗口右缘——正是用户截图里的场景（气泡居中放必出界） */
   await load(b, { frame, narrow: true, paneStyle: { left: '640px', width: '440px' }, hostTheme: true });
@@ -911,20 +991,24 @@ test('气泡定位（真实指针）：首选所述点正上方——点贴窗�
     return { sel: c ? c.selIdx : -1, plot: { l: r.left, t: r.top, r: r.right, b: r.bottom },
       dots: [...plot.querySelectorAll('.zu-hud-pt')].map(e => ({ i: Number(e.getAttribute('data-zu-hud-i')), x: r.left + parseFloat(e.style.left) / 100 * r.width, y: r.top + parseFloat(e.style.top) / 100 * r.height })),
       shown: on, tail: on ? l.classList.contains('zu-hud-lens-tail') : false, lens: lr ? { l: lr.left, t: lr.top, r: lr.right, b: lr.bottom } : null,
-      dot: dr ? { x: dr.left + dr.width / 2, y: dr.top + dr.height / 2 } : null, free: !!under && plot.contains(under), vw: innerWidth, vh: innerHeight }; })()`);
+      dot: dr ? { x: dr.left + dr.width / 2, y: dr.top + dr.height / 2 } : null, free: !!under && plot.contains(under), vw: innerWidth, vh: innerHeight,
+      onLens: !!under && !!under.closest && !!under.closest('.zu-hud-lens') }; })()`);
   const g0 = await geom(2, 2);
   assert.ok(g0.dots.length >= 3, '夹具至少三个点 ' + JSON.stringify(g0.dots));
   assert.ok(g0.plot.r > g0.vw - 80, '前提：绘图区右端贴近窗口右缘（右缘 ' + g0.plot.r + '/' + g0.vw + '）');
   let at = await center(b, CELL);   // 从速度格出发：真实指针一路留在浮层里，浮层不收
+  /* 上方放得下（气泡底离点 10px、顶不出 8px 安全线）才要求摆在点上方；放不下按规则退回候选评分（仍完整入视口、横向罩着点） */
+  const roomAbove = g => g.dot.y - 10 - (g.lens.b - g.lens.t) >= 8;
   const shownAt = (g, i, tag) => {
     assert.equal(g.sel, i, tag + '：命中第 ' + i + ' 点 ' + JSON.stringify(g));
     assert.equal(g.shown, true, tag + '：气泡显示');
-    assert.ok(g.lens.b <= g.dot.y - 10 + 0.6, tag + '：气泡在点上方（不压所述点）');
+    if (roomAbove(g)) assert.ok(g.lens.b <= g.dot.y - 10 + 0.6, tag + '：气泡在点上方（不压所述点）');
+    else assert.ok(g.lens.t >= 7.5 && g.lens.b <= g.vh - 7.5 && g.lens.l >= 7.5 && g.lens.r <= g.vw - 7.5, tag + '：上方放不下：退回候选评分，气泡完整入视口 ' + JSON.stringify({ lens: g.lens, dot: g.dot }));
   };
   const check = (g, i, tg, tag) => {   // 横移换列之后：气泡按新点重摆
     shownAt(g, i, tag);
-    assert.equal(g.free, true, tag + '：气泡让开指针（压住又不跟手＝选不了别的点）');
-    assert.ok(g.lens.b <= Math.min(g.dot.y, tg.y) - 10 + 0.6, tag + '：气泡在点与指针里较高者的上方 ' + JSON.stringify({ lens: g.lens, dot: g.dot, ptr: tg, plot: g.plot, tail: g.tail }));
+    assert.equal(g.free, true, tag + '：气泡不拦指针（指针下的元素在绘图区里，压住又不跟手＝选不了别的点）');
+    if (roomAbove(g)) assert.ok(g.lens.b <= g.dot.y - 10 + 0.6, tag + '：气泡在所述点上方 ' + JSON.stringify({ lens: g.lens, dot: g.dot, ptr: tg, plot: g.plot }));
     assert.ok(g.lens.l <= g.dot.x && g.lens.r >= g.dot.x, tag + '：气泡横向罩着所述点');
     assert.ok(g.lens.l >= 7.5 && g.lens.t >= 7.5 && g.lens.r <= g.vw - 7.5 && g.lens.b <= g.vh - 7.5, tag + '：气泡完整入视口');
     const covered = g.dots.filter(d => d.i !== i && d.x > g.lens.l && d.x < g.lens.r && d.y > g.lens.t && d.y < g.lens.b).map(d => d.i);
@@ -952,10 +1036,10 @@ test('气泡定位（真实指针）：首选所述点正上方——点贴窗�
   /* 目标＝卡片内、气泡外、绘图区外（标题行那条高度）。气泡可能横向盖住大半张卡：气泡左缘离卡左缘够远就取气泡左侧，
      否则取气泡右侧（仍要在卡内）。落在卡片外面会把整个浮层收掉，那就不是在测气泡了。 */
   const out2 = await b.evaluate(`(() => { const tip = document.querySelector('.zusage-tip-root').getBoundingClientRect(); const lens = document.querySelector('body > .zu-hud-lens').getBoundingClientRect();
-    const ctl = document.querySelector('[data-zu-hud-f=ctlsTitle]').getBoundingClientRect(); const y = ctl.top + ctl.height / 2;
+    const ctl = document.querySelector('[data-zu-hud-f=title]').getBoundingClientRect(); const y = ctl.top + ctl.height / 2;   // 标题行＝卡面空白
     const x = (lens.left - tip.left >= 36) ? lens.left - 20 : Math.min(lens.right + 20, tip.right - 14);
     return { x: Math.round(x), y: Math.round(y) }; })()`);
-  /* 一步跳出气泡左缘（2026-12-14 起气泡不跟手换列，出气泡更容易；仍一步直达目标避免滑移路径扫过绘图区） */
+  /* 一步直达目标（避免滑移路径扫过绘图区的别的列） */
   await mouse(b, 'mouseMoved', { x: out2.x, y: lc.y }); await delay(120);
   await mouse(b, 'mouseMoved', { x: out2.x, y: out2.y }); await delay(320);
   g = await geom(out2.x, out2.y);
@@ -966,26 +1050,22 @@ test('气泡定位（真实指针）：首选所述点正上方——点贴窗�
   await glide(b, out2, back2); await delay(240);
   g = await geom(back2.x, back2.y);
   assert.equal(g.shown, true, '回到折线上：气泡重现');
-  /* 贴图顶：从图左侧（Y 轴刻度列）横进绘图区顶边 3px 处——气泡底边高过绘图区顶边，挂 10px 透明尾巴把两者接上；
-   * 指针一路上移穿尾巴进气泡，悬停不断，点气泡＝点当前所述点 */
+  /* 贴图顶：从图左侧（Y 轴刻度列）横进绘图区顶边 3px 处——气泡底边高过绘图区顶边，摆在图顶上方（不挂尾巴） */
   const top = { x: R(g0.dots[0].x), y: R(g0.plot.t + 3) }, side = { x: R(g0.plot.l - 14), y: top.y };
   await glide(b, at, side); at = side; await delay(200);
   await glide(b, at, top); at = top; await delay(200);
   g = await geom(top.x, top.y);
   check(g, 0, top, '贴图顶横入');
-  assert.equal(g.tail, true, '气泡底边高过绘图区顶边 → 挂透明尾巴 ' + JSON.stringify({ lens: g.lens, plot: g.plot }));
-  const into = { x: R((g.lens.l + g.lens.r) / 2), y: R((g.lens.t + g.lens.b) / 2) };
-  for (let k = 1; k <= 40; k++) { await mouse(b, 'mouseMoved', { x: top.x + (into.x - top.x) * k / 40, y: top.y + (into.y - top.y) * k / 40 }); await delay(25); }
-  await delay(150);
-  g = await geom(into.x, into.y);
-  assert.equal(g.shown, true, '指针移进气泡：悬停保持、气泡不收 ' + JSON.stringify(g));
-  assert.equal(g.sel, 0, '移进气泡后仍是刚才那个点');
-  await click(b, into);
+  assert.equal(g.tail, false, 'V4.5：气泡底边高过绘图区顶边也不挂尾巴（气泡不拦指针）' + JSON.stringify({ lens: g.lens, plot: g.plot }));
+  /* 点气泡所在位置＝点绘图区的当前所述点（气泡不拦指针）：点在绘图区顶边内 3px 的那一列 */
+  await click(b, { x: top.x, y: R(g0.plot.t + 3) });
   let hud = await b.evaluate(READ_HUD);
-  assert.equal(hud.backHidden, false, '点气泡＝点当前所述点（最旧轮 3 次请求 → 下钻）');
-  /* （不在这里按 Esc：点气泡不夺焦点，图表没聚焦时 Esc 走全局关浮层，是既有行为；下钻的 Esc 分层由上面的下钻用例验） */
-  /* 气泡上横移不再换点（2026-12-14 用户定：气泡下面的折线不跟着动）。斜着去够点仍从下方进气泡，
-   * 悬停保持；换点只由绘图区 pointermove 与键盘驱动。 */
+  assert.equal(hud.backHidden, false, '点所述点所在列（最旧轮 3 次请求 → 下钻）');
+  /* 点绘图区会让图表获得焦点（tabindex=0）——焦点在浮层里时鼠标离开不收（既有键盘可达设计）；下面要重开一局，先移走焦点 */
+  await b.evaluate(`(() => { const a = document.activeElement; if (a && a.blur) a.blur(); return true; })()`);
+  await delay(1300);   // 按压硬保活窗（tipLeaveAt：pointerdown 后 1.2s 内不触发离开）过去之后，指针离开才会收
+  /* （不在这里按 Esc：下钻的 Esc 分层由上面的下钻用例验） */
+  /* V4.5：气泡不拦指针——在气泡所在区域横移就是在绘图区上横移，命中跟着换列（2026-12-14 的「气泡上不换点」已被替代）。 */
   await park(b);
   await openHud(b);
   const g2 = await geom(2, 2);
@@ -994,38 +1074,42 @@ test('气泡定位（真实指针）：首选所述点正上方——点贴窗�
   await glide(b, at, { x: R(g2.dots[0].x), y: at.y }); at = { x: R(g2.dots[0].x), y: at.y }; await delay(200);
   g = await geom(at.x, at.y);
   shownAt(g, 0, '重开：贴图顶横入');
-  const onLens = { x: R((g.lens.l + g.lens.r) / 2), y: R((g.lens.t + g.lens.b) / 2) };
-  for (let k = 1; k <= 40; k++) { await mouse(b, 'mouseMoved', { x: at.x + (onLens.x - at.x) * k / 40, y: at.y + (onLens.y - at.y) * k / 40 }); await delay(25); }
-  await delay(150);
-  shownAt(await geom(onLens.x, onLens.y), 0, '压上气泡');
-  /* 键盘换点把气泡从静止指针下挪走：补发的 pointerleave 不收（600ms 内有键盘操作，v761 语义） */
+  /* 键盘换点把气泡挪走：指针静止处的悬停不受影响（气泡不拦指针，不再有合成 pointerleave 的问题） */
   await b.evaluate(`document.querySelector('.zusage-tip-root .zu-hud-chart').focus(); true`);
   await press(b, 'ArrowRight');
   await delay(240);
-  g = await geom(onLens.x, onLens.y);
-  assert.equal(g.shown, true, '键盘换点挪走气泡：静止指针处的合成 pointerleave 不收气泡 ' + JSON.stringify(g));
+  g = await geom(at.x, at.y);
+  assert.equal(g.shown, true, '键盘换点挪走气泡：气泡仍显示 ' + JSON.stringify(g));
   assert.equal(g.sel, 1, '方向键已换到请求 1');
-  /* 在气泡上横移到「点 0 的列」（分界线左侧、仍在气泡内）：命中不变（气泡上不换点）。
-   * 旧实现（气泡上跟手换点）会在这里换到点 0——本断言就是锁这个差异的。
-   * 基准用「当前气泡」的中心——ArrowRight 后气泡已挪到点 1 上方，旧中心可能已在气泡外。 */
-  const lensNow = { x: R((g.lens.l + g.lens.r) / 2), y: R((g.lens.t + g.lens.b) / 2) };
-  const bound = R((g2.dots[0].x + g2.dots[1].x) / 2), cross = { x: R(Math.max(g.lens.l + 8, bound - 12)), y: lensNow.y };
-  assert.ok(cross.x < bound, '前提：落点在 0/1 分界左侧（' + cross.x + ' < ' + bound + '），旧实现会换到点 0');
-  assert.ok(g.lens.l <= cross.x && cross.x <= g.lens.r, '前提：落点在气泡横向范围内（' + cross.x + ' ∈ [' + g.lens.l + ',' + g.lens.r + ']）');
-  await glide(b, lensNow, cross); await delay(200);
-  g = await geom(cross.x, cross.y);
-  assert.equal(g.sel, 1, '在气泡上横移到点 0 列：命中不变（不跟随指针换点）' + JSON.stringify({ sel: g.sel, shown: g.shown }));
+  /* 气泡与绘图区的重叠带里横移（最新点的气泡下半在绘图区内、横向盖住 1/2 列的分界）：气泡不拦指针，命中跟着换列
+   * （2026-12-14 的「气泡上不换点」已被替代——那时气泡截走指针事件，现在事件直接落到绘图区）。 */
+  const p2 = g2.dots[g2.dots.length - 1], p1 = g2.dots[g2.dots.length - 2], hi = { x: R(p2.x), y: R(g2.plot.t + 60) };
+  await glide(b, at, hi); await delay(200);
+  g = await geom(hi.x, hi.y);
+  assert.equal(g.sel, g2.dots.length - 1, '前提：命中最新点 ' + JSON.stringify(g));
+  const bandTop = Math.max(g.lens.t, g2.plot.t + 4), bandY = R(bandTop + Math.min(24, (g.lens.b - bandTop) / 2));
+  assert.ok(g.lens.t <= bandY && bandY <= g.lens.b && bandY > g2.plot.t && bandY < g2.plot.b, '前提：这个高度既在气泡纵向范围内、又在绘图区里 ' + JSON.stringify({ lens: g.lens, plot: g2.plot, bandY }));
+  const bound = R((p1.x + p2.x) / 2), c0 = { x: R(bound + 14), y: bandY }, c1 = { x: R(bound - 14), y: bandY };
+  assert.ok(g.lens.l <= c1.x && c0.x <= g.lens.r, '前提：两个落点都在气泡横向范围内 ' + JSON.stringify({ lens: g.lens, c0, c1 }));
+  await glide(b, hi, c0); await delay(200);
+  g = await geom(c0.x, c0.y);
+  assert.equal(g.onLens, false, '命中测试落不到气泡上 ' + JSON.stringify(g));
+  assert.equal(g.sel, g2.dots.length - 1, '气泡所在区域（分界线右侧）：命中最新点 ' + JSON.stringify({ sel: g.sel, shown: g.shown }));
   assert.equal(g.shown, true, '气泡仍显示');
-  await glide(b, cross, lensNow); await delay(200);
-  g = await geom(lensNow.x, lensNow.y);
-  assert.equal(g.sel, 1, '在气泡上横移回中心：命中仍不变');
-  /* 移出折线范围（从气泡上缘进卡面空白，不在绘图区也不在气泡上）：气泡收起（2026-12-11 用户要求） */
-  const out = { x: cross.x, y: R(g.lens.t - 24) };
-  await glide(b, cross, out); await delay(320);
+  await glide(b, c0, c1); await delay(200);
+  g = await geom(c1.x, c1.y);
+  assert.equal(g.sel, g2.dots.length - 2, '在气泡所在区域横移到左一列：命中跟着换列（指针落在绘图区上）' + JSON.stringify({ sel: g.sel, shown: g.shown }));
+  assert.equal(g.shown, true, '气泡仍显示');
+  await glide(b, c1, c0); await delay(200);
+  g = await geom(c0.x, c0.y);
+  assert.equal(g.sel, g2.dots.length - 1, '横移回分界线右侧：命中回到最新点');
+  /* 移出绘图区（进卡面空白的标题行）：气泡收起（2026-12-11 用户要求） */
+  const out = await b.evaluate(`(() => { const t = document.querySelector('[data-zu-hud-f=title]').getBoundingClientRect(); return { x: Math.round(t.right + 40), y: Math.round(t.top + t.height / 2) }; })()`);
+  await glide(b, c0, out); await delay(320);
   g = await geom(out.x, out.y);
-  assert.equal(g.shown, false, '移出折线范围（卡面空白）：气泡收起 ' + JSON.stringify({ at: out, lens: g.lens, sel: g.sel }));
-  /* 回到折线上：气泡照常重现 */
-  const back = { x: R(g.dots[1].x), y: R(g.dots[1].y) };   // 落在点上：离折线远的落点按新规则不出气泡
+  assert.equal(g.shown, false, '移出绘图区（卡面空白）：气泡收起 ' + JSON.stringify({ at: out, lens: g.lens, sel: g.sel }));
+  /* 回到点上：气泡照常重现 */
+  const back = { x: R(g.dots[1].x), y: R(g.dots[1].y) };
   await glide(b, out, back); await delay(240);
   g = await geom(back.x, back.y);
   assert.equal(g.shown, true, '回到折线上：气泡重现');
@@ -1047,7 +1131,7 @@ test('气泡定位（真实指针）：首选所述点正上方——点贴窗�
     g = await geom(tg.x, tg.y);
     assert.equal(g.sel, i, '矮窗口：命中'); assert.equal(g.shown, true, '矮窗口：气泡显示');
   }
-  assert.equal(g.free, true, '矮窗口：气泡没压在指针上 ' + JSON.stringify(g));
+  assert.equal(g.free, true, '矮窗口：气泡不拦指针 ' + JSON.stringify(g));
   assert.ok(g.lens.l >= 7.5 && g.lens.t >= 7.5 && g.lens.r <= g.vw - 7.5 && g.lens.b <= g.vh - 7.5, '矮窗口：气泡完整入视口 ' + JSON.stringify(g));
   const fitsAbove = Math.min(g.dot.y, at.y) - 10 - (g.lens.b - g.lens.t) >= 8;
   assert.equal(fitsAbove, false, '矮窗口前提：这个气泡在点上方放不下 ' + JSON.stringify(g));
@@ -1056,7 +1140,7 @@ test('气泡定位（真实指针）：首选所述点正上方——点贴窗�
 
 /* 没有速度数值的轮在图上完全不出现（2026-12-11 用户要求）：不画圆点、不出时间刻度、不画微柱、不接虚线，
  * 也不参与悬停（落到它那一列时取横向上最近的有数值的点）。数据层照旧保留——顶部仍如实讲最新一轮。 */
-test('趋势图：没有速度数值的轮不画圆点/时间刻度/微柱，不接虚线，悬停落到最近的有效点', { skip: fx.skipReason, timeout: 240000 }, async t => {
+test('折线图（V4.5 起手动切换）：没有速度数值的轮不画圆点/时间刻度/微柱，不接虚线，悬停落到最近的有效点', { skip: fx.skipReason, timeout: 240000 }, async t => {
   const { b, frame, domain } = await setup(t);
   /* 每个场景重开一局：回包之后 HUD 有一段缓存期，同一局里再改写的回包不会生效 */
   const fresh = async (nullIds, speeds) => {
@@ -1071,6 +1155,7 @@ test('趋势图：没有速度数值的轮不画圆点/时间刻度/微柱，不
         else if (speeds[i] != null) { tn.weighted_tps = speeds[i]; tn.min_tps = speeds[i]; tn.max_tps = speeds[i]; }
       });
     } : undefined);
+    await clickStable(b, '[data-zu-hud-act="kind-trend"]');   // V4.5：最近档默认柱状图，这里真实点击切折线图
     return b.evaluate(`(() => { const plot = document.querySelector('.zu-hud-chart .zu-hud-plot'); const svg = plot.querySelector('svg'); const c = plot.__zuHudChart;
       const gaps = svg.querySelectorAll('path[data-zu-hud-gap]').length;
       const cx = e => { const r = e.getBoundingClientRect(); return r.left + r.width / 2; };
@@ -1078,7 +1163,8 @@ test('趋势图：没有速度数值的轮不画圆点/时间刻度/微柱，不
         dotXs: [...plot.querySelectorAll('.zu-hud-pt')].map(cx),
         ticks: [...(plot.__zuHudAxXs ? plot.__zuHudAxXs.children : [])].map(e => e.textContent), tickXs: [...(plot.__zuHudAxXs ? plot.__zuHudAxXs.children : [])].map(cx),
         bars: svg.querySelectorAll('rect[data-zu-hud-bar]').length, gaps,
-        hero: document.querySelector('[data-zu-hud-f=hero]').textContent, prings: plot.querySelectorAll('.zu-hud-pring').length }; })()`);
+        hero: document.querySelector('[data-zu-hud-f=hero]').textContent, prings: plot.querySelectorAll('.zu-hud-pring').length,
+        kind: document.querySelector('.zusage-tip-root .zu-perf-hud').getAttribute('data-zu-hud-kind') }; })()`);
   };
   /* 留下来的每一枚刻度都要落在它自己那一轮的圆点正下方（刻度被拽到图的两边时，读到的时刻对不上点） */
   const ticksUnderDots = (g, tag) => {
@@ -1086,7 +1172,8 @@ test('趋势图：没有速度数值的轮不画圆点/时间刻度/微柱，不
     g.tickXs.forEach((x, k) => assert.ok(g.dotXs.some(dx => Math.abs(dx - x) <= 3), tag + '：第 ' + k + ' 枚刻度（' + g.ticks[k] + '，横向 ' + x.toFixed(1) + '）落在某个圆点正下方 ' + JSON.stringify(g.dotXs.map(v => v.toFixed(1)))));
   };
   let g = await fresh();   // 真实夹具：三轮都有速度
-  assert.deepEqual([g.n, g.dots.length, g.bars > 0, g.gaps], [3, 3, true, 0], '全部有数值：三点、有微柱、无虚线');
+  assert.equal(g.kind, 'trend', '前提：已切到折线图');
+  assert.deepEqual([g.n, g.dots.length, g.bars > 0, g.gaps], [3, 3, true, 0], '全部有数值：三点、有微柱（折线图保留请求量微柱）、无虚线');
   assert.equal(g.ticks.length, 3, '三个时间刻度');
   /* 最旧一轮（mix1，3 次请求）没有速度：图上只剩后两轮 */
   g = await fresh(['mix1']);
@@ -1113,7 +1200,7 @@ test('趋势图：没有速度数值的轮不画圆点/时间刻度/微柱，不
   assert.equal(sel.sel, 1, '停在那段线最左端：命中第 2 轮（最近的有效点）' + JSON.stringify(sel));
   assert.equal(sel.shown, true, '挨着有效点：气泡照出 ' + JSON.stringify(sel));
   assert.equal(sel.selDots, 1, '选中的是一个真实画出来的圆点');
-  assert.equal(sel.hero, '40.0', '主值是所选轮的速度');
+  assert.equal(sel.hero, '100.0', 'V4.5：主值恒为窗口均速 1900tok/19s（不随所选轮变；「主值是所选轮的速度」已被替代）');
   /* 方向键与鼠标同一口径：迈过没有速度的轮（图上什么都没画），不停在看不见的点上 */
   const selIdx = () => b.evaluate(`[...document.querySelectorAll('.zu-perf-hud .zu-hud-pt.zu-hud-pt-sel')].map(e => Number(e.getAttribute('data-zu-hud-i')))`);
   await b.evaluate(`document.querySelector('.zusage-tip-root .zu-hud-chart').focus(); true`);
@@ -1131,14 +1218,9 @@ test('趋势图：没有速度数值的轮不画圆点/时间刻度/微柱，不
   assert.ok(Math.abs(g.tickXs[1] - g.dotXs[1]) <= 3, '尾枚刻度在中间那轮的圆点下方，不在图的右缘（' + g.tickXs[1].toFixed(1) + ' vs 圆点 ' + g.dotXs[1].toFixed(1) + '）');
 });
 
-/* 可停留要能跨周期拍（2026-12-13 第一轮审查）：指针不动时周期帧重算，气泡不能跳走——跳走会随即被当成「移出折线
- * 范围」收起，「可停留」就只能停一个周期。2026-12-14 起气泡上移动的语义是「不换点、只让开」：真鼠标探进气泡的
- * 路径上，气泡被抬到指针上方 10px、指针落回绘图区，「指针停在气泡上」不再是稳定态（点贴图顶挂了透明尾巴、或键盘
- * 换点把气泡铺到静止指针下时，指针仍能停在气泡上——那是别的形态，不在这条用例里）。所以这里钉的是让开之后的静止：
- * 同一列内竖直探进气泡不换点、气泡让开不压指针；此后指针不动，连过三个周期拍气泡不跳不走；
- * 真鼠标走进卡面空白照旧收。600ms 守卫（只挡换点的键引出的合成离开、与换点无关的键不该武装）用真鼠标探入
- * 够不着，由 tests/overlay-hud-core.test.cjs 的守卫用例覆盖。 */
-test('气泡可停留跨周期拍：竖直探进气泡不换点、气泡让开不压指针；指针不动连过三个周期拍不跳不走；真鼠标走进卡面空白就收', { skip: fx.skipReason, timeout: 240000 }, async t => {
+/* V4.5 气泡不拦指针要能跨周期拍：指针停在气泡所在位置（其实落在绘图区上）时周期帧重算，气泡不能跳走——
+ * 跳走会改变指针下的绘图区位置；此后指针不动，连过三个周期拍气泡不跳不走、命中不变；真鼠标走进卡面空白照旧收。 */
+test('V4.5 气泡不拦指针跨周期拍：指针停在气泡所在位置不换点、气泡不动；连过三个周期拍不跳不走；真鼠标走进卡面空白就收', { skip: fx.skipReason, timeout: 240000 }, async t => {
   const { b, frame, domain } = await setup(t);
   await load(b, { frame, narrow: true, paneStyle: { left: '640px', width: '440px' }, hostTheme: true });
   await openHud(b);
@@ -1146,7 +1228,7 @@ test('气泡可停留跨周期拍：竖直探进气泡不换点、气泡让开�
   const look = (px, py) => b.evaluate(`(() => { const l = document.querySelector('body > .zu-hud-lens'); const on = !!l && !l.hidden; const r = on ? l.getBoundingClientRect() : null;
     const under = document.elementFromPoint(${px}, ${py});
     return { shown: on, lens: r ? { l: r.left, t: r.top, r: r.right, b: r.bottom } : null, onLens: !!(under && under.closest && under.closest('.zu-hud-lens')),
-      onPlot: !!(under && under.closest && under.closest('.zu-hud-plot')),
+      onPlot: !!(under && under.closest && under.closest('.zu-hud-plot')), pe: on ? getComputedStyle(l).pointerEvents : null,
       hero: document.querySelector('.zu-perf-hud [data-zu-hud-f=hero]').textContent,
       sel: document.querySelector('.zu-hud-chart .zu-hud-plot').__zuHudChart.selIdx }; })()`);
   const latest = (await look(2, 2)).hero;
@@ -1156,21 +1238,16 @@ test('气泡可停留跨周期拍：竖直探进气泡不换点、气泡让开�
   let g = await look(dot.x, dot.y);
   assert.equal(g.sel, 1, '前提：停在中间那个点上');
   assert.equal(g.shown, true, '前提：气泡已出');
+  assert.equal(g.pe, 'none', '前提：气泡声明 pointer-events:none（不拦指针）');
   assert.ok(g.lens.l <= dot.x && g.lens.r >= dot.x, '前提：气泡横向罩着所述点，竖直上移不用跨列 ' + JSON.stringify({ dot, lens: g.lens }));
-  /* 夹具的几何前提：下面的「让开 10px」只在气泡底边落在绘图区内、且上方放得下一个气泡时成立——点贴图顶时
-   * 气泡挂透明尾巴、被钳住不动；上方放不下会改走候选评分。那两种形态下让开量不是 10px，本用例测不了。 */
-  const plotTop = await b.evaluate(`document.querySelector('.zu-hud-chart .zu-hud-plot').getBoundingClientRect().top`);
-  assert.ok(g.lens.b >= plotTop + 0.6, '夹具几何前提：气泡底边在绘图区内，没挂透明尾巴 ' + JSON.stringify({ lens: g.lens, plotTop }));
-  assert.ok(g.lens.t - 14 >= 8, '夹具几何前提：让开 14px 之后气泡顶端还在视口安全边距内 ' + JSON.stringify({ lens: g.lens }));
-  /* 从点竖直上移、探进气泡底边内 4px：横坐标不动，不跨列；气泡上的 pointermove 让气泡抬到指针上方，指针落回绘图区。
-   * 旧写法斜着滑向气泡中心，会先横着跨进下一列。 */
+  /* 从点竖直上移、探进气泡底边内 4px：横坐标不动、不跨列。气泡不拦指针：指针下的元素是绘图区，悬停保持、命中不变、气泡不让位。 */
   const probe = { x: dot.x, y: Math.round(g.lens.b) - 4 };
-  await mouse(b, 'mouseMoved', probe); await delay(260);   // 让开之后的 300ms 内不重锚，等它过去
+  await mouse(b, 'mouseMoved', probe); await delay(260);
   g = await look(probe.x, probe.y);
   assert.equal(g.shown, true, '探进气泡后气泡还显示 ' + JSON.stringify(g));
-  assert.equal(g.sel, 1, '气泡上移动不换点');
-  assert.equal(g.onPlot, true, '气泡让开：指针落回绘图区，没被气泡压住 ' + JSON.stringify(g));
-  assert.ok(g.lens.b <= probe.y - 10 + 0.6, '气泡底边抬到指针上方 10px ' + JSON.stringify({ lens: g.lens, probe }));
+  assert.equal(g.sel, 1, '同一列内上移：不换点');
+  assert.equal(g.onLens, false, '命中测试落不到气泡上（pointer-events:none）');
+  assert.equal(g.onPlot, true, '指针下的元素在绘图区里 ' + JSON.stringify(g));
   const resting = g.lens;
   for (let k = 0; k < 3; k++) {   // 三个周期帧
     await b.evaluate(`window.__zusageUpdate(${JSON.stringify(frame)})`);
@@ -1180,21 +1257,20 @@ test('气泡可停留跨周期拍：竖直探进气泡不换点、气泡让开�
     assert.equal(g.sel, 1, '第 ' + (k + 1) + ' 帧：仍在讲悬停的那一轮');
     assert.ok(Math.abs(g.lens.l - resting.l) < 0.6 && Math.abs(g.lens.t - resting.t) < 0.6 && Math.abs(g.lens.b - resting.b) < 0.6,
       '第 ' + (k + 1) + ' 帧：气泡没跳走 ' + JSON.stringify({ now: g.lens, was: resting }));
-    assert.equal(g.onPlot, true, '第 ' + (k + 1) + ' 帧：气泡没回来压住指针');
-    assert.equal(g.hero, '100.0', '第 ' + (k + 1) + ' 帧：顶部大数字仍是悬停的那一轮');
+    assert.equal(g.onPlot, true, '第 ' + (k + 1) + ' 帧：指针仍落在绘图区上');
+    assert.equal(g.hero, latest, '第 ' + (k + 1) + ' 帧：主值恒为窗口均速（不随悬停变）');
   }
-  /* 真鼠标一步走进卡面空白（卡片内、气泡外、绘图区外）：气泡收起。一步直达，滑移路径会扫过绘图区。 */
-  const out = await b.evaluate(`(() => { const tip = document.querySelector('.zusage-tip-root').getBoundingClientRect(); const lens = document.querySelector('body > .zu-hud-lens').getBoundingClientRect();
-    const ctl = document.querySelector('[data-zu-hud-f=ctlsTitle]').getBoundingClientRect(); const y = ctl.top + ctl.height / 2;
-    const x = (lens.left - tip.left >= 36) ? lens.left - 20 : Math.min(lens.right + 20, tip.right - 14);   // 卡片内、气泡外
-    return { x: Math.round(x), y: Math.round(y) }; })()`);
+  /* 真鼠标一步走进卡面空白（卡片内、绘图区外的标题行）：气泡收起。一步直达，滑移路径会扫过绘图区。 */
+  const out = await b.evaluate(`(() => { const tip = document.querySelector('.zusage-tip-root').getBoundingClientRect();
+    const ctl = document.querySelector('[data-zu-hud-f=title]').getBoundingClientRect(); const y = ctl.top + ctl.height / 2;   // 标题行＝卡面空白
+    return { x: Math.round(tip.left + 40), y: Math.round(y) }; })()`);
   await mouse(b, 'mouseMoved', out); await delay(300);
   g = await look(out.x, out.y);
-  assert.equal(g.onLens, false, '前提：指针已不在气泡上');
-  assert.equal(g.onPlot, false, '前提：指针已不在绘图区');
-  assert.equal(g.shown, false, '从气泡旁边走进卡面空白：气泡收起 ' + JSON.stringify(g));
+  assert.equal(g.onLens, false, '前提：指针不在气泡上');
+  assert.equal(g.onPlot, false, '前提：指针不在绘图区');
+  assert.equal(g.shown, false, '走进卡面空白：气泡收起 ' + JSON.stringify(g));
   assert.equal(await b.evaluate(HUD_SHOWN), true, '浮层本身还开着');
-  assert.equal(g.hero, latest, '顶部大数字回到最新一轮');
+  assert.equal(g.hero, latest, '主值不变');
   assert.equal(g.sel, 2, '命中回到最新一轮');
 });
 
@@ -1267,4 +1343,653 @@ test('汇总气泡：头部全格式时间、模型行、桶内细分迷你图�
   await delay(260);
   const head = await b.evaluate(`(() => { const l = document.querySelector('body > .zu-hud-lens'); return l && !l.hidden ? l.querySelector('.zu-hud-lens-h').textContent : ''; })()`);
   assert.match(head, FULL, '单次请求气泡头部是全格式 ' + JSON.stringify(head));
+});
+
+/* ====================== V4.5 双栏（真实链路 · models 夹具）======================
+ * 夹具 tests/helpers/perf_fixture.py 的 models:<N>[:x] 变体：N 个模型、12 个完成轮、数值确定性、时刻相对当前钟点
+ * （最近轮在今天、其余在昨天及更早）——今天／7 天／30 天都读得到。统计帧＝真实 zusage.py json；
+ * 请求级明细与汇总＝真实 perf recent／perf overview → 真实 domain-performance.cjs → 回执喂回页面（与上面同一套链）。 */
+const MSID = 'sess_models';
+/* 手算期望：均速＝Σ输出×1000÷Σ生成毫秒（无速度者置底）、再按请求数、再按身份键；占比＝请求数÷总请求 */
+const rankSorted = ms => { const total = ms.reduce((a, e) => a + e.requests, 0);
+  const dupName = {}; ms.forEach(e => { const n = e.model_id || '模型未知'; dupName[n] = (dupName[n] || 0) + 1; });   // 同名不同供应商：行与图例 chip 在模型名后带供应商尾部
+  return ms.map(e => ({ key: (e.provider_id || '') + '\x1f' + (e.model_id || ''), name: dupName[e.model_id || '模型未知'] > 1 && e.provider_id ? (e.model_id || '模型未知') + ' · ' + (e.provider_id.length > 16 ? '…' + e.provider_id.slice(-14) : e.provider_id) : (e.model_id || '模型未知'), requests: e.requests, share: e.requests / total * 100, tps: e.gen_ms > 0 ? e.output_tokens * 1000 / e.gen_ms : null }))
+    .sort((x, y) => ((y.tps == null ? -1 : y.tps) - (x.tps == null ? -1 : x.tps)) || y.requests - x.requests || (x.key < y.key ? -1 : x.key > y.key ? 1 : 0)); };
+/* 点榜上第 idx 行：先把它滚进榜单视野（只滚榜单，两栏与页面不动），再真实点击 */
+async function clickRow(b, idx) {
+  await b.evaluate(`(() => { const l = document.querySelector('[data-zu-hud-f=rankList]'); const e = l.querySelector('.zu-hud-rank-row[data-zu-hud-rk="${idx}"]'); if (e) { const lr = l.getBoundingClientRect(), er = e.getBoundingClientRect(); l.scrollTop += er.top - lr.top - (lr.height - er.height) / 2; } return true; })()`);
+  await delay(80);
+  await clickStable(b, `.zu-hud-rank-row[data-zu-hud-rk="${idx}"]`);
+}
+const RANK_GEO = `(() => { const h = document.querySelector('.zu-perf-hud'); const a = h.querySelector('.zu-hud-aside').getBoundingClientRect(), r = h.querySelector('.zu-hud-art').getBoundingClientRect();
+  const l = h.querySelector('[data-zu-hud-f=rankList]'); const lr = l.getBoundingClientRect(); const last = l.querySelector('[data-zu-hud-last="1"]'); const rr = last && last.getBoundingClientRect();
+  return { aTop: a.top, aBot: a.bottom, rTop: r.top, rBot: r.bottom, scrolls: l.scrollHeight > l.clientHeight + 1, overflowY: getComputedStyle(l).overflowY,
+    pageX: document.documentElement.scrollWidth - document.documentElement.clientWidth, listTop: lr.top, listBot: lr.bottom, lastTop: rr && rr.top, lastBot: rr && rr.bottom }; })()`;
+
+test('V4.5 双栏结构（真实链路·models 夹具）：1/2/10/20/50 个模型同视口同高（总高差 ≤1 CSS px）、两栏顶底对齐、只有榜单滚动、无横向溢出；排行与主值＝真实 perf recent 的分子分母手算；深浅色与 125/150% 缩放同高', { skip: fx.skipReason, timeout: 900000 }, async t => {
+  const heights = {};
+  for (const n of [1, 2, 10, 20, 50]) {
+    const { b, frame, domain } = await setup(t, `models:${n}`, MSID);
+    await load(b, { frame, sid: MSID, hostTheme: true });
+    await openHud(b);
+    const { reply } = await roundTrip(b, domain);
+    let hud = await b.evaluate(READ_HUD);
+    const ms = reply.perf.data.model_stats, want = rankSorted(ms);
+    assert.equal(ms.length, n, `${n} 模型：信封范围级 model_stats 恰好 ${n} 组`);
+    assert.equal(hud.rankRows.length, n, `${n} 模型：左栏 ${n} 行`);
+    hud.rankRows.forEach((r, i) => {
+      assert.equal(r.name, want[i].name, `${n} 模型：第 ${i + 1} 行身份`);
+      assert.equal(r.v, want[i].tps == null ? '—' : want[i].tps.toFixed(1), `${n} 模型：第 ${i + 1} 行均速＝Σ输出×1000÷Σ生成毫秒（未舍入值排序、显示才留一位）`);
+      assert.equal(r.share, want[i].share.toFixed(1) + '%', `${n} 模型：第 ${i + 1} 行占比＝请求数÷总观察请求`);
+    });
+    const out = ms.reduce((a, e) => a + e.output_tokens, 0), gen = ms.reduce((a, e) => a + e.gen_ms, 0);
+    assert.equal(hud.hero, (out * 1000 / gen).toFixed(1), `${n} 模型：主值＝窗口均速（手算）`);
+    assert.equal(hud.unit, '窗口均速 t/s'); assert.equal(hud.kind, 'bars'); assert.equal(hud.ct, `最近 ${reply.perf.data.turns.length} 轮`);
+    assert.equal(hud.stats[3].replace('请求数', ''), String(ms.reduce((a, e) => a + e.requests, 0)), `${n} 模型：统计行请求数`);
+    assert.equal(hud.stats[4], `模型数${n}`);
+    const geo = await b.evaluate(RANK_GEO);
+    assert.ok(Math.abs(geo.aTop - geo.rTop) <= 1 && Math.abs(geo.aBot - geo.rBot) <= 1, `${n} 模型：两栏顶底对齐 ${JSON.stringify(geo)}`);
+    assert.equal(geo.overflowY, 'auto', `${n} 模型：只有榜单可滚动`);
+    assert.equal(geo.pageX, 0, `${n} 模型：页面无横向滚动`); assert.equal(hud.overflowX, false);
+    assert.equal(geo.scrolls, n >= 10, `${n} 模型：榜单是否出现滚动条`);
+    heights[n] = hud.tipH;
+    assert.equal(hud.w, 960, `${n} 模型：视口 1200 下宽 960`);
+    /* 指针走廊：浮层与速度格之间留 8px（浮层高含自己的内边距与边框——少算这一圈会压进速度格顶部） */
+    assert.ok(Math.abs(hud.anchorTop - 8 - hud.bottom) <= 1 || Math.abs(hud.top - 8 - hud.anchorBottom) <= 1,
+      `${n} 模型：浮层与速度格之间正好 8px 走廊（tip ${hud.top}–${hud.bottom}，速度格 ${hud.anchorTop}–${hud.anchorBottom}）`);
+    assert.ok(hud.top >= 8 && hud.bottom <= 892, `${n} 模型：浮层整体在视口安全边距内`);
+    await shot(b, `v45-dual-${n}models-light`);
+    if (n === 20) {   // 滚动只改榜单 scrollTop：两栏与页面都不动
+      const before = await b.evaluate(RANK_GEO);
+      await b.evaluate(`(() => { const l = document.querySelector('[data-zu-hud-f=rankList]'); l.scrollTop = 200; return true; })()`);
+      hud = await b.evaluate(READ_HUD);
+      const after = await b.evaluate(RANK_GEO);
+      assert.ok(hud.listScroll > 0, '榜单已滚动');
+      assert.ok(Math.abs(before.aTop - after.aTop) < 0.6 && Math.abs(before.rBot - after.rBot) < 0.6 && before.listTop === after.listTop, '滚动不改两栏几何');
+      assert.equal(hud.tipH, heights[20], '滚动不改总高');
+      await shot(b, 'v45-dual-20models-scrolled');
+    }
+    await park(b);
+  }
+  assert.ok(Math.max(...Object.values(heights)) - Math.min(...Object.values(heights)) <= 1, `同视口同状态 1→50 个模型总高差 ≤1px：${JSON.stringify(heights)}`);
+  /* 深色与 125/150% 缩放：布局尺寸按 CSS px 不变 */
+  for (const [theme, dsf] of [['dark', 1], ['light', 1.25], ['light', 1.5]]) {
+    const { b, frame, domain } = await setup(t, 'models:10', MSID);
+    await load(b, { frame, sid: MSID, hostTheme: true, theme, dsf });
+    await openHud(b);
+    await roundTrip(b, domain);
+    const hud = await b.evaluate(READ_HUD);
+    assert.equal(hud.tipH, heights[10], `${theme}/${dsf}：缩放与主题不改 CSS 布局高`);
+    assert.equal(hud.inView, true, `${theme}/${dsf}：完整入视口`); assert.equal(hud.overflowX, false);
+    await shot(b, `v45-dual-10models-${theme}-dsf${Math.round(dsf * 100)}`);
+    await park(b);
+  }
+});
+
+/* 右栏图例行与行内可读性探针：chips 是否截断、折并项、按钮组高度（图种／粒度按钮组的类名若撞上底部进度条会被裁成 8px 高）、
+   右栏脚与 X 轴刻度、统计行说明、底部耗时行 */
+const LEGEND_READ = `(() => {
+  const h = document.querySelector('.zu-perf-hud'), row = h.querySelector('[data-zu-hud-f=modelsLine]');
+  const over = e => e.scrollWidth > e.clientWidth + 1;
+  const chips = [...row.querySelectorAll('.zu-hud-chip[data-zu-hud-key]')].map(e => { const s = e.querySelector('span'); return { name: s.textContent, full: (e.getAttribute('title') || '').split(' / ').pop(), pressed: e.getAttribute('aria-pressed'),
+    clipped: over(e) || over(s), tag: e.tagName, act: e.getAttribute('data-zu-hud-act'), w: Math.round(e.getBoundingClientRect().width) }; });
+  const clear = row.querySelector('.zu-hud-chip-clear');
+  const more = row.querySelector('.zu-hud-chip-more');
+  const segs = [...h.querySelectorAll('.zu-hud-segc .zu-hud-btn')].map(e => ({ text: e.textContent.trim(), h: Math.round(e.getBoundingClientRect().height), clipped: e.scrollHeight > e.clientHeight + 1 }));
+  const xh = h.querySelector('.zu-hud-ax-x-holder'), cap = h.querySelector('[data-zu-hud-f=cap]'), cap2 = h.querySelector('[data-zu-hud-f=cap2]'), tt = h.querySelector('.zu-hud-tt');
+  return { shown: !row.hidden, text: row.textContent.replace(/\\s+/g, ' ').trim(), chips, clear: clear ? clear.textContent.trim() : '', more: more ? more.textContent.trim() : '', moreTag: more ? more.tagName : '', segs,
+    footTop: h.querySelector('.zu-hud-art-foot').getBoundingClientRect().top, xBottom: xh ? xh.getBoundingClientRect().bottom : 0,
+    asOf: (h.querySelector('[data-zu-hud-f=asOf]') || {}).textContent || '', asOfShown: !!(h.querySelector('[data-zu-hud-f=asOf]') && !h.querySelector('[data-zu-hud-f=asOf]').hidden),
+    cap2: (h.querySelector('[data-zu-hud-f=cap2]') || {}).textContent || '',
+    capClipped: over(cap), cap2Clipped: over(cap2), ttClipped: over(tt), barW: Math.round(h.querySelector('.zu-hud-timerow-bar').getBoundingClientRect().width),
+    w: Math.round(h.getBoundingClientRect().width), tipCW: h.closest('.tip') ? h.closest('.tip').clientWidth : 0 };
+})()`;
+/* 身份色一致性：右栏图例 chip 的色点 vs 左栏同一个模型的行的色点（按身份键对应） */
+const COLOR_PAIRS = `(() => { const h = document.querySelector('.zu-perf-hud'); return [...h.querySelectorAll('[data-zu-hud-f=modelsLine] .zu-hud-chip[data-zu-hud-key]')].map(c => {
+  const k = c.getAttribute('data-zu-hud-key'), r = h.querySelector('.zu-hud-rank-row[data-zu-hud-key="' + k + '"]');
+  return { chip: (c.querySelector('.zu-hud-dot') || {}).style ? c.querySelector('.zu-hud-dot').style.backgroundColor : '', row: r ? r.querySelector('.zu-hud-dot').style.backgroundColor : null }; }); })()`;
+
+test('V4.5 右栏图例行（真实链路·models 夹具）：最多 3 枚 chips 且显示完整模型名、其余折成不可点的「其他 N 个」；聚合档无筛选＝「全部模型 · 加权均速」；筛选态只列所选＋恢复全部；图种／粒度按钮组、统计行说明、底部耗时行在 880 与 960 宽下都不被裁切', { skip: fx.skipReason, timeout: 900000 }, async t => {
+  for (const [width, n] of [[1200, 10], [1100, 10], [1200, 20], [1200, 50], [1100, 50], [1200, 1], [1200, 2]]) {
+    const { b, frame, domain } = await setup(t, `models:${n}`, MSID);
+    await load(b, { frame, sid: MSID, hostTheme: true, width });
+    await openHud(b);
+    await roundTrip(b, domain);
+    const lg = await b.evaluate(LEGEND_READ), tag = `${n} 模型／宽 ${lg.w}`;
+    assert.equal(lg.shown, true, `${tag}：图例行在场`);
+    assert.ok(lg.chips.length >= 1 && lg.chips.length <= 3, `${tag}：图例 1–3 枚 chips，实际 ${lg.chips.length}`);
+    for (const ch of lg.chips) {
+      assert.equal(ch.tag, 'BUTTON', `${tag}：chip 是按钮`); assert.equal(ch.act, 'pick');
+      assert.equal(ch.name, ch.full, `${tag}：chip 显示完整模型名`);
+      assert.equal(ch.clipped, false, `${tag}：chip「${ch.name}」没被裁成省略号`);
+    }
+    const moreN = lg.more ? Number((lg.more.match(/\d+/) || [0])[0]) : 0;
+    assert.equal(lg.chips.length + moreN, n, `${tag}：chips＋「其他 N 个」＝模型总数（${lg.text}）`);
+    if (moreN) assert.equal(lg.moreTag, 'SPAN', `${tag}：「其他 N 个」不可点`);
+    else assert.equal(lg.more, '', `${tag}：没有折并项`);
+    assert.equal(lg.segs.length, 5, `${tag}：图种 3 枚＋粒度 2 枚按钮`);
+    for (const s of lg.segs) {
+      assert.ok(s.h >= 20, `${tag}：按钮「${s.text}」高度正常（${s.h}px；类名撞上底部进度条会裁成 8px）`);
+      assert.equal(s.clipped, false, `${tag}：按钮「${s.text}」文字没被裁`);
+    }
+    assert.ok(lg.footTop >= lg.xBottom - 0.5, `${tag}：右栏脚（窗口均速／时间跨度）不压 X 轴刻度`);
+    assert.equal(lg.capClipped, false, `${tag}：档位说明没被截断`); assert.equal(lg.cap2, '', `${tag}：会话均速已删（V4.5 验收反馈）`);
+    assert.equal(lg.ttClipped, false, `${tag}：底部耗时标题没被截断`); assert.ok(lg.barW >= 140, `${tag}：耗时进度条至少 140px（实际 ${lg.barW}）`);
+    assert.equal(lg.w, lg.tipCW - 26, `${tag}：内容宽吃满浮层（旧 .tbody 的滚动条槽已关）`);
+    for (const pr of await b.evaluate(COLOR_PAIRS)) { assert.ok(pr.row, `${tag}：图例的模型在左栏排行里有行`); assert.equal(pr.chip, pr.row, `${tag}：同一个模型在左栏排行和右栏图例是同一种身份色`); }
+    await shot(b, `v45-legend-${n}models-w${lg.w}`);
+    await park(b);
+  }
+  /* 聚合档与筛选态 */
+  const { b, frame, domain } = await setup(t, 'models:10', MSID);
+  await load(b, { frame, sid: MSID, hostTheme: true });
+  await openHud(b);
+  await roundTrip(b, domain);
+  /* 桶柱颜色探针：每根柱的行内背景色（身份色）与去重个数 */
+  const barColors = () => b.evaluate(`(() => { const bg = [...document.querySelectorAll('.zu-perf-hud .zu-hud-bar')].map(e => e.style.background);
+    return { n: bg.length, colored: bg.filter(c => c && c !== 'currentColor').length, distinct: [...new Set(bg)] }; })()`);
+  await clickStable(b, '[data-zu-hud-act="range-7d"]');
+  await roundTripOverview(b, domain);
+  assert.equal(await settle(b, domain), true, '7 天档数据到位');
+  let lg = await b.evaluate(LEGEND_READ);
+  assert.equal(lg.chips.length, 0, '聚合档无筛选：没有 chips'); assert.equal(lg.more, '');
+  assert.match(lg.text, /全部模型 · 加权均速/, '聚合档无筛选：整行一句');
+  assert.equal(lg.capClipped, false, '聚合档：档位说明没被截断（放不下换行，不省略）');
+  assert.match(lg.asOf, /^\d{4}-\d{2}-\d{2} \d{2}:/, '聚合档：截至时间在右栏脚（V4.5 验收反馈：柱状图右下角）'); assert.equal(lg.asOfShown, true);
+  {   // V4.5 验收反馈（12-18 用户：聚合档柱子怎么都是灰色）：桶柱按该桶请求最多的模型着身份色，不再整片灰
+    await clickStable(b, '[data-zu-hud-act="kind-bars"]');   // 7 天默认折线：先切到柱状再验柱色
+    await delay(250);
+    const bc = await barColors();
+    assert.equal(bc.colored, bc.n, `聚合档无筛选：每根柱都有身份色（${bc.colored}/${bc.n}）`);
+    assert.ok(bc.distinct.length >= 2, `models 夹具 7 天各桶主模型不同：不止一种颜色（${JSON.stringify(bc.distinct)}）`);
+    const dots = await b.evaluate(`[...document.querySelectorAll('.zu-perf-hud .zu-hud-pt')].map(e => e.style.background)`);
+    assert.ok(dots.length && dots.every(c => c && c !== 'currentColor'), '桶顶的点同口径着身份色');
+  }
+  await shot(b, 'v45-legend-7d-all-models');
+  /* 聚合档筛选：点左栏第 1 行 → 图例只列它＋恢复全部；图回到身份色 */
+  await clickRow(b, 0);
+  lg = await b.evaluate(LEGEND_READ);
+  let hud = await b.evaluate(READ_HUD);
+  assert.equal(hud.filtered, '1', '聚合档：点行筛选');
+  assert.equal(lg.chips.length, 1, '聚合档筛选态：图例只列所选'); assert.equal(lg.clear, '恢复全部 ×', '聚合档筛选态：末尾有「恢复全部 ×」');
+  { const bc = await barColors();
+    assert.equal(bc.distinct.length, 1, '聚合档筛选态：所有柱都是所选模型一种身份色');
+    const dotBg = await b.evaluate(`(document.querySelector('.zu-perf-hud .zu-hud-pt') || {}).style ? document.querySelector('.zu-perf-hud .zu-hud-pt').style.background : ''`);
+    assert.equal(dotBg, bc.distinct[0], '点的色与柱一致'); }
+  await shot(b, 'v45-legend-7d-filtered');
+  await clickStable(b, '[data-zu-hud-f=modelsLine] [data-zu-hud-act=clear-filter]');
+  hud = await b.evaluate(READ_HUD);
+  assert.equal(hud.filtered, '0', '点图例里的「恢复全部」：筛选已清');
+  { const bc = await barColors(); assert.ok(bc.colored === bc.n && bc.distinct.length >= 2, `恢复后柱回到各自主模型身份色（${bc.colored}/${bc.n}，${bc.distinct.length} 色）`); }
+  /* 回最近档：筛选态图例 */
+  await clickStable(b, '[data-zu-hud-act="range-recent"]');
+  await delay(250);
+  await clickRow(b, 2);
+  lg = await b.evaluate(LEGEND_READ);
+  hud = await b.evaluate(READ_HUD);
+  assert.equal(hud.filtered, '1', '前提：已筛选第 3 行');
+  assert.deepEqual(lg.chips.map(c => c.name), [hud.rankRows[2].name], '筛选态：图例只列所选的那个模型');
+  assert.equal(lg.chips[0].pressed, 'true'); assert.equal(lg.more, '', '筛选态：不出折并项');
+  assert.equal(lg.clear, '恢复全部 ×', '筛选态：图例末尾有「恢复全部 ×」');
+  await shot(b, 'v45-legend-filtered');
+  await clickStable(b, '[data-zu-hud-f=modelsLine] [data-zu-hud-act=clear-filter]');
+  hud = await b.evaluate(READ_HUD);
+  assert.equal(hud.filtered, '0', '点图例里的「恢复全部」：筛选已清');
+  lg = await b.evaluate(LEGEND_READ);
+  assert.equal(lg.chips.length + (lg.more ? Number(lg.more.match(/\d+/)[0]) : 0), 10, '恢复后 chips＋其他＝10'); assert.equal(lg.clear, '', '恢复后没有「恢复全部」');
+  await park(b);
+});
+
+test('V4.5 排行交互（真实点击／键盘，models:20:x）：点行筛选只看它（图与统计行跟着变）、再点恢复；按占比排序；中文输入法合成搜索；Esc 先清查询再收浮层；定位只滚左栏；悬停图柱不发请求、图表根节点不变', { skip: fx.skipReason, timeout: 600000 }, async t => {
+  const { b, frame, domain } = await setup(t, 'models:20:x', MSID);
+  await load(b, { frame, sid: MSID, hostTheme: true });
+  await openHud(b);
+  const { reply } = await roundTrip(b, domain);
+  const want = rankSorted(reply.perf.data.model_stats);
+  let hud = await b.evaluate(READ_HUD);
+  const all = hud.rankRows.length;
+  assert.ok(all > 20, `前提：排行有 ${all} 行（20 个模型＋同名双供应商＋未知＋中文名）`);
+  assert.equal(hud.rankRows.find(r => r.name === 'Model-02').v, '—', '有请求无速度的模型：均速「—」、仍计占比并置底');
+  assert.ok(/其他|模型未知/.test(hud.rankRows[all - 1].name) || hud.rankRows.some(r => r.name === '模型未知'), '未知身份归「模型未知」行');
+  await b.evaluate(`document.querySelector('.zu-hud-chart .zu-hud-plot').__probeMark = 1; true`);
+  const sent0 = await perfRequests(b);
+  /* 点第一行（最快模型）＝筛选：图只剩它在的那几格、主值与统计行改讲它 */
+  await clickStable(b, '.zu-hud-rank-row[data-zu-hud-rk="0"]');
+  hud = await b.evaluate(READ_HUD);
+  const top = want[0];
+  assert.equal(hud.filtered, '1', '筛选态');
+  assert.equal(hud.rankRows[0].sel, 'true', '所选行 aria-pressed');
+  assert.equal(hud.unit, '模型均速 t/s'); assert.equal(hud.hero, top.tps.toFixed(1), '主值＝该模型在范围内的 Σ÷Σ');
+  assert.ok(/模型数1$/.test(hud.stats[4]), '统计行模型数＝1');
+  assert.ok(hud.dots.length < 12, `筛选后只画该模型有样本的格（${hud.dots.length} 点）`);
+  {   // 选中行身份色浅底（预览 .item.on + --c 的效果；12-18 用户反馈）
+    const sel = await b.evaluate(`(() => { const e = document.querySelector('.zu-hud-rank-row[aria-pressed="true"]'); return e ? { tint: e.style.getPropertyValue('--zu-rk-tint') || '', bg: getComputedStyle(e).backgroundColor, dot: e.querySelector('.zu-hud-dot').style.backgroundColor } : null; })()`);
+    assert.ok(sel, '有选中行');
+    assert.match(sel.tint, /color-mix/, `选中行带身份色 tint 变量（${sel.tint}）`);
+    assert.ok(sel.bg !== 'rgba(0, 0, 0, 0)' && !/\b(250, 250, 250|54, 57, 64)\b/.test(sel.bg), `选中行背景已染色（${sel.bg}）`);
+  }
+  assert.equal(await b.evaluate(`(() => { const c = document.querySelector('.zu-hud-chart .zu-hud-plot').__zuHudChart; return c.pts.filter(p => p.y != null).length; })()`), hud.dots.length, '有速度的格数＝点数');
+
+  await shot(b, 'v45-filter-model-light');
+  await clickStable(b, '.zu-hud-rank-row[data-zu-hud-rk="0"]');
+  hud = await b.evaluate(READ_HUD);
+  assert.equal(hud.filtered, '0', '再点同一行：恢复全部');
+  assert.equal(hud.unit, '窗口均速 t/s');
+  /* 按占比排序：主列换成占比（降序），次列换成均速 */
+  await clickStable(b, '[data-zu-hud-act="sort-share"]');
+  hud = await b.evaluate(READ_HUD);
+  const mains = hud.rankRows.map(r => parseFloat(r.main));
+  assert.ok(mains.every((v, i) => i === 0 || mains[i - 1] >= v - 1e-9), '占比降序 ' + mains.join(','));
+  assert.equal(hud.rankRows[0].main, Math.max(...mains).toFixed(1) + '%');
+  assert.ok(hud.rankRows.every(r => /^\d/.test(r.alt) || r.alt === '—'), '次列是均速');
+  await clickStable(b, '[data-zu-hud-act="sort-speed"]');
+  hud = await b.evaluate(READ_HUD);
+  assert.equal(hud.rankRows[0].name, top.name, '切回均速排序');
+  /* 中文输入法：合成中不应用（榜单不变），compositionend 才应用 */
+  await b.call('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await b.evaluate(`(() => { const i = document.querySelector('.zu-hud-search'); i.focus(); return document.activeElement === i; })()`);
+  await b.call('Input.imeSetComposition', { text: '认知', selectionStart: 2, selectionEnd: 2 });
+  await delay(250);
+  hud = await b.evaluate(READ_HUD);
+  assert.equal(hud.rankRows.length, all, '合成中：榜单不应用查询');
+  await b.call('Input.insertText', { text: '认知' });
+  await delay(250);
+  hud = await b.evaluate(READ_HUD);
+  assert.equal(hud.rankRows.length, 1, '合成结束（commit）：按中文过滤');
+  assert.match(hud.rankRows[0].name, /星火-认知模型/);
+  assert.equal(hud.ct, `最近 ${reply.perf.data.turns.length} 轮`, '搜索只过滤榜单：不改图表');
+  await shot(b, 'v45-search-ime-light');
+  await press(b, 'Escape');
+  hud = await b.evaluate(READ_HUD);
+  assert.equal(hud.rankRows.length, all, 'Esc 先清查询');
+  assert.equal(await b.evaluate(HUD_SHOWN), true, '清查询不收浮层');
+  /* 定位：按占比排序（「最近使用」的模型请求数少、排在榜单下部，得滚动才看得到），滚回顶部后点定位按钮——只滚左栏 */
+  await clickStable(b, '[data-zu-hud-act="sort-share"]');
+  await b.evaluate(`(() => { const l = document.querySelector('[data-zu-hud-f=rankList]'); l.scrollTop = 0; return true; })()`);
+  const geo0 = await b.evaluate(RANK_GEO);
+  assert.ok(geo0.scrolls && (geo0.lastTop < geo0.listTop || geo0.lastBot > geo0.listBot), '前提：按占比排序时「最近使用」那一行在视野外 ' + JSON.stringify(geo0));
+  const page0 = await b.evaluate(`({ y: scrollY, h: document.querySelector('.zu-perf-hud').getBoundingClientRect().height })`);
+  await clickStable(b, '[data-zu-hud-f="locate"]');
+  hud = await b.evaluate(READ_HUD);
+  const geo1 = await b.evaluate(RANK_GEO);
+  const page1 = await b.evaluate(`({ y: scrollY })`);
+  assert.ok(hud.listScroll > 0, '定位滚动了左栏榜单');
+  assert.ok(geo1.lastTop >= geo1.listTop - 1 && geo1.lastBot <= geo1.listBot + 1, '「最近使用」那一行滚进视野 ' + JSON.stringify(geo1));
+  assert.ok(Math.abs(geo0.aTop - geo1.aTop) < 0.6 && Math.abs(geo0.rBot - geo1.rBot) < 0.6, '两栏不动');
+  assert.equal(page0.y, page1.y, '页面不滚'); assert.ok(Math.abs(hud.rootH - page0.h) <= 1, `总高不变（${page0.h} → ${hud.rootH}）`);
+  assert.match(hud.rankLast, /最近使用/, '左栏底部标注「最近使用」（不从最后完成的请求推断「当前模型」）');
+  /* 悬停图柱：不发请求、不重建图表根节点 */
+  const at = await center(b, '.zu-hud-chart');
+  await glide(b, at, { x: at.x - 80, y: at.y }); await delay(250);
+  hud = await b.evaluate(READ_HUD);
+  assert.equal(await perfRequests(b), sent0, '悬停不发请求');
+  assert.equal(await b.evaluate(`document.querySelector('.zu-hud-chart .zu-hud-plot').__probeMark`), 1, '图表根节点没被替换');
+  assert.equal(hud.lensShown, true, '柱状图按横坐标命中整列：气泡显示');
+});
+
+test('V4.5 比较（真实点击，models:10:x）：初选 2 个、选第 3 个、第 4 个被拒并提示、再点移出、Esc 退出比较；比较线按同格对齐', { skip: fx.skipReason, timeout: 300000 }, async t => {
+  const { b, frame, domain } = await setup(t, 'models:10:x', MSID);
+  await load(b, { frame, sid: MSID, hostTheme: true });
+  await openHud(b);
+  await roundTrip(b, domain);
+  const cmp = () => b.evaluate(`(() => { const h = document.querySelector('.zu-perf-hud'); return { pressed: h.querySelector('[data-zu-hud-f="kind-compare"]').getAttribute('aria-pressed'), txt: h.querySelector('[data-zu-hud-f="cmpBtn"]').textContent,
+    checked: h.querySelectorAll('.zu-hud-rank-row[aria-pressed="true"]').length, chips: [...h.querySelectorAll('[data-zu-hud-f=modelsLine] .zu-hud-chip')].map(e => e.textContent.trim()), last: h.querySelector('[data-zu-hud-f="rankLast"]').textContent, kind: h.getAttribute('data-zu-hud-kind') }; })()`);
+  let c = await cmp();
+  assert.equal(c.pressed, 'false', '前提：未开比较');
+  await clickStable(b, '[data-zu-hud-f="kind-compare"]');
+  c = await cmp();
+  assert.equal(c.kind, 'compare', '比较模式'); assert.equal(c.checked, 2, '初选两个：最近使用＋请求最多'); assert.equal(c.txt, '2/3 ✓');
+  assert.equal(c.chips.length, 2, '比较图例只列集合');
+  /* 选第三个：点一个不在集合里的行（比较模式下行首是勾选框） */
+  const third = await b.evaluate(`[...document.querySelectorAll('.zu-hud-rank-row')].findIndex(e => e.getAttribute('aria-pressed') !== 'true')`);
+  await clickRow(b, third);
+  c = await cmp();
+  assert.equal(c.checked, 3, '第三个加入'); assert.equal(c.txt, '3/3 ✓');
+  const fourth = await b.evaluate(`[...document.querySelectorAll('.zu-hud-rank-row')].findIndex(e => e.getAttribute('aria-pressed') !== 'true')`);
+  await clickRow(b, fourth);
+  c = await cmp();
+  assert.equal(c.checked, 3, '第四个不加'); assert.match(c.last, /最多 3 个/, '提示「最多 3 个，请先取消一个」');
+  await clickRow(b, third);
+  c = await cmp();
+  assert.equal(c.checked, 2, '再点已在集合里的：移出');
+  await shot(b, 'v45-compare-light');
+  await b.evaluate(`document.querySelector('.zusage-tip-root .zu-hud-chart').focus(); true`);
+  await press(b, 'Escape');
+  c = await cmp();
+  assert.notEqual(c.kind, 'compare', 'Esc 退出比较'); assert.equal(await b.evaluate(HUD_SHOWN), true, '浮层不收');
+});
+
+test('V4.5 范围切换与筛选（真实点击，models:10:x）：仍在本范围的筛选保留；不在的清掉并提示；今天／7 天／30 天的排行＝真实 perf overview 手算', { skip: fx.skipReason, timeout: 600000 }, async t => {
+  const { b, frame, domain } = await setup(t, 'models:10:x', MSID);
+  await load(b, { frame, sid: MSID, hostTheme: true });
+  await openHud(b);
+  await roundTrip(b, domain);
+  const clickTab = async name => { await click(b, await center(b, `[data-zu-hud-act="range-${name}"]`)); };
+  /* 先在最近档筛一个「只在昨天及更早出现」的模型（Model-05：第 6 个历史轮） */
+  const idx = await b.evaluate(`[...document.querySelectorAll('.zu-hud-rank-row')].findIndex(e => (e.querySelector('.zu-hud-rk-name') || {}).textContent === 'Model-05')`);
+  assert.ok(idx >= 0, '前提：Model-05 在最近档排行里');
+  await clickRow(b, idx);
+  let hud = await b.evaluate(READ_HUD);
+  assert.equal(hud.filtered, '1', '点行筛选（最近档）');
+  await clickTab('7d');
+  await roundTripOverview(b, domain);
+  hud = await b.evaluate(READ_HUD);
+  assert.equal(hud.filtered, '1', '7 天档里仍有它：筛选保留'); assert.equal(hud.unit, '模型均速 t/s'); assert.equal(hud.ct, '7 天 · 日均速度');
+  await clickTab('today');
+  await roundTripOverview(b, domain);
+  hud = await b.evaluate(READ_HUD);
+  assert.equal(hud.filtered, '0', '今天档里没有它：筛选清掉');
+  assert.match(hud.rankLast, /筛选的模型不在这一档/, '并提示一次');
+  assert.equal(hud.ct, '今天 · 小时均速'); assert.equal(hud.kind, 'bars', '今天有请求的桶不多：按密度选柱状');
+  /* 30 天档排行与主值＝真实 overview 的范围级 model_stats 手算 */
+  await clickTab('30d');
+  const kept = {};
+  assert.equal(await roundTripOverview(b, domain, null, kept), true);
+  const ov = await b.evaluate(`(() => { const h = document.querySelector('.zu-perf-hud'); return { rows: [...h.querySelectorAll('.zu-hud-rank-row')].map(e => ({ name: e.querySelector('.zu-hud-rk-name').textContent, v: e.querySelector('b').textContent, share: e.querySelector('.zu-hud-share').textContent })),
+    hero: h.querySelector('[data-zu-hud-f=hero]').textContent, unit: h.querySelector('[data-zu-hud-f=unit]').textContent, kind: h.getAttribute('data-zu-hud-kind'), ct: h.querySelector('[data-zu-hud-f=ct]').textContent, range: h.querySelector('[data-zu-hud-f=rangeText]').textContent }; })()`);
+  const ms = kept.reply && kept.reply.perf && kept.reply.perf.data ? kept.reply.perf.data.model_stats : null;
+  assert.ok(Array.isArray(ms), '拿到真实 overview 回包');
+  const want = rankSorted(ms), out = ms.reduce((a, e) => a + e.output_tokens, 0), gen = ms.reduce((a, e) => a + e.gen_ms, 0);
+  ov.rows.forEach((r, i) => { assert.equal(r.name, want[i].name); assert.equal(r.v, want[i].tps == null ? '—' : want[i].tps.toFixed(1)); assert.equal(r.share, want[i].share.toFixed(1) + '%'); });
+  assert.equal(ov.hero, (out * 1000 / gen).toFixed(1), '30 天主值＝窗口均速（手算）'); assert.equal(ov.unit, '窗口均速 t/s');
+  assert.equal(ov.kind, 'trend', '30 天默认折线'); assert.equal(ov.ct, '30 天 · 日均速度');
+  assert.match(ov.range, / – /, '时间跨度来自数据');
+  /* 深色 30 天（验收截图）：数据到位后先截默认折线，再进比较截对比 */
+  await load(b, { frame, sid: MSID, hostTheme: true, theme: 'dark' });
+  await openHud(b); await roundTrip(b, domain);
+  await clickTab('30d');
+  await roundTripOverview(b, domain);   // 帧泵每帧清请求队列：切档那一拍的汇总请求要立刻接住喂回
+  assert.equal(await settle(b, domain), true, '30 天档数据到位');
+  hud = await b.evaluate(READ_HUD);
+  assert.equal(hud.ct, '30 天 · 日均速度', '深色下同一份投影'); assert.match(hud.modelsLine.map(x => x.text).join('|'), /全部模型/, '聚合档图例整行一句');
+  await shot(b, 'v45-30d-dark');
+  await clickStable(b, '[data-zu-hud-f="kind-compare"]');
+  await roundTripOverview(b, domain);
+  assert.equal(await settle(b, domain), true, '比较模式数据到位');
+  hud = await b.evaluate(READ_HUD);
+  assert.equal(hud.kind, 'compare', '30 天档可进比较'); assert.equal(hud.unit, '比较均速 t/s', '比较模式主值口径');
+  await shot(b, 'v45-compare-30d-dark');
+});
+
+test('V4.5 最近档请求粒度门：逐次明细完整才可切「请求」（默认夹具 3 轮全完整）；models 夹具 12 轮只有最近 5 轮带预览 → 开关置灰并说明', { skip: fx.skipReason, timeout: 300000 }, async t => {
+  {
+    const { b, frame, domain } = await setup(t);
+    await load(b, { frame, hostTheme: true });
+    await openHud(b); await roundTrip(b, domain);
+    const g0 = await b.evaluate(`(() => { const e = document.querySelector('[data-zu-hud-f="gran-request"]'); return { hidden: e.parentNode.hidden, disabled: e.disabled, pressed: e.getAttribute('aria-pressed') }; })()`);
+    assert.equal(g0.hidden, false, '最近档出粒度开关'); assert.equal(g0.disabled, false, '明细完整：可用');
+    await clickStable(b, '[data-zu-hud-f="gran-request"]');
+    const hud = await b.evaluate(READ_HUD);
+    assert.equal(hud.ct, '最近 6 次请求', '切到每点一请求（3＋2＋1 次请求）');
+    assert.equal(await b.evaluate(`document.querySelector('.zu-hud-chart .zu-hud-plot').__zuHudChart.n`), 6);
+    assert.equal(hud.stats[0].replace('最新请求', ''), '100.0', '辅助格按请求粒度标注');
+    await clickStable(b, '[data-zu-hud-f="gran-turn"]');
+    assert.equal((await b.evaluate(READ_HUD)).ct, '最近 3 轮', '切回轮次');
+  }
+  {
+    const { b, frame, domain } = await setup(t, 'models:10', MSID);
+    await load(b, { frame, sid: MSID, hostTheme: true });
+    await openHud(b); await roundTrip(b, domain);
+    const g1 = await b.evaluate(`(() => { const e = document.querySelector('[data-zu-hud-f="gran-request"]'); return { disabled: e.disabled, title: e.getAttribute('title') }; })()`);
+    assert.equal(g1.disabled, true, '更早的轮预览已截断：开关置灰'); assert.match(g1.title, /逐次明细只对最近的轮完整/, '并说明原因');
+    await clickStable(b, '[data-zu-hud-f="gran-request"]');
+    assert.equal((await b.evaluate(READ_HUD)).ct, '最近 12 轮', '点了不动：仍是每点一轮');
+  }
+});
+
+/* V4.5 验收反馈（12-17 真机截图）：今天档小时柱的数值标签曾被放到柱身里（灰字印在灰柱上没法读）。
+ * 大柱现在是标签障碍：放不下的标签宁可藏匿；喂与真机同形的 14 桶数据，逐矩形核对。 */
+const TODAY_LABEL_READ = `(() => {
+  const plot = document.querySelector('.zu-hud-chart .zu-hud-plot'), pr = plot.getBoundingClientRect();
+  const rectOf = e => { const r = e.getBoundingClientRect(); return { x: r.left - pr.left, y: r.top - pr.top, w: r.width, h: r.height }; };
+  const labs = [...plot.querySelectorAll('.zu-hud-dl')].map(e => Object.assign({ t: e.textContent, i: e.getAttribute('data-zu-hud-i') }, rectOf(e)));
+  const bars = [...plot.querySelectorAll('.zu-hud-bar')].map(e => Object.assign({ i: e.getAttribute('data-zu-hud-i') }, rectOf(e)));
+  const hit = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  const ll = [];
+  for (let i = 0; i < labs.length; i++) for (let j = i + 1; j < labs.length; j++) if (hit(labs[i], labs[j])) ll.push([labs[i].t, labs[j].t]);
+  const onBar = labs.filter(l => bars.some(bar => hit(l, bar))).map(l => l.t + '@bar' + l.i);
+  const ownBar = bars.find(b => b.i === String(labs.i));
+  return { plotW: Math.round(pr.width), n: labs.length, texts: labs.map(l => l.t), labelLabel: ll, onBar,
+    dots: plot.querySelectorAll('.zu-hud-pt').length, bars: bars.length };
+})()`;
+
+test('V4.5 今天档柱状数值标签：不画进任何柱身、互不叠字（放不下宁可选藏）；喂真机同形的 14 桶小时数据逐矩形核对', { skip: fx.skipReason, timeout: 300000 }, async t => {
+  const { b, frame, domain } = await setup(t);
+  await load(b, { frame, hostTheme: true });
+  await openHud(b);
+  await roundTrip(b, domain);
+  await clickStable(b, '[data-zu-hud-act="range-today"]');
+  const vals = [122.6, 142.4, null, 133.3, 147.4, 133.0, 69.3, 72.7, 53.3, 63.2, 50.4, 57.7, 63.2, 51.3];   // 10:00 起；null＝内核对无请求桶给 null
+  await roundTripOverview(b, domain, reply => {
+    const tz = -new Date().getTimezoneOffset() * 60000;
+    const day0 = (Date.now() + tz) - ((Date.now() + tz) % 86400000) - tz;
+    const buckets = [];
+    for (let i = 0; i < 24; i++) {
+      const v = vals[i] || 0, req = v ? 100 + i : 0;
+      buckets.push({ from_ms: day0 + i * 3600000, until_ms: day0 + (i + 1) * 3600000, requests: req, eligible: v ? req : 0,
+        output_tokens: v ? req * 500 : 0, gen_ms: v ? Math.round(req * 500 / v * 1000) : 0, weighted_tps: v || null, cov: 'complete',
+        models: v ? [{ provider_id: 'p', model_id: i % 2 ? 'GLM-5.4' : 'GLM-5.3-FlashX', n: req }] : [] });
+    }
+    reply.perf.data = { bucket: 'hour', tz_offset_min: tz / 60000, aggregates_only: true, revision: 'probe', scope_effective: 'project', days: 1,
+      buckets, model_stats: [
+        { provider_id: 'p', model_id: 'GLM-5.3-FlashX', requests: 700, eligible: 700, output_tokens: 350000, gen_ms: 2440000 },
+        { provider_id: 'p', model_id: 'GLM-5.4', requests: 700, eligible: 700, output_tokens: 350000, gen_ms: 6800000 }], last_model: { provider_id: 'p', model_id: 'GLM-5.4' } };
+    reply.perf.coverage = { eligible: 1400, total: 1400, truncated: false, from_ms: day0 + 10 * 3600000, to_ms: Date.now() };
+  });
+  const d = await b.evaluate(TODAY_LABEL_READ);
+  assert.ok(d.bars >= 13, `前提：14 根有请求的柱（实际 ${d.bars}；23:00 是进行中的小时，回包落到下一小时时会少一根）`);
+  assert.equal(d.dots, 13, '点＝有请求的 13 个桶（无请求桶没有伪造的点）');
+  assert.deepEqual(d.texts.filter(t => t === '0.0'), [], '无请求桶不出「0.0」标签');
+  assert.ok(d.n >= 9, `有请求的桶大多有标签（${d.n}/14）`);
+  assert.deepEqual(d.onBar, [], `没有标签画进柱身（12-17 实测 72.7@bar7 等；${JSON.stringify(d.onBar)}）`);
+  assert.deepEqual(d.labelLabel, [], `标签互不叠字（${JSON.stringify(d.labelLabel)}）`);
+  await shot(b, 'v45-today-labels-clear');
+  await park(b);
+});
+
+test('V4.5 定位与降级（真实链路）：低高度 420 进低高度档（不脱屏、洞察可见、内容区保底）；可用宽 740 收起占比列；390 窄屏宽 366、左栏变排行覆盖页可进可退、Esc 先关覆盖页', { skip: fx.skipReason, timeout: 600000 }, async t => {
+  {   // 低高度
+    const { b, frame, domain } = await setup(t, 'models:10', MSID);
+    await load(b, { frame, sid: MSID, hostTheme: true });
+    await b.call('Emulation.setDeviceMetricsOverride', { width: 1200, height: 420, deviceScaleFactor: 1, mobile: false });
+    await b.evaluate(`document.getElementById('pane-a').style.top = '282px'; true`);   // 夹具窗格写死 top:500px，矮窗口里挪回视口底部
+    await delay(300);
+    await openHud(b); await roundTrip(b, domain);
+    const hud = await b.evaluate(READ_HUD);
+    assert.equal(hud.low, '1', '低高度档');
+    assert.ok(hud.tipTop >= 8 && hud.tipTop + hud.tipH <= 412, `浮层在视口安全边距内（top ${hud.tipTop}，高 ${hud.tipH}）`);
+    assert.ok(hud.splitH >= 200 && hud.splitH <= 330, `内容区保底（${hud.splitH}px）`);
+    assert.equal(hud.insightHidden, false, '洞察入口可见');
+    assert.equal(hud.inView, true); assert.equal(hud.overflowX, false);
+    assert.equal(hud.w, 960);
+    const lowGeo = await b.evaluate(`(() => { const t = document.querySelector('.zusage-tip-root'), h = t.querySelector('.zu-perf-hud'), tb = h.parentElement, r = t.getBoundingClientRect(), lg = h.querySelector('.zu-hud-legend-seg');
+      return { tbOverflow: getComputedStyle(tb).overflowY, tbMax: getComputedStyle(tb).maxHeight, timerowBottom: h.querySelector('.zu-hud-timerow').getBoundingClientRect().bottom,
+        legendBottom: lg ? lg.getBoundingClientRect().bottom : 0, footBottom: h.querySelector('.zu-hud-art-foot').getBoundingClientRect().bottom, tipBottom: r.bottom,
+        cells: [...h.querySelectorAll('.zu-hud-stat')].filter(e => !e.hidden && getComputedStyle(e).display !== 'none').map(e => { const b = e.querySelector('b'); return { v: b.textContent, clipped: b.scrollWidth > b.clientWidth + 1 }; }) }; })()`);
+    assert.equal(lowGeo.tbOverflow, 'visible', '包着 HUD 的旧 .tbody 不再自己滚（此前 60vh 一到就在里头滚，底部耗时行被藏掉）');
+    assert.ok(lowGeo.timerowBottom <= lowGeo.tipBottom + 0.5 && lowGeo.legendBottom <= lowGeo.tipBottom + 0.5 && lowGeo.footBottom <= lowGeo.tipBottom + 0.5,
+      `低高度档：右栏脚、底部耗时行、阶段图例都没被裁掉（${JSON.stringify(lowGeo)}）`);
+    assert.equal(lowGeo.cells.length, 2, '低高度档只留前两个辅助格');
+    for (const cl of lowGeo.cells) assert.equal(cl.clipped, false, `低高度档辅助格「${cl.v}」没被省略`);
+    await shot(b, 'v45-low-420');
+    await park(b);
+  }
+  {   // 可用宽 740：占比列收起、左栏 37%
+    const { b, frame, domain } = await setup(t, 'models:10', MSID);
+    await load(b, { frame, sid: MSID, hostTheme: true, width: 740 });
+    await openHud(b); await roundTrip(b, domain);
+    const hud = await b.evaluate(READ_HUD);
+    assert.equal(hud.w, 716);
+    const cols = await b.evaluate(`(() => { const h = document.querySelector('.zu-perf-hud'); const sp = h.querySelector('[data-zu-hud-f=split]').getBoundingClientRect(); return { share: getComputedStyle(h.querySelector('.zu-hud-share')).display, aside: h.querySelector('.zu-hud-aside').getBoundingClientRect().width, split: sp.width, stats: [...h.querySelectorAll('.zu-hud-stat')].filter(e => getComputedStyle(e).display !== 'none').length }; })()`);
+    assert.equal(cols.share, 'none', '占比列收起'); assert.ok(cols.aside / cols.split > 0.365 && cols.aside / cols.split < 0.375, `左栏 37%（${cols.aside}/${cols.split}）`); assert.equal(cols.stats, 3, '后两个辅助格收起（主值格不计）');
+    assert.equal(hud.overflowX, false);
+    await shot(b, 'v45-width-740');
+    await park(b);
+  }
+  {   // 窄屏 390
+    const { b, frame, domain } = await setup(t, 'models:10', MSID);
+    await load(b, { frame, sid: MSID, hostTheme: true, width: 390, narrow: true });
+    await openHud(b); await roundTrip(b, domain);
+    let hud = await b.evaluate(READ_HUD);
+    assert.equal(hud.w, 366, '宽＝视口 − 24');
+    assert.equal(hud.rankOpen, '0', '窄屏：左栏默认收起');
+    assert.equal(await b.evaluate(`getComputedStyle(document.querySelector('.zu-perf-hud .zu-hud-aside')).display`), 'none', '左栏不占位');
+    assert.equal(hud.overflowX, false); assert.equal(hud.inView, true);
+    const nar = await b.evaluate(`(() => { const h = document.querySelector('.zu-perf-hud'); const t = h.querySelector('[data-zu-hud-f=title]').getBoundingClientRect();
+      return { titleH: Math.round(t.height), topH: Math.round(h.querySelector('.zu-hud-top').getBoundingClientRect().height),
+        cells: [...h.querySelectorAll('.zu-hud-stat')].filter(e => !e.hidden && getComputedStyle(e).display !== 'none').map(e => { const b = e.querySelector('b'); return { v: b.textContent, clipped: b.scrollWidth > b.clientWidth + 1 }; }) }; })()`);
+    assert.ok(nar.titleH < 30, `窄屏标题不竖排（高 ${nar.titleH}px）`);
+    for (const cl of nar.cells) assert.equal(cl.clipped, false, `窄屏辅助格「${cl.v}」没被省略`);
+    await shot(b, 'v45-narrow-390');
+    const h0 = hud.tipH;
+    await clickStable(b, '[data-zu-hud-f="rankOpenBtn"]');
+    hud = await b.evaluate(READ_HUD);
+    assert.equal(hud.rankOpen, '1', '点「排行」：覆盖页打开');
+    assert.equal(await b.evaluate(`getComputedStyle(document.querySelector('.zu-perf-hud .zu-hud-aside')).display`), 'flex', '左栏覆盖在同一高度的内容区上');
+    assert.equal(hud.tipH, h0, '打开排行不改总高');
+    await shot(b, 'v45-narrow-390-rank-open');
+    await b.evaluate(`document.querySelector('.zu-hud-search').focus(); true`);
+    await press(b, 'Escape');
+    hud = await b.evaluate(READ_HUD);
+    assert.equal(hud.rankOpen, '0', 'Esc 先关排行覆盖页'); assert.equal(await b.evaluate(HUD_SHOWN), true, '浮层不收');
+    await park(b);
+  }
+});
+
+test('V4.5 汇总档预热（12-18 用户「都做」）：会话就绪 40 秒后、不悬停也把今天/7 天/30 天的汇总各查一次——首次切档不再等扫描', { skip: fx.skipReason, timeout: 180000 }, async t => {
+  const { b, frame, domain } = await setup(t, 'models:10', MSID);
+  await load(b, { frame, sid: MSID, hostTheme: true, narrow: true });   // 不悬停：面板全程关着；单窗格＝单实例，不受另一窗格会话帧搅扰
+  await b.waitFor(`(window.__zusagePluginRequests || []).some(x => x.action === 'perf-recent')`, '预热请求没有发出', 60);
+  {   // 真机里主进程会自动回预热请求；夹具手动喂（明细 ready 是汇总预热的前提）。面板关着没有 DOM，不等渲染端。
+    // 夹具每个实例各发一条：全部喂掉，别让哪条 15 秒超时把 enrich 拖离 ready（喂哪个看竞态）。
+    const fed = [];
+    for (let i = 0; i < 10; i++) {
+      const pre = await b.evaluate(`(() => { const done = ${JSON.stringify(fed)}; const q = (window.__zusagePluginRequests || []).filter(x => x.action === 'perf-recent' && done.indexOf(x.requestId) < 0); const r = q[q.length - 1]; return r ? { requestId: r.requestId, sessionId: r.sessionId, action: r.action } : null; })()`);
+      if (!pre) break;
+      fed.push(pre.requestId);
+      const delivery = await domain.ask(pre);
+      await b.evaluate(`window.__zusagePluginResult(${JSON.stringify(Object.assign({ id: delivery.requestId }, delivery.result))})`);
+    }
+  }
+  await delay(38000);
+  let ov = [];
+  for (let i = 0; i < 30 && !(ov.includes('day') && ov.includes('hour')); i++) {   // 预热定时器在 ~41.5s 发：轮询等它，不被链路抖动卡死
+    ov = await b.evaluate(`(() => { const q = (window.__zusagePluginRequests || []).filter(x => x.action === 'perf-overview').map(x => x.query && (x.query.granularity || (x.query.query && x.query.query.granularity)) || '?'); return [...new Set(q)]; })()`);
+    if (!(ov.includes('day') && ov.includes('hour'))) await delay(500);
+  }
+  assert.deepEqual(ov.sort(), ['day', 'hour'], `三个档的汇总预热已发（粒度覆盖 ${JSON.stringify(ov)}）`);
+  await park(b);
+});
+
+test('V4.5 启动预热（12-18 用户：最近档「读取中」较长）：不悬停也有一次 perf-recent——第一次悬停不再等常驻 Python 冷启动；每会话只发一次', { skip: fx.skipReason, timeout: 120000 }, async t => {
+  const { b, frame, domain } = await setup(t, 'models:10', MSID);
+  await load(b, { frame, sid: MSID, hostTheme: true });   // 装载即有心跳帧：预热应在此后 ~1.2s 自发，无需悬停
+  await b.waitFor(`(window.__zusagePluginRequests || []).some(x => x.action === 'perf-recent')`, '预热请求没有发出', 60);
+  const n1 = await perfRequests(b);
+  await delay(1200);
+  const n2 = await perfRequests(b);
+  assert.ok(n2 - n1 <= 1, `预热每会话只发一次（+${n2 - n1}；刷新单飞内的至多一条）`);
+  await park(b);
+});
+
+test('V4.5 双入口（真实链路）：精简模式速率 chip 的浮层（tpsTip）也是双栏 HUD、同宽；点时间尺度有反应（此前在 01 层被吞掉）', { skip: fx.skipReason, timeout: 300000 }, async t => {
+  const { b, frame, domain } = await setup(t, 'models:10', MSID);
+  await load(b, { frame, sid: MSID, sidB: MSID, hostTheme: true, ls: Object.assign({}, HUD_LS, { 'zusage3.theme': 'compact' }) });   // 精简模式：条面收进工具行，速率 chip（.zu-tsb）是速度入口
+  await b.waitFor(`(() => { const c = document.querySelector('.zu-tsb'); return !!c && !!c.__zuT; })()`, '精简 chip 没有挂上', 400);
+  await b.evaluate(`document.querySelector('.zu-tsb').dispatchEvent(new Event('mouseenter')); true`);
+  await b.waitFor(`(() => { const t = document.querySelector('.zusage-tps-tip'); return !!(t && t.style.display === 'block' && t.querySelector('.zu-perf-hud')); })()`, 'chip 的浮层没有打开', 400);
+  await roundTripAny(b, domain, null, '.zusage-tps-tip .zu-perf-hud');
+  let hud = await b.evaluate(READ_TPS);
+  assert.equal(hud.w, 960, '精简 chip 浮层与主浮层同宽');
+  assert.equal(hud.kind, 'bars'); assert.equal(hud.rankRows.length, 10, '左栏排行');
+  assert.equal(hud.inView, true); assert.equal(hud.overflowX, false);
+  assert.ok(hud.tipTop >= 8, `浮层在视口内（top ${hud.tipTop}）`);
+  assert.ok(Math.abs(hud.chipTop - 8 - hud.bottom) <= 1, `chip 浮层与 chip 之间正好 8px 走廊（tip 底 ${hud.bottom}，chip 顶 ${hud.chipTop}）`);
+  await shot(b, 'v45-tpstip-entry-light');
+  await clickStable(b, `.zusage-tps-tip [data-zu-hud-act="range-7d"]`);
+  hud = await b.evaluate(READ_TPS);
+  assert.equal(hud.tabPressed.join(','), 'false,false,true,false', '点时间尺度：Tab 选中态切换（V4.5 修：此前被吞掉）');
+  await roundTripOverview(b, domain);
+  hud = await b.evaluate(READ_TPS);
+  assert.equal(hud.ct, '7 天 · 日均速度', '右栏标题跟着换档');
+  await b.evaluate(`(() => { const t = document.querySelector('.zusage-tps-tip'); if (t && typeof hideTpsTip === 'function') hideTpsTip(); return true; })()`);
+});
+
+test('V4.5 实时与韧性（真实链路）：读取中／域不可用的左栏占位不改总高；开关 12 次与热重载 3 次后 HUD 仍只有一份、气泡只有一份、排行照常', { skip: fx.skipReason, timeout: 600000 }, async t => {
+  const { b, frame, domain } = await setup(t, 'models:10', MSID);
+  await load(b, { frame, sid: MSID, hostTheme: true });
+  await openHud(b);
+  let hud = await b.evaluate(READ_HUD);
+  const hLoading = hud.tipH;
+  assert.equal(hud.enrich, 'loading'); assert.equal(hud.rankRows.length, 0, '读取中：榜单是占位'); assert.equal(hud.splitH, 330);
+  /* 域不可用（旧主进程）：回执 ok:false unavailable → HUD 标注不可用，不报错不空白，总高不变 */
+  const request = await b.evaluate(`(() => { const q = (window.__zusagePluginRequests || []).filter(x => x.action === 'perf-recent' || x.action === 'perf-snapshot'); const r = q[q.length - 1]; return r ? { requestId: r.requestId } : null; })()`);
+  await b.evaluate(`window.__zusagePluginResult(${JSON.stringify(Object.assign({ id: request.requestId }, { ok: false, status: 'unavailable', reason: 'restart_required' }))})`);
+  await b.evaluate(`window.__zusageUpdate(${JSON.stringify(frame)})`);   // 回包后的状态由下一拍装配同步到 DOM
+  await b.waitFor(`document.querySelector('.zusage-tip-root .zu-perf-hud').getAttribute('data-zu-hud-enrich') !== 'loading'`, '不可用态没有同步到浮层', 120);
+  hud = await b.evaluate(READ_HUD);
+  assert.equal(hud.enrich, 'unavailable'); assert.equal(hud.tipH, hLoading, '不可用态不改总高'); assert.equal(hud.overflowX, false);
+  { const emp = await b.evaluate(`(document.querySelector('.zu-perf-hud .zu-hud-rank-empty') || {}).textContent || ''`), cap = await b.evaluate(`document.querySelector('.zu-perf-hud [data-zu-hud-f=chartCap]').textContent`);
+    assert.doesNotMatch(emp, /读取中/, '域不可用时左栏不写「读取中…」'); assert.equal(emp, cap, '左栏占位与图注同一句（如实说读不到，不冒充还在读）'); }
+  await shot(b, 'v45-unavailable-light');
+  await park(b);
+  /* 开关 12 次 */
+  for (let k = 0; k < 12; k++) {
+    await openHud(b);
+    if (k === 0) await roundTrip(b, domain);
+    await park(b);
+  }
+  hud = await b.evaluate(`(() => ({ tips: document.querySelectorAll('.zusage-tip-root').length, visible: [...document.querySelectorAll('.zu-perf-hud')].filter(e => { const t = e.closest('.tip'); return !t || getComputedStyle(t).display !== 'none'; }).length,
+    roots: document.querySelectorAll('.zusage-root').length, lens: [...document.querySelectorAll('body > .zu-hud-lens')].filter(e => !e.hidden).length, tps: document.querySelectorAll('.zusage-tps-tip').length }))()`);
+  assert.equal(hud.tips, hud.roots, '浮层根与条面数相同'); assert.equal(hud.visible, 0, '关着时没有可见的 HUD'); assert.equal(hud.lens, 0, '关着时没有可见气泡'); assert.equal(hud.tps, 1, '精简 chip 的浮层只有一份');
+  /* 热重载 3 次：每次新一代里 HUD 照常、排行照常、气泡只有一份 */
+  for (let k = 0; k < 3; k++) {
+    const gen1 = await b.evaluate('window.__zusageGen');
+    await b.evaluate(`(function(){if(window.__zusageDispose)window.__zusageDispose();else{document.querySelectorAll(".zusage-root,.zusage-tip-root,.zusage-exc,.zusage-tps-tip,.zu-hud-lens").forEach(function(e){e.remove()});if(window.__zusageRateCleanup)window.__zusageRateCleanup();}})(); true`);
+    await b.evaluate(fx.overlay);
+    await b.waitFor(`window.__zusageGen === ${gen1 + 1} && document.querySelectorAll('.zusage-root').length === 2`, '新一代没有挂载', 400);
+    await delay(300);
+    await b.evaluate(`window.__zusageUpdate(${JSON.stringify(frame)})`);
+    await delay(250);
+    await openHud(b);
+    await roundTrip(b, domain);
+    const s = await b.evaluate(`(() => ({ huds: document.querySelectorAll('.zusage-tip-root .zu-perf-hud').length, tips: document.querySelectorAll('.zusage-tip-root').length, roots: document.querySelectorAll('.zusage-root').length, lens: document.querySelectorAll('body > .zu-hud-lens').length, lensShown: [...document.querySelectorAll('body > .zu-hud-lens')].filter(e => !e.hidden).length, tps: document.querySelectorAll('.zusage-tps-tip').length, rows: document.querySelectorAll('.zu-hud-rank-row').length }))()`);
+    assert.equal(s.huds, 1, `第 ${k + 1} 次热重载：HUD 只有一份`); assert.equal(s.tips, s.roots, '浮层根与条面数相同（没有随代际累积）'); assert.ok(s.lens <= 1 && s.lensShown === 0, `第 ${k + 1} 次热重载：气泡 Portal 至多一份且没有残留的可见气泡（${s.lens}/${s.lensShown}）`); assert.equal(s.tps, 1, '精简 chip 的浮层只有一份'); assert.equal(s.rows, 10, `第 ${k + 1} 次热重载：排行照常`);
+    await park(b);
+  }
+});
+
+test('V4.5 混合轮下钻（真实点击，models:10:x）：最新轮是多请求混合轮 → 点它的柱进下钻、返回按钮、逐次请求点；Esc 先退下钻', { skip: fx.skipReason, timeout: 300000 }, async t => {
+  const { b, frame, domain } = await setup(t, 'models:10:x', MSID);
+  await load(b, { frame, sid: MSID, hostTheme: true });
+  await openHud(b);
+  const { reply } = await roundTrip(b, domain);
+  const last = reply.perf.data.turns[reply.perf.data.turns.length - 1];
+  assert.ok(last.models.length >= 2 && (last.requests + last.sub_requests) > 1, '前提：最新轮是多模型混合轮');
+  let hud = await b.evaluate(READ_HUD);
+  assert.ok(hud.prings >= 1, `混合轮画分段比例环（${hud.prings}）`);
+  {   // 混合轮不属于任何一个身份色：柱画中性灰、不带身份色（比例环仍讲构成）；单模型轮的柱按强调规则走
+    const mix = await b.evaluate(`(() => { const c = document.querySelector('.zu-hud-chart .zu-hud-plot').__zuHudChart; return [...document.querySelectorAll('.zu-perf-hud .zu-hud-bar')].map(e => {
+      const i = Number(e.getAttribute('data-zu-hud-i')); return { mixed: !c.pts[i].key, neutral: e.classList.contains('zu-hud-bar-neutral'), bg: e.style.background }; }); })()`);
+    const mixedBars = mix.filter(b => b.mixed);
+    assert.ok(mixedBars.length >= 1, `前提：有混合轮的柱（${mixedBars.length}）`);
+    for (const b of mixedBars) { assert.equal(b.neutral, true, '混合轮的柱是中性灰'); assert.equal(b.bg, '', '混合轮的柱不带身份色'); }
+    for (const b of mix.filter(b => !b.mixed)) assert.ok(!(b.neutral && b.bg), '单模型轮的柱：要么强调带身份色、要么不强调中性灰，不按混合轮规则');
+  }
+  const lastDot = await b.evaluate(`(() => { const plot = document.querySelector('.zu-hud-chart .zu-hud-plot'); const r = plot.getBoundingClientRect(); const d = plot.querySelector('.zu-hud-pt[data-zu-hud-i="' + (${reply.perf.data.turns.length} - 1) + '"]'); return { x: r.left + parseFloat(d.style.left) / 100 * r.width, y: r.top + r.height / 2 }; })()`);
+  await glide(b, await center(b, CELL), lastDot); await delay(250);
+  await shot(b, 'v45-mixed-turn-hover-light');
+  await click(b, lastDot); await delay(250);
+  hud = await b.evaluate(READ_HUD);
+  assert.equal(hud.backHidden, false, '进下钻');
+  assert.equal(hud.ct, `本轮 · ${last.requests}+${last.sub_requests} 次请求`, '右栏标题写本轮请求数（主＋确认归属的子代理）');
+  const dl = await b.evaluate(LEGEND_READ);
+  assert.ok(dl.shown && dl.chips.length >= 1 && dl.chips.length <= 3, `下钻：图例列本轮出现过的模型里的强调者（${dl.chips.length} 枚）`);
+  for (const pr of await b.evaluate(COLOR_PAIRS)) { assert.ok(pr.row, '下钻：图例的模型在左栏排行里有行'); assert.equal(pr.chip, pr.row, '下钻：图例色点与左栏同一个模型的色点同色（撞色顺延按范围级全部身份做一次）'); }
+  await shot(b, 'v45-mixed-turn-drill-light');
+  await b.evaluate(`(() => { const a = document.activeElement; if (a && a.blur) a.blur(); return true; })()`);
+  await b.evaluate(`document.querySelector('.zusage-tip-root .zu-hud-chart').focus(); true`);
+  await press(b, 'Escape');
+  hud = await b.evaluate(READ_HUD);
+  assert.equal(hud.backHidden, true, 'Esc 退下钻'); assert.equal(await b.evaluate(HUD_SHOWN), true, '浮层不收');
 });

@@ -647,7 +647,9 @@
         hudC.act(hudAct);
         return;
       }
-      if (hudAct) return;
+      /* V4.5：其余 HUD 控件（时间尺度、返回、排行、对比、图种、粒度…）经实例钩子回到 zuHudAct——此前在这里被
+       * 直接吞掉，精简 chip 的浮层里点时间尺度没有反应（两入口同一套交互）。 */
+      if (hudAct) { e.stopPropagation(); if (hudC.act) hudC.act(hudAct, e.target); return; }
     }
     if (e.target && e.target.closest && e.target.closest(".tps-cfg")) {
       e.stopPropagation();
@@ -786,26 +788,8 @@
   function cancelTpsHide() {
     if (tpsHideTimer) { clearTimeout(tpsHideTimer); tpsHideTimer = 0; }
   }
-  /* v761：HUD 镜头气泡（.zu-hud-lens，body 级 Portal）与卡面同进退：指针从卡面直接压上气泡时不排
-   * 180ms 收起（气泡伸出卡矩形，卡面 mouseleave 必先触发）；气泡侧的 mouseenter/mouseleave 接管
-   * 同一条取消/续排链——移出气泡回卡面由卡面 mouseenter 取消，移到空档照常收起，固定态不受影响。 */
-  function zuTpsWireLens() {
-    var lens = document.querySelector(".zu-hud-lens");
-    if (!lens || lens.__zuTpsWired) return;
-    lens.__zuTpsWired = true;
-    lens.addEventListener("mouseenter", cancelTpsHide);
-    lens.addEventListener("mouseleave", function (e) {
-      var rt = e.relatedTarget;
-      if (rt && tpsTip.contains(rt)) return;   // 合成边界事件（键盘导航换点把气泡挪走）不排收起，同 05 侧口径
-      scheduleTpsHide();
-    });
-  }
   tpsTip.addEventListener("mouseenter", cancelTpsHide);
-  tpsTip.addEventListener("mouseleave", function (e) {
-    var rt = e.relatedTarget;
-    if (rt && rt.closest && rt.closest(".zu-hud-lens")) { zuTpsWireLens(); return; }
-    scheduleTpsHide();
-  });
+  tpsTip.addEventListener("mouseleave", function () { scheduleTpsHide(); });   // V4.5：气泡不拦指针，不再需要「卡面→气泡」的保活桥
   /* ---------- v281 档位说明浮层（底部常驻图例移除后的承载） ----------
    * 图表标题栏「单位：t/s」旁问号按钮 hover/focus 即显（不点击）；body 级浮层脱离
    * overflow 裁剪、显示即移尾（B1 同款）；十档内容 spdLegendCardHTML 自 TPS_BANDS
@@ -978,6 +962,7 @@
                                      * 存的签名不同——签名存的是还没发请求的版本——所以一定重建，不带旧的固定外观） */
     if (wasTpsPinned && typeof ZUsagePerfTracePanel !== "undefined" && ZUsagePerfTracePanel) ZUsagePerfTracePanel.closeFrom(tpsTip, "tip-hide");   /* P3：固定任务面板随解除固定一并解除 */
     if (tpsTipFor && tpsTipFor.__zuHud && tpsTipFor.__zuHud.reset) tpsTipFor.__zuHud.reset();   /* 收起：选择清掉，下一次打开回到最新 */
+    if (typeof zuHudUnplace === "function") zuHudUnplace(tpsTip);   /* V4.5：清掉 HUD 的限高与量测值 */
     /* v479（spec §28.5）：月历弹层随卡收起，重开不残留 */
     var tpsHideSel = tpsTipFor && tpsTipFor.__zuT && tpsTipFor.__zuT.speedSel;
     if (tpsHideSel && tpsHideSel.mpop) tpsHideSel.mpop.open = false;

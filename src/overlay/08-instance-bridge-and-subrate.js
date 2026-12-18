@@ -942,6 +942,7 @@
         }
       }
       liveStatsCur = stats;
+      if (typeof zuHudPrewarmTick === "function") { try { zuHudPrewarmTick(); } catch (ePw) { } }   // V4.5 验收反馈：会话就绪即预热请求级明细（第一次悬停不等常驻冷启动）
       if (typeof zuSuggestTick === "function" && typeof api !== "undefined" && api) {
         /* 心跳只维护建议模块的绑定与清理（速度统计关闭时由建议模块自绑 store），不参与触发判定 */
         try { zuSuggestTick(api); } catch (e) { }
@@ -1801,6 +1802,7 @@
       tipFor = null;
       tipSig = "";
       tip.__zuHudPinned = false;   // 性能 HUD：收起即解除固定；下一次打开回到 HUD（「经典速度卡」只是当次的临时切换）
+      if (typeof zuHudUnplace === "function") zuHudUnplace(tip);   // V4.5：清掉 HUD 的限高与量测值（同一个 .tip 随后装别的内容）
       if (wasHudPinned && typeof zuTracePanelHideForHud === "function") zuTracePanelHideForHud(tip, cause, hudCellForPanel);   // P3：固定任务面板随解除固定一并解除（Esc／外点／切会话都走这条收起链）
       if (typeof hudSt !== "undefined" && hudSt) { hudSt.evictedAt = 0; hudSt.drillId = ""; if (typeof zuHudResetSel === "function") zuHudResetSel(hudSt); }   // 收起：选择与下钻一并清掉，下一次打开回到最新
       hideFxTip();   // 主 tooltip 收起时费用说明小气泡必无依附，同步收
@@ -1866,6 +1868,11 @@
       tip.style.left = Math.round(left) + "px";
       tip.style.top = Math.round(top) + "px";
       tip.__zuLastH = tr.height;   /* v665：记录本帧卡高，供下帧收缩重锚判定 */
+      /* V4.5：内容是性能 HUD 时由它自己按锚点上下可用高度选边、限高（整块放得下的一侧优先，否则较大一侧）；
+       * 其余格子的 tooltip 照上面的通用定位，原样不动。 */
+      if (typeof zuHudPlace === "function" && tip.style.display === "block" && tip.querySelector && tip.querySelector(".zu-perf-hud")) {
+        zuHudPlace(tip, el, tip.__zuAlignLeft ? "left" : "center");
+      }
     }
     /* 实时速度 chip tooltip 的懒构建补建（updateLive 未悬停时不再每拍构建，见其注释）：
      * drawTip 读取 __tip 之前调用，保证打开/聚焦瞬间内容与此刻的 view 一致。 */
@@ -2079,7 +2086,7 @@
          * hideTip 的解除固定钩子，面板不另起一套交互状态机 */
         if (tip.__zuHudPinned) zuTracePanelOpenForHud(tip);
         else if (typeof ZUsagePerfTracePanel !== "undefined" && ZUsagePerfTracePanel) ZUsagePerfTracePanel.closeFrom(tip, "unpin");
-      } else if (e.type === "click" && typeof zuHudAct === "function" && zuHudAct(hudSt, tip, act)) {
+      } else if (e.type === "click" && typeof zuHudAct === "function" && zuHudAct(hudSt, tip, act, e.target)) {
         e.preventDefault();
         e.stopPropagation();
       }
@@ -2100,7 +2107,8 @@
       }
     }
     function zuHudEscCapture(e) {
-      if (!e || e.key !== "Escape" || inactive() || !zuHudIsOpen() || typeof hudSt === "undefined" || !hudSt || !hudSt.lockId) return;
+      /* V4.5：分层扩到「窄屏排行覆盖页 → 锁定 → 下钻 → 比较 → 筛选 → 搜索」，任一层在就先由 zuHudClearSel 接住 */
+      if (!e || e.key !== "Escape" || inactive() || !zuHudIsOpen() || typeof hudSt === "undefined" || !hudSt || typeof zuHudHasLayers !== "function" || !zuHudHasLayers(hudSt)) return;
       e.preventDefault();
       e.stopPropagation();
       if (typeof zuHudClearSel === "function") zuHudClearSel(hudSt, tip);
@@ -2217,14 +2225,6 @@
         mouseInBar = true;
         cancelTipGrace();
         subPopCancelHide();
-        return;
-      }
-      /* v761：HUD 镜头气泡（.zu-hud-lens，body 级 Portal）与 fxTip 同款保活：指针停在气泡上视同
-       * 仍在条面——气泡伸出卡矩形时不再被走廊/列宽限/left-bar 判定收掉；移出气泡后下一个
-       * 采样点落回既有分支自愈（该收照收）。 */
-      if (mt && mt.closest && mt.closest(".zu-hud-lens")) {
-        mouseInBar = true;
-        cancelTipGrace();
         return;
       }
       /* v217 统一子代理浮层：进出判定先于 150ms 节流（preview 离开要跟手）；
