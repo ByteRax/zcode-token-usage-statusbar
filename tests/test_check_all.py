@@ -1750,7 +1750,10 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         self.assertEqual([c[3] for c in check_all.consistency_commands()],
                          ["sync_plugin", "theme_pkg_check", "verify_js_transform", "sync_workbuddy_plugin", "check_ui_consistency", "ui_lab_build", "check_conventions", "agent_docs", "check_overlay_version"])
         pkg, = [call for call in calls if any(part.endswith("theme_pkg.py") for part in call)]
-        self.assertEqual(pkg[2:], ["scripts/theme_pkg.py", "check", "--root", "."])
+        self.assertEqual(pkg[2:-2], ["scripts/theme_pkg.py", "check", "--root", "."])
+        verifier, = [call for call in calls if any(part.endswith("verify_js_transform.py") for part in call)]
+        self.assertEqual(pkg[-2:], ["--node", verifier[-1]],
+                         "theme_pkg check 与转换验证拿到同一个 Node（WDA-333：不转交时它的「构建可复现」一节恒 SKIP）")
 
     def test_node_flag_reaches_the_transform_verifier(self):
         # WDA-301（2026-12-17 每日巡检）：独立转换验证的裁判只认转交进来的 Node。PATH 上没有 node 的机器
@@ -1764,6 +1767,10 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         self.assertEqual(given[1], "verify_js_transform.py", "显示名不带机器相关的路径")
         default, = verifier(check_all.consistency_commands())
         self.assertEqual(default[2][-2:], ["--node", "node"], "没给 --node 时维持 PATH 上的 node")
+        # WDA-333（2026-12-18 每日巡检）：theme_pkg.py check 同款转交——它的压缩/校验同样要 node
+        theme, = [step for step in check_all.consistency_commands("base-sha", "D:/ZCode/ZCode.exe") if step[3] == "theme_pkg_check"]
+        self.assertEqual(theme[2][-2:], ["--node", "D:/ZCode/ZCode.exe"])
+        self.assertEqual(theme[1], "theme_pkg.py check", "显示名不带机器相关的路径")
         for step in verifier(check_all.all_quick_steps("D:/ZCode/ZCode.exe", "out-dir")) + \
                 verifier(sum(check_all.quick_stages("D:/ZCode/ZCode.exe", "out-dir"), [])):
             self.assertEqual(step[2][-2:], ["--node", "D:/ZCode/ZCode.exe"], "预检 DAG 的两条装配路径都要透传")
