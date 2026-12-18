@@ -91,7 +91,7 @@ function raxCreatePixiRenderer(opts) {
     if (c) {
       c.setAttribute("data-rax-theme-canvas", "pixi");
       c.setAttribute("data-zu-theme-canvas", "pixi");
-      c.style.cssText = "position:fixed;inset:0;pointer-events:none;app-region:no-drag;-webkit-app-region:no-drag;width:" + opts.width + "px;height:" + opts.height + "px";
+      c.style.cssText = "position:fixed;inset:0;pointer-events:none;width:" + opts.width + "px;height:" + opts.height + "px";
     }
     return true;
   }

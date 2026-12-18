@@ -51,6 +51,35 @@ function makeMockHost() {
   };
 }
 
+test("pixi renderer full-screen canvas does not claim app-region:no-drag", async () => {
+  const engine = loadEngine();
+  const canvasStyle = { cssText: "" };
+  const canvas = { style: canvasStyle, setAttribute() {}, addEventListener() {}, parentNode: null };
+  const fakePixi = {
+    RendererType: { WEBGL: 1 },
+    Container: class { constructor() { this.children = []; } addChild(c) { this.children.push(c); } },
+    Application: class {
+      constructor() {
+        this.ticker = { stop() {} };
+        this.stage = new fakePixi.Container();
+        this.canvas = canvas;
+        this.renderer = { type: 1, gl: { getParameter() { return 1; } }, resize() {} };
+      }
+      async init() { return this; }
+      render() {}
+      destroy() {}
+    }
+  };
+  const root = { clientWidth: 1280, clientHeight: 800, children: [], appendChild(c) { this.children.push(c); c.parentNode = this; }, removeChild() {} };
+  const renderer = engine.raxCreatePixiRenderer({ window: makeMockHost().win, document: makeMockHost().doc, root,
+    Pixi: fakePixi, width: 1280, height: 800, dpr: 2, quality: "adaptive", isCurrent: () => true, onFault() {} });
+  assert.equal(await renderer.init(), true);
+  assert.ok(root.children.includes(canvas), "Pixi canvas 已挂载");
+  assert.match(canvasStyle.cssText, /pointer-events:none/);
+  assert.ok(!/app-region\s*:\s*no-drag/.test(canvasStyle.cssText), "全屏 Pixi 画布不得声明 no-drag（会禁用宿主窗口标题栏拖拽）");
+  renderer.destroy();
+});
+
 test("fx-clock enforces single rAF, fixed-step simulation, bounded catch-up and zero leak on dispose", () => {
   const ctx = loadEngine();
   const h = makeMockHost();

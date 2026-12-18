@@ -1173,7 +1173,7 @@ function zuThemeCreateRenderer(opts) {
           : (host && host.surfaces) || [] };
       canvas = opts.document.createElement("canvas");
       canvas.setAttribute("data-zu-theme-canvas", "");
-      canvas.style.cssText = "position:fixed;inset:0;pointer-events:none;app-region:no-drag;-webkit-app-region:no-drag";
+      canvas.style.cssText = "position:fixed;inset:0;pointer-events:none";
       var w = snapshot.viewport.width, h = snapshot.viewport.height;
       var dpr = Number.isFinite(opts.window.devicePixelRatio) && opts.window.devicePixelRatio > 0 ? opts.window.devicePixelRatio : 1;
       var scale = Math.min(dpr, 2, Math.sqrt(8000000 / (w * h)), 32767 / w, 32767 / h);
