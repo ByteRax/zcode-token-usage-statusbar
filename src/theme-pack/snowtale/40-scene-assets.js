@@ -198,6 +198,8 @@ function raxCreateSnowTaleAssets(Pixi, doc, res) {
       g.addColorStop(1, "rgba(255,255,255,0)");
       c.fillStyle = g; c.fillRect(0, 0, 48, 48);
     }, 1);
+    /* 3b. 接触阴影（SnowFX v2 · S5）：一张 32×16 软椭圆，所有轮／脚／树根落点共用；白色本体，按主题 tint。 */
+    bake("shadow.soft", 32, 16, function (c) { raxSnowPaintShadowSprite(c, 32, 16, null); }, 2);
     /* 4. SnowTale makeSnowballTexture + makeSpeckTexture: 128x128 3D shaded ball + specks */
     bake("snowball.body", 128, 128, function (c) {
       c.save(); c.beginPath(); c.arc(64, 64, 63, 0, Math.PI * 2); c.clip();

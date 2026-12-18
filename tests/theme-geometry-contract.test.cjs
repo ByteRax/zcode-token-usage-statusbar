@@ -11,6 +11,7 @@ function loadPhysics() {
   const ctx = { console, Math, JSON, Object, Array, Number, String, Set, Map, Float64Array, TypeError };
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(PACK_DIR, "10-snow-physics.js"), "utf8"), ctx, { filename: "10-snow-physics.js" });
+vm.runInContext(fs.readFileSync(path.join(PACK_DIR, "43-decor-layout.js"), "utf8"), ctx, { filename: "43-decor-layout.js" });   // SnowFX v2：分配器与物理同属一个工厂作用域
   return ctx;
 }
 function loadHost() {

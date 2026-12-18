@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v818";   // v817 old → v818 new（issue 982 多来源额度监控：显示位置加状态栏一格、来源模式跟随/仅固定/当前加固定、固定来源多选列表与折叠、订阅改固定集合数组；v817 号已被主线 fx/snowtale@1.0.1 占用，顺延避撞）
+    var VERSION = "v819";   // v818 old → v819 new（SnowFX v2：FX 1.1.0 实例化雪花批＋画质阶梯，SnowTale 1.2.0 显示轮廓／装饰布局／冻结契约（并入主线圆角容量收束与全屏画布去 no-drag 两项修复），Core 内置目录登记 snowtale 1.2.0；specs/snowtale-scene-v2.md。v818 已被额度多来源 PR 990 占用，本线跳至 v819）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

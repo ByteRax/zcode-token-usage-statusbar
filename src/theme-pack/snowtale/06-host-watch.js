@@ -186,12 +186,26 @@ function zuThemeCreateHostWatch(opts) {
       bind(win, "scroll", function () { mark("scroll", false); }, true);
       /* 2.1 A03-02 兜底：无 mutation 的布局变化（图片解码完成换尺寸/懒加载占位塌缩）也必须触达
        * 几何——捕获相 load 事件按 structure 标记走节流（CP1 A03：dirty 标记对这类变化失明，
-       * reading/protected 区会停在旧值直到下一次滚动）。字体交换仍由 visibility/scroll/下一 mutation 兜底。 */
+       * reading/protected 区会停在旧值直到下一次滚动）。字体交换由下面的 fonts 事件标脏。 */
       bind(doc, "load", function (event) {
         var node = event && event.target;
         if (node && node.tagName === "IMG") mark("structure", true);
       }, true);
-      // SnowTale intentionally ignores the OS reduced-motion preference.
+      /* SnowFX v2：字体就绪与会话中途按需加载完成的换装会改布局，却没有任何 DOM mutation、
+       * resize 或 scroll——以前只能等下一次滚动兜底。字体事件只标脏，下一帧合并读矩形再写。 */
+      if (doc.fonts && typeof doc.fonts.addEventListener === "function") {
+        var onFonts = function () { mark("fonts", false); };
+        bind(doc.fonts, "loadingdone", onFonts, false);
+        if (doc.fonts.ready && typeof doc.fonts.ready.then === "function") {
+          doc.fonts.ready.then(function () { if (!disposed) mark("fonts", false); }, function () { });
+        }
+      }
+      /* SnowFX v2（I03）：系统「减少动态效果」偏好翻转只标脏——下一次读取带出新的 reduceMotion，它参与
+       * 关键观测（05-host），运行时据此在动画与静态画面之间整组重配。V1 曾有意忽略该偏好。 */
+      try {
+        var motionQuery = typeof win.matchMedia === "function" ? win.matchMedia("(prefers-reduced-motion: reduce)") : null;
+        if (motionQuery && typeof motionQuery.addEventListener === "function") bind(motionQuery, "change", function () { mark("reduced_motion", false); }, false);
+      } catch (e) { }
       mutation = new opts.MutationObserver(function (records) {
         // The top bar's absolutely positioned meter fill cannot move a host surface.
         if (records && records.length) {

@@ -8,3 +8,6 @@ __raxExports.raxCreateShaderLayer = function (layer) {
 __raxExports.raxCreateSurfaceRegistry = function () {
   return { stub: "surface", surfaces: [] };
 };
+__raxExports.raxCreateInstancedQuadBatch = function () {
+  return { stub: "quad-batch" };
+};

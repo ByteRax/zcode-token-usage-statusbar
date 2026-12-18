@@ -4,6 +4,31 @@ function raxCreatePixiRenderer(opts) {
   var Pixi = opts.Pixi, win = opts.window, doc = opts.document, root = opts.root;
   var app = null, stage = null, layers = null, disposed = false, contextLost = false, failed = false;
   var textureCache = Object.create(null), graphicsCache = Object.create(null), stats = { frames: 0, drawCalls: 0 };
+  /* SnowFX v2 (fx 1.1.0, R01): the context preference is not proof of the live context. The
+   * actual VERSION, limits and capabilities are read once after init and once more after a
+   * context restore — never per frame — and reported through stats().gl / getStatus().gl. */
+  var glFacts = null, glReads = 0;
+  function readGlFacts(gl) {
+    if (!gl || typeof gl.getParameter !== "function") return null;
+    glReads++;
+    /* Int32Array／Float32Array 结果（视口上限等）转成普通数组：跨世界传给诊断时不带类型化视图。 */
+    function param(name) {
+      try { var v = gl.getParameter(gl[name]); return Array.isArray(v) ? v.slice() : (ArrayBuffer.isView(v) ? Array.prototype.slice.call(v) : v); } catch (e) { return null; }
+    }
+    var dbg = null, exts = 0, attrs = null;
+    try { dbg = gl.getExtension("WEBGL_debug_renderer_info"); } catch (e) { }
+    try { exts = (gl.getSupportedExtensions() || []).length; } catch (e) { }
+    try { attrs = gl.getContextAttributes(); } catch (e) { }
+    var version = String(param("VERSION")), glsl = String(param("SHADING_LANGUAGE_VERSION"));
+    return { version: version, glsl: glsl, webgl2: /WebGL 2/i.test(version),
+      renderer: dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : null,
+      vendor: dbg ? String(gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL)) : null,
+      maxTextureSize: param("MAX_TEXTURE_SIZE"), maxRenderbufferSize: param("MAX_RENDERBUFFER_SIZE"), maxVertexAttribs: param("MAX_VERTEX_ATTRIBS"),
+      maxVaryingVectors: param("MAX_VARYING_VECTORS"), maxFragmentUniformVectors: param("MAX_FRAGMENT_UNIFORM_VECTORS"), maxViewport: param("MAX_VIEWPORT_DIMS"),
+      maxSamples: gl.MAX_SAMPLES !== undefined ? param("MAX_SAMPLES") : null, extensions: exts,
+      attributes: attrs ? { alpha: attrs.alpha, antialias: attrs.antialias, depth: attrs.depth, premultipliedAlpha: attrs.premultipliedAlpha, powerPreference: attrs.powerPreference } : null,
+      readAt: glReads === 1 ? "init" : "restore" };
+  }
   var onContextLost = opts.onContextLost, onContextRestored = opts.onContextRestored;
   /* Shared pixel budget with the Canvas2D renderer (see 05-theme-render.js): DPR cap 2,
    * 8M total backing pixels, 32767 per dimension. Resolution scales down on huge windows so
@@ -46,11 +71,14 @@ function raxCreatePixiRenderer(opts) {
     if (typeof Pixi === "undefined" || !Pixi.Application) throw new Error("pixi_unavailable");
     var localApp = new Pixi.Application();
     app = localApp;
+    /* preferWebGLVersion: 2 is the vendored 8.23.0 default as well (GlSystem.defaultOptions): the
+     * adapter states it so a future Pixi upgrade cannot silently flip it; a WebGL2 request that is
+     * refused falls back to a WebGL1 context inside Pixi (createContext). */
     await localApp.init({
       canvas: opts.canvas || undefined, resizeTo: undefined, antialias: true, autoDensity: true,
       resolution: pickResolution(opts.width, opts.height, opts.dpr), width: opts.width, height: opts.height,
-      preference: "webgl", powerPreference: "low-power", backgroundAlpha: 0, clearColor: 0x000000,
-      hello: false, sharedTicker: false, autoStart: false, preferenceFallback: true
+      preference: "webgl", preferWebGLVersion: 2, powerPreference: "low-power", backgroundAlpha: 0, clearColor: 0x000000,
+      hello: false, sharedTicker: false, autoStart: false
     });
     if (localApp.ticker) { try { localApp.ticker.stop(); } catch (e) { } }
     if (disposed) {
@@ -62,6 +90,7 @@ function raxCreatePixiRenderer(opts) {
       /* WebGL unavailable: report so runtime falls back instead of silently using a broken context */
       throw new Error("webgl_unavailable");
     }
+    glFacts = readGlFacts(app.renderer.gl);
     stage = app.stage;
     layers = { snowFar: new Pixi.Container(), piles: new Pixi.Container(), snowNear: new Pixi.Container(),
       actors: new Pixi.Container(), festive: new Pixi.Container(), fx: new Pixi.Container() };
@@ -81,6 +110,8 @@ function raxCreatePixiRenderer(opts) {
       canvasEl.addEventListener("webglcontextrestored", function () {
         contextLost = false;
         textureCache = Object.create(null); graphicsCache = Object.create(null);   // 旧 GL 句柄全失效：纹理/网格缓存必须整体重建
+        /* Restored context: re-read the live facts once (same canvas, possibly different limits). */
+        glFacts = app && app.renderer ? readGlFacts(app.renderer.gl) : glFacts;
         try { canvasEl.style.visibility = ""; } catch (err) { }
         if (onContextRestored) onContextRestored();
       });
@@ -106,6 +137,7 @@ function raxCreatePixiRenderer(opts) {
     get canvas() { return app && app.canvas; },
     get stage() { return stage; },
     texture: texture,
+    /* Context lost: no GPU submission at all (the clock keeps simulating; the canvas is hidden). */
     render: function () { if (app && !contextLost) { app.render(); stats.frames++; } },
     resize: function (w, h, dpr) {
       if (app) {
@@ -116,7 +148,8 @@ function raxCreatePixiRenderer(opts) {
     stats: function () {
       var px = 0;
       if (app && app.canvas) px = app.canvas.width * app.canvas.height;
-      return Object.assign({}, stats, { textures: Object.keys(textureCache).length, backingPixels: px, resolution: app && app.renderer ? app.renderer.resolution : null });
+      return Object.assign({}, stats, { textures: Object.keys(textureCache).length, backingPixels: px, resolution: app && app.renderer ? app.renderer.resolution : null,
+        gl: glFacts ? Object.assign({}, glFacts) : null, glReads: glReads });
     },
     destroy: function () {
       if (disposed) return;

@@ -342,18 +342,18 @@ function pixiSource() {
     "__raxExports.__pixiVersion = \"8.23.0\";",
   ].join("\n"));
 }
-function fxSource() {
-  return pkgSource("fx", "1.0.1", [
+function fxSource(version) {
+  return pkgSource("fx", version || "1.0.1", [
     "var pixi = __raxRequire(\"pixi@8.23.0\");",
     "__raxExports.raxCreateThemeFxRuntime = function (opts) { return { kind: \"fx-runtime\", pixi: pixi, quality: (opts && opts.quality) || \"adaptive\" }; };",
     "__raxExports.raxCreateShaderLayer = function () { return { kind: \"shader-layer\" }; };",
     "__raxExports.raxCreateSurfaceRegistry = function () { return { surfaces: {} }; };",
   ].join("\n"));
 }
-function snowtaleSource(version) {
+function snowtaleSource(version, fxVersion) {
   return pkgSource("snowtale", version, [
     "var pixi = __raxRequire(\"pixi@8.23.0\");",
-    "var fx = __raxRequire(\"fx@1.0.1\");",
+    "var fx = __raxRequire(\"fx@" + (fxVersion || "1.0.1") + "\");",
     "__raxExports.pkg = {",
     "  hostApi: 1, id: \"snowtale\", version: \"" + version + "\",",
     "  meta: { capabilities: { required: [\"dom\", \"canvas2d\"], optional: [] }, channels: [\"foreground\"], settingsKey: \"snowtale\", statsMetrics: [\"landedFlakes\", \"snowmenBuilt\", \"cleansCompleted\"] },",
@@ -362,11 +362,12 @@ function snowtaleSource(version) {
     "__raxExports.__snowtaleVersion = \"" + version + "\";",
   ].join("\n"));
 }
-function rainSource() {
-  return pkgSource("fixture.rain", "1.0.0", [
+function rainSource(fxVersion, version) {
+  const rv = version || "1.0.0";
+  return pkgSource("fixture.rain", rv, [
     "var pixi = __raxRequire(\"pixi@8.23.0\");",
-    "var fx = __raxRequire(\"fx@1.0.1\");",
-    "__raxExports.pkg = { hostApi: 1, id: \"fixture.rain\", version: \"1.0.0\",",
+    "var fx = __raxRequire(\"fx@" + (fxVersion || "1.0.1") + "\");",
+    "__raxExports.pkg = { hostApi: 1, id: \"fixture.rain\", version: \"" + rv + "\",",
     "  meta: { capabilities: { required: [\"dom\"], optional: [] }, channels: [\"foreground\"], settingsKey: \"fixture.rain\", statsMetrics: [] },",
     "  activate: function (boot) { __raxExports.__lastBoot = boot; return { handle: function () {}, dispose: function () {} }; } };",
   ].join("\n"));
@@ -396,18 +397,23 @@ function createCatalogFixture({ now = Date.now(), catalogHost = "catalog.test.ex
   /* 构建清单原始字节；opts.mutate(obj) 在序列化前改写（做坏清单用）；opts.rawText(id, version) 改写包体原文 */
   function buildCatalog(opts = {}) {
     const sv = (opts.versions && opts.versions.snowtale) || "1.0.1";
-    const ids = [["pixi", "8.23.0"], ["fx", "1.0.1"], ["snowtale", sv], ["snowtale.schema", "1.0.0"], ["fixture.rain", "1.0.0"]];
+    /* 真包用例按真包的版本号取 fx（fx 接口有变时依赖键随之前移，见 pack.packVersions）；合成用例保持主线已发布的 1.0.1 基线 */
+    const fv = (opts.versions && opts.versions.fx) || "1.0.1";
+    /* 夹具主题依赖 fx：fx 换版本时它的包体也变（__raxRequire 的键），版本要跟着走，否则同版本不同内容会被 version_conflict 整份拒绝 */
+    const rv = fv === "1.1.0" ? "1.0.1" : "1.0.0";
+    const ids = [["pixi", "8.23.0"], ["fx", fv], ["snowtale", sv], ["snowtale.schema", "1.0.0"], ["fixture.rain", rv]];
+    const rawFor = (id, version) => (id === "fx" ? fxSource(version) : id === "snowtale" ? snowtaleSource(version, fv) : id === "fixture.rain" ? rainSource(fv, version) : rawSource(id, version));
     const raw = new Map(), compressed = new Map(), packages = [];
     for (const [id, version] of ids) {
       const custom = opts.rawText && opts.rawText(id, version);
-      const buf = Buffer.from(typeof custom === "string" ? custom : rawSource(id, version), "utf8");   // 钩子回非字符串＝不改写
+      const buf = Buffer.from(typeof custom === "string" ? custom : rawFor(id, version), "utf8");   // 钩子回非字符串＝不改写
       const isSchema = id.endsWith(".schema");
       const compression = isSchema ? "gzip" : "br";   // 结构描述包走 gzip：两种压缩在用例里都有覆盖
       const packed = compression === "br" ? zlib.brotliCompressSync(buf) : zlib.gzipSync(buf);
       const rawSha256 = sha256Hex(buf);
       raw.set(id + "@" + version, buf);
       compressed.set(id + "@" + version, packed);
-      packages.push({ id, version, hostApi: 1, deps: DEPS[id].slice(), format: "iife-factory",
+      packages.push({ id, version, hostApi: 1, deps: DEPS[id].slice().map((d) => (d.startsWith("fx@") ? "fx@" + fv : d)), format: "iife-factory",
         compression, assetName: rawSha256 + (compression === "br" ? ".br" : ".gz"),
         compressedBytes: packed.length, compressedSha256: sha256Hex(packed), rawBytes: buf.length, rawSha256 });
     }
@@ -416,10 +422,10 @@ function createCatalogFixture({ now = Date.now(), catalogHost = "catalog.test.ex
       expiresAt: opts.expiresAt || new Date(now + 30 * 86400e3).toISOString().replace(/\.\d{3}Z$/, "Z"),
       themes: [
         { id: "snowtale", version: sv, hostApi: 1, entry: "snowtale@" + sv,
-          packages: ["pixi@8.23.0", "fx@1.0.1", "snowtale@" + sv, "snowtale.schema@1.0.0"],
+          packages: ["pixi@8.23.0", "fx@" + fv, "snowtale@" + sv, "snowtale.schema@1.0.0"],
           name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, rawBytes: 0, compressedBytes: 0 },
-        { id: "fixture.rain", version: "1.0.0", hostApi: 1, entry: "fixture.rain@1.0.0",
-          packages: ["pixi@8.23.0", "fx@1.0.1", "fixture.rain@1.0.0"],
+        { id: "fixture.rain", version: rv, hostApi: 1, entry: "fixture.rain@" + rv,
+          packages: ["pixi@8.23.0", "fx@" + fv, "fixture.rain@" + rv],
           name: { zh: "夹具雨", en: "Fixture Rain" }, rawBytes: 0, compressedBytes: 0 }],
       packages };
     if (opts.mutate) opts.mutate(obj);

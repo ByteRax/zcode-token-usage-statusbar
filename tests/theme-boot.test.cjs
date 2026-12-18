@@ -20,7 +20,7 @@ test("域拼装的引导脚本在空沙箱里激活真包：boot id 32 位十六
     "snowtale.schema": schemaPackage(SCHEMA_OBJ, "snowtale.schema@1.0.0"),
     snowtale: pack.buildPackFactorySource(),
   };
-  const built = fx.buildCatalog({ rawText: (id) => sources[id] });
+  const built = fx.buildCatalog(Object.assign({ rawText: (id) => sources[id] }, pack.packVersions()));   // 清单版本随真包（PKG_VERSION 与 fx 依赖键）
   const h = loadThemeDomain({ deps: { themeTrust: { configured: true, trust: clone(fx.trust) }, themeStore: createFakeStore() } });
   const wc = makeWindow(1);
   h.transport.push({ body: built.bytes });

@@ -241,7 +241,7 @@ function zuThemeHostSnapshot(observation) {
         }
       }
       if (surface.contour && piece.bottom !== bottom) continue;
-      surfaces.push({ sourceId: surface.id, epoch: surface.epoch, anchor: anchor, raised: surface.raised, contour: surface.contour, kind: surface.kind === "ledge" || ledge ? "ledge" : "floor",
+      surfaces.push({ sourceId: surface.id, epoch: surface.epoch, paneKey: surface.paneKey, anchor: anchor, raised: surface.raised, contour: surface.contour, kind: surface.kind === "ledge" || ledge ? "ledge" : "floor",
         rect: { x: piece.x, y: piece.y, width: piece.right - piece.x, height: piece.bottom - piece.y } });
       if (surfaces.length > 128) return fail("no_surface");
     }
@@ -265,6 +265,7 @@ function zuThemeHostSnapshot(observation) {
       var stable = candidate.anchor && region.bottom === cr.y + cr.height && region.x === cr.x && region.right === cr.x + cr.width;
       if (candidate.contour && region.bottom !== cr.y + cr.height) continue;
       var item = { id: candidate.sourceId + ":" + (stable ? candidate.anchor : [bounds.x, bounds.y, bounds.width, bounds.height].join(",")), sourceId: candidate.sourceId, epoch: candidate.epoch, kind: kind, rect: bounds };
+      if (typeof candidate.paneKey === "string" && candidate.paneKey) item.paneKey = candidate.paneKey;   /* legacy 回退面：pane 段带到快照（semanticKey 与装饰预算按 pane 分组） */
       if (candidate.raised) item.raised = Object.freeze({ left: candidate.raised.left, right: candidate.raised.right, y: candidate.raised.y });
       unique.push(Object.freeze(item));
       if (unique.length > 128) return fail("no_surface");
@@ -517,8 +518,8 @@ function zuThemeCreateHostReader(opts) {
               allowed: { snow: true, pet: true, vehicle: true, snowball: true, snowman: true, maxConcurrentActors: 6 }
             });
           }
-        } else surfaces.push({ id: "timeline." + ids.get(timeline), epoch: ids.get(timeline), connected: true,
-          visible: true, inert: false, legal: true, rect: area, dockIndex: protectedRects.length });
+        } else surfaces.push({ id: "timeline." + ids.get(timeline), epoch: ids.get(timeline), paneKey: paneKey, connected: true,
+          visible: true, inert: false, legal: true, rect: area, dockIndex: protectedRects.length });   /* legacy 回退面同样带 paneKey：高度场与装饰不跨 pane 继承 */
         protectedRects.push(hasCard ? box : dock);
         if (hardZones.length >= HARD_ZONE_CAP) return fail("no_surface");   /* 输入框承载盒将失去硬保护：fail closed */
         hardZones.push(hasCard ? box : dock);
@@ -591,7 +592,7 @@ function zuThemeCreateHostReader(opts) {
               doc.elementFromPoint(list.x + 16, start + 1) === scroll) {
             if (!ids.has(scroll)) { ids.set(scroll, ++nextId); tracked.push(scroll); }
             seen.push(scroll);
-            surfaces.push({ id: "sidebar.empty", epoch: ids.get(scroll), connected: true, visible: true, inert: false, legal: true,
+            surfaces.push({ id: "sidebar.empty", epoch: ids.get(scroll), paneKey: "sidebar", connected: true, visible: true, inert: false, legal: true,
               rect: { x: list.x + 4, y: start, width: 24, height: edge - start } });
           }
         }
@@ -602,8 +603,9 @@ function zuThemeCreateHostReader(opts) {
         surfaces: surfaces, protectedRects: protectedRects, protectedTruncated: protectedTruncated,
         snowViewport: snowViewport, hardZones: hardZones, readingZones: readingZones,
         capabilities: gate.capabilities, channels: gate.channels };
-      // SnowTale V1 deliberately ignores the OS reduced-motion preference.
-      var keyObservation = Object.assign({}, observation); delete keyObservation.reduceMotion;
+      // SnowFX v2（I03）：减少动态效果参与关键观测——系统偏好翻转要推进 revision，运行时据此整组重配
+      // （静态画面没有交互通道，属于租约字段变化）。V1 曾有意忽略该偏好。
+      var keyObservation = observation;
       var key = JSON.stringify(keyObservation);
       if (key !== previous) { rev++; previous = key; }
       observation.rev = rev;

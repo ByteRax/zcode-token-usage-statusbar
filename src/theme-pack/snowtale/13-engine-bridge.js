@@ -1,4 +1,4 @@
-/* Thin bridge into the Theme FX package (fx@1.0.1) and the in-pack GPU scene (42-scene).
+/* Thin bridge into the Theme FX package (fx@1.1.0) and the in-pack GPU scene (42-scene).
  * Zero raw colors, zero Pixi drawing code here; fails closed to Canvas2D. The renderer
  * dependencies arrive through the package loader (__raxRequire, bound in 90-entry); there
  * is no window.RaxThemeEngine / window.RaxPixi and no engine hot-swap listener — engine
@@ -12,6 +12,18 @@ function zuThemeCreatePixiRenderer(opts) {
   if (!fx || typeof fx.raxCreateThemeFxRuntime !== "function" || !pixi || !pixi.Application) return null;
   var runtime = null, scene = null, bindings = [], disposed = false, mounted = false, hostSnap = null;
   var lostTimer = null;   /* 2.1 A04-02：context 持续丢失的受控回退计时器（dispose 清理） */
+  /* SnowFX v2（I03 减少动态效果）：冻结＝画一帧、停住时钟、画布保持可见——画面是同一套 GLSL 雪面与
+   * 接触阴影的那一帧，只是不再动。宿主几何／外观变化、恢复、上下文恢复、隐藏再显示时只重绘一帧。 */
+  var frozen = false, resizeTimer = null, covered = false;   /* covered＝被设置面板等盖住（画布隐藏）：冻结态这时不补帧，揭开时再补 */
+  /* 本实例挂在 window 上的只读诊断句柄（按属性名记下各自的取值函数）：ZU_THEME_ENGINE 是每次包实例化各一份的
+   * 模块状态，跨实例并不共享——旧实例在新实例挂载之后才被释放时（候选先出首帧再交接），按模块状态判「归属」
+   * 会把新实例刚挂上的句柄删掉（真机：更新后 __raxSceneStats／__raxGeometrySnapshot 消失，几何查看器失效）。
+   * 释放时按句柄身份判断，只删自己挂上去的那一份。 */
+  var exposed = Object.create(null);
+  function expose(key, desc) {
+    Object.defineProperty(win, key, desc);
+    exposed[key] = { get: desc.get, set: desc.set };
+  }
   var firstFrameSent = false, counted = false;
   var quality = opts.quality === "eco" ? "low" : "high";
   var tiers = { off: {}, low: { particles: 80 }, medium: { particles: 250 }, high: { particles: 340 }, ultra: { particles: 800 } };
@@ -56,18 +68,22 @@ function zuThemeCreatePixiRenderer(opts) {
           onFault: function (reason) { fault(reason); }
         });
         scene = raxCreateSnowTaleScene({ Pixi: pixi, document: doc, simulation: opts.simulation, host: host,
-          onFirstFrame: onFirstFrameOnce, res: res });
+          onFirstFrame: onFirstFrameOnce, res: res, quality: opts.quality,
+          /* 阶梯计时用的单调毫秒：测试可注入，真实宿主取 performance.now。 */
+          now: typeof opts.now === "function" ? opts.now : function () { var p = win.performance; return p && typeof p.now === "function" ? p.now() : Date.now(); } });
         runtime.setScene(scene);
         /* 2.1 A02-03：初始化链超时——GPU init 挂起（驱动差异/上下文饥饿）不能让 Application/GPU
          * 永不释放、重复重挂叠加泄漏。15s 无果按失败处置（dispose→Canvas2D 回落）；迟到的 mount
          * 兑现被 disposed 守卫吸收。 */
+        var initTimer = null;
         var ok = await Promise.race([
           runtime.mount(),
           new Promise(function (resolve) {
-            if (typeof opts.window.setTimeout === "function") opts.window.setTimeout(function () { resolve("timeout"); }, 15000);
+            if (typeof opts.window.setTimeout === "function") initTimer = opts.window.setTimeout(function () { initTimer = null; resolve("timeout"); }, 15000);
             else resolve(false);
           }),
         ]);
+        if (initTimer !== null) { try { opts.window.clearTimeout(initTimer); } catch (err) { } initTimer = null; }   /* 成功即撤销，不把挂载闭包拖到到期 */
         if (ok === "timeout" || !ok || runtime.getStatus().renderer !== "pixi" || disposed || (typeof opts.isCurrent === "function" && opts.isCurrent() !== true)) {
           /* 2.1 A02-05：超时/失败/代际失效的接管失败与 throw 同口径计入 failures（诊断可见） */
           ZU_THEME_ENGINE.failures++;
@@ -79,8 +95,11 @@ function zuThemeCreatePixiRenderer(opts) {
          * 真正离开（pagehide/导航/关闭）由 dispose 链处置。 */
         var onVis = function () {
           if (disposed) return;
-          if (doc.visibilityState === "visible") { try { runtime.resume("visible"); } catch (e) { } }
-          else { try { runtime.pause("hidden"); } catch (e) { } }
+          if (doc.visibilityState === "visible") {
+            if (covered) return;   /* 正被面板盖住：保持暂停，揭开时 resume 再启动 */
+            if (frozen) { api.renderOnce(); return; }   /* 冻结态：隐藏再显示也不重启时钟，只补一帧（与 contextrestored／resume 同一守卫） */
+            try { runtime.resume("visible"); } catch (e) { }
+          } else { try { runtime.pause("hidden"); } catch (e) { } }
         };
         doc.addEventListener("visibilitychange", onVis); bindings.push([doc, "visibilitychange", onVis]);
         if (res) res.add("listeners", 1);
@@ -104,6 +123,8 @@ function zuThemeCreatePixiRenderer(opts) {
         var offContextRestored = bus ? bus.on("contextrestored", function () {
           if (lostTimer !== null) { try { opts.window.clearTimeout(lostTimer); } catch (e) { } lostTimer = null; }
           if (disposed) return;
+          if (frozen) { api.renderOnce(); return; }   /* 冻结态：缓冲已由场景按当前快照重建，补一帧即可 */
+          if (covered) return;   /* 盖住期间恢复了上下文：保持暂停，不在面板底下空转渲染 */
           try { runtime.resume("context_restored"); } catch (e) { }
         }) : null;
         if (typeof offContextLost === "function") opts.scope && opts.scope.defer && opts.scope.defer(offContextLost);
@@ -115,18 +136,31 @@ function zuThemeCreatePixiRenderer(opts) {
         mounted = true;
         /* Expose live scene stats for external verification (read-only). */
         try {
-          Object.defineProperty(win, "__raxSceneStats", { configurable: true, get: function () {
+          expose("__raxSceneStats", { configurable: true, get: function () {
             return scene && typeof scene.getStats === "function" ? scene.getStats() : null;
           } });
-          Object.defineProperty(win, "__raxTree", { configurable: true, get: function () {
+          expose("__raxTree", { configurable: true, get: function () {
             return scene && typeof scene.getTree === "function" ? scene.getTree() : null;
           } });
-          Object.defineProperty(win, "__raxGeometrySnapshot", { configurable: true, get: function () {
+          expose("__raxGeometrySnapshot", { configurable: true, get: function () {
             return scene && typeof scene.getGeometry === "function" ? scene.getGeometry() : null;
           } });
-          Object.defineProperty(win, "__raxGeometryInspector", { configurable: true, get: function () {
+          expose("__raxGeometryInspector", { configurable: true, get: function () {
             return !!(scene && typeof scene.getGeometry === "function" && scene._inspectorOn === true);
           }, set: function (v) { if (scene && typeof scene.setInspector === "function") scene.setInspector(v === true); } });
+          /* 调试开关（仅本隔离世界可达）：打开后 __raxSceneStats().debug 才带帧时、预算与上传字节明细。 */
+          expose("__raxSnowDebug", { configurable: true, get: function () {
+            return !!(scene && typeof scene.getStats === "function" && scene.getStats().debug);
+          }, set: function (v) { if (scene && typeof scene.setDebug === "function") scene.setDebug(v === true); } });
+          /* A/B 开关（仅调试）：__raxSnowFlakePath = "sprite" | "instanced" 现场切换雪花绘制路径。 */
+          expose("__raxSnowFlakePath", { configurable: true, get: function () {
+            return scene && typeof scene.getStats === "function" && scene.getStats() ? scene.getStats().flakePath : null;
+          }, set: function (v) { if (scene && typeof scene.setFlakePath === "function") scene.setFlakePath(v); } });
+          /* 调试模式才带：FX 的帧提交耗时环（120 帧的 p50／p95／max，含 Pixi 提交），实例化 A/B 用；平时为 null。 */
+          expose("__raxFrameCost", { configurable: true, get: function () {
+            var st = scene && typeof scene.getStats === "function" ? scene.getStats() : null;
+            return st && st.debug && runtime ? (runtime.getStatus().frameCost || null) : null;
+          } });
         } catch (err) { }
         return true;
       } catch (e) {
@@ -140,6 +174,7 @@ function zuThemeCreatePixiRenderer(opts) {
       if (scene && typeof scene.updateHost === "function" && hostSnap) {
         hostSnap.appearance = value === "light" ? "light" : "dark";
         scene.updateHost(hostSnap, null);
+        if (frozen) this.renderOnce();
       }
       return true;
     },
@@ -150,13 +185,45 @@ function zuThemeCreatePixiRenderer(opts) {
       if (!nextHost || !scene || typeof scene.updateHost !== "function") return false;
       hostSnap = nextHost;
       scene.updateHost(nextHost, null);
+      if (frozen) this.renderOnce();
       return true;
     },
+    /* 冻结：停时钟、留画面。重复调用无副作用；返回是否发生了状态变化。 */
+    freeze: function () {
+      if (!runtime || frozen) return false;
+      frozen = true;
+      try { runtime.pause("reduced_motion"); } catch (e) { }
+      /* FX 自己的 ResizeObserver 会重设画布背板（内容清空）；冻结态没有逐帧渲染兜底，
+       * 窗口 resize 后补画一帧。宿主重读后的 updateHost 还会再画一帧，带最新几何。 */
+      var onFrozenResize = function () {
+        if (!frozen || disposed) return;
+        if (typeof opts.window.setTimeout !== "function") { api.renderOnce(); return; }
+        if (resizeTimer !== null) { try { opts.window.clearTimeout(resizeTimer); } catch (e) { } }
+        resizeTimer = opts.window.setTimeout(function () { resizeTimer = null; if (!disposed && frozen) api.renderOnce(); }, 80);
+      };
+      if (typeof win.addEventListener === "function") {
+        win.addEventListener("resize", onFrozenResize); bindings.push([win, "resize", onFrozenResize]);
+        if (res) res.add("listeners", 1);
+      }
+      /* 画一帧再停：mount() 里已经启动的时钟在下一个 rAF 之前就被上面的 pause 取消，接管回调里一帧都来不及渲染；
+       * 不在这里补一帧，换掉过渡 Canvas2D 之后留下的就是空白画布，要等下一次宿主变更才有人补画（P5 复审 R5）。
+       * 这同时就是「首帧」：onFirstFrame 在这一帧里发出，提交依据不变。 */
+      if (!covered) api.renderOnce();
+      return true;
+    },
+    /* 只画一帧（模拟不推进）：场景按当前宿主几何重排后提交一次。 */
+    renderOnce: function () {
+      if (!runtime || !scene || disposed) return false;
+      try { scene.render(); if (runtime.renderer) runtime.renderer.render(); } catch (e) { return false; }
+      return true;
+    },
+    get frozen() { return frozen; },
     /* Temporarily hide the scene (modal cover) without destroying the Pixi application: the
      * canvas stays mounted and keeps its textures, so uncovering resumes with zero blink. */
     suspend: function () {
       if (!runtime) return false;
       try { runtime.pause("covered"); } catch (e) { }
+      covered = true;
       var c = runtime && runtime.renderer ? runtime.renderer.canvas : null;
       if (c) c.style.visibility = "hidden";
       return true;
@@ -165,6 +232,8 @@ function zuThemeCreatePixiRenderer(opts) {
       if (!runtime) return false;
       var c = runtime && runtime.renderer ? runtime.renderer.canvas : null;
       if (c) c.style.visibility = "";
+      covered = false;
+      if (frozen) { this.renderOnce(); return true; }   /* 冻结态：揭开只补一帧，时钟不重启 */
       try { runtime.resume("covered_cleared"); } catch (e) { }
       return true;
     },
@@ -181,18 +250,25 @@ function zuThemeCreatePixiRenderer(opts) {
        * contextLost=正在丢失或曾有丢失；contextLostCount/Restored 给精确计数。 */
       var lostNow = st.contextLostNow === true || st.contextLost === true;
       var lostCount = typeof st.contextLost === "number" ? st.contextLost : (st.contextLost === true ? 1 : 0);
+      var sceneStats = scene && typeof scene.getStats === "function" ? scene.getStats() : null;
       return { kind: "pixi", renderer: "pixi", frames: st.frames || 0, particles: snap.flakes.length,
         objects: snap.balls.length + snap.snowmen.length,
         backingPixels: canvas ? (canvas.width * canvas.height) : 0, regions: regions,
+        /* 降级标识（H04「允许的降级有标识」）与实际后端；帧时／上传字节明细只在调试模式的 __raxSceneStats().debug 里。 */
+        backend: sceneStats ? sceneStats.backend : null, qualityTier: sceneStats ? sceneStats.qualityTier : 0,
+        qualityReason: sceneStats ? sceneStats.qualityReason : null, pileGlsl: sceneStats ? sceneStats.pileGlsl : null,
+        /* 雪花绘制路径与回退原因（实例化用不了时 fallback 记 fx-no-instanced-quad／no-gl／not-webgl2／glsl:…）。 */
+        flakePath: sceneStats ? sceneStats.flakePath : null, flakePathFallback: sceneStats ? sceneStats.flakePathFallback : null,
         contextLost: lostNow || lostCount > 0, contextLostNow: lostNow,
         contextLostCount: lostCount, contextRestoredCount: st.contextRestored || 0,
-        lastContextReason: st.lastContextReason || null,
+        lastContextReason: st.lastContextReason || null, frozen: frozen,
         status: ZU_THEME_ENGINE.status, failures: ZU_THEME_ENGINE.failures };
     },
     dispose: function () {
       if (disposed) return;
       disposed = true; mounted = false;
       if (lostTimer !== null) { try { opts.window.clearTimeout(lostTimer); } catch (e) { } lostTimer = null; }
+      if (resizeTimer !== null) { try { opts.window.clearTimeout(resizeTimer); } catch (e) { } resizeTimer = null; }
       unbind();
       try { if (runtime) runtime.dispose(); } catch (e) { }
       /* Only the instance that still owns the shared slot may release it. A stale async mount
@@ -203,9 +279,13 @@ function zuThemeCreatePixiRenderer(opts) {
       if (ZU_THEME_ENGINE.renderer === api) ZU_THEME_ENGINE.renderer = null;
       if (owns) {
         /* Release the read-only verification getters too, otherwise the disposed scene stays
-         * reachable through the window closure until the next mount overwrites it. */
-        ["__raxSceneStats", "__raxTree", "__raxGeometrySnapshot", "__raxGeometryInspector"].forEach(function (key) {
-          try { delete win[key]; } catch (e) { }
+         * reachable through the window closure until the next mount overwrites it — but only the
+         * ones this instance defined: a newer instance may already have replaced them (see expose). */
+        Object.keys(exposed).forEach(function (key) {
+          try {
+            var mine = exposed[key], current = Object.getOwnPropertyDescriptor(win, key);
+            if (current && current.get === mine.get && current.set === mine.set) delete win[key];
+          } catch (e) { }
         });
         ZU_THEME_ENGINE.status = "disposed";
       }
