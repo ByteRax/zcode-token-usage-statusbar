@@ -88167,6 +88167,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
     }
     function csDetach() {   
       csMode = false; csRow = null;
+      csTryAt = 0;   
       if (csRowMo) { try { csRowMo.disconnect(); } catch (eMoD) { } csRowMo = null; }   
       try {   
         var stgAll = document.querySelectorAll(".zu-mascot-stage");
@@ -88678,6 +88679,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       
 
       csMode = false;
+      csTryAt = 0;   
       detRootEl = el ? findDetRoot() : null;
       if (composer) {
         var c = composerCardOf(composer);
