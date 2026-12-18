@@ -79,6 +79,7 @@ function zuSnowCreatePile(surface, maxDepth, binLimit) {
   var relaxDelta = new Float64Array(count);
   var baseProfile = new Float64Array(count);
   var capProfile = new Float64Array(count);
+  var cornerProfile = new Float64Array(count);
   function topCurveY(cx) {
     if (raised && cx >= raised.left && cx < raised.right) return raised.y;
     if (radii.tl > 0.01 && cx < x0 + radii.tl) {
@@ -109,7 +110,7 @@ function zuSnowCreatePile(surface, maxDepth, binLimit) {
     var bcx = (bins[bi].left + bins[bi].right) * 0.5;
     var by = topCurveY(bcx);
     baseProfile[bi] = by;
-    var cap = surfaceMaxDepth;
+    var cap = surfaceMaxDepth, cornerScale = 1;
     /* Capsule rounded ends taper capacity smoothly to zero so snow hugs the curved pill
      * silhouette and never overhangs as a flat rectangular strip. */
     if (role === "capsule") {
@@ -124,14 +125,19 @@ function zuSnowCreatePile(surface, maxDepth, binLimit) {
       }
       cap = surfaceMaxDepth * taper;
     } else if (role === "composer") {
-      if (radii.tl > 1 && bcx < x0 + radii.tl * 0.6) {
-        var cL = Math.max(0, Math.min(1, (bcx - x0) / Math.max(1, radii.tl * 0.6)));
-        cap = Math.min(cap, surfaceMaxDepth * (0.2 + 0.8 * cL));
+      /* Composer snow rests on the input card's rounded top edge. Taper capacity with a cosine
+       * across each corner radius, measured from the bin's outer edge so the very first/last
+       * bin gets zero capacity. Snow then starts and ends with a zero-height foot instead of a
+       * plateau sliced off by a vertical wall at the card edge. */
+      if (radii.tl > 0.01 && bins[bi].left < x0 + radii.tl) {
+        var cL = Math.max(0, Math.min(1, (bins[bi].left - x0) / radii.tl));
+        cornerScale = Math.min(cornerScale, 0.5 - 0.5 * Math.cos(Math.PI * cL));
       }
-      if (radii.tr > 1 && bcx > x1 - radii.tr * 0.6) {
-        var cR = Math.max(0, Math.min(1, (x1 - bcx) / Math.max(1, radii.tr * 0.6)));
-        cap = Math.min(cap, surfaceMaxDepth * (0.2 + 0.8 * cR));
+      if (radii.tr > 0.01 && bins[bi].right > x1 - radii.tr) {
+        var cR = Math.max(0, Math.min(1, (x1 - bins[bi].right) / radii.tr));
+        cornerScale = Math.min(cornerScale, 0.5 - 0.5 * Math.cos(Math.PI * cR));
       }
+      cap = Math.min(cap, surfaceMaxDepth * cornerScale);
     }
     /* Local available-height cap beneath solid occluders above this surface (e.g. Composer above
      * Ground bottom gap, or Git Capsule above Composer). Keeps surface continuous without cutting columns. */
@@ -146,10 +152,12 @@ function zuSnowCreatePile(surface, maxDepth, binLimit) {
       }
     }
     capProfile[bi] = Math.max(0, cap);
+    cornerProfile[bi] = cornerScale;
   }
   /* ADAPTED: SnowTale makeCaps uses cap = maxH*sqrt(edgeDist/(maxH*2.2)) on free edges. B0 keeps
-   * its own edge model instead: capsule rounded ends use a cosine taper, Composer uses a 0.6r
-   * linear taper, and Ground/Composer under a solid occluder use the real gap cap. Applying the
+   * its own edge model instead: capsule rounded ends use a cosine taper, Composer tapers its
+   * capacity with the card's corner radius (cosine across tl/tr, zero at the outer bin edge),
+   * and Ground/Composer under a solid occluder use the real gap cap. Applying the
    * reference sqrt on top collapsed narrow single-bin fixtures and broke the 80%/65% plow
    * thresholds, so it is recorded as an intentional adaptation rather than silently changing
    * the frozen geometry contract. */
@@ -235,7 +243,7 @@ function zuSnowCreatePile(surface, maxDepth, binLimit) {
         var edgeDist = Math.min(mIdx + 0.5, count - mIdx - 0.5) * binWidth;
         var wave = 0.72 + 0.28 * Math.sin(mIdx * 0.045);
         var edgeT = Math.min(1, edgeDist / Math.max(1, moundCeiling * 1.8));
-        var grown = Math.min(moundCeiling * Math.sqrt(edgeT), surfaceMaxDepth * 1.6);
+        var grown = Math.min(moundCeiling * Math.sqrt(edgeT), surfaceMaxDepth * 1.6) * cornerProfile[mIdx];
         if (grown > capProfile[mIdx]) capProfile[mIdx] = grown;
       }
     }
@@ -358,8 +366,10 @@ function zuSnowCreatePile(surface, maxDepth, binLimit) {
   function growCap(x, value) {
     if (!Number.isFinite(x) || x < x0 || x > x1 || !Number.isFinite(value) || value <= 0) return false;
     var idx = indexAt(x);
-    if (value <= capProfile[idx]) return false;
-    capProfile[idx] = Math.min(value, surfaceMaxDepth * 1.6);
+    var capCeiling = surfaceMaxDepth * 1.6 * cornerProfile[idx];
+    var nextCap = Math.min(value, capCeiling);
+    if (nextCap <= capProfile[idx]) return false;
+    capProfile[idx] = nextCap;
     return true;
   }
   function importSegment(left, right, mass) {
