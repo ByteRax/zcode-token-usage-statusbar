@@ -927,8 +927,21 @@ function zuMuInteractiveOpen() {
   if (quotaTip.style.display !== "block" || !zuMuHasCls(quotaTip, "zu-mu")) return false;
   return !!(zuMuCur && zuMuCur.interactive);
 }
+/* issue 982：多来源清单面板（锚的视图 mode.kind==="group"，面板里有 ↻ 与名称按钮）同属可交互浮层——
+ * 锚点离开延迟关、指针得以跨间隙进面板（协议 §5.4.4 语义的扩展；单源 legacy 明细仍立即关）。 */
+function zuQtPanelOpen() {
+  try {
+    return !!(typeof quotaTipFor !== "undefined" && quotaTipFor && quotaTipFor.__zuQ && quotaTipFor.__zuQ.mode &&
+      quotaTipFor.__zuQ.mode.kind === "group" && typeof quotaTip !== "undefined" && quotaTip && quotaTip.style.display === "block");
+  } catch (e) { return false; }
+}
 function zuMuScheduleHideIfInteractive(anchor) {   // 协议 §5.4.4：可交互时锚点离开延迟 260ms；不可交互走既有立即关
-  if (!zuMuInteractiveOpen() || quotaTipFor !== anchor) return false;
+  if (quotaTipFor !== anchor) return false;
+  if (zuQtPanelOpen()) {   // issue 982：清单面板——同款延迟关
+    if (!zuMuHideTimer) zuMuHideTimer = setTimeout(function () { zuMuHideTimer = 0; hideQuotaTip(); }, 260);
+    return true;
+  }
+  if (!zuMuInteractiveOpen()) return false;
   if (!zuMuHideTimer) {
     zuMuHideTimer = setTimeout(function () { zuMuHideTimer = 0; hideQuotaTip(); }, 260);
   }
@@ -1201,6 +1214,10 @@ function zuMuPointerDone() {   // QUI-U-03：按下后拖出再松开等 click �
   if (zuMuPointerSel) setTimeout(function () { zuMuPointerSel = null; }, 0);
 }
 function zuMuTipLeave() {
+  if (zuQtPanelOpen()) {   // issue 982：清单面板——指针离开面板 120ms 后关（同 mu 口径）
+    if (!zuMuHideTimer) zuMuHideTimer = setTimeout(function () { zuMuHideTimer = 0; hideQuotaTip(); }, 120);
+    return;
+  }
   if (!quotaTip.classList.contains("zu-mu")) return;   // legacy 内容不经此（离开关闭归 chip mouseleave 链）
   /* v792：不再要求「可交互」——帧变不可交互（无周期/不可用）时外点监听已摘，这里再返回就没人关了，浮层悬挂。 */
   if (quotaTip.style.display !== "block") return;

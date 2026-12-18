@@ -1540,7 +1540,7 @@
         var fp = effectiveQuotaProvider();
         lastQuota = (fp.indexOf("account:") === 0 && fp.indexOf("team") < 0) ? lastQuotaAll : null;
       } else lastQuota = null;
-      if (state.quotaDisplay === "floating" && typeof syncQuotaFloatSettings === "function" &&
+      if (typeof syncQuotaFloatSettings === "function" &&   // issue 982：不限浮窗位置——固定来源列表的状态或额度随数据帧保鲜（内部签名去重）
           panel.classList.contains("open") && activeSettingsSec() === "quota") syncQuotaFloatSettings();
       /* v12 多服务器：remote_today/remote_errors 按目标键分组，取本会话所属主机的分片；
        * 旧格式（单目标，顶层对象即 today）兜底兼容。 */
@@ -2525,7 +2525,18 @@
       }
       if (rstTipFor) { hideRstTip(); return; }
       if (subTipFor) { hideSubTip(); return; }
-      if (quotaTipFor) { hideQuotaTip(); return; }
+      if (quotaTipFor) {
+        /* issue 982：锚处在多来源组面板（含其子项）时，Esc 关闭并把焦点还给打开它的入口（+N / 组锚）。
+           还焦会触发锚的 focus 开门，故设 400ms 抑制窗（同 mu 的 Esc 还焦抑制）；单源浮层行为不变：只关不还焦。 */
+        var qGroupAnchor = typeof quotaGroupAnchorOf === "function" ? quotaGroupAnchorOf(quotaTipFor) : null;
+        var qEntry = qGroupAnchor && qGroupAnchor.__zuQ && qGroupAnchor.__zuQ.anchor && qGroupAnchor.__zuQ.anchor.isConnected ? qGroupAnchor.__zuQ.anchor : qGroupAnchor;
+        hideQuotaTip();
+        if (qEntry && qEntry.focus) {
+          qEntry.__zuEscGuardUntil = Date.now() + 400;
+          try { qEntry.focus(); } catch (eQf) { }
+        }
+        return;
+      }
       if (rateTipFor) { hideRateTip(); return; }
       if (gitTipFor) { hideGitTip(); return; }
       if (fxTip.style.display === "block") hideFxTip();
