@@ -14883,7 +14883,12 @@ function mktCreateGateway(deps) {
       if (!server) {
         server = net.createServer(onConnection);
         server.on("error", function (err) {
-          log.error(mktScrubText("gateway server error: " + ((err && err.code) || err.message || err)));
+          var code = (err && err.code) || "";
+          
+          
+          
+          (code === "EADDRINUSE" || code === "EEXIST" ? log.warn : log.error)(
+            mktScrubText("gateway server error: " + (code || err.message || err)));
         });
       }
       var onErr = function (err) {

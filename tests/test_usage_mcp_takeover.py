@@ -223,6 +223,8 @@ class LockDecisionTests(unittest.TestCase):
         self.assertEqual(list(self.dir.glob("*.tmp")), [])   # 失败路径也清掉临时文件
 
 
+    # 守卫只在「宿主不按会话管 MCP」时执行：钉掉环境里的宿主版本（测试进程可能跑在 ZCode 的 shell 里、带着 ZCODE_APP_VERSION）
+    @mock.patch.dict(os.environ, {"ZCODE_APP_VERSION": ""})
     def test_enforce_single_instance_wires_all_layers(self):
         """三层接线（ps 收尸 / 接班写锁 / 看护线程）缺一不可——集成用例只兜两条
         端到端路径，这里在单元级咬住「某一层被静默摘除」的回归。"""
@@ -235,6 +237,7 @@ class LockDecisionTests(unittest.TestCase):
         th.assert_called_once()
         th.return_value.start.assert_called_once_with()   # 光构造线程不 start 等于没起看护
 
+    @mock.patch.dict(os.environ, {"ZCODE_APP_VERSION": ""})
     def test_enforce_single_instance_swallows_lock_and_thread_errors(self):
         """不变量：任何守卫失败只写 stderr，绝不以未捕获异常击穿 MCP 启动。"""
         import io
@@ -253,6 +256,47 @@ class LockDecisionTests(unittest.TestCase):
             th.return_value.start.side_effect = RuntimeError("can't start new thread")
             usage_mcp.enforce_single_instance()
         self.assertIn("mcp takeover skipped", err2.getvalue())
+
+
+class SessionHostGateTests(unittest.TestCase):
+    """按会话起 MCP 的宿主（ZCode ≥ 4.2.1）上整段守卫不执行：同一父进程下的同辈是别的会话正在用的实例，
+    收掉它们＝那些会话的工具调用断线（2026-12-19 实证）。更早的宿主与不带 ZCODE_APP_VERSION 的启动方保持原守卫。"""
+
+    def test_version_gate_table(self):
+        gate = usage_mcp._host_manages_mcp_lifecycle
+        cases = [("4.2.1", True), ("4.2.2", True), ("4.3.0", True), ("5.0.0", True), ("4.10.0", True), ("4.2.1-beta.3", True), (" 4.2.1 ", True),
+                 ("4.2.0", False), ("4.1.2", False), ("3.18.2", False), ("4.2", False), ("v4.2.1", False), ("", False), (None, False), ("x.y.z", False)]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertIs(gate({} if raw is None else {"ZCODE_APP_VERSION": raw}), expected)
+
+    def test_enforce_is_noop_on_session_managing_host(self):
+        with mock.patch.dict(os.environ, {"ZCODE_APP_VERSION": "4.2.1"}), \
+             mock.patch.object(usage_mcp, "_terminate_same_parent_peers") as scan, \
+             mock.patch.object(usage_mcp, "_write_lock") as wl, \
+             mock.patch("threading.Thread") as th:
+            usage_mcp.enforce_single_instance()
+        scan.assert_not_called()
+        wl.assert_not_called()
+        th.assert_not_called()
+
+    def test_enforce_still_wires_all_layers_on_older_host(self):
+        for version in ("4.2.0", "4.1.2", ""):
+            with self.subTest(version=version), \
+                 mock.patch.dict(os.environ, {"ZCODE_APP_VERSION": version}), \
+                 mock.patch.object(usage_mcp, "_terminate_same_parent_peers") as scan, \
+                 mock.patch.object(usage_mcp, "_write_lock") as wl, \
+                 mock.patch("threading.Thread") as th:
+                usage_mcp.enforce_single_instance()
+            scan.assert_called_once_with()
+            wl.assert_called_once_with(usage_mcp._mcp_lock_path())
+            th.assert_called_once()
+
+    def test_two_segment_version_is_rejected_even_if_it_would_clear_the_threshold(self):
+        """「4.2」没有修订段：认不出就是认不出——哪怕把它补成 4.2.0 会跨过阈值，也不放行
+        （守卫只对认得出「主.次.修订」的版本让路；阈值修订段不是 0 时这条与真值表等价，单独钉住）。"""
+        with mock.patch.object(usage_mcp, "_MCP_SESSION_HOST_MIN", (4, 2, 0)):
+            self.assertIs(usage_mcp._host_manages_mcp_lifecycle({"ZCODE_APP_VERSION": "4.2"}), False)
 
 
 class TakeoverIntegrationTests(unittest.TestCase):
@@ -327,6 +371,24 @@ class TakeoverIntegrationTests(unittest.TestCase):
                          "本用例钉看护自退路径：first 必须以 0 退出（-15=死于 ps 扫描说明隔离失效）")
         second.send(jsonrpc="2.0", id=2, method="ping", params={})
         self.assertEqual(second.response(2)["result"], {})
+        self.assertEqual(second.close(), 0)
+
+    def test_session_host_instances_coexist(self):
+        """按会话起 MCP 的宿主（环境里 ZCODE_APP_VERSION ≥ 4.2.1）：同一父进程下的两个实例互不接管——
+        真机上它们属于两个会话，谁后启动谁把对方收掉，对方会话里的工具就断了（2026-12-19）。
+        不用固定 sleep 等「不会发生的事」：守卫若执行，收同辈与写接班锁都在后启动实例的启动段里、
+        先于它应答第一个请求——它应答了 initialize，先启动实例的去留与锁文件的有无就已经定局。"""
+        self.env["ZCODE_APP_VERSION"] = "4.2.1"
+        first = self.open_session()
+        second = self.open_session()
+        self.assertFalse((self.locks / f"zusage-usage-mcp-{os.getpid()}.lock").exists(),
+                         "不写接班锁（没有看护线程会据此自退）")
+        for session, rid in ((first, 2), (second, 3)):
+            self.assertIsNone(session.proc.poll(),
+                              "按会话管 MCP 的宿主上，后启动的实例不得接管先启动的；stderr=%r" % b"".join(session.errors)[-300:])
+            session.send(jsonrpc="2.0", id=rid, method="ping", params={})
+            self.assertEqual(session.response(rid)["result"], {})
+        self.assertEqual(first.close(), 0)
         self.assertEqual(second.close(), 0)
 
 

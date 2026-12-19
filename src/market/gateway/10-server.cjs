@@ -266,7 +266,12 @@ function mktCreateGateway(deps) {
       if (!server) {
         server = net.createServer(onConnection);
         server.on("error", function (err) {
-          log.error(mktScrubText("gateway server error: " + ((err && err.code) || err.message || err)));
+          var code = (err && err.code) || "";
+          // 端点被占是选举里预期的一步：上一实例退出时留下的 socket 文件还在，先撞上、六步清理后重绑
+          // （lifecycle/00-owner §5.5），由下面 once 的 onErr 交给选举处理。每次启动都按 error 报一行是噪声
+          // （2026-12-19 本机每次启动一条 gateway server error: EADDRINUSE，1ms 后自愈当选）。
+          (code === "EADDRINUSE" || code === "EEXIST" ? log.warn : log.error)(
+            mktScrubText("gateway server error: " + (code || err.message || err)));
         });
       }
       var onErr = function (err) {

@@ -601,3 +601,53 @@ test("[MC-GW-14] 键存在性不被假值骗过：未知键的值为 null/0/fals
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("[MC-GW-99] 端点被占（选举里预期的一步）：listen 照常拒绝，日志记 warn 而不是 error", { timeout: 15000 }, async () => {
+  const dir = tmpdir("busy");
+  const logs = [];
+  const levelled = { info: (s) => logs.push(["info", String(s)]), warn: (s) => logs.push(["warn", String(s)]), error: (s) => logs.push(["error", String(s)]) };
+  const service = makeService();
+  const g = makeGateway(dir, service, { log: levelled });
+  const squatter = net.createServer();   // 端点上已经有一个活的监听者：相当于上一实例留下的 socket
+  try {
+    await new Promise((resolve, reject) => { squatter.once("error", reject); squatter.listen(gwEndpoint(dir), resolve); });
+    await assert.rejects(() => g.listen(), (err) => !!err && (err.code === "EADDRINUSE" || err.code === "EEXIST"));
+    const busy = logs.filter(([, msg]) => /^gateway server error: (EADDRINUSE|EEXIST)$/.test(msg));
+    assert.strictEqual(busy.length, 1, "恰好记一行：" + JSON.stringify(logs));
+    assert.strictEqual(busy[0][0], "warn", "端点被占交给选举清理后重绑，不按 error 报：" + JSON.stringify(logs));
+    assert.strictEqual(logs.filter(([lvl]) => lvl === "error").length, 0, "没有 error 级日志：" + JSON.stringify(logs));
+  } finally {
+    await new Promise((resolve) => squatter.close(resolve));
+    await g.close({ drainMs: 0 }).catch(() => {});
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// 只有 POSIX socket 能稳定造出「端点被占以外」的 listen 错误（上级是普通文件）；win32 的端点是命名管道，
+// 没有等价且可移植的造错手法。记 error 的分支本身与平台无关，这一例按平台跳过。
+const POSIX_LISTEN_ERROR_ONLY = WIN && "win32 命名管道没有可移植的「端点被占以外」listen 造错手法";
+
+test("[MC-GW-100] 端点被占以外的 listen 错误照常记 error：上级是普通文件——恰好一行、error 级、没有 warn", { timeout: 15000, skip: POSIX_LISTEN_ERROR_ONLY }, async () => {
+  const dir = tmpdir("notdir");
+  const logs = [];
+  const levelled = { info: (s) => logs.push(["info", String(s)]), warn: (s) => logs.push(["warn", String(s)]), error: (s) => logs.push(["error", String(s)]) };
+  const service = makeService();
+  const blocker = path.join(dir, "afile");
+  fs.writeFileSync(blocker, "x");   // 端点的上级是普通文件：bind 失败的一定是路径类错误，不可能是「被占」
+  const g = makeGateway(dir, service, { log: levelled, endpoint: path.join(blocker, "gw.sock") });
+  let code = "";
+  try {
+    await assert.rejects(() => g.listen(), (err) => {
+      code = String((err && err.code) || "");
+      return !!code && code !== "EADDRINUSE" && code !== "EEXIST";
+    });
+    const lines = logs.filter(([, msg]) => msg === "gateway server error: " + code);
+    assert.strictEqual(lines.length, 1, "恰好记一行：" + JSON.stringify(logs));
+    assert.strictEqual(lines[0][0], "error", "被占以外的 listen 错误不是选举预期的一步，照常按 error 报：" + JSON.stringify(logs));
+    assert.strictEqual(logs.filter(([lvl]) => lvl === "warn").length, 0, "没有 warn 级日志：" + JSON.stringify(logs));
+    assert.strictEqual(g.listening, false);
+  } finally {
+    await g.close({ drainMs: 0 }).catch(() => {});
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
