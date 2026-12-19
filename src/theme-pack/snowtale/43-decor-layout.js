@@ -4,33 +4,56 @@
  * continuous and the right 30% is left to moving actors. Within a pane every item owns an
  * x-interval; auto items keep ≥8px from each other and from actors, stay off text / hot zones
  * (blocked) and inside supportSpan. All auto items of a pane together stay within 35% of the pane's
- * available width (gifts + standing decorations, the total projection DESIGN asks for); the first item
- * of a kind always fits, so every effect the user enabled still gets to show on narrow panes. Capsules only take sparse dots (one per 56px
+ * available width (gifts + standing decorations, the total projection DESIGN asks for). The budget is
+ * strict (SnowFX v2.1 R2 · D): no kind is exempt, so a 120px pane takes one 40.32px tree and must delay the
+ * next 18px gift; an auto tree reserves its mature width (or at most treeGrowthShare of the room the pane still
+ * has) so growing never pushes the pane over. Capsules only take sparse dots (one per 56px
  * of flat top, ≥24px apart). User-placed items always win and never count against the auto budget.
  * Pure data: the simulation feeds surface facts and actor boxes, nothing here touches the DOM. */
-var ZU_SNOW_DECOR = { gap: 8, capsuleGap: 24, widthShare: 0.35, anchorShare: 0.3, capsulePer: 56, margin: 8 };
+/* treeGrowthShare: how much of a pane's remaining auto budget the growth reservation of auto trees may take in
+ * total (split evenly between the trees destined for one surface); the rest stays available for gifts and dots. */
+var ZU_SNOW_DECOR = { gap: 8, capsuleGap: 24, widthShare: 0.35, anchorShare: 0.3, capsulePer: 56, margin: 8, treeGrowthShare: 0.6, giftShare: 0.5 };
 
 function zuSnowCreateDecorLayout() {
-  var surfaces = Object.create(null), panes = Object.create(null), items = Object.create(null);
+  var surfaces = Object.create(null), panes = Object.create(null), items = Object.create(null), nextSeq = 0;
   function descriptor(region) { return surfaces[region] || null; }
   function isCapsule(s) { return s.kind === "capsule"; }
   function bucketOf(kind) { return kind === "gift" ? "gift" : "standing"; }
   function standing(kind) { return kind === "tree" || kind === "snowman"; }
+  /* Union length of the blocked intervals clipped to the support span. Overlapping, nested and
+   * touching intervals merge first, so a region covered by two controls is subtracted once
+   * (width 200 blocked by [20,80] and [40,100] leaves 120, not 80). */
+  function blockedUnion(s) {
+    var cuts = [], i, b, l, r;
+    for (i = 0; i < s.blocked.length; i++) {
+      b = s.blocked[i]; l = Math.max(s.spanL, b.x); r = Math.min(s.spanR, b.x + b.width);
+      if (r > l) cuts.push([l, r]);
+    }
+    if (!cuts.length) return 0;
+    cuts.sort(function (a, b) { return a[0] - b[0]; });
+    var total = 0, start = cuts[0][0], end = cuts[0][1];
+    for (i = 1; i < cuts.length; i++) {
+      if (cuts[i][0] <= end) { if (cuts[i][1] > end) end = cuts[i][1]; }
+      else { total += end - start; start = cuts[i][0]; end = cuts[i][1]; }
+    }
+    return total + end - start;
+  }
   function measurePane(key) {
     var pane = panes[key] = { available: 0, auto: { gift: 0, standing: 0 }, actors: [] };
     Object.keys(surfaces).forEach(function (r) {
       var s = surfaces[r];
       if (s.paneKey !== key || isCapsule(s)) return;
-      var span = Math.max(0, s.spanR - s.spanL), blocked = 0;
-      s.blocked.forEach(function (b) { blocked += Math.max(0, Math.min(s.spanR, b.x + b.width) - Math.max(s.spanL, b.x)); });
-      pane.available += Math.max(0, span - blocked);
+      pane.available += Math.max(0, Math.max(0, s.spanR - s.spanL) - blockedUnion(s));
     });
   }
+  /* Budgeted width of an item: what it reserved at placement (an auto tree reserves its mature
+   * width), never less than what it visibly occupies right now. */
+  function budgetHalfOf(it) { return it.budgetHalf > it.half ? it.budgetHalf : it.half; }
   function recount() {
     Object.keys(panes).forEach(function (key) { panes[key].auto = { gift: 0, standing: 0 }; });
     Object.keys(items).forEach(function (id) {
       var it = items[id];
-      if (!it.user && panes[it.paneKey]) panes[it.paneKey].auto[bucketOf(it.kind)] += it.half * 2;
+      if (!it.user && panes[it.paneKey]) panes[it.paneKey].auto[bucketOf(it.kind)] += budgetHalfOf(it) * 2;
     });
   }
   function autoCount(region) {
@@ -62,8 +85,11 @@ function zuSnowCreateDecorLayout() {
   }
   function register(req, x, user) {
     var s = surfaces[req.region], it = items[req.id];
-    if (!it) { it = items[req.id] = { id: req.id, kind: req.kind, region: req.region, paneKey: s.paneKey, x: x, half: req.half, user: user, seed: req.seed || 0 }; }
-    else { it.x = x; it.half = req.half; it.region = req.region; it.paneKey = s.paneKey; it.kind = req.kind; it.user = user; }
+    /* The same clamp reserve() applied: never charge more than the pane can spare beyond the visible width. */
+    var pane = panes[s.paneKey], share = req.reserveShare > 0 ? req.reserveShare : 1;
+    var budgetHalf = req.reserveHalf > req.half ? Math.min(req.reserveHalf, Math.max(req.half, (pane.available * ZU_SNOW_DECOR.widthShare - pane.auto.gift - pane.auto.standing) * ZU_SNOW_DECOR.treeGrowthShare / (2 * share))) : req.half;
+    if (!it) { it = items[req.id] = { id: req.id, kind: req.kind, region: req.region, paneKey: s.paneKey, x: x, half: req.half, budgetHalf: budgetHalf, user: user, seed: req.seed || 0, seq: ++nextSeq }; }
+    else { it.x = x; it.half = req.half; it.budgetHalf = budgetHalf; it.region = req.region; it.paneKey = s.paneKey; it.kind = req.kind; it.user = user; }
     recount();
     return it;
   }
@@ -86,7 +112,14 @@ function zuSnowCreateDecorLayout() {
        * panes; with no surface left in its pane it is released, like every entity of a vanished surface. */
       Object.keys(items).forEach(function (id) {
         var it = items[id];
-        if (surfaces[it.region]) { it.paneKey = surfaces[it.region].paneKey; return; }
+        if (surfaces[it.region]) {
+          var live = surfaces[it.region];
+          it.paneKey = live.paneKey;
+          /* The surface is still there but narrower: an item pushed past the support span is clamped
+           * back inside (its position is otherwise kept). */
+          if (it.x - it.half < live.spanL - 1e-9 || it.x + it.half > live.spanR + 1e-9) it.x = Math.max(live.spanL + it.half, Math.min(live.spanR - it.half, it.x));
+          return;
+        }
         if (it.user) {
           var same = Object.keys(surfaces).map(Number).filter(function (r) { return surfaces[r].paneKey === it.paneKey; });
           if (same.length) { it.region = same[0]; var sf = surfaces[it.region]; it.x = Math.max(sf.spanL + it.half, Math.min(sf.spanR - it.half, it.x)); return; }
@@ -100,6 +133,12 @@ function zuSnowCreateDecorLayout() {
       if (!panes[key]) panes[key] = { available: 0, auto: { gift: 0, standing: 0 }, actors: [] };
       panes[key].actors = (list || []).filter(function (a) { return a && Number.isFinite(a.x) && Number.isFinite(a.half); }).map(function (a) { return { x: a.x, half: a.half }; });
     },
+    /* Replace the soft blocks of every pane at once (SnowFX v2.1 R2 · P): a pane whose last
+     * actor left is released here, so no stale footprint outlives its actor. */
+    setActorMap: function (map) {
+      Object.keys(panes).forEach(function (key) { panes[key].actors = []; });
+      Object.keys(map || {}).forEach(function (key) { api.setActors(key, map[key]); });
+    },
     /* Auto placement: rules apply. Returns { ok: true, x, zone } or { ok: false, reason }. */
     reserve: function (req) {
       var s = req && descriptor(req.region);
@@ -108,10 +147,18 @@ function zuSnowCreateDecorLayout() {
       var pane = panes[s.paneKey], half = req.half, capsule = isCapsule(s), span = s.spanR - s.spanL;
       if (span < half * 2) return { ok: false, reason: "support" };
       if (capsule && autoCount(req.region) >= Math.max(0, Math.floor(span / ZU_SNOW_DECOR.capsulePer))) return { ok: false, reason: "budget" };
-      /* Total width budget of the pane (gifts + standing together); the first item of a kind always
-       * fits so an enabled effect always shows. */
-      var bucket = bucketOf(req.kind);
-      if (pane.auto[bucket] > 0 && pane.auto.gift + pane.auto.standing + half * 2 > pane.available * ZU_SNOW_DECOR.widthShare + 1e-9) return { ok: false, reason: "budget" };
+      /* Strict total width budget of the pane (gifts + standing together, nothing exempt): the
+       * item is charged what it reserved — an auto tree its mature width, never more than
+       * treeGrowthShare of the room the pane still has (split between the trees of one surface) and
+       * never less than its visible width. So a 120px pane takes one 40.32px tree (charged the whole
+       * 42px budget) and must delay the next 18px gift; on a 400px pane the tree reserves 84px for
+       * growth and gifts keep 56px; a pane with no available width takes no new auto item at all. */
+      var share = req.reserveShare > 0 ? req.reserveShare : 1;   /* siblings still to come on this surface share the room equally */
+      var budgetHalf = req.reserveHalf > half ? Math.min(req.reserveHalf, Math.max(half, (pane.available * ZU_SNOW_DECOR.widthShare - pane.auto.gift - pane.auto.standing) * ZU_SNOW_DECOR.treeGrowthShare / (2 * share))) : half;
+      if (pane.auto.gift + pane.auto.standing + budgetHalf * 2 > pane.available * ZU_SNOW_DECOR.widthShare + 1e-9) return { ok: false, reason: "budget" };
+      /* Gifts are the "environmental dots" and give way first: on top of the total budget their own projection is capped at
+       * giftShare of it, so a wide pane keeps breathing room in the middle instead of lining the whole top with presents. */
+      if (req.kind === "gift" && pane.auto.gift + half * 2 > pane.available * ZU_SNOW_DECOR.widthShare * ZU_SNOW_DECOR.giftShare + 1e-9) return { ok: false, reason: "budget" };
       var gap = capsule ? ZU_SNOW_DECOR.capsuleGap : ZU_SNOW_DECOR.gap;
       var lo = s.spanL + half, hi = s.spanR - half, candidates = [];
       if (standing(req.kind) && !capsule) {
@@ -167,24 +214,64 @@ function zuSnowCreateDecorLayout() {
       return true;
     },
     remove: function (id) { if (!items[id]) return false; delete items[id]; recount(); return true; },
-    get: function (id) { return items[id] ? { x: items[id].x, half: items[id].half, region: items[id].region, user: items[id].user } : null; },
+    get: function (id) { return items[id] ? { x: items[id].x, half: items[id].half, region: items[id].region, paneKey: items[id].paneKey, kind: items[id].kind, user: items[id].user, budgetHalf: budgetHalfOf(items[id]) } : null; },
     /* Drop everything absent from `list`, adopt unknown entries as user items, refresh positions. */
     reconcile: function (list) {
       var seen = Object.create(null);
       (list || []).forEach(function (entry) {
+        if (!entry) return;
         seen[entry.id] = true;
-        if (items[entry.id]) this.move(entry.id, entry.x, entry.half);
-        else this.put({ id: entry.id, kind: entry.kind, region: entry.region, x: entry.x, half: entry.half, auto: entry.auto === true });
+        var it = items[entry.id];
+        if (!it) { this.put({ id: entry.id, kind: entry.kind, region: entry.region, x: entry.x, half: entry.half, auto: entry.auto === true }); return; }
+        /* Known id: follow its entity — position and size, but also ownership (surface, pane, kind,
+         * user flag). A stale region would keep colliding against the old pane and charging the
+         * old pane's budget after the entity moved (SnowFX v2.1 R2 · P). */
+        var user = entry.auto === true ? false : true;
+        if (it.region !== entry.region || it.user !== user || (entry.kind && it.kind !== entry.kind)) {
+          var s = descriptor(entry.region);
+          if (!s || !Number.isFinite(entry.x)) return;
+          it.region = entry.region; it.paneKey = s.paneKey; it.user = user;
+          if (entry.kind) it.kind = entry.kind;
+        }
+        if (Number.isFinite(entry.x)) it.x = entry.x;
+        if (entry.half > 0) it.half = entry.half;
       }, this);
       Object.keys(items).forEach(function (id) { if (!seen[id]) delete items[id]; });
       recount();
     },
+    /* Panes whose auto items exceed the budget, with the auto items to delay in order: gifts first
+     * (newest first), then auto snowmen — enough of them to get back inside the budget. Auto trees
+     * are never listed: their growth is capped by maxHalfFor() and a re-layout re-places them. */
+    overBudget: function () {
+      var out = [];
+      Object.keys(panes).forEach(function (key) {
+        var pane = panes[key], width = pane.auto.gift + pane.auto.standing, budget = pane.available * ZU_SNOW_DECOR.widthShare;
+        if (width <= budget + 1e-9) return;
+        var order = [];
+        Object.keys(items).forEach(function (id) { var it = items[id]; if (!it.user && it.paneKey === key && it.kind !== "tree") order.push(it); });
+        order.sort(function (a, b) { return bucketOf(a.kind) === bucketOf(b.kind) ? b.seq - a.seq : (bucketOf(a.kind) === "gift" ? -1 : 1); });
+        var evict = [], freed = 0;
+        for (var i = 0; i < order.length && width - freed > budget + 1e-9; i++) { evict.push(order[i].id); freed += budgetHalfOf(order[i]) * 2; }
+        if (evict.length) out.push({ paneKey: key, excess: width - budget, evict: evict });
+      });
+      return out;
+    },
+    /* Largest half an item may grow to without pushing its pane over the budget (Infinity for user
+     * items). An auto tree gets what it reserved at placement. */
+    maxHalfFor: function (id) {
+      var it = items[id];
+      if (!it || it.user) return Infinity;
+      var pane = panes[it.paneKey];
+      if (!pane) return it.half;
+      return Math.max(it.half, Math.min(budgetHalfOf(it), (pane.available * ZU_SNOW_DECOR.widthShare - (pane.auto.gift + pane.auto.standing - budgetHalfOf(it) * 2)) / 2));
+    },
     stats: function () {
-      var out = { auto: { ratio: 0, width: 0, available: 0 }, user: { count: 0 }, items: 0, panes: {} };
+      var out = { auto: { ratio: 0, width: 0, available: 0, maxPaneRatio: 0 }, user: { count: 0 }, items: 0, panes: {} };
       Object.keys(panes).forEach(function (key) {
         var width = panes[key].auto.gift + panes[key].auto.standing;
         out.panes[key] = { available: panes[key].available, gift: panes[key].auto.gift, standing: panes[key].auto.standing,
-          ratio: panes[key].available > 0 ? width / panes[key].available : 0 };   /* 口径＝礼物＋立件合计（与预算检查同式） */
+          ratio: panes[key].available > 0 ? width / panes[key].available : 0, actors: panes[key].actors.length };   /* 口径＝礼物＋立件合计（与预算检查同式） */
+        if (width > 0) out.auto.maxPaneRatio = Math.max(out.auto.maxPaneRatio, out.panes[key].ratio);   /* 按 pane 取最大值，不用全局均值掩盖 */
         out.auto.available += panes[key].available;
       });
       Object.keys(items).forEach(function (id) { out.items++; if (items[id].user) out.user.count++; });

@@ -329,37 +329,49 @@ test("F4c/G04 稳定与保留：同输入同种子同落点；几何微变后旧
   assert.equal(again.ok, true, "释放出的位置可复用");
 });
 
-test("F4d/G04 宽度预算按 pane 合计：礼物把 35% 用满之后立件也放不下（每类只豁免第一件），stats 的口径同式", () => {
+test("F4d/G04 宽度预算按 pane 合计：严格总预算——任何一类都没有首件豁免，礼物另有子上限，stats 的口径同式", () => {
   const { layout } = decorHarness();
+  /* 礼物是环境点缀、最先让位：在总预算之内另有子上限（giftShare＝预算的一半；SnowFX v2.1 R2 真机视觉打磨——
+   * 宽面顶沿不再被礼物铺满，中间留出呼吸空间）。 */
   let placed = 0;
   for (let i = 0; i < 600; i++) { const r = layout.place({ id: "g" + i, kind: "gift", region: i % 2 ? 0 : 4, x: 320 + ((i * 53) % 1240), half: 9, seed: 2000 + i }); if (r.ok) placed++; }
-  const full = layout.stats();
-  assert.ok(placed >= 10 && full.auto.ratio > 0.30, "礼物已把预算用到三成以上：" + JSON.stringify(full.auto));
-  assert.ok(full.auto.ratio <= 0.35 + 1e-9, "合计（礼物＋立件）≤ 可用宽 35%");
-  /* 按类各给 35% 的旧口径下，立件桶还是空的、树会照常落下；合计口径下只有每类的第一件豁免 */
-  /* 分配器会沿整条面扫空位（抖动＋网格兜底）：只要面上还有一段放得下的区间就能落下 */
-  let first = null;
-  for (const [region, xs] of [[0, [330, 1270, 13]], [4, [1320, 1580, 11]]]) for (let x = xs[0]; x <= xs[1] && !first; x += xs[2]) {
-    const r = layout.place({ id: "tree.keep", kind: "tree", region, x, half: 20, seed: 5 }); if (r.ok) first = r; else assert.equal(r.reason, "spacing", "预算满了也只因间隔被拒，不因预算：" + JSON.stringify(r)); }
-  assert.ok(first, "每类第一件永远放得下（只要有空位）：启用的效果有展示机会");
-  let second = null, snowman = null;
-  for (const [region, xs] of [[0, [330, 1270, 13]], [4, [1320, 1580, 11]]]) for (let x = xs[0]; x <= xs[1] && !second; x += xs[2]) { const r = layout.place({ id: "tree.next", kind: "tree", region, x, half: 20, seed: 6 }); if (!r.ok) second = r; }
-  for (const [region, xs] of [[4, [1320, 1580, 11]], [0, [330, 1270, 13]]]) for (let x = xs[0]; x <= xs[1] && !snowman; x += xs[2]) { const r = layout.place({ id: "man.next", kind: "snowman", region, x, half: 16, seed: 7 }); if (!r.ok) snowman = r; }
-  assert.ok(second && second.reason === "budget", "预算已满：第二棵树被延迟：" + JSON.stringify(second));
-  assert.ok(snowman && snowman.reason === "budget", "雪人属于同一立件桶，不再各有份额：" + JSON.stringify(snowman));
+  const full = layout.stats(), budget = full.panes.a.available * 0.35;
+  assert.ok(placed >= 10, "礼物落下了一批：" + JSON.stringify(full.auto));
+  assert.ok(full.auto.gift <= budget * 0.5 + 1e-9 && full.auto.gift >= budget * 0.5 - 18, "礼物的投影停在子上限（预算的一半，差不到一件）：" + JSON.stringify(full.auto));
+  const more = layout.place({ id: "g-more", kind: "gift", region: 0, x: 640, half: 9, seed: 9 });
+  assert.deepEqual([more.ok, more.reason], [false, "budget"], "礼物到了子上限就延迟（哪怕总预算还有余量）：" + JSON.stringify(more));
+  /* 严格总预算（SnowFX v2.1 R2 · D，取代 v2 的「每类第一件豁免」）：600px 的面预算 210px；自动树按成熟宽度预留
+   * （模拟里的传法），三棵把预算用到 202px——之后再来什么自动件都只因预算被拒。 */
+  const { ctx } = decorHarness(), clean = ctx.zuSnowCreateDecorLayout();
+  clean.setSurfaces([{ region: 0, role: "composer", kind: "ledge", paneKey: "a", x0: 0, x1: 600, spanL: 0, spanR: 600, blocked: [] }]);
+  const placedTrees = [], reasons = [];
+  for (let i = 0; i < 6; i++) { const r = clean.place({ id: "t" + i, kind: "tree", region: 0, x: 40 + i * 56, half: 20, reserveHalf: 20 * 2.26, seed: 5 + i }); if (r.ok) placedTrees.push(r.x); else reasons.push(r.reason); }
+  assert.equal(placedTrees.length, 3, "锚区里落得下三棵树，预留的成长宽度已经把预算用到 202px：" + JSON.stringify(clean.stats().auto));
+  assert.deepEqual(reasons, ["budget", "budget", "budget"], "预算用满后立件只因预算被拒——没有任何一类有「第一件放得下」的通道：" + JSON.stringify(reasons));
+  const man = clean.place({ id: "man", kind: "snowman", region: 0, x: 500, half: 16, seed: 7 });
+  assert.deepEqual([man.ok, man.reason], [false, "budget"], "雪人同属总预算：" + JSON.stringify(man));
+  const dot = clean.place({ id: "dot", kind: "gift", region: 0, x: 800, half: 9, seed: 8 });
+  assert.deepEqual([dot.ok, dot.reason], [false, "budget"], "礼物也放不下：" + JSON.stringify(dot));
+  const full2 = clean.stats();
+  assert.ok(full2.auto.ratio <= 0.35 + 1e-9 && full2.auto.maxPaneRatio <= 0.35 + 1e-9, "严格 ≤35%：" + JSON.stringify(full2.auto));
+  assert.equal(full2.user.count, 0);
+  const mine = clean.place({ id: "mine", kind: "gift", region: 0, x: 500, half: 9, user: true });
+  assert.equal(mine.ok, true, "预算满了用户摆件照放");
+  /* 分 pane 口径同式（decorHarness 的 pane a） */
   const after = layout.stats();
-  assert.ok(Math.abs(after.auto.ratio - (after.auto.width / after.auto.available)) < 1e-9 && after.auto.ratio <= 0.35 + 40 / after.auto.available + 1e-9, "ratio＝合计／可用宽（只多出被豁免的第一件）");
+  assert.ok(Math.abs(after.auto.ratio - (after.auto.width / after.auto.available)) < 1e-9, "ratio＝合计／可用宽");
   assert.ok(Math.abs(after.panes.a.ratio - (after.panes.a.gift + after.panes.a.standing) / after.panes.a.available) < 1e-9, "分 pane 口径同式");
 });
 
 test("F4e/G03 窄面上的树仍贴锚侧：锚区放不下整棵树时不退到整条面随便选", () => {
   const { ctx } = decorHarness(), layout = ctx.zuSnowCreateDecorLayout();
-  layout.setSurfaces([{ region: 0, role: "composer", kind: "ledge", paneKey: "a", x0: 0, x1: 120, spanL: 0, spanR: 120, blocked: [] }]);
+  /* SnowFX v2.1 R2（严格总预算）：48px 的树要放得进 35% 预算，面宽至少 138px——取 150px（旧夹具 120px 靠首件豁免落下）。 */
+  layout.setSurfaces([{ region: 0, role: "composer", kind: "ledge", paneKey: "a", x0: 0, x1: 150, spanL: 0, spanR: 150, blocked: [] }]);
   const xs = [];
   for (let i = 0; i < 6; i++) { const r = layout.place({ id: "t" + i, kind: "tree", region: 0, x: 20 + i * 15, half: 24, seed: 90 + i }); if (r.ok) xs.push(r.x); }
   assert.ok(xs.length >= 1, "窄面至少容得下一棵树");
   for (const x of xs) assert.ok(x - 24 >= -1e-9 && x <= 24 * 2.4 + 1e-9, "落点离左缘不超过 1.2 个树宽：" + x);
-  assert.ok(xs.every((x) => x < 60), "不落到面的右半边");
+  assert.ok(xs.every((x) => x < 75), "不落到面的右半边");
   /* 锚区放得下时照旧只在锚区内 */
   const wide = ctx.zuSnowCreateDecorLayout();
   wide.setSurfaces([{ region: 0, role: "composer", kind: "ledge", paneKey: "a", x0: 0, x1: 400, spanL: 0, spanR: 400, blocked: [] }]);

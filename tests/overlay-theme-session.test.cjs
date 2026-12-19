@@ -416,6 +416,26 @@ test("workChanged debounce sends env updates and suspend/resume follow the foreg
   assert.equal(h.world.posted.filter((m) => m.type === "resume").length, 1, "slot regained after the revoke sends resume");
 });
 
+test("zuThemeControlBusy（没有实时统计时的在途判定，勘误 #34）: prewarming／running 或 activeWorks 非空算忙；草稿与三种已结束算闲；拿不到 control 或不认识的阶段按忙", () => {
+  /* 宿主 sessionPhaseSchema 没有 "idle"——旧判定拿 "idle" 比较，已结束的会话在没有可看的统计时恒忙（雪景粒子 ÷3）。
+   * 这里直接钉真值表；经 updateLive 的端到端路径见 overlay-bridge.test.cjs「theme busy follows the host control phase」。 */
+  const ctx = makeSandbox();
+  const busy = (phase, activeWorks) => ctx.zuThemeControlBusy({ phase, activeWorks });
+  assert.equal(ctx.zuThemeControlBusy(null), true, "拿不到 control：不知道，按忙");
+  assert.equal(ctx.zuThemeControlBusy(undefined), true);
+  assert.equal(ctx.zuThemeControlBusy("running"), true, "不是对象：按忙");
+  assert.equal(busy("prewarming", []), true, "预热中是在途");
+  assert.equal(busy("running", []), true, "生成中是在途");
+  for (const phase of ["draft", "completedSuccess", "completedInterrupted", "error"]) {
+    assert.equal(busy(phase, []), false, phase + " 没有在途的工作：闲");
+    assert.equal(busy(phase, [{ kind: "compact", startedAt: 1 }]), true, phase + " 但 activeWorks 非空：仍在途");
+    assert.equal(busy(phase, undefined), false, phase + " 的 activeWorks 缺席视同为空");
+  }
+  assert.equal(busy("queued", []), true, "不认识的阶段按忙（宁可少画）");
+  /* 后台 bash／workflow（backgroundWorks）不计入：它们不改时间线，不占场景的重读预算；后台子代理由实时统计分支判忙。 */
+  assert.equal(ctx.zuThemeControlBusy({ phase: "completedSuccess", activeWorks: [], backgroundWorks: [{ id: "b1", status: "running" }] }), false);
+});
+
 test("foreground slot: the lease is returned when the page goes native and borrowed again on the next activation", () => {
   /* 2026-12-17 P5 复审：ensureSlot 里的局部 var lease 遮蔽了会话级 lease——租约只借不还，
    * 切回原生后前景槽位仍被死令牌占着，宠物前景场景再也不归还；每次 reveal 还多挂一条 revoke 闭包。 */

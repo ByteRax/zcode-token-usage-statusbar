@@ -19,6 +19,22 @@ const sha256Hex = (buf) => crypto.createHash("sha256").update(buf).digest("hex")
 const HOST_URL = "file:///fixture/resources/index.html";
 const ASSETS_ROOT = path.join(path.sep, "fixture", "home", "raxbox-theme", "assets");
 const flush = async (n = 4) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
+/* 夹具主题的版本跟真实依赖表走（scripts/theme_pkg.py 的 PACKAGES：fixture.rain 的版本与它依赖的 fx 版本），不再在夹具里
+ * 硬编码「fx 1.1.0 ↔ rain 1.0.1」——fx 再升版本时这里不会悄悄落后。表外的 fx 版本里，主线已发布的 1.0.1 基线配
+ * rain 1.0.0；其余一律报错（同版本不同内容会被 version_conflict 整份拒绝，宁可在这里点名）。 */
+const RAIN_TABLE = (() => {
+  const text = fs.readFileSync(path.join(__dirname, "..", "..", "scripts", "theme_pkg.py"), "utf8");
+  const row = /\{"id": "fixture\.rain", "version": "([^"]+)",[\s\S]*?"deps": \[([^\]]*)\]/.exec(text);
+  if (!row) throw new Error("scripts/theme_pkg.py PACKAGES lost its fixture.rain row");
+  const fx = /"fx@([^"]+)"/.exec(row[2]);
+  if (!fx) throw new Error("scripts/theme_pkg.py PACKAGES: fixture.rain no longer depends on fx");
+  return Object.freeze({ version: row[1], fx: fx[1] });
+})();
+function rainVersionFor(fxVersion) {
+  if (fxVersion === RAIN_TABLE.fx) return RAIN_TABLE.version;
+  if (fxVersion === "1.0.1") return "1.0.0";
+  throw new Error("fixture.rain has no table row for fx@" + fxVersion + " — update scripts/theme_pkg.py PACKAGES (and this fixture)");
+}
 
 /* ---------- 虚拟时钟：setTimeout 走「空闲账」，opTimeout 走「操作账」（排水期照常触发同语义） ---------- */
 function createTimers() {
@@ -399,8 +415,8 @@ function createCatalogFixture({ now = Date.now(), catalogHost = "catalog.test.ex
     const sv = (opts.versions && opts.versions.snowtale) || "1.0.1";
     /* 真包用例按真包的版本号取 fx（fx 接口有变时依赖键随之前移，见 pack.packVersions）；合成用例保持主线已发布的 1.0.1 基线 */
     const fv = (opts.versions && opts.versions.fx) || "1.0.1";
-    /* 夹具主题依赖 fx：fx 换版本时它的包体也变（__raxRequire 的键），版本要跟着走，否则同版本不同内容会被 version_conflict 整份拒绝 */
-    const rv = fv === "1.1.0" ? "1.0.1" : "1.0.0";
+    /* 夹具主题依赖 fx：fx 换版本时它的包体也变（__raxRequire 的键），版本跟着真实依赖表走（rainVersionFor） */
+    const rv = rainVersionFor(fv);
     const ids = [["pixi", "8.23.0"], ["fx", fv], ["snowtale", sv], ["snowtale.schema", "1.0.0"], ["fixture.rain", rv]];
     const rawFor = (id, version) => (id === "fx" ? fxSource(version) : id === "snowtale" ? snowtaleSource(version, fv) : id === "fixture.rain" ? rainSource(fv, version) : rawSource(id, version));
     const raw = new Map(), compressed = new Map(), packages = [];
@@ -540,4 +556,4 @@ async function applyViaTrial(h, wc, req, opts = {}) {
 module.exports = { clone, sha256Hex, HOST_URL, ASSETS_ROOT, flush,
   createTimers, createMemFs, createTransport, createFakeStore, fakeDefaultDoc, fakeValidateSettings, SCHEMA_OBJ,
   createCatalogFixture, makeWindow, loadThemeDomain, lastReply, progressEvents, trialEvent, waitOpDone, applyViaTrial,
-  realTokensPayload, tokenNodes, schemaPackage };
+  realTokensPayload, tokenNodes, schemaPackage, RAIN_TABLE, rainVersionFor };

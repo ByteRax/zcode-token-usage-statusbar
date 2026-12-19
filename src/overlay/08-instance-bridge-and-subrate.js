@@ -874,7 +874,12 @@
       stats = synthesizeBackgroundStats(stats);   // v336：主会话无实时轮而后台槽位在跑——合成子代理运行态（速度格不再静态）
       try { pc4BridgeFeed(stats); } catch (ePc4f) { }   // PC4 相位快照喂拍（本 pane 为泵确认的当前会话才上报）
       if (typeof zuThemePaneBusy !== "undefined") {
-        var nextThemeBusy = stats ? !stats.complete && stats.state !== "failed" && stats.phase !== "error" : ph0 !== "idle" && ph0 !== "draft";
+        /* 没有实时统计可看时按宿主 control 判在途（zuThemeControlBusy）。2026-12-19 之前这里拿 "idle" 比较，而宿主没有这个阶段：
+         * 已结束的会话只要没有可看的统计（重启后、切会话后、末轮 turnHeader 滑出尾窗）就一直算忙，雪景粒子 ÷3、不出自动雪橇。
+         * 草稿会话（宿主把还没发过第一条输入的会话标成 data-session-id="draft"，没有可绑定的 store）同理：按宿主的 draft 阶段算闲。 */
+        var themeControl = snap0 && h && snap0.sessionId === h.sid ? snap0.control : null;
+        if (!themeControl && !h && (instSid || pickedSid) === "draft") themeControl = { phase: "draft" };
+        var nextThemeBusy = stats ? !stats.complete && stats.state !== "failed" && stats.phase !== "error" : zuThemeControlBusy(themeControl);
         if (zuThemePaneBusy !== nextThemeBusy) {
           zuThemePaneBusy = nextThemeBusy;
           if (typeof zuThemeSession !== "undefined" && zuThemeSession) {

@@ -40,7 +40,7 @@ function fragmentSource(name) {
 
 function buildPackFactorySource() {
   const body = ['external', ...packFileNames()].map((name) => fragmentSource(name)).join('');
-  return '/* raxbox-theme-pkg snowtale@1.2.3 */\n(function (__raxRequire, __raxExports) {\n"use strict";\n' +
+  return '/* raxbox-theme-pkg snowtale@1.2.4 */\n(function (__raxRequire, __raxExports) {\n"use strict";\n' +
     body + '\n})\n';
 }
 
@@ -76,7 +76,7 @@ function loadPack({ pixi, fx, schema, globals } = {}) {
   const source = buildPackFactorySource();
   /* 规格里包文件本体就是工厂表达式：装载＝求值出函数，再以 __raxRequire／__raxExports 调用
    * （主进程引导头同型）。求值阶段不得有任何副作用。 */
-  const factory = vm.runInContext('(' + source + ')', sandbox, { filename: 'snowtale@1.2.3', timeout: 10000 });
+  const factory = vm.runInContext('(' + source + ')', sandbox, { filename: 'snowtale@1.2.4', timeout: 10000 });
   if (typeof factory !== 'function') throw new Error('pack factory did not evaluate to a function');
   factory(makeRequireMap({ pixi, fx, schema }), exports);
   return { exports, sandbox, source };
@@ -248,7 +248,7 @@ function packDefaults() {
 /* 激活一个实例并返回句柄；boot/post 形态与主进程引导头一致。 */
 function activatePack(exports, dom, { lang = 'zh', post = () => {}, n = 1, tokens = PACK_TOKENS } = {}) {
   return exports.pkg.activate({
-    instance: String(n).repeat(32), nonce: String(n + 1).repeat(32), themeId: 'snowtale', version: '1.2.3',
+    instance: String(n).repeat(32), nonce: String(n + 1).repeat(32), themeId: 'snowtale', version: '1.2.4',
     lockDigest: 'c'.repeat(64), lang, tokens, post
   });
 }

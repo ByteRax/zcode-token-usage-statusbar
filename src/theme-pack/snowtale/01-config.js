@@ -1,5 +1,5 @@
-/* SnowTale settings schema (spec §7). zuSnowSettingsSpec() is the single source: the signed
- * snowtale.schema package is generated from it, the pack-side contract derives from it, and
+/* SnowTale settings schema (spec §7). zuSnowSettingsSpec() is the single source: the
+ * content-addressed snowtale.schema package is generated from it, the pack-side contract derives from it, and
  * the main process validates stored settings against the same data without running this code.
  * This factory performs no storage or DOM access. */
 function zuSnowSettingsSpec() {

@@ -3,7 +3,7 @@
 function zuThemeSnowProvider(opts) {
   return {
     manifest: {
-      schemaVersion: 1, version: "1.2.0", engineApi: 1, requiresPet: false, network: false, assets: [],
+      schemaVersion: 1, version: "1.2.4", engineApi: 1, requiresPet: false, network: false, assets: [],
       id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, supportedHosts: ["zcode"],
       channels: ["foreground", "interaction"], capabilities: ["particles", "accumulation", "snowballs", "snowmen", "plow", "trees", "sleigh", "gifts", "meteors", "audio"],
       settingsKey: "snowtale"
@@ -17,7 +17,7 @@ function zuThemeSnowProvider(opts) {
        * geometry only. Reading zones / hard zones / busy / appearance move through updateHost()
        * without rebuilding piles or resetting plow/sleigh/meteor state; only a real physical
        * change reaches simulation.setGeometry(). */
-      var lastPhysicalSig = null, lastBusy = null, currentHost = null, suspended = false, busyTimer = null;
+      var lastPhysicalSig = null, lastCapSig = null, lastBusy = null, currentHost = null, suspended = false, busyTimer = null;
       /* SnowFX v2（I03）：系统「减少动态效果」下 GPU 场景出首帧后冻结（同一套画面、不再动）；
        * eco 与预算受限仍走 Canvas2D 静态一帧（既有路径）。 */
       var frozenMotion = false;
@@ -26,6 +26,18 @@ function zuThemeSnowProvider(opts) {
           return [surface.id, surface.epoch, surface.rect, surface.role || null, surface.paneKey || null, surface.raised || null,
             surface.radii || null, surface.occluders || null, surface.supportSpan || null, surface.maxDepth || null];
         })]);
+      }
+      /* Capability signature (SnowFX v2.1 R2 · V08): the physical signature above deliberately leaves out what the
+       * simulation also consumes — `allowed` plus kind / sourceId / subtype / layerKey. A snapshot whose rects are
+       * unchanged but whose capability changed used to read as "no change", leaving the simulation on stale
+       * permissions. Compared field by field from stable values (never from object key order); busy, reading zones and
+       * hard zones stay out of it — those are pure visual pushes that rebuild nothing. */
+      function capabilitySignature(host) {
+        return JSON.stringify((host.surfaces || []).map(function (surface) {
+          var a = surface.allowed;
+          return [surface.kind, surface.sourceId || null, surface.subtype || null, surface.layerKey || null, a ? [a.snow !== false, a.pet !== false, a.vehicle !== false,
+            a.snowball !== false, a.snowman !== false, Number.isInteger(a.maxConcurrentActors) ? a.maxConcurrentActors : 6] : null];
+        }));
       }
       function mapSurfaces(host) {
         return host.surfaces.map(function (surface) {
@@ -96,6 +108,7 @@ function zuThemeSnowProvider(opts) {
           if (opts.statistics) ctx.scope.defer(function () { opts.statistics.flush(); });
           if (!simulation.configure({ density: settings.density, flakeSize: settings.flakeSize, wind: settings.wind, busy: host.busy !== false })) throw new Error("simulation unavailable");
           lastPhysicalSig = physicalSignature(host);
+          lastCapSig = capabilitySignature(host);
           lastBusy = host.busy !== false;
           currentHost = themeHost;
           pushQuietZones(host);
@@ -113,7 +126,7 @@ function zuThemeSnowProvider(opts) {
           if (!ctx.geometryState) simulation.seedStatic();
           /* 静态画面先预滚 60 秒降雪（不记账），首帧即成型雪景；几何被保留的重挂不重复预滚。 */
           if (still && !ctx.geometryState && typeof simulation.preRoll === "function") simulation.preRoll(60);
-          /* Preferred path: the FX package (PixiJS v8 / WebGL2), loaded as a signed dependency.
+          /* Preferred path: the FX package (PixiJS v8 / WebGL2), loaded as a content-addressed dependency.
            * The Canvas2D renderer below stays the fallback for eco and for hosts without WebGL2,
            * so the scene never goes dark; there is no lazy engine fetch any more. */
           var engineRendererArgs = function () {
@@ -200,10 +213,16 @@ function zuThemeSnowProvider(opts) {
          * false so the runtime tears down and remounts (never publishes a half-updated state). */
         updateHost: function (nextHost) {
           if (!nextHost || !simulation || !renderer) return false;
-          var sig = physicalSignature(nextHost);
+          var sig = physicalSignature(nextHost), cap = capabilitySignature(nextHost);
           if (sig !== lastPhysicalSig) {
             if (!simulation.setGeometry(mapSurfaces(nextHost), nextHost.viewport, nextHost.snowViewport || null)) return false;
-            lastPhysicalSig = sig;
+            lastPhysicalSig = sig; lastCapSig = cap;
+          } else if (cap !== lastCapSig) {
+            /* Same rects, new capability: refresh the permissions in place (no pile rebuild, plow / sleigh untouched).
+             * Anything the in-place path cannot express falls through to a real geometry migration. */
+            if (!(typeof simulation.setSurfaceAllowed === "function" && simulation.setSurfaceAllowed(mapSurfaces(nextHost))) &&
+                !simulation.setGeometry(mapSurfaces(nextHost), nextHost.viewport, nextHost.snowViewport || null)) return false;
+            lastCapSig = cap;
           }
           var busy = nextHost.busy !== false;
           if (busy !== lastBusy) {
