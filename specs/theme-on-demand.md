@@ -66,7 +66,7 @@ __raxExports.X = X;
 |---|---|---|---|---|
 | `pixi` | `8.23.0` | 无 | `src/theme-engine/vendor/pixi.js/8.23.0/rax-pixi.iife.js` 原样（顶部加 MIT 许可注释）＋ 11 名导出 | `Application, Container, Sprite, Graphics, Texture, CanvasSource, Shader, RendererType, Rectangle, Mesh, Geometry` |
 | `fx` | `1.1.0` | `pixi@8.23.0` | `src/theme-engine/` 下 runtime／motion／integration／renderers／shaders 及 FX 入口 | `raxCreateThemeFxRuntime`、`raxCreateShaderLayer`、`raxCreateSurfaceRegistry`、`raxCreateInstancedQuadBatch` |
-| `snowtale` | `1.2.2` | `pixi@8.23.0`、`fx@1.1.0`、`snowtale.schema@1.0.0` | 雪场景引擎源＋原 overlay 雪专属分片＋场景宿主／设置界面／入口 | `pkg`（见 3.3） |
+| `snowtale` | `1.2.3` | `pixi@8.23.0`、`fx@1.1.0`、`snowtale.schema@1.0.0` | 雪场景引擎源＋原 overlay 雪专属分片＋场景宿主／设置界面／入口 | `pkg`（见 3.3） |
 | `snowtale.schema` | `1.0.0` | 无 | 由 `src/theme-pack/snowtale/01-config.js` 的 `zuSnowSettingsSpec()` 生成的纯数据 | `schema`（见 7.3） |
 | `fixture.rain`（仅测试） | `1.0.1` | `pixi@8.23.0`、`fx@1.1.0` | 夹具主题，用于共享依赖与并发用例 | `pkg` |
 
@@ -288,9 +288,9 @@ createThemeStore({ root, contract, python, clock })
 | `theme-apply` | `{ protocol: 1, expectedRevision, candidate }` | `{ ok, changed, snapshot }` | `revision_conflict`、`invalid_config`、`io_error` |
 | `theme-reset-config` | `{ confirmed: true }` | `{ ok, snapshot }` | `io_error` |
 | `theme-list` | `{}` | `{ ok, themes, operations, catalog, channel, diagnostics }`；`themes[]` 每项 `{ id, state, installedVersion, bytes, latest?, reclaimable, shared }`，`reclaimable`＝删除该主题实际可释放的未压缩字节，`shared`＝它的依赖同时被别的主题／活动锁引用（删除时保留） | — |
-| `theme-check` | `{ themeId }` | `{ ok, current, latest? }` | `offline`、`not_installed`、`channel_unconfigured`、清单类错误 |
+| `theme-check` | `{ themeId }` | `{ ok, current, latest? }`（已装版本不比目录旧时 `latest` 为 `null`，与 `theme-list` 同口径；勘误 2026-12-19 #35） | `offline`、`not_installed`、`channel_unconfigured`、清单类错误 |
 | `theme-prepare` | `{ protocol: 1, themeId, intent, expectedRevision, lang, tokens }`，`intent ∈ apply\|update\|redownload` | `{ ok, operationId }` | `busy`、`not_installed`、`channel_unconfigured`、清单类错误 |
-| `theme-cancel` | `{ operationId }` | `{ ok }` | `unknown_operation` |
+| `theme-cancel` | `{ operationId }`；或 `{ themeId }`（取消本窗口该主题的在途操作——请求刚发出、面板还拿不到 `operationId` 时用；勘误 2026-12-19 #35） | `{ ok }` | `unknown_operation` |
 | `theme-ready` | `{ operationId, token }` | `{ ok, snapshot }` | `unknown_operation`、`revision_conflict`、`io_error` |
 | `theme-rollback` | `{ protocol: 1, expectedRevision }` | `{ ok, snapshot }` | `no_previous`、`integrity_failed`、`revision_conflict` |
 | `theme-load` | `{ themeId, lang, tokens }` | `{ ok, instance, nonce, lockDigest, version }` | `not_installed`、`integrity_failed`、`unsupported_host` |
@@ -303,6 +303,12 @@ createThemeStore({ root, contract, python, clock })
 - `themeId` 校验 `/^(?!builtin\.)[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/` 且必须在静态目录或已安装锁里出现。
 - `theme-prepare` 语义：`apply`＝已安装则直接核对→试用→提交，未安装先取清单；`update`＝用已验证的最新清单（无缓存清单则 `offline`）；`redownload`＝按当前锁重新下载缺失或损坏的对象。
 - 同一窗口同时只允许一个操作（`busy`）；不同窗口可对同一主题并行，提交时先到先得，后到者命中幂等规则。
+
+勘误 2026-12-19 #35（SnowFX v2.1 R2 验收演练，隔离实例实测——面板与域的四处行为）：
+①`theme-check` 只在目录版本比已装的新时才报 `latest`（与 `theme-list` 同口径）。此前连更低的版本也报，面板又按字符串不等判断：撤回一次发布（更高序号、更低版本号）后卡片照样标「可更新」，点「更新并应用」却在 `resolve` 里按「已是最新」原地保持、什么都不说。面板改为按数值逐段比版本（与域的 `newer()` 同口径，只认 `x.y.z`）。域判「目录不比已装新」的 `update` 以 `done` 收尾并带 `detail.same`（完整性照验，不下载、不换锁），面板据此摘掉过期的「可更新」、状态行说「已是最新版本。」——检查过一次之后源站撤回发布时，记住的检查结果不会让「更新并应用」点了没反应。
+②`theme-cancel` 增加按主题取消（`{ themeId }`）。面板刚发出 `theme-prepare`、主进程还没取走时没有 `operationId`，此前切回原生不会取消这次更新：更新在后台下载、落锁、起试用，到 `commit` 才因版本号对不上回 `revision_conflict`，卡片误报「配置已被其他窗口修改」。取消请求排在那条 `prepare` 之后，受理与取消在同一拍里先后处理。只认本窗口的在途操作（不同窗口可以对同一主题并行，各取消各的）；请求里没有 `operationId` 这个键才算「不带」，带了却对不上的仍按未知操作拒绝，别的窗口取消不了。
+③操作在途期间的定向取件。从受理到试运行开始之前，域每 500 ms 取走发起窗口 `theme-` 前缀的请求进域（与 #32 内核的试运行定向取件同一个原语 `themeTakeRequests`、同一条回执路径；页内一次性 splice，同一条请求不会被两边各取一次）。此前切回原生时排队的 `theme-cancel` 要等内核的常规节拍（聚焦 1 s、失焦可见 5 s），下载先走完才被处理——结局正确（不提交、锁不变），但白下一趟。试运行一交给内核那份取件循环、操作结束即停；取走即必须分发（请求已从页面队列摘除，常规轮询不会再见到它）。
+④面板重开时沿用同一客户端上一次「检查更新」的结果（按客户端记，页面存活期内有效；只在已装版本比它低时才标）。此前关面板即丢，重开后要等 `theme-list` 回来（失焦窗口最长 5 s）才重新标「可更新」。目录还没回来那一拍只有活动主题会标（已装版本取自快照里的锁）；非活动的已装主题等目录回来再标。
 
 ### 8.2 操作状态机与进度
 
@@ -440,15 +446,15 @@ requested(doc) ──► loading ──► ready ──► suspended ──► r
 结构（保留现有 `.zu-settings-section[data-sec="theme"]`）：
 
 1. **总开关**：`checked = 活动主题 !== "builtin.native"`；操作进行中禁用并 `aria-busy`。开启时若未安装→`theme-prepare(apply)`；
-   关闭＝切回默认（先取消本窗口该主题的操作，再 `theme-apply` 原生）。未提交成功前开关不得显示为「使用中」（T04）。
+   关闭＝切回默认（先取消本窗口该主题的操作——请求在途、还没有 `operationId` 的按主题取消，勘误 #35——再 `theme-apply` 原生）。未提交成功前开关不得显示为「使用中」（T04）。
 2. **主题卡片**（静态目录逐张，原生主题固定第一张「默认」）：静态缩略图（data URL；WebP 360×144、≤ 2400 B——卡片按 5:2＋object-fit:cover 显示，只编码可见中段）、名称、简介、状态行、主按钮、⋯ 菜单。检测到其他主题扩展占据前景（`zuThemeExternalState` 不是 `none`／`detected`）时「应用」与总开关禁用、点击不发请求（沿用现网不可选行为）；视图是否就绪不在 Core 判定。
 3. **状态行**：未安装→「☁ 应用」；`resolve`→「检查中」；`download`→「下载中 36%」；`verify`→「校验中」；
    `install`／`trial`／`commit`→「正在应用」；已安装未启用→「已下载 · 应用」；使用中→「使用中」；可更新→菜单出现「更新并应用」；失败→错误类别文案＋「重试」。
 4. **⋯ 菜单**：「检查更新」「更新并应用」（可更新时）「重新下载」「查看版本」「删除」。删除当前主题先切回默认并确认成功；只删闲置资源，不删偏好。删除是两段式：第一次点状态行显示「确认删除：可释放约 N MB」（来自 `theme-list.reclaimable`），与其他主题共用依赖时追加「与其他主题共用的依赖会保留」，菜单项变「确认删除」。
-5. **错误区**：离线／空间不足／校验失败／版本不支持／初始化失败五类文案分离线展示，各配重试或修复动作。
+5. **错误区**：离线／空间不足／校验失败／版本不支持／初始化失败五类文案分离线展示，各配重试或修复动作；目录过期、目录回放另立文案（勘误 2026-12-19 #35，全表见 §10）。
 6. **主题设置**：活动主题为可下载主题时显示包渲染的表单（`[data-theme-settings-slot]`）；原生主题时隐藏。
 7. **运行出错**：包上报 `fault` 后（会话 `state = failed`）该主题卡片的错误区显示「场景运行出错」，按钮为「回滚」（`theme-rollback`，有上一个锁时）或「回到默认」；切回默认后不再显示。
-8. **重开面板**：按 `operationId` 从 `theme-list.operations` 恢复进行中的操作与进度（关闭面板不取消任务）。
+8. **重开面板**：按 `operationId` 从 `theme-list.operations` 恢复进行中的操作与进度（关闭面板不取消任务）；上次「检查更新」的结果按客户端沿用，不必等目录回来才标「可更新」（勘误 #35）。
 9. 键盘可达：菜单与按钮都是原生 `<button>`，带 `aria-expanded`／`aria-haspopup`；窄屏（容器宽 < 480 px）卡片纵向堆叠、状态行换行。
 10. 图层 `pointer-events: none`，主题画布不截获输入；关闭面板＝场景暂停（沿用：设置面板打开即 `covered`）。
 
@@ -459,7 +465,9 @@ requested(doc) ──► loading ──► ready ──► suspended ──► r
 | `offline`、`not_found`、`timeout` | 离线 | 重试 |
 | `no_space` | 空间不足 | 重试 |
 | `integrity_failed`、`catalog_invalid`、`version_conflict`、`too_large`、`unsafe_redirect` | 校验失败 | 重试／重新下载 |
-| `unsupported_host_api`、`unsupported_format`、`expired_catalog`、`replayed_catalog` | 版本不支持 | 检查插件更新 |
+| `unsupported_host_api`、`unsupported_format` | 版本不支持 | 检查插件更新 |
+| `expired_catalog` | 目录过期 | 检查插件更新 |
+| `replayed_catalog` | 目录回放 | 检查插件更新 |
 | `init_failed` | 初始化失败 | 重试 |
 | `revision_conflict` | 配置冲突 | 刷新 |
 | `busy` | — | 按钮禁用 |
@@ -468,6 +476,8 @@ requested(doc) ──► loading ──► ready ──► suspended ──► r
 | `io_error`、`file_in_use` | 文件系统 | 重试 |
 | `no_previous` | — | 回滚按钮禁用 |
 | `invalid_request`、`unknown_theme`、`unknown_operation` | — | 不展示（诊断计数） |
+
+勘误 2026-12-19 #35：`expired_catalog`、`replayed_catalog` 原与「版本不支持」同行，面板共用「当前插件版本不支持此主题。」——目录过期时与事实不符（隔离实例实测）。两者各成一类，文案为「主题目录已过期，请检查插件更新。」与「主题目录比已接受过的旧或内容不同，已忽略。」，动作不变。
 
 `detail` 里不得出现本机绝对路径、令牌或会话文本；路径只报相对数据根的部分。
 

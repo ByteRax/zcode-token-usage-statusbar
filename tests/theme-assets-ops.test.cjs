@@ -5,7 +5,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const { createTimers, createMemFs, createTransport, createCatalogFixture, createFakeStore,
-  makeWindow, loadThemeDomain, trialEvent, progressEvents, clone, SCHEMA_OBJ } = require("./helpers/theme-fixtures.cjs");
+  makeWindow, loadThemeDomain, trialEvent, progressEvents, clone, SCHEMA_OBJ, waitOpDone } = require("./helpers/theme-fixtures.cjs");
 
 const SNOW_PKGS = ["pixi@8.23.0", "fx@1.0.1", "snowtale@1.0.1", "snowtale.schema@1.0.0"];
 const RAIN_PKGS = ["pixi@8.23.0", "fx@1.0.1", "fixture.rain@1.0.0"];
@@ -838,4 +838,195 @@ test("P5 清单取回被重置（ECONNRESET）：theme-check 与 prepare 终态�
   const op = await s.waitTerminal(reply.operationId);
   assert.equal(op.error, "offline");
   assert.equal(s.store.get().doc.activeThemeId, "builtin.native");
+});
+
+/* ---------- 2026-12-19 SnowFX v2.1 R2 验收演练里撞出的域行为 ---------- */
+test("theme-check 只把比已装更新的版本报成 latest（与 theme-list 同口径）：更高序号、更低版本号的目录不算「有更新」——此前照样报，面板据此标「可更新」、点更新却被按「已是最新」原地保持", async () => {
+  const s = setup();
+  await install(s, s.wcA);
+  const lower = s.fx.buildCatalog({ sequence: 8, versions: { snowtale: "1.0.0" } });   // 撤回一次发布：序号更高、版本号更低
+  s.transport.push({ body: lower.bytes });
+  const check = await s.h.request(s.wcA, { action: "theme-check", protocol: 1, themeId: "snowtale" });
+  assert.equal(check.ok, true, JSON.stringify(check));
+  assert.deepEqual([check.current, check.latest], ["1.0.1", null], "目录版本比已装的低：latest 为空");
+  const list = await s.h.request(s.wcA, { action: "theme-list", protocol: 1 });
+  assert.equal(list.themes.find((x) => x.id === "snowtale").latest, undefined, "theme-list 本来就不提示（口径一致）");
+  const higher = s.fx.buildCatalog({ sequence: 9, versions: { snowtale: "1.0.2" } });
+  s.transport.push({ body: higher.bytes });
+  const check2 = await s.h.request(s.wcA, { action: "theme-check", protocol: 1, themeId: "snowtale" });
+  assert.deepEqual([check2.current, check2.latest.version, check2.latest.sequence], ["1.0.1", "1.0.2", 9], "确实更新才报");
+});
+
+test("theme-cancel 按主题取消：面板刚发出 theme-prepare、还拿不到 operationId 时也能取消；别的窗口取消不了；没有在途操作照旧 unknown_operation", async () => {
+  const s = setup();
+  await install(s, s.wcA);
+  const built2 = s.fx.buildCatalog({ sequence: 8, versions: { snowtale: "1.0.2" } });
+  s.transport.push({ body: built2.bytes });
+  await s.h.request(s.wcA, { action: "theme-check", protocol: 1, themeId: "snowtale" });
+  const pkg = built2.compressed.get("snowtale@1.0.2"), asset = built2.obj.packages.find((p) => p.id === "snowtale").assetName;
+  s.transport.push({ match: (url) => url.endsWith(asset), drip: [pkg.subarray(0, 16)], pending: true, declared: String(pkg.length) });   // 停在中途
+  const reply = await s.prepare(s.wcA, { themeId: "snowtale", intent: "update", expectedRevision: s.store.get().doc.revision, lang: "zh", tokens: TOKENS });
+  assert.equal(reply.ok, true, JSON.stringify(reply));
+  await s.until(() => objectCalls(s.transport).some((c) => c.url.endsWith(asset)));
+  const before = s.store.get().doc;
+  assert.equal((await s.h.request(s.wcB, { action: "theme-cancel", protocol: 1, themeId: "snowtale" })).error, "unknown_operation", "别的窗口取消不了这一窗口的操作");
+  assert.equal((await s.h.request(s.wcA, { action: "theme-cancel", protocol: 1, themeId: "no-such-theme" })).error, "unknown_operation");
+  await s.h.flush(8);
+  assert.equal(s.h.inst.api.debugOps().get(reply.operationId).finished, false, "前两次取消都没碰到的操作仍在途");
+  const cancel = await s.h.request(s.wcA, { action: "theme-cancel", protocol: 1, themeId: "snowtale" });   // 不带 operationId
+  assert.deepEqual(JSON.parse(JSON.stringify(cancel)), { ok: true }, JSON.stringify(cancel));   // vm realm 的对象过不了 deepStrictEqual
+  const op = await s.waitTerminal(reply.operationId);
+  assert.equal(op.stage, "cancelled", "下载当场取消");
+  assert.equal(objectCalls(s.transport).filter((c) => c.url.endsWith(asset))[0].aborted, true, "在途下载被中止");
+  assert.deepEqual(s.store.get().doc, before, "不提交：配置原样");
+  assert.equal(s.memfs.snapshot().filter((p) => p.startsWith(ASSETS + "/locks/")).length, 1, "不落新锁");
+  assert.equal((await s.h.request(s.wcA, { action: "theme-cancel", protocol: 1, themeId: "snowtale" })).error, "unknown_operation", "没有在途操作时照旧");
+});
+
+test("操作在途期间域按短节拍定向取件：窗口队列里的 theme-cancel 不等内核的常规取件节拍（聚焦 1s、失焦最长 5s）就进域，下载当场中止；试运行起与操作结束后停", async () => {
+  const timers = createTimers(), memfs = createMemFs(timers), fx = createCatalogFixture(), built = fx.buildCatalog();
+  const transport = createTransport(timers), store = createFakeStore();
+  const page = { queue: [], takes: 0, fail: 0, hold: false, release: null };
+  const takeRequests = (wc) => {   // 页内一次性 splice 的替身；page.fail／page.hold 用来注入异常与挂起
+    page.takes++;
+    if (page.hold) { page.hold = false; return new Promise((resolve) => { page.release = () => resolve(page.queue.splice(0)); }); }
+    const mode = page.fail; page.fail = 0;
+    if (mode === 1) throw new Error("boom");
+    if (mode === 2) return Promise.reject(new Error("rejected"));
+    if (mode === 3) return "not-an-array";
+    return Promise.resolve(page.queue.splice(0));
+  };
+  const h = loadThemeDomain({ deps: { themeTrust: { configured: true, trust: clone(fx.trust) }, themeStore: store, transport, themeTakeRequests: takeRequests },
+    services: { fs: memfs, timers } });
+  const wc = makeWindow(1);
+  const until = async (fn) => { for (let i = 0; i < 900; i++) { await h.flush(4); if (fn()) return; } throw new Error("condition did not hold in time"); };
+  const prepare = (req) => h.request(wc, Object.assign({ action: "theme-prepare", protocol: 1, lang: "zh", tokens: TOKENS }, req));
+  /* (a) 下载在途：排进窗口队列的取消，下一个定向取件节拍（≤500ms）就被取走 */
+  transport.push({ body: built.bytes });
+  const pixi = built.compressed.get("pixi@8.23.0"), pixiAsset = built.obj.packages.find((p) => p.id === "pixi").assetName;
+  transport.push({ match: (url) => url.endsWith(pixiAsset), drip: [pixi.subarray(0, 16)], pending: true, declared: String(pixi.length) });
+  for (const key of SNOW_PKGS.slice(1)) transport.push({ match: matchBuilt(built, key), body: built.compressed.get(key) });
+  const reply = await prepare({ themeId: "snowtale", intent: "apply", expectedRevision: 1 });
+  assert.equal(reply.ok, true, JSON.stringify(reply));
+  await until(() => objectCalls(transport).length >= 1);
+  assert.equal(page.takes, 0, "受理之后、第一个节拍之前不取件");
+  page.queue.push({ action: "theme-list", protocol: 1, requestId: "list-1" }, { action: "theme-cancel", protocol: 1, operationId: reply.operationId, requestId: "cancel-1" });
+  await timers.advance(499);
+  assert.equal(page.takes, 0, "节拍是 500ms");
+  await timers.advance(1);
+  assert.equal(page.takes, 1, "到拍即取");
+  assert.equal(h.replies.find((r) => r.requestId === "list-1").result.ok, true, "取走的请求经原路进域并回执");
+  assert.deepEqual(JSON.parse(JSON.stringify(h.replies.find((r) => r.requestId === "cancel-1").result)), { ok: true });
+  const op = await (async () => { for (let i = 0; i < 900; i++) { await h.flush(4); const o = h.inst.api.debugOps().get(reply.operationId); if (o.finished) return o; } throw new Error("not settled"); })();
+  assert.equal(op.stage, "cancelled", "下载当场取消");
+  await h.flush(8);
+  assert.equal(timers.pending().filter((t) => t.at - timers.now <= 500).length, 0, "操作一结束，定向取件的节拍定时器就撤掉（不是留到下一拍空转）");
+  const takesAfterOp = page.takes;
+  await timers.advance(3000);
+  assert.equal(page.takes, takesAfterOp, "操作结束后定向取件停");
+  /* (b) 走到试运行：试运行一交给内核的定向取件（#32），域自己这一份就停 */
+  page.queue.length = 0;
+  transport.push({ body: built.bytes });   // 上一个操作没装成：这次 apply 重新取清单、重新下对象
+  for (const key of SNOW_PKGS) transport.push({ match: matchBuilt(built, key), body: built.compressed.get(key) });
+  const reply2 = await prepare({ themeId: "snowtale", intent: "apply", expectedRevision: 1 });
+  assert.equal(reply2.ok, true, JSON.stringify(reply2));
+  let trial = null;
+  for (let i = 0; i < 900 && !trial; i++) { await h.flush(4); trial = trialEvent(wc); }
+  assert.ok(trial, "试用事件到达");
+  await h.flush(8);
+  assert.equal(timers.pending().filter((t) => t.at - timers.now <= 500).length, 0, "试运行一交接，域自己这一份取件节拍就撤掉");
+  const takesAtTrial = page.takes;
+  /* 虚拟时钟下对象即时送达：下载阶段不占时间、节拍没到就进了试运行（在途取件由 (a) 证明） */
+  await timers.advance(2000);
+  assert.equal(page.takes, takesAtTrial, "试运行等待期间不再自己取件");
+});
+
+test("两窗口对同一主题并行更新：按主题取消各取消各的，受理先后不影响（此前扫描不按窗口过滤，先受理的窗口会摸到别的窗口晚受理的操作、再被归属守卫拒掉）", async () => {
+  const s = setup();
+  await install(s, s.wcA);
+  const built2 = s.fx.buildCatalog({ sequence: 8, versions: { snowtale: "1.0.2" } });
+  s.transport.push({ body: built2.bytes });
+  await s.h.request(s.wcA, { action: "theme-check", protocol: 1, themeId: "snowtale" });
+  const pkg = built2.compressed.get("snowtale@1.0.2"), asset = built2.obj.packages.find((p) => p.id === "snowtale").assetName;
+  s.transport.push({ match: (url) => url.endsWith(asset), drip: [pkg.subarray(0, 16)], pending: true, declared: String(pkg.length) });   // 两窗共享同一飞行，停在中途
+  const rev = s.store.get().doc.revision;
+  const a = await s.prepare(s.wcA, { themeId: "snowtale", intent: "update", expectedRevision: rev, lang: "zh", tokens: TOKENS });
+  const b = await s.prepare(s.wcB, { themeId: "snowtale", intent: "update", expectedRevision: rev, lang: "zh", tokens: TOKENS });
+  assert.equal(a.ok, true, JSON.stringify(a)); assert.equal(b.ok, true, JSON.stringify(b));
+  await s.until(() => objectCalls(s.transport).some((c) => c.url.endsWith(asset)));
+  assert.equal((await s.h.request(s.wcA, { action: "theme-cancel", protocol: 1, operationId: 123, themeId: "snowtale" })).error, "unknown_operation", "带了 operationId（哪怕不是字符串）就不走按主题取消");
+  assert.equal(s.h.inst.api.debugOps().get(a.operationId).finished, false, "前一条没有碰到任何操作");
+  assert.deepEqual(JSON.parse(JSON.stringify(await s.h.request(s.wcA, { action: "theme-cancel", protocol: 1, themeId: "snowtale" }))), { ok: true }, "先受理的窗口 A 取消的是自己的");
+  await s.h.flush(8);
+  assert.equal(s.h.inst.api.debugOps().get(a.operationId).cx, true, "A 的操作已标取消（共享下载还有 B 在等，飞行不止损，终态要等飞行结束）");
+  assert.equal(s.h.inst.api.debugOps().get(b.operationId).cx, false, "B 的操作不受影响");
+  assert.deepEqual(JSON.parse(JSON.stringify(await s.h.request(s.wcB, { action: "theme-cancel", protocol: 1, themeId: "snowtale" }))), { ok: true });
+  assert.equal((await s.waitTerminal(a.operationId)).stage, "cancelled");
+  assert.equal((await s.waitTerminal(b.operationId)).stage, "cancelled");
+  assert.equal(s.store.get().doc.lock.version, "1.0.1", "都不提交");
+});
+
+test("定向取件被替身搅乱也不拖垮：同步抛错、返回被拒的 Promise、返回非数组之后下一拍照常取件；取件挂起期间操作结束，取走的请求仍被分发、之后不再续排", async () => {
+  const timers = createTimers(), memfs = createMemFs(timers), fx = createCatalogFixture(), built = fx.buildCatalog();
+  const transport = createTransport(timers), store = createFakeStore();
+  const page = { queue: [], takes: 0, fail: 0, hold: false, release: null };
+  const takeRequests = (wc) => {
+    page.takes++;
+    if (page.hold) { page.hold = false; return new Promise((resolve) => { page.release = () => resolve(page.queue.splice(0)); }); }
+    const mode = page.fail; page.fail = 0;
+    if (mode === 1) throw new Error("boom");
+    if (mode === 2) return Promise.reject(new Error("rejected"));
+    if (mode === 3) return "not-an-array";
+    return Promise.resolve(page.queue.splice(0));
+  };
+  const h = loadThemeDomain({ deps: { themeTrust: { configured: true, trust: clone(fx.trust) }, themeStore: store, transport, themeTakeRequests: takeRequests }, services: { fs: memfs, timers } });
+  const wc = makeWindow(1);
+  transport.push({ body: built.bytes });
+  const pixi = built.compressed.get("pixi@8.23.0"), pixiAsset = built.obj.packages.find((p) => p.id === "pixi").assetName;
+  transport.push({ match: (url) => url.endsWith(pixiAsset), drip: [pixi.subarray(0, 16)], pending: true, declared: String(pixi.length) });
+  for (const key of SNOW_PKGS.slice(1)) transport.push({ match: matchBuilt(built, key), body: built.compressed.get(key) });
+  const reply = await h.request(wc, { action: "theme-prepare", protocol: 1, themeId: "snowtale", intent: "apply", expectedRevision: 1, lang: "zh", tokens: TOKENS });
+  assert.equal(reply.ok, true, JSON.stringify(reply));
+  for (let i = 0; i < 900 && objectCalls(transport).length < 1; i++) await h.flush(4);
+  for (const mode of [1, 2, 3]) {
+    page.fail = mode;
+    await timers.advance(500);
+    assert.equal(page.takes, mode, "第 " + mode + " 拍照样去取");
+  }
+  await h.flush(8);
+  assert.equal(h.replies.length, 1, "出错的那三拍没有分发任何请求（只有 prepare 的回执）");
+  page.queue.push({ action: "theme-get", protocol: 1, requestId: "g-1" });
+  await timers.advance(500); await h.flush(8);
+  assert.deepEqual([page.takes, h.replies.filter((r) => r.requestId === "g-1").length], [4, 1], "恢复后取走并分发");
+  /* 取件挂起期间操作结束：那一次取走（尚未返回）的请求仍要分发，之后不再续排 */
+  page.hold = true;
+  await timers.advance(500);
+  assert.equal(typeof page.release, "function", "这一拍的取件挂起");
+  await h.request(wc, { action: "theme-cancel", protocol: 1, operationId: reply.operationId });
+  await waitOpDone(h, reply.operationId);
+  page.queue.push({ action: "theme-get", protocol: 1, requestId: "g-2" });
+  page.release(); page.release = null;
+  await h.flush(12);
+  assert.equal(h.replies.filter((r) => r.requestId === "g-2").length, 1, "操作已结束，挂起取件带走的请求照样回执");
+  const takes = page.takes;
+  await timers.advance(3000);
+  assert.equal(page.takes, takes, "操作结束后不再续排");
+});
+
+test("域判「目录不比已装新」的更新：done 收尾并带 detail.same，不下载、不换锁", async () => {
+  const s = setup();
+  await install(s, s.wcA);
+  const rolledBack = s.fx.buildCatalog({ sequence: 8, versions: { snowtale: "1.0.0" } });   // 更高序号、更低版本号
+  s.transport.push({ body: rolledBack.bytes });
+  const check = await s.h.request(s.wcA, { action: "theme-check", protocol: 1, themeId: "snowtale" });
+  assert.equal(check.latest, null);
+  const before = objectCalls(s.transport).length, doc = s.store.get().doc;
+  const up = await s.prepare(s.wcA, { themeId: "snowtale", intent: "update", expectedRevision: doc.revision, lang: "zh", tokens: TOKENS });
+  assert.equal(up.ok, true, JSON.stringify(up));
+  const op = await s.waitTerminal(up.operationId);
+  assert.equal(op.stage, "done"); assert.equal(op.error, null);
+  const done = progressEvents(s.wcA).filter((e) => e.operationId === up.operationId && e.stage === "done");
+  assert.deepEqual(JSON.parse(JSON.stringify(done.map((e) => e.detail))), [{ same: true }], "终态进度带 detail.same");
+  assert.equal(objectCalls(s.transport).length, before, "零对象下载");
+  assert.equal(s.store.get().doc.lock.digest, doc.lock.digest);
 });

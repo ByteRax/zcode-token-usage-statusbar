@@ -50,7 +50,9 @@ function zuSnowCreatePile(surface, maxDepth, binLimit) {
   var subtype = typeof surface.subtype === "string" ? surface.subtype : null;
   var layerKey = typeof surface.layerKey === "string" ? surface.layerKey : role;
   var paneKey = typeof surface.paneKey === "string" ? surface.paneKey : null;
-  var radii = surface.radii ? Object.freeze({ tl: Math.max(0, surface.radii.tl || 0), tr: Math.max(0, surface.radii.tr || 0), br: Math.max(0, surface.radii.br || 0), bl: Math.max(0, surface.radii.bl || 0) }) : Object.freeze({ tl: 0, tr: 0, br: 0, bl: 0 });
+  var rIn = surface.radii || {}, radii = { tl: Math.max(0, rIn.tl || 0), tr: Math.max(0, rIn.tr || 0), br: Math.max(0, rIn.br || 0), bl: Math.max(0, rIn.bl || 0) };
+  ["tl", "tr", "br", "bl"].forEach(function (c) { var e = rIn["e" + c]; if (typeof e === "number" && e >= 1 && e <= 256) radii["e" + c] = e; });   /* 超椭圆指数（05-host 同一区间）：带了才随行，圆弧仍是四键对象 */
+  radii = Object.freeze(radii);
   var occluders = Array.isArray(surface.occluders) ? surface.occluders.slice() : [];
   var supportSpan = surface.supportSpan && Number.isFinite(surface.supportSpan.left) && Number.isFinite(surface.supportSpan.right)
     ? Object.freeze({ left: Math.max(x0, surface.supportSpan.left), right: Math.min(x1, surface.supportSpan.right) })
@@ -92,11 +94,11 @@ function zuSnowCreatePile(surface, maxDepth, binLimit) {
     if (raised && cx >= raised.left && cx < raised.right) return raised.y;
     if (radii.tl > 0.01 && cx < x0 + radii.tl) {
       var uL = Math.max(-1, Math.min(0, (cx - (x0 + radii.tl)) / radii.tl));
-      return baseY + radii.tl * (1 - Math.sqrt(Math.max(0, 1 - uL * uL)));
+      return baseY + zuSnowCornerDrop(radii.tl, -uL, radii.etl);
     }
     if (radii.tr > 0.01 && cx > x1 - radii.tr) {
       var uR = Math.max(0, Math.min(1, (cx - (x1 - radii.tr)) / radii.tr));
-      return baseY + radii.tr * (1 - Math.sqrt(Math.max(0, 1 - uR * uR)));
+      return baseY + zuSnowCornerDrop(radii.tr, uR, radii.etr);
     }
     return baseY;
   }
@@ -105,11 +107,11 @@ function zuSnowCreatePile(surface, maxDepth, binLimit) {
     var bl = occ.radii ? occ.radii.bl || 0 : 0, br = occ.radii ? occ.radii.br || 0 : 0;
     if (bl > 0.01 && cx < oL + bl) {
       var uL = Math.max(-1, Math.min(0, (cx - (oL + bl)) / bl));
-      return oB - bl * (1 - Math.sqrt(Math.max(0, 1 - uL * uL)));
+      return oB - zuSnowCornerDrop(bl, -uL, occ.radii.ebl);
     }
     if (br > 0.01 && cx > oR - br) {
       var uR = Math.max(0, Math.min(1, (cx - (oR - br)) / br));
-      return oB - br * (1 - Math.sqrt(Math.max(0, 1 - uR * uR)));
+      return oB - zuSnowCornerDrop(br, uR, occ.radii.ebr);
     }
     return oB;
   }
@@ -516,6 +518,15 @@ function zuSnowCreatePiles(surfaces, maxDepth) {
     best.count++; remaining--;
   }
   return items.map(function (item) { return zuSnowCreatePile(item.surface, maxDepth, item.count); });
+}
+
+/* 角内下落量（与 05-host 的 zuThemeCornerDrop 同式）：r 半径，u 离切点的距离占半径的比例（0＝切点，1＝角的端点），
+ * e 超椭圆指数（corner-shape；缺省圆弧）。宿主输入框卡片是 squircle（指数 4），同半径下比圆弧更贴角——按圆弧建模时
+ * 雪的底线整段落进卡片可见边角里侧（2026-12-19 隔离实例）。物理分片的测试单独装载本文件，所以这里自带一份。 */
+function zuSnowCornerDrop(r, u, e) {
+  u = Math.max(0, Math.min(1, u));
+  if (!(typeof e === "number" && e >= 1) || e === 2) return r * (1 - Math.sqrt(Math.max(0, 1 - u * u)));
+  return r * (1 - Math.pow(1 - Math.pow(u, e), 1 / e));
 }
 
 /* Plow contact pose shared by both renderers (SnowFX v2 · CP1 F2「表面错位」).

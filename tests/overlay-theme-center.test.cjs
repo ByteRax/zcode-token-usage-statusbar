@@ -233,6 +233,8 @@ test("error zones split the five failure classes and wire retry or repair action
     ["no_space", /空间不足/, "retry", "theme-prepare", "apply"],
     ["integrity_failed", /校验失败/, "retry", "theme-prepare", "redownload"],
     ["unsupported_host_api", /版本不支持/, "repair", null, "update"],
+    ["expired_catalog", /目录已过期/, "repair", null, "update"],
+    ["replayed_catalog", /目录比已接受过的旧/, "repair", null, "update"],
     ["init_failed", /初始化失败/, "retry", "theme-prepare", "apply"],
   ];
   for (const [code, pattern, action, reqAction, arg] of codes) {
@@ -268,11 +270,14 @@ test("错误表全量对账：每个错误码落到既定文案行与固定动�
     o2: ["下载内容校验失败。", "重新下载", "prepare", "redownload"], o3: ["当前插件版本不支持此主题。", "检查插件更新", "update", null],
     o4: ["场景初始化失败。", "重试", "prepare", null], o5: ["配置已被其他窗口修改。", "刷新", "refresh", null],
     o6: ["主题下载通道未配置，请升级插件。", "检查插件更新", "update", null], o7: ["主题配置不可用，原文件已保留。", "重置主题配置", "reset", null],
-    o8: ["文件系统错误。", "重试", "prepare", null], o9: ["操作失败。", "重试", "prepare", null] };
+    o8: ["文件系统错误。", "重试", "prepare", null], o9: ["操作失败。", "重试", "prepare", null],
+    o10: ["主题目录已过期，请检查插件更新。", "检查插件更新", "update", null],
+    o11: ["主题目录比已接受过的旧或内容不同，已忽略。", "检查插件更新", "update", null] };
   const at = (row, codes) => codes.split(" ").map((code) => [code, row]);
   const table = [].concat(at("o0", "offline not_found timeout"), at("o1", "no_space"),
     at("o2", "integrity_failed catalog_invalid version_conflict too_large unsafe_redirect"),
-    at("o3", "unsupported_host_api unsupported_format expired_catalog replayed_catalog"), at("o4", "init_failed"), at("o5", "revision_conflict"),
+    at("o3", "unsupported_host_api unsupported_format"), at("o10", "expired_catalog"), at("o11", "replayed_catalog"),
+    at("o4", "init_failed"), at("o5", "revision_conflict"),
     at("o6", "channel_unconfigured"), at("o7", "unsupported_schema corrupt_config"), at("o8", "io_error file_in_use"),
     [["some_future_error", "o9"], ["constructor", "o9"], ["toString", "o9"], ["__proto__", "o9"], ["", "o9"]]);   // 原型键不得命中表项
   assert.equal(table.length, 25);
@@ -824,4 +829,117 @@ test("主题分区 CSS：贴底条吸底时盖住滚动容器内边距、⋯ 菜
   for (const cls of ["zu-theme-grid", "zu-grid-weather", "zu-grid-buddies", "zu-grid-advanced", "zu-theme-plows", "zu-row-range", "zu-row-checkbox", "zu-row-select", "zu-theme-section", "zu-settings-row"]) {
     assert.equal(styles.includes("." + cls), false, cls + " 的样式应随包分发，不该在插件样式里");
   }
+});
+
+/* ---------- 2026-12-19 SnowFX v2.1 R2 验收演练里撞出的面板行为 ---------- */
+const activeDoc = (version, revision = 2) => docV2({ revision, activeThemeId: "snowtale", lock: { themeId: "snowtale", version, digest: "d-" + version }, settings: { snowtale: {} } });
+const themeListing = (state, version, latest) => listingFixture({ themes: [{ id: "snowtale", state, installedVersion: version, latest, bytes: null, reclaimable: 0, shared: 0 }] });
+function clickCheck(root, client) {
+  root.dispatchEvent("click", menuBtn(root, "snowtale"));
+  root.dispatchEvent("click", root.querySelector('[data-theme-menu-item="check"]'));
+  return client.requests.filter((r) => r.action === "theme-check" && r.done).at(-1);
+}
+const statusLine = (root) => root.querySelector("[data-theme-status]").textContent;
+
+test("「可更新」按数值逐段比版本：目录里的版本比已装的低时不标、不给「更新并应用」，检查后说已是最新（此前字符串不等就标，点更新被主进程按「已是最新」原地保持；2026-12-19 隔离实例）", () => {
+  const { root, client, open } = makeFixture();
+  open(themeListing("active", "1.2.10", null));
+  client.publish(activeDoc("1.2.10"));
+  const check = (latest) => { const req = clickCheck(root, client); assert.ok(req); req.done({ ok: true, current: "1.2.10", latest }); req.done = null; };
+  check({ version: "1.2.9", sequence: 9 });   /* 比已装的 1.2.10 低 */
+  assert.equal(stateOf(root, "snowtale").textContent, "使用中", "目录版本更低：不标可更新");
+  assert.equal(root.querySelector('[data-theme-menu-item="update"]').hidden, true, "「更新并应用」不出现");
+  assert.equal(statusLine(root), "已是最新版本。", "检查后如实说已是最新");
+  check({ version: "1.3.0", sequence: 12 });
+  assert.equal(stateOf(root, "snowtale").textContent, "使用中 · 可更新", "确实有更新的版本才标");
+  assert.equal(root.querySelector('[data-theme-menu-item="update"]').hidden, false);
+  check({ version: "1.2.10", sequence: 13 });
+  assert.equal(stateOf(root, "snowtale").textContent, "使用中", "同版本不标");
+  check("1.10.0");   /* 主进程只给 x.y.z；别的形状不算更新 */
+  assert.equal(stateOf(root, "snowtale").textContent, "使用中");
+});
+
+test("重开面板沿用同一客户端上一次「检查更新」的结果：theme-list 还没回来时就标「可更新」（失焦窗口取件最长 5s，此前要再点一次检查；2026-12-19 隔离实例）", () => {
+  const { center, root, client, open } = makeFixture();
+  open(themeListing("active", "1.0.0", null));
+  client.publish(activeDoc("1.0.0"));
+  const req = clickCheck(root, client);
+  req.done({ ok: true, current: "1.0.0", latest: { version: "1.0.1", sequence: 3 } }); req.done = null;
+  assert.equal(stateOf(root, "snowtale").textContent, "使用中 · 可更新", "前置：检查后标可更新");
+  /* 关面板（中心销毁）再开：同一个客户端、新的面板 DOM；theme-list 的回执先不回 */
+  center.close();
+  const session = { statistics: null, status: () => ({ state: "idle" }), openSettings() {}, closeSettings() {}, applySettingsEdit() {} };
+  const root2 = dom.panelFromHtml(ctx.zuThemeCenterHtml((zh) => zh, "pane-2"));
+  const reopened = ctx.zuThemeCreateCenter({ root: root2, client, L: (zh) => zh, session });
+  assert.equal(reopened.open(), true);
+  assert.equal(stateOf(root2, "snowtale").textContent, "使用中 · 可更新", "重开后立即沿用上次检查结果，不等目录");
+  assert.equal(root2.querySelector('[data-theme-menu-item="update"]').hidden, false);
+  client.replyList(themeListing("active", "1.0.0", { version: "1.0.1", sequence: 3 }));
+  assert.equal(stateOf(root2, "snowtale").textContent, "使用中 · 可更新", "目录回来后一致");
+  /* 装好新版后旧结果自然失效（目录随更新的终态重取）；换一个客户端（页面重载后的新客户端）不沿用 */
+  client.publish(activeDoc("1.0.1", 3));
+  client.emit({ type: "progress", operationId: "op-u", themeId: "snowtale", intent: "update", seq: 4, stage: "done", cancellable: false });
+  client.replyList(themeListing("active", "1.0.1", null));
+  assert.equal(stateOf(root2, "snowtale").textContent, "使用中", "已装版本追上：不再标");
+  assert.equal(root2.querySelector('[data-theme-menu-item="update"]').hidden, true);
+  const fresh = clientStub(activeDoc("1.0.0"));
+  const root3 = dom.panelFromHtml(ctx.zuThemeCenterHtml((zh) => zh, "pane-3"));
+  const other = ctx.zuThemeCreateCenter({ root: root3, client: fresh, L: (zh) => zh, session });
+  assert.equal(other.open(), true);
+  assert.equal(stateOf(root3, "snowtale").textContent, "使用中", "没检查过的客户端不凭空标可更新");
+});
+
+test("切回原生时，刚发出、主进程还没取走的 theme-prepare 也按主题取消（面板此时拿不到 operationId；不取消的话更新会在后台走到提交才失败、卡片误报「配置已被其他窗口修改」；2026-12-19 隔离实例）", () => {
+  const { root, client, open } = makeFixture();
+  open(themeListing("active", "1.0.0", { version: "1.0.1", sequence: 3 }));
+  client.publish(activeDoc("1.0.0"));
+  root.dispatchEvent("click", menuBtn(root, "snowtale"));
+  root.dispatchEvent("click", root.querySelector('[data-theme-menu-item="update"]'));
+  const prepare = client.requests.filter((r) => r.action === "theme-prepare").at(-1);
+  assert.equal(prepare.payload.intent, "update");
+  assert.equal(stateOf(root, "snowtale").textContent, "正在应用", "请求在途、还没有 operationId");
+  client.requests.length = 0;
+  root.dispatchEvent("click", applyBtn(root, "builtin.native"));
+  const cancel = client.requests.find((r) => r.action === "theme-cancel");
+  assert.ok(cancel, "请求在途也发取消");
+  assert.deepEqual(JSON.parse(JSON.stringify(cancel.payload)), { themeId: "snowtale" }, "按主题取消（没有 operationId 可给）");
+  assert.equal(client.applies.length, 1, "随后 theme-apply 原生");
+  /* 迟到的受理回执与终态进度：域回 cancelled，不进错误区 */
+  prepare.done({ ok: true, operationId: "op-late" }); prepare.done = null;
+  client.emit({ type: "progress", operationId: "op-late", themeId: "snowtale", intent: "update", seq: 2, stage: "cancelled", cancellable: false });
+  assert.equal(errorBox(root, "snowtale").hidden, true, "被自己取消的更新不进错误区");
+  assert.equal(stateOf(root, "snowtale").textContent, "使用中 · 可更新", "取消后不留「正在应用」的在途文案（切原生的回执由 theme-apply 自己确认）");
+});
+
+test("域判「目录不比已装新」的更新以 done 收尾并带 detail.same：摘掉过期的「可更新」、状态行说已是最新（比如检查过之后源站撤回了发布；此前点了没反应）", () => {
+  const { root, client, open } = makeFixture();
+  open(themeListing("active", "1.0.0", null));
+  client.publish(activeDoc("1.0.0"));
+  const req = clickCheck(root, client);
+  req.done({ ok: true, current: "1.0.0", latest: { version: "1.0.1", sequence: 3 } }); req.done = null;
+  assert.equal(stateOf(root, "snowtale").textContent, "使用中 · 可更新", "前置：检查后标可更新");
+  client.emit({ type: "progress", operationId: "op-same", themeId: "snowtale", intent: "update", seq: 3, stage: "done", detail: { same: true }, cancellable: false });
+  client.replyList(themeListing("active", "1.0.0", null));
+  assert.equal(stateOf(root, "snowtale").textContent, "使用中", "过期的检查结果被摘掉");
+  assert.equal(root.querySelector('[data-theme-menu-item="update"]').hidden, true);
+  assert.equal(statusLine(root), "已是最新版本。");
+  assert.equal(errorBox(root, "snowtale").hidden, true, "不进错误区");
+});
+
+test("重开面板、目录还没回来那一拍：非活动的已装主题不凭记住的检查结果冒出「更新并应用」（卡片这时还显示「☁ 应用」）；目录回来后才标", () => {
+  const { center, root, client, open } = makeFixture();
+  open(themeListing("installed", "1.0.0", null));
+  const req = clickCheck(root, client);
+  req.done({ ok: true, current: "1.0.0", latest: { version: "1.0.1", sequence: 3 } }); req.done = null;
+  assert.equal(stateOf(root, "snowtale").textContent, "已下载 · 可更新", "前置");
+  center.close();
+  const session = { statistics: null, status: () => ({ state: "idle" }), openSettings() {}, closeSettings() {}, applySettingsEdit() {} };
+  const root2 = dom.panelFromHtml(ctx.zuThemeCenterHtml((zh) => zh, "pane-2"));
+  const reopened = ctx.zuThemeCreateCenter({ root: root2, client, L: (zh) => zh, session });
+  assert.equal(reopened.open(), true);
+  assert.equal(stateOf(root2, "snowtale").textContent, "", "目录未回：状态行空");
+  assert.equal(root2.querySelector('[data-theme-menu-item="update"]').hidden, true, "目录未回：不出「更新并应用」");
+  client.replyList(themeListing("installed", "1.0.0", null));
+  assert.equal(stateOf(root2, "snowtale").textContent, "已下载 · 可更新", "目录回来后沿用记住的检查结果");
+  assert.equal(root2.querySelector('[data-theme-menu-item="update"]').hidden, false);
 });
