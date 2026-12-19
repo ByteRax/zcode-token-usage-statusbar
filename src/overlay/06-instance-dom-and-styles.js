@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v823";   // v822 old → v823 new（SnowFX v2.1 R2：忙闲判定改看宿主会话快照的阶段与在途工作——没有实时统计的窗口、草稿页不再恒忙；场景包的修复都在按需下载的 snowtale 1.2.4 里，常驻体积不变；主题目录行同步 1.2.4 版本与字节；v821／v822 已随前两次合并占用）
+    var VERSION = "v824";   // v823 old → v824 new（额度多来源 R2：条目按完整来源 id 解析、刷新动作守卫、固定表 16 上限两端一致、同族简称别名表、并入原生行／工具栏的组内预算与折叠、拖拽收窄与宿主让位修复；v823 已随上一合并占用）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -96,6 +96,9 @@
       ".zusage-root.zu-cs .sep{display:none!important}" +
       ".zusage-root.zu-cs .it{display:inline-flex;align-items:center;min-width:0;max-width:160px;height:28px;padding:0 8px;border-radius:8px;background:transparent;transition:background .12s}" +
       ".zusage-root.zu-cs .it:hover,.zusage-root.zu-cs .it:focus-visible{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)))}" +
+      /* Quota Monitor 1.1 R2：多来源额度格在工具行形态下不受单格 160px 帽——它的宽度由组内预算约束（上限＝csBox 宽帽，
+         即 zuCsRoom 的余量，见 11 分片 quotaBarSync）；量不到余量时不带该标记，仍受 160px 帽兜底。 */
+      ".zusage-root.zu-cs .it.zu-qbar[data-zusage-budget=\"1\"]{max-width:none}" +
       ".zusage-root.zu-cs .it .v{overflow:hidden;text-overflow:ellipsis}" +
       /* 显示模式=仅图标：藏值/附加说明/速度标签，格留图标（恒 28px 圆角方块） */
       ".zusage-root.zu-cs-icon .it{padding:0 7px;min-width:28px;justify-content:center}" +
@@ -107,6 +110,8 @@
        * 分界线弱化：1px、宿主边框色 70% 透明度，data-zu-on 由 cs 层按设置切换。 */
       "[data-raxbox-composer-status]{display:inline-flex;align-items:center;min-width:0;max-width:100%;flex:0 99 auto;gap:4px}" +
       "[data-raxbox-composer-status][data-zu-off='1']{display:none}" +
+      /* Quota Monitor 1.1 R2：工具行只放得下 ··· 的极窄档——各格已折进 ···，⚙ 暂隐让出宽度（额度入口经 ··· 菜单仍可达） */
+      "[data-raxbox-composer-status][data-zu-min='1'] .zu-gear{display:none}" +
       "[data-raxbox-pill-group]{display:inline-flex;align-items:center;min-width:0;max-width:100%;overflow:hidden;gap:4px}" +
       "[data-raxbox-composer-divider]{display:none;width:1px;height:16px;margin:0 2px;flex:0 0 auto;background:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));opacity:.7}" +
       "[data-raxbox-composer-divider][data-zu-on='1']{display:block}" +
@@ -641,7 +646,10 @@
       ".zu-quota .zu-qitem:focus-visible,.zu-quota .zu-qmore:focus-visible,.zu-qbar .zu-qitem:focus-visible,.zu-qbar .zu-qmore:focus-visible{" +
       "outline:2px solid var(--zu-ui-c-focus,var(--color-input-border-focused,var(--color-brand,#57c8ff)));outline-offset:1px}" +
       ".zu-quota .zu-qitem:hover,.zu-qbar .zu-qitem:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)))}" +
-      ".zu-quota .zu-qname,.zu-qmeasure .zu-qname,.zu-qbar .zu-qname{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,rgba(255,255,255,.5)));font-weight:600;max-width:9em;overflow:hidden;text-overflow:ellipsis}" +
+      /* Quota Monitor 1.1 R2：名称不再按 9em 省略——长名的区分后缀在末尾（「· 实例」），省略号会把它截掉、让两个长名实例
+         看起来一样；展示名本身已在 00 分片 zuQuotaDisplayName 截到 ≤48 字且保住后缀，放不放得下交给组内预算
+         （放不下就降到带序号的简称 / 徽章）。 */
+      ".zu-quota .zu-qname,.zu-qmeasure .zu-qname,.zu-qbar .zu-qname{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,rgba(255,255,255,.5)));font-weight:600}" +
       ".zu-quota .zu-qbadge,.zu-qmeasure .zu-qbadge,.zu-qbar .zu-qbadge{display:inline-flex;align-items:center;justify-content:center;min-width:1.5em;height:1.5em;padding:0 .3em;border-radius:.35em;" +
       "background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,rgba(255,255,255,.5)));font-size:.8em;font-weight:700;line-height:1}" +
       ".zu-quota .zu-qitem-cur .zu-qname,.zu-qmeasure .zu-qitem-cur .zu-qname,.zu-qbar .zu-qitem-cur .zu-qname{color:var(--zu-ui-c-text,var(--color-foreground,#fff));text-decoration:underline dotted;text-underline-offset:3px}" +
@@ -653,6 +661,11 @@
       ".zu-quota .zu-qmore:hover,.zu-quota .zu-qmore:focus-visible,.zu-qbar .zu-qmore:hover,.zu-qbar .zu-qmore:focus-visible{color:var(--zu-ui-c-text,var(--color-foreground,#fff))}" +
       ".zu-quota .zu-qitem-restart .zu-qseg.dim,.zu-qbar .zu-qitem-restart .zu-qseg.dim{text-decoration:underline dotted;text-underline-offset:3px}" +
       ".zu-qbar{display:inline-flex;align-items:center;cursor:pointer}" +
+      /* Quota Monitor 1.1 R2：面上的状态标记（查询中 ⟳ / 过期），文字符号＋aria，不只靠颜色；探针里的片段包装层
+       * （每片段一个 flex 项，宽即该来源子项的固有宽）；浮窗块名后的同名序号简称。不新增颜色字面量。 */
+      ".zu-quota .zu-qmark,.zu-qmeasure .zu-qmark,.zu-qbar .zu-qmark{font-size:.75em;font-weight:400;line-height:1;white-space:nowrap;opacity:.8}" +
+      ".zu-qmeasure .zu-qfrag{display:inline-flex;flex:0 0 auto}" +
+      ".zu-quota-float .zu-qfloat-ishort{font-weight:400;opacity:.75;font-size:.9em}" +
       /* issue 982 多来源浮窗：多项限高滚动；每块＝来源名行（名称＋本块 ↻）＋该来源的电池 / 横条 / 分段；
        * 「各条为剩余比例」标注行（单源浮窗同一句）。单项浮窗的盒模型不变。 */
       ".zu-quota-float[data-zusage-qmulti] .zu-qfloat-content{max-height:min(60vh,360px);overflow-y:auto;padding-right:2px}" +
@@ -774,6 +787,12 @@
       ".zu-settings .zu-quota-pinned-wrap[hidden]{display:none}" +
       ".zu-settings .zu-quota-pinned-cap{font-weight:600;margin:0 0 6px}" +
       ".zu-settings .zu-quota-pinned-list{display:flex;flex-direction:column;gap:6px}" +
+      /* Quota Monitor 1.1 R2：到限提示（常驻列表下方）；名称文本节点（实例小字与它并列，各自 textContent 更新）；
+       * 过期标记；浮窗位置下不生效的「来源名称 / 最多直接显示」整组隐藏（偏好原值保留）。 */
+      ".zu-settings .zu-pin-limit{margin-top:6px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font-size:calc(var(--ui-font-size,14px) - 1px)}" +
+      ".zu-settings .zu-pin-limit[hidden],.zu-settings .zu-quota-inline-only[hidden],.zu-settings .zu-quota-compact-note[hidden]{display:none}" +
+      ".zu-settings .zu-pin-nm{font-weight:600}" +
+      ".zu-settings .zu-pin-stale{font-weight:400;opacity:.75}" +
       ".zu-settings .zu-pin-row{display:flex;align-items:center;gap:8px;padding:6px 10px;user-select:none;" +
       "border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.08)));border-radius:8px}" +
       ".zu-settings .zu-pin-row.zu-drag-over{outline:2px solid var(--zu-ui-c-focus,var(--color-input-border-focused,var(--color-brand,#57c8ff)));outline-offset:1px}" +
@@ -2555,6 +2574,9 @@
       ".zusage-root.zu-caps .zu-main>:first-child{margin-left:0}" +
       ".zusage-root.zu-caps .sep{display:none!important}" +
       ".zusage-root.zu-caps .zu-main>.it{display:inline-flex;align-items:center;min-width:min-content;max-width:256px;height:32px;padding:0 10px 0 8px;border-radius:9999px;border:0.5px solid var(--zu-ui-c-input-border,var(--color-input-border,var(--color-border,transparent)));background:var(--zu-ui-c-input,var(--color-input,var(--color-background,#13161e)));background-clip:border-box;box-shadow:var(--shadow-composer-soft,none);gap:6px;font-size:var(--ui-font-size,14px);color:var(--zu-ui-c-text,var(--color-foreground,#fff))}" +
+      /* Quota Monitor 1.1 R2：多来源额度格带预算标记时不受单枚胶囊 256px 帽——宽度由组内预算约束（原生行余量，见 11 分片 quotaBarSync）；
+         量不到余量时不带标记，仍受 256px 帽兜底。 */
+      ".zusage-root.zu-caps .zu-main>.it.zu-qbar[data-zusage-budget=\"1\"]{max-width:none}" +
       ".zusage-root.zu-caps .zu-main>.it:hover,.zusage-root.zu-caps .zu-main>.it:focus-visible,.zusage-root.zu-caps .zu-main>.it[aria-expanded='true']{background:color-mix(in srgb,var(--zu-ui-c-input,var(--color-input,var(--color-background,#13161e))) 50%,transparent);border-color:var(--zu-ui-c-border-hover,var(--color-border-hover,#ffffff26))}" +
       ".zusage-root.zu-caps .zu-main>.it .v{overflow:hidden;text-overflow:ellipsis}" +
       ".zusage-root.zu-caps .zu-main>.it .dim{font-size:calc(var(--ui-font-size,14px) - 2px);font-variant-numeric:tabular-nums;flex:0 0 auto}" +
@@ -3314,10 +3336,14 @@
        * 当前＋固定）、固定来源多选列表（勾选、拖动把手、键盘上下移动）、来源名称与最多直接显示数量。
        * 旧的单选「浮窗额度来源」下拉退役（其偏好启动时迁移进固定列表，见 00 分片 readQuotaFloatPrefs）。 */
       settingRow('<select class="zu-quota-select zu-quota-display"><option value="inline">' + L("输入框工具栏", "Composer toolbar") + '</option><option value="statusbar">' + L("状态栏", "Status bar") + '</option><option value="floating">' + L("浮窗", "Floating panel") + '</option></select>', L("显示位置", "Placement"), L("输入框工具栏：贴在上下文按钮左侧。状态栏：作为状态条的一格，随状态条的默认 / 药丸 / 精简 / 原生行布局显示（精简时回到工具栏），可在「状态栏项目排序与优先级」里拖动。浮窗：默认在输入框右上方，可拖动。", "Composer toolbar: sits left of the context button. Status bar: one item of the status bar, following its default / pill / compact / native-row layout (compact falls back to the toolbar); drag it under Item order & priority. Floating panel: starts above the top-right corner of the composer and can be dragged.")) +
+      '<div class="pnote zu-quota-compact-note" role="status" hidden>' + L("精简样式下，额度显示在输入框工具栏；退出精简样式后回到状态栏。", "With the compact style, quota shows in the composer toolbar; it returns to the status bar after you leave compact.") + '</div>' +
       settingRow('<select class="zu-quota-select zu-quota-src-mode"><option value="current">' + L("跟随当前", "Follow current") + '</option><option value="pinned">' + L("仅固定", "Pinned only") + '</option><option value="current-and-pinned">' + L("当前＋固定", "Current + pinned") + '</option></select>', L("额度来源", "Quota sources"), L("跟随当前：只显示输入框当前模型所属的套餐，分屏各自跟随。仅固定：只显示下面勾选的来源，各分屏共用。当前＋固定：当前来源排最前，再按固定顺序追加（切走后恢复固定顺序）。", "Follow current: only the plan behind the composer’s current model, per pane. Pinned only: only the sources checked below, shared across panes. Current + pinned: the current source first, then the pinned order (the pinned order returns after you switch away).")) +
-      '<div class="zu-quota-pinned-wrap"><div class="zu-quota-pinned-cap">' + L("固定额度来源", "Pinned quota sources") + '</div><div class="zu-quota-pinned-list" role="list" aria-label="' + L("固定额度来源，按显示顺序排列", "Pinned quota sources in display order") + '"></div></div>' +
-      settingRow('<select class="zu-quota-select zu-quota-label-style"><option value="auto">' + L("自动", "Auto") + '</option><option value="name">' + L("显示名称", "Show names") + '</option><option value="hidden">' + L("隐藏名称", "Hide names") + '</option></select>', L("来源名称", "Source names"), L("自动：空间够时显示完整名称，不够时改用简称或缩写徽章。显示名称：始终显示名称（放不下时整体收进「+N」）。隐藏名称：只用缩写徽章，同名实例会加实例字符区分。", "Auto: full names when they fit, short names or badges when they do not. Show names: always show names (the group folds into +N when they do not fit). Hide names: badges only; instances of the same provider get an extra character.")) +
-      settingRow('<select class="zu-quota-select zu-quota-max-visible"><option value="auto">' + L("自动", "Auto") + '</option><option value="1">' + L("1 个", "1") + '</option><option value="2">' + L("2 个", "2") + '</option><option value="3">' + L("3 个", "3") + '</option><option value="all">' + L("全部", "All") + '</option></select>', L("最多直接显示", "Max shown directly"), L("超出的来源收进「+N」，点开可查看全部并单独刷新；「全部」仍受可用宽度限制。", "Sources beyond this fold into +N; open it to see and refresh each one. All is still limited by the available width.")) +
+      /* Quota Monitor 1.1 R2：到限提示（已固定 16/16）常驻在列表下方；「固定 16 个」是固定表上限，与「最多直接显示」无关 */
+      '<div class="zu-quota-pinned-wrap"><div class="zu-quota-pinned-cap">' + L("固定额度来源", "Pinned quota sources") + L("（最多 16 个）", " (up to 16)") + '</div><div class="zu-quota-pinned-list" role="list" aria-label="' + L("固定额度来源，按显示顺序排列", "Pinned quota sources in display order") + '"></div><div class="zu-pin-limit" role="status" tabindex="-1" hidden></div></div>' +
+      /* R2 作用域：名称与直显数量只作用于工具栏 / 状态栏；浮窗位置整组隐藏（偏好原值保留） */
+      '<div class="zu-quota-inline-only">' +
+      settingRow('<select class="zu-quota-select zu-quota-label-style"><option value="auto">' + L("自动", "Auto") + '</option><option value="name">' + L("显示名称", "Show names") + '</option><option value="hidden">' + L("隐藏名称", "Hide names") + '</option></select>', L("来源名称", "Source names"), L("自动：空间够时显示完整名称，不够时改用简称或缩写徽章。显示名称：始终显示名称（放不下时整体收进「+N」）。隐藏名称：只用缩写徽章，同名实例按序号区分（如 GL1、GL2）。", "Auto: full names when they fit, short names or badges when they do not. Show names: always show names (the group folds into +N when they do not fit). Hide names: badges only; same-named instances are told apart by number (GL1, GL2).")) +
+      settingRow('<select class="zu-quota-select zu-quota-max-visible"><option value="auto">' + L("自动", "Auto") + '</option><option value="1">' + L("1 个", "1") + '</option><option value="2">' + L("2 个", "2") + '</option><option value="3">' + L("3 个", "3") + '</option><option value="all">' + L("全部", "All") + '</option></select>', L("最多直接显示", "Max shown directly"), L("工具栏与状态栏上同时露出的来源数，超出的收进「+N」，点开可查看全部并单独刷新；「全部」仍受可用宽度限制。它不是固定上限：最多可固定 16 个来源。", "How many sources stay visible at once in the toolbar and status bar; the rest fold into +N (open it to see and refresh each one). All is still limited by the available width. This is not the pin limit: up to 16 sources can be pinned.")) + '</div>' +
       settingRow('<select class="zu-quota-select zu-quota-float-style"><option value="battery">' + L("电池", "Battery") + '</option><option value="bar">' + L("横向进度条", "Progress bar") + '</option><option value="segments">' + L("分段进度条", "Segmented bar") + '</option></select>', L("浮窗样式", "Floating style"), L("仅显示位置为浮窗时生效。进度条显示各额度周期的剩余比例。", "Applies when Placement is the floating panel. Bars show the percentage remaining in each quota window.")) +
       settingRow('<input type="checkbox" class="zu-quota-remain">', L("显示剩余额度", "Show remaining quota"), L("工具栏与状态栏默认显示已用比例，开启后显示剩余比例。浮窗始终显示剩余比例。", "The toolbar and status bar show the used percentage by default. Turn this on to show what remains. The floating panel always shows the remaining percentage.")) +
       settingRow('<input type="checkbox" class="zu-rst-enable">', L("重置卡徽标", "Reset card badge"), L("在额度 chip 左侧显示账号可用的额度重置卡（次数、到期倒计时，悬停看每张卡明细）。默认开启。独立于额度开关：关闭「显示套餐额度」后，本开关开启时仍查询重置卡（仅官方 reset/status 只读接口，发往 zcode.z.ai）。需要 ZCode 登录态；仅 API Key 用户与团队套餐无重置卡。", "Shows available quota reset cards left of the quota chip (count, countdown; hover for per-card details). On by default. Independent of the quota toggle: when the quota chip is off, this keeps polling the official read-only reset/status endpoint (zcode.z.ai). Requires the ZCode sign-in; API-key-only users and team plans have no reset cards.")) +
@@ -3550,6 +3576,7 @@
       if (typeof arcLogDlgEsc === "function") arcLogDlgEsc(null, false);   /* v623：连带摘掉弹框打开期间挂的 Escape 监听 */
       if (typeof state !== "undefined" && state) state.arcDirty = null;   /* v619：关面板丢弃未保存草稿——脏标记不清会让重开的面板停在被放弃的草稿上（含空框），不按已保存配置回填 */
       if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序随面板重开按当下状态重排（09 分片；typeof 守卫兼容切片沙箱） */
+      if (typeof zuPinDragClean === "function") zuPinDragClean(); /* Quota Monitor 1.1 R2：关面板即结束固定行拖动并补做拖动期间被推迟的结构刷新（09 分片） */
       /* 轮播实时预览定时器随面板关闭即停（不靠 tick 的 hidden 跳过空转）；panelEl 归属守卫防跨实例误杀 */
       if (typeof rotPreview !== "undefined" && rotPreview.timer && rotPreview.panelEl === panel) { clearInterval(rotPreview.timer); rotPreview.timer = null; }
       if (typeof zuMascotStopPreview === "function") zuMascotStopPreview();

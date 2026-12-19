@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const fs = require('node:fs');
-const { harness, Element } = require('./helpers/quota-chip-harness.cjs');
+const { harness, Element, pinRowOf } = require('./helpers/quota-chip-harness.cjs');
 
 /* issue 982 多来源额度监控——渲染端：展示列表解析（cases.json）、订阅上报、旧配置迁移、三个显示位置的渲染与交互、
  * 设置面板、与其它消费端的隔离、反复切源 / 热重载不串源不累积。
@@ -260,7 +260,8 @@ test('source list panel: per-source refresh buttons, expandable details, escaped
   const chip = h.chip();
   chip.listeners.get('mouseenter').at(-1).call(chip);
   let html = h.tip().innerHTML;
-  assert.match(html, /套餐额度 · 2 个来源/);
+  /* Quota Monitor 1.1 R2：标题带「共 X 项，已折叠 N 项」（无折叠时只有总数） */
+  assert.match(html, /套餐额度 · 共 2 项</);
   assert.match(html, /data-zusage-refresh="deepseek:ds-a"/);
   assert.match(html, /data-zusage-refresh="zai"/);
   assert.match(html, /data-zusage-detail="zai"/);
@@ -436,8 +437,12 @@ test('Q23 settings: pinning, unpinning, keyboard moves and drag-drop all write t
   pinBox(panel, 'zai', false);
   assert.deepEqual(Array.from(h.state().quotaPinnedSources), ['deepseek:ds-a', 'custom:relay-a'], 'unchecking removes only that id');
   const list = panel.querySelector('.zu-quota-pinned-list');
-  assert.match(list.innerHTML, /data-zu-pin-check="deepseek:ds-a"[^>]* checked/);
-  assert.doesNotMatch(list.innerHTML, /sk-|apiKey/, 'the list never shows keys');
+  /* Quota Monitor 1.1 R2：行是按稳定 id 登记的真实节点——断言读节点（旧断言读 innerHTML 串） */
+  const dsRow = pinRowOf(list, 'deepseek:ds-a');
+  assert.equal(dsRow.check.checked, true);
+  assert.equal(list.children.map(row => row.getAttribute('data-zu-pin')).join(','), 'deepseek:ds-a,custom:relay-a,bigmodel,deepseek:ds-b,zai', 'pinned rows in order, then the other candidates by id');
+  assert.equal([dsRow.name.textContent, dsRow.inst.textContent, dsRow.state.innerHTML].join('|').includes('sk-'), false, 'the list never shows keys');
+  assert.equal((list.children.map(row => row.innerHTML).join('|').match(/apiKey|sk-/) || []).length, 0, 'the list never shows keys');
 });
 
 test('Q23 settings: cross-window storage sync applies the other window\'s value without writing back', () => {
@@ -556,12 +561,18 @@ test('review F3: a source item that lost its JS data (host clone) still refreshe
   const h = boot({ 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': '["zai"]' });
   const chip = h.chip();
   const orphan = new Element('span');
-  orphan.setAttribute('data-zusage-src', 'deepseek:ds-b');   // 属性在、__zuQ 不在
+  orphan.setAttribute('data-zusage-src', 'zai');   // 属性在、__zuQ 不在
   chip.appendChild(orphan);
   const target = { closest: sel => sel === '[data-zusage-src], .zu-qmore' ? orphan : null };
   chip.listeners.get('click').at(-1).call(chip, { target, preventDefault() {}, stopPropagation() {} });
   const refresh = h.reqs('quota-refresh').at(-1);
-  assert.deepEqual({ sourceId: refresh.sourceId, exact: refresh.exact }, { sourceId: 'deepseek:ds-b', exact: true }, 'never degrades to refreshing the current source');
+  assert.deepEqual({ sourceId: refresh.sourceId, exact: refresh.exact }, { sourceId: 'zai', exact: true }, 'never degrades to refreshing the current source');
+  /* Quota Monitor 1.1 R2：动作时按「当下」的展示列表重查——属性格式合法但已不在列表里的 id（被取消固定 / 旧克隆）不刷 */
+  const gone = new Element('span');
+  gone.setAttribute('data-zusage-src', 'deepseek:ds-b');
+  chip.appendChild(gone);
+  chip.listeners.get('click').at(-1).call(chip, { target: { closest: sel => sel === '[data-zusage-src], .zu-qmore' ? gone : null }, preventDefault() {}, stopPropagation() {} });
+  assert.equal(h.reqs('quota-refresh').length, 1, 'an id that is no longer in the list is not refreshed');
 });
 
 test('review F4: with no current source, clicking the group outside any item opens the list and never fires an untargeted refresh', () => {

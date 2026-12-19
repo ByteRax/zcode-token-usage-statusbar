@@ -3,7 +3,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const source = fs.readFileSync(path.join(__dirname, '..', '..', 'overlay.js'), 'utf8');
+/* 被测产物：缺省读本工作树根的 overlay.js。ZUSAGE_TEST_OVERLAY 可指向另一份产物（如 git 历史里的基线 blob）——
+ * 同一份回归用例先在基线上跑出原失败、再在本树修复后复跑（Quota Monitor 1.1 R2 的「先失败再修复」取证）。 */
+const source = fs.readFileSync(process.env.ZUSAGE_TEST_OVERLAY || path.join(__dirname, '..', '..', 'overlay.js'), 'utf8');
 
 /* 份额夹具：整 IIFE 执行 + instances 接缝（overlay-ctxbtn 同款夹具）。
  * 夹具：输入卡片 group/toolbar 工具行放 wrapper span > button[data-testid=chat-context-usage-trigger]，
@@ -182,4 +184,18 @@ function harness({ quotaOn = true, prefs = {}, noResizeObserver = false } = {}) 
     resizeObservers, fireResize,
     setViewport(w, h) { sandbox.innerWidth = w; sandbox.innerHeight = h; window.innerWidth = w; window.innerHeight = h; } };
 }
-module.exports = { harness, Element, source };
+/* Quota Monitor 1.1 R2：⚙「固定额度来源」的行是按稳定 id 登记的真实节点（09 分片 quotaPinRows，节点级对账、不重建）。
+ * 夹具的 innerHTML 是不解析的字符串，所以行断言读节点属性与 textContent；pinRowOf 把一行拆成部件——
+ * 同一 id 多次取到的是同一批节点引用（值刷新不换节点，这正是 R2 要锁的行为）。 */
+function byClass(root, cls, out = []) {
+  for (const c of root.children || []) { if (c.classList && c.classList.contains(cls)) out.push(c); byClass(c, cls, out); }
+  return out;
+}
+function pinRowOf(list, id) {
+  const row = (list.children || []).find(e => e.getAttribute && e.getAttribute('data-zu-pin') === id);
+  if (!row) return null;
+  const pick = cls => byClass(row, cls)[0] || null;
+  return { row, check: pick('zu-pin-check'), name: pick('zu-pin-nm'), inst: pick('zu-pin-inst'), state: pick('zu-pin-state'),
+    up: pick('zu-pin-up'), down: pick('zu-pin-down') };
+}
+module.exports = { harness, Element, source, byClass, pinRowOf };

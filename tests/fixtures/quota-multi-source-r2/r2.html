@@ -1,0 +1,208 @@
+<!doctype html>
+<!-- RaxBox Quota Monitor 1.1 R2 隔离浏览器夹具：真实 turn-stats.js + overlay.js 走生产渲染路径。
+     只用于测试/验收，不进分发清单、不进插件副本；场景数据全部虚构。
+     复刻 ZCode 4.2.1 安装版的 composer 结构（2026-12-18 只读 CDP 取证，见证据 30-host）：
+       [data-testid="v4-session-pane-*"] > [data-testid="v4-composer"]
+         > 区域（@container min-w-0 max-w-full px-3）> [data-testid="composer-status-row"]
+             （flex min-w-0 max-w-full items-center justify-center gap-2 pb-4 empty:hidden @max-[640px]:gap-1
+               has-[[data-capsule-keep-label=true]]:flex-wrap；宿主胶囊 [data-status-capsule] 各高 32、goal/todo 可收缩且标签可裁）
+         > .chat-composer-input-surface（输入卡：textarea + 工具行 leading / trailing）
+     Tailwind 工具类在独立页里不存在，按上面类名的真实计算值（行类名原文与 computed：gap 8px、容器 ≤640px 时 4px、
+     keep-label 时换行）复刻成等价 CSS。URL：?fixture=1&theme=<dark|light>&lang=<zh|en>&ov=<overlay.js 的 file URL> -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<style>
+/* ---- 宿主主题变量：与 tests/fixtures/quota-model-usage/actual.html 同一份（防漂移） ---- */
+:root {
+  --neutral-50:#fafafa; --neutral-100:#f5f5f5; --neutral-200:#e5e5e5; --neutral-300:#d4d4d4;
+  --neutral-700:#404040; --neutral-800:#262626; --neutral-900:#171717; --neutral-950:#0a0a0a;
+}
+html.theme-zai-light {
+  --color-background: #f8f8f8; --color-foreground: var(--neutral-800);
+  --color-foreground-subtle: color-mix(in oklab, var(--neutral-800) 60%, transparent);
+  --color-foreground-subtlest: color-mix(in oklab, var(--neutral-800) 40%, transparent);
+  --color-foreground-inverse: #ffffff;
+  --color-border: rgba(13, 13, 13, 0.1); --color-border-hover: rgba(13, 13, 13, 0.15);
+  --color-hover: rgba(13, 13, 13, 0.05); --color-selected: rgba(13, 13, 13, 0.05);
+  --color-surface: rgba(13, 13, 13, 0.03); --color-surface-hover: rgba(13, 13, 13, 0.05);
+  --color-popover: #ffffff; --color-popover-border: var(--color-border); --color-popover-header: #f8f8f8;
+  --color-tooltip: #f0f0f0; --color-tooltip-foreground: #0d0d0d;
+  --color-tooltip-tag: #e6e6e6; --color-tooltip-tag-foreground: #5c5c5c;
+  --color-input: #ffffff; --color-input-focused: var(--color-input);
+  --color-input-border: var(--color-border); --color-input-border-hover: var(--color-border-hover);
+  --color-input-border-focused: var(--color-border-hover);
+  --color-brand: #000000; --color-accent: #ebf4ff;
+  --color-card: #ffffff; --color-card-border: var(--color-border);
+  --color-secondary: #e6e6e6; --color-primary: #000000; --color-primary-foreground: #ffffff;
+  --color-warning: #e07b00; --color-destructive: #e03131; --color-success: #1e8a3e;
+  --color-icon-blue: #0b7fff;
+  --color-tag: #e6e6e6; --color-header: #ffffff; --color-panel: #ffffff;
+  --color-sidebar: #f0f0f0; --color-menu: #ffffff; --color-menu-hover: #f0f0f0;
+}
+html.dark.theme-zai-dark {
+  --color-background: #161616; --color-foreground: var(--neutral-300);
+  --color-foreground-subtle: color-mix(in oklab, var(--neutral-300) 60%, transparent);
+  --color-foreground-subtlest: color-mix(in oklab, var(--neutral-300) 30%, transparent);
+  --color-foreground-inverse: #000000;
+  --color-border: rgba(255, 255, 255, 0.1); --color-border-hover: rgba(255, 255, 255, 0.15);
+  --color-hover: rgba(255, 255, 255, 0.05); --color-selected: rgba(255, 255, 255, 0.1);
+  --color-surface: rgba(255, 255, 255, 0.05); --color-surface-hover: rgba(255, 255, 255, 0.1);
+  --color-popover: #2b2b2b; --color-popover-border: var(--color-border); --color-popover-header: #202020;
+  --color-tooltip: #2b2b2b; --color-tooltip-foreground: #f8f8f8;
+  --color-tooltip-tag: #363636; --color-tooltip-tag-foreground: #adadad;
+  --color-input: #2b2b2b; --color-input-focused: var(--color-input);
+  --color-input-border: var(--color-border); --color-input-border-hover: var(--color-border-hover);
+  --color-input-border-focused: var(--color-border-hover);
+  --color-brand: #ffffff; --color-accent: #001d3d;
+  --color-card: #2b2b2b; --color-card-border: var(--color-border);
+  --color-secondary: #363636; --color-primary: #ffffff; --color-primary-foreground: #000000;
+  --color-warning: #ff8a30; --color-destructive: #ff5c5c; --color-success: #46bf72;
+  --color-icon-blue: #80beff;
+  --color-tag: #363636; --color-header: #202020; --color-panel: #202020;
+  --color-sidebar: #161616; --color-menu: #2b2b2b; --color-menu-hover: #363636;
+}
+html, body { margin: 0; min-height: 100%; }
+body { background: var(--color-background); color: var(--color-foreground);
+  font-family: ui-sans-serif, system-ui, sans-serif; font-size: var(--ui-font-size, 14px); }
+button { font: inherit; color: inherit; }
+svg { display: block; }
+
+/* ---- composer 复刻（宽度由驱动器写 #stage 的 style.width＝夹具容器 CSS px） ---- */
+#stage { box-sizing: border-box; margin: 520px auto 0; }
+.zc-region { container: zc / inline-size; min-width: 0; max-width: 100%; }   /* 夹具让「容器宽」＝#stage 宽：容器查询量的是内容盒，真实宿主的 px-3 内距计入容器宽，这里不重复扣 */
+.zc-row { display: flex; min-width: 0; max-width: 100%; align-items: center; justify-content: center; gap: 8px; padding-bottom: 16px; }
+.zc-row:empty { display: none; }
+@container zc (max-width: 640px) { .zc-row { gap: 4px; } }
+.zc-row:has([data-capsule-keep-label="true"]) { flex-wrap: wrap; }
+/* 宿主胶囊按 2026-12-19 活体只读取证（证据 30-host/host-capsules-readonly.json）复刻：display:grid、goal/todo flex-shrink:1、
+   min-width:min-content、max-width:256px，标签 min-w-0 overflow:hidden（行内放不下时标签先被裁）；activity（及本夹具的 git）flex-shrink:0。 */
+.zc-cap { display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: center; justify-content: center; gap: 6px; white-space: nowrap; height: 32px; box-sizing: border-box;
+  padding: 0 8px; border-radius: 9999px; border: 1px solid var(--color-border); background: transparent; font-size: 14px; flex: 0 1 auto; min-width: min-content; max-width: 256px; }
+.zc-cap-ico { display: flex; align-items: center; justify-content: center; width: 16px; height: 16px; flex-shrink: 0; color: var(--color-foreground-subtle); }
+.zc-cap-label { min-width: 0; overflow: hidden; }
+.zc-cap[data-status-capsule="git"], .zc-cap[data-status-capsule="activity"] { flex-shrink: 0; }
+.zc-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.zc-surface { box-sizing: border-box; border: 1px solid var(--color-card-border); border-radius: 16px; background: var(--color-card);
+  display: flex; flex-direction: column; padding: 8px; }
+textarea { box-sizing: border-box; width: 100%; height: 58px; resize: none; background: transparent; color: inherit; border: 0; outline: none; font: inherit; }
+.zc-toolbar { display: flex; align-items: flex-end; gap: 12px; height: 30px; }
+.zc-leading { display: flex; flex: 1 1 0; min-width: 0; align-items: center; }
+.zc-leading-content { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; }
+.zc-trailing { margin-left: auto; display: flex; flex: 0 0 auto; align-items: center; justify-content: flex-end; gap: 6px; }
+.zc-wrap { display: inline-flex; flex: 0 0 auto; align-items: center; white-space: nowrap; }
+.zc-btn { display: inline-flex; align-items: center; justify-content: center; height: 28px; min-width: 28px; padding: 0 8px;
+  border-radius: 8px; border: 1px solid var(--color-border); background: var(--color-secondary); }
+#zcSend { background: var(--color-primary); color: var(--color-primary-foreground); }
+/* 宿主工具行按钮的粘性收拢（复刻真机 4.2.1，2026-12-19 隔离实例取证）：真实宿主的模式 / 模型选择按钮由脚本按它看到的余量决定
+   显示文字还是只留图标（ResizeObserver 驱动；收了之后余量回来才再展开）。插件盒把它们挤过一帧，它们就收成图标——前导内容
+   158→60px、右侧按钮组 297→164px——量余量时若照收拢后的占位算，宽帽就偏大，宿主的按钮从此只剩图标。这里由下面的脚本按
+   前导组宽度切换 data-zc-compact；紧凑态标签藏起，按钮落到 min-width（28px）。 */
+.zc-toolbar[data-zc-compact="1"] .zc-label { display: none; }
+</style>
+<script>
+/* 不冻结时钟：行级折叠的 250ms 限频窗口与「限频末尾补测」靠真实时间推进（冻结会让限频永远不放过第二拍） */
+</script>
+</head>
+<body>
+<div id="pane" data-testid="v4-session-pane-a" data-pane-id="a" data-session-id="sid_a">
+  <div id="stage" data-testid="v4-composer" style="width:1100px">
+    <div class="zc-region">
+      <div class="zc-row" id="hostRow" data-testid="composer-status-row">
+        <button type="button" class="zc-cap" data-status-capsule="goal"><span class="zc-cap-ico"><svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5" fill="none" stroke="currentColor"/></svg></span><span class="zc-cap-label">把 RaxBox Quota Monitor 1.1 的多来源展示修到可验收并完成真机验收</span></button>
+        <button type="button" class="zc-cap" data-status-capsule="todo"><span class="zc-cap-ico"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M3 4h10M3 8h10M3 12h6" stroke="currentColor" fill="none"/></svg></span><span class="zc-cap-label">待办 3 项</span></button>
+        <button type="button" class="zc-cap" data-status-capsule="git"><span class="zc-cap-ico"><svg width="16" height="16" viewBox="0 0 16 16"><circle cx="5" cy="4" r="2" fill="none" stroke="currentColor"/><circle cx="5" cy="12" r="2" fill="none" stroke="currentColor"/><circle cx="11" cy="8" r="2" fill="none" stroke="currentColor"/></svg></span><span class="zc-cap-label">feat/qm11-r2 ±1</span></button>
+        <button type="button" class="zc-cap" data-status-capsule="activity"><span class="zc-cap-ico"><svg width="16" height="16" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="3" fill="none" stroke="currentColor"/></svg></span><span class="zc-cap-label">活动</span></button>
+      </div>
+    </div>
+    <div class="zc-surface chat-composer-input-surface">
+      <textarea id="zcEditor" aria-label="Composer" data-testid="v4-composer-input"></textarea>
+      <span id="zcMarker" data-testid="v4-model-config" data-provider="" data-model="GLM-test" style="display:none"></span>
+      <div class="zc-toolbar group/toolbar">
+        <div class="zc-leading" data-composer-leading-actions=""><span class="zc-leading-content" data-composer-leading-content=""><button type="button" class="zc-btn">＋</button><button type="button" class="zc-btn"><span class="zc-label">模式</span></button></span></div>
+        <div class="zc-trailing" data-composer-trailing-actions="">
+          <span class="zc-wrap"><button type="button" class="zc-btn" data-testid="chat-context-usage-trigger" aria-label="上下文已用 63,400 / 总量 200,000"><svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor"/></svg></button></span>
+          <button type="button" class="zc-btn" data-testid="chat-model-select-trigger"><span class="zc-label">GLM-5.3-Flash</span></button>
+          <button type="button" id="zcSend" class="zc-btn" data-testid="chat-send-button">发送</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+'use strict';
+var QP = new URLSearchParams(location.search);
+var THEME = QP.get('theme') === 'light' ? 'light' : 'dark';
+if (QP.get('fixture') === '1') document.documentElement.setAttribute('data-mu-fixture', '1');
+if (THEME === 'light') document.documentElement.classList.add('theme-zai-light');
+else document.documentElement.classList.add('dark', 'theme-zai-dark');
+/* 网络桩：file:// 下不发真实请求 */
+window.__r2Net = [];
+window.fetch = function (u) { window.__r2Net.push('fetch ' + String(u)); return Promise.resolve({ ok: true, status: 0, json: function () { return Promise.resolve({}); }, text: function () { return Promise.resolve(''); }, blob: function () { return Promise.resolve(new Blob()); }, arrayBuffer: function () { return Promise.resolve(new ArrayBuffer(0)); } }); };
+window.XMLHttpRequest = function () { this.open = function (m, u) { window.__r2Net.push('xhr ' + String(u)); }; this.send = function () { }; this.setRequestHeader = function () { }; this.abort = function () { }; this.addEventListener = function () { }; };
+if (navigator.sendBeacon) navigator.sendBeacon = function (u) { window.__r2Net.push('beacon ' + String(u)); return true; };
+window.__r2ConsoleErr = 0;
+(function () { var oe = console.error.bind(console); console.error = function () { window.__r2ConsoleErr++; return oe.apply(null, arguments); }; })();
+try { localStorage.removeItem('zusage3.mascotEnabled'); localStorage.setItem('zusage3.mascotMode', 'off'); } catch (e) { }
+/* 摆件舞台会盖住悬停命中点：夹具卫生（页面只用于测试） */
+setInterval(function () { document.querySelectorAll('.zu-mascot-stage').forEach(function (n) { n.style.visibility = 'hidden'; n.style.pointerEvents = 'none'; }); }, 250);
+/* 读屏专用文本（仅测试用：偏好 zcSrOnly=1 时生效，其余用例不受影响）：真机工具栏的按钮里有 1px 宽、overflow hidden、绝对定位的
+   sr-only 文本（活体取证：前导内容 69px、发送按钮 27px 的假缺口）——它的 scrollWidth 天生大于 clientWidth，不是被压出来的 */
+if (localStorage.getItem('zcSrOnly') === '1') {
+  document.querySelectorAll('[data-status-capsule="goal"] .zc-cap-label, .zc-btn').forEach(function (el) {
+    var s = document.createElement('span'); s.className = 'zc-sr-only'; s.textContent = 'x'.repeat(200); el.appendChild(s);
+  });
+}
+/* 宿主按钮收放：前导组（.zc-leading，flex:1）的宽度小于前导内容的自然宽 → 整条工具行进紧凑态；回到「自然宽＋6px」以上才退出
+   （迟滞防抖）。自然宽在插件挂载前量一次。真实宿主的余量判断原样不可得，这里复刻的是它的两个要紧性质：看的是自己被分到的宽度、
+   收了之后有粘性。window.__zcCompact 供测试读取（自然宽、翻转次数）。 */
+(function () {
+  var tb = document.querySelector('.zc-toolbar'), lead = document.querySelector('.zc-leading'), content = document.querySelector('.zc-leading-content');
+  if (!tb || !lead || !content || typeof ResizeObserver !== 'function') return;
+  if (localStorage.getItem('zcNoCompact') === '1') return;   // 测试用偏好：关掉这套收放（宿主按钮不让位），用来把「连 ··· 都放不下」的档位逼出来
+  /* 长标签变体（仅测试用：偏好 zcWideLabels=1 时生效，其余用例不受影响）：真机前导内容 158px、模型选择 264px，紧凑态分别是
+     60px / 132px——默认夹具的标签太短，收拢后余量很快回来、粘不住；长标签让「宽帽偏大 → 宿主展不回去」成立 */
+  if (localStorage.getItem('zcWideLabels') === '1') {
+    document.querySelector('[data-testid="chat-model-select-trigger"] .zc-label').textContent = 'GLM-5.3-FlashX（工作区专用长期名称）';
+    content.querySelector('.zc-btn:last-child .zc-label').textContent = '模式与权限设置';
+  }
+  var full = content.getBoundingClientRect().width, compact = false;
+  window.__zcCompact = { full: full, flips: 0 };
+  var apply = function () {
+    var w = lead.getBoundingClientRect().width;
+    var next = compact ? w < full + 6 : w < full - 0.5;
+    if (next !== compact) { compact = next; tb.setAttribute('data-zc-compact', compact ? '1' : '0'); window.__zcCompact.flips++; }
+  };
+  apply();
+  new ResizeObserver(apply).observe(lead);
+})();
+/* 额度子树结构替换计数（R15：稳定快照零结构替换）——只数 childList 变更，探针只在测试代码 */
+window.__r2Mut = 0;
+new MutationObserver(function (list) { for (var i = 0; i < list.length; i++) if (list[i].type === 'childList') window.__r2Mut++; })
+  .observe(document.getElementById('stage'), { childList: true, subtree: true, characterData: false, attributes: false });
+</script>
+<!-- 生产产物注入（缺省工作树根；?ov= 覆盖）：先统计内核后 overlay，线上同序 -->
+<script id="r2-turn-stats"></script><script id="r2-overlay"></script>
+<script>
+(function () {
+  var ov = new URLSearchParams(location.search).get('ov');
+  var root = ov ? ov.replace(/\/[^\/]*$/, '') : new URL('../../../', location.href).href;
+  if (root.slice(-1) !== '/') root += '/';
+  document.getElementById('r2-turn-stats').src = root + 'turn-stats.js';
+  document.getElementById('r2-overlay').src = ov || root + 'overlay.js';
+})();
+</script>
+<script>
+/* 等浮层就绪即报（不推帧：帧由驱动器按场景推） */
+(function readyLoop() {
+  var tries = 0;
+  var timer = setInterval(function () {
+    tries++;
+    if (typeof window.__zusageUpdate !== 'function') { if (tries > 600) clearInterval(timer); return; }
+    clearInterval(timer); document.title = 'r2-ready';
+  }, 30);
+})();
+</script>
+</body>
+</html>

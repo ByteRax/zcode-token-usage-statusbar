@@ -2531,6 +2531,9 @@
       if (rstTipFor) { hideRstTip(); return; }
       if (subTipFor) { hideSubTip(); return; }
       if (quotaTipFor) {
+        /* Quota Monitor 1.1 R2：多来源组面板的 Esc 逐层（先收就地展开的明细，再关面板并把焦点还给入口——原项已折叠
+           则定位 +N，整格折叠则定位 ···）；它处理了就到此为止，单源浮层走下方既有分支（只关不还焦）。 */
+        if (typeof quotaEscStep === "function" && quotaEscStep()) return;
         /* issue 982：锚处在多来源组面板（含其子项）时，Esc 关闭并把焦点还给打开它的入口（+N / 组锚）。
            还焦会触发锚的 focus 开门，故设 400ms 抑制窗（同 mu 的 Esc 还焦抑制）；单源浮层行为不变：只关不还焦。 */
         var qGroupAnchor = typeof quotaGroupAnchorOf === "function" ? quotaGroupAnchorOf(quotaTipFor) : null;
