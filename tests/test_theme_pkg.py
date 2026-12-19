@@ -410,7 +410,7 @@ class TestBuildCommand(unittest.TestCase):
         self.assertEqual({s["id"] for s in bmap["skipped"]},
                          {"snowtale", "snowtale.schema", "theme:snowtale", "fixture.rain"})
         self.assertEqual(bmap["themes"], [])
-        self.assertIn("SKIP snowtale@1.2.2", out + err)
+        self.assertIn("SKIP snowtale@1.2.3", out + err)
         self.assertEqual(len(list((cer.dist / "objects").iterdir())), 2, "被跳过的包不落对象文件")
 
     def test_build_map_deterministic_across_runs_and_dirs(self):
@@ -661,7 +661,7 @@ class TestCatalogVerify(unittest.TestCase):
         state = self.cer.state
         code, _ = self._verify(self.cat1, state=state)
         self.assertEqual(code, 0)
-        # snowtale@1.2.2 内容变了（伪造新摘要），序号更高 → version_conflict
+        # snowtale@1.2.3 内容变了（伪造新摘要），序号更高 → version_conflict
         cat = json.loads(self.cat1.read_text(encoding="utf-8"))
         for p in cat["packages"]:
             if p["id"] == "snowtale":

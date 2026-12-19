@@ -32,6 +32,29 @@ function zuThemeClipLeavesArea(clip, node) {
   } catch (e) { return true; }
 }
 /* Pure rounded-rect & surface profile helpers (viewport CSS px, Y down). */
+/* corner-shape（CSS Borders 4）。宿主输入框卡片在支持的引擎上是 squircle：同样的半径下比圆弧更贴角——ZCode 4.2.1 的
+ * [data-composer-layout] 在 @supports 里写 corner-shape: squircle; border-radius: 32px，按圆弧建模时雪的底线整段落在卡片可见边角
+ * 里侧 3–11px，压出「圆角细尖角」（2026-12-19 隔离实例：32px 红框对照物＋命中测试量实）。形状记成超椭圆指数 n：角内
+ * (1−u)^n + (1−v)^n = 1，u、v 是离角端点的距离各占半径的比例；圆弧 n＝2。引擎把计算值序列化成 superellipse(k)，n＝2^k：
+ * squircle＝superellipse(2)→4、round＝superellipse(1)→2、bevel＝superellipse(0)→1（Chromium 152 上逐个量过）。直角
+ * （square＝superellipse(infinity)）与超出上限的指数都夹到 256：曲线贴到方角上，比回落圆弧更接近真实边角。认不出的值、
+ * 以及凹角（scoop／notch，n<1）一律按圆弧。指数随 radii 走（etl／etr／ebr／ebl，只在不是圆弧时带上）。 */
+function zuThemeCornerExp(text) {
+  var t = String(text === undefined || text === null ? "" : text).trim().toLowerCase();
+  if (t === "squircle") return 4;
+  if (t === "bevel") return 1;
+  if (t === "square" || t === "superellipse(infinity)") return 256;
+  var m = /^superellipse\((-?\d+(?:\.\d+)?)\)$/.exec(t);
+  if (!m) return 2;
+  var n = Math.pow(2, parseFloat(m[1]));
+  return n >= 256 ? 256 : n >= 1 ? n : 2;
+}
+/* 角内下落量：r 半径，u 离切点的距离占半径的比例（0＝切点，1＝角的端点），e 超椭圆指数（缺省圆弧）。 */
+function zuThemeCornerDrop(r, u, e) {
+  u = Math.max(0, Math.min(1, u));
+  if (!(typeof e === "number" && e >= 1) || e === 2) return r * (1 - Math.sqrt(Math.max(0, 1 - u * u)));
+  return r * (1 - Math.pow(1 - Math.pow(u, e), 1 / e));
+}
 function zuThemeNormalizeRadii(raw, width, height) {
   var w = Math.max(0, Number(width) || 0), h = Math.max(0, Number(height) || 0);
   var tl = Math.max(0, Number(raw && raw.tl) || 0);
@@ -45,7 +68,13 @@ function zuThemeNormalizeRadii(raw, width, height) {
   if (bl + br > w) f = Math.min(f, w / (bl + br));
   if (tl + bl > h) f = Math.min(f, h / (tl + bl));
   if (tr + br > h) f = Math.min(f, h / (tr + br));
-  return Object.freeze({ tl: tl * f, tr: tr * f, br: br * f, bl: bl * f });
+  var out = { tl: tl * f, tr: tr * f, br: br * f, bl: bl * f };
+  /* 超椭圆指数（zuThemeCornerExp）只在半径 > 0 且不是圆弧时随行；圆弧仍是原来的四键对象 */
+  ["tl", "tr", "br", "bl"].forEach(function (c) {
+    var e = raw && raw["e" + c];
+    if (out[c] > 0 && typeof e === "number" && e >= 1 && e <= 256 && e !== 2) out["e" + c] = e;
+  });
+  return Object.freeze(out);
 }
 
 function zuThemeParseRadii(style, width, height) {
@@ -67,7 +96,9 @@ function zuThemeParseRadii(style, width, height) {
   var tr = style.borderTopRightRadius !== undefined ? parseOne(style.borderTopRightRadius, ref) : fallback;
   var br = style.borderBottomRightRadius !== undefined ? parseOne(style.borderBottomRightRadius, ref) : fallback;
   var bl = style.borderBottomLeftRadius !== undefined ? parseOne(style.borderBottomLeftRadius, ref) : fallback;
-  return zuThemeNormalizeRadii({ tl: tl, tr: tr, br: br, bl: bl }, width, height);
+  return zuThemeNormalizeRadii({ tl: tl, tr: tr, br: br, bl: bl,
+    etl: zuThemeCornerExp(style.cornerTopLeftShape), etr: zuThemeCornerExp(style.cornerTopRightShape),
+    ebr: zuThemeCornerExp(style.cornerBottomRightShape), ebl: zuThemeCornerExp(style.cornerBottomLeftShape) }, width, height);
 }
 
 function zuThemeTopProfileY(x, rect, radii) {
@@ -75,11 +106,11 @@ function zuThemeTopProfileY(x, rect, radii) {
   var tl = radii ? radii.tl : 0, tr = radii ? radii.tr : 0;
   if (tl > 0.01 && x < xL + tl) {
     var uL = Math.max(-1, Math.min(0, (x - (xL + tl)) / tl));
-    return yT + tl * (1 - Math.sqrt(Math.max(0, 1 - uL * uL)));
+    return yT + zuThemeCornerDrop(tl, -uL, radii && radii.etl);
   }
   if (tr > 0.01 && x > xR - tr) {
     var uR = Math.max(0, Math.min(1, (x - (xR - tr)) / tr));
-    return yT + tr * (1 - Math.sqrt(Math.max(0, 1 - uR * uR)));
+    return yT + zuThemeCornerDrop(tr, uR, radii && radii.etr);
   }
   return yT;
 }
@@ -89,11 +120,11 @@ function zuThemeBottomProfileY(x, rect, radii) {
   var bl = radii ? radii.bl : 0, br = radii ? radii.br : 0;
   if (bl > 0.01 && x < xL + bl) {
     var uL = Math.max(-1, Math.min(0, (x - (xL + bl)) / bl));
-    return yB - bl * (1 - Math.sqrt(Math.max(0, 1 - uL * uL)));
+    return yB - zuThemeCornerDrop(bl, -uL, radii && radii.ebl);
   }
   if (br > 0.01 && x > xR - br) {
     var uR = Math.max(0, Math.min(1, (x - (xR - br)) / br));
-    return yB - br * (1 - Math.sqrt(Math.max(0, 1 - uR * uR)));
+    return yB - zuThemeCornerDrop(br, uR, radii && radii.ebr);
   }
   return yB;
 }

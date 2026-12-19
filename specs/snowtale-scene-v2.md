@@ -22,6 +22,13 @@
 - 输入框圆角（主线 #988 的 `cornerProfile`，v2 保留并扩到雪丘）：雪面容量在卡片左右圆角内按 cosine 收束到 0
   （最外侧一列零高度起脚）；雪丘抬顶的峰顶列与两侧穹顶都乘各自列的圆角比例，`growCap` 的上限同样按比例封顶——
   圆角里不会被雪丘抬回一条被竖直切掉的台地。
+- 角的形状跟 `corner-shape` 走（2026-12-19，snowtale 1.2.3）：雪面底线的角内曲线（`topCurveY`、遮挡物下沿 `occBottomY`、
+  `zuThemeTopProfileY`／`zuThemeBottomProfileY`）按超椭圆 `(1−u)^n + (1−v)^n = 1` 计算，指数 `n` 随 `radii` 的
+  `etl／etr／ebr／ebl` 带入（缺省 2 即圆弧；引擎把计算值序列化成 `superellipse(k)`，`n＝2^k`；直角 `square` 与超出上限的指数
+  夹到 256 即近似直角，凹角 `scoop`／`notch` 与认不出的值按圆弧）。宿主输入框卡片
+  `[data-composer-layout]` 在支持的引擎上是 `corner-shape: squircle`＋`border-radius: 32px`（`n＝4`），同样的半径下比圆弧
+  更贴角——此前按圆弧建模，雪的底线整段落在卡片可见边角里侧 3–11px，压出「圆角细尖角」（隔离实例实测）。
+  容量的 cosine 收束仍按半径从卡片边起算，不变。
 - 全屏主题画布不声明 `app-region: no-drag`（主线 #989：`src/theme-engine/renderers/pixi-renderer.js`、`11-render.js`），
   窗口标题栏拖拽恢复；v2 新增的画布路径（Canvas2D 回退）同样不带该属性。
 - 雪面顶线只有一条：两条后端都取 `raxSnowBuildPileSegments` 的同一批节点，Canvas2D 画的就是 GPU 折线（顶线差为 0，S5）。

@@ -3,13 +3,13 @@
 
 
 
- const { scope, deps: { themeStore, themeContract, themeTrust, assetsRoot, parseThemeJson, deliverPluginRequest, broadcastTheme, themeExec, pushThemeEvent, onWebContentsGone, transport },
+ const { scope, deps: { themeStore, themeContract, themeTrust, assetsRoot, parseThemeJson, deliverPluginRequest, broadcastTheme, themeExec, pushThemeEvent, onWebContentsGone, transport, themeTakeRequests },
  LOG, fs, path, crypto, zlib, https, setTimeout, clearTimeout, opTimeout } = __zusageBind(module);
  module.exports = { id: "theme", abi: 1, dependencies: [], stateVersion: 1,
  create() {
  const TC = themeContract;
  const CAT_MAX = 262144, LOCK_MAX = 65536, PKG_MAX = 8 * 1024 * 1024;
- const BOOT_MS = 8000, CONN_MS = 30000, TOTAL_MS = 60000, RETRY = [1000, 3000], HOPS = 3, PUSH_MS = 100, KEEP_MS = 60000, STAGE_AGE = 3600e3, UA = "zusage-theme/2";
+ const BOOT_MS = 8000, CONN_MS = 30000, TOTAL_MS = 60000, RETRY = [1000, 3000], HOPS = 3, PUSH_MS = 100, KEEP_MS = 60000, STAGE_AGE = 3600e3, UA = "zusage-theme/2", DRAIN_MS = 500;
  const HEX = /^[0-9a-f]{64}$/, ID = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/, TID = /^(?!builtin\.)[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/, VER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/, ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/, MET = /^[a-z][A-Za-z0-9]{0,31}$/, ASSET = /^([0-9a-f]{64})\.(br|gz)$/;
  const ops = new Map(), flights = new Map(), tTok = new Map(), loaded = new Map();
  const now = () => Date.now(), clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v))), fail = (error, x) => Object.assign({ ok: false, error }, x || {});
@@ -525,7 +525,35 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  for (const w of op.dw.splice(0)) w();
  setTimeout(() => { ops.delete(op.id); }, KEEP_MS);
  }
+ 
+
+
+
+
+ const drains = new Map();   
+ function drainStart(wc) {
+ if (!wc || typeof themeTakeRequests !== "function" || drains.has(wc)) return null;
+ const d = { timer: null, stopped: false };
+ const arm = () => { d.timer = null; if (!d.stopped) d.timer = opTimeout(tick, DRAIN_MS); };
+ const tick = () => {
+ d.timer = null;
+ if (d.stopped) return;
+ let taken;
+ try { taken = themeTakeRequests(wc); } catch (e) { taken = null; }
+ Promise.resolve(taken).then((list) => { for (const req of Array.isArray(list) ? list : []) void handleRequest(req, wc).catch(() => {}); arm(); }, arm);    
+ };
+ drains.set(wc, d);
+ arm();
+ return d;
+ }
+ function drainStop(wc, d) {
+ if (!d) return;
+ d.stopped = true;
+ if (d.timer !== null) clearTimeout(d.timer);
+ if (drains.get(wc) === d) drains.delete(wc);
+ }
  async function run(op) {
+ const drain = drainStart(op.wc);
  try {
  step(op);
  await resolve(op);
@@ -538,12 +566,13 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  op.stage = "verify";
  step(op);
  await verify(op);
- if (op.same) return finish(op, null); 
+ if (op.same) return finish(op, null, { same: true }); 
  live(op);
  op.stage = "install";
  step(op);
  install(op);
  live(op);
+ drainStop(op.wc, drain);
  op.stage = "trial";
  step(op);
  await trial(op);
@@ -559,7 +588,7 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  if (!e || !e.code) { try { LOG("theme operation failed:", String(e && e.stack || e).slice(0, 300)); } catch (e9) {} }
  if (code === "cancelled" || op.cx) { op.cx = true; finish(op, null); }
  else finish(op, code, e && e.detail);
- }
+ } finally { drainStop(op.wc, drain); }
  }
  function cancel(op) {
  if (op.finished || !op.canc) return false; 
@@ -710,7 +739,9 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  const doc = getDoc(), existing = doc.ok ? pickLock(doc.doc, req.themeId) : null;
  const theme = accepted.cat.themes.find((x) => plain(x) && x.id === req.themeId);
  if (!theme || !accepted.inst.has(req.themeId)) return existing ? { ok: true, current: existing.version } : fail(accepted.te.get(req.themeId) || "not_installed");
- return { ok: true, current: existing ? existing.version : null, latest: { version: theme.version, sequence: accepted.sequence } };
+ 
+
+ return { ok: true, current: existing ? existing.version : null, latest: existing && !newer(theme.version, existing.version) ? null : { version: theme.version, sequence: accepted.sequence } };
  }
  function prepare(req, wc) {
  if (req.protocol !== 1 || !tidOk(req.themeId) || ["apply", "update", "redownload"].indexOf(req.intent) < 0 || !isInt(req.expectedRevision) || req.expectedRevision < 0 || !tokensOk(req.tokens) || (req.lang !== undefined && req.lang !== "zh" && req.lang !== "en")) return invalid();
@@ -768,7 +799,11 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  "theme-check": (req) => check(req),
  "theme-prepare": (req, wc) => prepare(req, wc),
  "theme-cancel": (req, wc) => {
- const op = str(req.operationId) ? ops.get(req.operationId) : null;
+ let op = str(req.operationId) ? ops.get(req.operationId) : null;
+ 
+
+
+ if (!op && req.operationId === undefined && tidOk(req.themeId)) for (const o of ops.values()) if (!o.finished && o.themeId === req.themeId && o.wcId === (wc && wc.id)) { op = o; break; }
  if (!op || op.finished || op.wcId !== (wc && wc.id)) return fail("unknown_operation");
  return cancel(op) ? { ok: true } : fail("unknown_operation");
  },

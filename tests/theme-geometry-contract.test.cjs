@@ -408,3 +408,127 @@ test("Z10/Z13 split-view panes keep independent snow across a pane resize", () =
   assert.ok(Math.abs(sim.ledger().error) < 1e-5, "ledger conserved across split resize: " + sim.ledger().error);
   assert.ok(sim.snapshot().piles.every((p) => p.heights.every((h) => Number.isFinite(h) && h >= 0)));
 });
+
+/* ---------- 2026-12-19：宿主输入框卡片的角是 squircle（corner-shape），不是圆弧 ---------- */
+function loadPhysicsAndDisplay() {
+  const ctx = { console, Math, JSON, Object, Array, Number, String, Set, Map, Float64Array, Uint8Array, TypeError };
+  vm.createContext(ctx);
+  for (const f of ["10-snow-physics.js", "43-decor-layout.js", "39-snow-display.js"]) vm.runInContext(fs.readFileSync(path.join(PACK_DIR, f), "utf8"), ctx, { filename: f });
+  return ctx;
+}
+/* 角内下落量：u 是离切点的距离占半径的比例（0＝切点，1＝角的端点）；超椭圆 (1−u)^n + (1−v)^n = 1，n＝2 即圆弧 */
+const superDrop = (r, u, n) => r * (1 - Math.pow(1 - Math.pow(u, n), 1 / n));
+const plain = (v) => JSON.parse(JSON.stringify(v));
+
+test("corner-shape：squircle／superellipse(k)／bevel 记成超椭圆指数 n＝2^k，圆弧、凹角与认不出的一律 2，直角与超出上限的指数夹到 256；指数随 radii 归一化传递，圆弧仍是四键对象", () => {
+  const h = loadHost();
+  const exp = h.zuThemeCornerExp;
+  assert.equal(exp("squircle"), 4);
+  assert.equal(exp("superellipse(2)"), 4, "Chromium 把 squircle 的计算值序列化成 superellipse(2)（隔离实例实测指数 4）");
+  assert.equal(exp("superellipse(1)"), 2, "round 的计算值");
+  assert.ok(Math.abs(exp("superellipse(1.5)") - 2.8284271247461903) < 1e-9);
+  assert.equal(exp("bevel"), 1);
+  assert.equal(exp("square"), 256, "直角：底线贴着方角走，不按圆弧往里收");
+  assert.equal(exp("superellipse(infinity)"), 256, "square 的计算值形态");
+  assert.equal(exp("superellipse(9)"), 256, "超出上限的指数夹到 256（近似直角），不回落圆弧");
+  for (const v of ["round", "scoop", "notch", "superellipse(-1)", "superellipse(-infinity)", "lobster", "", undefined, null]) assert.equal(exp(v), 2, String(v));
+  const four = { borderTopLeftRadius: "32px", borderTopRightRadius: "32px", borderBottomRightRadius: "32px", borderBottomLeftRadius: "32px" };
+  assert.deepEqual(plain(h.zuThemeParseRadii(Object.assign({}, four, { cornerTopLeftShape: "superellipse(2)", cornerTopRightShape: "superellipse(2)", cornerBottomRightShape: "superellipse(1)", cornerBottomLeftShape: "superellipse(1)" }), 1152, 144)),
+    { tl: 32, tr: 32, br: 32, bl: 32, etl: 4, etr: 4 });
+  assert.deepEqual(plain(h.zuThemeParseRadii(four, 1152, 144)), { tl: 32, tr: 32, br: 32, bl: 32 }, "引擎没有 corner-shape（长属性缺席）：圆弧，不多出指数键");
+  assert.deepEqual(plain(h.zuThemeNormalizeRadii({ tl: 40, tr: 40, br: 0, bl: 0, etl: 4, etr: 2, ebr: 4, ebl: NaN }, 100, 20)), { tl: 20, tr: 20, br: 0, bl: 0, etl: 4 }, "指数只在半径 > 0 且不是 2 时随行");
+  assert.deepEqual(plain(h.zuThemeNormalizeRadii({ tl: 8, etl: 0.5 }, 0, 0)), { tl: 0, tr: 0, br: 0, bl: 0 });
+});
+
+test("squircle 角的轮廓线：同半径（32px）下比圆弧更贴角（宿主 [data-composer-layout] 在隔离实例上命中测试量出的形状）；圆弧不变", () => {
+  const h = loadHost();
+  const rect = { x: 100, y: 200, width: 1152, height: 144 };
+  const sq = h.zuThemeNormalizeRadii({ tl: 32, tr: 32, br: 32, bl: 32, etl: 4, etr: 4, ebr: 4, ebl: 4 }, rect.width, rect.height);
+  const circle = h.zuThemeNormalizeRadii({ tl: 32, tr: 32, br: 32, bl: 32 }, rect.width, rect.height);
+  const near = (a, b, what) => assert.ok(Math.abs(a - b) < 1e-6, what + "：" + a + " vs " + b);
+  for (const dx of [1, 4, 8, 12, 16, 24, 31]) {
+    const drop = superDrop(32, 1 - dx / 32, 4), arc = superDrop(32, 1 - dx / 32, 2);
+    near(h.zuThemeTopProfileY(100 + dx, rect, sq), 200 + drop, "左上 squircle dx=" + dx);
+    near(h.zuThemeTopProfileY(100 + rect.width - dx, rect, sq), 200 + drop, "右上 squircle dx=" + dx);
+    near(h.zuThemeBottomProfileY(100 + dx, rect, sq), 344 - drop, "左下 squircle dx=" + dx);
+    near(h.zuThemeTopProfileY(100 + dx, rect, circle), 200 + arc, "圆弧 dx=" + dx);
+    near(h.zuThemeBottomProfileY(100 + dx, rect, circle), 344 - arc, "圆弧（下）dx=" + dx);
+  }
+  assert.equal(h.zuThemeTopProfileY(132, rect, sq), 200);
+  assert.ok(h.zuThemeTopProfileY(108, rect, sq) - 200 < 3 && h.zuThemeTopProfileY(108, rect, circle) - 200 > 10, "离边 8px：squircle 落 2.9px，圆弧落 10.7px");
+  assert.equal(h.zuThemeTopProfileY(108, rect, { tl: 32, etl: 2 }), h.zuThemeTopProfileY(108, rect, circle), "指数明写 2 就是圆弧");
+  assert.equal(h.zuThemeTopProfileY(108, rect, null), 200, "不传 radii：直角");
+  /* 四个角的形状各不相同：指数键与角的配对不能接反（左右互换、上下互换都在这里红） */
+  const mix = h.zuThemeNormalizeRadii({ tl: 32, tr: 32, br: 32, bl: 32, etl: 4, ebr: 4 }, rect.width, rect.height);   // 左上、右下 squircle；右上、左下圆弧
+  for (const dx of [4, 8, 16]) {
+    const sq = superDrop(32, 1 - dx / 32, 4), arc = superDrop(32, 1 - dx / 32, 2);
+    near(h.zuThemeTopProfileY(100 + dx, rect, mix), 200 + sq, "左上 squircle dx=" + dx);
+    near(h.zuThemeTopProfileY(100 + rect.width - dx, rect, mix), 200 + arc, "右上圆弧 dx=" + dx);
+    near(h.zuThemeBottomProfileY(100 + dx, rect, mix), 344 - arc, "左下圆弧 dx=" + dx);
+    near(h.zuThemeBottomProfileY(100 + rect.width - dx, rect, mix), 344 - sq, "右下 squircle dx=" + dx);
+  }
+  /* 直角（square，指数 256）：离边 8px 处几乎不落，圆弧在同一处要落 10.7px */
+  assert.ok(h.zuThemeTopProfileY(108, rect, { tl: 32, etl: 256 }) - 200 < 0.01, "square 角不按圆弧内收");
+  assert.equal(h.zuThemeTopProfileY(132, rect, { tl: 32, etl: 256 }), 200, "square：切点仍在半径处");
+});
+
+test("雪面底线跟随 squircle 角：雪帽不再压进卡片可见边角（按圆弧建模时底线落在角内 3–11px，压出「圆角细尖角」；2026-12-19 隔离实例）", () => {
+  const ctx = loadPhysicsAndDisplay();
+  const x0 = 200, x1 = 1000, baseY = 660, R = 32;
+  const surface = { id: "c", epoch: 1, kind: "ledge", role: "composer", x0, x1, top: baseY - 64, baseY, legal: true,
+    radii: { tl: R, tr: R, br: 0, bl: 0, etl: 4 }, supportSpan: { left: x0 + 14, right: x1 - 14 } };   // 左角 squircle、右角圆弧：角与指数键的配对不能串
+  const pile = ctx.zuSnowCreatePiles([surface], 24)[0];
+  for (let i = 0; i < 400; i++) { pile.deposit(x0 + R + 6, 60); pile.relax(); }   // 雪丘贴着左角
+  const snap = pile.snapshot();
+  const centre = (edges, i) => (edges[i][0] + edges[i][1]) / 2;
+  assert.ok(snap.heights.some((v, i) => v > 0.02 && centre(snap.binEdges, i) < x0 + R), "前置：左角上有雪");
+  const edge = (x) => baseY + superDrop(R, Math.max(0, Math.min(1, 1 - (x - x0) / R)), 4);   // 卡片左上角的真实边
+  const arcR = (x) => baseY + superDrop(R, Math.max(0, Math.min(1, 1 - (x1 - x) / R)), 2);   // 右上角仍是圆弧
+  for (let i = 0; i < snap.binEdges.length; i++) {
+    const cx = centre(snap.binEdges, i);
+    if (cx < x0 + R) assert.ok(Math.abs(snap.baseProfile[i] - edge(cx)) < 1e-6, "列 " + i + " 的底线在 squircle 边上：" + snap.baseProfile[i] + " vs " + edge(cx));
+    if (cx > x1 - R) assert.ok(Math.abs(snap.baseProfile[i] - arcR(cx)) < 1e-6, "列 " + i + "（右角）的底线在圆弧上：" + snap.baseProfile[i] + " vs " + arcR(cx));
+  }
+  assert.deepEqual(plain(snap.radii), { tl: R, tr: R, br: 0, bl: 0, etl: 4 });
+  /* 显示轮廓（Canvas2D 与 GPU 共用）：角内采样点的底线不得落到卡片边角里侧超过 0.25px */
+  let deepest = -Infinity, at = null, covered = 0, chord = 0;
+  for (const seg of ctx.raxSnowBuildPileSegments(snap, 0, 1, 1200)) {
+    const pts = seg.points;
+    for (let k = 0; k < pts.length; k++) {
+      const p = pts[k];
+      if (p.x >= x0 + R) continue;
+      covered++;
+      if (p.base - edge(p.x) > deepest) { deepest = p.base - edge(p.x); at = p; }
+      if (k) {   // 节点之间是直线弦：高曲率处弦会落进卡片一点，量出来、钉住上限
+        const q = pts[k - 1];
+        if (q.x >= x0 + R || p.x >= x0 + R) continue;
+        chord = Math.max(chord, (p.base + q.base) / 2 - edge((p.x + q.x) / 2));
+      }
+    }
+  }
+  assert.ok(covered >= 8, "前置：显示轮廓覆盖到角内（" + covered + " 个采样点）");
+  assert.ok(deepest <= 0.25, "雪的底线压进卡片可见边角 " + deepest.toFixed(2) + "px @x=" + at.x.toFixed(1));
+  assert.ok(chord <= 0.25, "节点之间的弦最多压进 " + chord.toFixed(3) + "px（不足半个设备像素）");
+  /* 对照：宿主没写 corner-shape（或引擎不支持）时仍是圆弧，落点不变 */
+  const circ = ctx.zuSnowCreatePiles([Object.assign({}, surface, { id: "c2", radii: { tl: R, tr: R, br: 0, bl: 0 } })], 24)[0];
+  for (let i = 0; i < 400; i++) { circ.deposit(x0 + R + 6, 60); circ.relax(); }
+  const cs = circ.snapshot();
+  assert.deepEqual(plain(cs.radii), { tl: R, tr: R, br: 0, bl: 0 });
+  for (let i = 0; i < cs.binEdges.length; i++) {
+    const cx = centre(cs.binEdges, i);
+    if (cx < x0 + R) assert.ok(Math.abs(cs.baseProfile[i] - (baseY + superDrop(R, 1 - (cx - x0) / R, 2))) < 1e-6, "圆弧列 " + i);
+  }
+  /* 遮挡物下沿（输入框卡片压在地面雪面上）：底角的 squircle 同样生效 */
+  const ground = { id: "g", epoch: 1, kind: "floor", role: "ground", x0: 100, x1: 1100, top: 0, baseY: 664, legal: true,
+    occluders: [{ role: "composer", x: 200, y: 600, width: 800, height: 60, radii: { tl: 0, tr: 0, br: 32, bl: 32, ebl: 4 } }] };   // 左下 squircle、右下圆弧
+  const gs = ctx.zuSnowCreatePiles([ground], 24)[0].snapshot();
+  const gi = gs.binEdges.findIndex((e) => e[0] <= 204.5 && e[1] > 204.5);
+  const gap = 664 - (660 - superDrop(32, 1 - (centre(gs.binEdges, gi) - 200) / 32, 4));
+  assert.ok(Math.abs(gs.capProfile[gi] - Math.max(0, gap - 2.5)) < 1e-6, "遮挡物下沿按 squircle：" + gs.capProfile[gi]);
+  const gri = gs.binEdges.findIndex((e) => e[0] <= 995.5 && e[1] > 995.5), gapR = 664 - (660 - superDrop(32, 1 - (1000 - centre(gs.binEdges, gri)) / 32, 2));
+  assert.ok(Math.abs(gs.capProfile[gri] - Math.max(0, gapR - 2.5)) < 1e-6, "遮挡物右下沿仍是圆弧：" + gs.capProfile[gri]);
+  /* 越界的指数不随行（与 05-host 的区间一致）；drop 对越界的 u 夹取 */
+  const bad = ctx.zuSnowCreatePiles([Object.assign({}, surface, { id: "bad", radii: { tl: R, tr: R, br: 0, bl: 0, etl: 1e300, etr: 0.5 } })], 24)[0].snapshot();
+  assert.deepEqual(plain(bad.radii), { tl: R, tr: R, br: 0, bl: 0 });
+  for (const u of [-1, 0, 0.5, 1, 1.5]) assert.equal(ctx.zuSnowCornerDrop(32, u, 4), ctx.zuSnowCornerDrop(32, Math.max(0, Math.min(1, u)), 4), "u=" + u);
+});
