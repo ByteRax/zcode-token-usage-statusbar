@@ -6,6 +6,8 @@
 所以插件包里必须带一份 zusage.py 等文件的副本。改了根目录文件后跑一次：
 
   python3 sync_plugin.py
+  python3 sync_plugin.py --target workbuddy
+  python3 sync_plugin.py --target minimax [--check] [--install]
 
 副本与根文件不一致或 6 处分发清单存在漂移时退出码 1（CI 可用作漂移检查；加 --check 只查不改）。
 """
@@ -19,6 +21,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).parent.resolve()
+BUILD_TARGETS = ("zcode", "workbuddy", "minimax")
 PLUGIN_NAME = "zcode-token-usage-statusbar"
 PLUGIN_PREFIX = f"plugins/{PLUGIN_NAME}/"
 PLUGIN = ROOT / "plugins" / PLUGIN_NAME
@@ -297,6 +300,43 @@ def main(check_only=False, verify_manifests=False):
     return 0
 
 
+def build_target(target, *, check_only=False, verify_manifests=False, install=False):
+    if target not in BUILD_TARGETS:
+        raise ValueError(f"未知构建目标: {target}")
+    if install and target != "minimax":
+        raise ValueError("--install 仅适用于 --target minimax")
+    if verify_manifests and target != "zcode":
+        raise ValueError("--verify-manifests 仅适用于 --target zcode")
+    if target == "zcode":
+        return main(check_only=check_only, verify_manifests=verify_manifests)
+    if target == "workbuddy":
+        builder = _load_module("build_workbuddy", ROOT / "scripts/sync_workbuddy_plugin.py")
+        return builder.main(check_only=check_only)
+    builder = _load_module("build_minimax", ROOT / "scripts/build_minimax.py")
+    if install:
+        return builder.install(check_only=check_only)
+    return builder.build(check_only=check_only)
+
+
+def cli(argv):
+    import argparse
+
+    parser = argparse.ArgumentParser(allow_abbrev=False, description="同步指定宿主的独立插件包")
+    parser.add_argument("--target", choices=BUILD_TARGETS, default="zcode")
+    parser.add_argument("--check", action="store_true", help="只读校验选定的插件包")
+    parser.add_argument("--verify-manifests", action="store_true", help="只校验 ZCode 六处分发清单")
+    parser.add_argument("--install", action="store_true", help="安装已构建的 MiniMax 包，配合 --check 只读核验安装目录")
+    options, unknown = parser.parse_known_args(argv)
+    if unknown:
+        parser.error("未知参数: " + ", ".join(unknown))
+    try:
+        return build_target(options.target, check_only=options.check,
+                            verify_manifests=options.verify_manifests, install=options.install)
+    except (OSError, ValueError, RuntimeError) as error:
+        print(f"{options.target}: {error}", file=sys.stderr)
+        return 1
+
+
 if __name__ == "__main__":
     # 命令行输出钉 UTF-8（hooks/usage_mcp/token_rate 同款）：默认代码页下中文输出是 GBK 字节，
     # 按 UTF-8 解码管道输出的调用方（check_all、测试）读线程直接 UnicodeDecodeError，
@@ -304,13 +344,4 @@ if __name__ == "__main__":
     for _stream in (sys.stdout, sys.stderr):
         if hasattr(_stream, "reconfigure"):
             _stream.reconfigure(encoding="utf-8", errors="replace")
-    argv = sys.argv[1:]
-    unknown = [a for a in argv if a not in ("--check", "--verify-manifests")]
-    if unknown:
-        # 未知参数（含漏横线/多余位置参数）必须响：静默忽略会退化为写入同步
-        # （--verify-manifests 幽灵旗标事故的根因）。刻意不提供「跳过构建校验」之类的通道。
-        print("未知参数: " + ", ".join(unknown)
-              + "（支持：--check 只读检查、--verify-manifests 只校验 6 处分发清单；"
-                "与 --check 同传时仅校验清单）", file=sys.stderr)
-        sys.exit(2)
-    sys.exit(main(check_only="--check" in argv, verify_manifests="--verify-manifests" in argv))
+    sys.exit(cli(sys.argv[1:]))

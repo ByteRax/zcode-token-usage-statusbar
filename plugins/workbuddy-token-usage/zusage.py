@@ -4,6 +4,7 @@
 宿主（--host / 配置 host / ZUSAGE_HOST，见 §宿主适配）：
 - zcode（默认）= 本地用量库的 model_usage 逐请求表（路径经 resolve_db_path 镜像宿主 agent 会话库解析，兼容 dataBaseDir 迁移目录并仲裁陈旧候选）；
 - workbuddy = ~/.workbuddy/workbuddy.db 的 session_usage 会话级表（上下文用量 + credit）。
+- minimax（mcode，experimental）= 本地运行库的 local_runtime_token_usage 逐行记账。
 
 既可作 CLI（python zusage.py [now|today|days N|sessions [N]|models [days]|workspace 关键词|session id前缀|watch [sec]|host]），
 也可被 usage_mcp.py import 为查询库。
@@ -173,18 +174,25 @@ def load_config():
     return cfg
 
 
-# ---------- 宿主适配（host）：ZCode / WorkBuddy ----------
+try:
+    import minimax_usage as _minimax_usage
+except ImportError:
+    _minimax_usage = None
+
+
+# ---------- 宿主适配（host）：ZCode / WorkBuddy / MiniMax Code ----------
 # 本项目原生面向 ZCode：用量是 ~/.zcode/cli/db/db.sqlite 里 model_usage 的逐请求行
 # （input/output/思考/缓存/耗时齐备，可算速度、工具调用与预估费用）。
 # WorkBuddy 是另一套宿主：用量落在 ~/.workbuddy/workbuddy.db 的 session_usage 会话级表，
 # 只有「当前上下文已用 token + 每请求 credit 累计」，**没有**逐请求 token 分项与耗时。
 # 因此两个宿主的指标集合不同：由 HOST_CAPS 声明，快照/报表按能力降级，
 # 不把「取不到的 0」当真实值展示（速度、工具、费用在 workbuddy 上标为不可用）。
-HOST_ZCODE, HOST_WORKBUDDY = "zcode", "workbuddy"
-HOSTS = (HOST_ZCODE, HOST_WORKBUDDY)
+HOST_ZCODE, HOST_WORKBUDDY, HOST_MINIMAX = "zcode", "workbuddy", "minimax"
+HOSTS = (HOST_ZCODE, HOST_WORKBUDDY, HOST_MINIMAX)
 _HOST_ALIASES = {"zcode": HOST_ZCODE, "z-code": HOST_ZCODE, "workbuddy": HOST_WORKBUDDY,
-                 "work-buddy": HOST_WORKBUDDY, "wb": HOST_WORKBUDDY}
-_HOST_LABELS = {HOST_ZCODE: "ZCode", HOST_WORKBUDDY: "WorkBuddy"}
+                 "work-buddy": HOST_WORKBUDDY, "wb": HOST_WORKBUDDY,
+                 "minimax": HOST_MINIMAX, "mcode": HOST_MINIMAX}
+_HOST_LABELS = {HOST_ZCODE: "ZCode", HOST_WORKBUDDY: "WorkBuddy", HOST_MINIMAX: "MiniMax Code"}
 HOST_CAPS = {
     HOST_ZCODE: {"tokens": True, "tps": True, "tools": True, "cost": True,
                  "context": True, "credits": False, "transcript": True},
@@ -193,6 +201,8 @@ HOST_CAPS = {
     # 的运行时回退与 wb_usage.model_cost）。
     HOST_WORKBUDDY: {"tokens": True, "tps": True, "tools": True, "cost": True,
                      "context": True, "credits": True, "transcript": True},
+    HOST_MINIMAX: {"tokens": True, "tps": False, "tools": False, "cost": True,
+                   "context": False, "credits": False, "transcript": False},
 }
 _HOST_OVERRIDE = None   # 进程内最高优先（CLI --host；MCP 的 host 参数按次走 connect，不经这里）
 
@@ -277,8 +287,17 @@ def zcode_db_path(cfg=None):
     return Path(DB_PATH)
 
 
+def minimax_db_path(cfg=None):
+    if _minimax_usage is None:
+        raise RuntimeError("unsupported: minimax_usage module unavailable")
+    configured = _sub_cfg(_sub_cfg(_effective_host_cfg(cfg), "hosts"), HOST_MINIMAX).get("db_path")
+    return _minimax_usage.database_path(configured)
+
+
 def host_db_path(host=None, cfg=None):
     host = normalize_host(host) or resolve_host(cfg=cfg)
+    if host == HOST_MINIMAX:
+        return minimax_db_path(cfg)
     return workbuddy_db_path(cfg) if host == HOST_WORKBUDDY else zcode_db_path(cfg)
 
 
@@ -305,8 +324,10 @@ def resolve_host(override=None, cfg=None, follow_agent=None):
         return choice
     # 没有任何显式配置时跟随客户端：WorkBuddy 构建默认读 WorkBuddy 库
     # （ZCode 构建里 detect_agent 恒为 zcode，行为与以前完全一致）。
-    if follow_agent is not False and detect_agent() == AGENT_WORKBUDDY:
-        return HOST_WORKBUDDY
+    if follow_agent is not False:
+        agent = detect_agent()
+        if agent in (AGENT_WORKBUDDY, AGENT_MINIMAX):
+            return agent
     if str(eff.get("host") or "").strip().lower() == "auto":
         if zcode_db_path(cfg).exists():
             return HOST_ZCODE
@@ -325,7 +346,7 @@ def host_source(override=None, cfg=None, follow_agent=None):
     eff = _effective_host_cfg(cfg)
     if normalize_host(eff.get("host")):
         return "config"
-    if follow_agent is not False and detect_agent() == AGENT_WORKBUDDY:
+    if follow_agent is not False and detect_agent() in (AGENT_WORKBUDDY, AGENT_MINIMAX):
         return "agent"
     if str(eff.get("host") or "").strip().lower() == "auto":
         return "auto"
@@ -342,6 +363,8 @@ def host_caps(host=None):
     不承诺拿不到的指标。ZCode 侧全静态，与以前一致。"""
     key = normalize_host(host) or resolve_host()
     caps = dict(HOST_CAPS.get(key, HOST_CAPS[HOST_ZCODE]))
+    if key == HOST_MINIMAX and _minimax_usage is None:
+        caps.update(tokens=False, cost=False)
     if key == HOST_WORKBUDDY:
         if _wb_usage is None:
             caps.update(tokens=False, tps=False, tools=False, transcript=False)
@@ -438,9 +461,23 @@ def _workbuddy_reader_strict():
     return _open_ro_strict(workbuddy_db_path(), "select 1 from session_usage limit 1")
 
 
+def _minimax_reader(cfg=None):
+    path = minimax_db_path(cfg)
+    _minimax_usage.require_file(path)
+    budget = _STRICT_OPEN_BUSY_MS.get()
+    timeout = _minimax_usage.BUSY_MS
+    token = _STRICT_OPEN_BUSY_MS.set(timeout if budget is None else min(timeout, budget))
+    try:
+        con = _open_ro_strict(path, _minimax_usage.SCHEMA_PROBE)
+    finally:
+        _STRICT_OPEN_BUSY_MS.reset(token)
+    return _minimax_usage.prepare_reader(con)
+
+
 _BUILTIN_ADAPTERS = {
     HOST_ZCODE: {"reader": _zcode_reader, "strict_reader": _zcode_reader_strict},
     HOST_WORKBUDDY: {"reader": _workbuddy_reader, "strict_reader": _workbuddy_reader_strict},
+    HOST_MINIMAX: {"reader": _minimax_reader, "strict_reader": _minimax_reader},
 }
 _ADAPTERS = {host: dict(entry) for host, entry in _BUILTIN_ADAPTERS.items()}
 
@@ -460,12 +497,15 @@ def _adapter_open(host_id):
 # WorkBuddy 没有 asar 注入链，改走 CDP（客户端自带 --remote-debugging-port）。
 # 启动策略集中在这里，调用方（MCP/hook）只问「这个 agent 该干什么」。
 AGENT_ZCODE, AGENT_WORKBUDDY, AGENT_CLI = "zcode", "workbuddy", "cli"
-AGENTS = (AGENT_ZCODE, AGENT_WORKBUDDY)
+AGENT_MINIMAX = "minimax"
+AGENTS = (AGENT_ZCODE, AGENT_WORKBUDDY, AGENT_MINIMAX)
 AGENT_STRATEGY = {
     AGENT_ZCODE: {"overlay": "asar", "mcp": True, "commands": True,
                   "rate_line": True, "updater": True},
     AGENT_WORKBUDDY: {"overlay": "cdp", "mcp": True, "commands": True,
                       "rate_line": False, "updater": False},
+    AGENT_MINIMAX: {"overlay": None, "mcp": True, "commands": False,
+                    "rate_line": False, "updater": False},
     AGENT_CLI: {"overlay": None, "mcp": True, "commands": True,
                 "rate_line": False, "updater": False},
 }
@@ -490,11 +530,15 @@ def detect_agent(env=None):
         return AGENT_WORKBUDDY
     if str(env.get("ZCODE_PLUGIN_ROOT") or "").strip():
         return AGENT_ZCODE
+    if str(env.get("MINIMAX_PLUGIN_ROOT") or "").strip():
+        return AGENT_MINIMAX
     here = Path(__file__).parent
     if (here / ".codebuddy-plugin").is_dir():
         return AGENT_WORKBUDDY
     if (here / ".zcode-plugin").is_dir() or (here / ".claude-plugin").is_dir():
         return AGENT_ZCODE
+    if (here / ".minimax-plugin").is_dir():
+        return AGENT_MINIMAX
     return AGENT_ZCODE
 
 
@@ -517,6 +561,8 @@ def overlay_mode(agent=None, cfg=None):
     """生效的浮层模式：config.agents.<agent>.overlay（true/false/asar/cdp/off）覆盖策略表。
     false/off → None（不启动）；true → 策略表默认值。"""
     key = _agent_key(agent) or detect_agent()
+    if key == AGENT_MINIMAX:
+        return None
     raw = _sub_cfg(_sub_cfg(_effective_host_cfg(cfg), "agents"), key).get("overlay")
     default = AGENT_STRATEGY.get(key, AGENT_STRATEGY[AGENT_CLI])["overlay"]
     if isinstance(raw, bool):
@@ -740,6 +786,8 @@ def default_context(host_id=None):
     resolve_host（既有优先级，不写 _HOST_OVERRIDE）；agent 按 detect_agent。"""
     if host_id is None or str(host_id).strip() == "":
         host_id = resolve_host()
+    elif normalize_host(host_id) == HOST_MINIMAX:
+        host_id = HOST_MINIMAX
     return HostContext(data_host_id=str(host_id).strip(),
                        agent_id=_agent_key(detect_agent()))
 
@@ -756,6 +804,11 @@ def adapter_capabilities(host_id):
                 "reason": "not registered in adapter registry",
                 "observed_at_ms": observed, "health": "unknown",
                 "permission": "unknown"}
+    if key == HOST_MINIMAX:
+        available = _minimax_usage is not None
+        return {"host_id": key, "data_read": "experimental" if available else "unsupported",
+                "reason": "desktop reconciliation pending" if available else "minimax_usage module unavailable",
+                "observed_at_ms": observed, "health": "unknown", "permission": "unknown"}
     if key == HOST_WORKBUDDY:
         missing = []
         if _wb_usage is None:
@@ -901,6 +954,10 @@ class ReadSession:
             raise ValueError("query.limit must be 1..1000")
         if since is not None and until is not None and since >= until:
             raise ValueError("query window must satisfy since_ms < until_ms")
+        if self._context.data_host_id == HOST_MINIMAX:
+            params = {"since_ms": since, "until_ms": until, "limit": limit,
+                      "session_id": query.get("session_id"), "after": query.get("after")}
+            return {**_minimax_usage.read_page(self._con, **params), "query": params}
         if self._context.data_host_id == HOST_WORKBUDDY:
             sql = ("select session_id, used, size, updated_at from session_usage"
                    " where updated_at >= ? and updated_at < ? order by updated_at,"
@@ -1031,7 +1088,7 @@ def usage_v1_query(context, query=None):
         # covers 规则与 legacy 生产路径同源（_provider_first_token_cover_rules，
         # 严格连接上计算；可选伴随缺席/规则查询失败 → 空集=无 provider 覆盖）——
         # 思考/Claude 行窗口与 legacy 评分一致（S04 R1 MAJOR 修复）
-        if _query_first_token_cover_rules is not None:
+        if context.data_host_id != HOST_MINIMAX and _query_first_token_cover_rules is not None:
             try:
                 covers = _provider_first_token_cover_rules(session._con)
             except sqlite3.Error:
@@ -1112,6 +1169,35 @@ def usage_record_v1(row, host_id, observed_at_ms=None, covers=frozenset()):
     分项在正文 JSONL，S06 接线——绝不以会话聚合冒充请求分项）。"""
     observed = int(observed_at_ms) if observed_at_ms is not None \
         else int(time.time() * 1000)
+    if host_id in (HOST_MINIMAX, "mcode"):
+        host_id = HOST_MINIMAX
+        if _minimax_usage is None:
+            raise RuntimeError("unsupported: minimax_usage module unavailable")
+        if "source_input_tokens" not in row:
+            row = _minimax_usage.project_minimax_usage_row(row)
+        row_id = row.get("rowid", row.get("id"))
+        if type(row_id) is not int:
+            raise ValueError("MiniMax usage row requires an integer id")
+        source = "local_runtime_token_usage"
+        metrics = {}
+        for key, column in (("output_total", "output_tokens"), ("cache_read", "cache_read_tokens"),
+                            ("cache_write", "cache_write_tokens"), ("reasoning", "reasoning_tokens"),
+                            ("source_input_tokens", "source_input_tokens"), ("cost_usd", "cost_usd")):
+            value = row.get(column)
+            method = "input_tokens" if column == "source_input_tokens" else column
+            metrics[key] = (_v1_unavailable(source, observed) if value is None else
+                            _v1_metric(value, "reported", source, method, observed))
+        original, cached = row.get("source_input_tokens"), row.get("cache_read_tokens")
+        metrics["input_total"] = (_v1_unavailable(source, observed) if original is None or cached is None
+                                  else _v1_metric(original + cached, "derived", source,
+                                                  "input_tokens + cache_read_tokens", observed))
+        for key in ("ttft_ms", "generation_window_ms", "output_tps"):
+            metrics[key] = _v1_unavailable(source, observed)
+        return {"schema_version": USAGE_RECORD_VERSION,
+                "identity": {"record_key": f"{host_id}:{row_id}", "data_host_id": host_id,
+                             "session_id": row.get("session_id"), "turn_id": row.get("turn_id")},
+                "metrics": metrics,
+                "rate_sample": {"output_tokens": None, "window_ms": None, "eligible": False}}
     if host_id == HOST_WORKBUDDY and row.get("_grain") == "wb_request":
         # S06 I02：WB 逐请求粒度——token 分项来自正文 providerData.rawUsage（生产
         # JSONL 解析器 wb_usage.parse_transcript，reported）；窗口=响应−触发者
@@ -1376,7 +1462,7 @@ def _perf_scrub_message(message, context):
     """错误信息脱敏（冻结 §1：不含凭据与绝对路径，只报文件名）：把宿主库绝对路径
     替换为文件名，其余原样（sqlite3 的错误文案本身不带路径，这里兜一层）。"""
     try:
-        path = workbuddy_db_path() if context.data_host_id == HOST_WORKBUDDY else zcode_db_path()
+        path = host_db_path(context.data_host_id)
         text = str(path)
         if text and text in message:
             message = message.replace(text, Path(text).name)
@@ -1390,7 +1476,7 @@ def _perf_source_key(context):
     不含路径、账号、主机名明文；库缺席时退化为 "absent"（调用方随后会按
     NOT_INSTALLED 失败，不会拿它对外出数）。"""
     try:
-        path = workbuddy_db_path() if context.data_host_id == HOST_WORKBUDDY else zcode_db_path()
+        path = host_db_path(context.data_host_id)
         st = os.stat(path)
         ident = "%d:%d" % (st.st_dev, st.st_ino)
     except OSError:
@@ -1931,6 +2017,8 @@ def _perf_open(context):
 def _perf_caps(context):
     """perf caps（冻结 §1.1）：data_read 取 adapter_capabilities 的实际值，features
     现场探测；ops 列出本宿主支持的 op（P1 不做 WB 的请求级明细，WB 只有 caps）。"""
+    if context.data_host_id == HOST_MINIMAX:
+        raise PerfFailure("UNSUPPORTED", "MiniMax Code has no performance measurements")
     caps = adapter_capabilities(context.data_host_id)
     session = _perf_open(context)
     try:
@@ -2628,6 +2716,8 @@ def _perf_snapshot(context, session_id, tz_offset_min=0):
     近 30 天日桶＋今天小时桶，tz_offset_min 是渲染端本地时区偏移分钟）与轮级统计
     （req_eligible/weighted_tps/min_max/ttft_p50/models/preview，见 _perf_turn_block）。
     数值缺失一律显式 null。打开与扫线段与 recent 共用 _perf_snapshot_prologue。"""
+    if context.data_host_id == HOST_MINIMAX:
+        raise PerfFailure("UNSUPPORTED", "MiniMax Code has no performance measurements")
     if context.data_host_id == HOST_WORKBUDDY:
         # P1 不做 WB 的请求级明细（冻结 §1.1）：fail-closed 明确「不支持」，不冒充数据。
         raise PerfFailure("UNSUPPORTED", "workbuddy does not support perf snapshot yet")
@@ -2800,6 +2890,8 @@ def _perf_recent(context, session_id, tz_offset_min=0):
     perf overview 负责）。打开与扫线段、轮次段、计数与 snapshot 共用同一实现（一处口径）；
     完整 perf snapshot 原样保留（协议不变），供其它消费者与旧域回退。data.profile="recent"
     让渲染端能确认自己拿到的是轻量投影。"""
+    if context.data_host_id == HOST_MINIMAX:
+        raise PerfFailure("UNSUPPORTED", "MiniMax Code has no performance measurements")
     if context.data_host_id == HOST_WORKBUDDY:
         raise PerfFailure("UNSUPPORTED", "workbuddy does not support perf recent yet")
     p = _perf_snapshot_prologue(context, session_id)
@@ -5044,6 +5136,8 @@ def _perf_query(op, context, body):
     """P2 查询操作入口（P2 冻结 §1/§2/§8）：WB fail-closed（只有近似响应区间，不与解码
     TPS 混排）；连接一律 default_context + open_context 严格链（无普通连接回退）；缺
     必需列 UNSUPPORTED；游标错误经 PerfFailure 带 reason 回 INVALID_REQUEST。"""
+    if context.data_host_id == HOST_MINIMAX:
+        raise PerfFailure("UNSUPPORTED", "MiniMax Code has no performance measurements")
     if context.data_host_id == HOST_WORKBUDDY:
         raise PerfFailure("UNSUPPORTED",
                           "workbuddy only has approximate response intervals;"
@@ -5231,19 +5325,25 @@ def _usage_v1_cli(argv):
             want_summary = True
             i += 1
             continue
-        if arg == "--host" or arg == "--since-ms" or arg == "--until-ms" or arg == "--limit":
+        if arg in ("--host", "--since-ms", "--until-ms", "--limit", "--session-id", "--after"):
             if i + 1 >= len(argv):
                 return _usage_v1_fail("INVALID_REQUEST", f"missing value for {arg}")
             name, value = arg, argv[i + 1]
             i += 2
-        elif arg.startswith("--host=") or arg.startswith("--since-ms=") \
-                or arg.startswith("--until-ms=") or arg.startswith("--limit="):
+        elif arg.startswith(("--host=", "--since-ms=", "--until-ms=", "--limit=", "--session-id=", "--after=")):
             name, value = arg.split("=", 1)
             i += 1
         else:
             return _usage_v1_fail("INVALID_REQUEST", f"unknown argument: {arg}")
         if name == "--host":
             host_id = value
+        elif name == "--session-id":
+            query["session_id"] = value
+        elif name == "--after":
+            try:
+                query["after"] = [int(part) for part in value.split(",")]
+            except ValueError:
+                return _usage_v1_fail("INVALID_REQUEST", "--after expects ts,id")
         else:
             # CLI flag 是连字符形态（--since-ms），get_usage 消费下划线键（since_ms）：
             # 显式归一，不静默丢窗（R1 审查 BLOCKER 修复）。
@@ -5256,17 +5356,29 @@ def _usage_v1_cli(argv):
         context = default_context(host_id)
     except ValueError as exc:
         return _usage_v1_fail("UNSUPPORTED_HOST", str(exc))
+    if context.data_host_id == HOST_MINIMAX:
+        if _minimax_usage is None:
+            return _usage_v1_fail("UNSUPPORTED", "minimax_usage module unavailable")
+    elif "session_id" in query or "after" in query:
+        return _usage_v1_fail("INVALID_REQUEST", "--session-id and --after require minimax")
     try:
         result = usage_v1_query(context, query)
     except FileNotFoundError as exc:
+        if context.data_host_id == HOST_MINIMAX:
+            return _usage_v1_fail("NOT_INSTALLED", minimax_error(exc))
         return _usage_v1_fail("NOT_INSTALLED", str(exc))
-    except sqlite3.Error as exc:
+    except (OSError, sqlite3.Error, RuntimeError) as exc:
+        if context.data_host_id == HOST_MINIMAX:
+            code = minimax_error(exc)
+            return _usage_v1_fail(code.upper(), code)
         return _usage_v1_fail("SOURCE_UNAVAILABLE", str(exc))
     except ValueError as exc:
         return _usage_v1_fail("INVALID_REQUEST", str(exc))
     if want_summary:
         # U07 生产消费：真实 CLI 链尾部消费 v1 记录与公共聚合（specs §3.3）
         result["summary"] = usage_stats_summary(result["records"])
+        if context.data_host_id == HOST_MINIMAX:
+            result["summary"]["scope"] = "page"
     print(json.dumps(result, separators=(",", ":"), ensure_ascii=False))
     return 0
 
@@ -8932,10 +9044,38 @@ def model_usage(con, days=7):
 
 # ---------- 展示 ----------
 
+def minimax_error(exc):
+    return _minimax_usage.error_code(exc) if _minimax_usage is not None else "unsupported"
+
+
+def _minimax_render(con, scope, session_id=None):
+    if scope == "session" and not (session_id and session_id.strip()):
+        return L("[MiniMax Code] 不可用，需完整会话 ID（session:<id>）",
+                 "[MiniMax Code] unavailable, exact session ID required (session:<id>)")
+    if _minimax_usage is None:
+        return "[MiniMax Code] unsupported"
+    if scope not in ("session", "today"):
+        try:
+            data = _minimax_usage.history(con, scope, session_id)
+        except ValueError:
+            return "[MiniMax Code] unsupported scope or range"
+        return json.dumps(data, ensure_ascii=False, indent=2)
+    data = _minimax_usage.summary(con, scope, session_id)
+    label = (L("今日（本地全部会话）", "Today (all local sessions)") if scope == "today"
+             else L("指定会话", "Selected session"))
+    header = f"[MiniMax Code · experimental] {label}"
+    if not data["rows"]:
+        return header + L(" 无记账记录", " No usage records")
+    return header + "\n" + "  ".join(f"{name}={value if value is not None else '—'}"
+                                     for name, value in data.items())
+
+
 def render_current(con):
     """当前会话 = _scan_session_ids 最近活跃的会话（普通子代理会话也在候选内；
     工作流 actor 会话 sess_dwf-* 除外——run 进行中多个 actor 轮流活跃且标题是
     run 视角，成为「当前会话」属误报）。"""
+    if host_of(con) == HOST_MINIMAX:
+        return _minimax_render(con, "session")
     if host_of(con) == HOST_WORKBUDDY:
         return wb_render_current(con)
     rows = [r for r in _scan_session_ids(con) if not _is_sub_kind_workflow(r[0])]
@@ -8980,6 +9120,8 @@ def render_current(con):
 
 
 def render_days(con, days):
+    if host_of(con) == HOST_MINIMAX:
+        return _minimax_render(con, f"days:{days}")
     if host_of(con) == HOST_WORKBUDDY:
         return wb_render_days(con, days)
     lines = [L(f"■ 近 {days} 天每日用量 (合计=input+output)", f"■ Last {days} days (total=input+output)")]
@@ -8993,6 +9135,8 @@ def render_days(con, days):
 
 
 def render_sessions(con, limit=10):
+    if host_of(con) == HOST_MINIMAX:
+        return _minimax_render(con, f"sessions:{limit}")
     if host_of(con) == HOST_WORKBUDDY:
         return wb_render_sessions(con, limit)
     lines = [L(f"■ 最近 {limit} 个会话", f"■ Last {limit} sessions")]
@@ -9010,6 +9154,8 @@ def render_sessions(con, limit=10):
 
 
 def render_models(con, days=7):
+    if host_of(con) == HOST_MINIMAX:
+        return _minimax_render(con, f"models:{days}")
     if host_of(con) == HOST_WORKBUDDY:
         return wb_render_models(con, days)
     lines = [L(f"■ 近 {days} 天按模型", f"■ Last {days} days by model")]
@@ -9128,6 +9274,8 @@ def _match_workspaces(con, pattern):
 
 def render_workspace(con, pattern, top=15):
     """workspace:<目录关键词>：按工作区聚合主会话+子代理，含按会话与按模型两张明细。"""
+    if host_of(con) == HOST_MINIMAX:
+        return _minimax_render(con, f"workspace:{pattern}")
     if host_of(con) == HOST_WORKBUDDY:
         return wb_render_workspace(con, pattern, top)
     pattern = (pattern or "").strip()
@@ -10405,6 +10553,8 @@ def _scope_agent_usage_scope(con, kind, sids=None, base=None, all_agg=None,
 
 def render_session_detail(con, prefix):
     """session:<id前缀>：会话总量 + 按模型 + 子代理明细（任务名与状态条"子智能体目录"同源）。"""
+    if host_of(con) == HOST_MINIMAX:
+        return _minimax_render(con, "session", prefix)
     if host_of(con) == HOST_WORKBUDDY:
         return wb_render_session_detail(con, prefix)
     prefix = (prefix or "").strip()
@@ -13099,6 +13249,31 @@ def _quota_interrupted_safe(con):
         return None
 
 
+def minimax_snapshot(session_id, routes=None, serve_con=None):
+    result = {"host": HOST_MINIMAX, "caps": host_caps(HOST_MINIMAX),
+              "capability": adapter_capabilities(HOST_MINIMAX), "ok": False}
+    if _minimax_usage is None or routes or (isinstance(session_id, str) and "," in session_id):
+        return dict(result, error="unsupported")
+    if not isinstance(session_id, str) or not session_id.strip():
+        return dict(result, error="session_id_required")
+    con = serve_con if getattr(serve_con, "zusage_host", None) == HOST_MINIMAX else None
+    try:
+        if con is None:
+            con = connect(HOST_MINIMAX)
+        result.update(session_id=session_id, session=_minimax_usage.summary(con, "session", session_id),
+                      today=_minimax_usage.summary(con, "today"), today_scope="all_local_sessions",
+                      **_minimax_usage.summary(con, "models", session_id))
+        result["ok"] = True
+    except (OSError, sqlite3.Error, RuntimeError, ValueError) as exc:
+        result["error"] = minimax_error(exc)
+        if isinstance(exc, _minimax_usage.SchemaError):
+            result["missing"] = exc.info["missing"]
+    finally:
+        if con is not None and con is not serve_con:
+            con.close()
+    return result
+
+
 def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=False,
              include_all_projects=False, include_speed_days=False, include_worktree=False,
              include_compactions=False, include_peak=False, since=None,
@@ -13138,6 +13313,9 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
     owns_con = serve_con is None
     local_error = None
     cfg = load_config()
+    host = resolve_host(cfg=cfg)
+    if host == HOST_MINIMAX or getattr(serve_con, "zusage_host", None) == HOST_MINIMAX:
+        return minimax_snapshot(force_sid, routes, serve_con)
     # 价表配置要在宿主分流之前：WorkBuddy 分支会提前 return，放后面会让它的快照
     # 读不到 pricing-cache.json（汇率与运行时更新的牌价都落在这个文件里）。
     if _pricing is not None:
@@ -13145,7 +13323,7 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
             _pricing.configure(cfg)   # 定位 pricing-cache.json（config.json 同目录优先）
         except Exception:
             pass
-    if resolve_host(cfg=cfg) == HOST_WORKBUDDY:
+    if host == HOST_WORKBUDDY:
         # WorkBuddy：上下文来自 session_usage，逐请求指标来自会话正文（见 wb_snapshot）；
         # 结构见 host_caps —— 缺什么就声明不可用，不伪造 0 值
         return wb_snapshot(force_sid, cfg=cfg, serve_con=serve_con)
@@ -14202,7 +14380,20 @@ def describe_host(cfg=None):
     caps = host_caps(host)
     lines = [L(f"■ 宿主 {host_label(host)}（{host}；判定来源：{src_label}）",
                f"■ Host {host_label(host)} ({host}; source: {src_label})")]
-    for name in HOSTS:
+    if host == HOST_MINIMAX:
+        try:
+            con = _minimax_reader(cfg)
+            try:
+                count = con.execute("SELECT COUNT(*) FROM local_runtime_token_usage").fetchone()[0]
+                detail = L(f"{count} 条用量记录", f"{count} usage rows") if count else "empty"
+            finally:
+                con.close()
+        except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
+            detail = minimax_error(exc)
+            if _minimax_usage is not None and isinstance(exc, _minimax_usage.SchemaError):
+                detail += " " + ", ".join(exc.info["missing"])
+        lines.append(f"  minimax  {adapter_capabilities(host)['data_read']}  {detail}")
+    for name in (() if host == HOST_MINIMAX else (HOST_ZCODE, HOST_WORKBUDDY)):
         path = host_db_path(name, cfg)
         mark = L("← 当前", "← active") if name == host else ""
         if not path.exists():
@@ -14346,7 +14537,7 @@ def serve():
         pass
     # v202 价表/汇率 12h 定时同步（daemon 线程随本进程退出终止）；一次性 json 路径不启动。
     # 同步失败静默保留旧值，不拖垮快照链。
-    if _pricing is not None:
+    if _pricing is not None and resolve_host() != HOST_MINIMAX:
         try:
             _pricing.start_refresh(load_config())
         except Exception:
@@ -14397,6 +14588,15 @@ def serve():
                 sys.stdout.write('{"zusage_rc":%d}\n' % rc)   # 这条查询失败了：一次性命令此刻以这个码退出
             sys.stdout.write(out + "\n")
             sys.stdout.flush()
+            continue
+        if resolve_host() == HOST_MINIMAX:
+            _drop()
+            try:
+                force_sid, routes = _parse_query(line.strip())
+                result = minimax_snapshot(force_sid, routes)
+            except ValueError:
+                result = {"host": HOST_MINIMAX, "ok": False, "error": "invalid_request"}
+            print(json.dumps(result, separators=(",", ":")), flush=True)
             continue
         now = time.monotonic()
         fresh = False
@@ -14885,6 +15085,8 @@ def main(argv):
         if cmd == "serve":
             serve()
             return 0
+        if resolve_host() == HOST_MINIMAX and cmd not in ("usage-v1", "perf", "today", "session", "now", "days", "sessions", "models", "workspace"):
+            return _usage_v1_fail("UNSUPPORTED", "unsupported for MiniMax Code")
         if cmd == "export":
             return export_cli(argv[1:])
         elif cmd == "tool-usage":
@@ -14991,7 +15193,12 @@ def main(argv):
                 time.sleep(sec)
         else:
             print(__doc__)
-    except (sqlite3.DatabaseError, RuntimeError) as e:
+    except (sqlite3.DatabaseError, RuntimeError, OSError, ValueError) as e:
+        if resolve_host() == HOST_MINIMAX:
+            print("[MiniMax Code] " + minimax_error(e))
+            return 1
+        if isinstance(e, (OSError, ValueError)):
+            raise
         # RuntimeError：注册表 fail-closed（生产不可达）与 DatabaseError 同走可行动
         # 提示而非裸栈（S04 收口 S02 R3 前瞻加固）。列/表变更不在 connect 的表存在性
         # 探测内（那会破坏按需裁剪的测试夹具库），在入口统一转换成可行动提示，
@@ -16361,6 +16568,8 @@ def insights_json(con, days=7):
 
 
 def render_today(con):
+    if host_of(con) == HOST_MINIMAX:
+        return _minimax_render(con, "today")
     if host_of(con) == HOST_WORKBUDDY:
         return wb_render_today(con)
     today = range_usage(con, _epoch_ms(_day_start()), _epoch_ms(_day_start() + timedelta(days=1)))

@@ -1,4 +1,6 @@
-# 宿主适配：ZCode 与 WorkBuddy
+# 宿主适配：ZCode、WorkBuddy 与 MiniMax Code
+
+三个目标共用 `python -B sync_plugin.py --target zcode|workbuddy|minimax` 入口，每次选择一个。MiniMax Code 使用原生扩展 SDK，见 [构建与安装](minimax-code.md) 和 [功能对照](minimax-coverage.md)。以下为 ZCode 和 WorkBuddy 的原有运行链。
 
 本项目最初只读 ZCode 的用量库。v241 起把「数据源」抽象成**宿主（host）**，
 `zusage.py` / `usage_mcp.py` / JSON 快照 / 主桥查询泵共用同一套出口，
