@@ -60872,7 +60872,7 @@ function zuRcTopMenuKey(e) {
 
 
 
- var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.2.3", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.3", "snowtale.schema@1.0.0"], bytes: { raw: 1505073, compressed: 327905 } } ];
+ var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.2.4", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.4", "snowtale.schema@1.0.0"], bytes: { raw: 1529365, compressed: 332901 } } ];
 
 
 
@@ -61058,6 +61058,15 @@ function zuThemeExternalState(doc, win) { try { if (typeof doc.getElementById !=
 
 
 
+ 
+
+
+ function zuThemeControlBusy(control) {
+   if (!control || typeof control !== "object") return true;
+    
+   var quiet = control.phase === "draft" || control.phase === "completedSuccess" || control.phase === "completedInterrupted" || control.phase === "error";
+   return !quiet || (Array.isArray(control.activeWorks) && control.activeWorks.length > 0);
+ }
  function zuThemeWorkActive(panes) { if (!Array.isArray(panes) || !panes.length) return true; try { return panes.some((pane) => !pane || typeof pane.themeBusy !== "function" || pane.themeBusy() !== false); } catch (error) { return true; } } function zuThemeHexId(v) { return typeof v === "string" && /^[0-9a-f]{32}$/.test(v); }   function zuThemeCreateSession(opts) { var client = opts.client, doc = opts.document, win = opts.window, generation = opts.generation; var on = typeof win.setTimeout === "function" ? function (fn, ms) { return win.setTimeout(fn, ms); } : opts.setTimeout || null; var off = typeof win.clearTimeout === "function" ? function (id) { win.clearTimeout(id); } : opts.clearTimeout || null; var dead = false, map = new Map(), liveId = null, lease = null, slotRetry = null, slotTries = 0; var lastFault = null, done = new Set(), edit = null, watcher = null, drops = { badEnvelope: 0, unknownType: 0, badPayload: 0, postFailed: 0 }; var panelOpen = false, slotEl = null, envBusy = false, envTimer = null, unsubs = [], lastStats = null; function current() { if (dead) return false; try { if (typeof MY_GEN === "number" && generation !== MY_GEN) return false; if (typeof stale === "function" && stale()) return false; if (typeof mobileMode !== "undefined" && mobileMode) return false; } catch (e) { return false; } return true; } var copy = zuThemeClone, isObj = zuThemePlainObject; function settingsFor(id, snap) { var v = snap && snap.settings ? snap.settings[id] : null; return copy(isObj(v) ? v : {}); } function runtimeFor(snap) { return copy(snap && isObj(snap.runtime) ? snap.runtime : { quality: "adaptive" }); } function envState() { return { busy: envBusy, mobile: typeof mobileMode !== "undefined" && mobileMode === true, panelOpen: panelOpen }; } function post(r, type, payload) { if (dead || !r) return; try { win.postMessage(Object.assign({ __raxTheme: r.nonce, dir: "host", instance: r.id, type: type }, payload || {}), "*"); } catch (e) { drops.postFailed++; } }  
 
 
@@ -65081,7 +65090,7 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v822";   // v821 old → v822 new（主题面板：可更新标记按版本号比较、目录过期／回放文案、在途操作及时取消与重开面板即显；主题目录行同步 snowtale 1.2.3 版本与字节；v821 已随上一合并占用）
+    var VERSION = "v823";   // v822 old → v823 new（SnowFX v2.1 R2：忙闲判定改看宿主会话快照的阶段与在途工作——没有实时统计的窗口、草稿页不再恒忙；场景包的修复都在按需下载的 snowtale 1.2.4 里，常驻体积不变；主题目录行同步 1.2.4 版本与字节；v821／v822 已随前两次合并占用）
     
 
 
@@ -74449,7 +74458,12 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
       stats = synthesizeBackgroundStats(stats);   
       try { pc4BridgeFeed(stats); } catch (ePc4f) { }   
       if (typeof zuThemePaneBusy !== "undefined") {
-        var nextThemeBusy = stats ? !stats.complete && stats.state !== "failed" && stats.phase !== "error" : ph0 !== "idle" && ph0 !== "draft";
+        
+
+
+        var themeControl = snap0 && h && snap0.sessionId === h.sid ? snap0.control : null;
+        if (!themeControl && !h && (instSid || pickedSid) === "draft") themeControl = { phase: "draft" };
+        var nextThemeBusy = stats ? !stats.complete && stats.state !== "failed" && stats.phase !== "error" : zuThemeControlBusy(themeControl);
         if (zuThemePaneBusy !== nextThemeBusy) {
           zuThemePaneBusy = nextThemeBusy;
           if (typeof zuThemeSession !== "undefined" && zuThemeSession) {

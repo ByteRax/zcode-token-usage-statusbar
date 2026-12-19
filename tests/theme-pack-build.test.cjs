@@ -48,7 +48,7 @@ test('装载器拼装的包工厂在空沙箱加载后导出面恰为 pkg（规�
   assert.deepEqual(Object.keys(exports), ['pkg']);
   assert.equal(exports.pkg.hostApi, 1);
   assert.equal(exports.pkg.id, 'snowtale');
-  assert.equal(exports.pkg.version, '1.2.3');
+  assert.equal(exports.pkg.version, '1.2.4');
   assert.equal(JSON.stringify(exports.pkg.meta.capabilities), JSON.stringify({ required: ['dom', 'canvas2d'], optional: ['audio'] }));
   assert.equal(JSON.stringify(exports.pkg.meta.channels), JSON.stringify(['foreground', 'interaction']));
   assert.equal(exports.pkg.meta.settingsKey, 'snowtale');
@@ -67,7 +67,7 @@ test('工厂只取清单声明的三个依赖；pixi 桩缺任一 11 名即装�
   const sandbox1 = { __raxExports: exports1 };
   const vm = require('node:vm');
   vm.createContext(sandbox1);
-  const factory = vm.runInContext('(' + pack.buildPackFactorySource() + ')', sandbox1, { filename: 'snowtale@1.2.3' });
+  const factory = vm.runInContext('(' + pack.buildPackFactorySource() + ')', sandbox1, { filename: 'snowtale@1.2.4' });
   factory(requireSpy, exports1);
   assert.equal(JSON.stringify([...required].sort()), JSON.stringify(['fx@1.1.0', 'pixi@8.23.0', 'snowtale.schema@1.0.0']), '依赖取用恰为清单闭包');
   /* Pixi 11 名是导出面契约：加载器桩按这 11 名供给，缺名在渲染器创建处显式失败（bridge 判 null）。 */
@@ -79,7 +79,7 @@ test('工厂只取清单声明的三个依赖；pixi 桩缺任一 11 名即装�
 
 test('boot 校验拒绝坏参数（nonce/主题/语言/tokens/lockDigest）', () => {
   const { exports } = pack.loadPack({ pixi: makePixiStub(), fx: makeFxStub().stub });
-  const good = { instance: 'a'.repeat(32), nonce: 'b'.repeat(32), themeId: 'snowtale', version: '1.2.3', lockDigest: 'c'.repeat(64), lang: 'zh', tokens: pack.PACK_TOKENS, post: () => {} };
+  const good = { instance: 'a'.repeat(32), nonce: 'b'.repeat(32), themeId: 'snowtale', version: '1.2.4', lockDigest: 'c'.repeat(64), lang: 'zh', tokens: pack.PACK_TOKENS, post: () => {} };
   assert.equal(typeof exports.pkg.activate(good).handle, 'function');
   for (const mutate of [
     b => { b.instance = 'zz'; },
@@ -164,7 +164,7 @@ test('装载序与源码布局符合规格 §3.4（共享探测前置＋文件�
     assert.ok(names.includes(expected), expected + ' in pack layout');
   }
   const source = pack.buildPackFactorySource();
-  assert.ok(source.startsWith('/* raxbox-theme-pkg snowtale@1.2.3 */'), '包文件头标识');
+  assert.ok(source.startsWith('/* raxbox-theme-pkg snowtale@1.2.4 */'), '包文件头标识');
   assert.ok(source.indexOf('(function (__raxRequire, __raxExports) {') > 0, '工厂签名');
   assert.equal(pack.fragmentSource('gate'), pack.gateSource(), "name='gate' 即 05a-host-gate.js");
   assert.equal(source.split(pack.gateSource()).length, 2, '网关只装载一次（包内分片，不再另行前置）');
@@ -180,4 +180,24 @@ test('装载序与源码布局符合规格 §3.4（共享探测前置＋文件�
   for (const banned of ['window.__zusage', 'window.zcode', 'window.RaxPixi', 'window.RaxThemeEngine', 'win.__zusage', 'win.zcode', 'win.RaxPixi', 'win.RaxThemeEngine']) {
     assert.equal(body.includes(banned), false, banned + ' must not be read by the pack');
   }
+});
+
+test('夹具主题 fixture.rain 的版本从真实依赖表生成：fx 换版本时不落后，表外版本点名报错', () => {
+  const fx = require('./helpers/theme-fixtures.cjs');
+  const real = pack.packVersions().versions;
+  /* 真包用例：夹具表里的 fx 版本就是真包 require 的那个 fx，rain 版本就是依赖表里的版本 */
+  assert.equal(fx.RAIN_TABLE.fx, real.fx, '依赖表的 fixture.rain 跟着真包的 fx 走');
+  assert.equal(fx.rainVersionFor(real.fx), fx.RAIN_TABLE.version);
+  const catalog = fx.createCatalogFixture().buildCatalog({ sequence: 8, versions: { fx: real.fx, snowtale: real.snowtale } });
+  const doc = JSON.parse(catalog.bytes.toString('utf8'));
+  const rain = doc.packages.find((p) => p.id === 'fixture.rain');
+  assert.deepEqual([rain.version, rain.deps], [fx.RAIN_TABLE.version, ['pixi@8.23.0', 'fx@' + real.fx]]);
+  assert.ok(doc.themes.some((t) => t.id === 'fixture.rain' && t.entry === 'fixture.rain@' + fx.RAIN_TABLE.version));
+  /* 非默认版本回归一：主线已发布的 fx 1.0.1 基线 → rain 1.0.0 */
+  assert.equal(fx.rainVersionFor('1.0.1'), '1.0.0');
+  const legacy = fx.createCatalogFixture().buildCatalog({ sequence: 8 });
+  assert.equal(JSON.parse(legacy.bytes.toString('utf8')).themes.find((t) => t.id === 'fixture.rain').entry, 'fixture.rain@1.0.0');
+  /* 非默认版本回归二：表外 fx 版本不再悄悄落到旧映射，而是点名报错 */
+  assert.throws(() => fx.rainVersionFor('9.9.9'), /fixture\.rain has no table row for fx@9\.9\.9/);
+  assert.throws(() => fx.createCatalogFixture().buildCatalog({ sequence: 8, versions: { fx: '9.9.9' } }), /no table row/);
 });

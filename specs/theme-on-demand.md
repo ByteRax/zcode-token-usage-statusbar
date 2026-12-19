@@ -66,23 +66,24 @@ __raxExports.X = X;
 |---|---|---|---|---|
 | `pixi` | `8.23.0` | 无 | `src/theme-engine/vendor/pixi.js/8.23.0/rax-pixi.iife.js` 原样（顶部加 MIT 许可注释）＋ 11 名导出 | `Application, Container, Sprite, Graphics, Texture, CanvasSource, Shader, RendererType, Rectangle, Mesh, Geometry` |
 | `fx` | `1.1.0` | `pixi@8.23.0` | `src/theme-engine/` 下 runtime／motion／integration／renderers／shaders 及 FX 入口 | `raxCreateThemeFxRuntime`、`raxCreateShaderLayer`、`raxCreateSurfaceRegistry`、`raxCreateInstancedQuadBatch` |
-| `snowtale` | `1.2.3` | `pixi@8.23.0`、`fx@1.1.0`、`snowtale.schema@1.0.0` | 雪场景引擎源＋原 overlay 雪专属分片＋场景宿主／设置界面／入口 | `pkg`（见 3.3） |
+| `snowtale` | `1.2.4` | `pixi@8.23.0`、`fx@1.1.0`、`snowtale.schema@1.0.0` | 雪场景引擎源＋原 overlay 雪专属分片＋场景宿主／设置界面／入口 | `pkg`（见 3.3） |
 | `snowtale.schema` | `1.0.0` | 无 | 由 `src/theme-pack/snowtale/01-config.js` 的 `zuSnowSettingsSpec()` 生成的纯数据 | `schema`（见 7.3） |
-| `fixture.rain`（仅测试） | `1.0.1` | `pixi@8.23.0`、`fx@1.1.0` | 夹具主题，用于共享依赖与并发用例 | `pkg` |
+| `fixture.rain`（仅测试） | `1.0.1` | `pixi@8.23.0`、`fx@1.1.0` | 夹具主题，用于共享依赖与并发用例；测试夹具的版本从本表（`scripts/theme_pkg.py` 的 PACKAGES）读取，不另存映射（`tests/helpers/theme-fixtures.cjs` `rainVersionFor`） | `pkg` |
 
-主题 `snowtale`：`entry = "snowtale@1.2.0"`，`packages`＝其传递闭包。
+主题 `snowtale`：`entry = "snowtale@1.2.4"`，`packages`＝其传递闭包。
 
 版本沿革：主线已发布 `fx` 1.0.1 与 `snowtale` 1.0.1（PR #989，2026-12-18，生产目录序号 3）；`fx` 1.0.1→1.1.0 与
 `snowtale` 1.0.1→1.2.0 是 SnowFX v2（`specs/snowtale-scene-v2.md` §9）的组合更新——场景包的新能力依赖 FX 的新导出，
 所以依赖锁同时前移（自 1.0.0 起装的用户同样只补 fx 与 snowtale 两个对象）；同版本不同内容一律判 `version_conflict`，
-内容变了必须升版本。首批只有一个可下载主题。
+内容变了必须升版本。1.2.1（全局规则：动画忽略系统「减少动态效果」）、1.2.2（宿主重读风暴回压）、1.2.3（输入框卡片角的形状跟
+`corner-shape` 走）与 1.2.4（SnowFX v2.1 R2，`specs/snowtale-scene-v2.md` §10；与前三批合流后一起发布）都只改场景包，依赖锁不动。首批只有一个可下载主题。
 
 ### 3.3 主题入口导出面
 
 ```js
 __raxExports.pkg = {
   hostApi: 1,                       // 与 Core 的桥协议主版本
-  id: "snowtale", version: "1.2.0",
+  id: "snowtale", version: "1.2.4",
   meta: {
     capabilities: { required: ["dom", "canvas2d"], optional: ["audio"] },
     channels: ["foreground", "interaction"],
@@ -120,8 +121,8 @@ SnowTale 包的源码序列＝`src/overlay/05-theme-external.js`（与 Core 共�
 ```json
 { "schema": 1, "channel": "stable", "sequence": 7,
   "issuedAt": "2026-12-17T00:00:00Z", "expiresAt": "2027-01-16T00:00:00Z",
-  "themes": [ { "id": "snowtale", "version": "1.2.0", "hostApi": 1, "entry": "snowtale@1.2.0",
-                "packages": ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.0", "snowtale.schema@1.0.0"],
+  "themes": [ { "id": "snowtale", "version": "1.2.4", "hostApi": 1, "entry": "snowtale@1.2.4",
+                "packages": ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.4", "snowtale.schema@1.0.0"],
                 "name": { "zh": "...", "en": "..." }, "rawBytes": 0, "compressedBytes": 0 } ],
   "packages": [ { "id": "pixi", "version": "8.23.0", "hostApi": 1, "deps": [],
                   "format": "iife-factory", "compression": "br", "assetName": "<rawSha256>.br",
@@ -351,7 +352,7 @@ resolve → download → verify → install → trial → commit → done
 var ZU_THEME_CATALOG = [
   { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" },
     blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" },
-    hostApi: 1, version: "1.2.0", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.0", "snowtale.schema@1.0.0"],
+    hostApi: 1, version: "1.2.4", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.4", "snowtale.schema@1.0.0"],
     bytes: { raw: 0, compressed: 0 } } ];
 ```
 
@@ -391,7 +392,7 @@ requested(doc) ──► loading ──► ready ──► suspended ──► r
 | `trial` 推送 | 建隐藏试用图层与实例，`mount{mode:"trial"}`；首帧→`theme-ready{operationId, token}`（试用首帧不揭示图层）；`progress` 终态 `failed`／`cancelled` 立即销毁对应试用实例 |
 | `progress` 终态 `done` | 等快照到达：快照的锁摘要等于试用锁才转正——发 `promote{}` 给包、揭开展示、旧实例销毁；快照没有切到该锁则销毁未转正的试用实例 |
 | `fault` | 销毁实例、显示默认、记 `lastFault`（`status = failed`）；面板在该主题卡片给「回滚」（有上一个锁）或「回到默认」 |
-| 负载变化 | `zuThemeSession.workChanged()` → 向实例发 `env { busy }`（去抖 150 ms） |
+| 负载变化 | `zuThemeSession.workChanged()` → 向实例发 `env { busy }`（去抖 150 ms）。`busy`＝任一 pane 在途：有实时统计看 `!complete`（失败／出错不算）；没有则看宿主会话快照的 `control`（`zuThemeControlBusy`）——`prewarming`／`running` 或 `activeWorks` 非空算在途，草稿与三种已结束算闲，拿不到 `control` 或不认识的阶段按忙；草稿会话（`data-session-id="draft"`、没有 store）按 draft 算闲（勘误 2026-12-19 #34） |
 | 宠物占用前景槽位 | `suspend`；归还后 `resume` |
 | `zuThemeStop`／清理 | `dispose` 全部实例、移除图层（同上，先打释放标记）、解绑监听 |
 
@@ -433,6 +434,8 @@ requested(doc) ──► loading ──► ready ──► suspended ──► r
 勘误 2026-12-17 #32（失焦窗口里的试运行，P6 隔离实例实测）：插件请求队列由内核按窗口状态轮询（规则 28：聚焦 1 s 一拍、失焦但可见 5 s 一拍、每拍 8 条），而「等 `theme-ready`，超时 8 s」是从推送 `trial` 起算的端到端时间。设置面板一打开就入队十几个别的域的请求，`theme-ready` 排在后面：一个 5 s 拍取不完就得再等 5 s，8 s 启动超时先到 → 面板误报「场景初始化失败」，迟到的回执再被回 `unknown_operation`。聚焦窗口（1 s 一拍）碰不到，所以此前真机序列时好时坏。修法在内核冷层（请求通道的节拍归内核管，域文件零改动）：`trial` 事件推出后，该窗口每 500 ms 只取走 `theme-` 前缀的请求，经原路 `domainInvoke("theme", "handleRequest")` 进域；该操作的终态进度一到即停，至多 24 拍（12 s，盖过 8 s）；窗口销毁、离开本地主页也停；同一窗口再次试运行以新的一次为准。**取走即必须分发**——请求已从队列摘除，常规轮询不会再见到它，取件在途时操作收尾也照常进域（迟到的 `theme-ready` 由域按一次性令牌回 `unknown_operation`）。该修复在冷文件 `inject-main.cjs`：需完全重启才生效，只热换域文件不生效（行为回到只等常规通道）。下载阶段的 `theme-cancel` 仍走常规通道（失焦时最多晚 5 s 受理），不在本次范围。
 
 勘误 2026-12-17 #33（快速切换下的空壳图层，P6 隔离实例 100 次切换实测）：图层元素的所有权在 Core，但包的宿主监看里保留着一道 Theme Engine 2.0 时期的「重挂」——读数正常、图层不在文档里、实例未关闭，就把图层挂回宿主表面的父节点。监看沿祖先链观察到 `body`，所以 Core 销毁会话时的 `layer.remove()` 本身就是一次结构变更；而 `dispose` 是 `postMessage` 异步到包的，这一拍读数可能先于 `dispose` 到达：旧逻辑把已销毁实例的图层挂回去，随后包被销毁、清空子节点，留下一个空壳图层（窗口聚焦、每秒一次切换时约 75 次中一次；5 s 节拍下几乎撞不上）。旧引擎同一段重挂带一道 `registry.resolve(config.activeThemeId)` 的门，拆包时丢了。约定：**Core 摘除图层前先打 `data-zu-theme-released`**（`destroy()` 里 `dispose` 投递之后、`remove()` 之前）；包见到标记一律不重挂。宿主自己摘掉图层（实例仍在）时没有标记，照旧挂回。
+
+勘误 2026-12-19 #34（忙闲判定里的阶段名；SnowFX v2.1 R2 验收期在隔离实例上发现）：pane 侧没有实时统计可看时，原判定是 `control.phase !== "idle" && control.phase !== "draft"`，而宿主的 `sessionPhaseSchema`（zcode-protocol-v4 snapshot.ts）只有 `draft`／`prewarming`／`running`／`completedSuccess`／`completedInterrupted`／`error`，从来没有 `idle`。于是已结束的会话只要拿不到可看的统计——重启后、切会话后（`bridge.turnId` 为空）、末轮 `turnHeader` 滑出尾窗——就一直按「忙」发 `env { busy: true }`，场景粒子预算 ÷3、不出自动雪橇与流星（隔离实例实测：同一设置 density 385 下非忙 385 片、忙 128 片；一个进程里连续三个多小时是忙态，切会话后才恢复）。隔离实例上的只读探针（断点停在 `updateLive` 的调用帧上求值一次，`results/busyprobe-*.json`）给出两种现场：① 新建任务的草稿视图——`instSid` 为 `draft`、没有可绑定的 store、`handle` 为空，「没绑定会话」被当成「不知道」按忙（修复前的行为；修复后草稿会话是唯一的例外，见下）；② 切到一个已结束的会话后，末轮 `turnHeader` 还在尾窗里、实时统计是完成态，判闲。已结束但末轮滑出尾窗的会话由端到端回归用例钉住（真机上没有造出这样的会话）。改为 `zuThemeControlBusy(control)`（05-theme-session）：草稿与三种已结束且 `activeWorks` 为空算闲，其余（`prewarming`／`running`、`activeWorks` 非空、不认识的阶段）算忙；拿不到 `control` 仍按忙，唯一的例外是草稿会话（`data-session-id="draft"` 且没有 `handle`）按宿主的 draft 阶段算闲。回归：`tests/overlay-bridge.test.cjs`「theme busy follows the host control phase」（经 `updateLive` 的端到端路径；未修时在「已结束的会话是闲」处红）、「theme busy: a draft conversation … is idle instead of "unknown"」（草稿视图；未修时红）与 `tests/overlay-theme-session.test.cjs` 的 `zuThemeControlBusy` 真值表。两条边界是刻意的：①后台 bash／workflow（`backgroundWorks` 里 `status` 为 `running` 的）不计入忙——它们不改时间线、不占场景的重读预算；后台子代理由实时统计分支（`synthesizeBackgroundStats`）判忙。②有可看的统计时统计优先（末轮 `turnHeader` 还在尾窗内时，即便 `activeWorks` 非空也按那一轮的完成态算），这是既有优先级，未改。`running` 在 `updateLive` 的现实路径上先被「思考中」合成分支接走。关闭「生成速度」开关（`state.rateLine`）的窗口不绑定会话，除草稿外仍恒为忙——这一点未改。
 
 `stats.delta`：1–16 个 `/^[a-z][A-Za-z0-9]{0,31}$/` 指标到非负安全整数的映射。
 

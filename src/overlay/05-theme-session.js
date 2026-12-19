@@ -1,6 +1,15 @@
 /* 05-theme-session.js —— 渲染端主题会话（§9.1–§9.3）。隔离世界桥（信封全等校验，未知类型
  * 丢弃并计数）、会话状态机（loading→ready→suspended；failed/degraded）、试用转正、统计准入
  * （只收活动实例）、负载/槽位让位与诊断。宿主几何不在 Core：网关内联进包，包自管重读。 */
+ /* 没有实时统计可看时，按宿主会话快照的 control 判「在途」：prewarming／running、或 activeWorks 非空是在途；草稿与三种已结束
+  * （completedSuccess／completedInterrupted／error——宿主 sessionPhaseSchema 没有 "idle"）是闲；拿不到 control 或不认识的阶段按忙。
+  * 调用方与来由见 08 分片的 updateLive。 */
+ function zuThemeControlBusy(control) {
+   if (!control || typeof control !== "object") return true;
+   /* 只有这四个阶段是闲；prewarming／running 与不认识的阶段都不在其中，一律按忙 */
+   var quiet = control.phase === "draft" || control.phase === "completedSuccess" || control.phase === "completedInterrupted" || control.phase === "error";
+   return !quiet || (Array.isArray(control.activeWorks) && control.activeWorks.length > 0);
+ }
  function zuThemeWorkActive(panes) { if (!Array.isArray(panes) || !panes.length) return true; try { return panes.some((pane) => !pane || typeof pane.themeBusy !== "function" || pane.themeBusy() !== false); } catch (error) { return true; } } function zuThemeHexId(v) { return typeof v === "string" && /^[0-9a-f]{32}$/.test(v); } /* §9.2：instance／nonce 均为 32 位小写十六进制（与包 activate 断言、主进程 rid(16) 同宽；原 8 位校验把真机 trial 事件当坏载荷丢弃） */ function zuThemeCreateSession(opts) { var client = opts.client, doc = opts.document, win = opts.window, generation = opts.generation; var on = typeof win.setTimeout === "function" ? function (fn, ms) { return win.setTimeout(fn, ms); } : opts.setTimeout || null; var off = typeof win.clearTimeout === "function" ? function (id) { win.clearTimeout(id); } : opts.clearTimeout || null; var dead = false, map = new Map(), liveId = null, lease = null, slotRetry = null, slotTries = 0; var lastFault = null, done = new Set(), edit = null, watcher = null, drops = { badEnvelope: 0, unknownType: 0, badPayload: 0, postFailed: 0 }; var panelOpen = false, slotEl = null, envBusy = false, envTimer = null, unsubs = [], lastStats = null; function current() { if (dead) return false; try { if (typeof MY_GEN === "number" && generation !== MY_GEN) return false; if (typeof stale === "function" && stale()) return false; if (typeof mobileMode !== "undefined" && mobileMode) return false; } catch (e) { return false; } return true; } var copy = zuThemeClone, isObj = zuThemePlainObject; function settingsFor(id, snap) { var v = snap && snap.settings ? snap.settings[id] : null; return copy(isObj(v) ? v : {}); } function runtimeFor(snap) { return copy(snap && isObj(snap.runtime) ? snap.runtime : { quality: "adaptive" }); } function envState() { return { busy: envBusy, mobile: typeof mobileMode !== "undefined" && mobileMode === true, panelOpen: panelOpen }; } function post(r, type, payload) { if (dead || !r) return; try { win.postMessage(Object.assign({ __raxTheme: r.nonce, dir: "host", instance: r.id, type: type }, payload || {}), "*"); } catch (e) { drops.postFailed++; } }  /* 跨世界取元素（勘误 2026-12-17）：DOM 节点过不了 postMessage 的结构化克隆——浏览器抛 DataCloneError，mount 根本到不了
     * 隔离世界（真机一点「应用」就 8 s init_failed）。两个世界共享同一份 DOM：Core 把实例 id 写在图层元素的
     * data-zu-theme-instance 上，mount 只传实例 id，包按信封里的 instance 查回同一个元素。设置槽（ui 消息）同理。 */

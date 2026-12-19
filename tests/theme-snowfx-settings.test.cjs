@@ -144,7 +144,11 @@ test("I03 圣诞：树、位置、礼物、流星", () => {
   assert.equal(noTrees.act, false); assert.equal(noTrees.snap.trees.length, 0, "圣诞树关：不出树");
   const trees = run({ trees: true }, 1, (sim) => sim.addTree());
   assert.equal(trees.act, true); assert.ok(trees.snap.trees.length >= 2, "开：自动种树＋手动加树");
-  const edges = run({ trees: true, treePlacement: "edges" }, 120), floor = run({ trees: true, treePlacement: "floor" }, 120), both = run({ trees: true, treePlacement: "both" }, 120);
+  /* SnowFX v2.1 R2（严格总预算）：缺省夹具的窗口地面只有 24px 宽（预算 8.4px），放不下一棵 50.88px 的树——窄面优先
+   * 延迟自动件（theme-snowfx-r2 D01）。「底部／两者」两档要验的是位置开关，给它们一条 200px 宽的地面。 */
+  const roomy = { surfaces: [{ id: "floor.l", epoch: 1, kind: "floor", rect: { x: 0, y: 0, width: 200, height: 200 } },
+    { id: "composer", epoch: 1, kind: "ledge", rect: { x: 240, y: 176, width: 160, height: 24 }, raised: { left: 260, right: 340, y: 160 } }] };
+  const edges = run({ trees: true, treePlacement: "edges" }, 120), floor = run({ trees: true, treePlacement: "floor" }, 120, null, roomy), both = run({ trees: true, treePlacement: "both" }, 120, null, roomy);
   assert.deepEqual([...new Set(edges.snap.trees.map((t) => t.region))], [1], "边缘：树落在输入卡片顶沿");
   assert.ok(floor.snap.trees.length > 0 && floor.snap.trees.every((t) => t.region !== 1), "底部：树落在窗口地面（不上输入卡片顶沿）");
   assert.deepEqual([...new Set(both.snap.trees.map((t) => t.region))].sort(), [0, 1], "两者：两类面都落");
