@@ -1002,7 +1002,7 @@ function zuMuDetachDoc() {
   document.removeEventListener("pointerdown", zuMuDocDown, true);
 }
 function zuMuDocDown(e) {
-  if (!zuMuInteractiveOpen()) { zuMuDetachDoc(); return; }
+  if (!zuMuInteractiveOpen() && !zuQtPanelOpen()) { zuMuDetachDoc(); return; }   // Quota Monitor 1.1 R2：多来源清单面板同样外点即关
   var t = e && e.target;
   if (!t) return;
   if (quotaTip.contains(t)) return;
@@ -1110,6 +1110,10 @@ function zuMuAfterShow(el) {
   /* v792：这里不再取消离开隐藏——本函数既被指针/焦点进入触发，也被「悬停中数据刷新」重画触发，
    * 后者会取消已排程的隐藏，让指针走远后的浮层一直悬挂。取消只走 zuMuEnter（真进入）与浮层 mouseenter。 */
   if (zuMuEscSuppressUntil > zuMuNow() && quotaTipFor === zuMuEscAnchor) { hideQuotaTip(); return; }   // Esc 还焦触发锚点 focus 开浮层：同锚点抑制窗内立即回收
+  /* Quota Monitor 1.1 R2：多来源清单面板是可交互浮层（↻ / 名称按钮）——外点即关。经 ··· 菜单打开时指针既不在锚上也不在
+     面板里，两侧的 mouseleave 都不会来：不接外点，面板会一直盖在状态行上（隔离浏览器 toolbar@641 实录：下一档宽度的原生胶囊
+     中心点被面板盖住）。 */
+  if (zuQtPanelOpen()) { zuMuArmDoc(); return; }
   var view = quotaTip.__zuMuPending || null;
   if (!view) { zuMuCur = null; zuMuCdStop(); return; }
   zuMuCur = view;

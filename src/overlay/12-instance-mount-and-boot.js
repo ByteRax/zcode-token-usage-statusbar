@@ -74,8 +74,18 @@
     var csBox = null, csGroup = null, csDivider = null;
     var csRow = null, csMode = false, csFailAt = 0, csLastRoot = null, csRowOkAt = 0, csTryAt = 0;   // csLastRoot=行锚根续命；csRowOkAt=行挂载成功时刻（回退宽限）；csTryAt=锚缺失冷却起点（v781）
     var csSynth = null;   // v805 自建同位胶囊行（宿主行缺席时在输入 surface 之前建的插件自有行，升格原生行即撤）
-    var csDivEls = {}, csFoldAt = 0, csMergePrevL = null;   // ✂ 分界线元素表（锚键→span）、行级折叠节流、合并左半边旧搭档
+    var csDivEls = {}, csFoldAt = 0, csMergePrevL = null, csFoldPending = false;   // ✂ 分界线元素表（锚键→span）、行级折叠节流、合并左半边旧搭档、限频欠账（R2）
     var ZU_CS_MIN_W = 96;   // ···＋⚙＋内距＋间隙的最小可用足迹：低于此并入无意义，整组隐藏（极窄档）
+    var ZU_CS_MORE_W = 48;   // Quota Monitor 1.1 R2：只放得下 ···（26＋计数＋内距）时整组折进 ···、⚙ 暂隐——额度等入口仍可达；再窄改挂原生行
+    var csStarved = false, csStarvedAt = 0;   // R2：工具行余量连 ··· 都放不下（饿死）期间改挂原生行（见 csSyncWidth 工具行分支尾）；恢复线带迟滞（≥ZU_CS_MIN_W 才回工具行）
+    /* Quota Monitor 1.1 R2（真实 Electron 4.2.1 复核后补）：饿死之后至少这么久之内不判挂回。饿死后的头几拍，宿主的按钮还停在「刚被本盒
+       挤过」的收拢态（收放是脚本驱动的，跨帧才回宽），这时量的余量偏大——按它挂回，宿主的模型选择就留在被收窄的状态（480px 实录：额度关着
+       264.7px、开着 222.7px）。按「盒不在」回稳后再量，才是挂回之后真实的余量。 */
+    var CS_STARVE_SETTLE_MS = 400;
+    /* Quota Monitor 1.1 R2（真实 Electron 4.2.1 复核后补）：工具行余量的取数状态（见 csRoomProbe）——csRoomMemo＝上一次采信的
+       宿主占位与工具栏根宽；csRoomSettle＝还要让宿主单独回稳的帧数；csRoomRounds＝连着让了几轮；csBoxOofKeep＝本盒离场前的内联样式 */
+    var csRoomMemo = null, csRoomSettle = 0, csRoomRounds = 0, csBoxOofKeep = null;
+    var CS_ROOM_SETTLE_FRAMES = 2, CS_ROOM_FP_TOL = 24;
     function csWanted() {   // 布局开关：仅药丸样式档（2026-12-14 用户定案：输入框药丸布局属于药丸形态；手机端无桌面工具栏）
       return state.theme === "pill" && (state.csLayout === "auto" || state.csLayout === "native") &&
         !(typeof mobileMode !== "undefined" && mobileMode);
@@ -282,23 +292,62 @@
       } catch (eLift) { }
     }
     if (typeof window !== "undefined" && window) window.__zuCsMascotTick = csMascotLift;   // 05 物理环逐帧钩子（不新增定时器）
-    function csFoldRow() {   // 行级折叠：测整行溢出（bar 已 contents 化，条内折叠机制量不到自身），低优先先折、富余回展
+    function csFoldRow(live) {   // 行级折叠：测整行溢出（bar 已 contents 化，条内折叠机制量不到自身），低优先先折、富余回展；live＝信号帧即时调用（R2，见 csSyncWidthLive），不吃限频窗
       var now = Date.now();
       if (state.csPillMode === "full" || curDisplay !== "flex") return;
-      if (now - csFoldAt < 250) return;
-      csFoldAt = now;
-      var cells = Array.prototype.slice.call(main.querySelectorAll(":scope > .it"));
+      if (!live && now - csFoldAt < 250) { csFoldPending = true; trackOvPending = true; return; }   // Quota Monitor 1.1 R2：限频窗口内的尺寸信号记为欠账，随后的对账拍（≤250ms，随既有 trackOverflowPass 节奏）补测最终尺寸——不新增定时器；同时记对账欠账，直接调用方（挂载当拍 / 设置重排）错过限频窗后由届满轻量帧补上最终尺寸
+      csFoldAt = now; csFoldPending = false;
       function vis(el) { return el.getAttribute("data-zu-folded") !== "1"; }
-      function ov() { return csRow.scrollWidth - csRow.clientWidth; }
-      var guard = 0;
+      /* Quota Monitor 1.1 R2：有效溢出＝滚动溢出＋被压掉的可收缩宿主叶子宽度。行里 goal / todo 胶囊 flex-shrink:1、标签可裁，
+         放不下时它们先于滚动溢出让出宽度——只看 scrollWidth−clientWidth 量不到「插件格压着胶囊」这件事：逐帧收窄
+         （拖拽窗口）时胶囊每步都吸收 20px，溢出恒为 0，整格折叠一次都不触发，停手后胶囊仍被额度 +N 压着 55px；
+         而一步到位收窄时溢出越过胶囊的收缩余量才触发折叠，胶囊回到自然宽。同一宽度两种稳态。把被压掉的宽度加回去：
+         折叠循环折到没有宿主叶子被压为止；回展试摊同理——摊开后有叶子被压就算放不下。叶子＝行真正的 flex 项（display:contents
+         的层只下钻）；额度格自身不计（它的宽由组内选级定）。 */
+      function squeezed() {
+        if (typeof quotaLeafNatural !== "function") return 0;
+        var sum = 0;
+        (function walk(el) {
+          var kids; try { kids = el.children; } catch (e) { return; }
+          for (var i = 0; i < kids.length; i++) {
+            var k = kids[i], cs = null, disp = "";
+            if (k.getAttribute("data-zu-folded") === "1" || k.getAttribute("data-zu-key") === "quota") continue;
+            try { cs = getComputedStyle(k); } catch (e2) { cs = null; }
+            disp = cs ? String(cs.display) : "";
+            if (disp === "none") continue;
+            var pos = cs ? String(cs.position) : "";
+            if (disp === "contents" || pos === "absolute" || pos === "fixed") { if (disp === "contents") walk(k); continue; }
+            var w = k.getBoundingClientRect().width;
+            if (w > 0) sum += quotaLeafNatural(k, cs, w) - w;
+          }
+        })(csRow);
+        return sum > 0 ? sum : 0;
+      }
+      function ov() { return csRow.scrollWidth - csRow.clientWidth + squeezed(); }
+      /* R2 两层布局协调：先让额度组在分配预算内选级（组内候选优先于整格折叠；行仍有溢出且组内还能收紧就跳过签名门
+       * 立即重选——收缩无迟滞），再按全局优先级决定整格去留。quotaRowFit 幂等，由 11 分片提供；切片沙箱没有它就跳过。 */
+      if (typeof quotaRowFit === "function" && state.quotaDisplay === "statusbar") quotaRowFit(ov() > 1);
+      var cells = Array.prototype.slice.call(main.querySelectorAll(":scope > .it"));
+      var guard = 0, focusFolded = false;
+      var cntEl = moreButton.querySelector(".zu-more-count");
+      /* Quota Monitor 1.1 R2：··· 首次出现要预留它的真实宽度（含计数）。原先折叠循环量的是按钮出现之前的行，循环结束后
+         按钮才冒出来（隔离浏览器 641px 实录：本轮判「刚好放下」，按钮出现后仍溢出 5px，要到下一拍才再折一格——同一宽度
+         经不同路径得到两种结果）。按钮与计数随手同步，循环每一步量的都是它真正占的宽。 */
+      function syncMoreNow() {
+        var k = cells.filter(function (c) { return !vis(c); }).length;
+        csMoreVisible("1");
+        if (cntEl && cntEl.textContent !== String(k)) cntEl.textContent = String(k);
+      }
+      if (ov() > 1) syncMoreNow();
       while (ov() > 1 && guard++ <= cells.length) {
         var cands = zuBarFoldOrder(cells.filter(vis).map(function (c) { return c.dataset.zuKey || "system"; }), state.barPriority);
         var foldedOne = false;
         for (var ci = 0; ci < cands.length; ci++) {
           var el = main.querySelector('.it[data-zu-key="' + cands[ci].key + '"]');
-          if (el && vis(el)) { el.setAttribute("data-zu-folded", "1"); foldedOne = true; break; }
+          if (el && vis(el)) { focusFolded = csHoldsFocus(el) || focusFolded; el.setAttribute("data-zu-folded", "1"); foldedOne = true; break; }   // R2：焦点在被折的格里（含额度来源子项）→ 折完交给 ···
         }
         if (!foldedOne) break;
+        syncMoreNow();
       }
       if (ov() <= 1) {
         /* v782 试摊回展：scrollWidth 恒 ≥ clientWidth 量不出富余（v781 首版收回判定 ov()>1-FOLD_HYS
@@ -313,7 +362,7 @@
         }
       }
       var n = cells.filter(function (c) { return !vis(c); }).length;
-      if (moreButton.dataset.zuVisible !== (n ? "1" : "0")) moreButton.dataset.zuVisible = n ? "1" : "0";
+      csMoreVisible(n ? "1" : "0");
       var cnt = moreButton.querySelector(".zu-more-count");
       var wantCnt = n ? String(n) : "";
       if (cnt && cnt.textContent !== wantCnt) cnt.textContent = wantCnt;
@@ -321,6 +370,195 @@
       if (n && morePanel.classList.contains("open")) moreEntriesRefresh();
       if (!n) closeMore(false);
       csMergeApply();   // v779：折叠改变速度格的后邻可见性，合并对随之拼/拆
+      if (focusFolded) csFoldFocusMore();   // R2：焦点所在的格被整格折叠（display:none 会把焦点甩回 body）→ 交给 ··· 按钮
+    }
+    function csHoldsFocus(el) {   // 焦点在 el 之内（含来源子项）
+      try { var ae = document.activeElement; return !!ae && ae !== document.body && (ae === el || (typeof el.contains === "function" && el.contains(ae))); } catch (e) { return false; }
+    }
+    function csFoldFocusMore() {   // 布局变化不是用户动作：静默聚焦（focus 开门类监听看各自抑制窗；额度面板认 __zuEscGuardUntil）
+      if (!moreButton || moreButton.getAttribute("data-zu-visible") !== "1" || !moreButton.isConnected) return;
+      moreButton.__zuEscGuardUntil = Date.now() + 400;
+      try { moreButton.focus(); } catch (e) { }
+    }
+    var csFocusDebtUntil = 0;
+    function csMoreVisible(v) {   // R2（复审）：··· 的显示标记只经这里改——它收起时焦点若在它上面（全部回展时 ··· 消失），交给盒里还画得出来的东西
+      if (!moreButton) return;
+      var held = csHoldsFocus(moreButton);
+      if (moreButton.dataset.zuVisible !== v) moreButton.dataset.zuVisible = v;
+      if (held && v === "0") csFocusRestore(true);
+    }
+    function csFocusRestore(hadFocus, retry) {   // R2（复审）：改挂（饿死／挂回）要摘盒重挂，原先在盒内的焦点随旧节点一起没了；挂回工具行之后几帧里 ··· 还会消失（全部回展），
+      // 焦点若还在它上面也会被甩回 body。摘盒前盒内有焦点就记一笔「欠焦」，之后约 800ms 内逐帧盯着：焦点一丢就交给盒里此刻画得出来的东西
+      if (hadFocus) csFocusDebtUntil = Date.now() + 800;
+      if (!csFocusDebtUntil) return;
+      var now = Date.now(), ae = null; try { ae = document.activeElement; } catch (e) { ae = null; }
+      if (!csBox || !csBox.isConnected || now > csFocusDebtUntil) { csFocusDebtUntil = 0; return; }   // 超时／盒不在了：不再欠
+      if (ae && ae !== document.body && !csHoldsFocus(bar)) { csFocusDebtUntil = 0; return; }   // 用户把焦点放到了插件之外：不再欠
+      if (!ae || ae === document.body) {   // 焦点确实丢了：候选依次是额度 +N、···、⚙、盒里第一个可用按钮；只认此刻画得出来的（新挂载的面要到之后几帧才有尺寸）
+        var cands = [], target = null, i;
+        try { cands.push(csBox.querySelector(".zu-qmore:not([disabled])"), moreButton, csBox.querySelector(".zu-gear:not([disabled])"), csBox.querySelector("button:not([disabled])")); } catch (e2) { cands = []; }
+        for (i = 0; i < cands.length && !target; i++) {
+          var c = cands[i];
+          if (!c || c.disabled || !c.isConnected) continue;
+          try { if (c.getBoundingClientRect().width > 0) target = c; } catch (e3) { }
+        }
+        if (target) { target.__zuEscGuardUntil = now + 400; try { target.focus(); } catch (e5) { } }   // 同 csFoldFocusMore：静默聚焦
+      }
+      if ((retry || 0) >= 50 || typeof requestAnimationFrame !== "function") { csFocusDebtUntil = 0; return; }   // 盯到期满（约 800ms）
+      try { requestAnimationFrame(function () { csFocusRestore(false, (retry || 0) + 1); }); } catch (e4) { csFocusDebtUntil = 0; }
+    }
+    /* Quota Monitor 1.1 R2：工具行形态的整格折叠——与行态 csFoldRow 同一梯子（先让额度组在预算内收紧，再按全局优先级折整格）、
+     * 同一 250ms 限频。v779 起 csMode 整体跳过 syncBarOverflow，工具行里的条溢出宽帽时各格只是被 csGroup 的 overflow:hidden
+     * 裁掉：被裁的格连同额度入口都点不到（隔离浏览器 toolbar@600 实录，基线同样如此）。这里按 main 的横滚溢出
+     * （scrollWidth > clientWidth）折低优先格进 ···；回展与行态同款试摊（放不下才收回，天然带迟滞）。full 显示模式沿用
+     * 「整格常显」不折；盒被极窄让位（display:none）或未布局时不量。 */
+    function csFoldToolbar(live) {   // live＝信号帧即时调用（R2，见 csSyncWidthLive），不吃限频窗
+      var now = Date.now();
+      if (state.csPillMode === "full" || curDisplay !== "flex") return;
+      if (!csBox || csBox.getAttribute("data-zu-off") === "1") return;
+      if (!bar.isConnected || (typeof bar.getClientRects === "function" && bar.getClientRects().length === 0)) return;   // 盒被极窄让位 / 未布局：延迟到有效尺寸（不能拿 main.clientWidth 判——各格全折进 ··· 时它本来就是 0）
+      if (!live && now - csFoldAt < 250) { csFoldPending = true; trackOvPending = true; return; }
+      csFoldAt = now; csFoldPending = false;
+      function vis(el) { return el.getAttribute("data-zu-folded") !== "1"; }
+      function ov() { return main.scrollWidth - main.clientWidth; }
+      var cells = Array.prototype.slice.call(main.querySelectorAll(":scope > .it"));
+      if (typeof quotaRowFit === "function" && state.quotaDisplay === "statusbar") quotaRowFit(ov() > 1);
+      var guard = 0, focusFolded = false;
+      var cntT = moreButton.querySelector(".zu-more-count");
+      function syncMoreT() {   // ··· 与计数随手同步：折叠循环每一步量的都是它真正占的宽（首次出现＋计数变宽都算进去）
+        var k = cells.filter(function (c) { return !vis(c); }).length;
+        csMoreVisible("1");
+        if (cntT && cntT.textContent !== String(k)) cntT.textContent = String(k);
+      }
+      if (ov() > 1) syncMoreT();
+      while (ov() > 1 && guard++ <= cells.length) {
+        var cands = zuBarFoldOrder(cells.filter(vis).map(function (c) { return c.dataset.zuKey || "system"; }), state.barPriority);
+        var foldedOne = false;
+        for (var ci = 0; ci < cands.length; ci++) {
+          var el = main.querySelector('.it[data-zu-key="' + cands[ci].key + '"]');
+          if (el && vis(el)) { focusFolded = csHoldsFocus(el) || focusFolded; el.setAttribute("data-zu-folded", "1"); foldedOne = true; break; }
+        }
+        if (!foldedOne) break;
+        syncMoreT();
+      }
+      if (ov() <= 1) {
+        var backs = zuBarFoldOrder(cells.filter(function (c) { return !vis(c); }).map(function (c) { return c.dataset.zuKey || "system"; }), state.barPriority);
+        for (var bi = backs.length - 1; bi >= 0; bi--) {
+          var el2 = main.querySelector('.it[data-zu-key="' + backs[bi].key + '"]');
+          if (!el2 || vis(el2)) continue;
+          el2.setAttribute("data-zu-folded", "0");   // 试摊
+          if (ov() > 1) { el2.setAttribute("data-zu-folded", "1"); break; }
+        }
+      }
+      var n = cells.filter(function (c) { return !vis(c); }).length;
+      csMoreVisible(n ? "1" : "0");
+      var cnt = moreButton.querySelector(".zu-more-count");
+      var wantCnt = n ? String(n) : "";
+      if (cnt && cnt.textContent !== wantCnt) cnt.textContent = wantCnt;
+      if (n) moreButton.setAttribute("aria-label", L("查看更多状态，已折叠 ", "More status items (") + n + (state.lang === "en" ? ")" : ""));
+      if (n && morePanel.classList.contains("open")) moreEntriesRefresh();
+      if (!n) closeMore(false);
+      if (focusFolded) csFoldFocusMore();
+    }
+    /* Quota Monitor 1.1 R2：工具行余量，与盒在不在位无关。原式 trailW−boxW 在让位态（盒 display:none）少了盒与邻居之间的那一个
+     * 列间距——「隐藏→余量变大→恢复→余量变小→隐藏」每个对账拍翻转一次（隔离浏览器工具行 497/498px 往返实录）。这里按 trailing 里
+     * 除本盒外的可见子项摊平（外边距后每项再带一个列间距＋trailing 自身内距 / 边框），两种状态同一个数；量不到子项（切片沙箱）退回原式。
+     * 间距按「其它项个数」计而不是「其它项个数−1」：算的是盒在位时其它项连间距的占位（n 个其它项＋盒＝n 个间距），
+     * 正等于在位态的 trailW−boxW——盒缺席时它们之间虽然只有 n−1 个间距，但盒一回来就要再占一个。
+     * 量不到（锚不在）返回 -1。 */
+    function csToolbarRoom(trailing, root) {   // 只取余量（既有调用点）；量不到返回 -1
+      var p = csToolbarRoomParts(trailing, root);
+      return p ? p.room : -1;
+    }
+    /* Quota Monitor 1.1 R2（真实 Electron 4.2.1 复核后补）：本盒离场——量余量 / 等宿主回稳时用（见 csRoomProbe）。absolute＝不占 trailing
+     * 的宽；opacity:0 ＋ pointer-events:none＝多帧等待期间不绘制、不挡点击。不用 display:none / visibility:hidden——那会把盒内的焦点
+     * 甩回 body。回场按离场前的内联样式还原（值不变不写；只在本盒确实离场的那几帧写，平时量余量不碰内联样式——宿主 MO 纪律）。 */
+    function csBoxOutOfFlow(on) {
+      if (!csBox) return;
+      var st = csBox.style, k;
+      if (on) {
+        if (csBoxOofKeep) return;
+        csBoxOofKeep = [st.position, st.left, st.top, st.opacity, st.pointerEvents];
+        if (st.position !== "absolute") st.position = "absolute";
+        if (st.left !== "0px") st.left = "0px";
+        if (st.top !== "0px") st.top = "0px";
+        if (st.opacity !== "0") st.opacity = "0";
+        if (st.pointerEvents !== "none") st.pointerEvents = "none";
+      } else if (csBoxOofKeep) {
+        k = csBoxOofKeep; csBoxOofKeep = null;
+        if (st.position !== k[0]) st.position = k[0];
+        if (st.left !== k[1]) st.left = k[1];
+        if (st.top !== k[2]) st.top = k[2];
+        if (st.opacity !== k[3]) st.opacity = k[3];
+        if (st.pointerEvents !== k[4]) st.pointerEvents = k[4];
+      }
+    }
+    /* 余量与其输入：room＝宽帽；fp＝宿主占位（前导内容宽＋trailing 里其它可见子项宽），供 csRoomProbe 判断宿主是不是被挤过；
+     * rootW＝工具栏根宽。量不到返回 null。 */
+    function csToolbarRoomParts(trailing, root) {
+      if (!trailing || !root) return null;
+      try {
+        var leadContent = zuCsPick(root, "[data-composer-leading-content]");
+        /* csRow 即 trailing 本体（zuCsFindAnchor 契约：容器固定插成 trailing 直接子节点），
+           root=csRow.parentElement=工具栏根；trailW 量 trailing（含自身 boxW，宽帽公式里抵消） */
+        var boxW = csBox.offsetWidth || 0, trailW = trailing ? trailing.getBoundingClientRect().width : 0, others = -1;
+        try {
+          if (trailing && trailing.children && trailing.children.length > 1) {
+            var sum = 0, cnt = 0, tcs0 = getComputedStyle(trailing), tGap = parseFloat(tcs0.columnGap) || 0, ti, tk, tcs, tw;
+            for (ti = 0; ti < trailing.children.length; ti++) {
+              tk = trailing.children[ti];
+              if (tk === csBox) continue;
+              tcs = getComputedStyle(tk);
+              if (tcs.display === "none" || tcs.position === "absolute" || tcs.position === "fixed") continue;
+              tw = tk.getBoundingClientRect().width;
+              if (tw > 0) { sum += tw + (parseFloat(tcs.marginLeft) || 0) + (parseFloat(tcs.marginRight) || 0); cnt++; }
+            }
+            if (cnt > 0) others = sum + tGap * cnt + (parseFloat(tcs0.paddingLeft) || 0) + (parseFloat(tcs0.paddingRight) || 0) + (parseFloat(tcs0.borderLeftWidth) || 0) + (parseFloat(tcs0.borderRightWidth) || 0);
+          }
+        } catch (e2) { others = -1; }
+        if (csBoxOofKeep) boxW = 0;   // 盒正离场：trailW 里本来就没有它，原式里不必再扣
+        var leadW = leadContent ? leadContent.getBoundingClientRect().width : 0;
+        return {
+          room: zuCsRoom({
+            rootW: root.clientWidth || 0,
+            leadContentW: leadW,
+            trailW: others >= 0 ? others : trailW,
+            boxW: others >= 0 ? 0 : boxW,
+            gap: (parseFloat(getComputedStyle(root).columnGap) || 12),
+            safe: 8
+          }),
+          fp: leadW + (others >= 0 ? others : 0),
+          rootW: root.clientWidth || 0
+        };
+      } catch (e) { return null; }
+    }
+    /* 余量探测（工具行形态宽帽的唯一取数口）。真实 Electron 4.2.1 复核：宿主自己的模式 / 模型选择按钮带粘性收放——被本盒旧宽度挤过
+     * 一帧就收成图标（ResizeObserver 驱动的脚本，余量回来才再展开）。带着本盒量时看到的可能是收拢后的占位（前导内容 158→60px、
+     * 右侧按钮组 297→164px），照它算宽帽就偏大（1100→800px 一步收窄实录：524px，按自然宽应是 294px），宿主从此展不回去、只剩图标。
+     * 判据：量到的宿主占位比上一次采信的小了一截，或这是（重）挂后的首测——宿主可能正被挤着。这时让本盒真的离场两帧（不绘制），
+     * 宿主按「盒不在」回稳后再量、再回场定帽。连让三轮占位仍在变小，就是宿主自己的收拢（窄宽度下宿主本来就会收按钮），照量到的算。
+     * 返回余量（px，量不到 -1）；等待宿主回稳期间返回 null——调用方这一帧不动宽帽与折叠，并靠 trackDirty 让下一帧再进来。 */
+    function csRoomProbe() {
+      var root = csRow && csRow.parentElement ? csRow.parentElement : null;
+      if (!root || !csBox) return null;
+      if (csRoomSettle > 0) {
+        csRoomSettle--;
+        if (csRoomSettle > 0) { trackDirty = true; return null; }
+        var ps = csToolbarRoomParts(csRow, root);
+        csBoxOutOfFlow(false);
+        if (!ps || !(ps.rootW > 0)) { csRoomMemo = null; return null; }
+        csRoomMemo = ps; csRoomRounds = 0;
+        return ps.room;
+      }
+      var p = csToolbarRoomParts(csRow, root);
+      if (!p || !(p.rootW > 0)) return null;
+      if (csRoomMemo && p.fp >= csRoomMemo.fp - CS_ROOM_FP_TOL) { csRoomMemo = p; csRoomRounds = 0; return p.room; }
+      if (csRoomRounds >= 3) { csRoomMemo = p; return p.room; }
+      csRoomRounds++;
+      csRoomSettle = CS_ROOM_SETTLE_FRAMES;
+      csBoxOutOfFlow(true);
+      trackDirty = true;
+      return null;
     }
     function csSyncWidth() {   // 自测宽帽（≤250ms 对账节奏，随 trackOverflowPass 调用；仅 toolbar 形态）
       if (!csMode || !csBox || !csBox.isConnected || curDisplay !== "flex") { csSyncDivider(); return; }
@@ -328,7 +566,13 @@
         /* 行并入：格已 contents 化为原生行的 flex 子项——「原生胶囊锚」分侧 + ✂ 分界线 + 行级折叠；
          * 让位梯子=格免收缩（flex:0 0 auto）→ 低优先折叠 → 原生控件原样（系统胶囊即分界） */
         if (csBox.getAttribute("data-zu-off") === "1") csBox.removeAttribute("data-zu-off");
+        if (csBox.getAttribute("data-zu-min")) csBox.removeAttribute("data-zu-min");   // R2：仅 ··· 的极窄态只属于工具行形态
         if (csBox.style.maxWidth) csBox.style.maxWidth = "";
+        if (csStarved && state.csLayout === "native" && Date.now() - csStarvedAt >= CS_STARVE_SETTLE_MS) {   // R2：工具行饿死期间借挂原生行——余量回到 ≥ZU_CS_MIN_W 就挂回工具行（饿死后 CS_STARVE_SETTLE_MS 之内不判，等宿主回稳）
+          var back = -1;
+          try { var ta = cardCache ? zuCsFindAnchor(cardCache) : null; back = ta && ta.trailing ? csToolbarRoom(ta.trailing, ta.trailing.parentElement) : -1; } catch (eBack) { back = -1; }
+          if (back >= ZU_CS_MIN_W) { var keepFocusBack = csHoldsFocus(csBox); csStarved = false; csTryAt = 0; csMount(); if (typeof quotaBarSync === "function") quotaBarSync(); csFocusRestore(keepFocusBack); return; }   // 挂回当拍就按新形态重选（不留上一形态的几何签名）
+        }
         csApplyRowLayout();
         csFoldRow();
         csSyncDivider();   // 包裹层分界线行态由 CSS 隐藏（系统胶囊即分界），仅维持属性一致
@@ -336,30 +580,71 @@
       }
       var root = csRow && csRow.parentElement ? csRow.parentElement : null;   // 工具栏根（group/toolbar）
       if (!root) { csSyncDivider(); return; }
-      var room = 0;
-      try {
-        var leadContent = zuCsPick(root, "[data-composer-leading-content]");
-        /* csRow 即 trailing 本体（zuCsFindAnchor 契约：容器固定插成 trailing 直接子节点），
-         * root=csRow.parentElement=工具栏根；trailW 量 trailing（含自身 boxW，宽帽公式里抵消） */
-        var trailing = csRow;
-        room = zuCsRoom({
-          rootW: root.clientWidth || 0,
-          leadContentW: leadContent ? leadContent.getBoundingClientRect().width : 0,
-          trailW: trailing ? trailing.getBoundingClientRect().width : 0,
-          boxW: csBox.offsetWidth || 0,
-          gap: (parseFloat(getComputedStyle(root).columnGap) || 12),
-          safe: 8
-        });
-      } catch (e) { }
+      var room = csRoomProbe();
+      if (room === null) { csSyncDivider(); return; }   // 等宿主回稳（本盒离场中）／量不到：这一帧不动宽帽与折叠
+      var before = csBox.style.maxWidth + "|" + (csBox.getAttribute("data-zu-off") || "") + (csBox.getAttribute("data-zu-min") || "");
       if (room >= ZU_CS_MIN_W) {
         var cap = room + "px";
         if (csBox.style.maxWidth !== cap) csBox.style.maxWidth = cap;   // 值不变不写（宿主 MO 纪律）
         if (csBox.getAttribute("data-zu-off") === "1") csBox.removeAttribute("data-zu-off");
+        if (csBox.getAttribute("data-zu-min")) csBox.removeAttribute("data-zu-min");
+      } else if (room >= ZU_CS_MORE_W) {
+        /* Quota Monitor 1.1 R2：放不下 ···＋⚙ 但放得下 ···——不再整组消失：各格折进 ···（⚙ 暂隐），额度入口经菜单里的
+           额度项仍可达（「more 本身放不下时仍有安全入口」） */
+        var capM = room + "px";
+        if (csBox.style.maxWidth !== capM) csBox.style.maxWidth = capM;
+        if (csBox.getAttribute("data-zu-off") === "1") csBox.removeAttribute("data-zu-off");
+        if (csBox.getAttribute("data-zu-min") !== "1") csBox.setAttribute("data-zu-min", "1");
+      } else if (!csStarved) {
+        /* Quota Monitor 1.1 R2：连 ··· 都放不下——原先整组让位（display:none），插件连同额度入口一起消失（隔离浏览器
+           工具行 360px 实录：17 个来源一个都够不着）。改为改挂原生行：工具栏整只让还给原生控件，插件格与额度组走行形态
+           （与 auto 布局同一条既有挂载链）。回到 ≥ZU_CS_MIN_W 再挂回工具行（迟滞：饿死线 MORE_W、恢复线 MIN_W，不来回翻）。 */
+        var keepFocus = csHoldsFocus(csBox);   // R2（复审）：摘盒前记下盒内有没有焦点
+        csStarved = true; csStarvedAt = Date.now(); csTryAt = 0;
+        csSyncDivider();
+        csMount();
+        if (typeof quotaBarSync === "function") quotaBarSync();
+        csFocusRestore(keepFocus);
+        return;
       } else if (csBox.getAttribute("data-zu-off") !== "1") {
         csBox.style.maxWidth = "";
-        csBox.setAttribute("data-zu-off", "1");   // 极窄：整组让位（原生 Context/发送保留）
+        csBox.setAttribute("data-zu-off", "1");   // 极窄：整组让位（原生 Context/发送保留；原生行也挂不上时的兜底）
       }
       csSyncDivider();
+      /* Quota Monitor 1.1 R2：条内整格折叠随宽帽对账；宽帽 / 让位态变了就在同一拍让额度组按新上限重选
+         （否则本帧额度组仍按旧帽选级，要到下一帧才跟上——工具行 17 项实录：帽从 699 掉到 237 的那一帧额度格还按旧预算展开） */
+      csFoldToolbar();
+      if (before !== csBox.style.maxWidth + "|" + (csBox.getAttribute("data-zu-off") || "") + (csBox.getAttribute("data-zu-min") || "")) {
+        if (typeof quotaBarSync === "function") quotaBarSync();
+      }
+    }
+    /* Quota Monitor 1.1 R2：信号帧里的即时对账（对账段 250ms 节流窗内由 track 帧调用）。对账段节流期间尺寸信号照样逐帧到，
+       工具行形态的宽帽若等节流窗才更新，拖拽收窄窗口时插件盒保持旧宽——先把工具栏前导区（flex:1 min-width:0）挤成 0，再把
+       模型选择与发送按钮推出输入框卡片外（真实 Electron 4.2.1 隔离实例 1405→1105px 连续 25 步实录：发送按钮右缘越出卡片
+       165px，停手约 190ms 后才自愈）；行态里额度组到了最紧凑档、整格折叠还在等节流窗，压着的是宿主可收缩的 goal / todo 胶囊
+       （隔离浏览器逐帧实录：goal 被挤到比额度关着时窄 55px）。上面各套件都是「一步改宽再等稳定」，照不到这个窗口。
+       所以信号帧里当场做完三件便宜事：宽帽跟上（值不变不写）、额度组按新上限重选（候选宽走片段缓存）、整格折叠走一轮
+       （live：不吃限频窗，一轮即止——信号帧每帧至多一次）。让位 / 饿死（要重挂）留给对账段。 */
+    function csSyncWidthLive() {
+      if (!csMode || !csBox || !csBox.isConnected || curDisplay !== "flex") return;
+      if (csBox.getAttribute("data-zu-kind") === "row") {
+        if (!csRow || csBox.getAttribute("data-zu-off") === "1") return;
+        var ovf = false;
+        try { ovf = csRow.scrollWidth - csRow.clientWidth > 1; } catch (e) { }
+        if (typeof quotaRowFit === "function" && state.quotaDisplay === "statusbar") quotaRowFit(ovf);
+        csFoldRow(true);
+        return;
+      }
+      if (!csRow || !csRow.parentElement || csBox.getAttribute("data-zu-off") === "1" || csStarved) return;
+      var room = csRoomProbe();
+      if (room === null) return;   // 等宿主回稳（本盒离场中）／量不到
+      if (!(room >= ZU_CS_MORE_W)) return;   // 连 ··· 都放不下：改挂原生行的迁移留给对账段
+      var cap = room + "px", wasMin = csBox.getAttribute("data-zu-min") === "1", min = room < ZU_CS_MIN_W;
+      if (csBox.style.maxWidth !== cap) csBox.style.maxWidth = cap;
+      if (min !== wasMin) { if (min) csBox.setAttribute("data-zu-min", "1"); else csBox.removeAttribute("data-zu-min"); }
+      csSyncDivider();
+      if (typeof quotaBarSync === "function") quotaBarSync();   // 几何与内容都没变时它直接返回（不增测量）
+      csFoldToolbar(true);
     }
     /* v781 行态遗留物清理（宽限回退/切形态重挂前调用）：✂ 线与格内联随 main/bar 一起走，不摘会
      * 污染回退形态（悬浮条上残留细线、合并 -8px 负 margin 与邻格重叠、zu-caps 皮混进悬浮态）。
@@ -387,6 +672,10 @@
     }
     function csDetach() {   // 摘并入形态（切 standalone/off/药丸/精简）：容器随离场，bar 交回调用方重挂
       csMode = false; csRow = null;
+      csFoldPending = false;   // R2：卸载即取消排队的补测
+      csStarved = false; csStarvedAt = 0;   // R2：饿死态不跨挂载
+      if (typeof csBoxOutOfFlow === "function") csBoxOutOfFlow(false);   // R2：离场等待不跨挂载——正在离场就按离场前的内联样式回场（typeof 守卫：用例会单独摘出本函数求值）
+      csRoomMemo = null; csRoomSettle = 0; csRoomRounds = 0; csBoxOofKeep = null;
       csTryAt = 0;   // v815（每日巡检 2026-12-18 WDA-335）：自建行稳态的补探冷却几乎恒热，离场即清——切回行态的首拍要立即重挂
       if (csRowMo) { try { csRowMo.disconnect(); } catch (eMoD) { } csRowMo = null; }   // 先摘观察器再拆容器（防自愈回插）
       try {   // v784：还原与 csMascotLift 同款选取（跳过自由停放 fixed 舞台），防锚定舞台抬升残留
@@ -433,6 +722,7 @@
        * csLastRoot：composer 换绑窗口（setComposer 清 cardCache 后 heavy 才回填）里 closest 抓不到根，
        * 用上一根续命——否则 csMount 瞬时失败 → 回退独立行 → 下一拍又并回（hover 链反复重建=闪烁，2026-12-14 真机实录） */
       var kind = state.csLayout === "native" ? "toolbar" : "row";
+      if (csStarved) kind = "row";   // Quota Monitor 1.1 R2：工具行饿死期间改挂原生行（auto 布局同款，自带整格折叠与 ··· 菜单）
       var a;
       if (kind === "row") {
         var csRoot = null;
@@ -473,6 +763,7 @@
         bar.style.position = ""; bar.style.zIndex = ""; bar.style.left = ""; bar.style.top = "";
         bar.style.minWidth = ""; bar.style.maxWidth = ""; bar.style.visibility = "";
         csRow = a.parent; csMode = true; lastPos = [-1, -1];
+        csRoomMemo = null;   // R2：（重）挂进工具栏后的首测先让宿主单独回稳——上一只盒或上一次离场前它可能正被挤着
         csRowOkAt = Date.now();   // 行挂载成功：回退独立行的宽限期起点
         if (kind === "row") csRowMoArm();
         else if (csRowMo) { try { csRowMo.disconnect(); } catch (eMoK) { } csRowMo = null; }   // v783：翻转去工具行必须摘行观察器——否则宿主行变异把工具行形态整只劫回原生行（就位早退固化，三轮审查指认的既有缺口）
@@ -1416,7 +1707,7 @@
        * 注意不可在此摘 zu-clip：shrink<2 时无溢出本就无标注，shrink===2 的横滚渐隐由
        * 窄宽块（本函数之前）维护，折叠收敛后的修正走尾部 clipNow toggle。 */
       if (state.theme !== "default" || shrink !== 2) {
-        if (moreButton.dataset.zuVisible !== "0") moreButton.dataset.zuVisible = "0";
+        csMoreVisible("0");
         if (foldDirty || foldedKeys || speedMinOn) {
           main.querySelectorAll("[data-zu-folded]").forEach(function (el) { el.removeAttribute("data-zu-folded"); });
           main.querySelectorAll("[data-zu-endlead]").forEach(function (el) { el.removeAttribute("data-zu-endlead"); });
@@ -1453,7 +1744,7 @@
       rows.forEach(function (el) { if (el.dataset.zuSpeedMin === "1") delete el.dataset.zuSpeedMin; });   // 速度格极窄档随折叠集每轮从头重算
       speedMinOn = false;
       separators.forEach(function (el) { el.dataset.zuFolded = "0"; });
-      moreButton.dataset.zuVisible = "0";
+      csMoreVisible("0");
       function syncSeparators() {
         separators.forEach(function (el) { el.dataset.zuFolded = "1"; });
         var previous = null;
@@ -1473,7 +1764,7 @@
         .map(function (c) { return { el: rows[c.i] }; });
       var fi = 0;
       if (zuBarContentWidth() > main.clientWidth + 1) {
-        moreButton.dataset.zuVisible = "1";
+        csMoreVisible("1");
         for (; fi < candidates.length && zuBarContentWidth() > main.clientWidth + 1; fi++) {
           /* 速度格稳定占位：轮到速度格先降「极窄」（仅图标）
            * 再判溢出——装得下就停在这一步，仍溢出才折叠。固定语义的最后一步保留。 */
@@ -1500,7 +1791,7 @@
       speedMinOn = rows.some(function (el) { return el.dataset.zuSpeedMin === "1"; });
       syncSeparators();
       var hidden = rows.filter(function (el) { return el.dataset.zuFolded === "1"; });
-      moreButton.dataset.zuVisible = hidden.length ? "1" : "0";
+      csMoreVisible(hidden.length ? "1" : "0");
       moreButton.querySelector(".zu-more-count").textContent = hidden.length ? String(hidden.length) : "";
       moreButton.setAttribute("aria-label", L("查看更多状态，已折叠 ", "More status items (") + hidden.length + (state.lang === "en" ? ")" : ""));
       /* 居右对齐：首格被折叠时 ：first-child 的 auto margin 落在隐藏格失效，剩余格会被
@@ -1969,6 +2260,7 @@
            * 水平仍与卡片左缘对齐。v80 起仅 below-card 兜底形态走这里；v779 起并入形态同样跳过
            * （条在工具栏 flex 流内，无 fixed 定位）。 */
           var left = Math.round(ar.left);
+          var capChanged = false;
           /* 药丸与卡片底边间距 8px、距窗口底 8px（用户规格 2026-10-29）；默认兜底形态维持 4px/2px。 */
           var pillGap = state.theme === "pill" ? 8 : 4;
           var bottomGap = state.theme === "pill" ? 8 : 2;
@@ -1978,20 +2270,25 @@
             var available = Math.max(0, Math.min(ar.width, innerWidth - 16));
             var maxW = Math.round(available) + "px";
             if (bar.style.minWidth) bar.style.minWidth = "";
-            if (bar.style.maxWidth !== maxW) bar.style.maxWidth = maxW;
+            if (bar.style.maxWidth !== maxW) { bar.style.maxWidth = maxW; capChanged = true; }
             var width = bar.getBoundingClientRect().width;
             left = Math.max(8, Math.min(Math.round(ar.left + (ar.width - width) / 2), Math.round(innerWidth - width - 8)));
             zuPillSpeedTierSync(width, available);
           } else {
             /* 宽度锁死卡片（v63 对齐，v66 收缩）：min=max-width = 卡片实测宽。 */
             var minW = Math.max(60, Math.round(ar.width));
-            if (bar.style.minWidth !== minW + "px") bar.style.minWidth = minW + "px";
-            if (bar.style.maxWidth !== minW + "px") bar.style.maxWidth = minW + "px";
+            if (bar.style.minWidth !== minW + "px") { bar.style.minWidth = minW + "px"; capChanged = true; }
+            if (bar.style.maxWidth !== minW + "px") { bar.style.maxWidth = minW + "px"; capChanged = true; }
           }
           if (left !== lastPos[0] || top !== lastPos[1]) {
             bar.style.left = left + "px"; bar.style.top = top + "px";
             lastPos = [left, top];
           }
+          /* Quota Monitor 1.1 R2：悬浮条的宽帽变了就让额度组按新帽当场重选。这条路上每帧只跟帽与定位，组内选级原先只在
+             低频 heavy 的 enhanceQuotaChip 与数据帧的 render 里做——拖拽收窄窗口时药丸条逐帧变窄，额度格要等约 250ms 才收，
+             期间被条裁掉（真实 Electron 4.2.1 隔离实例实录：条右缘始终贴着输入框，额度面越出条右缘最多 180px）。
+             quotaBarSync 每次只量一次几何，几何与内容签名都没变时不重选；帽没变的帧不调。 */
+          if (capChanged && state.quotaDisplay === "statusbar" && state.quotaEnabled && typeof quotaBarSync === "function") quotaBarSync();
           /* issue #517：悬浮形态（药丸+兜底）都遮滚动内容，裁线=min(条上缘, 卡下缘)——
            * 贴卡下缘清空 gap 区；pillUnsafe（条 visibility 隐藏、没有可见条顶在那里）
            * 时不裁，防止只裁掉卡底一条却无条遮挡。每帧调用，函数内幂等。 */
@@ -2001,6 +2298,8 @@
          * （250ms）一次；错过节流的宽度类信号记 trackOvPending，由届满轻量帧补账。悬浮/药丸形态
          * （cardMode 为假）不节流，保持原逐帧。节流基线由 trackOverflowPass 在对账段真正可执行时
          * 自行推进（量不出容器宽的环境不推进，保持旧逐段对账行为）。 */
+        /* Quota Monitor 1.1 R2：并入形态下节流窗内的信号帧——宽帽与组内选级当场跟上（理由见 csSyncWidthLive） */
+        if (csMode && trackNow >= trackOvAt && trackNow - trackOvAt < TRACK_OV_MS) csSyncWidthLive();
         if (!(cardMode || csMode) || trackNow < trackOvAt || trackNow - trackOvAt >= TRACK_OV_MS) {
           trackOvPending = false;
           trackOverflowPass(trackNow);
@@ -2213,8 +2512,10 @@
       /* v779（issue 903）：并入容器随实例摘除（bar 已在下方 bar.remove() 一并带走或独立摘除） */
       if (csRowMo) { try { csRowMo.disconnect(); } catch (eMoD) { } csRowMo = null; }
       if (csBox) { try { csBox.remove(); } catch (e) { } }
+      if (typeof csBoxOutOfFlow === "function") csBoxOutOfFlow(false);   // R2：离场等待不跨挂载（typeof 守卫同 csDetach）
       csSynthRemove();   // v805：dispose 同步撤自建同位行（dispose 不走 csDetach；pane 回收循环里漏摘会每轮叠一条 16px 空白占位带）
       csBox = csGroup = csDivider = null; csMode = false; csRow = null;
+      csRoomMemo = null; csRoomSettle = 0; csRoomRounds = 0; csBoxOofKeep = null;
       try { if (typeof window !== "undefined" && window && window.__zuCsMascotTick === csMascotLift) window.__zuCsMascotTick = null; } catch (eHook) { }   // 摘物理环钩子（仅本人注册时——多实例后注册者覆盖前者，前者 dispose 不得误摘）
       if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();   // v356 review：dispose 后 chip 早退分支不触发重算，须无条件补发（末实例销毁即停采样）
       /* v180 review：行内速率 chip 挂在宿主 Agent 行内（非条面自家节点），dispose
@@ -2246,6 +2547,7 @@
     var api = {
       pid: pid, slot: slot, dispose: dispose,
       csRelayout: function () { foldDirty = true; if (csMode) csSyncWidth(); csNativeHideApply(); },   // v779：分界锚/显隐变更后的即时重排（不重挂）
+      csFoldPending: function () { return csFoldPending; },   // Quota Monitor 1.1 R2：行级折叠的限频欠账（只读诊断：为 true 表示还有一次最终尺寸补测排队）
       ownsComposer: function (el) { return !inactive() && composer === el; },
       openMascotSettings: function (host) {
         if (inactive() || !host || typeof zuMascotHostOf !== "function" || zuMascotHostOf(wantedEl || composer) !== host) return false;

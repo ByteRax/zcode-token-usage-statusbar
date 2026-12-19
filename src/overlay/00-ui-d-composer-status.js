@@ -97,6 +97,24 @@ function zuCsRoom(m) {
   return room > 0 ? Math.floor(room) : 0;
 }
 
+/* Quota Monitor 1.1 R2 两层布局协调：额度组在各挂载形态下的组内预算（纯函数，像素数由调用方量得）。
+ * total＝容器内容宽；others＝额度格之外全部可见项的宽（原生行：宿主可见胶囊＋插件其它格 / 分隔线 / ··· / ⚙；
+ * 独立药丸 / 卡内条：其它格、分隔符、已有的 ···）；gap＝容器真实列间距（不再按「每格固定减 1」估）；
+ * box＝额度格自身盒模型；safe＝安全余量。额度格插在这些项之间，间隔数＝其它可见项的个数。
+ * reserve：moreShown=false 且连最紧凑档（仅 +N，宽 minNeed）都放不下时，整行必然进入折叠态、··· 按钮会首次出现——
+ * 预留它的真实宽度 moreW＋一个间距，本拍选出的档位才不会在按钮出现后立刻溢出一档。
+ * 总宽非有限或 ≤0 返回 null：量不到有效尺寸就是未知，未知宽度不等于无限（调用方延迟到有效尺寸再选级）。 */
+function zuQuotaGroupRoom(m) {
+  if (!m || !isFinite(m.total) || m.total <= 0) return null;
+  var others = m.others || [], gap = isFinite(m.gap) && m.gap > 0 ? m.gap : 0, sum = 0, n = 0;
+  for (var i = 0; i < others.length; i++) if (others[i] > 0) { sum += others[i]; n++; }
+  var box = isFinite(m.box) && m.box > 0 ? m.box : 0, safe = isFinite(m.safe) ? m.safe : 4;
+  var avail = m.total - sum - gap * n - box - safe;
+  var minNeed = isFinite(m.minNeed) ? m.minNeed : 0, moreW = isFinite(m.moreW) ? m.moreW : 0;
+  if (!m.moreShown && moreW > 0 && avail < minNeed) avail -= (moreW + gap);
+  return avail > 0 ? Math.floor(avail) : 0;
+}
+
 /* 分界线是否显示：groupShown=并入态且插件组当前可见（未被极窄隐藏）；wideFull=条处于完整展开档
  * （shrink===0 且无折叠项）。 */
 function zuCsDividerVisible(mode, groupShown, wideFull) {

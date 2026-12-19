@@ -357,6 +357,17 @@
     }
     return out;
   }
+  /* 固定表写入规范化（Quota Monitor 1.1 R2 配置一致性）：合法完整 ID、按首个位置去重；超过上限不静默截断——
+   * 返回 null，调用方拒绝本次变更并提示到限（保持此前顺序）。读取侧（启动 / 跨窗回读 / 迁移）仍用
+   * zuQuotaSourceListNormalize 封顶到前 16 项：存量超限配置按既有兼容约定收敛，主进程对超限数组是整条原子拒绝。 */
+  function zuQuotaPinListCommit(raw) {
+    if (!Array.isArray(raw)) return null;
+    var out = [];
+    for (var i = 0; i < raw.length; i++) {
+      if (zuQuotaSourceIdValid(raw[i]) && out.indexOf(raw[i]) < 0) out.push(raw[i]);
+    }
+    return out.length > ZU_QUOTA_SOURCE_MAX ? null : out;
+  }
   /* 展示列表解析（折叠前的有序 id 表）：
    * current＝只当前；pinned＝固定顺序原样（空表即空，绝不自动切回当前）；current-and-pinned＝当前优先，
    * 再按固定顺序追加、相同完整 id 去重（当前切走后自然恢复固定顺序）。 */
@@ -411,6 +422,91 @@
       if (tail) out += tail[0].toUpperCase();
     }
     return out || "•";
+  }
+  /* ---------- Quota Monitor 1.1 R2：展示名与可区分简称（纯函数层，无 DOM、不读 state） ----------
+   * 展示名：长名先保留区分后缀（「 · 实例」整段保留——截掉它两个长名实例就分不出），再截断前段；总长 ≤ 48。
+   * 只截断展示串：不动来源 id、不带凭据；原始 id 只在来源没有显示名时才作展示名（既有口径）。 */
+  var ZU_QUOTA_NAME_MAX = 48;
+  function zuQuotaDisplayName(raw) {
+    var s = String(raw == null ? "" : raw);
+    if (s.length <= ZU_QUOTA_NAME_MAX) return s;
+    var c = s.lastIndexOf(" · ");
+    if (c < 0) return s.slice(0, ZU_QUOTA_NAME_MAX - 1) + "…";
+    var tail = s.slice(c + 3), tailMax = ZU_QUOTA_NAME_MAX - 9;
+    if (tail.length > tailMax) tail = "…" + tail.slice(-(tailMax - 1));   // 实例段过长也留尾（区分字符通常在末尾）
+    var headMax = Math.max(6, ZU_QUOTA_NAME_MAX - tail.length - 3);
+    return s.slice(0, headMax - 1) + "… · " + tail;
+  }
+  function zuQuotaShortBase(name) {   // 基础简称：「·」前一段的首个词；无空格的连续中文取前两个字
+    var parts = String(name || "").split("·"), s = parts[0].replace(/\s+$/, "");
+    if (!s.trim() && parts.length > 1) s = parts.slice(1).join("·").replace(/^\s+/, "");   // 「·」前段全是空白：改取后段（否则简称是空串）
+    var sp = s.indexOf(" ");
+    if (sp > 0) return s.slice(0, sp);
+    return /[\u4e00-\u9fff]/.test(s) ? s.slice(0, 2) : s;
+  }
+  function zuQuotaBadgeBase(name) {   // 基础徽章：简称前两个非空白字符
+    var label = String(name || "").replace(/^\s+/, ""), out = "";
+    for (var i = 0; i < label.length && out.length < 2; i++) if (/\S/.test(label[i])) out += label[i];
+    return out || "•";
+  }
+  /* 整表分配可区分简称与徽章：对整份逻辑列表先分配、再折叠（折叠只决定显示哪几个，不参与命名）。
+   * 同一基础简称（不分大小写）出现多次即冲突——同族多实例、不同品牌同前缀同样处理：冲突各方＝基础＋序号，
+   * 序号按稳定 id 排序（重排、缩放、折叠都不换号）。徽章层按同样规则独立去重（不同简称截到两个字符后仍可能撞），
+   * 末尾再按 id 序终检一次，保证表内简称、徽章各自唯一。 */
+  /* 稳定 id 的自然序（同名序号与终检都用它）：数字段按数值比，其余按码元——同一批实例按数字编号时（a:3…a:14）
+     序号与实例号一致，清单里读作「Other1 · 3」而不是字典序的「Other6 · 3」；不含数字的 id 与字典序相同。 */
+  function zuQuotaIdCompare(a, b) {
+    a = String(a); b = String(b);
+    var i = 0, j = 0, ca, cb, ma, mb, va, vb;
+    while (i < a.length && j < b.length) {
+      ca = a.charCodeAt(i) >= 48 && a.charCodeAt(i) <= 57;
+      cb = b.charCodeAt(j) >= 48 && b.charCodeAt(j) <= 57;
+      if (ca && cb) {
+        ma = /^\d+/.exec(a.slice(i))[0]; mb = /^\d+/.exec(b.slice(j))[0];
+        va = parseFloat(ma); vb = parseFloat(mb);
+        if (va !== vb) return va < vb ? -1 : 1;
+        if (ma.length !== mb.length) return ma.length < mb.length ? -1 : 1;
+        i += ma.length; j += mb.length;
+      } else {
+        ca = a.charCodeAt(i); cb = b.charCodeAt(j);
+        if (ca !== cb) return ca < cb ? -1 : 1;
+        i++; j++;
+      }
+    }
+    return (a.length - i) - (b.length - j) || a.length - b.length;
+  }
+  function zuQuotaAliasTable(ids, names) {
+    /* 分组表、已用表、结果表都是无原型对象：键来自来源 id 与远端显示名——显示名首词恰是 constructor／toString 这类
+       Object.prototype 成员名时，普通对象会取到继承成员（对函数调 push 抛错，整帧清单渲染中断）；查表里没有的 id 也只会得到 undefined */
+    var shortOf = Object.create(null), badgeOf = Object.create(null), sGroups = Object.create(null), bGroups = Object.create(null), i, id, k;
+    for (i = 0; i < ids.length; i++) {
+      id = ids[i];
+      shortOf[id] = zuQuotaShortBase(names[id]);
+      badgeOf[id] = zuQuotaBadgeBase(shortOf[id]);
+      k = String(shortOf[id]).toLowerCase();
+      (sGroups[k] || (sGroups[k] = [])).push(id);
+      k = String(badgeOf[id]).toLowerCase();
+      (bGroups[k] || (bGroups[k] = [])).push(id);
+    }
+    function number(groups, out) {
+      for (k in groups) if (groups[k].length > 1) {
+        groups[k].slice().sort(zuQuotaIdCompare).forEach(function (sid, n) { out[sid] = out[sid] + (n + 1); });
+      }
+    }
+    function dedupe(out) {   // 终检：编号后仍撞（基础名本身以数字结尾撞上别组的编号）——按 id 序补位
+      var used = Object.create(null), order = ids.slice().sort(zuQuotaIdCompare), n, low;
+      for (i = 0; i < order.length; i++) {
+        id = order[i]; low = String(out[id]).toLowerCase();
+        if (used[low]) {
+          n = 2;
+          do { out[id] = String(out[id]).replace(/\d+$/, "") + (n++); low = String(out[id]).toLowerCase(); } while (used[low]);
+        }
+        used[low] = true;
+      }
+    }
+    number(sGroups, shortOf); number(bGroups, badgeOf);
+    dedupe(shortOf); dedupe(badgeOf);
+    return { short: shortOf, badge: badgeOf };
   }
 
   /* ---------- v356 系统状态（issue #338 / statusbar-system-status.md（git 历史））：纯展示层。
