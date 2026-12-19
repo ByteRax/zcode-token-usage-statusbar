@@ -66,7 +66,7 @@ __raxExports.X = X;
 |---|---|---|---|---|
 | `pixi` | `8.23.0` | 无 | `src/theme-engine/vendor/pixi.js/8.23.0/rax-pixi.iife.js` 原样（顶部加 MIT 许可注释）＋ 11 名导出 | `Application, Container, Sprite, Graphics, Texture, CanvasSource, Shader, RendererType, Rectangle, Mesh, Geometry` |
 | `fx` | `1.1.0` | `pixi@8.23.0` | `src/theme-engine/` 下 runtime／motion／integration／renderers／shaders 及 FX 入口 | `raxCreateThemeFxRuntime`、`raxCreateShaderLayer`、`raxCreateSurfaceRegistry`、`raxCreateInstancedQuadBatch` |
-| `snowtale` | `1.2.1` | `pixi@8.23.0`、`fx@1.1.0`、`snowtale.schema@1.0.0` | 雪场景引擎源＋原 overlay 雪专属分片＋场景宿主／设置界面／入口 | `pkg`（见 3.3） |
+| `snowtale` | `1.2.2` | `pixi@8.23.0`、`fx@1.1.0`、`snowtale.schema@1.0.0` | 雪场景引擎源＋原 overlay 雪专属分片＋场景宿主／设置界面／入口 | `pkg`（见 3.3） |
 | `snowtale.schema` | `1.0.0` | 无 | 由 `src/theme-pack/snowtale/01-config.js` 的 `zuSnowSettingsSpec()` 生成的纯数据 | `schema`（见 7.3） |
 | `fixture.rain`（仅测试） | `1.0.1` | `pixi@8.23.0`、`fx@1.1.0` | 夹具主题，用于共享依赖与并发用例 | `pkg` |
 

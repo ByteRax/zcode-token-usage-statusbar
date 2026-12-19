@@ -98,14 +98,14 @@ function zuThemeBottomProfileY(x, rect, radii) {
   return yB;
 }
 
-function zuThemeFindComposerShell(composer, visibleFn, win) {
+function zuThemeFindComposerShell(composer, visibleFn, getStyle) {
   if (!composer || typeof composer.querySelector !== "function") return null;
   var surface = composer.querySelector(".chat-composer-input-surface");
   if (!visibleFn(surface)) return null;
   /* Highspeed or draft contextHeader renders the visible rounded shell on .chat-composer-input-surface itself;
    * normal conversations render the visible rounded bg-input shell on inner [data-composer-layout]. */
   var isHighspeed = typeof surface.getAttribute === "function" && surface.getAttribute("data-highspeed-composer") === "true";
-  var surfStyle = win && typeof win.getComputedStyle === "function" ? win.getComputedStyle(surface) : null;
+  var surfStyle = getStyle ? getStyle(surface) : null;
   var bgText = surfStyle && typeof surfStyle.backgroundColor === "string" ? surfStyle.backgroundColor.trim() : "";
   var surfBg = !!bgText && bgText !== "transparent" && !/,\s*0(?:\.0+)?\s*\)$/.test(bgText);
   if (isHighspeed || surfBg) return surface;
@@ -337,6 +337,14 @@ function zuThemeCreateHostReader(opts) {
    * the truth". The old implementation ran a full re-read (timeline-wide scan) on every
    * reconcile just to compare revision numbers. */
   var dirty = true, lastGood = null;
+  /* Per-pass layout cache. One read() measures dozens of nodes that share the same handful of
+   * ancestors; caching getComputedStyle results and ancestor boxes for the duration of a single
+   * pass cuts forced style/layout reads by an order of magnitude without changing what is
+   * measured. The cache only lives inside one read() (reset at entry) and is dropped on
+   * invalidate(), so it never survives a mutation the reader has been told about — during a
+   * pass no external event can land (observers fire at microtask checkpoints) and the read
+   * itself writes no styles, so layout is stable while it is cached. */
+  var pass = null;
   /* 复审 B0/B1：失效只作废「快照新鲜度」，绝不重编号节点身份。WeakMap 里的 id 是
    * timeline/胶囊的稳定 surface 身份（physicalSignature 与物理迁移键都消费它）——
    * 以前这里连 WeakMap 一起清空，流式纯文本尾沿也会让 Ground 从 timeline.1.ground
@@ -347,17 +355,31 @@ function zuThemeCreateHostReader(opts) {
   function invalidate() {
     previous = "";
     dirty = true; lastGood = null;
+    pass = null;
   }
   function fail(reason) { invalidate(); return { ok: false, reason: reason }; }
+  function passStyle(el) {
+    if (typeof win.getComputedStyle !== "function") return null;
+    if (!pass) pass = { styles: new Map(), boxes: new Map() };
+    var s = pass.styles.get(el);
+    if (s === undefined) { s = win.getComputedStyle(el); pass.styles.set(el, s); }
+    return s;
+  }
+  function passBox(el) {
+    if (!pass) pass = { styles: new Map(), boxes: new Map() };
+    var b = pass.boxes.get(el);
+    if (b === undefined) { b = el.getBoundingClientRect(); pass.boxes.set(el, b); }
+    return b;
+  }
   /* Single ancestor walk for both clipping and visibility: the old rect()/visible() pair climbed
    * the same 128-level chain twice and called getComputedStyle up to 256 times per node, which
    * was the main cost of a structural host re-read during AI streaming. */
   function measure(el, checkInert) {
-    var r = el.getBoundingClientRect(), left = r.left, top = r.top, right = r.left + r.width, bottom = r.top + r.height;
+    var r = passBox(el), left = r.left, top = r.top, right = r.left + r.width, bottom = r.top + r.height;
     var parent = el, depth = 0, visibleOk = true;
     if (checkInert === true && typeof el.closest === "function" && el.closest('[inert],[aria-hidden="true"]')) return { rect: null, visible: false };
     while (parent && depth++ < 128) {
-      var style = win.getComputedStyle(parent), clipX = /^(hidden|clip|scroll|auto)$/.test(style.overflowX || style.overflow || ""),
+      var style = passStyle(parent), clipX = /^(hidden|clip|scroll|auto)$/.test(style.overflowX || style.overflow || ""),
         clipY = /^(hidden|clip|scroll|auto)$/.test(style.overflowY || style.overflow || "");
       if (visibleOk && (!style || style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0 ||
           style.contentVisibility === "hidden" || style.contentVisibility === "auto")) visibleOk = false;
@@ -367,7 +389,7 @@ function zuThemeCreateHostReader(opts) {
          * when overflow is specified — the plugin's .zu-caps/.zu-main wrappers are exactly that
          * shape; intersecting with their empty box zeroed real chips out of every surface. */
         if (style.display !== "contents") {
-          var box = parent.getBoundingClientRect();
+          var box = passBox(parent);
           if (clipX) { left = Math.max(left, box.left); right = Math.min(right, box.left + box.width); }
           if (clipY) { top = Math.max(top, box.top); bottom = Math.min(bottom, box.top + box.height); }
         }
@@ -395,6 +417,7 @@ function zuThemeCreateHostReader(opts) {
       if (gate.external === "possible_conflict" || gate.external === "unknown") return fail("external_owner");
       var scope = gate.scope === undefined ? "workspace" : gate.scope;
       if (["composer", "workspace", "window"].indexOf(scope) < 0) return fail("unsupported_scope");
+      pass = { styles: new Map(), boxes: new Map() };
       var root = doc.querySelector('[data-root-workspace-surface="interactive"]');
       if (!visible(root)) return fail("no_surface");
       var timelines = Array.from(root.querySelectorAll('[data-v4-timeline-scroll="true"]'));
@@ -436,10 +459,10 @@ function zuThemeCreateHostReader(opts) {
             snowViewport = { x: uL, y: uT, width: uR - uL, height: uB - uT };
           }
         }
-        var card = zuThemeFindComposerShell(composer, visible, win), hasCard = visible(card);
+        var card = zuThemeFindComposerShell(composer, visible, passStyle), hasCard = visible(card);
         if (hasCard) {
           var box = rect(card), leftEdge = Math.max(area.x, box.x), rightEdge = Math.min(area.x + area.width, box.x + box.width);
-          var cardStyle = typeof win.getComputedStyle === "function" ? win.getComputedStyle(card) : null;
+          var cardStyle = passStyle(card);
           var cardRadii = zuThemeParseRadii(cardStyle, box.width, box.height);
           var capsules = composer.querySelectorAll('[data-testid="composer-status-row"] [data-status-capsule],[data-testid="composer-status-row"] .zu-caps [data-zu-key],[data-testid="v4-queue"]');
           if (capsules.length > 32) return fail("no_surface");
@@ -448,7 +471,7 @@ function zuThemeCreateHostReader(opts) {
             if (!visible(capsules[c])) continue;
             var cap = rect(capsules[c]);
             if (cap.y >= box.y || cap.y + cap.height < box.y - 96 || cap.x >= rightEdge || cap.x + cap.width <= leftEdge) continue;
-            var capStyle = typeof win.getComputedStyle === "function" ? win.getComputedStyle(capsules[c]) : null;
+            var capStyle = passStyle(capsules[c]);
             var capRadii = zuThemeParseRadii(capStyle, cap.width, cap.height);
             var capId = typeof capsules[c].getAttribute === "function" ? capsules[c].getAttribute("data-status-capsule") : null;
             var zuKey = !capId && typeof capsules[c].getAttribute === "function" ? capsules[c].getAttribute("data-zu-key") : null;
@@ -613,6 +636,7 @@ function zuThemeCreateHostReader(opts) {
       if (!result.ok) return fail(result.reason);
       tracked = tracked.filter(function (node) { if (seen.indexOf(node) >= 0) return true; ids.delete(node); return false; });
       dirty = false; lastGood = { rev: result.snapshot.rev, root: root };
+      pass = null;   /* 成功趟即弃缓存：不持元素与样式对象到下一次失效 */
       return result;
     } catch (e) { return fail("no_surface"); }
   }

@@ -11,7 +11,7 @@ var LK = "schema themeId version hostApi catalogSequence catalogDigest packages 
 var PK = ["id", "version", "rawSha256", "rawBytes"], CK = ["activeThemeId", "runtime", "settings"];
 var SK = ["schema", "key", "fields", "defaults", "stats"], QK = ["quality"], RK = ["protocol", "expectedRevision"];
 /* 规格 §8.5：静态目录 Core 与主进程各一份，测试对账；bytes 由构建工具回填 */
-var CATALOG = [{ id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.2.1", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.1", "snowtale.schema@1.0.0"], bytes: { raw: 1502032, compressed: 327068 } }];
+var CATALOG = [{ id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.2.2", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.2", "snowtale.schema@1.0.0"], bytes: { raw: 1503701, compressed: 327579 } }];
 var IDS = new Set(CATALOG.map(t => t.id));
 var obj = v => v !== null && typeof v === "object" && !Array.isArray(v), sv = v => typeof v === "string";
 var has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);

@@ -34,15 +34,50 @@ function zuThemeCreateHostWatch(opts) {
    * re-read (timeline-wide querySelectorAll + thousands of getComputedStyle). Coalesce structural
    * re-reads to at most one per 100ms. Text-only mutations (characterData during streaming) used
    * to schedule a full re-read at frame rate too — they only move reading/protected zones, so
-   * they get their own slower 150ms window. Scroll stays immediate. */
-  var STRUCTURE_MIN_INTERVAL_MS = 100, TEXT_MIN_INTERVAL_MS = 150;
+   * they get their own slower 150ms window. Scroll marks, window resize events and
+   * ResizeObserver callbacks (the frame-rate storm sources) go through the geometry slot
+   * instead of one full read per frame; rarer marks and the activation read stay immediate. */
+  var STRUCTURE_MIN_INTERVAL_MS = 100, TEXT_MIN_INTERVAL_MS = 150, GEOMETRY_MIN_INTERVAL_MS = 100;
+  /* Read-storm governor. A full re-read costs tens of ms of forced layout on a large host; while
+   * marks keep arriving (streaming, scroll storms, window resize) the base windows alone let
+   * reads run back-to-back, saturate the renderer main thread and push frame P95 into the
+   * hundreds of ms. Track an EWMA of actual read cost and raise the effective window while reads
+   * are expensive; step back down only after several consecutive cheap reads so one fast read
+   * cannot flip-flop the level. Deliberately self-contained: the pack cannot see the overlay's
+   * frame metrics, and read cost is the load the pack itself inflicts on the host. */
+  var GOV_WINDOWS_MS = [0, 250, 500, 1000], GOV_COST_L1_MS = 33, GOV_CHEAP_STREAK = 8, GOV_IDLE_RESET_MS = 30000;
+  var gov = { cost: 0, level: 0, cheap: 0, lastAt: -Infinity };
+  function govObserve(costMs) {
+    gov.cost = gov.cost === 0 ? costMs : gov.cost * 0.75 + costMs * 0.25;
+    var want = gov.cost >= GOV_COST_L1_MS * 3 ? 3 : gov.cost >= GOV_COST_L1_MS * 2 ? 2 : gov.cost >= GOV_COST_L1_MS ? 1 : 0;
+    if (want >= gov.level) { gov.level = want; gov.cheap = 0; return; }
+    if (costMs >= GOV_COST_L1_MS) { gov.cheap = 0; return; }   /* 迟滞：昂贵读打断廉价连击 */
+    if (++gov.cheap >= GOV_CHEAP_STREAK) { gov.level--; gov.cheap = 0; }
+  }
+  function nowMs() {
+    var perf = typeof doc.defaultView !== "undefined" && doc.defaultView && doc.defaultView.performance;
+    return perf && typeof perf.now === "function" ? perf.now() : Date.now();
+  }
+  function govTimeRead(read) {
+    var now = nowMs();
+    /* After a long quiet period the stored level describes a storm that is long over; the
+     * step-down streak needs reads to progress, so without this reset recovery would wait for
+     * eight whole windows of reads. Reset on idle instead. */
+    if (now - gov.lastAt > GOV_IDLE_RESET_MS) { gov.cost = 0; gov.level = 0; gov.cheap = 0; }
+    gov.lastAt = now;
+    var t0 = nowMs();
+    var result = read();
+    govObserve(nowMs() - t0);
+    return result;
+  }
   var throttle = {
     structure: { min: STRUCTURE_MIN_INTERVAL_MS, last: -Infinity, timer: null, ticket: 0 },
-    text: { min: TEXT_MIN_INTERVAL_MS, last: -Infinity, timer: null, ticket: 0 }
+    text: { min: TEXT_MIN_INTERVAL_MS, last: -Infinity, timer: null, ticket: 0 },
+    geometry: { min: GEOMETRY_MIN_INTERVAL_MS, last: -Infinity, timer: null, ticket: 0 }
   };
   function throttleFire(kind) {
-    var slot = throttle[kind], perf = typeof doc.defaultView !== "undefined" && doc.defaultView && doc.defaultView.performance;
-    var later = perf && typeof perf.now === "function" ? perf.now() : Date.now();
+    var slot = throttle[kind];
+    var later = nowMs();
     slot.last = later;
     /* P1 (review R2): a throttle timer armed while visible can fire after the window was
      * hidden. Reading then fails the gate as unverified_view, which the coordinator treats
@@ -50,17 +85,17 @@ function zuThemeCreateHostWatch(opts) {
      * immediate path's hidden short-circuit: drop this read, keep the window marked read
      * (the visibility mark itself already delivered the park). */
     if (doc.visibilityState !== "visible") return;
-    if (kind === "structure") syncResizeTargets();
+    if (kind === "structure" || kind === "geometry") syncResizeTargets();
     try { reader.invalidate(); } catch (e) { fail(); return; }
-    try { opts.onSnapshot(reader.read()); } catch (e) { fail(); }
+    try { opts.onSnapshot(govTimeRead(function () { return reader.read(); })); } catch (e) { fail(); }
   }
   /* Returns true when the mark was absorbed into the throttle window. */
   function throttleAbsorb(reason, kind) {
     var slot = throttle[kind];
-    var perf = typeof doc.defaultView !== "undefined" && doc.defaultView && doc.defaultView.performance;
-    var now = perf && typeof perf.now === "function" ? perf.now() : Date.now();
+    var now = nowMs();
     if (typeof win.setTimeout !== "function" || typeof win.clearTimeout !== "function") { slot.last = now; return false; }   // 无定时器能力的宿主：直接放行
-    if (now - slot.last < slot.min) {
+    var effMin = slot.min > GOV_WINDOWS_MS[gov.level] ? slot.min : GOV_WINDOWS_MS[gov.level];
+    if (now - slot.last < effMin) {
       if (slot.timer === null) {
         var ticket = ++slot.ticket;
         slot.timer = win.setTimeout(function () {
@@ -69,7 +104,7 @@ function zuThemeCreateHostWatch(opts) {
           /* Use the SAME clock as the comparison above, otherwise the mixed epochs make
            * now - slot.last hugely negative and throttle every later change. */
           throttleFire(kind);
-        }, slot.min - (now - slot.last));
+        }, effMin - (now - slot.last));
       }
       return true;
     }
@@ -138,6 +173,12 @@ function zuThemeCreateHostWatch(opts) {
       if (frame !== null) { try { win.cancelAnimationFrame(frame); } catch (e) { } frame = null; }
       return;
     }
+    /* Scroll marks, window resize events and ResizeObserver callbacks used to arm a fresh read
+     * per frame (rAF only coalesced marks that arrived within the same frame). During scroll
+     * storms or window drag-resize that meant a full re-read at frame rate — the same storm the
+     * structure slot already guards against. Absorb them into the geometry slot; rarer marks
+     * (fonts/external/visibility) and the activation read keep the immediate per-frame path. */
+    if ((reason === "scroll" || reason === "resize" || reason === "geometry") && throttleAbsorb(reason, "geometry")) return;
     if (frame !== null) return;
     try {
       var ticket = ++frameEpoch;
@@ -160,7 +201,7 @@ function zuThemeCreateHostWatch(opts) {
           fail();
           return;
         }
-        try { watchExternal(); opts.onSnapshot(reader.read()); } catch (e) { fail(); }
+        try { watchExternal(); opts.onSnapshot(govTimeRead(function () { return reader.read(); })); } catch (e) { fail(); }
       });
     } catch (e) { fail(); }
   }

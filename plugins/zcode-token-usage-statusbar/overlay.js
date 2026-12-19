@@ -60872,7 +60872,7 @@ function zuRcTopMenuKey(e) {
 
 
 
- var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.2.1", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.1", "snowtale.schema@1.0.0"], bytes: { raw: 1502032, compressed: 327068 } } ];
+ var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.2.2", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.2", "snowtale.schema@1.0.0"], bytes: { raw: 1503701, compressed: 327579 } } ];
 
 
 
@@ -65065,7 +65065,7 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v820";   // v819 old → v820 new（全局规则：所有动画忽略系统「减少动态效果」——CSS 降级块与 JS 判定全部移除；v819 已随上一合并占用）
+    var VERSION = "v821";   // v820 old → v821 new（主题目录行同步 snowtale 1.2.2 版本与字节；v820 已随上一合并占用）
     
 
 
