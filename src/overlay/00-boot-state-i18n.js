@@ -415,8 +415,11 @@
   /* 来源徽章（隐藏名称时的可辨图标）：取来源名的前两个字符作缩写；同族多实例时追加实例后段的首个
    * 字母数字，保证重名实例可辨。只读字符串、不触 DOM；调用方负责转义。 */
   function zuQuotaAliasOf(id, name, dupFamily) {
-    var label = String(name || "").replace(/^\s+/, ""), out = "";
-    for (var i = 0; i < label.length && out.length < 2; i++) if (/\S/.test(label[i])) out += label[i];
+    var label = String(name || "").replace(/^\s+/, ""), out = "", i, w, n;
+    for (i = 0, n = 0; i < label.length && n < 2; i += w) {// 前两个非空白字符按字符计：代理对算一个，同 zuQuotaBadgeBase
+      w = zuQuotaIsPair(label, i) ? 2 : 1;
+      if (/\S/.test(label[i])) { out += label.slice(i, i + w); n++; }
+    }
     if (dupFamily) {
       var tail = String(id || "").slice(String(id || "").indexOf(":") + 1).replace(/[^A-Za-z0-9]/g, "");
       if (tail) out += tail[0].toUpperCase();
@@ -425,28 +428,39 @@
   }
   /* ---------- Quota Monitor 1.1 R2：展示名与可区分简称（纯函数层，无 DOM、不读 state） ----------
    * 展示名：长名先保留区分后缀（「 · 实例」整段保留——截掉它两个长名实例就分不出），再截断前段；总长 ≤ 48。
-   * 只截断展示串：不动来源 id、不带凭据；原始 id 只在来源没有显示名时才作展示名（既有口径）。 */
+   * 只截断展示串：不动来源 id、不带凭据；原始 id 只在来源没有显示名时才作展示名（既有口径）。
+   * 字符边界：预算按码元计（48），切点按字符落（zuQuotaIsPair／zuQuotaCut）——增补平面字符（emoji 等）占两个码元，切在中间会留下
+   * 孤立代理项（真机渲染成方框／乱码，两张表还因此撞号）；预算不够放下整个字符时少截一个码元，结果只会更短、不会超预算。 */
   var ZU_QUOTA_NAME_MAX = 48;
+  function zuQuotaIsPair(s, i) {
+    var c = s.charCodeAt(i), d = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+    return c >= 0xd800 && c <= 0xdbff && d >= 0xdc00 && d <= 0xdfff;
+  }
+  function zuQuotaCut(s, end) { return end > 0 && end < s.length && zuQuotaIsPair(s, end - 1) ? end - 1 : end; }
   function zuQuotaDisplayName(raw) {
     var s = String(raw == null ? "" : raw);
     if (s.length <= ZU_QUOTA_NAME_MAX) return s;
     var c = s.lastIndexOf(" · ");
-    if (c < 0) return s.slice(0, ZU_QUOTA_NAME_MAX - 1) + "…";
+    if (c < 0) return s.slice(0, zuQuotaCut(s, ZU_QUOTA_NAME_MAX - 1)) + "…";
     var tail = s.slice(c + 3), tailMax = ZU_QUOTA_NAME_MAX - 9;
-    if (tail.length > tailMax) tail = "…" + tail.slice(-(tailMax - 1));   // 实例段过长也留尾（区分字符通常在末尾）
+    if (tail.length > tailMax) { var from = tail.length - (tailMax - 1); if (zuQuotaIsPair(tail, from - 1)) from++; tail = "…" + tail.slice(from); }// 实例段过长也留尾（区分字符通常在末尾）
     var headMax = Math.max(6, ZU_QUOTA_NAME_MAX - tail.length - 3);
-    return s.slice(0, headMax - 1) + "… · " + tail;
+    return s.slice(0, zuQuotaCut(s, headMax - 1)) + "… · " + tail;
   }
   function zuQuotaShortBase(name) {   // 基础简称：「·」前一段的首个词；无空格的连续中文取前两个字
     var parts = String(name || "").split("·"), s = parts[0].replace(/\s+$/, "");
     if (!s.trim() && parts.length > 1) s = parts.slice(1).join("·").replace(/^\s+/, "");   // 「·」前段全是空白：改取后段（否则简称是空串）
     var sp = s.indexOf(" ");
     if (sp > 0) return s.slice(0, sp);
-    return /[\u4e00-\u9fff]/.test(s) ? s.slice(0, 2) : s;
+    if (!/[\u4e00-\u9fff]/.test(s)) return s;
+    return s.slice(0, zuQuotaIsPair(s, 1) ? 3 : 2);// 前两个字按字符计：第二个字是增补平面字符时连它的低代理项一起取
   }
-  function zuQuotaBadgeBase(name) {   // 基础徽章：简称前两个非空白字符
-    var label = String(name || "").replace(/^\s+/, ""), out = "";
-    for (var i = 0; i < label.length && out.length < 2; i++) if (/\S/.test(label[i])) out += label[i];
+  function zuQuotaBadgeBase(name) {   // 基础徽章：简称前两个非空白字符（按字符计，代理对算一个）
+    var label = String(name || "").replace(/^\s+/, ""), out = "", i, w, n;
+    for (i = 0, n = 0; i < label.length && n < 2; i += w) {
+      w = zuQuotaIsPair(label, i) ? 2 : 1;
+      if (/\S/.test(label[i])) { out += label.slice(i, i + w); n++; }
+    }
     return out || "•";
   }
   /* 整表分配可区分简称与徽章：对整份逻辑列表先分配、再折叠（折叠只决定显示哪几个，不参与命名）。
@@ -454,17 +468,20 @@
    * 序号按稳定 id 排序（重排、缩放、折叠都不换号）。徽章层按同样规则独立去重（不同简称截到两个字符后仍可能撞），
    * 末尾再按 id 序终检一次，保证表内简称、徽章各自唯一。 */
   /* 稳定 id 的自然序（同名序号与终检都用它）：数字段按数值比，其余按码元——同一批实例按数字编号时（a:3…a:14）
-     序号与实例号一致，清单里读作「Other1 · 3」而不是字典序的「Other6 · 3」；不含数字的 id 与字典序相同。 */
+     序号与实例号一致，清单里读作「Other1 · 3」而不是字典序的「Other6 · 3」；不含数字的 id 与字典序相同。
+     数字段不经 Number／parseFloat（超过 2^53 的整数、上百位的序号会算成同值，比较为 0 → 排序退化成输入顺序、编号随正反序翻转）：
+     去前导零后先比有效长度（全零段规范化成 "0"），等长按码元（即数值序），仍相等再按原长度（短者在前，0/00、1/01 的既有 tie-break）。 */
   function zuQuotaIdCompare(a, b) {
     a = String(a); b = String(b);
-    var i = 0, j = 0, ca, cb, ma, mb, va, vb;
+    var i = 0, j = 0, ca, cb, ma, mb, na, nb;
     while (i < a.length && j < b.length) {
       ca = a.charCodeAt(i) >= 48 && a.charCodeAt(i) <= 57;
       cb = b.charCodeAt(j) >= 48 && b.charCodeAt(j) <= 57;
       if (ca && cb) {
         ma = /^\d+/.exec(a.slice(i))[0]; mb = /^\d+/.exec(b.slice(j))[0];
-        va = parseFloat(ma); vb = parseFloat(mb);
-        if (va !== vb) return va < vb ? -1 : 1;
+        na = ma.replace(/^0+/, "") || "0"; nb = mb.replace(/^0+/, "") || "0";
+        if (na.length !== nb.length) return na.length < nb.length ? -1 : 1;
+        if (na !== nb) return na < nb ? -1 : 1;
         if (ma.length !== mb.length) return ma.length < mb.length ? -1 : 1;
         i += ma.length; j += mb.length;
       } else {

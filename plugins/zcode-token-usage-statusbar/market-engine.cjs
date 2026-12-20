@@ -14822,7 +14822,7 @@ function mktCreateGateway(deps) {
     } else if (conn.phase === "request") {
       conn.processing = true;
       Promise.resolve(handleRequest(conn, line)).catch(function (e) {
-        log.error(mktScrubText("gateway request handler error: " + ((e && e.message) || e)));
+        try { if (typeof log.error === "function") log.error(mktScrubText("gateway request handler error: " + ((e && e.message) || e))); } catch (e2) {   }
         destroyConn(conn);
       }).then(function () {
         conn.processing = false;
@@ -14887,8 +14887,13 @@ function mktCreateGateway(deps) {
           
           
           
-          (code === "EADDRINUSE" || code === "EEXIST" ? log.warn : log.error)(
-            mktScrubText("gateway server error: " + (code || err.message || err)));
+          try {
+            if (code === "EADDRINUSE" || code === "EEXIST") {
+              if (typeof log.warn === "function") log.warn(mktScrubText("gateway server error: " + (code || err.message || err)));
+            } else if (typeof log.error === "function") {
+              log.error(mktScrubText("gateway server error: " + (code || err.message || err)));
+            }
+          } catch (e) {   }
         });
       }
       var onErr = function (err) {

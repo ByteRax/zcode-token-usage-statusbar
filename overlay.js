@@ -415,8 +415,11 @@
   
 
   function zuQuotaAliasOf(id, name, dupFamily) {
-    var label = String(name || "").replace(/^\s+/, ""), out = "";
-    for (var i = 0; i < label.length && out.length < 2; i++) if (/\S/.test(label[i])) out += label[i];
+    var label = String(name || "").replace(/^\s+/, ""), out = "", i, w, n;
+    for (i = 0, n = 0; i < label.length && n < 2; i += w) {
+      w = zuQuotaIsPair(label, i) ? 2 : 1;
+      if (/\S/.test(label[i])) { out += label.slice(i, i + w); n++; }
+    }
     if (dupFamily) {
       var tail = String(id || "").slice(String(id || "").indexOf(":") + 1).replace(/[^A-Za-z0-9]/g, "");
       if (tail) out += tail[0].toUpperCase();
@@ -426,27 +429,38 @@
   
 
 
+
+
   var ZU_QUOTA_NAME_MAX = 48;
+  function zuQuotaIsPair(s, i) {
+    var c = s.charCodeAt(i), d = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+    return c >= 0xd800 && c <= 0xdbff && d >= 0xdc00 && d <= 0xdfff;
+  }
+  function zuQuotaCut(s, end) { return end > 0 && end < s.length && zuQuotaIsPair(s, end - 1) ? end - 1 : end; }
   function zuQuotaDisplayName(raw) {
     var s = String(raw == null ? "" : raw);
     if (s.length <= ZU_QUOTA_NAME_MAX) return s;
     var c = s.lastIndexOf(" · ");
-    if (c < 0) return s.slice(0, ZU_QUOTA_NAME_MAX - 1) + "…";
+    if (c < 0) return s.slice(0, zuQuotaCut(s, ZU_QUOTA_NAME_MAX - 1)) + "…";
     var tail = s.slice(c + 3), tailMax = ZU_QUOTA_NAME_MAX - 9;
-    if (tail.length > tailMax) tail = "…" + tail.slice(-(tailMax - 1));   
+    if (tail.length > tailMax) { var from = tail.length - (tailMax - 1); if (zuQuotaIsPair(tail, from - 1)) from++; tail = "…" + tail.slice(from); }
     var headMax = Math.max(6, ZU_QUOTA_NAME_MAX - tail.length - 3);
-    return s.slice(0, headMax - 1) + "… · " + tail;
+    return s.slice(0, zuQuotaCut(s, headMax - 1)) + "… · " + tail;
   }
   function zuQuotaShortBase(name) {   
     var parts = String(name || "").split("·"), s = parts[0].replace(/\s+$/, "");
     if (!s.trim() && parts.length > 1) s = parts.slice(1).join("·").replace(/^\s+/, "");   
     var sp = s.indexOf(" ");
     if (sp > 0) return s.slice(0, sp);
-    return /[\u4e00-\u9fff]/.test(s) ? s.slice(0, 2) : s;
+    if (!/[\u4e00-\u9fff]/.test(s)) return s;
+    return s.slice(0, zuQuotaIsPair(s, 1) ? 3 : 2);
   }
   function zuQuotaBadgeBase(name) {   
-    var label = String(name || "").replace(/^\s+/, ""), out = "";
-    for (var i = 0; i < label.length && out.length < 2; i++) if (/\S/.test(label[i])) out += label[i];
+    var label = String(name || "").replace(/^\s+/, ""), out = "", i, w, n;
+    for (i = 0, n = 0; i < label.length && n < 2; i += w) {
+      w = zuQuotaIsPair(label, i) ? 2 : 1;
+      if (/\S/.test(label[i])) { out += label.slice(i, i + w); n++; }
+    }
     return out || "•";
   }
   
@@ -455,16 +469,19 @@
 
   
 
+
+
   function zuQuotaIdCompare(a, b) {
     a = String(a); b = String(b);
-    var i = 0, j = 0, ca, cb, ma, mb, va, vb;
+    var i = 0, j = 0, ca, cb, ma, mb, na, nb;
     while (i < a.length && j < b.length) {
       ca = a.charCodeAt(i) >= 48 && a.charCodeAt(i) <= 57;
       cb = b.charCodeAt(j) >= 48 && b.charCodeAt(j) <= 57;
       if (ca && cb) {
         ma = /^\d+/.exec(a.slice(i))[0]; mb = /^\d+/.exec(b.slice(j))[0];
-        va = parseFloat(ma); vb = parseFloat(mb);
-        if (va !== vb) return va < vb ? -1 : 1;
+        na = ma.replace(/^0+/, "") || "0"; nb = mb.replace(/^0+/, "") || "0";
+        if (na.length !== nb.length) return na.length < nb.length ? -1 : 1;
+        if (na !== nb) return na < nb ? -1 : 1;
         if (ma.length !== mb.length) return ma.length < mb.length ? -1 : 1;
         i += ma.length; j += mb.length;
       } else {
@@ -61058,7 +61075,7 @@ function zuRcTopMenuKey(e) {
 
  var zuThemeCheckMemo = new WeakMap();
  function zuThemeCheckMemoFor(client) { if (!client || typeof client !== "object") return {}; var memo = zuThemeCheckMemo.get(client); if (!memo) { memo = {}; zuThemeCheckMemo.set(client, memo); } return memo; }
- function zuThemeCreateCenter(opts) { var root = opts.root, client = opts.client, L = opts.L; var session = opts.session || null, navigate = typeof opts.navigate === "function" ? opts.navigate : null; var draft = null, waiting = null, opened = false, unsubs = []; var listing = null, checks = zuThemeCheckMemoFor(client), progress = new Map(), errors = new Map(), inflight = {}, versionView = null, armed = null, slotOn = false, note = null, poll = null; function q(sel) { return root.querySelector(sel); } function f(a, i) { return '[data-theme-' + a + '="' + i + '"]'; } function ga(el, a) { return el.getAttribute("data-theme-" + a); }
+ function zuThemeCreateCenter(opts) { var root = opts.root, client = opts.client, L = opts.L; var session = opts.session || null, navigate = typeof opts.navigate === "function" ? opts.navigate : null; var draft = null, waiting = null, opened = false, unsubs = []; var listing = null, checks = zuThemeCheckMemoFor(client), progress = new Map(), errors = new Map(), inflight = {}, versionView = null, armed = null, slotOn = false, note = null, poll = null, listGen = 0, listFloor = 0, listFails = 0, evtSeq = 0, opSeq = new Map(); function q(sel) { return root.querySelector(sel); } function f(a, i) { return '[data-theme-' + a + '="' + i + '"]'; } function ga(el, a) { return el.getAttribute("data-theme-" + a); }
  function sd() { return draft && draft.state(); } function loadErr() { try { return client.loadError && client.loadError(); } catch (e) { return null; } } function fatal(code) { return code === "unsupported_schema" || code === "corrupt_config" || code === "io_error"; }     function snap() { try { return client.snapshot(); } catch (e) { return null; } } function verified() { var s = sd(); return s && s.open ? s.verified : null; } function usable() { var s = sd(); return !!(s && s.open); } function blocked() { var s = sd(); return !usable() || !!(s && s.open && (s.pending || s.conflict)); }
  
 
@@ -61097,8 +61114,22 @@ function zuRcTopMenuKey(e) {
  var row = Object.prototype.hasOwnProperty.call(ERROR_ROW, error) ? ERROR_ROW[error] : 9, base = ERROR_ROWS[row], act = ERROR_ACTION[row];
  return { text: base[0], textEn: base[1], label: base[2], labelEn: base[3], action: Array.isArray(act) ? act[0] : act, intent: Array.isArray(act) ? act[1] || null : null };
  } function bad(id, r) { if (!r || !r.ok) { errors.set(id, { error: r && r.error || "unavailable" }); return true; } return false; } function request(action, payload, done) { try { return client.request(action, payload, function (result) { if (result && result.snapshot !== undefined) sync(); if (done) done(result); }); } catch (e) { if (done) done(UNAVAIL); return null; } } function prepare(id, intent) { var doc = verified(); inflight[id] = true; errors.delete(id); versionView = note = null; sync(); request("theme-prepare", { protocol: 1, themeId: id, intent: intent, expectedRevision: doc ? doc.revision : 0, lang: client.lang(), tokens: client.tokens() }, function (result) { delete inflight[id]; bad(id, result); sync(); relist(); }); } function applyCandidate(id, done) { var s = sd(); if (!s || !s.open || s.pending || s.conflict) { sync(); return false; } s.draft.activeThemeId = id; if (!draft.update(s.draft)) { sync(); return false; } return draft.apply(function (result) { if (result && !result.ok && result.error !== "revision_conflict") { if (armed && armed.stage === "switching" && id === "builtin.native") { errors.set(armed.id, { error: result.error }); armed = null; } else errors.set(id, { error: result.error }); } sync(); if (done) done(result); }) !== false; }  
- function check(id) { if (inflight[id]) return; inflight[id] = "check"; versionView = note = null; errors.delete(id); sync(); request("theme-check", { themeId: id }, function (result) { delete inflight[id]; if (bad(id, result)) errors.get(id).intent = "check"; else { checks[id] = result; if (installed(id) && !updatable(id)) note = [id, L("已是最新版本。", "You are up to date.")]; } sync(); }); } function armedList(a) { relist(function (r) { if (armed === a) { if (r && r.ok) a.stage = "ready"; else armed = null; } sync(); }); } function relist(done) { if (!opened) return; request("theme-list", {}, function (result) { if (result && result.ok) listing = result;
- var ops = (result && result.operations) || []; progress.forEach(function (op, key) { if (rank(op.stage) === 1 && !ops.some(function (o) { return o && o.operationId === key; })) progress.delete(key); }); ops.forEach(function (op) { if (op && op.operationId && (!progress.has(op.operationId) || (rank(op.stage) === 2 && rank(progress.get(op.operationId).stage) === 1))) progress.set(op.operationId, op); }); if (opened && poll === null && ops.some(function (o) { return o && rank(o.stage) === 1 && !inflight[o.themeId]; })) poll = setTimeout(function () { poll = null; relist(); }, 2000); sync(); if (done) done(result); }); } function sizeText(bytes) { bytes = Number(bytes) || 0; return bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(bytes / 1024)) + " KB"; }
+ function check(id) { if (inflight[id]) return; inflight[id] = "check"; versionView = note = null; errors.delete(id); sync(); request("theme-check", { themeId: id }, function (result) { delete inflight[id]; if (bad(id, result)) errors.get(id).intent = "check"; else { checks[id] = result; if (installed(id) && !updatable(id)) note = [id, L("已是最新版本。", "You are up to date.")]; } sync(); }); } function armedList(a) { relist(function (r) { if (armed === a) { if (r && r.ok) a.stage = "ready"; else armed = null; } sync(); }); }
+
+
+
+
+ var LIST_FAIL_LIMIT = 3;
+ function listRunning() { var hit = false; progress.forEach(function (op) { if (rank(op.stage) === 1 && !inflight[op.themeId]) hit = true; }); return hit; }
+ function applyList(result, sentAt) {
+ var okList = !!(result && result.ok), ops = okList && Array.isArray(result.operations) ? result.operations : null;
+ if (okList) listing = result;
+ if (!ops) listFails++; else { listFails = 0;
+ progress.forEach(function (op, key) { if (rank(op.stage) === 1 && !(opSeq.get(key) > sentAt) && !ops.some(function (o) { return o && o.operationId === key; })) { progress.delete(key); opSeq.delete(key); } });
+ ops.forEach(function (op) { if (op && op.operationId && !(opSeq.get(op.operationId) > sentAt) && (!progress.has(op.operationId) || (rank(op.stage) === 2 && rank(progress.get(op.operationId).stage) === 1))) progress.set(op.operationId, op); }); }
+ if (opened && poll === null && listRunning() && (ops || listFails < LIST_FAIL_LIMIT)) poll = setTimeout(function () { poll = null; relist(); }, 2000);
+ sync(); }
+ function relist(done) { if (!opened) return; var gen = ++listGen, sentAt = evtSeq; request("theme-list", {}, function (result) { var live = opened && gen > listFloor; if (live) { if (result && result.ok) listFloor = gen; applyList(result, sentAt); } if (done) done(result); }); } function sizeText(bytes) { bytes = Number(bytes) || 0; return bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(bytes / 1024)) + " KB"; }
   
  function stateLine(id) { if (armed && armed.id === id) { var meta = info(id); return armed.stage === "switching" ? (armed.was && !armed.req ? L("正在切回默认…", "Switching to native…") : L("正在准备删除…", "Preparing removal…")) : L("确认删除：可释放约 ", "Confirm removal: frees about ") + sizeText(meta.reclaimable) + (meta.shared ? L("，与其他主题共用的依赖会保留", "; dependencies shared with other themes are kept") : ""); } if (versionView === id) { var i = info(id); return i.installedVersion ? L("版本 ", "Version ") + i.installedVersion : L("未安装", "Not installed"); } var applying = L("正在应用", "Applying"); if (inflight[id]) return inflight[id] === "check" ? L("检查中", "Checking") : applying;     var op = runningOp(id); if (op) { if (op.stage === "resolve") return L("检查中", "Checking"); if (op.stage === "download") { var total = Number(op.total) || 0; return L("下载中 ", "Downloading ") + (total > 0 ? Math.min(100, Math.max(0, Math.round((Number(op.received) || 0) / total * 100))) : 0) + "%"; } if (op.stage === "verify") return L("校验中", "Verifying"); return applying;    
  } var doc = verified(), active = !!(doc && doc.activeThemeId === id); if (active) return updatable(id) ? L("使用中 · 可更新", "In use · update available") : L("使用中", "In use"); if (installed(id)) return updatable(id) ? L("已下载 · 可更新", "Downloaded · update available") : L("已下载 · 应用", "Downloaded · apply"); return ""; } function syncCard(id) { var doc = verified(), s = draft && draft.state(), active = !!(doc && doc.activeThemeId === id); var node = q(f('state', id)); if (node) node.textContent = stateLine(id); node = q(f('size', id)); if (node) { var bytes = info(id).bytes, sum = bytes && (bytes.compressed || bytes.raw) || 0; node.textContent = sum ? L("约 ", "About ") + sizeText(sum) : ""; } node = q(f('apply', id)); if (node) { node.disabled = blocked() || busyTheme(id) || (id === "builtin.native" ? active : anyBusy()); node.textContent = id === "builtin.native" ? L("应用", "Apply") : active ? L("使用中", "In use") : installed(id) ? L("应用", "Apply") : L("☁ 应用", "☁ Apply");
@@ -61127,11 +61158,11 @@ function sync() { if (!opened) return;     var s = sd();
 
    if (closeMenus() && event.stopPropagation) { if (btn && target.closest("[data-theme-menu],[data-theme-menu-list]")) btn.focus(); if (event.preventDefault) event.preventDefault(); event.stopPropagation(); } return; }
    if (event.key === "Tab") { if (btn && btn.getAttribute("aria-expanded") === "true") { closeMenus(); btn.focus(); if (event.preventDefault && !ga(target, "menu-item")) event.preventDefault(); } return; }
-   if (!target || !target.getAttribute || !ga(target, "menu-item")) return; var list = target.closest("[data-theme-menu-list]"); if (!list || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return; var items = menuItems(list), index = items.indexOf(target); if (index < 0) return; event.preventDefault(); var next = items[(index + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]; if (next && next.focus) next.focus(); } function bind() { root.addEventListener("click", click); root.addEventListener("change", change); root.addEventListener("keydown", keydown); } function unbind() { root.removeEventListener("click", click); root.removeEventListener("change", change); root.removeEventListener("keydown", keydown); } function open() { if (opened) return false; opened = true; bind(); if (session && session.watch) session.watch(sync); draft = zuThemeCreateDraft({ client: client, onChange: function () { sync(); } }); unsubs.push(client.subscribe(function () { sync(); })); unsubs.push(client.onEvent(function (evt) { if (evt.type !== "progress") return; progress.set(evt.operationId, evt); if (evt.stage === "failed" && evt.themeId) errors.set(evt.themeId, { error: evt.error || "unavailable", intent: evt.intent });     if (evt.stage === "done" || evt.stage === "cancelled") { if (evt.themeId) { errors.delete(evt.themeId); delete inflight[evt.themeId]; }
+   if (!target || !target.getAttribute || !ga(target, "menu-item")) return; var list = target.closest("[data-theme-menu-list]"); if (!list || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return; var items = menuItems(list), index = items.indexOf(target); if (index < 0) return; event.preventDefault(); var next = items[(index + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]; if (next && next.focus) next.focus(); } function bind() { root.addEventListener("click", click); root.addEventListener("change", change); root.addEventListener("keydown", keydown); } function unbind() { root.removeEventListener("click", click); root.removeEventListener("change", change); root.removeEventListener("keydown", keydown); } function open() { if (opened) return false; opened = true; bind(); if (session && session.watch) session.watch(sync); draft = zuThemeCreateDraft({ client: client, onChange: function () { sync(); } }); unsubs.push(client.subscribe(function () { sync(); })); unsubs.push(client.onEvent(function (evt) { if (evt.type !== "progress") return; progress.set(evt.operationId, evt); opSeq.set(evt.operationId, ++evtSeq); if (evt.stage === "failed" && evt.themeId) errors.set(evt.themeId, { error: evt.error || "unavailable", intent: evt.intent });     if (evt.stage === "done" || evt.stage === "cancelled") { if (evt.themeId) { errors.delete(evt.themeId); delete inflight[evt.themeId]; }
    
 
    if (evt.stage === "done" && evt.detail && evt.detail.same && evt.themeId) { if (checks[evt.themeId]) checks[evt.themeId].latest = null; note = [evt.themeId, L("已是最新版本。", "You are up to date.")]; }
-   relist(); } sync(); })); if (!draft.begin()) { try { waiting = client.subscribe(function () { if (opened && draft && !draft.state().open && snap() && draft.begin() && waiting) { var stop = waiting; waiting = null; stop(); } sync(); }); unsubs.push(waiting); } catch (e) { } if (!(snap() && draft.begin())) { setTimeout(function () { if (opened && draft && !draft.state().open) { try { draft.begin(); } catch (e) { } sync(); } }, 3000); } } relist(); sync(); return true; } function close() { if (!opened) return; opened = false; if (session && session.watch) session.watch(null); if (slotOn && session) dropSlot(); unsubs.forEach(function (u) { try { u(); } catch (e) { } }); unsubs = []; if (waiting) { try { waiting(); } catch (e) { } waiting = null; } if (draft) draft.close(); draft = null; progress = new Map(); errors = new Map(); inflight = {}; versionView = null; armed = null; note = null; if (poll !== null) clearTimeout(poll); poll = null; unbind(); } function rebind(nextRoot) { if (!opened || !nextRoot || typeof nextRoot.addEventListener !== "function") return false; unbind(); root = nextRoot; bind(); sync(); return true; } return { open: open, close: close, rebind: rebind, sync: sync, refresh: sync }; }
+   relist(); } sync(); })); if (!draft.begin()) { try { waiting = client.subscribe(function () { if (opened && draft && !draft.state().open && snap() && draft.begin() && waiting) { var stop = waiting; waiting = null; stop(); } sync(); }); unsubs.push(waiting); } catch (e) { } if (!(snap() && draft.begin())) { setTimeout(function () { if (opened && draft && !draft.state().open) { try { draft.begin(); } catch (e) { } sync(); } }, 3000); } } relist(); sync(); return true; } function close() { if (!opened) return; opened = false; if (session && session.watch) session.watch(null); if (slotOn && session) dropSlot(); unsubs.forEach(function (u) { try { u(); } catch (e) { } }); unsubs = []; if (waiting) { try { waiting(); } catch (e) { } waiting = null; } if (draft) draft.close(); draft = null; progress = new Map(); errors = new Map(); inflight = {}; versionView = null; armed = null; note = null; if (poll !== null) clearTimeout(poll); poll = null; listFloor = listGen; listFails = 0; opSeq = new Map(); unbind(); } function rebind(nextRoot) { if (!opened || !nextRoot || typeof nextRoot.addEventListener !== "function") return false; unbind(); root = nextRoot; bind(); sync(); return true; } return { open: open, close: close, rebind: rebind, sync: sync, refresh: sync }; }
 
 
 
@@ -65263,7 +65294,7 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v824";   // v823 old → v824 new（额度多来源 R2：条目按完整来源 id 解析、刷新动作守卫、固定表 16 上限两端一致、同族简称别名表、并入原生行／工具栏的组内预算与折叠、拖拽收窄与宿主让位修复；v823 已随上一合并占用）
+    var VERSION = "v825";   // v824 old → v825 new（复审修复：主题中心列表失败不伪造完成、旧回执不覆盖新目录、关闭即失效；额度同名编号稳定（数字段不再经 parseFloat）与徽章／展示名不拆代理对；v824 已随上一合并占用）
     
 
 
@@ -84162,7 +84193,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         zuQuotaSubSignature: zuQuotaSubSignature, zuQuotaLegacyFixedId: zuQuotaLegacyFixedId,
         zuQuotaFoldOrder: zuQuotaFoldOrder, zuQuotaFoldParse: zuQuotaFoldParse,
          
-        zuQuotaAliasOf: zuQuotaAliasOf, zuQuotaAliasTable: zuQuotaAliasTable, zuQuotaDisplayName: zuQuotaDisplayName,
+        zuQuotaAliasOf: zuQuotaAliasOf, zuQuotaAliasTable: zuQuotaAliasTable, zuQuotaIdCompare: zuQuotaIdCompare, zuQuotaDisplayName: zuQuotaDisplayName,
         zuQuotaPinListCommit: zuQuotaPinListCommit, zuQuotaGroupRoom: zuQuotaGroupRoom, ZU_QUOTA_SOURCE_MAX: ZU_QUOTA_SOURCE_MAX,
         quotaLeafNatural: quotaLeafNatural,   
         __zuInst: quotaSeamInst,
@@ -84174,7 +84205,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           zuQuotaResolveIds: zuQuotaResolveIds, zuQuotaPinnedSubset: zuQuotaPinnedSubset,
           zuQuotaSubSignature: zuQuotaSubSignature, zuQuotaLegacyFixedId: zuQuotaLegacyFixedId,
           zuQuotaFoldOrder: zuQuotaFoldOrder, zuQuotaFoldParse: zuQuotaFoldParse,
-          zuQuotaAliasOf: zuQuotaAliasOf, zuQuotaAliasTable: zuQuotaAliasTable, zuQuotaDisplayName: zuQuotaDisplayName,
+          zuQuotaAliasOf: zuQuotaAliasOf, zuQuotaAliasTable: zuQuotaAliasTable, zuQuotaIdCompare: zuQuotaIdCompare, zuQuotaDisplayName: zuQuotaDisplayName,
           zuQuotaPinListCommit: zuQuotaPinListCommit, zuQuotaGroupRoom: zuQuotaGroupRoom, ZU_QUOTA_SOURCE_MAX: ZU_QUOTA_SOURCE_MAX,
           quotaLeafNatural: quotaLeafNatural
         }; },

@@ -943,3 +943,221 @@ test("重开面板、目录还没回来那一拍：非活动的已装主题不�
   assert.equal(stateOf(root2, "snowtale").textContent, "已下载 · 可更新", "目录回来后沿用记住的检查结果");
   assert.equal(root2.querySelector('[data-theme-menu-item="update"]').hidden, false);
 });
+
+/* ---------- #994 复审 T1：列表失败与乱序 ---------- */
+/* 假时钟＋可控回执队列：列表请求的新旧、失败、乱序由用例逐笔回（replyList 先来先服务，回不出乱序）。
+ * 事件口径：只有终态进度（done／cancelled）触发重列，进行中的进度事件只同步显示。 */
+function clockCtx() {
+  let seq = 0, now = 0;
+  const timers = new Map();
+  const c = vm.createContext({
+    setTimeout: (fn, ms) => { const id = ++seq; timers.set(id, { fn, at: now + ms }); return id; },
+    clearTimeout: (id) => { timers.delete(id); },
+  });
+  c.__tcPending = () => Array.from(timers.values()).map((t) => t.at - now).sort((a, b) => a - b);
+  c.__tcAdvance = (ms) => { now += ms; for (const [id, t] of Array.from(timers)) if (t.at <= now) { timers.delete(id); t.fn(); } };
+  for (const name of CTX_FILES) vm.runInContext(fs.readFileSync(path.join(ROOT, "src/overlay", name), "utf8"), c, { filename: name });
+  return c;
+}
+function listHarness() {
+  const clock = clockCtx();
+  const fx = makeFixture({ ctx: clock });
+  const lists = () => fx.client.requests.filter((r) => r.action === "theme-list");
+  const inflightLists = () => lists().filter((r) => r.done);
+  const reply = (req, result) => { assert.ok(req && req.done, "这笔 theme-list 还没回过"); req.done(result); req.done = null; };
+  return Object.assign(fx, { clock, lists, inflightLists, reply });
+}
+const availTheme = (mb) => ({ id: "snowtale", state: "available", installedVersion: null, bytes: { raw: mb * 1048576, compressed: mb * 1048576 }, reclaimable: 0, shared: 0 });
+const runOp = (operationId, stage, extra) => Object.assign({ operationId, themeId: "snowtale", intent: "apply", stage, received: 40, total: 100, cancellable: true }, extra || {});
+const prog = (operationId, stage, received, seq) => ({ type: "progress", operationId, themeId: "snowtale", intent: "apply", seq: seq || 1, stage, received, total: 100, cancellable: true });
+const sizeOf = (root) => root.querySelector('[data-theme-size="snowtale"]').textContent;
+
+test("列表失败不伪造完成：receipt_timeout／unavailable／成功但缺 operations 都不清进行中记录；仍有活动操作就按既有 2 s 节拍有界重试、至多一个定时器，连续取不到权威表后停表且可恢复；权威成功空表才清理；关闭后无新请求", () => {
+  const { center, root, client, clock, lists, inflightLists, reply } = listHarness();
+  assert.equal(center.open(), true);
+  reply(lists()[0], listingFixture({ themes: [availTheme(6)], operations: [runOp("op-a", "download", { received: 40 })] }));
+  assert.equal(stateOf(root, "snowtale").textContent, "下载中 40%");
+  assert.equal(applyBtn(root, "snowtale").disabled, true);
+  assert.deepEqual(clock.__tcPending(), [2000], "有进行中操作：一拍 2 s 轮询");
+  clock.__tcAdvance(2000);
+  assert.equal(lists().length, 2, "到点重列");
+  reply(lists()[1], { ok: false, error: "receipt_timeout" });
+  assert.equal(stateOf(root, "snowtale").textContent, "下载中 40%", "回执超时不是「操作已结束」");
+  assert.equal(applyBtn(root, "snowtale").disabled, true, "不因列表失败把按钮放出来");
+  assert.deepEqual(clock.__tcPending(), [2000], "失败后沿用既有节拍重试，且只有一个定时器");
+  clock.__tcAdvance(2000);
+  reply(lists()[2], { ok: false, error: "unavailable" });
+  assert.equal(stateOf(root, "snowtale").textContent, "下载中 40%", "不可用同样不伪造完成");
+  assert.deepEqual(clock.__tcPending(), [2000], "第二次失败仍在有界重试内");
+  clock.__tcAdvance(2000);
+  reply(lists()[3], { ok: true, themes: [availTheme(6)], catalog: null, channel: null });   /* 成功但缺 operations：没有权威操作表；catalog／channel 为 null 是合法可选字段 */
+  assert.equal(stateOf(root, "snowtale").textContent, "下载中 40%", "成功回执不带 operations 不是权威空表：不清进行中记录");
+  assert.equal(applyBtn(root, "snowtale").disabled, true);
+  assert.deepEqual(clock.__tcPending(), [], "连续三次取不到权威操作表：停表，不再自动重试");
+  client.emit(prog("op-a", "download", 90, 2));
+  assert.equal(stateOf(root, "snowtale").textContent, "下载中 90%", "停表期间实时进度照常显示");
+  /* 可恢复：终态进度照常触发重列；成功回执重置失败计数——之后再失败一次仍进有界重试 */
+  client.emit(prog("op-a", "done", 100, 3));
+  assert.equal(inflightLists().length, 1, "终态事件触发新的列表请求");
+  reply(lists()[4], listingFixture({ themes: [availTheme(6)], operations: [runOp("op-b", "download", { received: 10 })] }));
+  assert.equal(stateOf(root, "snowtale").textContent, "下载中 10%", "终态 op-a 留在账上，新操作按权威表进入");
+  assert.deepEqual(clock.__tcPending(), [2000]);
+  clock.__tcAdvance(2000);
+  reply(lists()[5], { ok: false, error: "receipt_timeout" });
+  assert.deepEqual(clock.__tcPending(), [2000], "失败计数已随上一次成功重置：又从有界重试的头一拍开始");
+  /* 权威成功空表才清理 */
+  clock.__tcAdvance(2000);
+  reply(lists()[6], listingFixture({ themes: [availTheme(6)], operations: [] }));
+  assert.equal(stateOf(root, "snowtale").textContent, "", "权威成功空表：操作已在他处结束，清掉");
+  assert.equal(applyBtn(root, "snowtale").disabled, false);
+  assert.deepEqual(clock.__tcPending(), []);
+  center.close();
+  const sent = lists().length;
+  clock.__tcAdvance(20000);
+  assert.equal(lists().length, sent, "关闭后不再发列表请求");
+  assert.deepEqual(clock.__tcPending(), [], "关闭后不留定时器");
+});
+
+test("多笔重列同时在途、先回新再回旧：旧回执不覆盖新目录、不清掉新目录里的进度、不另起轮询", () => {
+  const { center, root, client, clock, lists, inflightLists, reply } = listHarness();
+  center.open();   /* 首笔目录请求在途 */
+  client.emit(prog("op-x", "done", 100, 2));      /* 终态事件各触发一笔重列 */
+  client.emit(prog("op-y", "cancelled", 100, 2));
+  assert.equal(inflightLists().length, 3, "三笔同时在途");
+  reply(lists()[0], listingFixture({ themes: [availTheme(1)] }));
+  assert.equal(sizeOf(root), "约 1.0 MB");
+  reply(lists()[2], listingFixture({ themes: [availTheme(2)], operations: [runOp("op-z", "download", { received: 80 })] }));   /* 最新的先回：他窗有一笔在下载 */
+  assert.equal(stateOf(root, "snowtale").textContent, "下载中 80%");
+  assert.equal(sizeOf(root), "约 2.0 MB");
+  assert.deepEqual(clock.__tcPending(), [2000]);
+  reply(lists()[1], listingFixture({ themes: [availTheme(6)] }));   /* 较旧的后到：快照早于 op-z，目录也更旧 */
+  assert.equal(sizeOf(root), "约 2.0 MB", "旧回执不得覆盖新目录");
+  assert.equal(stateOf(root, "snowtale").textContent, "下载中 80%", "旧回执不得清掉新目录里才有的进度");
+  assert.equal(applyBtn(root, "snowtale").disabled, true, "按钮状态不被旧回执改写");
+  assert.deepEqual(clock.__tcPending(), [2000], "旧回执不另起定时器");
+  center.close();
+  assert.deepEqual(clock.__tcPending(), [], "关闭后不留定时器");
+});
+
+test("列表请求发出之后才到的实时进度，不被这笔请求带回的旧快照清掉，也不被它复活成进行中", () => {
+  const { center, root, client, lists, reply } = listHarness();
+  assert.equal(center.open(), true);
+  client.emit(prog("op-z", "download", 30, 1));   /* 请求发出之后才到的实时进度 */
+  assert.equal(stateOf(root, "snowtale").textContent, "下载中 30%");
+  reply(lists()[0], listingFixture({ themes: [availTheme(6)], operations: [] }));   /* 这笔的快照早于 op-z：表里没有它 */
+  assert.equal(stateOf(root, "snowtale").textContent, "下载中 30%", "旧快照不丢掉请求之后的实时进度");
+  assert.equal(applyBtn(root, "snowtale").disabled, true);
+  center.close();
+  const b = listHarness();
+  assert.equal(b.center.open(), true);
+  b.client.emit(prog("op-z", "download", 30, 1));
+  b.client.emit(prog("op-z", "done", 100, 2));   /* 终态事件自己再触发一笔重列，两笔都还没回 */
+  assert.equal(stateOf(b.root, "snowtale").textContent, "");
+  reply(b.lists()[0], listingFixture({ themes: [availTheme(6)], operations: [runOp("op-z", "download", { received: 30 })] }));   /* 首笔的快照早于终态：仍说在下载 */
+  assert.equal(stateOf(b.root, "snowtale").textContent, "", "已有终态不被旧快照复活成「下载中」");
+  b.reply(b.lists()[1], listingFixture({ themes: [availTheme(6)], operations: [] }));
+  b.center.close();
+});
+
+test("关闭即失效：关闭前发出的列表请求迟到，不改重开后的同一实例（进度、按钮、轮询都不动）", () => {
+  const { center, root, clock, lists, inflightLists, reply } = listHarness();
+  assert.equal(center.open(), true);
+  center.close();
+  assert.equal(center.open(), true, "同一实例重开");
+  assert.equal(inflightLists().length, 2, "关闭前那笔还悬着，重开自己又发一笔；两笔都先不回");
+  reply(lists()[0], listingFixture({ themes: [{ id: "snowtale", state: "installed", installedVersion: "1.0.0", latest: null, bytes: { raw: 1434823, compressed: 312109 }, reclaimable: 1434823, shared: false }],
+    operations: [runOp("op-q", "download", { received: 50 })] }));   /* 关闭前那笔这时才到（失焦窗口最长 5 s），比重开的那笔先到 */
+  assert.equal(stateOf(root, "snowtale").textContent, "", "关闭前的回执不改重开后的进度");
+  assert.equal(applyBtn(root, "snowtale").disabled, false, "按钮不被关闭前的回执禁用");
+  assert.equal(menuBtn(root, "snowtale").disabled, false);
+  assert.equal(sizeOf(root), "", "目录不被关闭前的回执替换");
+  assert.deepEqual(clock.__tcPending(), [], "不因关闭前的回执起轮询");
+  reply(lists()[1], listingFixture({ themes: [availTheme(6)] }));
+  assert.equal(sizeOf(root), "约 6.0 MB", "重开后自己那笔到了：按它更新");
+  assert.equal(stateOf(root, "snowtale").textContent, "");
+  center.close();
+});
+
+test("共享同一客户端的另一个中心：已关闭中心的迟到回执不动它的进度与轮询", () => {
+  const { center, root, client, clock, lists, reply } = listHarness();
+  assert.equal(center.open(), true);
+  center.close();
+  const second = clock.zuThemeCreateCenter({ root, client, L: (zh) => zh, session: null, navigate() {} });
+  assert.equal(second.open(), true);
+  reply(lists()[1], listingFixture({ themes: [availTheme(6)] }));
+  reply(lists()[0], listingFixture({ operations: [runOp("op-q", "download", { received: 50 })] }));   /* 旧中心那笔 */
+  assert.equal(stateOf(root, "snowtale").textContent, "", "新中心不凭别的中心的回执长出进度");
+  assert.equal(applyBtn(root, "snowtale").disabled, false);
+  assert.deepEqual(clock.__tcPending(), []);
+  second.close();
+});
+
+test("确认删除那笔目录请求被更新的重列压过时，结束回调照常结算：不卡在「正在准备删除…」；它自己失败仍撤销确认态", () => {
+  const theme = { id: "snowtale", state: "installed", installedVersion: "1.0.0", bytes: { raw: 1434823, compressed: 312109 }, reclaimable: 1434823, shared: false, latest: null };
+  const fresh = listingFixture({ themes: [theme] });
+  const removeItem = (fx) => fx.root.querySelector('[data-theme-menu-item="remove"]');
+  /* 迟到的成功：确认态照常进入，确认后的删除照发 */
+  const a = listHarness();
+  a.center.open();
+  a.reply(a.lists()[0], fresh);
+  a.root.dispatchEvent("click", menuBtn(a.root, "snowtale"));
+  a.root.dispatchEvent("click", removeItem(a));
+  assert.equal(stateOf(a.root, "snowtale").textContent, "正在准备删除…");
+  a.client.emit(prog("op-n", "done", 100, 1));   /* 另一笔操作的终态触发更新的重列 */
+  assert.equal(a.inflightLists().length, 2, "确认用的那笔与事件触发的那笔同时在途");
+  a.reply(a.lists()[2], fresh);   /* 更新的先回 */
+  assert.equal(stateOf(a.root, "snowtale").textContent, "正在准备删除…", "更新的那笔不是确认用的：确认态还在等自己那笔");
+  a.reply(a.lists()[1], fresh);   /* 确认用的后到：被压过，但回调必须结算 */
+  assert.equal(stateOf(a.root, "snowtale").textContent, "确认删除：可释放约 1.4 MB", "不卡在「正在准备删除…」");
+  a.root.dispatchEvent("click", removeItem(a));
+  assert.ok(a.client.requests.some((r) => r.action === "theme-remove"), "确认后照发删除");
+  a.center.close();
+  /* 迟到的失败：仍撤销确认态，不删除 */
+  const b = listHarness();
+  b.center.open();
+  b.reply(b.lists()[0], fresh);
+  b.root.dispatchEvent("click", menuBtn(b.root, "snowtale"));
+  b.root.dispatchEvent("click", removeItem(b));
+  b.client.emit(prog("op-n", "done", 100, 1));
+  b.reply(b.lists()[2], fresh);
+  b.reply(b.lists()[1], { ok: false, error: "io_error" });
+  assert.equal(stateOf(b.root, "snowtale").textContent, "已下载 · 应用", "失败回到常态");
+  assert.equal(b.client.requests.some((r) => r.action === "theme-remove"), false);
+  b.center.close();
+});
+
+test("同一个 2 秒窗口内连到两笔权威成功回执，也只挂一个轮询定时器（复审变异：去掉 poll === null 守卫）", () => {
+  const { center, root, client, clock, lists, inflightLists, reply } = listHarness();
+  center.open();
+  reply(lists()[0], listingFixture({ themes: [availTheme(6)], operations: [runOp("op-a", "download", { received: 40 })] }));
+  assert.deepEqual(clock.__tcPending(), [2000]);
+  client.emit(Object.assign(prog("op-c", "done", 100, 1), { themeId: "builtin.native" }));   /* 别的主题上一笔操作的终态触发第二笔重列；回执仍说 op-a 在进行（同主题只以最新一条记录为准，故不用 snowtale） */
+  assert.equal(inflightLists().length, 1);
+  reply(lists()[1], listingFixture({ themes: [availTheme(6)], operations: [runOp("op-a", "download", { received: 60 })] }));
+  assert.deepEqual(clock.__tcPending(), [2000], "已有轮询在挂：不叠第二个定时器");
+  assert.equal(stateOf(root, "snowtale").textContent, "下载中 40%", "进行中的记录不被另一份进行中的快照改写（字节进度以事件为准，既有口径）");
+  clock.__tcAdvance(2000);
+  assert.equal(inflightLists().length, 1, "到点只重列一次");
+  center.close();
+  assert.deepEqual(clock.__tcPending(), [], "关闭后不留定时器");
+});
+
+test("prepare 请求在途期间不排轮询：该主题的进行中操作由 prepare 回执负责重列（复审变异：listRunning 丢掉在途判定）", () => {
+  const { center, root, client, clock, lists, inflightLists, reply } = listHarness();
+  center.open();
+  reply(lists()[0], listingFixture({ themes: [{ id: "snowtale", state: "installed", installedVersion: "1.0.0", latest: null, bytes: null, reclaimable: 0, shared: false }] }));
+  root.dispatchEvent("click", applyBtn(root, "snowtale"));
+  const prepareReq = client.requests.filter((r) => r.action === "theme-prepare").at(-1);
+  assert.ok(prepareReq && prepareReq.done, "点应用发出 theme-prepare（先不回）");
+  client.emit(Object.assign(prog("op-d", "done", 100, 1), { themeId: "builtin.native" }));   /* 别的主题的终态触发重列（同主题的终态会清掉该主题的在途标记）；回执里 snowtale 有一笔进行中操作 */
+  assert.equal(inflightLists().length, 1);
+  reply(lists()[1], listingFixture({ themes: [availTheme(6)], operations: [runOp("op-e", "download", { received: 10 })] }));
+  assert.deepEqual(clock.__tcPending(), [], "prepare 在途：不另排轮询");
+  assert.equal(stateOf(root, "snowtale").textContent, "正在应用", "在途文案优先");
+  prepareReq.done({ ok: true, operationId: "op-e" }); prepareReq.done = null;   /* prepare 回执落地 → 自动重列 */
+  assert.equal(inflightLists().length, 1, "prepare 回执后重列一次");
+  reply(lists()[2], listingFixture({ themes: [availTheme(6)], operations: [runOp("op-e", "download", { received: 20 })] }));
+  assert.deepEqual(clock.__tcPending(), [2000], "在途解除后照常排一轮轮询");
+  assert.equal(stateOf(root, "snowtale").textContent, "下载中 10%", "进行中的记录不被另一份进行中的快照改写（既有口径）");
+  center.close();
+});

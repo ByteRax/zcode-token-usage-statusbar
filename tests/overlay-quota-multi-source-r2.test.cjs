@@ -917,3 +917,184 @@ test('R12/R13 scope hints: compact-style notice; floating placement hides the na
   assert.equal(scope.hidden, false, 'switching back restores the controls');
   assert.equal(panel.querySelector('.zu-quota-max-visible').value, '2', 'with their original value');
 });
+
+/* ---------- #996 复审 Q1：同名编号稳定性 ---------- */
+/* 合法性经真实解析器核对（固定表每批上限 16，分批喂） */
+const validAll = (f, xs) => { const out = []; for (let i = 0; i < xs.length; i += 16) out.push(...Array.from(f.zuQuotaResolveIds('pinned', null, xs.slice(i, i + 16)))); return out; };
+const permutations = xs => (xs.length <= 1 ? [xs] : xs.flatMap((x, i) => permutations(xs.slice(0, i).concat(xs.slice(i + 1))).map(rest => [x].concat(rest))));
+const byId = (table, field, ids) => ids.map(id => table[field][id]);   /* 按 id 取值对比两张映射：不看对象迭代顺序 */
+const otherNames = ids => Object.fromEntries(ids.map(id => [id, 'Other']));
+const LONG_IDS = ['other:9007199254740992', 'other:9007199254740993', 'other:9007199254740994'];   /* 超 2^53：parseFloat 分不出 */
+const HUGE_IDS = ['other:' + '1'.repeat(160), 'other:' + '1'.repeat(159) + '2', 'other:' + '9'.repeat(40)];   /* 160 位＝实例段上限 */
+/* 稳定 id 的自然序：数字段去前导零后的有效长度 → 等长按码元 → 原长度（短者在前）；非数字段按码元；先穷尽的在前 */
+const ORDER_IDS = ['other:0', 'other:00', 'other:1', 'other:01', 'other:2', 'other:9:zz', 'other:10', 'other:10:a', 'other:10:b']
+  .concat(LONG_IDS, [HUGE_IDS[2], HUGE_IDS[0], HUGE_IDS[1]]);
+
+test('Q1 同名编号不随输入顺序换号：正序、逆序、轮转与打乱得到同一张映射；序号按稳定 id 的自然序（2/10、0/00、1/01、超 2^53 的同位长整数、160 位整数、混合后缀）', () => {
+  const f = boot().F();
+  const ids = ORDER_IDS.slice();
+  assert.equal(ids.length, 15);
+  assert.deepEqual(validAll(f, ids), ids, '全部是合法来源 id（160 位实例段是上限）');
+  const ref = f.zuQuotaAliasTable(ids, otherNames(ids));
+  ORDER_IDS.forEach((id, i) => {
+    assert.equal(ref.short[id], 'Other' + (i + 1), 'short ordinal follows the natural id order: ' + id);
+    assert.equal(ref.badge[id], 'Ot' + (i + 1), 'badge ordinal follows the natural id order: ' + id);
+  });
+  let seed = 20261220;
+  const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648);
+  const orders = [ids.slice(), ids.slice().reverse()];
+  for (let r = 1; r < ids.length; r++) orders.push(ids.slice(r).concat(ids.slice(0, r)));
+  for (let k = 0; k < 60; k++) { const p = ids.slice(); for (let i = p.length - 1; i > 0; i--) { const j = next() % (i + 1); [p[i], p[j]] = [p[j], p[i]]; } orders.push(p); }
+  const mismatches = [];
+  orders.forEach(order => {
+    const t = f.zuQuotaAliasTable(order, otherNames(order));
+    ids.filter(id => t.short[id] !== ref.short[id] || t.badge[id] !== ref.badge[id])
+      .forEach(id => mismatches.push(id + ' → ' + t.short[id] + '/' + t.badge[id] + '（应为 ' + ref.short[id] + '/' + ref.badge[id] + '）'));
+  });
+  assert.deepEqual(mismatches.slice(0, 6), [], orders.length + ' 种输入顺序下按 id 对比两张映射，不一致：');
+  assert.equal(mismatches.length, 0);
+  /* 全排列（8 个代表 id：2/10、0/00、1/01 与一对超 2^53 的同位长整数，40320 种顺序）：逐种按 id 对比两张映射 */
+  const eight = ['other:2', 'other:10', 'other:0', 'other:00', 'other:1', 'other:01', LONG_IDS[0], LONG_IDS[1]];
+  const ref8 = f.zuQuotaAliasTable(eight, otherNames(eight));
+  assert.deepEqual(byId(ref8, 'short', eight), ['Other5', 'Other6', 'Other1', 'Other2', 'Other3', 'Other4', 'Other7', 'Other8'], 'natural order of the eight');
+  let perms = 0;
+  for (const p of permutations(eight)) {
+    perms++;
+    const t = f.zuQuotaAliasTable(p, otherNames(p));
+    if (eight.some(id => t.short[id] !== ref8.short[id] || t.badge[id] !== ref8.badge[id])) assert.fail('permutation changes the mapping: ' + JSON.stringify(p));
+  }
+  assert.equal(perms, 40320);
+});
+
+test('Q1 稳定 id 序是严格弱序：不同合法 id 不相等、反对称、传递，并与精确整数参考序逐对一致（不经 Number／parseFloat）', () => {
+  const f = boot().F();
+  assert.equal(typeof f.zuQuotaIdCompare, 'function', 'comparator exposed through the quota fn seam');
+  const cmp = (a, b) => f.zuQuotaIdCompare(a, b);
+  /* 等值而原长度不同的数字段后面还跟着不同后缀：原长度 tie-break（短者在前）必须先于后缀比较 */
+  const sample = ORDER_IDS.concat(['other:007', 'other:7', 'other:70', 'vendor', 'vendor:x', 'a', 'ab', 'constructor', 'tostring', 'p:a-1', 'p:a-2', 'p:a1',
+    'other:0:x', 'other:00:a', 'other:01:b', 'other:1:a']);
+  assert.deepEqual(validAll(f, sample), sample, 'sample ids are all valid');
+  /* 参考序：数字段按 BigInt 精确值，等值按原长度；其余逐码元 */
+  const tokens = s => String(s).match(/\d+|[^\d]/g) || [];
+  const refCmp = (x, y) => {
+    const tx = tokens(x), ty = tokens(y);
+    for (let i = 0; i < Math.max(tx.length, ty.length); i++) {
+      const p = tx[i], q = ty[i];
+      if (p === undefined || q === undefined) return p === undefined ? -1 : 1;
+      if (/^\d/.test(p) && /^\d/.test(q)) {
+        const a = BigInt(p), b = BigInt(q);
+        if (a !== b) return a < b ? -1 : 1;
+        if (p.length !== q.length) return p.length < q.length ? -1 : 1;
+      } else if (p !== q) return p < q ? -1 : 1;
+    }
+    return 0;
+  };
+  const problems = [];
+  for (const a of sample) for (const b of sample) {
+    /* 比较器按既有口径返回带幅值的差（排序只看符号）：一律按符号对拍 */
+    if (Math.sign(cmp(a, b)) !== refCmp(a, b)) problems.push('与参考序不一致 ' + a + ' / ' + b + '：' + cmp(a, b) + ' ≠ ' + refCmp(a, b));
+    if (Math.sign(cmp(a, b)) !== -Math.sign(cmp(b, a)) || (cmp(a, b) === 0) !== (cmp(b, a) === 0)) problems.push('不满足反对称 ' + a + ' / ' + b);
+    if (a !== b && cmp(a, b) === 0) problems.push('不同合法 id 比较为相等 ' + a + ' / ' + b);
+  }
+  for (const a of sample) for (const b of sample) for (const c of sample) {
+    if (cmp(a, b) < 0 && cmp(b, c) < 0 && !(cmp(a, c) < 0)) problems.push('不满足传递性 ' + a + ' < ' + b + ' < ' + c);
+  }
+  assert.deepEqual(problems.slice(0, 6), [], 'comparator algebra:');
+  assert.equal(problems.length, 0);
+  assert.deepEqual(sample.slice().sort(cmp), sample.slice().sort(refCmp), 'sorts like the exact reference');
+  assert.ok(cmp('other:0:x', 'other:00:a') < 0 && cmp('other:1:a', 'other:01:b') < 0, 'an equal-value segment keeps the previous tie-break: the shorter raw run comes first, before any suffix compares');
+  assert.ok(cmp('other:0', 'other:00') < 0 && cmp('other:00', 'other:000') < 0 && cmp('other:000', 'other:0') > 0 && cmp('other:007', 'other:7') > 0, 'all-zero and leading-zero segments keep the shorter-raw-first tie-break');
+});
+
+test('Q1 编号二次冲突与原型成员名下的同名编号：全排列结果不变', () => {
+  const f = boot().F();
+  const ids = ['p:a-1', 'p:a-2', 'p:a1'];
+  const names = { 'p:a-1': 'A', 'p:a-2': 'A', 'p:a1': 'A1' };   /* A1 编号后与 p:a1 的基础名 A1 相撞：终检按 id 序补位 */
+  const want = { short: ['A1', 'A2', 'A3'], badge: ['A1', 'A2', 'A3'] };   /* id 序 p:a-1 < p:a-2 < p:a1 */
+  for (const p of permutations(ids)) {
+    const t = f.zuQuotaAliasTable(p, names);
+    assert.deepEqual(byId(t, 'short', ids), want.short, JSON.stringify(p));
+    assert.deepEqual(byId(t, 'badge', ids), want.badge, JSON.stringify(p));
+  }
+  const proto = ['constructor', 'tostring'];   /* id 与显示名首词都是 Object.prototype 成员名 */
+  const protoNames = { constructor: 'ctor plan', tostring: 'ctor plan' };
+  for (const p of permutations(proto)) {
+    const t = f.zuQuotaAliasTable(p, protoNames);
+    assert.deepEqual(byId(t, 'short', proto), ['ctor1', 'ctor2'], JSON.stringify(p));
+    assert.deepEqual(byId(t, 'badge', proto), ['ct1', 'ct2'], JSON.stringify(p));
+  }
+});
+
+test('Q1 命名与展示顺序分离：固定表按显示顺序渲染、编号按稳定 id 序；刷新仍传完整 ID 与 exact:true', () => {
+  const ids = [LONG_IDS[1], LONG_IDS[0], 'other:10', 'other:2'];   /* 展示顺序（固定表顺序）故意与 id 序相反 */
+  const sources = {}; ids.forEach((id, i) => { sources[id] = plan('Other', 20 + i); });
+  const h = boot({ 'zusage3.quotaDisplay': 'statusbar', 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': JSON.stringify(ids) }, { sources });
+  const fx = layoutFixture(h, { total: 640, others: [80] });   /* 全名放不下、简称放得下的宽度（假布局下 520–760 都选 short 档） */
+  const itemsAt = labelStyle => { h.state().quotaLabelStyle = labelStyle; h.inst().render(h.update()); return itemsOf(h.main().innerHTML); };
+  const items = itemsAt('auto');
+  assert.match(fx.dbg().level, /^v4:short$/, 'the long names do not fit at this width: the short level shows all four');
+  assert.deepEqual(items.map(it => it.id), ids, 'display order is the pinned order');
+  assert.deepEqual(items.map(it => it.name), ['Other4', 'Other3', 'Other2', 'Other1'], 'ordinals follow the id order, not the display order');
+  assert.deepEqual(itemsAt('hidden').map(it => it.badge), ['Ot4', 'Ot3', 'Ot2', 'Ot1'], 'badges likewise');
+  /* 刷新：输入框工具行 chip 上逐个点，动作载荷带完整 id 串与 exact:true */
+  const g = boot({ 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': JSON.stringify(ids) }, { sources });
+  const chip = g.chip();
+  const click = id => { const t = subTarget(chip, id); clickWith(chip, t.target); chip.children.splice(chip.children.indexOf(t.sub), 1); };
+  ids.forEach(click);
+  const sent = [...g.reqs('quota-refresh')].map(r => [r.sourceId, r.exact]);   /* 展开成本域数组再比（VM 域数组过不了 deepStrictEqual） */
+  assert.deepEqual(sent, ids.map(id => [id, true]), 'refresh carries the full id and exact:true');
+  assert.ok(sent.every(([id]) => typeof id === 'string'), 'the id stays a string (never a rounded number)');
+});
+
+/* ---------- #996 复审 Q2：字符边界 ---------- */
+const loneSurrogate = s => /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(s);
+const CAR = '\u{1f697}', JEEP = '\u{1f699}';   /* 🚗 🚙：增补平面字符，占两个码元 */
+
+test('Q2 展示名截断不拆代理对：无分隔符、首段、实例尾段三处切点都落在完整字符上；48 码元预算、分隔符与省略号不变', () => {
+  const f = boot().F();
+  const show = f.zuQuotaDisplayName;
+  const noSep = show('a'.repeat(46) + CAR + 'xx');   /* 旧写法切在第 47 个码元，留下孤立高代理项 */
+  assert.equal(noSep, 'a'.repeat(46) + '…', 'no separator: the cut moves back to the whole character');
+  const head = show('aaaaa' + CAR + 'bb' + ' · ' + 'z'.repeat(38));
+  assert.equal(head, 'aaaaa… · ' + 'z'.repeat(38), 'head cut');
+  const tail = show('abcdef' + ' · ' + 'y' + CAR + 'z'.repeat(37));
+  assert.equal(tail, 'abcdef… · …' + 'z'.repeat(37), 'long instance tail: the kept part does not start on a low surrogate');
+  const both = show('aaaaa' + CAR + 'bb' + ' · ' + 'y' + CAR + 'z'.repeat(37));
+  assert.equal(both, 'aaaaa… · …' + 'z'.repeat(37), 'head and tail cut');
+  for (const s of [noSep, head, tail, both]) { assert.ok(s.isWellFormed() && !loneSurrogate(s), JSON.stringify(s)); assert.ok(s.length <= 48, 'within budget: ' + s.length); }
+  /* 定向扫：emoji 落在首段各个位置、实例尾段前部各个位置 */
+  for (let p = 0; p <= 12; p++) {
+    for (const tailRaw of ['x'.repeat(37), 'y' + CAR + 'z'.repeat(37), 'y'.repeat(8) + CAR + 'z'.repeat(31), CAR + 'z'.repeat(38)]) {
+      const out = show('a'.repeat(p) + CAR + 'b'.repeat(12 - p) + ' · ' + tailRaw);
+      assert.ok(out.isWellFormed() && !loneSurrogate(out) && out.length <= 48, `p=${p}: ${JSON.stringify(out)}`);
+    }
+    const out = show('a'.repeat(p) + CAR + 'b'.repeat(48 - p));
+    assert.ok(out.isWellFormed() && !loneSurrogate(out) && out.length <= 48, `no separator p=${p}: ${JSON.stringify(out)}`);
+  }
+  /* 纯 BMP 名称结果不变：预算、分隔符、区分尾段、省略号都照旧 */
+  assert.equal(show('a'.repeat(80)), 'a'.repeat(47) + '…');
+  const longHead = 'Very Long Provider Display Name That Goes On '.repeat(2);
+  assert.equal(show(longHead + ' · inst-alpha'), longHead.slice(0, 34) + '… · inst-alpha');
+  assert.equal(show('Short name'), 'Short name');
+});
+
+test('Q2 徽章与中文简称按字符取：代理对算一个字符、不留下孤立代理项；只差一个增补平面字符的同名实例不靠编号也能分辨', () => {
+  const f = boot().F();
+  const ids = ['c:car', 'c:jeep', 'c:zh-car', 'c:zh-jeep', 'c:space'];
+  const names = { 'c:car': 'A' + CAR, 'c:jeep': 'A' + JEEP, 'c:zh-car': '智' + CAR + '团队', 'c:zh-jeep': '智' + JEEP + '团队', 'c:space': 'A B' };
+  const t = f.zuQuotaAliasTable(ids, names);
+  assert.deepEqual(byId(t, 'badge', ids), ['A' + CAR, 'A' + JEEP, '智' + CAR, '智' + JEEP, 'A'], 'badges take two whole characters（徽章取自简称：A B 的简称是 A）');
+  assert.deepEqual(byId(t, 'short', ids), ['A' + CAR, 'A' + JEEP, '智' + CAR, '智' + JEEP, 'A'], 'CJK short base takes two whole characters; such names are distinct without numbering');
+  ids.forEach(id => { assert.ok(t.badge[id].isWellFormed() && t.short[id].isWellFormed(), id + ': ' + JSON.stringify([t.badge[id], t.short[id]])); });
+  assert.equal(new Set(byId(t, 'badge', ids).map(s => s.toLowerCase())).size, ids.length, 'badges stay unique');
+  assert.equal(new Set(byId(t, 'short', ids).map(s => s.toLowerCase())).size, ids.length, 'shorts stay unique');
+});
+
+test('Q2 续：zuQuotaAliasOf 同样按字符取前两个非空白字符（代理对算一个），实例后段照常追加', () => {
+  const f = boot().F();
+  assert.equal(typeof f.zuQuotaAliasOf, 'function');
+  assert.equal(f.zuQuotaAliasOf('c:car', 'A' + CAR, false), 'A' + CAR);
+  assert.equal(f.zuQuotaAliasOf('c:car', '智' + CAR + '团队', true), '智' + CAR + 'C', 'distinguishing suffix from the instance part');
+  assert.equal(f.zuQuotaAliasOf('x', ' A B ', false), 'AB', 'plain ASCII names unchanged');
+  assert.equal(f.zuQuotaAliasOf('x', '   ', false), '•', 'blank name falls back to the bullet');
+});
