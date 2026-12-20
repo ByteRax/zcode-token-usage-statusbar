@@ -167,10 +167,11 @@ test("取消：预中止与在途中止都回 cancelled；失败不自动重试�
 /* ---------- 同账号端点降级（start-plan：zcode.z.ai 401 → open.bigmodel.cn + GLr） ---------- */
 
 const GLR_LOCATION_ACCOUNT = "74117772185376524";
-function glrLocationKeyName(origin, family, accountId, team, usageScene, planType) {
-  return "project-key-location:v1:" + encodeURIComponent(JSON.stringify([origin, family, accountId, team, usageScene, planType]));
+/* version 缺省 v1（3.19.x 宿主）；ZCode 4.2.1.11467 起宿主只读写 v2 键名（issue #998） */
+function glrLocationKeyName(origin, family, accountId, team, usageScene, planType, version) {
+  const v = version === undefined ? "v1" : version;
+  return "project-key-location:" + v + ":" + encodeURIComponent(JSON.stringify([origin, family, accountId, team, usageScene, planType]));
 }
-const GLR_LOC_KEY = glrLocationKeyName("https://bigmodel.cn", "bigmodel", GLR_LOCATION_ACCOUNT, null, 1, "non-team");
 const GLR_LOC_JSON = JSON.stringify({ organizationId: "org-9", projectId: "proj-8", apiKeyId: "key-7" });
 const GLR_EXCHANGE_URL = "https://bigmodel.cn/api/biz/v1/organization/org-9/projects/proj-8/api_keys/key-7/access_tokens";
 const GLR_RUNTIME_DIR = process.platform === "win32" ? "windows-x86_64" : process.platform === "darwin" ? "darwin-arm64" : "linux-x86_64";
@@ -180,7 +181,8 @@ function chatGlrFixture(opts) {
   const file = tmpCfgPath();
   fs.writeFileSync(file, JSON.stringify(sampleCfg()));
   const dir = path.dirname(file);
-  const creds = { "oauth:bigmodel:access_token": "enc:oauth-1", [GLR_LOC_KEY]: "enc:loc-1", "zcodejwttoken": "enc:session-jwt-1" };
+  const locKey = glrLocationKeyName("https://bigmodel.cn", "bigmodel", GLR_LOCATION_ACCOUNT, null, 1, "non-team", o.locVersion);
+  const creds = { "oauth:bigmodel:access_token": "enc:oauth-1", [locKey]: "enc:loc-1", "zcodejwttoken": "enc:session-jwt-1" };
   fs.writeFileSync(path.join(dir, "credentials.json"), JSON.stringify(creds));
   fs.writeFileSync(path.join(dir, "telemetry-state.json"), JSON.stringify({ deviceMid: "dev-mid-1" }));
   const rt = path.join(dir, "runtime", "provider", GLR_RUNTIME_DIR, "3.19.1", "endpoint-abc", "zcode-builtin.json");
@@ -224,6 +226,18 @@ test("同账号端点降级：zcode.z.ai 401 → GLr 换发 → open.bigmodel.cn
   assert.equal(fbLeg.length, 1, "降级腿一次");
   assert.equal(fbLeg[0].opts.headers.Authorization, "Bearer glr-fallback-tok");
   assert.equal(JSON.parse(fbLeg[0].opts.body).model, "GLM-5.3-Flash");
+});
+
+/* issue #998：ZCode 4.2.1.11467 起宿主把 location 键名换代为 v2（后缀不变）并删掉 v1 键。
+ * 宠物聊天的同账号端点降级走同一换发入口——v2 键名下必须照样换发降级，而不是降级腿缺席。 */
+test("同账号端点降级：宿主 v2 location 键名（ZCode 4.2.1.11467）同样换发降级（issue #998）", async () => {
+  const { mp, calls } = chatGlrFixture({ zcodeStatus: 401, locVersion: "v2" });
+  const r = await mp.chatComplete("account:bigmodel-start-plan", "GLM-5.3-Flash", MSGS, { maxTokens: 128 });
+  assert.equal(r.ok, true, JSON.stringify(r).slice(0, 300));
+  assert.ok(calls.some((c) => c.url === GLR_EXCHANGE_URL), "GLr 换发（v2 键名）");
+  const fbLeg = calls.filter((c) => c.url.indexOf("open.bigmodel.cn/api/anthropic/v1/messages") > 0);
+  assert.equal(fbLeg.length, 1, "降级腿一次");
+  assert.equal(fbLeg[0].opts.headers.Authorization, "Bearer glr-fallback-tok");
 });
 
 test("zcode 会话路由带 X-Device-Mid；无降级必要（200）时只打一腿", async () => {

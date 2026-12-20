@@ -901,6 +901,7 @@ function agreedCapabilities(entries, id) {
 
 
 
+
   
 
   function officialPlanHostMatch(host, suffixes) {
@@ -921,12 +922,33 @@ function agreedCapabilities(entries, id) {
     if (!officialPlanHostMatch(u.hostname, ["bigmodel.cn", "zcode.z.ai", "z.ai"])) return null;
     return u.origin + u.pathname.replace(/\/+$/, "");
   }
+  
+
+
+
+
+  const PROJECT_LOCATION_KEY_PREFIXES = ["project-key-location:v1:", "project-key-location:v2:"];
+  function projectLocationKeyPrefix(name) {
+    for (let i = 0; i < PROJECT_LOCATION_KEY_PREFIXES.length; i++) {
+      if (name.indexOf(PROJECT_LOCATION_KEY_PREFIXES[i]) === 0) return PROJECT_LOCATION_KEY_PREFIXES[i];
+    }
+    return null;
+  }
+  
+
+  function projectLocationKeySkipTag(keyName) {
+    const m = /^project-key-location:([A-Za-z0-9_.-]{0,8}):/.exec(String(keyName || ""));
+    const tag = m && m[1] ? m[1] : "?";
+    const registered = tag !== "?" && projectLocationKeyPrefix("project-key-location:" + tag + ":") !== null;
+    return registered ? tag + ":invalid" : tag;
+  }
   function parseProjectLocationKeyName(keyName) {
     const name = String(keyName || "");
-    if (name.indexOf("project-key-location:v1:") !== 0) return null;
+    const prefix = projectLocationKeyPrefix(name);
+    if (!prefix) return null;
     let arr = null, origin = null;
     try {
-      arr = JSON.parse(decodeURIComponent(name.slice("project-key-location:v1:".length)));
+      arr = JSON.parse(decodeURIComponent(name.slice(prefix.length)));
       if (!Array.isArray(arr) || arr.length < 6) return null;
       origin = new URL(String(arr[0] || ""));
     } catch (e) { return null; }
@@ -1325,6 +1347,12 @@ function createModelPuller(opts) {
 
 
 
+
+
+  function glrFail(fail, detail, status) {   
+    log("glr exchange failed: " + fail + (detail ? " " + detail : "") + (status ? " " + status : ""));
+    return null;
+  }
   async function planGLrTokenOf(providerId, externalSignal) {
     return externalSignal ? planGLrTokenOfSolo(providerId, externalSignal)
       : sharedInflight(glrInflight, "glr|" + providerId, () => planGLrTokenOfSolo(providerId, null));
@@ -1334,34 +1362,49 @@ function createModelPuller(opts) {
     
 
 
-    if (!src || src.fam !== "bigmodel" || src.teamPat || !credentialsPath || !decryptValue) return null;
+    if (!src || src.fam !== "bigmodel" || src.teamPat) return null;   
+    if (!credentialsPath || !decryptValue) return glrFail("config");
     const oauth = planTokenOf(providerId);
-    if (!oauth) return null;
+    if (!oauth) return glrFail("token");
+     
     let raw = null;
-    try { raw = JSON.parse(fs.readFileSync(credentialsPath, "utf8")); } catch (e) { return null; }
-    if (!raw || typeof raw !== "object") return null;
-    const locKey = Object.keys(raw).find((k) => {
+    try { raw = JSON.parse(fs.readFileSync(credentialsPath, "utf8")); } catch (e) { return glrFail("token"); }
+    if (!raw || typeof raw !== "object") return glrFail("token");
+    
+
+    const skipTags = Object.create(null);
+    let locKey = null;
+    for (const k of Object.keys(raw)) {
       const p = parseProjectLocationKeyName(k);
-      return !!p && p.family === "bigmodel" && p.team === null && p.usageScene === 1;
-    });
-    if (!locKey) return null;
+      if (!p) {
+        if (k.indexOf("project-key-location:") === 0) skipTags[projectLocationKeySkipTag(k)] = 1;
+        continue;
+      }
+      if (p.family !== "bigmodel") skipTags["filter:family"] = 1;
+      else if (p.team !== null) skipTags["filter:team"] = 1;
+      else if (p.usageScene !== 1) skipTags["filter:scene"] = 1;
+      else { locKey = k; break; }
+    }
+    if (!locKey) {
+      const tags = Object.keys(skipTags).sort();
+      return glrFail("location", "(" + (tags.length ? "skipped=" + tags.join(",") : "none") + ")");
+    }
     
 
     const fp = createHash("sha256").update(oauth + "|" + locKey + "|" + String(raw[locKey] || "")).digest("hex");
     if (glrMemo.fp === fp && Date.now() - glrMemo.at < GLR_MEMO_TTL_MS) return glrMemo.token || null;
+    const env = typeof raw[locKey] === "string" ? raw[locKey] : "";
+    if (!env) return glrFail("location_envelope");
+    let val = null;
+    try { val = decryptValue(env); } catch (e) { return glrFail("location_decrypt"); }
+    if (typeof val !== "string" || val.indexOf("enc:") === 0) return glrFail("location_decrypt");
     let loc = null;
-    try {
-      const env = typeof raw[locKey] === "string" ? raw[locKey] : "";
-      if (!env) return null;
-      let val = decryptValue(env);
-      if (typeof val !== "string" || val.indexOf("enc:") === 0) return null;
-      loc = JSON.parse(val);
-    } catch (e) { return null; }
-    if (!loc || typeof loc !== "object") return null;
+    try { loc = JSON.parse(val); } catch (e) { return glrFail("location_shape"); }
+    if (!loc || typeof loc !== "object") return glrFail("location_shape");
     const organizationId = typeof loc.organizationId === "string" ? loc.organizationId.trim() : "";
     const projectId = typeof loc.projectId === "string" ? loc.projectId.trim() : "";
     const apiKeyId = typeof loc.apiKeyId === "string" ? loc.apiKeyId.trim() : "";
-    if (!organizationId || !projectId || !apiKeyId) return null;
+    if (!organizationId || !projectId || !apiKeyId) return glrFail("location_fields");
     const origin = parseProjectLocationKeyName(locKey).origin;
     const body = { clientType: "zcode" };
     if (hostVersion) body.clientVersion = hostVersion;
@@ -1376,16 +1419,18 @@ function createModelPuller(opts) {
         headers: { "Authorization": "Bearer " + oauth, "Content-Type": "application/json", "User-Agent": "ZCode" },
         body: JSON.stringify(body), signal: ctl.signal, redirect: "error",
       });
-      if (!res || !res.ok) { dropBody(res); return null; }   
+      if (!res || !res.ok) { dropBody(res); return glrFail("http", "", res ? res.status : 0); }   
       let text = "";
-      try { text = await readEnhanceBody(res); } catch (e) { return null; }
-      if (text.length > 65536) return null;
+      try { text = await readEnhanceBody(res); } catch (e) { return glrFail("body"); }
+      if (text.length > 65536) return glrFail("body");
       const parsed = parseGlrExchangePayload(text);
-      if (!parsed) return null;
+      if (!parsed) return glrFail("shape");
       glrMemo.fp = fp; glrMemo.token = parsed.token; glrMemo.at = Date.now();
       return parsed.token;
     } catch (e) {
-      return null;
+       
+      if (externalSignal && externalSignal.aborted) return null;
+      return glrFail("network");
     } finally {
       clearTimeout(timer);
       if (externalSignal && typeof externalSignal.removeEventListener === "function") externalSignal.removeEventListener("abort", onAbort);

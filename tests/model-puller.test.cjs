@@ -575,6 +575,24 @@ test("plan probe: rides the exchanged GLr token on messages when a project locat
   assert.equal(requests.filter((q) => q.url === PLAN_MESSAGES_URL)[1].auth, "Bearer glr-tok-1");
 });
 
+/* issue #998：ZCode 4.2.1.11467 起宿主把 location 键名换代为 v2（后缀不变）并删掉 v1 键。探测链
+ * 与增强链共用同一换发入口——v2 键名下探测必须照样骑换发令牌，而不是静默回落 OAuth
+ * （该网关对 OAuth 登录令牌回 401）。 */
+const PROBE_LOC_KEY_V2 = "project-key-location:v2:" + encodeURIComponent(JSON.stringify(["https://bigmodel.cn", "bigmodel", "acct-1", null, 1, "non-team"]));
+test("plan probe: rides the exchanged GLr token with the host's v2 location key name (issue #998)", async (t) => {
+  const { mp, requests } = planProbePuller(t, {
+    creds: { "oauth:bigmodel:access_token": "enc:oauth-1", [PROBE_LOC_KEY_V2]: "enc:loc-1" },
+    byUrl: {
+      [PROBE_EXCHANGE_URL]: { body: { code: 200, data: { enabled: true, accessToken: "glr-tok-1" } } },
+      [PLAN_MESSAGES_URL]: { body: {} },
+    },
+  });
+  const r = await mp.probeModel(PLAN_ID, "GLM-5.3-FlashX");
+  assert.equal(r.ok, true, JSON.stringify(r).slice(0, 200));
+  assert.equal(requests.filter((q) => q.url === PROBE_EXCHANGE_URL).length, 1, "exchange fires for the v2 key name");
+  assert.deepEqual(requests.filter((q) => q.url === PLAN_MESSAGES_URL).map((q) => q.auth), ["Bearer glr-tok-1"], "messages ride the exchanged token, not the OAuth fallback");
+});
+
 test("plan probe: concurrent probes share one exchange instead of minting a token each", async (t) => {
   const { mp, requests } = planProbePuller(t, {
     creds: { "oauth:bigmodel:access_token": "enc:oauth-1", [PROBE_LOC_KEY]: "enc:loc-1" },

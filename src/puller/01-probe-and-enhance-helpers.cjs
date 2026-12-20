@@ -425,7 +425,8 @@ function agreedCapabilities(entries, id) {
   /* ---------- GLr 凭据换发（plan-glr-credential.md（git 历史），宿主 3.19.x ProjectAccessTokenClient
    * 同款协议）：credentials.json 的 location 键承载 org/project/apiKey 三元组，键名形如
    * project-key-location:v1:<encodeURIComponent(JSON 数组)>，数组=[origin, family, accountId,
-   * team, usageScene, planType]。origin 校验限定 bigmodel.cn 本域——OAuth token 绝不发第三方。 */
+   * team, usageScene, planType]。origin 校验限定 bigmodel.cn 本域——OAuth token 绝不发第三方。
+   * 键名版本前缀见 PROJECT_LOCATION_KEY_PREFIXES（v1/v2，issue #998）。 */
   /* 官方域后缀匹配（https + 域名后缀，大小写归一）：GLr location origin 与 runtime 路由
    * baseUrl 共用——OAuth/换发 token 绝不发第三方（review D-1/A-15 例 hostile 探针口径）。 */
   function officialPlanHostMatch(host, suffixes) {
@@ -446,12 +447,33 @@ function agreedCapabilities(entries, id) {
     if (!officialPlanHostMatch(u.hostname, ["bigmodel.cn", "zcode.z.ai", "z.ai"])) return null;
     return u.origin + u.pathname.replace(/\/+$/, "");
   }
+  /* location 键名的版本前缀白名单（issue #998）：ZCode 4.2.1.11467 起 ProjectAccessTokenClient
+   * 只读写 project-key-location:v2:<后缀>，首次解析后删 legacy v1 键（此前只读写 v1）；两代
+   * 后缀是同一个 encodeURIComponent(JSON 数组)（宿主两键共用同一编码串），只有版本号不同。
+   * 只放行登记过的版本、不按 v\d+ 通配：版本号随宿主载荷语义演进（v2 即换代产物），
+   * 未登记版本不猜结构，回 null 后由换发链的诊断行点名版本（glr exchange failed: location）。 */
+  const PROJECT_LOCATION_KEY_PREFIXES = ["project-key-location:v1:", "project-key-location:v2:"];
+  function projectLocationKeyPrefix(name) {
+    for (let i = 0; i < PROJECT_LOCATION_KEY_PREFIXES.length; i++) {
+      if (name.indexOf(PROJECT_LOCATION_KEY_PREFIXES[i]) === 0) return PROJECT_LOCATION_KEY_PREFIXES[i];
+    }
+    return null;
+  }
+  /* location 键被跳过的原因标签（只进日志）：未登记版本=版本标签本身（如 v3），登记版本
+   * 但后缀不合规=<版本>:invalid，标签取不出来=?。绝不返回键名其余部分（数组里带账号 ID）。 */
+  function projectLocationKeySkipTag(keyName) {
+    const m = /^project-key-location:([A-Za-z0-9_.-]{0,8}):/.exec(String(keyName || ""));
+    const tag = m && m[1] ? m[1] : "?";
+    const registered = tag !== "?" && projectLocationKeyPrefix("project-key-location:" + tag + ":") !== null;
+    return registered ? tag + ":invalid" : tag;
+  }
   function parseProjectLocationKeyName(keyName) {
     const name = String(keyName || "");
-    if (name.indexOf("project-key-location:v1:") !== 0) return null;
+    const prefix = projectLocationKeyPrefix(name);
+    if (!prefix) return null;
     let arr = null, origin = null;
     try {
-      arr = JSON.parse(decodeURIComponent(name.slice("project-key-location:v1:".length)));
+      arr = JSON.parse(decodeURIComponent(name.slice(prefix.length)));
       if (!Array.isArray(arr) || arr.length < 6) return null;
       origin = new URL(String(arr[0] || ""));
     } catch (e) { return null; }
