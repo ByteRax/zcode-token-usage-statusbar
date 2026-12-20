@@ -1359,11 +1359,11 @@ function createModelPuller(opts) {
 
 
 
-  let glrFailInfo = null;   
+
+
   function glrFail(fail, detail, status) {   
     log("glr exchange failed: " + fail + (detail ? " " + detail : "") + (status ? " " + status : ""));
-    glrFailInfo = { fail: fail, status: status || 0 };
-    return { state: "failed" };
+    return { state: "failed", info: { fail: fail, status: status || 0 } };
   }
   
 
@@ -1386,9 +1386,13 @@ function createModelPuller(opts) {
     const src = PLAN_SOURCES[String(providerId || "")];
     if (src) altPreferredFams.add(src.fam);
   }
-  async function planGLrTokenOf(providerId, externalSignal) {
-    return externalSignal ? planGLrTokenOfSolo(providerId, externalSignal)
-      : sharedInflight(glrInflight, "glr|" + providerId, () => planGLrTokenOfSolo(providerId, null));
+  
+
+  async function planGLrTokenOf(providerId, externalSignal, out) {
+    const outcome = await (externalSignal ? planGLrTokenOfSolo(providerId, externalSignal)
+      : sharedInflight(glrInflight, "glr|" + providerId, () => planGLrTokenOfSolo(providerId, null)));
+    if (out) out.fail = outcome && outcome.state === "failed" ? outcome.info : null;
+    return outcome && outcome.state === "ok" ? outcome.token : null;
   }
   async function planGLrTokenOfSolo(providerId, externalSignal) {
     const src = PLAN_SOURCES[String(providerId || "")];
@@ -1396,9 +1400,7 @@ function createModelPuller(opts) {
 
 
     if (!src || src.fam !== "bigmodel" || src.teamPat) return null;   
-    glrFailInfo = null;   
-    const out = await glrExchangeRun(providerId, externalSignal);
-    return out && out.state === "ok" ? out.token : null;
+    return glrExchangeRun(providerId, externalSignal);
   }
   
 
@@ -1485,6 +1487,9 @@ function createModelPuller(opts) {
     };
     let outcome = await exchange(oauth);
     if (outcome.state === "rejected") {
+      
+
+      if (externalSignal && externalSignal.aborted) return { state: "cancelled" };
        
       const alt = altRetryToken(providerId, oauth);
       if (alt) {
@@ -1499,7 +1504,8 @@ function createModelPuller(opts) {
       glrMemo.fp = fp; glrMemo.token = outcome.token; glrMemo.at = Date.now();
       return outcome;
     }
-    if (outcome.state === "rejected") return glrFail("token_rejected", "", 401);   
+     
+    if (outcome.state === "rejected") return glrFail("token_rejected", "", outcome.status === 200 ? 401 : outcome.status);
     return outcome;   
   }
   
@@ -2586,6 +2592,7 @@ function createModelPuller(opts) {
 
 
 
+        const glrOut = {};   
         if (planSrc.teamPat) {
           const team = await planTeamPatOf(providerId, external);
           apiKey = team.pat; teamFail = team.fail; teamStatus = team.status;
@@ -2595,14 +2602,14 @@ function createModelPuller(opts) {
             apiKey = zcodeSession.token;
           } else {
             const entryKey = planEntryKeyOf(providerId);
-            apiKey = entryKey || (await planGLrTokenOf(providerId, external));
+            apiKey = entryKey || (await planGLrTokenOf(providerId, external, glrOut));
             if (apiKey) {
               baseUrl = String((PLAN_SOURCES[String(providerId)] || {}).baseUrl || baseUrl).trim().replace(/\/+$/, "");
               log("enhance zcode session cred unavailable; riding table route with " + (entryKey ? "v2 entry key" : "GLr token"));
             }
           }
         } else {
-          apiKey = planEntryKeyOf(providerId) || (await planGLrTokenOf(providerId, external));
+          apiKey = planEntryKeyOf(providerId) || (await planGLrTokenOf(providerId, external, glrOut));
         }
         if (!apiKey) {
           if (external && external.aborted) return { ok: false, kind: "cancelled", error: "cancelled" };
@@ -2618,10 +2625,11 @@ function createModelPuller(opts) {
 
 
 
+
           const failed = { ok: false, kind: "plan_auth", error: "plan conversation key unavailable" };
-          if (isBigmodelPlan && !planSrc.teamPat && glrFailInfo) {
-            failed.reason = glrFailInfo.fail;
-            if (glrFailInfo.status) failed.status = glrFailInfo.status;
+          if (glrOut.fail) {
+            failed.reason = glrOut.fail.fail;
+            if (glrOut.fail.status) failed.status = glrOut.fail.status;
           }
           return failed;
         }

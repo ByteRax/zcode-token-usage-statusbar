@@ -362,13 +362,13 @@ function createModelPuller(opts) {
    * 每个失败环节落一行诊断（glrFail，issue #998）：此前所有分支静默回 null，宿主把 location
    * 键名从 v1 换代到 v2 后线上只能逐点探针定位。与团队 PAT 链 teamPatFail 同款。
    * 正式宿主里主进程 stdout/stderr 读不回来（inject-main 的 noteHotReload 注释），这行日志
-   * 只在开发态可见；失败环节同时记入 glrFailInfo，随 enhanceText 的 plan_auth 回执
-   * （reason/status）回渲染端展示——那是用户看得到、反馈得了的唯一通道。 */
-  let glrFailInfo = null;   // 最近一次个人 GLr 换发失败的 {fail, status}；成功、取消与不适用时为 null
+   * 只在开发态可见；失败环节同时随换发的返回值带走（outcome.info），由调用方经 planGLrTokenOf
+   * 的 out 盒子就地取用，随 enhanceText 的 plan_auth 回执（reason/status）回渲染端展示——那是
+   * 用户看得到、反馈得了的唯一通道。不落实例字段：带 signal 的调用各走各的换发（不经
+   * sharedInflight），同一实例上并发的两次换发会互相覆盖/清掉彼此的环节（review A 第 1 轮）。 */
   function glrFail(fail, detail, status) {   // 只含环节码、跳过原因标签与 HTTP 状态——不含令牌、信封、三元组与键名
     log("glr exchange failed: " + fail + (detail ? " " + detail : "") + (status ? " " + status : ""));
-    glrFailInfo = { fail: fail, status: status || 0 };
-    return { state: "failed" };
+    return { state: "failed", info: { fail: fail, status: status || 0 } };
   }
   /* 令牌被服务端判失效的形状（issue #998）：HTTP 401/403，或 HTTP 200 + 业务码 401（换发端点对
    * 失效令牌实测回 {"code":401,"msg":"令牌已过期或验证不正确","success":false}；monitor 端点的
@@ -391,9 +391,13 @@ function createModelPuller(opts) {
     const src = PLAN_SOURCES[String(providerId || "")];
     if (src) altPreferredFams.add(src.fam);
   }
-  async function planGLrTokenOf(providerId, externalSignal) {
-    return externalSignal ? planGLrTokenOfSolo(providerId, externalSignal)
-      : sharedInflight(glrInflight, "glr|" + providerId, () => planGLrTokenOfSolo(providerId, null));
+  /* out（可选）：调用方自己的盒子，本次调用失败时收到 {fail, status}，成功/取消/不适用时为 null。
+   * 共享在途（无 signal）时各调用方从同一个 outcome 各取各的，不经过实例状态。 */
+  async function planGLrTokenOf(providerId, externalSignal, out) {
+    const outcome = await (externalSignal ? planGLrTokenOfSolo(providerId, externalSignal)
+      : sharedInflight(glrInflight, "glr|" + providerId, () => planGLrTokenOfSolo(providerId, null)));
+    if (out) out.fail = outcome && outcome.state === "failed" ? outcome.info : null;
+    return outcome && outcome.state === "ok" ? outcome.token : null;
   }
   async function planGLrTokenOfSolo(providerId, externalSignal) {
     const src = PLAN_SOURCES[String(providerId || "")];
@@ -401,12 +405,10 @@ function createModelPuller(opts) {
      * planTeamPatOf 三步换发——这里收紧防止任何调用方（如双路由降级腿）对团队源
      * 拿个人 location 换发，重引「团队会话打个人池」的凭据归属错位。 */
     if (!src || src.fam !== "bigmodel" || src.teamPat) return null;   // 不适用本链的源：静默
-    glrFailInfo = null;   // 每次换发从零记：成功/取消/不适用时 plan_auth 不带环节
-    const out = await glrExchangeRun(providerId, externalSignal);
-    return out && out.state === "ok" ? out.token : null;
+    return glrExchangeRun(providerId, externalSignal);
   }
-  /* 换发本体（守卫在 planGLrTokenOfSolo）：返回 {state:"ok",token}｜{state:"rejected",status}｜
-   * {state:"failed"}｜{state:"cancelled"}；失败环节经 glrFail 落日志并记入 glrFailInfo。
+  /* 换发本体（守卫在 planGLrTokenOfSolo）：返回 {state:"ok",token}｜{state:"failed",info}｜
+   * {state:"cancelled"}；失败环节经 glrFail 落日志并随返回值带走（info）。
    * 旧键 token 被判失效且家族未在偏好里：新式键优先重解一次并重试一次，命中即记入偏好。 */
   async function glrExchangeRun(providerId, externalSignal) {
     if (!credentialsPath || !decryptValue) return glrFail("config");
@@ -490,6 +492,9 @@ function createModelPuller(opts) {
     };
     let outcome = await exchange(oauth);
     if (outcome.state === "rejected") {
+      /* 取消恰好落在两次换发之间：不再发第二次（对已 abort 的 signal 再挂监听不会触发，
+       * exchange 入口拦不住，只能在这里显式判——review A 第 1 轮） */
+      if (externalSignal && externalSignal.aborted) return { state: "cancelled" };
       /* 旧键 token 被服务端判死：新式键优先重解一次再换发一次；解出的还是同一把就没有第二次 */
       const alt = altRetryToken(providerId, oauth);
       if (alt) {
@@ -504,8 +509,9 @@ function createModelPuller(opts) {
       glrMemo.fp = fp; glrMemo.token = outcome.token; glrMemo.at = Date.now();
       return outcome;
     }
-    if (outcome.state === "rejected") return glrFail("token_rejected", "", 401);   // 换发端点的判死业务码（HTTP 状态可能是 200）
-    return outcome;   // failed：glrFail 已记环节；cancelled：不记
+    /* HTTP 200 + 业务码 401 记判死业务码 401；HTTP 401/403 判死记原状态（review A/C 第 1 轮：403 不再被记成 401） */
+    if (outcome.state === "rejected") return glrFail("token_rejected", "", outcome.status === 200 ? 401 : outcome.status);
+    return outcome;   // failed：环节在 outcome.info；cancelled：不带
   }
   /* ---------- 团队套餐 PAT 三步换发（issue #442）：GLr location 只承载个人项目三元组
    * （键名 team===null），团队 providerId 照旧取个人凭据会把团队会话的增强请求打到个人池
