@@ -380,14 +380,32 @@ for (const layout of ['row', 'pill', 'toolbar']) {
     const gapAt = async w => { await setWidth(b, w); await delay(260); return ev(b, `getComputedStyle(document.getElementById('hostRow')).columnGap`); };
     const gap639 = await gapAt(639), gap641 = await gapAt(641);
     assert.deepEqual([gap639, gap641], ['4px', '8px'], layout + ': the host gap switches at the 640px container boundary (budget reads the real gap)');
-    /* 动态临界点：二分找档位变化处，±1px 往返 10 次同宽读数一致 */
+    /* 动态临界点：二分找档位变化处，±1px 往返 10 次。组内档位带 20px 展开迟滞（规格 quota-multi-source：「展开迟滞只
+     * 作用于回展（QUOTA_HYST 20px），收缩无迟滞」）：落在迟滞带里的宽度，从宽处来停在更完整的一档、从窄处来（或原地）
+     * 停在更紧凑的一档，是设计。这里要求的是：同一来向的读数可复现；且从宽处来的读数不比从窄处来的更简。
+     * （原断言「同宽读数唯一」与迟滞设计冲突，只在 macOS 上靠二分路径巧合成立：Windows 字体度量下二分点恰在带边
+     * （pill 451px：0:none+17 / 1:icon+16），每日巡检 2026-12-21 WDA-380。） */
     const sLo = await at(360), sHi = await at(1100);
     let lo = 360, hi = 1100;
     if (sLo !== sHi) { while (hi - lo > 1) { const mid = (lo + hi) >> 1; if ((await at(mid)) === sLo) lo = mid; else hi = mid; } }
-    const seen = {};
-    for (let i = 0; i < 10; i++) for (const w of [hi - 1, hi, hi + 1]) { const s = w + '=' + await at(w); (seen[w] = seen[w] || new Set()).add(s); }
-    for (const w of Object.keys(seen)) assert.equal(seen[w].size, 1, layout + ': stable reading at ' + w + 'px across round trips: ' + [...seen[w]].join(' / '));
-    trace.notes['critical-' + layout] = { critical: hi, s639, s640, s641, gap639, gap641, seen: Object.fromEntries(Object.entries(seen).map(([k, v]) => [k, [...v]])) };
+    const seen = {}, byDir = {};
+    let prevW = null;
+    for (let i = 0; i < 10; i++) for (const w of [hi - 1, hi, hi + 1]) {
+      const s = w + '=' + await at(w);
+      (seen[w] = seen[w] || new Set()).add(s);
+      const dir = prevW === null || prevW === w ? 'same' : prevW < w ? 'fromNarrow' : 'fromWide';
+      ((byDir[w] = byDir[w] || {})[dir] = byDir[w][dir] || new Set()).add(s);
+      prevW = w;
+    }
+    const visibleOf = s => s === 'folded' ? -1 : parseInt(s, 10);
+    const readingOf = s => s.slice(s.indexOf('=') + 1);
+    for (const w of Object.keys(byDir)) {
+      for (const [dir, set] of Object.entries(byDir[w])) assert.equal(set.size, 1, layout + ': stable reading at ' + w + 'px approached ' + dir + ' across round trips: ' + [...set].join(' / '));
+      const narrow = [...(byDir[w].fromNarrow || []), ...(byDir[w].same || [])];
+      for (const a of byDir[w].fromWide || []) for (const b of narrow) assert.ok(visibleOf(readingOf(a)) >= visibleOf(readingOf(b)), layout + ': at ' + w + 'px the reading approached from the wide side is never the simpler one (expansion hysteresis only holds the compact side back): ' + a + ' vs ' + b);
+    }
+    trace.notes['critical-' + layout] = { critical: hi, s639, s640, s641, gap639, gap641, seen: Object.fromEntries(Object.entries(seen).map(([k, v]) => [k, [...v]])),
+      seenByDir: Object.fromEntries(Object.entries(byDir).map(([k, v]) => [k, Object.fromEntries(Object.entries(v).map(([d, s]) => [d, [...s]]))])) };
     saveTrace();
   });
 }
