@@ -626,6 +626,60 @@ test("S7/I01 输入守卫：宿主控件（输入法编辑器、附件、发送�
   input.dispose();
 });
 
+/* 雪景 1.2.5（用户要求清点「哪些不能拖拽或者放置到输入框外」）：礼物可拖——按住即抓起、拖着走、松手放下；按住没动就松手＝打开。
+ * 抓取顺序：球 → 礼物 → 伙伴 → 树 → 雪人 → 点树；拖礼物期间别的按下不受理；取消、失焦、页面隐藏、卸载都把礼物从手里放下。 */
+test("S7/I02 礼物拖动的输入链路：抓取顺序球→礼物→伙伴→树→雪人；按住没动就松手＝打开；别的指针不受理；取消／失焦／隐藏／卸载都放下", () => {
+  const api = load(["10-snow-physics", "14-snow-input", "43-decor-layout"], ["zuSnowIsHostControl", "zuSnowCreateInput"]);
+  const calls = [], docEvents = new Map(), winEvents = new Map();
+  const doc = { visibilityState: "visible", addEventListener(n, f) { docEvents.set(n, f); }, removeEventListener(n) { docEvents.delete(n); }, createElement() { throw new Error("no handles expected"); } };
+  const win = { addEventListener(n, f) { winEvents.set(n, f); }, removeEventListener(n) { winEvents.delete(n); } };
+  const spy = (name, result) => (...args) => { calls.push([name, ...args]); return result; };
+  function mount(simulation) {
+    const input = api.zuSnowCreateInput({ document: doc, window: win, root: { appendChild() { } }, simulation, snowballs: false, snowmen: true,
+      surfaces: [{ kind: "ledge", rect: { x: 0, y: 0, width: 40, height: 40 } }], isCurrent: () => true, subscribeInvalidation: () => () => { } });
+    assert.equal(input.mount(), true); return input;
+  }
+  const ev = (pointerId, x, y, timeStamp) => ({ pointerId, button: 0, clientX: x, clientY: y, timeStamp, cancelable: true, prevented: false, preventDefault() { this.prevented = true; } });
+  const names = () => calls.map((c) => c[0]);
+  let input = mount({ grabBallAt: spy("grabBallAt", null), grabGiftAt: spy("grabGiftAt", null), grabBuddy: spy("grabBuddy", null), grabTreeAt: spy("grabTreeAt", null), grabSnowmanAt: spy("grabSnowmanAt", null), tapTree: spy("tapTree", null) });
+  docEvents.get("pointerdown")(ev(1, 100, 90, 10));
+  assert.deepEqual(names(), ["grabBallAt", "grabGiftAt", "grabBuddy", "grabTreeAt", "grabSnowmanAt", "tapTree"], "空白处按序询问：球 → 礼物 → 伙伴 → 树 → 雪人 → 点树");
+  input.dispose(); calls.length = 0;
+  const gift = () => ({ grabBallAt: spy("grabBallAt", null), grabGiftAt: spy("grabGiftAt", 7), dragGift: spy("dragGift", true), releaseGift: spy("releaseGift", true), openGiftAt: spy("openGiftAt", true), grabBuddy: spy("grabBuddy", null) });
+  input = mount(gift());
+  const down = ev(1, 100, 90, 10); docEvents.get("pointerdown")(down);
+  assert.deepEqual(names(), ["grabBallAt", "grabGiftAt"], "按在礼物上：抓到礼物就不再问伙伴"); assert.equal(down.prevented, true);
+  docEvents.get("pointerdown")(ev(2, 100, 90, 12));
+  assert.equal(names().length, 2, "手里有礼物时别的按下不受理");
+  docEvents.get("pointermove")(ev(2, 160, 40, 20));
+  assert.equal(names().length, 2, "别的指针动不了它");
+  docEvents.get("pointermove")(ev(1, 160, 40, 20));
+  assert.deepEqual(calls.at(-1), ["dragGift", 7, 160, 40], "礼物跟指针走");
+  docEvents.get("pointerup")(ev(2, 160, 40, 30));
+  assert.equal(names().includes("releaseGift"), false, "别的指针松手不放");
+  docEvents.get("pointerup")(ev(1, 160, 40, 400));
+  assert.deepEqual(names().slice(2), ["dragGift", "releaseGift"], "拖过再松手＝放下，不打开");
+  calls.length = 0;
+  docEvents.get("pointerdown")(ev(1, 100, 90, 1000)); docEvents.get("pointerup")(ev(1, 100, 90, 1020));
+  assert.deepEqual(calls, [["grabBallAt", 100, 90], ["grabGiftAt", 100, 90], ["openGiftAt", 100, 90]], "按住没动就松手＝打开（不放下）");
+  for (const finish of ["pointercancel", "blur", "hidden", "dispose"]) {
+    calls.length = 0;
+    doc.visibilityState = "visible";
+    if (finish === "dispose") { input.dispose(); input = mount(gift()); }
+    docEvents.get("pointerdown")(ev(1, 100, 90, 10)); docEvents.get("pointermove")(ev(1, 150, 60, 20));
+    if (finish === "pointercancel") docEvents.get("pointercancel")(ev(1, 150, 60, 22));
+    else if (finish === "blur") winEvents.get("blur")();
+    else if (finish === "hidden") { doc.visibilityState = "hidden"; docEvents.get("visibilitychange")(); }
+    else input.dispose();
+    assert.deepEqual(names(), ["grabBallAt", "grabGiftAt", "dragGift", "releaseGift"], finish + "：当场就把礼物从手里放下：" + JSON.stringify(calls));
+    if (finish === "dispose") assert.equal(docEvents.size + winEvents.size, 0, "卸载后文档级与窗口级监听清空");
+    else {
+      docEvents.get("pointermove")(ev(1, 170, 60, 30)); docEvents.get("pointerup")(ev(1, 170, 60, 40));
+      assert.deepEqual(names(), ["grabBallAt", "grabGiftAt", "dragGift", "releaseGift"], finish + "：之后的事件不再理它");
+    }
+  }
+});
+
 /* ---- S6 自适应质量阶梯 ---- */
 /* 喂一个 1 秒块：`interval` 毫秒一帧、每帧场景耗时 `cost` 毫秒。第一帧负责结算上一块并开启本块
  * （真实时钟里块边界落在一帧上），所以多喂一帧，返回时本块刚好满 1 秒并已结算。 */

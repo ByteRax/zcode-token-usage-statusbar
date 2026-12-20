@@ -920,7 +920,10 @@ function raxCreateSnowTaleScene(opts) {
         snowViewportSourceCount: (snap.flakes || []).filter(function (f) { return f.groundGap === true; }).length,
         /* Gift distribution is observable so the sleigh drop spread can be verified in the
          * real host (both edges + middle) instead of inferred from a screenshot. */
-        gifts: (snap.gifts || []).map(function (g) { return { id: g.id, region: g.region, x: g.x, y: g.y, resting: g.resting === true }; }),
+        gifts: (snap.gifts || []).map(function (g) { return { id: g.id, region: g.region, x: g.x, y: g.y, resting: g.resting === true, user: g.user === true, pinned: g.pinned === true }; }),
+        /* 摆件（§13）同样导出：真机验收拖树／雪人出输入框时读得到位置与钉住状态。 */
+        trees: (snap.trees || []).map(function (t) { return { id: t.id, region: t.region, x: t.x, baseY: t.baseY, scale: t.scale || 0, growth: t.growth || 0, user: t.user === true, pinned: t.pinned === true }; }),
+        snowmen: (snap.snowmen || []).map(function (m) { return { id: m.id, region: m.region, x: m.x, bottomY: m.bottomY, masses: m.masses.length, user: m.user === true, pinned: m.pinned === true }; }),
         pileMesh: pileMesh ? pileMesh.stats() : null
       };
     },

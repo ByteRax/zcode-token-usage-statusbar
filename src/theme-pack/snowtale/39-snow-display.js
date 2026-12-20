@@ -308,7 +308,9 @@ var RAX_SNOW_CONTACT_LOOK = {
 function raxSnowTreePose(tree, rect) {
   var wantScale = tree.scale || (0.84 * (1 + (tree.growth || 0) * 0.14));
   var sc = Math.min(wantScale, Math.max(0.28, (rect.height - 6) / 86), Math.max(0.28, (rect.width - 4) / 58));
-  return { x: Math.max(rect.x + 28 * sc, Math.min(rect.x + rect.width - 28 * sc, tree.x)), sc: sc };
+  /* 钉在松手处的树（§13）不在自己的面上：画在松手的位置，不夹进面的矩形（夹的话会画回面的角上） */
+  var x = tree.pinned === true ? tree.x : Math.max(rect.x + 28 * sc, Math.min(rect.x + rect.width - 28 * sc, tree.x));
+  return { x: x, sc: sc };
 }
 
 /* 落点清单：往复用的 `out` 里写 [x, y, 半宽, 半高, 强度] 并返回它（零每帧分配）。 */
@@ -327,12 +329,13 @@ function raxSnowContactList(snapshot, host, out) {
   }
   (snapshot.trees || []).forEach(function (tree) {
     var rect = rectOf(tree.region);
-    if (!rect || rect.width < 18) return;
+    if (!rect || rect.width < 18 || tree.pinned === true) return;   /* 钉在半空的树脚不落地，不投影 */
     var tp = raxSnowTreePose(tree, rect);
     push(tp.x, tree.baseY, 20 * tp.sc, 4 * tp.sc, tree.removingT > 0 ? Math.max(0, 1 - tree.removingT / 0.24) : 1);
   });
   (snapshot.snowmen || []).forEach(function (man) {
     var r0 = man.masses && man.masses.length ? Math.sqrt(man.masses[0] / (Math.PI * 0.7)) : 0;
+    if (man.pinned === true) return;   /* 钉在半空的雪人脚不落地，不投影 */
     push(man.x, man.bottomY + r0, r0 * 0.95, r0 * 0.26, 1);
   });
   (snapshot.balls || []).forEach(function (ball) { push(ball.x, ball.y + ball.radius, ball.radius * 0.95, ball.radius * 0.26, 1); });

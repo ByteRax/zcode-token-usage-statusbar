@@ -11,7 +11,7 @@ var LK = "schema themeId version hostApi catalogSequence catalogDigest packages 
 var PK = ["id", "version", "rawSha256", "rawBytes"], CK = ["activeThemeId", "runtime", "settings"];
 var SK = ["schema", "key", "fields", "defaults", "stats"], QK = ["quality"], RK = ["protocol", "expectedRevision"];
  
-var CATALOG = [{ id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.2.5", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.5", "snowtale.schema@1.0.0"], bytes: { raw: 1549290, compressed: 336496 } }];
+var CATALOG = [{ id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.2.5", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.5", "snowtale.schema@1.0.0"], bytes: { raw: 1556411, compressed: 337622 } }];
 var IDS = new Set(CATALOG.map(t => t.id));
 var obj = v => v !== null && typeof v === "object" && !Array.isArray(v), sv = v => typeof v === "string";
 var has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
