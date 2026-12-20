@@ -142,8 +142,14 @@ function createModelPuller(opts) {
    * 即可。取键与额度链同走 quota-client 的 hostCredDecrypt 单一实现（issue #393：宿主 3.18+
    * 新式登录态下旧平铺键整键缺席，业务 token 改存 linked_bigmodel/zai_cn 信封——旧键优先、
    * 缺失才回退；热换竞窗里旧 quota-client 无该导出时回退旧平铺键直读，联动热换后自愈）。
-   * 仍带 enc: 前缀的结果一律作废——热换竞窗里旧模块闭包可能透传密文，绝不外发。 */
-  function planTokenOf(providerId) {
+   * 仍带 enc: 前缀的结果一律作废——热换竞窗里旧模块闭包可能透传密文，绝不外发。
+   * 宿主 4.x 登录态停更（issue #998 第二根因，2026-12-10 额度链同款现场）：旧平铺键在场但
+   * token 已被服务端判死，宿主把刷新后的登录态写新式键（oauth:linked_bigmodel）、旧键不再
+   * 更新（重启也不恢复）。键的死活只有服务端能判——换发链被判令牌失效时按 altFirst 重解一次
+   * 并重试，命中即把家族记入实例偏好，此后这里直接新式键优先（见 altRetryToken）。
+   * altFirst 缺省=按实例偏好；显式 true=本次强制新式键优先（判死后的重解）。 */
+  const altPreferredFams = new Set();   // 实例内偏好（createModelPuller 闭包；热换即清零重新学）
+  function planTokenOf(providerId, altFirst) {
     const src = PLAN_SOURCES[String(providerId || "")];
     if (!src || !credentialsPath || !decryptValue) return null;
     try {
@@ -151,7 +157,8 @@ function createModelPuller(opts) {
       if (typeof quota.v2KeyRetryNow === "function") quota.v2KeyRetryNow();
       const raw = JSON.parse(fs.readFileSync(credentialsPath, "utf8"));
       if (typeof quota.hostCredDecrypt === "function") {
-        const hit = quota.hostCredDecrypt(raw, src.fam, src.credKey, credEnv, decryptValue);
+        const preferAlt = altFirst === undefined ? altPreferredFams.has(src.fam) : altFirst === true;
+        const hit = quota.hostCredDecrypt(raw, src.fam, src.credKey, credEnv, decryptValue, preferAlt);
         let token = hit && typeof hit.token === "string" ? hit.token : null;
         if (token && token.startsWith("enc:")) token = null;
         return token && token.trim() ? token.trim() : null;
@@ -353,10 +360,36 @@ function createModelPuller(opts) {
    * + location 键名——凭据或定位变化即失效。OAuth token 只发 bigmodel.cn 本域
    * （origin 已在 parseProjectLocationKeyName 校验）。
    * 每个失败环节落一行诊断（glrFail，issue #998）：此前所有分支静默回 null，宿主把 location
-   * 键名从 v1 换代到 v2 后线上只能逐点探针定位。与团队 PAT 链 teamPatFail 同款。 */
+   * 键名从 v1 换代到 v2 后线上只能逐点探针定位。与团队 PAT 链 teamPatFail 同款。
+   * 正式宿主里主进程 stdout/stderr 读不回来（inject-main 的 noteHotReload 注释），这行日志
+   * 只在开发态可见；失败环节同时记入 glrFailInfo，随 enhanceText 的 plan_auth 回执
+   * （reason/status）回渲染端展示——那是用户看得到、反馈得了的唯一通道。 */
+  let glrFailInfo = null;   // 最近一次个人 GLr 换发失败的 {fail, status}；成功、取消与不适用时为 null
   function glrFail(fail, detail, status) {   // 只含环节码、跳过原因标签与 HTTP 状态——不含令牌、信封、三元组与键名
     log("glr exchange failed: " + fail + (detail ? " " + detail : "") + (status ? " " + status : ""));
-    return null;
+    glrFailInfo = { fail: fail, status: status || 0 };
+    return { state: "failed" };
+  }
+  /* 令牌被服务端判失效的形状（issue #998）：HTTP 401/403，或 HTTP 200 + 业务码 401（换发端点对
+   * 失效令牌实测回 {"code":401,"msg":"令牌已过期或验证不正确","success":false}；monitor 端点的
+   * 「登录状态已过期」同码——HTTP 状态是 200，只看 res.ok 会把它误归成载荷解析失败）。 */
+  function tokenRejected(status, text) {
+    if (status === 401 || status === 403) return true;
+    if (typeof text !== "string" || !text || text.length > 262144) return false;
+    try { const o = JSON.parse(text); return !!(o && typeof o === "object" && (o.code === 401 || o.code === "401")); } catch (e) { return false; }
+  }
+  /* 旧键 token 被判死后的重解：新式键优先再取一次；家族已在偏好里、或解不出不同的 token
+   * （没有新式键 / 两键同值）时返回 null——没有第二次。调用方拿到 token 后重跑一次，成功时
+   * 调 rememberAltToken 把家族记入偏好（之后的 planTokenOf 直接读新式键，不再先吃一次失败）。 */
+  function altRetryToken(providerId, oauth) {
+    const src = PLAN_SOURCES[String(providerId || "")];
+    if (!src || altPreferredFams.has(src.fam)) return null;
+    const alt = planTokenOf(providerId, true);
+    return alt && alt !== oauth ? alt : null;
+  }
+  function rememberAltToken(providerId) {
+    const src = PLAN_SOURCES[String(providerId || "")];
+    if (src) altPreferredFams.add(src.fam);
   }
   async function planGLrTokenOf(providerId, externalSignal) {
     return externalSignal ? planGLrTokenOfSolo(providerId, externalSignal)
@@ -368,6 +401,14 @@ function createModelPuller(opts) {
      * planTeamPatOf 三步换发——这里收紧防止任何调用方（如双路由降级腿）对团队源
      * 拿个人 location 换发，重引「团队会话打个人池」的凭据归属错位。 */
     if (!src || src.fam !== "bigmodel" || src.teamPat) return null;   // 不适用本链的源：静默
+    glrFailInfo = null;   // 每次换发从零记：成功/取消/不适用时 plan_auth 不带环节
+    const out = await glrExchangeRun(providerId, externalSignal);
+    return out && out.state === "ok" ? out.token : null;
+  }
+  /* 换发本体（守卫在 planGLrTokenOfSolo）：返回 {state:"ok",token}｜{state:"rejected",status}｜
+   * {state:"failed"}｜{state:"cancelled"}；失败环节经 glrFail 落日志并记入 glrFailInfo。
+   * 旧键 token 被判失效且家族未在偏好里：新式键优先重解一次并重试一次，命中即记入偏好。 */
+  async function glrExchangeRun(providerId, externalSignal) {
     if (!credentialsPath || !decryptValue) return glrFail("config");
     const oauth = planTokenOf(providerId);
     if (!oauth) return glrFail("token");
@@ -396,8 +437,8 @@ function createModelPuller(opts) {
     }
     /* 指纹含信封串：宿主同键名重发 location（换 apiKeyId）时旧 memo 立即失效
      * （review A-1：仅键名不足以覆盖「同键换值」） */
-    const fp = createHash("sha256").update(oauth + "|" + locKey + "|" + String(raw[locKey] || "")).digest("hex");
-    if (glrMemo.fp === fp && Date.now() - glrMemo.at < GLR_MEMO_TTL_MS) return glrMemo.token || null;
+    let fp = createHash("sha256").update(oauth + "|" + locKey + "|" + String(raw[locKey] || "")).digest("hex");
+    if (glrMemo.fp === fp && Date.now() - glrMemo.at < GLR_MEMO_TTL_MS && glrMemo.token) return { state: "ok", token: glrMemo.token };
     const env = typeof raw[locKey] === "string" ? raw[locKey] : "";
     if (!env) return glrFail("location_envelope");
     let val = null;
@@ -413,33 +454,58 @@ function createModelPuller(opts) {
     const origin = parseProjectLocationKeyName(locKey).origin;
     const body = { clientType: "zcode" };
     if (hostVersion) body.clientVersion = hostVersion;
-    const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), GLR_EXCHANGE_TIMEOUT_MS);
-    if (timer && typeof timer.unref === "function") timer.unref();   // 超时兜底定时器契约
-    const onAbort = () => ctl.abort();
-    if (externalSignal && typeof externalSignal.addEventListener === "function") externalSignal.addEventListener("abort", onAbort, { once: true });
-    try {
-      const res = await fetchImpl(glrExchangeUrl(origin, { organizationId: organizationId, projectId: projectId, apiKeyId: apiKeyId }), {
-        method: "POST",
-        headers: { "Authorization": "Bearer " + oauth, "Content-Type": "application/json", "User-Agent": "ZCode" },
-        body: JSON.stringify(body), signal: ctl.signal, redirect: "error",
-      });
-      if (!res || !res.ok) { dropBody(res); return glrFail("http", "", res ? res.status : 0); }   // 404=location 失效、401/403=token 失效、5xx——一律 fail-closed；非 ok 体显式取消（undici 连接卫生，review A-3）
-      let text = "";
-      try { text = await readEnhanceBody(res); } catch (e) { return glrFail("body"); }
-      if (text.length > 65536) return glrFail("body");
-      const parsed = parseGlrExchangePayload(text);
-      if (!parsed) return glrFail("shape");
-      glrMemo.fp = fp; glrMemo.token = parsed.token; glrMemo.at = Date.now();
-      return parsed.token;
-    } catch (e) {
-      /* 用户取消不是失败（不落日志，enhanceText 按外部 signal 回 cancelled）；其余=超时/网络异常 */
-      if (externalSignal && externalSignal.aborted) return null;
-      return glrFail("network");
-    } finally {
-      clearTimeout(timer);
-      if (externalSignal && typeof externalSignal.removeEventListener === "function") externalSignal.removeEventListener("abort", onAbort);
+    /* 一次换发：{state:"ok",token}｜{state:"rejected",status}（令牌被判失效）｜{state:"failed"}｜{state:"cancelled"} */
+    const exchange = async (token) => {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), GLR_EXCHANGE_TIMEOUT_MS);
+      if (timer && typeof timer.unref === "function") timer.unref();   // 超时兜底定时器契约
+      const onAbort = () => ctl.abort();
+      if (externalSignal && typeof externalSignal.addEventListener === "function") externalSignal.addEventListener("abort", onAbort, { once: true });
+      try {
+        const res = await fetchImpl(glrExchangeUrl(origin, { organizationId: organizationId, projectId: projectId, apiKeyId: apiKeyId }), {
+          method: "POST",
+          headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json", "User-Agent": "ZCode" },
+          body: JSON.stringify(body), signal: ctl.signal, redirect: "error",
+        });
+        if (!res || !res.ok) {   // 404=location 失效、5xx——一律 fail-closed；非 ok 体显式取消（undici 连接卫生，review A-3）
+          dropBody(res);
+          const status = res ? res.status : 0;
+          return status === 401 || status === 403 ? { state: "rejected", status: status } : glrFail("http", "", status);
+        }
+        let text = "";
+        try { text = await readEnhanceBody(res); } catch (e) { return glrFail("body"); }
+        if (text.length > 65536) return glrFail("body");
+        if (tokenRejected(res.status, text)) return { state: "rejected", status: res.status };
+        const parsed = parseGlrExchangePayload(text);
+        if (!parsed) return glrFail("shape");
+        return { state: "ok", token: parsed.token };
+      } catch (e) {
+        /* 用户取消不是失败（不落日志，enhanceText 按外部 signal 回 cancelled）；其余=超时/网络异常 */
+        if (externalSignal && externalSignal.aborted) return { state: "cancelled" };
+        return glrFail("network");
+      } finally {
+        clearTimeout(timer);
+        if (externalSignal && typeof externalSignal.removeEventListener === "function") externalSignal.removeEventListener("abort", onAbort);
+      }
+    };
+    let outcome = await exchange(oauth);
+    if (outcome.state === "rejected") {
+      /* 旧键 token 被服务端判死：新式键优先重解一次再换发一次；解出的还是同一把就没有第二次 */
+      const alt = altRetryToken(providerId, oauth);
+      if (alt) {
+        outcome = await exchange(alt);
+        if (outcome.state === "ok") {
+          rememberAltToken(providerId);
+          fp = createHash("sha256").update(alt + "|" + locKey + "|" + env).digest("hex");   // memo 指纹跟随实际换发的令牌
+        }
+      }
     }
+    if (outcome.state === "ok") {
+      glrMemo.fp = fp; glrMemo.token = outcome.token; glrMemo.at = Date.now();
+      return outcome;
+    }
+    if (outcome.state === "rejected") return glrFail("token_rejected", "", 401);   // 换发端点的判死业务码（HTTP 状态可能是 200）
+    return outcome;   // failed：glrFail 已记环节；cancelled：不记
   }
   /* ---------- 团队套餐 PAT 三步换发（issue #442）：GLr location 只承载个人项目三元组
    * （键名 team===null），团队 providerId 照旧取个人凭据会把团队会话的增强请求打到个人池
@@ -466,6 +532,10 @@ function createModelPuller(opts) {
   function teamPatFail(fail, status) {   // 失败环节落一行日志（只含环节码与 HTTP 状态）
     log("team pat exchange failed: " + fail + (status ? " http " + status : ""));
     return teamPatResult("", fail, status);
+  }
+  function teamPatAltResult(result, providerId) {   // 判死回退的重跑（issue #998）：拿到 PAT 才记偏好，结果原样透传
+    if (result && result.pat) rememberAltToken(providerId);
+    return result;
   }
   function bigmodelTeamSelection() {
     let set = null;
@@ -495,11 +565,12 @@ function createModelPuller(opts) {
     return externalSignal ? planTeamPatOfSolo(providerId, externalSignal)
       : sharedInflight(teamInflight, "team|" + providerId, () => planTeamPatOfSolo(providerId, null));
   }
-  async function planTeamPatOfSolo(providerId, externalSignal) {
+  async function planTeamPatOfSolo(providerId, externalSignal, altToken) {
     if (externalSignal && externalSignal.aborted) return teamPatResult("", "cancelled", 0);   // 进门前已取消：不算失败、不落日志
     const src = PLAN_SOURCES[String(providerId || "")];
     if (!src || src.fam !== "bigmodel" || !src.teamPat || !credentialsPath || !decryptValue) return teamPatFail("token");
-    const oauth = planTokenOf(providerId);
+    /* altToken：旧键 token 被判死后的重跑（见首步的判死回退）——本次直接用它，不再回退 */
+    const oauth = altToken || planTokenOf(providerId);
     if (!oauth) return teamPatFail("token");
     const sel = bigmodelTeamSelection();
     if (!sel) return teamPatFail("selection");
@@ -516,8 +587,20 @@ function createModelPuller(opts) {
     try {
       const infoRes = await fetchImpl(BIGMODEL_BIZ_ORIGIN + "/api/biz/customer/getCustomerInfo",
         { headers: { "authorization": oauth, "User-Agent": "ZCode" }, signal: ctl.signal, redirect: "error" });
-      if (!infoRes || !infoRes.ok) { dropBody(infoRes); return teamPatFail("customer_http", infoRes ? infoRes.status : 0); }
+      /* 旧键 token 被服务端判死（issue #998，同 planGLrTokenOf）：新式键优先重解一次、整链重跑一次，
+       * 重跑成功才把家族记入偏好。重跑（altToken 已给）不再回退——至多一次。 */
+      if (!infoRes || !infoRes.ok) {
+        dropBody(infoRes);
+        const status = infoRes ? infoRes.status : 0;
+        const alt = !altToken && (status === 401 || status === 403) ? altRetryToken(providerId, oauth) : null;
+        if (alt) return teamPatAltResult(await planTeamPatOfSolo(providerId, externalSignal, alt), providerId);
+        return teamPatFail("customer_http", status);
+      }
       const infoText = await readEnhanceBody(infoRes);
+      if (!altToken && tokenRejected(infoRes.status, infoText)) {
+        const alt = altRetryToken(providerId, oauth);
+        if (alt) return teamPatAltResult(await planTeamPatOfSolo(providerId, externalSignal, alt), providerId);
+      }
       if (infoText.length > 262144) return teamPatFail("customer_shape");
       let info = null;
       try { info = JSON.parse(infoText); } catch (e) { return teamPatFail("customer_shape"); }

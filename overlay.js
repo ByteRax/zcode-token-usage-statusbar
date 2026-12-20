@@ -65294,7 +65294,7 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v825";   // v824 old → v825 new（复审修复：主题中心列表失败不伪造完成、旧回执不覆盖新目录、关闭即失效；额度同名编号稳定（数字段不再经 parseFloat）与徽章／展示名不拆代理对；v824 已随上一合并占用）
+    var VERSION = "v826";   // v825 old → v826 new（issue 998 第二根因：换发被判令牌失效即改读新式登录态键重试，plan_auth 回执带环节码并在浮层展示；v825 已随上一合并占用）
     
 
 
@@ -79878,6 +79878,33 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       return L("团队凭据换发失败", "Team credential exchange failed") + L("（", " (") + why[code]
         + (status ? L("，HTTP ", ", HTTP ") + status : "") + L("）", ")");
     }
+    
+
+
+
+
+
+    function enhancePlanAuthText(res) {
+      var why = {
+        config: L("插件未装配解密能力", "plugin decryptor not wired"),
+        token: L("登录凭据不可用", "login credential unavailable"),
+        location: L("未找到项目定位信息", "project location not found"),
+        location_envelope: L("项目定位信息为空", "project location entry is empty"),
+        location_decrypt: L("项目定位信息解密失败", "project location could not be decrypted"),
+        location_shape: L("项目定位信息格式异常", "project location has an unexpected shape"),
+        location_fields: L("项目定位信息缺少字段", "project location is missing required fields"),
+        token_rejected: L("登录凭据已失效", "login credential was rejected"),
+        http: L("换发请求被拒绝", "exchange request rejected"),
+        body: L("换发响应读取失败", "exchange response unreadable"),
+        shape: L("换发响应异常", "unexpected exchange response"),
+        network: L("网络请求失败或超时", "network request failed or timed out"),
+      };
+      var code = res && typeof res.reason === "string" ? res.reason : "";
+      if (!code || !Object.prototype.hasOwnProperty.call(why, code)) return "";
+      var status = code === "token_rejected" ? 0 : (res && Number.isInteger(res.status) && res.status > 0 ? res.status : 0);
+      return L("凭据换发失败", "Credential exchange failed") + L("（", " (") + why[code]
+        + (status ? L("，HTTP ", ", HTTP ") + status : "") + L("）", ")");
+    }
     function epRisk(value) {
       try {
         var u = new URL(value), hn = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
@@ -86468,6 +86495,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
             var errPhrase = res && res.error ? String(res.error) : "";
             var reason = (errPhrase === "invalid provider" ? L("供应商身份无效，请重试", "Invalid provider identity") : "")
               || (res && res.kind === "team_auth" ? enhanceTeamAuthText(res) : "")
+              || (res && res.kind === "plan_auth" ? enhancePlanAuthText(res) : "")   
               || (res && res.kind && kindMap[res.kind]) || errPhrase || (res && res.kind) || "enhance failed";
             enhanceWarn(L("增强失败：", "Enhance failed: ") + reason);
             enhanceCtx = null; enhanceStep = "";
@@ -86711,6 +86739,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
             var errPhrase = res && res.error ? String(res.error) : "";
             var reason = (errPhrase === "invalid provider" ? L("供应商身份无效，请重试", "Invalid provider identity") : "")
               || (res && res.kind === "team_auth" ? enhanceTeamAuthText(res) : "")   
+              || (res && res.kind === "plan_auth" ? enhancePlanAuthText(res) : "")   
               || (res && res.kind && kindMap[res.kind]) || errPhrase || (res && res.kind) || "enhance failed";
             enhanceWarn(L("增强失败：", "Enhance failed: ") + reason);
             enhanceSetPhase("idle");

@@ -83,7 +83,16 @@
             if (teamStatus) failed.status = teamStatus;
             return failed;
           }
-          return { ok: false, kind: "plan_auth", error: "plan conversation key unavailable" };
+          /* 个人套餐源（issue #998）：GLr 换发失败的环节码随回执回渲染端——正式宿主里主进程日志
+           * 读不回来，渲染端展示是用户看得到、反馈得了的唯一通道。reason 是固定环节码、status 是
+           * 该环节 HTTP 状态（token_rejected 为判死业务码 401），均不含凭据；没走到换发链
+           * （memo 命中后换发体为空等）不带。旧渲染端只认 kind/error，多出的字段不影响。 */
+          const failed = { ok: false, kind: "plan_auth", error: "plan conversation key unavailable" };
+          if (isBigmodelPlan && !planSrc.teamPat && glrFailInfo) {
+            failed.reason = glrFailInfo.fail;
+            if (glrFailInfo.status) failed.status = glrFailInfo.status;
+          }
+          return failed;
         }
       } else {
         /* zai 家族端点未实测，维持 planKeyOf（条目 key 优先、OAuth 兜底）诚实尝试。 */

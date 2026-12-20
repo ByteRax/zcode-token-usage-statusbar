@@ -1027,6 +1027,75 @@ test('team_auth surfaces the team-exchange copy with its failing step, not "plan
   assert.match(inherited, /增强失败：\s*team credential exchange failed \(constructor\)$/);
 });
 
+test('plan_auth surfaces the exchange failure stage instead of the generic "plan unsupported" copy (issue #998)', () => {
+  const h = harness();
+  const ui = h.buildComposer('workspace-main', 'sid_main', { provider: 'account:bigmodel-individual-coding-plan', model: 'GLM-5.4', draft: '草稿' });
+  h.inject(); h.boot(); h.coordAttach(ui.editor, 'sid_main');
+  h.window.__zusageUpdate(h.payload());
+  h.tick();
+  const enh = h.enhOf(ui.wrap);
+  const failWith = (receipt) => {
+    enh.listeners.get('click')[0]();
+    const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
+    h.respond(req.requestId, receipt);
+    return enh.getAttribute('aria-label');
+  };
+  // 个人套餐凭据换发失败带环节码：不再笼统报「当前套餐暂不支持增强」
+  const rejected = failWith({ ok: false, kind: 'plan_auth', reason: 'token_rejected', status: 401, error: 'plan conversation key unavailable' });
+  assert.match(rejected, /增强失败：\s*凭据换发失败（登录凭据已失效）$/);   // token_rejected 的 status 是判死业务码，不拼进文案
+  const stale = failWith({ ok: false, kind: 'plan_auth', reason: 'http', status: 404, error: 'plan conversation key unavailable' });
+  assert.match(stale, /增强失败：\s*凭据换发失败（换发请求被拒绝，HTTP 404）$/);
+  const noLocation = failWith({ ok: false, kind: 'plan_auth', reason: 'location', error: 'plan conversation key unavailable' });
+  assert.match(noLocation, /增强失败：\s*凭据换发失败（未找到项目定位信息）$/);
+  for (const label of [rejected, stale, noLocation]) {
+    assert.doesNotMatch(label, /当前套餐暂不支持增强/);
+    assert.doesNotMatch(label, /plan conversation key unavailable/);
+  }
+  // 没带环节码（memo 命中后换发体为空、旧主进程）：维持通用文案
+  assert.match(failWith({ ok: false, kind: 'plan_auth', error: 'plan conversation key unavailable' }), /增强失败：\s*当前套餐暂不支持增强（无可用的对话凭据）$/);
+  // 环节码不在本地表内（主进程比渲染端新）：回落通用文案，不留空白
+  assert.match(failWith({ ok: false, kind: 'plan_auth', reason: 'some_new_stage', error: 'plan conversation key unavailable' }), /增强失败：\s*当前套餐暂不支持增强（无可用的对话凭据）$/);
+  // 原型链上的名字不算表内环节码；status 只认正整数
+  assert.match(failWith({ ok: false, kind: 'plan_auth', reason: 'constructor', error: 'plan conversation key unavailable' }), /增强失败：\s*当前套餐暂不支持增强（无可用的对话凭据）$/);
+  assert.match(failWith({ ok: false, kind: 'plan_auth', reason: 'http', status: '500', error: 'plan conversation key unavailable' }), /增强失败：\s*凭据换发失败（换发请求被拒绝）$/);
+});
+
+test('the plan_auth English copy names the same stage as the Chinese one for every reason code (issue #998)', () => {
+  const h = harness();
+  h.lsStore.set('zusage3.lang', 'en');   // L() 在注入时读 localStorage：先置英文再注入
+  const ui = h.buildComposer('workspace-main', 'sid_main', { provider: 'account:bigmodel-individual-coding-plan', model: 'GLM-5.4', draft: '草稿' });
+  h.inject(); h.boot(); h.coordAttach(ui.editor, 'sid_main');
+  h.window.__zusageUpdate(h.payload());
+  h.tick();
+  const enh = h.enhOf(ui.wrap);
+  const failWith = (receipt) => {
+    enh.listeners.get('click')[0]();
+    const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
+    h.respond(req.requestId, receipt);
+    return enh.getAttribute('aria-label');
+  };
+  const expected = {
+    config: 'plugin decryptor not wired',
+    token: 'login credential unavailable',
+    location: 'project location not found',
+    location_envelope: 'project location entry is empty',
+    location_decrypt: 'project location could not be decrypted',
+    location_shape: 'project location has an unexpected shape',
+    location_fields: 'project location is missing required fields',
+    token_rejected: 'login credential was rejected',
+    http: 'exchange request rejected, HTTP 502',
+    body: 'exchange response unreadable',
+    shape: 'unexpected exchange response',
+    network: 'network request failed or timed out',
+  };
+  const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  for (const [reason, text] of Object.entries(expected)) {
+    const status = reason === 'http' ? 502 : (reason === 'token_rejected' ? 401 : 0);
+    const label = failWith({ ok: false, kind: 'plan_auth', reason, status: status || undefined, error: 'plan conversation key unavailable' });
+    assert.match(label, new RegExp('Enhance failed:\\s*Credential exchange failed \\(' + escape(text) + '\\)$'), reason);
+  }
+});
+
 test('the team_auth English copy names the same step and nature as the Chinese one for every reason code (issue #481)', () => {
   const h = harness();
   h.lsStore.set('zusage3.lang', 'en');   // L() 在注入时读 localStorage：先置英文再注入
