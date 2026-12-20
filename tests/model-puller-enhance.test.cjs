@@ -1191,6 +1191,8 @@ test("GLr security: the v2 key name inherits every v1 guard — hostile origin, 
   for (const bad of [
     "project-key-location:v2:" + encodeURIComponent("not-json"),
     "project-key-location:v2:" + encodeURIComponent(JSON.stringify(["https://bigmodel.cn", "bigmodel"])),
+    // 5 元：origin/family/team/usageScene 四道守卫都会放行，只有数组长度检查拦得住它（变异审查 M13）
+    "project-key-location:v2:" + encodeURIComponent(JSON.stringify(["https://bigmodel.cn", "bigmodel", "999", null, 1])),
     "project-key-location:v2:" + encodeURIComponent(JSON.stringify(["http://bigmodel.cn", "bigmodel", "999", null, 1, "non-team"])),
     "project-key-location:v2:" + encodeURIComponent(JSON.stringify(["https://bigmodel.cn", "", "999", null, 1, "non-team"])),
     "project-key-location:v2:%E0%A4%A",
@@ -1215,6 +1217,21 @@ test("GLr: an unregistered location key version fails closed to plan_auth — an
   const f = glrFixture({ locVersion: "v3" });
   await f.mp.enhanceText("account:bigmodel-individual-coding-plan", "GLM-5.3-Flash", "写个脚本");
   assert.deepEqual(glrLogLines(f.logs), ["glr exchange failed: location (skipped=v3)"], "the log names the skipped version tag, never the key name");
+});
+
+test("GLr: with several usable location keys the first one in file order is consumed — the pre-#998 find() order (issue #998)", async () => {
+  // 宿主换代窗口里 v1 与 v2 键可能并存（同后缀、信封里的 apiKeyId 可以不同）：扫描沿用旧
+  // Object.keys().find 的文件序——首个合规键被消费，后面的不碰（变异审查 M14）
+  const plan = "account:bigmodel-individual-coding-plan";
+  const v2Key = glrLocationKeyName("https://bigmodel.cn", "bigmodel", GLR_LOCATION_ACCOUNT, null, 1, "non-team", "v2");
+  const key8Url = "https://bigmodel.cn/api/biz/v1/organization/org-9/projects/proj-8/api_keys/key-8/access_tokens";
+  const exchanges = (f) => f.calls.filter((c) => c.url.indexOf("/access_tokens") > 0).map((c) => c.url);
+  const v1First = glrFixture({ locVersion: "v2", locEnvelope: "enc:loc-2", leadingCreds: { [GLR_LOC_KEY]: "enc:loc-1" } });
+  assert.equal((await v1First.mp.enhanceText(plan, "GLM-5.3-Flash", "写个脚本")).ok, true);
+  assert.deepEqual(exchanges(v1First), [GLR_EXCHANGE_URL], "v1 key written first wins; the later v2 key (key-8) is left alone");
+  const v2First = glrFixture({ leadingCreds: { [v2Key]: "enc:loc-2" } });   // 合规 v1 键（key-7）排在 v2 键之后
+  assert.equal((await v2First.mp.enhanceText(plan, "GLM-5.3-Flash", "写个脚本")).ok, true);
+  assert.deepEqual(exchanges(v2First), [key8Url], "v2 key written first wins; the later v1 key (key-7) is left alone");
 });
 
 test("GLr: every exchange failure stage leaves exactly one secrets-free log line (issue #998)", async () => {
