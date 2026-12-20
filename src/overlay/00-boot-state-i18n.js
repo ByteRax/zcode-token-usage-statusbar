@@ -211,6 +211,7 @@
   try {
     document.querySelectorAll(".zusage-root,.zusage-tip-root,.zusage-exc,.zusage-rate-tip,.zusage-quota-tip,.zu-quota,.zu-git,.zu-tsb,.zu-compact-btn,.zu-ac-info,.zu-ac-hint,.zu-compact-dlg,.zu-ctx-bkd-tok,.zu-trace-panel,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-qd-entry,.zu-qd-entries,.zu-arc-logdlg,#zu-qd-style,#zu-ud-style,#zu-ah-panel,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-sub,.zu-pet3-dlg,.zu-pet3-chat,style.zu-pet3-chat-style,.zusage-git-tip,.zusage-panel,.zu-mp-host,.zu-mp-ov,[data-zusage-deterministic],[data-zusage-loading-status],.zu-more-panel,.zu-subrate,.zu-wfrun,.zu-substat,.zu-enhance,.zu-sysm,.zusage-sysmon-tip,.zusage-upd-note-tip,.zu-pico-ov,#zu-pico-style,.zu-smooth-caret,style.zu-caret-style,.zu-ghost-overlay,style.zu-suggest-style,.zu-mascot-stage,style.zu-mascot-style,.zu-settings-backdrop").forEach(function (el) { el.remove(); });
   } catch (e) { }
+  try { document.querySelectorAll(".zu-theme-cfg").forEach(function (el) { el.remove(); }); } catch (e) { } /* zu-theme-wire：主题「自定义配置」弹框旧代自清（兜底，正常关闭走中心的 cfgClose） */
   /* v500：资源中心旧代顶栏 / Tooltip / 菜单 / 补丁样式自清（另起新语句，不改写上方既有清理行） */
   try { document.querySelectorAll(".zu-rc-root,.zu-rc-tip,.zu-rc-menu,.zu-patch-style,.zu-perf-style").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
   /* v758：性能 HUD 的 Lens Portal 挂在 body 上（05-perf-hud-ui），旧代节点随重注入自清；旧代的实时投影挂载

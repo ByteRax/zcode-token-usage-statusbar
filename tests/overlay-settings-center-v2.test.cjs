@@ -410,6 +410,18 @@ test('I02/I03/I04 模态键盘：Tab/Shift+Tab 循环、导航方向键/Home/End
   assert.equal(prevented, 2, '不吞掉顶层子弹窗的 Escape');
   childDlg.remove();
 
+  // 主题「自定义配置」弹框（.zu-theme-cfg，body 直挂、内层 role=dialog，2026-12-20）：同样让位、不吞 Escape；
+  // 自有弹窗名单里有它，内层的 role=dialog 也不被当成宿主模态（不会触发「主动收起设置窗」那条防死锁路）
+  const themeCfg = env.doc.createElement('div');
+  themeCfg.className = 'zu-theme-cfg';
+  themeCfg.setAttribute('role', 'dialog');
+  env.body.appendChild(themeCfg);
+  const beforeThemeCfg = closes.length;
+  env.dispatchDocKey({ key: 'Escape', preventDefault: () => { prevented += 100; }, stopPropagation: () => { stopped += 100; } });
+  assert.equal(closes.length, beforeThemeCfg, '主题配置弹框开着时 Escape 不关设置窗（由弹框自己接）');
+  assert.equal(prevented, 2, '不吞掉主题配置弹框的 Escape');
+  themeCfg.remove();
+
   // 宿主原生 dialog 存在时：竞态下按 Escape 主动收起设置窗解除遮罩死锁（不透传、调用 stopImmediatePropagation）
   const hostDlg = env.doc.createElement('div');
   hostDlg.setAttribute('role', 'dialog');
