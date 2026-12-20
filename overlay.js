@@ -65353,7 +65353,7 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v828";   // v827 old → v828 new（issue 998 第二根因：换发被判令牌失效即改读新式登录态键重试，plan_auth 回执带失败环节并在浮层展示；v826、v827 已随 #1000/#1001 占用）
+    var VERSION = "v828";   // v827 old → v828 new（issue 998 第二根因：换发被判令牌失效即改读新式登录态键重试，plan_auth 回执带失败环节并在浮层展示；v826、v827 已随 PR 1000/1001 占用）
     
     
 
