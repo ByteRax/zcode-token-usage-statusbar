@@ -610,8 +610,12 @@ test("弹框是 body 直挂的文档级节点：登记点齐全，且都单独�
   assert.match(tooltips, /ZU_SET_CHILD_MODAL_SEL \+= ",\.zu-theme-cfg"; \/\* zu-theme-wire/, "子弹窗名单：开着时设置窗的 Escape 与焦点圈让位");
   assert.match(tooltips, /ZU_SET_OWN_DIALOG_SEL \+= ",\.zu-theme-cfg"; \/\* zu-theme-wire/, "自有弹窗名单：内层 role=dialog 不被当成宿主模态");
   for (const name of ["ZU_SET_CHILD_MODAL_SEL", "ZU_SET_OWN_DIALOG_SEL"]) {
-    const define = tooltips.split("\n").find((line) => line.includes("var " + name + " = "));
-    assert.ok(define && !define.includes("zu-theme-cfg"), name + " 的定义行不夹带登记");
+    const lines = tooltips.split("\n");
+    const defineIdx = lines.findIndex((line) => line.includes("var " + name + " = "));
+    const wireIdx = lines.findIndex((line) => line.includes(name + " +=") && line.includes("zu-theme-cfg"));
+    assert.ok(defineIdx >= 0, name + " 的定义行存在");
+    assert.ok(wireIdx > defineIdx, name + " 的登记行必须跟在定义行之后——var 提升会让前置的 += 先在 undefined 上拼接、再被声明覆盖成死代码");
+    assert.ok(!lines[defineIdx].includes("zu-theme-cfg"), name + " 的定义行不夹带登记");
   }
   assert.equal(marked(tooltips).length, 2);
   assert.match(src("00-ui-a-tokens-and-icons.js"), /ZU_UI_ROOTS\.push\("\.zu-theme-cfg"\); \/\* zu-theme-wire/, "设计 Token 根");
