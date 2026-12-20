@@ -3,8 +3,8 @@
 
 scripts/kernel_loaders_corpus.json 由 scripts/check_kernel_corpus.py 按内容派生（点名 require、切片助手、
 会读内核的 helper 三类），是 impact 规则 fam_kernel_loaders 的测试清单来源：改内核时 --dev 的定向子集
-按它把会加载内核的测试选进来。这里的四条测试守住：清单与派生一致（过时即红）、清单里的文件真实存在、
-规则与清单同步、派生器本身对三类加载形态与 overlay-extract 例外判得对。
+按它把会加载内核的测试选进来。这里的五条测试守住：清单与派生一致（过时即红）、清单里的文件真实存在、
+规则与清单同步、派生器本身对三类加载形态与 overlay-extract 例外判得对、再生成写出的两份 JSON 保持 LF 字节。
 """
 import json
 import shutil
@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -82,6 +83,31 @@ class KernelLoadersCorpusTests(unittest.TestCase):
         self.assertTrue(any("node 清单过时" in p for p in problems), problems)
         self.assertEqual(corpus.check(), [], "还原后必须全绿（自检不得有残留状态）")
         self.assertEqual(manifest.read_bytes(), original, "还原必须逐字节一致，不留下换行符漂移")
+
+    def test_regenerated_manifest_and_rules_keep_lf_bytes(self):
+        # 每日巡检 2026-12-21：--write 曾经 Path.write_text 写盘，Windows 上把两份 JSON 写成 CRLF，重生成的
+        # 工作树字节与检出（eol=lf）不一致，得手工归一。在临时根上重生成，断言写出的字节不含 \r。
+        # 这条断言只在 Windows 上有牙（POSIX 上本就不翻译换行）。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").mkdir()
+            rules_path = root / "scripts" / "check_impact_rules.json"
+            rules_path.write_text(json.dumps({"rules": [{"id": "fam_kernel_loaders", "node_patterns": [], "python_patterns": []}]}),
+                                  encoding="utf-8")
+            manifest = root / "scripts" / "kernel_loaders_corpus.json"
+            # derive 的默认参数在定义期绑定了真实仓库的 ROOT：把派生也换成固定结果，用例自洽、不依赖真实 tests/
+            derived = (["tests/a-kernel.test.cjs"], ["tests/test_a_kernel.py"])
+            with mock.patch.object(corpus, "ROOT", root), mock.patch.object(corpus, "MANIFEST", manifest), \
+                    mock.patch.object(corpus, "derive", lambda root=None: derived):
+                node, py = corpus.write_manifest()
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            self.assertNotIn(b"\r", manifest.read_bytes(), "重生成的清单含 CR（换行被翻译成 CRLF）")
+            self.assertNotIn(b"\r", rules_path.read_bytes(), "重生成的规则含 CR（换行被翻译成 CRLF）")
+            self.assertEqual((node, py), derived)
+            self.assertEqual((data["node"], data["python"]), derived, "清单内容就是派生结果")
+            self.assertEqual(data["note"], corpus.MANIFEST_NOTE)
+            fam = json.loads(rules_path.read_text(encoding="utf-8"))["rules"][0]
+            self.assertEqual((fam["node_patterns"], fam["python_patterns"]), derived, "规则里的清单随重生成同步")
 
 
 if __name__ == "__main__":

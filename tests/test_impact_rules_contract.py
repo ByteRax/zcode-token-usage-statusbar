@@ -238,6 +238,32 @@ class ImpactRulesContractTests(unittest.TestCase):
                     missed.append((imported, importer))
         self.assertEqual(missed, [], "以下「被导入方 → 导入方」联动未登记进 single_test_specials")
 
+    def test_guard_tests_are_selected_by_the_source_families_they_guard(self):
+        # 每日巡检 2026-12-21：#993 的宿主读风暴回压守护、#992 的减少动态效果全局守卫、#990 的订阅固定集合数组
+        # 契约落地时都没进影响面族——之后纯源码改动的 --changed / --dev 选测不会重跑它们（全量 gate 仍覆盖）。
+        # 这里按真实仓库的发现清单核对：守护测试存在，且被它所守护的源码族的 node_patterns 命中。
+        rules = check_impact.load_rules()
+        by_id = {rule["id"]: rule for rule in rules["rules"]}
+        node, _ = check_impact.discover_test_files(ROOT)
+        expected = {
+            # 读 src/theme-pack/snowtale/06-host-watch.js；减少动态效果守卫扫描整个 src/，随动画源最集中的主题族走
+            # （不登进 fam_overlay：那会改动浮层细化用例写死的文件数账，见 ImpactPlanOverlayRefineTests）
+            "fam_theme": ("tests/host-watch-read-storm.test.cjs", "tests/host-watch-hidden-timer.test.cjs",
+                          "tests/ignore-reduced-motion.test.cjs"),
+            # 会加载内核的订阅契约：改额度客户端时要带上（同在 fam_kernel_loaders）
+            "fam_quota": ("tests/inject-quota-pinned-array.test.cjs",),
+            "fam_kernel_loaders": ("tests/inject-quota-pinned-array.test.cjs", "tests/quota-team-plan.test.cjs"),
+        }
+        missed = []
+        for rule_id, guards in expected.items():
+            patterns = by_id[rule_id]["node_patterns"]
+            for rel in guards:
+                if rel not in node:
+                    missed.append((rule_id, rel, "测试文件不存在"))
+                elif not any(check_impact.match_glob(rel, glob) for glob in patterns):
+                    missed.append((rule_id, rel, "不在该族 node_patterns"))
+        self.assertEqual(missed, [], f"以下守护测试没有被它所守护的源码族选中：{missed}")
+
 
 class ImpactPlanGitFixtureTests(unittest.TestCase):
     """临时 Git 仓库上的全场景选测与保守回退行为测试。"""
@@ -266,6 +292,47 @@ class ImpactPlanGitFixtureTests(unittest.TestCase):
         self.assertIn("build_pet", plan["required_quick_ids"])
         self.assertIn("sync_plugin", plan["required_quick_ids"])
         self.assertGreater(plan["selection_skipped_node"], 0)
+
+    def _stub_family_tests(self, rule_id):
+        """按真实仓库里该族模式命中的测试清单，在迷你仓库建同名空桩（规则展开非空、占比不触发回退）。"""
+        rule = next(r for r in check_impact.load_rules()["rules"] if r["id"] == rule_id)
+        real_node, real_python = check_impact.discover_test_files(ROOT)
+        for rel in real_node + real_python:
+            patterns = rule["node_patterns"] if rel.endswith(".cjs") else rule["python_patterns"]
+            if any(check_impact.match_glob(rel, glob) for glob in patterns):
+                p = self.repo / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("// t\n" if rel.endswith(".cjs") else "# t\n", encoding="utf-8")
+
+    def _commit_change(self, rel, content):
+        p = self.repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "--quiet", "-m", "edit")
+
+    def test_theme_pack_change_selects_the_host_watch_and_reduced_motion_guards(self):
+        # 每日巡检 2026-12-21：#993 的读风暴回压守护与 #992 的减少动态效果全局守卫落地时没进任何族，
+        # 之后改 src/theme-pack/** 的选测把它们漏掉；端到端锁住「改主题包源码 → 两条守护进计划」
+        self._stub_family_tests("fam_theme")
+        self._commit_change("src/theme-pack/snowtale/06-host-watch.js", "// changed\n")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "CHANGED", plan["fallback_reason"])
+        self.assertIn("fam_theme", plan["matched_rules"])
+        for guard in ("tests/host-watch-read-storm.test.cjs", "tests/host-watch-hidden-timer.test.cjs",
+                      "tests/ignore-reduced-motion.test.cjs"):
+            self.assertIn(guard, plan["selected_node_files"])
+
+    def test_quota_client_change_selects_the_pinned_array_subscription_contract(self):
+        # 每日巡检 2026-12-21：#990 的订阅固定集合数组契约 tests/inject-quota-pinned-array.test.cjs 只在
+        # fam_overlay（tests/inject-*.test.cjs）与内核语料里被带到；改 quota-client.cjs 的选测也必须带上它
+        self._stub_family_tests("fam_quota")
+        self._commit_change("quota-client.cjs", "// changed\n")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "CHANGED", plan["fallback_reason"])
+        self.assertIn("fam_quota", plan["matched_rules"])
+        self.assertIn("tests/inject-quota-pinned-array.test.cjs", plan["selected_node_files"])
+        self.assertIn("tests/quota-team-plan.test.cjs", plan["selected_node_files"])
 
     def test_staged_unstaged_and_untracked_union(self):
         (self.repo / "scripts/deploy_hot.py").write_text("# staged\n", encoding="utf-8")

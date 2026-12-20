@@ -533,26 +533,28 @@ test('P1 预览停车: 页面隐藏/面板隐藏不再逐帧空转 rearm；visib
   assert.equal((w.doc.docListeners['visibilitychange'] || []).length, 0, '卸载撤销登记');
 });
 
-/* ---------- P2 预览批（PE-018 reduce 暂停轮播+说明随状态变） ---------- */
-test('P2 预览: reduce-motion 暂停自动轮播、文案如实说明；手动固定/切换保留', async () => {
+/* ---------- P2 预览批（PE-018 reduce 暂停轮播＋说明随状态变；v820 全局规则起翻转：所有动画忽略系统「减少动态效果」，
+   站长 2026-12-18 裁定——#992 改了兄弟文件 overlay-pet-env-dplus1-preview 的 F10，漏了这条，主线自此恒红；每日巡检 2026-12-21） ---------- */
+test('P2 预览: 全局规则（v820）——系统减少动态效果被忽略：reduce 下轮播照常续排、小字如实说「自动轮播」；手动固定/切换保留', async () => {
   const w = makeWorld({ preview: true, reduce: true });
   const { root } = mountEnv(w);
   await flush();
-  root.querySelector('.zu-pe4-prev-canvas').offsetParent = {};      // 面板可见（RM 停车后手动固定仍需真实可见门）
-  assert.equal(q(root, 'zu-pe4-prev-mode').textContent, '已按减少动态暂停轮播，点上方场景可固定查看', '模式小字说明随状态变');
-  // 自动轮播不走页：时间推进只重排队列，idx 不变
+  root.querySelector('.zu-pe4-prev-canvas').offsetParent = {};      // 面板可见门
+  assert.equal(q(root, 'zu-pe4-prev-mode').textContent, '自动轮播', 'reduce 被忽略：模式小字不再声称「已按减少动态暂停轮播」');
+  // 轮播没有被 reduce 停住：拍完在队的帧后循环仍自续约（RM 停车时这里不再入队）
   let frames = w.rafQueue.splice(0);
   for (const cb of frames) cb(0);
   frames = w.rafQueue.splice(0);
-  for (const cb of frames) cb(2900);
-  assert.equal(q(root, 'zu-pe4-prev-name').textContent, '昼夜摆件', 'reduce 下轮播不走页（仍停在第 0 场景）');
+  for (const cb of frames) cb(16);
+  assert.ok(w.rafQueue.length >= 1, 'reduce 被忽略：rAF 自续约（不停车）');
+  assert.equal(q(root, 'zu-pe4-prev-name').textContent, '昼夜摆件', '首场景仍是昼夜摆件（期限未到不走页）');
   // 手动固定保留：点 chip 1 → 固定到「雨」
   const chips = root.querySelectorAll('.zu-pe4-prev-chip');
   chips[1].fire('click');
   assert.equal(q(root, 'zu-pe4-prev-name').textContent, '雨', '手动固定可用');
   assert.equal(q(root, 'zu-pe4-prev-mode').textContent, '已固定 · 再点一次恢复轮播', '固定态文案');
   chips[1].fire('click');
-  assert.equal(q(root, 'zu-pe4-prev-name').textContent, '雨', '解除固定后停在当前场景（不自动走页）');
+  assert.equal(q(root, 'zu-pe4-prev-name').textContent, '雨', '解除固定后停在当前场景（新期限从现在起算）');
 });
 
 /* ---------- QA-P2 修复验证（PR-REVIEW-v731）：预览昼夜相位四相签名漏迁 ---------- */
