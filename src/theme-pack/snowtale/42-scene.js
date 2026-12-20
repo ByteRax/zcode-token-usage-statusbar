@@ -924,6 +924,8 @@ function raxCreateSnowTaleScene(opts) {
         /* 摆件（§13）同样导出：真机验收拖树／雪人出输入框时读得到位置与钉住状态。 */
         trees: (snap.trees || []).map(function (t) { return { id: t.id, region: t.region, x: t.x, baseY: t.baseY, scale: t.scale || 0, growth: t.growth || 0, user: t.user === true, pinned: t.pinned === true }; }),
         snowmen: (snap.snowmen || []).map(function (m) { return { id: m.id, region: m.region, x: m.x, bottomY: m.bottomY, masses: m.masses.length, user: m.user === true, pinned: m.pinned === true }; }),
+        /* 雪球同样导出（1.2.5：摞着的球能拖、不限两个、扔球能打倒）：真机验收时读得到位置、大小与托在谁上面。 */
+        balls: (snap.balls || []).map(function (b) { return { id: b.id, region: b.region, x: b.x, y: b.y, radius: b.radius, supportId: b.supportId, grounded: b.grounded === true, vx: b.vx, vy: b.vy }; }),
         pileMesh: pileMesh ? pileMesh.stats() : null
       };
     },

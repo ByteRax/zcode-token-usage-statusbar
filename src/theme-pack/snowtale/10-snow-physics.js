@@ -1390,7 +1390,8 @@ function zuSnowCreateSimulation(opts) {
     var ball = balls.find(function (item) { return item.id === id; });
     if (!ball || !ball.held) return;
     if (cancel && moveBall(id, ball.x, 0)) return;
-    ball.held = false;
+    /* 挪位放下（没有甩）：落下途中不打倒别的摞——放下去的球从上方落到顶球上就是叠上去（雪景 1.2.5）。 */
+    ball.held = false; ball.placed = true;
   }
   function throwBall(id, vx, vy, thrown) {
     var ball = balls.find(function (item) { return item.id === id; });
@@ -1409,15 +1410,19 @@ function zuSnowCreateSimulation(opts) {
       var restTop = piles[ball.region].topAt(ball.x), sunk = restTop === null ? -1 : ball.y + Math.sqrt(ball.mass / (Math.PI * 0.7)) - restTop;
       if (sunk > 0 && sunk <= 2) ball.y = restTop - Math.sqrt(ball.mass / (Math.PI * 0.7));
     }
+    /* 不带速度松手（手柄松手、挪位）＝放下去的球：落下途中不打倒别的摞。带了速度就是扔。 */
+    ball.placed = speed === 0;
     if (speed === 0) ball.airborne = false;
     return true;
   }
   function stackBall(upperId, lowerId) {
     var upper = balls.find(function (item) { return item.id === upperId; });
     var lower = balls.find(function (item) { return item.id === lowerId; });
-    if (!snowballsEnabled || !snowmenEnabled || !upper || !lower || upper === lower || !upper.grounded ||
+    /* 一摞可以接多长（雪景 1.2.5 用户要求「可以无限叠加」）：不再要求「下面那个球上面没压着球」，落在顶球上就接成第 N 个。
+     * 仍然一个球只托一个；upper 自己得是自由的（没托着球、没搭在别的球上）——这也挡住了「把一摞垫到它自己的顶球上」：那种时候 upper 正托着这摞的下一个。 */
+    if (!snowballsEnabled || !snowmenEnabled || !upper || !lower || upper === lower || !upper.grounded || upper.held || lower.held ||
         !anchored(lower) || upper.region !== lower.region || !piles[upper.region].sameShelf(upper.x, lower.x) ||
-        balls.some(function (item) { return item.supportId === lower.id || item.supportId === upper.id; })) return false;
+        upper.supportId !== null || rider(lower) || rider(upper)) return false;
     var upperRadius = Math.sqrt(upper.mass / (Math.PI * 0.7)), lowerRadius = Math.sqrt(lower.mass / (Math.PI * 0.7));
     /* SnowTale stackTarget: dx < c.r*0.9 + b.r*0.3 and dy in (0, c.r+b.r+30).
      * There is no "must be smaller" rule; any three stacked balls become a
@@ -1428,7 +1433,7 @@ function zuSnowCreateSimulation(opts) {
     if (Math.abs(upper.x - lower.x) > lowerRadius * 0.9 + upperRadius * 0.3 || gap <= 0 ||
         gap > lowerRadius + upperRadius + 30) return false;
     upper.x = lower.x; upper.y = lower.y - lowerRadius - upperRadius * 0.82;
-    upper.vx = 0; upper.vy = 0; upper.grounded = false; upper.supportId = lower.id; upper.stableSteps = 0;
+    upper.vx = 0; upper.vy = 0; upper.grounded = false; upper.supportId = lower.id; upper.stableSteps = 0; upper.placed = false;
     return true;
   }
   var pendingStack = null;
@@ -2183,12 +2188,80 @@ function zuSnowCreateSimulation(opts) {
     }
     return first;
   }
+  /* 一摞可以接多长：场景里球的总数上限是 20，32 足够走完最长的一摞（雪景 1.2.5 用户要求「可以无限叠加」——
+   * 以前这里只走 12 步，摞到第 13 个就不算有依托了）。 */
+  var STACK_CHAIN_MAX = 32;
   function anchored(ball) {
     var cursor = ball, steps = 0;
-    while (cursor && !cursor.grounded && cursor.supportId !== null && steps++ < 12) {
+    while (cursor && !cursor.grounded && cursor.supportId !== null && steps++ < STACK_CHAIN_MAX) {
       cursor = balls.find(function (item) { return item.id === cursor.supportId; });
     }
-    return !!cursor && cursor.grounded && steps <= 12;
+    return !!cursor && cursor.grounded && steps <= STACK_CHAIN_MAX;
+  }
+  /* 摞在 ball 上的那个球（一个球只托一个）；没有返回 null。 */
+  function rider(ball) {
+    for (var ri = 0; ri < balls.length; ri++) if (balls[ri] !== ball && balls[ri].supportId === ball.id) return balls[ri];
+    return null;
+  }
+  /* 摞着的球：搭在别的球上，或者托着别的球。 */
+  function inStack(ball) { return ball.supportId !== null || rider(ball) !== null; }
+  /* 打倒（雪景 1.2.5，用户要求「其他雪球扔过来可以打倒」）：从被撞的球起，把它和它上面的球一个个摘下来打飞。
+   * 被撞的球拿到的速度 (vx, vy) 由撞击算出（tryKnock）。它托在地上或别的球上，所以总是先向上蹦开再横着飞，蹦得高低看撞击的轻重；
+   * 越往上的球甩得越开、挑得越高（方向＝撞击推着被撞的球走的横向方向）。不取随机数，同一撞击结果相同。 */
+  function topple(ball, vx, vy) {
+    var side = Math.sign(vx) || 1, lift = Math.min(vy, 0) - (60 + 0.3 * Math.hypot(vx, vy)), cursor = ball, level = 0;
+    while (cursor && level < STACK_CHAIN_MAX) {
+      var next = rider(cursor), k = level++;
+      cursor.supportId = null; cursor.grounded = false; cursor.airborne = true; cursor.thrown = false; cursor.placed = false; cursor.stableSteps = 0;
+      cursor.fallStartY = cursor.y;
+      cursor.vx = vx + side * (40 + 50 * k); cursor.vy = lift - 95 * k;
+      var launch = Math.hypot(cursor.vx, cursor.vy);
+      if (launch > 900) { cursor.vx *= 900 / launch; cursor.vy *= 900 / launch; }
+      cursor = next;
+    }
+  }
+  var KNOCK_SPEED = 200;
+  /* 飞着的球撞上摞着的球：沿两球连线的撞击速度 ≥ KNOCK_SPEED 就打倒。用户挪位放下的球（placed）不打倒——放下去就是放上去；
+   * 用户甩出去的球（thrown）撞上就砸散，其它飞着的球（弹弓／雪炮／被打飞的）带着剩下的速度继续走。
+   * a、b 里一个是飞着的（撞的球），另一个是摞着的（被撞的球）；n 从 b 指向 a，relative＜0 是沿 n 靠近的速度。 */
+  function tryKnock(a, b, ax, ay, bx, by, nx, ny, avx, avy, bvx, bvy, relative, resolved) {
+    var mover = a.moving ? a : b, struck = a.moving ? b : a;
+    if (!snowballsEnabled || !snowmenEnabled || !mover.moving || struck.moving || !(relative < -KNOCK_SPEED) ||
+        mover.ball.placed === true || struck.ball.held || !inStack(struck.ball)) return false;
+    var mvx = a.moving ? avx : bvx, mvy = a.moving ? avy : bvy, lx, ly;
+    if ((struck === b ? -ny : ny) > 0.3) {
+      /* 被撞的球托在下面，而这一下把它往下推：它钻不下去——往侧面崩开（轻重按它该分到的那一份撞击），撞的球按撞上不动的东西
+       * 沿连线反弹（法向留 25%）并往另一侧偏开，两个球不在原地叠成一团。 */
+      var share = 1.25 * -relative * mover.ball.mass / (mover.ball.mass + struck.ball.mass), side = Math.sign(mvx) || 1;
+      lx = side * Math.max(120, 0.8 * share); ly = 0;
+      var mvn = a.moving ? relative : -relative;   /* 撞的球沿 n 指向被撞球的速度分量 */
+      mvx -= side * 120; mvx -= 1.25 * mvn * nx; mvy -= 1.25 * mvn * ny;
+    } else {
+      /* 撞击沿连线分给两个球（动量守恒、恢复系数 0.25）：撞的球反弹着继续走，被撞的球顺着撞击方向飞出去。 */
+      var impulse = -1.25 * relative / (1 / a.ball.mass + 1 / b.ball.mass);
+      var navx = avx + impulse / a.ball.mass * nx, navy = avy + impulse / a.ball.mass * ny;   /* a、b 各自的新速度（n 从 b 指向 a） */
+      var nbvx = bvx - impulse / b.ball.mass * nx, nbvy = bvy - impulse / b.ball.mass * ny;
+      mvx = a.moving ? navx : nbvx; mvy = a.moving ? navy : nbvy;      /* a、b 谁是撞的球看角色，不看数组下标 */
+      lx = a.moving ? nbvx : navx; ly = a.moving ? nbvy : navy;
+    }
+    if (a.moving) { a.ball.x = ax; a.ball.y = ay; } else { b.ball.x = bx; b.ball.y = by; }
+    topple(struck.ball, lx, ly);
+    resolved[a.ball.id] = { remaining: 0 }; resolved[b.ball.id] = { remaining: 0 };   /* 这一步都不再走：下一步起按新速度飞 */
+    for (var kc = 0; kc < 6; kc++) pushClump((ax + bx) / 2 + rand(-4, 4), (ay + by) / 2 + rand(-4, 4), rand(-90, 90), -rand(30, 120), rand(1.5, 3));
+    /* 用户甩出去的球撞上就砸散（同「落到任何雪面都砸散」）：雪量回到落点的雪堆、出砸散粒子。它要是不散，会带着剩下的速度
+     * 追着刚被打飞的球再撞一次，两个都是飞着的球，一挤在一起就会被碰撞解算的保守处理就地按停——真机上打倒就成了原地抖一下。 */
+    if (mover.ball.thrown === true) {
+      var mx = a.moving ? ax : bx, my = a.moving ? ay : by, mr = Math.sqrt(mover.ball.mass / (Math.PI * 0.7));
+      if (!acceptsSnow(mover.ball.region) || !piles[mover.ball.region].deposit(mx, mover.ball.mass)) retired += mover.ball.mass;
+      burstBall(mx, my, mr, mvx, mvy);
+      occupancyDirty = true;
+      balls.splice(balls.indexOf(mover.ball), 1);
+      return true;
+    }
+    var speed = Math.hypot(mvx, mvy);
+    if (speed > 900) { mvx *= 900 / speed; mvy *= 900 / speed; }
+    mover.ball.vx = mvx; mover.ball.vy = mvy;
+    return true;
   }
   /* Resolve at most one earliest swept contact per ball per fixed step. */
   function collideBalls() {
@@ -2221,6 +2294,17 @@ function zuSnowCreateSimulation(opts) {
     }
     contacts.sort(function (a, b) { return a.t - b.t || a.a.ball.id - b.a.ball.id || a.b.ball.id - b.b.ball.id; });
     var resolved = Object.create(null);
+    /* 打倒先于其它接触处理，只看最早的那一个接触：处理完就从清单里摘掉，剩下的接触照旧。 */
+    if (contacts.length) {
+      var c0 = contacts[0], fa = c0.a, fb = c0.b;
+      var fax = fa.x + fa.dx * c0.t, fay = fa.y + fa.dy * c0.t, fbx = fb.x + fb.dx * c0.t, fby = fb.y + fb.dy * c0.t;
+      var fnx = fax - fbx, fny = fay - fby, fd = Math.hypot(fnx, fny);
+      if (fd > 1e-9) {
+        fnx /= fd; fny /= fd;
+        var favx = fa.moving ? fa.ball.vx : 0, favy = fa.vy, fbvx = fb.moving ? fb.ball.vx : 0, fbvy = fb.vy;
+        if (tryKnock(fa, fb, fax, fay, fbx, fby, fnx, fny, favx, favy, fbvx, fbvy, (favx - fbvx) * fnx + (favy - fbvy) * fny, resolved)) contacts.shift();
+      }
+    }
     /* A shared collision participant makes the precomputed later trajectories
      * invalid. Freeze this step at the first contact instead of tunnelling. */
     var counts = Object.create(null);
@@ -2254,7 +2338,8 @@ function zuSnowCreateSimulation(opts) {
        * the floor-landing stackTarget branch. */
       if (snowballsEnabled && snowmenEnabled) {
         var falling = a.moving && !a.ball.grounded ? a : (b.moving && !b.ball.grounded ? b : null);
-        var resting = !a.moving && a.ball.grounded ? a : (!b.moving && b.ball.grounded ? b : null);
+        /* 接得住球的是一摞的顶球（地上单独的球、或者链到第 N 个的顶上那个）；撞在摞中间的球不算从上方来。 */
+        var resting = !a.moving && anchored(a.ball) && !rider(a.ball) ? a : (!b.moving && anchored(b.ball) && !rider(b.ball) ? b : null);
         if (falling && resting && falling.ball.region === resting.ball.region &&
             Math.abs(falling.x - resting.x) < resting.radius * 0.9 + falling.radius * 0.3) {
           var sdx = Math.abs(falling.x - resting.x), sdy = Math.abs(falling.y - resting.y);
@@ -3004,20 +3089,19 @@ function zuSnowCreateSimulation(opts) {
     return best ? best.id : null;
   }
   function ballX(id) { var ball = balls.find(function (item) { return item.id === id; }); return ball ? ball.x : null; }
-  /* 直接按在雪球上抓起（雪景 1.2.5，用户要求：雪球能拖着走、甩出去）。只抓看得见的自由球：手里的、搭在别的球上的、
-   * 被别的球压着的、卡片内部与控件背后不出镜的都不算。命中半径同 ballAt（r+8），重叠时取最上面那个。 */
+  /* 直接按在雪球上抓起（雪景 1.2.5，用户要求：雪球能拖着走、甩出去）。只排除手里的、卡片内部与控件背后不出镜的；
+   * 摞着的球也抓得起（用户要求「叠加在一起的时候无法拖动」）：抓上面的只拿走那一个，抓下面的则上面的球失去依托、落回雪面。
+   * 命中半径同 ballAt（r+8），重叠时取最上面那个。 */
   function grabBallAt(x, y) {
     var best = null;
     if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
     for (var i = 0; i < balls.length; i++) {
       var b = balls[i], r = Math.sqrt(b.mass / (Math.PI * 0.7));
-      if (b.held || b.supportId !== null || Math.hypot(x - b.x, y - b.y) > r + 8 ||
-          balls.some(function (other) { return other.supportId === b.id; }) ||
-          insideCard(b.region, b.x, b.y + r) || coveredAt(b.region, b.x, b.y + r)) continue;
+      if (b.held || Math.hypot(x - b.x, y - b.y) > r + 8 || insideCard(b.region, b.x, b.y + r) || coveredAt(b.region, b.x, b.y + r)) continue;
       if (!best || b.y < best.y) best = b;
     }
     if (!best) return null;
-    best.held = true; best.grounded = false; best.airborne = false; best.thrown = false;
+    best.held = true; best.grounded = false; best.airborne = false; best.thrown = false; best.supportId = null;
     best.vx = 0; best.vy = 0; best.stableSteps = 0;
     return best.id;
   }
@@ -3664,11 +3748,18 @@ function zuSnowCreateSimulation(opts) {
       if (ball.grounded) {
         var restingTop = piles[ball.region].topAt(ball.x);
         if (restingTop !== null) ball.y = restingTop - radius + 1.5;
-        ball.stableSteps++;
+        ball.placed = false; ball.stableSteps++;
         continue;
       }
       if (!contact) ball.vy = Math.min(900, ball.vy + 900 * stepSize);
       ball.airborne = true;
+      /* 球底已经埋在雪里（拖着松手时指针放得低，大球半个身子进了雪堆）：落地扫掠只认「从上方接近雪面」的球，埋着的会一路穿过去、
+       * 掉到地上砸散（雪景 1.2.5 摞着的球能拖以后大球被拖来拖去才显出来）。不在往上飞的球先抬回雪面上沿，这一步的扫掠就看得见了。 */
+      if (!(ball.vy < 0)) for (var eq = 0; eq < piles.length; eq++) {
+        var embedTop = piles[eq].topAt(ball.x);
+        /* 球心还在这条面的底线之上、球底却过了雪面 2px 以下＝埋在这条面的雪里（薄檐口下方、地面上的球球心在檐口底线之下，不算）。 */
+        if (embedTop !== null && ball.y + radius > embedTop + 2 && ball.y < piles[eq].floorAt(ball.x)) { ball.y = embedTop - radius; break; }
+      }
       var remaining = contact ? contact.remaining : 1;
       var bx = ball.x + ball.vx * stepSize * remaining, by = ball.y + ball.vy * stepSize * remaining, first = null;
       ball.rotation = (ball.rotation || 0) - (ball.vx * stepSize * remaining) / Math.max(1, radius);
@@ -3747,13 +3838,15 @@ function zuSnowCreateSimulation(opts) {
         /* SnowTale stackTarget (SnowScene.swift:813-826): a ball landing on top of another
          * grounded ball snaps into a stack (dx < c.r*0.9 + b.r*0.3, dy in (0, c.r+b.r+30)). */
         if (snowballsEnabled && snowmenEnabled) {
+          /* 候选是落点附近任何一摞的顶球（单独在地的球也算一摞）；不止一个时取最高的那个（雪景 1.2.5：不再只认地上、上面没压着球的那个）。 */
           var stackOn = null;
           for (var sb = 0; sb < balls.length; sb++) {
             var cand = balls[sb];
-            if (cand === ball || cand.region !== ball.region || !cand.grounded || cand.supportId !== null) continue;
+            if (cand === ball || cand.held || cand.region !== ball.region || !anchored(cand) || rider(cand)) continue;
             var cr = Math.sqrt(cand.mass / (Math.PI * 0.7));
             var dx = Math.abs(cand.x - ball.x), dy = Math.abs(cand.y - (first.hit.top - radius));
-            if (dx < cr * 0.9 + radius * 0.3 && dy > 0 && dy < cr + radius + 30 && !balls.some(function (o) { return o.supportId === cand.id; })) { stackOn = cand; break; }
+            /* 摞着的顶球只吸落在它脚边的球（顶球离落点不到一个球的高度）：不让落到高摞脚下的球一下跳到顶上去。 */
+            if (dx < cr * 0.9 + radius * 0.3 && dy > 0 && dy < cr + radius + (cand.supportId === null ? 30 : 6) && (!stackOn || cand.y < stackOn.y)) stackOn = cand;
           }
           if (stackOn) {
             ball.y = first.hit.top - radius;

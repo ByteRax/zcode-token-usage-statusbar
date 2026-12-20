@@ -137,7 +137,7 @@ test("B05 甩出去的球落到檐口也散：轻抛也散——不看落点是�
   assert.equal(placed.clumps, 0);
 });
 
-test("B06 搭在别的球上、被别的球压着的球抓不起来（不会把摞好的球拆散）", () => {
+test("B06 摞着的球也抓得起（用户要求「叠加在一起的时候无法拖动」）：抓上面的只拿走那一个；抓下面的、上面的球落回雪面", () => {
   const sim = makeSim(), bottom = makeBall(sim, 100), top = makeBall(sim, 140);
   assert.equal(sim.grabBallAt(140, restY), top);
   sim.dragBall(top, 100, 200);
@@ -146,9 +146,28 @@ test("B06 搭在别的球上、被别的球压着的球抓不起来（不会把�
   const upper = ballOf(sim, top), lower = ballOf(sim, bottom);
   assert.ok(upper && lower, "两个球都在");
   assert.equal(upper.supportId, bottom, "上面的球搭在下面的球上：" + JSON.stringify(upper));
-  assert.equal(sim.grabBallAt(upper.x, upper.y), null, "搭着的球抓不起");
-  assert.equal(sim.grabBallAt(lower.x, lower.y + 2.99), null, "被压着的底球也抓不起");
-  assert.equal(sim.snapshot().balls.length, 2);
+  /* 按在顶球上：只拿走顶球，底球原地不动 */
+  assert.equal(sim.grabBallAt(upper.x, upper.y), top, "搭着的球抓得起");
+  assert.equal(ballOf(sim, top).supportId, null, "拿起的那一刻就不再搭着");
+  sim.dragBall(top, 250, 120);
+  step(sim, 30);
+  assert.deepEqual([ballOf(sim, top).x, ballOf(sim, top).y], [250, 120], "顶球跟着指针走");
+  assert.deepEqual([ballOf(sim, bottom).x, ballOf(sim, bottom).grounded], [100, true], "底球留在原地");
+  assert.equal(sim.throwBall(top, 0, 0), true);
+  step(sim, 60);
+  assert.deepEqual([Math.round(ballOf(sim, top).x), ballOf(sim, top).grounded], [250, true], "松手的顶球落在别处");
+  /* 重新摞好，按在底球露出的一侧：拿走底球，顶球失去依托、落回雪面 */
+  assert.equal(sim.grabBallAt(250, ballOf(sim, top).y), top);
+  sim.dragBall(top, 100, 200); sim.throwBall(top, 0, 0); step(sim, 60);
+  assert.equal(ballOf(sim, top).supportId, bottom, "又摞好了");
+  const low = ballOf(sim, bottom);
+  assert.equal(sim.grabBallAt(low.x, low.y + 10), bottom, "按在底球露出的一圈上（离顶球心超过 r+8）：抓到的是底球");
+  sim.dragBall(bottom, 300, 100);
+  step(sim, 90);
+  const fallen = ballOf(sim, top), carried = ballOf(sim, bottom);
+  assert.ok(fallen.supportId === null && fallen.grounded && fallen.x === 100, "顶球落回原来的位置：" + JSON.stringify(fallen));
+  assert.deepEqual([carried.x, carried.y, carried.grounded], [300, 100, false], "底球在手里");
+  assert.ok(Math.abs(sim.ledger().error) < 1e-6);
 });
 
 /* ------------------------------------------------------------------ 粒子 */
@@ -206,4 +225,324 @@ test("B09 ❄手柄那条老路不变：抬着松手（没有 thrown）的球落
   assert.ok(sim.snapshot().balls.length === 1 && sim.snapshot().balls[0].grounded, "老路松手的球落定不碎");
   assert.equal(sim.snapshot().clumps.length, 0);
   assert.ok(Math.abs(sim.ledger().error) < 1e-9);
+});
+
+/* ------------------------------------------------------------------ 摞起来的球（用户要求：不限 2 个、能摞多高摞多高；其他雪球扔过来可以打倒） */
+/* 大一点的球（半径 10–13px，接近真机）：先往它那一列撒一坨雪，再滚一遍吃进去。 */
+function bigBall(sim, x) {
+  const id = makeBall(sim, x);
+  sim.spawn({ x, y: 60, vx: 0, vy: 1800, mass: Math.PI * 12 * 12 * 0.7 * 1.4, layer: 0, region: 0 });
+  step(sim, 12);
+  assert.ok(sim.sweepBall(id, x - 60, x + 60) > 0, "滚雪长个");
+  step(sim, 4);
+  return id;
+}
+/* 挪位：抓起来、放到 (x, y)、不带速度松手。 */
+function place(sim, id, x, y) {
+  const b = ballOf(sim, id);
+  assert.equal(sim.grabBallAt(b.x, b.y), id, "抓起");
+  assert.equal(sim.dragBall(id, x, y), true);
+  assert.equal(sim.throwBall(id, 0, 0), true, "松手");
+}
+/* 在 x 处摞 n 个：每个新球放到当前顶球正上方一点再松手，落上去接成一摞；返回从下到上的 id。 */
+function buildTower(sim, x, n, big) {
+  const ids = [];
+  for (let k = 0; k < n; k++) {
+    const id = big ? bigBall(sim, x + 150 + 20 * k) : makeBall(sim, 300);
+    const top = k === 0 ? null : ballOf(sim, ids[k - 1]);
+    place(sim, id, x, top ? top.y - top.radius - (top.radius + 8) : restY - 40);
+    step(sim, 50);
+    ids.push(id);
+  }
+  return ids;
+}
+const chainOf = (sim, ids) => ids.map((id) => ballOf(sim, id));
+
+test("B10 想摞多高摞多高：一个接一个放上去，第 N 个搭在第 N−1 个上；一摞 16 个也都算有依托、稳稳待着", () => {
+  const sim = makeSim(), ids = buildTower(sim, 100, 16, false);
+  let balls = chainOf(sim, ids);
+  assert.ok(balls.every(Boolean), "16 个球都在");
+  assert.ok(balls[0].grounded && balls.slice(1).every((b, k) => b.supportId === ids[k] && !b.grounded),
+    "一条链从下到上：" + JSON.stringify(balls.map((b) => b.supportId)));
+  assert.ok(balls.every((b, k) => k === 0 || b.y < balls[k - 1].y - 1), "一个比一个高");
+  step(sim, 120);
+  balls = chainOf(sim, ids);
+  assert.ok(balls.slice(1).every((b, k) => b.supportId === ids[k]), "两秒后还摞着：" + JSON.stringify(balls.map((b) => b.supportId)));
+  assert.ok(Math.abs(sim.ledger().error) < 1e-6);
+});
+
+test("B11 放上去的不算撞：挪位松手的球从多高落下来都是叠到顶球上；带了速度的球慢落也算叠、快砸就算撞", () => {
+  /* a) 挪位放下去（不带速度松手）：从 120px 上方落到两摞的顶球上——撞击速度约 460，照样接成第三个 */
+  const a = makeSim(), [pa, q] = buildTower(a, 100, 2, false), c = makeBall(a, 300);
+  place(a, c, 100, ballOf(a, q).y - 120);
+  step(a, 60);
+  assert.equal(ballOf(a, c).supportId, q, "从 120px 上方放下去：接成第三个");
+  assert.deepEqual(chainOf(a, [pa, q, c]).map((b) => b.supportId), [null, pa, q]);
+  assert.ok(Math.abs(a.ledger().error) < 1e-6);
+  /* a2) 输入层真实走的松手链路：releaseBall 放手（不带速度、不经过 throwBall），同样从高处落下去也是叠上去 */
+  const a2 = makeSim(), [pa2, q2b] = buildTower(a2, 100, 2, false), c2 = makeBall(a2, 300), bc2 = ballOf(a2, c2);
+  assert.equal(a2.grabBallAt(bc2.x, bc2.y), c2); a2.dragBall(c2, 100, ballOf(a2, q2b).y - 120);
+  assert.equal(a2.releaseBall(c2, false), undefined);
+  step(a2, 60);
+  assert.deepEqual(chainOf(a2, [pa2, q2b, c2]).map((x) => x.supportId), [null, pa2, q2b], "releaseBall 放手的球落到顶球上：接成第三个");
+  /* a3) 撞上单独在地的球不算「打倒」（没有摞可打）：照旧叠上去 */
+  const a3 = makeSim(), lone = makeBall(a3, 100), f = makeBall(a3, 300), bl = ballOf(a3, lone);
+  assert.equal(a3.grabBallAt(300, restY), f); a3.dragBall(f, 100, bl.y - 60);
+  assert.equal(a3.throwBall(f, 0, 40), true);   // 约 315px/s 砸在单独的球上
+  step(a3, 60);
+  assert.deepEqual(chainOf(a3, [lone, f]).map((x) => [x.supportId, x.grounded]), [[null, true], [lone, false]], "单独的球没被打飞，来的球叠在它上面");
+  /* b) 带了速度松手的球（哪怕只有一点点）：离顶球 20px 松手，撞击速度约 160，不到 200 的门槛 → 叠上去 */
+  const b = makeSim(), [p2, q2] = buildTower(b, 100, 2, false), d = makeBall(b, 300), u2 = ballOf(b, q2);
+  const bd = ballOf(b, d);
+  assert.equal(b.grabBallAt(bd.x, bd.y), d); b.dragBall(d, 100, u2.y - 20);
+  assert.equal(b.throwBall(d, 0, 40), true);
+  step(b, 60);
+  assert.deepEqual(chainOf(b, [p2, q2, d]).map((x) => x.supportId), [null, p2, q2], "慢落（约 160px/s）：叠上去");
+  /* c) 同样的球从 60px 上方砸下去：撞击速度约 315，过了 200 的门槛 → 顶球被崩开 */
+  const k = makeSim(), [p3, q3] = buildTower(k, 100, 2, false), e = makeBall(k, 300), u3 = ballOf(k, q3);
+  const be = ballOf(k, e);
+  assert.equal(k.grabBallAt(be.x, be.y), e); k.dragBall(e, 100, u3.y - 60);
+  assert.equal(k.throwBall(e, 0, 40), true);
+  step(k, 90);
+  const top3 = ballOf(k, q3), hit3 = ballOf(k, e);
+  assert.ok(top3 && top3.supportId === null && top3.grounded && Math.abs(top3.x - 100) > 5, "顶球被崩到一边落定：" + JSON.stringify(top3));
+  assert.ok(hit3 && hit3.grounded, "砸下来的球自己也落定了（不是甩出去的，不散）：" + JSON.stringify(hit3));
+  assert.equal(ballOf(k, p3).supportId, null, "底球没被带走");
+  assert.ok(Math.abs(k.ledger().error) < 1e-6);
+});
+
+test("B12 飞过来的球打倒：侧面撞上一摞的底球，被撞的球和它上面的球一起朝撞击的方向被打飞，越往上甩得越开、挑得越高；撞的球交出大半动量后落定", () => {
+  const sim = makeSim(), ids = buildTower(sim, 100, 3, true), c = bigBall(sim, 300);
+  const mid = ballOf(sim, ids[1]), b = ballOf(sim, c);
+  assert.equal(sim.grabBallAt(b.x, b.y), c);
+  sim.dragBall(c, 190, mid.y);
+  assert.equal(sim.throwBall(c, -420, 0), true, "从右边横向飞过来（不是甩出去的球：弹弓、被打飞的都是这一类）");
+  /* 走到被打飞的那一刻：三个球都离开依托、都在空中 */
+  let hit = null, peakClumps = 0;
+  step(sim, 60, () => {
+    peakClumps = Math.max(peakClumps, sim.snapshot().clumps.length);
+    const now = chainOf(sim, ids);
+    if (!hit && now.every((ball) => ball && ball.supportId === null && !ball.grounded)) hit = now;
+    return !hit;
+  });
+  assert.ok(hit, "三个球都被打飞了：" + JSON.stringify(chainOf(sim, ids)));
+  assert.ok(hit.every((ball) => ball.vx < 0), "都朝撞击来的反方向飞（球从右边撞来）：" + JSON.stringify(hit.map((x) => Math.round(x.vx))));
+  const speed = hit.map((ball) => Math.hypot(ball.vx, ball.vy));
+  assert.ok(speed[0] > 100 && speed[1] > speed[0] && speed[2] > speed[1], "越往上甩得越开：" + JSON.stringify(speed.map(Math.round)));
+  const moverHit = ballOf(sim, c);
+  assert.ok(moverHit && Math.hypot(moverHit.vx, moverHit.vy) < 300, "撞的球把大半动量交了出去（撞前约 440px/s）：" + JSON.stringify([Math.round(moverHit.vx), Math.round(moverHit.vy)]));
+  assert.ok(hit.every((ball) => ball.vy < 0) && hit[1].vy < hit[0].vy && hit[2].vy < hit[1].vy, "都先向上蹦开，越往上挑得越高：" + JSON.stringify(hit.map((x) => Math.round(x.vy))));
+  step(sim, 180, () => { peakClumps = Math.max(peakClumps, sim.snapshot().clumps.length); return true; });
+  const hitter = ballOf(sim, c);
+  assert.ok(hitter && hitter.grounded, "撞的球交出大半动量后落到雪面落定（它不是甩出去的，不散）：" + JSON.stringify(hitter));
+  assert.ok(peakClumps > 0 && peakClumps <= 64, "撞的那一下出碎雪（6 粒；雪块池上限 64）：" + peakClumps);
+  assert.ok(chainOf(sim, ids).every((ball) => !ball || ball.supportId === null), "那一摞没有再立起来");
+  const ledger = sim.ledger();
+  assert.ok(Math.abs(ledger.error) < 1e-6, "雪量账本平：" + JSON.stringify(ledger));
+});
+
+test("B13 从上方砸中顶球：只有顶球被崩开，底下两个还摞着；砸的球沿连线弹开落到旁边；顶球往撞的球来的方向崩", () => {
+  /* 砸到为止走一步看一步：第一次看到顶球离开依托的那一步，读到的就是打飞那一刻的速度。 */
+  function smash(driftX, down = 300) {
+    const sim = makeSim(), ids = buildTower(sim, 100, 3, true), top = ballOf(sim, ids[2]), c = bigBall(sim, 300);
+    const b = ballOf(sim, c);
+    assert.equal(sim.grabBallAt(b.x, b.y), c);
+    sim.dragBall(c, 100, top.y - 170);
+    assert.equal(sim.throwBall(c, driftX, down), true, "不是甩出去的球：撞了之后还在，看得出它怎么弹开");
+    let peakClumps = 0, hit = null;
+    step(sim, 170, () => {
+      peakClumps = Math.max(peakClumps, sim.snapshot().clumps.length);
+      const hi = ballOf(sim, ids[2]);
+      if (!hit && hi && hi.supportId === null) hit = { top: hi, mover: ballOf(sim, c) };
+      return true;
+    });
+    return { sim, ids, c, hit, peakClumps, after: chainOf(sim, ids), launch: hit ? Math.hypot(hit.top.vx, hit.top.vy) : 0 };
+  }
+  const straight = smash(0);
+  assert.ok(straight.hit, "正上方砸下来：顶球被撞离了依托");
+  assert.ok(straight.hit.top.vx > 0 && straight.hit.top.vy < 0, "顶球（托在下面、钻不下去）向右向上崩开：" + JSON.stringify([Math.round(straight.hit.top.vx), Math.round(straight.hit.top.vy)]));
+  assert.ok(straight.hit.mover && straight.hit.mover.vy < 0 && straight.hit.mover.vx < -100, "撞的球向上弹回、往另一侧（左）偏开：" + JSON.stringify([Math.round(straight.hit.mover.vx), Math.round(straight.hit.mover.vy)]));
+  const lo = straight.after[0], mid = straight.after[1], hi = straight.after[2];
+  assert.ok(lo.grounded && mid.supportId === straight.ids[0], "底下两个还摞着：" + JSON.stringify([lo, mid]));
+  assert.ok(hi && hi.supportId === null && hi.grounded && hi.x > lo.x + 20, "顶球被崩到右边落定：" + JSON.stringify(hi));
+  const smasher = ballOf(straight.sim, straight.c);
+  assert.ok(smasher && smasher.grounded && Math.abs(smasher.x - lo.x) > 20, "砸下来的球弹开后落在旁边（没叠回那一摞上）：" + JSON.stringify(smasher));
+  assert.ok(straight.peakClumps > 0 && straight.peakClumps <= 64, "撞的那一下出碎雪：" + straight.peakClumps);
+  assert.ok(Math.abs(straight.sim.ledger().error) < 1e-6);
+  const drifting = smash(-40);
+  assert.ok(drifting.hit && drifting.hit.top.vx < 0 && drifting.hit.top.vy < 0, "撞的球带一点向左的横速：顶球朝左崩开：" + JSON.stringify(drifting.hit && [Math.round(drifting.hit.top.vx), Math.round(drifting.hit.top.vy)]));
+  const harder = smash(0, 600);
+  assert.ok(harder.hit && harder.launch > straight.launch + 40, "砸得越重、顶球崩得越远：" + JSON.stringify([Math.round(straight.launch), Math.round(harder.launch)]));
+});
+
+test("B14 一个球只托一个；不能把一摞垫到它自己的顶球上（成环）", () => {
+  const sim = makeSim(), [p, q] = buildTower(sim, 100, 2, false), r = makeBall(sim, 103);
+  assert.equal(sim.stackBall(p, q), false, "把底球摞到它自己的顶球上：拒绝");
+  assert.deepEqual([ballOf(sim, p).supportId, ballOf(sim, q).supportId], [null, p], "一摞原样没动");
+  assert.equal(sim.stackBall(r, p), false, "底球上面已经有球了：不接第二个");
+  assert.equal(sim.stackBall(r, r), false);
+  assert.equal(sim.stackBall(r, q), true, "同样的位置接在顶球上：可以");
+  assert.deepEqual(chainOf(sim, [p, q, r]).map((b) => b.supportId), [null, p, q], "三 个 一 条 链");
+  assert.equal(sim.stackBall(99999, q), false, "不存在的球");
+  step(sim, 60);
+  assert.deepEqual(chainOf(sim, [p, q, r]).map((b) => b.supportId), [null, p, q], "一秒后还是这条链");
+});
+
+test("B15 落在一摞顶球脚边的球会被吸到顶上去（顶球够大才够得着）；落在高摞脚下的不会被一下吸到高处", () => {
+  /* 小球托着大球：小球落到大球脚边（离大球心不到一个吸程、又碰不到它）→ 落地后被吸到大球顶上 */
+  const sim = makeSim(), bottom = makeBall(sim, 100), top = bigBall(sim, 300), bt = ballOf(sim, bottom);
+  place(sim, top, 100, bt.y - bt.radius - 12 - 8);
+  step(sim, 60);
+  assert.equal(ballOf(sim, top).supportId, bottom, "大球摞在小球上");
+  const third = makeBall(sim, 200), small = ballOf(sim, third);
+  assert.equal(sim.grabBallAt(small.x, small.y), third);
+  sim.dragBall(third, 108, restY - 4);
+  assert.equal(sim.throwBall(third, 0, 40), true, "贴着地面松手，落在大球脚边");
+  step(sim, 60);
+  const t3 = ballOf(sim, third);
+  assert.deepEqual([t3.supportId, t3.x, t3.grounded], [top, 100, false], "被吸到大球顶上：" + JSON.stringify(t3));
+  assert.deepEqual(chainOf(sim, [bottom, top, third]).map((b) => b.supportId), [null, bottom, top], "三个一条链");
+  /* 大球上再摞一个大球（顶球离地有两个球高）：同样落在脚下的球吸不上去，原地留着 */
+  const tall = makeSim(), b0 = makeBall(tall, 100), b1 = bigBall(tall, 300), s0 = ballOf(tall, b0);
+  place(tall, b1, 100, s0.y - s0.radius - 12 - 8); step(tall, 50);
+  const g1 = ballOf(tall, b1), b2 = bigBall(tall, 340);
+  place(tall, b2, 100, g1.y - g1.radius - 26); step(tall, 50);
+  assert.deepEqual(chainOf(tall, [b0, b1, b2]).map((b) => b.supportId), [null, b0, b1], "小球—大球—大球");
+  const fourth = makeBall(tall, 200), f0 = ballOf(tall, fourth);
+  assert.equal(tall.grabBallAt(f0.x, f0.y), fourth);
+  tall.dragBall(fourth, 108, restY - 4);
+  assert.equal(tall.throwBall(fourth, 0, 40), true);
+  step(tall, 60);
+  const f1 = ballOf(tall, fourth);
+  assert.ok(f1 && f1.supportId === null && f1.grounded && f1.x > 104, "落在高摞脚下：原地留着，没被吸到顶上：" + JSON.stringify(f1));
+  assert.deepEqual(chainOf(tall, [b0, b1, b2]).map((b) => b.supportId), [null, b0, b1], "那一摞没动");
+  assert.ok(Math.abs(sim.ledger().error) < 1e-6 && Math.abs(tall.ledger().error) < 1e-6);
+});
+
+test("B16 横着撞在摞的上半截：动量沿连线分给两个球——上面的球顺着撞击方向飞出去（下面的不动），撞的球减速继续走；谁先创建都一样", () => {
+  /* 撞的球比被撞的球先创建时，碰撞对里 a、b 的下标次序反过来——速度必须按角色分，不能按数组下标分。 */
+  for (const moverFirst of [false, true]) {
+    const sim = makeSim();
+    const c0 = moverFirst ? bigBall(sim, 300) : null;
+    const [p, q] = buildTower(sim, 100, 2, true);
+    const c = moverFirst ? c0 : bigBall(sim, 300);
+    const up = ballOf(sim, q), b = ballOf(sim, c);
+    assert.equal(sim.grabBallAt(b.x, b.y), c);
+    sim.dragBall(c, 200, up.y + 17);
+    assert.equal(sim.throwBall(c, -420, -165), true, "从右边平着飞过去，撞在顶球的侧面");
+    let hit = null;
+    step(sim, 60, () => {
+      const u = ballOf(sim, q);
+      if (!hit && u && u.supportId === null) hit = { up: u, mover: ballOf(sim, c), lo: ballOf(sim, p) };
+      return !hit;
+    });
+    assert.ok(hit, "顶球被撞离了依托（撞的球" + (moverFirst ? "先" : "后") + "创建）：" + JSON.stringify(chainOf(sim, [p, q, c])));
+    assert.ok(hit.lo.grounded && hit.lo.x === 100, "下面的球没动：" + JSON.stringify(hit.lo));
+    assert.ok(hit.up.vx < -150 && hit.up.vy < 0, "顶球顺着撞击方向（左）飞出去、先向上蹦开：" + JSON.stringify([Math.round(hit.up.vx), Math.round(hit.up.vy)]));
+    /* 撞前横速 420：按质量分完，撞的球只剩两到四成（实测 −114…−176），横着撞不带走纵向速度。 */
+    assert.ok(hit.mover && hit.mover.vx < -60 && hit.mover.vx > -215 && Math.abs(hit.mover.vy) < 120,
+      "撞的球交出一大半动量、照原方向慢下来继续走：" + JSON.stringify([Math.round(hit.mover.vx), Math.round(hit.mover.vy)]));
+    assert.ok(Math.abs(sim.ledger().error) < 1e-6, "雪量账本平");
+  }
+});
+
+test("B17 甩出去的球撞上就砸散：雪量回到落点的雪堆、出砸散粒子，那一摞照样被打倒（它不会追着刚打飞的球再撞一次）", () => {
+  const sim = makeSim(), ids = buildTower(sim, 100, 2, true), c = bigBall(sim, 300), top = ballOf(sim, ids[1]), b = ballOf(sim, c);
+  const pileBefore = sim.ledger().pile, moverMass = b.mass;
+  assert.equal(sim.grabBallAt(b.x, b.y), c);
+  sim.dragBall(c, 100, top.y - 170);
+  assert.equal(sim.throwBall(c, 0, 300, true), true, "甩出去的球");
+  let hit = null, peakClumps = 0;
+  step(sim, 120, () => {
+    peakClumps = Math.max(peakClumps, sim.snapshot().clumps.length);
+    const hi = ballOf(sim, ids[1]);
+    if (!hit && hi && hi.supportId === null) hit = { top: hi, moverGone: ballOf(sim, c) === undefined };
+    return true;
+  });
+  assert.ok(hit, "顶球被撞离了依托");
+  assert.equal(hit.moverGone, true, "撞上的那一步甩出去的球就砸散了");
+  const lo = ballOf(sim, ids[0]), hi = ballOf(sim, ids[1]), ledger = sim.ledger();
+  assert.ok(lo.grounded && hi.supportId === null && Math.abs(hi.x - lo.x) > 20, "顶球被崩到一边：" + JSON.stringify([row0(lo), row0(hi)]));
+  assert.equal(ballOf(sim, c), undefined);
+  assert.ok(ledger.pile - pileBefore >= moverMass - 1e-6, "撞的球的雪量回到撞点的雪堆");
+  assert.ok(peakClumps > 6 && peakClumps <= 64, "有砸散粒子（不止撞那一下的 6 粒碎雪）：" + peakClumps);
+  assert.ok(Math.abs(ledger.error) < 1e-6, "雪量账本平：" + JSON.stringify(ledger));
+});
+function row0(b) { return [b.id, Math.round(b.x), b.on]; }
+
+test("B18 一摞紧挨着抬高的台阶（雪墙）时被打倒：被撞的球撞墙弹回，也算被打飞了，不会原地钉住", () => {
+  /* 檐口左边有一段抬高的台阶（状态胶囊那一类），台阶的立面是雪墙；一摞就贴着立面站着。 */
+  const { zuSnowCreateSimulation } = physics();
+  const sim = zuSnowCreateSimulation({ width: WIDTH, height: HEIGHT, maxDepth: 24, rng: lcg(11), surfaces: [
+    { id: "dock", epoch: 0, x0: 0, x1: WIDTH, top: 100, baseY: BASE_Y, role: "composer", kind: "ledge", legal: true, raised: { left: 0, right: 88, y: BASE_Y - 40 } }] });
+  assert.equal(sim.configure({ density: 40, flakeSize: 1, wind: 0, busy: false }), true);
+  const bottom = bigBall(sim, 250), top = bigBall(sim, 320);
+  place(sim, bottom, 100, BASE_Y - 40); step(sim, 50);
+  const lo = ballOf(sim, bottom);
+  assert.ok(Math.abs((lo.x - lo.radius) - 88) < 2, "前提：底球左缘贴着台阶立面：" + JSON.stringify([lo.x, lo.radius]));
+  place(sim, top, 100, lo.y - lo.radius - 32); step(sim, 50);
+  assert.equal(ballOf(sim, top).supportId, bottom, "前提：两摞");
+  const c = bigBall(sim, 380), b = ballOf(sim, c), hi = ballOf(sim, top);
+  assert.equal(sim.grabBallAt(b.x, b.y), c);
+  sim.dragBall(c, 190, hi.y - 20);
+  assert.equal(sim.throwBall(c, -315, 0, true), true, "平着甩过去");
+  let launch = null;
+  step(sim, 120, () => {
+    const t = ballOf(sim, top);
+    if (!launch && t && t.supportId === null) launch = t;
+    return true;
+  });
+  const after = ballOf(sim, top);
+  assert.ok(launch && launch.vx < -100 && launch.vy < 0, "顶球先顺着撞击方向（左）飞出去：" + JSON.stringify([Math.round(launch.vx), Math.round(launch.vy)]));
+  assert.ok(after && after.supportId === null && after.grounded && Math.abs(after.x - 100) > 8, "撞墙弹回后落在别处，没再摞回去：" + JSON.stringify([Math.round(after.x), after.on]));
+  assert.equal(ballOf(sim, c), undefined, "甩出去的球撞上就砸散");
+  assert.ok(Math.abs(sim.ledger().error) < 1e-6);
+});
+
+test("B19 松手时球底已经埋进雪堆的大球（拖着放得低）：落到雪面上停住，不会穿过檐口掉下去", () => {
+  /* 以前：落地扫掠只认从上方接近雪面的球，埋着的球一路穿过去——掉到地上砸散，或者直接出窗。 */
+  const sim = makeSim(), id = bigBall(sim, 100), b = ballOf(sim, id);
+  const sunk = 9;   // 球底埋进雪里 9px（指针放得比雪面低一点，对半径 12 左右的球很常见）
+  assert.equal(sim.grabBallAt(b.x, b.y), id);
+  sim.dragBall(id, 260, restY - b.radius + 1.5 + sunk);
+  assert.equal(sim.throwBall(id, 0, 0), true, "松手");
+  let minDistToSurface = Infinity;
+  step(sim, 90, () => { const x = ballOf(sim, id); if (x) minDistToSurface = Math.min(minDistToSurface, Math.abs(x.y + x.radius - restY - 1.5)); return true; });
+  const after = ballOf(sim, id);
+  assert.ok(after && after.grounded && after.x === 260, "球留在檐口的雪面上：" + JSON.stringify(after));
+  const snowTop = after.y + after.radius - 1.5;   // 落定的球陷进雪里 1.5px：球底 − 1.5 就是这一刻的雪面上沿（测试期间还在落雪，不能写死）
+  /* 没雪时雪面上沿就是 BASE_Y＝restY＋1.5；测试期间还在落雪，只卡一个上限。 */
+  assert.ok(snowTop <= restY + 1.5 + 1e-9 && snowTop >= restY + 1.5 - 25, "球底落在雪面上（陷 1.5px），没有掉到雪堆底下：" + snowTop.toFixed(2));
+  assert.equal(sim.snapshot().clumps.length, 0, "没有砸散");
+  assert.ok(Math.abs(sim.ledger().error) < 1e-6);
+  /* 正在往上飞的球不抬：埋着往上飞的要能自己飞出去 */
+  const up = makeSim(), u = bigBall(up, 100), bu = ballOf(up, u);
+  assert.equal(up.grabBallAt(bu.x, bu.y), u);
+  up.dragBall(u, 260, restY - bu.radius + 1.5 + sunk);
+  assert.equal(up.throwBall(u, 60, -300), true, "从雪里往上扔");
+  const y0 = ballOf(up, u).y;
+  step(up, 1);
+  const y1 = ballOf(up, u).y;
+  assert.ok(Math.abs(y1 - (y0 + (-300 + 900 / 60) / 60)) < 1e-6, "往上飞的球不抬：第一步从松手的位置连续往上走，没有先跳到雪面上：" + JSON.stringify([y0, y1]));
+  let maxY = -Infinity;
+  step(up, 30, () => { const x = ballOf(up, u); if (x) maxY = Math.max(maxY, restY - x.y); return true; });
+  assert.ok(maxY > 40, "球从雪里飞了出去（升到雪面上方 40px 以上）：" + Math.round(maxY));
+});
+
+test("B20 薄檐口下方落着的球不算「埋在雪里」：从檐口和地面之间松手的球落到地面，不会被抬到檐口上去", () => {
+  const { zuSnowCreateSimulation } = physics();
+  const sim = zuSnowCreateSimulation({ width: WIDTH, height: HEIGHT, maxDepth: 24, rng: lcg(5), surfaces: [
+    { id: "dock", epoch: 0, x0: 0, x1: WIDTH, top: 100, baseY: 200, role: "composer", kind: "ledge", legal: true },
+    { id: "lower", epoch: 0, x0: 0, x1: WIDTH, baseY: BASE_Y, legal: true }] });
+  assert.equal(sim.configure({ density: 40, flakeSize: 1, wind: 0, busy: false }), true);
+  const id = sim.createBall(1, 100), b = sim.snapshot().balls.find((x) => x.id === id);
+  assert.equal(b.region, 1, "球在地面上");
+  assert.equal(sim.grabBallAt(b.x, b.y), id);
+  sim.dragBall(id, 200, 240);            // 檐口底线（200）下方 40px：在地面上方、檐口下方
+  assert.equal(sim.throwBall(id, 0, 0), true, "松手");
+  step(sim, 90);
+  const after = ballOf(sim, id);
+  assert.ok(after && after.grounded && after.region === 1, "落回地面：" + JSON.stringify(after));
+  assert.ok(after.y > 200, "没有被抬到檐口上（球心在檐口底线 200 之下）：" + after.y);
+  assert.equal(sim.snapshot().clumps.length, 0);
 });
