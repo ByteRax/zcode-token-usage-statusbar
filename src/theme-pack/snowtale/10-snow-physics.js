@@ -1270,15 +1270,23 @@ function zuSnowCreateSimulation(opts) {
     if (cancel && moveBall(id, ball.x, 0)) return;
     ball.held = false;
   }
-  function throwBall(id, vx, vy) {
+  function throwBall(id, vx, vy, thrown) {
     var ball = balls.find(function (item) { return item.id === id; });
     if (!ball || !Number.isFinite(vx) || !Number.isFinite(vy)) return false;
     var speed = Math.hypot(vx, vy);
     if (!Number.isFinite(speed)) return false;
     var scale = speed > 900 ? 900 / speed : 1;
     var wasGrounded = ball.grounded;
+    /* thrown＝用户拖着甩出去的球：落到任何雪面都砸散，抛出窗口顶也不算丢（会掉回来）；挪位松手的不带这个标记。 */
+    if (thrown === true) ball.thrown = true;
     ball.held = false; ball.vx = vx * scale; ball.vy = vy * scale; ball.grounded = false; ball.supportId = null; ball.stableSteps = 0; ball.airborne = true; ball.fallStartY = ball.y;
     if (wasGrounded && speed > 0 && vy >= 0 && Math.abs(vx) > Math.abs(vy)) ball.y -= 2.5;
+    /* 按在雪面上直接甩出去（抓起时球心还陷在雪里 1.5px）：先抬回雪面。否则下一步的落地扫掠看不到「从上方落到雪面」，
+     * 贴着视口底的雪面（baseY＝height）上球会穿过雪堆掉出窗口，而不是就地砸散。 */
+    if (!wasGrounded && thrown === true) {
+      var restTop = piles[ball.region].topAt(ball.x), sunk = restTop === null ? -1 : ball.y + Math.sqrt(ball.mass / (Math.PI * 0.7)) - restTop;
+      if (sunk > 0 && sunk <= 2) ball.y = restTop - Math.sqrt(ball.mass / (Math.PI * 0.7));
+    }
     if (speed === 0) ball.airborne = false;
     return true;
   }
@@ -2163,10 +2171,12 @@ function zuSnowCreateSimulation(opts) {
   }
   /* Visual-only particle & SnowTale buddy subsystem (isolated from snow mass ledger). */
   function rand(lo, hi) { var v = random(); return lo + (v === null ? 0.5 : v) * (hi - lo); }
-  function pushClump(x, y, vx, vy, r) {
+  function pushClump(x, y, vx, vy, r, life, gravity) {
     if (renderTier >= 1) return;
     if (clumps.length >= 64) clumps.shift();
-    clumps.push({ x: x, y: y, vx: vx, vy: vy, r: r || rand(2.5, 5), age: 0, life: rand(0.65, 1.25) });
+    var clump = { x: x, y: y, vx: vx, vy: vy, r: r || rand(2.5, 5), age: 0, life: life || rand(0.65, 1.25) };
+    if (gravity !== undefined) clump.gravity = gravity;   /* 重力系数（缺省 1）：砸散的雾团与粉末要飘，不吃满 900 */
+    clumps.push(clump);
   }
   function pushGlint(x, y) {
     if (glints.length >= 24) return;
@@ -2766,10 +2776,52 @@ function zuSnowCreateSimulation(opts) {
     return best ? best.id : null;
   }
   function ballX(id) { var ball = balls.find(function (item) { return item.id === id; }); return ball ? ball.x : null; }
+  /* 直接按在雪球上抓起（雪景 1.2.5，用户要求：雪球能拖着走、甩出去）。只抓看得见的自由球：手里的、搭在别的球上的、
+   * 被别的球压着的、卡片内部与控件背后不出镜的都不算。命中半径同 ballAt（r+8），重叠时取最上面那个。 */
+  function grabBallAt(x, y) {
+    var best = null;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    for (var i = 0; i < balls.length; i++) {
+      var b = balls[i], r = Math.sqrt(b.mass / (Math.PI * 0.7));
+      if (b.held || b.supportId !== null || Math.hypot(x - b.x, y - b.y) > r + 8 ||
+          balls.some(function (other) { return other.supportId === b.id; }) ||
+          insideCard(b.region, b.x, b.y + r) || coveredAt(b.region, b.x, b.y + r)) continue;
+      if (!best || b.y < best.y) best = b;
+    }
+    if (!best) return null;
+    best.held = true; best.grounded = false; best.airborne = false; best.thrown = false;
+    best.vx = 0; best.vy = 0; best.stableSteps = 0;
+    return best.id;
+  }
+  /* 手里的球跟指针走（整张视口内自由移动，可以拖到雪面上方的高处）；球所属的面等落地时再定。 */
+  function dragBall(id, x, y) {
+    var ball = balls.find(function (item) { return item.id === id; });
+    if (!ball || !ball.held || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+    ball.x = Math.max(0, Math.min(width, x)); ball.y = Math.max(0, Math.min(height, y));
+    return true;
+  }
+  /* 甩出去的雪球砸散：三段粒子——贴地的雾团（大、几乎不动、很快淡掉）、沿上半平面扇形溅出的雪块（吃满重力）、
+   * 低重力飘散的粉末。随机数在调用方取，档位 ≥1 只是不出生；三段合计 ≤ 62，在雪块池上限 64 之内。 */
+  function burstBall(x, y, radius, vx, vy) {
+    var impact = Math.min(1, Math.hypot(vx, vy) / 700);
+    var puffs = Math.min(10, Math.round(6 + radius * 0.2)), chunks = Math.min(24, Math.round(10 + radius * 0.9)), powder = Math.min(28, Math.round(16 + radius * 1.4));
+    for (var i = 0; i < puffs; i++) {
+      var pa = rand(0, Math.PI * 2), pd = rand(0, radius * 0.7), pr = rand(radius * 0.3, radius * 0.5);
+      pushClump(x + Math.cos(pa) * pd, y + Math.sin(pa) * pd * 0.6, rand(-30, 30), rand(-60, -10), pr, rand(0.22, 0.4), 0.05);
+    }
+    for (var c = 0; c < chunks; c++) {
+      var ca = rand(-Math.PI * 0.92, -Math.PI * 0.08), cs = rand(120, 300) * (0.6 + 0.4 * impact), cr = rand(1.8, Math.max(2.2, radius * 0.22));
+      pushClump(x + rand(-radius, radius) * 0.5, y - rand(0, radius * 0.6), Math.cos(ca) * cs + vx * 0.18, Math.sin(ca) * cs, cr, rand(0.6, 1.0), 1);
+    }
+    for (var p = 0; p < powder; p++) {
+      var qa = rand(-Math.PI, 0), qs = rand(40, 190), qr = rand(1.1, 2.4);
+      pushClump(x + rand(-radius, radius) * 0.4, y + rand(-radius, 0) * 0.3, Math.cos(qa) * qs, Math.sin(qa) * qs, qr, rand(0.45, 0.9), 0.25);
+    }
+  }
   function stepVisualAndBuddies() {
     for (var ci = clumps.length - 1; ci >= 0; ci--) {
       var cl = clumps[ci]; cl.age += stepSize;
-      cl.vy += 900 * stepSize; cl.vx *= Math.max(0, 1 - 1.2 * stepSize);
+      cl.vy += 900 * (cl.gravity === undefined ? 1 : cl.gravity) * stepSize; cl.vx *= Math.max(0, 1 - 1.2 * stepSize);
       cl.x += cl.vx * stepSize; cl.y += cl.vy * stepSize;
       if (cl.age >= cl.life || cl.y > height + 20) clumps.splice(ci, 1);
     }
@@ -3384,7 +3436,8 @@ function zuSnowCreateSimulation(opts) {
         }
         /* SnowTale shouldShatter (SnowScene.swift:1116-1126): burstOnLand || shooter always
          * shatter; Ground always shatters; Dock (capsule) shatters when fallDist>95 or |vy|>250;
-         * window/composer never shatters (the stack survives onto the ledge). */
+         * window/composer never shatters (the stack survives onto the ledge).
+         * 雪景 1.2.5：用户甩出去的球（thrown）落到任何雪面都砸散——这是「从天上扔下来会自动打散」那条。 */
         /* Use the live per-region role (it follows setGeometry reordering). Only an explicitly
          * declared Ground (ZCode bottom ledge) shatters on landing; bare fixtures without a
          * role/kind keep the historical "plain drop settles" behaviour. */
@@ -3392,11 +3445,14 @@ function zuSnowCreateSimulation(opts) {
         var explicitRole = liveSurface && (typeof liveSurface.role === "string" || typeof liveSurface.kind === "string");
         var landRole = explicitRole ? (surfaceRoles[first.region] || (liveSurface.kind === "capsule" ? "capsule" : "ground")) : "fixture";
         var fallDist = Number.isFinite(ball.fallStartY) ? Math.max(0, ball.y - ball.fallStartY) : 0;
-        var shatter = ball.shot || landRole === "ground" || Math.abs(ball.vy) >= 650 || (landRole === "capsule" && (fallDist > 95 || Math.abs(ball.vy) > 250));
+        var shatter = ball.shot || ball.thrown === true || landRole === "ground" || Math.abs(ball.vy) >= 650 || (landRole === "capsule" && (fallDist > 95 || Math.abs(ball.vy) > 250));
         if (shatter) {
           if (!acceptsSnow(ball.region) || !piles[ball.region].deposit(ball.x, ball.mass)) retired += ball.mass;
-          var poofCount = Math.min(40, Math.floor(radius * 1.6));
-          for (var pk = 0; pk < poofCount; pk++) pushClump(ball.x + rand(-radius, radius) * 0.6, ball.y + rand(-radius, radius) * 0.4, rand(-160, 160), -rand(60, 240), rand(1.2, Math.max(1.4, radius * 0.16)));
+          if (ball.thrown === true) burstBall(ball.x, ball.y, radius, ball.vx, ball.vy);
+          else {
+            var poofCount = Math.min(40, Math.floor(radius * 1.6));
+            for (var pk = 0; pk < poofCount; pk++) pushClump(ball.x + rand(-radius, radius) * 0.6, ball.y + rand(-radius, radius) * 0.4, rand(-160, 160), -rand(60, 240), rand(1.2, Math.max(1.4, radius * 0.16)));
+          }
           occupancyDirty = true;
           balls.splice(b, 1);
           continue;
@@ -3424,7 +3480,8 @@ function zuSnowCreateSimulation(opts) {
         ball.y = first.hit.top - radius + 1.5;
         ball.vx = Math.max(-170, Math.min(170, ball.vx * 0.42));
         ball.vy = 0; ball.grounded = true;
-      } else if (bx < 0 || bx > width || by - radius > height || by + radius < 0) {
+      } else if (bx < 0 || bx > width || by - radius > height || (by + radius < 0 && ball.thrown !== true)) {
+        /* 甩出去的球飞出窗口顶不算丢：重力会把它带回来（雪景 1.2.5）。 */
         escaped += ball.mass; balls.splice(b, 1);
       } else { ball.x = bx; ball.y = by; }
       if (ball.grounded) ball.airborne = false;
@@ -3874,7 +3931,7 @@ function zuSnowCreateSimulation(opts) {
       var pick = random();
       return candidates[pick === null ? 0 : Math.floor(pick * candidates.length) % candidates.length];
     },
-    grabBuddy: grabBuddy, dragBuddy: dragBuddy, releaseBuddy: releaseBuddy, ballAt: ballAt, ballX: ballX, tapTree: tapTree, grabTreeAt: grabTreeAt, dragTree: dragTree, releaseTree: releaseTree, openGiftAt: openGiftAt, canTreeAcceptGift: canTreeAcceptGift, hangGiftOnTree: hangGiftOnTree,
+    grabBuddy: grabBuddy, dragBuddy: dragBuddy, releaseBuddy: releaseBuddy, ballAt: ballAt, ballX: ballX, grabBallAt: grabBallAt, dragBall: dragBall, tapTree: tapTree, grabTreeAt: grabTreeAt, dragTree: dragTree, releaseTree: releaseTree, openGiftAt: openGiftAt, canTreeAcceptGift: canTreeAcceptGift, hangGiftOnTree: hangGiftOnTree,
     setBuddyCounts: setBuddyCounts, triggerBlizzard: triggerBlizzard, setBlizzard: setBlizzard, setBell: setBell,
     spawnSnowmanNow: spawnSnowmanNow, addTree: addTree, clearTrees: clearTrees,
     requestSnowman: requestSnowman, combineSnowman: combineSnowman, clearSnowman: clearSnowman, grabSnowmanAt: grabSnowmanAt, dragSnowman: dragSnowman, releaseSnowman: releaseSnowman, setSnowmenEnabled: setSnowmenEnabled, setSnowballsEnabled: setSnowballsEnabled, setGeometry: setGeometry,

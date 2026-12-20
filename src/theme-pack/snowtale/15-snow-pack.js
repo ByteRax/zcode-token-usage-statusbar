@@ -3,7 +3,7 @@
 function zuThemeSnowProvider(opts) {
   return {
     manifest: {
-      schemaVersion: 1, version: "1.2.4", engineApi: 1, requiresPet: false, network: false, assets: [],
+      schemaVersion: 1, version: "1.2.5", engineApi: 1, requiresPet: false, network: false, assets: [],
       id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, supportedHosts: ["zcode"],
       channels: ["foreground", "interaction"], capabilities: ["particles", "accumulation", "snowballs", "snowmen", "plow", "trees", "sleigh", "gifts", "meteors", "audio"],
       settingsKey: "snowtale"

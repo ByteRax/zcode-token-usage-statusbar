@@ -61068,7 +61068,7 @@ function zuRcTopMenuKey(e) {
 
 
 
- var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.2.4", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.4", "snowtale.schema@1.0.0"], bytes: { raw: 1529365, compressed: 332901 } } ];
+ var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.2.5", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.5", "snowtale.schema@1.0.0"], bytes: { raw: 1534236, compressed: 333676 } } ];
 
 
 
@@ -65353,7 +65353,7 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v826";   // v825 old → v826 new（主题卡片：版本号写进体积行、「查看版本」取消、使用中右侧「自定义配置」按钮＋弹框收起全部主题配置；v825 已随 PR 999 占用）
+    var VERSION = "v827";   // v826 old → v827 new（主题目录行同步 snowtale 1.2.5 版本与字节——雪球直接拖拽与甩出砸散在按需下载的场景包里，常驻体积不变）
     
     
 
