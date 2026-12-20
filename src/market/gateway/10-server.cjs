@@ -205,7 +205,7 @@ function mktCreateGateway(deps) {
     } else if (conn.phase === "request") {
       conn.processing = true;
       Promise.resolve(handleRequest(conn, line)).catch(function (e) {
-        log.error(mktScrubText("gateway request handler error: " + ((e && e.message) || e)));
+        try { if (typeof log.error === "function") log.error(mktScrubText("gateway request handler error: " + ((e && e.message) || e))); } catch (e2) { /* 日志记不下不影响收尾 */ }// 诊断与 listen 的监听器同一口径：按方法验能力、异常就地隔离，收尾不被日志拖住
         destroyConn(conn);
       }).then(function () {
         conn.processing = false;
@@ -268,10 +268,15 @@ function mktCreateGateway(deps) {
         server.on("error", function (err) {
           var code = (err && err.code) || "";
           // 端点被占是选举里预期的一步：上一实例退出时留下的 socket 文件还在，先撞上、六步清理后重绑
-          // （lifecycle/00-owner §5.5），由下面 once 的 onErr 交给选举处理。每次启动都按 error 报一行是噪声
-          // （2026-12-19 本机每次启动一条 gateway server error: EADDRINUSE，1ms 后自愈当选）。
-          (code === "EADDRINUSE" || code === "EEXIST" ? log.warn : log.error)(
-            mktScrubText("gateway server error: " + (code || err.message || err)));
+          // （lifecycle/00-owner §5.5），由下面 once 的 onErr 交给选举处理。每次启动都按 error 报一行是噪声。本监听器先于 once 的 onErr 执行，诊断不得打断选举：
+          // （2026-12-19 本机每次启动一条 gateway server error: EADDRINUSE，1ms 后自愈当选）。保留方法接收者（拆出来调会丢 this）、按方法验能力（缺 warn／error 静默跳过）、日志器自身异常就地隔离——否则 emit 把异常抛回 libuv 的 nextTick 发射点（进程级未捕获异常），onErr 收不到原始 listen 错误。
+          try {
+            if (code === "EADDRINUSE" || code === "EEXIST") {
+              if (typeof log.warn === "function") log.warn(mktScrubText("gateway server error: " + (code || err.message || err)));
+            } else if (typeof log.error === "function") {
+              log.error(mktScrubText("gateway server error: " + (code || err.message || err)));
+            }
+          } catch (e) { /* 日志记不下不影响错误传递 */ }
         });
       }
       var onErr = function (err) {
