@@ -55,6 +55,7 @@
          * OAuth 直连兜底已移除——v344 实测被网关 500 code 1234 拒，绝不该作为 fallback 重现。
          * 团队套餐（issue #442）例外：条目 key 与 GLr location 都属个人项目，团队源绝不用
          * ——凭据只走团队 PAT 三步换发（planTeamPatOf），未切团队/换发失败回 team_auth 并带环节码（issue #481）。 */
+        const glrOut = {};   // 个人 GLr 换发的失败环节随本次调用返回（不走实例字段：并发会话各走各的换发）
         if (planSrc.teamPat) {
           const team = await planTeamPatOf(providerId, external);
           apiKey = team.pat; teamFail = team.fail; teamStatus = team.status;
@@ -64,14 +65,14 @@
             apiKey = zcodeSession.token;
           } else {
             const entryKey = planEntryKeyOf(providerId);
-            apiKey = entryKey || (await planGLrTokenOf(providerId, external));
+            apiKey = entryKey || (await planGLrTokenOf(providerId, external, glrOut));
             if (apiKey) {
               baseUrl = String((PLAN_SOURCES[String(providerId)] || {}).baseUrl || baseUrl).trim().replace(/\/+$/, "");
               log("enhance zcode session cred unavailable; riding table route with " + (entryKey ? "v2 entry key" : "GLr token"));
             }
           }
         } else {
-          apiKey = planEntryKeyOf(providerId) || (await planGLrTokenOf(providerId, external));
+          apiKey = planEntryKeyOf(providerId) || (await planGLrTokenOf(providerId, external, glrOut));
         }
         if (!apiKey) {
           if (external && external.aborted) return { ok: false, kind: "cancelled", error: "cancelled" };
@@ -83,7 +84,17 @@
             if (teamStatus) failed.status = teamStatus;
             return failed;
           }
-          return { ok: false, kind: "plan_auth", error: "plan conversation key unavailable" };
+          /* 个人套餐源（issue #998）：GLr 换发失败的环节码随回执回渲染端——正式宿主里主进程日志
+           * 读不回来，渲染端展示是用户看得到、反馈得了的唯一通道。reason 是固定环节码、status 是
+           * 该环节 HTTP 状态（token_rejected 为判死业务码 401，HTTP 403 判死则记 403），均不含凭据；
+           * 没走到换发链（memo 命中、条目 key 直取、会话凭据直取等）时 glrOut.fail 为 null、不带。
+           * 旧渲染端只认 kind/error，多出的字段不影响。 */
+          const failed = { ok: false, kind: "plan_auth", error: "plan conversation key unavailable" };
+          if (glrOut.fail) {
+            failed.reason = glrOut.fail.fail;
+            if (glrOut.fail.status) failed.status = glrOut.fail.status;
+          }
+          return failed;
         }
       } else {
         /* zai 家族端点未实测，维持 planKeyOf（条目 key 优先、OAuth 兜底）诚实尝试。 */

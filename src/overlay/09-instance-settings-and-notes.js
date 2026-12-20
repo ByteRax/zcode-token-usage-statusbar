@@ -2854,6 +2854,33 @@
       return L("团队凭据换发失败", "Team credential exchange failed") + L("（", " (") + why[code]
         + (status ? L("，HTTP ", ", HTTP ") + status : "") + L("）", ")");
     }
+    /* v828（issue 998）：个人套餐凭据换发失败的环节文案，工具栏增强用（设置页测试区走自定义
+     * 供应商，不经此链）。主进程回执 kind "plan_auth" + reason 环节码（固定枚举，只含环节与性质）
+     * + 可选 status。只认表内 reason，表外码回空串：回落 kindMap 的「当前套餐暂不支持增强」通用
+     * 文案（主进程比渲染端新时不致空白）；文案=「凭据换发失败（…）」。正式宿主里主进程日志读不
+     * 回来，这里是用户看得到失败环节、反馈得了的唯一通道。token_rejected 的 status 是判死业务码
+     * 而非 HTTP 状态，不拼进文案。 */
+    function enhancePlanAuthText(res) {
+      var why = {
+        config: L("插件未装配解密能力", "plugin decryptor not wired"),
+        token: L("登录凭据不可用", "login credential unavailable"),
+        location: L("未找到项目定位信息", "project location not found"),
+        location_envelope: L("项目定位信息为空", "project location entry is empty"),
+        location_decrypt: L("项目定位信息解密失败", "project location could not be decrypted"),
+        location_shape: L("项目定位信息格式异常", "project location has an unexpected shape"),
+        location_fields: L("项目定位信息缺少字段", "project location is missing required fields"),
+        token_rejected: L("登录凭据已失效", "login credential was rejected"),
+        http: L("换发请求被拒绝", "exchange request rejected"),
+        body: L("换发响应读取失败", "exchange response unreadable"),
+        shape: L("换发响应异常", "unexpected exchange response"),
+        network: L("网络请求失败或超时", "network request failed or timed out"),
+      };
+      var code = res && typeof res.reason === "string" ? res.reason : "";
+      if (!code || !Object.prototype.hasOwnProperty.call(why, code)) return "";
+      var status = code === "token_rejected" ? 0 : (res && Number.isInteger(res.status) && res.status > 0 ? res.status : 0);
+      return L("凭据换发失败", "Credential exchange failed") + L("（", " (") + why[code]
+        + (status ? L("，HTTP ", ", HTTP ") + status : "") + L("）", ")");
+    }
     function epRisk(value) {
       try {
         var u = new URL(value), hn = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
