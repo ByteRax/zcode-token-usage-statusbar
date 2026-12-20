@@ -61254,13 +61254,33 @@ function zuThemeValidCandidate(candidate) {
  send("theme-stats-get", { protocol: 1 }, function (view) { if (!view.ok) { done(view); return; } pinned.set(batch, view.generation || 0); stats(action, batch, function (result) { if (result.error === "expired_source") pinned.delete(batch); done(result); }); }); } else if (action === "add") { var payload = pinned.has(batch) ? Object.assign({}, batch, { generation: pinned.get(batch) }) : batch; send("theme-stats-add", { protocol: 1, batch: payload }, function (result) {
   
  if (result && result.error === "expired_source") pinned.delete(batch); done(result); }); } else if (action === "get") send("theme-stats-get", { protocol: 1 }, done); else if (action === "clear" && batch === true) send("theme-stats-clear", { protocol: 1, confirmed: true }, done); else done({ ok: false, error: "invalid_request" }); } return { start: start, dispose: dispose, request: send, apply: apply, stats: stats, snapshot: snapshot, loadError: () => loadError, lang: () => lang, tokens: () => JSON.parse(JSON.stringify(tokens)),
- subscribe: (fn) => listen(subs, fn), onEvent: (fn) => listen(evtSubs, fn) }; } var zuThemeClient = null, zuThemeSession = null; function zuThemeNotifyCapability() { try { if (typeof instances !== "undefined" && Array.isArray(instances)) instances.forEach(function (instance) { if (instance && typeof instance.themeCapabilityChanged === "function") instance.themeCapabilityChanged(); }); } catch (e) { } } function zuThemeStop() {
+ subscribe: (fn) => listen(subs, fn), onEvent: (fn) => listen(evtSubs, fn) }; } 
+
+
+
+
+
+ function zuThemeAutoSync(client) { client.request("theme-sync", {}, function (r) { if (!r || !r.ok || r.skipped || !Array.isArray(r.themes)) return; var chain = [], i, t;
+ for (i = 0; i < r.themes.length; i++) { t = r.themes[i]; if (!t || typeof t.themeId !== "string" || !t.latest) continue;
+ chain.push(function (id) { return function (next) { var s = client.snapshot(); if (!s) return next(); var active = !!(s.lock && s.lock.themeId === id);    
+ var req = active ? { protocol: 1, themeId: id, intent: "update", expectedRevision: s.revision, lang: client.lang(), tokens: client.tokens() } : { protocol: 1, themeId: id, expectedRevision: s.revision };
+ client.request(active ? "theme-prepare" : "theme-prefetch", req, function (reply) {
+   
+
+
+   if (!reply || !reply.ok || typeof reply.operationId !== "string" || !reply.operationId) return next();
+   var moved = false, off = null, timer = null;
+   var go = function () { if (moved) return; moved = true; if (off) { try { off(); } catch (e) { } } if (timer !== null) window.clearTimeout(timer); next(); };
+   off = client.onEvent(function (evt) { if (evt && evt.operationId === reply.operationId && (evt.stage === "done" || evt.stage === "failed" || evt.stage === "cancelled")) go(); });
+   if (typeof window !== "undefined" && typeof window.setTimeout === "function" && typeof window.clearTimeout === "function") timer = window.setTimeout(go, 120000);
+ }); }; }(t.themeId)); }
+ var step = function () { if (chain.length) chain.shift()(step); }; step(); }); } var zuThemeClient = null, zuThemeSession = null; function zuThemeNotifyCapability() { try { if (typeof instances !== "undefined" && Array.isArray(instances)) instances.forEach(function (instance) { if (instance && typeof instance.themeCapabilityChanged === "function") instance.themeCapabilityChanged(); }); } catch (e) { } } function zuThemeStop() {
  
 
  if (typeof zuThemeCenterStop === "function") { try { zuThemeCenterStop(); } catch (e) { } } if (zuThemeSession) { try { zuThemeSession.dispose(); } catch (error) { } zuThemeSession = null; } if (zuThemeClient) zuThemeClient.dispose(); zuThemeClient = null; try { if (window.__zusageThemeDiag) delete window.__zusageThemeDiag; } catch (e) { } zuThemeNotifyCapability(); } function zuThemeBoot() {
  
 
- if (typeof stale !== "function" || stale() || typeof mobileMode === "undefined" || mobileMode || typeof state === "undefined" || !state.pluginUpdate || !state.pluginUpdate.themeEngine || state.pluginUpdate.themeEngine.protocol !== 2) { zuThemeStop(); return; } if (zuThemeClient || typeof window === "undefined" || typeof pluginRequest !== "function") return; zuThemeClient = zuThemeCreateClient({ target: window, request: pluginRequest, forget: typeof forgetPluginRequest === "function" ? forgetPluginRequest : null, lang: state.lang === "en" ? "en" : "zh", setTimeout: function (fn, ms) { return typeof window.setTimeout === "function" ? window.setTimeout(fn, ms) : null; }, clearTimeout: function (id) { if (typeof window.clearTimeout === "function") window.clearTimeout(id); }, isAvailable: () => !stale() && !!(state.pluginUpdate && state.pluginUpdate.themeEngine && state.pluginUpdate.themeEngine.protocol === 2) }); zuThemeClient.start(); if (typeof zuThemeCreateSession === "function" && typeof document !== "undefined") { try { zuThemeSession = zuThemeCreateSession({ client: zuThemeClient, document: document, window: window, generation: MY_GEN }); } catch (error) { zuThemeSession = null; } } zuThemeNotifyCapability();
+ if (typeof stale !== "function" || stale() || typeof mobileMode === "undefined" || mobileMode || typeof state === "undefined" || !state.pluginUpdate || !state.pluginUpdate.themeEngine || state.pluginUpdate.themeEngine.protocol !== 2) { zuThemeStop(); return; } if (zuThemeClient || typeof window === "undefined" || typeof pluginRequest !== "function") return; zuThemeClient = zuThemeCreateClient({ target: window, request: pluginRequest, forget: typeof forgetPluginRequest === "function" ? forgetPluginRequest : null, lang: state.lang === "en" ? "en" : "zh", setTimeout: function (fn, ms) { return typeof window.setTimeout === "function" ? window.setTimeout(fn, ms) : null; }, clearTimeout: function (id) { if (typeof window.clearTimeout === "function") window.clearTimeout(id); }, isAvailable: () => !stale() && !!(state.pluginUpdate && state.pluginUpdate.themeEngine && state.pluginUpdate.themeEngine.protocol === 2) }); zuThemeClient.start(); var booted = false; zuThemeClient.subscribe(function (snap) { if (!snap || booted) return; booted = true; zuThemeAutoSync(zuThemeClient); }); if (typeof zuThemeCreateSession === "function" && typeof document !== "undefined") { try { zuThemeSession = zuThemeCreateSession({ client: zuThemeClient, document: document, window: window, generation: MY_GEN }); } catch (error) { zuThemeSession = null; } } zuThemeNotifyCapability();
   
  try { window.__zusageThemeDiag = function () { var out = { client: !!zuThemeClient, revision: null, loadError: null }; if (zuThemeClient) { var snap = zuThemeClient.snapshot(); out.revision = snap && snap.revision; out.loadError = zuThemeClient.loadError(); } if (zuThemeSession) out.status = zuThemeSession.status(); return out; }; } catch (e) { } }
  
@@ -65353,7 +65373,8 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v828";   // v827 old → v828 new（issue 998 第二根因：换发被判令牌失效即改读新式登录态键重试，plan_auth 回执带失败环节并在浮层展示；v826、v827 已随 PR 1000/1001 占用）
+    var VERSION = "v831";   // v828 old → v831 new（主题包自动同步：浮层首份快照落地后 zuThemeAutoSync 一拍——活动主题走 update 全链、非激活主题 theme-prefetch 落新锁即止；v829、v830 被并行线运行目录构建占用，跳号防撞）
+    
     
     
 

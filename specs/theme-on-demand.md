@@ -297,6 +297,8 @@ createThemeStore({ root, contract, python, clock })
 | `theme-rollback` | `{ protocol: 1, expectedRevision }` | `{ ok, snapshot }` | `no_previous`、`integrity_failed`、`revision_conflict` |
 | `theme-load` | `{ themeId, lang, tokens }` | `{ ok, instance, nonce, lockDigest, version }` | `not_installed`、`integrity_failed`、`unsupported_host` |
 | `theme-remove` | `{ protocol: 1, themeId, expectedRevision }` | `{ ok, snapshot?, freed }` | `revision_conflict`、`busy`、`io_error`、`not_installed` |
+| `theme-sync` | `{}` | `{ ok, themes: [{ themeId, current, active, latest? }], skipped? }`；每域代至多受理一次（同代重复回 `skipped: true`）；先枚举已装主题再拉清单——没装过主题的用户零网络；`latest` 仅当目录版本比已装新（与 `theme-check` 同口径），目录已下架或 hostApi 不符的主题不带 | `offline`、`channel_unconfigured`、清单类错误（失败不置位，同代内可重试） |
+| `theme-prefetch` | `{ protocol: 1, themeId, expectedRevision }` | `{ ok, operationId }`；操作走 `update` 状态机但 `install` 后即 `done`（`detail.prefetched`） | `busy`、清单类错误、`revision_conflict`（操作内报） |
 
 勘误 2026-12-17：`theme-fault` 动作删除——它在主进程只计数、没有任何行为，fault 只留在渲染端诊断里由面板读取。被删除的主题若正是 `doc.previous`，不再作为回滚锚点：对象照常回收，此后 `theme-rollback` 回 `integrity_failed`（失败关闭，不复活用户已删除的主题）；仍被窗口载入或进行中操作持有的锁照旧不清理。
 | `theme-stats-get/add/clear` | 沿用 | 沿用 | `io_error` |
@@ -311,6 +313,8 @@ createThemeStore({ root, contract, python, clock })
 ②`theme-cancel` 增加按主题取消（`{ themeId }`）。面板刚发出 `theme-prepare`、主进程还没取走时没有 `operationId`，此前切回原生不会取消这次更新：更新在后台下载、落锁、起试用，到 `commit` 才因版本号对不上回 `revision_conflict`，卡片误报「配置已被其他窗口修改」。取消请求排在那条 `prepare` 之后，受理与取消在同一拍里先后处理。只认本窗口的在途操作（不同窗口可以对同一主题并行，各取消各的）；请求里没有 `operationId` 这个键才算「不带」，带了却对不上的仍按未知操作拒绝，别的窗口取消不了。
 ③操作在途期间的定向取件。从受理到试运行开始之前，域每 500 ms 取走发起窗口 `theme-` 前缀的请求进域（与 #32 内核的试运行定向取件同一个原语 `themeTakeRequests`、同一条回执路径；页内一次性 splice，同一条请求不会被两边各取一次）。此前切回原生时排队的 `theme-cancel` 要等内核的常规节拍（聚焦 1 s、失焦可见 5 s），下载先走完才被处理——结局正确（不提交、锁不变），但白下一趟。试运行一交给内核那份取件循环、操作结束即停；取走即必须分发（请求已从页面队列摘除，常规轮询不会再见到它）。
 ④面板重开时沿用同一客户端上一次「检查更新」的结果（按客户端记，页面存活期内有效；只在已装版本比它低时才标）。此前关面板即丢，重开后要等 `theme-list` 回来（失焦窗口最长 5 s）才重新标「可更新」。目录还没回来那一拍只有活动主题会标（已装版本取自快照里的锁）；非活动的已装主题等目录回来再标。
+
+增补 2026-12-21（插件发版后自动把已装主题包更到最新）：插件更新必然伴随浮层重载或重启——浮层首份快照落地后调 `theme-sync`（每浮层代至多发起一次；域内每代也只答一次，多窗口不重复驱动），对带 `latest` 的主题串行驱动：活动主题走 `theme-prepare(update)` 全链（试运行＋提交，与手动「更新并应用」同一条路）；非激活主题走 `theme-prefetch`——`update` 状态机在 `install` 后即 `done`，不试运行不提交（提交的语义就是「应用」，绝不静默切换活动主题）；下次应用（`apply`／重载）按「该主题最高序号锁」自然用上预取的新版，试运行照常兜底。下载／清单失败一律静默留待下次浮层起来重试；面板正在操作时 `busy` 拒绝同样静默让路；目录已下架或 hostApi 不符的主题不动（照常离线可用）。用户手动「检查更新」「更新并应用」不受影响。
 
 ### 8.2 操作状态机与进度
 
@@ -333,6 +337,7 @@ resolve → download → verify → install → trial → commit → done
 
 提交规则：`doc.revision === op.expectedRevision`，否则 `revision_conflict`（旧请求不得覆盖新设置，T05／T07）；
 目标摘要已等于活动锁摘要→幂等成功；提交后操作记录保留 60 s 供面板查询，之后清除。
+`theme-prefetch` 的操作（`pf` 标记）在 `install` 后即 `done`（`detail.prefetched`）：跳过 `trial`／`commit`，只落新锁与对象字节（见 §8.1 增补）。
 
 ### 8.3 隔离世界交付（主进程）
 
