@@ -6204,8 +6204,8 @@ function zuCsSideOf(key, nativeAfter, order) {
   ZU_SET_CHILD_MODAL_SEL += ",.zu-theme-menu";  
    
   ZU_SET_CHILD_MODAL_SEL += ",.zu-theme-cfg";  
-  ZU_SET_OWN_DIALOG_SEL += ",.zu-theme-cfg";  
   var ZU_SET_OWN_DIALOG_SEL = ".zu-arc-logdlg,.zusage-panel,.zu-settings-backdrop,.zu-compact-dlg,.zu-mp-ov,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-pico-ov,.zusage-enhance-full,#zu-ah-panel";
+  ZU_SET_OWN_DIALOG_SEL += ",.zu-theme-cfg";  
   var zuSettingsCoord = (function () {
     var active = null;
     var backdrop = null;
