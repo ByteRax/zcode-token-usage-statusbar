@@ -215,6 +215,49 @@ test("S3/R02 网格：静态雪面零上传；只改高度不重传索引；分�
   assert.equal(parent.children.length, 0, "destroy 后不残留节点");
 });
 
+test("S4b 材质档在着色器可用时也画得出雪堆：降档后网格藏起、同一层的 Graphics 接着画，回到 GLSL 网格时清空藏起（回归：以前 Graphics 只在着色器缺失时才建，降到材质档雪堆整片消失）", () => {
+  const api = load(["39-snow-display", "41-scene-pile-mesh"], ["raxCreateSnowPileMesh"]);
+  const { Pixi } = recordingPixi();
+  const counted = { fill: 0, clear: 0 };
+  const Base = Pixi.Graphics;
+  Pixi.Graphics = class extends Base { clear() { counted.clear++; return super.clear(); } fill() { counted.fill++; return super.fill(); } };
+  const parent = new Pixi.Container();
+  const mesh = api.raxCreateSnowPileMesh(Pixi, parent, "dark", null);
+  assert.equal(mesh.stats().mode, "mesh-glsl");
+  assert.equal(parent.children.length, 0, "着色器可用：平时不建 Graphics");
+  const A = pileWith(300, even), B = pileWith(300, even);
+  mesh.update([A, B], "dark", 2, 24, null);
+  assert.deepEqual(parent.children.map((c) => c.visible), [true, true], "GLSL 网格在画");
+  assert.equal(mesh.setSimple(true), true, "降到材质档");
+  assert.equal(mesh.stats().mode, "graphics-simple");
+  assert.equal(parent.children.length, 3, "进材质档才建 Graphics");
+  assert.deepEqual(parent.children.map((c) => c.visible), [false, false, true], "网格藏起，Graphics 接着画");
+  assert.ok(parent.children[2] instanceof Pixi.Graphics, "Graphics 挂在雪堆这一层");
+  mesh.update([A, B], "dark", 2, 24, null);
+  assert.deepEqual([counted.fill, mesh.stats().vertices > 0, mesh.stats().triangles > 0], [6, true, true], "两个面的雪堆都画进了 Graphics（每段三层），统计跟着记");
+  assert.equal(mesh.setSimple(false), true, "离开材质档");
+  assert.equal(mesh.stats().mode, "mesh-glsl");
+  assert.deepEqual([parent.children.map((c) => c.visible).join(), counted.clear], ["true,true,false", 2], "网格重新可见，Graphics 清空藏起");
+  assert.deepEqual([mesh.stats().vertices, mesh.stats().triangles], [0, 0], "Graphics 那份统计清零");
+  mesh.update([pileWith(300, thick), B], "dark", 2, 24, [true, false]);
+  assert.equal(counted.fill, 6, "GLSL 网格路径不再往 Graphics 里画");
+  mesh.setSimple(true); mesh.update([pileWith(300, thick), B], "dark", 2, 24, null);
+  assert.deepEqual([parent.children[2].visible, counted.fill], [true, 12], "再次进材质档：复用同一个 Graphics");
+  mesh.destroy();
+  assert.equal(parent.children.length, 0, "destroy 后不残留节点（含 Graphics）");
+  /* 没有着色器（预编译失败）：Graphics 是唯一的画法，档位怎么切都不藏 */
+  const NoMeshPixi = { Container: Pixi.Container, Graphics: Pixi.Graphics };
+  const parent2 = new NoMeshPixi.Container();
+  const fallback = api.raxCreateSnowPileMesh(NoMeshPixi, parent2, "dark", null);
+  assert.equal(fallback.stats().mode, "graphics-fallback");
+  fallback.setSimple(true); fallback.update([A], "dark", 2, 24, null);
+  assert.deepEqual([parent2.children.length, parent2.children[0].visible, counted.fill], [1, true, 15], "材质档的开关不影响回退路径");
+  fallback.setSimple(false); fallback.update([A], "dark", 2, 24, null);
+  assert.deepEqual([parent2.children[0].visible, counted.fill], [true, 18], "离开材质档也照画");
+  fallback.destroy();
+  assert.equal(parent2.children.length, 0);
+});
+
 /* 假 GL：可编程的编译结果，记录一切调用（验证预编译不碰管线状态）。 */
 function fakeGl(opts) {
   const calls = [];
@@ -805,6 +848,8 @@ test("S6 场景接入：阶梯按帧驱动模拟档位与雪面材质，外观�
   const names = ["10-snow-physics", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "44-snow-ladder", "45-snow-flake-batch"];
   const api = load(names, ["raxCreateSnowTaleScene"], { window: { devicePixelRatio: 2 } });
   const { Pixi, doc } = miniPixi();
+  const origFill = Pixi.Graphics.prototype.fill;
+  Pixi.Graphics.prototype.fill = function (...a) { this.fills = (this.fills || 0) + 1; return origFill.apply(this, a); };
   const rect = { x: 0, y: 100, width: 400, height: 40 };
   const host = { appearance: "dark", surfaces: [{ rect }], viewport: { width: 400, height: 200 }, hardZones: [], readingZones: [] };
   const snapshot = { piles: [pileWith(400, even)], flakes: [], balls: [], snowmen: [], trees: [], buddies: [], gifts: [], flyingGifts: [], prizes: [], cannons: [], parachutes: [] };
@@ -820,6 +865,8 @@ test("S6 场景接入：阶梯按帧驱动模拟档位与雪面材质，外观�
   function run(frames, interval) { clock.step = (interval - 7) / 3; for (let i = 0; i < frames; i++) { clock.value += 7; scene.render(); } }
   run(1, 35);
   assert.deepEqual(tiers, [0], "挂载即把起始档位交给模拟");
+  /* 雪堆那一层里的 Graphics（同一层还挂着雪堆的 Mesh）：材质档靠它画 */
+  const findPileGfx = () => { let hit = null; (function walk(n) { if (hit) return; if (n instanceof Pixi.Graphics && n.parent && n.parent.children.some((c) => c instanceof Pixi.Mesh)) hit = n; for (const c of n.children) walk(c); })(stage); return hit; };
   assert.equal(scene.getStats().debug, null, "默认不外露帧时明细");
   scene.setDebug(true);
   const dbg = scene.getStats().debug;
@@ -829,11 +876,17 @@ test("S6 场景接入：阶梯按帧驱动模拟档位与雪面材质，外观�
   assert.deepEqual(tiers, [0, 1, 2, 3], "每 3 秒降一档：" + JSON.stringify(tiers));
   assert.equal(scene.getStats().qualityReason, "budget_over_3s");
   assert.equal(scene.getStats().pileMode, "graphics-simple", "材质档：雪面改走 Graphics");
+  run(1, 35);
+  const gfx3 = findPileGfx();
+  assert.ok(gfx3 && gfx3.visible && gfx3.fills >= 3, "材质档雪堆画得出来（回归：以前降到这一档时 Graphics 根本不存在，网格又被藏起，雪堆整片消失）");
+  assert.ok(gfx3.parent.children.filter((c) => c instanceof Pixi.Mesh).every((c) => !c.visible), "GLSL 网格在材质档藏着");
   /* 恢复：稳定 16.5ms、耗时 3.2ms 持续 45 秒 → 每 15 秒回升一档 */
   const t0 = tiers.length;
   for (let i = 0; i < 3000 && tiers.length < t0 + 3; i++) run(1, 16.5);
   assert.deepEqual(tiers.slice(t0), [2, 1, 0], "每 15 秒回升一档：" + JSON.stringify(tiers.slice(t0)));
   assert.equal(scene.getStats().pileMode, "mesh-glsl", "回到 GLSL 网格");
+  assert.equal(findPileGfx().visible, false, "回到 GLSL 网格后 Graphics 藏起，网格重新可见");
+  assert.ok(findPileGfx().parent.children.filter((c) => c instanceof Pixi.Mesh).every((c) => c.visible));
   /* 外观切换（主题深浅切换）→ 阶梯统计重置 */
   for (let i = 0; i < 400 && tiers.length < t0 + 5; i++) run(1, 35);
   assert.equal(scene.getStats().qualityTier, 2, "再次过载降到第 2 档");
