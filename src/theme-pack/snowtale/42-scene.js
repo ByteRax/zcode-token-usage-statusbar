@@ -74,7 +74,7 @@ function raxCreateSnowTaleScene(opts) {
   var pools = { softFlakes: [], crystalFlakes: [], glints: [], clumps: [], sparkles: [], bursts: [], gifts: [], prizes: [], balls: [], parachutes: [], shadows: [] };
   var contactBuf = [];   /* 接触阴影落点（raxSnowContactList 复用数组） */
   var treeNodes = Object.create(null), buddyNodes = Object.create(null);
-  var pileMesh = null, snowmanLayer = null, snowmanGfx = null, cannonGfx = null, meteorGfx = null, auroraGfx = null, sleighGfx = null;
+  var pileMesh = null, snowmanLayer = null, snowmanGfx = null, cannonGfx = null, ladderGfx = null, meteorGfx = null, auroraGfx = null, sleighGfx = null;
   var sleighAura = null, plowBox = null, plowSprite = null, plowWaveGfx = null, plowWheels = [], plowBeacon = null;
   var groundPlowBox = null, groundPlowSprite = null, groundPlowWaveGfx = null, groundPlowWheels = [];
   var gridAcc = [0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -411,9 +411,32 @@ function raxCreateSnowTaleScene(opts) {
       snowmanGfx.rect(man.x - R * 0.51, hy - R * 1.03 - bandH / 2, R * 1.02, bandH).fill({ color: 0xd1292e });
     });
   }
-  function syncLadders() {
-    /* Ladders are gone: buddies leap off an edge instead of unfurling a long decorated
-     * ladder across the Composer (it covered the input box). Hook kept as a no-op. */
+  function syncLadders(snapshot) {
+    /* 梯子（§12）：伙伴搭在输入卡片侧边、从地面雪面斜靠到檐口端部的短梯——整把都在卡片之外，不压输入框（H19 当年
+     * 移除的是横跨输入框的长梯）。一个 Graphics 画全部梯子；搭起时从梯脚往上长，收起时缩回地面。与 Canvas2D 后端的
+     * drawLadders 是同一份几何：两条梯身、每 13px 一根横档、梯顶两点积雪。 */
+    if (!ladderGfx) return;
+    ladderGfx.clear();
+    var list = snapshot.ladders || [];
+    for (var i = 0; i < list.length; i++) {
+      var ld = list[i], dx = ld.x1 - ld.x0, dy = ld.y1 - ld.y0, len = Math.hypot(dx, dy);
+      if (!(len > 8) || !(ld.raise > 0.01)) continue;
+      var ux = dx / len, uy = dy / len, px = -uy, py = ux, shown = len * Math.min(1, ld.raise);
+      var alpha = ld.state === "fold" ? Math.max(0.25, ld.raise) : 1;
+      for (var s = -1; s <= 1; s += 2) {
+        ladderGfx.moveTo(ld.x0 + px * 5 * s, ld.y0 + py * 5 * s).lineTo(ld.x0 + px * 5 * s + ux * shown, ld.y0 + py * 5 * s + uy * shown)
+          .stroke({ width: 3, color: 0x6f431f, alpha: alpha, cap: "round" });
+      }
+      for (var d = 9; d < shown - 3; d += 13) {
+        var cx = ld.x0 + ux * d, cy = ld.y0 + uy * d;
+        ladderGfx.moveTo(cx - px * 5, cy - py * 5).lineTo(cx + px * 5, cy + py * 5).stroke({ width: 2.4, color: 0xc48a52, alpha: alpha, cap: "round" });
+        ladderGfx.moveTo(cx - px * 4, cy - py * 4 - 0.6).lineTo(cx + px * 4, cy + py * 4 - 0.6).stroke({ width: 0.9, color: 0xffffff, alpha: 0.55 * alpha });
+      }
+      if (ld.raise >= 1) {
+        ladderGfx.circle(ld.x1 - px * 5, ld.y1 - py * 5 - 1.5, 2.2).fill({ color: 0xffffff, alpha: 0.9 * alpha });
+        ladderGfx.circle(ld.x1 + px * 5, ld.y1 + py * 5 - 1.5, 2.2).fill({ color: 0xffffff, alpha: 0.9 * alpha });
+      }
+    }
   }
   function syncBuddies(snapshot) {
     var seen = Object.create(null);
@@ -784,6 +807,7 @@ function raxCreateSnowTaleScene(opts) {
       uvCache = typeof Map === "function" ? new Map() : null;
       snowmanLayer = new Pixi.Container(); layers.snowmen.addChild(snowmanLayer);
       snowmanGfx = new Pixi.Graphics(); layers.snowmen.addChild(snowmanGfx);
+      ladderGfx = new Pixi.Graphics(); layers.buddies.addChild(ladderGfx);   /* 先于雪花炮与伙伴加入：梯子画在最下面，爬梯的人画在梯子前面 */
       cannonGfx = new Pixi.Graphics(); layers.buddies.addChild(cannonGfx);
       meteorGfx = new Pixi.Graphics(); layers.festive.addChild(meteorGfx);
       sleighAura = new Pixi.Sprite(assets.get("bulb.glow")); sleighAura.anchor.set(0.5); sleighAura.tint = 0xffd661; sleighAura.alpha = 0.22; sleighAura.blendMode = "add"; sleighAura.visible = false;
@@ -889,12 +913,19 @@ function raxCreateSnowTaleScene(opts) {
         plow: snap.plow ? Object.assign({}, snap.plow, { model: snap.plow.model }) : null,
         buddies: (snap.buddies || []).map(function (b) {
           return { id: b.id, kind: b.kind, region: b.region, x: b.x, y: b.y, dir: b.dir, scale: b.scale || 1, surfaceRole: b.surfaceRole || null,
-            wallSide: b.wallSide || 0, falling: b.falling === true };
+            wallSide: b.wallSide || 0, falling: b.falling === true, climbing: b.climbing === true, climbingToward: b.climbingToward || 0, walking: b.walking === true };
         }),
+        /* 梯子（§12）随几何 inspector 一起导出：真机验收时读得到两端坐标与长出来的比例。 */
+        ladders: (snap.ladders || []).map(function (ld) { return { id: ld.id, region: ld.region, targetRegion: ld.targetRegion, toward: ld.toward, x0: ld.x0, y0: ld.y0, x1: ld.x1, y1: ld.y1, raise: ld.raise, state: ld.state }; }),
         snowViewportSourceCount: (snap.flakes || []).filter(function (f) { return f.groundGap === true; }).length,
         /* Gift distribution is observable so the sleigh drop spread can be verified in the
          * real host (both edges + middle) instead of inferred from a screenshot. */
-        gifts: (snap.gifts || []).map(function (g) { return { id: g.id, region: g.region, x: g.x, y: g.y, resting: g.resting === true }; }),
+        gifts: (snap.gifts || []).map(function (g) { return { id: g.id, region: g.region, x: g.x, y: g.y, resting: g.resting === true, user: g.user === true, pinned: g.pinned === true }; }),
+        /* 摆件（§13）同样导出：真机验收拖树／雪人出输入框时读得到位置与钉住状态。 */
+        trees: (snap.trees || []).map(function (t) { return { id: t.id, region: t.region, x: t.x, baseY: t.baseY, scale: t.scale || 0, growth: t.growth || 0, user: t.user === true, pinned: t.pinned === true }; }),
+        snowmen: (snap.snowmen || []).map(function (m) { return { id: m.id, region: m.region, x: m.x, bottomY: m.bottomY, masses: m.masses.length, user: m.user === true, pinned: m.pinned === true }; }),
+        /* 雪球同样导出（1.2.5：摞着的球能拖、不限两个、扔球能打倒）：真机验收时读得到位置、大小与托在谁上面。 */
+        balls: (snap.balls || []).map(function (b) { return { id: b.id, region: b.region, x: b.x, y: b.y, radius: b.radius, supportId: b.supportId, grounded: b.grounded === true, vx: b.vx, vy: b.vy }; }),
         pileMesh: pileMesh ? pileMesh.stats() : null
       };
     },
@@ -949,7 +980,7 @@ function raxCreateSnowTaleScene(opts) {
       if (actorRoot) { try { actorRoot.destroy({ children: true }); } catch (e) { } actorRoot = null; }
       if (assets) { assets.destroy(); assets = null; }
       layers = null; snowmanLayer = null; snowmanGfx = null;
-      cannonGfx = null; meteorGfx = null; auroraGfx = null; sleighGfx = null;
+      cannonGfx = null; ladderGfx = null; meteorGfx = null; auroraGfx = null; sleighGfx = null;
       groundPlowBox = null; groundPlowSprite = null; groundPlowWaveGfx = null; groundPlowWheels = [];
       plowBox = null; plowSprite = null; plowWaveGfx = null; plowWheels = []; plowBeacon = null;
     }

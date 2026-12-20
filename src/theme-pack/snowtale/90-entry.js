@@ -11,7 +11,7 @@ var ZU_TOKENS = null;
 var L = null;
 /* 包版本只在这一处声明；构建器按本次构建版本盖戳（scripts/theme_pkg.py），pkg.version 与
  * activate 的 boot.version 校验因此随 --version 同步前移。 */
-var PKG_VERSION = "1.2.4";
+var PKG_VERSION = "1.2.5";
 
 __raxExports.pkg = {
   hostApi: 1,

@@ -2854,7 +2854,7 @@
       return L("团队凭据换发失败", "Team credential exchange failed") + L("（", " (") + why[code]
         + (status ? L("，HTTP ", ", HTTP ") + status : "") + L("）", ")");
     }
-    /* v826（issue 998）：个人套餐凭据换发失败的环节文案，工具栏增强用（设置页测试区走自定义
+    /* v828（issue 998）：个人套餐凭据换发失败的环节文案，工具栏增强用（设置页测试区走自定义
      * 供应商，不经此链）。主进程回执 kind "plan_auth" + reason 环节码（固定枚举，只含环节与性质）
      * + 可选 status。只认表内 reason，表外码回空串：回落 kindMap 的「当前套餐暂不支持增强」通用
      * 文案（主进程比渲染端新时不致空白）；文案=「凭据换发失败（…）」。正式宿主里主进程日志读不
@@ -5411,6 +5411,7 @@
        * 弹框已 detach 时 closest 仍沿残留子树命中（用户复报：点弹框外仍连关设置） */
       var t = e.target;
       var inModal = !!(t && t.closest && t.closest(".zu-arc-logdlg,.zu-rot-pk-dlg,.zu-mp-ov,.zu-trace-panel,.zu-compact-dlg,.zu-hud-lens,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-pico-ov,.zu-settings-backdrop"));   // v342 补压缩弹框，v554 补宠物库弹框，v566 补项目图标选择器与设置中心遮罩，v704 补执行追踪面板，v761 补 HUD 镜头气泡
+      inModal = inModal || !!(t && t.closest && t.closest(".zu-theme-cfg")); /* zu-theme-wire：面板上层的主题「自定义配置」弹框不算「面板外」，点遮罩只关弹框 */
       /* v566：桌面端设置中心为模态窗口，遮罩默认不通过背景点击关闭（防误丢凭据草稿/测试状态）；
        * 仅移动非模态模式保留外点关闭。子代理浮层外点关闭不变。 */
       if (typeof mobileMode !== "undefined" && mobileMode && !qdGrantBusy && panel.classList.contains("open") && !inModal && !bar.contains(t) && !panel.contains(t)) {

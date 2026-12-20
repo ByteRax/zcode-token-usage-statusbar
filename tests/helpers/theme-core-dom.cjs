@@ -172,4 +172,25 @@ function sessionWorld() {
   return world;
 }
 
-module.exports = { panelFromHtml, parseHtml, attachHarness, createNode, sessionWorld, textOf };
+/* 主题「自定义配置」弹框挂在 body 上（05-theme-center 的 zuThemeCreateCenter({ document })）：带 body 的 document 桩。
+ * createElement 造带事件收集器与查询面的节点，innerHTML 把 HTML 解析成可查询子树；focus 记到 document.activeElement
+ * （弹框的 Tab 焦点圈读它）。 */
+function dialogWorld() {
+  const made = [];
+  const document = { activeElement: null, body: null, createElement: null };
+  /* adopt(root)：让一棵节点树的 focus 记到 activeElement 上（面板树、innerHTML 解析出来的子树都要过一遍） */
+  const adopt = (root) => { const walk = (n) => { n.ownerDocument = document; n.focus = () => { n.focused = true; document.activeElement = n; }; (n.children || []).forEach(walk); }; walk(root); return root; };
+  document.body = adopt(attachHarness(createNode("body", {})));
+  document.createElement = (tag) => {
+    const node = attachHarness(createNode(tag, {}));
+    adopt(node);
+    Object.defineProperty(node, "innerHTML", { configurable: true, set(html) {
+      node.children = []; node.textParts = [];
+      for (const child of parseHtml(html).children) node.appendChild(adopt(child));
+    } });
+    made.push(node); return node;
+  };
+  return { document, body: document.body, made, adopt };
+}
+
+module.exports = { panelFromHtml, parseHtml, attachHarness, createNode, sessionWorld, dialogWorld, textOf };

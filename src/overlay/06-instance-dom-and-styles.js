@@ -2,7 +2,8 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v826";   // v825 old → v826 new（issue 998 第二根因：换发被判令牌失效即改读新式登录态键重试，plan_auth 回执带环节码并在浮层展示；v825 已随上一合并占用）
+    var VERSION = "v828";   // v827 old → v828 new（issue 998 第二根因：换发被判令牌失效即改读新式登录态键重试，plan_auth 回执带失败环节并在浮层展示；v826、v827 已随 #1000/#1001 占用）
+    // 上一版：v826 old → v827 new（主题目录行同步 snowtale 1.2.5 版本与字节——雪球直接拖拽与甩出砸散、伙伴下地面搭梯子回檐口、摆件拖出输入框、材质档雪堆修复、质量阶梯降档门槛放宽、雪球摞着不限两个可拖可打倒在按需下载的场景包里，常驻体积不变）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -1475,11 +1476,21 @@
       "& .zu-theme-thumb,.zu-thumb-native{width:100%;aspect-ratio:5/2;border-radius:6px;border:1px solid var(--theme-line)}& .zu-theme-thumb{object-fit:cover;pointer-events:none}& .zu-thumb-native{display:block;border-style:dashed;background:linear-gradient(var(--theme-line),var(--theme-line)) 50% 50%/76% 12px no-repeat}" +
       "& .zu-theme-size:empty,& .zu-theme-state:empty{display:none}& .zu-theme-state{font-weight:600;white-space:normal}" +
       "& .zu-theme-error{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--zu-ui-c-danger,var(--color-destructive,#ff5c77)) 45%,var(--theme-line));border-radius:8px;color:var(--zu-ui-c-danger,var(--color-destructive,#ff5c77));font-weight:400}" +
-      "& .zu-theme-row{position:relative;display:flex;align-items:center;gap:8px;width:100%;margin-top:auto}& .zu-theme-row .zu-theme-apply{flex:1 1 auto}& .zu-theme-menu-btn{flex:0 0 auto;min-width:34px}" +
+      "& .zu-theme-row{position:relative;display:flex;align-items:center;gap:8px;width:100%;margin-top:auto}& .zu-theme-row .zu-theme-apply{flex:1 1 auto}& .zu-theme-menu-btn{flex:0 0 auto;min-width:34px}& .zu-theme-config{flex:0 0 auto;white-space:nowrap}" +
       "& .zu-theme-menu{position:absolute;top:calc(100% + 4px);right:0;display:flex;flex-direction:column;align-items:stretch;gap:2px;min-width:9em;padding:4px;border:1px solid var(--theme-line);border-radius:8px;background:var(--zu-ui-c-surface-alt,var(--color-popover,#2b2b2b));box-shadow:var(--zu-ui-sh-popover,0 6px 20px rgba(0,0,0,.35));z-index:5}" +
       "& .zu-theme-menu button{border:0;background:none;text-align:left;white-space:nowrap}& .zu-theme-settings{margin:12px 0 4px;padding:12px;border:1px dashed var(--theme-line);border-radius:8px;min-height:56px}" +
       "& .zu-theme-actions{position:sticky;bottom:-20px;z-index:1;display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;margin:16px -16px -20px;padding:12px 16px 20px;border-top:1px solid var(--theme-line);background:inherit}" +
       "& .zu-theme-actions>button{margin-left:auto}& .zu-theme-actions [data-theme-status]{flex:1 1 180px;margin:0}&:has(.zu-theme-editor) .zu-settings-body{scroll-padding-bottom:72px}}" +
+      /* 「自定义配置」弹框（05-theme-center，2026-12-20）：body 直挂全屏遮罩＋卡片，与 .zu-rot-pk-dlg 同一层。卡片带 .zu-settings 只为吃到面板作用域下的
+       * 表单控件样式（开关、标签、焦点环）；--theme-line／--theme-accent／--fs-xs 原先声明在 .zu-theme-editor 上，这里照抄一份给表单用。 */
+      ".zu-theme-cfg{position:fixed;inset:0;z-index:var(--zu-ui-z-modal,2147483647);display:flex;align-items:center;justify-content:center;box-sizing:border-box;padding:24px;background:color-mix(in srgb,var(--zu-ui-c-bg,var(--color-background,#111)) 55%,transparent);font-family:inherit;-webkit-app-region:no-drag}" +
+      ".zu-theme-cfg-card{--theme-line:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.08)));--theme-accent:var(--zu-ui-c-primary,var(--color-primary,var(--color-brand,#888)));--fs-xs:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));box-sizing:border-box;display:flex;flex-direction:column;width:min(760px,100%);max-height:100%;border:1px solid var(--theme-line);border-radius:14px;background:var(--zu-ui-c-surface,var(--color-card,#13161e));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));box-shadow:var(--zu-ui-sh-panel);overflow:hidden}" +
+      ".zu-theme-cfg-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border-bottom:1px solid var(--theme-line)}" +
+      ".zu-theme-cfg-title{min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
+      ".zu-theme-cfg [hidden]{display:none!important}& .zu-theme-cfg-close,.zu-theme-cfg [data-theme-config-rebase]{flex:0 0 auto;min-height:32px;padding:5px 12px;border:1px solid var(--theme-line);border-radius:8px;background:none;color:inherit;font:inherit;cursor:pointer}& .zu-theme-cfg-close{min-width:34px;padding:5px 10px}" +
+      ".zu-theme-cfg-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:4px 16px 12px}& .zu-theme-cfg-body .zu-theme-settings{margin:0;padding:0;border:0;min-height:0}" +
+      ".zu-theme-cfg-foot{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;padding:10px 16px;border-top:1px solid var(--theme-line)}& .zu-theme-cfg-foot [data-theme-config-status]{flex:1 1 180px;margin:0}& .zu-theme-cfg-foot [data-theme-config-rebase]{margin-left:auto}" +
+      "@media (max-width:480px){.zu-theme-cfg{padding:12px}}" +
       "@media (max-width:480px){.zu-settings .zu-theme-cards{grid-template-columns:minmax(0,1fr)}.zu-settings .zu-theme-row{flex-wrap:wrap}.zu-settings .zu-theme-menu{left:8px;right:8px;min-width:0}.zu-settings .zu-theme-menu button{width:100%}}" +
 /* zu-theme-css-end */
       /* 说明帽 72ch → 100%——面板放大后右侧留白过大（12-05 用户要求）；em 在 span(flex:1) 内，随行宽自动换行 */

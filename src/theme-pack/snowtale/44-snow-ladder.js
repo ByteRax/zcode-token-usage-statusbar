@@ -2,11 +2,16 @@
  * 以 1 秒为一块统计帧间隔与本帧耗时：连续 3 秒超预算 → 降一档，顺序「飞屑 → 近雪 → 材质」；连续 15 秒低于
  * 预算 75% → 升一档。adaptive（默认）＝阶梯生效；balanced＝固定在「飞屑关」不自动升降；eco 由 Canvas2D
  * 静态路径承担，不进本模块。入口就是既有的 runtime.quality，不新增设置键。
+ * 超预算分原因（2026-12-20 放宽降档门槛）：严重掉帧（本块 >20% 的帧错过垂直同步）不问原因照旧降档；轻度掉帧（>5%）
+ * 只有场景自身也重（耗时 p95 > 刷新周期的 25%）才算超预算。场景很轻时的轻度掉帧不是场景造成的——流式输出期间宿主
+ * 自己在重排，真机 54–56fps 而场景只占 0.2–0.4ms，按旧规则（>5% 就降）会一路降到最低档，降档救不了宿主、只是白白掉画质。
  * 预算＝目标刷新周期，缺省 60Hz（16.7ms，BENCH「默认目标 60Hz」；低端按目标帧率由调用方传 budgetMs）。不按观测到的
  * 帧间隔去学更短的预算：自适应刷新屏（ProMotion 60/120 切换）或窗口在两块屏之间移动时，学到的短预算会一直生效，
  * 把正常的 60Hz 帧全部记成丢帧并一路降满且无法恢复（P5 复审 R5）。120Hz 屏上的 8.3ms 帧本就远低于预算。
  * 纯状态机：不读时钟、不订阅事件、稳态零分配（直方图与计数器复用），便于固定种子回归。 */
 var RAX_SNOW_LADDER_TIERS = ["full", "no-debris", "no-near-snow", "simple-material"];
+/* 降档门槛：DROP＝严重掉帧（不问原因）；DROP_LIGHT＝轻度掉帧的起点，只在场景自身耗时 p95 超过刷新周期的 HEAVY 倍时才算数。 */
+var RAX_SNOW_LADDER_DROP = 0.2, RAX_SNOW_LADDER_DROP_LIGHT = 0.05, RAX_SNOW_LADDER_HEAVY = 0.25;
 function raxCreateSnowLadder(opts) {
   var budgetMs = opts && Number.isFinite(opts.budgetMs) && opts.budgetMs > 0 ? opts.budgetMs : 1000 / 60;
   var policy = opts && opts.policy === "balanced" ? "balanced" : "adaptive";
@@ -33,9 +38,11 @@ function raxCreateSnowLadder(opts) {
       var ratio = dropped / frames;
       p95 = costP95();
       lastBlock.frames = frames; lastBlock.droppedRatio = ratio; lastBlock.costP95 = p95;
-      /* 超预算：本块 >5% 的帧错过一次垂直同步（间隔 >1.5×刷新周期），或耗时 p95 超过刷新周期；
+      /* 超预算：本块严重掉帧（>20% 的帧错过一次垂直同步，间隔 >1.5×刷新周期），或耗时 p95 超过刷新周期，
+       * 或轻度掉帧（>5%）且场景自身耗时 p95 超过刷新周期的 25%（场景占得了一帧的四分之一，才有可能是它拖的）。
+       * 场景很轻时的轻度掉帧不算：那是宿主自己的事，降档救不了。
        * 低于预算 75%：几乎没有丢帧且耗时 p95 < 0.75×刷新周期。 */
-      lastBlock.over = ratio > 0.05 || p95 > budgetMs;
+      lastBlock.over = ratio > RAX_SNOW_LADDER_DROP || p95 > budgetMs || (ratio > RAX_SNOW_LADDER_DROP_LIGHT && p95 > budgetMs * RAX_SNOW_LADDER_HEAVY);
       lastBlock.under = ratio <= 0.01 && p95 < budgetMs * 0.75;
     } else {
       /* 空块（整秒没有一个有效帧：后台恢复、冻结态稀疏补帧、上下文丢失暂停）＝没有证据：不升不降，
