@@ -215,6 +215,49 @@ test("S3/R02 网格：静态雪面零上传；只改高度不重传索引；分�
   assert.equal(parent.children.length, 0, "destroy 后不残留节点");
 });
 
+test("S4b 材质档在着色器可用时也画得出雪堆：降档后网格藏起、同一层的 Graphics 接着画，回到 GLSL 网格时清空藏起（回归：以前 Graphics 只在着色器缺失时才建，降到材质档雪堆整片消失）", () => {
+  const api = load(["39-snow-display", "41-scene-pile-mesh"], ["raxCreateSnowPileMesh"]);
+  const { Pixi } = recordingPixi();
+  const counted = { fill: 0, clear: 0 };
+  const Base = Pixi.Graphics;
+  Pixi.Graphics = class extends Base { clear() { counted.clear++; return super.clear(); } fill() { counted.fill++; return super.fill(); } };
+  const parent = new Pixi.Container();
+  const mesh = api.raxCreateSnowPileMesh(Pixi, parent, "dark", null);
+  assert.equal(mesh.stats().mode, "mesh-glsl");
+  assert.equal(parent.children.length, 0, "着色器可用：平时不建 Graphics");
+  const A = pileWith(300, even), B = pileWith(300, even);
+  mesh.update([A, B], "dark", 2, 24, null);
+  assert.deepEqual(parent.children.map((c) => c.visible), [true, true], "GLSL 网格在画");
+  assert.equal(mesh.setSimple(true), true, "降到材质档");
+  assert.equal(mesh.stats().mode, "graphics-simple");
+  assert.equal(parent.children.length, 3, "进材质档才建 Graphics");
+  assert.deepEqual(parent.children.map((c) => c.visible), [false, false, true], "网格藏起，Graphics 接着画");
+  assert.ok(parent.children[2] instanceof Pixi.Graphics, "Graphics 挂在雪堆这一层");
+  mesh.update([A, B], "dark", 2, 24, null);
+  assert.deepEqual([counted.fill, mesh.stats().vertices > 0, mesh.stats().triangles > 0], [6, true, true], "两个面的雪堆都画进了 Graphics（每段三层），统计跟着记");
+  assert.equal(mesh.setSimple(false), true, "离开材质档");
+  assert.equal(mesh.stats().mode, "mesh-glsl");
+  assert.deepEqual([parent.children.map((c) => c.visible).join(), counted.clear], ["true,true,false", 2], "网格重新可见，Graphics 清空藏起");
+  assert.deepEqual([mesh.stats().vertices, mesh.stats().triangles], [0, 0], "Graphics 那份统计清零");
+  mesh.update([pileWith(300, thick), B], "dark", 2, 24, [true, false]);
+  assert.equal(counted.fill, 6, "GLSL 网格路径不再往 Graphics 里画");
+  mesh.setSimple(true); mesh.update([pileWith(300, thick), B], "dark", 2, 24, null);
+  assert.deepEqual([parent.children[2].visible, counted.fill], [true, 12], "再次进材质档：复用同一个 Graphics");
+  mesh.destroy();
+  assert.equal(parent.children.length, 0, "destroy 后不残留节点（含 Graphics）");
+  /* 没有着色器（预编译失败）：Graphics 是唯一的画法，档位怎么切都不藏 */
+  const NoMeshPixi = { Container: Pixi.Container, Graphics: Pixi.Graphics };
+  const parent2 = new NoMeshPixi.Container();
+  const fallback = api.raxCreateSnowPileMesh(NoMeshPixi, parent2, "dark", null);
+  assert.equal(fallback.stats().mode, "graphics-fallback");
+  fallback.setSimple(true); fallback.update([A], "dark", 2, 24, null);
+  assert.deepEqual([parent2.children.length, parent2.children[0].visible, counted.fill], [1, true, 15], "材质档的开关不影响回退路径");
+  fallback.setSimple(false); fallback.update([A], "dark", 2, 24, null);
+  assert.deepEqual([parent2.children[0].visible, counted.fill], [true, 18], "离开材质档也照画");
+  fallback.destroy();
+  assert.equal(parent2.children.length, 0);
+});
+
 /* 假 GL：可编程的编译结果，记录一切调用（验证预编译不碰管线状态）。 */
 function fakeGl(opts) {
   const calls = [];
@@ -626,6 +669,60 @@ test("S7/I01 输入守卫：宿主控件（输入法编辑器、附件、发送�
   input.dispose();
 });
 
+/* 雪景 1.2.5（用户要求清点「哪些不能拖拽或者放置到输入框外」）：礼物可拖——按住即抓起、拖着走、松手放下；按住没动就松手＝打开。
+ * 抓取顺序：球 → 礼物 → 伙伴 → 树 → 雪人 → 点树；拖礼物期间别的按下不受理；取消、失焦、页面隐藏、卸载都把礼物从手里放下。 */
+test("S7/I02 礼物拖动的输入链路：抓取顺序球→礼物→伙伴→树→雪人；按住没动就松手＝打开；别的指针不受理；取消／失焦／隐藏／卸载都放下", () => {
+  const api = load(["10-snow-physics", "14-snow-input", "43-decor-layout"], ["zuSnowIsHostControl", "zuSnowCreateInput"]);
+  const calls = [], docEvents = new Map(), winEvents = new Map();
+  const doc = { visibilityState: "visible", addEventListener(n, f) { docEvents.set(n, f); }, removeEventListener(n) { docEvents.delete(n); }, createElement() { throw new Error("no handles expected"); } };
+  const win = { addEventListener(n, f) { winEvents.set(n, f); }, removeEventListener(n) { winEvents.delete(n); } };
+  const spy = (name, result) => (...args) => { calls.push([name, ...args]); return result; };
+  function mount(simulation) {
+    const input = api.zuSnowCreateInput({ document: doc, window: win, root: { appendChild() { } }, simulation, snowballs: false, snowmen: true,
+      surfaces: [{ kind: "ledge", rect: { x: 0, y: 0, width: 40, height: 40 } }], isCurrent: () => true, subscribeInvalidation: () => () => { } });
+    assert.equal(input.mount(), true); return input;
+  }
+  const ev = (pointerId, x, y, timeStamp) => ({ pointerId, button: 0, clientX: x, clientY: y, timeStamp, cancelable: true, prevented: false, preventDefault() { this.prevented = true; } });
+  const names = () => calls.map((c) => c[0]);
+  let input = mount({ grabBallAt: spy("grabBallAt", null), grabGiftAt: spy("grabGiftAt", null), grabBuddy: spy("grabBuddy", null), grabTreeAt: spy("grabTreeAt", null), grabSnowmanAt: spy("grabSnowmanAt", null), tapTree: spy("tapTree", null) });
+  docEvents.get("pointerdown")(ev(1, 100, 90, 10));
+  assert.deepEqual(names(), ["grabBallAt", "grabGiftAt", "grabBuddy", "grabTreeAt", "grabSnowmanAt", "tapTree"], "空白处按序询问：球 → 礼物 → 伙伴 → 树 → 雪人 → 点树");
+  input.dispose(); calls.length = 0;
+  const gift = () => ({ grabBallAt: spy("grabBallAt", null), grabGiftAt: spy("grabGiftAt", 7), dragGift: spy("dragGift", true), releaseGift: spy("releaseGift", true), openGiftAt: spy("openGiftAt", true), grabBuddy: spy("grabBuddy", null) });
+  input = mount(gift());
+  const down = ev(1, 100, 90, 10); docEvents.get("pointerdown")(down);
+  assert.deepEqual(names(), ["grabBallAt", "grabGiftAt"], "按在礼物上：抓到礼物就不再问伙伴"); assert.equal(down.prevented, true);
+  docEvents.get("pointerdown")(ev(2, 100, 90, 12));
+  assert.equal(names().length, 2, "手里有礼物时别的按下不受理");
+  docEvents.get("pointermove")(ev(2, 160, 40, 20));
+  assert.equal(names().length, 2, "别的指针动不了它");
+  docEvents.get("pointermove")(ev(1, 160, 40, 20));
+  assert.deepEqual(calls.at(-1), ["dragGift", 7, 160, 40], "礼物跟指针走");
+  docEvents.get("pointerup")(ev(2, 160, 40, 30));
+  assert.equal(names().includes("releaseGift"), false, "别的指针松手不放");
+  docEvents.get("pointerup")(ev(1, 160, 40, 400));
+  assert.deepEqual(names().slice(2), ["dragGift", "releaseGift"], "拖过再松手＝放下，不打开");
+  calls.length = 0;
+  docEvents.get("pointerdown")(ev(1, 100, 90, 1000)); docEvents.get("pointerup")(ev(1, 100, 90, 1020));
+  assert.deepEqual(calls, [["grabBallAt", 100, 90], ["grabGiftAt", 100, 90], ["openGiftAt", 100, 90]], "按住没动就松手＝打开（不放下）");
+  for (const finish of ["pointercancel", "blur", "hidden", "dispose"]) {
+    calls.length = 0;
+    doc.visibilityState = "visible";
+    if (finish === "dispose") { input.dispose(); input = mount(gift()); }
+    docEvents.get("pointerdown")(ev(1, 100, 90, 10)); docEvents.get("pointermove")(ev(1, 150, 60, 20));
+    if (finish === "pointercancel") docEvents.get("pointercancel")(ev(1, 150, 60, 22));
+    else if (finish === "blur") winEvents.get("blur")();
+    else if (finish === "hidden") { doc.visibilityState = "hidden"; docEvents.get("visibilitychange")(); }
+    else input.dispose();
+    assert.deepEqual(names(), ["grabBallAt", "grabGiftAt", "dragGift", "releaseGift"], finish + "：当场就把礼物从手里放下：" + JSON.stringify(calls));
+    if (finish === "dispose") assert.equal(docEvents.size + winEvents.size, 0, "卸载后文档级与窗口级监听清空");
+    else {
+      docEvents.get("pointermove")(ev(1, 170, 60, 30)); docEvents.get("pointerup")(ev(1, 170, 60, 40));
+      assert.deepEqual(names(), ["grabBallAt", "grabGiftAt", "dragGift", "releaseGift"], finish + "：之后的事件不再理它");
+    }
+  }
+});
+
 /* ---- S6 自适应质量阶梯 ---- */
 /* 喂一个 1 秒块：`interval` 毫秒一帧、每帧场景耗时 `cost` 毫秒。第一帧负责结算上一块并开启本块
  * （真实时钟里块边界落在一帧上），所以多喂一帧，返回时本块刚好满 1 秒并已结算。 */
@@ -709,6 +806,100 @@ test("S6/DESIGN§4 质量阶梯：连续 3 秒超预算按飞屑→近雪→材�
   assert.equal(dead.level, 0, "p95≈12.3ms（预算的 74%）连续 15 秒 → 回到满档（实测 p95 " + dead.block().costP95 + "）");
 });
 
+/* S6b 降档门槛分原因（2026-12-20 放宽）：一个块里混着长帧（错过一次垂直同步）与正常帧。60Hz 预算下长帧 33.3ms、
+ * 正常帧 16.7ms，2×长帧数＋正常帧数＝60。每次调用喂满一秒，最后一步钉在整 1000ms 上（浮点累加差一点块就不闭合）。
+ * 块边界落在帧上，换形态的那一块混了前后两种帧，所以每个场景先用干净帧喂三秒、再喂一秒目标形态，之后每一块都正好是目标形态。 */
+function feedMixed(ladder, long, short, cost, now, longMs, shortMs) {
+  const start = now.value, L = longMs || 1000 / 30, S = shortMs || 1000 / 60;
+  let prev = start, offset = 0;
+  const emit = (at) => { now.value = at; ladder.observe(now.value, at - prev, cost); prev = at; };
+  for (let i = 0; i < long; i++) { offset += L; emit(start + offset); }
+  for (let i = 0; i < short - 1; i++) { offset += S; emit(start + offset); }
+  assert.ok(Math.abs(offset + S - 1000) < 1e-6, "喂法：长帧数×长帧＋正常帧数×正常帧＝一秒");
+  emit(start + 1000);
+}
+function steadyMixed(ladder, long, short, cost, now, longMs, shortMs) {
+  for (let k = 0; k < 3; k++) feedMixed(ladder, 0, Math.round(1000 / (shortMs || 1000 / 60)), cost, now, longMs, shortMs);
+  feedMixed(ladder, long, short, cost, now, longMs, shortMs);
+  assert.deepEqual([ladder.block().overBlocks, ladder.block().underBlocks, ladder.level], [0, 0, 0], "起始：干净三秒＋过渡一秒之后没有任何连续计数");
+  feedMixed(ladder, long, short, cost, now, longMs, shortMs);
+  assert.deepEqual([ladder.block().frames, Math.abs(ladder.block().droppedRatio - long / (long + short)) < 1e-9], [long + short, true],
+    "喂法自检：一块正好 " + (long + short) + " 帧、长帧占比 " + (100 * long / (long + short)).toFixed(1) + "%");
+}
+
+test("S6b 降档门槛分原因：场景很轻时轻度掉帧（<20%）不降档；轻度掉帧而场景自身重（p95 超预算 25%）照旧降；严重掉帧不问原因照旧降", () => {
+  /* 三个门槛（严重掉帧 20%、轻度掉帧 5%、场景占预算 25%）只按行为钉，不断言常量本身：下面的用例把它们各夹到 1% 以内 */
+  const api = load(["44-snow-ladder"], ["raxCreateSnowLadder"]);
+  const now = { value: 0 }, B = 1000 / 60;
+  /* 流式输出的形态（真机实测 54–56fps、场景 0.2–0.4ms）：每秒 5 个长帧、55 帧里掉 9.1%，场景 0.4ms——连续 30 秒不降档。
+   * 旧规则（>5% 就降）在这里 9 秒降到最低档。 */
+  const cheap = api.raxCreateSnowLadder({ budgetMs: B });
+  steadyMixed(cheap, 5, 50, 0.4, now);
+  assert.ok(cheap.block().overBlocks === 0, "9% 掉帧＋场景 0.4ms：这一块不算超预算");
+  for (let s = 0; s < 30; s++) feedMixed(cheap, 5, 50, 0.4, now);
+  assert.deepEqual([cheap.level, cheap.changes, cheap.reason], [0, 0, "policy_adaptive"], "场景很轻：轻度掉帧连续 30 秒也不降档");
+  /* 同样的轻度掉帧，场景自己占了预算的三分之一（6ms）：照旧 3 秒降一档——弱机保护不变 */
+  const heavy = api.raxCreateSnowLadder({ budgetMs: B });
+  steadyMixed(heavy, 5, 50, 6, now);
+  assert.ok(heavy.block().overBlocks === 1, "9% 掉帧＋场景 6ms：算超预算");
+  for (let s = 0; s < 2; s++) feedMixed(heavy, 5, 50, 6, now);
+  assert.deepEqual([heavy.level, heavy.reason], [1, "budget_over_3s"], "轻度掉帧而场景自身重：连续 3 秒降一档");
+  /* 严重掉帧（每秒四分之一的帧）不问原因：场景再轻也降 */
+  const severe = api.raxCreateSnowLadder({ budgetMs: B });
+  steadyMixed(severe, 12, 36, 0.4, now);
+  for (let s = 0; s < 2; s++) feedMixed(severe, 12, 36, 0.4, now);
+  assert.deepEqual([severe.level, severe.reason], [1, "budget_over_3s"], "25% 掉帧＋场景 0.4ms：连续 3 秒降一档");
+  /* 降下来之后回到 9% 掉帧＋轻场景：既不算超预算、也不算恢复（恢复要几乎没有丢帧），停在当前档位，不来回跳 */
+  for (let s = 0; s < 30; s++) feedMixed(severe, 5, 50, 0.4, now);
+  assert.deepEqual([severe.level, severe.block().overBlocks, severe.block().underBlocks], [1, 0, 0], "轻度掉帧下既不降也不升");
+  /* 边界：正好 20%（不是「超过」）＋轻场景不算；22.4% 就算 */
+  const edge = api.raxCreateSnowLadder({ budgetMs: B });
+  steadyMixed(edge, 10, 40, 0.4, now);
+  assert.ok(edge.block().overBlocks === 0, "正好 20%：不算超预算");
+  for (let s = 0; s < 6; s++) feedMixed(edge, 10, 40, 0.4, now);
+  assert.ok(edge.level === 0, "正好 20%＋轻场景：连续 6 秒不降档");
+  const justOver = api.raxCreateSnowLadder({ budgetMs: B });
+  steadyMixed(justOver, 11, 38, 0.4, now);
+  for (let s = 0; s < 2; s++) feedMixed(justOver, 11, 38, 0.4, now);
+  assert.ok(justOver.level === 1, "22.4%＋轻场景：连续 3 秒降一档");
+  /* 边界：场景轻重的分界＝预算的 25%（4.17ms）。耗时 p95 取 0.5ms 直方图的格中点：3.9ms 读作 3.75ms（不算重），4.1ms 读作 4.25ms（算重）。
+   * 掉帧 5.3%（刚过轻度掉帧的起点 5%）。 */
+  const lightScene = api.raxCreateSnowLadder({ budgetMs: B });
+  steadyMixed(lightScene, 3, 54, 3.9, now);
+  assert.ok(lightScene.block().overBlocks === 0, "5.3% 掉帧＋场景 3.9ms（不到预算的 25%）：不算超预算");
+  for (let s = 0; s < 6; s++) feedMixed(lightScene, 3, 54, 3.9, now);
+  assert.ok(lightScene.level === 0, "轻度掉帧＋场景不到预算的 25%：不降档");
+  const heavyScene = api.raxCreateSnowLadder({ budgetMs: B });
+  steadyMixed(heavyScene, 3, 54, 4.1, now);
+  for (let s = 0; s < 2; s++) feedMixed(heavyScene, 3, 54, 4.1, now);
+  assert.ok(heavyScene.level === 1, "轻度掉帧＋场景过了预算的 25%：连续 3 秒降一档");
+  /* 轻度掉帧的起点没变：掉帧不到 5% 时场景再重也不算 */
+  const barely = api.raxCreateSnowLadder({ budgetMs: B });
+  steadyMixed(barely, 2, 56, 6, now);
+  for (let s = 0; s < 6; s++) feedMixed(barely, 2, 56, 6, now);
+  assert.ok(barely.level === 0, "3.4% 掉帧＋场景 6ms：不降档（起点仍是 5%）");
+  /* 分界都按预算算，不是固定毫秒、也不是固定帧数。`run` 从干净状态起喂 `seconds` 秒目标形态，返回阶梯。
+   * 长帧＝两个时隙（错过一次垂直同步），所以「长帧数×2＋正常帧数＝每秒时隙数」。 */
+  const run = (budgetMs, slots, long, cost, seconds) => {
+    const shortMs = 1000 / slots, l = api.raxCreateSnowLadder({ budgetMs });
+    steadyMixed(l, long, slots - 2 * long, cost, now, shortMs * 2, shortMs);
+    for (let s = 0; s < seconds; s++) feedMixed(l, long, slots - 2 * long, cost, now, shortMs * 2, shortMs);
+    return l;
+  };
+  /* 预算 33.3ms（30Hz，每秒 30 个时隙）：场景轻重的分界＝8.33ms。场景 8.1ms（读作 8.25ms，预算的 24.75%）不算重；
+   * 场景 8.6ms（读作 8.75ms）算重——同样的 8.25ms 放到 60Hz 预算下早就过线。两个都是 7.1% 掉帧。 */
+  assert.ok(run(1000 / 30, 30, 2, 8.1, 6).level === 0, "30Hz 预算：7% 掉帧＋场景 8.1ms（不到预算的 25%）→ 不降档");
+  assert.ok(run(1000 / 30, 30, 2, 8.6, 2).level === 1, "30Hz 预算：7% 掉帧＋场景 8.6ms（过了预算的 25%）→ 3 秒降一档");
+  /* 50Hz（每秒 50 个时隙）：9 个长帧（掉 21.95%）＋轻场景 → 超过 20%，降档；2 个长帧（掉 4.17%）＋重场景 → 不到 5%，不降 */
+  assert.ok(run(1000 / 50, 50, 9, 0.4, 2).level === 1, "50Hz 预算：21.95% 掉帧＋轻场景 → 3 秒降一档");
+  assert.ok(run(1000 / 50, 50, 2, 6, 6).level === 0, "50Hz 预算：4.17% 掉帧＋重场景 → 不到 5%，不降档");
+  /* 三个分界的「正好」都不是「超过」；再各钉一格把它们夹到 1% 以内 */
+  assert.ok(run(1000 / 21, 21, 1, (1000 / 21) * 0.3, 6).level === 0, "掉帧正好 5%＋重场景：不算超预算");
+  assert.ok(run(1000 / 83, 83, 4, (1000 / 83) * 0.3, 2).level === 1, "掉帧 5.06%＋重场景：3 秒降一档");
+  assert.ok(run(17, 60, 3, 4.1, 6).level === 0, "场景耗时 p95 正好等于预算的 25%（4.25ms）＋轻度掉帧：不算超预算");
+  assert.ok(run(1000 / 41, 41, 7, 0.4, 2).level === 1, "掉帧 20.6%＋轻场景：3 秒降一档");
+});
+
 test("S6/DESIGN§5 质量策略映射：balanced 固定在「飞屑关」且不自动升降；reset 回到策略起点；预算恒为 60Hz 目标，不按观测帧间隔缩短", () => {
   const api = load(["44-snow-ladder"], ["raxCreateSnowLadder"]);
   const now = { value: 0 };
@@ -751,6 +942,8 @@ test("S6 场景接入：阶梯按帧驱动模拟档位与雪面材质，外观�
   const names = ["10-snow-physics", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "44-snow-ladder", "45-snow-flake-batch"];
   const api = load(names, ["raxCreateSnowTaleScene"], { window: { devicePixelRatio: 2 } });
   const { Pixi, doc } = miniPixi();
+  const origFill = Pixi.Graphics.prototype.fill;
+  Pixi.Graphics.prototype.fill = function (...a) { this.fills = (this.fills || 0) + 1; return origFill.apply(this, a); };
   const rect = { x: 0, y: 100, width: 400, height: 40 };
   const host = { appearance: "dark", surfaces: [{ rect }], viewport: { width: 400, height: 200 }, hardZones: [], readingZones: [] };
   const snapshot = { piles: [pileWith(400, even)], flakes: [], balls: [], snowmen: [], trees: [], buddies: [], gifts: [], flyingGifts: [], prizes: [], cannons: [], parachutes: [] };
@@ -766,6 +959,8 @@ test("S6 场景接入：阶梯按帧驱动模拟档位与雪面材质，外观�
   function run(frames, interval) { clock.step = (interval - 7) / 3; for (let i = 0; i < frames; i++) { clock.value += 7; scene.render(); } }
   run(1, 35);
   assert.deepEqual(tiers, [0], "挂载即把起始档位交给模拟");
+  /* 雪堆那一层里的 Graphics（同一层还挂着雪堆的 Mesh）：材质档靠它画 */
+  const findPileGfx = () => { let hit = null; (function walk(n) { if (hit) return; if (n instanceof Pixi.Graphics && n.parent && n.parent.children.some((c) => c instanceof Pixi.Mesh)) hit = n; for (const c of n.children) walk(c); })(stage); return hit; };
   assert.equal(scene.getStats().debug, null, "默认不外露帧时明细");
   scene.setDebug(true);
   const dbg = scene.getStats().debug;
@@ -775,11 +970,17 @@ test("S6 场景接入：阶梯按帧驱动模拟档位与雪面材质，外观�
   assert.deepEqual(tiers, [0, 1, 2, 3], "每 3 秒降一档：" + JSON.stringify(tiers));
   assert.equal(scene.getStats().qualityReason, "budget_over_3s");
   assert.equal(scene.getStats().pileMode, "graphics-simple", "材质档：雪面改走 Graphics");
+  run(1, 35);
+  const gfx3 = findPileGfx();
+  assert.ok(gfx3 && gfx3.visible && gfx3.fills >= 3, "材质档雪堆画得出来（回归：以前降到这一档时 Graphics 根本不存在，网格又被藏起，雪堆整片消失）");
+  assert.ok(gfx3.parent.children.filter((c) => c instanceof Pixi.Mesh).every((c) => !c.visible), "GLSL 网格在材质档藏着");
   /* 恢复：稳定 16.5ms、耗时 3.2ms 持续 45 秒 → 每 15 秒回升一档 */
   const t0 = tiers.length;
   for (let i = 0; i < 3000 && tiers.length < t0 + 3; i++) run(1, 16.5);
   assert.deepEqual(tiers.slice(t0), [2, 1, 0], "每 15 秒回升一档：" + JSON.stringify(tiers.slice(t0)));
   assert.equal(scene.getStats().pileMode, "mesh-glsl", "回到 GLSL 网格");
+  assert.equal(findPileGfx().visible, false, "回到 GLSL 网格后 Graphics 藏起，网格重新可见");
+  assert.ok(findPileGfx().parent.children.filter((c) => c instanceof Pixi.Mesh).every((c) => c.visible));
   /* 外观切换（主题深浅切换）→ 阶梯统计重置 */
   for (let i = 0; i < 400 && tiers.length < t0 + 5; i++) run(1, 35);
   assert.equal(scene.getStats().qualityTier, 2, "再次过载降到第 2 档");

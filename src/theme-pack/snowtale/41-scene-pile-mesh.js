@@ -238,10 +238,16 @@ function raxCreateSnowPileMesh(Pixi, parent, appearance, gl) {
       stats.validation = "shader-from: " + String(e && e.message || e).slice(0, 240);
     }
   }
-  if (!shader && Pixi && typeof Pixi.Graphics === "function") {
+  /* Graphics 这一份两条路共用：着色器预编译失败时的回退，和质量阶梯的材质档（setSimple）。
+   * 以前只在着色器缺失时才建——着色器可用时降到材质档，网格被藏起来、Graphics 又不存在，雪堆整片消失
+   * （物理层照常积雪，只是不画；2026-12-20 真机在材质档实测）。所以平时不建，第一次进材质档时再建。 */
+  function ensureGraphics() {
+    if (gfx || !Pixi || typeof Pixi.Graphics !== "function") return gfx;
     gfx = new Pixi.Graphics();
     parent.addChild(gfx);
+    return gfx;
   }
+  if (!shader) ensureGraphics();
   function createNode(index) {
     var node = { posCap: 256, idxCap: 1536, topoKey: null };
     node.posArr = new Float32Array(node.posCap * 2);
@@ -436,6 +442,12 @@ function raxCreateSnowPileMesh(Pixi, parent, appearance, gl) {
       simple = next;
       stats.mode = shader ? (simple ? "graphics-simple" : "mesh-glsl") : "graphics-fallback";
       for (var i = 0; i < nodes.length; i++) if (nodes[i]) nodes[i].mesh.visible = !simple && (nodes[i].liveVerts || 0) > 0;
+      /* 着色器可用时，材质档靠 Graphics 接着画（调用方随后强制全量重画一次）；离开材质档把 Graphics 清空藏起，留着复用。
+       * 没有着色器时 Graphics 就是唯一的画法，不随档位藏。 */
+      if (shader) {
+        if (simple) { if (ensureGraphics()) gfx.visible = true; }
+        else if (gfx) { gfx.clear(); gfx.visible = false; stats.vertices = 0; stats.triangles = 0; }
+      }
       return true;
     },
     get simple() { return simple; },
