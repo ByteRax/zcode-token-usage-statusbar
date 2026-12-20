@@ -351,7 +351,13 @@ function createModelPuller(opts) {
    * POST access_tokens 换 token。location 缺失/解密失败/形状不符/换发失败一律 null
    * （enhanceText 回 plan_auth）；外部 signal 贯穿，超时 15s 自理。memo 键=OAuth 摘要
    * + location 键名——凭据或定位变化即失效。OAuth token 只发 bigmodel.cn 本域
-   * （origin 已在 parseProjectLocationKeyName 校验）。 */
+   * （origin 已在 parseProjectLocationKeyName 校验）。
+   * 每个失败环节落一行诊断（glrFail，issue #998）：此前所有分支静默回 null，宿主把 location
+   * 键名从 v1 换代到 v2 后线上只能逐点探针定位。与团队 PAT 链 teamPatFail 同款。 */
+  function glrFail(fail, detail, status) {   // 只含环节码、跳过原因标签与 HTTP 状态——不含令牌、信封、三元组与键名
+    log("glr exchange failed: " + fail + (detail ? " " + detail : "") + (status ? " " + status : ""));
+    return null;
+  }
   async function planGLrTokenOf(providerId, externalSignal) {
     return externalSignal ? planGLrTokenOfSolo(providerId, externalSignal)
       : sharedInflight(glrInflight, "glr|" + providerId, () => planGLrTokenOfSolo(providerId, null));
@@ -361,34 +367,49 @@ function createModelPuller(opts) {
     /* teamPat 源在此恒 null（issue #442）：location 只承载个人项目三元组，团队源走
      * planTeamPatOf 三步换发——这里收紧防止任何调用方（如双路由降级腿）对团队源
      * 拿个人 location 换发，重引「团队会话打个人池」的凭据归属错位。 */
-    if (!src || src.fam !== "bigmodel" || src.teamPat || !credentialsPath || !decryptValue) return null;
+    if (!src || src.fam !== "bigmodel" || src.teamPat) return null;   // 不适用本链的源：静默
+    if (!credentialsPath || !decryptValue) return glrFail("config");
     const oauth = planTokenOf(providerId);
-    if (!oauth) return null;
+    if (!oauth) return glrFail("token");
+    /* 凭据文件读不出/不是对象=取不到 OAuth（planTokenOf 同源、已先判空，这里只兜两次读之间的竞窗） */
     let raw = null;
-    try { raw = JSON.parse(fs.readFileSync(credentialsPath, "utf8")); } catch (e) { return null; }
-    if (!raw || typeof raw !== "object") return null;
-    const locKey = Object.keys(raw).find((k) => {
+    try { raw = JSON.parse(fs.readFileSync(credentialsPath, "utf8")); } catch (e) { return glrFail("token"); }
+    if (!raw || typeof raw !== "object") return glrFail("token");
+    /* 扫描全部键：首个合规的个人 location 键被消费；被跳过的 location 键只记原因标签
+     * （未登记版本 / 后缀不合规 / family·team·usageScene 不匹配），供诊断行点名 */
+    const skipTags = Object.create(null);
+    let locKey = null;
+    for (const k of Object.keys(raw)) {
       const p = parseProjectLocationKeyName(k);
-      return !!p && p.family === "bigmodel" && p.team === null && p.usageScene === 1;
-    });
-    if (!locKey) return null;
+      if (!p) {
+        if (k.indexOf("project-key-location:") === 0) skipTags[projectLocationKeySkipTag(k)] = 1;
+        continue;
+      }
+      if (p.family !== "bigmodel") skipTags["filter:family"] = 1;
+      else if (p.team !== null) skipTags["filter:team"] = 1;
+      else if (p.usageScene !== 1) skipTags["filter:scene"] = 1;
+      else { locKey = k; break; }
+    }
+    if (!locKey) {
+      const tags = Object.keys(skipTags).sort();
+      return glrFail("location", "(" + (tags.length ? "skipped=" + tags.join(",") : "none") + ")");
+    }
     /* 指纹含信封串：宿主同键名重发 location（换 apiKeyId）时旧 memo 立即失效
      * （review A-1：仅键名不足以覆盖「同键换值」） */
     const fp = createHash("sha256").update(oauth + "|" + locKey + "|" + String(raw[locKey] || "")).digest("hex");
     if (glrMemo.fp === fp && Date.now() - glrMemo.at < GLR_MEMO_TTL_MS) return glrMemo.token || null;
+    const env = typeof raw[locKey] === "string" ? raw[locKey] : "";
+    if (!env) return glrFail("location_envelope");
+    let val = null;
+    try { val = decryptValue(env); } catch (e) { return glrFail("location_decrypt"); }
+    if (typeof val !== "string" || val.indexOf("enc:") === 0) return glrFail("location_decrypt");
     let loc = null;
-    try {
-      const env = typeof raw[locKey] === "string" ? raw[locKey] : "";
-      if (!env) return null;
-      let val = decryptValue(env);
-      if (typeof val !== "string" || val.indexOf("enc:") === 0) return null;
-      loc = JSON.parse(val);
-    } catch (e) { return null; }
-    if (!loc || typeof loc !== "object") return null;
+    try { loc = JSON.parse(val); } catch (e) { return glrFail("location_shape"); }
+    if (!loc || typeof loc !== "object") return glrFail("location_shape");
     const organizationId = typeof loc.organizationId === "string" ? loc.organizationId.trim() : "";
     const projectId = typeof loc.projectId === "string" ? loc.projectId.trim() : "";
     const apiKeyId = typeof loc.apiKeyId === "string" ? loc.apiKeyId.trim() : "";
-    if (!organizationId || !projectId || !apiKeyId) return null;
+    if (!organizationId || !projectId || !apiKeyId) return glrFail("location_fields");
     const origin = parseProjectLocationKeyName(locKey).origin;
     const body = { clientType: "zcode" };
     if (hostVersion) body.clientVersion = hostVersion;
@@ -403,16 +424,18 @@ function createModelPuller(opts) {
         headers: { "Authorization": "Bearer " + oauth, "Content-Type": "application/json", "User-Agent": "ZCode" },
         body: JSON.stringify(body), signal: ctl.signal, redirect: "error",
       });
-      if (!res || !res.ok) { dropBody(res); return null; }   // 404=location 失效、401/403=token 失效、5xx——一律 fail-closed；非 ok 体显式取消（undici 连接卫生，review A-3）
+      if (!res || !res.ok) { dropBody(res); return glrFail("http", "", res ? res.status : 0); }   // 404=location 失效、401/403=token 失效、5xx——一律 fail-closed；非 ok 体显式取消（undici 连接卫生，review A-3）
       let text = "";
-      try { text = await readEnhanceBody(res); } catch (e) { return null; }
-      if (text.length > 65536) return null;
+      try { text = await readEnhanceBody(res); } catch (e) { return glrFail("body"); }
+      if (text.length > 65536) return glrFail("body");
       const parsed = parseGlrExchangePayload(text);
-      if (!parsed) return null;
+      if (!parsed) return glrFail("shape");
       glrMemo.fp = fp; glrMemo.token = parsed.token; glrMemo.at = Date.now();
       return parsed.token;
     } catch (e) {
-      return null;
+      /* 用户取消不是失败（不落日志，enhanceText 按外部 signal 回 cancelled）；其余=超时/网络异常 */
+      if (externalSignal && externalSignal.aborted) return null;
+      return glrFail("network");
     } finally {
       clearTimeout(timer);
       if (externalSignal && typeof externalSignal.removeEventListener === "function") externalSignal.removeEventListener("abort", onAbort);
