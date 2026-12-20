@@ -1327,6 +1327,19 @@ test("GLr: HTTP 401 on the exchange is a token rejection too — body dropped, r
   assert.equal(rh.status, 403);
 });
 
+test("GLr: the zcode session route reports the exchange failure stage too (issue #998)", async () => {
+  // zcode.z.ai 路由 + 会话凭据缺失 + 无 v2 条目 key → 改走 GLr 换发；两次换发都被判死 →
+  // 这条分支的 plan_auth 同样带 reason/status（变异审查第 2 轮 N8：该调用点漏传盒子无人报警）
+  const f = glrFixture({ locVersion: "v2", noSessionJwt: true, linkedTag: "9", rejectAuth: ["Bearer glr-oauth-1", "Bearer glr-oauth-9"] });
+  const r = await f.mp.enhanceText("account:bigmodel-start-plan", "GLM-5.3-Flash", "写个脚本");
+  assert.equal(r.ok, false);
+  assert.equal(r.kind, "plan_auth");
+  assert.equal(r.reason, "token_rejected");
+  assert.equal(r.status, 401);
+  assert.equal(f.calls.filter((c) => c.url === GLR_EXCHANGE_URL).length, 2, "legacy then new-style on the zcode route as well");
+  assert.equal(f.calls.filter((c) => c.url.indexOf("/v1/messages") > 0).length, 0, "no messages traffic");
+});
+
 test("GLr: a cancel landing between the two exchanges sends no retry (issue #998)", async () => {
   let release = () => {};
   const gate = new Promise((resolve) => { release = resolve; });
