@@ -806,6 +806,100 @@ test("S6/DESIGN§4 质量阶梯：连续 3 秒超预算按飞屑→近雪→材�
   assert.equal(dead.level, 0, "p95≈12.3ms（预算的 74%）连续 15 秒 → 回到满档（实测 p95 " + dead.block().costP95 + "）");
 });
 
+/* S6b 降档门槛分原因（2026-12-20 放宽）：一个块里混着长帧（错过一次垂直同步）与正常帧。60Hz 预算下长帧 33.3ms、
+ * 正常帧 16.7ms，2×长帧数＋正常帧数＝60。每次调用喂满一秒，最后一步钉在整 1000ms 上（浮点累加差一点块就不闭合）。
+ * 块边界落在帧上，换形态的那一块混了前后两种帧，所以每个场景先用干净帧喂三秒、再喂一秒目标形态，之后每一块都正好是目标形态。 */
+function feedMixed(ladder, long, short, cost, now, longMs, shortMs) {
+  const start = now.value, L = longMs || 1000 / 30, S = shortMs || 1000 / 60;
+  let prev = start, offset = 0;
+  const emit = (at) => { now.value = at; ladder.observe(now.value, at - prev, cost); prev = at; };
+  for (let i = 0; i < long; i++) { offset += L; emit(start + offset); }
+  for (let i = 0; i < short - 1; i++) { offset += S; emit(start + offset); }
+  assert.ok(Math.abs(offset + S - 1000) < 1e-6, "喂法：长帧数×长帧＋正常帧数×正常帧＝一秒");
+  emit(start + 1000);
+}
+function steadyMixed(ladder, long, short, cost, now, longMs, shortMs) {
+  for (let k = 0; k < 3; k++) feedMixed(ladder, 0, Math.round(1000 / (shortMs || 1000 / 60)), cost, now, longMs, shortMs);
+  feedMixed(ladder, long, short, cost, now, longMs, shortMs);
+  assert.deepEqual([ladder.block().overBlocks, ladder.block().underBlocks, ladder.level], [0, 0, 0], "起始：干净三秒＋过渡一秒之后没有任何连续计数");
+  feedMixed(ladder, long, short, cost, now, longMs, shortMs);
+  assert.deepEqual([ladder.block().frames, Math.abs(ladder.block().droppedRatio - long / (long + short)) < 1e-9], [long + short, true],
+    "喂法自检：一块正好 " + (long + short) + " 帧、长帧占比 " + (100 * long / (long + short)).toFixed(1) + "%");
+}
+
+test("S6b 降档门槛分原因：场景很轻时轻度掉帧（<20%）不降档；轻度掉帧而场景自身重（p95 超预算 25%）照旧降；严重掉帧不问原因照旧降", () => {
+  /* 三个门槛（严重掉帧 20%、轻度掉帧 5%、场景占预算 25%）只按行为钉，不断言常量本身：下面的用例把它们各夹到 1% 以内 */
+  const api = load(["44-snow-ladder"], ["raxCreateSnowLadder"]);
+  const now = { value: 0 }, B = 1000 / 60;
+  /* 流式输出的形态（真机实测 54–56fps、场景 0.2–0.4ms）：每秒 5 个长帧、55 帧里掉 9.1%，场景 0.4ms——连续 30 秒不降档。
+   * 旧规则（>5% 就降）在这里 9 秒降到最低档。 */
+  const cheap = api.raxCreateSnowLadder({ budgetMs: B });
+  steadyMixed(cheap, 5, 50, 0.4, now);
+  assert.ok(cheap.block().overBlocks === 0, "9% 掉帧＋场景 0.4ms：这一块不算超预算");
+  for (let s = 0; s < 30; s++) feedMixed(cheap, 5, 50, 0.4, now);
+  assert.deepEqual([cheap.level, cheap.changes, cheap.reason], [0, 0, "policy_adaptive"], "场景很轻：轻度掉帧连续 30 秒也不降档");
+  /* 同样的轻度掉帧，场景自己占了预算的三分之一（6ms）：照旧 3 秒降一档——弱机保护不变 */
+  const heavy = api.raxCreateSnowLadder({ budgetMs: B });
+  steadyMixed(heavy, 5, 50, 6, now);
+  assert.ok(heavy.block().overBlocks === 1, "9% 掉帧＋场景 6ms：算超预算");
+  for (let s = 0; s < 2; s++) feedMixed(heavy, 5, 50, 6, now);
+  assert.deepEqual([heavy.level, heavy.reason], [1, "budget_over_3s"], "轻度掉帧而场景自身重：连续 3 秒降一档");
+  /* 严重掉帧（每秒四分之一的帧）不问原因：场景再轻也降 */
+  const severe = api.raxCreateSnowLadder({ budgetMs: B });
+  steadyMixed(severe, 12, 36, 0.4, now);
+  for (let s = 0; s < 2; s++) feedMixed(severe, 12, 36, 0.4, now);
+  assert.deepEqual([severe.level, severe.reason], [1, "budget_over_3s"], "25% 掉帧＋场景 0.4ms：连续 3 秒降一档");
+  /* 降下来之后回到 9% 掉帧＋轻场景：既不算超预算、也不算恢复（恢复要几乎没有丢帧），停在当前档位，不来回跳 */
+  for (let s = 0; s < 30; s++) feedMixed(severe, 5, 50, 0.4, now);
+  assert.deepEqual([severe.level, severe.block().overBlocks, severe.block().underBlocks], [1, 0, 0], "轻度掉帧下既不降也不升");
+  /* 边界：正好 20%（不是「超过」）＋轻场景不算；22.4% 就算 */
+  const edge = api.raxCreateSnowLadder({ budgetMs: B });
+  steadyMixed(edge, 10, 40, 0.4, now);
+  assert.ok(edge.block().overBlocks === 0, "正好 20%：不算超预算");
+  for (let s = 0; s < 6; s++) feedMixed(edge, 10, 40, 0.4, now);
+  assert.ok(edge.level === 0, "正好 20%＋轻场景：连续 6 秒不降档");
+  const justOver = api.raxCreateSnowLadder({ budgetMs: B });
+  steadyMixed(justOver, 11, 38, 0.4, now);
+  for (let s = 0; s < 2; s++) feedMixed(justOver, 11, 38, 0.4, now);
+  assert.ok(justOver.level === 1, "22.4%＋轻场景：连续 3 秒降一档");
+  /* 边界：场景轻重的分界＝预算的 25%（4.17ms）。耗时 p95 取 0.5ms 直方图的格中点：3.9ms 读作 3.75ms（不算重），4.1ms 读作 4.25ms（算重）。
+   * 掉帧 5.3%（刚过轻度掉帧的起点 5%）。 */
+  const lightScene = api.raxCreateSnowLadder({ budgetMs: B });
+  steadyMixed(lightScene, 3, 54, 3.9, now);
+  assert.ok(lightScene.block().overBlocks === 0, "5.3% 掉帧＋场景 3.9ms（不到预算的 25%）：不算超预算");
+  for (let s = 0; s < 6; s++) feedMixed(lightScene, 3, 54, 3.9, now);
+  assert.ok(lightScene.level === 0, "轻度掉帧＋场景不到预算的 25%：不降档");
+  const heavyScene = api.raxCreateSnowLadder({ budgetMs: B });
+  steadyMixed(heavyScene, 3, 54, 4.1, now);
+  for (let s = 0; s < 2; s++) feedMixed(heavyScene, 3, 54, 4.1, now);
+  assert.ok(heavyScene.level === 1, "轻度掉帧＋场景过了预算的 25%：连续 3 秒降一档");
+  /* 轻度掉帧的起点没变：掉帧不到 5% 时场景再重也不算 */
+  const barely = api.raxCreateSnowLadder({ budgetMs: B });
+  steadyMixed(barely, 2, 56, 6, now);
+  for (let s = 0; s < 6; s++) feedMixed(barely, 2, 56, 6, now);
+  assert.ok(barely.level === 0, "3.4% 掉帧＋场景 6ms：不降档（起点仍是 5%）");
+  /* 分界都按预算算，不是固定毫秒、也不是固定帧数。`run` 从干净状态起喂 `seconds` 秒目标形态，返回阶梯。
+   * 长帧＝两个时隙（错过一次垂直同步），所以「长帧数×2＋正常帧数＝每秒时隙数」。 */
+  const run = (budgetMs, slots, long, cost, seconds) => {
+    const shortMs = 1000 / slots, l = api.raxCreateSnowLadder({ budgetMs });
+    steadyMixed(l, long, slots - 2 * long, cost, now, shortMs * 2, shortMs);
+    for (let s = 0; s < seconds; s++) feedMixed(l, long, slots - 2 * long, cost, now, shortMs * 2, shortMs);
+    return l;
+  };
+  /* 预算 33.3ms（30Hz，每秒 30 个时隙）：场景轻重的分界＝8.33ms。场景 8.1ms（读作 8.25ms，预算的 24.75%）不算重；
+   * 场景 8.6ms（读作 8.75ms）算重——同样的 8.25ms 放到 60Hz 预算下早就过线。两个都是 7.1% 掉帧。 */
+  assert.ok(run(1000 / 30, 30, 2, 8.1, 6).level === 0, "30Hz 预算：7% 掉帧＋场景 8.1ms（不到预算的 25%）→ 不降档");
+  assert.ok(run(1000 / 30, 30, 2, 8.6, 2).level === 1, "30Hz 预算：7% 掉帧＋场景 8.6ms（过了预算的 25%）→ 3 秒降一档");
+  /* 50Hz（每秒 50 个时隙）：9 个长帧（掉 21.95%）＋轻场景 → 超过 20%，降档；2 个长帧（掉 4.17%）＋重场景 → 不到 5%，不降 */
+  assert.ok(run(1000 / 50, 50, 9, 0.4, 2).level === 1, "50Hz 预算：21.95% 掉帧＋轻场景 → 3 秒降一档");
+  assert.ok(run(1000 / 50, 50, 2, 6, 6).level === 0, "50Hz 预算：4.17% 掉帧＋重场景 → 不到 5%，不降档");
+  /* 三个分界的「正好」都不是「超过」；再各钉一格把它们夹到 1% 以内 */
+  assert.ok(run(1000 / 21, 21, 1, (1000 / 21) * 0.3, 6).level === 0, "掉帧正好 5%＋重场景：不算超预算");
+  assert.ok(run(1000 / 83, 83, 4, (1000 / 83) * 0.3, 2).level === 1, "掉帧 5.06%＋重场景：3 秒降一档");
+  assert.ok(run(17, 60, 3, 4.1, 6).level === 0, "场景耗时 p95 正好等于预算的 25%（4.25ms）＋轻度掉帧：不算超预算");
+  assert.ok(run(1000 / 41, 41, 7, 0.4, 2).level === 1, "掉帧 20.6%＋轻场景：3 秒降一档");
+});
+
 test("S6/DESIGN§5 质量策略映射：balanced 固定在「飞屑关」且不自动升降；reset 回到策略起点；预算恒为 60Hz 目标，不按观测帧间隔缩短", () => {
   const api = load(["44-snow-ladder"], ["raxCreateSnowLadder"]);
   const now = { value: 0 };
