@@ -661,15 +661,18 @@ class AntiReworkContractTests(unittest.TestCase):
         boot_src = (ROOT / "src" / "overlay" / "00-boot-state-i18n.js").read_text(encoding="utf-8")
         sub_src = (ROOT / "src" / "overlay" / "10-instance-subpanel-and-composer.js").read_text(encoding="utf-8")
         dispose_src = (ROOT / "src" / "overlay" / "12-instance-mount-and-boot.js").read_text(encoding="utf-8")
-        m_boot = re.search(r'document\.querySelectorAll\("([^"]+)"\)\.forEach\(function\s*\(el\)\s*\{\s*el\.remove\(\);', boot_src)
-        self.assertIsNotNone(m_boot, "00-boot-state-i18n.js 必须包含启动自清 querySelectorAll(...).remove()")
-        boot_selectors = {s.strip() for s in m_boot.group(1).split(",") if s.strip()}
+        # 三处登记都是「基线一处＋后加的各自单独成行、带 zu-theme-wire 标记的接线」（规格 theme-on-demand §14：新增接线不混进既有那一行），
+        # 所以逐处收全再比。只认第一处的话，主题「自定义配置」弹框（.zu-theme-cfg，2026-12-20）一加就假红，
+        # 而 += 追加进 OWN_LAYER_SEL 的选择器反而没人管（2026-12-20 #1000 宽回归时发现）。
+        boot_selectors = {s.strip() for lit in re.findall(r'document\.querySelectorAll\("([^"]+)"\)\.forEach\(function\s*\(el\)\s*\{\s*el\.remove\(\);', boot_src) for s in lit.split(",") if s.strip()}
+        self.assertTrue(boot_selectors, "00-boot-state-i18n.js 必须包含启动自清 querySelectorAll(...).remove()")
         m_own = re.search(r'var OWN_LAYER_SEL = "([^"]+)";', sub_src)
         self.assertIsNotNone(m_own, "10-instance-subpanel-and-composer.js 必须定义 OWN_LAYER_SEL")
-        own_selectors = [s.strip() for s in m_own.group(1).split(",") if s.strip()]
-        m_is_own = re.search(r'function isOwnOverlay\(el\)\s*\{.*?el\.closest\("([^"]+)"\)', sub_src, re.S)
+        own_selectors = [s.strip() for lit in [m_own.group(1)] + re.findall(r'OWN_LAYER_SEL \+= "([^"]+)";', sub_src) for s in lit.split(",") if s.strip()]
+        m_is_own = re.search(r'function isOwnOverlay\(el\)\s*\{(.*?)\n    \}', sub_src, re.S)
         self.assertIsNotNone(m_is_own, "10-instance-subpanel-and-composer.js 必须定义 isOwnOverlay")
-        is_own_selectors = {s.strip() for s in m_is_own.group(1).split(",") if s.strip()}
+        is_own_selectors = {s.strip() for lit in re.findall(r'el\.closest\("([^"]+)"\)', m_is_own.group(1)) for s in lit.split(",") if s.strip()}
+        self.assertTrue(is_own_selectors, "isOwnOverlay() 里至少要有一处 el.closest(\"…\")")
         for sel in own_selectors:
             self.assertIn(sel, boot_selectors, f"OWN_LAYER_SEL 中的 {sel} 必须在 00 启动自清选择器集合中精确登记")
             if sel != ".zusage-panel":

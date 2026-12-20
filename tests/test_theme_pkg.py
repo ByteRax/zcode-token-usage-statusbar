@@ -1025,16 +1025,25 @@ class TestResident(unittest.TestCase):
         for key in ("assets", "ui"):
             self.assertIsInstance(doc[key], int)
         # 接线行按真值计：非主题分片里带标记的行进 ui 桶；主进程接线只留痕不进四桶
-        # 三处接线：01 子弹窗名单登记 ⋯ 菜单、06 关面板时停中心（设置草稿落盘，2026-12-17 隔离宿主 #14）、09 开面板时建中心
+        # 原有三处接线：01 子弹窗名单登记 ⋯ 菜单、06 关面板时停中心（设置草稿落盘，2026-12-17 隔离宿主 #14）、09 开面板时建中心；
+        # 2026-12-20「自定义配置」弹框是 body 直挂根（.zu-theme-cfg），登记点各自单独成行：00-boot 旧代自清、00-ui-a 设计 Token 根、
+        # 01 子弹窗／自有弹窗名单、05-perf-observe 自有 UI、08 tip 外点豁免、09 设置面板「面板外」判定、10 自有浮层两处
         marked = sorted(p.name for p in (ROOT / "src/overlay").glob("*.js")
                         if not p.name.startswith("05-theme-") and "zu-theme-wire" in p.read_text(encoding="utf-8"))
-        self.assertEqual(marked, ["01-git-and-doc-tooltips.js", "06-instance-dom-and-styles.js", "09-instance-settings-and-notes.js"])
-        self.assertRegex(out, r"wiring: 接线行 [1-9]\d* B（01-git-and-doc-tooltips\.js=\d+, 06-instance-dom-and-styles\.js=\d+, 09-instance-settings-and-notes\.js=\d+）")
+        self.assertEqual(marked, ["00-boot-state-i18n.js", "00-ui-a-tokens-and-icons.js", "01-git-and-doc-tooltips.js", "05-perf-observe.js",
+                                  "06-instance-dom-and-styles.js", "08-instance-bridge-and-subrate.js", "09-instance-settings-and-notes.js",
+                                  "10-instance-subpanel-and-composer.js"])
+        self.assertRegex(out, r"wiring: 接线行 [1-9]\d* B（00-boot-state-i18n\.js=\d+, 00-ui-a-tokens-and-icons\.js=\d+, 01-git-and-doc-tooltips\.js=\d+, "
+                              r"05-perf-observe\.js=\d+, 06-instance-dom-and-styles\.js=\d+, 08-instance-bridge-and-subrate\.js=\d+, "
+                              r"09-instance-settings-and-notes\.js=\d+, 10-instance-subpanel-and-composer\.js=\d+）")
         # 名单常量定义行不许夹带主题登记（整行 234 B 不带标记＝漏计常驻体积，P5 复审 2026-12-17）
         tooltips = (ROOT / "src/overlay/01-git-and-doc-tooltips.js").read_text(encoding="utf-8")
         define = [line for line in tooltips.split("\n") if "ZU_SET_CHILD_MODAL_SEL = " in line]
         self.assertEqual(len(define), 1)
-        self.assertNotIn("zu-theme-menu", define[0])
+        self.assertNotIn("zu-theme-", define[0])
+        own = [line for line in tooltips.split("\n") if "ZU_SET_OWN_DIALOG_SEL = " in line]
+        self.assertEqual(len(own), 1)
+        self.assertNotIn("zu-theme-", own[0])
         self.assertIn("main-wiring: inject-main.cjs 主题相关行", out)
         self.assertIn("main-wiring: plugin-updater.cjs 主题相关行", out)
         wiring = int(re.search(r"wiring: 接线行 (\d+) B", out).group(1))
