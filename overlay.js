@@ -61068,7 +61068,7 @@ function zuRcTopMenuKey(e) {
 
 
 
- var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.2.5", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.5", "snowtale.schema@1.0.0"], bytes: { raw: 1534236, compressed: 333676 } } ];
+ var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.2.5", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.5", "snowtale.schema@1.0.0"], bytes: { raw: 1549290, compressed: 336496 } } ];
 
 
 

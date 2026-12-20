@@ -611,6 +611,8 @@ function zuSnowCreateSimulation(opts) {
   var santaWaveId = 0;
   var buddies = [], cannons = [], parachutes = [], draggedBuddy = null, buddyWelcomeClock = 0, welcomeSleighDone = false, welcomeSnowmanDone = false;
   var nextBuddyId = 0, nextCannonId = 0, nextParachuteId = 0;
+  /* 伙伴搭在输入卡片侧边的梯子（§12）：每个（地面，檐口，侧）至多一把，最后一个爬完的离开后收起。 */
+  var ladders = [], nextLadderId = 0;
   /* SnowTale styles: 0 classic 经典工程黄, 1 christmas 圣诞红快车, 2 gingerbread 姜饼糖果车, 3 ice 冰晶雪橇铲. */
   var plowConfig = { autoClear: false, intervalMin: 3, speed: 1, style: "classic" }, plow = null, plowExit = null, plowClock = 0, activeClock = 0, cleanupGraceUntil = 0;
   var plowStyleSeq = 0, lastPlowWasCapsule = false, lastPlowWasGround = false;
@@ -664,6 +666,11 @@ function zuSnowCreateSimulation(opts) {
    * 胶囊投影（ledgeShelterX）。SnowFX v2.1 R2。 */
   var surfaceOccluders = opts.surfaces.map(function (surface) { return Array.isArray(surface.occluders) ? surface.occluders : []; });
   var ZU_SNOW_COVER_MIN_H = 40, ZU_SNOW_LEDGE_SLOT = 34;
+  /* 侧区与梯子（§12）：输入卡片把地面分成两侧可见的条带，条带两端各留 18px（与面上的行走边界同口径）；窄于 44px 的条带
+   * 落不下脚（身宽 30＋余量），不往下跳、也不把出生点放进去；掉进窄条带的照样能搭梯子上来。梯脚离卡片侧边 24px、梯顶停在
+   * 檐口端部——整把梯子都在卡片侧边之外，不压输入框（H19 当年移除的就是横跨输入框的长梯）。 */
+  var ZU_SNOW_ZONE_PAD = 18, ZU_SNOW_ZONE_MIN = 44, ZU_SNOW_EDGE_ALIGN = 28, LADDER_STAND = 24, LADDER_TOP_INSET = 0;
+  var LADDER_RAISE_S = 0.5, LADDER_HOLD_S = 2.6, LADDER_FOLD_S = 0.45, LADDER_CLIMB_SPEED = 62, LADDER_FOLLOW_GAP = 0.45;
   var clusterMemo = null;   /* 一步之内同一（面，半宽）的胶囊簇只并一次：伙伴逐帧预检的零分配路径 */
   /* 站在面上的角色（底边 bottom、横坐标 x）是否在一块实体控件背后：控件足够高（≥40px，胶囊这类小件不算）、横向上罩住 x、
    * 且角色底边不高于控件下沿——它其实在控件背后，画出来只会盖住控件上的字与按钮。 */
@@ -755,6 +762,7 @@ function zuSnowCreateSimulation(opts) {
     for (i = 0; i < buddies.length; i++) {
       o = buddies[i];
       if (o.region === region && !o.falling && spans.some(function (sp) { return o.x >= sp[0] && o.x <= sp[1]; })) room--;
+      else if ((o.ladderProgress >= 0 || o.ladderArriving === true) && o.ladderTargetRegion === region && spans.some(function (sp) { return o.ladderArriveX >= sp[0] && o.ladderArriveX <= sp[1]; })) room--;   /* 正爬上来、以及到顶后正往檐口里跨那一步的，已经占了落点的位 */
     }
     return room;
   }
@@ -779,6 +787,119 @@ function zuSnowCreateSimulation(opts) {
     b.falling = true; b.ladderCooldown = 9; b.dir = ex >= b.x ? 1 : -1;
     b.fallTargetRegion = targetF; b.fallTargetX = ex;
     return true;
+  }
+  /* 地面侧区（§12）：面上的实体控件（输入卡片）把地面分成几段——控件背后的角色不出镜，伙伴只在这些条带里活动。
+   * 每段 [lo, hi] 两端各留 18px；toward＝卡片在条带的哪一侧（+1 右、−1 左），edge＝卡片挨着这一段的侧边；
+   * 没有控件的地面是一整段（toward 0、edge null），没有可搭梯子的卡片。 */
+  function floorZones(region) {
+    var lane = ranges[region], list = surfaceOccluders[region] || [], cuts = [], out = [], i, lo = lane.x0 + ZU_SNOW_ZONE_PAD, hi;
+    for (i = 0; i < list.length; i++) if (list[i].height >= ZU_SNOW_COVER_MIN_H) cuts.push([list[i].x, list[i].x + list[i].width]);
+    cuts.sort(function (a, b) { return a[0] - b[0]; });
+    for (i = 0; i < cuts.length; i++) {
+      hi = cuts[i][0] - ZU_SNOW_ZONE_PAD;
+      if (hi >= lo) out.push({ lo: lo, hi: hi, toward: 1, edge: cuts[i][0] });
+      lo = Math.max(lo, cuts[i][1] + ZU_SNOW_ZONE_PAD);
+    }
+    hi = lane.x1 - ZU_SNOW_ZONE_PAD;
+    if (hi >= lo) out.push(cuts.length ? { lo: lo, hi: hi, toward: -1, edge: cuts[cuts.length - 1][1] } : { lo: lo, hi: hi, toward: 0, edge: null });
+    return out;
+  }
+  /* 伙伴脚下所在的侧区；站在控件背后时给出去向（move）：离得近的那一侧条带挨着卡片的外沿（那一侧站不下就去另一侧）。
+   * 没有能站人的条带返回 null。 */
+  function floorZoneAt(region, x) {
+    var zones = floorZones(region), i, zn, best = null, bestD = Infinity;
+    for (i = 0; i < zones.length; i++) {
+      zn = zones[i];
+      if (x >= zn.lo && x <= zn.hi) return { zone: zn, move: undefined };
+      if (zn.hi - zn.lo < 6) continue;
+      var d = Math.min(Math.abs(x - zn.lo), Math.abs(x - zn.hi));
+      if (d < bestD) { bestD = d; best = zn; }
+    }
+    return best ? { zone: best, move: best.toward > 0 ? best.hi : best.lo } : null;
+  }
+  /* 侧区挨着的那条檐口：卡片侧边与檐口端部对齐（容差 28px）、在地面之上、同一个 pane。 */
+  function zoneLedge(region, zone) {
+    if (!zone || zone.edge === null) return -1;
+    var best = -1, bestD = Infinity, pane = surfacePane[region];
+    for (var i = 0; i < ranges.length; i++) {
+      if (!ledges[i] || ranges[i].x1 - ranges[i].x0 < 80 || (surfaceAllowed[i] && surfaceAllowed[i].pet === false)) continue;
+      if (pane !== null && surfacePane[i] !== null && surfacePane[i] !== pane) continue;
+      if (!(ranges[i].bottom < ranges[region].bottom - 16)) continue;
+      var d = Math.abs((zone.toward > 0 ? ranges[i].x0 : ranges[i].x1) - zone.edge);
+      if (d <= ZU_SNOW_EDGE_ALIGN && d < bestD) { bestD = d; best = i; }
+    }
+    return best;
+  }
+  /* 檐口某一端外侧能落脚的侧区（往下跳的落点）：同 pane 的优先。 */
+  function ledgeSideZone(ledgeIdx, atLeft) {
+    var lr = ranges[ledgeIdx], edge = atLeft ? lr.x0 : lr.x1, toward = atLeft ? 1 : -1, pane = surfacePane[ledgeIdx], best = null, i, zs, z;
+    for (i = 0; i < ranges.length; i++) {
+      if (ledges[i] || isCapsuleRegion(i) || ranges[i].x1 - ranges[i].x0 < 32 || (surfaceAllowed[i] && surfaceAllowed[i].pet === false)) continue;
+      zs = floorZones(i);
+      for (z = 0; z < zs.length; z++) {
+        if (zs[z].toward !== toward || Math.abs(zs[z].edge - edge) > ZU_SNOW_EDGE_ALIGN || zs[z].hi - zs[z].lo < ZU_SNOW_ZONE_MIN) continue;
+        var same = pane !== null && surfacePane[i] === pane;
+        if (!best || (same && !best.same)) best = { region: i, zone: zs[z], same: same };
+      }
+    }
+    return best;
+  }
+  /* 梯子的两端：梯脚落在侧区里离卡片侧边 24px 的地面雪面上，梯顶停在檐口同一侧的端部（卡片侧边上）；伙伴爬到顶后跨到的 x。 */
+  function ladderSpot(floor, ledge, zone) {
+    var lr = ranges[ledge], bx = Math.max(zone.lo + 4, Math.min(zone.hi - 4, zone.edge - zone.toward * LADDER_STAND));
+    var tx = Math.max(lr.x0, Math.min(lr.x1, zone.edge + zone.toward * LADDER_TOP_INSET));
+    return { x0: bx, y0: buddyFloorY(floor, bx), x1: tx, y1: buddyFloorY(ledge, tx), arriveX: zone.toward > 0 ? lr.x0 + 18 : lr.x1 - 18 };
+  }
+  function ladderOf(id) {
+    for (var i = 0; i < ladders.length; i++) if (ladders[i].id === id) return ladders[i];
+    return null;
+  }
+  /* 离开梯子（爬到顶、被用户抓走、几何变更）：最后一个使用者离开后梯子停一会儿再收。 */
+  function releaseLadder(b) {
+    var lad = b.ladderId === null ? null : ladderOf(b.ladderId);
+    b.ladderId = null; b.ladderProgress = -1;
+    if (lad && lad.users > 0) { lad.users--; if (!lad.users && lad.state !== "fold") { lad.state = "hold"; lad.t = LADDER_HOLD_S; } }
+  }
+  /* 檐口端部往外侧跳到卡片旁的侧区：与檐面站不下时的跳落同一套飞行与落地（leapBuddyToFloor），落点取伙伴自己这一侧的
+   * 侧区。不开降落伞——这是主动跳下，不是从高处摔下去。侧区太窄（落不下脚）时返回 false。 */
+  function leapBuddyToZone(b, ledgeIdx, atLeft) {
+    var found = ledgeSideZone(ledgeIdx, atLeft);
+    if (!found) return false;
+    var zn = found.zone, ex = Math.max(zn.lo + 6, Math.min(zn.hi - 6, zn.edge - zn.toward * 34));
+    b.vy = -210; b.vx = -zn.toward * Math.min(150, Math.abs(ex - b.x) * 1.6 + 60);
+    b.falling = true; b.noParachute = true; b.ladderCooldown = rand(7, 11); b.dir = -zn.toward;
+    b.fallTargetRegion = found.region; b.fallTargetX = ex; b.tripTimer = rand(9, 22);
+    return true;
+  }
+  /* 地面散心结束，走到梯脚搭梯子回檐口。檐口那一头的空档没有位（胶囊行占满）就延长散心、过会儿再来；同一把梯子上前面的人
+   * 还没爬过 LADDER_FOLLOW_GAP 就在梯脚等（不改 action）。 */
+  function startClimb(b, floor, ledge, zone) {
+    var spot = ladderSpot(floor, ledge, zone);
+    if (ledgeRoomLeft(ledge, spot.arriveX) <= 0) { b.tripTimer = rand(3, 6); b.action = "stroll"; b.timer = rand(2.0, 4.0); return false; }
+    for (var i = 0; i < buddies.length; i++) {
+      var o = buddies[i];
+      if (o !== b && o.ladderProgress >= 0 && o.region === floor && o.ladderTargetRegion === ledge && o.ladderToward === zone.toward && o.ladderProgress < LADDER_FOLLOW_GAP) return false;
+    }
+    var lad = null;
+    for (i = 0; i < ladders.length; i++) if (ladders[i].region === floor && ladders[i].targetRegion === ledge && ladders[i].toward === zone.toward) lad = ladders[i];
+    if (!lad) {
+      lad = { id: ++nextLadderId, region: floor, targetRegion: ledge, toward: zone.toward, x0: spot.x0, y0: spot.y0, x1: spot.x1, y1: spot.y1, raise: 0, state: "raise", t: 0, users: 0 };
+      ladders.push(lad);
+    } else if (lad.state === "hold" || lad.state === "fold") lad.state = lad.raise < 1 ? "raise" : "up";
+    lad.users++;
+    b.ladderId = lad.id; b.ladderStart = { x: spot.x0, y: spot.y0 }; b.ladderEnd = { x: spot.x1, y: spot.y1 };
+    b.ladderTargetRegion = ledge; b.ladderToward = zone.toward; b.ladderArriveX = spot.arriveX; b.ladderProgress = 0; b.dir = zone.toward;
+    b.tripTimer = Infinity; b.x = spot.x0; b.y = spot.y0; b.scaleX = 0.84; b.scaleY = 1;
+    return true;
+  }
+  /* 地面上的出生点：有卡片时落在卡片两侧落得下脚的条带里（按种类与序号轮换左右）——出生在卡片背后就一直看不见；
+   * 没有卡片的地面照旧按比例取；一条这样的条带都没有返回 null。 */
+  function floorSpawnX(floor, frac, nth, kindIdx) {
+    var zones = floorZones(floor).filter(function (z) { return z.hi - z.lo >= ZU_SNOW_ZONE_MIN; }), fr = ranges[floor], fw = fr.x1 - fr.x0;
+    if (!zones.length) return null;
+    if (zones.length === 1 && zones[0].edge === null) return fr.x0 + Math.max(18, Math.min(fw - 18, fw * (0.42 + 0.5 * frac) + nth * 30));
+    var z = zones[(kindIdx + nth) % zones.length];
+    return Math.max(z.lo + 2, Math.min(z.hi - 2, z.lo + (z.hi - z.lo) * (0.3 + 0.4 * frac) + (nth * 26)));
   }
   function syncDecor() {
     var list = [];
@@ -2275,15 +2396,22 @@ function zuSnowCreateSimulation(opts) {
       /* 出生点落在胶囊投影里（并入的胶囊行横跨檐面）就不上檐面，去地面（SnowFX v2.1 R2）。 */
       if (floors.length && ledgeShelterX(ledgeIdx, x, x, 18) !== null) {
         region = floors[0];
-        var fr0 = ranges[floors[0]], fw0 = fr0.x1 - fr0.x0;
-        x = fr0.x0 + Math.max(18, Math.min(fw0 - 18, fw0 * (0.42 + 0.5 * 0.5) + nth * 30));
+        x = floorSpawnX(floors[0], 0.5, nth, kindIdx);
+        if (x === null) { var fr0 = ranges[floors[0]], fw0 = fr0.x1 - fr0.x0; x = fr0.x0 + Math.max(18, Math.min(fw0 - 18, fw0 * (0.42 + 0.5 * 0.5) + nth * 30)); }
       }
     } else {
       var fi = kind === "gingerbread" && floors.length > 1 ? floors[floors.length - 1] : floors[0];
-      region = fi;
-      var fr = ranges[fi], fw = fr.x1 - fr.x0;
       var ffrac = kind === "reindeer" ? 0.35 : kind === "polarBear" ? 0.68 : 0.5;
-      x = fr.x0 + Math.max(18, Math.min(fw - 18, fw * (0.42 + 0.5 * ffrac) + nth * 30));
+      region = fi;
+      x = floorSpawnX(fi, ffrac, nth, kindIdx);
+      if (x === null) {
+        /* 地面被卡片盖满、没有能站人的条带：上檐面；檐面的出生点又落在胶囊投影里，才照老口径落在地面上。 */
+        var fr = ranges[fi], fw = fr.x1 - fr.x0;
+        x = fr.x0 + Math.max(18, Math.min(fw - 18, fw * (0.42 + 0.5 * ffrac) + nth * 30));
+        var lfrac = kind === "puppy" ? 0.18 : kind === "elf" ? 0.48 : kind === "penguin" ? 0.80 : kind === "reindeer" ? 0.32 : kind === "polarBear" ? 0.64 : 0.90;
+        var lx = ledge.x0 + Math.max(24, Math.min(ledgeW - 24, ledgeW * (0.42 + 0.5 * lfrac) + nth * 26));
+        if (ledgeShelterX(ledgeIdx, lx, lx, 18) === null) { region = ledgeIdx; x = lx; }
+      }
     }
     var y = buddyFloorY(region, x);
     var scale = buddyScaleFor(region);
@@ -2291,20 +2419,26 @@ function zuSnowCreateSimulation(opts) {
       id: ++nextBuddyId, kind: kind, idx: buddies.length, region: region, x: x, y: y, vx: 0, vy: 0,
       scale: scale, surfaceRole: surfaceRoles[region] || "ground",
       dir: kindIdx % 2 ? -1 : 1, speed: BUDDY_SPEEDS[kind] + rand(-4, 5), action: "stroll",
-      timer: rand(2.2, 5.0), falling: false, hasParachute: false, parachuteSway: 0,
+      timer: rand(2.2, 5.0), falling: false, hasParachute: false, parachuteSway: 0, noParachute: false,
       wallSide: 0, wallTimer: 0, wallCooldown: rand(10, 18),
-      ladderId: null, ladderProgress: -1, ladderStart: null, ladderEnd: null, ladderTargetRegion: region, ladderCooldown: 2.5 + buddies.length * 1.1,
+      ladderId: null, ladderProgress: -1, ladderStart: null, ladderEnd: null, ladderTargetRegion: region, ladderToward: 0, ladderArriveX: 0,
+      ladderCooldown: 2.5 + buddies.length * 1.1, ladderAim: 0, ladderWait: 0, ladderArriving: false,
+      /* 地面散心还剩多久（秒）：Infinity＝不在散心（不在地面上，或所在的条带没有可搭梯子的卡片）。 */
+      tripTimer: Infinity,
       cannonCooldown: 7 + buddies.length * 3.5, cannonActiveUntil: 0, lastShotT: -10,
       snowmanCooldown: 12 + buddies.length * 5, treeCooldown: 4, peerCooldown: 5,
       rushingToGift: false, jellyWobbleT: 0, spinT: 0, spinDur: 0, tapCount: 0, lastTapT: -10, reactionIndex: 0,
       hopY: 0, tilt: 0, pawSwing: 0, stepFrame: 0, scaleX: 1, scaleY: 1, carriedGift: null, carriedT: 0, cheerT: 0
     };
+    /* 出生在能搭梯子的侧区里：过一会儿就搭梯子上檐面。 */
+    if (!ledges[region] && !isCapsuleRegion(region)) { var z0 = floorZoneAt(region, x); if (z0 && zoneLedge(region, z0.zone) >= 0) b.tripTimer = rand(6, 16); }
     buddies.push(b);
     return b;
   }
   function spawnBuddies() {
     if (!buddiesEnabled || !ranges.length) return;
     buddies = [];
+    ladders = [];
     BUDDY_KINDS.forEach(function (kind) {
       for (var n = 0; n < (buddyCounts[kind] || 0); n++) spawnBuddy(kind, n);
     });
@@ -2454,10 +2588,14 @@ function zuSnowCreateSimulation(opts) {
   }
   function syncBuddiesToGeometry() {
     if (!buddiesEnabled) return;
+    ladders = [];
     if (!buddies.length) { spawnBuddies(); return; }
     var ledgeIdx = findLedgeRegion();
     if (ledgeIdx < 0) { buddies = []; return; }
     buddies.forEach(function (b) {
+      /* 爬到一半几何变了：梯子作废，从梯脚落回地面（下个固定步的落地扫描会把它放回脚下的面）。 */
+      if (b.ladderProgress >= 0) { b.x = b.ladderStart.x; releaseLadder(b); b.falling = true; b.vx = 0; b.vy = 0; }
+      if (b.action === "toLadder") b.action = "stroll";
       if (b.region < 0 || b.region >= ranges.length) b.region = ledgeIdx;
       var r = ranges[b.region];
       b.x = Math.max(r.x0 + 18, Math.min(r.x1 - 18, b.x));
@@ -2714,7 +2852,9 @@ function zuSnowCreateSimulation(opts) {
       var hx = b.wallSide !== 0 ? b.x - b.wallSide * 22 : b.x;
       var hy = b.wallSide !== 0 ? b.y : b.y - 24;
       if (Math.hypot(x - hx, y - hy) <= 34) {
-        if (b.ladderId !== null) { b.ladderId = null; b.ladderProgress = -1; }
+        if (b.ladderProgress >= 0 || b.ladderId !== null) releaseLadder(b);
+        b.ladderArriving = false;
+        if (b.action === "toLadder") b.action = "stroll";
         b.hasParachute = false; b.wallSide = 0; b.falling = false; b.vx = 0; b.vy = 0; b.jellyWobbleT = 0.5;
         draggedBuddy = { buddy: b, ox: b.x - x, oy: b.y - y, downX: x, downY: y, vx: 0, vy: 0, lastX: x, lastY: y };
         return b.id;
@@ -2902,6 +3042,15 @@ function zuSnowCreateSimulation(opts) {
     }
     if (!buddiesEnabled) return;
     if (!buddies.length && ranges.length) spawnBuddies();
+    /* 梯子的搭起与收起：搭起（从梯脚往上长）→ 用着 → 最后一个人离开（releaseLadder 记下）后停一会儿 → 缩回地面。
+     * 中途又有人来用就重新立起来。 */
+    for (var lsi = ladders.length - 1; lsi >= 0; lsi--) {
+      var lse = ladders[lsi];
+      if (lse.state === "raise") { lse.raise = Math.min(1, lse.raise + stepSize / LADDER_RAISE_S); if (lse.raise >= 1) lse.state = "up"; }
+      else if (lse.state === "hold") { if (lse.users) lse.state = "up"; else { lse.t -= stepSize; if (lse.t <= 0) lse.state = "fold"; } }
+      else if (lse.users) lse.state = lse.raise < 1 ? "raise" : "up";
+      else { lse.raise -= stepSize / LADDER_FOLD_S; if (lse.raise <= 0) ladders.splice(lsi, 1); }
+    }
     buddyWelcomeClock += stepSize;
     if (!welcomeSnowmanDone && buddyWelcomeClock >= 3.2 && buddies.length && snowmenEnabled && !snowmen.length) {
       welcomeSnowmanDone = true;
@@ -2938,6 +3087,7 @@ function zuSnowCreateSimulation(opts) {
       if (b.spinT > 0) b.spinT = Math.max(0, b.spinT - stepSize);
       if (b.jellyWobbleT > 0) b.jellyWobbleT = Math.max(0, b.jellyWobbleT - stepSize);
       if (b.ladderCooldown > 0) b.ladderCooldown -= stepSize;
+      if (b.tripTimer > 0) b.tripTimer -= stepSize;
       if (b.wallCooldown > 0) b.wallCooldown -= stepSize;
       if (b.cannonCooldown > 0) b.cannonCooldown -= stepSize;
       if (b.snowmanCooldown > 0) b.snowmanCooldown -= stepSize;
@@ -2976,19 +3126,31 @@ function zuSnowCreateSimulation(opts) {
         b.scaleX = 1 + jw; b.scaleY = 1 - jw * 0.85;
       } else { b.scaleX = 1; b.scaleY = 1; }
       if (b.ladderProgress >= 0 && b.ladderStart && b.ladderEnd) {
-        b.ladderProgress += stepSize / 1.35;
-        var lp = Math.min(1, b.ladderProgress);
-        b.x = b.ladderStart.x + (b.ladderEnd.x - b.ladderStart.x) * lp;
-        b.y = b.ladderStart.y + (b.ladderEnd.y - b.ladderStart.y) * lp;
-        b.hopY = Math.abs(Math.sin(lp * Math.PI * 7)) * 3.5;
-        b.tilt = Math.sin(lp * Math.PI * 7) * 0.08;
-        b.pawSwing = Math.sin(lp * Math.PI * 10) * 0.35;
-        if (lp >= 1) {
-          b.region = b.ladderTargetRegion; b.y = buddyFloorY(b.region, b.x);
-          b.ladderProgress = -1; b.ladderCooldown = rand(6, 11); b.hopY = 0; b.tilt = 0;
-          b.ladderId = null; pushBurst(b.x, b.y - 16, false, 6);
+        /* 爬梯（§12）：沿梯子从梯脚匀速爬到檐口端部；身体朝卡片一侧微倾，手脚交替。 */
+        var lad = ladderOf(b.ladderId), ldx = b.ladderEnd.x - b.ladderStart.x, ldy = b.ladderEnd.y - b.ladderStart.y, llen = Math.max(1, Math.hypot(ldx, ldy));
+        if (!lad) { releaseLadder(b); b.falling = true; b.vx = 0; b.vy = 0; continue; }   /* 梯子没了：从当前高度落下 */
+        else {
+          b.scaleX = 0.84; b.scaleY = 1;   /* 侧身贴着梯子：看得窄一点 */
+          if (lad.state === "raise") {   /* 梯子还在搭：在梯脚等 */
+            b.x = b.ladderStart.x; b.y = b.ladderStart.y;
+            b.hopY = Math.abs(Math.sin(activeClock * 6)) * 1.4; b.tilt = 0; b.pawSwing = Math.sin(activeClock * 6) * 0.18;
+            continue;
+          }
+          b.ladderProgress = Math.min(1, b.ladderProgress + LADDER_CLIMB_SPEED * stepSize / llen);
+          var lp = b.ladderProgress, wig = Math.sin(lp * llen * 0.58);
+          b.x = b.ladderStart.x + ldx * lp; b.y = b.ladderStart.y + ldy * lp;
+          b.hopY = Math.abs(wig) * 1.8; b.tilt = b.ladderToward * 0.14 + wig * 0.05; b.pawSwing = wig * 0.55;
+          if (lp >= 1) {
+            /* 到顶：从梯顶往檐口里跨一小步，由落地扫描把它放到檐面雪面上。 */
+            releaseLadder(b); b.ladderArriving = true;
+            b.region = b.ladderTargetRegion; b.fallTargetRegion = b.ladderTargetRegion; b.fallTargetX = b.ladderArriveX;
+            b.vy = -120; b.vx = b.ladderToward * 90; b.falling = true; b.noParachute = true;
+            b.action = "stroll"; b.timer = rand(2.5, 5.5); b.ladderCooldown = rand(6, 11); b.tripTimer = Infinity; b.hopY = 0; b.tilt = 0;
+            pushBurst(b.x, b.y - 16, false, 6);
+            continue;
+          }
+          continue;
         }
-        continue;
       }
       if (b.wallSide !== 0) {
         /* Climb all the way to the top of the window, then leap off. The old behaviour turned
@@ -3010,7 +3172,7 @@ function zuSnowCreateSimulation(opts) {
       if (b.falling) {
         var surfY = buddyFloorY(b.region, b.x);
         /* SnowTale Buddies.swift:1100: vy < -75 (Swift y up) and y > surf.topY + 150. */
-        if (!b.hasParachute && b.vy > 75 && surfY - b.y > 150) {
+        if (!b.hasParachute && !b.noParachute && b.vy > 75 && surfY - b.y > 150) {
           b.hasParachute = true; pushBurst(b.x, b.y - 38, false, 6);
         }
         if (b.hasParachute) {
@@ -3050,13 +3212,22 @@ function zuSnowCreateSimulation(opts) {
             var fy = piles[ri].floorAt(b.x);
             if (prevY <= fy + 6 && b.y >= fy && fy < landY) { landY = fy; landed = ri; }
           }
-          if (landed >= 0 || b.y >= height - 4) {
+          /* 贴着窗口底的地面（baseY＝height）：先落到雪面上，掉出窗口底才算丢。以前提前 4px 就判丢——地面上小跳一次就被送回檐面。 */
+          if (landed >= 0 || b.y >= height + 2) {
             b.region = landed >= 0 ? landed : ledgeIdx;
             b.x = Math.max(ranges[b.region].x0 + 14, Math.min(ranges[b.region].x1 - 14, b.x));
             b.y = buddyFloorY(b.region, b.x);
             b.scale = buddyScaleFor(b.region); b.surfaceRole = surfaceRoles[b.region] || "ground";
             b.vx = 0; b.vy = 0; b.falling = false; b.tilt = 0; b.jellyWobbleT = 0.55;
             b.fallTargetRegion = -1;
+            b.noParachute = false; b.ladderArriving = false;
+            if (ledges[b.region] || isCapsuleRegion(b.region)) b.tripTimer = Infinity;
+            else if (!(b.tripTimer < Infinity)) {
+              /* 从别处落到地面：安排一次散心，待够了搭梯子回去（§12）。地面上原地的小跳不续期。 */
+              var lz = floorZoneAt(b.region, b.x);
+              if (lz && lz.move !== undefined) { b.x = lz.move; b.y = buddyFloorY(b.region, b.x); }   /* 落在控件背后：挪到挨着卡片的侧区外沿，不留在看不见的地方 */
+              if (lz && zoneLedge(b.region, lz.zone) >= 0) b.tripTimer = rand(9, 22);
+            }
             if (b.hasParachute) {
               b.hasParachute = false;
               parachutes.push({ id: ++nextParachuteId, x: b.x, y: b.y - 40, vx: rand(-20, 20), vy: -52, age: 0, life: 0.45 });
@@ -3066,6 +3237,12 @@ function zuSnowCreateSimulation(opts) {
         continue;
       }
       if (activeClock < b.cannonActiveUntil) { b.hopY = 0; b.tilt = 0; b.pawSwing = 0; continue; }
+      /* 地面上的伙伴待在自己那一侧的可见条带里（§12）：刚落到控件背后（跳伞飘进去、重排）就挪到挨着卡片的外沿。 */
+      var zn = null;
+      if (!ledges[b.region] && !isCapsuleRegion(b.region)) {
+        zn = floorZoneAt(b.region, b.x);
+        if (zn && zn.move !== undefined) { b.x = zn.move; b.y = buddyFloorY(b.region, b.x); zn = floorZoneAt(b.region, b.x); }
+      }
       if (plow && plow.region === b.region && Math.abs(plow.x - b.x) < 62) {
         /* R2-P1C: dodge threshold scales with the plow and is rate-limited so a buddy never
         * bounce-loops while the vehicle passes. */
@@ -3105,7 +3282,7 @@ function zuSnowCreateSimulation(opts) {
         var nearestGift = null, nearestDist = 360;
         for (var gi2 = 0; gi2 < gifts.length; gi2++) {
           var gg = gifts[gi2];
-          if (gg.resting && gg.region === b.region && Math.abs(gg.x - b.x) < nearestDist) { nearestDist = Math.abs(gg.x - b.x); nearestGift = gi2; }
+          if (gg.resting && gg.region === b.region && Math.abs(gg.x - b.x) < nearestDist && !(zn && (gg.x < zn.zone.lo - 4 || gg.x > zn.zone.hi + 4))) { nearestDist = Math.abs(gg.x - b.x); nearestGift = gi2; }   /* 地面上的礼物只认同一侧区里的（§12） */
         }
         if (nearestGift !== null) {
           var targetGift = gifts[nearestGift];
@@ -3146,6 +3323,7 @@ function zuSnowCreateSimulation(opts) {
         if (fireBuddyCannon(b)) continue;
       }
       var surf = ranges[b.region], minX = surf.x0 + 18, maxX = surf.x1 - 18;
+      if (zn) { minX = zn.zone.lo; maxX = zn.zone.hi; }   /* 地面上：只在脚下这一侧的可见条带里走（§12） */
       if (isCapsuleRegion(b.region)) {
         /* Mini buddies pace only inside the stable flat support span, away from rounded ends. */
         var csp2 = piles[b.region].span();
@@ -3159,6 +3337,12 @@ function zuSnowCreateSimulation(opts) {
       }
       b.timer -= stepSize;
       if (b.action === "stroll") {
+        /* 散心时间到了：去梯脚搭梯子回檐口（§12）。 */
+        if (zn && zn.zone.edge !== null && b.tripTimer <= 0 && !b.rushingToGift) {
+          var heading = zoneLedge(b.region, zn.zone);
+          if (heading < 0) b.tripTimer = Infinity;
+          else { b.action = "toLadder"; b.ladderAim = ladderSpot(b.region, heading, zn.zone).x0; b.ladderWait = 0; continue; }
+        }
         var moveSpeed = (b.rushingToGift ? Math.max(92, b.speed * 1.9) : b.speed) * (b.scale || 1);
         var fromX = b.x;
         b.x += b.dir * moveSpeed * stepSize;
@@ -3192,17 +3376,13 @@ function zuSnowCreateSimulation(opts) {
             b.dir = atLeft ? 1 : -1;
             continue;
           }
-          if (!b.rushingToGift && b.ladderCooldown <= 0 && rand(0, 1) < 0.78) {
-            if (b.region === ledgeIdx && floors.length) {
-              var targetF = atLeft ? floors[0] : floors[floors.length - 1];
-              var fr2 = ranges[targetF], ex = atLeft ? Math.max(fr2.x0 + 16, fr2.x1 - 24) : Math.min(fr2.x1 - 16, fr2.x0 + 24);
-              /* No ladder: the buddy leaps off the edge and falls to the target surface. The
-               * long ladder graphic crossed the whole Composer and covered the input box. */
-              b.vy = -210; b.vx = (ex >= b.x ? 1 : -1) * Math.min(150, Math.abs(ex - b.x) * 1.6 + 40);
-              b.falling = true; b.ladderCooldown = 9;
-              b.fallTargetRegion = targetF; b.fallTargetX = ex;
-              continue;
-            } else if (b.region !== ledgeIdx && ledgeIdx >= 0) {
+          if (!b.rushingToGift && b.ladderCooldown <= 0 && rand(0, 1) < 0.5) {
+            if (b.region === ledgeIdx) {
+              /* 檐口端部：往外侧跳到卡片旁的侧区去散心（§12）；这一侧没有能落脚的侧区就照旧回头。
+               * 以前是朝地面的另一头跳：目标点算反了方向，伙伴跳完还落回檐面，从没真的下过地面。 */
+              if (leapBuddyToZone(b, ledgeIdx, atLeft)) continue;
+            } else if (b.region !== ledgeIdx && ledgeIdx >= 0 && !(zn && zn.zone.edge !== null && zoneLedge(b.region, zn.zone) >= 0)) {
+              /* 没有卡片可搭梯子的地面（旧回退面）：照旧朝檐口跳；有卡片的地面上来走梯子（§12）。 */
               var lr2 = ranges[ledgeIdx], lex = b.x < lr2.x0 ? lr2.x0 + 22 : lr2.x1 - 22;
               if (ledgeRoomLeft(ledgeIdx, lex) <= 0) { b.dir = atLeft ? 1 : -1; continue; }   /* 落点那头没有空位（胶囊行占满）就不往上跳：跳上来也会被请下去 */
               b.vy = -210; b.vx = (lex >= b.x ? 1 : -1) * Math.min(150, Math.abs(lex - b.x) * 1.6 + 40);
@@ -3221,7 +3401,25 @@ function zuSnowCreateSimulation(opts) {
           var roll = rand(0, 1);
           if (roll < 0.25 && snowballsEnabled) { b.action = "throwBall"; b.timer = 0.8; }
           else if (roll < 0.40 && b.snowmanCooldown <= 0 && snowmenEnabled && snowmen.length < 4) { b.action = "buildSnowman"; b.timer = 1.0; b.snowmanCooldown = 34; }
-          else { b.action = "idle"; b.timer = rand(1.0, 2.2); }
+            else { b.action = "idle"; b.timer = rand(1.0, 2.2); }
+          }
+      } else if (b.action === "toLadder") {
+        /* 走到梯脚；到了就搭梯子（见 startClimb）：檐口没位就回去接着散心，前面的人没爬过半程就在梯脚等。 */
+        b.y = buddyFloorY(b.region, b.x);
+        var aim = b.ladderAim;
+        if (Math.abs(b.x - aim) > 2.5) {
+          b.dir = aim > b.x ? 1 : -1;
+          b.x += b.dir * b.speed * (b.scale || 1) * stepSize;
+          if (b.dir > 0 ? b.x > aim : b.x < aim) b.x = aim;
+          b.hopY = Math.abs(Math.sin(activeClock * 10.5 + b.idx * 1.4)) * 3.0; b.tilt = Math.sin(activeClock * 10.5 + b.idx * 1.4) * 0.05; b.pawSwing = Math.sin(activeClock * 10.5 + b.idx * 1.4) * 0.3;
+        } else if (b.ladderWait > 0) {
+          b.ladderWait -= stepSize;
+          b.hopY = Math.abs(Math.sin(activeClock * 6 + b.idx)) * 1.2; b.tilt = 0; b.pawSwing = 0;
+        } else {
+          var climbLedge = zn ? zoneLedge(b.region, zn.zone) : -1;
+          b.dir = zn ? zn.zone.toward : b.dir;
+          if (climbLedge < 0) { b.action = "stroll"; b.timer = rand(2.5, 4.5); }
+          else if (!startClimb(b, b.region, climbLedge, zn.zone) && b.action === "toLadder") b.ladderWait = 0.35;
         }
       } else if (b.action === "idle") {
         b.y = buddyFloorY(b.region, b.x);
@@ -3899,11 +4097,13 @@ function zuSnowCreateSimulation(opts) {
     viewport: { width: width, height: height }, clock: activeClock,
     clumps: clumps.slice(), glints: glints.slice(), sparkles: sparkles.slice(), bursts: bursts.slice(), prizes: prizes.slice(), auroras: auroras.slice(), flyingGifts: flyingGifts.slice(),
     cannons: cannons.slice(), parachutes: parachutes.slice(),
+    /* 梯子（§12）：两端坐标、长出来的比例（raise，收起时往回落）与状态，供两个后端绘制与测试断言。 */
+    ladders: ladders.map(function (ld) { return { id: ld.id, region: ld.region, targetRegion: ld.targetRegion, toward: ld.toward, x0: ld.x0, y0: ld.y0, x1: ld.x1, y1: ld.y1, raise: ld.raise, state: ld.state }; }),
     buddies: buddies.filter(function (b) { return b.falling || !coveredAt(b.region, b.x, b.y); }).map(function (b) { return { id: b.id, kind: b.kind, idx: b.idx, region: b.region, x: b.x, y: b.y, dir: b.dir,
       scale: b.scale || 1, surfaceRole: b.surfaceRole || "ground",
       hopY: b.hopY, tilt: b.tilt, pawSwing: b.pawSwing, scaleX: b.scaleX, scaleY: b.scaleY, wallSide: b.wallSide,
       hasParachute: b.hasParachute, parachuteSway: b.parachuteSway, spinT: b.spinT, spinDur: b.spinDur,
-      climbing: b.ladderProgress >= 0, walking: b.action === "stroll", carriedGift: b.carriedGift }; }),
+      climbing: b.ladderProgress >= 0, climbingToward: b.ladderToward || 0, walking: b.action === "stroll" || b.action === "toLadder", carriedGift: b.carriedGift }; }),
     piles: renderPiles || piles.map(function (pile) { return pile.snapshot(); }) }; }
   function ledger() {
     var pileMass = 0, capLoss = historicCapLoss, active = 0, ballMass = 0, snowmanMass = 0;

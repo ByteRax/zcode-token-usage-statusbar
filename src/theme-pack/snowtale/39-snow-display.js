@@ -337,7 +337,7 @@ function raxSnowContactList(snapshot, host, out) {
   });
   (snapshot.balls || []).forEach(function (ball) { push(ball.x, ball.y + ball.radius, ball.radius * 0.95, ball.radius * 0.26, 1); });
   (snapshot.buddies || []).forEach(function (b) {
-    if (b.falling || (b.wallSide || 0) !== 0) return;
+    if (b.falling || b.climbing || (b.wallSide || 0) !== 0) return;   /* 爬梯的人脚不落地，不投影 */
     var hop = b.hopY || 0, sc = Number.isFinite(b.scale) && b.scale > 0 ? b.scale : 1;
     var lift = Math.max(0, Math.min(1, 1 - hop / 48));
     push(b.x, b.y, (13 + (1 - lift) * 5) * sc, 3.2 * sc, lift * lift);
