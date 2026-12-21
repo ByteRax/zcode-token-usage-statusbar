@@ -22,6 +22,8 @@ function zuSnowSettingsSpec() {
       sleigh: { type: "boolean" }, santa: { type: "boolean" },
       sleighIntervalMin: { type: "enum", values: [1, 5, 10, 30] }, sleighRelease: { type: "boolean" }, bell: { type: "boolean" },
       gifts: { type: "boolean" }, meteors: { type: "boolean" },
+      /* SnowFX 4.1（schema 1.1.0）：两条独立可关的联动开关，默认关（AI 风力只改天气目标，不直接加资源预算）。 */
+      aiWeatherEnabled: { type: "boolean" }, pointerWindEnabled: { type: "boolean" },
       buddyPuppy: { type: "integer", min: 0, max: 3 }, buddyPenguin: { type: "integer", min: 0, max: 3 },
       buddyReindeer: { type: "integer", min: 0, max: 3 }, buddyGingerbread: { type: "integer", min: 0, max: 3 },
       buddyPolarBear: { type: "integer", min: 0, max: 3 }, buddyElf: { type: "integer", min: 0, max: 3 }
@@ -33,6 +35,7 @@ function zuSnowSettingsSpec() {
       plowStyle: "classic", plowSpeed: 1,
       trees: true, treePlacement: "edges", sleigh: true, santa: true, sleighIntervalMin: 10, sleighRelease: true, bell: false,
       gifts: true, meteors: true,
+      aiWeatherEnabled: false, pointerWindEnabled: false,
       buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 1, buddyGingerbread: 1, buddyPolarBear: 1, buddyElf: 1
     },
     stats: { metrics: ["landedFlakes", "snowmenBuilt", "cleansCompleted"] }

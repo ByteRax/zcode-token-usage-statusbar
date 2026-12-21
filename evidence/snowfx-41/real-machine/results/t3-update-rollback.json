@@ -1,0 +1,671 @@
+{
+ "at": "2026-12-20T20:04:00Z",
+ "errors": [],
+ "note": "phase1/2 reconstructed from the first run's console log (script crashed at phase3 before writing; config snapshots on disk are the primary evidence)",
+ "upd1": {
+  "tag": "t3-fault131",
+  "seq": 1003,
+  "downloads": [
+   "3ea3e23f5307280f68d48908909e8535399d6245033ccd597f88db5b314c38b8",
+   "0f0851c020edf5276fb368b0b7e124365d672765b53ece3d2b327c2fe190294f"
+  ],
+  "objectBytes": 143941,
+  "samePid": true,
+  "firstFrameMs": 5452.2,
+  "promoteMs": 5546.1,
+  "oldDisposedMs": 7049.3,
+  "error": "场景运行出错，可以回到上一个版本。 回滚",
+  "configSnapshots": [
+   "theme-config-before-t3.json",
+   "theme-config-at-131.json",
+   "theme-config-after-rollback-125.json"
+  ]
+ },
+ "faultRow": {
+  "text": "场景运行出错，可以回到上一个版本。",
+  "action": "rollback",
+  "label": "回滚"
+ },
+ "rollback": {
+  "lock": "1.2.5",
+  "keys": 31,
+  "ai": null,
+  "pw": null,
+  "pack": {
+   "backend": "pixi-webgl2-es300",
+   "path": "instanced",
+   "tier": 0,
+   "visible": 317
+  }
+ },
+ "rollbackTarget": "1.2.5 (previous lock)",
+ "beforeClean132": {
+  "pid": 69100,
+  "doc": {
+   "activeThemeId": "snowtale",
+   "revision": 11,
+   "lockVersion": "1.2.5",
+   "previous": {
+    "version": "1.3.1"
+   },
+   "snowtaleKeys": [
+    "accumulation",
+    "autoClear",
+    "bell",
+    "blizzard",
+    "buddyElf",
+    "buddyGingerbread",
+    "buddyPenguin",
+    "buddyPolarBear",
+    "buddyPuppy",
+    "buddyReindeer",
+    "cornerSnow",
+    "density",
+    "dockSnow",
+    "flakeSize",
+    "gifts",
+    "maxPileDepth",
+    "meteors",
+    "plowSpeed",
+    "plowStyle",
+    "santa",
+    "scope",
+    "sleigh",
+    "sleighIntervalMin",
+    "sleighRelease",
+    "snowballs",
+    "snowmen",
+    "sweepIntervalMin",
+    "treePlacement",
+    "trees",
+    "wind",
+    "windowSnow"
+   ]
+  }
+ },
+ "upd2": {
+  "tag": "t3-clean132",
+  "seq": 1004,
+  "at": "2026-12-20T20:14:24.338Z",
+  "served": "{\"channel\":\"stable\",\"expiresAt\":\"2027-01\nserving release-1004 (pid 13767)",
+  "before": {
+   "pid": 69100,
+   "page": "ce313389-89b8-442d-9739-567380583217",
+   "core": "474382b8a4d0c20d7772a6b4d29f9c64bb86dd285f494bcbecf5f37aa598753b",
+   "scene": "d410b305eeee64adf35a8272a068847dc8669a53fe9d737c7dba0d7a4d80f8c6",
+   "lock": "7cf49b4207989a5edd577fe1c0346c633e413d4cdf79fc99b4edb2ea93d05308",
+   "revision": 11
+  },
+  "checkMs": 1602,
+  "cardAfterCheck": "使用中 · 可更新",
+  "hitsCheck": [
+   {
+    "t": "2026-12-20T20:14:29.143Z",
+    "method": "GET",
+    "path": "/stable.json",
+    "hit": "ok",
+    "bytes": 0
+   },
+   {
+    "t": "2026-12-20T20:14:29.144Z",
+    "method": "GET",
+    "path": "/stable.json",
+    "hit": "ok",
+    "event": "sent",
+    "bytes": 2008,
+    "sha256": "b8b0841de9e4f47eb9912222ff63eebc8c2718e4cbc991afdc282c6cbfb35a2f"
+   }
+  ],
+  "panelLines": [
+   {
+    "ms": 0,
+    "text": "正在应用",
+    "status": "配置已同步。",
+    "error": null
+   },
+   {
+    "ms": 5185,
+    "text": "使用中 · 可更新",
+    "status": "配置已同步。",
+    "error": null
+   },
+   {
+    "ms": 9502,
+    "text": "使用中",
+    "status": "配置已同步。",
+    "error": null
+   }
+  ],
+  "timeline": [
+   {
+    "t": 4969.9,
+    "k": "event",
+    "type": "progress",
+    "stage": "resolve",
+    "intent": "update",
+    "seq": 1,
+    "op": "23631bda580c0bfb5208ab67"
+   },
+   {
+    "t": 4972.1,
+    "k": "event",
+    "type": "progress",
+    "stage": "download",
+    "intent": "update",
+    "seq": 2,
+    "op": "23631bda580c0bfb5208ab67"
+   },
+   {
+    "t": 4978.9,
+    "k": "event",
+    "type": "progress",
+    "stage": "download",
+    "intent": "update",
+    "seq": 3,
+    "op": "23631bda580c0bfb5208ab67"
+   },
+   {
+    "t": 4979.7,
+    "k": "event",
+    "type": "progress",
+    "stage": "verify",
+    "intent": "update",
+    "seq": 4,
+    "op": "23631bda580c0bfb5208ab67"
+   },
+   {
+    "t": 4999.9,
+    "k": "event",
+    "type": "progress",
+    "stage": "install",
+    "intent": "update",
+    "seq": 5,
+    "op": "23631bda580c0bfb5208ab67"
+   },
+   {
+    "t": 5000.6,
+    "k": "event",
+    "type": "progress",
+    "stage": "trial",
+    "intent": "update",
+    "seq": 6,
+    "op": "23631bda580c0bfb5208ab67"
+   },
+   {
+    "t": 5032.1,
+    "k": "event",
+    "type": "trial",
+    "op": "23631bda580c0bfb5208ab67"
+   },
+   {
+    "t": 5036.3,
+    "k": "bridge",
+    "dir": "host",
+    "type": "hello",
+    "inst": "d52540"
+   },
+   {
+    "t": 5037.7,
+    "k": "bridge",
+    "dir": "host",
+    "type": "mount",
+    "inst": "d52540",
+    "mode": "trial",
+    "gen": 1
+   },
+   {
+    "t": 5038.7,
+    "k": "event",
+    "type": "progress",
+    "stage": "trial",
+    "intent": "update",
+    "seq": 7,
+    "op": "23631bda580c0bfb5208ab67"
+   },
+   {
+    "t": 5039.2,
+    "k": "bridge",
+    "dir": "pkg",
+    "type": "ready",
+    "inst": "d52540"
+   },
+   {
+    "t": 5039.3,
+    "k": "bridge",
+    "dir": "pkg",
+    "type": "status",
+    "inst": "d52540",
+    "phase": "mounting"
+   },
+   {
+    "t": 5039.3,
+    "k": "bridge",
+    "dir": "host",
+    "type": "env",
+    "inst": "3306ce"
+   },
+   {
+    "t": 5039.3,
+    "k": "bridge",
+    "dir": "host",
+    "type": "env",
+    "inst": "d52540"
+   },
+   {
+    "t": 5149.8,
+    "k": "bridge",
+    "dir": "pkg",
+    "type": "status",
+    "inst": "d52540",
+    "phase": "running"
+   },
+   {
+    "t": 5149.9,
+    "k": "bridge",
+    "dir": "pkg",
+    "type": "firstFrame",
+    "inst": "d52540"
+   },
+   {
+    "t": 5538.2,
+    "k": "event",
+    "type": "progress",
+    "stage": "commit",
+    "intent": "update",
+    "seq": 8,
+    "op": "23631bda580c0bfb5208ab67"
+   },
+   {
+    "t": 5599.9,
+    "k": "snapshot",
+    "rev": 12,
+    "lock": "94dadd026f013829048614fbbf164ad5fefc0717a5eed7b7dd5f5ed82e64bd35",
+    "active": "snowtale"
+   },
+   {
+    "t": 5600.8,
+    "k": "bridge",
+    "dir": "host",
+    "type": "dispose",
+    "inst": "3306ce"
+   },
+   {
+    "t": 5614.1,
+    "k": "bridge",
+    "dir": "host",
+    "type": "promote",
+    "inst": "d52540"
+   },
+   {
+    "t": 5614.2,
+    "k": "bridge",
+    "dir": "host",
+    "type": "settings",
+    "inst": "d52540"
+   },
+   {
+    "t": 5614.3,
+    "k": "event",
+    "type": "progress",
+    "stage": "done",
+    "intent": "update",
+    "seq": 9,
+    "op": "23631bda580c0bfb5208ab67"
+   },
+   {
+    "t": 5621.4,
+    "k": "bridge",
+    "dir": "host",
+    "type": "settings",
+    "inst": "d52540"
+   },
+   {
+    "t": 5648.9,
+    "k": "snapshot",
+    "rev": 13,
+    "lock": "94dadd026f013829048614fbbf164ad5fefc0717a5eed7b7dd5f5ed82e64bd35",
+    "active": "snowtale"
+   }
+  ],
+  "pageAfter": "ce313389-89b8-442d-9739-567380583217",
+  "ready": {
+   "instances": 1,
+   "tickers": 1,
+   "listeners": 33,
+   "textures": 94,
+   "canvases": 1,
+   "audioContexts": 0,
+   "phase": "running",
+   "scene": "ready",
+   "sceneReason": null,
+   "appearance": "dark",
+   "dropped": 0,
+   "generation": 1,
+   "ai": {
+    "version": 1,
+    "phase": "idle",
+    "speedTps": null,
+    "contextRisk": "normal",
+    "quotaRisk": "unknown"
+   },
+   "events": {
+    "last": null,
+    "counts": {}
+   },
+   "eventDrops": {
+    "stale": 0,
+    "seq": 0,
+    "shape": 0
+   }
+  },
+  "sceneReadyMs": 154,
+  "after": {
+   "pid": 69100,
+   "page": "ce313389-89b8-442d-9739-567380583217",
+   "core": "474382b8a4d0c20d7772a6b4d29f9c64bb86dd285f494bcbecf5f37aa598753b",
+   "scene": "37887a2231ad0f69e7def4ddd042f018e5f1601bc9ed88716f13729df22c6765",
+   "lock": "94dadd026f013829048614fbbf164ad5fefc0717a5eed7b7dd5f5ed82e64bd35",
+   "revision": 13
+  },
+  "promotedLock": "94dadd026f013829048614fbbf164ad5fefc0717a5eed7b7dd5f5ed82e64bd35",
+  "oldInstances": 0,
+  "diagAfter": {
+   "instances": 1,
+   "tickers": 1,
+   "listeners": 33,
+   "textures": 94,
+   "canvases": 1,
+   "audioContexts": 0,
+   "phase": "running",
+   "scene": "ready",
+   "sceneReason": null,
+   "appearance": "dark",
+   "dropped": 0,
+   "generation": 1,
+   "ai": {
+    "version": 1,
+    "phase": "idle",
+    "speedTps": null,
+    "contextRisk": "normal",
+    "quotaRisk": "unknown"
+   },
+   "events": {
+    "last": null,
+    "counts": {}
+   },
+   "eventDrops": {
+    "stale": 0,
+    "seq": 0,
+    "shape": 0
+   }
+  },
+  "packAfter": {
+   "backend": "pixi-webgl2-es300",
+   "path": "instanced",
+   "tier": 0,
+   "visible": 312,
+   "total": 340
+  },
+  "downloads": [
+   "37887a2231ad0f69e7def4ddd042f018e5f1601bc9ed88716f13729df22c6765"
+  ],
+  "objectBytes": 143263,
+  "catalogBytes": 2008,
+  "firstFrameMs": 5149.9,
+  "promoteMs": 5614.1,
+  "oldDisposedMs": 5600.8,
+  "stages": [
+   [
+    "resolve",
+    4969.9
+   ],
+   [
+    "download",
+    4972.1
+   ],
+   [
+    "download",
+    4978.9
+   ],
+   [
+    "verify",
+    4979.7
+   ],
+   [
+    "install",
+    4999.9
+   ],
+   [
+    "trial",
+    5000.6
+   ],
+   [
+    "trial",
+    5038.7
+   ],
+   [
+    "commit",
+    5538.2
+   ],
+   [
+    "done",
+    5614.3
+   ]
+  ],
+  "configAfter": {
+   "activeThemeId": "snowtale",
+   "revision": 13,
+   "lockVersion": "1.3.2",
+   "previous": {
+    "version": "1.2.5"
+   },
+   "snowtaleKeys": [
+    "accumulation",
+    "aiWeatherEnabled",
+    "autoClear",
+    "bell",
+    "blizzard",
+    "buddyElf",
+    "buddyGingerbread",
+    "buddyPenguin",
+    "buddyPolarBear",
+    "buddyPuppy",
+    "buddyReindeer",
+    "cornerSnow",
+    "density",
+    "dockSnow",
+    "flakeSize",
+    "gifts",
+    "maxPileDepth",
+    "meteors",
+    "plowSpeed",
+    "plowStyle",
+    "pointerWindEnabled",
+    "santa",
+    "scope",
+    "sleigh",
+    "sleighIntervalMin",
+    "sleighRelease",
+    "snowballs",
+    "snowmen",
+    "sweepIntervalMin",
+    "treePlacement",
+    "trees",
+    "wind",
+    "windowSnow"
+   ],
+   "ai": false,
+   "pw": false
+  }
+ },
+ "afterClean": {
+  "pid": 69100,
+  "doc": {
+   "activeThemeId": "snowtale",
+   "revision": 13,
+   "lockVersion": "1.3.2",
+   "previous": {
+    "version": "1.2.5"
+   },
+   "snowtaleKeys": [
+    "accumulation",
+    "aiWeatherEnabled",
+    "autoClear",
+    "bell",
+    "blizzard",
+    "buddyElf",
+    "buddyGingerbread",
+    "buddyPenguin",
+    "buddyPolarBear",
+    "buddyPuppy",
+    "buddyReindeer",
+    "cornerSnow",
+    "density",
+    "dockSnow",
+    "flakeSize",
+    "gifts",
+    "maxPileDepth",
+    "meteors",
+    "plowSpeed",
+    "plowStyle",
+    "pointerWindEnabled",
+    "santa",
+    "scope",
+    "sleigh",
+    "sleighIntervalMin",
+    "sleighRelease",
+    "snowballs",
+    "snowmen",
+    "sweepIntervalMin",
+    "treePlacement",
+    "trees",
+    "wind",
+    "windowSnow"
+   ],
+   "ai": false,
+   "pw": false
+  },
+  "ready": {
+   "instances": 1,
+   "tickers": 1,
+   "listeners": 33,
+   "textures": 94,
+   "canvases": 1,
+   "audioContexts": 0,
+   "phase": "running",
+   "scene": "ready",
+   "sceneReason": null,
+   "appearance": "dark",
+   "dropped": 0,
+   "generation": 1,
+   "ai": {
+    "version": 1,
+    "phase": "idle",
+    "speedTps": null,
+    "contextRisk": "normal",
+    "quotaRisk": "unknown"
+   },
+   "events": {
+    "last": null,
+    "counts": {}
+   },
+   "eventDrops": {
+    "stale": 0,
+    "seq": 0,
+    "shape": 0
+   }
+  },
+  "pack": {
+   "backend": "pixi-webgl2-es300",
+   "flakePath": "instanced",
+   "tier": 0,
+   "visible": 314
+  },
+  "gpuPathOk": true,
+  "diagScene": {
+   "instances": 1,
+   "tickers": 1,
+   "listeners": 33,
+   "textures": 94,
+   "canvases": 1,
+   "audioContexts": 0,
+   "phase": "running",
+   "scene": "ready",
+   "sceneReason": null,
+   "appearance": "dark",
+   "dropped": 0,
+   "generation": 1,
+   "ai": {
+    "version": 1,
+    "phase": "idle",
+    "speedTps": null,
+    "contextRisk": "normal",
+    "quotaRisk": "unknown"
+   },
+   "events": {
+    "last": null,
+    "counts": {}
+   },
+   "eventDrops": {
+    "stale": 0,
+    "seq": 0,
+    "shape": 0
+   }
+  },
+  "raxDiag": {
+   "stage": "mounted",
+   "renderer": "pixi",
+   "status": {
+    "state": "ready",
+    "renderer": "pixi",
+    "quality": "high",
+    "paused": false,
+    "hidden": false,
+    "frames": 0,
+    "lastError": null,
+    "gl": {
+     "version": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+     "glsl": "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)",
+     "webgl2": true,
+     "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro, Unspecified Version)",
+     "vendor": "Google Inc. (Apple)",
+     "maxTextureSize": 16384,
+     "maxRenderbufferSize": 16384,
+     "maxVertexAttribs": 16,
+     "maxVaryingVectors": 30,
+     "maxFragmentUniformVectors": 1024,
+     "maxViewport": [
+      16384,
+      16384
+     ],
+     "maxSamples": 4,
+     "extensions": 36,
+     "attributes": {
+      "alpha": true,
+      "antialias": true,
+      "depth": true,
+      "premultipliedAlpha": true,
+      "powerPreference": "low-power"
+     },
+     "readAt": "init"
+    },
+    "glReads": 1,
+    "frameCost": {
+     "samples": 0,
+     "lastMs": 0,
+     "p50Ms": 0,
+     "p95Ms": 0,
+     "maxMs": 0
+    },
+    "degraded": false,
+    "contextLost": 0,
+    "contextLostNow": false,
+    "contextRestored": 0,
+    "lastContextReason": null,
+    "activeTracks": 0,
+    "budget": 340
+   }
+  }
+ },
+ "finishedAt": "2026-12-20T20:14:47.600Z"
+}

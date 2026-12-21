@@ -1,0 +1,115 @@
+{
+ "schemaVersion": 2,
+ "revision": 13,
+ "activeThemeId": "snowtale",
+ "lock": {
+  "schema": 1,
+  "themeId": "snowtale",
+  "version": "1.3.2",
+  "hostApi": 1,
+  "catalogSequence": 1004,
+  "catalogDigest": "b8b0841de9e4f47eb9912222ff63eebc8c2718e4cbc991afdc282c6cbfb35a2f",
+  "packages": [
+   {
+    "id": "pixi",
+    "version": "8.23.0",
+    "rawSha256": "73eab72864adf6c57da64f092506bdceec6f430f451acdfe668d2f549a283926",
+    "rawBytes": 904217
+   },
+   {
+    "id": "fx",
+    "version": "1.1.0",
+    "rawSha256": "0068237121b53b6c0121dde8324ff2007de96a4ce2bc5a790e66ce6e3a79a194",
+    "rawBytes": 38664
+   },
+   {
+    "id": "snowtale.schema",
+    "version": "1.1.0",
+    "rawSha256": "3ea3e23f5307280f68d48908909e8535399d6245033ccd597f88db5b314c38b8",
+    "rawBytes": 2252
+   },
+   {
+    "id": "snowtale",
+    "version": "1.3.2",
+    "rawSha256": "37887a2231ad0f69e7def4ddd042f018e5f1601bc9ed88716f13729df22c6765",
+    "rawBytes": 701692
+   }
+  ],
+  "digest": "94dadd026f013829048614fbbf164ad5fefc0717a5eed7b7dd5f5ed82e64bd35"
+ },
+ "previous": {
+  "schema": 1,
+  "themeId": "snowtale",
+  "version": "1.2.5",
+  "hostApi": 1,
+  "catalogSequence": 1000,
+  "catalogDigest": "b1395cb9d41edd293361bee17fc910ac933d42a2ced634f93175a353a794269c",
+  "packages": [
+   {
+    "id": "pixi",
+    "version": "8.23.0",
+    "rawSha256": "73eab72864adf6c57da64f092506bdceec6f430f451acdfe668d2f549a283926",
+    "rawBytes": 904217
+   },
+   {
+    "id": "fx",
+    "version": "1.1.0",
+    "rawSha256": "0068237121b53b6c0121dde8324ff2007de96a4ce2bc5a790e66ce6e3a79a194",
+    "rawBytes": 38664
+   },
+   {
+    "id": "snowtale.schema",
+    "version": "1.0.0",
+    "rawSha256": "9427aef6399acec0dd1be92bf49537d98b6d0806af46ead0f8d34c01d282de3b",
+    "rawBytes": 2122
+   },
+   {
+    "id": "snowtale",
+    "version": "1.2.5",
+    "rawSha256": "d410b305eeee64adf35a8272a068847dc8669a53fe9d737c7dba0d7a4d80f8c6",
+    "rawBytes": 616283
+   }
+  ],
+  "digest": "7cf49b4207989a5edd577fe1c0346c633e413d4cdf79fc99b4edb2ea93d05308"
+ },
+ "runtime": {
+  "quality": "adaptive"
+ },
+ "settings": {
+  "snowtale": {
+   "accumulation": true,
+   "autoClear": true,
+   "bell": false,
+   "blizzard": false,
+   "buddyElf": 1,
+   "buddyGingerbread": 1,
+   "buddyPenguin": 1,
+   "buddyPolarBear": 1,
+   "buddyPuppy": 1,
+   "buddyReindeer": 1,
+   "cornerSnow": true,
+   "density": 340,
+   "dockSnow": true,
+   "flakeSize": 1,
+   "gifts": true,
+   "maxPileDepth": 24,
+   "meteors": true,
+   "plowSpeed": 1,
+   "plowStyle": "classic",
+   "santa": true,
+   "scope": "workspace",
+   "sleigh": true,
+   "sleighIntervalMin": 10,
+   "sleighRelease": true,
+   "snowballs": true,
+   "snowmen": true,
+   "sweepIntervalMin": 3,
+   "treePlacement": "edges",
+   "trees": true,
+   "wind": 0,
+   "windowSnow": true,
+   "aiWeatherEnabled": false,
+   "pointerWindEnabled": false
+  }
+ }
+}

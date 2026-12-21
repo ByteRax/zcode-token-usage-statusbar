@@ -11,7 +11,7 @@ var LK = "schema themeId version hostApi catalogSequence catalogDigest packages 
 var PK = ["id", "version", "rawSha256", "rawBytes"], CK = ["activeThemeId", "runtime", "settings"];
 var SK = ["schema", "key", "fields", "defaults", "stats"], QK = ["quality"], RK = ["protocol", "expectedRevision"];
 /* 规格 §8.5：静态目录 Core 与主进程各一份，测试对账；bytes 由构建工具回填 */
-var CATALOG = [{ id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.2.7", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.7", "snowtale.schema@1.0.0"], bytes: { raw: 1571655, compressed: 340658 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.0.1", packages: ["frostrink@1.0.1", "frostrink.schema@1.0.1"], bytes: { raw: 60322, compressed: 14870 } }];
+var CATALOG = [{ id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.3.0", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.3.0", "snowtale.schema@1.1.0"], bytes: { raw: 1670597, compressed: 360497 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.0.1", packages: ["frostrink@1.0.1", "frostrink.schema@1.0.1"], bytes: { raw: 60322, compressed: 14870 } }];
 var IDS = new Set(CATALOG.map(t => t.id));
 var obj = v => v !== null && typeof v === "object" && !Array.isArray(v), sv = v => typeof v === "string";
 var has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
@@ -73,6 +73,38 @@ function validateSchemaAsset(s) {
  } catch (e) { return false; }
 }
 var validateSettings = (s, v) => { try { return validateSchemaAsset(s) && valsOk(s.fields, v); } catch (e) { return false; } };
+/* 设置结构迁移（SnowFX 4.1，schema 1.0.0→1.1.0）：31 键 → 33 键，仅新增 aiWeatherEnabled／pointerWindEnabled
+ * （boolean，默认 false，工作包裁决）。迁移以「当前安装的 schema 包」为唯一权威、按声明的迁移表数据驱动，
+ * 不执行下载内容（§11）：
+ *  - 正向（schema 比 存盘值 新）：存盘键集必须是「schema 键集 − 声明新增键」的精确旧代键集，未知键或非法值一律
+ *    判 corrupt（不静默吞掉、不改写），缺的键只补 schema.defaults 的缺省值，补完再过一次精确校验；
+ *  - 逆向（存盘值 比 schema 新，回滚到旧版包）：仅当多出的键全部是声明新增键且取值等于缺省时剥掉（明确逆迁移）；
+ *    带非缺省新键的存盘值原样保留（changed:false + incompatible，由旧包挂载显式报错，不静默改写）；
+ *  - 与 schema 同代（精确校验通过）原样返回（重复迁移幂等）。 */
+var SETTINGS_MIGRATIONS = { snowtale: { add: { aiWeatherEnabled: false, pointerWindEnabled: false } } };
+function migrateSettings(s, v) {
+ try {
+  if (!validateSchemaAsset(s)) return { ok: false, error: "corrupt_config" };
+  if (validateSettings(s, v)) return { ok: true, value: v, changed: false };
+  if (!obj(v)) return { ok: false, error: "corrupt_config" };
+  var mig = has(SETTINGS_MIGRATIONS, s.key) ? SETTINGS_MIGRATIONS[s.key] : null;
+  if (!mig) return { ok: false, error: "corrupt_config" };
+  var add = keys(mig.add), S = keys(s.fields);
+  var unknown = keys(v).filter(k => !S.includes(k)), missing = S.filter(k => !has(v, k));
+  if (unknown.length === 0 && missing.length > 0 && missing.every(k => add.includes(k))) {
+   var up = Object.assign({}, v);
+   missing.forEach(k => { up[k] = s.defaults[k]; });
+   return validateSettings(s, up) ? { ok: true, value: up, changed: true } : { ok: false, error: "corrupt_config" };
+  }
+  if (missing.length === 0 && unknown.length > 0 && unknown.every(k => add.includes(k))) {
+   if (!unknown.every(k => v[k] === mig.add[k])) return { ok: true, value: v, changed: false, incompatible: true };
+   var down = {};
+   keys(v).forEach(k => { if (!add.includes(k)) down[k] = v[k]; });
+   return validateSettings(s, down) ? { ok: true, value: down, changed: true } : { ok: false, error: "corrupt_config" };
+  }
+  return { ok: false, error: "corrupt_config" };
+ } catch (e) { return { ok: false, error: "corrupt_config" }; }
+}
 var revReq = (q, ks) => exact(q, ks) && q.protocol === 1 && revOk(q.expectedRevision);
 /* 请求结构校验（语义校验在 applyDoc／commitDoc：它们才看得到当前文档） */
 function validateApply(q) {
@@ -122,6 +154,6 @@ function rollbackDoc(doc) {
 var defaults = () => ({ schemaVersion: 2, revision: 0, activeThemeId: "builtin.native", lock: null, previous: null, runtime: { quality: "adaptive" }, settings: {} });
 var catalog = () => JSON.parse(JSON.stringify(CATALOG));
 function zuThemeContract() {
- return { schemaVersion: 2, catalog, defaults, validate, validateLock, validateSchemaAsset, validateSettings, validateApply, validateCommit, validateRollback, canonicalJson, lockDigest, applyDoc, commitDoc, rollbackDoc };
+ return { schemaVersion: 2, catalog, defaults, validate, validateLock, validateSchemaAsset, validateSettings, migrateSettings, validateApply, validateCommit, validateRollback, canonicalJson, lockDigest, applyDoc, commitDoc, rollbackDoc };
 }
 module.exports = { zuThemeContract, parseThemeJson };

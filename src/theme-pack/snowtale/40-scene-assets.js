@@ -1,6 +1,11 @@
 /* Pre-baked GPU texture atlas for SnowTale (PixiJS v8).
  * Every static visual is drawn once at 2x Retina into an offscreen canvas and
- * uploaded as a cached Pixi.Texture. Zero per-frame canvas/gradient creation. */
+ * uploaded as a cached Pixi.Texture. Zero per-frame canvas/gradient creation.
+ * SnowFX 4.1 · 资源瘦身（真机 heap/CPU 复盘）：
+ *  - 全部装饰小贴图并进一张装饰图集（decor.atlas，同一 CanvasSource＋逻辑子帧），纹理源 46→4
+ *    （flake.atlas／decor.atlas／aurora.band／fog.bar）；子帧 Texture 一律按需惰性创建——
+ *    instanced 雪花路径只消费 TextureSource＋UV，一个子帧 Texture 都不建。
+ *  - 纹理来源全部是程序化自制（下面的绘制代码，无任何外部素材）。 */
 function raxCreateSnowTaleAssets(Pixi, doc, res) {
   var cache = Object.create(null);
   /* 资源计数按「唯一 Texture 实例」平账：图集、子帧与别名共享同一实例，Set 去重后
@@ -10,7 +15,8 @@ function raxCreateSnowTaleAssets(Pixi, doc, res) {
     if (res && tex && !ownedTextures.has(tex)) { ownedTextures.add(tex); res.add("textures", 1); }
     return tex;
   }
-  function bake(key, w, h, draw, scale) {
+  /* 独立小纹理（仅剩 aurora.band／fog.bar——F4／F13 的回归按画布序号与尺寸钉住它们）。 */
+  function bakeStandalone(key, w, h, draw, scale) {
     if (cache[key]) return cache[key];
     var s = scale || 1;
     var cv = doc.createElement("canvas");
@@ -21,10 +27,65 @@ function raxCreateSnowTaleAssets(Pixi, doc, res) {
     if (s !== 1) ctx.scale(s, s);
     draw(ctx, w, h);
     ctx.restore();
+    /* 必须包成 Texture：裸 CanvasSource 交给 Sprite 在真实 pixi@8.23.0 上会静默落到 Texture.EMPTY，
+       * 复用帧改 texture 时同步抛错（真机第 2 帧起永久回退 Canvas2D——SnowFX 4.1 对抗审查 A · P0）。 */
     var tex = s !== 1 && Pixi.CanvasSource
       ? new Pixi.Texture({ source: new Pixi.CanvasSource({ resource: cv, resolution: s }) })
       : Pixi.Texture.from(cv);
     cache[key] = track(tex);
+    return tex;
+  }
+  /* ── 装饰图集（decor.atlas）：2x 物理像素的货架式装箱，每个条目保留自己原有的物理分辨率
+   * （scale 1 的条目按 1x 画入，逻辑子帧相应减半——消费方都显式设 Sprite 宽高，语义不变）。
+   * 单一 CanvasSource：TextureSource 数量与各自持有的离屏画布一次归拢；画布本身是
+   * CanvasSource 的 resource，上下文恢复时要靠它重传，绝不提前释放。
+   * 宽 640：对现有条目集货架装箱最省（≈375k 物理像素、浪费 22%，比 512/768/1024 都小）。 ── */
+  var DECOR_ATLAS_W = 640, DECOR_PAD = 2;
+  var decorItems = [], decorMeta = Object.create(null);
+  function bakeDecor(key, w, h, draw, scale) {
+    decorItems.push({ key: key, w: w, h: h, draw: draw, scale: scale || 1 });
+  }
+  function buildDecorAtlas() {
+    if (!decorItems.length || cache["decor.atlas"]) return;
+    decorItems.sort(function (a, b) {
+      var ha = Math.ceil(a.h * a.scale), hb = Math.ceil(b.h * b.scale);
+      return hb - ha || Math.ceil(b.w * b.scale) - Math.ceil(a.w * a.scale) || (a.key < b.key ? -1 : 1);
+    });
+    var px = 0, py = 0, rowH = 0;
+    for (var i = 0; i < decorItems.length; i++) {
+      var it = decorItems[i], pw = Math.max(1, Math.ceil(it.w * it.scale)), ph = Math.max(1, Math.ceil(it.h * it.scale));
+      if (px + pw > DECOR_ATLAS_W) { px = 0; py += rowH + DECOR_PAD; rowH = 0; }
+      it.px = px; it.py = py; it.pw = pw; it.ph = ph;
+      decorMeta[it.key] = { atlas: "decor", x: px / 2, y: py / 2, w: pw / 2, h: ph / 2 };
+      px += pw + DECOR_PAD; rowH = Math.max(rowH, ph);
+    }
+    var cv = doc.createElement("canvas");
+    cv.width = DECOR_ATLAS_W; cv.height = Math.max(1, py + rowH);
+    var ctx = cv.getContext("2d");
+    for (var d = 0; d < decorItems.length; d++) {
+      var item = decorItems[d];
+      ctx.save();
+      ctx.translate(item.px, item.py);
+      if (item.scale !== 1) ctx.scale(item.scale, item.scale);
+      item.draw(ctx, item.w, item.h);
+      ctx.restore();
+    }
+    var source = Pixi.CanvasSource
+      ? new Pixi.CanvasSource({ resource: cv, resolution: 2 })
+      : Pixi.Texture.from(cv).source;
+    cache["decor.atlas"] = track(new Pixi.Texture({ source: source }));
+    decorItems = [];
+  }
+  /* 子帧 Texture 惰性创建（flake 与 decor 同一机制）：instanced 路径只读 meta／UV，
+   * 永不进入这里；sprite 路径首次 get 某个键时才建，建即计入 ownedTextures 保证 dispose 归零。 */
+  function subTex(key) {
+    if (cache[key]) return cache[key];
+    var m = flakeMeta[key] || decorMeta[key];
+    if (!m) return null;
+    var base = cache[m.atlas === "flake" ? "flake.atlas" : "decor.atlas"];
+    if (!base || !base.source || !Pixi.Texture || !Pixi.Rectangle) return null;
+    var tex = track(new Pixi.Texture({ source: base.source, frame: new Pixi.Rectangle(m.x, m.y, m.w, m.h) }));
+    cache[key] = tex;
     return tex;
   }
   /* buildAll 产出的两个顶层可见量：cache 元数据与伙伴图纸（return 的导出面消费）。 */
@@ -42,13 +103,14 @@ function raxCreateSnowTaleAssets(Pixi, doc, res) {
     }
   }
 
-  /* 部分烘焙失败的兜底：已计数纹理必须随销毁回减（__raxThemeDiag 归零不变量）。 */
+  /* 部分烘焙失败的兜底：已计数纹理必须随销毁回减（__raxThemeDiag 归零不变量）。
+   * 只有四张底图带自己的 TextureSource（destroy(true) 连源一起销毁）；子帧只销毁 Texture 壳。 */
   function destroyAll() {
     var baked = ownedTextures.size;
     ownedTextures = new Set();
     Object.keys(cache).forEach(function (k) {
-      var isSub = /^flake\.(soft|floc|crys)\.[0-9]+$/.test(k) || k === "flake.soft" || k === "flake.crystal";
-      try { if (cache[k] && !cache[k].destroyed) cache[k].destroy(!isSub); } catch (e) { }
+      var isBase = k === "flake.atlas" || k === "decor.atlas" || k === "aurora.band" || k === "fog.bar";
+      try { if (cache[k] && !cache[k].destroyed) cache[k].destroy(isBase); } catch (e) { }
     });
     cache = Object.create(null);
     if (res && baked) res.add("textures", -baked);
@@ -57,29 +119,34 @@ function raxCreateSnowTaleAssets(Pixi, doc, res) {
   /* 41 行起的全部顶层烘焙在 buildAll 内执行：中途抛错（真实环境＝上下文丢失/画布异常）
    * 时销毁部分产物再上抛，不让桥的 Canvas2D 回落背上幽灵纹理。 */
   function buildAll() {
-    /* 1-2. Unified neutral-white snowflake atlas (4 soft grains + 6 irregular flocs + 4 crystals)
-     * Baked once at 2x Retina into a single GPU texture source with generous padding to prevent bleed. */
+    /* 1. Unified neutral-white snowflake atlas (SnowFX 4.1 · 照片级重绘：单 TextureSource、
+     * 48 变体＝16 soft 粉雪团 + 16 floc 聚合雪团 + 8 crys 实心柔边晶体 + 4 bokeh 虚焦档 + 4 streak
+     * 拖影档；8 列 × 6 行 × 64px，2x Retina，一次上传。行布局：row0-1 soft、row2-3 floc、
+     * row4 bokeh(0..3，0 最虚)＋streak(4..5 长档、6..7 短档)、row5 crys。
+     * 形态连续：soft＝实心不规则绒团（不是纯圆点），floc＝多团簇毛边，中间再由 bokeh／streak
+     * 覆盖近层两极；晶体是「粗线多遍叠出的实心体积＋冷白粉雪柔光＋边缘渐隐」，读起来是雪不是线稿。 */
     (function buildFlakeAtlas() {
-      var cell = 64, cols = 8, rows = 2, res = 2;
+      var cell = 64, cols = 8, rows = 6, res2 = 2;
       var atlasW = cell * cols, atlasH = cell * rows;
       var cv = doc.createElement("canvas");
-      cv.width = atlasW * res; cv.height = atlasH * res;
+      cv.width = atlasW * res2; cv.height = atlasH * res2;
       var c = cv.getContext("2d");
-      c.save(); c.scale(res, res);
+      c.save(); c.scale(res2, res2);
       function mkRng(seed0) {
         var s = seed0 >>> 0;
         return function () { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
       }
-      function softPuff(x, y, r, peakA) {
+      /* 实心粉雪团：芯部保持高不透明（到 ~0.55R 才开始衰减），外缘两个色阶渐隐——
+       * 与旧「辉光点」的区别是本体读得出面积与体积；sq 是纵向压扁（微不规则）。 */
+      function puffSolid(x, y, r, peakA, sq) {
         var g = c.createRadialGradient(x, y, 0, x, y, r);
-        /* SnowTale makeFlakeTexture (SnowPhysics.swift:22-39): warm-white core (1,0.99,0.95) and a
-         * warm-gold halo (1,0.84,0.52 @0.22 -> 1,0.80,0.45 @0) at locs 0 / 0.32 / 0.62 / 1. */
-        g.addColorStop(0, "rgba(255,252,242," + peakA.toFixed(3) + ")");
-        g.addColorStop(0.32, "rgba(255,248,232," + (peakA * 0.55).toFixed(3) + ")");
-        g.addColorStop(0.62, "rgba(255,224,170," + (peakA * 0.12).toFixed(3) + ")");
-        g.addColorStop(1, "rgba(255,204,115,0)");
+        g.addColorStop(0, raxSnowPowderRgba("core", peakA));
+        g.addColorStop(0.55, raxSnowPowderRgba("mid", peakA * 0.92));
+        g.addColorStop(0.85, raxSnowPowderRgba("halo", peakA * 0.30));
+        g.addColorStop(1, raxSnowPowderRgba("halo", 0));
         c.fillStyle = g;
-        c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
+        c.save(); c.translate(x, y); c.scale(1, sq === undefined ? 1 : sq);
+        c.beginPath(); c.arc(0, 0, r, 0, Math.PI * 2); c.fill(); c.restore();
       }
       function drawCell(col, row, fn) {
         c.save();
@@ -88,109 +155,256 @@ function raxCreateSnowTaleAssets(Pixi, doc, res) {
         fn();
         c.restore();
       }
-      /* 4 Soft grains (row 0, cols 0..3): clean neutral-white subtle dots & gentle ellipses */
-      var softSpecs = [
-        { sx: 1.0, sy: 1.0, rot: 0, r: 19, core: 0.52 },
-        { sx: 1.14, sy: 0.86, rot: 0.4, r: 18, core: 0.50 },
-        { sx: 0.88, sy: 1.12, rot: -0.5, r: 20, core: 0.54 },
-        { sx: 1.08, sy: 0.92, rot: 1.1, r: 21, core: 0.56 }
-      ];
-      for (var si = 0; si < 4; si++) {
-        (function (idx, sp) {
-          drawCell(idx, 0, function () {
-            c.rotate(sp.rot); c.scale(sp.sx, sp.sy);
-            softPuff(0, 0, sp.r, 0.96);
-            softPuff(-1.5, -1.0, sp.r * 0.46, 0.42);
-          });
-          flakeMeta["flake.soft." + idx] = { col: idx, row: 0, cell: cell, coreFrac: sp.core };
-        })(si, softSpecs[si]);
-      }
-      /* 6 Irregular snow flocs (row 0 cols 4..7, row 1 cols 0..1): organic multi-clump silhouettes */
-      var flocSeeds = [1019, 2083, 3191, 4273, 5387, 6421];
-      for (var fi = 0; fi < 6; fi++) {
+      /* 16 Soft grains (rows 0..1)：一主团＋2–3 枚贴附小团，轮廓微不规则、纵横比不一。
+       * coreFrac＝1.9×亮体占比（42 的 baseScale 公式以它把物理直径映到可见亮径，稳定雪面
+       * 直径 3 的远层四边形落在既有回归的 5–15px 窗口内）。 */
+      var softSeeds = [7919, 8059, 8221, 8389, 8539, 8663, 8819, 8969, 9103, 9241, 9391, 9511, 9631, 9769, 9883, 9973];
+      for (var si = 0; si < 16; si++) {
         (function (idx, seedVal) {
-          var col = idx < 4 ? 4 + idx : idx - 4;
-          var row = idx < 4 ? 0 : 1;
+          var col = idx % 8, row = Math.floor(idx / 8);
           var rnd = mkRng(seedVal);
+          var r = 17 + rnd() * 2.5, sq = 0.86 + rnd() * 0.2, rot = (rnd() - 0.5) * 1.4;
+          var lobeN = 2 + Math.floor(rnd() * 2);
           drawCell(col, row, function () {
-            var lobes = 5 + (idx % 3);
-            softPuff((rnd() - 0.5) * 3.5, (rnd() - 0.5) * 3.5, 11.5 + rnd() * 3, 0.86);
-            for (var l = 0; l < lobes; l++) {
-              var ang = (l / lobes) * Math.PI * 2 + (rnd() - 0.5) * 0.65;
-              var dist = 4.5 + rnd() * 8.5;
-              var rad = 6.5 + rnd() * 7.5;
-              softPuff(Math.cos(ang) * dist, Math.sin(ang) * dist, rad, 0.46 + rnd() * 0.36);
+            c.rotate(rot);
+            puffSolid(0, 0, r, 0.97, sq);
+            for (var l = 0; l < lobeN; l++) {
+              var ang = (l / lobeN) * Math.PI * 2 + rnd() * 1.2, dist = r * (0.42 + rnd() * 0.22);
+              puffSolid(Math.cos(ang) * dist, Math.sin(ang) * dist, r * (0.34 + rnd() * 0.2), 0.62, 1);
             }
-            for (var sp = 0; sp < 4; sp++) {
-              var sa = rnd() * Math.PI * 2, sd = 10 + rnd() * 7.5;
-              softPuff(Math.cos(sa) * sd, Math.sin(sa) * sd, 3.2 + rnd() * 3.0, 0.32 + rnd() * 0.25);
+            puffSolid(-r * 0.16, -r * 0.12, r * 0.42, 0.4, 1);
+          });
+          flakeMeta["flake.soft." + idx] = { atlas: "flake", col: col, row: row, cell: cell,
+            x: col * cell, y: row * cell, w: cell, h: cell,
+            coreFrac: +(1.9 * (2 * 0.78 * r) / cell).toFixed(3) };
+        })(si, softSeeds[si]);
+      }
+      /* 16 Irregular snow flocs (rows 2..3)：中央大实心团＋6–9 枚大瓣强重叠（融为一体，不留环缝）
+       * ＋6–9 枚毛边卫星（低 alpha 小团出绒毛）。 */
+      var flocSeeds = [1019, 2083, 3191, 4273, 5387, 6421, 7517, 7639, 7759, 7873, 7993, 8111, 8291, 8463, 8629, 8783];
+      for (var fi = 0; fi < 16; fi++) {
+        (function (idx, seedVal) {
+          var col = idx % 8, row = 2 + Math.floor(idx / 8);
+          var rnd = mkRng(seedVal);
+          var envelope = 0;
+          drawCell(col, row, function () {
+            puffSolid(0, 0, 12.5 + rnd() * 2.5, 0.95, 0.92 + rnd() * 0.16);
+            var lobes = 6 + Math.floor(rnd() * 4);
+            for (var l = 0; l < lobes; l++) {
+              var ang = (l / lobes) * Math.PI * 2 + (rnd() - 0.5) * 0.5;
+              var dist = 3 + rnd() * 4.5, rad = 7 + rnd() * 5;
+              puffSolid(Math.cos(ang) * dist, Math.sin(ang) * dist, rad, 0.78 + rnd() * 0.16, 1);
+              envelope = Math.max(envelope, dist + rad);
+            }
+            /* 毛边卫星贴着瓣团外沿（基准取瓣团定稿的 envelope，不回写自增）。 */
+            var lobed = envelope, fuzz = 6 + Math.floor(rnd() * 4);
+            for (var sp = 0; sp < fuzz; sp++) {
+              var sa = rnd() * Math.PI * 2, sd = lobed * (0.6 + rnd() * 0.25) + 2;
+              puffSolid(Math.cos(sa) * sd, Math.sin(sa) * sd, 2.2 + rnd() * 2.6, 0.24 + rnd() * 0.18, 1);
+              envelope = Math.max(envelope, sd + 4.8);
             }
           });
-          flakeMeta["flake.floc." + idx] = { col: col, row: row, cell: cell, coreFrac: 0.60 };
+          flakeMeta["flake.floc." + idx] = { atlas: "flake", col: col, row: row, cell: cell,
+            x: col * cell, y: row * cell, w: cell, h: cell,
+            coreFrac: +(1.9 * (envelope * 1.55) / cell).toFixed(3) };
         })(fi, flocSeeds[fi]);
       }
-      /* 4 SnowTale crystals (row 1, cols 2..5) per makeSparkleFlakeTexture (SnowPhysics.swift:42-80):
-       * 6 arms at 0.45 of the cell, lineWidth 3.4 (at 96px scale) with round caps, two V-branch pairs
-       * per arm at 0.20/0.33 with length 0.11/0.095 of the cell and angle +-pi/3.4, a solid centre
-       * disc, stroke (1,0.99,0.94,0.98) and a warm-gold glow (1,0.88,0.56,0.65) at 0.34 of the cell. */
-      var crysSeeds = [7331, 8447, 9551, 10663];
-      for (var ci = 0; ci < 4; ci++) {
-        (function (idx, seedVal) {
-          var col = 2 + idx, row = 1;
-          var rnd = mkRng(seedVal);
-          drawCell(col, row, function () {
-            c.lineCap = "round"; c.lineJoin = "round";
-            var glow = c.createRadialGradient(0, 0, 0, 0, 0, cell * 0.34);
-            glow.addColorStop(0, "rgba(255,224,143,0.65)");
-            glow.addColorStop(1, "rgba(255,204,107,0)");
-            c.fillStyle = glow;
-            c.beginPath(); c.arc(0, 0, cell * 0.34, 0, Math.PI * 2); c.fill();
-            var unit = cell / 96;
-            for (var arm = 0; arm < 6; arm++) {
-              var a = arm * Math.PI / 3;
-              var len = cell * 0.45;
-              var cos = Math.cos(a), sin = Math.sin(a);
-              c.strokeStyle = "rgba(255,252,240,0.98)";
-              c.lineWidth = 3.4 * unit;
-              c.beginPath(); c.moveTo(0, 0); c.lineTo(cos * len, sin * len); c.stroke();
-              c.lineWidth = 2.4 * unit;
-              for (var pair = 0; pair < 2; pair++) {
-                /* SnowPhysics.swift:66 branches start at s*frac (0.20 / 0.33 of the cell), not at
-                 * a fraction of the 0.45-cell arm. */
-                var at = pair === 0 ? 0.20 : 0.33;
-                var bl = (pair === 0 ? 0.11 : 0.095) * cell;
-                var bx = cos * cell * at, by = sin * cell * at;
-                for (var side = -1; side <= 1; side += 2) {
-                  var ba = a + side * Math.PI / 3.4;
-                  c.beginPath(); c.moveTo(bx, by); c.lineTo(bx + Math.cos(ba) * bl, by + Math.sin(ba) * bl); c.stroke();
-                }
-              }
-            }
-            c.fillStyle = "rgba(255,252,240,0.98)";
-            c.beginPath(); c.arc(0, 0, 5.2 * unit, 0, Math.PI * 2); c.fill();
-            void rnd;
+      /* 4 预烘焙虚焦 bokeh（row 4, cols 0..3）：按强度排序的柔盘＋微亮环——变体 0 最虚（极近景
+       * 大颗）、3 最轻（14px 出头刚离开清晰段），深度连续过渡由 39 的 raxSnowBokehTier 选档。
+       * 盘面整体接近均匀（失焦是把光摊平，不是中心掏空），环只是边缘略亮。 */
+      for (var bi = 0; bi < 4; bi++) {
+        (function (idx) {
+          var rnd = mkRng(6311 + idx * 127);
+          /* 真机复看（第二轮）：盘缘太实、亮环太亮会读成「灰色棉垫」。边缘拉长渐隐、环减半。 */
+          var ring = 0.08 + (3 - idx) * 0.03, body = 0.34 + (3 - idx) * 0.05, r = 22 + (3 - idx) * 1.2;
+          drawCell(idx, 4, function () {
+            var g = c.createRadialGradient(0, 0, 0, 0, 0, r);
+            g.addColorStop(0, "rgba(250,251,253," + (body * 0.80).toFixed(3) + ")");
+            g.addColorStop(0.5, "rgba(249,251,253," + (body * 0.92).toFixed(3) + ")");
+            g.addColorStop(0.7, "rgba(248,250,252," + (body * 0.78).toFixed(3) + ")");
+            g.addColorStop(0.86, "rgba(247,249,252," + (body * 0.42).toFixed(3) + ")");
+            g.addColorStop(1, "rgba(246,248,252,0)");
+            c.fillStyle = g; c.beginPath(); c.arc(0, 0, r, 0, Math.PI * 2); c.fill();
+            var rim = c.createRadialGradient(0, 0, r * 0.6, 0, 0, r * 0.97);
+            rim.addColorStop(0, "rgba(252,253,255,0)");
+            rim.addColorStop(0.6, "rgba(252,253,255," + (ring * 0.5).toFixed(3) + ")");
+            rim.addColorStop(0.85, "rgba(252,253,255," + (ring * 0.7).toFixed(3) + ")");
+            rim.addColorStop(1, "rgba(252,253,255,0)");
+            c.fillStyle = rim; c.beginPath(); c.arc(0, 0, r, 0, Math.PI * 2); c.fill();
+            c.fillStyle = "rgba(253,254,255," + (0.10 + 0.08 * ring).toFixed(3) + ")";
+            c.beginPath(); c.arc(-r * 0.12 + (rnd() - 0.5) * 2, -r * 0.12, r * 0.3, 0, Math.PI * 2); c.fill();
           });
-          flakeMeta["flake.crys." + idx] = { col: col, row: row, cell: cell, coreFrac: 0.72 };
-        })(ci, crysSeeds[ci]);
+          flakeMeta["flake.bokeh." + idx] = { atlas: "flake", col: idx, row: 4, cell: cell,
+            x: idx * cell, y: 4 * cell, w: cell, h: cell,
+            coreFrac: +(1.9 * (2 * r * 0.9) / cell / 1.35).toFixed(3) };
+        })(bi);
+      }
+      /* 4 预烘焙拖影 streak（row 4, cols 4..7）：沿本地 +x 的运动拖尾＋亮头；cols 4-5 长档
+       * （速度 ≥330px/s）、cols 6-7 短档——分档见 39 的 raxSnowStreakTier，连续拉伸仍由
+       * 实例批 scaleX 按 raxSnowStreakStretch 完成。 */
+      for (var ti = 0; ti < 4; ti++) {
+        (function (idx) {
+          var rnd = mkRng(7717 + idx * 131);
+          var isLong = idx < 2;
+          var len = isLong ? 27 : 18, thick = (isLong ? 5.2 : 6.0) + rnd() * 2;
+          drawCell(4 + idx, 4, function () {
+            var g = c.createLinearGradient(-len, 0, len * 0.45, 0);
+            g.addColorStop(0, "rgba(250,251,253,0)");
+            g.addColorStop(0.5, "rgba(250,251,253,0.30)");
+            g.addColorStop(0.85, "rgba(252,253,255,0.78)");
+            g.addColorStop(1, "rgba(253,254,255,0.92)");
+            c.fillStyle = g;
+            c.beginPath(); c.ellipse(-2, 0, len, thick, 0, 0, Math.PI * 2); c.fill();
+            var head = c.createRadialGradient(len * 0.42, 0, 0, len * 0.42, 0, 8.5);
+            head.addColorStop(0, "rgba(253,254,255,0.95)");
+            head.addColorStop(1, "rgba(250,251,253,0)");
+            c.fillStyle = head; c.beginPath(); c.arc(len * 0.42, 0, 8.5, 0, Math.PI * 2); c.fill();
+          });
+          flakeMeta["flake.streak." + idx] = { atlas: "flake", col: 4 + idx, row: 4, cell: cell,
+            x: (4 + idx) * cell, y: 4 * cell, w: cell, h: cell, coreFrac: 0.68 };
+        })(ti);
+      }
+      /* 8 实心柔边晶体 (row 5, cols 0..7)：形状参数仍每枚一组（六枝共用，六重对称不变）。
+       * 线稿是「贴纸」：三次描边遍（宽柔→中→亮芯，shadowBlur 递减）叠出体积，再整体叠冷白粉雪
+       * 柔光，最后 destination-in 径向渐隐把边缘 alpha 收掉——读起来是雪。全部为一次性离屏烘焙。 */
+      var crysSeeds = [7331, 8447, 9551, 10663, 11777, 11827, 11953, 12071];
+      var crysShapes = [];
+      for (var cs = 0; cs < 8; cs++) {
+        var crnd = mkRng(crysSeeds[cs]);
+        crysShapes.push({ rot: crnd() * Math.PI / 3, len: 0.40 + crnd() * 0.08, at0: 0.16 + crnd() * 0.05, at1: 0.30 + crnd() * 0.05,
+          bl0: 0.09 + crnd() * 0.04, bl1: 0.08 + crnd() * 0.035, spread: Math.PI / 3.4 + (crnd() - 0.5) * 0.3, width: 3.0 + crnd() * 0.8 });
+      }
+      function crystalBackdrop(shape) {
+        var glow = c.createRadialGradient(0, 0, 0, 0, 0, cell * 0.36);
+        glow.addColorStop(0, raxSnowPowderRgba("edge", 0.30));
+        glow.addColorStop(1, raxSnowPowderRgba("edge", 0));
+        c.fillStyle = glow;
+        c.beginPath(); c.arc(0, 0, cell * 0.36, 0, Math.PI * 2); c.fill();
+      }
+      function crystalArms(shape, pass) {
+        var unit = cell / 96;
+        c.save();
+        c.rotate(shape.rot);
+        c.lineCap = "round"; c.lineJoin = "round";
+        /* 低对比：三遍都是半透明（宽柔→中→亮芯），叠完的晶体亮度停在 ~0.6 白，不抢粉雪的戏。 */
+        var lw = pass === 0 ? 1.9 : pass === 1 ? 1.2 : 0.72;
+        c.strokeStyle = pass === 2 ? raxSnowPowderRgba("core", 0.46) : raxSnowPowderRgba(pass === 0 ? "edge" : "mid", pass === 0 ? 0.12 : 0.24);
+        c.lineWidth = shape.width * lw * unit;
+        c.shadowColor = raxSnowPowderRgba("edge", 0.7);
+        c.shadowBlur = pass === 0 ? 7 : pass === 1 ? 3.5 : 1.5;
+        for (var arm = 0; arm < 6; arm++) {
+          var a = arm * Math.PI / 3;
+          var len = cell * shape.len;
+          var cos = Math.cos(a), sin = Math.sin(a);
+          c.beginPath(); c.moveTo(0, 0); c.lineTo(cos * len, sin * len); c.stroke();
+          for (var pair = 0; pair < 2; pair++) {
+            /* SnowPhysics.swift:66 branches start at s*frac (0.20 / 0.33 of the cell), not at
+             * a fraction of the 0.45-cell arm. */
+            var at = pair === 0 ? shape.at0 : shape.at1;
+            var bl = (pair === 0 ? shape.bl0 : shape.bl1) * cell;
+            var bx = cos * cell * at, by = sin * cell * at;
+            for (var side = -1; side <= 1; side += 2) {
+              var ba = a + side * shape.spread;
+              c.beginPath(); c.moveTo(bx, by); c.lineTo(bx + Math.cos(ba) * bl, by + Math.sin(ba) * bl); c.stroke();
+            }
+          }
+        }
+        c.shadowBlur = 0;
+        c.restore();
+      }
+      function crystalSoften() {
+        /* 冷白粉雪柔光整体罩一层（体积感的「雪面」），再把边缘 alpha 径向渐隐收掉。 */
+        var powder = c.createRadialGradient(0, 0, 0, 0, 0, cell * 0.40);
+        powder.addColorStop(0, raxSnowPowderRgba("core", 0.22));
+        powder.addColorStop(0.6, raxSnowPowderRgba("core", 0.09));
+        powder.addColorStop(1, raxSnowPowderRgba("core", 0));
+        c.fillStyle = powder;
+        c.beginPath(); c.arc(0, 0, cell * 0.40, 0, Math.PI * 2); c.fill();
+        c.globalCompositeOperation = "destination-in";
+        var fade = c.createRadialGradient(0, 0, 0, 0, 0, cell * 0.5);
+        fade.addColorStop(0, "rgba(0,0,0,1)");
+        fade.addColorStop(0.6, "rgba(0,0,0,0.9)");
+        fade.addColorStop(1, "rgba(0,0,0,0)");
+        c.fillStyle = fade;
+        c.fillRect(-cell * 0.5, -cell * 0.5, cell, cell);
+        c.globalCompositeOperation = "source-over";
+        c.fillStyle = raxSnowPowderRgba("core", 0.8);
+        c.beginPath(); c.arc(0, 0, 5.2 * (cell / 96), 0, Math.PI * 2); c.fill();
+      }
+      for (var cb = 0; cb < 8; cb++) {
+        (function (idx) {
+          drawCell(idx, 5, function () { crystalBackdrop(crysShapes[idx]); });
+        })(cb);
+      }
+      for (var pass = 0; pass < 3; pass++) {
+        for (var cp = 0; cp < 8; cp++) {
+          (function (idx) {
+            drawCell(idx, 5, function () { crystalArms(crysShapes[idx], pass); });
+          })(cp);
+        }
+      }
+      for (var co = 0; co < 8; co++) {
+        (function (idx) {
+          drawCell(idx, 5, function () { crystalSoften(); });
+        })(co);
+      }
+      for (var cm = 0; cm < 8; cm++) {
+        var col = cm, row = 5;
+        flakeMeta["flake.crys." + cm] = { atlas: "flake", col: col, row: row, cell: cell,
+          x: col * cell, y: row * cell, w: cell, h: cell, coreFrac: 1.35, draw: 0.8,
+          shape: crysShapes[cm] };   /* SnowFX 4.1 · F1：shape 供回归断言图案可区分、六枝同参；draw＝整体缩小（晶体只应小朵出现） */
       }
       c.restore();
       var baseSource = Pixi.CanvasSource
-        ? new Pixi.CanvasSource({ resource: cv, resolution: res })
+        ? new Pixi.CanvasSource({ resource: cv, resolution: res2 })
         : Pixi.Texture.from(cv).source;
       cache["flake.atlas"] = track(new Pixi.Texture({ source: baseSource }));
-      Object.keys(flakeMeta).forEach(function (key) {
-        var m = flakeMeta[key];
-        var tex = track(Pixi.Rectangle
-          ? new Pixi.Texture({ source: baseSource, frame: new Pixi.Rectangle(m.col * m.cell, m.row * m.cell, m.cell, m.cell) })
-          : cache["flake.atlas"]);
-        cache[key] = tex;
-        m.tex = tex;
-      });
-      cache["flake.soft"] = cache["flake.soft.0"];
-      cache["flake.crystal"] = cache["flake.crys.0"];
     })();
+    /* 2b. SnowFX 4.1 · F4／F13：极光带与低层雾条各一张预烘焙小纹理（绘制函数在 39，Canvas2D 画同一张位图）。
+     * 这两张保持独立画布（各自一张 TextureSource）：体积小、且既有回归按画布序与尺寸钉住。 */
+    bakeStandalone("aurora.band", 256, 128, function (c) { raxSnowPaintAuroraBand(c, 256, 128); }, 1);
+    bakeStandalone("fog.bar", 256, 36, function (c) { raxSnowPaintFogBar(c, 256, 36); }, 1);
+    /* 2c. SnowFX 4.1 · F15：装饰贴图全部并入 decor.atlas（路灯光晕由 bulb.glow 叠加、篝火火焰由
+     * 光源池与烟粒子叠加）。绘制函数与旧版逐字一致。 */
+    bakeDecor("lamp.post", 26, 64, function (c) {
+      c.translate(13, 62);
+      c.fillStyle = "rgba(38,44,54,1)"; c.fillRect(-2, -58, 4, 58);
+      c.fillStyle = "rgba(56,64,78,1)"; c.fillRect(-2, -58, 1.6, 58);
+      c.beginPath(); c.ellipse(0, 0, 7, 2.6, 0, 0, Math.PI * 2); c.fillStyle = "rgba(30,35,44,1)"; c.fill();
+      c.beginPath(); c.moveTo(-6.5, -58); c.quadraticCurveTo(0, -66, 6.5, -58); c.closePath(); c.fillStyle = "rgba(38,44,54,1)"; c.fill();
+      c.beginPath(); c.arc(0, -56.5, 4.6, 0, Math.PI * 2); c.fillStyle = "rgba(255,214,120,1)"; c.fill();
+      c.fillStyle = "rgba(255,244,205,1)"; c.beginPath(); c.arc(-1.2, -57.6, 1.8, 0, Math.PI * 2); c.fill();
+      c.strokeStyle = "rgba(240,247,253,0.9)"; c.lineWidth = 2; c.lineCap = "round";
+      c.beginPath(); c.moveTo(-5.5, -59.5); c.quadraticCurveTo(0, -63.5, 5.5, -59.5); c.stroke();
+    }, 2);
+    bakeDecor("icicle.edge", 48, 22, function (c) {
+      c.translate(24, 0);
+      function icicle(x, len, w) {
+        var g = c.createLinearGradient(0, 0, 0, len);
+        g.addColorStop(0, "rgba(214,234,248,0.95)");
+        g.addColorStop(0.55, "rgba(168,206,232,0.8)");
+        g.addColorStop(1, "rgba(196,228,246,0.05)");
+        c.fillStyle = g;
+        c.beginPath(); c.moveTo(x - w, 0); c.quadraticCurveTo(x - w * 0.4, len * 0.55, x, len);
+        c.quadraticCurveTo(x + w * 0.4, len * 0.55, x + w, 0); c.closePath(); c.fill();
+        c.strokeStyle = "rgba(240,250,255,0.7)"; c.lineWidth = 0.7;
+        c.beginPath(); c.moveTo(x - w * 0.55, 0.5); c.quadraticCurveTo(x - w * 0.2, len * 0.45, x - 0.4, len - 1.2); c.stroke();
+      }
+      [-19, -13, -6, 1, 8, 15, 20].forEach(function (x, i) { icicle(x, 7 + ((i * 5) % 4) * 3.2 + (i % 3) * 1.4, 2.1 + (i % 2) * 0.8); });
+    }, 2);
+    bakeDecor("fire.pit", 30, 18, function (c) {
+      c.translate(15, 16);
+      for (var s = 0; s < 7; s++) {
+        var a = (s / 7) * Math.PI * 2;
+        c.fillStyle = s % 2 ? "rgba(96,102,116,1)" : "rgba(118,124,138,1)";
+        c.beginPath(); c.arc(Math.cos(a) * 10.5, Math.sin(a) * 3.4 - 1.5, 2.6, 0, Math.PI * 2); c.fill();
+      }
+      c.strokeStyle = "rgba(112,64,33,1)"; c.lineWidth = 3; c.lineCap = "round";
+      c.beginPath(); c.moveTo(-6.5, -1); c.lineTo(6.5, -3.5); c.moveTo(-6, -4); c.lineTo(6, -0.8); c.stroke();
+      c.fillStyle = "rgba(255,158,64,0.9)"; c.beginPath(); c.arc(0, -3, 2.6, 0, Math.PI * 2); c.fill();
+    }, 2);
     /* 3. SnowTale makeBulbTexture: 48x48 additive radial glow (tinted per bulb / glint) */
-    bake("bulb.glow", 48, 48, function (c) {
+    bakeDecor("bulb.glow", 48, 48, function (c) {
       var g = c.createRadialGradient(24, 24, 0, 24, 24, 24);
       g.addColorStop(0, "rgba(255,255,255,1)");
       g.addColorStop(0.24, "rgba(255,255,255,0.72)");
@@ -199,9 +413,9 @@ function raxCreateSnowTaleAssets(Pixi, doc, res) {
       c.fillStyle = g; c.fillRect(0, 0, 48, 48);
     }, 1);
     /* 3b. 接触阴影（SnowFX v2 · S5）：一张 32×16 软椭圆，所有轮／脚／树根落点共用；白色本体，按主题 tint。 */
-    bake("shadow.soft", 32, 16, function (c) { raxSnowPaintShadowSprite(c, 32, 16, null); }, 2);
+    bakeDecor("shadow.soft", 32, 16, function (c) { raxSnowPaintShadowSprite(c, 32, 16, null); }, 2);
     /* 4. SnowTale makeSnowballTexture + makeSpeckTexture: 128x128 3D shaded ball + specks */
-    bake("snowball.body", 128, 128, function (c) {
+    bakeDecor("snowball.body", 128, 128, function (c) {
       c.save(); c.beginPath(); c.arc(64, 64, 63, 0, Math.PI * 2); c.clip();
       var g = c.createRadialGradient(48.64, 46.08, 0, 64, 64, 70.4);
       g.addColorStop(0, "rgba(255,255,255,1)");
@@ -209,7 +423,7 @@ function raxCreateSnowTaleAssets(Pixi, doc, res) {
       g.addColorStop(1, "rgba(173,191,224,1)");
       c.fillStyle = g; c.fillRect(0, 0, 128, 128); c.restore();
     }, 1);
-    bake("snowball.specks", 128, 128, function (c) {
+    bakeDecor("snowball.specks", 128, 128, function (c) {
       c.save(); c.beginPath(); c.arc(64, 64, 58, 0, Math.PI * 2); c.clip();
       var seed = 1337;
       function rnd() { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; }
@@ -221,12 +435,12 @@ function raxCreateSnowTaleAssets(Pixi, doc, res) {
       c.restore();
     }, 1);
     /* 5. Heart + white dot particles */
-    bake("fx.dot", 24, 24, function (c) {
+    bakeDecor("fx.dot", 24, 24, function (c) {
       var g = c.createRadialGradient(12, 12, 0, 12, 12, 12);
       g.addColorStop(0, "rgba(255,255,255,1)"); g.addColorStop(0.55, "rgba(255,255,255,0.85)"); g.addColorStop(1, "rgba(255,255,255,0)");
       c.fillStyle = g; c.fillRect(0, 0, 24, 24);
     }, 1);
-    bake("fx.heart", 24, 24, function (c) {
+    bakeDecor("fx.heart", 24, 24, function (c) {
       c.fillStyle = "#e63946"; c.beginPath();
       c.moveTo(12, 20);
       c.bezierCurveTo(12, 18.5, 4, 14, 4, 8.5);
@@ -248,7 +462,7 @@ function raxCreateSnowTaleAssets(Pixi, doc, res) {
     for (var gi = 0; gi < 4; gi++) {
       (function (idx) {
         var sz = giftSizes[idx], th = giftPal[idx], w = sz[0], h = sz[1];
-        bake("gift." + idx, 32, 32, function (c) {
+        bakeDecor("gift." + idx, 32, 32, function (c) {
           c.translate(16, 18);
           rr(c, -w / 2, -h / 2, w, h, 2.5); c.fillStyle = th.box; c.fill();
           c.strokeStyle = "rgba(0,0,0,0.16)"; c.lineWidth = 0.6; c.stroke();
@@ -270,7 +484,7 @@ function raxCreateSnowTaleAssets(Pixi, doc, res) {
     /* 7. SnowTale 4 blind-box mini prizes (makeMiniPrizeNode, exact geometry) */
     for (var pi = 0; pi < 4; pi++) {
       (function (kind) {
-        bake("prize." + kind, 36, 36, function (c) {
+        bakeDecor("prize." + kind, 36, 36, function (c) {
           c.translate(18, 18);
           var g = c.createRadialGradient(0, 0, 0, 0, 0, 14);
           g.addColorStop(0, "rgba(255,224,107,0.48)"); g.addColorStop(1, "rgba(255,224,107,0)");
@@ -304,7 +518,7 @@ function raxCreateSnowTaleAssets(Pixi, doc, res) {
       })(pi);
     }
     /* 8. SnowTale Christmas tree base (86pt tall, 64pt wide, origin at bottom-center (32,84)) */
-    bake("tree.base", 64, 88, function (c) {
+    bakeDecor("tree.base", 64, 88, function (c) {
       c.translate(32, 86);
       rr(c, -5.5, -14, 11, 14, 2); c.fillStyle = "rgba(112,64,33,1)"; c.fill();
       var tiers = [
@@ -330,14 +544,14 @@ function raxCreateSnowTaleAssets(Pixi, doc, res) {
       rr(c, 9, -8.6, 10, 8.6, 1.5); c.fillStyle = "rgba(36,128,71,1)"; c.fill();
       c.fillStyle = "rgba(250,204,71,1)"; c.fillRect(12.9, -8.6, 2.2, 8.6);
     }, 2);
-    bake("tree.star", 20, 20, function (c) {
+    bakeDecor("tree.star", 20, 20, function (c) {
       c.translate(10, 10); c.fillStyle = "rgba(255,214,56,1)"; c.strokeStyle = "rgba(255,242,166,0.9)"; c.lineWidth = 0.8;
       c.beginPath();
       for (var i = 0; i < 10; i++) { var a = i * Math.PI / 5 - Math.PI / 2, r = i % 2 ? 3.2 : 7.2; if (!i) c.moveTo(Math.cos(a) * r, Math.sin(a) * r); else c.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
       c.closePath(); c.fill(); c.stroke();
     }, 2);
     /* 9. SnowTale makeParachuteNode (52x56, anchor at bottom-center (26,54) = buddy waist/feet offset) */
-    bake("parachute", 52, 56, function (c) {
+    bakeDecor("parachute", 52, 56, function (c) {
       c.translate(26, 36);
       c.strokeStyle = "rgba(245,245,245,0.72)"; c.lineWidth = 1;
       [-19, -7.5, 7.5, 19].forEach(function (cx) { c.beginPath(); c.moveTo(0, 20); c.lineTo(cx, 0); c.stroke(); });
@@ -431,21 +645,41 @@ function raxCreateSnowTaleAssets(Pixi, doc, res) {
         head: [["p", "Es", ["m", -7, -1], ["l", -13.5, 3], ["l", -7, 3.5]], ["p", "Es", ["m", 7, -1], ["l", 13.5, 3], ["l", 7, 3.5]], ["e", 0, 0, 18, 16.5, "Es"],
           ["c", -2.8, -2, 2, "C"], ["c", 6.6, -2, 2, "C"], ["c", -0.6, 1.2, 1.4, "K"], ["c", 5, 1.2, 1.4, "K"], ["s", "K", 1.3, ["m", 0, -2.8], ["q", 2.5, -5.2, 5, -2.8]],
           ["p", "G", ["m", -8, 6], ["q", -2, 18, -10, 19], ["q", 4, 15, 8, 6]], ["r", 0, 6.5, 17, 4, 2, "R"], ["c", -10.5, 19, 2.7, "Y"]]
+      },
+      /* SnowFX 4.1 · F15：新伙伴图纸（只烘焙登记，出生种类由物理侧决定，本批不启用）。 */
+      fox: {
+        pawAt: [7, 11], tailAt: [-11, 11],
+        tail: [["e", -3, 6, 10, 13, "O", 0.5], ["e", -5.5, 9.5, 5, 7, "F", 0.5]],
+        body: [["e", -6, 3, 8, 5.5, "O"], ["e", 0, 10, 21, 16, "O"], ["e", 1.5, 13, 10, 9, "F"], ["e", 6, 3, 8, 5.5, "O"], ["r", 2, 17, 16, 4.5, 2.2, "K"], ["r", -4, 13, 4.2, 8.5, 2, "K", 0.2]],
+        paw: [["e", 3, -2, 7.5, 5, "O"]],
+        headAt: [2, 25],
+        head: [["e", -8, 9, 5, 9, "O", 0.5], ["e", 10.5, 9, 4.4, 8, "O", -0.6], ["e", 0, 0, 20, 17.5, "O"], ["e", 3, 2.5, 11, 7.5, "F"],
+          ["c", -3.4, -2.4, 2.3, "K"], ["c", 7.2, -2.4, 2.3, "K"], ["c", 0.2, 1.2, 1.4, "K"], ["c", 6.4, 1.2, 1.4, "K"],
+          ["p", "F", ["m", 7.5, 3.4], ["l", 11, 5.6], ["l", 7.2, 6.2]]]
+      },
+      rabbit: {
+        pawAt: [6, 13],
+        body: [["e", -5.5, 3.5, 8, 5.5, "F"], ["e", 0, 11, 20, 17, "F"], ["e", 1.5, 14, 9, 8, "S"], ["e", 6, 3.5, 8, 5.5, "F"], ["r", 2, 18, 16, 4.5, 2.2, "R"], ["r", -4, 14, 4.2, 8.5, 2, "S", 0.2]],
+        paw: [["e", 3, -2, 7.5, 5, "F"]],
+        headAt: [1, 26],
+        head: [["e", -7.5, 12, 4.2, 11, "F", 0.35], ["e", 8, 12.5, 4, 10.5, "F", -0.5], ["e", -7.2, 12.6, 2.2, 6.5, "C", 0.35], ["e", 7.8, 13, 2, 6.2, "C", -0.5], ["e", 0, 0, 19, 17.5, "F"], ["e", 3.5, 2.5, 10.5, 7, "S"],
+          ["c", -3.2, -2.2, 2.2, "K"], ["c", 7, -2.2, 2.2, "K"], ["c", 0.2, 1.4, 1.3, "K"], ["c", 6.2, 1.4, 1.3, "K"],
+          ["p", "C", ["m", -6.5, 6.5], ["q", -4, 9.5, -2.5, 6.8]], ["p", "C", ["m", 8.5, 6.5], ["q", 6.5, 9.5, 5, 6.8]]]
       }
     });
     Object.keys(buddyDefs).forEach(function (kind) {
       var def = buddyDefs[kind];
       /* Body+head texture: 44x56, anchor at (22, 54) = feet origin (0, 0) */
-      bake("buddy." + kind + ".body", 44, 56, function (c) {
+      bakeDecor("buddy." + kind + ".body", 44, 56, function (c) {
         def.body.forEach(function (p) { drawBuddyPart(c, p, 22, 54); });
         def.head.forEach(function (p) { drawBuddyPart(c, p, 22 + def.headAt[0], 54 - def.headAt[1]); });
       }, 2);
       /* Articulated pawF texture: 24x24, anchor at center (12, 12) = pawF pivot */
-      bake("buddy." + kind + ".paw", 24, 24, function (c) {
+      bakeDecor("buddy." + kind + ".paw", 24, 24, function (c) {
         def.paw.forEach(function (p) { drawBuddyPart(c, p, 12, 12); });
       }, 2);
       if (def.tail) {
-        bake("buddy." + kind + ".tail", 24, 24, function (c) {
+        bakeDecor("buddy." + kind + ".tail", 24, 24, function (c) {
           def.tail.forEach(function (p) { drawBuddyPart(c, p, 12, 12); });
         }, 2);
       }
@@ -459,7 +693,7 @@ function raxCreateSnowTaleAssets(Pixi, doc, res) {
     };
     Object.keys(plowPalettes).forEach(function (style) {
       var pal = plowPalettes[style];
-      bake("plow." + style, 88, 44, function (c) {
+      bakeDecor("plow." + style, 88, 44, function (c) {
         c.translate(44, 42);
         c.scale(-1, 1);   /* mirror so blade faces LEFT for right-to-left sweep */
         /* Cargo */
@@ -507,18 +741,35 @@ function raxCreateSnowTaleAssets(Pixi, doc, res) {
         c.strokeStyle = pal.edge; c.lineWidth = 0.8; c.stroke();
       }, 2);
     });
-    bake("plow.wheel", 16, 16, function (c) {
+    bakeDecor("plow.wheel", 16, 16, function (c) {
       c.translate(8, 8);
       c.fillStyle = "rgba(31,33,38,1)"; c.beginPath(); c.arc(0, 0, 5.5, 0, Math.PI * 2); c.fill();
       c.fillStyle = "rgba(158,168,184,1)"; c.beginPath(); c.arc(0, 0, 2.3, 0, Math.PI * 2); c.fill();
       c.fillStyle = "rgba(31,33,38,1)"; c.fillRect(-1.75, -0.5, 3.5, 1);
     }, 2);
+    buildDecorAtlas();
   }
   try { buildAll(); } catch (e) { destroyAll(); throw e; }
 
   return {
-    get: function (key) { return cache[key] || null; },
+    /* 子帧惰性创建：未知键返回 null；flake.soft／flake.crystal 两个别名指向惰性创建的 .0。 */
+    get: function (key) {
+      if (cache[key]) return cache[key];
+      if (key === "flake.soft") return subTex("flake.soft.0");
+      if (key === "flake.crystal") return subTex("flake.crys.0");
+      return subTex(key);
+    },
     flakeMeta: function (key) { return flakeMeta[key] || flakeMeta["flake.soft.0"]; },
+    /* 装饰子帧的逻辑框（图集内 {x,y,w,h}）：42 的冰棱单针子帧按它裁剪。 */
+    decorFrame: function (key) {
+      var m = decorMeta[key];
+      return m ? { x: m.x, y: m.y, w: m.w, h: m.h } : null;
+    },
+    /* 雪flake 图集的唯一 TextureSource（instanced 批的绑定对象；子帧 UV 按它的逻辑尺寸归一化）。 */
+    flakeAtlasSource: function () {
+      var t = cache["flake.atlas"];
+      return t && t.source ? t.source : null;
+    },
     buddyDefs: buddyDefs,
     destroy: destroyAll
   };

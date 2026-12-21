@@ -3,7 +3,7 @@
 function zuThemeSnowProvider(opts) {
   return {
     manifest: {
-      schemaVersion: 1, version: "1.2.7", engineApi: 1, requiresPet: false, network: false, assets: [],
+      schemaVersion: 1, version: "1.3.0", engineApi: 1, requiresPet: false, network: false, assets: [],
       id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, supportedHosts: ["zcode"],
       channels: ["foreground", "interaction"], capabilities: ["particles", "accumulation", "snowballs", "snowmen", "plow", "trees", "sleigh", "gifts", "meteors", "audio"],
       settingsKey: "snowtale"
@@ -104,7 +104,9 @@ function zuThemeSnowProvider(opts) {
             maxDepth: settings.maxPileDepth, scope: settings.scope, ledgeSnow: settings.dockSnow !== false,
             dockSnow: settings.windowSnow !== false, cornerSnow: settings.cornerSnow !== false,
             snowViewport: host.snowViewport || null,
-            surfaces: surfaces, rng: opts.rng, buddies: true });
+            surfaces: surfaces, rng: opts.rng, buddies: true,
+            /* SnowFX 4.1 · F11：雪体按质量-密度建模（压实不丢雪、脚印、风蚀再沉积）。物理与渲染解耦——画质档位不影响同一模拟输入下的积雪速率。 */
+            snowBody: true });
           if (opts.statistics) ctx.scope.defer(function () { opts.statistics.flush(); });
           if (!simulation.configure({ density: settings.density, flakeSize: settings.flakeSize, wind: settings.wind, busy: host.busy !== false })) throw new Error("simulation unavailable");
           lastPhysicalSig = physicalSignature(host);
@@ -134,6 +136,8 @@ function zuThemeSnowProvider(opts) {
               quality: ctx.runtime.quality, simulation: simulation, res: opts.res || null,
               onFirstFrame: signalFirstFrame,
               isCurrent: function () { return !ctx.signal.aborted && opts.isCurrent(ctx.generation) === true; },
+              /* SnowFX 4.1 · 审查 A P1-3：风声接线——GPU 场景每帧回的归一风强驱动 AudioBus 的循环风声（bell 关＝无总线＝不接）。 */
+              onWind: bell && typeof bell.setWind === "function" ? function (level) { bell.setWind(level); } : null,
               onFault: function (reason) {
                 if (reason === "budget_long_frame") ctx.degrade(reason);
                 else ctx.revoke(reason);
@@ -195,14 +199,31 @@ function zuThemeSnowProvider(opts) {
             if (settings.bell && capabilities.indexOf("audio") >= 0 && typeof opts.window.AudioContext === "function") bell = zuSnowCreateBell(opts.window, function () {
               return !ctx.signal.aborted && opts.isCurrent(ctx.generation) === true && opts.document.visibilityState === "visible";
             }, opts.res || null);
-            if (typeof simulation.setBell === "function") simulation.setBell(settings.bell === true, bell ? function () { bell.ring(); } : null,
+            /* SnowFX 4.1 · F14：堆雪人那一声走 AudioBus 的雪球音（没有 play 的旧桩回退 ring）。 */
+            if (typeof simulation.setBell === "function") simulation.setBell(settings.bell === true, bell ? function () { if (!(typeof bell.play === "function" && bell.play("snowball"))) bell.ring(); } : null,
               bell && typeof bell.ringSanta === "function" ? function () { bell.ringSanta(); } : null);
             interaction = zuSnowCreateInput({ document: opts.document, window: opts.window, root: opts.root,
               sceneLabels: opts.sceneLabels, sleigh: settings.sleigh, res: opts.res || null,
               bell: bell, snowballs: settings.snowballs, snowmen: settings.snowmen, stackLabel: opts.stackLabel,
+              /* SnowFX 4.1 · F12：鼠标扫风是独立开关（默认关）；风避开宿主硬区。 */
+              pointerWind: settings.pointerWindEnabled === true, hardZones: host.hardZones || null,
               simulation: simulation, surfaces: host.surfaces, label: opts.snowballLabel, subscribeInvalidation: opts.subscribeInteractionInvalidation,
               isCurrent: function () { return !ctx.signal.aborted && opts.isCurrent(ctx.generation) === true; } });
             if (!interaction.mount()) throw new Error("interaction unavailable");
+          }
+          /* SnowFX 4.1 · F7–F10：AI 联动是独立开关（默认关）。开＝把 Core 归一后的 ai 快照与离散事件转给模拟：
+           * 速度只改天气目标（阵风强度、近层扰动），不动粒子预算；成功→一次克制庆祝（30s 冷却），失败→轻反馈（10s），
+           * 发送→一小撮有界雪屑；未知／过期速度回中性。关＝一个字节都不转发。 */
+          if (settings.aiWeatherEnabled === true && typeof simulation.setAiEnabled === "function") {
+            simulation.setAiEnabled(true);
+            if (typeof opts.subscribeAi === "function") {
+              var unsubscribeAi = opts.subscribeAi(function (ai, kind) {
+                if (!simulation) return;
+                /* ai === null（Core 撤回）也要转给模拟：setAiState(null) 把阶段与速度目标复位到中性。 */
+                try { if (kind) simulation.onSceneEvent(kind); else if (ai !== undefined && ai !== false) simulation.setAiState(ai); } catch (e) { }
+              });
+              ctx.scope.defer(unsubscribeAi);
+            }
           }
         },
         geometryState: function () { return simulation; },

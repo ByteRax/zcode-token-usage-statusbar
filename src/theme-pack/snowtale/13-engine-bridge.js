@@ -69,6 +69,8 @@ function zuThemeCreatePixiRenderer(opts) {
         });
         scene = raxCreateSnowTaleScene({ Pixi: pixi, document: doc, simulation: opts.simulation, host: host,
           onFirstFrame: onFirstFrameOnce, res: res, quality: opts.quality,
+          /* SnowFX 4.1 · F6：阶梯预算显式＝目标刷新周期 60Hz（不学观测帧间隔）；F14：每帧把风强回给 provider 驱动风声。 */
+          budgetMs: RAX_SNOW_TARGET_BUDGET_MS, onWind: typeof opts.onWind === "function" ? opts.onWind : null,
           /* 阶梯计时用的单调毫秒：测试可注入，真实宿主取 performance.now。 */
           now: typeof opts.now === "function" ? opts.now : function () { var p = win.performance; return p && typeof p.now === "function" ? p.now() : Date.now(); } });
         runtime.setScene(scene);

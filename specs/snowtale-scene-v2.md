@@ -1,8 +1,10 @@
 # SnowTale 场景 v2（SnowFX）规格
 
-适用范围：按需下载的 `snowtale` 包（`src/theme-pack/snowtale/`，1.2.5；1.2.1＝全局规则批次、1.2.2＝宿主重读风暴回压、1.2.3＝输入框卡片角的形状，1.2.4＝SnowFX v2.1 R2，见 §10；
+适用范围：按需下载的 `snowtale` 包（`src/theme-pack/snowtale/`，1.3.0；1.2.1＝全局规则批次、1.2.2＝宿主重读风暴回压、1.2.3＝输入框卡片角的形状，1.2.4＝SnowFX v2.1 R2，见 §10；
 1.2.5＝雪球直接拖拽与甩出砸散（§11）、伙伴下地面散心、搭梯子回檐口（§12）与摆件拖出输入框（§13）；同版还带材质档雪堆消失的修复与
 质量阶梯降档门槛放宽（§4））。
+1.3.0＝SnowFX 4.1（§14：照片级降雪与雪体材质、AI 联动、场景玩法入口、鼠标扫风、场景音频总线、装饰与六种草稿预设；
+`snowtale.schema` 同步升 1.1.0，见 `specs/theme-on-demand.md` §7）。
 Core（`src/overlay/05-theme-*.js`、主进程域）不因本规格改变（静态目录里的版本与体积提示随包表前移）；
 所有行为都在包内，随场景包单独更新；`fx` 包因通用 GPU 能力与批处理接口升到 1.1.0（§9），场景包依赖锁随之取 `fx@1.1.0`。本文只写跨分片的契约，分片内的实现细节见各文件头注释；
 每条契约都对应 `tests/theme-snowfx-*.test.cjs` 里的固定种子夹具（括号内是夹具编号）。
@@ -374,3 +376,63 @@ radix 弹层外壳（`[data-radix-popper-content-wrapper]`）、媒体元素、�
   伙伴只捡落定的礼物，下落途中的不接（D05b）。
 - **几何变更**：下落中的树落到新几何的承载线上（与自动树、手动树同口径，树根埋在雪里）；下落中的雪人接着落到自己面在新几何上的雪面顶（还是拖放落地通道，完整不碎），
   自己的面没了按雪人的常规规则重新安顿；下落中的礼物跟着面平移、继续物理落地（D07、D07b）。
+
+## 14. SnowFX 4.1（1.3.0）
+
+工作包 `SnowFX-4.1`（GOAL／DECISIONS／CONTRACT／FEATURES／VISUAL-PHYSICS／ACCEPTANCE）。本节只写跨分片契约；
+逐项证据见 `evidence/snowfx-41/final-report.md`。
+
+### 14.1 降雪与雪体（F1、F2、F3、F11、F13）
+
+- **雪花图集**：一张 8×6 的 64px 单元图集（一个 TextureSource、一次上传），48 个变体：16 粉雪 `flake.soft.N`、
+  16 聚合 `flake.floc.N`、8 冰晶 `flake.crys.N`、4 预烘焙虚焦 `flake.bokeh.N`、4 拖影 `flake.streak.N`。冰晶按四种
+  固定 seed 取**每枚一组**的形状参数（臂长／枝位／枝角／枝长／线宽／转角），六枝共用——六重对称不变、四枚可区分
+  （`flakeMeta["flake.crys.N"].shape`）。形态比例仍由物理的 `vKind` 决定（55／35／10）。冰晶是预烘焙的实心柔边低对比晶体（三遍描边叠体积＋粉雪柔光＋边缘渐隐，`meta.draw=0.8` 小朵化），不是线稿。
+- **纹理瘦身**（第二轮）：雪flake 子帧 `Texture` 按需创建（`instanced` 路径零子帧，`sprite` 路径惰性建、dispose 归零）；装饰小贴图并进一张装饰图集（TextureSource 50→4）。
+- **深度连续**：`raxSnowFlakeZ`（39）是折线 (0.5,0)-(8,0.35)-(16,0.65)-(28,1) 的单调连续三段映射（远→中→近），亮度 ×(0.88+0.24z)；虚焦量＝smoothstep(14,22,直径)——14px 起连续过渡、22px 全虚（不再是一刀切的 ≥22px）；近层速度 >170px/s 映射拖影子帧（≥330px/s 用长档），拉伸角＝实际速度方向
+  （实例批复用 cos/sin＋scaleX，零额外属性）；速度由 `raxSnowFlakeMotion` 从相邻帧位移估计（EMA＋合理性门）。
+- **雪体材质**（41）：近似法线＝PCHIP 显示高度的解析梯度＋稳定微噪声梯度（`surfUV` 锚定雪体，不滑动）；厚度渐变光泽；
+  薄雪次表面透光；稀疏微晶 `crystalGlint`（片元里唯一的 `sin(`，由 `uTime*0.55` 驱动，**不触发网格重建**）。
+  压实与密度经顶点 `aSnowExtra.y` 下传（单一语义＝压实度；缺失时 0）：`pile.snapshot().density`／`.compaction` 恒存在
+  （`snowBody` 关闭时全 1／全 0）。42 的 `pileSig` 采样密度：**密度变才重传顶点**，稳定后 300 帧上传计数零增量（S9）。
+- **质量-密度雪体**（10，`zuSnowCreateSimulation({ snowBody: true })`，provider 生产开启；关闭时逐位同 1.2.5）：
+  每列有界密度场 ρ∈[1, 3.5]，列质量＝高度×ρ×列宽；沉积／坡度松弛／风蚀再沉积／边缘脱落／压实全部按**质量转移**，
+  雪体子步每 3 物理步（≈20Hz）。几何迁移按质量搬雪并带上密度（`importSegment(left, right, mass, rho)`）。
+  账本口径 `pile.ledger().pile`＝质量；60 秒固定种子误差 ≤ 累计输入 0.1%。
+- **交互→雪体**：`stampFoot(region, x, radius, pressure)`——余弦核内密度↑高度↓、质量不变，并往 `snapshot().footprints`
+  （`{region, x, t0, life}`，环形上限 64，寿命 30s）追加一条供两个后端画脚印。伙伴走过雪面时调用（F15）。
+- **风场**：`simulation.wind()`＝全局基风 `{x, t}`；`simulation.wind(x, y)`＝该点合成风（叠加鼠标局部脉冲）；
+  `pointerPulse(x, y, vx, vy)`（≤4 个、半径 ≤160px、寿命 ≤0.9s）。只影响视觉漂移，不进账本、不改预算。
+  围巾摆动（`raxSnowScarfSwing`）与流星尘埃（`raxSnowMeteorDustAt`）两个后端同式（S10）。
+- **雾与极光**：`fogDensity(x)`（32 桶落雪通量衰减×风强）驱动单张预烘焙雾条（≤36px 高、低 alpha、贴窗口底）；
+  `aurora.band` 预烘焙纹理，每处 ≤3 个 add Sprite 横移渐隐。两者档位 ≥2 不画，readingZones 上方压低／不画。
+  `getStats().grid`（3×3 可见权重）保留——`tests/theme-snow-realism` 消费它。
+
+### 14.2 玩法、输入与音频（F3、F12、F14）
+
+- **场景菜单**新增「召唤流星／发雪球／瞄准炮」（`opts.sceneLabels.meteor|snowball|cannon`，缺标签即不出现）；前端冷却
+  流星 8s／雪球 1.5s／炮 3s，`simulation.sceneActionLimits()` 存在时优先；**Esc 收起**只在展开期间临时挂在 document 上，
+  收起即拆，焦点回 ⋯。礼物：`openGiftAt` 同步摘除＝同一礼物只能被打开一次；`collectNearbyGifts` 不扫用户摆件
+  （`user || carried`）；`cannonFire` 0.9s 冷却。
+- **鼠标扫风**：`pointerWind` 开关（设置键 `pointerWindEnabled`，默认关）。不新增监听——复用 14 既有的两处 document 级
+  `pointermove` 通道，无拖拽、左键未按、非宿主控件、不在 hardZones 时每 80ms 最多一次采样，速度钳 ±3000px/s 后 ×0.12
+  交给 `pointerPulse`。不拦截拖拽、选区或点击。
+- **音频总线**（12，`zuSnowCreateBell` 导出面不变）：`bell` 设置是**总静音开关**（默认关＝不创建 AudioContext；可信手势后才创建）。
+  `play(name)`：`snowball`／`gift`／`plow` 全合成，共用一份 1 秒白噪声缓冲；`setWind(level)` 驱动循环风声（≤0.02 停源）。
+  每个 name 并发 1、冷却 0.12／0.2／2s；同时发声上限 16、节点上限 24；`mute()`／`dispose()` 停掉全部（含进场琶音与风声循环）；
+  autoplay 拒绝＝安静降级。42 每帧把 |风|/300 回给 provider 驱动风声。
+
+### 14.3 AI 联动（F7–F10；Core 侧见 `specs/theme-on-demand.md` §9.2）
+
+- 设置键 `aiWeatherEnabled`（默认关）。开＝provider（15）经 `subscribeAi` 把 Core 归一后的 ai 快照与离散事件转给模拟：
+  `simulation.setAiState(ai)`／`onSceneEvent(kind)`；关＝一个字节都不转发。
+- 速度目标 `log1p(min(tps,2000)/40) / log1p(2000/40)`，上升时间常数 1.2s、回落 2s；`speedTps` 为 null（含 Core 的 3s TTL 过期）
+  回中性；`idle`／`thinking` 目标钳在 0.12（微雪）。**只放大阵风幅度**（×(1+1.2·level)），不改粒子预算、不进账本。
+- 事件：`success`→一次克制庆祝（檐口撒 3 件礼物意图走既有队列＋一圈 14 点星火，30s 冷却）；`error`→三点冷色微光（10s 冷却）；
+  `retry`→无正反馈；`submitPulse`／`inputPulse`→≤6 粒贴檐口的雪屑（0.2s 合并）。全部有界、不动账本以外的状态。
+- 风险反馈（F9）：`contextRisk`／`quotaRisk` 的等级在**升级那一刻**出一次冷色微光（warn 两点、critical 三点，视口中上部），回落与 unknown 不出；10s 冷却；池满时顶掉最旧一颗（池仍以 24 为界）。局部装饰，不替代真实额度显示。
+
+### 14.4 装饰与预设（F15）
+
+见本节末尾的「F15 交付表」（由实现报告回填）：冰棱、路灯、可点灭篝火、两个访客伙伴（fox／rabbit）与六种草稿预设。
+schema 不加键——新装饰由等义现有开关管（映射表随实现报告）。预设只合并进草稿、不持久化 `preset`、只写已有 33 键。

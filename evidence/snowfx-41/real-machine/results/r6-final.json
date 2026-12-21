@@ -1,0 +1,459 @@
+{
+ "at": "2026-12-21T02:26:07.938Z",
+ "upd": {
+  "tag": "r6-1310",
+  "seq": 1012,
+  "at": "2026-12-21T02:26:07.955Z",
+  "served": "{\"channel\":\"stable\",\"expiresAt\":\"2027-01\nserving release-1012 (pid 42608)",
+  "before": {
+   "pid": 38981,
+   "page": "2d1f5456-fe09-48fb-89b8-392176144e59",
+   "core": "fb162bc78f844e258bb3c61fd31a5fb6dc8d97b41c4057a0ddd088a61fd586cb",
+   "scene": "5ff3832d2005b21066f8b9c72f7b11b94bd33ff2d24e5909e373a66c3ec512b5",
+   "lock": "9fcd9a7a83111bb72c92eb8009d285205eac5224805289070f1b44a729128f68",
+   "revision": 7
+  },
+  "checkMs": 1320,
+  "cardAfterCheck": "使用中 · 可更新",
+  "hitsCheck": [
+   {
+    "t": "2026-12-21T02:26:12.632Z",
+    "method": "GET",
+    "path": "/stable.json",
+    "hit": "ok",
+    "bytes": 0
+   },
+   {
+    "t": "2026-12-21T02:26:12.633Z",
+    "method": "GET",
+    "path": "/stable.json",
+    "hit": "ok",
+    "event": "sent",
+    "bytes": 2012,
+    "sha256": "c2c75c6fa9d266745f1eca6364b2e5bab47a2cf51bb538a04378355e5fd6d9ad"
+   }
+  ],
+  "panelLines": [
+   {
+    "ms": 0,
+    "text": "正在应用",
+    "status": "配置已同步。",
+    "error": null
+   },
+   {
+    "ms": 1153,
+    "text": "使用中 · 可更新",
+    "status": "配置已同步。",
+    "error": null
+   },
+   {
+    "ms": 1566,
+    "text": "使用中",
+    "status": "配置已同步。",
+    "error": null
+   }
+  ],
+  "timeline": [
+   {
+    "t": 971.7,
+    "k": "event",
+    "type": "progress",
+    "stage": "resolve",
+    "intent": "update",
+    "seq": 1,
+    "op": "c74f70bcf975627dda5c102c"
+   },
+   {
+    "t": 974.5,
+    "k": "event",
+    "type": "progress",
+    "stage": "download",
+    "intent": "update",
+    "seq": 2,
+    "op": "c74f70bcf975627dda5c102c"
+   },
+   {
+    "t": 982.7,
+    "k": "event",
+    "type": "progress",
+    "stage": "download",
+    "intent": "update",
+    "seq": 3,
+    "op": "c74f70bcf975627dda5c102c"
+   },
+   {
+    "t": 983.8,
+    "k": "event",
+    "type": "progress",
+    "stage": "verify",
+    "intent": "update",
+    "seq": 4,
+    "op": "c74f70bcf975627dda5c102c"
+   },
+   {
+    "t": 1008.9,
+    "k": "event",
+    "type": "progress",
+    "stage": "install",
+    "intent": "update",
+    "seq": 5,
+    "op": "c74f70bcf975627dda5c102c"
+   },
+   {
+    "t": 1009.8,
+    "k": "event",
+    "type": "progress",
+    "stage": "trial",
+    "intent": "update",
+    "seq": 6,
+    "op": "c74f70bcf975627dda5c102c"
+   },
+   {
+    "t": 1050,
+    "k": "event",
+    "type": "trial",
+    "op": "c74f70bcf975627dda5c102c"
+   },
+   {
+    "t": 1054.7,
+    "k": "bridge",
+    "dir": "host",
+    "type": "hello",
+    "inst": "ae1af7"
+   },
+   {
+    "t": 1056.4,
+    "k": "bridge",
+    "dir": "host",
+    "type": "mount",
+    "inst": "ae1af7",
+    "mode": "trial",
+    "gen": 1
+   },
+   {
+    "t": 1057.9,
+    "k": "event",
+    "type": "progress",
+    "stage": "trial",
+    "intent": "update",
+    "seq": 7,
+    "op": "c74f70bcf975627dda5c102c"
+   },
+   {
+    "t": 1145.3,
+    "k": "bridge",
+    "dir": "pkg",
+    "type": "ready",
+    "inst": "ae1af7"
+   },
+   {
+    "t": 1145.4,
+    "k": "bridge",
+    "dir": "pkg",
+    "type": "status",
+    "inst": "ae1af7",
+    "phase": "mounting"
+   },
+   {
+    "t": 1411.5,
+    "k": "bridge",
+    "dir": "host",
+    "type": "env",
+    "inst": "60817d"
+   },
+   {
+    "t": 1411.5,
+    "k": "bridge",
+    "dir": "host",
+    "type": "env",
+    "inst": "ae1af7"
+   },
+   {
+    "t": 1411.9,
+    "k": "bridge",
+    "dir": "pkg",
+    "type": "status",
+    "inst": "ae1af7",
+    "phase": "running"
+   },
+   {
+    "t": 1412,
+    "k": "bridge",
+    "dir": "pkg",
+    "type": "firstFrame",
+    "inst": "ae1af7"
+   },
+   {
+    "t": 1560.2,
+    "k": "event",
+    "type": "progress",
+    "stage": "commit",
+    "intent": "update",
+    "seq": 8,
+    "op": "c74f70bcf975627dda5c102c"
+   },
+   {
+    "t": 1616.1,
+    "k": "snapshot",
+    "rev": 8,
+    "lock": "b9481b5487d8cc0714cc82ba4d43209334f0089b9c7a082423b3b5525663311e",
+    "active": "snowtale"
+   },
+   {
+    "t": 1629.8,
+    "k": "bridge",
+    "dir": "host",
+    "type": "dispose",
+    "inst": "60817d"
+   },
+   {
+    "t": 1629.9,
+    "k": "bridge",
+    "dir": "host",
+    "type": "promote",
+    "inst": "ae1af7"
+   },
+   {
+    "t": 1630,
+    "k": "event",
+    "type": "progress",
+    "stage": "done",
+    "intent": "update",
+    "seq": 9,
+    "op": "c74f70bcf975627dda5c102c"
+   }
+  ],
+  "pageAfter": "2d1f5456-fe09-48fb-89b8-392176144e59",
+  "ready": {
+   "instances": 1,
+   "tickers": 1,
+   "listeners": 33,
+   "textures": 35,
+   "canvases": 1,
+   "audioContexts": 0,
+   "phase": "running",
+   "scene": "ready",
+   "sceneReason": null,
+   "appearance": "dark",
+   "dropped": 0,
+   "generation": 1,
+   "ai": {
+    "version": 1,
+    "phase": "idle",
+    "speedTps": null,
+    "contextRisk": "normal",
+    "quotaRisk": "unknown"
+   },
+   "events": {
+    "last": null,
+    "counts": {}
+   },
+   "eventDrops": {
+    "stale": 0,
+    "seq": 0,
+    "shape": 0
+   }
+  },
+  "sceneReadyMs": 155,
+  "after": {
+   "pid": 38981,
+   "page": "2d1f5456-fe09-48fb-89b8-392176144e59",
+   "core": "fb162bc78f844e258bb3c61fd31a5fb6dc8d97b41c4057a0ddd088a61fd586cb",
+   "scene": "d7466145bf0c6f01505fddfd7b0726d2d7f6369c12345bf2774da41a04285da4",
+   "lock": "b9481b5487d8cc0714cc82ba4d43209334f0089b9c7a082423b3b5525663311e",
+   "revision": 8
+  },
+  "promotedLock": "b9481b5487d8cc0714cc82ba4d43209334f0089b9c7a082423b3b5525663311e",
+  "oldInstances": 0,
+  "diagAfter": {
+   "instances": 1,
+   "tickers": 1,
+   "listeners": 33,
+   "textures": 35,
+   "canvases": 1,
+   "audioContexts": 0,
+   "phase": "running",
+   "scene": "ready",
+   "sceneReason": null,
+   "appearance": "dark",
+   "dropped": 0,
+   "generation": 1,
+   "ai": {
+    "version": 1,
+    "phase": "idle",
+    "speedTps": null,
+    "contextRisk": "normal",
+    "quotaRisk": "unknown"
+   },
+   "events": {
+    "last": null,
+    "counts": {}
+   },
+   "eventDrops": {
+    "stale": 0,
+    "seq": 0,
+    "shape": 0
+   }
+  },
+  "packAfter": {
+   "backend": "pixi-webgl2-es300",
+   "path": "instanced",
+   "tier": 0,
+   "visible": 319,
+   "total": 338
+  },
+  "downloads": [
+   "d7466145bf0c6f01505fddfd7b0726d2d7f6369c12345bf2774da41a04285da4"
+  ],
+  "objectBytes": 145926,
+  "catalogBytes": 2012,
+  "firstFrameMs": 1412,
+  "promoteMs": 1629.9,
+  "oldDisposedMs": 1629.8,
+  "stages": [
+   [
+    "resolve",
+    971.7
+   ],
+   [
+    "download",
+    974.5
+   ],
+   [
+    "download",
+    982.7
+   ],
+   [
+    "verify",
+    983.8
+   ],
+   [
+    "install",
+    1008.9
+   ],
+   [
+    "trial",
+    1009.8
+   ],
+   [
+    "trial",
+    1057.9
+   ],
+   [
+    "commit",
+    1560.2
+   ],
+   [
+    "done",
+    1630
+   ]
+  ]
+ },
+ "update": {
+  "lock": "1.3.10",
+  "keys": 33,
+  "samePid": true,
+  "pack": {
+   "backend": "pixi-webgl2-es300",
+   "flakePath": "instanced",
+   "tier": 0
+  },
+  "gpuPathOk": true,
+  "downloads": [
+   "d7466145bf0c6f01505fddfd7b0726d2d7f6369c12345bf2774da41a04285da4"
+  ],
+  "objectBytes": 145926
+ },
+ "eco": {
+  "state": {
+   "pack": null,
+   "diag": {
+    "instances": 1,
+    "tickers": 0,
+    "listeners": 8,
+    "textures": 0,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   }
+  },
+  "settledAfterS": 60,
+  "light": {
+   "pack": null,
+   "tickers": 0,
+   "textures": 0,
+   "canvases": 1
+  }
+ },
+ "backToAdaptive": {
+  "pack": {
+   "backend": "pixi-webgl2-es300",
+   "flakePath": "instanced",
+   "tier": 0
+  },
+  "diag": {
+   "instances": 1,
+   "tickers": 1,
+   "listeners": 33,
+   "textures": 35,
+   "canvases": 1,
+   "audioContexts": 0,
+   "phase": "running",
+   "scene": "ready",
+   "sceneReason": null,
+   "appearance": "dark",
+   "dropped": 0,
+   "generation": 1,
+   "ai": {
+    "version": 1,
+    "phase": "idle",
+    "speedTps": null,
+    "contextRisk": "normal",
+    "quotaRisk": "unknown"
+   },
+   "events": {
+    "last": null,
+    "counts": {}
+   },
+   "eventDrops": {
+    "stale": 0,
+    "seq": 0,
+    "shape": 0
+   }
+  }
+ },
+ "collapse": {
+  "expandedAfterOpen": "true",
+  "expandedAfterOutsideClick": "false",
+  "outsideCollapsed": true,
+  "expandedAfterReopen": "true",
+  "expandedAfterEsc": "false",
+  "escCollapsed": true
+ },
+ "retry": {
+  "verifiable": false,
+  "reason": "fake_openai.py 仅支持 SLOW 关键词（约 40s 流式），无 1302 限流/错误注入；retry 事件真机未验"
+ },
+ "finishedAt": "2026-12-21T02:28:50.879Z"
+}

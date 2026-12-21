@@ -10863,6 +10863,8 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     if (!en.text) { zuCerCancel(en); return; }
     if (!zuCerClaim(en.sid, now)) { zuCerCancel(en, false); return; }   
     zuCerSend(en, region, api);
+     
+    try { if (typeof zuThemeSession !== "undefined" && zuThemeSession && typeof zuThemeSession.themeEvent === "function") zuThemeSession.themeEvent("retry"); } catch (eT) { }
   }
   
 
@@ -61930,7 +61932,7 @@ function zuRcTopMenuKey(e) {
 
 
 
- var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.2.7", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.7", "snowtale.schema@1.0.0"], bytes: { raw: 1571655, compressed: 340658 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.0.1", packages: ["frostrink@1.0.1", "frostrink.schema@1.0.1"], bytes: { raw: 60322, compressed: 14870 } } ];
+ var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.3.0", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.3.0", "snowtale.schema@1.1.0"], bytes: { raw: 1670597, compressed: 360497 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.0.1", packages: ["frostrink@1.0.1", "frostrink.schema@1.0.1"], bytes: { raw: 60322, compressed: 14870 } } ];
 
 
 
@@ -62204,6 +62206,9 @@ function zuThemeExternalState(doc, win) { try { if (typeof doc.getElementById !=
 
 
 
+
+
+
  
 
 
@@ -62213,7 +62218,55 @@ function zuThemeExternalState(doc, win) { try { if (typeof doc.getElementById !=
    var quiet = control.phase === "draft" || control.phase === "completedSuccess" || control.phase === "completedInterrupted" || control.phase === "error";
    return !quiet || (Array.isArray(control.activeWorks) && control.activeWorks.length > 0);
  }
- function zuThemeWorkActive(panes) { if (!Array.isArray(panes) || !panes.length) return true; try { return panes.some((pane) => !pane || typeof pane.themeBusy !== "function" || pane.themeBusy() !== false); } catch (error) { return true; } } function zuThemeHexId(v) { return typeof v === "string" && /^[0-9a-f]{32}$/.test(v); }   function zuThemeCreateSession(opts) { var client = opts.client, doc = opts.document, win = opts.window, generation = opts.generation; var on = typeof win.setTimeout === "function" ? function (fn, ms) { return win.setTimeout(fn, ms); } : opts.setTimeout || null; var off = typeof win.clearTimeout === "function" ? function (id) { win.clearTimeout(id); } : opts.clearTimeout || null; var dead = false, map = new Map(), liveId = null, lease = null, slotRetry = null, slotTries = 0; var lastFault = null, done = new Set(), edit = null, watcher = null, drops = { badEnvelope: 0, unknownType: 0, badPayload: 0, postFailed: 0 }; var panelOpen = false, slotEl = null, envBusy = false, envTimer = null, unsubs = [], lastStats = null; function current() { if (dead) return false; try { if (typeof MY_GEN === "number" && generation !== MY_GEN) return false; if (typeof stale === "function" && stale()) return false; if (typeof mobileMode !== "undefined" && mobileMode) return false; } catch (e) { return false; } return true; } var copy = zuThemeClone, isObj = zuThemePlainObject; function settingsFor(id, snap) { var v = snap && snap.settings ? snap.settings[id] : null; return copy(isObj(v) ? v : {}); } function runtimeFor(snap) { return copy(snap && isObj(snap.runtime) ? snap.runtime : { quality: "adaptive" }); } function envState() { return { busy: envBusy, mobile: typeof mobileMode !== "undefined" && mobileMode === true, panelOpen: panelOpen }; } function post(r, type, payload) { if (dead || !r) return; try { win.postMessage(Object.assign({ __raxTheme: r.nonce, dir: "host", instance: r.id, type: type }, payload || {}), "*"); } catch (e) { drops.postFailed++; } }  
+ function zuThemeWorkActive(panes) { if (!Array.isArray(panes) || !panes.length) return true; try { return panes.some((pane) => !pane || typeof pane.themeBusy !== "function" || pane.themeBusy() !== false); } catch (error) { return true; } } function zuThemeHexId(v) { return typeof v === "string" && /^[0-9a-f]{32}$/.test(v); }  
+ 
+
+
+
+ var ZU_THEME_AI_VER = "1.3.0", ZU_THEME_AI_TPS_MAX = 2000, ZU_THEME_AI_GAP_MS = 250, ZU_THEME_AI_TTL_MS = 3000, ZU_THEME_SEQ_MAX = 9007199254740990;
+ var ZU_THEME_EVENT_KINDS = ["success", "error", "retry", "inputPulse", "submitPulse"];
+ var ZU_THEME_EVENT_COOLDOWN = { success: 30000, error: 10000, inputPulse: 200 };
+ function zuThemeVerGe(v, min) { if (typeof v !== "string") return false; var a = v.split("."), b = String(min).split("."); if (a.length !== 3 || b.length !== 3) return false; for (var i = 0; i < 3; i++) { var x = /^\d+$/.test(a[i]) ? +a[i] : -1, y = +b[i]; if (x !== y) return x > y; } return true; }
+ function zuThemeAiRisk(pct) { return typeof pct === "number" && isFinite(pct) && pct >= 0 ? (pct >= 90 ? "critical" : pct >= 80 ? "warn" : "normal") : "unknown"; } function zuThemeCreateSession(opts) { var client = opts.client, doc = opts.document, win = opts.window, generation = opts.generation; var on = typeof win.setTimeout === "function" ? function (fn, ms) { return win.setTimeout(fn, ms); } : opts.setTimeout || null; var off = typeof win.clearTimeout === "function" ? function (id) { win.clearTimeout(id); } : opts.clearTimeout || null; var dead = false, map = new Map(), liveId = null, lease = null, slotRetry = null, slotTries = 0; var lastFault = null, done = new Set(), edit = null, watcher = null, drops = { badEnvelope: 0, unknownType: 0, badPayload: 0, postFailed: 0 }; var panelOpen = false, slotEl = null, envBusy = false, envTimer = null, unsubs = [], lastStats = null;
+ 
+
+ var aiTps = null, aiHint = null, aiCtx = "unknown", aiQuota = "unknown", aiJson = "";
+ var aiTimer = null, aiExpire = null, aiSentAt = -ZU_THEME_AI_GAP_MS, evSeq = 0, evLast = {};
+ var AI_TTL = typeof opts.aiTtlMs === "number" && isFinite(opts.aiTtlMs) && opts.aiTtlMs >= 1 ? opts.aiTtlMs : ZU_THEME_AI_TTL_MS;    
+ function nowMs() { try { return typeof opts.now === "function" ? opts.now() : Date.now(); } catch (e) { return Date.now(); } } function current() { if (dead) return false; try { if (typeof MY_GEN === "number" && generation !== MY_GEN) return false; if (typeof stale === "function" && stale()) return false; if (typeof mobileMode !== "undefined" && mobileMode) return false; } catch (e) { return false; } return true; } var copy = zuThemeClone, isObj = zuThemePlainObject; function settingsFor(id, snap) { var v = snap && snap.settings ? snap.settings[id] : null; return copy(isObj(v) ? v : {}); } function runtimeFor(snap) { return copy(snap && isObj(snap.runtime) ? snap.runtime : { quality: "adaptive" }); } function envState() { return { busy: envBusy, mobile: typeof mobileMode !== "undefined" && mobileMode === true, panelOpen: panelOpen }; }
+ 
+
+ function envStateFor(r) { var e = envState(); if (r && r.aiOk) e.ai = { version: 1, phase: !envBusy ? "idle" : aiHint || (aiTps !== null && aiTps > 0 ? "generating" : "unknown"), speedTps: aiTps, contextRisk: aiCtx, quotaRisk: aiQuota }; return e; }
+ function aiCompose() { return JSON.stringify([!envBusy ? "idle" : aiHint || (aiTps !== null && aiTps > 0 ? "generating" : "unknown"), aiTps, aiCtx, aiQuota]); }
+ 
+
+ function aiPace() { if (dead) return; var next = aiCompose(); if (next === aiJson) return; aiJson = next; if (!on) { broadcastEnv(); return; } if (aiTimer !== null) return; var wait = aiSentAt + ZU_THEME_AI_GAP_MS - nowMs(); if (wait <= 0) { aiSentAt = nowMs(); broadcastEnv(); return; } aiTimer = on(function () { aiTimer = null; if (dead) return; aiSentAt = nowMs(); broadcastEnv(); }, wait); }
+ 
+
+
+ function aiUpdate(sample) {
+   if (dead || !isObj(sample)) return;
+   var t = sample.tps;
+   if (typeof t === "number" && isFinite(t)) { aiTps = Math.max(0, Math.min(ZU_THEME_AI_TPS_MAX, t)); if (aiExpire !== null && off) { try { off(aiExpire); } catch (e) {} } if (on) aiExpire = on(function () { aiExpire = null; if (!dead && aiTps !== null) { aiTps = null; aiPace(); } }, AI_TTL); }
+   var h = sample.phase;
+   if (h === "thinking" || h === "generating" || h === "tool") aiHint = h;
+   var rc = zuThemeAiRisk(sample.contextPct); if (rc !== "unknown") aiCtx = rc;
+   var rq = zuThemeAiRisk(sample.quotaPct); if (rq !== "unknown") aiQuota = rq;
+   aiPace();
+ }
+ 
+
+
+ function themeEvent(kind) {
+   if (dead || ZU_THEME_EVENT_KINDS.indexOf(kind) < 0) return false;
+   var t = nowMs(), cd = ZU_THEME_EVENT_COOLDOWN[kind] || 0;
+   if (t - (evLast[kind] !== undefined ? evLast[kind] : -Infinity) < cd) return false;
+   if (evSeq >= ZU_THEME_SEQ_MAX) return false;
+   evSeq++;
+   evLast[kind] = t;
+   map.forEach(function (r) { if (r.aiOk) post(r, "event", { version: 1, generation: generation, seq: evSeq, kind: kind }); });
+   return true;
+ } function post(r, type, payload) { if (dead || !r) return; try { win.postMessage(Object.assign({ __raxTheme: r.nonce, dir: "host", instance: r.id, type: type }, payload || {}), "*"); } catch (e) { drops.postFailed++; } }  
 
 
  function createLayer(mode, themeId, id) { var layer = doc.createElement("div"); layer.className = "zu-theme-layer"; layer.setAttribute("data-zu-theme-layer", String(generation)); layer.setAttribute("data-zu-theme-instance", id); layer.setAttribute("data-theme-mode", mode); layer.setAttribute("data-theme-id", themeId); layer.setAttribute("hidden", ""); layer.style.cssText = "position:fixed;inset:0;z-index:30;pointer-events:none";
@@ -62241,12 +62294,12 @@ function zuThemeExternalState(doc, win) { try { if (typeof doc.getElementById !=
  function onStatsClear(r) { var done = function () { lastStats = null; sendUi(r); }; if (statistics && typeof statistics.query === "function") { try { statistics.query(true, function () { done(); }); return; } catch (e) { } } client.request("theme-stats-clear", { protocol: 1, confirmed: true }, done); } function onMessage(event) { if (dead || !current()) return;
   
  if (!event || event.source !== win) { drops.badEnvelope++; return; } var data = event.data; if (!isObj(data)) { drops.badEnvelope++; return; } var frame = Object.assign({}, data); if (frame.dir === "host") return; 
- var r = zuThemeHexId(frame.instance) ? map.get(frame.instance) : null; if (!r || frame.__raxTheme !== r.nonce || frame.dir !== "pkg") { drops.badEnvelope++; return; } switch (frame.type) { case "ready": break; case "status": if (frame.phase === "suspended") r.state = "suspended"; else if (frame.phase === "degraded") r.state = "degraded"; else if (frame.phase === "running" && r.state === "suspended") r.state = "ready"; break; case "firstFrame": onFirstFrame(r); break; case "fault": onFault(r, frame); break; case "stats": onStats(r, frame); break; case "edit": onEdit(r, frame); break; case "statsClear": onStatsClear(r); break; default: drops.unknownType++; break; } } function onEvent(evt) { if (dead || !current()) return; if (evt.type === "trial") { pruneDone(); if (!zuThemeHexId(evt.instance) || !zuThemeHexId(evt.nonce)) { return bad(); } startInstance({ id: evt.instance, nonce: evt.nonce, themeId: evt.themeId, lockDigest: evt.lockDigest, mode: "trial", operationId: evt.operationId, token: evt.token, settings: evt.settings, runtime: evt.runtime }); return; }
+ var r = zuThemeHexId(frame.instance) ? map.get(frame.instance) : null; if (!r || frame.__raxTheme !== r.nonce || frame.dir !== "pkg") { drops.badEnvelope++; return; } switch (frame.type) { case "ready": if (!r.aiOk && zuThemeVerGe(frame.version, ZU_THEME_AI_VER)) { r.aiOk = true; broadcastEnv(); } break; case "status": if (frame.phase === "suspended") r.state = "suspended"; else if (frame.phase === "degraded") r.state = "degraded"; else if (frame.phase === "running" && r.state === "suspended") r.state = "ready"; break; case "firstFrame": onFirstFrame(r); break; case "fault": onFault(r, frame); break; case "stats": onStats(r, frame); break; case "edit": onEdit(r, frame); break; case "statsClear": onStatsClear(r); break; default: drops.unknownType++; break; } } function onEvent(evt) { if (dead || !current()) return; if (evt.type === "trial") { pruneDone(); if (!zuThemeHexId(evt.instance) || !zuThemeHexId(evt.nonce)) { return bad(); } startInstance({ id: evt.instance, nonce: evt.nonce, themeId: evt.themeId, lockDigest: evt.lockDigest, mode: "trial", operationId: evt.operationId, token: evt.token, settings: evt.settings, runtime: evt.runtime }); return; }
   
  if (evt.stage === "done" && typeof evt.operationId === "string" && evt.operationId) { done.add(evt.operationId);
    
 
-   var snap = client.snapshot(); map.forEach(function (r) { if (r.mode === "trial" && r.operationId === evt.operationId && r.lockDigest === r.base && snap && snap.lock && snap.lock.digest === r.lockDigest) { promote(r); syncInstance(r, snap); } }); } if (evt.stage === "failed" || evt.stage === "cancelled") eachTrial(function (r) { destroy(r, "operation_" + evt.stage); }, evt.operationId); } function stopAll(reason) { all().forEach(function (r) { destroy(r, reason); }); releaseSlot(); } function broadcastEnv() { map.forEach(function (r) { post(r, "env", envState()); }); } function workChanged(value) { if (dead) return; var next = typeof value === "boolean" ? value : zuThemeWorkActive(typeof instances === "undefined" ? null : instances); if (next === envBusy) return; envBusy = next; if (envTimer !== null || !on) return; envTimer = on(function () { envTimer = null; broadcastEnv(); }, 150); } function sendUi(r) { var snap = client.snapshot(); if (slotEl && typeof slotEl.setAttribute === "function") slotEl.setAttribute("data-zu-theme-slot", r.id);
+   var snap = client.snapshot(); map.forEach(function (r) { if (r.mode === "trial" && r.operationId === evt.operationId && r.lockDigest === r.base && snap && snap.lock && snap.lock.digest === r.lockDigest) { promote(r); syncInstance(r, snap); } }); } if (evt.stage === "failed" || evt.stage === "cancelled") eachTrial(function (r) { destroy(r, "operation_" + evt.stage); }, evt.operationId); } function stopAll(reason) { all().forEach(function (r) { destroy(r, reason); }); releaseSlot(); } function broadcastEnv() { map.forEach(function (r) { post(r, "env", envStateFor(r)); }); } function workChanged(value) { if (dead) return; var next = typeof value === "boolean" ? value : zuThemeWorkActive(typeof instances === "undefined" ? null : instances); if (next === envBusy) return; envBusy = next; if (envTimer !== null || !on) return; envTimer = on(function () { envTimer = null; broadcastEnv(); }, 150); } function sendUi(r) { var snap = client.snapshot(); if (slotEl && typeof slotEl.setAttribute === "function") slotEl.setAttribute("data-zu-theme-slot", r.id);
  
 
  var payload = { slot: r.id, settings: settingsFor(r.themeId, snap), runtime: runtimeFor(snap), open: panelOpen, stats: lastStats || { today: {}, total: {} } }; post(r, "ui", payload);
@@ -62256,9 +62309,9 @@ function zuThemeExternalState(doc, win) { try { if (typeof doc.getElementById !=
  if (done) done(result || UNAVAIL); }); edit = null; return true; } function status() { var active = live(), snap = null; try { snap = client.snapshot(); } catch (e) { }
  return { themeId: active ? active.themeId : (snap && snap.activeThemeId || "builtin.native"), lockDigest: active ? active.lockDigest : null,
   state: !active ? (lastFault ? "failed" : "idle") : active.state, instances: map.size ? all().map(function (r) { return { id: r.id, themeId: r.themeId, mode: r.mode, state: r.state }; }) : [],
-  lastFault: lastFault && { themeId: lastFault.themeId, code: lastFault.code } }; } function dispose() { if (dead) return; dead = true; if (envTimer !== null && off) { try { off(envTimer); } catch (e) { } envTimer = null; } unsubs.forEach(function (u) { try { u(); } catch (e) { } }); unsubs = [];
+  lastFault: lastFault && { themeId: lastFault.themeId, code: lastFault.code } }; } function dispose() { if (dead) return; dead = true; if (envTimer !== null && off) { try { off(envTimer); } catch (e) { } envTimer = null; } if (aiTimer !== null && off) { try { off(aiTimer); } catch (e) { } aiTimer = null; } if (aiExpire !== null && off) { try { off(aiExpire); } catch (e) { } aiExpire = null; } unsubs.forEach(function (u) { try { u(); } catch (e) { } }); unsubs = [];
   
- if (typeof win.removeEventListener === "function") { try { win.removeEventListener("message", onMessage); } catch (e) { } } all().forEach(function (r) { destroy(r, "dispose", false); }); releaseSlot(); } try { win.addEventListener("message", onMessage); } catch (e) {   } unsubs.push(client.subscribe(function () { applySnapshot(); })); unsubs.push(client.onEvent(function (evt) { onEvent(evt); })); try { applySnapshot(); } catch (e) {   } var statistics = opts.statistics; if (!statistics && typeof zuThemeStatsQueue === "function") { try { statistics = zuThemeStatsQueue(client, opts.crypto || win.crypto, null, { setTimeout: on || function (fn) { fn(); }, clearTimeout: off || function () { } }); } catch (e) { statistics = null; } } return { status: status, drops: function () { return Object.assign({}, drops); }, statistics: statistics, workChanged: workChanged, openSettings: openSettings, closeSettings: function () { openSettings(null); }, applySettingsEdit: applySettingsEdit, watch: function (fn) { watcher = fn || null; }, dispose: dispose }; }
+ if (typeof win.removeEventListener === "function") { try { win.removeEventListener("message", onMessage); } catch (e) { } } all().forEach(function (r) { destroy(r, "dispose", false); }); releaseSlot(); } try { win.addEventListener("message", onMessage); } catch (e) {   } unsubs.push(client.subscribe(function () { applySnapshot(); })); unsubs.push(client.onEvent(function (evt) { onEvent(evt); })); try { applySnapshot(); } catch (e) {   } var statistics = opts.statistics; if (!statistics && typeof zuThemeStatsQueue === "function") { try { statistics = zuThemeStatsQueue(client, opts.crypto || win.crypto, null, { setTimeout: on || function (fn) { fn(); }, clearTimeout: off || function () { } }); } catch (e) { statistics = null; } } return { status: status, drops: function () { return Object.assign({}, drops); }, statistics: statistics, workChanged: workChanged, aiUpdate: aiUpdate, themeEvent: themeEvent, openSettings: openSettings, closeSettings: function () { openSettings(null); }, applySettingsEdit: applySettingsEdit, watch: function (fn) { watcher = fn || null; }, dispose: dispose }; }
 
 
 
@@ -66238,7 +66291,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v840";   // v839 old → v840 new（雪景：排队盒子并入输入卡片、伙伴不再盖住状态胶囊；摆件松手后一律竖直下落，落点依次找胶囊顶、正下方空位、顺行最近的空位、卡片旁地面，整排胶囊排满檐口也不再弹回原处——都在按需下载的场景包 snowtale 1.2.7 里，常驻体积不变；v836 至 v839 已被主线占用，顺延防撞）
+    var VERSION = "v841";   // v840 old → v841 new（SnowFX 4.1：主题 Core 给场景包送 AI 快照与离散事件（生成速度/成败终态/重试，经既有 env 通道与新 event 类型）、主题设置 31→33 键的迁移与校验、静态目录登记 snowtale 1.3.0——照片级降雪、雪体材质、AI 联动、场景玩法、鼠标扫风、音频总线、装饰与六预设都在按需下载的场景包里，常驻体积只多约 5 KB）
+    
     
     
     
@@ -75714,13 +75768,46 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
         
 
 
-        var themeControl = snap0 && h && snap0.sessionId === h.sid ? snap0.control : null;
+        
+
+
+        var snapTheme = snap0 || null;
+        if (!snapTheme && h && !h.dead && bridge.handle && h.store) {
+          var ctlNow = Date.now();
+          if (!(h.__zuThemeCtlAt >= 0) || ctlNow - h.__zuThemeCtlAt >= 250) {
+            h.__zuThemeCtlAt = ctlNow;
+            try { var snapC = handleSnapshot(h); if (snapC && snapC.sessionId === h.sid) snapTheme = snapC; } catch (eC) { }
+          } else if (h.__zuThemeCtl) snapTheme = h.__zuThemeCtl;
+          if (snapTheme) h.__zuThemeCtl = snapTheme;
+        }
+        var themeControl = snapTheme && h && snapTheme.sessionId === h.sid ? snapTheme.control : null;
         if (!themeControl && !h && (instSid || pickedSid) === "draft") themeControl = { phase: "draft" };
         var nextThemeBusy = stats ? !stats.complete && stats.state !== "failed" && stats.phase !== "error" : zuThemeControlBusy(themeControl);
         if (zuThemePaneBusy !== nextThemeBusy) {
           zuThemePaneBusy = nextThemeBusy;
           if (typeof zuThemeSession !== "undefined" && zuThemeSession) {
             try { zuThemeSession.workChanged(); } catch (themeError) { }
+          }
+        }
+        
+
+
+
+        if (typeof zuThemeSession !== "undefined" && zuThemeSession && typeof zuThemeSession.themeEvent === "function") {
+          var tPhase = themeControl && typeof themeControl.phase === "string" ? themeControl.phase : "";
+          if (h && tPhase && h.__zuThemePhase !== tPhase) {
+            var tPrev = h.__zuThemePhase || "";
+            h.__zuThemePhase = tPhase;
+            if (tPrev === "running" && tPhase === "completedSuccess") { try { zuThemeSession.themeEvent("success"); } catch (eT1) { } }
+            if (tPrev === "draft" && tPhase === "running") { try { zuThemeSession.themeEvent("submitPulse"); } catch (eT2) { } }
+          }
+          
+
+          var tFail = !!(stats && stats.state === "failed");
+          if (h && tFail !== (h.__zuThemeFail === true)) {
+            var tFailLive = tFail && stats.observedLive === true;
+            h.__zuThemeFail = tFail;
+            if (tFailLive) { try { zuThemeSession.themeEvent("error"); } catch (eT3) { } }
           }
         }
       }
@@ -75734,6 +75821,37 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
         if (evRate != null) {
           stats = Object.assign({}, stats, { characterRate: evRate });
         }
+      }
+      
+
+
+
+
+      if (typeof zuThemeSession !== "undefined" && zuThemeSession && typeof zuThemeSession.aiUpdate === "function") {
+        try {
+          var aiLive = stats && !stats.complete && stats.state !== "failed" && stats.phase !== "error";
+          var aiHint = null;
+          if (aiLive) {
+            if (stats.runningTool || stats.phase === "tool") aiHint = "tool";
+            else if (typeof evRate === "number" && isFinite(evRate) && evRate > 0) aiHint = "generating";
+            else if (stats.phase === "writing") aiHint = "generating";
+            else if (stats.phase === "thinking") aiHint = "thinking";
+          }
+          var aiQuotaPct = null;
+          if (lastQuota && lastQuota.windows && typeof lastQuota.windows === "object") {
+            for (var qk in lastQuota.windows) {
+              if (!Object.prototype.hasOwnProperty.call(lastQuota.windows, qk)) continue;
+              var qw = lastQuota.windows[qk];
+              if (qw && typeof qw.percent === "number" && isFinite(qw.percent) && qw.percent >= 0) aiQuotaPct = aiQuotaPct === null ? qw.percent : Math.max(aiQuotaPct, qw.percent);
+            }
+          }
+          zuThemeSession.aiUpdate({
+            tps: aiLive && typeof evRate === "number" && isFinite(evRate) ? evRate : null,
+            phase: aiHint,
+            contextPct: lastBand && isFinite(lastBand.pct) ? lastBand.pct : null,
+            quotaPct: aiQuotaPct,
+          });
+        } catch (eT0) { }
       }
       var wasLive = liveKindCur === "live";
       

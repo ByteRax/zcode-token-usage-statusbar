@@ -1,0 +1,42 @@
+{
+ "at": "2026-12-20T21:44:17.077Z",
+ "ai": {
+  "streamingStarted": true,
+  "eventFramesDuringTurn": [
+   {
+    "t": 33998.3,
+    "dir": "host",
+    "kind": "success",
+    "raw": "{\"__raxTheme\":\"2fe7690fb27b6414904ac7e29c0cd7e2\",\"dir\":\"host\",\"instance\":\"8488b58751497e1f805cf90254875e88\",\"type\":\"event\",\"version\":1,\"generation\":1,\"seq\":1,\"kind\":\"success\"}"
+   }
+  ],
+  "envCount": 40,
+  "envWithAi": 40,
+  "controlPhaseSample": [
+   null,
+   null,
+   null,
+   null
+  ],
+  "successCount": 1,
+  "errorCount": 0,
+  "taskItems": [
+   {
+    "i": 0,
+    "id": "task-item-sess_779ddd39-afc9-4b13-b763-7d967b5de415"
+   },
+   {
+    "i": 1,
+    "id": "task-item-sess_0117979e-288b-479c-af15-5999e662ad46"
+   }
+  ],
+  "replayCheck": {
+   "eventFramesAfterRebind": [],
+   "successReplayed": false,
+   "errorReplayed": false,
+   "envCount": 0
+  }
+ },
+ "campfire": {},
+ "esc": {}
+}

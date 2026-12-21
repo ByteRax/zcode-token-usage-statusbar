@@ -1,0 +1,375 @@
+{
+ "at": "2026-12-20T22:00:54.192Z",
+ "upd": {
+  "tag": "last-134",
+  "seq": 1006,
+  "at": "2026-12-20T22:00:54.204Z",
+  "served": "{\"channel\":\"stable\",\"expiresAt\":\"2027-01\nserving release-1006 (pid 27143)",
+  "before": {
+   "pid": 2555,
+   "page": "ba30fc5f-8c87-4f87-a0e6-c685faadf1ff",
+   "core": "8a202fd0fb42177750d0c1cabf867e584b0c025830f63880e10e1b5afb408cbc",
+   "scene": "5826a413cffda942f2c761418a03080fcf318261dda706be701f3545efec8989",
+   "lock": "b15abe2825a52c6a331a9b4e8523bea6a14cfa8f9cdd97a59d45a9f015c1ab85",
+   "revision": 97
+  },
+  "checkMs": 3583,
+  "cardAfterCheck": "使用中 · 可更新",
+  "hitsCheck": [
+   {
+    "t": "2026-12-20T22:01:00.976Z",
+    "method": "GET",
+    "path": "/stable.json",
+    "hit": "ok",
+    "bytes": 0
+   },
+   {
+    "t": "2026-12-20T22:01:00.977Z",
+    "method": "GET",
+    "path": "/stable.json",
+    "hit": "ok",
+    "event": "sent",
+    "bytes": 2008,
+    "sha256": "cfdfeede7b35e00732c8b02527adc742eefdb2fdaf5916342ee99039f969c169"
+   }
+  ],
+  "panelLines": [
+   {
+    "ms": 0,
+    "text": "正在应用",
+    "status": "配置已同步。",
+    "error": null
+   },
+   {
+    "ms": 5145,
+    "text": "使用中 · 可更新",
+    "status": "配置已同步。",
+    "error": null
+   },
+   {
+    "ms": 9462,
+    "text": "使用中",
+    "status": "配置已同步。",
+    "error": null
+   }
+  ],
+  "timeline": [
+   {
+    "t": 4917.6,
+    "k": "event",
+    "type": "progress",
+    "stage": "resolve",
+    "intent": "update",
+    "seq": 1,
+    "op": "2af8bd66be23359028be893c"
+   },
+   {
+    "t": 4919.8,
+    "k": "event",
+    "type": "progress",
+    "stage": "download",
+    "intent": "update",
+    "seq": 2,
+    "op": "2af8bd66be23359028be893c"
+   },
+   {
+    "t": 4926.6,
+    "k": "event",
+    "type": "progress",
+    "stage": "download",
+    "intent": "update",
+    "seq": 3,
+    "op": "2af8bd66be23359028be893c"
+   },
+   {
+    "t": 4927.6,
+    "k": "event",
+    "type": "progress",
+    "stage": "verify",
+    "intent": "update",
+    "seq": 4,
+    "op": "2af8bd66be23359028be893c"
+   },
+   {
+    "t": 4950.5,
+    "k": "event",
+    "type": "progress",
+    "stage": "install",
+    "intent": "update",
+    "seq": 5,
+    "op": "2af8bd66be23359028be893c"
+   },
+   {
+    "t": 4950.9,
+    "k": "event",
+    "type": "progress",
+    "stage": "trial",
+    "intent": "update",
+    "seq": 6,
+    "op": "2af8bd66be23359028be893c"
+   },
+   {
+    "t": 4983.2,
+    "k": "event",
+    "type": "trial",
+    "op": "2af8bd66be23359028be893c"
+   },
+   {
+    "t": 4986.6,
+    "k": "bridge",
+    "dir": "host",
+    "type": "hello",
+    "inst": "77695d"
+   },
+   {
+    "t": 4988,
+    "k": "bridge",
+    "dir": "host",
+    "type": "mount",
+    "inst": "77695d",
+    "mode": "trial",
+    "gen": 1
+   },
+   {
+    "t": 4989.2,
+    "k": "event",
+    "type": "progress",
+    "stage": "trial",
+    "intent": "update",
+    "seq": 7,
+    "op": "2af8bd66be23359028be893c"
+   },
+   {
+    "t": 4990.9,
+    "k": "bridge",
+    "dir": "pkg",
+    "type": "ready",
+    "inst": "77695d"
+   },
+   {
+    "t": 4990.9,
+    "k": "bridge",
+    "dir": "pkg",
+    "type": "status",
+    "inst": "77695d",
+    "phase": "mounting"
+   },
+   {
+    "t": 4990.9,
+    "k": "bridge",
+    "dir": "host",
+    "type": "env",
+    "inst": "660321"
+   },
+   {
+    "t": 4990.9,
+    "k": "bridge",
+    "dir": "host",
+    "type": "env",
+    "inst": "77695d"
+   },
+   {
+    "t": 5215.2,
+    "k": "bridge",
+    "dir": "pkg",
+    "type": "status",
+    "inst": "77695d",
+    "phase": "running"
+   },
+   {
+    "t": 5215.4,
+    "k": "bridge",
+    "dir": "pkg",
+    "type": "firstFrame",
+    "inst": "77695d"
+   },
+   {
+    "t": 5486.6,
+    "k": "event",
+    "type": "progress",
+    "stage": "commit",
+    "intent": "update",
+    "seq": 8,
+    "op": "2af8bd66be23359028be893c"
+   },
+   {
+    "t": 5526,
+    "k": "snapshot",
+    "rev": 98,
+    "lock": "ceb5a801e08e6cabd18e4d8fe0a829c71c5a1c25df5e3da864f98ec821a62992",
+    "active": "snowtale"
+   },
+   {
+    "t": 5527.1,
+    "k": "bridge",
+    "dir": "host",
+    "type": "dispose",
+    "inst": "660321"
+   },
+   {
+    "t": 5533,
+    "k": "bridge",
+    "dir": "host",
+    "type": "promote",
+    "inst": "77695d"
+   },
+   {
+    "t": 5533.1,
+    "k": "event",
+    "type": "progress",
+    "stage": "done",
+    "intent": "update",
+    "seq": 9,
+    "op": "2af8bd66be23359028be893c"
+   }
+  ],
+  "pageAfter": "ba30fc5f-8c87-4f87-a0e6-c685faadf1ff",
+  "ready": {
+   "instances": 1,
+   "tickers": 1,
+   "listeners": 33,
+   "textures": 94,
+   "canvases": 1,
+   "audioContexts": 0,
+   "phase": "running",
+   "scene": "ready",
+   "sceneReason": null,
+   "appearance": "dark",
+   "dropped": 0,
+   "generation": 1,
+   "ai": {
+    "version": 1,
+    "phase": "idle",
+    "speedTps": null,
+    "contextRisk": "normal",
+    "quotaRisk": "unknown"
+   },
+   "events": {
+    "last": null,
+    "counts": {}
+   },
+   "eventDrops": {
+    "stale": 0,
+    "seq": 0,
+    "shape": 0
+   }
+  },
+  "sceneReadyMs": 153,
+  "after": {
+   "pid": 2555,
+   "page": "ba30fc5f-8c87-4f87-a0e6-c685faadf1ff",
+   "core": "8a202fd0fb42177750d0c1cabf867e584b0c025830f63880e10e1b5afb408cbc",
+   "scene": "87c85cc7b14d73ceb4e125c60268a88ed76f673d0846d6b7bc98325321b8a00a",
+   "lock": "ceb5a801e08e6cabd18e4d8fe0a829c71c5a1c25df5e3da864f98ec821a62992",
+   "revision": 98
+  },
+  "promotedLock": "ceb5a801e08e6cabd18e4d8fe0a829c71c5a1c25df5e3da864f98ec821a62992",
+  "oldInstances": 0,
+  "diagAfter": {
+   "instances": 1,
+   "tickers": 1,
+   "listeners": 33,
+   "textures": 94,
+   "canvases": 1,
+   "audioContexts": 0,
+   "phase": "running",
+   "scene": "ready",
+   "sceneReason": null,
+   "appearance": "dark",
+   "dropped": 0,
+   "generation": 1,
+   "ai": {
+    "version": 1,
+    "phase": "idle",
+    "speedTps": null,
+    "contextRisk": "normal",
+    "quotaRisk": "unknown"
+   },
+   "events": {
+    "last": null,
+    "counts": {}
+   },
+   "eventDrops": {
+    "stale": 0,
+    "seq": 0,
+    "shape": 0
+   }
+  },
+  "packAfter": {
+   "backend": "pixi-webgl2-es300",
+   "path": "instanced",
+   "tier": 0,
+   "visible": 289,
+   "total": 339
+  },
+  "downloads": [
+   "87c85cc7b14d73ceb4e125c60268a88ed76f673d0846d6b7bc98325321b8a00a"
+  ],
+  "objectBytes": 143503,
+  "catalogBytes": 2008,
+  "firstFrameMs": 5215.4,
+  "promoteMs": 5533,
+  "oldDisposedMs": 5527.1,
+  "stages": [
+   [
+    "resolve",
+    4917.6
+   ],
+   [
+    "download",
+    4919.8
+   ],
+   [
+    "download",
+    4926.6
+   ],
+   [
+    "verify",
+    4927.6
+   ],
+   [
+    "install",
+    4950.5
+   ],
+   [
+    "trial",
+    4950.9
+   ],
+   [
+    "trial",
+    4989.2
+   ],
+   [
+    "commit",
+    5486.6
+   ],
+   [
+    "done",
+    5533.1
+   ]
+  ]
+ },
+ "update": {
+  "lock": "1.3.4",
+  "keys": 33,
+  "samePid": true,
+  "pidBefore": 2555,
+  "pidAfter": 2555,
+  "pack": {
+   "decor": {
+    "lamps": 0,
+    "icicles": 6,
+    "campfire": 0,
+    "visitors": 0
+   },
+   "backend": "pixi-webgl2-es300",
+   "flakePath": "instanced",
+   "tier": 0
+  },
+  "downloads": [
+   "87c85cc7b14d73ceb4e125c60268a88ed76f673d0846d6b7bc98325321b8a00a"
+  ],
+  "objectBytes": 143503,
+  "gpuPathOk": true
+ }
+}

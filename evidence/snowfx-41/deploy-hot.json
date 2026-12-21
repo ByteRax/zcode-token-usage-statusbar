@@ -1,0 +1,425 @@
+{
+ "schema_version": "deploy-hot-report/1",
+ "tool": "deploy_hot",
+ "dry_run": false,
+ "audit": false,
+ "files": [
+  {
+   "name": "overlay.js",
+   "action": "deploy",
+   "group": null,
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": "verified-transform",
+   "state": "ok"
+  },
+  {
+   "name": "turn-stats.js",
+   "action": "protected",
+   "group": null,
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "zusage.py",
+   "action": "protected",
+   "group": null,
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "token_rate.py",
+   "action": "same",
+   "group": null,
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "usage_stats.py",
+   "action": "protected",
+   "group": null,
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "token_pricing.py",
+   "action": "same",
+   "group": null,
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "quota-client.cjs",
+   "action": "protected",
+   "group": null,
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "model-puller.cjs",
+   "action": "same",
+   "group": null,
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "plugin-updater.cjs",
+   "action": "same",
+   "group": null,
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "plugin-release.cjs",
+   "action": "same",
+   "group": null,
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "plugin-storage.cjs",
+   "action": "same",
+   "group": null,
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "engine-patch.cjs",
+   "action": "same",
+   "group": null,
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "sysmon-client.cjs",
+   "action": "same",
+   "group": null,
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "mobile-relay.cjs",
+   "action": "same",
+   "group": null,
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "python-runtime.cjs",
+   "action": "same",
+   "group": null,
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "pet-library.cjs",
+   "action": "same",
+   "group": null,
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "fastfetch-manager.cjs",
+   "action": "same",
+   "group": null,
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "domain-enhance.cjs",
+   "action": "same",
+   "group": "enhance",
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "domain-git.cjs",
+   "action": "same",
+   "group": "git",
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "domain-market-settings.cjs",
+   "action": "same",
+   "group": "market-settings",
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "domain-performance.cjs",
+   "action": "protected",
+   "group": "performance",
+   "auto": false,
+   "closure": [
+    "domain-performance.cjs"
+   ],
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "domain-project-icons.cjs",
+   "action": "same",
+   "group": "project-icons",
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "domain-quota-detail.cjs",
+   "action": "same",
+   "group": "quota-detail",
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "domain-release-notes.cjs",
+   "action": "same",
+   "group": "release-notes",
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "domain-resmon.cjs",
+   "action": "same",
+   "group": "resmon",
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "domain-settings.cjs",
+   "action": "same",
+   "group": "settings",
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "domain-stats-pump.cjs",
+   "action": "same",
+   "group": "stats-pump",
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "domain-supporters.cjs",
+   "action": "same",
+   "group": "supporters",
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "domain-sysmon.cjs",
+   "action": "same",
+   "group": "sysmon",
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "domain-theme.cjs",
+   "action": "deploy",
+   "group": "theme",
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": "not-applicable",
+   "state": "ok"
+  },
+  {
+   "name": "domain-turn-text.cjs",
+   "action": "same",
+   "group": "turn-text",
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  },
+  {
+   "name": "domain-usage-detail.cjs",
+   "action": "same",
+   "group": "usage-detail",
+   "auto": false,
+   "closure": null,
+   "origin": null,
+   "verify": null
+  }
+ ],
+ "domains": [
+  {
+   "schema_version": "main-hot-evidence/1",
+   "transaction_id": "gen-20261221-133827-af8437",
+   "runtime_instance_id": "7161893da032d50f",
+   "boot_abi": 1,
+   "pid_before": 99347,
+   "pid_after": 99347,
+   "boot_identity_equal": true,
+   "document_epoch_equal": null,
+   "group": "theme",
+   "active_generation_before": 1,
+   "active_generation_after": 2,
+   "deployed_digest": "2a2b0e86ca8ab817b7dccf481d2ecf7311ce32dc0d0f97fa4ec0810a257cb464",
+   "active_digest": "2a2b0e86ca8ab817b7dccf481d2ecf7311ce32dc0d0f97fa4ec0810a257cb464",
+   "closure_verified": true,
+   "health_verified": true,
+   "ready_to_active_ms": 0,
+   "behavior_probe": {
+    "result": "PASS",
+    "detail": null
+   },
+   "resource_counts": {
+    "before": {
+     "timeouts": 0,
+     "intervals": 0,
+     "watchers": 0,
+     "children": 0,
+     "listeners": 0,
+     "abortControllers": 0,
+     "disposers": 1,
+     "operations": 0
+    },
+    "after": {
+     "timeouts": 0,
+     "intervals": 0,
+     "watchers": 0,
+     "children": 0,
+     "listeners": 0,
+     "abortControllers": 0,
+     "disposers": 1,
+     "operations": 0
+    },
+    "old_generation_remaining": {
+     "timeouts": 0,
+     "intervals": 0,
+     "watchers": 0,
+     "children": 0,
+     "listeners": 0,
+     "abortControllers": 0,
+     "disposers": 0,
+     "operations": 0
+    }
+   },
+   "restart_required": false,
+   "marker_ack": {
+    "result": "NONE",
+    "other_pending": []
+   },
+   "result": "HOT_LOADED",
+   "reason": null,
+   "limitations": [
+    "主进程业务域没有文档：document_epoch_equal 不适用，恒为 null",
+    "behavior_probe 取自监督核换代时的健康检查（提交前必过），不是逐条业务行为断言"
+   ]
+  }
+ ],
+ "failed": [],
+ "blocked": [
+  "turn-stats.js",
+  "zusage.py",
+  "usage_stats.py",
+  "quota-client.cjs",
+  "domain-performance.cjs"
+ ],
+ "closure_missing": [],
+ "bootstrap_domains": {
+  "enhance": [
+   "domain-enhance.cjs"
+  ],
+  "git": [
+   "domain-git.cjs"
+  ],
+  "market-settings": [
+   "domain-market-settings.cjs"
+  ],
+  "performance": [
+   "domain-performance.cjs"
+  ],
+  "project-icons": [
+   "domain-project-icons.cjs"
+  ],
+  "quota-detail": [
+   "domain-quota-detail.cjs"
+  ],
+  "release-notes": [
+   "domain-release-notes.cjs"
+  ],
+  "resmon": [
+   "domain-resmon.cjs"
+  ],
+  "settings": [
+   "domain-settings.cjs"
+  ],
+  "stats-pump": [
+   "domain-stats-pump.cjs"
+  ],
+  "supporters": [
+   "domain-supporters.cjs"
+  ],
+  "sysmon": [
+   "domain-sysmon.cjs"
+  ],
+  "theme": [
+   "domain-theme.cjs"
+  ],
+  "turn-text": [
+   "domain-turn-text.cjs"
+  ],
+  "usage-detail": [
+   "domain-usage-detail.cjs"
+  ]
+ },
+ "supervisor_live": true,
+ "exit_code": 1
+}

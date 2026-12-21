@@ -40,19 +40,23 @@ function fragmentSource(name) {
 
 function buildPackFactorySource() {
   const body = ['external', ...packFileNames()].map((name) => fragmentSource(name)).join('');
-  return '/* raxbox-theme-pkg snowtale@1.2.7 */\n(function (__raxRequire, __raxExports) {\n"use strict";\n' +
+  return '/* raxbox-theme-pkg snowtale@1.3.0 */\n(function (__raxRequire, __raxExports) {\n"use strict";\n' +
     body + '\n})\n';
 }
 
-/* 真包声明的版本（入口里各只有一处）：snowtale＝PKG_VERSION，fx＝入口 require 的键。真包用例据此让夹具清单与包自洽。 */
+/* 真包声明的版本（入口里各只有一处）：snowtale＝PKG_VERSION，fx／snowtale.schema＝入口 require 的键。
+ * 真包用例据此让夹具清单与包自洽（schema 键随 SnowFX 4.1 的内容寻址升版前移）。 */
 function packVersions() {
   const src = buildPackFactorySource();
-  const sv = /var PKG_VERSION = "([^"]+)";/.exec(src), fv = /__raxRequire\("fx@([^"]+)"\)/.exec(src);
-  if (!sv || !fv) throw new Error('pack source lost its version declarations');
-  return { versions: { snowtale: sv[1], fx: fv[1] } };
+  const sv = /var PKG_VERSION = "([^"]+)";/.exec(src), fv = /__raxRequire\("fx@([^"]+)"\)/.exec(src), kv = /__raxRequire\("snowtale\.schema@([^"]+)"\)/.exec(src);
+  if (!sv || !fv || !kv) throw new Error('pack source lost its version declarations');
+  return { versions: { snowtale: sv[1], fx: fv[1], schema: kv[1] } };
 }
 
 function makeRequireMap({ pixi, fx, schema } = {}) {
+  /* schema 键跟真入口的 require 同步（90-entry 单点），不再写死版本串。 */
+  const kv = /__raxRequire\("snowtale\.schema@([^"]+)"\)/.exec(fragmentSource('90-entry'));
+  const schemaKey = 'snowtale.schema@' + (kv ? kv[1] : '1.0.0');
   return function __raxRequire(id) {
     if (id === 'pixi@8.23.0') {
       if (!pixi) throw new Error('test require map: pixi@8.23.0 not provided');
@@ -62,7 +66,7 @@ function makeRequireMap({ pixi, fx, schema } = {}) {
       if (!fx) throw new Error('test require map: fx@1.1.0 not provided');
       return fx;
     }
-    if (id === 'snowtale.schema@1.0.0') {
+    if (id === schemaKey) {
       return { schema: schema || null };
     }
     throw new Error(' undeclared dependency: ' + id);
@@ -76,7 +80,7 @@ function loadPack({ pixi, fx, schema, globals } = {}) {
   const source = buildPackFactorySource();
   /* 规格里包文件本体就是工厂表达式：装载＝求值出函数，再以 __raxRequire／__raxExports 调用
    * （主进程引导头同型）。求值阶段不得有任何副作用。 */
-  const factory = vm.runInContext('(' + source + ')', sandbox, { filename: 'snowtale@1.2.7', timeout: 10000 });
+  const factory = vm.runInContext('(' + source + ')', sandbox, { filename: 'snowtale@1.3.0', timeout: 10000 });
   if (typeof factory !== 'function') throw new Error('pack factory did not evaluate to a function');
   factory(makeRequireMap({ pixi, fx, schema }), exports);
   return { exports, sandbox, source };
@@ -234,7 +238,7 @@ const PACK_TOKENS = Object.freeze({
     "c-warning": Object.freeze({ fallback: "#ff8a30" }), "c-text-inverse": Object.freeze({ fallback: "#000" }) })
 });
 
-/* 基线 31 键默认值（与 01-config.js 的 spec.defaults 一致，测试侧独立持有做对账）。 */
+/* 基线 33 键默认值（与 01-config.js 的 spec.defaults 一致，测试侧独立持有做对账；SnowFX 4.1 起含两个默认关的联动开关）。 */
 function packDefaults() {
   return { scope: 'workspace', density: 340, flakeSize: 1, wind: 0, maxPileDepth: 24,
     accumulation: true, windowSnow: true, dockSnow: true, cornerSnow: true,
@@ -242,13 +246,14 @@ function packDefaults() {
     plowStyle: 'classic', plowSpeed: 1,
     trees: true, treePlacement: 'edges', sleigh: true, santa: true, sleighIntervalMin: 10, sleighRelease: true, bell: false,
     gifts: true, meteors: true,
+    aiWeatherEnabled: false, pointerWindEnabled: false,
     buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 1, buddyGingerbread: 1, buddyPolarBear: 1, buddyElf: 1 };
 }
 
 /* 激活一个实例并返回句柄；boot/post 形态与主进程引导头一致。 */
 function activatePack(exports, dom, { lang = 'zh', post = () => {}, n = 1, tokens = PACK_TOKENS } = {}) {
   return exports.pkg.activate({
-    instance: String(n).repeat(32), nonce: String(n + 1).repeat(32), themeId: 'snowtale', version: '1.2.7',
+    instance: String(n).repeat(32), nonce: String(n + 1).repeat(32), themeId: 'snowtale', version: '1.3.0',
     lockDigest: 'c'.repeat(64), lang, tokens, post
   });
 }

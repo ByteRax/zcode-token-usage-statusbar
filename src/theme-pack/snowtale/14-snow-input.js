@@ -63,6 +63,74 @@ function zuSnowCreateInput(opts) {
     catch (e) { return false; }
   }
   function listen(target, name, fn) { target.addEventListener(name, fn); bindings.push([target, name, fn]); if (res) res.add("listeners", 1); }
+  /* F14：雪球手柄创建／堆雪人成功走总线 snowball 声部；旧 bell（还没有 play）回退摇铃。 */
+  function ballSound() {
+    if (!opts.bell) return;
+    if (typeof opts.bell.play === "function") { try { opts.bell.play("snowball"); } catch (e) { } }
+    else { try { opts.bell.ring(); } catch (e) { } }
+  }
+  /* F12 鼠标局部风（opts.pointerWind === true 才启用，默认关闭）：不新增监听，只挂在下面两处既有
+   * document 级 pointermove 通道上。无任何拖拽的鼠标移动按 ≥80ms 一拍折算位移速度（钳 ±3000px/s，
+   * ×0.12 后交给模拟 pointerPulse）。宿主控件与 hardZone 上的移动不发；blur／隐藏即清采样，
+   * 回来重新起测，不把陈旧位移当风速。不拦截拖拽、选区与点击。 */
+  var wind = null, menuKeys = null;
+  function inHardZone(x, y) {
+    var zones = opts.hardZones;
+    if (!Array.isArray(zones)) return false;
+    for (var i = 0; i < zones.length; i++) {
+      var zone = zones[i];
+      if (!zone || !Number.isFinite(zone.x) || x < zone.x || x > zone.x + (Number.isFinite(zone.width) ? zone.width : 0)) continue;
+      if (!Number.isFinite(zone.y) || (y >= zone.y && y <= zone.y + (Number.isFinite(zone.height) ? zone.height : 0))) return true;
+    }
+    return false;
+  }
+  function windSample(event) {
+    if (opts.pointerWind !== true || active || buddyDrag || ballDrag || giftDrag || treeDrag || snowDrag ||
+        event.pointerType !== "mouse" || event.buttons !== 0 || !allowed() ||
+        !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY) ||
+        zuSnowIsHostControl(event.target) || inHardZone(event.clientX, event.clientY)) return;
+    var t = Number.isFinite(event.timeStamp) ? event.timeStamp : 0;
+    if (!wind || !(t > wind.t)) { wind = { x: event.clientX, y: event.clientY, t: t }; return; }
+    if (t - wind.t < 80) return;
+    var dt = (t - wind.t) / 1000;
+    var vx = Math.max(-3000, Math.min(3000, (event.clientX - wind.x) / dt));
+    var vy = Math.max(-3000, Math.min(3000, (event.clientY - wind.y) / dt));
+    wind = { x: event.clientX, y: event.clientY, t: t };
+    if (typeof opts.simulation.pointerPulse === "function") {
+      try { opts.simulation.pointerPulse(event.clientX, event.clientY, vx * 0.12, vy * 0.12); } catch (e) { }
+    }
+  }
+  function windReset() { wind = null; }
+  /* F3：Esc 只在菜单展开期间临时挂在 document 上（收起即拆，不常驻 keydown）。 */
+  function disarmMenuKeys() {
+    if (!menuKeys) return;
+    var fn = menuKeys, out = menuOutside; menuKeys = null; menuOutside = null;
+    try { opts.document.removeEventListener("keydown", fn); } catch (e) { }
+    try { opts.document.removeEventListener("pointerdown", out); } catch (e) { }
+    if (res) res.add("listeners", -2);
+  }
+  var menuOutside = null;
+  function armMenuKeys(button, collapse) {
+    disarmMenuKeys();
+    menuKeys = function (event) {
+      /* 真机复验：菜单展开时焦点就在 ⋯／菜单按钮上——它们是本层自己的 <button>，会被宿主控件守卫一并拦下。
+       * 只放行本层自己句柄上的 Esc（handles 里登记过的节点），宿主控件上的照旧交给宿主。 */
+      if (!event || event.key !== "Escape" || event.isComposing) return;
+      if (zuSnowIsHostControl(event.target) && !(event.target && handles.indexOf(event.target) >= 0)) return;
+      disarmMenuKeys();
+      collapse();
+      try { button.focus(); } catch (e) { }
+    };
+    opts.document.addEventListener("keydown", menuKeys);
+    /* 收尾补做：点菜单与 ⋯ 之外也收起（同样是展开期间才挂的临时监听，收起即拆；只看不拦，不 preventDefault）。 */
+    menuOutside = function (event) {
+      var t = event && event.target;
+      if (t === button || handles.indexOf(t) >= 0) return;
+      disarmMenuKeys(); collapse();
+    };
+    opts.document.addEventListener("pointerdown", menuOutside);
+    if (res) res.add("listeners", 2);
+  }
   function end(throwIt) {
     var drag = active; active = null;
     if (!drag) return;
@@ -97,7 +165,7 @@ function zuSnowCreateInput(opts) {
   }
   /* 挂载态、失效订阅与挂起态都不动——updateSurfaces 靠它原地重建。 */
   function teardown() {
-    end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag(); endBallDrag(); endGiftDrag();
+    end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag(); endBallDrag(); endGiftDrag(); disarmMenuKeys();
     while (bindings.length) { var item = bindings.pop(); try { item[0].removeEventListener(item[1], item[2]); } catch (e) { } if (res) res.add("listeners", -1); }
     while (handles.length) { try { handles.pop().remove(); } catch (e) { } }
   }
@@ -160,6 +228,13 @@ function zuSnowCreateInput(opts) {
               return;
             }
           } else if (typeof opts.simulation.openGiftAt === "function" && opts.simulation.openGiftAt(x, y)) return;
+          /* SnowFX 4.1 · F15-a 可点灭的篝火（收尾轮真机：点燃后伙伴会坐到火边，排在伙伴抓取之后时第二次点击被当成抓伙伴、熄不灭——
+           * 命中半径只有 22px，提到伙伴抓取之前）：命中（半径 ≤22px，模拟侧 campfireAt 判定并切换点燃／熄灭）
+           * 排在「点树」之前；宿主控件守卫照旧在按下链最前。除 preventDefault 外不做任何事（Esc 不涉及）。 */
+          if (typeof opts.simulation.campfireAt === "function" && opts.simulation.campfireAt(x, y)) {
+            if (event.cancelable) event.preventDefault();
+            return;
+          }
           var bid = opts.simulation.grabBuddy(x, y);
           if (bid !== null) {
             buddyDrag = { id: bid, pointer: event.pointerId, lastT: event.timeStamp || 0 };
@@ -187,6 +262,7 @@ function zuSnowCreateInput(opts) {
           if (typeof opts.simulation.tapTree === "function") opts.simulation.tapTree(x, y);
         });
         listen(opts.document, "pointermove", function (event) {
+          if (opts.pointerWind === true) windSample(event);
           if (ballDrag) {
             if (event.pointerId !== ballDrag.pointer || !allowed() ||
                 !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
@@ -299,6 +375,7 @@ function zuSnowCreateInput(opts) {
             if (last && last.id && opts.snowmen && allowed()) opts.simulation.requestSnowman(region, last.id);
           }
           listen(opts.document, "pointermove", function (event) {
+            if (opts.pointerWind === true) windSample(event);
             if (active || buddyDrag || event.pointerType !== "mouse" || event.buttons !== 0 || !allowed() ||
                 !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY) || !Number.isFinite(event.timeStamp)) { hover = null; return; }
             var x = event.clientX, y = event.clientY, floor = surface.raised && x >= surface.raised.left && x < surface.raised.right ? surface.raised.y : rect.y + rect.height;
@@ -325,30 +402,66 @@ function zuSnowCreateInput(opts) {
           sceneButton.setAttribute("aria-expanded", "false");
           sceneButton.style.cssText = "position:fixed;z-index:3;left:" + (right - 28) + "px;top:" + (bottom - 28) + "px;width:28px;height:28px;pointer-events:auto;-webkit-app-region:no-drag";
           handles.push(sceneButton); opts.root.appendChild(sceneButton);
+          /* F3 新三项的前端冷却（ms）；模拟提供 sceneActionLimits() 时以其为准，否则用本地值。 */
+          var MENU_COOLDOWNS = { meteor: 8000, snowball: 1500, cannon: 3000 }, menuFired = {};
+          function menuCooldown(action) {
+            var fallback = MENU_COOLDOWNS[action];
+            if (!Number.isFinite(fallback)) return null;
+            if (typeof opts.simulation.sceneActionLimits === "function") {
+              try {
+                var value = opts.simulation.sceneActionLimits()[action];
+                /* 审查 A P2-6：模拟给的是秒（0＝可用、Infinity＝不可用），这里统一成 ms。 */
+                if (typeof value === "number") return value === Infinity ? Infinity : (Number.isFinite(value) ? Math.max(0, value * 1000) : fallback);
+                if (value && Number.isFinite(value.cooldown)) return Math.max(0, value.cooldown);
+              } catch (e) { }
+            }
+            return fallback;
+          }
           function expand(open) {
             sceneButton.setAttribute("aria-expanded", String(open));
-            actionNodes.forEach(function (button) { button.hidden = !open; });
+            actionNodes.forEach(function (button) {
+              button.hidden = !open;
+              if (open) {
+                var action = button.getAttribute("data-zu-theme-scene-action"), cd = menuCooldown(action);
+                if (Number.isFinite(cd)) button.disabled = Date.now() - (menuFired[action] || -1e12) < cd;
+              }
+            });
+            if (open) armMenuKeys(sceneButton, function () { expand(false); });
+            else disarmMenuKeys();
           }
           listen(sceneButton, "click", function () {
             if (allowed() && !active) expand(sceneButton.getAttribute("aria-expanded") !== "true");
           });
-          ["snowman", "blizzard", "tree-add", "tree-clear", "plow", "sleigh", "reset"].forEach(function (action) {
+          ["snowman", "blizzard", "tree-add", "tree-clear", "plow", "sleigh", "reset", "meteor", "snowball", "cannon"].forEach(function (action) {
             if (action === "sleigh" && !opts.sleigh) return;
             if ((action === "snowman" || action === "blizzard" || action === "tree-add" || action === "tree-clear") &&
                 typeof opts.simulation[({ snowman: "spawnSnowmanNow", blizzard: "triggerBlizzard", "tree-add": "addTree", "tree-clear": "clearTrees" })[action]] !== "function") return;
+            /* F3：流星／雪球／炮要有模拟方法且给了场景标签才出现（旧 opts 不新增菜单项）。 */
+            if ((action === "meteor" || action === "snowball" || action === "cannon") &&
+                (typeof opts.simulation[({ meteor: "requestMeteor", snowball: "launchSnowball", cannon: "cannonFire" })[action]] !== "function" ||
+                 typeof opts.sceneLabels[action] !== "string")) return;
             var button = opts.document.createElement("button");
             button.type = "button"; button.textContent = opts.sceneLabels[action]; button.hidden = true;
             button.setAttribute("data-zu-theme-scene-action", action);
             button.style.cssText = "position:fixed;z-index:3;left:" + (right - 132) + "px;top:" + (bottom - 60 - actionNodes.length * 32) + "px;width:132px;height:28px;pointer-events:auto;-webkit-app-region:no-drag;background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));border-radius:6px";
             listen(button, "click", function () {
-              if (!allowed() || active || button.hidden) return;
+              if (!allowed() || active || button.hidden || button.disabled) return;
+              var cd = menuCooldown(action);
+              if (Number.isFinite(cd) && Date.now() - (menuFired[action] || -1e12) < cd) return;
+              var fired = true;
               if (action === "plow") opts.simulation.requestPlow("manual", region);
               else if (action === "sleigh") opts.simulation.requestSleigh("manual", region);
               else if (action === "snowman") opts.simulation.spawnSnowmanNow(region);
               else if (action === "blizzard") opts.simulation.triggerBlizzard();
               else if (action === "tree-add") opts.simulation.addTree();
               else if (action === "tree-clear") opts.simulation.clearTrees();
+              /* F3：发射点取表面中点、feet 取表面底边；炮瞄向同一表面右侧 16px 内沿。 */
+              else if (action === "meteor") fired = opts.simulation.requestMeteor(region) !== false;
+              else if (action === "snowball") fired = opts.simulation.launchSnowball(rect.x + rect.width / 2, rect.y + rect.height, 240) !== false;
+              else if (action === "cannon") fired = opts.simulation.cannonFire(rect.x + rect.width / 2, rect.y + rect.height,
+                { x: rect.x + rect.width - 16, y: rect.y + rect.height }) !== false;
               else opts.simulation.resetScene();
+              if (Number.isFinite(cd) && fired) { menuFired[action] = Date.now(); button.disabled = true; }
               expand(false); sceneButton.focus();
             });
             actionNodes.push(button); handles.push(button); opts.root.appendChild(button);
@@ -366,7 +479,7 @@ function zuSnowCreateInput(opts) {
           if (event.isComposing || active || !allowed() || event.altKey || event.ctrlKey || event.metaKey) return;
           if (opts.snowmen && event.key === "Enter" && event.shiftKey) {
             event.preventDefault();
-            if (!event.repeat && opts.simulation.requestSnowman(region) && opts.bell) opts.bell.ring();
+            if (!event.repeat && opts.simulation.requestSnowman(region)) ballSound();
             return;
           }
           if (keyboardBall === null || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
@@ -391,7 +504,7 @@ function zuSnowCreateInput(opts) {
           var grabbed = id !== null && typeof opts.simulation.ballX === "function" ? opts.simulation.ballX(id) : null;
           if (id === null) id = opts.simulation.createBall(region, x);
           if (id === null) { try { node.releasePointerCapture(event.pointerId); } catch (e) { } return; }
-          if (opts.bell) opts.bell.ring();
+          ballSound();
           active = { node: node, pointer: event.pointerId, ball: id, startX: Number.isFinite(grabbed) ? grabbed : x, pointerX: event.clientX, pointerY: event.clientY, samples: [] };
           sample(active, event); if (event.cancelable) event.preventDefault();
         });
@@ -413,12 +526,12 @@ function zuSnowCreateInput(opts) {
           var created = opts.simulation.createBall(region, rect.x + 28);
           if (created === null) return;
           keyboardBall = created; keyboardX = rect.x + 28;
-          if (opts.bell) opts.bell.ring();
+          ballSound();
         });
         opts.root.appendChild(node);
       });
-      listen(opts.window, "blur", function () { end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag(); endBallDrag(); endGiftDrag(); });
-      listen(opts.document, "visibilitychange", function () { if (!allowed()) { end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag(); endBallDrag(); endGiftDrag(); } });
+      listen(opts.window, "blur", function () { end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag(); endBallDrag(); endGiftDrag(); windReset(); });
+      listen(opts.document, "visibilitychange", function () { if (!allowed()) { end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag(); endBallDrag(); endGiftDrag(); windReset(); } });
     }
   }
   /* 手柄消费的表面字段签名（2.1 A03-01）：kind/rect/raised/allowed.snowball——内容恒等的表面

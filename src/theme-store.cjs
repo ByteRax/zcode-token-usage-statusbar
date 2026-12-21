@@ -68,6 +68,55 @@ function createThemeStore({ root, contract, python = (process.platform === "win3
   if (!r.ok) r.revision = null;
   return r;
  }
+ /* SnowFX 4.1 设置结构迁移（纯部分，落盘在 migrate()）：传入 schemas（themeId → 结构描述包对象，主进程从
+  * 内容寻址的 <theme>.schema 包里切出）时，对每个有 schema 的主题按 contract.migrateSettings 走一遍：
+  * 已是当前代原样（幂等）；旧代精确键集补齐后应答（revision+1，与 migrate() 落盘的文档一致），调用方据此
+  * 发起 CAS 事务原子写回；未知键／非法值 → 文档按 corrupt_config 应答、盘上字节不动（精确键集 §6.2，
+  * 「重置主题配置」是唯一修复入口）；回滚后带非缺省新键的 incompatible 形态原样保留并在结果上报告。
+  * 没有结构描述包（下载失败／缓存不匹配／包体损坏）的主题整个跳过——迁移不发生，值原样透传。 */
+ function settingsPass(doc, schemas) {
+  let changed = false;
+  const failed = [], incompatible = [], settings = Object.assign({}, doc.settings);
+  for (const key of Object.keys(settings)) {
+   const schema = schemas[key];
+   if (!objArg(schema)) continue;
+   const r = contract.migrateSettings(schema, settings[key]);
+   if (!r.ok) { failed.push(key); continue; }
+   if (r.changed) { settings[key] = r.value; changed = true; }
+   else if (r.incompatible) incompatible.push(key);
+  }
+  return { changed, failed, incompatible, settings };
+ }
+ function get(schemas) {
+  const r = read();
+  if (r.corrupt !== undefined) { try { backup(r); } catch (e) { /* original stays untouched */ } delete r.corrupt; }
+  if (!r.ok) { r.revision = null; return r; }
+  if (!objArg(schemas)) return r;
+  const pass = settingsPass(r.doc, schemas);
+  if (pass.failed.length) return err("corrupt_config");
+  if (pass.incompatible.length) r.incompatible = pass.incompatible;
+  if (!pass.changed) return r;
+  const next = Object.assign({}, r.doc, { settings: pass.settings });
+  if (next.revision >= MAXR) return err("invalid_config");
+  next.revision++;   /* 与 migrate() 的落盘文档同 revision：应答出去的快照就是将要写盘的那一份 */
+  return contract.validate(next) ? { ok: true, doc: next, migrated: true } : err("corrupt_config");
+ }
+ /* 迁移的原子落盘：config 事务在文件锁内对「当前字节」重算同一迁移（其他窗口已迁移过则 changed:false
+  * 不写；迁移期间有别的写入则按新字节重算），CAS 靠 worker 的逐字节比较。失败保留原存盘并回 {ok:false}。 */
+ function migrate(schemas) {
+  if (!objArg(schemas)) return Promise.resolve({ ok: true, changed: false });
+  return transaction("config", b => {
+   const cur = b === null ? { ok: true, doc: contract.defaults() } : parseDocument(b);
+   if (!cur.ok) return { ok: false, error: cur.error || "corrupt_config" };   /* 解析不了的文档不碰（备份／报错是读路径的事） */
+   const pass = settingsPass(cur.doc, schemas);
+   if (pass.failed.length) return { ok: false, error: "corrupt_config" };
+   if (!pass.changed) return { ok: true, changed: false, doc: cur.doc };
+   const next = Object.assign({}, cur.doc, { settings: pass.settings });
+   if (next.revision >= MAXR) return { ok: false, error: "invalid_config" };
+   next.revision++;
+   return contract.validate(next) ? { ok: true, changed: true, doc: next } : { ok: false, error: "corrupt_config" };
+  });
+ }
  function roundTrip(request, vfn) {
   if (!vfn(request)) return null;
   try { request = parseThemeJson(JSON.stringify(request)); } catch (e) { return null; }
@@ -204,6 +253,6 @@ function createThemeStore({ root, contract, python = (process.platform === "win3
   const { day, today, total, generation } = result.doc;
   return { ok: true, changed: result.changed, day, today, total, generation: generation || 0 };
  }
- return { get, apply, commit, rollback, reset, stats };
+ return { get, migrate, apply, commit, rollback, reset, stats };
 }
 module.exports = { createThemeStore };

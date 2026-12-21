@@ -415,9 +415,11 @@ function createCatalogFixture({ now = Date.now(), catalogHost = "catalog.test.ex
     const sv = (opts.versions && opts.versions.snowtale) || "1.0.1";
     /* 真包用例按真包的版本号取 fx（fx 接口有变时依赖键随之前移，见 pack.packVersions）；合成用例保持主线已发布的 1.0.1 基线 */
     const fv = (opts.versions && opts.versions.fx) || "1.0.1";
+    /* SnowFX 4.1：schema 键同样随真入口的 require 前移（内容寻址，真包用例传 packVersions().schema）；合成 snowtale 源不 require schema，保持 1.0.0 基线 */
+    const kv = (opts.versions && opts.versions.schema) || "1.0.0";
     /* 夹具主题依赖 fx：fx 换版本时它的包体也变（__raxRequire 的键），版本跟着真实依赖表走（rainVersionFor） */
     const rv = rainVersionFor(fv);
-    const ids = [["pixi", "8.23.0"], ["fx", fv], ["snowtale", sv], ["snowtale.schema", "1.0.0"], ["fixture.rain", rv]];
+    const ids = [["pixi", "8.23.0"], ["fx", fv], ["snowtale", sv], ["snowtale.schema", kv], ["fixture.rain", rv]];
     const rawFor = (id, version) => (id === "fx" ? fxSource(version) : id === "snowtale" ? snowtaleSource(version, fv) : id === "fixture.rain" ? rainSource(fv, version) : rawSource(id, version));
     const raw = new Map(), compressed = new Map(), packages = [];
     for (const [id, version] of ids) {
@@ -429,7 +431,7 @@ function createCatalogFixture({ now = Date.now(), catalogHost = "catalog.test.ex
       const rawSha256 = sha256Hex(buf);
       raw.set(id + "@" + version, buf);
       compressed.set(id + "@" + version, packed);
-      packages.push({ id, version, hostApi: 1, deps: DEPS[id].slice().map((d) => (d.startsWith("fx@") ? "fx@" + fv : d)), format: "iife-factory",
+      packages.push({ id, version, hostApi: 1, deps: DEPS[id].slice().map((d) => (d.startsWith("fx@") ? "fx@" + fv : d.startsWith("snowtale.schema@") ? "snowtale.schema@" + kv : d)), format: "iife-factory",
         compression, assetName: rawSha256 + (compression === "br" ? ".br" : ".gz"),
         compressedBytes: packed.length, compressedSha256: sha256Hex(packed), rawBytes: buf.length, rawSha256 });
     }
@@ -438,7 +440,7 @@ function createCatalogFixture({ now = Date.now(), catalogHost = "catalog.test.ex
       expiresAt: opts.expiresAt || new Date(now + 30 * 86400e3).toISOString().replace(/\.\d{3}Z$/, "Z"),
       themes: [
         { id: "snowtale", version: sv, hostApi: 1, entry: "snowtale@" + sv,
-          packages: ["pixi@8.23.0", "fx@" + fv, "snowtale@" + sv, "snowtale.schema@1.0.0"],
+          packages: ["pixi@8.23.0", "fx@" + fv, "snowtale@" + sv, "snowtale.schema@" + kv],
           name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, rawBytes: 0, compressedBytes: 0 },
         { id: "fixture.rain", version: rv, hostApi: 1, entry: "fixture.rain@" + rv,
           packages: ["pixi@8.23.0", "fx@" + fv, "fixture.rain@" + rv],
