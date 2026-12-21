@@ -271,7 +271,9 @@ class TestTurnCurrent(RateTestBase):
         self.assertFalse(data["currentTurnIdentityVerified"])
 
     def test_mixed_rated_and_unrated_output_has_explicit_coverage(self):
-        self.insert_rows([row("b3", SID, "turn_b", "main_turn", self.t0 + 21000,
+        # b3 本意是「不可评分行」：2026-12-18 起单缺首字回退 started 窗可评，把 started_at
+        # 掐成不早于完成（列 NOT NULL）才真无窗，保住 unrated 展开的原意
+        self.insert_rows([row("b3", SID, "turn_b", "main_turn", self.t0 + 22000,
                               None, None, self.t0 + 22000, 10, 500, 0)])
         data = json.loads(self.run_rate("--turn", "--json", "--turn-id=turn_b").stdout)
         turn = data["turn"]
@@ -444,9 +446,11 @@ class TestSessionAverage(RateTestBase):
         self.assertEqual(data["session"]["avg"], 148.3)
 
     def test_session_avg_hidden_when_no_rated_rows(self):
-        # 无思考段窗口依赖首字；思考段再掐 started_at——两处都掐才全部不可评
+        # 无思考段窗口依赖首字；2026-12-18 起缺首字回退 started 窗——须把 started_at 掐成
+        # 「不早于完成」（列 NOT NULL，置成 completed_at）才全部无窗、无可评分段
         con = sqlite3.connect(self.db)
-        con.execute("update model_usage set first_token_at = null, reasoning_tokens = 0")
+        con.execute("update model_usage set first_token_at = null, started_at = completed_at,"
+                    " reasoning_tokens = 0")
         con.commit()
         con.close()
         data = json.loads(self.run_rate("--json").stdout)
@@ -1637,8 +1641,9 @@ class ScopeTotalsSinglePassTests(unittest.TestCase):
     """WP5 单趟累计：长会话会话级聚合不再
     「SUM 查询 + 逐行 to_item 物化」两趟走，公式仍单源 usage_stats。
     - scope_totals 与「SQL SUM + request_stats→aggregate_requests」参考组合逐字段一致，
-      覆盖全部评分分支（正常/思考前置/首块落章/Claude 隐藏思考/缺首字/窗口越界/
-      零输出/完成不晚于首字/思考行缺 started_at/非 main_turn 与跨会话行不进 scope）；
+      覆盖全部评分分支（正常/思考前置/首块落章/Claude 隐藏思考/无首字回退 started 窗/
+      窗口越界/零输出/完成不晚于首字/思考行缺 started_at/非 main_turn 与跨会话行不进
+      scope；2026-12-18 起单缺首字回退 started 窗可评，缺首字且缺 started_at 才无窗）；
     - session_aggregate 全程恰好一条 SQL（总量与可评分分量同趟）；
     - query_turn 全程恰好一次 model_usage 列探测（scope_for 与 _turn_cost 共享 pragma，
       逐问一次性进程少 2 条探测语句）；
@@ -1719,7 +1724,10 @@ class ScopeTotalsSinglePassTests(unittest.TestCase):
         # 参考二：评分公式所有者 request_stats 逐行累积（旧实现第二趟）
         items = [self.us.request_stats(r, covers) for r in rows]
         rated = [i for i in items if i["tokPerSec"] is not None]
-        self.assertEqual(len(rated), 4)   # r1..r4 可评分；r5..r10 各因一因不可评分
+        # r5 无首字：2026-12-18 起回退 started 窗（ct−st = 45000−40000 = 5000ms）仍可评分
+        # （同时是 scope_totals 路径上新口径的正向守卫）；r6..r10 各因一因不可评分
+        # （窗<200ms／窗≥1h／零输出／完成不晚于首字／思考行缺 started_at）
+        self.assertEqual(len(rated), 5)
         self.assertEqual(t["ratedOutput"], sum(i["ratedOutput"] for i in rated))
         self.assertEqual(t["ratedGenMs"], sum(i["genMs"] for i in rated))
         self.assertEqual(t["totalOutput"], sum(i["outputTokens"] for i in items))
@@ -1758,7 +1766,9 @@ class ScopeTotalsSinglePassTests(unittest.TestCase):
         t = self.us.scope_totals(rows, frozenset())
         items = [self.us.request_stats(r) for r in rows]
         rated = [i for i in items if i["tokPerSec"] is not None]
-        self.assertEqual(len(rated), 4)   # covers 为空：r3 落回 started_at 窗口仍可评分
+        # covers 为空：r3 落回 started_at 窗口仍可评分；r5 无首字同样回退 started 窗
+        # （45000−40000 = 5000ms；旧 schema 无 provider 键走同一缺键容错，r6..r10 各因一因不可评分）
+        self.assertEqual(len(rated), 5)
         self.assertEqual(t["ratedOutput"], sum(i["ratedOutput"] for i in rated))
         self.assertEqual(t["ratedGenMs"], sum(i["genMs"] for i in rated))
 

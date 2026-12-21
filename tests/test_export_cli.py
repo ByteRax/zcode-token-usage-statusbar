@@ -98,8 +98,11 @@ def fixture_rows(now):
     return [
         ("r1", "sess-a", "t1", "main_turn", "m-a", "completed", now - day, now - day + 900,
          now - day + 3000, 900, 1000, 500, 100, 1500, "prov-a", 700, 0, "chat"),
+        # 无窗行（completed 不晚于 started_at）：2026-12-18 起单缺首字回退 started 窗
+        # 可评（曾有 gen_ms=500），要 gen_ms 为空须真的无窗；started_at 列 NOT NULL 且
+        # 导出按 started_at 选行，不能置 NULL
         ("r2", "sess-a", "t1", "main_turn", "m-a", "error", now - 2 * day, None,
-         now - 2 * day + 500, None, 200, 0, 0, 200, "prov-a", None, None, "chat"),
+         now - 2 * day, None, 200, 0, 0, 200, "prov-a", None, None, "chat"),
         ("r3", "sess-b", "t9", "sub", "m-b", "completed", now - day - 5, now - day,
          now - day + 4000, 1000, 3000, 900, 10, 3900, "prov-b", 1000, 50, "chat"),
     ]
@@ -132,7 +135,7 @@ class ExportCliTests(unittest.TestCase):
         self.assertEqual(by_id["completed:r1"]["total_tokens"], "1500")
         # 缓存命中率 = cache_read / input（口径与统计面一致）
         self.assertEqual(by_id["completed:r1"]["cache_hit_rate"], "0.7")
-        # error 行也在（原样导出 status，消费端自滤）；gen_ms 对缺失 first_token 的行为空
+        # error 行也在（原样导出 status，消费端自滤）；gen_ms 对无生成窗口的行为空
         self.assertEqual(by_id["error:r2"]["gen_ms"], "")
 
     def test_json_export_meta_contract(self):
