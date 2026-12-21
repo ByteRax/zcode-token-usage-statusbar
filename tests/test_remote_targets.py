@@ -149,6 +149,93 @@ class DiscoveryTests(IsolatedTests):
         setup = zusage._remote_setup({})
         self.assertEqual(setup["identities"][srv], setup["identities"][rows[0]["identities"][0]])
 
+    def test_password_channel_does_not_displace_other_channels_server_identity(self):
+        # 仅密码条目参与自动目标之前是整条跳过的：同一路径另有别名/显式密钥/WSL 条目时，
+        # server 身份一直归那条通道。仅密码通道只是归属的后备，不得把这条路径挤成
+        # 「多条通道命中」的歧义——否则原本可路由的连接会退回 "remote target not configured"。
+        srv = "remote:server:srv1:/srv/proj"
+        alias = entry("gpu.example.com", "/srv/proj")
+        alias["target"].update(sshConfigAlias="gpu", privateKeyPath="/key")
+        key = entry("gpu.example.com", "/srv/proj")
+        key["target"]["privateKeyPath"] = "/key"
+        pwd = entry("gpu.example.com", "/srv/proj")
+        pwd["target"]["passwordCredentialKey"] = "secret-ref"
+        pwd_argv = ("ssh", "-o", "BatchMode=yes", "u@gpu.example.com")
+        cases = [
+            ([alias, pwd], ("ssh", "-o", "BatchMode=yes", "gpu")),
+            ([pwd, alias], ("ssh", "-o", "BatchMode=yes", "gpu")),   # 与条目顺序无关
+            ([key, pwd], ("ssh", "-o", "BatchMode=yes", "-i", "/key", "-o", "IdentitiesOnly=yes",
+                          "u@gpu.example.com")),
+            ([wsl_entry("Ubuntu", "dev", "/srv/proj"), pwd],
+             ("wsl.exe", "-d", "Ubuntu", "-u", "dev", "--exec")),
+        ]
+        for entries, argv in cases:
+            with self.subTest(kinds=[e["target"]["kind"] for e in entries]):
+                write_setting(self.tmp.name, {
+                    "lastWorkspaceSession": entries,
+                    "sourceServerWorkspaceHistory": [
+                        {"workspacePath": "/srv/proj", "workspaceIdentity": srv,
+                         "sourceServerId": "srv1"}]})
+                rows = zusage._auto_targets({})
+                by_argv = {tuple(r["ssh_argv"]): r["identities"] for r in rows}
+                self.assertEqual(len(rows), 2, "仅密码条目保留自己的通道，不与凭据通道合并")
+                self.assertIn(pwd_argv, by_argv)
+                self.assertIn(srv, by_argv[argv], "server 身份仍归原有的那条通道")
+                self.assertNotIn(srv, by_argv[pwd_argv], "仅密码通道不抢 server 身份")
+                setup = zusage._remote_setup({})
+                self.assertEqual(setup["targets"][setup["identities"][srv]]["ssh_argv"], list(argv))
+
+    def test_two_password_channels_on_one_path_stay_ambiguous(self):
+        # 同一路径只有仅密码条目、却来自两台主机：与其它通道一样无法唯一归属，不并（fail-closed）。
+        a, b = entry("a.example.com", "/srv/proj"), entry("b.example.com", "/srv/proj")
+        a["target"]["passwordCredentialKey"] = b["target"]["passwordCredentialKey"] = "secret-ref"
+        srv = "remote:server:srv1:/srv/proj"
+        write_setting(self.tmp.name, {
+            "lastWorkspaceSession": [a, b],
+            "sourceServerWorkspaceHistory": [
+                {"workspacePath": "/srv/proj", "workspaceIdentity": srv, "sourceServerId": "srv1"}]})
+        rows = zusage._auto_targets({})
+        self.assertEqual(len(rows), 2)
+        for r in rows:
+            self.assertNotIn(srv, r["identities"])
+        self.assertNotIn(srv, zusage._remote_setup({})["identities"])
+
+    def test_password_entry_keeps_non_default_port(self):
+        # 端口≠22 的仅密码条目：-p 与身份里的端口都要跟上（身份是路由键，错一个字符就路由不到）。
+        pwd = entry("gpu.example.com")
+        pwd["target"].update(port=2222, passwordCredentialKey="secret-ref")
+        write_setting(self.tmp.name, {"lastWorkspaceSession": [pwd]})
+        rows = zusage._auto_targets({})
+        self.assertEqual(rows[0]["ssh_argv"],
+                         ["ssh", "-o", "BatchMode=yes", "-p", "2222", "u@gpu.example.com"])
+        self.assertEqual(rows[0]["identities"], ["remote:ssh:gpu.example.com:2222:u:/p"])
+
+    def test_password_entry_merges_with_credentialless_entry_on_same_connection(self):
+        # 合并键只看连接（主机/端口/用户），不看凭据类型：同一连接的仅密码条目与无凭据
+        # 条目 argv 相同，是同一条通道，两个工作区身份聚在一起。
+        pwd = entry("gpu.example.com", "/one")
+        pwd["target"]["passwordCredentialKey"] = "secret-ref"
+        plain = entry("gpu.example.com", "/two")
+        write_setting(self.tmp.name, {"lastWorkspaceSession": [pwd, plain]})
+        rows = zusage._auto_targets({})
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["ssh_argv"], ["ssh", "-o", "BatchMode=yes", "u@gpu.example.com"])
+        self.assertEqual(rows[0]["identities"],
+                         ["remote:ssh:gpu.example.com:22:u:/one", "remote:ssh:gpu.example.com:22:u:/two"])
+
+    def test_server_identity_not_duplicated_when_transport_entry_carries_it(self):
+        # 传输条目自己就带着同一个 remote:server: 身份时，按路径并入 server 身份不得重复登记。
+        srv = "remote:server:srv1:/srv/proj"
+        pwd = entry("gpu.example.com", "/srv/proj")
+        pwd["target"]["passwordCredentialKey"] = "secret-ref"
+        pwd["workspaceIdentity"] = srv
+        write_setting(self.tmp.name, {
+            "lastWorkspaceSession": [pwd],
+            "sourceServerWorkspaceHistory": [
+                {"workspacePath": "/srv/proj", "workspaceIdentity": srv, "sourceServerId": "srv1"}]})
+        rows = zusage._auto_targets({})
+        self.assertEqual(rows[0]["identities"], [srv])
+
     def test_legacy_test_actually_uses_legacy_key(self):
         alias = entry("a")
         alias["target"].update(sshConfigAlias="alias", privateKeyPath="/key")

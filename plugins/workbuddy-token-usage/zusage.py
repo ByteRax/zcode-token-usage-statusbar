@@ -12690,7 +12690,9 @@ def _auto_targets(cfg):
     3.16 起存活会话身份握手后升级为 remote:server:<serverId>:/路径，记在
     sourceServerWorkspaceHistory，与 lastWorkspaceSession 只共享 workspacePath：按归一路径
     把 server 身份并进路径匹配的传输通道，使 3.15/3.16 两种身份形态都能路由；同一路径命中
-    多条通道或多个服务器视为歧义，不并（fail-closed）。"""
+    多条通道或多个服务器视为歧义，不并（fail-closed）。仅密码通道只是 server 身份归属的
+    后备：同路径已有别名/密钥/WSL/Docker 通道时不参与（这些路径的路由不因多出一条仅密码
+    通道而变化），没有其它通道且仅密码通道唯一时才并入。"""
     r = cfg.get("remote")
     if isinstance(r, dict) and r.get("auto") is False:
         return []
@@ -12701,6 +12703,7 @@ def _auto_targets(cfg):
     explicit_script = isinstance(r, dict) and bool(r.get("script"))
     server_idents = _server_idents_by_path()
     path_channels = {}
+    pwd_channels = {}
     merged = {}
     for e in _read_client_remote_entries():
         t = e.get("target")
@@ -12708,6 +12711,7 @@ def _auto_targets(cfg):
             continue
         ident = str(e.get("workspaceIdentity") or "").strip()
         kind = t.get("kind")
+        pwd_only = False
         if kind == "ssh":
             host = str(t.get("host") or "").strip()
             username = str(t.get("username") or "").strip()
@@ -12717,6 +12721,7 @@ def _auto_targets(cfg):
             key_path = str(t.get("privateKeyPath") or "").strip()
             # passwordCredentialKey 只说明宿主另存了密码，不代表只能密码登录：仍生成
             # BatchMode 通道，本机 key/agent 可用就能免交互连上；不会读取或复用宿主密码。
+            pwd_only = not alias and not key_path and bool(t.get("passwordCredentialKey"))
             try:
                 port = int(t.get("port") or 22)
             except (TypeError, ValueError):
@@ -12779,7 +12784,12 @@ def _auto_targets(cfg):
         if path_key in server_idents:
             # 先只登记路径→通道归属，循环结束后统一并入：同一路径命中多条通道
             # 时无法唯一归属，整路径放弃（fail-closed），不按条目顺序猜首条。
-            path_channels.setdefault(path_key, set()).add(ck)
+            # 仅密码通道单独登记，只做后备（见函数 docstring 末段）。
+            (pwd_channels if pwd_only else path_channels).setdefault(path_key, set()).add(ck)
+    for path_key, cks in pwd_channels.items():
+        # 仅在没有其它通道认领这条路径时，才让仅密码通道参与归属；唯一性检查与并入
+        # 同下（多条仅密码通道命中同一路径同样视为歧义）。
+        path_channels.setdefault(path_key, cks)
     for path_key, cks in path_channels.items():
         if len(cks) != 1:
             continue
