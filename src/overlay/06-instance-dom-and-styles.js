@@ -2,7 +2,8 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v845";   // v844 old → v845 new（主题包版本顺延：snowtale 从 1.3.0 升到 1.3.1（线上 1.3.0 是不含用户雪人修复的那份字节，同号不能两种内容）、frostrink 从 1.0.1 升到 1.1.0（完整复刻后体积从 6 万涨到 29 万字节，同样与线上同号不同内容）；静态目录与契约随之更新，常驻体积不变）
+    var VERSION = "v847";   // v845 old → v847 new（撞号顺延：v846 已被在途 1018 号 PR 主题包续批认领防撞；宠物单层地面：状态行在时宠物全程贴状态行上沿，走出胶囊区间不再降到输入卡顶——空闲态药丸行常只剩一颗窄胶囊，宠物大半时间站在药丸行下面（用户实报「宠物掉到状态栏药丸下面」）；排队高盒阶段 lift−queueLift 侧地面算成负值、把宠物悬到药丸上方的问题一并消灭；AdjustStage 对账拍补站立宠物落位吸附）
+    // 上一版（主线）：v844 old → v845 new（主题包版本顺延：snowtale 从 1.3.0 升到 1.3.1（线上 1.3.0 是不含用户雪人修复的那份字节，同号不能两种内容）、frostrink 从 1.0.1 升到 1.1.0（完整复刻后体积从 6 万涨到 29 万字节，同样与线上同号不同内容）；静态目录与契约随之更新，常驻体积不变）
     // 上一版（主线）：v843 old → v844 new（撞号顺延：主线 snowtale 1.3.0 用户雪人修复已占用 v843；本线内容不变＝修「经典伙伴下场不下场」：第三方宠物在场时 zuMascotMode() 坍缩为 custom，原生阵容变化不进舞台重建指纹——zuMascotStageKey/预览 modeKey 显式并入 zuMascotNativeList()，GLM 小智等经典伙伴在第三方在场时下场/启用即时生效）
     // 上一版（主线）：v842 old → v843 new（雪景：站在胶囊上的用户雪人遇胶囊消失、哪儿都站不下时不再被收走，只往下落、和用户树一样落到同一个窗格的面上，窗格里再没有面才归还雪量；伙伴雪球炮在途时面序变化不再每帧抛错——都在按需下载的场景包 snowtale 1.3.0 里，常驻体积不变）
     // 上一版（主线）：v841 old → v842 new（FrostRink 完整复刻 AI Studio 冰霜场景与体素引擎、squircle 圆角、5.5s 渐冻/0.8s 径向融冰、后台保状态、busy 可结霜、开发热更 dev-local 钩子与主题设置弹框样式统一；并入 SnowFX 4.1 主线 v841）
