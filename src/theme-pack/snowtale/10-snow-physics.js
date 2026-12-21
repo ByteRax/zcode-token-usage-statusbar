@@ -249,6 +249,19 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
     if (!Number.isFinite(x)) return baseY;
     return baseProfile[indexAt(Math.max(x0, Math.min(x1, x)))];
   }
+  /* 1.3.2 靠墙雪堤（用户 2026-12-21：窗口两侧的雪堆太小）：贴着雪视口左／右缘的地面，把基线本身抬成一垄平滑的堤——
+   * 边缘处最高 peak、向内 span 宽 smoothstep 降到原基线。它是「地面」不是质量：不进账本、铲车清不掉（清的只是堤上新增的雪），
+   * 落雪与伙伴都站在堤顶上。堤上列的容量相应收一半，免得边缘越叠越高。 */
+  function edgeBank(side, peak, span) {
+    if (role !== "ground" || !(peak > 0) || !(span > 0)) return false;
+    for (var ei = 0; ei < count; ei++) {
+      var ecx = (bins[ei].left + bins[ei].right) * 0.5, dist = side === "left" ? ecx - x0 : x1 - ecx;
+      var t = Math.max(0, Math.min(1, 1 - dist / span)), s = t * t * (3 - 2 * t);
+      baseProfile[ei] = Math.min(baseProfile[ei], baseY - peak * s);
+      capProfile[ei] = Math.min(capProfile[ei], surfaceMaxDepth * (1 - 0.5 * s));
+    }
+    return true;
+  }
   function sameShelf(a, b) {
     if (!raised) return true;
     var left = Math.min(a, b), right = Math.max(a, b);
@@ -611,7 +624,7 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
   }
   /* isSettled()：松弛是否在休眠（测试观测点，不进逐帧日志）；span()：支撑区间的零分配读法（热路径不再为读一个
    * 冻结对象去复制整份快照——SnowFX v2.1 R2 资源审计发现胶囊伙伴每个定步复制一次雪面数组）。 */
-  return { deposit: deposit, extract: extract, relax: relax, smoothGapRidge: smoothGapRidge, crossing: crossing, topAt: topAt, capAt: capAt, growCap: growCap, floorAt: floorAt, sameShelf: sameShelf, importSegment: importSegment, capTotal: capTotal, openFill: openFill, snapshot: snapshot, copyHeights: copyHeights, copyBody: copyBody, ledger: ledger, stamp: stamp, bodyStep: bodyStep,
+  return { deposit: deposit, extract: extract, relax: relax, smoothGapRidge: smoothGapRidge, crossing: crossing, topAt: topAt, capAt: capAt, growCap: growCap, floorAt: floorAt, edgeBank: edgeBank, sameShelf: sameShelf, importSegment: importSegment, capTotal: capTotal, openFill: openFill, snapshot: snapshot, copyHeights: copyHeights, copyBody: copyBody, ledger: ledger, stamp: stamp, bodyStep: bodyStep,
     isSettled: function () { return !relaxActive; }, span: function () { return supportSpan; },
     allow: function (next) { allowed = next || { snow: true, pet: true, vehicle: true, snowball: role !== "capsule", snowman: role !== "capsule", maxConcurrentActors: role === "capsule" ? 1 : 6 }; } };
 }
@@ -2140,6 +2153,18 @@ function zuSnowCreateSimulation(opts) {
     if (nextSnowViewport !== undefined) {
       snowViewport = nextSnowViewport && [nextSnowViewport.x, nextSnowViewport.y, nextSnowViewport.width, nextSnowViewport.height].every(Number.isFinite) &&
         nextSnowViewport.width > 0 && nextSnowViewport.height > 0 ? { x: nextSnowViewport.x, y: nextSnowViewport.y, width: nextSnowViewport.width, height: nextSnowViewport.height } : null;
+    }
+    /* 靠墙雪堤：只给「贴着雪视口左／右缘、足够宽」的地面；高度随「积雪厚度」设置走（2.4×，44 → 约 105px，与输入框卡片同高），
+     * 向内 3 倍高度宽（约 320px）平滑落地——正好框住输入框那一行，不爬到对话正文上。 */
+    if (snowViewport && maxDepth > 0) {
+      var bankPeak = 2.4 * maxDepth, bankSpan = 3 * bankPeak, bankMinWidth = Math.max(200, bankSpan * 0.6);
+      for (var nb = 0; nb < next.length; nb++) {
+        var np = next[nb], nps = np.snapshot();
+        if (nps.role !== "ground" || nps.x1 - nps.x0 < bankMinWidth) continue;
+        var bankRun = Math.min(bankSpan, (nps.x1 - nps.x0) * 0.9);   // 窄地面：堤在面宽的 90% 内落地，不顶到输入框边上
+        if (Math.abs(nps.x0 - snowViewport.x) <= 1) np.edgeBank("left", bankPeak, bankRun);
+        else if (Math.abs(nps.x1 - (snowViewport.x + snowViewport.width)) <= 1) np.edgeBank("right", bankPeak, bankRun);
+      }
     }
     var previous = piles.map(function (pile) { return pile.snapshot(); });
     var upcoming = next.map(function (pile) { return pile.snapshot(); });

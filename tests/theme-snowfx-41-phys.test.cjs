@@ -303,6 +303,36 @@ test("F12 檐口扬雪：指针在承载面框内或檐上扫过 → 雪顶出 1
   assert.equal(sim.wind(300, 300).x, sim.wind().x, "放大后寿命仍有界（≤1.2s）");
 });
 
+/* ---------- 1.3.2 靠墙雪堤：贴雪视口左右缘的地面基线抬成平滑雪堤（不进账本、铲车清不掉） ---------- */
+test("靠墙雪堤：贴视口左／右缘的宽地面——边缘处抬到 2.4×厚度、向内 3 倍高度宽 smoothstep 落地；窄面与不贴边的面不抬；账本不受影响", () => {
+  const SURF = [
+    { id: "floor.l", epoch: 1, kind: "floor", role: "ground", x0: 0, x1: 300, top: 0, baseY: 400, legal: true },
+    { id: "floor.r", epoch: 1, kind: "floor", role: "ground", x0: 700, x1: 1000, top: 0, baseY: 400, legal: true },
+    { id: "island", epoch: 1, kind: "floor", role: "ground", x0: 450, x1: 560, top: 0, baseY: 400, legal: true }];
+  const sim = api.zuSnowCreateSimulation({ width: 1000, height: 400, maxDepth: 44, rng: lcg(4230), snowBody: true, surfaces: SURF });
+  const surfaces = sim.snapshot().piles;   // 先看一眼不带雪视口时：全是平地
+  assert.ok(surfaces.every((p) => p.baseProfile.every((b) => b === 400)), "不带雪视口：不抬雪堤");
+  assert.equal(sim.setGeometry(SURF, { width: 1000, height: 400 }, { x: 0, y: 0, width: 1000, height: 400 }), true, "带雪视口重设几何");
+  const piles = sim.snapshot().piles;
+  assert.equal(piles.length, 3);
+  const peak = 2.4 * 44, span = 3 * peak;
+  const prof = (p) => p.baseProfile.map((b) => 400 - b);
+  const L = prof(piles[0]), R = prof(piles[1]), I = prof(piles[2]);
+  assert.ok(Math.abs(L[0] - peak) < 0.6 && Math.abs(R[R.length - 1] - peak) < 0.6, "左面左缘／右面右缘＝堤峰 " + peak.toFixed(1) + "：" + L[0].toFixed(2) + "/" + R[R.length - 1].toFixed(2));
+  assert.ok(Math.abs(L[L.length - 1]) < 1e-9 && Math.abs(R[0]) < 1e-9, "靠输入框的内端落回地面（堤宽收到面宽的 90%）");
+  assert.ok(I.every((h) => h === 0), "不贴边的孤岛面不抬");
+  /* 中点（距边 span/2）＝ smoothstep(0.5)=0.5 × 峰；单调不增 */
+  const run = Math.min(span, 300 * 0.9), half = L[Math.round(run / 2 / 3)];   // 列宽 3px：距边堤宽一半的那一列
+  assert.ok(Math.abs(half - peak * 0.5) < 1.5, "向内一半堤宽处降到半高：" + half.toFixed(2));
+  assert.ok(L.every((h, i) => i === 0 || h <= L[i - 1] + 1e-9) && R.every((h, i) => i === 0 || h >= R[i - 1] - 1e-9), "从边缘向内单调下降");
+  assert.equal(sim.ledger().pile, 0, "雪堤是地面不是质量：账本雪量为 0");
+  sim.configure({ density: 950, flakeSize: 1.65, wind: 0.7, busy: false });
+  step(sim, 20);
+  const led = sim.ledger();
+  assert.ok(Math.abs(led.error) <= led.input * 0.001, "落雪照常记账守恒：" + led.error.toExponential(2));
+  assert.ok(Math.abs(prof(sim.snapshot().piles[0])[0] - peak) < 0.6, "落雪后雪堤仍在");
+});
+
 /* ---------- F13 fogDensity：只读 0..1，落雪通量驱动、指数衰减 ---------- */
 test("F13 fogDensity(x)：无落雪为 0；落雪后升高且有界；输入停后指数衰减回 0；NaN 为 0", () => {
   const sim = makeSim({ seed: 4211, snowBody: false, configure: false });   /* 不配发射：通量完全由手动喂雪控制 */
