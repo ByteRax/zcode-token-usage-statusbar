@@ -201,12 +201,14 @@
       var selection = instances[i].getQuotaSelection && instances[i].getQuotaSelection();
       if (selection) panes[instances[i].pid] = selection;
     }
-    /* issue 982 多来源额度监控：固定来源按「集合」订阅——仅「仅固定」「当前＋固定」且额度开启、本窗有存活
-     * 输入实例时上报生效固定集合；关闭、跟随当前、实例清空一律上报空集合，主动释放主进程上一轮记下的旧值。
-     * 签名只取「panes＋去重排序后的集合」：重排固定顺序、切换显示位置、窗口变宽变窄都不改变签名、不重报，
-     * 主进程侧也就不会多一次拉取。fixedSourceIds 数组是新协议（权威，空数组也是明确语义）；fixedSourceId
-     * 兼容只认单值的旧主进程＝首个稳定成员或空串（同样不随显示顺序变）。 */
-    var pinned = instances.length && state.quotaEnabled ? zuQuotaPinnedSubset(state.quotaSourceMode, state.quotaPinnedSources) : [];
+    /* issue 982 多来源额度监控：固定来源按「集合」订阅——仅「当前＋固定」（排序卡「套餐额度」开关开且固定表非空，
+     * 见 zuQuotaActiveMode）且额度开启、本窗有存活输入实例时上报生效固定集合；关闭、跟随当前、实例清空一律上报
+     * 空集合，主动释放主进程上一轮记下的旧值。签名只取「panes＋去重排序后的集合」：重排固定顺序、窗口变宽变窄、
+     * 切换显示位置都不改变签名、不重报，主进程侧也就不会多一次拉取（开关启停会改变集合，调用方在那之后重报）。
+     * fixedSourceIds 数组是新协议（权威，空数组也是明确语义）；fixedSourceId 兼容只认单值的旧主进程＝首个稳定
+     * 成员或空串（同样不随显示顺序变）。 */
+    var pinned = instances.length && state.quotaEnabled
+      ? zuQuotaPinnedSubset(zuQuotaActiveMode(state.quotaBarOn, state.quotaPinnedSources), state.quotaPinnedSources) : [];
     var req = { panes: panes, fixedSourceIds: pinned, fixedSourceId: zuQuotaLegacyFixedId(pinned) };
     var sig = JSON.stringify(panes) + "|" + zuQuotaSubSignature(pinned);
     if (sig === quotaSelectionsSig) return;

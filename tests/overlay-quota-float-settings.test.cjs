@@ -29,7 +29,7 @@ function openQuotaSettings(prefs = {}) {
     }
     panel.listeners.get('change')[0]({ target: control });
   };
-  /* issue 982：固定来源多选列表的勾选 / 取消走 change 委托（原生复选框语义） */
+  /* issue 982：供应商多选列表的勾选 / 取消走 change 委托（原生复选框语义） */
   const pin = (id, checked) => {
     const control = new Element('input');
     control.type = 'checkbox';
@@ -38,9 +38,20 @@ function openQuotaSettings(prefs = {}) {
     control.checked = checked;
     panel.listeners.get('change')[0]({ target: control });
   };
+  /* 排序卡「套餐额度」行的开关（＝显示位置的「状态栏」档）：change 委托里的 .zu-layout-quota 专分支 */
+  const toggle = on => {
+    const control = new Element('input');
+    control.type = 'checkbox';
+    control.classList.add('zu-layout-vis');
+    control.classList.add('zu-layout-quota');
+    control.setAttribute('data-zu-quota-toggle', '1');
+    control.checked = on;
+    panel.listeners.get('change')[0]({ target: control });
+  };
   const pinList = () => panel.querySelector('.zu-quota-pinned-list');
+  const pinWrap = () => panel.querySelector('.zu-quota-pinned-wrap');
   const lastProviders = () => h.window.__zusagePluginRequests.filter(request => request.action === 'quota-providers').at(-1);
-  return { ...h, state, panel, change, pin, pinList, lastProviders };
+  return { ...h, state, panel, change, pin, toggle, pinList, pinWrap, lastProviders };
 }
 
 test('quota display defaults remain backward-compatible and floating preferences persist', () => {
@@ -55,17 +66,19 @@ test('quota display defaults remain backward-compatible and floating preferences
   assert.equal('quotaFloatSource' in h.state, false, 'the legacy single-source key is no longer runtime state');
   assert.equal(h.state.quotaFloatOffset, null);
   assert.equal(h.panel.querySelector('.zu-quota-float-style').disabled, true);
-  /* issue 982：旧单选「浮窗额度来源」下拉退役——来源改由「额度来源」下拉＋固定多选列表管理；
-     跟随当前时固定列表整块隐藏 */
-  assert.equal(h.state.quotaSourceMode, 'current');
+  /* 「额度来源」三选下拉已退役：来源模式不再存储，由排序卡开关（显示位置）与供应商列表派生；
+     开关关着（输入框工具栏 / 浮窗）时列表整块隐藏、恒为跟随当前 */
+  assert.equal('quotaSourceMode' in h.state, false, 'the source mode is derived, never stored');
+  assert.equal(h.panel.querySelector('.zu-layout-quota').checked, false);
   assert.deepEqual(Array.from(h.state.quotaPinnedSources), []);
-  assert.equal(h.panel.querySelector('.zu-quota-pinned-wrap').hidden, true);
+  assert.equal(h.pinWrap().hidden, true);
   assert.equal(h.panel.querySelector('.zu-quota-remain').disabled, false);
 
   h.change('zu-quota-display', 'floating');
   h.change('zu-quota-float-style', 'segments');
   assert.equal(h.panel.querySelector('.zu-quota-float-style').disabled, false);
-  assert.equal(h.panel.querySelector('.zu-quota-src-mode').value, 'current');
+  assert.equal(h.panel.querySelector('.zu-layout-quota').checked, false, 'the floating placement keeps the switch off');
+  assert.equal(h.pinWrap().hidden, true);
   assert.equal(h.panel.querySelector('.zu-quota-remain').disabled, true);
   assert.equal(h.lsStore.get('zusage3.quotaDisplay'), 'floating');
   assert.equal(h.lsStore.get('zusage3.quotaFloatStyle'), 'segments');
@@ -77,10 +90,64 @@ test('quota display defaults remain backward-compatible and floating preferences
   assert.deepEqual({ ...reopened.state.quotaFloatOffset }, { x: -24, y: 18 });
 });
 
+test('the ordering-card switch is independent of Placement and reveals the provider list under its row', () => {
+  const h = openQuotaSettings();
+  assert.equal(h.state.quotaBarOn, false);
+  assert.equal(h.pinWrap().hidden, true, 'switch off: the provider list stays hidden');
+
+  /* 开：只动自己的偏好；「显示位置」与工具栏 chip 原样（两者并存） */
+  h.toggle(true);
+  assert.equal(h.state.quotaBarOn, true);
+  assert.equal(h.lsStore.get('zusage3.quotaBarOn'), '1');
+  assert.equal(h.state.quotaDisplay, 'inline', 'Placement is untouched');
+  assert.equal(h.panel.querySelector('.zu-quota-display').value, 'inline');
+  assert.equal(h.panel.querySelector('.zu-layout-quota').checked, true);
+  assert.equal(h.pinWrap().hidden, false, 'switch on: the provider list opens under the row');
+
+  /* ⚙ 下拉改浮窗再改回：开关与列表原样（两处独立） */
+  h.change('zu-quota-display', 'floating');
+  assert.equal(h.panel.querySelector('.zu-layout-quota').checked, true);
+  assert.equal(h.pinWrap().hidden, false);
+  h.change('zu-quota-display', 'inline');
+
+  /* 订阅随开关：选了的供应商只在开关开着时向主进程订阅；关掉即释放，选择本身原样保留 */
+  h.toggle(true);
+  const id = 'minimax:relay-west';
+  h.pin(id, true);
+  assert.deepEqual(Array.from(h.state.quotaPinnedSources), [id]);
+  assert.deepEqual(Array.from(h.lastProviders().fixedSourceIds), [id]);
+  h.toggle(false);
+  assert.equal(h.state.quotaBarOn, false);
+  assert.equal(h.lsStore.get('zusage3.quotaBarOn'), '0');
+  assert.equal(h.pinWrap().hidden, true);
+  assert.deepEqual(Array.from(h.state.quotaPinnedSources), [id], 'turning the switch off keeps the selected providers');
+  assert.equal(h.lsStore.get('zusage3.quotaPinnedSources'), JSON.stringify([id]));
+  assert.deepEqual(Array.from(h.lastProviders().fixedSourceIds), [], 'switch off releases the subscription');
+  assert.equal(h.lastProviders().fixedSourceId, '');
+  h.toggle(true);
+  assert.deepEqual(Array.from(h.lastProviders().fixedSourceIds), [id], 'switch on subscribes again');
+  assert.equal(h.lsStore.has('zusage3.quotaSourceMode'), false, 'no source-mode key is ever written');
+});
+
+test('a source mode stored by the old three-way dropdown is ignored: only the switch and the list decide', () => {
+  const h = openQuotaSettings({
+    'zusage3.quotaSourceMode': 'pinned',
+    'zusage3.quotaPinnedSources': JSON.stringify(['deepseek:ds-a']),
+  });
+  assert.equal(h.state.quotaDisplay, 'inline', 'the stored placement is not touched by the upgrade');
+  assert.equal('quotaSourceMode' in h.state, false);
+  assert.equal(h.pinWrap().hidden, true);
+  assert.equal(h.lsStore.get('zusage3.quotaSourceMode'), 'pinned', 'the retired key is left alone, never rewritten');
+  h.toggle(true);
+  assert.equal(h.pinWrap().hidden, false, 'the previously selected list is right there once the switch is on');
+  assert.equal(pinRowOf(h.pinList(), 'deepseek:ds-a').check.checked, true);
+  assert.deepEqual(Array.from(h.lastProviders().fixedSourceIds), ['deepseek:ds-a']);
+});
+
 test('pinned source list keeps exact source identity, escapes names, and reports the set', () => {
-  const h = openQuotaSettings({ 'zusage3.quotaSourceMode': 'pinned' });
+  const h = openQuotaSettings({ 'zusage3.quotaDisplay': 'statusbar' });
   const list = h.pinList();
-  assert.equal(h.panel.querySelector('.zu-quota-pinned-wrap').hidden, false);
+  assert.equal(h.pinWrap().hidden, false);
   const id = 'minimax:relay<&west';
   const entry = { status: 'ok', label: 'MiniMax <West>', windows: { weekly: { percent: 32 } } };
   h.window.__zusageUpdate(h.payload({ quota: { sources: {
@@ -93,9 +160,10 @@ test('pinned source list keeps exact source identity, escapes names, and reports
   const rowIds = () => h.pinList().children.map(row => row.getAttribute('data-zu-pin'));
   assert.ok(rowIds().includes(id), 'the exact id is a candidate');
   assert.ok(rowIds().includes('minimax:relay-east'));
-  assert.equal(rowIds().includes('unconfigured'), false);
+  assert.ok(rowIds().includes('unconfigured'), 'a not-yet-configured source is listed too (the row marks it)');
   const west = pinRowOf(list, id);
   assert.equal(west.check.getAttribute('data-zu-pin-check'), id);
+  assert.equal(west.check.getAttribute('aria-label'), '显示 MiniMax <West> · relay<&west', 'the checkbox is named after what it does: show this provider');
   assert.equal(west.name.textContent, 'MiniMax <West>', 'the name is written as text, never as HTML');
   assert.equal(west.inst.textContent, 'relay<&west', 'the instance tail keeps the exact id characters');
   assert.equal(west.check.checked, false);
@@ -122,15 +190,15 @@ test('pinned source list keeps exact source identity, escapes names, and reports
 });
 
 test('the pinned list can select an independently configured plan before its first result', () => {
-  const h = openQuotaSettings({ 'zusage3.quotaSourceMode': 'pinned' });
+  const h = openQuotaSettings({ 'zusage3.quotaDisplay': 'statusbar' });
   h.window.__zusagePluginUpdate({ quotaEnabled: true, quotaSources: [
     { id: 'zcode-start', label: 'Start Plan', enabled: true, status: 'idle' },
     { id: 'kimi', label: 'Kimi', enabled: true, keyConfigured: true, keySource: 'secrets', status: 'idle' },
     { id: 'minimax', label: 'MiniMax', enabled: true, keyConfigured: true, keySource: 'provider_config', status: 'idle' },
   ] });
-  const rowIds = h.pinList().children.map(row => row.getAttribute('data-zu-pin'));
-  assert.ok(rowIds.includes('zcode-start'), 'a known plan family is selectable before its first result');
-  assert.ok(rowIds.includes('kimi'), 'an enabled source with its own key is selectable');
-  assert.equal(rowIds.includes('minimax'), false, 'a source whose key comes from provider config is not offered until a result arrives');
+  const rowIds = () => h.pinList().children.map(row => row.getAttribute('data-zu-pin'));
+  assert.ok(rowIds().includes('zcode-start'), 'a known plan family is selectable before its first result');
+  assert.ok(rowIds().includes('kimi'), 'an enabled source with its own key is selectable');
+  assert.ok(rowIds().includes('minimax'), 'a provider-config-keyed source is offered too — every registered source is listed');
   assert.equal(pinRowOf(h.pinList(), 'zcode-start').name.textContent, 'Start Plan');
 });

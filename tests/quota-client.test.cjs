@@ -3944,3 +3944,54 @@ test("issue 982: a well-formed but unknown source id is accepted by the loader a
   assert.deepEqual(calls.map((c) => c.auth), ["Bearer sk-a"], "only the known adapter's source is queried; unknown / malformed ids produce no request");
   assert.equal(client.view().sources["unknown-vendor"], undefined, "unknown ids never appear as a source");
 });
+
+/* ---------- 复审 B 路变异网：⚙ 注册表的宿主中转准入（custom:<pid>） ---------- */
+test("custom provider registry: a host relay without apiKey is not admitted; with one it is listed off by default under keySource provider_config", () => {
+  const mk = (entries) => Q.createQuotaClient({
+    env: Object.assign({}, ENV), now: () => T0,
+    credsPath: "/virtual/credentials.json", secretsPath: "/virtual/quota-secrets.json",
+    readFile: (p) => (p.endsWith("credentials.json") ? (() => { throw new Error("ENOENT"); })() : customCfgFile(entries)),
+    customCfgPath: "/virtual/provider_config.json",
+    fetchImpl: () => new Promise(() => {}),
+  });
+  const without = mk([["gw-nk", "https://nk.example.com/v1", ""]]).sourcesConfig().filter(s => s.id === "custom:gw-nk");
+  assert.deepEqual(without, [], "a host relay without apiKey is not admitted (a listed-but-unusable source would mislead)");
+  const src = mk([["gw-ok", "https://ok.example.com/v1", "sk-ok"]]).sourcesConfig().find(s => s.id === "custom:gw-ok");
+  assert.ok(src, "a host relay with baseUrl+apiKey is listed");
+  assert.equal(src.enabled, false, "default off — the user opts in under the settings panel");
+  assert.equal(src.defaultOn, false, "not on by default either");
+  assert.equal(src.keySource, "provider_config", "credentials come from the host provider config");
+  assert.equal(src.keyConfigured, true, "the key is already configured (host-held)");
+  assert.deepEqual(src.credentialFields, ["apiKey"]);
+  assert.equal(src.kind, "custom");
+  assert.equal(src.baseUrl, "https://ok.example.com/v1");
+});
+
+test("custom provider registry: turning a relay off in the settings stops its polling and reports disabled (per-id key honored)", async () => {
+  const off = adapterClient({
+    cfgEntries: [["gw-off", "https://off.example.com/v1", "sk-off"]],
+    secrets: { sources: { "custom:gw-off": { enabled: false } } },
+  });
+  off.client.noteProvider("gw-off");
+  off.client.tick();
+  await flush();
+  await flush();
+  assert.equal(off.calls.length, 0, "a settings-disabled relay never polls");
+  const sv = off.client.view().sources["custom:gw-off"];
+  assert.ok(sv, "the source is still known to the view");
+  assert.equal(sv.status, "disabled", "entryView reports disabled rather than a stale value");
+  const reg = off.client.sourcesConfig().find(s => s.id === "custom:gw-off");
+  assert.equal(reg.enabled, false, "the registry reflects the off state");
+  assert.equal(reg.busy, false, "no in-flight flag while disabled");
+
+  const on = adapterClient({
+    cfgEntries: [["gw-on", "https://on.example.com/v1", "sk-on"]],
+    secrets: { sources: { "custom:gw-on": { enabled: true } } },
+  });
+  on.client.noteProvider("gw-on");
+  on.client.tick();
+  assert.equal(on.calls.length, 1, "an enabled relay still polls");
+  assert.ok(on.calls[0].url.indexOf("https://on.example.com/") === 0, "the request goes to the relay host");
+  on.calls[0].d.resolve(fakeRes(404, "{}"));
+  await flush();
+});

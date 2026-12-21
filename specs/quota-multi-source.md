@@ -9,7 +9,11 @@
 - 当前来源的条目只按 `quotaCurrentId()` 的完整 id 在 `sources` 表里精确解析（11 分片 `quotaCurrentEntry`）。表协议下不回退 `lastQuota`：
   08 分片按 provider 子串把团队档映射到个人族 id，团队会话里 `lastQuota` 是个人数据。团队条目缺失给团队提示，条目有效就显示团队自己的数据；
   不改全局 `lastQuota`（自动恢复与伙伴各读各的）。
-- 展示列表只从 `quotaDisplayList()` 出（工具栏组、状态栏格含单当前快速路径、浮窗、清单面板共用）。要带新字段就加在 item 上并进 `quotaItemView`，
+- 来源模式不存储，由 `zuQuotaActiveMode(barOn, pinned)` 派生：排序卡「套餐额度」开关开（独立于「显示位置」，可与工具栏／浮窗并存）
+  且供应商列表非空＝当前＋固定，
+  其余跟随当前。「仅固定」模式、「额度 未选来源」空表提示与多来源浮窗已退役（列表为空即回到只显当前；浮窗恒为单卡）。
+- 展示列表只从 `quotaDisplayList()` 出（状态栏格含单当前快速路径、精简样式下回到工具栏的组 chip、清单面板共用；
+  工具栏单 chip 与浮窗恒为跟随当前，不进多来源列表）。要带新字段就加在 item 上并进 `quotaItemView`，
   别处不再挑第二次源。
 - aria 活跃区（条内 `.zu-sr-only`）按组内各来源自己的条目播报在途，不读 `lastQuota`；详情弹框副标题的套餐名同样按当前完整 id 取条目。
 
@@ -25,6 +29,10 @@
 
 ## 设置面板
 
+- 列表宿主＝排序卡「套餐额度」行下的 `.zu-quota-pinned-wrap`（开关＝状态条额度格的独立偏好 `zusage3.quotaBarOn`，关着时整块隐藏、
+  节点保留，由 `syncQuotaBarToggle`
+  对齐；⚙「显示位置」下拉与它是同一状态的两处视图）。排序卡整卡重建 / 面板重建会换掉列表节点：`syncQuotaPinnedList` 发现宿主节点变了
+  （`quotaPinBox`）即清空行登记表整体重建。首次早期 buildPanel 时 09 分片的行登记表还没赋值，回填钩子以 `typeof quotaPinRows` 守卫跳过。
 - 固定列表的行是按稳定 id 登记的真实节点（`quotaPinRows`）：结构按 id 增删移动，仅值变化只改对应文本 / 状态 / aria，保留焦点、滚动与勾选。
 - 拖动期间远端增删不改结构，drop / dragend / 关闭面板统一经 `zuPinDragClean` 按最新 id 重算；来源已被移除则取消本次移动，不复活旧值。
 - 键盘上下移动后焦点跟随原来源；首尾按钮禁用时回到该行可用控件。

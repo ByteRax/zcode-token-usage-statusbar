@@ -242,7 +242,7 @@
 
    
   var LS = { show: "zusage3.show", devKeepTip: "zusage3.devKeepTip", ctxOv: "zusage3.ctxOv", lang: "zusage3.lang", cnNum: "zusage3.cnNum", sec: "zusage3.sec", rstCdh: "zusage3.rstCdh", projPath: "zusage3.projPath", hudMode: "zusage3.hudMode", hudLive: "zusage3.hudLive", theme: "zusage3.theme", ctxEnh: "zusage3.ctxEnh", ctxBkd: "zusage3.ctxBkd", cmdkW: "zusage3.cmdkW", cmpAnn: "zusage3.cmpAnn", updSeen: "zusage3.updSeen", forceKmb: "zusage3.forceKmb", ctxCpt: "zusage3.ctxCpt", cost: "zusage3.cost", density: "zusage3.density", barJust: "zusage3.barJust", barOrder: "zusage3.barOrder", barPriority: "zusage3.barPriority", autoCompact: "zusage3.autoCompact", tipClick: "zusage3.tipClick", tipHoverMs: "zusage3.tipHoverMs", quotaRemain: "zusage3.quotaRemain", sysmonCfg: "zusage3.sysmonCfg",
-    quotaDisplay: "zusage3.quotaDisplay", quotaFloatStyle: "zusage3.quotaFloatStyle", quotaFloatSource: "zusage3.quotaFloatSource", quotaFloatOffset: "zusage3.quotaFloatOffset", quotaSourceMode: "zusage3.quotaSourceMode", quotaPinnedSources: "zusage3.quotaPinnedSources", quotaLabelStyle: "zusage3.quotaLabelStyle", quotaMaxVisible: "zusage3.quotaMaxVisible", taskBgBadge: "zusage3.taskBgBadge", projRunSpin: "zusage3.projRunSpin", sessRunSpin: "zusage3.sessRunSpin", smoothCaret: "zusage3.smoothCaret", mascotEnabled: "zusage3.mascotEnabled", mascotMode: "zusage3.mascotMode", mascotRoster: "zusage3.mascotRoster", mascotHabitat: "zusage3.mascotHabitat", mascotHabIdx: "zusage3.mascotHabIdx", mascotHabDrag: "zusage3.mascotHabDrag", qAutorun: "zusage3.qAutorun", featureEnabled: "zusage3.featureEnabled",
+    quotaDisplay: "zusage3.quotaDisplay", quotaFloatStyle: "zusage3.quotaFloatStyle", quotaFloatSource: "zusage3.quotaFloatSource", quotaFloatOffset: "zusage3.quotaFloatOffset", quotaBarOn: "zusage3.quotaBarOn", quotaPinnedSources: "zusage3.quotaPinnedSources", quotaLabelStyle: "zusage3.quotaLabelStyle", quotaMaxVisible: "zusage3.quotaMaxVisible", taskBgBadge: "zusage3.taskBgBadge", projRunSpin: "zusage3.projRunSpin", sessRunSpin: "zusage3.sessRunSpin", smoothCaret: "zusage3.smoothCaret", mascotEnabled: "zusage3.mascotEnabled", mascotMode: "zusage3.mascotMode", mascotRoster: "zusage3.mascotRoster", mascotHabitat: "zusage3.mascotHabitat", mascotHabIdx: "zusage3.mascotHabIdx", mascotHabDrag: "zusage3.mascotHabDrag", qAutorun: "zusage3.qAutorun", featureEnabled: "zusage3.featureEnabled",
     
 
     csLayout: "zusage3.csLayout", csDivider: "zusage3.csDivider", csPillMode: "zusage3.csPillMode",
@@ -342,8 +342,7 @@
 
   var ZU_QUOTA_SOURCE_RE = /^[a-z0-9-]+(?::[\s\S]{1,160})?$/;
   var ZU_QUOTA_SOURCE_MAX = 16;   
-  function zuQuotaDisplayNormalize(v) { return v === "floating" || v === "statusbar" ? v : "inline"; }
-  function zuQuotaSourceModeNormalize(v) { return v === "pinned" || v === "current-and-pinned" ? v : "current"; }
+  function zuQuotaDisplayNormalize(v) { return v === "floating" ? v : "inline"; }   
   function zuQuotaLabelStyleNormalize(v) { return v === "name" || v === "hidden" ? v : "auto"; }
   function zuQuotaMaxVisibleNormalize(v) { return v === "1" || v === "2" || v === "3" || v === "all" ? v : "auto"; }
   function zuQuotaSourceIdValid(id) {   
@@ -372,18 +371,22 @@
   
 
 
+  function zuQuotaActiveMode(barOn, pinned) {
+    return barOn && Array.isArray(pinned) && pinned.length ? "current-and-pinned" : "current";
+  }
+  
+
   function zuQuotaResolveIds(mode, currentId, pinned) {
     var list = zuQuotaSourceListNormalize(pinned) || [];
     var cur = typeof currentId === "string" && currentId.length > 0 && currentId.length <= 256 && !/[\x00-\x1f\x7f]/.test(currentId) ? currentId : "";
-    if (mode !== "pinned" && mode !== "current-and-pinned") return cur ? [cur] : [];
-    if (mode === "pinned") return list;
+    if (mode !== "current-and-pinned") return cur ? [cur] : [];
     var out = cur ? [cur] : [];
     for (var i = 0; i < list.length; i++) if (list[i] !== cur) out.push(list[i]);
     return out;
   }
    
   function zuQuotaPinnedSubset(mode, pinned) {
-    if (mode !== "pinned" && mode !== "current-and-pinned") return [];
+    if (mode !== "current-and-pinned") return [];
     return zuQuotaSourceListNormalize(pinned) || [];
   }
    
@@ -1177,12 +1180,13 @@
 
     quotaRemain: 0,
     quotaDisplay: "inline",
+     
+    quotaBarOn: false,
     quotaFloatStyle: "battery",
     quotaFloatOffset: null,
     
 
 
-    quotaSourceMode: "current",
     quotaPinnedSources: [],
     quotaLabelStyle: "auto",
     quotaMaxVisible: "auto",
@@ -1261,7 +1265,17 @@
     return true;
   }
   function readQuotaFloatPrefs() {
-    state.quotaDisplay = zuQuotaDisplayNormalize(ls(LS.quotaDisplay, "inline"));
+    var disp = ls(LS.quotaDisplay, "inline");
+    if (disp === "statusbar") {   
+      state.quotaBarOn = true;
+      lsSet(LS.quotaBarOn, "1");
+      disp = "inline";
+      lsSet(LS.quotaDisplay, "inline");
+    }
+    state.quotaDisplay = zuQuotaDisplayNormalize(disp);
+    var barRaw = ls(LS.quotaBarOn, "");
+    if (barRaw === "1") state.quotaBarOn = true;
+    else if (barRaw === "0") state.quotaBarOn = false;
     var style = ls(LS.quotaFloatStyle, "");
     state.quotaFloatStyle = style === "bar" || style === "segments" ? style : "battery";
     var source = ls(LS.quotaFloatSource, "");
@@ -1272,13 +1286,10 @@
       if (offset && Number.isFinite(offset.x) && Number.isFinite(offset.y)) state.quotaFloatOffset = { x: offset.x, y: offset.y };
     } catch (e) { }
     var prefs = zuQuotaSourcePrefsFromStore(true, legacySource);
-    state.quotaSourceMode = prefs.mode; state.quotaPinnedSources = prefs.pinned;
+    state.quotaPinnedSources = prefs.pinned;
     state.quotaLabelStyle = prefs.labelStyle; state.quotaMaxVisible = prefs.maxVisible;
-    
-
-    for (var mi = 0; mi < prefs.fresh.length; mi++) {
-      lsSet(prefs.fresh[mi], prefs.fresh[mi] === LS.quotaPinnedSources ? JSON.stringify(prefs.pinned) : prefs.mode);
-    }
+     
+    if (prefs.fresh) lsSet(LS.quotaPinnedSources, JSON.stringify(prefs.pinned));
   }
   
 
@@ -1287,10 +1298,8 @@
 
 
 
-
-
   function zuQuotaSourcePrefsFromStore(allowMigrate, legacySource) {
-    var rawPinned = ls(LS.quotaPinnedSources, null), rawMode = ls(LS.quotaSourceMode, null);
+    var rawPinned = ls(LS.quotaPinnedSources, null);
     var legacy = typeof legacySource === "string" ? legacySource : "";
      
     if (!legacy && typeof ls === "function") {
@@ -1298,26 +1307,18 @@
       legacy = typeof zuQuotaSourceIdValid === "function" && zuQuotaSourceIdValid(rawLegacy) ? rawLegacy : "";
     }
     var hasPinned = !(rawPinned === null || rawPinned === undefined);
-    var hasMode = !(rawMode === null || rawMode === undefined);
-    var pinned = null, migrate = false, mode;
+    var pinned = null;
     if (hasPinned) {
       try { pinned = zuQuotaSourceListNormalize(JSON.parse(rawPinned)); } catch (eP) { pinned = null; }
       if (pinned === null) pinned = [];
     }
-    if (!hasPinned && allowMigrate) { pinned = legacy ? [legacy] : []; migrate = true; }
+    if (!hasPinned && allowMigrate) pinned = legacy ? [legacy] : [];
     if (pinned === null) pinned = [];
-    if (!hasMode && allowMigrate) migrate = true;
-    if (hasMode) mode = zuQuotaSourceModeNormalize(rawMode);
-    else mode = migrate && pinned.length && state.quotaDisplay === "floating" ? "pinned" : "current";
-    
-
-    var fresh = migrate && (pinned.length || mode !== "current") ? [LS.quotaPinnedSources, LS.quotaSourceMode] : [];
-    return { mode: mode, pinned: pinned, fresh: fresh,
+    return { pinned: pinned, fresh: allowMigrate && !hasPinned && pinned.length > 0,
       labelStyle: zuQuotaLabelStyleNormalize(ls(LS.quotaLabelStyle, "auto")),
       maxVisible: zuQuotaMaxVisibleNormalize(ls(LS.quotaMaxVisible, "auto")) };
   }
   function persistQuotaSourcePrefs() {   
-    lsSet(LS.quotaSourceMode, state.quotaSourceMode);
     lsSet(LS.quotaPinnedSources, JSON.stringify(state.quotaPinnedSources));
   }
   function persistQuotaFloatOffset() { lsSet(LS.quotaFloatOffset, JSON.stringify(state.quotaFloatOffset)); }
@@ -2367,9 +2368,7 @@ var ZU_ICONS = {
    
   scissors: '<circle cx="6" cy="6" r="2.6"/><circle cx="6" cy="18" r="2.6"/><path d="M20 4 8.2 15.8M14.7 14.7 20 20M8.2 8.2 12 12"/>',
   capsules: '<rect x="3" y="7" width="7.5" height="10" rx="3.75"/><rect x="13.5" y="7" width="7.5" height="10" rx="3.75"/>',
-  dividerLine: '<path d="M5 12h14"/>',
-   
-  quota: '<path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 13 9 5 9-5"/><path d="m3 17 9 5 9-5"/>'
+  dividerLine: '<path d="M5 12h14"/>'
 };
 function zuIconBody(name) {
   return ZU_ICONS[name] || ZU_ICONS.dot;
@@ -2864,7 +2863,9 @@ function zuCsSideOf(key, nativeAfter, order) {
 
 
 
-    var pinned = instances.length && state.quotaEnabled ? zuQuotaPinnedSubset(state.quotaSourceMode, state.quotaPinnedSources) : [];
+
+    var pinned = instances.length && state.quotaEnabled
+      ? zuQuotaPinnedSubset(zuQuotaActiveMode(state.quotaBarOn, state.quotaPinnedSources), state.quotaPinnedSources) : [];
     var req = { panes: panes, fixedSourceIds: pinned, fixedSourceId: zuQuotaLegacyFixedId(pinned) };
     var sig = JSON.stringify(panes) + "|" + zuQuotaSubSignature(pinned);
     if (sig === quotaSelectionsSig) return;
@@ -65375,7 +65376,9 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v833";   // v832 old → v833 new（FrostRink 桥面修复：导出面退役测试后门回 handle/dispose 两键、闲置结霜测试改走真实定时链，观察器与轮询计入诊断资源桶、frostOpacity 默认对齐滑杆网格；目录字节随包源码回填，顺带修正合流时 snowtale@1.2.6 的陈旧回填）
+    var VERSION = "v834";   // v833 old → v834 new（二次撞号归一顺延：主线 PR 1007 已用到 v833（FrostRink 桥面修复），本线此前归一的 v832 与之再撞——本线内容＝套餐额度排序卡开关三连（三选退役／开关独立于显示位置可并存／格只显数值＋候选全量含宿主自定义中转）＋spawn 首拍守卫＋并存退路守卫＋宿主中转 per-id 门控）
+    
+    
     
     
     
@@ -66042,20 +66045,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
       ".zu-quota .zu-qmark,.zu-qmeasure .zu-qmark,.zu-qbar .zu-qmark{font-size:.75em;font-weight:400;line-height:1;white-space:nowrap;opacity:.8}" +
       ".zu-qmeasure .zu-qfrag{display:inline-flex;flex:0 0 auto}" +
-      ".zu-quota-float .zu-qfloat-ishort{font-weight:400;opacity:.75;font-size:.9em}" +
-      
-
-      ".zu-quota-float[data-zusage-qmulti] .zu-qfloat-content{max-height:min(60vh,360px);overflow-y:auto;padding-right:2px}" +
-      ".zu-quota-float .zu-qfloat-item{display:grid;gap:3px;padding-top:4px;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.16)))}" +
-      ".zu-quota-float .zu-qfloat-legend+.zu-qfloat-item,.zu-quota-float .zu-qfloat-content>.zu-qfloat-item:first-child{padding-top:0;border-top:0}" +
+       
       ".zu-quota-float .zu-qfloat-legend{font-weight:400;opacity:.7}" +
-      ".zu-quota-float .zu-qfloat-ihead{display:flex;align-items:center;gap:6px;min-width:0}" +
-      ".zu-quota-float .zu-qfloat-iname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}" +
-      ".zu-quota-float .zu-qfloat-icur{font-weight:400;opacity:.75}" +
-      ".zu-quota-float .zu-qfloat-irefresh{width:18px;height:18px;margin:0 -2px 0 0;font-size:.875em}" +
-      ".zu-quota-float .zu-qfloat-ibody{display:grid;gap:3px}" +
-      ".zu-quota-float .zu-qfloat-item:focus-visible{outline:2px solid var(--zu-ui-c-focus,var(--color-input-border-focused,var(--color-brand,#57c8ff)));outline-offset:1px}" +
-      ".zu-quota-float .zu-qfloat-empty{white-space:normal;overflow-wrap:anywhere}" +
             ".zu-enhance{display:inline-flex;align-items:center;justify-content:center;height:1.75rem;width:1.75rem;padding:0;border-radius:.5rem;border:none;background:transparent;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,rgba(255,255,255,.55)));cursor:pointer;user-select:none;flex:0 0 auto;outline:none}" +
       ".zu-enhance:hover,.zu-enhance:focus-visible{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)));color:var(--zu-ui-c-text,var(--color-foreground,#fff))}" +
       ".zu-enhance:focus-visible{outline:2px solid var(--zu-ui-c-focus,var(--color-input-border-focused,var(--color-brand,#57c8ff)))!important;outline-offset:2px}" +
@@ -66160,7 +66151,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
       
 
 
-      ".zu-settings .zu-quota-pinned-wrap{padding:2px 12px 10px}" +
+
+      ".zu-settings .zu-quota-pinned-wrap{margin:-2px 0 3px 29px;padding:8px 10px;border:1px dashed var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:8px;min-width:0}" +
       ".zu-settings .zu-quota-pinned-wrap[hidden]{display:none}" +
       ".zu-settings .zu-quota-pinned-cap{font-weight:600;margin:0 0 6px}" +
       ".zu-settings .zu-quota-pinned-list{display:flex;flex-direction:column;gap:6px}" +
@@ -68211,7 +68203,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
           tools: ["悬停查看各工具明细与错误", "Hover for per-tool details and errors"],
           sub: ["悬停或点击状态条上的子代理查看统计", "Hover or click the bar item for sub-agent stats"],
           sysmon: ["实时监控本机 CPU、内存和磁盘资源", "Live local CPU, memory and disk monitoring"],
-          quota: ["套餐额度：显示位置选「状态栏」时出现在这里", "Plan quota: shown here when Placement is the status bar"]
+          quota: ["开启后在状态条显示额度格（与「显示位置」互不影响，可并存）；可勾选要一起显示的供应商（不选则只显示当前套餐）", "When on, a quota item shows on the status bar (independent of Placement, they coexist); check extra providers to show (only the current plan when none are checked)"]
         };
         var icons = {
           speed: '<path d="M13.5 2 3.5 13.5H11L10 22l10.5-12H13l.5-8z"/>',
@@ -68273,6 +68265,14 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
           zuMarkActions('data-zu-cs-shift="div" data-zu-cs-dir="-1" data-zu-cs-key="' + key + '"', 'data-zu-cs-shift="div" data-zu-cs-dir="1" data-zu-cs-key="' + key + '"', 'data-zu-csdiv-del="' + key + '"') +
           '</div>';
       }
+      
+
+      function quotaPinListHtml(hidden) {
+        return '<div class="zu-quota-pinned-wrap" role="group"' + (hidden ? ' hidden' : '') + ' aria-label="' + L("要显示的供应商", "Providers to show") + '">' +
+          '<div class="zu-quota-pinned-cap">' + L("要显示的供应商", "Providers to show") + L("（全部已添加的数据源；最多 16 个，当前套餐排最前）", " (all added data sources; up to 16, the current plan comes first)") + '</div>' +
+          '<div class="zu-quota-pinned-list" role="list" aria-label="' + L("要显示的供应商，按显示顺序排列", "Providers to show in display order") + '"></div>' +
+          '<div class="zu-pin-limit" role="status" tabindex="-1" hidden></div></div>';
+      }
       if (csNativeAfter === "__start__") result += nativeMarkHtml();
       var nativeRendered = csNativeAfter === "__start__";
       order.forEach(function (key, i) {
@@ -68281,8 +68281,13 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
         var title = L(t[0], t[1]);
         var d = descs[key] || ["", ""];
         var prioVal = priorities[key] || "normal";
-         
-        var noToggle = key === "speed" || key === "quota";
+        
+
+
+        var quotaRow = key === "quota", quotaFeat = !quotaRow ||
+          ((typeof zuFeatOn !== "function" || zuFeatOn("planQuota")) && (typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("planQuota")));
+        var noToggle = key === "speed" || (quotaRow && !quotaFeat);
+        var quotaOn = quotaRow && quotaFeat && !!state.quotaBarOn;
         
 
 
@@ -68298,8 +68303,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
           '<span class="zu-layout-name"><b>' + title + '</b><small>' + L(d[0], d[1]) + '</small></span></' + (noToggle ? "div" : "label") + '>' +
           (key === "speed"
             ? '<span class="zu-layout-fixed" title="' + L("始终显示：有有效速度数据即保留，空间不足时最后折叠", "Always shown: kept whenever a live speed sample exists; folded last when space runs out") + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01M12 11v5"/></svg>' + L("固定", "Fixed") + '</span>'
-            : key === "quota"
-            ? '<span class="zu-layout-fixed" data-zu-layout-goto="quota" title="' + L("出不出现在状态栏由「套餐额度 › 显示位置」决定；点这里跳过去改", "Shown on the status bar only when Plan quota › Placement says so; click to change it") + '">' + ico("quota", 14) + L("随位置", "Placement") + '</span>'
+            : quotaRow
+            ? (quotaFeat ? '<input type="checkbox" id="zu-show-' + slot + '-quota" class="zu-layout-vis zu-layout-quota" data-zu-quota-toggle="1"' + (quotaOn ? ' checked' : '') + ' aria-label="' + title + '">' : '')
             : '<input type="checkbox" id="zu-show-' + slot + '-' + key + '" class="zu-layout-vis" data-k="' + key + '"' + (state.show[key] ? ' checked' : '') + ' aria-label="' + title + '">') +
           '<span class="zu-layout-prio" role="radiogroup" data-zu-priority="' + key + '" aria-label="' + title + L(" 优先级", " priority") + '">' +
           [["high", L("高", "High")], ["normal", L("普通", "Normal")], ["low", L("低", "Low")]].map(function (opt) {
@@ -68313,6 +68318,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
           '<button type="button" class="zu-layout-action" data-zu-shift="1" aria-label="' +
           L("下移 ", "Move down ") + title + '"' + (i === order.length - 1 ? ' disabled' : '') + '><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg></button></span>' +
           '</div>';
+        if (quotaRow && quotaFeat) result += quotaPinListHtml(!quotaOn);   
         if (key === csNativeAfter) { result += nativeMarkHtml(); nativeRendered = true; }
         if (csDivs.indexOf(key) >= 0) result += divMarkHtml(key);
       });
@@ -68722,14 +68728,12 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
       
 
 
-      settingRow('<select class="zu-quota-select zu-quota-display"><option value="inline">' + L("输入框工具栏", "Composer toolbar") + '</option><option value="statusbar">' + L("状态栏", "Status bar") + '</option><option value="floating">' + L("浮窗", "Floating panel") + '</option></select>', L("显示位置", "Placement"), L("输入框工具栏：贴在上下文按钮左侧。状态栏：作为状态条的一格，随状态条的默认 / 药丸 / 精简 / 原生行布局显示（精简时回到工具栏），可在「状态栏项目排序与优先级」里拖动。浮窗：默认在输入框右上方，可拖动。", "Composer toolbar: sits left of the context button. Status bar: one item of the status bar, following its default / pill / compact / native-row layout (compact falls back to the toolbar); drag it under Item order & priority. Floating panel: starts above the top-right corner of the composer and can be dragged.")) +
-      '<div class="pnote zu-quota-compact-note" role="status" hidden>' + L("精简样式下，额度显示在输入框工具栏；退出精简样式后回到状态栏。", "With the compact style, quota shows in the composer toolbar; it returns to the status bar after you leave compact.") + '</div>' +
-      settingRow('<select class="zu-quota-select zu-quota-src-mode"><option value="current">' + L("跟随当前", "Follow current") + '</option><option value="pinned">' + L("仅固定", "Pinned only") + '</option><option value="current-and-pinned">' + L("当前＋固定", "Current + pinned") + '</option></select>', L("额度来源", "Quota sources"), L("跟随当前：只显示输入框当前模型所属的套餐，分屏各自跟随。仅固定：只显示下面勾选的来源，各分屏共用。当前＋固定：当前来源排最前，再按固定顺序追加（切走后恢复固定顺序）。", "Follow current: only the plan behind the composer’s current model, per pane. Pinned only: only the sources checked below, shared across panes. Current + pinned: the current source first, then the pinned order (the pinned order returns after you switch away).")) +
-       
-      '<div class="zu-quota-pinned-wrap"><div class="zu-quota-pinned-cap">' + L("固定额度来源", "Pinned quota sources") + L("（最多 16 个）", " (up to 16)") + '</div><div class="zu-quota-pinned-list" role="list" aria-label="' + L("固定额度来源，按显示顺序排列", "Pinned quota sources in display order") + '"></div><div class="zu-pin-limit" role="status" tabindex="-1" hidden></div></div>' +
+
+      settingRow('<select class="zu-quota-select zu-quota-display"><option value="inline">' + L("输入框工具栏", "Composer toolbar") + '</option><option value="floating">' + L("浮窗", "Floating panel") + '</option></select>', L("显示位置", "Placement"), L("输入框工具栏：贴在上下文按钮左侧，跟随当前模型所属的套餐。浮窗：默认在输入框右上方，可拖动，同样跟随当前。要在状态条上显示额度（可勾选多个供应商），用「状态栏项目排序与优先级」里「套餐额度」行的开关——它与本设置相互独立、可并存。", "Composer toolbar: sits left of the context button and follows the current model's plan. Floating panel: starts above the top-right corner of the composer, can be dragged, and also follows the current plan. To show quota on the status bar (with extra providers), use the Plan quota switch under Item order & priority — independent of this setting, they coexist.")) +
+      '<div class="pnote zu-quota-compact-note" role="status" hidden>' + L("精简样式下状态条隐藏，状态条上的额度格临时回到输入框工具栏；退出精简样式后回到状态条。", "With the compact style the status bar is hidden and its quota item temporarily shows in the composer toolbar; it returns to the status bar after you leave compact.") + '</div>' +
        
       '<div class="zu-quota-inline-only">' +
-      settingRow('<select class="zu-quota-select zu-quota-label-style"><option value="auto">' + L("自动", "Auto") + '</option><option value="name">' + L("显示名称", "Show names") + '</option><option value="hidden">' + L("隐藏名称", "Hide names") + '</option></select>', L("来源名称", "Source names"), L("自动：空间够时显示完整名称，不够时改用简称或缩写徽章。显示名称：始终显示名称（放不下时整体收进「+N」）。隐藏名称：只用缩写徽章，同名实例按序号区分（如 GL1、GL2）。", "Auto: full names when they fit, short names or badges when they do not. Show names: always show names (the group folds into +N when they do not fit). Hide names: badges only; same-named instances are told apart by number (GL1, GL2).")) +
+      settingRow('<select class="zu-quota-select zu-quota-label-style"><option value="auto">' + L("自动", "Auto") + '</option><option value="name">' + L("显示名称", "Show names") + '</option><option value="hidden">' + L("隐藏名称", "Hide names") + '</option></select>', L("来源名称", "Source names"), L("状态条上的额度格始终只显数值（供应商名称看悬停或点开的清单）；本设置只影响精简样式下临时回到输入框工具栏的额度组。自动：空间够时显示完整名称，不够时改用简称或缩写徽章。显示名称：始终显示名称。隐藏名称：只用缩写徽章，同名实例按序号区分（如 GL1、GL2）。", "The status-bar quota item always shows values only (provider names live in the hover card and the source list); this setting only affects the quota group that temporarily falls back to the composer toolbar in the compact style. Auto: full names when they fit, short names or badges when they do not. Show names: always show names. Hide names: badges only; same-named instances are told apart by number (GL1, GL2).")) +
       settingRow('<select class="zu-quota-select zu-quota-max-visible"><option value="auto">' + L("自动", "Auto") + '</option><option value="1">' + L("1 个", "1") + '</option><option value="2">' + L("2 个", "2") + '</option><option value="3">' + L("3 个", "3") + '</option><option value="all">' + L("全部", "All") + '</option></select>', L("最多直接显示", "Max shown directly"), L("工具栏与状态栏上同时露出的来源数，超出的收进「+N」，点开可查看全部并单独刷新；「全部」仍受可用宽度限制。它不是固定上限：最多可固定 16 个来源。", "How many sources stay visible at once in the toolbar and status bar; the rest fold into +N (open it to see and refresh each one). All is still limited by the available width. This is not the pin limit: up to 16 sources can be pinned.")) + '</div>' +
       settingRow('<select class="zu-quota-select zu-quota-float-style"><option value="battery">' + L("电池", "Battery") + '</option><option value="bar">' + L("横向进度条", "Progress bar") + '</option><option value="segments">' + L("分段进度条", "Segmented bar") + '</option></select>', L("浮窗样式", "Floating style"), L("仅显示位置为浮窗时生效。进度条显示各额度周期的剩余比例。", "Applies when Placement is the floating panel. Bars show the percentage remaining in each quota window.")) +
       settingRow('<input type="checkbox" class="zu-quota-remain">', L("显示剩余额度", "Show remaining quota"), L("工具栏与状态栏默认显示已用比例，开启后显示剩余比例。浮窗始终显示剩余比例。", "The toolbar and status bar show the used percentage by default. Turn this on to show what remains. The floating panel always shows the remaining percentage.")) +
@@ -68874,6 +68878,9 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
       if (epDraft && typeof epRestoreDraft === "function") epRestoreDraft(epDraft);
       if (typeof epTestRender === "function" && typeof epTest !== "undefined" && epTest) epTestRender();
       syncUpdate();
+      
+
+      if (typeof quotaPinRows !== "undefined" && typeof syncQuotaBarToggle === "function") syncQuotaBarToggle();
       panel.querySelector(".zu-settings-body").scrollTop = scrollTop;
       if (panel.setAttribute) panel.setAttribute("aria-label", L("状态条设置", "Status bar settings"));
       syncSettingsScroll();
@@ -69528,24 +69535,26 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
         }
         return;
       }
-      if (e && (e.key === LS.quotaDisplay || e.key === LS.quotaSourceMode || e.key === LS.quotaPinnedSources ||
+      if (e && (e.key === LS.quotaDisplay || e.key === LS.quotaBarOn || e.key === LS.quotaPinnedSources ||
                 e.key === LS.quotaLabelStyle || e.key === LS.quotaMaxVisible)) {
         
 
         var qChanged = false, qDisp = zuQuotaDisplayNormalize(ls(LS.quotaDisplay, "inline"));
         if (qDisp !== state.quotaDisplay) { state.quotaDisplay = qDisp; qChanged = true; }
+        var qBar = ls(LS.quotaBarOn, "") === "1";
+        if (qBar !== (state.quotaBarOn === true)) { state.quotaBarOn = qBar; qChanged = true; }
         if (typeof zuQuotaSourcePrefsFromStore === "function") {
           var qPrefs = zuQuotaSourcePrefsFromStore(false);
-          if (qPrefs.mode !== state.quotaSourceMode || JSON.stringify(qPrefs.pinned) !== JSON.stringify(state.quotaPinnedSources) ||
+          if (JSON.stringify(qPrefs.pinned) !== JSON.stringify(state.quotaPinnedSources) ||
               qPrefs.labelStyle !== state.quotaLabelStyle || qPrefs.maxVisible !== state.quotaMaxVisible) {
-            state.quotaSourceMode = qPrefs.mode; state.quotaPinnedSources = qPrefs.pinned;
+            state.quotaPinnedSources = qPrefs.pinned;
             state.quotaLabelStyle = qPrefs.labelStyle; state.quotaMaxVisible = qPrefs.maxVisible; qChanged = true;
           }
         }
         if (qChanged) {
           if (typeof reportQuotaSelections === "function") reportQuotaSelections();
           renderAll(false);
-          if (panel.classList.contains("open") && (typeof activeSettingsSec !== "function" || activeSettingsSec() === "quota") && typeof syncPanel === "function") syncPanel();
+          if (panel.classList.contains("open") && (typeof activeSettingsSec !== "function" || activeSettingsSec() === "quota" || activeSettingsSec() === "display") && typeof syncPanel === "function") syncPanel();
         }
         return;
       }
@@ -73682,8 +73691,9 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
 
 
+
       barItemKey = "quota";
-      if (state.quotaEnabled && state.quotaDisplay === "statusbar" && state.theme !== "compact" && typeof quotaBarFaceHtml === "function") {
+      if (state.quotaEnabled && state.quotaBarOn && state.theme !== "compact" && typeof quotaBarFaceHtml === "function") {
         var quotaFace = quotaBarFaceHtml();
         if (quotaFace) it(quotaFace.html, null, "zu-qbar", 'role="group" aria-label="' + escAttr(quotaFace.aria) + '"');
       }
@@ -75155,7 +75165,14 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
         bridgeDetach(bridge.handle);
       };
     }
-    var stopLiveSpeed = startLiveSpeed({ sid: instSid || "", pid: pid });
+    
+
+
+
+
+    var stopLiveSpeed = null;
+    try { stopLiveSpeed = startLiveSpeed({ sid: instSid || "", pid: pid }); }
+    catch (eSpawnLive) { try { FATAL.spawnLiveErr = String((eSpawnLive && eSpawnLive.stack) || eSpawnLive); } catch (eF) { } }
 
 
     
@@ -75457,6 +75474,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
       } else lastQuota = null;
       if (typeof syncQuotaFloatSettings === "function" &&   
           panel.classList.contains("open") && activeSettingsSec() === "quota") syncQuotaFloatSettings();
+      if (typeof syncQuotaBarToggle === "function" &&   
+          panel.classList.contains("open") && activeSettingsSec() === "display") syncQuotaBarToggle();
       
 
       var myTarget = p.remote_target || "";
@@ -77246,6 +77265,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         try { syncQuotaSources(); } catch (eSecSrc) { try { window.__zusageDiag.quotaSrcErr = String((eSecSrc && eSecSrc.stack) || eSecSrc); } catch (_) { } }
         if (typeof syncQuotaFloatSettings === "function") syncQuotaFloatSettings();
       }
+      if (state.settingsSec === "display" && typeof syncQuotaBarToggle === "function") syncQuotaBarToggle();   
       if (cur === "enhance-provider" && typeof syncEnhanceCtx === "function") syncEnhanceCtx();   
       if (state.settingsSec === "accountHub") {
         if (typeof zuAccountHubSecActive === "function") { try { zuAccountHubSecActive(); } catch (eAhAct) { } }
@@ -79464,14 +79484,10 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       if (display.value !== state.quotaDisplay) display.value = state.quotaDisplay;
       var style = panel.querySelector(".zu-quota-float-style");
       if (style) { style.disabled = !floating; if (style.value !== state.quotaFloatStyle) style.value = state.quotaFloatStyle; }
-      var mode = panel.querySelector(".zu-quota-src-mode"), labelStyle = panel.querySelector(".zu-quota-label-style"), maxVisible = panel.querySelector(".zu-quota-max-visible");
+      var labelStyle = panel.querySelector(".zu-quota-label-style"), maxVisible = panel.querySelector(".zu-quota-max-visible");
       var on = state.quotaEnabled !== false;
-      if (mode) { mode.disabled = !on; if (mode.value !== state.quotaSourceMode) mode.value = state.quotaSourceMode; }
       if (labelStyle) { labelStyle.disabled = !on; if (labelStyle.value !== state.quotaLabelStyle) labelStyle.value = state.quotaLabelStyle; }
       if (maxVisible) { maxVisible.disabled = !on; if (maxVisible.value !== state.quotaMaxVisible) maxVisible.value = state.quotaMaxVisible; }
-      var pinnedOn = state.quotaSourceMode === "pinned" || state.quotaSourceMode === "current-and-pinned";
-      var wrap = panel.querySelector(".zu-quota-pinned-wrap");
-      if (wrap && wrap.hidden !== !pinnedOn) wrap.hidden = !pinnedOn;   
       var remain = panel.querySelector(".zu-quota-remain");
       if (remain) remain.disabled = floating;
       
@@ -79481,10 +79497,22 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       if (scope && scope.hidden !== floating) scope.hidden = floating;
       var compact = panel.querySelector(".zu-quota-compact-note");
       if (compact) {
-        var compactOn = state.quotaDisplay === "statusbar" && state.theme === "compact";
+        var compactOn = !!state.quotaBarOn && state.quotaDisplay !== "floating" && state.theme === "compact";
         if (compact.hidden !== !compactOn) compact.hidden = !compactOn;
       }
-      if (pinnedOn && typeof syncQuotaPinnedList === "function") syncQuotaPinnedList();
+      if (typeof syncQuotaBarToggle === "function") syncQuotaBarToggle();
+    }
+    
+
+
+    function syncQuotaBarToggle() {
+      var cb = panel.querySelector(".zu-layout-quota");
+      if (!cb) return;
+      var on = !!state.quotaBarOn;
+      if (cb.checked !== on) cb.checked = on;
+      var wrap = panel.querySelector(".zu-quota-pinned-wrap");
+      if (wrap && wrap.hidden !== !on) wrap.hidden = !on;   
+      if (on && typeof syncQuotaPinnedList === "function") syncQuotaPinnedList();
     }
     
 
@@ -79495,11 +79523,10 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
 
 
     var quotaPinListSig = "", quotaPinStructSig = "", quotaPinStructDirty = false;
-    var quotaPinRows = new Map(), quotaPinEmpty = null;   
+    var quotaPinRows = new Map(), quotaPinEmpty = null, quotaPinBox = null;   
     function quotaPinCandidates() {
       var entries = (typeof lastQuotaAll !== "undefined" && lastQuotaAll && lastQuotaAll.sources && typeof lastQuotaAll.sources === "object") ? lastQuotaAll.sources : {};
       var configured = new Map((state.quotaSources || []).map(function (meta) { return [meta.id, meta]; }));
-      var knownPlans = ["bigmodel", "zai", "bigmodel-team", "zai-team", "zcode-start"];
       var pinned = Array.isArray(state.quotaPinnedSources) ? state.quotaPinnedSources : [];
       var out = [], seen = {};
       function push(id, entry) {
@@ -79507,20 +79534,18 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         seen[id] = true; out.push({ id: id, entry: entry && typeof entry === "object" ? entry : null });
       }
       pinned.forEach(function (id) { push(id, Object.prototype.hasOwnProperty.call(entries, id) ? entries[id] : null); });
-      var configuredBare = [];
+      
+
       configured.forEach(function (meta, id) {
-        if (meta && meta.status !== "disabled" && meta.enabled === true &&
-            ((meta.keyConfigured === true && meta.keySource !== "provider_config") || knownPlans.indexOf(id) >= 0)) configuredBare.push(id);
+        if (seen[id] || !meta || meta.status === "disabled") return;
+        push(id, Object.prototype.hasOwnProperty.call(entries, id) ? entries[id] : null);
       });
-      var rest = Array.from(new Set(Object.keys(entries).concat(configuredBare))).sort();
+      var rest = Object.keys(entries).sort();
       rest.forEach(function (id) {
         if (seen[id]) return;
         var entry = Object.prototype.hasOwnProperty.call(entries, id) ? entries[id] : null, meta = configured.get(id.split(":")[0]);
         if ((meta && meta.status === "disabled") || (entry && entry.status === "disabled")) return;
-        var usable = !!entry && entry.status !== "not_configured" && entry.status !== "unsupported" &&
-          (entry.busy || (entry.balance && Number.isFinite(entry.balance.amount)) ||
-            (entry.quotaSummary && Number.isFinite(entry.quotaSummary.remaining)) || (typeof quotaSegs === "function" ? quotaSegs(entry).length > 0 : false));
-        if (usable || configuredBare.indexOf(id) >= 0) push(id, entry);
+        push(id, entry);
       });
       return out;
     }
@@ -79534,6 +79559,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var famLabel = (entry && entry.status !== "disabled" && entry.label) || (meta && meta.label) || fam;
       var stateHtml;
       if (disabled) stateHtml = L("已停用", "Disabled");
+      else if (!entry && meta && meta.enabled === false) stateHtml = L("未启用", "Not enabled");
       else if (!entry) stateHtml = on ? L("暂不可用", "Unavailable") : "";
       else if (entry.busy || entry.status === "idle") stateHtml = L("查询中", "Checking");
       else {
@@ -79575,7 +79601,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         if (!quotaPinEmpty) {
           quotaPinEmpty = document.createElement("div");
           quotaPinEmpty.className = "zu-pin-empty";
-          quotaPinEmpty.textContent = L("还没有可选的额度来源：在下方「数据源」里启用并配置后，可固定的来源会出现在这里。", "No quota sources to pin yet: enable and configure a source below and it shows up here.");
+          quotaPinEmpty.textContent = L("还没有可选的供应商：在 ⚙「套餐额度」的数据源里启用并配置后，会出现在这里。", "No providers to pick yet: enable and configure one under Plan quota and it shows up here.");
         }
         if (quotaPinEmpty.parentElement !== box) box.appendChild(quotaPinEmpty);
         return;
@@ -79596,7 +79622,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var dis = !!v.disabled || (atLimit && !on);   
       if (!!r.check.disabled !== dis) r.check.disabled = dis;
       if (r.check.checked !== on) r.check.checked = on;   
-      var aria = L("固定 ", "Pin ") + v.name + (v.inst ? " · " + v.inst : "");
+      var aria = L("显示 ", "Show ") + v.name + (v.inst ? " · " + v.inst : "");
       if (r.check.getAttribute("aria-label") !== aria) r.check.setAttribute("aria-label", aria);
       if (r.row.getAttribute("draggable") !== (on ? "true" : "false")) r.row.setAttribute("draggable", on ? "true" : "false");
       if (r.row.classList.contains("zu-pin-off") === on) r.row.classList.toggle("zu-pin-off", !on);
@@ -79608,7 +79634,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var note = panel.querySelector(".zu-pin-limit");
       if (!note) return;
       var cap = typeof ZU_QUOTA_SOURCE_MAX === "number" ? ZU_QUOTA_SOURCE_MAX : 16;
-      var text = atLimit ? L("已固定 " + cap + "/" + cap + "，取消一个后可继续添加", cap + "/" + cap + " pinned; unpin one to add more") : "";
+      var text = atLimit ? L("已选满 " + cap + "/" + cap + "，取消一个后可再添加", cap + "/" + cap + " selected; uncheck one to add more") : "";
       if (!!note.hidden !== !atLimit) note.hidden = !atLimit;
       if (note.textContent !== text) note.textContent = text;
       if (atLimit && focusIt) {
@@ -79620,6 +79646,9 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var box = panel.querySelector(".zu-quota-pinned-list");
       if (!box) return;
       if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("planQuota")) { box.innerHTML = ""; return; }
+      if (quotaPinBox !== box) {   
+        quotaPinBox = box; quotaPinRows.clear(); quotaPinEmpty = null; quotaPinStructSig = ""; quotaPinListSig = "";
+      }
       var pinned = Array.isArray(state.quotaPinnedSources) ? state.quotaPinnedSources : [];
       var list = quotaPinCandidates(), atLimit = pinned.length >= (typeof ZU_QUOTA_SOURCE_MAX === "number" ? ZU_QUOTA_SOURCE_MAX : 16);
       var views = list.map(function (c) { return quotaPinRowView(c, pinned.indexOf(c.id) >= 0, atLimit); });
@@ -79687,9 +79716,13 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
 
 
 
-      var shown = false;
-      try { shown = !!(panel.classList && panel.classList.contains("open")) && (typeof activeSettingsSec !== "function" || activeSettingsSec() === "quota"); } catch (eShown) { shown = false; }
+      var shown = false, onDisplay = false;
+      try {
+        var secLive = panel.classList && panel.classList.contains("open") ? (typeof activeSettingsSec === "function" ? activeSettingsSec() : "quota") : "";
+        shown = secLive === "quota"; onDisplay = secLive === "display";
+      } catch (eShown) { shown = false; }
       if (shown && typeof syncQuotaFloatSettings === "function") syncQuotaFloatSettings();   
+      if (onDisplay && typeof syncQuotaBarToggle === "function") syncQuotaBarToggle();   
       var frozen = shown && typeof srcOrder !== "undefined" ? srcOrder : null;
       var ids = list.map(function (sv) { return String(sv.id); });
       if (frozen && frozen.length === ids.length && ids.every(function (id) { return frozen.indexOf(id) !== -1; })) {
@@ -80927,6 +80960,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var updated = container.firstElementChild;
       if (!updated || !updated.classList || !updated.classList.contains("zu-layout-card")) return;
       oldCard.replaceWith(updated);
+      if (typeof syncQuotaBarToggle === "function") syncQuotaBarToggle();   
       if (focusKey && focusSelector) {
         var row = panel.querySelector('.zu-layout-row[data-zu-layout-key="' + focusKey + '"]');
         var focus = row && row.querySelector(focusSelector);
@@ -81017,7 +81051,6 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         quotaPinMove(pinBtn.getAttribute("data-zu-pin-move"), Number(pinBtn.getAttribute("data-dir")) || 0, true);
         return;
       }
-      if (e.target.closest && e.target.closest("[data-zu-layout-goto]")) { e.preventDefault(); activateSettingsSec("quota"); return; }
       if (((typeof supportsFeature === "function" && !supportsFeature("promptEnhance")) ||
            (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance"))) && e.target.closest &&
           e.target.closest('[data-sec="enhance-provider"]')) return;
@@ -81696,12 +81729,13 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           (t2.classList.contains("zu-src-enable") || t2.classList.contains("zu-src-field") ||
            t2.classList.contains("zu-quota-enable") || t2.classList.contains("zu-quota-remain") ||
            t2.classList.contains("zu-quota-select") || t2.classList.contains("zu-qd-pref") || t2.classList.contains("zu-pin-check") ||
+           t2.classList.contains("zu-layout-quota") ||
            t2.classList.contains("zu-qd-selcfg") || t2.classList.contains("zu-qd-grant") ||
            t2.classList.contains("zu-rst-enable") || t2.classList.contains("zu-rst-cdh"))) return;
       if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("planQuota") && t2.classList &&
           (t2.classList.contains("zu-src-enable") || t2.classList.contains("zu-src-field") ||
            t2.classList.contains("zu-quota-remain") || t2.classList.contains("zu-quota-select") || t2.classList.contains("zu-pin-check") ||
-           t2.classList.contains("zu-rst-cdh"))) return;
+           t2.classList.contains("zu-rst-cdh") || t2.classList.contains("zu-layout-quota"))) return;
       if (t2.classList && t2.classList.contains("zu-ep-test-draft")) return;
        
       if (t2.classList && t2.classList.contains("zu-ec-toggle")) { ecToggleChanged(t2); return; }
@@ -82373,6 +82407,17 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         renderAll(false);
         return;
       }
+      if (t2.classList.contains("zu-layout-quota")) {
+        
+
+
+        state.quotaBarOn = !!t2.checked;
+        lsSet(LS.quotaBarOn, state.quotaBarOn ? "1" : "0");
+        if (typeof syncQuotaFloatSettings === "function") syncQuotaFloatSettings();
+        if (typeof reportQuotaSelections === "function") reportQuotaSelections();
+        renderAll(false);
+        return;
+      }
       if (t2.classList.contains("zu-quota-select")) {
         
 
@@ -82382,9 +82427,6 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         } else if (t2.classList.contains("zu-quota-float-style")) {
           state.quotaFloatStyle = t2.value === "bar" || t2.value === "segments" ? t2.value : "battery";
           lsSet(LS.quotaFloatStyle, state.quotaFloatStyle);
-        } else if (t2.classList.contains("zu-quota-src-mode")) {
-          state.quotaSourceMode = zuQuotaSourceModeNormalize(t2.value);
-          persistQuotaSourcePrefs();
         } else if (t2.classList.contains("zu-quota-label-style")) {
           state.quotaLabelStyle = zuQuotaLabelStyleNormalize(t2.value);
           lsSet(LS.quotaLabelStyle, state.quotaLabelStyle);
@@ -84315,7 +84357,8 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         quotaMeasureAvail: quotaMeasureAvail, quotaLeadingRight: quotaLeadingRight,
         QUOTA_BANDS: QUOTA_BANDS, QUOTA_ORDER: QUOTA_ORDER, QUOTA_HYST: QUOTA_HYST,
          
-        zuQuotaResolveIds: zuQuotaResolveIds, zuQuotaPinnedSubset: zuQuotaPinnedSubset,
+        zuQuotaResolveIds: zuQuotaResolveIds, zuQuotaPinnedSubset: zuQuotaPinnedSubset, zuQuotaActiveMode: zuQuotaActiveMode,
+        quotaItemHtml: quotaItemHtml,   
         zuQuotaSubSignature: zuQuotaSubSignature, zuQuotaLegacyFixedId: zuQuotaLegacyFixedId,
         zuQuotaFoldOrder: zuQuotaFoldOrder, zuQuotaFoldParse: zuQuotaFoldParse,
          
@@ -84328,7 +84371,8 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           pickQuotaDisplayLevel: pickQuotaDisplayLevel, quotaMeasureAvail: quotaMeasureAvail,
           quotaLeadingRight: quotaLeadingRight,
           QUOTA_BANDS: QUOTA_BANDS, QUOTA_ORDER: QUOTA_ORDER, QUOTA_HYST: QUOTA_HYST,
-          zuQuotaResolveIds: zuQuotaResolveIds, zuQuotaPinnedSubset: zuQuotaPinnedSubset,
+          zuQuotaResolveIds: zuQuotaResolveIds, zuQuotaPinnedSubset: zuQuotaPinnedSubset, zuQuotaActiveMode: zuQuotaActiveMode,
+        quotaItemHtml: quotaItemHtml,   
           zuQuotaSubSignature: zuQuotaSubSignature, zuQuotaLegacyFixedId: zuQuotaLegacyFixedId,
           zuQuotaFoldOrder: zuQuotaFoldOrder, zuQuotaFoldParse: zuQuotaFoldParse,
           zuQuotaAliasOf: zuQuotaAliasOf, zuQuotaAliasTable: zuQuotaAliasTable, zuQuotaIdCompare: zuQuotaIdCompare, zuQuotaDisplayName: zuQuotaDisplayName,
@@ -84635,14 +84679,14 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
 
 
     function quotaDisplayList() {
-      var mode = state.quotaSourceMode, curId = quotaCurrentId();
+      var mode = zuQuotaActiveMode(state.quotaBarOn, state.quotaPinnedSources), curId = quotaCurrentId();
       var ids = zuQuotaResolveIds(mode, curId, state.quotaPinnedSources);
       var stable = zuQuotaPinnedSubset(mode, state.quotaPinnedSources).slice().sort();
       var legacy = !quotaPinnedArraySupported(), table = !!(lastQuotaAll && lastQuotaAll.sources), famCount = {}, items = [], i, f;
-      var curEntry = mode !== "pinned" ? quotaCurrentEntry() : null;
+      var curEntry = quotaCurrentEntry();
       for (i = 0; i < ids.length; i++) { f = quotaFamilyPart(ids[i]); famCount[f] = (famCount[f] || 0) + 1; }
       for (i = 0; i < ids.length; i++) {
-        var id = ids[i], isCur = mode !== "pinned" && !!curId && id === curId;
+        var id = ids[i], isCur = !!curId && id === curId;
         var entry = isCur ? curEntry : quotaEntryOf(id);
         var item = { id: id, key: "q:" + id, current: isCur, entry: entry, restart: false, dup: famCount[quotaFamilyPart(id)] > 1, mode: null, view: null };
         item.restart = !isCur && legacy && stable.indexOf(id) > 0;
@@ -84688,15 +84732,20 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
                                    : "（数据过期，更新于 " + (entry.fetchedAt ? qTime(entry.fetchedAt) : "—") + "）", busy: false };
       return { html: "", aria: "", busy: false };
     }
-    function quotaItemHtml(item, style) {
+    function quotaItemHtml(item, style, plain) {
       var marks = quotaItemMarks(item);
-      var value = item.restart ? '<span class="zu-qseg dim">' + L("待重启", "Restart needed") + "</span>" : quotaItemValueHtml(item.mode, style);
+      
+
+      var plainBare = plain && (item.restart || (item.mode && (item.mode.kind === "unavailable" || item.mode.kind === "info")));
+      var value = plainBare ? '<span class="zu-qseg dim">—</span>'
+        : item.restart ? '<span class="zu-qseg dim">' + L("待重启", "Restart needed") + "</span>" : quotaItemValueHtml(item.mode, style);
       var aria = item.name + " · " + (item.restart ? L("待完全重启 ZCode 后生效", "Takes effect after a full ZCode restart") : (item.mode.aria || "")) + marks.aria;
       return '<span class="zu-qitem' + (item.current ? " zu-qitem-cur" : "") + (item.restart ? " zu-qitem-restart" : "") +
         '" data-zu-key="' + escAttr(item.key) + '" data-zusage-src="' + escAttr(item.id) + '"' + (item.current ? ' data-zusage-cur="1"' : "") +
         (marks.busy ? ' aria-busy="true"' : "") +
         ' role="button" tabindex="-1" aria-label="' + escAttr(aria) + '">' +
-        (style === "icon" ? '<span class="zu-qbadge" aria-hidden="true">' + escAttr(item.badge) + "</span>" : '<span class="zu-qname">' + escAttr(style === "name" ? item.name : item.short) + "</span>") +
+         
+        (plain ? "" : style === "icon" ? '<span class="zu-qbadge" aria-hidden="true">' + escAttr(item.badge) + "</span>" : '<span class="zu-qname">' + escAttr(style === "name" ? item.name : item.short) + "</span>") +
         '<span class="zu-qval">' + value + "</span>" + marks.html + "</span>";
     }
     
@@ -84707,9 +84756,9 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       return '<span class="zu-qmore" data-zu-key="q:#more" role="button" tabindex="-1" aria-haspopup="dialog" aria-expanded="false" aria-label="' +
         escAttr(label) + '">+' + n + "</span>";
     }
-    function quotaGroupHtml(items, plan) {   
+    function quotaGroupHtml(items, plan, plain) {   
       var parts = [], visible = plan ? Math.min(plan.visible, items.length) : 0, style = plan ? plan.style : "icon";
-      for (var i = 0; i < visible; i++) parts.push(quotaItemHtml(items[i], style));
+      for (var i = 0; i < visible; i++) parts.push(quotaItemHtml(items[i], style, plain));
       var hidden = items.length - visible;
       if (hidden > 0) parts.push(quotaMoreHtml(hidden));
       return parts.join("");
@@ -84925,17 +84974,6 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       if (!btn || !btn.parentElement) { restoreQuotaChip(); return; }
       var wrap = btn.parentElement, chip = quotaChipNode(wrap);
       if (chip.nextElementSibling !== btn) wrap.insertBefore(chip, btn);   
-      if (!items.length) {   
-        var emptyTip = L("额度 未选来源", "Quota no source"), emptyAria = L("仅固定模式下还没有选择来源，点击打开设置", "No sources pinned yet; click to open settings");
-        chip.className = "zu-quota";
-        chip.setAttribute("role", "button"); chip.tabIndex = 0;
-        chip.__zuMulti = false; chip.__zuQEmpty = true; chip.__zuHoverSub = null;
-        chip.setAttribute("aria-label", emptyAria); chip.title = emptyAria;
-        if (chip.__zuSig !== "empty") { chip.__zuSig = "empty"; if (typeof zuHtmlSync === "function") zuHtmlSync(chip, '<span class="zu-qseg dim">' + emptyTip + "</span>"); else chip.innerHTML = '<span class="zu-qseg dim">' + emptyTip + "</span>"; }
-        chip.__zuQ = { mode: { kind: "unavailable", aria: emptyAria }, title: L("套餐额度", "Plan quota"), floating: false };
-        return;
-      }
-      if (chip.__zuQEmpty) { chip.__zuQEmpty = false; chip.__zuSig = ""; }
       
 
       var liveState = items.some(function (it) { return !!(it.entry && it.entry.busy); }) ? L("套餐额度查询中", "Plan quota query in progress") : "";
@@ -85014,9 +85052,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var items = quotaBarItems();
       if (!items.length) {   
         quotaBarLevel = "";
-        if (state.quotaSourceMode === "current") return null;
-        return { empty: true, html: '<span class="zu-qseg dim">' + L("额度 未选来源", "Quota no source") + "</span>",
-          aria: L("仅固定模式下还没有选择来源，点击打开设置", "No sources pinned yet; click to open settings") };
+        return null;
       }
       
 
@@ -85025,7 +85061,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var cap = state.quotaMaxVisible === "1" || state.quotaMaxVisible === "2" || state.quotaMaxVisible === "3" ? parseInt(state.quotaMaxVisible, 10) : items.length;
       var style = state.quotaLabelStyle === "hidden" ? "icon" : "name";
       var plan = quotaBarLevel ? quotaBarPlanOf(quotaBarLevel) : { visible: Math.min(items.length, cap), style: style };
-      return { empty: false, html: quotaGroupHtml(items, plan),
+      return { empty: false, html: quotaGroupHtml(items, plan, true),
         aria: L("套餐额度，" + items.length + " 个来源；点来源只刷新该来源，方向键在来源间移动", "Plan quota, " + items.length + " sources; click a source to refresh it; arrow keys move between sources") };
     }
     function quotaBarBox(cell) {   
@@ -85181,7 +85217,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       return quotaMoreW || 34;
     }
     function quotaBarItems() {   
-      if (state.quotaSourceMode !== "current") return quotaDisplayList();
+      if (zuQuotaActiveMode(state.quotaBarOn, state.quotaPinnedSources) !== "current") return quotaDisplayList();
       return quotaChipMode() ? quotaDisplayList() : [];
     }
     function quotaBarBind(cell) {   
@@ -85210,7 +85246,6 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       cell.addEventListener("click", function (e) {
         var sub = quotaSubOf(e, cell);
         e.preventDefault(); e.stopPropagation();   
-        if (cell.__zuQEmpty) { openSettings({ section: "quota", focusOrigin: cell }); return; }
         if (sub) { quotaActivate(sub, cell); return; }   
         showQuotaTip(cell);
       });
@@ -85264,8 +85299,8 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       }
       return quotaMeas;
     }
-    function quotaItemKey(it, style) {   
-      return JSON.stringify([style, it.id, it.restart ? 1 : 0, it.name, it.short, it.badge, it.mode.html || "",
+    function quotaItemKey(it, style, plain) {   
+      return JSON.stringify([plain ? "p" : style, it.id, it.restart ? 1 : 0, it.name, it.short, it.badge, it.mode.html || "",
         !!(it.entry && it.entry.busy), !!(it.entry && it.entry.stale)]);
     }
     function quotaFragWidths(ctx, wanted) {   
@@ -85301,18 +85336,18 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       }
       return w;
     }
-    function quotaGroupNeed(ctx, items) {   
-      var styles = ["name", "short", "icon"], keys = {}, seen = {}, wanted = [], i, s, key, cw;
+    function quotaGroupNeed(ctx, items, plain) {   
+      var styles = plain ? ["name"] : ["name", "short", "icon"], keys = {}, seen = {}, wanted = [], i, s, key, cw;   
       for (s = 0; s < styles.length; s++) {
         keys[styles[s]] = [];
         for (i = 0; i < items.length; i++) {
-          key = quotaItemKey(items[i], styles[s]);
+          key = quotaItemKey(items[i], styles[s], plain);
           keys[styles[s]].push(key);
           cw = ctx.items.get(key);
           if (!(typeof cw === "number" && isFinite(cw)) && !seen[key]) { seen[key] = true; wanted.push({ key: key, item: items[i], style: styles[s] }); }   
         }
       }
-      quotaFragWidths(ctx, wanted.map(function (f) { return { key: f.key, html: quotaItemHtml(f.item, f.style) }; }));   
+      quotaFragWidths(ctx, wanted.map(function (f) { return { key: f.key, html: quotaItemHtml(f.item, f.style, plain) }; }));   
       var pre = {};
       for (s = 0; s < styles.length; s++) {
         pre[styles[s]] = [0];
@@ -85330,7 +85365,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       }
       return function (cand) {
         if (cand === "more") return quotaMoreFrag(ctx, items.length);
-        var p = zuQuotaFoldParse(cand), w = pre[p.style][p.visible] + ctx.gap * Math.max(0, p.visible - 1);
+        var p = zuQuotaFoldParse(cand), w = pre[plain ? "name" : p.style][p.visible] + ctx.gap * Math.max(0, p.visible - 1);
         if (p.visible < items.length) w += ctx.gap + quotaMoreFrag(ctx, items.length - p.visible);
         return w;
       };
@@ -85347,10 +85382,9 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         geo.cellMax = quotaCellMaxWidth(cell); geo.sigParts[4] = geo.cellMax;
       } else if (!geo && cell.getAttribute("data-zusage-budget")) cell.removeAttribute("data-zusage-budget");
       var items = quotaBarItems(), view = quotaGroupView(items, cell, zuQuotaFoldParse(quotaBarLevel));
-      cell.__zuQEmpty = !items.length;
       cell.__zuQ = items.length === 1 ? items[0].view : view;
       cell.__zuQMulti = items.length > 1;
-      if (items.length) {   
+      if (items.length) {
         var order = zuQuotaFoldOrder(items.length, state.quotaMaxVisible, state.quotaLabelStyle);
         var baseSig = JSON.stringify([items.map(function (it) { return it.id; }), state.quotaLabelStyle, state.quotaMaxVisible, state.lang, state.quotaRemain,
           items.map(function (it) { return [it.current ? 1 : 0, it.restart ? 1 : 0, it.mode.html || "", it.mode.aria || "", it.name, it.short, it.badge,
@@ -85361,7 +85395,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           var level = quotaBarLevel || "more", need = null, avail = null;
           if (geo) {
             var ctx = quotaMeasContext(cell);
-            need = quotaGroupNeed(ctx, items);
+            need = quotaGroupNeed(ctx, items, true);
             
 
             
@@ -85384,7 +85418,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           var focusKeep = null;   
           try { var ae0 = typeof document !== "undefined" ? document.activeElement : null; if (ae0 && ae0 !== cell && cell.contains(ae0)) focusKeep = ae0; } catch (eF) { }
           var write = function (lv) {
-            var html = quotaGroupHtml(items, quotaBarPlanOf(lv));
+            var html = quotaGroupHtml(items, quotaBarPlanOf(lv), true);
             if (cell.__zuSig !== html) { cell.__zuSig = html; quotaBarWrites += 1; if (typeof zuHtmlSync === "function") zuHtmlSync(cell, html); else cell.innerHTML = html; }
           };
           write(level);
@@ -85510,7 +85544,6 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       e.preventDefault();
       e.stopPropagation();
       var chip = this;
-      if (chip && chip.__zuQEmpty) { openSettings({ section: "quota", focusOrigin: chip }); return; }   
       var sub = chip && chip.__zuMulti ? quotaSubOf(e, chip) : null;
       if (sub) { quotaActivate(sub, chip); return; }   
       if (chip && chip.__zuMulti) { if (chip.__zuQ) showQuotaTip(chip); return; }   
@@ -85555,7 +85588,10 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       if (inactive()) { restoreQuotaChip(); return; }
       if (state.quotaDisplay === "floating") {
         restoreInlineQuotaChip(false);
-        if (typeof quotaBarLevelReset === "function") quotaBarLevelReset();
+         
+        if (state.quotaBarOn && state.quotaEnabled && state.theme !== "compact") {
+          if (typeof quotaBarSync === "function") quotaBarSync();
+        } else if (typeof quotaBarLevelReset === "function") quotaBarLevelReset();
         syncQuotaFloat();
         return;
       }
@@ -85564,29 +85600,31 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
 
 
 
+
       
 
 
-      if (state.quotaDisplay === "statusbar" && state.theme !== "compact") {
-        if (typeof restoreInlineQuotaChip === "function") restoreInlineQuotaChip(true);
-        if (!state.quotaEnabled) { if (typeof quotaBarLevelReset === "function") quotaBarLevelReset(); return; }
+      var barOn = state.quotaBarOn && state.quotaEnabled && state.theme !== "compact";
+      if (barOn) {
         if (typeof quotaBarSync === "function") quotaBarSync();
-        return;
-      }
-      if (typeof quotaBarLevelReset === "function") quotaBarLevelReset();   
-      if (typeof quotaDisplayList === "function" && typeof enhanceQuotaGroup === "function") {
-        
-
-        if (state.quotaSourceMode !== "current" && state.quotaEnabled) {
+      } else if (typeof quotaBarLevelReset === "function") quotaBarLevelReset();
+      if (state.quotaDisplay !== "inline") return;   
+      if (state.quotaBarOn && state.quotaEnabled && !barOn) {
+         
+        if (typeof quotaDisplayList === "function" && typeof enhanceQuotaGroup === "function" &&
+            zuQuotaActiveMode(state.quotaBarOn, state.quotaPinnedSources) !== "current") {
           var group = quotaDisplayList();
           if (!(group.length === 1 && group[0].current)) { enhanceQuotaGroup(group); return; }
         }
       }
       var mode = quotaChipMode();
-      if (!mode) { restoreQuotaChip(); return; }
+      
+
+
+      if (!mode) { if (quotaChipCache) { if (barOn) restoreInlineQuotaChip(true); else restoreQuotaChip(); } return; }
       var btn = null;
       try { btn = (ctxBtnCache && ctxBtnCache.isConnected) ? ctxBtnCache : (cardCache ? cardCache.querySelector(ZU_CTX_TRIGGER) : null); } catch (e) { }
-      if (!btn || !btn.parentElement) { restoreQuotaChip(); return; }
+      if (!btn || !btn.parentElement) { if (quotaChipCache) { if (barOn) restoreInlineQuotaChip(true); else restoreQuotaChip(); } return; }
       var wrap = btn.parentElement;
       var chip = quotaChipCache;
       if (!chip || !chip.isConnected || chip.parentElement !== wrap) {
@@ -85614,8 +85652,8 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         quotaChipCache = chip;
       }
       if (chip.nextElementSibling !== btn) wrap.insertBefore(chip, btn);   
-      if (chip.__zuMulti || chip.__zuQEmpty) {   
-        chip.__zuMulti = false; chip.__zuQEmpty = false; chip.__zuMultiIds = ""; chip.__zuHoverSub = null;
+      if (chip.__zuMulti) {   
+        chip.__zuMulti = false; chip.__zuMultiIds = ""; chip.__zuHoverSub = null;
         chip.setAttribute("role", "button"); chip.title = "";
       }
       
@@ -85896,10 +85934,6 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       }
       
 
-      if (state.quotaSourceMode !== "current") {
-        var groupItems = quotaDisplayList();
-        if (!(groupItems.length === 1 && groupItems[0].current)) { syncQuotaFloatGroup(groupItems); return; }
-      }
       var fixed = "";   
       var provider = effectiveQuotaProvider();
       var team = !fixed && /^account:(bigmodel|zai)-team-coding-plan$/.exec(provider);
@@ -85938,9 +85972,6 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       el.classList.toggle("zu-qstale", !!mode.stale);
       syncCtxLite(el, bar.classList.contains("zu-light"));
       el.setAttribute("data-zusage-qstyle", state.quotaFloatStyle);
-       
-      if (el.getAttribute("data-zusage-qmulti")) el.removeAttribute("data-zusage-qmulti");
-      if (ui.refresh.hidden) ui.refresh.hidden = false;
       var markup = quotaFloatMarkup(mode);
        
       if (mode.kind === "value") markup = quotaFloatLegend() + markup;
@@ -85965,66 +85996,6 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
      
     function quotaFloatLegend() {
       return '<div class="zu-qfloat-legend">' + L("各条为剩余比例", "Bars show remaining quota") + "</div>";
-    }
-    function quotaFloatItemHtml(item) {   
-      var name = quotaItemName(item), why = quotaRefreshRule(item, null), ok = why === "", busy = why === "busy";
-      
-
-      return '<div class="zu-qfloat-item' + (item.current ? " zu-qfloat-cur" : "") + (item.restart ? " zu-qfloat-restart" : "") +
-        '" data-zu-key="qf:' + escAttr(item.id) + '" data-zusage-src="' + escAttr(item.id) + '"' + (busy ? ' aria-busy="true"' : "") + '>' +
-        '<div class="zu-qfloat-ihead"><span class="zu-qfloat-iname">' + escAttr(name) +
-        (item.current ? ' <span class="zu-qfloat-icur">' + L("（当前）", " (current)") + "</span>" : "") +
-        (item.numbered ? ' <span class="zu-qfloat-ishort">' + escAttr(item.short) + "</span>" : "") + '</span>' +
-        '<button type="button" class="zu-qfloat-refresh zu-qfloat-irefresh" data-zusage-refresh="' + escAttr(item.id) +
-        '" aria-label="' + escAttr(L("刷新 ", "Refresh ") + name) + '"' + (ok ? "" : " disabled") + '>↻</button></div>' +
-        '<div class="zu-qfloat-ibody">' + (item.restart ? '<span class="zu-qseg dim">' + L("待重启", "Restart needed") + "</span>" : quotaFloatMarkup(item.mode)) + "</div></div>";
-    }
-    function quotaFloatBind(el, items) {   
-      var kids;
-      try { kids = el.querySelectorAll(".zu-qfloat-item"); } catch (e) { return; }
-      for (var i = 0; i < kids.length; i++) {
-        var id = kids[i].getAttribute ? kids[i].getAttribute("data-zusage-src") : null;
-        for (var j = 0; j < items.length; j++) if (items[j].id === id) { kids[i].__zuQ = Object.assign({}, items[j].view, { floating: true }); break; }
-      }
-    }
-    function syncQuotaFloatGroup(items) {
-      var el = quotaFloatCache;
-      if (!el || !el.isConnected) {
-        if (el) restoreQuotaFloat();
-        el = quotaFloatCache = createQuotaFloat();
-        trackDirty = true;
-      }
-      var ui = el.__zuFloat, single = items.length === 1;
-      var view = quotaGroupView(items, el);
-       
-      el.__zuQ = single ? Object.assign({}, items[0].view, { floating: true }) : view;
-      var multi = items.length > 1;
-      if (el.getAttribute("data-zusage-qmulti") !== (multi ? "1" : "0")) el.setAttribute("data-zusage-qmulti", multi ? "1" : "0");
-      var title = single ? quotaItemName(items[0]) : items.length ? L("套餐额度 · " + items.length + " 个来源", "Plan quota · " + items.length + " sources")
-        : L("套餐额度 · 未选来源", "Plan quota · no source");
-      if (ui.title.textContent !== title) { ui.title.textContent = title; ui.title.title = title; }
-      var refreshLabel = L("查看额度详情，点击刷新", "View quota details, click to refresh");
-      ui.refresh.setAttribute("aria-label", refreshLabel);
-      ui.refresh.title = refreshLabel;
-       
-      var headRefresh = single && quotaRefreshRule(items[0], null) === "";
-      ui.refresh.disabled = !headRefresh;
-      if (ui.refresh.hidden !== !headRefresh) ui.refresh.hidden = !headRefresh;
-      var qbusy = items.some(function (it) { return it.entry && it.entry.busy; });
-      el.setAttribute("aria-busy", String(qbusy));
-      el.classList.toggle("zu-qstale", items.some(function (it) { return it.mode.stale; }));
-      syncCtxLite(el, bar.classList.contains("zu-light"));
-      el.setAttribute("data-zusage-qstyle", state.quotaFloatStyle);
-      var markup = !items.length ? '<div class="zu-qfloat-empty">' + escAttr(L("仅固定模式下还没有选择来源；在 ⚙「套餐额度」里勾选要显示的来源", "No sources pinned yet; pick sources under ⚙ Plan quota")) + "</div>"
-        : (items.some(function (it) { return it.mode && it.mode.kind === "value"; }) ? quotaFloatLegend() : "") +   
-          items.map(function (item) { return quotaFloatItemHtml(item); }).join("");
-      if (ui.contents.__zuSig !== markup) {
-        ui.contents.__zuSig = markup;
-        ui.contents.innerHTML = markup;
-        trackDirty = true;
-      }
-      quotaFloatBind(el, items);
-      if (quotaTipFor === el || (el.contains && el.contains(quotaTipFor))) showQuotaTip(quotaTipFor);   
     }
 
     
@@ -89309,7 +89280,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       function ov() { return csRow.scrollWidth - csRow.clientWidth + squeezed(); }
       
 
-      if (typeof quotaRowFit === "function" && state.quotaDisplay === "statusbar") quotaRowFit(ov() > 1);
+      if (typeof quotaRowFit === "function" && state.quotaBarOn) quotaRowFit(ov() > 1);
       var cells = Array.prototype.slice.call(main.querySelectorAll(":scope > .it"));
       var guard = 0, focusFolded = false;
       var cntEl = moreButton.querySelector(".zu-more-count");
@@ -89405,7 +89376,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       function vis(el) { return el.getAttribute("data-zu-folded") !== "1"; }
       function ov() { return main.scrollWidth - main.clientWidth; }
       var cells = Array.prototype.slice.call(main.querySelectorAll(":scope > .it"));
-      if (typeof quotaRowFit === "function" && state.quotaDisplay === "statusbar") quotaRowFit(ov() > 1);
+      if (typeof quotaRowFit === "function" && state.quotaBarOn) quotaRowFit(ov() > 1);
       var guard = 0, focusFolded = false;
       var cntT = moreButton.querySelector(".zu-more-count");
       function syncMoreT() {   
@@ -89614,7 +89585,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         if (!csRow || csBox.getAttribute("data-zu-off") === "1") return;
         var ovf = false;
         try { ovf = csRow.scrollWidth - csRow.clientWidth > 1; } catch (e) { }
-        if (typeof quotaRowFit === "function" && state.quotaDisplay === "statusbar") quotaRowFit(ovf);
+        if (typeof quotaRowFit === "function" && state.quotaBarOn) quotaRowFit(ovf);
         csFoldRow(true);
         return;
       }
@@ -91271,7 +91242,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
 
 
 
-          if (capChanged && state.quotaDisplay === "statusbar" && state.quotaEnabled && typeof quotaBarSync === "function") quotaBarSync();
+          if (capChanged && state.quotaBarOn && state.quotaEnabled && typeof quotaBarSync === "function") quotaBarSync();
           
 
 

@@ -813,7 +813,7 @@ test('v788：订阅周期命中官方块 → 总/入/出/缓存/命中率换官�
   assert.equal(v2.fields.scope, '供应商本机记录', '范围行无官方标注');
 });
 
-test('chip __zuQ 双链接线：floating 固定源一致时 provider 用 pane 的，不一致为空', () => {
+test('chip __zuQ 双链接线：浮动卡恒跟随当前来源，provider 一律用 pane 的（旧「浮窗额度来源」键不再把浮窗钉住）', () => {
   const h = harness({ prefs: { 'zusage3.quotaDisplay': 'floating' } }), ui = h.buildComposer('workspace-main', 'sid_main');
   h.inject(); h.boot(); h.tick();
   h.window.__zusageUpdate(h.payload({ quota: quotaPayload(muOf(threePeriods())) }));
@@ -824,24 +824,26 @@ test('chip __zuQ 双链接线：floating 固定源一致时 provider 用 pane �
   assert.equal(fq.sid, 'sid_main', '浮动链接线 sid');
   assert.equal(fq.remote, false);
   assert.equal(fq.provider, 'account:bigmodel-individual-coding-plan', '未固定源：provider=pane 的');
-  // 固定到本 pane 源：请求照发且 providerId 用 pane 的 provider
+  // 旧版单选「浮窗额度来源」仍迁进供应商列表，但浮窗不固定到它：仍跟随当前来源，请求照发且 providerId 用 pane 的 provider
   const h2 = harness({ prefs: { 'zusage3.quotaDisplay': 'floating', 'zusage3.quotaFloatSource': 'bigmodel' } }), ui2 = h2.buildComposer('workspace-main', 'sid_main');
   h2.inject(); h2.boot(); h2.tick();
   h2.window.__zusageUpdate(h2.payload({ quota: quotaPayload(muOf(threePeriods())) }));
   floats = h2.body.children.filter(e => e.classList.contains('zu-quota-float'));
-  assert.equal(floats[0].__zuQ.provider, 'account:bigmodel-individual-coding-plan', '固定源=本 pane 源：provider 用 pane 的');
+  assert.equal(floats[0].__zuQ.provider, 'account:bigmodel-individual-coding-plan', 'provider 用 pane 的');
   floats[0].listeners.get('mouseenter')[0].call(floats[0]);
-  assert.equal(muReqs(h2).length, 1, '固定源一致 → 请求照发');
+  assert.equal(muReqs(h2).length, 1, '请求照发');
   assert.equal(muReqs(h2)[0].providerId, 'account:bigmodel-individual-coding-plan');
-  // 固定源与 pane 供应商不一致：provider 为空 → 不发请求、显示原因
+  // pane 换到别的供应商：浮窗跟着换（旧键里的 bigmodel 不再把浮窗钉住），provider 仍是 pane 的 → 请求照发
   const h3 = harness({ prefs: { 'zusage3.quotaDisplay': 'floating', 'zusage3.quotaFloatSource': 'bigmodel' } }), ui3 = h3.buildComposer('workspace-main', 'sid_main');
   h3.inject(); h3.boot(); h3.tick();
-  h3.window.__zusageUpdate(h3.payload({ provider: 'volcengine-agent-plan', quota: quotaPayload(muOf(threePeriods())) }));
+  const volc = Object.assign({}, QUOTA_OK, { providerId: 'volcengine-agent-plan', modelUsage: muOf(threePeriods()) });
+  h3.window.__zusageUpdate(h3.payload({ provider: 'volcengine-agent-plan', quota: { active: 'bigmodel', byProvider: { 'volcengine-agent-plan': 'volcengine' }, sources: { bigmodel: QUOTA_OK, volcengine: volc } } }));
   floats = h3.body.children.filter(e => e.classList.contains('zu-quota-float'));
-  assert.equal(floats[0].__zuQ.provider, '', '固定源与 pane 供应商不一致 → provider 空');
+  assert.equal(floats[0].__zuQ.sourceId, 'volcengine', '浮窗跟随 pane 当前的供应商');
+  assert.equal(floats[0].__zuQ.provider, 'volcengine-agent-plan', 'provider=pane 的');
   floats[0].listeners.get('mouseenter')[0].call(floats[0]);
-  assert.equal(muReqs(h3).length, 0, '不一致不发请求');
-  assert.match(h3.window.__zuMuTest.cur().noData, /额度源与本会话供应商不一致/);
+  assert.equal(muReqs(h3).length, 1, '请求照发');
+  assert.equal(muReqs(h3)[0].providerId, 'volcengine-agent-plan');
 });
 
 /* ---------- v792：指针离开后浮层不留悬挂（数据刷新重画不得复活 / 不可交互壳离开也要关） ---------- */

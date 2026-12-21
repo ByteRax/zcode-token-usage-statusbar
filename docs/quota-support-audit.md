@@ -85,7 +85,7 @@
 | 源开关失效 | 默认源使用 `defaultOn || enabled`，显式 false 不能覆盖默认 true；primary 分支也未统一受源开关约束 | 本轮已修：primary 与后台源均尊重显式 false，关闭态不带旧额度；夹具验证无网络请求及勾选态回显 |
 | 权限提示 | 自动发现 OpenRouter 推理 key 可能随后认证失败；管理权限要求与“发现凭据”是两件事 | 文案明确 management key，不承诺零配置成功 |
 | 字段完整性 | 缺额度、usage、余额或窗口字段不是数值 0；合法零值也不能按缺失丢弃 | **响应字段不完整不补零**；解析失败 fail-closed；旧成功值如保留须标 stale |
-| 展示归属 | chip 主显跟随当前 pane 的 provider；tooltip 可列多源，均为账号池/余额，不是单模型独享 | 源激活成功不等于 chip 必然主显；未完成请求的 fallback、切源、关闭后残留需桌面验收 |
+| 展示归属 | 工具栏 chip 与浮窗主显跟随当前 pane 的 provider；状态栏格在排序卡「套餐额度」开关开且选了供应商时列当前＋所选，均为账号池/余额，不是单模型独享 | 源激活成功不等于 chip 必然主显；未完成请求的 fallback、切源、关闭后残留需桌面验收 |
 | 验证边界 | VM / HTTP 夹具能检验解析与状态机，不能证明真实凭据、厂商权限或客户端挂载 | 除 BigModel、已验证的 BX-GPT/sub2api、ZCode Start Plan（bigmodel 家族）、OpenCode Go 个人 Go 档、R4 Coder（r4.codes 个人套餐/钱包）与 StepFun（api.stepfun.com 官方 usage 端点）外，不得把夹具通过表述成真账号实测；本项目其余适配仍按夹具/源码证据理解；Go Plus/Teams、R4 团队/组织账号未测 |
 
 ## 核对入口

@@ -126,6 +126,7 @@
         try { syncQuotaSources(); } catch (eSecSrc) { try { window.__zusageDiag.quotaSrcErr = String((eSecSrc && eSecSrc.stack) || eSecSrc); } catch (_) { } }
         if (typeof syncQuotaFloatSettings === "function") syncQuotaFloatSettings();
       }
+      if (state.settingsSec === "display" && typeof syncQuotaBarToggle === "function") syncQuotaBarToggle();   // 排序卡「套餐额度」行下的供应商列表：进入分区按当下数据填行
       if (cur === "enhance-provider" && typeof syncEnhanceCtx === "function") syncEnhanceCtx();   // v521：进入分区刷新会话上下文卡      /* 账号管家分区：进入即拉状态+订阅帧，离开退订（09-account-hub-settings 分片，typeof 守卫兼容切片沙箱） */
       if (state.settingsSec === "accountHub") {
         if (typeof zuAccountHubSecActive === "function") { try { zuAccountHubSecActive(); } catch (eAhAct) { } }
@@ -2334,9 +2335,9 @@
      * typeof 守卫调用（本函数区会被测试单独切片进隔离 VM）。 */
     var srcOrder = null;
     function srcOrderReset() { srcOrder = null; }
-    /* issue 982：套餐额度分区回填——显示位置 / 额度来源 / 来源名称 / 最多直接显示 / 浮窗样式五个下拉的选中值与
-     * 可用态，再同步固定来源多选列表。沿用旧函数名（多处调用点与切片测试按它定位）。「跟随当前」时隐藏固定列表。
-     * 本函数区会被测试单独切片进隔离 VM：跨分片符号一律 typeof 守卫。 */
+    /* issue 982：套餐额度分区回填——显示位置 / 来源名称 / 最多直接显示 / 浮窗样式四个下拉的选中值与可用态，再同步
+     * 排序卡「套餐额度」行的开关与供应商列表（与「显示位置」是同一状态的两处视图）。沿用旧函数名（多处调用点与
+     * 切片测试按它定位）。本函数区会被测试单独切片进隔离 VM：跨分片符号一律 typeof 守卫。 */
     function syncQuotaFloatSettings() {
       var display = panel.querySelector(".zu-quota-display");
       if (!display) return;
@@ -2344,27 +2345,35 @@
       if (display.value !== state.quotaDisplay) display.value = state.quotaDisplay;
       var style = panel.querySelector(".zu-quota-float-style");
       if (style) { style.disabled = !floating; if (style.value !== state.quotaFloatStyle) style.value = state.quotaFloatStyle; }
-      var mode = panel.querySelector(".zu-quota-src-mode"), labelStyle = panel.querySelector(".zu-quota-label-style"), maxVisible = panel.querySelector(".zu-quota-max-visible");
+      var labelStyle = panel.querySelector(".zu-quota-label-style"), maxVisible = panel.querySelector(".zu-quota-max-visible");
       var on = state.quotaEnabled !== false;
-      if (mode) { mode.disabled = !on; if (mode.value !== state.quotaSourceMode) mode.value = state.quotaSourceMode; }
       if (labelStyle) { labelStyle.disabled = !on; if (labelStyle.value !== state.quotaLabelStyle) labelStyle.value = state.quotaLabelStyle; }
       if (maxVisible) { maxVisible.disabled = !on; if (maxVisible.value !== state.quotaMaxVisible) maxVisible.value = state.quotaMaxVisible; }
-      var pinnedOn = state.quotaSourceMode === "pinned" || state.quotaSourceMode === "current-and-pinned";
-      var wrap = panel.querySelector(".zu-quota-pinned-wrap");
-      if (wrap && wrap.hidden !== !pinnedOn) wrap.hidden = !pinnedOn;   // 值不变不写（hidden 属性反射恒为布尔）
       var remain = panel.querySelector(".zu-quota-remain");
       if (remain) remain.disabled = floating;
-      /* Quota Monitor 1.1 R2（作用域）：「来源名称」「最多直接显示」只作用于工具栏 / 状态栏的组内折叠；浮窗全量限高
-       * 滚动、始终带完整名称——两个控件在浮窗位置不显示（偏好原值保留，切回即恢复）。精简样式下状态条隐藏、额度回
+      /* Quota Monitor 1.1 R2（作用域）：「来源名称」「最多直接显示」只作用于工具栏 / 状态栏的组内折叠；浮窗恒为单来源、
+       * 始终带完整名称——两个控件在浮窗位置不显示（偏好原值保留，切回即恢复）。精简样式下状态条隐藏、额度回
        * 工具栏：给出提示，退出精简即回到原位置（渲染门在 07 分片，不在此改状态）。 */
       var scope = panel.querySelector(".zu-quota-inline-only");
       if (scope && scope.hidden !== floating) scope.hidden = floating;
       var compact = panel.querySelector(".zu-quota-compact-note");
       if (compact) {
-        var compactOn = state.quotaDisplay === "statusbar" && state.theme === "compact";
+        var compactOn = !!state.quotaBarOn && state.quotaDisplay !== "floating" && state.theme === "compact";
         if (compact.hidden !== !compactOn) compact.hidden = !compactOn;
       }
-      if (pinnedOn && typeof syncQuotaPinnedList === "function") syncQuotaPinnedList();
+      if (typeof syncQuotaBarToggle === "function") syncQuotaBarToggle();
+    }
+    /* 排序卡「套餐额度」行的开关与供应商列表跟 state 对齐（开关＝状态条上的额度格，独立于「显示位置」）：勾选态直接
+     * 写回；行下的供应商列表整块显隐随开关（节点保留，排序卡整卡重建后由 refreshLayoutEditor 末尾再回到这里对齐）；
+     * 开关开着才按 id 对账列表行。开关关着时已选的供应商原样保留在偏好里，只是不显示、不订阅。 */
+    function syncQuotaBarToggle() {
+      var cb = panel.querySelector(".zu-layout-quota");
+      if (!cb) return;
+      var on = !!state.quotaBarOn;
+      if (cb.checked !== on) cb.checked = on;
+      var wrap = panel.querySelector(".zu-quota-pinned-wrap");
+      if (wrap && wrap.hidden !== !on) wrap.hidden = !on;   // 值不变不写（hidden 属性反射恒为布尔）
+      if (on && typeof syncQuotaPinnedList === "function") syncQuotaPinnedList();
     }
     /* issue 982 固定来源多选列表。候选＝已固定的来源（含当下不可用的：保留合法不可用选择，标「暂不可用」且可取消）
      * ∪ 已发现的来源（查询结果里的键）∪ 已配置的裸源（沿旧下拉的枚举口径：显式启用且配了密钥，或已知套餐族）。
@@ -2375,11 +2384,10 @@
      * 停用态）只改对应行的文本、状态与 aria——焦点、滚动与勾选不丢。行视图与签名同源（quotaPinRowView），金额用
      * 有限数判断：零是有效余额，缺失才是空。拖动期间到达的结构变化延后到 drop / dragend 再按最新 id 重算。 */
     var quotaPinListSig = "", quotaPinStructSig = "", quotaPinStructDirty = false;
-    var quotaPinRows = new Map(), quotaPinEmpty = null;   // id → 行部件；空态提示节点
+    var quotaPinRows = new Map(), quotaPinEmpty = null, quotaPinBox = null;   // id → 行部件；空态提示节点；当前承载行的列表节点
     function quotaPinCandidates() {
       var entries = (typeof lastQuotaAll !== "undefined" && lastQuotaAll && lastQuotaAll.sources && typeof lastQuotaAll.sources === "object") ? lastQuotaAll.sources : {};
       var configured = new Map((state.quotaSources || []).map(function (meta) { return [meta.id, meta]; }));
-      var knownPlans = ["bigmodel", "zai", "bigmodel-team", "zai-team", "zcode-start"];
       var pinned = Array.isArray(state.quotaPinnedSources) ? state.quotaPinnedSources : [];
       var out = [], seen = {};
       function push(id, entry) {
@@ -2387,20 +2395,18 @@
         seen[id] = true; out.push({ id: id, entry: entry && typeof entry === "object" ? entry : null });
       }
       pinned.forEach(function (id) { push(id, Object.prototype.hasOwnProperty.call(entries, id) ? entries[id] : null); });
-      var configuredBare = [];
+      /* v831（用户）：候选＝全部已注册数据源（无论启用与否——未启用的行标「未启用」，勾选后要回 ⚙ 启用它才开始查询）
+       * ∪ 查询结果里发现过的来源（含 custom:*）。被「功能隐藏」停用（status=disabled）的仍不进。 */
       configured.forEach(function (meta, id) {
-        if (meta && meta.status !== "disabled" && meta.enabled === true &&
-            ((meta.keyConfigured === true && meta.keySource !== "provider_config") || knownPlans.indexOf(id) >= 0)) configuredBare.push(id);
+        if (seen[id] || !meta || meta.status === "disabled") return;
+        push(id, Object.prototype.hasOwnProperty.call(entries, id) ? entries[id] : null);
       });
-      var rest = Array.from(new Set(Object.keys(entries).concat(configuredBare))).sort();
+      var rest = Object.keys(entries).sort();
       rest.forEach(function (id) {
         if (seen[id]) return;
         var entry = Object.prototype.hasOwnProperty.call(entries, id) ? entries[id] : null, meta = configured.get(id.split(":")[0]);
         if ((meta && meta.status === "disabled") || (entry && entry.status === "disabled")) return;
-        var usable = !!entry && entry.status !== "not_configured" && entry.status !== "unsupported" &&
-          (entry.busy || (entry.balance && Number.isFinite(entry.balance.amount)) ||
-            (entry.quotaSummary && Number.isFinite(entry.quotaSummary.remaining)) || (typeof quotaSegs === "function" ? quotaSegs(entry).length > 0 : false));
-        if (usable || configuredBare.indexOf(id) >= 0) push(id, entry);
+        push(id, entry);
       });
       return out;
     }
@@ -2414,6 +2420,7 @@
       var famLabel = (entry && entry.status !== "disabled" && entry.label) || (meta && meta.label) || fam;
       var stateHtml;
       if (disabled) stateHtml = L("已停用", "Disabled");
+      else if (!entry && meta && meta.enabled === false) stateHtml = L("未启用", "Not enabled");
       else if (!entry) stateHtml = on ? L("暂不可用", "Unavailable") : "";
       else if (entry.busy || entry.status === "idle") stateHtml = L("查询中", "Checking");
       else {
@@ -2455,7 +2462,7 @@
         if (!quotaPinEmpty) {
           quotaPinEmpty = document.createElement("div");
           quotaPinEmpty.className = "zu-pin-empty";
-          quotaPinEmpty.textContent = L("还没有可选的额度来源：在下方「数据源」里启用并配置后，可固定的来源会出现在这里。", "No quota sources to pin yet: enable and configure a source below and it shows up here.");
+          quotaPinEmpty.textContent = L("还没有可选的供应商：在 ⚙「套餐额度」的数据源里启用并配置后，会出现在这里。", "No providers to pick yet: enable and configure one under Plan quota and it shows up here.");
         }
         if (quotaPinEmpty.parentElement !== box) box.appendChild(quotaPinEmpty);
         return;
@@ -2476,7 +2483,7 @@
       var dis = !!v.disabled || (atLimit && !on);   // 到限只禁用未选项：已选仍可移动和取消，解除后立即恢复
       if (!!r.check.disabled !== dis) r.check.disabled = dis;
       if (r.check.checked !== on) r.check.checked = on;   // 被拒绝的勾选（到限）在这里弹回
-      var aria = L("固定 ", "Pin ") + v.name + (v.inst ? " · " + v.inst : "");
+      var aria = L("显示 ", "Show ") + v.name + (v.inst ? " · " + v.inst : "");
       if (r.check.getAttribute("aria-label") !== aria) r.check.setAttribute("aria-label", aria);
       if (r.row.getAttribute("draggable") !== (on ? "true" : "false")) r.row.setAttribute("draggable", on ? "true" : "false");
       if (r.row.classList.contains("zu-pin-off") === on) r.row.classList.toggle("zu-pin-off", !on);
@@ -2488,7 +2495,7 @@
       var note = panel.querySelector(".zu-pin-limit");
       if (!note) return;
       var cap = typeof ZU_QUOTA_SOURCE_MAX === "number" ? ZU_QUOTA_SOURCE_MAX : 16;
-      var text = atLimit ? L("已固定 " + cap + "/" + cap + "，取消一个后可继续添加", cap + "/" + cap + " pinned; unpin one to add more") : "";
+      var text = atLimit ? L("已选满 " + cap + "/" + cap + "，取消一个后可再添加", cap + "/" + cap + " selected; uncheck one to add more") : "";
       if (!!note.hidden !== !atLimit) note.hidden = !atLimit;
       if (note.textContent !== text) note.textContent = text;
       if (atLimit && focusIt) {
@@ -2500,6 +2507,9 @@
       var box = panel.querySelector(".zu-quota-pinned-list");
       if (!box) return;
       if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("planQuota")) { box.innerHTML = ""; return; }
+      if (quotaPinBox !== box) {   // 列表换了宿主（排序卡整卡重建 / 面板重建 / 语言重建）：旧行节点已脱离文档，按新盒全部重建
+        quotaPinBox = box; quotaPinRows.clear(); quotaPinEmpty = null; quotaPinStructSig = ""; quotaPinListSig = "";
+      }
       var pinned = Array.isArray(state.quotaPinnedSources) ? state.quotaPinnedSources : [];
       var list = quotaPinCandidates(), atLimit = pinned.length >= (typeof ZU_QUOTA_SOURCE_MAX === "number" ? ZU_QUOTA_SOURCE_MAX : 16);
       var views = list.map(function (c) { return quotaPinRowView(c, pinned.indexOf(c.id) >= 0, atLimit); });
@@ -2567,9 +2577,13 @@
        * 翻转时沿用上次的行序，行不挪位。面板关着或停在别的分区时，每次推送都按当下状态重排且不记序——否则
        * 关闭期间的档位翻转会被旧序吞掉，重开时显示过期顺序（每次插件推送都会走到这里，面板关着也走）。
        * typeof 守卫：本函数与 activeSettingsSec 会被单独切片进隔离 VM。 */
-      var shown = false;
-      try { shown = !!(panel.classList && panel.classList.contains("open")) && (typeof activeSettingsSec !== "function" || activeSettingsSec() === "quota"); } catch (eShown) { shown = false; }
-      if (shown && typeof syncQuotaFloatSettings === "function") syncQuotaFloatSettings();   // issue 982：不限浮窗位置（固定列表的状态或额度随推送保鲜，内部签名去重）
+      var shown = false, onDisplay = false;
+      try {
+        var secLive = panel.classList && panel.classList.contains("open") ? (typeof activeSettingsSec === "function" ? activeSettingsSec() : "quota") : "";
+        shown = secLive === "quota"; onDisplay = secLive === "display";
+      } catch (eShown) { shown = false; }
+      if (shown && typeof syncQuotaFloatSettings === "function") syncQuotaFloatSettings();   // issue 982：不限浮窗位置（状态或额度随推送保鲜，内部签名去重）
+      if (onDisplay && typeof syncQuotaBarToggle === "function") syncQuotaBarToggle();   // 供应商列表挂在排序卡（显示分区）的「套餐额度」行下，同样随推送保鲜
       var frozen = shown && typeof srcOrder !== "undefined" ? srcOrder : null;
       var ids = list.map(function (sv) { return String(sv.id); });
       if (frozen && frozen.length === ids.length && ids.every(function (id) { return frozen.indexOf(id) !== -1; })) {
@@ -3807,6 +3821,7 @@
       var updated = container.firstElementChild;
       if (!updated || !updated.classList || !updated.classList.contains("zu-layout-card")) return;
       oldCard.replaceWith(updated);
+      if (typeof syncQuotaBarToggle === "function") syncQuotaBarToggle();   // 开关开时「套餐额度」行下带出供应商列表节点：整卡重建后按 id 重新对账行
       if (focusKey && focusSelector) {
         var row = panel.querySelector('.zu-layout-row[data-zu-layout-key="' + focusKey + '"]');
         var focus = row && row.querySelector(focusSelector);
@@ -3890,14 +3905,13 @@
           (e.target.closest("[data-update]") || e.target.closest('.zu-settings-section[data-sec="update"]'))) return;
       if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("planQuota") && e.target.closest &&
           e.target.closest(".zu-src-preset,.zu-src-refresh,.zu-src-signin,.zu-src-keyurl,.zu-qd-grant")) return;
-      /* issue 982：固定来源行的上下移动（键盘可达；重绘后焦点回到同一行）与排序卡额度徽标跳回套餐额度分区 */
+      /* issue 982：供应商列表行的上下移动（键盘可达；重绘后焦点回到同一行） */
       var pinBtn = e.target.closest && e.target.closest("[data-zu-pin-move]");
       if (pinBtn && !pinBtn.disabled) {
         e.preventDefault();
         quotaPinMove(pinBtn.getAttribute("data-zu-pin-move"), Number(pinBtn.getAttribute("data-dir")) || 0, true);
         return;
       }
-      if (e.target.closest && e.target.closest("[data-zu-layout-goto]")) { e.preventDefault(); activateSettingsSec("quota"); return; }
       if (((typeof supportsFeature === "function" && !supportsFeature("promptEnhance")) ||
            (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance"))) && e.target.closest &&
           e.target.closest('[data-sec="enhance-provider"]')) return;
@@ -4576,12 +4590,13 @@
           (t2.classList.contains("zu-src-enable") || t2.classList.contains("zu-src-field") ||
            t2.classList.contains("zu-quota-enable") || t2.classList.contains("zu-quota-remain") ||
            t2.classList.contains("zu-quota-select") || t2.classList.contains("zu-qd-pref") || t2.classList.contains("zu-pin-check") ||
+           t2.classList.contains("zu-layout-quota") ||
            t2.classList.contains("zu-qd-selcfg") || t2.classList.contains("zu-qd-grant") ||
            t2.classList.contains("zu-rst-enable") || t2.classList.contains("zu-rst-cdh"))) return;
       if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("planQuota") && t2.classList &&
           (t2.classList.contains("zu-src-enable") || t2.classList.contains("zu-src-field") ||
            t2.classList.contains("zu-quota-remain") || t2.classList.contains("zu-quota-select") || t2.classList.contains("zu-pin-check") ||
-           t2.classList.contains("zu-rst-cdh"))) return;
+           t2.classList.contains("zu-rst-cdh") || t2.classList.contains("zu-layout-quota"))) return;
       if (t2.classList && t2.classList.contains("zu-ep-test-draft")) return;
       /* v521 会话上下文卡：控件变更即时保存（pending → 确认/回滚，主开关同款） */
       if (t2.classList && t2.classList.contains("zu-ec-toggle")) { ecToggleChanged(t2); return; }
@@ -5253,18 +5268,26 @@
         renderAll(false);
         return;
       }
+      if (t2.classList.contains("zu-layout-quota")) {
+        /* 排序卡「套餐额度」开关＝状态条上的额度格，独立于「显示位置」（可并存）：开→状态条出格、行下展开供应商
+         * 列表；关→收起。工具栏 / 浮窗照常按「显示位置」显示，互不影响。开关启停会改变固定来源的订阅集合——重报
+         * 一次（签名不变则不发）。不走 data-k：那是 state.show 的显隐键。 */
+        state.quotaBarOn = !!t2.checked;
+        lsSet(LS.quotaBarOn, state.quotaBarOn ? "1" : "0");
+        if (typeof syncQuotaFloatSettings === "function") syncQuotaFloatSettings();
+        if (typeof reportQuotaSelections === "function") reportQuotaSelections();
+        renderAll(false);
+        return;
+      }
       if (t2.classList.contains("zu-quota-select")) {
-        /* issue 982：显示位置三选（读写两侧同一归一函数）、额度来源 / 来源名称 / 最多直接显示各按白名单归一；
-         * 全部即时生效并落盘；来源模式变更会改变订阅集合，重报一次（签名不变则不发）。 */
+        /* issue 982：显示位置两选（读写两侧同一归一函数）、来源名称 / 最多直接显示各按白名单归一；全部即时生效并
+         * 落盘。显示位置与排序卡「套餐额度」开关相互独立，这里不动开关；签名不变则不重报订阅。 */
         if (t2.classList.contains("zu-quota-display")) {
           state.quotaDisplay = zuQuotaDisplayNormalize(t2.value);
           lsSet(LS.quotaDisplay, state.quotaDisplay);
         } else if (t2.classList.contains("zu-quota-float-style")) {
           state.quotaFloatStyle = t2.value === "bar" || t2.value === "segments" ? t2.value : "battery";
           lsSet(LS.quotaFloatStyle, state.quotaFloatStyle);
-        } else if (t2.classList.contains("zu-quota-src-mode")) {
-          state.quotaSourceMode = zuQuotaSourceModeNormalize(t2.value);
-          persistQuotaSourcePrefs();
         } else if (t2.classList.contains("zu-quota-label-style")) {
           state.quotaLabelStyle = zuQuotaLabelStyleNormalize(t2.value);
           lsSet(LS.quotaLabelStyle, state.quotaLabelStyle);

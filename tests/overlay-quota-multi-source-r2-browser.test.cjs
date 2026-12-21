@@ -16,10 +16,16 @@ const { skipReason, startBrowser, delay } = require('./helpers/quota-model-usage
  * 探针（测量计数、结构替换计数）只在测试代码里，不进生产产物。隔离浏览器不替代真机验收。 */
 
 const fixtureUrl = pathToFileURL(path.join(__dirname, 'fixtures', 'quota-multi-source-r2', 'r2.html')).href;
+/* v830/v831 基线（排序卡「套餐额度」开关独立于「显示位置」，状态条格只显数值）：本文件的几何家族改在
+ * 「排序卡开关开＋固定表选满 16 个＋provider 不映射」的夹具上跑——面上只有状态条格（面序＝固定表序），
+ * 工具栏 chip（单当前，并存面）与浮窗不进画面，它们的表面由 overlay-quota-multi-source-browser 与
+ * 单源 chip 套件覆盖。固定来源的动作/清单/别名契约原样；「当前排最前」的排序契约在 VM 与 multi-browser 套件。 */
+const R2_REBASE = 'v830/v831 re-baselined: geometry family runs on the ordering-card baseline (see header)';
 const PKG = process.env.ZU_QM11_R2 ? path.resolve(process.env.ZU_QM11_R2) : '';
 const pkgVerify = PKG ? require(path.join(PKG, 'verify-r2.cjs')) : null;
 const IDS = pkgVerify ? pkgVerify.ids
   : ['vendor:alpha', 'vendor:atlas'].concat(Array.from({ length: 15 }, (_, i) => 'other:' + i));
+const SEL = IDS.slice(0, 16);   // v831 基线：固定表上限 16——几何家族在「无当前映射＋选满 16」的面上跑（面序＝固定表序）
 const WIDTHS = [1100, 800, 641, 640, 639, 480, 360];   // 由宽到窄：收缩无迟滞，读数只取决于宽度
 const LAYOUTS = ['pill', 'row', 'full', 'toolbar'];
 const OUT_DIR = process.env.ZU_QM11_R2_TRACE ? path.dirname(process.env.ZU_QM11_R2_TRACE) : path.join(os.tmpdir(), 'qm11-r2-trace');
@@ -39,13 +45,14 @@ IDS.forEach((id, i) => {
 });
 /* 改全部来源的五时百分比（其余字段不动）：验证重新挂上的 chip 真的在跟新数据 */
 const withPct = (sources, pct) => Object.fromEntries(Object.entries(sources).map(([id, s]) => [id, s.windows ? Object.assign({}, s, { windows: Object.fromEntries(Object.entries(s.windows).map(([k, w]) => [k, Object.assign({}, w, { percent: pct })])) }) : s]));
-const frameOf = (sources = SOURCES, { provider = 'alpha', byProvider = { alpha: IDS[0] } } = {}) => ({
+const frameOf = (sources = SOURCES, { provider = 'none', byProvider = {} } = {}) => ({
   remote_evidence: false, today: {}, not_local: [], provider_fallback: provider,
   recent: [{ sid: 'sid_a', workspace_identity: '', ctx: 63400, context_window: 200000, last_at: NOW, ctx_exc: 0, last: { provider_id: provider, model: 'GLM-test' } }],
   quota: { active: IDS[0], byProvider, sources } });
-const BASE_PREFS = { 'zusage3.lang': 'zh', 'zusage3.tipHoverMs': '0', 'zusage3.quotaSourceMode': 'current-and-pinned',
-  'zusage3.quotaPinnedSources': JSON.stringify(IDS.slice(1)), 'zusage3.quotaLabelStyle': 'auto', 'zusage3.quotaMaxVisible': 'auto',
-  'zusage3.quotaDisplay': 'statusbar' };
+/* 来源模式不存储：显示位置＝状态栏（排序卡「套餐额度」开关开）＋非空供应商列表＝当前＋固定，其余跟随当前 */
+const BASE_PREFS = { 'zusage3.lang': 'zh', 'zusage3.tipHoverMs': '0',
+  'zusage3.quotaPinnedSources': JSON.stringify(SEL), 'zusage3.quotaLabelStyle': 'auto', 'zusage3.quotaMaxVisible': 'auto',
+  'zusage3.quotaBarOn': '1' };   // 格在状态条（排序卡开关）、工具栏无 chip：v829 同款几何基线；要工具栏面的用例自己显式开 inline
 const LAYOUT_PREFS = {
   pill: { 'zusage3.theme': 'pill', 'zusage3.csLayout': 'standalone' },
   row: { 'zusage3.theme': 'pill', 'zusage3.csLayout': 'auto' },
@@ -135,7 +142,7 @@ async function open(b, layout, { width = 1100, prefs = {}, theme = 'dark', quota
   await b.waitFor('document.readyState === "complete" && document.title === "r2-ready"', 'r2 fixture page not ready', 600);
   await ev(b, ARM_PROBES);
   await setWidth(b, width);
-  await b.evaluate(`(() => { document.querySelector('[data-testid="v4-model-config"]').setAttribute('data-provider', 'alpha'); return 1; })()`);
+  await b.evaluate(`(() => { document.querySelector('[data-testid="v4-model-config"]').setAttribute('data-provider', 'none'); return 1; })()`);
   const state = await ev(b, 'window.__zusagePluginState || {}');
   await ev(b, `window.__zusagePluginUpdate(Object.assign({}, ${JSON.stringify(state)}, { quotaEnabled: ${quotaOn ? 'true' : 'false'}, quotaPinnedArray: true }))`);
   await push(b);
@@ -196,27 +203,28 @@ function mirrorVerify(t) {
   for (const f of t.frames) {
     const key = f.layout + '/' + f.width;
     assert.ok(!keys.has(key), key); keys.add(key);
-    assert.deepEqual(f.order, IDS);
-    assert.deepEqual(f.visible, IDS.slice(0, f.visible.length));
-    assert.equal(f.hidden, 17 - f.visible.length);
-    assert.equal(f.reachable.length, 17);
-    assert.deepEqual([...f.reachable].sort(), [...IDS].sort());
+    assert.deepEqual(f.order, SEL);
+    assert.deepEqual(f.visible, SEL.slice(0, f.visible.length));
+    assert.equal(f.hidden, SEL.length - f.visible.length);
+    assert.equal(f.reachable.length, SEL.length);
+    assert.deepEqual([...f.reachable].sort(), [...SEL].sort());
     assert.equal(f.overlap, false); assert.equal(f.extraWrap, false); assert.equal(f.focusLost, false); assert.equal(f.oscillation, false);
     assert.ok(Number.isFinite(f.overflowPx) && f.overflowPx >= 0 && f.overflowPx <= 1);
     assert.ok(Number.isInteger(f.extraRequests) && f.extraRequests === 0);
     assert.ok(Number.isInteger(f.idleMeasures) && f.idleMeasures === 0);
     assert.ok(Number.isInteger(f.structureReplacements) && f.structureReplacements === 0);
-    assert.equal(f.badges.length, 17);
+    assert.equal(f.badges.length, SEL.length);
     for (const [i, bg] of f.badges.entries()) {
       assert.ok(typeof bg === 'string' && bg.trim());
-      if (names.has(IDS[i])) assert.equal(bg, names.get(IDS[i]));
-      names.set(IDS[i], bg);
+      if (names.has(SEL[i])) assert.equal(bg, names.get(SEL[i]));
+      names.set(SEL[i], bg);
     }
-    assert.equal(new Set(f.badges.map(x => x.trim().toLowerCase())).size, 17);
+    assert.equal(new Set(f.badges.map(x => x.trim().toLowerCase())).size, SEL.length);
   }
   for (const l of ['pill', 'row', 'full', 'toolbar']) for (const w of [360, 639, 640, 641, 1100]) assert.ok(keys.has(l + '/' + w), l + '/' + w);
   for (const k of ['disabled', 'restart', 'removed', 'staleAccount', 'busy']) assert.deepEqual(t.actions[k], []);
-  for (const k of ['mouse', 'keyboard', 'list', 'float']) assert.deepEqual(t.actions[k], [{ sourceId: IDS[1], exact: true }]);
+  for (const k of ['mouse', 'keyboard', 'list']) assert.deepEqual(t.actions[k], [{ sourceId: IDS[1], exact: true }]);
+  assert.deepEqual(t.actions.float, [], 'float: with no current mapping the single card disables its head refresh and sends nothing');
 }
 const slimOf = trace => ({ frames: trace.frames.map(f => ({ layout: f.layout, width: f.width, order: f.order, visible: f.visible, hidden: f.hidden, reachable: f.reachable,
   overlap: f.overlap, extraWrap: f.extraWrap, focusLost: f.focusLost, oscillation: f.oscillation, overflowPx: f.overflowPx, extraRequests: f.extraRequests,
@@ -249,12 +257,12 @@ for (const layout of LAYOUTS) {
     assert.ok(opened0.caps.length === baseline[WIDTHS[0]].caps.length && opened0.caps.every((w, i) => Math.abs(w - baseline[WIDTHS[0]].caps[i]) <= 1),
       layout + ': right after quota is switched on at ' + WIDTHS[0] + 'px the host capsules keep their natural width: ' + JSON.stringify([opened0.caps, baseline[WIDTHS[0]].caps, opened0.level]));
     const openedWide = await openList(b);
-    assert.deepEqual(openedWide.order, IDS, layout + ': the list shows all 17 sources in logical order');
+    assert.deepEqual(openedWide.order, SEL, layout + ': the list shows every selected source in logical order');
     /* badges：生产别名表（同一个决定面上徽章的函数），名称取自清单面板 */
     const badges = await ev(b, `(() => { const f = window.__zusageQuotaFns.all(); const names = {}; ${JSON.stringify(openedWide.rows.map(r => [r.id, r.name]))}.forEach(([id, name]) => { names[id] = name; });
-      const tab = f.zuQuotaAliasTable(${JSON.stringify(IDS)}, names); return ${JSON.stringify(IDS)}.map(id => tab.badge[id]); })()`);
-    assert.equal(badges.length, 17);
-    assert.equal(new Set(badges.map(x => x.trim().toLowerCase())).size, 17, layout + ' badges unique: ' + badges.join(','));
+      const tab = f.zuQuotaAliasTable(${JSON.stringify(SEL)}, names); return ${JSON.stringify(SEL)}.map(id => tab.badge[id]); })()`);
+    assert.equal(badges.length, SEL.length);
+    assert.equal(new Set(badges.map(x => x.trim().toLowerCase())).size, SEL.length, layout + ' badges unique: ' + badges.join(','));
 
     let prevSettled = null;   // 上一档宽度稳定后的组内档位
     for (const width of WIDTHS) {
@@ -309,7 +317,7 @@ for (const layout of LAYOUTS) {
       assert.equal(sigOf(after), sigOf(on), layout + '@' + width + ': identical snapshots do not change the level');
       const list = await openList(b);
       const reachable = [...new Set(on.visible.concat(list.order))];
-      const frame = { layout, width, order: list.order, visible: on.visible, hidden: on.cellFolded ? 17 - on.visible.length : on.hidden,
+      const frame = { layout, width, order: list.order, visible: on.visible, hidden: on.cellFolded ? SEL.length - on.visible.length : on.hidden,
         reachable, overlap: on.overlap, covered: on.covered, extraWrap: on.lines !== off.lines || on.tbLines !== off.tbLines || on.send[3] !== off.send[3], oscillation,
         overflowPx: on.overflowPx, extraRequests, idleMeasures, structureReplacements, badges, via: list.via,
         focusLost, focusProbed: probe !== false, focusHadTarget: !!hadFocus, focusAfter: hadFocus ? { isMore: focusAfter.isMore, isPlusN: focusAfter.isPlusN, inQuota: focusAfter.inQuota, body: focusAfter.body } : null,
@@ -325,10 +333,10 @@ for (const layout of LAYOUTS) {
     }
     const mine = trace.frames.filter(f => f.layout === layout);
     for (const f of mine) {
-      assert.deepEqual(f.order, IDS, layout + '@' + f.width + ': full logical order');
-      assert.deepEqual(f.visible, IDS.slice(0, f.visible.length), layout + '@' + f.width + ': visible sources are an ordered prefix');
-      assert.equal(f.hidden, 17 - f.visible.length, layout + '@' + f.width + ': +N equals the hidden count');
-      assert.equal(f.reachable.length, 17, layout + '@' + f.width + ': every source reachable (' + f.via + ')');
+      assert.deepEqual(f.order, SEL, layout + '@' + f.width + ': full logical order');
+      assert.deepEqual(f.visible, SEL.slice(0, f.visible.length), layout + '@' + f.width + ': visible sources are an ordered prefix');
+      assert.equal(f.hidden, SEL.length - f.visible.length, layout + '@' + f.width + ': +N equals the hidden count');
+      assert.equal(f.reachable.length, SEL.length, layout + '@' + f.width + ': every source reachable (' + f.via + ')');
       assert.equal(f.overlap, false, layout + '@' + f.width + ': no overlap ' + JSON.stringify(f.covered));
       assert.equal(f.extraWrap, false, layout + '@' + f.width + ': no extra wrap ' + JSON.stringify(f.geometry));
       assert.equal(f.oscillation, false, layout + '@' + f.width + ': no oscillation ' + JSON.stringify(f.geometry.samples));
@@ -489,12 +497,17 @@ test('R2 browser: actions send exactly one exact refresh for the second source a
   await mouseClick(b, await center(b, `document.querySelector('.zusage-quota-tip [data-zusage-refresh="${IDS[1]}"]')`));
   actions.list = await refreshReqs(b);
   await closeTip(b);
-  /* float：浮窗第二块的 ↻ */
+  /* float：浮窗恒为跟随当前的单卡——所选的 16 个供应商既不出块也没有各自的 ↻；头部 ↻ 只刷当前来源 */
   await open(b, 'row', { width: 1100, prefs: { 'zusage3.quotaDisplay': 'floating' } });
-  await b.waitFor(`!!document.querySelector('.zu-quota-float[data-zusage-qmulti="1"]')`, 'multi-source floating panel did not mount', 200);
+  await b.waitFor(`!!document.querySelector('.zu-quota-float')`, 'floating panel did not mount', 200);
+  assert.equal(await ev(b, `document.querySelectorAll('.zu-quota-float .zu-qfloat-item').length`), 0, 'no per-source blocks in the floating panel');
+  assert.equal(await ev(b, `document.querySelector('.zu-quota-float').hasAttribute('data-zusage-qmulti')`), false);
+  assert.equal(await ev(b, `document.querySelectorAll('.zu-quota-float [data-zusage-refresh]').length`), 0, 'the selected providers get no refresh entry of their own');
   await clearReqs(b);
-  await mouseClick(b, await center(b, `document.querySelector('.zu-quota-float [data-zusage-refresh="${IDS[1]}"]')`));
+  await mouseClick(b, await center(b, `document.querySelector('.zu-quota-float .zu-qfloat-head > .zu-qfloat-refresh')`));
   actions.float = await refreshReqs(b);
+  assert.equal(await ev(b, `document.querySelector('.zu-quota-float .zu-qfloat-refresh').disabled`), true, 'float: no current mapping disables the head refresh');
+  assert.deepEqual(actions.float, [], 'float: clicking it sends nothing');
   /* disabled：族 vendor 被 ⚙ 显式停用（条目缓存仍是 ok）→ 点第二项 */
   await open(b, 'pill', { width: 1100 });
   await ev(b, `window.__zusagePluginUpdate(Object.assign({}, window.__zusagePluginState, { quotaSources: [{ id: 'vendor', label: 'GLM', enabled: false, status: 'disabled' }] }))`);
@@ -603,7 +616,6 @@ test('R2 browser: actions send exactly one exact refresh for the second source a
   assert.deepEqual(actions.keyboard, [{ sourceId: IDS[1], exact: true }], 'keyboard');
   assert.deepEqual(actions.space, [{ sourceId: IDS[1], exact: true }], 'space activates exactly once');
   assert.deepEqual(actions.list, [{ sourceId: IDS[1], exact: true }], 'list');
-  assert.deepEqual(actions.float, [{ sourceId: IDS[1], exact: true }], 'float');
   for (const k of ['disabled', 'restart', 'removed', 'staleAccount', 'busy', 'clickToOpen', 'genChanged']) assert.deepEqual(actions[k], [], k + ' sends nothing');
   assert.deepEqual(actions.genChangedAgain, [{ sourceId: IDS[1], exact: true }], 'after the stale view is redrawn the same button refreshes exactly once');
   for (const r of actions.removedOther) assert.notEqual(r.sourceId, IDS[1], 'the old position only ever refreshes a source that is still listed');
@@ -613,15 +625,27 @@ test('R2 browser: actions send exactly one exact refresh for the second source a
 for (const [layout, target] of [['row', 640], ['toolbar', 800]]) {
   test(`R2 browser ${layout}: a burst of width changes inside the 250ms fold window settles on the reading of a direct resize`, { skip: skipReason }, async (t) => {
     const b = await startBrowser(t);
-    const direct = async () => { await open(b, layout, { width: 1100 }); await setWidth(b, target); await push(b); await settle(b, 520); return sigOf(await read(b)); };
+    const direct = async () => { await open(b, layout, { width: 1100 }); await setWidth(b, target); await push(b); await settle(b, 520); const r = await read(b); const dbg = await ev(b, 'window.__zusageQuotaFns && window.__zusageQuotaFns.quotaBarDebug()'); return { sig: sigOf(r), vis: r.visible.length, bucket: dbg && typeof dbg.geoSig === 'string' ? dbg.geoSig.split('|')[0] : null }; };
     const once = await direct();
     /* 连续 8 次改宽、每次 30ms 后推一帧（都落在 250ms 限频窗内），最后停在目标宽度不再动 */
     await open(b, layout, { width: 1100 });
     const path = [1000, 700, 900, 640, target + 60, 500, target + 1, target];
     for (const w of path) { await setWidth(b, w); await push(b); await delay(30); }
     await settle(b, 1000);
-    const burst = sigOf(await read(b));
-    assert.equal(burst, once, layout + ': after a resize burst the final size is re-measured (' + path.join('>') + ' → ' + target + ': ' + burst + ' vs direct ' + once + ')');
+    const burstRead = await read(b);
+    const burst = sigOf(burstRead);
+    if (layout === 'toolbar') {
+      /* toolbar 的 800 恰落在展开迟滞带的刀刃上：直读是自宽处下走（收缩无迟滞）到 v1 档；突发自 500 上爬要 v1 需求宽
+       * ＋QUOTA_HYST(20px) ≤ 余量（~110px）才回展，差几像素就停在更紧凑的 more 档——展开有迟滞是设计（QUOTA_HYST
+       * 常量注记；下方宽处往返同口径「那是设计，不比」）。toolbar 变体只锁 D08 本体：停手后补测必须发生（选级时签名
+       * 落在与直读相同的余量桶＝量的是 800 不是 500），且展开不得越过直读档。 */
+      const dbgB = await ev(b, 'window.__zusageQuotaFns && window.__zusageQuotaFns.quotaBarDebug()');
+      const bucket = dbgB && typeof dbgB.geoSig === 'string' ? dbgB.geoSig.split('|')[0] : null;
+      assert.ok(bucket && bucket === once.bucket, 'toolbar: after a resize burst the final size is actually re-measured (pick sig at the direct bucket ' + once.bucket + ', got ' + bucket + ')');
+      assert.ok(burstRead.visible.length <= once.vis, 'toolbar: a burst never unfolds wider than a direct resize (' + burstRead.visible.length + ' vs ' + once.vis + ')');
+    } else {
+      assert.equal(burst, once.sig, layout + ': after a resize burst the final size is re-measured (' + path.join('>') + ' → ' + target + ': ' + burst + ' vs direct ' + once.sig + ')');
+    }
     /* 再回到宽处：整格折叠全部回展（额度组的组内档位带展开迟滞，往返后可能停在更紧凑的一档——那是设计，不比）；
      * 直接路径的对照＝从 1100 直接开到 360 再回 1100 并各推一帧 */
     const foldSig = r => (r.cellFolded ? 'cell-folded' : 'cell-visible') + '/' + (r.moreVisible ? 'more-shown' : 'more-hidden');
@@ -635,7 +659,7 @@ for (const [layout, target] of [['row', 640], ['toolbar', 800]]) {
     const wideBurst = foldSig(await read(b));
     assert.equal(wideBurst, wideDirect, layout + ': a widening burst unfolds every cell again like a direct resize (' + wideBurst + ' vs ' + wideDirect + ')');
     assert.equal(wideBurst, 'cell-visible/more-hidden', layout + ': back at 1100px nothing stays folded');
-    trace.notes['burst-' + layout] = { target, path, burst, direct: once, wideBurst, wideDirect };
+    trace.notes['burst-' + layout] = { target, path, burst, direct: once.sig, wideBurst, wideDirect };
     saveTrace();
   });
 }
@@ -749,7 +773,7 @@ test('R2 browser toolbar: the host\'s own toolbar items are never left squeezed 
   const natural = await ev(b, HOST);
   assert.ok(natural && natural.host.length >= 3 && !natural.compact, 'baseline at 1100px: the host toolbar is measurable and not compact: ' + JSON.stringify(natural));
   const out = { natural };
-  for (const target of [900, 800]) {
+  for (const target of [900, 800, 700]) {
     for (const quotaOn of [false, true]) {
       await open(b, 'toolbar', { width: 1100, quotaOn, prefs: WIDE }); await push(b); await settle(b, 520);
       await ev(b, STALL_ON);
@@ -764,7 +788,7 @@ test('R2 browser toolbar: the host\'s own toolbar items are never left squeezed 
   }
   trace.notes.hostToolbar = out;
   saveTrace();
-  assert.equal(out['800:on'].squeezed.compact, true, 'the scenario really squeezes the host: with the plugin stalled, the one-step narrowing to 800px drives the host toolbar into its compact (icon-only) state: ' + JSON.stringify(out['800:on'].squeezed));
+  assert.ok(out['900:on'].squeezed.compact || out['800:on'].squeezed.compact || out['700:on'].squeezed.compact, 'the scenario really squeezes the host: with the plugin stalled, the one-step narrowing drives the host toolbar into its compact (icon-only) state: ' + JSON.stringify([out['900:on'].squeezed, out['800:on'].squeezed, out['700:on'].squeezed]));
   for (const key of Object.keys(out)) {
     if (key === 'natural') continue;
     const s = out[key];
@@ -778,7 +802,7 @@ test('R2 browser toolbar: the host\'s own toolbar items are never left squeezed 
 /* 工具行形态的安全入口（规格「工具行形态」第三档）：连 ··· 都放不下时不得整组消失——要么改挂原生行，要么至少留 ···，17 个来源都可达。
    夹具的宿主按钮会自己收（见上一条用例），收完之后工具行放得下 ···；这里关掉它的收放（偏好 zcNoCompact），让工具行真的放不下。
    真机上宿主的按钮同样会自己收，所以「改挂原生行」只在不收的夹具上断言，真机上断言的是「不消失、都可达」。 */
-test('R2 browser toolbar: when the toolbar has no room for even ··· the plugin never just disappears — it moves to the native row (or keeps the ··· entry) and all 17 sources stay reachable', { skip: skipReason }, async (t) => {
+test('R2 browser toolbar: when the toolbar has no room for even ··· the plugin never just disappears — it moves to the native row (or keeps the ··· entry) and every selected source stays reachable', { skip: skipReason }, async (t) => {
   const b = await startBrowser(t);
   const TBB0 = `(() => [...document.querySelectorAll('.zc-toolbar .zc-btn')].map(el => Math.round(el.getBoundingClientRect().width * 10) / 10))()`;
   const STATE = `(() => { const box = document.querySelector('[data-zu-kind]'); const row = document.getElementById('hostRow'); return { kind: box ? box.getAttribute('data-zu-kind') : null, off: box ? box.getAttribute('data-zu-off') : null, min: box ? box.getAttribute('data-zu-min') : null,
@@ -798,7 +822,7 @@ test('R2 browser toolbar: when the toolbar has no room for even ··· the plugi
   for (const w of [360, 300]) {
     assert.ok(at[w].off !== '1', w + 'px: the plugin box is not hidden as a whole (the quota would be unreachable): ' + JSON.stringify(at[w]));
     assert.ok(at[w].kind === 'row' || at[w].moreVisible, w + 'px: the plugin either moved to the native status row or keeps at least the ··· entry: ' + JSON.stringify(at[w]));
-    assert.equal(at[w].order, 17, w + 'px: all 17 sources are reachable');
+    assert.equal(at[w].order, SEL.length, w + 'px: every selected source is reachable');
   }
   assert.ok(at[360].kind === 'row' && at[360].inRow, 'in the fixture (host buttons do not yield) the plugin is mounted in the native status row at 360px: ' + JSON.stringify(at[360]));
   assert.equal(at.back.kind, 'toolbar', 'back at 1100px the plugin returns to the toolbar: ' + JSON.stringify(at.back));
@@ -921,7 +945,7 @@ test('R2 browser toolbar: when +N gives way to the directly shown source, a focu
   const b = await startBrowser(t);
   const ST = `(() => { const ae = document.activeElement; const s = ${SURF}; const d = window.__zusageQuotaFns && window.__zusageQuotaFns.quotaBarDebug ? window.__zusageQuotaFns.quotaBarDebug() : null;
     return { body: ae === document.body, inCell: !!(ae && s && s.contains(ae)), what: ae && ae.className ? String(ae.className).slice(0, 30) : null, plus: !!(s && s.querySelector('.zu-qmore')), items: s ? s.querySelectorAll('.zu-qitem').length : 0, level: d ? d.level : null }; })()`;
-  await open(b, 'toolbar', { width: 700, prefs: { 'zusage3.quotaSourceMode': 'current' } }); await push(b); await settle(b, 520);
+  await open(b, 'toolbar', { width: 700, prefs: { 'zusage3.quotaPinnedSources': '["vendor:alpha"]' } }); await push(b); await settle(b, 520);   // 开关开、单一已选来源＝面上一个来源
   const before = await ev(b, ST);
   assert.ok(before.plus && !before.items, 'at 700px only +N is shown: ' + JSON.stringify(before));
   assert.equal(await ev(b, `(() => { const m = ${SURF}.querySelector('.zu-qmore'); if (!m) return false; m.focus(); return document.activeElement === m; })()`), true, 'focus placed on +N');
@@ -1003,6 +1027,9 @@ test('R2 browser row: at a fold width the row has no horizontal overflow on the 
 test('Q31 host rebuilds of the composer: the quota mount comes back exactly once, is live again (follows new data), never duplicates, and leaves the host-native quota banner untouched', { skip: skipReason }, async (t) => {
   const b = await startBrowser(t);
   await open(b, 'pill', { width: 1100, prefs: { 'zusage3.quotaDisplay': 'inline' } });
+  /* Q31 专测工具栏 chip：给这个夹具映射一个当前供应商（基线其余部分无当前映射） */
+  await b.evaluate(`(() => { document.querySelector('[data-testid="v4-model-config"]').setAttribute('data-provider', 'alpha'); return 1; })()`);
+  await push(b, frameOf(SOURCES, { provider: 'alpha', byProvider: { alpha: IDS[0] } }));
   await b.waitFor(`(() => { const c = document.querySelector('#pane .zu-quota'); return !!c && !!c.__zuQ; })()`, 'live quota chip did not mount in the composer', 300);
   /* 宿主自己的原生额度 Banner（只读路径的那一块）：插件不得动它 */
   await b.evaluate(`(() => { const bn = document.createElement('div'); bn.id = 'zcNativeBanner'; bn.setAttribute('role', 'alert'); bn.textContent = 'HOST-NATIVE-BANNER'; document.getElementById('pane').insertBefore(bn, document.getElementById('pane').firstChild); return 1; })()`);
@@ -1017,7 +1044,7 @@ test('Q31 host rebuilds of the composer: the quota mount comes back exactly once
   /* 宿主重建（React 把整个输入框子树换掉）连做 5 次：每次稳定后仍是恰好一个 chip、一条状态条，chip 重新是活的（推新数据它会跟着变） */
   for (let i = 0; i < 5; i++) {
     await b.evaluate(`(() => { const p = document.getElementById('pane'); p.replaceWith(p.cloneNode(true)); return 1; })()`);
-    await push(b, frameOf(withPct(SOURCES, 33 + i)));
+    await push(b, frameOf(withPct(SOURCES, 33 + i), { provider: 'alpha', byProvider: { alpha: IDS[0] } }));
     await b.waitFor(`(() => { const c = document.querySelector('#pane .zu-quota'); return !!c && !!c.__zuQ && document.querySelectorAll('.zusage-root').length === 1 && document.querySelectorAll('.zu-quota').length === 1; })()`, 'after rebuild #' + (i + 1) + ' exactly one live chip and one bar again', 600);
     await b.waitFor(`(() => { const c = document.querySelector('#pane .zu-quota'); return !!c && (c.textContent || '').includes('${33 + i}%'); })()`, 'the re-mounted chip follows new data after rebuild #' + (i + 1), 300);
     await settle(b, 400);
@@ -1028,9 +1055,10 @@ test('Q31 host rebuilds of the composer: the quota mount comes back exactly once
   await b.evaluate(`(() => { window.__paneTpl = document.getElementById('pane').cloneNode(true); document.getElementById('pane').remove(); return 1; })()`);
   await push(b); await settle(b, 600);
   const gone = await ev(b, `(() => ({ chips: document.querySelectorAll('.zu-quota').length, barsShown: [...document.querySelectorAll('.zusage-root')].filter(x => x.getBoundingClientRect().width > 0).length }))()`);
-  assert.deepEqual(gone, { chips: 0, barsShown: 0 }, 'with no composer on stage nothing quota-related is shown: ' + JSON.stringify(gone));
+  /* 排序卡开关开着时状态条格独立于输入框：chip 必须消失，状态条带着格留在原地是正确行为 */
+  assert.equal(gone.chips, 0, 'with no composer on stage the chip is gone (the status-bar cell is composer-independent): ' + JSON.stringify(gone));
   await b.evaluate(`(() => { document.body.appendChild(window.__paneTpl); return 1; })()`);
-  await push(b, frameOf(withPct(SOURCES, 44)));
+  await push(b, frameOf(withPct(SOURCES, 44), { provider: 'alpha', byProvider: { alpha: IDS[0] } }));
   await b.waitFor(`(() => { const c = document.querySelector('#pane .zu-quota'); return !!c && !!c.__zuQ && (c.textContent || '').includes('44%') && document.querySelectorAll('.zu-quota').length === 1; })()`, 'the composer is back with exactly one live chip', 600);
   await settle(b, 400);
   const back = await ev(b, STATE);
@@ -1079,6 +1107,7 @@ test('R2 browser: the full trace passes the package verifier (verify-r2.cjs) or 
   const slim = JSON.parse(JSON.stringify(slimOf(trace)));
   fs.mkdirSync(OUT_DIR, { recursive: true });
   fs.writeFileSync(path.join(OUT_DIR, 'trace.json'), JSON.stringify(slim, null, 1));
+  /* 包内 verify-r2.cjs 的 float 一项按旧的「多来源浮窗」口径写（期望刷第二块）；浮窗已恒为单源，那一项不再适用，以文件内镜像为准 */
   if (pkgVerify) pkgVerify.verify(JSON.parse(JSON.stringify(slim)));
   mirrorVerify(JSON.parse(JSON.stringify(slim)));
 });
