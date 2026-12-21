@@ -3944,3 +3944,25 @@ test("issue 982: a well-formed but unknown source id is accepted by the loader a
   assert.deepEqual(calls.map((c) => c.auth), ["Bearer sk-a"], "only the known adapter's source is queried; unknown / malformed ids produce no request");
   assert.equal(client.view().sources["unknown-vendor"], undefined, "unknown ids never appear as a source");
 });
+
+/* ---------- 复审 B 路变异网：⚙ 注册表的宿主中转准入（custom:<pid>） ---------- */
+test("custom provider registry: a host relay without apiKey is not admitted; with one it is listed off by default under keySource provider_config", () => {
+  const mk = (entries) => Q.createQuotaClient({
+    env: Object.assign({}, ENV), now: () => T0,
+    credsPath: "/virtual/credentials.json", secretsPath: "/virtual/quota-secrets.json",
+    readFile: (p) => (p.endsWith("credentials.json") ? (() => { throw new Error("ENOENT"); })() : customCfgFile(entries)),
+    customCfgPath: "/virtual/provider_config.json",
+    fetchImpl: () => new Promise(() => {}),
+  });
+  const without = mk([["gw-nk", "https://nk.example.com/v1", ""]]).sourcesConfig().filter(s => s.id === "custom:gw-nk");
+  assert.deepEqual(without, [], "a host relay without apiKey is not admitted (a listed-but-unusable source would mislead)");
+  const src = mk([["gw-ok", "https://ok.example.com/v1", "sk-ok"]]).sourcesConfig().find(s => s.id === "custom:gw-ok");
+  assert.ok(src, "a host relay with baseUrl+apiKey is listed");
+  assert.equal(src.enabled, false, "default off — the user opts in under the settings panel");
+  assert.equal(src.defaultOn, false, "not on by default either");
+  assert.equal(src.keySource, "provider_config", "credentials come from the host provider config");
+  assert.equal(src.keyConfigured, true, "the key is already configured (host-held)");
+  assert.deepEqual(src.credentialFields, ["apiKey"]);
+  assert.equal(src.kind, "custom");
+  assert.equal(src.baseUrl, "https://ok.example.com/v1");
+});

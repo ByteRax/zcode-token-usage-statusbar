@@ -930,3 +930,47 @@ test('review A11: status-bar per-tick reconcile keeps the group panel in-place e
   assert.match(h.tip().innerHTML, /data-zusage-gdetail="bigmodel"/, 'the next reconcile tick keeps the expansion open');
   assert.match(h.tip().innerHTML, /aria-expanded="true"/, 'and the expanded marker stays');
 });
+
+/* ---------- 复审 B 路变异网：派生模式／存量迁移／纯数值面非数值态 ---------- */
+test('review B1: the switch derives the mode — barOn with a non-empty pinned list is current-and-pinned, otherwise follow-current', () => {
+  const h = boot(BAR);
+  const F = h.window.__zusageQuotaFns;
+  assert.equal(F.zuQuotaActiveMode(true, ['vendor:a', 'vendor:b']), 'current-and-pinned', 'switch on with a non-empty list shows current plus the pinned selection');
+  assert.equal(F.zuQuotaActiveMode(false, ['vendor:a']), 'current', 'switch off follows the current plan');
+  assert.equal(F.zuQuotaActiveMode(true, []), 'current', 'empty list follows the current plan');
+  assert.equal(F.zuQuotaActiveMode(0, null), 'current', 'falsy inputs follow the current plan');
+  assert.deepEqual(Array.from(F.zuQuotaPinnedSubset('current-and-pinned', ['vendor:a', 'vendor:b'])), ['vendor:a', 'vendor:b'], 'current-and-pinned subscribes to the pinned list');
+  assert.deepEqual(Array.from(F.zuQuotaPinnedSubset('current', ['vendor:a'])), [], 'follow-current subscribes to nothing');
+  assert.deepEqual(Array.from(F.zuQuotaResolveIds('current-and-pinned', 'vendor:cur', ['vendor:a', 'vendor:cur', 'vendor:b'])), ['vendor:cur', 'vendor:a', 'vendor:b'], 'the current plan stays first, pinned keep their order, duplicates collapse');
+});
+
+test('review B2: the legacy statusbar placement migrates once into switch-on + inline, persisted and re-read idempotently', () => {
+  const h = boot({ 'zusage3.quotaDisplay': 'statusbar', 'zusage3.quotaPinnedSources': '["deepseek:ds-a"]' });
+  assert.equal(h.state().quotaDisplay, 'inline', 'placement lands on inline');
+  assert.equal(h.state().quotaBarOn, true, 'the migration turns the ordering-card switch on');
+  assert.equal(h.lsStore.get('zusage3.quotaBarOn'), '1', 'the switch is persisted');
+  assert.equal(h.lsStore.get('zusage3.quotaDisplay'), 'inline', 'the placement rewrite is persisted');
+  const h2 = boot({ 'zusage3.quotaDisplay': 'inline', 'zusage3.quotaBarOn': '1', 'zusage3.quotaPinnedSources': '["deepseek:ds-a"]' });
+  assert.equal(h2.state().quotaBarOn, true, 'a later boot reads the persisted switch directly');
+});
+
+test('review B3: the plain face keeps names out, renders values, and symbolizes non-numeric states (no prose, no overflow risk)', () => {
+  const h = boot(BAR);
+  const itemHtml = h.window.__zusageQuotaFns.quotaItemHtml;
+  const base = { name: 'GLM', short: 'GLM', badge: 'G', key: 'q:vendor:a', id: 'vendor:a', current: true, restart: false, entry: { status: 'ok' } };
+  const valMode = { kind: 'value', segs: [{ label: '5时', key: 'fiveHour', pct: 32 }], html: '<span>32%</span>', aria: '5时 32%' };
+  const val = itemHtml(Object.assign({}, base, { mode: valMode }), 'icon', true);
+  assert.doesNotMatch(val, /zu-qname|zu-qbadge/, 'the plain face shows no name or badge nodes');
+  assert.match(val, /32%/, 'the plain face shows the value');
+  const unavail = itemHtml(Object.assign({}, base, { mode: { kind: 'unavailable', aria: '额度源已停用' } }), 'icon', true);
+  assert.doesNotMatch(unavail.split('zu-qval">')[1], /不可用|N\/A|额度源已停用|正在查询|暂无额度数据/, 'the value slot carries no prose on the plain face');
+  assert.match(unavail, /zu-qval"><span class="zu-qseg dim">—<\/span>/, 'the value slot carries the dim dash');
+  assert.equal((unavail.match(/—/g) || []).length, 1, 'exactly one dash on the plain face');
+  const restart = itemHtml(Object.assign({}, base, { restart: true, mode: { kind: 'unavailable', aria: 'x' } }), 'icon', true);
+  assert.doesNotMatch(restart, /待重启|Restart needed/, 'restart renders no prose on the plain face');
+  assert.match(restart, /zu-qval"><span class="zu-qseg dim">—<\/span>/, 'restart renders the same dash');
+  assert.match(unavail, /aria-label="[^"]*额度源已停用/, 'the reason still lives in the aria');
+  const named = itemHtml(Object.assign({}, base, { mode: valMode }), 'name', false);
+  assert.match(named, /zu-qname/, 'the toolbar face keeps names');
+  assert.doesNotMatch(named, /—/, 'the toolbar face is unchanged by the plain contract');
+});

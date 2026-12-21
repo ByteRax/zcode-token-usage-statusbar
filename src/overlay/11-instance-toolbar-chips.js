@@ -891,6 +891,7 @@
         QUOTA_BANDS: QUOTA_BANDS, QUOTA_ORDER: QUOTA_ORDER, QUOTA_HYST: QUOTA_HYST,
         /* issue 982：多来源解析器与折叠候选（00 分片纯函数层；延迟求值的 all() 一并带出） */
         zuQuotaResolveIds: zuQuotaResolveIds, zuQuotaPinnedSubset: zuQuotaPinnedSubset, zuQuotaActiveMode: zuQuotaActiveMode,
+        quotaItemHtml: quotaItemHtml,   // 纯数值面契约的 VM 断言入口（plain 非数值态符号化）
         zuQuotaSubSignature: zuQuotaSubSignature, zuQuotaLegacyFixedId: zuQuotaLegacyFixedId,
         zuQuotaFoldOrder: zuQuotaFoldOrder, zuQuotaFoldParse: zuQuotaFoldParse,
         /* Quota Monitor 1.1 R2：可区分简称 / 展示名 / 固定表写入规范化 / 组内预算（00 分片纯函数层） */
@@ -904,6 +905,7 @@
           quotaLeadingRight: quotaLeadingRight,
           QUOTA_BANDS: QUOTA_BANDS, QUOTA_ORDER: QUOTA_ORDER, QUOTA_HYST: QUOTA_HYST,
           zuQuotaResolveIds: zuQuotaResolveIds, zuQuotaPinnedSubset: zuQuotaPinnedSubset, zuQuotaActiveMode: zuQuotaActiveMode,
+        quotaItemHtml: quotaItemHtml,   // 纯数值面契约的 VM 断言入口（plain 非数值态符号化）
           zuQuotaSubSignature: zuQuotaSubSignature, zuQuotaLegacyFixedId: zuQuotaLegacyFixedId,
           zuQuotaFoldOrder: zuQuotaFoldOrder, zuQuotaFoldParse: zuQuotaFoldParse,
           zuQuotaAliasOf: zuQuotaAliasOf, zuQuotaAliasTable: zuQuotaAliasTable, zuQuotaIdCompare: zuQuotaIdCompare, zuQuotaDisplayName: zuQuotaDisplayName,
@@ -1265,7 +1267,11 @@
     }
     function quotaItemHtml(item, style, plain) {
       var marks = quotaItemMarks(item);
-      var value = item.restart ? '<span class="zu-qseg dim">' + L("待重启", "Restart needed") + "</span>" : quotaItemValueHtml(item.mode, style);
+      /* 纯数值面（状态条格）非数值态（待重启／不可用）不落文字：文字宽度没进 plain 的单样式估宽（icon 档会低估溢出），
+       * 且「格只显数值」是本面契约——统一落窄的细横杠，原因照旧在 aria 与悬停／清单里。 */
+      var plainBare = plain && (item.restart || (item.mode && item.mode.kind === "unavailable"));
+      var value = plainBare ? '<span class="zu-qseg dim">—</span>'
+        : item.restart ? '<span class="zu-qseg dim">' + L("待重启", "Restart needed") + "</span>" : quotaItemValueHtml(item.mode, style);
       var aria = item.name + " · " + (item.restart ? L("待完全重启 ZCode 后生效", "Takes effect after a full ZCode restart") : (item.mode.aria || "")) + marks.aria;
       return '<span class="zu-qitem' + (item.current ? " zu-qitem-cur" : "") + (item.restart ? " zu-qitem-restart" : "") +
         '" data-zu-key="' + escAttr(item.key) + '" data-zusage-src="' + escAttr(item.id) + '"' + (item.current ? ' data-zusage-cur="1"' : "") +
