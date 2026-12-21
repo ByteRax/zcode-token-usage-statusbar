@@ -75,11 +75,14 @@ test("F11 stampFoot：面质量差 <1e-9，高度下降、密度上升；重复�
     if (after.heights[i] < before.heights[i] - 1e-12) shorter++;
   }
   assert.ok(denser > 0 && shorter > 0, "核内密度上升、高度下降：" + denser + "/" + shorter + " 列");
-  /* 重复交互：密度钳在 ZU_SNOW_DENSITY_MAX=3.5，质量始终不变 */
+  /* 重复交互：密度钳在 ZU_SNOW_DENSITY_MAX=3.5，质量始终不变；踩实保底 0.4px（不把列踩穿成地形黑纹） */
   for (let i = 0; i < 120; i++) sim.stampFoot(GROUND, 240, 30, 1);
   const worn = sim.snapshot().piles[GROUND];
   assert.ok(Math.max(...worn.density) <= 3.5 + 1e-9, "密度有界：" + Math.max(...worn.density));
   assert.ok(Math.abs(faceMass(worn) - massBefore) < 1e-9, "重复踩踏仍不丢雪：" + Math.abs(faceMass(worn) - massBefore));
+  let woreThrough = 0;
+  for (let i = 0; i < before.heights.length; i++) if (before.heights[i] > 1 && worn.heights[i] > 0 && worn.heights[i] <= 0.35) woreThrough++;
+  assert.equal(woreThrough, 0, "踩实保底：有雪的列不被踩穿到 ≤0.35px：" + woreThrough);
   pileSane(worn, "worn");
   /* 时间压实：雪体子步把深雪列的高度换成密度，Σh·ρ·w 严格不变（pile 直构，排除落雪干扰） */
   const pile = api.zuSnowCreatePile({ id: "b", epoch: 1, kind: "floor", role: "ground", x0: 0, x1: 400, baseY: 400, legal: true }, 24, 134, true);
@@ -95,17 +98,35 @@ test("F11 stampFoot：面质量差 <1e-9，高度下降、密度上升；重复�
   assert.ok(Math.abs(pile.ledger().pile - mass0) < 1e-9, "时间压实不改变面质量：" + Math.abs(pile.ledger().pile - mass0));
 });
 
-/* ---------- F11 脚印：上限 64 环形覆盖、过期清理、snapshot 形状 ---------- */
-test("F11 footprints：上限 64 环形覆盖最老的先出；life 过期后清空；记录形状 {region,x,t0,life}", () => {
+/* ---------- F11 脚印：上限 64 环形覆盖、过期清理、snapshot 形状（含脚部元数据） ---------- */
+test("F11 footprints：上限 64 环形覆盖最老的先出；life 过期后清空；记录形状固定八键；foot 元数据原样携带", () => {
   const sim = makeSim({ seed: 4103, snowBody: true });
   for (let i = 0; i < 80; i++) assert.equal(sim.stampFoot(GROUND, 40 + i, 12, 0.5), true, "第 " + i + " 次踩踏被受理");
   const fps = sim.snapshot().footprints;
   assert.equal(fps.length, 64, "上限 64");
-  assert.deepEqual(Object.keys(fps[0]).sort(), ["life", "region", "t0", "x"], "记录形状固定四键");
+  assert.equal(fps[0].life, 12, "印迹寿命收短到 12s（1.3.2 后段：30s 久积成黑带）");
+  assert.deepEqual(Object.keys(fps[0]).sort(), ["dx", "dy", "life", "region", "rx", "ry", "t0", "x"], "记录形状固定八键");
+  assert.ok(fps.every((fp) => fp.dx === 0 && fp.dy === 0 && fp.rx === 0 && fp.ry === 0), "无元数据的盖印四项全 0（渲染退回固定小印）");
   assert.equal(fps[0].x, 56, "最老的 16 条被环形覆盖（第 17 次踩踏在最前）");
   assert.equal(fps[63].x, 40 + 79, "最新一条在末尾");
   assert.ok(fps.every((fp, i) => i === 0 || fp.t0 >= fps[i - 1].t0), "t0 单调不减");
-  step(sim, 31);   /* life=30s：全部过期（过期清理在雪体子步 ≈20Hz） */
+  /* 伙伴盖印带脚部元数据：左右脚交替 dx／dy、印面 rx／ry 原样进快照（印子跟脚走）。 */
+  assert.equal(sim.stampFoot(GROUND, 300, 8, 0.25, { dx: 2.1, dy: -1.3, rx: 4.6, ry: 2.1 }), true, "带 foot 元数据的踩踏被受理");
+  const last = sim.snapshot().footprints[sim.snapshot().footprints.length - 1];
+  assert.equal(last.x, 300);
+  assert.deepEqual([last.dx, last.dy, last.rx, last.ry], [2.1, -1.3, 4.6, 2.1], "dx／dy／rx／ry 原样导出");
+  assert.equal(sim.stampFoot(GROUND, 301, 8, 0.25, { dx: NaN, rx: -3, ry: 0 }), true, "非法元数据按 0 处理");
+  const bad = sim.snapshot().footprints[sim.snapshot().footprints.length - 1];
+  assert.deepEqual([bad.dx, bad.dy, bad.rx, bad.ry], [0, 0, 0, 0], "非法 foot 字段不外泄");
+  /* 印迹软化（1.3.2 后段）：39 清单的 alpha＝0.24×fade——交叠不再发黑成泥点（用户：黑色的东西太丑）。 */
+  const disp39 = load(["39-snow-display"], ["raxSnowFootprintList"], {});
+  const marks = [];
+  disp39.raxSnowFootprintList(
+    { footprints: [{ region: 0, x: 101, t0: 0, life: 12, dx: 1, dy: -1, rx: 4.6, ry: 2.1 }], clock: 3,
+      piles: [{ binEdges: [[100, 103], [103, 106]], heights: [6, 6], baseY: 400 }] }, marks);
+  assert.equal(marks.length, 1, "印迹进了阴影清单");
+  assert.ok(Math.abs(marks[0][4] - 0.24 * 0.75) < 1e-9, "alpha＝0.24×fade：" + marks[0][4]);
+  step(sim, 31);   /* life=12s：全部过期（过期清理在雪体子步 ≈20Hz；1.3.2 后段从 30s 收短，印迹不再久积成黑带） */
   assert.equal(sim.snapshot().footprints.length, 0, "过期脚印被清理");
 });
 
@@ -316,22 +337,29 @@ test("靠墙雪堤：最靠外的地面两端——外端抬到 2.4×厚度、�
   assert.equal(sim.setGeometry(SURF, { width: 1000, height: 400 }, { x: 0, y: 0, width: 1000, height: 400 }), true, "带雪视口重设几何");
   const piles = sim.snapshot().piles;
   assert.equal(piles.length, 3);
-  const peak = 2.4 * 44, span = 3 * peak;
+  const peak = 2.4 * 44, span = 3 * peak, FOOT = peak * 0.35;   // 外端坡脚带宽（1.3.2 后段）：最外列落地、峰在距边缘 FOOT 处
   const prof = (p) => p.baseProfile.map((b) => 400 - b);
   const L = prof(piles[0]), R = prof(piles[1]), I = prof(piles[2]);
-  assert.ok(Math.abs(L[0] - peak) < 0.6 && Math.abs(R[R.length - 1] - peak) < 0.6, "左面左缘／右面右缘＝堤峰 " + peak.toFixed(1) + "：" + L[0].toFixed(2) + "/" + R[R.length - 1].toFixed(2));
-  assert.ok(Math.abs(L[L.length - 1]) < 1e-9 && Math.abs(R[0]) < 1e-9, "靠输入框的内端落回地面（堤宽收到面宽的 90%）");
+  const peakOf = (arr) => arr.reduce((m, v) => Math.max(m, v), 0);
+  assert.ok(Math.abs(peakOf(L) - peak) < 1.5 && Math.abs(peakOf(R) - peak) < 1.5, "左面／右面的堤峰＝设计高度 " + peak.toFixed(1) + "：" + peakOf(L).toFixed(2) + "/" + peakOf(R).toFixed(2));
+  assert.ok(L[0] < 4 && R[R.length - 1] < 4, "外端坡脚落地：最外列堤高 <4px（不再直壁）：" + L[0].toFixed(2) + "/" + R[R.length - 1].toFixed(2));
+  assert.ok(L[L.length - 1] < 0.5 && R[0] < 0.5, "靠输入框的内端落回地面（堤宽收到面宽的 90%；坡脚带把跨度挤进 0.3px 残高）：" + L[L.length - 1].toFixed(3) + "/" + R[0].toFixed(3));
   assert.ok(I.every((h) => h === 0), "不贴边的孤岛面不抬");
-  /* 中点（距边 span/2）＝ smoothstep(0.5)=0.5 × 峰；单调不增 */
-  const run = Math.min(span, 300 * 0.9), half = L[Math.round(run / 2 / 3)];   // 列宽 3px：距边堤宽一半的那一列
-  assert.ok(Math.abs(half - peak * 0.5) < 1.5, "向内一半堤宽处降到半高：" + half.toFixed(2));
-  assert.ok(L.every((h, i) => i === 0 || h <= L[i - 1] + 1e-9) && R.every((h, i) => i === 0 || h >= R[i - 1] - 1e-9), "从边缘向内单调下降");
+  /* 中点（距边 span/2）＝ smoothstep(0.5)=0.5 × 峰；单调不增（坡脚带内上升、之后单调下降） */
+  /* 向内按 smoothstep 下降：峰在距边 FOOT 处、跨度 run＝0.9×面宽；距峰 d 处的理论高＝peak×smoothstep(1−d/run)（d≥FOOT 后才不再被坡脚带压低）。 */
+  const pk = L.indexOf(Math.max(...L)), run = Math.min(span, 300 * 0.9), ss = (t) => { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); };
+  for (const d of [60, 120, 180]) {
+    const want = peak * ss(1 - d / run), got = L[Math.min(L.length - 1, pk + Math.round(d / 3))];
+    assert.ok(Math.abs(got - want) < peak * 0.08, "峰内 " + d + "px ≈ smoothstep 理论 " + want.toFixed(1) + "：" + got.toFixed(1));
+  }
+  const footCols = Math.ceil(FOOT / 3);
+  assert.ok(L.every((h, i) => i < footCols || i === 0 || h <= L[i - 1] + 1e-9) && R.every((h, i) => i >= R.length - footCols || i === 0 || h >= R[i - 1] - 1e-9), "坡脚带之外从边缘向内单调下降");
   /* 单面兼两端：独占整行的地面两侧都起堤（左缘与右缘各一坡，中间落地）。 */
   const one = api.zuSnowCreateSimulation({ width: 1000, height: 400, maxDepth: 44, rng: lcg(4231), snowBody: true, surfaces: [
     { id: "g", epoch: 1, kind: "floor", role: "ground", x0: 0, x1: 1000, top: 0, baseY: 400, legal: true }] });
   one.setGeometry(SURF.slice(0, 0).concat([{ id: "g", epoch: 1, kind: "floor", role: "ground", x0: 0, x1: 1000, top: 0, baseY: 400, legal: true }]), { width: 1000, height: 400 }, { x: 0, y: 0, width: 1000, height: 400 });
   const ob = one.snapshot().piles[0].baseProfile;
-  assert.ok(400 - ob[0] > 100 && 400 - ob[ob.length - 1] > 100, "单面两端都到堤峰");
+  assert.ok(400 - ob[Math.round(FOOT / 3)] > 100 && 400 - ob[ob.length - 1 - Math.round(FOOT / 3)] > 100, "单面两端都到堤峰（峰在距边缘 FOOT 处）");
   assert.ok(Math.min(...ob.map((b2) => 400 - b2)) < 5, "中部落地");
     assert.equal(sim.ledger().pile, 0, "雪堤是地面不是质量：账本雪量为 0");
   /* 轮廓带要填到底：堤列的轮廓点带 fb＝平地面（低于抬升基线）；未建堤的雪面不出 fb（渲染逐位同旧）。 */
@@ -348,7 +376,7 @@ test("靠墙雪堤：最靠外的地面两端——外端抬到 2.4×厚度、�
   step(sim, 20);
   const led = sim.ledger();
   assert.ok(Math.abs(led.error) <= led.input * 0.001, "落雪照常记账守恒：" + led.error.toExponential(2));
-  assert.ok(Math.abs(prof(sim.snapshot().piles[0])[0] - peak) < 0.6, "落雪后雪堤仍在");
+  assert.ok(Math.abs(peakOf(prof(sim.snapshot().piles[0])) - peak) < 2, "落雪后雪堤仍在（峰值不变）：" + peakOf(prof(sim.snapshot().piles[0])).toFixed(1));
 });
 
 /* ---------- 1.3.2 雪堤地形不透缝：堤列雪被清零（滚雪球窄道／铲车过境）时分段不跳过堤体 ---------- */
@@ -372,6 +400,113 @@ test("雪堤地形：堤列 h=0 也进段（竖缝消失、带体填到平地面
   assert.ok(mid.every((pt) => pt.fb === 400 && pt.fb > pt.base), "清零道内带体填到平地面（fb 在抬升基线之下）");
   const plain = disp.raxSnowBuildPileSegments(mk({ bankFill: null }), 44, 1, 4000);
   assert.equal(plain.length, 2, "未建堤的雪面照旧在清零缝处分段（旧行为不变）：" + plain.length + " 段");
+});
+
+/* ---------- 1.3.2 后段：窄窗下靠墙雪堤不得伸进控件正下方（用户：窗口缩小后两侧积雪遮盖输入框） ---------- */
+test("靠墙雪堤避开被控件压住的列：窄窗地面横贯全窗、输入框是中段遮挡——空地照常抬堤、卡下基线保持平地、分段不画到卡下", () => {
+  const SURF = [{ id: "g", epoch: 1, kind: "floor", role: "ground", x0: 0, x1: 600, top: 0, baseY: 400, legal: true,
+    occluders: [{ role: "composer", x: 120, y: 340, width: 360, height: 60 }] }];
+  const sim = api.zuSnowCreateSimulation({ width: 600, height: 400, maxDepth: 44, rng: lcg(4232), snowBody: true, surfaces: SURF });
+  assert.equal(sim.setGeometry(SURF, { width: 600, height: 400 }, { x: 0, y: 0, width: 600, height: 400 }), true, "带雪视口重设几何");
+  const pile = sim.snapshot().piles[0];
+  const edges = pile.binEdges, prof = pile.baseProfile;
+  const centerOf = (i) => (edges[i][0] + edges[i][1]) / 2;
+  let underCard = 0, freeStrip = 0;
+  for (let i = 0; i < edges.length; i++) {
+    const lift = 400 - prof[i];
+    if (centerOf(i) >= 120 && centerOf(i) <= 480) { underCard++; if (lift > 1e-9) throw new Error("卡下列 x=" + centerOf(i) + " 被抬堤 " + lift.toFixed(1)); }
+    else freeStrip++;
+  }
+  assert.ok(underCard > 100 && freeStrip > 40, "夹具分栏成立：卡下列 " + underCard + "、空地列 " + freeStrip);
+  const peakN = 2.4 * 44, freeLift = (from, to) => { let m = 0; for (let i = 0; i < edges.length; i++) { const c = centerOf(i); if (c >= from && c <= to) m = Math.max(m, 400 - prof[i]); } return m; };
+  assert.ok(Math.abs(freeLift(0, 120) - peakN) < 5, "左空地仍到堤峰（空地只有 120px，坡脚带吃掉 37px 后峰略降 3px）：" + freeLift(0, 120).toFixed(1));
+  assert.ok(Math.abs(freeLift(480, 600) - peakN) < 5, "右空地仍到堤峰：" + freeLift(480, 600).toFixed(1));
+  assert.ok(400 - prof[0] < 4 && 400 - prof[edges.length - 1] < 4, "外端坡脚落地（最外列 <4px）：" + (400 - prof[0]).toFixed(2) + "/" + (400 - prof[edges.length - 1]).toFixed(2));
+  /* 内侧收口（衔接连贯）：最后 10px 贴卡列堤高收到 ≈3px 以下（不再方角抵圆角），中段仍有 ≥30px 的堤隆起。 */
+  let innerLift = 0, midLift = 0;
+  for (let i = 0; i < edges.length; i++) {
+    const c = centerOf(i), lift = 400 - prof[i];
+    if (c >= 110 && c < 120) innerLift = Math.max(innerLift, lift);
+    if (c >= 20 && c < 100) midLift = Math.max(midLift, lift);
+  }
+  assert.ok(innerLift < 3, "贴卡空地列收口到 ≈0：" + innerLift.toFixed(2));
+  assert.ok(midLift > 30, "空地中段仍有堤隆起：" + midLift.toFixed(1));
+  /* 轮廓：全零高度（卡下容量为 0）时，分段只落在两侧空地，绝不画到卡片下方。 */
+  const mk = { x0: pile.x0, x1: pile.x1, baseY: 400, raised: null, role: "ground", maxDepth: 44, occluders: pile.occluders,
+    binEdges: pile.binEdges, baseProfile: pile.baseProfile, bankFill: pile.bankFill, heights: new Float64Array(edges.length) };
+  const disp = load(["39-snow-display"], ["raxSnowBuildPileSegments"], {});
+  const segs = disp.raxSnowBuildPileSegments(mk, 44, 1, 4000);
+  assert.equal(segs.length, 2, "左右两条空地堤各一段：" + segs.length + " 段");
+  for (const seg of segs) for (const pt of seg.points) {
+    assert.ok(pt.x <= 121 || pt.x >= 479, "轮廓点 x=" + pt.x.toFixed(1) + " 落进卡片正下方了");
+  }
+});
+
+/* ---------- 1.3.2 后段：靠墙雪堤的外端坡脚落地（用户：除雪后雪堆右侧出现黑色竖条） ---------- */
+test("靠墙雪堤外端坡脚落地：pile 右端比窗格内缩 16px 时，堤峰内收（FOOT≥16 且≥0.35×峰）、坡脚在 pile 边缘落到 ≈0（不再直壁贴背景）", () => {
+  const SURF = [{ id: "g", epoch: 1, kind: "floor", role: "ground", x0: 0, x1: 984, top: 0, baseY: 400, legal: true }];
+  const sim = api.zuSnowCreateSimulation({ width: 1000, height: 400, maxDepth: 44, rng: lcg(4236), snowBody: true, surfaces: SURF });
+  assert.equal(sim.setGeometry(SURF, { width: 1000, height: 400 }, { x: 0, y: 0, width: 984, height: 400 }), true);
+  const p = sim.snapshot().piles[0], n = p.binEdges.length, peak = 2.4 * 44, FOOT = peak * 0.35;
+  const liftAt = (i) => 400 - p.baseProfile[i];
+  const cx = (i) => (p.binEdges[i][0] + p.binEdges[i][1]) / 2;
+  let peakI = n - 1; for (let i = n - 2; i >= n / 2; i--) if (liftAt(i) > liftAt(peakI)) peakI = i;   // 右半边的峰
+  assert.ok(Math.abs(984 - cx(peakI) - FOOT) < 4, "右堤峰内收到距 pile 边缘 ≈FOOT(" + FOOT.toFixed(0) + "px，盖住 16px 内缩带)：" + cx(peakI).toFixed(1));
+  assert.ok(Math.abs(liftAt(peakI) - peak) < 2, "内收后的堤峰仍到设计高度：" + liftAt(peakI).toFixed(1));
+  assert.ok(liftAt(n - 1) < 4, "pile 最外列堤高落地：" + liftAt(n - 1).toFixed(2));
+  let nearEdge = 0; for (let i = n - 1; i >= 0 && 984 - cx(i) <= 16; i--) nearEdge = Math.max(nearEdge, liftAt(i));
+  assert.ok(nearEdge < 45, "内缩带（16px）内堤高 <45px（原直壁 105px）：" + nearEdge.toFixed(2));
+  let mid200 = 0; for (let i = 0; i < n; i++) if (Math.abs(984 - cx(i) - 200) < 1.6) mid200 = Math.max(mid200, liftAt(i));
+  assert.ok(mid200 > 50, "堤身中段（距右缘 200px）高度不受坡脚带影响：" + mid200.toFixed(1));
+});
+
+/* ---------- 1.3.2 后段：坡脚带的积雪不得把落地坡堆回垂直边（2026-12-22 真机：右端坡脚方角是积雪堆的） ---------- */
+test("靠墙雪堤坡脚带的容量随地形收窄且被钉死：满密度落雪 40 秒后坡脚顶线单调落到 <3px，雪丘生长不把坡脚容量抬回", () => {
+  const SURF = [{ id: "g", epoch: 1, kind: "floor", role: "ground", x0: 0, x1: 984, top: 0, baseY: 400, legal: true }];
+  const sim = api.zuSnowCreateSimulation({ width: 1000, height: 400, maxDepth: 44, rng: lcg(4238), snowBody: true, surfaces: SURF });
+  sim.configure({ density: 950, flakeSize: 1.65, wind: 0.7, busy: false });
+  assert.equal(sim.setGeometry(SURF, { width: 1000, height: 400 }, { x: 0, y: 0, width: 984, height: 400 }), true, "带雪视口建堤");
+  step(sim, 40);
+  const p = sim.snapshot().piles[0], n = p.binEdges.length;
+  const cap = Array.from(p.capProfile), h = Array.from(p.heights), lift = Array.from(p.baseProfile, (b) => 400 - b);
+  const cx = (i) => (p.binEdges[i][0] + p.binEdges[i][1]) / 2;
+  /* 坡脚带（距右缘 FOOT=0.35×峰 内）：容量随地形收窄、末列 <1px */
+  const FOOT = 2.4 * 44 * 0.35;
+  let footCols = 0;
+  for (let i = n - 1; i >= 0 && 984 - cx(i) <= FOOT; i--) { footCols++; assert.ok(cap[i] <= Math.max(0.6, 44 * 1.01 * (lift[i] / (2.4 * 44))) + 0.5, "坡脚列容量随 lift 收窄 x=" + cx(i).toFixed(0) + " cap=" + cap[i].toFixed(1) + " lift=" + lift[i].toFixed(1)); }
+  assert.ok(footCols >= 10 && cap[n - 1] < 1, "坡脚末列容量 <1px：" + cap[n - 1].toFixed(2));
+  /* 顶线（堤线−雪高）在坡脚带单调下降、末列 <3px */
+  const top = (i) => lift[i] + h[i];
+  let mono = true; for (let i = n - footCols; i < n - 1; i++) if (top(i + 1) > top(i) + 0.5) mono = false;
+  assert.ok(mono, "坡脚带顶线单调下降：" + Array.from({ length: footCols }, (_, k) => top(n - footCols + k).toFixed(1)).join(" "));
+  assert.ok(top(n - 1) < 3 && top(n - 2) < 6, "坡脚末两列顶线落到地面附近：" + top(n - 1).toFixed(1) + "/" + top(n - 2).toFixed(1));
+  /* 坡身仍有厚雪（容量收窄只动坡脚带） */
+  let bodyMax = 0; for (let i = 0; i < n; i++) if (984 - cx(i) > FOOT * 2 && lift[i] > 60) bodyMax = Math.max(bodyMax, h[i]);
+  assert.ok(bodyMax > 20, "坡身雪厚不受影响：" + bodyMax.toFixed(1));
+  const led = sim.ledger();
+  assert.ok(Math.abs(led.error) <= led.input * 0.001, "账本守恒：" + led.error.toExponential(2));
+});
+
+/* ---------- 1.3.2 后段：铲车推平两侧雪堤＋慢回长（用户：除雪时两侧的雪堆雪丘没有清理掉） ---------- */
+test("铲车推平两侧雪堤：刀过处清到 0（与中间被清空的地面一致）、账本不动；之后按 tau150s 回长", () => {
+  const SURF = [{ id: "g", epoch: 1, kind: "floor", role: "ground", x0: 0, x1: 600, top: 0, baseY: 400, legal: true }];
+  const sim = api.zuSnowCreateSimulation({ width: 600, height: 400, maxDepth: 44, rng: lcg(4234), snowBody: true, surfaces: SURF });
+  assert.equal(sim.setGeometry(SURF, { width: 600, height: 400 }, { x: 0, y: 0, width: 600, height: 400 }), true, "带雪视口建堤");
+  const peak = 2.4 * 44;
+  const liftAt = (i) => 400 - sim.snapshot().piles[0].baseProfile[i];
+  const peakLift = () => Math.max(...sim.snapshot().piles[0].baseProfile.map((b) => 400 - b));
+  assert.ok(Math.abs(peakLift() - peak) < 2, "两端建堤到峰（峰在距边缘 0.35×峰处）：" + peakLift().toFixed(1));
+  assert.equal(sim.requestPlow("manual", 0), true, "铲车出发");
+  for (let i = 0; i < 60 * 12 && sim.snapshot().plow; i++) sim.advance(1 / 60);
+  assert.ok(!sim.snapshot().plow, "铲车跑完");
+  /* 右端最后过刀 ≈0；左端最先过刀、铲程后半段已回长（tau150：7s ≈ 4.7px）——都远低于残根时代的 15.8。 */
+  assert.ok(peakLift() < 8, "铲车跑完两面堤都清空（最先过刀的左端有少量回长）：" + peakLift().toFixed(2));
+  const led = sim.ledger();
+  assert.ok(Math.abs(led.error) <= led.input * 0.001, "堤不在账本里，推平不动守恒：" + led.error.toExponential(2));
+  /* 回长：tau 150s → 60 秒后 ≈33%（清空状态能维持一分钟以上，用户拍板 75s 回长太快看不见清空） */
+  for (let i = 0; i < 60 * 60; i++) sim.advance(1 / 60);
+  const regrow = peakLift();
+  assert.ok(regrow > peak * 0.22 && regrow < peak * 0.55, "一分钟后堤回长三分之一：" + regrow.toFixed(1));
 });
 
 /* ---------- F13 fogDensity：只读 0..1，落雪通量驱动、指数衰减 ---------- */

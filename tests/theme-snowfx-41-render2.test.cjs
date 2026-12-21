@@ -327,7 +327,7 @@ test("D1 脚印二分：600 列雪面＋64 个脚印，与测试内线性扫描�
   const clock = 10, marks = [];
   let s = 12345;
   const rnd = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
-  for (let i = 0; i < 64; i++) marks.push({ region: 0, x: rnd() * 620 - 10, t0: clock - rnd() * 20, life: 30 });
+  for (let i = 0; i < 64; i++) marks.push({ region: 0, x: rnd() * 620 - 10, t0: clock - rnd() * 14, life: 12 });
   const snapshot = { footprints: marks, clock, piles: [pile] };
   const got = [];
   api.raxSnowFootprintList(snapshot, got);
@@ -338,7 +338,7 @@ test("D1 脚印二分：600 列雪面＋64 个脚印，与测试内线性扫描�
     let h = 0;
     for (let b = 0; b < pile.binEdges.length; b++) { if (m.x >= pile.binEdges[b][0] && m.x < pile.binEdges[b][1]) { h = pile.heights[b]; break; } }
     if (!(h > 0.5)) continue;
-    want.push([m.x, pile.baseY - h + 0.6, 4.2, 1.7, 0.55 * fade]);
+    want.push([m.x, pile.baseY - h + 0.6, 4.2, 1.7, 0.24 * fade]);
   }
   assert.equal(got.length, want.length, "在世脚印数一致：" + got.length);
   for (let i = 0; i < want.length; i++) assert.deepEqual(got[i], want[i], "脚印 " + i + " 坐标与强度逐位一致");

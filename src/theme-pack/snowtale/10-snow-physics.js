@@ -115,8 +115,11 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
   var capProfile = new Float64Array(count);
   var cornerProfile = new Float64Array(count);
   /* 1.3.2 靠墙雪堤的「填充底」：轮廓带的下缘 ordinarily 沿 baseProfile（抬升后的堤线会镂空），雪堤列要一路填到平地面。
-   * edgeBank 首次抬升前捕获整条原基线，堤列改写为 baseY；没建堤的雪面恒为 null（渲染侧零开销）。 */
-  var bankFill = null;
+   * edgeBank 首次抬升前捕获整条原基线，堤列改写为 baseY；没建堤的雪面恒为 null（渲染侧零开销）。
+   * 1.3.2 后段：堤参与「清扫↔积累」循环——bankLift＝当前抬升（铲刀过境削到残根）、bankLiftMax＝设计堤形
+   * （回长目标，tau 75s）；两者都不进账本，推平／回长不动雪量守恒。 */
+  var bankFill = null, bankLift = null, bankLiftMax = null;
+  var ZU_SNOW_BANK_REGROW_TAU = 150;
   function topCurveY(cx) {
     if (raised && cx >= raised.left && cx < raised.right) return raised.y;
     if (radii.tl > 0.01 && cx < x0 + radii.tl) {
@@ -257,17 +260,57 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
   /* 1.3.2 靠墙雪堤（用户 2026-12-21：窗口两侧的雪堆太小）：贴着雪视口左／右缘的地面，把基线本身抬成一垄平滑的堤——
    * 边缘处最高 peak、向内 span 宽 smoothstep 降到原基线。它是「地面」不是质量：不进账本、铲车清不掉（清的只是堤上新增的雪），
    * 落雪与伙伴都站在堤顶上。堤上列的容量相应收一半，免得边缘越叠越高。 */
-  function edgeBank(side, peak, span) {
+  /* 堤峰内收（1.3.2 后段，用户：除雪后雪堆右侧出现黑色竖条）——地面 pile 右端固定比窗格右缘内缩 16px
+   * （05-host 的 `limit = bounds.right − 16`，给滚动条留的），雪视口右缘也同步内缩，所以 pile 之外到窗缘
+   * 有一段任何雪都到不了的 16px 背景。堤峰若落在 pile 最外列，这段背景贴着堤的直壁就是一条黑竖条。
+   * 把堤的坐标原点往 pile 内收 FOOT：堤峰在距 pile 边缘 FOOT 处，坡在到达 pile 边缘前已经落到地面
+   * （smoothstep 在 FOOT/跨度处 ≈ 0）——雪堆以自然的坡脚收尾，不再被垂直切断。 */
+  function edgeBank(side, peak, span, foot) {
     if (role !== "ground" || !(peak > 0) || !(span > 0)) return false;
     if (!bankFill) { bankFill = new Float64Array(count); }
+    if (!bankLift) { bankLift = new Float64Array(count); bankLiftMax = new Float64Array(count); }
+    /* FOOT＝外端落地带宽：至少盖住 pile 边缘的内缩量（右端 16px），且不窄于 0.35×峰高——落地坡太窄
+     * （16px 内落 105px）视觉上仍近似直壁；37px 的坡脚才看得出是「坡」。上限取跨度的一半。 */
+    var FOOT = Math.max(Number.isFinite(foot) && foot > 0 ? foot : 0, peak * 0.35);
+    FOOT = Math.min(FOOT, span * 0.5);
+    var dist0 = side === "left" ? FOOT : -FOOT;   /* 堤峰原点相对 pile 边缘往内收 */
+    /* 内侧收口（1.3.2 后段，用户：两侧雪堆和输入框的雪堆衔接不连贯）：找到这一侧第一个被控件压住的列，
+     * 堤高在贴近它之前按 0.9×峰宽的顺坡收到 0——堤以坡面汇入输入框下沿的薄雪线，不再一个方角抵着卡片圆角。
+     * 没有贴面控件（空地开阔）时不收口，靠窗缘的自然 smoothstep 照旧。 */
+    var xInner = -1, bi;
+    if (side === "left") { for (bi = 0; bi < count; bi++) if (gapCapped[bi]) { xInner = (bins[bi].left + bins[bi].right) * 0.5; break; } }
+    else { for (bi = count - 1; bi >= 0; bi--) if (gapCapped[bi]) { xInner = (bins[bi].left + bins[bi].right) * 0.5; break; } }
+    var blendW = peak * 0.9;
     for (var ei = 0; ei < count; ei++) {
-      var ecx = (bins[ei].left + bins[ei].right) * 0.5, dist = side === "left" ? ecx - x0 : x1 - ecx;
+      var ecx = (bins[ei].left + bins[ei].right) * 0.5, dist = side === "left" ? ecx - (x0 + dist0) : (x1 + dist0) - ecx;
       var t = Math.max(0, Math.min(1, 1 - dist / span)), s = t * t * (3 - 2 * t);
       if (s <= 0) { if (bankFill[ei] === 0) bankFill[ei] = baseProfile[ei]; continue; }
+      /* 被控件压住的列（gapCapped：上方卡片贴着面）不抬堤——地面 pile 横贯全窗、输入框只是中段的遮挡物，
+       * 窗口收窄后堤的跨度会伸进卡片正下方，基线一抬、堤体（fb 填到底）整段画在输入框上（2026-12-21 用户：
+       * 窗口缩小后两侧积雪遮盖输入框）。堤只留在卡片两侧的真实空地，跨度不回缩——空地上的坡形照旧。 */
+      if (gapCapped[ei]) { if (bankFill[ei] === 0) bankFill[ei] = baseProfile[ei]; continue; }
       if (!bankFill[ei]) bankFill[ei] = baseProfile[ei];   /* 首次触及：捕获未抬升的原线 */
-      baseProfile[ei] = Math.min(baseProfile[ei], baseY - peak * s);
+      var taper = 1;
+      if (xInner >= 0) {
+        var dInner = side === "left" ? xInner - ecx : ecx - xInner;
+        if (dInner < blendW) { var t2 = Math.max(0, dInner / blendW); taper = t2 * t2 * (3 - 2 * t2); }
+      }
+      /* 外端落地（同上）：距 pile 边缘 FOOT 内再乘一道落地 smoothstep，坡脚在 pile 边缘处恰好为 0——
+       * 没有这道，主 smoothstep 在 16px 处还剩约 8px 的台阶，贴着背景仍是一道细直壁。 */
+      var dEdge = side === "left" ? ecx - x0 : x1 - ecx;
+      if (FOOT > 0 && dEdge < FOOT) { var t3 = Math.max(0, dEdge / FOOT); taper *= t3 * t3 * (3 - 2 * t3); }
+      var lift = peak * s * taper;
+      if (lift > bankLiftMax[ei]) bankLiftMax[ei] = lift;
+      bankLift[ei] = bankLiftMax[ei];
+      baseProfile[ei] = Math.min(baseProfile[ei], baseY - bankLift[ei]);
       bankFill[ei] = baseY;                                /* 该列的雪体要填到平地面 */
-      capProfile[ei] = Math.min(capProfile[ei], surfaceMaxDepth * (1 - 0.5 * s));
+      /* 容量随地形一起收（1.3.2 后段，2026-12-22 真机：坡脚方角是积雪堆的）——基线落地了但容量仍是满厚度，
+       * 落在坡脚的雪就把落地坡重新堆成一道 20px 的垂直边。坡脚带与内侧收口带的容量按 taper 线性收到 0.6px
+       * 以下（留一粒薄雪让坡面有质感），中段照旧只收一半。 */
+      capProfile[ei] = Math.min(capProfile[ei], Math.max(0.6, surfaceMaxDepth * (1 - 0.5 * s) * taper));
+      /* 坡脚带与内侧收口带的列容量被钉死（gapCapped：雪丘生长不得抬回）——不钉的话 deposit 的雪丘
+       * 把坡脚容量一路抬回满厚度，落地坡被积雪重新堆成垂直边（2026-12-22 真机：坡脚方角）。 */
+      if (taper < 0.999) gapCapped[ei] = 1;
     }
     return true;
   }
@@ -275,6 +318,31 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
     if (!raised) return true;
     var left = Math.min(a, b), right = Math.max(a, b);
     return right < raised.left || left >= raised.right || (left >= raised.left && right < raised.right);
+  }
+  /* 铲刀过境推平堤（1.3.2 后段，用户：除雪时两侧的雪堆没有清理掉）：刀口扫过的列把当前抬升清到 0
+   * （推平后与中间被清空的地面一致、透出背景），返回削掉的「堤面积」（px²，供调用方喷雪屑）。
+   * 之后 bankTick 按长周期回长（tau 150s，用户反馈 75s 回长太快、清空状态看不见）。堤不在账本里，
+   * 推平不动雪量守恒。 */
+  function plowErodeBank(left, right) {
+    if (!bankLift || role !== "ground") return 0;
+    var first = indexAt(Math.max(x0, left)), last = indexAt(Math.min(x1, right)), area = 0;
+    for (var i = first; i <= last; i++) {
+      if (bankLift[i] <= 0) continue;
+      area += bankLift[i] * binW[i];
+      bankLift[i] = 0;
+      baseProfile[i] = baseY;
+    }
+    return area;
+  }
+  /* 堤的回长：按长周期向设计堤形靠拢（tau 75s）——铲车每分钟一趟，两侧雪堆在「推平↔长回来」里循环。 */
+  function bankTick(dt) {
+    if (!bankLift || role !== "ground" || !(dt > 0)) return;
+    var k = 1 - Math.exp(-dt / ZU_SNOW_BANK_REGROW_TAU);
+    for (var i = 0; i < count; i++) {
+      if (bankLiftMax[i] <= 0 || bankLift[i] >= bankLiftMax[i]) continue;
+      bankLift[i] = Math.min(bankLiftMax[i], bankLift[i] + (bankLiftMax[i] - bankLift[i]) * k);
+      baseProfile[i] = baseY - bankLift[i];
+    }
   }
   function total() {
     var sum = 0;
@@ -600,6 +668,9 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
       var nextRho = density[i] + (ZU_SNOW_DENSITY_MAX - density[i]) * kernel * pressure * 0.6;
       if (!(nextRho > density[i])) continue;
       var columnMass = heights[i] * density[i] * binW[i];
+      /* 踩实保底 0.4px（1.3.2 后段，用户：雪堆上的黑色竖纹）：反复踩踏把列高压穿到 ≤0.02 会变成「地形列」，
+       * 沿 walk 路径拉出一条条黑色竖纹；低于 0.4px 就不再压实（质量守恒不动，只是这列踩不动了）。 */
+      if (columnMass / (nextRho * binW[i]) < 0.4) continue;
       density[i] = nextRho;
       heights[i] = columnMass / (nextRho * binW[i]);
       changed = true;
@@ -633,7 +704,7 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
   }
   /* isSettled()：松弛是否在休眠（测试观测点，不进逐帧日志）；span()：支撑区间的零分配读法（热路径不再为读一个
    * 冻结对象去复制整份快照——SnowFX v2.1 R2 资源审计发现胶囊伙伴每个定步复制一次雪面数组）。 */
-  return { deposit: deposit, extract: extract, relax: relax, smoothGapRidge: smoothGapRidge, crossing: crossing, topAt: topAt, capAt: capAt, growCap: growCap, floorAt: floorAt, edgeBank: edgeBank, sameShelf: sameShelf, importSegment: importSegment, capTotal: capTotal, openFill: openFill, snapshot: snapshot, copyHeights: copyHeights, copyBody: copyBody, ledger: ledger, stamp: stamp, bodyStep: bodyStep,
+  return { deposit: deposit, extract: extract, relax: relax, smoothGapRidge: smoothGapRidge, crossing: crossing, topAt: topAt, capAt: capAt, growCap: growCap, floorAt: floorAt, edgeBank: edgeBank, plowErodeBank: plowErodeBank, bankTick: bankTick, sameShelf: sameShelf, importSegment: importSegment, capTotal: capTotal, openFill: openFill, snapshot: snapshot, copyHeights: copyHeights, copyBody: copyBody, ledger: ledger, stamp: stamp, bodyStep: bodyStep,
     isSettled: function () { return !relaxActive; }, span: function () { return supportSpan; },
     allow: function (next) { allowed = next || { snow: true, pet: true, vehicle: true, snowball: role !== "capsule", snowman: role !== "capsule", maxConcurrentActors: role === "capsule" ? 1 : 6 }; } };
 }
@@ -745,9 +816,10 @@ function zuSnowCreateSimulation(opts) {
   });
   var patchView = null;   /* 最近一次 step 的 patch 视图（drawSnapshot 借阅给渲染） */
   var plowWake = { wake: 1, x: 0, y: 0, vx: 0, vy: 0, radius: 0, age: 0, life: 1 };   /* SnowFX 5.0 车辆尾流复用对象 */
-  /* F11 脚印记录：{region, x, t0, life}，上限 64 环形覆盖，经 snapshot().footprints 给两个绘制后端。 */
+  /* F11 脚印记录：{region, x, t0, life, dx, dy, rx, ry}（dx／dy 左右脚交替偏移、rx／ry 印面尺寸，
+   * 无元数据的盖印全 0＝渲染退回固定小印），上限 64 环形覆盖，经 snapshot().footprints 给两个绘制后端。 */
   var footprints = [];
-  var ZU_SNOW_FOOTPRINT_MAX = 64, ZU_SNOW_FOOTPRINT_LIFE = 30;
+  var ZU_SNOW_FOOTPRINT_MAX = 64, ZU_SNOW_FOOTPRINT_LIFE = 12;
   /* F12 指针风脉冲：最多同时 4 个（超出丢最老），速度 ≤600px/s、半径 ≤220px、寿命 ≤1.2s，靠近即合并采样。
    * 1.3.2：半径与寿命放大（原 160px／0.9s 只扰动檐口一小片，看不出）。 */
   var pulses = [], PULSE_CAP = 4, PULSE_SPEED_MAX = 600, PULSE_RADIUS_MAX = 220;
@@ -2017,11 +2089,16 @@ function zuSnowCreateSimulation(opts) {
           var half = Math.min(24 * baseScale, Math.max(4, span / 2 - 1));   /* 窄面：占位收窄，渲染端按面宽缩树 */
           var onLedge = ledges[i], wants = config.placement === "both" && ((onLedge && !hasFloor) || (!onLedge && !hasLedge)) ? ["edge", "inner"] :
             [config.placement === "edges" ? "edge" : "inner"];
+          /* 地面两侧都种（1.3.2 后段，用户：雪人只在左侧活动，请随机两侧都活动）：地面横贯全窗、输入框
+           * 居中遮挡，左右各有一块空地——以前只种左锚一棵；现在左空地一棵、右空地再一棵（innerR，请求点在
+           * 面的右 30% 锚区，分配器按请求点定锚侧）。只有一块空地时第二棵落不下就不种。 */
+          if (!onLedge && wants.indexOf("innerR") < 0) wants = wants.concat(["innerR"]);
           for (var wi = 0; wi < wants.length && autoTrees < 4; wi++) {
             /* id 带槽位名而不是序号：地面面出现／消失让 wants 从 1 个变 2 个时，同一条边的树 id 不变，成长与挂着的礼物得以保留。 */
             var treeId = "tree." + s.id + "." + wants[wi];
+            var innerRel = wants[wi] === "innerR" ? 1 - 0.3 * 0.55 : 0.3 * 0.55;
             /* 自动树按成熟宽度占预算（reserveHalf）：成长过程不会把 pane 顶过 35%（SnowFX v2.1 R2 · D）。 */
-            var spot = decor.place({ id: treeId, kind: "tree", region: i, x: wants[wi] === "edge" ? r.x0 + half : r.x0 + span * 0.3 * 0.55, half: half,
+            var spot = decor.place({ id: treeId, kind: "tree", region: i, x: wants[wi] === "edge" ? r.x0 + half : r.x0 + span * innerRel, half: half,
               reserveHalf: half * ZU_SNOW_TREE_MAX_GROWTH, reserveShare: wants.length, seed: 17 + i });
             if (!spot.ok) continue;
             var tx = Math.max(r.x0 + 9, Math.min(r.x1 - 9, spot.x));
@@ -2223,8 +2300,10 @@ function zuSnowCreateSimulation(opts) {
         var np = next[nb2];
         if (np !== leftMost && np !== rightMost) continue;
         var nps = np.snapshot(), bankRun = Math.min(bankSpan, (nps.x1 - nps.x0) * 0.9);
-        if (np === leftMost) np.edgeBank("left", bankPeak, bankRun);
-        if (np === rightMost) np.edgeBank("right", bankPeak, bankRun);
+        /* 堤峰内收 FOOT＝pile 边缘到窗格缘的内缩量（sim width＝窗格宽；右端 05-host 留了 16px 给滚动条，
+         * 左端 bounds.x 贴缘为 0）——坡脚在 pile 边缘前落地，贴着背景不再是一道直壁。 */
+        if (np === leftMost) np.edgeBank("left", bankPeak, bankRun, Math.max(0, snowViewport ? nps.x0 - snowViewport.x : nps.x0));
+        if (np === rightMost) np.edgeBank("right", bankPeak, bankRun, Math.max(0, width - nps.x1));
       }
     }
     var previous = piles.map(function (pile) { return pile.snapshot(); });
@@ -3078,11 +3157,12 @@ function zuSnowCreateSimulation(opts) {
   }
   /* ── SnowFX 4.1 · F7–F10：AI 联动（Core 归一后的快照与事件经 provider 转来；schema 1.1.1 起默认开） ── */
   var aiOn = false, aiLevel = 0, aiTarget = 0, aiPhase = "unknown", aiSpeedTps = null, aiSeenAt = -1e9, aiRiskLevel = 0, aiRiskAt = -1e9,
-    aiSuccessAt = -1e9, aiErrorAt = -1e9, aiPulseAt = -1e9;
-  var AI_CELEBRATE_COOLDOWN = 30, AI_ERROR_COOLDOWN = 10, AI_PULSE_MIN_GAP = 0.2, AI_SPEED_TTL = 3;
+    aiSuccessAt = -1e9, aiErrorAt = -1e9, aiPulseAt = -1e9, aiBurstAt = -1e9;
+  var AI_CELEBRATE_COOLDOWN = 30, AI_ERROR_COOLDOWN = 10, AI_PULSE_MIN_GAP = 0.2, AI_SPEED_TTL = 3, AI_BURST_COOLDOWN = 12;
   /* 相位基线（1.3.2）：没有速度样本（tps 为 null／过期）时生成／工具也该有看得出的天气——此前目标恒为 0，
-   * 速率源一缺整条联动就没动静。思考给小风；空闲／未知恒为 0。 */
-  var AI_ACTIVE_BASE = 0.4, AI_THINK_CAP = 0.3;
+   * 速率源一缺整条联动就没动静。思考给小风；空闲／未知恒为 0。（1.3.2 后段：基线再抬到 0.55／0.45——
+   * 用户默认暴雪强风下 0.4 的耦合量被基线天气淹没，实测感知不到。） */
+  var AI_ACTIVE_BASE = 0.55, AI_THINK_CAP = 0.45;
   function setAiEnabled(enabled) {
     if (typeof enabled !== "boolean") return false;
     aiOn = enabled;
@@ -3093,7 +3173,13 @@ function zuSnowCreateSimulation(opts) {
     if (aiOn && ai === null) { aiPhase = "unknown"; aiSpeedTps = null; aiTarget = 0; aiRiskLevel = 0; return true; }   /* Core 撤回 ai：全部回中性 */
     if (!aiOn || !ai || typeof ai !== "object") return false;
     var phases = ["idle", "thinking", "generating", "tool", "unknown"];
+    var wasQuiet = aiPhase === "idle" || aiPhase === "unknown" || aiPhase === "thinking";
     aiPhase = phases.indexOf(ai.phase) >= 0 ? ai.phase : "unknown";
+    /* 开场爆发（1.3.2 后段）：从安静态踏入生成／工具的一刻来一阵暴雪（12s 冷却）——发送消息的瞬间
+     * 天气立刻迎头一变，是整条联动里最可感的一下；只点火 blizzardT，不动粒子预算。 */
+    if (wasQuiet && (aiPhase === "generating" || aiPhase === "tool") && activeClock - aiBurstAt >= AI_BURST_COOLDOWN) {
+      aiBurstAt = activeClock; blizzardT = Math.max(blizzardT, 2.2);
+    }
     var tps = typeof ai.speedTps === "number" && isFinite(ai.speedTps) ? Math.max(0, Math.min(2000, ai.speedTps)) : null;
     /* 速度过期（Core 的 TTL 到了会送 null）：生成／工具退到相位基线、思考退到小风，其余回中性。
      * 空闲／未知恒为 0；思考有速度时也只到 AI_THINK_CAP。 */
@@ -3685,8 +3771,11 @@ function zuSnowCreateSimulation(opts) {
     var lane = ranges[b.region];
     /* SnowTale buildSnowman (Buddies.swift:1486-1512): Dock [15,11,8] / ground [19,14,10]. */
     var radii = ledges[b.region] ? [15, 11, 8] : [19, 14, 10];
-    /* 自动雪人与自动树同在锚侧成组（主视觉集中在一侧）；落位由分配器裁决，没位就不堆。 */
-    var desiredX = Math.max(lane.x0 + 22, Math.min(lane.x1 - 22, lane.x0 + (lane.x1 - lane.x0) * 0.16 + b.idx * 9));
+    /* 自动雪人落在伙伴这一侧的空地（1.3.2 后段，用户：雪人只在左侧活动，请随机两侧都活动）——以前恒落在
+     * 面宽 16% 处（左锚），现在按伙伴序号奇偶在左右空地轮换：请求点给左／右 16%，分配器按请求点定锚侧。
+     * 落位由分配器裁决，没位就不堆。 */
+    var laneW = lane.x1 - lane.x0, smRel = (b.idx % 2 === 0) ? 0.16 : 1 - 0.16;
+    var desiredX = Math.max(lane.x0 + 22, Math.min(lane.x1 - 22, lane.x0 + laneW * smRel + (b.idx % 2 === 0 ? 1 : -1) * b.idx * 9));
     var existing = snowmen.filter(function (m) { return m.region === b.region; });
     var sx = safeSnowmanXIn(piles[b.region], lane, desiredX, radii, existing);
     if (sx === null) return false;
@@ -3851,13 +3940,23 @@ function zuSnowCreateSimulation(opts) {
    * 脚下没有雪（topAt ≤0.5px）不落：裸地不印。 */
   function buddyStepFoot(b, dt) {
     if (b.falling || b.ladderProgress >= 0 || b.region < 0 || b.region >= piles.length) return;
-    if (b.footClock === undefined) b.footClock = 0.2 + 0.1 * (b.idx % 3);
+    if (b.footClock === undefined) { b.footClock = 0.2 + 0.1 * (b.idx % 3); b.footX = b.x; }
     b.footClock -= dt;
     if (b.footClock > 0) return;
+    /* 站着不动不盖章（1.3.2 后段，用户：雪堆上的黑色东西太丑）——原地每 0.5s 一枚同位印会叠成黑团；
+     * 与上次盖印位置相距 ≥5px（真在走）才落印。散步是直接改 x（不走 vx），所以用位置差判定。 */
+    var moved = Math.abs(b.x - b.footX);
+    b.footX = b.x;
+    if (moved < 5) { b.footClock = 0.2; return; }
     var top = piles[b.region].topAt(b.x);
     if (top === null || top <= 0.5) { b.footClock = 0.1; return; }
     b.footClock = 0.5;
-    stampFoot(b.region, b.x, 6 + (b.idx % 4), 0.25);
+    /* 脚印跟着脚走（1.3.2 后段）：左右脚交替（行进方向 ±2×scale、深浅 ±1.3×scale 各错开），印面按物种脚宽
+     * 表 BUDDY_FOOT_W×scale 折算——不再全是同一个 4.2×1.7 的中心点（用户：印子和雪人的脚对不上）。 */
+    b.footParity = !b.footParity;
+    var bs = b.scale || 1, side = b.footParity ? 1 : -1, fw = (BUDDY_FOOT_W[b.kind] || 24) * bs;
+    stampFoot(b.region, b.x, 6 + (b.idx % 4), 0.25,
+      { dx: side * 2.0 * bs, dy: side * 1.3 * bs, rx: fw / 5.2, ry: fw / 5.2 * 0.45 });
   }
   function stepVisualAndBuddies() {
     for (var ci = clumps.length - 1; ci >= 0; ci--) {
@@ -4400,12 +4499,14 @@ function zuSnowCreateSimulation(opts) {
       if (blizzardClock >= 45) { blizzardT = 4.0; blizzardClock = 0; }
     }
     /* SnowFX 4.1 · F7：AI 速度→天气目标。目标 = log1p(tps/40)/log1p(2000/40)（tps 钳 0..2000；null/过期按相位基线，
-     * 见 setAiState），上升时间常数 1.2s、回落 2s；放大阵风幅度（×(1+2.4·level)）并加一股慢摆的横向推风
-     * （≤±70px/s·level，周期约 27s）——只放大阵风时肉眼分不出（1.3.2 加强）。不改粒子预算、不进账本；
-     * 关闭或 level=0 时乘数恰为 1、推风恰为 0。 */
+     * 见 setAiState），上升时间常数 1.2s、回落 2s；放大阵风幅度（×(1+2.4·level)）、加一股慢摆横向推风
+     * （≤±150px/s·level，周期约 12.6s）与一股顺向的平均风推升（+130px/s·level），并在逐步积分里抬落速
+     * （×(1+0.45·level)，见下方 flake.vy）。（1.3.2 后段：用户默认暴雪＋0.7 强风时屏上雪量已饱和、风场本就
+     * 混乱，0.4 基线＋±70 摆动淹没在噪声里——把可感通道换成「平均风＋落速＋开场爆发」，幅度全面加大。）
+     * 不改粒子预算、不进账本；关闭或 level=0 时乘数恰为 1、推风恰为 0、落速恰为原值。 */
     aiTick(stepSize);
     var blizzardBoost = (blizzardT > 0 ? 2.2 : 1) * (1 + 2.4 * aiLevel);
-    var aiDrift = aiLevel * 70 * Math.sin(activeClock * 0.23);
+    var aiDrift = aiLevel * 150 * Math.sin(activeClock * 0.5);
     if (meteorsEnabled && !(automatic && automatic.busy) && !meteors.length) {
       meteorClock += stepSize;
       if (meteorClock >= 20 + (random() || 0) * 16) {
@@ -4446,7 +4547,7 @@ function zuSnowCreateSimulation(opts) {
      * wind = windBias*150 + gust, gustScale = 0.75 + intensityFraction*1.10. */
     var intensity = automatic ? Math.max(0, Math.min(1, (automatic.density - 40) / 910)) : 0;
     var gust = (14 * Math.sin(activeClock * 0.11) + 9 * Math.sin(activeClock * 0.37 + 1.3) + 6 * Math.sin(activeClock * 0.9 + 0.4)) * (0.75 + intensity * 1.10) * blizzardBoost;
-    var windBase = automatic ? automatic.wind * 150 + gust + aiDrift : 0;
+    var windBase = automatic ? automatic.wind * 150 + gust + aiDrift + aiLevel * 130 : 0;
     /* SnowFX 4.1 · F5：风场是物理层的单一来源，两个绘制后端经 wind() 读同一组数（围巾摆动相位、
      * 雪尘、鼠标局部风都在它上面合成）；不进 snapshot——快照形状与既有固定种子回归逐位不变。 */
     windNow.x = windBase; windNow.t = activeClock;
@@ -4479,7 +4580,8 @@ function zuSnowCreateSimulation(opts) {
         var lift = Math.sin(activeClock * 0.85 + (flake.phase || 0) + flake.x * 0.005) * (flake.layer === 0 ? 1.8 : 3.6)
           + windTmp.y * 0.22 * wf;   /* 垂直气流吃网格 y 分量（升降气流的空间变化） */
         flake.vx += (targetVx - flake.vx) * kX;
-        flake.vy += (Math.max(10, (flake.targetVy || flake.vy) + lift) - flake.vy) * kY;
+        /* F7 落速增益：AI 活跃时雪整体加速下落（×(1+0.45·level)），屏上最直观的运动学变化；level=0 恰为原值。 */
+        flake.vy += (Math.max(10, (flake.targetVy || flake.vy) * (1 + 0.45 * aiLevel) + lift) - flake.vy) * kY;
         if (flake.rotSpeed) flake.rotation = ((flake.rotation || 0) + stepSize * flake.rotSpeed) % 6.283185;
         if (flake.tumbleSpeed) flake.tumblePhase = ((flake.tumblePhase || 0) + stepSize * flake.tumbleSpeed) % 6.283185;
       }
@@ -4852,6 +4954,13 @@ function zuSnowCreateSimulation(opts) {
         }
         removed = piles[plow.region].extract(sweptLo, sweptHi,
           plow.routeClass === "capsule" ? 1 : PLOW_RESIDUE, undefined, true);
+        /* 铲刀顺带推平靠墙雪堤（main v861-863 线）：刀口扫过的列削到残根，削落量按面积喷几粒雪屑——
+         * 用户：除雪时两侧的雪堆雪丘没有清理掉。雪堤是地形不进账本，削落只出视觉粒子。 */
+        var bankArea = piles[plow.region].plowErodeBank(sweptLo, sweptHi);
+        if (bankArea > 3) {
+          var bFloor = piles[plow.region].floorAt(Math.max(ranges[plow.region].x0, Math.min(ranges[plow.region].x1, plow.front)));
+          for (var bbk = 0; bbk < 2; bbk++) pushClump(plow.front + rand(-4, 4) * plow.scale, bFloor - rand(4, 16) * plow.scale, plow.dir * rand(110, 260) * plow.scale, -rand(70, 190) * plow.scale, rand(1.6, 3.0));
+        }
       }
       if (removed !== null) {
         var gathered = removed > 0 ? removed : 0;
@@ -5059,7 +5168,7 @@ function zuSnowCreateSimulation(opts) {
      * 换代或超支驱逐后立件池永远不再重生）。顺序＝对账（树/礼物的占位与预算先就位）→ 篝火/路灯按
      * 优先级落位（放不下才走让位链）→ 礼物队列；立件不挤掉礼物落位。 */
     if (++decorClock >= 15) { decorClock = 0; reconcileDecor(); syncGroundDecor(); drainGiftQueue(); }
-    for (var ri = 0; ri < piles.length; ri++) piles[ri].relax(plow && plow.region === ri ? plow.front : undefined);
+    for (var ri = 0; ri < piles.length; ri++) { piles[ri].relax(plow && plow.region === ri ? plow.front : undefined); piles[ri].bankTick(stepSize); }
     stepVisualAndBuddies();
     for (var n = snowmen.length - 1; n >= 0; n--) {
       var man = snowmen[n];
@@ -5210,7 +5319,7 @@ function zuSnowCreateSimulation(opts) {
   /* F11 脚印：把一次「踩踏」落到某个承载面上——snowBody 面上做余弦核压实（质量不变、密度↑高度↓），
    * 同时追加一条可渲染脚印记录（上限 64，环形覆盖；过期由雪体子步清理）。伙伴／雪人／角色走过、
    * 礼物落地凹陷都走这一个入口；边缘冰棱／水珠是渲染侧的事，物理只暴露 pile.snapshot().density。 */
-  function stampFoot(region, x, radius, pressure) {
+  function stampFoot(region, x, radius, pressure, foot) {
     if (!Number.isInteger(region) || region < 0 || region >= piles.length || !ranges[region]) return false;
     if (![x, radius, pressure].every(Number.isFinite) || radius <= 0 || pressure <= 0) return false;
     var lane = ranges[region];
@@ -5218,7 +5327,11 @@ function zuSnowCreateSimulation(opts) {
     piles[region].stamp(cx, Math.max(2, Math.min(120, radius)), Math.min(1, pressure));
     if (!(piles[region].topAt(cx) > 0.5)) return false;   /* 审查 1 MINOR-4：裸地不留脚印条目（渲染侧同样以列内雪高 >0.5 为门槛） */
     if (footprints.length >= ZU_SNOW_FOOTPRINT_MAX) footprints.shift();
-    footprints.push({ region: region, x: cx, t0: activeClock, life: ZU_SNOW_FOOTPRINT_LIFE });
+    /* foot＝显示元数据（1.3.2 后段）：dx／dy 左右脚交替偏移、rx／ry 印面尺寸——渲染按它画成「这只走兽的脚印」，
+     * 不传时全 0，渲染退回固定小印（4.2×1.7 的旧形状语义）。 */
+    footprints.push({ region: region, x: cx, t0: activeClock, life: ZU_SNOW_FOOTPRINT_LIFE,
+      dx: foot && Number.isFinite(foot.dx) ? foot.dx : 0, dy: foot && Number.isFinite(foot.dy) ? foot.dy : 0,
+      rx: foot && Number.isFinite(foot.rx) && foot.rx > 0 ? foot.rx : 0, ry: foot && Number.isFinite(foot.ry) && foot.ry > 0 ? foot.ry : 0 });
     return true;
   }
   /* F12 指针风脉冲：指针速度 → 局部高斯风。能量与寿命有界（速度钳 600、半径钳 160、寿命钳 0.9s）；
@@ -5329,7 +5442,8 @@ function zuSnowCreateSimulation(opts) {
     ladders: ladders.map(function (ld) { return { id: ld.id, region: ld.region, targetRegion: ld.targetRegion, toward: ld.toward, x0: ld.x0, y0: ld.y0, x1: ld.x1, y1: ld.y1, raise: ld.raise, state: ld.state }; }),
     /* F11 脚印（SnowFX 4.1）：{region, x, t0, life}，上限 64 环形覆盖；透明度＝1−(clock−t0)/life。
      * 顶层键集只增不改（footprints 排在 ladders 之后），snowBody=false 时不被任何既有路径写入、恒为空数组。 */
-    footprints: footprints.map(function (fp) { return { region: fp.region, x: fp.x, t0: fp.t0, life: fp.life }; }),
+    footprints: footprints.map(function (fp) { return { region: fp.region, x: fp.x, t0: fp.t0, life: fp.life,
+      dx: fp.dx || 0, dy: fp.dy || 0, rx: fp.rx || 0, ry: fp.ry || 0 }; }),
     buddies: buddies.filter(function (b) { return b.falling || !coveredAt(b.region, b.x, b.y); }).map(function (b) { return { id: b.id, kind: b.kind, idx: b.idx, region: b.region, x: b.x, y: b.y, dir: b.dir,
       scale: b.scale || 1, surfaceRole: b.surfaceRole || "ground",
       hopY: b.hopY, tilt: b.tilt, pawSwing: b.pawSwing, scaleX: b.scaleX, scaleY: b.scaleY, wallSide: b.wallSide,

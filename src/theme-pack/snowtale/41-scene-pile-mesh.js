@@ -379,8 +379,23 @@ function raxCreateSnowPileMesh(Pixi, parent, appearance, gl) {
           vo++;
           /* Bottom vertex (slightly extended below baseY for clean contact seating) */
           var p1 = vo * 2, d1 = vo * 4, e1 = vo * 2;
-          node.posArr[p1] = pt.x; node.posArr[p1 + 1] = ptFill + padBot;
-          node.dataArr[d1] = topY; node.dataArr[d1 + 1] = ptFill; node.dataArr[d1 + 2] = pt.slope; node.dataArr[d1 + 3] = lx;
+          /* footK：堤体坡脚（堤线落到地面的列，fb−base ≤3px）带体厚度只剩 padBot——按比例收窄底顶点的
+           * 外扩，让 thick 随 lift 线性趋 0（着色器 thick≤0.01 即 discard）：坡脚在 pile 边界前就淡没了，
+           * 不再在边界处留一个 alpha≈0.7 的方角（v861 真机复量）。非堤列 footK＝1、外扩照旧。 */
+          var footK = Number.isFinite(pt.fb) ? Math.max(0, Math.min(1, (pt.fb - ptBase - 0.3) / 3)) : 1;
+          node.posArr[p1] = pt.x; node.posArr[p1 + 1] = ptFill + padBot * footK;
+          /* 1.3.2 后段（用户：雪堆上黑色竖纹）：h≈0 的堤列填充体在着色器里会退化——distBot≤0 让贴地压暗
+           * 刷满整段、v≈1 直落 uBotColor，沿 walk 路径拉出黑色竖条。堤体列的底顶点把名义基线放大到
+           * (ptFill+padBot-topY)/0.65，让填充体的 v 钳在 0.65（中调雪体）、贴地压暗只落在支撑线上方。
+           * 只对「基线被抬高的堤体列」（ptFill 明显低于 ptBase，即坡身）启用；坡脚（base≈fill）与普通雪列
+           * 照旧——否则 thick 被虚增、alpha 强制不透明，坡脚在 pile 边界被垂直截止成方角（v861 真机复量）。 */
+          var bankBody = Number.isFinite(pt.fb) && pt.fb - ptBase > 3;
+          node.dataArr[d1] = topY;
+          /* 名义基线：普通雪列与坡脚列＝真实底（随 footK 收窄，thick 趋 0 即被着色器丢弃）；
+           * 堤体列（基线被抬高 ≥3px 且无积雪）放大到 (fill−top)/0.65，让填充体 v 钳在 0.65 的中调雪体。 */
+          var fillBot = ptFill + padBot * footK;
+          node.dataArr[d1 + 1] = (pt.h > 0.5 || !bankBody) ? fillBot : topY + (fillBot - topY) / 0.65;
+          node.dataArr[d1 + 2] = pt.slope; node.dataArr[d1 + 3] = lx;
           node.extraArr[e1] = depth; node.extraArr[e1 + 1] = densHere;
           vo++;
         }
@@ -425,6 +440,20 @@ function raxCreateSnowPileMesh(Pixi, parent, appearance, gl) {
     if (uploaded) { stats.uploads++; stats.uploadBytes += uploadBytes; }
     stats.vertices = totalVerts; stats.triangles = totalTris;
   }
+  /* 与上次实际绘制比较，微小变化累积到 1/4 CSS 像素后重绘。断面、填充底和亮边开关立即跟随。 */
+  var drawnSegments = null, drawnLook = "";
+  function sameGraphics(segments, look) {
+    if (!drawnSegments || drawnLook !== look || drawnSegments.length !== segments.length) return false;
+    for (var i = 0; i < segments.length; i++) {
+      var prev = drawnSegments[i], next = segments[i];
+      if (prev.baseY !== next.baseY || prev.points.length !== next.points.length) return false;
+      for (var j = 0; j < next.points.length; j++) {
+        var a = prev.points[j], b = next.points[j];
+        if (a.x !== b.x || a.base !== b.base || a.fb !== b.fb || (a.h >= 0.6) !== (b.h >= 0.6) || Math.abs(a.h - b.h) >= 0.25) return false;
+      }
+    }
+    return true;
+  }
   /* Graphics 回退每次整幅重画（无法只重画脏面）：`dirty` 在这条路径上不裁剪，否则被跳过的静态面会随
    * gfx.clear() 一起消失。 */
   function updateGraphics(piles, appearanceNext, dpr, maxDepth, dirty) {
@@ -439,6 +468,10 @@ function raxCreateSnowPileMesh(Pixi, parent, appearance, gl) {
       }
     }
     if (!gfx) return;
+    var graphicsLook = currentAppearance + "@" + scale;
+    if (sameGraphics(allSegs, graphicsLook)) return;
+    drawnSegments = allSegs;
+    drawnLook = graphicsLook;
     if (!totalQuads) { gfx.clear(); stats.vertices = 0; stats.triangles = 0; return; }
     /* Clean PCHIP multi-band fallback when Mesh/Shader is unavailable */
     var pal = paletteOf(currentAppearance), look = lookOf(currentAppearance);
@@ -489,6 +522,7 @@ function raxCreateSnowPileMesh(Pixi, parent, appearance, gl) {
       var next = on === true;
       if (next === simple) return false;
       simple = next;
+      drawnSegments = null;
       stats.mode = shader ? (simple ? "graphics-simple" : "mesh-glsl") : "graphics-fallback";
       for (var i = 0; i < nodes.length; i++) if (nodes[i]) nodes[i].mesh.visible = !simple && (nodes[i].liveVerts || 0) > 0;
       /* 着色器可用时，材质档靠 Graphics 接着画（调用方随后强制全量重画一次）；离开材质档把 Graphics 清空藏起，留着复用。
@@ -504,6 +538,7 @@ function raxCreateSnowPileMesh(Pixi, parent, appearance, gl) {
      * lazily; re-point each buffer's data so the full contents are flagged for re-upload (this stacks with the
      * caller's full redraw), and forget the topology versions (index must be rewritten once). */
     invalidate: function () {
+      drawnSegments = null;
       for (var i = 0; i < nodes.length; i++) {
         var node = nodes[i];
         if (!node) continue;
@@ -520,6 +555,7 @@ function raxCreateSnowPileMesh(Pixi, parent, appearance, gl) {
     },
     stats: function () { return Object.assign({}, stats); },
     destroy: function () {
+      drawnSegments = null;
       for (var i = 0; i < nodes.length; i++) if (nodes[i]) destroyNode(nodes[i]);
       nodes = [];
       if (gfx) { try { gfx.destroy(); } catch (e) { } gfx = null; }
