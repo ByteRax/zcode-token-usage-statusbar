@@ -920,10 +920,10 @@ function raxCreateSnowTaleScene(opts) {
         snowViewportSourceCount: (snap.flakes || []).filter(function (f) { return f.groundGap === true; }).length,
         /* Gift distribution is observable so the sleigh drop spread can be verified in the
          * real host (both edges + middle) instead of inferred from a screenshot. */
-        gifts: (snap.gifts || []).map(function (g) { return { id: g.id, region: g.region, x: g.x, y: g.y, resting: g.resting === true, user: g.user === true, pinned: g.pinned === true }; }),
-        /* 摆件（§13）同样导出：真机验收拖树／雪人出输入框时读得到位置与钉住状态。 */
-        trees: (snap.trees || []).map(function (t) { return { id: t.id, region: t.region, x: t.x, baseY: t.baseY, scale: t.scale || 0, growth: t.growth || 0, user: t.user === true, pinned: t.pinned === true }; }),
-        snowmen: (snap.snowmen || []).map(function (m) { return { id: m.id, region: m.region, x: m.x, bottomY: m.bottomY, masses: m.masses.length, user: m.user === true, pinned: m.pinned === true }; }),
+        gifts: (snap.gifts || []).map(function (g) { return { id: g.id, region: g.region, x: g.x, y: g.y, resting: g.resting === true, user: g.user === true }; }),
+        /* 摆件（§13）同样导出：真机验收拖树／雪人出输入框时读得到位置。 */
+        trees: (snap.trees || []).map(function (t) { return { id: t.id, region: t.region, x: t.x, baseY: t.baseY, scale: t.scale || 0, growth: t.growth || 0, user: t.user === true }; }),
+        snowmen: (snap.snowmen || []).map(function (m) { return { id: m.id, region: m.region, x: m.x, bottomY: m.bottomY, masses: m.masses.length, user: m.user === true }; }),
         /* 雪球同样导出（1.2.5：摞着的球能拖、不限两个、扔球能打倒）：真机验收时读得到位置、大小与托在谁上面。 */
         balls: (snap.balls || []).map(function (b) { return { id: b.id, region: b.region, x: b.x, y: b.y, radius: b.radius, supportId: b.supportId, grounded: b.grounded === true, vx: b.vx, vy: b.vy }; }),
         pileMesh: pileMesh ? pileMesh.stats() : null
