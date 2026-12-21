@@ -382,6 +382,35 @@ test("雪堤地形：堤列 h=0 也进段（竖缝消失、带体填到平地面
   assert.equal(plain.length, 2, "未建堤的雪面照旧在清零缝处分段（旧行为不变）：" + plain.length + " 段");
 });
 
+/* ---------- 1.3.2 后段：窄窗下靠墙雪堤不得伸进控件正下方（用户：窗口缩小后两侧积雪遮盖输入框） ---------- */
+test("靠墙雪堤避开被控件压住的列：窄窗地面横贯全窗、输入框是中段遮挡——空地照常抬堤、卡下基线保持平地、分段不画到卡下", () => {
+  const SURF = [{ id: "g", epoch: 1, kind: "floor", role: "ground", x0: 0, x1: 600, top: 0, baseY: 400, legal: true,
+    occluders: [{ role: "composer", x: 120, y: 340, width: 360, height: 60 }] }];
+  const sim = api.zuSnowCreateSimulation({ width: 600, height: 400, maxDepth: 44, rng: lcg(4232), snowBody: true, surfaces: SURF });
+  assert.equal(sim.setGeometry(SURF, { width: 600, height: 400 }, { x: 0, y: 0, width: 600, height: 400 }), true, "带雪视口重设几何");
+  const pile = sim.snapshot().piles[0];
+  const edges = pile.binEdges, prof = pile.baseProfile;
+  const centerOf = (i) => (edges[i][0] + edges[i][1]) / 2;
+  let underCard = 0, freeStrip = 0;
+  for (let i = 0; i < edges.length; i++) {
+    const lift = 400 - prof[i];
+    if (centerOf(i) >= 120 && centerOf(i) <= 480) { underCard++; if (lift > 1e-9) throw new Error("卡下列 x=" + centerOf(i) + " 被抬堤 " + lift.toFixed(1)); }
+    else freeStrip++;
+  }
+  assert.ok(underCard > 100 && freeStrip > 40, "夹具分栏成立：卡下列 " + underCard + "、空地列 " + freeStrip);
+  assert.ok(Math.abs(400 - prof[0] - 2.4 * 44) < 0.6, "左空地外缘仍到堤峰：" + (400 - prof[0]).toFixed(1));
+  assert.ok(Math.abs(400 - prof[edges.length - 1] - 2.4 * 44) < 0.6, "右空地外缘仍到堤峰：" + (400 - prof[edges.length - 1]).toFixed(1));
+  /* 轮廓：全零高度（卡下容量为 0）时，分段只落在两侧空地，绝不画到卡片下方。 */
+  const mk = { x0: pile.x0, x1: pile.x1, baseY: 400, raised: null, role: "ground", maxDepth: 44,
+    binEdges: pile.binEdges, baseProfile: pile.baseProfile, bankFill: pile.bankFill, heights: new Float64Array(edges.length) };
+  const disp = load(["39-snow-display"], ["raxSnowBuildPileSegments"], {});
+  const segs = disp.raxSnowBuildPileSegments(mk, 44, 1, 4000);
+  assert.equal(segs.length, 2, "左右两条空地堤各一段：" + segs.length + " 段");
+  for (const seg of segs) for (const pt of seg.points) {
+    assert.ok(pt.x <= 121 || pt.x >= 479, "轮廓点 x=" + pt.x.toFixed(1) + " 落进卡片正下方了");
+  }
+});
+
 /* ---------- F13 fogDensity：只读 0..1，落雪通量驱动、指数衰减 ---------- */
 test("F13 fogDensity(x)：无落雪为 0；落雪后升高且有界；输入停后指数衰减回 0；NaN 为 0", () => {
   const sim = makeSim({ seed: 4211, snowBody: false, configure: false });   /* 不配发射：通量完全由手动喂雪控制 */

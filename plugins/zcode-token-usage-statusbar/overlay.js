@@ -62029,7 +62029,7 @@ function zuRcTopMenuKey(e) {
 
 
 
- var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.3.2", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.3.2", "snowtale.schema@1.1.1"], bytes: { raw: 1680923, compressed: 362588 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.0", packages: ["frostrink@1.1.0", "frostrink.schema@1.0.1"], bytes: { raw: 295508, compressed: 68474 } } ];
+ var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.3.2", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.3.2", "snowtale.schema@1.1.1"], bytes: { raw: 1681027, compressed: 362582 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.0", packages: ["frostrink@1.1.0", "frostrink.schema@1.0.1"], bytes: { raw: 295508, compressed: 68474 } } ];
 
 
 
@@ -66390,7 +66390,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v854";   // v853 old → v854 new（雪景脚印跟脚走：步印记录加 dx/dy 左右脚交替与 rx/ry 印面尺寸——按物种脚宽表 BUDDY_FOOT_W×scale 折算、渲染按元数据落印，不再全是同一个 4.2×1.7 中心点（2026-12-21 用户：印子和雪人的脚对不上）；无元数据的盖印退回固定小印；静态目录字节随之更新，常驻体积不变）
+    var VERSION = "v855";   // v854 old → v855 new（雪景窄窗防遮框：靠墙雪堤跳过被控件压住的列——地面 pile 横贯全窗时堤跨 316px 会伸进输入框正下方，堤体（fb 填到底）整段画在卡片上（2026-12-21 用户：窗口缩小后两侧积雪遮盖输入框）；堤只留在卡片两侧空地、空地坡形照旧；静态目录字节随之更新，常驻体积不变）
+    
     
     
     

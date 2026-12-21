@@ -262,6 +262,10 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
       var ecx = (bins[ei].left + bins[ei].right) * 0.5, dist = side === "left" ? ecx - x0 : x1 - ecx;
       var t = Math.max(0, Math.min(1, 1 - dist / span)), s = t * t * (3 - 2 * t);
       if (s <= 0) { if (bankFill[ei] === 0) bankFill[ei] = baseProfile[ei]; continue; }
+      /* 被控件压住的列（gapCapped：上方卡片贴着面）不抬堤——地面 pile 横贯全窗、输入框只是中段的遮挡物，
+       * 窗口收窄后堤的跨度会伸进卡片正下方，基线一抬、堤体（fb 填到底）整段画在输入框上（2026-12-21 用户：
+       * 窗口缩小后两侧积雪遮盖输入框）。堤只留在卡片两侧的真实空地，跨度不回缩——空地上的坡形照旧。 */
+      if (gapCapped[ei]) { if (bankFill[ei] === 0) bankFill[ei] = baseProfile[ei]; continue; }
       if (!bankFill[ei]) bankFill[ei] = baseProfile[ei];   /* 首次触及：捕获未抬升的原线 */
       baseProfile[ei] = Math.min(baseProfile[ei], baseY - peak * s);
       bankFill[ei] = baseY;                                /* 该列的雪体要填到平地面 */
