@@ -681,7 +681,9 @@ def _models_plan(count, extras=False, now=None):
     · Model-{N-1} 是最快的模型（1200tok/4s → 300.0），却只有 2 条请求（按请求数排在第五名之后）；
     · 其余 Model-i 每条 (30+2i)×4 tok / 4s → 30+2i t/s（i ≤ 63 时不超过 156，恒慢于最快模型）；
     · 普通身份分摊在最近 11 轮里（每轮 ≤12 个身份，轮块 model_stats 不折并），最新一轮是今天。
-    :x 再混入：Model-02 有请求无速度（缺首字＝缺生成窗口）；Model-03 只以确认归属的子代理
+    :x 再混入：Model-02 有请求无速度（2026-12-18 起单缺首字回退 started 窗可评、缺
+    started_at 又会被按缺端点剔除，改为未完成 status=error 当真正不可评分的原因）；
+    Model-03 只以确认归属的子代理
     请求出现（子会话 sess_models_child，Agent 派发回执指向最新一轮）；供应商 B 下的同名
     Model-01（500tok/2.5s → 200.0）；一条供应商与模型名都是空串的未知身份请求；一个中文名身份
     「星火-认知模型」（360tok/3s → 120.0）。请求的 model_id、
@@ -703,7 +705,11 @@ def _models_plan(count, extras=False, now=None):
         rid = "mq%04d" % serial[0]
         ft = start + 500 if window else None
         ct = start + 500 + gen if window else start + 20000
-        rows.append(_req(rid, session, tid, start, ft, ct, out, source=source, model=model, provider_id=provider))
+        # 无速度行（2026-12-18 起单缺首字回退 started 窗可评、started_at 缺失会被按缺端点
+        # 整行剔除，都不再「有请求无速度」）：改用未完成（status=error → not_completed）
+        # 当真正不可评分的原因，时刻/输出/轮墙钟几何逐值不变
+        rows.append(_req(rid, session, tid, start, ft, ct, out, source=source, model=model,
+                         provider_id=provider, **({} if window else {"status": "error"})))
         return ct
 
     def run_turn(tid, start, spec, min_end=0):
@@ -729,7 +735,7 @@ def _models_plan(count, extras=False, now=None):
                 arith.append(1)
                 spec.append((names[0], MODELS_PROVIDER, [(100, 1000), (900, 3000)], True))
             elif extras and i == 2:
-                spec.append((names[2], MODELS_PROVIDER, [(700, 0)] * 3, False))   # 无首字＝无生成窗口
+                spec.append((names[2], MODELS_PROVIDER, [(700, 0)] * 3, False))   # 无速度：未完成（not_completed），窗口在场也不评
             elif extras and i == 3:
                 continue   # 仅子代理：不占主线程
             else:

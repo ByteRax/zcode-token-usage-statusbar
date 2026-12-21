@@ -550,10 +550,12 @@ class OpTraceWiringTests(FixtureCase):
         kpi = env["data"]["kpi"]
         self.assertEqual(kpi["coverage"], "partial")
         self.assertEqual(kpi["wall_ms"], 10805000)   # 叶子包络：w1 wait 起点 ~ live1 gen 终点（hour3）
-        self.assertEqual(kpi["working_ms"], 247000)
+        # w3 无首字回退 started 窗（2026-12-18）→ 新增 generation 叶 [start, ct)=10s：
+        # working = 247000+10000；gen_ms = 31100+10000（原 [15k,31k) 空档无其他叶子，独占入桶）
+        self.assertEqual(kpi["working_ms"], 257000)
         self.assertEqual(kpi["peak"], 2)
         self.assertEqual(kpi["buckets"],
-                         {"gen_ms": 31100, "wait_ms": 2900, "tool_ms": 187000, "other_ms": 0,
+                         {"gen_ms": 41100, "wait_ms": 2900, "tool_ms": 187000, "other_ms": 0,
                           "overlap_ms": 13000, "unknown_ms": 0})
         self.assertEqual(sum(kpi["buckets"].values()), kpi["active_ms"])
         self.assertLess(sum(kpi["buckets"].values()), kpi["wall_ms"])

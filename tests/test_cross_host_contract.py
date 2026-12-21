@@ -246,7 +246,8 @@ class I01ZcodeSnapshotContractTests(BaseHostTestCase):
         con.row_factory = sqlite3.Row
         base = self.day_ms + 3_600_000
         # 轮 t1：有效段 1000tok/5000ms=200 t/s。
-        # 轮 t2（最新）：r2 上报思考（started 窗口 8000ms → 30 t/s）、r3 缺首字（unrated）、
+        # 轮 t2（最新）：r2 上报思考（started 窗口 8000ms → 30 t/s）、r3 缺首字（2026-12-18
+        # 起回退 started 窗自评 11tok/2000ms=5.5 t/s，不再 unrated）、
         # r4 failed（聚合必剔除）、r5 compact 辅助源（不进速度分母）。
         self.zcode_row(con, "r1", "s", "t1", "main_turn", "GLM-5.3", "completed",
                        base, base + 2000, base + 7000, 1000)
@@ -295,18 +296,20 @@ class I01ZcodeSnapshotContractTests(BaseHostTestCase):
         gen = sum(s["genMs"] for s in stats
                   if s["genMs"] is not None
                   and usage_stats.MIN_GEN_MS <= s["genMs"] < usage_stats.MAX_GEN_MS)
-        self.assertEqual((rated, gen), (1240, 13000))
+        # 2026-12-18 起 r3 缺首字回退 started 窗（22000−20000=2000ms）可评：
+        # rated = 1000+240+11 = 1251，gen = 5000+8000+2000 = 15000
+        self.assertEqual((rated, gen), (1251, 15000))
         expected = round(rated / (gen / 1000), 1)
         self.assertEqual(snap["session"]["avg_tps"], expected)
-        self.assertEqual(snap["session"]["avg_tps"], 95.4)
+        self.assertEqual(snap["session"]["avg_tps"], 83.4)   # 1251 ÷ 15s
         self.assertEqual(snap["today"]["avg_tps"], expected)
 
-        # last.tps = 最新有效样本（request_stats 的 tokPerSec），缺首字段被跳过
+        # last.tps = 最新有效样本（request_stats 的 tokPerSec）；r3 自评 5.5 排最前
         valid = [s for s in sorted(stats, key=lambda s: s["completedAt"], reverse=True)
                  if s["tokPerSec"] is not None]
-        self.assertEqual(len(valid), 2)   # r3 缺首字 → rateUnavailableReason
+        self.assertEqual(len(valid), 3)   # r1/r2/r3 全部可评（2026-12-18 前缺首字段曾无窗被跳过）
         self.assertEqual(snap["last"]["tps"], valid[0]["tokPerSec"])
-        self.assertEqual(snap["last"]["tps"], 30.0)
+        self.assertEqual(snap["last"]["tps"], 5.5)
 
         # 最后一轮（最新完成行的 turn_id）同口径：snapshot last_turn ↔ request_stats 聚合
         last_turn_id = rows[-1]["turn_id"]
@@ -321,8 +324,10 @@ class I01ZcodeSnapshotContractTests(BaseHostTestCase):
         self.assertEqual(turn["gen_ms"], turn_gen)
         self.assertEqual(turn["tps"], round(sum(s["ratedOutput"] for s in turn_stats)
                                             / (turn_gen / 1000), 1))
+        # t2 = r2+r3：rated_output = 240+11 = 251、unrated 0；gen = 8000+2000 = 10000
+        # → 251tok/10s = 25.1（2026-12-18 前 r3 无窗：unrated_output 11、gen 8000、30.0）
         self.assertEqual((turn["tps"], turn["rated_output"], turn["unrated_output"],
-                          turn["gen_ms"]), (30.0, 240, 11, 8000))
+                          turn["gen_ms"]), (25.1, 251, 0, 10000))
 
     def test_i01_today_totals_reconcile_with_completed_rows_sql(self):
         """today 出口 = 完成行 SQL 聚合（含辅助源计数、failed 剔除），帧与直查对账。"""
@@ -351,19 +356,19 @@ class I01ZcodeSnapshotContractTests(BaseHostTestCase):
 
     def test_i01_force_sid_full_snapshot_carries_request_row(self):
         """force 会话恒完整快照：last 段携带模型/耗时/起止（与 request_stats 字段同源）。
-        last 行=r3（最新完成 main_turn，缺首字）；last.tps 回退到 r2 的有效样本。"""
+        last 行=r3（最新完成 main_turn）；2026-12-18 起缺首字回退 started 窗自评
+        11tok/2000ms=5.5 t/s（2026-12-18～12-21 曾判不可评、回退 r2 的 30.0）。"""
         snap = self._snapshot_readonly()
         last = snap["last"]
         con = sqlite3.connect(str(self.db))
         self.addCleanup(con.close)
         con.row_factory = sqlite3.Row
-        r2 = con.execute("select * from model_usage where id='r2'").fetchone()
         r3 = con.execute("select * from model_usage where id='r3'").fetchone()
-        stats = usage_stats.request_stats(r2, usage_stats.query_first_token_covers(con))
+        stats = usage_stats.request_stats(r3, usage_stats.query_first_token_covers(con))
         self.assertEqual(last["model"], r3["model_id"])
         self.assertEqual(last["tps"], stats["tokPerSec"])
         self.assertEqual((last["startedAt"], last["endedAt"]),
-                         (r2["started_at"], r2["completed_at"]))
+                         (r3["started_at"], r3["completed_at"]))
         rec = {row["sid"]: row for row in snap["recent"]}
         self.assertIn("s", rec)
         self.assertTrue(rec["s"]["tools"]["list"])   # force 恒完整，轻量瘦身不适用于 force
