@@ -431,7 +431,7 @@ test("靠墙雪堤避开被控件压住的列：窄窗地面横贯全窗、输�
   assert.ok(innerLift < 3, "贴卡空地列收口到 ≈0：" + innerLift.toFixed(2));
   assert.ok(midLift > 30, "空地中段仍有堤隆起：" + midLift.toFixed(1));
   /* 轮廓：全零高度（卡下容量为 0）时，分段只落在两侧空地，绝不画到卡片下方。 */
-  const mk = { x0: pile.x0, x1: pile.x1, baseY: 400, raised: null, role: "ground", maxDepth: 44,
+  const mk = { x0: pile.x0, x1: pile.x1, baseY: 400, raised: null, role: "ground", maxDepth: 44, occluders: pile.occluders,
     binEdges: pile.binEdges, baseProfile: pile.baseProfile, bankFill: pile.bankFill, heights: new Float64Array(edges.length) };
   const disp = load(["39-snow-display"], ["raxSnowBuildPileSegments"], {});
   const segs = disp.raxSnowBuildPileSegments(mk, 44, 1, 4000);

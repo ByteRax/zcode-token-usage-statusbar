@@ -281,6 +281,33 @@ test("S4c 材质档／回退路径的堤体填充：Graphics 三层带下缘落�
   assert.equal(parent.children.length, 0);
 });
 
+test("S4d 网格堤体坡脚淡出：堤线落到地面的列，填充体厚度随 lift 收窄到 0（thick→0 被着色器丢弃）；坡身仍按 /0.65 放大名义基线（2026-12-22 真机：右端坡脚在 pile 边界留方角）", () => {
+  const api = load(["39-snow-display", "41-scene-pile-mesh"], ["raxCreateSnowPileMesh"]);
+  const { Pixi } = recordingPixi();
+  const parent = new Pixi.Container();
+  const mesh = api.raxCreateSnowPileMesh(Pixi, parent, "dark", null);
+  /* 右端 40px 的落地坡：lift 从 20 线性降到 0；bankFill＝地面 100；无积雪（h=0，纯堤体）。 */
+  const n = 80, w = 240;
+  const baseProfile = new Float64Array(n), bankFill = new Float64Array(n).fill(100);
+  for (let i = 0; i < n; i++) { const lift = i < 66 ? 20 : Math.max(0, 20 * (1 - (i - 66) / 12)); baseProfile[i] = 100 - lift; }   // i=78 起落地为 0
+  const pile = { x0: 0, x1: w, top: 0, baseY: 100, binWidth: w / n, maxDepth: 24, raised: null, role: "ground", occluders: [],
+    binEdges: Array.from({ length: n }, (_, i) => [i * 3, (i + 1) * 3]), baseProfile, bankFill, heights: new Float64Array(n) };
+  mesh.update([pile], "dark", 1, 24, null);
+  const geo = parent.children[0].geometry, data = geo.getBuffer("aSnowData").data, pos = geo.getBuffer("aPosition").data;
+  const verts = geo.indexCount / 3;   // 三角数 → 近似顶点对数×2/3，改用 pos 长度推
+  const pairs = pos.length / 4;       // 每点 2 顶点×2 分量；容量是 2 的幂，按 live 顶点取：用 indexCount 对应的 quad 数
+  const quads = geo.indexCount / 6, ptsN = quads + 1;
+  const thickAt = (k) => { const d = (2 * k + 1) * 4; return data[d + 1] - data[d]; };   // 底顶点 vBaseY − 顶顶点 vTopY
+  const fillBotY = (k) => pos[(2 * k + 1) * 2 + 1];
+  assert.ok(thickAt(0) > 20, "坡身（lift=20）填充体厚度 >20：" + thickAt(0).toFixed(2));
+  assert.ok(Math.abs(thickAt(0) - (100 + 0.8 - 80) / 0.65 + (100 + 0.8 - 80) * 0 / 1) < 60 && thickAt(0) > 30, "坡身名义基线按 /0.65 放大（v 钳 0.65）：" + thickAt(0).toFixed(2));
+  assert.ok(thickAt(ptsN - 1) < 0.6, "末点（lift=0）填充体厚度趋 0（着色器丢弃）：" + thickAt(ptsN - 1).toFixed(3));
+  assert.ok(fillBotY(ptsN - 1) < 100.2, "末点底顶点不再外扩 padBot：" + fillBotY(ptsN - 1).toFixed(2));
+  let mono = true; for (let k = 66; k < ptsN - 1; k++) if (thickAt(k + 1) > thickAt(k) + 1e-6) mono = false;
+  assert.ok(mono, "坡脚带内厚度单调收窄到 0");
+  mesh.destroy();
+});
+
 /* 假 GL：可编程的编译结果，记录一切调用（验证预编译不碰管线状态）。 */
 function fakeGl(opts) {
   const calls = [];

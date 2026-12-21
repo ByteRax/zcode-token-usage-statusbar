@@ -163,6 +163,20 @@ function raxSnowBuildPileSegments(pile, maxDepth, dpr, maxVerts) {
       if (i >= end) break;
       var segStart = i;
       while (i < end && (heights[i] > 0.02 || terrainBin(i))) i++;
+      /* 堤坡脚闭合（1.3.2 后段，2026-12-22 真机：右端坡脚在 pile 边界留方角）：堤的落地坡在边缘处 lift→0，
+       * 那几列既无雪也不是地形列、会被上面的谓词剔掉，段就在 lift≈1.7px 处垂直截止。段尾若是堤列，就
+       * 把紧随其后的落地列（bankFill 在场、lift=0）也纳入段内，坡脚一路画到 0。 */
+      if (i > segStart && i < end && pile.bankFill && terrainBin(i - 1)) {
+        /* 坡脚列＝紧邻堤列、填充底仍是平地面（bankFill＝baseY）、无雪；且不能是控件正下方的列——
+         * 卡下列的 bankFill 同样是 baseY，用 occluders 的 x 投影把它排除（朝卡片一侧由内侧收口负责闭合）。 */
+        var footN = 0, occ = pile.occluders || [];
+        while (i < end && footN < 4 && pile.bankFill[i] === pile.baseY && !(heights[i] > 0.02)) {
+          var fcx = (binLeft(i) + binRight(i)) * 0.5, under = false;
+          for (var oi = 0; oi < occ.length; oi++) if (fcx >= occ[oi].x && fcx <= occ[oi].x + occ[oi].width) { under = true; break; }
+          if (under) break;
+          i++; footN++;
+        }
+      }
       var segEnd = i; /* exclusive */
       var rawLen = segEnd - segStart;
       var rawH = new Float64Array(rawLen);
