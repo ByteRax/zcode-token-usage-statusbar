@@ -777,7 +777,7 @@ function zuSnowCreateSimulation(opts) {
   /* F11 脚印记录：{region, x, t0, life, dx, dy, rx, ry}（dx／dy 左右脚交替偏移、rx／ry 印面尺寸，
    * 无元数据的盖印全 0＝渲染退回固定小印），上限 64 环形覆盖，经 snapshot().footprints 给两个绘制后端。 */
   var footprints = [];
-  var ZU_SNOW_FOOTPRINT_MAX = 64, ZU_SNOW_FOOTPRINT_LIFE = 30;
+  var ZU_SNOW_FOOTPRINT_MAX = 64, ZU_SNOW_FOOTPRINT_LIFE = 12;
   /* F12 指针风脉冲：最多同时 4 个（超出丢最老），速度 ≤600px/s、半径 ≤220px、寿命 ≤1.2s，靠近即合并采样。
    * 1.3.2：半径与寿命放大（原 160px／0.9s 只扰动檐口一小片，看不出）。 */
   var pulses = [], PULSE_CAP = 4, PULSE_SPEED_MAX = 600, PULSE_RADIUS_MAX = 220;
@@ -3855,9 +3855,14 @@ function zuSnowCreateSimulation(opts) {
    * 脚下没有雪（topAt ≤0.5px）不落：裸地不印。 */
   function buddyStepFoot(b, dt) {
     if (b.falling || b.ladderProgress >= 0 || b.region < 0 || b.region >= piles.length) return;
-    if (b.footClock === undefined) b.footClock = 0.2 + 0.1 * (b.idx % 3);
+    if (b.footClock === undefined) { b.footClock = 0.2 + 0.1 * (b.idx % 3); b.footX = b.x; }
     b.footClock -= dt;
     if (b.footClock > 0) return;
+    /* 站着不动不盖章（1.3.2 后段，用户：雪堆上的黑色东西太丑）——原地每 0.5s 一枚同位印会叠成黑团；
+     * 与上次盖印位置相距 ≥5px（真在走）才落印。散步是直接改 x（不走 vx），所以用位置差判定。 */
+    var moved = Math.abs(b.x - b.footX);
+    b.footX = b.x;
+    if (moved < 5) { b.footClock = 0.2; return; }
     var top = piles[b.region].topAt(b.x);
     if (top === null || top <= 0.5) { b.footClock = 0.1; return; }
     b.footClock = 0.5;

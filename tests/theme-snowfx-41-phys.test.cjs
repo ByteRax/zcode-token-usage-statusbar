@@ -101,6 +101,7 @@ test("F11 footprints：上限 64 环形覆盖最老的先出；life 过期后清
   for (let i = 0; i < 80; i++) assert.equal(sim.stampFoot(GROUND, 40 + i, 12, 0.5), true, "第 " + i + " 次踩踏被受理");
   const fps = sim.snapshot().footprints;
   assert.equal(fps.length, 64, "上限 64");
+  assert.equal(fps[0].life, 12, "印迹寿命收短到 12s（1.3.2 后段：30s 久积成黑带）");
   assert.deepEqual(Object.keys(fps[0]).sort(), ["dx", "dy", "life", "region", "rx", "ry", "t0", "x"], "记录形状固定八键");
   assert.ok(fps.every((fp) => fp.dx === 0 && fp.dy === 0 && fp.rx === 0 && fp.ry === 0), "无元数据的盖印四项全 0（渲染退回固定小印）");
   assert.equal(fps[0].x, 56, "最老的 16 条被环形覆盖（第 17 次踩踏在最前）");
@@ -114,7 +115,15 @@ test("F11 footprints：上限 64 环形覆盖最老的先出；life 过期后清
   assert.equal(sim.stampFoot(GROUND, 301, 8, 0.25, { dx: NaN, rx: -3, ry: 0 }), true, "非法元数据按 0 处理");
   const bad = sim.snapshot().footprints[sim.snapshot().footprints.length - 1];
   assert.deepEqual([bad.dx, bad.dy, bad.rx, bad.ry], [0, 0, 0, 0], "非法 foot 字段不外泄");
-  step(sim, 31);   /* life=30s：全部过期（过期清理在雪体子步 ≈20Hz） */
+  /* 印迹软化（1.3.2 后段）：39 清单的 alpha＝0.24×fade——交叠不再发黑成泥点（用户：黑色的东西太丑）。 */
+  const disp39 = load(["39-snow-display"], ["raxSnowFootprintList"], {});
+  const marks = [];
+  disp39.raxSnowFootprintList(
+    { footprints: [{ region: 0, x: 101, t0: 0, life: 12, dx: 1, dy: -1, rx: 4.6, ry: 2.1 }], clock: 3,
+      piles: [{ binEdges: [[100, 103], [103, 106]], heights: [6, 6], baseY: 400 }] }, marks);
+  assert.equal(marks.length, 1, "印迹进了阴影清单");
+  assert.ok(Math.abs(marks[0][4] - 0.24 * 0.75) < 1e-9, "alpha＝0.24×fade：" + marks[0][4]);
+  step(sim, 31);   /* life=12s：全部过期（过期清理在雪体子步 ≈20Hz；1.3.2 后段从 30s 收短，印迹不再久积成黑带） */
   assert.equal(sim.snapshot().footprints.length, 0, "过期脚印被清理");
 });
 
