@@ -16,9 +16,10 @@
     "requests": [
       {"out": 1000, "ms": 10000, "eligible": true},
       {"out": 1000, "ms": 2000, "eligible": true},
-      {"out": 300, "ms": null, "eligible": false}
+      {"out": 300, "ms": 10000, "eligible": true},
+      {"out": 120, "ms": null, "eligible": false}
     ],
-    "expected": {"tps": 166.66666666666666, "eligible": 2, "total": 3, "excluded_by_reason": {"missing_generation_window": 1}}
+    "expected": {"tps": 104.54545454545455, "eligible": 3, "total": 4, "excluded_by_reason": {"missing_generation_window": 1}}
   },
   "parallel": {
     "wall_ms": [0, 20000],
@@ -62,8 +63,8 @@
     "uncovered": {"session": "sess_reason", "model": "Model-Reason", "window_from": "start"}
   },
   "legacy_golden": {
-    "session_a": {"avg_tps": 116.5, "last": {"tps": 122.0, "duration_ms": 5000, "ttft_ms": 900}, "rated_requests": 6,
-                  "speed_segs0": 166.66666666666666},
+    "session_a": {"avg_tps": 103.0, "last": {"tps": 122.0, "duration_ms": 5000, "ttft_ms": 900}, "rated_requests": 7,
+                  "speed_segs0": 104.54545454545455},
     "usage_v1_window": {"since_ms": 11000, "until_ms": 15001, "requests": 2, "rated_requests": 2, "aggregate_tps": 166.7},
     "null_source_session": {"avg_tps_if_null_counts_as_main": 166.7, "avg_tps_if_null_dropped": 500.0}
   },

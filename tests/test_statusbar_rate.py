@@ -71,9 +71,10 @@ class StatusbarRateTests(unittest.TestCase):
     def test_window_rule_for_other_models_is_unchanged(self):
         self.assertEqual(self.tps("GLM-5.3"), 753.2)                    # 无思考：首字窗口
         self.assertEqual(self.tps("gpt-6.1-sol", reasoning=224), 71.2)  # 上报思考：整段
-        # 缺首字且无更早的有效请求可回退：不可信，返回 0（2026-10-16 修复前曾退化用总耗时
-        # 硬算，等待期被当成生成期；真库 11 token/6.173s 的尾巴请求曾借此显示 1.8 t/s）
-        self.assertEqual(self.tps("GLM-5.3", first_token=False), 0)
+        # 缺首字：2026-12-18 起回退 started_at 窗口（1074 ÷ 15.087s = 71.2，等待期计入
+        # 分母、速度偏低但不再空窗——真库 GLM-5.3-FlashX 主轮 38% 缺首字，空窗过频；
+        # 2026-10-16～12-17 曾直接返回 0：缺首字且无更早的有效请求可回退即不可信）
+        self.assertEqual(self.tps("GLM-5.3", first_token=False), 71.2)
 
     def test_rule_matches_rate_line(self):
         models = ["claude-opus-5-5", "anthropic/claude-3.7-sonnet", "Claude-Sonnet-4",
@@ -86,13 +87,16 @@ class StatusbarRateTests(unittest.TestCase):
                      first_token_at=None, reasoning=0, turn_id="turn"):
         con.execute("insert into model_usage values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (rid, "s", turn_id, "main_turn", "", "account:test", model, "completed", started_at,
-                     first_token_at, completed_at, completed_at - started_at,
+                     first_token_at, completed_at,
+                     completed_at - started_at if started_at is not None else None,
                      (completed_at - first_token_at) if first_token_at else None,
                      10, output_tokens, reasoning, 0, 0, output_tokens + 10, 0, 0, 0))
 
-    def test_missing_first_token_falls_back_to_last_valid_request(self):
-        """回归（2026-10-16 真库案例）：first_token_at 缺失的请求不可信——等待期会被当成
-        生成期。状态栏应向前找最近一条时间戳完整的请求代替，而非用它自己的总耗时硬算。"""
+    def test_missing_first_token_tail_now_rates_from_started_window(self):
+        """缺首字的尾巴请求自 2026-12-18 起以 started_at 窗口自评（等待期计入分母：
+        11 ÷ 6.173s ≈ 1.8 t/s，速度偏低但不再空窗；2026-10-16～12-17 曾判不可信、
+        回退上一条有效请求 102.2）。向前找仍保留给「连 started_at 都没有」的无窗行
+        （见 test_missing_first_token_with_no_valid_fallback_is_zero）。"""
         con = sqlite3.connect(":memory:")
         self.addCleanup(con.close)
         con.row_factory = sqlite3.Row
@@ -102,23 +106,36 @@ class StatusbarRateTests(unittest.TestCase):
         # 有效请求：441 token，首字后 4316ms 产出 → 102.2 t/s（真库原始数字）
         self._insert_row(con, "r1", "GLM-5.3", base, base + 10000, 441,
                           first_token_at=base + 10000 - 4316)
-        # 缺首字的小尾巴请求：11 token，总耗时 6173ms（旧逻辑会算出 11/6.173≈1.8 t/s）
+        # 缺首字的小尾巴请求：11 token，总耗时 6173ms（2026-10-16 真库案例的原始行）
         self._insert_row(con, "r2", "GLM-5.3", base + 10000, base + 10000 + 6173, 11,
                           first_token_at=None)
-        tps = zusage._session_snapshot(con, "s", {"context_window": 200000})["last"]["tps"]
-        self.assertEqual(tps, 102.2)   # 回退到 r1 的真实速度，而非 1.8
+        snap = zusage._session_snapshot(con, "s", {"context_window": 200000})
+        self.assertEqual(snap["last"]["tps"], 1.8)   # 尾巴行自评，不再回退 r1 的 102.2
+        turn = snap["last_turn"]
+        self.assertEqual(turn["tps"], 43.1)          # Σ452 ÷ Σ(4316+6173)ms
+        self.assertEqual(turn["rated_output"], 452)
+        self.assertEqual(turn["unrated_output"], 0)
+        self.assertEqual(turn["gen_ms"], 10489)
 
     def test_missing_first_token_with_no_valid_fallback_is_zero(self):
-        """全部请求都缺首字时拿不到可信速度，返回 0（chip 按既有约定隐藏，不新增文案）。"""
+        """无窗行（缺首字且缺 started_at）不可评：全部无窗返回 0（chip 按既有约定隐藏，
+        不新增文案）；最后一行无窗时向前找最近有效请求的 scan-back 仍保留。缺首字但有
+        started_at 的行自 2026-12-18 起自评，不属无窗集合。"""
         con = sqlite3.connect(":memory:")
         self.addCleanup(con.close)
         con.row_factory = sqlite3.Row
         con.executescript(SCHEMA)
         con.execute("insert into session (id, title) values ('s', 't')")
         base = 1_000_000
-        self._insert_row(con, "r1", "GLM-5.3", base, base + 6173, 11, first_token_at=None)
+        self._insert_row(con, "w1", "GLM-5.3", None, base + 6173, 11, first_token_at=None)
         tps = zusage._session_snapshot(con, "s", {"context_window": 200000})["last"]["tps"]
         self.assertEqual(tps, 0)
+        # 最后一行无窗、前面有有效行：scan-back 到 r1 的 102.2
+        self._insert_row(con, "r1", "GLM-5.3", base, base + 10000, 441,
+                          first_token_at=base + 10000 - 4316)
+        self._insert_row(con, "w2", "GLM-5.3", None, base + 16173, 11, first_token_at=None)
+        tps = zusage._session_snapshot(con, "s", {"context_window": 200000})["last"]["tps"]
+        self.assertEqual(tps, 102.2)
 
     def test_tooltip_rate_and_span_follow_valid_sample(self):
         con = sqlite3.connect(":memory:")
@@ -128,22 +145,22 @@ class StatusbarRateTests(unittest.TestCase):
         con.execute("insert into session (id, title, time_created) values ('s', 't', 900000)")
         self._insert_row(con, "r1", "GLM-5.3", 1000000, 1010000, 441,
                          first_token_at=1005684)
-        self._insert_row(con, "r2", "GLM-5.3", 1010000, 1016173, 11)
+        self._insert_row(con, "r2", "GLM-5.3", 1010000, 1016173, 11)   # 缺首字尾巴：自评 1.8
         for completed_turn in (False, True):
             with self.subTest(completed_turn=completed_turn):
                 if completed_turn:
                     con.execute("insert into turn_usage (session_id,turn_id,status,output_tokens,duration_ms) "
                                 "values ('s','turn','completed',452,99000)")
                 snap = zusage._session_snapshot(con, "s", {"context_window": 200000})
-                self.assertEqual(snap["last"]["tps"], 102.2)
+                self.assertEqual(snap["last"]["tps"], 1.8)   # 最近样本＝r2 自身（started_at 窗口）
                 self.assertEqual((snap["last"]["startedAt"], snap["last"]["endedAt"]),
-                                 (1000000, 1010000))
+                                 (1010000, 1016173))
                 self.assertEqual(snap["last"]["duration_ms"], 6173)
                 turn = snap["last_turn"]
-                self.assertEqual(turn["tps"], 102.2)
-                self.assertEqual(turn["rated_output"], 441)
-                self.assertEqual(turn["unrated_output"], 11)
-                self.assertEqual(turn["gen_ms"], 4316)
+                self.assertEqual(turn["tps"], 43.1)          # Σ452 ÷ Σ(4316+6173)ms
+                self.assertEqual(turn["rated_output"], 452)
+                self.assertEqual(turn["unrated_output"], 0)
+                self.assertEqual(turn["gen_ms"], 10489)
                 self.assertEqual((turn["started"], turn["ended"]), (1000000, 1016173))
                 self.assertEqual(turn["duration_ms"], 99000 if completed_turn else 16173)
 
@@ -171,9 +188,9 @@ class StatusbarRateTests(unittest.TestCase):
         con.row_factory = sqlite3.Row
         con.executescript(SCHEMA)
         con.execute("insert into session (id,title) values ('s','t')")
-        # GLM-5.3 两段：r1 有效（1000 t/s，gen 4000ms），r2 无效（缺首字）
+        # GLM-5.3 两段：r1 有效（1000 t/s，gen 4000ms），r2 无效（缺首字且缺 started_at，无窗）
         self._insert_row(con, "r1", "GLM-5.3", 1000, 5000, 4000, first_token_at=1000)
-        self._insert_row(con, "r2", "GLM-5.3", 10000, 10500, 999, first_token_at=None)
+        self._insert_row(con, "r2", "GLM-5.3", None, 10500, 999, first_token_at=None)
         # claude 一段：有效，gen 用 started_at（覆盖 thinking 窗口前移）
         self._insert_row(con, "r3", "claude-opus", 20000, 24000, 800, first_token_at=23500)
         snap = zusage._session_snapshot(con, "s", {"context_window": 200000})
@@ -185,13 +202,13 @@ class StatusbarRateTests(unittest.TestCase):
         self.assertEqual(snap["avg_tps"], 600.0)
 
     def test_model_detail_avg_tps_zero_when_no_valid_window(self):
-        """仅含无效段的模型 avg_tps=0（消费端显 —，不显假速度）。"""
+        """仅含无效段（无窗：缺首字且缺 started_at）的模型 avg_tps=0（消费端显 —，不显假速度）。"""
         con = sqlite3.connect(":memory:")
         self.addCleanup(con.close)
         con.row_factory = sqlite3.Row
         con.executescript(SCHEMA)
         con.execute("insert into session (id,title) values ('s','t')")
-        self._insert_row(con, "r1", "GLM-5.3", 1000, 10500, 999, first_token_at=None)
+        self._insert_row(con, "r1", "GLM-5.3", None, 10500, 999, first_token_at=None)
         snap = zusage._session_snapshot(con, "s", {"context_window": 200000})
         self.assertEqual(snap["models"][0]["avg_tps"], 0)
         self.assertEqual(snap["avg_tps"], 0)
@@ -221,7 +238,7 @@ class StatusbarRateTests(unittest.TestCase):
         con.row_factory = sqlite3.Row
         con.executescript(SCHEMA)
         con.execute("insert into session (id,title) values ('s','t')")
-        self._insert_row(con, "r1", "GLM-5.3", 1000, 5000, 100)
+        self._insert_row(con, "r1", "GLM-5.3", None, 5000, 100)   # 无窗行（缺首字且缺 started_at）
         snap = zusage._session_snapshot(con, "s", {"context_window": 200000})
         self.assertEqual(snap["last_turn"]["tps"], 0)
         self.assertEqual(snap["last_turn"]["unrated_output"], 100)
@@ -477,7 +494,7 @@ class StatusbarRateTests(unittest.TestCase):
             self.assertEqual(datetime.fromtimestamp(e3 / 1000).day, 1)
 
     def _sub_fixture(self):
-        """主会话 s + 两个子代理会话（v97 子代理速率夹具）：a1 三段（两有效一缺首字）、
+        """主会话 s + 两个子代理会话（v97 子代理速率夹具）：a1 三段（两有效一无窗）、
         b2 一段有效。生成窗口均为 completed_at − first_token_at（reasoning=0）。"""
         con = sqlite3.connect(":memory:")
         con.row_factory = sqlite3.Row
@@ -493,20 +510,21 @@ create table part (session_id text, data text, time_created integer, time_update
             con.execute(
                 "insert into model_usage values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (rid, sid, "turn1", "subagent", "sub-a", "account:test", "GLM-5.3", "completed",
-                 started, first_token, completed, completed - started,
+                 started, first_token, completed,
+                 completed - started if started is not None else None,
                  (completed - first_token) if first_token else None, 10, output, 0, 0, 0,
                  output + 10, 0, 0, 0))
-        # a1: 2000tok/20s=100 + 1000tok/20s=50 → 加权 75.0；缺首字段(11tok)不进分母
+        # a1: 2000tok/20s=100 + 1000tok/20s=50 → 加权 75.0；无窗段(11tok，缺首字且缺 started_at)不进分母
         sub_row("sa1", "sess_subagent_a1", base, base + 30000, 2000, base + 10000)
         sub_row("sa2", "sess_subagent_a1", base + 30000, base + 50000, 1000, base + 30000)
-        sub_row("sa3", "sess_subagent_a1", base + 50000, base + 56173, 11, None)
+        sub_row("sa3", "sess_subagent_a1", None, base + 56173, 11, None)
         # b2: 500tok/10s = 50.0，且最后完成 → list 首位
         sub_row("sb1", "sess_subagent_b2", base + 60000, base + 70000, 500, base + 60000)
         return con
 
     def test_subagent_completed_segment_rate_fields(self):
         """sub.rate_avg / list[].tps_avg = 已完成段加权平均（Σ有效 output ÷ Σ有效窗口，
-        口径与 last.tps/_turn_rate 一致）；缺首字段只排除、不污染；主会话 last 不受子代理行影响。"""
+        口径与 last.tps/_turn_rate 一致）；无窗段只排除、不污染；主会话 last 不受子代理行影响。"""
         con = self._sub_fixture()
         self.addCleanup(con.close)
         snap = zusage._session_snapshot(con, "s", {"context_window": 200000})
@@ -617,7 +635,8 @@ class SessionAvgTpsTests(unittest.TestCase):
     def row(self, rid, start, ft, completed, output, reasoning=0, source="main_turn",
             status="completed", model="GLM-5.3"):
         return (rid, "s", "t", source, "", "account:test", model, status, start, ft,
-                completed, completed - start, ft - start if ft else None,
+                completed, completed - start if start is not None else None,
+                ft - start if (ft and start is not None) else None,
                 10, output, reasoning, 0, 0, output + 10, 0, 0, 0)
 
     def test_weighted_mean_over_whole_session(self):
@@ -631,10 +650,10 @@ class SessionAvgTpsTests(unittest.TestCase):
     def test_window_and_status_filters_match_last_tps_discipline(self):
         base = [self.row("r1", 1_000_000, 1_002_000, 1_007_000, 1000)]
         self.assertEqual(self.snap_avg(base), 200.0)
-        # failed 行、缺首字行、窗口 <200ms 的碎段都不进分母
+        # failed 行、无窗行（缺首字且缺 started_at）、窗口 <200ms 的碎段都不进分母
         extra = base + [
             self.row("f1", 1_010_000, 1_011_000, 1_012_000, 5000, status="failed"),
-            self.row("n1", 1_020_000, None, 1_028_000, 5000),
+            self.row("n1", None, None, 1_028_000, 5000),
             self.row("t1", 1_030_000, 1_030_900, 1_031_000, 5000),   # 100ms 碎段，无效
         ]
         self.assertEqual(self.snap_avg(extra), 200.0)
@@ -706,7 +725,8 @@ class SpeedSegmentsTests(unittest.TestCase):
     def row(self, rid, start, ft, completed, output, reasoning=0, source="main_turn",
             status="completed", model="GLM-5.3", turn="t", provider="account:test"):
         return (rid, "s", turn, source, "", provider, model, status, start, ft,
-                completed, completed - start, ft - start if ft else None,
+                completed, completed - start if start is not None else None,
+                ft - start if (ft and start is not None) else None,
                 10, output, reasoning, 0, 0, output + 10, 0, 0, 0)
 
     def test_segments_ascending_with_raw_values(self):
@@ -727,11 +747,11 @@ class SpeedSegmentsTests(unittest.TestCase):
 
     def test_turn_aggregates_all_requests_of_one_question(self):
         # 同一轮两次请求（一次无思考 5s 窗口 + 一次上报思考 started 窗口 8s）合并为一柱：
-        # v = (1000+240)/(5+8)；碎段（100ms）与缺首字行不进速度分母但计入 n/i/o 与完成时间
+        # v = (1000+240)/(5+8)；碎段（100ms）与无窗行（缺首字且缺 started_at）不进速度分母但计入 n/i/o 与完成时间
         segs = self.segs([self.row("r1", 1_000_000, 1_002_000, 1_007_000, 1000, turn="t1"),
                           self.row("r2", 1_010_000, 1_012_000, 1_018_000, 240, reasoning=100, turn="t1"),
                           self.row("g1", 1_019_000, 1_019_100, 1_019_200, 5000, turn="t1"),
-                          self.row("n1", 1_020_000, None, 1_028_000, 5000, turn="t1")])
+                          self.row("n1", None, None, 1_028_000, 5000, turn="t1")])
         self.assertEqual(len(segs), 1)
         seg = segs[0]
         self.assertAlmostEqual(seg["v"], 1240 / 13.0, places=6)
@@ -741,7 +761,7 @@ class SpeedSegmentsTests(unittest.TestCase):
 
     def test_turn_with_only_invalid_rows_is_dropped(self):
         segs = self.segs([self.row("r1", 1_000_000, 1_002_000, 1_007_000, 1000, turn="ok"),
-                          self.row("b1", 1_010_000, None, 1_018_000, 5000, turn="bad"),
+                          self.row("b1", None, None, 1_018_000, 5000, turn="bad"),
                           self.row("b2", 1_020_000, 1_020_500, 1_020_600, 5000, turn="bad")])
         self.assertEqual(len(segs), 1)
         self.assertEqual(segs[0]["t"], 1_007_000)
@@ -750,7 +770,7 @@ class SpeedSegmentsTests(unittest.TestCase):
         valid = self.row("r1", 1_000_000, 1_002_000, 1_007_000, 1000, turn="t1")   # 200 t/s
         segs = self.segs([valid,
                           self.row("f1", 1_010_000, 1_011_000, 1_012_000, 5000, status="failed", turn="t2"),
-                          self.row("n1", 1_020_000, None, 1_028_000, 5000, turn="t3"),          # 缺首字
+                          self.row("n1", None, None, 1_028_000, 5000, turn="t3"),          # 无窗行
                           self.row("t1", 1_030_000, 1_030_900, 1_031_000, 5000, turn="t4"),     # 100ms 碎段
                           self.row("x1", 1_040_000, 1_042_000, 1_047_000, 99999, source="session_title", turn="t5"),
                           self.row("x2", 1_050_000, 1_052_000, 1_057_000, 99999, source="subagent", turn="t6")])
@@ -767,11 +787,11 @@ class SpeedSegmentsTests(unittest.TestCase):
         self.assertTrue(all(segs[i]["t"] < segs[i + 1]["t"] for i in range(9)))
 
     def test_scan_fills_through_invalid_tail(self):
-        # 最近 12 轮 completed 但 Python 侧无效（缺 first_token_at）：它们占掉轮窗口前 12 席，
-        # 3 倍扫描窗（30 轮）必须从更早的 25 个有效轮里凑满最近 10 轮
+        # 最近 12 轮 completed 但 Python 侧无效（缺 first_token_at 且缺 started_at，无窗）：
+        # 它们占掉轮窗口前 12 席，3 倍扫描窗（30 轮）必须从更早的 25 个有效轮里凑满最近 10 轮
         # （review 变异：扫描窗退化为 20 时只剩 8 轮有效，本用例必须红——无效轮必须是 completed 且
         # 位于最新端，failed 行会在 SQL 层被排除、占不到窗口）
-        rows = [self.row(f"n{i}", 3_000_000 + 10_000 * i, None, 3_000_000 + 10_000 * i + 5_000, 5000,
+        rows = [self.row(f"n{i}", None, None, 3_000_000 + 10_000 * i + 5_000, 5000,
                          turn=f"n{i}") for i in range(12)]
         rows += [self.row(f"r{i:02d}", 2_000_000 + 10_000 * i, 2_000_000 + 10_000 * i + 2_000,
                           2_000_000 + 10_000 * i + 7_000, 1000 + i, turn=f"t{i:02d}") for i in range(25)]
@@ -917,8 +937,8 @@ class ProjectTodayAggTests(unittest.TestCase):
         con = self._db()
         self.addCleanup(con.close)
         con.execute("insert into session (id, title, project_id, directory) values ('s1','a','p1','/w/a')")
-        # 缺首字=无有效生成窗口（avg_tps 0）且 duration<=0（avg_duration_ms 0）
-        self._insert(con, [self._row("f1", "s1", "main_turn", 1_000_000, None, 1_002_000,
+        # 缺首字且缺 started_at=无有效生成窗口（avg_tps 0）且 duration<=0（avg_duration_ms 0）
+        self._insert(con, [self._row("f1", "s1", "main_turn", None, None, 1_002_000,
                                      1000, duration=0)])
         proj = zusage._project_usage(con, "s1")
         self.assertEqual(proj["avg_tps"], 0)
@@ -1033,7 +1053,8 @@ class PeakSnapshotGateTests(unittest.TestCase):
 
 class SpeedAuditHardeningTests(unittest.TestCase):
     """v540 速度审计 Python 侧反例回归：三态 covers（异构中转站负覆写与 fail-closed）、
-    _COVERS_CACHE 水位/跨库隔离、row_gen_ms 边界安全（保场景 4 修场景 5）与子会话豁免。"""
+    _COVERS_CACHE 水位/跨库隔离、row_gen_ms 边界安全（2026-12-18 起无首字回退 started_at
+    窗口、思考行缺 started_at 仍无窗）与子会话豁免。"""
 
     def setUp(self):
         zusage._COVERS_CACHE.update(ts=0.0, set=frozenset(), rules=None, wm=None)
@@ -1155,12 +1176,16 @@ class SpeedAuditHardeningTests(unittest.TestCase):
         base = {"first_token_at": 2000, "completed_at": 4000, "started_at": 1000,
                 "reasoning_tokens": 0, "model_id": "glm", "provider_id": "p", "output_tokens": 200,
                 "time_to_first_token_ms": 1000}
-        # 1. NaN / ft=0 / bool 拒绝（不返回 NaN）
-        for bad in ({"first_token_at": nan}, {"completed_at": nan}, {"first_token_at": 0}, {"first_token_at": True}):
-            row = dict(base, **bad)
-            self.assertIsNone(usage_stats.row_gen_ms(row))
+        # 1. completed_at=NaN 拒绝；ft=NaN/0/bool 视为无首字 → 回退 started_at 窗口（两实现同构，不返回 NaN）
+        row = dict(base, completed_at=nan)
+        self.assertIsNone(usage_stats.row_gen_ms(row))
+        with mock.patch.object(zusage, "_shared_row_gen_ms", None):
+            self.assertIsNone(zusage._row_gen_ms(row))
+        for no_ft in ({"first_token_at": nan}, {"first_token_at": 0}, {"first_token_at": True}):
+            row = dict(base, **no_ft)
+            self.assertEqual(usage_stats.row_gen_ms(row), 3000)
             with mock.patch.object(zusage, "_shared_row_gen_ms", None):
-                self.assertIsNone(zusage._row_gen_ms(row))
+                self.assertEqual(zusage._row_gen_ms(row), 3000)
         # 2. 场景 5：思考行缺 started_at 或 st>=ct → 返回 None（对齐 request_stats，不回退 ct-ft）
         for bad_st in (None, 5000, nan):
             row = dict(base, reasoning_tokens=100, started_at=bad_st)
@@ -1168,9 +1193,9 @@ class SpeedAuditHardeningTests(unittest.TestCase):
             self.assertIsNone(usage_stats.request_stats(row)["genMs"])
             with mock.patch.object(zusage, "_shared_row_gen_ms", None):
                 self.assertIsNone(zusage._row_gen_ms(row))
-        # 3. 场景 4 保持：思考行缺 first_token_at → row_gen_ms 返回 None，request_stats 走 started_at
+        # 3. 无首字（含思考）：窗口回退 started_at（ct-st=3000），row_gen_ms 与 request_stats 同值
         row_s4 = dict(base, reasoning_tokens=100, first_token_at=None)
-        self.assertIsNone(usage_stats.row_gen_ms(row_s4))
+        self.assertEqual(usage_stats.row_gen_ms(row_s4), 3000)
         self.assertEqual(usage_stats.request_stats(row_s4)["genMs"], 3000)
         # 4. 负 reasoning_tokens 视为无思考（内联回退同构）
         row_neg = dict(base, reasoning_tokens=-5)

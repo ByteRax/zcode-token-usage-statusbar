@@ -11103,27 +11103,33 @@ def _provider_first_token_cover_rules(con, wm=None, use_cache=True):
 
 def _row_gen_ms(r, covers=frozenset()):
     """按 usage_stats.row_gen_ms / token_rate.py 同款口径算一行 model_usage 的生成时长；
-    first_token_at 缺失、非正或窗口非正则不可信，返回 None；思考/Claude 非 covers 行缺少
-    有效 started_at 时返回 None（v540 对齐 request_stats/scope_totals）。
+    窗口起点与 usage_stats.row_window_start 同构——首字有效按思考形态选窗，无首字
+    （宿主对直出工具调用的请求常不记首字）回退 started_at 取最宽诚实窗口，两者皆
+    无效才返回 None。
     底层计算委派 usage_stats.row_gen_ms（支持远端单文件直跑无 usage_stats.py 时的内联兜底）。"""
     if _shared_row_gen_ms is not None:
         return _shared_row_gen_ms(r, covers, hides_reasoning_fn=hides_reasoning)
     ft, ct, st = r["first_token_at"], r["completed_at"], r["started_at"]
-    if not (_is_finite_num(ft) and _is_finite_num(ct) and ft > 0 and ct > ft):
-        return None
-    rt = r["reasoning_tokens"] or 0
-    mid = r["model_id"]
-    if (_is_finite_num(rt) and rt > 0) or hides_reasoning(mid):
-        try:
-            pid = r["provider_id"]
-        except (KeyError, IndexError):
-            pid = None
-        is_covered = covers.covers(pid, mid) if hasattr(covers, "covers") else (pid in covers)
-        if not is_covered:
-            if not (_is_finite_num(st) and st >= 0 and ct > st):
-                return None
-            return ct - st   # 推理前置/Claude/判定缺证据：窗口前移到 started_at
-    return ct - ft
+    st_ok = _is_finite_num(st) and st >= 0
+    if _is_finite_num(ft) and ft > 0:
+        rt = r["reasoning_tokens"] or 0
+        mid = r["model_id"]
+        if (_is_finite_num(rt) and rt > 0) or hides_reasoning(mid):
+            try:
+                pid = r["provider_id"]
+            except (KeyError, IndexError):
+                pid = None
+            is_covered = covers.covers(pid, mid) if hasattr(covers, "covers") else (pid in covers)
+            if not is_covered:
+                if not (st_ok and ct > st):
+                    return None
+                return ct - st   # 推理前置/Claude/判定缺证据：窗口前移到 started_at（与首字时刻无关，ct<=ft 也不例外）
+        if not (_is_finite_num(ct) and ct > ft):
+            return None
+        return ct - ft
+    if st_ok and _is_finite_num(ct) and ct > st:
+        return ct - st   # 无首字（直出工具调用常见）：窗口前移 started_at，与思考模型同口径族
+    return None
 
 
 def _rate_sample(row, covers=frozenset()):
@@ -19970,7 +19976,8 @@ def _qu_inner(con, req):
 
     速率判定是 _ud_row_rate 的内联展开（生成窗规则逐条对应 zusage._row_gen_ms /
     usage_stats.row_gen_ms：output>0 且窗有效且 200ms–1h；含思考段/Claude 系默认
-    started_at 窗、covers 提供者保持首字窗；无效样本绝不冒充 0）。内联是 100 万行
+    started_at 窗、covers 提供者保持首字窗、无首字回退 started_at 窗（NULL≠0 要区分）；
+    无效样本绝不冒充 0）。内联是 100 万行
     预算的实测要求（cProfile：每行一次函数调用 + 逐行 hides_reasoning/_qu_num 共
     ~1.1s），语义不变；tests.test_quota_model_usage 的漂移守卫用例以 _ud_row_rate
     参考循环逐形态对账。hides_reasoning/covers/模型名小写均按 model 缓存
@@ -20018,7 +20025,10 @@ def _qu_inner(con, req):
         if out > 0:
             if type(ft) is not int and type(ft) is not float:
                 ft = _qu_num(ft)
-            if 0 < ft < ct:
+            st_null = st is None   # NULL started_at ≠ 0：无窗判定要区分（_qu_num 会把 NULL 归 0）
+            if type(st) is not int and type(st) is not float:
+                st = _qu_num(st)
+            if 0 < ft:   # 归一后 None→0：无首字统一落入下方 started 回退
                 hid = hidden.get(mid)
                 if hid is None:
                     hid = hidden[mid] = hides_reasoning(mid)
@@ -20029,15 +20039,15 @@ def _qu_inner(con, req):
                                else (provider in covers))
                         covered[mid] = cov
                     if cov:
-                        gen = ct - ft   # covers 提供者：思考在首字后流式，保持首字窗
+                        gen = ct - ft if ft < ct else 0   # covers 提供者：思考在首字后流式，保持首字窗
                     else:
-                        if type(st) is not int and type(st) is not float:
-                            st = _qu_num(st)
-                        gen = ct - st if 0 <= st < ct else 0   # 推理前置行缺有效 started_at → 窗口不可信，不评分
+                        gen = ct - st if (not st_null and 0 <= st < ct) else 0   # 推理前置：started 窗（与首字时刻无关，ct<=ft 也不例外；缺有效 started_at → 不评分）
                 else:
-                    gen = ct - ft
-                if min_gen <= gen < max_gen:
-                    rated = True
+                    gen = ct - ft if ft < ct else 0
+            elif not st_null and 0 <= st < ct:
+                gen = ct - st   # 无首字（直出工具调用常见）：窗口前移 started_at，与思考模型同口径族
+            if min_gen <= gen < max_gen:
+                rated = True
         m = mcache.get(mid)
         if m is None:
             name0 = mid if type(mid) is str else ""

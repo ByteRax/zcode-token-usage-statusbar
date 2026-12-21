@@ -65,14 +65,14 @@ class WeightedTpsTests(unittest.TestCase):
         self.assertEqual(got["total"], want["total"])
         self.assertEqual(got["excluded_by_reason"], want["excluded_by_reason"])
         self.assertEqual({k: got[k] for k in ("n", "unit", "method", "accuracy", "reason")},
-                         {"n": 2, "unit": "tok/s", "method": "derived_token_window",
+                         {"n": 3, "unit": "tok/s", "method": "derived_token_window",
                           "accuracy": "derived", "reason": None})
 
     def test_is_sum_ratio_not_mean_of_rows(self):
-        """1000/10s＋1000/2s → 166.666…；各条 tps 的平均是 300，必须是后者的错值。"""
+        """1000/10s＋1000/2s＋300/10s → 104.545…；各条 tps 的平均是 210，必须是后者的错值。"""
         got = zusage._perf_weighted_tps(weighted_rows(SCN["weighted"]["requests"]))["value"]
-        self.assertAlmostEqual(got, 166.66666666666666, places=9)
-        self.assertNotAlmostEqual(got, 300.0, places=6)
+        self.assertAlmostEqual(got, 104.54545454545455, places=9)
+        self.assertNotAlmostEqual(got, 210.0, places=6)
 
     def test_all_ineligible_is_unavailable_not_zero(self):
         rows = [{"eligible": False, "output_tokens": 0, "gen_ms": None,
@@ -97,9 +97,9 @@ class WeightedTpsTests(unittest.TestCase):
         rows.append({"eligible": True, "output_tokens": 100, "gen_ms": float("nan"),
                      "ineligible_reason": None})
         got = zusage._perf_weighted_tps(rows)
-        self.assertAlmostEqual(got["value"], 166.66666666666666, places=9)
+        self.assertAlmostEqual(got["value"], 104.54545454545455, places=9)
         self.assertEqual(got["excluded_by_reason"]["non_finite"], 2)
-        self.assertEqual((got["eligible"], got["total"]), (2, 5))
+        self.assertEqual((got["eligible"], got["total"]), (3, 6))
 
 
 class PercentilesTests(unittest.TestCase):
@@ -405,7 +405,7 @@ class LegacyCrossCheckTests(FixtureCase):
         NULL/main_turn），轮内 v = Σvalid_out ÷ Σ(valid_ms/1000)，valid = output>0 且
         _row_gen_ms 窗口落在 [200ms, 1h)；升序返回，第一段是最早完成的轮。加权纯函数在
         同一批行（该轮请求行 → _perf_request_metrics）上必须逐值相等：w1 1000/10s＋
-        w2 1000/2s → 166.666…；w3 缺生成窗口，两边都不进分子分母。"""
+        w2 1000/2s＋w3 300/10s（2026-12-18 起缺首字回退 started 窗）→ 2300/22s = 104.545…。"""
         covers = self.covers()
         segs = zusage._speed_segments(self.con, fx.SID["a"], covers)
         golden = SCN["legacy_golden"]["session_a"]
@@ -423,8 +423,8 @@ class LegacyCrossCheckTests(FixtureCase):
         metrics = [zusage._perf_request_metrics(r, covers) for r in by_turn[target[0]]]
         got = zusage._perf_weighted_tps(metrics)
         self.assertAlmostEqual(got["value"], segs[0]["v"], places=9)
-        self.assertEqual(got["excluded_by_reason"], {"missing_generation_window": 1})
-        self.assertEqual((got["eligible"], got["total"], segs[0]["n"]), (2, 3, 3))
+        self.assertEqual(got["excluded_by_reason"], {})
+        self.assertEqual((got["eligible"], got["total"], segs[0]["n"]), (3, 3, 3))
 
     def test_intervals_match_composition_on_fixture_turns(self):
         """三轮：请求与工具的叶子跨度直接喂 _perf_intervals，六个桶与 _perf_composition
@@ -432,9 +432,10 @@ class LegacyCrossCheckTests(FixtureCase):
         等待 [start, first_token)（仅首字晚于开始）+ 生成 [窗口起点, completed_at) + 工具墙钟）。"""
         covers = self.covers()
         sid = fx.SID["a"]
-        # Σ裁剪时长：weighted = 等待 2×1000＋生成 10000+2000（ask/err 两工具整段越界被排除，
-        # 不进并发分母）；parallel = 2×15000；mixed = 生成 8000＋工具 [5000,12000) 的 7000
-        for turn_id, want_peak, want_conc in (("turn_weighted", 1, 14000 / 30000),
+        # Σ裁剪时长：weighted = 等待 2×1000＋生成 10000+2000+10000（w3 无首字回退 started 窗；
+        # ask/err 两工具整段越界被排除，不进并发分母）；parallel = 2×15000；
+        # mixed = 生成 8000＋工具 [5000,12000) 的 7000
+        for turn_id, want_peak, want_conc in (("turn_weighted", 1, 24000 / 30000),
                                               ("turn_parallel", 2, 30000 / 20000),
                                               ("turn_mixed", 2, 15000 / 15000)):
             turn = dict(self.con.execute("select * from turn_usage where session_id=? and turn_id=?",

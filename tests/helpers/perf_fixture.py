@@ -642,8 +642,9 @@ def _scale_turns(count):
 
 
 def _mix_rows():
-    """mixed 变体追加：sess_mix 的跨模型请求（A → B → A，i=1…14）与一条缺生成窗口的
-    无效行 mx0。全部时刻落在 full 用不到的 hour 14 基准、身份用专用供应商，任何既有
+    """mixed 变体追加：sess_mix 的跨模型请求（A → B → A，i=1…14）与一条无首字行 mx0
+    （2026-12-18 起回退 started 窗、可评 100/5s=20 t/s；此前为缺生成窗口的无效行）。
+    全部时刻落在 full 用不到的 hour 14 基准、身份用专用供应商，任何既有
     会话的数字都不受影响。每条 started 隔 60s、首字 +1s、生成窗口 4s、输出 400+10i
     （tps = 100+2.5i）、e2e 5s；mx8 的 ttft 上报为 NULL（first_token_at 照常有值，
     仍 eligible）。"""
