@@ -1309,5 +1309,172 @@ class PerfOverviewCoverageTests(EnvCase):
         self.assertEqual(sum(b["requests"] for b in env["data"]["buckets"]), 8)
 
 
+class PerfOverviewModelStatsTests(EnvCase):
+    """V4.5 双栏排行的 overview 数据增量（specs/raxbox-performance.md §8 V4.5「数据增量」）：
+    范围级与桶级 model_stats 与桶的 weighted_tps 取自同一份有效请求流；范围级完整列出
+    （不被既有「前 4 个＋other」的桶 models 截断），超 50 组才折入 other 并标截断。"""
+
+    DAY = 86400000
+
+    def _tz(self):   # 夹具按本机本地日落位，查询偏移也用本机当前偏移（不写死 480）
+        return int(time.localtime().tm_gmtoff) // 60
+
+    def _cli(self, db, body, extra_env=None):
+        out = self.run_cli(db, "perf", "overview", json.dumps(body), extra_env=extra_env)
+        self.assertEqual(out.returncode, 0, out.stderr[-300:] or out.stdout[-300:])
+        return json.loads(out.stdout)
+
+    def _db_rows(self, db, sids):
+        """从库里读回夹具行（dict 形状，供 _perf_request_metrics 用），期望值不另抄常数。"""
+        con = sqlite3.connect(str(db))
+        con.row_factory = sqlite3.Row
+        marks = ",".join("?" * len(sids))
+        rows = [dict(r) for r in con.execute(
+            "select id, turn_id, query_source, provider_id, model_id, status, started_at, first_token_at,"
+            " completed_at, time_to_first_token_ms, output_tokens, reasoning_tokens, retry_count, error_type"
+            " from model_usage where session_id in (%s) order by started_at" % marks, tuple(sids))]
+        con.close()
+        return rows
+
+    def _expected(self, rows, since_ms=None):
+        acc = {}
+        for row in rows:
+            if since_ms is not None and row["started_at"] < since_ms:
+                continue
+            m = zusage._perf_request_metrics(row, frozenset())
+            e = acc.setdefault((row["provider_id"], row["model_id"]), [0, 0, 0, 0])
+            e[0] += 1
+            if m["eligible"]:
+                e[1] += 1
+                e[2] += m["output_tokens"]
+                e[3] += m["gen_ms"]
+        return acc
+
+    def _check(self, entries, want):
+        got = {(m["provider_id"], m["model_id"]): m for m in entries}
+        self.assertEqual(set(got), set(want))
+        for key, (n, e, out, gen) in want.items():
+            self.assertEqual((got[key]["requests"], got[key]["eligible"], got[key]["output_tokens"], got[key]["gen_ms"]),
+                             (n, e, out, gen), key)
+
+    def test_overview_model_stats_complete_not_top_four(self):
+        """覆盖：10 个模型，最快的 Model-09 只有 2 条请求（按请求数排在第五名之后）——范围级
+        model_stats 完整列出全部身份（同名双供应商两行、未知身份一行），与库里的行逐条累加相等；
+        既有桶 models 仍是前 4 个＋other（原义不变）。"""
+        db = self.use_db("models:10:x")
+        rows = self._db_rows(db, (fx.SID["models"], fx.SID["models_child"]))
+        env = self._cli(db, {"scope": {"kind": "project", "session_id": fx.SID["models"]},
+                             "granularity": "day", "days": 30, "tz_offset_min": self._tz(), "query_id": "hud-30d"})
+        data = env["data"]
+        self.assertIn("model_stats", data)
+        self.assertNotIn("model_stats_truncated", data)
+        self._check(data["model_stats"], self._expected(rows))
+        names = [m["model_id"] for m in data["model_stats"]]
+        self.assertGreaterEqual(names.index("Model-09"), 4, "最快模型按请求数排在第五名之后，仍被完整列出")
+        fast = [m for m in data["model_stats"] if m["model_id"] == "Model-09"][0]
+        self.assertEqual(fast["output_tokens"] * 1000.0 / fast["gen_ms"], 300.0)
+        self.assertEqual({m["provider_id"] for m in data["model_stats"] if m["model_id"] == "Model-01"},
+                         {fx.MODELS_PROVIDER, fx.MODELS_PROVIDER_B}, "同名不同供应商各一行")
+        self.assertIn(("", ""), {(m["provider_id"], m["model_id"]) for m in data["model_stats"]}, "未知身份归自己一行")
+        for b in data["buckets"]:
+            if b["requests"]:
+                self.assertLessEqual(len(b["models"]), 5, "既有桶 models 仍是前 4 个＋other")
+
+    def test_overview_bucket_model_stats_and_range_sum(self):
+        """桶级 model_stats 只在有请求的桶上出；各桶按模型求和＝范围级；昨天那个日桶只列该轮的模型。"""
+        db = self.use_db("models:10:x")
+        tz = self._tz()
+        env = self._cli(db, {"scope": {"kind": "project", "session_id": fx.SID["models"]},
+                             "granularity": "day", "days": 7, "tz_offset_min": tz, "query_id": "hud-7d"})
+        buckets = env["data"]["buckets"]
+        nonempty = [b for b in buckets if b["requests"]]
+        self.assertTrue(nonempty)
+        for b in buckets:
+            self.assertEqual("model_stats" in b, b["requests"] > 0, "空桶不出 model_stats")
+        merged = {}
+        for b in nonempty:
+            for m in b["model_stats"]:
+                e = merged.setdefault((m["provider_id"], m["model_id"]), [0, 0, 0, 0])
+                e[0] += m["requests"]
+                e[1] += m["eligible"]
+                e[2] += m["output_tokens"]
+                e[3] += m["gen_ms"]
+        self._check(env["data"]["model_stats"], merged)
+        yesterday = [b for b in nonempty if not b["ongoing"]][-1]
+        self.assertEqual(sum(m["requests"] for m in yesterday["model_stats"]), yesterday["requests"])
+        self.assertEqual(sum(m["output_tokens"] for m in yesterday["model_stats"]), yesterday["output_tokens"])
+        self.assertEqual(sum(m["gen_ms"] for m in yesterday["model_stats"]), yesterday["gen_ms"])
+        hist = [m for m in yesterday["model_stats"] if m["model_id"].startswith("Model-")]
+        self.assertEqual(len(hist), 1, "历史轮是单模型轮：昨天的日桶只列一个模型")
+
+    def test_overview_hour_bucket_includes_subagent_and_last_model(self):
+        """今天的小时桶含确认归属之外的子会话请求（同项目）；last_model＝作用域内最新一条顶层主请求。"""
+        db = self.use_db("models:10:x")
+        env = self._cli(db, {"scope": {"kind": "project", "session_id": fx.SID["models"]},
+                             "granularity": "hour", "days": 1, "tz_offset_min": self._tz()})
+        nonempty = [b for b in env["data"]["buckets"] if b["requests"]]
+        self.assertTrue(nonempty, "最新一轮落在今天的小时桶里")
+        sub = [m for b in nonempty for m in b["model_stats"] if m["model_id"] == "Model-03"]
+        self.assertEqual(sum(m["requests"] for m in sub), 2, "子会话的子代理请求进项目作用域的桶")
+        self.assertEqual(env["data"]["last_model"], {"provider_id": fx.MODELS_PROVIDER_B, "model_id": "Model-01"})
+
+    def test_overview_model_stats_truncated_scan(self):
+        """扫描触顶：范围级 model_stats 只统计读到的行（Σrequests＝coverage.total），截断位如实。"""
+        db = self.dir / "trunc-ms" / "db.sqlite"
+        self.dir.joinpath("trunc-ms").mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(str(db))
+        con.executescript(fx.SCHEMA)
+        now = int(time.time() * 1000)
+        tz_ms = self._tz() * 60000
+        day0 = (now + tz_ms) // self.DAY * self.DAY - tz_ms
+        con.execute("insert into session (id, project_id, slug, directory, title, version, title_source,"
+                    " time_created, time_updated) values (?,?,?,?,?,?,'default',?,?)",
+                    (fx.SID["a"], "proj_a", "slug-a", "/tmp/a", "t-a", "4.2.0", now, now))
+        payload, stamps = [], []
+        base1, base2 = day0 - self.DAY + 3600000, day0 - 2 * self.DAY + 3600000
+        for i in range(14000):   # 昨天：A／B 交替各 7000（时刻严格递增，避免并列）
+            st = base1 + i * 1000
+            payload.append(("ra%05d" % i, "lra%05d" % i, fx.SID["a"], None, "main_turn", fx.PROVIDER,
+                            fx.FAST if i % 2 == 0 else fx.REASON, "completed", st, st + 200, st + 5000, 500))
+            stamps.append(st)
+        for i in range(10000):   # 前天：全是 COVER（只读到最新的 6000 条）
+            st = base2 + i * 1000
+            payload.append(("rc%05d" % i, "lrc%05d" % i, fx.SID["a"], None, "main_turn", fx.PROVIDER,
+                            fx.COVER, "completed", st, st + 200, st + 5000, 500))
+            stamps.append(st)
+        con.executemany("insert into model_usage (id, logical_request_id, session_id, turn_id, query_source,"
+                        " provider_id, model_id, status, started_at, first_token_at, completed_at, output_tokens)"
+                        " values (?,?,?,?,?,?,?,?,?,?,?,?)", payload)
+        con.commit()
+        con.close()
+        env = self._cli(db, {"scope": {"kind": "all"}, "granularity": "day", "days": 4, "tz_offset_min": self._tz()},
+                        extra_env={"ZUSAGE_PERF_HIST_SCAN_MAX": "20000"})
+        self.assertTrue(env["coverage"]["truncated"])
+        got = {(m["provider_id"], m["model_id"]): m for m in env["data"]["model_stats"]}
+        self.assertEqual((got[(fx.PROVIDER, fx.FAST)]["requests"], got[(fx.PROVIDER, fx.REASON)]["requests"],
+                          got[(fx.PROVIDER, fx.COVER)]["requests"]), (7000, 7000, 6000))
+        self.assertEqual(sum(m["requests"] for m in got.values()), env["coverage"]["total"])
+        partial = [b for b in env["data"]["buckets"] if b["cov"] == "partial"]
+        self.assertEqual(len(partial), 1)
+        self.assertEqual([m["model_id"] for m in partial[0]["model_stats"]], [fx.COVER])
+        self.assertEqual(env["data"]["last_model"], {"provider_id": fx.PROVIDER, "model_id": fx.REASON},
+                         "昨天最后一条（st 最大）是奇数 i → REASON")
+
+    def test_overview_model_stats_cap_fifty(self):
+        """68 个身份（65 名＋B/Model-01 同名族＋空串身份＋星火，:x 变体）→ 范围级 50 组＋other、model_stats_truncated；桶里只引用这 50 组与 other。"""
+        db = self.use_db("models:65:x")
+        env = self._cli(db, {"scope": {"kind": "project", "session_id": fx.SID["models"]},
+                             "granularity": "day", "days": 30, "tz_offset_min": self._tz(), "query_id": "hud-30d"})
+        data = env["data"]
+        self.assertTrue(data["model_stats_truncated"])
+        self.assertEqual(len(data["model_stats"]), 51)
+        rows = self._db_rows(db, (fx.SID["models"], fx.SID["models_child"]))
+        self.assertEqual(sum(m["requests"] for m in data["model_stats"]), len(rows), "折并不丢请求数")
+        keys = {(m["provider_id"], m["model_id"]) for m in data["model_stats"]}
+        for b in data["buckets"]:
+            for m in b.get("model_stats", []):
+                self.assertIn((m["provider_id"], m["model_id"]), keys, "桶里的身份都在范围级名单里（或 other）")
+
+
 if __name__ == "__main__":
     unittest.main()

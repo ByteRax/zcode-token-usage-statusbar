@@ -1258,13 +1258,13 @@ test("内存到 150MB 就换新进程：下一条查询发给新进程，旧进�
   assert.deepEqual(env.deliveries.map((d) => d.requestId), ["a", "b", "c"]);
 });
 
-test("闲置 3 分钟自动退出；之后的第一条查询重新拉起", async () => {
+test("闲置 15 分钟自动退出；之后的第一条查询重新拉起", async () => {
   const env = runResident({ manualTimers: true });
   void env.call(reqS({ requestId: "a", sessionId: "sess_a" }));
   env.serve()[0].stdout.emit("data", Buffer.from(OK_ENV + "\n"));
   await env.settle();
-  const idle = env.timers.filter((t) => t.ms === 3 * 60 * 1000);
-  assert.equal(idle.length, 1, "回包后排了一个 3 分钟的闲置定时器");
+  const idle = env.timers.filter((t) => t.ms === 15 * 60 * 1000);
+  assert.equal(idle.length, 1, "回包后排了一个 15 分钟的闲置定时器（12-18 用户反馈读取中较长：3→15 分钟）");
   assert.ok(env.unrefed.includes(idle[0]), "闲置定时器不拖住进程");
   idle[0].fn();
   assert.equal(env.serve()[0].killed, 1, "到点收掉常驻进程，内存还给系统");

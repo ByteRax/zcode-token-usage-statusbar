@@ -942,8 +942,8 @@
       /* P3（RaxBox Performance）：固定任务面板（执行追踪 .zu-trace-panel）同为文档级单例，no-drag 另起一条规则
        * （不并入上方联合规则锁；面板自身的布局样式随 05-perf-trace-panel-ui 分片走） */
       ".zu-trace-panel{-webkit-app-region:no-drag}" +
-      /* v761：HUD 悬停镜头气泡（.zu-hud-lens）可停留可点击，同款 no-drag 另起一条规则
-       * （不并入上方联合规则锁；气泡自身的布局样式随 05-perf-hud-ui 分片走） */
+      /* v761：HUD 悬停镜头气泡（.zu-hud-lens）同款 no-drag 另起一条规则（不并入上方联合规则锁；
+       * 气泡自身的布局样式随 05-perf-hud-ui 分片走——V4.5 起它不拦指针） */
       ".zu-hud-lens{-webkit-app-region:no-drag}" +
       /* v566：设置中心 V2 单例模态遮罩独立 no-drag，不扰动上方既有联合规则锁；无 backdrop-filter blur */
       ".zu-settings-backdrop{-webkit-app-region:no-drag;position:fixed;inset:0;display:none;z-index:var(--zu-ui-z-popover,2147483646);background:color-mix(in srgb,black 28%,transparent)}" +

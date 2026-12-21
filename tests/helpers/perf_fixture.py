@@ -18,10 +18,15 @@
     missing         不建文件
     scale:<N>       在 full 之上给 sess_scale 追加 N 条确定性请求与配套轮行（分页与压测用）
     mixed           full 的全部数据 + sess_mix 的跨模型请求（V4.1 数据池解耦用）
+    models:<N>[:x]  在 full 之上给 sess_models 追加 N 个模型（Model-00…）的 12 个完成轮（V4.5 双栏
+                    排行用）：数值确定性，时刻相对当前钟点——最近 11 轮锚在昨天及更早的本地 10:00、
+                    最新一轮在几分钟前，今天／7 天／30 天窗口都读得到；加 :x 再混入四种边界身份
+                    （同名不同供应商、仅子代理、未知身份、有请求无速度），见 _models_plan
 """
 import json
 import re
 import sqlite3
+import time
 from pathlib import Path
 
 T0 = 1_766_000_000_000            # 基准 epoch 毫秒；各轮按 HOUR 错开，互不重叠
@@ -31,6 +36,11 @@ FAST, REASON, COVER = "Model-Fast", "Model-Reason", "Model-Reason-Cover"
 # mixed 变体专用的供应商与模型（A → B → A）；与 full 的身份完全隔离，基线互不串数
 MIX_PROVIDER = "acct-synthetic-mix"
 MIX_A, MIX_B = "Mix-A", "Mix-B"
+# models:<N>[:x] 变体：N 个模型的供应商；:x 的同名不同供应商身份用它区分
+MODELS_PROVIDER = "acct-synthetic-models"
+MODELS_PROVIDER_B = "acct-synthetic-models-b"
+MODELS_DAY_MS = 86400000
+MODELS_LOCAL_HOUR = 10     # 最近 11 轮的本地钟点（昨天及更早，永远是完整过去日）
 # 各会话数据的起始小时（相对 T0）：互不重叠，时间窗查询可以按小时隔离单个会话
 BASE_H = {"a": 0, "b": 5, "hist": 6, "aux": 7, "ttft": 8, "retry": 9, "cover": 10, "reason": 11, "goal": 12,
           "scale": 20, "mix": 14}
@@ -39,7 +49,7 @@ SID = {
     "a": "sess_main_a", "b": "sess_main_b", "hist": "sess_hist_null_source", "aux": "sess_aux",
     "ttft": "sess_ttft", "retry": "sess_retry", "goal": "sess_goal", "scale": "sess_scale",
     "c1": "sess_subagent_c1", "c2": "sess_subagent_c2", "cover": "sess_cover", "reason": "sess_reason",
-    "mix": "sess_mix",
+    "mix": "sess_mix", "models": "sess_models", "models_child": "sess_models_child",
 }
 
 # 宿主 schema（ZCode 4.2.0 代，27 条迁移；列名、约束、索引照实库探针抄录，缺省值与 CHECK 原样保留）
@@ -462,21 +472,21 @@ def _turn(sid, tid, st, ct, requests, tools=0, **kw):
     return row
 
 
+def _session_row(sid, parent=None, task_type="interactive", project="proj-synthetic", created=T0 - HOUR):
+    return {"id": sid, "project_id": project, "parent_id": parent, "slug": sid.replace("_", "-"),
+            "directory": "/synthetic/project", "title": "synthetic session", "version": "4.2.0",
+            "time_created": created, "time_updated": T0 + 12 * HOUR, "task_type": task_type,
+            "last_outcome": "completed"}
+
+
 def _sessions(extra=()):
     rows = []
-
-    def add(sid, parent=None, task_type="interactive", project="proj-synthetic", created=T0 - HOUR):
-        rows.append({"id": sid, "project_id": project, "parent_id": parent, "slug": sid.replace("_", "-"),
-                     "directory": "/synthetic/project", "title": "synthetic session", "version": "4.2.0",
-                     "time_created": created, "time_updated": T0 + 12 * HOUR, "task_type": task_type,
-                     "last_outcome": "completed"})
-
     for key in ("a", "b", "hist", "aux", "ttft", "retry", "goal", "scale", "cover", "reason"):
-        add(SID[key])
-    add(SID["c1"], parent=SID["a"], task_type="subagent_child")
-    add(SID["c2"], parent=SID["a"], task_type="subagent_child")
+        rows.append(_session_row(SID[key]))
+    rows.append(_session_row(SID["c1"], parent=SID["a"], task_type="subagent_child"))
+    rows.append(_session_row(SID["c2"], parent=SID["a"], task_type="subagent_child"))
     for sid in extra:
-        add(sid)
+        rows.append(_session_row(sid))
     return rows
 
 
@@ -664,6 +674,104 @@ def _mix_turns():
     ]
 
 
+def _models_plan(count, extras=False, now=None):
+    """models:<N>[:x] 变体的全部行（请求、轮、子会话、Agent 派发回执），数值确定性：
+    · Model-00 的首两条请求＝加权反例（100tok/1s＋900tok/3s → 250.0，不是 200）；
+    · Model-{N-1} 是最快的模型（1200tok/4s → 300.0），却只有 2 条请求（按请求数排在第五名之后）；
+    · 其余 Model-i 每条 (30+2i)×4 tok / 4s → 30+2i t/s（i ≤ 63 时不超过 156，恒慢于最快模型）；
+    · 普通身份分摊在最近 11 轮里（每轮 ≤12 个身份，轮块 model_stats 不折并），最新一轮是今天。
+    :x 再混入：Model-02 有请求无速度（缺首字＝缺生成窗口）；Model-03 只以确认归属的子代理
+    请求出现（子会话 sess_models_child，Agent 派发回执指向最新一轮）；供应商 B 下的同名
+    Model-01（500tok/2.5s → 200.0）；一条供应商与模型名都是空串的未知身份请求；一个中文名身份
+    「星火-认知模型」（360tok/3s → 120.0）。请求的 model_id、
+    输出、窗口都从本函数的返回值对账，测试不另抄一份。"""
+    now = int(time.time() * 1000) if now is None else int(now)
+    lt = time.localtime(now / 1000.0)
+    day0 = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)) * 1000)   # 本地今天 00:00
+    sid = SID["models"]
+    child = SID["models_child"]
+    names = ["Model-%02d" % i for i in range(count)]
+    plain = names[:-1] if count >= 2 else names
+    per = max(1, -(-len(plain) // 11))
+    with_child = bool(extras and count >= 4)
+    rows, turns, tools, parts = [], [], [], []
+    serial = [0]
+
+    def add_req(session, tid, start, out, gen, model, provider=MODELS_PROVIDER, window=True, source="main_turn"):
+        serial[0] += 1
+        rid = "mq%04d" % serial[0]
+        ft = start + 500 if window else None
+        ct = start + 500 + gen if window else start + 20000
+        rows.append(_req(rid, session, tid, start, ft, ct, out, source=source, model=model, provider_id=provider))
+        return ct
+
+    def run_turn(tid, start, spec, min_end=0):
+        """spec＝[(model, provider, [(out, gen_ms) …], 有窗口)]，主线程请求首尾相接（间隔 1s）；
+        轮行起止＝[start, max(末请求完成＋1s, min_end)]，子代理行与派发回执都落在墙钟内。"""
+        cursor, n = start, 0
+        for model, provider, pairs, window in spec:
+            for out, gen in pairs:
+                cursor = add_req(sid, tid, cursor, out, gen, model, provider, window) + 1000
+                n += 1
+        end = max(cursor, min_end)
+        turns.append(_turn(sid, tid, start, end, n))
+        return end
+
+    # 历史轮（最多 11 个，昨天及更早的本地 10:00，一天一轮）：身份不足 11 个时循环复用，
+    # 身份多时每轮 per 个；整轮没有主线程请求（只有子代理身份）就不建轮
+    specs, arith = [], []   # arith：加权反例只在 Model-00 第一次出现时出一次
+    for k in range(11):
+        idx = [k % len(plain)] if (per == 1 and plain) else list(range(k * per, min((k + 1) * per, len(plain))))
+        spec = []
+        for i in idx:
+            if i == 0 and not arith:
+                arith.append(1)
+                spec.append((names[0], MODELS_PROVIDER, [(100, 1000), (900, 3000)], True))
+            elif extras and i == 2:
+                spec.append((names[2], MODELS_PROVIDER, [(700, 0)] * 3, False))   # 无首字＝无生成窗口
+            elif extras and i == 3:
+                continue   # 仅子代理：不占主线程
+            else:
+                spec.append((names[i], MODELS_PROVIDER, [((30 + 2 * i) * 4, 4000)] * 3, True))
+        if spec:
+            specs.append(spec)
+    for j, spec in enumerate(specs):
+        start = day0 - (len(specs) - j) * MODELS_DAY_MS + MODELS_LOCAL_HOUR * 3600000
+        run_turn("turn_models_%02d" % j, start, spec)
+    # 最新一轮（今天、几分钟前）：未知身份 → 最快模型 → 供应商 B 的同名 Model-01；子代理请求并行
+    latest = "turn_models_11"
+    start = now - 150000
+    spec = []
+    if extras:
+        spec.append(("", "", [(400, 4000)], True))   # 未知身份：provider/model 都是空串（列非空，实库的「无身份」形态）
+    if count >= 2:
+        # count=4 时 names[count-1]＝「最快模型」与上面「仅子代理」的 Model-03 是同一身份（1200tok×2 会同时
+        # 给到它，破坏「仅子代理」前提）；现役调用方只用 1/2/5/10/20/50/65，别用 4。
+        spec.append((names[count - 1], MODELS_PROVIDER, [(1200, 4000)] * 2, True))
+    else:
+        spec.append((names[0], MODELS_PROVIDER, [(120, 4000)] * 3, True))
+    if extras:   # 中文名身份（搜索用中文与输入法要用）：360tok/3s → 120.0；排在供应商 B 的同名身份之前，最后一条主请求仍是后者
+        spec.append(("星火-认知模型", MODELS_PROVIDER, [(360, 3000)], True))
+    if extras and count >= 2:
+        spec.append((names[1], MODELS_PROVIDER_B, [(500, 2500)] * 2, True))
+    run_turn(latest, start, spec, min_end=start + 14000 if with_child else 0)
+    sessions = [_session_row(sid)]
+    if with_child:
+        for j, out in enumerate((240, 360)):   # 80.0 与 120.0 → 加权 600tok/6s = 100.0
+            st = start + 3000 + j * 4000
+            add_req(child, "turn_models_child_%d" % j, st, out, 3000, names[3], source="subagent")
+        tools.append(_tool("magent", sid, latest, start + 1000, start + 12000, name="Agent", tool_call_id="mcall-1"))
+        parts.append({"id": "mpart-1", "message_id": "mmsg-1", "session_id": sid, "time_created": start,
+                      "time_updated": start, "sequence": 1,
+                      "data": json.dumps({"type": "tool", "tool": "Agent", "callID": "mcall-1",
+                                          "metadata": {"childSessionId": child},
+                                          "state": {"input": {"description": "d", "prompt": "p"}, "output": ""}},
+                                         separators=(",", ":"))})
+        sessions.append(_session_row(child, parent=sid, task_type="subagent_child"))
+    return {"requests": rows, "turns": turns, "tools": tools, "parts": parts, "session_rows": sessions,
+            "day0": day0, "latest_turn": latest, "names": names}
+
+
 def _legacy_schema():
     """按 LEGACY_DROP 摘列、摘表后的 schema。夹具的列定义一行一列，删列即删整行；
     建在被摘表或被摘列上的索引一并摘掉；旧宿主的 query_source 可空。"""
@@ -726,11 +834,19 @@ def build(directory, variant="full"):
             mixed = variant == "mixed"
             if mixed:
                 data += _mix_rows()
-            _insert(con, "session", _sessions((SID["mix"],) if mixed else ()))
+            plan = None
+            if variant.startswith("models:"):   # models:<N> 与 models:<N>:x（时刻相对当前钟点）
+                fields = variant.split(":")
+                plan = _models_plan(int(fields[1]), extras=len(fields) > 2 and fields[2] == "x")
+                data += plan["requests"]
+            _insert(con, "session", _sessions((SID["mix"],) if mixed else ()) + (plan["session_rows"] if plan else []))
             _insert(con, "model_usage", data)
             _insert(con, "turn_usage", _turn_usage() + (_mix_turns() if mixed else [])
-                    + (_scale_turns(scale_count) if scale_count else []))
-            _insert(con, "tool_usage", _tool_usage())
+                    + (_scale_turns(scale_count) if scale_count else [])
+                    + (plan["turns"] if plan else []))
+            _insert(con, "tool_usage", _tool_usage() + (plan["tools"] if plan else []))
+            if plan:
+                _insert(con, "part", plan["parts"])
             for table, rows in _goal_rows().items():
                 _insert(con, table, rows)
         con.commit()
