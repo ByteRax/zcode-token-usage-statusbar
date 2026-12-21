@@ -349,14 +349,15 @@ test('buildLiveTip lists per-agent rows with a sum line during the tool phase', 
       sess_aa: { rate: 45.16, at: now - 100 },          // 有效
       sess_bb: { rate: 15.04, at: now - 100 },          // 有效
       sess_cc: { rate: null, at: 0 },                   // 思考期
+      sess_dd: { rate: 77.7, at: now - 4000 },          // rate 有值但已过期（>3s）
     }, sum: { rate: 60.2, at: now - 100, count: 2 } },
   });
   const html = buildTip({ phase: 'tool' });
-  console.error('BLT-TAIL:', html.slice(-500));
   assert.ok(html.indexOf('合计') >= 0 && html.indexOf('60.2') >= 0, '合计行（2 个有效槽位）');
   assert.ok(html.indexOf('…s_aa') >= 0 && html.indexOf('45.2') >= 0, '槽位 aa 的实时值');
   assert.ok(html.indexOf('…s_bb') >= 0 && html.indexOf('15.0') >= 0, '槽位 bb 的实时值');
   assert.ok(html.indexOf('…s_cc') >= 0 && html.indexOf('估算中…') >= 0, '思考期槽位降级文案');
+  assert.ok(html.indexOf('…s_dd') >= 0 && html.indexOf('77.7') < 0, '过期槽位旧值不泄漏，降级为估算中');
   // v215 统计卡形态：槽位行在 zu-stat-note 内
   assert.match(html, /zu-stat-note[^]*?合计 估 60\.2 t\/s（2 个）/);
   // v846（Issue #1009）：明细不再锁工具态——主会话思考期/生成期有新鲜槽位同样列出
