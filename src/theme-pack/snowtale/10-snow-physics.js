@@ -2757,11 +2757,12 @@ function zuSnowCreateSimulation(opts) {
   /* Visual-only particle & SnowTale buddy subsystem (isolated from snow mass ledger). */
   function rand(lo, hi) { var v = random(); return lo + (v === null ? 0.5 : v) * (hi - lo); }
   function pushClump(x, y, vx, vy, r, life, gravity) {
-    if (renderTier >= 1) return;
+    if (renderTier >= 1) return null;
     if (clumps.length >= 64) clumps.shift();
     var clump = { x: x, y: y, vx: vx, vy: vy, r: r || rand(2.5, 5), age: 0, life: life || rand(0.65, 1.25) };
     if (gravity !== undefined) clump.gravity = gravity;   /* 重力系数（缺省 1）：砸散的雾团与粉末要飘，不吃满 900 */
     clumps.push(clump);
+    return clump;   /* 1.3.2：返回新建的雪屑，调用方可打 pw 等标记 */
   }
   function pushGlint(x, y, force) {
     if (glints.length >= 24) { if (!force) return; glints.shift(); }   /* force：风险反馈等「必须出」的微光顶掉最旧的一颗，池仍以 24 为界 */
@@ -5020,7 +5021,12 @@ function zuSnowCreateSimulation(opts) {
       var top = pl.floorAt(x);
       if (y < top - 60 || y > pl.baseY + 220) continue;
       var n = 1 + (speed > 250 ? 1 : 0) + (speed > 450 ? 1 : 0);
-      for (var k = 0; k < n; k++) pushClump(x + rand(-8, 8), top - 2 - rand(0, 4), vx * 0.5 + rand(-15, 15), -rand(15, 50) - speed * 0.05, rand(1.5, 3), rand(0.45, 0.9), 0.35);
+      /* 飘动范围（用户 2026-12-21：要越过状态胶囊的高度、整体 ×2）：初速向上 100–185px/s、弱重力（0.1×）、
+       * 寿命 1.4–2.2s——最高点约 100–190px，横向前冲后缓停。pw 标记：绘制时不按硬区滤掉（小而淡、短命，可越过胶囊）。 */
+      for (var k = 0; k < n; k++) {
+        var pw = pushClump(x + rand(-10, 10), top - 2 - rand(0, 4), Math.max(-220, Math.min(220, vx * 0.6 + rand(-45, 45))), -(rand(100, 135) + speed * 0.05), rand(1.6, 3.2), rand(1.4, 2.2), 0.1);
+        if (pw) pw.pw = 1;
+      }
       return;
     }
   }

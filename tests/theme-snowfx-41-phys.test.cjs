@@ -285,7 +285,7 @@ test("F12 檐口扬雪：指针在承载面框内或檐上扫过 → 雪顶出 1
   let clumps = sim.snapshot().clumps;
   assert.ok(clumps.length >= 2 && clumps.length <= 3, "顺向扬起 2–3 粒雪粉：" + clumps.length);
   assert.ok(clumps.every(c => c.x > 280 && c.x < 320 && c.y < 400 && c.y > 360), "雪粉出生在檐口雪顶一带");
-  assert.ok(clumps.every(c => c.vx > 100 && c.vy < 0), "雪粉顺着扫动方向、向上飘");
+  assert.ok(clumps.every(c => c.vx > 100 && c.vy < -100 && c.pw === 1), "雪粉顺扫动方向前冲、向上飘，带 pw 标记（可越过胶囊）");
   assert.ok(sim.pointerPulse(560, 380, 300, 0), "面外仍成脉冲");
   assert.equal(sim.snapshot().clumps.length, clumps.length, "不在任何面上：不扬雪");
   assert.ok(sim.pointerPulse(300, 350, 500, 0), "檐上（雪顶上方 50px）扫过");
@@ -293,6 +293,11 @@ test("F12 檐口扬雪：指针在承载面框内或檐上扫过 → 雪顶出 1
   assert.ok(sim.pointerPulse(300, 300, 500, 0), "离面 100px 以上");
   const far = sim.snapshot().clumps.length;
   assert.equal(far, sim.snapshot().clumps.length, "离面太远不扬雪");
+  /* 飘动范围：从现在起模拟 2.2s，最高点要越过状态胶囊高度的 ×2（雪顶在 y=400 → ≥90px），横向走出 ≥60px */
+  let minY = 400, maxX = 0;
+  for (let i = 0; i < 132; i++) { step(sim, 1 / 60); for (const c of sim.snapshot().clumps) { minY = Math.min(minY, c.y); maxX = Math.max(maxX, Math.abs(c.x - 300)); } }
+  assert.ok(400 - minY >= 90 && 400 - minY <= 230, "最高点离雪顶 90–230px：" + (400 - minY).toFixed(0));
+  assert.ok(maxX >= 60, "横向飘出 ≥60px：" + maxX.toFixed(0));
   /* 半径 ≤220、寿命 ≤1.2s：推进 1.3s 后脉冲全部消散 */
   step(sim, 1.3);
   assert.equal(sim.wind(300, 300).x, sim.wind().x, "放大后寿命仍有界（≤1.2s）");

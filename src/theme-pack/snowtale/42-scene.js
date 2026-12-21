@@ -806,7 +806,7 @@ function raxCreateSnowTaleScene(opts) {
       sp.alpha = t < 0.26 ? 0.9 : Math.max(0, 0.75 * (1 - (t - 0.26) / 0.74));
     });
     (snapshot.clumps || []).forEach(function (cl) {
-      if (inHardZone(cl.x, cl.y)) return;
+      if (!cl.pw && inHardZone(cl.x, cl.y)) return;   /* pw＝鼠标扫风扬起的雪粉：允许飘过胶囊等硬区（小而淡、短命） */
       var sp = getSprite(pools.clumps, layers.fx, dotTex);
       sp.position.set(cl.x, cl.y); sp.width = cl.r * 2.2; sp.height = cl.r * 2.2; sp.tint = 0xf5f9ff;
       sp.alpha = Math.max(0, 0.95 * (1 - cl.age / cl.life));
