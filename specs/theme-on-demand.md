@@ -68,11 +68,11 @@ __raxExports.X = X;
 | `fx` | `1.1.0` | `pixi@8.23.0` | `src/theme-engine/` 下 runtime／motion／integration／renderers／shaders 及 FX 入口 | `raxCreateThemeFxRuntime`、`raxCreateShaderLayer`、`raxCreateSurfaceRegistry`、`raxCreateInstancedQuadBatch` |
 | `snowtale` | `1.2.6` | `pixi@8.23.0`、`fx@1.1.0`、`snowtale.schema@1.0.0` | 雪场景引擎源＋原 overlay 雪专属分片＋场景宿主／设置界面／入口 | `pkg`（见 3.3） |
 | `snowtale.schema` | `1.0.0` | 无 | 由 `src/theme-pack/snowtale/01-config.js` 的 `zuSnowSettingsSpec()` 生成的纯数据 | `schema`（见 7.3） |
-| `frostrink` | `1.0.0` | `frostrink.schema@1.0.0` | 冰霜待机场景源＋原 overlay 雪专属分片同构（场景宿主／设置界面／入口） | `pkg`（见 3.3） |
-| `frostrink.schema` | `1.0.0` | 无 | 由 `src/theme-pack/frostrink/01-config.js` 的 `zuFrostRinkSettingsSpec()` 生成的纯数据 | `schema`（见 7.3） |
+| `frostrink` | `1.0.1` | `frostrink.schema@1.0.1` | 冰霜待机场景源＋原 overlay 雪专属分片同构（场景宿主／设置界面／入口） | `pkg`（见 3.3） |
+| `frostrink.schema` | `1.0.1` | 无 | 由 `src/theme-pack/frostrink/01-config.js` 的 `zuFrostRinkSettingsSpec()` 生成的纯数据 | `schema`（见 7.3） |
 | `fixture.rain`（仅测试） | `1.0.1` | `pixi@8.23.0`、`fx@1.1.0` | 夹具主题，用于共享依赖与并发用例；测试夹具的版本从本表（`scripts/theme_pkg.py` 的 PACKAGES）读取，不另存映射（`tests/helpers/theme-fixtures.cjs` `rainVersionFor`） | `pkg` |
 
-主题 `snowtale`：`entry = "snowtale@1.2.6"`，`packages`＝其传递闭包。主题 `frostrink`：`entry = "frostrink@1.0.0"`（纯 Canvas2D，零 pixi/fx 依赖）。
+主题 `snowtale`：`entry = "snowtale@1.2.6"`，`packages`＝其传递闭包。主题 `frostrink`：`entry = "frostrink@1.0.1"`（纯 Canvas2D，零 pixi/fx 依赖）。
 
 版本沿革：主线已发布 `fx` 1.0.1 与 `snowtale` 1.0.1（PR #989，2026-12-18，生产目录序号 3）；`fx` 1.0.1→1.1.0 与
 `snowtale` 1.0.1→1.2.0 是 SnowFX v2（`specs/snowtale-scene-v2.md` §9）的组合更新——场景包的新能力依赖 FX 的新导出，

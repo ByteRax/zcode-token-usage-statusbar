@@ -16,7 +16,7 @@ function zuFrostRinkSettingsSpec() {
       frostCracks: { type: "boolean" }
     },
     defaults: {
-      scene: "hockey",
+      scene: "random",
       idleSeconds: 30,
       frostOpacity: 0.8,
       blurPx: 5,

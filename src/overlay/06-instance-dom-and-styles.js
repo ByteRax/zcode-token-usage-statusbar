@@ -2,7 +2,8 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v838";   // v837 old → v838 new（口径七：「没勾就不显示」——模式改 pinned-only，勾选序即面序，当前套餐不再自动置顶；不勾兜底只显当前套餐）
+    var VERSION = "v839";   // v838 old → v839 new（第三次撞号顺延：主线 FrostRink 1.0.1 已占用 v838（默认待机场景随机轮换）；本线内容不变＝pinned-only 面显＋已配置候选＋官方套餐映射）
+    // 上一版（主线）：v837 old → v838 new（FrostRink 1.0.1——默认待机场景改随机轮换（用户要求），schema 随 defaults 内容寻址同步升版，目录/打包链/文档/测试字面量全套跟上）
     // 上一版（主线）：v836 old → v837 new（主题卡未收录错误码随文案露出——「操作失败」兜底行附原始码（invalid_config 等排查不再抓瞎），守护测试断言跟上）
     // 上一版（本线）：v836 old → v837 new（排序卡名单改用提示词增强「ZCode 已有供应商」同款逻辑：官方套餐 Key 映射原生行（BigModel Coding Plan／BigModel Start Plan）、中转行按完整 id 取名（BX-GPT 而非 custom xxx））
     // 上一版（本线）：v835 old → v836 new（口径收紧：「已配置」＝真查到过数据或有 Key 的宿主中转——⚙ 开关开着但没配 Key 的源不再列）

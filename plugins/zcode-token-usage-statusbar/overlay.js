@@ -61930,7 +61930,7 @@ function zuRcTopMenuKey(e) {
 
 
 
- var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.2.6", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.6", "snowtale.schema@1.0.0"], bytes: { raw: 1562385, compressed: 339053 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.0.0", packages: ["frostrink@1.0.0", "frostrink.schema@1.0.0"], bytes: { raw: 60322, compressed: 14844 } } ];
+ var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.2.6", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.6", "snowtale.schema@1.0.0"], bytes: { raw: 1562385, compressed: 339053 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.0.1", packages: ["frostrink@1.0.1", "frostrink.schema@1.0.1"], bytes: { raw: 60322, compressed: 14870 } } ];
 
 
 
@@ -66238,7 +66238,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v838";   // v837 old → v838 new（口径七：「没勾就不显示」——模式改 pinned-only，勾选序即面序，当前套餐不再自动置顶；不勾兜底只显当前套餐）
+    var VERSION = "v839";   // v838 old → v839 new（第三次撞号顺延：主线 FrostRink 1.0.1 已占用 v838（默认待机场景随机轮换）；本线内容不变＝pinned-only 面显＋已配置候选＋官方套餐映射）
+    
     
     
     

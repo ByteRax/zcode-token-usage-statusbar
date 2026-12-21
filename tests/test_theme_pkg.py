@@ -378,7 +378,7 @@ class TestBuildCommand(unittest.TestCase):
         self.assertEqual([t["id"] for t in bmap["themes"]], ["frostrink", "snowtale"])
         snow = [p for p in bmap["packages"] if p["id"] == "snowtale"][0]
         frost = [p for p in bmap["packages"] if p["id"] == "frostrink"][0]
-        self.assertEqual(frost["deps"], ["frostrink.schema@1.0.0"], "frostrink 纯 Canvas2D，零 pixi/fx 依赖")
+        self.assertEqual(frost["deps"], ["frostrink.schema@1.0.1"], "frostrink 纯 Canvas2D，零 pixi/fx 依赖")
         # 宿主几何网关是包内普通分片：按文件名序就位，不再从 overlay 另行前置（Core 不调用它）
         self.assertEqual(snow["files"][0], "src/overlay/05-theme-external.js", "共享的外部冲突探测前置")
         self.assertEqual(snow["files"][1:], sorted(snow["files"][1:]))
