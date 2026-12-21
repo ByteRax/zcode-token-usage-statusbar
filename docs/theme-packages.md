@@ -14,7 +14,7 @@
 | `snowtale` | 1.3.0 | pixi, fx@1.1.0, snowtale.schema | `src/overlay/05-theme-external.js`（与 Core 共享的外部冲突探测）去注释前置＋`src/theme-pack/snowtale/*.js` 按文件名序（含宿主几何网关 `05a-host-gate.js`，只属于包） | pkg（§3.3） |
 | `snowtale.schema` | 1.1.0 | 无 | node vm 执行 `src/theme-pack/snowtale/01-config.js` 取 `zuSnowSettingsSpec()`，键排序紧凑 JSON | schema |
 | `frostrink` | 1.0.1 | frostrink.schema | `src/overlay/05-theme-external.js`（与 Core 共享的外部冲突探测）去注释前置＋`src/theme-pack/frostrink/*.js` 按文件名序（含宿主网关 `05a-host-gate.js`） | pkg（§3.3） |
-| `frostrink.schema` | 1.0.0 | 无 | node vm 执行 `src/theme-pack/frostrink/01-config.js` 取 `zuFrostRinkSettingsSpec()`，键排序紧凑 JSON | schema |
+| `frostrink.schema` | 1.0.1 | 无 | node vm 执行 `src/theme-pack/frostrink/01-config.js` 取 `zuFrostRinkSettingsSpec()`，键排序紧凑 JSON | schema |
 | `fixture.rain`（仅测试） | 1.0.1 | pixi, fx@1.1.0 | `tests/fixtures/theme-pkg/fixture-rain/*.js` | pkg |
 
 包工厂格式（§3.1）：单文件 `(function (__raxRequire, __raxExports) { "use strict"; … })` 表达式，
@@ -149,3 +149,54 @@ resident 四桶、release-inputs/dev-trust 拒绝项、真实 pixi 体积记录�
 全局，真实包体执行级校验由夹具包在测试里完成，见 `tests/fixtures/theme-pkg/`）。
 真实 pixi 包体积（IIFE 904,217 B）：Brotli 202,142 B、gzip 255,360 B——Brotli 显著更优，
 故 pixi 及默认压缩取 `br`（记录见 `dist/theme/sizes.json`，不入库）。
+
+## 8. 本地开发热更新与验证修复闭环（FrostRink 实战沉淀）
+
+### 8.1 开发期直连热更新（免反复发版主题源）
+
+1. 在仓库外用户数据目录放 `dev-local.json`（如 macOS `~/Library/Application Support/ZCode/raxbox-theme/dev-local.json`），内容为 JSON 映射：`{"frostrink": "<仓库绝对路径>"}`。**严禁**把本机绝对路径写进仓库源码。
+2. `src/domain-theme.cjs` 装载入口包时，若命中 `dev-local.json`，会读取 `src/overlay/05-theme-external.js` + `src/theme-pack/<themeId>/*.js` 并把 `PKG_VERSION` 改写为当前锁版本。
+3. 文件监听一律走 `scope.watch`（禁裸 `fs.watch`），去抖后广播 `{ __devBounce: 1, themeId }` → `05-theme-client.js` 路由到 `05-theme-session.js` 的 `window.__zusageThemeDevBounce()`，实现保存即重载当前活动主题实例（约 0.35s）。
+4. **注意生效范围**：未写入 `dev-local.json` 的主题（例如只配了 `frostrink` 时的 `snowtale`）在客户端里仍运行已安装的打包版本，改完源码须重发布或临时加入 `dev-local.json` 才能在客户端直连看到。
+
+### 8.2 修改 → 测试 → 验证 → 修复标准闭环
+
+1. **定向单测（秒级）**：
+   `node --test tests/theme-pack-frostrink.test.cjs tests/theme-pack-settings-ui.test.cjs tests/overlay-theme-center.test.cjs tests/theme-domain.test.cjs`
+   - fake DOM 夹具通常不含 `ctx.rect`、`ctx.transform` 或真实 `corner-shape`；绘制路径保留 `fillRect` 等安全回退，避免单测误挂。
+2. **真浏览器 2× DPR 离屏目检**：
+   用无头 Chrome `--headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=2 --allow-file-access-from-files --screenshot=<out.png> file://<preview.html>` 渲染关键帧（圆角 2.8× 放大、渐冻/融冰阶段、多场景、深浅色、自定义配置弹框）。
+   - **隔离样式**：不要把两个主题包的表单 `<style>` 放进同一个预览 HTML，否则 `.zu-theme-form` 规则会互相污染，造成假缺陷误判。
+   - **对齐圆角**：在预览底色放高对比色并打印 `getComputedStyle(el)` 实际序列化值（例如 Chromium 会把 `corner-shape: squircle` 序列化为 `superellipse(2)`）。
+3. **构建与预检链**：
+   ```sh
+   python3 -B scripts/theme_pkg.py build --root . --out dist/theme && \
+   python3 -B scripts/build_theme.py && \
+   python3 -B scripts/build_overlay.py && \
+   python3 -B sync_plugin.py && \
+   python3 -B scripts/ui_lab_build.py && \
+   python3 -B scripts/check_all.py --quick
+   ```
+   - 只要改动了 `src/overlay/**` 且准备提交/合并，`check_overlay_version.py` 会要求递增 `src/overlay/06-instance-dom-and-styles.js` 的 `VERSION` 并补台账。
+4. **热部署与四态交付**：
+   - `src/theme-pack/<id>/*.js`：已在 `dev-local.json` 覆盖下保存自动热更。
+   - `overlay.js`：`python3 -B scripts/deploy_hot.py --reason <原因> --files overlay.js`，取同页面 `__zusageGen` 递增证据。
+   - 交付逐文件区分「仓库／插件副本已同步」「运行目录已部署」「热重载已验证」「冷文件待重启（如 `theme-contract.cjs` / `domain-theme.cjs`）」。
+5. **多会话并行合并纪律**：
+   - 推送前先 `git fetch fork` 检查远端新 PR；冲突只手工解源码文件（如 `05-theme-session.js`、`21-settings-ui.js`），`05-theme-catalog.js`、`overlay.js`、`theme-contract.cjs`、`ui-lab.html` 与 `plugins/*` 副本一律先取一侧再重跑构建链生成。
+
+### 8.3 高频踩坑清单
+
+- **超椭圆圆角（`corner-shape: squircle`）**：Chromium 计算值为 `superellipse(2)`（指数 `n = 4`），按圆弧（`n = 2`）绘制会让四角露出深色尖角。需同时读 `style.cornerShape` 与 `style.getPropertyValue("corner-shape")`，并在 `box`、`refractLayer`、SDF、裁剪路径、斜角边框同步应用；`borderRadius` 用 `r.tl !== undefined && r.tl !== null` 判断（禁止 `r.tl || 24`，避免 `0px` 直角被误改成 `24px`）；`geomSig` 必须包含 `dpr`（防跨屏 1× ↔ 2× 变糊）。
+- **前后台切换与焦点恢复误融冰**：切后台 `doc.visibilityState !== "visible"` 不得调用 `thaw("gate")` 销毁冰面，应标记 `hidden: true` 只停 `rAF`；回前台后无论 `elapsed` 是否满 `idleMs`，只要处于 `thawing` 或 `frozen` 都须立即恢复 `startLoop()`；监听 `window` `blur` 记下当时聚焦在输入框内的元素，回前台时忽略 `relatedTarget == null` 且目标相同的重聚 `focusin`。
+- **渐冻/融冰状态机与性能**：
+  - `setFrozen(true)` 不要强改 `curFreezeP = 1`，并在调用前先同步 `renderFrame(freezeProgress, 0, null)`，防止渐冻第 0 帧闪满强度毛玻璃。
+  - 推进动画进度用夹紧后的 `animMs = Math.min(100, Math.max(0, elapsed))`，防 GC 停顿或短时节流让动画一帧跳完。
+  - `reduceMotion` 在 `thawing` 途中开启时须立刻收尾清零；`reduceMotion` 下画布尺寸变化重建后须主动补画一帧。
+  - 静态纹理不用 `blur` 时，不要把 `blur` 放进重建离屏画布的 `frostSig`（只改 `blur` 走 `applyVisualState()`）。
+  - 鼠标悬停让人物透明时跳过 `step` / `render`，且未结霜未融冰时跳过 `renderFrame`。
+- **JS 假值与体素坐标**：层级表 `{ ground: 0, actor: 1, sky: 2 }` 查表严禁写 `WIE[k] || 1`（会把 `ground: 0` 升成 `1`），应写 `!== undefined`；局部 `+y` 为正面的等距体素朝向统一使用 `TU(dx, dy) = atan2(-dx, dy)` 与 `UU(a) = {-sin(a), cos(a)}`；`drawIceHole` 的纵向偏移随 `hH` 参数走，禁止写死 `56`；`dispose()` 调用 `clearScratch()` 释放模块级工作缓冲。
+- **AI 忙碌态（`env.busy`）**：`FrostRink` 与 Google AI Studio 保持一致，不因 `env.busy === true` 阻断闲置结霜或强制融冰；用户点击输入框或打字仍立即 0.8s 融开。
+- **主题自定义配置弹框样式与交互**：`.zu-theme-cfg-card` 不在 `.zu-theme-editor` 内，按钮样式必须随包写在 `.zu-theme-form` 下；显式覆盖外层 `.zu-settings .cap`（`15px` 白）与 `.zu-settings .zu-theme-card`（`10px` 粗体），`<select>` 对齐 `.zu-ac-mode`；隐藏空的 `[data-theme-reason]:empty` 避免挤偏下拉框；`open()` / `refresh()` 与 `reset` 须同步清 `pendingConfirm = false` 并隐藏确认按钮；`onUi` 检测 `slot` 节点变化防止绑定旧节点。
+- **跨场景模型与缓存**：多场景共享 `parsedMap` / `atlasMap` 时，同 ID 体素模型必须保持完全一致（或抽公共定义），防止先渲染的场景污染缓存；单场景 `setup()` 缩放时尽量夹紧坐标保留对局，避免变 1px 就整场重置。
+- **回归测试最小集**：每次大改主题包至少覆盖全部场景、完整 `freezing → frozen` 与 `thawing → waiting` 阶段、融冰中途切后台再回前台恢复、渐冻中改设置不跳满、`reduceMotion` 动态开启收尾、`ground` 层级排序、`0px` 直角与 `dpr` 变更、模糊度变更零重建离屏画布、以及表单 `refresh()` / `reset` 确认态同步。
