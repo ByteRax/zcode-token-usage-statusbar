@@ -17,7 +17,7 @@ const { skipReason, startBrowser, delay } = require('./helpers/quota-model-usage
 
 const fixtureUrl = pathToFileURL(path.join(__dirname, 'fixtures', 'quota-multi-source-r2', 'r2.html')).href;
 /* v830/v831 基线（排序卡「套餐额度」开关独立于「显示位置」，状态条格只显数值）：本文件的几何家族改在
- * 「排序卡开关开＋固定表选满 17 个＋provider 不映射」的夹具上跑——面上只有状态条格（面序＝固定表序），
+ * 「排序卡开关开＋固定表选满 16 个＋provider 不映射」的夹具上跑——面上只有状态条格（面序＝固定表序），
  * 工具栏 chip（单当前，并存面）与浮窗不进画面，它们的表面由 overlay-quota-multi-source-browser 与
  * 单源 chip 套件覆盖。固定来源的动作/清单/别名契约原样；「当前排最前」的排序契约在 VM 与 multi-browser 套件。 */
 const R2_REBASE = 'v830/v831 re-baselined: geometry family runs on the ordering-card baseline (see header)';

@@ -3966,3 +3966,32 @@ test("custom provider registry: a host relay without apiKey is not admitted; wit
   assert.equal(src.kind, "custom");
   assert.equal(src.baseUrl, "https://ok.example.com/v1");
 });
+
+test("custom provider registry: turning a relay off in the settings stops its polling and reports disabled (per-id key honored)", async () => {
+  const off = adapterClient({
+    cfgEntries: [["gw-off", "https://off.example.com/v1", "sk-off"]],
+    secrets: { sources: { "custom:gw-off": { enabled: false } } },
+  });
+  off.client.noteProvider("gw-off");
+  off.client.tick();
+  await flush();
+  await flush();
+  assert.equal(off.calls.length, 0, "a settings-disabled relay never polls");
+  const sv = off.client.view().sources["custom:gw-off"];
+  assert.ok(sv, "the source is still known to the view");
+  assert.equal(sv.status, "disabled", "entryView reports disabled rather than a stale value");
+  const reg = off.client.sourcesConfig().find(s => s.id === "custom:gw-off");
+  assert.equal(reg.enabled, false, "the registry reflects the off state");
+  assert.equal(reg.busy, false, "no in-flight flag while disabled");
+
+  const on = adapterClient({
+    cfgEntries: [["gw-on", "https://on.example.com/v1", "sk-on"]],
+    secrets: { sources: { "custom:gw-on": { enabled: true } } },
+  });
+  on.client.noteProvider("gw-on");
+  on.client.tick();
+  assert.equal(on.calls.length, 1, "an enabled relay still polls");
+  assert.ok(on.calls[0].url.indexOf("https://on.example.com/") === 0, "the request goes to the relay host");
+  on.calls[0].d.resolve(fakeRes(404, "{}"));
+  await flush();
+});

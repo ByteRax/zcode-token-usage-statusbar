@@ -4057,6 +4057,11 @@ function createQuotaClient(opts) {
     Object.assign(st, fields);
     if (onUpdate) onUpdate();
   }
+  
+
+  function secretsKeyOf(id, adapterId) {
+    return typeof id === "string" && id.indexOf("custom:") === 0 ? id : adapterId;
+  }
 
    
   function resolvePrimary(providerId) {
@@ -4289,7 +4294,7 @@ function createQuotaClient(opts) {
 
   function tickSource(adapter, st, force) {
     j.secrets = readSecrets();
-    if (((j.secrets.sources || {})[adapter.id] || {}).enabled === false) return false;
+    if (((j.secrets.sources || {})[secretsKeyOf(st.id, adapter.id)] || {}).enabled === false) return false;
     const t = now();
     if (st.inFlight) return false;
     if (force) { st.consecutiveFails = 0; st.circuitUntil = 0; }   
@@ -4363,7 +4368,7 @@ function createQuotaClient(opts) {
       const a = adapterOf(id);
       if (!a) continue;
       const st = stateOf(id);
-      const cfg = (j.secrets.sources || {})[a.id] || {};
+      const cfg = (j.secrets.sources || {})[secretsKeyOf(id, a.id)] || {};
       if (cfg.enabled === false) continue;
       if (a.id === "anthropic" && cfg.enabled !== true) continue;   
       if (id === "bigmodel" && keepAlive && !st.ctx) st.ctx = { family: "bigmodel" };   
@@ -4396,7 +4401,7 @@ function createQuotaClient(opts) {
     for (const [id, st] of states) {
       const a = adapterOf(id);   
       if (!a) continue;
-      const cfg = (j.secrets.sources || {})[a.id] || {};
+      const cfg = (j.secrets.sources || {})[secretsKeyOf(id, a.id)] || {};
       if (cfg.enabled === false) {
         deactivateSource(st, "disabled");
       } else if (a.id !== "custom" && !set.has(id)) {
@@ -4531,7 +4536,7 @@ function createQuotaClient(opts) {
     const t = now();
     const a = adapterOf(st.id);
     const ttl = a && a.kind === "balance" ? TTL_BALANCE_MS : TTL_MS;
-    const cfg = a ? ((j.secrets.sources || {})[a.id] || {}) : {};
+    const cfg = a ? ((j.secrets.sources || {})[secretsKeyOf(st.id, a.id)] || {}) : {};
     const v = { status: cfg.enabled === false ? "disabled" : st.status, reason: st.reason, fetchedAt: st.fetchedAt,
       stale: !!(st.fetchedAt && t - st.fetchedAt > ttl), error: st.lastError };
      
@@ -5348,11 +5353,12 @@ function createQuotaClient(opts) {
           const st = states.get(id);
           list.push({
             id: id, label: hp.name || pid, kind: "custom", defaultOn: false,
-            active: false, circuitOpen: false, circuitUntil: 0, consecutiveFails: 0,
+            active: false, circuitOpen: st ? isCircuitOpen(st, now()) : false, circuitUntil: st ? st.circuitUntil : 0,
+            consecutiveFails: st ? (st.consecutiveFails || 0) : 0,
             enabled: cfg.enabled === true,
             credentialFields: ["apiKey"],
             keyConfigured: true, keySource: "provider_config",
-            status: st ? st.status : "idle", busy: false, fetchedAt: st ? st.fetchedAt : 0,
+            status: st ? st.status : "idle", busy: st ? !!st.inFlight : false, fetchedAt: st ? st.fetchedAt : 0,
             presets: [], keyUrl: "", baseUrl: hp.baseUrl || "",
           });
         }
