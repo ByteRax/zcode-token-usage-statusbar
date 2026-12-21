@@ -1378,3 +1378,37 @@ test('lift (v850): a disconnected host still sweeps the lifted stage away', () =
   assert.ok(!liftStage(h), 'stage removed with its host');
   assert.equal(h.document.body.children.includes(stage), false);
 });
+
+test('lift (v850 review): an ancestor hidden by visibility/opacity hides the stage even though the host rect is non-zero', () => {
+  const h = liftHarness();
+  const stage = liftStage(h);
+  const base = h.ctx.getComputedStyle;
+  h.ctx.getComputedStyle = (el) => (el === h.document.body ? { position: 'static', visibility: 'visible', opacity: '0' } : base(el));
+  h.ctx.zuMascotTick();
+  assert.equal(stage.style.display, 'none', 'opacity:0 ancestor = no ghost pets');
+  h.ctx.getComputedStyle = (el) => (el === h.surface ? { position: 'relative', visibility: 'hidden', opacity: '1' } : base(el));
+  h.ctx.zuMascotTick();
+  assert.equal(stage.style.display, 'none', 'visibility:hidden ancestor = hidden too');
+  h.ctx.getComputedStyle = base;
+  h.ctx.zuMascotTick();
+  assert.notEqual(stage.style.display, 'none', 'painted again once the ancestors are visible');
+});
+
+test('lift (v850 review): the fast-yield hook margin-bottom is folded into the raise; the phys-step fast path works from the cached rect', () => {
+  const h = liftHarness();
+  const stage = liftStage(h);
+  h.ctx.zuMascotTick();
+  assert.equal(stage.style.top, '544px');
+  stage.style.marginBottom = '2163px';   // 12-domain csMascotLift writes this (v780 "pets stand on the capsule top")
+  h.ctx.zuMascotTick();
+  assert.equal(stage.style.top, '-1619px', 'margin-bottom is converted into an upward shift (600 - 2163 - 56)');
+  stage.style.marginBottom = '';
+  h.ctx.zuMascotTick();
+  assert.equal(stage.style.top, '544px');
+  // phys fast path: a lift change re-places from the cached rect, a steady state is a no-op
+  const rec = [...h.ctx.zuMascotStages.values()][0];
+  h.surface.getBoundingClientRect = () => { throw new Error('fast path must not read geometry'); };
+  rec.lift = 40;
+  h.ctx.zuMascotPhysTick(1000);
+  assert.equal(stage.style.top, '504px', 'lift change re-placed from cached host rect (600 - 40 - 56)');
+});

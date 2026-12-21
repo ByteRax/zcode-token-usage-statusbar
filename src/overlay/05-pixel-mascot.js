@@ -1208,8 +1208,9 @@
     var liftPrev = rec.lift || 0;
     var liftChanged = rec.lift !== lift;
     if (liftChanged) {
-      rec.stage.style.bottom = lift ? "calc(100% + " + lift + "px)" : "";
+      if (!rec.isLifted) rec.stage.style.bottom = lift ? "calc(100% + " + lift + "px)" : "";   // 升层舞台的位置由 zuMascotSyncLift 按 rec.lift 摆，内联 bottom 对它无意义
       rec.lift = lift;
+      if (rec.isLifted) zuMascotSyncLift(rec);   // 让位变化即时生效（下面 g.sr 的缓存原点修正假设舞台已位移）
       /* F06：上面 g.sr 读到的是 lift 修改前的舞台矩形——舞台随 lift 上移 delta，缓存原点
        * 同帧修正（不等 1s 兜底/RO），下一拍统一场景投影用的就是已完成的真实位置。 */
       try {
@@ -3000,10 +3001,17 @@
       host: hostEl, stage: stage, actors: [], cv: null, modeKey: "", stageKey: "",
       taskPose: "", taskPoseSince: 0, sentTurnKey: null, sentSpritePhase: null, isFree: false, liftHidden: false, isLifted: true
     };
-    stage.className += " zu-mascot-lift";
-    stage.setAttribute("data-zusage-mascot-lift", "1");   // 测试与取证按属性找升层舞台（夹具选择器只认 tag／.class／[attr]）
-    ((document.body || document.documentElement) || hostEl).appendChild(stage);   // 升层：见 CSS 注释；无 body 的受限环境退回宿主内
-    zuMascotSyncLift(rec);
+    var liftRoot = document.body || document.documentElement;
+    if (liftRoot) {
+      stage.className += " zu-mascot-lift";
+      stage.setAttribute("data-zusage-mascot-lift", "1");   // 测试与取证按属性找升层舞台（夹具选择器只认 tag／.class／[attr]）
+      liftRoot.appendChild(stage);   // 升层：见 CSS 注释
+    } else {
+      rec.isLifted = false;   // 无 body 的受限文档：退回宿主内、沿用纯 CSS 布局（层级仍在雪景之下）
+      if (typeof getComputedStyle === "function") { try { var cs0 = getComputedStyle(hostEl); if (cs0 && cs0.position === "static") hostEl.style.position = "relative"; } catch (e0) { } }
+      hostEl.appendChild(stage);
+    }
+    zuMascotSyncLift(rec, true);
     zuMascotPopulateStage(rec);
     return rec;
   }
@@ -3011,25 +3019,64 @@
   /* 升层舞台的几何镜像：舞台本该贴在宿主（输入面）上方一条（left/right 内缩、bottom:100%、高 STAGE_H），
    * 挂到 body 后由本函数每拍按宿主客户矩形摆位。宿主不合法（断连、被 inert 工作区覆盖、零矩形、礼貌隐藏）
    * 时整台隐藏——原先靠「舞台是宿主后代」随宿主一起不可见，升层后必须显式收口，否则会留下幽灵伙伴。 */
-  function zuMascotSyncLift(rec) {
+  function zuMascotSyncLift(rec, full) {
     var stage = rec && rec.stage, host = rec && rec.host;
     if (!stage || !host || !rec.isLifted) return;
     if (stage.parentNode !== (document.body || document.documentElement)) return;   // 退回宿主内的受限环境：走纯 CSS 布局
+    var st = stage.style;
+    /* 抬升量＝伙伴自己的让位（rec.lift：排队盒／问询面板／状态行）＋12 号域快速让位钩子写的内联 margin-bottom
+     *（v780「宠物踩胶囊顶」，8Hz 量「脚底−行顶」）。固定定位＋显式 top 下 margin-bottom 本身不再移舞台，
+     * 这里把它折算成上移量，钩子的量法（脚底已含抬升、再加回 cur 还原未抬升脚底）照旧成立。
+     * 快路径（动画期每个物理步）：宿主矩形沿用上次对账的缓存，只在抬升量变了时重摆——物理帧零几何查询（specs/pixel-mascot.md）。 */
+    var raise = (rec.lift || 0) + (parseFloat(st.marginBottom) || 0);
+    if (!full && rec.liftHr && rec.liftRaise === raise) return;
+    if (!full && rec.liftHr) { zuMascotLiftPlace(rec, rec.liftHr, raise); return; }
     var legal = false, hr = null;
     try {
       legal = zuMascotStageSceneLegal(rec);
       if (legal && typeof host.getBoundingClientRect === "function") {
         hr = host.getBoundingClientRect();
         if (!hr || !(hr.width > 0 && hr.height > 0)) legal = false;   // 真实宿主隐藏（display:none／未布局）＝零客户矩形
+        else if (typeof getComputedStyle === "function") legal = zuMascotHostPainted(host);
       }
     } catch (e) { legal = false; }
-    if (!legal) { if (stage.style.display !== "none") stage.style.display = "none"; return; }
-    if (stage.style.display) stage.style.display = "";
+    if (!legal) {
+      rec.liftHr = null;
+      if (st.display !== "none") st.display = "none";   // 整台隐藏：原先靠「舞台是宿主后代」随宿主一起不可见，升层后必须显式收口
+      return;
+    }
+    if (st.display) st.display = "";
     if (!hr) return;   // 无几何接口的受限环境（夹具）：只管显隐，不摆位
-    var st = stage.style;
-    st.left = (hr.left + ZU_MASCOT_STAGE_INSET) + "px";
-    st.top = (hr.top - (rec.lift || 0) - ZU_MASCOT_STAGE_H) + "px";   // rec.lift＝既有让位逻辑的上移量（排队盒／问询面板／状态行），等价于内联 bottom:calc(100% + Npx)
-    st.width = Math.max(0, hr.width - ZU_MASCOT_STAGE_INSET * 2) + "px";
+    rec.liftHr = { left: hr.left, top: hr.top, width: hr.width };
+    zuMascotLiftPlace(rec, rec.liftHr, raise);
+  }
+
+  /* 宿主自身可见，但祖先以 visibility:hidden／opacity:0 藏起来时（转场淡出、接管动画）宿主矩形照常非零——
+   * visibility 是继承属性，查宿主即可；opacity 不继承，沿祖先链走到 body（有界 32，命中即停）。只在总拍对账里做。 */
+  function zuMascotHostPainted(host) {
+    var n = host, guard = 0;
+    while (n && guard++ < 32) {
+      var cs = getComputedStyle(n);
+      if (!cs) return true;
+      if (cs.visibility === "hidden" || cs.opacity === "0") return false;
+      if (n === document.body) break;
+      n = n.parentElement || n.parentNode || null;
+    }
+    return true;
+  }
+
+  /* 摆位（同值不重复写）：舞台本该贴在宿主（输入面）上方一条——左右内缩 INSET、底边贴宿主 padding box 顶再上移 raise、高 STAGE_H。
+   * getBoundingClientRect 是 border 盒，原 CSS 的定位基准是 padding 盒，差一个宿主边框宽（highspeed 模式有 1px 透明边框）。 */
+  function zuMascotLiftPlace(rec, hr, raise) {
+    var st = rec.stage.style, host = rec.host;
+    rec.liftRaise = raise;
+    var bl = host.clientLeft || 0, bt = host.clientTop || 0, br = host.clientRight || 0;
+    var left = (hr.left + bl + ZU_MASCOT_STAGE_INSET) + "px";
+    var top = (hr.top + bt - raise - ZU_MASCOT_STAGE_H) + "px";
+    var width = Math.max(0, hr.width - bl - br - ZU_MASCOT_STAGE_INSET * 2) + "px";
+    if (st.left !== left) st.left = left;
+    if (st.top !== top) st.top = top;
+    if (st.width !== width) st.width = width;
   }
 
   var zuMascotPhysRaf = 0;
@@ -3958,7 +4005,7 @@
     var sc = dt / 16.6, now = Date.now(), keep = false, active = 0;
     if (zuMascotStages && zuMascotIsEnabled()) {
       zuMascotStages.forEach(function (rec) {
-        zuMascotSyncLift(rec);   // 动画期逐物理步跟随宿主（总拍 100ms 之外的补同步）
+        zuMascotSyncLift(rec);   // 动画期逐物理步：只在抬升量变化时用缓存矩形重摆，不做几何查询
         if (rec && rec.stage && zuMascotStepPhysics(rec.actors, zuMascotStageW(rec), now, sc, rec)) keep = true;
         active += zuMascotPhysDynamicCount(rec);
       });
@@ -4804,7 +4851,7 @@
           zuMascotDiagActors();
           return;
         }
-        zuMascotSyncLift(rec);   // 升层舞台随宿主摆位／随宿主失效隐藏
+        zuMascotSyncLift(rec, true);   // 升层舞台随宿主摆位／随宿主失效隐藏（总拍＝全量对账：重读宿主矩形、合法性、祖先可见性）
         // 不可见舞台不做整帧渲染（specs/pixel-mascot.md「外层节拍降频」）：可见舞台逐拍整帧不跳拍
         var politeNow = rec.stage.getAttribute && rec.stage.getAttribute("data-polite") === "hide";
         if (politeNow && rec.liftHidden) {

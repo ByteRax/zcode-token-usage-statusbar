@@ -37257,8 +37257,9 @@ var zuPetCompanion = (function () {
     var liftPrev = rec.lift || 0;
     var liftChanged = rec.lift !== lift;
     if (liftChanged) {
-      rec.stage.style.bottom = lift ? "calc(100% + " + lift + "px)" : "";
+      if (!rec.isLifted) rec.stage.style.bottom = lift ? "calc(100% + " + lift + "px)" : "";   
       rec.lift = lift;
+      if (rec.isLifted) zuMascotSyncLift(rec);   
       
 
       try {
@@ -39049,10 +39050,17 @@ var zuPetCompanion = (function () {
       host: hostEl, stage: stage, actors: [], cv: null, modeKey: "", stageKey: "",
       taskPose: "", taskPoseSince: 0, sentTurnKey: null, sentSpritePhase: null, isFree: false, liftHidden: false, isLifted: true
     };
-    stage.className += " zu-mascot-lift";
-    stage.setAttribute("data-zusage-mascot-lift", "1");   
-    ((document.body || document.documentElement) || hostEl).appendChild(stage);   
-    zuMascotSyncLift(rec);
+    var liftRoot = document.body || document.documentElement;
+    if (liftRoot) {
+      stage.className += " zu-mascot-lift";
+      stage.setAttribute("data-zusage-mascot-lift", "1");   
+      liftRoot.appendChild(stage);   
+    } else {
+      rec.isLifted = false;   
+      if (typeof getComputedStyle === "function") { try { var cs0 = getComputedStyle(hostEl); if (cs0 && cs0.position === "static") hostEl.style.position = "relative"; } catch (e0) { } }
+      hostEl.appendChild(stage);
+    }
+    zuMascotSyncLift(rec, true);
     zuMascotPopulateStage(rec);
     return rec;
   }
@@ -39060,25 +39068,64 @@ var zuPetCompanion = (function () {
   
 
 
-  function zuMascotSyncLift(rec) {
+  function zuMascotSyncLift(rec, full) {
     var stage = rec && rec.stage, host = rec && rec.host;
     if (!stage || !host || !rec.isLifted) return;
     if (stage.parentNode !== (document.body || document.documentElement)) return;   
+    var st = stage.style;
+    
+
+
+
+    var raise = (rec.lift || 0) + (parseFloat(st.marginBottom) || 0);
+    if (!full && rec.liftHr && rec.liftRaise === raise) return;
+    if (!full && rec.liftHr) { zuMascotLiftPlace(rec, rec.liftHr, raise); return; }
     var legal = false, hr = null;
     try {
       legal = zuMascotStageSceneLegal(rec);
       if (legal && typeof host.getBoundingClientRect === "function") {
         hr = host.getBoundingClientRect();
         if (!hr || !(hr.width > 0 && hr.height > 0)) legal = false;   
+        else if (typeof getComputedStyle === "function") legal = zuMascotHostPainted(host);
       }
     } catch (e) { legal = false; }
-    if (!legal) { if (stage.style.display !== "none") stage.style.display = "none"; return; }
-    if (stage.style.display) stage.style.display = "";
+    if (!legal) {
+      rec.liftHr = null;
+      if (st.display !== "none") st.display = "none";   
+      return;
+    }
+    if (st.display) st.display = "";
     if (!hr) return;   
-    var st = stage.style;
-    st.left = (hr.left + ZU_MASCOT_STAGE_INSET) + "px";
-    st.top = (hr.top - (rec.lift || 0) - ZU_MASCOT_STAGE_H) + "px";   
-    st.width = Math.max(0, hr.width - ZU_MASCOT_STAGE_INSET * 2) + "px";
+    rec.liftHr = { left: hr.left, top: hr.top, width: hr.width };
+    zuMascotLiftPlace(rec, rec.liftHr, raise);
+  }
+
+  
+
+  function zuMascotHostPainted(host) {
+    var n = host, guard = 0;
+    while (n && guard++ < 32) {
+      var cs = getComputedStyle(n);
+      if (!cs) return true;
+      if (cs.visibility === "hidden" || cs.opacity === "0") return false;
+      if (n === document.body) break;
+      n = n.parentElement || n.parentNode || null;
+    }
+    return true;
+  }
+
+  
+
+  function zuMascotLiftPlace(rec, hr, raise) {
+    var st = rec.stage.style, host = rec.host;
+    rec.liftRaise = raise;
+    var bl = host.clientLeft || 0, bt = host.clientTop || 0, br = host.clientRight || 0;
+    var left = (hr.left + bl + ZU_MASCOT_STAGE_INSET) + "px";
+    var top = (hr.top + bt - raise - ZU_MASCOT_STAGE_H) + "px";
+    var width = Math.max(0, hr.width - bl - br - ZU_MASCOT_STAGE_INSET * 2) + "px";
+    if (st.left !== left) st.left = left;
+    if (st.top !== top) st.top = top;
+    if (st.width !== width) st.width = width;
   }
 
   var zuMascotPhysRaf = 0;
@@ -40853,7 +40900,7 @@ var zuPetCompanion = (function () {
           zuMascotDiagActors();
           return;
         }
-        zuMascotSyncLift(rec);   
+        zuMascotSyncLift(rec, true);   
         
         var politeNow = rec.stage.getAttribute && rec.stage.getAttribute("data-polite") === "hide";
         if (politeNow && rec.liftHidden) {
@@ -90340,7 +90387,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         csLiftAt = nowT;
         var stg = null, all = document.querySelectorAll(".zu-mascot-stage");
         for (var si = 0; si < all.length; si++) {
-          if (getComputedStyle(all[si]).position !== "fixed") { stg = all[si]; break; }   
+          if (all[si].getAttribute("data-zusage-free") !== "1") { stg = all[si]; break; }   
         }
         if (!stg) return;
         var actor = stg.querySelector(".zu-mascot-actor");
@@ -90744,7 +90791,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       try {   
         var stgAll = document.querySelectorAll(".zu-mascot-stage");
         for (var si2 = 0; si2 < stgAll.length; si2++) {
-          if (getComputedStyle(stgAll[si2]).position !== "fixed") { if (stgAll[si2].style.marginBottom) stgAll[si2].style.marginBottom = ""; break; }
+          if (stgAll[si2].getAttribute("data-zusage-free") !== "1") { if (stgAll[si2].style.marginBottom) stgAll[si2].style.marginBottom = ""; break; }   
         }
       } catch (eStg) { }
       if (csBox) { try { csBox.remove(); } catch (e) { } }

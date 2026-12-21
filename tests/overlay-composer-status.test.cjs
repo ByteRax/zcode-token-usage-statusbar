@@ -278,7 +278,8 @@ test('挂载链契约（12）：双形态挂载/自帽/极窄隐藏/清理/诊�
   assert.ok(overlay.includes('if (stgAll[si2].style.marginBottom) stgAll[si2].style.marginBottom = "";'), 'csDetach 还原舞台（v784 同款跳过 fixed 舞台）');
   assert.ok(overlay.includes('window.__zuCsMascotTick = csMascotLift'), '05 物理环钩子注册（不新增定时器）');
   assert.ok(overlay.includes('if (evt && evt.dragging) return;'), '拖拽中豁免（防拖靶漂移）');
-  assert.ok(overlay.includes('getComputedStyle(all[si]).position !== "fixed"'), '自由停放浮窗舞台跳过');
+  assert.ok(overlay.includes('if (all[si].getAttribute("data-zusage-free") !== "1") { stg = all[si]; break; }'), '自由停放浮窗舞台跳过（按 data-zusage-free 属性认——停靠舞台 v850 升层后同为 position:fixed，计算样式分不出）');
+  assert.ok(!overlay.includes('getComputedStyle(all[si]).position !== "fixed"'), '旧的「计算样式不是 fixed＝停靠舞台」判据已退役（升层后会把停靠舞台当自由停放跳过，让位整链空转）');
   assert.ok(overlay.includes('nowT - csLiftAt < 120'), '8Hz 节流（钩子 30Hz）');
   assert.ok(overlay.includes('window.__zuCsMascotTick({ dragging: zuMascotAnyDragging() === true })'), '05 侧搭车点传拖拽标志');
   assert.ok(overlay.includes('Math.max(0, Math.round(unliftedBottom - rr.top + 2)'), '让位负值夹 0（变异 M5 杀伤钉）＋+2 余量（M6）');
