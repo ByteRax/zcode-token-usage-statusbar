@@ -61068,7 +61068,7 @@ function zuRcTopMenuKey(e) {
 
 
 
- var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.2.5", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.5", "snowtale.schema@1.0.0"], bytes: { raw: 1561286, compressed: 338794 } } ];
+ var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.2.6", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.6", "snowtale.schema@1.0.0"], bytes: { raw: 1562385, compressed: 339053 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.0.0", packages: ["frostrink@1.0.0", "frostrink.schema@1.0.0"], bytes: { raw: 60322, compressed: 14844 } } ];
 
 
 
@@ -61076,7 +61076,7 @@ function zuRcTopMenuKey(e) {
 
 
  function zuThemeCenterHtml(L, slot) { var id = ' data-theme-size="', A = '<button'; function card(e) { var native = e.id === "builtin.native"; return '<section class="zu-theme-card" data-theme-card="' + e.id + '">' +
- (native ? '<span class="zu-theme-thumb zu-thumb-native" aria-hidden="true"></span>' : '<img class="zu-theme-thumb" src="' + ZU_THEME_THUMBNAIL_SNOWTALE + '" alt="" loading="lazy">') + '<h4>' + L(e.name.zh, e.name.en) + '</h4><p class="pnote">' + L(e.blurb.zh, e.blurb.en) + '</p>' + '<p class="zu-theme-size pnote"' + id + e.id + '"></p><p class="zu-theme-state" data-theme-state="' + e.id + '" role="status"></p>' + '<p class="zu-theme-error" data-theme-error="' + e.id + '" role="status" hidden><span data-theme-error-text></span> ' + A + ' data-theme-error-retry></button></p>' + '<div class="zu-theme-row">' + A + ' class="zu-theme-apply" data-theme-apply="' + e.id + '"></button>' + (native ? "" : A + ' class="zu-theme-config" data-theme-config="' + e.id + '" aria-haspopup="dialog" hidden>' + L("自定义配置", "Customize") + '</button>' + A + ' class="zu-theme-menu-btn" data-theme-menu="' + e.id + '" aria-haspopup="true" aria-expanded="false" aria-label="' + L("更多操作", "More actions") + '">⋯</button>' + '<span class="zu-theme-menu" data-theme-menu-list="' + e.id + '" hidden role="menu" aria-label="' + L("主题操作", "Theme actions") + '">' +
+ (native ? '<span class="zu-theme-thumb zu-thumb-native" aria-hidden="true"></span>' : '<img class="zu-theme-thumb" src="' + ((typeof ZU_THEME_THUMBNAILS === "object" && ZU_THEME_THUMBNAILS && ZU_THEME_THUMBNAILS[e.id]) || ZU_THEME_THUMBNAIL_SNOWTALE) + '" alt="" loading="lazy">') + '<h4>' + L(e.name.zh, e.name.en) + '</h4><p class="pnote">' + L(e.blurb.zh, e.blurb.en) + '</p>' + '<p class="zu-theme-size pnote"' + id + e.id + '"></p><p class="zu-theme-state" data-theme-state="' + e.id + '" role="status"></p>' + '<p class="zu-theme-error" data-theme-error="' + e.id + '" role="status" hidden><span data-theme-error-text></span> ' + A + ' data-theme-error-retry></button></p>' + '<div class="zu-theme-row">' + A + ' class="zu-theme-apply" data-theme-apply="' + e.id + '"></button>' + (native ? "" : A + ' class="zu-theme-config" data-theme-config="' + e.id + '" aria-haspopup="dialog" hidden>' + L("自定义配置", "Customize") + '</button>' + A + ' class="zu-theme-menu-btn" data-theme-menu="' + e.id + '" aria-haspopup="true" aria-expanded="false" aria-label="' + L("更多操作", "More actions") + '">⋯</button>' + '<span class="zu-theme-menu" data-theme-menu-list="' + e.id + '" hidden role="menu" aria-label="' + L("主题操作", "Theme actions") + '">' +
  [["check", "检查更新", "Check for updates"], ["update", "更新并应用", "Update and apply", 1], ["redownload", "重新下载", "Download again"], ["remove", "删除", "Remove"]].map((m) => A + ' role="menuitem" data-theme-menu-item="' + m[0] + '"' + (m[3] ? " hidden" : "") + ">" + L(m[1], m[2]) + "</button>").join("") + "</span>") + "</div></section>"; } var native = { id: "builtin.native", name: { zh: "原生外观", en: "Native" }, blurb: { zh: "ZCode 原生样式，零网络、零场景资源。", en: "The native ZCode look; no network, no scene assets." } }; return '<div class="zu-theme-header"><div><div class="cap">' + L("主题", "Theme") + '</div><div class="pnote">' + L("工作空间外观与交互场景", "Workspace appearance and interactive scenes") + '</div></div>' + '<label class="zu-theme-master"><input type="checkbox" data-theme-master aria-busy="false"> ' + L("启用主题", "Enable theme") + '</label></div>' + '<div class="zu-settings-card zu-theme-editor"><div class="zu-theme-cards">' + card(native) + ZU_THEME_CATALOG.map(card).join("") + '</div>' + '<div class="zu-theme-actions"><p class="pnote" data-theme-status role="status" aria-live="polite"></p>' + A + ' data-theme-action="rebase" hidden>' + L("将我的修改合入最新草稿", "Merge my edits into the latest draft") + '</button></div></div>'; }
 
 
@@ -61422,6 +61422,8 @@ function zuThemeExternalState(doc, win) { try { if (typeof doc.getElementById !=
 
 
 var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4IIwCAAAQHQCdASpKAYQAP+ny8nK1v74qIpIqe/g9CeluvcGMCxw/QYI4W0iRjbBtbSJGgZLhn1l5OBFGjlxHznpdIXFEVqdXrJ218q5ae6febMwTGjASyit1eso0cWlF9ln2HjlAtIdWql3ZRNOBFHQghM/Vcht+ekiGanz/h6jjKU7eUwYtjYgRklFygNouHcle1Be1YJ3MiOEYSyvOEc04yT2KMuQLvzX9fsZCk7n4U97cpc6G/OhuDXc7NPNvMQkP2XkVRVu4wNxk0cM+Nn81v84qYk8LgXSclrBrmVdb+MEBxjKrf+qb1JiJd+6DrRsxJeyAAP4umXqEj1SXabXqC3HnNjDEAVCkPA9Z4nX2TJhT0AENT7Qx/jiv4J9zaQHDMiQK0UaftsEpYivnvWfG34dliuVcNO+D+CG9IbtTrsZmA5DQMNXWFQpR/957ydM6h+97BAwlmzNnLRKvXPOjMBJfZp3vGfyAhSRi/o8/cqmxUFlxeTk3dmq4MhRPD4meLq7T8ySA6Nuq6d/BV6Rb1IwZ2u4qBGP4NuHMKbCUyCxvv6UuczxkF2D1QhK7iGA0tDl/MymUQjX+UxmnVrRDFGHSa2nz4lXTpq/vjudeMYOMCF4uWzqPCVu8rtLYsw6fe8ao9Yk4HY1TXAlgXb7b07UctpswTBphApuDce4agfq46atRigYyNsQGHqlxxWnLNM6gbBQ+vJOeukBIWR0IbSbw5sptToeg5rLPeCJYwSaI1JPOpT0aCc7Ahn/6uaM5dYRtOEhyRJn/cI3GA4kz86YK/0Z+WJkATHnf6yAE/cjC9R34GKbGhi5fm1MQAAZoANhwChkiOHs4SZO0fQU9IzQSIBAFmgFslAd4OAAA";
+var ZU_THEME_THUMBNAIL_FROSTRINK = "data:image/webp;base64,UklGRuYAAABXRUJQVlA4TNkAAAAvpEAQAD9gpgGSi5PG5GQUQf2sQSBAscwOU33igxREskG9DxF0U10HFYz5j+ffoD3Jkhqe6GIGHEWS5Di9QnAtB2AWwe1QWAJyAPxfL/GP83ct/4no/wSY4NlfnWvs4NTorZwTRwO9ReLk0cAohOi2EEDUlVKIDokaUWHUQigiFBGKCEUcy+HwFG63lyHnUeT8chxva033h45afc0KqpvD6r0IGK55RCTQpf8O/bYhAUEkUOghA4rBRtiNDBAk8MWyhZDSlCUhUZq5DLcW5iLcWplrtA5S/5EAAA==";
+var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU_THEME_THUMBNAIL_FROSTRINK };
    
   function zuChartColor(split, key) {
     var text = split + ":" + key, hash = 2166136261;
@@ -65373,7 +65375,9 @@ var ZU_THEME_THUMBNAIL_SNOWTALE = "data:image/webp;base64,UklGRpgCAABXRUJQVlA4II
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v831";   // v828 old → v831 new（主题包自动同步：浮层首份快照落地后 zuThemeAutoSync 一拍——活动主题走 update 全链、非激活主题 theme-prefetch 落新锁即止；v829、v830 被并行线运行目录构建占用，跳号防撞）
+    var VERSION = "v833";   // v832 old → v833 new（FrostRink 桥面修复：导出面退役测试后门回 handle/dispose 两键、闲置结霜测试改走真实定时链，观察器与轮询计入诊断资源桶、frostOpacity 默认对齐滑杆网格；目录字节随包源码回填，顺带修正合流时 snowtale@1.2.6 的陈旧回填）
+    
+    
     
     
     

@@ -434,6 +434,27 @@ function msg(type, extra) {
   return Object.assign({ __raxTheme: NONCE_ID, dir: "host", instance: INSTANCE_ID, type }, extra || {});
 }
 
+/* 触发真实闲置链：scheduleIdleCheck 挂的是 idleSeconds*1000 的 setTimeout（包内唯一秒级定时器），
+ * 先把 fake now 推过闲置阈值（syncScene 按 lastActivityAt 判 elapsed），再从 fake DOM 的 timers
+ * 表手动到点——不经任何测试后门，走的是「到点 → syncScene → 判闲置 → 冻结」的真实路径。 */
+function fireIdleTimers(dom, idleSeconds) {
+  dom.advanceNow((Number(idleSeconds) || 10) * 1000 + 100);
+  let fired = 0;
+  for (const [id, t] of [...dom.timers]) {
+    if (!t.interval && t.ms >= 1000) { dom.timers.delete(id); t.fn(); fired++; }
+  }
+  return fired;
+}
+
+/* 触发 1Hz pollTimer（interval 项），验证 startObservers 的真实轮询路径。 */
+function firePollTick(dom) {
+  let fired = 0;
+  for (const [id, t] of [...dom.timers]) {
+    if (t.interval) { t.fn(); fired++; }
+  }
+  return fired;
+}
+
 test("frostrink.schema passes theme-contract validateSchemaAsset", () => {
   const dom = makeFakeDom();
   const { schema } = loadFrostRinkInVm(dom);
@@ -447,13 +468,67 @@ test("frostrink.schema passes theme-contract validateSchemaAsset", () => {
   assert.equal(plain.fields.onlyWhenEmpty.type, "boolean");
 });
 
-test("frostrink activate rejects mismatched themeId/version", () => {
+test("frostrink activate rejects mismatched themeId/version; instance surface is exactly handle/dispose", () => {
   const dom = makeFakeDom();
   const { pkg } = loadFrostRinkInVm(dom);
   assert.equal(pkg.hostApi, 1);
   assert.equal(pkg.id, "frostrink");
   assert.throws(() => pkg.activate(makeBoot([], { themeId: "snowtale" })), /unknown theme/);
   assert.throws(() => pkg.activate(makeBoot([], { version: "9.9.9" })), /unknown theme/);
+  const layerEl = dom.doc.createElement("div");
+  layerEl.setAttribute("data-zu-theme-instance", INSTANCE_ID);
+  dom.doc.body.appendChild(layerEl);
+  const inst = pkg.activate(makeBoot([]));
+  assert.deepEqual(Object.keys(inst).sort(), ["dispose", "handle"], "导出面恰为 handle/dispose 两键（spec §3.3，无测试后门）");
+  inst.dispose();
+});
+
+test("frostrink bridge negative paths: envelope checks drop silently, bad mount faults, suspend/resume gate, 1Hz poll keeps idle scan", () => {
+  const dom = makeFakeDom();
+  const layerEl = dom.doc.createElement("div");
+  layerEl.setAttribute("data-zu-theme-instance", INSTANCE_ID);
+  dom.doc.body.appendChild(layerEl);
+  const { pkg } = loadFrostRinkInVm(dom);
+  const posted = [];
+  const inst = pkg.activate(makeBoot(posted));
+  assert.equal(inst.handle(msg("hello", { hostApi: 1 })), true);
+
+  // 信封校验：nonce/dir/instance 任一不符、非纯对象、未知类型——一律静默丢弃并计数
+  const drops = [
+    { __raxTheme: "9".repeat(32), dir: "host", instance: INSTANCE_ID, type: "hello" },
+    { __raxTheme: NONCE_ID, dir: "pkg", instance: INSTANCE_ID, type: "hello" },
+    { __raxTheme: NONCE_ID, dir: "host", instance: "9".repeat(32), type: "hello" },
+    [1, 2, 3], "hello", null,
+    { __raxTheme: NONCE_ID, dir: "host", instance: INSTANCE_ID, type: "bogus" }
+  ];
+  for (const bad of drops) assert.equal(inst.handle(bad), false, "坏信封必须返回 false");
+  assert.equal(dom.win.__raxThemeDiag().dropped, 1, "只有未知类型计 dropped（与 snowtale 同口径）");
+
+  // 坏 mount 载荷：未知模式 fault(init_failed)（发在未挂载实例上，重复 mount 会被原地吸收）
+  assert.equal(inst.handle(msg("mount", { layer: INSTANCE_ID, mode: "blast", generation: 2, runtime: { quality: "balanced" },
+    settings: { scene: "hockey", idleSeconds: 10, frostOpacity: 0.8, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true } })), true);
+  assert.ok(posted.some((m) => m.type === "fault" && m.code === "init_failed"), "坏模式走 init_failed fault");
+
+  // 正确 mount 后继续
+  assert.equal(inst.handle(msg("mount", {
+    layer: INSTANCE_ID, mode: "live", generation: 1, runtime: { quality: "balanced" },
+    settings: { scene: "hockey", idleSeconds: 10, frostOpacity: 0.8, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true },
+    env: { busy: false, mobile: false, panelOpen: false }
+  })), true);
+
+  // suspend / resume：挂起时 idle 定时器被清账（不推进 fake now，resume 靠 syncScene 重新挂账）
+  assert.equal(inst.handle(msg("suspend")), true);
+  assert.equal([...dom.timers.values()].some((x) => !x.interval && x.ms >= 1000), false, "挂起时 idle 定时器不挂账");
+  assert.equal(inst.handle(msg("resume")), true);
+  assert.ok(fireIdleTimers(dom, 10) >= 1, "恢复后 idle 定时器重新在场");
+  assert.equal(dom.win.__raxThemeDiag().frozen, true, "恢复后到点照常结霜");
+
+  // 1Hz pollTimer：interval 在场，手动到点不抛错、实例保持在场
+  assert.ok(firePollTick(dom) >= 1, "pollTimer interval 在场");
+  assert.equal(dom.win.__raxThemeDiag().instances, 1, "poll 到点后实例正常存活");
+  inst.dispose();
+  const after = dom.win.__raxThemeDiag();
+  assert.equal(after.tickers + after.listeners + after.canvases, 0, "负向用例 dispose 同样归零");
 });
 
 test("frostrink lifecycle: #30 firstFrame, idle freeze, hockey/kite render, instant thaw, #33 & zero-leak dispose", () => {
@@ -487,7 +562,7 @@ test("frostrink lifecycle: #30 firstFrame, idle freeze, hockey/kite render, inst
 
   // close panel and force idle -> should freeze and render hockey scene
   assert.equal(inst.handle(msg("env", { busy: false, mobile: false, panelOpen: false })), true);
-  inst._forceIdleForTest();
+  assert.ok(fireIdleTimers(dom, 10) >= 1, "idle timer 在场（真实闲置链）");
   dom.stepRaf(32);
   let diag = dom.win.__raxThemeDiag();
   assert.equal(diag.frozen, true, "idle composer should freeze");
@@ -512,7 +587,7 @@ test("frostrink lifecycle: #30 firstFrame, idle freeze, hockey/kite render, inst
 
   // onlyWhenEmpty guard: non-empty textarea blocks freezing
   dom.textarea.value = "hello world";
-  inst._forceIdleForTest();
+  assert.ok(fireIdleTimers(dom, 10) >= 1, "idle timer 在场（真实闲置链）");
   assert.equal(dom.win.__raxThemeDiag().frozen, false, "onlyWhenEmpty=true must not freeze non-empty composer");
 
   // turning onlyWhenEmpty=false allows freezing even with text
@@ -520,7 +595,7 @@ test("frostrink lifecycle: #30 firstFrame, idle freeze, hockey/kite render, inst
     settings: { scene: "random", idleSeconds: 10, frostOpacity: 0.76, blurPx: 4, onlyWhenEmpty: false, pixelScale: 2, frostCracks: true },
     runtime: { quality: "balanced" }
   })), true);
-  inst._forceIdleForTest();
+  assert.ok(fireIdleTimers(dom, 10) >= 1, "idle timer 在场（真实闲置链）");
   assert.equal(dom.win.__raxThemeDiag().frozen, true, "onlyWhenEmpty=false should allow freezing");
 
   // settings UI mount + close
@@ -533,9 +608,13 @@ test("frostrink lifecycle: #30 firstFrame, idle freeze, hockey/kite render, inst
     slot: slotId,
     settings: { scene: "hockey", idleSeconds: 10, frostOpacity: 0.76, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true },
     runtime: { quality: "balanced" },
-    stats: { freezeCount: 5, goalsScored: 2, thawCount: 4 }
+    stats: { today: { freezeCount: 1, goalsScored: 1, thawCount: 0 }, total: { freezeCount: 5, goalsScored: 2, thawCount: 4 } }
   })), true);
   assert.ok(String(host.innerHTML || "").includes("zu-theme-form"), "settings UI should render form HTML into host");
+  /* 载荷形状与 Core 实发一致（{today,total}）。renderStats 的文本层断言（「今日：…」vs「统计不可用」）
+   * 在本 fake DOM 不可达：innerHTML 赋值不建子树，slot.querySelector("[data-theme-stats]") 为 null、
+   * renderStats 直接 return——两个分支都到不了 textContent，文本层由真浏览器夹具承担。 */
+  assert.ok(String(host.innerHTML || "").includes("data-theme-stats"), "统计区块随表单渲染（载荷形状已对齐 Core 实发）");
   assert.equal(inst.handle(msg("ui", { open: false })), true);
   assert.equal(host.innerHTML, "", "closing settings UI should clear host");
 
@@ -567,7 +646,7 @@ test("frostrink respects #33 data-zu-theme-released guard", () => {
     settings: { scene: "hockey", idleSeconds: 10, frostOpacity: 0.76, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true },
     env: { busy: false, mobile: false, panelOpen: false }
   }));
-  inst._forceIdleForTest();
+  assert.equal(fireIdleTimers(dom, 10), 0, "#33: released 层不挂 idle 定时器（机制级守卫）");
   assert.equal(dom.win.__raxThemeDiag().frozen, false, "#33: released layer must never freeze");
   inst.dispose();
 });
