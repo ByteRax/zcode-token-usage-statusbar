@@ -3519,7 +3519,7 @@
       function extraHtml() {
         /* v846（issue 1009）：明细不再锁工具态——主会话生成/思考期同样列出（后台子
          * 代理在主会话跑正文时也看得见各自速度与合计）；仍只由槽位新鲜度驱动（3 秒
-         * 内），无槽位时不出行。 */
+         * 内，含时钟回拨下界，与 08 分片 subRateRecompute 同口径），无槽位时不出行。 */
         var out = "";
         var sids = [], now = Date.now();
         for (var sid in subRate.slots) sids.push(sid);
@@ -3527,7 +3527,7 @@
         var fresh = 0;
         for (var i = 0; i < sids.length; i++) {
           var sl = subRate.slots[sids[i]];
-          if (sl.rate != null && now - sl.at <= 3000) fresh++;
+          if (sl.rate != null && now - sl.at >= 0 && now - sl.at <= 3000) fresh++;
         }
         if (sids.length) {
           if (fresh > 1) out += '<div class="zu-stat-note">' + escHtml(L("合计 估 ", "Sum est ") + subRate.sum.rate.toFixed(1) + L(" t/s（", " t/s (") + fresh + L(" 个）", " running)")) + '</div>';

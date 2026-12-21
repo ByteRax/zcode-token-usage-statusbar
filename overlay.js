@@ -66315,6 +66315,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
     
     
     
+    
 
 
     var instanceDisposed = false, heavyTimer = 0, frame = 0, themeObserver = null;
@@ -74049,7 +74050,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
         var fresh = 0;
         for (var i = 0; i < sids.length; i++) {
           var sl = subRate.slots[sids[i]];
-          if (sl.rate != null && now - sl.at <= 3000) fresh++;
+          if (sl.rate != null && now - sl.at >= 0 && now - sl.at <= 3000) fresh++;
         }
         if (sids.length) {
           if (fresh > 1) out += '<div class="zu-stat-note">' + escHtml(L("合计 估 ", "Sum est ") + subRate.sum.rate.toFixed(1) + L(" t/s（", " t/s (") + fresh + L(" 个）", " running)")) + '</div>';
