@@ -1310,6 +1310,13 @@ test('lift (v850): the docked stage lives on body above the theme layer, not ins
     'lifted stage is fixed-position with its own z-index');
   assert.match(SRC, /var ZU_MASCOT_STAGE_LIFT_Z = 31;/, 'above .zu-theme-layer (z-index:30), far below popovers');
   assert.match(SRC, /\.zu-mascot-free\{position:fixed;[^}]*z-index:" \+ ZU_MASCOT_STAGE_LIFT_Z \+ "\}/, 'free-parking stage sits in front of the snow too');
+  const sheet = h.head.querySelector('style.zu-mascot-style');
+  assert.ok(sheet, 'style sheet is injected');
+  assert.ok(!/undefined|NaN/.test(sheet.textContent), 'style sheet has no undefined/NaN (constants must be assigned before the sheet is built)');
+  assert.match(sheet.textContent, /\.zu-mascot-stage\{position:absolute;left:14px;right:14px;bottom:100%;height:56px;/, 'base stage geometry unchanged');
+  assert.match(sheet.textContent, /\.zu-mascot-stage\.zu-mascot-lift\{position:fixed;left:0;top:0;right:auto;bottom:auto;width:0;height:56px;z-index:31\}/, 'lift rule rendered with real values');
+  assert.match(sheet.textContent, /\.zu-mascot-free\{[^}]*z-index:31\}/, 'free rule rendered with real values');
+  assert.doesNotMatch(sheet.textContent, /\}\s*;\s*\./, 'no stray semicolon between rules (it swallows the next rule: seen on the real host, computed z-index stayed 25)');
   const session = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'src', 'overlay', '05-theme-session.js'), 'utf8');
   assert.match(session, /inset:0;z-index:30;pointer-events:none/, 'the theme layer this z-index must beat is still at 30');
 });
@@ -1327,6 +1334,13 @@ test('lift (v850): each tick mirrors the host rect (14px inset, 56px strip above
   assert.equal(stage.style.left, '54px');
   assert.equal(stage.style.top, '244px');
   assert.equal(stage.style.width, '272px', 'follows the host as it moves or resizes');
+  const rec = [...h.ctx.zuMascotStages.values()][0];
+  rec.lift = 104;   // queue box / elicitation card yield: the stage bottom sits 104px above the host top
+  h.ctx.zuMascotTick();
+  assert.equal(stage.style.top, '140px', 'yield lift is honoured (300 - 104 - 56)');
+  rec.lift = 0;
+  h.ctx.zuMascotTick();
+  assert.equal(stage.style.top, '244px');
 });
 
 test('lift (v850): an inert workspace root or a zero-rect host hides the stage; recovery shows it again', () => {

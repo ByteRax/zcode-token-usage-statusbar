@@ -36062,6 +36062,8 @@ var zuPetCompanion = (function () {
 
   var ZU_MASCOT_STYLE_CLS = "zu-mascot-style";
   var ZU_MASCOT_STAGE_CLS = "zu-mascot-stage";
+  var ZU_MASCOT_STAGE_INSET = 14, ZU_MASCOT_STAGE_H = 56;   
+  var ZU_MASCOT_STAGE_LIFT_Z = 31;                          
   var ZU_MASCOT_PX = 3;
   var ZU_MASCOT_MINI_PX = 2;
   var ZU_MASCOT_MAX_TOWER = 100;
@@ -36122,7 +36124,7 @@ var zuPetCompanion = (function () {
     
     
     
-    ".zu-mascot-free{position:fixed;left:0;top:0;right:0;bottom:auto;width:auto;height:auto;overflow:visible;z-index:" + ZU_MASCOT_STAGE_LIFT_Z + "};" +    
+    ".zu-mascot-free{position:fixed;left:0;top:0;right:0;bottom:auto;width:auto;height:auto;overflow:visible;z-index:" + ZU_MASCOT_STAGE_LIFT_Z + "}" +    
     
 
     "." + ZU_MASCOT_STAGE_CLS + ".zu-mascot-lift{position:fixed;left:0;top:0;right:auto;bottom:auto;width:0;height:" + ZU_MASCOT_STAGE_H + "px;z-index:" + ZU_MASCOT_STAGE_LIFT_Z + "}";
@@ -36640,8 +36642,6 @@ var zuPetCompanion = (function () {
   var zuMascotPetUiListeners = [];
   var zuMascotTurnKeys = [];           
   var zuMascotTurnSeen = { };
-  var ZU_MASCOT_STAGE_INSET = 14, ZU_MASCOT_STAGE_H = 56;   
-  var ZU_MASCOT_STAGE_LIFT_Z = 31;                          
   var ZU_MASCOT_FREE_SID_MAX = 32;     
   var zuMascotFreeRec = null;          
   var zuMascotFreeHost = null;         
@@ -39077,7 +39077,7 @@ var zuPetCompanion = (function () {
     if (!hr) return;   
     var st = stage.style;
     st.left = (hr.left + ZU_MASCOT_STAGE_INSET) + "px";
-    st.top = (hr.top - ZU_MASCOT_STAGE_H) + "px";
+    st.top = (hr.top - (rec.lift || 0) - ZU_MASCOT_STAGE_H) + "px";   
     st.width = Math.max(0, hr.width - ZU_MASCOT_STAGE_INSET * 2) + "px";
   }
 

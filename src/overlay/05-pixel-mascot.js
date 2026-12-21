@@ -13,6 +13,8 @@
    * 顶层零副作用：只声明变量与函数，由 12 分片 spawnInstance 末尾幂等调用 zuMascotBoot() 启动。 */
   var ZU_MASCOT_STYLE_CLS = "zu-mascot-style";
   var ZU_MASCOT_STAGE_CLS = "zu-mascot-stage";
+  var ZU_MASCOT_STAGE_INSET = 14, ZU_MASCOT_STAGE_H = 56;   // 停靠态舞台相对宿主（输入面）的内缩与高度（CSS 同源常量；必须先于 ZU_MASCOT_STYLE 赋值——样式串在模块顶层即拼装，var 提升不提升值）
+  var ZU_MASCOT_STAGE_LIFT_Z = 31;                          // 高于主题图层 .zu-theme-layer（z-index:30），远低于弹层/提示（2147483000+）；停靠态升层舞台与自由停放舞台共用
   var ZU_MASCOT_PX = 3;
   var ZU_MASCOT_MINI_PX = 2;
   var ZU_MASCOT_MAX_TOWER = 100;
@@ -73,7 +75,7 @@
     // v779：z 25——高于 composer 区层链（chat-composer-region z-20/10，状态胶囊行所在层），宠物跳到
     // 胶囊行上不再被盖；仍低于 dropdown/modal（30+），菜单/问答卡避让沿用 data-polite 机制（非 z 序）。
     // 不用 --zu-ui-z-sticky 令牌：注册值 20 与 composer 区同层平级，DOM 序定胜负不可靠（活体实证）
-    ".zu-mascot-free{position:fixed;left:0;top:0;right:0;bottom:auto;width:auto;height:auto;overflow:visible;z-index:" + ZU_MASCOT_STAGE_LIFT_Z + "};" +   /* 自由停放同在雪景前面（v850） */
+    ".zu-mascot-free{position:fixed;left:0;top:0;right:0;bottom:auto;width:auto;height:auto;overflow:visible;z-index:" + ZU_MASCOT_STAGE_LIFT_Z + "}" +   /* 自由停放同在雪景前面（v850）；规则之间不能多留分号——下一条规则的选择子会被并进去、整条被丢弃 */
     /* 升层（v850）：停靠态舞台挂到 body、按宿主矩形镜像几何，层级高于主题图层（30）——否则舞台困在 composer 外壳的
      * z-10/z-20 层叠上下文里，自己的 z-index 调多高都在雪景之下，雪檐会盖住站在状态行上沿的伙伴下半截。 */
     "." + ZU_MASCOT_STAGE_CLS + ".zu-mascot-lift{position:fixed;left:0;top:0;right:auto;bottom:auto;width:0;height:" + ZU_MASCOT_STAGE_H + "px;z-index:" + ZU_MASCOT_STAGE_LIFT_Z + "}";
@@ -591,8 +593,6 @@
   var zuMascotPetUiListeners = [];
   var zuMascotTurnKeys = [];           // sid:turnId 幂等账本（有界 32）：原生庆祝与 sprite 庆祝共用
   var zuMascotTurnSeen = { };
-  var ZU_MASCOT_STAGE_INSET = 14, ZU_MASCOT_STAGE_H = 56;   // 停靠态舞台相对宿主（输入面）的内缩与高度（CSS 同源常量）
-  var ZU_MASCOT_STAGE_LIFT_Z = 31;                          // 高于主题图层 .zu-theme-layer（z-index:30），远低于弹层/提示（2147483000+）；停靠态升层舞台与自由停放舞台共用
   var ZU_MASCOT_FREE_SID_MAX = 32;     // 自由停放 bySid 上限，超出淘汰最旧
   var zuMascotFreeRec = null;          // 自由停放窗口级舞台（placement:"free" 时唯一）
   var zuMascotFreeHost = null;         // 自由停放礼貌避让/输入矩形所锚定的活动输入卡 host
@@ -3028,7 +3028,7 @@
     if (!hr) return;   // 无几何接口的受限环境（夹具）：只管显隐，不摆位
     var st = stage.style;
     st.left = (hr.left + ZU_MASCOT_STAGE_INSET) + "px";
-    st.top = (hr.top - ZU_MASCOT_STAGE_H) + "px";
+    st.top = (hr.top - (rec.lift || 0) - ZU_MASCOT_STAGE_H) + "px";   // rec.lift＝既有让位逻辑的上移量（排队盒／问询面板／状态行），等价于内联 bottom:calc(100% + Npx)
     st.width = Math.max(0, hr.width - ZU_MASCOT_STAGE_INSET * 2) + "px";
   }
 
