@@ -281,7 +281,10 @@ test("错误表全量对账：每个错误码落到既定文案行与固定动�
     [["some_future_error", "o9"], ["constructor", "o9"], ["toString", "o9"], ["__proto__", "o9"], ["", "o9"]]);   // 原型键不得命中表项
   assert.equal(table.length, 25);
   for (const [code, key] of table) {
-    const [text, label, action, intent] = R[key];
+    const [baseText, label, action, intent] = R[key];
+    /* v837：未收录的非空错误码随文案原样露出（排查有抓手）；空码在中心侧归一为 unavailable 后同样落兜底行露出；映射行文案不变 */
+    const effCode = key === "o9" ? (code || "unavailable") : code;
+    const text = key === "o9" && effCode ? baseText.replace(/。$/, "（" + effCode + "）。") : baseText;
     const { root, client, open } = makeFixture();
     open();
     client.emit({ type: "progress", operationId: "op-t", themeId: "snowtale", intent: "apply", seq: 1, stage: "failed", error: code });

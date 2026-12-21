@@ -61984,8 +61984,9 @@ function zuThemeConfigHtml(L, name) { return '<div class="zu-theme-cfg-card zu-s
   ["主题目录已过期，请检查插件更新。", "The theme catalog has expired; check for plugin updates.", "检查插件更新", "Check for plugin updates"],
   ["主题目录比已接受过的旧或内容不同，已忽略。", "The theme catalog is older than or differs from an accepted one; it was ignored.", "检查插件更新", "Check for plugin updates"]];
  function errorView(error) {
- var row = Object.prototype.hasOwnProperty.call(ERROR_ROW, error) ? ERROR_ROW[error] : 9, base = ERROR_ROWS[row], act = ERROR_ACTION[row];
- return { text: base[0], textEn: base[1], label: base[2], labelEn: base[3], action: Array.isArray(act) ? act[0] : act, intent: Array.isArray(act) ? act[1] || null : null };
+ var known = Object.prototype.hasOwnProperty.call(ERROR_ROW, error), row = known ? ERROR_ROW[error] : 9, base = ERROR_ROWS[row], act = ERROR_ACTION[row];
+  
+ return { text: known || typeof error !== "string" || !error ? base[0] : base[0].replace(/。$/, "（" + error + "）。"), textEn: known || typeof error !== "string" || !error ? base[1] : base[1].replace(/\.$/, " (" + error + ")."), label: base[2], labelEn: base[3], action: Array.isArray(act) ? act[0] : act, intent: Array.isArray(act) ? act[1] || null : null };
  } function bad(id, r) { if (!r || !r.ok) { errors.set(id, { error: r && r.error || "unavailable" }); return true; } return false; } function request(action, payload, done) { try { return client.request(action, payload, function (result) { if (result && result.snapshot !== undefined) sync(); if (done) done(result); }); } catch (e) { if (done) done(UNAVAIL); return null; } } function prepare(id, intent) { var doc = verified(); inflight[id] = true; errors.delete(id); note = null; sync(); request("theme-prepare", { protocol: 1, themeId: id, intent: intent, expectedRevision: doc ? doc.revision : 0, lang: client.lang(), tokens: client.tokens() }, function (result) { delete inflight[id]; bad(id, result); sync(); relist(); }); } function applyCandidate(id, done) { var s = sd(); if (!s || !s.open || s.pending || s.conflict) { sync(); return false; } s.draft.activeThemeId = id; if (!draft.update(s.draft)) { sync(); return false; } return draft.apply(function (result) { if (result && !result.ok && result.error !== "revision_conflict") { if (armed && armed.stage === "switching" && id === "builtin.native") { errors.set(armed.id, { error: result.error }); armed = null; } else errors.set(id, { error: result.error }); } sync(); if (done) done(result); }) !== false; }  
  function check(id) { if (inflight[id]) return; inflight[id] = "check"; note = null; errors.delete(id); sync(); request("theme-check", { themeId: id }, function (result) { delete inflight[id]; if (bad(id, result)) errors.get(id).intent = "check"; else { checks[id] = result; if (installed(id) && !updatable(id)) note = [id, L("已是最新版本。", "You are up to date.")]; } sync(); }); } function armedList(a) { relist(function (r) { if (armed === a) { if (r && r.ok) a.stage = "ready"; else armed = null; } sync(); }); }
 
@@ -66237,7 +66238,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v836";   // v835 old → v836 new（v828 验收反馈重放落库：HUD 统计行数值字号 14→18px＝--zu-ui-fs-base+4px，随设置字号档联动；原增量在 speed-dual worktree 未提交，v828 号已被并行序列占用故顺延重编）
+        var VERSION = "v837";   // v836 old → v837 new（主题卡未收录错误码随文案露出——「操作失败」兜底行附原始码，排查不再抓瞎）
     
     
     
