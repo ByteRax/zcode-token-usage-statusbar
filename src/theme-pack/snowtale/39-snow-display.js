@@ -425,7 +425,10 @@ function raxSnowFootprintList(snapshot, out) {
     if (b < 0) continue;
     var h = pile.heights[b];
     if (!(h > 0.5)) continue;
-    out.push([m.x, pile.baseY - h + 0.6, 4.2, 1.7, 0.55 * fade]);
+    /* 1.3.2 后段：dx／dy＝左右脚交替偏移、rx／ry＝按物种脚宽折算的印面（0 退回 4.2×1.7 旧印）——
+     * 印子跟脚走，不再全是同一个中心点（用户：印子和雪人的脚对不上）。 */
+    out.push([m.x + (Number.isFinite(m.dx) ? m.dx : 0), pile.baseY - h + 0.6 + (Number.isFinite(m.dy) ? m.dy : 0),
+      Number.isFinite(m.rx) && m.rx > 0.5 ? m.rx : 4.2, Number.isFinite(m.ry) && m.ry > 0.5 ? m.ry : 1.7, 0.55 * fade]);
   }
   return out.length - n0;
 }

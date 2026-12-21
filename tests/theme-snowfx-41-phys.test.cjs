@@ -95,16 +95,25 @@ test("F11 stampFoot：面质量差 <1e-9，高度下降、密度上升；重复�
   assert.ok(Math.abs(pile.ledger().pile - mass0) < 1e-9, "时间压实不改变面质量：" + Math.abs(pile.ledger().pile - mass0));
 });
 
-/* ---------- F11 脚印：上限 64 环形覆盖、过期清理、snapshot 形状 ---------- */
-test("F11 footprints：上限 64 环形覆盖最老的先出；life 过期后清空；记录形状 {region,x,t0,life}", () => {
+/* ---------- F11 脚印：上限 64 环形覆盖、过期清理、snapshot 形状（含脚部元数据） ---------- */
+test("F11 footprints：上限 64 环形覆盖最老的先出；life 过期后清空；记录形状固定八键；foot 元数据原样携带", () => {
   const sim = makeSim({ seed: 4103, snowBody: true });
   for (let i = 0; i < 80; i++) assert.equal(sim.stampFoot(GROUND, 40 + i, 12, 0.5), true, "第 " + i + " 次踩踏被受理");
   const fps = sim.snapshot().footprints;
   assert.equal(fps.length, 64, "上限 64");
-  assert.deepEqual(Object.keys(fps[0]).sort(), ["life", "region", "t0", "x"], "记录形状固定四键");
+  assert.deepEqual(Object.keys(fps[0]).sort(), ["dx", "dy", "life", "region", "rx", "ry", "t0", "x"], "记录形状固定八键");
+  assert.ok(fps.every((fp) => fp.dx === 0 && fp.dy === 0 && fp.rx === 0 && fp.ry === 0), "无元数据的盖印四项全 0（渲染退回固定小印）");
   assert.equal(fps[0].x, 56, "最老的 16 条被环形覆盖（第 17 次踩踏在最前）");
   assert.equal(fps[63].x, 40 + 79, "最新一条在末尾");
   assert.ok(fps.every((fp, i) => i === 0 || fp.t0 >= fps[i - 1].t0), "t0 单调不减");
+  /* 伙伴盖印带脚部元数据：左右脚交替 dx／dy、印面 rx／ry 原样进快照（印子跟脚走）。 */
+  assert.equal(sim.stampFoot(GROUND, 300, 8, 0.25, { dx: 2.1, dy: -1.3, rx: 4.6, ry: 2.1 }), true, "带 foot 元数据的踩踏被受理");
+  const last = sim.snapshot().footprints[sim.snapshot().footprints.length - 1];
+  assert.equal(last.x, 300);
+  assert.deepEqual([last.dx, last.dy, last.rx, last.ry], [2.1, -1.3, 4.6, 2.1], "dx／dy／rx／ry 原样导出");
+  assert.equal(sim.stampFoot(GROUND, 301, 8, 0.25, { dx: NaN, rx: -3, ry: 0 }), true, "非法元数据按 0 处理");
+  const bad = sim.snapshot().footprints[sim.snapshot().footprints.length - 1];
+  assert.deepEqual([bad.dx, bad.dy, bad.rx, bad.ry], [0, 0, 0, 0], "非法 foot 字段不外泄");
   step(sim, 31);   /* life=30s：全部过期（过期清理在雪体子步 ≈20Hz） */
   assert.equal(sim.snapshot().footprints.length, 0, "过期脚印被清理");
 });

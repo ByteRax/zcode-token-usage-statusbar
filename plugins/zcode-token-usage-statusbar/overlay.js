@@ -62029,7 +62029,7 @@ function zuRcTopMenuKey(e) {
 
 
 
- var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.3.2", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.3.2", "snowtale.schema@1.1.1"], bytes: { raw: 1680191, compressed: 362468 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.0", packages: ["frostrink@1.1.0", "frostrink.schema@1.0.1"], bytes: { raw: 295508, compressed: 68474 } } ];
+ var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.3.2", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.3.2", "snowtale.schema@1.1.1"], bytes: { raw: 1680923, compressed: 362588 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.0", packages: ["frostrink@1.1.0", "frostrink.schema@1.0.1"], bytes: { raw: 295508, compressed: 68474 } } ];
 
 
 
@@ -66390,7 +66390,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v853";   // v852 old → v853 new（雪景 AI 联动可感化：相位基线 0.4/0.3→0.55/0.45、平均风 +130px/s·level、慢摆 ±150px/s·12.6s、落速 ×(1+0.45·level)、安静态入场暴雪一阵（12s 冷却）——用户默认暴雪强风下原幅度淹没在基线天气里（2026-12-21 用户反馈感知不到）；开场一阵借既有暴雪配额语义；静态目录字节随之更新，常驻体积不变）
+    var VERSION = "v854";   // v853 old → v854 new（雪景脚印跟脚走：步印记录加 dx/dy 左右脚交替与 rx/ry 印面尺寸——按物种脚宽表 BUDDY_FOOT_W×scale 折算、渲染按元数据落印，不再全是同一个 4.2×1.7 中心点（2026-12-21 用户：印子和雪人的脚对不上）；无元数据的盖印退回固定小印；静态目录字节随之更新，常驻体积不变）
+    
     
     
     

@@ -724,7 +724,8 @@ function zuSnowCreateSimulation(opts) {
   var surfaceAllowed = opts.surfaces.map(function (surface) { return surface.allowed || null; });
   var flakes = [], meteors = [], balls = [], snowmen = [], nextBallId = 0, nextSnowmanId = 0, snowmenCreated = 0, cleansCompleted = 0;
   var snowballsEnabled = true, snowmenEnabled = true, accumulationEnabled = true, accumulator = 0, input = 0, escaped = 0, retired = 0, cleared = 0, historicCapLoss = 0, stepSize = 1 / 60, windNow = { x: 0, t: 0 };
-  /* F11 脚印记录：{region, x, t0, life}，上限 64 环形覆盖，经 snapshot().footprints 给两个绘制后端。 */
+  /* F11 脚印记录：{region, x, t0, life, dx, dy, rx, ry}（dx／dy 左右脚交替偏移、rx／ry 印面尺寸，
+   * 无元数据的盖印全 0＝渲染退回固定小印），上限 64 环形覆盖，经 snapshot().footprints 给两个绘制后端。 */
   var footprints = [];
   var ZU_SNOW_FOOTPRINT_MAX = 64, ZU_SNOW_FOOTPRINT_LIFE = 30;
   /* F12 指针风脉冲：最多同时 4 个（超出丢最老），速度 ≤600px/s、半径 ≤220px、寿命 ≤1.2s，靠近即合并采样。
@@ -3810,7 +3811,12 @@ function zuSnowCreateSimulation(opts) {
     var top = piles[b.region].topAt(b.x);
     if (top === null || top <= 0.5) { b.footClock = 0.1; return; }
     b.footClock = 0.5;
-    stampFoot(b.region, b.x, 6 + (b.idx % 4), 0.25);
+    /* 脚印跟着脚走（1.3.2 后段）：左右脚交替（行进方向 ±2×scale、深浅 ±1.3×scale 各错开），印面按物种脚宽
+     * 表 BUDDY_FOOT_W×scale 折算——不再全是同一个 4.2×1.7 的中心点（用户：印子和雪人的脚对不上）。 */
+    b.footParity = !b.footParity;
+    var bs = b.scale || 1, side = b.footParity ? 1 : -1, fw = (BUDDY_FOOT_W[b.kind] || 24) * bs;
+    stampFoot(b.region, b.x, 6 + (b.idx % 4), 0.25,
+      { dx: side * 2.0 * bs, dy: side * 1.3 * bs, rx: fw / 5.2, ry: fw / 5.2 * 0.45 });
   }
   function stepVisualAndBuddies() {
     for (var ci = clumps.length - 1; ci >= 0; ci--) {
@@ -5027,7 +5033,7 @@ function zuSnowCreateSimulation(opts) {
   /* F11 脚印：把一次「踩踏」落到某个承载面上——snowBody 面上做余弦核压实（质量不变、密度↑高度↓），
    * 同时追加一条可渲染脚印记录（上限 64，环形覆盖；过期由雪体子步清理）。伙伴／雪人／角色走过、
    * 礼物落地凹陷都走这一个入口；边缘冰棱／水珠是渲染侧的事，物理只暴露 pile.snapshot().density。 */
-  function stampFoot(region, x, radius, pressure) {
+  function stampFoot(region, x, radius, pressure, foot) {
     if (!Number.isInteger(region) || region < 0 || region >= piles.length || !ranges[region]) return false;
     if (![x, radius, pressure].every(Number.isFinite) || radius <= 0 || pressure <= 0) return false;
     var lane = ranges[region];
@@ -5035,7 +5041,11 @@ function zuSnowCreateSimulation(opts) {
     piles[region].stamp(cx, Math.max(2, Math.min(120, radius)), Math.min(1, pressure));
     if (!(piles[region].topAt(cx) > 0.5)) return false;   /* 审查 1 MINOR-4：裸地不留脚印条目（渲染侧同样以列内雪高 >0.5 为门槛） */
     if (footprints.length >= ZU_SNOW_FOOTPRINT_MAX) footprints.shift();
-    footprints.push({ region: region, x: cx, t0: activeClock, life: ZU_SNOW_FOOTPRINT_LIFE });
+    /* foot＝显示元数据（1.3.2 后段）：dx／dy 左右脚交替偏移、rx／ry 印面尺寸——渲染按它画成「这只走兽的脚印」，
+     * 不传时全 0，渲染退回固定小印（4.2×1.7 的旧形状语义）。 */
+    footprints.push({ region: region, x: cx, t0: activeClock, life: ZU_SNOW_FOOTPRINT_LIFE,
+      dx: foot && Number.isFinite(foot.dx) ? foot.dx : 0, dy: foot && Number.isFinite(foot.dy) ? foot.dy : 0,
+      rx: foot && Number.isFinite(foot.rx) && foot.rx > 0 ? foot.rx : 0, ry: foot && Number.isFinite(foot.ry) && foot.ry > 0 ? foot.ry : 0 });
     return true;
   }
   /* F12 指针风脉冲：指针速度 → 局部高斯风。能量与寿命有界（速度钳 600、半径钳 160、寿命钳 0.9s）；
@@ -5143,7 +5153,8 @@ function zuSnowCreateSimulation(opts) {
     ladders: ladders.map(function (ld) { return { id: ld.id, region: ld.region, targetRegion: ld.targetRegion, toward: ld.toward, x0: ld.x0, y0: ld.y0, x1: ld.x1, y1: ld.y1, raise: ld.raise, state: ld.state }; }),
     /* F11 脚印（SnowFX 4.1）：{region, x, t0, life}，上限 64 环形覆盖；透明度＝1−(clock−t0)/life。
      * 顶层键集只增不改（footprints 排在 ladders 之后），snowBody=false 时不被任何既有路径写入、恒为空数组。 */
-    footprints: footprints.map(function (fp) { return { region: fp.region, x: fp.x, t0: fp.t0, life: fp.life }; }),
+    footprints: footprints.map(function (fp) { return { region: fp.region, x: fp.x, t0: fp.t0, life: fp.life,
+      dx: fp.dx || 0, dy: fp.dy || 0, rx: fp.rx || 0, ry: fp.ry || 0 }; }),
     buddies: buddies.filter(function (b) { return b.falling || !coveredAt(b.region, b.x, b.y); }).map(function (b) { return { id: b.id, kind: b.kind, idx: b.idx, region: b.region, x: b.x, y: b.y, dir: b.dir,
       scale: b.scale || 1, surfaceRole: b.surfaceRole || "ground",
       hopY: b.hopY, tilt: b.tilt, pawSwing: b.pawSwing, scaleX: b.scaleX, scaleY: b.scaleY, wallSide: b.wallSide,
