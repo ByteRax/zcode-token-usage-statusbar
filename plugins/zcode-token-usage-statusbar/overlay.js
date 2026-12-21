@@ -66306,7 +66306,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v847";   // v845 old → v847 new（撞号顺延：v846 已被在途 1018 号 PR 主题包续批认领防撞；宠物单层地面：状态行在时宠物全程贴状态行上沿，走出胶囊区间不再降到输入卡顶——空闲态药丸行常只剩一颗窄胶囊，宠物大半时间站在药丸行下面（用户实报「宠物掉到状态栏药丸下面」）；排队高盒阶段 lift−queueLift 侧地面算成负值、把宠物悬到药丸上方的问题一并消灭；AdjustStage 对账拍补站立宠物落位吸附）
+    var VERSION = "v848";   // v847 old → v848 new（撞号顺延：本线原号 v846 已被在途 1018 号 PR 主题包续批认领、v847 已被 1019 号宠物单层地面占用；Issue 1009：速度格悬浮弹窗子代理明细不再锁工具态，主会话生成/思考期有新鲜槽位同样列各子代理速度与合计行）
+    
     
     
     
@@ -73995,6 +73996,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
     
 
 
+
     function buildLiveTipLegacy(speedView) {    
 
       
@@ -74050,24 +74052,25 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
           "Last 10 turns: weighted real speed of each completed turn (all its model requests, Σrated output ÷ Σgeneration time), oldest → newest; tool waits excluded, sub-agents excluded."));
       }
       function extraHtml() {
+        
+
+
         var out = "";
-        if (isTool) {
-          var sids = [], now = Date.now();
-          for (var sid in subRate.slots) sids.push(sid);
-          sids.sort();
-          var fresh = 0;
-          for (var i = 0; i < sids.length; i++) {
-            var sl = subRate.slots[sids[i]];
-            if (sl.rate != null && now - sl.at <= 3000) fresh++;
-          }
-          if (sids.length) {
-            if (fresh > 1) out += '<div class="zu-stat-note">' + escHtml(L("合计 估 ", "Sum est ") + subRate.sum.rate.toFixed(1) + L(" t/s（", " t/s (") + fresh + L(" 个）", " running)")) + '</div>';
-            for (var j = 0; j < sids.length; j++) {
-              var s2 = subRate.slots[sids[j]];
-              var tail = String(sids[j]).slice(-4);
-              out += '<div class="zu-stat-note">' + escHtml(L("子代理 …" + tail + " ", "agent …" + tail + " ") +
-                (s2.rate != null && now - s2.at <= 3000 ? L("估 ", "est ") + s2.rate.toFixed(1) + L(" t/s", " t/s") : L("估算中…", "estimating…"))) + '</div>';
-            }
+        var sids = [], now = Date.now();
+        for (var sid in subRate.slots) sids.push(sid);
+        sids.sort();
+        var fresh = 0;
+        for (var i = 0; i < sids.length; i++) {
+          var sl = subRate.slots[sids[i]];
+          if (sl.rate != null && now - sl.at >= 0 && now - sl.at <= 3000) fresh++;
+        }
+        if (sids.length) {
+          if (fresh > 1) out += '<div class="zu-stat-note">' + escHtml(L("合计 估 ", "Sum est ") + subRate.sum.rate.toFixed(1) + L(" t/s（", " t/s (") + fresh + L(" 个）", " running)")) + '</div>';
+          for (var j = 0; j < sids.length; j++) {
+            var s2 = subRate.slots[sids[j]];
+            var tail = String(sids[j]).slice(-4);
+            out += '<div class="zu-stat-note">' + escHtml(L("子代理 …" + tail + " ", "agent …" + tail + " ") +
+              (s2.rate != null && now - s2.at <= 3000 ? L("估 ", "est ") + s2.rate.toFixed(1) + L(" t/s", " t/s") : L("估算中…", "estimating…"))) + '</div>';
           }
         }
         return out;
