@@ -826,6 +826,8 @@ test('a rejected overlay injection logs the failure and recovers on the backoff 
   assert.equal(h.api.perfState().overlayRetryCountByWc.has(h.wc.id), false, '成功即清空重试计数');
   assert.equal(h.timersAt(5000), 0, '成功后不再排下一次重试');
   assert.equal(overlayTransfers(h).length, 1, '失败的两回都没把脚本送出去：只有重试这回真正传输');
+  // 夹具的 overlay 桩是 'window.revision=1;'，自身不含 __zusageDispose：断言只可能来自 cleanup 前缀。
+  // 换成真实 overlay.js 作桩会让这条变恒真——改桩时这里要跟着改判据。
   assert.ok(h.injected[0].includes('__zusageDispose'), '重试带 cleanup 前缀：半途执行过的旧实例先摘再挂');
 });
 
@@ -860,5 +862,27 @@ test('a non-host page on a main window is skipped with one log line per document
   h.wc.emit('did-navigate'); await flush();
   h.wc.emit('dom-ready'); await flush();
   assert.equal(overlayTransfers(h).length, 1, '回到宿主页恢复注入');
-  assert.equal(h.consoleErrors().filter((l) => l.includes('overlay inject skipped')).length, 1, '文档切换后限流重置，不重复刷屏');
+  assert.equal(h.consoleErrors().filter((l) => l.includes('overlay inject skipped')).length, 1, '首个文档只记过一行');
+  // 限流重置必须可观测：新文档再次跳外页时，第二行跳过日志要真的出现（否则 did-navigate 的重置形同虚设）
+  h.wc.getURL = () => 'https://example.com/other';
+  h.wc.emit('did-finish-load'); await flush();
+  assert.equal(h.consoleErrors().filter((l) => l.includes('overlay inject skipped')).length, 2, '新文档重新获得一行跳过日志预算');
+  h.wc.getURL = () => realGetURL();
+});
+
+test('the dead-window sweep also withdraws the injection retry bookkeeping', async () => {
+  const h = harness(); await flush(); h.injected.length = 0;
+  h.wc.executeJavaScript = async () => { throw new Error('render frame gone'); };
+  h.wc.emit('dom-ready'); await flush();
+  assert.equal(h.api.perfState().overlayRetryCountByWc.get(h.wc.id), 1, '前置：失败已入重试记账');
+  assert.equal(h.timersAt(2000), 1, '前置：重试定时器在途');
+  h.wc.getURL = () => 'https://example.com/app';   // 不发 did-navigate：同一文档内再跳外页，守卫跳过留下限流标记
+  h.wc.emit('dom-ready'); await flush();
+  assert.equal(h.api.perfState().overlaySkipLoggedByWc.has(h.wc.id), true, '前置：跳过限流标记在');
+  // destroyed 事件漏发时的兜底：按存活窗口集合修剪，三项注入重试记账一并撤
+  h.windows.splice(h.windows.indexOf(h.wc), 1);
+  h.evalCode('pruneDeadWindows(new Set([]))');
+  assert.equal(h.timersAt(2000), 0, '兜底修剪撤待触发重试定时器');
+  assert.equal(h.api.perfState().overlayRetryCountByWc.has(h.wc.id), false, '兜底修剪清重试计数');
+  assert.equal(h.api.perfState().overlaySkipLoggedByWc.has(h.wc.id), false, '兜底修剪清跳过日志限流标记');
 });

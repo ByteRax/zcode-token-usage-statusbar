@@ -1162,6 +1162,29 @@ class DoctorTests(unittest.TestCase):
         self.assertLine(report, "WARN", "渲染层挂载", "运行目录里没有 diag-*.json")
         self.assertEqual(counts["FAIL"], 0, "盲区（窗口自启动起一直隐藏）照说成 WARN 不升级成 FAIL")
 
+    def test_render_mount_compares_at_realistic_epoch_scale_and_boundary(self):
+        """量级与边界钉死：mtime（秒）必须先 ×1000 再比 startedAt（毫秒），等值判本会话。
+        退化极值（7 与 2e12）下单位混损与 >= 换 > 都同向存活，只有真实量级能抓住；
+        mtime 取整秒（×1000 无浮点毛刺），等值边界才钉得住。"""
+        self._write_diag(mtime=1_766_300_000)
+        self._write_domain_evidence(started_at=1_766_300_000_000)   # 等值边界：应判本会话
+        with mock.patch.object(INSTALLER, "process_alive", return_value=True):
+            report, _counts = self.run_doctor()
+        self.assertLine(report, "OK", "渲染层挂载", "本会话已写入 diag-0.json")
+        self._write_domain_evidence(started_at=1_766_300_060_000)   # diag 早于监督核启动一分钟：上一会话
+        with mock.patch.object(INSTALLER, "process_alive", return_value=True):
+            report, _counts = self.run_doctor()
+        self.assertLine(report, "WARN", "渲染层挂载", "停留在上一会话")
+
+    def test_render_mount_picks_the_newest_diag_file(self):
+        fresh = self._write_diag("diag-1.json")            # 窗口序号新的这份才是本会话的
+        self._write_diag("diag-0.json", mtime=1_000_000_000)   # 旧会话残留
+        self._write_domain_evidence(started_at=int(fresh.stat().st_mtime * 1000) - 60_000)
+        with mock.patch.object(INSTALLER, "process_alive", return_value=True):
+            report, _counts = self.run_doctor()
+        # 多份 diag 里取最新：收窄成只认 diag-0.json 的实现会拿旧会话残留比出 WARN，这里该红
+        self.assertLine(report, "OK", "渲染层挂载", "本会话已写入 diag-1.json")
+
     # ---------- 开发部署备份积压提示（zusage-doctor.md（git 历史） 检查项「开发部署备份」）----------
 
     def _mk_backup(self, name, size=1024):
