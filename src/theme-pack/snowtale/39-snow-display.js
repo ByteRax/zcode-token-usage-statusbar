@@ -145,6 +145,11 @@ function raxSnowBuildPileSegments(pile, maxDepth, dpr, maxVerts) {
 
   function binLeft(i) { return pile.binEdges ? pile.binEdges[i][0] : pile.x0 + i * pile.binWidth; }
   function binRight(i) { return pile.binEdges ? pile.binEdges[i][1] : (i === count - 1 ? pile.x1 : pile.x0 + (i + 1) * pile.binWidth); }
+  /* 雪堤是地形不是质量（1.3.2）：堤列的雪被清零（滚雪球压出的窄道、铲车过境）后按 h>0.02 分段会把堤体整段跳过，
+   * 地面到堤顶之间透出一条通底竖缝。堤列＝bankFill 抬到平地面（lift＞0.5px），没雪也要把堤体画出来。 */
+  function terrainBin(i) {
+    return !!(pile.bankFill && pile.baseProfile) && pile.bankFill[i] - pile.baseProfile[i] > 0.5;
+  }
 
   function processShelf(leftEdge, rightEdge, baseY) {
     if (!(rightEdge > leftEdge)) return;
@@ -154,10 +159,10 @@ function raxSnowBuildPileSegments(pile, maxDepth, dpr, maxVerts) {
     if (end <= first) return;
     var i = first;
     while (i < end && usedVerts < vertBudget) {
-      while (i < end && !(heights[i] > 0.02)) i++;
+      while (i < end && !(heights[i] > 0.02) && !terrainBin(i)) i++;
       if (i >= end) break;
       var segStart = i;
-      while (i < end && heights[i] > 0.02) i++;
+      while (i < end && (heights[i] > 0.02 || terrainBin(i))) i++;
       var segEnd = i; /* exclusive */
       var rawLen = segEnd - segStart;
       var rawH = new Float64Array(rawLen);

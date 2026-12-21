@@ -350,6 +350,29 @@ test("靠墙雪堤：最靠外的地面两端——外端抬到 2.4×厚度、�
   assert.ok(Math.abs(prof(sim.snapshot().piles[0])[0] - peak) < 0.6, "落雪后雪堤仍在");
 });
 
+/* ---------- 1.3.2 雪堤地形不透缝：堤列雪被清零（滚雪球窄道／铲车过境）时分段不跳过堤体 ---------- */
+test("雪堤地形：堤列 h=0 也进段（竖缝消失、带体填到平地面）；未建堤的面照旧在清零缝处分段", () => {
+  const disp = load(["39-snow-display"], ["raxSnowBuildPileSegments"], {});
+  const count = 60;
+  const binEdges = Array.from({ length: count }, (_, i) => [i * 3, (i + 1) * 3]);
+  const baseProfile = new Float64Array(count);
+  const bankFill = new Float64Array(count);
+  for (let i = 0; i < count; i++) { baseProfile[i] = 400 - 100 * Math.exp(-i / 8); bankFill[i] = 400; }
+  const heights = new Float64Array(count).fill(8);
+  heights[28] = 0; heights[29] = 0; heights[30] = 0;   // 中间被清零的窄道（滚雪球压出／铲车刃口）
+  const mk = (extra) => Object.assign({ x0: 0, x1: 180, baseY: 400, raised: null, role: "ground", maxDepth: 44,
+    binEdges, baseProfile, bankFill, heights }, extra);
+  const segs = disp.raxSnowBuildPileSegments(mk({}), 44, 1, 4000);
+  assert.equal(segs.length, 1, "堤列清零处不分段（整条堤连成一体）：" + segs.length + " 段");
+  const pts = segs[0].points;
+  const mid = pts.filter((pt) => pt.x > 85 && pt.x < 92);   // 清零道内的采样点
+  assert.ok(mid.length >= 2, "清零道内有轮廓采样点：" + mid.length);
+  assert.ok(mid.every((pt) => pt.h < 3), "清零道内表面贴回堤线（h≈0，被邻列平滑带起一点）：" + mid.map((pt) => pt.h.toFixed(2)).join(","));
+  assert.ok(mid.every((pt) => pt.fb === 400 && pt.fb > pt.base), "清零道内带体填到平地面（fb 在抬升基线之下）");
+  const plain = disp.raxSnowBuildPileSegments(mk({ bankFill: null }), 44, 1, 4000);
+  assert.equal(plain.length, 2, "未建堤的雪面照旧在清零缝处分段（旧行为不变）：" + plain.length + " 段");
+});
+
 /* ---------- F13 fogDensity：只读 0..1，落雪通量驱动、指数衰减 ---------- */
 test("F13 fogDensity(x)：无落雪为 0；落雪后升高且有界；输入停后指数衰减回 0；NaN 为 0", () => {
   const sim = makeSim({ seed: 4211, snowBody: false, configure: false });   /* 不配发射：通量完全由手动喂雪控制 */
