@@ -212,22 +212,6 @@ function raxSnowBuildPileSegments(pile, maxDepth, dpr, maxVerts) {
         idx++;
       }
       xs[idx] = rightFoot; ys[idx] = taperR ? 0 : smoothH[rawLen - 1]; idx++;
-      /* 封口裙（1.3.2 后段，用户：除雪后雪堆右侧出现黑色竖条）：地面 pile 右端比窗格右缘内缩 16px，
-       * 堤峰外推到雪视口缘后，pile 边缘→视口缘这段没有列——在外端再补一个「外推节点」（x 伸出 pile
-       * bankExtendL/R，高度／基线／填充底都取最外一列），带体把空隙填满、不再留黑缝。 */
-      var extL = Number.isFinite(pile.bankExtendL) && pile.bankExtendL > 0.5 && segStart === first ? Math.min(pile.bankExtendL, 40) : 0;
-      var extR = Number.isFinite(pile.bankExtendR) && pile.bankExtendR > 0.5 && segEnd === end ? Math.min(pile.bankExtendR, 40) : 0;
-      if (extL > 0 && !taperL) {
-        var ins = new Float64Array(xs.length + 1), insY = new Float64Array(ys.length + 1), insB = new Float64Array(bs.length + 1), insF = fs ? new Float64Array(fs.length + 1) : null;
-        ins[0] = xs[0] - extL; ins.set(xs, 1); insY[0] = ys[0]; insY.set(ys, 1); insB[0] = bs[0]; insB.set(bs, 1); if (fs) { insF[0] = fs[0]; insF.set(fs, 1); }
-        xs = ins; ys = insY; bs = insB; fs = insF; idx++;
-      }
-      if (extR > 0 && !taperR) {
-        var ins2 = new Float64Array(idx + 1), ins2Y = new Float64Array(idx + 1), ins2B = new Float64Array(idx + 1), ins2F = fs ? new Float64Array(idx + 1) : null;
-        ins2.set(xs.subarray(0, idx)); ins2[idx] = xs[idx - 1] + extR; ins2Y.set(ys.subarray(0, idx)); ins2Y[idx] = ys[idx - 1];
-        ins2B.set(bs.subarray(0, idx)); ins2B[idx] = bs[idx - 1]; if (fs) { ins2F.set(fs.subarray(0, idx)); ins2F[idx] = fs[idx - 1]; }
-        xs = ins2; ys = ins2Y; bs = ins2B; fs = ins2F; idx++;
-      }
       /* Guard strictly increasing xs（idx＝实际节点数：含上面可能追加的两个封口裙节点） */
       var cleanN = 0;
       for (var c = 0; c < idx; c++) {

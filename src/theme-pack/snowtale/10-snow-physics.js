@@ -116,7 +116,7 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
    * edgeBank 首次抬升前捕获整条原基线，堤列改写为 baseY；没建堤的雪面恒为 null（渲染侧零开销）。
    * 1.3.2 后段：堤参与「清扫↔积累」循环——bankLift＝当前抬升（铲刀过境削到残根）、bankLiftMax＝设计堤形
    * （回长目标，tau 75s）；两者都不进账本，推平／回长不动雪量守恒。 */
-  var bankFill = null, bankLift = null, bankLiftMax = null, bankExtendL = 0, bankExtendR = 0;
+  var bankFill = null, bankLift = null, bankLiftMax = null;
   var ZU_SNOW_BANK_REGROW_TAU = 150;
   function topCurveY(cx) {
     if (raised && cx >= raised.left && cx < raised.right) return raised.y;
@@ -258,18 +258,20 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
   /* 1.3.2 靠墙雪堤（用户 2026-12-21：窗口两侧的雪堆太小）：贴着雪视口左／右缘的地面，把基线本身抬成一垄平滑的堤——
    * 边缘处最高 peak、向内 span 宽 smoothstep 降到原基线。它是「地面」不是质量：不进账本、铲车清不掉（清的只是堤上新增的雪），
    * 落雪与伙伴都站在堤顶上。堤上列的容量相应收一半，免得边缘越叠越高。 */
-  /* extend＝堤峰外端相对 pile 边缘的外推距离（1.3.2 后段，用户：除雪后雪堆右侧出现黑色竖条）——
-   * 地面 pile 右端固定比窗格右缘内缩 16px（05-host 的 `limit = bounds.right − 16`），堤峰若落在 pile 边缘，
-   * 推平回长后 pile 边缘→窗缘这段就成了一条直壁黑缝。把堤的坐标原点外推到雪视口边缘：pile 内的列按
-   * 「距视口缘的距离」算 smoothstep（pile 最外一列就是堤峰），pile 之外的空隙由渲染侧的封口裙补上
-   * （见 39 的 raxSnowBuildPileSegments：堤段外端追加 bankExtend 个点）。 */
-  function edgeBank(side, peak, span, extend) {
+  /* 堤峰内收（1.3.2 后段，用户：除雪后雪堆右侧出现黑色竖条）——地面 pile 右端固定比窗格右缘内缩 16px
+   * （05-host 的 `limit = bounds.right − 16`，给滚动条留的），雪视口右缘也同步内缩，所以 pile 之外到窗缘
+   * 有一段任何雪都到不了的 16px 背景。堤峰若落在 pile 最外列，这段背景贴着堤的直壁就是一条黑竖条。
+   * 把堤的坐标原点往 pile 内收 FOOT：堤峰在距 pile 边缘 FOOT 处，坡在到达 pile 边缘前已经落到地面
+   * （smoothstep 在 FOOT/跨度处 ≈ 0）——雪堆以自然的坡脚收尾，不再被垂直切断。 */
+  function edgeBank(side, peak, span, foot) {
     if (role !== "ground" || !(peak > 0) || !(span > 0)) return false;
     if (!bankFill) { bankFill = new Float64Array(count); }
     if (!bankLift) { bankLift = new Float64Array(count); bankLiftMax = new Float64Array(count); }
-    var ext = Number.isFinite(extend) && extend > 0 ? Math.min(extend, span) : 0;
-    var dist0 = side === "left" ? -ext : ext;   /* 堤峰原点相对 pile 边缘的偏移：左侧向左外推为负 */
-    if (side === "left") bankExtendL = ext; else bankExtendR = ext;
+    /* FOOT＝外端落地带宽：至少盖住 pile 边缘的内缩量（右端 16px），且不窄于 0.35×峰高——落地坡太窄
+     * （16px 内落 105px）视觉上仍近似直壁；37px 的坡脚才看得出是「坡」。上限取跨度的一半。 */
+    var FOOT = Math.max(Number.isFinite(foot) && foot > 0 ? foot : 0, peak * 0.35);
+    FOOT = Math.min(FOOT, span * 0.5);
+    var dist0 = side === "left" ? FOOT : -FOOT;   /* 堤峰原点相对 pile 边缘往内收 */
     /* 内侧收口（1.3.2 后段，用户：两侧雪堆和输入框的雪堆衔接不连贯）：找到这一侧第一个被控件压住的列，
      * 堤高在贴近它之前按 0.9×峰宽的顺坡收到 0——堤以坡面汇入输入框下沿的薄雪线，不再一个方角抵着卡片圆角。
      * 没有贴面控件（空地开阔）时不收口，靠窗缘的自然 smoothstep 照旧。 */
@@ -291,6 +293,10 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
         var dInner = side === "left" ? xInner - ecx : ecx - xInner;
         if (dInner < blendW) { var t2 = Math.max(0, dInner / blendW); taper = t2 * t2 * (3 - 2 * t2); }
       }
+      /* 外端落地（同上）：距 pile 边缘 FOOT 内再乘一道落地 smoothstep，坡脚在 pile 边缘处恰好为 0——
+       * 没有这道，主 smoothstep 在 16px 处还剩约 8px 的台阶，贴着背景仍是一道细直壁。 */
+      var dEdge = side === "left" ? ecx - x0 : x1 - ecx;
+      if (FOOT > 0 && dEdge < FOOT) { var t3 = Math.max(0, dEdge / FOOT); taper *= t3 * t3 * (3 - 2 * t3); }
       var lift = peak * s * taper;
       if (lift > bankLiftMax[ei]) bankLiftMax[ei] = lift;
       bankLift[ei] = bankLiftMax[ei];
@@ -605,7 +611,6 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
       maxDepth: surfaceMaxDepth, binWidth: binWidth,
       binEdges: bins.map(function (bin) { return [bin.left, bin.right]; }),
       baseProfile: Array.from(baseProfile), capProfile: Array.from(capProfile), bankFill: bankFill ? Array.from(bankFill) : null,
-      bankExtendL: bankFill ? bankExtendL : 0, bankExtendR: bankFill ? bankExtendR : 0,
       heights: Array.from(heights),
       density: snapDensity, compaction: snapCompaction
     };
@@ -2243,8 +2248,10 @@ function zuSnowCreateSimulation(opts) {
         var np = next[nb2];
         if (np !== leftMost && np !== rightMost) continue;
         var nps = np.snapshot(), bankRun = Math.min(bankSpan, (nps.x1 - nps.x0) * 0.9);
-        if (np === leftMost) np.edgeBank("left", bankPeak, bankRun, Math.max(0, nps.x0 - snowViewport.x));
-        if (np === rightMost) np.edgeBank("right", bankPeak, bankRun, Math.max(0, snowViewport.x + snowViewport.width - nps.x1));
+        /* 堤峰内收 FOOT＝pile 边缘到窗格缘的内缩量（sim width＝窗格宽；右端 05-host 留了 16px 给滚动条，
+         * 左端 bounds.x 贴缘为 0）——坡脚在 pile 边缘前落地，贴着背景不再是一道直壁。 */
+        if (np === leftMost) np.edgeBank("left", bankPeak, bankRun, Math.max(0, snowViewport ? nps.x0 - snowViewport.x : nps.x0));
+        if (np === rightMost) np.edgeBank("right", bankPeak, bankRun, Math.max(0, width - nps.x1));
       }
     }
     var previous = piles.map(function (pile) { return pile.snapshot(); });
