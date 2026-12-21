@@ -84732,7 +84732,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var marks = quotaItemMarks(item);
       
 
-      var plainBare = plain && (item.restart || (item.mode && item.mode.kind === "unavailable"));
+      var plainBare = plain && (item.restart || (item.mode && (item.mode.kind === "unavailable" || item.mode.kind === "info")));
       var value = plainBare ? '<span class="zu-qseg dim">—</span>'
         : item.restart ? '<span class="zu-qseg dim">' + L("待重启", "Restart needed") + "</span>" : quotaItemValueHtml(item.mode, style);
       var aria = item.name + " · " + (item.restart ? L("待完全重启 ZCode 后生效", "Takes effect after a full ZCode restart") : (item.mode.aria || "")) + marks.aria;

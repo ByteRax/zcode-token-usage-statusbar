@@ -1269,7 +1269,7 @@
       var marks = quotaItemMarks(item);
       /* 纯数值面（状态条格）非数值态（待重启／不可用）不落文字：文字宽度没进 plain 的单样式估宽（icon 档会低估溢出），
        * 且「格只显数值」是本面契约——统一落窄的细横杠，原因照旧在 aria 与悬停／清单里。 */
-      var plainBare = plain && (item.restart || (item.mode && item.mode.kind === "unavailable"));
+      var plainBare = plain && (item.restart || (item.mode && (item.mode.kind === "unavailable" || item.mode.kind === "info")));
       var value = plainBare ? '<span class="zu-qseg dim">—</span>'
         : item.restart ? '<span class="zu-qseg dim">' + L("待重启", "Restart needed") + "</span>" : quotaItemValueHtml(item.mode, style);
       var aria = item.name + " · " + (item.restart ? L("待完全重启 ZCode 后生效", "Takes effect after a full ZCode restart") : (item.mode.aria || "")) + marks.aria;

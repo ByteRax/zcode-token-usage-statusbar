@@ -969,6 +969,9 @@ test('review B3: the plain face keeps names out, renders values, and symbolizes 
   const restart = itemHtml(Object.assign({}, base, { restart: true, mode: { kind: 'unavailable', aria: 'x' } }), 'icon', true);
   assert.doesNotMatch(restart, /待重启|Restart needed/, 'restart renders no prose on the plain face');
   assert.match(restart, /zu-qval"><span class="zu-qseg dim">—<\/span>/, 'restart renders the same dash');
+  const info = itemHtml(Object.assign({}, base, { mode: { kind: 'info', html: '<span class="zu-qseg dim">额度 未配置</span>', aria: '额度 未配置' } }), 'icon', true);
+  assert.doesNotMatch(info.split('zu-qval">')[1], /未配置|暂不支持/, 'info (not-configured) renders no prose on the plain face');
+  assert.match(info, /zu-qval"><span class="zu-qseg dim">—<\/span>/, 'info renders the same dash');
   assert.match(unavail, /aria-label="[^"]*额度源已停用/, 'the reason still lives in the aria');
   const named = itemHtml(Object.assign({}, base, { mode: valMode }), 'name', false);
   assert.match(named, /zu-qname/, 'the toolbar face keeps names');
