@@ -376,7 +376,7 @@ function assemblePackage(pkgId, version) {
 
 function loadFrostRinkInVm(dom) {
   const schemaSrc = assemblePackage("frostrink.schema", "1.0.1");
-  const packSrc = assemblePackage("frostrink", "1.0.1");
+  const packSrc = assemblePackage("frostrink", "1.1.0");
 
   const schemaSb = {};
   vm.createContext(schemaSb);
@@ -403,7 +403,7 @@ function loadFrostRinkInVm(dom) {
     Math, Date, Number, String, Boolean, Array, Object, Error, RegExp, JSON, parseInt, parseFloat, isFinite, isNaN
   });
   vm.createContext(packSb);
-  const packFactory = vm.runInNewContext(packSrc, packSb, { filename: "frostrink@1.0.1.js" });
+  const packFactory = vm.runInNewContext(packSrc, packSb, { filename: "frostrink@1.1.0.js" });
   assert.equal(typeof packFactory, "function");
   const packExports = {};
   packFactory((dep) => {
@@ -419,7 +419,7 @@ function makeBoot(posted, overrides) {
     instance: INSTANCE_ID,
     nonce: NONCE_ID,
     themeId: "frostrink",
-    version: "1.0.1",
+    version: "1.1.0",
     lang: "zh",
     lockDigest: LOCK_DIGEST,
     tokens: {
@@ -543,7 +543,7 @@ test("frostrink lifecycle: #30 firstFrame, idle freeze, hockey/kite render, inst
 
   // hello -> ready
   assert.equal(inst.handle(msg("hello", { hostApi: 1 })), true);
-  assert.ok(posted.some((m) => m.type === "ready" && m.version === "1.0.1"));
+  assert.ok(posted.some((m) => m.type === "ready" && m.version === "1.1.0"));
 
   // mount in trial mode with panelOpen=true (#30: must still emit firstFrame!)
   assert.equal(inst.handle(msg("mount", {
