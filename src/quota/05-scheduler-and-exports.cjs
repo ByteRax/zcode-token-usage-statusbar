@@ -1467,6 +1467,16 @@ function createQuotaClient(opts) {
           baseUrl: cfg.baseUrl || "",
         });
       }
+      /* v837：provider_config 里的官方套餐 Key（bigmodel-api / zai-api，zhipu-coding-plan-api-key）＝对应原生源在
+       * 宿主侧已配置——排序卡与 ⚙ 按提示词增强「ZCode 已有供应商」同名单显示（BigModel Coding Plan / BigModel
+       * Start Plan，名字与 puller PLAN_SOURCES 对齐）；planLabel 供排序卡行名使用，旧渲染端判空不渲染。 */
+      const PLAN_FAM_LABEL = { bigmodel: "BigModel Coding Plan", zai: "BigModel Start Plan" };
+      for (const [pid, hp] of loadProviderCfg(readFile, customCfgPath, builtinCfgPath)) {
+        const fam = apiKeyFamilyOf(pid);
+        if (!fam || !PLAN_FAM_LABEL[fam] || !hp || !hp.apiKey) continue;
+        const native = list.find((x) => x.id === fam);
+        if (native) { native.keyConfigured = true; native.planLabel = PLAN_FAM_LABEL[fam]; }
+      }
       /* v831：宿主已有供应商（provider_config 里的自定义中转）也进注册表——排序卡「要显示的供应商」与 ⚙ 数据源
        * 都列出（label＝provider 名，baseUrl 标注），默认关；启用后按 custom 适配器的余额链查询，识别不了余额
        * 形状的中转会在查询里如实报错而不是静默。凭据沿用宿主 provider_config 的 Key（来源 provider_config）。 */
@@ -1474,6 +1484,8 @@ function createQuotaClient(opts) {
         const hostProviders = loadProviderCfg(readFile, customCfgPath, builtinCfgPath);
         for (const [pid, hp] of hostProviders) {
           if (!hp || !hp.baseUrl || !hp.apiKey) continue;
+          const planFam = apiKeyFamilyOf(pid);
+          if (planFam && PLAN_FAM_LABEL[planFam]) continue;   // 官方套餐族由上面的原生映射代表，不再另立 custom 行（防双行）
           const id = "custom:" + pid;
           const cfg = (j.secrets.sources || {})[id] || {};
           const st = states.get(id);

@@ -1532,8 +1532,8 @@
       }
       chip.__zuMulti = true;
       var view = quotaGroupView(items, chip, zuQuotaFoldParse(level));   // 视图在选级之后预算：带「共 X 项，已折叠 N 项」与首个隐藏项
-      /* 锚的视图：只有一项时就是该项本身（完整详情与「↻ 刷新这一项」语义与旧单源一致）；两项及以上才是组面板 */
-      chip.__zuQ = items.length === 1 ? items[0].view : view;
+      /* 锚的视图：v838 pinned-only——勾选面恒为组视图（单项也带组面板的 ↻／展开与团队提示，不再退回单源形态） */
+      chip.__zuQ = view;
       var html = quotaGroupHtml(items, zuQuotaFoldParse(level));
       chip.className = "zu-quota zu-quota-multi" + ((items.some(function (it) { return it.mode.stale; })) ? " zu-qstale" : "") +
         (items.some(function (it) { return it.entry && it.entry.busy; }) ? " zu-qbusy" : "");
@@ -1915,7 +1915,7 @@
         geo.cellMax = quotaCellMaxWidth(cell); geo.sigParts[4] = geo.cellMax;
       } else if (!geo && cell.getAttribute("data-zusage-budget")) cell.removeAttribute("data-zusage-budget");
       var items = quotaBarItems(), view = quotaGroupView(items, cell, zuQuotaFoldParse(quotaBarLevel));
-      cell.__zuQ = items.length === 1 ? items[0].view : view;
+      cell.__zuQ = view;   // v838 pinned-only：格恒为组视图（单项同样带组面板语义）
       cell.__zuQMulti = items.length > 1;
       if (items.length) {
         var order = zuQuotaFoldOrder(items.length, state.quotaMaxVisible, state.quotaLabelStyle);
@@ -2147,7 +2147,7 @@
         if (typeof quotaDisplayList === "function" && typeof enhanceQuotaGroup === "function" &&
             zuQuotaActiveMode(state.quotaBarOn, state.quotaPinnedSources) !== "current") {
           var group = quotaDisplayList();
-          if (!(group.length === 1 && group[0].current)) { enhanceQuotaGroup(group); return; }
+          if (group.length) { enhanceQuotaGroup(group); return; }   // v838 pinned-only：勾选面恒为组语义（含单项；单项恰为当前源时也不再退回单 chip）
         }
       }
       var mode = quotaChipMode();

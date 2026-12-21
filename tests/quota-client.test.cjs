@@ -3967,6 +3967,27 @@ test("custom provider registry: a host relay without apiKey is not admitted; wit
   assert.equal(src.baseUrl, "https://ok.example.com/v1");
 });
 
+test("custom provider registry: an official plan key (bigmodel-api, coding-plan) marks the native plan source configured with the enhance-grid name", () => {
+  const client = Q.createQuotaClient({
+    env: Object.assign({}, ENV), now: () => T0,
+    credsPath: "/virtual/credentials.json", secretsPath: "/virtual/quota-secrets.json",
+    readFile: (p) => {
+      if (p.endsWith("credentials.json")) throw new Error("ENOENT");
+      if (p.endsWith("quota-secrets.json")) return { sources: {} };
+      return { config: { providerConfigRules: { providerRules: [
+        { providerId: "bigmodel-api", providerName: "BigModel API", config: { api: { type: "openai-chat-completions", baseUrl: "https://open.bigmodel.cn/v1" }, access: { type: "zhipu-coding-plan-api-key", apiKey: "sk-plan-key" } } },
+      ] } } };
+    },
+    customCfgPath: "/virtual/provider_config.json",
+    fetchImpl: () => new Promise(() => {}),
+  });
+  const native = client.sourcesConfig().find((s) => s.id === "bigmodel");
+  assert.ok(native, "the native bigmodel source is registered");
+  assert.equal(native.planLabel, "BigModel Coding Plan", "the plan name matches the enhance grid (PLAN_SOURCES)");
+  assert.equal(native.keyConfigured, true, "a host-side plan key counts as configured");
+  assert.equal(client.sourcesConfig().find((s) => s.id === "custom:bigmodel-api"), undefined, "the plan provider does not double as a custom relay");
+});
+
 test("custom provider registry: turning a relay off in the settings stops its polling and reports disabled (per-id key honored)", async () => {
   const off = adapterClient({
     cfgEntries: [["gw-off", "https://off.example.com/v1", "sk-off"]],

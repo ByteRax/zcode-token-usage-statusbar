@@ -160,7 +160,7 @@ test('pinned source list keeps exact source identity, escapes names, and reports
   const rowIds = () => h.pinList().children.map(row => row.getAttribute('data-zu-pin'));
   assert.ok(rowIds().includes(id), 'the exact id is a candidate');
   assert.ok(rowIds().includes('minimax:relay-east'));
-  assert.ok(rowIds().includes('unconfigured'), 'a not-yet-configured source is listed too (the row marks it)');
+  assert.ok(!rowIds().includes('unconfigured'), 'a not_configured entry (额度 未配置) is not offered — configured providers only');
   const west = pinRowOf(list, id);
   assert.equal(west.check.getAttribute('data-zu-pin-check'), id);
   assert.equal(west.check.getAttribute('aria-label'), '显示 MiniMax <West> · relay<&west', 'the checkbox is named after what it does: show this provider');
@@ -192,13 +192,41 @@ test('pinned source list keeps exact source identity, escapes names, and reports
 test('the pinned list can select an independently configured plan before its first result', () => {
   const h = openQuotaSettings({ 'zusage3.quotaDisplay': 'statusbar' });
   h.window.__zusagePluginUpdate({ quotaEnabled: true, quotaSources: [
-    { id: 'zcode-start', label: 'Start Plan', enabled: true, status: 'idle' },
+    { id: 'zcode-start', label: 'Start Plan', enabled: true, keyConfigured: true, status: 'idle' },
     { id: 'kimi', label: 'Kimi', enabled: true, keyConfigured: true, keySource: 'secrets', status: 'idle' },
     { id: 'minimax', label: 'MiniMax', enabled: true, keyConfigured: true, keySource: 'provider_config', status: 'idle' },
   ] });
   const rowIds = () => h.pinList().children.map(row => row.getAttribute('data-zu-pin'));
   assert.ok(rowIds().includes('zcode-start'), 'a known plan family is selectable before its first result');
   assert.ok(rowIds().includes('kimi'), 'an enabled source with its own key is selectable');
-  assert.ok(rowIds().includes('minimax'), 'a provider-config-keyed source is offered too — every registered source is listed');
+  assert.ok(rowIds().includes('minimax'), 'a provider-config-keyed source is offered too — enabled sources are all listed');
   assert.equal(pinRowOf(h.pinList(), 'zcode-start').name.textContent, 'Start Plan');
+});
+
+test('the candidate list only offers configured providers — sources with real data or host relays (custom:<pid>); enabled-but-keyless noise stays out', () => {
+  const h = openQuotaSettings({ 'zusage3.quotaDisplay': 'statusbar', 'zusage3.quotaPinnedSources': JSON.stringify(['pinned-off-src']) });
+  h.window.__zusagePluginUpdate({ quotaEnabled: true, quotaSources: [
+    { id: 'on-src', label: 'On', enabled: true, status: 'idle' },
+    { id: 'off-src', label: 'Off', enabled: false, status: 'idle' },
+    { id: 'custom:relay', label: 'BX-GPT', enabled: false, keySource: 'provider_config', status: 'idle' },
+    { id: 'hidden-src', label: 'Hidden', enabled: true, status: 'disabled' },
+  ] });
+  /* 条目侧：只有真查到过数据的源才「已配置」——⚙ 开关开着但没配 Key 的（无条目或 not_configured）不算 */
+  h.window.__zusageUpdate({ remote_evidence: false, today: {}, not_local: [], provider_fallback: 'bigmodel',
+    recent: [], quota: { active: 'on-src', byProvider: {}, sources: {
+      'on-src': { status: 'ok', label: 'On', fetchedAt: 1790000000000, windows: { fiveHour: { percent: 39 } } },
+      'zai-like': { status: 'not_configured', label: 'Z.ai' },
+      'err-src': { status: 'auth_failed', label: 'Err', error: '401' },
+    } } });
+  h.change('quota');
+  const rowIds = () => h.pinList().children.map(row => row.getAttribute('data-zu-pin'));
+  assert.ok(rowIds().includes('on-src'), 'a source with real queried data is offered');
+  assert.ok(rowIds().includes('custom:relay'), 'a host relay is offered without the settings toggle — provider_config means configured');
+  const relayRow = pinRowOf(h.pinList(), 'custom:relay');
+  assert.equal(relayRow.name.textContent, 'BX-GPT', 'the relay row is named by its own registry label, not the generic family (custom)');
+  assert.ok(!rowIds().includes('off-src'), 'an enabled-flagged source without any queried data is not offered');
+  assert.ok(!rowIds().includes('hidden-src'), 'a feature-hidden source is still excluded');
+  assert.ok(!rowIds().includes('zai-like'), 'a not_configured entry (额度 未配置) is not offered');
+  assert.ok(rowIds().includes('err-src'), 'a source with a real query error still counts as configured (it has credentials)');
+  assert.ok(rowIds().includes('pinned-off-src'), 'an already-pinned id stays listed even when unconfigured');
 });

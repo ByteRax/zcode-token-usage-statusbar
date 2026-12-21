@@ -5344,10 +5344,22 @@ function createQuotaClient(opts) {
       
 
 
+      const PLAN_FAM_LABEL = { bigmodel: "BigModel Coding Plan", zai: "BigModel Start Plan" };
+      for (const [pid, hp] of loadProviderCfg(readFile, customCfgPath, builtinCfgPath)) {
+        const fam = apiKeyFamilyOf(pid);
+        if (!fam || !PLAN_FAM_LABEL[fam] || !hp || !hp.apiKey) continue;
+        const native = list.find((x) => x.id === fam);
+        if (native) { native.keyConfigured = true; native.planLabel = PLAN_FAM_LABEL[fam]; }
+      }
+      
+
+
       try {
         const hostProviders = loadProviderCfg(readFile, customCfgPath, builtinCfgPath);
         for (const [pid, hp] of hostProviders) {
           if (!hp || !hp.baseUrl || !hp.apiKey) continue;
+          const planFam = apiKeyFamilyOf(pid);
+          if (planFam && PLAN_FAM_LABEL[planFam]) continue;   
           const id = "custom:" + pid;
           const cfg = (j.secrets.sources || {})[id] || {};
           const st = states.get(id);

@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v834";   // v833 old → v834 new（二次撞号归一顺延：主线 PR 1007 已用到 v833（FrostRink 桥面修复），本线此前归一的 v832 与之再撞——本线内容＝套餐额度排序卡开关三连（三选退役／开关独立于显示位置可并存／格只显数值＋候选全量含宿主自定义中转）＋spawn 首拍守卫＋并存退路守卫＋宿主中转 per-id 门控）
+    var VERSION = "v838";   // v837 old → v838 new（口径七：「没勾就不显示」——模式改 pinned-only，勾选序即面序，当前套餐不再自动置顶；不勾兜底只显当前套餐）   // v836 old → v837 new（排序卡名单改用提示词增强「ZCode 已有供应商」同款逻辑：官方套餐 Key 映射原生行（BigModel Coding Plan／BigModel Start Plan）、中转行按完整 id 取名（BX-GPT 而非 custom xxx））   // v835 old → v836 new（口径收紧：「已配置」＝真查到过数据或有 Key 的宿主中转——⚙ 开关开着但没配 Key 的源不再列）   // v834 old → v835 new（用户口径四度校准：排序卡候选只列已配置——⚙ 已启用源＋宿主已有中转＋查询发现过的；「未启用」标注退役）   // v833 old → v834 new（二次撞号归一顺延：主线 PR 1007 已用到 v833（FrostRink 桥面修复），本线此前归一的 v832 与之再撞——本线内容＝套餐额度排序卡开关三连（三选退役／开关独立于显示位置可并存／格只显数值＋候选全量含宿主自定义中转）＋spawn 首拍守卫＋并存退路守卫＋宿主中转 per-id 门控）
     // 上一版（主线）：v832 old → v833 new（FrostRink 桥面修复：导出面退役测试后门回 handle/dispose 两键、闲置结霜测试改走真实定时链，观察器与轮询计入诊断资源桶、frostOpacity 默认对齐滑杆网格；目录字节随包源码回填，顺带修正合流时 snowtale@1.2.6 的陈旧回填）
     // 上一版（主线）：v831 old → v832 new（FrostRink 冰霜待机主题上架：frostrink@1.0.0 进目录与打包链，主题卡缩略图改 ZU_THEME_THUMBNAILS 查表；snowtale 同步 1.2.6——12-18 设置表单微调随包内容按不可变纪律顺延）
     // 上一版（本线，已并入上文归一）：v830 old → v831 new（按用户反馈：状态条额度格只显数值（名称在悬停与清单里），供应商候选列出全部已注册数据源（未启用的标「未启用」）；v826–v828 已被并行线占用）
@@ -2829,7 +2829,7 @@
           tools: ["悬停查看各工具明细与错误", "Hover for per-tool details and errors"],
           sub: ["悬停或点击状态条上的子代理查看统计", "Hover or click the bar item for sub-agent stats"],
           sysmon: ["实时监控本机 CPU、内存和磁盘资源", "Live local CPU, memory and disk monitoring"],
-          quota: ["开启后在状态条显示额度格（与「显示位置」互不影响，可并存）；可勾选要一起显示的供应商（不选则只显示当前套餐）", "When on, a quota item shows on the status bar (independent of Placement, they coexist); check extra providers to show (only the current plan when none are checked)"]
+          quota: ["开启后在状态条显示额度格（与「显示位置」互不影响，可并存）；只显示勾选的供应商（不勾则只显示当前套餐）", "When on, a quota item shows on the status bar (independent of Placement, they coexist); check extra providers to show (only the current plan when none are checked)"]
         };
         var icons = {
           speed: '<path d="M13.5 2 3.5 13.5H11L10 22l10.5-12H13l.5-8z"/>',
@@ -2895,7 +2895,7 @@
        * 行内容由 syncQuotaPinnedList 按 id 对账填入） */
       function quotaPinListHtml(hidden) {
         return '<div class="zu-quota-pinned-wrap" role="group"' + (hidden ? ' hidden' : '') + ' aria-label="' + L("要显示的供应商", "Providers to show") + '">' +
-          '<div class="zu-quota-pinned-cap">' + L("要显示的供应商", "Providers to show") + L("（全部已添加的数据源；最多 16 个，当前套餐排最前）", " (all added data sources; up to 16, the current plan comes first)") + '</div>' +
+          '<div class="zu-quota-pinned-cap">' + L("要显示的供应商", "Providers to show") + L("（已配置的供应商；最多 16 个，只显示勾选的）", " (configured providers; up to 16, only checked ones show)") + '</div>' +
           '<div class="zu-quota-pinned-list" role="list" aria-label="' + L("要显示的供应商，按显示顺序排列", "Providers to show in display order") + '"></div>' +
           '<div class="zu-pin-limit" role="status" tabindex="-1" hidden></div></div>';
       }

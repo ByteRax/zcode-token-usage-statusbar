@@ -371,22 +371,22 @@
   
 
 
+
+
   function zuQuotaActiveMode(barOn, pinned) {
-    return barOn && Array.isArray(pinned) && pinned.length ? "current-and-pinned" : "current";
+    return barOn && Array.isArray(pinned) && pinned.length ? "pinned-only" : "current";
   }
   
 
   function zuQuotaResolveIds(mode, currentId, pinned) {
     var list = zuQuotaSourceListNormalize(pinned) || [];
     var cur = typeof currentId === "string" && currentId.length > 0 && currentId.length <= 256 && !/[\x00-\x1f\x7f]/.test(currentId) ? currentId : "";
-    if (mode !== "current-and-pinned") return cur ? [cur] : [];
-    var out = cur ? [cur] : [];
-    for (var i = 0; i < list.length; i++) if (list[i] !== cur) out.push(list[i]);
-    return out;
+    if (mode !== "pinned-only") return cur ? [cur] : [];
+    return list.slice(0);
   }
    
   function zuQuotaPinnedSubset(mode, pinned) {
-    if (mode !== "current-and-pinned") return [];
+    if (mode !== "pinned-only") return [];
     return zuQuotaSourceListNormalize(pinned) || [];
   }
    
@@ -65376,7 +65376,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v834";   // v833 old → v834 new（二次撞号归一顺延：主线 PR 1007 已用到 v833（FrostRink 桥面修复），本线此前归一的 v832 与之再撞——本线内容＝套餐额度排序卡开关三连（三选退役／开关独立于显示位置可并存／格只显数值＋候选全量含宿主自定义中转）＋spawn 首拍守卫＋并存退路守卫＋宿主中转 per-id 门控）
+    var VERSION = "v838";   // v837 old → v838 new（口径七：「没勾就不显示」——模式改 pinned-only，勾选序即面序，当前套餐不再自动置顶；不勾兜底只显当前套餐）   // v836 old → v837 new（排序卡名单改用提示词增强「ZCode 已有供应商」同款逻辑：官方套餐 Key 映射原生行（BigModel Coding Plan／BigModel Start Plan）、中转行按完整 id 取名（BX-GPT 而非 custom xxx））   // v835 old → v836 new（口径收紧：「已配置」＝真查到过数据或有 Key 的宿主中转——⚙ 开关开着但没配 Key 的源不再列）   // v834 old → v835 new（用户口径四度校准：排序卡候选只列已配置——⚙ 已启用源＋宿主已有中转＋查询发现过的；「未启用」标注退役）   // v833 old → v834 new（二次撞号归一顺延：主线 PR 1007 已用到 v833（FrostRink 桥面修复），本线此前归一的 v832 与之再撞——本线内容＝套餐额度排序卡开关三连（三选退役／开关独立于显示位置可并存／格只显数值＋候选全量含宿主自定义中转）＋spawn 首拍守卫＋并存退路守卫＋宿主中转 per-id 门控）
     
     
     
@@ -68203,7 +68203,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
           tools: ["悬停查看各工具明细与错误", "Hover for per-tool details and errors"],
           sub: ["悬停或点击状态条上的子代理查看统计", "Hover or click the bar item for sub-agent stats"],
           sysmon: ["实时监控本机 CPU、内存和磁盘资源", "Live local CPU, memory and disk monitoring"],
-          quota: ["开启后在状态条显示额度格（与「显示位置」互不影响，可并存）；可勾选要一起显示的供应商（不选则只显示当前套餐）", "When on, a quota item shows on the status bar (independent of Placement, they coexist); check extra providers to show (only the current plan when none are checked)"]
+          quota: ["开启后在状态条显示额度格（与「显示位置」互不影响，可并存）；只显示勾选的供应商（不勾则只显示当前套餐）", "When on, a quota item shows on the status bar (independent of Placement, they coexist); check extra providers to show (only the current plan when none are checked)"]
         };
         var icons = {
           speed: '<path d="M13.5 2 3.5 13.5H11L10 22l10.5-12H13l.5-8z"/>',
@@ -68269,7 +68269,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
       function quotaPinListHtml(hidden) {
         return '<div class="zu-quota-pinned-wrap" role="group"' + (hidden ? ' hidden' : '') + ' aria-label="' + L("要显示的供应商", "Providers to show") + '">' +
-          '<div class="zu-quota-pinned-cap">' + L("要显示的供应商", "Providers to show") + L("（全部已添加的数据源；最多 16 个，当前套餐排最前）", " (all added data sources; up to 16, the current plan comes first)") + '</div>' +
+          '<div class="zu-quota-pinned-cap">' + L("要显示的供应商", "Providers to show") + L("（已配置的供应商；最多 16 个，只显示勾选的）", " (configured providers; up to 16, only checked ones show)") + '</div>' +
           '<div class="zu-quota-pinned-list" role="list" aria-label="' + L("要显示的供应商，按显示顺序排列", "Providers to show in display order") + '"></div>' +
           '<div class="zu-pin-limit" role="status" tabindex="-1" hidden></div></div>';
       }
@@ -79536,15 +79536,22 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       pinned.forEach(function (id) { push(id, Object.prototype.hasOwnProperty.call(entries, id) ? entries[id] : null); });
       
 
+
+      function usableEntry(entry) {
+        return !!entry && entry.status !== "not_configured" && entry.status !== "unsupported" && entry.status !== "disabled";
+      }
       configured.forEach(function (meta, id) {
         if (seen[id] || !meta || meta.status === "disabled") return;
-        push(id, Object.prototype.hasOwnProperty.call(entries, id) ? entries[id] : null);
+        var entry = Object.prototype.hasOwnProperty.call(entries, id) ? entries[id] : null;
+        if (!usableEntry(entry) && meta.keyConfigured !== true && id.indexOf("custom:") !== 0) return;
+        push(id, entry);
       });
       var rest = Object.keys(entries).sort();
       rest.forEach(function (id) {
         if (seen[id]) return;
         var entry = Object.prototype.hasOwnProperty.call(entries, id) ? entries[id] : null, meta = configured.get(id.split(":")[0]);
         if ((meta && meta.status === "disabled") || (entry && entry.status === "disabled")) return;
+        if (!usableEntry(entry) && id.indexOf("custom:") !== 0) return;
         push(id, entry);
       });
       return out;
@@ -79554,12 +79561,13 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
     function quotaPinRowView(c, on, atLimit) {
       var id = c.id, entry = c.entry, colon = id.indexOf(":");
       var fam = colon < 0 ? id : id.slice(0, colon), inst = colon >= 0 ? id.slice(colon + 1) : "";
-      var meta = (state.quotaSources || []).find(function (s) { return s && s.id === fam; });
+       
+      var meta = (state.quotaSources || []).find(function (s) { return s && s.id === id; }) ||
+                 (state.quotaSources || []).find(function (s) { return s && s.id === fam; });
       var disabled = !!(meta && meta.status === "disabled") || !!(entry && entry.status === "disabled");
-      var famLabel = (entry && entry.status !== "disabled" && entry.label) || (meta && meta.label) || fam;
+      var famLabel = (meta && meta.planLabel) || (entry && entry.status !== "disabled" && entry.label) || (meta && meta.label) || fam;
       var stateHtml;
       if (disabled) stateHtml = L("已停用", "Disabled");
-      else if (!entry && meta && meta.enabled === false) stateHtml = L("未启用", "Not enabled");
       else if (!entry) stateHtml = on ? L("暂不可用", "Unavailable") : "";
       else if (entry.busy || entry.status === "idle") stateHtml = L("查询中", "Checking");
       else {
@@ -85000,7 +85008,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       chip.__zuMulti = true;
       var view = quotaGroupView(items, chip, zuQuotaFoldParse(level));   
        
-      chip.__zuQ = items.length === 1 ? items[0].view : view;
+      chip.__zuQ = view;
       var html = quotaGroupHtml(items, zuQuotaFoldParse(level));
       chip.className = "zu-quota zu-quota-multi" + ((items.some(function (it) { return it.mode.stale; })) ? " zu-qstale" : "") +
         (items.some(function (it) { return it.entry && it.entry.busy; }) ? " zu-qbusy" : "");
@@ -85382,7 +85390,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         geo.cellMax = quotaCellMaxWidth(cell); geo.sigParts[4] = geo.cellMax;
       } else if (!geo && cell.getAttribute("data-zusage-budget")) cell.removeAttribute("data-zusage-budget");
       var items = quotaBarItems(), view = quotaGroupView(items, cell, zuQuotaFoldParse(quotaBarLevel));
-      cell.__zuQ = items.length === 1 ? items[0].view : view;
+      cell.__zuQ = view;   
       cell.__zuQMulti = items.length > 1;
       if (items.length) {
         var order = zuQuotaFoldOrder(items.length, state.quotaMaxVisible, state.quotaLabelStyle);
@@ -85614,7 +85622,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         if (typeof quotaDisplayList === "function" && typeof enhanceQuotaGroup === "function" &&
             zuQuotaActiveMode(state.quotaBarOn, state.quotaPinnedSources) !== "current") {
           var group = quotaDisplayList();
-          if (!(group.length === 1 && group[0].current)) { enhanceQuotaGroup(group); return; }
+          if (group.length) { enhanceQuotaGroup(group); return; }   
         }
       }
       var mode = quotaChipMode();

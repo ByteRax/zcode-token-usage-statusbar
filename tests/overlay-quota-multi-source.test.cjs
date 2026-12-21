@@ -21,12 +21,12 @@ const CASES = (process.env.ZU_Q982_CASES
     ['current', 'a', ['b'], ['a']],
     ['current', null, ['a'], []],
     ['current', 'c', [], ['c']],
-    ['current-and-pinned', 'a', ['b', 'a', 'b'], ['a', 'b']],
-    ['current-and-pinned', 'c', ['b', 'a'], ['c', 'b', 'a']],
-    ['current-and-pinned', null, ['b', 'a'], ['b', 'a']],
-    ['current-and-pinned', null, ['a:one', 'a:two', 'a'], ['a:one', 'a:two', 'a']],
-    ['current-and-pinned', 'a', ['missing'], ['a', 'missing']],
-    ['current-and-pinned', 'c', [], ['c']],
+    ['pinned-only', 'a', ['b', 'a', 'b'], ['b', 'a']],
+    ['pinned-only', 'c', ['b', 'a'], ['b', 'a']],
+    ['pinned-only', null, ['b', 'a'], ['b', 'a']],
+    ['pinned-only', null, ['a:one', 'a:two', 'a'], ['a:one', 'a:two', 'a']],
+    ['pinned-only', 'a', ['missing'], ['missing']],
+    ['pinned-only', 'c', [], []],
   ]).filter(row => row[0] !== 'pinned');
 
 const NOW = 1790000000000;
@@ -89,10 +89,10 @@ test('Q05 cases.json: every row is resolved by the real production resolver', ()
 
 test('resolver never merges by vendor prefix, keeps legal-but-missing ids, and drops illegal ones', () => {
   const f = boot().F();
-  assert.deepEqual(Array.from(f.zuQuotaResolveIds('current-and-pinned', null, ['a:one', 'a:two', 'a'])), ['a:one', 'a:two', 'a']);
-  assert.deepEqual(Array.from(f.zuQuotaResolveIds('current-and-pinned', null, ['a', 'a'])), ['a'], 'identical full ids collapse');
-  assert.deepEqual(Array.from(f.zuQuotaResolveIds('current-and-pinned', null, ['ok', '<img src=x>', 'bad\nid', '', 7])), ['ok'], 'illegal ids are dropped, never rendered');
-  assert.deepEqual(Array.from(f.zuQuotaResolveIds('current-and-pinned', null, ['ok'].concat(Array.from({ length: 40 }, (_, i) => 's' + i)))), ['ok'].concat(Array.from({ length: 15 }, (_, i) => 's' + i)), 'capped at 16');
+  assert.deepEqual(Array.from(f.zuQuotaResolveIds('pinned-only', null, ['a:one', 'a:two', 'a'])), ['a:one', 'a:two', 'a']);
+  assert.deepEqual(Array.from(f.zuQuotaResolveIds('pinned-only', null, ['a', 'a'])), ['a'], 'identical full ids collapse');
+  assert.deepEqual(Array.from(f.zuQuotaResolveIds('pinned-only', null, ['ok', '<img src=x>', 'bad\nid', '', 7])), ['ok'], 'illegal ids are dropped, never rendered');
+  assert.deepEqual(Array.from(f.zuQuotaResolveIds('pinned-only', null, ['ok'].concat(Array.from({ length: 40 }, (_, i) => 's' + i)))), ['ok'].concat(Array.from({ length: 15 }, (_, i) => 's' + i)), 'capped at 16');
   assert.deepEqual(Array.from(f.zuQuotaResolveIds('current', 'x\u0000y', ['a'])), [], 'a current id with control characters is treated as absent');
   assert.deepEqual(Array.from(f.zuQuotaResolveIds('nonsense', 'a', ['b'])), ['a'], 'unknown mode degrades to follow-current');
 });
@@ -103,10 +103,10 @@ test('the active source mode is derived from the ordering-card switch and the se
   assert.equal(f.zuQuotaActiveMode(false, ['zai']), 'current', 'switch off always follows the current plan');
   assert.equal(f.zuQuotaActiveMode(true, []), 'current', 'switch on with nothing selected: current only');
   assert.equal(f.zuQuotaActiveMode(true, null), 'current');
-  assert.equal(f.zuQuotaActiveMode(true, ['zai']), 'current-and-pinned', 'switch on with a list: current first, then the list');
+  assert.equal(f.zuQuotaActiveMode(true, ['zai']), 'pinned-only', 'switch on with a list: pinned only, then the list');
   assert.equal('quotaSourceMode' in boot().state(), false, 'a stored mode key never reaches the runtime state');
   assert.deepEqual(Array.from(f.zuQuotaPinnedSubset('pinned', ['zai'])), [], 'the retired pinned-only mode subscribes nothing');
-  assert.deepEqual(Array.from(f.zuQuotaPinnedSubset('current-and-pinned', ['zai', 'zai'])), ['zai']);
+  assert.deepEqual(Array.from(f.zuQuotaPinnedSubset('pinned-only', ['zai', 'zai'])), ['zai']);
 });
 
 test('fold order: max first, then name → short → icon per count; label style narrows the styles; "more" is always the floor', () => {
@@ -220,7 +220,7 @@ test('Q06/Q08 toolbar group: current first, then pinned order; each source keeps
   const chip = h.chip();
   assert.ok(chip, 'group chip mounted');
   const ids = srcIdsOf(chip.innerHTML);
-  assert.deepEqual(ids, ['bigmodel', 'deepseek:ds-a', 'zai'], 'current first, then pinned order with the duplicate current id merged');
+  assert.deepEqual(ids, ['deepseek:ds-a', 'bigmodel', 'zai'], 'pinned order is the face order (pinned-only: the current plan is not auto-prepended)');
   assert.equal(chip.getAttribute('role'), 'group');
   assert.match(chip.innerHTML, /zu-qitem-cur[^>]*data-zusage-src="bigmodel"/);
   assert.match(chip.innerHTML, /BigModel/);
@@ -240,7 +240,7 @@ test('Q06/Q08 toolbar group: current first, then pinned order; each source keeps
 test('Q08/Q19 toolbar group: same-family instances stay separate; a shared plan with several models is one source', () => {
   const h = boot({ ...GROUP, 'zusage3.quotaPinnedSources': '["deepseek:ds-a","deepseek:ds-b"]' });
   const ids = srcIdsOf(h.chip().innerHTML);
-  assert.deepEqual(ids, ['bigmodel', 'deepseek:ds-a', 'deepseek:ds-b'], 'current first, then two accounts of one vendor as two sources');
+  assert.deepEqual(ids, ['deepseek:ds-a', 'deepseek:ds-b'], 'pinned order; two accounts of one vendor as two sources');
   assert.match(h.chip().innerHTML, /¥110\.00/);
   assert.match(h.chip().innerHTML, /\$7\.50/, 'each with its own amount and currency');
   assert.match(h.chip().innerHTML, /data-zusage-src="deepseek:ds-a"[^>]*aria-label="DeepSeek · /);
@@ -248,8 +248,8 @@ test('Q08/Q19 toolbar group: same-family instances stay separate; a shared plan 
   for (const model of ['GLM-5.3-Flash', 'GLM-5.4', 'GLM-5.3-Flash']) {
     h.switchModel(GLM, model);
     h.window.quotaTest.instances()[0].render(h.update());
-    assert.deepEqual(srcIdsOf(h.chip().innerHTML), ['bigmodel', 'deepseek:ds-a', 'deepseek:ds-b'], 'model ' + model);
-    assert.equal((h.chip().innerHTML.match(/data-zusage-src="bigmodel"/g) || []).length, 1, 'one entry for the shared plan');
+    assert.deepEqual(srcIdsOf(h.chip().innerHTML), ['deepseek:ds-a', 'deepseek:ds-b'], 'model ' + model + ' (pinned-only: constant face)');
+    assert.equal((h.chip().innerHTML.match(/data-zusage-src="bigmodel"/g) || []).length, 0, 'the unchecked current plan is not on the face');
   }
 });
 
@@ -353,7 +353,7 @@ test('the ordering-card switch drives the status-bar cell and coexists with the 
   assert.ok(none.chip(), 'the toolbar chip coexists (Placement is independent)');
   assert.deepEqual(Array.from(none.reqs('quota-providers').at(-1).fixedSourceIds), []);
   const some = boot({ ...BAR, 'zusage3.quotaPinnedSources': '["deepseek:ds-a","zai"]' });
-  assert.deepEqual(srcIdsOf(barHtml(some)), ['bigmodel', 'deepseek:ds-a', 'zai'], 'the selected providers follow the current plan');
+  assert.deepEqual(srcIdsOf(barHtml(some)), ['deepseek:ds-a', 'zai'], 'only the checked providers show (pinned-only)');
   assert.ok(some.chip() && !some.chip().__zuMulti, 'the toolbar chip stays single-source while the cell shows the group');
   some.window.quotaTest.state().quotaBarOn = false;   // 开关关
   some.window.quotaTest.instances()[0].render(some.update());
@@ -373,7 +373,7 @@ test('Q24/Q25 status bar: the switch puts the group in one bar item beside the t
   const main = bar.queries.get('.zu-main');
   const html = main.innerHTML;
   assert.match(html, /class="it zu-qbar" data-zu-key="quota" role="group"/, 'the whole group is one item keyed quota');
-  assert.deepEqual(srcIdsOf(html), ['bigmodel', 'deepseek:ds-a']);
+  assert.deepEqual(srcIdsOf(html), ['deepseek:ds-a']);
   assert.equal((html.match(/data-zu-key="quota"/g) || []).length, 1, 'exactly one slot');
   assert.equal(h.state().barOrder.at(-1), 'quota', 'new item is appended after the existing ones');
   /* 精简主题：条隐藏，额度回到工具栏 chip */
@@ -535,7 +535,7 @@ test('Q34 stability: 100 model switches never mix sources and never grow the DOM
     h.switchModel(prov, models[i % 2]);
     h.window.quotaTest.instances()[0].render(h.update());
     const ids = srcIdsOf(h.chip().innerHTML);
-    const expect = i % 2 ? ['deepseek:ds-a', 'deepseek:ds-b', 'custom:relay-a'] : ['bigmodel', 'deepseek:ds-b', 'custom:relay-a'];
+    const expect = ['deepseek:ds-b', 'custom:relay-a'];   // pinned-only：面序恒等于勾选序，当前套餐不上面
     assert.deepEqual(ids, expect, 'switch ' + i);
     assert.equal(h.ui.wrap.children.filter(c => c.classList.contains('zu-quota')).length, 1, 'exactly one chip node');
   }
@@ -640,7 +640,7 @@ test('review F5: the panel refresh button only accepts ids that are in the curre
 });
 
 test('review: two panes with different current sources never mix; a panel click is handled once by its owner', () => {
-  const h = harness({ prefs: { ...GROUP, 'zusage3.quotaPinnedSources': '["zai"]' } });
+  const h = harness({ prefs: { ...GROUP, 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-b"]' } });
   h.window.__zusagePluginState.quotaPinnedArray = true;
   const reqs = action => h.window.__zusagePluginRequests.filter(r => r.action === action);
   const tip = () => h.tipEl();
@@ -654,13 +654,13 @@ test('review: two panes with different current sources never mix; a panel click 
     quota: { active: 'bigmodel', byProvider: BY_PROVIDER, sources: srcs } });
   assert.equal(h.window.quotaTest.instances().length, 2, 'one instance per pane');
   const chipA = h.chipOf(a.wrap), chipB = h.chipOf(b.wrap);
-  assert.deepEqual(srcIdsOf(chipA.innerHTML), ['bigmodel', 'zai'], 'pane A: its own current plan first');
-  assert.deepEqual(srcIdsOf(chipB.innerHTML), ['deepseek:ds-a', 'zai'], 'pane B: its own current account first — never borrows A\'s');
-  assert.match(chipA.innerHTML, /data-zusage-src="bigmodel"[^>]*data-zusage-cur="1"/);
-  assert.match(chipB.innerHTML, /data-zusage-src="deepseek:ds-a"[^>]*data-zusage-cur="1"/);
+  assert.deepEqual(srcIdsOf(chipA.innerHTML), ['zai', 'deepseek:ds-b'], 'pane A: pinned-only face');
+  assert.deepEqual(srcIdsOf(chipB.innerHTML), ['zai', 'deepseek:ds-b'], 'pane B: the same pinned-only face — never borrows A\'s current');
+  assert.doesNotMatch(chipA.innerHTML, /data-zusage-src="bigmodel"/, 'the current plan is not on the face when it is not checked');
+  assert.doesNotMatch(chipB.innerHTML, /data-zusage-src="deepseek:ds-a"/, 'pane B does not show its own current either');
   /* 共享的固定集合只订阅一次 */
   const report = reqs('quota-providers')[0];
-  assert.deepEqual(Array.from(report.fixedSourceIds), ['zai']);
+  assert.deepEqual(Array.from(report.fixedSourceIds), ['zai', 'deepseek:ds-b']);
   assert.deepEqual(Object.keys(report.panes).sort(), ['pane-a', 'pane-b']);
   /* A 实例悬停子项 → B 实例重渲染 → A 的明细不被改写 */
   const t = subTarget(chipA, 'zai');
@@ -696,23 +696,22 @@ test('Q06 three panes each follow their own current source; the shared pinned or
   const h = multiPane({ ...GROUP, 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-b"]' }, panes, Object.assign({}, SRC, { 'custom:relay-a': SRC['custom:relay-a'] }));
   assert.equal(h.window.quotaTest.instances().length, 3);
   const order = ['zai', 'deepseek:ds-b'];
-  const expect = cur => [cur].concat(order.filter((id) => id !== cur));
-  assert.deepEqual(srcIdsOf(h.chipOf(h.uis[0]).innerHTML), expect('bigmodel'));
-  assert.deepEqual(srcIdsOf(h.chipOf(h.uis[1]).innerHTML), expect('deepseek:ds-a'));
-  assert.deepEqual(srcIdsOf(h.chipOf(h.uis[2]).innerHTML), expect('custom:relay-a'), 'the third pane shows its own relay, never another pane\'s current source');
+  assert.deepEqual(srcIdsOf(h.chipOf(h.uis[0]).innerHTML), order, 'pinned-only: the checked order is the face order');
+  assert.deepEqual(srcIdsOf(h.chipOf(h.uis[1]).innerHTML), order);
+  assert.deepEqual(srcIdsOf(h.chipOf(h.uis[2]).innerHTML), order, 'identical in every pane — the current plan is not auto-added');
   assert.deepEqual(Array.from(h.reqs('quota-providers')[0].fixedSourceIds), order, 'the pinned set is reported once for the whole window');
   /* pane-b 切到智谱再切回：当前项跟着变，固定顺序在每一步都保持 */
   const b = h.uis[1];
   b.marker.setAttribute('data-provider', GLM); b.marker.setAttribute('data-model', 'GLM-5.3-Flash'); h.mutate(b.pane);
-  assert.deepEqual(srcIdsOf(h.chipOf(b).innerHTML), ['bigmodel', 'zai', 'deepseek:ds-b']);
+  assert.deepEqual(srcIdsOf(h.chipOf(b).innerHTML), order, 'switching the current model leaves the pinned-only face unchanged');
   b.marker.setAttribute('data-provider', 'ds-a'); b.marker.setAttribute('data-model', 'deepseek-chat'); h.mutate(b.pane);
-  assert.deepEqual(srcIdsOf(h.chipOf(b).innerHTML), expect('deepseek:ds-a'), 'switching back restores the pinned order behind the current source');
-  /* 把当前来源也选进列表：当前项仍排最前且只出现一次，其余按所选顺序 */
+  assert.deepEqual(srcIdsOf(h.chipOf(b).innerHTML), order, 'switching back: the pinned-only face is still the checked order');
+  /* 把当前来源也选进列表：面序＝勾选序（当前项不再置顶），三个分屏一致 */
   h.window.quotaTest.state().quotaPinnedSources = ['zai', 'deepseek:ds-b', 'deepseek:ds-a'];
   h.push();
-  assert.deepEqual(srcIdsOf(h.chipOf(h.uis[0]).innerHTML), ['bigmodel', 'zai', 'deepseek:ds-b', 'deepseek:ds-a']);
-  assert.deepEqual(srcIdsOf(h.chipOf(h.uis[1]).innerHTML), ['deepseek:ds-a', 'zai', 'deepseek:ds-b'], 'the current source is listed once, first');
-  assert.deepEqual(srcIdsOf(h.chipOf(h.uis[2]).innerHTML), ['custom:relay-a', 'zai', 'deepseek:ds-b', 'deepseek:ds-a']);
+  assert.deepEqual(srcIdsOf(h.chipOf(h.uis[0]).innerHTML), ['zai', 'deepseek:ds-b', 'deepseek:ds-a']);
+  assert.deepEqual(srcIdsOf(h.chipOf(h.uis[1]).innerHTML), ['zai', 'deepseek:ds-b', 'deepseek:ds-a'], 'each pane shows the same checked order');
+  assert.deepEqual(srcIdsOf(h.chipOf(h.uis[2]).innerHTML), ['zai', 'deepseek:ds-b', 'deepseek:ds-a']);
 });
 
 test('Q07 a team plan and a personal plan of the same vendor are two sources with their own data', () => {
@@ -722,13 +721,10 @@ test('Q07 a team plan and a personal plan of the same vendor are two sources wit
   const h = boot({ ...GROUP, 'zusage3.quotaPinnedSources': '["bigmodel-team"]' });
   h.window.__zusageUpdate(h.payload({ quota: { active: 'bigmodel', byProvider: {}, sources: { bigmodel: SRC.bigmodel, 'bigmodel-team': team } } }));
   const html = h.chip().innerHTML;
-  assert.deepEqual(srcIdsOf(html), ['bigmodel', 'bigmodel-team'], 'the personal plan is the current one; the team plan is the pinned one');
-  const cur = html.slice(html.indexOf('data-zusage-src="bigmodel"'), html.indexOf('data-zusage-src="bigmodel-team"'));
-  const pinnedPart = html.slice(html.indexOf('data-zusage-src="bigmodel-team"'));
-  assert.match(cur, /26%/, 'the personal item shows the personal plan number');
-  assert.doesNotMatch(cur, /44%/, 'and never the team number');
-  assert.match(pinnedPart, /44%/, 'the team item shows the team plan number (same rule as the status bar cell)');
-  assert.doesNotMatch(pinnedPart, /26%/, 'and never the personal number');
+  assert.deepEqual(srcIdsOf(html), ['bigmodel-team'], 'pinned-only: only the checked team plan shows');
+  assert.doesNotMatch(html, /data-zusage-src="bigmodel"/, 'the personal plan is not auto-added when unchecked');
+  assert.match(html, /44%/, 'the team item shows the team plan number');
+  assert.doesNotMatch(html, /26%/, 'and never the personal number');
 });
 
 test('Q28 ten sources fold to the first + "+9"; the status bar ··· menu opens the source list for the folded item', () => {
@@ -756,12 +752,12 @@ test('Q28 ten sources fold to the first + "+9"; the status bar ··· menu opens
 
 test('Q20 remaining mode applies to every source in the group; used mode by default', () => {
   const h = boot({ ...GROUP, 'zusage3.quotaPinnedSources': '["custom:relay-a"]' });
-  assert.match(h.chip().innerHTML, /套餐已用 5时 26%/, 'used mode by default for the current source');
+  assert.doesNotMatch(h.chip().innerHTML, /data-zusage-src="bigmodel"/, 'the unchecked current plan is not on the face');
   assert.match(h.chip().innerHTML, /套餐已用 5时 92%，7天 40%/, 'and for the pinned one, all its periods');
   h.window.quotaTest.state().quotaRemain = 1;
   h.window.quotaTest.instances()[0].render(h.update());
   const rem = h.chip().innerHTML;
-  assert.match(rem, /套餐剩余 5时 74%/, 'remaining mode flips the number for the current source');
+  assert.doesNotMatch(rem, /data-zusage-src="bigmodel"/, 'the unchecked current source stays off the face in remaining mode');
   assert.match(rem, /套餐剩余 5时 8%，7天 60%/, 'and for every period of the pinned source');
   assert.match(rem, /zu-qb-crit/, 'band colour is still judged on the used value (92% used stays critical)');
 });
@@ -864,12 +860,12 @@ test('review A9: unchanged status-bar geometry/content reuses the bar selection 
   inst.render(h.update());
   const d1 = h.window.__zusageQuotaFns.quotaBarDebug();
   assert.ok(d1 && d1.measureCalls >= 1, 'first tick measures: ' + JSON.stringify(d1));
-  assert.equal(d1.level, 'v2:name', 'with ample room the most complete level is chosen');
+  assert.equal(d1.level, 'v1:name', 'with ample room the most complete level for the one checked source is chosen');
   inst.render(h.update()); inst.render(h.update());
   const d2 = h.window.__zusageQuotaFns.quotaBarDebug();
   assert.equal(d2.measureCalls, d1.measureCalls, 'unchanged geometry/content must not remeasure');
   assert.equal(d2.level, d1.level, 'and the chosen level is retained between ticks');
-  assert.match(cell.innerHTML, /BigModel/, 'cell keeps its rendered markup');
+  assert.match(cell.innerHTML, /\u00a5110\.00/, 'cell keeps its rendered markup (only the checked source)');
   /* 内容签名（baseSig）变了必须失效缓存重新实测：删掉 baseSig 比较的变异在此变红 */
   h.state().quotaRemain = 1;
   inst.render(h.update());
@@ -907,7 +903,7 @@ test('review A10b: destroying the float mid-drag releases the pointer capture an
 
 
 test('review A11: status-bar per-tick reconcile keeps the group panel in-place expansion open', () => {
-  const h = boot({ 'zusage3.quotaDisplay': 'statusbar', 'zusage3.quotaPinnedSources': '["deepseek:ds-a"]' });
+  const h = boot({ 'zusage3.quotaDisplay': 'statusbar', 'zusage3.quotaPinnedSources': '["deepseek:ds-a","zai"]' });
   const inst = h.window.quotaTest.instances()[0];
   const bar = (function walk(e) { let hit = null; (e.children || []).forEach(c => { if (!hit && /zusage-root/.test(c.className || '')) hit = c; if (!hit) hit = walk(c); }); return hit; })(h.body);
   const main = bar.queries.get('.zu-main');
@@ -920,28 +916,28 @@ test('review A11: status-bar per-tick reconcile keeps the group panel in-place e
   cell.listeners.get('click')[0].call(cell, { target: cell, preventDefault() {}, stopPropagation() {} });
   assert.match(h.tip().innerHTML, /zu-qt-group/, 'group panel opens from the bar cell');
   assert.doesNotMatch(h.tip().innerHTML, /data-zusage-gdetail/, 'nothing expanded yet');
-  const det = { getAttribute: () => 'bigmodel' };
+  const det = { getAttribute: () => 'zai' };
   for (const fn of h.tip().listeners.get('click') || []) {
     fn({ target: { closest: sel => (sel === '[data-zusage-detail]' ? det : null) }, preventDefault() {}, stopPropagation() {} });
   }
-  assert.match(h.tip().innerHTML, /data-zusage-gdetail="bigmodel"/, 'source details expand in place');
+  assert.match(h.tip().innerHTML, /data-zusage-gdetail="zai"/, 'source details expand in place');
   assert.match(h.tip().innerHTML, /aria-expanded="true"/, 'the name button reflects the open state');
   inst.render(h.update());
-  assert.match(h.tip().innerHTML, /data-zusage-gdetail="bigmodel"/, 'the next reconcile tick keeps the expansion open');
+  assert.match(h.tip().innerHTML, /data-zusage-gdetail="zai"/, 'the next reconcile tick keeps the expansion open');
   assert.match(h.tip().innerHTML, /aria-expanded="true"/, 'and the expanded marker stays');
 });
 
 /* ---------- 复审 B 路变异网：派生模式／存量迁移／纯数值面非数值态 ---------- */
-test('review B1: the switch derives the mode — barOn with a non-empty pinned list is current-and-pinned, otherwise follow-current', () => {
+test('review B1: the switch derives the mode — barOn with a non-empty pinned list is pinned-only, otherwise follow-current', () => {
   const h = boot(BAR);
   const F = h.window.__zusageQuotaFns;
-  assert.equal(F.zuQuotaActiveMode(true, ['vendor:a', 'vendor:b']), 'current-and-pinned', 'switch on with a non-empty list shows current plus the pinned selection');
+  assert.equal(F.zuQuotaActiveMode(true, ['vendor:a', 'vendor:b']), 'pinned-only', 'switch on with a non-empty list shows current plus the pinned selection');
   assert.equal(F.zuQuotaActiveMode(false, ['vendor:a']), 'current', 'switch off follows the current plan');
   assert.equal(F.zuQuotaActiveMode(true, []), 'current', 'empty list follows the current plan');
   assert.equal(F.zuQuotaActiveMode(0, null), 'current', 'falsy inputs follow the current plan');
-  assert.deepEqual(Array.from(F.zuQuotaPinnedSubset('current-and-pinned', ['vendor:a', 'vendor:b'])), ['vendor:a', 'vendor:b'], 'current-and-pinned subscribes to the pinned list');
+  assert.deepEqual(Array.from(F.zuQuotaPinnedSubset('pinned-only', ['vendor:a', 'vendor:b'])), ['vendor:a', 'vendor:b'], 'pinned-only subscribes to the pinned list');
   assert.deepEqual(Array.from(F.zuQuotaPinnedSubset('current', ['vendor:a'])), [], 'follow-current subscribes to nothing');
-  assert.deepEqual(Array.from(F.zuQuotaResolveIds('current-and-pinned', 'vendor:cur', ['vendor:a', 'vendor:cur', 'vendor:b'])), ['vendor:cur', 'vendor:a', 'vendor:b'], 'the current plan stays first, pinned keep their order, duplicates collapse');
+  assert.deepEqual(Array.from(F.zuQuotaResolveIds('pinned-only', 'vendor:cur', ['vendor:a', 'vendor:cur', 'vendor:b'])), ['vendor:a', 'vendor:cur', 'vendor:b'], 'pinned-only keeps the checked order and drops duplicates; the current plan is not auto-added');
 });
 
 test('review B2: the legacy statusbar placement migrates once into switch-on + inline, persisted and re-read idempotently', () => {
