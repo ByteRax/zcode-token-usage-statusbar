@@ -833,8 +833,12 @@ test('V4.5 浮层内容串：标题行＋统计行＋双栏（左排行／右图
      浏览器随后把整份 HUD 内容当成样式文本——DOM 里只剩一个空的 .zu-perf-hud（2026-12-17 实踩；node --check 查不出，语法完全合法） */
   assert.equal(h.split('</style>').length, 2, '样式表只闭合一次');
   assert.ok(h.includes('</style><div class="zu-hud-top">'), '样式表闭合后紧跟标题行');
-  for (const rule of ['.zu-perf-hud .zu-hud-chip-more{', '@container zuhud (max-width:559px)', '@media (prefers-reduced-motion:reduce){.zu-perf-hud *{animation:none!important;transition:none!important}}'])
+  for (const rule of ['.zu-perf-hud .zu-hud-chip-more{', '@container zuhud (max-width:559px)'])
     assert.ok(h.includes(rule), '样式表后段规则在场：' + rule.slice(0, 48));
+  // 站长 2026-12-18 裁定（v820 起）：所有动画忽略系统「减少动态效果」，不设 prefers-reduced-motion
+  // 降级（守卫 tests/ignore-reduced-motion.test.cjs）。v826 本地线把该规则误写回在场清单，与全仓
+  // 十余处缺席断言（perf-trace-panel:352、overlay-speed-slot:1235 等）冲突，按裁定改为缺席断言。
+  assert.ok(!h.includes('@media (prefers-reduced-motion'), '全局规则（站长 2026-12-18 裁定）：不设减少动效降级');
   assert.doesNotMatch(h, /class="zu-hud-seg (zu-hud-seg-gran|zu-hud-segc)|class="zu-hud-seg" role="group"/, '图种／粒度按钮组不与耗时进度条共用类名 zu-hud-seg');
   assert.match(core, /模型正在思考，还没有可见输出/, '思考中文案按用户口径（12-18 验收反馈：不再用「宿主已提供推理行」开发腔）');
   assert.match(core, /思考内容不显示，正文还没开始/, '第二行文案同步钉住');
