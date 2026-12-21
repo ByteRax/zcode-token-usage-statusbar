@@ -892,11 +892,13 @@
     return top;
   }
 
-  // 舞台抬高后，两侧的地面仍是输入卡顶缘。
-  function zuMascotGroundY(rec, actor, x) {
-    if (!rec || !rec.lift || rec.targetLeft == null) return 0;
-    if (x === undefined) x = actor.x;
-    return x + actor.w > rec.targetLeft && x < rec.targetRight ? 0 : rec.lift - (rec.queueLift || 0);
+  // v847 单层地面：状态行在（lift＋dock 生效）时宠物全程贴状态行上沿（恒 y=0），不再走出胶囊
+  // 区间就降到输入卡顶——空闲态药丸行常只剩一颗窄胶囊，宠物大半时间站在药丸行下面（用户实报
+  // 「宠物掉到状态栏药丸下面」）；旧式 lift−queueLift 侧地面在排队高盒阶段还会算成负值、把宠物
+  // 悬到药丸上方，一并消灭。行缺席时 0＝舞台底（输入卡顶/队列盒顶），口径不变；跨层 floorJump
+  // 链路随之失活（fromY 恒等 toY 不再起跳），摆件地面 habGroundY 独立公式不受影响（v571）。
+  function zuMascotGroundY() {
+    return 0;
   }
 
   function zuMascotStartFloorJump(rec, actor, nextX, maxX, now) {
@@ -1243,6 +1245,15 @@
       rec.dockLeft = rec.dockRight = null; rec.dockN = 0;   // dockSeen 保留：胶囊闪变重现不算新舞台
     } else {
       rec.dockRight = targetRight; rec.dockN = dockN;   // 内容性抖动只记账
+    }
+    /* v847 单层地面落位：地面恒 0 后，站立宠物（含热更/存档遗留 y、旧双层地面的侧位 52）不再有
+     * 跨层 floorJump 帮它们归位，物理环又只在有运动时跑——对账拍直接把非拖拽/飞行/叠塔的站立
+     * 宠物吸附到地面，改写 transform；否则它们会永远停在旧地面的高度（视觉上仍站在药丸下面）。 */
+    for (var si = 0; si < rec.actors.length; si++) {
+      var sa = rec.actors[si];
+      if (!sa || !sa.el || !sa.el.style || sa.dragging || sa.flying || sa.stackedOn || sa.y === 0) continue;
+      sa.y = 0;
+      sa.el.style.transform = "translate3d(" + Math.round(sa.x) + "px,0px,0)";
     }
     rec.liftHidden = hidden;
     if (g) g.stageW = rec.stage.clientWidth;   // 物理环按此消费舞台宽度，免每帧 clientWidth 强制布局

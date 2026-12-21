@@ -36942,10 +36942,12 @@ var zuPetCompanion = (function () {
   }
 
   
-  function zuMascotGroundY(rec, actor, x) {
-    if (!rec || !rec.lift || rec.targetLeft == null) return 0;
-    if (x === undefined) x = actor.x;
-    return x + actor.w > rec.targetLeft && x < rec.targetRight ? 0 : rec.lift - (rec.queueLift || 0);
+  
+  
+  
+  
+  function zuMascotGroundY() {
+    return 0;
   }
 
   function zuMascotStartFloorJump(rec, actor, nextX, maxX, now) {
@@ -37292,6 +37294,15 @@ var zuPetCompanion = (function () {
       rec.dockLeft = rec.dockRight = null; rec.dockN = 0;   
     } else {
       rec.dockRight = targetRight; rec.dockN = dockN;   
+    }
+    
+
+
+    for (var si = 0; si < rec.actors.length; si++) {
+      var sa = rec.actors[si];
+      if (!sa || !sa.el || !sa.el.style || sa.dragging || sa.flying || sa.stackedOn || sa.y === 0) continue;
+      sa.y = 0;
+      sa.el.style.transform = "translate3d(" + Math.round(sa.x) + "px,0px,0)";
     }
     rec.liftHidden = hidden;
     if (g) g.stageW = rec.stage.clientWidth;   
@@ -66295,7 +66306,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v846";   // v845 old → v846 new（Issue 1009：速度格悬浮弹窗子代理明细不再锁工具态，主会话生成/思考期有新鲜槽位同样列各子代理速度与合计行）
+    var VERSION = "v848";   // v847 old → v848 new（撞号顺延：本线原号 v846 已被在途 1018 号 PR 主题包续批认领、v847 已被 1019 号宠物单层地面占用；Issue 1009：速度格悬浮弹窗子代理明细不再锁工具态，主会话生成/思考期有新鲜槽位同样列各子代理速度与合计行）
+    
     
     
     
