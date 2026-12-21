@@ -703,8 +703,10 @@
 
   function zuMascotStageKey() {
     // 参与 actor 集重建的配置指纹（scale/radius/look/hover 变化走重建，解码缓存命中零重解码）。
+    // 原生阵容必须显式进指纹：任一第三方在场时 zuMascotMode() 坍缩为 "custom"，只看 mode
+    // 会让「原生宠物下场/启用」前后指纹不变、舞台不重建——演员滞留台上（v843 GLM 小智不下场根因）。
     var cfg = zuMascotPetConfig() || { };
-    return zuMascotMode() + "|" + zuMascotEnabledCustom().join(",") + "|" + zuMascotPlacement() +
+    return zuMascotMode() + "|" + zuMascotNativeList().join(",") + "|" + zuMascotEnabledCustom().join(",") + "|" + zuMascotPlacement() +
       "|" + (cfg.scalePercent || 100) + "|" + (cfg.radius || 220) + "|" +
       (cfg.lookEnabled === false ? 0 : 1) + "|" + (cfg.hoverEnabled === false ? 0 : 1);
   }
@@ -4848,7 +4850,7 @@
     }
     p.actors = [];
     p.stage.innerHTML = "";
-    p.modeKey = zuMascotMode() + "|" + zuMascotEnabledCustom().join(",");   // 启用集变化也触发预览重建（v557）
+    p.modeKey = zuMascotMode() + "|" + zuMascotNativeList().join(",") + "|" + zuMascotEnabledCustom().join(",");   // 启用集与原生阵容变化都触发预览重建（v557；原生段同 stageKey 口径，v843）
     // v557 起预览舞台 = 原生阵容 + 已启用第三方宠物（sprite 条目「预览舞台」）：
     // 素材接线与逐帧渲染复用正式舞台的 AttachSprite / RenderSpriteActor；会话任务姿态不属于预览。
     var list = zuMascotNativeList();
@@ -4875,7 +4877,7 @@
   function zuMascotRenderPreview() {
     var p = zuMascotPreviewRec;
     if (!p || !p.stage) return;
-    if (p.modeKey !== zuMascotMode() + "|" + zuMascotEnabledCustom().join(",")) zuMascotPopulatePreview(p);
+    if (p.modeKey !== zuMascotMode() + "|" + zuMascotNativeList().join(",") + "|" + zuMascotEnabledCustom().join(",")) zuMascotPopulatePreview(p);
     var now = Date.now(), basePose = p.pose || "idle", reduced = zuMascotReducedMotion();
     var sw = p.stage.clientWidth || 320;
     if (typeof requestAnimationFrame !== "function") zuMascotStepPhysics(p.actors, sw, now, 1);

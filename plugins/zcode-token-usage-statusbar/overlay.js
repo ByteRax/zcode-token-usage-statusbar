@@ -36752,8 +36752,10 @@ var zuPetCompanion = (function () {
 
   function zuMascotStageKey() {
     
+    
+    
     var cfg = zuMascotPetConfig() || { };
-    return zuMascotMode() + "|" + zuMascotEnabledCustom().join(",") + "|" + zuMascotPlacement() +
+    return zuMascotMode() + "|" + zuMascotNativeList().join(",") + "|" + zuMascotEnabledCustom().join(",") + "|" + zuMascotPlacement() +
       "|" + (cfg.scalePercent || 100) + "|" + (cfg.radius || 220) + "|" +
       (cfg.lookEnabled === false ? 0 : 1) + "|" + (cfg.hoverEnabled === false ? 0 : 1);
   }
@@ -40897,7 +40899,7 @@ var zuPetCompanion = (function () {
     }
     p.actors = [];
     p.stage.innerHTML = "";
-    p.modeKey = zuMascotMode() + "|" + zuMascotEnabledCustom().join(",");   
+    p.modeKey = zuMascotMode() + "|" + zuMascotNativeList().join(",") + "|" + zuMascotEnabledCustom().join(",");   
     
     
     var list = zuMascotNativeList();
@@ -40924,7 +40926,7 @@ var zuPetCompanion = (function () {
   function zuMascotRenderPreview() {
     var p = zuMascotPreviewRec;
     if (!p || !p.stage) return;
-    if (p.modeKey !== zuMascotMode() + "|" + zuMascotEnabledCustom().join(",")) zuMascotPopulatePreview(p);
+    if (p.modeKey !== zuMascotMode() + "|" + zuMascotNativeList().join(",") + "|" + zuMascotEnabledCustom().join(",")) zuMascotPopulatePreview(p);
     var now = Date.now(), basePose = p.pose || "idle", reduced = zuMascotReducedMotion();
     var sw = p.stage.clientWidth || 320;
     if (typeof requestAnimationFrame !== "function") zuMascotStepPhysics(p.actors, sw, now, 1);
@@ -66292,7 +66294,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v843";   // v842 old → v843 new（雪景：站在胶囊上的用户雪人遇胶囊消失、哪儿都站不下时不再被收走，只往下落、和用户树一样落到同一个窗格的面上，窗格里再没有面才归还雪量；伙伴雪球炮在途时面序变化不再每帧抛错——都在按需下载的场景包 snowtale 1.3.0 里，常驻体积不变）
+    var VERSION = "v844";   // v843 old → v844 new（撞号顺延：主线 snowtale 1.3.0 用户雪人修复已占用 v843；本线内容不变＝修「经典伙伴下场不下场」：第三方宠物在场时 zuMascotMode() 坍缩为 custom，原生阵容变化不进舞台重建指纹——zuMascotStageKey/预览 modeKey 显式并入 zuMascotNativeList()，GLM 小智等经典伙伴在第三方在场时下场/启用即时生效）
+    
     
     
     
