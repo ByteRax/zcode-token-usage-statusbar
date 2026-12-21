@@ -900,9 +900,10 @@ function miniSelect(root, selector) {
 }
 /* 真机几何（居中空会话）：卡片 300,600,672×145；胶囊行悬在卡片上方（顶 552、高 32），离卡片顶 16px。 */
 const BUILTIN_ROW = [["system", 332, 101], ["turn", 441, 50], ["win", 499, 50], ["today", 557, 59], ["tools", 624, 50], ["sub", 682, 50]];
-function capsuleReader(build) {
+function capsuleReader(build, styleFor) {
   const ctx = pack.loadFragments(["external", "05a-host-gate", "05-host"], {});
   const dom = pack.makeThemeDom({ card: { x: 300, y: 600, w: 672, h: 145 }, dock: { x: 300, y: 536, w: 672, h: 209 }, timeline: { x: 0, y: 40, w: 1200, h: 760 } });
+  if (styleFor) dom.win.getComputedStyle = (el) => ({ display: "block", visibility: "visible", opacity: "1", borderRadius: "16px", ...(styleFor(el, dom) || {}) });
   const ZERO = { x: 0, y: 0, w: 0, h: 0 };
   const mk = (tag, cls, attrs, r) => {
     const el = dom.doc.createElement(tag);
@@ -965,6 +966,199 @@ test("V02 并入行里的设置按钮（无 data-zu-key）同样承载：真机�
   assert.ok(r.composer.occluders.some((o) => o.role === "capsule.zu.gear"), "设置按钮是檐口遮挡：" + JSON.stringify(Array.from(r.composer.occluders, (o) => o.role)));
   assert.equal(r.snap.hardZones.length, 5, "硬保护区：3 枚＋卡片＋滚动条");
 });
+/* ---- 排队盒子（宿主 4.2.1，真机 2026-12-20）：有排队消息时 [data-testid="v4-queue"] 是输入壳顶上一段圆角顶、带边框底色的高盒
+ * （每条 47px，与输入壳叠 28px），状态行仍在盒子正上方 16px。真机实测：盒子 129px 时状态行离输入壳 117px，超出 96px 的悬空窗口，
+ * 四枚原生胶囊整行被丢——胶囊面没了、伙伴不再避让，还站在输入壳顶沿上盖住盒子里的排队行。 */
+function queueWorld(mk, composer, queueH, capsuleTop) {
+  const row = mk("div", "", { "data-testid": "composer-status-row" }, { x: 312, y: capsuleTop, w: 648, h: 48 });
+  composer.appendChild(row);
+  const git = mk("button", "", { "data-status-capsule": "git" }, { x: 520, y: capsuleTop, w: 193, h: 32 });
+  const act = mk("button", "", { "data-status-capsule": "activity" }, { x: 721, y: capsuleTop, w: 94, h: 32 });
+  row.appendChild(git); row.appendChild(act);
+  /* 高盒与输入壳叠 28px（真机）；矮盒直接坐在输入壳顶上。box 覆盖位置与宽度（不贴着输入壳、比输入壳窄的反例） */
+  if (queueH > 0) composer.appendChild(mk("div", "", { "data-testid": "v4-queue" }, Object.assign({ x: 300, y: queueH >= 40 ? 600 + 28 - queueH : 600 - queueH, w: 672, h: queueH }, queueWorld.box || {})));
+  return { git, act };
+}
+queueWorld.box = null;
+test("V02 排队盒子是卡片的可见顶沿：高盒并入卡片盒——檐口落到盒顶、正上方的状态行照常收集、盒子不再当胶囊（真机 2026-12-20）", () => {
+  const styleFor = (el) => (el._attrs && el._attrs["data-testid"] === "v4-queue" ? { borderRadius: "24px" } : null);
+  const r = capsuleReader((mk, composer) => queueWorld(mk, composer, 129, 451), styleFor);   /* 盒顶 499，状态行 451–483 */
+  const ledge = r.composer;
+  assert.deepEqual([ledge.rect.x, ledge.rect.y + ledge.rect.height, ledge.rect.width], [300, 499, 672], "檐口底＝盒顶（伙伴走在盒子上沿，不再走进盒子盖住排队行）：" + JSON.stringify(ledge.rect));
+  assert.equal(ledge.rect.y, 423, "檐面从状态行顶上方 28px 起（min(盒顶−64, 胶囊顶−28)）：" + ledge.rect.y);
+  assert.deepEqual(Array.from(ledge.occluders, (o) => o.role).sort(), ["capsule.activity", "capsule.git"], "檐面上方的实体控件只有两枚胶囊：并入卡片的盒子不再当胶囊：" + JSON.stringify(Array.from(ledge.occluders, (o) => o.role)));
+  assert.deepEqual(Array.from(r.caps, (c) => c.subtype).sort(), ["activity", "git"], "两枚原生胶囊各承载一次：" + JSON.stringify(Array.from(r.caps, (c) => [c.subtype, c.rect])));
+  for (const c of r.caps) assert.equal(c.rect.y + c.rect.height, 451, "胶囊面的雪顶＝胶囊顶：" + JSON.stringify(c.rect));
+  assert.deepEqual([ledge.radii.tl, ledge.radii.tr, ledge.radii.br, ledge.radii.bl], [24, 24, 16, 16], "顶圆角取盒子的、底圆角取输入壳的：" + JSON.stringify(ledge.radii));
+  assert.deepEqual([ledge.supportSpan.left, ledge.supportSpan.right], [300 + 24 * 0.45, 972 - 24 * 0.45], "支撑区间按盒子的顶圆角内缩：" + JSON.stringify(ledge.supportSpan));
+  const ground = r.snap.surfaces.find((s) => s.role === "ground");
+  assert.deepEqual(ground && Array.from(ground.occluders, (o) => [o.role, o.y, o.height]), [["composer", 499, 246]], "地面上输入卡片这块实体控件＝盒子＋输入壳的合并盒（盒子背后的角色不出镜）：" + JSON.stringify(ground && ground.occluders));
+  assert.ok(r.snap.hardZones.some((z) => z.x === 300 && z.y === 499 && z.width === 672 && z.height === 246), "硬保护区是合并盒：" + JSON.stringify(r.snap.hardZones));
+  assert.equal(r.snap.hardZones.length, 4, "硬保护区：2 枚胶囊＋合并盒＋滚动条");
+  /* 只排了一条（盒子 55px）同样是卡片顶沿：状态行离输入壳 43px、本来在 96px 窗口里，并入后檐口跟着上移 */
+  queueWorld.box = null;
+  const one = capsuleReader((mk, composer) => queueWorld(mk, composer, 55, 525));
+  assert.deepEqual([one.composer.rect.y + one.composer.rect.height, one.caps.length], [573, 2], "一条排队：檐口底＝盒顶 573，两枚胶囊照常：" + JSON.stringify(one.composer.rect));
+  /* 反例一：盒子悬在输入壳上方 71px（不贴着输入壳顶）不是卡片的顶沿——卡片还是输入壳，盒子照旧只是候选 */
+  queueWorld.box = { y: 400 };
+  const floating = capsuleReader((mk, composer) => queueWorld(mk, composer, 129, 352));
+  assert.deepEqual([floating.composer.rect.y + floating.composer.rect.height, floating.caps.length, Array.from(floating.composer.occluders, (o) => [o.role, o.y, o.height])],
+    [600, 0, [["queue", 400, 129]]], "悬空的盒子不并入：檐口底仍是输入壳顶，状态行离输入壳 216px 不收集，盒子只是遮挡体：" + JSON.stringify(floating.composer));
+  /* 反例二：盒子比输入壳窄（居中 200px 宽）不是卡片的顶沿 */
+  queueWorld.box = { x: 536, w: 200 };
+  const narrow = capsuleReader((mk, composer) => queueWorld(mk, composer, 129, 451));
+  assert.deepEqual([narrow.composer.rect.y + narrow.composer.rect.height, narrow.composer.rect.x, narrow.composer.rect.width, Array.from(narrow.composer.occluders, (o) => o.role)],
+    [600, 300, 672, ["queue"]], "比输入壳窄的盒子不并入（状态行离输入壳 117px，照旧不收集）：" + JSON.stringify(narrow.composer.rect));
+  /* 反例三：左缘齐、右缘不齐（盒子 400px 宽、从输入壳左缘起）与左缘不齐、右缘齐（572px 宽、到输入壳右缘止）都不并入 */
+  queueWorld.box = { w: 400 };
+  const leftOnly = capsuleReader((mk, composer) => queueWorld(mk, composer, 129, 451));
+  assert.equal(leftOnly.composer.rect.y + leftOnly.composer.rect.height, 600, "只有左缘齐的不并入：" + JSON.stringify(leftOnly.composer.rect));
+  queueWorld.box = { x: 300 + 672 - 572, w: 572 };
+  const rightOnly = capsuleReader((mk, composer) => queueWorld(mk, composer, 129, 451));
+  assert.equal(rightOnly.composer.rect.y + rightOnly.composer.rect.height, 600, "只有右缘齐的不并入：" + JSON.stringify(rightOnly.composer.rect));
+  /* 反例四：顶在输入壳顶之下（卡片内部的一个同标记盒子）不是卡片的顶沿，檐口不往下挪 */
+  queueWorld.box = { y: 620, h: 60 };
+  const inside = capsuleReader((mk, composer) => queueWorld(mk, composer, 129, 451));
+  assert.equal(inside.composer.rect.y + inside.composer.rect.height, 600, "卡片内部的不并入：" + JSON.stringify(inside.composer.rect));
+  /* 反例五：不可见的盒子（display:none）不并入 */
+  queueWorld.box = null;
+  const hiddenQueue = capsuleReader((mk, composer) => queueWorld(mk, composer, 129, 451), (el) => (el._attrs && el._attrs["data-testid"] === "v4-queue" ? { display: "none", borderRadius: "24px" } : null));
+  assert.deepEqual([hiddenQueue.composer.rect.y + hiddenQueue.composer.rect.height, hiddenQueue.caps.length, Array.from(hiddenQueue.composer.occluders, (o) => o.role)], [600, 0, []], "不可见的盒子不并入、也不当候选：" + JSON.stringify(hiddenQueue.composer.rect));
+  /* 没有排队消息（盒子不在）：卡片就是输入壳，状态行在它正上方 16px——原有行为不变 */
+  const plain = capsuleReader((mk, composer) => queueWorld(mk, composer, 0, 552));
+  assert.deepEqual([plain.composer.rect.y + plain.composer.rect.height, plain.caps.length, Array.from(plain.composer.occluders, (o) => o.role).sort()], [600, 2, ["capsule.activity", "capsule.git"]], "盒子不在：檐口底＝输入壳顶，两枚胶囊照常：" + JSON.stringify(plain.composer.rect));
+  assert.deepEqual([plain.composer.radii.tl, plain.composer.supportSpan.left], [16, 300 + 16 * 0.45], "圆角与支撑区间取输入壳自己的");
+});
+test("V02 矮盒子不算卡片顶沿：不足 40px 的 v4-queue 照旧走胶囊候选（遮挡体记作 queue），檐口仍在输入壳顶", () => {
+  const r = capsuleReader((mk, composer) => queueWorld(mk, composer, 32, 520));   /* 盒子 568–600，贴着输入壳顶 */
+  assert.equal(r.composer.rect.y + r.composer.rect.height, 600, "檐口底＝输入壳顶：" + JSON.stringify(r.composer.rect));
+  assert.deepEqual(Array.from(r.composer.occluders, (o) => [o.role, o.y, o.height]), [["capsule.git", 520, 32], ["capsule.activity", 520, 32], ["queue", 568, 32]], "矮盒子仍是候选，记作 queue：" + JSON.stringify(Array.from(r.composer.occluders, (o) => o.role)));
+  assert.equal(r.caps.length, 2, "盒子 672px 宽，超出胶囊微表面的宽度上限，不承载面；两枚胶囊照常");
+  assert.equal(r.snap.hardZones.length, 5, "硬保护区：2 枚胶囊＋矮盒＋输入壳＋滚动条");
+});
+test("V02 伙伴跟着面走：胶囊出现在面序里时地面上的伙伴不被摆到胶囊顶上；胶囊撤掉后胶囊上的伙伴落回檐面（2026-12-20 隔离实例实测）", () => {
+  const ALLOWED_CAP = Object.freeze({ snow: true, pet: true, vehicle: false, snowball: false, snowman: false, maxConcurrentActors: 1 });
+  const bare = ledge("L", "L", 1000, 100, { top: 0 });
+  const ground = { id: "G", epoch: 3, paneKey: "L", kind: "floor", role: "ground", layerKey: "ground", x0: 0, x1: 1000, top: 100, baseY: 140, legal: true,
+    radii: { tl: 0, tr: 0, br: 0, bl: 0 }, supportSpan: { left: 6, right: 994 }, occluders: [], allowed: ALLOWED };
+  const round = { tl: 16, tr: 16, br: 16, bl: 16 };
+  const capsule = { id: "C", epoch: 5, paneKey: "L", kind: "capsule", role: "capsule", subtype: "git", layerKey: "capsule", x0: 330, x1: 440, top: 36, baseY: 84, legal: true,
+    radii: round, supportSpan: { left: 346, right: 424 }, occluders: [], allowed: ALLOWED_CAP };
+  const withChip = ledge("L", "L", 1000, 100, { top: 0, occluders: [CHIP(330, 52, 110)] });
+  const sim = makeSim([bare, ground], 1000, 140, true);
+  step(sim, 60 * 8);
+  const before = sim.snapshot().buddies;
+  assert.ok(before.some((b) => b.region === 1), "前提：有伙伴在地面（下标 1）上：" + JSON.stringify(before.map((b) => [b.kind, b.region, b.x])));
+  assert.equal(sim.setGeometry([withChip, capsule, ground], { width: 1000, height: 140 }, null), true);   /* 胶囊插在檐口与地面之间 */
+  step(sim, 30);
+  const after = sim.snapshot().buddies;
+  for (const old of before.filter((b) => b.region === 1)) {
+    const now = after.find((b) => b.id === old.id);
+    assert.ok(now && now.region === 2 && Math.abs(now.y - 140) < 1e-6, `地面上的 ${old.kind} 还在地面（新下标 2），没有被摆到胶囊顶上：` + JSON.stringify(now));
+  }
+  for (const old of before.filter((b) => b.region === 0)) {
+    const now = after.find((b) => b.id === old.id);
+    assert.ok(now && now.region === 0, `檐面上的 ${old.kind} 还在檐面：` + JSON.stringify(now));
+  }
+  /* 开场就有胶囊：有伙伴出生在胶囊上（小尺寸）。撤掉胶囊后它落回檐面，而不是变成「地面上的」 */
+  const born = makeSim([withChip, capsule, ground], 1000, 140, true);
+  step(born, 60);
+  const bornFirst = born.snapshot().buddies;
+  const rider = bornFirst.find((b) => b.region === 1 && Math.abs(b.y - 84) < 1e-6);
+  assert.ok(rider, "前提：有伙伴站在胶囊上（下标 1）：" + JSON.stringify(born.snapshot().buddies.map((b) => [b.kind, b.region, b.x, b.y])));
+  assert.ok(rider.scale < 1, "胶囊上是小尺寸：" + rider.scale);
+  assert.equal(born.setGeometry([bare, ground], { width: 1000, height: 140 }, null), true);
+  assert.equal(born.snapshot().buddies.find((b) => b.id === rider.id).region, 0, "几何一换，它的区域立刻指到檐面（不等落地）");
+  step(born, 90);
+  const landed = born.snapshot().buddies.find((b) => b.id === rider.id);
+  assert.ok(landed && landed.region === 0 && Math.abs(landed.y - 100) < 1e-6, "胶囊撤掉后它落在檐面（下标 0）上：" + JSON.stringify(landed));
+  assert.ok(Math.abs(landed.scale - 1) < 1e-6, "落回檐面恢复原尺寸：" + landed.scale);
+  /* 别的伙伴各回各面：出生在地面上的还在地面（新下标 1），出生在檐面上的还在檐面 */
+  for (const b of born.snapshot().buddies) {
+    if (b.id === rider.id) continue;
+    const origin = bornFirst.find((o) => o.id === b.id);
+    if (!origin || origin.region === 1 || origin.falling) continue;
+    assert.ok(b.region === (origin.region === 2 ? 1 : 0) && Math.abs(b.y - (origin.region === 2 ? 140 : 100)) < 1e-6, `出生在${origin.region === 2 ? "地面" : "檐面"}的 ${b.kind} 还在原面：` + JSON.stringify([b.region, b.y]));
+  }
+});
+test("V02 伙伴按窗格重锚：站在 B 窗格胶囊上的伙伴，胶囊撤掉后落在 B 窗格自己的檐面上（不是面序里的第一个檐面）", () => {
+  const ALLOWED_CAP = Object.freeze({ snow: true, pet: true, vehicle: false, snowball: false, snowman: false, maxConcurrentActors: 1 });
+  const a = ledge("A.ledge", "A", 400, 100, { top: 0 });
+  const b = ledge("B.ledge", "B", 1000, 100, { top: 0, x0: 600, supportSpan: { left: 609, right: 991 } });
+  const capsule = { id: "B.cap", epoch: 5, paneKey: "B", kind: "capsule", role: "capsule", subtype: "git", layerKey: "capsule", x0: 700, x1: 810, top: 36, baseY: 84, legal: true,
+    radii: { tl: 16, tr: 16, br: 16, bl: 16 }, supportSpan: { left: 716, right: 794 }, occluders: [], allowed: ALLOWED_CAP };
+  const sim = makeSim([a, capsule, b], 1000, 140, true);
+  step(sim, 60);
+  const rider = sim.snapshot().buddies.find((x) => x.region === 1 && Math.abs(x.y - 84) < 1e-6);
+  assert.ok(rider, "前提：有伙伴出生在 B 窗格的胶囊上：" + JSON.stringify(sim.snapshot().buddies.map((x) => [x.kind, x.region, Math.round(x.x), Math.round(x.y)])));
+  assert.equal(sim.setGeometry([a, b], { width: 1000, height: 140 }, null), true);
+  assert.equal(sim.snapshot().buddies.find((x) => x.id === rider.id).region, 1, "几何一换，它的区域立刻指到 B 窗格的檐面（新下标 1），不是 A 窗格的（下标 0）");
+  step(sim, 90);
+  const landed = sim.snapshot().buddies.find((x) => x.id === rider.id);
+  assert.ok(landed && landed.region === 1 && Math.abs(landed.y - 100) < 1e-6, "落在 B 窗格的檐面上：" + JSON.stringify(landed));
+  assert.ok(landed.x >= 600 && landed.x <= 1000, "还在自己窗格的横向范围里：" + landed.x);
+});
+test("V02 伙伴跳向地面的途中面序变了（檐口与地面之间新插一颗胶囊）：落点面跟着换号，照旧落到地面——不会被旧面号拽回檐面或拽向别处", () => {
+  const ALLOWED_CAP = Object.freeze({ snow: true, pet: true, vehicle: false, snowball: false, snowman: false, maxConcurrentActors: 1 });
+  const round = { tl: 16, tr: 16, br: 16, bl: 16 };
+  /* 胶囊行 320–878：两端各剩 20 多像素的空档（一个身位 34px 都放不下），檐面上的伙伴待不住，从近的一侧跳到地面 */
+  const ROW = CHIP(320, 52, 558), LEFT = CHIP(320, 52, 80);
+  const ledgeNow = (occluders) => ({ id: "L", epoch: 3, paneKey: "L", kind: "ledge", role: "composer", layerKey: "composer", x0: 285, x1: 924, top: 0, baseY: 100, legal: true,
+    radii: { tl: 12, tr: 12, br: 12, bl: 12 }, supportSpan: { left: 294, right: 915 }, occluders, allowed: ALLOWED });
+  const floor = { id: "G", epoch: 3, paneKey: "L", kind: "floor", role: "ground", layerKey: "ground", x0: 0, x1: 1200, top: 100, baseY: 400, legal: true,
+    radii: { tl: 0, tr: 0, br: 0, bl: 0 }, supportSpan: { left: 6, right: 1194 }, occluders: [], allowed: ALLOWED };
+  const sideCap = { id: "C", epoch: 5, paneKey: "L", kind: "capsule", role: "capsule", subtype: "git", layerKey: "capsule", x0: 320, x1: 400, top: 36, baseY: 84, legal: true,
+    radii: round, supportSpan: { left: 336, right: 384 }, occluders: [], allowed: ALLOWED_CAP };
+  const sim = makeSim([ledgeNow([]), floor], 1200, 400, true);   /* 地面放低到 400：跳下去要飞一秒多，途中有工夫换几何 */
+  assert.equal(sim.setBuddyCounts({ buddyPuppy: 1, buddyPenguin: 0, buddyReindeer: 0, buddyGingerbread: 0, buddyPolarBear: 0, buddyElf: 0 }), true, "只留一只小狗");
+  assert.deepEqual(sim.snapshot().buddies.map((b) => [b.region, Math.abs(b.y - 100) < 1e-6]), [[0, true]], "前提：它出生在檐面上");
+  assert.equal(sim.setGeometry([ledgeNow([ROW]), floor], { width: 1200, height: 400 }, null), true);
+  step(sim, 6);
+  const air = sim.snapshot().buddies[0];
+  assert.ok(air.region === 0 && air.y < 100 && air.x > 900, "前提：它已经跳起来、正飞向地面（下标 1），还没到最高点（下落途中才把区域换成落点面，所以这一刻还是檐面的 0）：" + JSON.stringify([air.region, air.x, air.y]));
+  assert.equal(sim.setGeometry([ledgeNow([ROW, LEFT]), sideCap, floor], { width: 1200, height: 400 }, null), true);   /* 左端新插一颗胶囊：檐口还是 0，地面挪到下标 2 */
+  /* 落差大了它会开降落伞慢慢飘：等到脚碰到地面雪面为止 */
+  let landed = null;
+  step(sim, 60 * 15, () => { const b = sim.snapshot().buddies[0]; if (Math.abs(b.y - 400) < 1e-6) { landed = b; return false; } return true; });
+  assert.ok(landed, "落到地面高度上：" + JSON.stringify(sim.snapshot().buddies[0]));
+  assert.equal(landed.region, 2, "落点面跟着面序挪到新下标 2（地面），不是留在 1：" + JSON.stringify(landed));
+  assert.ok(Math.abs(landed.x - 964) < 30, "落在原来要去的卡片右侧那段（≈964），没有被旧面号横向拽走：" + landed.x);
+});
+test("V02 排队盒子出现又撤掉（真机形态）：读取器的快照直接喂给物理层——盒子在场时伙伴走在盒顶并避开胶囊，撤掉后同样", () => {
+  const styleFor = (el) => (el._attrs && el._attrs["data-testid"] === "v4-queue" ? { borderRadius: "24px" } : null);
+  const snapOf = (queueH, top) => capsuleReader((mk, composer) => queueWorld(mk, composer, queueH, top), styleFor).snap;
+  const withQueue = snapOf(129, 451), noQueue = snapOf(0, 552);
+  /* 读取器给的是矩形（rect）；运行时喂给物理层前换成 x0／x1／top／baseY（03-runtime 的同一口径） */
+  const toPhysics = (surfaces) => surfaces.map((s) => Object.assign({}, s, { x0: s.rect.x, x1: s.rect.x + s.rect.width, top: s.rect.y, baseY: s.rect.y + s.rect.height, legal: true }));
+  const sim = makeSim([ledge("L", "L", 1000, 100, { top: 0 })], 1200, 800, true);
+  assert.equal(sim.setGeometry(toPhysics(withQueue.surfaces), { width: 1200, height: 800 }, null), true);
+  /* 物理 snapshot() 不带「在空中」标记：按位置判——站在檐口底沿（±4px，走到圆角上会低零点几像素）的才算檐面上的样本；
+   * 留在输入壳顶沿（旧檐口的位置）上的样本单独数，只允许几何切换时路过的零点几秒 */
+  const check = (label, baseY, oldTop) => {
+    let samples = 0, parked = 0, intruders = 0;
+    const snap0 = sim.snapshot(), ledgeIdx = snap0.piles.findIndex((p) => p.role === "composer");
+    step(sim, 60 * 20, (i) => {
+      if (i < 150) return true;   /* 头 2.5 秒允许从投影里走出来 */
+      for (const b of sim.snapshot().buddies) {
+        if (b.region !== ledgeIdx || b.climbing || b.wallSide) continue;
+        if (Math.abs(b.y - oldTop) <= 1.5) parked++;
+        if (Math.abs(b.y - baseY) > 4) continue;
+        samples++;
+        if (b.x > 520 - 18 && b.x < 815 + 18) intruders++;   /* 两枚胶囊（520–713、721–815）连成一簇 */
+      }
+      return true;
+    });
+    assert.ok(samples > 300, `${label}：采到檐面上的伙伴样本 ${samples}`);
+    assert.ok(parked <= 15, `${label}：没有伙伴留在另一个位置的顶沿（y≈${oldTop}）上：${parked} 个样本`);
+    assert.equal(intruders, 0, `${label}：伙伴不盖住胶囊：${intruders}`);
+  };
+  check("盒子在场", 499, 600);
+  assert.equal(sim.setGeometry(toPhysics(noQueue.surfaces), { width: 1200, height: 800 }, null), true);
+  check("盒子撤掉", 600, 499);
+  assert.equal(sim.setGeometry(toPhysics(withQueue.surfaces), { width: 1200, height: 800 }, null), true);
+  check("盒子再出现", 499, 600);
+});
+
 test("V02 空行：宿主状态行在、但没有胶囊（empty:hidden）时不承载胶囊面，快照照常", () => {
   const r = capsuleReader((mk, composer) => { composer.appendChild(mk("div", "", { "data-testid": "composer-status-row" }, { x: 316, y: 552, w: 640, h: 0 })); });
   assert.equal(r.caps.length, 0);
