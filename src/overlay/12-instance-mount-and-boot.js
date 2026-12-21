@@ -326,7 +326,7 @@
       function ov() { return csRow.scrollWidth - csRow.clientWidth + squeezed(); }
       /* R2 两层布局协调：先让额度组在分配预算内选级（组内候选优先于整格折叠；行仍有溢出且组内还能收紧就跳过签名门
        * 立即重选——收缩无迟滞），再按全局优先级决定整格去留。quotaRowFit 幂等，由 11 分片提供；切片沙箱没有它就跳过。 */
-      if (typeof quotaRowFit === "function" && state.quotaDisplay === "statusbar") quotaRowFit(ov() > 1);
+      if (typeof quotaRowFit === "function" && state.quotaBarOn) quotaRowFit(ov() > 1);
       var cells = Array.prototype.slice.call(main.querySelectorAll(":scope > .it"));
       var guard = 0, focusFolded = false;
       var cntEl = moreButton.querySelector(".zu-more-count");
@@ -422,7 +422,7 @@
       function vis(el) { return el.getAttribute("data-zu-folded") !== "1"; }
       function ov() { return main.scrollWidth - main.clientWidth; }
       var cells = Array.prototype.slice.call(main.querySelectorAll(":scope > .it"));
-      if (typeof quotaRowFit === "function" && state.quotaDisplay === "statusbar") quotaRowFit(ov() > 1);
+      if (typeof quotaRowFit === "function" && state.quotaBarOn) quotaRowFit(ov() > 1);
       var guard = 0, focusFolded = false;
       var cntT = moreButton.querySelector(".zu-more-count");
       function syncMoreT() {   // ··· 与计数随手同步：折叠循环每一步量的都是它真正占的宽（首次出现＋计数变宽都算进去）
@@ -631,7 +631,7 @@
         if (!csRow || csBox.getAttribute("data-zu-off") === "1") return;
         var ovf = false;
         try { ovf = csRow.scrollWidth - csRow.clientWidth > 1; } catch (e) { }
-        if (typeof quotaRowFit === "function" && state.quotaDisplay === "statusbar") quotaRowFit(ovf);
+        if (typeof quotaRowFit === "function" && state.quotaBarOn) quotaRowFit(ovf);
         csFoldRow(true);
         return;
       }
@@ -2288,7 +2288,7 @@
              低频 heavy 的 enhanceQuotaChip 与数据帧的 render 里做——拖拽收窄窗口时药丸条逐帧变窄，额度格要等约 250ms 才收，
              期间被条裁掉（真实 Electron 4.2.1 隔离实例实录：条右缘始终贴着输入框，额度面越出条右缘最多 180px）。
              quotaBarSync 每次只量一次几何，几何与内容签名都没变时不重选；帽没变的帧不调。 */
-          if (capChanged && state.quotaDisplay === "statusbar" && state.quotaEnabled && typeof quotaBarSync === "function") quotaBarSync();
+          if (capChanged && state.quotaBarOn && state.quotaEnabled && typeof quotaBarSync === "function") quotaBarSync();
           /* issue #517：悬浮形态（药丸+兜底）都遮滚动内容，裁线=min(条上缘, 卡下缘)——
            * 贴卡下缘清空 gap 区；pillUnsafe（条 visibility 隐藏、没有可见条顶在那里）
            * 时不裁，防止只裁掉卡底一条却无条遮挡。每帧调用，函数内幂等。 */

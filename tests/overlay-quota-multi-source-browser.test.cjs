@@ -8,7 +8,9 @@ const { fixtureUrl, overlay } = require('./helpers/quota-model-usage-fixture.cjs
 /* issue 982 多来源额度监控——隔离浏览器夹具（系统 headless Chrome + CDP；范式同 overlay-quota-model-usage-browser）。
  * 页面＝tests/fixtures/quota-model-usage/actual.html：真实 overlay.js 走生产渲染路径、宿主主题变量与 composer 复刻。
  * 这里验证 VM 假 DOM 验不了的东西：真实解析出的子项结构、真实鼠标点子项 / ↻ 的精确刷新、真实键盘 Tab 进面板与
- * Esc 还焦、视口变宽变窄时组内折叠的单调与迟滞、浮窗多块与状态栏额度格的几何。
+ * Esc 还焦、视口变宽变窄时组内折叠的单调与迟滞、浮窗与状态栏额度格的几何、排序卡「套餐额度」开关与行下供应商列表。
+ * 来源模式不再存储（由排序卡开关＝显示位置的状态栏档＋供应商列表派生）：工具栏上的多来源组只在精简样式下可达
+ * （状态条隐藏、组回到工具栏 chip），所以工具栏组用例都带 zusage3.theme=compact；浮窗恒为跟随当前的单卡。
  * 隔离浏览器不替代真实宿主验收（真机证据另见 05-EVIDENCE §5）。设 ZU_Q982_SHOTS=<目录> 时另存深浅色中英文截图。 */
 
 const delay = ms => new Promise(r => setTimeout(r, ms));
@@ -92,7 +94,7 @@ async function shot(b, name) {
 
 test('issue 982 browser: mixed mode renders real per-source items in order; a real click on one item refreshes exactly that source', { skip: skipReason }, async (t) => {
   const b = await startBrowser(t);
-  await openMulti(b, { 'zusage3.quotaSourceMode': 'current-and-pinned', 'zusage3.quotaPinnedSources': '["deepseek:ds-a","custom:relay-a"]', 'zusage3.quotaMaxVisible': 'all' }, { width: 1400 });
+  await openMulti(b, { 'zusage3.quotaBarOn': '1', 'zusage3.theme': 'compact', 'zusage3.quotaPinnedSources': '["deepseek:ds-a","custom:relay-a"]', 'zusage3.quotaMaxVisible': 'all' }, { width: 1400 });
   await b.waitFor(`document.querySelectorAll('.zu-quota.zu-quota-multi .zu-qitem').length === 3`, 'three source items did not mount');
   const geo = await b.evaluate(`(() => {
     const chip = document.querySelector('.zu-quota.zu-quota-multi');
@@ -135,7 +137,7 @@ test('issue 982 browser: mixed mode renders real per-source items in order; a re
 
 test('issue 982 browser: max-visible folds the rest into +N; +N opens the list, ↻ refreshes one source, Tab reaches the panel, Esc closes and restores focus', { skip: skipReason }, async (t) => {
   const b = await startBrowser(t);
-  await openMulti(b, { 'zusage3.quotaSourceMode': 'current-and-pinned', 'zusage3.quotaPinnedSources': '["deepseek:ds-a","custom:relay-a"]', 'zusage3.quotaMaxVisible': '1' }, { width: 1400 });
+  await openMulti(b, { 'zusage3.quotaBarOn': '1', 'zusage3.theme': 'compact', 'zusage3.quotaPinnedSources': '["deepseek:ds-a","custom:relay-a"]', 'zusage3.quotaMaxVisible': '1' }, { width: 1400 });
   await b.waitFor(`document.querySelectorAll('.zu-quota.zu-quota-multi .zu-qitem').length === 1 && !!document.querySelector('.zu-quota .zu-qmore')`, 'folding did not apply the max-visible cap');
   const more = await b.evaluate(`(() => { const m = document.querySelector('.zu-quota .zu-qmore'); const r = m.getBoundingClientRect(); return { text: m.textContent, aria: m.getAttribute('aria-label'), w: r.width, h: r.height }; })()`);
   assert.equal(more.text, '+2', 'two sources folded');
@@ -167,7 +169,7 @@ test('issue 982 browser: max-visible folds the rest into +N; +N opens the list, 
 
 test('issue 982 browser: narrowing folds monotonically, widening restores with hysteresis, and a round trip at a critical width does not oscillate', { skip: skipReason }, async (t) => {
   const b = await startBrowser(t);
-  await openMulti(b, { 'zusage3.quotaSourceMode': 'current-and-pinned', 'zusage3.quotaPinnedSources': '["deepseek:ds-a","custom:relay-a","zai"]' }, { width: 1400 });
+  await openMulti(b, { 'zusage3.quotaBarOn': '1', 'zusage3.theme': 'compact', 'zusage3.quotaPinnedSources': '["deepseek:ds-a","custom:relay-a","zai"]' }, { width: 1400 });
   const read = () => b.evaluate(`(() => { const c = document.querySelector('.zu-quota'); if (!c) return 'hidden'; const n = c.querySelectorAll('.zu-qitem').length, m = c.querySelector('.zu-qmore'); const names = [...c.querySelectorAll('.zu-qname')].length, badges = [...c.querySelectorAll('.zu-qbadge')].length; (window.__qHeights = window.__qHeights || []).push(Math.round(c.getBoundingClientRect().height)); return n + ':' + (badges ? 'icon' : names ? 'name' : '?') + (m ? '+' + m.textContent.slice(1) : ''); })()`);
   const levelOf = s => { const [n, style] = s.split(':'); const plus = s.includes('+') ? Number(s.split('+')[1]) : 0; return Number(n) * 10 + (style === 'name' ? 2 : 1); };   // 越大越完整
   const series = [];
@@ -213,34 +215,28 @@ test('issue 982 browser: narrowing folds monotonically, widening restores with h
   }
 });
 
-test('issue 982 browser: floating panel stacks one block per source with its own ↻ and a remaining legend; the status bar shows the group as one item', { skip: skipReason }, async (t) => {
+test('issue 982 browser: the floating panel stays a single current card even with a selected list; the status bar shows the group as one item', { skip: skipReason }, async (t) => {
   const b = await startBrowser(t);
-  await openMulti(b, { 'zusage3.quotaDisplay': 'floating', 'zusage3.quotaSourceMode': 'current-and-pinned', 'zusage3.quotaPinnedSources': '["deepseek:ds-a","custom:relay-a"]' }, { width: 1200 });
-  await b.waitFor(`!!document.querySelector('.zu-quota-float[data-zusage-qmulti="1"]')`, 'multi-source floating panel did not mount');
-  const fl = await b.evaluate(`(() => { const el = document.querySelector('.zu-quota-float'); const cs = getComputedStyle(el.querySelector('.zu-qfloat-content')); return { blocks: [...el.querySelectorAll('.zu-qfloat-item')].map(x => x.getAttribute('data-zusage-src')), refresh: el.querySelectorAll('.zu-qfloat-irefresh').length, headHidden: el.querySelector('.zu-qfloat-head > .zu-qfloat-refresh').hidden, legend: !!el.querySelector('.zu-qfloat-legend'), legendText: el.querySelector('.zu-qfloat-legend') && el.querySelector('.zu-qfloat-legend').textContent, title: el.querySelector('.zu-qfloat-title').textContent, maxH: cs.maxHeight, overflowY: cs.overflowY, meters: [...el.querySelectorAll('[role=meter]')].map(m => m.getAttribute('aria-valuenow')) }; })()`);
-  assert.deepEqual(fl.blocks, ['bigmodel', 'deepseek:ds-a', 'custom:relay-a']);
-  assert.equal(fl.refresh, 3, 'each block has its own ↻');
-  assert.equal(fl.headHidden, true, 'no refresh-all button');
-  assert.equal(fl.legend, true);
-  assert.match(fl.legendText, /剩余/);
-  assert.match(fl.maxH, /px/, 'multi-source content is height-capped');
-  assert.equal(fl.overflowY, 'auto');
-  assert.deepEqual(fl.meters.slice(0, 5), ['74', '58', '8', '39', '70'], 'meters show remaining % per window with one decimal');
-  await shot(b, 'floating-multi-dark-zh-1200');
-  const rp = await center(b, '.zu-quota-float .zu-qfloat-item[data-zusage-src="custom:relay-a"] .zu-qfloat-irefresh');
-  await mouseClick(b, rp[0], rp[1]);
-  assert.deepEqual((await refreshReqs(b)).at(-1), ['custom:relay-a', true]);
+  await openMulti(b, { 'zusage3.quotaDisplay': 'floating', 'zusage3.quotaPinnedSources': '["deepseek:ds-a","custom:relay-a"]' }, { width: 1200 });
+  await b.waitFor(`!!document.querySelector('.zu-quota-float')`, 'floating panel did not mount');
+  const fl = await b.evaluate(`(() => { const el = document.querySelector('.zu-quota-float'); const head = el.querySelector('.zu-qfloat-head > .zu-qfloat-refresh'); return { multi: el.getAttribute('data-zusage-qmulti'), blocks: el.querySelectorAll('.zu-qfloat-item').length, headHidden: head.hidden, legend: !!el.querySelector('.zu-qfloat-legend'), meters: [...el.querySelectorAll('[role=meter]')].map(m => m.getAttribute('aria-valuenow')) }; })()`);
+  assert.equal(fl.multi, null, 'no multi-source block layout in the floating panel');
+  assert.equal(fl.blocks, 0, 'no per-source blocks: the selected providers stay out of the floating panel');
+  assert.equal(fl.headHidden, false, 'the single card keeps its head refresh');
+  assert.equal(fl.legend, true, 'the battery style still labels remaining quota');
+  assert.deepEqual(fl.meters, ['74', '58'], 'only the current plan windows are drawn');
+  await shot(b, 'floating-single-dark-zh-1200');
 
-  /* 状态栏：先记 inline 时条的高度，再经真实 storage 事件切到状态栏（顺带验证跨窗同步链在真实浏览器可用） */
+  /* 状态栏：先记条的高度，再经真实 storage 事件打开排序卡「套餐额度」开关（跨窗同步链；与浮窗并存） */
   const h0 = await b.evaluate(`document.querySelector('.zusage-root').getBoundingClientRect().height`);
-  await b.evaluate(`(() => { localStorage.setItem('zusage3.quotaDisplay', 'statusbar'); window.dispatchEvent(new StorageEvent('storage', { key: 'zusage3.quotaDisplay' })); })()`);
+  await b.evaluate(`(() => { localStorage.setItem('zusage3.quotaBarOn', '1'); window.dispatchEvent(new StorageEvent('storage', { key: 'zusage3.quotaBarOn' })); })()`);
   await b.waitFor(`!!document.querySelector('.zu-main > .it.zu-qbar[data-zu-key="quota"]')`, 'status bar quota item did not appear');
   const bar = await b.evaluate(`(() => { const it = document.querySelector('.zu-main > .it.zu-qbar'); const r = it.getBoundingClientRect(); return { srcs: [...it.querySelectorAll('.zu-qitem')].map(x => x.getAttribute('data-zusage-src')), role: it.getAttribute('role'), w: r.width, h: r.height, barH: document.querySelector('.zusage-root').getBoundingClientRect().height, quotaCount: document.querySelectorAll('.it[data-zu-key="quota"]').length, chip: !!document.querySelector('.zu-quota:not(.zu-quota-float)'), floats: document.querySelectorAll('.zu-quota-float').length, last: [...document.querySelectorAll('.zu-main > .it')].at(-1) === it }; })()`);
   assert.deepEqual(bar.srcs, ['bigmodel', 'deepseek:ds-a', 'custom:relay-a'].slice(0, bar.srcs.length), 'visible sources are an ordered prefix of the list (the rest fold into +N as the bar allows)');
   assert.equal(bar.role, 'group');
   assert.equal(bar.quotaCount, 1, 'the whole group is exactly one slot');
-  assert.equal(bar.chip, false, 'no toolbar chip while the group is in the status bar');
-  assert.equal(bar.floats, 0, 'the floating panel is gone');
+  assert.equal(bar.chip, false, 'placement = floating keeps the toolbar chip away');
+  assert.equal(bar.floats, 1, 'the floating card stays: the switch is independent of Placement, they coexist');
   assert.ok(bar.h <= h0 + 1, 'status bar does not grow taller for the quota item: ' + bar.h + ' vs ' + h0);
   assert.equal(bar.last, true, 'appended after the existing items');
   const fit = () => b.evaluate(`(() => { const it = document.querySelector('.zu-main > .it.zu-qbar'); const main = document.querySelector('.zu-main'); const r = it.getBoundingClientRect(), m = main.getBoundingClientRect(); return { itLeft: r.left, itRight: r.right, mainLeft: m.left, mainRight: m.right, items: it.querySelectorAll('.zu-qitem').length, more: (it.querySelector('.zu-qmore') || {}).textContent || '', scroll: main.scrollWidth, client: main.clientWidth }; })()`);
@@ -268,7 +264,7 @@ test('issue 982 browser: floating panel stacks one block per source with its own
 test('issue 982 browser: light theme and English render the same structures (screenshot matrix)', { skip: skipReason }, async (t) => {
   const b = await startBrowser(t);
   for (const [theme, lang] of [['light', 'zh'], ['light', 'en'], ['dark', 'en']]) {
-    await openMulti(b, { 'zusage3.quotaSourceMode': 'current-and-pinned', 'zusage3.quotaPinnedSources': '["deepseek:ds-a","custom:relay-a"]' }, { width: 1500, theme, lang });   // 宽度充裕：名称档
+    await openMulti(b, { 'zusage3.quotaBarOn': '1', 'zusage3.theme': 'compact', 'zusage3.quotaPinnedSources': '["deepseek:ds-a","custom:relay-a"]' }, { width: 1500, theme, lang });   // 宽度充裕：名称档
     await b.waitFor(`document.querySelectorAll('.zu-quota.zu-quota-multi .zu-qitem').length === 3`, 'items did not mount for ' + theme + '/' + lang);
     const c = await b.evaluate(`(() => { const n = document.querySelector('.zu-qitem .zu-qname'); if (!n) return null; const cs = getComputedStyle(n); return [cs.color, cs.fontWeight]; })()`);
     assert.ok(c, 'source names are shown at this width (name style, not badges)');
@@ -278,18 +274,18 @@ test('issue 982 browser: light theme and English render the same structures (scr
   }
 });
 
-test('issue 982 browser: the three floating styles keep one block per source; scale factors 100/125/150% keep the toolbar structure', { skip: skipReason }, async (t) => {
+test('issue 982 browser: the three floating styles keep one single current card; scale factors 100/125/150% keep the compact-fallback toolbar structure', { skip: skipReason }, async (t) => {
   const b = await startBrowser(t);
-  const prefs = { 'zusage3.quotaDisplay': 'floating', 'zusage3.quotaSourceMode': 'current-and-pinned', 'zusage3.quotaPinnedSources': '["deepseek:ds-a","custom:relay-a"]' };
+  const prefs = { 'zusage3.quotaDisplay': 'floating', 'zusage3.quotaPinnedSources': '["deepseek:ds-a","custom:relay-a"]' };
   for (const style of ['battery', 'bar', 'segments']) {
     await openMulti(b, Object.assign({ 'zusage3.quotaFloatStyle': style }, prefs), { width: 1200 });
-    await b.waitFor(`!!document.querySelector('.zu-quota-float[data-zusage-qmulti="1"]')`, 'floating panel did not mount for ' + style);
+    await b.waitFor(`!!document.querySelector('.zu-quota-float')`, 'floating panel did not mount for ' + style);
     const fl = await b.evaluate(`(() => { const el = document.querySelector('.zu-quota-float'); return { style: el.getAttribute('data-zusage-qstyle'), blocks: el.querySelectorAll('.zu-qfloat-item').length, meters: el.querySelectorAll('[role=meter]').length, refresh: el.querySelectorAll('.zu-qfloat-irefresh').length }; })()`);
-    assert.deepEqual(fl, { style, blocks: 3, meters: 5, refresh: 3 }, 'same structure in every style');
+    assert.deepEqual(fl, { style, blocks: 0, meters: 2, refresh: 0 }, 'a single current card in every style');
     await shot(b, 'floating-' + style + '-dark-zh-1200');
   }
   for (const dsf of [1, 1.25, 1.5]) {
-    await openMulti(b, { 'zusage3.quotaSourceMode': 'current-and-pinned', 'zusage3.quotaPinnedSources': '["deepseek:ds-a"]' }, { width: 1200, dsf });
+    await openMulti(b, { 'zusage3.quotaBarOn': '1', 'zusage3.theme': 'compact', 'zusage3.quotaPinnedSources': '["deepseek:ds-a"]' }, { width: 1200, dsf });
     await b.waitFor(`document.querySelectorAll('.zu-quota.zu-quota-multi .zu-qitem').length === 2`, 'items did not mount at scale ' + dsf);
     const g = await b.evaluate(`(() => { const c = document.querySelector('.zu-quota'); const r = c.getBoundingClientRect(); const btn = document.querySelector('[data-testid="chat-context-usage-trigger"]').getBoundingClientRect(); return { items: c.querySelectorAll('.zu-qitem').length, h: r.height, right: r.right, btnLeft: btn.left, overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth }; })()`);
     assert.equal(g.items, 2, 'scale ' + dsf);
@@ -299,3 +295,69 @@ test('issue 982 browser: the three floating styles keep one block per source; sc
     await shot(b, 'toolbar-mixed-dark-zh-1200-scale-' + Math.round(dsf * 100));
   }
 });
+
+test('issue 982 browser: the ordering-card switch is independent of Placement; the provider list opens right under the quota row and its checks feed the status bar', { skip: skipReason }, async (t) => {
+  const b = await startBrowser(t);
+  await openMulti(b, {}, { width: 1200 });
+  const gp = await center(b, '.zu-gear');
+  await mouseClick(b, gp[0], gp[1]);
+  await b.waitFor(`!!document.querySelector('.zu-settings.open') && !!document.querySelector('.zu-layout-row[data-zu-layout-key="quota"] .zu-layout-quota')`, 'the ordering card has no switch on the quota row', 600);
+  const read = () => b.evaluate(`(() => {
+    const row = document.querySelector('.zu-layout-row[data-zu-layout-key="quota"]');
+    const cb = row.querySelector('.zu-layout-quota');
+    const wrap = row.nextElementSibling;
+    const rr = row.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+    return { checked: cb.checked, dataK: cb.getAttribute('data-k'), label: row.querySelector('.zu-layout-name b').textContent,
+      wrapIsNext: wrap.classList.contains('zu-quota-pinned-wrap'), wrapHidden: wrap.hidden, wrapDisplay: getComputedStyle(wrap).display,
+      row: [rr.left, rr.right, rr.bottom].map(Math.round), wrap: [wr.left, wr.right, wr.top, wr.bottom].map(Math.round),
+      cap: wrap.querySelector('.zu-quota-pinned-cap').textContent,
+      rows: [...wrap.querySelectorAll('.zu-pin-row')].map(r => ({ id: r.getAttribute('data-zu-pin'), checked: r.querySelector('.zu-pin-check').checked })),
+      srcMode: !!document.querySelector('.zu-quota-src-mode'), goto: !!document.querySelector('[data-zu-layout-goto]'),
+      display: document.querySelector('.zu-quota-display').value, pinned: localStorage.getItem('zusage3.quotaPinnedSources'),
+      modeKey: localStorage.getItem('zusage3.quotaSourceMode'), show: localStorage.getItem('zusage3.show') };
+  })()`);
+  let s = await read();
+  assert.equal(s.checked, false, 'off by default');
+  assert.equal(s.dataK, null, 'the switch is not a state.show toggle');
+  assert.equal(s.label, '套餐额度');
+  assert.equal(s.wrapIsNext, true, 'the provider list is the next sibling of its row');
+  assert.equal(s.wrapHidden, true, 'and stays folded while the switch is off');
+  assert.equal(s.display, 'inline');
+  assert.equal(s.srcMode, false, 'the three-way source dropdown is gone');
+  assert.equal(s.goto, false, 'no jump badge any more');
+  await b.evaluate(`document.querySelector('.zu-layout-row[data-zu-layout-key="quota"]').scrollIntoView({ block: 'center' })`);
+  await delay(200);
+  await shot(b, 'ordering-card-quota-switch-off');
+  /* 真实鼠标点开关 */
+  const cb = await center(b, '.zu-layout-quota');
+  await mouseClick(b, cb[0], cb[1]);
+  await b.waitFor(`document.querySelector('.zu-layout-quota').checked === true && !document.querySelector('.zu-quota-pinned-wrap').hidden`, 'the switch did not open the provider list');
+  s = await read();
+  assert.equal(s.display, 'inline', 'Placement is untouched by the switch');
+  assert.equal(s.wrapDisplay, 'block');
+  assert.ok(s.wrap[1] <= s.row[1] + 1 && s.wrap[0] >= s.row[0] + 20, 'the list sits inside the card, indented under the row: ' + JSON.stringify([s.row, s.wrap]));
+  assert.ok(s.wrap[2] >= s.row[2] - 1 && s.wrap[2] - s.row[2] <= 12, 'directly below the quota row: ' + JSON.stringify([s.row, s.wrap]));
+  assert.ok(s.rows.length >= 4, 'the candidates are the discovered sources: ' + JSON.stringify(s.rows));
+  assert.ok(s.rows.every(r => r.checked === false), 'nothing is selected yet');
+  assert.match(s.cap, /要显示的供应商/);
+  assert.equal(s.modeKey, null, 'no source-mode key is written');
+  /* 真实鼠标勾选 DeepSeek：落到偏好、排到列表最前 */
+  const chk = await center(b, '.zu-pin-row[data-zu-pin="deepseek:ds-a"] .zu-pin-check');
+  await mouseClick(b, chk[0], chk[1]);
+  await b.waitFor(`(JSON.parse(localStorage.getItem('zusage3.quotaPinnedSources') || '[]')).includes('deepseek:ds-a')`, 'checking a provider did not persist');
+  s = await read();
+  assert.deepEqual(s.rows[0], { id: 'deepseek:ds-a', checked: true }, 'the checked provider leads the list');
+  assert.equal(s.rows.filter(r => r.checked).length, 1);
+  assert.doesNotMatch(String(s.show), /quota/, 'the six-cell show table is untouched');
+  await shot(b, 'ordering-card-quota-switch-on');
+  /* 关面板：状态栏格出现（当前在前、所选跟后），工具栏 chip 也在——两者并存 */
+  const close = await center(b, '.zu-settings-close');
+  await mouseClick(b, close[0], close[1]);
+  await b.waitFor(`!document.querySelector('.zu-settings.open') && !!document.querySelector('.zu-main > .it.zu-qbar[data-zu-key="quota"]')`, 'the status-bar quota item did not appear after turning the switch on');
+  const srcs = await b.evaluate(`(() => ({ cell: [...document.querySelectorAll('.zu-main > .it.zu-qbar[data-zu-key="quota"] .zu-qitem')].map(x => x.getAttribute('data-zusage-src')),
+    chip: (document.querySelector('.zu-quota:not(.zu-quota-float)') || { textContent: '' }).textContent }))()`);
+  assert.deepEqual(srcs.cell, ['bigmodel', 'deepseek:ds-a'], 'current first, then the checked provider — real DOM');
+  assert.match(srcs.chip, /26%/, 'the toolbar chip is still there beside the cell (Placement = toolbar)');
+  await shot(b, 'statusbar-after-switch-on');
+});
+

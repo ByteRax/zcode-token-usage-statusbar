@@ -21,13 +21,22 @@ function setup(prefs = {}, quotaOn = true) {
   return { h, ui, update, floating: () => h.body.children.find(el => el.classList.contains('zu-quota-float')) };
 }
 
-test('floating meters use remaining quota and preserve exact fixed-source refresh and detail', () => {
+test('floating meters use remaining quota and keep following the current plan, never the retired fixed-source key', () => {
+  /* 旧版单选「浮窗额度来源」的值启动时仍迁进供应商列表（留给排序卡「套餐额度」开关用），但浮窗恒为跟随当前：
+   * 供应商列表只在显示位置＝状态栏时生效（zuQuotaActiveMode） */
   const { h, ui, update, floating } = setup({ 'zusage3.quotaFloatSource': sourceId });
+  assert.deepEqual(Array.from(h.window.quotaTest.state().quotaPinnedSources), [sourceId], 'the legacy key still migrates into the list');
   const el = floating();
   assert.ok(el);
   assert.equal(h.chipOf(ui.wrap), undefined);
   assert.equal(el.getAttribute('data-zusage-qstyle'), 'battery');
-  assert.match(el.__zuFloat.title.textContent, /Other subscription/);
+  assert.match(el.__zuFloat.title.textContent, /Current subscription/);
+  assert.doesNotMatch(el.__zuFloat.contents.innerHTML, /Other subscription/, 'the floating panel does not show the retired fixed source');
+
+  const exotic = { status: 'ok', label: 'Current subscription', windows: {
+    daily: { percent: -5 }, fiveHour: { percent: 60.3 }, weekly: { percent: 125 }, monthly: { percent: Infinity },
+  } };
+  update({ ...sources, bigmodel: exotic });
   assert.deepEqual([...el.__zuFloat.contents.innerHTML.matchAll(/aria-valuenow="([\d.]+)"/g)].map(m => m[1]), ['100', '39.7', '0']);
   assert.match(el.__zuFloat.contents.innerHTML, /zu-qb-exc/);
   el.listeners.get('mouseenter')[0]();
@@ -35,11 +44,11 @@ test('floating meters use remaining quota and preserve exact fixed-source refres
   assert.match(h.tipEl().innerHTML, /剩余 39.7%/);
   el.__zuFloat.refresh.listeners.get('click')[0]();
   const req = h.window.__zusagePluginRequests.findLast(request => request.action === 'quota-refresh');
-  assert.equal(req.sourceId, sourceId);
+  assert.equal(req.sourceId, 'bigmodel');
 
-  update({ bigmodel: sources.bigmodel });
-  assert.match(el.__zuFloat.contents.innerHTML, /所选额度源暂不可用/);
-  assert.doesNotMatch(el.__zuFloat.contents.innerHTML, /90%/);
+  /* 当前来源的数据没到：不回退别的来源——旧单选键里的 custom:other 数据还在，也不借 */
+  update({ [sourceId]: sources[sourceId] });
+  assert.doesNotMatch(el.__zuFloat.contents.innerHTML, /Other subscription/);
   assert.equal(el.__zuFloat.refresh.disabled, true);
 });
 

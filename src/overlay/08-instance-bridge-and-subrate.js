@@ -1245,7 +1245,14 @@
         bridgeDetach(bridge.handle);
       };
     }
-    var stopLiveSpeed = startLiveSpeed({ sid: instSid || "", pid: pid });
+    /* 首拍随出生同步跑（hbTick→bridgeTick→updateLive→render）：此刻实例体只执行到这里，后续分片才初始化的
+     * 实例态（如额度面的短标签表）还是 undefined——有额度数据可画时（无 composer 的 auto 兜底实例＋排序卡
+     * 开关多源面实证）首拍一抛就把整个 spawn 打断，留下半初始化实例（观察器/心跳已登记），协调器逐拍重生
+     * 成新实例再撞同坑 → 状态条重影、格永不亮。hbTick 在重抛前已把下一拍排好，这里接住即可：丢的只是出生
+     * 那一拍的即时渲染，ticker 下一拍会补上。 */
+    var stopLiveSpeed = null;
+    try { stopLiveSpeed = startLiveSpeed({ sid: instSid || "", pid: pid }); }
+    catch (eSpawnLive) { try { FATAL.spawnLiveErr = String((eSpawnLive && eSpawnLive.stack) || eSpawnLive); } catch (eF) { } }
 
 
     /* ---------- PC4 Beta 陪伴运行时桥接钩子（定点扩展，CONTRACT_LOCK §5/§7；不动本文件其余逻辑）----------
@@ -1545,8 +1552,10 @@
         var fp = effectiveQuotaProvider();
         lastQuota = (fp.indexOf("account:") === 0 && fp.indexOf("team") < 0) ? lastQuotaAll : null;
       } else lastQuota = null;
-      if (typeof syncQuotaFloatSettings === "function" &&   // issue 982：不限浮窗位置——固定来源列表的状态或额度随数据帧保鲜（内部签名去重）
+      if (typeof syncQuotaFloatSettings === "function" &&   // issue 982：不限浮窗位置——状态或额度随数据帧保鲜（内部签名去重）
           panel.classList.contains("open") && activeSettingsSec() === "quota") syncQuotaFloatSettings();
+      if (typeof syncQuotaBarToggle === "function" &&   // 供应商列表挂在排序卡（显示分区）的「套餐额度」行下，同样随数据帧保鲜
+          panel.classList.contains("open") && activeSettingsSec() === "display") syncQuotaBarToggle();
       /* v12 多服务器：remote_today/remote_errors 按目标键分组，取本会话所属主机的分片；
        * 旧格式（单目标，顶层对象即 today）兜底兼容。 */
       var myTarget = p.remote_target || "";

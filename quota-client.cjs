@@ -5336,6 +5336,27 @@ function createQuotaClient(opts) {
           baseUrl: cfg.baseUrl || "",
         });
       }
+      
+
+
+      try {
+        const hostProviders = loadProviderCfg(readFile, customCfgPath, builtinCfgPath);
+        for (const [pid, hp] of hostProviders) {
+          if (!hp || !hp.baseUrl || !hp.apiKey) continue;
+          const id = "custom:" + pid;
+          const cfg = (j.secrets.sources || {})[id] || {};
+          const st = states.get(id);
+          list.push({
+            id: id, label: hp.name || pid, kind: "custom", defaultOn: false,
+            active: false, circuitOpen: false, circuitUntil: 0, consecutiveFails: 0,
+            enabled: cfg.enabled === true,
+            credentialFields: ["apiKey"],
+            keyConfigured: true, keySource: "provider_config",
+            status: st ? st.status : "idle", busy: false, fetchedAt: st ? st.fetchedAt : 0,
+            presets: [], keyUrl: "", baseUrl: hp.baseUrl || "",
+          });
+        }
+      } catch (eReg) { }
       return list;
     },
     secretsPath,

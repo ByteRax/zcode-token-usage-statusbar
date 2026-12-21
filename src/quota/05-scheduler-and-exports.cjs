@@ -1462,6 +1462,27 @@ function createQuotaClient(opts) {
           baseUrl: cfg.baseUrl || "",
         });
       }
+      /* v831：宿主已有供应商（provider_config 里的自定义中转）也进注册表——排序卡「要显示的供应商」与 ⚙ 数据源
+       * 都列出（label＝provider 名，baseUrl 标注），默认关；启用后按 custom 适配器的余额链查询，识别不了余额
+       * 形状的中转会在查询里如实报错而不是静默。凭据沿用宿主 provider_config 的 Key（来源 provider_config）。 */
+      try {
+        const hostProviders = loadProviderCfg(readFile, customCfgPath, builtinCfgPath);
+        for (const [pid, hp] of hostProviders) {
+          if (!hp || !hp.baseUrl || !hp.apiKey) continue;
+          const id = "custom:" + pid;
+          const cfg = (j.secrets.sources || {})[id] || {};
+          const st = states.get(id);
+          list.push({
+            id: id, label: hp.name || pid, kind: "custom", defaultOn: false,
+            active: false, circuitOpen: false, circuitUntil: 0, consecutiveFails: 0,
+            enabled: cfg.enabled === true,
+            credentialFields: ["apiKey"],
+            keyConfigured: true, keySource: "provider_config",
+            status: st ? st.status : "idle", busy: false, fetchedAt: st ? st.fetchedAt : 0,
+            presets: [], keyUrl: "", baseUrl: hp.baseUrl || "",
+          });
+        }
+      } catch (eReg) { }
       return list;
     },
     secretsPath,

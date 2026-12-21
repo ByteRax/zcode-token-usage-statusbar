@@ -8,6 +8,9 @@ const { harness, Element, pinRowOf } = require('./helpers/quota-chip-harness.cjs
  * 显示契约（可区分简称 / 状态标记 / 清单计数）、两层布局协调（组内预算、片段测量缓存、稳定快照零重测）。
  * 夹具复用 quota-chip-harness（整份 overlay.js 进 VM + 手写假 DOM；innerHTML 是不解析的字符串）：几何由用例自定
  * （文本估宽的假布局），真实几何、换行与遮挡留给隔离浏览器套件（overlay-quota-multi-source-r2-browser）与真机。
+ * 来源模式不再存储（由排序卡「套餐额度」开关＝显示位置的状态栏档＋供应商列表派生，见 overlay-quota-multi-source 头注释）：
+ * GROUP＝精简样式下回到工具栏 chip 的多来源组，BAR＝状态栏格；需要「没有当前项」的场景把当前 provider 设成
+ * unknown-provider；供应商列表挂在排序卡那一行下，设置类用例停在显示分区（zusage3.sec=display）。
  *
  * 设 ZU_QM11_R2=<工作包目录> 时用例改读包内 cases.json / vectors.json 与 verify-r2.cjs 导出的 ids——证据脚本用它
  * 证明测试消费的就是包里的输入；未设时用下面的逐字副本。设 ZUSAGE_TEST_OVERLAY=<基线 overlay.js> 可对基线产物复跑
@@ -17,16 +20,15 @@ const PKG = process.env.ZU_QM11_R2 ? path.resolve(process.env.ZU_QM11_R2) : '';
 const load = (name, fallback) => (PKG ? JSON.parse(fs.readFileSync(path.join(PKG, name), 'utf8')) : fallback);
 const CASES = load('cases.json', [
   ['current', 'a', ['b'], ['a']],
-  ['pinned', 'b', ['a'], ['a']],
+  ['current', null, ['a'], []],
+  ['current', 'c', [], ['c']],
   ['current-and-pinned', 'a', ['b', 'a', 'b'], ['a', 'b']],
   ['current-and-pinned', 'c', ['b', 'a'], ['c', 'b', 'a']],
   ['current-and-pinned', null, ['b', 'a'], ['b', 'a']],
-  ['pinned', 'c', [], []],
+  ['current-and-pinned', null, ['a:one', 'a:two', 'a'], ['a:one', 'a:two', 'a']],
+  ['current-and-pinned', 'a', ['missing'], ['a', 'missing']],
   ['current-and-pinned', 'c', [], ['c']],
-  ['pinned', null, ['a:one', 'a:two', 'a'], ['a:one', 'a:two', 'a']],
-  ['pinned', 'a', ['missing'], ['missing']],
-  ['current', null, ['a'], []],
-]);
+]).filter(row => row[0] !== 'pinned');   // 「仅固定」模式已退役：包内该模式的行跳过
 const VECTORS = load('vectors.json', {
   pin: { initial: Array.from({ length: 16 }, (_, i) => 'vendor:' + i), attempt: 'vendor:16', remove: 'vendor:4', current: 'different' },
   key: [{ remaining: 8, currency: 'USD' }, { remaining: 0, currency: 'USD' }, { remaining: 0, currency: 'CNY' }],
@@ -54,6 +56,10 @@ const BY_PROVIDER = { 'ds-a': 'deepseek:ds-a', 'ds-b': 'deepseek:ds-b', 'relay-a
 function SRC_LIST(pct = 50) { const out = {}; for (const id of IDS) out[id] = plan('V' + id, pct); return out; }
 const GLM = 'account:bigmodel-individual-coding-plan';
 const TEAM = 'account:bigmodel-team-coding-plan';
+/* 多来源组只在显示位置＝状态栏且供应商列表非空时出现：GROUP＝精简样式（状态条隐藏，组回到工具栏 chip）；
+ * BAR＝状态栏格。 */
+const GROUP = { 'zusage3.quotaBarOn': '1', 'zusage3.theme': 'compact' };
+const BAR = { 'zusage3.quotaBarOn': '1' };
 
 function boot(prefs = {}, { caps = true, quotaOn = true, provider = GLM, sources = SRC, byProvider = BY_PROVIDER, active = 'bigmodel' } = {}) {
   const h = harness({ prefs, quotaOn });
@@ -140,12 +146,17 @@ function pinBox(panel, id, checked) {
   return control;
 }
 const rowsOf = list => list.children.map(row => row.getAttribute('data-zu-pin'));
+function toggle(panel, on) {
+  const control = new Element('input');
+  control.type = 'checkbox';
+  control.classList.add('zu-layout-quota'); control.setAttribute('data-zu-quota-toggle', '1'); control.checked = on;
+  panel.listeners.get('change')[0]({ target: control });
+}
 
 /* ---------- 包输入：cases.json 全部走真实解析器并贯穿到面 ---------- */
 test('R2 cases.json: every row is resolved by the real resolver and rendered in that order', () => {
   const h = boot();
   assert.equal(typeof h.F().zuQuotaResolveIds, 'function');
-  assert.equal(CASES.length, 10);
   for (const [mode, currentId, pinned, expected] of CASES) {
     assert.deepEqual(Array.from(h.F().zuQuotaResolveIds(mode, currentId, pinned)), expected, JSON.stringify([mode, currentId, pinned]));
   }
@@ -226,7 +237,7 @@ test('D01 long names keep the distinguishing instance suffix when truncated; no 
 test('D01/D02 rendered group: badges and short names are unique across 17 sources and do not change with order, folding or balance', () => {
   const sources = {};
   IDS.forEach((id, i) => { sources[id] = i < 2 ? plan('GLM', 10 + i) : plan('Other', 20 + i); });
-  const prefs = { 'zusage3.quotaSourceMode': 'current-and-pinned', 'zusage3.quotaPinnedSources': JSON.stringify(IDS.slice(1)) };
+  const prefs = { ...GROUP, 'zusage3.quotaPinnedSources': JSON.stringify(IDS.slice(1)) };
   const h = boot(prefs, { sources, byProvider: { alpha: 'vendor:alpha' }, provider: 'alpha' });
   const badgesAt = () => { h.state().quotaLabelStyle = 'hidden'; h.inst().render(h.update()); return itemsOf(h.chip().innerHTML); };
   const shortsAt = () => { h.state().quotaLabelStyle = 'auto'; h.inst().render(h.update()); return itemsOf(h.chip().innerHTML); };
@@ -246,7 +257,7 @@ test('D01/D02 rendered group: badges and short names are unique across 17 source
 });
 
 test('D01 defensive: a source whose raw id is "more" does not share a node key with the +N entry', () => {
-  const h = boot({ 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': '["more","zai"]', 'zusage3.quotaMaxVisible': '1' });
+  const h = boot({ ...GROUP, 'zusage3.quotaPinnedSources': '["more","zai"]', 'zusage3.quotaMaxVisible': '1' }, { provider: 'unknown-provider' });
   const items = itemsOf(h.chip().innerHTML);
   assert.deepEqual(items.map(it => it.id), ['more', null], 'the id "more" renders as a source, then +N');
   const keys = [...h.chip().innerHTML.matchAll(/data-zu-key="([^"]*)"/g)].map(m => dec(m[1]));
@@ -257,7 +268,7 @@ test('D01 defensive: a source whose raw id is "more" does not share a node key w
 
 /* ---------- D11 动作守卫 ---------- */
 test('D11 action guard: disabled / restart-needed / removed / stale-account / in-flight never send; a valid source sends exactly one exact refresh', () => {
-  const h = boot({ 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-a","custom:relay-a"]' });
+  const h = boot({ ...GROUP, 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-a","custom:relay-a"]' });
   const chip = h.chip();
   const click = id => { const t = subTarget(chip, id); clickWith(chip, t.target); chip.children.splice(chip.children.indexOf(t.sub), 1); };
   click('zai');
@@ -308,7 +319,7 @@ test('D11 action guard: disabled / restart-needed / removed / stale-account / in
 });
 
 test('D10 click-to-open preference: clicking a source opens its details without refreshing; the panel button is the refresh entry', () => {
-  const h = boot({ 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-a"]', 'zusage3.tipClick': '1' });
+  const h = boot({ ...GROUP, 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-a"]', 'zusage3.tipClick': '1' });
   assert.equal(h.state().tipClick, 1);
   const chip = h.chip();
   let t = subTarget(chip, 'deepseek:ds-a'); t.sub.__zuQ = { mode: { kind: 'balance' }, sourceId: 'deepseek:ds-a' };
@@ -326,7 +337,7 @@ test('D10 click-to-open preference: clicking a source opens its details without 
 });
 
 test('D12 keyboard: Enter / Space on a source item act exactly once; +N opens the list and announces it as a dialog', () => {
-  const h = boot({ 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-a"]', 'zusage3.quotaMaxVisible': '1' });
+  const h = boot({ ...GROUP, 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-a"]', 'zusage3.quotaMaxVisible': '1' });
   const chip = h.chip();
   let clicks = 0; chip.click = () => { clicks++; };   // 组自身的 keyup→click() 链若被放行会走到这里
   const t = subTarget(chip, 'zai');
@@ -343,7 +354,7 @@ test('D12 keyboard: Enter / Space on a source item act exactly once; +N opens th
 });
 
 test('D12 Esc: collapses an expanded detail first, then closes and returns focus to the entry (+N when the entry was folded)', () => {
-  const h = boot({ 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-a"]' });
+  const h = boot({ ...GROUP, 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-a"]' });
   const chip = h.chip();
   chip.listeners.get('mouseenter').at(-1).call(chip);
   const esc = () => { for (const fn of h.sandbox.document.listeners.get('keydown')) fn({ key: 'Escape' }); };
@@ -382,68 +393,69 @@ test('R08 team as the current source (single-source fast paths): the toolbar chi
   chip.listeners.get('click').at(-1).call(chip, { target: { closest: () => null }, preventDefault() {}, stopPropagation() {} });
   assert.equal(tb.reqs('quota-refresh').length, 0, 'clicking the team chip does not refresh the personal source');
   /* 状态栏单当前快速路径 */
-  const sb = boot({ 'zusage3.quotaDisplay': 'statusbar' }, { provider: TEAM, sources });
+  const sb = boot({ ...BAR }, { provider: TEAM, sources });
   const html = sb.main().innerHTML;
   assert.match(html, /data-zu-key="quota"/, 'the status bar still renders the team cell');
   assert.doesNotMatch(html, /98765|26%|余额/, 'with team data missing it shows the static team hint, not personal numbers');
 });
 
-test('R08b the aria live region follows the group\u2019s own entries: a personal entry outside the group never announces “query in progress” in a team session', () => {
+test('R08b the aria live region follows the group’s own entries: a personal entry outside the group never announces “query in progress” in a team session', () => {
   const teamEntry = plan('BigModel Team', 40);
   const personalBusy = Object.assign(plan('BigModel', 26), { busy: true });
   const sources = { bigmodel: personalBusy, [VECTORS.team.team]: teamEntry };
   const liveOf = h => String(((h.bar.children || []).find(e => e.classList.contains('zu-sr-only')) || {}).textContent || '');   // 额度活跃区是条内的 .zu-sr-only
-  /* 仅固定团队一个来源：组里没有个人来源，但团队会话的 lastQuota 是个人条目（08 分片的 provider 子串映射）且在途——
-     活跃区不得替组外的个人条目播「查询中」（独立审查 F1：此前按 lastQuota.busy 播报） */
-  const h = boot({ 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': JSON.stringify([VECTORS.team.team]) }, { provider: TEAM, sources });
+  /* 团队会话里只选了团队一个来源（即当前项）：组里没有个人来源，但团队会话的 lastQuota 是个人条目（08 分片的 provider
+     子串映射）且在途——活跃区不得替组外的个人条目播「查询中」（独立审查 F1：此前按 lastQuota.busy 播报） */
+  const h = boot({ ...GROUP, 'zusage3.quotaPinnedSources': JSON.stringify([VECTORS.team.team]) }, { provider: TEAM, sources });
   assert.doesNotMatch(liveOf(h), /查询中|in progress/, 'a personal entry outside the group is not announced: ' + liveOf(h));
-  /* 对照：个人来源就在组里（被用户固定）且在途 → 照常播报；个人来源是当前项且在途 → 照常播报 */
-  const h1 = boot({ 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': JSON.stringify([VECTORS.team.team, 'bigmodel']) }, { provider: TEAM, sources });
+  /* 对照：个人来源就在组里（被用户选中）且在途 → 照常播报；个人来源是当前项且在途 → 照常播报 */
+  const h1 = boot({ ...GROUP, 'zusage3.quotaPinnedSources': JSON.stringify([VECTORS.team.team, 'bigmodel']) }, { provider: TEAM, sources });
   assert.match(liveOf(h1), /查询中|in progress/, 'a busy source that is in the group is announced');
-  const h2 = boot({ 'zusage3.quotaSourceMode': 'current' }, { provider: GLM, sources: { bigmodel: personalBusy } });
+  const h2 = boot({}, { provider: GLM, sources: { bigmodel: personalBusy } });
   assert.match(liveOf(h2), /查询中|in progress/, 'a busy current personal source is announced');
 });
 
-test('R09 team in a mixed group / float: each of the four views targets the team id, uses no personal entry, enables no personal action', () => {
-  const run = (display, teamEntry) => {
+test('R09 team in a mixed group: each view targets the team id, uses no personal entry, enables no personal action', () => {
+  /* 多来源组只有两种形态：状态栏格（BAR）与精简样式下回到工具栏的 chip（GROUP）；浮窗恒为跟随当前的单源 */
+  const run = (kind, teamEntry) => {
     const sources = { bigmodel: plan('BigModel', 26, { balance: { amount: VECTORS.team.sentinel, currency: 'USD' } }) };
     if (teamEntry) sources[VECTORS.team.team] = teamEntry;
-    const h = boot({ 'zusage3.quotaDisplay': display, 'zusage3.quotaSourceMode': 'current-and-pinned', 'zusage3.quotaPinnedSources': '["bigmodel"]' },
+    const h = boot(Object.assign(kind === 'statusbar' ? { ...BAR } : { ...GROUP }, { 'zusage3.quotaPinnedSources': '["bigmodel"]' }),
       { provider: TEAM, sources });
     const out = {};
-    const teamRow = html => html.slice(html.indexOf('data-zusage-src="' + VECTORS.team.team + '"'), html.indexOf('data-zusage-src="bigmodel"'));
     out.id = VECTORS.team.team;
-    const views = [h.chip() && h.chip().__zuQ, h.float() && h.float().__zuQ].filter(Boolean).map(v => JSON.stringify([v.q, v.all && v.all.sources, v.sourceId]));
-    out.personalEntryUsed = /98765/.test(views.join('|'));
+    const view = h.chip() && h.chip().__zuQ;
+    /* 只看视图是否真的「借了」个人条目（q 指向它 / 目标 id 是它）；all.sources 是整张数据表，里面合法地有每个人 */
+    out.personalEntryUsed = !!view && (view.q === (sources[VECTORS.team.personal] || null) || view.sourceId === VECTORS.team.personal);
     const before = h.reqs('quota-refresh').length;
-    if (display !== 'statusbar') {
-      const surface = display === 'floating' ? h.float() : h.chip();
+    if (kind !== 'statusbar') {
+      const surface = h.chip();
       const t = subTarget(surface, VECTORS.team.team); t.sub.__zuQ = { mode: { kind: 'team' }, sourceId: VECTORS.team.team, gen: '' };
       surface.listeners.get('click').at(-1).call(surface, { target: t.target, preventDefault() {}, stopPropagation() {} });
     }
     out.personalActionEnabled = h.reqs('quota-refresh').length > before;
-    /* 展示只取团队那一项（混合组里个人来源是用户固定的一行，合法并列）；合成数据不脱数字——哨兵余额是否出现在团队的展示里正是要断言的 */
-    const html = display === 'floating' ? h.float().__zuFloat.contents.innerHTML : display === 'statusbar' ? h.main().innerHTML : h.chip().innerHTML;
+    /* 展示只取团队那一项（混合组里个人来源是用户选中的一行，合法并列）；合成数据不脱数字——哨兵余额是否出现在团队的展示里正是要断言的 */
+    const html = kind === 'statusbar' ? h.main().innerHTML : h.chip().innerHTML;
     const tid = VECTORS.team.team, at = html.indexOf('data-zusage-src="' + tid + '"');
-    const s1 = at < 0 ? -1 : html.lastIndexOf('<span class="zu-qitem', at), s2 = at < 0 ? -1 : html.lastIndexOf('<div class="zu-qfloat-item', at), start = Math.max(s1, s2);
-    const rest = start < 0 ? '' : html.slice(start + 1), next = /<span class="zu-qitem|<span class="zu-qmore|<div class="zu-qfloat-item/.exec(rest);
+    const start = at < 0 ? -1 : html.lastIndexOf('<span class="zu-qitem', at);
+    const rest = start < 0 ? '' : html.slice(start + 1), next = /<span class="zu-qitem|<span class="zu-qmore/.exec(rest);
     out.display = start < 0 ? '' : (next ? rest.slice(0, next.index + 1) : html.slice(start));
     return out;
   };
-  for (const display of ['inline', 'statusbar', 'floating']) {
-    const r = run(display, null);
-    assert.equal(r.personalEntryUsed, false, display + ': no personal entry in any view');
-    assert.equal(r.personalActionEnabled, false, display + ': clicking the team item sends nothing');
-    assert.doesNotMatch(JSON.stringify(r), /98765/, display + ': the personal balance is not displayed');
-    assert.match(r.display, /团队/, display + ': with no team entry the hint names the team plan, not a generic “no data”');
-    assert.ok(!/暂无额度数据/.test(r.display), display + ': never the generic no-data text for a team source');
+  for (const kind of ['statusbar', 'compact']) {
+    const r = run(kind, null);
+    assert.equal(r.personalEntryUsed, false, kind + ': no personal entry in any view');
+    assert.equal(r.personalActionEnabled, false, kind + ': clicking the team item sends nothing');
+    assert.doesNotMatch(JSON.stringify(r), /98765/, kind + ': the personal balance is not displayed');
+    assert.match(r.display, /团队/, kind + ': with no team entry the hint names the team plan, not a generic “no data”');
+    assert.ok(!/暂无额度数据/.test(r.display), kind + ': never the generic no-data text for a team source');
   }
   /* 团队条目有效（适配器给出真实数据）：显示团队自己的数据，不再是静态「不支持」 */
-  const ok = run('inline', plan('BigModel Team', 44));
+  const ok = run('compact', plan('BigModel Team', 44));
   assert.match(ok.display, /44%/, 'a valid team entry shows its own numbers');
   assert.doesNotMatch(ok.display, /98765/, 'and never the personal balance');
   /* 团队条目被 ⚙ 显式停用：不被旧缓存覆盖，给停用提示 */
-  const off = run('inline', { status: 'disabled' });
+  const off = run('compact', { status: 'disabled' });
   assert.ok(!/44%/.test(off.display), 'a disabled team entry never shows cached numbers');
 });
 
@@ -451,7 +463,7 @@ test('R09 team in a mixed group / float: each of the four views targets the team
 test('R01 the 17th pin is refused with a limit notice; unchecked rows are disabled, pinned rows stay movable; unpinning restores', () => {
   const { initial, attempt, remove } = VECTORS.pin;
   const sources = {}; initial.concat([attempt]).forEach((id, i) => { sources[id] = plan('V' + i, 10 + i); });
-  const h = boot({ 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': JSON.stringify(initial.slice(0, 15)), 'zusage3.sec': 'quota' }, { sources });
+  const h = boot({ ...BAR, 'zusage3.quotaPinnedSources': JSON.stringify(initial.slice(0, 15)), 'zusage3.sec': 'display' }, { sources });
   const panel = openSettings(h);
   const list = panel.querySelector('.zu-quota-pinned-list');
   assert.equal(pinRowOf(list, attempt).check.disabled, false, 'at 15/16 the unchecked candidate is selectable');
@@ -468,7 +480,7 @@ test('R01 the 17th pin is refused with a limit notice; unchecked rows are disabl
   assert.deepEqual(Array.from(h.reqs('quota-providers').at(-1).fixedSourceIds), initial, 'subscribed: unchanged');
   assert.equal(h.reqs('quota-providers').length, providersBefore, 'a refused change is not even re-reported');
   const note = panel.querySelector('.zu-pin-limit');
-  assert.equal(note.hidden, false); assert.match(note.textContent, /已固定 16\/16，取消一个后可继续添加/);
+  assert.equal(note.hidden, false); assert.match(note.textContent, /已选满 16\/16，取消一个后可再添加/);
   const rows = rowsOf(list);
   assert.deepEqual(rows.slice(0, 16), initial, 'list order: the 16 pinned first');
   for (const id of initial) { const r = pinRowOf(list, id); assert.equal(r.check.disabled, false, 'pinned rows stay enabled: ' + id); assert.equal(r.check.checked, true); }
@@ -484,7 +496,7 @@ test('R01 the 17th pin is refused with a limit notice; unchecked rows are disabl
 
 test('R01 five places: a refused 17th pin leaves memory, storage, subscription, the other window and a reload untouched', () => {
   const { initial, attempt } = VECTORS.pin;
-  const h = boot({ 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': JSON.stringify(initial) });
+  const h = boot({ ...BAR, 'zusage3.quotaPinnedSources': JSON.stringify(initial) });
   const panel = openSettings(h);
   pinBox(panel, attempt, true);
   const sorted = arr => Array.from(arr).slice().sort();
@@ -499,28 +511,29 @@ test('R01 five places: a refused 17th pin leaves memory, storage, subscription, 
   const reloaded = boot(Object.fromEntries(h.lsStore));
   rejected.reloaded = reloaded.state().quotaPinnedSources;
   assert.deepEqual(sorted(rejected.reloaded), sorted(initial), 'reloaded');
-  assert.equal(reloaded.state().quotaSourceMode, 'pinned');
 });
 
-test('R02 sixteen pinned plus a different current source show all 17 (the mixed mode adds the current one on top of the cap)', () => {
+test('R02 sixteen selected plus a different current source show all 17 (the current one comes on top of the cap); switch off shows only the current one', () => {
   const { initial, current } = VECTORS.pin;
   const sources = { [current]: plan('Cur', 5) };
   initial.forEach((id, i) => { sources[id] = plan('V' + i, 10 + i); });
-  const mixed = boot({ 'zusage3.quotaSourceMode': 'current-and-pinned', 'zusage3.quotaPinnedSources': JSON.stringify(initial) },
+  const mixed = boot({ ...GROUP, 'zusage3.quotaPinnedSources': JSON.stringify(initial) },
     { sources, byProvider: { different: current }, provider: 'different' });
-  assert.deepEqual(srcIdsOf(mixed.chip().innerHTML), [current, ...initial], 'current first, then all 16 pinned');
+  assert.deepEqual(srcIdsOf(mixed.chip().innerHTML), [current, ...initial], 'current first, then all 16 selected');
   assert.equal(itemsOf(mixed.chip().innerHTML).filter(it => it.cur).length, 1);
-  const only = boot({ 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': JSON.stringify(initial) }, { sources, provider: 'different' });
-  assert.deepEqual(srcIdsOf(only.chip().innerHTML), initial, 'pinned-only shows the 16 in their fixed order');
+  const off = boot({ 'zusage3.quotaPinnedSources': JSON.stringify(initial) }, { sources, byProvider: { different: current }, provider: 'different' });
+  assert.equal(off.chip().__zuMulti, undefined, 'switch off: the single-source toolbar chip');
+  assert.deepEqual(srcIdsOf(off.chip().innerHTML), [], 'none of the 16 is shown outside the status bar');
+  assert.deepEqual(Array.from(off.reqs('quota-providers').at(-1).fixedSourceIds), [], 'and none is subscribed');
 });
 
 test('R03 an over-limit stored list converges to its first 16 everywhere; two windows end on the last valid configuration', () => {
   const twenty = Array.from({ length: 20 }, (_, i) => 's' + i);
-  const a = boot({ 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': JSON.stringify(twenty) });
+  const a = boot({ ...BAR, 'zusage3.quotaPinnedSources': JSON.stringify(twenty) });
   assert.deepEqual(Array.from(a.state().quotaPinnedSources), twenty.slice(0, 16), 'reads keep the first 16 in order (compat convention)');
   assert.deepEqual(Array.from(a.reqs('quota-providers').at(-1).fixedSourceIds), twenty.slice(0, 16), 'the subscription stays within the protocol cap');
   /* 两窗并写：共享同一份 localStorage，各自回读对方的 storage 事件——最终都停在最后一次有效配置 */
-  const b = boot({ 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': JSON.stringify(['zai']) });
+  const b = boot({ ...BAR, 'zusage3.quotaPinnedSources': JSON.stringify(['zai']) });
   const storage = h => h.window.listeners.get('storage');
   const send = (to, key) => { for (const fn of storage(to)) fn({ key }); };
   const setBoth = (key, value) => { a.lsStore.set(key, value); b.lsStore.set(key, value); };
@@ -533,7 +546,7 @@ test('R03 an over-limit stored list converges to its first 16 everywhere; two wi
 });
 
 test('R03 same normalized value: no write-back and no extra report; reorder alone costs no query', () => {
-  const h = boot({ 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-a"]' });
+  const h = boot({ ...BAR, 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-a"]' });
   const panel = openSettings(h);
   let writes = 0;
   const rawSet = h.sandbox.localStorage.setItem;
@@ -555,7 +568,7 @@ test('R03 same normalized value: no write-back and no extra report; reorder alon
 
 /* ---------- R04–R07 设置刷新 ---------- */
 test('R04/R05 row values follow every displayed field (Key remaining alone, zero vs missing, currency switch) while the checkbox node survives', () => {
-  const h = boot({ 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': '["k","b"]', 'zusage3.sec': 'quota' });
+  const h = boot({ ...BAR, 'zusage3.quotaPinnedSources': '["k","b"]', 'zusage3.sec': 'display' });
   const panel = openSettings(h);
   const list = panel.querySelector('.zu-quota-pinned-list');
   const keyEntry = rem => ({ status: 'ok', label: 'Key', fetchedAt: NOW, quotaSummary: { remaining: rem.remaining, used: 1, limit: 9, currency: rem.currency } });
@@ -575,7 +588,7 @@ test('R04/R05 row values follow every displayed field (Key remaining alone, zero
 });
 
 test('R06 pure data refresh keeps row nodes, checked state and value text in place (no structural replacement)', () => {
-  const h = boot({ 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-a"]', 'zusage3.sec': 'quota' });
+  const h = boot({ ...BAR, 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-a"]', 'zusage3.sec': 'display' });
   const panel = openSettings(h);
   const list = panel.querySelector('.zu-quota-pinned-list');
   const before = rowsOf(list).map(id => pinRowOf(list, id));
@@ -588,7 +601,7 @@ test('R06 pure data refresh keeps row nodes, checked state and value text in pla
 });
 
 test('R07 during a drag a remote removal defers structure; drop does not revive the removed source and the list is recomputed', () => {
-  const h = boot({ 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-a","custom:relay-a"]', 'zusage3.sec': 'quota' });
+  const h = boot({ ...BAR, 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-a","custom:relay-a"]', 'zusage3.sec': 'display' });
   const panel = openSettings(h);
   const list = panel.querySelector('.zu-quota-pinned-list');
   const rowOf = id => ({ getAttribute: n => (n === 'data-zu-pin' ? id : null), classList: { add() {}, remove() {}, contains: () => false } });
@@ -609,7 +622,7 @@ test('R07 during a drag a remote removal defers structure; drop does not revive 
 });
 
 test('R07 keyboard move: focus follows the source; at the end the focus falls back to an available control of that row', () => {
-  const h = boot({ 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-a","custom:relay-a"]', 'zusage3.sec': 'quota' });
+  const h = boot({ ...BAR, 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-a","custom:relay-a"]', 'zusage3.sec': 'display' });
   const panel = openSettings(h);
   const list = panel.querySelector('.zu-quota-pinned-list');
   const move = (id, dir) => { const btn = new Element('button'); btn.setAttribute('data-zu-pin-move', id); btn.setAttribute('data-dir', String(dir));
@@ -627,7 +640,7 @@ test('R07 keyboard move: focus follows the source; at the end the focus falls ba
 
 /* ---------- D03–D05 显示契约 ---------- */
 test('D03/D04 +N always equals the hidden source count; the list header says 共 X 项，已折叠 N 项 and locates the first hidden item', () => {
-  const h = boot({ 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-a","custom:relay-a"]', 'zusage3.quotaMaxVisible': '1' });
+  const h = boot({ ...GROUP, 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-a","custom:relay-a"]', 'zusage3.quotaMaxVisible': '1' }, { provider: 'unknown-provider' });
   const html = h.chip().innerHTML;
   const items = itemsOf(html);
   assert.equal(items.filter(it => it.id).length, 1, 'one source shown directly');
@@ -652,7 +665,7 @@ test('D03 state marks: real zero, missing, busy, stale, disabled, restart and er
     off: { status: 'disabled' },
     err: { status: 'network_error', label: 'Err', fetchedAt: NOW },
   };
-  const h = boot({ 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': '["zero","busy","stale","off","err","gone"]' }, { sources });
+  const h = boot({ ...GROUP, 'zusage3.quotaPinnedSources': '["zero","busy","stale","off","err","gone"]' }, { sources, provider: 'unknown-provider' });
   const by = Object.fromEntries(itemsOf(h.chip().innerHTML).map(it => [it.id, it]));
   assert.match(by.zero.val, /\$0\.00/, 'a real zero balance is shown as zero');
   assert.equal(by.busy.mark, '⟳'); assert.match(by.busy.aria, /查询中/); assert.equal(by.busy.busy, true);
@@ -667,7 +680,7 @@ test('D03 state marks: real zero, missing, busy, stale, disabled, restart and er
 });
 
 test('D05 outer ··· count is per cell and is never added to +N; the ··· menu opens the full list for the folded quota cell', () => {
-  const h = boot({ 'zusage3.quotaDisplay': 'statusbar', 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-a","custom:relay-a"]', 'zusage3.quotaMaxVisible': '1' });
+  const h = boot({ ...BAR, 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-a","custom:relay-a"]', 'zusage3.quotaMaxVisible': '1' }, { provider: 'unknown-provider' });
   const html = h.main().innerHTML;
   assert.match(html, /\+2/, 'inner +N counts hidden sources');
   assert.equal((html.match(/data-zu-key="quota"/g) || []).length, 1, 'the whole group is one bar cell: the outer counter counts cells, not sources');
@@ -727,7 +740,7 @@ function layoutFixture(h, { total = 400, others = [80], gap = 8, moreShown = fal
 }
 
 test('D08 the bar selects the most complete level that fits the budget, compacts without delay and expands only with hysteresis', () => {
-  const h = boot({ 'zusage3.quotaDisplay': 'statusbar', 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-a"]' });
+  const h = boot({ ...BAR, 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-a"]' }, { provider: 'unknown-provider' });
   const fx = layoutFixture(h, { total: 520, others: [80] });
   h.inst().render(h.update());
   const d1 = fx.dbg();
@@ -754,7 +767,7 @@ test('D08 the bar selects the most complete level that fits the budget, compacts
 });
 
 test('D06b unknown width is deferred, never treated as infinite: the bar starts compact and keeps its level while hidden', () => {
-  const h = boot({ 'zusage3.quotaDisplay': 'statusbar', 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-a"]' });
+  const h = boot({ ...BAR, 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-a"]' }, { provider: 'unknown-provider' });
   /* 量不到余量（未连接 / 隐藏 / 宽为 0）：按「未知宽度」延迟选级——首次只按最紧凑档（+N）起步，不拿最完整档去赌 */
   const fx0 = layoutFixture(h, { total: 0, others: [] });
   h.inst().render(h.update());
@@ -774,7 +787,7 @@ test('D06b unknown width is deferred, never treated as infinite: the bar starts 
 /* ---------- Q31 草稿（只读）pane：额度照常挂、与宿主原生 Banner 共存；身份未知的 pane 不挂也不借邻窗值 ---------- */
 /* 宿主重建（整个输入框子树换掉）后的「每个可用输入框只挂一次、无重影」在隔离浏览器套件里验（本 VM 夹具不会给新出现的 pane 重新接线）。 */
 test('Q31 draft (read-only) panes: one quota mount per composer with a draft session id, the host-native banner untouched, floating card included; a pane without a session id mounts nothing and borrows nothing', () => {
-  const mk = prefs => { const h = harness({ prefs: Object.assign({ 'zusage3.quotaSourceMode': 'current', 'zusage3.tipHoverMs': '0' }, prefs), quotaOn: true }); h.window.__zusagePluginState.quotaPinnedArray = true; return h; };
+  const mk = prefs => { const h = harness({ prefs: Object.assign({ 'zusage3.tipHoverMs': '0' }, prefs), quotaOn: true }); h.window.__zusagePluginState.quotaPinnedArray = true; return h; };
   /* 草稿 / 只读 pane：带草稿会话 id；pane 里放着宿主自己的原生额度 Banner */
   const draftUi = (h, pid, sid) => {
     const ui = h.buildComposer(pid, sid === undefined ? 'sess_draft-' + pid : sid, { live: true, provider: GLM, model: 'GLM-5.3-Flash' });
@@ -810,7 +823,7 @@ test('Q31 draft (read-only) panes: one quota mount per composer with a draft ses
 
 /* ---------- R11 能力到位后的重新测量 ---------- */
 test('R11 when the bootstrap capability arrives the status-bar group re-measures: restart marks clear and the level is re-selected', () => {
-  const h = boot({ 'zusage3.quotaDisplay': 'statusbar', 'zusage3.quotaSourceMode': 'current-and-pinned', 'zusage3.quotaPinnedSources': '["deepseek:ds-a","zai"]' });
+  const h = boot({ ...BAR, 'zusage3.quotaPinnedSources': '["deepseek:ds-a","zai"]' });
   const fx = layoutFixture(h, { total: 520, others: [80] });
   h.window.__zusagePluginState.quotaPinnedArray = false;   // 旧引导层：能力位缺失
   h.inst().render(h.update());
@@ -822,7 +835,7 @@ test('R11 when the bootstrap capability arrives the status-bar group re-measures
   assert.equal(d2.measureCalls, m1 + 1, 'the capability change is part of the content signature: exactly one re-selection');
   assert.doesNotMatch(fx.cell.innerHTML, /zu-qitem-restart/, 'restart marks clear');
   /* 与「一开始就有能力」的对照实例同一档（当前＋两个固定＝3 项） */
-  const ctl = boot({ 'zusage3.quotaDisplay': 'statusbar', 'zusage3.quotaSourceMode': 'current-and-pinned', 'zusage3.quotaPinnedSources': '["deepseek:ds-a","zai"]' });
+  const ctl = boot({ ...BAR, 'zusage3.quotaPinnedSources': '["deepseek:ds-a","zai"]' });
   const fxc = layoutFixture(ctl, { total: 520, others: [80] });
   ctl.inst().render(ctl.update());
   assert.equal(d2.level, fxc.dbg().level, 'the level is selected again and matches an instance that had the capability from the start');
@@ -833,7 +846,7 @@ test('R11 when the bootstrap capability arrives the status-bar group re-measures
 
 /* ---------- D13 清单打开期间的刷新 ---------- */
 test('D13 a data refresh while the list is open keeps the scroll position, the focused refresh button and the anchor', () => {
-  const h = boot({ 'zusage3.quotaSourceMode': 'current-and-pinned', 'zusage3.quotaPinnedSources': '["deepseek:ds-a","zai"]' });
+  const h = boot({ ...GROUP, 'zusage3.quotaPinnedSources': '["deepseek:ds-a","zai"]' });
   const chip = h.chip();
   chip.listeners.get('mouseenter').at(-1).call(chip);   // 悬停打开多来源清单面板
   const tip = h.tip();
@@ -863,7 +876,7 @@ test('D13 a data refresh while the list is open keeps the scroll position, the f
 
 /* ---------- D18 缓存释放 ---------- */
 test('D18 the fragment measurement cache is instance-local, trimmed to live keys and released when quota is switched off', async () => {
-  const h = boot({ 'zusage3.quotaDisplay': 'statusbar', 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': JSON.stringify(IDS) }, { sources: SRC_LIST(50) });
+  const h = boot({ ...BAR, 'zusage3.quotaPinnedSources': JSON.stringify(IDS) }, { sources: SRC_LIST(50), provider: 'unknown-provider' });
   const fx = layoutFixture(h, { total: 420, others: [60] });
   h.inst().render(h.update());
   const n0 = fx.dbg().cacheItems;
@@ -885,12 +898,35 @@ test('D18 the fragment measurement cache is instance-local, trimmed to live keys
 test('D15 cold measurement builds one fragment per source per style, not one per candidate', () => {
   const sources = {};
   IDS.forEach((id, i) => { sources[id] = plan('V' + i, 10 + i); });
-  const h = boot({ 'zusage3.quotaDisplay': 'statusbar', 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': JSON.stringify(IDS) }, { sources });
+  const h = boot({ ...BAR, 'zusage3.quotaPinnedSources': JSON.stringify(IDS) }, { sources, provider: 'unknown-provider' });
   const fx = layoutFixture(h, { total: 420, others: [60] });
   h.inst().render(h.update());
   const d = fx.dbg();
   assert.ok(d.fragBuilds <= 17 * 3 + 3, 'fragments built for measurement: ' + d.fragBuilds + ' (baseline built 459 source fragments for 52 candidates)');
   assert.ok(d.level !== 'more' || d.avail <= 28, 'with 420px of room several sources stay visible: ' + d.level + ' avail=' + d.avail);
+});
+
+test('R14 the ordering-card switch owns the provider list independently of Placement: off folds it away and releases the subscription, on restores the same rows', () => {
+  const h = boot({ ...BAR, 'zusage3.quotaPinnedSources': '["zai","deepseek:ds-a"]', 'zusage3.sec': 'display' });
+  const panel = openSettings(h);
+  const list = panel.querySelector('.zu-quota-pinned-list');
+  const rows = rowsOf(list).slice(0, 2);
+  assert.deepEqual(rows, ['zai', 'deepseek:ds-a'], 'the selected providers lead the list under the quota row');
+  const zai = pinRowOf(list, 'zai');
+  toggle(panel, false);
+  assert.equal(h.state().quotaBarOn, false);
+  assert.equal(panel.querySelector('.zu-quota-pinned-wrap').hidden, true, 'the list folds away under the row');
+  assert.equal(panel.querySelector('.zu-quota-display').value, 'inline', 'Placement is untouched by the switch');
+  assert.deepEqual(Array.from(h.reqs('quota-providers').at(-1).fixedSourceIds), [], 'subscription released');
+  toggle(panel, true);
+  assert.equal(h.state().quotaBarOn, true);
+  assert.equal(panel.querySelector('.zu-quota-pinned-wrap').hidden, false, 'and comes back with the switch');
+  assert.deepEqual(rowsOf(list).slice(0, 2), rows, 'the same selection, same order');
+  assert.ok(pinRowOf(list, 'zai').check === zai.check, 'row nodes are kept, not rebuilt, across off / on');
+  assert.deepEqual(Array.from(h.reqs('quota-providers').at(-1).fixedSourceIds), rows, 'subscribed again');
+  /* 排序卡开关不走 state.show：六格显隐键表不被污染 */
+  assert.equal('quota' in h.state().show, false);
+  assert.equal(h.lsStore.has('zusage3.quotaSourceMode'), false);
 });
 
 /* ---------- R12 / R13 作用域提示 ---------- */
@@ -900,27 +936,27 @@ test('R12/R13 scope hints: compact-style notice; floating placement hides the na
   const scope = panel.querySelector('.zu-quota-inline-only');
   const note = panel.querySelector('.zu-quota-compact-note');
   assert.equal(scope.hidden, false); assert.equal(note.hidden, true, 'no compact notice in the default style');
-  select(panel, 'zu-quota-display', 'statusbar');
+  toggle(panel, true);
   select(panel, 'zu-quota-max-visible', '2');
   h.state().theme = 'compact';
   h.inst().render(h.update()); h.tick();
-  assert.equal(note.hidden, false, 'compact style + status bar placement: the notice explains the toolbar fallback');
-  assert.match(panel.innerHTML, /精简样式下，额度显示在输入框工具栏；退出精简样式后回到状态栏。/, 'the notice text is part of the settings markup (zh)');
+  assert.equal(note.hidden, false, 'compact style + the switch on: the notice explains the toolbar fallback');
+  assert.match(panel.innerHTML, /精简样式下状态条隐藏，状态条上的额度格临时回到输入框工具栏；退出精简样式后回到状态条。/, 'the notice text is part of the settings markup (zh)');
   h.state().theme = 'default';
   h.inst().render(h.update()); h.tick();
   assert.equal(note.hidden, true, 'leaving compact hides the notice');
-  assert.equal(h.state().quotaDisplay, 'statusbar', 'and the original placement is untouched');
+  assert.equal(h.state().quotaBarOn, true, 'and the switch is untouched');
   select(panel, 'zu-quota-display', 'floating');
   assert.equal(scope.hidden, true, 'floating placement hides the controls that have no effect there');
   assert.equal(h.state().quotaMaxVisible, '2', 'the preference keeps its value');
-  select(panel, 'zu-quota-display', 'statusbar');
+  select(panel, 'zu-quota-display', 'inline');
   assert.equal(scope.hidden, false, 'switching back restores the controls');
   assert.equal(panel.querySelector('.zu-quota-max-visible').value, '2', 'with their original value');
 });
 
 /* ---------- #996 复审 Q1：同名编号稳定性 ---------- */
 /* 合法性经真实解析器核对（固定表每批上限 16，分批喂） */
-const validAll = (f, xs) => { const out = []; for (let i = 0; i < xs.length; i += 16) out.push(...Array.from(f.zuQuotaResolveIds('pinned', null, xs.slice(i, i + 16)))); return out; };
+const validAll = (f, xs) => { const out = []; for (let i = 0; i < xs.length; i += 16) out.push(...Array.from(f.zuQuotaResolveIds('current-and-pinned', null, xs.slice(i, i + 16)))); return out; };
 const permutations = xs => (xs.length <= 1 ? [xs] : xs.flatMap((x, i) => permutations(xs.slice(0, i).concat(xs.slice(i + 1))).map(rest => [x].concat(rest))));
 const byId = (table, field, ids) => ids.map(id => table[field][id]);   /* 按 id 取值对比两张映射：不看对象迭代顺序 */
 const otherNames = ids => Object.fromEntries(ids.map(id => [id, 'Other']));
@@ -1025,19 +1061,22 @@ test('Q1 编号二次冲突与原型成员名下的同名编号：全排列结�
   }
 });
 
-test('Q1 命名与展示顺序分离：固定表按显示顺序渲染、编号按稳定 id 序；刷新仍传完整 ID 与 exact:true', () => {
+test('Q1 命名与展示顺序分离：固定表按显示顺序渲染、编号按稳定 id 序（数值面进 aria）；刷新仍传完整 ID 与 exact:true', () => {
   const ids = [LONG_IDS[1], LONG_IDS[0], 'other:10', 'other:2'];   /* 展示顺序（固定表顺序）故意与 id 序相反 */
   const sources = {}; ids.forEach((id, i) => { sources[id] = plan('Other', 20 + i); });
-  const h = boot({ 'zusage3.quotaDisplay': 'statusbar', 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': JSON.stringify(ids) }, { sources });
-  const fx = layoutFixture(h, { total: 640, others: [80] });   /* 全名放不下、简称放得下的宽度（假布局下 520–760 都选 short 档） */
-  const itemsAt = labelStyle => { h.state().quotaLabelStyle = labelStyle; h.inst().render(h.update()); return itemsOf(h.main().innerHTML); };
-  const items = itemsAt('auto');
-  assert.match(fx.dbg().level, /^v4:short$/, 'the long names do not fit at this width: the short level shows all four');
+  const h = boot({ ...BAR, 'zusage3.quotaPinnedSources': JSON.stringify(ids) }, { sources, provider: 'unknown-provider' });
+  const fx = layoutFixture(h, { total: 640, others: [80] });
+  const itemsAt = () => { h.inst().render(h.update()); return itemsOf(h.main().innerHTML); };
+  const items = itemsAt();
+  assert.match(fx.dbg().level, /^v4:/, 'all four fit at this width (value-only faces are compact)');
   assert.deepEqual(items.map(it => it.id), ids, 'display order is the pinned order');
-  assert.deepEqual(items.map(it => it.name), ['Other4', 'Other3', 'Other2', 'Other1'], 'ordinals follow the id order, not the display order');
-  assert.deepEqual(itemsAt('hidden').map(it => it.badge), ['Ot4', 'Ot3', 'Ot2', 'Ot1'], 'badges likewise');
+  assert.ok(items.every(it => it.name === null && it.badge === null), 'the status-bar face shows no names or badges');
+  /* 数值面上不显名称：同一份显示名喂给别名表，序号仍按稳定 id 序（与展示顺序无关）；aria 保留完整显示名可对回来源 */
+  const t = h.F().zuQuotaAliasTable(ids, Object.fromEntries(ids.map(id => [id, 'Other · ' + id.slice(6)])));
+  assert.deepEqual(ids.map(id => t.short[id]), ['Other4', 'Other3', 'Other2', 'Other1'], 'ordinals follow the id order (other:2 < other:10 < the two long ids), not the display order');
+  items.forEach((it, i) => assert.ok(String(it.aria).includes(ids[i].slice(6)), 'aria keeps the instance tail for identity: ' + it.aria));
   /* 刷新：输入框工具行 chip 上逐个点，动作载荷带完整 id 串与 exact:true */
-  const g = boot({ 'zusage3.quotaSourceMode': 'pinned', 'zusage3.quotaPinnedSources': JSON.stringify(ids) }, { sources });
+  const g = boot({ ...GROUP, 'zusage3.quotaPinnedSources': JSON.stringify(ids) }, { sources, provider: 'unknown-provider' });
   const chip = g.chip();
   const click = id => { const t = subTarget(chip, id); clickWith(chip, t.target); chip.children.splice(chip.children.indexOf(t.sub), 1); };
   ids.forEach(click);

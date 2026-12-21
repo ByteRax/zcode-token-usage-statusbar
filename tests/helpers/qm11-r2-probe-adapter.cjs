@@ -1,4 +1,6 @@
 /* RaxBox Quota Monitor 1.1 R2——工作包 probe.cjs 的生产适配器（测试夹具，不进分发清单）。
+ * 来源模式已不存储（改由排序卡「套餐额度」开关＝显示位置的状态栏档＋供应商列表派生）：原来的来源模式键夹具换成
+ * GROUP（状态栏＋精简样式：组回到工具栏 chip）或纯状态栏位置；供应商列表挂在排序卡那一行下，设置类场景停在显示分区。
  * 导出 async function (vectors)：用真实生产代码（整份 overlay.js 进 VM 的 quota-chip-harness、真实 quota-client.cjs 配假 fetch）
  * 走一遍 vectors.json 的场景，把「观察到的」结果映射成 probe.cjs 约定的 JSON。只做映射，不复写业务逻辑、不返回预期常量；
  * 模拟的只有网络、凭据、时间（假对象）。隔离适配器不等于验收——真机证据另见证据目录。 */
@@ -8,7 +10,8 @@ const { harness, Element, pinRowOf } = require('./quota-chip-harness.cjs');
 const Q = require(path.join(__dirname, '..', '..', 'quota-client.cjs'));
 
 const NOW = 1790000000000;
-const K_PIN = 'zusage3.quotaPinnedSources', K_MODE = 'zusage3.quotaSourceMode', K_SEC = 'zusage3.sec';
+const K_PIN = 'zusage3.quotaPinnedSources', K_SEC = 'zusage3.sec';
+const GROUP = { 'zusage3.quotaBarOn': '1', 'zusage3.theme': 'compact' };
 const win = pcts => Object.fromEntries(Object.entries(pcts).map(([k, percent]) => [k, { percent, resetsAt: NOW }]));
 const plan = (label, fiveHour, extra) => Object.assign({ status: 'ok', label, fetchedAt: NOW, stale: false, error: '', level: 'max',
   plan: { productName: label }, windows: win({ fiveHour }), models: [] }, extra || {});
@@ -80,7 +83,7 @@ module.exports = async function r2ProbeAdapter(v) {
   pinSources[current] = plan('Cur', 7);
 
   /* ---- rejected：第 17 次勾选后的五处实际 ID ---- */
-  const a = boot({ [K_MODE]: 'pinned', [K_PIN]: JSON.stringify(initial.slice(0, 15)), [K_SEC]: 'quota' }, { sources: pinSources });
+  const a = boot({ 'zusage3.quotaBarOn': '1', [K_PIN]: JSON.stringify(initial.slice(0, 15)), [K_SEC]: 'display' }, { sources: pinSources });
   const panelA = openSettings(a);
   pinBox(panelA, initial[15], true);   // 第 16 个：接受
   const other = boot(Object.fromEntries(a.lsStore), { sources: pinSources });   // 他窗：在本次尝试之前启动，之后收不到 storage 事件（被拒的变更不落盘）
@@ -94,7 +97,7 @@ module.exports = async function r2ProbeAdapter(v) {
   };
   out.rejected.reloaded = Array.from(boot(Object.fromEntries(a.lsStore), { sources: pinSources }).state().quotaPinnedSources);
   /* ---- mixed：16 固定＋不同的当前 ---- */
-  const mixed = boot({ [K_MODE]: 'current-and-pinned', [K_PIN]: JSON.stringify(initial) }, { sources: pinSources, provider: 'different', byProvider: { different: current } });
+  const mixed = boot({ ...GROUP, [K_PIN]: JSON.stringify(initial) }, { sources: pinSources, provider: 'different', byProvider: { different: current } });
   out.mixed = idsOf(mixed.chip().innerHTML);
   /* ---- afterReplace：移除一个后新增，追加到末尾 ---- */
   pinBox(panelA, remove, false);
@@ -102,7 +105,7 @@ module.exports = async function r2ProbeAdapter(v) {
   out.afterReplace = Array.from(a.state().quotaPinnedSources);
 
   /* ---- key / balance：连续三帧，busy / status 不变 ---- */
-  const h = boot({ [K_MODE]: 'pinned', [K_PIN]: '["k","b"]', [K_SEC]: 'quota' });
+  const h = boot({ ...GROUP, [K_PIN]: '["k","b"]', [K_SEC]: 'display' });
   const panel = openSettings(h);
   const list = panel.querySelector('.zu-quota-pinned-list');
   const keyEntry = k => ({ status: 'ok', label: 'Key', fetchedAt: NOW, quotaSummary: { remaining: k.remaining, used: 1, limit: 9, currency: k.currency } });
@@ -145,7 +148,7 @@ module.exports = async function r2ProbeAdapter(v) {
   const tb = boot({}, { provider: v.team.provider, sources: teamSources });
   out.team = { toolbar: { id: tb.chip().__zuQ.sourceId, personalEntryUsed: usesPersonal(tb.chip().__zuQ, teamSources) || hasSentinel(tb.chip().innerHTML), personalActionEnabled: clickAndCount(tb, tb.chip(), v.team.team), display: textOf(tb.chip().innerHTML) } };
   // group：团队＋个人并列的组面板
-  const gp = boot({ [K_MODE]: 'current-and-pinned', [K_PIN]: JSON.stringify([v.team.personal]) }, { provider: v.team.provider, sources: teamSources });
+  const gp = boot({ ...GROUP, [K_PIN]: JSON.stringify([v.team.personal]) }, { provider: v.team.provider, sources: teamSources });
   const chip = gp.chip(); chip.listeners.get('mouseenter').at(-1).call(chip);
   const group = chip.__zuQ && chip.__zuQ.group, teamRow = (group || []).find(g => g.id === v.team.team);
   /* 观察对象是团队那一行：混合组里个人来源是用户固定的一行，合法并列——「是否带入团队」只看团队行自己的视图、↻ 与文案 */
@@ -155,7 +158,7 @@ module.exports = async function r2ProbeAdapter(v) {
   out.team.group = { id: teamRow ? teamRow.id : null, personalEntryUsed: usesPersonal(teamRow && teamRow.view, teamSources) || hasSentinel((teamRow && teamRow.name) + ' ' + (teamRow && teamRow.summary)),
     personalActionEnabled: teamRow ? tipClick(v.team.team) : false, display: teamRow ? textOf(teamRow.name + ' ' + teamRow.summary) : '' };
   // bar：跟随当前的单项快速路径；格节点由夹具提供，quotaBarSync 绑定后与真机同一套事件委托
-  const sb = boot({ 'zusage3.quotaDisplay': 'statusbar' }, { provider: v.team.provider, sources: teamSources });
+  const sb = boot({ 'zusage3.quotaBarOn': '1' }, { provider: v.team.provider, sources: teamSources });
   const cell = new Element('div'); cell.setAttribute('data-zu-key', 'quota');
   cell.getBoundingClientRect = () => ({ width: 100, height: 20, left: 0, right: 100, top: 0, bottom: 20 });
   const main = sb.main(); const origAll = main.querySelectorAll.bind(main);

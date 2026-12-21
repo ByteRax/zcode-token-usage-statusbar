@@ -270,9 +270,7 @@ var ZU_ICONS = {
   /* v779（issue 903）：胶囊分界——剪刀 / 系统胶囊对 / 弱分界线（排序卡伪行用，path 数据不占分片 svg 棘轮） */
   scissors: '<circle cx="6" cy="6" r="2.6"/><circle cx="6" cy="18" r="2.6"/><path d="M20 4 8.2 15.8M14.7 14.7 20 20M8.2 8.2 12 12"/>',
   capsules: '<rect x="3" y="7" width="7.5" height="10" rx="3.75"/><rect x="13.5" y="7" width="7.5" height="10" rx="3.75"/>',
-  dividerLine: '<path d="M5 12h14"/>',
-  /* v818（issue 982）：套餐额度——堆叠层，与额度 chip 的 zu-qico 同 path；排序卡「随位置」徽标用（path 数据不占分片 svg 棘轮） */
-  quota: '<path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 13 9 5 9-5"/><path d="m3 17 9 5 9-5"/>'
+  dividerLine: '<path d="M5 12h14"/>'
 };
 function zuIconBody(name) {
   return ZU_ICONS[name] || ZU_ICONS.dot;
