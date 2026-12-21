@@ -277,7 +277,7 @@
         csLiftAt = nowT;
         var stg = null, all = document.querySelectorAll(".zu-mascot-stage");
         for (var si = 0; si < all.length; si++) {
-          if (getComputedStyle(all[si]).position !== "fixed") { stg = all[si]; break; }   // 跳过自由停放浮窗舞台
+          if (all[si].getAttribute("data-zusage-free") !== "1") { stg = all[si]; break; }   // 跳过自由停放浮窗舞台（按属性认——停靠舞台 v850 升层后同样是 position:fixed，不能再用计算样式区分）
         }
         if (!stg) return;
         var actor = stg.querySelector(".zu-mascot-actor");
@@ -681,7 +681,7 @@
       try {   // v784：还原与 csMascotLift 同款选取（跳过自由停放 fixed 舞台），防锚定舞台抬升残留
         var stgAll = document.querySelectorAll(".zu-mascot-stage");
         for (var si2 = 0; si2 < stgAll.length; si2++) {
-          if (getComputedStyle(stgAll[si2]).position !== "fixed") { if (stgAll[si2].style.marginBottom) stgAll[si2].style.marginBottom = ""; break; }
+          if (stgAll[si2].getAttribute("data-zusage-free") !== "1") { if (stgAll[si2].style.marginBottom) stgAll[si2].style.marginBottom = ""; break; }   // 同 csMascotLift 的选取
         }
       } catch (eStg) { }
       if (csBox) { try { csBox.remove(); } catch (e) { } }

@@ -2,7 +2,10 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v849";   // v848 old → v849 new（主题包版本再顺延：frostrink.schema 的字节与线上 503/504 已接受的 1.0.1 不同却同号，清单 505 因此被客户端整份判 version_conflict、雪景升不上去，schema 顺延到 1.0.2；frostrink 因入口写死 schema 版本随之升到 1.1.1；静态目录与契约随之更新，常驻体积不变）
+    var VERSION = "v850";   // v849 old → v850 new（像素伙伴画到雪景前面：停靠态舞台原是 composer 输入面的子节点，困在外壳 z-10/z-20 的层叠上下文里，
+    //   永远低于主题图层 .zu-theme-layer（z-index:30），状态行上沿的雪檐盖住伙伴下半截；现在舞台挂到 body、固定定位、z-index 31，每拍按宿主客户矩形镜像几何，
+    //   宿主断连/inert/零矩形/礼貌隐藏即整台隐藏；通知链的重建判据不再看父节点）
+    // 上一版（主线）：v848 old → v849 new（主题包版本再顺延：frostrink.schema 的字节与线上 503/504 已接受的 1.0.1 不同却同号，清单 505 因此被客户端整份判 version_conflict、雪景升不上去，schema 顺延到 1.0.2；frostrink 因入口写死 schema 版本随之升到 1.1.1；静态目录与契约随之更新，常驻体积不变）
     // 上一版（主线）：v847 old → v848 new（撞号顺延：本线原号 v846 已被在途 1018 号 PR 主题包续批认领、v847 已被 1019 号宠物单层地面占用；Issue 1009：速度格悬浮弹窗子代理明细不再锁工具态，主会话生成/思考期有新鲜槽位同样列各子代理速度与合计行）
     // 上一版（主线）：v845 old → v847 new（撞号顺延：v846 已被在途 1018 号 PR 主题包续批认领防撞；宠物单层地面：状态行在时宠物全程贴状态行上沿，走出胶囊区间不再降到输入卡顶——空闲态药丸行常只剩一颗窄胶囊，宠物大半时间站在药丸行下面（用户实报「宠物掉到状态栏药丸下面」）；排队高盒阶段 lift−queueLift 侧地面算成负值、把宠物悬到药丸上方的问题一并消灭；AdjustStage 对账拍补站立宠物落位吸附）
     // 上一版（主线）：v844 old → v845 new（主题包版本顺延：snowtale 从 1.3.0 升到 1.3.1（线上 1.3.0 是不含用户雪人修复的那份字节，同号不能两种内容）、frostrink 从 1.0.1 升到 1.1.0（完整复刻后体积从 6 万涨到 29 万字节，同样与线上同号不同内容）；静态目录与契约随之更新，常驻体积不变）

@@ -13,6 +13,8 @@
    * 顶层零副作用：只声明变量与函数，由 12 分片 spawnInstance 末尾幂等调用 zuMascotBoot() 启动。 */
   var ZU_MASCOT_STYLE_CLS = "zu-mascot-style";
   var ZU_MASCOT_STAGE_CLS = "zu-mascot-stage";
+  var ZU_MASCOT_STAGE_INSET = 14, ZU_MASCOT_STAGE_H = 56;   // 停靠态舞台相对宿主（输入面）的内缩与高度（CSS 同源常量；必须先于 ZU_MASCOT_STYLE 赋值——样式串在模块顶层即拼装，var 提升不提升值）
+  var ZU_MASCOT_STAGE_LIFT_Z = 31;                          // 高于主题图层 .zu-theme-layer（z-index:30），远低于弹层/提示（2147483000+）；停靠态升层舞台与自由停放舞台共用
   var ZU_MASCOT_PX = 3;
   var ZU_MASCOT_MINI_PX = 2;
   var ZU_MASCOT_MAX_TOWER = 100;
@@ -52,7 +54,7 @@
   };
 
   var ZU_MASCOT_STYLE =
-    "." + ZU_MASCOT_STAGE_CLS + "{position:absolute;left:14px;right:14px;bottom:100%;height:56px;" +
+    "." + ZU_MASCOT_STAGE_CLS + "{position:absolute;left:" + ZU_MASCOT_STAGE_INSET + "px;right:" + ZU_MASCOT_STAGE_INSET + "px;bottom:100%;height:" + ZU_MASCOT_STAGE_H + "px;" +
     "pointer-events:none;overflow:visible;z-index:25;transform:translateZ(0);will-change:transform;-webkit-app-region:no-drag;user-select:none;transition:opacity 120ms ease}" +
     "." + ZU_MASCOT_STAGE_CLS + "[data-polite=\"hide\"]{opacity:0;pointer-events:none}" +
     "." + ZU_MASCOT_STAGE_CLS + "[data-polite=\"hide\"] .zu-mascot-actor,." + ZU_MASCOT_STAGE_CLS + "[data-polite=\"hide\"] .zu-mascot-hab-wrap{pointer-events:none}" +
@@ -73,7 +75,10 @@
     // v779：z 25——高于 composer 区层链（chat-composer-region z-20/10，状态胶囊行所在层），宠物跳到
     // 胶囊行上不再被盖；仍低于 dropdown/modal（30+），菜单/问答卡避让沿用 data-polite 机制（非 z 序）。
     // 不用 --zu-ui-z-sticky 令牌：注册值 20 与 composer 区同层平级，DOM 序定胜负不可靠（活体实证）
-    ".zu-mascot-free{position:fixed;left:0;top:0;right:0;bottom:auto;width:auto;height:auto;overflow:visible;z-index:25}";
+    ".zu-mascot-free{position:fixed;left:0;top:0;right:0;bottom:auto;width:auto;height:auto;overflow:visible;z-index:" + ZU_MASCOT_STAGE_LIFT_Z + "}" +   /* 自由停放同在雪景前面（v850）；规则之间不能多留分号——下一条规则的选择子会被并进去、整条被丢弃 */
+    /* 升层（v850）：停靠态舞台挂到 body、按宿主矩形镜像几何，层级高于主题图层（30）——否则舞台困在 composer 外壳的
+     * z-10/z-20 层叠上下文里，自己的 z-index 调多高都在雪景之下，雪檐会盖住站在状态行上沿的伙伴下半截。 */
+    "." + ZU_MASCOT_STAGE_CLS + ".zu-mascot-lift{position:fixed;left:0;top:0;right:auto;bottom:auto;width:0;height:" + ZU_MASCOT_STAGE_H + "px;z-index:" + ZU_MASCOT_STAGE_LIFT_Z + "}";
 
   function zuMascotRgb(r, g, b, a) {
     return a === undefined ? "rgb" + "(" + r + "," + g + "," + b + ")" : "rgba" + "(" + r + "," + g + "," + b + "," + a + ")";
@@ -1203,8 +1208,9 @@
     var liftPrev = rec.lift || 0;
     var liftChanged = rec.lift !== lift;
     if (liftChanged) {
-      rec.stage.style.bottom = lift ? "calc(100% + " + lift + "px)" : "";
+      if (!rec.isLifted) rec.stage.style.bottom = lift ? "calc(100% + " + lift + "px)" : "";   // 升层舞台的位置由 zuMascotSyncLift 按 rec.lift 摆，内联 bottom 对它无意义
       rec.lift = lift;
+      if (rec.isLifted) zuMascotSyncLift(rec);   // 让位变化即时生效（下面 g.sr 的缓存原点修正假设舞台已位移）
       /* F06：上面 g.sr 读到的是 lift 修改前的舞台矩形——舞台随 lift 上移 delta，缓存原点
        * 同帧修正（不等 1s 兜底/RO），下一拍统一场景投影用的就是已完成的真实位置。 */
       try {
@@ -2570,7 +2576,7 @@
         var w = (r && r.width) || 28, h = (r && r.height) || 28;
         var cr = null, irTop = null;
         try {
-          var host = stage.parentElement || stage;
+          var host = zuMascotStageHost(stage);
           cr = host && host.getBoundingClientRect ? host.getBoundingClientRect() : null;
           var inputEl = null, hop = host;
           while (hop && hop !== document.body && !inputEl) {
@@ -2661,7 +2667,7 @@
     var habGeom = { dirty: true, hostRect: null, inputTop: null, vpW: 0, vpH: 0, bounds: { ok: false } };
     var habGeomRefresh = function () {
       try {
-        var host = stage.parentElement || stage;
+        var host = zuMascotStageHost(stage);
         var cr = host && host.getBoundingClientRect ? host.getBoundingClientRect() : null;
         var inputEl = null, hop = host;
         while (hop && hop !== document.body && !inputEl) {
@@ -2993,15 +2999,84 @@
     stage.setAttribute("aria-hidden", "true");
     var rec = {
       host: hostEl, stage: stage, actors: [], cv: null, modeKey: "", stageKey: "",
-      taskPose: "", taskPoseSince: 0, sentTurnKey: null, sentSpritePhase: null, isFree: false, liftHidden: false
+      taskPose: "", taskPoseSince: 0, sentTurnKey: null, sentSpritePhase: null, isFree: false, liftHidden: false, isLifted: true
     };
-    try {
-      var cs = typeof getComputedStyle === "function" ? getComputedStyle(hostEl) : null;
-      if (cs && cs.position === "static") hostEl.style.position = "relative";
-    } catch (e) { }
-    hostEl.appendChild(stage);
+    var liftRoot = document.body || document.documentElement;
+    if (liftRoot) {
+      stage.className += " zu-mascot-lift";
+      stage.setAttribute("data-zusage-mascot-lift", "1");   // 测试与取证按属性找升层舞台（夹具选择器只认 tag／.class／[attr]）
+      liftRoot.appendChild(stage);   // 升层：见 CSS 注释
+    } else {
+      rec.isLifted = false;   // 无 body 的受限文档：退回宿主内、沿用纯 CSS 布局（层级仍在雪景之下）
+      if (typeof getComputedStyle === "function") { try { var cs0 = getComputedStyle(hostEl); if (cs0 && cs0.position === "static") hostEl.style.position = "relative"; } catch (e0) { } }
+      hostEl.appendChild(stage);
+    }
+    zuMascotSyncLift(rec, true);
     zuMascotPopulateStage(rec);
     return rec;
+  }
+
+  /* 升层舞台的几何镜像：舞台本该贴在宿主（输入面）上方一条（left/right 内缩、bottom:100%、高 STAGE_H），
+   * 挂到 body 后由本函数每拍按宿主客户矩形摆位。宿主不合法（断连、被 inert 工作区覆盖、零矩形、礼貌隐藏）
+   * 时整台隐藏——原先靠「舞台是宿主后代」随宿主一起不可见，升层后必须显式收口，否则会留下幽灵伙伴。 */
+  function zuMascotSyncLift(rec, full) {
+    var stage = rec && rec.stage, host = rec && rec.host;
+    if (!stage || !host || !rec.isLifted) return;
+    if (stage.parentNode !== (document.body || document.documentElement)) return;   // 退回宿主内的受限环境：走纯 CSS 布局
+    var st = stage.style;
+    /* 抬升量＝伙伴自己的让位（rec.lift：排队盒／问询面板／状态行）＋12 号域快速让位钩子写的内联 margin-bottom
+     *（v780「宠物踩胶囊顶」，8Hz 量「脚底−行顶」）。固定定位＋显式 top 下 margin-bottom 本身不再移舞台，
+     * 这里把它折算成上移量，钩子的量法（脚底已含抬升、再加回 cur 还原未抬升脚底）照旧成立。
+     * 快路径（动画期每个物理步）：宿主矩形沿用上次对账的缓存，只在抬升量变了时重摆——物理帧零几何查询（specs/pixel-mascot.md）。 */
+    var raise = (rec.lift || 0) + (parseFloat(st.marginBottom) || 0);
+    if (!full && rec.liftHr && rec.liftRaise === raise) return;
+    if (!full && rec.liftHr) { zuMascotLiftPlace(rec, rec.liftHr, raise); return; }
+    var legal = false, hr = null;
+    try {
+      legal = zuMascotStageSceneLegal(rec);
+      if (legal && typeof host.getBoundingClientRect === "function") {
+        hr = host.getBoundingClientRect();
+        if (!hr || !(hr.width > 0 && hr.height > 0)) legal = false;   // 真实宿主隐藏（display:none／未布局）＝零客户矩形
+        else if (typeof getComputedStyle === "function") legal = zuMascotHostPainted(host);
+      }
+    } catch (e) { legal = false; }
+    if (!legal) {
+      rec.liftHr = null;
+      if (st.display !== "none") st.display = "none";   // 整台隐藏：原先靠「舞台是宿主后代」随宿主一起不可见，升层后必须显式收口
+      return;
+    }
+    if (st.display) st.display = "";
+    if (!hr) return;   // 无几何接口的受限环境（夹具）：只管显隐，不摆位
+    rec.liftHr = { left: hr.left, top: hr.top, width: hr.width };
+    zuMascotLiftPlace(rec, rec.liftHr, raise);
+  }
+
+  /* 宿主自身可见，但祖先以 visibility:hidden／opacity:0 藏起来时（转场淡出、接管动画）宿主矩形照常非零——
+   * visibility 是继承属性，查宿主即可；opacity 不继承，沿祖先链走到 body（有界 32，命中即停）。只在总拍对账里做。 */
+  function zuMascotHostPainted(host) {
+    var n = host, guard = 0;
+    while (n && guard++ < 32) {
+      var cs = getComputedStyle(n);
+      if (!cs) return true;
+      if (cs.visibility === "hidden" || cs.opacity === "0") return false;
+      if (n === document.body) break;
+      n = n.parentElement || n.parentNode || null;
+    }
+    return true;
+  }
+
+  /* 摆位（同值不重复写）：舞台本该贴在宿主（输入面）上方一条——左右内缩 INSET、底边贴宿主 padding box 顶再上移 raise、高 STAGE_H。
+   * getBoundingClientRect 是 border 盒，原 CSS 的定位基准是 padding 盒，差一个宿主边框宽（highspeed 模式有 1px 透明边框）。 */
+  function zuMascotLiftPlace(rec, hr, raise) {
+    var st = rec.stage.style, host = rec.host;
+    rec.liftRaise = raise;
+    var bl = host.clientLeft || 0, bt = host.clientTop || 0, br = host.clientRight || 0;
+    var left = (hr.left + bl + ZU_MASCOT_STAGE_INSET) + "px";
+    var top = (hr.top + bt - raise - ZU_MASCOT_STAGE_H) + "px";
+    var width = Math.max(0, hr.width - bl - br - ZU_MASCOT_STAGE_INSET * 2) + "px";
+    if (st.left !== left) st.left = left;
+    if (st.top !== top) st.top = top;
+    if (st.width !== width) st.width = width;
   }
 
   var zuMascotPhysRaf = 0;
@@ -3930,6 +4005,7 @@
     var sc = dt / 16.6, now = Date.now(), keep = false, active = 0;
     if (zuMascotStages && zuMascotIsEnabled()) {
       zuMascotStages.forEach(function (rec) {
+        zuMascotSyncLift(rec);   // 动画期逐物理步：只在抬升量变化时用缓存矩形重摆，不做几何查询
         if (rec && rec.stage && zuMascotStepPhysics(rec.actors, zuMascotStageW(rec), now, sc, rec)) keep = true;
         active += zuMascotPhysDynamicCount(rec);
       });
@@ -4295,6 +4371,12 @@
    * 连接、礼貌隐藏、工作区 interactive（作用域关系）、Pane/宿主隐藏、Composer 被接管
    * （data-polite=hide 一并覆盖）。focused≠visible：焦点从不参与本判定（非焦点合法
    * 可见 Pane 照常参与场景）。预览舞台走独立通道，永不入生产场景。 */
+  function zuMascotStageHost(stage) {
+    var found = null;
+    if (zuMascotStages) zuMascotStages.forEach(function (rec) { if (!found && rec.stage === stage) found = rec.host; });
+    return found || stage;   // 未入册（预览等）退回自身，与升层前 `stage.parentElement || stage` 同义
+  }
+
   function zuMascotStageSceneLegal(rec) {
     if (!rec || rec.isPreview || !rec.stage || rec.stage.isConnected === false) return false;
     try {
@@ -4769,6 +4851,7 @@
           zuMascotDiagActors();
           return;
         }
+        zuMascotSyncLift(rec, true);   // 升层舞台随宿主摆位／随宿主失效隐藏（总拍＝全量对账：重读宿主矩形、合法性、祖先可见性）
         // 不可见舞台不做整帧渲染（specs/pixel-mascot.md「外层节拍降频」）：可见舞台逐拍整帧不跳拍
         var politeNow = rec.stage.getAttribute && rec.stage.getAttribute("data-polite") === "hide";
         if (politeNow && rec.liftHidden) {
@@ -5091,7 +5174,8 @@
     if (host) zuMascotFreeHost = host;
     if (!host || !zuMascotStages) return;
     var rec = zuMascotStages.get(host);
-    var needsRender = !rec || !rec.stage || rec.stage.parentElement !== host;
+    // 升层舞台挂在 body（v850）：入册即有效，不再以「父节点是不是宿主」判重建——否则每次通知都拆台重建
+    var needsRender = !rec || !rec.stage || rec.stage.isConnected === false || (!rec.isLifted && rec.stage.parentElement !== host);
     if (needsRender) {
       zuMascotEnsureStyle();
       if (rec) {

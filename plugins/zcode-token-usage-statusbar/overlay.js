@@ -36062,6 +36062,8 @@ var zuPetCompanion = (function () {
 
   var ZU_MASCOT_STYLE_CLS = "zu-mascot-style";
   var ZU_MASCOT_STAGE_CLS = "zu-mascot-stage";
+  var ZU_MASCOT_STAGE_INSET = 14, ZU_MASCOT_STAGE_H = 56;   
+  var ZU_MASCOT_STAGE_LIFT_Z = 31;                          
   var ZU_MASCOT_PX = 3;
   var ZU_MASCOT_MINI_PX = 2;
   var ZU_MASCOT_MAX_TOWER = 100;
@@ -36101,7 +36103,7 @@ var zuPetCompanion = (function () {
   };
 
   var ZU_MASCOT_STYLE =
-    "." + ZU_MASCOT_STAGE_CLS + "{position:absolute;left:14px;right:14px;bottom:100%;height:56px;" +
+    "." + ZU_MASCOT_STAGE_CLS + "{position:absolute;left:" + ZU_MASCOT_STAGE_INSET + "px;right:" + ZU_MASCOT_STAGE_INSET + "px;bottom:100%;height:" + ZU_MASCOT_STAGE_H + "px;" +
     "pointer-events:none;overflow:visible;z-index:25;transform:translateZ(0);will-change:transform;-webkit-app-region:no-drag;user-select:none;transition:opacity 120ms ease}" +
     "." + ZU_MASCOT_STAGE_CLS + "[data-polite=\"hide\"]{opacity:0;pointer-events:none}" +
     "." + ZU_MASCOT_STAGE_CLS + "[data-polite=\"hide\"] .zu-mascot-actor,." + ZU_MASCOT_STAGE_CLS + "[data-polite=\"hide\"] .zu-mascot-hab-wrap{pointer-events:none}" +
@@ -36122,7 +36124,10 @@ var zuPetCompanion = (function () {
     
     
     
-    ".zu-mascot-free{position:fixed;left:0;top:0;right:0;bottom:auto;width:auto;height:auto;overflow:visible;z-index:25}";
+    ".zu-mascot-free{position:fixed;left:0;top:0;right:0;bottom:auto;width:auto;height:auto;overflow:visible;z-index:" + ZU_MASCOT_STAGE_LIFT_Z + "}" +    
+    
+
+    "." + ZU_MASCOT_STAGE_CLS + ".zu-mascot-lift{position:fixed;left:0;top:0;right:auto;bottom:auto;width:0;height:" + ZU_MASCOT_STAGE_H + "px;z-index:" + ZU_MASCOT_STAGE_LIFT_Z + "}";
 
   function zuMascotRgb(r, g, b, a) {
     return a === undefined ? "rgb" + "(" + r + "," + g + "," + b + ")" : "rgba" + "(" + r + "," + g + "," + b + "," + a + ")";
@@ -37252,8 +37257,9 @@ var zuPetCompanion = (function () {
     var liftPrev = rec.lift || 0;
     var liftChanged = rec.lift !== lift;
     if (liftChanged) {
-      rec.stage.style.bottom = lift ? "calc(100% + " + lift + "px)" : "";
+      if (!rec.isLifted) rec.stage.style.bottom = lift ? "calc(100% + " + lift + "px)" : "";   
       rec.lift = lift;
+      if (rec.isLifted) zuMascotSyncLift(rec);   
       
 
       try {
@@ -38619,7 +38625,7 @@ var zuPetCompanion = (function () {
         var w = (r && r.width) || 28, h = (r && r.height) || 28;
         var cr = null, irTop = null;
         try {
-          var host = stage.parentElement || stage;
+          var host = zuMascotStageHost(stage);
           cr = host && host.getBoundingClientRect ? host.getBoundingClientRect() : null;
           var inputEl = null, hop = host;
           while (hop && hop !== document.body && !inputEl) {
@@ -38710,7 +38716,7 @@ var zuPetCompanion = (function () {
     var habGeom = { dirty: true, hostRect: null, inputTop: null, vpW: 0, vpH: 0, bounds: { ok: false } };
     var habGeomRefresh = function () {
       try {
-        var host = stage.parentElement || stage;
+        var host = zuMascotStageHost(stage);
         var cr = host && host.getBoundingClientRect ? host.getBoundingClientRect() : null;
         var inputEl = null, hop = host;
         while (hop && hop !== document.body && !inputEl) {
@@ -39042,15 +39048,84 @@ var zuPetCompanion = (function () {
     stage.setAttribute("aria-hidden", "true");
     var rec = {
       host: hostEl, stage: stage, actors: [], cv: null, modeKey: "", stageKey: "",
-      taskPose: "", taskPoseSince: 0, sentTurnKey: null, sentSpritePhase: null, isFree: false, liftHidden: false
+      taskPose: "", taskPoseSince: 0, sentTurnKey: null, sentSpritePhase: null, isFree: false, liftHidden: false, isLifted: true
     };
-    try {
-      var cs = typeof getComputedStyle === "function" ? getComputedStyle(hostEl) : null;
-      if (cs && cs.position === "static") hostEl.style.position = "relative";
-    } catch (e) { }
-    hostEl.appendChild(stage);
+    var liftRoot = document.body || document.documentElement;
+    if (liftRoot) {
+      stage.className += " zu-mascot-lift";
+      stage.setAttribute("data-zusage-mascot-lift", "1");   
+      liftRoot.appendChild(stage);   
+    } else {
+      rec.isLifted = false;   
+      if (typeof getComputedStyle === "function") { try { var cs0 = getComputedStyle(hostEl); if (cs0 && cs0.position === "static") hostEl.style.position = "relative"; } catch (e0) { } }
+      hostEl.appendChild(stage);
+    }
+    zuMascotSyncLift(rec, true);
     zuMascotPopulateStage(rec);
     return rec;
+  }
+
+  
+
+
+  function zuMascotSyncLift(rec, full) {
+    var stage = rec && rec.stage, host = rec && rec.host;
+    if (!stage || !host || !rec.isLifted) return;
+    if (stage.parentNode !== (document.body || document.documentElement)) return;   
+    var st = stage.style;
+    
+
+
+
+    var raise = (rec.lift || 0) + (parseFloat(st.marginBottom) || 0);
+    if (!full && rec.liftHr && rec.liftRaise === raise) return;
+    if (!full && rec.liftHr) { zuMascotLiftPlace(rec, rec.liftHr, raise); return; }
+    var legal = false, hr = null;
+    try {
+      legal = zuMascotStageSceneLegal(rec);
+      if (legal && typeof host.getBoundingClientRect === "function") {
+        hr = host.getBoundingClientRect();
+        if (!hr || !(hr.width > 0 && hr.height > 0)) legal = false;   
+        else if (typeof getComputedStyle === "function") legal = zuMascotHostPainted(host);
+      }
+    } catch (e) { legal = false; }
+    if (!legal) {
+      rec.liftHr = null;
+      if (st.display !== "none") st.display = "none";   
+      return;
+    }
+    if (st.display) st.display = "";
+    if (!hr) return;   
+    rec.liftHr = { left: hr.left, top: hr.top, width: hr.width };
+    zuMascotLiftPlace(rec, rec.liftHr, raise);
+  }
+
+  
+
+  function zuMascotHostPainted(host) {
+    var n = host, guard = 0;
+    while (n && guard++ < 32) {
+      var cs = getComputedStyle(n);
+      if (!cs) return true;
+      if (cs.visibility === "hidden" || cs.opacity === "0") return false;
+      if (n === document.body) break;
+      n = n.parentElement || n.parentNode || null;
+    }
+    return true;
+  }
+
+  
+
+  function zuMascotLiftPlace(rec, hr, raise) {
+    var st = rec.stage.style, host = rec.host;
+    rec.liftRaise = raise;
+    var bl = host.clientLeft || 0, bt = host.clientTop || 0, br = host.clientRight || 0;
+    var left = (hr.left + bl + ZU_MASCOT_STAGE_INSET) + "px";
+    var top = (hr.top + bt - raise - ZU_MASCOT_STAGE_H) + "px";
+    var width = Math.max(0, hr.width - bl - br - ZU_MASCOT_STAGE_INSET * 2) + "px";
+    if (st.left !== left) st.left = left;
+    if (st.top !== top) st.top = top;
+    if (st.width !== width) st.width = width;
   }
 
   var zuMascotPhysRaf = 0;
@@ -39979,6 +40054,7 @@ var zuPetCompanion = (function () {
     var sc = dt / 16.6, now = Date.now(), keep = false, active = 0;
     if (zuMascotStages && zuMascotIsEnabled()) {
       zuMascotStages.forEach(function (rec) {
+        zuMascotSyncLift(rec);   
         if (rec && rec.stage && zuMascotStepPhysics(rec.actors, zuMascotStageW(rec), now, sc, rec)) keep = true;
         active += zuMascotPhysDynamicCount(rec);
       });
@@ -40343,6 +40419,12 @@ var zuPetCompanion = (function () {
   
 
 
+
+  function zuMascotStageHost(stage) {
+    var found = null;
+    if (zuMascotStages) zuMascotStages.forEach(function (rec) { if (!found && rec.stage === stage) found = rec.host; });
+    return found || stage;   
+  }
 
   function zuMascotStageSceneLegal(rec) {
     if (!rec || rec.isPreview || !rec.stage || rec.stage.isConnected === false) return false;
@@ -40818,6 +40900,7 @@ var zuPetCompanion = (function () {
           zuMascotDiagActors();
           return;
         }
+        zuMascotSyncLift(rec, true);   
         
         var politeNow = rec.stage.getAttribute && rec.stage.getAttribute("data-polite") === "hide";
         if (politeNow && rec.liftHidden) {
@@ -41140,7 +41223,8 @@ var zuPetCompanion = (function () {
     if (host) zuMascotFreeHost = host;
     if (!host || !zuMascotStages) return;
     var rec = zuMascotStages.get(host);
-    var needsRender = !rec || !rec.stage || rec.stage.parentElement !== host;
+    
+    var needsRender = !rec || !rec.stage || rec.stage.isConnected === false || (!rec.isLifted && rec.stage.parentElement !== host);
     if (needsRender) {
       zuMascotEnsureStyle();
       if (rec) {
@@ -66306,7 +66390,10 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v849";   // v848 old → v849 new（主题包版本再顺延：frostrink.schema 的字节与线上 503/504 已接受的 1.0.1 不同却同号，清单 505 因此被客户端整份判 version_conflict、雪景升不上去，schema 顺延到 1.0.2；frostrink 因入口写死 schema 版本随之升到 1.1.1；静态目录与契约随之更新，常驻体积不变）
+    var VERSION = "v850";   // v849 old → v850 new（像素伙伴画到雪景前面：停靠态舞台原是 composer 输入面的子节点，困在外壳 z-10/z-20 的层叠上下文里，
+    
+    
+    
     
     
     
@@ -90300,7 +90387,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         csLiftAt = nowT;
         var stg = null, all = document.querySelectorAll(".zu-mascot-stage");
         for (var si = 0; si < all.length; si++) {
-          if (getComputedStyle(all[si]).position !== "fixed") { stg = all[si]; break; }   
+          if (all[si].getAttribute("data-zusage-free") !== "1") { stg = all[si]; break; }   
         }
         if (!stg) return;
         var actor = stg.querySelector(".zu-mascot-actor");
@@ -90704,7 +90791,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       try {   
         var stgAll = document.querySelectorAll(".zu-mascot-stage");
         for (var si2 = 0; si2 < stgAll.length; si2++) {
-          if (getComputedStyle(stgAll[si2]).position !== "fixed") { if (stgAll[si2].style.marginBottom) stgAll[si2].style.marginBottom = ""; break; }
+          if (stgAll[si2].getAttribute("data-zusage-free") !== "1") { if (stgAll[si2].style.marginBottom) stgAll[si2].style.marginBottom = ""; break; }   
         }
       } catch (eStg) { }
       if (csBox) { try { csBox.remove(); } catch (e) { } }
