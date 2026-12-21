@@ -261,6 +261,14 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
   function edgeBank(side, peak, span) {
     if (role !== "ground" || !(peak > 0) || !(span > 0)) return false;
     if (!bankFill) { bankFill = new Float64Array(count); }
+    if (!bankLift) { bankLift = new Float64Array(count); bankLiftMax = new Float64Array(count); }
+    /* 内侧收口（1.3.2 后段，用户：两侧雪堆和输入框的雪堆衔接不连贯）：找到这一侧第一个被控件压住的列，
+     * 堤高在贴近它之前按 0.9×峰宽的顺坡收到 0——堤以坡面汇入输入框下沿的薄雪线，不再一个方角抵着卡片圆角。
+     * 没有贴面控件（空地开阔）时不收口，靠窗缘的自然 smoothstep 照旧。 */
+    var xInner = -1, bi;
+    if (side === "left") { for (bi = 0; bi < count; bi++) if (gapCapped[bi]) { xInner = (bins[bi].left + bins[bi].right) * 0.5; break; } }
+    else { for (bi = count - 1; bi >= 0; bi--) if (gapCapped[bi]) { xInner = (bins[bi].left + bins[bi].right) * 0.5; break; } }
+    var blendW = peak * 0.9;
     for (var ei = 0; ei < count; ei++) {
       var ecx = (bins[ei].left + bins[ei].right) * 0.5, dist = side === "left" ? ecx - x0 : x1 - ecx;
       var t = Math.max(0, Math.min(1, 1 - dist / span)), s = t * t * (3 - 2 * t);
@@ -270,8 +278,13 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
        * 窗口缩小后两侧积雪遮盖输入框）。堤只留在卡片两侧的真实空地，跨度不回缩——空地上的坡形照旧。 */
       if (gapCapped[ei]) { if (bankFill[ei] === 0) bankFill[ei] = baseProfile[ei]; continue; }
       if (!bankFill[ei]) bankFill[ei] = baseProfile[ei];   /* 首次触及：捕获未抬升的原线 */
-      if (!bankLift) { bankLift = new Float64Array(count); bankLiftMax = new Float64Array(count); }
-      if (peak * s > bankLiftMax[ei]) bankLiftMax[ei] = peak * s;
+      var taper = 1;
+      if (xInner >= 0) {
+        var dInner = side === "left" ? xInner - ecx : ecx - xInner;
+        if (dInner < blendW) { var t2 = Math.max(0, dInner / blendW); taper = t2 * t2 * (3 - 2 * t2); }
+      }
+      var lift = peak * s * taper;
+      if (lift > bankLiftMax[ei]) bankLiftMax[ei] = lift;
       bankLift[ei] = bankLiftMax[ei];
       baseProfile[ei] = Math.min(baseProfile[ei], baseY - bankLift[ei]);
       bankFill[ei] = baseY;                                /* 该列的雪体要填到平地面 */

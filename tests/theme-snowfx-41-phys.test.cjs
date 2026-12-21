@@ -400,6 +400,15 @@ test("靠墙雪堤避开被控件压住的列：窄窗地面横贯全窗、输�
   assert.ok(underCard > 100 && freeStrip > 40, "夹具分栏成立：卡下列 " + underCard + "、空地列 " + freeStrip);
   assert.ok(Math.abs(400 - prof[0] - 2.4 * 44) < 0.6, "左空地外缘仍到堤峰：" + (400 - prof[0]).toFixed(1));
   assert.ok(Math.abs(400 - prof[edges.length - 1] - 2.4 * 44) < 0.6, "右空地外缘仍到堤峰：" + (400 - prof[edges.length - 1]).toFixed(1));
+  /* 内侧收口（衔接连贯）：最后 10px 贴卡列堤高收到 ≈3px 以下（不再方角抵圆角），中段仍有 ≥30px 的堤隆起。 */
+  let innerLift = 0, midLift = 0;
+  for (let i = 0; i < edges.length; i++) {
+    const c = centerOf(i), lift = 400 - prof[i];
+    if (c >= 110 && c < 120) innerLift = Math.max(innerLift, lift);
+    if (c >= 20 && c < 100) midLift = Math.max(midLift, lift);
+  }
+  assert.ok(innerLift < 3, "贴卡空地列收口到 ≈0：" + innerLift.toFixed(2));
+  assert.ok(midLift > 30, "空地中段仍有堤隆起：" + midLift.toFixed(1));
   /* 轮廓：全零高度（卡下容量为 0）时，分段只落在两侧空地，绝不画到卡片下方。 */
   const mk = { x0: pile.x0, x1: pile.x1, baseY: 400, raised: null, role: "ground", maxDepth: 44,
     binEdges: pile.binEdges, baseProfile: pile.baseProfile, bankFill: pile.bankFill, heights: new Float64Array(edges.length) };
