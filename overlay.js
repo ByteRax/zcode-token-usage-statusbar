@@ -36101,7 +36101,7 @@ var zuPetCompanion = (function () {
   };
 
   var ZU_MASCOT_STYLE =
-    "." + ZU_MASCOT_STAGE_CLS + "{position:absolute;left:14px;right:14px;bottom:100%;height:56px;" +
+    "." + ZU_MASCOT_STAGE_CLS + "{position:absolute;left:" + ZU_MASCOT_STAGE_INSET + "px;right:" + ZU_MASCOT_STAGE_INSET + "px;bottom:100%;height:" + ZU_MASCOT_STAGE_H + "px;" +
     "pointer-events:none;overflow:visible;z-index:25;transform:translateZ(0);will-change:transform;-webkit-app-region:no-drag;user-select:none;transition:opacity 120ms ease}" +
     "." + ZU_MASCOT_STAGE_CLS + "[data-polite=\"hide\"]{opacity:0;pointer-events:none}" +
     "." + ZU_MASCOT_STAGE_CLS + "[data-polite=\"hide\"] .zu-mascot-actor,." + ZU_MASCOT_STAGE_CLS + "[data-polite=\"hide\"] .zu-mascot-hab-wrap{pointer-events:none}" +
@@ -36122,7 +36122,10 @@ var zuPetCompanion = (function () {
     
     
     
-    ".zu-mascot-free{position:fixed;left:0;top:0;right:0;bottom:auto;width:auto;height:auto;overflow:visible;z-index:25}";
+    ".zu-mascot-free{position:fixed;left:0;top:0;right:0;bottom:auto;width:auto;height:auto;overflow:visible;z-index:" + ZU_MASCOT_STAGE_LIFT_Z + "};" +    
+    
+
+    "." + ZU_MASCOT_STAGE_CLS + ".zu-mascot-lift{position:fixed;left:0;top:0;right:auto;bottom:auto;width:0;height:" + ZU_MASCOT_STAGE_H + "px;z-index:" + ZU_MASCOT_STAGE_LIFT_Z + "}";
 
   function zuMascotRgb(r, g, b, a) {
     return a === undefined ? "rgb" + "(" + r + "," + g + "," + b + ")" : "rgba" + "(" + r + "," + g + "," + b + "," + a + ")";
@@ -36637,6 +36640,8 @@ var zuPetCompanion = (function () {
   var zuMascotPetUiListeners = [];
   var zuMascotTurnKeys = [];           
   var zuMascotTurnSeen = { };
+  var ZU_MASCOT_STAGE_INSET = 14, ZU_MASCOT_STAGE_H = 56;   
+  var ZU_MASCOT_STAGE_LIFT_Z = 31;                          
   var ZU_MASCOT_FREE_SID_MAX = 32;     
   var zuMascotFreeRec = null;          
   var zuMascotFreeHost = null;         
@@ -38619,7 +38624,7 @@ var zuPetCompanion = (function () {
         var w = (r && r.width) || 28, h = (r && r.height) || 28;
         var cr = null, irTop = null;
         try {
-          var host = stage.parentElement || stage;
+          var host = zuMascotStageHost(stage);
           cr = host && host.getBoundingClientRect ? host.getBoundingClientRect() : null;
           var inputEl = null, hop = host;
           while (hop && hop !== document.body && !inputEl) {
@@ -38710,7 +38715,7 @@ var zuPetCompanion = (function () {
     var habGeom = { dirty: true, hostRect: null, inputTop: null, vpW: 0, vpH: 0, bounds: { ok: false } };
     var habGeomRefresh = function () {
       try {
-        var host = stage.parentElement || stage;
+        var host = zuMascotStageHost(stage);
         var cr = host && host.getBoundingClientRect ? host.getBoundingClientRect() : null;
         var inputEl = null, hop = host;
         while (hop && hop !== document.body && !inputEl) {
@@ -39042,15 +39047,38 @@ var zuPetCompanion = (function () {
     stage.setAttribute("aria-hidden", "true");
     var rec = {
       host: hostEl, stage: stage, actors: [], cv: null, modeKey: "", stageKey: "",
-      taskPose: "", taskPoseSince: 0, sentTurnKey: null, sentSpritePhase: null, isFree: false, liftHidden: false
+      taskPose: "", taskPoseSince: 0, sentTurnKey: null, sentSpritePhase: null, isFree: false, liftHidden: false, isLifted: true
     };
-    try {
-      var cs = typeof getComputedStyle === "function" ? getComputedStyle(hostEl) : null;
-      if (cs && cs.position === "static") hostEl.style.position = "relative";
-    } catch (e) { }
-    hostEl.appendChild(stage);
+    stage.className += " zu-mascot-lift";
+    stage.setAttribute("data-zusage-mascot-lift", "1");   
+    ((document.body || document.documentElement) || hostEl).appendChild(stage);   
+    zuMascotSyncLift(rec);
     zuMascotPopulateStage(rec);
     return rec;
+  }
+
+  
+
+
+  function zuMascotSyncLift(rec) {
+    var stage = rec && rec.stage, host = rec && rec.host;
+    if (!stage || !host || !rec.isLifted) return;
+    if (stage.parentNode !== (document.body || document.documentElement)) return;   
+    var legal = false, hr = null;
+    try {
+      legal = zuMascotStageSceneLegal(rec);
+      if (legal && typeof host.getBoundingClientRect === "function") {
+        hr = host.getBoundingClientRect();
+        if (!hr || !(hr.width > 0 && hr.height > 0)) legal = false;   
+      }
+    } catch (e) { legal = false; }
+    if (!legal) { if (stage.style.display !== "none") stage.style.display = "none"; return; }
+    if (stage.style.display) stage.style.display = "";
+    if (!hr) return;   
+    var st = stage.style;
+    st.left = (hr.left + ZU_MASCOT_STAGE_INSET) + "px";
+    st.top = (hr.top - ZU_MASCOT_STAGE_H) + "px";
+    st.width = Math.max(0, hr.width - ZU_MASCOT_STAGE_INSET * 2) + "px";
   }
 
   var zuMascotPhysRaf = 0;
@@ -39979,6 +40007,7 @@ var zuPetCompanion = (function () {
     var sc = dt / 16.6, now = Date.now(), keep = false, active = 0;
     if (zuMascotStages && zuMascotIsEnabled()) {
       zuMascotStages.forEach(function (rec) {
+        zuMascotSyncLift(rec);   
         if (rec && rec.stage && zuMascotStepPhysics(rec.actors, zuMascotStageW(rec), now, sc, rec)) keep = true;
         active += zuMascotPhysDynamicCount(rec);
       });
@@ -40343,6 +40372,12 @@ var zuPetCompanion = (function () {
   
 
 
+
+  function zuMascotStageHost(stage) {
+    var found = null;
+    if (zuMascotStages) zuMascotStages.forEach(function (rec) { if (!found && rec.stage === stage) found = rec.host; });
+    return found || stage;   
+  }
 
   function zuMascotStageSceneLegal(rec) {
     if (!rec || rec.isPreview || !rec.stage || rec.stage.isConnected === false) return false;
@@ -40818,6 +40853,7 @@ var zuPetCompanion = (function () {
           zuMascotDiagActors();
           return;
         }
+        zuMascotSyncLift(rec);   
         
         var politeNow = rec.stage.getAttribute && rec.stage.getAttribute("data-polite") === "hide";
         if (politeNow && rec.liftHidden) {
@@ -41140,7 +41176,8 @@ var zuPetCompanion = (function () {
     if (host) zuMascotFreeHost = host;
     if (!host || !zuMascotStages) return;
     var rec = zuMascotStages.get(host);
-    var needsRender = !rec || !rec.stage || rec.stage.parentElement !== host;
+    
+    var needsRender = !rec || !rec.stage || rec.stage.isConnected === false || (!rec.isLifted && rec.stage.parentElement !== host);
     if (needsRender) {
       zuMascotEnsureStyle();
       if (rec) {
@@ -66306,7 +66343,10 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v849";   // v848 old → v849 new（主题包版本再顺延：frostrink.schema 的字节与线上 503/504 已接受的 1.0.1 不同却同号，清单 505 因此被客户端整份判 version_conflict、雪景升不上去，schema 顺延到 1.0.2；frostrink 因入口写死 schema 版本随之升到 1.1.1；静态目录与契约随之更新，常驻体积不变）
+    var VERSION = "v850";   // v849 old → v850 new（像素伙伴画到雪景前面：停靠态舞台原是 composer 输入面的子节点，困在外壳 z-10/z-20 的层叠上下文里，
+    
+    
+    
     
     
     

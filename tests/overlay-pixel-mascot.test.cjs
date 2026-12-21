@@ -91,6 +91,7 @@ function matches(el, sel) {
   const parts = String(sel).split(',').map((s) => s.trim()).filter(Boolean);
   for (const p of parts) {
     if (p === '.zu-mascot-stage' && el.className.split(/\s+/).includes('zu-mascot-stage')) return true;
+    if (p === '[data-zusage-mascot-lift]' && el.getAttribute('data-zusage-mascot-lift') !== null) return true;   // 升层舞台（挂 body）按属性找
     if (p === '.zu-mascot-actor' && el.className.split(/\s+/).includes('zu-mascot-actor')) return true;
     if (p === '.zu-mascot-crab' && el.className.split(/\s+/).includes('zu-mascot-crab')) return true;
     if (p === '.zu-mascot-canvas' && el.className.split(/\s+/).includes('zu-mascot-canvas')) return true;
@@ -161,7 +162,7 @@ function createHarness(opts = {}) {
   vm.createContext(ctx);
   vm.runInContext(PHYS, ctx);
   vm.runInContext(SRC, ctx);
-  return { ctx, head, surface, composer, listeners, winListeners };
+  return { ctx, head, surface, composer, listeners, winListeners, document: doc };
 }
 
 test('top-level evaluation has zero side effects', () => {
@@ -198,7 +199,7 @@ test('mounts stage on composer surface with quad_crabs (7 actors) and switches m
   h.ctx.zuMascotBoot();
   h.ctx.zuMascotNotify(h.composer);
 
-  const stage = h.surface.querySelector('.zu-mascot-stage');
+  const stage = h.document.body.querySelector('[data-zusage-mascot-lift]');
   assert.ok(stage, 'mascot stage should mount on composer surface');
   assert.equal(stage.querySelectorAll('.zu-mascot-actor').length, 7, 'default quad_crabs should mount 4 pets + 3 mini crabs');
   const cvs = stage.querySelectorAll('.zu-mascot-canvas');
@@ -262,7 +263,7 @@ test('mounts stage on composer surface with quad_crabs (7 actors) and switches m
   assert.equal(stage.getAttribute('data-polite'), null, 'stage should reappear after popup closes');
 
   h.ctx.zuMascotDispose();
-  assert.ok(!h.surface.querySelector('.zu-mascot-stage'));
+  assert.ok(!h.document.body.querySelector('[data-zusage-mascot-lift]'));
   assert.ok(!h.head.querySelector('style.zu-mascot-style'));
   assert.equal(h.listeners.length, 0);
   assert.equal(h.winListeners.length, 0);
@@ -272,7 +273,7 @@ test('mascotRoster drives the active lineup (roster beats mode, minis ride along
   const h = createHarness({ mascotRoster: { c: 1, k: 1, d: 0, w: 0, m: 1 } });
   h.ctx.zuMascotBoot();
   h.ctx.zuMascotNotify(h.composer);
-  const stage = h.surface.querySelector('.zu-mascot-stage');
+  const stage = h.document.body.querySelector('[data-zusage-mascot-lift]');
   assert.ok(stage, 'roster-enabled stage should mount');
   assert.equal(stage.querySelectorAll('.zu-mascot-actor').length, 5, 'roster {c,k,m} = clawd + cat + 3 mini crabs');
   const species = stage.querySelectorAll('.zu-mascot-actor').map((a) => a.getAttribute('data-species'));
@@ -286,7 +287,7 @@ test('GLM Xiaozhi mounts alone and renders every interactive pose', () => {
   const h = createHarness({ mascotRoster: { g: 1 } });
   h.ctx.zuMascotBoot();
   h.ctx.zuMascotNotify(h.composer);
-  const actors = h.surface.querySelectorAll('.zu-mascot-actor');
+  const actors = h.document.body.querySelector('[data-zusage-mascot-lift]').querySelectorAll('.zu-mascot-actor');
   assert.equal(actors.length, 1);
   assert.equal(actors[0].getAttribute('data-species'), 'glm');
   const canvas = actors[0].querySelector('.zu-mascot-canvas');
@@ -560,7 +561,7 @@ test('GLM code sparkles are exclusive, animated and triggered by four clicks', (
 test('five pets and three crabs preset places GLM first', () => {
   const h = createHarness({ mascotMode: 'five_crabs' });
   h.ctx.zuMascotBoot(); h.ctx.zuMascotNotify(h.composer);
-  const actors = h.surface.querySelectorAll('.zu-mascot-actor');
+  const actors = h.document.body.querySelector('[data-zusage-mascot-lift]').querySelectorAll('.zu-mascot-actor');
   assert.deepEqual(actors.map(a => a.getAttribute('data-species')), ['glm', 'clawd', 'cat', 'dragon', 'whale', 'cowboy', 'shades', 'wizard']);
   h.ctx.zuMascotDispose();
 });
@@ -831,19 +832,19 @@ test('disabling removes stage, styles and listeners; mobileMode does not boot', 
   const h = createHarness();
   h.ctx.zuMascotBoot();
   h.ctx.zuMascotNotify(h.composer, 'thinking');
-  assert.ok(h.surface.querySelector('.zu-mascot-stage'));
+  assert.ok(h.document.body.querySelector('[data-zusage-mascot-lift]'));
 
   h.ctx.state.mascotMode = 'off';
   h.ctx.state.mascotEnabled = 0;
   h.ctx.zuMascotSyncEnabled();
-  assert.ok(!h.surface.querySelector('.zu-mascot-stage'));
+  assert.ok(!h.document.body.querySelector('[data-zusage-mascot-lift]'));
   assert.ok(!h.head.querySelector('style.zu-mascot-style'));
   assert.equal(h.listeners.length, 0);
 
   const hm = createHarness({ mobileMode: true });
   hm.ctx.zuMascotBoot();
   hm.ctx.zuMascotNotify(hm.composer);
-  assert.ok(!hm.surface.querySelector('.zu-mascot-stage'));
+  assert.ok(!hm.document.body.querySelector('[data-zusage-mascot-lift]'));
 });
 
 test('turning the mascot off from its settings section leaves no style sheet behind (preview stage live)', () => {
@@ -863,7 +864,7 @@ test('turning the mascot off from its settings section leaves no style sheet beh
   h.ctx.state.mascotMode = 'off';
   h.ctx.state.mascotEnabled = 0;
   h.ctx.zuMascotSyncEnabled();
-  assert.ok(!h.surface.querySelector('.zu-mascot-stage'), 'stage is gone');
+  assert.ok(!h.document.body.querySelector('[data-zusage-mascot-lift]'), 'stage is gone');
   // 09-instance-settings-and-notes.js: the roster/preset click handler refreshes the preview right after
   h.ctx.zuMascotMountPreview(previewStage, 'idle');
   assert.ok(h.ctx.zuMascotPreviewRec, 'sample roster keeps the preview alive while the panel is open');
@@ -898,7 +899,7 @@ test('a preview that fails to populate does not leave the borrowed style sheet b
   const h2 = createHarness();
   h2.ctx.zuMascotBoot();
   h2.ctx.zuMascotNotify(h2.composer, false, false);
-  assert.ok(h2.surface.querySelector('.zu-mascot-stage'), 'live stage mounted');
+  assert.ok(h2.document.body.querySelector('[data-zusage-mascot-lift]'), 'live stage mounted');
   assert.ok(h2.head.querySelector('style.zu-mascot-style'), 'style sheet mounted for the live stage');
   const stage2 = makeEl('DIV', { className: 'zu-mascot-preview-stage', clientWidth: 320 });
   h2.head.appendChild(stage2);
@@ -907,7 +908,7 @@ test('a preview that fails to populate does not leave the borrowed style sheet b
   h2.ctx.document.createElement = (tag) => { if (tag === 'div' && ++created2 === 1) throw new Error('preview actor creation exploded'); return realCreate2(tag); };   // first 'div' = first actor element (the harness passes lowercase tags through)
   assert.throws(() => h2.ctx.zuMascotMountPreview(stage2, 'idle'), /preview actor creation exploded/);
   assert.ok(h2.head.querySelector('style.zu-mascot-style'), 'the live stage keeps its style sheet');
-  assert.ok(h2.surface.querySelector('.zu-mascot-stage'), 'the live stage itself is untouched');
+  assert.ok(h2.document.body.querySelector('[data-zusage-mascot-lift]'), 'the live stage itself is untouched');
 });
 
 test('wires mascot settings, state and lifecycle across overlay', () => {
@@ -1286,4 +1287,80 @@ test('PC4 API: setPump drives the beat and short-circuits the V1 loop; requestSl
 test('free-flight stack lookup carries no per-substep debug string accumulation', () => {
   assert.doesNotMatch(SRC, /\.dbg\b/, 'no debug string is accumulated on the long-lived free-park record');
   assert.match(SRC, /var tf = zuMascotFindStackTarget\(rec\.actors, a, rec\);\s*\n\s*if \(tf && a\.y >= tf\.y - zuMascotStepH\(tf, a\)\) \{/, 'stack lookup is immediately followed by the landing decision');
+});
+
+/* v850 升层：停靠态舞台挂到 body、层级高于主题图层（30），每拍按宿主客户矩形镜像几何；宿主失效即整台隐藏；
+ * 通知链不再以「父节点是不是宿主」判重建（否则每次阶段通知都拆台重建）。 */
+function liftHarness() {
+  const h = createHarness();
+  h.surface.getBoundingClientRect = () => ({ left: 100, top: 600, width: 440, height: 120 });
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer);
+  return h;
+}
+const liftStage = (h) => h.document.body.querySelector('[data-zusage-mascot-lift]');
+
+test('lift (v850): the docked stage lives on body above the theme layer, not inside the composer surface', () => {
+  const h = liftHarness();
+  const stage = liftStage(h);
+  assert.ok(stage, 'lifted stage is mounted under body');
+  assert.equal(stage.parentNode, h.document.body);
+  assert.ok(!h.surface.querySelector('.zu-mascot-stage'), 'composer surface no longer hosts the stage');
+  assert.match(SRC, /zu-mascot-lift\{position:fixed;left:0;top:0;right:auto;bottom:auto;width:0;height:" \+ ZU_MASCOT_STAGE_H \+ "px;z-index:" \+ ZU_MASCOT_STAGE_LIFT_Z \+ "\}"/,
+    'lifted stage is fixed-position with its own z-index');
+  assert.match(SRC, /var ZU_MASCOT_STAGE_LIFT_Z = 31;/, 'above .zu-theme-layer (z-index:30), far below popovers');
+  assert.match(SRC, /\.zu-mascot-free\{position:fixed;[^}]*z-index:" \+ ZU_MASCOT_STAGE_LIFT_Z \+ "\}/, 'free-parking stage sits in front of the snow too');
+  const session = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'src', 'overlay', '05-theme-session.js'), 'utf8');
+  assert.match(session, /inset:0;z-index:30;pointer-events:none/, 'the theme layer this z-index must beat is still at 30');
+});
+
+test('lift (v850): each tick mirrors the host rect (14px inset, 56px strip above the input surface)', () => {
+  const h = liftHarness();
+  const stage = liftStage(h);
+  h.ctx.zuMascotTick();
+  assert.equal(stage.style.left, '114px');
+  assert.equal(stage.style.top, '544px');
+  assert.equal(stage.style.width, '412px');
+  assert.notEqual(stage.style.display, 'none');
+  h.surface.getBoundingClientRect = () => ({ left: 40, top: 300, width: 300, height: 100 });
+  h.ctx.zuMascotTick();
+  assert.equal(stage.style.left, '54px');
+  assert.equal(stage.style.top, '244px');
+  assert.equal(stage.style.width, '272px', 'follows the host as it moves or resizes');
+});
+
+test('lift (v850): an inert workspace root or a zero-rect host hides the stage; recovery shows it again', () => {
+  const h = liftHarness();
+  const stage = liftStage(h);
+  h.ctx.zuMascotTick();
+  assert.notEqual(stage.style.display, 'none');
+  h.surface.setAttribute('data-root-workspace-surface', 'inert');
+  h.ctx.zuMascotTick();
+  assert.equal(stage.style.display, 'none', 'no ghost pets over an inert workspace');
+  h.surface.removeAttribute('data-root-workspace-surface');
+  h.ctx.zuMascotTick();
+  assert.notEqual(stage.style.display, 'none', 'back when the workspace is interactive again');
+  h.surface.getBoundingClientRect = () => ({ left: 100, top: 600, width: 0, height: 0 });
+  h.ctx.zuMascotTick();
+  assert.equal(stage.style.display, 'none', 'display:none host = zero client rect');
+});
+
+test('lift (v850): phase notifications never tear the lifted stage down', () => {
+  const h = liftHarness();
+  const stage = liftStage(h);
+  const actors = stage.querySelectorAll('.zu-mascot-actor').length;
+  assert.ok(actors > 0);
+  h.ctx.zuMascotNotify(h.composer, 'thinking', { sid: 's1', turnId: 't1' });
+  h.ctx.zuMascotNotify(h.composer, 'success', { sid: 's1', turnId: 't1' });
+  assert.equal(liftStage(h), stage, 'same stage node survives notifications');
+  assert.equal(stage.querySelectorAll('.zu-mascot-actor').length, actors, 'same actors, no rebuild');
+});
+
+test('lift (v850): a disconnected host still sweeps the lifted stage away', () => {
+  const h = liftHarness();
+  const stage = liftStage(h);
+  h.surface.isConnected = false;
+  h.ctx.zuMascotTick();
+  assert.ok(!liftStage(h), 'stage removed with its host');
+  assert.equal(h.document.body.children.includes(stage), false);
 });

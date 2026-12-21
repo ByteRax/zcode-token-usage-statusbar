@@ -107,6 +107,7 @@ function matches(el, sel) {
   const parts = String(sel).split(',').map((s) => s.trim()).filter(Boolean);
   for (const p of parts) {
     if (p === '.zu-mascot-stage' && el.className.split(/\s+/).includes('zu-mascot-stage')) return true;
+    if (p === '[data-zusage-mascot-lift]' && el.getAttribute('data-zusage-mascot-lift') !== null) return true;   // 升层舞台（挂 body）按属性找
     if (p === '.zu-mascot-free' && el.className.split(/\s+/).includes('zu-mascot-free')) return true;
     if (p === '.zu-mascot-actor' && el.className.split(/\s+/).includes('zu-mascot-actor')) return true;
     if (p === '.zu-mascot-canvas' && el.className.split(/\s+/).includes('zu-mascot-canvas')) return true;
@@ -416,7 +417,7 @@ test('free placement: one window stage for all keys, clamped, avoids composer, a
   assert.ok(frec.className ? frec.className.includes('zu-mascot-free') : frec.stage.className.includes('zu-mascot-free'));
   assert.equal(frec.stage.getAttribute('data-zusage-free'), '1');
   assert.equal(frec.actors.length, 3, 'one actor per enabled key (2 native + 1 custom)');
-  assert.ok(!h.surface.querySelector('.zu-mascot-stage'), 'composer stage stays empty in free mode');
+  assert.ok(!h.body.querySelector('[data-zusage-mascot-lift]'), 'composer stage stays empty in free mode');
   assert.equal(h.ctx.zuMascotStages.size, 0, 'stages map empty in free mode');
   // J-R1-RENDER-06：free 模式下 stages 为空时主节拍必须正常武装
   assert.ok(h.ctx.zuMascotTimer, 'free mode arms main tick timer even when stages map is empty');
@@ -464,7 +465,7 @@ test('free placement: one window stage for all keys, clamped, avoids composer, a
   h.ctx.zuMascotNotify(h.composer);
   h.clientConfig.placement = 'composer';
   h.ctx.zuMascotNotify(h.composer);
-  const stage = h.surface.querySelector('.zu-mascot-stage');
+  const stage = h.body.querySelector('[data-zusage-mascot-lift]');
   assert.ok(stage, 'composer stage restored');
   assert.equal(stage.querySelectorAll('.zu-mascot-actor').length, 3);
   h.ctx.zuMascotTick();
@@ -482,7 +483,7 @@ test('config push recomputes master, mounts sprite actors and rebuilds adapters 
   assert.equal(h.probeCalls.length, 1, 'capability gate passed, probed once');
   assert.equal(h.subs.length, 1, 'exactly one config subscription');
   h.ctx.zuMascotNotify(h.composer);
-  assert.ok(!h.surface.querySelector('.zu-mascot-stage'), 'master off mounts nothing');
+  assert.ok(!h.body.querySelector('[data-zusage-mascot-lift]'), 'master off mounts nothing');
 
   h.clientConfig.enabledCustomIds = ['local-demo'];
   h.subs[0]({ kind: 'config' });
@@ -505,7 +506,7 @@ test('config push recomputes master, mounts sprite actors and rebuilds adapters 
   h.clientConfig.enabledCustomIds = [];
   h.subs[0]({ kind: 'config' });
   assert.equal(h.ctx.state.mascotEnabled, 0, 'disabling the last pet turns master off');
-  assert.ok(!h.surface.querySelector('.zu-mascot-stage'));
+  assert.ok(!h.body.querySelector('[data-zusage-mascot-lift]'));
   assert.equal(h.subs.length, 1, 'subscription survives the off transition (wake-on-push)');
   assert.equal(h.probeCalls.length, 1, 'no re-probe');
   h.subs[0]({ kind: 'config', });
