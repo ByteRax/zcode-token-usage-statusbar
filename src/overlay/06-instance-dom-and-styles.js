@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v834";   // v833 old → v834 new（二次撞号归一顺延：主线 #1007 已用到 v833（FrostRink 桥面修复），本线此前归一的 v832 与之再撞——本线内容＝套餐额度排序卡开关三连（三选退役／开关独立于显示位置可并存／格只显数值＋候选全量含宿主自定义中转）＋spawn 首拍守卫＋并存退路守卫＋宿主中转 per-id 门控）
+    var VERSION = "v834";   // v833 old → v834 new（二次撞号归一顺延：主线 PR 1007 已用到 v833（FrostRink 桥面修复），本线此前归一的 v832 与之再撞——本线内容＝套餐额度排序卡开关三连（三选退役／开关独立于显示位置可并存／格只显数值＋候选全量含宿主自定义中转）＋spawn 首拍守卫＋并存退路守卫＋宿主中转 per-id 门控）
     // 上一版（主线）：v832 old → v833 new（FrostRink 桥面修复：导出面退役测试后门回 handle/dispose 两键、闲置结霜测试改走真实定时链，观察器与轮询计入诊断资源桶、frostOpacity 默认对齐滑杆网格；目录字节随包源码回填，顺带修正合流时 snowtale@1.2.6 的陈旧回填）
     // 上一版（主线）：v831 old → v832 new（FrostRink 冰霜待机主题上架：frostrink@1.0.0 进目录与打包链，主题卡缩略图改 ZU_THEME_THUMBNAILS 查表；snowtale 同步 1.2.6——12-18 设置表单微调随包内容按不可变纪律顺延）
     // 上一版（本线，已并入上文归一）：v830 old → v831 new（按用户反馈：状态条额度格只显数值（名称在悬停与清单里），供应商候选列出全部已注册数据源（未启用的标「未启用」）；v826–v828 已被并行线占用）
