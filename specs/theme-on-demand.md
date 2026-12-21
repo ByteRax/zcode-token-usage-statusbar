@@ -307,7 +307,7 @@ SnowFX 4.1（snowtale 1.3.0 / snowtale.schema 1.1.0，2026-12-21）：字段 31�
 | `theme-rollback` | `{ protocol: 1, expectedRevision }` | `{ ok, snapshot }` | `no_previous`、`integrity_failed`、`revision_conflict` |
 | `theme-load` | `{ themeId, lang, tokens }` | `{ ok, instance, nonce, lockDigest, version }` | `not_installed`、`integrity_failed`、`unsupported_host` |
 | `theme-remove` | `{ protocol: 1, themeId, expectedRevision }` | `{ ok, snapshot?, freed }` | `revision_conflict`、`busy`、`io_error`、`not_installed` |
-| `theme-sync` | `{}` | `{ ok, themes: [{ themeId, current, active, latest? }], skipped? }`；每域代至多受理一次（同代重复回 `skipped: true`）；先枚举已装主题再拉清单——没装过主题的用户零网络；`latest` 仅当目录版本比已装新（与 `theme-check` 同口径），目录已下架或 hostApi 不符的主题不带 | `offline`、`channel_unconfigured`、清单类错误（失败不置位，同代内可重试） |
+| `theme-sync` | `{}` | `{ ok, themes: [{ themeId, current, active, latest? }], skipped? }`；每域代至多受理一次（同代重复回 `skipped: true`；拉清单失败、以及其后任一主题操作以错误收场时门闩回滚，同代下次调用重跑——用户取消的操作不回滚；勘误 2026-12-21：此前只回滚拉清单失败，清单同步成功后更新失败的主题会连停在旧版直到宿主重启）；先枚举已装主题再拉清单——没装过主题的用户零网络；`latest` 仅当目录版本比已装新（与 `theme-check` 同口径），目录已下架或 hostApi 不符的主题不带 | `offline`、`channel_unconfigured`、清单类错误（失败不置位，同代内可重试） |
 | `theme-prefetch` | `{ protocol: 1, themeId, expectedRevision }` | `{ ok, operationId }`；操作走 `update` 状态机但 `install` 后即 `done`（`detail.prefetched`） | `busy`、清单类错误、`revision_conflict`（操作内报） |
 
 勘误 2026-12-17：`theme-fault` 动作删除——它在主进程只计数、没有任何行为，fault 只留在渲染端诊断里由面板读取。被删除的主题若正是 `doc.previous`，不再作为回滚锚点：对象照常回收，此后 `theme-rollback` 回 `integrity_failed`（失败关闭，不复活用户已删除的主题）；仍被窗口载入或进行中操作持有的锁照旧不清理。
