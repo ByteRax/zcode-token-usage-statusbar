@@ -4361,13 +4361,15 @@ try { maybeSpawn(); } catch (e) { LOG("stats pump start failed:", e && e.message
 function injectOverlay(wc, reload = false, track = true) {
   if (!overlaySrc || !isMainWindowState(wc) || wc.isDestroyed() || !isLocalHostPage(wc)) {
     /* issue #1010：主窗在、overlay 源在，却因「不是宿主本地页」整段跳过时也留一行日志——这是
-     * 「doctor 全绿但渲染层从未挂载」的另一类静默路径。每个文档至多一行（did-navigate 重置），
-     * 挂钩早于首次 loadURL 的瞬时空 URL 也不会刷屏。 */
-    if (overlaySrc && isMainWindowState(wc) && !wc.isDestroyed() && !isLocalHostPage(wc) && !overlaySkipLoggedByWc.has(wc.id)) {
-      overlaySkipLoggedByWc.add(wc.id);
-      let url = "";
+     * 「doctor 全绿但渲染层从未挂载」的另一类静默路径。每个文档至多一行（did-navigate 重置）；
+     * 挂钩早于首次 loadURL 的瞬时空 URL 是每个新窗口的必经正常态，静默不记，外页才值得一行。 */
+    let url = "";
+    if (overlaySrc && isMainWindowState(wc) && !wc.isDestroyed() && !isLocalHostPage(wc)) {
       try { url = String(wc.getURL() || ""); } catch (e) { }
-      LOG("overlay inject skipped on wc#" + wc.id + ": not a host page (" + (url.split("#")[0].split("?")[0] || "empty URL") + ")");
+      if (url && !overlaySkipLoggedByWc.has(wc.id)) {
+        overlaySkipLoggedByWc.add(wc.id);
+        LOG("overlay inject skipped on wc#" + wc.id + ": not a host page (" + url.split("#")[0].split("?")[0] + ")");
+      }
     }
     return;   // 外部页面不注入（数据面门控，同 pollPluginRequests）
   }
@@ -4417,7 +4419,13 @@ function injectOverlay(wc, reload = false, track = true) {
   /* 核心串只含 turn-stats + overlay：主题代码不再由冷层交付——按需下载的主题包在隔离世界
    * 由 theme 域经 themeExec 交付（specs §8）；native 用户全程零读取零执行。 */
   wc.executeJavaScript((reload ? cleanup : "") + turnStatsSrc + "\n" + overlaySrc + "\n//# sourceURL=zusage-overlay.js\n", true)
-    .then(() => { overlayRetryCountByWc.delete(wc.id); afterInject(); })
+    .then(() => {
+      const pendingRetry = overlayRetryTimerByWc.get(wc.id);   // 成功即撤销在途重试：装载事件在退避窗内先成功时，别把刚挂好的健康实例又摘了重挂
+      if (pendingRetry !== undefined) { clearTimeout(pendingRetry); overlayRetryTimerByWc.delete(wc.id); }
+      overlayRetryCountByWc.delete(wc.id);
+      /* 补推链的错不算注入失败：脚本已在渲染层执行过，误入下方 catch 会白付最多 4 次带 cleanup 的重挂 */
+      try { afterInject(); } catch (e) { LOG("overlay post-inject push failed:", e && e.message); }
+    })
     /* issue #1010：注入失败原先只清记账（等下一次导航），静默且无时限——失败来得比 did-finish-load
      * 还晚时本文档已没有装载事件，冷启动注入失败就永远无条，doctor 也查不到。现在落一行日志（带错误
      * 摘要），并按 OVERLAY_RETRY_DELAYS 有界退避重试；重试带 cleanup 前缀走热更同款路径：上一回失败
@@ -4434,7 +4442,7 @@ function injectOverlay(wc, reload = false, track = true) {
       if (overlayRetryTimerByWc.has(wc.id)) return;   // 已有待触发的重试：只递增计数，不叠加定时器
       overlayRetryTimerByWc.set(wc.id, setTimeout(() => {
         overlayRetryTimerByWc.delete(wc.id);
-        if (!wc.isDestroyed()) injectOverlay(wc, true);   // 守卫自会挡销毁与外页；带 cleanup 的干净重试
+        if (!wc.isDestroyed() && !shuttingDown) injectOverlay(wc, true);   // 守卫自会挡外页；退出中不再重建（与 maybeSpawn 同约定）；带 cleanup 的干净重试
       }, delay));
     });
 }
