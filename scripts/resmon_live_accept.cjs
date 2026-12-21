@@ -671,7 +671,8 @@ const PICK = (pages) => pages.find((p) => /app\.asar\/out\/renderer\/index\.html
     rec(id, name + " 窄屏", st, { shot: s, geo: g, reason: notes.join("；") });
     await clearViewport();
   }
-  /* ---- 16 + 17–22 · Tooltip 真实指针悬停 + 六 Tab（U04） ---- */
+  /* ---- 16 + 17–22 · Tooltip 真实指针悬停 + 六个数据 Tab（U04；v852 起壳里还有第七个「主题」页签，它要有主题域才有内容，
+     夹具页里只是一行短提示，过不了下面的「正文 > 40 字」判据——由 tests/overlay-resmon-tooltip.test.cjs 与真机验收单独覆盖） ---- */
   S["S16-overview"] = async () => {
     await setCfg({ skin: "C", activeScope: "system", metrics: ALL_ON });
     await ensureTop();
@@ -687,8 +688,8 @@ const PICK = (pages) => pages.find((p) => /app\.asar\/out\/renderer\/index\.html
     const widthOk = box.w <= 450.5 && box.w <= (await ev("innerWidth")) - 16;
     const head = await ev("(function(){var t=document.querySelector('.zu-rc-tip');return JSON.stringify({head:!!t.querySelector('.zu-rc-head'),foot:!!t.querySelector('.zu-rc-foot'),tabs:t.querySelectorAll('.zu-rc-tab').length});})()");
     const j = JSON.parse(head);
-    rec("S16-overview", "16 总览 · 真实指针悬停", opened && below && widthOk && j.head && j.foot && j.tabs === 6 ? "PASS" : "FAIL", { shot: s, reason: "锚点下方=" + below + " 宽=" + Math.round(box.w) + " head/foot=" + j.head + "/" + j.foot + " Tab 数=" + j.tabs });
-    const tabs = ["overview", "system", "electron", "plugin", "performance", "diagnostics"];
+    rec("S16-overview", "16 总览 · 真实指针悬停", opened && below && widthOk && j.head && j.foot && j.tabs === 7 ? "PASS" : "FAIL", { shot: s, reason: "锚点下方=" + below + " 宽=" + Math.round(box.w) + " head/foot=" + j.head + "/" + j.foot + " Tab 数=" + j.tabs });
+    const tabs = ["overview", "system", "electron", "plugin", "performance", "diagnostics"];   /* 六个数据 Tab；「主题」页签见上方说明 */
     /* 指针先归中性区：停在指标段上时，布局变化会让 Chromium 补发一次鼠标移动、重新触发悬停开门，
        把 API 切过去的页签又翻回该指标所属页（2026-11-29 夹具冒烟里 performance 页就是这样偶发红的） */
     await neutral();

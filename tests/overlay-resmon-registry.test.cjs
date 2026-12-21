@@ -531,3 +531,12 @@ test('zuRcRcBlock：设置页在场收窄让位全量；Tooltip 分片缺席按�
   assert.deepEqual([...arc.scopes], ['system', 'electron', 'plugin'], 'Tooltip 分片缺席（切片沙箱）按总览：全部启用范围');
   assert.equal(arc.metrics.length, 11, '缺席按总览：全部注册指标（旧行为）');
 });
+
+/* ---------- v852 主题页签：数据全在渲染端（05-resmon-theme 经 theme-diag 自取），与性能／诊断同口径，不额外要求主进程采集 ---------- */
+test('zuRcRcBlock：主题 Tab 只保顶栏展示所需范围与已启用指标（不为它多跑任何采集器）', () => {
+  const theme = load({ zuRcTopScopesFor: (cfg) => [cfg.activeScope], zuRcTipActiveTab: () => 'theme' });
+  const rc = theme.api.zuRcRcBlock(theme.api.zuRcNormalizeCfg({ metrics: { gpu: true } }), true);
+  assert.deepEqual([...rc.scopes], ['system'], '主题 Tab：只保顶栏展示所需范围');
+  assert.deepEqual([...rc.metrics], ['cpu', 'memory', 'storage', 'network', 'gpu'], '主题 Tab 不额外要求主进程采集：只报已启用指标');
+  assert.equal(rc.details, true);
+});

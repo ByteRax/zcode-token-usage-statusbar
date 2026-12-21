@@ -1,8 +1,10 @@
 "use strict";
 /* theme 域单元面：域绑定与健康、动作运行时校验（invalid_request 族）、快照/广播语义、
- * 统计 delta 形状、tokens/lang 形状、通道未配置、canonical 锁摘要对键序不敏感。 */
+ * 统计 delta 形状、tokens/lang 形状、通道未配置、canonical 锁摘要对键序不敏感、
+ * theme-diag 只读诊断（资源中心「主题」页签）。 */
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const vm = require("node:vm");
 const { createTimers, createMemFs, createTransport, createCatalogFixture, createFakeStore,
   makeWindow, loadThemeDomain, clone, realTokensPayload, tokenNodes, schemaPackage, SCHEMA_OBJ } = require("./helpers/theme-fixtures.cjs");
 
@@ -680,4 +682,91 @@ test("theme-sync：同步成功后自动更新失败（对象校验不过）→ 
   const cop = c.h.inst.api.debugOps().get(cp.operationId);
   assert.equal(cop.stage, "cancelled", "取消收场（theme-cancel 回执 " + JSON.stringify(cancelled) + "）");
   assert.equal((await c.h.request(c.wc, { action: "theme-sync", protocol: 1 })).skipped, true, "用户取消不放开门闩");
+});
+
+/* ---------- v852 资源中心「主题」页签：theme-diag 只读诊断 ---------- */
+/* 回执对象生在域的 vm 域里，跨 realm 不能 deepEqual：按 JSON 文本比（键序即白名单顺序） */
+const json = (v) => JSON.stringify(v);
+function makeIsoWorld() {
+  /* 模拟隔离世界：钩子形状取自 snowtale 的 20-scene-host／13-engine-bridge；夹带的 ai／eventDrops／gl／长串都不该外传 */
+  const iso = {
+    __raxThemeDiag: Object.assign(() => ({ instances: 1, tickers: 1, listeners: 4, textures: 18, canvases: 2, audioContexts: 1, phase: "running", scene: "ready", sceneReason: null,
+      appearance: "dark", dropped: 0, generation: 7, ai: { speedTps: 900 }, eventDrops: { stale: 1 } }), { __zuInstance: "a".repeat(32) }),
+    __raxDiag: { stage: "mounted", renderer: "pixi", at: 1700000000000, failures: 0, status: { renderer: "pixi", gl: { renderer: "Apple M2" } } },
+  };
+  Object.defineProperty(iso, "__raxSceneStats", { get: () => ({ frames: 600, costMs: 0.42, qualityTier: 1, qualityReason: "budget_over_3s", backend: "pixi-webgl2", flakePath: "instanced",
+    flakePathFallback: "y".repeat(200), visibleFlakes: 290, totalFlakes: 312, pileUploads: 12, pileUploadBytes: 348160, lights: Infinity,
+    grid: [0, 0, 0], debug: null, campfireAt: { x: 10, y: 20 }, logo: "x".repeat(200) }) });
+  return iso;
+}
+
+test("theme-diag：只读脚本经 themeExec 在发起窗口的隔离世界读一次现成钩子；回执只留白名单标量，零网络零写盘", async () => {
+  let seen = null;
+  const iso = makeIsoWorld();
+  const s = setup({ deps: { themeExec: async (wc, code, label) => {
+    seen = { wc, code: String(code), label };
+    return { ok: true, result: vm.runInNewContext(String(code), { window: iso, performance: { now: () => 1234.5 } }) };
+  } } });
+  const r = await s.h.request(s.wc, { action: "theme-diag" });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(seen.wc, s.wc, "读的是发起窗口的隔离世界");
+  assert.equal(seen.label, "zusage-theme-diag");
+  assert.ok(!/__raxSnowDebug/.test(seen.code), "纯读：不翻调试开关（它会装 GL 计数器）");
+  assert.equal(iso.__raxSceneStats.frames, 600, "读钩子不改被测对象");
+  assert.equal(r.diag.t, 1234.5);
+  assert.equal(r.diag.instance, "a".repeat(32), "钩子所属实例随回执带上（试用实例会顶掉实载实例的钩子，渲染端要分得清）");
+  assert.equal(json(r.diag.theme), json({ instances: 1, tickers: 1, listeners: 4, textures: 18, canvases: 2, audioContexts: 1, phase: "running", scene: "ready", sceneReason: null, appearance: "dark", dropped: 0, generation: 7 }));
+  assert.equal(r.diag.scene.frames, 600);
+  assert.equal(r.diag.scene.qualityReason, "budget_over_3s");
+  assert.equal(r.diag.scene.totalFlakes, 312);
+  /* scene 段整段锁（第 2 轮变异复审）：白名单删任一字段（costMs／backend／flakePath／visibleFlakes…）渲染端会静默少显示，零散抽查不红 */
+  assert.equal(json(r.diag.scene), json({ frames: 600, costMs: 0.42, qualityTier: 1, qualityReason: "budget_over_3s", backend: "pixi-webgl2", flakePath: "instanced",
+    flakePathFallback: "y".repeat(80), visibleFlakes: 290, totalFlakes: 312, pileUploads: 12, pileUploadBytes: 348160, lights: null }));
+  assert.equal(r.diag.scene.flakePathFallback, "y".repeat(80), "长字符串截到 80");
+  assert.equal(r.diag.scene.lights, null, "非有限数按 null 外传（JSON 里 Infinity 本就落成 null）");
+  for (const k of ["grid", "debug", "campfireAt", "logo"]) assert.ok(!(k in r.diag.scene), "scene." + k + " 不在白名单：不外传");
+  assert.equal(json(r.diag.last), json({ stage: "mounted", at: 1700000000000, failures: 0 }));
+  assert.equal(s.transport.calls.length, 0);
+  assert.deepEqual(s.memfs.snapshot(), [], "只读诊断不落任何文件");
+});
+
+test("theme-diag 空世界：隔离世界里没有包钩子时三段都是 null（渲染端据此画「包未在窗口内运行」）", async () => {
+  const s = setup({ deps: { themeExec: async (_wc, code) => ({ ok: true, result: vm.runInNewContext(String(code), { window: {}, performance: { now: () => 7 } }) }) } });
+  const r = await s.h.request(s.wc, { action: "theme-diag" });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(json(r.diag), json({ t: 7, instance: null, theme: null, scene: null, last: null }));
+});
+
+test("theme-diag 失败面：执行原语失败沿用既有分类；回执不是对象 JSON（含超长）回 diag_failed", async () => {
+  for (const [error, want] of [["unsupported_target", "unsupported_host"], ["compile_failed", "integrity_failed"], ["exec_failed", "init_failed"], ["exec_timeout", "init_failed"]]) {
+    const s = setup({ deps: { themeExec: async () => ({ ok: false, error }) } });
+    const r = await s.h.request(s.wc, { action: "theme-diag" });
+    assert.equal(r.ok, false, error);
+    assert.equal(r.error, want, error);
+  }
+  for (const result of ["null", "not json", JSON.stringify({ t: 1, theme: { note: "x".repeat(17000) } })]) {
+    const s = setup({ deps: { themeExec: async () => ({ ok: true, result }) } });
+    const r = await s.h.request(s.wc, { action: "theme-diag" });
+    assert.equal(r.ok, false, "回执应被拒：" + result.slice(0, 24));
+    assert.equal(r.error, "diag_failed");
+  }
+});
+
+test("theme-diag 同窗口单飞：上一拍没回来时同窗口的重复请求共用一次隔离世界读取，不同窗口各读各的，回来后放行", async () => {
+  const resolvers = [], seen = [];
+  const s = setup({ deps: { themeExec: (wc) => { seen.push(wc.id); return new Promise((resolve) => { resolvers.push(() => resolve({ ok: true, result: JSON.stringify({ t: 7, theme: null, scene: null, last: null }) })); }); } } });
+  const other = makeWindow(2);
+  const p1 = s.h.inst.api.handleRequest({ action: "theme-diag", requestId: "a" }, s.wc);
+  const p2 = s.h.inst.api.handleRequest({ action: "theme-diag", requestId: "b" }, s.wc);
+  const p3 = s.h.inst.api.handleRequest({ action: "theme-diag", requestId: "c" }, other);
+  assert.deepEqual(seen, [1, 2], "同窗口两次并发只读一次，另一窗口各自一次");
+  assert.equal(resolvers.length, 2);
+  resolvers.forEach((release) => release());
+  const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+  for (const r of [r1, r2, r3]) { assert.equal(r.ok, true, JSON.stringify(r)); assert.equal(r.diag.t, 7); }
+  assert.deepEqual(s.h.replies.slice(-3).map((x) => x.requestId), ["a", "b", "c"], "三个请求都各自拿到回执");
+  const p4 = s.h.inst.api.handleRequest({ action: "theme-diag", requestId: "d" }, s.wc);
+  assert.deepEqual(seen, [1, 2, 1], "上一拍回来后放行：新的请求重新读一次");
+  resolvers[2]();
+  assert.equal((await p4).ok, true);
 });
