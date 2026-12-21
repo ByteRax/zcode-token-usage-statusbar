@@ -61945,7 +61945,7 @@ function zuRcTopMenuKey(e) {
 
 
 
- var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.3.1", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.3.1", "snowtale.schema@1.1.0"], bytes: { raw: 1675408, compressed: 361326 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.0", packages: ["frostrink@1.1.0", "frostrink.schema@1.0.1"], bytes: { raw: 295508, compressed: 68602 } } ];
+ var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.3.1", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.3.1", "snowtale.schema@1.1.0"], bytes: { raw: 1675408, compressed: 361326 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.0", packages: ["frostrink@1.1.0", "frostrink.schema@1.0.1"], bytes: { raw: 295508, compressed: 68474 } } ];
 
 
 
@@ -66306,7 +66306,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v848";   // v847 old → v848 new（撞号顺延：本线原号 v846 已被在途 1018 号 PR 主题包续批认领、v847 已被 1019 号宠物单层地面占用；Issue 1009：速度格悬浮弹窗子代理明细不再锁工具态，主会话生成/思考期有新鲜槽位同样列各子代理速度与合计行）
+    var VERSION = "v849";   // v848 old → v849 new（主题包版本再顺延：frostrink.schema 的字节与线上 503/504 已接受的 1.0.1 不同却同号，清单 505 因此被客户端整份判 version_conflict、雪景升不上去，schema 顺延到 1.0.2；frostrink 因入口写死 schema 版本随之升到 1.1.1；静态目录与契约随之更新，常驻体积不变）
+    
     
     
     
