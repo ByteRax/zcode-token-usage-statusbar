@@ -268,6 +268,36 @@ test("acp resolve + install downloads, verifies, persists and broadcasts view", 
   } finally { svc.cleanup(); }
 });
 
+test("acp manifest with upstream gallery field kind installs after channel-boundary strip; raw-byte reconciliation intact (2026-12)", async () => {
+  /* 上游画廊生成器给 pet.json 加了 "kind":"object"（真机 happynailong--aquaxyy 实测）：渠道边界
+   * 剥除后可装；index 对账哈希仍按含 kind 的原始字节（记录改按剥除后字节必 hash_mismatch）；
+   * 落盘保留上游原文（acp 有上游校验和，与 share 渠道落盘剥除件不同）。 */
+  const mBytes = Buffer.from(JSON.stringify({ id: PET_ID, displayName: "Cute Pet", description: "A belly-laughing pet.", spriteVersionNumber: 1, spritesheetPath: "spritesheet.webp", kind: "object" }), "utf8");
+  const map = okAcpFetchMap();
+  map[INDEX_URL] = { bytes: acpIndex(PET_ID, sha256(mBytes), mBytes.length, sha256(ATLAS_BYTES), ATLAS_BYTES.length) };
+  map[MANIFEST_URL] = { bytes: mBytes };
+  const svc = makeService({ fetchMap: map });
+  try {
+    const { reply } = await resolveAndInstall(svc, { id: 1 });
+    assert.strictEqual(reply.ok, true, JSON.stringify(reply));
+    assert.strictEqual(reply.package.key, PET_KEY);
+    const savedRaw = fs.readFileSync(path.join(svc.tmp, "pets", "packages", PET_KEY, "gen-1", "pet.json"));
+    assert.deepStrictEqual(JSON.parse(savedRaw.toString("utf8")), JSON.parse(mBytes.toString("utf8")), "落盘保留上游原文（含 kind）");
+    /* 对账仍咬原始字节：index 记录若按剥除后字节的哈希/长度给，安装必须 hash_mismatch */
+    const stripped = Buffer.from(JSON.stringify({ id: PET_ID, displayName: "Cute Pet", description: "A belly-laughing pet.", spriteVersionNumber: 1, spritesheetPath: "spritesheet.webp" }), "utf8");
+    const wrongRec = okAcpFetchMap();
+    wrongRec[INDEX_URL] = { bytes: acpIndex(PET_ID, sha256(stripped), stripped.length, sha256(ATLAS_BYTES), ATLAS_BYTES.length) };
+    wrongRec[MANIFEST_URL] = { bytes: mBytes };
+    const svc2 = makeService({ fetchMap: wrongRec });
+    try {
+      const { reply: r2 } = await resolveAndInstall(svc2, { id: 1 });
+      assert.strictEqual(r2.ok, false);
+      assert.strictEqual(r2.error, "hash_mismatch");
+      assert.strictEqual(r2.stage, "verify");
+    } finally { svc2.cleanup(); }
+  } finally { svc.cleanup(); }
+});
+
 test("resolve rejects unknown index record; install rejects hash mismatch and id mismatch", async () => {
   const svc = makeService({ fetchMap: okAcpFetchMap() });
   try {
