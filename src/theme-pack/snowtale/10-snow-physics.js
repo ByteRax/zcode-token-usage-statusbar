@@ -2021,12 +2021,14 @@ function zuSnowCreateSimulation(opts) {
       };
       var spot = fallSpot(man.x, man.bottomY + radii[0] - 3, free, radii[0], 2 * (radii[0] + radii[1] + radii[2]), mapping);
       if (!spot && man.user === true) {
-        /* 同窗格重锚：还站在原来的横向位置上（夹进那个面的范围），让开同类的其它雪人；让不开这一行的胶囊投影就先待在这儿，对账再处理 */
-        var oldPane = previous[man.region].paneKey || null;
+        /* 同窗格重锚：只往下落——还站在原来的横向位置上（夹进那个面的范围），让开同类的其它雪人；让不开这一行的胶囊投影就先待在这儿，对账再处理。
+         * 面在它原来站的位置上头就不去（摆件不往上跳） */
+        var oldPane = previous[man.region].paneKey || null, foot = man.bottomY + radii[0];
         for (var su = 0; su < upcoming.length && !spot; su++) {
           if (surfaceRoles[su] === "capsule" || ranges[su].x1 <= ranges[su].x0 || (surfaces[su].paneKey || null) !== oldPane) continue;
           var sx = Math.max(ranges[su].x0 + 9, Math.min(ranges[su].x1 - 9, man.x)), fx = landingX(su, sx, free);
           if (fx !== null) sx = fx;
+          if (pileSurfaceTop(su, sx) < foot - 2) continue;
           spot = { region: su, x: sx, plantY: pileSurfaceTop(su, sx) };
         }
       }

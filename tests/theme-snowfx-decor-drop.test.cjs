@@ -1304,6 +1304,42 @@ test("D22i 站在悬空胶囊上的用户雪人、胶囊被撤掉后它所在的
   assert.ok(Math.abs(mass) > 0, "前提：它有雪量：" + mass);
 });
 
+test("D22l 自动雪人也会站到胶囊上（檐口被撤时落到下方的悬空胶囊上）：那颗胶囊再被撤掉、又没有地方可去，自动雪人照旧归还雪量（不像用户雪人那样保留）", () => {
+  const bare = world().filter((s) => s.kind !== "capsule");           /* [檐口, 地面]：去掉胶囊微表面，欢迎雪人才堆得成；地面下标是 1 */
+  bare[LEDGE].occluders = [];
+  /* 地面够不到檐口锚侧的横向位置；悬空胶囊在檐口下方 60px，平顶段正对着锚侧，第二步才出现 */
+  const shortGround = Object.assign({}, bare[1], { x1: 280, supportSpan: { left: 6, right: 274 }, occluders: [] });
+  const floating = capsuleAt(289, 391, LEDGE_Y + 60);
+  const sim = makeSim({ buddies: true, surfaces: [bare[LEDGE], shortGround] }); step(sim, 0.5);
+  sim.setBuddyCounts({ buddyPuppy: 1, buddyPenguin: 0, buddyReindeer: 0, buddyGingerbread: 0, buddyPolarBear: 0, buddyElf: 0 });
+  let auto = null;
+  for (let t = 0; t < 60 * 10 && !auto; t++) { sim.advance(1 / 60); auto = sim.snapshot().snowmen.find((m) => !m.user) || null; }
+  assert.ok(auto && auto.region === LEDGE, "前提：檐口上有一个伙伴堆的自动雪人：" + JSON.stringify(auto));
+  assert.ok(Math.abs(auto.x - 342) < 30, "前提：它停在檐口的锚侧：" + auto.x);
+  assert.equal(sim.setGeometry([floating, shortGround], { width: W, height: 800 }, null), true, "檐口被撤掉，下方出现一颗悬空胶囊");
+  step(sim, 2);
+  const fallen = sim.snapshot().snowmen.find((m) => m.id === auto.id);
+  assert.ok(fallen && fallen.region === 0 && fallen.user !== true, "它掉到正下方的悬空胶囊上，还是自动雪人：" + JSON.stringify(fallen));
+  assert.equal(sim.setGeometry([shortGround], { width: W, height: 800 }, null), true, "悬空胶囊也撤掉；地面够不到它");
+  assert.equal(sim.snapshot().snowmen.length, 0, "自动雪人无处可去：归还雪量（「自动雪人也保留」的变异会把它挪到地面上）：" + JSON.stringify(sim.snapshot().snowmen));
+  const led = sim.ledger();
+  assert.ok(Math.abs(led.snowmen) < 1e-9 && Math.abs(led.error) < 1e-6, "雪量入账、守恒：" + JSON.stringify(led));
+});
+
+test("D22m 重锚只往下落：同窗格唯一的非胶囊面在雪人原来站的位置上方时，不往上跳过去（没有地方可去才归还雪量）", () => {
+  const shelf = { id: "shelf", epoch: 3, paneKey: "P", kind: "ledge", role: "timeline", layerKey: "timeline", x0: 600, x1: 900, top: 150, baseY: 150, legal: true,
+    radii: FLAT, supportSpan: { left: 609, right: 891 }, occluders: [], allowed: ALLOWED };
+  const sim = makeSim({ surfaces: [shelf, capsuleAt(700, 800, 280)] }); step(sim, 0.5);
+  const man = spawnOn(sim, LEDGE), id = sim.grabSnowmanAt(man.x, man.bottomY - 10);
+  assert.equal(sim.dragSnowman(id, 750, 271), true);                   /* 离上方的台阶 121px（超出直接种的范围），落到下面的悬空胶囊上 */
+  assert.equal(sim.releaseSnowman(), true);
+  step(sim, 1.5);
+  assert.deepEqual([manOf(sim, id).region, manOf(sim, id).x], [1, 750], "前提：雪人站在悬空胶囊上：" + JSON.stringify(manOf(sim, id)));
+  assert.equal(sim.setGeometry([shelf], { width: W, height: 800 }, null), true, "悬空胶囊撤掉；同窗格只剩上方那级台阶");
+  assert.equal(manOf(sim, id), undefined, "不往上跳到台阶上；正下方又没有面：归还雪量：" + JSON.stringify(sim.snapshot().snowmen));
+  assert.ok(Math.abs(sim.ledger().error) < 1e-6, "雪量入账、守恒：" + sim.ledger().error);
+});
+
 test("D15b 伙伴堆的自动雪人被整排胶囊罩住、挪到卡片旁地面上：还是自动件（以后超预算照样让位），只是位置登记上去", () => {
   const sim = makeSim({ buddies: true, surfaces: world().filter((s) => s.kind !== "capsule") });   /* 同 D04c：去掉胶囊微表面，欢迎雪人才堆得成 */
   sim.setBuddyCounts({ buddyPuppy: 1, buddyPenguin: 0, buddyReindeer: 0, buddyGingerbread: 0, buddyPolarBear: 0, buddyElf: 0 });
