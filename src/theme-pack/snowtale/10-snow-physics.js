@@ -2161,16 +2161,24 @@ function zuSnowCreateSimulation(opts) {
       snowViewport = nextSnowViewport && [nextSnowViewport.x, nextSnowViewport.y, nextSnowViewport.width, nextSnowViewport.height].every(Number.isFinite) &&
         nextSnowViewport.width > 0 && nextSnowViewport.height > 0 ? { x: nextSnowViewport.x, y: nextSnowViewport.y, width: nextSnowViewport.width, height: nextSnowViewport.height } : null;
     }
-    /* 靠墙雪堤：只给「贴着雪视口左／右缘、足够宽」的地面；高度随「积雪厚度」设置走（2.4×，44 → 约 105px，与输入框卡片同高），
-     * 向内 3 倍高度宽（约 320px）平滑落地——正好框住输入框那一行，不爬到对话正文上。 */
+    /* 靠墙雪堤：给「最靠外」的地面两端——左端最靠左的地面堤左缘、右端最靠右的地面堤右缘（单面兼两端时都堤）。
+     * 不再要求面的边缘与雪视口边缘逐像素对齐（窗格重排后地面常常止于窗格边，留出一条窄雪带，按边缘对齐判就漏掉右侧——
+     * 真机 2026-12-21「只有左侧有倾斜」）。窄面按面宽的 90% 收堤宽，不顶到输入框边上；高度随「积雪厚度」设置走
+     * （2.4×，44 → 约 105px，与输入框卡片同高），向内 3 倍高度宽（约 320px）平滑落地。 */
     if (snowViewport && maxDepth > 0) {
-      var bankPeak = 2.4 * maxDepth, bankSpan = 3 * bankPeak, bankMinWidth = Math.max(200, bankSpan * 0.6);
+      var bankPeak = 2.4 * maxDepth, bankSpan = 3 * bankPeak, leftMost = null, rightMost = null, leftMostS = null, rightMostS = null;
       for (var nb = 0; nb < next.length; nb++) {
-        var np = next[nb], nps = np.snapshot();
-        if (nps.role !== "ground" || nps.x1 - nps.x0 < bankMinWidth) continue;
-        var bankRun = Math.min(bankSpan, (nps.x1 - nps.x0) * 0.9);   // 窄地面：堤在面宽的 90% 内落地，不顶到输入框边上
-        if (Math.abs(nps.x0 - snowViewport.x) <= 1) np.edgeBank("left", bankPeak, bankRun);
-        else if (Math.abs(nps.x1 - (snowViewport.x + snowViewport.width)) <= 1) np.edgeBank("right", bankPeak, bankRun);
+        var nq = next[nb].snapshot();
+        if (nq.role !== "ground" || nq.x1 - nq.x0 < 120) continue;
+        if (!leftMostS || nq.x0 < leftMostS.x0) { leftMost = next[nb]; leftMostS = nq; }
+        if (!rightMostS || nq.x1 > rightMostS.x1) { rightMost = next[nb]; rightMostS = nq; }   // 比较用快照，别拿 pile 对象
+      }
+      for (var nb2 = 0; nb2 < next.length; nb2++) {
+        var np = next[nb2];
+        if (np !== leftMost && np !== rightMost) continue;
+        var nps = np.snapshot(), bankRun = Math.min(bankSpan, (nps.x1 - nps.x0) * 0.9);
+        if (np === leftMost) np.edgeBank("left", bankPeak, bankRun);
+        if (np === rightMost) np.edgeBank("right", bankPeak, bankRun);
       }
     }
     var previous = piles.map(function (pile) { return pile.snapshot(); });

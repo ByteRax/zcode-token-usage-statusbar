@@ -304,7 +304,7 @@ test("F12 檐口扬雪：指针在承载面框内或檐上扫过 → 雪顶出 1
 });
 
 /* ---------- 1.3.2 靠墙雪堤：贴雪视口左右缘的地面基线抬成平滑雪堤（不进账本、铲车清不掉） ---------- */
-test("靠墙雪堤：贴视口左／右缘的宽地面——边缘处抬到 2.4×厚度、向内 3 倍高度宽 smoothstep 落地；窄面与不贴边的面不抬；账本不受影响", () => {
+test("靠墙雪堤：最靠外的地面两端——外端抬到 2.4×厚度、向内 smoothstep 落地；窄面（<120px）与中间的面不抬；单面兼两端时两侧都堤", () => {
   const SURF = [
     { id: "floor.l", epoch: 1, kind: "floor", role: "ground", x0: 0, x1: 300, top: 0, baseY: 400, legal: true },
     { id: "floor.r", epoch: 1, kind: "floor", role: "ground", x0: 700, x1: 1000, top: 0, baseY: 400, legal: true },
@@ -325,7 +325,14 @@ test("靠墙雪堤：贴视口左／右缘的宽地面——边缘处抬到 2.4�
   const run = Math.min(span, 300 * 0.9), half = L[Math.round(run / 2 / 3)];   // 列宽 3px：距边堤宽一半的那一列
   assert.ok(Math.abs(half - peak * 0.5) < 1.5, "向内一半堤宽处降到半高：" + half.toFixed(2));
   assert.ok(L.every((h, i) => i === 0 || h <= L[i - 1] + 1e-9) && R.every((h, i) => i === 0 || h >= R[i - 1] - 1e-9), "从边缘向内单调下降");
-  assert.equal(sim.ledger().pile, 0, "雪堤是地面不是质量：账本雪量为 0");
+  /* 单面兼两端：独占整行的地面两侧都起堤（左缘与右缘各一坡，中间落地）。 */
+  const one = api.zuSnowCreateSimulation({ width: 1000, height: 400, maxDepth: 44, rng: lcg(4231), snowBody: true, surfaces: [
+    { id: "g", epoch: 1, kind: "floor", role: "ground", x0: 0, x1: 1000, top: 0, baseY: 400, legal: true }] });
+  one.setGeometry(SURF.slice(0, 0).concat([{ id: "g", epoch: 1, kind: "floor", role: "ground", x0: 0, x1: 1000, top: 0, baseY: 400, legal: true }]), { width: 1000, height: 400 }, { x: 0, y: 0, width: 1000, height: 400 });
+  const ob = one.snapshot().piles[0].baseProfile;
+  assert.ok(400 - ob[0] > 100 && 400 - ob[ob.length - 1] > 100, "单面两端都到堤峰");
+  assert.ok(Math.min(...ob.map((b2) => 400 - b2)) < 5, "中部落地");
+    assert.equal(sim.ledger().pile, 0, "雪堤是地面不是质量：账本雪量为 0");
   /* 轮廓带要填到底：堤列的轮廓点带 fb＝平地面（低于抬升基线）；未建堤的雪面不出 fb（渲染逐位同旧）。 */
   const disp = load(["39-snow-display"], ["raxSnowBuildPileSegments"], {});
   const mk = (p) => ({ x0: p.x0, x1: p.x1, baseY: 400, raised: null, role: "ground", maxDepth: 44,
