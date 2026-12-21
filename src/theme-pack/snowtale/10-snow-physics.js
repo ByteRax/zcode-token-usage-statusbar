@@ -113,8 +113,11 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
   var capProfile = new Float64Array(count);
   var cornerProfile = new Float64Array(count);
   /* 1.3.2 靠墙雪堤的「填充底」：轮廓带的下缘 ordinarily 沿 baseProfile（抬升后的堤线会镂空），雪堤列要一路填到平地面。
-   * edgeBank 首次抬升前捕获整条原基线，堤列改写为 baseY；没建堤的雪面恒为 null（渲染侧零开销）。 */
-  var bankFill = null;
+   * edgeBank 首次抬升前捕获整条原基线，堤列改写为 baseY；没建堤的雪面恒为 null（渲染侧零开销）。
+   * 1.3.2 后段：堤参与「清扫↔积累」循环——bankLift＝当前抬升（铲刀过境削到残根）、bankLiftMax＝设计堤形
+   * （回长目标，tau 75s）；两者都不进账本，推平／回长不动雪量守恒。 */
+  var bankFill = null, bankLift = null, bankLiftMax = null;
+  var ZU_SNOW_BANK_REGROW_TAU = 75, ZU_SNOW_BANK_STUB = 0.15;
   function topCurveY(cx) {
     if (raised && cx >= raised.left && cx < raised.right) return raised.y;
     if (radii.tl > 0.01 && cx < x0 + radii.tl) {
@@ -267,7 +270,10 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
        * 窗口缩小后两侧积雪遮盖输入框）。堤只留在卡片两侧的真实空地，跨度不回缩——空地上的坡形照旧。 */
       if (gapCapped[ei]) { if (bankFill[ei] === 0) bankFill[ei] = baseProfile[ei]; continue; }
       if (!bankFill[ei]) bankFill[ei] = baseProfile[ei];   /* 首次触及：捕获未抬升的原线 */
-      baseProfile[ei] = Math.min(baseProfile[ei], baseY - peak * s);
+      if (!bankLift) { bankLift = new Float64Array(count); bankLiftMax = new Float64Array(count); }
+      if (peak * s > bankLiftMax[ei]) bankLiftMax[ei] = peak * s;
+      bankLift[ei] = bankLiftMax[ei];
+      baseProfile[ei] = Math.min(baseProfile[ei], baseY - bankLift[ei]);
       bankFill[ei] = baseY;                                /* 该列的雪体要填到平地面 */
       capProfile[ei] = Math.min(capProfile[ei], surfaceMaxDepth * (1 - 0.5 * s));
     }
@@ -277,6 +283,33 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
     if (!raised) return true;
     var left = Math.min(a, b), right = Math.max(a, b);
     return right < raised.left || left >= raised.right || (left >= raised.left && right < raised.right);
+  }
+  /* 铲刀过境推平堤（1.3.2 后段，用户：除雪时两侧的雪堆没有清理掉）：刀口扫过的列把当前抬升削到残根
+   * （≥2px 或 15%，留一点被压实的雪脚），返回削掉的「堤面积」（px²，供调用方喷雪屑）。堤不在账本里，
+   * 推平不动雪量守恒。 */
+  function plowErodeBank(left, right) {
+    if (!bankLift || role !== "ground") return 0;
+    var first = indexAt(Math.max(x0, left)), last = indexAt(Math.min(x1, right)), area = 0;
+    for (var i = first; i <= last; i++) {
+      if (bankLift[i] <= 0) continue;
+      var stub = Math.max(2, bankLiftMax[i] * ZU_SNOW_BANK_STUB);
+      if (bankLift[i] > stub) {
+        area += (bankLift[i] - stub) * binW[i];
+        bankLift[i] = stub;
+        baseProfile[i] = baseY - bankLift[i];
+      }
+    }
+    return area;
+  }
+  /* 堤的回长：按长周期向设计堤形靠拢（tau 75s）——铲车每分钟一趟，两侧雪堆在「推平↔长回来」里循环。 */
+  function bankTick(dt) {
+    if (!bankLift || role !== "ground" || !(dt > 0)) return;
+    var k = 1 - Math.exp(-dt / ZU_SNOW_BANK_REGROW_TAU);
+    for (var i = 0; i < count; i++) {
+      if (bankLiftMax[i] <= 0 || bankLift[i] >= bankLiftMax[i]) continue;
+      bankLift[i] = Math.min(bankLiftMax[i], bankLift[i] + (bankLiftMax[i] - bankLift[i]) * k);
+      baseProfile[i] = baseY - bankLift[i];
+    }
   }
   function total() {
     var sum = 0;
@@ -635,7 +668,7 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
   }
   /* isSettled()：松弛是否在休眠（测试观测点，不进逐帧日志）；span()：支撑区间的零分配读法（热路径不再为读一个
    * 冻结对象去复制整份快照——SnowFX v2.1 R2 资源审计发现胶囊伙伴每个定步复制一次雪面数组）。 */
-  return { deposit: deposit, extract: extract, relax: relax, smoothGapRidge: smoothGapRidge, crossing: crossing, topAt: topAt, capAt: capAt, growCap: growCap, floorAt: floorAt, edgeBank: edgeBank, sameShelf: sameShelf, importSegment: importSegment, capTotal: capTotal, openFill: openFill, snapshot: snapshot, copyHeights: copyHeights, copyBody: copyBody, ledger: ledger, stamp: stamp, bodyStep: bodyStep,
+  return { deposit: deposit, extract: extract, relax: relax, smoothGapRidge: smoothGapRidge, crossing: crossing, topAt: topAt, capAt: capAt, growCap: growCap, floorAt: floorAt, edgeBank: edgeBank, plowErodeBank: plowErodeBank, bankTick: bankTick, sameShelf: sameShelf, importSegment: importSegment, capTotal: capTotal, openFill: openFill, snapshot: snapshot, copyHeights: copyHeights, copyBody: copyBody, ledger: ledger, stamp: stamp, bodyStep: bodyStep,
     isSettled: function () { return !relaxActive; }, span: function () { return supportSpan; },
     allow: function (next) { allowed = next || { snow: true, pet: true, vehicle: true, snowball: role !== "capsule", snowman: role !== "capsule", maxConcurrentActors: role === "capsule" ? 1 : 6 }; } };
 }
@@ -4690,6 +4723,13 @@ function zuSnowCreateSimulation(opts) {
       var removed = piles[plow.region].extract(Math.min(previousX, plow.front), Math.max(previousX, plow.front), 1, undefined, true);
       var gathered = removed !== null && removed > 0 ? removed : 0;
       plow.waveMass = Math.max(0, Math.min(32, (plow.waveMass || 0) * (1 - stepSize * 1.4) + gathered * 0.08));
+      /* 铲刀顺带推平靠墙雪堤（1.3.2 后段）：刀口扫过的列削到残根，削落量按面积喷几粒雪屑——
+       * 用户：除雪时两侧的雪堆雪丘没有清理掉。 */
+      var bankArea = piles[plow.region].plowErodeBank(Math.min(previousX, plow.front), Math.max(previousX, plow.front));
+      if (bankArea > 3) {
+        var bFloor = piles[plow.region].floorAt(Math.max(ranges[plow.region].x0, Math.min(ranges[plow.region].x1, plow.front)));
+        for (var bbk = 0; bbk < 2; bbk++) pushClump(plow.front + rand(-4, 4) * plow.scale, bFloor - rand(4, 16) * plow.scale, plow.dir * rand(110, 260) * plow.scale, -rand(70, 190) * plow.scale, rand(1.6, 3.0));
+      }
       if (removed !== null) {
         cleared += removed;
         if (removed > 0) {
@@ -4889,7 +4929,7 @@ function zuSnowCreateSimulation(opts) {
      * 换代或超支驱逐后立件池永远不再重生）。顺序＝对账（树/礼物的占位与预算先就位）→ 篝火/路灯按
      * 优先级落位（放不下才走让位链）→ 礼物队列；立件不挤掉礼物落位。 */
     if (++decorClock >= 15) { decorClock = 0; reconcileDecor(); syncGroundDecor(); drainGiftQueue(); }
-    for (var ri = 0; ri < piles.length; ri++) piles[ri].relax(plow && plow.region === ri ? plow.front : undefined);
+    for (var ri = 0; ri < piles.length; ri++) { piles[ri].relax(plow && plow.region === ri ? plow.front : undefined); piles[ri].bankTick(stepSize); }
     stepVisualAndBuddies();
     for (var n = snowmen.length - 1; n >= 0; n--) {
       var man = snowmen[n];

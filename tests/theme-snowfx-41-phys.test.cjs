@@ -411,6 +411,27 @@ test("靠墙雪堤避开被控件压住的列：窄窗地面横贯全窗、输�
   }
 });
 
+/* ---------- 1.3.2 后段：铲车推平两侧雪堤＋慢回长（用户：除雪时两侧的雪堆雪丘没有清理掉） ---------- */
+test("铲车推平两侧雪堤：刀过处削到残根、账本不动；之后按长周期回长大半", () => {
+  const SURF = [{ id: "g", epoch: 1, kind: "floor", role: "ground", x0: 0, x1: 600, top: 0, baseY: 400, legal: true }];
+  const sim = api.zuSnowCreateSimulation({ width: 600, height: 400, maxDepth: 44, rng: lcg(4234), snowBody: true, surfaces: SURF });
+  assert.equal(sim.setGeometry(SURF, { width: 600, height: 400 }, { x: 0, y: 0, width: 600, height: 400 }), true, "带雪视口建堤");
+  const peak = 2.4 * 44;
+  const liftAt = (i) => 400 - sim.snapshot().piles[0].baseProfile[i];
+  assert.ok(Math.abs(liftAt(0) - peak) < 0.6 && Math.abs(liftAt(199) - peak) < 0.6, "两端建堤到峰");
+  assert.equal(sim.requestPlow("manual", 0), true, "铲车出发");
+  for (let i = 0; i < 60 * 12 && sim.snapshot().plow; i++) sim.advance(1 / 60);
+  assert.ok(!sim.snapshot().plow, "铲车跑完");
+  /* 左端最先被推平、铲程后半段已在回长（≈stub＋7s 回长 ≈ 24）；右端最后过刀、贴残根（≈15.9）。 */
+  assert.ok(liftAt(199) < peak * 0.2 + 2, "右端（最后过刀）削到残根：" + liftAt(199).toFixed(1) + "（峰 " + peak.toFixed(1) + "）");
+  assert.ok(liftAt(0) < peak * 0.35, "左端（最先过刀）推平后仅余残根＋回长：" + liftAt(0).toFixed(1));
+  const led = sim.ledger();
+  assert.ok(Math.abs(led.error) <= led.input * 0.001, "堤不在账本里，推平不动守恒：" + led.error.toExponential(2));
+  /* 回长：tau 75s → 60 秒后 ≈55%（stub 15.8 + (峰−stub)×0.55 ≈ 65 > 峰的 45%） */
+  for (let i = 0; i < 60 * 60; i++) sim.advance(1 / 60);
+  assert.ok(liftAt(0) > peak * 0.45, "一分钟后堤回长大半：" + liftAt(0).toFixed(1));
+});
+
 /* ---------- F13 fogDensity：只读 0..1，落雪通量驱动、指数衰减 ---------- */
 test("F13 fogDensity(x)：无落雪为 0；落雪后升高且有界；输入停后指数衰减回 0；NaN 为 0", () => {
   const sim = makeSim({ seed: 4211, snowBody: false, configure: false });   /* 不配发射：通量完全由手动喂雪控制 */
