@@ -485,6 +485,11 @@ function createPetLibrary(deps) {
     });
   }
   function verifyAssetsWithHead(entry, assets, manifestObj, head) {
+    /* acp 渠道边界归一化（codex-pet-share 同款，见 acquireOnlineAssets）：上游画廊生成器 2026-12 起
+     * 给 pet.json 加画廊自有字段（真机 happynailong--aquaxyy 实测 "kind":"object"，不剥除时校验报
+     * unknown_manifest_key(kind)）。按合同七键只剥解析对象——index 对账哈希与入库仍用 assets.manifestBuf
+     * 原始字节（index 记录的 petJsonSha256 是含新增字段原文的哈希），validator 未知键拒绝语义不放宽。 */
+    if (entry.provider === "awesome-codex-pet") manifestObj = petNormalizeManifestKeys(manifestObj);
     const mout = validatePetManifest(manifestObj, { width: head.width, height: head.height }, { allowLegacyV2: entry.provider === "local", allowIdNormalize: entry.provider === "local" });
     if (mout.legacyV2Normalized && entry.warnings.indexOf("legacy_v2_normalized") < 0) entry.warnings.push("legacy_v2_normalized");
     if (mout.idNormalized && entry.warnings.indexOf("id_normalized") < 0) entry.warnings.push("id_normalized");
