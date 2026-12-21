@@ -1,7 +1,7 @@
 /* Geometry cache: ResizeObserver + DPR watcher, never per-frame getBoundingClientRect. */
 function raxCreateResize(opts) {
   var win = opts.window, el = opts.element, onResize = opts.onResize, raf = null, disposed = false, bindings = [];
-  var last = { width: 0, height: 0, dpr: 0 }, ro = null, mq = null;
+  var last = { width: 0, height: 0, dpr: 0 }, ro = null, mq = null, resBinding = null;
   function listen(target, name, fn) { target.addEventListener(name, fn); bindings.push([target, name, fn]); }
   function measure() {
     raf = null;
@@ -16,9 +16,18 @@ function raxCreateResize(opts) {
   if (typeof win.ResizeObserver === "function" && el) { ro = new win.ResizeObserver(schedule); ro.observe(el); }
   else listen(win, "resize", schedule);
   listen(win, "resize", schedule);
-  if (typeof win.matchMedia === "function") {
-    try { mq = win.matchMedia("(resolution: " + (win.devicePixelRatio || 1) + "dppx)"); if (mq) listen(mq, "change", schedule); } catch (e) { mq = null; }
+  /* The resolution query only fires for the DPR it was created at: after each change it is recreated for
+   * the new value, so a second move between displays (1 → 1.25 → 2) is still seen. The binding record is
+   * reused so dispose() removes the listener from whichever query is current. */
+  function watchResolution() {
+    if (typeof win.matchMedia !== "function") return;
+    try { mq = win.matchMedia("(resolution: " + (win.devicePixelRatio || 1) + "dppx)"); } catch (e) { mq = null; return; }
+    if (!mq) return;
+    if (!resBinding) { resBinding = [mq, "change", onResolution]; bindings.push(resBinding); } else resBinding[0] = mq;
+    mq.addEventListener("change", onResolution);
   }
+  function onResolution() { try { mq.removeEventListener("change", onResolution); } catch (e) { } schedule(); watchResolution(); }   /* 旧查询上的监听当场摘掉 */
+  watchResolution();
   measure();
   return {
     get size() { return last; },

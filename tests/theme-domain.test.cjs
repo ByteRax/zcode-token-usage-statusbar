@@ -7,7 +7,7 @@ const { createTimers, createMemFs, createTransport, createCatalogFixture, create
   makeWindow, loadThemeDomain, clone, realTokensPayload, tokenNodes, schemaPackage, SCHEMA_OBJ } = require("./helpers/theme-fixtures.cjs");
 
 const ASSETS = "/fixture/home/raxbox-theme/assets";
-const SNOW_PKGS = ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.1", "snowtale.schema@1.0.0"];
+const SNOW_PKGS = ["pixi@8.23.0", "fx@1.0.1", "snowtale@1.0.1", "snowtale.schema@1.0.0"];
 const TOKENS = { scene: { "s-bg": "#fff" }, color: {} };
 
 function setup({ deps = {}, fail } = {}) {
@@ -64,6 +64,7 @@ test("动作校验：未知动作／坏协议／坏形状一律 invalid_request�
     { action: "theme-fault", protocol: 1, themeId: "../x", lockDigest: "zz", code: "c" },
     { action: "theme-remove", protocol: 1, themeId: "snowtale" },
     { action: "theme-rollback", protocol: 1 },
+    { action: "theme-prefetch", protocol: 2, themeId: "snowtale", expectedRevision: 1 },
   ];
   for (const req of bogus) {
     const reply = await s.h.request(s.wc, req);
@@ -336,4 +337,255 @@ test("P5 revision_conflict 回执带权威快照（渲染端先落账再回调�
     candidate: { activeThemeId: "builtin.native", runtime: { quality: "adaptive" }, settings: {} } });
   assert.equal(bad.error, "io_error");
   assert.equal(bad.snapshot, undefined, "普通失败不带快照");
+});
+
+/* ---------- 自动同步（插件发版后把已装主题包更到最新，§8.1／§8.2 增补）：theme-sync／theme-prefetch ---------- */
+test("theme-sync：未装主题零网络；同代重复调用 skipped；已装但通道未配置拒且不置位", async () => {
+  const s = setup();
+  const empty = await s.h.request(s.wc, { action: "theme-sync", protocol: 1 });
+  assert.equal(empty.ok, true);
+  assert.equal(empty.themes.length, 0);
+  assert.equal(s.transport.calls.length, 0, "没装过主题就不碰网络");
+  const again = await s.h.request(s.wc, { action: "theme-sync", protocol: 1 });
+  assert.equal(again.skipped, true, "同代重复调用一律 skipped，多窗口不重复驱动");
+  const off = setup();
+  await off.install();   // 先装（通道开着）：装好之后才关通道
+  off.h.deps.themeTrust.configured = false;
+  const refused = await off.h.request(off.wc, { action: "theme-sync", protocol: 1 });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.error, "channel_unconfigured");
+  const retry = await off.h.request(off.wc, { action: "theme-sync", protocol: 1 });
+  assert.equal(retry.error, "channel_unconfigured", "失败不置位：同代内仍可重试");
+  /* 并发门：清单响应挂起期间第二窗口一律 skipped；超时失败回滚后同代可重试 */
+  const c = setup();
+  await c.install();
+  const doc = c.store.get().doc;
+  const back = await c.h.request(c.wc, { action: "theme-apply", protocol: 1, expectedRevision: doc.revision,
+    candidate: { activeThemeId: "builtin.native", runtime: { quality: "adaptive" }, settings: {} } });
+  assert.equal(back.ok, true, JSON.stringify(back));
+  c.transport.push({ timeout: true });   // 清单响应悬挂（request 本体不落定）：race 的单请求总时长超时才生效（pending 挂在读流上，fCat 读循环无时钟保护）
+  const first = c.h.request(c.wc, { action: "theme-sync", protocol: 1 });   // 在途（响应挂起）
+  const second = await c.h.request(makeWindow(2), { action: "theme-sync", protocol: 1 });
+  assert.equal(second.skipped, true, "先占门：并发第二窗口不重复驱动");
+  await c.timers.advance(70000);   // 单请求总时长超时 → fail(timeout) 且回滚旗标
+  const firstReply = await first;
+  assert.equal(firstReply.ok, false);
+  assert.equal(firstReply.error, "timeout");
+  c.transport.push({ body: c.fx.buildCatalog({ versions: { snowtale: "1.2.4", fx: "1.1.0" }, sequence: 8 }).bytes });
+  const retried = await c.h.request(c.wc, { action: "theme-sync", protocol: 1 });
+  assert.equal(retried.ok, true, "失败回滚：同代内可重试");
+  assert.equal(retried.themes.find((t) => t.themeId === "snowtale").latest.version, "1.2.4");
+  /* 回放与过期的回滚路径：fail 后旗标回滚，同代内推上正常清单即可接续成功 */
+  const rp = setup();
+  await rp.install();   // seq 7 清单已落盘
+  const replayed = rp.fx.buildCatalog({ versions: { snowtale: "1.2.4", fx: "1.1.0" }, sequence: 7,
+    mutate: (obj) => { obj.issuedAt = new Date(Date.now() - 7200e3).toISOString().replace(/\.\d{3}Z$/, "Z"); } });   // 同号不同字节＝回放
+  rp.transport.push({ body: replayed.bytes });
+  const r1 = await rp.h.request(rp.wc, { action: "theme-sync", protocol: 1 });
+  assert.equal(r1.ok, false);
+  assert.equal(r1.error, "replayed_catalog");
+  rp.transport.push({ body: rp.fx.buildCatalog({ versions: { snowtale: "1.2.4", fx: "1.1.0" }, sequence: 8 }).bytes });
+  const r1b = await rp.h.request(rp.wc, { action: "theme-sync", protocol: 1 });
+  assert.equal(r1b.ok, true, "replayed 回滚：同代内推正常清单可接续成功");
+  assert.equal(r1b.themes.find((t) => t.themeId === "snowtale").latest.version, "1.2.4");
+  const ex = setup();
+  await ex.install();
+  const stale = ex.fx.buildCatalog({ versions: { snowtale: "1.2.4", fx: "1.1.0" }, sequence: 9,
+    issuedAt: new Date(Date.now() - 7200e3).toISOString().replace(/\.\d{3}Z$/, "Z"),
+    expiresAt: new Date(Date.now() - 3600e3).toISOString().replace(/\.\d{3}Z$/, "Z") });
+  ex.transport.push({ body: stale.bytes });
+  const r2 = await ex.h.request(ex.wc, { action: "theme-sync", protocol: 1 });
+  assert.equal(r2.ok, false);
+  assert.equal(r2.error, "expired_catalog");
+  ex.transport.push({ body: ex.fx.buildCatalog({ versions: { snowtale: "1.2.4", fx: "1.1.0" }, sequence: 10 }).bytes });
+  const r2b = await ex.h.request(ex.wc, { action: "theme-sync", protocol: 1 });
+  assert.equal(r2b.ok, true, "expired 回滚：同代内推正常清单可接续成功");
+  assert.equal(r2b.themes.find((t) => t.themeId === "snowtale").latest.version, "1.2.4");
+});
+
+test("theme-sync：装旧版后报新版（活动与非激活同报）；目录下架的主题不带 latest", async () => {
+  const s = setup();
+  await s.install();   // snowtale 1.0.1 激活
+  const doc = s.store.get().doc;
+  const back = await s.h.request(s.wc, { action: "theme-apply", protocol: 1, expectedRevision: doc.revision,
+    candidate: { activeThemeId: "builtin.native", runtime: { quality: "adaptive" }, settings: {} } });
+  assert.equal(back.ok, true, JSON.stringify(back));
+  const v2 = s.fx.buildCatalog({ versions: { snowtale: "1.2.4", fx: "1.1.0" }, sequence: 8 });
+  s.transport.push({ body: v2.bytes });
+  const r = await s.h.request(s.wc, { action: "theme-sync", protocol: 1 });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const snow = r.themes.find((t) => t.themeId === "snowtale");
+  assert.equal(snow.active, false, "切回默认后是非激活已装主题");
+  assert.equal(snow.current, "1.0.1");
+  assert.equal(snow.latest.version, "1.2.4");
+  const repeat = await s.h.request(s.wc, { action: "theme-sync", protocol: 1 });
+  assert.equal(repeat.skipped, true);
+  /* 下架：seq 9 清单删掉 snowtale 主题条目（新夹具、新域代） */
+  const t = setup();
+  await t.install();
+  const gone = t.fx.buildCatalog({ versions: { snowtale: "1.2.4", fx: "1.1.0" }, sequence: 9,
+    mutate: (obj) => { obj.themes = obj.themes.filter((x) => x.id !== "snowtale"); } });
+  t.transport.push({ body: gone.bytes });
+  const g = await t.h.request(t.wc, { action: "theme-sync", protocol: 1 });
+  const gsnow = g.themes.find((x) => x.themeId === "snowtale");
+  assert.ok(gsnow, "已装主题仍在列");
+  assert.equal(gsnow.latest, null, "目录下架＝不带 latest，渲染端不会动它（照常离线可用）");
+  /* hostApi 不符（目录主题条目 hostApi≠1）：同样不带 latest（inst 守卫），渲染端不会空发注定失败的驱动 */
+  const u = setup();
+  await u.install();
+  const bad = u.fx.buildCatalog({ versions: { snowtale: "1.2.4", fx: "1.1.0" }, sequence: 9,
+    mutate: (obj) => { obj.themes.find((x) => x.id === "snowtale").hostApi = 2; } });
+  u.transport.push({ body: bad.bytes });
+  const ur = await u.h.request(u.wc, { action: "theme-sync", protocol: 1 });
+  const usnow = ur.themes.find((x) => x.themeId === "snowtale");
+  assert.ok(usnow, "已装主题仍在列");
+  assert.equal(usnow.latest, null, "hostApi 不符＝不带 latest");
+  /* 活动主题分支（cur 取 doc.lock）：装后不切回直接同步，active 与 latest 都按运行中的锁给出 */
+  const a = setup();
+  await a.install();
+  a.transport.push({ body: a.fx.buildCatalog({ versions: { snowtale: "1.2.4", fx: "1.1.0" }, sequence: 8 }).bytes });
+  const ar = await a.h.request(a.wc, { action: "theme-sync", protocol: 1 });
+  const asnow = ar.themes.find((x) => x.themeId === "snowtale");
+  assert.equal(asnow.active, true, "激活中的主题 active 标记为真");
+  assert.equal(asnow.current, "1.0.1");
+  assert.equal(asnow.latest.version, "1.2.4", "活动主题同样报可更新");
+});
+
+async function switchBackToNative(s) {   // 装好 snowtale 后切回默认：造「已装非激活」现场，返回切回后的 revision
+  const doc = s.store.get().doc;
+  const back = await s.h.request(s.wc, { action: "theme-apply", protocol: 1, expectedRevision: doc.revision,
+    candidate: { activeThemeId: "builtin.native", runtime: { quality: "adaptive" }, settings: {} } });
+  assert.equal(back.ok, true, JSON.stringify(back));
+  return back.snapshot.revision;
+}
+function pushNewCatalog(s, seq, mutate) {   // 新清单落盘（theme-sync accept 的同款语义：sequence 更大即被接受）
+  const v2 = s.fx.buildCatalog(Object.assign({ versions: { snowtale: "1.2.4", fx: "1.1.0" }, sequence: seq }, mutate ? { mutate } : {}));
+  s.transport.push({ body: v2.bytes });
+  return v2;
+}
+async function settleOp(s, operationId) {
+  let op = s.h.inst.api.debugOps().get(operationId);
+  for (let i = 0; i < 400 && !(op && op.finished); i++) { await s.h.flush(4); if (i % 8 === 7) await s.timers.advance(2000); op = s.h.inst.api.debugOps().get(operationId); }   // 网络类失败走 RETRY 退避：虚拟时钟要推进
+  assert.ok(op && op.finished, "操作未落定");
+  return op;
+}
+
+test("theme-prefetch：非激活已装主题落新锁与字节即止——不试用不提交、文档不动；下次应用即新版", async () => {
+  const s = setup();
+  await s.install();
+  const rev = await switchBackToNative(s);
+  const v2 = pushNewCatalog(s, 8);
+  const synced = await s.h.request(s.wc, { action: "theme-sync", protocol: 1 });
+  const snow = synced.themes.find((t) => t.themeId === "snowtale");
+  assert.equal(snow.active, false);
+  assert.ok(snow.latest, JSON.stringify(snow));
+  for (const key of ["fx@1.1.0", "snowtale@1.2.4", "fixture.rain@1.0.1"]) {   // 盘上已有 pixi@8.23.0 与 snowtale.schema@1.0.0
+    const asset = v2.obj.packages.find((p) => p.id + "@" + p.version === key).assetName;
+    s.transport.push({ match: (url) => url.endsWith(asset), body: v2.compressed.get(key) });
+  }
+  const pf = await s.h.request(s.wc, { action: "theme-prefetch", protocol: 1, themeId: "snowtale", expectedRevision: rev });
+  assert.equal(pf.ok, true, JSON.stringify(pf));
+  const commitsBefore = s.store.calls.commit;
+  const op = await settleOp(s, pf.operationId);
+  assert.equal(op.error, null, JSON.stringify(op.error));
+  assert.equal(op.detail && op.detail.prefetched, true, "终态带 prefetched");
+  assert.ok(!s.wc.themeEvents.some((e) => e.type === "trial" && e.operationId === pf.operationId), "不试运行（trial 是窗口内交付，预取没有语义；install 自带的 trial 不算）");
+  assert.equal(s.store.calls.commit, commitsBefore, "不提交（提交＝应用，绝不静默切换活动主题）");
+  const doc = s.store.get().doc;
+  assert.equal(doc.revision, rev, "文档零改动");
+  assert.equal(doc.activeThemeId, "builtin.native");
+  assert.equal(doc.lock, null);
+  const load = await s.h.request(s.wc, { action: "theme-load", protocol: 1, themeId: "snowtale", lang: "zh", tokens: TOKENS });
+  assert.equal(load.ok, true, JSON.stringify(load));
+  assert.equal(load.version, "1.2.4", "下次应用取该主题最高序号锁＝预取的新版（试运行照常兜底）");
+});
+
+test("theme-prefetch：下载失败即 failed——盘上旧锁保留，下次 load 仍是旧版；revision 冲突在操作内报", async () => {
+  const s = setup();
+  await s.install();
+  const rev = await switchBackToNative(s);
+  pushNewCatalog(s, 8);
+  await s.h.request(s.wc, { action: "theme-sync", protocol: 1 });
+  const pf = await s.h.request(s.wc, { action: "theme-prefetch", protocol: 1, themeId: "snowtale", expectedRevision: rev });
+  assert.equal(pf.ok, true);
+  const op = await settleOp(s, pf.operationId);
+  assert.equal(op.error, "not_found", "资产未提供（404）→ 失败；锁未落盘");
+  const load = await s.h.request(s.wc, { action: "theme-load", protocol: 1, themeId: "snowtale", lang: "zh", tokens: TOKENS });
+  assert.equal(load.ok, true);
+  assert.equal(load.version, "1.0.1", "失败不落新锁：盘上还是旧版");
+  const badRev = await s.h.request(s.wc, { action: "theme-prefetch", protocol: 1, themeId: "snowtale", expectedRevision: 99 });
+  assert.equal(badRev.ok, true, "revision 冲突受理照常（与其他意图同口径：冲突在操作内报）");
+  const badOp = await settleOp(s, badRev.operationId);
+  assert.equal(badOp.error, "revision_conflict");
+});
+
+test("theme-prefetch：同窗口在途互斥（busy）；可被 theme-cancel 中止", async () => {
+  const s = setup();
+  await s.install();
+  const rev = await switchBackToNative(s);
+  const v2 = pushNewCatalog(s, 8);
+  await s.h.request(s.wc, { action: "theme-sync", protocol: 1 });
+  for (const key of ["fx@1.1.0", "snowtale@1.2.4"]) {   // 两路下载都挂起：操作稳定在途
+    const asset = v2.obj.packages.find((p) => p.id + "@" + p.version === key).assetName;
+    s.transport.push({ match: (url) => url.endsWith(asset), pending: true });
+  }
+  const pf1 = await s.h.request(s.wc, { action: "theme-prefetch", protocol: 1, themeId: "snowtale", expectedRevision: rev });
+  assert.equal(pf1.ok, true);
+  const pf2 = await s.h.request(s.wc, { action: "theme-prefetch", protocol: 1, themeId: "snowtale", expectedRevision: rev });
+  assert.equal(pf2.ok, false);
+  assert.equal(pf2.error, "busy", "与 prepare 同一口径：同窗口单在途操作");
+  const c = await s.h.request(s.wc, { action: "theme-cancel", protocol: 1, operationId: pf1.operationId });
+  assert.equal(c.ok, true, JSON.stringify(c));
+  const op = await settleOp(s, pf1.operationId);
+  assert.equal(op.stage, "cancelled");
+});
+
+test("渲染端 zuThemeAutoSync 编排：按操作终态串行、活动主题发 update、非激活/身份不符发 prefetch、busy 直接放弃、skipped 不驱动", async () => {
+  const fs2 = require("node:fs"), path2 = require("node:path"), vm = require("node:vm");
+  const sandbox = {};
+  vm.createContext(sandbox);
+  vm.runInContext(fs2.readFileSync(path2.join(__dirname, "..", "src", "overlay", "05-theme-client.js"), "utf8"), sandbox, { filename: "05-theme-client.js" });
+  const sent = [];
+  /* fake client：受理回执带递增 operationId；事件面（onEvent/fire）驱动链的终态等待；failAction 模拟 busy 拒绝。
+   * 沙箱无 window：120 s 兜底分支被 typeof 守卫跳过，链纯靠事件放行。 */
+  const mkClient = (themes, skipped, activeId, sink, failAction) => { const box = sink || sent, evtSubs = []; return { sent: box,
+    snapshot: () => ({ revision: 5, lock: { themeId: activeId || "snowtale" } }), lang: () => "zh", tokens: () => ({ scene: {}, color: {} }),
+    onEvent(fn) { evtSubs.push(fn); return function () { const i = evtSubs.indexOf(fn); if (i >= 0) evtSubs.splice(i, 1); }; },
+    fire(evt) { for (const fn of evtSubs.slice()) fn(evt); },
+    request(action, payload, done) { box.push({ action, payload });
+      if (action === "theme-sync") done(skipped ? { ok: true, skipped: true } : { ok: true, themes });
+      else if (failAction && action === failAction) done({ ok: false, error: "busy" });
+      else done({ ok: true, operationId: "op-" + box.length }); } }; };
+  const c1 = mkClient([
+    { themeId: "snowtale", current: "1.0.1", active: true, latest: { version: "1.2.4", sequence: 8 } },
+    { themeId: "fixture.rain", current: "1.0.0", active: false, latest: { version: "1.0.1", sequence: 8 } },
+    { themeId: "gone", current: "1.0.0", active: false, latest: null }]);
+  sandbox.zuThemeAutoSync(c1);
+  assert.deepEqual(sent.map((x) => x.action), ["theme-sync", "theme-prepare"], "第一项受理后停住等终态：域同窗口单在途操作，提前发第二项必 busy");
+  assert.equal(sent[1].payload.themeId, "snowtale");
+  assert.equal(sent[1].payload.intent, "update", "活动主题走 update 全链（试运行＋提交）");
+  assert.equal(sent[1].payload.expectedRevision, 5, "revision 执行时现取");
+  c1.fire({ type: "progress", operationId: "op-2", stage: "done" });
+  assert.deepEqual(sent.map((x) => x.action), ["theme-sync", "theme-prepare", "theme-prefetch"], "终态事件放行第二项");
+  c1.fire({ type: "progress", operationId: "op-2", stage: "done" });
+  assert.equal(sent.length, 3, "同 op 迟到的重复终态不再触发（moved 守卫）：next 不双调");
+  assert.equal(sent[2].payload.themeId, "fixture.rain");
+  assert.equal(sent[2].payload.intent, undefined, "prefetch 不带 intent（域内固定 update 语义）");
+  /* sync 期间活动主题已被切换：执行时按现取快照定臂，旧活动主题降级为预取（绝不静默切回） */
+  const sent2 = [];
+  const c2 = mkClient([{ themeId: "snowtale", current: "1.0.1", active: true, latest: { version: "1.2.4", sequence: 8 } }], false, "fixture.rain", sent2);
+  sandbox.zuThemeAutoSync(c2);
+  assert.deepEqual(sent2.map((x) => x.action), ["theme-sync", "theme-prefetch"], "身份不符：降级预取，不静默切回");
+  /* 受理失败（busy）：直接放弃该项，链继续 */
+  const sent3 = [];
+  sandbox.zuThemeAutoSync(mkClient([
+    { themeId: "snowtale", current: "1.0.1", active: true, latest: { version: "1.2.4", sequence: 8 } },
+    { themeId: "fixture.rain", current: "1.0.0", active: false, latest: { version: "1.0.1", sequence: 8 } }], false, "snowtale", sent3, "theme-prepare"));
+  assert.deepEqual(sent3.map((x) => x.action), ["theme-sync", "theme-prepare", "theme-prefetch"], "busy 拒绝直接放行下一项");
+  sandbox.zuThemeAutoSync(mkClient([], true));
+  assert.equal(sent.length, 4, "skipped：只发 sync 本身，不驱动后续（主链尾项 prefetch 仍挂着等终态）");
+  assert.equal(sent[3].action, "theme-sync");
+  sandbox.zuThemeAutoSync(mkClient(null, false));
+  assert.equal(sent.length, 5, "sync 失败回执不驱动");
+  assert.equal(sent[4].action, "theme-sync");
 });

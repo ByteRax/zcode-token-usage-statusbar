@@ -2,7 +2,10 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v830";   // v829 old → v830 new（snowtale 升版 1.0.1：主批设置表单改动按内容寻址纪律升版，theme_pkg build 回填两份静态目录字节）
+    var VERSION = "v832";   // v831 old → v832 new（FrostRink 冰霜待机主题上架：frostrink@1.0.0 进目录与打包链，主题卡缩略图改 ZU_THEME_THUMBNAILS 查表；snowtale 同步 1.2.6——12-18 设置表单微调随包内容按不可变纪律顺延）
+    // 上一版：v828 old → v831 new（主题包自动同步：浮层首份快照落地后 zuThemeAutoSync 一拍——活动主题走 update 全链、非激活主题 theme-prefetch 落新锁即止；v829、v830 被并行线运行目录构建占用，跳号防撞）
+    // 再上一版：v827 old → v828 new（issue 998 第二根因：换发被判令牌失效即改读新式登录态键重试，plan_auth 回执带失败环节并在浮层展示；v826、v827 已随 PR 1000/1001 占用）
+    // 再上一版：v826 old → v827 new（主题目录行同步 snowtale 1.2.5 版本与字节——雪球直接拖拽与甩出砸散、伙伴下地面搭梯子回檐口、摆件拖出输入框、材质档雪堆修复、质量阶梯降档门槛放宽、雪球摞着不限两个可拖可打倒在按需下载的场景包里，常驻体积不变）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -96,6 +99,9 @@
       ".zusage-root.zu-cs .sep{display:none!important}" +
       ".zusage-root.zu-cs .it{display:inline-flex;align-items:center;min-width:0;max-width:160px;height:28px;padding:0 8px;border-radius:8px;background:transparent;transition:background .12s}" +
       ".zusage-root.zu-cs .it:hover,.zusage-root.zu-cs .it:focus-visible{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)))}" +
+      /* Quota Monitor 1.1 R2：多来源额度格在工具行形态下不受单格 160px 帽——它的宽度由组内预算约束（上限＝csBox 宽帽，
+         即 zuCsRoom 的余量，见 11 分片 quotaBarSync）；量不到余量时不带该标记，仍受 160px 帽兜底。 */
+      ".zusage-root.zu-cs .it.zu-qbar[data-zusage-budget=\"1\"]{max-width:none}" +
       ".zusage-root.zu-cs .it .v{overflow:hidden;text-overflow:ellipsis}" +
       /* 显示模式=仅图标：藏值/附加说明/速度标签，格留图标（恒 28px 圆角方块） */
       ".zusage-root.zu-cs-icon .it{padding:0 7px;min-width:28px;justify-content:center}" +
@@ -107,6 +113,8 @@
        * 分界线弱化：1px、宿主边框色 70% 透明度，data-zu-on 由 cs 层按设置切换。 */
       "[data-raxbox-composer-status]{display:inline-flex;align-items:center;min-width:0;max-width:100%;flex:0 99 auto;gap:4px}" +
       "[data-raxbox-composer-status][data-zu-off='1']{display:none}" +
+      /* Quota Monitor 1.1 R2：工具行只放得下 ··· 的极窄档——各格已折进 ···，⚙ 暂隐让出宽度（额度入口经 ··· 菜单仍可达） */
+      "[data-raxbox-composer-status][data-zu-min='1'] .zu-gear{display:none}" +
       "[data-raxbox-pill-group]{display:inline-flex;align-items:center;min-width:0;max-width:100%;overflow:hidden;gap:4px}" +
       "[data-raxbox-composer-divider]{display:none;width:1px;height:16px;margin:0 2px;flex:0 0 auto;background:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));opacity:.7}" +
       "[data-raxbox-composer-divider][data-zu-on='1']{display:block}" +
@@ -267,16 +275,13 @@
        * margin-left:auto 靠右不挤宿主 elapsed 计时；其余同 subrate 一族。 */
       ".zu-substat{flex:0 0 auto;white-space:nowrap;cursor:help;font-size:12px;line-height:1.4;font-weight:600;font-variant-numeric:tabular-nums;margin-left:auto;padding-left:10px}" +
       /* v159 状态词流光（用户规格）：复刻宿主 .zcode-loading-label 同款参数——subtle→foreground→subtle
-       * 横向渐变 background-clip:text 扫光 1.4s；类名/关键帧自有命名，不依赖宿主全局类防其改版。
-       * reduced-motion 停动画（与宿主一致，渐变停在可见段）。 */
+       * 横向渐变 background-clip:text 扫光 1.4s；类名/关键帧自有命名，不依赖宿主全局类防其改版。 */
       "@keyframes zu-loading-shimmer{0%{background-position:200% 0}to{background-position:-200% 0}}" +
       ".zu-live.zu-shimmer{background-image:linear-gradient(90deg,var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3)) 35%,var(--zu-ui-c-text,var(--color-foreground,#e9edf4)) 50%,var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3)) 65%);color:#0000;-webkit-text-fill-color:transparent;background-position:200% 0;background-size:200% 100%;-webkit-background-clip:text;background-clip:text;font-weight:500;animation:1.4s linear infinite zu-loading-shimmer;display:inline-block}" +
-      "@media (prefers-reduced-motion:reduce){.zu-live.zu-shimmer{animation:none;background-position:50% 0}}" +
       /* v540 估算态零占宽视觉信号：不复用 .zu-shimmer（会抹掉十档色阶与 .zu-ultra 渐变），
-       * 改用轻微透明度呼吸区分生成中字符估算；v576 起 reduced-motion 只停动画，估算态与普通数值面同观感（用户实报去掉下划线）。 */
+       * 改用轻微透明度呼吸区分生成中字符估算（用户实报去掉下划线）。 */
       "@keyframes zu-est-pulse{0%,100%{opacity:1}50%{opacity:.72}}" +
       ".zu-live.zu-est{animation:1.8s ease-in-out infinite zu-est-pulse}" +
-      "@media (prefers-reduced-motion:reduce){.zu-live.zu-est{animation:none}}" +
       ".dim{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font-weight:400}" +
       /* 三档状态色刻意不走客户端变量（v58.1）：terminal-bright-* 是语法高亮色板，
        * 绿档在条面小字号/细进度条上发白（用户实测）；改用高对比自调档，
@@ -598,7 +603,6 @@
       ".zu-quota-float[data-zusage-qstyle=battery] .zu-qfloat-track{height:6px;border-radius:1px}" +
       ".zu-quota-float[data-zusage-qstyle=segments] .zu-qfloat-track{height:9px;border-radius:0;" +
       "mask:repeating-linear-gradient(90deg,#000 0 calc(20% - 2px),transparent calc(20% - 2px) 20%)}" +
-      "@media(prefers-reduced-motion:reduce){.zu-quota-float .zu-qseg{animation:none}}" +
       /* v382 离屏测量探针：盒模型与 .zu-quota 同款（padding/gap/height/字体），不复用类名以避全局选择器污染 */
       ".zu-qmeasure{display:inline-flex;align-items:center;gap:5px;height:1.75rem;padding:0 3px;border-radius:.5rem;white-space:nowrap;box-sizing:border-box;" +
       "font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);font-size:calc(var(--text-ui-base,var(--ui-font-size,14px)) - 1px);font-weight:700;font-variant-numeric:tabular-nums}" +
@@ -636,6 +640,48 @@
       ".zu-quota[data-zusage-light] .zu-qico.zu-qb-crit{color:#d8482f}" +
       ".zu-quota[data-zusage-light] .zu-qico.zu-qb-exc{color:#d8482f}" +
       ".zu-quota[data-zusage-light] .zu-qextra{color:#8a8a8a}" +
+      /* issue 982 多来源额度组：工具栏 chip（.zu-quota-multi）、状态栏额度格（.it.zu-qbar）与离屏探针共用一套子项
+       * 规则——每个来源一个 .zu-qitem（名称或徽章＋面值），+N 紧凑入口 .zu-qmore。颜色只落在分段（沿用
+       * QUOTA_BANDS 档位类），容器与名称不着新色；Token 包装沿用上方已登记的内层回退形态，不新增颜色字面量。
+       * .zu-qmeasure 镜像规则让探针按同一盒模型量整组宽度（+N 与间隙天然计入）。 */
+      ".zu-quota.zu-quota-multi,.zu-qmeasure[data-zusage-qlevel=multi],.zu-qbar{gap:7px}" +
+      ".zu-quota .zu-qitem,.zu-qmeasure .zu-qitem,.zu-qbar .zu-qitem{display:inline-flex;align-items:center;gap:4px;min-width:0;white-space:nowrap;border-radius:.3rem}" +
+      ".zu-quota .zu-qitem:focus-visible,.zu-quota .zu-qmore:focus-visible,.zu-qbar .zu-qitem:focus-visible,.zu-qbar .zu-qmore:focus-visible{" +
+      "outline:2px solid var(--zu-ui-c-focus,var(--color-input-border-focused,var(--color-brand,#57c8ff)));outline-offset:1px}" +
+      ".zu-quota .zu-qitem:hover,.zu-qbar .zu-qitem:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)))}" +
+      /* Quota Monitor 1.1 R2：名称不再按 9em 省略——长名的区分后缀在末尾（「· 实例」），省略号会把它截掉、让两个长名实例
+         看起来一样；展示名本身已在 00 分片 zuQuotaDisplayName 截到 ≤48 字且保住后缀，放不放得下交给组内预算
+         （放不下就降到带序号的简称 / 徽章）。 */
+      ".zu-quota .zu-qname,.zu-qmeasure .zu-qname,.zu-qbar .zu-qname{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,rgba(255,255,255,.5)));font-weight:600}" +
+      ".zu-quota .zu-qbadge,.zu-qmeasure .zu-qbadge,.zu-qbar .zu-qbadge{display:inline-flex;align-items:center;justify-content:center;min-width:1.5em;height:1.5em;padding:0 .3em;border-radius:.35em;" +
+      "background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,rgba(255,255,255,.5)));font-size:.8em;font-weight:700;line-height:1}" +
+      ".zu-quota .zu-qitem-cur .zu-qname,.zu-qmeasure .zu-qitem-cur .zu-qname,.zu-qbar .zu-qitem-cur .zu-qname{color:var(--zu-ui-c-text,var(--color-foreground,#fff));text-decoration:underline dotted;text-underline-offset:3px}" +
+      ".zu-quota .zu-qitem-cur .zu-qbadge,.zu-qmeasure .zu-qitem-cur .zu-qbadge,.zu-qbar .zu-qitem-cur .zu-qbadge{" +
+      "background:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,rgba(255,255,255,.5)));color:var(--zu-ui-c-surface-alt,var(--color-popover,var(--color-tooltip,#29282b)))}" +
+      ".zu-quota .zu-qmore,.zu-qmeasure .zu-qmore,.zu-qbar .zu-qmore{display:inline-flex;align-items:center;height:1.45em;padding:0 .45em;border-radius:1em;" +
+      "background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,rgba(255,255,255,.5)));" +
+      "font-weight:700;font-size:.9em;line-height:1;cursor:pointer}" +
+      ".zu-quota .zu-qmore:hover,.zu-quota .zu-qmore:focus-visible,.zu-qbar .zu-qmore:hover,.zu-qbar .zu-qmore:focus-visible{color:var(--zu-ui-c-text,var(--color-foreground,#fff))}" +
+      ".zu-quota .zu-qitem-restart .zu-qseg.dim,.zu-qbar .zu-qitem-restart .zu-qseg.dim{text-decoration:underline dotted;text-underline-offset:3px}" +
+      ".zu-qbar{display:inline-flex;align-items:center;cursor:pointer}" +
+      /* Quota Monitor 1.1 R2：面上的状态标记（查询中 ⟳ / 过期），文字符号＋aria，不只靠颜色；探针里的片段包装层
+       * （每片段一个 flex 项，宽即该来源子项的固有宽）；浮窗块名后的同名序号简称。不新增颜色字面量。 */
+      ".zu-quota .zu-qmark,.zu-qmeasure .zu-qmark,.zu-qbar .zu-qmark{font-size:.75em;font-weight:400;line-height:1;white-space:nowrap;opacity:.8}" +
+      ".zu-qmeasure .zu-qfrag{display:inline-flex;flex:0 0 auto}" +
+      ".zu-quota-float .zu-qfloat-ishort{font-weight:400;opacity:.75;font-size:.9em}" +
+      /* issue 982 多来源浮窗：多项限高滚动；每块＝来源名行（名称＋本块 ↻）＋该来源的电池 / 横条 / 分段；
+       * 「各条为剩余比例」标注行（单源浮窗同一句）。单项浮窗的盒模型不变。 */
+      ".zu-quota-float[data-zusage-qmulti] .zu-qfloat-content{max-height:min(60vh,360px);overflow-y:auto;padding-right:2px}" +
+      ".zu-quota-float .zu-qfloat-item{display:grid;gap:3px;padding-top:4px;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.16)))}" +
+      ".zu-quota-float .zu-qfloat-legend+.zu-qfloat-item,.zu-quota-float .zu-qfloat-content>.zu-qfloat-item:first-child{padding-top:0;border-top:0}" +
+      ".zu-quota-float .zu-qfloat-legend{font-weight:400;opacity:.7}" +
+      ".zu-quota-float .zu-qfloat-ihead{display:flex;align-items:center;gap:6px;min-width:0}" +
+      ".zu-quota-float .zu-qfloat-iname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}" +
+      ".zu-quota-float .zu-qfloat-icur{font-weight:400;opacity:.75}" +
+      ".zu-quota-float .zu-qfloat-irefresh{width:18px;height:18px;margin:0 -2px 0 0;font-size:.875em}" +
+      ".zu-quota-float .zu-qfloat-ibody{display:grid;gap:3px}" +
+      ".zu-quota-float .zu-qfloat-item:focus-visible{outline:2px solid var(--zu-ui-c-focus,var(--color-input-border-focused,var(--color-brand,#57c8ff)));outline-offset:1px}" +
+      ".zu-quota-float .zu-qfloat-empty{white-space:normal;overflow-wrap:anywhere}" +
             ".zu-enhance{display:inline-flex;align-items:center;justify-content:center;height:1.75rem;width:1.75rem;padding:0;border-radius:.5rem;border:none;background:transparent;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,rgba(255,255,255,.55)));cursor:pointer;user-select:none;flex:0 0 auto;outline:none}" +
       ".zu-enhance:hover,.zu-enhance:focus-visible{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)));color:var(--zu-ui-c-text,var(--color-foreground,#fff))}" +
       ".zu-enhance:focus-visible{outline:2px solid var(--zu-ui-c-focus,var(--color-input-border-focused,var(--color-brand,#57c8ff)))!important;outline-offset:2px}" +
@@ -737,6 +783,34 @@
       /* 阶段 3 ⚙ 源列表（v103 布局）：每源一张圆角小卡片（dsh QuotaCard 同款），卡片间距与
        * 内边距呼吸开；凭据框限宽不拉满；说明段落（card 直子 pnote）补水平边距 */
       ".zu-src-list{display:flex;flex-direction:column;gap:8px;padding:4px 12px 12px}" +
+      /* issue 982 固定额度来源多选列表：行＝拖动把手｜勾选｜来源名（含实例区分）｜状态或额度｜上下移动（键盘可达）。
+       * 已勾选的行按显示顺序排在前面并可拖动 / 上下移；未勾选的候选排在后面，只可勾选。百分比沿用 .zu-qseg
+       * 的档位色规则。颜色只经既有 Token 包装，不新增颜色字面量。 */
+      ".zu-settings .zu-quota-pinned-wrap{padding:2px 12px 10px}" +
+      ".zu-settings .zu-quota-pinned-wrap[hidden]{display:none}" +
+      ".zu-settings .zu-quota-pinned-cap{font-weight:600;margin:0 0 6px}" +
+      ".zu-settings .zu-quota-pinned-list{display:flex;flex-direction:column;gap:6px}" +
+      /* Quota Monitor 1.1 R2：到限提示（常驻列表下方）；名称文本节点（实例小字与它并列，各自 textContent 更新）；
+       * 过期标记；浮窗位置下不生效的「来源名称 / 最多直接显示」整组隐藏（偏好原值保留）。 */
+      ".zu-settings .zu-pin-limit{margin-top:6px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font-size:calc(var(--ui-font-size,14px) - 1px)}" +
+      ".zu-settings .zu-pin-limit[hidden],.zu-settings .zu-quota-inline-only[hidden],.zu-settings .zu-quota-compact-note[hidden]{display:none}" +
+      ".zu-settings .zu-pin-nm{font-weight:600}" +
+      ".zu-settings .zu-pin-stale{font-weight:400;opacity:.75}" +
+      ".zu-settings .zu-pin-row{display:flex;align-items:center;gap:8px;padding:6px 10px;user-select:none;" +
+      "border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.08)));border-radius:8px}" +
+      ".zu-settings .zu-pin-row.zu-drag-over{outline:2px solid var(--zu-ui-c-focus,var(--color-input-border-focused,var(--color-brand,#57c8ff)));outline-offset:1px}" +
+      ".zu-settings .zu-pin-grip{flex:0 0 10px;height:16px;cursor:grab;touch-action:none;opacity:.55;" +
+      "background:radial-gradient(circle,currentColor .9px,transparent 1.6px) left top/5px 5.3px}" +
+      ".zu-settings .zu-pin-row.zu-pin-off .zu-pin-grip{visibility:hidden}" +
+      ".zu-settings .zu-pin-main{flex:1;min-width:0;display:flex;align-items:center;gap:8px}" +
+      ".zu-settings .zu-pin-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}" +
+      ".zu-settings .zu-pin-inst{font-weight:400;opacity:.75}" +
+      ".zu-settings .zu-pin-state{flex:0 1 auto;min-width:0;white-space:nowrap;text-align:right}" +
+      ".zu-settings .zu-pin-state .zu-qseg{font-variant-numeric:tabular-nums}" +
+      ".zu-settings .zu-pin-actions{display:flex;gap:2px}" +
+      ".zu-settings .zu-pin-actions button{background:none;border:0;padding:2px 4px;color:inherit;cursor:pointer;line-height:1}" +
+      ".zu-settings .zu-pin-actions button:disabled{opacity:.35;cursor:default}" +
+      ".zu-settings .zu-pin-empty{padding:8px 10px;border:1px dashed var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.08)));border-radius:8px;opacity:.85}" +
       ".zu-src-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;padding:10px 12px 11px;" +
       "border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.08)));border-radius:10px}" +
       ".zu-src-name{display:flex;align-items:center;gap:8px;flex:0 0 auto;font-weight:600}" +
@@ -1014,7 +1088,6 @@
       "@media (max-width:719px){.panel.zu-settings{--zu-set-px:12px}}" +
       "@media (max-height:599px){.panel.zu-settings{--zu-set-pt:32px;--zu-set-pb:32px}}" +
       "@media (max-height:359px){.panel.zu-settings{--zu-set-pt:12px;--zu-set-pb:12px;--zu-set-top-safe:12px}.zu-settings .zu-settings-head,.zu-settings .zu-settings-foot{min-height:40px;padding-top:4px;padding-bottom:4px}}" +
-      "@media (prefers-reduced-motion:reduce){.zu-settings-backdrop.open,.panel.zu-settings.open{animation:none}}" +
       ".zu-settings .zu-settings-head{flex:0 0 auto;min-height:48px;box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:12px;" +
       "padding:8px 12px 8px 16px;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)))}" +
       ".zu-settings .phead{margin:0;font-size:var(--ui-font-size,14px);font-weight:600;min-width:0;flex-wrap:wrap}" +
@@ -1150,8 +1223,6 @@
       "@keyframes zuPetIndet{from{margin-left:-40%}to{margin-left:100%}}" +
       ".zu-pet-lib-foot{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}" +
       "@media (max-width:480px){.zu-pet-lib-card{padding:10px;gap:8px}.zu-pet-lib-foot .zu-pet-lib-btn{flex:1 1 auto}}" +
-      /* 减动效组必须排在本块全部受控规则之后（同特异性源序后者胜，06:2352 既有注释同规） */
-      "@media (prefers-reduced-motion:reduce){.zu-pet-lib-bar{animation:none;transition:none}.zu-pet-lib-dlg,.zu-pet-lib-card,.zu-pet-lib-btn,.zu-pet-lib-link,.zu-pet-lib-x{animation:none;transition:none}}" +
       /* v574 Pet 3.0 三 Tab 设置中心：Tab 条/搜索筛选分页/紧凑经典卡
        * （容器查询列数）/单宠预览行/互动设置行；右键菜单与轻对话框是 body 级根（.zu-pet3-menu/
        * .zu-pet3-dlg），九处登记（ZU_UI_ROOTS/启动自清/isOwnOverlay/OWN_LAYER_SEL/tip 外点豁免/
@@ -1407,11 +1478,21 @@
       "& .zu-theme-thumb,.zu-thumb-native{width:100%;aspect-ratio:5/2;border-radius:6px;border:1px solid var(--theme-line)}& .zu-theme-thumb{object-fit:cover;pointer-events:none}& .zu-thumb-native{display:block;border-style:dashed;background:linear-gradient(var(--theme-line),var(--theme-line)) 50% 50%/76% 12px no-repeat}" +
       "& .zu-theme-size:empty,& .zu-theme-state:empty{display:none}& .zu-theme-state{font-weight:600;white-space:normal}" +
       "& .zu-theme-error{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--zu-ui-c-danger,var(--color-destructive,#ff5c77)) 45%,var(--theme-line));border-radius:8px;color:var(--zu-ui-c-danger,var(--color-destructive,#ff5c77));font-weight:400}" +
-      "& .zu-theme-row{position:relative;display:flex;align-items:center;gap:8px;width:100%;margin-top:auto}& .zu-theme-row .zu-theme-apply{flex:1 1 auto}& .zu-theme-config{flex:0 0 auto}& .zu-theme-menu-btn{flex:0 0 auto;min-width:34px}" +
+      "& .zu-theme-row{position:relative;display:flex;align-items:center;gap:8px;width:100%;margin-top:auto}& .zu-theme-row .zu-theme-apply{flex:1 1 auto}& .zu-theme-menu-btn{flex:0 0 auto;min-width:34px}& .zu-theme-config{flex:0 0 auto;white-space:nowrap}" +
       "& .zu-theme-menu{position:absolute;top:calc(100% + 4px);right:0;display:flex;flex-direction:column;align-items:stretch;gap:2px;min-width:9em;padding:4px;border:1px solid var(--theme-line);border-radius:8px;background:var(--zu-ui-c-surface-alt,var(--color-popover,#2b2b2b));box-shadow:var(--zu-ui-sh-popover,0 6px 20px rgba(0,0,0,.35));z-index:5}" +
       "& .zu-theme-menu button{border:0;background:none;text-align:left;white-space:nowrap}& .zu-theme-settings{margin:12px 0 4px;padding:12px;border:1px dashed var(--theme-line);border-radius:8px;min-height:56px}" +
       "& .zu-theme-actions{position:sticky;bottom:-20px;z-index:1;display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;margin:16px -16px -20px;padding:12px 16px 20px;border-top:1px solid var(--theme-line);background:inherit}" +
       "& .zu-theme-actions>button{margin-left:auto}& .zu-theme-actions [data-theme-status]{flex:1 1 180px;margin:0}&:has(.zu-theme-editor) .zu-settings-body{scroll-padding-bottom:72px}}" +
+      /* 「自定义配置」弹框（05-theme-center，2026-12-20）：body 直挂全屏遮罩＋卡片，与 .zu-rot-pk-dlg 同一层。卡片带 .zu-settings 只为吃到面板作用域下的
+       * 表单控件样式（开关、标签、焦点环）；--theme-line／--theme-accent／--fs-xs 原先声明在 .zu-theme-editor 上，这里照抄一份给表单用。 */
+      ".zu-theme-cfg{position:fixed;inset:0;z-index:var(--zu-ui-z-modal,2147483647);display:flex;align-items:center;justify-content:center;box-sizing:border-box;padding:24px;background:color-mix(in srgb,var(--zu-ui-c-bg,var(--color-background,#111)) 55%,transparent);font-family:inherit;-webkit-app-region:no-drag}" +
+      ".zu-theme-cfg-card{--theme-line:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.08)));--theme-accent:var(--zu-ui-c-primary,var(--color-primary,var(--color-brand,#888)));--fs-xs:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));box-sizing:border-box;display:flex;flex-direction:column;width:min(760px,100%);max-height:100%;border:1px solid var(--theme-line);border-radius:14px;background:var(--zu-ui-c-surface,var(--color-card,#13161e));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));box-shadow:var(--zu-ui-sh-panel);overflow:hidden}" +
+      ".zu-theme-cfg-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border-bottom:1px solid var(--theme-line)}" +
+      ".zu-theme-cfg-title{min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
+      ".zu-theme-cfg [hidden]{display:none!important}& .zu-theme-cfg-close,.zu-theme-cfg [data-theme-config-rebase]{flex:0 0 auto;min-height:32px;padding:5px 12px;border:1px solid var(--theme-line);border-radius:8px;background:none;color:inherit;font:inherit;cursor:pointer}& .zu-theme-cfg-close{min-width:34px;padding:5px 10px}" +
+      ".zu-theme-cfg-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:4px 16px 12px}& .zu-theme-cfg-body .zu-theme-settings{margin:0;padding:0;border:0;min-height:0}" +
+      ".zu-theme-cfg-foot{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;padding:10px 16px;border-top:1px solid var(--theme-line)}& .zu-theme-cfg-foot [data-theme-config-status]{flex:1 1 180px;margin:0}& .zu-theme-cfg-foot [data-theme-config-rebase]{margin-left:auto}" +
+      "@media (max-width:480px){.zu-theme-cfg{padding:12px}}" +
       "@media (max-width:480px){.zu-settings .zu-theme-cards{grid-template-columns:minmax(0,1fr)}.zu-settings .zu-theme-row{flex-wrap:wrap}.zu-settings .zu-theme-menu{left:8px;right:8px;min-width:0}.zu-settings .zu-theme-menu button{width:100%}}" +
 /* zu-theme-css-end */
       /* 说明帽 72ch → 100%——面板放大后右侧留白过大（12-05 用户要求）；em 在 span(flex:1) 内，随行宽自动换行 */
@@ -1561,7 +1642,6 @@
       ".zu-rc .zu-rc-ff-prog i{display:block;height:100%;border-radius:999px;background:var(--zu-ui-c-chart-1,var(--color-usage-chart-1,#4099ff));transition:width .2s ease}" +
       ".zu-rc .zu-rc-ff-prog-ind i{width:38%;animation:zuRcFfSlide 1.3s ease-in-out infinite}" +
       "@keyframes zuRcFfSlide{0%{transform:translateX(-100%)}100%{transform:translateX(270%)}}" +
-      "@media (prefers-reduced-motion:reduce){.zu-rc .zu-rc-ff-prog-ind i{animation:none;width:45%}}" +
       ".zu-rc .zu-rc-ff-btns{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:9px;min-width:0}" +
       ".zu-rc .zu-rc-ff-btn{max-width:100%;white-space:normal;text-align:center;overflow-wrap:anywhere}" +
       ".zu-rc .zu-rc-ff-live{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}" +
@@ -1676,7 +1756,6 @@
       /* 浅色宿主 --color-warning(#ca8a04)/回退 #e0ae76 在近白底上对比 1.8–2.9:1 不达 AA：
        * 浅色系 warn 强调统一加深为 #946200（白底 ≈5.5:1，v411 浅色加深先例同款）。 */
       ".zu-mp-ov.zu-light .zu-sup-status-warn,.zu-mp-ov.zu-light .zu-sup-cta,.zu-mp-ov.zu-light .zu-sup-statebox svg,.zu-mp-ov.zu-light .zu-cs-supnav-btn,.zu-sup-ov.zu-light .zu-mp-title>span{color:#946200}" +
-      "@media (prefers-reduced-motion:reduce){.zu-sup-ov *{scroll-behavior:auto!important}.zu-sup-avatar{transition:none!important}.zu-sup-refresh.zu-sup-spin svg{animation:none!important}}" +
       /* 子代理明细面板（v49）：点击条目弹出的固定面板（与设置面板同机制，互斥打开）；
        * 面板不随鼠标消失，绕开悬停+tab 的全部几何问题。 */
       ".zu-sub{cursor:pointer}" +
@@ -2508,6 +2587,9 @@
       ".zusage-root.zu-caps .zu-main>:first-child{margin-left:0}" +
       ".zusage-root.zu-caps .sep{display:none!important}" +
       ".zusage-root.zu-caps .zu-main>.it{display:inline-flex;align-items:center;min-width:min-content;max-width:256px;height:32px;padding:0 10px 0 8px;border-radius:9999px;border:0.5px solid var(--zu-ui-c-input-border,var(--color-input-border,var(--color-border,transparent)));background:var(--zu-ui-c-input,var(--color-input,var(--color-background,#13161e)));background-clip:border-box;box-shadow:var(--shadow-composer-soft,none);gap:6px;font-size:var(--ui-font-size,14px);color:var(--zu-ui-c-text,var(--color-foreground,#fff))}" +
+      /* Quota Monitor 1.1 R2：多来源额度格带预算标记时不受单枚胶囊 256px 帽——宽度由组内预算约束（原生行余量，见 11 分片 quotaBarSync）；
+         量不到余量时不带标记，仍受 256px 帽兜底。 */
+      ".zusage-root.zu-caps .zu-main>.it.zu-qbar[data-zusage-budget=\"1\"]{max-width:none}" +
       ".zusage-root.zu-caps .zu-main>.it:hover,.zusage-root.zu-caps .zu-main>.it:focus-visible,.zusage-root.zu-caps .zu-main>.it[aria-expanded='true']{background:color-mix(in srgb,var(--zu-ui-c-input,var(--color-input,var(--color-background,#13161e))) 50%,transparent);border-color:var(--zu-ui-c-border-hover,var(--color-border-hover,#ffffff26))}" +
       ".zusage-root.zu-caps .zu-main>.it .v{overflow:hidden;text-overflow:ellipsis}" +
       ".zusage-root.zu-caps .zu-main>.it .dim{font-size:calc(var(--ui-font-size,14px) - 2px);font-variant-numeric:tabular-nums;flex:0 0 auto}" +
@@ -2522,12 +2604,7 @@
       /* ⚙ 纯图标钮不吃共享的不对称内距：胶囊皮 8/10 是给「图标+尾文」的格与 ⋯（右侧多出的留白给文字），
        * ⚙ 只有 14px 图标，8/10 会让墨迹偏左 2px（2026-12-14 真机实测 leftGap 8.5 / rightGap 10.5）。
        * 9/9 恰好 32px 盒居中；须排在共享皮规则之后（同特异性源序取胜） */
-      ".zusage-root.zu-caps .zu-gear{padding:0 9px}" +
-      /* 减少动态偏好：关闭呼吸/闪烁/弹框动画与悬浮过渡。整组必须排在全部受控规则
-       * 之后——@media 不增特异性，同特异性按源序后者胜，放前面会被后置基础规则
-       * 压成死代码（v316 按钮 transition、v105 弹框 animation 均实证过）。 */
-      "@media (prefers-reduced-motion:reduce){.exc,.dot,.zu-compact-dlg,.zu-compact-card{animation:none}" +
-      ".it,.btn,.ttab,.panel label,.zu-compact-btn{transition:none}.zu-ext-ctx-btn,.zu-ext-ctx-btn + .zu-compact-btn{transition:none}}";
+      ".zusage-root.zu-caps .zu-gear{padding:0 9px}";
 
     /* 结构：条撑满卡片宽后 .zu-main 占满剩余宽、条目+分隔线默认 space-between 均匀分布
      * （v226 可经 ⚙「水平对齐」改居左/居右，均分仍为缺省），⚙ 落在最右缘（内容超宽时分级收缩、
@@ -2759,7 +2836,8 @@
         proj: ["本项目所有会话的消耗（含子代理），按目录归属", "Usage across all sessions in this project (sub-agents incl.), grouped by directory"],
           tools: ["悬停查看各工具明细与错误", "Hover for per-tool details and errors"],
           sub: ["悬停或点击状态条上的子代理查看统计", "Hover or click the bar item for sub-agent stats"],
-          sysmon: ["实时监控本机 CPU、内存和磁盘资源", "Live local CPU, memory and disk monitoring"]
+          sysmon: ["实时监控本机 CPU、内存和磁盘资源", "Live local CPU, memory and disk monitoring"],
+          quota: ["套餐额度：显示位置选「状态栏」时出现在这里", "Plan quota: shown here when Placement is the status bar"]
         };
         var icons = {
           speed: '<path d="M13.5 2 3.5 13.5H11L10 22l10.5-12H13l.5-8z"/>',
@@ -2769,7 +2847,8 @@
           proj: '<path d="M3.5 6.5a2 2 0 0 1 2-2h4.2l2 2h7.3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5.5a2 2 0 0 1-2-2z"/>',
           tools: '<path d="M14.5 2.5a6 6 0 0 0-5.6 8.1L3.3 16.2a3.2 3.2 0 0 0 4.5 4.5l5.6-5.6a6 6 0 0 0 8.1-5.6l-4.1 3-3.8-3.8 3-4.1a6 6 0 0 0-2.1-2.1z"/>',
           sub: '<circle cx="5" cy="5" r="3"/><circle cx="19" cy="8" r="3"/><circle cx="5" cy="19" r="3"/><path d="M5 8v8m0-4h9a5 5 0 0 0 5-1"/>',
-          sysmon: '<rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M9 21h6m-3-4v4"/>'   // v356：与条面 sysmon 格/0 分片 SYSMON_ICONS.monitor 同 path
+          sysmon: '<rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M9 21h6m-3-4v4"/>',   // v356：与条面 sysmon 格/0 分片 SYSMON_ICONS.monitor 同 path
+          quota: '<path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 13 9 5 9-5"/><path d="m3 17 9 5 9-5"/>'   // issue 982：与条面额度 chip 的 zu-qico 同 path（堆叠层＝套餐额度）
         };
       var result = '<div class="zu-layout-card">' +
         '<div class="zu-layout-head"><strong>' + L("状态栏项目排序与优先级", "Item order & priority") + '</strong>' +
@@ -2828,6 +2907,8 @@
         var title = L(t[0], t[1]);
         var d = descs[key] || ["", ""];
         var prioVal = priorities[key] || "normal";
+        /* issue 982：额度格与速度格一样没有本卡的显隐勾选——它出不出现在状态栏由「套餐额度 › 显示位置」决定 */
+        var noToggle = key === "speed" || key === "quota";
         /* v359 五区 Grid：手柄|信息组(图标+名称+说明)|显示开关或固定徽标|优先级|上下排序。
          * 名称区 label 经 for/id 与开关显式关联（点名称即切换，id 带 slot 保多实例唯一）；
          * speed 行信息组用 div（无可关联开关），固定语义收进徽标 title。 */
@@ -2836,13 +2917,15 @@
           '<circle cx="2.5" cy="3" r="1.4"/><circle cx="7.5" cy="3" r="1.4"/>' +
           '<circle cx="2.5" cy="8" r="1.4"/><circle cx="7.5" cy="8" r="1.4"/>' +
           '<circle cx="2.5" cy="13" r="1.4"/><circle cx="7.5" cy="13" r="1.4"/></svg></span>' +
-          (key === "speed"
+          (noToggle
             ? '<div class="zu-layout-info" title="' + title + L("：", ": ") + L(d[0], d[1]) + '">'
             : '<label class="zu-layout-info" for="zu-show-' + slot + '-' + key + '" title="' + title + L("：", ": ") + L(d[0], d[1]) + '">') +
           '<span class="zu-layout-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + (icons[key] || "") + '</svg></span>' +
-          '<span class="zu-layout-name"><b>' + title + '</b><small>' + L(d[0], d[1]) + '</small></span></' + (key === "speed" ? "div" : "label") + '>' +
+          '<span class="zu-layout-name"><b>' + title + '</b><small>' + L(d[0], d[1]) + '</small></span></' + (noToggle ? "div" : "label") + '>' +
           (key === "speed"
             ? '<span class="zu-layout-fixed" title="' + L("始终显示：有有效速度数据即保留，空间不足时最后折叠", "Always shown: kept whenever a live speed sample exists; folded last when space runs out") + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01M12 11v5"/></svg>' + L("固定", "Fixed") + '</span>'
+            : key === "quota"
+            ? '<span class="zu-layout-fixed" data-zu-layout-goto="quota" title="' + L("出不出现在状态栏由「套餐额度 › 显示位置」决定；点这里跳过去改", "Shown on the status bar only when Plan quota › Placement says so; click to change it") + '">' + ico("quota", 14) + L("随位置", "Placement") + '</span>'
             : '<input type="checkbox" id="zu-show-' + slot + '-' + key + '" class="zu-layout-vis" data-k="' + key + '"' + (state.show[key] ? ' checked' : '') + ' aria-label="' + title + '">') +
           '<span class="zu-layout-prio" role="radiogroup" data-zu-priority="' + key + '" aria-label="' + title + L(" 优先级", " priority") + '">' +
           [["high", L("高", "High")], ["normal", L("普通", "Normal")], ["low", L("低", "Low")]].map(function (opt) {
@@ -3262,10 +3345,20 @@
       '</div></section>' +
       (zuFeatOn("planQuota") ? '<section class="zu-settings-section" data-sec="quota"' + secOpen("quota") + '><div class="cap">' + L("套餐额度", "Plan quota") + '</div><div class="zu-settings-card">' +
       settingRow('<input type="checkbox" class="zu-quota-enable">', L("显示套餐额度", "Show plan quota"), L("显示账号级套餐用量与重置时间。默认开启，关闭即停止查询。点击额度可立即刷新。", "Show account-level plan usage and reset times. On by default. Turning it off stops quota queries. Click the quota display to refresh.")) +
-      settingRow('<select class="zu-quota-select zu-quota-display"><option value="inline">' + L("输入框工具栏", "Composer toolbar") + '</option><option value="floating">' + L("浮窗", "Floating panel") + '</option></select>', L("显示位置", "Placement"), L("浮窗默认在输入框右上方，可拖动。", "The floating panel starts above the top-right corner of the composer and can be dragged.")) +
-      settingRow('<select class="zu-quota-select zu-quota-float-style"><option value="battery">' + L("电池", "Battery") + '</option><option value="bar">' + L("横向进度条", "Progress bar") + '</option><option value="segments">' + L("分段进度条", "Segmented bar") + '</option></select>', L("浮窗样式", "Floating style"), L("进度条显示各额度周期的剩余比例。", "Bars show the percentage remaining in each quota window.")) +
-      settingRow('<select class="zu-quota-select zu-quota-float-source"><option value="">' + L("跟随当前套餐", "Follow current plan") + '</option></select>', L("浮窗额度来源", "Floating quota source"), L("跟随输入框的当前套餐，或固定显示可用或已配置的额度源。", "Follow the composer’s current plan or select an available or configured quota source.")) +
-      settingRow('<input type="checkbox" class="zu-quota-remain">', L("工具栏显示剩余额度", "Show remaining quota in the toolbar"), L("工具栏默认显示已用比例，开启后显示剩余比例。浮窗始终显示剩余比例。", "The toolbar shows the used percentage by default. Turn this on to show what remains. The floating panel always shows the remaining percentage.")) +
+      /* issue 982 多来源额度监控：显示位置三选（输入框工具栏 / 状态栏 / 浮窗）、额度来源三选（跟随当前 / 仅固定 /
+       * 当前＋固定）、固定来源多选列表（勾选、拖动把手、键盘上下移动）、来源名称与最多直接显示数量。
+       * 旧的单选「浮窗额度来源」下拉退役（其偏好启动时迁移进固定列表，见 00 分片 readQuotaFloatPrefs）。 */
+      settingRow('<select class="zu-quota-select zu-quota-display"><option value="inline">' + L("输入框工具栏", "Composer toolbar") + '</option><option value="statusbar">' + L("状态栏", "Status bar") + '</option><option value="floating">' + L("浮窗", "Floating panel") + '</option></select>', L("显示位置", "Placement"), L("输入框工具栏：贴在上下文按钮左侧。状态栏：作为状态条的一格，随状态条的默认 / 药丸 / 精简 / 原生行布局显示（精简时回到工具栏），可在「状态栏项目排序与优先级」里拖动。浮窗：默认在输入框右上方，可拖动。", "Composer toolbar: sits left of the context button. Status bar: one item of the status bar, following its default / pill / compact / native-row layout (compact falls back to the toolbar); drag it under Item order & priority. Floating panel: starts above the top-right corner of the composer and can be dragged.")) +
+      '<div class="pnote zu-quota-compact-note" role="status" hidden>' + L("精简样式下，额度显示在输入框工具栏；退出精简样式后回到状态栏。", "With the compact style, quota shows in the composer toolbar; it returns to the status bar after you leave compact.") + '</div>' +
+      settingRow('<select class="zu-quota-select zu-quota-src-mode"><option value="current">' + L("跟随当前", "Follow current") + '</option><option value="pinned">' + L("仅固定", "Pinned only") + '</option><option value="current-and-pinned">' + L("当前＋固定", "Current + pinned") + '</option></select>', L("额度来源", "Quota sources"), L("跟随当前：只显示输入框当前模型所属的套餐，分屏各自跟随。仅固定：只显示下面勾选的来源，各分屏共用。当前＋固定：当前来源排最前，再按固定顺序追加（切走后恢复固定顺序）。", "Follow current: only the plan behind the composer’s current model, per pane. Pinned only: only the sources checked below, shared across panes. Current + pinned: the current source first, then the pinned order (the pinned order returns after you switch away).")) +
+      /* Quota Monitor 1.1 R2：到限提示（已固定 16/16）常驻在列表下方；「固定 16 个」是固定表上限，与「最多直接显示」无关 */
+      '<div class="zu-quota-pinned-wrap"><div class="zu-quota-pinned-cap">' + L("固定额度来源", "Pinned quota sources") + L("（最多 16 个）", " (up to 16)") + '</div><div class="zu-quota-pinned-list" role="list" aria-label="' + L("固定额度来源，按显示顺序排列", "Pinned quota sources in display order") + '"></div><div class="zu-pin-limit" role="status" tabindex="-1" hidden></div></div>' +
+      /* R2 作用域：名称与直显数量只作用于工具栏 / 状态栏；浮窗位置整组隐藏（偏好原值保留） */
+      '<div class="zu-quota-inline-only">' +
+      settingRow('<select class="zu-quota-select zu-quota-label-style"><option value="auto">' + L("自动", "Auto") + '</option><option value="name">' + L("显示名称", "Show names") + '</option><option value="hidden">' + L("隐藏名称", "Hide names") + '</option></select>', L("来源名称", "Source names"), L("自动：空间够时显示完整名称，不够时改用简称或缩写徽章。显示名称：始终显示名称（放不下时整体收进「+N」）。隐藏名称：只用缩写徽章，同名实例按序号区分（如 GL1、GL2）。", "Auto: full names when they fit, short names or badges when they do not. Show names: always show names (the group folds into +N when they do not fit). Hide names: badges only; same-named instances are told apart by number (GL1, GL2).")) +
+      settingRow('<select class="zu-quota-select zu-quota-max-visible"><option value="auto">' + L("自动", "Auto") + '</option><option value="1">' + L("1 个", "1") + '</option><option value="2">' + L("2 个", "2") + '</option><option value="3">' + L("3 个", "3") + '</option><option value="all">' + L("全部", "All") + '</option></select>', L("最多直接显示", "Max shown directly"), L("工具栏与状态栏上同时露出的来源数，超出的收进「+N」，点开可查看全部并单独刷新；「全部」仍受可用宽度限制。它不是固定上限：最多可固定 16 个来源。", "How many sources stay visible at once in the toolbar and status bar; the rest fold into +N (open it to see and refresh each one). All is still limited by the available width. This is not the pin limit: up to 16 sources can be pinned.")) + '</div>' +
+      settingRow('<select class="zu-quota-select zu-quota-float-style"><option value="battery">' + L("电池", "Battery") + '</option><option value="bar">' + L("横向进度条", "Progress bar") + '</option><option value="segments">' + L("分段进度条", "Segmented bar") + '</option></select>', L("浮窗样式", "Floating style"), L("仅显示位置为浮窗时生效。进度条显示各额度周期的剩余比例。", "Applies when Placement is the floating panel. Bars show the percentage remaining in each quota window.")) +
+      settingRow('<input type="checkbox" class="zu-quota-remain">', L("显示剩余额度", "Show remaining quota"), L("工具栏与状态栏默认显示已用比例，开启后显示剩余比例。浮窗始终显示剩余比例。", "The toolbar and status bar show the used percentage by default. Turn this on to show what remains. The floating panel always shows the remaining percentage.")) +
       settingRow('<input type="checkbox" class="zu-rst-enable">', L("重置卡徽标", "Reset card badge"), L("在额度 chip 左侧显示账号可用的额度重置卡（次数、到期倒计时，悬停看每张卡明细）。默认开启。独立于额度开关：关闭「显示套餐额度」后，本开关开启时仍查询重置卡（仅官方 reset/status 只读接口，发往 zcode.z.ai）。需要 ZCode 登录态；仅 API Key 用户与团队套餐无重置卡。", "Shows available quota reset cards left of the quota chip (count, countdown; hover for per-card details). On by default. Independent of the quota toggle: when the quota chip is off, this keeps polling the official read-only reset/status endpoint (zcode.z.ai). Requires the ZCode sign-in; API-key-only users and team plans have no reset cards.")) +
       settingRow('<input type="text" class="zu-rst-cdh" inputmode="numeric" aria-label="' + L("重置倒计时阈值（小时）", "Reset countdown threshold (hours)") + '">', L("倒计时阈值（小时）", "Countdown threshold (hours)"), L("重置卡剩余时间短于该值时在徽标上显示倒计时，默认 24（1–168）。", "Show a countdown on the badge when a card has less time left than this, in hours; default 24 (1–168).")) +
       '<div class="pnote">' + L("开启后主进程读取本机 ZCode 登录凭据（~/.zcode/v2/credentials.json；ZCode 3.18.0 起解密它所需的密钥取自系统钥匙串或宿主 managed secret，在 ZCode 进程内读取）查询官方套餐接口：凭据仅在内存使用、不落盘、不进日志与诊断：内置套餐发往 bigmodel.cn / api.z.ai 官方域，Start Plan 免费档发往 zcode.z.ai；自定义供应商余额用其自己的 key，只发其官方域（api.deepseek.com、openrouter.ai、api.siliconflow.cn、api.minimaxi.com、api.kimi.com、api.commandcode.ai、api.cline.bot、api.anthropic.com、platform.xiaomimimo.com、open.volcengineapi.com、opencode.ai、cli.qianwenai.com、cs-data.qianwenai.com 等）或你配置的中转站本域。套餐支持 BigModel / Z.ai 个人档与多家 Token Plan/余额（见下方数据源列表）；团队套餐暂不支持，识别不了余额形状的中转不显示。启用 Anthropic 源时会读取本机 Claude Code 的登录凭据（~/.claude/.credentials.json）查询其官方用量接口，同样仅在内存使用。千问 Token Plan 走官方设备码授权：点「登录」打开 t.qianwenai.com 授权页确认后，登录态仅存本机 quota-secrets.json，用量只查千问官方域。",
@@ -3496,6 +3589,7 @@
       if (typeof arcLogDlgEsc === "function") arcLogDlgEsc(null, false);   /* v623：连带摘掉弹框打开期间挂的 Escape 监听 */
       if (typeof state !== "undefined" && state) state.arcDirty = null;   /* v619：关面板丢弃未保存草稿——脏标记不清会让重开的面板停在被放弃的草稿上（含空框），不按已保存配置回填 */
       if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序随面板重开按当下状态重排（09 分片；typeof 守卫兼容切片沙箱） */
+      if (typeof zuPinDragClean === "function") zuPinDragClean(); /* Quota Monitor 1.1 R2：关面板即结束固定行拖动并补做拖动期间被推迟的结构刷新（09 分片） */
       /* 轮播实时预览定时器随面板关闭即停（不靠 tick 的 hidden 跳过空转）；panelEl 归属守卫防跨实例误杀 */
       if (typeof rotPreview !== "undefined" && rotPreview.timer && rotPreview.panelEl === panel) { clearInterval(rotPreview.timer); rotPreview.timer = null; }
       if (typeof zuMascotStopPreview === "function") zuMascotStopPreview();
@@ -4057,6 +4151,27 @@
           try { sysmonApplyFace(); } catch (eF) { }
           sysmonWantRecalc(true);
           if (panel.classList.contains("open")) syncPanel();
+        }
+        return;
+      }
+      if (e && (e.key === LS.quotaDisplay || e.key === LS.quotaSourceMode || e.key === LS.quotaPinnedSources ||
+                e.key === LS.quotaLabelStyle || e.key === LS.quotaMaxVisible)) {
+        /* issue 982：额度五键跨窗同步（他窗改显示位置 / 来源模式 / 固定来源 / 名称 / 最大数即跟）——storage 事件
+           只在别的窗口触发，这里回读归一后与内存比较，只更新内存、不回写（回写即循环）；变了才重报订阅与重渲染。 */
+        var qChanged = false, qDisp = zuQuotaDisplayNormalize(ls(LS.quotaDisplay, "inline"));
+        if (qDisp !== state.quotaDisplay) { state.quotaDisplay = qDisp; qChanged = true; }
+        if (typeof zuQuotaSourcePrefsFromStore === "function") {
+          var qPrefs = zuQuotaSourcePrefsFromStore(false);
+          if (qPrefs.mode !== state.quotaSourceMode || JSON.stringify(qPrefs.pinned) !== JSON.stringify(state.quotaPinnedSources) ||
+              qPrefs.labelStyle !== state.quotaLabelStyle || qPrefs.maxVisible !== state.quotaMaxVisible) {
+            state.quotaSourceMode = qPrefs.mode; state.quotaPinnedSources = qPrefs.pinned;
+            state.quotaLabelStyle = qPrefs.labelStyle; state.quotaMaxVisible = qPrefs.maxVisible; qChanged = true;
+          }
+        }
+        if (qChanged) {
+          if (typeof reportQuotaSelections === "function") reportQuotaSelections();
+          renderAll(false);
+          if (panel.classList.contains("open") && (typeof activeSettingsSec !== "function" || activeSettingsSec() === "quota") && typeof syncPanel === "function") syncPanel();
         }
         return;
       }

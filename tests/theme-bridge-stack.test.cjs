@@ -59,7 +59,7 @@ test("真桥栈：trial → hello/mount 过桥 → 真包首帧 → theme-ready 
   /* 结构描述包用真 spec（与工具 node_extract_schema 同源）：包挂载时按它校验 mount.settings，夹具的小 schema 会被包拒绝 */
   const realSpec = JSON.parse(JSON.stringify(pack.loadFragments(["01-config.js"], {}).zuSnowSettingsSpec()));
   const sources = { pixi: PIXI_STUB, fx: FX_STUB, "snowtale.schema": schemaPackage(realSpec, "snowtale.schema@1.0.0"), snowtale: pack.buildPackFactorySource() };
-  const built = fx.buildCatalog({ rawText: (id) => sources[id] });
+  const built = fx.buildCatalog(Object.assign({ rawText: (id) => sources[id] }, pack.packVersions()));   // 清单版本随真包
   const h = loadThemeDomain({ deps: { themeTrust: { configured: true, trust: clone(fx.trust) }, themeStore: createFakeStore() } });
   const wc = makeWindow(1);
   h.transport.push({ body: built.bytes });

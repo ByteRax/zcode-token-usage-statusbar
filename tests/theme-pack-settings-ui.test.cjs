@@ -8,7 +8,7 @@ const pack = require('./helpers/theme-pack-load.cjs');
 const { TEl } = require('./helpers/mini-dom.cjs');
 
 function makeUiHarness() {
-  const ctx = pack.loadFragments(['01-config', '10-snow-physics', '11-render', '21-settings-ui'], { ZU_TOKENS: pack.PACK_TOKENS });
+  const ctx = pack.loadFragments(['01-config', '10-snow-physics', '11-render', '21-settings-ui', '39-snow-display', '43-decor-layout'], { ZU_TOKENS: pack.PACK_TOKENS });
   const slot = new TEl('div');
   const sent = [];
   const plowPaints = [];
@@ -203,4 +203,25 @@ test('表单样式随包分发：打开时把 <style> 注入槽位（关闭随�
   assert.equal(reset.parentNode.className, 'zu-theme-form-foot', '「恢复默认草稿」在表单自己的底条里（不吸底）');
   h.ui.close();
   assert.ok(h.slot.querySelector('style') === null, '关闭后样式表随槽位清空');
+});
+
+test('兼容性诊断标出雪花绘制路径的回退（H04）：实例化用不了时写明原因，正常时不多这一句', () => {
+  const h = makeUiHarness();
+  const base = { requested: 'snowtale', effective: 'snowtale', reason: null, generation: 1,
+    liveBudget: { regions: 2, particles: 340, pixels: 5760000, frames: 120, objects: 5, qualityTier: 0, flakePath: 'sprite', flakePathFallback: 'not-webgl2' } };
+  let info = base;
+  const ui = h.ctx.zuThemeCreateSettingsUi({ slot: h.slot, post: () => {}, contract: h.ctx.zuSnowSettingsContract(), statsClear: () => {}, status: () => info });
+  ui.open({ settings: pack.packDefaults(), runtime: { quality: 'adaptive' } });
+  const budget = h.slot.querySelector('[data-theme-budget]').textContent;
+  assert.ok(budget.includes('雪花改用普通绘制（不是 WebGL2）'), '回退原因进诊断：' + budget);
+  assert.ok(!budget.includes('画面已精简'), '档位 0 不写「画面已精简」');
+  ui.close();
+  info = Object.assign({}, base, { liveBudget: Object.assign({}, base.liveBudget, { flakePath: 'instanced', flakePathFallback: null }) });
+  ui.open({ settings: pack.packDefaults(), runtime: { quality: 'adaptive' } });
+  assert.ok(!h.slot.querySelector('[data-theme-budget]').textContent.includes('雪花改用'), '正常实例化时不提回退');
+  ui.close();
+  info = Object.assign({}, base, { liveBudget: Object.assign({}, base.liveBudget, { flakePathFallback: 'glsl:glsl' }) });
+  ui.open({ settings: pack.packDefaults(), runtime: { quality: 'adaptive' } });
+  assert.ok(h.slot.querySelector('[data-theme-budget]').textContent.includes('着色器预编译未通过'), 'GLSL 预编译失败的原因也可读');
+  ui.close();
 });

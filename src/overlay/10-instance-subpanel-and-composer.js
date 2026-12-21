@@ -472,6 +472,7 @@
        * 384px 卡在窄分栏里会整体盖住输入框，不豁免则 400ms 后收条→卡收起→条复显 循环闪烁
        * v495 补上下文明细气泡（.zusage-ctx-bkd-tip，v487 同为文档级单例、不挂 .zusage-tip-root）：同一形态
        * v761 补 HUD 悬停镜头气泡（.zu-hud-lens，可点击后指针可命中）：盖住输入框不再误判「被整体罩住」 */
+      if (el && el.closest && el.closest(".zu-theme-cfg")) return true; /* zu-theme-wire：主题「自定义配置」弹框盖住输入框不算「被整体罩住」 */
       try { return !!(el && el.closest && el.closest(".zu-arc-logdlg,.zusage-tip-root,.panel,.zusage-exc,.zu-trace-panel,.zu-mp-ov,.zu-rot-pk-dlg,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zusage-upd-note-tip,.zusage-ctx-bkd-tip,.zu-hud-lens,.zu-pico-ov,#zu-ah-panel,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-settings-backdrop")); } catch (e) { return false; }
     }
     /* 幽灵子树检测（v61，取代 v58/v59 的 coverLock + 穿透特判）：
@@ -517,6 +518,7 @@
      * 内部 role=dialog」，曾完整命中下方两层判定 → track 收条连带 closeSettings
      * （用户实报：⚙ 面板点「联系我」，设置面板被关；关弹框后也不复开）。 */
     var OWN_LAYER_SEL = ".zu-arc-logdlg,.zusage-panel,#zu-ah-panel,.zu-mp-ov,.zu-trace-panel,.zu-rot-pk-dlg,.zu-compact-dlg,.zu-pico-ov,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-settings-backdrop";
+    OWN_LAYER_SEL += ",.zu-theme-cfg"; /* zu-theme-wire：主题「自定义配置」弹框是自有全屏弹层（内层 role=dialog 不算宿主模态） */
     function modalOpen() {
       try {
         var dialogs = document.querySelectorAll('[role="dialog"],[role="alertdialog"]');

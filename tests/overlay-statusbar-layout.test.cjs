@@ -21,12 +21,15 @@ function logic(extra) {
 test('order normalization rejects unknown/duplicate keys without losing new defaults', () => {
   const api = logic();
   const order = Array.from(api.zuBarOrderNormalize(['sub','sub','fake','speed','tools']));
-  assert.deepEqual(order, ['sub','speed','tools','turn','win','today','proj','sysmon']);   // v356：sysmon 缺项补尾（老配置自动追加）
+  /* v356：sysmon 缺项补尾（老配置自动追加）；issue 982：quota（状态栏额度格）同款补尾在 sysmon 之后 */
+  assert.deepEqual(order, ['sub','speed','tools','turn','win','today','proj','sysmon','quota']);
   assert.equal(new Set(order).size, api.ZU_BAR_KEYS.length);
-  /* v356：老用户只有七项配置时 sysmon 自动补尾，不破坏已有相对顺序 */
+  /* v356：老用户只有七项配置时 sysmon 自动补尾，不破坏已有相对顺序；issue 982：八项老配置的 quota 补在末尾 */
   const legacy = Array.from(api.zuBarOrderNormalize(['win','speed']));
   assert.deepEqual(legacy.slice(0, 2), ['win','speed']);
-  assert.equal(legacy[legacy.length - 1], 'sysmon');
+  assert.deepEqual(legacy.slice(-2), ['sysmon','quota']);
+  const legacy8 = Array.from(api.zuBarOrderNormalize(['win','speed','sysmon']));
+  assert.deepEqual(legacy8.slice(-1), ['quota']);
 });
 test('priority normalization tolerates invalid and legacy storage', () => {
   const api = logic();
@@ -140,13 +143,13 @@ test('drag drop splices in both directions and persists through the dedicated wr
     target: { closest(sel) { return sel === '.zu-layout-row' ? rowFor(key) : null; } },
     preventDefault() {},
   });
-  dropOnto('turn');   // 末位 sub 拖到第 1 位（from=6, to=1）；sysmon 缺项经归一化补尾
-  assert.equal(state.barOrder.join('|'), 'speed|sub|turn|win|today|proj|tools|sysmon', '跨 realm 数组断言用 join');
+  dropOnto('turn');   // 末位 sub 拖到第 1 位（from=6, to=1）；sysmon 缺项经归一化补尾；issue 982：quota 同款补在 sysmon 之后
+  assert.equal(state.barOrder.join('|'), 'speed|sub|turn|win|today|proj|tools|sysmon|quota', '跨 realm 数组断言用 join');
   assert.equal(persisted, 1);
   assert.equal(renders, 1);
   handlers.dragstart[0]({ target: { closest(sel) { return sel === '.zu-layout-row' ? rowFor('sub') : null; } }, dataTransfer: { setData() {} } });
   dropOnto('tools');   // 拖回末位（from=1, to=6：向下滑动的 splice 数学）
-  assert.equal(state.barOrder.join('|'), 'speed|turn|win|today|proj|tools|sub|sysmon');
+  assert.equal(state.barOrder.join('|'), 'speed|turn|win|today|proj|tools|sub|sysmon|quota');
   handlers.drop[0]({ target: { closest: () => null } });   // 无行：忽略不崩
   assert.equal(persisted, 2);
   handlers.dragend[0]({});

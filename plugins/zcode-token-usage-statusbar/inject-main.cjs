@@ -619,7 +619,7 @@ const activeSid = new Map();   // webContents.id → 会话 id 或 ""
 const windowWorkspaces = new Map();
 const windowTasks = new Map();
 const scopeBindings = new Map();
-const windowQuotaSelections = new Map();   // webContents.id → {panes, fixedSourceId}
+const windowQuotaSelections = new Map();   // webContents.id → {panes, fixedSourceIds: string[]}（issue 982：固定来源按窗口存数组，空数组＝明确无固定）
 /* 本窗是否出现过任何远端工作区/任务证据：issue #40 的无桥本地兜底只在确认
  * “本窗只能查本地”时启用，有远端证据时 overlay 仍 fail-closed。 */
 const remoteEvidence = new Map();
@@ -858,7 +858,7 @@ function syncQuotaProviders() {
     for (const sel of Object.values(selection.panes)) {
       if (sel.providerId) providers.add(sel.providerId);
     }
-    if (allowFixedSources && selection.fixedSourceId) fixedSources.add(selection.fixedSourceId);
+    if (allowFixedSources) for (const sid of selection.fixedSourceIds || []) fixedSources.add(sid);   // issue 982：跨窗口按集合取并集（旧形状无该字段时为空）
   }
   const good = pumpSync("lastGoodPayload");   // 最近一次成功快照在常驻查询泵域里
   if (hasWindow && !hasSelections && good) {   // 旧渲染器未上报时，按各会话最近完成请求兼容
@@ -877,15 +877,28 @@ function handleQuotaProviders(wc, req) {
   if (entries.length > 4) return;
   const panes = Object.create(null);
   const valid = (v, max) => typeof v === "string" && v.length <= max && !/[\x00-\x1f\x7f]/.test(v);
-  const fixedSourceId = req.fixedSourceId === undefined ? "" : req.fixedSourceId;
-  if (!valid(fixedSourceId, 256) || (fixedSourceId && !/^[a-z0-9-]+(?::[\s\S]{1,160})?$/.test(fixedSourceId))) return;
+  /* issue 982 多来源额度监控：固定来源按数组上报。fixedSourceIds 存在即为权威（空数组＝明确无固定，不把旧单值
+   * 并回）；只有旧渲染器才单带 fixedSourceId，包成单元素。沿用单值时代的 valid / 长度 / 控制字符 / 格式校验，
+   * 条数封顶；任一表项不合法整包原子拒绝（return：本窗口上一轮的选择原样保留，不写入半套）。
+   * 合法但未知的来源放行到 quota-client（它按适配器存在性过滤，未知来源不发请求）。 */
+  const sourceOk = (id) => typeof id === "string" && valid(id, 256) && !!id && /^[a-z0-9-]+(?::[\s\S]{1,160})?$/.test(id);
+  let fixedSourceIds;
+  if (req.fixedSourceIds !== undefined) {
+    if (!Array.isArray(req.fixedSourceIds) || req.fixedSourceIds.length > 16) return;
+    for (const id of req.fixedSourceIds) if (!sourceOk(id)) return;
+    fixedSourceIds = Array.from(new Set(req.fixedSourceIds));
+  } else {
+    const fixedSourceId = req.fixedSourceId === undefined ? "" : req.fixedSourceId;
+    if (!valid(fixedSourceId, 256) || (fixedSourceId && !/^[a-z0-9-]+(?::[\s\S]{1,160})?$/.test(fixedSourceId))) return;
+    fixedSourceIds = fixedSourceId ? [fixedSourceId] : [];
+  }
   for (const [pid, sel] of entries) {
     if (!/^[A-Za-z0-9_-]{1,96}$/.test(pid) || !sel || typeof sel !== "object" ||
         !valid(sel.sid, 80) || !valid(sel.providerId, 160) || !valid(sel.modelId, 160) ||
         (sel.sid && !/^[A-Za-z0-9_-]+$/.test(sel.sid))) return;
     panes[pid] = { sid: sel.sid, providerId: sel.providerId, modelId: sel.modelId };
   }
-  windowQuotaSelections.set(wc.id, { panes, fixedSourceId });   // 全量替换：关 pane/导航后旧选择不会残留
+  windowQuotaSelections.set(wc.id, { panes, fixedSourceIds });   // 全量替换：关 pane/导航后旧选择不会残留
   syncQuotaProviders();
   webContents.getAllWebContents().forEach((target) => pushPluginState(target, pluginUpdater ? pluginUpdater.status() : {}));
   if (quotaClient && quotaDataEnabled()) {
@@ -1085,6 +1098,9 @@ function pushPluginState(wc, state) {
     /* 套餐额度消耗明细：能力标记 + 偏好真值随插件状态下发；缺标记 = 旧主进程没有 quota-detail-* 分支 */
     quotaDetail: (typeof quotaDetailPrefs === "function" ? Object.assign({ v: 1, supported: true }, quotaDetailPrefs(), typeof quotaDetailLocateCaps === "function" ? quotaDetailLocateCaps() : { locate: false, locateReason: "extension_unavailable", grantSupported: false, sessionsGranted: null }) : undefined),
     usageDetail: true,   // 统计详情中心能力标记：与 quotaDetail 同位，缺标记=旧主进程必然没有 usage-detail- 分支；v180 issue #158：能力标记与下方 relaunch 分支同文件（inject-main）
+    /* issue 982：固定来源数组上报能力标记。与 handleQuotaProviders 的 fixedSourceIds 分支同文件（冷引导层）——
+     * 渲染端缺本标记＝运行中的是旧引导层、只认单值 fixedSourceId，多选要等完全重启才完全生效（渲染端据此提示待重启）。 */
+    quotaPinnedArray: true,
     usageChart: true,    // 图表与查询接线同版本提供；旧主桥缺字段时前端降级
     supporters: true,   // 鸣谢与支持能力标记：缺标记=旧主进程没有 supporters- 分支，渲染端不发现名单请求
     /* 主题按需交付能力标记（specs §8.6）：信任文件、存储与域自检（mainRuntime.ready）都就绪才下发；

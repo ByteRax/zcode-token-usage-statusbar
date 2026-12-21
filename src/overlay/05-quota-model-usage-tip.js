@@ -927,8 +927,21 @@ function zuMuInteractiveOpen() {
   if (quotaTip.style.display !== "block" || !zuMuHasCls(quotaTip, "zu-mu")) return false;
   return !!(zuMuCur && zuMuCur.interactive);
 }
+/* issue 982：多来源清单面板（锚的视图 mode.kind==="group"，面板里有 ↻ 与名称按钮）同属可交互浮层——
+ * 锚点离开延迟关、指针得以跨间隙进面板（协议 §5.4.4 语义的扩展；单源 legacy 明细仍立即关）。 */
+function zuQtPanelOpen() {
+  try {
+    return !!(typeof quotaTipFor !== "undefined" && quotaTipFor && quotaTipFor.__zuQ && quotaTipFor.__zuQ.mode &&
+      quotaTipFor.__zuQ.mode.kind === "group" && typeof quotaTip !== "undefined" && quotaTip && quotaTip.style.display === "block");
+  } catch (e) { return false; }
+}
 function zuMuScheduleHideIfInteractive(anchor) {   // 协议 §5.4.4：可交互时锚点离开延迟 260ms；不可交互走既有立即关
-  if (!zuMuInteractiveOpen() || quotaTipFor !== anchor) return false;
+  if (quotaTipFor !== anchor) return false;
+  if (zuQtPanelOpen()) {   // issue 982：清单面板——同款延迟关
+    if (!zuMuHideTimer) zuMuHideTimer = setTimeout(function () { zuMuHideTimer = 0; hideQuotaTip(); }, 260);
+    return true;
+  }
+  if (!zuMuInteractiveOpen()) return false;
   if (!zuMuHideTimer) {
     zuMuHideTimer = setTimeout(function () { zuMuHideTimer = 0; hideQuotaTip(); }, 260);
   }
@@ -989,7 +1002,7 @@ function zuMuDetachDoc() {
   document.removeEventListener("pointerdown", zuMuDocDown, true);
 }
 function zuMuDocDown(e) {
-  if (!zuMuInteractiveOpen()) { zuMuDetachDoc(); return; }
+  if (!zuMuInteractiveOpen() && !zuQtPanelOpen()) { zuMuDetachDoc(); return; }   // Quota Monitor 1.1 R2：多来源清单面板同样外点即关
   var t = e && e.target;
   if (!t) return;
   if (quotaTip.contains(t)) return;
@@ -1097,6 +1110,10 @@ function zuMuAfterShow(el) {
   /* v792：这里不再取消离开隐藏——本函数既被指针/焦点进入触发，也被「悬停中数据刷新」重画触发，
    * 后者会取消已排程的隐藏，让指针走远后的浮层一直悬挂。取消只走 zuMuEnter（真进入）与浮层 mouseenter。 */
   if (zuMuEscSuppressUntil > zuMuNow() && quotaTipFor === zuMuEscAnchor) { hideQuotaTip(); return; }   // Esc 还焦触发锚点 focus 开浮层：同锚点抑制窗内立即回收
+  /* Quota Monitor 1.1 R2：多来源清单面板是可交互浮层（↻ / 名称按钮）——外点即关。经 ··· 菜单打开时指针既不在锚上也不在
+     面板里，两侧的 mouseleave 都不会来：不接外点，面板会一直盖在状态行上（隔离浏览器 toolbar@641 实录：下一档宽度的原生胶囊
+     中心点被面板盖住）。 */
+  if (zuQtPanelOpen()) { zuMuArmDoc(); return; }
   var view = quotaTip.__zuMuPending || null;
   if (!view) { zuMuCur = null; zuMuCdStop(); return; }
   zuMuCur = view;
@@ -1201,6 +1218,10 @@ function zuMuPointerDone() {   // QUI-U-03：按下后拖出再松开等 click �
   if (zuMuPointerSel) setTimeout(function () { zuMuPointerSel = null; }, 0);
 }
 function zuMuTipLeave() {
+  if (zuQtPanelOpen()) {   // issue 982：清单面板——指针离开面板 120ms 后关（同 mu 口径）
+    if (!zuMuHideTimer) zuMuHideTimer = setTimeout(function () { zuMuHideTimer = 0; hideQuotaTip(); }, 120);
+    return;
+  }
   if (!quotaTip.classList.contains("zu-mu")) return;   // legacy 内容不经此（离开关闭归 chip mouseleave 链）
   /* v792：不再要求「可交互」——帧变不可交互（无周期/不可用）时外点监听已摘，这里再返回就没人关了，浮层悬挂。 */
   if (quotaTip.style.display !== "block") return;

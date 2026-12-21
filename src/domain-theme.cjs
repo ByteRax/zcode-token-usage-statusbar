@@ -3,15 +3,17 @@
  * 对包内容只做字节级校验/解压/落盘/逐字拼装，不 require/eval/Function/vm.run；路径只由摘要/序号/锁摘要派生并经正则校验；
  * 每次载入重核对象字节与清单摘要，不看 mtime；占位或 test:true 信任根＝通道关闭，已安装主题照常离线运行。
  */
- const { scope, deps: { themeStore, themeContract, themeTrust, assetsRoot, parseThemeJson, deliverPluginRequest, broadcastTheme, themeExec, pushThemeEvent, onWebContentsGone, transport },
+ const { scope, deps: { themeStore, themeContract, themeTrust, assetsRoot, parseThemeJson, deliverPluginRequest, broadcastTheme, themeExec, pushThemeEvent, onWebContentsGone, transport, themeTakeRequests },
  LOG, fs, path, crypto, zlib, https, setTimeout, clearTimeout, opTimeout } = __zusageBind(module);
  module.exports = { id: "theme", abi: 1, dependencies: [], stateVersion: 1,
  create() {
  const TC = themeContract;
  const CAT_MAX = 262144, LOCK_MAX = 65536, PKG_MAX = 8 * 1024 * 1024;
- const BOOT_MS = 8000, CONN_MS = 30000, TOTAL_MS = 60000, RETRY = [1000, 3000], HOPS = 3, PUSH_MS = 100, KEEP_MS = 60000, STAGE_AGE = 3600e3, UA = "zusage-theme/2";
+ const BOOT_MS = 8000, CONN_MS = 30000, TOTAL_MS = 60000, RETRY = [1000, 3000], HOPS = 3, PUSH_MS = 100, KEEP_MS = 60000, STAGE_AGE = 3600e3, UA = "zusage-theme/2", DRAIN_MS = 500;
  const HEX = /^[0-9a-f]{64}$/, ID = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/, TID = /^(?!builtin\.)[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/, VER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/, ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/, MET = /^[a-z][A-Za-z0-9]{0,31}$/, ASSET = /^([0-9a-f]{64})\.(br|gz)$/;
  const ops = new Map(), flights = new Map(), tTok = new Map(), loaded = new Map();
+ // theme-sync 每域代至多成功受理一次：浮层启动的自动同步只此一拍，同代重复调用一律 skipped（失败不置位，下次浮层起来再试）
+ let synced = false;
  const now = () => Date.now(), clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v))), fail = (error, x) => Object.assign({ ok: false, error }, x || {});
  const err = (c, m) => Object.assign(new Error(m || c), { code: c }), sha = (b) => crypto.createHash("sha256").update(b).digest("hex"), rid = (n) => crypto.randomBytes(n).toString("hex");
  /* 以下四个是域内高频写法的收口（常驻预算紧，§14 按运行副本字节计）：live＝操作已取消即抛；step＝阶段检查点进度；
@@ -411,7 +413,7 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  }
  const mkOp = (wc, req) => ({ id: rid(12), wcId: wc && wc.id, wc, themeId: req.themeId, intent: req.intent, rev: req.expectedRevision,
  lang: req.lang === "en" ? "en" : "zh", tokens: req.tokens, stage: "resolve", seq: 0, rcv: 0, tot: 0, canc: true, cx: false,
- tr: 0, cached: 0, lock: null, byKey: null, instance: null, nonce: null, token: null, error: null, detail: null, finished: false,
+ tr: 0, cached: 0, lock: null, byKey: null, instance: null, nonce: null, token: null, error: null, detail: null, finished: false, pf: false,
  lp: 0, rdy: null, cjc: null, tt: null, dw: [], flights: new Set() });
  const getDoc = () => themeStore.get();
  const pullCat = async () => { if (!trustOk() || !srcs().length) throw err("channel_unconfigured"); return accept(await fCat(srcs())); };
@@ -525,7 +527,35 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  for (const w of op.dw.splice(0)) w();
  setTimeout(() => { ops.delete(op.id); }, KEEP_MS);
  }
+ /* 操作在途期间的定向取件：内核的常规取件聚焦 1s、失焦可见 5s 一拍（规则 28），切回默认时排进窗口队列的 theme-cancel 会晚于下载结束
+  * 才被取走——白下一趟，失焦窗口里下载还在卡片上走完（2026-12-19 隔离实例）。从受理到试运行开始之前，域每 DRAIN_MS 取走该窗口
+  * theme- 前缀的请求进域（与内核试运行期的定向取件 #32 同一个原语、同一条回执路径；页内一次性 splice，同一条请求不会被两边各取一次）；
+  * 进试运行前或操作结束即停（试运行期间由内核的定向取件接手，它在 trial 事件推出时启动）。取件是已受理操作自己的事，走 opTimeout（排水期照常触发）。取走即必须分发：
+  * 请求已从页面队列摘除，常规轮询不会再见到它。 */
+ const drains = new Map();   // wc → { timer, stopped }
+ function drainStart(wc) {
+ if (!wc || typeof themeTakeRequests !== "function" || drains.has(wc)) return null;
+ const d = { timer: null, stopped: false };
+ const arm = () => { d.timer = null; if (!d.stopped) d.timer = opTimeout(tick, DRAIN_MS); };
+ const tick = () => {
+ d.timer = null;
+ if (d.stopped) return;
+ let taken;
+ try { taken = themeTakeRequests(wc); } catch (e) { taken = null; }
+ Promise.resolve(taken).then((list) => { for (const req of Array.isArray(list) ? list : []) void handleRequest(req, wc).catch(() => {}); arm(); }, arm);   /* handleRequest 自带回执兜底，这里只防它自己抛出去 */
+ };
+ drains.set(wc, d);
+ arm();
+ return d;
+ }
+ function drainStop(wc, d) {
+ if (!d) return;
+ d.stopped = true;
+ if (d.timer !== null) clearTimeout(d.timer);
+ if (drains.get(wc) === d) drains.delete(wc);
+ }
  async function run(op) {
+ const drain = drainStart(op.wc);
  try {
  step(op);
  await resolve(op);
@@ -538,12 +568,14 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  op.stage = "verify";
  step(op);
  await verify(op);
- if (op.same) return finish(op, null); // 已是最新：完整性照验，不试用不提交
+ if (op.same) return finish(op, null, { same: true }); // 已是最新：完整性照验，不试用不提交；终态带 detail.same，面板据此摘掉过期的「可更新」并说明
  live(op);
  op.stage = "install";
  step(op);
  install(op);
  live(op);
+ if (op.pf) return finish(op, null, { prefetched: true });   // 预取到此为止：不试运行不提交（提交＝应用，非激活主题绝不静默切换）
+ drainStop(op.wc, drain);
  op.stage = "trial";
  step(op);
  await trial(op);
@@ -559,7 +591,7 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  if (!e || !e.code) { try { LOG("theme operation failed:", String(e && e.stack || e).slice(0, 300)); } catch (e9) {} }
  if (code === "cancelled" || op.cx) { op.cx = true; finish(op, null); }
  else finish(op, code, e && e.detail);
- }
+ } finally { drainStop(op.wc, drain); }
  }
  function cancel(op) {
  if (op.finished || !op.canc) return false; // 提交段不可取消：让操作做完，由快照仲裁
@@ -710,12 +742,52 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  const doc = getDoc(), existing = doc.ok ? pickLock(doc.doc, req.themeId) : null;
  const theme = accepted.cat.themes.find((x) => plain(x) && x.id === req.themeId);
  if (!theme || !accepted.inst.has(req.themeId)) return existing ? { ok: true, current: existing.version } : fail(accepted.te.get(req.themeId) || "not_installed");
- return { ok: true, current: existing ? existing.version : null, latest: { version: theme.version, sequence: accepted.sequence } };
+ /* 与 list() 同口径：已装版本不比目录旧时没有可更新的版本，latest 为 null——此前连比已装更低的版本也照样报，面板据此标「可更新」，
+  * 点「更新并应用」却在 resolve() 里按「已是最新」原地保持（2026-12-19 隔离实例）。未安装时照常报目录版本。 */
+ return { ok: true, current: existing ? existing.version : null, latest: existing && !newer(theme.version, existing.version) ? null : { version: theme.version, sequence: accepted.sequence } };
  }
  function prepare(req, wc) {
  if (req.protocol !== 1 || !tidOk(req.themeId) || ["apply", "update", "redownload"].indexOf(req.intent) < 0 || !isInt(req.expectedRevision) || req.expectedRevision < 0 || !tokensOk(req.tokens) || (req.lang !== undefined && req.lang !== "zh" && req.lang !== "en")) return invalid();
  for (const op of ops.values()) if (!op.finished && op.wcId === (wc && wc.id)) return fail("busy");
  const op = mkOp(wc, req);
+ ops.set(op.id, op);
+ const p = run(op);
+ if (typeof scope.track === "function") scope.track(p); else void p;
+ return { ok: true, operationId: op.id };
+ }
+ /* 自动同步（插件发版后把已装主题包更到最新，§8.1 增补）：每域代一次，先枚举已装主题（锁去重取最新）再拉清单——
+  * 没装过主题的用户零网络。只报「目录版本比已装新」的已装主题；目录已下架或 hostApi 不符的主题不带 latest，
+  * 渲染端不会动它（下架主题照常离线可用）。清单回放／过期不置位，下次浮层起来重试。执行驱动在渲染端：
+  * 活动主题的更新要窗口试运行＋提交，非激活主题走 theme-prefetch 只到落锁（见 prefetch）。 */
+ async function syncAll() {
+ if (synced) return { ok: true, skipped: true };
+ const installed = new Map();
+ for (const l of locks()) { const c = installed.get(l.themeId); if (!c || l.catalogSequence > c.catalogSequence) installed.set(l.themeId, l); }
+ if (!installed.size) { synced = true; return { ok: true, themes: [] }; }
+ synced = true;   // 先占门再打网络：并发第二窗口一律 skipped（下方失败路径回滚，允许同代重试）
+ let accepted;
+ try { accepted = await pullCat(); } catch (e) { synced = false; return fail(e.code === "ECONNRESET" ? "offline" : e.code || "offline"); }
+ if (!accepted.ok) { synced = false; return fail(accepted.error); }
+ if (accepted.replayed) { synced = false; return fail("replayed_catalog"); }
+ if (accepted.expired) { synced = false; return fail("expired_catalog"); }
+ const doc = getDoc();   // 清单校验过后现取：拉清单的数秒窗口内主题被切换时，active 以当前文档为准
+ const themes = [];
+ for (const [themeId, lock] of installed) {
+ const active = !!(doc.ok && doc.doc.lock && doc.doc.lock.themeId === themeId), cur = active ? doc.doc.lock : lock;
+ const th = accepted.cat.themes.find((x) => plain(x) && x.id === themeId);
+ const latest = th && accepted.inst.has(themeId) && newer(th.version, cur.version) ? { version: th.version, sequence: accepted.sequence } : null;
+ themes.push({ themeId, current: cur.version, active, latest });
+ }
+ return { ok: true, themes };
+ }
+ /* 后台预取（自动同步的执行臂，非激活主题用，§8.2 增补）：resolve→download→verify→install 落新锁与对象字节即止，
+  * 不试运行不提交——提交的语义就是「应用」（commitDoc 换活动锁），非激活主题绝不静默切换；下次应用（prepare apply）
+  * 按「该主题最高序号锁」选锁，自然用上预取的新版，试运行照常兜底。busy 口径与 prepare 相同（同窗口单在途操作）。 */
+ function prefetch(req, wc) {
+ if (req.protocol !== 1 || !tidOk(req.themeId) || !isInt(req.expectedRevision) || req.expectedRevision < 0) return invalid();
+ for (const op of ops.values()) if (!op.finished && op.wcId === (wc && wc.id)) return fail("busy");
+ const op = mkOp(wc, { themeId: req.themeId, intent: "update", expectedRevision: req.expectedRevision, lang: "zh", tokens: { scene: {}, color: {} } });
+ op.pf = true;
  ops.set(op.id, op);
  const p = run(op);
  if (typeof scope.track === "function") scope.track(p); else void p;
@@ -766,9 +838,15 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  "theme-reset-config": async (req) => (req.confirmed !== true ? invalid() : wrap(await themeStore.reset({ confirmed: true }))),
  "theme-list": (req, wc) => list(wc),
  "theme-check": (req) => check(req),
+ "theme-sync": () => syncAll(),
+ "theme-prefetch": (req, wc) => prefetch(req, wc),
  "theme-prepare": (req, wc) => prepare(req, wc),
  "theme-cancel": (req, wc) => {
- const op = str(req.operationId) ? ops.get(req.operationId) : null;
+ let op = str(req.operationId) ? ops.get(req.operationId) : null;
+ /* 按主题取消（不带 operationId）：面板刚发出 theme-prepare、还拿不到 operationId 时用——同一窗口每主题同时只有一个在途操作，
+  * 取消请求排在那条 prepare 之后，受理与取消在同一拍里先后处理。只认本窗口的：不同窗口可以对同一主题并行（§8.1），
+  * 不按窗口过滤的话会摸到别的窗口晚受理的那个、再被下面的归属守卫拒掉。带了 operationId 却对不上的，仍按未知操作拒绝。 */
+ if (!op && req.operationId === undefined && tidOk(req.themeId)) for (const o of ops.values()) if (!o.finished && o.themeId === req.themeId && o.wcId === (wc && wc.id)) { op = o; break; }
  if (!op || op.finished || op.wcId !== (wc && wc.id)) return fail("unknown_operation");
  return cancel(op) ? { ok: true } : fail("unknown_operation");
  },

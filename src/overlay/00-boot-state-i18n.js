@@ -211,6 +211,7 @@
   try {
     document.querySelectorAll(".zusage-root,.zusage-tip-root,.zusage-exc,.zusage-rate-tip,.zusage-quota-tip,.zu-quota,.zu-git,.zu-tsb,.zu-compact-btn,.zu-ac-info,.zu-ac-hint,.zu-compact-dlg,.zu-ctx-bkd-tok,.zu-trace-panel,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-qd-entry,.zu-qd-entries,.zu-arc-logdlg,#zu-qd-style,#zu-ud-style,#zu-ah-panel,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-sub,.zu-pet3-dlg,.zu-pet3-chat,style.zu-pet3-chat-style,.zusage-git-tip,.zusage-panel,.zu-mp-host,.zu-mp-ov,[data-zusage-deterministic],[data-zusage-loading-status],.zu-more-panel,.zu-subrate,.zu-wfrun,.zu-substat,.zu-enhance,.zu-sysm,.zusage-sysmon-tip,.zusage-upd-note-tip,.zu-pico-ov,#zu-pico-style,.zu-smooth-caret,style.zu-caret-style,.zu-ghost-overlay,style.zu-suggest-style,.zu-mascot-stage,style.zu-mascot-style,.zu-settings-backdrop").forEach(function (el) { el.remove(); });
   } catch (e) { }
+  try { document.querySelectorAll(".zu-theme-cfg").forEach(function (el) { el.remove(); }); } catch (e) { } /* zu-theme-wire：主题「自定义配置」弹框旧代自清（兜底，正常关闭走中心的 cfgClose） */
   /* v500：资源中心旧代顶栏 / Tooltip / 菜单 / 补丁样式自清（另起新语句，不改写上方既有清理行） */
   try { document.querySelectorAll(".zu-rc-root,.zu-rc-tip,.zu-rc-menu,.zu-patch-style,.zu-perf-style").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
   /* v758：性能 HUD 的 Lens Portal 挂在 body 上（05-perf-hud-ui），旧代节点随重注入自清；旧代的实时投影挂载
@@ -241,7 +242,7 @@
 
   /* ---------- 共享状态（多实例一致）：显示项/语言/上下文覆盖/最近一次数据 ---------- */
   var LS = { show: "zusage3.show", devKeepTip: "zusage3.devKeepTip", ctxOv: "zusage3.ctxOv", lang: "zusage3.lang", cnNum: "zusage3.cnNum", sec: "zusage3.sec", rstCdh: "zusage3.rstCdh", projPath: "zusage3.projPath", hudMode: "zusage3.hudMode", hudLive: "zusage3.hudLive", theme: "zusage3.theme", ctxEnh: "zusage3.ctxEnh", ctxBkd: "zusage3.ctxBkd", cmdkW: "zusage3.cmdkW", cmpAnn: "zusage3.cmpAnn", updSeen: "zusage3.updSeen", forceKmb: "zusage3.forceKmb", ctxCpt: "zusage3.ctxCpt", cost: "zusage3.cost", density: "zusage3.density", barJust: "zusage3.barJust", barOrder: "zusage3.barOrder", barPriority: "zusage3.barPriority", autoCompact: "zusage3.autoCompact", tipClick: "zusage3.tipClick", tipHoverMs: "zusage3.tipHoverMs", quotaRemain: "zusage3.quotaRemain", sysmonCfg: "zusage3.sysmonCfg",
-    quotaDisplay: "zusage3.quotaDisplay", quotaFloatStyle: "zusage3.quotaFloatStyle", quotaFloatSource: "zusage3.quotaFloatSource", quotaFloatOffset: "zusage3.quotaFloatOffset", taskBgBadge: "zusage3.taskBgBadge", projRunSpin: "zusage3.projRunSpin", sessRunSpin: "zusage3.sessRunSpin", smoothCaret: "zusage3.smoothCaret", mascotEnabled: "zusage3.mascotEnabled", mascotMode: "zusage3.mascotMode", mascotRoster: "zusage3.mascotRoster", mascotHabitat: "zusage3.mascotHabitat", mascotHabIdx: "zusage3.mascotHabIdx", mascotHabDrag: "zusage3.mascotHabDrag", qAutorun: "zusage3.qAutorun", featureEnabled: "zusage3.featureEnabled",
+    quotaDisplay: "zusage3.quotaDisplay", quotaFloatStyle: "zusage3.quotaFloatStyle", quotaFloatSource: "zusage3.quotaFloatSource", quotaFloatOffset: "zusage3.quotaFloatOffset", quotaSourceMode: "zusage3.quotaSourceMode", quotaPinnedSources: "zusage3.quotaPinnedSources", quotaLabelStyle: "zusage3.quotaLabelStyle", quotaMaxVisible: "zusage3.quotaMaxVisible", taskBgBadge: "zusage3.taskBgBadge", projRunSpin: "zusage3.projRunSpin", sessRunSpin: "zusage3.sessRunSpin", smoothCaret: "zusage3.smoothCaret", mascotEnabled: "zusage3.mascotEnabled", mascotMode: "zusage3.mascotMode", mascotRoster: "zusage3.mascotRoster", mascotHabitat: "zusage3.mascotHabitat", mascotHabIdx: "zusage3.mascotHabIdx", mascotHabDrag: "zusage3.mascotHabDrag", qAutorun: "zusage3.qAutorun", featureEnabled: "zusage3.featureEnabled",
     /* v779（issue 903）：输入框药丸布局三键（归一函数在 00-ui-d 分片，读取失败回缺省 auto）。
      * 纯渲染端偏好不进主进程 config.json；与既有 theme/barJust 等键并存，迁移零写入。 */
     csLayout: "zusage3.csLayout", csDivider: "zusage3.csDivider", csPillMode: "zusage3.csPillMode",
@@ -253,22 +254,26 @@
     csMergeSpeed: "zusage3.csMergeSpeed",
     /* v779 原生胶囊显隐：隐藏宿主状态胶囊的类型表（todo/git/activity…，CSS data 属性抑制，opt-in） */
     csNativeHide: "zusage3.csNativeHide" };
-  /* 状态条排序与优先级只作用于条面八个项目，不改变工具行 Git/额度等宿主按钮。 */
-  var ZU_BAR_KEYS = ["speed", "turn", "win", "today", "proj", "tools", "sub", "sysmon"];
+  /* 状态条排序与优先级只作用于条面项目，不改变工具行 Git 等宿主按钮。
+   * quota（issue 982 多来源额度监控）：仅当额度显示位置选「状态栏」（quotaDisplay==="statusbar"）时才
+   * 渲染的第九格；老用户已存的 barOrder 经 zuBarOrderNormalize 自动补尾，缺省行为零变化。组内各来源
+   * 的顺序由 quotaPinnedSources 独立决定，与本表（整组在状态栏的拖拽排序）互不影响。 */
+  var ZU_BAR_KEYS = ["speed", "turn", "win", "today", "proj", "tools", "sub", "sysmon", "quota"];
   /* 缺省优先级按「状态栏显示升级」设计稿：速度/本轮=高、会话/今日/项目=普通、工具/子代理=低。
    * 只影响未持久化用户；已写入 zusage3.barPriority 的存量值经 zuBarPriorityNormalize 原样保留。
    * sysmon（v356，issue #338）缺省低：系统状态默认关闭（state.show.sysmon=0），老用户排序
    * 经 zuBarOrderNormalize 自动补尾，打开后才按用户自己的优先级参与折叠竞争。 */
   var ZU_BAR_PRIORITY_DEFAULT = {
     speed: "high", turn: "high", win: "normal", today: "normal",
-    proj: "normal", tools: "low", sub: "low", sysmon: "low"
+    proj: "normal", tools: "low", sub: "low", sysmon: "low", quota: "normal"
   };
   /* 格名双语表：设置页排序卡与「···」折叠菜单共用同一事实源（键序即缺省显示序，v213 契约）。 */
   var ZU_BAR_TITLES = {
     speed: ["生成速度", "Generation speed"], turn: ["本轮", "Current turn"],
     win: ["会话累计", "Session total"], today: ["今日合计", "Today's total"],
     proj: ["项目累计", "Project total"], tools: ["工具调用", "Tool calls"],
-    sub: ["子代理", "Sub-agents"], sysmon: ["系统状态", "System status"]
+    sub: ["子代理", "Sub-agents"], sysmon: ["系统状态", "System status"],
+    quota: ["套餐额度", "Plan quota"]
   };
   function zuBarOrderNormalize(raw) {
     var seen = Object.create(null), result = [];
@@ -328,6 +333,198 @@
         (ranks[p[key]] === undefined ? 1 : ranks[p[key]]);
       return { key: key, i: i, rank: rank };
     }).sort(function (a, b) { return b.rank - a.rank || b.i - a.i; });
+  }
+
+  /* ---------- issue 982 多来源额度监控：偏好归一与展示列表解析（纯函数层，无 DOM、不读 state） ----------
+   * 来源 id 语义与主进程 quota-client 的 setProviders 同一口径：裸适配器 id（bigmodel / zai / zcode-start …）
+   * 或账户复合 id「适配器:providerId」（deepseek:ds-a、custom:relay-a）。一律按**完整字符串**识别，相同完整 id
+   * 才合并；绝不按冒号前缀、品牌或模型名合并——同族两个实例是两个来源。合法但当下查不到的 id 保留在表里
+   * （展示层标「不可用」，不回退别的账号）。 */
+  var ZU_QUOTA_SOURCE_RE = /^[a-z0-9-]+(?::[\s\S]{1,160})?$/;
+  var ZU_QUOTA_SOURCE_MAX = 16;   // 固定来源条数上限（渲染端偏好与主进程请求体同一上限）
+  function zuQuotaDisplayNormalize(v) { return v === "floating" || v === "statusbar" ? v : "inline"; }
+  function zuQuotaSourceModeNormalize(v) { return v === "pinned" || v === "current-and-pinned" ? v : "current"; }
+  function zuQuotaLabelStyleNormalize(v) { return v === "name" || v === "hidden" ? v : "auto"; }
+  function zuQuotaMaxVisibleNormalize(v) { return v === "1" || v === "2" || v === "3" || v === "all" ? v : "auto"; }
+  function zuQuotaSourceIdValid(id) {   // 合法来源 id：非空、≤256、无控制字符、主进程同款格式
+    return typeof id === "string" && id.length > 0 && id.length <= 256 && !/[\x00-\x1f\x7f]/.test(id) && ZU_QUOTA_SOURCE_RE.test(id);
+  }
+  /* 有序 id 表归一：非数组返回 null（＝未配置，调用方据此决定是否迁移）；逐项校验、按首个位置去重、封顶 */
+  function zuQuotaSourceListNormalize(raw) {
+    if (!Array.isArray(raw)) return null;
+    var out = [];
+    for (var i = 0; i < raw.length && out.length < ZU_QUOTA_SOURCE_MAX; i++) {
+      if (zuQuotaSourceIdValid(raw[i]) && out.indexOf(raw[i]) < 0) out.push(raw[i]);
+    }
+    return out;
+  }
+  /* 固定表写入规范化（Quota Monitor 1.1 R2 配置一致性）：合法完整 ID、按首个位置去重；超过上限不静默截断——
+   * 返回 null，调用方拒绝本次变更并提示到限（保持此前顺序）。读取侧（启动 / 跨窗回读 / 迁移）仍用
+   * zuQuotaSourceListNormalize 封顶到前 16 项：存量超限配置按既有兼容约定收敛，主进程对超限数组是整条原子拒绝。 */
+  function zuQuotaPinListCommit(raw) {
+    if (!Array.isArray(raw)) return null;
+    var out = [];
+    for (var i = 0; i < raw.length; i++) {
+      if (zuQuotaSourceIdValid(raw[i]) && out.indexOf(raw[i]) < 0) out.push(raw[i]);
+    }
+    return out.length > ZU_QUOTA_SOURCE_MAX ? null : out;
+  }
+  /* 展示列表解析（折叠前的有序 id 表）：
+   * current＝只当前；pinned＝固定顺序原样（空表即空，绝不自动切回当前）；current-and-pinned＝当前优先，
+   * 再按固定顺序追加、相同完整 id 去重（当前切走后自然恢复固定顺序）。 */
+  function zuQuotaResolveIds(mode, currentId, pinned) {
+    var list = zuQuotaSourceListNormalize(pinned) || [];
+    var cur = typeof currentId === "string" && currentId.length > 0 && currentId.length <= 256 && !/[\x00-\x1f\x7f]/.test(currentId) ? currentId : "";
+    if (mode !== "pinned" && mode !== "current-and-pinned") return cur ? [cur] : [];
+    if (mode === "pinned") return list;
+    var out = cur ? [cur] : [];
+    for (var i = 0; i < list.length; i++) if (list[i] !== cur) out.push(list[i]);
+    return out;
+  }
+  /* 订阅集合：只有「仅固定」「当前＋固定」才向主进程订阅固定来源；跟随当前与关闭一律空集合 */
+  function zuQuotaPinnedSubset(mode, pinned) {
+    if (mode !== "pinned" && mode !== "current-and-pinned") return [];
+    return zuQuotaSourceListNormalize(pinned) || [];
+  }
+  /* 订阅签名与显示顺序分离：去重排序后取稳定签名——重排固定顺序、切换显示位置、窗口变宽变窄都不重报 */
+  function zuQuotaSubSignature(ids) { return JSON.stringify(Array.from(new Set(ids)).sort()); }
+  /* 兼容字段：旧主进程只认单值 fixedSourceId，发排序后的首个稳定成员或空串（同样不随显示顺序变） */
+  function zuQuotaLegacyFixedId(ids) {
+    var sorted = Array.from(new Set(ids)).sort();
+    return sorted.length ? sorted[0] : "";
+  }
+  /* 折叠候选顺序（最完整→最简），键编码「v<直显数>:<样式>」，末项恒为 "more"（仅 +N 紧凑入口）。
+   * 先按上限（maxVisible：auto/all 不设上限，1/2/3 封顶），同一可见数内再试 name→short→icon。
+   * quotaLabelStyle＝name 只出完整名、hidden 只出图标；auto 三档都出。返回的顺序交给
+   * pickQuotaDisplayLevel（与工具栏额度 chip 同一套迟滞选级）。 */
+  function zuQuotaFoldOrder(count, maxVisible, labelStyle) {
+    var n = Math.max(0, count | 0);
+    if (!n) return [];
+    var cap = (maxVisible === "1" || maxVisible === "2" || maxVisible === "3") ? parseInt(maxVisible, 10) : n;
+    var styles = labelStyle === "name" ? ["name"] : labelStyle === "hidden" ? ["icon"] : ["name", "short", "icon"];
+    var out = [];
+    for (var visible = Math.min(n, cap); visible >= 1; visible--) {
+      for (var s = 0; s < styles.length; s++) out.push("v" + visible + ":" + styles[s]);
+    }
+    out.push("more");
+    return out;
+  }
+  function zuQuotaFoldParse(key) {   // 候选键还原为 {visible, style}；"more" 返回 null
+    var m = /^v(\d+):([a-z]+)$/.exec(String(key || ""));
+    return m ? { visible: parseInt(m[1], 10), style: m[2] } : null;
+  }
+  /* 来源徽章（隐藏名称时的可辨图标）：取来源名的前两个字符作缩写；同族多实例时追加实例后段的首个
+   * 字母数字，保证重名实例可辨。只读字符串、不触 DOM；调用方负责转义。 */
+  function zuQuotaAliasOf(id, name, dupFamily) {
+    var label = String(name || "").replace(/^\s+/, ""), out = "", i, w, n;
+    for (i = 0, n = 0; i < label.length && n < 2; i += w) {// 前两个非空白字符按字符计：代理对算一个，同 zuQuotaBadgeBase
+      w = zuQuotaIsPair(label, i) ? 2 : 1;
+      if (/\S/.test(label[i])) { out += label.slice(i, i + w); n++; }
+    }
+    if (dupFamily) {
+      var tail = String(id || "").slice(String(id || "").indexOf(":") + 1).replace(/[^A-Za-z0-9]/g, "");
+      if (tail) out += tail[0].toUpperCase();
+    }
+    return out || "•";
+  }
+  /* ---------- Quota Monitor 1.1 R2：展示名与可区分简称（纯函数层，无 DOM、不读 state） ----------
+   * 展示名：长名先保留区分后缀（「 · 实例」整段保留——截掉它两个长名实例就分不出），再截断前段；总长 ≤ 48。
+   * 只截断展示串：不动来源 id、不带凭据；原始 id 只在来源没有显示名时才作展示名（既有口径）。
+   * 字符边界：预算按码元计（48），切点按字符落（zuQuotaIsPair／zuQuotaCut）——增补平面字符（emoji 等）占两个码元，切在中间会留下
+   * 孤立代理项（真机渲染成方框／乱码，两张表还因此撞号）；预算不够放下整个字符时少截一个码元，结果只会更短、不会超预算。 */
+  var ZU_QUOTA_NAME_MAX = 48;
+  function zuQuotaIsPair(s, i) {
+    var c = s.charCodeAt(i), d = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+    return c >= 0xd800 && c <= 0xdbff && d >= 0xdc00 && d <= 0xdfff;
+  }
+  function zuQuotaCut(s, end) { return end > 0 && end < s.length && zuQuotaIsPair(s, end - 1) ? end - 1 : end; }
+  function zuQuotaDisplayName(raw) {
+    var s = String(raw == null ? "" : raw);
+    if (s.length <= ZU_QUOTA_NAME_MAX) return s;
+    var c = s.lastIndexOf(" · ");
+    if (c < 0) return s.slice(0, zuQuotaCut(s, ZU_QUOTA_NAME_MAX - 1)) + "…";
+    var tail = s.slice(c + 3), tailMax = ZU_QUOTA_NAME_MAX - 9;
+    if (tail.length > tailMax) { var from = tail.length - (tailMax - 1); if (zuQuotaIsPair(tail, from - 1)) from++; tail = "…" + tail.slice(from); }// 实例段过长也留尾（区分字符通常在末尾）
+    var headMax = Math.max(6, ZU_QUOTA_NAME_MAX - tail.length - 3);
+    return s.slice(0, zuQuotaCut(s, headMax - 1)) + "… · " + tail;
+  }
+  function zuQuotaShortBase(name) {   // 基础简称：「·」前一段的首个词；无空格的连续中文取前两个字
+    var parts = String(name || "").split("·"), s = parts[0].replace(/\s+$/, "");
+    if (!s.trim() && parts.length > 1) s = parts.slice(1).join("·").replace(/^\s+/, "");   // 「·」前段全是空白：改取后段（否则简称是空串）
+    var sp = s.indexOf(" ");
+    if (sp > 0) return s.slice(0, sp);
+    if (!/[\u4e00-\u9fff]/.test(s)) return s;
+    return s.slice(0, zuQuotaIsPair(s, 1) ? 3 : 2);// 前两个字按字符计：第二个字是增补平面字符时连它的低代理项一起取
+  }
+  function zuQuotaBadgeBase(name) {   // 基础徽章：简称前两个非空白字符（按字符计，代理对算一个）
+    var label = String(name || "").replace(/^\s+/, ""), out = "", i, w, n;
+    for (i = 0, n = 0; i < label.length && n < 2; i += w) {
+      w = zuQuotaIsPair(label, i) ? 2 : 1;
+      if (/\S/.test(label[i])) { out += label.slice(i, i + w); n++; }
+    }
+    return out || "•";
+  }
+  /* 整表分配可区分简称与徽章：对整份逻辑列表先分配、再折叠（折叠只决定显示哪几个，不参与命名）。
+   * 同一基础简称（不分大小写）出现多次即冲突——同族多实例、不同品牌同前缀同样处理：冲突各方＝基础＋序号，
+   * 序号按稳定 id 排序（重排、缩放、折叠都不换号）。徽章层按同样规则独立去重（不同简称截到两个字符后仍可能撞），
+   * 末尾再按 id 序终检一次，保证表内简称、徽章各自唯一。 */
+  /* 稳定 id 的自然序（同名序号与终检都用它）：数字段按数值比，其余按码元——同一批实例按数字编号时（a:3…a:14）
+     序号与实例号一致，清单里读作「Other1 · 3」而不是字典序的「Other6 · 3」；不含数字的 id 与字典序相同。
+     数字段不经 Number／parseFloat（超过 2^53 的整数、上百位的序号会算成同值，比较为 0 → 排序退化成输入顺序、编号随正反序翻转）：
+     去前导零后先比有效长度（全零段规范化成 "0"），等长按码元（即数值序），仍相等再按原长度（短者在前，0/00、1/01 的既有 tie-break）。 */
+  function zuQuotaIdCompare(a, b) {
+    a = String(a); b = String(b);
+    var i = 0, j = 0, ca, cb, ma, mb, na, nb;
+    while (i < a.length && j < b.length) {
+      ca = a.charCodeAt(i) >= 48 && a.charCodeAt(i) <= 57;
+      cb = b.charCodeAt(j) >= 48 && b.charCodeAt(j) <= 57;
+      if (ca && cb) {
+        ma = /^\d+/.exec(a.slice(i))[0]; mb = /^\d+/.exec(b.slice(j))[0];
+        na = ma.replace(/^0+/, "") || "0"; nb = mb.replace(/^0+/, "") || "0";
+        if (na.length !== nb.length) return na.length < nb.length ? -1 : 1;
+        if (na !== nb) return na < nb ? -1 : 1;
+        if (ma.length !== mb.length) return ma.length < mb.length ? -1 : 1;
+        i += ma.length; j += mb.length;
+      } else {
+        ca = a.charCodeAt(i); cb = b.charCodeAt(j);
+        if (ca !== cb) return ca < cb ? -1 : 1;
+        i++; j++;
+      }
+    }
+    return (a.length - i) - (b.length - j) || a.length - b.length;
+  }
+  function zuQuotaAliasTable(ids, names) {
+    /* 分组表、已用表、结果表都是无原型对象：键来自来源 id 与远端显示名——显示名首词恰是 constructor／toString 这类
+       Object.prototype 成员名时，普通对象会取到继承成员（对函数调 push 抛错，整帧清单渲染中断）；查表里没有的 id 也只会得到 undefined */
+    var shortOf = Object.create(null), badgeOf = Object.create(null), sGroups = Object.create(null), bGroups = Object.create(null), i, id, k;
+    for (i = 0; i < ids.length; i++) {
+      id = ids[i];
+      shortOf[id] = zuQuotaShortBase(names[id]);
+      badgeOf[id] = zuQuotaBadgeBase(shortOf[id]);
+      k = String(shortOf[id]).toLowerCase();
+      (sGroups[k] || (sGroups[k] = [])).push(id);
+      k = String(badgeOf[id]).toLowerCase();
+      (bGroups[k] || (bGroups[k] = [])).push(id);
+    }
+    function number(groups, out) {
+      for (k in groups) if (groups[k].length > 1) {
+        groups[k].slice().sort(zuQuotaIdCompare).forEach(function (sid, n) { out[sid] = out[sid] + (n + 1); });
+      }
+    }
+    function dedupe(out) {   // 终检：编号后仍撞（基础名本身以数字结尾撞上别组的编号）——按 id 序补位
+      var used = Object.create(null), order = ids.slice().sort(zuQuotaIdCompare), n, low;
+      for (i = 0; i < order.length; i++) {
+        id = order[i]; low = String(out[id]).toLowerCase();
+        if (used[low]) {
+          n = 2;
+          do { out[id] = String(out[id]).replace(/\d+$/, "") + (n++); low = String(out[id]).toLowerCase(); } while (used[low]);
+        }
+        used[low] = true;
+      }
+    }
+    number(sGroups, shortOf); number(bGroups, badgeOf);
+    dedupe(shortOf); dedupe(badgeOf);
+    return { short: shortOf, badge: badgeOf };
   }
 
   /* ---------- v356 系统状态（issue #338 / statusbar-system-status.md（git 历史））：纯展示层。
@@ -981,8 +1178,14 @@
     quotaRemain: 0,
     quotaDisplay: "inline",
     quotaFloatStyle: "battery",
-    quotaFloatSource: "",
     quotaFloatOffset: null,
+    /* issue 982 多来源额度监控：来源模式（跟随当前/仅固定/当前＋固定）、固定来源有序 id 表、来源名称
+     * 显示样式、直接显示数量上限。四个都是纯渲染端展示偏好，存 localStorage；旧键 zusage3.quotaFloatSource
+     * 只在启动时读一次用于迁移（见 readQuotaFloatPrefs），不进运行时状态、不在渲染路径再读。 */
+    quotaSourceMode: "current",
+    quotaPinnedSources: [],
+    quotaLabelStyle: "auto",
+    quotaMaxVisible: "auto",
     /* v99 设置面板当前分区（非法值在 buildPanel 回退首分区，不在这里校验） */
     settingsSec: "display",
     /* 逐问速率行开关：真值在运行时 config.json 的 answer_rate_line（主进程随插件状态推送
@@ -1045,8 +1248,8 @@
   function ls(k, d) { try { return localStorage.getItem(k) ?? d; } catch (e) { return d; } }
   var displayPrefsNotifyPending = false;
   function lsSet(k, v) {
-    try { localStorage.setItem(k, v); } catch (e) { return; }
-    if (typeof zuPlat === "undefined" || !zuPlat || !zuPlat.onDisplayPrefsChanged || displayPrefsNotifyPending) return;
+    try { localStorage.setItem(k, v); } catch (e) { return false; }
+    if (typeof zuPlat === "undefined" || !zuPlat || !zuPlat.onDisplayPrefsChanged || displayPrefsNotifyPending) return true;
     if (k !== LS.show && k !== LS.theme && k !== LS.barJust && k !== LS.lang && k !== LS.cnNum && k !== LS.forceKmb) return;
     // 合并同一事件内的显示格与自动切档，loader 只回读最终落盘的显示偏好。
     displayPrefsNotifyPending = true;
@@ -1055,18 +1258,67 @@
       if (stale()) return;
       try { zuPlat.onDisplayPrefsChanged(); } catch (e) { FATAL.displayPrefsNotify = String(e); }
     });
+    return true;
   }
   function readQuotaFloatPrefs() {
-    state.quotaDisplay = ls(LS.quotaDisplay, "") === "floating" ? "floating" : "inline";
+    state.quotaDisplay = zuQuotaDisplayNormalize(ls(LS.quotaDisplay, "inline"));
     var style = ls(LS.quotaFloatStyle, "");
     state.quotaFloatStyle = style === "bar" || style === "segments" ? style : "battery";
     var source = ls(LS.quotaFloatSource, "");
-    state.quotaFloatSource = source.length <= 256 && !/[\x00-\x1f\x7f]/.test(source) && /^[a-z0-9-]+(?::[\s\S]{1,160})?$/.test(source) ? source : "";
+    var legacySource = zuQuotaSourceIdValid(source) ? source : "";   // 复用与表项同一套完整校验（主段长度 / 控制字符 / 格式）
     state.quotaFloatOffset = null;
     try {
       var offset = JSON.parse(ls(LS.quotaFloatOffset, "null"));
       if (offset && Number.isFinite(offset.x) && Number.isFinite(offset.y)) state.quotaFloatOffset = { x: offset.x, y: offset.y };
     } catch (e) { }
+    var prefs = zuQuotaSourcePrefsFromStore(true, legacySource);
+    state.quotaSourceMode = prefs.mode; state.quotaPinnedSources = prefs.pinned;
+    state.quotaLabelStyle = prefs.labelStyle; state.quotaMaxVisible = prefs.maxVisible;
+    /* 迁移结果写回新键（旧键 quotaFloatSource 原样保留不删）：下次启动读到两键齐全即不再迁移，幂等。
+     * 两键分写可能只成一半（配额/异常）：解析器只在两键齐全时才不再迁移——缺哪键下次按旧显示位置重算补齐。 */
+    for (var mi = 0; mi < prefs.fresh.length; mi++) {
+      lsSet(prefs.fresh[mi], prefs.fresh[mi] === LS.quotaPinnedSources ? JSON.stringify(prefs.pinned) : prefs.mode);
+    }
+  }
+  /* issue 982 四键归一读取（启动与跨窗口 storage 回读共用）：
+   * - allowMigrate 且「迁移还没落定」（配额两键都缺，或上次迁移只写了一半：有旧浮窗源却缺对应模式）时迁移：
+   *   旧浮窗单选源合法非空即进固定表；来源模式按旧显示位置定（旧浮窗＋有固定源＝仅固定，其余＝跟随当前——
+   *   旧工具栏即使存有历史浮窗源也仍跟随，历史偏好留在表里但不订阅）。
+   *   两键齐全且一致（含用户明确保存的 "[]" / 当前）时以新键为准，绝不从旧键复活。
+   * - 损坏（非 JSON / 非数组）回空表；表项不合法的逐项丢弃，合法但当下不可用的选择保留。
+   * - 总开关 quotaEnabled 的真值在主进程 config.json，这里不动——旧关闭保持关闭。
+   * fresh＝调用方应写回的键：只有迁移结果偏离缺省（旧浮窗固定过来源 / 留有历史浮窗源）才写——缺省用户启动期零写入；
+   * 偏离缺省的来源模式依赖「旧显示位置」判定，不写回会在用户改位置后漂移。跨窗口回读传 false，fresh 恒空（不回写防循环）。 */
+  function zuQuotaSourcePrefsFromStore(allowMigrate, legacySource) {
+    var rawPinned = ls(LS.quotaPinnedSources, null), rawMode = ls(LS.quotaSourceMode, null);
+    var legacy = typeof legacySource === "string" ? legacySource : "";
+    /* 环境里没传 legacySource（跨窗回读等）时才退回旧 key 只读——启动调用已把校验后的旧值传进来 */
+    if (!legacy && typeof ls === "function") {
+      var rawLegacy = ls(LS.quotaFloatSource, "");
+      legacy = typeof zuQuotaSourceIdValid === "function" && zuQuotaSourceIdValid(rawLegacy) ? rawLegacy : "";
+    }
+    var hasPinned = !(rawPinned === null || rawPinned === undefined);
+    var hasMode = !(rawMode === null || rawMode === undefined);
+    var pinned = null, migrate = false, mode;
+    if (hasPinned) {
+      try { pinned = zuQuotaSourceListNormalize(JSON.parse(rawPinned)); } catch (eP) { pinned = null; }
+      if (pinned === null) pinned = [];
+    }
+    if (!hasPinned && allowMigrate) { pinned = legacy ? [legacy] : []; migrate = true; }
+    if (pinned === null) pinned = [];
+    if (!hasMode && allowMigrate) migrate = true;
+    if (hasMode) mode = zuQuotaSourceModeNormalize(rawMode);
+    else mode = migrate && pinned.length && state.quotaDisplay === "floating" ? "pinned" : "current";
+    /* 落定判据：两个新键都在才算迁移完成；只写了一半（配额/异常只成一条）时下次启动仍按旧显示位置重算另一半，
+     * 不把「有 pinned 键」当迁移完成而丢掉旧浮窗固定模式的“仅固定”。 */
+    var fresh = migrate && (pinned.length || mode !== "current") ? [LS.quotaPinnedSources, LS.quotaSourceMode] : [];
+    return { mode: mode, pinned: pinned, fresh: fresh,
+      labelStyle: zuQuotaLabelStyleNormalize(ls(LS.quotaLabelStyle, "auto")),
+      maxVisible: zuQuotaMaxVisibleNormalize(ls(LS.quotaMaxVisible, "auto")) };
+  }
+  function persistQuotaSourcePrefs() {   // 定向写（不搭全量 persist，跨窗互覆防线同 barOrder）；顺序与模式各自独立
+    lsSet(LS.quotaSourceMode, state.quotaSourceMode);
+    lsSet(LS.quotaPinnedSources, JSON.stringify(state.quotaPinnedSources));
   }
   function persistQuotaFloatOffset() { lsSet(LS.quotaFloatOffset, JSON.stringify(state.quotaFloatOffset)); }
   function quotaFloatSourceLabel(id, entry) {

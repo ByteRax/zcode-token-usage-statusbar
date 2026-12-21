@@ -874,7 +874,12 @@
       stats = synthesizeBackgroundStats(stats);   // v336：主会话无实时轮而后台槽位在跑——合成子代理运行态（速度格不再静态）
       try { pc4BridgeFeed(stats); } catch (ePc4f) { }   // PC4 相位快照喂拍（本 pane 为泵确认的当前会话才上报）
       if (typeof zuThemePaneBusy !== "undefined") {
-        var nextThemeBusy = stats ? !stats.complete && stats.state !== "failed" && stats.phase !== "error" : ph0 !== "idle" && ph0 !== "draft";
+        /* 没有实时统计可看时按宿主 control 判在途（zuThemeControlBusy）。2026-12-19 之前这里拿 "idle" 比较，而宿主没有这个阶段：
+         * 已结束的会话只要没有可看的统计（重启后、切会话后、末轮 turnHeader 滑出尾窗）就一直算忙，雪景粒子 ÷3、不出自动雪橇。
+         * 草稿会话（宿主把还没发过第一条输入的会话标成 data-session-id="draft"，没有可绑定的 store）同理：按宿主的 draft 阶段算闲。 */
+        var themeControl = snap0 && h && snap0.sessionId === h.sid ? snap0.control : null;
+        if (!themeControl && !h && (instSid || pickedSid) === "draft") themeControl = { phase: "draft" };
+        var nextThemeBusy = stats ? !stats.complete && stats.state !== "failed" && stats.phase !== "error" : zuThemeControlBusy(themeControl);
         if (zuThemePaneBusy !== nextThemeBusy) {
           zuThemePaneBusy = nextThemeBusy;
           if (typeof zuThemeSession !== "undefined" && zuThemeSession) {
@@ -1540,7 +1545,7 @@
         var fp = effectiveQuotaProvider();
         lastQuota = (fp.indexOf("account:") === 0 && fp.indexOf("team") < 0) ? lastQuotaAll : null;
       } else lastQuota = null;
-      if (state.quotaDisplay === "floating" && typeof syncQuotaFloatSettings === "function" &&
+      if (typeof syncQuotaFloatSettings === "function" &&   // issue 982：不限浮窗位置——固定来源列表的状态或额度随数据帧保鲜（内部签名去重）
           panel.classList.contains("open") && activeSettingsSec() === "quota") syncQuotaFloatSettings();
       /* v12 多服务器：remote_today/remote_errors 按目标键分组，取本会话所属主机的分片；
        * 旧格式（单目标，顶层对象即 today）兜底兼容。 */
@@ -2487,6 +2492,7 @@
       if (!t || !t.closest) return;
       /* 各弹框与统一子代理浮层内部不算外点：各自已有 outside/关闭链，点弹框不联动收 */
       if (t.closest(".zu-arc-logdlg,.zu-rot-pk-dlg,.zu-mp-ov,.zu-trace-panel,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-sub-pop,.zu-more-panel,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-hud-lens,.zu-pico-ov,.zu-settings-backdrop")) return;
+      if (t.closest(".zu-theme-cfg")) return; /* zu-theme-wire：主题「自定义配置」弹框内部不算外点 */
       if (panel.classList.contains("open") && panel.contains(t)) return;   // 设置面板内部
       /* 悬停浮层本体内部按压是交互不是关闭（切 Tab/选维度/看图表）；
        * v362：sysmon 浮层（sysTip）同理——点 ⓘ 不联动收其它浮层 */
@@ -2525,7 +2531,21 @@
       }
       if (rstTipFor) { hideRstTip(); return; }
       if (subTipFor) { hideSubTip(); return; }
-      if (quotaTipFor) { hideQuotaTip(); return; }
+      if (quotaTipFor) {
+        /* Quota Monitor 1.1 R2：多来源组面板的 Esc 逐层（先收就地展开的明细，再关面板并把焦点还给入口——原项已折叠
+           则定位 +N，整格折叠则定位 ···）；它处理了就到此为止，单源浮层走下方既有分支（只关不还焦）。 */
+        if (typeof quotaEscStep === "function" && quotaEscStep()) return;
+        /* issue 982：锚处在多来源组面板（含其子项）时，Esc 关闭并把焦点还给打开它的入口（+N / 组锚）。
+           还焦会触发锚的 focus 开门，故设 400ms 抑制窗（同 mu 的 Esc 还焦抑制）；单源浮层行为不变：只关不还焦。 */
+        var qGroupAnchor = typeof quotaGroupAnchorOf === "function" ? quotaGroupAnchorOf(quotaTipFor) : null;
+        var qEntry = qGroupAnchor && qGroupAnchor.__zuQ && qGroupAnchor.__zuQ.anchor && qGroupAnchor.__zuQ.anchor.isConnected ? qGroupAnchor.__zuQ.anchor : qGroupAnchor;
+        hideQuotaTip();
+        if (qEntry && qEntry.focus) {
+          qEntry.__zuEscGuardUntil = Date.now() + 400;
+          try { qEntry.focus(); } catch (eQf) { }
+        }
+        return;
+      }
       if (rateTipFor) { hideRateTip(); return; }
       if (gitTipFor) { hideGitTip(); return; }
       if (fxTip.style.display === "block") hideFxTip();

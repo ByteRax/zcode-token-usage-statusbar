@@ -40,8 +40,16 @@ function fragmentSource(name) {
 
 function buildPackFactorySource() {
   const body = ['external', ...packFileNames()].map((name) => fragmentSource(name)).join('');
-  return '/* raxbox-theme-pkg snowtale@1.0.1 */\n(function (__raxRequire, __raxExports) {\n"use strict";\n' +
+  return '/* raxbox-theme-pkg snowtale@1.2.6 */\n(function (__raxRequire, __raxExports) {\n"use strict";\n' +
     body + '\n})\n';
+}
+
+/* 真包声明的版本（入口里各只有一处）：snowtale＝PKG_VERSION，fx＝入口 require 的键。真包用例据此让夹具清单与包自洽。 */
+function packVersions() {
+  const src = buildPackFactorySource();
+  const sv = /var PKG_VERSION = "([^"]+)";/.exec(src), fv = /__raxRequire\("fx@([^"]+)"\)/.exec(src);
+  if (!sv || !fv) throw new Error('pack source lost its version declarations');
+  return { versions: { snowtale: sv[1], fx: fv[1] } };
 }
 
 function makeRequireMap({ pixi, fx, schema } = {}) {
@@ -50,8 +58,8 @@ function makeRequireMap({ pixi, fx, schema } = {}) {
       if (!pixi) throw new Error('test require map: pixi@8.23.0 not provided');
       return pixi;
     }
-    if (id === 'fx@1.0.0') {
-      if (!fx) throw new Error('test require map: fx@1.0.0 not provided');
+    if (id === 'fx@1.1.0') {
+      if (!fx) throw new Error('test require map: fx@1.1.0 not provided');
       return fx;
     }
     if (id === 'snowtale.schema@1.0.0') {
@@ -68,7 +76,7 @@ function loadPack({ pixi, fx, schema, globals } = {}) {
   const source = buildPackFactorySource();
   /* 规格里包文件本体就是工厂表达式：装载＝求值出函数，再以 __raxRequire／__raxExports 调用
    * （主进程引导头同型）。求值阶段不得有任何副作用。 */
-  const factory = vm.runInContext('(' + source + ')', sandbox, { filename: 'snowtale@1.0.1', timeout: 10000 });
+  const factory = vm.runInContext('(' + source + ')', sandbox, { filename: 'snowtale@1.2.6', timeout: 10000 });
   if (typeof factory !== 'function') throw new Error('pack factory did not evaluate to a function');
   factory(makeRequireMap({ pixi, fx, schema }), exports);
   return { exports, sandbox, source };
@@ -240,7 +248,7 @@ function packDefaults() {
 /* 激活一个实例并返回句柄；boot/post 形态与主进程引导头一致。 */
 function activatePack(exports, dom, { lang = 'zh', post = () => {}, n = 1, tokens = PACK_TOKENS } = {}) {
   return exports.pkg.activate({
-    instance: String(n).repeat(32), nonce: String(n + 1).repeat(32), themeId: 'snowtale', version: '1.0.1',
+    instance: String(n).repeat(32), nonce: String(n + 1).repeat(32), themeId: 'snowtale', version: '1.2.6',
     lockDigest: 'c'.repeat(64), lang, tokens, post
   });
 }
@@ -251,4 +259,4 @@ function packMount(instance, n, extra = {}) {
     env: { busy: false, mobile: false, panelOpen: false } }, extra));
 }
 
-module.exports = { ROOT, PACK_DIR, GATE_PATH, EXTERNAL_PATH, gateSource, packFileNames, fragmentSource, buildPackFactorySource, makeRequireMap, loadPack, loadFragments, makeThemeDom, makeCtxStub, PACK_TOKENS, packDefaults, activatePack, packMount };
+module.exports = { ROOT, PACK_DIR, GATE_PATH, EXTERNAL_PATH, gateSource, packFileNames, fragmentSource, packVersions, buildPackFactorySource, makeRequireMap, loadPack, loadFragments, makeThemeDom, makeCtxStub, PACK_TOKENS, packDefaults, activatePack, packMount };

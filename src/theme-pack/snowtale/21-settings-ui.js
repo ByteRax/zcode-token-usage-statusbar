@@ -183,7 +183,7 @@ function zuThemeCreateSettingsUi(opts) {
     note.textContent = !info || !info.requested ? L("运行状态暂不可用", "Runtime status unavailable") :
       L("已选择：", "Selected: ") + (info.requested === "snowtale" ? "SnowTale" : info.requested) + L(" · 当前：", " · Active: ") + (info.effective ? "SnowTale" : L("未运行", "Inactive")) +
       L(" · 减少动效：", " · Reduced motion: ") +
-      (info.reduceMotion === true ? L("开（SnowTale 忽略）", "On (SnowTale ignores it)") : info.reduceMotion === false ? L("关", "Off") : unknown) +
+      (info.reduceMotion === true ? L("开（静态画面）", "On (still scene)") : info.reduceMotion === false ? L("关", "Off") : unknown) +
       L(" · 外部主题：", " · External theme: ") + (Object.prototype.hasOwnProperty.call(external, info.external) ? external[info.external] : unknown) +
       (Object.prototype.hasOwnProperty.call(reasons, info.reason) ? " · " + reasons[info.reason] : "");
     if (info && Number.isSafeInteger(info.generation)) note.textContent += L(" · 加载代次：", " · Generation: ") + info.generation;
@@ -196,6 +196,19 @@ function zuThemeCreateSettingsUi(opts) {
     budget.textContent = last && [last.regions, last.particles, last.pixels].every(count) ? (info.liveBudget ? L("当前场景：", "Current scene: ") : L("上次绘制：", "Last render: ")) + last.regions + L(" 个区域，", " regions, ") + last.particles +
       L(" 个粒子，", " particles, ") + last.pixels + L(" 个画布像素", " backing pixels") : L("暂无场景绘制记录", "No scene rendered yet");
     if (last && count(last.frames) && count(last.objects)) budget.textContent += L(" · 绘制帧数：", " · Frames drawn: ") + last.frames + L(" · 场景对象：", " · Objects: ") + last.objects;
+    /* 画面已精简要看得见（H04「允许的降级有标识」）；帧时、上传字节、实际 GL 版本等明细只在调试模式暴露。 */
+    if (last && Number.isSafeInteger(last.qualityTier) && last.qualityTier > 0) {
+      var simplified = [L("全量", "full"), L("飞屑已关", "debris off"), L("飞屑与近雪已关", "debris and near snow off"), L("已改用简化材质", "simplified material")][last.qualityTier];
+      if (simplified) budget.textContent += L(" · 画面已精简：", " · Scene simplified: ") + simplified +
+        (last.qualityReason === "policy_balanced" ? L("（平衡模式）", " (balanced mode)") : L("（帧时连续超预算，自动降级）", " (frame budget exceeded, automatic)"));
+    }
+    /* 雪花绘制路径的回退同样要看得见（H04）：实例化用不了时说明原因（不是 WebGL2、着色器预编译未通过等）。 */
+    if (last && last.flakePathFallback) {
+      var fallbacks = { "fx-no-instanced-quad": L("FX 不支持实例化", "FX lacks instancing"), "no-gl": L("拿不到图形上下文", "no GL context"), "not-webgl2": L("不是 WebGL2", "not WebGL2") };
+      var why = Object.prototype.hasOwnProperty.call(fallbacks, last.flakePathFallback) ? fallbacks[last.flakePathFallback]
+        : /^glsl:/.test(String(last.flakePathFallback)) ? L("着色器预编译未通过", "shader pre-compile failed") : String(last.flakePathFallback);
+      budget.textContent += L(" · 雪花改用普通绘制（", " · Snowflakes use plain batching (") + why + L("）", ")");
+    }
   }
   function sync() {
     if (!opened || !draft) return;

@@ -1667,7 +1667,7 @@
       function renderSupAll() {
         var n = supRows().length;
         refreshBtn.disabled = supView.kind === "unavailable" || inflight;
-        refreshBtn.classList.toggle("zu-sup-spin", inflight);   /* v701：刷新中轻量旋转（prefers-reduced-motion 下 CSS 关闭） */
+        refreshBtn.classList.toggle("zu-sup-spin", inflight);   /* v701：刷新中轻量旋转（全局规则：不设减少动效降级） */
         /* 状态行 */
         if (supView.kind === "ready" && supView.refreshing) {
           statusEl.hidden = false;
@@ -2334,54 +2334,225 @@
      * typeof 守卫调用（本函数区会被测试单独切片进隔离 VM）。 */
     var srcOrder = null;
     function srcOrderReset() { srcOrder = null; }
+    /* issue 982：套餐额度分区回填——显示位置 / 额度来源 / 来源名称 / 最多直接显示 / 浮窗样式五个下拉的选中值与
+     * 可用态，再同步固定来源多选列表。沿用旧函数名（多处调用点与切片测试按它定位）。「跟随当前」时隐藏固定列表。
+     * 本函数区会被测试单独切片进隔离 VM：跨分片符号一律 typeof 守卫。 */
     function syncQuotaFloatSettings() {
       var display = panel.querySelector(".zu-quota-display");
-      var style = panel.querySelector(".zu-quota-float-style");
-      var source = panel.querySelector(".zu-quota-float-source");
-      if (!display || !style || !source) return;
+      if (!display) return;
       var floating = state.quotaDisplay === "floating";
-      display.value = state.quotaDisplay;
-      style.value = state.quotaFloatStyle;
-      style.disabled = source.disabled = !floating;
+      if (display.value !== state.quotaDisplay) display.value = state.quotaDisplay;
+      var style = panel.querySelector(".zu-quota-float-style");
+      if (style) { style.disabled = !floating; if (style.value !== state.quotaFloatStyle) style.value = state.quotaFloatStyle; }
+      var mode = panel.querySelector(".zu-quota-src-mode"), labelStyle = panel.querySelector(".zu-quota-label-style"), maxVisible = panel.querySelector(".zu-quota-max-visible");
+      var on = state.quotaEnabled !== false;
+      if (mode) { mode.disabled = !on; if (mode.value !== state.quotaSourceMode) mode.value = state.quotaSourceMode; }
+      if (labelStyle) { labelStyle.disabled = !on; if (labelStyle.value !== state.quotaLabelStyle) labelStyle.value = state.quotaLabelStyle; }
+      if (maxVisible) { maxVisible.disabled = !on; if (maxVisible.value !== state.quotaMaxVisible) maxVisible.value = state.quotaMaxVisible; }
+      var pinnedOn = state.quotaSourceMode === "pinned" || state.quotaSourceMode === "current-and-pinned";
+      var wrap = panel.querySelector(".zu-quota-pinned-wrap");
+      if (wrap && wrap.hidden !== !pinnedOn) wrap.hidden = !pinnedOn;   // 值不变不写（hidden 属性反射恒为布尔）
       var remain = panel.querySelector(".zu-quota-remain");
       if (remain) remain.disabled = floating;
-      if (!floating) return;
-
-      var entries = lastQuotaAll && lastQuotaAll.sources || {};
+      /* Quota Monitor 1.1 R2（作用域）：「来源名称」「最多直接显示」只作用于工具栏 / 状态栏的组内折叠；浮窗全量限高
+       * 滚动、始终带完整名称——两个控件在浮窗位置不显示（偏好原值保留，切回即恢复）。精简样式下状态条隐藏、额度回
+       * 工具栏：给出提示，退出精简即回到原位置（渲染门在 07 分片，不在此改状态）。 */
+      var scope = panel.querySelector(".zu-quota-inline-only");
+      if (scope && scope.hidden !== floating) scope.hidden = floating;
+      var compact = panel.querySelector(".zu-quota-compact-note");
+      if (compact) {
+        var compactOn = state.quotaDisplay === "statusbar" && state.theme === "compact";
+        if (compact.hidden !== !compactOn) compact.hidden = !compactOn;
+      }
+      if (pinnedOn && typeof syncQuotaPinnedList === "function") syncQuotaPinnedList();
+    }
+    /* issue 982 固定来源多选列表。候选＝已固定的来源（含当下不可用的：保留合法不可用选择，标「暂不可用」且可取消）
+     * ∪ 已发现的来源（查询结果里的键）∪ 已配置的裸源（沿旧下拉的枚举口径：显式启用且配了密钥，或已知套餐族）。
+     * 已勾选的按固定顺序排在前面、可拖动与上下移；其余候选按 id 稳定排序跟在后。行内只放脱敏来源名、实例区分
+     * 与状态或额度——不放 key、凭据或原始异常。
+     * Quota Monitor 1.1 R2（设置刷新）：行是按稳定 id 登记的真实节点（quotaPinRows）。结构（增删移）只在候选集合或
+     * 固定顺序变化时对账；值变化（百分比 / 窗口 / 金额与币种 / Key 剩余与币种 / 状态 / busy / stale / 语言 / 实例名 /
+     * 停用态）只改对应行的文本、状态与 aria——焦点、滚动与勾选不丢。行视图与签名同源（quotaPinRowView），金额用
+     * 有限数判断：零是有效余额，缺失才是空。拖动期间到达的结构变化延后到 drop / dragend 再按最新 id 重算。 */
+    var quotaPinListSig = "", quotaPinStructSig = "", quotaPinStructDirty = false;
+    var quotaPinRows = new Map(), quotaPinEmpty = null;   // id → 行部件；空态提示节点
+    function quotaPinCandidates() {
+      var entries = (typeof lastQuotaAll !== "undefined" && lastQuotaAll && lastQuotaAll.sources && typeof lastQuotaAll.sources === "object") ? lastQuotaAll.sources : {};
       var configured = new Map((state.quotaSources || []).map(function (meta) { return [meta.id, meta]; }));
       var knownPlans = ["bigmodel", "zai", "bigmodel-team", "zai-team", "zcode-start"];
-      var configuredBare = new Set();
+      var pinned = Array.isArray(state.quotaPinnedSources) ? state.quotaPinnedSources : [];
+      var out = [], seen = {};
+      function push(id, entry) {
+        if (typeof id !== "string" || !id || seen[id]) return;
+        seen[id] = true; out.push({ id: id, entry: entry && typeof entry === "object" ? entry : null });
+      }
+      pinned.forEach(function (id) { push(id, Object.prototype.hasOwnProperty.call(entries, id) ? entries[id] : null); });
+      var configuredBare = [];
       configured.forEach(function (meta, id) {
-        if (meta.status !== "disabled" && meta.enabled === true &&
-            ((meta.keyConfigured === true && meta.keySource !== "provider_config") || knownPlans.indexOf(id) >= 0)) configuredBare.add(id);
+        if (meta && meta.status !== "disabled" && meta.enabled === true &&
+            ((meta.keyConfigured === true && meta.keySource !== "provider_config") || knownPlans.indexOf(id) >= 0)) configuredBare.push(id);
       });
-      var ids = new Set(Object.keys(entries));
-      configuredBare.forEach(function (id) { ids.add(id); });
-      var hasSelected = !state.quotaFloatSource;
-      var options = '<option value="">' + L("跟随当前套餐", "Follow current plan") + '</option>';
-      Array.from(ids).sort().forEach(function (id) {
-        var entry = entries[id];
-        var meta = configured.get(id.split(":")[0]);
+      var rest = Array.from(new Set(Object.keys(entries).concat(configuredBare))).sort();
+      rest.forEach(function (id) {
+        if (seen[id]) return;
+        var entry = Object.prototype.hasOwnProperty.call(entries, id) ? entries[id] : null, meta = configured.get(id.split(":")[0]);
         if ((meta && meta.status === "disabled") || (entry && entry.status === "disabled")) return;
-        var usable = entry && entry.status !== "not_configured" && entry.status !== "unsupported" &&
+        var usable = !!entry && entry.status !== "not_configured" && entry.status !== "unsupported" &&
           (entry.busy || (entry.balance && Number.isFinite(entry.balance.amount)) ||
-            (entry.quotaSummary && Number.isFinite(entry.quotaSummary.remaining)) || quotaSegs(entry).length);
-        if (!usable && !configuredBare.has(id)) return;
-        if (id === state.quotaFloatSource) hasSelected = true;
-        options += '<option value="' + mEsc(id) + '">' + mEsc(quotaFloatSourceLabel(id, entry)) + '</option>';
+            (entry.quotaSummary && Number.isFinite(entry.quotaSummary.remaining)) || (typeof quotaSegs === "function" ? quotaSegs(entry).length > 0 : false));
+        if (usable || configuredBare.indexOf(id) >= 0) push(id, entry);
       });
-      if (!hasSelected) {
-        var fixed = state.quotaFloatSource;
-        var fixedMeta = configured.get(fixed.split(":")[0]);
-        var pending = (!fixedMeta || fixedMeta.status !== "disabled") && entries[fixed] && entries[fixed].status === "idle";
-        options += '<option disabled value="' + mEsc(fixed) + '">' + mEsc(quotaFloatSourceLabel(fixed, entries[fixed])) +
-          ' · ' + (pending ? L("查询中", "Checking") : L("暂不可用", "Unavailable")) + '</option>';
+      return out;
+    }
+    /* 行视图（签名与渲染同源）：名称 / 实例 / 状态或额度 / 停用态 / 到限禁选。名称与实例走 textContent、额度串由
+     * quotaItemValueHtml 内部转义——本函数不拼接未转义 HTML。过期值带可感知标记。 */
+    function quotaPinRowView(c, on, atLimit) {
+      var id = c.id, entry = c.entry, colon = id.indexOf(":");
+      var fam = colon < 0 ? id : id.slice(0, colon), inst = colon >= 0 ? id.slice(colon + 1) : "";
+      var meta = (state.quotaSources || []).find(function (s) { return s && s.id === fam; });
+      var disabled = !!(meta && meta.status === "disabled") || !!(entry && entry.status === "disabled");
+      var famLabel = (entry && entry.status !== "disabled" && entry.label) || (meta && meta.label) || fam;
+      var stateHtml;
+      if (disabled) stateHtml = L("已停用", "Disabled");
+      else if (!entry) stateHtml = on ? L("暂不可用", "Unavailable") : "";
+      else if (entry.busy || entry.status === "idle") stateHtml = L("查询中", "Checking");
+      else {
+        try {
+          var mode = typeof quotaPinnedMode === "function" ? quotaPinnedMode(entry) : null;
+          stateHtml = mode && typeof quotaItemValueHtml === "function" ? quotaItemValueHtml(mode, "short") : "";
+        } catch (eVal) { stateHtml = ""; }
+        if (stateHtml && entry.stale) stateHtml += ' <span class="zu-pin-stale">' + L("过期", "stale") + "</span>";
       }
-      if (source.__zuQuotaOptions !== options) {
-        source.__zuQuotaOptions = options;
-        source.innerHTML = options;
+      return { name: String(famLabel).slice(0, 32), inst: inst && inst !== famLabel ? String(inst).slice(0, 32) : "", stateHtml: stateHtml, disabled: disabled };
+    }
+    function quotaPinRowBuild(id) {   // 行节点：结构一次建成，此后只改文本 / 状态 / aria
+      function el(tag, cls, parent) { var n = document.createElement(tag); if (cls) n.className = cls; return parent ? parent.appendChild(n) : n; }
+      var ico = typeof zuIcon === "function" ? zuIcon : function () { return ""; };
+      var row = el("div", "zu-pin-row");
+      row.setAttribute("role", "listitem"); row.setAttribute("data-zu-pin", id); row.setAttribute("data-zu-key", "pin:" + id);
+      var grip = el("span", "zu-pin-grip", row);
+      grip.setAttribute("aria-hidden", "true");
+      var main = el("label", "zu-pin-main", row);
+      var check = el("input", "zu-pin-check", main);
+      check.setAttribute("type", "checkbox"); check.setAttribute("data-zu-pin-check", id);
+      var name = el("span", "zu-pin-name", main), nm = el("span", "zu-pin-nm", name), inst = el("small", "zu-pin-inst", name);
+      var stateEl = el("span", "zu-pin-state", main);
+      var actions = el("span", "zu-pin-actions", row);
+      var up = el("button", "zu-pin-up", actions), down = el("button", "zu-pin-down", actions);
+      up.setAttribute("type", "button"); up.setAttribute("data-zu-pin-move", id); up.setAttribute("data-dir", "-1");
+      up.setAttribute("aria-label", L("上移", "Move up")); up.innerHTML = ico("up", 12);
+      down.setAttribute("type", "button"); down.setAttribute("data-zu-pin-move", id); down.setAttribute("data-dir", "1");
+      down.setAttribute("aria-label", L("下移", "Move down")); down.innerHTML = ico("down", 12);
+      check.checked = false; check.disabled = false; up.disabled = true; down.disabled = true; inst.hidden = true;   // 初始态显式落定（真实 DOM 的缺省值）
+      return { row: row, check: check, nm: nm, inst: inst, state: stateEl, up: up, down: down };
+    }
+    /* 结构对账：按稳定 id 建行 / 删行 / 归位（就地移动节点，不重建）；空列表给提示节点 */
+    function quotaPinReconcile(box, list) {
+      var keep = {};
+      list.forEach(function (c) { keep[c.id] = true; });
+      quotaPinRows.forEach(function (r, id) { if (!keep[id]) { r.row.remove(); quotaPinRows.delete(id); } });
+      if (!list.length) {
+        if (!quotaPinEmpty) {
+          quotaPinEmpty = document.createElement("div");
+          quotaPinEmpty.className = "zu-pin-empty";
+          quotaPinEmpty.textContent = L("还没有可选的额度来源：在下方「数据源」里启用并配置后，可固定的来源会出现在这里。", "No quota sources to pin yet: enable and configure a source below and it shows up here.");
+        }
+        if (quotaPinEmpty.parentElement !== box) box.appendChild(quotaPinEmpty);
+        return;
       }
-      if (source.value !== state.quotaFloatSource) source.value = state.quotaFloatSource;
+      if (quotaPinEmpty && quotaPinEmpty.parentElement === box) quotaPinEmpty.remove();
+      list.forEach(function (c, i) {
+        var r = quotaPinRows.get(c.id);
+        if (!r) { r = quotaPinRowBuild(c.id); quotaPinRows.set(c.id, r); }
+        if (box.children[i] !== r.row) box.insertBefore(r.row, box.children[i] || null);
+      });
+    }
+    function quotaPinRowApply(r, v, pos, of, atLimit) {   // 值更新：只写变了的字段（勾选框、焦点、滚动不受扰）
+      var on = pos >= 0;
+      if (r.nm.textContent !== v.name) r.nm.textContent = v.name;
+      if (r.inst.textContent !== v.inst) r.inst.textContent = v.inst;
+      if (!!r.inst.hidden !== !v.inst) r.inst.hidden = !v.inst;
+      if (r.state.innerHTML !== v.stateHtml) r.state.innerHTML = v.stateHtml;
+      var dis = !!v.disabled || (atLimit && !on);   // 到限只禁用未选项：已选仍可移动和取消，解除后立即恢复
+      if (!!r.check.disabled !== dis) r.check.disabled = dis;
+      if (r.check.checked !== on) r.check.checked = on;   // 被拒绝的勾选（到限）在这里弹回
+      var aria = L("固定 ", "Pin ") + v.name + (v.inst ? " · " + v.inst : "");
+      if (r.check.getAttribute("aria-label") !== aria) r.check.setAttribute("aria-label", aria);
+      if (r.row.getAttribute("draggable") !== (on ? "true" : "false")) r.row.setAttribute("draggable", on ? "true" : "false");
+      if (r.row.classList.contains("zu-pin-off") === on) r.row.classList.toggle("zu-pin-off", !on);
+      var upDis = !(on && pos > 0), downDis = !(on && pos < of - 1);
+      if (!!r.up.disabled !== upDis) r.up.disabled = upDis;
+      if (!!r.down.disabled !== downDis) r.down.disabled = downDis;
+    }
+    function quotaPinLimitNote(atLimit, focusIt) {   // 到限提示：常驻在列表下方（role=status），被拒的勾选把焦点引到它
+      var note = panel.querySelector(".zu-pin-limit");
+      if (!note) return;
+      var cap = typeof ZU_QUOTA_SOURCE_MAX === "number" ? ZU_QUOTA_SOURCE_MAX : 16;
+      var text = atLimit ? L("已固定 " + cap + "/" + cap + "，取消一个后可继续添加", cap + "/" + cap + " pinned; unpin one to add more") : "";
+      if (!!note.hidden !== !atLimit) note.hidden = !atLimit;
+      if (note.textContent !== text) note.textContent = text;
+      if (atLimit && focusIt) {
+        if (typeof ariaLiveState !== "undefined" && ariaLiveState) ariaLiveState.textContent = text;
+        if (note.focus) note.focus();
+      }
+    }
+    function syncQuotaPinnedList() {
+      var box = panel.querySelector(".zu-quota-pinned-list");
+      if (!box) return;
+      if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("planQuota")) { box.innerHTML = ""; return; }
+      var pinned = Array.isArray(state.quotaPinnedSources) ? state.quotaPinnedSources : [];
+      var list = quotaPinCandidates(), atLimit = pinned.length >= (typeof ZU_QUOTA_SOURCE_MAX === "number" ? ZU_QUOTA_SOURCE_MAX : 16);
+      var views = list.map(function (c) { return quotaPinRowView(c, pinned.indexOf(c.id) >= 0, atLimit); });
+      var sig = JSON.stringify([state.lang, pinned, list.map(function (c) { return c.id; }), views, atLimit]);
+      if (sig === quotaPinListSig && box.__zuPinRendered) return;
+      quotaPinListSig = sig;
+      box.__zuPinRendered = true;
+      var structSig = JSON.stringify([list.map(function (c) { return c.id; }), pinned]);
+      if (structSig !== quotaPinStructSig) {
+        if (typeof zuPinDragId !== "undefined" && zuPinDragId) quotaPinStructDirty = true;   // 拖动中不增删移行：值照常更新，drop / dragend 后按最新 id 重算
+        else { quotaPinStructSig = structSig; quotaPinStructDirty = false; quotaPinReconcile(box, list); }
+      }
+      for (var i = 0; i < list.length; i++) {
+        var r = quotaPinRows.get(list[i].id);
+        if (r) quotaPinRowApply(r, views[i], pinned.indexOf(list[i].id), pinned.length, atLimit);
+      }
+      quotaPinLimitNote(atLimit, false);
+    }
+    /* 固定顺序变更的唯一写入口：规范化（合法完整 id、保序去重、最多 16 个）→ 与当前规范值相同不写回不重报 →
+     * 定向落盘 → 重报订阅（顺序不进订阅签名，重排不会多一次拉取）→ 重绘。第 17 个被拒：保持此前顺序、提示到限，
+     * 返回 false（不静默挤掉旧项——主进程对超限数组整条原子拒绝，连同一消息里的其它选择都会丢）。 */
+    function quotaPinApply(list, focusLimit) {
+      var next = typeof zuQuotaPinListCommit === "function" ? zuQuotaPinListCommit(list) : null;
+      if (!next) { quotaPinListSig = ""; syncQuotaPinnedList(); quotaPinLimitNote(true, !!focusLimit); return false; }
+      var cur = Array.isArray(state.quotaPinnedSources) ? state.quotaPinnedSources : [];
+      var same = next.length === cur.length && next.every(function (id, i) { return id === cur[i]; });
+      if (!same) {
+        state.quotaPinnedSources = next;
+        if (typeof persistQuotaSourcePrefs === "function") persistQuotaSourcePrefs();
+        if (typeof reportQuotaSelections === "function") reportQuotaSelections();
+      }
+      quotaPinListSig = "";
+      syncQuotaPinnedList();
+      if (typeof renderAll === "function") renderAll(false);
+      return true;
+    }
+    function quotaPinMove(id, dir, focusBack) {   // 键盘 / 按钮移动：越端点不动；重绘后焦点回到同一行的同向按钮
+      var list = (state.quotaPinnedSources || []).slice(), from = list.indexOf(id), to = from + dir;
+      if (from < 0 || to < 0 || to >= list.length) { if (focusBack && from < 0) quotaPinRestoreFocus(id, 0); return false; }
+      list.splice(from, 1); list.splice(to, 0, id);
+      quotaPinApply(list);
+      if (focusBack) quotaPinRestoreFocus(id, dir);
+      return true;
+    }
+    function quotaPinRestoreFocus(id, dir) {   // 焦点跟随原来源；同向按钮到端点被禁用时回到该行可用控件（另一向按钮 → 勾选框）
+      var r = typeof quotaPinRows !== "undefined" && quotaPinRows ? quotaPinRows.get(id) : null;
+      if (!r || !r.row.isConnected) return;
+      var want = dir < 0 ? r.up : r.down, target = null;
+      if (dir !== 0 && !want.disabled) target = want;
+      else if (!r.down.disabled) target = r.down;
+      else if (!r.up.disabled) target = r.up;
+      else target = r.check.disabled ? null : r.check;
+      if (target && target.focus) target.focus();
     }
     /* 源列表按推送状态增量重建（JSON 签名没变不重绘，避免打断正在输入的凭据框） */
     function syncQuotaSources() {
@@ -2398,7 +2569,7 @@
        * typeof 守卫：本函数与 activeSettingsSec 会被单独切片进隔离 VM。 */
       var shown = false;
       try { shown = !!(panel.classList && panel.classList.contains("open")) && (typeof activeSettingsSec !== "function" || activeSettingsSec() === "quota"); } catch (eShown) { shown = false; }
-      if (shown && state.quotaDisplay === "floating" && typeof syncQuotaFloatSettings === "function") syncQuotaFloatSettings();
+      if (shown && typeof syncQuotaFloatSettings === "function") syncQuotaFloatSettings();   // issue 982：不限浮窗位置（固定列表的状态或额度随推送保鲜，内部签名去重）
       var frozen = shown && typeof srcOrder !== "undefined" ? srcOrder : null;
       var ids = list.map(function (sv) { return String(sv.id); });
       if (frozen && frozen.length === ids.length && ids.every(function (id) { return frozen.indexOf(id) !== -1; })) {
@@ -2681,6 +2852,33 @@
       if (!code || !Object.prototype.hasOwnProperty.call(why, code)) return "";
       var status = res && Number.isInteger(res.status) && res.status > 0 ? res.status : 0;
       return L("团队凭据换发失败", "Team credential exchange failed") + L("（", " (") + why[code]
+        + (status ? L("，HTTP ", ", HTTP ") + status : "") + L("）", ")");
+    }
+    /* v828（issue 998）：个人套餐凭据换发失败的环节文案，工具栏增强用（设置页测试区走自定义
+     * 供应商，不经此链）。主进程回执 kind "plan_auth" + reason 环节码（固定枚举，只含环节与性质）
+     * + 可选 status。只认表内 reason，表外码回空串：回落 kindMap 的「当前套餐暂不支持增强」通用
+     * 文案（主进程比渲染端新时不致空白）；文案=「凭据换发失败（…）」。正式宿主里主进程日志读不
+     * 回来，这里是用户看得到失败环节、反馈得了的唯一通道。token_rejected 的 status 是判死业务码
+     * 而非 HTTP 状态，不拼进文案。 */
+    function enhancePlanAuthText(res) {
+      var why = {
+        config: L("插件未装配解密能力", "plugin decryptor not wired"),
+        token: L("登录凭据不可用", "login credential unavailable"),
+        location: L("未找到项目定位信息", "project location not found"),
+        location_envelope: L("项目定位信息为空", "project location entry is empty"),
+        location_decrypt: L("项目定位信息解密失败", "project location could not be decrypted"),
+        location_shape: L("项目定位信息格式异常", "project location has an unexpected shape"),
+        location_fields: L("项目定位信息缺少字段", "project location is missing required fields"),
+        token_rejected: L("登录凭据已失效", "login credential was rejected"),
+        http: L("换发请求被拒绝", "exchange request rejected"),
+        body: L("换发响应读取失败", "exchange response unreadable"),
+        shape: L("换发响应异常", "unexpected exchange response"),
+        network: L("网络请求失败或超时", "network request failed or timed out"),
+      };
+      var code = res && typeof res.reason === "string" ? res.reason : "";
+      if (!code || !Object.prototype.hasOwnProperty.call(why, code)) return "";
+      var status = code === "token_rejected" ? 0 : (res && Number.isInteger(res.status) && res.status > 0 ? res.status : 0);
+      return L("凭据换发失败", "Credential exchange failed") + L("（", " (") + why[code]
         + (status ? L("，HTTP ", ", HTTP ") + status : "") + L("）", ")");
     }
     function epRisk(value) {
@@ -3553,6 +3751,51 @@
       return false;
     }
 
+    /* issue 982 固定来源行的拖动排序（HTML5 DnD，排序卡同款）：只拖已勾选的行；把手 / 行体起拖，勾选框与按钮上不起拖。
+     * 监听登记在排序卡拖拽段（下方切片锚「自定义排序：HTML Drag and Drop」起）之前，不占既有切片的第 0 位。 */
+    var zuPinDragId = "";
+    function zuPinDragClean() {
+      var wasDragging = !!zuPinDragId;
+      zuPinDragId = "";
+      try { panel.querySelectorAll(".zu-drag-over").forEach(function (el) { el.classList.remove("zu-drag-over"); }); } catch (e) { }
+      /* R2：拖动期间被推迟的结构刷新（新增可用项 / 他窗重排或删除）在这里统一补做——drop / dragend / 取消都经本函数，
+       * 基于最新 id 重算；被拖的来源若已在拖动中被移除，drop 处按 from<0 取消本次移动，不复活旧值。
+       * 固定行拖动结束即重算一次（拖动中到达的变更可能没赶上一次同步），别的拖拽（排序卡）结束不触碰本列表。 */
+      if (wasDragging || quotaPinStructDirty) { quotaPinStructDirty = false; quotaPinListSig = ""; syncQuotaPinnedList(); }
+    }
+    panel.addEventListener("dragstart", function (e) {
+      var row = e.target && e.target.closest && e.target.closest(".zu-pin-row");
+      if (!row) return;
+      if (e.target.closest && e.target.closest("input,button")) { e.preventDefault(); return; }
+      zuPinDragId = row.getAttribute("data-zu-pin") || "";
+      if (!zuPinDragId || (state.quotaPinnedSources || []).indexOf(zuPinDragId) < 0) { e.preventDefault(); return; }
+      if (e.dataTransfer) { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", zuPinDragId); }
+    });
+    panel.addEventListener("dragover", function (e) {
+      if (!zuPinDragId) return;
+      var row = e.target && e.target.closest && e.target.closest(".zu-pin-row");
+      if (!row) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      var over;
+      try { over = panel.querySelector(".zu-pin-row.zu-drag-over"); } catch (eQ) { over = null; }
+      if (over && over !== row && over.classList) over.classList.remove("zu-drag-over");
+      if (!row.classList.contains("zu-drag-over")) row.classList.add("zu-drag-over");
+    });
+    panel.addEventListener("drop", function (e) {
+      if (!zuPinDragId) return;
+      var row = e.target && e.target.closest && e.target.closest(".zu-pin-row");
+      var moving = zuPinDragId;
+      zuPinDragClean();
+      if (!row) return;
+      e.preventDefault();
+      var list = (state.quotaPinnedSources || []).slice(), from = list.indexOf(moving), target = list.indexOf(row.getAttribute("data-zu-pin"));
+      if (from < 0 || target < 0 || from === target) return;
+      list.splice(from, 1); list.splice(target, 0, moving);
+      quotaPinApply(list);
+    });
+    panel.addEventListener("dragend", zuPinDragClean);
+
     /* 自定义排序：HTML Drag and Drop + 明确的键盘上下移动按钮，均沿用展示配置存储。
      * v352：单根 .zu-layout-card 整卡替换；焦点目标被 disabled 时回退同行可用控件。 */
     var zuDragKey = "", zuDragOverRow = null;
@@ -3647,6 +3890,14 @@
           (e.target.closest("[data-update]") || e.target.closest('.zu-settings-section[data-sec="update"]'))) return;
       if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("planQuota") && e.target.closest &&
           e.target.closest(".zu-src-preset,.zu-src-refresh,.zu-src-signin,.zu-src-keyurl,.zu-qd-grant")) return;
+      /* issue 982：固定来源行的上下移动（键盘可达；重绘后焦点回到同一行）与排序卡额度徽标跳回套餐额度分区 */
+      var pinBtn = e.target.closest && e.target.closest("[data-zu-pin-move]");
+      if (pinBtn && !pinBtn.disabled) {
+        e.preventDefault();
+        quotaPinMove(pinBtn.getAttribute("data-zu-pin-move"), Number(pinBtn.getAttribute("data-dir")) || 0, true);
+        return;
+      }
+      if (e.target.closest && e.target.closest("[data-zu-layout-goto]")) { e.preventDefault(); activateSettingsSec("quota"); return; }
       if (((typeof supportsFeature === "function" && !supportsFeature("promptEnhance")) ||
            (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance"))) && e.target.closest &&
           e.target.closest('[data-sec="enhance-provider"]')) return;
@@ -4324,14 +4575,12 @@
       if (typeof supportsFeature === "function" && !supportsFeature("planQuota") && t2.classList &&
           (t2.classList.contains("zu-src-enable") || t2.classList.contains("zu-src-field") ||
            t2.classList.contains("zu-quota-enable") || t2.classList.contains("zu-quota-remain") ||
-           t2.classList.contains("zu-quota-select") || t2.classList.contains("zu-qd-pref") ||
+           t2.classList.contains("zu-quota-select") || t2.classList.contains("zu-qd-pref") || t2.classList.contains("zu-pin-check") ||
            t2.classList.contains("zu-qd-selcfg") || t2.classList.contains("zu-qd-grant") ||
            t2.classList.contains("zu-rst-enable") || t2.classList.contains("zu-rst-cdh"))) return;
       if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("planQuota") && t2.classList &&
           (t2.classList.contains("zu-src-enable") || t2.classList.contains("zu-src-field") ||
-           t2.classList.contains("zu-quota-remain") || t2.classList.contains("zu-quota-select") ||
-           t2.classList.contains("zu-qd-pref") || t2.classList.contains("zu-qd-selcfg") ||
-           t2.classList.contains("zu-qd-grant") || t2.classList.contains("zu-rst-enable") ||
+           t2.classList.contains("zu-quota-remain") || t2.classList.contains("zu-quota-select") || t2.classList.contains("zu-pin-check") ||
            t2.classList.contains("zu-rst-cdh"))) return;
       if (t2.classList && t2.classList.contains("zu-ep-test-draft")) return;
       /* v521 会话上下文卡：控件变更即时保存（pending → 确认/回滚，主开关同款） */
@@ -5005,21 +5254,36 @@
         return;
       }
       if (t2.classList.contains("zu-quota-select")) {
+        /* issue 982：显示位置三选（读写两侧同一归一函数）、额度来源 / 来源名称 / 最多直接显示各按白名单归一；
+         * 全部即时生效并落盘；来源模式变更会改变订阅集合，重报一次（签名不变则不发）。 */
         if (t2.classList.contains("zu-quota-display")) {
-          state.quotaDisplay = t2.value === "floating" ? "floating" : "inline";
+          state.quotaDisplay = zuQuotaDisplayNormalize(t2.value);
           lsSet(LS.quotaDisplay, state.quotaDisplay);
         } else if (t2.classList.contains("zu-quota-float-style")) {
           state.quotaFloatStyle = t2.value === "bar" || t2.value === "segments" ? t2.value : "battery";
           lsSet(LS.quotaFloatStyle, state.quotaFloatStyle);
-        } else if (t2.classList.contains("zu-quota-float-source")) {
-          var choice = t2.options[t2.selectedIndex];
-          if (!choice || choice.disabled) return;
-          state.quotaFloatSource = choice.value;
-          lsSet(LS.quotaFloatSource, state.quotaFloatSource);
+        } else if (t2.classList.contains("zu-quota-src-mode")) {
+          state.quotaSourceMode = zuQuotaSourceModeNormalize(t2.value);
+          persistQuotaSourcePrefs();
+        } else if (t2.classList.contains("zu-quota-label-style")) {
+          state.quotaLabelStyle = zuQuotaLabelStyleNormalize(t2.value);
+          lsSet(LS.quotaLabelStyle, state.quotaLabelStyle);
+        } else if (t2.classList.contains("zu-quota-max-visible")) {
+          state.quotaMaxVisible = zuQuotaMaxVisibleNormalize(t2.value);
+          lsSet(LS.quotaMaxVisible, state.quotaMaxVisible);
         }
         syncQuotaFloatSettings();
         if (typeof reportQuotaSelections === "function") reportQuotaSelections();
         renderAll(false);
+        return;
+      }
+      if (t2.classList.contains("zu-pin-check")) {   // issue 982：勾选 / 取消固定来源（勾到末尾；取消只移除这一项）
+        var pinId = t2.getAttribute && t2.getAttribute("data-zu-pin-check");
+        if (!zuQuotaSourceIdValid(pinId)) return;
+        var pinList = (state.quotaPinnedSources || []).slice(), pinAt = pinList.indexOf(pinId);
+        if (t2.checked && pinAt < 0) pinList.push(pinId);
+        if (!t2.checked && pinAt >= 0) pinList.splice(pinAt, 1);
+        quotaPinApply(pinList, t2.checked && pinAt < 0);   // 新勾选被拒（已到 16 个）：提示到限并把焦点引到提示
         return;
       }
       if (t2.classList.contains("zu-quota-remain")) {
@@ -5147,6 +5411,7 @@
        * 弹框已 detach 时 closest 仍沿残留子树命中（用户复报：点弹框外仍连关设置） */
       var t = e.target;
       var inModal = !!(t && t.closest && t.closest(".zu-arc-logdlg,.zu-rot-pk-dlg,.zu-mp-ov,.zu-trace-panel,.zu-compact-dlg,.zu-hud-lens,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-pico-ov,.zu-settings-backdrop"));   // v342 补压缩弹框，v554 补宠物库弹框，v566 补项目图标选择器与设置中心遮罩，v704 补执行追踪面板，v761 补 HUD 镜头气泡
+      inModal = inModal || !!(t && t.closest && t.closest(".zu-theme-cfg")); /* zu-theme-wire：面板上层的主题「自定义配置」弹框不算「面板外」，点遮罩只关弹框 */
       /* v566：桌面端设置中心为模态窗口，遮罩默认不通过背景点击关闭（防误丢凭据草稿/测试状态）；
        * 仅移动非模态模式保留外点关闭。子代理浮层外点关闭不变。 */
       if (typeof mobileMode !== "undefined" && mobileMode && !qdGrantBusy && panel.classList.contains("open") && !inModal && !bar.contains(t) && !panel.contains(t)) {

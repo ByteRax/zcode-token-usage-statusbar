@@ -40,8 +40,7 @@
     "color:var(--zu-ui-c-success,var(--color-success,inherit))}" +
     ".zu-tbr .zu-tbr-dot{width:8px;height:8px;border-radius:50%;background:currentColor;" +
     "animation:zuTbrPulse 1.2s ease-in-out infinite}" +
-    "@keyframes zuTbrPulse{0%,100%{opacity:1}50%{opacity:.35}}" +
-    "@media (prefers-reduced-motion:reduce){.zu-tbr .zu-tbr-dot{animation:none}}";
+    "@keyframes zuTbrPulse{0%,100%{opacity:1}50%{opacity:.35}}";
   var zuTbrTimer = 0, zuTbrStyleEl = null;
   function zuTbrFails() {
     FATAL.tbrErr = (FATAL.tbrErr || 0) + 1;

@@ -62,7 +62,6 @@
     ".zu-mascot-hab-wrap[data-hab-light=\"warm\"]::before{background:radial-gradient(circle,var(--zu-ui-c-warning,var(--color-warning,#ff8a30)) 0%,transparent 72%)}" +
     ".zu-mascot-habitat{position:relative;display:block;width:28px;height:28px;image-rendering:pixelated;pointer-events:none}" +
     "@keyframes zu-hab-glow{0%,100%{opacity:0.18;transform:translate(-50%,-50%) scale(0.95)}50%{opacity:0.36;transform:translate(-50%,-50%) scale(1.08)}}" +
-    "@media (prefers-reduced-motion:reduce){.zu-mascot-hab-wrap[data-hab-light]::before{animation:none}}" +
     ".zu-mascot-actor{position:absolute;left:0;bottom:-1px;width:72px;height:56px;pointer-events:auto;" +
     "cursor:grab;touch-action:none;-webkit-app-region:no-drag;user-select:none}" +
     ".zu-mascot-actor:active{cursor:grabbing}" +
@@ -302,9 +301,8 @@
 
   /* v744 合并：环境层（天气粒子/昼夜四相）仍尊重真实系统偏好——与宠物物理策略分离（P2-03 偏好拆分）。 */
   function zuMascotSystemReducedMotion() {
-    try {
-      return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    } catch (e) { return false; }
+    /* 全局规则（站长 2026-12-18 裁定）：所有动画忽略系统「减少动态效果」——恒返回 false。 */
+    return false;
   }
 
   function zuMascotBuildLayers(kind, pose, tickIdx, opts) {
@@ -1337,8 +1335,8 @@
       var thrown = false;
       var zphys = zuMascotPhysCfg();
       // 新物理甩抛/弹弓：速度一律轨迹模型 px/s，边界换算 px/tick。
-      // v732：甩抛/弹弓是用户主动手势的直接响应（非持续装饰动画），不再被系统
-      // prefers-reduced-motion 静默拦截（此前整条甩抛链连同撞墙回弹一起消失，真机实证）；
+      // v732：甩抛/弹弓是用户主动手势的直接响应（非持续装饰动画），不被静默拦截
+      // （此前整条甩抛链连同撞墙回弹一起消失，真机实证；2026-12-18 起全局忽略减少动效）；
       // 要彻底关掉动效仍可用 ⚙ 物理预设「关闭物理」。装饰/持续动画（Q 弹、互撞 squash、
       // 光晕、天气粒子等）的 reduced 门全部保留。
       if (!cancelled && zuMascotPhysOn(rec) && zphys.enabled !== false) {
@@ -1546,13 +1544,9 @@
       walkB(zuMascotPreviewRec);
       if (typeof zuPetLookSyncArm === "function") { try { zuPetLookSyncArm(); } catch (eB3) { } }
     };
-    var onReduced = function () { zuMascotReducedBroadcast(); };
-    var mq = null;
-    try { mq = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-reduced-motion: reduce)") : null; } catch (e3) { }
+    /* 全局规则（站长 2026-12-18 裁定）：所有动画忽略系统「减少动态效果」——不再监听该媒体查询。 */
     window.addEventListener("blur", onBlue, false);
-    if (mq && typeof mq.addEventListener === "function") mq.addEventListener("change", onReduced);
-    else if (mq && typeof mq.addListener === "function") mq.addListener(onReduced);
-    zuMascotPetUiListeners = [[window, "blur", onBlue, false], [mq || null, "change", onReduced, null]];
+    zuMascotPetUiListeners = [[window, "blur", onBlue, false]];
     zuMascotPetUiOn = true;
   }
 

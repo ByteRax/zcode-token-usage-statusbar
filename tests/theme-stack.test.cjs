@@ -16,7 +16,7 @@ const { createCatalogFixture, makeWindow, loadThemeDomain, realTokensPayload, SC
 const contract = require("../theme-contract.cjs");
 const { createThemeStore } = require("../src/theme-store.cjs");
 
-const SNOW_PKGS = ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.1", "snowtale.schema@1.0.0"];
+const SNOW_PKGS = ["pixi@8.23.0", "fx@1.0.1", "snowtale@1.0.1", "snowtale.schema@1.0.0"];
 const TOKENS = realTokensPayload();   // 与真机请求体同源：真栈不再用缩水 tokens
 const schemaPackageDefaults = JSON.parse(JSON.stringify(SCHEMA_OBJ.defaults));   // 结构描述包（夹具，工具同形工厂壳）的 defaults
 const pythonExe = () => process.env.ZUSAGE_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3");

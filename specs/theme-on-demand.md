@@ -65,19 +65,28 @@ __raxExports.X = X;
 | 包 | 版本 | deps | 内容 | 导出面 |
 |---|---|---|---|---|
 | `pixi` | `8.23.0` | 无 | `src/theme-engine/vendor/pixi.js/8.23.0/rax-pixi.iife.js` 原样（顶部加 MIT 许可注释）＋ 11 名导出 | `Application, Container, Sprite, Graphics, Texture, CanvasSource, Shader, RendererType, Rectangle, Mesh, Geometry` |
-| `fx` | `1.0.0` | `pixi@8.23.0` | `src/theme-engine/` 下 runtime／motion／integration／renderers／shaders 及 FX 入口 | `raxCreateThemeFxRuntime`、`raxCreateShaderLayer`、`raxCreateSurfaceRegistry` |
-| `snowtale` | `1.0.1` | `pixi@8.23.0`、`fx@1.0.0`、`snowtale.schema@1.0.0` | 雪场景引擎源＋原 overlay 雪专属分片＋场景宿主／设置界面／入口 | `pkg`（见 3.3） |
+| `fx` | `1.1.0` | `pixi@8.23.0` | `src/theme-engine/` 下 runtime／motion／integration／renderers／shaders 及 FX 入口 | `raxCreateThemeFxRuntime`、`raxCreateShaderLayer`、`raxCreateSurfaceRegistry`、`raxCreateInstancedQuadBatch` |
+| `snowtale` | `1.2.6` | `pixi@8.23.0`、`fx@1.1.0`、`snowtale.schema@1.0.0` | 雪场景引擎源＋原 overlay 雪专属分片＋场景宿主／设置界面／入口 | `pkg`（见 3.3） |
 | `snowtale.schema` | `1.0.0` | 无 | 由 `src/theme-pack/snowtale/01-config.js` 的 `zuSnowSettingsSpec()` 生成的纯数据 | `schema`（见 7.3） |
-| `fixture.rain`（仅测试） | `1.0.0` | `pixi@8.23.0`、`fx@1.0.0` | 夹具主题，用于共享依赖与并发用例 | `pkg` |
+| `frostrink` | `1.0.0` | `frostrink.schema@1.0.0` | 冰霜待机场景源＋原 overlay 雪专属分片同构（场景宿主／设置界面／入口） | `pkg`（见 3.3） |
+| `frostrink.schema` | `1.0.0` | 无 | 由 `src/theme-pack/frostrink/01-config.js` 的 `zuFrostRinkSettingsSpec()` 生成的纯数据 | `schema`（见 7.3） |
+| `fixture.rain`（仅测试） | `1.0.1` | `pixi@8.23.0`、`fx@1.1.0` | 夹具主题，用于共享依赖与并发用例；测试夹具的版本从本表（`scripts/theme_pkg.py` 的 PACKAGES）读取，不另存映射（`tests/helpers/theme-fixtures.cjs` `rainVersionFor`） | `pkg` |
 
-主题 `snowtale`：`entry = "snowtale@1.0.1"`，`packages`＝其传递闭包。首批只有一个可下载主题。
+主题 `snowtale`：`entry = "snowtale@1.2.6"`，`packages`＝其传递闭包。主题 `frostrink`：`entry = "frostrink@1.0.0"`（纯 Canvas2D，零 pixi/fx 依赖）。
+
+版本沿革：主线已发布 `fx` 1.0.1 与 `snowtale` 1.0.1（PR #989，2026-12-18，生产目录序号 3）；`fx` 1.0.1→1.1.0 与
+`snowtale` 1.0.1→1.2.0 是 SnowFX v2（`specs/snowtale-scene-v2.md` §9）的组合更新——场景包的新能力依赖 FX 的新导出，
+所以依赖锁同时前移（自 1.0.0 起装的用户同样只补 fx 与 snowtale 两个对象）；同版本不同内容一律判 `version_conflict`，
+内容变了必须升版本。1.2.1（全局规则：动画忽略系统「减少动态效果」）、1.2.2（宿主重读风暴回压）、1.2.3（输入框卡片角的形状跟
+`corner-shape` 走）、1.2.4（SnowFX v2.1 R2，`specs/snowtale-scene-v2.md` §10；与前三批合流后一起发布）与 1.2.5（雪球直接拖拽与甩出砸散、伙伴下地面散心与搭梯子回檐口、摆件拖出输入框，
+同文 §11–§13）都只改场景包，依赖锁不动。首批只有一个可下载主题。
 
 ### 3.3 主题入口导出面
 
 ```js
 __raxExports.pkg = {
   hostApi: 1,                       // 与 Core 的桥协议主版本
-  id: "snowtale", version: "1.0.1",
+  id: "snowtale", version: "1.2.6",
   meta: {
     capabilities: { required: ["dom", "canvas2d"], optional: ["audio"] },
     channels: ["foreground", "interaction"],
@@ -98,7 +107,7 @@ __raxExports.pkg = {
 src/theme-engine/            FX 包源码（vendor/、runtime/、motion/、integration/、renderers/、shaders/、index.js）
 src/theme-pack/snowtale/     SnowTale 包源码（按文件名序：00-winter-shapes、01-config、02-core、03-runtime、04-coordinator、05-host、
                              06-host-watch、07-document、10-snow-physics、11-render、12-snow-audio、13-engine-bridge、14-snow-input、
-                             15-snow-pack、20-scene-host、21-settings-ui、40-scene-assets、41-scene-pile-mesh、42-scene、90-entry）
+                             15-snow-pack、20-scene-host、21-settings-ui、39-snow-display、40-scene-assets、41-scene-pile-mesh、42-scene、43-decor-layout、44-snow-ladder、45-snow-flake-batch、90-entry）
 src/overlay/05-theme-*.js    Core 常驻分片（按文件名序）：05-theme-catalog、05-theme-thumbnail、05-theme-external、05-theme-client、
                              05-theme-session、05-theme-draft、05-theme-stats、05-theme-center、05-theme-env-lease
 
@@ -115,8 +124,8 @@ SnowTale 包的源码序列＝`src/overlay/05-theme-external.js`（与 Core 共�
 ```json
 { "schema": 1, "channel": "stable", "sequence": 7,
   "issuedAt": "2026-12-17T00:00:00Z", "expiresAt": "2027-01-16T00:00:00Z",
-  "themes": [ { "id": "snowtale", "version": "1.0.1", "hostApi": 1, "entry": "snowtale@1.0.1",
-                "packages": ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.1", "snowtale.schema@1.0.0"],
+  "themes": [ { "id": "snowtale", "version": "1.2.6", "hostApi": 1, "entry": "snowtale@1.2.6",
+                "packages": ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.6", "snowtale.schema@1.0.0"],
                 "name": { "zh": "...", "en": "..." }, "rawBytes": 0, "compressedBytes": 0 } ],
   "packages": [ { "id": "pixi", "version": "8.23.0", "hostApi": 1, "deps": [],
                   "format": "iife-factory", "compression": "br", "assetName": "<rawSha256>.br",
@@ -210,7 +219,7 @@ assets/catalog/<sequence>.json      已接受清单的原始字节
 ### 6.1 锁
 
 ```json
-{ "schema": 1, "themeId": "snowtale", "version": "1.0.1", "hostApi": 1,
+{ "schema": 1, "themeId": "snowtale", "version": "1.2.0", "hostApi": 1,
   "catalogSequence": 7, "catalogDigest": "<sha256 清单原始字节>",
   "packages": [ { "id": "pixi", "version": "8.23.0", "rawSha256": "...", "rawBytes": 0 } ],
   "digest": "<sha256(规范 JSON，不含 digest)>" }
@@ -283,13 +292,15 @@ createThemeStore({ root, contract, python, clock })
 | `theme-apply` | `{ protocol: 1, expectedRevision, candidate }` | `{ ok, changed, snapshot }` | `revision_conflict`、`invalid_config`、`io_error` |
 | `theme-reset-config` | `{ confirmed: true }` | `{ ok, snapshot }` | `io_error` |
 | `theme-list` | `{}` | `{ ok, themes, operations, catalog, channel, diagnostics }`；`themes[]` 每项 `{ id, state, installedVersion, bytes, latest?, reclaimable, shared }`，`reclaimable`＝删除该主题实际可释放的未压缩字节，`shared`＝它的依赖同时被别的主题／活动锁引用（删除时保留） | — |
-| `theme-check` | `{ themeId }` | `{ ok, current, latest? }` | `offline`、`not_installed`、`channel_unconfigured`、清单类错误 |
+| `theme-check` | `{ themeId }` | `{ ok, current, latest? }`（已装版本不比目录旧时 `latest` 为 `null`，与 `theme-list` 同口径；勘误 2026-12-19 #35） | `offline`、`not_installed`、`channel_unconfigured`、清单类错误 |
 | `theme-prepare` | `{ protocol: 1, themeId, intent, expectedRevision, lang, tokens }`，`intent ∈ apply\|update\|redownload` | `{ ok, operationId }` | `busy`、`not_installed`、`channel_unconfigured`、清单类错误 |
-| `theme-cancel` | `{ operationId }` | `{ ok }` | `unknown_operation` |
+| `theme-cancel` | `{ operationId }`；或 `{ themeId }`（取消本窗口该主题的在途操作——请求刚发出、面板还拿不到 `operationId` 时用；勘误 2026-12-19 #35） | `{ ok }` | `unknown_operation` |
 | `theme-ready` | `{ operationId, token }` | `{ ok, snapshot }` | `unknown_operation`、`revision_conflict`、`io_error` |
 | `theme-rollback` | `{ protocol: 1, expectedRevision }` | `{ ok, snapshot }` | `no_previous`、`integrity_failed`、`revision_conflict` |
 | `theme-load` | `{ themeId, lang, tokens }` | `{ ok, instance, nonce, lockDigest, version }` | `not_installed`、`integrity_failed`、`unsupported_host` |
 | `theme-remove` | `{ protocol: 1, themeId, expectedRevision }` | `{ ok, snapshot?, freed }` | `revision_conflict`、`busy`、`io_error`、`not_installed` |
+| `theme-sync` | `{}` | `{ ok, themes: [{ themeId, current, active, latest? }], skipped? }`；每域代至多受理一次（同代重复回 `skipped: true`）；先枚举已装主题再拉清单——没装过主题的用户零网络；`latest` 仅当目录版本比已装新（与 `theme-check` 同口径），目录已下架或 hostApi 不符的主题不带 | `offline`、`channel_unconfigured`、清单类错误（失败不置位，同代内可重试） |
+| `theme-prefetch` | `{ protocol: 1, themeId, expectedRevision }` | `{ ok, operationId }`；操作走 `update` 状态机但 `install` 后即 `done`（`detail.prefetched`） | `busy`、清单类错误、`revision_conflict`（操作内报） |
 
 勘误 2026-12-17：`theme-fault` 动作删除——它在主进程只计数、没有任何行为，fault 只留在渲染端诊断里由面板读取。被删除的主题若正是 `doc.previous`，不再作为回滚锚点：对象照常回收，此后 `theme-rollback` 回 `integrity_failed`（失败关闭，不复活用户已删除的主题）；仍被窗口载入或进行中操作持有的锁照旧不清理。
 | `theme-stats-get/add/clear` | 沿用 | 沿用 | `io_error` |
@@ -298,6 +309,14 @@ createThemeStore({ root, contract, python, clock })
 - `themeId` 校验 `/^(?!builtin\.)[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/` 且必须在静态目录或已安装锁里出现。
 - `theme-prepare` 语义：`apply`＝已安装则直接核对→试用→提交，未安装先取清单；`update`＝用已验证的最新清单（无缓存清单则 `offline`）；`redownload`＝按当前锁重新下载缺失或损坏的对象。
 - 同一窗口同时只允许一个操作（`busy`）；不同窗口可对同一主题并行，提交时先到先得，后到者命中幂等规则。
+
+勘误 2026-12-19 #35（SnowFX v2.1 R2 验收演练，隔离实例实测——面板与域的四处行为）：
+①`theme-check` 只在目录版本比已装的新时才报 `latest`（与 `theme-list` 同口径）。此前连更低的版本也报，面板又按字符串不等判断：撤回一次发布（更高序号、更低版本号）后卡片照样标「可更新」，点「更新并应用」却在 `resolve` 里按「已是最新」原地保持、什么都不说。面板改为按数值逐段比版本（与域的 `newer()` 同口径，只认 `x.y.z`）。域判「目录不比已装新」的 `update` 以 `done` 收尾并带 `detail.same`（完整性照验，不下载、不换锁），面板据此摘掉过期的「可更新」、状态行说「已是最新版本。」——检查过一次之后源站撤回发布时，记住的检查结果不会让「更新并应用」点了没反应。
+②`theme-cancel` 增加按主题取消（`{ themeId }`）。面板刚发出 `theme-prepare`、主进程还没取走时没有 `operationId`，此前切回原生不会取消这次更新：更新在后台下载、落锁、起试用，到 `commit` 才因版本号对不上回 `revision_conflict`，卡片误报「配置已被其他窗口修改」。取消请求排在那条 `prepare` 之后，受理与取消在同一拍里先后处理。只认本窗口的在途操作（不同窗口可以对同一主题并行，各取消各的）；请求里没有 `operationId` 这个键才算「不带」，带了却对不上的仍按未知操作拒绝，别的窗口取消不了。
+③操作在途期间的定向取件。从受理到试运行开始之前，域每 500 ms 取走发起窗口 `theme-` 前缀的请求进域（与 #32 内核的试运行定向取件同一个原语 `themeTakeRequests`、同一条回执路径；页内一次性 splice，同一条请求不会被两边各取一次）。此前切回原生时排队的 `theme-cancel` 要等内核的常规节拍（聚焦 1 s、失焦可见 5 s），下载先走完才被处理——结局正确（不提交、锁不变），但白下一趟。试运行一交给内核那份取件循环、操作结束即停；取走即必须分发（请求已从页面队列摘除，常规轮询不会再见到它）。
+④面板重开时沿用同一客户端上一次「检查更新」的结果（按客户端记，页面存活期内有效；只在已装版本比它低时才标）。此前关面板即丢，重开后要等 `theme-list` 回来（失焦窗口最长 5 s）才重新标「可更新」。目录还没回来那一拍只有活动主题会标（已装版本取自快照里的锁）；非活动的已装主题等目录回来再标。
+
+增补 2026-12-21（插件发版后自动把已装主题包更到最新）：插件更新必然伴随浮层重载或重启——浮层首份快照落地后调 `theme-sync`（每浮层代至多发起一次；域内每代也只答一次，多窗口不重复驱动），对带 `latest` 的主题串行驱动：活动主题走 `theme-prepare(update)` 全链（试运行＋提交，与手动「更新并应用」同一条路）；非激活主题走 `theme-prefetch`——`update` 状态机在 `install` 后即 `done`，不试运行不提交（提交的语义就是「应用」，绝不静默切换活动主题）；下次应用（`apply`／重载）按「该主题最高序号锁」自然用上预取的新版，试运行照常兜底。下载／清单失败一律静默留待下次浮层起来重试；面板正在操作时 `busy` 拒绝同样静默让路；目录已下架或 hostApi 不符的主题不动（照常离线可用）。用户手动「检查更新」「更新并应用」不受影响。
 
 ### 8.2 操作状态机与进度
 
@@ -320,6 +339,7 @@ resolve → download → verify → install → trial → commit → done
 
 提交规则：`doc.revision === op.expectedRevision`，否则 `revision_conflict`（旧请求不得覆盖新设置，T05／T07）；
 目标摘要已等于活动锁摘要→幂等成功；提交后操作记录保留 60 s 供面板查询，之后清除。
+`theme-prefetch` 的操作（`pf` 标记）在 `install` 后即 `done`（`detail.prefetched`）：跳过 `trial`／`commit`，只落新锁与对象字节（见 §8.1 增补）。
 
 ### 8.3 隔离世界交付（主进程）
 
@@ -340,7 +360,7 @@ resolve → download → verify → install → trial → commit → done
 var ZU_THEME_CATALOG = [
   { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" },
     blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" },
-    hostApi: 1, version: "1.0.1", packages: ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.1", "snowtale.schema@1.0.0"],
+    hostApi: 1, version: "1.2.6", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.6", "snowtale.schema@1.0.0"],
     bytes: { raw: 0, compressed: 0 } } ];
 ```
 
@@ -380,7 +400,7 @@ requested(doc) ──► loading ──► ready ──► suspended ──► r
 | `trial` 推送 | 建隐藏试用图层与实例，`mount{mode:"trial"}`；首帧→`theme-ready{operationId, token}`（试用首帧不揭示图层）；`progress` 终态 `failed`／`cancelled` 立即销毁对应试用实例 |
 | `progress` 终态 `done` | 等快照到达：快照的锁摘要等于试用锁才转正——发 `promote{}` 给包、揭开展示、旧实例销毁；快照没有切到该锁则销毁未转正的试用实例 |
 | `fault` | 销毁实例、显示默认、记 `lastFault`（`status = failed`）；面板在该主题卡片给「回滚」（有上一个锁）或「回到默认」 |
-| 负载变化 | `zuThemeSession.workChanged()` → 向实例发 `env { busy }`（去抖 150 ms） |
+| 负载变化 | `zuThemeSession.workChanged()` → 向实例发 `env { busy }`（去抖 150 ms）。`busy`＝任一 pane 在途：有实时统计看 `!complete`（失败／出错不算）；没有则看宿主会话快照的 `control`（`zuThemeControlBusy`）——`prewarming`／`running` 或 `activeWorks` 非空算在途，草稿与三种已结束算闲，拿不到 `control` 或不认识的阶段按忙；草稿会话（`data-session-id="draft"`、没有 store）按 draft 算闲（勘误 2026-12-19 #34） |
 | 宠物占用前景槽位 | `suspend`；归还后 `resume` |
 | `zuThemeStop`／清理 | `dispose` 全部实例、移除图层（同上，先打释放标记）、解绑监听 |
 
@@ -423,6 +443,8 @@ requested(doc) ──► loading ──► ready ──► suspended ──► r
 
 勘误 2026-12-17 #33（快速切换下的空壳图层，P6 隔离实例 100 次切换实测）：图层元素的所有权在 Core，但包的宿主监看里保留着一道 Theme Engine 2.0 时期的「重挂」——读数正常、图层不在文档里、实例未关闭，就把图层挂回宿主表面的父节点。监看沿祖先链观察到 `body`，所以 Core 销毁会话时的 `layer.remove()` 本身就是一次结构变更；而 `dispose` 是 `postMessage` 异步到包的，这一拍读数可能先于 `dispose` 到达：旧逻辑把已销毁实例的图层挂回去，随后包被销毁、清空子节点，留下一个空壳图层（窗口聚焦、每秒一次切换时约 75 次中一次；5 s 节拍下几乎撞不上）。旧引擎同一段重挂带一道 `registry.resolve(config.activeThemeId)` 的门，拆包时丢了。约定：**Core 摘除图层前先打 `data-zu-theme-released`**（`destroy()` 里 `dispose` 投递之后、`remove()` 之前）；包见到标记一律不重挂。宿主自己摘掉图层（实例仍在）时没有标记，照旧挂回。
 
+勘误 2026-12-19 #34（忙闲判定里的阶段名；SnowFX v2.1 R2 验收期在隔离实例上发现）：pane 侧没有实时统计可看时，原判定是 `control.phase !== "idle" && control.phase !== "draft"`，而宿主的 `sessionPhaseSchema`（zcode-protocol-v4 snapshot.ts）只有 `draft`／`prewarming`／`running`／`completedSuccess`／`completedInterrupted`／`error`，从来没有 `idle`。于是已结束的会话只要拿不到可看的统计——重启后、切会话后（`bridge.turnId` 为空）、末轮 `turnHeader` 滑出尾窗——就一直按「忙」发 `env { busy: true }`，场景粒子预算 ÷3、不出自动雪橇与流星（隔离实例实测：同一设置 density 385 下非忙 385 片、忙 128 片；一个进程里连续三个多小时是忙态，切会话后才恢复）。隔离实例上的只读探针（断点停在 `updateLive` 的调用帧上求值一次，`results/busyprobe-*.json`）给出两种现场：① 新建任务的草稿视图——`instSid` 为 `draft`、没有可绑定的 store、`handle` 为空，「没绑定会话」被当成「不知道」按忙（修复前的行为；修复后草稿会话是唯一的例外，见下）；② 切到一个已结束的会话后，末轮 `turnHeader` 还在尾窗里、实时统计是完成态，判闲。已结束但末轮滑出尾窗的会话由端到端回归用例钉住（真机上没有造出这样的会话）。改为 `zuThemeControlBusy(control)`（05-theme-session）：草稿与三种已结束且 `activeWorks` 为空算闲，其余（`prewarming`／`running`、`activeWorks` 非空、不认识的阶段）算忙；拿不到 `control` 仍按忙，唯一的例外是草稿会话（`data-session-id="draft"` 且没有 `handle`）按宿主的 draft 阶段算闲。回归：`tests/overlay-bridge.test.cjs`「theme busy follows the host control phase」（经 `updateLive` 的端到端路径；未修时在「已结束的会话是闲」处红）、「theme busy: a draft conversation … is idle instead of "unknown"」（草稿视图；未修时红）与 `tests/overlay-theme-session.test.cjs` 的 `zuThemeControlBusy` 真值表。两条边界是刻意的：①后台 bash／workflow（`backgroundWorks` 里 `status` 为 `running` 的）不计入忙——它们不改时间线、不占场景的重读预算；后台子代理由实时统计分支（`synthesizeBackgroundStats`）判忙。②有可看的统计时统计优先（末轮 `turnHeader` 还在尾窗内时，即便 `activeWorks` 非空也按那一轮的完成态算），这是既有优先级，未改。`running` 在 `updateLive` 的现实路径上先被「思考中」合成分支接走。关闭「生成速度」开关（`state.rateLine`）的窗口不绑定会话，除草稿外仍恒为忙——这一点未改。
+
 `stats.delta`：1–16 个 `/^[a-z][A-Za-z0-9]{0,31}$/` 指标到非负安全整数的映射。
 
 ### 9.3 统计准入
@@ -435,15 +457,26 @@ requested(doc) ──► loading ──► ready ──► suspended ──► r
 结构（保留现有 `.zu-settings-section[data-sec="theme"]`）：
 
 1. **总开关**：`checked = 活动主题 !== "builtin.native"`；操作进行中禁用并 `aria-busy`。开启时若未安装→`theme-prepare(apply)`；
-   关闭＝切回默认（先取消本窗口该主题的操作，再 `theme-apply` 原生）。未提交成功前开关不得显示为「使用中」（T04）。
-2. **主题卡片**（静态目录逐张，原生主题固定第一张「默认」）：静态缩略图（data URL；WebP 360×144、≤ 2400 B——卡片按 5:2＋object-fit:cover 显示，只编码可见中段）、名称、简介、状态行、主按钮、⋯ 菜单。检测到其他主题扩展占据前景（`zuThemeExternalState` 不是 `none`／`detected`）时「应用」与总开关禁用、点击不发请求（沿用现网不可选行为）；视图是否就绪不在 Core 判定。
+   关闭＝切回默认（先取消本窗口该主题的操作——请求在途、还没有 `operationId` 的按主题取消，勘误 #35——再 `theme-apply` 原生）。未提交成功前开关不得显示为「使用中」（T04）。
+2. **主题卡片**（静态目录逐张，原生主题固定第一张「默认」）：静态缩略图（data URL；WebP 360×144、≤ 2400 B——卡片按 5:2＋object-fit:cover 显示，只编码可见中段）、名称、简介、版本·体积行、状态行、操作行（主按钮、「自定义配置」按钮、⋯ 菜单）。检测到其他主题扩展占据前景（`zuThemeExternalState` 不是 `none`／`detected`）时「应用」与总开关禁用、点击不发请求（沿用现网不可选行为）；视图是否就绪不在 Core 判定。
 3. **状态行**：未安装→「☁ 应用」；`resolve`→「检查中」；`download`→「下载中 36%」；`verify`→「校验中」；
    `install`／`trial`／`commit`→「正在应用」；已安装未启用→「已下载 · 应用」；使用中→「使用中」；可更新→菜单出现「更新并应用」；失败→错误类别文案＋「重试」。
-4. **⋯ 菜单**：「检查更新」「更新并应用」（可更新时）「重新下载」「查看版本」「删除」。删除当前主题先切回默认并确认成功；只删闲置资源，不删偏好。删除是两段式：第一次点状态行显示「确认删除：可释放约 N MB」（来自 `theme-list.reclaimable`），与其他主题共用依赖时追加「与其他主题共用的依赖会保留」，菜单项变「确认删除」。
-5. **错误区**：离线／空间不足／校验失败／版本不支持／初始化失败五类文案分离线展示，各配重试或修复动作。
-6. **主题配置**：应用按钮旁显示「配置」按钮（仅活动主题卡片，未应用/原生主题不显示）；点击后在设置窗口内打开弹层（`.zu-theme-config-ov`／`.zu-theme-config-card`），弹层内显示包渲染的表单（`[data-theme-settings-slot]`）；关闭弹层时落盘草稿，切回原生/关闭设置面板时弹层一并收起。
+   **版本·体积行**（2026-12-20 用户要求：「约 325 KB」前面追加主题版本号，「查看版本」随之取消）：`<版本> · 约 N KB`。已装版本优先；未安装时取检查更新结果与
+   目录里的最新版本中序号更高的那个；体积还没回来（目录在途）或目录不带 bytes 时只写版本号——先「1.2.3」、目录到了补成「1.2.3 · 约 325 KB」，不换格式；
+   版本不知道就只写体积；都没有时整行不显示。
+4. **⋯ 菜单**：「检查更新」「更新并应用」（可更新时）「重新下载」「删除」。删除当前主题先切回默认并确认成功；只删闲置资源，不删偏好。删除是两段式：第一次点状态行显示「确认删除：可释放约 N MB」（来自 `theme-list.reclaimable`），与其他主题共用依赖时追加「与其他主题共用的依赖会保留」，菜单项变「确认删除」。
+5. **错误区**：离线／空间不足／校验失败／版本不支持／初始化失败五类文案分离线展示，各配重试或修复动作；目录过期、目录回放另立文案（勘误 2026-12-19 #35，全表见 §10）。
+6. **主题设置＝「自定义配置」弹框**（2026-12-20 用户要求：设置不再平铺在卡片下面，以后主题多了页面放不下）。可下载主题的卡片上，
+   主按钮右边有「自定义配置」按钮，只在该主题使用中时显示（已下载未启用、未安装时藏着）。点开＝挂在 body 的 `.zu-theme-cfg`（`role="dialog"`、
+   `aria-modal`、`aria-label="<主题名> · 自定义配置"`，`z-index` 与 `.zu-rot-pk-dlg` 同层），里面是包渲染的表单（`[data-theme-settings-slot]`）＋
+   底部的保存状态与冲突时的「将我的修改合入最新草稿」。卡片带 `.zu-settings`、不带 `.panel`：表单控件（开关、标签、焦点环）的样式挂在面板作用域下，
+   复用它才和面板里长得一样，面板自身的定位与尺寸规则不命中。打开＝`session.openSettings(槽)`；关闭（✕／Escape／点遮罩／换主题含切回默认／
+   关面板／切出主题分区）＝落盘设置草稿并撤表单（`dropSlot`），节点移除，焦点回到按钮。弹框在 `zuSettingsCoord` 的子弹窗名单里：开着时设置窗的
+   Escape 与焦点圈让位，Escape 关弹框、Tab 留在弹框里由中心自己接。它是 body 直挂的文档级根，登记点各自单独成行带 `zu-theme-wire`（§14）：
+   `ZU_UI_ROOTS`、启动自清、`01` 的子弹窗与自有弹窗两份名单、`05-perf-observe` 自有 UI、`08` tip 外点豁免、`09` 设置面板「面板外」判定、
+   `10` 的 `isOwnOverlay` 与 `OWN_LAYER_SEL`；样式与 no-drag 在 `06` 的主题 CSS 块里。
 7. **运行出错**：包上报 `fault` 后（会话 `state = failed`）该主题卡片的错误区显示「场景运行出错」，按钮为「回滚」（`theme-rollback`，有上一个锁时）或「回到默认」；切回默认后不再显示。
-8. **重开面板**：按 `operationId` 从 `theme-list.operations` 恢复进行中的操作与进度（关闭面板不取消任务）。
+8. **重开面板**：按 `operationId` 从 `theme-list.operations` 恢复进行中的操作与进度（关闭面板不取消任务）；上次「检查更新」的结果按客户端沿用，不必等目录回来才标「可更新」（勘误 #35）。
 9. 键盘可达：菜单与按钮都是原生 `<button>`，带 `aria-expanded`／`aria-haspopup`；窄屏（容器宽 < 480 px）卡片纵向堆叠、状态行换行。
 10. 图层 `pointer-events: none`，主题画布不截获输入；关闭面板＝场景暂停（沿用：设置面板打开即 `covered`）。
 
@@ -454,7 +487,9 @@ requested(doc) ──► loading ──► ready ──► suspended ──► r
 | `offline`、`not_found`、`timeout` | 离线 | 重试 |
 | `no_space` | 空间不足 | 重试 |
 | `integrity_failed`、`catalog_invalid`、`version_conflict`、`too_large`、`unsafe_redirect` | 校验失败 | 重试／重新下载 |
-| `unsupported_host_api`、`unsupported_format`、`expired_catalog`、`replayed_catalog` | 版本不支持 | 检查插件更新 |
+| `unsupported_host_api`、`unsupported_format` | 版本不支持 | 检查插件更新 |
+| `expired_catalog` | 目录过期 | 检查插件更新 |
+| `replayed_catalog` | 目录回放 | 检查插件更新 |
 | `init_failed` | 初始化失败 | 重试 |
 | `revision_conflict` | 配置冲突 | 刷新 |
 | `busy` | — | 按钮禁用 |
@@ -463,6 +498,8 @@ requested(doc) ──► loading ──► ready ──► suspended ──► r
 | `io_error`、`file_in_use` | 文件系统 | 重试 |
 | `no_previous` | — | 回滚按钮禁用 |
 | `invalid_request`、`unknown_theme`、`unknown_operation` | — | 不展示（诊断计数） |
+
+勘误 2026-12-19 #35：`expired_catalog`、`replayed_catalog` 原与「版本不支持」同行，面板共用「当前插件版本不支持此主题。」——目录过期时与事实不符（隔离实例实测）。两者各成一类，文案为「主题目录已过期，请检查插件更新。」与「主题目录比已接受过的旧或内容不同，已忽略。」，动作不变。
 
 `detail` 里不得出现本机绝对路径、令牌或会话文本；路径只报相对数据根的部分。
 
@@ -550,7 +587,8 @@ requested(doc) ──► loading ──► ready ──► suspended ──► r
 | overlay | `src/overlay/05-theme-*.js` 全部残留分片 | 逐分片去注释后的 UTF-8 字节精确求和；再用「排除 `05-theme` 对照构建」的产物字节差交叉验证，误差记录在生成日志 |
 | store | `theme-store.cjs`、`theme-contract.cjs`、`theme-json.cjs`、`theme-store-worker.py` | 运行目录文件字节 |
 | assets | `domain-theme.cjs`、`theme-trust.cjs` | 运行目录文件字节；`domain-theme.cjs` 源在 `src/`，运行副本由 `scripts/build_theme.py` 去注释生成（与存储族同口径） |
-| ui | 静态缩略图 data URL 常量＋`06-instance-dom-and-styles.js` 里 `/* zu-theme-css-begin */ … /* zu-theme-css-end */` 标记之间的样式＋跨分片接线（**本次新增**的接线行，以 `/* zu-theme-wire */` 标记为准：`01` 子弹窗名单登记 ⋯ 菜单、`06` 关面板停中心、`09` 开面板建中心） | 生产变换后字节；接线行按标记行计 |
+| ui | 静态缩略图 data URL 常量＋`06-instance-dom-and-styles.js` 里 `/* zu-theme-css-begin */ … /* zu-theme-css-end */` 标记之间的样式＋跨分片接线（**本次新增**的接线行，以 `/* zu-theme-wire */` 标记为准：`01` 子弹窗名单登记 ⋯ 菜单、`06` 关面板停中心、`09` 开面板建中心；
+2026-12-20 起「自定义配置」弹框的登记点见 §9.4 第 6 条） | 生产变换后字节；接线行按标记行计 |
 
 跨模块代码只计一次：外部冲突探测 `05-theme-external.js` 同时进 overlay 与包，只计 overlay；宿主几何网关不进 overlay。接线行按真值计——非主题分片里带 `/* zu-theme-wire */` 标记的行（去注释后字节）进 ui 桶；新增接线必须单独成行并带标记，不混进既有常量定义行（混进去又不带标记＝漏计；勘误 2026-12-17 #26）。各分片里早于本次的主题钩子行属基线存量、不在本次增量口径内（VERIFY「新增跨模块代码计入且只计一次」）；主进程接线（`inject-main.cjs`／`plugin-updater.cjs` 主题相关行）在日志里留痕，相对基线净减，不另计。构建映射 `build-map.json` 证明 `src/theme-engine/`、`src/theme-pack/` 没有任何文件进 `overlay.js`。
 

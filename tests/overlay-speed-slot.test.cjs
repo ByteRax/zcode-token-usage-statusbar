@@ -736,19 +736,24 @@ function foldRun(W) {
     clientWidth: W,
     get scrollWidth() { return Math.max(content(), W); },   // 浏览器语义：scrollWidth 以 clientWidth 为下限（宿主实测）
   };
-  const ctx = { rows, main, moreButton: { dataset: {} }, FOLD_HYS: 24,
+  const moreButton = { dataset: {} }, moreCalls = [];
+  const ctx = { rows, main, moreButton, FOLD_HYS: 24,
     state: { barPriority: { turn: 'low', win: 'high', speed: 'high' } },
     zuBarContentWidth: content,   // 生产实现按可见子项 rect 求和；桩直接给内容宽
+    // ··· 的显示标记只经 csMoreVisible 改（#996 R2：它收起时要把焦点交还盒内）——桩照生产语义写标记并记下调用序
+    csMoreVisible(v) { moreCalls.push(v); if (moreButton.dataset.zuVisible !== v) moreButton.dataset.zuVisible = v; },
     syncSeparators() {}, L: (zh) => zh };
   vm.runInNewContext(getNamedSlice('barOrderHelpers') + '\n' + getNamedSlice('speedFoldLoop') + '\n', ctx);
   const speed = rows[2];
-  return { rows, speed, minOn: ctx.speedMinOn, speedMin: speed.dataset.zuSpeedMin === '1',
+  return { rows, speed, moreButton, moreCalls, minOn: ctx.speedMinOn, speedMin: speed.dataset.zuSpeedMin === '1',
     speedFolded: speed.dataset.zuFolded === '1', folded: rows.filter(r => r.dataset.zuFolded === '1').map(r => r.key) };
 }
 
 test('折叠段：装得下且富余≥24px 就停，不再多折一格（scrollWidth 以 clientWidth 为下限，旧判据从未成立）', () => {
   const a = foldRun(199);   // 277 → 折 turn(177≤200)；富余 22<24 → 再折 win
   assert.deepEqual(a.folded, ['turn', 'win'], '富余不足迟滞带：多折一格');
+  assert.deepEqual(a.moreCalls, ['1'], '进入折叠才经 csMoreVisible 点亮 ···（清标记在重算段，见「每轮重算开头清空」用例）');
+  assert.equal(a.moreButton.dataset.zuVisible, '1');
   const b = foldRun(200);   // 折 turn 后富余 23（含 +1 容差=24）→ 停
   assert.deepEqual(b.folded, ['turn']);
   const c = foldRun(120);   // 折 turn(177)→折 win(77≤121)，富余 43≥24：速度格原样保留
@@ -786,14 +791,17 @@ test('折叠段：每轮重算开头清空上一轮的折叠集与速度格极�
   const plain = mk({ zuFolded: '1' });
   const clean = mk({ zuFolded: '0' });
   const rows = [folded, plain, clean], separators = [mk({ zuFolded: '1' })];
-  const ctx = { rows, separators, moreButton: { dataset: { zuVisible: '1' } }, speedMinOn: true };
+  const moreCalls = [];
+  const ctx = { rows, separators, moreButton: { dataset: { zuVisible: '1' } }, speedMinOn: true,
+    csMoreVisible: (v) => { moreCalls.push(v); } };   // 只记调用：重算段不得绕过它直接写 dataset（#996 R2）
   vm.runInNewContext(getNamedSlice('speedFoldReset') + '\n', ctx);
   for (const r of rows) {
     assert.equal(r.dataset.zuFolded, '0'); assert.equal('zuEndlead' in r.dataset, false);
   }
   assert.equal('zuSpeedMin' in folded.dataset, false, '速度格极窄档随折叠集每轮从头重算');
   assert.equal(separators[0].dataset.zuFolded, '0');
-  assert.equal(ctx.moreButton.dataset.zuVisible, '0');
+  assert.deepEqual(moreCalls, ['0'], '每轮重算开头经 csMoreVisible 清 ··· 的显示标记（焦点交接在它里面）');
+  assert.equal(ctx.moreButton.dataset.zuVisible, '1', '重算段自己不写 dataset');
   assert.equal(ctx.speedMinOn, false);
 });
 
@@ -1224,7 +1232,7 @@ test('v540: zuSpDispPick 时钟回拨保护不冻结估算态与状态切换，�
   assert.equal(pick(v3, 5200).kind, 'estimate', '回拨重置 colorAt 后 200ms 仍受 400ms 颜色稳定保护');
   assert.equal(pick(v3, 5450).kind, 'tool', '满 400ms 后正常放行变色');
   assert.ok(source.includes('@keyframes zu-est-pulse'), '估算态透明度呼吸关键帧在场');
-  assert.ok(source.includes('@media (prefers-reduced-motion:reduce){.zu-live.zu-est{animation:none}}'), '估算态 reduced-motion 只停动画');
+  assert.ok(!source.includes('@media (prefers-reduced-motion'), '全局规则（站长 2026-12-18 裁定）：不设减少动效降级')
   assert.ok(!/\.zu-live\.zu-est[^{]*\{[^}]*text-decoration/.test(source), '估算态不挂下划线（v576 用户实报移除）');
   assert.ok(source.includes('speedView.kind === "estimate" ? " zu-est" : ""'), '07 整条渲染挂载 .zu-est');
   assert.equal(source.split('view.kind === "estimate" ? " zu-est" : ""').length - 1, 2, '08 两处挂载 .zu-est（整条重建与原地更新各一，缺一即红，v576 变异 M7 补锁）');

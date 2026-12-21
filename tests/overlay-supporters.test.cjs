@@ -363,7 +363,7 @@ test('open with capability: exactly one non-force supporters-get, shell class, f
   assert.match(s06, /\.zu-sup-avatar-img\{position:absolute;inset:0;.*?object-fit:cover\}/, '头像 img 圆形覆盖样式');
   assert.match(s06, /\.zu-sup-person:hover \.zu-sup-avatar\{transform:scale\(1\.05\)\}/, '悬停 1.05 轻放大（transform 不重排）');
   assert.match(s06, /@keyframes zuSupSpin\{to\{transform:rotate\(360deg\)\}\}/, '刷新旋转键帧');
-  assert.match(s06, /@media \(prefers-reduced-motion:reduce\)\{.{0,160}\.zu-sup-refresh\.zu-sup-spin svg\{animation:none!important\}\}/, 'reduced-motion 关旋转');
+  assert.ok(!s06.includes('@media (prefers-reduced-motion'), '全局规则（站长 2026-12-18 裁定）：不设减少动效降级');
   assert.doesNotMatch(supSource, /zu-sup-gratitude|zu-sup-hero|zu-sup-foot-line|zu-sup-filter|zu-sup-pager|zu-sup-more|zu-sup-search|zu-sup-year/,
     'v701 退役结构零残留（Hero/搜索/分页/展开）');
   assert.match(ov.querySelector('.zu-sup-cta').textContent, /支持项目/);

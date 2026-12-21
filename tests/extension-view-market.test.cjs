@@ -2336,7 +2336,7 @@ test("[V4-I] settings shows corrupt note, custom instruments and optional creden
 });
 
 /* ============================ [V4-J] 可访问性与词典：zh/en 键齐、reduced-motion、Esc、新页英文可渲染 ============================ */
-test("[V4-J] dictionary keys are parity-complete, reduced motion is honored, and secondary pages render in English", { timeout: 10000 }, async () => {
+test("[V4-J] dictionary keys are parity-complete, reduced motion is ignored (global rule), and secondary pages render in English", { timeout: 10000 }, async () => {
   const src = fs.readFileSync(SRC, "utf8");
   const zhBody = src.match(/zh: \{([\s\S]*?)\n        \},\n        en: \{/)[1];
   const enBody = src.match(/en: \{([\s\S]*?)\n        \}\n      \};/)[1];
@@ -2356,7 +2356,7 @@ test("[V4-J] dictionary keys are parity-complete, reduced motion is honored, and
   assert.deepEqual(onlyZh, [], "zh 独有的键必须补 en：" + onlyZh.join(","));
   assert.deepEqual(onlyEn, [], "en 独有的键必须补 zh：" + onlyEn.join(","));
   // prefers-reduced-motion
-  assert.ok(/prefers-reduced-motion: reduce/.test(src), "尊重 prefers-reduced-motion（J）");
+  assert.ok(!/prefers-reduced-motion/.test(src), "全局规则（站长 2026-12-18 裁定）：市场视图不设减少动效降级（J）");
   // 新三页英文可渲染（无裸 key 泄漏；meta.locale 随快照走）
   const enMeta = { locale: "en-US" };
   const v = await boot({

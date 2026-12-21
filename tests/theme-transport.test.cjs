@@ -11,7 +11,7 @@ const tls = require("./helpers/market-tls-fixture.cjs");
 const { createCatalogFixture, loadThemeDomain, makeWindow, createFakeStore, trialEvent } = require("./helpers/theme-fixtures.cjs");
 
 const TOKENS = { scene: { "s-bg": "#fff" }, color: { "c-text": "#111" } };
-const SNOW_PKGS = ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.1", "snowtale.schema@1.0.0"];
+const SNOW_PKGS = ["pixi@8.23.0", "fx@1.0.1", "snowtale@1.0.1", "snowtale.schema@1.0.0"];
 /* 用例的信任包装：只把回环自签证书加进信任材料（夹具证书没有 127.0.0.1 的 SAN，主机名校验在包装里放行）。 */
 const trusted = { request(o, cb) { return https.request(Object.assign({}, o, { ca: tls.cert, checkServerIdentity: () => undefined }), cb); } };
 
@@ -97,7 +97,7 @@ test("首次下载走真 TLS：清单 → 四个对象 → 校验 → 安装 →
 
 test("截断流（声明全长、发一半断开）归网络类：有界重试后 offline，不落半包对象", async (t) => {
   const s = await setup(t);
-  const victim = s.asset("fx@1.0.0");
+  const victim = s.asset("fx@1.0.1");
   s.faults.set("/" + victim, { reset: true });
   const reply = await s.prepare({ themeId: "snowtale", intent: "apply", expectedRevision: 1 });
   const op = await s.terminal(reply.operationId);
@@ -111,7 +111,7 @@ test("截断流（声明全长、发一半断开）归网络类：有界重试�
 
 test("修改一个字节：integrity_failed，校验类错误不重试、不换源", async (t) => {
   const s = await setup(t);
-  const victim = s.asset("fx@1.0.0");
+  const victim = s.asset("fx@1.0.1");
   s.faults.set("/" + victim, { tamper: true });
   const reply = await s.prepare({ themeId: "snowtale", intent: "apply", expectedRevision: 1 });
   const op = await s.terminal(reply.operationId);
@@ -123,7 +123,7 @@ test("修改一个字节：integrity_failed，校验类错误不重试、不换�
 
 test("发一半后停住：总时长 60 s 裁决 timeout，有界重试后仍超时则 offline", async (t) => {
   const s = await setup(t);
-  const victim = s.asset("fx@1.0.0");
+  const victim = s.asset("fx@1.0.1");
   s.faults.set("/" + victim, { stall: true });
   const reply = await s.prepare({ themeId: "snowtale", intent: "apply", expectedRevision: 1 });
   const op = await s.terminal(reply.operationId);
@@ -142,7 +142,7 @@ test("空闲超时走 socket 空闲计时：停住的响应按 timeout 上抛", 
     return req;
   } };
   const s = await setup(t, { httpsService: fast });
-  const victim = s.asset("fx@1.0.0");
+  const victim = s.asset("fx@1.0.1");
   s.faults.set("/" + victim, { stall: true });
   const reply = await s.prepare({ themeId: "snowtale", intent: "apply", expectedRevision: 1 });
   const op = await s.terminal(reply.operationId);
@@ -163,7 +163,7 @@ test("证书不受信：裸 https 模块下握手失败归 offline，通道不�
 
 test("同主机同端口的一跳重定向照常跟随（每跳过白名单）", async (t) => {
   const s = await setup(t);
-  const victim = s.asset("fx@1.0.0");
+  const victim = s.asset("fx@1.0.1");
   const moved = "/moved-" + victim;
   s.faults.set("/" + victim, { redirect: s.base + moved });
   s.faults.set(moved, {});
@@ -177,7 +177,7 @@ test("同主机同端口的一跳重定向照常跟随（每跳过白名单）",
 
 test("越界重定向（外域／异端口）与 404：不越过允许源，终态给出对应错误", async (t) => {
   const evil = await setup(t);
-  const a = evil.asset("fx@1.0.0");
+  const a = evil.asset("fx@1.0.1");
   evil.faults.set("/" + a, { redirect: "https://evil.example/" + a });
   const first = await evil.prepare({ themeId: "snowtale", intent: "apply", expectedRevision: 1 });
   assert.equal((await evil.terminal(first.operationId)).error, "unsafe_redirect");
@@ -185,7 +185,7 @@ test("越界重定向（外域／异端口）与 404：不越过允许源，终�
   assert.equal(evil.store.calls.commit, 0);
 
   const missing = await setup(t);
-  const b = missing.asset("fx@1.0.0");
+  const b = missing.asset("fx@1.0.1");
   missing.faults.set("/" + b, { status: 404 });
   const second = await missing.prepare({ themeId: "snowtale", intent: "apply", expectedRevision: 1 });
   const op = await missing.terminal(second.operationId);

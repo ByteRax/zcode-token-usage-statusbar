@@ -3,7 +3,7 @@
 function zuThemeSnowProvider(opts) {
   return {
     manifest: {
-      schemaVersion: 1, version: "1.0.0", engineApi: 1, requiresPet: false, network: false, assets: [],
+      schemaVersion: 1, version: "1.2.6", engineApi: 1, requiresPet: false, network: false, assets: [],
       id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, supportedHosts: ["zcode"],
       channels: ["foreground", "interaction"], capabilities: ["particles", "accumulation", "snowballs", "snowmen", "plow", "trees", "sleigh", "gifts", "meteors", "audio"],
       settingsKey: "snowtale"
@@ -17,12 +17,27 @@ function zuThemeSnowProvider(opts) {
        * geometry only. Reading zones / hard zones / busy / appearance move through updateHost()
        * without rebuilding piles or resetting plow/sleigh/meteor state; only a real physical
        * change reaches simulation.setGeometry(). */
-      var lastPhysicalSig = null, lastBusy = null, currentHost = null, suspended = false, busyTimer = null;
+      var lastPhysicalSig = null, lastCapSig = null, lastBusy = null, currentHost = null, suspended = false, busyTimer = null;
+      /* SnowFX v2（I03）：系统「减少动态效果」下 GPU 场景出首帧后冻结（同一套画面、不再动）；
+       * eco 与预算受限仍走 Canvas2D 静态一帧（既有路径）。 */
+      var frozenMotion = false;
       function physicalSignature(host) {
         return JSON.stringify([host.viewport, host.snowViewport || null, (host.surfaces || []).map(function (surface) {
           return [surface.id, surface.epoch, surface.rect, surface.role || null, surface.paneKey || null, surface.raised || null,
             surface.radii || null, surface.occluders || null, surface.supportSpan || null, surface.maxDepth || null];
         })]);
+      }
+      /* Capability signature (SnowFX v2.1 R2 · V08): the physical signature above deliberately leaves out what the
+       * simulation also consumes — `allowed` plus kind / sourceId / subtype / layerKey. A snapshot whose rects are
+       * unchanged but whose capability changed used to read as "no change", leaving the simulation on stale
+       * permissions. Compared field by field from stable values (never from object key order); busy, reading zones and
+       * hard zones stay out of it — those are pure visual pushes that rebuild nothing. */
+      function capabilitySignature(host) {
+        return JSON.stringify((host.surfaces || []).map(function (surface) {
+          var a = surface.allowed;
+          return [surface.kind, surface.sourceId || null, surface.subtype || null, surface.layerKey || null, a ? [a.snow !== false, a.pet !== false, a.vehicle !== false,
+            a.snowball !== false, a.snowman !== false, Number.isInteger(a.maxConcurrentActors) ? a.maxConcurrentActors : 6] : null];
+        }));
       }
       function mapSurfaces(host) {
         return host.surfaces.map(function (surface) {
@@ -46,6 +61,15 @@ function zuThemeSnowProvider(opts) {
         if (interaction) interaction.dispose(); interaction = null;
         return true;
       }
+      /* SnowFX v2（S2b）：输入框／控件（硬区）与阅读区上方的降雪密度下调——只传区间数据，区域本身
+       * 仍由包内宿主读取器给出；模拟侧按内容去重，重复推送不重建采样表。 */
+      function pushQuietZones(hostSnapshot) {
+        if (!simulation || typeof simulation.setQuietZones !== "function") return;
+        var zones = [], zi, zone;
+        for (zi = 0; zi < (hostSnapshot.hardZones || []).length; zi++) { zone = hostSnapshot.hardZones[zi]; zones.push({ x: zone.x, width: zone.width, kind: "hard" }); }
+        for (zi = 0; zi < (hostSnapshot.readingZones || []).length; zi++) { zone = hostSnapshot.readingZones[zi]; zones.push({ x: zone.x, width: zone.width, kind: "reading" }); }
+        simulation.setQuietZones(zones);
+      }
       /* Spec §9.2: firstFrame must follow a real rendered frame. The Canvas2D backend draws (or
        * schedules) first and the GPU takeover only replaces it afterwards, so one guard here
        * keeps the signal single-shot regardless of which backend produced the frame. */
@@ -63,22 +87,31 @@ function zuThemeSnowProvider(opts) {
           if (!settings || ctx.signal.aborted || !ctx.host || typeof ctx.revoke !== "function" ||
               typeof opts.isCurrent !== "function" || opts.isCurrent(ctx.generation) !== true) throw new Error("stale host");
           var host = ctx.host;
-          var still = host.budgetLimited === true || ctx.runtime.quality === "eco";
+          /* 静态画面：预算受限（慢帧降级后的冷却重挂）、节能模式，或系统「减少动态效果」（SnowFX v2 · I03，
+           * V1 曾忽略）——不再有自主运动、不占交互通道。减少动态效果下 GPU 场景保留首帧（冻结），
+           * 其余两种走 Canvas2D 静态一帧（既有路径）。 */
+          var still = host.budgetLimited === true || ctx.runtime.quality === "eco" || host.reduceMotion === true;
+          frozenMotion = host.reduceMotion === true && ctx.runtime.quality !== "eco";
           var themeHost = Object.assign({}, host, { reduceMotion: still });
           var surfaces = mapSurfaces(host);
           simulation = ctx.geometryState;
           if (simulation && !simulation.setGeometry(surfaces, host.viewport, host.snowViewport || null)) throw new Error("invalid geometry");
           if (!simulation) simulation = zuSnowCreateSimulation({ width: host.viewport.width, height: host.viewport.height,
             onMetric: opts.statistics ? opts.statistics.record : null,
-            maxDepth: settings.maxPileDepth, scope: settings.scope, ledgeSnow: settings.windowSnow !== false,
-            dockSnow: settings.dockSnow !== false, cornerSnow: settings.cornerSnow !== false,
+            /* SnowFX v2（I03「先核实窗口与 Dock 在插件中的语义」）：模拟里的 ledge＝ZCode 的 Dock（输入卡片顶沿），
+             * 非 ledge 的地面面＝本窗口安全区域。所以设置面板的「Dock 积雪」管输入卡片顶沿、「窗口积雪」
+             * 管窗口地面——V1 把两项接反了（关「Dock 积雪」停的是窗口地面）。 */
+            maxDepth: settings.maxPileDepth, scope: settings.scope, ledgeSnow: settings.dockSnow !== false,
+            dockSnow: settings.windowSnow !== false, cornerSnow: settings.cornerSnow !== false,
             snowViewport: host.snowViewport || null,
             surfaces: surfaces, rng: opts.rng, buddies: true });
           if (opts.statistics) ctx.scope.defer(function () { opts.statistics.flush(); });
           if (!simulation.configure({ density: settings.density, flakeSize: settings.flakeSize, wind: settings.wind, busy: host.busy !== false })) throw new Error("simulation unavailable");
           lastPhysicalSig = physicalSignature(host);
+          lastCapSig = capabilitySignature(host);
           lastBusy = host.busy !== false;
           currentHost = themeHost;
+          pushQuietZones(host);
           if (!simulation.setAccumulationEnabled(settings.accumulation)) throw new Error("accumulation unavailable");
           simulation.setSnowballsEnabled(settings.snowballs);
           simulation.setSnowmenEnabled(settings.snowmen);
@@ -91,7 +124,9 @@ function zuThemeSnowProvider(opts) {
           if (!simulation.configureSleigh({ enabled: settings.sleigh, autoRelease: settings.sleighRelease !== false, intervalMin: settings.sleighIntervalMin, santa: settings.santa })) throw new Error("sleigh unavailable");
           if (!simulation.configureMeteors(settings.meteors)) throw new Error("meteors unavailable");
           if (!ctx.geometryState) simulation.seedStatic();
-          /* Preferred path: the FX package (PixiJS v8 / WebGL2), loaded as a signed dependency.
+          /* 静态画面先预滚 60 秒降雪（不记账），首帧即成型雪景；几何被保留的重挂不重复预滚。 */
+          if (still && !ctx.geometryState && typeof simulation.preRoll === "function") simulation.preRoll(60);
+          /* Preferred path: the FX package (PixiJS v8 / WebGL2), loaded as a content-addressed dependency.
            * The Canvas2D renderer below stays the fallback for eco and for hosts without WebGL2,
            * so the scene never goes dark; there is no lazy engine fetch any more. */
           var engineRendererArgs = function () {
@@ -127,6 +162,8 @@ function zuThemeSnowProvider(opts) {
               if (currentHost && currentHost !== pendingPixi.__zuMountedHost && typeof pendingPixi.updateHost === "function") {
                 try { pendingPixi.updateHost(currentHost); } catch (e) { }
               }
+              /* 减少动态效果：GPU 场景接管后立刻冻结（停在它自己的第一帧上，不出现一段动画）。 */
+              if (frozenMotion && typeof pendingPixi.freeze === "function") { try { pendingPixi.freeze(); } catch (e) { } }
               /* The interim Canvas2D canvas can outlive a remount race; never leave two
                * stacked theme canvases. Keep exactly one live canvas per owned layer. */
               try {
@@ -176,10 +213,16 @@ function zuThemeSnowProvider(opts) {
          * false so the runtime tears down and remounts (never publishes a half-updated state). */
         updateHost: function (nextHost) {
           if (!nextHost || !simulation || !renderer) return false;
-          var sig = physicalSignature(nextHost);
+          var sig = physicalSignature(nextHost), cap = capabilitySignature(nextHost);
           if (sig !== lastPhysicalSig) {
             if (!simulation.setGeometry(mapSurfaces(nextHost), nextHost.viewport, nextHost.snowViewport || null)) return false;
-            lastPhysicalSig = sig;
+            lastPhysicalSig = sig; lastCapSig = cap;
+          } else if (cap !== lastCapSig) {
+            /* Same rects, new capability: refresh the permissions in place (no pile rebuild, plow / sleigh untouched).
+             * Anything the in-place path cannot express falls through to a real geometry migration. */
+            if (!(typeof simulation.setSurfaceAllowed === "function" && simulation.setSurfaceAllowed(mapSurfaces(nextHost))) &&
+                !simulation.setGeometry(mapSurfaces(nextHost), nextHost.viewport, nextHost.snowViewport || null)) return false;
+            lastCapSig = cap;
           }
           var busy = nextHost.busy !== false;
           if (busy !== lastBusy) {
@@ -197,7 +240,9 @@ function zuThemeSnowProvider(opts) {
               }
             }, 250);
           }
-          currentHost = Object.assign({}, nextHost, { reduceMotion: nextHost.budgetLimited === true });
+          /* reduceMotion／budgetLimited 的翻转走运行时整组重配（见 03-runtime hostOnlyChange），热迁移时原样透传。 */
+          currentHost = Object.assign({}, nextHost);
+          pushQuietZones(nextHost);
           /* C4：后端拒绝（返回 false）时不得谎报成功——受控降级路径由调用方接手。 */
           var visualOk = true;
           if (typeof renderer.updateHost === "function") visualOk = renderer.updateHost(currentHost) !== false;

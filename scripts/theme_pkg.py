@@ -65,8 +65,8 @@ PIXI_EXPORTS = ["Application", "Container", "Sprite", "Graphics", "Texture", "Ca
                 "Shader", "RendererType", "Rectangle", "Mesh", "Geometry"]
 
 # check／release-inputs 的主包排除标记（登记代理 2026-12-17 口径；布局扫描另加 pixi 产物标记）。
-CHECK_MARKERS = ("RaxPixi=(()=>", "raxCreateSnowTaleScene", "zuSnowCreateSimulation",
-                 "raxCreateThemeFxRuntime", "zuFrostRinkCreateInstance")
+CHECK_MARKERS = ("RaxPixi=(()=>", "raxCreateSnowTaleScene", "zuSnowCreateSimulation", "raxCreateThemeFxRuntime",
+                 "raxCreateInstancedQuadBatch", "zuFrostRinkCreateInstance")
 LAYOUT_MARKERS = CHECK_MARKERS + ("RaxPixi", "pixi.min.mjs", "rax-pixi.iife")
 RUNTIME_MARKER_FILES = ("overlay.js", "inject-main.cjs", "domain-theme.cjs", "theme-store.cjs",
                         "theme-contract.cjs", "theme-json.cjs", "theme-trust.cjs")
@@ -379,11 +379,11 @@ def node_extract_schema(config_path, spec_fn="zuSnowSettingsSpec"):
 
 PACKAGES = [
     {"id": "pixi", "version": "8.23.0", "hostApi": 1, "deps": [], "kind": "pixi"},
-    {"id": "fx", "version": "1.0.0", "hostApi": 1, "deps": ["pixi@8.23.0"], "kind": "layers",
+    {"id": "fx", "version": "1.1.0", "hostApi": 1, "deps": ["pixi@8.23.0"], "kind": "layers",
      "layers": FX_LAYERS, "index": "src/theme-engine/index.js",
-     "exports": ["raxCreateThemeFxRuntime", "raxCreateShaderLayer", "raxCreateSurfaceRegistry"]},
-    {"id": "snowtale", "version": "1.0.1", "hostApi": 1,
-     "deps": ["pixi@8.23.0", "fx@1.0.0", "snowtale.schema@1.0.0"], "kind": "files",
+     "exports": ["raxCreateThemeFxRuntime", "raxCreateShaderLayer", "raxCreateSurfaceRegistry", "raxCreateInstancedQuadBatch"]},
+    {"id": "snowtale", "version": "1.2.6", "hostApi": 1,
+     "deps": ["pixi@8.23.0", "fx@1.1.0", "snowtale.schema@1.0.0"], "kind": "files",
      # prefix＝与 Core 共享源码的文件（外部冲突探测）：进 overlay 供面板预检，同时内联进包。
      "prefix": "src/overlay/05-theme-external.js", "dir": "src/theme-pack/snowtale"},
     {"id": "snowtale.schema", "version": "1.0.0", "hostApi": 1, "deps": [], "kind": "schema",
@@ -393,8 +393,8 @@ PACKAGES = [
      "prefix": "src/overlay/05-theme-external.js", "dir": "src/theme-pack/frostrink"},
     {"id": "frostrink.schema", "version": "1.0.0", "hostApi": 1, "deps": [], "kind": "schema",
      "config": "src/theme-pack/frostrink/01-config.js", "specFn": "zuFrostRinkSettingsSpec", "exports": ["schema"]},
-    {"id": "fixture.rain", "version": "1.0.0", "hostApi": 1,
-     "deps": ["pixi@8.23.0", "fx@1.0.0"], "kind": "files",
+    {"id": "fixture.rain", "version": "1.0.1", "hostApi": 1,
+     "deps": ["pixi@8.23.0", "fx@1.1.0"], "kind": "files",
      "dir": "tests/fixtures/theme-pkg/fixture-rain"},
 ]
 

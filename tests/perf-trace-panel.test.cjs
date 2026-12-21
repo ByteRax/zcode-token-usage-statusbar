@@ -349,7 +349,7 @@ test('Token 包装合同：颜色全部走 --zu-ui-c-* 带宿主回退（删包�
   assert.ok(uiSrc.includes('var(--zu-ui-c-tooltip-bg,var(--color-tooltip,'), '面板底色走 Token 包装');
   assert.ok(uiSrc.includes('font-size:var(--zu-ui-fs-'), '字号一律 Token');
   assert.ok(!/<svg/.test(uiSrc), '源码不写 svg 起始标签（图标走 ZU_ICONS）');
-  assert.ok(uiSrc.includes('prefers-reduced-motion:reduce'), 'reduced-motion 规则在场');
+  assert.ok(!uiSrc.includes('prefers-reduced-motion'), '全局规则（站长 2026-12-18 裁定）：不设减少动效降级');
 });
 
 /* ---------- 就地刷新的签名幂等（每日巡检 2026-12-11 WDA-171） ---------- */

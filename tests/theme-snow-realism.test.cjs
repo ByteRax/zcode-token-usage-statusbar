@@ -10,6 +10,7 @@ const ROOT = path.resolve(__dirname, "..");
 function loadPileMesh() {
   const ctx = { console, Math, JSON, Object, Array, Number, String, Float32Array, Float64Array, Uint16Array, TypeError };
   vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/39-snow-display.js"), "utf8"), ctx, { filename: "39-snow-display.js" });
   vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/41-scene-pile-mesh.js"), "utf8"), ctx, { filename: "41-scene-pile-mesh.js" });
   return ctx;
 }
@@ -18,6 +19,7 @@ function loadPhysics() {
   const ctx = { console, Math, JSON, Object, Array, Number, String, Set, Map, Float64Array, TypeError };
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/10-snow-physics.js"), "utf8"), ctx, { filename: "10-snow-physics.js" });
+  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/43-decor-layout.js"), "utf8"), ctx, { filename: "43-decor-layout.js" });   // SnowFX v2：分配器与物理同属一个工厂作用域
   return ctx;
 }
 
@@ -26,9 +28,13 @@ function loadSceneBundle() {
   vm.createContext(ctx);
   for (const rel of [
     "src/theme-pack/snowtale/10-snow-physics.js",
+    "src/theme-pack/snowtale/39-snow-display.js",
     "src/theme-pack/snowtale/40-scene-assets.js",
     "src/theme-pack/snowtale/41-scene-pile-mesh.js",
-    "src/theme-pack/snowtale/42-scene.js"
+    "src/theme-pack/snowtale/42-scene.js",
+    "src/theme-pack/snowtale/43-decor-layout.js",
+    "src/theme-pack/snowtale/44-snow-ladder.js",
+    "src/theme-pack/snowtale/45-snow-flake-batch.js"
   ]) {
     vm.runInContext(fs.readFileSync(path.join(ROOT, rel), "utf8"), ctx, { filename: rel });
   }
@@ -52,7 +58,8 @@ function makeMockPixi() {
   class Buffer { constructor(data) { this.data = data; this.updates = 0; } update() { this.updates++; } }
   class Geometry {
     constructor(opts) {
-      this.buffers = { aPosition: new Buffer(opts.attributes.aPosition.buffer), aSnowData: new Buffer(opts.attributes.aSnowData.buffer) };
+      this.buffers = {};
+      for (const [name, attribute] of Object.entries(opts.attributes)) this.buffers[name] = new Buffer(attribute.buffer);   // SnowFX v2：属性集由 mesh 决定（aPosition／aSnowData／aSnowExtra）
       this.index = new Buffer(opts.indexBuffer);
     }
     getBuffer(name) { return this.buffers[name]; }

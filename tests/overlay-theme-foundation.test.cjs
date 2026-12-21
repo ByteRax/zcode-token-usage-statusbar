@@ -773,6 +773,30 @@ test("host snapshots fail closed on obscured or unverified surfaces", () => {
   assert.equal(core.zuThemeHostSnapshot({ ...observation, viewport: { width: 1e200, height: 1e200 } }).ok, false);
 });
 
+test("SnowFX v2 legacy fallback regions carry the reader's paneKey into the snapshot (no pane-less surface across panes)", () => {
+  const legacy = (id, paneKey, rect) => ({ id, paneKey, epoch: 1, connected: true, visible: true, inert: false, legal: true, rect });
+  const observation = { hostId: "zcode", mobile: false, visible: true, focused: true, covered: false, modal: false,
+    viewKind: "workspace", rev: 1, appearance: "dark", viewport: { width: 1200, height: 800 }, protectedRects: [], capabilities: [], channels: [],
+    surfaces: [legacy("timeline.1", "pane-1", { x: 0, y: 0, width: 800, height: 800 }), legacy("sidebar.empty", "sidebar", { x: 804, y: 100, width: 24, height: 200 })] };
+  const surfaces = core.zuThemeHostSnapshot(observation).snapshot.surfaces;
+  assert.equal(surfaces.length, 2);
+  assert.equal(surfaces[0].sourceId + "=" + surfaces[0].paneKey, "timeline.1=pane-1", "legacy 切片面带自己的 paneKey 进快照");
+  assert.equal(surfaces[1].sourceId + "=" + surfaces[1].paneKey, "sidebar.empty=sidebar", "侧栏空档面带 sidebar 进快照（layered 面本就带）");
+  /* 被保护矩形切开的多片同属一个 pane */
+  const split = { ...observation, protectedRects: [{ x: 300, y: 700, width: 200, height: 80 }] };
+  split.surfaces = [{ ...observation.surfaces[0], dockIndex: 0 }];
+  const pieces = core.zuThemeHostSnapshot(split).snapshot.surfaces;
+  assert.ok(pieces.length >= 2);
+  assert.ok(pieces.every((s) => s.paneKey === "pane-1"), "每一片都带同一个 paneKey");
+  /* 对照：layered 面（有卡片时的 composer／地面）同样把自己的 paneKey 带进快照 */
+  const layered = core.zuThemeHostSnapshot({ ...observation, surfaces: [{ id: "timeline.9.composer", epoch: 1, paneKey: "workspace-main", layered: true,
+    connected: true, visible: true, inert: false, legal: true, kind: "ledge", role: "composer", layerKey: "composer", rect: { x: 300, y: 600, width: 800, height: 120 } }] }).snapshot.surfaces;
+  assert.equal(layered.length, 1); assert.equal(layered[0].sourceId + "=" + layered[0].paneKey, "timeline.9.composer=workspace-main");
+  /* 没有 paneKey 的面照旧不带这个字段（不伪造 pane 段） */
+  const bare = core.zuThemeHostSnapshot({ ...observation, surfaces: [{ ...observation.surfaces[0], paneKey: undefined }] }).snapshot.surfaces;
+  assert.equal(bare[0].paneKey, undefined);
+});
+
 test("host reader samples anchored DOM only when the view gate is verified", () => {
   function element(box) {
     return { isConnected: true, closest: () => null, getBoundingClientRect: () => ({ left: box.x, top: box.y, width: box.w, height: box.h }),
@@ -943,6 +967,7 @@ test("composer restricts snow to the dock perimeter and window adds only an empt
   assert.deepEqual(resized.surfaces.map(s => s.id).sort(), composer.surfaces.map(s => s.id).sort());
   const physics = vm.createContext({});
   vm.runInContext(fs.readFileSync(path.join(pack.PACK_DIR, "10-snow-physics.js"), "utf8"), physics);
+  vm.runInContext(fs.readFileSync(path.join(pack.PACK_DIR, "43-decor-layout.js"), "utf8"), physics);   // SnowFX v2：分配器与物理同属一个工厂作用域
   for (const ledgeSnow of [true, false]) {
     const surfaces = resized.surfaces.map(({ id, epoch, kind, rect }) => ({ id, epoch, kind, legal: true,
       x0: rect.x, x1: rect.x + rect.width, top: rect.y, baseY: rect.y + rect.height }));

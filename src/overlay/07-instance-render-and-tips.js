@@ -2238,7 +2238,7 @@
         /* ---------- v716 Skeleton 加载体验 ----------
          * 结构化骨架：布局复用成功态盒模型（freshness/controls/body/plot/ranks），
          * 呼吸动画只挂三个区块容器（实例数 3，块本身静止），150ms 延迟内为静态骨架；
-         * prefers-reduced-motion 停全部动画保留静态占位。颜色全走已登记语义 Token
+         * 按全局规则（站长 2026-12-18 裁定）不设减少动效降级。颜色全走已登记语义 Token
          * （surface-hover/border/tag-text/accent），无新增色字面量；字号走 v715 局部变量。 */
         V + ' .zu-chart-loading{position:relative;min-width:0}' +
         V + ' .zu-chart-loading .zu-chart-freshness,' + V + ' .zu-chart-loading .zu-chart-controls,' + V + ' .zu-chart-loading .zu-chart-body{animation:zu-chart-skl-pulse 1.65s ease-in-out 150ms infinite}' +
@@ -2265,7 +2265,6 @@
         V + ' .zu-chart-terminal .zu-chart-refresh{margin-top:6px;display:inline-flex;align-items:center;gap:4px}' +
         '@keyframes zu-chart-skl-pulse{0%,100%{opacity:.55}50%{opacity:1}}' +
         '@keyframes zu-chart-skl-spin{to{transform:rotate(360deg)}}' +
-        '@media (prefers-reduced-motion:reduce){' + V + ' .zu-chart-loading .zu-chart-freshness,' + V + ' .zu-chart-loading .zu-chart-controls,' + V + ' .zu-chart-loading .zu-chart-body,' + V + ' .zu-chart-live .zu-ico{animation:none}}' +
         [rankColors[2], rankColors[1], rankColors[0], rankColors[3], rankColors[4], rankColors[5]].map(function (c, i) { return V + ' .zu-chart-color-' + i + '{background:' + c + '}'; }).join('') +
         V + '[data-zu-mode="narrow"] .zu-chart-body,' + V + '[data-zu-mode="tiny"] .zu-chart-body{grid-template-columns:minmax(0,1fr)}' +
         /* 次级与效率行去底色；浅色双形态压过共享浅底规则。 */
@@ -4095,6 +4094,16 @@
         var scopedSysFrame = sysmonInstanceFrame();
         var sysFace = sysmonFaceHtml(state.sysmonCfg, scopedSysFrame, sysFormatResolve());
         if (sysFace) it(sysFace, "\x01" + sysmonTipHtml(state.sysmonCfg, scopedSysFrame));
+      }
+
+      /* issue 982 状态栏额度格：显示位置选「状态栏」且额度开启时渲染（精简主题条隐藏，额度回工具栏 chip，见 11 分片）。
+       * 整组只占一个格——随状态条的默认 / 药丸 / 并入原生行布局走，排序与折叠同其它格（键 quota，00 分片
+       * ZU_BAR_KEYS）。格不挂状态条的统计卡 tooltip（第二参为空），交互（悬停 / 点击 / 键盘命中精确来源）
+       * 由 11 分片 quotaBarSync 在条面写入后绑定；面串与工具栏多来源 chip 同一套子项规则。 */
+      barItemKey = "quota";
+      if (state.quotaEnabled && state.quotaDisplay === "statusbar" && state.theme !== "compact" && typeof quotaBarFaceHtml === "function") {
+        var quotaFace = quotaBarFaceHtml();
+        if (quotaFace) it(quotaFace.html, null, "zu-qbar", 'role="group" aria-label="' + escAttr(quotaFace.aria) + '"');
       }
 
       /* 一格一组，按稳定 key 排序后提示内容继续与 .it 下标严格对应。 */

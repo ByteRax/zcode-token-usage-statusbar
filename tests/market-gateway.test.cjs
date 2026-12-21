@@ -11,7 +11,7 @@ const os = require("node:os");
 const path = require("node:path");
 const net = require("node:net");
 
-const { loadMarketGw, MARKET_GW_ROOT } = require("./helpers/market-gw-load.cjs");
+const { loadMarketGw, buildMarketGwBundleSource, MARKET_GW_ROOT } = require("./helpers/market-gw-load.cjs");
 
 const gw = loadMarketGw();
 const I = gw.internals;
@@ -600,4 +600,358 @@ test("[MC-GW-14] 键存在性不被假值骗过：未知键的值为 null/0/fals
     await g.close({ drainMs: 0 }).catch(() => {});
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("[MC-GW-99] 端点被占（选举里预期的一步）：listen 照常拒绝，日志记 warn 而不是 error", { timeout: 15000 }, async () => {
+  const dir = tmpdir("busy");
+  const logs = [];
+  const levelled = { info: (s) => logs.push(["info", String(s)]), warn: (s) => logs.push(["warn", String(s)]), error: (s) => logs.push(["error", String(s)]) };
+  const service = makeService();
+  const g = makeGateway(dir, service, { log: levelled });
+  const squatter = net.createServer();   // 端点上已经有一个活的监听者：相当于上一实例留下的 socket
+  try {
+    await new Promise((resolve, reject) => { squatter.once("error", reject); squatter.listen(gwEndpoint(dir), resolve); });
+    await assert.rejects(() => g.listen(), (err) => !!err && (err.code === "EADDRINUSE" || err.code === "EEXIST"));
+    const busy = logs.filter(([, msg]) => /^gateway server error: (EADDRINUSE|EEXIST)$/.test(msg));
+    assert.strictEqual(busy.length, 1, "恰好记一行：" + JSON.stringify(logs));
+    assert.strictEqual(busy[0][0], "warn", "端点被占交给选举清理后重绑，不按 error 报：" + JSON.stringify(logs));
+    assert.strictEqual(logs.filter(([lvl]) => lvl === "error").length, 0, "没有 error 级日志：" + JSON.stringify(logs));
+  } finally {
+    await new Promise((resolve) => squatter.close(resolve));
+    await g.close({ drainMs: 0 }).catch(() => {});
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// 只有 POSIX socket 能稳定造出「端点被占以外」的 listen 错误（上级是普通文件）；win32 的端点是命名管道，
+// 没有等价且可移植的造错手法。记 error 的分支本身与平台无关，这一例按平台跳过。
+const POSIX_LISTEN_ERROR_ONLY = WIN && "win32 命名管道没有可移植的「端点被占以外」listen 造错手法";
+
+test("[MC-GW-100] 端点被占以外的 listen 错误照常记 error：上级是普通文件——恰好一行、error 级、没有 warn", { timeout: 15000, skip: POSIX_LISTEN_ERROR_ONLY }, async () => {
+  const dir = tmpdir("notdir");
+  const logs = [];
+  const levelled = { info: (s) => logs.push(["info", String(s)]), warn: (s) => logs.push(["warn", String(s)]), error: (s) => logs.push(["error", String(s)]) };
+  const service = makeService();
+  const blocker = path.join(dir, "afile");
+  fs.writeFileSync(blocker, "x");   // 端点的上级是普通文件：bind 失败的一定是路径类错误，不可能是「被占」
+  const g = makeGateway(dir, service, { log: levelled, endpoint: path.join(blocker, "gw.sock") });
+  let code = "";
+  try {
+    await assert.rejects(() => g.listen(), (err) => {
+      code = String((err && err.code) || "");
+      return !!code && code !== "EADDRINUSE" && code !== "EEXIST";
+    });
+    const lines = logs.filter(([, msg]) => msg === "gateway server error: " + code);
+    assert.strictEqual(lines.length, 1, "恰好记一行：" + JSON.stringify(logs));
+    assert.strictEqual(lines[0][0], "error", "被占以外的 listen 错误不是选举预期的一步，照常按 error 报：" + JSON.stringify(logs));
+    assert.strictEqual(logs.filter(([lvl]) => lvl === "warn").length, 0, "没有 warn 级日志：" + JSON.stringify(logs));
+    assert.strictEqual(g.listening, false);
+  } finally {
+    await g.close({ drainMs: 0 }).catch(() => {});
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---------- #997 复审 G1：诊断监听器不得打断选举 ----------
+// server.on("error") 的诊断监听器先于每次 listen 的 once(onErr) 注册。它一旦抛错，emit 就把异常抛回发射点
+// （真实 net 在 nextTick 上发射 → 进程级未捕获异常），onErr 收不到原始 listen 错误，listen() 永不结算、选举卡住。
+// 会抛的日志器形态都在依赖注入边界：缺 warn（网关只验 info）、方法依赖 this（三元表达式拆走接收者）、方法自身抛错；
+// 生产日志器（extension-market.cjs 的 logScrubbed 三件套）不可达，这里按构造器契约钉行为。
+// 夹具两条：假 net（全平台确定性 emit）＋真实 net 隔离临时端点（走真实的 nextTick 发射路径）。
+
+// 假 net：createServer 返回 EventEmitter 替身，listen 只记参数；错误由用例按需 emit
+function loadGatewayFakeNet() {
+  const { EventEmitter } = require("node:events");
+  const servers = [];
+  const fakeNet = {
+    createServer(onConnection) {
+      const s = new EventEmitter();
+      s.onConnection = onConnection;
+      s.listenCalls = [];
+      s.listen = (endpoint, cb) => { s.listenCalls.push({ endpoint, cb }); return s; };
+      s.close = (cb) => { if (cb) process.nextTick(cb); return s; };
+      s.unref = () => s;
+      servers.push(s);
+      return s;
+    },
+  };
+  const mod = { exports: {} };
+  const captured = {};
+  new Function("require", "module", "exports", "__filename", "__dirname", "__mktCapture", buildMarketGwBundleSource(null))(
+    (name) => (name === "node:net" ? fakeNet : require(name)),
+    mod,
+    mod.exports,
+    path.join(MARKET_GW_ROOT, "market-gw-bundle.cjs"),
+    MARKET_GW_ROOT,
+    (obj) => Object.assign(captured, obj)
+  );
+  return { I: captured, servers };
+}
+
+// 造网关并让它开始 listen：server 是这次 listen 新建的替身（网关到首次 listen 才 createServer），pending 是在途的 listen()
+function makeFakeGateway(fake, log) {
+  const g = fake.I.mktCreateGateway({
+    service: makeService({}),
+    auth: AUTH_OK,
+    endpoint: path.join(os.tmpdir(), "mcgw-fake-gw.sock"),
+    log,
+    now: Date.now,
+    instanceId: "owner-inst-1",
+    getGeneration: () => 7,
+  });
+  const pending = g.listen();
+  return { g, server: fake.servers[fake.servers.length - 1], pending };
+}
+
+// 四种日志器形态，各返回 { log, entries }；entries 记 [级别, 文本]
+const LOG_SHAPES = {
+  stateless: () => {
+    const entries = [];
+    return { entries, log: { info() {}, warn: (s) => entries.push(["warn", s]), error: (s) => entries.push(["error", s]) } };
+  },
+  noWarn: () => {
+    const entries = [];
+    return { entries, log: { info() {}, error: (s) => entries.push(["error", s]) } };
+  },
+  // 依赖 this：状态挂在日志器自身上，接收者一丢就 TypeError——条目只能经 this.entries 落进日志器自己的账
+  bound: () => {
+    const log = {
+      entries: [],
+      info() {},
+      warn(s) { this.entries.push(["warn", s]); },
+      error(s) { this.entries.push(["error", s]); },
+    };
+    return { entries: log.entries, log };
+  },
+  throwing: () => ({ entries: [], log: { info() {}, warn() { throw new Error("logger down"); }, error() { throw new Error("logger down"); } } }),
+};
+
+// 有界等 listen() 结算：返回 "resolved" / 拒绝的错误对象本身 / "pending"（超时仍未结算）
+function settleWithin(promise, ms) {
+  let timer = null;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve("pending"), ms);
+    if (typeof timer.unref === "function") timer.unref();
+  });
+  return Promise.race([promise.then(() => "resolved", (e) => e), timeout]).finally(() => clearTimeout(timer));
+}
+
+// 临时兜住未捕获异常：真实 net 的 error 在 nextTick 上发射，诊断监听器抛错会变成进程级未捕获异常
+// （node:test 直接判红）；记下来让失败断言能点名「日志器异常逃逸」，finally 里 stop
+function captureUncaught() {
+  const caught = [];
+  const onUncaught = (e) => caught.push(e);
+  process.on("uncaughtException", onUncaught);
+  return { caught, stop: () => process.off("uncaughtException", onUncaught) };
+}
+
+const escaped = (uncaught) => "日志器异常不得逃逸成未捕获异常：" + uncaught.caught.map((e) => String(e)).join(" | ");
+
+test("[MC-GW-101] 诊断监听器不打断选举（假 net，全平台）：listen 错误以原始对象拒绝；完整日志器恰记一次（被占 warn、其余 error）、缺方法静默跳过、接收者保留、日志器抛错就地隔离", { timeout: 15000 }, async () => {
+  const fake = loadGatewayFakeNet();
+  const occupied = ["EADDRINUSE", "EEXIST"];
+  const codes = occupied.concat(["EACCES", "ENOENT"]);
+  const shapes = Object.keys(LOG_SHAPES);
+  const actual = [];
+  for (const code of codes) {
+    for (const shape of shapes) {
+      const { log, entries } = LOG_SHAPES[shape]();
+      const { g, server, pending } = makeFakeGateway(fake, log);
+      try {
+        const err = Object.assign(new Error(code), { code });
+        let threw = null;
+        try { server.emit("error", err); } catch (e) { threw = e && e.name; }
+        const settled = await settleWithin(pending, 250);
+        actual.push(code + "/" + shape + ": threw=" + threw + ", settled=" + (settled === err ? "original" : settled) + ", entries=" + JSON.stringify(entries));
+      } finally {
+        await g.close({ drainMs: 0 }).catch(() => {});
+      }
+    }
+  }
+  const expected = [];
+  for (const code of codes) {
+    const level = occupied.includes(code) ? "warn" : "error";
+    for (const shape of shapes) {
+      // noWarn 撞上 warn：静默跳过；throwing：抛错被隔离——都不留日志，listen 照常以原始错误拒绝
+      const logged = (shape === "stateless" || shape === "bound" || (shape === "noWarn" && level === "error"));
+      expected.push(code + "/" + shape + ": threw=null, settled=original, entries=" + JSON.stringify(logged ? [[level, "gateway server error: " + code]] : []));
+    }
+  }
+  assert.deepStrictEqual(actual, expected, "诊断监听器的异常不得打断选举，也不得改写日志级别或次数");
+});
+
+test("[MC-GW-102] 诊断文本仍经 mktScrubText：没有 code 的错误按 message 记 error、控制字符洗成空格；不注入日志器时沿用既有降级（静默三件套）", { timeout: 15000 }, async () => {
+  const fake = loadGatewayFakeNet();
+  const stateless = LOG_SHAPES.stateless();
+  const withLog = makeFakeGateway(fake, stateless.log);
+  const noLog = makeFakeGateway(fake, undefined);
+  const err = new Error("bind failed\u0001at /x");   // \u0001 在 mktScrubText 的清洗表里（\t \n \r 刻意保留，不拿来验）
+  const busy = Object.assign(new Error("EADDRINUSE"), { code: "EADDRINUSE" });
+  let threw = null;
+  let threwNoLog = null;
+  let settled;
+  let settledNoLog;
+  try {
+    try { withLog.server.emit("error", err); } catch (e) { threw = e && e.name; }
+    settled = await settleWithin(withLog.pending, 250);
+    try { noLog.server.emit("error", busy); } catch (e) { threwNoLog = e && e.name; }
+    settledNoLog = await settleWithin(noLog.pending, 250);
+  } finally {
+    await withLog.g.close({ drainMs: 0 }).catch(() => {});
+    await noLog.g.close({ drainMs: 0 }).catch(() => {});
+  }
+  assert.deepStrictEqual(
+    { threw, settled: settled === err ? "original" : settled, entries: stateless.entries, threwNoLog, settledNoLog: settledNoLog === busy ? "original" : settledNoLog },
+    { threw: null, settled: "original", entries: [["error", "gateway server error: bind failed at /x"]], threwNoLog: null, settledNoLog: "original" },
+    "诊断文本必须过 mktScrubText（控制字符洗成空格）；没注入日志器时照常拒绝、不抛错"
+  );
+});
+
+test("[MC-GW-103] listen 失败后可重试（假 net）：onErr 每次参选只挂一个、失败后不残留；第二次 listen 照常监听成功", { timeout: 15000 }, async () => {
+  const fake = loadGatewayFakeNet();
+  const bound = LOG_SHAPES.bound();
+  const { g, server, pending: first } = makeFakeGateway(fake, bound.log);
+  const busy = Object.assign(new Error("EADDRINUSE"), { code: "EADDRINUSE" });
+  const seen = { threw: null };
+  try {
+    try { server.emit("error", busy); } catch (e) { seen.threw = e && e.name; }
+    seen.firstOutcome = await settleWithin(first, 250);
+    seen.listeningAfterFailure = g.listening;
+    seen.listenersAfterFailure = server.listenerCount("error");
+    const second = g.listen();
+    seen.listenCalls = server.listenCalls.length;
+    seen.listenersWhileListening = server.listenerCount("error");
+    server.listenCalls[1].cb();
+    seen.secondOutcome = await settleWithin(second, 250);
+    seen.listeningAfterRetry = g.listening;
+    seen.listenersAfterListening = server.listenerCount("error");
+  } finally {
+    await g.close({ drainMs: 0 }).catch(() => {});
+  }
+  seen.firstOutcome = seen.firstOutcome === busy ? "original" : seen.firstOutcome;
+  assert.deepStrictEqual(
+    seen,
+    { threw: null, firstOutcome: "original", listeningAfterFailure: false, listenersAfterFailure: 1, listenCalls: 2, listenersWhileListening: 2, secondOutcome: "resolved", listeningAfterRetry: true, listenersAfterListening: 1 },
+    "失败的 listen 不残留 once 处理器（只剩常驻诊断监听器）；重试时挂新的 once，监听成功后摘除"
+  );
+  assert.deepStrictEqual(bound.entries, [["warn", "gateway server error: EADDRINUSE"]], "失败那一次经原接收者恰记一行 warn：" + JSON.stringify(bound.entries));
+});
+
+test("[MC-GW-104] 真实 net：端点被占 ×（依赖 this / 缺 warn / 抛错）三种日志器——照常以被占错误拒绝、没有异常逃逸、完整方法恰记一行 warn；端点腾出后同一网关重试即监听成功", { timeout: 15000 }, async () => {
+  const dir = tmpdir("g1busy");
+  const service = makeService();
+  const bound = LOG_SHAPES.bound();
+  const noWarn = LOG_SHAPES.noWarn();
+  const throwing = LOG_SHAPES.throwing();
+  const gBound = makeGateway(dir, service, { log: bound.log });
+  const gNoWarn = makeGateway(dir, service, { log: noWarn.log });
+  const gThrowing = makeGateway(dir, service, { log: throwing.log });
+  const squatter = net.createServer();   // 端点上已经有一个活的监听者：相当于上一实例留下的 socket
+  const uncaught = captureUncaught();
+  const seen = {};
+  let sock = null;
+  try {
+    await new Promise((resolve, reject) => { squatter.once("error", reject); squatter.listen(gwEndpoint(dir), resolve); });
+    const describe = (err) => (err && (err.code === "EADDRINUSE" || err.code === "EEXIST") ? err.code : err);
+    seen.bound = describe(await settleWithin(gBound.listen(), 1500));
+    seen.noWarn = describe(await settleWithin(gNoWarn.listen(), 1500));
+    seen.throwing = describe(await settleWithin(gThrowing.listen(), 1500));
+    await new Promise((resolve) => squatter.close(() => resolve()));
+    seen.retry = await settleWithin(gBound.listen(), 1500);
+    seen.listening = gBound.listening;
+    if (seen.retry === "resolved") sock = await rawConnect(gBound.endpoint);   // 重试不是假成功：真有监听者接连接
+  } finally {
+    uncaught.stop();
+    if (sock) sock.destroy();
+    await new Promise((resolve) => squatter.close(() => resolve()));
+    await Promise.all([gBound, gNoWarn, gThrowing].map((g) => g.close({ drainMs: 0 }).catch(() => {})));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  assert.deepStrictEqual(uncaught.caught.map((e) => String(e)), [], escaped(uncaught));
+  const codes = [seen.bound, seen.noWarn, seen.throwing];
+  assert.ok(codes.every((c) => c === "EADDRINUSE" || c === "EEXIST"), "三种日志器下 listen 都以被占错误拒绝（不是挂起、也不是日志器的异常）：" + JSON.stringify(seen));
+  assert.strictEqual(new Set(codes).size, 1, "同一个被占事实只报一个错误码：" + JSON.stringify(seen));
+  assert.deepStrictEqual({ retry: seen.retry, listening: seen.listening }, { retry: "resolved", listening: true }, "端点腾出后同一网关重试即监听成功：" + JSON.stringify(seen));
+  assert.deepStrictEqual(bound.entries, [["warn", "gateway server error: " + seen.bound]], "依赖 this 的 warn 经原接收者恰记一行：" + JSON.stringify(bound.entries));
+  assert.deepStrictEqual(noWarn.entries, [], "缺 warn 静默跳过，不拿 error 顶替：" + JSON.stringify(noWarn.entries));
+});
+
+// EACCES 只有 POSIX 且非 root 能稳定造出（端点目录不可写；root 不受权限位约束）；win32 的端点是命名管道，
+// 没有可移植的造错手法。记 error 的分支本身与平台无关，假 net 的 101 已覆盖 EACCES 码，这一例按条件跳过。
+const POSIX_EACCES_ONLY =
+  WIN || (typeof process.getuid === "function" && process.getuid() === 0)
+    ? "win32 命名管道没有可移植的 EACCES listen 造错手法；root 不受目录权限位约束，造不出 EACCES"
+    : false;
+
+test("[MC-GW-105] 真实 net：端点目录不可写（EACCES）——完整日志器恰记一行 error、没有 warn；日志器抛错时仍以原始错误拒绝、异常不逃逸", { timeout: 15000, skip: POSIX_EACCES_ONLY }, async () => {
+  const dir = tmpdir("eacces");
+  const service = makeService();
+  const stateless = LOG_SHAPES.stateless();
+  const throwing = LOG_SHAPES.throwing();
+  const quiet = makeGateway(dir, service, { log: stateless.log });
+  const loud = makeGateway(dir, service, { log: throwing.log });
+  const uncaught = captureUncaught();
+  const seen = {};
+  try {
+    fs.chmodSync(dir, 0o500);   // 端点目录不可写：bind 一定是 EACCES
+    const errQuiet = await settleWithin(quiet.listen(), 1500);
+    const errThrowing = await settleWithin(loud.listen(), 1500);
+    seen.quiet = errQuiet && errQuiet.code === "EACCES" ? "EACCES" : errQuiet;
+    // 抛错日志器下拿到的仍是 libuv 的原始错误：码、errno、syscall 与静默日志器那次逐项相同
+    // （syscall 名随平台走——macOS 报 listen、Linux 报 bind——不写死）
+    seen.throwing =
+      errQuiet instanceof Error && errThrowing instanceof Error && errThrowing.code === "EACCES" &&
+      errThrowing.errno === errQuiet.errno && errThrowing.syscall === errQuiet.syscall
+        ? "EACCES"
+        : errThrowing;
+  } finally {
+    uncaught.stop();
+    await Promise.all([quiet, loud].map((g) => g.close({ drainMs: 0 }).catch(() => {})));
+    fs.chmodSync(dir, 0o700);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  assert.deepStrictEqual(uncaught.caught.map((e) => String(e)), [], escaped(uncaught));
+  assert.deepStrictEqual(seen, { quiet: "EACCES", throwing: "EACCES" }, "两种日志器下 listen 都以 libuv 的原始 EACCES 拒绝：" + JSON.stringify(seen));
+  assert.deepStrictEqual(stateless.entries, [["error", "gateway server error: EACCES"]], "被占以外的 listen 错误恰好一行 error：" + JSON.stringify(stateless.entries));
+});
+
+test("[MC-GW-106] 请求处理链自身出错的诊断日志不拖垮收尾：完整日志器恰记一行 error；缺 error 或日志器抛错时连接照常立即关闭、不留未处理的 Promise 拒绝", { timeout: 15000 }, async () => {
+  const dir = tmpdir("g1req");
+  const service = makeService({ query() { const ring = {}; ring.self = ring; return ring; } });   // 应答编码必抛（循环引用）：逼出处理链自身的错误
+  const stateless = LOG_SHAPES.stateless();
+  const gateways = [
+    ["stateless", stateless.log],
+    ["noError", { info() {}, warn() {} }],
+    ["throwing", LOG_SHAPES.throwing().log],
+  ].map(([shape, log]) => [shape, makeGateway(dir, service, { log, idleMs: 10000 })]);
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(String((reason && reason.message) || reason));
+  process.on("unhandledRejection", onUnhandled);
+  const seen = {};
+  try {
+    for (const [shape, g] of gateways) {
+      await g.listen();
+      const sock = await rawConnect(g.endpoint);
+      try {
+        handshake(sock, {});
+        await readLine(sock);
+        sendJson(sock, { id: "ring", generation: 7, action: "query", query: { capability: "quote.latest" } });
+        await waitClosed(sock, 1500);
+        seen[shape] = sock.destroyed || !sock.readable;
+      } finally {
+        sock.destroy();
+      }
+      await g.close({ drainMs: 0 }).catch(() => {});
+    }
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+    await Promise.all(gateways.map(([, g]) => g.close({ drainMs: 0 }).catch(() => {})));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepStrictEqual(seen, { stateless: true, noError: true, throwing: true }, "三种日志器下出错连接都立即关闭（不被诊断日志拖住）");
+  assert.deepStrictEqual(unhandled, [], "诊断日志的异常不得变成未处理的 Promise 拒绝：" + unhandled.join(" | "));
+  assert.strictEqual(stateless.entries.length, 1, "完整日志器恰记一行 error：" + JSON.stringify(stateless.entries));
+  assert.strictEqual(stateless.entries[0][0], "error");
+  assert.match(stateless.entries[0][1], /^gateway request handler error: Converting circular structure to JSON/, "记的是处理链自己的错误消息");
 });

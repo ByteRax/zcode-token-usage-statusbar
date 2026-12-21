@@ -110,6 +110,8 @@
 
 [<img src="promo/features/live/quota-settings.webp" width="760" alt="套餐额度多数据源设置">](promo/features/live/quota-settings.webp)
 
+同一个输入框可以同时看多个来源：「额度来源」选「当前＋固定」或「仅固定」，在「固定额度来源」列表里勾选并排序，再选显示位置（输入框工具栏 / 状态栏 / 浮窗）。比如平时用智谱、临时切到 DeepSeek，智谱套餐仍在原位，DeepSeek 余额一起显示。最多固定 16 个来源，同名账号以 GL1、GL2 这样的序号区分；放不下的来源先在组内收紧（名称 → 简称 → 徽章），再收进「+N」，清单标题写着「共 X 项，已折叠 N 项」，每行可单独刷新；同一账号的多个模型共享同一份套餐额度，所以数字相同不是重复计数。详见[多来源额度监控](user-guide.md#多来源额度监控)。
+
 登录 ZCode 账号有可用额度重置卡时，在额度 chip 左侧显示「重置 · N」徽标与最快到期倒计时，悬停可看每张卡的到期时间、近 7 天过期记录与上次重置时间：
 
 [<img src="promo/features/live/reset-card.webp" width="560" alt="重置卡徽标">](promo/features/live/reset-card.webp)

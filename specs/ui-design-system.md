@@ -44,7 +44,7 @@
 | 间距 | `--zu-ui-sp-*` | 宿主无对应变量，本系统定义的 px 常量 |
 | 圆角 | `--zu-ui-r-*` | `var(--radius-*, 回退值)` |
 | 阴影 | `--zu-ui-sh-*` | 插件既有浮层阴影值 |
-| 动效 | `--zu-ui-dur-*`、`--zu-ui-ease` | 本系统定义；`prefers-reduced-motion` 仍由既有规则处理 |
+| 动效 | `--zu-ui-dur-*`、`--zu-ui-ease` | 本系统定义；全局规则（站长 2026-12-18 裁定）：所有动画忽略系统「减少动态效果」，不得新增 reduced-motion 降级 |
 | 层级 | `--zu-ui-z-*` | §4 的七级语义值 |
 
 ### 2.2 颜色语义
@@ -91,7 +91,7 @@
 - 间距：`--zu-ui-sp-1 … -8` = 4 / 6 / 8 / 10 / 12 / 16 / 20 / 24px。只供**新写的公共原语**使用；既有组件的间距不机械替换。
 - 圆角：`--zu-ui-r-sm/md/lg/xl` ← `--radius-sm/md/lg/xl`。既有组件特例圆角（tooltip 10px、面板 12px 等）保持原值并登记为例外。
 - 阴影：`--zu-ui-sh-popover`、`--zu-ui-sh-panel` 取插件现行浮层阴影值。
-- 动效：`--zu-ui-dur-fast/base/slow` = 120 / 180 / 240ms，`--zu-ui-ease`；`prefers-reduced-motion` 下的降级沿用各组件既有规则，不新增常驻动效。
+- 动效：`--zu-ui-dur-fast/base/slow` = 120 / 180 / 240ms，`--zu-ui-ease`；全局规则（站长 2026-12-18 裁定）：所有动画忽略系统「减少动态效果」，不得新增 reduced-motion 降级（`tests/ignore-reduced-motion.test.cjs` 守卫）。
 
 ## 3. 作用域、注入与代际
 

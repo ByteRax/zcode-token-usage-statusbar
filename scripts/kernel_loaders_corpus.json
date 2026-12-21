@@ -42,6 +42,7 @@
   "tests/inject-project-icons.test.cjs",
   "tests/inject-prompt-suggest-security.test.cjs",
   "tests/inject-quota-detail.test.cjs",
+  "tests/inject-quota-pinned-array.test.cjs",
   "tests/inject-quota-without-stats.test.cjs",
   "tests/inject-relaunch.test.cjs",
   "tests/inject-release-notes.test.cjs",
@@ -80,6 +81,7 @@
   "tests/quota-model-usage-bridge.test.cjs",
   "tests/quota-paths.test.cjs",
   "tests/quota-source-lifecycle.test.cjs",
+  "tests/quota-team-plan.test.cjs",
   "tests/runtime-lock.test.cjs",
   "tests/sysmon-electron.test.cjs",
   "tests/usage-detail-e2e.test.cjs"

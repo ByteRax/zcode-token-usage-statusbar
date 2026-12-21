@@ -37,7 +37,7 @@
    * 直接引用宿主自家 @keyframes spin（参考件 animate-spin 的动画源，真机 CSSOM 实证注册且活跃），
    * 与宿主改动同进退。颜色走设计 Token（.zu-proj-run 登记 ZU_UI_ROOTS）喂 currentColor，Token
    * 样式表缺席时回退宿主变量再回退继承；svg 显式 display:block 定宽高（v688 教训：宿主页面 svg
-   * reset 不可依赖）。刻意不设 prefers-reduced-motion 守卫：宿主 animate-spin 亦无守卫，守卫会
+   * reset 不可依赖）。按全局规则（站长 2026-12-18 裁定）不设减少动效守卫：宿主 animate-spin 亦无守卫，守卫会
    * 复现「圈停宿主转」的异貌。 */
   var ZU_PRUN_STYLE =
     ".zu-proj-run{display:inline-block;flex:none;width:12px;height:12px;pointer-events:none;" +

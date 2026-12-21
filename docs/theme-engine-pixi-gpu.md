@@ -14,6 +14,7 @@
 src/theme-engine/                  ← FX 包源码（不进 overlay.js 拼接，也不进主插件包）
 ├── runtime/
 │   ├── fx-runtime.js              统一生命周期：mount/update/resize/setTheme/setQuality/pause/resume/dispose/getStatus
+│   ├── fx-batch.js                实例化四边形批 raxCreateInstancedQuadBatch（fx 1.1.0，SnowTale 实例化雪花的通用接口）
 │   ├── fx-clock.js                单一 rAF、固定步长 1/60、有界补帧（maxSteps=4）、墙钟跳变不加速
 │   ├── fx-quality.js              off/low/medium/high/ultra 五档，带迟滞的自动降级与恢复
 │   ├── fx-visibility.js           页面隐藏停拍、恢复不补算历史物理

@@ -3807,3 +3807,140 @@ test("normalizeQuotaBody: window entries carry unit and classified additive fiel
   assert.equal(fb.windows.weekly.classified, false);
   assert.equal(fb.windows.weekly.unit, null);
 });
+
+/* ---------- issue 982 多来源额度监控：固定来源数组订阅（setProviders 第二参） ----------
+ * 固定来源与 pane 当前来源共用同一套每源状态：各自 TTL / 去重 / 凭据代际；取消固定不打断别处仍在消费的在途请求。 */
+const dsBalance = (amount, currency = "CNY") => JSON.stringify({ balance_infos: [
+  { currency, total_balance: String(amount), granted_balance: "0", topped_up_balance: String(amount) },
+] });
+
+test("issue 982: a pinned account source with no live pane is queried from a cold start (pinned only)", async () => {
+  const { client, calls } = adapterClient({ cfgEntries: [["ds-a", "https://api.deepseek.com/v1", "sk-a"]] });
+  client.setProviders([], ["deepseek:ds-a"]);
+  assert.equal(client.view().active, "", "a pinned source never becomes the pane primary");
+  client.tick();
+  assert.equal(calls.length, 1, "pinned-only source is queried although no pane uses it");
+  assert.match(calls[0].auth, /sk-a/, "the account's own credential is used");
+  calls[0].d.resolve(fakeRes(200, dsBalance(7.5)));
+  await flush();
+  const src = client.view().sources["deepseek:ds-a"];
+  assert.equal(src.status, "ok");
+  assert.deepEqual({ amount: src.balance.amount, currency: src.balance.currency }, { amount: 7.5, currency: "CNY" }, "balance keeps its currency and is never turned into a percentage");
+  assert.equal(src.stale, false, "fresh result is not stale");
+  /* 同一集合重复上报：签名不变不重查（重排顺序同理——签名是去重排序后的集合） */
+  client.setProviders([], ["deepseek:ds-a"]);
+  client.setProviders([], ["deepseek:ds-a"]);
+  client.tick();
+  assert.equal(calls.length, 1, "re-reporting the same pinned set is a no-op");
+  /* 取消固定：不再查询；复合账户源保留 TTL 内缓存供切回即用 */
+  client.setProviders([], []);
+  client.tick();
+  assert.equal(calls.length, 1, "unpinning stops querying that source");
+  assert.equal(client.view().sources["deepseek:ds-a"].balance.amount, 7.5, "TTL cache survives unpinning for an instant switch back");
+  /* 显式空数组是权威：不把上一轮的固定源并回 */
+  client.setProviders([]);
+  client.tick();
+  assert.equal(calls.length, 1);
+});
+
+test("issue 982: same-family instances and the bare vendor source coexist as separate sources", async () => {
+  /* 两个 DeepSeek 账号（各自的 provider key）＋ 裸厂商源。既有凭据优先级是 env → quota-secrets → provider_config：
+   * 这里不为厂商配 secrets 级 key（配了会覆盖全家族），各账户实例用自己的 key，裸源无凭据即未配置。 */
+  const { client, calls } = adapterClient({
+    cfgEntries: [["ds-a", "https://api.deepseek.com/v1", "sk-a"], ["ds-b", "https://api.deepseek.com/v1", "sk-b"]],
+  });
+  client.setProviders([], ["deepseek", "deepseek:ds-a", "deepseek:ds-b"]);
+  client.tick();
+  assert.equal(calls.length, 2, "each account instance is queried with its own credential (never merged by vendor prefix)");
+  assert.deepEqual(calls.map((c) => c.auth), ["Bearer sk-a", "Bearer sk-b"]);
+  assert.equal(client.view().sources.deepseek, undefined, "the bare vendor source has no credential of its own: it is absent from the view (the renderer shows a pinned-but-missing source as unavailable, never falling back)");
+  calls[0].d.resolve(fakeRes(200, dsBalance(2, "USD")));
+  calls[1].d.resolve(fakeRes(200, dsBalance(3)));
+  await flush();
+  const v = client.view();
+  assert.deepEqual(["deepseek:ds-a", "deepseek:ds-b"].map((id) => v.sources[id].balance.amount), [2, 3], "same vendor, two accounts, two states");
+  assert.equal(v.sources["deepseek:ds-a"].balance.currency, "USD", "each source keeps its own currency");
+  /* 完整 id 才是同一个来源：重复上报同一实例只查一次；重排固定顺序不是新订阅 */
+  client.setProviders([], ["deepseek:ds-b", "deepseek", "deepseek:ds-a", "deepseek:ds-b"]);
+  client.tick();
+  assert.equal(calls.length, 2, "duplicate ids collapse; reordering the pinned list is not a new subscription");
+});
+
+test("issue 982: five panes pinning three sources produce exactly one subscription per unique source", async () => {
+  const { client, calls } = adapterClient({ cfgEntries: [
+    ["ds-a", "https://api.deepseek.com/v1", "sk-a"], ["ds-b", "https://api.deepseek.com/v1", "sk-b"],
+    ["ds-c", "https://api.deepseek.com/v1", "sk-c"],
+  ] });
+  client.setProviders(["ds-a", "ds-c", "ds-a", "ds-b", "ds-c"], ["deepseek:ds-a", "deepseek:ds-b", "deepseek:ds-c", "deepseek:ds-a", "deepseek:ds-b"]);
+  client.tick();
+  assert.equal(calls.length, 3, "three unique sources, three requests — no per-pane or per-duplicate fan-out");
+  assert.deepEqual(calls.map((c) => c.auth).sort(), ["Bearer sk-a", "Bearer sk-b", "Bearer sk-c"]);
+});
+
+test("issue 982: unpinning one source does not abort a request another consumer still needs", async () => {
+  const { client, calls } = adapterClient({ cfgEntries: [
+    ["ds-a", "https://api.deepseek.com/v1", "sk-a"], ["ds-b", "https://api.deepseek.com/v1", "sk-b"],
+  ] });
+  client.setProviders(["ds-a"], ["deepseek:ds-a", "deepseek:ds-b"]);
+  client.tick();
+  assert.equal(calls.length, 2);
+  const flightA = client._states.get("deepseek:ds-a").inFlight;
+  /* 取消固定 ds-a，但 pane 仍在用 ds-a：其在途请求不得被中止；只固定的 ds-b 被取消后也不中止（复合源保留在途） */
+  client.setProviders(["ds-a"], ["deepseek:ds-b"]);
+  assert.equal(client._states.get("deepseek:ds-a").inFlight, flightA, "a source still consumed by a pane keeps its in-flight request");
+  calls[0].d.resolve(fakeRes(200, dsBalance(11)));
+  calls[1].d.resolve(fakeRes(200, dsBalance(22)));
+  await flush();
+  assert.equal(client.view().sources["deepseek:ds-a"].balance.amount, 11, "the late response still lands for the pane that needs it");
+  assert.equal(client.view().sources["deepseek:ds-b"].balance.amount, 22);
+});
+
+test("issue 982: after the account credential changes, the old in-flight response cannot overwrite the new account", async () => {
+  const cfg = [["ds-a", "https://api.deepseek.com/v1", "sk-old"]];
+  const { client, calls } = adapterClient({ cfgEntries: cfg });
+  client.setProviders([], ["deepseek:ds-a"]);
+  client.tick();
+  assert.equal(calls.length, 1);
+  const oldCall = calls[0];
+  /* 换号：同 providerId 换 key → credentialsChanged 重判上下文，旧代际响应作废 */
+  cfg[0][2] = "sk-new";
+  client.credentialsChanged();
+  client.tick();
+  assert.equal(calls.length, 2, "the new credential triggers a fresh query");
+  assert.match(calls[1].auth, /sk-new/);
+  calls[1].d.resolve(fakeRes(200, dsBalance(99)));
+  await flush();
+  assert.equal(client.view().sources["deepseek:ds-a"].balance.amount, 99);
+  oldCall.d.resolve(fakeRes(200, dsBalance(1)));   // 旧账号的迟到响应
+  await flush();
+  assert.equal(client.view().sources["deepseek:ds-a"].balance.amount, 99, "the stale generation is discarded by the epoch guard");
+  assert.equal(client.view().sources["deepseek:ds-a"].stale, false);
+});
+
+test("issue 982: network failure is marked per source, and a same-identity cache past TTL is marked stale", async () => {
+  const { client, calls, clock } = adapterClient({ cfgEntries: [["ds-a", "https://api.deepseek.com/v1", "sk-a"]] });
+  client.setProviders([], ["deepseek:ds-a"]);
+  client.tick();
+  calls[0].d.resolve(fakeRes(200, dsBalance(5)));
+  await flush();
+  assert.equal(client.view().sources["deepseek:ds-a"].status, "ok");
+  /* 同身份缓存过了 TTL：值保留并标 stale（下一次 tick 自动重查） */
+  clock.t += 6 * 60 * 1000;
+  assert.equal(client.view().sources["deepseek:ds-a"].stale, true, "expired cache of the same identity is marked stale, not silently fresh");
+  client.tick();
+  assert.equal(calls.length, 2, "TTL expiry schedules a refetch");
+  calls[1].d.resolve({ ok: false, status: 500, text: async () => "boom" });
+  await flush();
+  const src = client.view().sources["deepseek:ds-a"];
+  assert.equal(src.status, "network_error", "network failure is visible on that source only");
+  assert.equal(typeof src.error, "string");
+  assert.doesNotMatch(String(src.error), /sk-a/, "the credential never leaks into the error text");
+});
+
+test("issue 982: a well-formed but unknown source id is accepted by the loader and never queried by the client", async () => {
+  const { client, calls } = adapterClient({ cfgEntries: [["ds-a", "https://api.deepseek.com/v1", "sk-a"]] });
+  client.setProviders([], ["unknown-vendor", "deepseek:ds-a", "custom:x\"y", "custom:bad\nid"]);
+  client.tick();
+  assert.deepEqual(calls.map((c) => c.auth), ["Bearer sk-a"], "only the known adapter's source is queried; unknown / malformed ids produce no request");
+  assert.equal(client.view().sources["unknown-vendor"], undefined, "unknown ids never appear as a source");
+});

@@ -106,7 +106,7 @@ test("过期清单落盘后不再被采信：更新意图 → expired_catalog，
   /* 2026-12-17 PR #976 审查：过期清单照常落盘（设计如此），但更新意图与 theme-list 此前不复查有效期——缓存清单
    * 过期后仍能从它装新版本。规格 §5：过期只拦新安装（更新也是新安装），已验证锁离线运行不受影响。 */
   const s = setup();
-  for (const key of ["pixi@8.23.0", "fx@1.0.0", "snowtale@1.0.1", "snowtale.schema@1.0.0"]) {
+  for (const key of ["pixi@8.23.0", "fx@1.0.1", "snowtale@1.0.1", "snowtale.schema@1.0.0"]) {
     const asset = s.built.obj.packages.find((p) => p.id + "@" + p.version === key).assetName;
     s.transport.push({ match: (url) => url.endsWith(asset), body: s.built.compressed.get(key) });
   }
@@ -183,7 +183,7 @@ test("缺包（依赖指向不存在的包）→ catalog_invalid（T14）", asyn
 
 test("歧义：同一主题闭包内同一包 id 两个版本 → catalog_invalid（T14）", async () => {
   const s = setup({ catalogOpts: { mutate: (o) => {
-    o.themes.find((t) => t.id === "fixture.rain").packages = ["pixi@8.23.0", "pixi@8.24.0", "fx@1.0.0", "fixture.rain@1.0.0"];
+    o.themes.find((t) => t.id === "fixture.rain").packages = ["pixi@8.23.0", "pixi@8.24.0", "fx@1.0.1", "fixture.rain@1.0.0"];
     o.packages.find((p) => p.id === "fx").deps = ["pixi@8.23.0", "pixi@8.24.0"];
     const dup = JSON.parse(JSON.stringify(o.packages.find((p) => p.id === "pixi")));
     dup.version = "8.24.0";
@@ -221,7 +221,7 @@ test("hostApi 不匹配只拦该主题（unsupported_host_api），另一主题�
   assert.equal(objectCalls(s.transport), 0, "坏主题零下载");
   assert.equal(s.store.get().doc.activeThemeId, "builtin.native");
   s.transport.push({ body: s.built.bytes });   // 未安装主题的 apply 重新取清单（同序号同摘要幂等）
-  for (const key of ["pixi@8.23.0", "fx@1.0.0", "fixture.rain@1.0.0"]) s.transport.push({ body: s.built.compressed.get(key) });
+  for (const key of ["pixi@8.23.0", "fx@1.0.1", "fixture.rain@1.0.0"]) s.transport.push({ body: s.built.compressed.get(key) });
   const good = await s.h.request(s.wc, { action: "theme-prepare", protocol: 1, themeId: "fixture.rain", intent: "apply", expectedRevision: 1, lang: "zh", tokens: { scene: {}, color: {} } });
   assert.equal(good.ok, true);
   await s.waitObjectCalls(3, "好主题下载推进（不被坏主题拖累）");

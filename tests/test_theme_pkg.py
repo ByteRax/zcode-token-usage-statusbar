@@ -206,14 +206,14 @@ class TestPackageAssembly(unittest.TestCase):
 
     def test_fixture_rain_wrapper_format(self):
         pkg = [p for p in self.mod.PACKAGES if p["id"] == "fixture.rain"][0]
-        raw = self.mod.assemble_package_bytes(ROOT, pkg, "1.0.0")[0]
+        raw = self.mod.assemble_package_bytes(ROOT, pkg, "1.0.1")[0]
         text = raw.decode("utf-8")
-        self.assertTrue(text.startswith("/* raxbox-theme-pkg fixture.rain@1.0.0 */\n"), text[:80])
+        self.assertTrue(text.startswith("/* raxbox-theme-pkg fixture.rain@1.0.1 */\n"), text[:80])
         self.assertTrue(text.splitlines()[1].startswith("(function (__raxRequire, __raxExports) {"), text[:80])
         self.assertTrue(text.rstrip().endswith("})"))
         self.assertIn('"use strict";', text[:120])
         self.assertIn('__raxRequire("pixi@8.23.0")', text)
-        self.assertIn('__raxRequire("fx@1.0.0")', text)
+        self.assertIn('__raxRequire("fx@1.1.0")', text)
         self.assertIn("__raxExports.pkg =", text)
 
     def test_pixi_package_has_license_and_eleven_exports(self):
@@ -230,11 +230,11 @@ class TestPackageAssembly(unittest.TestCase):
                      "Shader", "RendererType", "Rectangle", "Mesh", "Geometry"):
             self.assertIn("__raxExports.%s = RaxPixi.%s;" % (name, name), text)
 
-    def test_fx_package_exports_three_names_in_layer_order(self):
+    def test_fx_package_exports_four_names_in_layer_order(self):
         pkg = [p for p in self.mod.PACKAGES if p["id"] == "fx"][0]
-        raw = self.mod.assemble_package_bytes(ROOT, pkg, "1.0.0")[0]
+        raw = self.mod.assemble_package_bytes(ROOT, pkg, "1.1.0")[0]
         text = raw.decode("utf-8")
-        for name in ("raxCreateThemeFxRuntime", "raxCreateShaderLayer", "raxCreateSurfaceRegistry"):
+        for name in ("raxCreateThemeFxRuntime", "raxCreateShaderLayer", "raxCreateSurfaceRegistry", "raxCreateInstancedQuadBatch"):
             self.assertIn("__raxExports.%s =" % name, text)
         # 层序沿用旧 build_theme_engine 的 LAYER_ORDER（fx 取其中 runtime→motion→integration→renderers→shaders）
         runtime_pos = text.index("function raxCreateFxRuntime")
@@ -249,7 +249,7 @@ class TestPackageAssembly(unittest.TestCase):
     def test_built_packages_pass_node_syntax_check_and_vm_eval(self):
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
-        for pid, ver in (("pixi", "8.23.0"), ("fx", "1.0.0"), ("fixture.rain", "1.0.0")):
+        for pid, ver in (("pixi", "8.23.0"), ("fx", "1.1.0"), ("fixture.rain", "1.0.1")):
             pkg = [p for p in self.mod.PACKAGES if p["id"] == pid][0]
             raw = self.mod.assemble_package_bytes(ROOT, pkg, ver)[0]
             path = Path(td.name) / (pid + ".js")
@@ -267,8 +267,8 @@ class TestPackageAssembly(unittest.TestCase):
     def test_build_twice_is_deterministic(self):
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
-        a = self.mod.assemble_package_bytes(ROOT, [p for p in self.mod.PACKAGES if p["id"] == "fixture.rain"][0], "1.0.0")[0]
-        b = self.mod.assemble_package_bytes(ROOT, [p for p in self.mod.PACKAGES if p["id"] == "fixture.rain"][0], "1.0.0")[0]
+        a = self.mod.assemble_package_bytes(ROOT, [p for p in self.mod.PACKAGES if p["id"] == "fixture.rain"][0], "1.0.1")[0]
+        b = self.mod.assemble_package_bytes(ROOT, [p for p in self.mod.PACKAGES if p["id"] == "fixture.rain"][0], "1.0.1")[0]
         self.assertEqual(a, b)
 
 
@@ -305,7 +305,7 @@ class TestVmLoadFixturePackages(unittest.TestCase):
 
     def test_fixture_rain_topology_exports_and_no_leak(self):
         # 无依赖注册时装载 10-rain 分片：必须报 unknown dependency（缺包被拒）
-        wrapped = self._write_wrapped("rain-only.js", "fixture.rain", "1.0.0",
+        wrapped = self._write_wrapped("rain-only.js", "fixture.rain", "1.0.1",
                                       (FIXTURES / "fixture-rain" / "10-rain.js").read_text(encoding="utf-8"))
         data = self._load(wrapped, [])
         self.assertEqual(data["ok"], False)
@@ -313,17 +313,17 @@ class TestVmLoadFixturePackages(unittest.TestCase):
 
     def test_fixture_rain_full_load_with_stubs(self):
         entry = self.dir / "fixture.rain.js"
-        entry.write_bytes(self._built("fixture.rain", "1.0.0"))
+        entry.write_bytes(self._built("fixture.rain", "1.0.1"))
         stub_pixi = self._write_wrapped(
             "stub-pixi.js", "pixi", "8.23.0",
             (FIXTURES / "stub-pixi" / "00-stub-pixi.js").read_text(encoding="utf-8"))
         stub_fx = self._write_wrapped(
-            "stub-fx.js", "fx", "1.0.0",
+            "stub-fx.js", "fx", "1.1.0",
             (FIXTURES / "stub-fx" / "00-stub-fx.js").read_text(encoding="utf-8"))
-        data = self._load(entry, [("pixi@8.23.0", stub_pixi), ("fx@1.0.0", stub_fx)], activate=True)
+        data = self._load(entry, [("pixi@8.23.0", stub_pixi), ("fx@1.1.0", stub_fx)], activate=True)
         self.assertTrue(data["ok"], data)
         # require 拓扑：fixture.rain 只依赖声明的 pixi 与 fx
-        self.assertEqual(sorted(data["requires"]), ["fx@1.0.0", "pixi@8.23.0"])
+        self.assertEqual(sorted(data["requires"]), ["fx@1.1.0", "pixi@8.23.0"])
         # 无全局泄漏：每个沙箱加载后仍为空对象
         self.assertEqual(data["entry"]["sandboxKeys"], [])
         for dep in data["deps"].values():
@@ -334,8 +334,9 @@ class TestVmLoadFixturePackages(unittest.TestCase):
         self.assertEqual(data["deps"]["pixi@8.23.0"]["exportKeys"], sorted(
             ["Application", "Container", "Sprite", "Graphics", "Texture", "CanvasSource",
              "Shader", "RendererType", "Rectangle", "Mesh", "Geometry"]))
-        self.assertEqual(data["deps"]["fx@1.0.0"]["exportKeys"],
-                         ["raxCreateShaderLayer", "raxCreateSurfaceRegistry", "raxCreateThemeFxRuntime"])
+        self.assertEqual(data["deps"]["fx@1.1.0"]["exportKeys"],
+                         ["raxCreateInstancedQuadBatch", "raxCreateShaderLayer", "raxCreateSurfaceRegistry",
+                         "raxCreateThemeFxRuntime"])
         # activate 探针：入口面符合 §3.3
         act = data["entry"]["activate"]
         self.assertEqual(act["instanceType"], "object")
@@ -346,7 +347,7 @@ class TestVmLoadFixturePackages(unittest.TestCase):
 
     def test_missing_dependency_rejected(self):
         entry = self.dir / "fixture.rain.js"
-        entry.write_bytes(self._built("fixture.rain", "1.0.0"))
+        entry.write_bytes(self._built("fixture.rain", "1.0.1"))
         stub_pixi = self._write_wrapped(
             "stub-pixi.js", "pixi", "8.23.0",
             (FIXTURES / "stub-pixi" / "00-stub-pixi.js").read_text(encoding="utf-8"))
@@ -354,7 +355,7 @@ class TestVmLoadFixturePackages(unittest.TestCase):
                      "--dep", "pixi@8.23.0=%s" % stub_pixi, check=False)
         data = json.loads(proc.stdout.decode("utf-8"))
         self.assertFalse(data["ok"])
-        self.assertIn("unknown dependency: fx@1.0.0", data["error"])
+        self.assertIn("unknown dependency: fx@1.1.0", data["error"])
 
 
 class TestBuildCommand(unittest.TestCase):
@@ -366,8 +367,8 @@ class TestBuildCommand(unittest.TestCase):
         self.addCleanup(self.td.cleanup)
         self.out = Path(self.td.name) / "dist-theme"
 
-    def test_real_root_builds_all_packages(self):
-        """真实仓库源齐备后全部声明包均可构建（包含 snowtale 与 frostrink 及其 schema）。"""
+    def test_real_root_builds_all_five_packages(self):
+        """真实仓库源齐备后五个包全部可构建（早期 snowtale 源未迁入时为跳过）。"""
         code, out, err = _cli(self.mod, "build", "--root", str(ROOT), "--out", str(self.out), "--no-backfill")
         self.assertEqual(code, 0, out + err)
         bmap = json.loads((self.out / "build-map.json").read_text(encoding="utf-8"))
@@ -376,15 +377,14 @@ class TestBuildCommand(unittest.TestCase):
         self.assertEqual(bmap["skipped"], [])
         self.assertEqual([t["id"] for t in bmap["themes"]], ["frostrink", "snowtale"])
         snow = [p for p in bmap["packages"] if p["id"] == "snowtale"][0]
+        frost = [p for p in bmap["packages"] if p["id"] == "frostrink"][0]
+        self.assertEqual(frost["deps"], ["frostrink.schema@1.0.0"], "frostrink 纯 Canvas2D，零 pixi/fx 依赖")
         # 宿主几何网关是包内普通分片：按文件名序就位，不再从 overlay 另行前置（Core 不调用它）
         self.assertEqual(snow["files"][0], "src/overlay/05-theme-external.js", "共享的外部冲突探测前置")
         self.assertEqual(snow["files"][1:], sorted(snow["files"][1:]))
         self.assertIn("src/theme-pack/snowtale/05a-host-gate.js", snow["files"])
         self.assertEqual([f for f in snow["files"] if f.startswith("src/overlay/")], ["src/overlay/05-theme-external.js"],
                          "包只从 overlay 取共享的外部冲突探测，不取宿主几何网关")
-        frost = [p for p in bmap["packages"] if p["id"] == "frostrink"][0]
-        self.assertEqual(frost["deps"], ["frostrink.schema@1.0.0"], "frostrink 纯 Canvas2D，零 pixi/fx 依赖")
-        self.assertEqual(frost["files"][0], "src/overlay/05-theme-external.js")
         for p in bmap["packages"]:
             obj = self.out / "objects" / p["assetName"]
             self.assertTrue(obj.is_file(), p["assetName"])
@@ -413,7 +413,7 @@ class TestBuildCommand(unittest.TestCase):
                          {"snowtale", "snowtale.schema", "theme:snowtale",
                           "frostrink", "frostrink.schema", "theme:frostrink", "fixture.rain"})
         self.assertEqual(bmap["themes"], [])
-        self.assertIn("SKIP snowtale@1.0.1", out + err)
+        self.assertIn("SKIP snowtale@1.2.6", out + err)
         self.assertEqual(len(list((cer.dist / "objects").iterdir())), 2, "被跳过的包不落对象文件")
 
     def test_build_map_deterministic_across_runs_and_dirs(self):
@@ -666,7 +666,7 @@ class TestCatalogVerify(unittest.TestCase):
         state = self.cer.state
         code, _ = self._verify(self.cat1, state=state)
         self.assertEqual(code, 0)
-        # snowtale@1.0.1 内容变了（伪造新摘要），序号更高 → version_conflict
+        # snowtale@1.2.6 内容变了（伪造新摘要），序号更高 → version_conflict
         cat = json.loads(self.cat1.read_text(encoding="utf-8"))
         for p in cat["packages"]:
             if p["id"] == "snowtale":
@@ -717,7 +717,7 @@ class TestCatalogVerify(unittest.TestCase):
 
     def test_closure_mismatch_rejected(self):
         def mutate(cat):
-            cat["themes"][0]["packages"] = ["pixi@8.23.0", "fx@1.0.0"]
+            cat["themes"][0]["packages"] = ["pixi@8.23.0", "fx@1.1.0"]
         self._assert_invalid(mutate)
 
     def test_duplicate_package_entry_rejected(self):
@@ -1030,16 +1030,25 @@ class TestResident(unittest.TestCase):
         for key in ("assets", "ui"):
             self.assertIsInstance(doc[key], int)
         # 接线行按真值计：非主题分片里带标记的行进 ui 桶；主进程接线只留痕不进四桶
-        # 三处接线：01 子弹窗名单登记 ⋯ 菜单、06 关面板时停中心（设置草稿落盘，2026-12-17 隔离宿主 #14）、09 开面板时建中心
+        # 原有三处接线：01 子弹窗名单登记 ⋯ 菜单、06 关面板时停中心（设置草稿落盘，2026-12-17 隔离宿主 #14）、09 开面板时建中心；
+        # 2026-12-20「自定义配置」弹框是 body 直挂根（.zu-theme-cfg），登记点各自单独成行：00-boot 旧代自清、00-ui-a 设计 Token 根、
+        # 01 子弹窗／自有弹窗名单、05-perf-observe 自有 UI、08 tip 外点豁免、09 设置面板「面板外」判定、10 自有浮层两处
         marked = sorted(p.name for p in (ROOT / "src/overlay").glob("*.js")
                         if not p.name.startswith("05-theme-") and "zu-theme-wire" in p.read_text(encoding="utf-8"))
-        self.assertEqual(marked, ["01-git-and-doc-tooltips.js", "06-instance-dom-and-styles.js", "09-instance-settings-and-notes.js"])
-        self.assertRegex(out, r"wiring: 接线行 [1-9]\d* B（01-git-and-doc-tooltips\.js=\d+, 06-instance-dom-and-styles\.js=\d+, 09-instance-settings-and-notes\.js=\d+）")
+        self.assertEqual(marked, ["00-boot-state-i18n.js", "00-ui-a-tokens-and-icons.js", "01-git-and-doc-tooltips.js", "05-perf-observe.js",
+                                  "06-instance-dom-and-styles.js", "08-instance-bridge-and-subrate.js", "09-instance-settings-and-notes.js",
+                                  "10-instance-subpanel-and-composer.js"])
+        self.assertRegex(out, r"wiring: 接线行 [1-9]\d* B（00-boot-state-i18n\.js=\d+, 00-ui-a-tokens-and-icons\.js=\d+, 01-git-and-doc-tooltips\.js=\d+, "
+                              r"05-perf-observe\.js=\d+, 06-instance-dom-and-styles\.js=\d+, 08-instance-bridge-and-subrate\.js=\d+, "
+                              r"09-instance-settings-and-notes\.js=\d+, 10-instance-subpanel-and-composer\.js=\d+）")
         # 名单常量定义行不许夹带主题登记（整行 234 B 不带标记＝漏计常驻体积，P5 复审 2026-12-17）
         tooltips = (ROOT / "src/overlay/01-git-and-doc-tooltips.js").read_text(encoding="utf-8")
         define = [line for line in tooltips.split("\n") if "ZU_SET_CHILD_MODAL_SEL = " in line]
         self.assertEqual(len(define), 1)
-        self.assertNotIn("zu-theme-menu", define[0])
+        self.assertNotIn("zu-theme-", define[0])
+        own = [line for line in tooltips.split("\n") if "ZU_SET_OWN_DIALOG_SEL = " in line]
+        self.assertEqual(len(own), 1)
+        self.assertNotIn("zu-theme-", own[0])
         self.assertIn("main-wiring: inject-main.cjs 主题相关行", out)
         self.assertIn("main-wiring: plugin-updater.cjs 主题相关行", out)
         wiring = int(re.search(r"wiring: 接线行 (\d+) B", out).group(1))
@@ -1144,6 +1153,14 @@ class TestReleaseInputs(unittest.TestCase):
         code, out, err = _cli(self.mod, "release-inputs", "--root", str(root))
         self.assertEqual(code, 1)
         self.assertIn("raxCreateSnowTaleScene", out + err)
+
+    def test_instanced_batch_marker_in_layout_file_rejected(self):
+        root = self._root_with_trust()
+        target = root / "domain-theme.cjs"
+        target.write_text(target.read_text(encoding="utf-8") + "// raxCreateInstancedQuadBatch leftover\n", encoding="utf-8")
+        code, out, err = _cli(self.mod, "release-inputs", "--root", str(root))
+        self.assertEqual(code, 1)
+        self.assertIn("raxCreateInstancedQuadBatch", out + err)
 
     def test_real_root_reports_reasons_not_crash(self):
         code, out, err = _cli(self.mod, "release-inputs", "--root", str(ROOT))

@@ -1521,6 +1521,44 @@ test('issue #309: the synthetic "thinking" branch (no turn stats yet) also reads
   assert.equal(reads.n, 1, '一次推送仍只读一次');
 });
 
+test('theme busy follows the host control phase: ended sessions are idle; only prewarming/running or active works are busy', () => {
+  /* 宿主 control.phase 只有 draft／prewarming／running／completedSuccess／completedInterrupted／error，没有 "idle"（zcode-protocol-v4 snapshot.ts）。
+   * 旧判定在没有实时统计时拿 "idle" 比较：已结束的会话（重启后、切会话后、末轮 turnHeader 滑出尾窗）一直算忙，雪景粒子 ÷3。 */
+  const h = harness();
+  h.setPanes(['a']); h.inject(); h.boot(); h.runTimers(600);
+  const pane = instanceOf(h);
+  assert.equal(typeof pane.themeBusy, 'function');
+  assert.equal(pane.themeBusy(), true, '未绑定会话：不知道，按忙');
+  const store = makeStore({ ...snap(1, []), control: { phase: 'completedSuccess', activeWorks: [] } });
+  h.diagSessions.push({ key: '__base__ /fixture/ws', topic: 'conversation/sid_a', store });
+  h.runTimers(100);   // 绑定（空窗：没有 turnHeader，拿不到实时统计）
+  const setControl = (seq, phase, activeWorks = []) => { store.set({ ...snap(seq, []), control: { phase, activeWorks } }); };
+  assert.equal(pane.themeBusy(), false, '已结束的会话是闲');
+  setControl(2, 'completedInterrupted'); assert.equal(pane.themeBusy(), false, '被中断的会话没有在途的工作');
+  setControl(3, 'error'); assert.equal(pane.themeBusy(), false, '出错的会话没有在途的工作');
+  setControl(4, 'draft'); assert.equal(pane.themeBusy(), false, '草稿是闲');
+  setControl(5, 'prewarming'); assert.equal(pane.themeBusy(), true, '预热中是在途');
+  setControl(6, 'running'); assert.equal(pane.themeBusy(), true, '生成中是在途');
+  setControl(7, 'completedSuccess', [{ kind: 'goalVerifier', startedAt: 1 }]); assert.equal(pane.themeBusy(), true, '阶段已结束但 activeWorks 非空：仍在途');
+  setControl(8, 'queued'); assert.equal(pane.themeBusy(), true, '不认识的阶段按忙（宁可少画）');
+  setControl(9, 'completedSuccess'); assert.equal(pane.themeBusy(), false, '回到已结束：闲');
+  h.window.__zusageDispose();
+});
+
+test('theme busy: a draft conversation (data-session-id="draft", no store to bind) is idle instead of "unknown"', () => {
+  /* 宿主把还没发过第一条输入的会话标成 data-session-id="draft"：纯内存态、没有可绑定的 store。旧判定把「没绑定会话」一律按忙，
+   * 新建任务页一打开雪景就只有 1/3 密度（隔离实例实测：draft 视图 128 片，切到一个已结束的会话后 385 片）。 */
+  const h = harness();
+  h.setPanes(['x']); h.pane().setAttribute('data-session-id', 'draft');
+  h.inject(); h.boot(); h.runTimers(600); h.runTimers(100);   // 协调器 600ms 一拍把 pane 派发给实例，再走一拍 100ms 心跳（attach 之后 instSid 才是 draft）
+  const pane = instanceOf(h);
+  assert.equal(pane.themeBusy(), false, '草稿会话没有在途的工作');
+  /* 现有会话但绑定不上 store（桥缺席／会话不在注册表里）仍然是「不知道，按忙」 */
+  h.pane().setAttribute('data-session-id', 'sid_missing'); h.runTimers(600); h.runTimers(100);
+  assert.equal(pane.themeBusy(), true, '绑定不上的现有会话：不知道，按忙');
+  h.window.__zusageDispose();
+});
+
 test('issue #309: switching the pane to another session rebinds in the same tick, not after the probe window', () => {
   const h = harness();
   const a = driveStreaming(h);

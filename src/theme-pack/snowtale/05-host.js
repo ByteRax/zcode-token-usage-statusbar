@@ -32,6 +32,29 @@ function zuThemeClipLeavesArea(clip, node) {
   } catch (e) { return true; }
 }
 /* Pure rounded-rect & surface profile helpers (viewport CSS px, Y down). */
+/* corner-shape（CSS Borders 4）。宿主输入框卡片在支持的引擎上是 squircle：同样的半径下比圆弧更贴角——ZCode 4.2.1 的
+ * [data-composer-layout] 在 @supports 里写 corner-shape: squircle; border-radius: 32px，按圆弧建模时雪的底线整段落在卡片可见边角
+ * 里侧 3–11px，压出「圆角细尖角」（2026-12-19 隔离实例：32px 红框对照物＋命中测试量实）。形状记成超椭圆指数 n：角内
+ * (1−u)^n + (1−v)^n = 1，u、v 是离角端点的距离各占半径的比例；圆弧 n＝2。引擎把计算值序列化成 superellipse(k)，n＝2^k：
+ * squircle＝superellipse(2)→4、round＝superellipse(1)→2、bevel＝superellipse(0)→1（Chromium 152 上逐个量过）。直角
+ * （square＝superellipse(infinity)）与超出上限的指数都夹到 256：曲线贴到方角上，比回落圆弧更接近真实边角。认不出的值、
+ * 以及凹角（scoop／notch，n<1）一律按圆弧。指数随 radii 走（etl／etr／ebr／ebl，只在不是圆弧时带上）。 */
+function zuThemeCornerExp(text) {
+  var t = String(text === undefined || text === null ? "" : text).trim().toLowerCase();
+  if (t === "squircle") return 4;
+  if (t === "bevel") return 1;
+  if (t === "square" || t === "superellipse(infinity)") return 256;
+  var m = /^superellipse\((-?\d+(?:\.\d+)?)\)$/.exec(t);
+  if (!m) return 2;
+  var n = Math.pow(2, parseFloat(m[1]));
+  return n >= 256 ? 256 : n >= 1 ? n : 2;
+}
+/* 角内下落量：r 半径，u 离切点的距离占半径的比例（0＝切点，1＝角的端点），e 超椭圆指数（缺省圆弧）。 */
+function zuThemeCornerDrop(r, u, e) {
+  u = Math.max(0, Math.min(1, u));
+  if (!(typeof e === "number" && e >= 1) || e === 2) return r * (1 - Math.sqrt(Math.max(0, 1 - u * u)));
+  return r * (1 - Math.pow(1 - Math.pow(u, e), 1 / e));
+}
 function zuThemeNormalizeRadii(raw, width, height) {
   var w = Math.max(0, Number(width) || 0), h = Math.max(0, Number(height) || 0);
   var tl = Math.max(0, Number(raw && raw.tl) || 0);
@@ -45,7 +68,13 @@ function zuThemeNormalizeRadii(raw, width, height) {
   if (bl + br > w) f = Math.min(f, w / (bl + br));
   if (tl + bl > h) f = Math.min(f, h / (tl + bl));
   if (tr + br > h) f = Math.min(f, h / (tr + br));
-  return Object.freeze({ tl: tl * f, tr: tr * f, br: br * f, bl: bl * f });
+  var out = { tl: tl * f, tr: tr * f, br: br * f, bl: bl * f };
+  /* 超椭圆指数（zuThemeCornerExp）只在半径 > 0 且不是圆弧时随行；圆弧仍是原来的四键对象 */
+  ["tl", "tr", "br", "bl"].forEach(function (c) {
+    var e = raw && raw["e" + c];
+    if (out[c] > 0 && typeof e === "number" && e >= 1 && e <= 256 && e !== 2) out["e" + c] = e;
+  });
+  return Object.freeze(out);
 }
 
 function zuThemeParseRadii(style, width, height) {
@@ -67,7 +96,9 @@ function zuThemeParseRadii(style, width, height) {
   var tr = style.borderTopRightRadius !== undefined ? parseOne(style.borderTopRightRadius, ref) : fallback;
   var br = style.borderBottomRightRadius !== undefined ? parseOne(style.borderBottomRightRadius, ref) : fallback;
   var bl = style.borderBottomLeftRadius !== undefined ? parseOne(style.borderBottomLeftRadius, ref) : fallback;
-  return zuThemeNormalizeRadii({ tl: tl, tr: tr, br: br, bl: bl }, width, height);
+  return zuThemeNormalizeRadii({ tl: tl, tr: tr, br: br, bl: bl,
+    etl: zuThemeCornerExp(style.cornerTopLeftShape), etr: zuThemeCornerExp(style.cornerTopRightShape),
+    ebr: zuThemeCornerExp(style.cornerBottomRightShape), ebl: zuThemeCornerExp(style.cornerBottomLeftShape) }, width, height);
 }
 
 function zuThemeTopProfileY(x, rect, radii) {
@@ -75,11 +106,11 @@ function zuThemeTopProfileY(x, rect, radii) {
   var tl = radii ? radii.tl : 0, tr = radii ? radii.tr : 0;
   if (tl > 0.01 && x < xL + tl) {
     var uL = Math.max(-1, Math.min(0, (x - (xL + tl)) / tl));
-    return yT + tl * (1 - Math.sqrt(Math.max(0, 1 - uL * uL)));
+    return yT + zuThemeCornerDrop(tl, -uL, radii && radii.etl);
   }
   if (tr > 0.01 && x > xR - tr) {
     var uR = Math.max(0, Math.min(1, (x - (xR - tr)) / tr));
-    return yT + tr * (1 - Math.sqrt(Math.max(0, 1 - uR * uR)));
+    return yT + zuThemeCornerDrop(tr, uR, radii && radii.etr);
   }
   return yT;
 }
@@ -89,23 +120,23 @@ function zuThemeBottomProfileY(x, rect, radii) {
   var bl = radii ? radii.bl : 0, br = radii ? radii.br : 0;
   if (bl > 0.01 && x < xL + bl) {
     var uL = Math.max(-1, Math.min(0, (x - (xL + bl)) / bl));
-    return yB - bl * (1 - Math.sqrt(Math.max(0, 1 - uL * uL)));
+    return yB - zuThemeCornerDrop(bl, -uL, radii && radii.ebl);
   }
   if (br > 0.01 && x > xR - br) {
     var uR = Math.max(0, Math.min(1, (x - (xR - br)) / br));
-    return yB - br * (1 - Math.sqrt(Math.max(0, 1 - uR * uR)));
+    return yB - zuThemeCornerDrop(br, uR, radii && radii.ebr);
   }
   return yB;
 }
 
-function zuThemeFindComposerShell(composer, visibleFn, win) {
+function zuThemeFindComposerShell(composer, visibleFn, getStyle) {
   if (!composer || typeof composer.querySelector !== "function") return null;
   var surface = composer.querySelector(".chat-composer-input-surface");
   if (!visibleFn(surface)) return null;
   /* Highspeed or draft contextHeader renders the visible rounded shell on .chat-composer-input-surface itself;
    * normal conversations render the visible rounded bg-input shell on inner [data-composer-layout]. */
   var isHighspeed = typeof surface.getAttribute === "function" && surface.getAttribute("data-highspeed-composer") === "true";
-  var surfStyle = win && typeof win.getComputedStyle === "function" ? win.getComputedStyle(surface) : null;
+  var surfStyle = getStyle ? getStyle(surface) : null;
   var bgText = surfStyle && typeof surfStyle.backgroundColor === "string" ? surfStyle.backgroundColor.trim() : "";
   var surfBg = !!bgText && bgText !== "transparent" && !/,\s*0(?:\.0+)?\s*\)$/.test(bgText);
   if (isHighspeed || surfBg) return surface;
@@ -241,7 +272,7 @@ function zuThemeHostSnapshot(observation) {
         }
       }
       if (surface.contour && piece.bottom !== bottom) continue;
-      surfaces.push({ sourceId: surface.id, epoch: surface.epoch, anchor: anchor, raised: surface.raised, contour: surface.contour, kind: surface.kind === "ledge" || ledge ? "ledge" : "floor",
+      surfaces.push({ sourceId: surface.id, epoch: surface.epoch, paneKey: surface.paneKey, anchor: anchor, raised: surface.raised, contour: surface.contour, kind: surface.kind === "ledge" || ledge ? "ledge" : "floor",
         rect: { x: piece.x, y: piece.y, width: piece.right - piece.x, height: piece.bottom - piece.y } });
       if (surfaces.length > 128) return fail("no_surface");
     }
@@ -265,6 +296,7 @@ function zuThemeHostSnapshot(observation) {
       var stable = candidate.anchor && region.bottom === cr.y + cr.height && region.x === cr.x && region.right === cr.x + cr.width;
       if (candidate.contour && region.bottom !== cr.y + cr.height) continue;
       var item = { id: candidate.sourceId + ":" + (stable ? candidate.anchor : [bounds.x, bounds.y, bounds.width, bounds.height].join(",")), sourceId: candidate.sourceId, epoch: candidate.epoch, kind: kind, rect: bounds };
+      if (typeof candidate.paneKey === "string" && candidate.paneKey) item.paneKey = candidate.paneKey;   /* legacy 回退面：pane 段带到快照（semanticKey 与装饰预算按 pane 分组） */
       if (candidate.raised) item.raised = Object.freeze({ left: candidate.raised.left, right: candidate.raised.right, y: candidate.raised.y });
       unique.push(Object.freeze(item));
       if (unique.length > 128) return fail("no_surface");
@@ -274,20 +306,51 @@ function zuThemeHostSnapshot(observation) {
   if (!combined.length) return fail("no_surface");
   var kindOrder = { ledge: 0, capsule: 1, floor: 2 };
   combined.sort(function (a, b) { return (kindOrder[a.kind] !== undefined ? kindOrder[a.kind] : 2) - (kindOrder[b.kind] !== undefined ? kindOrder[b.kind] : 2); });
-  /* Capsule micro-surfaces are decorative snow caps: under region-budget pressure they yield
-   * first (keep the first 6) so every pane's structural ledge and ground stay inside the slice. */
-  if (combined.length > 16) {
-    var capsuleKept = 0, keptRegions = [];
-    for (var ki = 0; ki < combined.length; ki++) {
-      if (combined[ki].kind === "capsule" && ++capsuleKept > 6) continue;
-      keptRegions.push(combined[ki]);
+  /* Capsule micro-surfaces are decorative snow caps: under region-budget pressure they yield first so every
+   * pane's structural ledge and ground stay inside the 16-surface slice (SnowFX v2.1 R2 · V06).
+   * The remainder is handed out by stable pane round-robin — one capsule per pane, then a second, and so on —
+   * so a 17th surface only costs its own pane one capsule instead of cutting the list back to six capsules
+   * across every pane. Inside a pane, capsules that were present in the previous snapshot sort first (a slot the
+   * user can already see is the last thing to go), then by x. `previousSurfaceIds` is an optional list of the
+   * ids of the previous snapshot; it never comes from an untrusted source and changes no validation. */
+  var rawRegions = combined.length, capsuleRoom = 0;
+  if (hasLayered && combined.length > 16) {
+    var structural = [], capsules = [];
+    for (var ki = 0; ki < combined.length; ki++) (combined[ki].kind === "capsule" ? capsules : structural).push(combined[ki]);
+    capsuleRoom = Math.max(0, 16 - structural.length);
+    var groups = Object.create(null), paneOrder = [], wasVisible = Object.create(null);
+    (observation.previousSurfaceIds || []).forEach(function (id) { wasVisible[id] = true; });
+    capsules.forEach(function (c) {
+      var key = c.paneKey || "";
+      if (!groups[key]) { groups[key] = []; paneOrder.push(key); }
+      groups[key].push(c);
+    });
+    /* Pane order for the cross-pane turns: a pane whose capsule was already visible keeps its turn first, then the
+     * order the panes appear in the document (left to right). Never by paneKey string — that is an internal
+     * reader id and would hand the last slot to whichever key sorts first (independent review r1-geometry P3-3). */
+    paneOrder.sort(function (a, b) {
+      var av = groups[a].some(function (c) { return wasVisible[c.id]; }) ? 0 : 1, bv = groups[b].some(function (c) { return wasVisible[c.id]; }) ? 0 : 1;
+      return av - bv;   /* stable sort keeps document order among equals */
+    });
+    paneOrder.forEach(function (key) {
+      groups[key].sort(function (a, b) { return (wasVisible[b.id] ? 1 : 0) - (wasVisible[a.id] ? 1 : 0) || a.rect.x - b.rect.x || (a.id < b.id ? -1 : 1); });
+    });
+    var picked = [];
+    for (var round = 0; picked.length < capsuleRoom; round++) {
+      var taken = false;
+      for (var g = 0; g < paneOrder.length && picked.length < capsuleRoom; g++) {
+        if (groups[paneOrder[g]][round]) { picked.push(groups[paneOrder[g]][round]); taken = true; }
+      }
+      if (!taken) break;
     }
-    combined = keptRegions;
+    combined = structural.concat(picked);
   }
   /* 4 panes x (ground + composer + capsule) + sidebar + slack; never silently overwrite a real
    * pane surface with the optional sidebar region. */
   var maxRegions = hasLayered ? 16 : 4;
-  var availableRegions = combined.length;
+  /* Counts are honest about what came in: availableRegions is the pre-truncation total, so `truncated` is true
+   * whenever anything was dropped (before, the capsule cut ran first and a 17→16 truncation read as "nothing lost"). */
+  var availableRegions = rawRegions;
   surfaces = combined.slice(0, maxRegions);
   var sidebar = combined.find(function (region) { return region.sourceId === "sidebar.empty"; });
   if (sidebar && surfaces.indexOf(sidebar) < 0) {
@@ -320,6 +383,7 @@ function zuThemeHostSnapshot(observation) {
     appearance: observation.appearance, reduceMotion: observation.reduceMotion !== false,
     busy: observation.busy !== false, viewport: Object.freeze({ width: viewport.width, height: viewport.height }),
     surfaces: Object.freeze(surfaces), availableRegions: availableRegions, truncated: availableRegions > maxRegions,
+    regionsSelected: surfaces.length, regionsDropped: availableRegions - surfaces.length, capsuleRoom: capsuleRoom,
     protectedTruncated: observation.protectedTruncated === true,
     protectedRects: Object.freeze(protectedRects),
     snowViewport: snowViewport, hardZones: hardZones, readingZones: readingZones,
@@ -329,7 +393,7 @@ function zuThemeHostSnapshot(observation) {
 /* On-demand geometry sampling. The caller owns invalidation and must supply a
  * verified view gate; this function never starts an observer or a frame loop. */
 function zuThemeCreateHostReader(opts) {
-  var doc = opts.document, win = opts.window, ids = new WeakMap(), tracked = [], nextId = 0, rev = 0, previous = "";
+  var doc = opts.document, win = opts.window, ids = new WeakMap(), tracked = [], nextId = 0, rev = 0, previous = "", lastIds = null;
   /* Freshness tracking for isCurrent(): any mark that could move geometry invalidates the
    * reader, so "not invalidated since the last successful read + workspace root still
    * connected + document still visible" is a sound cheap proxy for "this snapshot is still
@@ -345,36 +409,79 @@ function zuThemeCreateHostReader(opts) {
    * 「失效后下一个快照必为新 rev」的旧语义；dirty/lastGood 供 isCurrent 廉价校验。 */
   function invalidate() {
     previous = "";
-    dirty = true; lastGood = null;
+    dirty = true; lastGood = null;   /* lastIds（上一帧的面 id）保留：它只决定截断时谁先让位，不参与新鲜度判断 */
+    pass = null;
   }
   function fail(reason) { invalidate(); return { ok: false, reason: reason }; }
+  /* 单趟读数缓存——#993 的「measure 单趟布局缓存」与 SnowFX R2 的「一趟 read() 里的重复读数合并」合流后共用这一张表。
+   * 一次 read() 会把几十个节点各量两遍（visible 一次、rect 一次），候选的祖先链又互相重叠：隔离 Electron 真机剖面
+   * （2026-12-19）一次结构性重读近 2,800 次 getComputedStyle（实测 2,768 与 2,929）、900 多次 getBoundingClientRect，
+   * 绝大多数是重复的。读的过程是同步的、中间不改 DOM，所以按元素记住这一趟的计算样式、矩形与整次量测结果；
+   * 表只在一次 read() 里存活（入口重建，finally 与 invalidate() 清掉），read() 之外的调用一律现算，不留跨趟缓存。 */
+  var pass = null;
+  function styleOf(el) {
+    if (typeof win.getComputedStyle !== "function") return null;
+    if (!pass) return win.getComputedStyle(el);
+    var style = pass.styles.get(el);
+    if (!style) { style = win.getComputedStyle(el); pass.styles.set(el, style); }
+    return style;
+  }
+  function rectOf(el) {
+    if (!pass) return el.getBoundingClientRect();
+    var box = pass.rects.get(el);
+    if (!box) { box = el.getBoundingClientRect(); pass.rects.set(el, box); }
+    return box;
+  }
   /* Single ancestor walk for both clipping and visibility: the old rect()/visible() pair climbed
    * the same 128-level chain twice and called getComputedStyle up to 256 times per node, which
    * was the main cost of a structural host re-read during AI streaming. */
-  function measure(el, checkInert) {
-    var r = el.getBoundingClientRect(), left = r.left, top = r.top, right = r.left + r.width, bottom = r.top + r.height;
+  function measureRaw(el) {
+    var hit = pass && pass.measured.get(el);
+    if (hit) return { rect: { x: hit.rect.x, y: hit.rect.y, width: hit.rect.width, height: hit.rect.height }, visible: hit.visible };
+    var r = rectOf(el), left = r.left, top = r.top, right = r.left + r.width, bottom = r.top + r.height;
     var parent = el, depth = 0, visibleOk = true;
-    if (checkInert === true && typeof el.closest === "function" && el.closest('[inert],[aria-hidden="true"]')) return { rect: null, visible: false };
+    /* Clip escape (real Electron, 2026-12-19): the side-pane full view is a fixed layer mounted above an
+     * overflow:auto conversation column 803px wide while the view itself is 1392px. Clipping by every overflow
+     * ancestor cut the composer and ground surfaces at 1055px — no snow on the right half of the card, the right-hand
+     * capsules not carried. An absolutely/fixed positioned box is only clipped by overflow ancestors at or above its
+     * containing block: `absolute` searches upward for a positioned/transformed ancestor, `fixed` only for a
+     * transformed/filtered/painted-contained one. Visibility still follows every ancestor. */
+    var ownStyle = styleOf(el), escape = ownStyle && ownStyle.position === "fixed" ? 2 : (ownStyle && ownStyle.position === "absolute" ? 1 : 0);
     while (parent && depth++ < 128) {
-      var style = win.getComputedStyle(parent), clipX = /^(hidden|clip|scroll|auto)$/.test(style.overflowX || style.overflow || ""),
+    var style = styleOf(parent), clipX = /^(hidden|clip|scroll|auto)$/.test(style.overflowX || style.overflow || ""),
         clipY = /^(hidden|clip|scroll|auto)$/.test(style.overflowY || style.overflow || "");
       if (visibleOk && (!style || style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0 ||
           style.contentVisibility === "hidden" || style.contentVisibility === "auto")) visibleOk = false;
       if (visibleOk && style && style.clipPath && style.clipPath !== "none" && !zuThemeClipLeavesArea(style.clipPath, parent)) visibleOk = false;
+      var position = style && style.position;
+      if (parent !== el && style && escape) {
+        var containing = position === "absolute" || position === "relative" || position === "fixed" ||
+          (!!style.transform && style.transform !== "none") || (!!style.filter && style.filter !== "none") || (!!style.perspective && style.perspective !== "none") ||
+          /^(paint|layout|strict|content)/.test(style.contain || "");
+        if (escape === 1 ? containing : (containing && position !== "fixed")) escape = 0;
+        else clipX = clipY = false;
+      }
       if (clipX || clipY) {
         /* display:contents generates no box (getBoundingClientRect 0x0) and clips nothing even
          * when overflow is specified — the plugin's .zu-caps/.zu-main wrappers are exactly that
          * shape; intersecting with their empty box zeroed real chips out of every surface. */
         if (style.display !== "contents") {
-          var box = parent.getBoundingClientRect();
+          var box = rectOf(parent);
           if (clipX) { left = Math.max(left, box.left); right = Math.min(right, box.left + box.width); }
           if (clipY) { top = Math.max(top, box.top); bottom = Math.min(bottom, box.top + box.height); }
         }
       }
+      if (parent !== el && style && !escape) { if (position === "absolute") escape = 1; else if (position === "fixed") escape = 2; }
       parent = parent.parentElement;
     }
     if (parent) throw new Error("ancestor depth");
-    return { rect: { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) }, visible: visibleOk };
+    var measured = { rect: { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) }, visible: visibleOk };
+    if (pass) pass.measured.set(el, measured);
+    return { rect: { x: left, y: top, width: measured.rect.width, height: measured.rect.height }, visible: visibleOk };
+  }
+  function measure(el, checkInert) {
+    if (checkInert === true && typeof el.closest === "function" && el.closest('[inert],[aria-hidden="true"]')) return { rect: null, visible: false };
+    return measureRaw(el);
   }
   function rect(el) {
     var measured = measure(el);
@@ -394,6 +501,7 @@ function zuThemeCreateHostReader(opts) {
       if (gate.external === "possible_conflict" || gate.external === "unknown") return fail("external_owner");
       var scope = gate.scope === undefined ? "workspace" : gate.scope;
       if (["composer", "workspace", "window"].indexOf(scope) < 0) return fail("unsupported_scope");
+      pass = { styles: new Map(), rects: new Map(), measured: new Map() };   /* 本趟读数的合并表；finally 里清掉 */
       var root = doc.querySelector('[data-root-workspace-surface="interactive"]');
       if (!visible(root)) return fail("no_surface");
       var timelines = Array.from(root.querySelectorAll('[data-v4-timeline-scroll="true"]'));
@@ -435,25 +543,40 @@ function zuThemeCreateHostReader(opts) {
             snowViewport = { x: uL, y: uT, width: uR - uL, height: uB - uT };
           }
         }
-        var card = zuThemeFindComposerShell(composer, visible, win), hasCard = visible(card);
+        var card = zuThemeFindComposerShell(composer, visible, styleOf), hasCard = visible(card);   /* 它只用到 getComputedStyle：走本趟合并表 */
         if (hasCard) {
           var box = rect(card), leftEdge = Math.max(area.x, box.x), rightEdge = Math.min(area.x + area.width, box.x + box.width);
-          var cardStyle = typeof win.getComputedStyle === "function" ? win.getComputedStyle(card) : null;
+          var cardStyle = styleOf(card);
           var cardRadii = zuThemeParseRadii(cardStyle, box.width, box.height);
-          var capsules = composer.querySelectorAll('[data-testid="composer-status-row"] [data-status-capsule],[data-testid="composer-status-row"] .zu-caps [data-zu-key],[data-testid="v4-queue"]');
+          /* Native chips and the queue live under the host status row; the plugin's merged row
+           * (`.zu-caps [data-zu-key]`) is taken wherever the plugin mounted it. The host only renders
+           * composer-status-row when it has system capsules, so a clean or centered composer carries a
+           * plugin-built row as a plain sibling above the card — scoping those chips to the host row left
+           * them out there: no chip snow, one continuous drift over the row (real Electron, 2026-12-19). */
+          var capsules = composer.querySelectorAll('[data-testid="composer-status-row"] [data-status-capsule],[data-testid="v4-queue"],.zu-caps [data-zu-key],.zu-caps .zu-gear');
           if (capsules.length > 32) return fail("no_surface");
-          var composerOccluders = [], capsuleEntries = [], minCapTop = box.y;
+          var composerOccluders = [], capsuleEntries = [], minCapTop = box.y, capsuleOuter = [];
           for (var c = 0; c < capsules.length; c++) {
             if (!visible(capsules[c])) continue;
             var cap = rect(capsules[c]);
             if (cap.y >= box.y || cap.y + cap.height < box.y - 96 || cap.x >= rightEdge || cap.x + cap.width <= leftEdge) continue;
-            var capStyle = typeof win.getComputedStyle === "function" ? win.getComputedStyle(capsules[c]) : null;
+            /* Nested candidates carry once, by the visible outer frame (document order: the outer comes first). */
+            var nestedIn = -1;
+            for (var ne = 0; ne < capsuleOuter.length && nestedIn < 0; ne++) {
+              if (capsuleOuter[ne] !== capsules[c] && typeof capsuleOuter[ne].contains === "function" && capsuleOuter[ne].contains(capsules[c])) nestedIn = ne;
+            }
+            if (nestedIn >= 0) continue;
+            capsuleOuter.push(capsules[c]);
+            var capStyle = styleOf(capsules[c]);
             var capRadii = zuThemeParseRadii(capStyle, cap.width, cap.height);
             var capId = typeof capsules[c].getAttribute === "function" ? capsules[c].getAttribute("data-status-capsule") : null;
             var zuKey = !capId && typeof capsules[c].getAttribute === "function" ? capsules[c].getAttribute("data-zu-key") : null;
+            /* The plugin's settings button in the merged row is chip-shaped but carries no data-zu-key. */
+            var zuGear = !capId && !zuKey && typeof capsules[c].classList === "object" && capsules[c].classList.contains("zu-gear");
+            var capName = capId || (zuKey ? "zu." + zuKey : (zuGear ? "zu.gear" : "queue"));
             if (hardZones.length >= HARD_ZONE_CAP) return fail("no_surface");   /* 胶囊将失去硬保护：fail closed */
             hardZones.push(cap);
-            composerOccluders.push({ role: capId ? ("capsule." + capId) : (zuKey ? "capsule.zu." + zuKey : "queue"), x: cap.x, y: cap.y, width: cap.width, height: cap.height, radii: capRadii });
+            composerOccluders.push({ role: capId ? ("capsule." + capId) : (zuKey || zuGear ? "capsule." + capName : "queue"), x: cap.x, y: cap.y, width: cap.width, height: cap.height, radii: capRadii });
             if (cap.y < minCapTop) minCapTop = cap.y;
             /* Register an independent micro-surface for every chip-sized status capsule — host
              * pills and the plugin's own stat chips alike get the Git-capsule treatment: a snow
@@ -462,7 +585,7 @@ function zuThemeCreateHostReader(opts) {
             if (cap.height <= 64 && cap.width >= 24 && cap.width <= 480) {
               if (!ids.has(capsules[c])) { ids.set(capsules[c], ++nextId); tracked.push(capsules[c]); }
               seen.push(capsules[c]);
-              capsuleEntries.push({ el: capsules[c], rect: cap, radii: capRadii, id: capId || (zuKey ? "zu." + zuKey : "queue") });
+              capsuleEntries.push({ el: capsules[c], rect: cap, radii: capRadii, id: capName });
             }
           }
           var limit = bounds.x + bounds.width - 16, base = Math.min(bounds.y + bounds.height, win.innerHeight);
@@ -517,8 +640,8 @@ function zuThemeCreateHostReader(opts) {
               allowed: { snow: true, pet: true, vehicle: true, snowball: true, snowman: true, maxConcurrentActors: 6 }
             });
           }
-        } else surfaces.push({ id: "timeline." + ids.get(timeline), epoch: ids.get(timeline), connected: true,
-          visible: true, inert: false, legal: true, rect: area, dockIndex: protectedRects.length });
+        } else surfaces.push({ id: "timeline." + ids.get(timeline), epoch: ids.get(timeline), paneKey: paneKey, connected: true,
+          visible: true, inert: false, legal: true, rect: area, dockIndex: protectedRects.length });   /* legacy 回退面同样带 paneKey：高度场与装饰不跨 pane 继承 */
         protectedRects.push(hasCard ? box : dock);
         if (hardZones.length >= HARD_ZONE_CAP) return fail("no_surface");   /* 输入框承载盒将失去硬保护：fail closed */
         hardZones.push(hasCard ? box : dock);
@@ -591,7 +714,7 @@ function zuThemeCreateHostReader(opts) {
               doc.elementFromPoint(list.x + 16, start + 1) === scroll) {
             if (!ids.has(scroll)) { ids.set(scroll, ++nextId); tracked.push(scroll); }
             seen.push(scroll);
-            surfaces.push({ id: "sidebar.empty", epoch: ids.get(scroll), connected: true, visible: true, inert: false, legal: true,
+            surfaces.push({ id: "sidebar.empty", epoch: ids.get(scroll), paneKey: "sidebar", connected: true, visible: true, inert: false, legal: true,
               rect: { x: list.x + 4, y: start, width: 24, height: edge - start } });
           }
         }
@@ -602,17 +725,20 @@ function zuThemeCreateHostReader(opts) {
         surfaces: surfaces, protectedRects: protectedRects, protectedTruncated: protectedTruncated,
         snowViewport: snowViewport, hardZones: hardZones, readingZones: readingZones,
         capabilities: gate.capabilities, channels: gate.channels };
-      // SnowTale V1 deliberately ignores the OS reduced-motion preference.
-      var keyObservation = Object.assign({}, observation); delete keyObservation.reduceMotion;
+      // SnowFX v2（I03）：减少动态效果参与关键观测——系统偏好翻转要推进 revision，运行时据此整组重配
+      // （静态画面没有交互通道，属于租约字段变化）。V1 曾有意忽略该偏好。
+      var keyObservation = observation;
       var key = JSON.stringify(keyObservation);
       if (key !== previous) { rev++; previous = key; }
       observation.rev = rev;
-      var result = zuThemeHostSnapshot(observation);
+      var result = zuThemeHostSnapshot(lastIds ? Object.assign({}, observation, { previousSurfaceIds: lastIds }) : observation);
       if (!result.ok) return fail(result.reason);
       tracked = tracked.filter(function (node) { if (seen.indexOf(node) >= 0) return true; ids.delete(node); return false; });
+      lastIds = result.snapshot.surfaces.map(function (region) { return region.id; });
       dirty = false; lastGood = { rev: result.snapshot.rev, root: root };
       return result;
     } catch (e) { return fail("no_surface"); }
+    finally { pass = null; }   /* 成功趟、失败趟都即弃缓存：不持元素与样式对象到下一次失效 */
   }
   function isCurrent(snapshot) {
     if (!snapshot || dirty || !lastGood || lastGood.rev !== snapshot.rev) return false;

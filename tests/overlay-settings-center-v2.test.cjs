@@ -303,7 +303,7 @@ test('八处自有层登记点对称：.zu-settings-backdrop 完整登记且设�
   assert.ok(s06.includes('@media (max-width:719px){.panel.zu-settings{--zu-set-px:12px}}'));
   assert.ok(s06.includes('@media (max-height:599px){.panel.zu-settings{--zu-set-pt:32px;--zu-set-pb:32px}}'));
   assert.ok(s06.includes('@media (max-height:359px){.panel.zu-settings{--zu-set-pt:12px;--zu-set-pb:12px;--zu-set-top-safe:12px}'));
-  assert.ok(s06.includes('@media (prefers-reduced-motion:reduce){.zu-settings-backdrop.open,.panel.zu-settings.open{animation:none}}'));
+  assert.ok(!s06.includes('@media (prefers-reduced-motion'), '全局规则（站长 2026-12-18 裁定）：不设减少动效降级');
 
   // v656：面板上限 920×720 → 1104×1036（12-05 用户要求放大；这批改动曾只存在于运行目录、被清掉过一次，故整串锁住）。
   // specs/settings-center-v2.md §2.1 的 P / Q 公式与此同源；宽度另有浏览器行为锁（tests/overlay-pill-theme.test.cjs 的 expectedW）
@@ -409,6 +409,18 @@ test('I02/I03/I04 模态键盘：Tab/Shift+Tab 循环、导航方向键/Home/End
   assert.equal(closes.length, 0, '顶层子弹窗激活时不关父设置窗');
   assert.equal(prevented, 2, '不吞掉顶层子弹窗的 Escape');
   childDlg.remove();
+
+  // 主题「自定义配置」弹框（.zu-theme-cfg，body 直挂、内层 role=dialog，2026-12-20）：同样让位、不吞 Escape；
+  // 自有弹窗名单里有它，内层的 role=dialog 也不被当成宿主模态（不会触发「主动收起设置窗」那条防死锁路）
+  const themeCfg = env.doc.createElement('div');
+  themeCfg.className = 'zu-theme-cfg';
+  themeCfg.setAttribute('role', 'dialog');
+  env.body.appendChild(themeCfg);
+  const beforeThemeCfg = closes.length;
+  env.dispatchDocKey({ key: 'Escape', preventDefault: () => { prevented += 100; }, stopPropagation: () => { stopped += 100; } });
+  assert.equal(closes.length, beforeThemeCfg, '主题配置弹框开着时 Escape 不关设置窗（由弹框自己接）');
+  assert.equal(prevented, 2, '不吞掉主题配置弹框的 Escape');
+  themeCfg.remove();
 
   // 宿主原生 dialog 存在时：竞态下按 Escape 主动收起设置窗解除遮罩死锁（不透传、调用 stopImmediatePropagation）
   const hostDlg = env.doc.createElement('div');

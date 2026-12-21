@@ -798,7 +798,7 @@ test('06 样式与「我的宠物」骨架并入（主 Agent splice 后自动生
   if (!s06.includes('zu-pet-lib-bar')) return t.skip('06 样式/骨架待主 Agent 并入（等 H 交付片段）');
   assert.ok(s06.includes('.zu-pet-lib-card') && s06.includes('zu-pet-lib-bar'), '#3b 弹框样式块并入 06');
   assert.ok(s06.includes('zu-pet-card') && s06.includes('zu-pet-status'), '#3c 设置卡骨架（含状态区）在 06');
-  assert.ok(/prefers-reduced-motion[^{]*\{[^}]*zu-pet-lib-bar/.test(s06) || s06.includes('zu-pet-lib-bar{animation:none'), 'reduced-motion 覆盖弹框进度动画');
+  assert.ok(!s06.includes('@media (prefers-reduced-motion'), '全局规则（站长 2026-12-18 裁定）：不设减少动效降级');
 });
 test('ZU_ICONS 新图标登记：plus/external/folder/swap/trash（主 Agent 集成后生效）', (t) => {
   const uiA = rd('src/overlay/00-ui-a-tokens-and-icons.js');

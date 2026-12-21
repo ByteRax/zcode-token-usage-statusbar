@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const pack = require("./helpers/theme-pack-load.cjs");
-const context = pack.loadFragments(["10-snow-physics"]);
+const context = pack.loadFragments(["10-snow-physics", "43-decor-layout"]);
 
 test("bounded pile conserves deposited and extracted mass over 10000 deterministic operations", () => {
   const surface = { id: "ledge", epoch: 1, x0: 0, x1: 1200, baseY: 100, legal: true };
@@ -982,24 +982,31 @@ test("plow does not erase an airborne ball above its path", () => {
 });
 
 test("tree placement modes are distinct and disabling removes decorative state", () => {
-  const simulation = context.zuSnowCreateSimulation({ width: 120, height: 120, maxDepth: 24, surfaces: [
-    { id: "floor", epoch: 1, x0: 0, x1: 120, baseY: 110, legal: true }
+  /* SnowFX v2：自动树只落在锚侧（左 30%）——「边缘」贴支撑区间左端、「地面」落在锚侧靠内、「两者」在同一面落两棵。 */
+  const simulation = context.zuSnowCreateSimulation({ width: 400, height: 120, maxDepth: 24, surfaces: [
+    { id: "floor", epoch: 1, x0: 0, x1: 400, baseY: 110, legal: true }
   ] });
   assert.equal(simulation.configureTrees({ enabled: true, placement: "edges", gifts: true }), true);
   const edge = simulation.snapshot().trees[0].x;
   assert.equal(simulation.configureTrees({ enabled: true, placement: "floor", gifts: true }), true);
   const floor = simulation.snapshot().trees[0].x;
   assert.notEqual(edge, floor);
+  assert.ok(edge < floor, "「边缘」比「地面」更贴边");
   assert.equal(simulation.configureTrees({ enabled: true, placement: "both", gifts: true }), true);
   assert.equal(simulation.snapshot().trees.length, 2);
+  assert.ok(simulation.snapshot().trees.every(tree => tree.x < 400 * 0.3), "自动树都落在锚侧（左 30%）内");
   assert.equal(simulation.configureTrees({ enabled: false, placement: "both", gifts: false }), true);
   assert.equal(simulation.snapshot().trees.length, 0);
   assert.equal(simulation.snapshot().gifts.length, 0);
 });
 
 test("tree gift drop and manual plow share one bounded event slot", () => {
-  const simulation = context.zuSnowCreateSimulation({ width: 120, height: 120, maxDepth: 24, surfaces: [
-    { id: "floor", epoch: 1, x0: 0, x1: 120, baseY: 110, legal: true }
+  /* SnowFX v2：礼物彼此留 8px、不压树干，且礼物＋立件的自动装饰总投影 ≤ 面宽的 35%。
+   * SnowFX v2.1 R2（严格总预算）：地面的树按成熟宽度占 115px（1.06×48×2.26），面宽 500px（35%＝175px）时
+   * 树右侧留得出三件的位；旧夹具 360px（126px）在严格口径下只剩 11px、一件都放不下，断言的「有位就落」
+   * 意图不变，面宽按新规则放宽。 */
+  const simulation = context.zuSnowCreateSimulation({ width: 500, height: 120, maxDepth: 24, surfaces: [
+    { id: "floor", epoch: 1, x0: 0, x1: 500, baseY: 110, legal: true }
   ] });
   simulation.configureTrees({ enabled: true, placement: "floor", gifts: true });
   simulation.configurePlow({ autoClear: true, intervalMin: 3, speed: 1, style: "classic" });
@@ -1031,20 +1038,34 @@ test("tree gift drop and manual plow share one bounded event slot", () => {
 });
 
 test("narrow region keeps tree and dropped gifts within its boundaries", () => {
-  const simulation = context.zuSnowCreateSimulation({ width: 25, height: 120, maxDepth: 24, surfaces: [
-    { id: "narrow", epoch: 1, x0: 0, x1: 25, baseY: 110, legal: true }
+  /* SnowFX v2：窄面被一棵树占满——掉落的礼物被延迟而不是溢出边界；面宽足够时树右侧留得出位，掉落的礼物
+   * 照常出现且都在边界内。SnowFX v2.1 R2（严格总预算）：面宽按「树放得进 35% 预算」取——地面的树 50.88px 需要
+   * ≥146px 的面，取 150px（旧夹具 25px／100px 在严格口径下连树都放不下：窄面优先延迟树，见 theme-snowfx-r2 D01）；
+   * 「树在、礼物延迟」与「礼物落且不越界」两点意图不变。 */
+  const simulation = context.zuSnowCreateSimulation({ width: 150, height: 120, maxDepth: 24, surfaces: [
+    { id: "narrow", epoch: 1, x0: 0, x1: 150, baseY: 110, legal: true }
   ] });
   simulation.configureTrees({ enabled: true, placement: "edges", gifts: true });
   assert.ok(simulation.snapshot().trees[0].x >= 9);
   for (let i = 0; i < 2850; i++) simulation.advance(1 / 60);
   const gifts = simulation.snapshot().gifts;
-  assert.ok(gifts.length > 0);
-  assert.ok(gifts.every(gift => gift.x >= 3 && gift.x <= 22));
+  assert.ok(gifts.every(gift => gift.x >= 3 && gift.x <= 147));
+  assert.equal(gifts.length, 0, "树占满的窄面：礼物延迟，不越界堆积");
+  const wider = context.zuSnowCreateSimulation({ width: 500, height: 120, maxDepth: 24, surfaces: [
+    { id: "narrow", epoch: 1, x0: 0, x1: 500, baseY: 110, legal: true }
+  ] });
+  wider.configureTrees({ enabled: true, placement: "edges", gifts: true });
+  for (let i = 0; i < 2850; i++) wider.advance(1 / 60);
+  const dropped = wider.snapshot().gifts;
+  assert.ok(dropped.length > 0);
+  assert.ok(dropped.every(gift => gift.x >= 3 && gift.x <= 497));
 });
 
 test("compatible geometry refresh preserves tree growth, drop progress and live gifts", () => {
-  const floor = { id: "floor", epoch: 1, x0: 0, x1: 120, baseY: 110, legal: true };
-  const simulation = context.zuSnowCreateSimulation({ width: 160, height: 140, maxDepth: 24, surfaces: [floor] });
+  /* SnowFX v2.1 R2（严格总预算）：地面的树 50.88px 要放得进 35% 预算，面宽至少 146px；掉落的礼物还要有位，取 200px
+   * （预算 70px：树 50.88px＋一件礼物 18px；旧夹具 120px）。 */
+  const floor = { id: "floor", epoch: 1, x0: 0, x1: 200, baseY: 110, legal: true };
+  const simulation = context.zuSnowCreateSimulation({ width: 220, height: 140, maxDepth: 24, surfaces: [floor] });
   simulation.configureTrees({ enabled: true, placement: "floor", gifts: true });
   for (let i = 0; i < 1860; i++) simulation.advance(1 / 60);
   const growth = simulation.snapshot().trees[0].growth;
@@ -1054,12 +1075,12 @@ test("compatible geometry refresh preserves tree growth, drop progress and live 
   for (let i = 0; i < 850; i++) simulation.advance(1 / 60);
   assert.ok(simulation.snapshot().treeDrop);
   const elapsed = simulation.snapshot().treeDrop.elapsed;
-  assert.equal(simulation.setGeometry([{ ...floor, x0: 5, x1: 125 }]), true);
+  assert.equal(simulation.setGeometry([{ ...floor, x0: 5, x1: 205 }]), true);
   assert.equal(simulation.snapshot().treeDrop.elapsed, elapsed);
   for (let i = 0; i < 130; i++) simulation.advance(1 / 60);
   const giftIds = simulation.snapshot().gifts.map(gift => gift.id);
   assert.ok(giftIds.length > 0);
-  assert.equal(simulation.setGeometry([{ ...floor, x0: 5, x1: 125 }]), true);
+  assert.equal(simulation.setGeometry([{ ...floor, x0: 5, x1: 205 }]), true);
   assert.deepEqual(simulation.snapshot().gifts.map(gift => gift.id), giftIds);
 });
 

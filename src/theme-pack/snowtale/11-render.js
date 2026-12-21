@@ -31,128 +31,82 @@ function zuThemeBrighten(hex, whiteFraction) {
 }
 
 function zuThemePaintSnow(ctx, snapshot, light) {
-  /* Volume-shaded snow pile fallback: mild [1,4,6,4,1]/16 smoothing, neutral cool-white
-   * vertical gradient and soft interior contact shading (no shifted underside shadow or gold rim). */
-  var bodyColor = ZU_TOKENS.scene["env-snow-crystal"];
-  var shadeColor = ZU_TOKENS.scene["env-snow-ground"];
-  var rimColor = ZU_TOKENS.scene["env-sun"];
-  var pureWhite = zuThemeBrighten(bodyColor, 0.94);
-  var coolMid = zuThemeMix(bodyColor, pureWhite, light ? 0.62 : 0.48);
-  var coolBot = ZU_TOKENS.scene["env-rain"] ? zuThemeMix(shadeColor, ZU_TOKENS.scene["env-rain"], light ? 0.32 : 0.44) : shadeColor;
+  /* 堆雪（Canvas2D 兼容后端）：顶线就是与 GPU 同一个显示轮廓构造器（39-snow-display）输出的 ≤3.5px
+   * 采样折线本身，两条后端的雪面剪影逐点相同（R01「兼容后端顶线差 ≤1 CSS px」以构造保证，偏差为 0；
+   * PCHIP 采样已足够平滑，不再另过一遍二次曲线）。材质与 GLSL 版同规则：薄雪半透明（厚度不足 1.8px
+   * 的部分不透明度停在 thinAlpha）、底部偏冷（纵向渐变＋贴地接触带）、顶缘窄亮边压在雪内。物理高度只读。 */
+  var pureWhite = zuThemeBrighten(ZU_TOKENS.scene["env-snow-crystal"], 0.94);   /* 顶缘亮边沿用主题令牌的雪晶白 */
+  var look = RAX_SNOW_MESH_LOOK[light ? "light" : "dark"], pal = RAX_SNOW_PILE_PALETTES[light ? "light" : "dark"];
+  /* 雪体三段色与 GPU 网格同取共享调色板（顶／中／底），两条后端同一来源（P5 复审 R4）。 */
+  function palRgb(c) { return "rgb(" + Math.round(c[0] * 255) + "," + Math.round(c[1] * 255) + "," + Math.round(c[2] * 255) + ")"; }
+  var palTop = palRgb(pal.top), palMid = palRgb(pal.mid), palBot = palRgb(pal.bot);
+  var contactColor = "rgb(" + pal.contact.map(function (v) { return Math.round(v * 255); }).join(",") + ")";
   var hasGrad = typeof ctx.createRadialGradient === "function";
   var hasLinGrad = typeof ctx.createLinearGradient === "function";
+  function band(pts, a, b, topH, botH) {
+    /* 一条带：上缘沿 a→b（高度 topH），下缘沿 b→a 回到支撑线（高度 botH）。 */
+    ctx.beginPath(); ctx.moveTo(pts[a].x, pts[a].base - topH(pts[a].h));
+    for (var j = a + 1; j <= b; j++) ctx.lineTo(pts[j].x, pts[j].base - topH(pts[j].h));
+    for (var k = b; k >= a; k--) ctx.lineTo(pts[k].x, pts[k].base - botH(pts[k].h));
+    ctx.closePath(); ctx.fill();
+  }
+  var THIN = 1.8;
+  function smoothstep(e0, e1, x) { var t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); }
+  function thin(h) { return Math.min(h, THIN); }
+  function contact(h) { return Math.min(h * 0.28, 3.0); }
+  function thick(h) { return Math.max(THIN, h); }
+  function floorH() { return 0; }
+  function thinFloor() { return THIN; }
   snapshot.piles.forEach(function (pile) {
-    function strip(left, right, base) {
-      if (!(right > left)) return;
-      var first = 0, end = pile.heights.length;
-      while (first < end && pile.binEdges && pile.binEdges[first][1] <= left) first++;
-      while (end > first && pile.binEdges && pile.binEdges[end - 1][0] >= right) end--;
-      if (end <= first) return;
-      var idx = first;
-      while (idx < end) {
-        while (idx < end && !(pile.heights[idx] > 0.02)) idx++;
-        if (idx >= end) break;
-        var segS = idx;
-        while (idx < end && pile.heights[idx] > 0.02) idx++;
-        var segE = idx, n = segE - segS, maxH = 0;
-        var xs = [], ys = [];
-        for (var r = 0; r < n; r++) {
-          var raw = pile.heights[segS + r];
-          var wSum = 0, vSum = 0, kern = [1, 4, 6, 4, 1];
-          for (var k = -2; k <= 2; k++) {
-            var jj = r + k;
-            if (jj < 0 || jj >= n) continue;
-            wSum += kern[k + 2]; vSum += pile.heights[segS + jj] * kern[k + 2];
-          }
-          var sm = raw * 0.65 + (wSum > 0 ? vSum / wSum : raw) * 0.35;
-          var bl = pile.binEdges ? pile.binEdges[segS + r][0] : pile.x0 + (segS + r) * pile.binWidth;
-          var br = pile.binEdges ? pile.binEdges[segS + r][1] : Math.min(right, bl + pile.binWidth);
-          xs.push(Math.max(left, Math.min(right, (bl + br) * 0.5)));
-          ys.push(sm);
-          if (sm > maxH) maxH = sm;
+    raxSnowBuildPileSegments(pile, 0, 1, 1200).forEach(function (seg) {
+      var pts = seg.points, n = pts.length, i = 0;
+      while (i < n - 1) {
+        while (i < n && !(pts[i].h > 0.02)) i++;
+        if (i >= n - 1) break;
+        var a = i;
+        while (i < n && pts[i].h > 0.02) i++;
+        var b = i - 1, maxH = 0, topMin = Infinity, baseMax = -Infinity, k;
+        if (b <= a) continue;
+        for (k = a; k <= b; k++) {
+          if (pts[k].h > maxH) maxH = pts[k].h;
+          if (pts[k].base - pts[k].h < topMin) topMin = pts[k].base - pts[k].h;
+          if (pts[k].base > baseMax) baseMax = pts[k].base;
         }
-        if (!(maxH > 0.02)) continue;
-        var xStart = Math.max(left, pile.binEdges ? pile.binEdges[segS][0] : pile.x0 + segS * pile.binWidth);
-        var xEnd = Math.min(right, pile.binEdges ? pile.binEdges[segE - 1][1] : pile.x0 + segE * pile.binWidth);
-        if (hasLinGrad) {
-          var lg = ctx.createLinearGradient(0, base - maxH, 0, base);
-          lg.addColorStop(0, pureWhite);
-          lg.addColorStop(0.55, coolMid);
-          lg.addColorStop(1, coolBot);
-          ctx.fillStyle = lg;
-        } else ctx.fillStyle = coolMid;
-        ctx.globalAlpha = 0.96;
-        ctx.beginPath(); ctx.moveTo(xStart, base);
-        if (segS === first) ctx.lineTo(xStart, base - ys[0]);
-        for (var j = 0; j < n; j++) {
-          var px = xs[j], py = base - ys[j];
-          if (j === 0 && segS > first && typeof ctx.quadraticCurveTo === "function") ctx.quadraticCurveTo(xStart, py, px, py);
-          else if (j > 0 && typeof ctx.quadraticCurveTo === "function") {
-            var mx = (xs[j - 1] + px) * 0.5, my = (base - ys[j - 1] + py) * 0.5;
-            ctx.quadraticCurveTo(xs[j - 1], base - ys[j - 1], mx, my);
-          } else ctx.lineTo(px, py);
-        }
-        ctx.lineTo(xs[n - 1], base - ys[n - 1]);
-        if (segE === end) ctx.lineTo(xEnd, base - ys[n - 1]);
-        ctx.lineTo(xEnd, base); ctx.closePath(); ctx.fill();
-      }
-      ctx.globalAlpha = 1;
-    }
-    if (pile.baseProfile && !pile.raised) {
-      /* Per-bin real base profile (rounded capsule/composer, occluded ground gap). */
-      var idxP = 0, all = pile.heights.length;
-      while (idxP < all) {
-        while (idxP < all && !(pile.heights[idxP] > 0.02)) idxP++;
-        if (idxP >= all) break;
-        var sP = idxP;
-        while (idxP < all && pile.heights[idxP] > 0.02) idxP++;
-        var eP = idxP, maxH = 0;
-        /* 2.1 A05-01：顶线与 strip() 同款 [1,4,6,4,1] 低通＋0.65/0.35 混合＋二次中点曲线——
-         * 旧实现逐 bin 直角阶梯（baseProfile 分支恒走、strip() 平滑成死代码），预览/回退后端
-         * 剪影与 GPU 后端（PCHIP）视觉漂移。物理 heights 只读不写，语义零变化。 */
-        var nP = eP - sP, xsP = [], ysP = [];
-        for (var q = 0; q < nP; q++) {
-          var rawH = pile.heights[sP + q];
-          var wSum = 0, vSum = 0, kern = [1, 4, 6, 4, 1];
-          for (var k = -2; k <= 2; k++) {
-            var jj = q + k;
-            if (jj < 0 || jj >= nP) continue;
-            wSum += kern[k + 2]; vSum += pile.heights[sP + jj] * kern[k + 2];
-          }
-          var sm = rawH * 0.65 + (wSum > 0 ? vSum / wSum : rawH) * 0.35;
-          xsP.push((pile.binEdges[sP + q][0] + pile.binEdges[sP + q][1]) * 0.5);
-          ysP.push(sm);
-          if (sm > maxH) maxH = sm;
-        }
-        if (!(maxH > 0.02)) continue;
-        var hasLin = typeof ctx.createLinearGradient === "function";
-        var lgP = hasLin ? ctx.createLinearGradient(0, pile.baseY - maxH, 0, pile.baseY) : null;
-        if (lgP) { lgP.addColorStop(0, pureWhite); lgP.addColorStop(0.55, coolMid); lgP.addColorStop(1, coolBot); ctx.fillStyle = lgP; }
-        else ctx.fillStyle = coolMid;
-        ctx.globalAlpha = 0.96;
+        var lg = hasLinGrad ? ctx.createLinearGradient(0, topMin, 0, baseMax) : null;
+        if (lg) { lg.addColorStop(0, palTop); lg.addColorStop(0.55, palMid); lg.addColorStop(1, palBot); }
+        /* 不透明度规则与 GLSL 版同规则、按段近似：GLSL 逐片元取局部厚度，这里取整段非零部分的最大厚度 maxH
+         * （cov＝smoothstep(0, 0.65, 厚度) 盖住极薄的雪；薄层 alpha＝mix(thinAlpha, 0.985, smoothstep(0, 2.5, 厚度))），
+         * 所以锥形雪脚在 Canvas2D 上比 GPU 略实一点。 */
+        var cov = smoothstep(0, 0.65, maxH), fade = Math.min(1, maxH / THIN);
+        /* 厚雪主体：不透明；纵向渐变把底部压向冷色 */
+        ctx.fillStyle = lg || palMid; ctx.globalAlpha = 0.985 * cov;
+        if (maxH > THIN) band(pts, a, b, thick, thinFloor);
+        /* 薄层：半透明 */
+        ctx.globalAlpha = (look.thinAlpha + (0.985 - look.thinAlpha) * smoothstep(0, 2.5, maxH)) * cov;
+        band(pts, a, b, thin, contact);
+        /* 贴地接触带 */
+        ctx.fillStyle = contactColor; ctx.globalAlpha = pal.contactStrength * fade * cov;
+        band(pts, a, b, contact, floorH);
+        /* 顶缘窄亮边：描边中心压在顶线下方 inset 处，整条落在雪内 */
+        var inset = Math.min(0.8, look.edgePx * 0.5);
+        ctx.globalAlpha = Math.min(1, look.edgeStrength * look.glow + 0.3) * fade;
+        ctx.strokeStyle = pureWhite; ctx.lineWidth = look.edgePx;
         ctx.beginPath();
-        ctx.moveTo(pile.binEdges[sP][0], pile.baseProfile[sP]);
-        for (var t = 0; t < nP; t++) {
-          var pxP = xsP[t], pyP = pile.baseProfile[sP + t] - ysP[t];
-          if (t === 0) ctx.lineTo(pxP, pyP);
-          else if (typeof ctx.quadraticCurveTo === "function") {
-            var mxP = (xsP[t - 1] + pxP) * 0.5;
-            var myP = (pile.baseProfile[sP + t - 1] - ysP[t - 1] + pyP) * 0.5;
-            ctx.quadraticCurveTo(xsP[t - 1], pile.baseProfile[sP + t - 1] - ysP[t - 1], mxP, myP);
-          } else ctx.lineTo(pxP, pyP);
+        for (var r = a; r <= b;) {
+          if (pts[r].h < 0.6) { r++; continue; }
+          var r0 = r;
+          while (r + 1 <= b && pts[r + 1].h >= 0.6) r++;
+          if (r > r0) {
+            ctx.moveTo(pts[r0].x, pts[r0].base - pts[r0].h + inset);
+            for (var t = r0 + 1; t <= r; t++) ctx.lineTo(pts[t].x, pts[t].base - pts[t].h + inset);
+          }
+          r++;
         }
-        ctx.lineTo(pile.binEdges[eP - 1][1], pile.baseProfile[eP - 1] - ysP[nP - 1]);
-        for (var u = eP - 1; u >= sP; u--) ctx.lineTo(pile.binEdges[u][1], pile.baseProfile[u]);
-        ctx.closePath(); ctx.fill();
+        ctx.stroke();
       }
-      ctx.globalAlpha = 1;
-      return;
-    }
-    if (!pile.raised) { strip(pile.x0, pile.x1, pile.baseY); return; }
-    var left = Math.max(pile.x0, Math.min(pile.x1, pile.raised.left));
-    var right = Math.max(pile.x0, Math.min(pile.x1, pile.raised.right));
-    strip(pile.x0, left, pile.baseY); strip(left, right, pile.raised.y); strip(right, pile.x1, pile.baseY);
+    });
   });
+  ctx.globalAlpha = 1;
   /* SnowTale layers carry their own alpha; Canvas2D y is top-down so hNorm = 1 - y/height. */
   var layerAlpha = [[0.36, 0.56], [0.65, 0.85], [0.88, 1.0]];
   var snow = ZU_TOKENS.scene["env-snow-crystal"], gold = ZU_TOKENS.scene["env-sun"];
@@ -354,7 +308,7 @@ function zuThemePaintPlow(ctx, style, dir, waveMass) {
 function zuThemeCreateRenderer(opts) {
   var res = opts.res || null;
   var canvas = null, ctx = null, host = null, frame = null, epoch = 0, lastTime = null, lastDraw = null;
-  var disposed = false, active = false, longFrames = 0, bindings = [], animationTime = 0;
+  var disposed = false, active = false, longFrames = 0, bindings = [], animationTime = 0, contactBuf = [];
   var drawnFrames = 0, particles = 0, objects = 0, backingPixels = 0, regions = 0;
   var failedModules = Object.create(null);
   function paintModule(name, paint, snapshot, light) {
@@ -453,8 +407,10 @@ function zuThemeCreateRenderer(opts) {
     zuThemePaintSnow(ctx, snapshot, light);
     if (snapshot.glints && snapshot.glints.length) paintModule("glints", drawGlints, snapshot, light);
     ctx.restore();   /* 解除表面裁剪：以下所有前景角色允许完整伸出表面（雪人礼帽、伙伴头顶、鹿角、树尖、雪橇），不被齐头截断或胶囊挖洞 */
+    drawContacts(snapshot, light);
     snapshot.balls.forEach(function (ball) { paintSnowball(ball.x, ball.y, ball.radius, ball.rotation); });
     if (snapshot.gifts && snapshot.gifts.length) paintModule("gifts", drawGifts, snapshot, light);
+    if (snapshot.ladders && snapshot.ladders.length) paintModule("ladders", drawLadders, snapshot, light);
     if (snapshot.buddies && snapshot.buddies.length) paintModule("buddies", drawBuddies, snapshot, light);
     if (snapshot.cannons && snapshot.cannons.length) paintModule("cannons", drawCannons, snapshot, light);
     if (snapshot.parachutes && snapshot.parachutes.length) paintModule("parachutes", drawParachutes, snapshot, light);
@@ -539,6 +495,24 @@ function zuThemeCreateRenderer(opts) {
       (snapshot.plow ? 1 : 0) + (snapshot.sleigh ? 1 : 0);
     backingPixels = canvas.width * canvas.height; regions = host.surfaces.length;
   }
+  /* 接触阴影（SnowFX v2 · S5）：与 GPU 同一份落点清单（39-snow-display），整帧共用一张按主题烘好的小画布；
+   * 压在雪面上、所有前景角色之下。 */
+  function drawContacts(snapshot, light) {
+    if (typeof ctx.drawImage !== "function" || !opts.document || typeof opts.document.createElement !== "function") return;
+    var look = RAX_SNOW_CONTACT_LOOK[light ? "light" : "dark"];
+    raxSnowContactList(snapshot, host, contactBuf);
+    if (!contactBuf.length) return;
+    var sprite;
+    try { sprite = raxSnowShadowCanvas(opts.document, light ? "light" : "dark"); } catch (e) { return; }
+    if (!sprite) return;
+    for (var i = 0; i < contactBuf.length; i++) {
+      var c = contactBuf[i];
+      ctx.globalAlpha = look.alpha * c[4];
+      ctx.drawImage(sprite, c[0] - c[2], c[1] - c[3], c[2] * 2, c[3] * 2);
+    }
+    ctx.globalAlpha = 1;
+  }
+
   /* 呼吸闪烁圣诞彩灯串已按用户要求整体移除（含 Canvas2D 回落路径）。 */
 
   function drawTrees(snapshot) {
@@ -563,11 +537,10 @@ function zuThemeCreateRenderer(opts) {
     snapshot.trees.forEach(function (tree) {
       var surface = host.surfaces[tree.region];
       if (!surface || surface.rect.width < 18) return;
-      var wantScale = tree.scale || (0.84 * (1 + (tree.growth || 0) * 0.14));
-      var sc = Math.min(wantScale, Math.max(0.28, (surface.rect.height - 6) / 86), Math.max(0.28, (surface.rect.width - 4) / 58));
+      var pose = raxSnowTreePose(tree, surface.rect), sc = pose.sc;
       var sway = snapshot.treeDrop && snapshot.treeDrop.id === tree.id ? Math.sin(snapshot.treeDrop.elapsed * 8) * 0.08 :
         tree.shakeT > 0 ? Math.sin(tree.shakeT * 38) * 0.11 * (tree.shakeT / 0.36) : 0;
-      var treeX = Math.max(surface.rect.x + 28 * sc, Math.min(surface.rect.x + surface.rect.width - 28 * sc, tree.x));
+      var treeX = pose.x;
       ctx.save();
       ctx.translate(treeX, tree.baseY);
       if (sway && ctx.rotate) ctx.rotate(sway);
@@ -847,25 +820,15 @@ function zuThemeCreateRenderer(opts) {
       var plow = snapshot.plow, rect = host.surfaces[plow.region].rect;
       /* Same unified anchors as the GPU path: physics owns scale/dir/support line. */
       var size = Number.isFinite(plow.scale) && plow.scale > 0 ? plow.scale : Math.min(1, rect.width / 80, rect.height / 42);
-      var model = plow.model || { wheelA: -14, wheelB: 20, blade: -39 };
-      var dir = plow.dir === -1 ? -1 : 1;
       var center = Number.isFinite(plow.scale) && plow.scale > 0
         ? plow.x
         : Math.max(rect.x + 40 * size, Math.min(rect.x + rect.width - 36 * size, plow.x));
       var pileP = snapshot.piles && snapshot.piles[plow.region];
-      function surfY(x) {
-        if (!pileP || !pileP.binEdges) return rect.y + rect.height;
-        if (pileP.supportSpan) x = Math.max(pileP.supportSpan.left, Math.min(pileP.supportSpan.right, x));
-        var lo = 0, hi = pileP.binEdges.length - 1;
-        while (lo < hi) { var mid = (lo + hi) >>> 1; if (x >= pileP.binEdges[mid][1]) lo = mid + 1; else hi = mid; }
-        var b = pileP.baseProfile ? pileP.baseProfile[lo] : pileP.baseY;
-        return b - (pileP.heights ? pileP.heights[lo] : 0);
-      }
-      var axP = center + dir * model.wheelA * size, bxP = center + dir * model.wheelB * size;
-      var ayP = surfY(axP), byP = surfY(bxP), floor = (ayP + byP) * 0.5;
-      if (!Number.isFinite(floor)) floor = rect.y + rect.height;
-      ctx.translate(center, floor);
-      ctx.rotate(Math.max(-0.35, Math.min(0.35, Math.atan2(byP - ayP, bxP - axP))));
+      /* Two-wheel contact is solved once in zuSnowPlowPose (shared with the GPU path) under the
+       * tyres as drawn: the box is mirrored by scale.x = -dir·size. */
+      var pose = zuSnowPlowPose({ x: center, scale: size, dir: plow.dir, model: plow.model }, pileP, rect), dir = pose.dir;
+      ctx.translate(center, pose.floor);
+      ctx.rotate(pose.tilt);
       /* zuThemePaintPlow mirrors internally (dir=-1 => shovel LEFT); flip again for dir=+1 so the
       /* shovel always leads in the travel direction, matching the GPU path. */
       ctx.scale(-dir * size, size);
@@ -1054,6 +1017,38 @@ function zuThemeCreateRenderer(opts) {
     });
     ctx.globalAlpha = 1;
   }
+  function drawLadders(snapshot) {
+    /* 梯子（§12）：伙伴搭在输入卡片侧边、从地面雪面斜靠到檐口端部的短梯——整把都在卡片之外，不压输入框（H19 当年移除的
+     * 是横跨输入框的长梯）。与 Pixi 后端的 syncLadders 是同一份几何：两条梯身、每 13px 一根横档、梯顶两点积雪；
+     * 搭起时从梯脚往上长，收起时缩回地面。 */
+    var scene = ZU_TOKENS.scene, rail = zuThemeMix(scene["env-sun-dusk"], scene["env-cloud-storm"], 0.55), rung = zuThemeMix(scene["env-sun-dusk"], scene["env-sun"], 0.4), snow = scene["env-snow-crystal"];
+    (snapshot.ladders || []).forEach(function (ld) {
+      var dx = ld.x1 - ld.x0, dy = ld.y1 - ld.y0, len = Math.hypot(dx, dy);
+      if (!(len > 8) || !(ld.raise > 0.01)) return;
+      var ux = dx / len, uy = dy / len, px = -uy, py = ux, shown = len * Math.min(1, ld.raise);
+      var alpha = ld.state === "fold" ? Math.max(0.25, ld.raise) : 1, d, cx, cy;
+      ctx.save(); ctx.globalAlpha = alpha; ctx.lineCap = "round";
+      for (var s = -1; s <= 1; s += 2) {
+        ctx.strokeStyle = rail; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(ld.x0 + px * 5 * s, ld.y0 + py * 5 * s); ctx.lineTo(ld.x0 + px * 5 * s + ux * shown, ld.y0 + py * 5 * s + uy * shown); ctx.stroke();
+      }
+      for (d = 9; d < shown - 3; d += 13) {
+        cx = ld.x0 + ux * d; cy = ld.y0 + uy * d;
+        ctx.strokeStyle = rung; ctx.lineWidth = 2.4;
+        ctx.beginPath(); ctx.moveTo(cx - px * 5, cy - py * 5); ctx.lineTo(cx + px * 5, cy + py * 5); ctx.stroke();
+        ctx.strokeStyle = snow; ctx.lineWidth = 0.9; ctx.globalAlpha = 0.55 * alpha;
+        ctx.beginPath(); ctx.moveTo(cx - px * 4, cy - py * 4 - 0.6); ctx.lineTo(cx + px * 4, cy + py * 4 - 0.6); ctx.stroke();
+        ctx.globalAlpha = alpha;
+      }
+      if (ld.raise >= 1) {
+        ctx.fillStyle = snow;
+        ctx.beginPath(); ctx.arc(ld.x1 - px * 5, ld.y1 - py * 5 - 1.5, 2.2, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(ld.x1 + px * 5, ld.y1 + py * 5 - 1.5, 2.2, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    });
+    ctx.globalAlpha = 1;
+  }
   function drawBuddies(snapshot) {
     if (typeof zuThemeWinterShapes !== "object" || !zuThemeWinterShapes) return;
     var scene = ZU_TOKENS.scene, danger = ZU_TOKENS.color["c-danger"].fallback;
@@ -1173,7 +1168,7 @@ function zuThemeCreateRenderer(opts) {
           : (host && host.surfaces) || [] };
       canvas = opts.document.createElement("canvas");
       canvas.setAttribute("data-zu-theme-canvas", "");
-      canvas.style.cssText = "position:fixed;inset:0;pointer-events:none;app-region:no-drag;-webkit-app-region:no-drag";
+      canvas.style.cssText = "position:fixed;inset:0;pointer-events:none";
       var w = snapshot.viewport.width, h = snapshot.viewport.height;
       var dpr = Number.isFinite(opts.window.devicePixelRatio) && opts.window.devicePixelRatio > 0 ? opts.window.devicePixelRatio : 1;
       var scale = Math.min(dpr, 2, Math.sqrt(8000000 / (w * h)), 32767 / w, 32767 / h);
