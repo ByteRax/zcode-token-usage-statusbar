@@ -464,7 +464,7 @@ test("frostrink.schema passes theme-contract validateSchemaAsset", () => {
   assert.equal(plain.schema, 1);
   assert.deepEqual(plain.stats.metrics, ["freezeCount", "goalsScored", "thawCount"]);
   assert.equal(plain.fields.scene.type, "enum");
-  assert.deepEqual(plain.fields.scene.values, ["hockey", "kite", "random"]);
+  assert.deepEqual(plain.fields.scene.values, ["hockey", "fishing", "kite", "skating", "random"]);
   assert.equal(plain.fields.onlyWhenEmpty.type, "boolean");
 });
 
@@ -579,8 +579,45 @@ test("frostrink lifecycle: #30 firstFrame, idle freeze, hockey/kite render, inst
   assert.equal(diag.scene, "kite");
   assert.equal(diag.frozen, true);
 
-  // keydown on dock thaws immediately
-  dom.dock.dispatchEvent({ type: "keydown", target: dom.textarea });
+  // hover (pointerenter) on composer shell gently dims frost & hides actors without thawing; pointerleave restores
+  const frostBox = layerEl.querySelector('[data-zu-frostrink-box="1"]');
+  const canvases = frostBox ? frostBox.querySelectorAll("canvas") : [];
+  assert.equal(canvases.length, 2, "must render dual frost + scene canvases");
+  dom.composer.dispatchEvent({ type: "pointerenter", target: dom.composer });
+  assert.equal(dom.win.__raxThemeDiag().frozen, true, "hover dim must keep frozen state");
+  assert.equal(canvases[0].style.opacity, "0.22", "hover dim must fade frost canvas to 0.22");
+  assert.equal(canvases[1].style.opacity, "0", "hover dim must fade actor canvas to 0");
+  dom.composer.dispatchEvent({ type: "pointerleave", target: dom.composer });
+  assert.equal(canvases[0].style.opacity, "1", "pointerleave must restore frost canvas opacity");
+  assert.equal(canvases[1].style.opacity, "1", "pointerleave must restore actor canvas opacity");
+
+  // env.busy (AI thinking/streaming) must NOT block freezing or thaw frozen ice (matches AI Studio)
+  assert.equal(inst.handle(msg("env", { busy: true, mobile: false, panelOpen: false })), true);
+  assert.equal(dom.win.__raxThemeDiag().frozen, true, "busy=true must keep frozen ice");
+
+  // clicking outside composer shell (on outer dock) must NOT thaw
+  dom.dock.dispatchEvent({ type: "pointerdown", target: dom.dock, clientX: 20, clientY: 20 });
+  assert.equal(dom.win.__raxThemeDiag().frozen, true, "pointerdown outside composer must NOT thaw");
+
+  // switching to background (hidden) pauses rAF without thawing; returning to foreground resumes
+  const tickersBeforeHidden = dom.win.__raxThemeDiag().tickers;
+  dom.doc.visibilityState = "hidden";
+  dom.doc.dispatchEvent({ type: "visibilitychange" });
+  assert.equal(dom.win.__raxThemeDiag().frozen, true, "background hidden must NOT thaw");
+  assert.equal(dom.win.__raxThemeDiag().tickers, tickersBeforeHidden - 1, "background hidden should pause rAF");
+  dom.doc.visibilityState = "visible";
+  dom.doc.dispatchEvent({ type: "visibilitychange" });
+  assert.equal(dom.win.__raxThemeDiag().frozen, true, "returning to foreground must keep frozen ice");
+  assert.equal(dom.win.__raxThemeDiag().tickers, tickersBeforeHidden, "returning to foreground should resume rAF");
+
+  // window blur -> refocus restoring focusin on the already-focused composer must NOT thaw
+  dom.doc.activeElement = dom.textarea;
+  dom.win.dispatchEvent({ type: "blur" });
+  dom.composer.dispatchEvent({ type: "focusin", target: dom.textarea, relatedTarget: null });
+  assert.equal(dom.win.__raxThemeDiag().frozen, true, "window focus restoration focusin must NOT thaw");
+
+  // keydown inside composer thaws immediately
+  dom.composer.dispatchEvent({ type: "keydown", target: dom.textarea });
   diag = dom.win.__raxThemeDiag();
   assert.equal(diag.frozen, false, "keydown must immediately thaw");
   assert.ok(posted.some((m) => m.type === "stats" && m.delta && m.delta.thawCount === 1));
@@ -649,4 +686,200 @@ test("frostrink respects #33 data-zu-theme-released guard", () => {
   assert.equal(fireIdleTimers(dom, 10), 0, "#33: released 层不挂 idle 定时器（机制级守卫）");
   assert.equal(dom.win.__raxThemeDiag().frozen, false, "#33: released layer must never freeze");
   inst.dispose();
+});
+
+test("frostrink review regressions: fishing/skating scenes, freeze/thaw phases, mid-thaw bg resume, and settings preserve freezeProgress", () => {
+  const dom = makeFakeDom();
+  const layerEl = dom.doc.createElement("div");
+  layerEl.setAttribute("data-zu-theme-instance", INSTANCE_ID);
+  dom.doc.body.appendChild(layerEl);
+  const { pkg } = loadFrostRinkInVm(dom);
+  const posted = [];
+  const inst = pkg.activate(makeBoot(posted));
+  inst.handle(msg("hello", { hostApi: 1 }));
+  inst.handle(msg("mount", {
+    layer: INSTANCE_ID,
+    mode: "live",
+    generation: 1,
+    runtime: { quality: "adaptive" },
+    settings: { scene: "fishing", idleSeconds: 10, frostOpacity: 0.8, blurPx: 5, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true },
+    env: { busy: false, mobile: false, panelOpen: false }
+  }));
+
+  // fishing idle freeze -> freezing -> frozen
+  assert.ok(fireIdleTimers(dom, 10) >= 1);
+  assert.equal(dom.win.__raxThemeDiag().scene, "fishing");
+  assert.equal(dom.win.__raxThemeDiag().animPhase, "freezing");
+  for (let i = 0; i < 145; i++) dom.stepRaf(40);
+  assert.equal(dom.win.__raxThemeDiag().animPhase, "frozen");
+
+  // skating scene switch while frozen
+  assert.equal(inst.handle(msg("settings", {
+    settings: { scene: "skating", idleSeconds: 10, frostOpacity: 0.8, blurPx: 5, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true },
+    runtime: { quality: "adaptive" }
+  })), true);
+  dom.stepRaf(32);
+  assert.equal(dom.win.__raxThemeDiag().scene, "skating");
+  assert.equal(dom.win.__raxThemeDiag().animPhase, "frozen");
+
+  // start thaw -> hide to background -> return to foreground must resume rAF (never stuck half-melted)
+  dom.composer.dispatchEvent({ type: "keydown", target: dom.textarea });
+  assert.equal(dom.win.__raxThemeDiag().animPhase, "thawing");
+  const tickersDuringThaw = dom.win.__raxThemeDiag().tickers;
+  dom.doc.visibilityState = "hidden";
+  dom.doc.dispatchEvent({ type: "visibilitychange" });
+  assert.equal(dom.win.__raxThemeDiag().tickers, tickersDuringThaw - 1, "hidden pauses thawing rAF");
+  dom.doc.visibilityState = "visible";
+  dom.doc.dispatchEvent({ type: "visibilitychange" });
+  assert.equal(dom.win.__raxThemeDiag().animPhase, "thawing", "foreground keeps thawing phase");
+  assert.equal(dom.win.__raxThemeDiag().tickers, tickersDuringThaw, "foreground MUST resume thawing rAF even while elapsed < idleMs");
+  for (let i = 0; i < 25; i++) dom.stepRaf(40);
+  assert.equal(dom.win.__raxThemeDiag().animPhase, "waiting", "thaw completes to waiting");
+
+  // changing settings mid-freeze must NOT jump straight to frozen
+  assert.ok(fireIdleTimers(dom, 10) >= 1);
+  assert.equal(dom.win.__raxThemeDiag().animPhase, "freezing");
+  assert.equal(inst.handle(msg("settings", {
+    settings: { scene: "skating", idleSeconds: 10, frostOpacity: 0.7, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true },
+    runtime: { quality: "adaptive" }
+  })), true);
+  assert.equal(dom.win.__raxThemeDiag().animPhase, "freezing", "settings update mid-freeze must preserve freezeProgress");
+
+  // huge single-frame rAF stall (2000ms) must be clamped to 100ms so freeze doesn't teleport
+  dom.stepRaf(2000);
+  assert.equal(dom.win.__raxThemeDiag().animPhase, "freezing", "clamped animMs must prevent 1-frame teleport");
+
+  // finish freeze cleanly, start thaw, then enable reduceMotion -> must finish thaw immediately instead of sticking
+  for (let i = 0; i < 145; i++) dom.stepRaf(40);
+  assert.equal(dom.win.__raxThemeDiag().animPhase, "frozen");
+  dom.composer.dispatchEvent({ type: "keydown", target: dom.textarea });
+  assert.equal(dom.win.__raxThemeDiag().animPhase, "thawing");
+  const origMatchMedia = dom.win.matchMedia;
+  dom.win.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
+  assert.equal(inst.handle(msg("invalidate")), true);
+  assert.equal(dom.win.__raxThemeDiag().animPhase, "waiting", "enabling reduceMotion mid-thaw must clear thawing immediately");
+  dom.win.matchMedia = origMatchMedia;
+
+  inst.dispose();
+  const after = dom.win.__raxThemeDiag();
+  assert.equal(after.tickers + after.listeners + after.canvases, 0);
+});
+
+test("frostrink voxel & layer helpers: ground layer sort, hockey no-arg/resize safety, 0px radius, and settings reset", () => {
+  const ops = [];
+  const makeCtx = () => ({
+    save() {}, restore() {}, beginPath() {}, closePath() {}, moveTo() {}, lineTo() {},
+    arcTo() {}, arc() {}, ellipse() {}, rect() {}, fill() { ops.push({ op: "fill", fill: this.fillStyle }); }, stroke() {}, clip() {},
+    fillRect(x, y, w, h) { ops.push({ op: "fillRect", fill: this.fillStyle, x, y, w, h }); },
+    clearRect() {}, strokeRect() {}, drawImage() { ops.push({ op: "drawImage", fill: this.fillStyle }); },
+    transform() {}, translate() {}, scale() {}, rotate() {}, setTransform() {}, setLineDash() {},
+    createLinearGradient() { return { addColorStop() {} }; },
+    createRadialGradient() { return { addColorStop() {} }; },
+    createImageData(w, h) { return { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }; },
+    putImageData() {},
+    globalAlpha: 1, globalCompositeOperation: "source-over", fillStyle: "#000", strokeStyle: "#000", lineWidth: 1, imageSmoothingEnabled: false
+  });
+  const makeCanvas = () => ({
+    width: 0, height: 0,
+    style: { cssText: "", setProperty() {}, removeProperty() {} },
+    setAttribute() {}, getAttribute() { return null; }, remove() {},
+    getContext() { return makeCtx(); }
+  });
+  const win = { devicePixelRatio: 1 };
+  const doc = {
+    createElement(tag) {
+      if (tag === "canvas") return makeCanvas();
+      return { style: { cssText: "", setProperty() {}, removeProperty() {} }, appendChild() {}, removeChild() {}, setAttribute() {}, querySelector() { return null; }, parentNode: null };
+    }
+  };
+  const sb = {
+    console, Math, Date, Array, Object, Number, String, Boolean, Float32Array, Uint8ClampedArray, Map, Set, JSON, RegExp, isNaN, isFinite, parseInt, parseFloat,
+    document: doc, window: win, __raxRequire() { return {}; }, __raxExports: {}
+  };
+  vm.createContext(sb);
+  const dir = path.join(ROOT, "src/theme-pack/frostrink");
+  for (const f of ["01-config.js", "08-voxel-engine.js", "10-frost-layer.js", "11-scene-hockey.js", "21-settings-ui.js"]) {
+    vm.runInNewContext(fs.readFileSync(path.join(dir, f), "utf8"), sb, { filename: f });
+  }
+
+  // cornerExp checks
+  assert.equal(sb.zuFrVoxel.cornerExp("squircle"), 4);
+  assert.equal(sb.zuFrVoxel.cornerExp("superellipse(2)"), 4);
+  assert.equal(sb.zuFrVoxel.cornerExp("round"), 2);
+
+  // hockey no-arg safety + setup resize preserves active state
+  const hk = sb.zuFrostRinkCreateHockeyScene();
+  hk.setup(640, 100);
+  for (let i = 0; i < 10; i++) hk.step(0.05);
+  assert.equal(hk.actorCount(), 7);
+  hk.setup(660, 102); // minor resize must NOT throw or drop actors
+  assert.equal(hk.actorCount(), 7);
+
+  // 0px square radius must NOT fall back to 24px; DPR change updates geomSig cleanly
+  const layerEl = doc.createElement("div");
+  const layer = sb.zuFrostRinkCreateLayer({ document: doc, window: win, layer: layerEl, res: { add() {} } });
+  const g0 = layer.update({ x: 0, y: 0, width: 500, height: 96 }, { tl: 0, tr: 0, br: 0, bl: 0, cornerShape: "square" }, { frostOpacity: 0.8, blurPx: 4, frostCracks: true }, "dark", false);
+  assert.equal(g0.borderRadius, 0, "explicit 0px borderRadius must stay 0");
+  assert.equal(g0.cornerExp, 256);
+  win.devicePixelRatio = 2;
+  const g1 = layer.update({ x: 0, y: 0, width: 500, height: 96 }, { tl: 0, tr: 0, br: 0, bl: 0, cornerShape: "square" }, { frostOpacity: 0.8, blurPx: 4, frostCracks: true }, "dark", false);
+  assert.equal(g1.width, 500);
+  sb.zuFrVoxel.clearScratch();
+
+  // ground (0) vs actor (1) sorting: ground line must flush BEFORE actor line even with higher gB
+  ops.length = 0;
+  const c = makeCanvas(); c.width = 400; c.height = 156;
+  sb.zuFrVoxel.drawFrame(c.getContext("2d"), {
+    lines: [
+      { from: { x: 20, y: 80, z: 0 }, to: { x: 40, y: 80, z: 0 }, color: "#ff0000", layer: "ground", gB: 99 },
+      { from: { x: 20, y: 20, z: 0 }, to: { x: 40, y: 20, z: 0 }, color: "#00ff00", layer: "actor", gB: 1 }
+    ]
+  }, 400, 100, true, 1, { hH: 56 });
+  const drawColors = ops.filter((o) => o.op === "fill").map((o) => o.fill);
+  const redIdx = drawColors.indexOf("rgb(255,0,0)");
+  const greenIdx = drawColors.indexOf("rgb(0,255,0)");
+  assert.ok(redIdx >= 0 && greenIdx >= 0 && redIdx < greenIdx, "ground layer (0) must draw before actor layer (1)");
+
+  // blur-only update must NOT rebuild static layers (createImageData count stays unchanged)
+  const imgDataCountBefore = (() => {
+    let n = 0;
+    const origCreate = doc.createElement;
+    doc.createElement = (tag) => { const el = origCreate(tag); if (tag === "canvas") n++; return el; };
+    layer.update({ x: 0, y: 0, width: 500, height: 96 }, { tl: 0, tr: 0, br: 0, bl: 0, cornerShape: "square" }, { frostOpacity: 0.8, blurPx: 8, frostCracks: true }, "dark", false);
+    doc.createElement = origCreate;
+    return n;
+  })();
+  assert.equal(imgDataCountBefore, 0, "blur-only update must not rebuild static offscreen canvases");
+
+  // settings UI reset hides stats-confirm, open/refresh resets pendingConfirm, and keeps pixelScale: 2
+  const confirmBtn = { hidden: true, disabled: false, getAttribute: () => "stats-confirm" };
+  const clearBtn = { hidden: false, disabled: false, getAttribute: () => "stats-clear", closest: () => clearBtn };
+  const resetBtn = { hidden: false, disabled: false, getAttribute: () => "reset", closest: () => resetBtn };
+  const listeners = new Map();
+  const fakeSlot = {
+    innerHTML: "",
+    addEventListener(t, fn) { listeners.set(t, fn); },
+    removeEventListener(t) { listeners.delete(t); },
+    contains() { return true; },
+    querySelector(sel) { return sel === '[data-theme-action="stats-confirm"]' ? confirmBtn : null; },
+    querySelectorAll() { return []; }
+  };
+  const edits = [];
+  const ui = sb.zuFrostRinkCreateSettingsUi({
+    slot: fakeSlot, contract: sb.zuFrostRinkSettingsContract(),
+    post(type, payload) { if (type === "edit") edits.push(payload); }
+  });
+  ui.open({ settings: sb.zuFrostRinkSettingsContract().defaults(), runtime: { quality: "adaptive" }, stats: null });
+  listeners.get("click")({ target: clearBtn });
+  assert.equal(confirmBtn.hidden, false, "first clear click opens confirm");
+  // refresh() re-renders hidden confirm button; pendingConfirm must reset so next click opens immediately
+  confirmBtn.hidden = true;
+  ui.refresh({ settings: sb.zuFrostRinkSettingsContract().defaults(), runtime: { quality: "adaptive" }, stats: null });
+  listeners.get("click")({ target: clearBtn });
+  assert.equal(confirmBtn.hidden, false, "after refresh(), single clear click must open confirm again");
+  listeners.get("click")({ target: resetBtn });
+  assert.equal(confirmBtn.hidden, true, "reset must hide pending stats-confirm button");
+  assert.equal(edits.length, 1);
+  assert.equal(edits[0].settings.pixelScale, 2, "reset edit must keep pixelScale aligned to schema default 2");
+  ui.close();
 });

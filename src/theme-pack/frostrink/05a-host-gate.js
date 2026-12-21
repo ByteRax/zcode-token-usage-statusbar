@@ -10,7 +10,8 @@ function zuThemeReadWorkspaceGate(doc, win, mobile, busy) {
     return b.width > 0 && b.height > 0 && b.right > 0 && b.bottom > 0 && b.left < win.innerWidth && b.top < win.innerHeight;
   }
   try {
-    if (mobile !== false || doc.visibilityState !== "visible") return { verified: false };
+    if (mobile !== false) return { verified: false };
+    var hidden = doc.visibilityState !== "visible";
     var roots = doc.querySelectorAll('[data-root-workspace-surface="interactive"]');
     if (roots.length !== 1 || !visible(roots[0]) || (typeof roots[0].closest === "function" && roots[0].closest('[inert],[aria-hidden="true"]'))) return { verified: false };
     var shell = roots[0].querySelector("[data-workspace-shell]");
@@ -25,7 +26,7 @@ function zuThemeReadWorkspaceGate(doc, win, mobile, busy) {
     var reduceMotion = false;
     try { reduceMotion = !!(typeof win.matchMedia === "function" && win.matchMedia("(prefers-reduced-motion: reduce)").matches); } catch (e) { }
     return {
-      verified: true, mobile: false, covered: covered, modal: covered, viewKind: "workspace", external: external,
+      verified: true, hidden: hidden, mobile: false, covered: covered, modal: covered, viewKind: "workspace", external: external,
       appearance: doc.documentElement && doc.documentElement.classList && doc.documentElement.classList.contains("dark") ? "dark" : "light",
       reduceMotion: reduceMotion, busy: busy !== false,
       capabilities: ["dom", "canvas2d"], channels: ["foreground", "interaction"]
@@ -57,7 +58,16 @@ function zuFrostRinkParseRadii(style, width, height) {
   if (bl + br > w) f = Math.min(f, w / (bl + br));
   if (tl + bl > h) f = Math.min(f, h / (tl + bl));
   if (tr + br > h) f = Math.min(f, h / (tr + br));
-  return { tl: tl * f, tr: tr * f, br: br * f, bl: bl * f };
+  var cs = "";
+  try {
+    cs = typeof style.cornerShape === "string" && style.cornerShape.trim()
+      ? style.cornerShape.trim()
+      : (typeof style.getPropertyValue === "function" ? String(style.getPropertyValue("corner-shape") || "").trim() : "");
+  } catch (e) { cs = ""; }
+  return {
+    tl: tl * f, tr: tr * f, br: br * f, bl: bl * f,
+    cornerShape: cs
+  };
 }
 
 function zuFrostRinkFindComposer(doc, win) {

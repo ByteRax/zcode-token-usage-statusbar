@@ -1483,8 +1483,8 @@
       ".zu-theme-cfg-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border-bottom:1px solid var(--theme-line)}" +
       ".zu-theme-cfg-title{min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
       ".zu-theme-cfg [hidden]{display:none!important}& .zu-theme-cfg-close,.zu-theme-cfg [data-theme-config-rebase]{flex:0 0 auto;min-height:32px;padding:5px 12px;border:1px solid var(--theme-line);border-radius:8px;background:none;color:inherit;font:inherit;cursor:pointer}& .zu-theme-cfg-close{min-width:34px;padding:5px 10px}" +
-      ".zu-theme-cfg-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:4px 16px 12px}& .zu-theme-cfg-body .zu-theme-settings{margin:0;padding:0;border:0;min-height:0}" +
-      ".zu-theme-cfg-foot{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;padding:10px 16px;border-top:1px solid var(--theme-line)}& .zu-theme-cfg-foot [data-theme-config-status]{flex:1 1 180px;margin:0}& .zu-theme-cfg-foot [data-theme-config-rebase]{margin-left:auto}" +
+      ".zu-theme-cfg-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:8px 16px 12px}& .zu-theme-cfg-body .zu-theme-settings{margin:0;padding:0;border:0;min-height:0}" +
+      ".zu-theme-cfg-foot{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;padding:10px 16px;border-top:1px solid var(--theme-line);font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}& .zu-theme-cfg-foot [data-theme-config-status]{flex:1 1 180px;margin:0}& .zu-theme-cfg-foot [data-theme-config-rebase]{margin-left:auto}" +
       "@media (max-width:480px){.zu-theme-cfg{padding:12px}}" +
       "@media (max-width:480px){.zu-settings .zu-theme-cards{grid-template-columns:minmax(0,1fr)}.zu-settings .zu-theme-row{flex-wrap:wrap}.zu-settings .zu-theme-menu{left:8px;right:8px;min-width:0}.zu-settings .zu-theme-menu button{width:100%}}" +
 /* zu-theme-css-end */

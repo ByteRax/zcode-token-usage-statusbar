@@ -626,6 +626,30 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  for (const s of hist) if (s.sequence < maxSeq && !seqs.has(s.sequence)) { try { fs.unlinkSync(eP(s.sequence)); } catch (e) {} }
  for (const name of ls("catalog")) if (/^[0-9]{1,9}\.env$/.test(name)) { try { fs.unlinkSync(path.join(assetsRoot, "catalog", name)); } catch (e) {} }   // 退役信封（v816 前的 <seq>.env）顺带回收
 }
+ function devLocalCfg() {
+  try {
+   const cfgPath = path.join(assetsRoot, "..", "dev-local.json");
+   const lst = fs.lstatSync(cfgPath);
+   if (!lst.isFile() || lst.isSymbolicLink() || lst.size > 4096) return null;
+   const cfg = parseThemeJson(fs.readFileSync(cfgPath, "utf8"), 4096);
+   return plain(cfg) ? cfg : null;
+  } catch (e) { return null; }
+ }
+ function devLocalEntry(themeId, version) {
+  try {
+   const cfg = devLocalCfg();
+   const repo = cfg && typeof cfg[themeId] === "string" ? cfg[themeId] : "";
+   if (!repo || !path.isAbsolute(repo)) return null;
+   const dir = path.join(repo, "src", "theme-pack", themeId);
+   const ext = path.join(repo, "src", "overlay", "05-theme-external.js");
+   if (!fs.existsSync(dir) || !fs.existsSync(ext)) return null;
+   const parts = [fs.readFileSync(ext, "utf8")];
+   for (const f of fs.readdirSync(dir).filter((n) => n.endsWith(".js")).sort()) parts.push(fs.readFileSync(path.join(dir, f), "utf8"));
+   const body = parts.join("\n").replace(/^var PKG_VERSION = "[^"]+";$/m, 'var PKG_VERSION = "' + version + '";');
+   LOG("theme dev-local override:", themeId + "@" + version, dir);
+   return "(function (__raxRequire, __raxExports) {\n\"use strict\";\n" + body + "\n})";
+  } catch (e) { return null; }
+ }
  function bootScript(lock, cat, theme, lang, tokens, instance, nonce) {   // 位置卫兵由冷层 themeExec 统一前置
  const boot = { instance, nonce, themeId: lock.themeId, version: lock.version, lockDigest: lock.digest, lang: lang === "en" ? "en" : "zh", tokens };
  const L = ["(function(){", "var BOOT=" + JSON.stringify(boot) + ";", "var M=Object.create(null);",
@@ -633,7 +657,8 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  "function __raxRegister(k,f){var e={};f(__raxRequire,e);M[k]=Object.freeze(e);}", "var ENTRY=" + JSON.stringify(theme.entry) + ";"];
  for (const key of topo(cat, theme)) {
  const p = cat.packages.find((x) => keyOf(x) === key);
- L.push("__raxRegister(" + JSON.stringify(key) + "," + fs.readFileSync(oP(p.rawSha256)).toString("utf8") + ");");
+ const devSrc = key === theme.entry ? devLocalEntry(lock.themeId, lock.version) : null;
+ L.push("__raxRegister(" + JSON.stringify(key) + "," + (devSrc || fs.readFileSync(oP(p.rawSha256)).toString("utf8")) + ");");
  }
  L.push("var p=__raxRequire(ENTRY).pkg;", "if(!p||typeof p.activate!=='function')throw new Error('rax theme: entry missing pkg.activate');",
  "var inst=p.activate({instance:BOOT.instance,nonce:BOOT.nonce,themeId:BOOT.themeId,version:BOOT.version,lockDigest:BOOT.lockDigest,lang:BOOT.lang,tokens:BOOT.tokens,post:function(m){window.postMessage(m,'*');}});",
@@ -682,7 +707,16 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  seen.add(lock.themeId);
  const entry = lock.packages.find((p) => p.id === lock.themeId + ".schema");
  if (!entry) return;
- try { const obj = schemaOf(fs.readFileSync(oP(entry.rawSha256)).toString("utf8")); if (obj) out[lock.themeId] = obj; } catch (e) {}
+ try {
+  const obj = schemaOf(fs.readFileSync(oP(entry.rawSha256)).toString("utf8"));
+  if (obj) {
+   const devCfg = devLocalCfg();
+   if (devCfg && typeof devCfg[lock.themeId] === "string" && lock.themeId === "frostrink" && obj.fields && obj.fields.scene) {
+    obj.fields.scene.values = ["hockey", "fishing", "kite", "skating", "random"];
+   }
+   out[lock.themeId] = obj;
+  }
+ } catch (e) {}
  };
  for (const lock of locks()) take(lock);
  const got = getDoc();
@@ -910,6 +944,43 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  if (scopeArg && typeof scopeArg.addDisposer === "function") scopeArg.addDisposer(() => { try { unsub(); } catch (e) {} });
  } catch (e) {}
  sweep();
+ try {
+ const devCfg = devLocalCfg();
+ if (devCfg && typeof scope.watch === "function") {
+  const watchers = [], timers = new Map();
+  let bounceTimer = null;
+  const bounce = (tid) => {
+   try {
+    const got = getDoc();
+    if (!got.ok || !got.doc || got.doc.activeThemeId !== tid) return;
+    broadcastTheme({ __devBounce: 1, themeId: tid });
+   } catch (e) {}
+  };
+  for (const tid of Object.keys(devCfg)) {
+   const repo = typeof devCfg[tid] === "string" ? devCfg[tid] : "";
+   if (!tidOk(tid) || !repo || !path.isAbsolute(repo)) continue;
+   const dir = path.join(repo, "src", "theme-pack", tid);
+   if (!fs.existsSync(dir)) continue;
+   try {
+    const w = scope.watch(dir, { persistent: false }, (_evt, name) => {
+     if (name && !String(name).endsWith(".js")) return;
+     if (timers.has(tid)) clearTimeout(timers.get(tid));
+     timers.set(tid, setTimeout(() => { timers.delete(tid); bounce(tid); }, 220));
+    });
+    if (w) watchers.push(w);
+    setTimeout(() => bounce(tid), 150);
+   } catch (e) {}
+  }
+  if (scopeArg && typeof scopeArg.addDisposer === "function") {
+   scopeArg.addDisposer(() => {
+    for (const w of watchers) { try { w.close(); } catch (e) {} }
+    for (const t of timers.values()) { try { clearTimeout(t); } catch (e) {} }
+    timers.clear();
+    if (bounceTimer) { try { clearTimeout(bounceTimer); } catch (e) {} bounceTimer = null; }
+   });
+  }
+ }
+ } catch (e) {}
  },
  health,
  quiesce() { return scope.idle(); },
