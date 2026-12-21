@@ -800,3 +800,129 @@ test('a throwing follow-up push on the skip path is swallowed and keeps the reco
   assert.equal(h.api.perfState().overlaySentByWc.has(h.wc.id), true, '补推出错不算注入失败：记录保留');
   assert.equal(overlayTransfers(h).length, 1, '仍然只传了一次');
 });
+
+/* ---------- issue #1010：注入失败落日志、有界退避重试与守卫跳过可见性 ----------
+ * 记账表经 __zusageTest.perfState() 读；失败路径把 executeJavaScript 换成恒拒绝的替身，
+ * 重试定时器经夹具的 setTimeout 桩按毫秒值逐档推进。 */
+
+test('a rejected overlay injection logs the failure and recovers on the backoff retry', async () => {
+  const h = harness(); await flush(); h.injected.length = 0;
+  h.wc.executeJavaScript = async () => { throw new Error('An object could not be cloned.'); };
+  h.wc.emit('dom-ready'); await flush();
+  assert.equal(h.api.perfState().overlaySentByWc.has(h.wc.id), false, '失败即清记账：后续装载事件仍按未注入处理');
+  assert.ok(h.consoleErrors().some((l) => l.includes('overlay inject failed') && l.includes('An object could not be cloned')),
+    '失败落一行带错误摘要的日志，不再静默');
+  assert.equal(h.api.perfState().overlayRetryCountByWc.get(h.wc.id), 1, '第一次失败计 1 次');
+  assert.equal(h.timersAt(2000), 1, '第一档 2s 的重试已安排');
+  // 等待期间 did-finish-load 也来了：记账已清，会再发一次并再失败——计数增长但不叠加定时器
+  h.wc.emit('did-finish-load'); await flush();
+  assert.equal(h.api.perfState().overlayRetryCountByWc.get(h.wc.id), 2);
+  assert.equal(h.timersAt(2000), 1, '仍只有待触发的那一个重试定时器');
+  assert.equal(h.timersAt(5000), 0, '定时器在途时后续失败不排第二档');
+  // 渲染层恢复：重试到点即成功，记账恢复、计数清空、不再排后续档
+  h.wc.executeJavaScript = async (s) => { h.injected.push(s); return null; };
+  h.runTimer(2000); await flush();
+  assert.equal(h.api.perfState().overlaySentByWc.has(h.wc.id), true, '重试成功：注入记账恢复');
+  assert.equal(h.api.perfState().overlayRetryCountByWc.has(h.wc.id), false, '成功即清空重试计数');
+  assert.equal(h.timersAt(5000), 0, '成功后不再排下一次重试');
+  assert.equal(overlayTransfers(h).length, 1, '失败的两回都没把脚本送出去：只有重试这回真正传输');
+  // 夹具的 overlay 桩是 'window.revision=1;'，自身不含 __zusageDispose：断言只可能来自 cleanup 前缀。
+  // 换成真实 overlay.js 作桩会让这条变恒真——改桩时这里要跟着改判据。
+  assert.ok(h.injected[0].includes('__zusageDispose'), '重试带 cleanup 前缀：半途执行过的旧实例先摘再挂');
+});
+
+test('overlay injection retry budget is bounded, resets on navigation and is withdrawn on destroy', async () => {
+  const h = harness(); await flush(); h.injected.length = 0;
+  h.wc.executeJavaScript = async () => { throw new Error('render frame gone'); };
+  h.wc.emit('dom-ready'); await flush();
+  for (const ms of [2000, 5000, 20000, 30000]) { h.runTimer(ms); await flush(); }
+  assert.ok(h.consoleErrors().some((l) => l.includes('retry budget exhausted')), '预算用完留一行可排查的日志');
+  assert.equal(h.timersAt(2000) + h.timersAt(5000) + h.timersAt(20000) + h.timersAt(30000), 0, '预算用完不再安排重试');
+  assert.equal(h.api.perfState().overlayRetryCountByWc.get(h.wc.id), 5, '计到 5 次（1 次原始 + 4 次重试）');
+  // 新文档重置预算：did-navigate 后再失败，从第一档重新开始
+  h.wc.emit('did-navigate'); await flush();
+  assert.equal(h.api.perfState().overlayRetryCountByWc.has(h.wc.id), false, '新文档重置重试计数');
+  h.wc.emit('dom-ready'); await flush();
+  assert.equal(h.timersAt(2000), 1, '新文档从第一档重新开始重试');
+  // 窗口销毁：待触发定时器随窗撤销，计数与跳过日志限流标记一并清
+  h.wc.getURL = () => 'https://example.com/late';   // 不发 did-navigate：同文档内先留下跳过限流标记
+  h.wc.emit('dom-ready'); await flush();
+  assert.equal(h.api.perfState().overlaySkipLoggedByWc.has(h.wc.id), true, '前置：跳过限流标记在');
+  h.wc.emit('destroyed');
+  assert.equal(h.timersAt(2000), 0, '销毁即撤重试定时器');
+  assert.equal(h.api.perfState().overlayRetryCountByWc.has(h.wc.id), false, '销毁即清重试计数');
+  assert.equal(h.api.perfState().overlaySkipLoggedByWc.has(h.wc.id), false, '销毁即清跳过日志限流标记');
+});
+
+test('a non-host page on a main window is skipped with one log line per document', async () => {
+  const h = harness(); await flush(); h.injected.length = 0;
+  const realGetURL = h.wc.getURL;
+  h.wc.getURL = () => '';
+  h.wc.emit('dom-ready'); await flush();
+  assert.equal(h.consoleErrors().filter((l) => l.includes('overlay inject skipped')).length, 0, '瞬时空 URL（loadURL 未起）是每个新窗口的必经正常态：静默不记');
+  h.wc.getURL = () => 'https://example.com/app';
+  h.wc.emit('dom-ready'); await flush();
+  h.wc.emit('did-finish-load'); await flush();
+  assert.equal(h.consoleErrors().filter((l) => l.includes('overlay inject skipped')).length, 1, '同一文档只记一行跳过日志');
+  assert.equal(overlayTransfers(h).length, 0, '外页不注入');
+  h.wc.getURL = () => realGetURL();   // 回到宿主页：did-navigate 开新文档，注入与日志预算都恢复
+  h.wc.emit('did-navigate'); await flush();
+  h.wc.emit('dom-ready'); await flush();
+  assert.equal(overlayTransfers(h).length, 1, '回到宿主页恢复注入');
+  assert.equal(h.consoleErrors().filter((l) => l.includes('overlay inject skipped')).length, 1, '首个文档只记过一行');
+  // 限流重置必须可观测：新文档再次跳外页时，第二行跳过日志要真的出现（否则 did-navigate 的重置形同虚设）
+  h.wc.getURL = () => 'https://example.com/other';
+  h.wc.emit('did-finish-load'); await flush();
+  assert.equal(h.consoleErrors().filter((l) => l.includes('overlay inject skipped')).length, 2, '新文档重新获得一行跳过日志预算');
+  h.wc.getURL = () => realGetURL();
+});
+
+test('the dead-window sweep also withdraws the injection retry bookkeeping', async () => {
+  const h = harness(); await flush(); h.injected.length = 0;
+  h.wc.executeJavaScript = async () => { throw new Error('render frame gone'); };
+  h.wc.emit('dom-ready'); await flush();
+  assert.equal(h.api.perfState().overlayRetryCountByWc.get(h.wc.id), 1, '前置：失败已入重试记账');
+  assert.equal(h.timersAt(2000), 1, '前置：重试定时器在途');
+  h.wc.getURL = () => 'https://example.com/app';   // 不发 did-navigate：同一文档内再跳外页，守卫跳过留下限流标记
+  h.wc.emit('dom-ready'); await flush();
+  assert.equal(h.api.perfState().overlaySkipLoggedByWc.has(h.wc.id), true, '前置：跳过限流标记在');
+  // destroyed 事件漏发时的兜底：按存活窗口集合修剪，三项注入重试记账一并撤
+  h.windows.splice(h.windows.indexOf(h.wc), 1);
+  h.evalCode('pruneDeadWindows(new Set([]))');
+  assert.equal(h.timersAt(2000), 0, '兜底修剪撤待触发重试定时器');
+  assert.equal(h.api.perfState().overlayRetryCountByWc.has(h.wc.id), false, '兜底修剪清重试计数');
+  assert.equal(h.api.perfState().overlaySkipLoggedByWc.has(h.wc.id), false, '兜底修剪清跳过日志限流标记');
+});
+
+test('a load-event success inside the backoff window withdraws the pending retry', async () => {
+  const h = harness(); await flush(); h.injected.length = 0;
+  h.wc.executeJavaScript = async () => { throw new Error('first attempt rejected'); };
+  h.wc.emit('dom-ready'); await flush();
+  assert.equal(h.timersAt(2000), 1, '前置：退避定时器在途');
+  h.wc.executeJavaScript = async (s) => { h.injected.push(s); return null; };
+  h.wc.emit('did-finish-load'); await flush();   // 装载事件在退避窗内先成功
+  assert.equal(h.api.perfState().overlaySentByWc.has(h.wc.id), true, '装载事件注入成功：记账恢复');
+  assert.equal(h.timersAt(2000), 0, '在途重试被撤销：健康实例不会被过期定时器摘了重挂');
+  assert.equal(overlayTransfers(h).length, 1, '只发生了一次真实传输');
+});
+
+test('a throwing post-inject push is not miscounted as an injection failure', async () => {
+  const h = harness(); await flush(); h.injected.length = 0;
+  h.evalCode('scheduleRetry = () => { throw new Error("boom"); }');   // afterInject 末步抛错：注入本身已成功
+  h.wc.emit('dom-ready'); await flush();
+  assert.equal(h.api.perfState().overlaySentByWc.has(h.wc.id), true, '补推抛错不算注入失败：记账保留');
+  assert.equal(h.consoleErrors().filter((l) => l.includes('overlay inject failed')).length, 0, '不误标注入失败、不排重试');
+  assert.equal(h.timersAt(2000) + h.timersAt(5000), 0, '不安排任何重试定时器');
+  assert.ok(h.consoleErrors().some((l) => l.includes('overlay post-inject push failed')), '补推错误留一行自己的日志');
+});
+
+test('the pending retry stands down while the host is shutting down', async () => {
+  const h = harness(); await flush(); h.injected.length = 0;
+  h.wc.executeJavaScript = async () => { throw new Error('rejected'); };
+  h.wc.emit('dom-ready'); await flush();
+  assert.equal(h.timersAt(2000), 1, '前置：退避定时器在途');
+  h.evalCode('shuttingDown = true');
+  h.runTimer(2000); await flush();
+  assert.equal(overlayTransfers(h).length, 0, '退出中不再向活页发脚本');
+  assert.equal(h.consoleErrors().filter((l) => l.includes('overlay inject failed')).length, 1, '只留原始失败那一行日志');
+});

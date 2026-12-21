@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -1063,7 +1064,7 @@ class DoctorTests(unittest.TestCase):
 
     # ---------- 主进程业务域（只读监督核自己落盘的 .main-gen/evidence.json）----------
 
-    def _write_domain_evidence(self, groups=None, pid=4242):
+    def _write_domain_evidence(self, groups=None, pid=4242, started_at=7):
         rows = {}
         for name, row in {"git": {}, "turn-text": {}, **(groups or {})}.items():
             rows[name] = {"state": row.get("state", "ACTIVE"), "reason": row.get("reason", ""),
@@ -1071,8 +1072,16 @@ class DoctorTests(unittest.TestCase):
         path = self.runtime / ".main-gen" / "evidence.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"schema": 1, "abi": 1, "runtimeInstanceId": "inst-1",
-                                    "identity": {"pid": pid, "startedAt": 7}, "state": "ACTIVE",
+                                    "identity": {"pid": pid, "startedAt": started_at}, "state": "ACTIVE",
                                     "reload": {"allowed": True}, "groups": rows}), encoding="utf-8")
+        return path
+
+    def _write_diag(self, name="diag-0.json", mtime=None):
+        """写一份 diag 文件；mtime 传秒级时间戳时用 os.utime 钉死（判「本会话 / 上一会话」用）。"""
+        path = self.runtime / name
+        path.write_text(json.dumps({"version": "v-test", "mount": True}), encoding="utf-8")
+        if mtime is not None:
+            os.utime(path, (mtime, mtime))
         return path
 
     def test_domain_line_is_absent_without_the_new_bootstrap_and_explains_a_missing_evidence(self):
@@ -1096,16 +1105,18 @@ class DoctorTests(unittest.TestCase):
     def test_domain_line_warns_only_while_a_live_supervisor_has_a_group_out_of_service(self):
         _report, baseline = self.run_doctor()
         self._write_domain_evidence()
+        self._write_diag()   # 渲染层挂载有证据：随监督核在场的运行多出一条 OK（with_mount）
+        with_mount = {**baseline, "OK": baseline["OK"] + 1}
         with mock.patch.object(INSTALLER, "process_alive", return_value=True):
             report, counts = self.run_doctor()
             self.assertLine(report, "OK", "主进程业务域", "监督核在运行（PID 4242）；2 组全部在用")
-            self.assertEqual(counts, baseline)
+            self.assertEqual(counts, with_mount)
             ready = self.runtime / ".main-gen" / "ready"
             ready.mkdir()
             (ready / "git.json").write_text("{}", encoding="utf-8")
             report, counts = self.run_doctor()
             self.assertLine(report, "OK", "主进程业务域", "1 份就绪清单待核对（窗口全部隐藏或热更关闭时监督核不核对）")
-            self.assertEqual(counts, baseline, "待核对的清单是中性的：热更关闭时它会一直留到重启")
+            self.assertEqual(counts, with_mount, "待核对的清单是中性的：热更关闭时它会一直留到重启")
             self._write_domain_evidence({"git": {"state": "DEGRADED", "reason": "回退失败：健康检查未通过"}})
             (ready / "git.json").unlink()
             before = snapshot(self.runtime)
@@ -1114,6 +1125,65 @@ class DoctorTests(unittest.TestCase):
         self.assertLine(report, "WARN", "主进程业务域", "监督核在运行（PID 4242）；1 组在用；git DEGRADED：回退失败：健康检查未通过")
         self.assertTrue(any(action.endswith("让停用的业务域按规范路径重新装配") for action in self.actions(report)))
         self.assertEqual((counts["WARN"], counts["FAIL"]), (baseline["WARN"] + 1, 0))
+
+    # ---------- 渲染层挂载核验（issue #1010：注入文本在位 ≠ 送码成功过，diag 是渲染层执行过的直接证据）----------
+
+    def test_render_mount_line_is_absent_while_the_supervisor_is_not_running(self):
+        self._write_domain_evidence()
+        self._write_diag(mtime=1_000_000_000)
+        with mock.patch.object(INSTALLER, "process_alive", return_value=False):
+            report, _counts = self.run_doctor()
+        self.assertNotIn("渲染层挂载", report, "进程都不在：挂载无从谈起，不在这组里出行")
+
+    def test_render_mount_line_is_ok_with_diag_written_in_this_session(self):
+        self._write_domain_evidence()   # 夹具 startedAt=7（1970 年）：任何现存 diag 都算本会话写入
+        self._write_diag()
+        with mock.patch.object(INSTALLER, "process_alive", return_value=True):
+            report, counts = self.run_doctor()
+        self.assertLine(report, "OK", "渲染层挂载", "本会话已写入 diag-0.json")
+        self.assertEqual(counts["FAIL"], 0)
+
+    def test_render_mount_line_warns_when_this_session_has_no_mount_evidence(self):
+        _report, baseline = self.run_doctor()
+        self._write_domain_evidence(started_at=2_000_000_000_000)   # 2033 年：夹具钟钉在未来
+        self._write_diag(mtime=1_000_000_000)                       # 2001 年：只可能是上一会话写的
+        with mock.patch.object(INSTALLER, "process_alive", return_value=True):
+            report, counts = self.run_doctor()
+        expected = time.strftime("%Y-%m-%d %H:%M", time.localtime(1_000_000_000))   # 与实现同一换算：断言不钉时区
+        self.assertLine(report, "WARN", "渲染层挂载", f"停留在上一会话（{expected}）")
+        self.assertTrue(any("重跑本命令" in action for action in self.actions(report)),
+                        "建议动作先排除「窗口一直隐藏」这种正常态，再指引重启与带日志反馈")
+        self.assertEqual((counts["WARN"], counts["FAIL"]), (baseline["WARN"] + 1, 0))
+
+    def test_render_mount_line_warns_when_no_diag_file_exists_at_all(self):
+        self._write_domain_evidence()
+        with mock.patch.object(INSTALLER, "process_alive", return_value=True):
+            report, counts = self.run_doctor()
+        self.assertLine(report, "WARN", "渲染层挂载", "运行目录里没有 diag-*.json")
+        self.assertEqual(counts["FAIL"], 0, "盲区（窗口自启动起一直隐藏）照说成 WARN 不升级成 FAIL")
+
+    def test_render_mount_compares_at_realistic_epoch_scale_and_boundary(self):
+        """量级与边界钉死：mtime（秒）必须先 ×1000 再比 startedAt（毫秒），等值判本会话。
+        退化极值（7 与 2e12）下单位混损与 >= 换 > 都同向存活，只有真实量级能抓住；
+        mtime 取整秒（×1000 无浮点毛刺），等值边界才钉得住。"""
+        self._write_diag(mtime=1_766_300_000)
+        self._write_domain_evidence(started_at=1_766_300_000_000)   # 等值边界：应判本会话
+        with mock.patch.object(INSTALLER, "process_alive", return_value=True):
+            report, _counts = self.run_doctor()
+        self.assertLine(report, "OK", "渲染层挂载", "本会话已写入 diag-0.json")
+        self._write_domain_evidence(started_at=1_766_300_060_000)   # diag 早于监督核启动一分钟：上一会话
+        with mock.patch.object(INSTALLER, "process_alive", return_value=True):
+            report, _counts = self.run_doctor()
+        self.assertLine(report, "WARN", "渲染层挂载", "停留在上一会话")
+
+    def test_render_mount_picks_the_newest_diag_file(self):
+        fresh = self._write_diag("diag-1.json")            # 窗口序号新的这份才是本会话的
+        self._write_diag("diag-0.json", mtime=1_000_000_000)   # 旧会话残留
+        self._write_domain_evidence(started_at=int(fresh.stat().st_mtime * 1000) - 60_000)
+        with mock.patch.object(INSTALLER, "process_alive", return_value=True):
+            report, _counts = self.run_doctor()
+        # 多份 diag 里取最新：收窄成只认 diag-0.json 的实现会拿旧会话残留比出 WARN，这里该红
+        self.assertLine(report, "OK", "渲染层挂载", "本会话已写入 diag-1.json")
 
     # ---------- 开发部署备份积压提示（zusage-doctor.md（git 历史） 检查项「开发部署备份」）----------
 
