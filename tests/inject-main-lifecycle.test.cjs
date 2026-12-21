@@ -844,10 +844,14 @@ test('overlay injection retry budget is bounded, resets on navigation and is wit
   assert.equal(h.api.perfState().overlayRetryCountByWc.has(h.wc.id), false, '新文档重置重试计数');
   h.wc.emit('dom-ready'); await flush();
   assert.equal(h.timersAt(2000), 1, '新文档从第一档重新开始重试');
-  // 窗口销毁：待触发定时器随窗撤销
+  // 窗口销毁：待触发定时器随窗撤销，计数与跳过日志限流标记一并清
+  h.wc.getURL = () => 'https://example.com/late';   // 不发 did-navigate：同文档内先留下跳过限流标记
+  h.wc.emit('dom-ready'); await flush();
+  assert.equal(h.api.perfState().overlaySkipLoggedByWc.has(h.wc.id), true, '前置：跳过限流标记在');
   h.wc.emit('destroyed');
   assert.equal(h.timersAt(2000), 0, '销毁即撤重试定时器');
   assert.equal(h.api.perfState().overlayRetryCountByWc.has(h.wc.id), false, '销毁即清重试计数');
+  assert.equal(h.api.perfState().overlaySkipLoggedByWc.has(h.wc.id), false, '销毁即清跳过日志限流标记');
 });
 
 test('a non-host page on a main window is skipped with one log line per document', async () => {
