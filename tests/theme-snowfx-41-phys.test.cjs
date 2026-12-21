@@ -75,11 +75,14 @@ test("F11 stampFoot：面质量差 <1e-9，高度下降、密度上升；重复�
     if (after.heights[i] < before.heights[i] - 1e-12) shorter++;
   }
   assert.ok(denser > 0 && shorter > 0, "核内密度上升、高度下降：" + denser + "/" + shorter + " 列");
-  /* 重复交互：密度钳在 ZU_SNOW_DENSITY_MAX=3.5，质量始终不变 */
+  /* 重复交互：密度钳在 ZU_SNOW_DENSITY_MAX=3.5，质量始终不变；踩实保底 0.4px（不把列踩穿成地形黑纹） */
   for (let i = 0; i < 120; i++) sim.stampFoot(GROUND, 240, 30, 1);
   const worn = sim.snapshot().piles[GROUND];
   assert.ok(Math.max(...worn.density) <= 3.5 + 1e-9, "密度有界：" + Math.max(...worn.density));
   assert.ok(Math.abs(faceMass(worn) - massBefore) < 1e-9, "重复踩踏仍不丢雪：" + Math.abs(faceMass(worn) - massBefore));
+  let woreThrough = 0;
+  for (let i = 0; i < before.heights.length; i++) if (before.heights[i] > 1 && worn.heights[i] > 0 && worn.heights[i] <= 0.35) woreThrough++;
+  assert.equal(woreThrough, 0, "踩实保底：有雪的列不被踩穿到 ≤0.35px：" + woreThrough);
   pileSane(worn, "worn");
   /* 时间压实：雪体子步把深雪列的高度换成密度，Σh·ρ·w 严格不变（pile 直构，排除落雪干扰） */
   const pile = api.zuSnowCreatePile({ id: "b", epoch: 1, kind: "floor", role: "ground", x0: 0, x1: 400, baseY: 400, legal: true }, 24, 134, true);
@@ -430,7 +433,7 @@ test("靠墙雪堤避开被控件压住的列：窄窗地面横贯全窗、输�
 });
 
 /* ---------- 1.3.2 后段：铲车推平两侧雪堤＋慢回长（用户：除雪时两侧的雪堆雪丘没有清理掉） ---------- */
-test("铲车推平两侧雪堤：刀过处削到残根、账本不动；之后按长周期回长大半", () => {
+test("铲车推平两侧雪堤：刀过处清到 0（与中间被清空的地面一致）、账本不动；之后按 tau150s 回长", () => {
   const SURF = [{ id: "g", epoch: 1, kind: "floor", role: "ground", x0: 0, x1: 600, top: 0, baseY: 400, legal: true }];
   const sim = api.zuSnowCreateSimulation({ width: 600, height: 400, maxDepth: 44, rng: lcg(4234), snowBody: true, surfaces: SURF });
   assert.equal(sim.setGeometry(SURF, { width: 600, height: 400 }, { x: 0, y: 0, width: 600, height: 400 }), true, "带雪视口建堤");
@@ -440,14 +443,15 @@ test("铲车推平两侧雪堤：刀过处削到残根、账本不动；之后�
   assert.equal(sim.requestPlow("manual", 0), true, "铲车出发");
   for (let i = 0; i < 60 * 12 && sim.snapshot().plow; i++) sim.advance(1 / 60);
   assert.ok(!sim.snapshot().plow, "铲车跑完");
-  /* 左端最先被推平、铲程后半段已在回长（≈stub＋7s 回长 ≈ 24）；右端最后过刀、贴残根（≈15.9）。 */
-  assert.ok(liftAt(199) < peak * 0.2 + 2, "右端（最后过刀）削到残根：" + liftAt(199).toFixed(1) + "（峰 " + peak.toFixed(1) + "）");
-  assert.ok(liftAt(0) < peak * 0.35, "左端（最先过刀）推平后仅余残根＋回长：" + liftAt(0).toFixed(1));
+  /* 右端最后过刀 ≈0；左端最先过刀、铲程后半段已回长（tau150：7s ≈ 4.7px）——都远低于残根时代的 15.8。 */
+  assert.ok(liftAt(199) < 2, "右端（最后过刀）清到 0：" + liftAt(199).toFixed(2));
+  assert.ok(liftAt(0) < 8, "左端（最先过刀）清空＋少量回长：" + liftAt(0).toFixed(2));
   const led = sim.ledger();
   assert.ok(Math.abs(led.error) <= led.input * 0.001, "堤不在账本里，推平不动守恒：" + led.error.toExponential(2));
-  /* 回长：tau 75s → 60 秒后 ≈55%（stub 15.8 + (峰−stub)×0.55 ≈ 65 > 峰的 45%） */
+  /* 回长：tau 150s → 60 秒后 ≈33%（清空状态能维持一分钟以上，用户拍板 75s 回长太快看不见清空） */
   for (let i = 0; i < 60 * 60; i++) sim.advance(1 / 60);
-  assert.ok(liftAt(0) > peak * 0.45, "一分钟后堤回长大半：" + liftAt(0).toFixed(1));
+  const regrow = liftAt(0);
+  assert.ok(regrow > peak * 0.22 && regrow < peak * 0.55, "一分钟后堤回长三分之一：" + regrow.toFixed(1));
 });
 
 /* ---------- F13 fogDensity：只读 0..1，落雪通量驱动、指数衰减 ---------- */

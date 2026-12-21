@@ -117,7 +117,7 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
    * 1.3.2 后段：堤参与「清扫↔积累」循环——bankLift＝当前抬升（铲刀过境削到残根）、bankLiftMax＝设计堤形
    * （回长目标，tau 75s）；两者都不进账本，推平／回长不动雪量守恒。 */
   var bankFill = null, bankLift = null, bankLiftMax = null;
-  var ZU_SNOW_BANK_REGROW_TAU = 75, ZU_SNOW_BANK_STUB = 0.15;
+  var ZU_SNOW_BANK_REGROW_TAU = 150;
   function topCurveY(cx) {
     if (raised && cx >= raised.left && cx < raised.right) return raised.y;
     if (radii.tl > 0.01 && cx < x0 + radii.tl) {
@@ -297,20 +297,18 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
     var left = Math.min(a, b), right = Math.max(a, b);
     return right < raised.left || left >= raised.right || (left >= raised.left && right < raised.right);
   }
-  /* 铲刀过境推平堤（1.3.2 后段，用户：除雪时两侧的雪堆没有清理掉）：刀口扫过的列把当前抬升削到残根
-   * （≥2px 或 15%，留一点被压实的雪脚），返回削掉的「堤面积」（px²，供调用方喷雪屑）。堤不在账本里，
+  /* 铲刀过境推平堤（1.3.2 后段，用户：除雪时两侧的雪堆没有清理掉）：刀口扫过的列把当前抬升清到 0
+   * （推平后与中间被清空的地面一致、透出背景），返回削掉的「堤面积」（px²，供调用方喷雪屑）。
+   * 之后 bankTick 按长周期回长（tau 150s，用户反馈 75s 回长太快、清空状态看不见）。堤不在账本里，
    * 推平不动雪量守恒。 */
   function plowErodeBank(left, right) {
     if (!bankLift || role !== "ground") return 0;
     var first = indexAt(Math.max(x0, left)), last = indexAt(Math.min(x1, right)), area = 0;
     for (var i = first; i <= last; i++) {
       if (bankLift[i] <= 0) continue;
-      var stub = Math.max(2, bankLiftMax[i] * ZU_SNOW_BANK_STUB);
-      if (bankLift[i] > stub) {
-        area += (bankLift[i] - stub) * binW[i];
-        bankLift[i] = stub;
-        baseProfile[i] = baseY - bankLift[i];
-      }
+      area += bankLift[i] * binW[i];
+      bankLift[i] = 0;
+      baseProfile[i] = baseY;
     }
     return area;
   }
@@ -648,6 +646,9 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
       var nextRho = density[i] + (ZU_SNOW_DENSITY_MAX - density[i]) * kernel * pressure * 0.6;
       if (!(nextRho > density[i])) continue;
       var columnMass = heights[i] * density[i] * binW[i];
+      /* 踩实保底 0.4px（1.3.2 后段，用户：雪堆上的黑色竖纹）：反复踩踏把列高压穿到 ≤0.02 会变成「地形列」，
+       * 沿 walk 路径拉出一条条黑色竖纹；低于 0.4px 就不再压实（质量守恒不动，只是这列踩不动了）。 */
+      if (columnMass / (nextRho * binW[i]) < 0.4) continue;
       density[i] = nextRho;
       heights[i] = columnMass / (nextRho * binW[i]);
       changed = true;
