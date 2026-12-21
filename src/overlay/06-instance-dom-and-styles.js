@@ -2,7 +2,8 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v852";   // v851 old → v852 new（资源与性能监控加「主题」页签：动态主题包跑在隔离世界、它自带的只读诊断钩子主世界读不到——主进程主题域新增只读动作 theme-diag
+    var VERSION = "v853";   // v852 old → v853 new（生成性能浮层紧凑化：默认 760×400 CSS px（原 960×530，面积约减 40%），按视口四档 800×420／760×400／720×380／680×360；字号在 HUD 根上收一档（正文 12、说明 11、图表标签 10.5、主值 24、统计数字 16），统计行定高、各状态与档位间外层尺寸一致；左栏行高 35→24、760 宽下完整显示 6 行；模型名与图例 chip 放不下时换「家族…后缀」智能省略；柱状图数值标签单排放不下时按顶边对齐叠一排、顶部留白按真实高度换算；柱宽上限 24→20、节点与柱顶圆角同步收小；窄屏渐进收起阈值随新宽度改为 680／540）
+    // 上一版（主线）：v851 old → v852 new（资源与性能监控加「主题」页签：动态主题包跑在隔离世界、它自带的只读诊断钩子主世界读不到——主进程主题域新增只读动作 theme-diag
     //   经既有原语读一次 __raxThemeDiag／__raxSceneStats／__raxDiag；渲染端新分片 05-resmon-theme 只在页签打开期间搭 Tooltip 心跳采样，派生帧率／场景耗时／积雪上传速率，
     //   画三卡＋渲染／负载／资源／状态；原生主题、会话失败、文档隐藏、离开页签零请求，不翻 __raxSnowDebug、不改主题包与协议；主进程主题域是热换域，零重启生效）
     // 上一版（主线）：v850 old → v851 new（主题包版本顺延：snowtale 1.3.1→1.3.2、snowtale.schema 1.1.0→1.1.1——冰棱每帧写回宽高不再回弹闪烁、

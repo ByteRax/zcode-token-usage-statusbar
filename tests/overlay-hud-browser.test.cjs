@@ -24,6 +24,10 @@ const SID = 'sess_main_a';
 const HUD_LS = { 'zusage3.tipHoverMs': '0', 'zusage3.hudMode': '"classic"', 'zusage3.hudLive': 'false' };   // 旧偏好残留：不读不写＝迁移幂等
 const HOST_THEME_CSS = '/* 取自安装版 ZCode 渲染端样式表的宿主语义色（浅色 zai-light、深色 zai-dark），供夹具页还原真实主题 */\n:root {\n--color-tooltip: #f0f0f0;\n--color-tooltip-foreground: #0d0d0d;\n--color-tooltip-tag-foreground: #5c5c5c;\n--color-foreground: oklch(20.5% 0 0);\n--color-border: #0d0d0d1a;\n--color-card: #fff;\n--color-popover: #fff;\n--color-popover-border: #0d0d0d1a;\n--color-popover-foreground: oklch(20.5% 0 0);\n--color-hover: #0d0d0d0d;\n--color-menu-hover: #f0f0f0;\n--color-background: #f8f8f8;\n--color-success: #1e8a3e;\n--color-warning: #e07b00;\n--color-destructive: #e03131;\n--color-usage-chart-1: #0b7fff;\n--color-usage-chart-2: #1e8a3e;\n--color-usage-chart-3: #9e77ed;\n--color-brand: #000;\n--color-primary: #000;\n--color-primary-foreground: #fff;\n--color-input: #fff;\n--color-input-border: #0d0d0d1a;\n--color-input-border-focused: #0d0d0d26;\n--color-secondary: #e6e6e6;\n--color-surface: #0d0d0d08;\n}\nhtml.dark {\n--color-tooltip: #2b2b2b;\n--color-tooltip-foreground: #f8f8f8;\n--color-tooltip-tag-foreground: #adadad;\n--color-foreground: oklch(97% 0 0);\n--color-border: #ffffff1a;\n--color-card: #2b2b2b;\n--color-popover: #2b2b2b;\n--color-popover-border: #ffffff1a;\n--color-popover-foreground: oklch(97% 0 0);\n--color-hover: #ffffff0d;\n--color-menu-hover: #363636;\n--color-background: #161616;\n--color-success: #46bf72;\n--color-warning: #ff8a30;\n--color-destructive: #ff5c5c;\n--color-usage-chart-1: #4099ff;\n--color-usage-chart-2: #46bf72;\n--color-usage-chart-3: #7b5ce5;\n--color-brand: #fff;\n--color-primary: #fff;\n--color-primary-foreground: #000;\n--color-input: #2b2b2b;\n--color-input-border: #ffffff1a;\n--color-input-border-focused: #ffffff26;\n--color-secondary: #363636;\n--color-surface: #ffffff0d;\n}';
 const CELL = '#pane-a .zusage-root .zu-main > .it.zu-speed';
+/* V4.6 紧凑化：外层尺寸按视口分四档（specs/raxbox-performance.md §8 V4.6）——≥1600 → 800×420；1280–1599 → 760×400；1024–1279 → 720×380；800–1023 → 680×360；
+ * 更窄＝视口减 24px 边距（内容区高沿用 680 档）。V4.5 的 880／960 与内容区 330 已被替代。 */
+const hudW = vw => Math.min(vw >= 1600 ? 800 : vw >= 1280 ? 760 : vw >= 1024 ? 720 : 680, vw - 24);
+const hudSplitH = vw => vw >= 1600 ? 245 : vw >= 1280 ? 225 : vw >= 1024 ? 205 : 185;
 
 function pyEnv(dir) { return { PATH: process.env.PATH, HOME: dir, USERPROFILE: dir, ZCODE_SESSION_DB_PATH: path.join(dir, 'db.sqlite') }; }
 function pyRun(args, env) {
@@ -295,7 +299,7 @@ test('V4.4 悬停打开走真实链路：轮次主图、模型行、耗时构成
     const tag = `${theme}/${width}`;
     await load(b, { frame, width, narrow, theme, hostTheme: true });
     await openHud(b);
-    const wantW = Math.min(width >= 1200 ? 960 : 880, width - 24);   // V4.5：双栏默认 880（视口 ≥1200 时 960），未固定与固定同宽
+    const wantW = hudW(width);   // V4.6：按视口分四档（原 V4.5 的 880／960），未固定与固定同宽
     const before = await b.evaluate(READ_HUD);
     assert.equal(before.enrich, 'loading', `${tag}：主进程还没回包，如实显示读取中`);
     assert.equal(before.w, wantW, `${tag}：HUD 宽度`);
@@ -333,11 +337,11 @@ test('V4.4 悬停打开走真实链路：轮次主图、模型行、耗时构成
         if (l2.h > 0) break;
         await delay(150);
       }
-      assert.equal(l2.vis, 'hidden', `${tag}：闲置态 line2 藏字`); assert.ok(l2.h >= 18 && l2.h <= 21, `${tag}：闲置态 line2 仍占一行（${l2.h}px）`);
-      assert.equal(parseFloat(l2.mh) > 15, true, 'min-height 占位生效');
+      assert.equal(l2.vis, 'hidden', `${tag}：闲置态 line2 藏字`); assert.ok(l2.h >= 14 && l2.h <= 18, `${tag}：闲置态 line2 仍占一行（${l2.h}px；V4.6 正文字号 12px 的一行）`);
+      assert.equal(parseFloat(l2.mh) > 13, true, 'min-height 占位生效');
       await shot(b, `v45-hover-line2-reserved-${tag.replace('/', '-')}`);
     }
-    const wantCells = hud.low === '1' ? 2 : (width - 24 >= 720 ? 5 : 3);   // 低高度档留前 2 个辅助格；可用宽不足约 720 留前 3 个
+    const wantCells = hud.low === '1' ? 2 : (hudW(width) - 28 >= 680 ? 5 : hudW(width) - 28 <= 439 ? 2 : 3);   // 低高度档留前 2 个辅助格；可用宽不足约 680 留前 3 个、不足约 440 留前 2 个（V4.6 阈值：三格会把速度数字截成「18…」）
     assert.equal(hud.stats.length, wantCells, `${tag}：统计行可见辅助格 ${wantCells} 个（低高度档／窄容器按档收起）`);
     assert.equal(hud.stats[0].replace('最新轮', ''), '100.0', `${tag}：最新轮＝turn_mixed 的轮均（${hud.stats[0]}）`);
     const reqCell = hud.stats.find(x => /请求数/.test(x));   // 窄屏与低高度档收起后几个辅助格：在场的才核
@@ -764,7 +768,7 @@ test('V4.5 固定与收起：固定按钮、外点收起、Esc 收起（无选�
   await clickStable(b, '[data-zu-hud-act="pin"]');
   let hud = await b.evaluate(READ_HUD);
   assert.equal(hud.pinned, true, '固定');
-  assert.equal(hud.w, Math.min(hud.vw >= 1200 ? 960 : 880, hud.vw - 24), '固定态与未固定同宽（V4.5：固定只改关闭策略）');
+  assert.equal(hud.w, hudW(hud.vw), '固定态与未固定同宽（V4.6 四档尺寸；固定只改关闭策略）');
   await clickStable(b, '[data-zu-hud-act="pin"]');   // 撑宽后按钮挪位，重取再点
   hud = await b.evaluate(READ_HUD);
   assert.equal(hud.pinned, false, '再点解除');
@@ -1169,7 +1173,8 @@ test('折线图（V4.5 起手动切换）：没有速度数值的轮不画圆点
   /* 留下来的每一枚刻度都要落在它自己那一轮的圆点正下方（刻度被拽到图的两边时，读到的时刻对不上点） */
   const ticksUnderDots = (g, tag) => {
     assert.equal(g.ticks.length, g.dots.length, tag + '：有速度的轮各一枚刻度 ' + JSON.stringify(g.ticks));
-    g.tickXs.forEach((x, k) => assert.ok(g.dotXs.some(dx => Math.abs(dx - x) <= 3), tag + '：第 ' + k + ' 枚刻度（' + g.ticks[k] + '，横向 ' + x.toFixed(1) + '）落在某个圆点正下方 ' + JSON.stringify(g.dotXs.map(v => v.toFixed(1)))));
+    g.tickXs.forEach((x, k) => assert.ok(g.dotXs.some(dx => Math.abs(dx - x) <= 5), tag   // V4.6 绘图区变窄：贴边刻度横移最多半个刻度宽（原 3px）
+     + '：第 ' + k + ' 枚刻度（' + g.ticks[k] + '，横向 ' + x.toFixed(1) + '）落在某个圆点正下方 ' + JSON.stringify(g.dotXs.map(v => v.toFixed(1)))));
   };
   let g = await fresh();   // 真实夹具：三轮都有速度
   assert.equal(g.kind, 'trend', '前提：已切到折线图');
@@ -1393,7 +1398,7 @@ test('V4.5 双栏结构（真实链路·models 夹具）：1/2/10/20/50 个模�
     assert.equal(geo.pageX, 0, `${n} 模型：页面无横向滚动`); assert.equal(hud.overflowX, false);
     assert.equal(geo.scrolls, n >= 10, `${n} 模型：榜单是否出现滚动条`);
     heights[n] = hud.tipH;
-    assert.equal(hud.w, 960, `${n} 模型：视口 1200 下宽 960`);
+    assert.equal(hud.w, hudW(1200), `${n} 模型：视口 1200 下宽 ${hudW(1200)}（V4.6）`);
     /* 指针走廊：浮层与速度格之间留 8px（浮层高含自己的内边距与边框——少算这一圈会压进速度格顶部） */
     assert.ok(Math.abs(hud.anchorTop - 8 - hud.bottom) <= 1 || Math.abs(hud.top - 8 - hud.anchorBottom) <= 1,
       `${n} 模型：浮层与速度格之间正好 8px 走廊（tip ${hud.top}–${hud.bottom}，速度格 ${hud.anchorTop}–${hud.anchorBottom}）`);
@@ -1460,7 +1465,10 @@ test('V4.5 右栏图例行（真实链路·models 夹具）：最多 3 枚 chips
     assert.ok(lg.chips.length >= 1 && lg.chips.length <= 3, `${tag}：图例 1–3 枚 chips，实际 ${lg.chips.length}`);
     for (const ch of lg.chips) {
       assert.equal(ch.tag, 'BUTTON', `${tag}：chip 是按钮`); assert.equal(ch.act, 'pick');
-      assert.equal(ch.name, ch.full, `${tag}：chip 显示完整模型名`);
+      /* V4.6：单枚最宽 min(230px, 行宽 32%)——放得下显示完整模型名；放不下换「家族…后缀」智能省略（头、尾都取自全名，title 给全名），不做尾部省略号截断 */
+      const parts = ch.name.split(/\u2026/);
+      assert.ok(ch.name === ch.full || (parts.length === 2 && parts[0] && parts[1] && ch.full.startsWith(parts[0]) && ch.full.endsWith(parts[1])),
+        `${tag}：chip 显示完整模型名，或放不下时「家族…后缀」（显示「${ch.name}」，全名「${ch.full}」）`);
       assert.equal(ch.clipped, false, `${tag}：chip「${ch.name}」没被裁成省略号`);
     }
     const moreN = lg.more ? Number((lg.more.match(/\d+/) || [0])[0]) : 0;
@@ -1820,10 +1828,10 @@ test('V4.5 定位与降级（真实链路）：低高度 420 进低高度档（�
     const hud = await b.evaluate(READ_HUD);
     assert.equal(hud.low, '1', '低高度档');
     assert.ok(hud.tipTop >= 8 && hud.tipTop + hud.tipH <= 412, `浮层在视口安全边距内（top ${hud.tipTop}，高 ${hud.tipH}）`);
-    assert.ok(hud.splitH >= 200 && hud.splitH <= 330, `内容区保底（${hud.splitH}px）`);
+    assert.ok(hud.splitH >= 150 && hud.splitH <= hudSplitH(1200), `内容区保底（${hud.splitH}px；V4.6 下限 150、上限＝当前档位 ${hudSplitH(1200)}）`);
     assert.equal(hud.insightHidden, false, '洞察入口可见');
     assert.equal(hud.inView, true); assert.equal(hud.overflowX, false);
-    assert.equal(hud.w, 960);
+    assert.equal(hud.w, hudW(1200));
     const lowGeo = await b.evaluate(`(() => { const t = document.querySelector('.zusage-tip-root'), h = t.querySelector('.zu-perf-hud'), tb = h.parentElement, r = t.getBoundingClientRect(), lg = h.querySelector('.zu-hud-legend-seg');
       return { tbOverflow: getComputedStyle(tb).overflowY, tbMax: getComputedStyle(tb).maxHeight, timerowBottom: h.querySelector('.zu-hud-timerow').getBoundingClientRect().bottom,
         legendBottom: lg ? lg.getBoundingClientRect().bottom : 0, footBottom: h.querySelector('.zu-hud-art-foot').getBoundingClientRect().bottom, tipBottom: r.bottom,
@@ -1836,12 +1844,12 @@ test('V4.5 定位与降级（真实链路）：低高度 420 进低高度档（�
     await shot(b, 'v45-low-420');
     await park(b);
   }
-  {   // 可用宽 740：占比列收起、左栏 37%
+  {   // 可用宽 740（V4.6 的 680 档，浮层宽 680、内容宽 652 ≤ 679）：占比列收起、左栏 37%
     const { b, frame, domain } = await setup(t, 'models:10', MSID);
     await load(b, { frame, sid: MSID, hostTheme: true, width: 740 });
     await openHud(b); await roundTrip(b, domain);
     const hud = await b.evaluate(READ_HUD);
-    assert.equal(hud.w, 716);
+    assert.equal(hud.w, hudW(740));
     const cols = await b.evaluate(`(() => { const h = document.querySelector('.zu-perf-hud'); const sp = h.querySelector('[data-zu-hud-f=split]').getBoundingClientRect(); return { share: getComputedStyle(h.querySelector('.zu-hud-share')).display, aside: h.querySelector('.zu-hud-aside').getBoundingClientRect().width, split: sp.width, stats: [...h.querySelectorAll('.zu-hud-stat')].filter(e => getComputedStyle(e).display !== 'none').length }; })()`);
     assert.equal(cols.share, 'none', '占比列收起'); assert.ok(cols.aside / cols.split > 0.365 && cols.aside / cols.split < 0.375, `左栏 37%（${cols.aside}/${cols.split}）`); assert.equal(cols.stats, 3, '后两个辅助格收起（主值格不计）');
     assert.equal(hud.overflowX, false);
@@ -1922,7 +1930,7 @@ test('V4.5 双入口（真实链路）：精简模式速率 chip 的浮层（tps
   await b.waitFor(`(() => { const t = document.querySelector('.zusage-tps-tip'); return !!(t && t.style.display === 'block' && t.querySelector('.zu-perf-hud')); })()`, 'chip 的浮层没有打开', 400);
   await roundTripAny(b, domain, null, '.zusage-tps-tip .zu-perf-hud');
   let hud = await b.evaluate(READ_TPS);
-  assert.equal(hud.w, 960, '精简 chip 浮层与主浮层同宽');
+  assert.equal(hud.w, hudW(hud.vw), '精简 chip 浮层与主浮层同宽（V4.6 四档尺寸）');
   assert.equal(hud.kind, 'bars'); assert.equal(hud.rankRows.length, 10, '左栏排行');
   assert.equal(hud.inView, true); assert.equal(hud.overflowX, false);
   assert.ok(hud.tipTop >= 8, `浮层在视口内（top ${hud.tipTop}）`);
@@ -1943,7 +1951,7 @@ test('V4.5 实时与韧性（真实链路）：读取中／域不可用的左栏
   await openHud(b);
   let hud = await b.evaluate(READ_HUD);
   const hLoading = hud.tipH;
-  assert.equal(hud.enrich, 'loading'); assert.equal(hud.rankRows.length, 0, '读取中：榜单是占位'); assert.equal(hud.splitH, 330);
+  assert.equal(hud.enrich, 'loading'); assert.equal(hud.rankRows.length, 0, '读取中：榜单是占位'); assert.equal(hud.splitH, hudSplitH(hud.vw));
   /* 域不可用（旧主进程）：回执 ok:false unavailable → HUD 标注不可用，不报错不空白，总高不变 */
   const request = await b.evaluate(`(() => { const q = (window.__zusagePluginRequests || []).filter(x => x.action === 'perf-recent' || x.action === 'perf-snapshot'); const r = q[q.length - 1]; return r ? { requestId: r.requestId } : null; })()`);
   await b.evaluate(`window.__zusagePluginResult(${JSON.stringify(Object.assign({ id: request.requestId }, { ok: false, status: 'unavailable', reason: 'restart_required' }))})`);
@@ -2014,4 +2022,118 @@ test('V4.5 混合轮下钻（真实点击，models:10:x）：最新轮是多请�
   await press(b, 'Escape');
   hud = await b.evaluate(READ_HUD);
   assert.equal(hud.backHidden, true, 'Esc 退下钻'); assert.equal(await b.evaluate(HUD_SHOWN), true, '浮层不收');
+});
+
+/* ---------- V4.6 紧凑化（specs/raxbox-performance.md §8 V4.6） ---------- */
+const COMPACT_GEO = `(() => { const t = document.querySelector('.zusage-tip-root'), h = t.querySelector('.zu-perf-hud'), r = t.getBoundingClientRect();
+  const q = s => h.querySelector(s), R = e => { const x = e.getBoundingClientRect(); return { top: x.top, bottom: x.bottom, h: x.height, w: x.width }; };
+  const l = q('[data-zu-hud-f=rankList]'); const rows = [...h.querySelectorAll('.zu-hud-rank-row')]; const lr = R(l);
+  const full = rows.filter(e => { const x = e.getBoundingClientRect(); return x.height > 0 && x.top >= lr.top - 0.5 && x.bottom <= lr.bottom + 0.5; }).length;
+  const half = rows.filter(e => { const x = e.getBoundingClientRect(); return x.bottom > lr.bottom + 0.5 && x.top < lr.bottom - 0.5; }).length;
+  return { w: r.width, h: r.height, area: r.width * r.height, low: h.getAttribute('data-zu-hud-low'), splitH: R(q('[data-zu-hud-f=split]')).h, statsH: R(q('.zu-hud-stats')).h, topH: R(q('.zu-hud-top')).h,
+    chartH: R(q('.zu-hud-chart')).h, footerH: r.bottom - q('.zu-hud-sep').getBoundingClientRect().top, asideW: R(q('.zu-hud-aside')).w, rowH: rows.length ? R(rows[0]).h : 0, fullRows: full, halfRows: half, rows: rows.length,
+    listScrolls: l.scrollHeight > l.clientHeight + 1, overflowX: t.scrollWidth > t.clientWidth + 1, inView: r.left >= 0 && r.top >= 0 && r.right <= innerWidth + 0.5 && r.bottom <= innerHeight + 0.5,
+    heroFont: getComputedStyle(q('[data-zu-hud-f=hero]')).fontSize, nameFont: q('.zu-hud-rk-name') ? getComputedStyle(q('.zu-hud-rk-name')).fontSize : null,
+    labelFont: (q('.zu-hud-dl') || q('.zu-hud-dl-holder')) ? getComputedStyle(q('.zu-hud-dl') || q('.zu-hud-dl-holder')).fontSize : null }; })()`;
+const NAME_FIT_READ = `(() => [...document.querySelectorAll('.zu-perf-hud .zu-hud-rank-row')].map(e => { const nm = e.querySelector('.zu-hud-rk-nm'), full = e.querySelector('.zu-hud-rk-name'), fit = e.querySelector('.zu-hud-rk-fit');
+  return { full: full.textContent, fit: fit.textContent, clip: nm.classList.contains('zu-hud-rk-clip'), nameHidden: getComputedStyle(full).display === 'none', fitShown: getComputedStyle(fit).display !== 'none',
+    fitOver: fit.scrollWidth > fit.clientWidth + 1, nameOver: full.scrollWidth > full.clientWidth + 1, title: e.getAttribute('title') || '' }; }))()`;
+
+test('V4.6 四档尺寸（真实链路·models 夹具）：视口 1920/1440/1280/1279/1024/1023/800 下外层宽与内容区高各就各位、总高＝内容区高＋恒定外框、主值 24px／模型名 12px、无横向溢出、不脱屏；默认档面积较 V4.5 的 960×530 减约 40%', { skip: fx.skipReason, timeout: 900000 }, async t => {
+  let chrome = null;
+  for (const [vw, w, split] of [[1920, 800, 245], [1440, 760, 225], [1280, 760, 225], [1279, 720, 205], [1024, 720, 205], [1023, 680, 185], [800, 680, 185]]) {
+    const { b, frame, domain } = await setup(t, 'models:10', MSID);
+    await load(b, { frame, sid: MSID, hostTheme: true, width: vw });
+    await openHud(b);
+    const loading = await b.evaluate(COMPACT_GEO);
+    assert.equal(loading.w, w, `视口 ${vw}：读取中也是这一档的宽`);
+    await roundTrip(b, domain);
+    const g = await b.evaluate(COMPACT_GEO), tag = `视口 ${vw}`;
+    assert.equal(g.w, w, `${tag}：外层宽`); assert.equal(g.w, hudW(vw), `${tag}：与四档表一致`);
+    assert.equal(g.splitH, split, `${tag}：内容区高`);
+    assert.equal(g.low, '0', `${tag}：900 高的视口不进低高度档`);
+    chrome = chrome == null ? Math.round((g.h - g.splitH) * 10) / 10 : chrome;
+    assert.ok(Math.abs(g.h - g.splitH - chrome) <= 1, `${tag}：总高＝内容区高＋恒定外框（外框 ${chrome}px，总高 ${g.h}）`);
+    assert.ok(Math.abs(g.h - (split === 245 ? 420 : split === 225 ? 400 : split === 205 ? 380 : 360)) <= 3, `${tag}：总高贴近设计目标（${g.h}）`);
+    assert.equal(g.heroFont, '24px', `${tag}：主值 24px`); assert.equal(g.nameFont, '12px', `${tag}：模型名 12px`);
+    assert.equal(g.overflowX, false, `${tag}：没有横向滚动`); assert.equal(g.inView, true, `${tag}：完整入视口`);
+    if (vw === 1440) assert.ok(g.area <= 960 * 530 * 0.62, `默认档面积 ${g.area} 较 960×530（${960 * 530}）减约 40%`);
+    await shot(b, `v46-tier-${vw}`);
+    await park(b);
+  }
+});
+
+test('V4.6 尺寸稳定性（真实点击／键盘／指针·models:50）：读取中、到位、切图种、进对比选 3 个、筛选、搜索、清空、切四个时间尺度、悬停图表、固定——外层宽高差 ≤ 1 CSS px；50 个模型时榜单完整露出 6 行、只有榜单滚动、最后一行不切半', { skip: fx.skipReason, timeout: 900000 }, async t => {
+  const { b, frame, domain } = await setup(t, 'models:50', MSID);
+  await load(b, { frame, sid: MSID, hostTheme: true, width: 1440 });
+  await openHud(b);
+  const hs = [];
+  const step = async sel => { const there = await b.evaluate('!!document.querySelector(' + JSON.stringify(sel) + ')'); assert.equal(await b.evaluate(HUD_SHOWN), true, sel + '：浮层开着'); assert.ok(there, sel + '：控件在场'); await clickStable(b, sel); };
+  const take = async tag => { const g = await b.evaluate(COMPACT_GEO); hs.push({ tag, w: g.w, h: g.h }); return g; };
+  await take('读取中');
+  await roundTrip(b, domain);
+  const g0 = await take('最近·柱状');
+  assert.equal(g0.rows, 50, '前提：50 行');
+  assert.equal(g0.fullRows, 6, `默认 760×400 下完整露出 6 行（实际 ${g0.fullRows}，行高 ${g0.rowH}）`);
+  { const tail = await b.evaluate(`(() => { const l = document.querySelector('[data-zu-hud-f=rankList]'); l.scrollTop = l.scrollHeight; const lr = l.getBoundingClientRect(), rows = [...l.querySelectorAll('.zu-hud-rank-row')], last = rows[rows.length - 1].getBoundingClientRect(); l.scrollTop = 0; return { scrolls: l.scrollHeight > l.clientHeight + 1, lastFull: last.top >= lr.top - 0.5 && last.bottom <= lr.bottom + 0.5 }; })()`);
+    assert.deepEqual(tail, { scrolls: true, lastFull: true }, '榜单底部的行切半时榜单必须能滚，滚到底后最后一行完整可见（不得「切半且滚不动」）'); }
+  assert.ok(g0.rowH >= 22 && g0.rowH <= 28, `行高在紧凑区间（${g0.rowH}）`);
+  assert.equal(g0.listScrolls, true, '50 个模型：只有榜单滚动');
+  { const pt = await center(b, '.zusage-tip-root .zu-hud-plot'); await mouse(b, 'mouseMoved', pt); await delay(400); await take('悬停图表');
+    /* 气泡出不出取决于环境（本机基线里「气泡定位」两例本就 lens:null），这里只钉「悬停不改尺寸」；不归位，指针接着去点右栏按钮 */ }
+  await step('[data-zu-hud-f="kind-trend"]'); await take('趋势');
+  await step('[data-zu-hud-f="kind-compare"]'); await take('对比（初选）');
+  await clickRow(b, 0); await take('对比＋1');
+  await clickRow(b, 2); await take('对比选 3');
+  await step('[data-zu-hud-f="kind-compare"]'); await take('退出对比');
+  await clickRow(b, 1); { const g = await take('筛选'); const st = await b.evaluate(`(() => { const h = document.querySelector('.zu-perf-hud'); return { filtered: h.getAttribute('data-zu-hud-filter'), pressed: h.querySelectorAll('.zu-hud-rank-row[aria-pressed="true"]').length }; })()`);
+    assert.deepEqual(st, { filtered: '1', pressed: 1 }, '前提：点行筛选只看它（榜单仍列全部模型，选中的那一行按下）'); assert.equal(g.rows, 50, '筛选不改榜单行数'); }
+  await clickRow(b, 1); { const g = await take('恢复'); assert.equal(await b.evaluate(`document.querySelector('.zu-perf-hud').getAttribute('data-zu-hud-filter')`), '0', '前提：再点同一行恢复全部'); assert.equal(g.rows, 50, '恢复后榜单 50 行'); }
+  for (const rg of ['today', '7d', '30d', 'recent']) {
+    await step(`[data-zu-hud-act="range-${rg}"]`);
+    await settle(b, domain); await delay(200);
+    await take(rg);
+  }
+  assert.equal(await b.evaluate(HUD_SHOWN), true, '前提：切回最近档后浮层仍开着');
+  await b.evaluate(`(() => { const i = document.querySelector('.zu-hud-search'); i.focus(); i.value = 'Model-0'; i.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
+  await delay(200); { const g = await take('搜索'); assert.equal(g.rows, 10, '前提：搜索词生效（Model-00～09 共 10 行）'); }
+  await press(b, 'Escape');   // 焦点还在搜索框里：Esc 先清查询、不收浮层（不让焦点离开浮层——离开会走收起链）
+  { const st = await b.evaluate(`(() => { const h = document.querySelector('.zu-perf-hud'), i = document.querySelector('.zu-hud-search'); return { value: i.value, rows: h.querySelectorAll('.zu-hud-rank-row').length }; })()`);
+    assert.deepEqual(st, { value: '', rows: 50 }, '前提：Esc 先清查询（焦点在搜索框里，不收浮层）'); }
+  await delay(200); await take('清空搜索');
+  assert.equal(await b.evaluate(HUD_SHOWN), true, '前提：清空搜索后浮层仍开着');
+  await step('[data-zu-hud-act="pin"]'); await take('点图钉');   // 键盘进入浮层时已自动固定：这一下是切换
+  assert.equal(await b.evaluate(HUD_SHOWN), true, '固定后浮层仍在');
+  const ws = hs.map(x => x.w), hh = hs.map(x => x.h);
+  assert.ok(Math.max(...ws) - Math.min(...ws) <= 1, `各步骤外层宽差 ≤ 1px：${JSON.stringify(hs)}`);
+  assert.ok(Math.max(...hh) - Math.min(...hh) <= 1, `各步骤外层高差 ≤ 1px（${Math.min(...hh)}–${Math.max(...hh)}）：${JSON.stringify(hs.map(x => x.tag + '=' + x.h))}`);
+  await press(b, 'Escape');
+});
+
+test('V4.6 模型名智能中间省略（真实链路）：放得下的完整显示；放不下的换「家族…后缀」、两个 deepseek 仍可区分；全名常驻 DOM（读屏名称不变）、title 给全名；适配文本不被样式再截断；图例 chip 同理', { skip: fx.skipReason, timeout: 600000 }, async t => {
+  const LONG = ['deepseek-v4.1-flash', 'deepseek-v4.1-fast', 'kimi-k3.1-pro-high', 'GLM-5.3-FlashX', 'claude-sonnet-4-5-20250929', 'Gemini-2.5-Pro-Preview-0613'];
+  const { b, frame, domain } = await setup(t, 'models:10', MSID);
+  await load(b, { frame, sid: MSID, hostTheme: true, width: 1440 });
+  await openHud(b);
+  await roundTrip(b, domain, reply => { reply.perf.data.model_stats.forEach((e, i) => { if (i < 6) e.model_id = LONG[i]; }); });
+  const rows = await b.evaluate(NAME_FIT_READ), by = {};
+  rows.forEach(r => { by[r.full] = r; });
+  assert.equal(rows.length, 10, '前提：10 行');
+  const fits = rows.filter(r => r.clip);
+  assert.ok(fits.length >= 4, `窄列下确有放不下的长名字（${fits.length} 行被适配：${fits.map(r => r.full).join('｜')}）`);
+  for (const r of rows) {
+    const parts = r.fit.split(/\u2026/);
+    if (r.clip) {
+      assert.ok(parts.length === 2 && parts[0] && parts[1] && r.full.startsWith(parts[0]) && r.full.endsWith(parts[1]), `「${r.full}」→「${r.fit}」：家族与后缀都取自全名`);
+      assert.equal(r.fitOver, false, `「${r.fit}」适配后不再被样式截断`); assert.equal(r.fitShown, true); assert.equal(r.nameHidden, true);
+    } else { assert.equal(r.fit, '', `「${r.full}」放得下：完整显示，不写适配文本`); assert.equal(r.nameOver, false, `「${r.full}」没有溢出`); }
+    assert.ok(r.title.includes(r.full), `行 title 给全名：${r.title}`);
+  }
+  const ds = ['deepseek-v4.1-flash', 'deepseek-v4.1-fast'].map(n => by[n]);
+  if (ds.every(r => r && r.clip)) { assert.notEqual(ds[0].fit, ds[1].fit, `两个 deepseek 的适配文本不同（${ds[0].fit}／${ds[1].fit}）`); assert.ok(/flash$/.test(ds[0].fit) && /fast$/.test(ds[1].fit), '各自保住有区分度的后缀'); }
+  assert.equal(new Set(rows.filter(r => r.clip).map(r => r.fit)).size, rows.filter(r => r.clip).length, '同一榜单里适配文本互不相同');
+  { const chips = await b.evaluate(`[...document.querySelectorAll('.zu-perf-hud .zu-hud-lg .zu-hud-chip[data-zu-hud-key]')].map(e => { const s = e.querySelector('span'); return { name: s.textContent, full: (e.getAttribute('title') || '').split(' / ').pop(), over: s.scrollWidth > s.clientWidth + 1 || e.scrollWidth > e.clientWidth + 1 }; })`);
+    for (const ch of chips) { assert.equal(ch.over, false, `图例 chip「${ch.name}」没有被样式截断`); assert.ok(ch.name === ch.full || (ch.name.includes(/\u2026/) && ch.full.startsWith(ch.name.split(/\u2026/)[0]) && ch.full.endsWith(ch.name.split(/\u2026/)[1])), `图例 chip 完整或「家族…后缀」：「${ch.name}」／全名「${ch.full}」`); } }
+  await shot(b, 'v46-name-fit');
+  await park(b);
 });

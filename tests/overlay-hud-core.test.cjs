@@ -833,8 +833,11 @@ test('V4.5 浮层内容串：标题行＋统计行＋双栏（左排行／右图
      浏览器随后把整份 HUD 内容当成样式文本——DOM 里只剩一个空的 .zu-perf-hud（2026-12-17 实踩；node --check 查不出，语法完全合法） */
   assert.equal(h.split('</style>').length, 2, '样式表只闭合一次');
   assert.ok(h.includes('</style><div class="zu-hud-top">'), '样式表闭合后紧跟标题行');
-  for (const rule of ['.zu-perf-hud .zu-hud-chip-more{', '@container zuhud (max-width:559px)', '@media (prefers-reduced-motion:reduce){.zu-perf-hud *{animation:none!important;transition:none!important}}'])
+  /* V4.6 紧凑化：窄屏两道渐进收起阈值随新宽度改为 680／540（原 720／560）——行为照旧（先收占比列与后两个辅助格，再把左栏变覆盖页） */
+  for (const rule of ['.zu-perf-hud .zu-hud-chip-more{', '@container zuhud (min-width:680px) and (max-width:759px)', '@container zuhud (max-width:679px)', '@container zuhud (max-width:539px)',
+    '@media (prefers-reduced-motion:reduce){.zu-perf-hud *{animation:none!important;transition:none!important}}'])
     assert.ok(h.includes(rule), '样式表后段规则在场：' + rule.slice(0, 48));
+  assert.ok(!h.includes('@container zuhud (max-width:559px)') && !h.includes('@container zuhud (max-width:719px)'), '旧的 720／560 阈值不残留');
   assert.doesNotMatch(h, /class="zu-hud-seg (zu-hud-seg-gran|zu-hud-segc)|class="zu-hud-seg" role="group"/, '图种／粒度按钮组不与耗时进度条共用类名 zu-hud-seg');
   assert.match(core, /模型正在思考，还没有可见输出/, '思考中文案按用户口径（12-18 验收反馈：不再用「宿主已提供推理行」开发腔）');
   assert.match(core, /思考内容不显示，正文还没开始/, '第二行文案同步钉住');
@@ -2124,4 +2127,51 @@ test('V4.5 范围指纹：档位、会话代次、粒度、筛选、快照截止
     assert.notEqual(fp, c.zuHudFingerprint('recent', Object.assign({}, base, patch)), JSON.stringify(patch));
   }
   assert.notEqual(fp, c.zuHudFingerprint('7d', base), '档位不同');
+});
+
+/* ---------- V4.6 紧凑化：模型名智能中间省略（纯函数，量宽由调用方给） ---------- */
+const mono = n => t => t.length * n;   // 等宽量尺：每字符 n px
+test('V4.6 模型名智能中间省略：优先完整；放不下留家族＋最长后缀；都放不下才按字符收缩；同输入同结果、缓存有界', () => {
+  const c = makeCtx();
+  const fitAt = (text, chars) => c.zuHudFitName(mono(7), text, chars * 7);
+  assert.equal(fitAt('GLM-5.3-FlashX', 14), 'GLM-5.3-FlashX', '放得下就完整显示');
+  assert.equal(fitAt('GLM-5.3-FlashX', 10), 'GLM…FlashX', '家族＋后缀（后缀里的分隔符原样保留）');
+  assert.equal(fitAt('deepseek-v4.1-flash', 14), 'deepseek…flash');
+  assert.equal(fitAt('deepseek-v4.1-flash', 11), 'deeps…flash', '再窄：末词整词保留，家族按字符收缩');
+  assert.equal(fitAt('kimi-k3.1-pro-high', 13), 'kimi…pro-high', '保住的词数打平取只留首词的家族');
+  assert.equal(fitAt('kimi-k3.1-pro-high', 11), 'kimi…high', '再窄就只留末词');
+  assert.equal(c.zuHudFitName(mono(7), 'kimi-k3.1-pro-high', 7 * 7).length, 7, '刚好占满可用宽度、不越界');
+  assert.ok(fitAt('kimi-k3.1-pro-high', 7).length <= 7 && fitAt('kimi-k3.1-pro-high', 7).endsWith('high'), '末词整词保留、家族按字符收缩');
+  assert.equal(fitAt('Model-01-very-long-name-x', 12), 'Model…name-x', '带型号的家族要多占一个词：只有不挤掉后缀时才带上');
+  assert.equal(fitAt('Model-01-a-b', 13), 'Model-01-a-b', '宽度够时完整显示');
+  assert.equal(fitAt('Model-01-abcdefgh-x', 14), 'Model-01…x', '只留首词会丢掉型号、后缀也只能留一个词时：带型号的家族保住的词一样多而信息更关键，取它');
+  assert.equal(fitAt('A', 0), '…', '宽度为 0 也只返回省略号，不出空串、不越界');
+  assert.equal(fitAt('Model-Fast', 3), 'Mo…', '极窄：末词整词放不下时只留家族开头＋省略号，不越界');
+  assert.ok(c.zuHudFitName(mono(7), 'Model-Fast', 3 * 7).length <= 3);
+  assert.equal(c.zuHudFitName(mono(7), 'Model-Fast', 40 * 7), 'Model-Fast');
+  // 缓存有界：塞过上限后表长不超过上限
+  for (let i = 0; i < 1000; i++) c.zuHudFitName(mono(7), 'x'.repeat(60) + i, 20 * 7);
+  assert.ok(fitAt('x'.repeat(60) + 'later', 20).length <= 20, '超出上限后仍能算（先进先出丢旧项）');
+});
+
+test('V4.6 紧凑样式：外层四档尺寸与内容区高写在浮层自定义属性上；字号 Token 只在 HUD 根上收一档；统计行定高；柱宽与节点同步收小', () => {
+  const c = makeCtx();
+  const h = c.zuHudCss();
+  assert.ok(h.includes('.tip:has(.zu-perf-hud){--zu-hud-w:760px;--zu-hud-split-h:225px;'), '默认档 760×400：宽与内容区高是浮层上的自定义属性');
+  assert.ok(h.includes('@media (min-width:1600px){.tip:has(.zu-perf-hud){--zu-hud-w:800px;--zu-hud-split-h:245px}}'), '≥1600 → 800×420');
+  assert.ok(h.includes('@media (max-width:1279px){.tip:has(.zu-perf-hud){--zu-hud-w:720px;--zu-hud-split-h:205px}}'), '1024–1279 → 720×380');
+  assert.ok(h.includes('@media (max-width:1023px){.tip:has(.zu-perf-hud){--zu-hud-w:680px;--zu-hud-split-h:185px}}'), '800–1023 → 680×360');
+  assert.ok(h.includes('width:min(var(--zu-hud-w),calc(100vw - 24px))!important'), '留视口 24px 边距');
+  assert.ok(h.includes('--zu-ui-fs-xs:calc(var(--ui-font-size,14px) * 0.75)'), '图表标签 10.5px：从宿主字号派生');
+  assert.equal(h.indexOf('.zu-perf-hud{--zu-ui-fs-xs') < 0, true);
+  assert.ok(h.indexOf('.zu-perf-hud{--zu-ui-fs-2xs') > 0 && h.indexOf('--zu-ui-fs-2xs') === h.indexOf('--zu-ui-fs-2xs'), '字号 Token 只在 HUD 根上重定义一次');
+  assert.match(h, /--zu-ui-fs-base:calc\(var\(--ui-font-size,14px\) - 2px\)/, '正文 12px');
+  assert.ok(!/zoom:|transform:scale\(/.test(h.replace(/translateX\(-50%\)/g, '')), '不用整体缩放');
+  assert.match(h, /\.zu-hud-stats\{[^}]*height:66px/, '统计行定高（各状态行高一致）');
+  assert.match(h, /\.zu-hud-split\{[^}]*height:var\(--zu-hud-split-h,225px\)/, '内容区定高');
+  assert.match(h, /\.zu-hud-bar\{[^}]*width:min\(20px,/, '柱宽上限 20px');
+  assert.match(ui, /Math\.min\(20, w \/ Math\.max\(1, chart\.n\) \* 0\.63\)/, '标签避让里的柱宽与样式同一上限');
+  assert.match(h, /\.zu-hud-rk-nm\{flex:1 1 0;min-width:0;overflow:hidden\}/, '模型名外框按列宽定（适配文本的可用宽度稳定）');
+  const m = c.zuHudModel(doneInput(c, turnEnvelope([turnBlock('t1', NOW - 10000, 100, 1, [{ provider_id: 'p', model_id: 'A', n: 1 }])]), { centerAvail: true }));
+  assert.ok(c.zuHudRankRowsHtml(m).includes('<span class="zu-hud-rk-nm"><span class="zu-hud-rk-name">A</span><span class="zu-hud-rk-fit" aria-hidden="true"></span></span>'), '榜单行：全名节点常驻，适配文本另放一个 aria-hidden 节点');
 });

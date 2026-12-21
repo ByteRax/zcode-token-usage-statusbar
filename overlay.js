@@ -13321,6 +13321,8 @@ function zuMktSettingsSync(panelEl) {
 
 
 
+
+
   function zuHudLayoutDataLabels(points, bounds, options) {
     var o = options || {}, measure = typeof o.measure === "function" ? o.measure : null,   
       fontPx = o.fontPx > 0 ? o.fontPx : 10, gap = o.gap >= 0 ? o.gap : 4,
@@ -13348,18 +13350,22 @@ function zuMktSettingsSync(panelEl) {
     for (k = 0; k < items.length; k++) {
       var it = items[k], D = it.r + gap, d = D * 0.7, cands = [], found = null;
        
-      for (var side = 0; side < 2; side++) {
-        var top = side ? it.y + D : it.y - D - it.h, name = side ? "below" : "above";
+      var ms = o.maxShift > 0 ? o.maxShift : Math.min(Math.round(it.w * 0.5), 16);
+      function addRow(top, name) {
         var l = it.x - it.w / 2, rr = it.x + it.w / 2, ovL = bounds.left - l, ovR = rr - bounds.right;
-        var ms = o.maxShift > 0 ? o.maxShift : Math.min(Math.round(it.w * 0.5), 16);
         cands.push({ left: l, top: top, right: rr, bottom: top + it.h, anchor: "middle", x: it.x, place: name });
         if (ovL > 0 && ovL <= ms) cands.push({ left: bounds.left, top: top, right: bounds.left + it.w, bottom: top + it.h, anchor: "middle", x: it.x + ovL, place: name + "-shift" });
         if (ovR > 0 && ovR <= ms) cands.push({ left: bounds.right - it.w, top: top, right: bounds.right, bottom: top + it.h, anchor: "middle", x: it.x - ovR, place: name + "-shift" });
         if (ovL > 0) cands.push({ left: bounds.left, top: top, right: bounds.left + it.w, bottom: top + it.h, anchor: "start", x: bounds.left, place: name + "-edge" });
         if (ovR > 0) cands.push({ left: bounds.right - it.w, top: top, right: bounds.right, bottom: top + it.h, anchor: "end", x: bounds.right, place: name + "-edge" });
       }
+      addRow(it.y - D - it.h, "above");   
+      addRow(it.y + D, "below");          
       cands.push({ left: it.x - d - it.w, top: it.y - d - it.h, right: it.x - d, bottom: it.y - d, anchor: "end", x: it.x - d, place: "upleft" });
       cands.push({ left: it.x + d, top: it.y - d - it.h, right: it.x + d + it.w, bottom: it.y - d, anchor: "start", x: it.x + d, place: "upright" });
+      
+
+      for (var tier = 2, bands = 1 + (o.stack > 0 ? o.stack : 0); tier <= bands; tier++) addRow(bounds.top + (bands - tier) * (it.h + pad + 1), "above-" + tier);
       for (j = 0; j < cands.length; j++) if (fits(cands[j])) { found = cands[j]; break; }
       var used = found || cands[0];
       out.push({ id: it.id, index: it.idx, text: it.text, visible: !!found, anchor: used.anchor, x: used.x, y: used.top,
@@ -14575,6 +14581,8 @@ function zuMktSettingsSync(panelEl) {
 
 
 
+
+
   function zuHudEsc(s) { return zuEsc(s == null ? "" : s, { gt: true, quote: true }); }
   function zuHudCss() {
     var dim = "var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))", border = "var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)))";
@@ -14583,21 +14591,27 @@ function zuMktSettingsSync(panelEl) {
     return "<style>" +
       
 
-      ".tip:has(.zu-perf-hud){box-sizing:border-box;width:min(880px,calc(100vw - 24px))!important;max-width:min(880px,calc(100vw - 24px))!important;max-height:var(--zu-hud-max-h,calc(100vh - 12px))!important;overflow:hidden!important}" +
-      "@media (min-width:1200px){.tip:has(.zu-perf-hud){width:min(960px,calc(100vw - 24px))!important;max-width:min(960px,calc(100vw - 24px))!important}}" +
+
+
+      ".tip:has(.zu-perf-hud){--zu-hud-w:760px;--zu-hud-split-h:225px;box-sizing:border-box;width:min(var(--zu-hud-w),calc(100vw - 24px))!important;max-width:min(var(--zu-hud-w),calc(100vw - 24px))!important;max-height:var(--zu-hud-max-h,calc(100vh - 12px))!important;overflow:hidden!important}" +
+      "@media (min-width:1600px){.tip:has(.zu-perf-hud){--zu-hud-w:800px;--zu-hud-split-h:245px}}" +
+      "@media (max-width:1279px){.tip:has(.zu-perf-hud){--zu-hud-w:720px;--zu-hud-split-h:205px}}" +
+      "@media (max-width:1023px){.tip:has(.zu-perf-hud){--zu-hud-w:680px;--zu-hud-split-h:185px}}" +
       
 
       ".tip:has(.zu-perf-hud) .tbody{max-height:none!important;overflow:visible!important;scrollbar-gutter:auto!important}" +
-      ".zu-perf-hud{white-space:normal;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));line-height:1.45;font-size:var(--zu-ui-fs-base);font-variant-numeric:tabular-nums;display:flex;flex-direction:column;min-height:0;container-type:inline-size;container-name:zuhud}" +
+      
+
+      ".zu-perf-hud{--zu-ui-fs-2xs:calc(var(--ui-font-size,14px) - 4.5px);--zu-ui-fs-xs:calc(var(--ui-font-size,14px) * 0.75);--zu-ui-fs-sm:calc(var(--ui-font-size,14px) - 3px);--zu-ui-fs-caption:calc(var(--ui-font-size,14px) - 2.5px);--zu-ui-fs-base:calc(var(--ui-font-size,14px) - 2px);--zu-ui-fs-lg:calc(var(--ui-font-size,14px) - 1px);--zu-ui-fs-xl:calc(var(--ui-font-size,14px) - 1px);white-space:normal;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));line-height:1.33;font-size:var(--zu-ui-fs-base);padding-top:5px;font-variant-numeric:tabular-nums;display:flex;flex-direction:column;min-height:0;container-type:inline-size;container-name:zuhud}" +
       ".zu-perf-hud *{box-sizing:border-box}" +
       "/* 隐藏必须说了算：图例、耗时构成标题行都是 flex 容器，作者样式里的 display 会盖掉 UA 的 [hidden]{display:none} */" +
       ".zu-perf-hud [hidden]{display:none!important}" +
-      ".zu-perf-hud .zu-hud-top{display:flex;align-items:center;gap:8px;min-width:0}" +
-      ".zu-perf-hud .zu-hud-title{display:inline-flex;align-items:center;gap:6px;font-weight:650;min-width:0}" +
+      ".zu-perf-hud .zu-hud-top{display:flex;align-items:center;gap:6px;min-width:0}" +
+      ".zu-perf-hud .zu-hud-title{display:inline-flex;align-items:center;gap:5px;font-weight:600;font-size:var(--zu-ui-fs-lg);min-width:0}" +
       ".zu-perf-hud .zu-hud-title .zu-ico{color:var(--zu-ui-c-success,var(--color-success,#40bd83))}" +
       "/* 聚合作用域标签：紧跟标题、低强调一行；放不下自己截断，不挤右侧门与四档 Tab */" +
       ".zu-perf-hud .zu-hud-agg-note{font-size:var(--zu-ui-fs-sm);white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}" +
-      ".zu-perf-hud .zu-hud-state{display:inline-flex;align-items:center;gap:5px;margin-left:auto;white-space:nowrap;font-size:var(--zu-ui-fs-sm)}" +
+      ".zu-perf-hud .zu-hud-state{display:inline-flex;align-items:center;gap:4px;margin-left:auto;white-space:nowrap;font-size:var(--zu-ui-fs-sm)}" +
       ".zu-perf-hud .zu-hud-dot{width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block;flex:0 0 auto}" +
       ".zu-perf-hud .zu-hud-c-success{color:var(--zu-ui-c-success,var(--color-success,#40bd83))}" +
       ".zu-perf-hud .zu-hud-c-warning{color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30))}" +
@@ -14606,37 +14620,38 @@ function zuMktSettingsSync(panelEl) {
       ".zu-perf-hud .zu-hud-c-purple{color:var(--zu-ui-c-chart-3,var(--color-usage-chart-3,#7b5ce5))}" +
       ".zu-perf-hud .zu-hud-c-faint{color:" + dim + "}" +
       ".zu-perf-hud .zu-hud-dim{color:" + dim + "}" +
-      ".zu-perf-hud .zu-hud-btn{cursor:pointer;background:none;border:1px solid " + border + ";border-radius:6px;padding:2px 8px;font:inherit;font-size:var(--zu-ui-fs-sm);color:inherit;white-space:nowrap}" +
+      ".zu-perf-hud .zu-hud-btn{cursor:pointer;background:none;border:1px solid " + border + ";border-radius:5px;min-height:20px;padding:1px 7px;font:inherit;font-size:var(--zu-ui-fs-sm);color:inherit;white-space:nowrap}" +
       "/* 宿主样式表带 svg{display:block} 一类的规则（12-18 真机实测）：按钮里的图标会被换到文字上一行、按钮高 34px——图标行内化并对齐基线 */" +
       ".zu-perf-hud .zu-hud-btn svg{display:inline-block;vertical-align:-2px}" +
       ".zu-perf-hud .zu-hud-btn:hover,.zu-perf-hud .zu-hud-btn:focus-visible{border-color:" + focus + "}" +
       ".zu-perf-hud .zu-hud-btn:focus-visible{outline:2px solid " + focus + ";outline-offset:1px}" +
       ".zu-perf-hud .zu-hud-btn[aria-pressed=\"true\"]{background:" + surface + "}" +
       "/* 顶部门：状态点、性能洞察图标（与 Pin 同尺寸对齐，§22）、图钉 */" +
-      ".zu-perf-hud .zu-hud-pin,.zu-perf-hud .zu-hud-insight{display:inline-flex;align-items:center;justify-content:center;width:26px;height:22px;padding:0;border-color:transparent;color:" + dim + "}" +
+      ".zu-perf-hud .zu-hud-pin,.zu-perf-hud .zu-hud-insight{display:inline-flex;align-items:center;justify-content:center;width:24px;height:20px;padding:0;border-color:transparent;color:" + dim + "}" +
       ".zu-perf-hud .zu-hud-pin[aria-pressed=\"true\"]{background:none;border-color:" + border + ";color:var(--zu-ui-c-success,var(--color-success,#40bd83))}" +
       ".zu-perf-hud .zu-hud-insight:hover,.zu-perf-hud .zu-hud-insight:focus-visible{border-color:" + border + ";color:inherit}" +
       "/* 模型条目（色点＋简称）：横向排列、色点与文字垂直居中（此前无规则，行内色点底边贴基线、看着偏下） */" +
       ".zu-perf-hud .zu-hud-lg-i,.zu-hud-lens .zu-hud-lg-i{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}" +
       ".zu-perf-hud .zu-hud-time{white-space:nowrap;flex:0 0 auto}" +
-      ".zu-perf-hud .zu-hud-hero{display:flex;align-items:flex-end;justify-content:space-between;gap:8px;flex-wrap:wrap}" +
-      ".zu-perf-hud .zu-hud-val{font-size:calc(var(--zu-ui-fs-xl) * 1.6);line-height:1.1;font-weight:700;letter-spacing:-.02em;min-width:0;overflow-wrap:anywhere}" +
+      ".zu-perf-hud .zu-hud-hero{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}" +
+      ".zu-perf-hud .zu-hud-hero>div{min-height:calc(var(--zu-ui-fs-base) * 2 * 1.1)}" +    
+      ".zu-perf-hud .zu-hud-val{font-size:calc(var(--zu-ui-fs-base) * 2);line-height:1.1;font-weight:700;letter-spacing:-.02em;min-width:0;overflow-wrap:anywhere}" +
       ".zu-perf-hud .zu-hud-val.zu-hud-none{font-size:var(--zu-ui-fs-lg);font-weight:600;letter-spacing:0;color:" + dim + "}" +
-      ".zu-perf-hud .zu-hud-unit{margin-left:6px;color:" + dim + "}" +
-      ".zu-perf-hud .zu-hud-side{text-align:right;margin-left:auto;max-width:45%;min-width:0;padding-right:12px}" +   
+      ".zu-perf-hud .zu-hud-unit{margin-left:5px;color:" + dim + "}" +
+      ".zu-perf-hud .zu-hud-side{text-align:right;margin-left:auto;max-width:42%;min-width:0;padding-right:8px}" +   
       ".zu-perf-hud .zu-hud-side b{font-weight:600}" +
       ".zu-perf-hud .zu-hud-side.zu-hud-side-dim b{font-weight:400;color:" + dim + "}" +
-      ".zu-perf-hud .zu-hud-cap{display:flex;justify-content:space-between;gap:4px 8px;flex-wrap:wrap;margin:6px 0 0;min-width:0}" +
+      ".zu-perf-hud .zu-hud-cap{display:flex;justify-content:space-between;gap:1px 8px;flex-wrap:wrap;margin:2px 0 0;min-width:0}" +
       ".zu-perf-hud .zu-hud-cap>span{min-width:0;overflow-wrap:anywhere}" +
       "/* 顶层提示行（固定节点，空时隐藏不占位） */" +
       ".zu-perf-hud .zu-hud-note{margin-top:4px;font-size:var(--zu-ui-fs-sm);min-width:0;overflow-wrap:anywhere}" +
       "/* line2 状态行常驻一行高：实时态有字、查看态空——空时 visibility 藏字不藏行，实时态↔查看态（悬停历史轮次）面板高度不跳（12-18 用户反馈） */" +
-      ".zu-perf-hud .zu-hud-line2{min-height:1.45em}" +
+      ".zu-perf-hud .zu-hud-line2{min-height:1.33em}" +
       ".zu-perf-hud .zu-hud-cap .zu-hud-band{font-weight:600}" +
       "/* 趋势控制行：左侧标题（下钻时变「‹ 返回轮次」）；四档 Tab 已上移标题行最右（无外层边框，§10） */" +
       ".zu-perf-hud .zu-hud-back{border-color:transparent;padding-left:0;color:var(--zu-ui-c-chart-1,var(--color-usage-chart-1,#4099ff))}" +
       ".zu-perf-hud .zu-hud-tabs{display:inline-flex;gap:2px;flex:0 0 auto}" +
-      ".zu-perf-hud .zu-hud-tab{padding:1px 8px;border-color:transparent}" +
+      ".zu-perf-hud .zu-hud-tab{padding:0 7px;border-color:transparent}" +
       ".zu-perf-hud .zu-hud-tab[aria-pressed=\"true\"]{border-color:" + border + "}" +
       "/* 模型图例行：左「均速图标+值 │ 请求数图标」、右模型 chips（§16 精致微图元＋竖线分隔） */" +
       "/* 绘图区：折线 SVG 铺满 .zu-hud-plot；左侧是纵轴刻度列（宽度按刻度文本自适应，js 里量）。数据点、比例环、准线、数值标签、Hover Lens 都是盖在上面的 HTML/SVG 元素（不随主 SVG 拉伸变形）。 */" +
@@ -14646,9 +14661,9 @@ function zuMktSettingsSync(panelEl) {
       ".zu-perf-hud .zu-hud-chart-trend .zu-hud-plot{left:34px;width:calc(100% - 34px)}" +
       ".zu-perf-hud .zu-hud-plot svg{position:absolute;left:0;top:0;display:block;width:100%;height:100%;overflow:visible}" +
       ".zu-perf-hud .zu-hud-chart:focus-visible .zu-hud-plot{outline:2px solid " + focus + ";outline-offset:2px;border-radius:4px}" +
-      ".zu-perf-hud .zu-hud-pt{position:absolute;width:6px;height:6px;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none}" +
-      ".zu-perf-hud .zu-hud-pt.zu-hud-pt-last{width:8px;height:8px}" +
-      ".zu-perf-hud .zu-hud-pt.zu-hud-pt-sel{width:10px;height:10px;box-shadow:0 0 0 2px white}" +   
+      ".zu-perf-hud .zu-hud-pt{position:absolute;width:5px;height:5px;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none}" +
+      ".zu-perf-hud .zu-hud-pt.zu-hud-pt-last{width:10px;height:10px}" +
+      ".zu-perf-hud .zu-hud-pt.zu-hud-pt-sel{width:12px;height:12px;box-shadow:0 0 0 2px white}" +   
       ".zu-perf-hud .zu-hud-plot svg.zu-hud-pring{position:absolute;width:14px;height:14px;transform:translate(-50%,-50%);pointer-events:none;overflow:visible}" +
       ".zu-perf-hud .zu-hud-xh{position:absolute;top:0;bottom:0;width:1px;background:currentColor;opacity:.28;pointer-events:none}" +
       "/* X 轴时间标签（每点真实完成时间，碰撞自动跳标）与 Y 轴刻度 */" +
@@ -14683,7 +14698,7 @@ function zuMktSettingsSync(panelEl) {
       ".zu-hud-lens.zu-hud-lens-compact .zu-hud-lens-mini-wrap{display:none}" +
       ".zu-hud-lens.zu-hud-lens-compact .zu-hud-lens-rows,.zu-hud-lens.zu-hud-lens-compact .zu-hud-lens-foot{margin-top:4px;padding-top:4px}" +
       "/* 本轮耗时：标题+条+总值一行，阶段图例次行（§21） */" +
-      ".zu-perf-hud .zu-hud-timerow{display:grid;grid-template-columns:minmax(0,max-content) minmax(140px,1fr) auto;align-items:center;gap:10px;margin-top:9px;min-width:0}" +
+      ".zu-perf-hud .zu-hud-timerow{display:grid;grid-template-columns:minmax(0,max-content) minmax(120px,1fr) auto;align-items:center;gap:8px;margin-top:6px;min-width:0;min-height:calc(var(--zu-ui-fs-base) * 1.33)}" +   
       ".zu-perf-hud .zu-hud-timerow strong{white-space:nowrap}" +
       ".zu-perf-hud .zu-hud-timerow .zu-hud-timerow-bar{margin:0}" +
       ".zu-perf-hud .zu-hud-wall{white-space:nowrap;font-weight:650}" +
@@ -14694,73 +14709,80 @@ function zuMktSettingsSync(panelEl) {
       ".zu-perf-hud .zu-hud-chart-skeleton::after{content:attr(data-zu-hud-skel);position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding-top:38px;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:var(--zu-ui-fs-sm)}" +
       "@keyframes zuHudSkelPulse{0%,100%{opacity:.45}50%{opacity:1}}" +
 
-      ".zu-perf-hud .zu-hud-seg{display:flex;gap:2px;height:8px;border-radius:3px;overflow:hidden;background:" + surface + ";margin:9px 0 0}" +
+      ".zu-perf-hud .zu-hud-seg{display:flex;gap:1px;height:7px;border-radius:3px;overflow:hidden;background:" + surface + ";margin:5px 0 0}" +
       ".zu-perf-hud .zu-hud-seg i{display:block;min-width:2px;height:100%;background:currentColor}" +
-      ".zu-perf-hud .zu-hud-legend-seg{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:7px;font-size:var(--zu-ui-fs-sm)}" +
-      ".zu-perf-hud .zu-hud-notice{border-left:3px solid currentColor;padding:8px 12px;border-radius:4px;background:" + surface + ";color:" + dim + ";margin-top:9px}" +
+      ".zu-perf-hud .zu-hud-legend-seg{display:flex;flex-wrap:wrap;gap:2px 12px;margin-top:4px;font-size:var(--zu-ui-fs-sm)}" +
+      ".zu-perf-hud .zu-hud-notice{border-left:3px solid currentColor;padding:0 6px;border-radius:4px;background:" + surface + ";color:" + dim + ";margin-top:calc(4px - (var(--zu-ui-fs-base) - var(--zu-ui-fs-sm)) * 1.33)}" +   
       ".zu-perf-hud .zu-hud-notice.zu-hud-c-warning{color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30))}" +
-      ".zu-perf-hud .zu-hud-sep{height:1px;background:" + border + ";margin:9px 0 0}" +
+      ".zu-perf-hud .zu-hud-sep{height:1px;background:" + border + ";margin:6px 0 0}" +
       "/* ---------- V4.5 双栏 ---------- */" +
       "/* 统计行：左＝主值＋说明（辅值、状态行、档位、会话均速、提示、时间行）；右＝五个辅助格。进行中状态只出主值与辅值（辅助格隐藏）。 */" +
-      ".zu-perf-hud .zu-hud-stats{display:grid;grid-template-columns:calc(32% - 1px) repeat(5,minmax(0,1fr));align-items:center;min-width:0;margin:10px 0 0}" +
+       
+      ".zu-perf-hud .zu-hud-stats{display:grid;grid-template-columns:calc(clamp(200px,33%,280px) - 1px) repeat(5,minmax(0,1fr));align-items:center;min-width:0;height:66px;margin:8px 0 0}" +
       ".zu-perf-hud .zu-hud-stats.zu-hud-live{grid-template-columns:minmax(0,1fr) minmax(0,auto)}" +
-      ".zu-perf-hud .zu-hud-main{min-width:0;padding:0 4px}" +
-      ".zu-perf-hud .zu-hud-main .zu-hud-cap{margin:2px 0 0;flex-wrap:wrap;row-gap:1px;overflow:hidden}" +
+      ".zu-perf-hud .zu-hud-main{min-width:0;padding:0 4px;display:flex;flex-direction:column;justify-content:center;overflow:hidden}" +
+      ".zu-perf-hud .zu-hud-main .zu-hud-cap{margin:0;flex-wrap:nowrap;overflow:hidden}" +
       ".zu-perf-hud .zu-hud-main .zu-hud-cap>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
       ".zu-perf-hud .zu-hud-time{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
-      ".zu-perf-hud .zu-hud-stat{min-width:0;text-align:center;padding:0 4px;border-left:1px solid " + border + "}" +
+      ".zu-perf-hud .zu-hud-stat{min-width:0;text-align:center;padding:0 3px;border-left:1px solid " + border + "}" +
       ".zu-perf-hud .zu-hud-stat small{display:block;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
-      ".zu-perf-hud .zu-hud-stat b{display:block;font-size:calc(var(--zu-ui-fs-base,calc(var(--ui-font-size,14px) + 0px)) + 4px);font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+      ".zu-perf-hud .zu-hud-stat b{display:block;font-size:calc(var(--zu-ui-fs-base,calc(var(--ui-font-size,14px) + 0px)) + 4px);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
       ".zu-perf-hud .zu-hud-stats.zu-hud-live .zu-hud-stat{display:none}" +
        
-      ".zu-perf-hud .zu-hud-split{display:grid;grid-template-columns:32% minmax(0,1fr);height:var(--zu-hud-split-h,330px);min-height:0;min-width:0;margin-top:8px;border-top:1px solid " + border + "}" +
+      ".zu-perf-hud .zu-hud-split{display:grid;grid-template-columns:clamp(200px,33%,280px) minmax(0,1fr);height:var(--zu-hud-split-h,225px);min-height:0;min-width:0;margin-top:6px;border-top:1px solid " + border + "}" +
       ".zu-perf-hud .zu-hud-aside,.zu-perf-hud .zu-hud-art{display:flex;flex-direction:column;min-width:0;min-height:0}" +
-      ".zu-perf-hud .zu-hud-aside{padding:7px 10px 4px 0;border-right:1px solid " + border + "}" +
-      ".zu-perf-hud .zu-hud-art{padding:7px 0 4px 12px;position:relative}" +
-      ".zu-perf-hud .zu-hud-rank-h,.zu-perf-hud .zu-hud-art-h{display:flex;align-items:center;gap:6px;min-width:0;flex:0 0 auto}" +
+      ".zu-perf-hud .zu-hud-aside{padding:5px 8px 2px 0;border-right:1px solid " + border + "}" +
+      ".zu-perf-hud .zu-hud-art{padding:6px 0 2px 10px;position:relative}" +
+      ".zu-perf-hud .zu-hud-rank-h,.zu-perf-hud .zu-hud-art-h{display:flex;align-items:center;gap:4px;min-width:0;flex:0 0 auto}" +
       ".zu-perf-hud .zu-hud-rank-h strong{font-weight:650;white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}" +
-      ".zu-perf-hud .zu-hud-search{flex:1 1 auto;min-width:36px;width:0;box-sizing:border-box;background:" + surface + ";border:1px solid transparent;border-radius:6px;padding:2px 8px;font:inherit;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));color:inherit;cursor:text;outline:none}" +
+      ".zu-perf-hud .zu-hud-search{flex:1 1 auto;min-width:36px;width:0;box-sizing:border-box;background:" + surface + ";border:1px solid transparent;border-radius:5px;padding:1px 6px;font:inherit;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));color:inherit;cursor:text;outline:none}" +
       ".zu-perf-hud .zu-hud-search:focus{border-color:" + focus + "}" +
       ".zu-perf-hud .zu-hud-search::placeholder{color:" + dim + "}" +
-      ".zu-perf-hud .zu-hud-rank-cols{display:grid;grid-template-columns:minmax(0,1fr) 48px 44px;gap:6px;align-items:center;padding:4px 6px 4px 24px;background:" + surface + ";font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";flex:0 0 auto}" +
+      ".zu-perf-hud .zu-hud-rank-cols{display:grid;grid-template-columns:minmax(0,1fr) 46px 42px;gap:4px;align-items:center;padding:1px 6px 1px 20px;background:" + surface + ";font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";flex:0 0 auto}" +
       ".zu-perf-hud .zu-hud-rank-cols .zu-hud-btn{padding:0;font-size:inherit;border-color:transparent;color:inherit;min-width:0}" +
       ".zu-perf-hud .zu-hud-rank-cols .zu-hud-btn[aria-pressed=\"true\"]{color:inherit;font-weight:650}" +
       ".zu-perf-hud .zu-hud-rank-list{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-gutter:stable;padding:2px 2px 2px 0}" +
-      ".zu-perf-hud .zu-hud-rank-row{display:block;width:100%;box-sizing:border-box;text-align:left;background:none;border:0;border-radius:6px;padding:4px 6px;cursor:pointer;color:inherit;font:inherit;white-space:normal;line-height:1.35}" +
+      ".zu-perf-hud .zu-hud-rank-row{display:block;width:100%;box-sizing:border-box;text-align:left;background:none;border:0;border-radius:5px;padding:2px 5px;cursor:pointer;color:inherit;font:inherit;white-space:normal;line-height:1.25}" +
       ".zu-perf-hud .zu-hud-rank-row:hover,.zu-perf-hud .zu-hud-rank-row.zu-hud-lit{background:" + surface + "}" +
       ".zu-perf-hud .zu-hud-rank-row:focus-visible{outline:2px solid " + focus + ";outline-offset:-1px}" +
       ".zu-perf-hud .zu-hud-rank-row[aria-pressed=\"true\"]{background:var(--zu-rk-tint," + surface + ")}" +   
-      ".zu-perf-hud .zu-hud-rk-data{display:grid;grid-template-columns:minmax(0,1fr) 48px 44px;gap:6px;align-items:center;text-align:right}" +
-      ".zu-perf-hud .zu-hud-rk-data>span:first-child{display:flex;align-items:center;gap:5px;min-width:0;text-align:left}" +
-      ".zu-perf-hud .zu-hud-rk-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:550}" +
-      ".zu-perf-hud .zu-hud-rk-em{font-style:normal;flex:0 0 15px;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";text-align:right}" +
-      ".zu-perf-hud .zu-hud-rk-data b{font-weight:600}" +
-      ".zu-perf-hud .zu-hud-rk-track{display:block;position:relative;height:5px;margin:3px 0 0 20px;border-radius:4px;background:" + border + "}" +
-      ".zu-perf-hud .zu-hud-rk-fill{display:block;height:100%;border-radius:4px}" +
-      ".zu-perf-hud .zu-hud-rank-foot{display:flex;justify-content:space-between;align-items:center;gap:6px;flex:0 0 auto;min-height:24px;margin-top:4px;padding-top:4px;border-top:1px solid " + border + ";font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";white-space:nowrap;min-width:0}" +
+      ".zu-perf-hud .zu-hud-rk-data{display:grid;grid-template-columns:minmax(0,1fr) 46px 42px;gap:4px;align-items:center;text-align:right}" +
+      ".zu-perf-hud .zu-hud-rk-data>span:first-child{display:flex;align-items:center;gap:4px;min-width:0;text-align:left}" +
+      
+
+      ".zu-perf-hud .zu-hud-rk-nm{flex:1 1 0;min-width:0;overflow:hidden}" +
+      ".zu-perf-hud .zu-hud-rk-name{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}" +
+      ".zu-perf-hud .zu-hud-rk-fit{display:none;white-space:nowrap;font-weight:500}" +
+      ".zu-perf-hud .zu-hud-rk-nm.zu-hud-rk-clip .zu-hud-rk-name{display:none}" +
+      ".zu-perf-hud .zu-hud-rk-nm.zu-hud-rk-clip .zu-hud-rk-fit{display:block}" +
+      ".zu-perf-hud .zu-hud-rk-em{font-style:normal;flex:0 0 14px;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";text-align:right}" +
+      ".zu-perf-hud .zu-hud-rk-data b{font-weight:550}" +
+      ".zu-perf-hud .zu-hud-rk-track{display:block;position:relative;height:3px;margin:2px 0 0 18px;border-radius:2px;background:" + border + "}" +
+      ".zu-perf-hud .zu-hud-rk-fill{display:block;height:100%;border-radius:2px}" +
+      ".zu-perf-hud .zu-hud-rank-foot{display:flex;justify-content:space-between;align-items:center;gap:6px;flex:0 0 auto;min-height:18px;margin-top:2px;padding-top:2px;border-top:1px solid " + border + ";font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";white-space:nowrap;min-width:0}" +
       ".zu-perf-hud .zu-hud-rank-foot>span{min-width:0;overflow:hidden;text-overflow:ellipsis;display:inline-flex;align-items:center;gap:4px}" +
       ".zu-perf-hud .zu-hud-rank-foot .zu-hud-btn{font-size:inherit;padding:0 2px;border-color:transparent;color:" + dim + ";min-width:0}" +
-      ".zu-perf-hud .zu-hud-rank-empty{padding:12px 6px;color:" + dim + ";font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
+      ".zu-perf-hud .zu-hud-rank-empty{padding:8px 6px;color:" + dim + ";font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
       ".zu-perf-hud .zu-hud-art-h b{font-weight:650;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
       ".zu-perf-hud .zu-hud-segc{display:inline-flex;gap:1px;flex:0 0 auto}" +
-      ".zu-perf-hud .zu-hud-segc .zu-hud-btn{padding:1px 7px;border-color:transparent}" +
+      ".zu-perf-hud .zu-hud-segc .zu-hud-btn{padding:0 6px;border-color:transparent}" +
       ".zu-perf-hud .zu-hud-segc .zu-hud-btn[aria-pressed=\"true\"]{border-color:" + border + "}" +
       ".zu-perf-hud .zu-hud-art-h .zu-hud-btn[disabled]{opacity:.45;cursor:not-allowed}" +
       ".zu-perf-hud .zu-hud-sp{flex:1 1 auto;min-width:0}" +
       ".zu-perf-hud .zu-hud-art-h .zu-hud-back{padding:1px 4px 1px 0}" +
-      ".zu-perf-hud .zu-hud-lg{display:flex;align-items:center;gap:2px;flex:0 0 auto;min-width:0;min-height:22px;margin-top:4px;overflow:hidden;white-space:nowrap}" +
-      ".zu-perf-hud .zu-hud-lg .zu-hud-chip{display:inline-flex;align-items:center;gap:5px;flex:0 1 auto;min-width:0;max-width:min(230px,32%);padding:1px 6px;border-color:transparent;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
+      ".zu-perf-hud .zu-hud-lg{display:flex;align-items:center;gap:2px;flex:0 0 auto;min-width:0;min-height:18px;margin-top:2px;overflow:hidden;white-space:nowrap}" +
+      ".zu-perf-hud .zu-hud-lg .zu-hud-chip{display:inline-flex;align-items:center;gap:4px;flex:0 1 auto;min-width:0;max-width:min(230px,32%);padding:0 6px;border-color:transparent;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
       ".zu-perf-hud .zu-hud-lg .zu-hud-chip>span{min-width:0;overflow:hidden;text-overflow:ellipsis}" +
       "/* 折并项「其他 N 个」与整行说明「全部模型 · 加权均速」：不可点、不进 Tab 序 */" +
       ".zu-perf-hud .zu-hud-chip-more{display:inline-flex;align-items:center;gap:5px;flex:0 0 auto;padding:1px 6px;white-space:nowrap;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));color:" + dim + "}" +
       ".zu-perf-hud .zu-hud-lg .zu-hud-chip[aria-pressed=\"true\"],.zu-perf-hud .zu-hud-lg .zu-hud-chip.zu-hud-lit{border-color:" + border + "}" +
       ".zu-perf-hud .zu-hud-art .zu-hud-chart{flex:1 1 auto;min-height:0;margin-top:2px}" +
-      ".zu-perf-hud .zu-hud-art-foot{display:flex;justify-content:space-between;gap:8px;flex:0 0 auto;min-height:18px;margin-top:3px;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";white-space:nowrap;min-width:0}" +
+      ".zu-perf-hud .zu-hud-art-foot{display:flex;justify-content:space-between;gap:8px;flex:0 0 auto;min-height:16px;margin-top:2px;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";white-space:nowrap;min-width:0}" +
       ".zu-perf-hud .zu-hud-art-foot>span{min-width:0;overflow:hidden;text-overflow:ellipsis}" +
        
       ".zu-perf-hud .zu-hud-bars{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:0}" +
       ".zu-perf-hud .zu-hud-plot>svg{z-index:1}.zu-perf-hud .zu-hud-pt,.zu-perf-hud .zu-hud-pring,.zu-perf-hud .zu-hud-xh{z-index:2}" +
-      ".zu-perf-hud .zu-hud-bar{position:absolute;bottom:0;transform:translateX(-50%);width:min(24px,calc(100% / var(--zu-hud-n,1) * 0.63));border-radius:3px 3px 0 0;background:currentColor;pointer-events:none}" +
+      ".zu-perf-hud .zu-hud-bar{position:absolute;bottom:0;transform:translateX(-50%);width:min(20px,calc(100% / var(--zu-hud-n,1) * 0.63));border-radius:2px 2px 0 0;background:currentColor;pointer-events:none}" +
       ".zu-perf-hud .zu-hud-bar.zu-hud-bar-dim{opacity:.45}" +   
       "/* 未被强调的单模型点／柱：中性灰（悬停或聚焦恢复身份色） */" +
       ".zu-perf-hud .zu-hud-bar.zu-hud-bar-neutral,.zu-perf-hud .zu-hud-pt.zu-hud-pt-neutral{background:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
@@ -14770,13 +14792,14 @@ function zuMktSettingsSync(panelEl) {
       ".zu-perf-hud .zu-hud-rank-toggle{display:none}" +
        
       ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-cap,.zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-note,.zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-line2,.zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-stats .zu-hud-stat:nth-child(n+4){display:none}" +
-      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-val{font-size:calc(var(--zu-ui-fs-xl) * 1.25)}" +
-      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-stats{margin-top:4px;grid-template-columns:calc(32% - 1px) repeat(2,minmax(0,1fr))}" +
-      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-split{height:clamp(200px,calc(var(--zu-hud-max-h,9999px) - var(--zu-hud-chrome,150px)),330px)}" +
+      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-val{font-size:calc(var(--zu-ui-fs-base) * 1.5)}" +
+      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-stats{height:36px;margin-top:4px;grid-template-columns:calc(clamp(200px,33%,280px) - 1px) repeat(2,minmax(0,1fr))}" +
+      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-split{height:clamp(150px,calc(var(--zu-hud-max-h,9999px) - var(--zu-hud-chrome,120px)),var(--zu-hud-split-h,225px))}" +
        
-      "@container zuhud (max-width:719px){.zu-perf-hud .zu-hud-split{grid-template-columns:37% minmax(0,1fr)}.zu-perf-hud .zu-hud-stats{grid-template-columns:calc(37% - 1px) repeat(3,minmax(0,1fr))}.zu-perf-hud .zu-hud-stats .zu-hud-stat:nth-child(n+5){display:none}.zu-perf-hud .zu-hud-rank-cols,.zu-perf-hud .zu-hud-rk-data{grid-template-columns:minmax(0,1fr) 48px}.zu-perf-hud .zu-hud-share{display:none}}" +
-      "@container zuhud (max-width:559px){.zu-perf-hud .zu-hud-split{display:block;position:relative}.zu-perf-hud .zu-hud-aside{display:none;position:absolute;inset:0;z-index:5;background:" + bg + ";padding:7px 10px 4px;border-right:0}.zu-perf-hud .zu-hud-art{padding-left:0;height:100%}.zu-perf-hud[data-zu-hud-rank-open=\"1\"] .zu-hud-aside{display:flex}.zu-perf-hud .zu-hud-rank-toggle{display:inline-flex}.zu-perf-hud .zu-hud-art-h .zu-hud-segc-gran{display:none}}" +
-      "@container zuhud (max-width:439px){.zu-perf-hud .zu-hud-top{flex-wrap:wrap;row-gap:4px}.zu-perf-hud .zu-hud-tabs{margin-left:auto}.zu-perf-hud .zu-hud-main .zu-hud-cap{flex-wrap:wrap}}" +
+      "@container zuhud (min-width:680px) and (max-width:759px){.zu-perf-hud .zu-hud-split{grid-template-columns:36% minmax(0,1fr)}.zu-perf-hud .zu-hud-stats{grid-template-columns:calc(36% - 1px) repeat(5,minmax(0,1fr))}}" +
+      "@container zuhud (max-width:679px){.zu-perf-hud .zu-hud-split{grid-template-columns:37% minmax(0,1fr)}.zu-perf-hud .zu-hud-stats{grid-template-columns:calc(clamp(200px,37%,280px) - 1px) repeat(3,minmax(0,1fr))}.zu-perf-hud .zu-hud-stats .zu-hud-stat:nth-child(n+5){display:none}.zu-perf-hud .zu-hud-rank-cols,.zu-perf-hud .zu-hud-rk-data{grid-template-columns:minmax(0,1fr) 48px}.zu-perf-hud .zu-hud-share{display:none}}" +
+      "@container zuhud (max-width:539px){.zu-perf-hud .zu-hud-split{display:block;position:relative}.zu-perf-hud .zu-hud-aside{display:none;position:absolute;inset:0;z-index:5;background:" + bg + ";padding:5px 8px 2px;border-right:0}.zu-perf-hud .zu-hud-art{padding-left:0;height:100%}.zu-perf-hud[data-zu-hud-rank-open=\"1\"] .zu-hud-aside{display:flex}.zu-perf-hud .zu-hud-rank-toggle{display:inline-flex}.zu-perf-hud .zu-hud-art-h .zu-hud-segc-gran{display:none}}" +
+      "@container zuhud (max-width:439px){.zu-perf-hud .zu-hud-stats{grid-template-columns:minmax(0,1fr) repeat(2,minmax(0,1fr))}.zu-perf-hud .zu-hud-stats .zu-hud-stat:nth-child(n+4){display:none}.zu-perf-hud .zu-hud-top{flex-wrap:wrap;row-gap:4px}.zu-perf-hud .zu-hud-tabs{margin-left:auto}.zu-perf-hud .zu-hud-main .zu-hud-cap{flex-wrap:wrap}}" +
       "@media (max-width:480px){.zu-perf-hud .zu-hud-side{max-width:100%;text-align:left;margin-left:0}" +
       "}}" +
       "</style>";
@@ -14916,7 +14939,7 @@ function zuMktSettingsSync(panelEl) {
   }
    
   function zuHudPtAt(chart, p) {
-    var yp = ZU_HUD_YPAD, v = chart.hi > chart.lo && p.y != null ? (p.y - chart.lo) / (chart.hi - chart.lo) : 0.5;
+    var yp = chart.ypad > 0 ? chart.ypad : ZU_HUD_YPAD, v = chart.hi > chart.lo && p.y != null ? (p.y - chart.lo) / (chart.hi - chart.lo) : 0.5;   
     var xp = ZU_HUD_XPAD;
     return { x: xp + p.x * (100 - 2 * xp), y: yp + (1 - v) * (100 - 2 * yp) };
   }
@@ -14925,14 +14948,14 @@ function zuMktSettingsSync(panelEl) {
   function zuHudChartSig(chart) {
     return chart.mode + "/" + (chart.kind || "") + "#" + chart.n + "#" + (chart.avg ? chart.avg.tps.toFixed(2) : "na") + "#" + chart.min.toFixed(2) + "#" + chart.max.toFixed(2) + "#" + chart.lo.toFixed(2) + "#" + chart.hi.toFixed(2) + "#" +
       chart.pts.map(function (p) { return p.x.toFixed(3) + ":" + (p.y == null ? "na" : p.y.toFixed(2)) + ":" + (p.key || "") + ":" + (p.t || 0) + ":" + (p.reqs | 0) + ":" + (p.bar == null ? "na" : p.bar.toFixed(3)) + ":" + (p.segs ? p.segs.map(function (s) { return s.key + "@" + s.frac.toFixed(3) + "=" + (s.color || ""); }).join("~") : "-"); }).join(",") + "#" +
-      chart.xLabels.map(function (l) { return l.x.toFixed(3) + "=" + l.text; }).join("|") +
+      chart.xLabels.map(function (l) { return l.x.toFixed(3) + "=" + l.text; }).join("|") + "#y" + (chart.ypad || 0) +
       (chart.compare ? "#" + chart.compare.map(function (se) { return se.key + ":" + se.pts.map(function (q) { return q.y == null ? "na" : q.y.toFixed(2); }).join(","); }).join(";") : "");
   }
   function zuHudChartOf(chart) {
     var tl = zuHudIsNum(chart.lo) ? chart.lo : 0, th = zuHudIsNum(chart.hi) ? chart.hi : 0;
     if (!(th > tl)) { var tb = zuHudBounds(chart.min, chart.max); tl = tb.lo; th = tb.hi; }
     return { mode: chart.mode, kind: chart.kind, compare: chart.compare, n: chart.n, pts: chart.pts, min: chart.min, max: chart.max, lo: tl, hi: th,
-      avg: chart.avg, xLabels: chart.xLabels, barsOff: chart.barsOff, maxReqs: chart.maxReqs, range: chart.range };
+      avg: chart.avg, xLabels: chart.xLabels, barsOff: chart.barsOff, maxReqs: chart.maxReqs, range: chart.range, ypad: chart.ypad };   
   }
   
 
@@ -15460,6 +15483,12 @@ function zuMktSettingsSync(panelEl) {
   }
   
 
+  function zuHudLabelRows(chart, plotW, labelPx) {
+    if (!chart || chart.kind !== "bars" || chart.compare || !(chart.n > 1) || !(plotW > 0)) return 1;
+    return Math.min(2, Math.ceil(chart.n * (labelPx * 3 + 4) / plotW));
+  }
+  
+
   function zuHudLabelFont(el, px, weight) {
     var fam = "sans-serif", cs = null;
     try {
@@ -15511,7 +15540,7 @@ function zuMktSettingsSync(panelEl) {
       if (drawn) {
         
 
-        var rad = p.segs ? 7 : (i === chart.selIdx ? 5 : 4);
+        var rad = p.segs ? 8 : (i === chart.selIdx ? 7 : (i === chart.pts.length - 1 ? 6 : 4));   
         inPts.push({ id: i, x: px, y: py, value: p.y, radius: rad, selected: i === chart.selIdx });
       }
       if (barDrawn) {   
@@ -15528,7 +15557,7 @@ function zuMktSettingsSync(panelEl) {
       }
     }
     if (chart.kind === "bars" && !chart.compare) {   
-      var bbw = Math.min(24, w / Math.max(1, chart.n) * 0.63), bj;
+      var bbw = Math.min(20, w / Math.max(1, chart.n) * 0.63), bj;   
       for (bj = 0; bj < chart.pts.length; bj++) {
         var bpt = chart.pts[bj];
         if (bpt.cov === "uncovered" || bpt.y == null || !isFinite(bpt.y)) continue;
@@ -15540,7 +15569,7 @@ function zuMktSettingsSync(panelEl) {
     var pri = zuHudLabelPriority(inPts);
     for (i = 0; i < inPts.length; i++) inPts[i].priority = pri[i];
     var res = zuHudLayoutDataLabels(inPts, { left: 0, top: 0, right: w, bottom: h },
-      { measure: zuHudTextMeasurer(font.css), fontPx: font.px, gap: 4, pad: 2, obstacles: bars });
+      { measure: zuHudTextMeasurer(font.css), fontPx: font.px, gap: 4, pad: 2, obstacles: bars, stack: zuHudLabelRows(chart, w, font.px) - 1 });   
     for (i = 0; i < res.length; i++) {
       if (!res[i].visible) continue;
       var sp = document.createElement("span");
@@ -16091,7 +16120,7 @@ function zuMktSettingsSync(panelEl) {
 
 
 
-  var ZU_HUD_PLACE_GAP = 8, ZU_HUD_PLACE_SAFE = 8, ZU_HUD_SPLIT_MIN = 200, ZU_HUD_SPLIT_MAX = 330, ZU_HUD_LOW_CHROME_FALLBACK = 154;
+  var ZU_HUD_PLACE_GAP = 8, ZU_HUD_PLACE_SAFE = 8, ZU_HUD_SPLIT_MIN = 150, ZU_HUD_SPLIT_MAX = 249, ZU_HUD_LOW_CHROME_FALLBACK = 124;
   
 
 
@@ -16183,7 +16212,7 @@ function zuMktSettingsSync(panelEl) {
       h += '<button type="button" class="zu-hud-btn zu-hud-rank-row' + (r.isLast ? " zu-hud-rk-last" : "") + '" role="option" data-zu-hud-act="pick"' + (r.isLast ? ' data-zu-hud-last="1"' : "") + (r.color ? ' style="--zu-rk-tint:color-mix(in srgb, ' + zuHudEsc(r.color) + ' 16%, transparent)"' : "") + ' data-zu-hud-key="' + zuHudEsc(zuHudKeyAttr(r.key)) +
         '" data-zu-hud-rk="' + i + '" aria-pressed="' + (on ? "true" : "false") + '" aria-selected="' + (on ? "true" : "false") + '" title="' + zuHudEsc(title) + '">' +
         '<span class="zu-hud-rk-data"><span><em class="zu-hud-rk-em">' + (cmp ? (r.inCompare ? "✓" : "□") : String(i + 1)) + "</em>" +
-        '<i class="zu-hud-dot"' + (r.color ? ' style="background:' + zuHudEsc(r.color) + '"' : "") + ' aria-hidden="true"></i><span class="zu-hud-rk-name">' + zuHudEsc(zuHudRankName(r)) + "</span></span>" +
+        '<i class="zu-hud-dot"' + (r.color ? ' style="background:' + zuHudEsc(r.color) + '"' : "") + ' aria-hidden="true"></i><span class="zu-hud-rk-nm"><span class="zu-hud-rk-name">' + zuHudEsc(zuHudRankName(r)) + '</span><span class="zu-hud-rk-fit" aria-hidden="true"></span></span></span>' +
         '<b>' + zuHudEsc(v) + '</b><span class="zu-hud-share">' + zuHudEsc(alt) + "</span></span>" +
         '<span class="zu-hud-rk-track" aria-hidden="true">' + (frac > 0 ? '<span class="zu-hud-rk-fill" style="width:' + (frac * 100).toFixed(1) + "%" + (r.color ? ";background:" + zuHudEsc(r.color) : "") + '"></span>' : "") + "</span></button>";
     }
@@ -16257,6 +16286,110 @@ function zuMktSettingsSync(panelEl) {
   }
   
 
+  
+
+
+
+  var ZU_HUD_FIT = { cv: null, ctx: null, map: {}, order: [], max: 800 };
+  function zuHudFitName(measure, text, avail) {
+    var key = text + "\x1f" + (avail | 0), hit = ZU_HUD_FIT.map[key];
+    if (hit !== undefined) return hit;
+    var out = text, EL = "\u2026", fit = function (t) { return measure(t) <= avail; };
+    if (!fit(text)) {
+      var toks = [], re = /[^\s\-.\/]+/g, mt;
+      while ((mt = re.exec(text))) toks.push({ s: mt.index, t: mt[0] });
+      out = EL;
+      if (toks.length) {
+        var k, suf, fam = toks[0].t, best = null;
+        
+
+        for (var fi = 0; fi < 2; fi++) {
+          var fk = fi === 0 ? 1 : (toks.length > 2 && toks[1].t.length <= 4 && toks[1].t.indexOf(EL) < 0 ? 2 : -1);
+          if (fk < 0) continue;
+          var f2 = text.slice(0, toks[fk - 1].s) + toks[fk - 1].t;
+          for (k = fk; k < toks.length; k++) {
+            suf = text.slice(toks[k].s).replace(/^[\s\-.\u2026]+/, "");
+            if (!suf) continue;
+            if (fit(f2 + EL + suf)) { var score = fk + (toks.length - k); if (!best || score > best.score) best = { text: f2 + EL + suf, score: score }; break; }
+          }
+        }
+        if (best) out = best.text;
+        if (out === EL) {   
+          var last = toks[toks.length - 1].t, lo = 0, hi = fam.length, mid, n = 0;
+          if (fit(EL + last)) { while (lo <= hi) { mid = (lo + hi) >> 1; if (fit(fam.slice(0, mid) + EL + last)) { n = mid; lo = mid + 1; } else hi = mid - 1; } out = (n ? fam.slice(0, n) : "") + EL + last; }
+          else { lo = 1; hi = fam.length; n = 0; while (lo <= hi) { mid = (lo + hi) >> 1; if (fit(fam.slice(0, mid) + EL)) { n = mid; lo = mid + 1; } else hi = mid - 1; } out = (n ? fam.slice(0, n) : "") + EL; }
+        }
+      }
+    }
+    if (ZU_HUD_FIT.order.length >= ZU_HUD_FIT.max) delete ZU_HUD_FIT.map[ZU_HUD_FIT.order.shift()];   
+    ZU_HUD_FIT.map[key] = out; ZU_HUD_FIT.order.push(key);
+    return out;
+  }
+  
+
+  function zuHudFitRun(items) {
+    if (!items.length || typeof getComputedStyle !== "function") return;
+    var first = items[0], font = zuHudLabelFont(first.el, 0, first.weight || 500).css, geo = [], i;
+    for (i = 0; i < items.length; i++) geo.push(Math.round(Math.max(0, items[i].avail != null ? items[i].avail : items[i].box.clientWidth - (items[i].pad || 0)) * 2) / 2);   
+    var stamp = first.sig + "@" + font + "@" + geo.join(",");
+    if (first.host.__zuHudFitSig === stamp) return;
+    first.host.__zuHudFitSig = stamp;
+    try {
+      if (!ZU_HUD_FIT.cv && typeof document !== "undefined" && document.createElement) {
+        ZU_HUD_FIT.cv = document.createElement("canvas");
+        ZU_HUD_FIT.ctx = ZU_HUD_FIT.cv && typeof ZU_HUD_FIT.cv.getContext === "function" ? ZU_HUD_FIT.cv.getContext("2d") : null;
+      }
+    } catch (e) { ZU_HUD_FIT.ctx = null; }
+    var ctx = ZU_HUD_FIT.ctx, measure = null;
+    if (ctx && typeof ctx.measureText === "function") { try { ctx.font = font; measure = function (t) { return ctx.measureText(t).width; }; } catch (e2) { measure = null; } }
+    if (!measure) return;   
+    var seen = {}, EL = "\u2026";
+    for (i = 0; i < items.length; i++) {   
+      var it = items[i], full = it.full, avail = Math.max(0, geo[i] - 0.5), txt = full;
+      if (!(measure(full) <= avail)) {
+        txt = zuHudFitName(measure, full, avail);
+        if (seen[txt] && txt !== full) {   
+          var a = 0, b = full.length, mid2, best = txt;
+          while (a <= b) { mid2 = (a + b) >> 1; var cand = full.slice(0, Math.ceil(mid2 / 2)) + EL + full.slice(full.length - (mid2 >> 1));
+            if (cand.length < full.length && measure(cand) <= avail) { best = cand; a = mid2 + 1; } else b = mid2 - 1; }
+          txt = best;
+        }
+        seen[txt] = 1;
+      }
+      var clip = txt !== full;
+      if (clip) { if (it.el.textContent !== txt) it.el.textContent = txt; }
+      else if (it.el.__zuHudFitDirty) { it.el.textContent = full; }
+      it.el.__zuHudFitDirty = clip;
+      if (it.clip && it.clip.classList.contains("zu-hud-rk-clip") !== clip) it.clip.classList.toggle("zu-hud-rk-clip", clip);
+    }
+  }
+   
+  function zuHudFitNames(list, sig) {
+    var nms = list && list.querySelectorAll ? list.querySelectorAll(".zu-hud-rk-nm") : [], items = [], i;
+    if (!nms.length) { if (list) list.__zuHudFitSig = ""; return; }
+    if (!(list.clientWidth > 0)) return;   
+    for (i = 0; i < nms.length; i++) {
+      var fullEl = nms[i].querySelector(".zu-hud-rk-name"), fitEl = nms[i].querySelector(".zu-hud-rk-fit");
+      if (fullEl && fitEl) items.push({ box: nms[i], pad: 0, el: fitEl, full: fullEl.textContent, clip: nms[i], sig: sig, host: list });
+    }
+    zuHudFitRun(items);
+  }
+  
+
+
+  function zuHudFitChips(row, sig) {
+    var chips = row && row.querySelectorAll ? row.querySelectorAll(".zu-hud-chip") : [], items = [], i;
+    if (!chips.length) { row.__zuHudFitSig = ""; return; }
+    if (!(row.clientWidth > 0)) return;   
+    for (i = 0; i < chips.length; i++) {
+      var sp = chips[i].querySelector("span");
+      if (!sp) continue;
+      if (!(row.__zuHudChipChrome >= 0)) row.__zuHudChipChrome = Math.max(0, chips[i].clientWidth - sp.clientWidth);
+      if (sp.__zuHudFull === undefined) sp.__zuHudFull = sp.textContent;
+      items.push({ box: chips[i], avail: Math.min(230, row.clientWidth * 0.32) - row.__zuHudChipChrome, el: sp, full: sp.__zuHudFull, sig: sig, host: row });
+    }
+    zuHudFitRun(items);
+  }
   function zuHudSync(container, m, hud) {
     if (!container || !m) return false;
     var root = container.classList && container.classList.contains("zu-perf-hud") ? container
@@ -16294,6 +16427,7 @@ function zuMktSettingsSync(panelEl) {
       if (f.modelsLine.__zuHudSig !== sig) {
         f.modelsLine.__zuHudSig = sig;
         f.modelsLine.innerHTML = zuHudLegendHtml(m);
+        f.modelsLine.__zuHudChipChrome = -1;   
       }
       var chips = f.modelsLine.querySelectorAll(".zu-hud-chip"), ck;
       for (ck = 0; ck < chips.length; ck++) {   
@@ -16303,6 +16437,7 @@ function zuMktSettingsSync(panelEl) {
       if (hud) zuHudWireFocus(f.modelsLine, hud, ".zu-hud-chip");
     }
     zuHudHidden(f.modelsLine, !ml);
+    if (ml && f.modelsLine) zuHudFitChips(f.modelsLine, (f.modelsLine.__zuHudSig || "") + "#" + ml);   
     
 
 
@@ -16385,6 +16520,7 @@ function zuMktSettingsSync(panelEl) {
         var rcn = "zu-hud-btn zu-hud-rank-row" + (rrows[rr].getAttribute("data-zu-hud-last") === "1" ? " zu-hud-rk-last" : "") + (m.chart.focusModel && zuHudKeyOfEl(rrows[rr]) === m.chart.focusModel ? " zu-hud-lit" : "");
         if (rrows[rr].className !== rcn) rrows[rr].className = rcn;
       }
+      zuHudFitNames(f.rankList, rsig);   
       if (hud && hud.locateAt) {   
         hud.locateAt = 0;
         var lrow = f.rankList.querySelector('[data-zu-hud-last="1"]');
@@ -16432,6 +16568,16 @@ function zuMktSettingsSync(panelEl) {
       } else {
         if (f.chart.getAttribute("data-zu-hud-skel") !== null && typeof f.chart.removeAttribute === "function") f.chart.removeAttribute("data-zu-hud-skel");
         if (f.chart.__zuHudSkelBars && f.chart.__zuHudSkelBars.parentNode === f.chart) f.chart.removeChild(f.chart.__zuHudSkelBars);
+      }
+      
+
+
+      var ph = f.plot.clientHeight;
+      if (ph > 0) {
+        var basePx = typeof getComputedStyle === "function" ? parseFloat(getComputedStyle(f.plot).fontSize) || 12 : 12, labPx = basePx * 0.75;   
+        var rows = m.chart.mode === "none" ? 1 : zuHudLabelRows(m.chart, f.plot.clientWidth, labPx);
+        var needTop = 8 + 4 + labPx + 2 + (rows - 1) * (labPx + 3), yp = Math.max(ZU_HUD_YPAD, Math.ceil(needTop / ph * 1000) / 10);
+        if (m.chart.ypad !== yp) m.chart.ypad = yp;
       }
       zuHudSpark(f.plot, m.chart);
       zuHudPlotSync(f.plot, m.chart, hud);
@@ -66627,7 +66773,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v852";   // v851 old → v852 new（资源与性能监控加「主题」页签：动态主题包跑在隔离世界、它自带的只读诊断钩子主世界读不到——主进程主题域新增只读动作 theme-diag
+    var VERSION = "v853";   // v852 old → v853 new（生成性能浮层紧凑化：默认 760×400 CSS px（原 960×530，面积约减 40%），按视口四档 800×420／760×400／720×380／680×360；字号在 HUD 根上收一档（正文 12、说明 11、图表标签 10.5、主值 24、统计数字 16），统计行定高、各状态与档位间外层尺寸一致；左栏行高 35→24、760 宽下完整显示 6 行；模型名与图例 chip 放不下时换「家族…后缀」智能省略；柱状图数值标签单排放不下时按顶边对齐叠一排、顶部留白按真实高度换算；柱宽上限 24→20、节点与柱顶圆角同步收小；窄屏渐进收起阈值随新宽度改为 680／540）
+    
     
     
     

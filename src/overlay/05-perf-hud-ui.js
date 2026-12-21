@@ -12,30 +12,38 @@
    * 不重建 SVG、不重建浮层 DOM；指针移动合并到 requestAnimationFrame，命中序号不变不重算。
    * 本分片顶层零副作用；DOM 只在显式调用的函数里碰。颜色一律语义 Token 包装（模型身份色是
    * V3 调色板给的值，经 DOM API 写进行内样式）、字号走 Token 或 --ui-font-size 派生，SVG 用
-   * createElementNS 建（源码里不写 svg 起始标签字面量——UI 棘轮按行计数，图标走 ZU_ICONS）。 */
+   * createElementNS 建（源码里不写 svg 起始标签字面量——UI 棘轮按行计数，图标走 ZU_ICONS）。
+   * V4.6（Compact 紧凑化，specs/raxbox-performance.md §8 V4.6）：外层 760×400 按视口四档、字号在 HUD 根上收一档、统计行与内容区
+   * 定高（各状态同尺寸）、模型名与图例 chip 智能中间省略（zuHudFitName）、柱状图标签可叠排、绘图区顶部留白按真实高度换算。 */
   function zuHudEsc(s) { return zuEsc(s == null ? "" : s, { gt: true, quote: true }); }
   function zuHudCss() {
     var dim = "var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))", border = "var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)))";
     var bg = "var(--zu-ui-c-tooltip-bg,var(--color-tooltip,#171717))", focus = "var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff))";
     var surface = "var(--zu-ui-c-surface,var(--color-card,rgba(255,255,255,.06)))";
     return "<style>" +
-      /* V4.5：双栏默认 880 CSS px（视口 ≥1200 时 960，硬上限 1040 不越），留视口 24px 边距；固定与未固定同宽。
-       * 最大高度不写死：定位函数按锚点上下可用空间写进 --zu-hud-max-h（没写过时仍是整视口）。 */
-      ".tip:has(.zu-perf-hud){box-sizing:border-box;width:min(880px,calc(100vw - 24px))!important;max-width:min(880px,calc(100vw - 24px))!important;max-height:var(--zu-hud-max-h,calc(100vh - 12px))!important;overflow:hidden!important}" +
-      "@media (min-width:1200px){.tip:has(.zu-perf-hud){width:min(960px,calc(100vw - 24px))!important;max-width:min(960px,calc(100vw - 24px))!important}}" +
+      /* V4.6 紧凑化：双栏默认 760×400 CSS px，按视口分四档（≥1600 → 800×420；1280–1599 → 760×400；1024–1279 → 720×380；
+       * 800–1023 → 680×360；更窄＝视口减 24px 边距），固定与未固定同宽。宽与双栏内容区高都是浮层上的自定义属性
+       * （--zu-hud-w／--zu-hud-split-h），内部各层只引用、不各写一套数。最大高度不写死：定位函数按锚点上下可用空间
+       * 写进 --zu-hud-max-h（没写过时仍是整视口）。 */
+      ".tip:has(.zu-perf-hud){--zu-hud-w:760px;--zu-hud-split-h:225px;box-sizing:border-box;width:min(var(--zu-hud-w),calc(100vw - 24px))!important;max-width:min(var(--zu-hud-w),calc(100vw - 24px))!important;max-height:var(--zu-hud-max-h,calc(100vh - 12px))!important;overflow:hidden!important}" +
+      "@media (min-width:1600px){.tip:has(.zu-perf-hud){--zu-hud-w:800px;--zu-hud-split-h:245px}}" +
+      "@media (max-width:1279px){.tip:has(.zu-perf-hud){--zu-hud-w:720px;--zu-hud-split-h:205px}}" +
+      "@media (max-width:1023px){.tip:has(.zu-perf-hud){--zu-hud-w:680px;--zu-hud-split-h:185px}}" +
       /* 浮层里包着 HUD 的tbody 带旧规则「最高 60vh、自己滚、常留滚动条槽」：矮窗口里它在里头一滚，底部耗时行就被藏掉；
        * 平时还在右侧白留一条滚动条槽（内容宽少 11px）。HUD 的高度与裁切由上面的 max-height 统一管，这里关掉它。 */
       ".tip:has(.zu-perf-hud) .tbody{max-height:none!important;overflow:visible!important;scrollbar-gutter:auto!important}" +
-      ".zu-perf-hud{white-space:normal;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));line-height:1.45;font-size:var(--zu-ui-fs-base);font-variant-numeric:tabular-nums;display:flex;flex-direction:column;min-height:0;container-type:inline-size;container-name:zuhud}" +
+      /* V4.6 紧凑字号：在 HUD 根上把字号 Token 收一档（正文 12、说明 11、图表标签 10.5、标题 13，都从宿主 --ui-font-size 派生，
+       * 用户改界面字号时同比跟随）；只在 .zu-perf-hud 作用域内生效，额度、Token、上下文、Git 等其它浮层与 body 级气泡不受影响。 */
+      ".zu-perf-hud{--zu-ui-fs-2xs:calc(var(--ui-font-size,14px) - 4.5px);--zu-ui-fs-xs:calc(var(--ui-font-size,14px) * 0.75);--zu-ui-fs-sm:calc(var(--ui-font-size,14px) - 3px);--zu-ui-fs-caption:calc(var(--ui-font-size,14px) - 2.5px);--zu-ui-fs-base:calc(var(--ui-font-size,14px) - 2px);--zu-ui-fs-lg:calc(var(--ui-font-size,14px) - 1px);--zu-ui-fs-xl:calc(var(--ui-font-size,14px) - 1px);white-space:normal;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));line-height:1.33;font-size:var(--zu-ui-fs-base);padding-top:5px;font-variant-numeric:tabular-nums;display:flex;flex-direction:column;min-height:0;container-type:inline-size;container-name:zuhud}" +
       ".zu-perf-hud *{box-sizing:border-box}" +
       "/* 隐藏必须说了算：图例、耗时构成标题行都是 flex 容器，作者样式里的 display 会盖掉 UA 的 [hidden]{display:none} */" +
       ".zu-perf-hud [hidden]{display:none!important}" +
-      ".zu-perf-hud .zu-hud-top{display:flex;align-items:center;gap:8px;min-width:0}" +
-      ".zu-perf-hud .zu-hud-title{display:inline-flex;align-items:center;gap:6px;font-weight:650;min-width:0}" +
+      ".zu-perf-hud .zu-hud-top{display:flex;align-items:center;gap:6px;min-width:0}" +
+      ".zu-perf-hud .zu-hud-title{display:inline-flex;align-items:center;gap:5px;font-weight:600;font-size:var(--zu-ui-fs-lg);min-width:0}" +
       ".zu-perf-hud .zu-hud-title .zu-ico{color:var(--zu-ui-c-success,var(--color-success,#40bd83))}" +
       "/* 聚合作用域标签：紧跟标题、低强调一行；放不下自己截断，不挤右侧门与四档 Tab */" +
       ".zu-perf-hud .zu-hud-agg-note{font-size:var(--zu-ui-fs-sm);white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}" +
-      ".zu-perf-hud .zu-hud-state{display:inline-flex;align-items:center;gap:5px;margin-left:auto;white-space:nowrap;font-size:var(--zu-ui-fs-sm)}" +
+      ".zu-perf-hud .zu-hud-state{display:inline-flex;align-items:center;gap:4px;margin-left:auto;white-space:nowrap;font-size:var(--zu-ui-fs-sm)}" +
       ".zu-perf-hud .zu-hud-dot{width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block;flex:0 0 auto}" +
       ".zu-perf-hud .zu-hud-c-success{color:var(--zu-ui-c-success,var(--color-success,#40bd83))}" +
       ".zu-perf-hud .zu-hud-c-warning{color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30))}" +
@@ -44,37 +52,38 @@
       ".zu-perf-hud .zu-hud-c-purple{color:var(--zu-ui-c-chart-3,var(--color-usage-chart-3,#7b5ce5))}" +
       ".zu-perf-hud .zu-hud-c-faint{color:" + dim + "}" +
       ".zu-perf-hud .zu-hud-dim{color:" + dim + "}" +
-      ".zu-perf-hud .zu-hud-btn{cursor:pointer;background:none;border:1px solid " + border + ";border-radius:6px;padding:2px 8px;font:inherit;font-size:var(--zu-ui-fs-sm);color:inherit;white-space:nowrap}" +
+      ".zu-perf-hud .zu-hud-btn{cursor:pointer;background:none;border:1px solid " + border + ";border-radius:5px;min-height:20px;padding:1px 7px;font:inherit;font-size:var(--zu-ui-fs-sm);color:inherit;white-space:nowrap}" +
       "/* 宿主样式表带 svg{display:block} 一类的规则（12-18 真机实测）：按钮里的图标会被换到文字上一行、按钮高 34px——图标行内化并对齐基线 */" +
       ".zu-perf-hud .zu-hud-btn svg{display:inline-block;vertical-align:-2px}" +
       ".zu-perf-hud .zu-hud-btn:hover,.zu-perf-hud .zu-hud-btn:focus-visible{border-color:" + focus + "}" +
       ".zu-perf-hud .zu-hud-btn:focus-visible{outline:2px solid " + focus + ";outline-offset:1px}" +
       ".zu-perf-hud .zu-hud-btn[aria-pressed=\"true\"]{background:" + surface + "}" +
       "/* 顶部门：状态点、性能洞察图标（与 Pin 同尺寸对齐，§22）、图钉 */" +
-      ".zu-perf-hud .zu-hud-pin,.zu-perf-hud .zu-hud-insight{display:inline-flex;align-items:center;justify-content:center;width:26px;height:22px;padding:0;border-color:transparent;color:" + dim + "}" +
+      ".zu-perf-hud .zu-hud-pin,.zu-perf-hud .zu-hud-insight{display:inline-flex;align-items:center;justify-content:center;width:24px;height:20px;padding:0;border-color:transparent;color:" + dim + "}" +
       ".zu-perf-hud .zu-hud-pin[aria-pressed=\"true\"]{background:none;border-color:" + border + ";color:var(--zu-ui-c-success,var(--color-success,#40bd83))}" +
       ".zu-perf-hud .zu-hud-insight:hover,.zu-perf-hud .zu-hud-insight:focus-visible{border-color:" + border + ";color:inherit}" +
       "/* 模型条目（色点＋简称）：横向排列、色点与文字垂直居中（此前无规则，行内色点底边贴基线、看着偏下） */" +
       ".zu-perf-hud .zu-hud-lg-i,.zu-hud-lens .zu-hud-lg-i{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}" +
       ".zu-perf-hud .zu-hud-time{white-space:nowrap;flex:0 0 auto}" +
-      ".zu-perf-hud .zu-hud-hero{display:flex;align-items:flex-end;justify-content:space-between;gap:8px;flex-wrap:wrap}" +
-      ".zu-perf-hud .zu-hud-val{font-size:calc(var(--zu-ui-fs-xl) * 1.6);line-height:1.1;font-weight:700;letter-spacing:-.02em;min-width:0;overflow-wrap:anywhere}" +
+      ".zu-perf-hud .zu-hud-hero{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}" +
+      ".zu-perf-hud .zu-hud-hero>div{min-height:calc(var(--zu-ui-fs-base) * 2 * 1.1)}" +   /* 「—」小号时也占满一行：统计行高不随有无速度变 */
+      ".zu-perf-hud .zu-hud-val{font-size:calc(var(--zu-ui-fs-base) * 2);line-height:1.1;font-weight:700;letter-spacing:-.02em;min-width:0;overflow-wrap:anywhere}" +
       ".zu-perf-hud .zu-hud-val.zu-hud-none{font-size:var(--zu-ui-fs-lg);font-weight:600;letter-spacing:0;color:" + dim + "}" +
-      ".zu-perf-hud .zu-hud-unit{margin-left:6px;color:" + dim + "}" +
-      ".zu-perf-hud .zu-hud-side{text-align:right;margin-left:auto;max-width:45%;min-width:0;padding-right:12px}" +   // 生成中等实时态的辅值与统计行分隔线留距（12-18 用户：贴线太近）
+      ".zu-perf-hud .zu-hud-unit{margin-left:5px;color:" + dim + "}" +
+      ".zu-perf-hud .zu-hud-side{text-align:right;margin-left:auto;max-width:42%;min-width:0;padding-right:8px}" +   // 生成中等实时态的辅值与统计行分隔线留距（12-18 用户：贴线太近）
       ".zu-perf-hud .zu-hud-side b{font-weight:600}" +
       ".zu-perf-hud .zu-hud-side.zu-hud-side-dim b{font-weight:400;color:" + dim + "}" +
-      ".zu-perf-hud .zu-hud-cap{display:flex;justify-content:space-between;gap:4px 8px;flex-wrap:wrap;margin:6px 0 0;min-width:0}" +
+      ".zu-perf-hud .zu-hud-cap{display:flex;justify-content:space-between;gap:1px 8px;flex-wrap:wrap;margin:2px 0 0;min-width:0}" +
       ".zu-perf-hud .zu-hud-cap>span{min-width:0;overflow-wrap:anywhere}" +
       "/* 顶层提示行（固定节点，空时隐藏不占位） */" +
       ".zu-perf-hud .zu-hud-note{margin-top:4px;font-size:var(--zu-ui-fs-sm);min-width:0;overflow-wrap:anywhere}" +
       "/* line2 状态行常驻一行高：实时态有字、查看态空——空时 visibility 藏字不藏行，实时态↔查看态（悬停历史轮次）面板高度不跳（12-18 用户反馈） */" +
-      ".zu-perf-hud .zu-hud-line2{min-height:1.45em}" +
+      ".zu-perf-hud .zu-hud-line2{min-height:1.33em}" +
       ".zu-perf-hud .zu-hud-cap .zu-hud-band{font-weight:600}" +
       "/* 趋势控制行：左侧标题（下钻时变「‹ 返回轮次」）；四档 Tab 已上移标题行最右（无外层边框，§10） */" +
       ".zu-perf-hud .zu-hud-back{border-color:transparent;padding-left:0;color:var(--zu-ui-c-chart-1,var(--color-usage-chart-1,#4099ff))}" +
       ".zu-perf-hud .zu-hud-tabs{display:inline-flex;gap:2px;flex:0 0 auto}" +
-      ".zu-perf-hud .zu-hud-tab{padding:1px 8px;border-color:transparent}" +
+      ".zu-perf-hud .zu-hud-tab{padding:0 7px;border-color:transparent}" +
       ".zu-perf-hud .zu-hud-tab[aria-pressed=\"true\"]{border-color:" + border + "}" +
       "/* 模型图例行：左「均速图标+值 │ 请求数图标」、右模型 chips（§16 精致微图元＋竖线分隔） */" +
       "/* 绘图区：折线 SVG 铺满 .zu-hud-plot；左侧是纵轴刻度列（宽度按刻度文本自适应，js 里量）。数据点、比例环、准线、数值标签、Hover Lens 都是盖在上面的 HTML/SVG 元素（不随主 SVG 拉伸变形）。 */" +
@@ -84,9 +93,9 @@
       ".zu-perf-hud .zu-hud-chart-trend .zu-hud-plot{left:34px;width:calc(100% - 34px)}" +
       ".zu-perf-hud .zu-hud-plot svg{position:absolute;left:0;top:0;display:block;width:100%;height:100%;overflow:visible}" +
       ".zu-perf-hud .zu-hud-chart:focus-visible .zu-hud-plot{outline:2px solid " + focus + ";outline-offset:2px;border-radius:4px}" +
-      ".zu-perf-hud .zu-hud-pt{position:absolute;width:6px;height:6px;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none}" +
-      ".zu-perf-hud .zu-hud-pt.zu-hud-pt-last{width:8px;height:8px}" +
-      ".zu-perf-hud .zu-hud-pt.zu-hud-pt-sel{width:10px;height:10px;box-shadow:0 0 0 2px white}" +   // 选中环：白色（2026-12-11 用户要求；此前取浮层底色，深色主题下看着是黑的）
+      ".zu-perf-hud .zu-hud-pt{position:absolute;width:5px;height:5px;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none}" +
+      ".zu-perf-hud .zu-hud-pt.zu-hud-pt-last{width:10px;height:10px}" +
+      ".zu-perf-hud .zu-hud-pt.zu-hud-pt-sel{width:12px;height:12px;box-shadow:0 0 0 2px white}" +   // 选中环：白色（2026-12-11 用户要求；此前取浮层底色，深色主题下看着是黑的）
       ".zu-perf-hud .zu-hud-plot svg.zu-hud-pring{position:absolute;width:14px;height:14px;transform:translate(-50%,-50%);pointer-events:none;overflow:visible}" +
       ".zu-perf-hud .zu-hud-xh{position:absolute;top:0;bottom:0;width:1px;background:currentColor;opacity:.28;pointer-events:none}" +
       "/* X 轴时间标签（每点真实完成时间，碰撞自动跳标）与 Y 轴刻度 */" +
@@ -121,7 +130,7 @@
       ".zu-hud-lens.zu-hud-lens-compact .zu-hud-lens-mini-wrap{display:none}" +
       ".zu-hud-lens.zu-hud-lens-compact .zu-hud-lens-rows,.zu-hud-lens.zu-hud-lens-compact .zu-hud-lens-foot{margin-top:4px;padding-top:4px}" +
       "/* 本轮耗时：标题+条+总值一行，阶段图例次行（§21） */" +
-      ".zu-perf-hud .zu-hud-timerow{display:grid;grid-template-columns:minmax(0,max-content) minmax(140px,1fr) auto;align-items:center;gap:10px;margin-top:9px;min-width:0}" +
+      ".zu-perf-hud .zu-hud-timerow{display:grid;grid-template-columns:minmax(0,max-content) minmax(120px,1fr) auto;align-items:center;gap:8px;margin-top:6px;min-width:0;min-height:calc(var(--zu-ui-fs-base) * 1.33)}" +   // 定高＝一行标题：没有标题与总耗时的空态／错误态只剩进度条，不把面板缩短
       ".zu-perf-hud .zu-hud-timerow strong{white-space:nowrap}" +
       ".zu-perf-hud .zu-hud-timerow .zu-hud-timerow-bar{margin:0}" +
       ".zu-perf-hud .zu-hud-wall{white-space:nowrap;font-weight:650}" +
@@ -132,73 +141,80 @@
       ".zu-perf-hud .zu-hud-chart-skeleton::after{content:attr(data-zu-hud-skel);position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding-top:38px;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:var(--zu-ui-fs-sm)}" +
       "@keyframes zuHudSkelPulse{0%,100%{opacity:.45}50%{opacity:1}}" +
 
-      ".zu-perf-hud .zu-hud-seg{display:flex;gap:2px;height:8px;border-radius:3px;overflow:hidden;background:" + surface + ";margin:9px 0 0}" +
+      ".zu-perf-hud .zu-hud-seg{display:flex;gap:1px;height:7px;border-radius:3px;overflow:hidden;background:" + surface + ";margin:5px 0 0}" +
       ".zu-perf-hud .zu-hud-seg i{display:block;min-width:2px;height:100%;background:currentColor}" +
-      ".zu-perf-hud .zu-hud-legend-seg{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:7px;font-size:var(--zu-ui-fs-sm)}" +
-      ".zu-perf-hud .zu-hud-notice{border-left:3px solid currentColor;padding:8px 12px;border-radius:4px;background:" + surface + ";color:" + dim + ";margin-top:9px}" +
+      ".zu-perf-hud .zu-hud-legend-seg{display:flex;flex-wrap:wrap;gap:2px 12px;margin-top:4px;font-size:var(--zu-ui-fs-sm)}" +
+      ".zu-perf-hud .zu-hud-notice{border-left:3px solid currentColor;padding:0 6px;border-radius:4px;background:" + surface + ";color:" + dim + ";margin-top:calc(4px - (var(--zu-ui-fs-base) - var(--zu-ui-fs-sm)) * 1.33)}" +   // 紧凑化：与耗时图例行同高，空态／错误态不把面板撑高
       ".zu-perf-hud .zu-hud-notice.zu-hud-c-warning{color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30))}" +
-      ".zu-perf-hud .zu-hud-sep{height:1px;background:" + border + ";margin:9px 0 0}" +
+      ".zu-perf-hud .zu-hud-sep{height:1px;background:" + border + ";margin:6px 0 0}" +
       "/* ---------- V4.5 双栏 ---------- */" +
       "/* 统计行：左＝主值＋说明（辅值、状态行、档位、会话均速、提示、时间行）；右＝五个辅助格。进行中状态只出主值与辅值（辅助格隐藏）。 */" +
-      ".zu-perf-hud .zu-hud-stats{display:grid;grid-template-columns:calc(32% - 1px) repeat(5,minmax(0,1fr));align-items:center;min-width:0;margin:10px 0 0}" +
+      /* V4.6：统计行定高（66px＝主值一行＋状态行＋档位行），主值区纵向居中；各状态（完成／等待／思考／生成／读取中）行高一致 */
+      ".zu-perf-hud .zu-hud-stats{display:grid;grid-template-columns:calc(clamp(200px,33%,280px) - 1px) repeat(5,minmax(0,1fr));align-items:center;min-width:0;height:66px;margin:8px 0 0}" +
       ".zu-perf-hud .zu-hud-stats.zu-hud-live{grid-template-columns:minmax(0,1fr) minmax(0,auto)}" +
-      ".zu-perf-hud .zu-hud-main{min-width:0;padding:0 4px}" +
-      ".zu-perf-hud .zu-hud-main .zu-hud-cap{margin:2px 0 0;flex-wrap:wrap;row-gap:1px;overflow:hidden}" +
+      ".zu-perf-hud .zu-hud-main{min-width:0;padding:0 4px;display:flex;flex-direction:column;justify-content:center;overflow:hidden}" +
+      ".zu-perf-hud .zu-hud-main .zu-hud-cap{margin:0;flex-wrap:nowrap;overflow:hidden}" +
       ".zu-perf-hud .zu-hud-main .zu-hud-cap>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
       ".zu-perf-hud .zu-hud-time{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
-      ".zu-perf-hud .zu-hud-stat{min-width:0;text-align:center;padding:0 4px;border-left:1px solid " + border + "}" +
+      ".zu-perf-hud .zu-hud-stat{min-width:0;text-align:center;padding:0 3px;border-left:1px solid " + border + "}" +
       ".zu-perf-hud .zu-hud-stat small{display:block;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
-      ".zu-perf-hud .zu-hud-stat b{display:block;font-size:calc(var(--zu-ui-fs-base,calc(var(--ui-font-size,14px) + 0px)) + 4px);font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+      ".zu-perf-hud .zu-hud-stat b{display:block;font-size:calc(var(--zu-ui-fs-base,calc(var(--ui-font-size,14px) + 0px)) + 4px);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
       ".zu-perf-hud .zu-hud-stats.zu-hud-live .zu-hud-stat{display:none}" +
-      /* 双栏内容区：固定高（总高不随模型数变），只有榜单滚动 */
-      ".zu-perf-hud .zu-hud-split{display:grid;grid-template-columns:32% minmax(0,1fr);height:var(--zu-hud-split-h,330px);min-height:0;min-width:0;margin-top:8px;border-top:1px solid " + border + "}" +
+      /* 双栏内容区：定高（随视口档位，总高不随模型数与状态变），只有榜单滚动；左栏 clamp(200px, 33%, 280px) */
+      ".zu-perf-hud .zu-hud-split{display:grid;grid-template-columns:clamp(200px,33%,280px) minmax(0,1fr);height:var(--zu-hud-split-h,225px);min-height:0;min-width:0;margin-top:6px;border-top:1px solid " + border + "}" +
       ".zu-perf-hud .zu-hud-aside,.zu-perf-hud .zu-hud-art{display:flex;flex-direction:column;min-width:0;min-height:0}" +
-      ".zu-perf-hud .zu-hud-aside{padding:7px 10px 4px 0;border-right:1px solid " + border + "}" +
-      ".zu-perf-hud .zu-hud-art{padding:7px 0 4px 12px;position:relative}" +
-      ".zu-perf-hud .zu-hud-rank-h,.zu-perf-hud .zu-hud-art-h{display:flex;align-items:center;gap:6px;min-width:0;flex:0 0 auto}" +
+      ".zu-perf-hud .zu-hud-aside{padding:5px 8px 2px 0;border-right:1px solid " + border + "}" +
+      ".zu-perf-hud .zu-hud-art{padding:6px 0 2px 10px;position:relative}" +
+      ".zu-perf-hud .zu-hud-rank-h,.zu-perf-hud .zu-hud-art-h{display:flex;align-items:center;gap:4px;min-width:0;flex:0 0 auto}" +
       ".zu-perf-hud .zu-hud-rank-h strong{font-weight:650;white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}" +
-      ".zu-perf-hud .zu-hud-search{flex:1 1 auto;min-width:36px;width:0;box-sizing:border-box;background:" + surface + ";border:1px solid transparent;border-radius:6px;padding:2px 8px;font:inherit;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));color:inherit;cursor:text;outline:none}" +
+      ".zu-perf-hud .zu-hud-search{flex:1 1 auto;min-width:36px;width:0;box-sizing:border-box;background:" + surface + ";border:1px solid transparent;border-radius:5px;padding:1px 6px;font:inherit;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));color:inherit;cursor:text;outline:none}" +
       ".zu-perf-hud .zu-hud-search:focus{border-color:" + focus + "}" +
       ".zu-perf-hud .zu-hud-search::placeholder{color:" + dim + "}" +
-      ".zu-perf-hud .zu-hud-rank-cols{display:grid;grid-template-columns:minmax(0,1fr) 48px 44px;gap:6px;align-items:center;padding:4px 6px 4px 24px;background:" + surface + ";font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";flex:0 0 auto}" +
+      ".zu-perf-hud .zu-hud-rank-cols{display:grid;grid-template-columns:minmax(0,1fr) 46px 42px;gap:4px;align-items:center;padding:1px 6px 1px 20px;background:" + surface + ";font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";flex:0 0 auto}" +
       ".zu-perf-hud .zu-hud-rank-cols .zu-hud-btn{padding:0;font-size:inherit;border-color:transparent;color:inherit;min-width:0}" +
       ".zu-perf-hud .zu-hud-rank-cols .zu-hud-btn[aria-pressed=\"true\"]{color:inherit;font-weight:650}" +
       ".zu-perf-hud .zu-hud-rank-list{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-gutter:stable;padding:2px 2px 2px 0}" +
-      ".zu-perf-hud .zu-hud-rank-row{display:block;width:100%;box-sizing:border-box;text-align:left;background:none;border:0;border-radius:6px;padding:4px 6px;cursor:pointer;color:inherit;font:inherit;white-space:normal;line-height:1.35}" +
+      ".zu-perf-hud .zu-hud-rank-row{display:block;width:100%;box-sizing:border-box;text-align:left;background:none;border:0;border-radius:5px;padding:2px 5px;cursor:pointer;color:inherit;font:inherit;white-space:normal;line-height:1.25}" +
       ".zu-perf-hud .zu-hud-rank-row:hover,.zu-perf-hud .zu-hud-rank-row.zu-hud-lit{background:" + surface + "}" +
       ".zu-perf-hud .zu-hud-rank-row:focus-visible{outline:2px solid " + focus + ";outline-offset:-1px}" +
       ".zu-perf-hud .zu-hud-rank-row[aria-pressed=\"true\"]{background:var(--zu-rk-tint," + surface + ")}" +   // 选中／比较成员：身份色 16% 浅底（预览 .item.on + --c 的效果；12-18 用户反馈）
-      ".zu-perf-hud .zu-hud-rk-data{display:grid;grid-template-columns:minmax(0,1fr) 48px 44px;gap:6px;align-items:center;text-align:right}" +
-      ".zu-perf-hud .zu-hud-rk-data>span:first-child{display:flex;align-items:center;gap:5px;min-width:0;text-align:left}" +
-      ".zu-perf-hud .zu-hud-rk-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:550}" +
-      ".zu-perf-hud .zu-hud-rk-em{font-style:normal;flex:0 0 15px;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";text-align:right}" +
-      ".zu-perf-hud .zu-hud-rk-data b{font-weight:600}" +
-      ".zu-perf-hud .zu-hud-rk-track{display:block;position:relative;height:5px;margin:3px 0 0 20px;border-radius:4px;background:" + border + "}" +
-      ".zu-perf-hud .zu-hud-rk-fill{display:block;height:100%;border-radius:4px}" +
-      ".zu-perf-hud .zu-hud-rank-foot{display:flex;justify-content:space-between;align-items:center;gap:6px;flex:0 0 auto;min-height:24px;margin-top:4px;padding-top:4px;border-top:1px solid " + border + ";font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";white-space:nowrap;min-width:0}" +
+      ".zu-perf-hud .zu-hud-rk-data{display:grid;grid-template-columns:minmax(0,1fr) 46px 42px;gap:4px;align-items:center;text-align:right}" +
+      ".zu-perf-hud .zu-hud-rk-data>span:first-child{display:flex;align-items:center;gap:4px;min-width:0;text-align:left}" +
+      /* V4.6 模型名智能中间省略：全名节点常驻 DOM（读屏、搜索、测试读到的都是全名），放不下时换成「家族…后缀」的适配文本；
+       * 适配文本与切换都在 zuHudFitNames 里按真实像素宽度算，不在指针移动或每拍刷新时重量 */
+      ".zu-perf-hud .zu-hud-rk-nm{flex:1 1 0;min-width:0;overflow:hidden}" +
+      ".zu-perf-hud .zu-hud-rk-name{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}" +
+      ".zu-perf-hud .zu-hud-rk-fit{display:none;white-space:nowrap;font-weight:500}" +
+      ".zu-perf-hud .zu-hud-rk-nm.zu-hud-rk-clip .zu-hud-rk-name{display:none}" +
+      ".zu-perf-hud .zu-hud-rk-nm.zu-hud-rk-clip .zu-hud-rk-fit{display:block}" +
+      ".zu-perf-hud .zu-hud-rk-em{font-style:normal;flex:0 0 14px;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";text-align:right}" +
+      ".zu-perf-hud .zu-hud-rk-data b{font-weight:550}" +
+      ".zu-perf-hud .zu-hud-rk-track{display:block;position:relative;height:3px;margin:2px 0 0 18px;border-radius:2px;background:" + border + "}" +
+      ".zu-perf-hud .zu-hud-rk-fill{display:block;height:100%;border-radius:2px}" +
+      ".zu-perf-hud .zu-hud-rank-foot{display:flex;justify-content:space-between;align-items:center;gap:6px;flex:0 0 auto;min-height:18px;margin-top:2px;padding-top:2px;border-top:1px solid " + border + ";font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";white-space:nowrap;min-width:0}" +
       ".zu-perf-hud .zu-hud-rank-foot>span{min-width:0;overflow:hidden;text-overflow:ellipsis;display:inline-flex;align-items:center;gap:4px}" +
       ".zu-perf-hud .zu-hud-rank-foot .zu-hud-btn{font-size:inherit;padding:0 2px;border-color:transparent;color:" + dim + ";min-width:0}" +
-      ".zu-perf-hud .zu-hud-rank-empty{padding:12px 6px;color:" + dim + ";font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
+      ".zu-perf-hud .zu-hud-rank-empty{padding:8px 6px;color:" + dim + ";font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
       ".zu-perf-hud .zu-hud-art-h b{font-weight:650;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
       ".zu-perf-hud .zu-hud-segc{display:inline-flex;gap:1px;flex:0 0 auto}" +
-      ".zu-perf-hud .zu-hud-segc .zu-hud-btn{padding:1px 7px;border-color:transparent}" +
+      ".zu-perf-hud .zu-hud-segc .zu-hud-btn{padding:0 6px;border-color:transparent}" +
       ".zu-perf-hud .zu-hud-segc .zu-hud-btn[aria-pressed=\"true\"]{border-color:" + border + "}" +
       ".zu-perf-hud .zu-hud-art-h .zu-hud-btn[disabled]{opacity:.45;cursor:not-allowed}" +
       ".zu-perf-hud .zu-hud-sp{flex:1 1 auto;min-width:0}" +
       ".zu-perf-hud .zu-hud-art-h .zu-hud-back{padding:1px 4px 1px 0}" +
-      ".zu-perf-hud .zu-hud-lg{display:flex;align-items:center;gap:2px;flex:0 0 auto;min-width:0;min-height:22px;margin-top:4px;overflow:hidden;white-space:nowrap}" +
-      ".zu-perf-hud .zu-hud-lg .zu-hud-chip{display:inline-flex;align-items:center;gap:5px;flex:0 1 auto;min-width:0;max-width:min(230px,32%);padding:1px 6px;border-color:transparent;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
+      ".zu-perf-hud .zu-hud-lg{display:flex;align-items:center;gap:2px;flex:0 0 auto;min-width:0;min-height:18px;margin-top:2px;overflow:hidden;white-space:nowrap}" +
+      ".zu-perf-hud .zu-hud-lg .zu-hud-chip{display:inline-flex;align-items:center;gap:4px;flex:0 1 auto;min-width:0;max-width:min(230px,32%);padding:0 6px;border-color:transparent;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
       ".zu-perf-hud .zu-hud-lg .zu-hud-chip>span{min-width:0;overflow:hidden;text-overflow:ellipsis}" +
       "/* 折并项「其他 N 个」与整行说明「全部模型 · 加权均速」：不可点、不进 Tab 序 */" +
       ".zu-perf-hud .zu-hud-chip-more{display:inline-flex;align-items:center;gap:5px;flex:0 0 auto;padding:1px 6px;white-space:nowrap;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));color:" + dim + "}" +
       ".zu-perf-hud .zu-hud-lg .zu-hud-chip[aria-pressed=\"true\"],.zu-perf-hud .zu-hud-lg .zu-hud-chip.zu-hud-lit{border-color:" + border + "}" +
       ".zu-perf-hud .zu-hud-art .zu-hud-chart{flex:1 1 auto;min-height:0;margin-top:2px}" +
-      ".zu-perf-hud .zu-hud-art-foot{display:flex;justify-content:space-between;gap:8px;flex:0 0 auto;min-height:18px;margin-top:3px;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";white-space:nowrap;min-width:0}" +
+      ".zu-perf-hud .zu-hud-art-foot{display:flex;justify-content:space-between;gap:8px;flex:0 0 auto;min-height:16px;margin-top:2px;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";white-space:nowrap;min-width:0}" +
       ".zu-perf-hud .zu-hud-art-foot>span{min-width:0;overflow:hidden;text-overflow:ellipsis}" +
       /* 柱状图：柱是 HTML 层（宽度由 CSS 按格数算，窗口缩放不用重量；圆角不随 SVG 拉伸变形），从零基线起 */
       ".zu-perf-hud .zu-hud-bars{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:0}" +
       ".zu-perf-hud .zu-hud-plot>svg{z-index:1}.zu-perf-hud .zu-hud-pt,.zu-perf-hud .zu-hud-pring,.zu-perf-hud .zu-hud-xh{z-index:2}" +
-      ".zu-perf-hud .zu-hud-bar{position:absolute;bottom:0;transform:translateX(-50%);width:min(24px,calc(100% / var(--zu-hud-n,1) * 0.63));border-radius:3px 3px 0 0;background:currentColor;pointer-events:none}" +
+      ".zu-perf-hud .zu-hud-bar{position:absolute;bottom:0;transform:translateX(-50%);width:min(20px,calc(100% / var(--zu-hud-n,1) * 0.63));border-radius:2px 2px 0 0;background:currentColor;pointer-events:none}" +
       ".zu-perf-hud .zu-hud-bar.zu-hud-bar-dim{opacity:.45}" +   // 瞬时聚焦变暗：0.2 在深色主题下近黑、读着像坏掉（12-18 用户截图），提到 0.45 保住「次要」语义又看得见
       "/* 未被强调的单模型点／柱：中性灰（悬停或聚焦恢复身份色） */" +
       ".zu-perf-hud .zu-hud-bar.zu-hud-bar-neutral,.zu-perf-hud .zu-hud-pt.zu-hud-pt-neutral{background:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
@@ -206,15 +222,16 @@
       ".zu-perf-hud .zu-hud-timerow .zu-hud-bodysub{font-weight:400;color:" + dim + "}" +
       ".zu-perf-hud .zu-hud-tt{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
       ".zu-perf-hud .zu-hud-rank-toggle{display:none}" +
-      /* 低高度档：收起说明行与后几个辅助格，内容区按剩余高度伸缩（下限 200、上限 330） */
+      /* 低高度档：收起说明行与后几个辅助格，统计行收到一主值高，内容区按剩余高度伸缩（下限 150、上限＝当前档位的内容区高） */
       ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-cap,.zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-note,.zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-line2,.zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-stats .zu-hud-stat:nth-child(n+4){display:none}" +
-      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-val{font-size:calc(var(--zu-ui-fs-xl) * 1.25)}" +
-      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-stats{margin-top:4px;grid-template-columns:calc(32% - 1px) repeat(2,minmax(0,1fr))}" +
-      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-split{height:clamp(200px,calc(var(--zu-hud-max-h,9999px) - var(--zu-hud-chrome,150px)),330px)}" +
-      /* 渐进收起（按浮层自身宽度）：不足约 720 → 占比列与后几个辅助格收起、左栏 37%；不足约 560 → 左栏变同高的排行覆盖页 */
-      "@container zuhud (max-width:719px){.zu-perf-hud .zu-hud-split{grid-template-columns:37% minmax(0,1fr)}.zu-perf-hud .zu-hud-stats{grid-template-columns:calc(37% - 1px) repeat(3,minmax(0,1fr))}.zu-perf-hud .zu-hud-stats .zu-hud-stat:nth-child(n+5){display:none}.zu-perf-hud .zu-hud-rank-cols,.zu-perf-hud .zu-hud-rk-data{grid-template-columns:minmax(0,1fr) 48px}.zu-perf-hud .zu-hud-share{display:none}}" +
-      "@container zuhud (max-width:559px){.zu-perf-hud .zu-hud-split{display:block;position:relative}.zu-perf-hud .zu-hud-aside{display:none;position:absolute;inset:0;z-index:5;background:" + bg + ";padding:7px 10px 4px;border-right:0}.zu-perf-hud .zu-hud-art{padding-left:0;height:100%}.zu-perf-hud[data-zu-hud-rank-open=\"1\"] .zu-hud-aside{display:flex}.zu-perf-hud .zu-hud-rank-toggle{display:inline-flex}.zu-perf-hud .zu-hud-art-h .zu-hud-segc-gran{display:none}}" +
-      "@container zuhud (max-width:439px){.zu-perf-hud .zu-hud-top{flex-wrap:wrap;row-gap:4px}.zu-perf-hud .zu-hud-tabs{margin-left:auto}.zu-perf-hud .zu-hud-main .zu-hud-cap{flex-wrap:wrap}}" +
+      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-val{font-size:calc(var(--zu-ui-fs-base) * 1.5)}" +
+      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-stats{height:36px;margin-top:4px;grid-template-columns:calc(clamp(200px,33%,280px) - 1px) repeat(2,minmax(0,1fr))}" +
+      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-split{height:clamp(150px,calc(var(--zu-hud-max-h,9999px) - var(--zu-hud-chrome,120px)),var(--zu-hud-split-h,225px))}" +
+      /* 渐进收起（按浮层自身宽度）：720 档（浮层宽 680–759）左栏 36%；不足约 680 → 占比列与后几个辅助格收起、左栏 37%；不足约 540 → 左栏变同高的排行覆盖页 */
+      "@container zuhud (min-width:680px) and (max-width:759px){.zu-perf-hud .zu-hud-split{grid-template-columns:36% minmax(0,1fr)}.zu-perf-hud .zu-hud-stats{grid-template-columns:calc(36% - 1px) repeat(5,minmax(0,1fr))}}" +
+      "@container zuhud (max-width:679px){.zu-perf-hud .zu-hud-split{grid-template-columns:37% minmax(0,1fr)}.zu-perf-hud .zu-hud-stats{grid-template-columns:calc(clamp(200px,37%,280px) - 1px) repeat(3,minmax(0,1fr))}.zu-perf-hud .zu-hud-stats .zu-hud-stat:nth-child(n+5){display:none}.zu-perf-hud .zu-hud-rank-cols,.zu-perf-hud .zu-hud-rk-data{grid-template-columns:minmax(0,1fr) 48px}.zu-perf-hud .zu-hud-share{display:none}}" +
+      "@container zuhud (max-width:539px){.zu-perf-hud .zu-hud-split{display:block;position:relative}.zu-perf-hud .zu-hud-aside{display:none;position:absolute;inset:0;z-index:5;background:" + bg + ";padding:5px 8px 2px;border-right:0}.zu-perf-hud .zu-hud-art{padding-left:0;height:100%}.zu-perf-hud[data-zu-hud-rank-open=\"1\"] .zu-hud-aside{display:flex}.zu-perf-hud .zu-hud-rank-toggle{display:inline-flex}.zu-perf-hud .zu-hud-art-h .zu-hud-segc-gran{display:none}}" +
+      "@container zuhud (max-width:439px){.zu-perf-hud .zu-hud-stats{grid-template-columns:minmax(0,1fr) repeat(2,minmax(0,1fr))}.zu-perf-hud .zu-hud-stats .zu-hud-stat:nth-child(n+4){display:none}.zu-perf-hud .zu-hud-top{flex-wrap:wrap;row-gap:4px}.zu-perf-hud .zu-hud-tabs{margin-left:auto}.zu-perf-hud .zu-hud-main .zu-hud-cap{flex-wrap:wrap}}" +
       "@media (max-width:480px){.zu-perf-hud .zu-hud-side{max-width:100%;text-align:left;margin-left:0}" +
       "}}" +
       "</style>";
@@ -354,7 +371,7 @@
   }
   /* 归一坐标 → 绘图区百分比（左右 XPAD%、上下 YPAD%）。 */
   function zuHudPtAt(chart, p) {
-    var yp = ZU_HUD_YPAD, v = chart.hi > chart.lo && p.y != null ? (p.y - chart.lo) / (chart.hi - chart.lo) : 0.5;
+    var yp = chart.ypad > 0 ? chart.ypad : ZU_HUD_YPAD, v = chart.hi > chart.lo && p.y != null ? (p.y - chart.lo) / (chart.hi - chart.lo) : 0.5;   // ypad：紧凑化后按绘图区真实高度换算的顶部留白（没写过时用缺省）
     var xp = ZU_HUD_XPAD;
     return { x: xp + p.x * (100 - 2 * xp), y: yp + (1 - v) * (100 - 2 * yp) };
   }
@@ -363,14 +380,14 @@
   function zuHudChartSig(chart) {
     return chart.mode + "/" + (chart.kind || "") + "#" + chart.n + "#" + (chart.avg ? chart.avg.tps.toFixed(2) : "na") + "#" + chart.min.toFixed(2) + "#" + chart.max.toFixed(2) + "#" + chart.lo.toFixed(2) + "#" + chart.hi.toFixed(2) + "#" +
       chart.pts.map(function (p) { return p.x.toFixed(3) + ":" + (p.y == null ? "na" : p.y.toFixed(2)) + ":" + (p.key || "") + ":" + (p.t || 0) + ":" + (p.reqs | 0) + ":" + (p.bar == null ? "na" : p.bar.toFixed(3)) + ":" + (p.segs ? p.segs.map(function (s) { return s.key + "@" + s.frac.toFixed(3) + "=" + (s.color || ""); }).join("~") : "-"); }).join(",") + "#" +
-      chart.xLabels.map(function (l) { return l.x.toFixed(3) + "=" + l.text; }).join("|") +
+      chart.xLabels.map(function (l) { return l.x.toFixed(3) + "=" + l.text; }).join("|") + "#y" + (chart.ypad || 0) +
       (chart.compare ? "#" + chart.compare.map(function (se) { return se.key + ":" + se.pts.map(function (q) { return q.y == null ? "na" : q.y.toFixed(2); }).join(","); }).join(";") : "");
   }
   function zuHudChartOf(chart) {
     var tl = zuHudIsNum(chart.lo) ? chart.lo : 0, th = zuHudIsNum(chart.hi) ? chart.hi : 0;
     if (!(th > tl)) { var tb = zuHudBounds(chart.min, chart.max); tl = tb.lo; th = tb.hi; }
     return { mode: chart.mode, kind: chart.kind, compare: chart.compare, n: chart.n, pts: chart.pts, min: chart.min, max: chart.max, lo: tl, hi: th,
-      avg: chart.avg, xLabels: chart.xLabels, barsOff: chart.barsOff, maxReqs: chart.maxReqs, range: chart.range };
+      avg: chart.avg, xLabels: chart.xLabels, barsOff: chart.barsOff, maxReqs: chart.maxReqs, range: chart.range, ypad: chart.ypad };   // ypad 必须带上：主 SVG 的曲线／面积／均速线与 HTML 的点、柱、标签走同一个坐标换算
   }
   /* 主图 SVG（重写）：参考线（底 0.12／中发丝 0.07）＋窗口均速虚线（0.32，dash 2 3）＋内嵌
    * 请求量微柱（底对齐、高≤18% 绘图区、opacity .27）＋保形平滑曲线（分段拼 path，缺失断开）
@@ -896,6 +913,12 @@
       return w;
     };
   }
+  /* 柱状图数值标签的排数（V4.6）：点很多、一格容不下一枚「000.0」标签（标签宽＋间距 > 格宽）时叠成两排，否则一排。
+   * 排数同时决定绘图区顶部要留多高（zuHudSync 里换算 chart.ypad）与布局算法的叠排上限——两处同一公式。 */
+  function zuHudLabelRows(chart, plotW, labelPx) {
+    if (!chart || chart.kind !== "bars" || chart.compare || !(chart.n > 1) || !(plotW > 0)) return 1;
+    return Math.min(2, Math.ceil(chart.n * (labelPx * 3 + 4) / plotW));
+  }
   /* 标签字体口径：字号默认取渲染端计算值（跟随宿主 --ui-font-size，量宽与渲染同源），传了 px 就用固定值
    * （迷你图 SVG 文本的 font-size 是属性值，不走继承）；字重传该层用到的最大字重，量宽偏保守不压字。 */
   function zuHudLabelFont(el, px, weight) {
@@ -949,7 +972,7 @@
       if (drawn) {
         /* 圆点占位半径：混合模型比例环 7 / 选中 5 / 其余 4（比普通圆点 3 多留 1px——悬停把圆点放大到 5
          * 并加 2px 背景环时，已落位的标签仍不贴环） */
-        var rad = p.segs ? 7 : (i === chart.selIdx ? 5 : 4);
+        var rad = p.segs ? 8 : (i === chart.selIdx ? 7 : (i === chart.pts.length - 1 ? 6 : 4));   // 比例环 8／选中 7／最新 6（紧凑后最新点直径 10）／其余 4
         inPts.push({ id: i, x: px, y: py, value: p.y, radius: rad, selected: i === chart.selIdx });
       }
       if (barDrawn) {   // 请求量微柱也算障碍（2% 宽、底对齐）：标签不压柱
@@ -966,7 +989,7 @@
       }
     }
     if (chart.kind === "bars" && !chart.compare) {   // V4.5 柱状：大柱本身也是障碍——放不下的标签宁可藏起来，不许印进柱身（12-17 用户实测：灰字印在灰柱上没法读）
-      var bbw = Math.min(24, w / Math.max(1, chart.n) * 0.63), bj;
+      var bbw = Math.min(20, w / Math.max(1, chart.n) * 0.63), bj;   // 与样式 .zu-hud-bar 同一上限 20px
       for (bj = 0; bj < chart.pts.length; bj++) {
         var bpt = chart.pts[bj];
         if (bpt.cov === "uncovered" || bpt.y == null || !isFinite(bpt.y)) continue;
@@ -978,7 +1001,7 @@
     var pri = zuHudLabelPriority(inPts);
     for (i = 0; i < inPts.length; i++) inPts[i].priority = pri[i];
     var res = zuHudLayoutDataLabels(inPts, { left: 0, top: 0, right: w, bottom: h },
-      { measure: zuHudTextMeasurer(font.css), fontPx: font.px, gap: 4, pad: 2, obstacles: bars });
+      { measure: zuHudTextMeasurer(font.css), fontPx: font.px, gap: 4, pad: 2, obstacles: bars, stack: zuHudLabelRows(chart, w, font.px) - 1 });   // 柱状图单排放不下时往上再叠一排（V4.6；顶部留白已按排数留足）
     for (i = 0; i < res.length; i++) {
       if (!res[i].visible) continue;
       var sp = document.createElement("span");
@@ -1038,7 +1061,7 @@
       if (chart.kind === "bars" && !cmp) {   // V4.5 柱状图：HTML 层，从零基线起到点的纵坐标；宽度由 CSS 按格数算（窗口缩放不用重量）
         var bhold = document.createElement("div");
         bhold.className = "zu-hud-bars"; bhold.setAttribute("aria-hidden", "true");
-        bhold.style.cssText = "--zu-hud-n:" + Math.max(1, chart.n);   // 柱宽＝格子宽的 63%（上限 24px），由 CSS 按格数算
+        bhold.style.cssText = "--zu-hud-n:" + Math.max(1, chart.n);   // 柱宽＝格子宽的 63%（上限 20px），由 CSS 按格数算
         for (j = 0; j < chart.pts.length; j++) {
           if (chart.pts[j].cov === "uncovered" || chart.pts[j].y == null || !isFinite(chart.pts[j].y)) continue;
           var bq = zuHudPtAt(chart, chart.pts[j]);
@@ -1529,7 +1552,7 @@
    * （极矮视口）占满视口减边距——洞察入口在浮层里始终可达。每次同步都重测（开窗、缩放、侧栏开合后的下一拍
    * 自然覆盖）；同一帧先读后写、值没变不写；不起定时器、不加 scroll／resize 监听、不用观察器。
    * 浮层是固定定位的覆盖层，不改宿主布局——任何档位都不挤压输入框与发送／停止按钮。 */
-  var ZU_HUD_PLACE_GAP = 8, ZU_HUD_PLACE_SAFE = 8, ZU_HUD_SPLIT_MIN = 200, ZU_HUD_SPLIT_MAX = 330, ZU_HUD_LOW_CHROME_FALLBACK = 154;
+  var ZU_HUD_PLACE_GAP = 8, ZU_HUD_PLACE_SAFE = 8, ZU_HUD_SPLIT_MIN = 150, ZU_HUD_SPLIT_MAX = 249, ZU_HUD_LOW_CHROME_FALLBACK = 124;
   /* 浮层自己的内边距与边框：浮层是 border-box，限高含这一圈，所以「浮层高」＝HUD 内容高＋这一圈。按计算样式读，
    * 不依赖布局、浮层隐藏时也读得到。（12-17 实测：少算这 22px 会让浮层比定位算出的高 22px——上沿多探出、下沿压进
    * 速度格顶部 14px，低高度档底部被裁 22px。） */
@@ -1621,7 +1644,7 @@
       h += '<button type="button" class="zu-hud-btn zu-hud-rank-row' + (r.isLast ? " zu-hud-rk-last" : "") + '" role="option" data-zu-hud-act="pick"' + (r.isLast ? ' data-zu-hud-last="1"' : "") + (r.color ? ' style="--zu-rk-tint:color-mix(in srgb, ' + zuHudEsc(r.color) + ' 16%, transparent)"' : "") + ' data-zu-hud-key="' + zuHudEsc(zuHudKeyAttr(r.key)) +
         '" data-zu-hud-rk="' + i + '" aria-pressed="' + (on ? "true" : "false") + '" aria-selected="' + (on ? "true" : "false") + '" title="' + zuHudEsc(title) + '">' +
         '<span class="zu-hud-rk-data"><span><em class="zu-hud-rk-em">' + (cmp ? (r.inCompare ? "✓" : "□") : String(i + 1)) + "</em>" +
-        '<i class="zu-hud-dot"' + (r.color ? ' style="background:' + zuHudEsc(r.color) + '"' : "") + ' aria-hidden="true"></i><span class="zu-hud-rk-name">' + zuHudEsc(zuHudRankName(r)) + "</span></span>" +
+        '<i class="zu-hud-dot"' + (r.color ? ' style="background:' + zuHudEsc(r.color) + '"' : "") + ' aria-hidden="true"></i><span class="zu-hud-rk-nm"><span class="zu-hud-rk-name">' + zuHudEsc(zuHudRankName(r)) + '</span><span class="zu-hud-rk-fit" aria-hidden="true"></span></span></span>' +
         '<b>' + zuHudEsc(v) + '</b><span class="zu-hud-share">' + zuHudEsc(alt) + "</span></span>" +
         '<span class="zu-hud-rk-track" aria-hidden="true">' + (frac > 0 ? '<span class="zu-hud-rk-fill" style="width:' + (frac * 100).toFixed(1) + "%" + (r.color ? ";background:" + zuHudEsc(r.color) : "") + '"></span>' : "") + "</span></button>";
     }
@@ -1695,6 +1718,110 @@
   }
   /* 就地刷新：只改文本、类名、hidden、折线点与数据点的属性，不替换任何节点——焦点、选择、
    * 指针命中的按钮都留在原地。hud 可省略（省略时绘图区的交互拿不到运行态）。 */
+  /* V4.6 模型名智能中间省略：优先完整显示；放不下时保留家族（首个词）与尽量长的后缀（从词边界起量），都放不下才按字符
+   * 二分收缩；同一榜单里两行的适配文本撞车时，后一行改用「头…尾」均衡截断保住区分度。量宽走 canvas（单例，全页只建一次），
+   * 结果按「字体｜全名｜可用宽度」有界缓存；全名节点常驻 DOM（读屏、搜索、测试读到的都是全名），title 另给供应商与全名。
+   * 只在榜单内容、字体或可用宽度变化时重算——不在 pointermove、不在每拍刷新里重量，也不逐行插 DOM 测量。 */
+  var ZU_HUD_FIT = { cv: null, ctx: null, map: {}, order: [], max: 800 };
+  function zuHudFitName(measure, text, avail) {
+    var key = text + "\x1f" + (avail | 0), hit = ZU_HUD_FIT.map[key];
+    if (hit !== undefined) return hit;
+    var out = text, EL = "\u2026", fit = function (t) { return measure(t) <= avail; };
+    if (!fit(text)) {
+      var toks = [], re = /[^\s\-.\/]+/g, mt;
+      while ((mt = re.exec(text))) toks.push({ s: mt.index, t: mt[0] });
+      out = EL;
+      if (toks.length) {
+        var k, suf, fam = toks[0].t, best = null;
+        /* 家族两种取法：只取首词；或首词＋紧跟的短词（≤4 字符，如型号／版本号 Model-01、GLM-5.3）。每种取法配「放得下的最长后缀」
+         * （后缀从词边界起量），按保住的词数多者胜，打平取只留首词的那种（deepseek-v4.1-flash → deepseek…flash） */
+        for (var fi = 0; fi < 2; fi++) {
+          var fk = fi === 0 ? 1 : (toks.length > 2 && toks[1].t.length <= 4 && toks[1].t.indexOf(EL) < 0 ? 2 : -1);
+          if (fk < 0) continue;
+          var f2 = text.slice(0, toks[fk - 1].s) + toks[fk - 1].t;
+          for (k = fk; k < toks.length; k++) {
+            suf = text.slice(toks[k].s).replace(/^[\s\-.\u2026]+/, "");
+            if (!suf) continue;
+            if (fit(f2 + EL + suf)) { var score = fk + (toks.length - k); if (!best || score > best.score) best = { text: f2 + EL + suf, score: score }; break; }
+          }
+        }
+        if (best) out = best.text;
+        if (out === EL) {   // 家族＋末词也放不下：家族按字符二分收缩，末词保留
+          var last = toks[toks.length - 1].t, lo = 0, hi = fam.length, mid, n = 0;
+          if (fit(EL + last)) { while (lo <= hi) { mid = (lo + hi) >> 1; if (fit(fam.slice(0, mid) + EL + last)) { n = mid; lo = mid + 1; } else hi = mid - 1; } out = (n ? fam.slice(0, n) : "") + EL + last; }
+          else { lo = 1; hi = fam.length; n = 0; while (lo <= hi) { mid = (lo + hi) >> 1; if (fit(fam.slice(0, mid) + EL)) { n = mid; lo = mid + 1; } else hi = mid - 1; } out = (n ? fam.slice(0, n) : "") + EL; }
+        }
+      }
+    }
+    if (ZU_HUD_FIT.order.length >= ZU_HUD_FIT.max) delete ZU_HUD_FIT.map[ZU_HUD_FIT.order.shift()];   // 有界：先进先出
+    ZU_HUD_FIT.map[key] = out; ZU_HUD_FIT.order.push(key);
+    return out;
+  }
+  /* 跑一遍适配：items＝[{ box（量可用宽度的节点）, pad（box 里不给文字的宽度）, el（写适配文本的节点）, full（全名）, clip（可选：切换
+   * zu-hud-rk-clip 的节点）, weight, host（挂签名的节点）}]。签名＝调用方的签名＋字体＋各行可用宽度，都没变就整段跳过。 */
+  function zuHudFitRun(items) {
+    if (!items.length || typeof getComputedStyle !== "function") return;
+    var first = items[0], font = zuHudLabelFont(first.el, 0, first.weight || 500).css, geo = [], i;
+    for (i = 0; i < items.length; i++) geo.push(Math.round(Math.max(0, items[i].avail != null ? items[i].avail : items[i].box.clientWidth - (items[i].pad || 0)) * 2) / 2);   // 读：一次布局里量完所有行
+    var stamp = first.sig + "@" + font + "@" + geo.join(",");
+    if (first.host.__zuHudFitSig === stamp) return;
+    first.host.__zuHudFitSig = stamp;
+    try {
+      if (!ZU_HUD_FIT.cv && typeof document !== "undefined" && document.createElement) {
+        ZU_HUD_FIT.cv = document.createElement("canvas");
+        ZU_HUD_FIT.ctx = ZU_HUD_FIT.cv && typeof ZU_HUD_FIT.cv.getContext === "function" ? ZU_HUD_FIT.cv.getContext("2d") : null;
+      }
+    } catch (e) { ZU_HUD_FIT.ctx = null; }
+    var ctx = ZU_HUD_FIT.ctx, measure = null;
+    if (ctx && typeof ctx.measureText === "function") { try { ctx.font = font; measure = function (t) { return ctx.measureText(t).width; }; } catch (e2) { measure = null; } }
+    if (!measure) return;   // 没有 canvas（VM 沙箱）：留给样式里的尾部省略号兜底
+    var seen = {}, EL = "\u2026";
+    for (i = 0; i < items.length; i++) {   // 写：只改适配文本与类名
+      var it = items[i], full = it.full, avail = Math.max(0, geo[i] - 0.5), txt = full;
+      if (!(measure(full) <= avail)) {
+        txt = zuHudFitName(measure, full, avail);
+        if (seen[txt] && txt !== full) {   // 撞车：均衡截断保区分度（头部一半、尾部一半，按总长二分）
+          var a = 0, b = full.length, mid2, best = txt;
+          while (a <= b) { mid2 = (a + b) >> 1; var cand = full.slice(0, Math.ceil(mid2 / 2)) + EL + full.slice(full.length - (mid2 >> 1));
+            if (cand.length < full.length && measure(cand) <= avail) { best = cand; a = mid2 + 1; } else b = mid2 - 1; }
+          txt = best;
+        }
+        seen[txt] = 1;
+      }
+      var clip = txt !== full;
+      if (clip) { if (it.el.textContent !== txt) it.el.textContent = txt; }
+      else if (it.el.__zuHudFitDirty) { it.el.textContent = full; }
+      it.el.__zuHudFitDirty = clip;
+      if (it.clip && it.clip.classList.contains("zu-hud-rk-clip") !== clip) it.clip.classList.toggle("zu-hud-rk-clip", clip);
+    }
+  }
+  /* 左栏榜单：全名节点常驻（.zu-hud-rk-name，读屏／搜索／测试读到的都是全名），适配文本写进 .zu-hud-rk-fit */
+  function zuHudFitNames(list, sig) {
+    var nms = list && list.querySelectorAll ? list.querySelectorAll(".zu-hud-rk-nm") : [], items = [], i;
+    if (!nms.length) { if (list) list.__zuHudFitSig = ""; return; }
+    if (!(list.clientWidth > 0)) return;   // 榜单还藏着（窄屏覆盖页没开）：这一拍不量也不记签名
+    for (i = 0; i < nms.length; i++) {
+      var fullEl = nms[i].querySelector(".zu-hud-rk-name"), fitEl = nms[i].querySelector(".zu-hud-rk-fit");
+      if (fullEl && fitEl) items.push({ box: nms[i], pad: 0, el: fitEl, full: fullEl.textContent, clip: nms[i], sig: sig, host: list });
+    }
+    zuHudFitRun(items);
+  }
+  /* 右栏图例 chips：单枚最宽 32%，放不下同样换「家族…后缀」（title 另给供应商与全名）。可用宽度＝这枚 chip 的宽度上限
+   * （min(230px, 行宽 32%)）减去色点、间距与内边距——不拿 chip 当前的外框当可用宽度：整行放不下时 flex 会把它压扁，
+   * 适配后它又随文字收窄，拿当前外框量会一拍比一拍窄；按上限量，签名才稳定、短名字也不会被无故截短 */
+  function zuHudFitChips(row, sig) {
+    var chips = row && row.querySelectorAll ? row.querySelectorAll(".zu-hud-chip") : [], items = [], i;
+    if (!chips.length) { row.__zuHudFitSig = ""; return; }
+    if (!(row.clientWidth > 0)) return;   // 行还藏着（没排版宽度）：这一拍不量也不记签名，显示后的下一拍再算
+    for (i = 0; i < chips.length; i++) {
+      var sp = chips[i].querySelector("span");
+      if (!sp) continue;
+      if (!(row.__zuHudChipChrome >= 0)) row.__zuHudChipChrome = Math.max(0, chips[i].clientWidth - sp.clientWidth);
+      if (sp.__zuHudFull === undefined) sp.__zuHudFull = sp.textContent;
+      items.push({ box: chips[i], avail: Math.min(230, row.clientWidth * 0.32) - row.__zuHudChipChrome, el: sp, full: sp.__zuHudFull, sig: sig, host: row });
+    }
+    zuHudFitRun(items);
+  }
   function zuHudSync(container, m, hud) {
     if (!container || !m) return false;
     var root = container.classList && container.classList.contains("zu-perf-hud") ? container
@@ -1732,6 +1859,7 @@
       if (f.modelsLine.__zuHudSig !== sig) {
         f.modelsLine.__zuHudSig = sig;
         f.modelsLine.innerHTML = zuHudLegendHtml(m);
+        f.modelsLine.__zuHudChipChrome = -1;   // chips 重建：色点与内边距占的宽度重新量
       }
       var chips = f.modelsLine.querySelectorAll(".zu-hud-chip"), ck;
       for (ck = 0; ck < chips.length; ck++) {   // 瞬时聚焦只改类名（不重建，聚焦中的 chip 不丢焦点）
@@ -1741,6 +1869,7 @@
       if (hud) zuHudWireFocus(f.modelsLine, hud, ".zu-hud-chip");
     }
     zuHudHidden(f.modelsLine, !ml);
+    if (ml && f.modelsLine) zuHudFitChips(f.modelsLine, (f.modelsLine.__zuHudSig || "") + "#" + ml);   // V4.6：放不下的 chip 换「家族…后缀」（行已显示、量得到宽度）
     /* V4.5 验收反馈（12-18 用户：悬停出气泡时面板高度变化）：实时态有 line2/cap2 两行、查看态没有，
      * 悬停历史轮次时面板在两种布局间跳。这两行改「空时 visibility:hidden 占位」——高度恒定，
      * 文字照旧隐藏；低高度档仍由下方规则 display:none 整行收掉。 */
@@ -1823,6 +1952,7 @@
         var rcn = "zu-hud-btn zu-hud-rank-row" + (rrows[rr].getAttribute("data-zu-hud-last") === "1" ? " zu-hud-rk-last" : "") + (m.chart.focusModel && zuHudKeyOfEl(rrows[rr]) === m.chart.focusModel ? " zu-hud-lit" : "");
         if (rrows[rr].className !== rcn) rrows[rr].className = rcn;
       }
+      zuHudFitNames(f.rankList, rsig);   // V4.6：放不下的模型名换「家族…后缀」（签名、字体、可用宽度都没变就整段跳过）
       if (hud && hud.locateAt) {   // 定位：只滚左栏榜单，把「最近使用」那一行滚到视野中部（页面与右栏都不动）
         hud.locateAt = 0;
         var lrow = f.rankList.querySelector('[data-zu-hud-last="1"]');
@@ -1870,6 +2000,16 @@
       } else {
         if (f.chart.getAttribute("data-zu-hud-skel") !== null && typeof f.chart.removeAttribute === "function") f.chart.removeAttribute("data-zu-hud-skel");
         if (f.chart.__zuHudSkelBars && f.chart.__zuHudSkelBars.parentNode === f.chart) f.chart.removeChild(f.chart.__zuHudSkelBars);
+      }
+      /* V4.6 紧凑化：绘图区变矮后，固定 12% 的顶部留白（140px 高时约 17px）放不下最高点的数值标签（要点占位半径 8＋间距 4＋
+       * 一字高＋2px 余量），标签会整排藏掉。按真实像素需要把顶部留白换算成百分比写回 chart.ypad（下限仍是 12%）；它进了图形签名，
+       * 绘图区高度变了整张图按新留白重画——与纵轴界、点、命中、标签同一套坐标 */
+      var ph = f.plot.clientHeight;
+      if (ph > 0) {
+        var basePx = typeof getComputedStyle === "function" ? parseFloat(getComputedStyle(f.plot).fontSize) || 12 : 12, labPx = basePx * 0.75;   // VM 沙箱没有 getComputedStyle：按 12px 基准
+        var rows = m.chart.mode === "none" ? 1 : zuHudLabelRows(m.chart, f.plot.clientWidth, labPx);
+        var needTop = 8 + 4 + labPx + 2 + (rows - 1) * (labPx + 3), yp = Math.max(ZU_HUD_YPAD, Math.ceil(needTop / ph * 1000) / 10);
+        if (m.chart.ypad !== yp) m.chart.ypad = yp;
       }
       zuHudSpark(f.plot, m.chart);
       zuHudPlotSync(f.plot, m.chart, hud);
