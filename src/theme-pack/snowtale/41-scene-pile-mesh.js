@@ -447,18 +447,21 @@ function raxCreateSnowPileMesh(Pixi, parent, appearance, gl) {
     for (var gi = 0; gi < allSegs.length; gi++) {
       var gseg = allSegs[gi], gpts = gseg.points, gBase = gseg.baseY, maxH = 0, j, pt;
       for (j = 0; j < gpts.length; j++) if (gpts[j].h > maxH) maxH = gpts[j].h;
+      /* fb＝雪堤列的填充底（平地面）：回退路径与 GLSL 网格／Canvas2D 同规则，堤体一路画到平地面——
+       * 材质降档期间堤上雪被清零时否则透成悬空飘带（2026-12-21 用户第二例竖向镂空）。 */
+      var gFloor = function (fp) { return fp.fb !== undefined ? fp.fb : (fp.base === undefined ? gBase : fp.base); };
       var bodyAlpha = 0.55 + 0.42 * Math.min(1, maxH / 2.5);   /* thin snow stays semi-transparent */
       gfx.moveTo(gpts[0].x, gpts[0].base === undefined ? gBase : gpts[0].base);
       for (j = 0; j < gpts.length; j++) { pt = gpts[j]; gfx.lineTo(pt.x, (pt.base === undefined ? gBase : pt.base) - pt.h); }
-      for (j = gpts.length - 1; j >= 0; j--) { pt = gpts[j]; gfx.lineTo(pt.x, pt.base === undefined ? gBase : pt.base); }
+      for (j = gpts.length - 1; j >= 0; j--) { pt = gpts[j]; gfx.lineTo(pt.x, gFloor(pt)); }
       gfx.closePath().fill({ color: colTop, alpha: bodyAlpha });
       gfx.moveTo(gpts[0].x, gpts[0].base === undefined ? gBase : gpts[0].base);
       for (j = 0; j < gpts.length; j++) { pt = gpts[j]; gfx.lineTo(pt.x, (pt.base === undefined ? gBase : pt.base) - pt.h * 0.56); }
-      for (j = gpts.length - 1; j >= 0; j--) { pt = gpts[j]; gfx.lineTo(pt.x, pt.base === undefined ? gBase : pt.base); }
+      for (j = gpts.length - 1; j >= 0; j--) { pt = gpts[j]; gfx.lineTo(pt.x, gFloor(pt)); }
       gfx.closePath().fill({ color: colMid, alpha: bodyAlpha * 0.8 });
       gfx.moveTo(gpts[0].x, gpts[0].base === undefined ? gBase : gpts[0].base);
       for (j = 0; j < gpts.length; j++) { pt = gpts[j]; gfx.lineTo(pt.x, (pt.base === undefined ? gBase : pt.base) - Math.min(pt.h * 0.26, 3.2)); }
-      for (j = gpts.length - 1; j >= 0; j--) { pt = gpts[j]; gfx.lineTo(pt.x, pt.base === undefined ? gBase : pt.base); }
+      for (j = gpts.length - 1; j >= 0; j--) { pt = gpts[j]; gfx.lineTo(pt.x, gFloor(pt)); }
       gfx.closePath().fill({ color: colBot, alpha: bodyAlpha * 0.75 });
       /* Narrow bright edge strictly inside the snow (the stroke centre sits `inset` below the top line). */
       var inset = Math.min(0.8, look.edgePx * 0.5);

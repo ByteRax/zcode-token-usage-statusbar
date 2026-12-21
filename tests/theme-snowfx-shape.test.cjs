@@ -258,6 +258,29 @@ test("S4b 材质档在着色器可用时也画得出雪堆：降档后网格藏�
   assert.equal(parent2.children.length, 0);
 });
 
+test("S4c 材质档／回退路径的堤体填充：Graphics 三层带下缘落到 fb＝平地面——降档期间靠墙雪堤不透成悬空飘带（2026-12-21 用户第二例竖向镂空）", () => {
+  const api = load(["39-snow-display", "41-scene-pile-mesh"], ["raxCreateSnowPileMesh"]);
+  const base = recordingPixi();
+  const ys = [];
+  const Pixi = { Container: base.Pixi.Container, Graphics: class extends base.Pixi.Graphics { lineTo(_x, y) { ys.push(y); return this; } } };
+  const parent = new Pixi.Container();
+  const fallback = api.raxCreateSnowPileMesh(Pixi, parent, "dark", null);
+  assert.equal(fallback.stats().mode, "graphics-fallback");
+  /* 堤夹具：基线整条抬到 60（屏 y，越往下越大），bankFill＝平地面 100；中部十列雪高清零（滚雪球窄道）。 */
+  const n = 100, w = 300;
+  const heights = new Float64Array(n).fill(8);
+  for (let i = 45; i < 55; i++) heights[i] = 0;
+  const pile = { x0: 0, x1: w, top: 0, baseY: 100, binWidth: w / n, maxDepth: 24, raised: null, role: "ground",
+    binEdges: Array.from({ length: n }, (_, i) => [i * 3, (i + 1) * 3]),
+    baseProfile: new Float64Array(n).fill(60), bankFill: new Float64Array(n).fill(100), heights };
+  fallback.update([pile], "dark", 2, 24, null);
+  assert.ok(ys.length > 100, "回退路径画出了多边形顶点：" + ys.length);
+  assert.equal(Math.max(...ys), 100, "三层带下缘落到 fb＝平地面 100（未修时停在抬升基线 60）");
+  assert.equal(Math.min(...ys), 52, "雪面上缘照旧＝基线−高度（60−8）");
+  fallback.destroy();
+  assert.equal(parent.children.length, 0);
+});
+
 /* 假 GL：可编程的编译结果，记录一切调用（验证预编译不碰管线状态）。 */
 function fakeGl(opts) {
   const calls = [];

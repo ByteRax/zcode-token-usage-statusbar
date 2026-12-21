@@ -64,11 +64,13 @@ function zuThemePaintSnow(ctx, snapshot, light, motion, counts) {
   snapshot.piles.forEach(function (pile) {
     raxSnowBuildPileSegments(pile, 0, 1, 1200).forEach(function (seg) {
       var pts = seg.points, n = pts.length, i = 0;
+      /* 雪堤列（fb 在抬升基线之下＝地形）即使 h=0 也留在段里：堤体照画，不透竖缝（与 39 分段同规则）。 */
+      var terrain = function (pt) { return pt.h > 0.02 || (pt.fb !== undefined && pt.fb > pt.base); };
       while (i < n - 1) {
-        while (i < n && !(pts[i].h > 0.02)) i++;
+        while (i < n && !terrain(pts[i])) i++;
         if (i >= n - 1) break;
         var a = i;
-        while (i < n && pts[i].h > 0.02) i++;
+        while (i < n && terrain(pts[i])) i++;
         var b = i - 1, maxH = 0, topMin = Infinity, baseMax = -Infinity, k;
         if (b <= a) continue;
         for (k = a; k <= b; k++) {
