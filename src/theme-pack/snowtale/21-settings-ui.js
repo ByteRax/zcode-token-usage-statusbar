@@ -153,7 +153,7 @@ function zuThemeSettingsHtml(L) {
   }
   /* SnowFX 4.1 · F15-b：预设按钮行（「天气」分区上方）。type=button；点击把预设合并进当前草稿，
    * 点中的按钮带 data-preset-active（见 click／sync）。推荐高亮（data-preset-recommended）只是提示——
-   * 缺省推荐「静夜微雪」（默认设置本身就是它），浅色外观下推荐「冬日晨光」；有选中预设时让位给它。 */
+   * 深色外观推「静夜微雪」（缺省已是暴雪，轻雪场景给个对照入口），浅色外观下推荐「冬日晨光」；有选中预设时让位给它。 */
   var presets = zuThemeSettingsPresets();
   var presetsHtml = '<div class="zu-theme-presets" role="group"><span>' + L("预设", "Presets") + '</span>' +
     Object.keys(presets).map(function (id) {

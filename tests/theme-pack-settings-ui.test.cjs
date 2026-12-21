@@ -55,9 +55,9 @@ test('打开渲染 33 个设置键的控件、七个分区标题、四档铲车�
   assert.equal(JSON.stringify(h.sent), '[]', '打开不发 edit（草稿变化才发）');
   assert.ok(h.plowPaints.join(',').includes('classic') && h.plowPaints.join(',').includes('ice'), '铲车样式预览已绘制');
   /* 初始值与草稿一致：density 滑杆存数值，输出框给同值。 */
-  assert.equal(h.fieldInputs('density')[0].value, '340');
+  assert.equal(h.fieldInputs('density')[0].value, '950');
   /* 滑杆的输出框沿用基线语义：显示 aria-valuetext（档位措辞），不是裸数值。 */
-  assert.equal(h.slot.querySelector('[data-theme-value="density"]').textContent, '中雪');
+  assert.equal(h.slot.querySelector('[data-theme-value="density"]').textContent, '暴雪');
 });
 
 test('草稿变化发 edit { settings, runtime, valid }；非法草稿 valid=false', () => {
@@ -140,7 +140,7 @@ test('恢复默认草稿回 spec.defaults 并发 edit；坏 settings 打开回�
   assert.equal(edits[0].valid, true);
   /* Core 传来的设置损坏（不应发生，主进程已校验）：界面回退默认值而不是渲染坏草稿。 */
   h.ui.open({ settings: { density: 'bogus' }, runtime: { quality: 'adaptive' } });
-  assert.equal(h.fieldInputs('density')[0].value, '340');
+  assert.equal(h.fieldInputs('density')[0].value, '950');
 });
 
 test('密度滑杆的旧档位名映射与 aria-valuetext 保持基线语义', () => {

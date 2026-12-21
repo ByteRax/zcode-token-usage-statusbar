@@ -27,6 +27,11 @@ function makeDom() {
   return { doc, win, frames, root };
 }
 const defaults = context.zuSnowSettingsContract().defaults();
+/* 2026-12-21 起默认配置是暴雪鹅毛强风（维护者定版）；这几条 I03 用例要的是「其余项保持安静、只动被测项」的旧轻雪基线，
+ * 显式铺一层 CALM 再叠被测项——不再依赖默认值。 */
+const CALM = { density: 340, flakeSize: 1, wind: 0, maxPileDepth: 24, blizzard: false, sweepIntervalMin: 3, plowStyle: "classic", plowSpeed: 1,
+  treePlacement: "edges", sleighIntervalMin: 10, gifts: true };
+const runCalm = (patch, steps, act, options) => run(Object.assign({}, CALM, patch), steps, act, options);
 
 /* 挂载并推进 `steps` 帧，逐步采样；`act(sim)` 在推进前执行一次用户动作，返回值记在 out.act。 */
 function run(settingsPatch, steps, act, options) {
@@ -99,13 +104,13 @@ test("I03 积雪：总开关、窗口／Dock／角落各管各的面（V1 的窗
   const still = { autoClear: false };
   const on = run(still, 2400);
   assert.ok(pileSum(on.snap, 0) > 0 && pileSum(on.snap, 1) > 0, "对照：窗口地面与输入卡片顶沿都有雪");
-  const off = run(Object.assign({ accumulation: false }, still), 2400);
+  const off = runCalm(Object.assign({ accumulation: false }, still), 2400);
   assert.equal(Math.max(pileSum(off.snap, 0), pileSum(off.snap, 1)), 0, "总开关关：不积雪");
   assert.ok(off.maxFlakes > 0, "总开关关：雪照下");
-  const noDock = run(Object.assign({ dockSnow: false }, still), 2400);
+  const noDock = runCalm(Object.assign({ dockSnow: false }, still), 2400);
   assert.equal(pileSum(noDock.snap, 1), 0, "「Dock 积雪」关：输入卡片顶沿（ZCode 的 Dock）不积雪");
   assert.ok(pileSum(noDock.snap, 0) > 0, "「Dock 积雪」关：窗口地面照常积雪");
-  const noWindow = run(Object.assign({ windowSnow: false }, still), 2400);
+  const noWindow = runCalm(Object.assign({ windowSnow: false }, still), 2400);
   assert.equal(pileSum(noWindow.snap, 0), 0, "「窗口积雪」关：窗口地面不积雪");
   assert.ok(pileSum(noWindow.snap, 1) > 0, "「窗口积雪」关：输入卡片顶沿照常积雪");
   /* 角落：单独一条整宽窗口地面（无遮挡、无角色），看刚出生雪花的横向分布——18% 的雪花被偏置到两侧 12%，
@@ -113,7 +118,7 @@ test("I03 积雪：总开关、窗口／Dock／角落各管各的面（V1 的窗
   const wideFloor = { surfaces: [{ id: "floor.w", epoch: 1, kind: "floor", rect: { x: 0, y: 190, width: 400, height: 10 } }], bornTop: 190 };
   const bare = Object.assign({ trees: false, sleigh: false, meteors: false, snowballs: false, snowmen: false }, still);
   const bornShare = (r) => (r.bornN ? r.bornEdgeN / r.bornN : 0);
-  const corners = run(bare, 600, null, wideFloor), noCorners = run(Object.assign({ cornerSnow: false }, bare), 600, null, wideFloor);
+  const corners = runCalm(bare, 600, null, wideFloor), noCorners = runCalm(Object.assign({ cornerSnow: false }, bare), 600, null, wideFloor);
   assert.ok(noCorners.bornN > 500 && Math.abs(bornShare(noCorners) - 0.24) < 0.03 && Math.abs(bornShare(corners) - 0.377) < 0.04,
     `角落：出生在两侧 24% 的雪花占比 ${bornShare(noCorners).toFixed(3)} → ${bornShare(corners).toFixed(3)}（样本 ${noCorners.bornN}／${corners.bornN}；无偏 0.24，有偏 0.82×0.24＋0.18≈0.38）`);
 });
@@ -124,17 +129,17 @@ test("I03 清扫：自动清扫、间隔（最长相隔，雪满 80% 提前出�
   const gentle = { autoClear: true, density: 40, flakeSize: 0.55, maxPileDepth: 48 };
   const wide = { surfaces: [{ id: "floor.w", epoch: 1, kind: "floor", rect: { x: 0, y: 190, width: 400, height: 10 } }] };
   /* 注意合并顺序：后一个源的 autoClear 会覆盖前一个——曾经写成 Object.assign({ autoClear: false }, gentle) 实际传的是 true */
-  assert.equal(run(Object.assign({}, gentle, { autoClear: false }), 4200, null, wide).plowFirst, null, "自动清扫关：70 秒内不出车");
-  const soon = run(Object.assign({ sweepIntervalMin: 1 }, gentle), 4200, null, wide), later = run(Object.assign({ sweepIntervalMin: 5 }, gentle), 4200, null, wide);
+  assert.equal(runCalm(Object.assign({}, gentle, { autoClear: false }), 4200, null, wide).plowFirst, null, "自动清扫关：70 秒内不出车");
+  const soon = runCalm(Object.assign({ sweepIntervalMin: 1 }, gentle), 4200, null, wide), later = runCalm(Object.assign({ sweepIntervalMin: 5 }, gentle), 4200, null, wide);
   assert.ok(soon.plowFirst !== null && soon.plowFirst >= 3550, `间隔 1 分钟：整分钟后出车（第 ${soon.plowFirst} 帧）`);
   assert.equal(later.plowFirst, null, "间隔 5 分钟：70 秒内不出车");
-  const full = run({ autoClear: true, sweepIntervalMin: 5 }, 1200);
+  const full = runCalm({ autoClear: true, sweepIntervalMin: 5 }, 1200);
   assert.ok(full.plowFirst !== null && full.plowFirst < 3550, `雪面积到 80% 时不必等到间隔（第 ${full.plowFirst} 帧出车）`);
   for (const style of ["classic", "christmas", "gingerbread", "ice"]) {
-    const r = run({ autoClear: false, plowStyle: style }, 1, (sim) => sim.requestPlow("manual", 1));
+    const r = runCalm({ autoClear: false, plowStyle: style }, 1, (sim) => sim.requestPlow("manual", 1));
     assert.equal(r.act, true, "手动出车被受理"); assert.deepEqual([...r.plowStyles], [style], "样式：" + style);
   }
-  const slow = run({ autoClear: false, plowSpeed: 0.5 }, 90, (sim) => sim.requestPlow("manual", 1)), fast = run({ autoClear: false, plowSpeed: 2.2 }, 90, (sim) => sim.requestPlow("manual", 1));
+  const slow = runCalm({ autoClear: false, plowSpeed: 0.5 }, 90, (sim) => sim.requestPlow("manual", 1)), fast = runCalm({ autoClear: false, plowSpeed: 2.2 }, 90, (sim) => sim.requestPlow("manual", 1));
   const travel = (r) => r.snap.plow ? Math.abs(r.snap.plow.x - (r.snap.plow.dir > 0 ? 40 : 380)) : Infinity;
   assert.ok(travel(fast) > travel(slow) * 1.5, `速度：1.5 秒行程 ${travel(slow).toFixed(1)} → ${travel(fast).toFixed(1)}`);
 });
@@ -199,12 +204,12 @@ test("I03 雪球、雪人、暴雪爆发、作用范围", () => {
   assert.equal(noBalls.act, null, "雪球关：建不了球");
   const balls = run({ snowballs: true }, 1, (sim) => sim.createBall(0, 12));
   assert.equal(typeof balls.act, "number", "雪球开：建球");
-  const noMen = run({ snowmen: false }, 1, (sim) => sim.spawnSnowmanNow(0));
+  const noMen = runCalm({ snowmen: false }, 1, (sim) => sim.spawnSnowmanNow(0));
   assert.equal(noMen.act, false, "雪人关：堆不了");
-  const men = run({ snowmen: true }, 1, (sim) => sim.spawnSnowmanNow(0));
+  const men = runCalm({ snowmen: true }, 1, (sim) => sim.spawnSnowmanNow(0));
   assert.equal(men.act, true, "雪人开：堆雪人");
   /* 暴雪爆发＝开启即来一阵、之后每 45 秒一阵：4 秒内阵风 ×2.2（横扫更猛），粒子配额上限 ×1.6 */
-  const calm = run({ blizzard: false, autoClear: false }, 600), burst = run({ blizzard: true, autoClear: false }, 600);
+  const calm = runCalm({ blizzard: false, autoClear: false }, 600), burst = runCalm({ blizzard: true, autoClear: false }, 600);
   assert.ok(burst.vxEarly > calm.vxEarly * 1.4, `暴雪爆发：头两秒横向风速总量 ${calm.vxEarly.toFixed(0)} → ${burst.vxEarly.toFixed(0)}`);
   /* 作用范围经宿主读取器进入 snowViewport／表面集合（05-host gate.scope） */
   const readerCtx = pack.loadFragments(["external", "05a-host-gate", "05-host"], {});

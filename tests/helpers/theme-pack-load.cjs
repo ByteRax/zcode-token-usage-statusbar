@@ -240,12 +240,12 @@ const PACK_TOKENS = Object.freeze({
 
 /* 基线 33 键默认值（与 01-config.js 的 spec.defaults 一致，测试侧独立持有做对账；SnowFX 4.1 起含两个联动开关，schema 1.1.1 起默认开）。 */
 function packDefaults() {
-  return { scope: 'workspace', density: 340, flakeSize: 1, wind: 0, maxPileDepth: 24,
+  return { scope: 'workspace', density: 950, flakeSize: 1.65, wind: 0.7, maxPileDepth: 44,
     accumulation: true, windowSnow: true, dockSnow: true, cornerSnow: true,
-    blizzard: false, snowballs: true, snowmen: true, autoClear: true, sweepIntervalMin: 3,
-    plowStyle: 'classic', plowSpeed: 1,
-    trees: true, treePlacement: 'edges', sleigh: true, santa: true, sleighIntervalMin: 10, sleighRelease: true, bell: false,
-    gifts: true, meteors: true,
+    blizzard: true, snowballs: true, snowmen: true, autoClear: true, sweepIntervalMin: 1,
+    plowStyle: 'ice', plowSpeed: 1.8,
+    trees: true, treePlacement: 'both', sleigh: true, santa: true, sleighIntervalMin: 5, sleighRelease: true, bell: false,
+    gifts: false, meteors: true,
     aiWeatherEnabled: true, pointerWindEnabled: true,
     buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 1, buddyGingerbread: 1, buddyPolarBear: 1, buddyElf: 1 };
 }

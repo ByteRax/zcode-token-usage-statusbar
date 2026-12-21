@@ -23,12 +23,12 @@ const BASELINE_SNOW = {
 };
 /* 基线表里以数组书写的枚举键（其余数组键是数值区间）。 */
 const BASELINE_ENUM_KEYS = ["scope", "sweepIntervalMin", "plowStyle", "treePlacement", "sleighIntervalMin"];
-const BASELINE_DEFAULTS = { scope: "workspace", density: 340, flakeSize: 1, wind: 0, maxPileDepth: 24,
+const BASELINE_DEFAULTS = { scope: "workspace", density: 950, flakeSize: 1.65, wind: 0.7, maxPileDepth: 44,
   accumulation: true, windowSnow: true, dockSnow: true, cornerSnow: true,
-  blizzard: false, snowballs: true, snowmen: true, autoClear: true, sweepIntervalMin: 3,
-  plowStyle: "classic", plowSpeed: 1,
-  trees: true, treePlacement: "edges", sleigh: true, santa: true, sleighIntervalMin: 10, sleighRelease: true, bell: false,
-  gifts: true, meteors: true, aiWeatherEnabled: true, pointerWindEnabled: true,
+  blizzard: true, snowballs: true, snowmen: true, autoClear: true, sweepIntervalMin: 1,
+  plowStyle: "ice", plowSpeed: 1.8,
+  trees: true, treePlacement: "both", sleigh: true, santa: true, sleighIntervalMin: 5, sleighRelease: true, bell: false,
+  gifts: false, meteors: true, aiWeatherEnabled: true, pointerWindEnabled: true,
   buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 1, buddyGingerbread: 1, buddyPolarBear: 1, buddyElf: 1 };
 
 const core = pack.loadFragments(["external", "gate", "01-config", "02-core", "03-runtime", "04-coordinator", "05-host", "06-host-watch", "07-document"], { L: zh => zh });

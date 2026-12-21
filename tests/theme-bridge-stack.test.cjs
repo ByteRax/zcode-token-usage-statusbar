@@ -174,7 +174,7 @@ test("真桥栈：trial → hello/mount 过桥 → 真包首帧 → theme-ready 
   assert.equal(frames("→包 ", "ui").length >= 1, true, "ui 帧过桥：" + traffic.slice(-6).join("\n"));
   const depth = slot.querySelector('[data-theme-field="maxPileDepth"]');
   assert.ok(depth, "包在同一个槽元素里渲染出表单（按 id 查回）");
-  assert.equal(depth.value, "24", "表单初值＝首次提交落盘的 schema defaults");
+  assert.equal(depth.value, "44", "表单初值＝首次提交落盘的 schema defaults");
   const revBefore = doc.revision;
   depth.value = "40";
   slot.listeners.find(([type]) => type === "input")[1]({ target: depth });

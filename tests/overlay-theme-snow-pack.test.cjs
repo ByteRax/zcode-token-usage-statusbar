@@ -54,7 +54,7 @@ test("resize releases the old renderer and reprojects real snow only across matc
   /* S03 mound caps are re-clamped to the new geometry's 1.6x maxDepth ceiling, so a resize may
    * clip a little pile mass into capLoss; the ledger must stay conservative. */
   assert.ok(first.ledger().pile <= mass + 1e-8, "resize must not invent snow");
-  assert.ok(Math.abs(first.ledger().error) < 1e-8, "ledger stays conservative across resize: " + first.ledger().error);
+  assert.ok(Math.abs(first.ledger().error) <= Math.max(1e-8, first.ledger().input * 1e-9), "ledger stays conservative across resize: " + first.ledger().error);   // 缺省已是暴雪（质量大），容差随输入走
   assert.ok(first.createBall(0, 270));
   const beforeBlur = scenes[0].ledger().pile;
   f.runtime.shutdown("blur");
