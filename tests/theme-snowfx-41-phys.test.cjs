@@ -459,6 +459,33 @@ test("靠墙雪堤外端坡脚落地：pile 右端比窗格内缩 16px 时，堤
   assert.ok(mid200 > 50, "堤身中段（距右缘 200px）高度不受坡脚带影响：" + mid200.toFixed(1));
 });
 
+/* ---------- 1.3.2 后段：坡脚带的积雪不得把落地坡堆回垂直边（2026-12-22 真机：右端坡脚方角是积雪堆的） ---------- */
+test("靠墙雪堤坡脚带的容量随地形收窄且被钉死：满密度落雪 40 秒后坡脚顶线单调落到 <3px，雪丘生长不把坡脚容量抬回", () => {
+  const SURF = [{ id: "g", epoch: 1, kind: "floor", role: "ground", x0: 0, x1: 984, top: 0, baseY: 400, legal: true }];
+  const sim = api.zuSnowCreateSimulation({ width: 1000, height: 400, maxDepth: 44, rng: lcg(4238), snowBody: true, surfaces: SURF });
+  sim.configure({ density: 950, flakeSize: 1.65, wind: 0.7, busy: false });
+  assert.equal(sim.setGeometry(SURF, { width: 1000, height: 400 }, { x: 0, y: 0, width: 984, height: 400 }), true, "带雪视口建堤");
+  step(sim, 40);
+  const p = sim.snapshot().piles[0], n = p.binEdges.length;
+  const cap = Array.from(p.capProfile), h = Array.from(p.heights), lift = Array.from(p.baseProfile, (b) => 400 - b);
+  const cx = (i) => (p.binEdges[i][0] + p.binEdges[i][1]) / 2;
+  /* 坡脚带（距右缘 FOOT=0.35×峰 内）：容量随地形收窄、末列 <1px */
+  const FOOT = 2.4 * 44 * 0.35;
+  let footCols = 0;
+  for (let i = n - 1; i >= 0 && 984 - cx(i) <= FOOT; i--) { footCols++; assert.ok(cap[i] <= Math.max(0.6, 44 * 1.01 * (lift[i] / (2.4 * 44))) + 0.5, "坡脚列容量随 lift 收窄 x=" + cx(i).toFixed(0) + " cap=" + cap[i].toFixed(1) + " lift=" + lift[i].toFixed(1)); }
+  assert.ok(footCols >= 10 && cap[n - 1] < 1, "坡脚末列容量 <1px：" + cap[n - 1].toFixed(2));
+  /* 顶线（堤线−雪高）在坡脚带单调下降、末列 <3px */
+  const top = (i) => lift[i] + h[i];
+  let mono = true; for (let i = n - footCols; i < n - 1; i++) if (top(i + 1) > top(i) + 0.5) mono = false;
+  assert.ok(mono, "坡脚带顶线单调下降：" + Array.from({ length: footCols }, (_, k) => top(n - footCols + k).toFixed(1)).join(" "));
+  assert.ok(top(n - 1) < 3 && top(n - 2) < 6, "坡脚末两列顶线落到地面附近：" + top(n - 1).toFixed(1) + "/" + top(n - 2).toFixed(1));
+  /* 坡身仍有厚雪（容量收窄只动坡脚带） */
+  let bodyMax = 0; for (let i = 0; i < n; i++) if (984 - cx(i) > FOOT * 2 && lift[i] > 60) bodyMax = Math.max(bodyMax, h[i]);
+  assert.ok(bodyMax > 20, "坡身雪厚不受影响：" + bodyMax.toFixed(1));
+  const led = sim.ledger();
+  assert.ok(Math.abs(led.error) <= led.input * 0.001, "账本守恒：" + led.error.toExponential(2));
+});
+
 /* ---------- 1.3.2 后段：铲车推平两侧雪堤＋慢回长（用户：除雪时两侧的雪堆雪丘没有清理掉） ---------- */
 test("铲车推平两侧雪堤：刀过处清到 0（与中间被清空的地面一致）、账本不动；之后按 tau150s 回长", () => {
   const SURF = [{ id: "g", epoch: 1, kind: "floor", role: "ground", x0: 0, x1: 600, top: 0, baseY: 400, legal: true }];

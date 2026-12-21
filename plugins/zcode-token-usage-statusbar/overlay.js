@@ -62029,7 +62029,7 @@ function zuRcTopMenuKey(e) {
 
 
 
- var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.3.2", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.3.2", "snowtale.schema@1.1.1"], bytes: { raw: 1688460, compressed: 364219 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.0", packages: ["frostrink@1.1.0", "frostrink.schema@1.0.1"], bytes: { raw: 295508, compressed: 68474 } } ];
+ var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.3.2", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.3.2", "snowtale.schema@1.1.1"], bytes: { raw: 1688544, compressed: 364173 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.0", packages: ["frostrink@1.1.0", "frostrink.schema@1.0.1"], bytes: { raw: 295508, compressed: 68474 } } ];
 
 
 
@@ -66390,7 +66390,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v862";   // v861 old → v862 new（雪堤坡脚方角：v861 的落地坡在 lift≈1.7px 处被分段谓词垂直截止（落地列无雪不算地形列）、底顶点 padBot 又让坡脚 alpha≈0.7 不淡出——39 段尾吞紧邻的坡脚列画到 0（occluders 投影下的卡下列不吞）、41 坡脚列按 lift 收窄 padBot 让 thick→0 被着色器丢弃、堤体名义基线放大只给坡身（2026-12-22 真机复量）；静态目录字节随之更新，常驻体积不变）
+    var VERSION = "v863";   // v862 old → v863 new（雪堤坡脚方角真因（读真机 __raxGeometrySnapshot 定案）：方角是**积雪**堆的——坡脚列基线落地了但容量仍按主 smoothstep 收（落地 taper 没进容量），deposit 的雪丘生长又把它抬回满厚度，坡脚积雪 20px 堆成垂直边；容量改为 ×taper 收到 0.6px 并给坡脚／内侧收口带的列打 gapCapped（雪丘不得抬回）（2026-12-22）；静态目录字节随之更新，常驻体积不变）
+    
     
     
     

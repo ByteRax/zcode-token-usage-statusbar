@@ -302,7 +302,13 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
       bankLift[ei] = bankLiftMax[ei];
       baseProfile[ei] = Math.min(baseProfile[ei], baseY - bankLift[ei]);
       bankFill[ei] = baseY;                                /* 该列的雪体要填到平地面 */
-      capProfile[ei] = Math.min(capProfile[ei], surfaceMaxDepth * (1 - 0.5 * s));
+      /* 容量随地形一起收（1.3.2 后段，2026-12-22 真机：坡脚方角是积雪堆的）——基线落地了但容量仍是满厚度，
+       * 落在坡脚的雪就把落地坡重新堆成一道 20px 的垂直边。坡脚带与内侧收口带的容量按 taper 线性收到 0.6px
+       * 以下（留一粒薄雪让坡面有质感），中段照旧只收一半。 */
+      capProfile[ei] = Math.min(capProfile[ei], Math.max(0.6, surfaceMaxDepth * (1 - 0.5 * s) * taper));
+      /* 坡脚带与内侧收口带的列容量被钉死（gapCapped：雪丘生长不得抬回）——不钉的话 deposit 的雪丘
+       * 把坡脚容量一路抬回满厚度，落地坡被积雪重新堆成垂直边（2026-12-22 真机：坡脚方角）。 */
+      if (taper < 0.999) gapCapped[ei] = 1;
     }
     return true;
   }
