@@ -308,9 +308,7 @@ var RAX_SNOW_CONTACT_LOOK = {
 function raxSnowTreePose(tree, rect) {
   var wantScale = tree.scale || (0.84 * (1 + (tree.growth || 0) * 0.14));
   var sc = Math.min(wantScale, Math.max(0.28, (rect.height - 6) / 86), Math.max(0.28, (rect.width - 4) / 58));
-  /* 钉在松手处的树（§13）不在自己的面上：画在松手的位置，不夹进面的矩形（夹的话会画回面的角上） */
-  var x = tree.pinned === true ? tree.x : Math.max(rect.x + 28 * sc, Math.min(rect.x + rect.width - 28 * sc, tree.x));
-  return { x: x, sc: sc };
+  return { x: Math.max(rect.x + 28 * sc, Math.min(rect.x + rect.width - 28 * sc, tree.x)), sc: sc };
 }
 
 /* 落点清单：往复用的 `out` 里写 [x, y, 半宽, 半高, 强度] 并返回它（零每帧分配）。 */
@@ -329,13 +327,12 @@ function raxSnowContactList(snapshot, host, out) {
   }
   (snapshot.trees || []).forEach(function (tree) {
     var rect = rectOf(tree.region);
-    if (!rect || rect.width < 18 || tree.pinned === true) return;   /* 钉在半空的树脚不落地，不投影 */
+    if (!rect || rect.width < 18) return;
     var tp = raxSnowTreePose(tree, rect);
     push(tp.x, tree.baseY, 20 * tp.sc, 4 * tp.sc, tree.removingT > 0 ? Math.max(0, 1 - tree.removingT / 0.24) : 1);
   });
   (snapshot.snowmen || []).forEach(function (man) {
     var r0 = man.masses && man.masses.length ? Math.sqrt(man.masses[0] / (Math.PI * 0.7)) : 0;
-    if (man.pinned === true) return;   /* 钉在半空的雪人脚不落地，不投影 */
     push(man.x, man.bottomY + r0, r0 * 0.95, r0 * 0.26, 1);
   });
   (snapshot.balls || []).forEach(function (ball) { push(ball.x, ball.y + ball.radius, ball.radius * 0.95, ball.radius * 0.26, 1); });
@@ -384,3 +381,332 @@ function raxSnowShadowCanvas(doc, appearance) {
   if (raxSnowShadowCanvases) raxSnowShadowCanvases.set(doc, entry); else raxSnowShadowCanvasFallback = entry;
   return cv;
 }
+
+/* SnowFX 4.1 · 照片级降雪配色（真机复看后的修正）：粉雪是冷白，不是 SnowTale 参考实现的「暖白芯＋金色光晕」——
+ * 后者在深色主题上就是一片发黄的光点（用户基线截图里的样子）。两个后端同取这组值。 */
+var RAX_SNOW_POWDER = { core: [252, 253, 255], mid: [240, 247, 255], halo: [205, 226, 250], edge: [214, 234, 252] };
+function raxSnowPowderRgba(key, alpha) { var c = RAX_SNOW_POWDER[key]; return "rgba(" + c[0] + "," + c[1] + "," + c[2] + "," + Math.max(0, Math.min(1, alpha)).toFixed(3) + ")"; }
+
+/* SnowFX 4.1 · F11：脚印清单——与接触阴影同形 [x, y, rx, ry, alpha]，两个后端追加进同一张阴影缓冲后画
+ * （共用 shadow.soft 纹理，零新增资源）。寿命内 alpha 线性淡出；面不在快照里或该列无雪则不出。 */
+function raxSnowFootprintList(snapshot, out) {
+  var marks = snapshot && snapshot.footprints, clock = snapshot && snapshot.clock, piles = snapshot && snapshot.piles;
+  if (!marks || !marks.length || !piles) return 0;
+  var n0 = out.length;
+  for (var i = 0; i < marks.length; i++) {
+    var m = marks[i], pile = piles[m.region];
+    if (!pile || !pile.heights || !pile.binEdges) continue;
+    var age = Math.max(0, clock - m.t0), fade = 1 - age / m.life;
+    if (!(fade > 0)) continue;
+    /* binEdges 有序：二分找落点所在列（旧版逐列线性扫，64 印 × 600 列＝每帧上万次比较）。 */
+    var edges = pile.binEdges, lo = 0, hi = edges.length - 1, b = -1;
+    while (lo <= hi) {
+      var mid = (lo + hi) >>> 1;
+      if (m.x < edges[mid][0]) hi = mid - 1;
+      else if (m.x >= edges[mid][1]) lo = mid + 1;
+      else { b = mid; break; }
+    }
+    if (b < 0) continue;
+    var h = pile.heights[b];
+    if (!(h > 0.5)) continue;
+    out.push([m.x, pile.baseY - h + 0.6, 4.2, 1.7, 0.55 * fade]);
+  }
+  return out.length - n0;
+}
+
+/* ── SnowFX 4.1 · F5：两个绘制后端共用的风场衍生量（风本身来自模拟的 wind()，这里只做映射） ── */
+/* 围巾尾摆：自身摆动＋随风偏（px）。GPU（42）与 Canvas2D（11）同式，同一时刻相位一致。 */
+function raxSnowScarfSwing(wind, t, id) {
+  var bias = wind && Number.isFinite(wind.x) ? Math.max(-5, Math.min(5, wind.x * 0.035)) : 0;
+  return Math.sin(t * 3.5 + id) * 1.2 + bias;
+}
+/* ── SnowFX 4.1 · F2：降雪景深的共享映射（两条后端同一组数值，只允许光栅差异） ── */
+/* 连续归一化深度 z：三段折线（远 0.5–8px 渐暗带轻虚焦、中 8–16px 清晰、近 16–28px 大颗明显虚焦），
+ * 节点 (0.5,0) (8,0.35) (16,0.65) (28,1)——逐片连续、单调不减，无档位开关。 */
+var RAX_SNOW_FLAKE_Z_NODES = [[0.5, 0], [8, 0.35], [16, 0.65], [28, 1]];
+function raxSnowFlakeZ(diam) {
+  var d = Number.isFinite(diam) ? diam : 0, nodes = RAX_SNOW_FLAKE_Z_NODES, i;
+  if (d <= nodes[0][0]) return 0;
+  for (i = 1; i < nodes.length; i++) {
+    if (d <= nodes[i][0]) {
+      var t = (d - nodes[i - 1][0]) / (nodes[i][0] - nodes[i - 1][0]);
+      return nodes[i - 1][1] + (nodes[i][1] - nodes[i - 1][1]) * t;
+    }
+  }
+  return 1;
+}
+/* 近层虚焦量（0..1）：直径 ≥14px 起连续过渡、22px 完全虚焦（旧阈值 22 一刀切，改 smoothstep 连续带；
+ * alpha 与柔度都乘它，不是开关）。两条后端同式（39 的 smoothstep 语义：t²(3−2t)）。 */
+var RAX_SNOW_BOKEH_START = 14, RAX_SNOW_BOKEH_FULL = 22;
+function raxSnowBokehAmount(diam) {
+  var d = Number.isFinite(diam) ? diam : 0;
+  if (d <= RAX_SNOW_BOKEH_START) return 0;
+  if (d >= RAX_SNOW_BOKEH_FULL) return 1;
+  var t = (d - RAX_SNOW_BOKEH_START) / (RAX_SNOW_BOKEH_FULL - RAX_SNOW_BOKEH_START);
+  return t * t * (3 - 2 * t);
+}
+/* 虚焦子帧档位：变体 0＝最虚（柔盘＋亮环最重）、3＝最轻——大直径落 0，逐档过渡到 3。
+ * GPU 用它选 bokeh 子帧；Canvas2D 用 raxSnowBokehAmount 缩放柔盘半径与 alpha（光栅差异允许）。 */
+function raxSnowBokehTier(amount) {
+  return 3 - Math.max(0, Math.min(3, Math.floor((Number.isFinite(amount) ? amount : 0) * 4)));
+}
+/* 拖影长度档：速度 ≥330 px/s 用长档（tier 0）、否则短档（tier 1）。两条后端同一分档。 */
+var RAX_SNOW_STREAK_SPEED = 170, RAX_SNOW_STREAK_LONG = 330;
+function raxSnowStreakTier(speed) {
+  return (Number.isFinite(speed) ? speed : 0) >= RAX_SNOW_STREAK_LONG ? 0 : 1;
+}
+/* 近层拖影的拉伸倍数：速度 ≥170 px/s 才拖影，随速度连续加长（GPU 实例批拉伸 scaleX 即可，零额外成本）。 */
+function raxSnowStreakStretch(speed) {
+  return 1 + Math.max(0, Math.min(1.2, ((Number.isFinite(speed) ? speed : 0) - 170) / 380));
+}
+/* 相邻帧位移 → 每片雪花的实际速度估计（GPU 与 Canvas2D 共用；track 是调用方持有的复用状态）。
+ * 下标对齐快照：数量变了或测出的速度不合理（横速超摆动范围、竖速不在下落区间）就保留上次速度，
+ * 不让换下标的那一帧产生错误方向的拖影闪烁。返回复用的 [vx0, vy0, vx1, …] 扁平数组。 */
+function raxSnowFlakeMotion(track, flakes, dt) {
+  var n = flakes.length, i;
+  if (!(dt > 0) || !n) { track.seen = false; return track.out && track.out.length >= 2 ? track.out : (track.out = new Float64Array(2)); }
+  if (!track.x || track.x.length < n) {
+    var cap = Math.max(64, n * 2);
+    track.x = new Float64Array(cap); track.y = new Float64Array(cap);
+    track.vx = new Float64Array(cap); track.vy = new Float64Array(cap);
+    track.out = new Float64Array(cap * 2); track.n = 0; track.seen = false;
+  }
+  for (i = 0; i < n; i++) {
+    var f = flakes[i], ok = track.seen && track.n === n;
+    if (ok) {
+      var mvx = (f.x - track.x[i]) / dt, mvy = (f.y - track.y[i]) / dt;
+      if (Number.isFinite(mvx) && Number.isFinite(mvy) && Math.abs(mvx) <= 350 && mvy >= -60 && mvy <= 800) {
+        track.vx[i] = track.vx[i] * 0.5 + mvx * 0.5;
+        track.vy[i] = track.vy[i] * 0.5 + mvy * 0.5;
+      }
+    }
+    track.out[i * 2] = track.vx[i]; track.out[i * 2 + 1] = track.vy[i];
+    track.x[i] = f.x; track.y[i] = f.y;
+  }
+  track.n = n; track.seen = true;
+  return track.out;
+}
+/* ── SnowFX 4.1 · F4：极光带（预烘焙小纹理＋≤3 层缓慢横移，参数由 age/seed 决定，两条后端共用） ── */
+function raxSnowPaintAuroraBand(c, w, h) {
+  var seed = 90210;
+  function rnd() { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; }
+  var stripes = [], n = 7, i;
+  for (i = 0; i <= n; i++) stripes.push(0.35 + rnd() * 0.65);
+  function stripeAt(x) {
+    var t = (x / w) * n, i0 = Math.floor(t), f = t - i0;
+    f = f * f * (3 - 2 * f);
+    var a = stripes[Math.min(n, i0)], b = stripes[Math.min(n, i0 + 1)];
+    return a + (b - a) * f;
+  }
+  for (var x = 0; x < w; x += 2) {
+    var g = c.createLinearGradient(0, 0, 0, h), s = stripeAt(x + 1);
+    g.addColorStop(0, "rgba(92,245,199,0)");
+    g.addColorStop(0.45, "rgba(92,235,205," + (0.34 * s).toFixed(3) + ")");
+    g.addColorStop(0.75, "rgba(58,196,178," + (0.16 * s).toFixed(3) + ")");
+    g.addColorStop(1, "rgba(46,160,170,0)");
+    c.fillStyle = g;
+    c.fillRect(x, 0, 2, h);
+  }
+  var rim = c.createLinearGradient(0, h * 0.28, 0, h * 0.5);
+  rim.addColorStop(0, "rgba(180,255,225,0)");
+  rim.addColorStop(0.5, "rgba(180,255,225,0.12)");
+  rim.addColorStop(1, "rgba(180,255,225,0)");
+  c.fillStyle = rim;
+  c.fillRect(0, h * 0.28, w, h * 0.22);
+}
+/* 极光带第 b 层（0..2）的位姿：横移随 age 循环、alpha 随寿命渐隐；seed 缺失时用 region+age 推。
+ * GPU（42）与 Canvas2D（11）画同一个矩形。 */
+function raxSnowAuroraBandPose(au, b) {
+  var sd = Number.isFinite(au.seed) ? au.seed : (au.region || 0) * 7.3 + au.age * 1.7 + 3.1;
+  var dir = raxSnowHash(sd) < 0.5 ? -1 : 1;
+  return {
+    drift: ((au.age * (7 + b * 3.5) * dir) % 46 + 46) % 46 - 23,
+    w: 96 + b * 26, h: 40 + b * 8, dy: -26 + b * 9,
+    tilt: (raxSnowHash(sd + b * 1.37) - 0.5) * 0.24,
+    alpha: Math.max(0, 0.30 * (1 - au.age / au.life) * (1 - b * 0.22))
+  };
+}
+function raxSnowAuroraCanvas(doc) {
+  var entry = raxSnowShadowCanvases ? raxSnowShadowCanvases.get(doc) : raxSnowShadowCanvasFallback;
+  if (entry && entry.__aurora) return entry.__aurora;
+  var cv = doc.createElement("canvas");
+  cv.width = 256; cv.height = 128;
+  raxSnowPaintAuroraBand(cv.getContext("2d"), 256, 128);
+  entry = entry || {};
+  entry.__aurora = cv;
+  if (raxSnowShadowCanvases) raxSnowShadowCanvases.set(doc, entry); else raxSnowShadowCanvasFallback = entry;
+  return cv;
+}
+/* ── SnowFX 4.1 · F13：低层局部雪雾的共享强度（0..1）与雾条位图 ── */
+/* 共享密度：优先 simulation.fogDensity(x)（缺失时用 pile 高度归一化），再按 readingZones 落进
+ * 底部雾条带的比例压低（阅读区上方不降清晰度）。两条后端同一份强度。 */
+function raxSnowFogStrength(simulation, host, snapshot, vw, vh) {
+  var strength = 0;
+  var fogFn = simulation && typeof simulation.fogDensity === "function" ? simulation.fogDensity : null;
+  if (fogFn) {
+    for (var sx = 1; sx <= 3; sx++) {
+      var v = fogFn((sx / 4) * vw);
+      strength += Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
+    }
+    strength /= 3;
+  } else if (snapshot && snapshot.piles && snapshot.piles.length) {
+    var sum = 0, wsum = 0;
+    for (var pi = 0; pi < snapshot.piles.length; pi++) {
+      var pl = snapshot.piles[pi], hs = pl && pl.heights;
+      if (!hs || !hs.length) continue;
+      var local = 0;
+      for (var hi = 0; hi < hs.length; hi++) local += hs[hi];
+      local /= hs.length;
+      var depth = Number.isFinite(pl.maxDepth) && pl.maxDepth > 0 ? pl.maxDepth : 24;
+      var wgt = Math.min(1, (pl.x1 - pl.x0) / Math.max(1, vw));
+      sum += Math.min(1, local / Math.max(1, depth)) * 1.6 * wgt; wsum += wgt;
+    }
+    strength = wsum > 0 ? Math.min(1, sum / wsum) : 0;
+  }
+  var covered = 0;
+  var zones = (host && host.readingZones) || [];
+  var bandTop = vh - 52;
+  for (var rz = 0; rz < zones.length; rz++) {
+    var q = zones[rz];
+    if (q.y + q.height > bandTop) covered += Math.min(q.width || 0, vw);
+  }
+  if (covered > 0) strength *= Math.max(0, 1 - Math.min(1, covered / Math.max(1, vw)) * 0.8);
+  return Math.max(0, Math.min(1, strength));
+}
+function raxSnowPaintFogBar(c, w, h) {
+  /* 雾体色取 39 调色板的中段色（浅色主题的 pal.mid），上限 alpha 由调用方控制 */
+  var seed = 47571;
+  function rnd() { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; }
+  var mid = RAX_SNOW_PILE_PALETTES.light.mid;
+  var rgb = Math.round(mid[0] * 255) + "," + Math.round(mid[1] * 255) + "," + Math.round(mid[2] * 255);
+  var g = c.createLinearGradient(0, 0, 0, h);
+  g.addColorStop(0, "rgba(" + rgb + ",0)");
+  g.addColorStop(0.6, "rgba(" + rgb + ",0.5)");
+  g.addColorStop(1, "rgba(" + rgb + ",0.78)");
+  c.fillStyle = g;
+  c.fillRect(0, 0, w, h);
+  for (var i = 0; i < 9; i++) {
+    var cx = w * (i + 0.2 + rnd() * 0.6) / 9, r = h * (0.5 + rnd() * 0.5);
+    var lobe = c.createRadialGradient(cx, h, 0, cx, h, r);
+    lobe.addColorStop(0, "rgba(" + rgb + ",0.30)");
+    lobe.addColorStop(1, "rgba(" + rgb + ",0)");
+    c.fillStyle = lobe;
+    c.fillRect(cx - r, h - r, r * 2, r);
+  }
+}
+function raxSnowFogCanvas(doc) {
+  var entry = raxSnowShadowCanvases ? raxSnowShadowCanvases.get(doc) : raxSnowShadowCanvasFallback;
+  if (entry && entry.__fog) return entry.__fog;
+  var cv = doc.createElement("canvas");
+  cv.width = 256; cv.height = 36;
+  raxSnowPaintFogBar(cv.getContext("2d"), 256, 36);
+  entry = entry || {};
+  entry.__fog = cv;
+  if (raxSnowShadowCanvases) raxSnowShadowCanvases.set(doc, entry); else raxSnowShadowCanvasFallback = entry;
+  return cv;
+}
+/* 流星尘埃：每 0.06s 一颗、共 14 颗、各 0.5s 淡出缩小；抖动用首见位置做种子的确定性哈希，逐帧稳定。
+ * 第 k 颗还没出生或已死返回 null。GPU 与 Canvas2D 同一份数值。 */
+function raxSnowHash(seed) { var v = Math.sin(seed * 12.9898 + 78.233) * 43758.5453; return v - Math.floor(v); }
+function raxSnowMeteorDustAt(meteor, origin, vel, k) {
+  var life = meteor.age - 0.06 * (k + 1);
+  if (!(life >= 0) || life >= 0.5) return null;
+  var s = origin.x * 7.13 + origin.y * 3.71 + k * 1.618, gone = life / 0.5;
+  return { x: meteor.x - vel.x * life + (raxSnowHash(s + 0.31) - 0.5) * 8, y: meteor.y - vel.y * life + (raxSnowHash(s + 0.57) - 0.5) * 8,
+    r: (1.4 + raxSnowHash(s + 0.83) * 1.4) * (1 - 0.8 * gone), alpha: (1 - gone), golden: raxSnowHash(s) < 0.5 };
+}
+
+/* ── SnowFX 4.1 · F15-a：新装饰（冰棱／路灯／篝火）两条后端共享的位图与位姿 ──
+ * GPU 侧用 40-scene-assets 烘的同名贴图（lamp.post／icicle.edge／fire.pit，几何在此逐字镜像）；
+ * Canvas2D 侧用同一套绘制函数烘进小画布（与接触阴影／极光带同一模式：WeakMap 按 doc 缓存）。
+ * 冰棱的裁剪窗：整条 icicle.edge（48×22）挂七枚，取三枚相互分开的针（逻辑 x 11／25／39、半宽 5，
+ * 2x 图集里是像素中心 22／50／78）——两端各至多 3 枚，长度由物理按该端雪面高度 0.3–1.0 倍给出。 */
+var RAX_SNOW_ICICLE_NEEDLE_PX = [22, 50, 78];   /* 2x 图集里的针中心像素；裁剪窗 ±10px、全高 44px */
+function raxSnowPaintLampPost(c, w, h) {
+  c.translate(13, 62);
+  c.fillStyle = "rgba(38,44,54,1)"; c.fillRect(-2, -58, 4, 58);
+  c.fillStyle = "rgba(56,64,78,1)"; c.fillRect(-2, -58, 1.6, 58);
+  c.beginPath(); c.ellipse(0, 0, 7, 2.6, 0, 0, Math.PI * 2); c.fillStyle = "rgba(30,35,44,1)"; c.fill();
+  c.beginPath(); c.moveTo(-6.5, -58); c.quadraticCurveTo(0, -66, 6.5, -58); c.closePath(); c.fillStyle = "rgba(38,44,54,1)"; c.fill();
+  c.beginPath(); c.arc(0, -56.5, 4.6, 0, Math.PI * 2); c.fillStyle = "rgba(255,214,120,1)"; c.fill();
+  c.fillStyle = "rgba(255,244,205,1)"; c.beginPath(); c.arc(-1.2, -57.6, 1.8, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = "rgba(240,247,253,0.9)"; c.lineWidth = 2; c.lineCap = "round";
+  c.beginPath(); c.moveTo(-5.5, -59.5); c.quadraticCurveTo(0, -63.5, 5.5, -59.5); c.stroke();
+}
+function raxSnowPaintIcicleStrip(c, w, h) {
+  c.translate(24, 0);
+  function icicle(x, len, wd) {
+    var g = c.createLinearGradient(0, 0, 0, len);
+    g.addColorStop(0, "rgba(214,234,248,0.95)");
+    g.addColorStop(0.55, "rgba(168,206,232,0.8)");
+    g.addColorStop(1, "rgba(196,228,246,0.05)");
+    c.fillStyle = g;
+    c.beginPath(); c.moveTo(x - wd, 0); c.quadraticCurveTo(x - wd * 0.4, len * 0.55, x, len);
+    c.quadraticCurveTo(x + wd * 0.4, len * 0.55, x + wd, 0); c.closePath(); c.fill();
+    c.strokeStyle = "rgba(240,250,255,0.7)"; c.lineWidth = 0.7;
+    c.beginPath(); c.moveTo(x - wd * 0.55, 0.5); c.quadraticCurveTo(x - wd * 0.2, len * 0.45, x - 0.4, len - 1.2); c.stroke();
+  }
+  [-19, -13, -6, 1, 8, 15, 20].forEach(function (x, i) { icicle(x, 7 + ((i * 5) % 4) * 3.2 + (i % 3) * 1.4, 2.1 + (i % 2) * 0.8); });
+}
+function raxSnowPaintFirePit(c, w, h) {
+  c.translate(15, 16);
+  for (var s = 0; s < 7; s++) {
+    var a = (s / 7) * Math.PI * 2;
+    c.fillStyle = s % 2 ? "rgba(96,102,116,1)" : "rgba(118,124,138,1)";
+    c.beginPath(); c.arc(Math.cos(a) * 10.5, Math.sin(a) * 3.4 - 1.5, 2.6, 0, Math.PI * 2); c.fill();
+  }
+  c.strokeStyle = "rgba(112,64,33,1)"; c.lineWidth = 3; c.lineCap = "round";
+  c.beginPath(); c.moveTo(-6.5, -1); c.lineTo(6.5, -3.5); c.moveTo(-6, -4); c.lineTo(6, -0.8); c.stroke();
+  c.fillStyle = "rgba(255,158,64,0.9)"; c.beginPath(); c.arc(0, -3, 2.6, 0, Math.PI * 2); c.fill();
+}
+/* Canvas2D 侧的装饰位图缓存：与接触阴影共用 raxSnowShadowCanvases 的 WeakMap（2x Retina）。 */
+function raxSnowDecorCanvas(doc, key, w, h, paint) {
+  var entry = raxSnowShadowCanvases ? raxSnowShadowCanvases.get(doc) : raxSnowShadowCanvasFallback;
+  if (entry && entry[key]) return entry[key];
+  var cv = doc.createElement("canvas"), res = 2;
+  cv.width = Math.max(1, w * res); cv.height = Math.max(1, h * res);
+  var c = cv.getContext("2d");
+  c.scale(res, res);
+  paint(c, w, h);
+  entry = entry || {};
+  entry[key] = cv;
+  if (raxSnowShadowCanvases) raxSnowShadowCanvases.set(doc, entry); else raxSnowShadowCanvasFallback = entry;
+  return cv;
+}
+function raxSnowLampCanvas(doc) { return raxSnowDecorCanvas(doc, "__lamp", 26, 64, raxSnowPaintLampPost); }
+function raxSnowIcicleCanvas(doc) { return raxSnowDecorCanvas(doc, "__icicle", 48, 22, raxSnowPaintIcicleStrip); }
+function raxSnowFireCanvas(doc) { return raxSnowDecorCanvas(doc, "__fire", 30, 18, raxSnowPaintFirePit); }
+/* 篝火的火光明暗与烟：两条后端同一份数值，时钟取快照自带的模拟钟（snapshot.clock），不新建 ticker。
+ * flicker ∈ [0.78, 1.0]；烟 3 粒循环上升（先起后灭），熄灭时调用方直接不画。 */
+function raxSnowFireFlicker(clock) { return 0.78 + 0.22 * (0.5 + 0.5 * Math.sin(clock * 2.1)); }
+function raxSnowCampfireSmoke(cf, clock, k) {
+  var phase = ((clock * 0.22 + k / 3) % 1 + 1) % 1;
+  var ramp = phase < 0.08 ? phase / 0.08 : 1;
+  return { x: cf.x + Math.sin(phase * 6.6 + k * 2.1) * 3.5, y: cf.y - 10 - phase * 30, r: 2.6 + phase * 4.6, alpha: (1 - phase) * ramp * 0.4 };
+}
+/* SnowFX 4.1 · F15-a：fox／rabbit 的 Canvas2D 图纸（格式同 00-winter-shapes：origin 在脚底、y 向上；
+ * 部件坐标取自 40-scene-assets 的 buddyDefs 逐字换算——tail 的 tailAt 偏移折进 back，feet/身体/前腿
+ * 按「低位椭圆＝feet、大椭圆＝body、围巾与腿＝front」拆分）。00-winter-shapes 不在包内可改清单里，
+ * GPU 侧直接用 buddyDefs，Canvas2D 侧经 11-render 的回退读这张表。 */
+var RAX_SNOW_BUDDY_SHAPES_EXTRA = {
+  fox: {
+    back: [["e", -14, 5, 10, 13, "O", 0.5], ["e", -16.5, 1.5, 5, 7, "F", 0.5]],
+    feet: [["e", -6, 3, 8, 5.5, "O"], ["e", 6, 3, 8, 5.5, "O"]],
+    body: [["e", 0, 10, 21, 16, "O"], ["e", 1.5, 13, 10, 9, "F"]],
+    front: [["r", 2, 17, 16, 4.5, 2.2, "K"], ["r", -4, 13, 4.2, 8.5, 2, "K", 0.2]],
+    paw: { at: [7, 11], parts: [["e", 3, -2, 7.5, 5, "O"]] },
+    head: { at: [2, 25], parts: [["e", -8, 9, 5, 9, "O", 0.5], ["e", 10.5, 9, 4.4, 8, "O", -0.6], ["e", 0, 0, 20, 17.5, "O"], ["e", 3, 2.5, 11, 7.5, "F"],
+      ["c", -3.4, -2.4, 2.3, "K"], ["c", 7.2, -2.4, 2.3, "K"], ["c", 0.2, 1.2, 1.4, "K"], ["c", 6.4, 1.2, 1.4, "K"],
+      ["p", "F", ["m", 7.5, 3.4], ["l", 11, 5.6], ["l", 7.2, 6.2]]] }
+  },
+  rabbit: {
+    back: [],
+    feet: [["e", -5.5, 3.5, 8, 5.5, "F"], ["e", 6, 3.5, 8, 5.5, "F"]],
+    body: [["e", 0, 11, 20, 17, "F"], ["e", 1.5, 14, 9, 8, "S"]],
+    front: [["r", 2, 18, 16, 4.5, 2.2, "R"], ["r", -4, 14, 4.2, 8.5, 2, "S", 0.2]],
+    paw: { at: [6, 13], parts: [["e", 3, -2, 7.5, 5, "F"]] },
+    head: { at: [1, 26], parts: [["e", -7.5, 12, 4.2, 11, "F", 0.35], ["e", 8, 12.5, 4, 10.5, "F", -0.5], ["e", -7.2, 12.6, 2.2, 6.5, "C", 0.35], ["e", 7.8, 13, 2, 6.2, "C", -0.5], ["e", 0, 0, 19, 17.5, "F"], ["e", 3.5, 2.5, 10.5, 7, "S"],
+      ["c", -3.2, -2.2, 2.2, "K"], ["c", 7, -2.2, 2.2, "K"], ["c", 0.2, 1.4, 1.3, "K"], ["c", 6.2, 1.4, 1.3, "K"],
+      ["p", "C", ["m", -6.5, 6.5], ["q", -4, 9.5, -2.5, 6.8]], ["p", "C", ["m", 8.5, 6.5], ["q", 6.5, 9.5, 5, 6.8]]] }
+  }
+};

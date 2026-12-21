@@ -2,8 +2,16 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-        var VERSION = "v838";   // v837 old → v838 new（FrostRink 1.0.1：默认场景改随机轮换（用户要求），目录与打包链随内容寻址顺延；性能模式默认确认已是自适应）
-    // 上一版（本会话）：v834 old → v835 new（两线合并落库升号：速度 Tooltip 左右分栏线（v826/v827，四路审查＋复审已过）与无首字请求回退 started 窗评分（9b6594d4）经 merge 进 main，01/05/07/08/10/11 分片随线演进；10 豁免清单两保留——摘 .zu-hud-lens（V4.5 起气泡不可命中）＋main 的 .zu-theme-cfg 豁免）
+    var VERSION = "v842";   // v841 old → v842 new（FrostRink 完整复刻 AI Studio 冰霜场景与体素引擎、squircle 圆角、5.5s 渐冻/0.8s 径向融冰、后台保状态、busy 可结霜、开发热更 dev-local 钩子与主题设置弹框样式统一；并入 SnowFX 4.1 主线 v841）
+    // 上一版（主线）：v840 old → v841 new（SnowFX 4.1：主题 Core 给场景包送 AI 快照与离散事件（生成速度/成败终态/重试，经既有 env 通道与新 event 类型）、主题设置 31→33 键的迁移与校验、静态目录登记 snowtale 1.3.0——照片级降雪、雪体材质、AI 联动、场景玩法、鼠标扫风、音频总线、装饰与六预设都在按需下载的场景包里，常驻体积只多约 5 KB）
+    // 上一版（主线）：v839 old → v840 new（雪景：排队盒子并入输入卡片、伙伴不再盖住状态胶囊；摆件松手后一律竖直下落，落点依次找胶囊顶、正下方空位、顺行最近的空位、卡片旁地面，整排胶囊排满檐口也不再弹回原处——都在按需下载的场景包 snowtale 1.2.7 里，常驻体积不变；v836 至 v839 已被主线占用，顺延防撞）
+    // 上一版（主线）：v838 old → v839 new（第三次撞号顺延：主线 FrostRink 1.0.1 已占用 v838（默认待机场景随机轮换）；本线内容不变＝pinned-only 面显＋已配置候选＋官方套餐映射）
+    // 上一版（主线）：v837 old → v838 new（FrostRink 1.0.1——默认待机场景改随机轮换（用户要求），schema 随 defaults 内容寻址同步升版，目录/打包链/文档/测试字面量全套跟上）
+    // 上一版（主线）：v836 old → v837 new（主题卡未收录错误码随文案露出——「操作失败」兜底行附原始码（invalid_config 等排查不再抓瞎），守护测试断言跟上）
+    // 上一版（本线）：v836 old → v837 new（排序卡名单改用提示词增强「ZCode 已有供应商」同款逻辑：官方套餐 Key 映射原生行（BigModel Coding Plan／BigModel Start Plan）、中转行按完整 id 取名（BX-GPT 而非 custom xxx））
+    // 上一版（本线）：v835 old → v836 new（口径收紧：「已配置」＝真查到过数据或有 Key 的宿主中转——⚙ 开关开着但没配 Key 的源不再列）
+    // 上一版（本线）：v834 old → v835 new（用户口径四度校准：排序卡候选只列已配置——⚙ 已启用源＋宿主已有中转＋查询发现过的；「未启用」标注退役）
+    // 并行线（主线）：v834 old → v835 new（速度 Tooltip 左右分栏线与无首字评分线合并落库升号）／v835 old → v836 new（HUD 统计行数值字号 14→18px 随字号档联动）
     // 上一版（主线）：v832 old → v833 new（FrostRink 桥面修复：导出面退役测试后门回 handle/dispose 两键、闲置结霜测试改走真实定时链，观察器与轮询计入诊断资源桶、frostOpacity 默认对齐滑杆网格；目录字节随包源码回填，顺带修正合流时 snowtale@1.2.6 的陈旧回填）
     // 上一版（主线）：v831 old → v832 new（FrostRink 冰霜待机主题上架：frostrink@1.0.0 进目录与打包链，主题卡缩略图改 ZU_THEME_THUMBNAILS 查表；snowtale 同步 1.2.6——12-18 设置表单微调随包内容按不可变纪律顺延）
     // 上一版（本线，已并入上文归一）：v830 old → v831 new（按用户反馈：状态条额度格只显数值（名称在悬停与清单里），供应商候选列出全部已注册数据源（未启用的标「未启用」）；v826–v828 已被并行线占用）
@@ -2830,7 +2838,7 @@
           tools: ["悬停查看各工具明细与错误", "Hover for per-tool details and errors"],
           sub: ["悬停或点击状态条上的子代理查看统计", "Hover or click the bar item for sub-agent stats"],
           sysmon: ["实时监控本机 CPU、内存和磁盘资源", "Live local CPU, memory and disk monitoring"],
-          quota: ["开启后在状态条显示额度格（与「显示位置」互不影响，可并存）；可勾选要一起显示的供应商（不选则只显示当前套餐）", "When on, a quota item shows on the status bar (independent of Placement, they coexist); check extra providers to show (only the current plan when none are checked)"]
+          quota: ["开启后在状态条显示额度格（与「显示位置」互不影响，可并存）；只显示勾选的供应商（不勾则只显示当前套餐）", "When on, a quota item shows on the status bar (independent of Placement, they coexist); check extra providers to show (only the current plan when none are checked)"]
         };
         var icons = {
           speed: '<path d="M13.5 2 3.5 13.5H11L10 22l10.5-12H13l.5-8z"/>',
@@ -2896,7 +2904,7 @@
        * 行内容由 syncQuotaPinnedList 按 id 对账填入） */
       function quotaPinListHtml(hidden) {
         return '<div class="zu-quota-pinned-wrap" role="group"' + (hidden ? ' hidden' : '') + ' aria-label="' + L("要显示的供应商", "Providers to show") + '">' +
-          '<div class="zu-quota-pinned-cap">' + L("要显示的供应商", "Providers to show") + L("（全部已添加的数据源；最多 16 个，当前套餐排最前）", " (all added data sources; up to 16, the current plan comes first)") + '</div>' +
+          '<div class="zu-quota-pinned-cap">' + L("要显示的供应商", "Providers to show") + L("（已配置的供应商；最多 16 个，只显示勾选的）", " (configured providers; up to 16, only checked ones show)") + '</div>' +
           '<div class="zu-quota-pinned-list" role="list" aria-label="' + L("要显示的供应商，按显示顺序排列", "Providers to show in display order") + '"></div>' +
           '<div class="zu-pin-limit" role="status" tabindex="-1" hidden></div></div>';
       }

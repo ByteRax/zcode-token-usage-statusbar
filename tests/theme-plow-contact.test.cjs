@@ -90,7 +90,7 @@ test("圣诞树不自动落到胶囊微表面（芯片顶不再被树盖住）",
   assert.equal(solo.addTree(), false, "addTree 拒绝把树放上芯片顶");
 });
 
-test("圣诞树拖拽（雪人式 2D）：抓起自由跟随、松手重力落到最近非胶囊面、跨表面、越界/重叠回原", () => {
+test("圣诞树拖拽（雪人式 2D）：抓起自由跟随、松手重力落到最近非胶囊面、跨表面、松在胶囊上方落在胶囊顶上", () => {
   const width = 620, height = 240;
   const ledge = { id: "ledge", epoch: 0, kind: "ledge", x0: 0, x1: 400, top: 80, baseY: 128, legal: true };
   const capA = { id: "capA", epoch: 0, kind: "capsule", x0: 420, x1: 540, top: 40, baseY: 80, legal: true };
@@ -117,13 +117,16 @@ test("圣诞树拖拽（雪人式 2D）：抓起自由跟随、松手重力落�
   assert.equal(planted.region, 0); assert.equal(planted.x, 240);
   assert.equal(planted.baseY, 128, "重力落到底吸附 ledge 雪面");
   assert.equal(sim.dragTree(id1, 300, 100), false, "松手后旧 id 不可再拖");
-  /* 松在胶囊上方：胶囊不是合法落点 → 穿落/回原（此 fixture ledge 只到 400，480 无可用面 → 回原位） */
+  /* 松在胶囊上方：种不上就掉下去，最先碰到的是胶囊就落在它顶上（2026-12-21 续；以前胶囊不算落点、这里回原位） */
   const id2 = sim.grabTreeAt(t2.x, t2.baseY);
   assert.ok(id2);
   assert.equal(sim.dragTree(id2, 480, 60), true);
-  assert.equal(sim.releaseTree(), false, "胶囊上方无可用落点=回原位");
-  const back = sim.drawSnapshot().trees.find(t => t.id === id2);
-  assert.equal(back.x, t2.x); assert.equal(back.baseY, t2.baseY, "回抓起前原位");
+  assert.equal(sim.releaseTree(), true, "落在胶囊顶上");
+  for (let i = 0; i < 40; i++) sim.advance(1 / 60);
+  const onCap = sim.drawSnapshot().trees.find(t => t.id === id2);
+  assert.equal(onCap.region, 1, "region 切到胶囊面");
+  assert.equal(onCap.x, 480, "横向不挪");
+  assert.ok(onCap.baseY <= 80 && onCap.baseY > 76, "树脚落在胶囊顶的承载线上：" + onCap.baseY);
 });
 
 test("圣诞树拖拽跨表面：ledge 松到更低处落到 ground，region 随之切换；重叠落点回原位", () => {

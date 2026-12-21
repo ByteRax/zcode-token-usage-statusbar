@@ -1,0 +1,102 @@
+{
+ "at": "2026-12-20T21:00:35.430Z",
+ "steps": {
+  "preflightPanel": "closed",
+  "conflictRefreshed": false,
+  "polarFields": {
+   "density": "845",
+   "wind": "0.7",
+   "blizzard": true
+  },
+  "panelAfterPolarClose": "closed",
+  "persistedAfterPolar": {
+   "density": 950,
+   "wind": 0.7,
+   "blizzard": true
+  },
+  "panelAfterResetClose": "closed",
+  "persistedAfterReset": {
+   "density": 950,
+   "wind": 0.7,
+   "blizzard": true
+  },
+  "sessions": [],
+  "fakeMessage": {
+   "focused": true,
+   "streamingStarted": true
+  },
+  "aiOffTimeline": {
+   "envCount": 11,
+   "envSample": [
+    {
+     "t": 1778.1,
+     "dir": "host",
+     "keys": [
+      "__raxTheme",
+      "dir",
+      "instance",
+      "type",
+      "busy",
+      "mobile",
+      "panelOpen",
+      "ai"
+     ],
+     "ai": "{\"version\":1,\"phase\":\"unknown\",\"speedTps\":null,\"contextRisk\":\"normal\",\"quotaRisk\":\"unknown\"}"
+    },
+    {
+     "t": 1917.2,
+     "dir": "host",
+     "keys": [
+      "__raxTheme",
+      "dir",
+      "instance",
+      "type",
+      "busy",
+      "mobile",
+      "panelOpen",
+      "ai"
+     ],
+     "ai": "{\"version\":1,\"phase\":\"generating\",\"speedTps\":null,\"contextRisk\":\"normal\",\"quotaRisk\":\"unknown\"}"
+    },
+    {
+     "t": 2017.2,
+     "dir": "host",
+     "keys": [
+      "__raxTheme",
+      "dir",
+      "instance",
+      "type",
+      "busy",
+      "mobile",
+      "panelOpen",
+      "ai"
+     ],
+     "ai": "{\"version\":1,\"phase\":\"generating\",\"speedTps\":null,\"contextRisk\":\"normal\",\"quotaRisk\":\"unknown\"}"
+    }
+   ],
+   "eventCount": 0,
+   "otherKinds": [
+    "stats:pkg",
+    "settings:host"
+   ]
+  },
+  "aiWeatherEnabled": false,
+  "aiOnTimeline": {
+   "envCount": 0,
+   "envFrames": [],
+   "eventCount": 0,
+   "events": [],
+   "otherKinds": [],
+   "streaming": true,
+   "focused": true
+  },
+  "envWithAi": 0,
+  "canvasRect": "{\"rect\":{\"x\":0,\"y\":0,\"w\":1440,\"h\":900},\"surfaces\":2}",
+  "composerBand": {
+   "x": 316.5,
+   "y": 735.5,
+   "w": 1071,
+   "h": 144
+  }
+ }
+}

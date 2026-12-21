@@ -406,6 +406,8 @@
     if (!en.text) { zuCerCancel(en); return; }
     if (!zuCerClaim(en.sid, now)) { zuCerCancel(en, false); return; }   // 认领放最后：门控顺延的窗口不占认领、不挡他窗当轮；他窗在办不记取消表（他窗失败时本窗下次扫描可接手）
     zuCerSend(en, region, api);
+    /* SnowFX 4.1 · F10：自动重试真的发出去了——给雪景一个 retry 事件（只是本模块自己的状态，不读文本、不新增宿主 DOM 观测）。 */
+    try { if (typeof zuThemeSession !== "undefined" && zuThemeSession && typeof zuThemeSession.themeEvent === "function") zuThemeSession.themeEvent("retry"); } catch (eT) { }
   }
   /* 扫描：横幅在场且 region+sid 可解析的会话武装（去重、改横幅刷新引用、chip 原位保活）；
    * 取消表里的横幅（预算耗尽等放弃路径）不武装；横幅不再匹配选择器的条目清理（错误换了/

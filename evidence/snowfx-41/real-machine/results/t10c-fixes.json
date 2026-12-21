@@ -1,0 +1,82 @@
+{
+ "at": "2026-12-20T21:02:09.569Z",
+ "steps": {
+  "preflight": "closed",
+  "panelCloseAfterAi": "closed",
+  "aiWeatherEnabled": false,
+  "aiOn": {
+   "streaming": true,
+   "frameCount": 210,
+   "byType": {
+    "stats:pkg": 191,
+    "settings:host": 1,
+    "env:host": 18
+   },
+   "envFrames": [
+    {
+     "t": 800.2,
+     "ai": "{\"version\":1,\"phase\":\"generating\",\"speedTps\":null,\"contextRisk\":\"normal\",\"quotaRisk\":\"unknown\"}",
+     "busy": true,
+     "panelOpen": false
+    },
+    {
+     "t": 904,
+     "ai": "{\"version\":1,\"phase\":\"generating\",\"speedTps\":null,\"contextRisk\":\"normal\",\"quotaRisk\":\"unknown\"}",
+     "busy": true,
+     "panelOpen": false
+    },
+    {
+     "t": 1763.6,
+     "ai": "{\"version\":1,\"phase\":\"generating\",\"speedTps\":6.615214994487321,\"contextRisk\":\"normal\",\"quotaRisk\":\"unknown\"}",
+     "busy": true,
+     "panelOpen": false
+    },
+    {
+     "t": 2682.1,
+     "ai": "{\"version\":1,\"phase\":\"generating\",\"speedTps\":6.053935057787562,\"contextRisk\":\"normal\",\"quotaRisk\":\"unknown\"}",
+     "busy": true,
+     "panelOpen": false
+    },
+    {
+     "t": 3598.6,
+     "ai": "{\"version\":1,\"phase\":\"generating\",\"speedTps\":5.504587155963303,\"contextRisk\":\"normal\",\"quotaRisk\":\"unknown\"}",
+     "busy": true,
+     "panelOpen": false
+    },
+    {
+     "t": 4516,
+     "ai": "{\"version\":1,\"phase\":\"generating\",\"speedTps\":6.607929515418502,\"contextRisk\":\"normal\",\"quotaRisk\":\"unknown\"}",
+     "busy": true,
+     "panelOpen": false
+    }
+   ],
+   "eventFrames": []
+  },
+  "envWithAiCount": 18,
+  "resetRecheck": {
+   "beforeReset": {
+    "density": "385",
+    "wind": "0",
+    "blizzard": false
+   },
+   "afterResetFields": {
+    "density": "385",
+    "wind": "0",
+    "blizzard": false
+   },
+   "panelClose": "closed"
+  },
+  "persistedAfterResetRecheck": {
+   "density": 340,
+   "wind": 0,
+   "blizzard": false,
+   "aiWeatherEnabled": false
+  },
+  "band": {
+   "x": 256.5,
+   "y": 535.5,
+   "w": 1191,
+   "h": 300
+  }
+ }
+}

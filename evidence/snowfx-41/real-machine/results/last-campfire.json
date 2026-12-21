@@ -1,0 +1,53 @@
+{
+ "samples": [
+  {
+   "at": "default-1440x900+60s",
+   "decor": {
+    "lamps": 0,
+    "icicles": 6,
+    "campfire": 0,
+    "visitors": 0
+   },
+   "backend": "pixi-webgl2-es300",
+   "flakePath": "instanced",
+   "tier": 0
+  },
+  {
+   "at": "1024x700+30s",
+   "decor": {
+    "lamps": 0,
+    "icicles": 6,
+    "campfire": 0,
+    "visitors": 0
+   },
+   "backend": "pixi-webgl2-es300",
+   "flakePath": "instanced",
+   "tier": 0
+  },
+  {
+   "at": "1440x1000+30s",
+   "decor": {
+    "lamps": 0,
+    "icicles": 6,
+    "campfire": 0,
+    "visitors": 2
+   },
+   "backend": "pixi-webgl2-es300",
+   "flakePath": "instanced",
+   "tier": 0
+  },
+  {
+   "at": "back-1440x900+30s",
+   "decor": {
+    "lamps": 0,
+    "icicles": 6,
+    "campfire": 0,
+    "visitors": 0
+   },
+   "backend": "pixi-webgl2-es300",
+   "flakePath": "instanced",
+   "tier": 0
+  }
+ ],
+ "present": false
+}

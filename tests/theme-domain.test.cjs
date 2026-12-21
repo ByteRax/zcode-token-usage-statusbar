@@ -589,3 +589,24 @@ test("渲染端 zuThemeAutoSync 编排：按操作终态串行、活动主题发
   assert.equal(sent.length, 5, "sync 失败回执不驱动");
   assert.equal(sent[4].action, "theme-sync");
 });
+
+test("SnowFX 4.1 热换安全：运行中的旧 store／contract（没有 migrate／migrateSettings）时，迁移整体不跑、文档原样应答、不抛错", async () => {
+  const oldStore = createFakeStore();
+  delete oldStore.migrate;                                   /* 旧代 store：启动时被冷层加载、还没有 migrate */
+  const oldContract = require("../src/theme-contract.cjs").zuThemeContract();
+  delete oldContract.migrateSettings;                        /* 旧代 contract */
+  /* 让文档看起来「需要迁移」：若域误判新能力在场，就会去调不存在的 themeStore.migrate → 同步抛错。
+   * 桩在 get 时返回 migrated:true 是最坏情况——能力探测必须让它走旧路径、原样应答。 */
+  const realGet = oldStore.get.bind(oldStore);
+  let getCalls = 0;
+  oldStore.get = (...args) => { getCalls++; const got = realGet(...args); if (got && got.ok) got.migrated = true; return got; };
+  const s = setup({ deps: { themeStore: oldStore, themeContract: oldContract } });
+  const got = await s.h.request(s.wc, { action: "theme-get", protocol: 1 });
+  assert.equal(got.ok, true, "theme-get 仍应答（没有因调用不存在的 migrate 而抛错）");
+  assert.ok(got.snapshot, "带快照（" + Object.keys(got.snapshot).join(",") + "）");
+  const listed = await s.h.request(s.wc, { action: "theme-list", protocol: 1 });
+  assert.equal(listed.ok, true, "theme-list 仍应答");
+  for (let i = 0; i < 50; i++) await s.h.flush(4);
+  assert.equal(s.h.inst.health().ok, true, "域健康；异步路径上也没有抛错");
+  assert.ok(getCalls >= 1, "读路径确实走过 store.get");
+});

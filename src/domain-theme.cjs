@@ -415,7 +415,34 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  lang: req.lang === "en" ? "en" : "zh", tokens: req.tokens, stage: "resolve", seq: 0, rcv: 0, tot: 0, canc: true, cx: false,
  tr: 0, cached: 0, lock: null, byKey: null, instance: null, nonce: null, token: null, error: null, detail: null, finished: false, pf: false,
  lp: 0, rdy: null, cjc: null, tt: null, dw: [], flights: new Set() });
- const getDoc = () => themeStore.get();
+ /* SnowFX 4.1 设置迁移的读路径：主进程读文档（含 mount/settings 下发之前）统一走 getDoc——
+  * get(schemas) 在内存里补齐旧代设置并应答新文档，随后这里节流发起一次 CAS 事务把迁移原子写回；
+  * 写回成功才 broadcastTheme（窗口看到的快照与盘上逐字节一致）。节流：同一签名只发一次，
+  * 失败 5 s 后随下一次读取重试（迁移应答始终是内存补齐的，写回失败不影响本进程行为，原存盘不动）。 */
+ const rawDoc = () => themeStore.get();
+ /* 热换安全（SnowFX 4.1 本机部署）：contract／store 由冷层 inject-main 在启动时加载并作为服务注入，域可以先于它们换代——
+  * 运行中的旧 store／contract 没有 migrate(schemas)／migrateSettings。能力探测：旧服务在时迁移整体不跑，文档原样应答、
+  * 旧代主题照常服务；新的 contract／store 落盘后待完全重启，届时迁移自然生效。 */
+ const MIG = typeof themeStore.migrate === "function" && typeof themeContract.migrateSettings === "function";
+ var migSig = null, migDone = false, migAt = 0, lastIncompatSig = null;
+ const getDoc = () => {
+ const got = MIG ? themeStore.get(schemas()) : themeStore.get();
+ var incompatSig = got.ok && Array.isArray(got.incompatible) && got.incompatible.length ? got.incompatible.join(",") : null;
+ if (incompatSig && incompatSig !== lastIncompatSig) { lastIncompatSig = incompatSig; try { LOG("theme settings incompatible with installed schema (kept as-is):", incompatSig); } catch (e) {} }
+   else if (!incompatSig) lastIncompatSig = null;   /* 审查 2 MINOR-2：同一签名只记一次日志，读路径高频不刷 */
+ if (MIG && got.ok && got.migrated) {
+ const sig = JSON.stringify(got.doc.settings);
+ if (migSig !== sig || (!migDone && now() - migAt >= 5000)) {
+ migSig = sig; migDone = false; migAt = now();
+ void Promise.resolve(themeStore.migrate(schemas())).then((res) => {
+ if (!res || !res.ok) return;
+ migDone = true;
+ if (res.changed !== false && res.doc) { try { cast(res.doc); } catch (e) {} }
+ }, () => {});
+ }
+ }
+ return got;
+ };
  const pullCat = async () => { if (!trustOk() || !srcs().length) throw err("channel_unconfigured"); return accept(await fCat(srcs())); };
  async function resolve(op) {
  const got = getDoc();
@@ -495,7 +522,7 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  tTok.set(op.token, { operationId: op.id, wcId: op.wcId });
  const doc = getDoc();
  pushThemeEvent(op.wc, { type: "trial", operationId: op.id, themeId: op.themeId, lockDigest: op.lock.digest, instance: op.instance, nonce: op.nonce, token: op.token,
- settings: settingsFor(op.themeId), runtime: doc.ok && doc.doc.runtime ? doc.doc.runtime : { quality: "adaptive" } });
+ settings: trialSettings(op, doc), runtime: doc.ok && doc.doc.runtime ? doc.doc.runtime : { quality: "adaptive" } });
  step(op);
  await new Promise((resolve, reject) => {
  op.rdy = resolve;
@@ -701,6 +728,24 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  /* 主题设置：文档里没有该主题的键（首次安装、尚未提交）时取结构描述的 defaults——包挂载要求设置键齐全，
   * 空对象会被包判 invalid mount payload（真机新装即 fault）。试用事件与首次提交都从这里取。 */
  const settingsFor = (themeId) => { const got = getDoc(), cur = got.ok ? got.doc.settings[themeId] : null; return plain(cur) ? cur : (schemas()[themeId] || {}).defaults || {}; };
+ /* SnowFX 4.1：试用设置按「试用锁自己钉住的 schema 包」对齐——更新试用时活动锁还是旧版（旧 schema 键集），
+  * 不按试用锁迁移的话新包挂载会收到旧代设置、在精确校验处 fault（init_failed），key-adding 更新流走不通。
+  * 读不到试用锁的 schema（包缺失／损坏）时回退活动口径，不阻塞试用。 */
+ function trialSettings(op, doc) {
+ const cur = doc.ok && plain(doc.doc.settings[op.themeId]) ? doc.doc.settings[op.themeId] : null;
+ const entry = op.lock && Array.isArray(op.lock.packages) ? op.lock.packages.find((p) => p.id === op.themeId + ".schema") : null;
+ let schema = null;
+ if (entry) { try { schema = schemaOf(fs.readFileSync(oP(entry.rawSha256)).toString("utf8")); } catch (e) {} }
+ /* 审查 B P3：读不到试用锁的 schema 时不能回退 cur（旧代键集会让新包在精确校验处 fault）——回退缺省。
+  * 实际到不了这里：试用锁的对象在 §6.1 载入核对阶段已按摘要验过，schema 读不出即 integrity_failed。 */
+ if (!schema) return (schemas()[op.themeId] || {}).defaults || {};
+ if (!MIG) return cur || schema.defaults || {};
+ const r = TC.migrateSettings(schema, cur || schema.defaults);
+ return r.ok ? r.value : (cur || schema.defaults || {});
+ }
+ /* 结构描述包解析顺序：活动锁优先（读路径的迁移以「当前挂载的包」为准），其余按清单序号新→旧——
+  * 原先 readdir 任意序＋seen 首见即取，活动锁排在末尾的 take 实际上是死代码；多个锁并存（更新试用、回滚锚点）
+  * 时解析结果不确定，这里收敛为确定序。 */
  function schemas() {
  const out = {}, seen = new Set(), take = (lock) => {
  if (!lock || seen.has(lock.themeId)) return;
@@ -718,9 +763,9 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
   }
  } catch (e) {}
  };
- for (const lock of locks()) take(lock);
- const got = getDoc();
- take(got.ok ? got.doc.lock : null);
+ const got = rawDoc();
+ if (got.ok && got.doc.lock) take(got.doc.lock);
+ for (const lock of locks().slice().sort((a, b) => b.catalogSequence - a.catalogSequence)) take(lock);
  return out;
  }
  function list(wc) {

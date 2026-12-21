@@ -25,15 +25,19 @@ function zuThemeRecovery(win, eligible, retry) {
 }
 
 /* Pack-side session for one mounted instance (spec §9.2). Config arrives through bridge
- * messages (mount/settings), host facts through env { busy, mobile, panelOpen }, and the
- * foreground-slot yield through suspend/resume; there is no plugin closure, no client and
- * no PC4 lease here. The layer element is built by Core and handed in via mount. */
+ * messages (mount/settings), host facts through env { busy, mobile, panelOpen } plus the
+ * SnowFX 4.1 optional ai snapshot, discrete scene events through type "event" (pushEvent,
+ * only the latest one is kept for takeEvent), and the foreground-slot yield through
+ * suspend/resume; there is no plugin closure, no client and no PC4 lease here. The layer
+ * element is built by Core and handed in via mount. */
 function zuThemeConnectDocument(opts) {
   var doc = opts.document, win = opts.window, generation = opts.generation, post = opts.post;
   var contract = zuSnowSettingsContract();
   var closed = false, revision = 0, notifyListener = null;
   var env = { busy: opts.env && opts.env.busy !== undefined ? opts.env.busy !== false : true,
-    mobile: !!(opts.env && opts.env.mobile), panelOpen: !!(opts.env && opts.env.panelOpen) };
+    mobile: !!(opts.env && opts.env.mobile), panelOpen: !!(opts.env && opts.env.panelOpen),
+    /* SnowFX 4.1：ai 快照（Core 能力确认后随 env 到；缺省 null＝中性——模拟层按无联动处理）。 */
+    ai: null };
   var settings = opts.settings ? JSON.parse(JSON.stringify(opts.settings)) : contract.defaults();
   var runtime = opts.runtime ? { quality: opts.runtime.quality } : { quality: "adaptive" };
   var providedLayer = opts.layer || null;
@@ -83,7 +87,10 @@ function zuThemeConnectDocument(opts) {
     stackLabel: L("按 Shift+Enter 将三个大小不同的雪球堆成雪人", "Press Shift+Enter to stack three different-sized snowballs"),
     sceneLabels: { toggle: L("雪景操作", "Scene actions"), snowman: L("堆个雪人", "Build a snowman"), blizzard: L("暴雪爆发", "Blizzard burst"),
         "tree-add": L("加树", "Add tree"), "tree-clear": L("清除树", "Clear trees"),
-        plow: L("立即铲雪", "Clear snow now"), sleigh: L("放飞雪橇", "Release sleigh"), reset: L("重置场景", "Reset scene") },
+        plow: L("立即铲雪", "Clear snow now"), sleigh: L("放飞雪橇", "Release sleigh"), reset: L("重置场景", "Reset scene"),
+        /* SnowFX 4.1 · F3：三项玩法入口（缺标签即不出现——兼容门） */
+        meteor: L("召唤流星", "Summon meteor"), snowball: L("发雪球", "Launch snowball"), cannon: L("瞄准炮", "Aim cannon") },
+    subscribeAi: function (fn) { aiSink = typeof fn === "function" ? fn : null; return function () { if (aiSink === fn) aiSink = null; }; },
     subscribeInteractionInvalidation: function (callback) {
       if (invalidation) throw new Error("duplicate interaction owner");
       invalidation = callback;
@@ -179,6 +186,9 @@ function zuThemeConnectDocument(opts) {
     result.generation = generation;
     result.capabilities = { audio: typeof win.AudioContext === "function" };
     result.lastBudget = lastBudget ? Object.assign({}, lastBudget) : null;
+    result.ai = env.ai ? JSON.parse(JSON.stringify(env.ai)) : null;
+    result.events = { last: lastEvent ? JSON.parse(JSON.stringify(lastEvent)) : null,
+      counts: eventCounts ? JSON.parse(JSON.stringify(eventCounts)) : {} };
     result.protectedTruncated = verifiedHost ? verifiedHost.protectedTruncated === true : null;
     result.appearance = verifiedHost ? (verifiedHost.appearance === "light" ? "light" : "dark") : null;   /* T23：深浅色现读值，供真机取证 */
     result.external = zuThemeExternalState(doc, win);
@@ -215,11 +225,48 @@ function zuThemeConnectDocument(opts) {
     if (closed || !activeWatch || !verifiedHost) return;
     if (verifiedHost.busy !== env.busy) activeWatch.invalidate("work", false);
   }
+  /* SnowFX 4.1：ai 快照与离散事件。ai 只存规范化后的值（相位/风险枚举、速度钳到 0..2000 的有限数或 null），
+   * Core 侧已归一，这里再防一道（旧 Core 或畸形载荷不会写出非法形状）；事件只存最近一条待取（takeEvent 取走即清）
+   * 加固定五种键的计数——上限有界，dispose 后不再接受。喂给模拟（simulation.setAiState／onSceneEvent）的接线在
+   * 15-snow-pack（主代理），经 status().ai／status().events／takeEvent() 取数。 */
+  var AI_PHASES = ["idle", "thinking", "generating", "tool", "unknown"];
+  var AI_RISKS = ["normal", "warn", "critical", "unknown"];
+  var EVENT_KINDS = ["success", "error", "retry", "inputPulse", "submitPulse"];
+  var lastEvent = null, eventCounts = null;
+  function sanitizeAi(ai) {
+    var out = { version: 1,
+      phase: ai && AI_PHASES.indexOf(ai.phase) >= 0 ? ai.phase : "unknown",
+      speedTps: ai && typeof ai.speedTps === "number" && isFinite(ai.speedTps) ? Math.max(0, Math.min(2000, ai.speedTps)) : null,
+      contextRisk: ai && AI_RISKS.indexOf(ai.contextRisk) >= 0 ? ai.contextRisk : "unknown",
+      quotaRisk: ai && AI_RISKS.indexOf(ai.quotaRisk) >= 0 ? ai.quotaRisk : "unknown" };
+    return out;
+  }
+  var aiSink = null;   /* SnowFX 4.1：provider 登记的 ai 快照／事件接收器（15-snow-pack），未登记时零开销 */
+  function pushEvent(kind, seq) {
+    if (closed || EVENT_KINDS.indexOf(kind) < 0) return false;
+    if (!eventCounts) eventCounts = {};
+    eventCounts[kind] = (eventCounts[kind] || 0) + 1;
+    lastEvent = { kind: kind, seq: Number.isSafeInteger(seq) ? seq : eventCounts[kind], at: Math.round(win.performance.now()) };
+    if (aiSink) { try { aiSink(null, kind); } catch (e) { } }   /* SnowFX 4.1：推给 provider → 模拟（庆祝／轻反馈） */
+    return true;
+  }
+  function takeEvent() {
+    var e = lastEvent;
+    lastEvent = null;
+    return e ? JSON.parse(JSON.stringify(e)) : null;
+  }
   function setEnv(next) {
     if (!next || typeof next !== "object") return;
     if (next.busy !== undefined) env.busy = next.busy !== false;
     if (next.mobile !== undefined) env.mobile = !!next.mobile;
     if (next.panelOpen !== undefined) env.panelOpen = !!next.panelOpen;
+    if (next.ai && typeof next.ai === "object" && !Array.isArray(next.ai)) {
+      env.ai = sanitizeAi(next.ai);
+      if (aiSink) { try { aiSink(env.ai, null); } catch (e) { } }   /* SnowFX 4.1：ai 快照推给 provider → 模拟的天气目标 */
+    } else if (next.ai === null) {
+      env.ai = null;   /* 审查 1 MINOR-1：Core 明确撤回 ai（旧 Core 回退／能力关闭）时清快照，诊断不再显示旧值 */
+      if (aiSink) { try { aiSink(null, null); } catch (e) { } }   /* 复审 A：撤回也通知 provider → 模拟回中性，不留「诊断已清、天气仍按旧速度」的漂移 */
+    }
   }
   function dispose() {
     if (closed) return;
@@ -229,5 +276,6 @@ function zuThemeConnectDocument(opts) {
   }
   return { begin: function () { return true; }, applySettings: applySettings, setEnv: setEnv, env: function () { return { busy: env.busy, mobile: env.mobile, panelOpen: env.panelOpen }; },
     invalidate: invalidate, suspend: suspend, resume: resume, workChanged: workChanged, canSelectSnow: canSelectSnow,
+    pushEvent: pushEvent, takeEvent: takeEvent,
     status: status, layer: function () { return layer; }, dispose: dispose };
 }

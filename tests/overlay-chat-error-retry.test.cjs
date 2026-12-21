@@ -853,3 +853,20 @@ test('接线源码锁：06 分区行在 zu-qresume 之后、09 认领与回填�
   const cerBoot = boot.indexOf('zuCerBoot');
   assert.ok(cerBoot > qarBoot && boot.indexOf('if (typeof zuCerBoot === "function") zuCerBoot()') > 0, '12 分片 spawnInstance 末尾幂等启动');
 });
+
+test('SnowFX 4.1 · F10：自动重试真的发出去的那一刻给雪景一个 retry 事件（只在发送成功时；没有雪景会话时零影响）', () => {
+  const sess = buildSession();
+  const sb = makeSandbox(sess, makeBridgeStub(sess, [
+    { kind: 'turnHeader', rowId: 6, turnId: 't1' },
+    userRow({ rowId: 7, text: MSG, epilogueStart: MSG.length }),
+    { kind: 'assistantText', rowId: 8, text: '' },
+  ]));
+  enable(sb);
+  sb.zuCerScan();
+  const en = entryOf(sb);
+  const events = [];
+  sb.zuThemeSession = { themeEvent(kind) { events.push(kind); } };
+  fireNow(sb, en);
+  assert.deepEqual(events, ['retry'], '发送成功恰一次 retry 事件');
+  assert.equal(sb.FATAL.cerErr || 0, 0, '无异常计数');
+});

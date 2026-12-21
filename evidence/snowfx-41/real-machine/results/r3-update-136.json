@@ -1,0 +1,425 @@
+{
+ "at": "2026-12-20T23:11:19.998Z",
+ "upd": {
+  "tag": "r3-136",
+  "seq": 1008,
+  "at": "2026-12-20T23:11:20.031Z",
+  "served": "{\"channel\":\"stable\",\"expiresAt\":\"2027-01\nserving release-1008 (pid 13134)",
+  "before": {
+   "pid": 10705,
+   "page": "2e9d2d11-d9fc-48fc-8114-4055fc506313",
+   "core": "f8d7e32d7bd6b7b319a02a7248450d542db2b139c5226ac1fa5de2ad409b519e",
+   "scene": "d410b305eeee64adf35a8272a068847dc8669a53fe9d737c7dba0d7a4d80f8c6",
+   "lock": "7cf49b4207989a5edd577fe1c0346c633e413d4cdf79fc99b4edb2ea93d05308",
+   "revision": 3
+  },
+  "checkMs": 2829,
+  "cardAfterCheck": "使用中 · 可更新",
+  "hitsCheck": [
+   {
+    "t": "2026-12-20T23:11:26.079Z",
+    "method": "GET",
+    "path": "/stable.json",
+    "hit": "ok",
+    "bytes": 0
+   },
+   {
+    "t": "2026-12-20T23:11:26.080Z",
+    "method": "GET",
+    "path": "/stable.json",
+    "hit": "ok",
+    "event": "sent",
+    "bytes": 2008,
+    "sha256": "635990973a3a2f2a4a5b31975021a122458874287c0479ba3a40154f31392ac1"
+   }
+  ],
+  "panelLines": [
+   {
+    "ms": 0,
+    "text": "正在应用",
+    "status": "配置已同步。",
+    "error": null
+   },
+   {
+    "ms": 5165,
+    "text": "使用中 · 可更新",
+    "status": "配置已同步。",
+    "error": null
+   },
+   {
+    "ms": 9487,
+    "text": "使用中",
+    "status": "配置已同步。",
+    "error": null
+   }
+  ],
+  "timeline": [
+   {
+    "t": 4945.5,
+    "k": "event",
+    "type": "progress",
+    "stage": "resolve",
+    "intent": "update",
+    "seq": 1,
+    "op": "e220cf466441d4a6d9e418fa"
+   },
+   {
+    "t": 4947.3,
+    "k": "event",
+    "type": "progress",
+    "stage": "download",
+    "intent": "update",
+    "seq": 2,
+    "op": "e220cf466441d4a6d9e418fa"
+   },
+   {
+    "t": 4951.2,
+    "k": "event",
+    "type": "progress",
+    "stage": "download",
+    "intent": "update",
+    "seq": 3,
+    "op": "e220cf466441d4a6d9e418fa"
+   },
+   {
+    "t": 4955.5,
+    "k": "event",
+    "type": "progress",
+    "stage": "download",
+    "intent": "update",
+    "seq": 4,
+    "op": "e220cf466441d4a6d9e418fa"
+   },
+   {
+    "t": 4956.4,
+    "k": "event",
+    "type": "progress",
+    "stage": "verify",
+    "intent": "update",
+    "seq": 5,
+    "op": "e220cf466441d4a6d9e418fa"
+   },
+   {
+    "t": 4977.3,
+    "k": "event",
+    "type": "progress",
+    "stage": "install",
+    "intent": "update",
+    "seq": 6,
+    "op": "e220cf466441d4a6d9e418fa"
+   },
+   {
+    "t": 4979.6,
+    "k": "event",
+    "type": "progress",
+    "stage": "trial",
+    "intent": "update",
+    "seq": 7,
+    "op": "e220cf466441d4a6d9e418fa"
+   },
+   {
+    "t": 5008.8,
+    "k": "event",
+    "type": "trial",
+    "op": "e220cf466441d4a6d9e418fa"
+   },
+   {
+    "t": 5009.9,
+    "k": "bridge",
+    "dir": "host",
+    "type": "hello",
+    "inst": "6173ca"
+   },
+   {
+    "t": 5011.3,
+    "k": "bridge",
+    "dir": "host",
+    "type": "mount",
+    "inst": "6173ca",
+    "mode": "trial",
+    "gen": 1
+   },
+   {
+    "t": 5013.2,
+    "k": "event",
+    "type": "progress",
+    "stage": "trial",
+    "intent": "update",
+    "seq": 8,
+    "op": "e220cf466441d4a6d9e418fa"
+   },
+   {
+    "t": 5061,
+    "k": "bridge",
+    "dir": "pkg",
+    "type": "ready",
+    "inst": "6173ca"
+   },
+   {
+    "t": 5061,
+    "k": "bridge",
+    "dir": "pkg",
+    "type": "status",
+    "inst": "6173ca",
+    "phase": "mounting"
+   },
+   {
+    "t": 5125.9,
+    "k": "bridge",
+    "dir": "host",
+    "type": "env",
+    "inst": "643334"
+   },
+   {
+    "t": 5125.9,
+    "k": "bridge",
+    "dir": "host",
+    "type": "env",
+    "inst": "6173ca"
+   },
+   {
+    "t": 5126,
+    "k": "bridge",
+    "dir": "pkg",
+    "type": "status",
+    "inst": "6173ca",
+    "phase": "running"
+   },
+   {
+    "t": 5126.1,
+    "k": "bridge",
+    "dir": "pkg",
+    "type": "firstFrame",
+    "inst": "6173ca"
+   },
+   {
+    "t": 5516.7,
+    "k": "event",
+    "type": "progress",
+    "stage": "commit",
+    "intent": "update",
+    "seq": 9,
+    "op": "e220cf466441d4a6d9e418fa"
+   },
+   {
+    "t": 5571.4,
+    "k": "snapshot",
+    "rev": 4,
+    "lock": "da466c20f2bde23e56336210de349479f7b49b08703d25f4fc5b6e455b1d0621",
+    "active": "snowtale"
+   },
+   {
+    "t": 5577.1,
+    "k": "bridge",
+    "dir": "host",
+    "type": "dispose",
+    "inst": "643334"
+   },
+   {
+    "t": 5577.2,
+    "k": "bridge",
+    "dir": "host",
+    "type": "promote",
+    "inst": "6173ca"
+   },
+   {
+    "t": 5577.2,
+    "k": "bridge",
+    "dir": "host",
+    "type": "settings",
+    "inst": "6173ca"
+   },
+   {
+    "t": 5577.4,
+    "k": "event",
+    "type": "progress",
+    "stage": "done",
+    "intent": "update",
+    "seq": 10,
+    "op": "e220cf466441d4a6d9e418fa"
+   },
+   {
+    "t": 5578.7,
+    "k": "bridge",
+    "dir": "host",
+    "type": "settings",
+    "inst": "6173ca"
+   },
+   {
+    "t": 5612.3,
+    "k": "snapshot",
+    "rev": 5,
+    "lock": "da466c20f2bde23e56336210de349479f7b49b08703d25f4fc5b6e455b1d0621",
+    "active": "snowtale"
+   }
+  ],
+  "pageAfter": "2e9d2d11-d9fc-48fc-8114-4055fc506313",
+  "ready": {
+   "instances": 1,
+   "tickers": 1,
+   "listeners": 33,
+   "textures": 35,
+   "canvases": 1,
+   "audioContexts": 0,
+   "phase": "running",
+   "scene": "ready",
+   "sceneReason": null,
+   "appearance": "dark",
+   "dropped": 0,
+   "generation": 1,
+   "ai": {
+    "version": 1,
+    "phase": "idle",
+    "speedTps": null,
+    "contextRisk": "normal",
+    "quotaRisk": "unknown"
+   },
+   "events": {
+    "last": null,
+    "counts": {}
+   },
+   "eventDrops": {
+    "stale": 0,
+    "seq": 0,
+    "shape": 0
+   }
+  },
+  "sceneReadyMs": 155,
+  "after": {
+   "pid": 10705,
+   "page": "2e9d2d11-d9fc-48fc-8114-4055fc506313",
+   "core": "f8d7e32d7bd6b7b319a02a7248450d542db2b139c5226ac1fa5de2ad409b519e",
+   "scene": "ca0f04b37e35b6fab287c73cd7e5dc6d45ec49ee85df793903ab316940f5688e",
+   "lock": "da466c20f2bde23e56336210de349479f7b49b08703d25f4fc5b6e455b1d0621",
+   "revision": 5
+  },
+  "promotedLock": "da466c20f2bde23e56336210de349479f7b49b08703d25f4fc5b6e455b1d0621",
+  "oldInstances": 0,
+  "diagAfter": {
+   "instances": 1,
+   "tickers": 1,
+   "listeners": 33,
+   "textures": 35,
+   "canvases": 1,
+   "audioContexts": 0,
+   "phase": "running",
+   "scene": "ready",
+   "sceneReason": null,
+   "appearance": "dark",
+   "dropped": 0,
+   "generation": 1,
+   "ai": {
+    "version": 1,
+    "phase": "idle",
+    "speedTps": null,
+    "contextRisk": "normal",
+    "quotaRisk": "unknown"
+   },
+   "events": {
+    "last": null,
+    "counts": {}
+   },
+   "eventDrops": {
+    "stale": 0,
+    "seq": 0,
+    "shape": 0
+   }
+  },
+  "packAfter": {
+   "backend": "pixi-webgl2-es300",
+   "path": "instanced",
+   "tier": 0,
+   "visible": 312,
+   "total": 338
+  },
+  "downloads": [
+   "3ea3e23f5307280f68d48908909e8535399d6245033ccd597f88db5b314c38b8",
+   "ca0f04b37e35b6fab287c73cd7e5dc6d45ec49ee85df793903ab316940f5688e"
+  ],
+  "objectBytes": 146287,
+  "catalogBytes": 2008,
+  "firstFrameMs": 5126.1,
+  "promoteMs": 5577.2,
+  "oldDisposedMs": 5577.1,
+  "stages": [
+   [
+    "resolve",
+    4945.5
+   ],
+   [
+    "download",
+    4947.3
+   ],
+   [
+    "download",
+    4951.2
+   ],
+   [
+    "download",
+    4955.5
+   ],
+   [
+    "verify",
+    4956.4
+   ],
+   [
+    "install",
+    4977.3
+   ],
+   [
+    "trial",
+    4979.6
+   ],
+   [
+    "trial",
+    5013.2
+   ],
+   [
+    "commit",
+    5516.7
+   ],
+   [
+    "done",
+    5577.4
+   ]
+  ]
+ },
+ "update": {
+  "lock": "1.3.6",
+  "keys": 33,
+  "samePid": true,
+  "pack": {
+   "backend": "pixi-webgl2-es300",
+   "flakePath": "instanced",
+   "tier": 0
+  },
+  "gpuPathOk": true,
+  "downloads": [
+   "3ea3e23f5307280f68d48908909e8535399d6245033ccd597f88db5b314c38b8",
+   "ca0f04b37e35b6fab287c73cd7e5dc6d45ec49ee85df793903ab316940f5688e"
+  ]
+ },
+ "heapNew136": [
+  {
+   "tag": "new-1.3.6-1",
+   "usedMB": 98.2,
+   "totalMB": 110.6,
+   "textures": 39,
+   "tier": 0
+  },
+  {
+   "tag": "new-1.3.6-2",
+   "usedMB": 98.2,
+   "totalMB": 110.6,
+   "textures": 39,
+   "tier": 0
+  },
+  {
+   "tag": "new-1.3.6-3",
+   "usedMB": 98.2,
+   "totalMB": 110.6,
+   "textures": 39,
+   "tier": 0
+  }
+ ]
+}

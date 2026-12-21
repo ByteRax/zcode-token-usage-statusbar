@@ -1,0 +1,33 @@
+{
+ "tag": "old125",
+ "at": "2026-12-20T23:10:37.202Z",
+ "samples": [
+  {
+   "i": 1,
+   "atS": 1.3,
+   "usedMB": 98.23,
+   "totalMB": 110.6,
+   "textures": 50,
+   "tier": 0
+  },
+  {
+   "i": 2,
+   "atS": 1.2,
+   "usedMB": 98.23,
+   "totalMB": 110.6,
+   "textures": 50,
+   "tier": 0
+  },
+  {
+   "i": 3,
+   "atS": 1.2,
+   "usedMB": 98.23,
+   "totalMB": 110.6,
+   "textures": 50,
+   "tier": 0
+  }
+ ],
+ "gcDomainError": null,
+ "windowGcPresent": false,
+ "load1": 4.68
+}

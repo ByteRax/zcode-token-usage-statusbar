@@ -27,7 +27,7 @@ function mirrorProbe(v, o) {
     assert.deepEqual([...o.rejected[key]].sort(), [...initial].sort(), key);
   }
   assert.deepEqual(o.rejected.persisted, initial);
-  assert.deepEqual(o.mixed, [current, ...initial]);
+  assert.deepEqual(o.mixed, [...initial]);   // pinned-only：当前项不上面
   assert.deepEqual(o.afterReplace, [...initial.filter(id => id !== remove), attempt]);
   for (const key of ['keyText', 'balanceText']) {
     assert.equal(o[key].length, 3);

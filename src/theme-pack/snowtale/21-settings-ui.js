@@ -1,5 +1,5 @@
 /* SnowTale settings form (spec §9.2 ui / §9.3). Ported from the overlay theme center's
- * 「自定义设置」pane: 31 settings fields in seven sections, plow style previews, a statistics
+ * 「自定义设置」pane: 33 settings fields in seven sections, plow style previews, a statistics
  * card fed by the ui message and a diagnostics card fed by the live session status. Draft
  * changes are streamed to Core as edit { settings, valid }; persistence stays Core-side.
  * The form's stylesheet ships with the package (P5 visual review 2026-12-17): the grid / plow cards / form footer
@@ -49,7 +49,46 @@ function zuThemeSettingsCss() {
     '.zu-theme-form .zu-theme-form-foot{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;margin:12px 0 0;padding:10px 0 2px;border-top:1px solid var(--theme-line)}' +
     '.zu-theme-form .zu-theme-form-foot>[data-theme-form-status]{flex:1 1 180px;margin:0;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));line-height:1.45;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8d95a5))}' +
     '@container zu-form (max-width:519px){.zu-theme-form .zu-theme-grid,.zu-theme-form .zu-theme-grid.zu-grid-weather,.zu-theme-form .zu-theme-grid.zu-grid-buddies,.zu-theme-form .zu-theme-grid.zu-grid-advanced,.zu-theme-form .zu-theme-cards{grid-template-columns:minmax(0,1fr)}.zu-theme-form .zu-theme-grid>label.zu-row-range{grid-column:auto}}' +
+    '.zu-theme-form .zu-theme-presets{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:14px 0 0;padding:0;border:0}' +
+    '.zu-theme-form .zu-theme-presets>span{flex:0 0 auto;font-weight:600}' +
+    '.zu-theme-form .zu-theme-presets>button{appearance:none;font:inherit;font-size:12px;padding:3px 10px;border:1px solid var(--theme-line);border-radius:999px;background:transparent;color:inherit;cursor:pointer}' +
+    '.zu-theme-form .zu-theme-presets>button[data-preset-recommended]{border-color:var(--theme-accent);background:color-mix(in srgb,var(--theme-accent) 12%,transparent)}' +
     '</style>';
+}
+
+/* SnowFX 4.1 · F15-b：六种草稿预设。每个预设只写 33 个已有字段的子集（quality 不在其中、bell 一律 false）：
+ * 点击＝把给出的键合并进当前草稿、其余字段保留用户现值，走既有 emitEdit() 草稿语义——不持久化预设、
+ * 不改 schema、保存／取消／自定义不被覆盖；「自定义」不是一种预设（按钮组无常驻选中态）。 */
+function zuThemeSettingsPresets() {
+  return {
+    "quiet-night": { label: ["静夜微雪", "Quiet night"], values: {
+      density: 90, flakeSize: 0.75, wind: 0, maxPileDepth: 16, cornerSnow: false, blizzard: false,
+      sweepIntervalMin: 5, plowSpeed: 0.8, trees: false, sleigh: false, gifts: false, meteors: false, bell: false,
+      buddyPuppy: 0, buddyPenguin: 1, buddyReindeer: 0, buddyGingerbread: 0, buddyPolarBear: 0, buddyElf: 0 } },
+    "snow-globe": { label: ["漫天飞雪", "Snow globe"], values: {
+      density: 700, flakeSize: 1.3, wind: 0.25, maxPileDepth: 32, blizzard: false,
+      sweepIntervalMin: 3, plowSpeed: 1.2, trees: false, sleigh: false, gifts: false, meteors: false, bell: false,
+      buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 0, buddyGingerbread: 0, buddyPolarBear: 0, buddyElf: 0 } },
+    "christmas-eve": { label: ["圣诞雪夜", "Christmas Eve"], values: {
+      density: 460, flakeSize: 1.1, wind: -0.2, maxPileDepth: 28, cornerSnow: true, blizzard: false,
+      sweepIntervalMin: 3, plowStyle: "christmas", plowSpeed: 1, trees: true, treePlacement: "both",
+      sleigh: true, santa: true, sleighIntervalMin: 5, sleighRelease: true, gifts: true, meteors: true, bell: false,
+      buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 1, buddyGingerbread: 1, buddyPolarBear: 1, buddyElf: 1 } },
+    "polar-storm": { label: ["极地暴雪", "Polar storm"], values: {
+      density: 950, flakeSize: 1.5, wind: 0.7, maxPileDepth: 44, blizzard: true, autoClear: true,
+      sweepIntervalMin: 1, plowStyle: "ice", plowSpeed: 1.8, trees: false, sleigh: false, gifts: false, meteors: false, bell: false,
+      buddyPuppy: 0, buddyPenguin: 2, buddyReindeer: 0, buddyGingerbread: 0, buddyPolarBear: 2, buddyElf: 0 } },
+    "playground": { label: ["摸鱼游乐场", "Playground"], values: {
+      density: 340, flakeSize: 1, wind: 0, maxPileDepth: 24, snowballs: true, snowmen: true, autoClear: true,
+      sweepIntervalMin: 1, plowStyle: "gingerbread", plowSpeed: 1.4, trees: true, treePlacement: "both",
+      sleigh: true, santa: true, sleighIntervalMin: 1, sleighRelease: true, gifts: true, meteors: true, bell: false,
+      buddyPuppy: 2, buddyPenguin: 2, buddyReindeer: 2, buddyGingerbread: 2, buddyPolarBear: 2, buddyElf: 2 } },
+    "morning-light": { label: ["冬日晨光", "Morning light"], values: {
+      density: 170, flakeSize: 0.85, wind: 0.1, maxPileDepth: 20, blizzard: false,
+      sweepIntervalMin: 5, plowStyle: "classic", plowSpeed: 1, trees: true, treePlacement: "edges",
+      sleigh: false, gifts: true, meteors: false, bell: false,
+      buddyPuppy: 1, buddyPenguin: 0, buddyReindeer: 0, buddyGingerbread: 0, buddyPolarBear: 0, buddyElf: 1 } }
+  };
 }
 function zuThemeSettingsHtml(L) {
   var fields = [
@@ -68,8 +107,9 @@ function zuThemeSettingsHtml(L) {
     ["trees", "checkbox", "圣诞树", "Trees"], ["treePlacement", "select", "树的位置", "Tree placement", "edges|floor|both"],
     ["sleigh", "checkbox", "雪橇", "Sleigh"], ["santa", "checkbox", "圣诞老人", "Santa"],
     ["sleighIntervalMin", "select", "雪橇间隔（分钟）", "Sleigh interval (minutes)", "1|5|10|30"],
-    ["sleighRelease", "checkbox", "定时附带圣诞老人", "Release Santa with the sleigh"], ["bell", "checkbox", "铃铛", "Bell"],
+    ["sleighRelease", "checkbox", "定时附带圣诞老人", "Release Santa with the sleigh"], ["bell", "checkbox", "场景音效（总开关，默认静音）", "Scene sound (master, muted by default)"],
     ["gifts", "checkbox", "礼物", "Gifts"], ["meteors", "checkbox", "流星", "Meteors"],
+    /* 两个新开关（aiWeatherEnabled／pointerWindEnabled）在下方「高级」区手写渲染（带依赖说明），不进本数组——审查 2 MINOR-4：避免死数据。 */
     ["buddyPuppy", "range", "小狗数量", "Puppy count", "0|3|1"], ["buddyPenguin", "range", "企鹅数量", "Penguin count", "0|3|1"],
     ["buddyReindeer", "range", "麋鹿数量", "Reindeer count", "0|3|1"], ["buddyGingerbread", "range", "姜饼人数量", "Gingerbread count", "0|3|1"],
     ["buddyPolarBear", "range", "北极熊数量", "Polar bear count", "0|3|1"], ["buddyElf", "range", "小精灵数量", "Elf count", "0|3|1"]
@@ -110,12 +150,29 @@ function zuThemeSettingsHtml(L) {
         (section.keys[0] === "buddyPuppy" ? ' zu-grid-buddies' : section.keys[0] === "density" ? ' zu-grid-weather' : '') + '">' + body + '</div>';
     }).join("");
   }
-  return zuThemeSettingsCss() + '<div class="zu-theme-form">' + groupRows(fields) +
+  /* SnowFX 4.1 · F15-b：预设按钮行（「天气」分区上方）。按钮是瞬时的（type=button、无选中态）：
+   * 点击把预设合并进当前草稿；推荐高亮（data-preset-recommended）只是提示——缺省推荐「静夜微雪」
+   * （默认设置本身就是它），浅色外观下推荐「冬日晨光」；只点亮边框，不自动写草稿。 */
+  var presets = zuThemeSettingsPresets();
+  var presetsHtml = '<div class="zu-theme-presets" role="group"><span>' + L("预设", "Presets") + '</span>' +
+    Object.keys(presets).map(function (id) {
+      return '<button type="button" data-theme-preset="' + id + '">' + L(presets[id].label[0], presets[id].label[1]) + '</button>';
+    }).join("") + '</div>';
+  return zuThemeSettingsCss() + '<div class="zu-theme-form">' + presetsHtml + groupRows(fields) +
     '<p class="cap zu-theme-section">' + L("高级", "Advanced") + '</p><div class="zu-theme-grid zu-grid-advanced">' +
     '<label class="zu-settings-row zu-row-select"><span>' + L("作用范围", "Scope") + '</span><select data-theme-field="scope">' +
     '<option value="composer">' + L("输入框周围", "Composer") + '</option><option value="workspace">' + L("工作区", "Workspace") + '</option><option value="window">' + L("本窗口安全区域", "Safe window areas") + '</option></select></label>' +
     '<label class="zu-settings-row zu-row-select"><span>' + L("性能模式", "Performance") + '</span><select data-theme-field="quality">' +
-    '<option value="adaptive">' + L("自适应", "Adaptive") + '</option><option value="balanced">' + L("平衡", "Balanced") + '</option><option value="eco">' + L("节能", "Eco") + '</option></select></label></div>' +
+    '<option value="adaptive">' + L("自适应", "Adaptive") + '</option><option value="balanced">' + L("平衡", "Balanced") + '</option><option value="eco">' + L("节能", "Eco") + '</option></select></label>' +
+    /* SnowFX 4.1 的两条独立开关（默认关）：说明文字是静态 pnote（不带 data-theme-reason，sync 不会据此禁用控件）——
+     * 依赖说明写全：aiWeatherEnabled 只把宿主会话状态（思考/生成/工具与额度、上下文风险）折算成天气目标，
+     * 不增资源预算、不上传任何文本或数值明细；pointerWindEnabled 只让鼠标扫过输入框扰动风向，同样不加预算。 */
+    '<label class="zu-settings-row zu-row-checkbox"><span>' + L("AI 联动天气（默认关）", "AI weather sync (off by default)") + '</span>' +
+    '<input data-theme-field="aiWeatherEnabled" type="checkbox" />' +
+    '<span class="pnote">' + L("开启后随宿主会话状态（思考／生成／工具、额度与上下文风险）调整天气目标；不增加粒子预算，不上传文本或数值。", "When on, weather targets follow host session state (thinking / generating / tools, quota and context risk); no extra particle budget, no text or numbers leave the window.") + '</span></label>' +
+    '<label class="zu-settings-row zu-row-checkbox"><span>' + L("鼠标扫风（默认关）", "Pointer wind (off by default)") + '</span>' +
+    '<input data-theme-field="pointerWindEnabled" type="checkbox" />' +
+    '<span class="pnote">' + L("开启后鼠标扫过输入框会短暂扰动风向，只影响天气表现、不影响性能。", "When on, the pointer stirring the composer briefly stirs the wind; visual only, no performance cost.") + '</span></label></div>' +
     '<div class="zu-theme-cards">' +
     '<section class="zu-theme-card"><h4>' + L("兼容性诊断", "Compatibility diagnostics") + '</h4><p data-theme-diagnostics></p><p data-theme-budget></p></section>' +
     '<section class="zu-theme-card"><h4>' + L("今日场景统计", "Scene statistics") + '</h4><p data-theme-stats role="status"></p><button type="button" data-theme-action="stats-clear">' + L("清空统计", "Clear statistics") + '</button></section>' +
@@ -225,6 +282,13 @@ function zuThemeCreateSettingsUi(opts) {
   }
   function sync() {
     if (!opened || !draft) return;
+    /* F15-b：推荐高亮只是提示（浅色外观推「冬日晨光」、其余推「静夜微雪」＝默认设置本身），不写草稿；
+     * appearance 由调用方经 opts.appearance 传入（未传按深色处理）。 */
+    var recommended = opts.appearance === "light" ? "morning-light" : "quiet-night";
+    slot.querySelectorAll("[data-theme-preset]").forEach(function (button) {
+      if (button.getAttribute("data-theme-preset") === recommended) button.setAttribute("data-preset-recommended", "");
+      else button.removeAttribute("data-preset-recommended");
+    });
     slot.querySelectorAll("[data-theme-field]").forEach(function (input) {
       var key = input.getAttribute("data-theme-field"), value = key === "quality" ? quality : draft[key];
       if (value === undefined) return;
@@ -256,6 +320,20 @@ function zuThemeCreateSettingsUi(opts) {
     sync();
   }
   function click(event) {
+    /* F15-b：预设按钮——合并进当前草稿（只写预设给出的、草稿里实际存在的键），走既有 emitEdit()；
+     * 其余字段保留用户现值，草稿语义不变（不持久化预设、不改 schema）。 */
+    var presetButton = event.target && event.target.closest ? event.target.closest("[data-theme-preset]") : null;
+    if (presetButton && slot.contains(presetButton) && draft) {
+      var preset = zuThemeSettingsPresets()[presetButton.getAttribute("data-theme-preset")];
+      if (preset) {
+        Object.keys(preset.values).forEach(function (key) {
+          if (Object.prototype.hasOwnProperty.call(draft, key)) draft[key] = preset.values[key];
+        });
+        emitEdit();
+        sync();
+      }
+      return;
+    }
     var target = event.target && event.target.closest ? event.target.closest("[data-theme-action]") : null;
     if (!target || !slot.contains(target) || target.disabled) return;
     var action = target.getAttribute("data-theme-action");

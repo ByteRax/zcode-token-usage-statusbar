@@ -555,6 +555,23 @@ function zuThemeCreateHostReader(opts) {
            * them out there: no chip snow, one continuous drift over the row (real Electron, 2026-12-19). */
           var capsules = composer.querySelectorAll('[data-testid="composer-status-row"] [data-status-capsule],[data-testid="v4-queue"],.zu-caps [data-zu-key],.zu-caps .zu-gear');
           if (capsules.length > 32) return fail("no_surface");
+          /* 排队盒子是卡片的可见顶沿（宿主 4.2.1，真机 2026-12-20）：有排队消息时 [data-testid="v4-queue"] 是输入壳顶上一段圆角顶、
+           * 带边框底色的高盒（每条 47px，与输入壳叠 28px），状态行仍在盒子正上方 16px。以前只把它当一颗「胶囊」候选：高盒不承载、
+           * 只进遮挡体，状态行离输入壳 117px、超出 96px 的悬空窗口被整行丢掉——胶囊面没了、伙伴不再避让，还站在输入壳顶沿上
+           * 盖住盒子里的排队行。高盒（≥40px、横向与输入壳齐平、贴着输入壳顶）并入卡片盒：檐口落到盒顶，胶囊回到窗口里，
+           * 盒子的顶圆角当卡片的顶圆角（并入后盒顶就是卡片顶，下面按「不在卡片顶之上」自然筛掉，不再当胶囊）。矮盒照旧走胶囊候选。 */
+          var queueEl = null, queueBox = null;
+          for (var qc = 0; qc < capsules.length; qc++) {
+            if (!queueEl && typeof capsules[qc].getAttribute === "function" && capsules[qc].getAttribute("data-testid") === "v4-queue") queueEl = capsules[qc];
+          }
+          if (queueEl && visible(queueEl)) {
+            queueBox = rect(queueEl);
+            if (queueBox.height >= 40 && queueBox.y < box.y && queueBox.y + queueBox.height >= box.y - 4 && Math.abs(queueBox.x - box.x) <= 2 && Math.abs(queueBox.x + queueBox.width - box.x - box.width) <= 2) {
+              var queueRadii = zuThemeParseRadii(styleOf(queueEl), queueBox.width, queueBox.height);
+              box = { x: box.x, y: queueBox.y, width: box.width, height: box.y + box.height - queueBox.y };
+              cardRadii = zuThemeNormalizeRadii({ tl: queueRadii.tl, tr: queueRadii.tr, br: cardRadii.br, bl: cardRadii.bl, etl: queueRadii.etl, etr: queueRadii.etr, ebr: cardRadii.ebr, ebl: cardRadii.ebl }, box.width, box.height);
+            } else queueBox = null;
+          }
           var composerOccluders = [], capsuleEntries = [], minCapTop = box.y, capsuleOuter = [];
           for (var c = 0; c < capsules.length; c++) {
             if (!visible(capsules[c])) continue;

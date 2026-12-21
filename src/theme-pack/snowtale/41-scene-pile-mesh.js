@@ -15,7 +15,7 @@ var RAX_SNOW_MESH_VERT_BODY = [
   "@PRECISION@",
   "@IN@ vec2 aPosition;",
   "@IN@ vec4 aSnowData;",
-  "@IN@ vec2 aSnowExtra;",          /* (thickness / maxDepth, 0) */
+  "@IN@ vec2 aSnowExtra;",          /* (thickness / maxDepth, 密度×压实, 缺省 1) */
   "uniform mat3 uProjectionMatrix;",
   "uniform mat3 uWorldTransformMatrix;",
   "uniform mat3 uTransformMatrix;",
@@ -25,6 +25,7 @@ var RAX_SNOW_MESH_VERT_BODY = [
   "@OUT@ float vLocalX;",
   "@OUT@ float vWorldY;",
   "@OUT@ float vDepth;",
+  "@OUT@ float vDensity;",
   "void main() {",
   "  vTopY = aSnowData.x;",
   "  vBaseY = aSnowData.y;",
@@ -32,6 +33,7 @@ var RAX_SNOW_MESH_VERT_BODY = [
   "  vLocalX = aSnowData.w;",
   "  vWorldY = aPosition.y;",
   "  vDepth = aSnowExtra.x;",
+  "  vDensity = aSnowExtra.y;",
   "  mat3 mvp = uProjectionMatrix * uWorldTransformMatrix * uTransformMatrix;",
   "  gl_Position = vec4((mvp * vec3(aPosition, 1.0)).xy, 0.0, 1.0);",
   "}"
@@ -44,12 +46,14 @@ var RAX_SNOW_MESH_FRAG_BODY = [
   "@IN@ float vLocalX;",
   "@IN@ float vWorldY;",
   "@IN@ float vDepth;",
+  "@IN@ float vDensity;",
   "uniform vec3 uTopColor;",
   "uniform vec3 uMidColor;",
   "uniform vec3 uBotColor;",
   "uniform vec3 uContactColor;",
   "uniform vec4 uParams;",          /* (aaPx, contactStrength, grainStrength, isLight) */
   "uniform vec4 uLook;",            /* (edgePx, edgeStrength, thinAlpha, glow) */
+  "uniform float uTime;",           /* SnowFX 4.1 · F3：唯一动态 uniform，只驱动微晶闪烁（见 crystalGlint） */
   "@OUTCOLOR@",
   "float hash21(vec2 p) {",
   "  p = fract(p * vec2(123.34, 456.21));",
@@ -75,8 +79,13 @@ var RAX_SNOW_MESH_FRAG_BODY = [
   "  float cov = topCov * botCov * smoothstep(0.0, 0.65, thick);",
   "  if (cov <= 0.002) discard;",
   "  float v = clamp((vWorldY - vTopY) / max(thick, 0.5), 0.0, 1.0);",
-  "  /* Diffuse skylight from upper-left modulated by local snow slope */",
-  "  vec2 normal2 = normalize(vec2(-vSlope, -1.0));",
+  "  /* Surface coordinates are anchored to the snow body (world x along the pile, height above base):",
+  "     every noise term below is static in this frame — uTime never enters the geometry noise. */",
+  "  vec2 surfUV = vec2(vLocalX, vWorldY - vBaseY);",
+  "  /* Diffuse skylight from upper-left modulated by local snow slope; SnowFX 4.1 · F3：近似法线＝",
+  "     显示高度场的解析梯度（vSlope＝PCHIP 一阶导）＋稳定微噪声的梯度扰动（不含 uTime）。 */",
+  "  float microNX = (vnoise(surfUV * 0.9 + vec2(3.1, 7.7)) - 0.5) * 2.0;",
+  "  vec2 normal2 = normalize(vec2(-vSlope - microNX * 0.22, -1.0));",
   "  float ndl = clamp(dot(normal2, normalize(vec2(-0.55, -0.83))), 0.0, 1.0);",
   "  float shadeBias = mix(0.14, -0.06, ndl);",
   "  float vLit = clamp(v + shadeBias * (1.0 - 0.5 * v), 0.0, 1.0);",
@@ -85,10 +94,20 @@ var RAX_SNOW_MESH_FRAG_BODY = [
   "    : mix(uMidColor, uBotColor, smoothstep(0.42, 1.0, vLit));",
   "  /* Thick snow turns colder toward its base: normalised depth pushes the lower body to the cool tone. */",
   "  col = mix(col, uBotColor, clamp(vDepth, 0.0, 1.0) * v * 0.35);",
+  "  /* SnowFX 4.1 · F3：厚度渐变（薄→厚连续）与压实／湿度光泽。vDensity 由顶点带下来：",
+  "     pile.density（缺省 1）×（1＋compaction），新雪 0.5、压实满档 1.5；薄雪光泽低、厚雪更高。 */",
+  "  float pack = clamp(vDensity, 0.0, 2.0) * 0.5;",
+  "  float gloss = (0.25 + 0.75 * smoothstep(1.5, 6.0, thick)) * (0.55 + 0.45 * pack);",
   "  float distTop = max(0.0, vWorldY - vTopY);",
   "  /* Narrow bright top edge, strictly inside the snow (distTop >= 0), scaled by the theme glow. */",
   "  float crest = (1.0 - smoothstep(0.0, uLook.x, distTop)) * smoothstep(0.6, 1.4, thick) * thinFade * uLook.y * uLook.w;",
   "  col = mix(col, min(vec3(1.0), uTopColor + vec3(0.03)), crest);",
+  "  /* 光泽顶缘下的柔和高光带：压实／湿度越高越亮越宽（仍严格在雪内、无塑料锐反射）。 */",
+  "  float sheen = (1.0 - smoothstep(0.0, 1.6 + 2.4 * gloss, distTop)) * smoothstep(0.6, 1.4, thick) * thinFade;",
+  "  col = mix(col, min(vec3(1.0), uTopColor + vec3(0.02)), sheen * (0.10 + 0.16 * gloss));",
+  "  /* SnowFX 4.1 · F3：柔和次表面散射近似——薄雪透光，暖色自受光面向内轻渗（wrap 漫射，无附加 pass）。 */",
+  "  float sss = (1.0 - v) * (1.0 - smoothstep(0.0, 3.2, thick)) * (0.35 + 0.65 * ndl);",
+  "  col += vec3(0.085, 0.055, 0.02) * sss * (0.6 + 0.4 * uLook.w);",
   "  float distBot = max(0.0, vBaseY - vWorldY);",
   "  /* Soft interior contact shadow along the support edge, bounded by thickness */",
   "  float contactW = min(thick * 0.28, 3.0);",
@@ -98,11 +117,17 @@ var RAX_SNOW_MESH_FRAG_BODY = [
   "  float lightRim = uParams.w * (1.0 - smoothstep(0.0, 1.35, distTop)) * thinFade;",
   "  col = mix(col, uContactColor, lightRim * 0.32);",
   "  /* Stable surface-bound fine snow grain + gentle macro mottling (zero frame jitter) */",
-  "  vec2 surfUV = vec2(vLocalX, vWorldY - vBaseY);",
   "  float fine = (vnoise(surfUV * 0.42) - 0.5) * 2.0;",
   "  float macro = (vnoise(surfUV * 0.075 + vec2(17.3, 9.1)) - 0.5) * 2.0;",
   "  float grain = (fine * 0.55 + macro * 0.45) * uParams.z * thinFade * (0.35 + 0.65 * v);",
   "  col = clamp(col + vec3(grain * 0.85, grain * 0.92, grain), 0.0, 1.0);",
+  "  /* SnowFX 4.1 · F3：稀疏微晶反光——锚定雪体的稀疏亮格只在近表层出现，uTime 以极慢频率驱动",
+  "     crystalGlint 闪烁（这是片元里 sin( 的唯一出现处，也只改颜色、永不触发网格／纹理重建）。 */",
+  "  vec2 glintCell = floor(surfUV * 0.5);",
+  "  float sparkleSeed = hash21(glintCell + vec2(31.7, 11.3));",
+  "  float crystalGlint = step(0.965, sparkleSeed) * (1.0 - v) * (1.0 - v) * thinFade;",
+  "  float shimmer = 0.5 + 0.5 * sin(uTime * 0.55 + sparkleSeed * 6.283);",
+  "  col += vec3(0.30, 0.34, 0.38) * crystalGlint * shimmer * (0.5 + 0.8 * gloss);",
   "  /* Thin snow is semi-transparent; the body turns opaque once it is a couple of pixels thick. */",
   "  float alpha = cov * mix(uLook.z, 0.985, smoothstep(0.0, 2.5, thick));",
   "  @COLOR@ = vec4(col * alpha, alpha);",
@@ -225,7 +250,8 @@ function raxCreateSnowPileMesh(Pixi, parent, appearance, gl) {
             uBotColor: { value: new Float32Array(pal0.bot), type: "vec3<f32>" },
             uContactColor: { value: new Float32Array(pal0.contact), type: "vec3<f32>" },
             uParams: { value: new Float32Array([0.5, pal0.contactStrength, pal0.grainStrength, currentAppearance === "light" ? 1 : 0]), type: "vec4<f32>" },
-            uLook: { value: new Float32Array([look0.edgePx, look0.edgeStrength, look0.thinAlpha, look0.glow]), type: "vec4<f32>" }
+            uLook: { value: new Float32Array([look0.edgePx, look0.edgeStrength, look0.thinAlpha, look0.glow]), type: "vec4<f32>" },
+            uTime: { value: 0, type: "f32" }
           }
         }
       });
@@ -305,6 +331,24 @@ function raxCreateSnowPileMesh(Pixi, parent, appearance, gl) {
       if (nodes[p] && dirty && !dirty[p]) { totalVerts += nodes[p].liveVerts || 0; totalTris += nodes[p].liveTris || 0; continue; }
       var segs = raxSnowBuildPileSegments(piles[p], cap, scale, 1200);
       var depthBase = Math.max(1, piles[p] && Number.isFinite(piles[p].maxDepth) && piles[p].maxDepth > 0 ? piles[p].maxDepth : cap);
+      /* SnowFX 4.1 · F3：密度／压实读 pile.density（Float32Array，与 heights 同长）与 pile.compaction，
+       * 缺失时按 1／0（新雪）。压实体现在顶点值里（density × (1＋compaction)），随脏面重传一起走。 */
+      var pl = piles[p], hArr = pl && pl.heights, hCount = hArr ? hArr.length : 0;
+      var dens = pl && pl.density && pl.density.length === hCount ? pl.density : null;
+      var comp = 0;
+      var compArr = pl && pl.compaction && pl.compaction.length === hCount ? pl.compaction : null;   /* 审查 A P1-2：压实是逐列数组，不是标量 */
+      var plLeft = pl ? pl.x0 : 0, plBin = hCount > 0 ? Math.max(1e-6, ((pl ? pl.x1 : 1) - plLeft) / hCount) : 1;
+      function densityAt(px) {
+        var d = 1;
+        if (dens) {
+          var bi = Math.floor((px - plLeft) / plBin);
+          bi = bi < 0 ? 0 : (bi > hCount - 1 ? hCount - 1 : bi);
+          var v = dens[bi];
+          d = Number.isFinite(v) && v > 0 ? v : 1;
+          if (compArr) { var cv = compArr[bi]; comp = Number.isFinite(cv) ? Math.max(0, Math.min(1, cv)) : 0; }
+        }
+        return Math.min(2, d * (1 + comp));
+      }
       var totalPts = 0, totalQuads = 0, si;
       for (si = 0; si < segs.length; si++) {
         if (segs[si].points.length >= 2) { totalPts += segs[si].points.length; totalQuads += segs[si].points.length - 1; }
@@ -325,17 +369,18 @@ function raxCreateSnowPileMesh(Pixi, parent, appearance, gl) {
         for (k = 0; k < pts.length; k++) {
           var pt = pts[k], ptBase = Number.isFinite(pt.base) ? pt.base : baseY, topY = ptBase - pt.h, lx = pt.x - ox;
           var depth = Math.min(1, pt.h / depthBase);   /* 归一化深度按用户厚度：满厚度＝1，雪丘顶（1.6 倍）钳到 1 */
+          var densHere = densityAt(pt.x);
           var p0 = vo * 2, d0 = vo * 4, e0 = vo * 2;
           /* Top vertex (slightly extended upward for analytical AA) */
           node.posArr[p0] = pt.x; node.posArr[p0 + 1] = topY - padTop;
           node.dataArr[d0] = topY; node.dataArr[d0 + 1] = ptBase; node.dataArr[d0 + 2] = pt.slope; node.dataArr[d0 + 3] = lx;
-          node.extraArr[e0] = depth; node.extraArr[e0 + 1] = 0;
+          node.extraArr[e0] = depth; node.extraArr[e0 + 1] = densHere;
           vo++;
           /* Bottom vertex (slightly extended below baseY for clean contact seating) */
           var p1 = vo * 2, d1 = vo * 4, e1 = vo * 2;
           node.posArr[p1] = pt.x; node.posArr[p1 + 1] = ptBase + padBot;
           node.dataArr[d1] = topY; node.dataArr[d1 + 1] = ptBase; node.dataArr[d1 + 2] = pt.slope; node.dataArr[d1 + 3] = lx;
-          node.extraArr[e1] = depth; node.extraArr[e1 + 1] = 0;
+          node.extraArr[e1] = depth; node.extraArr[e1 + 1] = densHere;
           vo++;
         }
       }
@@ -464,6 +509,11 @@ function raxCreateSnowPileMesh(Pixi, parent, appearance, gl) {
       needsFull = true;
     },
     setAppearance: function (app, dpr) { applyPalette(app, dpr); },
+    /* SnowFX 4.1 · F3：每帧只写 uTime uniform（微晶闪烁的极慢相位）——uniform 写入不是上传，
+     * 顶点／索引／纹理缓冲在静态雪面上保持零上传。 */
+    setTime: function (t) {
+      if (shader && shader.resources && shader.resources.snowUniforms) shader.resources.snowUniforms.uniforms.uTime = Number.isFinite(t) ? t : 0;
+    },
     stats: function () { return Object.assign({}, stats); },
     destroy: function () {
       for (var i = 0; i < nodes.length; i++) if (nodes[i]) destroyNode(nodes[i]);

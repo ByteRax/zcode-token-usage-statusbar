@@ -2395,17 +2395,24 @@
         seen[id] = true; out.push({ id: id, entry: entry && typeof entry === "object" ? entry : null });
       }
       pinned.forEach(function (id) { push(id, Object.prototype.hasOwnProperty.call(entries, id) ? entries[id] : null); });
-      /* v831（用户）：候选＝全部已注册数据源（无论启用与否——未启用的行标「未启用」，勾选后要回 ⚙ 启用它才开始查询）
-       * ∪ 查询结果里发现过的来源（含 custom:*）。被「功能隐藏」停用（status=disabled）的仍不进。 */
+      /* v836（用户口径五度校准，「已配置」=真有凭据/数据）：候选＝查到过可用数据的条目（entry 存在且不是
+       * not_configured／unsupported／disabled——⚙ 开关开着但没配 Key 的源查不到数据，不算已配置）∪ 宿主已有中转
+       * （custom:<pid>，provider_config 里带 Key）∪ 查询结果里发现过的可用条目。已勾选的始终保留。 */
+      function usableEntry(entry) {
+        return !!entry && entry.status !== "not_configured" && entry.status !== "unsupported" && entry.status !== "disabled";
+      }
       configured.forEach(function (meta, id) {
         if (seen[id] || !meta || meta.status === "disabled") return;
-        push(id, Object.prototype.hasOwnProperty.call(entries, id) ? entries[id] : null);
+        var entry = Object.prototype.hasOwnProperty.call(entries, id) ? entries[id] : null;
+        if (!usableEntry(entry) && meta.keyConfigured !== true && id.indexOf("custom:") !== 0) return;
+        push(id, entry);
       });
       var rest = Object.keys(entries).sort();
       rest.forEach(function (id) {
         if (seen[id]) return;
         var entry = Object.prototype.hasOwnProperty.call(entries, id) ? entries[id] : null, meta = configured.get(id.split(":")[0]);
         if ((meta && meta.status === "disabled") || (entry && entry.status === "disabled")) return;
+        if (!usableEntry(entry) && id.indexOf("custom:") !== 0) return;
         push(id, entry);
       });
       return out;
@@ -2415,12 +2422,13 @@
     function quotaPinRowView(c, on, atLimit) {
       var id = c.id, entry = c.entry, colon = id.indexOf(":");
       var fam = colon < 0 ? id : id.slice(0, colon), inst = colon >= 0 ? id.slice(colon + 1) : "";
-      var meta = (state.quotaSources || []).find(function (s) { return s && s.id === fam; });
+      /* v837：meta 先按完整 id 查（custom:<pid> 的 label／planLabel 在自己的条目上，族键是泛 custom） */
+      var meta = (state.quotaSources || []).find(function (s) { return s && s.id === id; }) ||
+                 (state.quotaSources || []).find(function (s) { return s && s.id === fam; });
       var disabled = !!(meta && meta.status === "disabled") || !!(entry && entry.status === "disabled");
-      var famLabel = (entry && entry.status !== "disabled" && entry.label) || (meta && meta.label) || fam;
+      var famLabel = (meta && meta.planLabel) || (entry && entry.status !== "disabled" && entry.label) || (meta && meta.label) || fam;
       var stateHtml;
       if (disabled) stateHtml = L("已停用", "Disabled");
-      else if (!entry && meta && meta.enabled === false) stateHtml = L("未启用", "Not enabled");
       else if (!entry) stateHtml = on ? L("暂不可用", "Unavailable") : "";
       else if (entry.busy || entry.status === "idle") stateHtml = L("查询中", "Checking");
       else {
