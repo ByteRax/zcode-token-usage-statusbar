@@ -12682,13 +12682,17 @@ def _docker_identity(container, path):
 def _auto_targets(cfg):
     """客户端 setting.json → 自动远端目标列表。auto:false 或递归子查询（ZUSAGE_REMOTE_CHILD=1）
     时返回 []。ssh 按连接（别名/密钥+主机+端口+用户）合并；wsl 按（发行版+用户）、docker 按
-    容器合并为一条通道，多工作区聚合 identities；纯密码凭据（passwordCredentialKey 且无密钥/
-    别名）的 ssh 无法免交互，跳过。workspaceIdentity 一律原样采用（客户端会透传到 DOM/IPC，
-    路由按整串相等），缺失时才按同款算法兜底构造。server 类型没有免交互 exec 通道，不生成。
+    容器合并为一条通道，多工作区聚合 identities。保存了密码的连接（passwordCredentialKey）
+    也照常生成 BatchMode 通道：不提示输入密码，本机 SSH key/agent 可免交互登录时即可用，
+    仅有密码可用时 ssh 快速失败并把错误交给状态条。workspaceIdentity 一律原样采用（客户端
+    会透传到 DOM/IPC，路由按整串相等），缺失时才按同款算法兜底构造。server 类型没有免交互
+    exec 通道，不生成。
     3.16 起存活会话身份握手后升级为 remote:server:<serverId>:/路径，记在
     sourceServerWorkspaceHistory，与 lastWorkspaceSession 只共享 workspacePath：按归一路径
     把 server 身份并进路径匹配的传输通道，使 3.15/3.16 两种身份形态都能路由；同一路径命中
-    多条通道或多个服务器视为歧义，不并（fail-closed）。"""
+    多条通道或多个服务器视为歧义，不并（fail-closed）。仅密码通道只是 server 身份归属的
+    后备：同路径已有别名/密钥/WSL/Docker 通道时不参与（这些路径的路由不因多出一条仅密码
+    通道而变化），没有其它通道且仅密码通道唯一时才并入。"""
     r = cfg.get("remote")
     if isinstance(r, dict) and r.get("auto") is False:
         return []
@@ -12699,6 +12703,7 @@ def _auto_targets(cfg):
     explicit_script = isinstance(r, dict) and bool(r.get("script"))
     server_idents = _server_idents_by_path()
     path_channels = {}
+    pwd_channels = {}
     merged = {}
     for e in _read_client_remote_entries():
         t = e.get("target")
@@ -12706,6 +12711,7 @@ def _auto_targets(cfg):
             continue
         ident = str(e.get("workspaceIdentity") or "").strip()
         kind = t.get("kind")
+        pwd_only = False
         if kind == "ssh":
             host = str(t.get("host") or "").strip()
             username = str(t.get("username") or "").strip()
@@ -12713,8 +12719,9 @@ def _auto_targets(cfg):
                 continue
             alias = str(t.get("sshConfigAlias") or "").strip()
             key_path = str(t.get("privateKeyPath") or "").strip()
-            if not alias and not key_path and t.get("passwordCredentialKey"):
-                continue   # 密码认证拿不到明文，ssh 也无法免交互
+            # passwordCredentialKey 只说明宿主另存了密码，不代表只能密码登录：仍生成
+            # BatchMode 通道，本机 key/agent 可用就能免交互连上；不会读取或复用宿主密码。
+            pwd_only = not alias and not key_path and bool(t.get("passwordCredentialKey"))
             try:
                 port = int(t.get("port") or 22)
             except (TypeError, ValueError):
@@ -12777,7 +12784,12 @@ def _auto_targets(cfg):
         if path_key in server_idents:
             # 先只登记路径→通道归属，循环结束后统一并入：同一路径命中多条通道
             # 时无法唯一归属，整路径放弃（fail-closed），不按条目顺序猜首条。
-            path_channels.setdefault(path_key, set()).add(ck)
+            # 仅密码通道单独登记，只做后备（见函数 docstring 末段）。
+            (pwd_channels if pwd_only else path_channels).setdefault(path_key, set()).add(ck)
+    for path_key, cks in pwd_channels.items():
+        # 仅在没有其它通道认领这条路径时，才让仅密码通道参与归属；唯一性检查与并入
+        # 同下（多条仅密码通道命中同一路径同样视为歧义）。
+        path_channels.setdefault(path_key, cks)
     for path_key, cks in path_channels.items():
         if len(cks) != 1:
             continue
