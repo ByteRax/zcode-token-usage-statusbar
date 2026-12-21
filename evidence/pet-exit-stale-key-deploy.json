@@ -1,0 +1,71 @@
+{
+ "schema_version": "deploy-hot-report/1",
+ "tool": "deploy_hot",
+ "dry_run": false,
+ "audit": false,
+ "files": [
+  {
+   "name": "overlay.js",
+   "action": "deploy",
+   "group": null,
+   "auto": false,
+   "closure": null,
+   "origin": "own",
+   "verify": "verified-transform",
+   "state": "ok"
+  }
+ ],
+ "domains": [],
+ "failed": [],
+ "blocked": [],
+ "closure_missing": [],
+ "bootstrap_domains": {
+  "enhance": [
+   "domain-enhance.cjs"
+  ],
+  "git": [
+   "domain-git.cjs"
+  ],
+  "market-settings": [
+   "domain-market-settings.cjs"
+  ],
+  "performance": [
+   "domain-performance.cjs"
+  ],
+  "project-icons": [
+   "domain-project-icons.cjs"
+  ],
+  "quota-detail": [
+   "domain-quota-detail.cjs"
+  ],
+  "release-notes": [
+   "domain-release-notes.cjs"
+  ],
+  "resmon": [
+   "domain-resmon.cjs"
+  ],
+  "settings": [
+   "domain-settings.cjs"
+  ],
+  "stats-pump": [
+   "domain-stats-pump.cjs"
+  ],
+  "supporters": [
+   "domain-supporters.cjs"
+  ],
+  "sysmon": [
+   "domain-sysmon.cjs"
+  ],
+  "theme": [
+   "domain-theme.cjs"
+  ],
+  "turn-text": [
+   "domain-turn-text.cjs"
+  ],
+  "usage-detail": [
+   "domain-usage-detail.cjs"
+  ]
+ },
+ "supervisor_live": true,
+ "exit_code": 0
+}

@@ -2,7 +2,8 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v843";   // v842 old → v843 new（雪景：站在胶囊上的用户雪人遇胶囊消失、哪儿都站不下时不再被收走，只往下落、和用户树一样落到同一个窗格的面上，窗格里再没有面才归还雪量；伙伴雪球炮在途时面序变化不再每帧抛错——都在按需下载的场景包 snowtale 1.3.0 里，常驻体积不变）
+    var VERSION = "v844";   // v843 old → v844 new（撞号顺延：主线 snowtale 1.3.0 用户雪人修复已占用 v843；本线内容不变＝修「经典伙伴下场不下场」：第三方宠物在场时 zuMascotMode() 坍缩为 custom，原生阵容变化不进舞台重建指纹——zuMascotStageKey/预览 modeKey 显式并入 zuMascotNativeList()，GLM 小智等经典伙伴在第三方在场时下场/启用即时生效）
+    // 上一版（主线）：v842 old → v843 new（雪景：站在胶囊上的用户雪人遇胶囊消失、哪儿都站不下时不再被收走，只往下落、和用户树一样落到同一个窗格的面上，窗格里再没有面才归还雪量；伙伴雪球炮在途时面序变化不再每帧抛错——都在按需下载的场景包 snowtale 1.3.0 里，常驻体积不变）
     // 上一版（主线）：v841 old → v842 new（FrostRink 完整复刻 AI Studio 冰霜场景与体素引擎、squircle 圆角、5.5s 渐冻/0.8s 径向融冰、后台保状态、busy 可结霜、开发热更 dev-local 钩子与主题设置弹框样式统一；并入 SnowFX 4.1 主线 v841）
     // 上一版（主线）：v840 old → v841 new（SnowFX 4.1：主题 Core 给场景包送 AI 快照与离散事件（生成速度/成败终态/重试，经既有 env 通道与新 event 类型）、主题设置 31→33 键的迁移与校验、静态目录登记 snowtale 1.3.0——照片级降雪、雪体材质、AI 联动、场景玩法、鼠标扫风、音频总线、装饰与六预设都在按需下载的场景包里，常驻体积只多约 5 KB）
     // 上一版（主线）：v839 old → v840 new（雪景：排队盒子并入输入卡片、伙伴不再盖住状态胶囊；摆件松手后一律竖直下落，落点依次找胶囊顶、正下方空位、顺行最近的空位、卡片旁地面，整排胶囊排满檐口也不再弹回原处——都在按需下载的场景包 snowtale 1.2.7 里，常驻体积不变；v836 至 v839 已被主线占用，顺延防撞）

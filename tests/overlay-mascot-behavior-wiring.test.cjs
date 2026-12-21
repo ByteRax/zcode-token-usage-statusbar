@@ -607,6 +607,27 @@ test('wiring §5c: 下场走既有 roster 关闭链（persist+SyncEnabled+master
   h3.ctx.zuMascotDispose();
 });
 
+test('wiring §5c-2: 第三方在场时原生下场也即时拆演员（v843——mode 坍缩 custom 后重建指纹必须显式含原生阵容）', () => {
+  const h = createHarness({ roster: { g: 1 }, packages: [DEMO_PKG], config: { enabledCustomIds: ['local-demo'] } });
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer);
+  const rec = [...h.ctx.zuMascotStages.values()][0];
+  assert.ok(rec.actors.some((a) => a.kind === 'glm'), '前置：glm 在场');
+  assert.ok(rec.actors.some((a) => a.entry), '前置：第三方 sprite 同台');
+  const keyBefore = h.ctx.zuMascotStageKey();
+  const menu = h.ctx.zuPetMenu;
+  const glm = rec.actors.find((a) => a.kind === 'glm');
+  const cm = glm.el._listeners.find((e) => e.type === 'contextmenu').fn;
+  cm({ preventDefault() {}, stopPropagation() {}, clientX: 5, clientY: 5 });
+  menu.__opens[menu.__opens.length - 1].onSelect('exit');
+  assert.equal(h.ctx.state.mascotRoster.g, 0, 'roster 键置 0');
+  assert.notEqual(h.ctx.zuMascotStageKey(), keyBefore, '原生阵容变化必须改变重建指纹（第三方在场 mode 恒 custom，指纹缺席原生段则舞台不重建、演员滞留台上）');
+  assert.equal(rec.actors.some((a) => a.kind === 'glm'), false, 'glm 演员已随 SyncEnabled 重建拆掉');
+  assert.equal(rec.actors.some((a) => a.entry), true, '第三方 sprite 仍在场');
+  assert.equal(h.ctx.state.mascotEnabled, 1, '第三方在场 master 保持');
+  h.ctx.zuMascotDispose();
+});
+
 test('wiring §5d: sprite 下场走 petLibToggleKey，缺链时禁用；zuPetMenu 缺席回落旧打开设置行为', () => {
   const toggleCalls = [];
   const h = createHarness({
