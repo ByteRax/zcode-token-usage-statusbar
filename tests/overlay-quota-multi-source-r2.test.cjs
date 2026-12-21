@@ -22,12 +22,12 @@ const CASES = load('cases.json', [
   ['current', 'a', ['b'], ['a']],
   ['current', null, ['a'], []],
   ['current', 'c', [], ['c']],
-  ['current-and-pinned', 'a', ['b', 'a', 'b'], ['a', 'b']],
-  ['current-and-pinned', 'c', ['b', 'a'], ['c', 'b', 'a']],
-  ['current-and-pinned', null, ['b', 'a'], ['b', 'a']],
-  ['current-and-pinned', null, ['a:one', 'a:two', 'a'], ['a:one', 'a:two', 'a']],
-  ['current-and-pinned', 'a', ['missing'], ['a', 'missing']],
-  ['current-and-pinned', 'c', [], ['c']],
+  ['pinned-only', 'a', ['b', 'a', 'b'], ['b', 'a']],
+  ['pinned-only', 'c', ['b', 'a'], ['b', 'a']],
+  ['pinned-only', null, ['b', 'a'], ['b', 'a']],
+  ['pinned-only', null, ['a:one', 'a:two', 'a'], ['a:one', 'a:two', 'a']],
+  ['pinned-only', 'a', ['missing'], ['missing']],
+  ['pinned-only', 'c', [], []],
 ]).filter(row => row[0] !== 'pinned');   // 「仅固定」模式已退役：包内该模式的行跳过
 const VECTORS = load('vectors.json', {
   pin: { initial: Array.from({ length: 16 }, (_, i) => 'vendor:' + i), attempt: 'vendor:16', remove: 'vendor:4', current: 'different' },
@@ -242,17 +242,17 @@ test('D01/D02 rendered group: badges and short names are unique across 17 source
   const badgesAt = () => { h.state().quotaLabelStyle = 'hidden'; h.inst().render(h.update()); return itemsOf(h.chip().innerHTML); };
   const shortsAt = () => { h.state().quotaLabelStyle = 'auto'; h.inst().render(h.update()); return itemsOf(h.chip().innerHTML); };
   let items = badgesAt();
-  assert.deepEqual(items.map(it => it.id), IDS, 'current first, then the pinned order');
+  assert.deepEqual(items.map(it => it.id), IDS.slice(1), 'the pinned order (pinned-only: the current plan is not on the face)');
   const badges = items.map(it => it.badge);
-  assert.equal(badges.length, 17); assert.ok(badges.every(Boolean));
-  assert.equal(new Set(badges.map(b => b.trim().toLowerCase())).size, 17, 'badges: ' + badges.join(','));
+  assert.equal(badges.length, 16); assert.ok(badges.every(Boolean));
+  assert.equal(new Set(badges.map(b => b.trim().toLowerCase())).size, 16, 'badges: ' + badges.join(','));
   assert.equal(badges[0], badges[0].trim());
   items = shortsAt();
-  assert.equal(new Set(items.map(it => it.short || it.name).map(s => s.toLowerCase())).size, 17, 'short names unique: ' + items.map(it => it.name).join(','));
+  assert.equal(new Set(items.map(it => it.short || it.name).map(s => s.toLowerCase())).size, 16, 'short names unique: ' + items.map(it => it.name).join(','));
   /* 余额涨跌不换序、不换号 */
   const swapped = Object.assign({}, sources, { [IDS[0]]: plan('GLM', 99), [IDS[2]]: plan('Other', 1) });
   h.inst().render(h.update(swapped));
-  assert.deepEqual(itemsOf(h.chip().innerHTML).map(it => it.id), IDS, 'fixed order never follows the balance');
+  assert.deepEqual(itemsOf(h.chip().innerHTML).map(it => it.id), IDS.slice(1), 'fixed order never follows the balance');
   assert.deepEqual(badgesAt().map(it => it.badge), badges, 'badges do not depend on values');
 });
 
@@ -420,7 +420,7 @@ test('R09 team in a mixed group: each view targets the team id, uses no personal
   const run = (kind, teamEntry) => {
     const sources = { bigmodel: plan('BigModel', 26, { balance: { amount: VECTORS.team.sentinel, currency: 'USD' } }) };
     if (teamEntry) sources[VECTORS.team.team] = teamEntry;
-    const h = boot(Object.assign(kind === 'statusbar' ? { ...BAR } : { ...GROUP }, { 'zusage3.quotaPinnedSources': '["bigmodel"]' }),
+    const h = boot(Object.assign(kind === 'statusbar' ? { ...BAR } : { ...GROUP }, { 'zusage3.quotaPinnedSources': JSON.stringify([VECTORS.team.team]) }),
       { provider: TEAM, sources });
     const out = {};
     out.id = VECTORS.team.team;
@@ -519,8 +519,8 @@ test('R02 sixteen selected plus a different current source show all 17 (the curr
   initial.forEach((id, i) => { sources[id] = plan('V' + i, 10 + i); });
   const mixed = boot({ ...GROUP, 'zusage3.quotaPinnedSources': JSON.stringify(initial) },
     { sources, byProvider: { different: current }, provider: 'different' });
-  assert.deepEqual(srcIdsOf(mixed.chip().innerHTML), [current, ...initial], 'current first, then all 16 selected');
-  assert.equal(itemsOf(mixed.chip().innerHTML).filter(it => it.cur).length, 1);
+  assert.deepEqual(srcIdsOf(mixed.chip().innerHTML), [...initial], 'all 16 selected, in the checked order (pinned-only)');
+  assert.equal(itemsOf(mixed.chip().innerHTML).filter(it => it.cur).length, 0, 'the unchecked current plan is not on the face');
   const off = boot({ 'zusage3.quotaPinnedSources': JSON.stringify(initial) }, { sources, byProvider: { different: current }, provider: 'different' });
   assert.equal(off.chip().__zuMulti, undefined, 'switch off: the single-source toolbar chip');
   assert.deepEqual(srcIdsOf(off.chip().innerHTML), [], 'none of the 16 is shown outside the status bar');
@@ -956,7 +956,7 @@ test('R12/R13 scope hints: compact-style notice; floating placement hides the na
 
 /* ---------- #996 复审 Q1：同名编号稳定性 ---------- */
 /* 合法性经真实解析器核对（固定表每批上限 16，分批喂） */
-const validAll = (f, xs) => { const out = []; for (let i = 0; i < xs.length; i += 16) out.push(...Array.from(f.zuQuotaResolveIds('current-and-pinned', null, xs.slice(i, i + 16)))); return out; };
+const validAll = (f, xs) => { const out = []; for (let i = 0; i < xs.length; i += 16) out.push(...Array.from(f.zuQuotaResolveIds('pinned-only', null, xs.slice(i, i + 16)))); return out; };
 const permutations = xs => (xs.length <= 1 ? [xs] : xs.flatMap((x, i) => permutations(xs.slice(0, i).concat(xs.slice(i + 1))).map(rest => [x].concat(rest))));
 const byId = (table, field, ids) => ids.map(id => table[field][id]);   /* 按 id 取值对比两张映射：不看对象迭代顺序 */
 const otherNames = ids => Object.fromEntries(ids.map(id => [id, 'Other']));

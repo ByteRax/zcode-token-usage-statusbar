@@ -371,22 +371,22 @@
   
 
 
+
+
   function zuQuotaActiveMode(barOn, pinned) {
-    return barOn && Array.isArray(pinned) && pinned.length ? "current-and-pinned" : "current";
+    return barOn && Array.isArray(pinned) && pinned.length ? "pinned-only" : "current";
   }
   
 
   function zuQuotaResolveIds(mode, currentId, pinned) {
     var list = zuQuotaSourceListNormalize(pinned) || [];
     var cur = typeof currentId === "string" && currentId.length > 0 && currentId.length <= 256 && !/[\x00-\x1f\x7f]/.test(currentId) ? currentId : "";
-    if (mode !== "current-and-pinned") return cur ? [cur] : [];
-    var out = cur ? [cur] : [];
-    for (var i = 0; i < list.length; i++) if (list[i] !== cur) out.push(list[i]);
-    return out;
+    if (mode !== "pinned-only") return cur ? [cur] : [];
+    return list.slice(0);
   }
    
   function zuQuotaPinnedSubset(mode, pinned) {
-    if (mode !== "current-and-pinned") return [];
+    if (mode !== "pinned-only") return [];
     return zuQuotaSourceListNormalize(pinned) || [];
   }
    
@@ -66238,7 +66238,12 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-        var VERSION = "v838";   // v837 old → v838 new（FrostRink 1.0.1：默认场景改随机轮换（用户要求），目录与打包链随内容寻址顺延；性能模式默认确认已是自适应）
+    var VERSION = "v839";   // v838 old → v839 new（第三次撞号顺延：主线 FrostRink 1.0.1 已占用 v838（默认待机场景随机轮换）；本线内容不变＝pinned-only 面显＋已配置候选＋官方套餐映射）
+    
+    
+    
+    
+    
     
     
     
@@ -69066,7 +69071,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
           tools: ["悬停查看各工具明细与错误", "Hover for per-tool details and errors"],
           sub: ["悬停或点击状态条上的子代理查看统计", "Hover or click the bar item for sub-agent stats"],
           sysmon: ["实时监控本机 CPU、内存和磁盘资源", "Live local CPU, memory and disk monitoring"],
-          quota: ["开启后在状态条显示额度格（与「显示位置」互不影响，可并存）；可勾选要一起显示的供应商（不选则只显示当前套餐）", "When on, a quota item shows on the status bar (independent of Placement, they coexist); check extra providers to show (only the current plan when none are checked)"]
+          quota: ["开启后在状态条显示额度格（与「显示位置」互不影响，可并存）；只显示勾选的供应商（不勾则只显示当前套餐）", "When on, a quota item shows on the status bar (independent of Placement, they coexist); check extra providers to show (only the current plan when none are checked)"]
         };
         var icons = {
           speed: '<path d="M13.5 2 3.5 13.5H11L10 22l10.5-12H13l.5-8z"/>',
@@ -69132,7 +69137,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
       function quotaPinListHtml(hidden) {
         return '<div class="zu-quota-pinned-wrap" role="group"' + (hidden ? ' hidden' : '') + ' aria-label="' + L("要显示的供应商", "Providers to show") + '">' +
-          '<div class="zu-quota-pinned-cap">' + L("要显示的供应商", "Providers to show") + L("（全部已添加的数据源；最多 16 个，当前套餐排最前）", " (all added data sources; up to 16, the current plan comes first)") + '</div>' +
+          '<div class="zu-quota-pinned-cap">' + L("要显示的供应商", "Providers to show") + L("（已配置的供应商；最多 16 个，只显示勾选的）", " (configured providers; up to 16, only checked ones show)") + '</div>' +
           '<div class="zu-quota-pinned-list" role="list" aria-label="' + L("要显示的供应商，按显示顺序排列", "Providers to show in display order") + '"></div>' +
           '<div class="zu-pin-limit" role="status" tabindex="-1" hidden></div></div>';
       }
@@ -80447,15 +80452,22 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       pinned.forEach(function (id) { push(id, Object.prototype.hasOwnProperty.call(entries, id) ? entries[id] : null); });
       
 
+
+      function usableEntry(entry) {
+        return !!entry && entry.status !== "not_configured" && entry.status !== "unsupported" && entry.status !== "disabled";
+      }
       configured.forEach(function (meta, id) {
         if (seen[id] || !meta || meta.status === "disabled") return;
-        push(id, Object.prototype.hasOwnProperty.call(entries, id) ? entries[id] : null);
+        var entry = Object.prototype.hasOwnProperty.call(entries, id) ? entries[id] : null;
+        if (!usableEntry(entry) && meta.keyConfigured !== true && id.indexOf("custom:") !== 0) return;
+        push(id, entry);
       });
       var rest = Object.keys(entries).sort();
       rest.forEach(function (id) {
         if (seen[id]) return;
         var entry = Object.prototype.hasOwnProperty.call(entries, id) ? entries[id] : null, meta = configured.get(id.split(":")[0]);
         if ((meta && meta.status === "disabled") || (entry && entry.status === "disabled")) return;
+        if (!usableEntry(entry) && id.indexOf("custom:") !== 0) return;
         push(id, entry);
       });
       return out;
@@ -80465,12 +80477,13 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
     function quotaPinRowView(c, on, atLimit) {
       var id = c.id, entry = c.entry, colon = id.indexOf(":");
       var fam = colon < 0 ? id : id.slice(0, colon), inst = colon >= 0 ? id.slice(colon + 1) : "";
-      var meta = (state.quotaSources || []).find(function (s) { return s && s.id === fam; });
+       
+      var meta = (state.quotaSources || []).find(function (s) { return s && s.id === id; }) ||
+                 (state.quotaSources || []).find(function (s) { return s && s.id === fam; });
       var disabled = !!(meta && meta.status === "disabled") || !!(entry && entry.status === "disabled");
-      var famLabel = (entry && entry.status !== "disabled" && entry.label) || (meta && meta.label) || fam;
+      var famLabel = (meta && meta.planLabel) || (entry && entry.status !== "disabled" && entry.label) || (meta && meta.label) || fam;
       var stateHtml;
       if (disabled) stateHtml = L("已停用", "Disabled");
-      else if (!entry && meta && meta.enabled === false) stateHtml = L("未启用", "Not enabled");
       else if (!entry) stateHtml = on ? L("暂不可用", "Unavailable") : "";
       else if (entry.busy || entry.status === "idle") stateHtml = L("查询中", "Checking");
       else {
@@ -85913,7 +85926,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       chip.__zuMulti = true;
       var view = quotaGroupView(items, chip, zuQuotaFoldParse(level));   
        
-      chip.__zuQ = items.length === 1 ? items[0].view : view;
+      chip.__zuQ = view;
       var html = quotaGroupHtml(items, zuQuotaFoldParse(level));
       chip.className = "zu-quota zu-quota-multi" + ((items.some(function (it) { return it.mode.stale; })) ? " zu-qstale" : "") +
         (items.some(function (it) { return it.entry && it.entry.busy; }) ? " zu-qbusy" : "");
@@ -86295,7 +86308,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         geo.cellMax = quotaCellMaxWidth(cell); geo.sigParts[4] = geo.cellMax;
       } else if (!geo && cell.getAttribute("data-zusage-budget")) cell.removeAttribute("data-zusage-budget");
       var items = quotaBarItems(), view = quotaGroupView(items, cell, zuQuotaFoldParse(quotaBarLevel));
-      cell.__zuQ = items.length === 1 ? items[0].view : view;
+      cell.__zuQ = view;   
       cell.__zuQMulti = items.length > 1;
       if (items.length) {
         var order = zuQuotaFoldOrder(items.length, state.quotaMaxVisible, state.quotaLabelStyle);
@@ -86346,7 +86359,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           }
           if (focusKeep) quotaFocusAfterFold(cell, focusKeep);
           view = quotaGroupView(items, cell, zuQuotaFoldParse(level));
-          cell.__zuQ = items.length === 1 ? items[0].view : view;
+          cell.__zuQ = view;   
         }
       }
       var kids;
@@ -86378,7 +86391,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
     function quotaBarOpen() {   
       var items = quotaBarItems();
       if (!items.length) return;
-      moreButton.__zuQ = items.length === 1 ? items[0].view : quotaGroupView(items, moreButton, zuQuotaFoldParse(quotaBarLevel));
+      moreButton.__zuQ = quotaGroupView(items, moreButton, zuQuotaFoldParse(quotaBarLevel));   
       showQuotaTip(moreButton);
       quotaTipFocusFirstHidden();
     }
@@ -86527,7 +86540,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         if (typeof quotaDisplayList === "function" && typeof enhanceQuotaGroup === "function" &&
             zuQuotaActiveMode(state.quotaBarOn, state.quotaPinnedSources) !== "current") {
           var group = quotaDisplayList();
-          if (!(group.length === 1 && group[0].current)) { enhanceQuotaGroup(group); return; }
+          if (group.length) { enhanceQuotaGroup(group); return; }   
         }
       }
       var mode = quotaChipMode();

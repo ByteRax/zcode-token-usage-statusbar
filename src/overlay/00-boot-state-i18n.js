@@ -368,25 +368,25 @@
     }
     return out.length > ZU_QUOTA_SOURCE_MAX ? null : out;
   }
-  /* 生效来源模式（不单独存储，由排序卡「套餐额度」开关与固定表派生）：开关开且固定表非空 → "current-and-pinned"，
-   * 其余一律 "current"。开关独立于「显示位置」（工具栏 / 浮窗照常按位置显示当前套餐，两者可并存）；精简样式下
-   * 状态条隐藏，额度组回退到工具栏。旧版单独存过 zusage3.quotaSourceMode（跟随当前 / 仅固定 / 当前＋固定），该键不再读取。 */
+  /* 生效来源模式（不单独存储，由排序卡「套餐额度」开关与固定表派生，v838 用户口径「没勾就不显示」）：
+   * 开关开且固定表非空 → "pinned-only"（只显示勾选的，面序＝勾选序，当前套餐不再自动置顶）；
+   * 其余一律 "current"（没勾时兜底显示当前套餐）。开关独立于「显示位置」（工具栏 / 浮窗照常按位置显示当前套餐，
+   * 两者可并存）；精简样式下状态条隐藏，额度组回退到工具栏。旧版单独存过 zusage3.quotaSourceMode（跟随当前 /
+   * 仅固定 / 当前＋固定），该键不再读取。 */
   function zuQuotaActiveMode(barOn, pinned) {
-    return barOn && Array.isArray(pinned) && pinned.length ? "current-and-pinned" : "current";
+    return barOn && Array.isArray(pinned) && pinned.length ? "pinned-only" : "current";
   }
   /* 展示列表解析（折叠前的有序 id 表）：
-   * current＝只当前；current-and-pinned＝当前优先，再按固定顺序追加、相同完整 id 去重（当前切走后自然恢复固定顺序）。 */
+   * current＝只当前；pinned-only＝只勾选的（按固定顺序、相同完整 id 去重），当前套餐不自动进面。 */
   function zuQuotaResolveIds(mode, currentId, pinned) {
     var list = zuQuotaSourceListNormalize(pinned) || [];
     var cur = typeof currentId === "string" && currentId.length > 0 && currentId.length <= 256 && !/[\x00-\x1f\x7f]/.test(currentId) ? currentId : "";
-    if (mode !== "current-and-pinned") return cur ? [cur] : [];
-    var out = cur ? [cur] : [];
-    for (var i = 0; i < list.length; i++) if (list[i] !== cur) out.push(list[i]);
-    return out;
+    if (mode !== "pinned-only") return cur ? [cur] : [];
+    return list.slice(0);
   }
-  /* 订阅集合：只有「当前＋固定」才向主进程订阅固定来源；跟随当前与关闭一律空集合 */
+  /* 订阅集合：只有「仅勾选」才向主进程订阅固定来源；跟随当前与关闭一律空集合 */
   function zuQuotaPinnedSubset(mode, pinned) {
-    if (mode !== "current-and-pinned") return [];
+    if (mode !== "pinned-only") return [];
     return zuQuotaSourceListNormalize(pinned) || [];
   }
   /* 订阅签名与显示顺序分离：去重排序后取稳定签名——重排固定顺序、切换显示位置、窗口变宽变窄都不重报 */

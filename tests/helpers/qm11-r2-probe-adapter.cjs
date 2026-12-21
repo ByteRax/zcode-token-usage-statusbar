@@ -148,7 +148,7 @@ module.exports = async function r2ProbeAdapter(v) {
   const tb = boot({}, { provider: v.team.provider, sources: teamSources });
   out.team = { toolbar: { id: tb.chip().__zuQ.sourceId, personalEntryUsed: usesPersonal(tb.chip().__zuQ, teamSources) || hasSentinel(tb.chip().innerHTML), personalActionEnabled: clickAndCount(tb, tb.chip(), v.team.team), display: textOf(tb.chip().innerHTML) } };
   // group：团队＋个人并列的组面板
-  const gp = boot({ ...GROUP, [K_PIN]: JSON.stringify([v.team.personal]) }, { provider: v.team.provider, sources: teamSources });
+  const gp = boot({ ...GROUP, [K_PIN]: JSON.stringify([v.team.team]) }, { provider: v.team.provider, sources: teamSources });   // v838 pinned-only：组观察对象＝勾选的团队行（当前项不自动上面）
   const chip = gp.chip(); chip.listeners.get('mouseenter').at(-1).call(chip);
   const group = chip.__zuQ && chip.__zuQ.group, teamRow = (group || []).find(g => g.id === v.team.team);
   /* 观察对象是团队那一行：混合组里个人来源是用户固定的一行，合法并列——「是否带入团队」只看团队行自己的视图、↻ 与文案 */
