@@ -326,6 +326,16 @@ test("靠墙雪堤：贴视口左／右缘的宽地面——边缘处抬到 2.4�
   assert.ok(Math.abs(half - peak * 0.5) < 1.5, "向内一半堤宽处降到半高：" + half.toFixed(2));
   assert.ok(L.every((h, i) => i === 0 || h <= L[i - 1] + 1e-9) && R.every((h, i) => i === 0 || h >= R[i - 1] - 1e-9), "从边缘向内单调下降");
   assert.equal(sim.ledger().pile, 0, "雪堤是地面不是质量：账本雪量为 0");
+  /* 轮廓带要填到底：堤列的轮廓点带 fb＝平地面（低于抬升基线）；未建堤的雪面不出 fb（渲染逐位同旧）。 */
+  const disp = load(["39-snow-display"], ["raxSnowBuildPileSegments"], {});
+  const mk = (p) => ({ x0: p.x0, x1: p.x1, baseY: 400, raised: null, role: "ground", maxDepth: 44,
+    binEdges: p.binEdges, baseProfile: p.baseProfile, bankFill: p.bankFill, heights: new Float64Array(p.binEdges.length).fill(6) });
+  const banked = disp.raxSnowBuildPileSegments(mk(sim.snapshot().piles[0]), 44, 1, 4000);
+  const bpts = banked[0].points;
+  assert.ok(bpts.some((pt) => pt.fb === 400 && pt.fb > pt.base), "堤列轮廓点 fb＝平地面（屏幕坐标在抬升基线之下）：" + bpts.filter((pt) => pt.fb > pt.base).length + "/" + bpts.length);
+  assert.ok(bpts.every((pt) => pt.fb !== undefined), "建堤雪面的轮廓点都带 fb");
+  const plain = disp.raxSnowBuildPileSegments(mk(Object.assign({}, sim.snapshot().piles[2], { bankFill: null })), 44, 1, 4000);
+  assert.ok(plain[0].points.every((pt) => pt.fb === undefined), "未建堤的雪面不出 fb");
   sim.configure({ density: 950, flakeSize: 1.65, wind: 0.7, busy: false });
   step(sim, 20);
   const led = sim.ledger();

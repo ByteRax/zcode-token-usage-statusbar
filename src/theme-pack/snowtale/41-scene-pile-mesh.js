@@ -368,6 +368,7 @@ function raxCreateSnowPileMesh(Pixi, parent, appearance, gl) {
         topo.push(pts.length);
         for (k = 0; k < pts.length; k++) {
           var pt = pts[k], ptBase = Number.isFinite(pt.base) ? pt.base : baseY, topY = ptBase - pt.h, lx = pt.x - ox;
+          var ptFill = Number.isFinite(pt.fb) ? pt.fb : ptBase;   /* 雪堤列：带体一路填到平地面 */
           var depth = Math.min(1, pt.h / depthBase);   /* 归一化深度按用户厚度：满厚度＝1，雪丘顶（1.6 倍）钳到 1 */
           var densHere = densityAt(pt.x);
           var p0 = vo * 2, d0 = vo * 4, e0 = vo * 2;
@@ -378,8 +379,8 @@ function raxCreateSnowPileMesh(Pixi, parent, appearance, gl) {
           vo++;
           /* Bottom vertex (slightly extended below baseY for clean contact seating) */
           var p1 = vo * 2, d1 = vo * 4, e1 = vo * 2;
-          node.posArr[p1] = pt.x; node.posArr[p1 + 1] = ptBase + padBot;
-          node.dataArr[d1] = topY; node.dataArr[d1 + 1] = ptBase; node.dataArr[d1 + 2] = pt.slope; node.dataArr[d1 + 3] = lx;
+          node.posArr[p1] = pt.x; node.posArr[p1 + 1] = ptFill + padBot;
+          node.dataArr[d1] = topY; node.dataArr[d1 + 1] = ptFill; node.dataArr[d1 + 2] = pt.slope; node.dataArr[d1 + 3] = lx;
           node.extraArr[e1] = depth; node.extraArr[e1 + 1] = densHere;
           vo++;
         }

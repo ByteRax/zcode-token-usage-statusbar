@@ -48,10 +48,10 @@ function zuThemePaintSnow(ctx, snapshot, light, motion, counts) {
   var hasGrad = typeof ctx.createRadialGradient === "function";
   var hasLinGrad = typeof ctx.createLinearGradient === "function";
   function band(pts, a, b, topH, botH) {
-    /* 一条带：上缘沿 a→b（高度 topH），下缘沿 b→a 回到支撑线（高度 botH）。 */
+    /* 一条带：上缘沿 a→b（高度 topH），下缘沿 b→a 回到支撑线（高度 botH）；fb 在场时下缘落到填充底（雪堤列一路填到平地面）。 */
     ctx.beginPath(); ctx.moveTo(pts[a].x, pts[a].base - topH(pts[a].h));
     for (var j = a + 1; j <= b; j++) ctx.lineTo(pts[j].x, pts[j].base - topH(pts[j].h));
-    for (var k = b; k >= a; k--) ctx.lineTo(pts[k].x, pts[k].base - botH(pts[k].h));
+    for (var k = b; k >= a; k--) { var pb2 = pts[k]; ctx.lineTo(pb2.x, (pb2.fb === undefined ? pb2.base : pb2.fb) - botH(pb2.h)); }
     ctx.closePath(); ctx.fill();
   }
   var THIN = 1.8;
@@ -74,7 +74,8 @@ function zuThemePaintSnow(ctx, snapshot, light, motion, counts) {
         for (k = a; k <= b; k++) {
           if (pts[k].h > maxH) maxH = pts[k].h;
           if (pts[k].base - pts[k].h < topMin) topMin = pts[k].base - pts[k].h;
-          if (pts[k].base > baseMax) baseMax = pts[k].base;
+          var bb = pts[k].fb === undefined ? pts[k].base : pts[k].fb;
+          if (bb > baseMax) baseMax = bb;
         }
         var lg = hasLinGrad ? ctx.createLinearGradient(0, topMin, 0, baseMax) : null;
         if (lg) { lg.addColorStop(0, palTop); lg.addColorStop(0.55, palMid); lg.addColorStop(1, palBot); }

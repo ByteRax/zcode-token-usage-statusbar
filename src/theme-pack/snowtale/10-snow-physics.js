@@ -112,6 +112,9 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
   var baseProfile = new Float64Array(count);
   var capProfile = new Float64Array(count);
   var cornerProfile = new Float64Array(count);
+  /* 1.3.2 靠墙雪堤的「填充底」：轮廓带的下缘 ordinarily 沿 baseProfile（抬升后的堤线会镂空），雪堤列要一路填到平地面。
+   * edgeBank 首次抬升前捕获整条原基线，堤列改写为 baseY；没建堤的雪面恒为 null（渲染侧零开销）。 */
+  var bankFill = null;
   function topCurveY(cx) {
     if (raised && cx >= raised.left && cx < raised.right) return raised.y;
     if (radii.tl > 0.01 && cx < x0 + radii.tl) {
@@ -254,10 +257,14 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
    * 落雪与伙伴都站在堤顶上。堤上列的容量相应收一半，免得边缘越叠越高。 */
   function edgeBank(side, peak, span) {
     if (role !== "ground" || !(peak > 0) || !(span > 0)) return false;
+    if (!bankFill) { bankFill = new Float64Array(count); }
     for (var ei = 0; ei < count; ei++) {
       var ecx = (bins[ei].left + bins[ei].right) * 0.5, dist = side === "left" ? ecx - x0 : x1 - ecx;
       var t = Math.max(0, Math.min(1, 1 - dist / span)), s = t * t * (3 - 2 * t);
+      if (s <= 0) { if (bankFill[ei] === 0) bankFill[ei] = baseProfile[ei]; continue; }
+      if (!bankFill[ei]) bankFill[ei] = baseProfile[ei];   /* 首次触及：捕获未抬升的原线 */
       baseProfile[ei] = Math.min(baseProfile[ei], baseY - peak * s);
+      bankFill[ei] = baseY;                                /* 该列的雪体要填到平地面 */
       capProfile[ei] = Math.min(capProfile[ei], surfaceMaxDepth * (1 - 0.5 * s));
     }
     return true;
@@ -541,7 +548,7 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
       supportSpan: supportSpan, occluders: occluders, allowed: allowed, degradeReason: degradeReason,
       maxDepth: surfaceMaxDepth, binWidth: binWidth,
       binEdges: bins.map(function (bin) { return [bin.left, bin.right]; }),
-      baseProfile: Array.from(baseProfile), capProfile: Array.from(capProfile),
+      baseProfile: Array.from(baseProfile), capProfile: Array.from(capProfile), bankFill: bankFill ? Array.from(bankFill) : null,
       heights: Array.from(heights),
       density: snapDensity, compaction: snapCompaction
     };

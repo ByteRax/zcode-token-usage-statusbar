@@ -28,7 +28,7 @@ const BASELINE_DEFAULTS = { scope: "workspace", density: 950, flakeSize: 1.65, w
   blizzard: true, snowballs: true, snowmen: true, autoClear: true, sweepIntervalMin: 1,
   plowStyle: "ice", plowSpeed: 1.8,
   trees: true, treePlacement: "both", sleigh: true, santa: true, sleighIntervalMin: 5, sleighRelease: true, bell: false,
-  gifts: false, meteors: true, aiWeatherEnabled: true, pointerWindEnabled: true,
+  gifts: true, meteors: true, aiWeatherEnabled: true, pointerWindEnabled: true,
   buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 1, buddyGingerbread: 1, buddyPolarBear: 1, buddyElf: 1 };
 
 const core = pack.loadFragments(["external", "gate", "01-config", "02-core", "03-runtime", "04-coordinator", "05-host", "06-host-watch", "07-document"], { L: zh => zh });
