@@ -114,14 +114,40 @@ class DiscoveryTests(IsolatedTests):
             write_setting(self.tmp.name, payload)
             self.assertEqual(zusage._auto_targets({})[0]["identities"], [A])
 
-    def test_merge_and_password_skip(self):
+    def test_password_entry_still_gets_batchmode_channel(self):
+        # 宿主保存了密码（passwordCredentialKey）不代表只能密码登录：仍生成 BatchMode 通道，
+        # 本机 SSH key/agent 可用时就能免交互连上；只支持密码时 ssh 快速失败（不会卡在认证提示）。
         pwd = entry("password")
         pwd["target"]["passwordCredentialKey"] = "secret-ref"
         write_setting(self.tmp.name, {"lastWorkspaceSession": [entry("A"), entry("a", "/other"), pwd]})
         rows = zusage._auto_targets({})
+        self.assertEqual(len(rows), 2)
+        by_argv = {tuple(r["ssh_argv"]): r["identities"] for r in rows}
+        self.assertEqual(by_argv[("ssh", "-o", "BatchMode=yes", "u@A")],
+                         [A, "remote:ssh:a:22:u:/other"])
+        self.assertEqual(by_argv[("ssh", "-o", "BatchMode=yes", "u@password")],
+                         ["remote:ssh:password:22:u:/p"])
+
+    def test_password_ssh_entry_routes_server_identity(self):
+        # 4.2.x 的 Source Server 连接把传输级条目写成 passwordCredentialKey，
+        # 会话 scope 使用 sourceServerWorkspaceHistory 的 remote:server: 身份：
+        # 仍须按归一路径并进同一条 BatchMode ssh 通道，否则报 "remote target not configured"。
+        pwd = entry("gpu.example.com", "/srv/proj")
+        pwd["target"].update(port=22, username="kali", passwordCredentialKey="secret-ref")
+        srv = "remote:server:srv1:/srv/proj"
+        write_setting(self.tmp.name, {
+            "lastWorkspaceSession": [pwd],
+            "sourceServerWorkspaceHistory": [
+                {"workspacePath": "/srv/proj", "workspaceIdentity": srv,
+                 "sourceServerId": "srv1"}]})
+        rows = zusage._auto_targets({})
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["ssh_argv"], ["ssh", "-o", "BatchMode=yes", "u@A"])
-        self.assertEqual(len(rows[0]["identities"]), 2)
+        self.assertEqual(rows[0]["ssh_argv"],
+                         ["ssh", "-o", "BatchMode=yes", "kali@gpu.example.com"])
+        self.assertEqual(rows[0]["identities"],
+                         ["remote:ssh:gpu.example.com:22:kali:/srv/proj", srv])
+        setup = zusage._remote_setup({})
+        self.assertEqual(setup["identities"][srv], setup["identities"][rows[0]["identities"][0]])
 
     def test_legacy_test_actually_uses_legacy_key(self):
         alias = entry("a")
