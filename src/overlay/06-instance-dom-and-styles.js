@@ -2,7 +2,8 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v835";   // v834 old → v835 new（两线合并落库升号：速度 Tooltip 左右分栏线（v826/v827，四路审查＋复审已过）与无首字请求回退 started 窗评分（9b6594d4）经 merge 进 main，01/05/07/08/10/11 分片随线演进；10 豁免清单两保留——摘 .zu-hud-lens（V4.5 起气泡不可命中）＋main 的 .zu-theme-cfg 豁免）
+    var VERSION = "v836";   // v835 old → v836 new（v828 验收反馈重放落库：HUD 统计行数值字号 14→18px＝--zu-ui-fs-base+4px，随设置字号档联动；原增量在 speed-dual worktree 未提交，v828 号已被并行序列占用故顺延重编）
+    // 上一版（本会话）：v834 old → v835 new（两线合并落库升号：速度 Tooltip 左右分栏线（v826/v827，四路审查＋复审已过）与无首字请求回退 started 窗评分（9b6594d4）经 merge 进 main，01/05/07/08/10/11 分片随线演进；10 豁免清单两保留——摘 .zu-hud-lens（V4.5 起气泡不可命中）＋main 的 .zu-theme-cfg 豁免）
     // 上一版（主线）：v832 old → v833 new（FrostRink 桥面修复：导出面退役测试后门回 handle/dispose 两键、闲置结霜测试改走真实定时链，观察器与轮询计入诊断资源桶、frostOpacity 默认对齐滑杆网格；目录字节随包源码回填，顺带修正合流时 snowtale@1.2.6 的陈旧回填）
     // 上一版（主线）：v831 old → v832 new（FrostRink 冰霜待机主题上架：frostrink@1.0.0 进目录与打包链，主题卡缩略图改 ZU_THEME_THUMBNAILS 查表；snowtale 同步 1.2.6——12-18 设置表单微调随包内容按不可变纪律顺延）
     // 上一版（本线，已并入上文归一）：v830 old → v831 new（按用户反馈：状态条额度格只显数值（名称在悬停与清单里），供应商候选列出全部已注册数据源（未启用的标「未启用」）；v826–v828 已被并行线占用）

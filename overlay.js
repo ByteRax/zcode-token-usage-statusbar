@@ -14708,7 +14708,7 @@ function zuMktSettingsSync(panelEl) {
       ".zu-perf-hud .zu-hud-time{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
       ".zu-perf-hud .zu-hud-stat{min-width:0;text-align:center;padding:0 4px;border-left:1px solid " + border + "}" +
       ".zu-perf-hud .zu-hud-stat small{display:block;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
-      ".zu-perf-hud .zu-hud-stat b{display:block;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+      ".zu-perf-hud .zu-hud-stat b{display:block;font-size:calc(var(--zu-ui-fs-base,calc(var(--ui-font-size,14px) + 0px)) + 4px);font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
       ".zu-perf-hud .zu-hud-stats.zu-hud-live .zu-hud-stat{display:none}" +
        
       ".zu-perf-hud .zu-hud-split{display:grid;grid-template-columns:32% minmax(0,1fr);height:var(--zu-hud-split-h,330px);min-height:0;min-width:0;margin-top:8px;border-top:1px solid " + border + "}" +
@@ -66237,7 +66237,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v835";   // v834 old → v835 new（两线合并落库升号：速度 Tooltip 左右分栏线（v826/v827，四路审查＋复审已过）与无首字请求回退 started 窗评分（9b6594d4）经 merge 进 main，01/05/07/08/10/11 分片随线演进；10 豁免清单两保留——摘 .zu-hud-lens（V4.5 起气泡不可命中）＋main 的 .zu-theme-cfg 豁免）
+    var VERSION = "v836";   // v835 old → v836 new（v828 验收反馈重放落库：HUD 统计行数值字号 14→18px＝--zu-ui-fs-base+4px，随设置字号档联动；原增量在 speed-dual worktree 未提交，v828 号已被并行序列占用故顺延重编）
+    
     
     
     
