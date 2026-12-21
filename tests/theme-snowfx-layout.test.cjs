@@ -17,7 +17,7 @@ function lcg(seed) {
 /* 物理＋分配器按包名序装进同一个函数作用域（与包工厂同形）。30 分钟夹具要跑 10.8 万步：vm 上下文里
  * 跨 realm 的 TypedArray 元素访问慢两个数量级（实测 0.23 ms vs 0.0027 ms/步），所以这里用主 realm。 */
 function physics() {
-  const source = ["10-snow-physics", "43-decor-layout"].map((name) => pack.fragmentSource(name)).join("\n");
+  const source = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "43-decor-layout"].map((name) => pack.fragmentSource(name)).join("\n");
   return new Function(source + "\nreturn { zuSnowCreatePile: zuSnowCreatePile, zuSnowCreateSimulation: zuSnowCreateSimulation, zuSnowCreateDecorLayout: zuSnowCreateDecorLayout };")();
 }
 
@@ -156,7 +156,7 @@ function surfYAt(pile, x, fallback) {
 function plowOnStep(dir) {
   const width = 420;
   /* 同一个工厂作用域里按包名序装物理＋场景＋分配器分片：铲车姿态 zuSnowPlowPose 定义在 10-snow-physics.js。 */
-  const ctx = pack.loadFragments(["10-snow-physics", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "43-decor-layout", "44-snow-ladder", "45-snow-flake-batch"], { window: { devicePixelRatio: 2 } });
+  const ctx = pack.loadFragments(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "43-decor-layout", "44-snow-ladder", "45-snow-flake-batch"], { window: { devicePixelRatio: 2 } });
   const pile = ctx.zuSnowCreatePile({ id: "floor", epoch: 0, kind: "floor", role: "window", x0: 0, x1: width, top: 150, baseY: 174, legal: true }, 24, 200);
   /* 台阶：左侧 [0,190] 均匀 12px 厚，右侧裸面。 */
   assert.equal(pile.importSegment(0, 190, 12 * 190) !== null, true);

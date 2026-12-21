@@ -43,6 +43,8 @@ var ZU_SNOW_OCCLUDER_ROW_GAP = 32;
 var ZU_SNOW_LAYER_SPEC = [
   { size: [2.0, 3.3], speed: [24, 40], alpha: [0.36, 0.56], sway: [5, 10], wind: 0.5, tau: [0.24, 0.42], share: 0.55 },
   { size: [3.4, 5.2], speed: [44, 70], alpha: [0.65, 0.85], sway: [9, 16], wind: 0.85, tau: [0.42, 0.68], share: 0.90 },
+  /* SnowFX 5.0（goal 6.2）注：近层极近景（14px+ 连续 bokeh 带）由渲染侧直径放大承载（42／11 的
+   * RAX_FLAKE_NEAR_VIS_BOOST），物理直径与质量序列保持 1.3.2 原值——固定种子的账本回归逐位不变。 */
   { size: [5.2, 8.2], speed: [75, 115], alpha: [0.88, 1.0], sway: [14, 24], wind: 1.15, tau: [0.58, 0.88], share: 1.00 }
 ];
 
@@ -724,6 +726,25 @@ function zuSnowCreateSimulation(opts) {
   var surfaceAllowed = opts.surfaces.map(function (surface) { return surface.allowed || null; });
   var flakes = [], meteors = [], balls = [], snowmen = [], nextBallId = 0, nextSnowmanId = 0, snowmenCreated = 0, cleansCompleted = 0;
   var snowballsEnabled = true, snowmenEnabled = true, accumulationEnabled = true, accumulator = 0, input = 0, escaped = 0, retired = 0, cleared = 0, historicCapLoss = 0, stepSize = 1 / 60, windNow = { x: 0, t: 0 };
+  /* SnowFX 5.0 · 统一风场网格（16-wind-field）：背景＋阵风包络＋空间行波＋湍流＋鼠标尾流＋AI 漂移一次写满，
+   * 雪花与 wind(x,y)（围巾／雪尘／局部风）采样同一张网格。相位从视口尺寸确定性派生，不消耗 rng——
+   * 档位 0 的固定种子物理回归在「账本守恒」口径下不变（雪面分布会随新风场自然移动，形状规则类断言不受影响）。 */
+  var windField = zuSnowCreateWindField({ width: width, height: height });
+  var windTick = 0, windTmp = { x: 0, y: 0 }, patchTick = 0;
+  /* SnowFX 5.0 · 局部 MPM 区域事务（18-mpm-patches）：铲斗前方的真实雪体物理。hooks 按当前铲车
+   * 的承载面分发；patch 内质量在场景账本的 active 桶（totalMass 聚合），排水时车前回铺、车后转 bladeLoad。 */
+  var patchMgr = zuMpmCreatePatchManager({
+    extract: function (region, l, r, f, lim, w) { return piles[region] ? piles[region].extract(l, r, f, lim, w) : null; },
+    deposit: function (region, x, m, req) { return piles[region] ? piles[region].deposit(x, m, req) : false; },
+    thicknessAt: function (region, x) {
+      if (!piles[region]) return null;
+      var top = piles[region].topAt(x);
+      return top === null ? null : piles[region].floorAt(x) - top;
+    },
+    floorAt: function (region, x) { return piles[region] ? piles[region].floorAt(x) : 0; }
+  });
+  var patchView = null;   /* 最近一次 step 的 patch 视图（drawSnapshot 借阅给渲染） */
+  var plowWake = { wake: 1, x: 0, y: 0, vx: 0, vy: 0, radius: 0, age: 0, life: 1 };   /* SnowFX 5.0 车辆尾流复用对象 */
   /* F11 脚印记录：{region, x, t0, life}，上限 64 环形覆盖，经 snapshot().footprints 给两个绘制后端。 */
   var footprints = [];
   var ZU_SNOW_FOOTPRINT_MAX = 64, ZU_SNOW_FOOTPRINT_LIFE = 30;
@@ -746,6 +767,13 @@ function zuSnowCreateSimulation(opts) {
   var ladders = [], nextLadderId = 0;
   /* SnowTale styles: 0 classic 经典工程黄, 1 christmas 圣诞红快车, 2 gingerbread 姜饼糖果车, 3 ice 冰晶雪橇铲. */
   var plowConfig = { autoClear: false, intervalMin: 3, speed: 1, style: "classic" }, plow = null, plowExit = null, plowClock = 0, activeClock = 0, cleanupGraceUntil = 0;
+  /* SnowFX 5.0（goal 九）铲雪车作业状态机动力学：受限加速度/减速度（px/s²）、铲斗姿态时长（s）、
+   * 铲斗容量（按尺度的质量上限）、extract 留残雪比例（goal 9.6：原雪层 5%–15% 压实残底）。 */
+  var PLOW_ACCEL = 240, PLOW_DECEL = 320, PLOW_LOWER_T = 0.18, PLOW_LIFT_T = 0.22,
+    PLOW_UNLOAD_T = 0.62, PLOW_REVERSE_T = 0.55, PLOW_EXIT_T = 0.5,
+    /* 铲斗容量＝车前雪浪的真实持有量级（goal 9.6 BladeLoad：刃前 ~30px 宽 × 十几 px 高的雪浪），
+     * 不是小斗——容量太小会让每步 extract 都「挤出回铺」，雪浪在斗与面之间打转。 */
+    PLOW_BLADE_CAP_PER_SCALE = 400, PLOW_RESIDUE = 0.9, PLOW_REVERSE_MIN_RUN = 90;
   var plowStyleSeq = 0, lastPlowWasCapsule = false, lastPlowWasGround = false;
   /* 铲车链：主路线跑完后逐个接力的胶囊微表面（左→右）；用户要求铲雪=所有胶囊都铲。 */
   var plowChain = [], plowChainKind = "manual";
@@ -1763,10 +1791,15 @@ function zuSnowCreateSimulation(opts) {
     var frontOffset = model.blade * scale; /* negative: blade leads ahead of sprite centre in local +x */
     /* Blade always leads in the travel direction; frontOffset is stored as a positive magnitude. */
     var frontMag = Math.abs(frontOffset);
-    plow = { kind: kind, region: region, routeClass: plowClass, dir: dir, x: startX, end: endX,
+    plow = { kind: kind, region: region, routeClass: plowClass, dir: dir, x: startX, end: endX, start: startX,
       front: startX + dir * frontMag,
       frontOffset: frontOffset, scale: scale, model: model, chained: chained === true,
-      baseSpeed: (endX - startX) / baseDuration, speed: plowConfig.speed, style: plowConfig.style, waveMass: 0 };
+      baseSpeed: (endX - startX) / baseDuration, speed: plowConfig.speed, style: plowConfig.style, waveMass: 0,
+      /* SnowFX 5.0 作业状态机（goal 9.2）：entering→lowering→accel→plowing⇄heavy→braking(并入
+       * plowing 的提前收油)→unloading→lifting→reversing?→exiting。vx 受加速度限幅，bladeLoad 是
+       * 铲斗实持质量（账本 active 桶），bladeLift 供渲染抬斗，faceDir 供渲染平滑镜像（禁瞬间 flipX）。 */
+      vm: "entering", vmT: 0, vx: 0, bladeLoad: 0, bladeLift: 1, faceDir: dir,
+      cutFrom: startX + dir * frontMag };
     plowClock = 0;
     return true;
   }
@@ -1775,7 +1808,15 @@ function zuSnowCreateSimulation(opts) {
     eventQueue = eventQueue.filter(function (event) { return event.type !== "plow"; });
     plowChain = [];
     if (!plow && queued === eventQueue.length) return false;
-    plow = null; plowClock = 0; return true;
+    /* SnowFX 5.0：取消时结算铲斗实持质量——安全回铺到当前承载面（active→pile 直接回流），
+     * 接不住的进 capLoss；cleared 统计保持「真离场量」口径，取消不产生清除量。
+     * MPM patch 同拍排空（审查 P1：否则 patch 永久 ACTIVE、质量僵死在 active 桶）。 */
+    if (plow) plow.bladeLoad = (plow.bladeLoad || 0) + patchMgr.forceDrain();
+    if (plow && plow.bladeLoad > 0.0001 && piles[plow.region]) {
+      var cX = Math.max(ranges[plow.region].x0 + 4, Math.min(ranges[plow.region].x1 - 4, plow.x));
+      piles[plow.region].deposit(cX, plow.bladeLoad, false);
+    }
+    plow = null; plowClock = 0; patchView = null; return true;
   }
   /* ── SnowFX 4.1 · F15-a：地面立件（路灯与可点灭的篝火）──
    * schema 不加键：路灯挂在既有「圣诞树」开关（trees）下、篝火挂在既有「雪橇」开关（sleigh）下，关掉即收回。
@@ -2153,9 +2194,14 @@ function zuSnowCreateSimulation(opts) {
   function setGeometry(surfaces, viewport, nextSnowViewport) {
     var next;
     try { next = zuSnowCreatePiles(surfaces, maxDepth, bodyOn); } catch (e) { return false; }
+    /* SnowFX 5.0：几何换代前排空 MPM patch——材料点回写到「旧 piles 索引」对应的面（换代前仍有效），
+     * 避免 region 索引在新面集合里漂移后回错面。车在途则随 plow 的重锚语义继续。 */
+    patchMgr.forceDrain();
+    patchView = null;
     if (viewport) {
       if (![viewport.width, viewport.height].every(function (size) { return Number.isFinite(size) && size > 0 && size <= 1000000; })) return false;
       width = viewport.width; height = viewport.height; plowSurfaces = plowSurfacesOf(surfaces, width);
+      windField.resize(width, height);   /* 审查 P2-6：视口变化后网格坐标同步 */
     }
     if (nextSnowViewport !== undefined) {
       snowViewport = nextSnowViewport && [nextSnowViewport.x, nextSnowViewport.y, nextSnowViewport.width, nextSnowViewport.height].every(Number.isFinite) &&
@@ -2328,6 +2374,14 @@ function zuSnowCreateSimulation(opts) {
       }
       else { man.region = manRegion; man.x = manX; man.bottomY = manTop - radii[0]; placedSnowmen.push(man); }
     }
+    /* SnowFX 5.0：几何换代解散在途铲车前先结算斗内实持质量——旧面索引还活着，安全回铺（接不住进
+     * capLoss），否则在途质量随 plow=null 从账本消失（审查 P0）。 */
+    if (plow && plow.bladeLoad > 0.0001 && piles[plow.region]) {
+      var gX = Math.max(ranges[plow.region].x0 + 4, Math.min(ranges[plow.region].x1 - 4, plow.x));
+      piles[plow.region].deposit(gX, plow.bladeLoad, false);
+    }
+    patchMgr.forceDrain();
+    patchView = null;
     piles = next; ranges = nextRanges; ledges = nextLedges; plowSurfaces = plowSurfacesOf(surfaces, width); plow = null; plowClock = 0; plowChain = []; sleigh = null; sleighClock = 0; meteors = []; meteorClock = 0; cannons = []; occupancyDirty = true;
     /* R2-P1A: roles/allowed/subtypes must follow the NEW surface order, otherwise a capsule that
      * appears/disappears/reorders at runtime is matched against stale indices (auto trigger, buddy
@@ -4396,19 +4450,34 @@ function zuSnowCreateSimulation(opts) {
     /* SnowFX 4.1 · F5：风场是物理层的单一来源，两个绘制后端经 wind() 读同一组数（围巾摆动相位、
      * 雪尘、鼠标局部风都在它上面合成）；不进 snapshot——快照形状与既有固定种子回归逐位不变。 */
     windNow.x = windBase; windNow.t = activeClock;
+    /* SnowFX 5.0 · 统一风场网格重建（60Hz 步 ÷ ZU_WIND_REBUILD_STEPS ≈ 15Hz，goal 建议 10–20Hz）：
+     * 背景＋阵风＋湍流＋尾流＋AI 一次写满；两次重建之间脉冲按自身 fade 老化，采样侧不重复积分。 */
+    windTick++;
+    if (windTick % ZU_WIND_REBUILD_STEPS === 0) {
+      /* SnowFX 5.0（goal 7.1 vehicleWake）：铲车行进的持续尾流写入网格（复用对象零分配）。 */
+      if (plow && piles[plow.region] && Math.abs(plow.vx || 0) > 5) {
+        plowWake.x = plow.x; plowWake.y = piles[plow.region].floorAt(plow.x) - 10 * plow.scale;
+        plowWake.vx = plow.vx; plowWake.vy = 0; plowWake.radius = 30 * plow.scale;
+        windField.rebuild(activeClock, windBase, aiLevel, blizzardT, pulses, true, plowWake);
+      } else windField.rebuild(activeClock, windBase, aiLevel, blizzardT, pulses, true);
+    }
     for (var i = flakes.length - 1; i >= 0; i--) {
       var flake = flakes[i];
       if (flake.automatic) {
         var wf = flake.windFactor || 1;
-        var eddy = Math.sin(flake.x * 0.0042 + flake.y * 0.0028 + activeClock * 0.52) * 12 * (0.35 + 0.65 * wf);
+        var eddy = Math.sin(flake.x * 0.0042 + flake.y * 0.0028 + activeClock * 0.52) * 8 * (0.35 + 0.65 * wf);
         var drift = Math.sin(activeClock * (flake.swayFreq || 0.7) + (flake.phase || 0)) * (flake.swayAmp || 0);
-        /* F12：中近两层雪花（layer 1／2）吃指针风脉冲的局部合成风（只扰近层约一成雪花，看不出——1.3.2 扩到中层）；
-         * 没有脉冲时与全局基风逐位相同。 */
-        var flakeWind = pulses.length && flake.layer >= 1 ? windAt(flake.x, flake.y) : windBase;
+        /* SnowFX 5.0：全层吃统一风场网格（双线性插值——层间/片间不再同步变向，goal 7.1）；中近层
+         * 在网格之上叠加指针脉冲快场（F12 原语义：只扰近层约一成雪花——1.3.2 扩到中层）。 */
+        windField.sample(flake.x, flake.y, windTmp);
+        var flakeWind = pulses.length && flake.layer >= 1 ? windAt(flake.x, flake.y) : windTmp.x;
         var targetVx = flakeWind * wf + eddy + drift;
-        var kX = 1 - Math.exp(-stepSize / (flake.tau || 0.45));
+        /* SnowFX 5.0（goal 7.1）：阻力随翻滚连续变化——片状/聚合雪团翻滚到不同迎风面时横向响应快慢不同。 */
+        var tauX = (flake.tau || 0.45) * (1 + 0.22 * Math.sin(flake.tumblePhase || 0));
+        var kX = 1 - Math.exp(-stepSize / (tauX < 0.1 ? 0.1 : tauX));
         var kY = 1 - Math.exp(-stepSize / 0.65);
-        var lift = Math.sin(activeClock * 0.85 + (flake.phase || 0) + flake.x * 0.005) * (flake.layer === 0 ? 1.8 : 3.6);
+        var lift = Math.sin(activeClock * 0.85 + (flake.phase || 0) + flake.x * 0.005) * (flake.layer === 0 ? 1.8 : 3.6)
+          + windTmp.y * 0.22 * wf;   /* 垂直气流吃网格 y 分量（升降气流的空间变化） */
         flake.vx += (targetVx - flake.vx) * kX;
         flake.vy += (Math.max(10, (flake.targetVy || flake.vy) + lift) - flake.vy) * kY;
         if (flake.rotSpeed) flake.rotation = ((flake.rotation || 0) + stepSize * flake.rotSpeed) % 6.283185;
@@ -4663,23 +4732,141 @@ function zuSnowCreateSimulation(opts) {
       lastPlowWasGround = plow && surfaceRoles[plow.region] === "ground";
     }
     if (plow) {
+      /* ── SnowFX 5.0（goal 九）铲雪车真实作业状态机 ──
+       * 质量流（goal 9.6）：extract 的雪进 bladeLoad（账本 active 桶），统计口径 cleared 在提取时记账、
+       * 卸载回铺时按实际接收量扣回——cleared（清除统计）与物理质量（pile/capLoss）语义分离且守恒闭合。
+       * 铲斗已抬（bladeLift>0）或未入作业态（lowering 前）不清雪；倒车不重复清雪。 */
+      plow.vmT += stepSize;
+      /* SnowFX 5.0 · MPM patch：作业态每 4 步问一次激活；每步推进（车后质量转交 bladeLoad）。 */
+      patchTick++;
+      if (patchTick % 4 === 0) patchMgr.maybeActivate(plow);
+      patchView = patchMgr.step(stepSize, plow);
+      if (patchView && patchView.drained && plow) plow.bladeLoad = (plow.bladeLoad || 0) + patchView.toBlade;
+      else if (patchView && !patchView.drained) { /* 活动视图供 drawSnapshot 借阅 */ }
+      var pScale = plow.scale;
+      var cruise = plow.baseSpeed * Math.max(0.45, plow.speed);
+      /* 负载感的展示参考量（goal 9.3 负载倍率的归一分母）：非硬容量——bladeLoad 只增不减直到卸载。 */
+      var bladeCap = PLOW_BLADE_CAP_PER_SCALE * pScale;
+      var load = Math.min(1, (plow.bladeLoad || 0) / (bladeCap * 4));
+      var loadFactor = 1 - 0.60 * load * load;   /* 空载 1.0／重载 0.40 的平滑版（goal 9.3） */
+      var remaining = (plow.end - plow.x) * plow.dir;
+      var safeV = Math.sqrt(2 * PLOW_DECEL * Math.max(0, remaining));
+      var targetV = 0;
+      if (plow.vm === "entering") {
+        targetV = cruise * 0.55;
+        if (plow.vmT >= 0.25) { plow.vm = "lowering"; plow.vmT = 0; }
+      } else if (plow.vm === "lowering") {
+        targetV = cruise * 0.55;
+        plow.bladeLift = Math.max(0, 1 - plow.vmT / PLOW_LOWER_T);
+        if (plow.vmT >= PLOW_LOWER_T) { plow.vm = "accel"; plow.vmT = 0; }
+      } else if (plow.vm === "accel" || plow.vm === "plowing" || plow.vm === "heavy") {
+        /* targetV 带方向（cruise 与 vx 同号），safeV 是速率——比较与钳制都在速率域做，
+         * 否则 dir=−1 路线（targetV<0）的制动分支永远不触发。 */
+        var cruiseRate = Math.abs(cruise);
+        var targetRate = cruiseRate * loadFactor;
+        if (safeV < targetRate) targetRate = safeV;   /* 提前制动（goal 9.7：safeVelocity=√(2·a·剩余)） */
+        targetV = (cruise >= 0 ? 1 : -1) * targetRate;
+        if (remaining <= 1 && Math.abs(plow.vx) < cruiseRate * 0.15) {
+          plow.vm = "unloading"; plow.vmT = 0; plow.vx = 0; targetV = 0;
+        } else {
+          if (plow.vm === "accel" && Math.abs(plow.vx) >= targetRate * 0.98) plow.vm = "plowing";
+          if (plow.vm === "plowing" && load > 0.82) plow.vm = "heavy";
+          else if (plow.vm === "heavy" && load < 0.6) plow.vm = "plowing";
+        }
+      } else if (plow.vm === "unloading") {
+        plow.bladeLift = 0.25 + 0.35 * Math.min(1, plow.vmT / PLOW_UNLOAD_T);   /* 卸雪微抬前倾 */
+        /* 卸雪（goal 9.7 三类终点）：Ground 长面在到达端面内铺开（不对称雪丘，active→pile 回流）；
+         * Composer/Capsule 短面把雪倾出承载面外（active→retired 真离场＝「边缘自然滚落」）。
+         * 接不住的由 deposit 内部进 capLoss（active→capLoss，被推挤损耗）。 */
+        var portion = plow.bladeLoad * Math.min(1, stepSize / PLOW_UNLOAD_T * 1.18);
+        if (portion > 0.0001 && plow.bladeLoad > 0) {
+          var uRaw = plow.end + plow.dir * (8 + 60 * Math.min(1, plow.vmT / PLOW_UNLOAD_T));
+          var offSurface = plow.routeClass !== "ground" &&
+            (uRaw < ranges[plow.region].x0 + 4 || uRaw > ranges[plow.region].x1 - 4);
+          if (offSurface) {
+            retired += portion;
+            plow.bladeLoad = Math.max(0, plow.bladeLoad - portion);
+            occupancyDirty = true;
+            if (plow.vmT < PLOW_UNLOAD_T * 0.5) {
+              var exitEdge = Math.max(ranges[plow.region].x0, Math.min(ranges[plow.region].x1, plow.end));
+              var ef = piles[plow.region].floorAt(exitEdge);
+              pushClump(exitEdge + plow.dir * rand(2, 8) * pScale, ef - rand(1, 6) * pScale, plow.dir * rand(30, 90) * pScale, -rand(20, 70) * pScale);
+            }
+          } else {
+            var uX = Math.max(ranges[plow.region].x0 + 4, Math.min(ranges[plow.region].x1 - 24, uRaw));
+            piles[plow.region].deposit(uX, portion, false);
+            plow.bladeLoad = Math.max(0, plow.bladeLoad - portion);
+            occupancyDirty = true;
+            if (plow.vmT < PLOW_UNLOAD_T * 0.5) {
+              var uf = piles[plow.region].floorAt(uX);
+              pushClump(uX + rand(-6, 6) * pScale, uf - rand(2, 10) * pScale, plow.dir * rand(20, 80) * pScale, -rand(40, 130) * pScale);
+            }
+          }
+        }
+        if (plow.vmT >= PLOW_UNLOAD_T) {
+          /* 卸载收尾：斗内残余（含容量粒度）记真清除（active→cleared，离场）。 */
+          cleared += plow.bladeLoad;
+          plow.bladeLoad = 0;
+          plow.vm = "lifting"; plow.vmT = 0;
+        }
+      } else if (plow.vm === "lifting") {
+        targetV = 0;
+        plow.bladeLift = Math.min(1, plow.vmT / PLOW_LIFT_T);
+        if (plow.vmT >= PLOW_LIFT_T) {
+          plow.vmT = 0;
+          /* capsule 与短面直线驶离，空间足够才倒车（goal 9.7；禁穿透与生硬折返）。 */
+          plow.vm = (plow.routeClass === "capsule" || Math.abs(plow.end - plow.start) < PLOW_REVERSE_MIN_RUN * pScale) ? "exiting" : "reversing";
+        }
+      } else if (plow.vm === "reversing") {
+        targetV = -cruise * 0.5 * plow.dir;
+        plow.bladeLift = 1;
+        if (plow.vmT >= PLOW_REVERSE_T) { plow.vm = "exiting"; plow.vmT = 0; }
+      } else if (plow.vm === "exiting") {
+        targetV = -cruise * 0.75 * plow.dir;   /* 朝离开的方向驶出 */
+        plow.bladeLift = 1;
+      }
+      /* 速度积分（受限加速度/减速度；jerk 不单控——视觉级平滑已足够）。 */
+      var dv = targetV - plow.vx;
+      var maxDv = (Math.abs(targetV) > Math.abs(plow.vx) ? PLOW_ACCEL : PLOW_DECEL) * stepSize;
+      plow.vx += Math.abs(dv) > maxDv ? (dv > 0 ? maxDv : -maxDv) : dv;
+      var nextX = plow.x + plow.vx * stepSize;
+      if (plow.vm === "accel" || plow.vm === "plowing" || plow.vm === "heavy" || plow.vm === "entering" || plow.vm === "lowering") {
+        plow.x = plow.dir > 0 ? Math.min(plow.end, nextX) : Math.max(plow.end, nextX);
+      } else plow.x = nextX;   /* 倒车/驶离不钳边界 */
+      /* 视觉朝向（goal 9.7 禁瞬间 flipX）：物理侧只报目标朝向，渲染侧每帧向它插值。 */
+      plow.faceDir = plow.vm === "reversing" || plow.vm === "exiting" ? -plow.dir : plow.dir;
       var previousX = plow.front;
-      var nextX = plow.x + plow.baseSpeed * Math.max(0.45, plow.speed) * stepSize;
-      plow.x = plow.dir > 0 ? Math.min(plow.end, nextX) : Math.max(plow.end, nextX);
       plow.front = plow.x + plow.dir * Math.abs(plow.frontOffset);
-      var removed = piles[plow.region].extract(Math.min(previousX, plow.front), Math.max(previousX, plow.front), 1, undefined, true);
-      var gathered = removed !== null && removed > 0 ? removed : 0;
-      plow.waveMass = Math.max(0, Math.min(32, (plow.waveMass || 0) * (1 - stepSize * 1.4) + gathered * 0.08));
+      /* accel 也切雪（blade 已放下）：否则 entering/lowering 段走过的雪面成为提取盲区。 */
+      var canCut = (plow.vm === "accel" || plow.vm === "plowing" || plow.vm === "heavy") && plow.bladeLift < 0.05;
+      var removed = null;
+      if (canCut && Math.abs(plow.front - previousX) > 0.01) {
+        /* capsule 薄帽全清（规格「chip caps must end visually clean」）；ground/composer 留 10% 压实残底
+         * （goal 9.6：残雪比例按承载面安全高度调整）。 */
+        var sweptLo = Math.min(previousX, plow.front), sweptHi = Math.max(previousX, plow.front);
+        /* accel 首步把 swept 回拨到作业起点 cutFrom——entering/lowering 段走过的列不缺席。 */
+        if (plow.cutFrom !== undefined) {
+          sweptLo = Math.min(sweptLo, plow.cutFrom);
+          sweptHi = Math.max(sweptHi, plow.cutFrom);
+          plow.cutFrom = undefined;
+        }
+        removed = piles[plow.region].extract(sweptLo, sweptHi,
+          plow.routeClass === "capsule" ? 1 : PLOW_RESIDUE, undefined, true);
+      }
       if (removed !== null) {
-        cleared += removed;
-        if (removed > 0) {
+        var gathered = removed > 0 ? removed : 0;
+        /* SnowFX 5.0：全部进 bladeLoad（pile→active 唯一记账）。真实铲车推着整条雪浪前进，
+         * 不设硬容量——负载感（load/heavy 减速）按展示参考量标定。 */
+        plow.bladeLoad = (plow.bladeLoad || 0) + gathered;
+        plow.waveMass = Math.min(32, (plow.bladeLoad || 0) * 0.45 * pScale);
+        if (gathered > 0) {
           occupancyDirty = true;
           var pFloor = piles[plow.region].floorAt(Math.max(ranges[plow.region].x0, Math.min(ranges[plow.region].x1, plow.front)));
-          var sprayCount = Math.min(4, Math.max(1, Math.floor(removed / 18)));
+          var sprayCount = Math.min(4, Math.max(1, Math.floor(gathered / 18)));
           /* 飞溅按行进方向镜像：铲刃在行进方向的前方（local -39 经镜像落在 center + 39·dir·scale），雪往前方上扬。 */
           for (var spk = 0; spk < sprayCount; spk++) pushClump(plow.front + rand(-4, 4) * plow.scale, pFloor - rand(2, 12) * plow.scale, plow.dir * rand(140, 320) * plow.scale, -rand(90, 220) * plow.scale);
         }
-      }
+      } else plow.waveMass = (plow.waveMass || 0) * (1 - stepSize * 1.4);
       for (var pb = balls.length - 1; pb >= 0; pb--) {
         var sweptBall = balls[pb];
         var loB = Math.min(previousX, plow.front), hiB = Math.max(previousX, plow.front);
@@ -4690,15 +4877,18 @@ function zuSnowCreateSimulation(opts) {
         var loM = Math.min(previousX, plow.front), hiM = Math.max(previousX, plow.front);
         if (sweptMan.region === plow.region && sweptMan.x >= loM && sweptMan.x <= hiM) { cleared += sweptMan.mass; snowmen.splice(pm, 1); }
       }
-      if ((plow.dir > 0 && plow.x >= plow.end) || (plow.dir < 0 && plow.x <= plow.end)) {
-        /* SnowTale Festive:1113-1141: on a window/dock surface the plow pours its remaining snow
-         * over the leading edge (12 clumps) and dives with a 0.72s arc, rotate 0.96, scale 0.55,
-         * then fades 0.32s later over 0.40s. Ground simply fades out in 0.3s. */
+      if (plow.vm === "exiting" && (plow.vmT >= PLOW_EXIT_T ||
+          coveredAt(plow.region, plow.x, piles[plow.region].floorAt(plow.x)))) {
+        /* 收尾保留 SnowTale 的离场残影（渲染侧淡出）；作业动画已由状态机演完。
+         * 车退进实体控件背后（coveredAt）时提前收尾——用户已看不见它，快照过滤会让外层
+         * 等待者误判「已结束」，不留隐形在场的车。
+         * 斗内残余（含 MPM patch 在卸载后转交的尾部质量）记真清除——车把它带出了承载面。 */
+        cleared += plow.bladeLoad || 0;
+        plow.bladeLoad = 0;
         var exitY = piles[plow.region].floorAt(plow.front);
         if (plow.routeClass !== "ground") {
-          for (var wc = 0; wc < 12; wc++) pushClump(plow.x + rand(-10, 10) * plow.scale, exitY - rand(2, 14) * plow.scale, plow.dir * rand(25, 110) * plow.scale, (rand(0, 1) < 0.35 ? -1 : 1) * rand(20, 65) * plow.scale, rand(1.6, 3.2));
-          plowExit = { region: plow.region, x: plow.x, y: exitY, dir: plow.dir, scale: plow.scale, style: plow.style, speed: plow.speed, routeClass: plow.routeClass, age: 0, life: 0.72 };
-        } else plowExit = { region: plow.region, x: plow.x, y: exitY, dir: plow.dir, scale: plow.scale, style: plow.style, speed: plow.speed, routeClass: "ground", age: 0, life: 0.3 };
+          plowExit = { region: plow.region, x: plow.x, y: exitY, dir: plow.faceDir, scale: plow.scale, style: plow.style, speed: plow.speed, routeClass: plow.routeClass, age: 0, life: 0.72 };
+        } else plowExit = { region: plow.region, x: plow.x, y: exitY, dir: plow.faceDir, scale: plow.scale, style: plow.style, speed: plow.speed, routeClass: "ground", age: 0, life: 0.3 };
         var chainedLeg = plow.chained === true;
         plow = null; plowClock = 0; cleanupGraceUntil = activeClock + 1.2;
         if (!preview && !chainedLeg) { cleansCompleted++; metric("cleansCompleted"); }
@@ -4960,6 +5150,7 @@ function zuSnowCreateSimulation(opts) {
     trees.forEach(function (tree) { tree.growth = 0; tree.clock = 0; tree.hungGifts = []; tree.scale = tree.baseScale || 0.84; tree.targetScale = tree.baseScale || 0.84; });
     pendingStack = null; plow = null; plowChain = []; sleigh = null; treeDrop = null; draggedTree = null;
     plowClock = 0; sleighClock = 0; meteorClock = 0; emission = 0; accumulator = 0; activeClock = 0;
+    patchMgr.discard(); patchView = null; patchTick = 0;   /* SnowFX 5.0：patch 质量随场景账本一并清零 */
     nextLayer = 0; seeded = false; occupancyDirty = true; windNow.x = 0; windNow.t = 0;
     footprints = []; pulses = []; fogFlux.fill(0); cannonClock = 0; bodyTick = 0;   /* F3／F11／F12／F13 状态一并清零 */
     if (campfire) campfire.lit = false;   /* F15-a：篝火的点燃状态随 resetScene 复位（落位本身随 sleigh 配置保留） */
@@ -5010,6 +5201,8 @@ function zuSnowCreateSimulation(opts) {
     out.lamps = ground.lamps;
     out.campfire = ground.campfire;
     out.icicles = icicleList(drawPiles);
+    /* SnowFX 5.0：MPM patch 材料点借阅视图（渲染借阅路径追加键——公共 snapshot 的顶层键集不动）。 */
+    if (patchView && !patchView.drained) out.patch = patchView;
     return out;
   }
   /* ---- SnowFX 4.1 交互与只读接口（F11／F12／F13／F3）----
@@ -5070,10 +5263,13 @@ function zuSnowCreateSimulation(opts) {
       return;
     }
   }
-  /* F12 合成风：全局基风（windNow.x）＋各脉冲的高斯核贡献（纵向压扁 ×1.6，只扰近层）。
-   * wind() 不带参数仍返回全局基风（W1 契约不变）；wind(x, y) 返回该点的合成风，形状同为 {x, t}。 */
+  /* F12 合成风 → SnowFX 5.0 双层风场：慢场（背景＋阵风包络＋空间行波＋湍流＋AI）在网格里
+   * （≈15Hz 重建），快场（指针脉冲，寿命 ≤1.2s）在其上叠加实时高斯核——鼠标划过的即时响应
+   * 不等网格重建拍。wind(x,y) 与雪花消费同一组合成（goal 架构红线：一个全局风场）。
+   * wind() 不带参数仍返回全局基风标量（W1 契约不变）；wind(x, y) 形状同为 {x, t}。 */
   function windAt(x, y) {
-    var sum = windNow.x;
+    windField.sample(x, y, windTmp);
+    var sum = windTmp.x;
     for (var i = 0; i < pulses.length; i++) {
       var p = pulses[i], fade = 1 - p.age / p.life;
       if (fade <= 0) continue;
@@ -5145,6 +5341,10 @@ function zuSnowCreateSimulation(opts) {
   function ledger() {
     var pileMass = 0, capLoss = historicCapLoss, active = 0, ballMass = 0, snowmanMass = 0;
     flakes.forEach(function (flake) { active += flake.mass; });
+    /* SnowFX 5.0：铲斗实持质量是在途雪（active 桶），卸载/取消时经 deposit/cleared 扣回闭环；
+     * MPM patch 的材料点质量同属在途（排水时车前回铺/车后转 bladeLoad）。 */
+    if (plow && plow.bladeLoad) active += plow.bladeLoad;
+    if (patchMgr) active += patchMgr.totalMass;
     balls.forEach(function (ball) { ballMass += ball.mass; });
     snowmen.forEach(function (man) { snowmanMass += man.mass; });
     piles.forEach(function (pile) { var values = pile.ledger(); pileMass += values.pile; capLoss += values.capLoss; });

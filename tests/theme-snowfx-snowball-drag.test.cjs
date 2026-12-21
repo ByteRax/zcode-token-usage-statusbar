@@ -13,7 +13,7 @@ function lcg(seed) {
   return () => { s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 }
 function physics() {
-  const source = ["10-snow-physics", "43-decor-layout"].map((name) => pack.fragmentSource(name)).join("\n");
+  const source = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "43-decor-layout"].map((name) => pack.fragmentSource(name)).join("\n");
   return new Function(source + "\nreturn { zuSnowCreateSimulation: zuSnowCreateSimulation };")();
 }
 const WIDTH = 400, HEIGHT = 300, BASE_Y = HEIGHT - 20, BALL_MASS = Math.PI * 9 * 0.7;   // 新球半径 3

@@ -9,7 +9,7 @@ function load(names, exported, globals) {
   return new Function(...keys, source + "\nreturn {" + exported.join(",") + "};")(...keys.map((k) => globals[k]));
 }
 function lcg(seed) { let s = seed >>> 0; return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; }; }
-const PHYS = ["10-snow-physics", "43-decor-layout"];
+const PHYS = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "43-decor-layout"];
 function makeSim(opts) {
   const api = load(PHYS, ["zuSnowCreateSimulation"]);
   return api.zuSnowCreateSimulation(Object.assign({ width: 600, height: 400, maxDepth: 24, rng: lcg(963), snowBody: true,

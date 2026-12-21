@@ -115,7 +115,7 @@ function bridgeContext(extraFx) {
     raxCreateThemeFxRuntime: () => { throw new Error('bridge test must inject a runtime'); },
     raxCreateShaderLayer: () => ({}), raxCreateSurfaceRegistry: () => ({})
   }, extraFx || {});
-  return pack.loadFragments(['02-core', '10-snow-physics', '11-render', '12-snow-audio', '13-engine-bridge', '39-snow-display', '40-scene-assets', '41-scene-pile-mesh', '42-scene', '43-decor-layout', '44-snow-ladder', '45-snow-flake-batch'],
+  return pack.loadFragments(['02-core', '10-snow-physics', '16-wind-field', '17-mpm-solver', '18-mpm-patches', '11-render', '12-snow-audio', '13-engine-bridge', '39-snow-display', '40-scene-assets', '41-scene-pile-mesh', '42-scene', '43-decor-layout', '44-snow-ladder', '45-snow-flake-batch'],
     { window: dom.win, document: dom.doc, performance: dom.win.performance, ZU_DEBUG: [], ZU_TOKENS: TOKENS, L: (zh) => zh, PIXI: FAILING_PIXI, FX: fxStub });
 }
 
@@ -283,7 +283,7 @@ test('A02-03 init 超时：挂起的 runtime.mount 15s 后被裁决失败并 dis
 test('A02-04 C4 裁决消费：updateHost/resume/suspend 拒绝如实上浮', async () => {
   const dom = pack.makeThemeDom({}, { make2dContext: pack.makeCtxStub });
   const fx = makeFakeFx();
-  const context = pack.loadFragments(['02-core', '01-config', '03-runtime', '10-snow-physics', '11-render', '12-snow-audio', '13-engine-bridge', '14-snow-input', '15-snow-pack', '39-snow-display', '43-decor-layout'],
+  const context = pack.loadFragments(['02-core', '01-config', '03-runtime', '10-snow-physics', '16-wind-field', '17-mpm-solver', '18-mpm-patches', '11-render', '12-snow-audio', '13-engine-bridge', '14-snow-input', '15-snow-pack', '39-snow-display', '43-decor-layout'],
     { window: dom.win, document: dom.doc, performance: dom.win.performance, ZU_DEBUG: [], ZU_TOKENS: TOKENS, L: (zh) => zh, PIXI: FAILING_PIXI, FX: fx.stub });
   context.zuThemeCreateEngineRenderer = () => null;   // Canvas2D 在场（真实口径：eco/无 WebGL2）
   function target() { const events = new Map(); return { events, addEventListener(name, fn) { events.set(name, fn); }, removeEventListener(name) { events.delete(name); } }; }

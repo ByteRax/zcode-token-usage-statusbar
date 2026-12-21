@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const pack = require("./helpers/theme-pack-load.cjs");
-const context = pack.loadFragments(["02-core", "10-snow-physics", "11-render", "39-snow-display", "43-decor-layout"], { ZU_DEBUG: [], ZU_TOKENS: { color: { "c-danger": { fallback: "#ff5c5c" }, "c-success": { fallback: "#46bf72" }, "c-warning": { fallback: "#ff8a30" }, "c-text-inverse": { fallback: "#000" } },
+const context = pack.loadFragments(["02-core", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "11-render", "39-snow-display", "43-decor-layout"], { ZU_DEBUG: [], ZU_TOKENS: { color: { "c-danger": { fallback: "#ff5c5c" }, "c-success": { fallback: "#46bf72" }, "c-warning": { fallback: "#ff8a30" }, "c-text-inverse": { fallback: "#000" } },
   scene: { "env-frost": "#bcd8e8", "env-snow-crystal": "#e9f5f9", "env-sun": "#f6b73c", "env-sun-dawn": "#f6d5aa",
     "env-sun-dusk": "#f4b17d", "env-cloud": "#8699ad", "env-cloud-storm": "#455670", "env-rain": "#7aa7d9", "env-leaf": "#8fae7e",
     "env-splash": "#c0e6f5", "env-heat": "#e2a23c", "env-heat-glow": "#ffc47c", "env-ripple": "#a8d6e6", "env-sun-dawn": "#f6d5aa" } } });

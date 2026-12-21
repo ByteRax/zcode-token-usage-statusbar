@@ -15,7 +15,7 @@ function lcg(seed) {
   let s = seed >>> 0;
   return () => { s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 }
-const PHYS = ["10-snow-physics", "43-decor-layout"];
+const PHYS = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "43-decor-layout"];
 const api = load(PHYS, ["zuSnowCreateSimulation", "zuSnowCreatePile", "zuSnowCreatePiles"]);
 const step = (sim, seconds) => { for (let i = 0; i < Math.round(seconds * 60); i++) sim.advance(1 / 60); };
 /* 简单双面世界：檐口（输入卡片顶沿）＋贴窗口底的地面。 */
@@ -265,16 +265,17 @@ test("F12 pointerPulse：超过 4 个只留最新 4 个；wind(x,y) 脉冲核外
   for (let i = 0; i < 30; i++) sim.pointerPulse(430, 200, 900, 0);
   assert.ok(sim.wind(430, 200).x <= 700, "合并采样后能量仍有界：" + sim.wind(430, 200).x.toFixed(1));
   assert.equal(sim.wind(430, 3000).x, 0, "核外仍逐位等于基风");
-  /* 脉冲寿命有界：推进 1.3s（> 上限 1.2s）后全部消散，各点逐位回到基风 */
+  /* 脉冲寿命有界：推进 1.3s（> 上限 1.2s）后全部消散。SnowFX 5.0：wind(x,y) 含统一风场网格的
+   * 湍流/行波——「回到基风」口径更新为「差落在慢场湍流带内（±40）」。 */
   step(sim, 1.3);
-  assert.equal(sim.wind(420, 200).x, sim.wind().x, "寿命 ≤1.2s：脉冲消散后 wind(x,y) 与 wind() 同值");
-  /* 基风非零时：核内明显高于基风，核外（高斯下溢）逐位等于基风 */
+  assert.ok(Math.abs(sim.wind(420, 200).x - sim.wind().x) <= 40, "寿命 ≤1.2s：脉冲消散后只剩网格慢场（差 " + Math.abs(sim.wind(420, 200).x - sim.wind().x).toFixed(1) + "）");
+  /* 基风非零时：核内明显高于基风，核外（高斯下溢）落回湍流带 */
   const sim2 = makeSim({ seed: 4210, wind: 0.8 });
   sim2.pointerPulse(100, 100, 500, 0);   /* 半径 220（钳）、寿命 1.2s（钳） */
   step(sim2, 0.3);
   const base = sim2.wind().x;
   assert.ok(Math.abs(sim2.wind(100, 100).x - base) > 1, "核内点明显高于基风：" + (sim2.wind(100, 100).x - base).toFixed(1));
-  assert.ok(Math.abs(sim2.wind(600, 380).x - base) < 1, "远处点回到基风（差 " + Math.abs(sim2.wind(600, 380).x - base).toExponential(2) + "）");
+  assert.ok(Math.abs(sim2.wind(600, 380).x - base) <= 40, "远处点回到慢场湍流带（差 " + Math.abs(sim2.wind(600, 380).x - base).toExponential(2) + "）");
 });
 
 /* ---------- F12 檐口扬雪（1.3.2）：输入框是硬区、上面无雪可吹，指针在框内／檐上扫时从雪顶顺向扬雪粉 ---------- */
@@ -298,9 +299,9 @@ test("F12 檐口扬雪：指针在承载面框内或檐上扫过 → 雪顶出 1
   for (let i = 0; i < 132; i++) { step(sim, 1 / 60); for (const c of sim.snapshot().clumps) { minY = Math.min(minY, c.y); maxX = Math.max(maxX, Math.abs(c.x - 300)); } }
   assert.ok(400 - minY >= 90 && 400 - minY <= 230, "最高点离雪顶 90–230px：" + (400 - minY).toFixed(0));
   assert.ok(maxX >= 60, "横向飘出 ≥60px：" + maxX.toFixed(0));
-  /* 半径 ≤220、寿命 ≤1.2s：推进 1.3s 后脉冲全部消散 */
+  /* 半径 ≤220、寿命 ≤1.2s：推进 1.3s 后脉冲全部消散（SnowFX 5.0 口径：只剩网格慢场 ±40） */
   step(sim, 1.3);
-  assert.equal(sim.wind(300, 300).x, sim.wind().x, "放大后寿命仍有界（≤1.2s）");
+  assert.ok(Math.abs(sim.wind(300, 300).x - sim.wind().x) <= 40, "放大后寿命仍有界（≤1.2s，差 " + Math.abs(sim.wind(300, 300).x - sim.wind().x).toFixed(1) + "）");
 });
 
 /* ---------- 1.3.2 靠墙雪堤：贴雪视口左右缘的地面基线抬成平滑雪堤（不进账本、铲车清不掉） ---------- */
