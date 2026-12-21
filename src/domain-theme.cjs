@@ -667,7 +667,7 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
    return plain(cfg) ? cfg : null;
   } catch (e) { return null; }
  }
- function devLocalEntry(themeId, version) {
+ function devLocalEntry(themeId, version, cat) {
   try {
    const cfg = devLocalCfg();
    const repo = cfg && typeof cfg[themeId] === "string" ? cfg[themeId] : "";
@@ -677,7 +677,13 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
    if (!fs.existsSync(dir) || !fs.existsSync(ext)) return null;
    const parts = [fs.readFileSync(ext, "utf8")];
    for (const f of fs.readdirSync(dir).filter((n) => n.endsWith(".js")).sort()) parts.push(fs.readFileSync(path.join(dir, f), "utf8"));
-   const body = parts.join("\n").replace(/^var PKG_VERSION = "[^"]+";$/m, 'var PKG_VERSION = "' + version + '";');
+   let body = parts.join("\n").replace(/^var PKG_VERSION = "[^"]+";$/m, 'var PKG_VERSION = "' + version + '";');
+   /* 工作树里的依赖行可能已前移（如 schema 升版）而本机锁里还是旧号：按锁的清单把 __raxRequire("<id>@…") 对齐到已装版本，
+    * 否则引导脚本在「缺包」上抛、实例起不来（2026-12-21 snowtale.schema 1.1.0→1.1.1 真机 init_failed）。 */
+   for (const p of (cat && Array.isArray(cat.packages) ? cat.packages : [])) {
+    if (!p || typeof p.id !== "string" || p.id === themeId || typeof p.version !== "string" || !/^[0-9A-Za-z._-]+$/.test(p.id)) continue;
+    body = body.replace(new RegExp('__raxRequire\\("' + p.id + '@[^"]*"\\)', "g"), '__raxRequire("' + p.id + "@" + p.version + '")');
+   }
    LOG("theme dev-local override:", themeId + "@" + version, dir);
    return "(function (__raxRequire, __raxExports) {\n\"use strict\";\n" + body + "\n})";
   } catch (e) { return null; }
@@ -689,7 +695,7 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  "function __raxRegister(k,f){var e={};f(__raxRequire,e);M[k]=Object.freeze(e);}", "var ENTRY=" + JSON.stringify(theme.entry) + ";"];
  for (const key of topo(cat, theme)) {
  const p = cat.packages.find((x) => keyOf(x) === key);
- const devSrc = key === theme.entry ? devLocalEntry(lock.themeId, lock.version) : null;
+  const devSrc = key === theme.entry ? devLocalEntry(lock.themeId, lock.version, cat) : null;
  L.push("__raxRegister(" + JSON.stringify(key) + "," + (devSrc || fs.readFileSync(oP(p.rawSha256)).toString("utf8")) + ");");
  }
  L.push("var p=__raxRequire(ENTRY).pkg;", "if(!p||typeof p.activate!=='function')throw new Error('rax theme: entry missing pkg.activate');",

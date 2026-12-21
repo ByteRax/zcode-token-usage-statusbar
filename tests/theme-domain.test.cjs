@@ -272,6 +272,32 @@ test("canonical 锁摘要对键序不敏感：打乱锁文件键序后 theme-loa
   assert.equal(load.lockDigest, lockDigest);
 });
 
+test("dev-local 直连：入口包换成工作树源、版本改写为锁版本，依赖行对齐到锁清单（schema 升版后不再「缺包」init_failed）", async () => {
+  const scripts = [];
+  const s = setup({ deps: { themeExec: async (_wc, code) => { scripts.push(String(code)); return { ok: true, result: "r" }; } } });
+  await s.install();
+  /* 没有 dev-local.json：引导脚本用已装对象字节 */
+  let load = await s.h.request(s.wc, { action: "theme-load", protocol: 1, themeId: "snowtale", lang: "zh", tokens: TOKENS });
+  assert.equal(load.ok, true, JSON.stringify(load));
+  assert.ok(!scripts.at(-1).includes("/* ext */"), "未配置直连：引导脚本里没有工作树源");
+  /* 夹具的 readFileSync 不认编码参数（恒返回 Buffer）；这里按真实 fs 语义补上 "utf8"。 */
+  const readFileSync = s.memfs.readFileSync.bind(s.memfs);
+  s.memfs.readFileSync = (p, enc) => (enc === "utf8" ? readFileSync(p).toString("utf8") : readFileSync(p));
+  const repo = "/dev/repo";
+  s.memfs.writeFileSync(repo + "/src/overlay/05-theme-external.js", "/* ext */\n");
+  s.memfs.writeFileSync(repo + "/src/theme-pack/snowtale/90-entry.js",
+    'var PKG_VERSION = "9.9.9";\nvar S = __raxRequire("snowtale.schema@9.9.9").schema;\nvar P = __raxRequire("pixi@8.23.0");\nvar X = __raxRequire("other.schema@1.0.0");\n');
+  s.memfs.writeFileSync(ASSETS.slice(0, ASSETS.lastIndexOf("/")) + "/dev-local.json", JSON.stringify({ snowtale: repo }));
+  load = await s.h.request(s.wc, { action: "theme-load", protocol: 1, themeId: "snowtale", lang: "zh", tokens: TOKENS });
+  assert.equal(load.ok, true, JSON.stringify(load));
+  const boot = scripts.at(-1);
+  const lockVersion = s.store.get().doc.lock.version;
+  assert.ok(boot.includes('var PKG_VERSION = "' + lockVersion + '";'), "入口版本改写为锁版本：工作树的 9.9.9 不进引导脚本");
+  assert.ok(boot.includes('__raxRequire("snowtale.schema@1.0.0")'), "依赖行对齐到锁清单里的已装版本（工作树写的是 9.9.9）");
+  assert.ok(boot.includes('__raxRequire("pixi@8.23.0")') && boot.includes('__raxRequire("other.schema@1.0.0")'), "不在清单里的依赖行原样保留");
+  assert.ok(!boot.includes("9.9.9"), "前移过的版本号不残留");
+});
+
 test("theme-list 形状：builtin 在首、状态机字段齐全、diagnostics 计数在场", async () => {
   const s = setup();
   const list = await s.h.request(s.wc, { action: "theme-list", protocol: 1 });
