@@ -61932,7 +61932,7 @@ function zuRcTopMenuKey(e) {
 
 
 
- var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.3.0", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.3.0", "snowtale.schema@1.1.0"], bytes: { raw: 1674732, compressed: 361170 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.0.1", packages: ["frostrink@1.0.1", "frostrink.schema@1.0.1"], bytes: { raw: 295508, compressed: 68534 } } ];
+ var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.3.0", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.3.0", "snowtale.schema@1.1.0"], bytes: { raw: 1675408, compressed: 361233 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.0.1", packages: ["frostrink@1.0.1", "frostrink.schema@1.0.1"], bytes: { raw: 295508, compressed: 68534 } } ];
 
 
 
@@ -66292,7 +66292,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v842";   // v841 old → v842 new（FrostRink 完整复刻 AI Studio 冰霜场景与体素引擎、squircle 圆角、5.5s 渐冻/0.8s 径向融冰、后台保状态、busy 可结霜、开发热更 dev-local 钩子与主题设置弹框样式统一；并入 SnowFX 4.1 主线 v841）
+    var VERSION = "v843";   // v842 old → v843 new（雪景：站在胶囊上的用户雪人遇胶囊消失、哪儿都站不下时不再被收走，只往下落、和用户树一样落到同一个窗格的面上，窗格里再没有面才归还雪量；伙伴雪球炮在途时面序变化不再每帧抛错——都在按需下载的场景包 snowtale 1.3.0 里，常驻体积不变）
+    
     
     
     

@@ -2287,7 +2287,7 @@ function zuSnowCreateSimulation(opts) {
       }
       else { man.region = manRegion; man.x = manX; man.bottomY = manTop - radii[0]; placedSnowmen.push(man); }
     }
-    piles = next; ranges = nextRanges; ledges = nextLedges; plowSurfaces = plowSurfacesOf(surfaces, width); plow = null; plowClock = 0; plowChain = []; sleigh = null; sleighClock = 0; meteors = []; meteorClock = 0; occupancyDirty = true;
+    piles = next; ranges = nextRanges; ledges = nextLedges; plowSurfaces = plowSurfacesOf(surfaces, width); plow = null; plowClock = 0; plowChain = []; sleigh = null; sleighClock = 0; meteors = []; meteorClock = 0; cannons = []; occupancyDirty = true;
     /* R2-P1A: roles/allowed/subtypes must follow the NEW surface order, otherwise a capsule that
      * appears/disappears/reorders at runtime is matched against stale indices (auto trigger, buddy
      * eligibility and vehicle gates would all read the wrong surface). */
@@ -2302,15 +2302,29 @@ function zuSnowCreateSimulation(opts) {
     surfaceOccluders = surfaces.map(function (surface) { return Array.isArray(surface.occluders) ? surface.occluders : []; });
     clusterMemo = null;
     geometryGen++;
-    /* 站在胶囊上的雪人遇上胶囊被撤掉：在新几何上从原地按掉落规则重新找落点（fallSpot），走拖放落地通道（完整不碎）；哪儿都站不下才归还雪量 */
+    /* 站在胶囊上的雪人遇上胶囊被撤掉：在新几何上从原地按掉落规则重新找落点（fallSpot），走拖放落地通道（完整不碎）。
+     * 用户雪人哪儿都站不下也不丢——和用户树一样落到同一个窗格的第一个非胶囊面上；自动雪人才归还雪量 */
     snowmen = snowmen.filter(function (man) {
       if (!man.reland) return true;
       man.reland = false;
       var radii = man.masses.map(function (mass) { return Math.sqrt(mass / (Math.PI * 0.7)); });
       /* 起点取脚底再让 3px：它站在那颗胶囊的雪面上，脚下这一层要算「在下面」；先落位的同类已带着新面号、新位置，照常让位 */
-      var spot = fallSpot(man.x, man.bottomY + radii[0] - 3, function (region, x) {
+      var free = function (region, x) {
         return !snowmen.some(function (t) { return t !== man && t.region === region && Math.abs(t.x - x) < 30; });
-      }, radii[0], 2 * (radii[0] + radii[1] + radii[2]), mapping);
+      };
+      var spot = fallSpot(man.x, man.bottomY + radii[0] - 3, free, radii[0], 2 * (radii[0] + radii[1] + radii[2]), mapping);
+      if (!spot && man.user === true) {
+        /* 同窗格重锚：只往下落——还站在原来的横向位置上（夹进那个面的范围），让开同类的其它雪人；让不开这一行的胶囊投影就先待在这儿，对账再处理。
+         * 面在它原来站的位置上头就不去（摆件不往上跳） */
+        var oldPane = previous[man.region].paneKey || null, foot = man.bottomY + radii[0];
+        for (var su = 0; su < upcoming.length && !spot; su++) {
+          if (surfaceRoles[su] === "capsule" || ranges[su].x1 <= ranges[su].x0 || (surfaces[su].paneKey || null) !== oldPane) continue;
+          var sx = Math.max(ranges[su].x0 + 9, Math.min(ranges[su].x1 - 9, man.x)), fx = landingX(su, sx, free);
+          if (fx !== null) sx = fx;
+          if (pileSurfaceTop(su, sx) < foot - 2) continue;
+          spot = { region: su, x: sx, plantY: pileSurfaceTop(su, sx) };
+        }
+      }
       if (!spot) { retired += man.mass; return false; }
       man.region = spot.region; man.x = spot.x; man.dragFall = { vy: 0, target: spot.plantY };
       return true;
