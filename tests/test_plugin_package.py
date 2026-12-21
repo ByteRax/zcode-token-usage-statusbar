@@ -200,7 +200,9 @@ class PluginPackageTests(unittest.TestCase):
         #      Core 不持有），保留并重写 5 个（client/center/draft/stats/env-lease），新增 4 个
         #      （05-theme-{catalog,thumbnail,external,session}.js）；最终主题分片 9 个：
         #      catalog、thumbnail、external、client、session、draft、stats、center、env-lease
-        self.assertEqual(len(parts), 104)   # 92（V4.4 §23 经典速度卡五分片退役）+1（重落线合并带入 main 地线新增分片）+1（00-ui-d-composer-status.js）+1（周期消费联动浮层）+9（主题常驻分片，按需下载架构）
+        # 105 = 104 + 05-resmon-theme.js（v852 资源中心「主题」页签的数据面：页签打开期间经主进程
+        #      theme-diag 只读主题包隔离世界的诊断钩子，派生帧率／场景耗时）
+        self.assertEqual(len(parts), 105)   # 92（V4.4 §23 经典速度卡五分片退役）+1（重落线合并带入 main 地线新增分片）+1（00-ui-d-composer-status.js）+1（周期消费联动浮层）+9（主题常驻分片，按需下载架构）+1（05-resmon-theme.js）
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)

@@ -204,18 +204,18 @@
   /* 采集需求块：metrics 是顶部展示门，不参与采样（§D「详情有需求才采集」）——details=false
    * 只报已启用；details=true（Tooltip 打开）时总览与三范围详情 Tab 上报全部注册指标（11 个规范 id，
    * mem/disk 别名不进列表；详情面旁路顶部展示门：趋势选择器可访未启用项、详情 Tab 全指标渲染），
-   * 性能 / 诊断 Tab 全部本地数据、只报已启用（不额外要求主进程采集）。
+   * 性能 / 诊断 / 主题 Tab 全部本地数据、只报已启用（不额外要求主进程采集；主题页签走自己的 theme-diag，见 05-resmon-theme）。
    * scopes（2026-11-30 空载治理）：details=false 且设置页不在场时只报顶栏实际展示的范围（zuRcTopScopesFor），
    * 主进程不再为未展示范围后台跑 nettop / ps 进程树 / 目录扫描；details=true 按 Tab 懒订阅（总规格 §4.2）：
    * 总览本来就全显示、恢复全部启用范围；system/electron/plugin 详情 Tab 只报该 Tab 范围叠加顶栏展示所需；
-   * 性能 / 诊断 Tab 只保顶栏展示所需；⚙ 设置页打开（zuRcSetPanelOpen，三皮肤卡实值预览与「当前能力」
+   * 性能 / 诊断 / 主题 Tab 只保顶栏展示所需；⚙ 设置页打开（zuRcSetPanelOpen，三皮肤卡实值预览与「当前能力」
    * 要读全部启用范围）恒恢复全部启用范围。已知取舍：默认悬停打开的是总览 Tab，「悬停瞬间」的派生量
    * 不因此减少；从详情 Tab 离开再进别的范围要等 ≤ 一个采集周期出数。切范围 / 切 Tab 走
    * sysmonWantRecalc 重发 → syncExtras 立即补采首拍。 */
   function zuRcRcBlock(cfg, details) {
     var ids = [], i;
     var tab = details && typeof zuRcTipActiveTab === "function" ? String(zuRcTipActiveTab() || "overview") : "overview";   // Tooltip 分片缺席（切片沙箱）按总览处理（旧行为）
-    var enabledOnly = !details || tab === "performance" || tab === "diagnostics";
+    var enabledOnly = !details || tab === "performance" || tab === "diagnostics" || tab === "theme";
     for (i = 0; i < ZU_RC_METRICS.length; i++) {
       if (enabledOnly && !cfg.metrics[ZU_RC_METRICS[i].id]) continue;
       ids.push(ZU_RC_METRICS[i].id);
@@ -229,7 +229,7 @@
       else if (tab === "system" || tab === "electron" || tab === "plugin") {
         scopes = top.slice();   // 详情 Tab：该 Tab 范围 + 顶栏展示所需（顶栏可能与 Tab 不同范围）
         if (cfg.enabledScopes.indexOf(tab) >= 0 && scopes.indexOf(tab) < 0) scopes.push(tab);
-      } else scopes = top.slice();   // performance / diagnostics：全部本地数据，只保顶栏展示所需
+      } else scopes = top.slice();   // performance / diagnostics / theme：全部本地数据，只保顶栏展示所需
     } else if (top) scopes = top;
     if (!scopes || !scopes.length) scopes = cfg.enabledScopes.slice();   // 顶栏分片缺席（切片沙箱）时退回旧行为
     return {

@@ -101,6 +101,9 @@ Core（`src/overlay/05-theme-*.js`、主进程域）不因本规格改变（静�
   只带实例／时钟／监听／纹理等计数，不带这两项。
 - 帧时、预算、上传字节、实际 GL 版本与 GLSL 变体只在 `window.__raxSnowDebug = true`（隔离世界内）时出现在
   `__raxSceneStats().debug`；默认为 `null`。不上传遥测。
+- 累计计数器不属于调试明细（2026-12-22）：`__raxSceneStats()` 顶层的 `frames`、`costMs`（最近一帧）、`pileUploads`／`pileUploadBytes`
+  （累计）、档位、原因与后端是默认外露的只读值。资源与性能监控的「主题」页签经主进程只读动作 `theme-diag` 按秒读这些值
+  （帧率与速率取相邻两拍的差分），只在页签打开期间读、全程本地不上传，也不翻 `__raxSnowDebug`。
 
 ## 6. 减少动态效果（全局规则，2026-12-18 站长裁定）
 
