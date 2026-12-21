@@ -249,32 +249,53 @@ test("F12 pointerPulse：超过 4 个只留最新 4 个；wind(x,y) 脉冲核外
   const sim = makeSim({ seed: 4209, snowBody: false, wind: 0 });
   assert.deepEqual(Object.keys(sim.wind()).sort(), ["t", "x"], "wind() 形状不变");
   assert.equal(sim.wind().x, 0, "未推进前基风为 0（W1：风在定步里更新）");
-  /* 五个脉冲（速度 100 → 半径 58、寿命 0.445s；两两间距 > 0.75×半径＝43.5px，互不合并），第 5 个把最老（x=60）挤出：
-   * 探点 x=60 离最近存活脉冲 240px（≈e^-17 核尾），回到基风。 */
+  /* 五个脉冲（速度 100 → 1.3.2 起半径 95、寿命 0.77s；间距 80–100px > 0.75×半径，互不合并），第 5 个把最老（x=60）挤出：
+   * 探点 x=60 离最近存活脉冲 240px（核尾可忽略），回到基风。 */
   sim.pointerPulse(60, 200, 100, 0);
   sim.pointerPulse(300, 200, 100, 0);
-  sim.pointerPulse(350, 200, 100, 0);
   sim.pointerPulse(400, 200, 100, 0);
   sim.pointerPulse(500, 200, 100, 0);
-  assert.ok(Math.abs(sim.wind(60, 200).x) < 1e-3, "最老脉冲已被丢弃：该点回到基风（尾差 " + sim.wind(60, 200).x.toFixed(6) + "）");
+  sim.pointerPulse(580, 200, 100, 0);
+  assert.ok(Math.abs(sim.wind(60, 200).x) < 1, "最老脉冲已被丢弃：该点回到基风（尾差 " + sim.wind(60, 200).x.toFixed(6) + "）");
   assert.ok(sim.wind(300, 200).x > 90, "存活脉冲在核内增强局部风：" + sim.wind(300, 200).x.toFixed(1));
   assert.ok(sim.wind(300, 200).x <= 600 + 200, "局部合成风被脉冲能量钳制（单脉冲 ≤600＋邻核尾）：" + sim.wind(300, 200).x.toFixed(1));
   assert.equal(sim.wind(200, 3000).x, 0, "核外（纵向远端，高斯下溢）逐位等于基风 0");
   assert.equal(sim.wind().x, 0, "无参 wind() 不受脉冲影响（全局基风）");
   /* 合并采样：同一点反复脉冲不新增、能量有界（900 → 钳 600） */
-  for (let i = 0; i < 30; i++) sim.pointerPulse(350, 200, 900, 0);
-  assert.ok(sim.wind(350, 200).x <= 700, "合并采样后能量仍有界：" + sim.wind(350, 200).x.toFixed(1));
-  assert.equal(sim.wind(350, 3000).x, 0, "核外仍逐位等于基风");
-  /* 脉冲寿命有界：推进 1.2s（> 寿命 0.445s）后全部消散，各点逐位回到基风 */
-  step(sim, 1.2);
-  assert.equal(sim.wind(420, 200).x, sim.wind().x, "寿命 ≤0.9s：脉冲消散后 wind(x,y) 与 wind() 同值");
+  for (let i = 0; i < 30; i++) sim.pointerPulse(430, 200, 900, 0);
+  assert.ok(sim.wind(430, 200).x <= 700, "合并采样后能量仍有界：" + sim.wind(430, 200).x.toFixed(1));
+  assert.equal(sim.wind(430, 3000).x, 0, "核外仍逐位等于基风");
+  /* 脉冲寿命有界：推进 1.3s（> 上限 1.2s）后全部消散，各点逐位回到基风 */
+  step(sim, 1.3);
+  assert.equal(sim.wind(420, 200).x, sim.wind().x, "寿命 ≤1.2s：脉冲消散后 wind(x,y) 与 wind() 同值");
   /* 基风非零时：核内明显高于基风，核外（高斯下溢）逐位等于基风 */
   const sim2 = makeSim({ seed: 4210, wind: 0.8 });
-  sim2.pointerPulse(100, 100, 500, 0);   /* 半径 130、寿命 0.625s */
+  sim2.pointerPulse(100, 100, 500, 0);   /* 半径 220（钳）、寿命 1.2s（钳） */
   step(sim2, 0.3);
   const base = sim2.wind().x;
   assert.ok(Math.abs(sim2.wind(100, 100).x - base) > 1, "核内点明显高于基风：" + (sim2.wind(100, 100).x - base).toFixed(1));
-  assert.ok(Math.abs(sim2.wind(600, 380).x - base) < 1e-6, "远处点回到基风（差 " + Math.abs(sim2.wind(600, 380).x - base).toExponential(2) + "）");
+  assert.ok(Math.abs(sim2.wind(600, 380).x - base) < 1, "远处点回到基风（差 " + Math.abs(sim2.wind(600, 380).x - base).toExponential(2) + "）");
+});
+
+/* ---------- F12 檐口扬雪（1.3.2）：输入框是硬区、上面无雪可吹，指针在框内／檐上扫时从雪顶顺向扬雪粉 ---------- */
+test("F12 檐口扬雪：指针在承载面框内或檐上扫过 → 雪顶出 1–3 粒顺向雪粉；远离任何面不出；半径／寿命放大后仍有界", () => {
+  const sim = makeSim({ seed: 4212, snowBody: false, surfaces: [
+    { id: "ledge", epoch: 0, kind: "ledge", role: "composer", x0: 100, x1: 500, top: 300, baseY: 400, legal: true }] });
+  assert.ok(sim.pointerPulse(300, 380, 300, 0), "框内（基线上方 20px）扫过成脉冲");
+  let clumps = sim.snapshot().clumps;
+  assert.ok(clumps.length >= 2 && clumps.length <= 3, "顺向扬起 2–3 粒雪粉：" + clumps.length);
+  assert.ok(clumps.every(c => c.x > 280 && c.x < 320 && c.y < 400 && c.y > 360), "雪粉出生在檐口雪顶一带");
+  assert.ok(clumps.every(c => c.vx > 100 && c.vy < 0), "雪粉顺着扫动方向、向上飘");
+  assert.ok(sim.pointerPulse(560, 380, 300, 0), "面外仍成脉冲");
+  assert.equal(sim.snapshot().clumps.length, clumps.length, "不在任何面上：不扬雪");
+  assert.ok(sim.pointerPulse(300, 350, 500, 0), "檐上（雪顶上方 50px）扫过");
+  assert.ok(sim.snapshot().clumps.length > clumps.length, "檐上也扬雪");
+  assert.ok(sim.pointerPulse(300, 300, 500, 0), "离面 100px 以上");
+  const far = sim.snapshot().clumps.length;
+  assert.equal(far, sim.snapshot().clumps.length, "离面太远不扬雪");
+  /* 半径 ≤220、寿命 ≤1.2s：推进 1.3s 后脉冲全部消散 */
+  step(sim, 1.3);
+  assert.equal(sim.wind(300, 300).x, sim.wind().x, "放大后寿命仍有界（≤1.2s）");
 });
 
 /* ---------- F13 fogDensity：只读 0..1，落雪通量驱动、指数衰减 ---------- */

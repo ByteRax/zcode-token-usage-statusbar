@@ -707,8 +707,9 @@ function zuSnowCreateSimulation(opts) {
   /* F11 脚印记录：{region, x, t0, life}，上限 64 环形覆盖，经 snapshot().footprints 给两个绘制后端。 */
   var footprints = [];
   var ZU_SNOW_FOOTPRINT_MAX = 64, ZU_SNOW_FOOTPRINT_LIFE = 30;
-  /* F12 指针风脉冲：最多同时 4 个（超出丢最老），速度 ≤600px/s、半径 ≤160px、寿命 ≤0.9s，靠近即合并采样。 */
-  var pulses = [], PULSE_CAP = 4, PULSE_SPEED_MAX = 600, PULSE_RADIUS_MAX = 160;
+  /* F12 指针风脉冲：最多同时 4 个（超出丢最老），速度 ≤600px/s、半径 ≤220px、寿命 ≤1.2s，靠近即合并采样。
+   * 1.3.2：半径与寿命放大（原 160px／0.9s 只扰动檐口一小片，看不出）。 */
+  var pulses = [], PULSE_CAP = 4, PULSE_SPEED_MAX = 600, PULSE_RADIUS_MAX = 220;
   /* F13 雪雾通量：落雪质量的局部指数衰减累积，fogDensity(x) 的唯一输入；不进账本。 */
   var ZU_SNOW_FOG_BINS = 32, ZU_SNOW_FOG_TAU = 2.2, ZU_SNOW_FOG_SCALE = 260;
   var fogFlux = new Float64Array(ZU_SNOW_FOG_BINS);
@@ -4994,8 +4995,9 @@ function zuSnowCreateSimulation(opts) {
     if (!(speed > 1)) return false;   /* 亚像素抖动不成风 */
     var scale = speed > PULSE_SPEED_MAX ? PULSE_SPEED_MAX / speed : 1;
     vx *= scale; vy *= scale; speed *= scale;
-    var radius = Math.max(48, Math.min(PULSE_RADIUS_MAX, 40 + speed * 0.18));
-    var life = Math.max(0.3, Math.min(0.9, 0.3 + radius / 400));
+    var radius = Math.max(60, Math.min(PULSE_RADIUS_MAX, 60 + speed * 0.35));
+    var life = Math.max(0.45, Math.min(1.2, 0.45 + radius / 300));
+    ledgePowder(x, y, vx, speed);
     for (var i = 0; i < pulses.length; i++) {
       var p = pulses[i];
       if (Math.hypot(p.x - x, p.y - y) <= p.radius * 0.75) {
@@ -5008,6 +5010,19 @@ function zuSnowCreateSimulation(opts) {
     if (pulses.length >= PULSE_CAP) pulses.shift();
     pulses.push({ x: x, y: y, vx: vx, vy: vy, radius: radius, age: 0, life: life });
     return true;
+  }
+  /* 1.3.2 檐口扬雪：输入框是硬区——上面不画雪花、雪屑也滤掉，鼠标在框里扫时「无雪可吹」。指针落在某个面（输入框承载面／
+   * 雪檐）上方或框内时，顺扫动方向从该面雪顶扬起 1–3 粒雪粉（池 64 之内；档位 ≥1 不出生）。 */
+  function ledgePowder(x, y, vx, speed) {
+    for (var i = 0; i < piles.length; i++) {
+      var pl = piles[i], rg = ranges[i];
+      if (!pl || !rg || x < rg.x0 || x > rg.x1) continue;
+      var top = pl.floorAt(x);
+      if (y < top - 60 || y > pl.baseY + 220) continue;
+      var n = 1 + (speed > 250 ? 1 : 0) + (speed > 450 ? 1 : 0);
+      for (var k = 0; k < n; k++) pushClump(x + rand(-8, 8), top - 2 - rand(0, 4), vx * 0.5 + rand(-15, 15), -rand(15, 50) - speed * 0.05, rand(1.5, 3), rand(0.45, 0.9), 0.35);
+      return;
+    }
   }
   /* F12 合成风：全局基风（windNow.x）＋各脉冲的高斯核贡献（纵向压扁 ×1.6，只扰近层）。
    * wind() 不带参数仍返回全局基风（W1 契约不变）；wind(x, y) 返回该点的合成风，形状同为 {x, t}。 */
