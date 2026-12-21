@@ -48,7 +48,7 @@ test('装载器拼装的包工厂在空沙箱加载后导出面恰为 pkg（规�
   assert.deepEqual(Object.keys(exports), ['pkg']);
   assert.equal(exports.pkg.hostApi, 1);
   assert.equal(exports.pkg.id, 'snowtale');
-  assert.equal(exports.pkg.version, '1.2.5');
+  assert.equal(exports.pkg.version, '1.2.6');
   assert.equal(JSON.stringify(exports.pkg.meta.capabilities), JSON.stringify({ required: ['dom', 'canvas2d'], optional: ['audio'] }));
   assert.equal(JSON.stringify(exports.pkg.meta.channels), JSON.stringify(['foreground', 'interaction']));
   assert.equal(exports.pkg.meta.settingsKey, 'snowtale');
@@ -79,7 +79,7 @@ test('工厂只取清单声明的三个依赖；pixi 桩缺任一 11 名即装�
 
 test('boot 校验拒绝坏参数（nonce/主题/语言/tokens/lockDigest）', () => {
   const { exports } = pack.loadPack({ pixi: makePixiStub(), fx: makeFxStub().stub });
-  const good = { instance: 'a'.repeat(32), nonce: 'b'.repeat(32), themeId: 'snowtale', version: '1.2.5', lockDigest: 'c'.repeat(64), lang: 'zh', tokens: pack.PACK_TOKENS, post: () => {} };
+  const good = { instance: 'a'.repeat(32), nonce: 'b'.repeat(32), themeId: 'snowtale', version: '1.2.6', lockDigest: 'c'.repeat(64), lang: 'zh', tokens: pack.PACK_TOKENS, post: () => {} };
   assert.equal(typeof exports.pkg.activate(good).handle, 'function');
   for (const mutate of [
     b => { b.instance = 'zz'; },
@@ -164,7 +164,7 @@ test('装载序与源码布局符合规格 §3.4（共享探测前置＋文件�
     assert.ok(names.includes(expected), expected + ' in pack layout');
   }
   const source = pack.buildPackFactorySource();
-  assert.ok(source.startsWith('/* raxbox-theme-pkg snowtale@1.2.5 */'), '包文件头标识');
+  assert.ok(source.startsWith('/* raxbox-theme-pkg snowtale@1.2.6 */'), '包文件头标识');
   assert.ok(source.indexOf('(function (__raxRequire, __raxExports) {') > 0, '工厂签名');
   assert.equal(pack.fragmentSource('gate'), pack.gateSource(), "name='gate' 即 05a-host-gate.js");
   assert.equal(source.split(pack.gateSource()).length, 2, '网关只装载一次（包内分片，不再另行前置）');

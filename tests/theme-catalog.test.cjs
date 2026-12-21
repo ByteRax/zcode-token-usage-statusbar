@@ -51,5 +51,5 @@ test("overlay catalog is the catalog the main process validates against", () => 
     doc.activeThemeId = entry.id;
     assert.equal(contract.validate(doc), false, "non-native themes need a lock (cannot be applied directly)");
   }
-  assert.deepEqual(readOverlayCatalog().map((entry) => entry.id), ["snowtale"]);
+  assert.deepEqual(readOverlayCatalog().map((entry) => entry.id), ["snowtale", "frostrink"]);
 });

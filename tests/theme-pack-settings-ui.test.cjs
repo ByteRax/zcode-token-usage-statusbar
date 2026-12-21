@@ -179,6 +179,9 @@ test('表单样式随包分发：打开时把 <style> 注入槽位（关闭随�
   assert.ok(style, '表单自带样式表');
   const css = style.textContent;
   for (const needle of [
+    '.zu-theme-config-ov{position:fixed;inset:0;z-index:2147483647',     /* 配置弹层壳随包分发（不占常驻预算） */
+    '.zu-theme-config-card{display:flex;flex-direction:column',          /* 弹层卡壳 */
+    '.zu-theme-config-card .zu-theme-settings{margin:0;padding:12px 16px',   /* 槽位在弹层内铺满 */
     '.zu-theme-form .zu-theme-grid{display:grid',                          /* 栅格 */
     '.zu-theme-form .zu-theme-grid.zu-grid-weather,.zu-theme-form .zu-theme-grid.zu-grid-buddies,.zu-theme-form .zu-theme-grid.zu-grid-advanced{grid-template-columns:repeat(2,minmax(0,1fr))}',
     '.zu-theme-form .zu-theme-grid>label.zu-row-range{grid-column:span 2}',
