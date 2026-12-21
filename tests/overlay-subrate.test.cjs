@@ -349,19 +349,35 @@ test('buildLiveTip lists per-agent rows with a sum line during the tool phase', 
       sess_aa: { rate: 45.16, at: now - 100 },          // 有效
       sess_bb: { rate: 15.04, at: now - 100 },          // 有效
       sess_cc: { rate: null, at: 0 },                   // 思考期
+      sess_dd: { rate: 77.7, at: now - 4000 },          // rate 有值但已过期（>3s）
     }, sum: { rate: 60.2, at: now - 100, count: 2 } },
   });
   const html = buildTip({ phase: 'tool' });
-  console.error('BLT-TAIL:', html.slice(-500));
   assert.ok(html.indexOf('合计') >= 0 && html.indexOf('60.2') >= 0, '合计行（2 个有效槽位）');
   assert.ok(html.indexOf('…s_aa') >= 0 && html.indexOf('45.2') >= 0, '槽位 aa 的实时值');
   assert.ok(html.indexOf('…s_bb') >= 0 && html.indexOf('15.0') >= 0, '槽位 bb 的实时值');
   assert.ok(html.indexOf('…s_cc') >= 0 && html.indexOf('估算中…') >= 0, '思考期槽位降级文案');
+  assert.ok(html.indexOf('…s_dd') >= 0 && html.indexOf('77.7') < 0, '过期槽位旧值不泄漏，降级为估算中');
   // v215 统计卡形态：槽位行在 zu-stat-note 内
   assert.match(html, /zu-stat-note[^]*?合计 估 60\.2 t\/s（2 个）/);
-  // 非工具期（思考/正文）不列子代理行
+  // v846（Issue #1009）：明细不再锁工具态——主会话思考期/生成期有新鲜槽位同样列出
   const html2 = buildTip({ phase: 'thinking' });
-  assert.ok(html2.indexOf('…s_aa') < 0, '非工具期不列槽位行');
+  assert.ok(html2.indexOf('…s_aa') >= 0 && html2.indexOf('45.2') >= 0, '思考期同样列出槽位行');
+  assert.ok(html2.indexOf('合计') >= 0 && html2.indexOf('60.2') >= 0, '思考期同样有合计行');
+  const html3 = buildTip({ phase: 'estimate', text: '88.8 t/s', cls: 'warm', rate: 88.8 });
+  assert.ok(html3.indexOf('合计') >= 0 && html3.indexOf('…s_cc') >= 0, '主会话生成期同样列出明细与合计');
+  // 无槽位时任何状态都不出行
+  const emptyTip = vm.runInNewContext(bandHelpers + cardHelpers + '\n' + src.slice(blStart, blClose + 6) + '\nbuildLiveTip;', {
+    L: (zh, en) => zh, lastView: null,
+    speedChartHover: -1, speedTipSess: '', speedTipRebuild: null,
+    speedSpan: (started, ended) => started ? { start: 'S', end: ended ? 'E' : '' } : null,
+    Date: { now: () => now },
+    state: { cost: 0 },
+    fmt: v => String(v || 0), countFmt: v => String(v || 0), fmtMoney: usd => '$' + usd.toFixed(2),
+    subRate: { slots: {}, sum: { rate: null, at: 0, count: 0 } },
+  });
+  const html4 = emptyTip({ phase: 'tool' });
+  assert.ok(html4.indexOf('子代理 …') < 0 && html4.indexOf('合计 估') < 0, '无槽位不出子代理行');
 });
 
 /* ---------- v158：Skill 运行期「技能名·执行中」 ---------- */
