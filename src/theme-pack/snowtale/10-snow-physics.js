@@ -1994,7 +1994,7 @@ function zuSnowCreateSimulation(opts) {
       }
       else { man.region = manRegion; man.x = manX; man.bottomY = manTop - radii[0]; placedSnowmen.push(man); }
     }
-    piles = next; ranges = nextRanges; ledges = nextLedges; plowSurfaces = plowSurfacesOf(surfaces, width); plow = null; plowClock = 0; plowChain = []; sleigh = null; sleighClock = 0; meteors = []; meteorClock = 0; occupancyDirty = true;
+    piles = next; ranges = nextRanges; ledges = nextLedges; plowSurfaces = plowSurfacesOf(surfaces, width); plow = null; plowClock = 0; plowChain = []; sleigh = null; sleighClock = 0; meteors = []; meteorClock = 0; cannons = []; occupancyDirty = true;
     /* R2-P1A: roles/allowed/subtypes must follow the NEW surface order, otherwise a capsule that
      * appears/disappears/reorders at runtime is matched against stale indices (auto trigger, buddy
      * eligibility and vehicle gates would all read the wrong surface). */

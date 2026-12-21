@@ -1340,6 +1340,18 @@ test("D22m 重锚只往下落：同窗格唯一的非胶囊面在雪人原来站
   assert.ok(Math.abs(sim.ledger().error) < 1e-6, "雪量入账、守恒：" + sim.ledger().error);
 });
 
+test("V04 伙伴的雪球炮在途时面序收缩（从最后一个面打出的炮，那个面的下标越界）：之后的帧照常推进，不抛异常", () => {
+  const sim = makeSim({ buddies: true });
+  let pending = -1;
+  for (let t = 0; t < 60 * 240 && pending < 0; t++) { sim.advance(1 / 60); if (sim.snapshot().cannons.some((c) => c.region === GROUND)) pending = t; }
+  assert.ok(pending >= 0, "前提：有一枚从地面打出的炮在途");
+  const w = world();
+  assert.equal(sim.setGeometry([w[LEDGE], w[GROUND]], { width: W, height: 800 }, null), true, "状态胶囊撤掉：面数 3 → 2，地面的下标前移");
+  assert.equal(sim.snapshot().cannons.length, 0, "几何变更时在途的炮一并清掉");
+  assert.doesNotThrow(() => step(sim, 3), "接下来的帧照常推进（基线：炮击发的那一刻 Cannot read properties of undefined (reading 'x0')）");
+  assert.ok(sim.snapshot().buddies.length >= 1 && Number.isFinite(sim.snapshot().buddies[0].x), "伙伴与场景还在：" + JSON.stringify(sim.snapshot().buddies[0]));
+});
+
 test("D15b 伙伴堆的自动雪人被整排胶囊罩住、挪到卡片旁地面上：还是自动件（以后超预算照样让位），只是位置登记上去", () => {
   const sim = makeSim({ buddies: true, surfaces: world().filter((s) => s.kind !== "capsule") });   /* 同 D04c：去掉胶囊微表面，欢迎雪人才堆得成 */
   sim.setBuddyCounts({ buddyPuppy: 1, buddyPenguin: 0, buddyReindeer: 0, buddyGingerbread: 0, buddyPolarBear: 0, buddyElf: 0 });
