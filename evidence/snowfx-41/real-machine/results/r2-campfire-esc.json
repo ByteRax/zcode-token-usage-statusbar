@@ -1,0 +1,61 @@
+{
+ "at": "2026-12-20T22:44:50.179Z",
+ "campfire": {
+  "default60s": {
+   "decor": {
+    "lamps": 2,
+    "icicles": 6,
+    "campfire": 1,
+    "visitors": 1
+   }
+  },
+  "tall1000": {
+   "decor": {
+    "lamps": 2,
+    "icicles": 6,
+    "campfire": 1,
+    "visitors": 1
+   }
+  },
+  "locateShots": [
+   "shots/r2-cf-locate-1.png",
+   "shots/r2-cf-locate-2.png"
+  ],
+  "clickAttempted": false,
+  "switchLog": [
+   {
+    "at": "1024x700+30s",
+    "decor": {
+     "lamps": 0,
+     "icicles": 6,
+     "campfire": 1,
+     "visitors": 1
+    }
+   },
+   {
+    "at": "1440x1000+30s",
+    "decor": {
+     "lamps": 2,
+     "icicles": 6,
+     "campfire": 1,
+     "visitors": 1
+    }
+   },
+   {
+    "at": "back-1440x900+30s",
+    "decor": {
+     "lamps": 2,
+     "icicles": 6,
+     "campfire": 1,
+     "visitors": 2
+    }
+   }
+  ],
+  "note1024": "落在哪看 switchLog 里 1024x700 行的 decor 计数；<40px 侧区按设计可挪到别的地面"
+ },
+ "esc": {
+  "expandedAfterOpen": "true",
+  "expandedAfterEsc": "false",
+  "collapsed": true
+ }
+}

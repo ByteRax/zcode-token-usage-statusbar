@@ -877,13 +877,46 @@
         /* 没有实时统计可看时按宿主 control 判在途（zuThemeControlBusy）。2026-12-19 之前这里拿 "idle" 比较，而宿主没有这个阶段：
          * 已结束的会话只要没有可看的统计（重启后、切会话后、末轮 turnHeader 滑出尾窗）就一直算忙，雪景粒子 ÷3、不出自动雪橇。
          * 草稿会话（宿主把还没发过第一条输入的会话标成 data-session-id="draft"，没有可绑定的 store）同理：按宿主的 draft 阶段算闲。 */
-        var themeControl = snap0 && h && snap0.sessionId === h.sid ? snap0.control : null;
+        /* SnowFX 4.1 · 审查 B P1-1：control 快照原先只在「没有可看的统计」分支里读（snap0），而完成轮的统计在尾窗内恒非空，
+         * 于是 themeControl 恒 null、running→completedSuccess 边沿从不评估——默认配置下 success／submitPulse 基本发不出。
+         * 这里补一条 ≤4Hz 的 control 读（同一 handleSnapshot 快照记录，不 getState），只在有统计可看时才读。 */
+        var snapTheme = snap0 || null;
+        if (!snapTheme && h && !h.dead && bridge.handle && h.store) {
+          var ctlNow = Date.now();
+          if (!(h.__zuThemeCtlAt >= 0) || ctlNow - h.__zuThemeCtlAt >= 250) {
+            h.__zuThemeCtlAt = ctlNow;
+            try { var snapC = handleSnapshot(h); if (snapC && snapC.sessionId === h.sid) snapTheme = snapC; } catch (eC) { }
+          } else if (h.__zuThemeCtl) snapTheme = h.__zuThemeCtl;
+          if (snapTheme) h.__zuThemeCtl = snapTheme;
+        }
+        var themeControl = snapTheme && h && snapTheme.sessionId === h.sid ? snapTheme.control : null;
         if (!themeControl && !h && (instSid || pickedSid) === "draft") themeControl = { phase: "draft" };
         var nextThemeBusy = stats ? !stats.complete && stats.state !== "failed" && stats.phase !== "error" : zuThemeControlBusy(themeControl);
         if (zuThemePaneBusy !== nextThemeBusy) {
           zuThemePaneBusy = nextThemeBusy;
           if (typeof zuThemeSession !== "undefined" && zuThemeSession) {
             try { zuThemeSession.workChanged(); } catch (themeError) { }
+          }
+        }
+        /* SnowFX 4.1：离散场景事件（桥 type "event"，工作包裁决）。成功＝control 的 running→completedSuccess
+         * 逐 pane 真边沿（30s 冷却在会话侧）；错误＝stats.state==="failed" 上升沿（10s 冷却）；提交脉冲＝
+         * draft→running 边沿。逐 pane 状态记在本 pane 桥接句柄上，换代即弃。输入脉冲与限流横幅两类没有
+         * 不新增宿主 DOM 扫描的观测点（裁决禁止），本轮只进协议、Core 不产源（05-theme-session 注释同）。 */
+        if (typeof zuThemeSession !== "undefined" && zuThemeSession && typeof zuThemeSession.themeEvent === "function") {
+          var tPhase = themeControl && typeof themeControl.phase === "string" ? themeControl.phase : "";
+          if (h && tPhase && h.__zuThemePhase !== tPhase) {
+            var tPrev = h.__zuThemePhase || "";
+            h.__zuThemePhase = tPhase;
+            if (tPrev === "running" && tPhase === "completedSuccess") { try { zuThemeSession.themeEvent("success"); } catch (eT1) { } }
+            if (tPrev === "draft" && tPhase === "running") { try { zuThemeSession.themeEvent("submitPulse"); } catch (eT2) { } }
+          }
+          /* 审查 B P1-2：失败上升沿只认「本次订阅亲历过未完成→完成」的轮（observedLive）。刚绑定／切会话重绑时
+           * tracker 从快照一步到位重建出的历史失败轮不算——初始化快照不重播事件。 */
+          var tFail = !!(stats && stats.state === "failed");
+          if (h && tFail !== (h.__zuThemeFail === true)) {
+            var tFailLive = tFail && stats.observedLive === true;
+            h.__zuThemeFail = tFail;
+            if (tFailLive) { try { zuThemeSession.themeEvent("error"); } catch (eT3) { } }
           }
         }
       }
@@ -897,6 +930,37 @@
         if (evRate != null) {
           stats = Object.assign({}, stats, { characterRate: evRate });
         }
+      }
+      /* SnowFX 4.1：ai 快照喂拍（每拍合并进会话侧的 4Hz 节流）。速度用事件归约器的本轮实时速率（evRate，
+       * 上面刚取过，直接复用；只在轮未完成时有效）；相位提示按 tracker 相位（tool＞速率＞writing＞thinking）；
+       * 上下文/额度只喂归一前百分比（会话侧再归一为枚举）：上下文沿用本 pane 的 ctxBandOf 口径（lastBand.pct，
+       * DB 最近完成请求口径——updateLive 切片无 document，原 aria-label 读数不可达且禁新增宿主 DOM 扫描），
+       * 额度取「明确选中来源」各窗口已用百分比的最大值（多来源只按现有选中语义，不自行平均）。 */
+      if (typeof zuThemeSession !== "undefined" && zuThemeSession && typeof zuThemeSession.aiUpdate === "function") {
+        try {
+          var aiLive = stats && !stats.complete && stats.state !== "failed" && stats.phase !== "error";
+          var aiHint = null;
+          if (aiLive) {
+            if (stats.runningTool || stats.phase === "tool") aiHint = "tool";
+            else if (typeof evRate === "number" && isFinite(evRate) && evRate > 0) aiHint = "generating";
+            else if (stats.phase === "writing") aiHint = "generating";
+            else if (stats.phase === "thinking") aiHint = "thinking";
+          }
+          var aiQuotaPct = null;
+          if (lastQuota && lastQuota.windows && typeof lastQuota.windows === "object") {
+            for (var qk in lastQuota.windows) {
+              if (!Object.prototype.hasOwnProperty.call(lastQuota.windows, qk)) continue;
+              var qw = lastQuota.windows[qk];
+              if (qw && typeof qw.percent === "number" && isFinite(qw.percent) && qw.percent >= 0) aiQuotaPct = aiQuotaPct === null ? qw.percent : Math.max(aiQuotaPct, qw.percent);
+            }
+          }
+          zuThemeSession.aiUpdate({
+            tps: aiLive && typeof evRate === "number" && isFinite(evRate) ? evRate : null,
+            phase: aiHint,
+            contextPct: lastBand && isFinite(lastBand.pct) ? lastBand.pct : null,
+            quotaPct: aiQuotaPct,
+          });
+        } catch (eT0) { }
       }
       var wasLive = liveKindCur === "live";
       /* rview=真实视图（tooltip、失鲜标记只读它）；view=展示视图（展示协调器按防抖/节流给出的

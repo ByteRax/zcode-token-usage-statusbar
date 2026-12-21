@@ -415,7 +415,34 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  lang: req.lang === "en" ? "en" : "zh", tokens: req.tokens, stage: "resolve", seq: 0, rcv: 0, tot: 0, canc: true, cx: false,
  tr: 0, cached: 0, lock: null, byKey: null, instance: null, nonce: null, token: null, error: null, detail: null, finished: false, pf: false,
  lp: 0, rdy: null, cjc: null, tt: null, dw: [], flights: new Set() });
- const getDoc = () => themeStore.get();
+ 
+
+
+
+ const rawDoc = () => themeStore.get();
+ 
+
+
+ const MIG = typeof themeStore.migrate === "function" && typeof themeContract.migrateSettings === "function";
+ var migSig = null, migDone = false, migAt = 0, lastIncompatSig = null;
+ const getDoc = () => {
+ const got = MIG ? themeStore.get(schemas()) : themeStore.get();
+ var incompatSig = got.ok && Array.isArray(got.incompatible) && got.incompatible.length ? got.incompatible.join(",") : null;
+ if (incompatSig && incompatSig !== lastIncompatSig) { lastIncompatSig = incompatSig; try { LOG("theme settings incompatible with installed schema (kept as-is):", incompatSig); } catch (e) {} }
+   else if (!incompatSig) lastIncompatSig = null;    
+ if (MIG && got.ok && got.migrated) {
+ const sig = JSON.stringify(got.doc.settings);
+ if (migSig !== sig || (!migDone && now() - migAt >= 5000)) {
+ migSig = sig; migDone = false; migAt = now();
+ void Promise.resolve(themeStore.migrate(schemas())).then((res) => {
+ if (!res || !res.ok) return;
+ migDone = true;
+ if (res.changed !== false && res.doc) { try { cast(res.doc); } catch (e) {} }
+ }, () => {});
+ }
+ }
+ return got;
+ };
  const pullCat = async () => { if (!trustOk() || !srcs().length) throw err("channel_unconfigured"); return accept(await fCat(srcs())); };
  async function resolve(op) {
  const got = getDoc();
@@ -495,7 +522,7 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  tTok.set(op.token, { operationId: op.id, wcId: op.wcId });
  const doc = getDoc();
  pushThemeEvent(op.wc, { type: "trial", operationId: op.id, themeId: op.themeId, lockDigest: op.lock.digest, instance: op.instance, nonce: op.nonce, token: op.token,
- settings: settingsFor(op.themeId), runtime: doc.ok && doc.doc.runtime ? doc.doc.runtime : { quality: "adaptive" } });
+ settings: trialSettings(op, doc), runtime: doc.ok && doc.doc.runtime ? doc.doc.runtime : { quality: "adaptive" } });
  step(op);
  await new Promise((resolve, reject) => {
  op.rdy = resolve;
@@ -676,6 +703,24 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  
 
  const settingsFor = (themeId) => { const got = getDoc(), cur = got.ok ? got.doc.settings[themeId] : null; return plain(cur) ? cur : (schemas()[themeId] || {}).defaults || {}; };
+ 
+
+
+ function trialSettings(op, doc) {
+ const cur = doc.ok && plain(doc.doc.settings[op.themeId]) ? doc.doc.settings[op.themeId] : null;
+ const entry = op.lock && Array.isArray(op.lock.packages) ? op.lock.packages.find((p) => p.id === op.themeId + ".schema") : null;
+ let schema = null;
+ if (entry) { try { schema = schemaOf(fs.readFileSync(oP(entry.rawSha256)).toString("utf8")); } catch (e) {} }
+ 
+
+ if (!schema) return (schemas()[op.themeId] || {}).defaults || {};
+ if (!MIG) return cur || schema.defaults || {};
+ const r = TC.migrateSettings(schema, cur || schema.defaults);
+ return r.ok ? r.value : (cur || schema.defaults || {});
+ }
+ 
+
+
  function schemas() {
  const out = {}, seen = new Set(), take = (lock) => {
  if (!lock || seen.has(lock.themeId)) return;
@@ -684,9 +729,9 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  if (!entry) return;
  try { const obj = schemaOf(fs.readFileSync(oP(entry.rawSha256)).toString("utf8")); if (obj) out[lock.themeId] = obj; } catch (e) {}
  };
- for (const lock of locks()) take(lock);
- const got = getDoc();
- take(got.ok ? got.doc.lock : null);
+ const got = rawDoc();
+ if (got.ok && got.doc.lock) take(got.doc.lock);
+ for (const lock of locks().slice().sort((a, b) => b.catalogSequence - a.catalogSequence)) take(lock);
  return out;
  }
  function list(wc) {

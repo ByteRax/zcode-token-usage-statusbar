@@ -1,0 +1,543 @@
+{
+ "at": "2026-12-20T20:56:50.577Z",
+ "samples": [
+  {
+   "t": 4431794,
+   "tier": 0,
+   "reason": "policy_adaptive",
+   "cost": 5.1,
+   "frames": 2527,
+   "vis": 166,
+   "atS": 1
+  },
+  {
+   "t": 4432858,
+   "tier": 0,
+   "reason": "policy_adaptive",
+   "cost": 15.6,
+   "frames": 2550,
+   "vis": 156,
+   "atS": 2
+  },
+  {
+   "t": 4433892,
+   "tier": 1,
+   "reason": "budget_over_3s",
+   "cost": 11.8,
+   "frames": 2576,
+   "vis": 68,
+   "atS": 3
+  },
+  {
+   "t": 4434938,
+   "tier": 1,
+   "reason": "budget_over_3s",
+   "cost": 13.3,
+   "frames": 2603,
+   "vis": 68,
+   "atS": 4
+  },
+  {
+   "t": 4435951,
+   "tier": 1,
+   "reason": "budget_over_3s",
+   "cost": 15.1,
+   "frames": 2629,
+   "vis": 68,
+   "atS": 5
+  },
+  {
+   "t": 4436958,
+   "tier": 2,
+   "reason": "budget_over_3s",
+   "cost": 13.2,
+   "frames": 2652,
+   "vis": 65,
+   "atS": 6
+  },
+  {
+   "t": 4438002,
+   "tier": 2,
+   "reason": "budget_over_3s",
+   "cost": 13.6,
+   "frames": 2672,
+   "vis": 66,
+   "atS": 7
+  },
+  {
+   "t": 4439059,
+   "tier": 2,
+   "reason": "budget_over_3s",
+   "cost": 13.9,
+   "frames": 2695,
+   "vis": 64,
+   "atS": 8
+  },
+  {
+   "t": 4440167,
+   "tier": 3,
+   "reason": "budget_over_3s",
+   "cost": 16.9,
+   "frames": 2712,
+   "vis": 67,
+   "atS": 9
+  },
+  {
+   "t": 4441222,
+   "tier": 3,
+   "reason": "budget_over_3s",
+   "cost": 7.9,
+   "frames": 2726,
+   "vis": 67,
+   "atS": 10
+  },
+  {
+   "t": 4442274,
+   "tier": 3,
+   "reason": "budget_over_3s",
+   "cost": 17.6,
+   "frames": 2743,
+   "vis": 68,
+   "atS": 12
+  },
+  {
+   "t": 4443316,
+   "tier": 3,
+   "reason": "budget_over_3s",
+   "cost": 13,
+   "frames": 2756,
+   "vis": 67,
+   "atS": 13
+  },
+  {
+   "t": 4444397,
+   "tier": 3,
+   "reason": "budget_over_3s",
+   "cost": 0.5,
+   "frames": 2818,
+   "vis": 65,
+   "atS": 1
+  },
+  {
+   "t": 4445401,
+   "tier": 3,
+   "reason": "budget_over_3s",
+   "cost": 0.3,
+   "frames": 2879,
+   "vis": 66,
+   "atS": 2
+  },
+  {
+   "t": 4446403,
+   "tier": 3,
+   "reason": "budget_over_3s",
+   "cost": 0.5,
+   "frames": 2939,
+   "vis": 80,
+   "atS": 3
+  },
+  {
+   "t": 4447406,
+   "tier": 3,
+   "reason": "budget_over_3s",
+   "cost": 0.7,
+   "frames": 2999,
+   "vis": 240,
+   "atS": 4
+  },
+  {
+   "t": 4448409,
+   "tier": 3,
+   "reason": "budget_over_3s",
+   "cost": 0.5,
+   "frames": 3059,
+   "vis": 240,
+   "atS": 5
+  },
+  {
+   "t": 4449412,
+   "tier": 3,
+   "reason": "budget_over_3s",
+   "cost": 0.5,
+   "frames": 3119,
+   "vis": 257,
+   "atS": 6
+  },
+  {
+   "t": 4450421,
+   "tier": 3,
+   "reason": "budget_over_3s",
+   "cost": 0.5,
+   "frames": 3180,
+   "vis": 335,
+   "atS": 7
+  },
+  {
+   "t": 4451424,
+   "tier": 3,
+   "reason": "budget_over_3s",
+   "cost": 0.3,
+   "frames": 3240,
+   "vis": 336,
+   "atS": 8
+  },
+  {
+   "t": 4452427,
+   "tier": 3,
+   "reason": "budget_over_3s",
+   "cost": 0.5,
+   "frames": 3300,
+   "vis": 333,
+   "atS": 9
+  },
+  {
+   "t": 4453430,
+   "tier": 3,
+   "reason": "budget_over_3s",
+   "cost": 0.3,
+   "frames": 3360,
+   "vis": 329,
+   "atS": 10
+  },
+  {
+   "t": 4454432,
+   "tier": 3,
+   "reason": "budget_over_3s",
+   "cost": 0.6,
+   "frames": 3420,
+   "vis": 322,
+   "atS": 11
+  },
+  {
+   "t": 4455435,
+   "tier": 3,
+   "reason": "budget_over_3s",
+   "cost": 0.5,
+   "frames": 3480,
+   "vis": 323,
+   "atS": 12
+  },
+  {
+   "t": 4456438,
+   "tier": 3,
+   "reason": "budget_over_3s",
+   "cost": 0.6,
+   "frames": 3540,
+   "vis": 318,
+   "atS": 13
+  },
+  {
+   "t": 4457441,
+   "tier": 3,
+   "reason": "budget_over_3s",
+   "cost": 0.5,
+   "frames": 3600,
+   "vis": 313,
+   "atS": 14
+  },
+  {
+   "t": 4458443,
+   "tier": 3,
+   "reason": "budget_over_3s",
+   "cost": 0.5,
+   "frames": 3660,
+   "vis": 313,
+   "atS": 15
+  },
+  {
+   "t": 4459447,
+   "tier": 2,
+   "reason": "budget_under_15s",
+   "cost": 0.4,
+   "frames": 3721,
+   "vis": 318,
+   "atS": 16
+  },
+  {
+   "t": 4460451,
+   "tier": 2,
+   "reason": "budget_under_15s",
+   "cost": 0.5,
+   "frames": 3781,
+   "vis": 317,
+   "atS": 17
+  },
+  {
+   "t": 4461454,
+   "tier": 2,
+   "reason": "budget_under_15s",
+   "cost": 0.4,
+   "frames": 3841,
+   "vis": 313,
+   "atS": 18
+  },
+  {
+   "t": 4462457,
+   "tier": 2,
+   "reason": "budget_under_15s",
+   "cost": 0.4,
+   "frames": 3901,
+   "vis": 317,
+   "atS": 19
+  },
+  {
+   "t": 4463459,
+   "tier": 2,
+   "reason": "budget_under_15s",
+   "cost": 0.4,
+   "frames": 3961,
+   "vis": 317,
+   "atS": 20
+  },
+  {
+   "t": 4464460,
+   "tier": 2,
+   "reason": "budget_under_15s",
+   "cost": 0.4,
+   "frames": 4021,
+   "vis": 320,
+   "atS": 21
+  },
+  {
+   "t": 4465461,
+   "tier": 2,
+   "reason": "budget_under_15s",
+   "cost": 0.4,
+   "frames": 4081,
+   "vis": 324,
+   "atS": 22
+  },
+  {
+   "t": 4466464,
+   "tier": 2,
+   "reason": "budget_under_15s",
+   "cost": 0.3,
+   "frames": 4141,
+   "vis": 326,
+   "atS": 23
+  },
+  {
+   "t": 4467467,
+   "tier": 2,
+   "reason": "budget_under_15s",
+   "cost": 0.2,
+   "frames": 4201,
+   "vis": 323,
+   "atS": 24
+  },
+  {
+   "t": 4468470,
+   "tier": 2,
+   "reason": "budget_under_15s",
+   "cost": 0.5,
+   "frames": 4261,
+   "vis": 320,
+   "atS": 25
+  },
+  {
+   "t": 4469473,
+   "tier": 2,
+   "reason": "budget_under_15s",
+   "cost": 0.5,
+   "frames": 4322,
+   "vis": 314,
+   "atS": 26
+  },
+  {
+   "t": 4470476,
+   "tier": 2,
+   "reason": "budget_under_15s",
+   "cost": 0.2,
+   "frames": 4382,
+   "vis": 321,
+   "atS": 27
+  },
+  {
+   "t": 4471479,
+   "tier": 2,
+   "reason": "budget_under_15s",
+   "cost": 0.3,
+   "frames": 4442,
+   "vis": 327,
+   "atS": 28
+  },
+  {
+   "t": 4472481,
+   "tier": 2,
+   "reason": "budget_under_15s",
+   "cost": 0.4,
+   "frames": 4502,
+   "vis": 326,
+   "atS": 29
+  },
+  {
+   "t": 4473484,
+   "tier": 2,
+   "reason": "budget_under_15s",
+   "cost": 0.3,
+   "frames": 4562,
+   "vis": 324,
+   "atS": 30
+  },
+  {
+   "t": 4474487,
+   "tier": 1,
+   "reason": "budget_under_15s",
+   "cost": 0.4,
+   "frames": 4622,
+   "vis": 317,
+   "atS": 31
+  },
+  {
+   "t": 4475490,
+   "tier": 1,
+   "reason": "budget_under_15s",
+   "cost": 0.3,
+   "frames": 4682,
+   "vis": 315,
+   "atS": 32
+  },
+  {
+   "t": 4476493,
+   "tier": 1,
+   "reason": "budget_under_15s",
+   "cost": 0.4,
+   "frames": 4742,
+   "vis": 315,
+   "atS": 33
+  },
+  {
+   "t": 4477495,
+   "tier": 1,
+   "reason": "budget_under_15s",
+   "cost": 0.3,
+   "frames": 4802,
+   "vis": 319,
+   "atS": 34
+  },
+  {
+   "t": 4478499,
+   "tier": 1,
+   "reason": "budget_under_15s",
+   "cost": 0.3,
+   "frames": 4863,
+   "vis": 320,
+   "atS": 35
+  },
+  {
+   "t": 4479502,
+   "tier": 1,
+   "reason": "budget_under_15s",
+   "cost": 0.5,
+   "frames": 4923,
+   "vis": 315,
+   "atS": 36
+  },
+  {
+   "t": 4480505,
+   "tier": 1,
+   "reason": "budget_under_15s",
+   "cost": 0.3,
+   "frames": 4983,
+   "vis": 318,
+   "atS": 37
+  },
+  {
+   "t": 4481507,
+   "tier": 1,
+   "reason": "budget_under_15s",
+   "cost": 0.5,
+   "frames": 5043,
+   "vis": 325,
+   "atS": 38
+  },
+  {
+   "t": 4482509,
+   "tier": 1,
+   "reason": "budget_under_15s",
+   "cost": 0.5,
+   "frames": 5103,
+   "vis": 318,
+   "atS": 39
+  },
+  {
+   "t": 4483512,
+   "tier": 1,
+   "reason": "budget_under_15s",
+   "cost": 0.4,
+   "frames": 5163,
+   "vis": 312,
+   "atS": 40
+  },
+  {
+   "t": 4484514,
+   "tier": 1,
+   "reason": "budget_under_15s",
+   "cost": 0.4,
+   "frames": 5223,
+   "vis": 311,
+   "atS": 41
+  },
+  {
+   "t": 4485517,
+   "tier": 1,
+   "reason": "budget_under_15s",
+   "cost": 0.4,
+   "frames": 5283,
+   "vis": 309,
+   "atS": 42
+  },
+  {
+   "t": 4486520,
+   "tier": 1,
+   "reason": "budget_under_15s",
+   "cost": 0.4,
+   "frames": 5343,
+   "vis": 301,
+   "atS": 43
+  },
+  {
+   "t": 4487524,
+   "tier": 1,
+   "reason": "budget_under_15s",
+   "cost": 0.3,
+   "frames": 5404,
+   "vis": 293,
+   "atS": 44
+  },
+  {
+   "t": 4488527,
+   "tier": 1,
+   "reason": "budget_under_15s",
+   "cost": 0.4,
+   "frames": 5464,
+   "vis": 288,
+   "atS": 45
+  },
+  {
+   "t": 4489528,
+   "tier": 0,
+   "reason": "budget_under_15s",
+   "cost": 0.3,
+   "frames": 5524,
+   "vis": 292,
+   "atS": 46
+  }
+ ],
+ "baseline": {
+  "t": 4430764,
+  "tier": 0,
+  "reason": "policy_adaptive",
+  "cost": 0.3,
+  "frames": 2503,
+  "vis": 168
+ },
+ "throttleDownAtS": 3,
+ "minTier": 3,
+ "recoveredAtS": 46,
+ "verdict": {
+  "droppedTier": 3,
+  "downAtS": 3,
+  "recoveredAtS": 46
+ }
+}

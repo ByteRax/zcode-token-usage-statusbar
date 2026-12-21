@@ -1,0 +1,223 @@
+{
+ "tag": "sfx41",
+ "mode": "hog",
+ "at": "2026-12-20T20:56:13.972Z",
+ "baseline": {
+  "sec": 0,
+  "tier": 0,
+  "reason": "policy_adaptive",
+  "cost": 0.6,
+  "vis": 323,
+  "dropped": 0,
+  "p95": 0.75,
+  "over": 0
+ },
+ "shot": "~/Workspace/AI/Python/snowfx41-run/shots/sb-quality/sfx41-1-hog.png",
+ "hogFrames": 2189,
+ "every": 11,
+ "recoveredSec": 0,
+ "samples": [
+  {
+   "at": 2,
+   "sec": 2,
+   "tier": 0,
+   "reason": "policy_adaptive",
+   "cost": 0.6,
+   "vis": 329,
+   "dropped": 0.082,
+   "p95": 0.75,
+   "over": 0
+  },
+  {
+   "at": 4,
+   "sec": 4,
+   "tier": 0,
+   "reason": "policy_adaptive",
+   "cost": 0.4,
+   "vis": 330,
+   "dropped": 0.082,
+   "p95": 0.75,
+   "over": 0
+  },
+  {
+   "at": 6,
+   "sec": 6,
+   "tier": 0,
+   "reason": "policy_adaptive",
+   "cost": 0.9,
+   "vis": 328,
+   "dropped": 0.082,
+   "p95": 1.25,
+   "over": 0
+  },
+  {
+   "at": 8,
+   "sec": 8,
+   "tier": 0,
+   "reason": "policy_adaptive",
+   "cost": 0.5,
+   "vis": 334,
+   "dropped": 0.082,
+   "p95": 0.75,
+   "over": 0
+  },
+  {
+   "at": 10,
+   "sec": 10,
+   "tier": 0,
+   "reason": "policy_adaptive",
+   "cost": 0.7,
+   "vis": 319,
+   "dropped": 0.082,
+   "p95": 0.75,
+   "over": 0
+  },
+  {
+   "at": 12,
+   "sec": 12,
+   "tier": 0,
+   "reason": "policy_adaptive",
+   "cost": 0.7,
+   "vis": 319,
+   "dropped": 0.082,
+   "p95": 0.75,
+   "over": 0
+  },
+  {
+   "at": 14,
+   "sec": 14,
+   "tier": 0,
+   "reason": "policy_adaptive",
+   "cost": 0.6,
+   "vis": 317,
+   "dropped": 0.082,
+   "p95": 0.75,
+   "over": 0
+  },
+  {
+   "at": 16,
+   "sec": 16,
+   "tier": 0,
+   "reason": "policy_adaptive",
+   "cost": 0.6,
+   "vis": 319,
+   "dropped": 0.082,
+   "p95": 1.25,
+   "over": 0
+  },
+  {
+   "at": 18,
+   "sec": 18,
+   "tier": 0,
+   "reason": "policy_adaptive",
+   "cost": 0.7,
+   "vis": 315,
+   "dropped": 0.082,
+   "p95": 0.75,
+   "over": 0
+  },
+  {
+   "at": 20,
+   "sec": 20,
+   "tier": 0,
+   "reason": "policy_adaptive",
+   "cost": 0.5,
+   "vis": 332,
+   "dropped": 0.082,
+   "p95": 0.75,
+   "over": 0
+  },
+  {
+   "at": 22,
+   "sec": 22,
+   "tier": 0,
+   "reason": "policy_adaptive",
+   "cost": 0.4,
+   "vis": 329,
+   "dropped": 0.082,
+   "p95": 0.75,
+   "over": 0
+  },
+  {
+   "at": 24,
+   "sec": 24,
+   "tier": 0,
+   "reason": "policy_adaptive",
+   "cost": 0.3,
+   "vis": 318,
+   "dropped": 0.082,
+   "p95": 0.75,
+   "over": 0
+  },
+  {
+   "at": 26,
+   "sec": 26,
+   "tier": 0,
+   "reason": "policy_adaptive",
+   "cost": 0.5,
+   "vis": 317,
+   "dropped": 0.082,
+   "p95": 0.75,
+   "over": 0
+  },
+  {
+   "at": 28,
+   "sec": 28,
+   "tier": 0,
+   "reason": "policy_adaptive",
+   "cost": 0.3,
+   "vis": 315,
+   "dropped": 0.082,
+   "p95": 0.75,
+   "over": 0
+  },
+  {
+   "at": 30,
+   "sec": 30,
+   "tier": 0,
+   "reason": "policy_adaptive",
+   "cost": 0.2,
+   "vis": 325,
+   "dropped": 0.082,
+   "p95": 0.75,
+   "over": 0
+  },
+  {
+   "at": 32,
+   "sec": 32,
+   "tier": 0,
+   "reason": "policy_adaptive",
+   "cost": 0.5,
+   "vis": 331,
+   "dropped": 0.082,
+   "p95": 0.75,
+   "over": 0
+  },
+  {
+   "at": 34,
+   "sec": 34,
+   "tier": 0,
+   "reason": "policy_adaptive",
+   "cost": 0.3,
+   "vis": 321,
+   "dropped": 0.082,
+   "p95": 0.75,
+   "over": 0
+  },
+  {
+   "at": 36,
+   "sec": 36,
+   "tier": 0,
+   "reason": "policy_adaptive",
+   "cost": 0.4,
+   "vis": 285,
+   "dropped": 0.082,
+   "p95": 0.75,
+   "over": 0
+  }
+ ],
+ "maxTier": 0,
+ "minTier": 0,
+ "maxDropped": 0.082,
+ "maxP95": 1.25
+}

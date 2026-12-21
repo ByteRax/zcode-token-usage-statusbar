@@ -30,7 +30,11 @@ function zuThemeBrighten(hex, whiteFraction) {
   return "#" + ch(0) + ch(1) + ch(2);
 }
 
-function zuThemePaintSnow(ctx, snapshot, light) {
+/* SnowFX 4.1 · F2：motion 是可选的第 4 参（每片雪花的 [vx,vy] 速度估计，由渲染器每帧用
+ * raxSnowFlakeMotion 算好后传入；省略时退化到快照自带的 vx/vy 或静止）。既有三参调用不变。
+ * counts 是可选的第 5 参（{bokeh,streak,normal} 复用对象）：与 GPU getStats 同口径的雪花分类
+ * 计数（虚焦／拖影／普通），供双后端一致性对拍；省略时不做任何额外工作。 */
+function zuThemePaintSnow(ctx, snapshot, light, motion, counts) {
   /* 堆雪（Canvas2D 兼容后端）：顶线就是与 GPU 同一个显示轮廓构造器（39-snow-display）输出的 ≤3.5px
    * 采样折线本身，两条后端的雪面剪影逐点相同（R01「兼容后端顶线差 ≤1 CSS px」以构造保证，偏差为 0；
    * PCHIP 采样已足够平滑，不再另过一遍二次曲线）。材质与 GLSL 版同规则：薄雪半透明（厚度不足 1.8px
@@ -109,59 +113,112 @@ function zuThemePaintSnow(ctx, snapshot, light) {
   ctx.globalAlpha = 1;
   /* SnowTale layers carry their own alpha; Canvas2D y is top-down so hNorm = 1 - y/height. */
   var layerAlpha = [[0.36, 0.56], [0.65, 0.85], [0.88, 1.0]];
-  var snow = ZU_TOKENS.scene["env-snow-crystal"], gold = ZU_TOKENS.scene["env-sun"];
+  var snow = ZU_TOKENS.scene["env-snow-crystal"], gold = "rgb(" + RAX_SNOW_POWDER.edge.join(",") + ")";   /* SnowFX 4.1：粉雪光晕取冷白（与 GPU 图集同源），不再用暖金 */
   var crystalWhite = zuThemeMix(snow, pureWhite, 0.82);
   var clock = Number.isFinite(snapshot.clock) ? snapshot.clock : 0;
   ctx.lineCap = "round"; ctx.lineJoin = "round";
-  snapshot.flakes.forEach(function (flake) {
+  snapshot.flakes.forEach(function (flake, fi) {
     var viewportHeight = snapshot.viewport && Number.isFinite(snapshot.viewport.height) ? snapshot.viewport.height : 745;
     var hNorm = Math.max(0, Math.min(1, 1 - flake.y / viewportHeight));
     var fade = 0.45 + 0.55 * Math.min(1, hNorm / 0.75);
     /* node.size is the full texture width; the texture is 96 units wide and
      * the six arms reach 0.45*96 = 43.2 units from the centre. */
     var x = flake.x, y = flake.y, size = (flake.visualRadius || flake.radius) * fade;
-    var arm = size * 0.45;
     var alphaRange = layerAlpha[flake.layer] || layerAlpha[2];
     var alpha = ((alphaRange[0] + alphaRange[1]) / 2) * fade;
+    /* SnowFX 4.1 · F2（照片级重绘后）：与 GPU 同一套共享判据——近层虚焦是连续带（直径 ≥14px 起
+     * raxSnowBokehAmount>0、22px 完全虚焦，柔度与半径随量连续）、近层快速粉雪／聚合沿速度方向
+     * 拖影（长度分两档，39 的 raxSnowStreakTier）。冰晶保留闪烁、不拖不虚。 */
+    var diam = Number.isFinite(flake.diameter) && flake.diameter > 0 ? flake.diameter : (flake.visualRadius || flake.radius) * 1.2;
+    var mv = motion && motion.length > fi * 2 + 1 ? [motion[fi * 2], motion[fi * 2 + 1]] :
+      (Number.isFinite(flake.vx) && Number.isFinite(flake.vy) ? [flake.vx, flake.vy] : null);
+    var speed = mv ? Math.hypot(mv[0], mv[1]) : 0;
+    var bokehAmt = flake.layer === 2 ? raxSnowBokehAmount(diam) : 0;
+    var isBokeh = bokehAmt > 0;
+    var isStreak = !isBokeh && !flake.sparkle && flake.layer === 2 && speed > 170 && hasGrad && mv;
+    alpha = Math.min(1, alpha * (0.88 + 0.24 * raxSnowFlakeZ(diam)));
+    if (isStreak) alpha *= 0.85; else if (isBokeh) alpha *= 0.9;
+    if (counts) { if (isBokeh) counts.bokeh++; else if (isStreak) counts.streak++; else counts.normal++; }
     if (flake.sparkle) {
-      /* SnowTale makeSparkleFlakeTexture: golden radial glow, six arms with
-       * two V-chevrons each, then a near-white core. */
+      /* 实心柔边冰晶（与 GPU 图集同规则，光栅差异允许）：不再画线稿——先一朵冷白粉雪柔光，
+       * 再画六枝实心菱形翼＋四枚小枝翼（一个 path 一次 fill），中心实心盘；亮度随 twinkle。 */
       var tw = Number.isFinite(snapshot.clock) ? (0.62 + 0.38 * Math.sin(clock * 4.2 + (flake.phase || 0) * 3)) : 1;
       var glowR = size * 0.34;
       if (hasGrad) {
         var gg = ctx.createRadialGradient(x, y, 0, x, y, glowR);
-        gg.addColorStop(0, zuThemeRgba(gold, 0.55));
+        gg.addColorStop(0, zuThemeRgba(gold, 0.30));
         gg.addColorStop(1, zuThemeRgba(gold, 0));
         ctx.globalAlpha = alpha * tw;
         ctx.fillStyle = gg;
+        ctx.beginPath(); ctx.arc(x, y, glowR, 0, Math.PI * 2); ctx.fill();
       } else {
-        ctx.globalAlpha = alpha * 0.65;
+        ctx.globalAlpha = alpha * 0.30;
         ctx.fillStyle = gold;
+        ctx.beginPath(); ctx.arc(x, y, glowR, 0, Math.PI * 2); ctx.fill();
       }
-      ctx.beginPath(); ctx.arc(x, y, glowR, 0, Math.PI * 2); ctx.fill();
-      ctx.globalAlpha = Math.min(1, alpha * tw + 0.18);
-      ctx.strokeStyle = crystalWhite;
-      ctx.lineWidth = Math.max(0.95, size * 0.0354);   /* 3.4 / 96 */
+      var armLen = size * 0.45, midAt = size * 0.24, wing = Math.max(0.9, size * 0.075);
       var rot = Number.isFinite(flake.rotation) ? flake.rotation : 0;
+      ctx.globalAlpha = Math.min(1, alpha * tw * 0.88);
+      ctx.fillStyle = crystalWhite;
       ctx.beginPath();
       for (var armIndex = 0; armIndex < 6; armIndex++) {
         var angle = rot + armIndex * Math.PI / 3, cos = Math.cos(angle), sin = Math.sin(angle);
-        ctx.moveTo(x, y); ctx.lineTo(x + cos * arm, y + sin * arm);
-        /* inner V at 20% and outer V at 33%, spread +-0.924 rad, length 11%/9.5% */
+        var px = -sin, py = cos;
+        /* 主枝实心翼：近心 → 中段两侧 → 尖，闭合四边形（一次 fill，无描边）。 */
+        ctx.moveTo(x + cos * size * 0.08, y + sin * size * 0.08);
+        ctx.lineTo(x + cos * midAt + px * wing, y + sin * midAt + py * wing);
+        ctx.lineTo(x + cos * armLen, y + sin * armLen);
+        ctx.lineTo(x + cos * midAt - px * wing, y + sin * midAt - py * wing);
+        ctx.closePath();
+        /* 上下成对小枝翼（20%／33% 处，±60° 附近），同样实心。 */
         var chevrons = [[0.20, 0.11], [0.33, 0.095]];
         for (var chevron = 0; chevron < 2; chevron++) {
           var frac = chevrons[chevron][0], len = chevrons[chevron][1];
           var bx = x + cos * size * frac, by = y + sin * size * frac;
           for (var side = -1; side <= 1; side += 2) {
-            var ba = angle + side * (Math.PI / 3.4);
-            ctx.moveTo(bx, by); ctx.lineTo(bx + Math.cos(ba) * size * len, by + Math.sin(ba) * size * len);
+            var ba = angle + side * (Math.PI / 3.4), bc = Math.cos(ba), bs = Math.sin(ba);
+            var bpx = -bs, bpy = bc, bl = size * len;
+            ctx.moveTo(bx, by);
+            ctx.lineTo(bx + bc * bl * 0.5 + bpx * wing * 0.7, by + bs * bl * 0.5 + bpy * wing * 0.7);
+            ctx.lineTo(bx + bc * bl, by + bs * bl);
+            ctx.lineTo(bx + bc * bl * 0.5 - bpx * wing * 0.7, by + bs * bl * 0.5 - bpy * wing * 0.7);
+            ctx.closePath();
           }
         }
       }
-      ctx.stroke();
-      ctx.globalAlpha = Math.min(1, alpha * tw + 0.22);
+      ctx.fill();
+      ctx.globalAlpha = Math.min(1, alpha * tw + 0.22) * 0.9;
       ctx.fillStyle = pureWhite;
       ctx.beginPath(); ctx.arc(x, y, size * 0.054, 0, Math.PI * 2); ctx.fill();   /* 5.2 / 96 */
+    } else if (isStreak) {
+      /* 拖影：渐变圆盘经 rotate(速度角)＋scaleX 拉伸成长条（与 GPU 实例批同一拉伸语义）；
+       * 长度档与 GPU 子帧同分档（≥330px/s 长档）。 */
+      var stretch = raxSnowStreakStretch(speed) * (raxSnowStreakTier(speed) === 0 ? 1.35 : 1);
+      ctx.save();
+      ctx.translate(x, y);
+      if (ctx.rotate) ctx.rotate(Math.atan2(mv[1], mv[0]));
+      if (ctx.scale) ctx.scale(stretch, 1);
+      var tr = Math.max(1.8, size * 0.30);
+      var tg = ctx.createRadialGradient(0, 0, 0, 0, 0, tr);
+      tg.addColorStop(0, zuThemeRgba(pureWhite, 0.95));
+      tg.addColorStop(0.4, zuThemeRgba(crystalWhite, 0.55));
+      tg.addColorStop(1, zuThemeRgba(gold, 0));
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = tg;
+      ctx.beginPath(); ctx.arc(0, 0, tr, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+      ctx.globalAlpha = 1;
+    } else if (isBokeh && hasGrad) {
+      /* 极近景虚焦：柔盘＋微亮环，半径与环亮度随虚焦量连续增强（GPU 按 39 的档选子帧）。 */
+      var br = Math.max(3, size * (0.30 + 0.16 * bokehAmt));
+      var bg = ctx.createRadialGradient(x, y, br * 0.55, x, y, br);
+      bg.addColorStop(0, zuThemeRgba(crystalWhite, 0.10 + 0.08 * bokehAmt));
+      bg.addColorStop(0.82, zuThemeRgba(crystalWhite, 0.30 + 0.16 * bokehAmt));
+      bg.addColorStop(1, zuThemeRgba(crystalWhite, 0));
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = bg;
+      ctx.beginPath(); ctx.arc(x, y, br, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = 1;
     } else {
       /* SnowTale makeFlakeTexture: soft warm-white radial glow fading to 0 at edge. */
       if (hasGrad) {
@@ -306,9 +363,13 @@ function zuThemePaintPlow(ctx, style, dir, waveMass) {
 
 /* One owned, clipped Canvas2D surface; no work is scheduled before mount. */
 function zuThemeCreateRenderer(opts) {
+  /* SnowFX 4.1 · F5：共享风场与模拟钟（围巾摆动相位与 GPU 一致）；没有接口的旧夹具回退到本地时钟。 */
+  function snowWind() { return raxSnowSimWind(opts.simulation); }
+  function snowClock() { return raxSnowSimClock(opts.simulation, animationTime); }
   var res = opts.res || null;
   var canvas = null, ctx = null, host = null, frame = null, epoch = 0, lastTime = null, lastDraw = null;
   var disposed = false, active = false, longFrames = 0, bindings = [], animationTime = 0, contactBuf = [];
+  var flakeTrack = {}, lastVelAt = null;   /* F2：雪花实际速度估计的复用状态（与 GPU 同一共享函数） */
   var drawnFrames = 0, particles = 0, objects = 0, backingPixels = 0, regions = 0;
   var failedModules = Object.create(null);
   function paintModule(name, paint, snapshot, light) {
@@ -369,6 +430,11 @@ function zuThemeCreateRenderer(opts) {
     var w = host.viewport.width, h = host.viewport.height;
     var pureWhite = zuThemeBrighten(ZU_TOKENS.scene["env-snow-crystal"], 0.92);
     var hasGrad = typeof ctx.createRadialGradient === "function";
+    /* F2：每帧一次的实际速度估计（相邻帧位移）。now 不动／倒退时退回 1/60。 */
+    var tNow = opts.now();
+    var dtF = lastVelAt === null || !(tNow > lastVelAt) ? 1 / 60 : Math.max(1 / 240, Math.min(0.1, (tNow - lastVelAt) / 1000));
+    lastVelAt = tNow;
+    var motion = raxSnowFlakeMotion(flakeTrack, snapshot.flakes, dtF);
     function paintSnowball(bx, by, br, brot) {
       if (hasGrad) {
         var g = ctx.createRadialGradient(bx - br * 0.24, by - br * 0.28, 0, bx, by, br * 1.1);
@@ -404,7 +470,7 @@ function zuThemeCreateRenderer(opts) {
       ctx.rect(right, r.y, r.x + r.width - right, r.height);
     });
     ctx.clip();
-    zuThemePaintSnow(ctx, snapshot, light);
+    zuThemePaintSnow(ctx, snapshot, light, motion);
     if (snapshot.glints && snapshot.glints.length) paintModule("glints", drawGlints, snapshot, light);
     ctx.restore();   /* 解除表面裁剪：以下所有前景角色允许完整伸出表面（雪人礼帽、伙伴头顶、鹿角、树尖、雪橇），不被齐头截断或胶囊挖洞 */
     drawContacts(snapshot, light);
@@ -420,6 +486,7 @@ function zuThemeCreateRenderer(opts) {
     if (snapshot.prizes && snapshot.prizes.length) paintModule("prizes", drawPrizes, snapshot, light);
     if (snapshot.auroras && snapshot.auroras.length) paintModule("auroras", drawAuroras, snapshot, light);
     if (snapshot.meteors && snapshot.meteors.length) paintModule("meteors", drawMeteors, snapshot, light);
+    if ((snapshot.icicles && snapshot.icicles.length) || (snapshot.lamps && snapshot.lamps.length) || snapshot.campfire) paintModule("decor", drawDecor, snapshot, light);
     if (snapshot.trees && snapshot.trees.length) paintModule("trees", drawTrees, snapshot, light);
     if (snapshot.sleigh) paintModule("sleigh", drawSleigh, snapshot, light);
     if (snapshot.plow || snapshot.plowExit) paintModule("plow", drawPlow, snapshot, light);
@@ -462,7 +529,9 @@ function zuThemeCreateRenderer(opts) {
       if (typeof ctx.roundRect === "function") ctx.roundRect(man.x - R * 0.85, hy + R * 0.68, R * 1.7, Math.max(1.5, R * 0.3), R * 0.12);
       else ctx.rect(man.x - R * 0.85, hy + R * 0.68, R * 1.7, Math.max(1.5, R * 0.3));
       ctx.fill();
-      ctx.save(); ctx.translate(man.x + R * 0.44, hy + R * 0.9); if (ctx.rotate) ctx.rotate(-0.15);
+      /* SnowFX 4.1 · F5：围巾尾随共享风场摆动（与 GPU 同式，见 39 的 raxSnowScarfSwing）。 */
+      var swing = raxSnowScarfSwing(snowWind(), snowClock(), man.id);
+      ctx.save(); ctx.translate(man.x + R * 0.44 + swing, hy + R * 0.9); if (ctx.rotate) ctx.rotate(-0.15 + swing * 0.04);
       ctx.fillStyle = red;
       ctx.fillRect(-R * 0.14, 0, Math.max(1.2, R * 0.28), Math.max(2, R * 0.72));
       ctx.restore();
@@ -488,6 +557,7 @@ function zuThemeCreateRenderer(opts) {
       ctx.fillRect(man.x - R * 0.51, hy - R * 1.03 - bandH / 2, R * 1.02, bandH);
       ctx.restore();
     });
+    drawFog(snapshot);
     drawnFrames++;
     if (drawnFrames === 1 && typeof opts.onFirstFrame === "function") { try { opts.onFirstFrame(); } catch (e) { } }
     particles = snapshot.flakes.length + (snapshot.meteors || []).length;
@@ -501,6 +571,7 @@ function zuThemeCreateRenderer(opts) {
     if (typeof ctx.drawImage !== "function" || !opts.document || typeof opts.document.createElement !== "function") return;
     var look = RAX_SNOW_CONTACT_LOOK[light ? "light" : "dark"];
     raxSnowContactList(snapshot, host, contactBuf);
+    if (typeof raxSnowFootprintList === "function") raxSnowFootprintList(snapshot, contactBuf);   /* F11 脚印：与 GPU 同一清单 */
     if (!contactBuf.length) return;
     var sprite;
     try { sprite = raxSnowShadowCanvas(opts.document, light ? "light" : "dark"); } catch (e) { return; }
@@ -514,6 +585,68 @@ function zuThemeCreateRenderer(opts) {
   }
 
   /* 呼吸闪烁圣诞彩灯串已按用户要求整体移除（含 Canvas2D 回落路径）。 */
+
+  /* SnowFX 4.1 · F15-a：新装饰（冰棱／路灯／可点灭篝火）。位图与 GPU 同源：绘制函数在 39
+   * （raxSnowPaintLampPost／raxSnowPaintIcicleStrip／raxSnowPaintFirePit，逐字镜像 40 的烘焙），
+   * 这里按同一裁剪窗画；火光明暗与烟走 39 的共享位姿（时钟取快照的模拟钟，两条后端同相位）。
+   * 数量口径与 GPU 的 getStats().decor 一致，经 diagnostics().decor 出去供两后端对拍。 */
+  var decorCounts = { lamps: 0, icicles: 0, campfire: 0, visitors: 0 };
+  function drawDecor(snapshot) {
+    if (typeof ctx.drawImage !== "function" || !opts.document || typeof opts.document.createElement !== "function") return;
+    var lampCv = null, iceCv = null, fireCv = null;
+    try { lampCv = raxSnowLampCanvas(opts.document); iceCv = raxSnowIcicleCanvas(opts.document); fireCv = raxSnowFireCanvas(opts.document); } catch (e) { return; }
+    var hasGrad = typeof ctx.createRadialGradient === "function", gold = ZU_TOKENS.scene["env-sun"], heat = ZU_TOKENS.scene["env-heat-glow"] || gold;
+    var buddies = snapshot.buddies || [], visitors = 0;
+    for (var v = 0; v < buddies.length; v++) if (buddies[v].kind === "fox" || buddies[v].kind === "rabbit") visitors++;   /* 出镜访客计数（与 GPU stats.decor.visitors 同口径） */
+    var drawn = { lamps: 0, icicles: 0, campfire: 0, visitors: visitors };
+    var icicles = snapshot.icicles || [];
+    for (var i = 0; i < icicles.length; i++) {
+      var ic = icicles[i], needle = RAX_SNOW_ICICLE_NEEDLE_PX[(ic.k || 0) % 3];
+      if (!iceCv || !Number.isFinite(ic.x) || !Number.isFinite(ic.y) || !(ic.len > 0)) continue;
+      ctx.drawImage(iceCv, needle - 10, 0, 20, 44, ic.x - 5, ic.y, 10, Math.max(2, ic.len));   /* 单针裁剪窗（逻辑 ±5px） */
+      drawn.icicles++;
+    }
+    var lamps = snapshot.lamps || [];
+    for (var l = 0; l < lamps.length; l++) {
+      var lamp = lamps[l];
+      if (!lampCv || !Number.isFinite(lamp.x) || !Number.isFinite(lamp.y)) continue;
+      ctx.drawImage(lampCv, lamp.x - 13, lamp.y - 62, 26, 64);
+      if (hasGrad) {
+        ctx.save(); ctx.globalCompositeOperation = "lighter";
+        var lg = ctx.createRadialGradient(lamp.x, lamp.y - 56, 0, lamp.x, lamp.y - 56, 26);
+        lg.addColorStop(0, zuThemeRgba(heat, 0.34)); lg.addColorStop(1, zuThemeRgba(heat, 0));
+        ctx.globalAlpha = 0.8; ctx.fillStyle = lg;
+        ctx.beginPath(); ctx.arc(lamp.x, lamp.y - 56, 26, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+      drawn.lamps++;
+    }
+    var cf = snapshot.campfire || null;
+    if (cf && fireCv && Number.isFinite(cf.x) && Number.isFinite(cf.y)) {
+      ctx.drawImage(fireCv, cf.x - 15, cf.y - 16, 30, 18);
+      drawn.campfire = 1;
+      if (cf.lit) {
+        var clock = Number.isFinite(snapshot.clock) ? snapshot.clock : 0;
+        var fl = raxSnowFireFlicker(clock);
+        if (hasGrad) {
+          ctx.save(); ctx.globalCompositeOperation = "lighter";
+          var fg = ctx.createRadialGradient(cf.x, cf.y - 10, 0, cf.x, cf.y - 10, 60 * fl);
+          fg.addColorStop(0, zuThemeRgba(heat, 0.42)); fg.addColorStop(0.5, zuThemeRgba(gold, 0.16)); fg.addColorStop(1, zuThemeRgba(gold, 0));
+          ctx.globalAlpha = 1; ctx.fillStyle = fg;
+          ctx.beginPath(); ctx.arc(cf.x, cf.y - 10, 60 * fl, 0, Math.PI * 2); ctx.fill();
+          ctx.restore();
+        }
+        for (var s = 0; s < 3; s++) {
+          var puff = raxSnowCampfireSmoke(cf, clock, s);
+          if (!puff || !(puff.alpha > 0.01)) continue;
+          ctx.globalAlpha = puff.alpha; ctx.fillStyle = ZU_TOKENS.scene["env-fog"] || ZU_TOKENS.scene["env-snow-crystal"];
+          ctx.beginPath(); ctx.arc(puff.x, puff.y, puff.r, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+      }
+    }
+    decorCounts = drawn;
+  }
 
   function drawTrees(snapshot) {
     /* SnowTale makeChristmasTree: 83pt tall 3-tier scalloped evergreen with snow caps,
@@ -669,7 +802,6 @@ function zuThemeCreateRenderer(opts) {
      * 物理层只给位置与 age，速度由相邻两帧位移 / age 差求得；首帧按物理层常规速度 (120, 3) 取尾向。
      * 抖动用首见位置做种子的确定性伪随机，逐帧稳定。 */
     var scene = ZU_TOKENS.scene, track = drawMeteors.track || (drawMeteors.track = Object.create(null)), seen = Object.create(null);
-    function rnd(seed) { var v = Math.sin(seed * 12.9898 + 78.233) * 43758.5453; return v - Math.floor(v); }
     snapshot.meteors.forEach(function (meteor) {
       var prev = track[meteor.region], vel = { x: 120, y: 3 }, origin = { x: meteor.x, y: meteor.y };
       if (prev && meteor.age > prev.age) {
@@ -677,17 +809,13 @@ function zuThemeCreateRenderer(opts) {
       }
       track[meteor.region] = { x: meteor.x, y: meteor.y, age: meteor.age, origin: origin }; seen[meteor.region] = true;
       var fade = meteor.age < 0.45 ? 1 : Math.max(0, 1 - (meteor.age - 0.45) / 0.6), head = scene["env-sun-dawn"];
-      var seed = origin.x * 7.13 + origin.y * 3.71;
+      /* SnowFX 4.1 · F5：尘埃参数走 39 的 raxSnowMeteorDustAt——GPU（42-scene）画的是同一份数值。 */
       for (var k = 0; k < 14; k++) {
-        var life = meteor.age - 0.06 * (k + 1);
-        if (!(life >= 0) || life >= 0.5) continue;
-        var s = seed + k * 1.618, golden = rnd(s) < 0.5, gone = life / 0.5;
-        ctx.globalAlpha = (golden ? 0.95 : 1) * (1 - gone);
-        ctx.fillStyle = golden ? scene["env-heat-glow"] : scene["env-snow-crystal"];
-        ctx.beginPath();
-        ctx.arc(meteor.x - vel.x * life + (rnd(s + 0.31) - 0.5) * 8, meteor.y - vel.y * life + (rnd(s + 0.57) - 0.5) * 8,
-          (1.4 + rnd(s + 0.83) * 1.4) * (1 - 0.8 * gone), 0, Math.PI * 2);
-        ctx.fill();
+        var dust = raxSnowMeteorDustAt(meteor, origin, vel, k);
+        if (!dust) continue;
+        ctx.globalAlpha = (dust.golden ? 0.95 : 1) * dust.alpha;
+        ctx.fillStyle = dust.golden ? scene["env-heat-glow"] : scene["env-snow-crystal"];
+        ctx.beginPath(); ctx.arc(dust.x, dust.y, dust.r, 0, Math.PI * 2); ctx.fill();
       }
       ctx.lineCap = "round";
       ctx.strokeStyle = ctx.shadowColor = scene["env-ripple"]; ctx.shadowBlur = 5;
@@ -904,13 +1032,48 @@ function zuThemeCreateRenderer(opts) {
     ctx.globalAlpha = 1;
   }
   function drawAuroras(snapshot) {
-    var col = ZU_TOKENS.color["c-success"].fallback;
+    /* SnowFX 4.1 · F4：圆环极光升级为预烘焙多层极光带（39 的共享绘制函数烘出的位图，GPU 侧是
+     * 同一张 aurora.band 纹理）——每处 ≤3 层缓慢横移＋alpha 渐隐，参数由 raxSnowAuroraBandPose
+     * 的 age/seed 决定，两条后端共用；readingZones 内保持低 alpha。没有 drawImage 的桩上下文跳过
+     * （与接触阴影同一守卫）。 */
+    if (typeof ctx.drawImage !== "function" || !opts.document || typeof opts.document.createElement !== "function") return;
+    var bands = null;
+    try { bands = raxSnowAuroraCanvas(opts.document); } catch (e) { return; }
+    if (!bands) return;
+    var zones = host.readingZones || [];
     snapshot.auroras.forEach(function (au) {
       var t = au.age / au.life;
-      ctx.globalAlpha = Math.max(0, 0.85 * (1 - t));
-      ctx.strokeStyle = col; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.arc(au.x, au.y, 16 * (1 + 4.5 * t), 0, Math.PI * 2); ctx.stroke();
+      if (!(t >= 0) || t >= 1) return;
+      var lowAlpha = 1;
+      for (var rz = 0; rz < zones.length; rz++) {
+        var q = zones[rz];
+        if (au.x >= q.x - 60 && au.x <= q.x + q.width + 60 && au.y >= q.y - 40 && au.y <= q.y + q.height + 40) { lowAlpha = 0.35; break; }
+      }
+      for (var b = 0; b < 3; b++) {
+        var pose = raxSnowAuroraBandPose(au, b);
+        ctx.globalAlpha = pose.alpha * lowAlpha;
+        ctx.drawImage(bands, au.x + pose.drift + (b - 1) * 14 - pose.w / 2, au.y + pose.dy - pose.h, pose.w, pose.h);
+      }
     });
+    ctx.globalAlpha = 1;
+  }
+  function drawFog(snapshot) {
+    /* SnowFX 4.1 · F13：低层局部雪雾——同一张预烘焙雾条位图（39 的 raxSnowFogCanvas），强度走
+     * raxSnowFogStrength（fogDensity(x)，缺失回 pile 高度；readingZones 压低），与 GPU 的雾条
+     * Sprite 同一份数值。Canvas2D 后端没有质量阶梯（阶梯在 GPU 场景侧），不做档位门。 */
+    if (typeof ctx.drawImage !== "function" || !opts.document || typeof opts.document.createElement !== "function") return;
+    /* 雾是降雪的陪伴效果：没有正在降落的雪花（静帧、缩略图、无雪夹具）不画也不建位图。 */
+    if (!snapshot.flakes || !snapshot.flakes.length) return;
+    var w = host.viewport.width, h = host.viewport.height;
+    var strength = raxSnowFogStrength(opts.simulation, host, snapshot, w, h);
+    var alpha = strength * 0.16;
+    if (!(alpha > 0.004)) return;
+    var bar = null;
+    try { bar = raxSnowFogCanvas(opts.document); } catch (e) { return; }
+    if (!bar) return;
+    var fh = Math.min(36, Math.max(18, 22 + strength * 10));
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(bar, 0, h - fh, w, fh);
     ctx.globalAlpha = 1;
   }
   function drawPrizes(snapshot) {
@@ -1084,7 +1247,9 @@ function zuThemeCreateRenderer(opts) {
       ctx.strokeStyle = ink[part[1]]; ctx.lineWidth = part[2] * sc; ctx.lineCap = "round"; ctx.stroke();
     }
     snapshot.buddies.forEach(function (b) {
-      var fig = zuThemeWinterShapes[b.kind];
+      /* SnowFX 4.1 · F15-a：fox／rabbit 的图纸在 39 的 RAX_SNOW_BUDDY_SHAPES_EXTRA（00-winter-shapes
+       * 只载六个既有伙伴；GPU 侧用的是 40 的 buddyDefs，两后端同一套几何来源）。 */
+      var fig = zuThemeWinterShapes[b.kind] || (typeof RAX_SNOW_BUDDY_SHAPES_EXTRA === "object" && RAX_SNOW_BUDDY_SHAPES_EXTRA ? RAX_SNOW_BUDDY_SHAPES_EXTRA[b.kind] : null);
       if (!fig) return;
       ctx.save();
       ctx.translate(b.x, b.y - (b.hopY || 0));
@@ -1163,6 +1328,7 @@ function zuThemeCreateRenderer(opts) {
     try {
       host = { viewport: { width: snapshot.viewport.width, height: snapshot.viewport.height }, appearance: snapshot.appearance,
         reduceMotion: snapshot.reduceMotion !== false, busy: snapshot.busy !== false,
+        readingZones: Array.isArray(snapshot.readingZones) ? snapshot.readingZones.map(function (z) { return Object.assign({}, z); }) : [],
         surfaces: Array.isArray(snapshot.surfaces) && snapshot.surfaces.length
           ? snapshot.surfaces.map(function (surface) { var r = surface.rect; return { raised: surface.raised, rect: { x: r.x, y: r.y, width: r.width, height: r.height } }; })
           : (host && host.surfaces) || [] };
@@ -1228,6 +1394,7 @@ function zuThemeCreateRenderer(opts) {
     var prevW = host ? host.viewport.width : 0, prevH = host ? host.viewport.height : 0;
     host = { viewport: { width: next.viewport.width, height: next.viewport.height }, appearance: next.appearance,
       reduceMotion: next.reduceMotion !== false, busy: next.busy !== false,
+      readingZones: Array.isArray(next.readingZones) ? next.readingZones.map(function (z) { return Object.assign({}, z); }) : [],
       surfaces: Array.isArray(next.surfaces) && next.surfaces.length
         ? next.surfaces.map(function (surface) { var r = surface.rect; return { raised: surface.raised, rect: { x: r.x, y: r.y, width: r.width, height: r.height } }; })
         : (host && host.surfaces) || [] };
@@ -1251,7 +1418,8 @@ function zuThemeCreateRenderer(opts) {
     if (!active) { try { draw(); } catch (error) { fault("render_failed"); return false; } }
     return true;
   }
-  function diagnostics() { return { frames: drawnFrames, particles: particles, objects: objects, pixels: backingPixels, regions: regions, active: active, failedModules: Object.keys(failedModules) }; }
+  function diagnostics() { return { frames: drawnFrames, particles: particles, objects: objects, pixels: backingPixels, regions: regions, active: active, failedModules: Object.keys(failedModules),
+    decor: { lamps: decorCounts.lamps, icicles: decorCounts.icicles, campfire: decorCounts.campfire, visitors: decorCounts.visitors } }; }
   function setAppearance(value) {
     if (disposed || !host || (value !== "dark" && value !== "light")) return false;
     host.appearance = value;

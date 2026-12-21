@@ -1,0 +1,212 @@
+{
+ "at": "2026-12-20T20:55:21.693Z",
+ "debugKeys": [
+  "budgetMs",
+  "frameCostMs",
+  "uploadBytes",
+  "uploads",
+  "vertexUploads",
+  "indexUploads",
+  "gl",
+  "flakeBatch",
+  "frames",
+  "droppedRatio",
+  "costP95",
+  "overBlocks",
+  "underBlocks"
+ ],
+ "frames": 300,
+ "spanMs": 4986.4000000003725,
+ "counters": {
+  "uploadBytes": {
+   "first": 113766988,
+   "last": 124142660,
+   "delta": 10375672
+  },
+  "uploads": {
+   "first": 3463,
+   "last": 3762,
+   "delta": 299
+  },
+  "vertexUploads": {
+   "first": 20472,
+   "last": 22266,
+   "delta": 1794
+  },
+  "indexUploads": {
+   "first": 1569,
+   "last": 1762,
+   "delta": 193
+  },
+  "gl.bufferDataBytes": {
+   "first": 0,
+   "last": 0,
+   "delta": 0
+  },
+  "gl.bufferSubDataBytes": {
+   "first": 145284,
+   "last": 160358,
+   "delta": 15074
+  },
+  "flakeBatch.instances": {
+   "first": 312,
+   "last": 326,
+   "delta": 14
+  },
+  "flakeBatch.layers": {
+   "first": 2,
+   "last": 2,
+   "delta": 0
+  },
+  "flakeBatch.uploads": {
+   "first": 7044,
+   "last": 7642,
+   "delta": 598
+  },
+  "flakeBatch.bytes": {
+   "first": 48796704,
+   "last": 53408112,
+   "delta": 4611408
+  },
+  "flakeBatch.reallocations": {
+   "first": 1,
+   "last": 1,
+   "delta": 0
+  },
+  "frames": {
+   "first": 60,
+   "last": 60,
+   "delta": 0
+  }
+ },
+ "timeKeys": [
+  {
+   "key": "budgetMs",
+   "first": 16.666666666666668,
+   "last": 16.666666666666668,
+   "advanced": false
+  },
+  {
+   "key": "frameCostMs",
+   "first": 0.2999999523162842,
+   "last": 0.3999999761581421,
+   "advanced": true
+  },
+  {
+   "key": "costP95",
+   "first": 0.75,
+   "last": 0.75,
+   "advanced": false
+  },
+  {
+   "key": "__t",
+   "first": 4332872.5,
+   "last": 4337858.9,
+   "advanced": true
+  }
+ ],
+ "frameTimestampsMonotonic": true,
+ "firstFrame": {
+  "budgetMs": 16.666666666666668,
+  "frameCostMs": 0.2999999523162842,
+  "uploadBytes": 113766988,
+  "uploads": 3463,
+  "vertexUploads": 20472,
+  "indexUploads": 1569,
+  "gl": {
+   "drawCalls": 22,
+   "instancedCalls": 2,
+   "bufferDataBytes": 0,
+   "bufferSubDataBytes": 145284
+  },
+  "flakeBatch": {
+   "instances": 312,
+   "layers": 2,
+   "uploads": 7044,
+   "bytes": 48796704,
+   "reallocations": 1,
+   "glsl": "es300",
+   "validation": "ok"
+  },
+  "frames": 60,
+  "droppedRatio": 0,
+  "costP95": 0.75,
+  "overBlocks": 0,
+  "underBlocks": 55,
+  "__t": 4332872.5
+ },
+ "lastFrame": {
+  "budgetMs": 16.666666666666668,
+  "frameCostMs": 0.3999999761581421,
+  "uploadBytes": 124142660,
+  "uploads": 3762,
+  "vertexUploads": 22266,
+  "indexUploads": 1762,
+  "gl": {
+   "drawCalls": 22,
+   "instancedCalls": 2,
+   "bufferDataBytes": 0,
+   "bufferSubDataBytes": 160358
+  },
+  "flakeBatch": {
+   "instances": 326,
+   "layers": 2,
+   "uploads": 7642,
+   "bytes": 53408112,
+   "reallocations": 1,
+   "glsl": "es300",
+   "validation": "ok"
+  },
+  "frames": 60,
+  "droppedRatio": 0,
+  "costP95": 0.75,
+  "overBlocks": 0,
+  "underBlocks": 60,
+  "__t": 4337858.9
+ },
+ "verdict": {
+  "zeroUploads": false,
+  "timeAdvanced": true,
+  "pileZeroUploadsWhenStatic": true,
+  "uTimeField": "absent in debug; time evidence = debug.frames + __t timestamps advancing"
+ },
+ "accumulationOff": {
+  "at": "2026-12-20T20:56:03.657Z",
+  "variant": "accumulation-off",
+  "frames": 300,
+  "spanMs": 4979,
+  "counters": {
+   "uploadBytes": {
+    "first": 0,
+    "last": 0,
+    "delta": 0
+   },
+   "uploads": {
+    "first": 0,
+    "last": 0,
+    "delta": 0
+   },
+   "vertexUploads": {
+    "first": 0,
+    "last": 0,
+    "delta": 0
+   },
+   "indexUploads": {
+    "first": 0,
+    "last": 0,
+    "delta": 0
+   },
+   "flakeBatchUploads": {
+    "first": 702,
+    "last": 1300,
+    "delta": 598
+   }
+  },
+  "framesAdvanced": 0,
+  "frameTimestampsMonotonic": true,
+  "verdict": {
+   "pileZeroUploads": true,
+   "flakeStreams": true
+  }
+ }
+}

@@ -1,0 +1,1474 @@
+{
+ "at": "2026-12-20T21:05:04.573Z",
+ "minutes": 30,
+ "samples": [
+  {
+   "atS": 0,
+   "at": "2026-12-20T21:05:04.577Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 270,
+    "total": 339,
+    "frames": 3877,
+    "path": "instanced"
+   },
+   "heapMB": 110.6,
+   "heapTotalMB": 179.3,
+   "rendererPid": 69171,
+   "rssMB": 618.3,
+   "load1": 7.07
+  },
+  {
+   "atS": 60,
+   "at": "2026-12-20T21:06:04.602Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 248,
+    "total": 338,
+    "frames": 7475,
+    "path": "instanced"
+   },
+   "heapMB": 110.6,
+   "heapTotalMB": 179.3,
+   "rendererPid": 69171,
+   "rssMB": 623.9,
+   "load1": 5.84
+  },
+  {
+   "atS": 120,
+   "at": "2026-12-20T21:07:04.624Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 248,
+    "total": 338,
+    "frames": 11073,
+    "path": "instanced"
+   },
+   "heapMB": 110.6,
+   "heapTotalMB": 179.3,
+   "rendererPid": 69171,
+   "rssMB": 568.5,
+   "load1": 5.21
+  },
+  {
+   "atS": 180,
+   "at": "2026-12-20T21:08:04.651Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 258,
+    "total": 340,
+    "frames": 14671,
+    "path": "instanced"
+   },
+   "heapMB": 110.6,
+   "heapTotalMB": 179.3,
+   "rendererPid": 69171,
+   "rssMB": 590.7,
+   "load1": 4.39
+  },
+  {
+   "atS": 240,
+   "at": "2026-12-20T21:09:04.673Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 257,
+    "total": 340,
+    "frames": 18269,
+    "path": "instanced"
+   },
+   "heapMB": 110.6,
+   "heapTotalMB": 179.3,
+   "rendererPid": 69171,
+   "rssMB": 570.5,
+   "load1": 4.09
+  },
+  {
+   "atS": 300,
+   "at": "2026-12-20T21:10:04.694Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 266,
+    "total": 339,
+    "frames": 21866,
+    "path": "instanced"
+   },
+   "heapMB": 110.6,
+   "heapTotalMB": 179.3,
+   "rendererPid": 69171,
+   "rssMB": 588.8,
+   "load1": 4.4
+  },
+  {
+   "atS": 360,
+   "at": "2026-12-20T21:11:04.714Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 249,
+    "total": 338,
+    "frames": 25464,
+    "path": "instanced"
+   },
+   "heapMB": 110.6,
+   "heapTotalMB": 179.3,
+   "rendererPid": 69171,
+   "rssMB": 559.7,
+   "load1": 4.52
+  },
+  {
+   "atS": 420,
+   "at": "2026-12-20T21:12:04.735Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 279,
+    "total": 339,
+    "frames": 29062,
+    "path": "instanced"
+   },
+   "heapMB": 110.6,
+   "heapTotalMB": 179.3,
+   "rendererPid": 69171,
+   "rssMB": 542.8,
+   "load1": 5.63
+  },
+  {
+   "atS": 480,
+   "at": "2026-12-20T21:13:04.755Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 260,
+    "total": 340,
+    "frames": 32659,
+    "path": "instanced"
+   },
+   "heapMB": 110.6,
+   "heapTotalMB": 179.3,
+   "rendererPid": 69171,
+   "rssMB": 546.7,
+   "load1": 6.27
+  },
+  {
+   "atS": 540,
+   "at": "2026-12-20T21:14:04.777Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 263,
+    "total": 339,
+    "frames": 36257,
+    "path": "instanced"
+   },
+   "heapMB": 110.6,
+   "heapTotalMB": 179.3,
+   "rendererPid": 69171,
+   "rssMB": 542.7,
+   "load1": 4.94
+  },
+  {
+   "atS": 600,
+   "at": "2026-12-20T21:15:04.808Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 276,
+    "total": 338,
+    "frames": 39855,
+    "path": "instanced"
+   },
+   "heapMB": 110.6,
+   "heapTotalMB": 179.3,
+   "rendererPid": 69171,
+   "rssMB": 584.3,
+   "load1": 5.16
+  },
+  {
+   "atS": 660,
+   "at": "2026-12-20T21:16:04.828Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 227,
+    "total": 339,
+    "frames": 43453,
+    "path": "instanced"
+   },
+   "heapMB": 110.6,
+   "heapTotalMB": 179.3,
+   "rendererPid": 69171,
+   "rssMB": 573,
+   "load1": 5.28
+  },
+  {
+   "atS": 720,
+   "at": "2026-12-20T21:17:04.847Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 245,
+    "total": 339,
+    "frames": 47050,
+    "path": "instanced"
+   },
+   "heapMB": 110.6,
+   "heapTotalMB": 179.3,
+   "rendererPid": 69171,
+   "rssMB": 527.7,
+   "load1": 4.83
+  },
+  {
+   "atS": 780,
+   "at": "2026-12-20T21:18:04.868Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 230,
+    "total": 338,
+    "frames": 50648,
+    "path": "instanced"
+   },
+   "heapMB": 110.6,
+   "heapTotalMB": 179.3,
+   "rendererPid": 69171,
+   "rssMB": 544,
+   "load1": 4.37
+  },
+  {
+   "atS": 840,
+   "at": "2026-12-20T21:19:04.888Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 241,
+    "total": 340,
+    "frames": 54245,
+    "path": "instanced"
+   },
+   "heapMB": 110.6,
+   "heapTotalMB": 179.3,
+   "rendererPid": 69171,
+   "rssMB": 549,
+   "load1": 4.35
+  },
+  {
+   "atS": 900,
+   "at": "2026-12-20T21:20:04.908Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 221,
+    "total": 339,
+    "frames": 57843,
+    "path": "instanced"
+   },
+   "heapMB": 110.6,
+   "heapTotalMB": 179.3,
+   "rendererPid": 69171,
+   "rssMB": 550.5,
+   "load1": 6.58
+  },
+  {
+   "atS": 960,
+   "at": "2026-12-20T21:21:04.930Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 238,
+    "total": 338,
+    "frames": 61441,
+    "path": "instanced"
+   },
+   "heapMB": 110.6,
+   "heapTotalMB": 179.3,
+   "rendererPid": 69171,
+   "rssMB": 532.7,
+   "load1": 4.78
+  },
+  {
+   "atS": 1020,
+   "at": "2026-12-20T21:22:04.950Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 241,
+    "total": 340,
+    "frames": 65038,
+    "path": "instanced"
+   },
+   "heapMB": 110.6,
+   "heapTotalMB": 179.3,
+   "rendererPid": 69171,
+   "rssMB": 537.1,
+   "load1": 3.75
+  },
+  {
+   "atS": 1080,
+   "at": "2026-12-20T21:23:04.970Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 259,
+    "total": 339,
+    "frames": 68636,
+    "path": "instanced"
+   },
+   "heapMB": 110.6,
+   "heapTotalMB": 179.3,
+   "rendererPid": 69171,
+   "rssMB": 469.9,
+   "load1": 4.19
+  },
+  {
+   "atS": 1140,
+   "at": "2026-12-20T21:24:04.993Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 246,
+    "total": 339,
+    "frames": 72234,
+    "path": "instanced"
+   },
+   "heapMB": 117.3,
+   "heapTotalMB": 189.8,
+   "rendererPid": 69171,
+   "rssMB": 476.3,
+   "load1": 3.94
+  },
+  {
+   "atS": 1200,
+   "at": "2026-12-20T21:25:05.012Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 258,
+    "total": 339,
+    "frames": 75831,
+    "path": "instanced"
+   },
+   "heapMB": 117.3,
+   "heapTotalMB": 189.8,
+   "rendererPid": 69171,
+   "rssMB": 473.3,
+   "load1": 4.45
+  },
+  {
+   "atS": 1260,
+   "at": "2026-12-20T21:26:05.033Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 249,
+    "total": 340,
+    "frames": 79429,
+    "path": "instanced"
+   },
+   "heapMB": 117.3,
+   "heapTotalMB": 189.8,
+   "rendererPid": 69171,
+   "rssMB": 467,
+   "load1": 3.68
+  },
+  {
+   "atS": 1320,
+   "at": "2026-12-20T21:27:05.052Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 250,
+    "total": 339,
+    "frames": 83026,
+    "path": "instanced"
+   },
+   "heapMB": 117.3,
+   "heapTotalMB": 189.8,
+   "rendererPid": 69171,
+   "rssMB": 470.5,
+   "load1": 6.11
+  },
+  {
+   "atS": 1380,
+   "at": "2026-12-20T21:28:05.081Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 243,
+    "total": 340,
+    "frames": 86624,
+    "path": "instanced"
+   },
+   "heapMB": 117.3,
+   "heapTotalMB": 189.8,
+   "rendererPid": 69171,
+   "rssMB": 422.7,
+   "load1": 6.22
+  },
+  {
+   "atS": 1440,
+   "at": "2026-12-20T21:29:05.101Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 267,
+    "total": 340,
+    "frames": 90222,
+    "path": "instanced"
+   },
+   "heapMB": 117.3,
+   "heapTotalMB": 189.8,
+   "rendererPid": 69171,
+   "rssMB": 432.5,
+   "load1": 6.16
+  },
+  {
+   "atS": 1500,
+   "at": "2026-12-20T21:30:05.122Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 253,
+    "total": 338,
+    "frames": 93820,
+    "path": "instanced"
+   },
+   "heapMB": 117.3,
+   "heapTotalMB": 189.8,
+   "rendererPid": 69171,
+   "rssMB": 414.5,
+   "load1": 5.7
+  },
+  {
+   "atS": 1560,
+   "at": "2026-12-20T21:31:05.143Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 258,
+    "total": 339,
+    "frames": 97417,
+    "path": "instanced"
+   },
+   "heapMB": 117.3,
+   "heapTotalMB": 189.8,
+   "rendererPid": 69171,
+   "rssMB": 422.2,
+   "load1": 4.89
+  },
+  {
+   "atS": 1620,
+   "at": "2026-12-20T21:32:05.163Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 256,
+    "total": 340,
+    "frames": 101015,
+    "path": "instanced"
+   },
+   "heapMB": 117.3,
+   "heapTotalMB": 189.8,
+   "rendererPid": 69171,
+   "rssMB": 425.9,
+   "load1": 4.17
+  },
+  {
+   "atS": 1680,
+   "at": "2026-12-20T21:33:05.186Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 245,
+    "total": 338,
+    "frames": 104612,
+    "path": "instanced"
+   },
+   "heapMB": 117.3,
+   "heapTotalMB": 189.8,
+   "rendererPid": 69171,
+   "rssMB": 428.2,
+   "load1": 4.96
+  },
+  {
+   "atS": 1740,
+   "at": "2026-12-20T21:34:05.214Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 259,
+    "total": 338,
+    "frames": 108211,
+    "path": "instanced"
+   },
+   "heapMB": 117.3,
+   "heapTotalMB": 189.8,
+   "rendererPid": 69171,
+   "rssMB": 430.8,
+   "load1": 5.05
+  },
+  {
+   "atS": 1800,
+   "at": "2026-12-20T21:35:05.234Z",
+   "diag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "stats": {
+    "tier": 0,
+    "visible": 237,
+    "total": 340,
+    "frames": 111808,
+    "path": "instanced"
+   },
+   "heapMB": 117.3,
+   "heapTotalMB": 189.8,
+   "rendererPid": 69171,
+   "rssMB": 425.3,
+   "load1": 6.19
+  }
+ ],
+ "errors": [],
+ "summary": {
+  "samples": 31,
+  "heapFirstMB": 110.6,
+  "heapLastMB": 117.3,
+  "rssFirstMB": 618.3,
+  "rssLastMB": 425.3,
+  "tierChanges": 0,
+  "visibleMin": 221,
+  "visibleMax": 279,
+  "diagLast": {
+   "instances": 1,
+   "tickers": 1,
+   "listeners": 33,
+   "textures": 94,
+   "canvases": 1,
+   "audioContexts": 0,
+   "phase": "running",
+   "scene": "ready",
+   "sceneReason": null,
+   "appearance": "dark",
+   "dropped": 0,
+   "generation": 1,
+   "ai": {
+    "version": 1,
+    "phase": "idle",
+    "speedTps": null,
+    "contextRisk": "normal",
+    "quotaRisk": "unknown"
+   },
+   "events": {
+    "last": null,
+    "counts": {}
+   },
+   "eventDrops": {
+    "stale": 0,
+    "seq": 0,
+    "shape": 0
+   }
+  },
+  "errors": 0
+ }
+}

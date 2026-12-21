@@ -1,0 +1,244 @@
+{
+ "label": "base",
+ "release": "release-1000",
+ "seed": 963,
+ "startedAt": "2026-12-20T19:51:16.060Z",
+ "pidBefore": 69100,
+ "coreBefore": {
+  "root": "<HOME>/.zcode/cli/plugins/cache/zusage-sfx/zcode-token-usage-statusbar/1.5.36",
+  "files": 80,
+  "bytes": 11552929,
+  "sha256": "474382b8a4d0c20d7772a6b4d29f9c64bb86dd285f494bcbecf5f37aa598753b"
+ },
+ "storeBefore": {
+  "exists": false,
+  "objects": [],
+  "locks": [],
+  "catalog": []
+ },
+ "themeDiagBefore": {
+  "client": true,
+  "revision": 0,
+  "loadError": null,
+  "status": {
+   "themeId": "builtin.native",
+   "lockDigest": null,
+   "state": "idle",
+   "instances": [],
+   "lastFault": null
+  }
+ },
+ "hitsPanelOpen": 0,
+ "panelBefore": {
+  "snow": "",
+  "native": "使用中",
+  "apply": "☁ 应用",
+  "disabled": false,
+  "master": false,
+  "status": "配置已同步。",
+  "error": null
+ },
+ "progress": [
+  {
+   "ms": 268,
+   "text": "正在应用",
+   "status": "配置已同步。",
+   "error": null
+  },
+  {
+   "ms": 2040,
+   "text": "下载中 63%",
+   "status": "配置已同步。",
+   "error": null
+  },
+  {
+   "ms": 2830,
+   "text": "正在应用",
+   "status": "配置已同步。",
+   "error": null
+  },
+  {
+   "ms": 3084,
+   "text": "使用中",
+   "status": "配置已同步。",
+   "error": null
+  }
+ ],
+ "applyMs": 3084,
+ "panelAfter": {
+  "snow": "使用中",
+  "native": "",
+  "apply": "使用中",
+  "disabled": false,
+  "master": true,
+  "status": "配置已同步。",
+  "error": null
+ },
+ "sceneReadyMs": "≤30000",
+ "hits": [
+  {
+   "t": "2026-12-20T19:51:21.540Z",
+   "method": "GET",
+   "path": "/stable.json",
+   "hit": "ok",
+   "bytes": 0
+  },
+  {
+   "t": "2026-12-20T19:51:21.541Z",
+   "method": "GET",
+   "path": "/stable.json",
+   "hit": "ok",
+   "event": "sent",
+   "bytes": 2008,
+   "sha256": "b1395cb9d41edd293361bee17fc910ac933d42a2ced634f93175a353a794269c"
+  },
+  {
+   "t": "2026-12-20T19:51:21.546Z",
+   "method": "GET",
+   "path": "/73eab72864adf6c57da64f092506bdceec6f430f451acdfe668d2f549a283926.br",
+   "hit": "ok",
+   "bytes": 0
+  },
+  {
+   "t": "2026-12-20T19:51:21.547Z",
+   "method": "GET",
+   "path": "/73eab72864adf6c57da64f092506bdceec6f430f451acdfe668d2f549a283926.br",
+   "hit": "ok",
+   "event": "sent",
+   "bytes": 202142,
+   "sha256": "7211647ef9bf7e2aa9550074409b3d057ee1ba6ad5a160c32a508f9ac8ee27e2"
+  },
+  {
+   "t": "2026-12-20T19:51:21.547Z",
+   "method": "GET",
+   "path": "/0068237121b53b6c0121dde8324ff2007de96a4ce2bc5a790e66ce6e3a79a194.br",
+   "hit": "ok",
+   "bytes": 0
+  },
+  {
+   "t": "2026-12-20T19:51:21.548Z",
+   "method": "GET",
+   "path": "/0068237121b53b6c0121dde8324ff2007de96a4ce2bc5a790e66ce6e3a79a194.br",
+   "hit": "ok",
+   "event": "sent",
+   "bytes": 9795,
+   "sha256": "35072ad6f63a738a5cbeebbe9969a2e9df946a08c803e0b8cce2ef6cc551a843"
+  },
+  {
+   "t": "2026-12-20T19:51:21.557Z",
+   "method": "GET",
+   "path": "/9427aef6399acec0dd1be92bf49537d98b6d0806af46ead0f8d34c01d282de3b.br",
+   "hit": "ok",
+   "bytes": 0
+  },
+  {
+   "t": "2026-12-20T19:51:21.557Z",
+   "method": "GET",
+   "path": "/9427aef6399acec0dd1be92bf49537d98b6d0806af46ead0f8d34c01d282de3b.br",
+   "hit": "ok",
+   "event": "sent",
+   "bytes": 661,
+   "sha256": "e90c6175bc7f10adae208e0ad1b058247567f3b06eb0bcd5c9dc750dd295c154"
+  },
+  {
+   "t": "2026-12-20T19:51:21.558Z",
+   "method": "GET",
+   "path": "/d410b305eeee64adf35a8272a068847dc8669a53fe9d737c7dba0d7a4d80f8c6.br",
+   "hit": "ok",
+   "bytes": 0
+  },
+  {
+   "t": "2026-12-20T19:51:21.558Z",
+   "method": "GET",
+   "path": "/d410b305eeee64adf35a8272a068847dc8669a53fe9d737c7dba0d7a4d80f8c6.br",
+   "hit": "ok",
+   "event": "sent",
+   "bytes": 126196,
+   "sha256": "fa38002ad45c22224ddad7cff6aa10668509801cf2e1c98a9826eecf42068472"
+  }
+ ],
+ "hitsByPath": {
+  "/stable.json": 2,
+  "/73eab72864adf6c57da64f092506bdceec6f430f451acdfe668d2f549a283926.br": 2,
+  "/0068237121b53b6c0121dde8324ff2007de96a4ce2bc5a790e66ce6e3a79a194.br": 2,
+  "/9427aef6399acec0dd1be92bf49537d98b6d0806af46ead0f8d34c01d282de3b.br": 2,
+  "/d410b305eeee64adf35a8272a068847dc8669a53fe9d737c7dba0d7a4d80f8c6.br": 2
+ },
+ "bytesSent": 340802,
+ "catalogBytes": 2008,
+ "storeAfter": {
+  "exists": true,
+  "objects": [
+   {
+    "rawSha256": "0068237121b53b6c0121dde8324ff2007de96a4ce2bc5a790e66ce6e3a79a194",
+    "bytes": 38664
+   },
+   {
+    "rawSha256": "73eab72864adf6c57da64f092506bdceec6f430f451acdfe668d2f549a283926",
+    "bytes": 904217
+   },
+   {
+    "rawSha256": "9427aef6399acec0dd1be92bf49537d98b6d0806af46ead0f8d34c01d282de3b",
+    "bytes": 2122
+   },
+   {
+    "rawSha256": "d410b305eeee64adf35a8272a068847dc8669a53fe9d737c7dba0d7a4d80f8c6",
+    "bytes": 616283
+   }
+  ],
+  "locks": [
+   "7cf49b4207989a5edd577fe1c0346c633e413d4cdf79fc99b4edb2ea93d05308.json"
+  ],
+  "catalog": [
+   "1000.json"
+  ]
+ },
+ "docMissing": false,
+ "lock": {
+  "version": "1.2.5",
+  "packages": [
+   "pixi@8.23.0",
+   "fx@1.1.0",
+   "snowtale.schema@1.0.0",
+   "snowtale@1.2.5"
+  ]
+ },
+ "seedApplied": "seeded",
+ "remount": {
+  "readyMs": 154,
+  "on": "使用中",
+  "error": null
+ },
+ "scene": {
+  "backend": "pixi-webgl2-es300",
+  "path": "instanced",
+  "diag": {
+   "instances": 1,
+   "tickers": 1,
+   "listeners": 30,
+   "textures": 50,
+   "canvases": 1,
+   "audioContexts": 0,
+   "phase": "running",
+   "scene": "ready",
+   "sceneReason": null,
+   "appearance": "dark",
+   "dropped": 0,
+   "generation": 1
+  }
+ },
+ "gl": {
+  "version": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+  "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro, Unspecified Version)",
+  "w": 2880,
+  "h": 1800
+ },
+ "pidAfter": 69100,
+ "coreAfter": {
+  "root": "<HOME>/.zcode/cli/plugins/cache/zusage-sfx/zcode-token-usage-statusbar/1.5.36",
+  "files": 80,
+  "bytes": 11552929,
+  "sha256": "474382b8a4d0c20d7772a6b4d29f9c64bb86dd285f494bcbecf5f37aa598753b"
+ },
+ "finishedAt": "2026-12-20T19:51:34.933Z"
+}

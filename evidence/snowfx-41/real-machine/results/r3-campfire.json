@@ -1,0 +1,192 @@
+{
+ "at": "2026-12-20T23:13:42.281Z",
+ "decor60s": {
+  "decor": {
+   "lamps": 2,
+   "icicles": 6,
+   "campfire": 1,
+   "visitors": 0
+  }
+ },
+ "geometryKeys": {
+  "keys": [
+   "viewport",
+   "appearance",
+   "dpr",
+   "snowViewport",
+   "hardZones",
+   "readingZones",
+   "surfaces",
+   "plow",
+   "buddies",
+   "ladders",
+   "snowViewportSourceCount",
+   "gifts",
+   "trees",
+   "snowmen",
+   "balls",
+   "pileMesh"
+  ],
+  "surfaces": 2
+ },
+ "band_ledge": {
+  "diffs": 82178,
+  "clusters": [
+   {
+    "x": 1343,
+    "y": 571,
+    "n": 11542
+   },
+   {
+    "x": 889,
+    "y": 649,
+    "n": 8758
+   },
+   {
+    "x": 1341,
+    "y": 597,
+    "n": 8747
+   },
+   {
+    "x": 509,
+    "y": 598,
+    "n": 6561
+   },
+   {
+    "x": 518,
+    "y": 572,
+    "n": 6543
+   },
+   {
+    "x": 1321,
+    "y": 494,
+    "n": 3397
+   }
+  ]
+ },
+ "band_mid": {
+  "diffs": 33341,
+  "clusters": [
+   {
+    "x": 1369,
+    "y": 922,
+    "n": 7852
+   },
+   {
+    "x": 1253,
+    "y": 920,
+    "n": 2755
+   },
+   {
+    "x": 337,
+    "y": 851,
+    "n": 2527
+   },
+   {
+    "x": 420,
+    "y": 819,
+    "n": 1970
+   },
+   {
+    "x": 1343,
+    "y": 931,
+    "n": 1905
+   },
+   {
+    "x": 1339,
+    "y": 905,
+    "n": 1180
+   }
+  ]
+ },
+ "band_bottom": {
+  "diffs": 34167,
+  "clusters": [
+   {
+    "x": 365,
+    "y": 955,
+    "n": 10254
+   },
+   {
+    "x": 391,
+    "y": 968,
+    "n": 5848
+   },
+   {
+    "x": 364,
+    "y": 981,
+    "n": 3104
+   },
+   {
+    "x": 418,
+    "y": 1000,
+    "n": 1142
+   },
+   {
+    "x": 503,
+    "y": 968,
+    "n": 1074
+   },
+   {
+    "x": 390,
+    "y": 994,
+    "n": 1028
+   }
+  ]
+ },
+ "flickerCandidates": [
+  {
+   "band": "ledge",
+   "x": 1343,
+   "y": 571,
+   "n": 11542
+  },
+  {
+   "band": "bottom",
+   "x": 365,
+   "y": 955,
+   "n": 10254
+  },
+  {
+   "band": "ledge",
+   "x": 889,
+   "y": 649,
+   "n": 8758
+  },
+  {
+   "band": "mid",
+   "x": 1369,
+   "y": 922,
+   "n": 7852
+  },
+  {
+   "band": "bottom",
+   "x": 391,
+   "y": 968,
+   "n": 5848
+  },
+  {
+   "band": "mid",
+   "x": 1253,
+   "y": 920,
+   "n": 2755
+  }
+ ],
+ "campfireClick": {
+  "x": 1343,
+  "y": 571,
+  "shots": [
+   "r3-cf-before.png",
+   "r3-cf-after1.png",
+   "r3-cf-after2.png"
+  ],
+  "decorAfter": {
+   "decor": {
+    "lamps": 2,
+    "icicles": 6,
+    "campfire": 1,
+    "visitors": 0
+   }
+  }
+ }
+}

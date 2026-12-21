@@ -66,13 +66,13 @@ __raxExports.X = X;
 |---|---|---|---|---|
 | `pixi` | `8.23.0` | 无 | `src/theme-engine/vendor/pixi.js/8.23.0/rax-pixi.iife.js` 原样（顶部加 MIT 许可注释）＋ 11 名导出 | `Application, Container, Sprite, Graphics, Texture, CanvasSource, Shader, RendererType, Rectangle, Mesh, Geometry` |
 | `fx` | `1.1.0` | `pixi@8.23.0` | `src/theme-engine/` 下 runtime／motion／integration／renderers／shaders 及 FX 入口 | `raxCreateThemeFxRuntime`、`raxCreateShaderLayer`、`raxCreateSurfaceRegistry`、`raxCreateInstancedQuadBatch` |
-| `snowtale` | `1.2.7` | `pixi@8.23.0`、`fx@1.1.0`、`snowtale.schema@1.0.0` | 雪场景引擎源＋原 overlay 雪专属分片＋场景宿主／设置界面／入口 | `pkg`（见 3.3） |
-| `snowtale.schema` | `1.0.0` | 无 | 由 `src/theme-pack/snowtale/01-config.js` 的 `zuSnowSettingsSpec()` 生成的纯数据 | `schema`（见 7.3） |
+| `snowtale` | `1.3.0` | `pixi@8.23.0`、`fx@1.1.0`、`snowtale.schema@1.1.0` | 雪场景引擎源＋原 overlay 雪专属分片＋场景宿主／设置界面／入口 | `pkg`（见 3.3） |
+| `snowtale.schema` | `1.1.0` | 无 | 由 `src/theme-pack/snowtale/01-config.js` 的 `zuSnowSettingsSpec()` 生成的纯数据 | `schema`（见 7.3） |
 | `frostrink` | `1.0.1` | `frostrink.schema@1.0.1` | 冰霜待机场景源＋原 overlay 雪专属分片同构（场景宿主／设置界面／入口） | `pkg`（见 3.3） |
 | `frostrink.schema` | `1.0.1` | 无 | 由 `src/theme-pack/frostrink/01-config.js` 的 `zuFrostRinkSettingsSpec()` 生成的纯数据 | `schema`（见 7.3） |
 | `fixture.rain`（仅测试） | `1.0.1` | `pixi@8.23.0`、`fx@1.1.0` | 夹具主题，用于共享依赖与并发用例；测试夹具的版本从本表（`scripts/theme_pkg.py` 的 PACKAGES）读取，不另存映射（`tests/helpers/theme-fixtures.cjs` `rainVersionFor`） | `pkg` |
 
-主题 `snowtale`：`entry = "snowtale@1.2.7"`，`packages`＝其传递闭包。主题 `frostrink`：`entry = "frostrink@1.0.1"`（纯 Canvas2D，零 pixi/fx 依赖）。
+主题 `snowtale`：`entry = "snowtale@1.3.0"`，`packages`＝其传递闭包。主题 `frostrink`：`entry = "frostrink@1.0.1"`（纯 Canvas2D，零 pixi/fx 依赖）。
 
 版本沿革：主线已发布 `fx` 1.0.1 与 `snowtale` 1.0.1（PR #989，2026-12-18，生产目录序号 3）；`fx` 1.0.1→1.1.0 与
 `snowtale` 1.0.1→1.2.0 是 SnowFX v2（`specs/snowtale-scene-v2.md` §9）的组合更新——场景包的新能力依赖 FX 的新导出，
@@ -86,7 +86,7 @@ __raxExports.X = X;
 ```js
 __raxExports.pkg = {
   hostApi: 1,                       // 与 Core 的桥协议主版本
-  id: "snowtale", version: "1.2.7",
+  id: "snowtale", version: "1.3.0",
   meta: {
     capabilities: { required: ["dom", "canvas2d"], optional: ["audio"] },
     channels: ["foreground", "interaction"],
@@ -124,8 +124,8 @@ SnowTale 包的源码序列＝`src/overlay/05-theme-external.js`（与 Core 共�
 ```json
 { "schema": 1, "channel": "stable", "sequence": 7,
   "issuedAt": "2026-12-17T00:00:00Z", "expiresAt": "2027-01-16T00:00:00Z",
-  "themes": [ { "id": "snowtale", "version": "1.2.7", "hostApi": 1, "entry": "snowtale@1.2.7",
-                "packages": ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.7", "snowtale.schema@1.0.0"],
+  "themes": [ { "id": "snowtale", "version": "1.3.0", "hostApi": 1, "entry": "snowtale@1.3.0",
+                "packages": ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.3.0", "snowtale.schema@1.1.0"],
                 "name": { "zh": "...", "en": "..." }, "rawBytes": 0, "compressedBytes": 0 } ],
   "packages": [ { "id": "pixi", "version": "8.23.0", "hostApi": 1, "deps": [],
                   "format": "iife-factory", "compression": "br", "assetName": "<rawSha256>.br",
@@ -238,7 +238,7 @@ assets/catalog/<sequence>.json      已接受清单的原始字节
   "lock": null | { ...锁 },
   "previous": null | { ...锁 },
   "runtime": { "quality": "adaptive" | "balanced" | "eco" },
-  "settings": { "snowtale": { ...31 键 } }   /* 勘误 2026-12-17（I5）：原写 37 键，基线 snow 表与 defaults 实为 31 键，逐键对账见 tests/theme-pack-settings-contract（overlay-theme-foundation） */ }
+  "settings": { "snowtale": { ...33 键（SnowFX 4.1 起含 `aiWeatherEnabled`、`pointerWindEnabled`，见 §7） } }   /* 勘误 2026-12-17（I5）：原写 37 键，基线 snow 表与 defaults 实为 31 键，逐键对账见 tests/theme-pack-settings-contract（overlay-theme-foundation） */ }
 ```
 
 精确键集；`builtin.native` ⇔ `lock === null`；非默认主题时 `lock.themeId === activeThemeId`；
@@ -273,11 +273,19 @@ createThemeStore({ root, contract, python, clock })
               "density": { "type": "number", "min": 40, "max": 950, "legacy": ["low", "medium", "high"] },
               "flakeSize": { "type": "number", "min": 0.55, "max": 1.65 },
               "buddyPuppy": { "type": "integer", "min": 0, "max": 3 }, "accumulation": { "type": "boolean" } },
-  "defaults": { ...31 键 }, "stats": { "metrics": ["landedFlakes", "snowmenBuilt", "cleansCompleted"] } }
+  "defaults": { ...33 键 }, "stats": { "metrics": ["landedFlakes", "snowmenBuilt", "cleansCompleted"] } }
 ```
 
 类型：`enum`、`boolean`、`number`（有限、区间内）、`integer`（区间内整数）。`legacy` 只允许出现在 `density` 上。
 `zuSnowSettingsSpec()` 是唯一来源：包内 `validateSettings` 与主进程的通用 `validateSettings(schema, value)` 都从它派生（后者由 `theme-contract.cjs` 实现，按数据驱动）。
+
+SnowFX 4.1（snowtale 1.3.0 / snowtale.schema 1.1.0，2026-12-21）：字段 31→33，新增 `aiWeatherEnabled`、`pointerWindEnabled`
+（boolean，默认 false——核实过 31 键里没有任何等义控制）。主进程校验仍精确键集（33）。**迁移**（`theme-contract.cjs`
+`migrateSettings(schema, value)`，声明式迁移表 `SETTINGS_MIGRATIONS`）：旧版精确键集（31）校验通过 → **仅补** schema.defaults
+里缺的两个键 → 新版精确校验（33）→ 原子保存（`theme-store.cjs` `migrate(schemas)`：文件锁内对当前字节 CAS 重算）。原值全保留；
+出现未知键或非法值不静默吞掉（报 `corrupt_config` 类并保留原存盘字节）；同代重复迁移幂等；写回失败时原存盘不动、5s 节流重试。
+回滚：逆迁移只剥**取缺省值**的新键，非缺省值保留并报 `incompatible`；旧包按锁内容寻址配旧 schema，旧校验器不会读到新键。
+回归：`tests/theme-snowfx-41-schema-migration.test.cjs`（旧存盘／损坏／重复迁移／降级／下载失败／缓存不匹配）。
 
 ## 8. 主进程 `domain-theme.cjs`
 
@@ -360,7 +368,7 @@ resolve → download → verify → install → trial → commit → done
 var ZU_THEME_CATALOG = [
   { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" },
     blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" },
-    hostApi: 1, version: "1.2.7", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.2.7", "snowtale.schema@1.0.0"],
+    hostApi: 1, version: "1.3.0", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.3.0", "snowtale.schema@1.1.0"],
     bytes: { raw: 0, compressed: 0 } } ];
 ```
 
@@ -418,7 +426,8 @@ requested(doc) ──► loading ──► ready ──► suspended ──► r
 |---|---|---|---|
 | →包 | `hello` | `{}` | 握手；包回 `ready` |
 | →包 | `mount` | `{ mode, layer, settings, runtime, env, generation }`，`mode ∈ live \| trial \| ui` | `layer` 是 Core 建的图层元素的引用——**实例 id 字符串**：Core 把实例 id 写在图层元素的 `data-zu-theme-instance` 属性上，包按 id 在共享 DOM 里查回同一个元素（勘误 2026-12-17：DOM 节点过不了 `postMessage` 的结构化克隆，浏览器抛 `DataCloneError`，带元素的 `mount` 根本到不了隔离世界）；`trial` 期间包忽略遮挡直到收到 `promote` |
-| →包 | `env` | `{ busy, mobile, panelOpen }` | 仅主世界知道的事实 |
+| →包 | `env` | `{ busy, mobile, panelOpen, ai? }` | 仅主世界知道的事实。`ai`（SnowFX 4.1）只在实例 `ready` 回报版本 ≥1.3.0 时附带：`{ version:1, phase: idle／thinking／generating／tool／unknown, speedTps: 0..2000 或 null, contextRisk, quotaRisk: normal／warn／critical／unknown }`——只传归一化枚举与钳制后的速度，不传文本／会话 ID／账户／额度明细；速度 ≤4Hz 合并、3s 无样本回 null；旧包收到的仍是三键（旧包的 onEnv 也只摘三键） |
+| →包 | `event` | `{ version:1, generation, seq, kind }`，`kind ∈ success／error／retry／inputPulse／submitPulse` | SnowFX 4.1 离散事件，不传文本；只投 aiOk 实例；`seq` 单调安全整数，Core 侧按类冷却（success 30s／error 10s／inputPulse 5Hz）；包侧校验信封、代际、seq、kind 与键数，旧代际／重复／乱序丢弃并计数；初始化快照不重播；`dispose` 后拒收。来源：success＝`control.phase` 的 `running→completedSuccess` 边沿，error＝`stats.state==="failed"` 上升沿，submitPulse＝`draft→running` 边沿；retry＝插件自己的自动重试模块（`05-chat-error-retry.js` `zuCerFire`）真的把重试发出去的那一刻（模块内状态，不读文本、不新增宿主 DOM 观测）；`inputPulse` 的 Core 产源**未接**（需要新增宿主 DOM 观测点，DECISIONS 禁止），kind 已进协议 |
 | →包 | `invalidate` | `{}` | 立即重读宿主几何 |
 | →包 | `promote` | `{}` | 试用转正：包从此恢复读遮挡并立即重读一次（勘误 2026-12-17） |
 | →包 | `settings` | `{ settings, runtime }` | 活动中改设置 |

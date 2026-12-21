@@ -39,11 +39,11 @@ function makeUiHarness() {
   return { ctx, slot, sent, plowPaints, ui, dispatch, fieldInputs };
 }
 
-test('打开渲染 31 个设置键的控件、七个分区标题、四档铲车预览与高级区的 scope/quality', () => {
+test('打开渲染 33 个设置键的控件、七个分区标题、四档铲车预览与高级区的 scope/quality', () => {
   const h = makeUiHarness();
   h.ui.open({ settings: pack.packDefaults(), runtime: { quality: 'adaptive' } });
   const keys = Object.keys(h.ctx.zuSnowSettingsSpec().fields);
-  assert.equal(keys.length, 31);
+  assert.equal(keys.length, 33);
   for (const key of keys) {
     const inputs = h.fieldInputs(key);
     if (key === 'plowStyle') { assert.equal(inputs.length, 4, 'plowStyle 是四档 radio'); continue; }

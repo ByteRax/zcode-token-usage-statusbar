@@ -1,0 +1,1796 @@
+{
+ "tag": "new",
+ "at": "2026-12-20T20:38:24.067Z",
+ "viewport": "1440x900@2x",
+ "warmS": 30,
+ "windowS": 120,
+ "rounds": [
+  {
+   "variant": "on",
+   "round": 1,
+   "world": "iso",
+   "elapsedS": 120.05,
+   "frames": 7195,
+   "p50": 16.7,
+   "p95": 18.1,
+   "p99": 18.5,
+   "max": 18.8,
+   "over33": 0,
+   "over50": 0,
+   "rendererCpuPct": 14.17,
+   "rendererPid": 69171,
+   "rssMiB": 479.9,
+   "frameCost": {
+    "p50Ms": 0.9,
+    "p95Ms": 1.2,
+    "maxMs": 1.5,
+    "samples": 120
+   },
+   "sceneFinal": {
+    "backend": "pixi-webgl2-es300",
+    "flakePath": "instanced",
+    "qualityTier": 0,
+    "qualityReason": "policy_adaptive",
+    "visibleFlakes": 321,
+    "totalFlakes": 338,
+    "frames": 18114,
+    "pileMode": "mesh-glsl"
+   },
+   "diagFinal": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "perfMemory": {
+     "used": 123000000,
+     "total": 177000000,
+     "limit": 3760000000
+    },
+    "getHeapUsage": {
+     "used": 86790420,
+     "total": 135479296
+    }
+   },
+   "periodic": [
+    {
+     "atS": 10,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 322,
+      "totalFlakes": 339,
+      "frames": 11499,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 20,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 318,
+      "totalFlakes": 338,
+      "frames": 12099,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 30,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 288,
+      "totalFlakes": 340,
+      "frames": 12698,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 40,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 302,
+      "totalFlakes": 340,
+      "frames": 13298,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 50,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 321,
+      "totalFlakes": 340,
+      "frames": 13898,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 60,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 318,
+      "totalFlakes": 340,
+      "frames": 14497,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 70,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 330,
+      "totalFlakes": 340,
+      "frames": 15097,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 80,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 326,
+      "totalFlakes": 339,
+      "frames": 15696,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 90,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 286,
+      "totalFlakes": 340,
+      "frames": 16296,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 100,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 297,
+      "totalFlakes": 339,
+      "frames": 16896,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 110,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 311,
+      "totalFlakes": 339,
+      "frames": 17495,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 120,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 323,
+      "totalFlakes": 339,
+      "frames": 18095,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    }
+   ],
+   "load1": 5.18
+  },
+  {
+   "variant": "on",
+   "round": 2,
+   "world": "iso",
+   "elapsedS": 120.05,
+   "frames": 7195,
+   "p50": 16.7,
+   "p95": 18,
+   "p99": 18.5,
+   "max": 18.7,
+   "over33": 0,
+   "over50": 0,
+   "rendererCpuPct": 14.41,
+   "rendererPid": 69171,
+   "rssMiB": 468.8,
+   "frameCost": {
+    "p50Ms": 0.9,
+    "p95Ms": 1.2,
+    "maxMs": 1.4,
+    "samples": 120
+   },
+   "sceneFinal": {
+    "backend": "pixi-webgl2-es300",
+    "flakePath": "instanced",
+    "qualityTier": 0,
+    "qualityReason": "policy_adaptive",
+    "visibleFlakes": 276,
+    "totalFlakes": 340,
+    "frames": 27128,
+    "pileMode": "mesh-glsl"
+   },
+   "diagFinal": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "perfMemory": {
+     "used": 123000000,
+     "total": 177000000,
+     "limit": 3760000000
+    },
+    "getHeapUsage": {
+     "used": 74562748,
+     "total": 138100736
+    }
+   },
+   "periodic": [
+    {
+     "atS": 10,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 316,
+      "totalFlakes": 339,
+      "frames": 20513,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 20,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 323,
+      "totalFlakes": 337,
+      "frames": 21112,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 30,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 320,
+      "totalFlakes": 339,
+      "frames": 21712,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 40,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 322,
+      "totalFlakes": 339,
+      "frames": 22312,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 50,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 289,
+      "totalFlakes": 339,
+      "frames": 22911,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 60,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 290,
+      "totalFlakes": 338,
+      "frames": 23511,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 70,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 311,
+      "totalFlakes": 339,
+      "frames": 24110,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 80,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 316,
+      "totalFlakes": 339,
+      "frames": 24710,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 90,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 318,
+      "totalFlakes": 339,
+      "frames": 25310,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 100,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 322,
+      "totalFlakes": 340,
+      "frames": 25909,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 110,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 277,
+      "totalFlakes": 339,
+      "frames": 26509,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 120,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 281,
+      "totalFlakes": 339,
+      "frames": 27109,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    }
+   ],
+   "load1": 4.85
+  },
+  {
+   "variant": "on",
+   "round": 3,
+   "world": "iso",
+   "elapsedS": 120.04,
+   "frames": 7194,
+   "p50": 16.7,
+   "p95": 18,
+   "p99": 18.5,
+   "max": 18.8,
+   "over33": 0,
+   "over50": 0,
+   "rendererCpuPct": 13.54,
+   "rendererPid": 69171,
+   "rssMiB": 478,
+   "frameCost": {
+    "p50Ms": 0.9,
+    "p95Ms": 1.3,
+    "maxMs": 1.4,
+    "samples": 120
+   },
+   "sceneFinal": {
+    "backend": "pixi-webgl2-es300",
+    "flakePath": "instanced",
+    "qualityTier": 0,
+    "qualityReason": "policy_adaptive",
+    "visibleFlakes": 333,
+    "totalFlakes": 340,
+    "frames": 36142,
+    "pileMode": "mesh-glsl"
+   },
+   "diagFinal": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "perfMemory": {
+     "used": 109000000,
+     "total": 167000000,
+     "limit": 3760000000
+    },
+    "getHeapUsage": {
+     "used": 74743596,
+     "total": 137576448
+    }
+   },
+   "periodic": [
+    {
+     "atS": 10,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 314,
+      "totalFlakes": 340,
+      "frames": 29527,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 20,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 274,
+      "totalFlakes": 339,
+      "frames": 30127,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 30,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 303,
+      "totalFlakes": 340,
+      "frames": 30726,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 40,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 325,
+      "totalFlakes": 340,
+      "frames": 31326,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 50,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 318,
+      "totalFlakes": 340,
+      "frames": 31926,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 60,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 332,
+      "totalFlakes": 340,
+      "frames": 32525,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 70,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 296,
+      "totalFlakes": 340,
+      "frames": 33125,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 80,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 291,
+      "totalFlakes": 339,
+      "frames": 33724,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 90,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 294,
+      "totalFlakes": 338,
+      "frames": 34324,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 100,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 314,
+      "totalFlakes": 340,
+      "frames": 34923,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 110,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 324,
+      "totalFlakes": 339,
+      "frames": 35523,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 120,
+     "stats": {
+      "backend": "pixi-webgl2-es300",
+      "flakePath": "instanced",
+      "qualityTier": 0,
+      "qualityReason": "policy_adaptive",
+      "visibleFlakes": 333,
+      "totalFlakes": 340,
+      "frames": 36123,
+      "pileMode": "mesh-glsl"
+     },
+     "diag": {
+      "instances": 1,
+      "tickers": 1,
+      "listeners": 33,
+      "textures": 94,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    }
+   ],
+   "load1": 6.24
+  }
+ ],
+ "off": [],
+ "errors": [],
+ "load1AtStart": 7.03,
+ "warm60Screenshot": "~/Workspace/AI/Python/snowfx41-run/shots/new-dark-1440.png",
+ "shotTierImpact": {
+  "tierBefore": 0,
+  "tierAfter": 0
+ },
+ "offSkipped": "OFF_ROUNDS=0",
+ "load1AtEnd": 6.24,
+ "finishedAt": "2026-12-20T20:45:58.442Z"
+}

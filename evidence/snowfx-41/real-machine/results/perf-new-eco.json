@@ -1,0 +1,491 @@
+{
+ "tag": "new-eco",
+ "at": "2026-12-20T20:45:58.541Z",
+ "viewport": "1440x900@2x",
+ "warmS": 30,
+ "windowS": 120,
+ "rounds": [
+  {
+   "variant": "on",
+   "round": 1,
+   "world": "iso",
+   "elapsedS": 120.04,
+   "frames": 7194,
+   "p50": 16.7,
+   "p95": 18.2,
+   "p99": 18.6,
+   "max": 18.8,
+   "over33": 0,
+   "over50": 0,
+   "rendererCpuPct": 4.87,
+   "rendererPid": 69171,
+   "rssMiB": 423.7,
+   "frameCost": null,
+   "sceneFinal": null,
+   "diagFinal": {
+    "instances": 1,
+    "tickers": 0,
+    "listeners": 8,
+    "textures": 0,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "perfMemory": {
+     "used": 109000000,
+     "total": 167000000,
+     "limit": 3760000000
+    },
+    "getHeapUsage": {
+     "used": 61532084,
+     "total": 64552960
+    }
+   },
+   "periodic": [
+    {
+     "atS": 10,
+     "stats": null,
+     "diag": {
+      "instances": 1,
+      "tickers": 0,
+      "listeners": 8,
+      "textures": 0,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 20,
+     "stats": null,
+     "diag": {
+      "instances": 1,
+      "tickers": 0,
+      "listeners": 8,
+      "textures": 0,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 30,
+     "stats": null,
+     "diag": {
+      "instances": 1,
+      "tickers": 0,
+      "listeners": 8,
+      "textures": 0,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 40,
+     "stats": null,
+     "diag": {
+      "instances": 1,
+      "tickers": 0,
+      "listeners": 8,
+      "textures": 0,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 50,
+     "stats": null,
+     "diag": {
+      "instances": 1,
+      "tickers": 0,
+      "listeners": 8,
+      "textures": 0,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 60,
+     "stats": null,
+     "diag": {
+      "instances": 1,
+      "tickers": 0,
+      "listeners": 8,
+      "textures": 0,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 70,
+     "stats": null,
+     "diag": {
+      "instances": 1,
+      "tickers": 0,
+      "listeners": 8,
+      "textures": 0,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 80,
+     "stats": null,
+     "diag": {
+      "instances": 1,
+      "tickers": 0,
+      "listeners": 8,
+      "textures": 0,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 90,
+     "stats": null,
+     "diag": {
+      "instances": 1,
+      "tickers": 0,
+      "listeners": 8,
+      "textures": 0,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 100,
+     "stats": null,
+     "diag": {
+      "instances": 1,
+      "tickers": 0,
+      "listeners": 8,
+      "textures": 0,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 110,
+     "stats": null,
+     "diag": {
+      "instances": 1,
+      "tickers": 0,
+      "listeners": 8,
+      "textures": 0,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    },
+    {
+     "atS": 120,
+     "stats": null,
+     "diag": {
+      "instances": 1,
+      "tickers": 0,
+      "listeners": 8,
+      "textures": 0,
+      "canvases": 1,
+      "audioContexts": 0,
+      "phase": "running",
+      "scene": "ready",
+      "sceneReason": null,
+      "appearance": "dark",
+      "dropped": 0,
+      "generation": 1,
+      "ai": {
+       "version": 1,
+       "phase": "idle",
+       "speedTps": null,
+       "contextRisk": "normal",
+       "quotaRisk": "unknown"
+      },
+      "events": {
+       "last": null,
+       "counts": {}
+      },
+      "eventDrops": {
+       "stale": 0,
+       "seq": 0,
+       "shape": 0
+      }
+     }
+    }
+   ],
+   "load1": 4.47
+  }
+ ],
+ "off": [],
+ "errors": [],
+ "load1AtStart": 6.24,
+ "eco": true,
+ "warm60Screenshot": "~/Workspace/AI/Python/snowfx41-run/shots/new-eco-dark-1440.png",
+ "shotTierImpact": {
+  "tierBefore": null,
+  "tierAfter": null
+ },
+ "offSkipped": "OFF_ROUNDS=0",
+ "load1AtEnd": 4.47,
+ "finishedAt": "2026-12-20T20:48:34.420Z"
+}

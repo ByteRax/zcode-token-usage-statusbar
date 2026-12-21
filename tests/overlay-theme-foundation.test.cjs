@@ -8,7 +8,8 @@ const vm = require("node:vm");
 const pack = require("./helpers/theme-pack-load.cjs");
 
 /* 基线对账夹具：逐键取自迁移前 theme-contract.cjs / 05-theme-config.js 的 snow 表与 defaults
- * （规格 §7 勘误为 31 键，键名/取值域/默认值必须与基线一致——这里复制基线原文做差分）。 */
+ * （规格 §7 勘误为 31 键；SnowFX 4.1 起新增 aiWeatherEnabled／pointerWindEnabled 两个 boolean（默认 false），
+ * 精确键集升为 33——键名/取值域/默认值必须与基线一致，这里复制基线原文做差分）。 */
 const BASELINE_SNOW = {
   scope: ["composer", "workspace", "window"], density: { min: 40, max: 950, legacy: ["low", "medium", "high"] },
   flakeSize: [0.55, 1.65], wind: [-1, 1], maxPileDepth: [10, 48],
@@ -17,7 +18,7 @@ const BASELINE_SNOW = {
   sweepIntervalMin: [1, 3, 5, 10], plowStyle: ["classic", "christmas", "gingerbread", "ice"], plowSpeed: [0.5, 2.2],
   trees: "boolean", treePlacement: ["edges", "floor", "both"], sleigh: "boolean", santa: "boolean",
   sleighIntervalMin: [1, 5, 10, 30], sleighRelease: "boolean", bell: "boolean",
-  gifts: "boolean", meteors: "boolean",
+  gifts: "boolean", meteors: "boolean", aiWeatherEnabled: "boolean", pointerWindEnabled: "boolean",
   buddyPuppy: [0, 3], buddyPenguin: [0, 3], buddyReindeer: [0, 3], buddyGingerbread: [0, 3], buddyPolarBear: [0, 3], buddyElf: [0, 3]
 };
 /* 基线表里以数组书写的枚举键（其余数组键是数值区间）。 */
@@ -27,7 +28,7 @@ const BASELINE_DEFAULTS = { scope: "workspace", density: 340, flakeSize: 1, wind
   blizzard: false, snowballs: true, snowmen: true, autoClear: true, sweepIntervalMin: 3,
   plowStyle: "classic", plowSpeed: 1,
   trees: true, treePlacement: "edges", sleigh: true, santa: true, sleighIntervalMin: 10, sleighRelease: true, bell: false,
-  gifts: true, meteors: true,
+  gifts: true, meteors: true, aiWeatherEnabled: false, pointerWindEnabled: false,
   buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 1, buddyGingerbread: 1, buddyPolarBear: 1, buddyElf: 1 };
 
 const core = pack.loadFragments(["external", "gate", "01-config", "02-core", "03-runtime", "04-coordinator", "05-host", "06-host-watch", "07-document"], { L: zh => zh });
@@ -44,7 +45,7 @@ function manifest(id, host = "fixture") {
     settingsKey: id, assets: [] };
 }
 
-test("settings schema keeps every baseline key, range and default (37→31 勘误对账)", () => {
+test("settings schema keeps every baseline key, range and default (37→31 勘误对账；SnowFX 4.1 起 31→33)", () => {
   const contract = core.zuSnowSettingsContract(), spec = contract.spec;
   assert.equal(spec.schema, 1);
   assert.equal(spec.key, "snowtale");

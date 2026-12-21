@@ -1,0 +1,2039 @@
+{
+ "at": "2026-12-20T20:49:15.240Z",
+ "toggles": 30,
+ "rows": [
+  {
+   "i": 1,
+   "at": "2026-12-20T20:49:15.242Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 2,
+   "at": "2026-12-20T20:49:25.837Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 3,
+   "at": "2026-12-20T20:49:35.664Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 4,
+   "at": "2026-12-20T20:49:45.721Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 5,
+   "at": "2026-12-20T20:49:55.831Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 6,
+   "at": "2026-12-20T20:50:05.661Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 7,
+   "at": "2026-12-20T20:50:15.735Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 8,
+   "at": "2026-12-20T20:50:25.797Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 9,
+   "at": "2026-12-20T20:50:35.907Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 10,
+   "at": "2026-12-20T20:50:45.750Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 11,
+   "at": "2026-12-20T20:50:55.825Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 12,
+   "at": "2026-12-20T20:51:05.870Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 13,
+   "at": "2026-12-20T20:51:15.928Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 14,
+   "at": "2026-12-20T20:51:26.041Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 15,
+   "at": "2026-12-20T20:51:35.850Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 16,
+   "at": "2026-12-20T20:51:45.928Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 17,
+   "at": "2026-12-20T20:51:55.970Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 18,
+   "at": "2026-12-20T20:52:06.062Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 19,
+   "at": "2026-12-20T20:52:15.924Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 20,
+   "at": "2026-12-20T20:52:26.003Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 21,
+   "at": "2026-12-20T20:52:36.043Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 22,
+   "at": "2026-12-20T20:52:46.154Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 23,
+   "at": "2026-12-20T20:52:55.978Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 24,
+   "at": "2026-12-20T20:53:06.077Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 25,
+   "at": "2026-12-20T20:53:16.117Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 26,
+   "at": "2026-12-20T20:53:26.228Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 27,
+   "at": "2026-12-20T20:53:36.052Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 28,
+   "at": "2026-12-20T20:53:46.148Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 29,
+   "at": "2026-12-20T20:53:56.188Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  },
+  {
+   "i": 30,
+   "at": "2026-12-20T20:54:06.301Z",
+   "off": "已下载 · 应用",
+   "offDom": null,
+   "offDiag": {
+    "instances": 0,
+    "tickers": 0,
+    "listeners": 0,
+    "textures": 0,
+    "canvases": 0,
+    "audioContexts": 0,
+    "phase": "disposed",
+    "scene": null,
+    "sceneReason": null,
+    "appearance": null,
+    "dropped": 0,
+    "generation": 1,
+    "ai": null,
+    "events": null,
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "on": {
+    "state": "使用中",
+    "readyMs": "ok",
+    "error": null
+   },
+   "onDom": null,
+   "onDiag": {
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 33,
+    "textures": 94,
+    "canvases": 1,
+    "audioContexts": 0,
+    "phase": "running",
+    "scene": "ready",
+    "sceneReason": null,
+    "appearance": "dark",
+    "dropped": 0,
+    "generation": 1,
+    "ai": {
+     "version": 1,
+     "phase": "idle",
+     "speedTps": null,
+     "contextRisk": "normal",
+     "quotaRisk": "unknown"
+    },
+    "events": {
+     "last": null,
+     "counts": {}
+    },
+    "eventDrops": {
+     "stale": 0,
+     "seq": 0,
+     "shape": 0
+    }
+   },
+   "heap": {
+    "used": 109000000,
+    "total": 167000000
+   }
+  }
+ ],
+ "errors": [],
+ "verdict": {
+  "onCount": 30,
+  "diagHead": {
+   "instances": 1,
+   "tickers": 1,
+   "listeners": 33,
+   "textures": 94,
+   "canvases": 1,
+   "audio": 0
+  },
+  "diagTail": {
+   "instances": 1,
+   "tickers": 1,
+   "listeners": 33,
+   "textures": 94,
+   "canvases": 1,
+   "audio": 0
+  },
+  "heapHeadMiB": 104,
+  "heapTailMiB": 104,
+  "backToBaseline": true
+ }
+}

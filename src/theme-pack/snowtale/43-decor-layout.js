@@ -20,6 +20,10 @@ function zuSnowCreateDecorLayout() {
   function isCapsule(s) { return s.kind === "capsule"; }
   function bucketOf(kind) { return kind === "gift" ? "gift" : "standing"; }
   function standing(kind) { return kind === "tree" || kind === "snowman"; }
+  /* SnowFX 4.1 · F15-a：路灯（lamp）与篝火（campfire）计入「立件」预算桶（bucketOf 的 else 分支，
+   * 不进 standing() 的锚侧落位——路灯沿地面铺开、篝火在中段，走通用落位候选）——与树、自动礼物
+   * 共用 35% 严格总预算与 pane 间隔规则，不豁免首件；窄 pane 按「树 > 路灯 > 自动礼物」靠落位顺序
+   * 隐藏（树在 configureTrees 先落位；超预算回收时 overBudget 礼物最先让位、树永不列）。 */
   /* Union length of the blocked intervals clipped to the support span. Overlapping, nested and
    * touching intervals merge first, so a region covered by two controls is subtracted once
    * (width 200 blocked by [20,80] and [40,100] leaves 120, not 80). */
