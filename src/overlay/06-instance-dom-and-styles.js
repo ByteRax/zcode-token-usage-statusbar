@@ -2893,7 +2893,7 @@
        * 行内容由 syncQuotaPinnedList 按 id 对账填入） */
       function quotaPinListHtml(hidden) {
         return '<div class="zu-quota-pinned-wrap" role="group"' + (hidden ? ' hidden' : '') + ' aria-label="' + L("要显示的供应商", "Providers to show") + '">' +
-          '<div class="zu-quota-pinned-cap">' + L("要显示的供应商", "Providers to show") + L("（⚙「套餐额度」里已启用的数据源；最多 16 个，当前套餐排最前）", " (data sources enabled under Plan quota; up to 16, the current plan comes first)") + '</div>' +
+          '<div class="zu-quota-pinned-cap">' + L("要显示的供应商", "Providers to show") + L("（全部已添加的数据源；最多 16 个，当前套餐排最前）", " (all added data sources; up to 16, the current plan comes first)") + '</div>' +
           '<div class="zu-quota-pinned-list" role="list" aria-label="' + L("要显示的供应商，按显示顺序排列", "Providers to show in display order") + '"></div>' +
           '<div class="zu-pin-limit" role="status" tabindex="-1" hidden></div></div>';
       }
