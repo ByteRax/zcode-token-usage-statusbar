@@ -18,7 +18,7 @@ function zuFrostRinkSettingsSpec() {
     defaults: {
       scene: "hockey",
       idleSeconds: 30,
-      frostOpacity: 0.78,
+      frostOpacity: 0.8,
       blurPx: 5,
       onlyWhenEmpty: true,
       pixelScale: 2,

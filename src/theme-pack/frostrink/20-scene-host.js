@@ -252,23 +252,26 @@ function zuFrostRinkCreateInstance(boot) {
       try {
         ro = new window.ResizeObserver(function () { syncScene(false); });
         if (document.documentElement) ro.observe(document.documentElement);
+        res.add("listeners", 1);
       } catch (e) { ro = null; }
     }
     if (typeof window.MutationObserver === "function" && !mo) {
       try {
         mo = new window.MutationObserver(function () { syncScene(false); });
         if (document.documentElement) mo.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+        res.add("listeners", 1);
       } catch (e) { mo = null; }
     }
     if (pollTimer === null) {
       pollTimer = window.setInterval(function () { if (!disposed) syncScene(false); }, 1000);
+      res.add("tickers", 1);
     }
   }
 
   function stopObservers() {
-    if (ro) { try { ro.disconnect(); } catch (e) { } ro = null; }
-    if (mo) { try { mo.disconnect(); } catch (e) { } mo = null; }
-    if (pollTimer !== null) { try { window.clearInterval(pollTimer); } catch (e) { } pollTimer = null; }
+    if (ro) { try { ro.disconnect(); } catch (e) { } ro = null; res.add("listeners", -1); }
+    if (mo) { try { mo.disconnect(); } catch (e) { } mo = null; res.add("listeners", -1); }
+    if (pollTimer !== null) { try { window.clearInterval(pollTimer); } catch (e) { } pollTimer = null; res.add("tickers", -1); }
   }
 
   function statusInfo() {
@@ -433,7 +436,6 @@ function zuFrostRinkCreateInstance(boot) {
     handle: function (message) {
       try { return handle(message); } catch (e) { sendStatus("degraded", "handler_error"); return false; }
     },
-    dispose: function () { dispose("api"); },
-    _forceIdleForTest: function () { lastActivityAt = nowMs() - (Number(settings.idleSeconds) || 30) * 1000 - 100; syncScene(false); }
+    dispose: function () { dispose("api"); }
   };
 }
