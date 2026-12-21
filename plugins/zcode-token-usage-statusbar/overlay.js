@@ -66237,7 +66237,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v834";   // v833 old → v834 new（二次撞号归一顺延：主线 PR 1007 已用到 v833（FrostRink 桥面修复），本线此前归一的 v832 与之再撞——本线内容＝套餐额度排序卡开关三连（三选退役／开关独立于显示位置可并存／格只显数值＋候选全量含宿主自定义中转）＋spawn 首拍守卫＋并存退路守卫＋宿主中转 per-id 门控）
+    var VERSION = "v835";   // v834 old → v835 new（两线合并落库升号：速度 Tooltip 左右分栏线（v826/v827，四路审查＋复审已过）与无首字请求回退 started 窗评分（9b6594d4）经 merge 进 main，01/05/07/08/10/11 分片随线演进；10 豁免清单两保留——摘 .zu-hud-lens（V4.5 起气泡不可命中）＋main 的 .zu-theme-cfg 豁免）
     
     
     
