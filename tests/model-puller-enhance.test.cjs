@@ -853,10 +853,22 @@ test("zai start-plan without a v2 entry still attempts with oauth (endpoint unte
  * 本组用例锁：location 扫描/解密、换发、runtime 权威路由、memo、fail-closed。 */
 
 const GLR_LOCATION_ACCOUNT = "74117772185376524";
-function glrLocationKeyName(origin, family, accountId, team, usageScene, planType) {
-  return "project-key-location:v1:" + encodeURIComponent(JSON.stringify([origin, family, accountId, team, usageScene, planType]));
+/* version 缺省 v1（3.19.x 宿主）；ZCode 4.2.1.11467 起宿主只读写 v2 键名（issue #998） */
+function glrLocationKeyName(origin, family, accountId, team, usageScene, planType, version) {
+  const v = version === undefined ? "v1" : version;
+  return "project-key-location:" + v + ":" + encodeURIComponent(JSON.stringify([origin, family, accountId, team, usageScene, planType]));
 }
 const GLR_LOC_KEY = glrLocationKeyName("https://bigmodel.cn", "bigmodel", GLR_LOCATION_ACCOUNT, null, 1, "non-team");
+function glrLogLines(logs) { return logs.filter((l) => l.indexOf("glr exchange failed:") === 0); }
+/* 有界等待（tests.md §1：条件成立即返回、至多数秒、小步轮询，不用固定 sleep） */
+async function waitUntil(pred, ms) {
+  const t0 = Date.now();
+  while (!pred()) {
+    if (Date.now() - t0 > (ms || 5000)) return false;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  return true;
+}
 const GLR_LOC_JSON = JSON.stringify({ organizationId: "org-9", projectId: "proj-8", apiKeyId: "key-7" });
 const GLR_EXCHANGE_URL = "https://bigmodel.cn/api/biz/v1/organization/org-9/projects/proj-8/api_keys/key-7/access_tokens";
 const GLR_RUNTIME_DIR = process.platform === "win32" ? "windows-x86_64" : process.platform === "darwin" ? "darwin-arm64" : "linux-x86_64";
@@ -874,21 +886,32 @@ function glrFixture(opts) {
   const file = tmpCfgPath();
   fs.writeFileSync(file, JSON.stringify(sampleCfg()));
   const dir = path.dirname(file);
-  const creds = {};
-  creds["oauth:bigmodel:access_token"] = "enc:oauth-" + (o.oauthTag || "1");
-  if (!o.noLocation) creds[GLR_LOC_KEY] = "enc:loc-1";
+  const locKey = glrLocationKeyName("https://bigmodel.cn", "bigmodel", GLR_LOCATION_ACCOUNT, null, 1, "non-team", o.locVersion);
+  /* leadingCreds 的条目排在最前（文件序即扫描序）：干扰键必须先于合规键被扫到 */
+  const creds = Object.assign({}, o.leadingCreds);
+  if (!o.noOauth) creds["oauth:bigmodel:access_token"] = "enc:oauth-" + (o.oauthTag || "1");
+  if (o.linkedTag) creds["oauth:linked_bigmodel"] = "enc:linked-" + o.linkedTag;   // 宿主 3.18+/4.x 新式登录态键（issue #393/#998）
+  if (!o.noLocation) creds[locKey] = o.locEnvelope === undefined ? "enc:loc-1" : o.locEnvelope;
   if (!o.noSessionJwt) creds["zcodejwttoken"] = "enc:session-jwt-1";   // zcode.z.ai 路由的会话凭据（补篇）
-  fs.writeFileSync(path.join(dir, "credentials.json"), JSON.stringify(creds));
+  const credsPath = path.join(dir, "credentials.json");
+  const writeCreds = () => fs.writeFileSync(credsPath, o.credsRaw === undefined ? JSON.stringify(creds) : o.credsRaw);
+  writeCreds();
   if (!o.noDeviceMid) fs.writeFileSync(path.join(dir, "telemetry-state.json"), JSON.stringify({ deviceMid: "dev-mid-1" }));
   if (o.runtimeBase !== false) writeRuntimeBuiltin(dir, o.runtimeVersion || "3.19.1", o.startPlanBase || "https://zcode.z.ai/api/v1/zcode-plan/anthropic");
   const decryptValue = (enc) => {
     if (enc === "enc:loc-1") return GLR_LOC_JSON;
     if (enc === "enc:loc-2") return JSON.stringify({ organizationId: "org-9", projectId: "proj-8", apiKeyId: "key-8" });
     if (enc === "enc:loc-bad") return JSON.stringify({ organizationId: "org-bad", projectId: "proj-bad", apiKeyId: "key-bad" });
+    if (enc === "enc:still-enc") return "enc:not-decrypted";   // 解密结果仍是密文形态
+    if (enc === "enc:loc-nonjson") return "not-json";
+    if (enc === "enc:loc-nofields") return JSON.stringify({ organizationId: " ", projectId: "proj-8" });
     if (enc === "enc:session-jwt-1") return "zc-session-jwt-1";
     if (String(enc).indexOf("enc:oauth-") === 0) return "glr-oauth-" + String(enc).slice(10);
+    /* 新式登录态信封（issue #393 实测形状 {userId,customerId,accessToken}）：enc:linked-N 解出 glr-oauth-N */
+    if (String(enc).indexOf("enc:linked-") === 0) return JSON.stringify({ userId: "u-1", customerId: "c-1", accessToken: "glr-oauth-" + String(enc).slice(11) });
     return null;
   };
+  const logs = [];
   const calls = [];
   let exchangeDrops = 0;   // 非 ok 换发响应的 body.cancel 计数（dropBody 卫生锁，review R2-B5）
   const sse = ['data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"glr 增强"}}\n\n', 'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n', 'data: {"type":"message_stop"}\n\n'];
@@ -898,7 +921,17 @@ function glrFixture(opts) {
     if (url.indexOf("/access_tokens") > 0 && url !== GLR_EXCHANGE_URL) {
       return { ok: true, status: 200, text: async () => JSON.stringify({ code: 200, data: { enabled: true, token: "glr-tok-rotated" } }) };   // 同键换信封后的新 apiKeyId（R2-B1）
     }
+    if (url.indexOf("/access_tokens") > 0) {
+      if (o.exchangeGate) await o.exchangeGate;   // 把换发请求挂起（并发/取消时序用例）；calls 已在本函数入口记录
+      const auth = String((requestOpts.headers || {}).Authorization || "");
+      /* 服务端把某把令牌判死（issue #998 现场）：HTTP 200 + 业务码 401；rejectAuthHttp 走 HTTP 401（rejectAuthStatus 可改） */
+      if (o.rejectAuth && o.rejectAuth.indexOf(auth) >= 0) return { ok: true, status: 200, text: async () => JSON.stringify({ code: 401, msg: "令牌已过期或验证不正确", success: false }) };
+      if (o.rejectAuthHttp && o.rejectAuthHttp.indexOf(auth) >= 0) return { ok: false, status: o.rejectAuthStatus || 401, text: async () => "", body: { cancel() { exchangeDrops++; } } };
+    }
     if (url === GLR_EXCHANGE_URL) {
+      if (o.exchangeThrow) throw new Error("exchange network down");
+      if (o.exchangeBodyThrow) return { ok: true, status: 200, text: async () => { throw new Error("body read failed"); } };
+      if (o.exchangeRawBody !== undefined) return { ok: true, status: 200, text: async () => o.exchangeRawBody };
       if (o.exchangeStatus) return { ok: false, status: o.exchangeStatus, text: async () => o.exchangeBody || "", body: { cancel() { exchangeDrops++; } } };
       if (o.exchangeDisabled) return { ok: true, status: 200, text: async () => JSON.stringify({ code: 200, msg: "操作成功", data: { enabled: false, accessToken: "x" } }) };
       if (o.exchangeBadShape) return { ok: true, status: 200, text: async () => JSON.stringify({ code: 200, data: { accessToken: 42 } }) };
@@ -915,8 +948,9 @@ function glrFixture(opts) {
     }
     throw new Error("unexpected url " + url);
   };
-  const mp = M.createModelPuller({ customCfgPath: file, fetchImpl: impl, modelsDevUrl: MODELS_DEV_TEST_URL, modelsDevApiUrl: "", credentialsPath: path.join(dir, "credentials.json"), decryptValue, hostVersion: "3.19.1" });
-  return { mp, calls, dir, get exchangeDrops() { return exchangeDrops; }, setOauthTag: (t) => { creds["oauth:bigmodel:access_token"] = "enc:oauth-" + t; fs.writeFileSync(path.join(dir, "credentials.json"), JSON.stringify(creds)); }, setLocEnvelope: (env) => { creds[GLR_LOC_KEY] = env; fs.writeFileSync(path.join(dir, "credentials.json"), JSON.stringify(creds)); } };
+  const mp = M.createModelPuller({ customCfgPath: file, fetchImpl: impl, modelsDevUrl: MODELS_DEV_TEST_URL, modelsDevApiUrl: "", credentialsPath: credsPath, decryptValue: o.noDecryptValue ? null : decryptValue, hostVersion: "3.19.1",
+    log: (...a) => { logs.push(a.map(String).join(" ")); } });
+  return { mp, calls, dir, logs, creds, locKey, writeCreds, get exchangeDrops() { return exchangeDrops; }, setOauthTag: (t) => { creds["oauth:bigmodel:access_token"] = "enc:oauth-" + t; writeCreds(); }, setLocEnvelope: (env) => { creds[locKey] = env; writeCreds(); } };
 }
 
 test("GLr: start-plan zcode.z.ai route rides session JWT + device mid; exchange never fires for that route", async () => {
@@ -1029,12 +1063,16 @@ test("GLr: exchange respects external abort", async () => {
     }
     throw new Error("unexpected " + url);
   };
-  const mp = M.createModelPuller({ customCfgPath: file, fetchImpl: impl, modelsDevUrl: MODELS_DEV_TEST_URL, modelsDevApiUrl: "", credentialsPath: path.join(dir, "credentials.json"), decryptValue: (enc) => (enc === "enc:loc-1" ? GLR_LOC_JSON : String(enc).indexOf("enc:oauth-") === 0 ? "glr-oauth-1" : null), hostVersion: "3.19.1" });
+  const logs = [];   // issue #998：用户取消不是换发失败——不落失败行
+  const mp = M.createModelPuller({ customCfgPath: file, fetchImpl: impl, modelsDevUrl: MODELS_DEV_TEST_URL, modelsDevApiUrl: "", credentialsPath: path.join(dir, "credentials.json"), decryptValue: (enc) => (enc === "enc:loc-1" ? GLR_LOC_JSON : String(enc).indexOf("enc:oauth-") === 0 ? "glr-oauth-1" : null), hostVersion: "3.19.1",
+    log: (...a) => { logs.push(a.map(String).join(" ")); } });
   const p = mp.enhanceText("account:bigmodel-start-plan", "GLM-5.3-Flash", "写个脚本", { signal: ctl.signal });
   await new Promise((r) => setTimeout(r, 30));
   ctl.abort();
   const r = await p;
   assert.equal(r.kind, "cancelled");
+  assert.deepEqual(glrLogLines(logs), [], "a user cancel leaves no failure line");
+  assert.equal(r.reason, undefined, "a user cancel carries no failure reason");
   releaseExchange();
 });
 
@@ -1109,12 +1147,302 @@ test("GLr security: family/team/usageScene filters each reject decoy keys (revie
   assert.equal(calls.length, 0, "string-team key must not be exchanged");
 });
 
+/* ---------- issue #998：宿主 location 键名换代（project-key-location:v1: → v2:）----------
+ * ZCode 4.2.1.11467 的 ProjectAccessTokenClient 只读写 v2 键名（后缀与 v1 共用同一个
+ * encodeURIComponent(JSON 数组)），首次解析后删 legacy v1 键——解析器只认 v1 时 location
+ * 扫描落空、换发请求根本不发出即回 plan_auth（「当前套餐暂不支持增强」）。 */
+
+test("GLr: the host's v2 location key name rides the exchange like v1 (ZCode 4.2.1.11467, issue #998)", async () => {
+  const f = glrFixture({ locVersion: "v2" });
+  assert.equal(f.locKey.indexOf("project-key-location:v2:") === 0, true, "fixture writes the v2 key name");
+  const r = await f.mp.enhanceText("account:bigmodel-individual-coding-plan", "GLM-5.3-Flash", "写个脚本");
+  assert.equal(r.ok, true, JSON.stringify(r).slice(0, 200));
+  assert.equal(r.text, "glr 增强");
+  const exchange = f.calls.find((c) => c.url.indexOf("/access_tokens") > 0);
+  assert.ok(exchange, "exchange fires for the v2 key name");
+  assert.equal(exchange.url, GLR_EXCHANGE_URL, "v2 suffix decodes to the same location triple");
+  assert.equal(exchange.opts.headers.Authorization, "Bearer glr-oauth-1", "OAuth only on the bigmodel.cn exchange");
+  const messages = f.calls.find((c) => c.url.indexOf("/v1/messages") > 0);
+  assert.equal(messages.opts.headers.Authorization, "Bearer glr-tok-1", "messages ride the exchanged token");
+  assert.equal(glrLogLines(f.logs).length, 0, "a successful exchange leaves no failure line");
+  // start-plan 无会话凭据时改走表值路由：同一换发入口，v2 键名同样可用
+  const alt = glrFixture({ locVersion: "v2", noSessionJwt: true });
+  const rAlt = await alt.mp.enhanceText("account:bigmodel-start-plan", "GLM-5.3-Flash", "写个脚本");
+  assert.equal(rAlt.ok, true, JSON.stringify(rAlt).slice(0, 200));
+  assert.equal(alt.calls.some((c) => c.url === GLR_EXCHANGE_URL), true, "exchange fired for the v2 key name on the table route");
+  assert.equal(alt.calls.find((c) => c.url.indexOf("/v1/messages") > 0).opts.headers.Authorization, "Bearer glr-tok-1");
+  // 报告者的时间线：v1 时代换发成功 → 宿主升级后文件里只剩同信封的 v2 键 → 必须照样增强成功；
+  // memo 指纹含键名，换代不会吃 v1 的旧 memo
+  const mig = glrFixture({});
+  assert.equal((await mig.mp.enhanceText("account:bigmodel-individual-coding-plan", "GLM-5.3-Flash", "第一次")).ok, true);
+  delete mig.creds[mig.locKey];
+  mig.creds[glrLocationKeyName("https://bigmodel.cn", "bigmodel", GLR_LOCATION_ACCOUNT, null, 1, "non-team", "v2")] = "enc:loc-1";
+  mig.writeCreds();
+  const rMig = await mig.mp.enhanceText("account:bigmodel-individual-coding-plan", "GLM-5.3-Flash", "第二次");
+  assert.equal(rMig.ok, true, "enhance survives the host's v1→v2 key-name migration: " + JSON.stringify(rMig).slice(0, 200));
+  assert.equal(mig.calls.filter((c) => c.url === GLR_EXCHANGE_URL).length, 2, "key-name generation change misses the old memo and re-exchanges");
+});
+
+test("GLr security: the v2 key name inherits every v1 guard — hostile origin, decoy fields, malformed suffix (issue #998)", async () => {
+  const plan = "account:bigmodel-individual-coding-plan";
+  // 敌意 origin 换个版本前缀不是后门：零网络
+  for (const evil of ["https://evil.com", "https://bigmodel.cn.evil.com", "https://evil.com/bigmodel.cn", "https://bigmodel.cn@evil.com", "http://bigmodel.cn"]) {
+    const f = glrFixture({ noLocation: true });
+    f.creds[glrLocationKeyName(evil, "bigmodel", GLR_LOCATION_ACCOUNT, null, 1, "non-team", "v2")] = "enc:loc-bad";
+    f.writeCreds();
+    const r = await f.mp.enhanceText(plan, "GLM-5.3-Flash", "写个脚本");
+    assert.equal(r.kind, "plan_auth", evil);
+    assert.equal(f.calls.length, 0, "zero outbound requests for hostile origin under v2: " + evil);
+  }
+  // v2 前缀的干扰键排在合规 v2 键之前：family/team/usageScene 三道过滤对 v2 同样生效——
+  // 任一过滤被删，换发会打 org-bad 而非 org-9
+  const decoys = {
+    family: glrLocationKeyName("https://bigmodel.cn", "othermodel", "999", null, 1, "non-team", "v2"),
+    teamString: glrLocationKeyName("https://bigmodel.cn", "bigmodel", "999", "solo", 1, "non-team", "v2"),
+    usageScene: glrLocationKeyName("https://bigmodel.cn", "bigmodel", "999", null, 2, "non-team", "v2"),
+  };
+  for (const [name, decoyKey] of Object.entries(decoys)) {
+    const f = glrFixture({ locVersion: "v2", leadingCreds: { [decoyKey]: "enc:loc-bad" } });
+    const r = await f.mp.enhanceText(plan, "GLM-5.3-Flash", "写个脚本");
+    assert.equal(r.ok, true, name);
+    assert.equal(f.calls.find((c) => c.url.indexOf("/access_tokens") > 0).url, GLR_EXCHANGE_URL, "decoy " + name + " under v2 must not be consumed");
+  }
+  // 后缀坏掉的 v2 键是唯一 location 键时不消费、零网络
+  for (const bad of [
+    "project-key-location:v2:" + encodeURIComponent("not-json"),
+    "project-key-location:v2:" + encodeURIComponent(JSON.stringify(["https://bigmodel.cn", "bigmodel"])),
+    // 5 元：origin/family/team/usageScene 四道守卫都会放行，只有数组长度检查拦得住它（变异审查 M13）
+    "project-key-location:v2:" + encodeURIComponent(JSON.stringify(["https://bigmodel.cn", "bigmodel", "999", null, 1])),
+    "project-key-location:v2:" + encodeURIComponent(JSON.stringify(["http://bigmodel.cn", "bigmodel", "999", null, 1, "non-team"])),
+    "project-key-location:v2:" + encodeURIComponent(JSON.stringify(["https://bigmodel.cn", "", "999", null, 1, "non-team"])),
+    "project-key-location:v2:%E0%A4%A",
+  ]) {
+    const f = glrFixture({ noLocation: true });
+    f.creds[bad] = "enc:loc-1";
+    f.writeCreds();
+    const r = await f.mp.enhanceText(plan, "GLM-5.3-Flash", "写个脚本");
+    assert.equal(r.kind, "plan_auth", bad);
+    assert.equal(f.calls.length, 0, "zero outbound requests for malformed v2 key: " + bad);
+  }
+});
+
+test("GLr: an unregistered location key version fails closed to plan_auth — and the log names the version (issue #998)", async () => {
+  // 版本号随宿主载荷语义演进（v2 本身就是换代产物）：只放行登记过的 v1/v2，未登记版本不猜后缀结构
+  for (const version of ["v3", "v10", "v0", "v2x", "V2", "x2", ""]) {
+    const f = glrFixture({ locVersion: version });
+    const r = await f.mp.enhanceText("account:bigmodel-individual-coding-plan", "GLM-5.3-Flash", "写个脚本");
+    assert.equal(r.kind, "plan_auth", JSON.stringify(version));
+    assert.equal(f.calls.length, 0, "zero network for unregistered version " + JSON.stringify(version));
+  }
+  const f = glrFixture({ locVersion: "v3" });
+  await f.mp.enhanceText("account:bigmodel-individual-coding-plan", "GLM-5.3-Flash", "写个脚本");
+  assert.deepEqual(glrLogLines(f.logs), ["glr exchange failed: location (skipped=v3)"], "the log names the skipped version tag, never the key name");
+});
+
+test("GLr: with several usable location keys the first one in file order is consumed — the pre-#998 find() order (issue #998)", async () => {
+  // 宿主换代窗口里 v1 与 v2 键可能并存（同后缀、信封里的 apiKeyId 可以不同）：扫描沿用旧
+  // Object.keys().find 的文件序——首个合规键被消费，后面的不碰（变异审查 M14）
+  const plan = "account:bigmodel-individual-coding-plan";
+  const v2Key = glrLocationKeyName("https://bigmodel.cn", "bigmodel", GLR_LOCATION_ACCOUNT, null, 1, "non-team", "v2");
+  const key8Url = "https://bigmodel.cn/api/biz/v1/organization/org-9/projects/proj-8/api_keys/key-8/access_tokens";
+  const exchanges = (f) => f.calls.filter((c) => c.url.indexOf("/access_tokens") > 0).map((c) => c.url);
+  const v1First = glrFixture({ locVersion: "v2", locEnvelope: "enc:loc-2", leadingCreds: { [GLR_LOC_KEY]: "enc:loc-1" } });
+  assert.equal((await v1First.mp.enhanceText(plan, "GLM-5.3-Flash", "写个脚本")).ok, true);
+  assert.deepEqual(exchanges(v1First), [GLR_EXCHANGE_URL], "v1 key written first wins; the later v2 key (key-8) is left alone");
+  const v2First = glrFixture({ leadingCreds: { [v2Key]: "enc:loc-2" } });   // 合规 v1 键（key-7）排在 v2 键之后
+  assert.equal((await v2First.mp.enhanceText(plan, "GLM-5.3-Flash", "写个脚本")).ok, true);
+  assert.deepEqual(exchanges(v2First), [key8Url], "v2 key written first wins; the later v1 key (key-7) is left alone");
+});
+
+/* ---------- issue #998 第二根因：宿主 4.x 旧平铺键 token 被服务端判死 ----------
+ * 宿主 4.x 把刷新后的登录态写 oauth:linked_bigmodel、旧键 oauth:bigmodel:access_token 不再更新
+ * （重启也不恢复）；换发端点对旧令牌回 HTTP 200 + {"code":401,"msg":"令牌已过期或验证不正确"}。
+ * 拉取器此前旧键优先、没有回退，拿死令牌换发 → plan_auth。额度链 2026-12-10 已有同款回退
+ * （j.altPreferredFams）：判死后改读新式键并记住偏好。 */
+test("GLr: a dead legacy login token is retried with the new-style login key and the preference remembered (issue #998)", async () => {
+  const plan = "account:bigmodel-individual-coding-plan";
+  const f = glrFixture({ linkedTag: "9", rejectAuth: ["Bearer glr-oauth-1"] });   // 旧键 glr-oauth-1 被判死；新式键解出 glr-oauth-9
+  const r = await f.mp.enhanceText(plan, "GLM-5.3-Flash", "写个脚本");
+  assert.equal(r.ok, true, JSON.stringify(r).slice(0, 200));
+  assert.equal(r.reason, undefined, "a recovered exchange carries no failure reason");
+  assert.deepEqual(f.calls.filter((c) => c.url === GLR_EXCHANGE_URL).map((c) => c.opts.headers.Authorization), ["Bearer glr-oauth-1", "Bearer glr-oauth-9"], "dead legacy token once, then the new-style key's token");
+  assert.equal(f.calls.find((c) => c.url.indexOf("/v1/messages") > 0).opts.headers.Authorization, "Bearer glr-tok-1");
+  assert.equal(glrLogLines(f.logs).length, 0, "a recovered exchange leaves no failure line");
+  // memo 指纹跟随实际换发的令牌：不改凭据再增强一次走 memo 命中，零换发（指纹若仍按旧令牌算，这里会多一次）
+  const r1b = await f.mp.enhanceText(plan, "GLM-5.3-Flash", "再写一个");
+  assert.equal(r1b.ok, true, JSON.stringify(r1b).slice(0, 200));
+  assert.equal(f.calls.filter((c) => c.url === GLR_EXCHANGE_URL).length, 2, "memo hit: no third exchange");
+  // 偏好已记住：memo 失效（换 location 信封）后的下一次换发直接用新式键，不再先吃一次判死
+  f.setLocEnvelope("enc:loc-2");
+  const r2 = await f.mp.enhanceText(plan, "GLM-5.3-Flash", "再写个脚本");
+  assert.equal(r2.ok, true, JSON.stringify(r2).slice(0, 200));
+  assert.deepEqual(f.calls.filter((c) => c.url.indexOf("/access_tokens") > 0).slice(2).map((c) => c.opts.headers.Authorization), ["Bearer glr-oauth-9"], "subsequent exchanges skip the dead legacy token");
+});
+
+test("GLr: token rejection that survives the retry fails closed as plan_auth with reason token_rejected (issue #998)", async () => {
+  const f = glrFixture({ linkedTag: "9", rejectAuth: ["Bearer glr-oauth-1", "Bearer glr-oauth-9"] });
+  const r = await f.mp.enhanceText("account:bigmodel-individual-coding-plan", "GLM-5.3-Flash", "写个脚本");
+  assert.equal(r.ok, false);
+  assert.equal(r.kind, "plan_auth");
+  assert.equal(r.reason, "token_rejected");
+  assert.equal(r.status, 401, "the verdict business code (the HTTP status was 200)");
+  assert.equal(f.calls.filter((c) => c.url === GLR_EXCHANGE_URL).length, 2, "legacy then new-style, once each — no third attempt");
+  assert.equal(f.calls.filter((c) => c.url.indexOf("/v1/messages") > 0).length, 0, "no messages traffic");
+  assert.deepEqual(glrLogLines(f.logs), ["glr exchange failed: token_rejected 401"], "only the final verdict is logged");
+  const wire = JSON.stringify(r);
+  for (const secret of ["glr-oauth-1", "glr-oauth-9", "glr-tok", "org-9", "proj-8", "key-7", GLR_LOCATION_ACCOUNT, "project-key-location", "linked_bigmodel"]) {
+    assert.equal(wire.indexOf(secret) < 0, true, "plan_auth reason leaks " + secret);
+  }
+});
+
+test("GLr: without a usable new-style login key a rejected token gets no second exchange (issue #998)", async () => {
+  for (const [name, opts] of [["no linked key", { rejectAuth: ["Bearer glr-oauth-1"] }], ["linked key yields the same token", { linkedTag: "1", rejectAuth: ["Bearer glr-oauth-1"] }]]) {
+    const f = glrFixture(opts);
+    const r = await f.mp.enhanceText("account:bigmodel-individual-coding-plan", "GLM-5.3-Flash", "写个脚本");
+    assert.equal(r.kind, "plan_auth", name);
+    assert.equal(r.reason, "token_rejected", name);
+    assert.equal(f.calls.filter((c) => c.url === GLR_EXCHANGE_URL).length, 1, name);
+  }
+});
+
+test("GLr: HTTP 401 on the exchange is a token rejection too — body dropped, retried with the new-style key (issue #998)", async () => {
+  const f = glrFixture({ linkedTag: "9", rejectAuthHttp: ["Bearer glr-oauth-1"] });
+  const r = await f.mp.enhanceText("account:bigmodel-individual-coding-plan", "GLM-5.3-Flash", "写个脚本");
+  assert.equal(r.ok, true, JSON.stringify(r).slice(0, 200));
+  assert.deepEqual(f.calls.filter((c) => c.url === GLR_EXCHANGE_URL).map((c) => c.opts.headers.Authorization), ["Bearer glr-oauth-1", "Bearer glr-oauth-9"]);
+  assert.equal(f.exchangeDrops, 1, "non-ok body cancelled (undici hygiene)");
+  assert.equal(glrLogLines(f.logs).length, 0);
+  // 没有 403/401 之外的 HTTP 失败不算判死：仍是 http 环节、不重试
+  const g = glrFixture({ linkedTag: "9", exchangeStatus: 404 });
+  const rg = await g.mp.enhanceText("account:bigmodel-individual-coding-plan", "GLM-5.3-Flash", "写个脚本");
+  assert.equal(rg.kind, "plan_auth");
+  assert.equal(rg.reason, "http");
+  assert.equal(rg.status, 404);
+  assert.equal(g.calls.filter((c) => c.url === GLR_EXCHANGE_URL).length, 1, "a stale location is not retried with the other key");
+  // HTTP 403 判死：重试仍死后状态保真为 403（不被记成判死业务码 401）
+  const h = glrFixture({ linkedTag: "9", rejectAuthHttp: ["Bearer glr-oauth-1", "Bearer glr-oauth-9"], rejectAuthStatus: 403 });
+  const rh = await h.mp.enhanceText("account:bigmodel-individual-coding-plan", "GLM-5.3-Flash", "写个脚本");
+  assert.equal(rh.kind, "plan_auth");
+  assert.equal(rh.reason, "token_rejected");
+  assert.equal(rh.status, 403);
+});
+
+test("GLr: the zcode session route reports the exchange failure stage too (issue #998)", async () => {
+  // zcode.z.ai 路由 + 会话凭据缺失 + 无 v2 条目 key → 改走 GLr 换发；两次换发都被判死 →
+  // 这条分支的 plan_auth 同样带 reason/status（变异审查第 2 轮 N8：该调用点漏传盒子无人报警）
+  const f = glrFixture({ locVersion: "v2", noSessionJwt: true, linkedTag: "9", rejectAuth: ["Bearer glr-oauth-1", "Bearer glr-oauth-9"] });
+  const r = await f.mp.enhanceText("account:bigmodel-start-plan", "GLM-5.3-Flash", "写个脚本");
+  assert.equal(r.ok, false);
+  assert.equal(r.kind, "plan_auth");
+  assert.equal(r.reason, "token_rejected");
+  assert.equal(r.status, 401);
+  assert.equal(f.calls.filter((c) => c.url === GLR_EXCHANGE_URL).length, 2, "legacy then new-style on the zcode route as well");
+  assert.equal(f.calls.filter((c) => c.url.indexOf("/v1/messages") > 0).length, 0, "no messages traffic");
+});
+
+test("GLr: a cancel landing between the two exchanges sends no retry (issue #998)", async () => {
+  let release = () => {};
+  const gate = new Promise((resolve) => { release = resolve; });
+  const f = glrFixture({ linkedTag: "9", rejectAuth: ["Bearer glr-oauth-1"], exchangeGate: gate });
+  const ctl = new AbortController();
+  const p = f.mp.enhanceText("account:bigmodel-individual-coding-plan", "GLM-5.3-Flash", "写个脚本", { signal: ctl.signal });
+  assert.equal(await waitUntil(() => f.calls.some((c) => c.url === GLR_EXCHANGE_URL)), true, "first exchange reached");
+  ctl.abort();   // 取消落在第一次换发返回之前：判死回执到达后不得再发第二次
+  release();
+  const r = await p;
+  assert.equal(r.kind, "cancelled");
+  assert.equal(r.reason, undefined);
+  assert.equal(f.calls.filter((c) => c.url === GLR_EXCHANGE_URL).length, 1, "no retry with the new-style token after the cancel");
+  assert.equal(f.calls.filter((c) => c.url.indexOf("/v1/messages") > 0).length, 0);
+  assert.deepEqual(glrLogLines(f.logs), [], "a cancel leaves no failure line");
+});
+
+test("GLr: concurrent exchanges on one instance each report their own failure stage (issue #998)", async () => {
+  let release = () => {};
+  const gate = new Promise((resolve) => { release = resolve; });
+  const f = glrFixture({ exchangeGate: gate, exchangeStatus: 503 });
+  const plan = "account:bigmodel-individual-coding-plan";
+  // 甲：带 signal 的换发挂在请求上（带 signal 的调用各走各的换发，不共享在途）
+  const a = f.mp.enhanceText(plan, "GLM-5.3-Flash", "甲的草稿", { signal: new AbortController().signal });
+  assert.equal(await waitUntil(() => f.calls.some((c) => c.url === GLR_EXCHANGE_URL)), true, "first exchange reached");
+  // 乙：同一实例上的另一次换发，此刻凭据里的 location 信封已空
+  f.setLocEnvelope("");
+  const rb = await f.mp.enhanceText(plan, "GLM-5.3-Flash", "乙的草稿", { signal: new AbortController().signal });
+  assert.equal(rb.kind, "plan_auth");
+  assert.equal(rb.reason, "location_envelope");
+  release();
+  const ra = await a;
+  assert.equal(ra.kind, "plan_auth");
+  assert.equal(ra.reason, "http", "the hanging call reports its own stage, not the later call's");
+  assert.equal(ra.status, 503);
+  assert.deepEqual(glrLogLines(f.logs).sort(), ["glr exchange failed: http 503", "glr exchange failed: location_envelope"]);
+});
+
+test("GLr: every exchange failure stage leaves exactly one secrets-free log line (issue #998)", async () => {
+  const plan = "account:bigmodel-individual-coding-plan";
+  const decoy = (team, scene, family, version) => glrLocationKeyName("https://bigmodel.cn", family, "999", team, scene, "non-team", version);
+  const variants = [
+    ["config", { noDecryptValue: true }],
+    ["token", { noOauth: true }],
+    // 凭据文件读不出/不是对象：planTokenOf 同源先取不到 OAuth，环节码同为 token
+    ["token", { credsRaw: "{not json" }],
+    ["token", { credsRaw: "[]" }],
+    ["location (none)", { noLocation: true }],
+    ["location (skipped=v3)", { locVersion: "v3" }],
+    ["location (skipped=filter:team)", { noLocation: true, leadingCreds: { [decoy("solo", 1, "bigmodel", "v2")]: "enc:loc-1" } }],
+    ["location (skipped=filter:family)", { noLocation: true, leadingCreds: { [decoy(null, 1, "othermodel", "v1")]: "enc:loc-1" } }],
+    ["location (skipped=filter:scene)", { noLocation: true, leadingCreds: { [decoy(null, 2, "bigmodel", "v2")]: "enc:loc-1" } }],
+    ["location (skipped=filter:family,filter:team,v2:invalid,v3)", { noLocation: true, leadingCreds: {
+      [decoy(null, 1, "othermodel", "v2")]: "enc:loc-1", [decoy("solo", 1, "bigmodel", "v1")]: "enc:loc-1",
+      ["project-key-location:v2:" + encodeURIComponent("not-json")]: "enc:loc-1", [decoy(null, 1, "bigmodel", "v3")]: "enc:loc-1",
+    } }],
+    ["location_envelope", { locEnvelope: "" }],
+    ["location_envelope", { locEnvelope: 42 }],
+    ["location_decrypt", { locEnvelope: "enc:unknown" }],
+    ["location_decrypt", { locEnvelope: "enc:still-enc" }],
+    ["location_shape", { locEnvelope: "enc:loc-nonjson" }],
+    ["location_fields", { locEnvelope: "enc:loc-nofields" }],
+    ["http 404", { exchangeStatus: 404 }],
+    ["http 503", { exchangeStatus: 503 }],
+    ["body", { exchangeBodyThrow: true }],
+    ["body", { exchangeRawBody: "x".repeat(65537) }],
+    ["shape", { exchangeBadShape: true }],
+    ["shape", { exchangeRawBody: "not json" }],
+    ["shape", { exchangeDisabled: true }],
+    ["network", { exchangeThrow: true }],
+  ];
+  const allLogs = [];
+  for (let i = 0; i < variants.length; i++) {
+    const [line, variant] = variants[i];
+    const tag = "variant #" + i + " (" + line + ")";
+    const f = glrFixture(variant);
+    const r = await f.mp.enhanceText(plan, "GLM-5.3-Flash", "写个脚本");
+    assert.equal(r.kind, "plan_auth", tag);
+    assert.equal(f.calls.filter((c) => c.url.indexOf("/v1/messages") > 0).length, 0, "no messages traffic after " + tag);
+    assert.deepEqual(glrLogLines(f.logs), ["glr exchange failed: " + line], tag);
+    /* 环节码与 HTTP 状态随 plan_auth 回执回渲染端（正式宿主里主进程日志读不回来）；回执同样进脱敏扫描 */
+    assert.equal(r.reason, line.split(" ")[0], tag + " reason");
+    const http = /^http (\d+)$/.exec(line);
+    assert.equal(r.status, http ? Number(http[1]) : undefined, tag + " status");
+    allLogs.push(...f.logs, "receipt:" + JSON.stringify({ reason: r.reason, status: r.status }));
+  }
+  /* 日志行只含环节码、版本标签/过滤原因与 HTTP 状态：令牌、信封、三元组、账号 ID、
+   * 键名与 origin 一律不出现（键名里的数组带账号 ID——这就是不打印键名的原因） */
+  for (const secret of ["glr-oauth-1", "glr-tok", "org-9", "proj-8", "key-7", "org-bad", "999", GLR_LOCATION_ACCOUNT, "project-key-location", "enc:", "non-team", "bigmodel"]) {
+    assert.equal(allLogs.some((l) => l.indexOf(secret) >= 0), false, "log line leaks " + secret + ": " + JSON.stringify(allLogs.filter((l) => l.indexOf(secret) >= 0)));
+  }
+});
+
 test("GLr: wrong envelope code with valid token stays plan_auth; padded token is trimmed (review B-3/B-4)", async () => {
   const bad = glrFixture({ exchangeBadCode: true });
   const rBad = await bad.mp.enhanceText("account:bigmodel-individual-coding-plan", "GLM-5.3-Flash", "写个脚本");
   assert.equal(rBad.ok, false);
   assert.equal(rBad.kind, "plan_auth");
   assert.equal(bad.calls.filter((c) => c.url.indexOf("/v1/messages") > 0).length, 0);
+  /* 业务码 500 的 200 信封是载荷失败、不是令牌被判死（只有业务码 401 才算）：环节码与日志都落在 shape，
+   * 不落 token_rejected（变异审查 M4） */
+  assert.equal(rBad.reason, "shape");
+  assert.deepEqual(glrLogLines(bad.logs), ["glr exchange failed: shape"]);
   const padded = glrFixture({ exchangeTokenPadded: true });
   const rPad = await padded.mp.enhanceText("account:bigmodel-individual-coding-plan", "GLM-5.3-Flash", "写个脚本");
   assert.equal(rPad.ok, true);
@@ -1563,6 +1891,7 @@ function teamFixture(opts) {
   const patUrl = keysUrl + "/" + encodeURIComponent(String(o.keyIdRaw === undefined ? TEAM_KEY_ID : o.keyIdRaw).trim()) + "/access_tokens";
   const creds = {};
   if (!o.noToken) creds["oauth:bigmodel:access_token"] = "enc:oauth-1";
+  if (o.linkedTag) creds["oauth:linked_bigmodel"] = "enc:linked-" + o.linkedTag;   // 新式登录态键（issue #998）
   if (!o.noLocation) creds[GLR_LOC_KEY] = "enc:loc-1";   // 个人 location 在盘：团队链绝不能拿它换发
   fs.writeFileSync(path.join(dir, "credentials.json"), JSON.stringify(creds));
   if (!o.noSelection) {
@@ -1583,6 +1912,8 @@ function teamFixture(opts) {
       requestOpts.signal.addEventListener("abort", () => { clearTimeout(t); reject(Object.assign(new Error("aborted"), { name: "AbortError" })); }, { once: true });
     });
     if (url === TEAM_CUSTOMER_URL) {
+      /* 服务端把某把业务 token 判死（issue #998 现场，宿主 4.x 旧键停更）：HTTP 200 + 业务码 401 */
+      if (o.rejectAuth && o.rejectAuth.indexOf(String((requestOpts.headers || {}).authorization || "")) >= 0) return { ok: true, status: 200, text: async () => JSON.stringify({ code: 401, msg: "登录状态已过期", success: false }) };
       if (o.customerStatus) return { ok: false, status: o.customerStatus, text: async () => "", body: { cancel() { } } };
       if (o.customerRaw !== undefined) return { ok: true, status: 200, text: async () => o.customerRaw };   // 非 JSON 响应体（网关错误页等）
       /* 智谱系网关对业务失败可回 HTTP 200 + 错误信封：没有 organizations 列表，算响应异常而非「团队不存在」 */
@@ -1632,12 +1963,40 @@ function teamFixture(opts) {
   const mp = M.createModelPuller({
     customCfgPath: file, fetchImpl: impl, modelsDevUrl: MODELS_DEV_TEST_URL, modelsDevApiUrl: "",
     credentialsPath: path.join(dir, "credentials.json"), settingPath: path.join(dir, "setting.json"),
-    ...(o.noDecrypt ? {} : { decryptValue: (enc) => (enc === "enc:loc-1" ? GLR_LOC_JSON : String(enc).indexOf("enc:oauth-") === 0 ? "glr-oauth-1" : null) }),   // noDecrypt：主进程未装配解密能力
+    ...(o.noDecrypt ? {} : { decryptValue: (enc) => (enc === "enc:loc-1" ? GLR_LOC_JSON : String(enc).indexOf("enc:oauth-") === 0 ? "glr-oauth-1" : String(enc).indexOf("enc:linked-") === 0 ? JSON.stringify({ userId: "u-1", customerId: "c-1", accessToken: "glr-oauth-" + String(enc).slice(11) }) : null) }),   // noDecrypt：主进程未装配解密能力
     hostVersion: "3.19.1",
     log: (...a) => logs.push(a.join(" ")),
   });
   return { mp, calls, dir, keysUrl, patUrl, logs };
 }
+
+/* issue #998 第二根因在团队链的同款：首步 getCustomerInfo 用裸业务 token，旧键被判死后改读新式键、
+ * 整链重跑一次并记住偏好（与个人 GLr 链共用 altPreferredFams）。 */
+test("Team: a dead legacy token at getCustomerInfo is retried with the new-style login key (issue #998)", async () => {
+  const f = teamFixture({ linkedTag: "9", rejectAuth: ["glr-oauth-1"] });
+  const r = await f.mp.enhanceText("account:bigmodel-team-coding-plan", "GLM-5.3-Flash", "写个脚本");
+  assert.equal(r.ok, true, JSON.stringify(r).slice(0, 200));
+  assert.deepEqual(f.calls.filter((c) => c.url === TEAM_CUSTOMER_URL).map((c) => c.opts.headers.authorization), ["glr-oauth-1", "glr-oauth-9"], "legacy token rejected once, then the whole chain reruns");
+  assert.equal(f.calls.filter((c) => c.url === f.keysUrl).length, 1, "steps 2-3 run once, on the rerun");
+  assert.equal(f.calls.find((c) => c.url === f.keysUrl).opts.headers.authorization, "glr-oauth-9");
+  assert.equal(f.calls.find((c) => c.url === f.patUrl).opts.headers.Authorization, "Bearer glr-oauth-9");
+  assert.equal(f.logs.filter((l) => l.indexOf("team pat exchange failed") === 0).length, 0, "a recovered run leaves no failure line");
+  // 偏好是实例级的：个人 GLr 链随后直接用新式键，不再先吃一次判死
+  const g = await f.mp.enhanceText("account:bigmodel-individual-coding-plan", "GLM-5.3-Flash", "写个脚本");
+  assert.equal(g.ok, true, JSON.stringify(g).slice(0, 200));
+  assert.deepEqual(f.calls.filter((c) => c.url === GLR_EXCHANGE_URL).map((c) => c.opts.headers.Authorization), ["Bearer glr-oauth-9"]);
+});
+
+test("Team: rejection that survives the retry still reports customer_shape, at most two attempts (issue #998)", async () => {
+  const f = teamFixture({ linkedTag: "9", rejectAuth: ["glr-oauth-1", "glr-oauth-9"] });
+  const r = await f.mp.enhanceText("account:bigmodel-team-coding-plan", "GLM-5.3-Flash", "写个脚本");
+  assert.equal(r.ok, false);
+  assert.equal(r.kind, "team_auth");
+  assert.equal(r.reason, "customer_shape", "the rerun's failure is reported as before");
+  assert.equal(f.calls.filter((c) => c.url === TEAM_CUSTOMER_URL).length, 2, "legacy then new-style, once each");
+  assert.equal(f.calls.some((c) => c.url === f.keysUrl || c.url === f.patUrl), false, "nothing runs after a rejected first step");
+  assert.deepEqual(f.logs.filter((l) => l.indexOf("team pat exchange failed") === 0), ["team pat exchange failed: customer_shape"]);
+});
 
 test("Team: bigmodel team enhance exchanges the team PAT and rides it on open.bigmodel.cn", async () => {
   const f = teamFixture();

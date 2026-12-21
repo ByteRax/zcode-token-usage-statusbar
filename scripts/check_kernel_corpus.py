@@ -55,21 +55,28 @@ def derive(root=ROOT):
     return sorted(node), sorted(py)
 
 
+def _write_lf(path, text):
+    # 仓库属性 eol=lf：Path.write_text 在 Windows 会把 \n 翻成 CRLF，重生成的清单与规则就和检出字节不一致
+    # （每日巡检 2026-12-21）。README 的下限是 Python 3.8，没有 Path.write_text(newline=…)，按 ui_lab_build.py 的写法走 open。
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+
+
 def write_manifest():
     node, py = derive()
-    MANIFEST.write_text(json.dumps({
+    _write_lf(MANIFEST, json.dumps({
         "schema_version": 1,
         "note": MANIFEST_NOTE,
         "node": node,
         "python": py,
-    }, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    }, ensure_ascii=False, indent=1) + "\n")
     rules_path = ROOT / "scripts" / "check_impact_rules.json"
     rules = json.loads(rules_path.read_text(encoding="utf-8"))
     fam = next((r for r in rules.get("rules", []) if r.get("id") == FAMILY_ID), None)
     if fam is not None:
         fam["node_patterns"] = node
         fam["python_patterns"] = py
-        rules_path.write_text(json.dumps(rules, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        _write_lf(rules_path, json.dumps(rules, ensure_ascii=False, indent=2) + "\n")
     return node, py
 
 

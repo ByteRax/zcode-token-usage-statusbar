@@ -160,6 +160,7 @@ var ZU_UI_ROOTS = [
   ".zu-tbr", ".zu-arch", ".zu-proj-run", ".zu-smooth-caret", ".zu-ghost-overlay", ".zu-mascot-stage",
   ".zu-ah-root"
 ];
+ZU_UI_ROOTS.push(".zu-theme-cfg"); /* zu-theme-wire：主题「自定义配置」弹框（body 直挂根，05-theme-center） */
 function zuUiDecl() {
   var fams = ["color", "fs", "sp", "r", "sh", "dur", "z"];
   var out = "", i, k, fam, v, val;

@@ -410,6 +410,7 @@ function zuThemeCreateRenderer(opts) {
     drawContacts(snapshot, light);
     snapshot.balls.forEach(function (ball) { paintSnowball(ball.x, ball.y, ball.radius, ball.rotation); });
     if (snapshot.gifts && snapshot.gifts.length) paintModule("gifts", drawGifts, snapshot, light);
+    if (snapshot.ladders && snapshot.ladders.length) paintModule("ladders", drawLadders, snapshot, light);
     if (snapshot.buddies && snapshot.buddies.length) paintModule("buddies", drawBuddies, snapshot, light);
     if (snapshot.cannons && snapshot.cannons.length) paintModule("cannons", drawCannons, snapshot, light);
     if (snapshot.parachutes && snapshot.parachutes.length) paintModule("parachutes", drawParachutes, snapshot, light);
@@ -1011,6 +1012,38 @@ function zuThemeCreateRenderer(opts) {
             ctx.beginPath(); ctx.arc(Math.cos(cn.aim) * 22 + pt * 14, -11 - Math.sin(cn.aim) * 22 - pt * 26, 3.5 + pt * 6, 0, Math.PI * 2); ctx.fill();
           }
         });
+      }
+      ctx.restore();
+    });
+    ctx.globalAlpha = 1;
+  }
+  function drawLadders(snapshot) {
+    /* 梯子（§12）：伙伴搭在输入卡片侧边、从地面雪面斜靠到檐口端部的短梯——整把都在卡片之外，不压输入框（H19 当年移除的
+     * 是横跨输入框的长梯）。与 Pixi 后端的 syncLadders 是同一份几何：两条梯身、每 13px 一根横档、梯顶两点积雪；
+     * 搭起时从梯脚往上长，收起时缩回地面。 */
+    var scene = ZU_TOKENS.scene, rail = zuThemeMix(scene["env-sun-dusk"], scene["env-cloud-storm"], 0.55), rung = zuThemeMix(scene["env-sun-dusk"], scene["env-sun"], 0.4), snow = scene["env-snow-crystal"];
+    (snapshot.ladders || []).forEach(function (ld) {
+      var dx = ld.x1 - ld.x0, dy = ld.y1 - ld.y0, len = Math.hypot(dx, dy);
+      if (!(len > 8) || !(ld.raise > 0.01)) return;
+      var ux = dx / len, uy = dy / len, px = -uy, py = ux, shown = len * Math.min(1, ld.raise);
+      var alpha = ld.state === "fold" ? Math.max(0.25, ld.raise) : 1, d, cx, cy;
+      ctx.save(); ctx.globalAlpha = alpha; ctx.lineCap = "round";
+      for (var s = -1; s <= 1; s += 2) {
+        ctx.strokeStyle = rail; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(ld.x0 + px * 5 * s, ld.y0 + py * 5 * s); ctx.lineTo(ld.x0 + px * 5 * s + ux * shown, ld.y0 + py * 5 * s + uy * shown); ctx.stroke();
+      }
+      for (d = 9; d < shown - 3; d += 13) {
+        cx = ld.x0 + ux * d; cy = ld.y0 + uy * d;
+        ctx.strokeStyle = rung; ctx.lineWidth = 2.4;
+        ctx.beginPath(); ctx.moveTo(cx - px * 5, cy - py * 5); ctx.lineTo(cx + px * 5, cy + py * 5); ctx.stroke();
+        ctx.strokeStyle = snow; ctx.lineWidth = 0.9; ctx.globalAlpha = 0.55 * alpha;
+        ctx.beginPath(); ctx.moveTo(cx - px * 4, cy - py * 4 - 0.6); ctx.lineTo(cx + px * 4, cy + py * 4 - 0.6); ctx.stroke();
+        ctx.globalAlpha = alpha;
+      }
+      if (ld.raise >= 1) {
+        ctx.fillStyle = snow;
+        ctx.beginPath(); ctx.arc(ld.x1 - px * 5, ld.y1 - py * 5 - 1.5, 2.2, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(ld.x1 + px * 5, ld.y1 + py * 5 - 1.5, 2.2, 0, Math.PI * 2); ctx.fill();
       }
       ctx.restore();
     });

@@ -611,6 +611,8 @@ function zuSnowCreateSimulation(opts) {
   var santaWaveId = 0;
   var buddies = [], cannons = [], parachutes = [], draggedBuddy = null, buddyWelcomeClock = 0, welcomeSleighDone = false, welcomeSnowmanDone = false;
   var nextBuddyId = 0, nextCannonId = 0, nextParachuteId = 0;
+  /* 伙伴搭在输入卡片侧边的梯子（§12）：每个（地面，檐口，侧）至多一把，最后一个爬完的离开后收起。 */
+  var ladders = [], nextLadderId = 0;
   /* SnowTale styles: 0 classic 经典工程黄, 1 christmas 圣诞红快车, 2 gingerbread 姜饼糖果车, 3 ice 冰晶雪橇铲. */
   var plowConfig = { autoClear: false, intervalMin: 3, speed: 1, style: "classic" }, plow = null, plowExit = null, plowClock = 0, activeClock = 0, cleanupGraceUntil = 0;
   var plowStyleSeq = 0, lastPlowWasCapsule = false, lastPlowWasGround = false;
@@ -664,6 +666,11 @@ function zuSnowCreateSimulation(opts) {
    * 胶囊投影（ledgeShelterX）。SnowFX v2.1 R2。 */
   var surfaceOccluders = opts.surfaces.map(function (surface) { return Array.isArray(surface.occluders) ? surface.occluders : []; });
   var ZU_SNOW_COVER_MIN_H = 40, ZU_SNOW_LEDGE_SLOT = 34;
+  /* 侧区与梯子（§12）：输入卡片把地面分成两侧可见的条带，条带两端各留 18px（与面上的行走边界同口径）；窄于 44px 的条带
+   * 落不下脚（身宽 30＋余量），不往下跳、也不把出生点放进去；掉进窄条带的照样能搭梯子上来。梯脚离卡片侧边 24px、梯顶停在
+   * 檐口端部——整把梯子都在卡片侧边之外，不压输入框（H19 当年移除的就是横跨输入框的长梯）。 */
+  var ZU_SNOW_ZONE_PAD = 18, ZU_SNOW_ZONE_MIN = 44, ZU_SNOW_EDGE_ALIGN = 28, LADDER_STAND = 24, LADDER_TOP_INSET = 0;
+  var LADDER_RAISE_S = 0.5, LADDER_HOLD_S = 2.6, LADDER_FOLD_S = 0.45, LADDER_CLIMB_SPEED = 62, LADDER_FOLLOW_GAP = 0.45;
   var clusterMemo = null;   /* 一步之内同一（面，半宽）的胶囊簇只并一次：伙伴逐帧预检的零分配路径 */
   /* 站在面上的角色（底边 bottom、横坐标 x）是否在一块实体控件背后：控件足够高（≥40px，胶囊这类小件不算）、横向上罩住 x、
    * 且角色底边不高于控件下沿——它其实在控件背后，画出来只会盖住控件上的字与按钮。 */
@@ -755,6 +762,7 @@ function zuSnowCreateSimulation(opts) {
     for (i = 0; i < buddies.length; i++) {
       o = buddies[i];
       if (o.region === region && !o.falling && spans.some(function (sp) { return o.x >= sp[0] && o.x <= sp[1]; })) room--;
+      else if ((o.ladderProgress >= 0 || o.ladderArriving === true) && o.ladderTargetRegion === region && spans.some(function (sp) { return o.ladderArriveX >= sp[0] && o.ladderArriveX <= sp[1]; })) room--;   /* 正爬上来、以及到顶后正往檐口里跨那一步的，已经占了落点的位 */
     }
     return room;
   }
@@ -779,6 +787,119 @@ function zuSnowCreateSimulation(opts) {
     b.falling = true; b.ladderCooldown = 9; b.dir = ex >= b.x ? 1 : -1;
     b.fallTargetRegion = targetF; b.fallTargetX = ex;
     return true;
+  }
+  /* 地面侧区（§12）：面上的实体控件（输入卡片）把地面分成几段——控件背后的角色不出镜，伙伴只在这些条带里活动。
+   * 每段 [lo, hi] 两端各留 18px；toward＝卡片在条带的哪一侧（+1 右、−1 左），edge＝卡片挨着这一段的侧边；
+   * 没有控件的地面是一整段（toward 0、edge null），没有可搭梯子的卡片。 */
+  function floorZones(region) {
+    var lane = ranges[region], list = surfaceOccluders[region] || [], cuts = [], out = [], i, lo = lane.x0 + ZU_SNOW_ZONE_PAD, hi;
+    for (i = 0; i < list.length; i++) if (list[i].height >= ZU_SNOW_COVER_MIN_H) cuts.push([list[i].x, list[i].x + list[i].width]);
+    cuts.sort(function (a, b) { return a[0] - b[0]; });
+    for (i = 0; i < cuts.length; i++) {
+      hi = cuts[i][0] - ZU_SNOW_ZONE_PAD;
+      if (hi >= lo) out.push({ lo: lo, hi: hi, toward: 1, edge: cuts[i][0] });
+      lo = Math.max(lo, cuts[i][1] + ZU_SNOW_ZONE_PAD);
+    }
+    hi = lane.x1 - ZU_SNOW_ZONE_PAD;
+    if (hi >= lo) out.push(cuts.length ? { lo: lo, hi: hi, toward: -1, edge: cuts[cuts.length - 1][1] } : { lo: lo, hi: hi, toward: 0, edge: null });
+    return out;
+  }
+  /* 伙伴脚下所在的侧区；站在控件背后时给出去向（move）：离得近的那一侧条带挨着卡片的外沿（那一侧站不下就去另一侧）。
+   * 没有能站人的条带返回 null。 */
+  function floorZoneAt(region, x) {
+    var zones = floorZones(region), i, zn, best = null, bestD = Infinity;
+    for (i = 0; i < zones.length; i++) {
+      zn = zones[i];
+      if (x >= zn.lo && x <= zn.hi) return { zone: zn, move: undefined };
+      if (zn.hi - zn.lo < 6) continue;
+      var d = Math.min(Math.abs(x - zn.lo), Math.abs(x - zn.hi));
+      if (d < bestD) { bestD = d; best = zn; }
+    }
+    return best ? { zone: best, move: best.toward > 0 ? best.hi : best.lo } : null;
+  }
+  /* 侧区挨着的那条檐口：卡片侧边与檐口端部对齐（容差 28px）、在地面之上、同一个 pane。 */
+  function zoneLedge(region, zone) {
+    if (!zone || zone.edge === null) return -1;
+    var best = -1, bestD = Infinity, pane = surfacePane[region];
+    for (var i = 0; i < ranges.length; i++) {
+      if (!ledges[i] || ranges[i].x1 - ranges[i].x0 < 80 || (surfaceAllowed[i] && surfaceAllowed[i].pet === false)) continue;
+      if (pane !== null && surfacePane[i] !== null && surfacePane[i] !== pane) continue;
+      if (!(ranges[i].bottom < ranges[region].bottom - 16)) continue;
+      var d = Math.abs((zone.toward > 0 ? ranges[i].x0 : ranges[i].x1) - zone.edge);
+      if (d <= ZU_SNOW_EDGE_ALIGN && d < bestD) { bestD = d; best = i; }
+    }
+    return best;
+  }
+  /* 檐口某一端外侧能落脚的侧区（往下跳的落点）：同 pane 的优先。 */
+  function ledgeSideZone(ledgeIdx, atLeft) {
+    var lr = ranges[ledgeIdx], edge = atLeft ? lr.x0 : lr.x1, toward = atLeft ? 1 : -1, pane = surfacePane[ledgeIdx], best = null, i, zs, z;
+    for (i = 0; i < ranges.length; i++) {
+      if (ledges[i] || isCapsuleRegion(i) || ranges[i].x1 - ranges[i].x0 < 32 || (surfaceAllowed[i] && surfaceAllowed[i].pet === false)) continue;
+      zs = floorZones(i);
+      for (z = 0; z < zs.length; z++) {
+        if (zs[z].toward !== toward || Math.abs(zs[z].edge - edge) > ZU_SNOW_EDGE_ALIGN || zs[z].hi - zs[z].lo < ZU_SNOW_ZONE_MIN) continue;
+        var same = pane !== null && surfacePane[i] === pane;
+        if (!best || (same && !best.same)) best = { region: i, zone: zs[z], same: same };
+      }
+    }
+    return best;
+  }
+  /* 梯子的两端：梯脚落在侧区里离卡片侧边 24px 的地面雪面上，梯顶停在檐口同一侧的端部（卡片侧边上）；伙伴爬到顶后跨到的 x。 */
+  function ladderSpot(floor, ledge, zone) {
+    var lr = ranges[ledge], bx = Math.max(zone.lo + 4, Math.min(zone.hi - 4, zone.edge - zone.toward * LADDER_STAND));
+    var tx = Math.max(lr.x0, Math.min(lr.x1, zone.edge + zone.toward * LADDER_TOP_INSET));
+    return { x0: bx, y0: buddyFloorY(floor, bx), x1: tx, y1: buddyFloorY(ledge, tx), arriveX: zone.toward > 0 ? lr.x0 + 18 : lr.x1 - 18 };
+  }
+  function ladderOf(id) {
+    for (var i = 0; i < ladders.length; i++) if (ladders[i].id === id) return ladders[i];
+    return null;
+  }
+  /* 离开梯子（爬到顶、被用户抓走、几何变更）：最后一个使用者离开后梯子停一会儿再收。 */
+  function releaseLadder(b) {
+    var lad = b.ladderId === null ? null : ladderOf(b.ladderId);
+    b.ladderId = null; b.ladderProgress = -1;
+    if (lad && lad.users > 0) { lad.users--; if (!lad.users && lad.state !== "fold") { lad.state = "hold"; lad.t = LADDER_HOLD_S; } }
+  }
+  /* 檐口端部往外侧跳到卡片旁的侧区：与檐面站不下时的跳落同一套飞行与落地（leapBuddyToFloor），落点取伙伴自己这一侧的
+   * 侧区。不开降落伞——这是主动跳下，不是从高处摔下去。侧区太窄（落不下脚）时返回 false。 */
+  function leapBuddyToZone(b, ledgeIdx, atLeft) {
+    var found = ledgeSideZone(ledgeIdx, atLeft);
+    if (!found) return false;
+    var zn = found.zone, ex = Math.max(zn.lo + 6, Math.min(zn.hi - 6, zn.edge - zn.toward * 34));
+    b.vy = -210; b.vx = -zn.toward * Math.min(150, Math.abs(ex - b.x) * 1.6 + 60);
+    b.falling = true; b.noParachute = true; b.ladderCooldown = rand(7, 11); b.dir = -zn.toward;
+    b.fallTargetRegion = found.region; b.fallTargetX = ex; b.tripTimer = rand(9, 22);
+    return true;
+  }
+  /* 地面散心结束，走到梯脚搭梯子回檐口。檐口那一头的空档没有位（胶囊行占满）就延长散心、过会儿再来；同一把梯子上前面的人
+   * 还没爬过 LADDER_FOLLOW_GAP 就在梯脚等（不改 action）。 */
+  function startClimb(b, floor, ledge, zone) {
+    var spot = ladderSpot(floor, ledge, zone);
+    if (ledgeRoomLeft(ledge, spot.arriveX) <= 0) { b.tripTimer = rand(3, 6); b.action = "stroll"; b.timer = rand(2.0, 4.0); return false; }
+    for (var i = 0; i < buddies.length; i++) {
+      var o = buddies[i];
+      if (o !== b && o.ladderProgress >= 0 && o.region === floor && o.ladderTargetRegion === ledge && o.ladderToward === zone.toward && o.ladderProgress < LADDER_FOLLOW_GAP) return false;
+    }
+    var lad = null;
+    for (i = 0; i < ladders.length; i++) if (ladders[i].region === floor && ladders[i].targetRegion === ledge && ladders[i].toward === zone.toward) lad = ladders[i];
+    if (!lad) {
+      lad = { id: ++nextLadderId, region: floor, targetRegion: ledge, toward: zone.toward, x0: spot.x0, y0: spot.y0, x1: spot.x1, y1: spot.y1, raise: 0, state: "raise", t: 0, users: 0 };
+      ladders.push(lad);
+    } else if (lad.state === "hold" || lad.state === "fold") lad.state = lad.raise < 1 ? "raise" : "up";
+    lad.users++;
+    b.ladderId = lad.id; b.ladderStart = { x: spot.x0, y: spot.y0 }; b.ladderEnd = { x: spot.x1, y: spot.y1 };
+    b.ladderTargetRegion = ledge; b.ladderToward = zone.toward; b.ladderArriveX = spot.arriveX; b.ladderProgress = 0; b.dir = zone.toward;
+    b.tripTimer = Infinity; b.x = spot.x0; b.y = spot.y0; b.scaleX = 0.84; b.scaleY = 1;
+    return true;
+  }
+  /* 地面上的出生点：有卡片时落在卡片两侧落得下脚的条带里（按种类与序号轮换左右）——出生在卡片背后就一直看不见；
+   * 没有卡片的地面照旧按比例取；一条这样的条带都没有返回 null。 */
+  function floorSpawnX(floor, frac, nth, kindIdx) {
+    var zones = floorZones(floor).filter(function (z) { return z.hi - z.lo >= ZU_SNOW_ZONE_MIN; }), fr = ranges[floor], fw = fr.x1 - fr.x0;
+    if (!zones.length) return null;
+    if (zones.length === 1 && zones[0].edge === null) return fr.x0 + Math.max(18, Math.min(fw - 18, fw * (0.42 + 0.5 * frac) + nth * 30));
+    var z = zones[(kindIdx + nth) % zones.length];
+    return Math.max(z.lo + 2, Math.min(z.hi - 2, z.lo + (z.hi - z.lo) * (0.3 + 0.4 * frac) + (nth * 26)));
   }
   function syncDecor() {
     var list = [];
@@ -822,6 +943,7 @@ function zuSnowCreateSimulation(opts) {
   }
   function shelterStanding(item, half) {
     if (!item || item.region < 0 || item.region >= piles.length || item.falling || item.carried || item.dragFall || item.targetBaseY !== undefined) return;   /* 下落中的树等落定 */
+    if (item.pinned === true) return;   /* 钉在松手处的摆件不在雪面上，胶囊行避让与它无关 */
     if (draggedTree && draggedTree.id === item.id) return;   /* 手里拖着的树跟指针走（与拖着的伙伴同口径）：对账不把它拽回行外、也不改它的 baseY */
     var to = ledgeShelterX(item.region, item.x, item.x, half + 6);
     if (to === null || to === item.x) return;
@@ -1268,26 +1390,39 @@ function zuSnowCreateSimulation(opts) {
     var ball = balls.find(function (item) { return item.id === id; });
     if (!ball || !ball.held) return;
     if (cancel && moveBall(id, ball.x, 0)) return;
-    ball.held = false;
+    /* 挪位放下（没有甩）：落下途中不打倒别的摞——放下去的球从上方落到顶球上就是叠上去（雪景 1.2.5）。 */
+    ball.held = false; ball.placed = true;
   }
-  function throwBall(id, vx, vy) {
+  function throwBall(id, vx, vy, thrown) {
     var ball = balls.find(function (item) { return item.id === id; });
     if (!ball || !Number.isFinite(vx) || !Number.isFinite(vy)) return false;
     var speed = Math.hypot(vx, vy);
     if (!Number.isFinite(speed)) return false;
     var scale = speed > 900 ? 900 / speed : 1;
     var wasGrounded = ball.grounded;
+    /* thrown＝用户拖着甩出去的球：落到任何雪面都砸散，抛出窗口顶也不算丢（会掉回来）；挪位松手的不带这个标记。 */
+    if (thrown === true) ball.thrown = true;
     ball.held = false; ball.vx = vx * scale; ball.vy = vy * scale; ball.grounded = false; ball.supportId = null; ball.stableSteps = 0; ball.airborne = true; ball.fallStartY = ball.y;
     if (wasGrounded && speed > 0 && vy >= 0 && Math.abs(vx) > Math.abs(vy)) ball.y -= 2.5;
+    /* 按在雪面上直接甩出去（抓起时球心还陷在雪里 1.5px）：先抬回雪面。否则下一步的落地扫掠看不到「从上方落到雪面」，
+     * 贴着视口底的雪面（baseY＝height）上球会穿过雪堆掉出窗口，而不是就地砸散。 */
+    if (!wasGrounded && thrown === true) {
+      var restTop = piles[ball.region].topAt(ball.x), sunk = restTop === null ? -1 : ball.y + Math.sqrt(ball.mass / (Math.PI * 0.7)) - restTop;
+      if (sunk > 0 && sunk <= 2) ball.y = restTop - Math.sqrt(ball.mass / (Math.PI * 0.7));
+    }
+    /* 不带速度松手（手柄松手、挪位）＝放下去的球：落下途中不打倒别的摞。带了速度就是扔。 */
+    ball.placed = speed === 0;
     if (speed === 0) ball.airborne = false;
     return true;
   }
   function stackBall(upperId, lowerId) {
     var upper = balls.find(function (item) { return item.id === upperId; });
     var lower = balls.find(function (item) { return item.id === lowerId; });
-    if (!snowballsEnabled || !snowmenEnabled || !upper || !lower || upper === lower || !upper.grounded ||
+    /* 一摞可以接多长（雪景 1.2.5 用户要求「可以无限叠加」）：不再要求「下面那个球上面没压着球」，落在顶球上就接成第 N 个。
+     * 仍然一个球只托一个；upper 自己得是自由的（没托着球、没搭在别的球上）——这也挡住了「把一摞垫到它自己的顶球上」：那种时候 upper 正托着这摞的下一个。 */
+    if (!snowballsEnabled || !snowmenEnabled || !upper || !lower || upper === lower || !upper.grounded || upper.held || lower.held ||
         !anchored(lower) || upper.region !== lower.region || !piles[upper.region].sameShelf(upper.x, lower.x) ||
-        balls.some(function (item) { return item.supportId === lower.id || item.supportId === upper.id; })) return false;
+        upper.supportId !== null || rider(lower) || rider(upper)) return false;
     var upperRadius = Math.sqrt(upper.mass / (Math.PI * 0.7)), lowerRadius = Math.sqrt(lower.mass / (Math.PI * 0.7));
     /* SnowTale stackTarget: dx < c.r*0.9 + b.r*0.3 and dy in (0, c.r+b.r+30).
      * There is no "must be smaller" rule; any three stacked balls become a
@@ -1298,7 +1433,7 @@ function zuSnowCreateSimulation(opts) {
     if (Math.abs(upper.x - lower.x) > lowerRadius * 0.9 + upperRadius * 0.3 || gap <= 0 ||
         gap > lowerRadius + upperRadius + 30) return false;
     upper.x = lower.x; upper.y = lower.y - lowerRadius - upperRadius * 0.82;
-    upper.vx = 0; upper.vy = 0; upper.grounded = false; upper.supportId = lower.id; upper.stableSteps = 0;
+    upper.vx = 0; upper.vy = 0; upper.grounded = false; upper.supportId = lower.id; upper.stableSteps = 0; upper.placed = false;
     return true;
   }
   var pendingStack = null;
@@ -1793,6 +1928,16 @@ function zuSnowCreateSimulation(opts) {
     for (var n = snowmen.length - 1; n >= 0; n--) {
       var man = snowmen[n], manRegion = mapping[man.region];
       var radii = man.masses.map(function (mass) { return Math.sqrt(mass / (Math.PI * 0.7)); });
+      /* 钉在半空的雪人：自己的面还在就落回那个面（走拖放落地通道，完整保留不碎）；面没了按下面的常规规则重新安顿。 */
+      if (man.pinned === true && manRegion >= 0 && nextRanges[manRegion].x1 > nextRanges[manRegion].x0) {
+        var pinX = Math.max(nextRanges[manRegion].x0 + 9, Math.min(nextRanges[manRegion].x1 - 9, man.x + upcoming[manRegion].x0 - previous[man.region].x0));
+        var pinTop = next[manRegion].topAt(pinX), pinY = man.bottomY + upcoming[manRegion].baseY - previous[man.region].baseY;
+        man.region = manRegion; man.x = pinX; man.pinned = false;
+        if (pinTop === null || pinTop - radii[0] >= pinY) man.dragFall = { vy: 0, target: pinTop - radii[0] }; else man.bottomY = pinTop - radii[0];
+        placedSnowmen.push(man);
+        continue;
+      }
+      man.pinned = false;
       var foot = man.bottomY + radii[0];
       var manX = manRegion >= 0 ? man.x + upcoming[manRegion].x0 - previous[man.region].x0 : man.x;
       /* SnowTale: when the supporting surface disappears the whole stack drops intact and lands
@@ -1855,7 +2000,9 @@ function zuSnowCreateSimulation(opts) {
       }
       var tx = Math.max(ranges[region].x0 + 9, Math.min(ranges[region].x1 - 9, old.x + upcoming[region].x0 - previous[old.region].x0));
       if (draggedTree && draggedTree.id === old.id) { draggedTree.origX = tx; draggedTree.origBaseY = piles[region].floorAt(tx); draggedTree.origRegion = region; }
-      return Object.assign({}, old, { region: region, x: tx, baseY: piles[region].floorAt(tx), fallV: undefined, targetBaseY: undefined });
+      /* 钉在半空的用户树：几何一变就落回自己的面（照旧走拖放那条重力落下动画）。 */
+      var ttop = piles[region].floorAt(tx), wasPinned = old.pinned === true;
+      return Object.assign({}, old, { region: region, x: tx, pinned: false, baseY: wasPinned ? Math.min(ttop, old.baseY + upcoming[region].baseY - previous[old.region].baseY) : ttop,   /* 还在雪面上方就从原高度落下去；面升到它头顶上就直接落到面上 */ fallV: wasPinned ? 0 : undefined, targetBaseY: wasPinned ? ttop : undefined });
     }).filter(Boolean);
     syncDecor();
     var treeSettings = treeConfig, oldGiftQueue = giftQueue;
@@ -1878,8 +2025,11 @@ function zuSnowCreateSimulation(opts) {
         if (region < 0) return;
         var x = gift.x + upcoming[region].x0 - previous[gift.region].x0;
         var y = gift.y + upcoming[region].baseY - previous[gift.region].baseY;
+        /* 用户拖放过的礼物是用户摆件：越出支撑区间就夹回来，钉在半空的落回雪面上；自动礼物越界照旧不恢复。 */
+        if (gift.user === true) x = Math.max(ranges[region].x0 + 3, Math.min(ranges[region].x1 - 3, x));
         if (x < ranges[region].x0 + 3 || x > ranges[region].x1 - 3 || y < 3 || y > height - 3) return;
-        var copy = Object.assign({}, gift, { region: region, x: x, slotX: gift.slotX === undefined ? undefined : x + gift.slotX - gift.x, y: y });
+        var copy = Object.assign({}, gift, { region: region, x: x, slotX: gift.slotX === undefined ? undefined : x + gift.slotX - gift.x, y: y, pinned: false, carried: false,
+          resting: gift.pinned === true ? false : gift.resting, vy: 0, vx: 0 });
         if (gift.slotX !== undefined) {
           /* 有位的礼物在新几何上重新验位（SnowFX v2.1 R2 · P）：支撑区间、遮挡、间隔与预算都变了，槽位交回分配器
            * 重选；新几何上没有合法槽位就不再恢复（它不是用户摆件）。 */
@@ -2038,12 +2188,80 @@ function zuSnowCreateSimulation(opts) {
     }
     return first;
   }
+  /* 一摞可以接多长：场景里球的总数上限是 20，32 足够走完最长的一摞（雪景 1.2.5 用户要求「可以无限叠加」——
+   * 以前这里只走 12 步，摞到第 13 个就不算有依托了）。 */
+  var STACK_CHAIN_MAX = 32;
   function anchored(ball) {
     var cursor = ball, steps = 0;
-    while (cursor && !cursor.grounded && cursor.supportId !== null && steps++ < 12) {
+    while (cursor && !cursor.grounded && cursor.supportId !== null && steps++ < STACK_CHAIN_MAX) {
       cursor = balls.find(function (item) { return item.id === cursor.supportId; });
     }
-    return !!cursor && cursor.grounded && steps <= 12;
+    return !!cursor && cursor.grounded && steps <= STACK_CHAIN_MAX;
+  }
+  /* 摞在 ball 上的那个球（一个球只托一个）；没有返回 null。 */
+  function rider(ball) {
+    for (var ri = 0; ri < balls.length; ri++) if (balls[ri] !== ball && balls[ri].supportId === ball.id) return balls[ri];
+    return null;
+  }
+  /* 摞着的球：搭在别的球上，或者托着别的球。 */
+  function inStack(ball) { return ball.supportId !== null || rider(ball) !== null; }
+  /* 打倒（雪景 1.2.5，用户要求「其他雪球扔过来可以打倒」）：从被撞的球起，把它和它上面的球一个个摘下来打飞。
+   * 被撞的球拿到的速度 (vx, vy) 由撞击算出（tryKnock）。它托在地上或别的球上，所以总是先向上蹦开再横着飞，蹦得高低看撞击的轻重；
+   * 越往上的球甩得越开、挑得越高（方向＝撞击推着被撞的球走的横向方向）。不取随机数，同一撞击结果相同。 */
+  function topple(ball, vx, vy) {
+    var side = Math.sign(vx) || 1, lift = Math.min(vy, 0) - (60 + 0.3 * Math.hypot(vx, vy)), cursor = ball, level = 0;
+    while (cursor && level < STACK_CHAIN_MAX) {
+      var next = rider(cursor), k = level++;
+      cursor.supportId = null; cursor.grounded = false; cursor.airborne = true; cursor.thrown = false; cursor.placed = false; cursor.stableSteps = 0;
+      cursor.fallStartY = cursor.y;
+      cursor.vx = vx + side * (40 + 50 * k); cursor.vy = lift - 95 * k;
+      var launch = Math.hypot(cursor.vx, cursor.vy);
+      if (launch > 900) { cursor.vx *= 900 / launch; cursor.vy *= 900 / launch; }
+      cursor = next;
+    }
+  }
+  var KNOCK_SPEED = 200;
+  /* 飞着的球撞上摞着的球：沿两球连线的撞击速度 ≥ KNOCK_SPEED 就打倒。用户挪位放下的球（placed）不打倒——放下去就是放上去；
+   * 用户甩出去的球（thrown）撞上就砸散，其它飞着的球（弹弓／雪炮／被打飞的）带着剩下的速度继续走。
+   * a、b 里一个是飞着的（撞的球），另一个是摞着的（被撞的球）；n 从 b 指向 a，relative＜0 是沿 n 靠近的速度。 */
+  function tryKnock(a, b, ax, ay, bx, by, nx, ny, avx, avy, bvx, bvy, relative, resolved) {
+    var mover = a.moving ? a : b, struck = a.moving ? b : a;
+    if (!snowballsEnabled || !snowmenEnabled || !mover.moving || struck.moving || !(relative < -KNOCK_SPEED) ||
+        mover.ball.placed === true || struck.ball.held || !inStack(struck.ball)) return false;
+    var mvx = a.moving ? avx : bvx, mvy = a.moving ? avy : bvy, lx, ly;
+    if ((struck === b ? -ny : ny) > 0.3) {
+      /* 被撞的球托在下面，而这一下把它往下推：它钻不下去——往侧面崩开（轻重按它该分到的那一份撞击），撞的球按撞上不动的东西
+       * 沿连线反弹（法向留 25%）并往另一侧偏开，两个球不在原地叠成一团。 */
+      var share = 1.25 * -relative * mover.ball.mass / (mover.ball.mass + struck.ball.mass), side = Math.sign(mvx) || 1;
+      lx = side * Math.max(120, 0.8 * share); ly = 0;
+      var mvn = a.moving ? relative : -relative;   /* 撞的球沿 n 指向被撞球的速度分量 */
+      mvx -= side * 120; mvx -= 1.25 * mvn * nx; mvy -= 1.25 * mvn * ny;
+    } else {
+      /* 撞击沿连线分给两个球（动量守恒、恢复系数 0.25）：撞的球反弹着继续走，被撞的球顺着撞击方向飞出去。 */
+      var impulse = -1.25 * relative / (1 / a.ball.mass + 1 / b.ball.mass);
+      var navx = avx + impulse / a.ball.mass * nx, navy = avy + impulse / a.ball.mass * ny;   /* a、b 各自的新速度（n 从 b 指向 a） */
+      var nbvx = bvx - impulse / b.ball.mass * nx, nbvy = bvy - impulse / b.ball.mass * ny;
+      mvx = a.moving ? navx : nbvx; mvy = a.moving ? navy : nbvy;      /* a、b 谁是撞的球看角色，不看数组下标 */
+      lx = a.moving ? nbvx : navx; ly = a.moving ? nbvy : navy;
+    }
+    if (a.moving) { a.ball.x = ax; a.ball.y = ay; } else { b.ball.x = bx; b.ball.y = by; }
+    topple(struck.ball, lx, ly);
+    resolved[a.ball.id] = { remaining: 0 }; resolved[b.ball.id] = { remaining: 0 };   /* 这一步都不再走：下一步起按新速度飞 */
+    for (var kc = 0; kc < 6; kc++) pushClump((ax + bx) / 2 + rand(-4, 4), (ay + by) / 2 + rand(-4, 4), rand(-90, 90), -rand(30, 120), rand(1.5, 3));
+    /* 用户甩出去的球撞上就砸散（同「落到任何雪面都砸散」）：雪量回到落点的雪堆、出砸散粒子。它要是不散，会带着剩下的速度
+     * 追着刚被打飞的球再撞一次，两个都是飞着的球，一挤在一起就会被碰撞解算的保守处理就地按停——真机上打倒就成了原地抖一下。 */
+    if (mover.ball.thrown === true) {
+      var mx = a.moving ? ax : bx, my = a.moving ? ay : by, mr = Math.sqrt(mover.ball.mass / (Math.PI * 0.7));
+      if (!acceptsSnow(mover.ball.region) || !piles[mover.ball.region].deposit(mx, mover.ball.mass)) retired += mover.ball.mass;
+      burstBall(mx, my, mr, mvx, mvy);
+      occupancyDirty = true;
+      balls.splice(balls.indexOf(mover.ball), 1);
+      return true;
+    }
+    var speed = Math.hypot(mvx, mvy);
+    if (speed > 900) { mvx *= 900 / speed; mvy *= 900 / speed; }
+    mover.ball.vx = mvx; mover.ball.vy = mvy;
+    return true;
   }
   /* Resolve at most one earliest swept contact per ball per fixed step. */
   function collideBalls() {
@@ -2076,6 +2294,17 @@ function zuSnowCreateSimulation(opts) {
     }
     contacts.sort(function (a, b) { return a.t - b.t || a.a.ball.id - b.a.ball.id || a.b.ball.id - b.b.ball.id; });
     var resolved = Object.create(null);
+    /* 打倒先于其它接触处理，只看最早的那一个接触：处理完就从清单里摘掉，剩下的接触照旧。 */
+    if (contacts.length) {
+      var c0 = contacts[0], fa = c0.a, fb = c0.b;
+      var fax = fa.x + fa.dx * c0.t, fay = fa.y + fa.dy * c0.t, fbx = fb.x + fb.dx * c0.t, fby = fb.y + fb.dy * c0.t;
+      var fnx = fax - fbx, fny = fay - fby, fd = Math.hypot(fnx, fny);
+      if (fd > 1e-9) {
+        fnx /= fd; fny /= fd;
+        var favx = fa.moving ? fa.ball.vx : 0, favy = fa.vy, fbvx = fb.moving ? fb.ball.vx : 0, fbvy = fb.vy;
+        if (tryKnock(fa, fb, fax, fay, fbx, fby, fnx, fny, favx, favy, fbvx, fbvy, (favx - fbvx) * fnx + (favy - fbvy) * fny, resolved)) contacts.shift();
+      }
+    }
     /* A shared collision participant makes the precomputed later trajectories
      * invalid. Freeze this step at the first contact instead of tunnelling. */
     var counts = Object.create(null);
@@ -2109,7 +2338,8 @@ function zuSnowCreateSimulation(opts) {
        * the floor-landing stackTarget branch. */
       if (snowballsEnabled && snowmenEnabled) {
         var falling = a.moving && !a.ball.grounded ? a : (b.moving && !b.ball.grounded ? b : null);
-        var resting = !a.moving && a.ball.grounded ? a : (!b.moving && b.ball.grounded ? b : null);
+        /* 接得住球的是一摞的顶球（地上单独的球、或者链到第 N 个的顶上那个）；撞在摞中间的球不算从上方来。 */
+        var resting = !a.moving && anchored(a.ball) && !rider(a.ball) ? a : (!b.moving && anchored(b.ball) && !rider(b.ball) ? b : null);
         if (falling && resting && falling.ball.region === resting.ball.region &&
             Math.abs(falling.x - resting.x) < resting.radius * 0.9 + falling.radius * 0.3) {
           var sdx = Math.abs(falling.x - resting.x), sdy = Math.abs(falling.y - resting.y);
@@ -2163,10 +2393,12 @@ function zuSnowCreateSimulation(opts) {
   }
   /* Visual-only particle & SnowTale buddy subsystem (isolated from snow mass ledger). */
   function rand(lo, hi) { var v = random(); return lo + (v === null ? 0.5 : v) * (hi - lo); }
-  function pushClump(x, y, vx, vy, r) {
+  function pushClump(x, y, vx, vy, r, life, gravity) {
     if (renderTier >= 1) return;
     if (clumps.length >= 64) clumps.shift();
-    clumps.push({ x: x, y: y, vx: vx, vy: vy, r: r || rand(2.5, 5), age: 0, life: rand(0.65, 1.25) });
+    var clump = { x: x, y: y, vx: vx, vy: vy, r: r || rand(2.5, 5), age: 0, life: life || rand(0.65, 1.25) };
+    if (gravity !== undefined) clump.gravity = gravity;   /* 重力系数（缺省 1）：砸散的雾团与粉末要飘，不吃满 900 */
+    clumps.push(clump);
   }
   function pushGlint(x, y) {
     if (glints.length >= 24) return;
@@ -2265,15 +2497,22 @@ function zuSnowCreateSimulation(opts) {
       /* 出生点落在胶囊投影里（并入的胶囊行横跨檐面）就不上檐面，去地面（SnowFX v2.1 R2）。 */
       if (floors.length && ledgeShelterX(ledgeIdx, x, x, 18) !== null) {
         region = floors[0];
-        var fr0 = ranges[floors[0]], fw0 = fr0.x1 - fr0.x0;
-        x = fr0.x0 + Math.max(18, Math.min(fw0 - 18, fw0 * (0.42 + 0.5 * 0.5) + nth * 30));
+        x = floorSpawnX(floors[0], 0.5, nth, kindIdx);
+        if (x === null) { var fr0 = ranges[floors[0]], fw0 = fr0.x1 - fr0.x0; x = fr0.x0 + Math.max(18, Math.min(fw0 - 18, fw0 * (0.42 + 0.5 * 0.5) + nth * 30)); }
       }
     } else {
       var fi = kind === "gingerbread" && floors.length > 1 ? floors[floors.length - 1] : floors[0];
-      region = fi;
-      var fr = ranges[fi], fw = fr.x1 - fr.x0;
       var ffrac = kind === "reindeer" ? 0.35 : kind === "polarBear" ? 0.68 : 0.5;
-      x = fr.x0 + Math.max(18, Math.min(fw - 18, fw * (0.42 + 0.5 * ffrac) + nth * 30));
+      region = fi;
+      x = floorSpawnX(fi, ffrac, nth, kindIdx);
+      if (x === null) {
+        /* 地面被卡片盖满、没有能站人的条带：上檐面；檐面的出生点又落在胶囊投影里，才照老口径落在地面上。 */
+        var fr = ranges[fi], fw = fr.x1 - fr.x0;
+        x = fr.x0 + Math.max(18, Math.min(fw - 18, fw * (0.42 + 0.5 * ffrac) + nth * 30));
+        var lfrac = kind === "puppy" ? 0.18 : kind === "elf" ? 0.48 : kind === "penguin" ? 0.80 : kind === "reindeer" ? 0.32 : kind === "polarBear" ? 0.64 : 0.90;
+        var lx = ledge.x0 + Math.max(24, Math.min(ledgeW - 24, ledgeW * (0.42 + 0.5 * lfrac) + nth * 26));
+        if (ledgeShelterX(ledgeIdx, lx, lx, 18) === null) { region = ledgeIdx; x = lx; }
+      }
     }
     var y = buddyFloorY(region, x);
     var scale = buddyScaleFor(region);
@@ -2281,20 +2520,26 @@ function zuSnowCreateSimulation(opts) {
       id: ++nextBuddyId, kind: kind, idx: buddies.length, region: region, x: x, y: y, vx: 0, vy: 0,
       scale: scale, surfaceRole: surfaceRoles[region] || "ground",
       dir: kindIdx % 2 ? -1 : 1, speed: BUDDY_SPEEDS[kind] + rand(-4, 5), action: "stroll",
-      timer: rand(2.2, 5.0), falling: false, hasParachute: false, parachuteSway: 0,
+      timer: rand(2.2, 5.0), falling: false, hasParachute: false, parachuteSway: 0, noParachute: false,
       wallSide: 0, wallTimer: 0, wallCooldown: rand(10, 18),
-      ladderId: null, ladderProgress: -1, ladderStart: null, ladderEnd: null, ladderTargetRegion: region, ladderCooldown: 2.5 + buddies.length * 1.1,
+      ladderId: null, ladderProgress: -1, ladderStart: null, ladderEnd: null, ladderTargetRegion: region, ladderToward: 0, ladderArriveX: 0,
+      ladderCooldown: 2.5 + buddies.length * 1.1, ladderAim: 0, ladderWait: 0, ladderArriving: false,
+      /* 地面散心还剩多久（秒）：Infinity＝不在散心（不在地面上，或所在的条带没有可搭梯子的卡片）。 */
+      tripTimer: Infinity,
       cannonCooldown: 7 + buddies.length * 3.5, cannonActiveUntil: 0, lastShotT: -10,
       snowmanCooldown: 12 + buddies.length * 5, treeCooldown: 4, peerCooldown: 5,
       rushingToGift: false, jellyWobbleT: 0, spinT: 0, spinDur: 0, tapCount: 0, lastTapT: -10, reactionIndex: 0,
       hopY: 0, tilt: 0, pawSwing: 0, stepFrame: 0, scaleX: 1, scaleY: 1, carriedGift: null, carriedT: 0, cheerT: 0
     };
+    /* 出生在能搭梯子的侧区里：过一会儿就搭梯子上檐面。 */
+    if (!ledges[region] && !isCapsuleRegion(region)) { var z0 = floorZoneAt(region, x); if (z0 && zoneLedge(region, z0.zone) >= 0) b.tripTimer = rand(6, 16); }
     buddies.push(b);
     return b;
   }
   function spawnBuddies() {
     if (!buddiesEnabled || !ranges.length) return;
     buddies = [];
+    ladders = [];
     BUDDY_KINDS.forEach(function (kind) {
       for (var n = 0; n < (buddyCounts[kind] || 0); n++) spawnBuddy(kind, n);
     });
@@ -2444,10 +2689,14 @@ function zuSnowCreateSimulation(opts) {
   }
   function syncBuddiesToGeometry() {
     if (!buddiesEnabled) return;
+    ladders = [];
     if (!buddies.length) { spawnBuddies(); return; }
     var ledgeIdx = findLedgeRegion();
     if (ledgeIdx < 0) { buddies = []; return; }
     buddies.forEach(function (b) {
+      /* 爬到一半几何变了：梯子作废，从梯脚落回地面（下个固定步的落地扫描会把它放回脚下的面）。 */
+      if (b.ladderProgress >= 0) { b.x = b.ladderStart.x; releaseLadder(b); b.falling = true; b.vx = 0; b.vy = 0; }
+      if (b.action === "toLadder") b.action = "stroll";
       if (b.region < 0 || b.region >= ranges.length) b.region = ledgeIdx;
       var r = ranges[b.region];
       b.x = Math.max(r.x0 + 18, Math.min(r.x1 - 18, b.x));
@@ -2527,35 +2776,64 @@ function zuSnowCreateSimulation(opts) {
     while (lo < hi) { var mid = (lo + hi) >>> 1; if (x >= edges[mid][1]) lo = mid + 1; else hi = mid; }
     return prof[lo] - (hs ? hs[lo] : 0);
   }
+  /* 拖放落点候选（树／雪人／礼物共用）：可见雪面顶离落点最近的非胶囊面（上/下都收，≤120px——指针略埋进雪丘也种在丘顶；
+   * 从上方下落时最近的＝第一个碰到的面）。遮挡面（芯片/输入框的 occluder ±16px 罩内）不收。near＝不看遮挡时近处有没有雪面：
+   * 有（只是被罩住或站满了）就不该钉在半空，照旧回原位；没有才钉在松手处。 */
+  function dropCandidates(x, bottom) {
+    var out = { best: -1, plantY: 0, bestDist: Infinity, near: false }, i, cx, occ, oi, top, dist;
+    for (i = 0; i < piles.length; i++) {
+      if (surfaceRoles[i] === "capsule" || ranges[i].x1 <= ranges[i].x0) continue;
+      if (x < ranges[i].x0 + 6 || x > ranges[i].x1 - 6) continue;
+      cx = Math.max(ranges[i].x0 + 9, Math.min(ranges[i].x1 - 9, x));
+      top = pileSurfaceTop(i, cx);
+      dist = Math.abs(top - bottom);
+      if (dist > 120) continue;
+      out.near = true;
+      occ = piles[i].snapshot().occluders;
+      for (oi = 0; occ && oi < occ.length; oi++) if (cx > occ[oi].x - 16 && cx < occ[oi].x + occ[oi].width + 16) { out.sheltered = true; break; }
+      if (occ && oi < occ.length) continue;
+      if (dist < out.bestDist) { out.bestDist = dist; out.best = i; out.plantY = top; }
+    }
+    return out;
+  }
+  /* 钉住（雪景 1.2.5，用户要求「圣诞树也要支持拖拽到输入框外」）：松手处近处没有雪面时，树／雪人／礼物停在松手的位置——
+   * 拖到哪儿放到哪儿（以前一律弹回抓起前原位，对话区、卡片旁的半空都放不了）。只有会压住实体控件（状态胶囊、输入卡片）
+   * 或掉进卡片内部的位置不收：画出来会盖住控件，或者根本不出镜。 */
+  function pinBlocked(x, bottom, halfW, tall) {
+    for (var i = 0; i < ranges.length; i++) {
+      var r = ranges[i], list = surfaceOccluders[i], oi, o;
+      if (surfaceRoles[i] === "capsule" && x + halfW > r.x0 && x - halfW < r.x1 && bottom > r.top && bottom - tall < r.bottom) return true;
+      for (oi = 0; list && oi < list.length; oi++) {
+        o = list[oi];
+        if (x + halfW > o.x && x - halfW < o.x + o.width && bottom > o.y && bottom - tall < o.y + o.height) return true;
+      }
+      if (ledges[i] && x >= r.x0 && x <= r.x1 && bottom > piles[i].floorAt(x) + 3) return true;   /* 檐面以下就是输入卡片内部 */
+    }
+    return false;
+  }
   function releaseTree() {
     var tr = draggedTree ? trees.find(function (item) { return item.id === draggedTree.id; }) : null;
     if (!tr) { draggedTree = null; return false; }
     var d = draggedTree; draggedTree = null;
     if (tr.removingT !== undefined) return false;
-    /* 落点：可见雪面顶离松手位置最近的非胶囊面（上/下都收，≤120px 容差——
-     * 指针略埋进雪丘也种在丘顶；从上方下落时最近的=第一个碰到的面）。
-     * 遮挡面（芯片/输入框的 occluder ±16px 罩内）不收树——树不许种到会盖住控件的位置。 */
-    var best = -1, plantY = 0, bestDist = Infinity;
-    for (var i = 0; i < piles.length; i++) {
-      if (surfaceRoles[i] === "capsule" || ranges[i].x1 <= ranges[i].x0) continue;
-      if (tr.x < ranges[i].x0 + 6 || tr.x > ranges[i].x1 - 6) continue;
-      var cx = Math.max(ranges[i].x0 + 9, Math.min(ranges[i].x1 - 9, tr.x));
-      var occ = piles[i].snapshot().occluders, blocked = false;
-      if (occ) for (var oi = 0; oi < occ.length; oi++) {
-        if (cx > occ[oi].x - 16 && cx < occ[oi].x + occ[oi].width + 16) { blocked = true; break; }
-      }
-      if (blocked) continue;
-      var top = pileSurfaceTop(i, cx);
-      var dist = Math.abs(top - tr.baseY);
-      if (dist <= 120 && dist < bestDist) { bestDist = dist; best = i; plantY = top; }
-    }
+    /* 落点见 dropCandidates：树不许种到会盖住控件的位置。 */
+    var drop = dropCandidates(tr.x, tr.baseY), best = drop.best, plantY = drop.plantY;
     var nx = best >= 0 ? Math.max(ranges[best].x0 + 9, Math.min(ranges[best].x1 - 9, tr.x)) : d.origX;
     /* 树干让位：目标位与其他树太近 → 回原位 */
     if (best >= 0 && trees.some(function (t) { return t !== tr && t.region === best && t.removingT === undefined && Math.abs(t.x - nx) < 24; })) best = -1;
-    if (best < 0) { tr.x = d.origX; tr.baseY = d.origBaseY; return false; }
-    tr.region = best; tr.x = nx; tr.user = true;
-    /* 手动拖放优先：从这一刻起它是用户摆件（永远有位、不占自动预算）。 */
-    decor.put({ id: tr.id, kind: "tree", region: best, x: nx, half: 24 * (tr.scale || tr.baseScale || 0.84), auto: false });
+    var tsc = tr.scale || tr.baseScale || 0.84, thalf = 24 * tsc;
+    if (best < 0) {
+      /* 近处根本没有雪面：钉在松手处（压不住胶囊／输入卡片才收）。近处有面、只是落点被罩住或被别的树占了（上面把 best 清掉）的照旧回原位。 */
+      if (!drop.near && !pinBlocked(tr.x, tr.baseY, 28 * tsc, 80 * tsc)) {
+        tr.region = d.origRegion; tr.user = true; tr.pinned = true;
+        decor.put({ id: tr.id, kind: "tree", region: d.origRegion, x: tr.x, half: thalf, auto: false });
+        return true;
+      }
+      tr.x = d.origX; tr.baseY = d.origBaseY; return false;
+    }
+    tr.region = best; tr.x = nx; tr.user = true; tr.pinned = false;
+    /* 手动拖放优先：从这一时刻起它是用户摆件（永远有位、不占自动预算）。 */
+    decor.put({ id: tr.id, kind: "tree", region: best, x: nx, half: thalf, auto: false });
     tr.fallV = 0; tr.targetBaseY = plantY;   /* 重力落下动画（advance 积分，落到底吸附） */
     return true;
   }
@@ -2595,24 +2873,20 @@ function zuSnowCreateSimulation(opts) {
     if (!sm) { draggedSnowman = null; return false; }
     var d = draggedSnowman; draggedSnowman = null; sm.carried = false;
     if (sm.masses.length < 3) return false;
-    var best = -1, plantY = 0, bestDist = Infinity;
-    for (var i = 0; i < piles.length; i++) {
-      if (surfaceRoles[i] === "capsule" || ranges[i].x1 <= ranges[i].x0) continue;
-      if (sm.x < ranges[i].x0 + 6 || sm.x > ranges[i].x1 - 6) continue;
-      var cx = Math.max(ranges[i].x0 + 9, Math.min(ranges[i].x1 - 9, sm.x));
-      var occ = piles[i].snapshot().occluders, blocked = false;
-      if (occ) for (var oi = 0; oi < occ.length; oi++) {
-        if (cx > occ[oi].x - 16 && cx < occ[oi].x + occ[oi].width + 16) { blocked = true; break; }
-      }
-      if (blocked) continue;
-      var top = pileSurfaceTop(i, cx);
-      var dist = Math.abs(top - sm.bottomY);
-      if (dist <= 120 && dist < bestDist) { bestDist = dist; best = i; plantY = top; }
-    }
+    var sdrop = dropCandidates(sm.x, sm.bottomY), best = sdrop.best, plantY = sdrop.plantY;   /* 距离口径同以前：底球球心到雪面顶 */
     var nx = best >= 0 ? Math.max(ranges[best].x0 + 9, Math.min(ranges[best].x1 - 9, sm.x)) : d.origX;
     if (best >= 0 && snowmen.some(function (t) { return t !== sm && t.region === best && Math.abs(t.x - nx) < 30; })) best = -1;
-    if (best < 0) { sm.x = d.origX; sm.bottomY = d.origBottomY; return false; }
-    sm.region = best; sm.x = nx; sm.user = true;
+    if (best < 0) {
+      /* 近处没有雪面：钉在松手处（同树，见 pinBlocked）；落点被别的雪人占了的照旧回原位。 */
+      var sbr = snowmanBottomRadius(sm), stot = snowmanTotalHeight(sm);
+      if (!sdrop.near && !pinBlocked(sm.x, sm.bottomY + sbr, sbr, stot)) {
+        sm.region = d.origRegion; sm.user = true; sm.pinned = true;
+        decor.put({ id: "snowman." + sm.id, kind: "snowman", region: d.origRegion, x: sm.x, half: sbr, auto: false });
+        return true;
+      }
+      sm.x = d.origX; sm.bottomY = d.origBottomY; return false;
+    }
+    sm.region = best; sm.x = nx; sm.user = true; sm.pinned = false;
     decor.put({ id: "snowman." + sm.id, kind: "snowman", region: best, x: nx, half: snowmanBottomRadius(sm), auto: false });
     sm.dragFall = { vy: 0, target: plantY };
     return true;
@@ -2630,10 +2904,57 @@ function zuSnowCreateSimulation(opts) {
     }
     return false;
   }
+  /* 礼物拖拽（雪景 1.2.5，用户要求清点「哪些不能拖拽或者放置到输入框外」）：按住礼物可以拖走，松手与树同一套落点规则
+   * （近处有雪面就落到雪面上，没有就钉在松手处）；按住没动就松手＝打开（输入层回放 openGiftAt）。拖过的礼物是用户摆件：
+   * 不再 36 秒后淡出，不被分配器改投别的面。 */
+  var draggedGift = null;
+  function grabGiftAt(x, y) {
+    for (var i = gifts.length - 1; i >= 0; i--) {
+      var g = gifts[i];
+      if (g.fading > 0) continue;
+      if (Math.hypot(x - g.x, y - g.y) <= 22) {
+        draggedGift = { id: g.id, origX: g.x, origY: g.y, origRegion: g.region, wasResting: g.resting === true };
+        g.carried = true;
+        return g.id;
+      }
+    }
+    return null;
+  }
+  function dragGift(id, x, y) {
+    var g = gifts.find(function (item) { return item.id === id; });
+    if (!g || !draggedGift || draggedGift.id !== id || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+    var maxX = width;
+    for (var ri = 0; ri < ranges.length; ri++) if (ranges[ri].x1 > maxX) maxX = ranges[ri].x1;
+    g.x = Math.max(6, Math.min(maxX - 6, x)); g.y = Math.max(24, Math.min(height - 2, y));
+    return true;
+  }
+  function releaseGift() {
+    var g = draggedGift ? gifts.find(function (item) { return item.id === draggedGift.id; }) : null;
+    if (!g) { draggedGift = null; return false; }
+    var d = draggedGift; draggedGift = null; g.carried = false;
+    /* 没挪过就放下（取消、失焦、卸载）：原样放回，不算拖过、不变成用户摆件。 */
+    if (Math.abs(g.x - d.origX) < 0.5 && Math.abs(g.y - d.origY) < 0.5) { g.x = d.origX; g.y = d.origY; g.region = d.origRegion; g.resting = d.wasResting; return false; }
+    /* 礼物停在雪面时 y＝雪面顶 −3（礼身一半埋在雪里）：落点距离按礼身下沿算。 */
+    var gdrop = dropCandidates(g.x, g.y + 9), best = gdrop.best;
+    if (best >= 0) {
+      g.region = best; g.x = Math.max(ranges[best].x0 + 9, Math.min(ranges[best].x1 - 9, g.x)); g.slotX = undefined;
+      g.user = true; g.pinned = false; g.resting = false; g.vx = 0; g.vy = 0;   /* 从松手处落到雪面上（物理落地，带一次小弹跳） */
+      decor.put({ id: "gift." + g.id, kind: "gift", region: best, x: g.x, half: 9, auto: false });
+      return true;
+    }
+    if (!gdrop.near && !pinBlocked(g.x, g.y + 9, 9, 18)) {
+      g.region = d.origRegion; g.slotX = undefined; g.user = true; g.pinned = true; g.resting = true;
+      decor.put({ id: "gift." + g.id, kind: "gift", region: d.origRegion, x: g.x, half: 9, auto: false });
+      return true;
+    }
+    g.x = d.origX; g.y = d.origY; g.region = d.origRegion; g.resting = d.wasResting;
+    return false;
+  }
   function openGiftAt(x, y) {
     for (var i = gifts.length - 1; i >= 0; i--) {
       var g = gifts[i];
       if (Math.hypot(x - g.x, y - g.y) <= 22) {
+        if (draggedGift && draggedGift.id === g.id) draggedGift = null;
         gifts.splice(i, 1);
         decor.remove("gift." + g.id);
         pushBurst(g.x, g.y, true, 8);
@@ -2704,7 +3025,9 @@ function zuSnowCreateSimulation(opts) {
       var hx = b.wallSide !== 0 ? b.x - b.wallSide * 22 : b.x;
       var hy = b.wallSide !== 0 ? b.y : b.y - 24;
       if (Math.hypot(x - hx, y - hy) <= 34) {
-        if (b.ladderId !== null) { b.ladderId = null; b.ladderProgress = -1; }
+        if (b.ladderProgress >= 0 || b.ladderId !== null) releaseLadder(b);
+        b.ladderArriving = false;
+        if (b.action === "toLadder") b.action = "stroll";
         b.hasParachute = false; b.wallSide = 0; b.falling = false; b.vx = 0; b.vy = 0; b.jellyWobbleT = 0.5;
         draggedBuddy = { buddy: b, ox: b.x - x, oy: b.y - y, downX: x, downY: y, vx: 0, vy: 0, lastX: x, lastY: y };
         return b.id;
@@ -2766,10 +3089,51 @@ function zuSnowCreateSimulation(opts) {
     return best ? best.id : null;
   }
   function ballX(id) { var ball = balls.find(function (item) { return item.id === id; }); return ball ? ball.x : null; }
+  /* 直接按在雪球上抓起（雪景 1.2.5，用户要求：雪球能拖着走、甩出去）。只排除手里的、卡片内部与控件背后不出镜的；
+   * 摞着的球也抓得起（用户要求「叠加在一起的时候无法拖动」）：抓上面的只拿走那一个，抓下面的则上面的球失去依托、落回雪面。
+   * 命中半径同 ballAt（r+8），重叠时取最上面那个。 */
+  function grabBallAt(x, y) {
+    var best = null;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    for (var i = 0; i < balls.length; i++) {
+      var b = balls[i], r = Math.sqrt(b.mass / (Math.PI * 0.7));
+      if (b.held || Math.hypot(x - b.x, y - b.y) > r + 8 || insideCard(b.region, b.x, b.y + r) || coveredAt(b.region, b.x, b.y + r)) continue;
+      if (!best || b.y < best.y) best = b;
+    }
+    if (!best) return null;
+    best.held = true; best.grounded = false; best.airborne = false; best.thrown = false; best.supportId = null;
+    best.vx = 0; best.vy = 0; best.stableSteps = 0;
+    return best.id;
+  }
+  /* 手里的球跟指针走（整张视口内自由移动，可以拖到雪面上方的高处）；球所属的面等落地时再定。 */
+  function dragBall(id, x, y) {
+    var ball = balls.find(function (item) { return item.id === id; });
+    if (!ball || !ball.held || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+    ball.x = Math.max(0, Math.min(width, x)); ball.y = Math.max(0, Math.min(height, y));
+    return true;
+  }
+  /* 甩出去的雪球砸散：三段粒子——贴地的雾团（大、几乎不动、很快淡掉）、沿上半平面扇形溅出的雪块（吃满重力）、
+   * 低重力飘散的粉末。随机数在调用方取，档位 ≥1 只是不出生；三段合计 ≤ 62，在雪块池上限 64 之内。 */
+  function burstBall(x, y, radius, vx, vy) {
+    var impact = Math.min(1, Math.hypot(vx, vy) / 700);
+    var puffs = Math.min(10, Math.round(6 + radius * 0.2)), chunks = Math.min(24, Math.round(10 + radius * 0.9)), powder = Math.min(28, Math.round(16 + radius * 1.4));
+    for (var i = 0; i < puffs; i++) {
+      var pa = rand(0, Math.PI * 2), pd = rand(0, radius * 0.7), pr = rand(radius * 0.3, radius * 0.5);
+      pushClump(x + Math.cos(pa) * pd, y + Math.sin(pa) * pd * 0.6, rand(-30, 30), rand(-60, -10), pr, rand(0.22, 0.4), 0.05);
+    }
+    for (var c = 0; c < chunks; c++) {
+      var ca = rand(-Math.PI * 0.92, -Math.PI * 0.08), cs = rand(120, 300) * (0.6 + 0.4 * impact), cr = rand(1.8, Math.max(2.2, radius * 0.22));
+      pushClump(x + rand(-radius, radius) * 0.5, y - rand(0, radius * 0.6), Math.cos(ca) * cs + vx * 0.18, Math.sin(ca) * cs, cr, rand(0.6, 1.0), 1);
+    }
+    for (var p = 0; p < powder; p++) {
+      var qa = rand(-Math.PI, 0), qs = rand(40, 190), qr = rand(1.1, 2.4);
+      pushClump(x + rand(-radius, radius) * 0.4, y + rand(-radius, 0) * 0.3, Math.cos(qa) * qs, Math.sin(qa) * qs, qr, rand(0.45, 0.9), 0.25);
+    }
+  }
   function stepVisualAndBuddies() {
     for (var ci = clumps.length - 1; ci >= 0; ci--) {
       var cl = clumps[ci]; cl.age += stepSize;
-      cl.vy += 900 * stepSize; cl.vx *= Math.max(0, 1 - 1.2 * stepSize);
+      cl.vy += 900 * (cl.gravity === undefined ? 1 : cl.gravity) * stepSize; cl.vx *= Math.max(0, 1 - 1.2 * stepSize);
       cl.x += cl.vx * stepSize; cl.y += cl.vy * stepSize;
       if (cl.age >= cl.life || cl.y > height + 20) clumps.splice(ci, 1);
     }
@@ -2850,6 +3214,15 @@ function zuSnowCreateSimulation(opts) {
     }
     if (!buddiesEnabled) return;
     if (!buddies.length && ranges.length) spawnBuddies();
+    /* 梯子的搭起与收起：搭起（从梯脚往上长）→ 用着 → 最后一个人离开（releaseLadder 记下）后停一会儿 → 缩回地面。
+     * 中途又有人来用就重新立起来。 */
+    for (var lsi = ladders.length - 1; lsi >= 0; lsi--) {
+      var lse = ladders[lsi];
+      if (lse.state === "raise") { lse.raise = Math.min(1, lse.raise + stepSize / LADDER_RAISE_S); if (lse.raise >= 1) lse.state = "up"; }
+      else if (lse.state === "hold") { if (lse.users) lse.state = "up"; else { lse.t -= stepSize; if (lse.t <= 0) lse.state = "fold"; } }
+      else if (lse.users) lse.state = lse.raise < 1 ? "raise" : "up";
+      else { lse.raise -= stepSize / LADDER_FOLD_S; if (lse.raise <= 0) ladders.splice(lsi, 1); }
+    }
     buddyWelcomeClock += stepSize;
     if (!welcomeSnowmanDone && buddyWelcomeClock >= 3.2 && buddies.length && snowmenEnabled && !snowmen.length) {
       welcomeSnowmanDone = true;
@@ -2886,6 +3259,7 @@ function zuSnowCreateSimulation(opts) {
       if (b.spinT > 0) b.spinT = Math.max(0, b.spinT - stepSize);
       if (b.jellyWobbleT > 0) b.jellyWobbleT = Math.max(0, b.jellyWobbleT - stepSize);
       if (b.ladderCooldown > 0) b.ladderCooldown -= stepSize;
+      if (b.tripTimer > 0) b.tripTimer -= stepSize;
       if (b.wallCooldown > 0) b.wallCooldown -= stepSize;
       if (b.cannonCooldown > 0) b.cannonCooldown -= stepSize;
       if (b.snowmanCooldown > 0) b.snowmanCooldown -= stepSize;
@@ -2924,19 +3298,31 @@ function zuSnowCreateSimulation(opts) {
         b.scaleX = 1 + jw; b.scaleY = 1 - jw * 0.85;
       } else { b.scaleX = 1; b.scaleY = 1; }
       if (b.ladderProgress >= 0 && b.ladderStart && b.ladderEnd) {
-        b.ladderProgress += stepSize / 1.35;
-        var lp = Math.min(1, b.ladderProgress);
-        b.x = b.ladderStart.x + (b.ladderEnd.x - b.ladderStart.x) * lp;
-        b.y = b.ladderStart.y + (b.ladderEnd.y - b.ladderStart.y) * lp;
-        b.hopY = Math.abs(Math.sin(lp * Math.PI * 7)) * 3.5;
-        b.tilt = Math.sin(lp * Math.PI * 7) * 0.08;
-        b.pawSwing = Math.sin(lp * Math.PI * 10) * 0.35;
-        if (lp >= 1) {
-          b.region = b.ladderTargetRegion; b.y = buddyFloorY(b.region, b.x);
-          b.ladderProgress = -1; b.ladderCooldown = rand(6, 11); b.hopY = 0; b.tilt = 0;
-          b.ladderId = null; pushBurst(b.x, b.y - 16, false, 6);
+        /* 爬梯（§12）：沿梯子从梯脚匀速爬到檐口端部；身体朝卡片一侧微倾，手脚交替。 */
+        var lad = ladderOf(b.ladderId), ldx = b.ladderEnd.x - b.ladderStart.x, ldy = b.ladderEnd.y - b.ladderStart.y, llen = Math.max(1, Math.hypot(ldx, ldy));
+        if (!lad) { releaseLadder(b); b.falling = true; b.vx = 0; b.vy = 0; continue; }   /* 梯子没了：从当前高度落下 */
+        else {
+          b.scaleX = 0.84; b.scaleY = 1;   /* 侧身贴着梯子：看得窄一点 */
+          if (lad.state === "raise") {   /* 梯子还在搭：在梯脚等 */
+            b.x = b.ladderStart.x; b.y = b.ladderStart.y;
+            b.hopY = Math.abs(Math.sin(activeClock * 6)) * 1.4; b.tilt = 0; b.pawSwing = Math.sin(activeClock * 6) * 0.18;
+            continue;
+          }
+          b.ladderProgress = Math.min(1, b.ladderProgress + LADDER_CLIMB_SPEED * stepSize / llen);
+          var lp = b.ladderProgress, wig = Math.sin(lp * llen * 0.58);
+          b.x = b.ladderStart.x + ldx * lp; b.y = b.ladderStart.y + ldy * lp;
+          b.hopY = Math.abs(wig) * 1.8; b.tilt = b.ladderToward * 0.14 + wig * 0.05; b.pawSwing = wig * 0.55;
+          if (lp >= 1) {
+            /* 到顶：从梯顶往檐口里跨一小步，由落地扫描把它放到檐面雪面上。 */
+            releaseLadder(b); b.ladderArriving = true;
+            b.region = b.ladderTargetRegion; b.fallTargetRegion = b.ladderTargetRegion; b.fallTargetX = b.ladderArriveX;
+            b.vy = -120; b.vx = b.ladderToward * 90; b.falling = true; b.noParachute = true;
+            b.action = "stroll"; b.timer = rand(2.5, 5.5); b.ladderCooldown = rand(6, 11); b.tripTimer = Infinity; b.hopY = 0; b.tilt = 0;
+            pushBurst(b.x, b.y - 16, false, 6);
+            continue;
+          }
+          continue;
         }
-        continue;
       }
       if (b.wallSide !== 0) {
         /* Climb all the way to the top of the window, then leap off. The old behaviour turned
@@ -2958,7 +3344,7 @@ function zuSnowCreateSimulation(opts) {
       if (b.falling) {
         var surfY = buddyFloorY(b.region, b.x);
         /* SnowTale Buddies.swift:1100: vy < -75 (Swift y up) and y > surf.topY + 150. */
-        if (!b.hasParachute && b.vy > 75 && surfY - b.y > 150) {
+        if (!b.hasParachute && !b.noParachute && b.vy > 75 && surfY - b.y > 150) {
           b.hasParachute = true; pushBurst(b.x, b.y - 38, false, 6);
         }
         if (b.hasParachute) {
@@ -2998,13 +3384,22 @@ function zuSnowCreateSimulation(opts) {
             var fy = piles[ri].floorAt(b.x);
             if (prevY <= fy + 6 && b.y >= fy && fy < landY) { landY = fy; landed = ri; }
           }
-          if (landed >= 0 || b.y >= height - 4) {
+          /* 贴着窗口底的地面（baseY＝height）：先落到雪面上，掉出窗口底才算丢。以前提前 4px 就判丢——地面上小跳一次就被送回檐面。 */
+          if (landed >= 0 || b.y >= height + 2) {
             b.region = landed >= 0 ? landed : ledgeIdx;
             b.x = Math.max(ranges[b.region].x0 + 14, Math.min(ranges[b.region].x1 - 14, b.x));
             b.y = buddyFloorY(b.region, b.x);
             b.scale = buddyScaleFor(b.region); b.surfaceRole = surfaceRoles[b.region] || "ground";
             b.vx = 0; b.vy = 0; b.falling = false; b.tilt = 0; b.jellyWobbleT = 0.55;
             b.fallTargetRegion = -1;
+            b.noParachute = false; b.ladderArriving = false;
+            if (ledges[b.region] || isCapsuleRegion(b.region)) b.tripTimer = Infinity;
+            else if (!(b.tripTimer < Infinity)) {
+              /* 从别处落到地面：安排一次散心，待够了搭梯子回去（§12）。地面上原地的小跳不续期。 */
+              var lz = floorZoneAt(b.region, b.x);
+              if (lz && lz.move !== undefined) { b.x = lz.move; b.y = buddyFloorY(b.region, b.x); }   /* 落在控件背后：挪到挨着卡片的侧区外沿，不留在看不见的地方 */
+              if (lz && zoneLedge(b.region, lz.zone) >= 0) b.tripTimer = rand(9, 22);
+            }
             if (b.hasParachute) {
               b.hasParachute = false;
               parachutes.push({ id: ++nextParachuteId, x: b.x, y: b.y - 40, vx: rand(-20, 20), vy: -52, age: 0, life: 0.45 });
@@ -3014,6 +3409,12 @@ function zuSnowCreateSimulation(opts) {
         continue;
       }
       if (activeClock < b.cannonActiveUntil) { b.hopY = 0; b.tilt = 0; b.pawSwing = 0; continue; }
+      /* 地面上的伙伴待在自己那一侧的可见条带里（§12）：刚落到控件背后（跳伞飘进去、重排）就挪到挨着卡片的外沿。 */
+      var zn = null;
+      if (!ledges[b.region] && !isCapsuleRegion(b.region)) {
+        zn = floorZoneAt(b.region, b.x);
+        if (zn && zn.move !== undefined) { b.x = zn.move; b.y = buddyFloorY(b.region, b.x); zn = floorZoneAt(b.region, b.x); }
+      }
       if (plow && plow.region === b.region && Math.abs(plow.x - b.x) < 62) {
         /* R2-P1C: dodge threshold scales with the plow and is rate-limited so a buddy never
         * bounce-loops while the vehicle passes. */
@@ -3053,7 +3454,7 @@ function zuSnowCreateSimulation(opts) {
         var nearestGift = null, nearestDist = 360;
         for (var gi2 = 0; gi2 < gifts.length; gi2++) {
           var gg = gifts[gi2];
-          if (gg.resting && gg.region === b.region && Math.abs(gg.x - b.x) < nearestDist) { nearestDist = Math.abs(gg.x - b.x); nearestGift = gi2; }
+          if (gg.resting && gg.region === b.region && Math.abs(gg.y - b.y) < 44 && Math.abs(gg.x - b.x) < nearestDist && !(zn && (gg.x < zn.zone.lo - 4 || gg.x > zn.zone.hi + 4))) { nearestDist = Math.abs(gg.x - b.x); nearestGift = gi2; }   /* 地面上的礼物只认同一侧区里的（§12） */
         }
         if (nearestGift !== null) {
           var targetGift = gifts[nearestGift];
@@ -3094,6 +3495,7 @@ function zuSnowCreateSimulation(opts) {
         if (fireBuddyCannon(b)) continue;
       }
       var surf = ranges[b.region], minX = surf.x0 + 18, maxX = surf.x1 - 18;
+      if (zn) { minX = zn.zone.lo; maxX = zn.zone.hi; }   /* 地面上：只在脚下这一侧的可见条带里走（§12） */
       if (isCapsuleRegion(b.region)) {
         /* Mini buddies pace only inside the stable flat support span, away from rounded ends. */
         var csp2 = piles[b.region].span();
@@ -3107,6 +3509,12 @@ function zuSnowCreateSimulation(opts) {
       }
       b.timer -= stepSize;
       if (b.action === "stroll") {
+        /* 散心时间到了：去梯脚搭梯子回檐口（§12）。 */
+        if (zn && zn.zone.edge !== null && b.tripTimer <= 0 && !b.rushingToGift) {
+          var heading = zoneLedge(b.region, zn.zone);
+          if (heading < 0) b.tripTimer = Infinity;
+          else { b.action = "toLadder"; b.ladderAim = ladderSpot(b.region, heading, zn.zone).x0; b.ladderWait = 0; continue; }
+        }
         var moveSpeed = (b.rushingToGift ? Math.max(92, b.speed * 1.9) : b.speed) * (b.scale || 1);
         var fromX = b.x;
         b.x += b.dir * moveSpeed * stepSize;
@@ -3140,17 +3548,13 @@ function zuSnowCreateSimulation(opts) {
             b.dir = atLeft ? 1 : -1;
             continue;
           }
-          if (!b.rushingToGift && b.ladderCooldown <= 0 && rand(0, 1) < 0.78) {
-            if (b.region === ledgeIdx && floors.length) {
-              var targetF = atLeft ? floors[0] : floors[floors.length - 1];
-              var fr2 = ranges[targetF], ex = atLeft ? Math.max(fr2.x0 + 16, fr2.x1 - 24) : Math.min(fr2.x1 - 16, fr2.x0 + 24);
-              /* No ladder: the buddy leaps off the edge and falls to the target surface. The
-               * long ladder graphic crossed the whole Composer and covered the input box. */
-              b.vy = -210; b.vx = (ex >= b.x ? 1 : -1) * Math.min(150, Math.abs(ex - b.x) * 1.6 + 40);
-              b.falling = true; b.ladderCooldown = 9;
-              b.fallTargetRegion = targetF; b.fallTargetX = ex;
-              continue;
-            } else if (b.region !== ledgeIdx && ledgeIdx >= 0) {
+          if (!b.rushingToGift && b.ladderCooldown <= 0 && rand(0, 1) < 0.5) {
+            if (b.region === ledgeIdx) {
+              /* 檐口端部：往外侧跳到卡片旁的侧区去散心（§12）；这一侧没有能落脚的侧区就照旧回头。
+               * 以前是朝地面的另一头跳：目标点算反了方向，伙伴跳完还落回檐面，从没真的下过地面。 */
+              if (leapBuddyToZone(b, ledgeIdx, atLeft)) continue;
+            } else if (b.region !== ledgeIdx && ledgeIdx >= 0 && !(zn && zn.zone.edge !== null && zoneLedge(b.region, zn.zone) >= 0)) {
+              /* 没有卡片可搭梯子的地面（旧回退面）：照旧朝檐口跳；有卡片的地面上来走梯子（§12）。 */
               var lr2 = ranges[ledgeIdx], lex = b.x < lr2.x0 ? lr2.x0 + 22 : lr2.x1 - 22;
               if (ledgeRoomLeft(ledgeIdx, lex) <= 0) { b.dir = atLeft ? 1 : -1; continue; }   /* 落点那头没有空位（胶囊行占满）就不往上跳：跳上来也会被请下去 */
               b.vy = -210; b.vx = (lex >= b.x ? 1 : -1) * Math.min(150, Math.abs(lex - b.x) * 1.6 + 40);
@@ -3169,7 +3573,25 @@ function zuSnowCreateSimulation(opts) {
           var roll = rand(0, 1);
           if (roll < 0.25 && snowballsEnabled) { b.action = "throwBall"; b.timer = 0.8; }
           else if (roll < 0.40 && b.snowmanCooldown <= 0 && snowmenEnabled && snowmen.length < 4) { b.action = "buildSnowman"; b.timer = 1.0; b.snowmanCooldown = 34; }
-          else { b.action = "idle"; b.timer = rand(1.0, 2.2); }
+            else { b.action = "idle"; b.timer = rand(1.0, 2.2); }
+          }
+      } else if (b.action === "toLadder") {
+        /* 走到梯脚；到了就搭梯子（见 startClimb）：檐口没位就回去接着散心，前面的人没爬过半程就在梯脚等。 */
+        b.y = buddyFloorY(b.region, b.x);
+        var aim = b.ladderAim;
+        if (Math.abs(b.x - aim) > 2.5) {
+          b.dir = aim > b.x ? 1 : -1;
+          b.x += b.dir * b.speed * (b.scale || 1) * stepSize;
+          if (b.dir > 0 ? b.x > aim : b.x < aim) b.x = aim;
+          b.hopY = Math.abs(Math.sin(activeClock * 10.5 + b.idx * 1.4)) * 3.0; b.tilt = Math.sin(activeClock * 10.5 + b.idx * 1.4) * 0.05; b.pawSwing = Math.sin(activeClock * 10.5 + b.idx * 1.4) * 0.3;
+        } else if (b.ladderWait > 0) {
+          b.ladderWait -= stepSize;
+          b.hopY = Math.abs(Math.sin(activeClock * 6 + b.idx)) * 1.2; b.tilt = 0; b.pawSwing = 0;
+        } else {
+          var climbLedge = zn ? zoneLedge(b.region, zn.zone) : -1;
+          b.dir = zn ? zn.zone.toward : b.dir;
+          if (climbLedge < 0) { b.action = "stroll"; b.timer = rand(2.5, 4.5); }
+          else if (!startClimb(b, b.region, climbLedge, zn.zone) && b.action === "toLadder") b.ladderWait = 0.35;
         }
       } else if (b.action === "idle") {
         b.y = buddyFloorY(b.region, b.x);
@@ -3326,11 +3748,18 @@ function zuSnowCreateSimulation(opts) {
       if (ball.grounded) {
         var restingTop = piles[ball.region].topAt(ball.x);
         if (restingTop !== null) ball.y = restingTop - radius + 1.5;
-        ball.stableSteps++;
+        ball.placed = false; ball.stableSteps++;
         continue;
       }
       if (!contact) ball.vy = Math.min(900, ball.vy + 900 * stepSize);
       ball.airborne = true;
+      /* 球底已经埋在雪里（拖着松手时指针放得低，大球半个身子进了雪堆）：落地扫掠只认「从上方接近雪面」的球，埋着的会一路穿过去、
+       * 掉到地上砸散（雪景 1.2.5 摞着的球能拖以后大球被拖来拖去才显出来）。不在往上飞的球先抬回雪面上沿，这一步的扫掠就看得见了。 */
+      if (!(ball.vy < 0)) for (var eq = 0; eq < piles.length; eq++) {
+        var embedTop = piles[eq].topAt(ball.x);
+        /* 球心还在这条面的底线之上、球底却过了雪面 2px 以下＝埋在这条面的雪里（薄檐口下方、地面上的球球心在檐口底线之下，不算）。 */
+        if (embedTop !== null && ball.y + radius > embedTop + 2 && ball.y < piles[eq].floorAt(ball.x)) { ball.y = embedTop - radius; break; }
+      }
       var remaining = contact ? contact.remaining : 1;
       var bx = ball.x + ball.vx * stepSize * remaining, by = ball.y + ball.vy * stepSize * remaining, first = null;
       ball.rotation = (ball.rotation || 0) - (ball.vx * stepSize * remaining) / Math.max(1, radius);
@@ -3384,7 +3813,8 @@ function zuSnowCreateSimulation(opts) {
         }
         /* SnowTale shouldShatter (SnowScene.swift:1116-1126): burstOnLand || shooter always
          * shatter; Ground always shatters; Dock (capsule) shatters when fallDist>95 or |vy|>250;
-         * window/composer never shatters (the stack survives onto the ledge). */
+         * window/composer never shatters (the stack survives onto the ledge).
+         * 雪景 1.2.5：用户甩出去的球（thrown）落到任何雪面都砸散——这是「从天上扔下来会自动打散」那条。 */
         /* Use the live per-region role (it follows setGeometry reordering). Only an explicitly
          * declared Ground (ZCode bottom ledge) shatters on landing; bare fixtures without a
          * role/kind keep the historical "plain drop settles" behaviour. */
@@ -3392,11 +3822,14 @@ function zuSnowCreateSimulation(opts) {
         var explicitRole = liveSurface && (typeof liveSurface.role === "string" || typeof liveSurface.kind === "string");
         var landRole = explicitRole ? (surfaceRoles[first.region] || (liveSurface.kind === "capsule" ? "capsule" : "ground")) : "fixture";
         var fallDist = Number.isFinite(ball.fallStartY) ? Math.max(0, ball.y - ball.fallStartY) : 0;
-        var shatter = ball.shot || landRole === "ground" || Math.abs(ball.vy) >= 650 || (landRole === "capsule" && (fallDist > 95 || Math.abs(ball.vy) > 250));
+        var shatter = ball.shot || ball.thrown === true || landRole === "ground" || Math.abs(ball.vy) >= 650 || (landRole === "capsule" && (fallDist > 95 || Math.abs(ball.vy) > 250));
         if (shatter) {
           if (!acceptsSnow(ball.region) || !piles[ball.region].deposit(ball.x, ball.mass)) retired += ball.mass;
-          var poofCount = Math.min(40, Math.floor(radius * 1.6));
-          for (var pk = 0; pk < poofCount; pk++) pushClump(ball.x + rand(-radius, radius) * 0.6, ball.y + rand(-radius, radius) * 0.4, rand(-160, 160), -rand(60, 240), rand(1.2, Math.max(1.4, radius * 0.16)));
+          if (ball.thrown === true) burstBall(ball.x, ball.y, radius, ball.vx, ball.vy);
+          else {
+            var poofCount = Math.min(40, Math.floor(radius * 1.6));
+            for (var pk = 0; pk < poofCount; pk++) pushClump(ball.x + rand(-radius, radius) * 0.6, ball.y + rand(-radius, radius) * 0.4, rand(-160, 160), -rand(60, 240), rand(1.2, Math.max(1.4, radius * 0.16)));
+          }
           occupancyDirty = true;
           balls.splice(b, 1);
           continue;
@@ -3405,13 +3838,15 @@ function zuSnowCreateSimulation(opts) {
         /* SnowTale stackTarget (SnowScene.swift:813-826): a ball landing on top of another
          * grounded ball snaps into a stack (dx < c.r*0.9 + b.r*0.3, dy in (0, c.r+b.r+30)). */
         if (snowballsEnabled && snowmenEnabled) {
+          /* 候选是落点附近任何一摞的顶球（单独在地的球也算一摞）；不止一个时取最高的那个（雪景 1.2.5：不再只认地上、上面没压着球的那个）。 */
           var stackOn = null;
           for (var sb = 0; sb < balls.length; sb++) {
             var cand = balls[sb];
-            if (cand === ball || cand.region !== ball.region || !cand.grounded || cand.supportId !== null) continue;
+            if (cand === ball || cand.held || cand.region !== ball.region || !anchored(cand) || rider(cand)) continue;
             var cr = Math.sqrt(cand.mass / (Math.PI * 0.7));
             var dx = Math.abs(cand.x - ball.x), dy = Math.abs(cand.y - (first.hit.top - radius));
-            if (dx < cr * 0.9 + radius * 0.3 && dy > 0 && dy < cr + radius + 30 && !balls.some(function (o) { return o.supportId === cand.id; })) { stackOn = cand; break; }
+            /* 摞着的顶球只吸落在它脚边的球（顶球离落点不到一个球的高度）：不让落到高摞脚下的球一下跳到顶上去。 */
+            if (dx < cr * 0.9 + radius * 0.3 && dy > 0 && dy < cr + radius + (cand.supportId === null ? 30 : 6) && (!stackOn || cand.y < stackOn.y)) stackOn = cand;
           }
           if (stackOn) {
             ball.y = first.hit.top - radius;
@@ -3424,7 +3859,8 @@ function zuSnowCreateSimulation(opts) {
         ball.y = first.hit.top - radius + 1.5;
         ball.vx = Math.max(-170, Math.min(170, ball.vx * 0.42));
         ball.vy = 0; ball.grounded = true;
-      } else if (bx < 0 || bx > width || by - radius > height || by + radius < 0) {
+      } else if (bx < 0 || bx > width || by - radius > height || (by + radius < 0 && ball.thrown !== true)) {
+        /* 甩出去的球飞出窗口顶不算丢：重力会把它带回来（雪景 1.2.5）。 */
         escaped += ball.mass; balls.splice(b, 1);
       } else { ball.x = bx; ball.y = by; }
       if (ball.grounded) ball.airborne = false;
@@ -3642,6 +4078,7 @@ function zuSnowCreateSimulation(opts) {
     for (var gi = gifts.length - 1; gi >= 0; gi--) {
       var gift = gifts[gi];
       gift.age += stepSize;
+      if (gift.carried || gift.pinned === true) continue;   /* 手里拖着跟指针走；钉在松手处的原样停着（用户摆件，不淡出） */
       var glane = ranges[gift.region];
       if (!gift.resting) {
         var grav = buddiesEnabled ? 306 : 180;
@@ -3665,7 +4102,7 @@ function zuSnowCreateSimulation(opts) {
           if (cf < bestFloor) { bestFloor = cf; bestRegion = gcand; }
         }
         /* 有位的礼物留在分配器给它的表面上（位是按该面预留的）；没位的旧礼物照旧改投。 */
-        if (gift.slotX === undefined && bestRegion >= 0 && bestRegion !== gift.region) {
+        if (gift.slotX === undefined && gift.user !== true && bestRegion >= 0 && bestRegion !== gift.region) {
           var transferred = piles[gift.region].extract(gift.x, gift.x + 0.5, 0);
           gift.region = bestRegion;
         }
@@ -3682,7 +4119,7 @@ function zuSnowCreateSimulation(opts) {
         if (gift.fading <= 0) { gifts.splice(gi, 1); continue; }
       } else if (gift.resting) {
         gift.restAge += stepSize;
-        if (gift.restAge >= 36) gift.fading = 0.8;
+        if (gift.restAge >= 36 && gift.user !== true) gift.fading = 0.8;   /* 用户拖放过的礼物不淡出 */
       }
       if (floor === null || floor < 3 || floor > height) { gifts.splice(gi, 1); continue; }
       if (!gift.resting) {
@@ -3717,7 +4154,7 @@ function zuSnowCreateSimulation(opts) {
         }
         continue;
       }
-      if (man.carried) continue;
+      if (man.carried || man.pinned === true) continue;   /* 手里拖着的跟指针走；钉在松手处的雪人原样停着，不贴回雪面 */
       var top = piles[man.region].topAt(man.x);
       var radii = man.masses.map(function (mass) { return Math.sqrt(mass / (Math.PI * 0.7)); });
       var foot = man.bottomY + radii[0];
@@ -3825,7 +4262,7 @@ function zuSnowCreateSimulation(opts) {
       mass: ball.mass, radius: Math.sqrt(ball.mass / (Math.PI * 0.7)), rotation: ball.rotation || 0 };
   }),
     snowmen: snowmen.filter(function (man) { var foot = man.bottomY + Math.sqrt(man.masses[0] / (Math.PI * 0.7));   /* bottomY 是底球球心： lowest point 要加回半径 */
-      return man.carried || man.dragFall || man.falling || (!coveredAt(man.region, man.x, foot) && !insideCard(man.region, man.x, foot)); }).map(function (man) { return { id: man.id, region: man.region, x: man.x, bottomY: man.bottomY, masses: man.masses.slice(), wobbleT: man.wobbleT || 0 }; }),
+      return man.carried || man.dragFall || man.falling || (!coveredAt(man.region, man.x, foot) && !insideCard(man.region, man.x, foot)); }).map(function (man) { return { id: man.id, region: man.region, x: man.x, bottomY: man.bottomY, masses: man.masses.slice(), wobbleT: man.wobbleT || 0, user: man.user === true, pinned: man.pinned === true }; }),
     landedFlakes: landedFlakes, snowmenCreated: snowmenCreated, cleansCompleted: cleansCompleted,
     /* 站在输入卡片背后的角色（窗口地面被贴底的卡片压住）不出镜：它们其实在卡片背后。 */
     plow: plow && !coveredAt(plow.region, plow.x, piles[plow.region] ? piles[plow.region].floorAt(plow.x) : plow.x) ? Object.assign({}, plow) : null,
@@ -3833,20 +4270,23 @@ function zuSnowCreateSimulation(opts) {
     meteors: meteors.map(function (meteor) { return { region: meteor.region, x: meteor.x, y: meteor.y, vx: meteor.vx, vy: meteor.vy, age: meteor.age }; }),
     trees: trees.filter(function (tree) { return (draggedTree && draggedTree.id === tree.id) || tree.targetBaseY !== undefined || (!coveredAt(tree.region, tree.x, tree.baseY) && !insideCard(tree.region, tree.x, tree.baseY)); }).map(function (tree) { return { id: tree.id, region: tree.region, x: tree.x, baseY: tree.baseY, growth: tree.growth,
       scale: tree.scale || tree.baseScale || 0.84, hungGifts: tree.hungGifts ? tree.hungGifts.slice() : [], shakeT: tree.shakeT || 0, phase: tree.phase || 0,
-      removingT: tree.removingT !== undefined ? tree.removingT : null }; }),
-    gifts: gifts.filter(function (gift) { return !coveredAt(gift.region, gift.x, gift.y) && !insideCard(gift.region, gift.x, gift.y); }).map(function (gift) { return { id: gift.id, qid: gift.qid || 0, region: gift.region, x: gift.x, slotX: gift.slotX === undefined ? null : gift.slotX, y: gift.y, rot: gift.rot || 0, style: gift.style || 0,
-      waveId: gift.waveId || 0, seed: gift.seed === undefined ? null : gift.seed, resting: gift.resting === true, fading: gift.fading > 0 ? gift.fading / 0.8 : 0 }; }),
+      removingT: tree.removingT !== undefined ? tree.removingT : null, user: tree.user === true, pinned: tree.pinned === true }; }),
+    gifts: gifts.filter(function (gift) { return gift.carried || (!coveredAt(gift.region, gift.x, gift.y) && !insideCard(gift.region, gift.x, gift.y)); }).map(function (gift) { return { id: gift.id, qid: gift.qid || 0, region: gift.region, x: gift.x, slotX: gift.slotX === undefined ? null : gift.slotX, y: gift.y, rot: gift.rot || 0, style: gift.style || 0,
+      waveId: gift.waveId || 0, seed: gift.seed === undefined ? null : gift.seed, resting: gift.resting === true, fading: gift.fading > 0 ? gift.fading / 0.8 : 0,
+      user: gift.user === true, pinned: gift.pinned === true, carried: gift.carried === true }; }),
     giftQueue: { pending: giftQueue.length, qids: giftQueue.map(function (entry) { return entry.qid; }),
       attempts: giftQueue.map(function (entry) { return entry.attempts || 0; }), expired: giftQueueStats.expired, retried: giftQueueStats.retried, spawned: giftQueueStats.spawned, rejected: giftQueueStats.rejected, dropped: giftQueueStats.dropped },
     treeDrop: treeDrop ? Object.assign({}, treeDrop) : null, sleigh: sleigh ? Object.assign({}, sleigh) : null, queuedEvents: eventQueue.length,
     viewport: { width: width, height: height }, clock: activeClock,
     clumps: clumps.slice(), glints: glints.slice(), sparkles: sparkles.slice(), bursts: bursts.slice(), prizes: prizes.slice(), auroras: auroras.slice(), flyingGifts: flyingGifts.slice(),
     cannons: cannons.slice(), parachutes: parachutes.slice(),
+    /* 梯子（§12）：两端坐标、长出来的比例（raise，收起时往回落）与状态，供两个后端绘制与测试断言。 */
+    ladders: ladders.map(function (ld) { return { id: ld.id, region: ld.region, targetRegion: ld.targetRegion, toward: ld.toward, x0: ld.x0, y0: ld.y0, x1: ld.x1, y1: ld.y1, raise: ld.raise, state: ld.state }; }),
     buddies: buddies.filter(function (b) { return b.falling || !coveredAt(b.region, b.x, b.y); }).map(function (b) { return { id: b.id, kind: b.kind, idx: b.idx, region: b.region, x: b.x, y: b.y, dir: b.dir,
       scale: b.scale || 1, surfaceRole: b.surfaceRole || "ground",
       hopY: b.hopY, tilt: b.tilt, pawSwing: b.pawSwing, scaleX: b.scaleX, scaleY: b.scaleY, wallSide: b.wallSide,
       hasParachute: b.hasParachute, parachuteSway: b.parachuteSway, spinT: b.spinT, spinDur: b.spinDur,
-      climbing: b.ladderProgress >= 0, walking: b.action === "stroll", carriedGift: b.carriedGift }; }),
+      climbing: b.ladderProgress >= 0, climbingToward: b.ladderToward || 0, walking: b.action === "stroll" || b.action === "toLadder", carriedGift: b.carriedGift }; }),
     piles: renderPiles || piles.map(function (pile) { return pile.snapshot(); }) }; }
   function ledger() {
     var pileMass = 0, capLoss = historicCapLoss, active = 0, ballMass = 0, snowmanMass = 0;
@@ -3874,7 +4314,7 @@ function zuSnowCreateSimulation(opts) {
       var pick = random();
       return candidates[pick === null ? 0 : Math.floor(pick * candidates.length) % candidates.length];
     },
-    grabBuddy: grabBuddy, dragBuddy: dragBuddy, releaseBuddy: releaseBuddy, ballAt: ballAt, ballX: ballX, tapTree: tapTree, grabTreeAt: grabTreeAt, dragTree: dragTree, releaseTree: releaseTree, openGiftAt: openGiftAt, canTreeAcceptGift: canTreeAcceptGift, hangGiftOnTree: hangGiftOnTree,
+    grabBuddy: grabBuddy, dragBuddy: dragBuddy, releaseBuddy: releaseBuddy, grabGiftAt: grabGiftAt, dragGift: dragGift, releaseGift: releaseGift, ballAt: ballAt, ballX: ballX, grabBallAt: grabBallAt, dragBall: dragBall, tapTree: tapTree, grabTreeAt: grabTreeAt, dragTree: dragTree, releaseTree: releaseTree, openGiftAt: openGiftAt, canTreeAcceptGift: canTreeAcceptGift, hangGiftOnTree: hangGiftOnTree,
     setBuddyCounts: setBuddyCounts, triggerBlizzard: triggerBlizzard, setBlizzard: setBlizzard, setBell: setBell,
     spawnSnowmanNow: spawnSnowmanNow, addTree: addTree, clearTrees: clearTrees,
     requestSnowman: requestSnowman, combineSnowman: combineSnowman, clearSnowman: clearSnowman, grabSnowmanAt: grabSnowmanAt, dragSnowman: dragSnowman, releaseSnowman: releaseSnowman, setSnowmenEnabled: setSnowmenEnabled, setSnowballsEnabled: setSnowballsEnabled, setGeometry: setGeometry,

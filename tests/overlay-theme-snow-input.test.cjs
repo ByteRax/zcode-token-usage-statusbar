@@ -340,3 +340,123 @@ test("updateSurfaces 内容恒等是 no-op——手柄与订阅原地保留（A0
   assert.notDeepEqual(f.root.children, childrenBefore, "几何真变时重建");
   f.input.dispose();
 });
+
+/* 雪景 1.2.5：松手速度按松手前窗口（≤120ms）里的位移算。❄ 手柄那条老路同样受益——以前取最后两个采样，而抬起事件与最后一次移动
+ * 同位置，速度恒为 0，「甩出去」从来没有真正发生过（隔离实例真鼠标实测）。 */
+test("❄手柄快速甩动松手：球真的带着速度飞出（钳 ±600／±400），停住再松手则原地落下", () => {
+  const f = fixture(); f.input.mount(); const node = f.root.children[0];
+  node.emit("pointerdown", f.event(1, 10, 80, 1));
+  node.emit("pointermove", f.event(1, 60, 60, 11));
+  node.emit("pointermove", f.event(1, 120, 20, 21));
+  node.emit("pointermove", f.event(1, 170, 0, 31));
+  node.emit("pointerup", f.event(1, 170, 0, 36));
+  const thrown = f.simulation.snapshot().balls[0];
+  assert.ok(Math.abs(thrown.vx - 600) < 1e-6 && Math.abs(thrown.vy + 300) < 1e-6 && thrown.grounded === false,
+    "窗口 35ms 里位移 (160, −80) → (2667, −1333)px/s×0.5，按 ±600／±400 钳成 (600, −300)：" + JSON.stringify(thrown));
+  f.input.dispose();
+});
+
+/* 雪景 1.2.5（用户要求）：按在雪球上直接拖、甩出去落地砸散。物理那一段在 theme-snowfx-snowball-drag.test.cjs。 */
+test("按在雪球上直接拖动：跟指针走、悬空不吃重力；停住或慢慢挪着松手只算挪位，球落到雪面停住", () => {
+  const f = fixture(); assert.equal(f.input.mount(), true); const scene = f.simulation;
+  const id = scene.createBall(0, 100); assert.ok(id !== null);
+  const ball = () => scene.snapshot().balls.find((item) => item.id === id);
+  const down = f.event(1, 102, ball().y, 1); f.doc.emit("pointerdown", down);
+  assert.equal(down.prevented, true, "按下被场景消费");
+  f.doc.emit("pointermove", f.event(1, 130, 40, 11));
+  assert.deepEqual([ball().x, ball().y, ball().grounded], [130, 40, false]);
+  for (let i = 0; i < 40; i++) scene.advance(1 / 60);
+  assert.deepEqual([ball().x, ball().y], [130, 40], "手里的球不吃重力");
+  f.doc.emit("pointermove", f.event(2, 60, 20, 12));
+  assert.deepEqual([ball().x, ball().y], [130, 40], "别的指针动不了它");
+  f.doc.emit("pointerup", f.event(1, 130, 40, 400));   /* 停住很久再松手：采样窗口里没有位移 */
+  for (let i = 0; i < 60; i++) scene.advance(1 / 60);
+  assert.deepEqual([ball().x, ball().grounded], [130, true], "挪位松手：落到雪面停住");
+  assert.equal(scene.snapshot().clumps.length, 0, "挪位不砸散");
+  /* 再抓一次，慢慢挪着松手（48ms 里横竖各挪六七像素，球速不到 100px/s，不到扔的门槛）：仍然只是挪位。 */
+  f.doc.emit("pointerdown", f.event(1, 132, ball().y, 500));
+  f.doc.emit("pointermove", f.event(1, 134, ball().y - 2, 516));
+  f.doc.emit("pointermove", f.event(1, 136, ball().y - 4, 532));
+  f.doc.emit("pointerup", f.event(1, 138, ball().y - 6.5, 548));
+  for (let i = 0; i < 90; i++) scene.advance(1 / 60);
+  assert.ok(ball() && ball().grounded, "慢慢松手的球落定不散：" + JSON.stringify(ball()));
+  assert.equal(scene.snapshot().clumps.length, 0);
+  assert.ok(Math.abs(scene.ledger().error) < 1e-9);
+  f.input.dispose(); assert.equal(f.doc.events.size, 0);
+});
+
+test("甩出去：松手前指针在往上走，球带着指针速度飞出窗口顶再掉回来，落到雪面砸散", () => {
+  const f = fixture(); f.input.mount(); const scene = f.simulation;
+  const id = scene.createBall(0, 100); assert.ok(id !== null);
+  const ball = () => scene.snapshot().balls.find((item) => item.id === id);
+  const pileBefore = scene.ledger().pile;
+  f.doc.emit("pointerdown", f.event(1, 100, ball().y, 1));
+  f.doc.emit("pointermove", f.event(1, 100, 70, 11));
+  f.doc.emit("pointermove", f.event(1, 100, 30, 21));
+  f.doc.emit("pointermove", f.event(1, 100, 10, 31));
+  f.doc.emit("pointerup", f.event(1, 100, 10, 36));   /* 真机上抬起事件与最后一次移动同位置、只晚几毫秒 */
+  assert.ok(Math.abs(ball().vx) < 1e-9 && Math.abs(ball().vy + 900) < 1e-6 && ball().grounded === false,
+    "速度＝松手前 35ms 窗口里的位移（88.5px）算出的 2530px/s×0.5，封顶 900（回归：只取最后两个采样时抬起与最后一次移动同位置，速度恒为 0）：" + JSON.stringify(ball()));
+  let minY = Infinity, gone = false;
+  for (let i = 0; i < 240 && !gone; i++) { scene.advance(1 / 60); const b = ball(); if (!b) gone = true; else minY = Math.min(minY, b.y); }
+  assert.ok(minY < 0, "球飞出了窗口顶：" + minY);
+  assert.ok(gone, "掉回雪面后砸散消失");
+  assert.ok(scene.snapshot().clumps.length > 0, "有砸散粒子");
+  assert.ok(scene.ledger().pile - pileBefore > 0, "球的雪量回到落点");
+  assert.ok(Math.abs(scene.ledger().error) < 1e-9);
+  /* 球没了以后再来指针事件不得报错、不得凭空生球。 */
+  f.doc.emit("pointermove", f.event(1, 100, 50, 900)); f.doc.emit("pointerup", f.event(1, 100, 50, 901));
+  assert.equal(scene.snapshot().balls.length, 0);
+  f.input.dispose();
+});
+
+test("贴着雪面横着快甩也算扔：球带着横向速度离手，就地砸散（落地速度够不上旧的碎裂线，靠的是「甩出去」这个判定）", () => {
+  const f = fixture(); f.input.mount(); const scene = f.simulation;
+  const id = scene.createBall(0, 100); assert.ok(id !== null);
+  const y0 = scene.snapshot().balls[0].y;
+  f.doc.emit("pointerdown", f.event(1, 100, y0, 1));
+  f.doc.emit("pointermove", f.event(1, 112, y0, 11));
+  f.doc.emit("pointermove", f.event(1, 124, y0, 21));
+  f.doc.emit("pointermove", f.event(1, 136, y0, 31));
+  f.doc.emit("pointerup", f.event(1, 136, y0, 36));   /* 指针横着 1200px/s → 球速 600px/s */
+  const thrown = scene.snapshot().balls.find((item) => item.id === id);
+  /* 速度＝窗口（按下到抬起 35ms）里的位移 36px 算出的 1029px/s×0.5＝514.3：够得到扔的门槛 250。 */
+  assert.ok(Math.abs(thrown.vx - 36 / 0.035 * 0.5) < 1e-9 && thrown.vy === 0, "松手速度＝窗口内位移速度×0.5：" + JSON.stringify(thrown));
+  for (let i = 0; i < 12; i++) scene.advance(1 / 60);
+  assert.equal(scene.snapshot().balls.some((item) => item.id === id), false, "贴地甩出去的球就地砸散");
+  assert.ok(scene.snapshot().clumps.length > 0);
+  assert.ok(Math.abs(scene.ledger().error) < 1e-9);
+  f.input.dispose();
+});
+
+test("取消、失焦、场景失效都不算扔：球从手里落下停住，不砸散", () => {
+  for (const kind of ["pointercancel", "blur", "stale"]) {
+    const f = fixture(); f.input.mount(); const scene = f.simulation;
+    const id = scene.createBall(0, 100); assert.ok(id !== null);
+    const ball = () => scene.snapshot().balls.find((item) => item.id === id);
+    f.doc.emit("pointerdown", f.event(4, 100, ball().y, 1));
+    f.doc.emit("pointermove", f.event(4, 100, 60, 11));
+    f.doc.emit("pointermove", f.event(4, 100, 30, 21));
+    if (kind === "pointercancel") f.doc.emit("pointercancel", f.event(4, 100, 30, 22));
+    else if (kind === "blur") f.win.emit("blur");
+    else f.stale();
+    f.doc.emit("pointerup", f.event(4, 100, 10, 31));   /* 取消之后、失效之后的松手：只放不扔 */
+    for (let i = 0; i < 90; i++) scene.advance(1 / 60);
+    assert.ok(ball() && ball().grounded, kind + "：球落回雪面停住：" + JSON.stringify(ball()));
+    assert.equal(scene.snapshot().clumps.length, 0, kind + "：没有砸散");
+    assert.ok(Math.abs(scene.ledger().error) < 1e-9);
+    f.input.dispose();
+  }
+});
+
+test("按在宿主控件上不抓球（输入守卫照旧优先）", () => {
+  const f = fixture(); f.input.mount(); const scene = f.simulation;
+  const id = scene.createBall(0, 100); assert.ok(id !== null);
+  const onControl = { ...f.event(1, 100, scene.snapshot().balls[0].y, 1), target: { closest() { return {}; } } };
+  f.doc.emit("pointerdown", onControl);
+  assert.equal(onControl.prevented, undefined, "宿主控件上的按下不被场景消费");
+  f.doc.emit("pointermove", f.event(1, 150, 20, 11));
+  f.doc.emit("pointerup", f.event(1, 150, 20, 21));
+  assert.deepEqual([scene.snapshot().balls[0].x, scene.snapshot().balls[0].grounded], [100, true], "球没被抓起");
+  f.input.dispose();
+});

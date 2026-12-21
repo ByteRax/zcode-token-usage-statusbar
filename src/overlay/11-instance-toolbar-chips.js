@@ -3092,6 +3092,7 @@
             var errPhrase = res && res.error ? String(res.error) : "";
             var reason = (errPhrase === "invalid provider" ? L("供应商身份无效，请重试", "Invalid provider identity") : "")
               || (res && res.kind === "team_auth" ? enhanceTeamAuthText(res) : "")
+              || (res && res.kind === "plan_auth" ? enhancePlanAuthText(res) : "")   // v828（issue 998）：环节码不在本地表内时回空，回落下方 kindMap 通用文案
               || (res && res.kind && kindMap[res.kind]) || errPhrase || (res && res.kind) || "enhance failed";
             enhanceWarn(L("增强失败：", "Enhance failed: ") + reason);
             enhanceCtx = null; enhanceStep = "";
@@ -3335,6 +3336,7 @@
             var errPhrase = res && res.error ? String(res.error) : "";
             var reason = (errPhrase === "invalid provider" ? L("供应商身份无效，请重试", "Invalid provider identity") : "")
               || (res && res.kind === "team_auth" ? enhanceTeamAuthText(res) : "")   // v473：环节码不在本地表内时回空，由下方 error 短语兜底
+              || (res && res.kind === "plan_auth" ? enhancePlanAuthText(res) : "")   // v828（issue 998）：环节码不在本地表内时回空，回落 kindMap 的「套餐不支持」
               || (res && res.kind && kindMap[res.kind]) || errPhrase || (res && res.kind) || "enhance failed";
             enhanceWarn(L("增强失败：", "Enhance failed: ") + reason);
             enhanceSetPhase("idle");
