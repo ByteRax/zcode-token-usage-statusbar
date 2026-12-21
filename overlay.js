@@ -86356,7 +86356,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           }
           if (focusKeep) quotaFocusAfterFold(cell, focusKeep);
           view = quotaGroupView(items, cell, zuQuotaFoldParse(level));
-          cell.__zuQ = items.length === 1 ? items[0].view : view;
+          cell.__zuQ = view;   
         }
       }
       var kids;
@@ -86388,7 +86388,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
     function quotaBarOpen() {   
       var items = quotaBarItems();
       if (!items.length) return;
-      moreButton.__zuQ = items.length === 1 ? items[0].view : quotaGroupView(items, moreButton, zuQuotaFoldParse(quotaBarLevel));
+      moreButton.__zuQ = quotaGroupView(items, moreButton, zuQuotaFoldParse(quotaBarLevel));   
       showQuotaTip(moreButton);
       quotaTipFocusFirstHidden();
     }

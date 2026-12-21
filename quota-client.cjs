@@ -5348,6 +5348,10 @@ function createQuotaClient(opts) {
       for (const [pid, hp] of loadProviderCfg(readFile, customCfgPath, builtinCfgPath)) {
         const fam = apiKeyFamilyOf(pid);
         if (!fam || !PLAN_FAM_LABEL[fam] || !hp || !hp.apiKey) continue;
+         
+        let host = "";
+        try { host = new URL(hp.baseUrl).hostname; } catch (eHost) { continue; }
+        if (!FAMILY_HOST_RE[fam] || !FAMILY_HOST_RE[fam].test(host)) continue;
         const native = list.find((x) => x.id === fam);
         if (native) { native.keyConfigured = true; native.planLabel = PLAN_FAM_LABEL[fam]; }
       }

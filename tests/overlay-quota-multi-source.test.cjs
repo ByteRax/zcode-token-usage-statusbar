@@ -871,6 +871,8 @@ test('review A9: unchanged status-bar geometry/content reuses the bar selection 
   inst.render(h.update());
   const d3 = h.window.__zusageQuotaFns.quotaBarDebug();
   assert.equal(d3.measureCalls, d2.measureCalls + 1, 'a content-signature change forces one re-measure');
+  /* v838 组语义：重选级路径不得把锚形态翻回单源（复审 A 路 MAJOR——busy/stale 翻转触发重选级时 __zuQ 抖动） */
+  assert.equal(cell.__zuQ && cell.__zuQ.mode && cell.__zuQ.mode.kind, 'group', 'the re-level path keeps the group view on a one-checked face');
 });
 
 test('review A10: leaving floating placement detaches the floating card listeners explicitly (not only via node GC)', () => {

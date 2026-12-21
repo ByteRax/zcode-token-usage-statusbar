@@ -1968,7 +1968,7 @@
           }
           if (focusKeep) quotaFocusAfterFold(cell, focusKeep);
           view = quotaGroupView(items, cell, zuQuotaFoldParse(level));
-          cell.__zuQ = items.length === 1 ? items[0].view : view;
+          cell.__zuQ = view;   // v838：重选级后同样恒组视图（否则 busy/stale 翻转触发重选级时锚形态在组/单源间抖动）
         }
       }
       var kids;
@@ -2000,7 +2000,7 @@
     function quotaBarOpen() {   // 额度格被状态条折叠、收进「···」菜单后：以 ··· 按钮为锚打开来源面板
       var items = quotaBarItems();
       if (!items.length) return;
-      moreButton.__zuQ = items.length === 1 ? items[0].view : quotaGroupView(items, moreButton, zuQuotaFoldParse(quotaBarLevel));
+      moreButton.__zuQ = quotaGroupView(items, moreButton, zuQuotaFoldParse(quotaBarLevel));   // v838：单项勾选也走组面板
       showQuotaTip(moreButton);
       quotaTipFocusFirstHidden();
     }
