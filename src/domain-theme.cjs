@@ -922,6 +922,49 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  const got = getDoc();
  return { ok: true, snapshot: got.ok ? snap(got.doc) : null, freed: before - dirBytes() };
  }
+ /* 资源中心「主题」页签（v852）的只读诊断。主题包自带的只读钩子都挂在隔离世界（world 1010）的 window 上，主世界读不到——
+  * 经 themeExec 原地读一次：__raxThemeDiag()（两个包都有：资源计数／阶段／场景状态）、__raxSceneStats（snowtale 的 Pixi 后端：
+  * 帧计数／最近帧耗时／质量档位／雪花数／绘制路径）、__raxDiag（最近一条诊断记录）。纯读：不翻 __raxSnowDebug（它会装 GL
+  * 计数器；规格 §5 帧时明细只在调试模式暴露），不写任何状态。回执只留白名单里的标量（数字／布尔／短字符串），其余键不外传。 */
+ const DIAG_SCRIPT = "(function(){function rd(k,f){try{d[k]=f()||null;}catch(e){d.err=(d.err||\"\")+k+\";\";}}var d={};try{d.t=performance.now();}catch(e){}rd(\"theme\",function(){var h=window.__raxThemeDiag;if(typeof h!==\"function\")return null;d.instance=h.__zuInstance||null;return h();});rd(\"scene\",function(){return window.__raxSceneStats;});rd(\"last\",function(){return window.__raxDiag;});return JSON.stringify(d);})()";
+ const DIAG_KEYS = {
+ theme: ["instances", "tickers", "listeners", "textures", "canvases", "audioContexts", "phase", "scene", "sceneReason", "appearance", "frozen", "animPhase", "dropped", "generation"],
+ scene: ["frames", "costMs", "qualityTier", "qualityReason", "backend", "flakePath", "flakePathFallback", "visibleFlakes", "totalFlakes", "crystalCount", "flocCount", "softCount", "bokehCount", "streakCount", "flakeInstances", "pileMode", "pileUploads", "pileUploadBytes", "pileVertices", "pileTriangles", "pileGlsl", "lights"],
+ last: ["stage", "reason", "at", "failures"],
+ };
+ function diagPick(src, keys) {
+ if (!plain(src)) return null;
+ const out = {};
+ for (const k of keys) {
+  if (!Object.prototype.hasOwnProperty.call(src, k)) continue;
+  const v = src[k];
+  if (typeof v === "number") { if (Number.isFinite(v)) out[k] = v; }
+  else if (typeof v === "boolean" || v === null) out[k] = v;
+  else if (str(v)) out[k] = v.slice(0, 80);
+ }
+ return out;
+ }
+ async function diagRun(wc) {
+ const res = await themeExec(wc, DIAG_SCRIPT, "zusage-theme-diag");
+ if (!res || !res.ok) return fail(execFail(res));
+ let raw = null;
+ try { raw = str(res.result) && res.result.length <= 16384 ? JSON.parse(res.result) : null; } catch (e) { raw = null; }
+ if (!plain(raw)) return fail("diag_failed");
+ return { ok: true, diag: { t: typeof raw.t === "number" && Number.isFinite(raw.t) ? raw.t : null, instance: str(raw.instance) && raw.instance.length <= 32 ? raw.instance : null,
+  theme: diagPick(raw.theme, DIAG_KEYS.theme), scene: diagPick(raw.scene, DIAG_KEYS.scene), last: diagPick(raw.last, DIAG_KEYS.last) } };
+ }
+ /* 同一窗口同时只读一次：包的 getter 挂住时，渲染端 8 秒超时后的重发不在主进程堆起多个 20 秒的 themeExec（各自等满才释放）；
+  * 同窗口并发到的请求共用这一次读取的结果。 */
+ const diagInflight = new Map();
+ function diag(wc) {
+ const key = wc && wc.id;
+ if (key === undefined || key === null) return diagRun(wc);
+ const running = diagInflight.get(key);
+ if (running) return running;
+ const p = diagRun(wc).finally(() => { diagInflight.delete(key); });
+ diagInflight.set(key, p);
+ return p;
+ }
  const ACT = {
  "theme-get": () => { const got = getDoc(); return got.ok ? { ok: true, snapshot: snap(got.doc) } : snapErr(got.error); },
  "theme-apply": async (req) => (req.protocol !== 1 || !plain(req.candidate) || !isInt(req.expectedRevision) ? invalid() : wrap(await themeStore.apply({ protocol: 1, expectedRevision: req.expectedRevision, candidate: req.candidate }, { schemas: schemas() }), 1)),
@@ -954,6 +997,7 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  "theme-stats-get": () => themeStore.stats(null, false),
  "theme-stats-add": async (req) => (!plain(req.batch) || !deltaOk(req.batch.delta) ? invalid() : themeStore.stats(req.batch, false)),
  "theme-stats-clear": (req) => (req.confirmed !== true ? invalid() : themeStore.stats(null, true)),
+ "theme-diag": (req, wc) => diag(wc),
  };
  async function handleRequest(req, wc) {
  let result;

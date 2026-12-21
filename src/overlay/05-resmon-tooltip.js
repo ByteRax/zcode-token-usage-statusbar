@@ -1,4 +1,4 @@
-/* src/overlay/05-resmon-tooltip.js —— 资源中心六 Tab Tooltip：壳与定位、Tab 状态机、六 Tab 渲染、趋势图与交互保活 */
+/* src/overlay/05-resmon-tooltip.js —— 资源中心七 Tab Tooltip：壳与定位、Tab 状态机、七 Tab 渲染、趋势图与交互保活 */
   /* ---------- 资源中心 Tooltip（进程级窗口单例）。
    * 悬停打开由顶栏模块负责（它调 zuRcTipShow）；本模块负责：进入浮层保活、离开约 260ms 关
    * （pin 时不关）、点击外部/Esc/销毁关闭、键盘可达、数据刷新保留 Tab / 趋势选择 / 筛选 /
@@ -51,7 +51,7 @@
     ".zu-rc-ib:hover{background:var(--color-surface-hover,rgba(255,255,255,.08));color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa))}" +
     ".zu-rc-ib .zu-rc-ico{width:14px;height:14px}" +
     ".zu-rc-tabs{display:flex;align-items:center;gap:2px;padding:8px 10px 0;flex:none;flex-wrap:wrap}" +
-    ".zu-rc-tab{flex:1;min-width:0;white-space:nowrap;border:0;background:transparent;border-radius:5px;padding:5px 7px;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:calc(var(--ui-font-size,14px) - 3px);cursor:pointer;font-family:inherit}" +
+    ".zu-rc-tab{flex:1;min-width:max-content;white-space:nowrap;border:0;background:transparent;border-radius:5px;padding:5px 7px;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:calc(var(--ui-font-size,14px) - 3px);cursor:pointer;font-family:inherit}" +   /* v852：min-width 由 0 改 max-content——七个页签在英文下（Performance／Theme）压字重叠，现在放不下就靠 .zu-rc-tabs 的 flex-wrap 换行 */
     ".zu-rc-tab:hover{background:var(--color-surface-hover,rgba(255,255,255,.08))}" +
     ".zu-rc-tab[aria-selected=\"true\"]{background:var(--color-surface-hover,rgba(255,255,255,.1));color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));font-weight:600}" +
     ".zu-rc-body{padding:12px 13px;overflow-y:auto;overflow-x:hidden;min-height:0;scrollbar-width:thin;scrollbar-color:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14))) transparent;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa))}" +
@@ -65,6 +65,7 @@
     ".zu-rc-stat{border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));background:var(--zu-ui-c-surface,var(--color-card,#222));border-radius:7px;padding:9px;min-width:0}" +
     ".zu-rc-stat .k{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:calc(var(--ui-font-size,14px) - 4px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
     ".zu-rc-stat .v{font-size:calc(var(--ui-font-size,14px) + 6px);font-weight:600;line-height:1.3;margin-top:3px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+    ".zu-rc-tip .zu-rc-statwrap .v{white-space:normal;overflow-wrap:anywhere;line-height:1.15}" +   /* v852：值区可换行的卡（主题页签档位卡的英文档位名放不下一行） */
     ".zu-rc-stat .s{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#8b8b8b));font-size:calc(var(--ui-font-size,14px) - 4px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
     ".zu-rc-track{height:2px;background:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:2px;overflow:hidden;margin-top:6px;max-width:none}" +
     ".zu-rc-track i{display:block;height:100%;border-radius:2px;background:currentColor}" +
@@ -266,8 +267,10 @@
   /* ---------- HTML 小件 ---------- */
   function zuRcTipSec(t, extra) { return '<div class="zu-rc-sec">' + t + '<span style="flex:1;min-width:0"></span>' + (extra || "") + "</div>"; }
   function zuRcTipKv(k, v, cls) { return '<div class="zu-rc-kv"><span>' + k + '</span><b class="' + (cls || "") + '">' + v + "</b></div>"; }
-  function zuRcTipStat(k, val, sub, cls, pct) {
-    return '<div class="zu-rc-stat"><div class="k">' + k + '</div><div class="v ' + (cls || "") + '">' + val + '</div>' +
+  /* cardCls（v852）：加在卡片容器上的类——主题页签的档位卡用它放开换行：英文档位名「no near snow」比卡内宽（约 112px）长，
+   * 值区是 nowrap＋省略号，不放开会截成「no near sn…」；其余卡保持单行省略 */
+  function zuRcTipStat(k, val, sub, cls, pct, cardCls) {
+    return '<div class="zu-rc-stat' + (cardCls ? " " + cardCls : "") + '"><div class="k">' + k + '</div><div class="v ' + (cls || "") + '">' + val + '</div>' +
       (sub ? '<div class="s">' + sub + "</div>" : "") +
       (typeof pct === "number" ? '<div class="zu-rc-track ' + (cls || "") + '"><i style="width:' + Math.min(100, Math.max(0, pct)) + '%"></i></div>' : "") +
       "</div>";
@@ -1283,10 +1286,115 @@
           "Event values at or above the critical threshold (" + badMs + "ms) turn yellow, " + redMs + "ms and above turn red; uncolored means only past the observation gate. Long frames, long tasks and frame stalls adjacent within " + zuRcTipGrpGapSec() + "s are grouped, and a long task inside the same long frame is folded into it.")));
   }
 
+  /* ---------- 主题 Tab（v852）：动态主题包的运行开销。数据面在 05-resmon-theme（页签打开期间才采样，离开即零请求）；
+   * 枚举词按主题包的取值映射（阶梯档位／降档原因／阶段／暂停原因取自 snowtale 44-snow-ladder、03-runtime、07-document 与
+   * frostrink 20-scene-host），不认识的值（如 frostrink 的场景名）原样显示。 ---------- */
+  var ZU_RC_TIP_THEME_TIERS = ["full", "no-debris", "no-near-snow", "simple-material"];   /* snowtale 质量阶梯四档（只读镜像） */
+  var ZU_RC_TIP_THEME_WORDS = {
+    adaptive: ["自适应", "adaptive"], balanced: ["平衡", "balanced"], eco: ["节能", "eco"], dark: ["深色", "dark"], light: ["浅色", "light"],
+    instanced: ["实例化批绘", "instanced"], sprite: ["精灵", "sprites"],
+    full: ["完整", "full"], "no-debris": ["关飞屑", "no debris"], "no-near-snow": ["关近雪", "no near snow"], "simple-material": ["简化材质", "simple material"],
+    policy_adaptive: ["自适应起点", "adaptive start"], policy_balanced: ["平衡策略", "balanced policy"],
+    budget_over_3s: ["连续 3 秒超预算降档", "over budget → down"], budget_under_15s: ["连续 15 秒低于预算升档", "under budget → up"],
+    recovered: ["长帧后恢复", "recovered"], budget_long_frame: ["长帧降档", "long-frame degrade"],
+    ready: ["就绪", "ready"], running: ["运行中", "running"], mounting: ["启动中", "starting"], suspended: ["已暂停", "suspended"],
+    degraded: ["已降级", "degraded"], failed: ["出错", "failed"], disabled: ["未启用", "disabled"], disposed: ["已销毁", "disposed"], idle: ["空闲", "idle"],
+    covered: ["被浮层盖住", "covered"], hidden: ["窗口隐藏", "window hidden"], visibility: ["窗口不可见", "window invisible"], blur: ["窗口失焦", "window blurred"],
+    host_unavailable: ["宿主不可用", "host unavailable"], host_changed: ["宿主已变化", "host changed"], resume_refused: ["恢复被拒", "resume refused"],
+    frozen: ["已冻结", "frozen"], freezing: ["冻结中", "freezing"], thawing: ["解冻中", "thawing"], waiting: ["等待冻结", "waiting"]
+  };
+  function zuRcTipThemeWord(key) {
+    var w = key != null && Object.prototype.hasOwnProperty.call(ZU_RC_TIP_THEME_WORDS, key) ? ZU_RC_TIP_THEME_WORDS[key] : null;
+    return w ? L(w[0], w[1]) : (key === null || key === undefined || key === "" ? "—" : String(key));
+  }
+  /* 后端取值＝包里的 "pixi-<webgl2|webgl1|unknown>" 再按需接 "-<雪面网格的 GLSL 变体>"（2026-12-21 真机实测 pixi-webgl2-es300） */
+  function zuRcTipThemeBackend(b) {
+    var m = /^pixi-(webgl2|webgl1|unknown)(?:-([\w.]+))?$/.exec(String(b || ""));
+    if (m) return "Pixi · " + (m[1] === "unknown" ? L("未知 GL", "unknown GL") : m[1] === "webgl2" ? "WebGL2" : "WebGL1") + (m[2] ? " · GLSL " + m[2] : "");
+    if (b === "canvas2d") return "Canvas2D";
+    return b ? String(b) : "—";
+  }
+  function zuRcTipThemeErrText(err) {
+    if (err === "invalid_request") return L("主进程不认识 theme-diag（运行目录的主进程主题域还没更新到这一代）", "the main process does not know theme-diag (its theme domain is not updated yet)");
+    if (err === "unsupported_host") return L("当前窗口不是可读取的本地页", "this window is not a readable local page");
+    if (err === "timeout") return L("主进程 8 秒内没有回执", "no reply from the main process within 8s");
+    if (err === "unavailable" || err === "receipt_timeout") return L("主题域通道不可用", "theme channel unavailable");
+    return L("错误码 ", "error ") + String(err || "unknown");
+  }
+  function zuRcTipTheme() {
+    var v = typeof zuRcThemeView === "function" ? zuRcThemeView() : null;
+    var fault = v && v.sess && v.sess.lastFault ? String(v.sess.lastFault.code || "unknown") : "unknown";
+    if (!v) return zuRcTipInfo(L("主题监控模块未加载（分片缺失）。", "Theme monitoring module is not loaded."), true);
+    if (v.kind === "unavailable") return zuRcTipInfo(L("主题域未就绪：当前宿主或主进程不支持动态主题。", "Theme domain is not ready: this host or main process does not support dynamic themes."), true);
+    if (v.kind === "native") return zuRcTipInfo(L("当前使用原生主题，没有动态主题开销。", "The native theme is in use; there is no dynamic theme cost."));
+    if (v.kind === "failed") return zuRcTipInfo(zuRcEsc(L("主题场景运行出错（", "The theme scene failed (") + fault + L("）。可在 ⚙ → 主题 里重新应用，或切回原生。", "). Re-apply it under ⚙ → Theme, or switch back to native.")), true);
+    if (v.kind === "loading") return zuRcTipInfo(L("正在读取主题诊断…", "Reading theme diagnostics…"));
+    if (v.kind === "error") return zuRcTipInfo(zuRcEsc(L("读取主题诊断失败：", "Could not read theme diagnostics: ") + zuRcTipThemeErrText(v.s.err)), true);
+    if (v.kind === "idle") return zuRcTipInfo(L("主题包还没有在这个窗口里跑起来，暂无可读的诊断。", "The theme pack is not running in this window yet; nothing to read."), true);
+    var snap = v.snap, s = v.s, d = s.diag, th = d.theme || {}, sc = d.scene || null, i, c, list, px = 0;
+    var lock = snap.lock && snap.lock.themeId === snap.activeThemeId ? snap.lock : null;
+    var trial = !!(d.instance && v.live && d.instance !== v.live);   /* 试用实例会顶掉实载实例的钩子：读到的是它的数 */
+    var paused = s.fps !== null && s.fps < 0.5;
+    /* 头行：主题 · 版本（＋试用实例标记）；上一次读取失败时样本照留，挂一条提示 */
+    var h = '<div class="zu-rc-kv"><span>' + zuRcEsc(L("主题", "Theme")) + '</span><b>' + zuRcEsc(snap.activeThemeId + (lock && lock.version ? " · " + lock.version : "")) +
+      (trial ? ' <span class="zu-rc-tag">' + zuRcEsc(L("试用实例", "trial instance")) + "</span>" : "") + "</b></div>";
+    if (s.err) h += zuRcTipInfo(zuRcEsc(L("最近一次读取失败（", "The last read failed (") + zuRcTipThemeErrText(s.err) + L("）；下面是上一次读到的样本。", "); showing the previous sample.")), true);
+    /* 三卡：帧率（包内帧计数在相邻两次采样间的差分）/ 场景耗时（最近一帧的抽样滑动平均；配色预算＝阶梯的目标刷新周期，
+     * 黄线取阶梯自己的「场景占一帧四分之一」口径）/ 质量档位（自动降档才染黄，平衡策略的起点不染） */
+    var budget = 1000 / 60;
+    var fpsTxt = s.fps === null ? "—" : paused ? L("已暂停", "paused") : Math.round(s.fps) + " fps";
+    var fpsCls = s.fps === null || paused ? "zu-rc-dim" : s.fps >= 50 ? "zu-rc-green" : s.fps >= 25 ? "zu-rc-yellow" : "zu-rc-red";
+    var costCls = s.cost === null ? "zu-rc-dim" : s.cost >= budget ? "zu-rc-red" : s.cost >= budget * 0.25 ? "zu-rc-yellow" : "zu-rc-green";
+    var tierKey = sc && typeof sc.qualityTier === "number" ? ZU_RC_TIP_THEME_TIERS[sc.qualityTier] || null : null;
+    var tierCls = !tierKey ? "zu-rc-dim" : /^budget_/.test(String(sc.qualityReason || "")) ? "zu-rc-yellow" : "zu-rc-blue";
+    /* 卡片副标一行不换行（.s 是 nowrap＋省略号，卡内宽约 118px≈11 个汉字）：文案压到一行放得下（内置浏览器实测：长的被截成「相邻两…」） */
+    var cards = '<div class="zu-rc-statgrid">' +
+      zuRcTipStat(zuRcEsc(L("帧率", "Frame rate")), zuRcEsc(fpsTxt), zuRcEsc(L("包内帧计数差分", "frame-counter delta")), fpsCls) +
+      zuRcTipStat(zuRcEsc(L("场景耗时", "Scene cost")), zuRcEsc(s.cost === null ? "—" : zuRcFmtMs(s.cost)), zuRcEsc(L("预算 ", "budget ") + budget.toFixed(1) + "ms"), costCls) +
+      zuRcTipStat(zuRcEsc(L("质量档位", "Quality tier")), zuRcEsc(tierKey ? zuRcTipThemeWord(tierKey) : "—"),
+        zuRcEsc(sc && sc.qualityReason != null ? zuRcTipThemeWord(sc.qualityReason) : L("包未提供", "not provided")), tierCls, null, "zu-rc-statwrap") +
+      "</div>";
+    function num(v2) { return typeof v2 === "number" ? zuRcFmtInt(v2) : "—"; }
+    var rows = zuRcTipSec(zuRcEsc(L("渲染", "Rendering"))) +
+      zuRcTipKv(zuRcEsc(L("后端", "Backend")), zuRcEsc(sc && sc.backend ? zuRcTipThemeBackend(sc.backend) : "—")) +
+      /* 单向转义：档位词与回落原因各自转义，副标的 <span> 是自己拼的标记、不能整段再转义（第 1 轮审查补锁用例抓到的双转义：回落原因会显示成字面标签） */
+      zuRcTipKv(zuRcEsc(L("雪花绘制", "Flake path")), sc && sc.flakePath ? zuRcEsc(zuRcTipThemeWord(sc.flakePath)) +
+        (sc.flakePathFallback ? ' <span class="zu-rc-sub">' + zuRcEsc(String(sc.flakePathFallback)) + "</span>" : "") : "—") +
+      zuRcTipKv(zuRcEsc(L("性能模式", "Performance mode")), zuRcEsc(snap.runtime && snap.runtime.quality ? zuRcTipThemeWord(snap.runtime.quality) : "—")) +
+      zuRcTipKv(zuRcEsc(L("外观", "Appearance")), zuRcEsc(th.appearance ? zuRcTipThemeWord(th.appearance) : "—"));
+    /* 负载段只有带场景统计的后端才有（snowtale 的 Pixi 后端经 __raxSceneStats；Canvas2D 回落与 frostrink 不提供） */
+    if (sc) {
+      rows += zuRcTipSec(zuRcEsc(L("负载", "Load"))) +
+        zuRcTipKv(zuRcEsc(L("雪花", "Flakes")), zuRcEsc(typeof sc.totalFlakes === "number" ? num(sc.totalFlakes) + (typeof sc.visibleFlakes === "number" ? L(" · 可见 ", " · visible ") + num(sc.visibleFlakes) : "") : "—")) +
+        zuRcTipKv(zuRcEsc(L("积雪上传", "Pile uploads")), zuRcEsc(s.upRate === null && s.upBytes === null ? "—" :
+          (s.upRate === null ? "—" : num(s.upRate) + L(" 次/s", "/s")) + (s.upBytes === null ? "" : " · " + zuRcFmtRate(s.upBytes)))) +
+        zuRcTipKv(zuRcEsc(L("累计帧", "Frames drawn")), zuRcEsc(num(sc.frames)));
+    }
+    /* 画布背板像素从共享 DOM 现读（两个世界同一份 DOM）：背板像素是显存占用的主项，包的计数器只给个数 */
+    if (v.live) {
+      try {
+        list = document.querySelectorAll('.zu-theme-layer[data-zu-theme-instance="' + v.live + '"] canvas');
+        for (i = 0; i < list.length; i++) { c = list[i]; px += (Number(c.width) || 0) * (Number(c.height) || 0); }
+      } catch (e) { px = 0; }
+    }
+    rows += zuRcTipSec(zuRcEsc(L("资源", "Resources"))) +
+      zuRcTipKv(zuRcEsc(L("画布", "Canvases")), zuRcEsc(typeof th.canvases === "number" ? num(th.canvases) + (px > 0 ? " · " + (px / 1e6).toFixed(1) + " MP" : "") : "—")) +
+      zuRcTipKv(zuRcEsc(L("纹理", "Textures")), zuRcEsc(num(th.textures))) +
+      zuRcTipKv(zuRcEsc(L("监听器 / 定时器", "Listeners / timers")), zuRcEsc(typeof th.listeners === "number" && typeof th.tickers === "number" ? num(th.listeners) + " / " + num(th.tickers) : "—")) +
+      zuRcTipKv(zuRcEsc(L("音频上下文", "Audio contexts")), zuRcEsc(num(th.audioContexts)));
+    rows += zuRcTipSec(zuRcEsc(L("状态", "Status"))) +
+      zuRcTipKv(zuRcEsc(L("阶段", "Phase")), zuRcEsc(th.phase ? zuRcTipThemeWord(th.phase) : "—")) +
+      zuRcTipKv(zuRcEsc(L("场景", "Scene")), zuRcEsc(th.scene !== null && th.scene !== undefined && th.scene !== "" ? zuRcTipThemeWord(th.scene) +
+        (th.sceneReason ? " · " + zuRcTipThemeWord(th.sceneReason) : "") : "—"), th.phase === "degraded" || th.scene === "degraded" || th.scene === "failed" ? "zu-rc-yellow" : "");
+    if (th.dropped > 0) rows += zuRcTipKv(zuRcEsc(L("丢弃的未知消息", "Dropped unknown msgs")), zuRcEsc(num(th.dropped)), "zu-rc-yellow");
+    return h + cards + rows + '<div class="zu-rc-note">' + zuRcEsc(L("约每秒经主进程只读一次主题包的诊断钩子，不改主题设置；帧耗时分位与掉帧率只在主题调试模式暴露，这里只有最近帧抽样。",
+      "Reads the theme pack's read-only diagnostics about once a second via the main process and never touches theme settings; frame-time percentiles and the drop ratio exist only in the theme's debug mode, so this is a sampled last frame.")) + "</div>";
+  }
+
   /* ---------- 渲染（签名幂等 + 保留滚动/焦点/交互态） ---------- */
   function zuRcTipTabs() {
     var all = [["overview", L("总览", "Overview")], ["system", L("系统", "System")], ["electron", L("应用", "App")],
-      ["plugin", L("插件", "Plugin")], ["performance", L("性能", "Performance")], ["diagnostics", L("诊断", "Diagnostics")]];
+      ["plugin", L("插件", "Plugin")], ["performance", L("性能", "Performance")], ["theme", L("主题", "Theme")], ["diagnostics", L("诊断", "Diagnostics")]];
     var sc = zuRcTipScopes(), out = [], i;
     for (i = 0; i < all.length; i++) {
       if (["system", "electron", "plugin"].indexOf(all[i][0]) >= 0 && sc.map(function (s) { return s.id; }).indexOf(all[i][0]) < 0) continue;
@@ -1310,6 +1418,7 @@
     if (ZU_RC_TIP_TAB === "electron") return zuRcTipElectron();
     if (ZU_RC_TIP_TAB === "plugin") return zuRcTipPlugin();
     if (ZU_RC_TIP_TAB === "performance") return zuRcTipPerf();
+    if (ZU_RC_TIP_TAB === "theme") return zuRcTipTheme();
     if (ZU_RC_TIP_TAB === "diagnostics") return zuRcTipDiag();
     return zuRcTipOverview();
   }
@@ -1567,6 +1676,16 @@
       return typeof document !== "undefined" && !!document && document.hidden === true;
     } catch (e) { return false; }
   }
+  /* 主题页签的数据面（05-resmon-theme 分片，v852）：进页签即开采样，离页签／关闭／销毁即停；分片缺席（切片沙箱）时静默 */
+  function zuRcTipThemeSync() {
+    try {
+      if (ZU_RC_TIP_OPEN && ZU_RC_TIP_TAB === "theme" && !zuRcTipMobile()) { if (typeof zuRcThemeEnter === "function") zuRcThemeEnter(); }
+      else if (typeof zuRcThemeLeave === "function") zuRcThemeLeave();
+    } catch (e) { }
+  }
+  function zuRcTipThemeTick() {
+    try { if (typeof zuRcThemeTick === "function") zuRcThemeTick(); } catch (e) { }
+  }
   function zuRcTipAgeStart() {
     if (ZU_RC_TIP_AGE_T || typeof setTimeout !== "function") return;
     ZU_RC_TIP_AGE_T = setTimeout(function () {
@@ -1574,7 +1693,10 @@
       if (!ZU_RC_TIP_OPEN || stale() || zuRcTipMobile()) return;
       /* 规则 21：文档隐藏时不重渲染——「最后样本 Ns 前」每秒都变，签名幂等挡不住，
        * 固定打开的详情卡在窗口隐藏后会一直写 DOM；隐藏期只续约（定时器拓扑不变），切回可见后下一拍照常渲染 */
-      if (!zuRcTipDocHidden()) { try { if (zuRcTipBgDue()) zuRcTipRender(false); } catch (e) { return; } }
+      if (!zuRcTipDocHidden()) {
+        if (ZU_RC_TIP_TAB === "theme") zuRcTipThemeTick();   /* 主题页签搭这拍采样：隐藏期零请求，切回可见自然续上 */
+        try { if (zuRcTipBgDue()) zuRcTipRender(false); } catch (e) { return; }
+      }
       zuRcTipAgeStart();
     }, 1000);
     if (ZU_RC_TIP_AGE_T && typeof ZU_RC_TIP_AGE_T.unref === "function") ZU_RC_TIP_AGE_T.unref();
@@ -1632,6 +1754,7 @@
     ZU_RC_TIP.style.display = "flex";
     zuRcTipPlace();
     zuRcTipAgeStart();
+    zuRcTipThemeSync();
   }
   /* 关闭请求：hover 打开（非固定）→ 260ms 宽限（移入浮层即取消）；固定 / Esc / 外点 → 立即 */
   function zuRcTipHide() {
@@ -1660,6 +1783,7 @@
     ZU_RC_TIP_ANCHOR = null;
     ZU_RC_TIP_EVTKEY = "";
     zuRcTipDiagReset();
+    zuRcTipThemeSync();   /* 浮层关了：主题页签的采样一并停 */
     if (ZU_RC_TIP) ZU_RC_TIP.style.display = "none";
   }
   function zuRcTipIsOpen() { return !!ZU_RC_TIP_OPEN; }
@@ -1682,6 +1806,7 @@
     ZU_RC_TIP_ANCHOR = null;
     ZU_RC_TIP_EVTKEY = "";
     zuRcTipDiagReset();
+    zuRcTipThemeSync();   /* 销毁：主题页签的采样与看门狗一并停 */
     if (ZU_RC_TIP) {
       ZU_RC_TIP.removeEventListener("mouseenter", zuRcTipOnEnter);
       ZU_RC_TIP.removeEventListener("mouseleave", zuRcTipOnLeave);
@@ -1820,6 +1945,7 @@
       ZU_RC_TIP_EVTKEY = "";
       zuRcTipDiagReset();
       zuRcTipRender(true, true);   /* Tab 切换才重置滚动；用户动作（鼠标点页签时按钮已拿到焦点） */
+      zuRcTipThemeSync();   /* 进主题页签即开采样，离开即停 */
       /* 按 Tab 懒订阅（总规格 §4.2）：切 Tab 即重发 rc（force——00 分片的签名不含 rc 块，非 force 会被去重挡掉；
        * 主进程 rcRcSig 未变时 syncExtras 是空操作，重复发送只付一条消息） */
       try { if (typeof sysmonWantRecalc === "function") sysmonWantRecalc(true); } catch (eWr3) { }

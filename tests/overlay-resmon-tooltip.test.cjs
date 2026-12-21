@@ -1,7 +1,8 @@
 'use strict';
-/* 资源中心六 Tab Tooltip：壳与定位、Tab 显隐、
- * 六 Tab 区块、状态呈现（— / 不适用 / 过期 / partial / 估算 / 重试）、签名幂等与滚动/焦点保留、
- * pin 与 Esc/外点关闭、趋势缺口、事件筛选与展开、dispose 无残留、动态文本转义。
+/* 资源中心七 Tab Tooltip：壳与定位、Tab 显隐、
+ * 七 Tab 区块、状态呈现（— / 不适用 / 过期 / partial / 估算 / 重试）、签名幂等与滚动/焦点保留、
+ * pin 与 Esc/外点关闭、趋势缺口、事件筛选与展开、dispose 无残留、动态文本转义、
+ * 主题页签（v852：数据面 05-resmon-theme 的采样随页签开停，渲染按视图模型分态）。
  * 联动用例加载真实 registry + store 分片（冻结接口 §B.3/§B.4）；其余并行分片按接口签名写桩。 */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -209,6 +210,7 @@ function load(extra) {
   vm.runInContext(readOverlayPart('00-ui-a-tokens-and-icons.js'), ctx);
   vm.runInContext(readOverlayPart('05-resmon-registry.js'), ctx);
   vm.runInContext(readOverlayPart('05-resmon-store.js'), ctx);
+  vm.runInContext(readOverlayPart('05-resmon-theme.js'), ctx);   /* v852 主题页签数据面：zuThemeClient 缺席时零请求（其余用例不受影响） */
   vm.runInContext(readOverlayPart('05-resmon-tooltip.js'), ctx);
   /* 切片自带真实 persistSysmonCfg / sysmonWantRecalc / sysmonProjectFrame：按用例覆写 */
   ctx.persistSysmonCfg = () => { };
@@ -331,7 +333,8 @@ test('壳与骨架：body 级单例、标题/状态/固定/设置/关闭、tabli
   const tablist = tip.querySelector('[role="tablist"]');
   assert.ok(tablist, 'role=tablist');
   const tabs = tip.querySelectorAll('[role="tab"]');
-  assert.equal(tabs.length, 6, '三范围全开 → 六个 Tab');
+  assert.equal(tabs.length, 7, '三范围全开 → 七个 Tab（v852 加「主题」）');
+  assert.ok(html.indexOf('.zu-rc-tab{flex:1;min-width:max-content;white-space:nowrap') >= 0, '页签不窄于自身文案：七个页签在英文下（Performance／Theme）不互相压字，放不下就换行');
   assert.equal(tabs[0].getAttribute('aria-selected'), 'true');
   assert.ok(tip.getAttribute('aria-label').indexOf('资源与性能监控') >= 0);
   assert.ok(tip.querySelector('[data-zu-rc-report]'), 'foot 诊断报告入口');
@@ -419,7 +422,7 @@ test('禁用范围的 Tab 隐藏；无效 tab 参数回退总览', () => {
   feed(ctx);
   open(ctx, 'plugin');
   const tabs = ctx.document.querySelector('.zu-rc-tip').querySelectorAll('[role="tab"]');
-  assert.deepEqual(tabs.map((t) => t.getAttribute('data-zu-rc-tab')), ['overview', 'system', 'performance', 'diagnostics']);
+  assert.deepEqual(tabs.map((t) => t.getAttribute('data-zu-rc-tab')), ['overview', 'system', 'performance', 'theme', 'diagnostics']);
   assert.equal(body(ctx).innerHTML.indexOf('zu-rc-compare') >= 0, true, '回退总览');
 });
 
@@ -1267,7 +1270,7 @@ test('U06 深色对比度（Tooltip）：关键前景/背景色对 WCAG ≥ 4.5:
   ctx.zuRcTipDispose();
 });
 
-test('U06 英文文案（Tooltip）：标题/六 Tab/页脚/按钮 en 快照（缺口 8）', () => {
+test('U06 英文文案（Tooltip）：标题/七 Tab/页脚/按钮 en 快照（缺口 8）', () => {
   const ctx = load((c) => { c.state.lang = 'en'; feed(c); });
   open(ctx, 'overview');
   const tip = ctx.document.querySelector('.zu-rc-tip');
@@ -1275,7 +1278,7 @@ test('U06 英文文案（Tooltip）：标题/六 Tab/页脚/按钮 en 快照（�
   /* zuRcEsc 转义 &：innerHTML 里断言转义实体，锁文案 + 转义两件事 */
   assert.equal(tip.querySelector('.zu-rc-title').innerHTML, 'Resources &amp; performance', '标题 en + 转义');
   const tabs = tip.querySelectorAll('[role="tab"]');
-  assert.deepEqual(tabs.map((t) => t.innerHTML), ['Overview', 'System', 'App', 'Plugin', 'Performance', 'Diagnostics'], '六 Tab en');
+  assert.deepEqual(tabs.map((t) => t.innerHTML), ['Overview', 'System', 'App', 'Plugin', 'Performance', 'Theme', 'Diagnostics'], '七 Tab en');
   assert.equal(tip.querySelector('[data-zu-rc-settings]').getAttribute('aria-label'), 'Resource center settings');
   assert.equal(tip.querySelector('[data-zu-rc-settings]').getAttribute('title'), 'Settings');
   assert.equal(tip.querySelector('[data-zu-rc-close]').getAttribute('title'), 'Close');
@@ -2441,5 +2444,348 @@ test('v728 审查回归：展开的合并行仍在渲染集里时展开键不动
   ctx.zuRcTipRender(false, true);
   assert.equal(ctx.ZU_RC_TIP_GRPKEY, g1, '合并行还在渲染集里：展开键保留');
   assert.ok(ctx.ZU_RC_TIP_DIAG_SNAP, '仍冻结');
+  ctx.zuRcTipDispose();
+});
+
+/* ---------- v852 主题页签：数据面分片随 load() 装入；主题域客户端／会话按接口写桩，回执由用例手动给 ---------- */
+const THEME_INST = 'a'.repeat(32), THEME_T0 = 50000;
+const themeDoc = (activeThemeId = 'snowtale') => ({ schemaVersion: 2, revision: 3, activeThemeId,
+  lock: activeThemeId === 'builtin.native' ? null : { themeId: activeThemeId, version: '1.3.2', digest: 'd-' + activeThemeId },
+  runtime: { quality: 'adaptive' }, settings: { snowtale: {} } });
+const themeSample = (over = {}, scene = undefined) => Object.assign({ t: THEME_T0, instance: THEME_INST,
+  theme: { instances: 1, tickers: 1, listeners: 4, textures: 18, canvases: 2, audioContexts: 1, phase: 'running', scene: 'ready', sceneReason: null, appearance: 'dark', dropped: 0, generation: 7 },
+  scene: scene === undefined ? { frames: 600, costMs: 0.4, qualityTier: 0, qualityReason: 'policy_adaptive', backend: 'pixi-webgl2', flakePath: 'instanced',
+    visibleFlakes: 290, totalFlakes: 312, pileUploads: 12, pileUploadBytes: 348160 } : scene, last: null }, over);
+const themeObj = (over = {}) => ({ instances: 1, tickers: 1, listeners: 4, textures: 18, canvases: 2, audioContexts: 1, phase: 'running', scene: 'ready', sceneReason: null, appearance: 'dark', dropped: 0, generation: 7, ...over });
+/* 可控时钟（节拍门与看门狗都读 Date.now）＋主题域桩：requests 收发出的请求，reply 手动给回执 */
+function themeCtx({ doc = themeDoc(), sess = { state: 'ready', instances: [{ id: THEME_INST, mode: 'live' }], lastFault: null }, client = true, lang = 'zh' } = {}) {
+  let now = Date.now();
+  const requests = [];
+  const ctx = load((c) => {
+    c.state.lang = lang;
+    c.Date = class extends Date { static now() { return now; } };
+    feed(c);
+    if (client) {
+      c.zuThemeClient = { snapshot: () => doc, request: (action, payload, done) => { requests.push({ action, payload, done }); return 't' + requests.length; } };
+      c.zuThemeSession = { status: () => sess };
+    }
+  });
+  const tip = () => ctx.document.querySelector('.zu-rc-tip');
+  return { ctx, requests, tip,
+    beat: (ms = 1000) => { now += ms; ctx.flush(ms); },
+    advance: (ms) => { now += ms; },   /* 只拨钟不到点；随后用 ctx.flush(1000) 跑那一拍心跳 */
+    reply: (result) => { const r = requests[requests.length - 1]; assert.ok(r, '有在途请求可回'); r.done(result); },
+    stat: (label) => { const s = tip().querySelectorAll('.zu-rc-stat'); return s.find((x) => x.querySelector('.k').innerHTML === label); },
+    kv: (label) => { const k = tip().querySelectorAll('.zu-rc-kv'); return k.find((x) => x.children[0].innerHTML === label); } };
+}
+
+test('主题页签（v852）：进页签即发第一拍；样本回来后三卡＋分区渲染，帧率／耗时按相邻两拍差分', () => {
+  const h = themeCtx(), ctx = h.ctx;
+  open(ctx, 'theme');
+  assert.equal(h.tip().querySelector('.zu-rc-tab[data-zu-rc-tab="theme"]').getAttribute('aria-selected'), 'true', '主题页签选中');
+  assert.equal(h.requests.length, 1, '进页签即发 theme-diag');
+  assert.ok(body(ctx).innerHTML.indexOf('正在读取主题诊断…') >= 0, '首拍未回：读取中');
+  assert.equal(ctx.timers.size, 2, 'Tooltip 心跳 + 一个在途请求的看门狗，没有别的定时器');
+  h.reply({ ok: true, diag: themeSample() });
+  let html = body(ctx).innerHTML;
+  assert.ok(html.indexOf('snowtale · 1.3.2') >= 0, '头行：主题 · 锁版本');
+  assert.equal(h.tip().querySelectorAll('.zu-rc-stat').length, 3, '三卡');
+  assert.equal(h.stat('帧率').querySelector('.v').innerHTML, '—', '首拍没有上一拍可比：帧率未知');
+  assert.equal(h.stat('帧率').querySelector('.v').className, 'v zu-rc-dim');
+  assert.equal(h.stat('帧率').querySelector('.s').innerHTML, '包内帧计数差分', '副标一行放得下（.s 是 nowrap＋省略号，卡内宽约 11 个汉字）');
+  assert.equal(h.stat('场景耗时').querySelector('.v').innerHTML, '—');
+  assert.equal(h.stat('场景耗时').querySelector('.s').innerHTML, '预算 16.7ms');
+  assert.equal(h.stat('质量档位').querySelector('.v').innerHTML, '完整', '档位 0＝full');
+  assert.equal(h.stat('质量档位').querySelector('.s').innerHTML, '自适应起点', '降档／升档原因随副标');
+  assert.equal(h.stat('质量档位').querySelector('.v').className, 'v zu-rc-blue', '策略起点不算问题：蓝');
+  for (const n of ['渲染', '负载', '资源', '状态', 'Pixi · WebGL2', '实例化批绘', '自适应', '深色', '就绪', '运行中']) assert.ok(html.indexOf(n) >= 0, '主题 Tab ' + n);
+  assert.equal(h.kv('雪花').children[1].innerHTML, '312 · 可见 290');
+  assert.equal(h.kv('积雪上传').children[1].innerHTML, '—', '首拍无速率');
+  assert.equal(h.kv('累计帧').children[1].innerHTML, '600');
+  assert.equal(h.kv('画布').children[1].innerHTML, '2', '没有主题画布节点时只报包的计数');
+  assert.equal(h.kv('监听器 / 定时器').children[1].innerHTML, '4 / 1');
+  assert.equal(html.indexOf('丢弃的未知消息'), -1, '没丢消息就不占一行');
+  assert.equal(html.indexOf('最近一次读取失败'), -1);
+  /* 第二拍：隔离世界时钟 +1 秒、帧计数 +58、上传 +2 次；页签里有两块主题画布（共享 DOM 现读背板像素） */
+  const layer = ctx.document.createElement('div');
+  layer.className = 'zu-theme-layer';   /* 迷你 DOM 的类名匹配读 className（setAttribute("class") 不进 _cls） */
+  layer.setAttribute('data-zu-theme-instance', THEME_INST);
+  for (const [w, hgt] of [[2560, 1400], [512, 512]]) { const cv = ctx.document.createElement('canvas'); cv.width = w; cv.height = hgt; layer.appendChild(cv); }
+  ctx.document.body.appendChild(layer);
+  h.beat();
+  assert.equal(h.requests.length, 2, '心跳满 1 秒发下一拍');
+  h.reply({ ok: true, diag: themeSample({ t: THEME_T0 + 1000 }, { frames: 658, costMs: 0.4, pileUploads: 14, pileUploadBytes: 655360 }) });
+  html = body(ctx).innerHTML;
+  assert.equal(h.stat('帧率').querySelector('.v').innerHTML, '58 fps');
+  assert.equal(h.stat('帧率').querySelector('.v').className, 'v zu-rc-green');
+  assert.equal(h.stat('场景耗时').querySelector('.v').innerHTML, '0.4ms');
+  assert.equal(h.stat('场景耗时').querySelector('.v').className, 'v zu-rc-green', '远低于 16.7ms 预算');
+  assert.equal(h.kv('积雪上传').children[1].innerHTML, '2 次/s · 300K/s', '上传速率＝字节差 ÷ 秒差（307200 B/s）');
+  assert.equal(h.kv('画布').children[1].innerHTML, '2 · 3.8 MP', '2560×1400 + 512×512 = 3,846,144 像素');
+  /* 自动降档：档位前进、原因染黄；暂停（两拍间没有新帧）：帧率卡写「已暂停」 */
+  h.beat();
+  h.reply({ ok: true, diag: themeSample({ t: THEME_T0 + 2000 }, { frames: 658, qualityTier: 2, qualityReason: 'budget_over_3s' }) });
+  html = body(ctx).innerHTML;
+  assert.equal(h.stat('帧率').querySelector('.v').innerHTML, '已暂停');
+  assert.equal(h.stat('场景耗时').querySelector('.v').innerHTML, '—', '没有新帧：耗时不再代表现状');
+  assert.equal(h.stat('质量档位').querySelector('.v').innerHTML, '关近雪');
+  assert.equal(h.stat('质量档位').querySelector('.s').innerHTML, '连续 3 秒超预算降档');
+  assert.equal(h.stat('质量档位').querySelector('.v').className, 'v zu-rc-yellow');
+  ctx.zuRcTipDispose();
+});
+
+test('主题页签：采样随页签开停——切走即停并清看门狗，切回立即重发；关闭／销毁后心跳不再采样', () => {
+  const h = themeCtx(), ctx = h.ctx;
+  open(ctx, 'theme');
+  assert.equal(h.requests.length, 1);
+  const late = h.requests[0].done;
+  h.tip().fire('click', { target: h.tip().querySelector('[data-zu-rc-tab="overview"]') });
+  assert.equal(ctx.timers.size, 1, '只剩 Tooltip 心跳：在途请求的看门狗已清');
+  h.beat();
+  assert.equal(h.requests.length, 1, '不在主题页签：心跳不采样');
+  late({ ok: true, diag: themeSample() });
+  assert.equal(ctx.zuRcThemeView().kind, 'loading', '切走后到的回执不落地');
+  h.tip().fire('click', { target: h.tip().querySelector('[data-zu-rc-tab="theme"]') });
+  assert.equal(h.requests.length, 2, '切回主题页签立即重发');
+  assert.equal(ctx.timers.size, 2);
+  h.reply({ ok: true, diag: themeSample() });
+  assert.equal(ctx.zuRcThemeView().kind, 'ok');
+  ctx.zuRcTipHideNow();
+  assert.equal(ctx.timers.size, 0, '关闭：心跳与看门狗全停');
+  assert.equal(ctx.ZU_RC_THEME_S, null, '采样会话作废');
+  h.beat();
+  assert.equal(h.requests.length, 2);
+  open(ctx, 'theme', '', true);
+  assert.equal(h.requests.length, 3, '重开：从头采样');
+  h.reply({ ok: true, diag: themeSample() });
+  ctx.zuRcTipDispose();
+  assert.equal(ctx.timers.size, 0);
+  assert.equal(ctx.ZU_RC_THEME_S, null, '销毁：采样会话作废');
+});
+
+test('主题页签：文档隐藏时不采样（规则 21），切回可见后续上；固定打开期间窗口隐藏的那拍零请求', () => {
+  const h = themeCtx(), ctx = h.ctx;
+  open(ctx, 'theme');
+  h.reply({ ok: true, diag: themeSample() });
+  ctx.document.hidden = true;
+  h.beat(1000); h.beat(5000);
+  assert.equal(h.requests.length, 1, '隐藏期心跳不采样');
+  ctx.document.hidden = false;
+  h.beat(1000);
+  assert.equal(h.requests.length, 2, '切回可见：下一拍照常采样');
+});
+
+test('主题页签失败面：一次都没读到画错误原因；读到过之后失败保留上一样本并挂提示；超时由看门狗收场', () => {
+  const h = themeCtx(), ctx = h.ctx;
+  open(ctx, 'theme');
+  h.reply({ ok: false, error: 'invalid_request' });
+  let html = body(ctx).innerHTML;
+  assert.ok(html.indexOf('读取主题诊断失败：主进程不认识 theme-diag') >= 0, '旧主进程（没热换到这一代）给出可行动的原因');
+  assert.equal(h.tip().querySelectorAll('.zu-rc-stat').length, 0, '错误态不画卡片');
+  h.beat();
+  h.reply({ ok: true, diag: themeSample() });
+  assert.ok(body(ctx).innerHTML.indexOf('snowtale · 1.3.2') >= 0);
+  h.beat();
+  assert.equal(h.requests.length, 3);
+  ctx.flush(8000);
+  html = body(ctx).innerHTML;
+  assert.ok(html.indexOf('snowtale · 1.3.2') >= 0, '超时不清上一样本');
+  assert.ok(html.indexOf('最近一次读取失败（主进程 8 秒内没有回执）') >= 0, '超时提示');
+  assert.equal([...ctx.timers.values()].filter((t) => t.ms === 8000).length, 0, '看门狗触发后已清');
+  h.reply({ ok: true, diag: themeSample({ t: THEME_T0 + 9000 }, { frames: 1200 }) });
+  assert.equal(ctx.zuRcThemeView().s.fps, null, '超时之后才到的回执丢弃');
+  h.beat();
+  h.reply({ ok: true, diag: themeSample({ t: THEME_T0 + 10000 }, { frames: 1200 }) });
+  html = body(ctx).innerHTML;
+  assert.equal(html.indexOf('最近一次读取失败'), -1, '恢复后提示撤掉');
+  assert.equal(h.stat('帧率').querySelector('.v').innerHTML, '60 fps', '恢复拍与失败前的上一样本做差（10 秒 600 帧）');
+});
+
+test('主题页签分态：主题域未起／原生主题／会话出错／包未在窗口内跑——都不发请求或停下', () => {
+  const none = themeCtx({ client: false });
+  open(none.ctx, 'theme');
+  none.beat(); none.beat();
+  assert.equal(none.requests.length, 0);
+  assert.ok(body(none.ctx).innerHTML.indexOf('主题域未就绪') >= 0);
+  none.ctx.zuRcTipDispose();
+  const nat = themeCtx({ doc: themeDoc('builtin.native'), sess: { state: 'idle', instances: [], lastFault: null } });
+  open(nat.ctx, 'theme');
+  nat.beat(); nat.beat(5000);
+  assert.equal(nat.requests.length, 0, '原生主题：零请求（原生用户全程零读取）');
+  assert.ok(body(nat.ctx).innerHTML.indexOf('当前使用原生主题，没有动态主题开销。') >= 0);
+  nat.ctx.zuRcTipDispose();
+  const bad = themeCtx({ sess: { state: 'failed', instances: [], lastFault: { themeId: 'snowtale', code: 'mount_failed' } } });
+  open(bad.ctx, 'theme');
+  bad.beat(); bad.beat(5000);
+  assert.equal(bad.requests.length, 0, '包已不在跑：没有可读的东西');
+  assert.ok(body(bad.ctx).innerHTML.indexOf('主题场景运行出错（mount_failed）') >= 0);
+  bad.ctx.zuRcTipDispose();
+  const idle = themeCtx();
+  open(idle.ctx, 'theme');
+  idle.reply({ ok: true, diag: { t: THEME_T0, instance: null, theme: null, scene: null, last: null } });
+  assert.ok(body(idle.ctx).innerHTML.indexOf('主题包还没有在这个窗口里跑起来') >= 0);
+  assert.equal(idle.tip().querySelectorAll('.zu-rc-stat').length, 0);
+  idle.ctx.zuRcTipDispose();
+});
+
+test('主题页签：不带场景统计的包（frostrink）只画渲染／资源／状态，场景键原样显示；钩子属于试用实例时标出来；动态文本转义', () => {
+  const trial = 'b'.repeat(32);
+  const h = themeCtx(), ctx = h.ctx;
+  open(ctx, 'theme');
+  h.reply({ ok: true, diag: themeSample({ instance: trial, theme: { instances: 2, tickers: 1, listeners: 6, textures: 3, canvases: 1, audioContexts: 0, phase: 'running', scene: '<b>hockey</b>', sceneReason: 'idle', appearance: 'light', dropped: 2, generation: 7 } }, null) });
+  const html = body(ctx).innerHTML;
+  assert.equal(h.tip().querySelectorAll('.zu-rc-stat').length, 3, '三卡照画');
+  assert.equal(h.stat('帧率').querySelector('.v').innerHTML, '—', '包不提供帧计数');
+  assert.equal(h.stat('质量档位').querySelector('.s').innerHTML, '包未提供');
+  assert.equal(html.indexOf('负载'), -1, '没有场景统计就不画负载段');
+  assert.ok(html.indexOf('<span class="zu-rc-tag">试用实例</span>') >= 0, '钩子属于试用实例：标出来');
+  assert.equal(h.kv('后端').children[1].innerHTML, '—', '后端来自场景统计：包不提供就是未知');
+  assert.equal(html.indexOf('<b>hockey</b>'), -1, '场景键里的 HTML 被转义');
+  assert.ok(html.indexOf('&lt;b&gt;hockey&lt;/b&gt; · 空闲') >= 0, '不认识的场景键原样显示（转义后），原因按词表映射');
+  assert.equal(h.kv('外观').children[1].innerHTML, '浅色');
+  assert.equal(h.kv('丢弃的未知消息').children[1].innerHTML, '2', '丢过消息才占一行');
+  assert.equal(h.kv('丢弃的未知消息').children[1].className, 'zu-rc-yellow');
+  ctx.zuRcTipDispose();
+  const evil = themeCtx({ doc: Object.assign(themeDoc('<img onerror=1>'), { lock: { themeId: '<img onerror=1>', version: '<script>', digest: 'd' } }) });
+  open(evil.ctx, 'theme');
+  evil.reply({ ok: true, diag: themeSample() });
+  const e = body(evil.ctx).innerHTML;
+  assert.equal(e.indexOf('<img'), -1, '主题 id／版本里的 HTML 被转义');
+  assert.ok(e.indexOf('&lt;img onerror=1&gt; · &lt;script&gt;') >= 0);
+  evil.ctx.zuRcTipDispose();
+});
+
+test('主题页签后端标签：包里的 pixi-<GL>[-<GLSL 变体>] 按真机取值映射（2026-12-21 真机实测 pixi-webgl2-es300）', () => {
+  const h = themeCtx();
+  open(h.ctx, 'theme');
+  for (const [backend, want] of [['pixi-webgl2-es300', 'Pixi · WebGL2 · GLSL es300'], ['pixi-webgl1', 'Pixi · WebGL1'], ['pixi-unknown', 'Pixi · 未知 GL'], ['canvas2d', 'Canvas2D'], ['weird-backend', 'weird-backend']]) {
+    h.reply({ ok: true, diag: themeSample({}, { backend }) });
+    assert.equal(h.kv('后端').children[1].innerHTML, want, backend);
+    h.beat();
+  }
+  h.requests[h.requests.length - 1].done({ ok: false, error: 'timeout' });   /* 收掉最后一拍在途请求 */
+  h.ctx.zuRcTipDispose();
+});
+
+test('主题页签 en：页签与卡片／分区文案', () => {
+  const h = themeCtx({ lang: 'en' });
+  open(h.ctx, 'theme');
+  assert.equal(h.tip().querySelector('.zu-rc-tab[data-zu-rc-tab="theme"]').innerHTML, 'Theme');
+  h.reply({ ok: true, diag: themeSample() });
+  const html = body(h.ctx).innerHTML;
+  for (const n of ['Frame rate', 'Scene cost', 'Quality tier', 'full', 'adaptive start', 'Rendering', 'Load', 'Resources', 'Status', 'Flakes', 'Pile uploads', 'Canvases']) {
+    assert.ok(html.indexOf(n) >= 0, 'en ' + n);
+  }
+  assert.equal(h.stat('Quality tier').querySelector('.v').innerHTML, 'full');
+  /* 英文档位名「no near snow」比卡内宽（约 112px）长：档位卡的值区放开换行，其余卡保持单行省略 */
+  assert.equal(h.stat('Quality tier').className, 'zu-rc-stat zu-rc-statwrap', '档位卡带换行类');
+  assert.equal(h.stat('Frame rate').className, 'zu-rc-stat', '其余卡不带');
+  assert.ok(h.tip().querySelector('style').innerHTML.indexOf('.zu-rc-tip .zu-rc-statwrap .v{white-space:normal;overflow-wrap:anywhere;line-height:1.15}') >= 0, '换行规则在 Tooltip 样式块里');
+  h.beat();
+  h.reply({ ok: true, diag: themeSample({ t: THEME_T0 + 1000 }, { frames: 660, qualityTier: 2, qualityReason: 'budget_over_3s' }) });
+  assert.equal(h.stat('Quality tier').querySelector('.v').innerHTML, 'no near snow');
+  assert.ok(html.indexOf('budget 16.7ms') >= 0);
+  h.ctx.zuRcTipDispose();
+});
+
+/* ---------- 第 1 轮审查（变异路 6 条存活）补锁：词表、场景行染色、错误码分支、回落副标、可选字段守卫、试用实例排序 ---------- */
+test('主题页签词表：档位原因／阶段／暂停原因逐项按词表映射（表驱动，任一词改坏即红）', () => {
+  const h = themeCtx();
+  open(h.ctx, 'theme');
+  let first = true;
+  const show = (diag) => { if (!first) h.beat(); first = false; h.reply({ ok: true, diag }); };
+  const card = () => h.stat('质量档位').querySelector('.v').innerHTML + '|' + h.stat('质量档位').querySelector('.s').innerHTML;
+  const rows = () => h.kv('阶段').children[1].innerHTML + '|' + h.kv('场景').children[1].innerHTML;
+  const cases = [
+    [{ qualityTier: 0, qualityReason: 'policy_adaptive' }, {}, () => card(), '完整|自适应起点'],
+    [{ qualityTier: 1, qualityReason: 'policy_balanced' }, {}, () => card(), '关飞屑|平衡策略'],
+    [{ qualityTier: 1, qualityReason: 'budget_under_15s' }, {}, () => card(), '关飞屑|连续 15 秒低于预算升档'],
+    [{ qualityTier: 2, qualityReason: 'recovered' }, {}, () => card(), '关近雪|长帧后恢复'],
+    [{ qualityTier: 3, qualityReason: 'budget_long_frame' }, {}, () => card(), '简化材质|长帧降档'],
+    [{}, { phase: 'mounting' }, () => rows(), '启动中|就绪'],
+    [{}, { phase: 'suspended', sceneReason: 'covered' }, () => rows(), '已暂停|就绪 · 被浮层盖住'],
+    [{}, { phase: 'suspended', sceneReason: 'visibility' }, () => rows(), '已暂停|就绪 · 窗口不可见'],
+    [{}, { scene: 'suspended', sceneReason: 'host_unavailable' }, () => rows(), '运行中|已暂停 · 宿主不可用'],
+    [{}, { scene: 'frozen', phase: 'ready' }, () => rows(), '就绪|已冻结'],
+    [{}, { appearance: 'light' }, () => h.kv('外观').children[1].innerHTML, '浅色'],
+  ];
+  for (const [scene, theme, read, want] of cases) {
+    show(themeSample({ theme: themeObj(theme) }, scene));
+    assert.equal(read(), want, JSON.stringify([scene, theme]));
+  }
+  h.ctx.zuRcTipDispose();
+});
+
+test('主题页签场景行染色：阶段降级或场景出错／降级时染黄，正常运行与单纯暂停不着色', () => {
+  const h = themeCtx();
+  open(h.ctx, 'theme');
+  const cls = () => h.kv('场景').children[1].className;
+  h.reply({ ok: true, diag: themeSample() });
+  assert.equal(cls(), '', 'running／ready：不着色');
+  h.beat(); h.reply({ ok: true, diag: themeSample({ theme: themeObj({ phase: 'degraded', sceneReason: 'budget_long_frame' }) }) });
+  assert.equal(cls(), 'zu-rc-yellow', '阶段 degraded');
+  assert.equal(h.kv('场景').children[1].innerHTML, '就绪 · 长帧降档');
+  h.beat(); h.reply({ ok: true, diag: themeSample({ theme: themeObj({ scene: 'failed' }) }) });
+  assert.equal(cls(), 'zu-rc-yellow', '场景 failed');
+  h.beat(); h.reply({ ok: true, diag: themeSample({ theme: themeObj({ scene: 'degraded' }) }) });
+  assert.equal(cls(), 'zu-rc-yellow', '场景 degraded');
+  h.beat(); h.reply({ ok: true, diag: themeSample({ theme: themeObj({ phase: 'suspended', sceneReason: 'covered' }) }) });
+  assert.equal(cls(), '', '被浮层盖住的暂停不是问题：不着色');
+  h.ctx.zuRcTipDispose();
+});
+
+test('主题页签错误原因：窗口不可读、通道不可用、超时与兜底原始码各有针对性文案', () => {
+  for (const [error, want] of [['unsupported_host', '当前窗口不是可读取的本地页'], ['receipt_timeout', '主题域通道不可用'], ['unavailable', '主题域通道不可用'],
+    ['timeout', '主进程 8 秒内没有回执'], ['init_failed', '错误码 init_failed'], ['diag_failed', '错误码 diag_failed']]) {
+    const h = themeCtx();
+    open(h.ctx, 'theme');
+    h.reply({ ok: false, error });
+    assert.ok(body(h.ctx).innerHTML.indexOf('读取主题诊断失败：' + want) >= 0, error + ' → ' + body(h.ctx).innerHTML.slice(0, 120));
+    h.ctx.zuRcTipDispose();
+  }
+});
+
+test('主题页签可选字段：雪花绘制回落原因作为副标显示；包省略 visibleFlakes 时雪花行只给总数、不留「可见 undefined」', () => {
+  const h = themeCtx();
+  open(h.ctx, 'theme');
+  h.reply({ ok: true, diag: themeSample({}, { flakePath: 'sprite', flakePathFallback: 'fx-no-instanced-quad' }) });
+  assert.equal(h.kv('雪花绘制').children[1].innerHTML, '精灵 <span class="zu-rc-sub">fx-no-instanced-quad</span>', '副标是真标签不是字面文本');
+  h.beat();
+  h.reply({ ok: true, diag: themeSample({ t: THEME_T0 + 500 }, { flakePath: 'sprite', flakePathFallback: '<b>glsl:boom</b>' }) });
+  assert.equal(h.kv('雪花绘制').children[1].innerHTML, '精灵 <span class="zu-rc-sub">&lt;b&gt;glsl:boom&lt;/b&gt;</span>', '回落原因里的 HTML 被转义');
+  h.beat();
+  const sc = { frames: 600, costMs: 0.4, qualityTier: 0, qualityReason: 'policy_adaptive', backend: 'pixi-webgl2', flakePath: 'instanced', totalFlakes: 312 };
+  h.reply({ ok: true, diag: themeSample({ t: THEME_T0 + 1000 }, sc) });
+  assert.equal(h.kv('雪花').children[1].innerHTML, '312');
+  h.beat();
+  h.reply({ ok: true, diag: themeSample({ t: THEME_T0 + 2000 }, { ...sc, visibleFlakes: 0 }) });
+  assert.equal(h.kv('雪花').children[1].innerHTML, '312 · 可见 0', '显式 0 照常显示：缺键与 0 是两回事');
+  h.ctx.zuRcTipDispose();
+});
+
+test('主题页签试用实例标记：钩子属于试用实例才标、属于实载实例不标；试用实例排在前面时仍按 mode 认实载', () => {
+  const TRIAL = 'c'.repeat(32);
+  const h = themeCtx({ sess: { state: 'ready', instances: [{ id: TRIAL, mode: 'trial' }, { id: THEME_INST, mode: 'live' }], lastFault: null } });
+  open(h.ctx, 'theme');
+  h.reply({ ok: true, diag: themeSample({ instance: TRIAL }) });
+  assert.ok(h.tip().innerHTML.indexOf('<span class="zu-rc-tag">试用实例</span>') >= 0, '读到的是试用实例的数：标出来');
+  h.beat();
+  h.reply({ ok: true, diag: themeSample({ instance: THEME_INST, t: THEME_T0 + 1000 }) });
+  assert.equal(h.tip().innerHTML.indexOf('试用实例'), -1, '钩子是实载实例：不标');
+  h.ctx.zuRcTipDispose();
+});
+
+test('文档隐藏时经 API 打开主题页签也不发首拍；切回可见后下一拍才发', () => {
+  const h = themeCtx(), ctx = h.ctx;
+  ctx.document.hidden = true;
+  open(ctx, 'theme');
+  assert.equal(h.requests.length, 0, '隐藏期进页签：首拍不发');
+  assert.ok(body(ctx).innerHTML.indexOf('正在读取主题诊断') >= 0);
+  h.beat(); h.beat();
+  assert.equal(h.requests.length, 0, '隐藏期心跳拍也不发');
+  ctx.document.hidden = false;
+  h.advance(400);
+  ctx.flush(1000);   /* 可见后的第一拍心跳（距上一拍只过了 400ms：首拍不受节拍门顺延） */
+  assert.equal(h.requests.length, 1, '切回可见：首拍立即发（隐藏期不留节拍痕迹）');
   ctx.zuRcTipDispose();
 });

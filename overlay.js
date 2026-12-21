@@ -50892,7 +50892,7 @@ function zuMuAnchorKeyDown(e) {
   function zuRcRcBlock(cfg, details) {
     var ids = [], i;
     var tab = details && typeof zuRcTipActiveTab === "function" ? String(zuRcTipActiveTab() || "overview") : "overview";   
-    var enabledOnly = !details || tab === "performance" || tab === "diagnostics";
+    var enabledOnly = !details || tab === "performance" || tab === "diagnostics" || tab === "theme";
     for (i = 0; i < ZU_RC_METRICS.length; i++) {
       if (enabledOnly && !cfg.metrics[ZU_RC_METRICS[i].id]) continue;
       ids.push(ZU_RC_METRICS[i].id);
@@ -54981,6 +54981,117 @@ function zuRcSetSync(panelEl) {
     if (vol.role === "project") res.title = t("项目卷", "Project volume") + " · " + res.title;
     return res;
   }
+
+
+
+
+
+  var ZU_RC_THEME_POLL_MS = 1000;       
+  var ZU_RC_THEME_FAIL_MS = 5000;       
+  var ZU_RC_THEME_TIMEOUT_MS = 8000;    
+  var ZU_RC_THEME_MIN_GAP_MS = 250;     
+  var ZU_RC_THEME_S = null;             
+  function zuRcThemeEnter() {
+    if (ZU_RC_THEME_S) return;
+    ZU_RC_THEME_S = { inflight: false, seq: 0, dog: 0, fails: 0, lastAt: 0, diag: null, err: null, fps: null, cost: null, upRate: null, upBytes: null };
+    zuRcThemeTick();
+  }
+  function zuRcThemeLeave() {
+    var s = ZU_RC_THEME_S;
+    if (!s) return;
+    ZU_RC_THEME_S = null;    
+    if (s.dog) { try { clearTimeout(s.dog); } catch (e) { } }
+  }
+   
+  function zuRcThemeTick() {
+    var s = ZU_RC_THEME_S, snap = null, sess = null, seq;
+    if (!s || s.inflight) return;
+    if (typeof zuThemeClient === "undefined" || !zuThemeClient || (typeof stale === "function" && stale())) return;
+     
+    if (typeof zuRcTipDocHidden === "function" && zuRcTipDocHidden()) return;
+    if (s.lastAt && Date.now() - s.lastAt < (s.fails >= 2 ? ZU_RC_THEME_FAIL_MS : ZU_RC_THEME_POLL_MS)) return;
+    try { snap = zuThemeClient.snapshot(); if (typeof zuThemeSession !== "undefined" && zuThemeSession) sess = zuThemeSession.status(); } catch (e) { return; }
+     
+    if (!snap || snap.activeThemeId === "builtin.native" || (sess && sess.state === "failed")) { s.lastAt = Date.now(); return; }
+    s.lastAt = Date.now();
+    s.inflight = true;
+    seq = ++s.seq;
+    s.dog = setTimeout(function () {
+      if (ZU_RC_THEME_S !== s || !s.inflight || s.seq !== seq) return;
+      s.inflight = false;
+      s.dog = 0;
+      zuRcThemeFail(s, "timeout");
+    }, ZU_RC_THEME_TIMEOUT_MS);
+    try {
+      zuThemeClient.request("theme-diag", {}, function (result) {
+        if (ZU_RC_THEME_S !== s || !s.inflight || s.seq !== seq) return;    
+        s.inflight = false;
+        if (s.dog) { try { clearTimeout(s.dog); } catch (e) { } s.dog = 0; }
+        if (!result || !result.ok || !result.diag) { zuRcThemeFail(s, (result && result.error) || "unavailable"); return; }
+        zuRcThemeAccept(s, result.diag);
+      });
+    } catch (e) { s.inflight = false; if (s.dog) { try { clearTimeout(s.dog); } catch (e2) { } s.dog = 0; } zuRcThemeFail(s, "unavailable"); }
+  }
+  function zuRcThemeRate(prev, next, sec) {
+    return typeof prev === "number" && typeof next === "number" && next >= prev ? (next - prev) / sec : null;
+  }
+  
+
+
+  function zuRcThemeAccept(s, d) {
+    var p = s.diag, sc = d.scene || null, ps = p && p.scene || null, sec, derived = false;
+    s.fails = 0;
+    s.err = null;
+    if (sc && ps && d.instance === p.instance && typeof sc.frames === "number" && typeof ps.frames === "number" &&
+        typeof d.t === "number" && typeof p.t === "number") {
+      sec = (d.t - p.t) / 1000;
+      if (sec > 0 && sec < ZU_RC_THEME_MIN_GAP_MS / 1000) { s.diag = d; zuRcThemeNotify(); return; }    
+      if (sec > 0 && sc.frames >= ps.frames) {
+        s.fps = Math.max(0, Math.min(240, (sc.frames - ps.frames) / sec));
+        s.upRate = zuRcThemeRate(ps.pileUploads, sc.pileUploads, sec);
+        s.upBytes = zuRcThemeRate(ps.pileUploadBytes, sc.pileUploadBytes, sec);
+        if (sc.frames > ps.frames && typeof sc.costMs === "number") s.cost = s.cost === null ? sc.costMs : s.cost + (sc.costMs - s.cost) * 0.35;
+        else if (sc.frames === ps.frames) s.cost = null;    
+        derived = true;
+      }
+    }
+    if (!derived) { s.fps = null; s.cost = null; s.upRate = null; s.upBytes = null; }    
+    s.diag = d;
+    zuRcThemeNotify();
+  }
+  function zuRcThemeFail(s, err) {
+    s.fails++;
+    s.err = String(err || "unavailable");
+    zuRcThemeNotify();
+  }
+  function zuRcThemeNotify() {
+    try { if (typeof zuRcTipRefresh === "function") zuRcTipRefresh(); } catch (e) { }
+  }
+  function zuRcThemeLiveId(sess) {
+    var list = sess && sess.instances, i;
+    if (!list) return null;
+    for (i = 0; i < list.length; i++) if (list[i] && list[i].mode === "live") return list[i].id;
+    return null;
+  }
+  
+
+
+  function zuRcThemeView() {
+    var out = { kind: "unavailable", snap: null, sess: null, s: null, live: null };
+    if (typeof zuThemeClient === "undefined" || !zuThemeClient) return out;
+    try { out.snap = zuThemeClient.snapshot(); } catch (e) { out.snap = null; }
+    if (typeof zuThemeSession !== "undefined" && zuThemeSession) { try { out.sess = zuThemeSession.status(); } catch (e) { } }
+    if (!out.snap) { out.kind = "loading"; return out; }
+    if (out.snap.activeThemeId === "builtin.native") { out.kind = "native"; return out; }
+    if (out.sess && out.sess.state === "failed") { out.kind = "failed"; return out; }
+    if (!ZU_RC_THEME_S) { out.kind = "loading"; return out; }
+    out.s = ZU_RC_THEME_S;
+    if (!out.s.diag) { out.kind = out.s.err ? "error" : "loading"; return out; }
+    if (!out.s.diag.theme && !out.s.diag.scene) { out.kind = "idle"; return out; }
+    out.kind = "ok";
+    out.live = zuRcThemeLiveId(out.sess);
+    return out;
+  }
  
   
 
@@ -55034,7 +55145,7 @@ function zuRcSetSync(panelEl) {
     ".zu-rc-ib:hover{background:var(--color-surface-hover,rgba(255,255,255,.08));color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa))}" +
     ".zu-rc-ib .zu-rc-ico{width:14px;height:14px}" +
     ".zu-rc-tabs{display:flex;align-items:center;gap:2px;padding:8px 10px 0;flex:none;flex-wrap:wrap}" +
-    ".zu-rc-tab{flex:1;min-width:0;white-space:nowrap;border:0;background:transparent;border-radius:5px;padding:5px 7px;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:calc(var(--ui-font-size,14px) - 3px);cursor:pointer;font-family:inherit}" +
+    ".zu-rc-tab{flex:1;min-width:max-content;white-space:nowrap;border:0;background:transparent;border-radius:5px;padding:5px 7px;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:calc(var(--ui-font-size,14px) - 3px);cursor:pointer;font-family:inherit}" +    
     ".zu-rc-tab:hover{background:var(--color-surface-hover,rgba(255,255,255,.08))}" +
     ".zu-rc-tab[aria-selected=\"true\"]{background:var(--color-surface-hover,rgba(255,255,255,.1));color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));font-weight:600}" +
     ".zu-rc-body{padding:12px 13px;overflow-y:auto;overflow-x:hidden;min-height:0;scrollbar-width:thin;scrollbar-color:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14))) transparent;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa))}" +
@@ -55048,6 +55159,7 @@ function zuRcSetSync(panelEl) {
     ".zu-rc-stat{border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));background:var(--zu-ui-c-surface,var(--color-card,#222));border-radius:7px;padding:9px;min-width:0}" +
     ".zu-rc-stat .k{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:calc(var(--ui-font-size,14px) - 4px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
     ".zu-rc-stat .v{font-size:calc(var(--ui-font-size,14px) + 6px);font-weight:600;line-height:1.3;margin-top:3px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+    ".zu-rc-tip .zu-rc-statwrap .v{white-space:normal;overflow-wrap:anywhere;line-height:1.15}" +    
     ".zu-rc-stat .s{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#8b8b8b));font-size:calc(var(--ui-font-size,14px) - 4px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
     ".zu-rc-track{height:2px;background:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:2px;overflow:hidden;margin-top:6px;max-width:none}" +
     ".zu-rc-track i{display:block;height:100%;border-radius:2px;background:currentColor}" +
@@ -55249,8 +55361,10 @@ function zuRcSetSync(panelEl) {
    
   function zuRcTipSec(t, extra) { return '<div class="zu-rc-sec">' + t + '<span style="flex:1;min-width:0"></span>' + (extra || "") + "</div>"; }
   function zuRcTipKv(k, v, cls) { return '<div class="zu-rc-kv"><span>' + k + '</span><b class="' + (cls || "") + '">' + v + "</b></div>"; }
-  function zuRcTipStat(k, val, sub, cls, pct) {
-    return '<div class="zu-rc-stat"><div class="k">' + k + '</div><div class="v ' + (cls || "") + '">' + val + '</div>' +
+  
+
+  function zuRcTipStat(k, val, sub, cls, pct, cardCls) {
+    return '<div class="zu-rc-stat' + (cardCls ? " " + cardCls : "") + '"><div class="k">' + k + '</div><div class="v ' + (cls || "") + '">' + val + '</div>' +
       (sub ? '<div class="s">' + sub + "</div>" : "") +
       (typeof pct === "number" ? '<div class="zu-rc-track ' + (cls || "") + '"><i style="width:' + Math.min(100, Math.max(0, pct)) + '%"></i></div>' : "") +
       "</div>";
@@ -56266,10 +56380,115 @@ function zuRcSetSync(panelEl) {
           "Event values at or above the critical threshold (" + badMs + "ms) turn yellow, " + redMs + "ms and above turn red; uncolored means only past the observation gate. Long frames, long tasks and frame stalls adjacent within " + zuRcTipGrpGapSec() + "s are grouped, and a long task inside the same long frame is folded into it.")));
   }
 
+  
+
+
+  var ZU_RC_TIP_THEME_TIERS = ["full", "no-debris", "no-near-snow", "simple-material"];    
+  var ZU_RC_TIP_THEME_WORDS = {
+    adaptive: ["自适应", "adaptive"], balanced: ["平衡", "balanced"], eco: ["节能", "eco"], dark: ["深色", "dark"], light: ["浅色", "light"],
+    instanced: ["实例化批绘", "instanced"], sprite: ["精灵", "sprites"],
+    full: ["完整", "full"], "no-debris": ["关飞屑", "no debris"], "no-near-snow": ["关近雪", "no near snow"], "simple-material": ["简化材质", "simple material"],
+    policy_adaptive: ["自适应起点", "adaptive start"], policy_balanced: ["平衡策略", "balanced policy"],
+    budget_over_3s: ["连续 3 秒超预算降档", "over budget → down"], budget_under_15s: ["连续 15 秒低于预算升档", "under budget → up"],
+    recovered: ["长帧后恢复", "recovered"], budget_long_frame: ["长帧降档", "long-frame degrade"],
+    ready: ["就绪", "ready"], running: ["运行中", "running"], mounting: ["启动中", "starting"], suspended: ["已暂停", "suspended"],
+    degraded: ["已降级", "degraded"], failed: ["出错", "failed"], disabled: ["未启用", "disabled"], disposed: ["已销毁", "disposed"], idle: ["空闲", "idle"],
+    covered: ["被浮层盖住", "covered"], hidden: ["窗口隐藏", "window hidden"], visibility: ["窗口不可见", "window invisible"], blur: ["窗口失焦", "window blurred"],
+    host_unavailable: ["宿主不可用", "host unavailable"], host_changed: ["宿主已变化", "host changed"], resume_refused: ["恢复被拒", "resume refused"],
+    frozen: ["已冻结", "frozen"], freezing: ["冻结中", "freezing"], thawing: ["解冻中", "thawing"], waiting: ["等待冻结", "waiting"]
+  };
+  function zuRcTipThemeWord(key) {
+    var w = key != null && Object.prototype.hasOwnProperty.call(ZU_RC_TIP_THEME_WORDS, key) ? ZU_RC_TIP_THEME_WORDS[key] : null;
+    return w ? L(w[0], w[1]) : (key === null || key === undefined || key === "" ? "—" : String(key));
+  }
+   
+  function zuRcTipThemeBackend(b) {
+    var m = /^pixi-(webgl2|webgl1|unknown)(?:-([\w.]+))?$/.exec(String(b || ""));
+    if (m) return "Pixi · " + (m[1] === "unknown" ? L("未知 GL", "unknown GL") : m[1] === "webgl2" ? "WebGL2" : "WebGL1") + (m[2] ? " · GLSL " + m[2] : "");
+    if (b === "canvas2d") return "Canvas2D";
+    return b ? String(b) : "—";
+  }
+  function zuRcTipThemeErrText(err) {
+    if (err === "invalid_request") return L("主进程不认识 theme-diag（运行目录的主进程主题域还没更新到这一代）", "the main process does not know theme-diag (its theme domain is not updated yet)");
+    if (err === "unsupported_host") return L("当前窗口不是可读取的本地页", "this window is not a readable local page");
+    if (err === "timeout") return L("主进程 8 秒内没有回执", "no reply from the main process within 8s");
+    if (err === "unavailable" || err === "receipt_timeout") return L("主题域通道不可用", "theme channel unavailable");
+    return L("错误码 ", "error ") + String(err || "unknown");
+  }
+  function zuRcTipTheme() {
+    var v = typeof zuRcThemeView === "function" ? zuRcThemeView() : null;
+    var fault = v && v.sess && v.sess.lastFault ? String(v.sess.lastFault.code || "unknown") : "unknown";
+    if (!v) return zuRcTipInfo(L("主题监控模块未加载（分片缺失）。", "Theme monitoring module is not loaded."), true);
+    if (v.kind === "unavailable") return zuRcTipInfo(L("主题域未就绪：当前宿主或主进程不支持动态主题。", "Theme domain is not ready: this host or main process does not support dynamic themes."), true);
+    if (v.kind === "native") return zuRcTipInfo(L("当前使用原生主题，没有动态主题开销。", "The native theme is in use; there is no dynamic theme cost."));
+    if (v.kind === "failed") return zuRcTipInfo(zuRcEsc(L("主题场景运行出错（", "The theme scene failed (") + fault + L("）。可在 ⚙ → 主题 里重新应用，或切回原生。", "). Re-apply it under ⚙ → Theme, or switch back to native.")), true);
+    if (v.kind === "loading") return zuRcTipInfo(L("正在读取主题诊断…", "Reading theme diagnostics…"));
+    if (v.kind === "error") return zuRcTipInfo(zuRcEsc(L("读取主题诊断失败：", "Could not read theme diagnostics: ") + zuRcTipThemeErrText(v.s.err)), true);
+    if (v.kind === "idle") return zuRcTipInfo(L("主题包还没有在这个窗口里跑起来，暂无可读的诊断。", "The theme pack is not running in this window yet; nothing to read."), true);
+    var snap = v.snap, s = v.s, d = s.diag, th = d.theme || {}, sc = d.scene || null, i, c, list, px = 0;
+    var lock = snap.lock && snap.lock.themeId === snap.activeThemeId ? snap.lock : null;
+    var trial = !!(d.instance && v.live && d.instance !== v.live);    
+    var paused = s.fps !== null && s.fps < 0.5;
+     
+    var h = '<div class="zu-rc-kv"><span>' + zuRcEsc(L("主题", "Theme")) + '</span><b>' + zuRcEsc(snap.activeThemeId + (lock && lock.version ? " · " + lock.version : "")) +
+      (trial ? ' <span class="zu-rc-tag">' + zuRcEsc(L("试用实例", "trial instance")) + "</span>" : "") + "</b></div>";
+    if (s.err) h += zuRcTipInfo(zuRcEsc(L("最近一次读取失败（", "The last read failed (") + zuRcTipThemeErrText(s.err) + L("）；下面是上一次读到的样本。", "); showing the previous sample.")), true);
+    
+
+    var budget = 1000 / 60;
+    var fpsTxt = s.fps === null ? "—" : paused ? L("已暂停", "paused") : Math.round(s.fps) + " fps";
+    var fpsCls = s.fps === null || paused ? "zu-rc-dim" : s.fps >= 50 ? "zu-rc-green" : s.fps >= 25 ? "zu-rc-yellow" : "zu-rc-red";
+    var costCls = s.cost === null ? "zu-rc-dim" : s.cost >= budget ? "zu-rc-red" : s.cost >= budget * 0.25 ? "zu-rc-yellow" : "zu-rc-green";
+    var tierKey = sc && typeof sc.qualityTier === "number" ? ZU_RC_TIP_THEME_TIERS[sc.qualityTier] || null : null;
+    var tierCls = !tierKey ? "zu-rc-dim" : /^budget_/.test(String(sc.qualityReason || "")) ? "zu-rc-yellow" : "zu-rc-blue";
+     
+    var cards = '<div class="zu-rc-statgrid">' +
+      zuRcTipStat(zuRcEsc(L("帧率", "Frame rate")), zuRcEsc(fpsTxt), zuRcEsc(L("包内帧计数差分", "frame-counter delta")), fpsCls) +
+      zuRcTipStat(zuRcEsc(L("场景耗时", "Scene cost")), zuRcEsc(s.cost === null ? "—" : zuRcFmtMs(s.cost)), zuRcEsc(L("预算 ", "budget ") + budget.toFixed(1) + "ms"), costCls) +
+      zuRcTipStat(zuRcEsc(L("质量档位", "Quality tier")), zuRcEsc(tierKey ? zuRcTipThemeWord(tierKey) : "—"),
+        zuRcEsc(sc && sc.qualityReason != null ? zuRcTipThemeWord(sc.qualityReason) : L("包未提供", "not provided")), tierCls, null, "zu-rc-statwrap") +
+      "</div>";
+    function num(v2) { return typeof v2 === "number" ? zuRcFmtInt(v2) : "—"; }
+    var rows = zuRcTipSec(zuRcEsc(L("渲染", "Rendering"))) +
+      zuRcTipKv(zuRcEsc(L("后端", "Backend")), zuRcEsc(sc && sc.backend ? zuRcTipThemeBackend(sc.backend) : "—")) +
+       
+      zuRcTipKv(zuRcEsc(L("雪花绘制", "Flake path")), sc && sc.flakePath ? zuRcEsc(zuRcTipThemeWord(sc.flakePath)) +
+        (sc.flakePathFallback ? ' <span class="zu-rc-sub">' + zuRcEsc(String(sc.flakePathFallback)) + "</span>" : "") : "—") +
+      zuRcTipKv(zuRcEsc(L("性能模式", "Performance mode")), zuRcEsc(snap.runtime && snap.runtime.quality ? zuRcTipThemeWord(snap.runtime.quality) : "—")) +
+      zuRcTipKv(zuRcEsc(L("外观", "Appearance")), zuRcEsc(th.appearance ? zuRcTipThemeWord(th.appearance) : "—"));
+     
+    if (sc) {
+      rows += zuRcTipSec(zuRcEsc(L("负载", "Load"))) +
+        zuRcTipKv(zuRcEsc(L("雪花", "Flakes")), zuRcEsc(typeof sc.totalFlakes === "number" ? num(sc.totalFlakes) + (typeof sc.visibleFlakes === "number" ? L(" · 可见 ", " · visible ") + num(sc.visibleFlakes) : "") : "—")) +
+        zuRcTipKv(zuRcEsc(L("积雪上传", "Pile uploads")), zuRcEsc(s.upRate === null && s.upBytes === null ? "—" :
+          (s.upRate === null ? "—" : num(s.upRate) + L(" 次/s", "/s")) + (s.upBytes === null ? "" : " · " + zuRcFmtRate(s.upBytes)))) +
+        zuRcTipKv(zuRcEsc(L("累计帧", "Frames drawn")), zuRcEsc(num(sc.frames)));
+    }
+     
+    if (v.live) {
+      try {
+        list = document.querySelectorAll('.zu-theme-layer[data-zu-theme-instance="' + v.live + '"] canvas');
+        for (i = 0; i < list.length; i++) { c = list[i]; px += (Number(c.width) || 0) * (Number(c.height) || 0); }
+      } catch (e) { px = 0; }
+    }
+    rows += zuRcTipSec(zuRcEsc(L("资源", "Resources"))) +
+      zuRcTipKv(zuRcEsc(L("画布", "Canvases")), zuRcEsc(typeof th.canvases === "number" ? num(th.canvases) + (px > 0 ? " · " + (px / 1e6).toFixed(1) + " MP" : "") : "—")) +
+      zuRcTipKv(zuRcEsc(L("纹理", "Textures")), zuRcEsc(num(th.textures))) +
+      zuRcTipKv(zuRcEsc(L("监听器 / 定时器", "Listeners / timers")), zuRcEsc(typeof th.listeners === "number" && typeof th.tickers === "number" ? num(th.listeners) + " / " + num(th.tickers) : "—")) +
+      zuRcTipKv(zuRcEsc(L("音频上下文", "Audio contexts")), zuRcEsc(num(th.audioContexts)));
+    rows += zuRcTipSec(zuRcEsc(L("状态", "Status"))) +
+      zuRcTipKv(zuRcEsc(L("阶段", "Phase")), zuRcEsc(th.phase ? zuRcTipThemeWord(th.phase) : "—")) +
+      zuRcTipKv(zuRcEsc(L("场景", "Scene")), zuRcEsc(th.scene !== null && th.scene !== undefined && th.scene !== "" ? zuRcTipThemeWord(th.scene) +
+        (th.sceneReason ? " · " + zuRcTipThemeWord(th.sceneReason) : "") : "—"), th.phase === "degraded" || th.scene === "degraded" || th.scene === "failed" ? "zu-rc-yellow" : "");
+    if (th.dropped > 0) rows += zuRcTipKv(zuRcEsc(L("丢弃的未知消息", "Dropped unknown msgs")), zuRcEsc(num(th.dropped)), "zu-rc-yellow");
+    return h + cards + rows + '<div class="zu-rc-note">' + zuRcEsc(L("约每秒经主进程只读一次主题包的诊断钩子，不改主题设置；帧耗时分位与掉帧率只在主题调试模式暴露，这里只有最近帧抽样。",
+      "Reads the theme pack's read-only diagnostics about once a second via the main process and never touches theme settings; frame-time percentiles and the drop ratio exist only in the theme's debug mode, so this is a sampled last frame.")) + "</div>";
+  }
+
    
   function zuRcTipTabs() {
     var all = [["overview", L("总览", "Overview")], ["system", L("系统", "System")], ["electron", L("应用", "App")],
-      ["plugin", L("插件", "Plugin")], ["performance", L("性能", "Performance")], ["diagnostics", L("诊断", "Diagnostics")]];
+      ["plugin", L("插件", "Plugin")], ["performance", L("性能", "Performance")], ["theme", L("主题", "Theme")], ["diagnostics", L("诊断", "Diagnostics")]];
     var sc = zuRcTipScopes(), out = [], i;
     for (i = 0; i < all.length; i++) {
       if (["system", "electron", "plugin"].indexOf(all[i][0]) >= 0 && sc.map(function (s) { return s.id; }).indexOf(all[i][0]) < 0) continue;
@@ -56293,6 +56512,7 @@ function zuRcSetSync(panelEl) {
     if (ZU_RC_TIP_TAB === "electron") return zuRcTipElectron();
     if (ZU_RC_TIP_TAB === "plugin") return zuRcTipPlugin();
     if (ZU_RC_TIP_TAB === "performance") return zuRcTipPerf();
+    if (ZU_RC_TIP_TAB === "theme") return zuRcTipTheme();
     if (ZU_RC_TIP_TAB === "diagnostics") return zuRcTipDiag();
     return zuRcTipOverview();
   }
@@ -56550,6 +56770,16 @@ function zuRcSetSync(panelEl) {
       return typeof document !== "undefined" && !!document && document.hidden === true;
     } catch (e) { return false; }
   }
+   
+  function zuRcTipThemeSync() {
+    try {
+      if (ZU_RC_TIP_OPEN && ZU_RC_TIP_TAB === "theme" && !zuRcTipMobile()) { if (typeof zuRcThemeEnter === "function") zuRcThemeEnter(); }
+      else if (typeof zuRcThemeLeave === "function") zuRcThemeLeave();
+    } catch (e) { }
+  }
+  function zuRcTipThemeTick() {
+    try { if (typeof zuRcThemeTick === "function") zuRcThemeTick(); } catch (e) { }
+  }
   function zuRcTipAgeStart() {
     if (ZU_RC_TIP_AGE_T || typeof setTimeout !== "function") return;
     ZU_RC_TIP_AGE_T = setTimeout(function () {
@@ -56557,7 +56787,10 @@ function zuRcSetSync(panelEl) {
       if (!ZU_RC_TIP_OPEN || stale() || zuRcTipMobile()) return;
       
 
-      if (!zuRcTipDocHidden()) { try { if (zuRcTipBgDue()) zuRcTipRender(false); } catch (e) { return; } }
+      if (!zuRcTipDocHidden()) {
+        if (ZU_RC_TIP_TAB === "theme") zuRcTipThemeTick();    
+        try { if (zuRcTipBgDue()) zuRcTipRender(false); } catch (e) { return; }
+      }
       zuRcTipAgeStart();
     }, 1000);
     if (ZU_RC_TIP_AGE_T && typeof ZU_RC_TIP_AGE_T.unref === "function") ZU_RC_TIP_AGE_T.unref();
@@ -56615,6 +56848,7 @@ function zuRcSetSync(panelEl) {
     ZU_RC_TIP.style.display = "flex";
     zuRcTipPlace();
     zuRcTipAgeStart();
+    zuRcTipThemeSync();
   }
    
   function zuRcTipHide() {
@@ -56643,6 +56877,7 @@ function zuRcSetSync(panelEl) {
     ZU_RC_TIP_ANCHOR = null;
     ZU_RC_TIP_EVTKEY = "";
     zuRcTipDiagReset();
+    zuRcTipThemeSync();    
     if (ZU_RC_TIP) ZU_RC_TIP.style.display = "none";
   }
   function zuRcTipIsOpen() { return !!ZU_RC_TIP_OPEN; }
@@ -56665,6 +56900,7 @@ function zuRcSetSync(panelEl) {
     ZU_RC_TIP_ANCHOR = null;
     ZU_RC_TIP_EVTKEY = "";
     zuRcTipDiagReset();
+    zuRcTipThemeSync();    
     if (ZU_RC_TIP) {
       ZU_RC_TIP.removeEventListener("mouseenter", zuRcTipOnEnter);
       ZU_RC_TIP.removeEventListener("mouseleave", zuRcTipOnLeave);
@@ -56803,6 +57039,7 @@ function zuRcSetSync(panelEl) {
       ZU_RC_TIP_EVTKEY = "";
       zuRcTipDiagReset();
       zuRcTipRender(true, true);    
+      zuRcTipThemeSync();    
       
 
       try { if (typeof sysmonWantRecalc === "function") sysmonWantRecalc(true); } catch (eWr3) { }
@@ -66390,7 +66627,10 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v851";   // v850 old → v851 new（主题包版本顺延：snowtale 1.3.1→1.3.2、snowtale.schema 1.1.0→1.1.1——冰棱每帧写回宽高不再回弹闪烁、
+    var VERSION = "v852";   // v851 old → v852 new（资源与性能监控加「主题」页签：动态主题包跑在隔离世界、它自带的只读诊断钩子主世界读不到——主进程主题域新增只读动作 theme-diag
+    
+    
+    
     
     
     
