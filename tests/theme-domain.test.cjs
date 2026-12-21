@@ -610,3 +610,48 @@ test("SnowFX 4.1 热换安全：运行中的旧 store／contract（没有 migrat
   assert.equal(s.h.inst.health().ok, true, "域健康；异步路径上也没有抛错");
   assert.ok(getCalls >= 1, "读路径确实走过 store.get");
 });
+
+/* ---------- 自动同步门闩回滚（2026-12-21 真机）：清单同步成功后的更新以错误收场，同代内下次 theme-sync 不得 skipped ---------- */
+test("theme-sync：同步成功后自动更新失败（对象校验不过）→ 门闩放开，同代重试不 skipped；用户取消的不放开", async () => {
+  const s = setup();
+  await s.install();   // snowtale 1.0.1 激活，seq 7 清单已落盘
+  const v2 = s.fx.buildCatalog({ versions: { snowtale: "1.2.4", fx: "1.1.0" }, sequence: 8 });
+  s.transport.push({ body: v2.bytes });
+  const r = await s.h.request(s.wc, { action: "theme-sync", protocol: 1 });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.themes.find((t) => t.themeId === "snowtale").latest.version, "1.2.4");
+  assert.equal((await s.h.request(s.wc, { action: "theme-sync", protocol: 1 })).skipped, true, "成功同步之后、更新之前照常占门");
+
+  /* 渲染端 zuThemeAutoSync 随即对活动主题发 update；新版本对象字节不对 → integrity_failed 收场 */
+  const doc = s.store.get().doc;
+  const asset = v2.obj.packages.find((p) => p.id + "@" + p.version === "snowtale@1.2.4").assetName;
+  s.transport.push({ match: (url) => url.endsWith(asset), body: Buffer.alloc(64, 7) });
+  const p = await s.h.request(s.wc, { action: "theme-prepare", protocol: 1, themeId: "snowtale", intent: "update",
+    expectedRevision: doc.revision, lang: "zh", tokens: TOKENS });
+  assert.equal(p.ok, true, JSON.stringify(p));
+  for (let i = 0; i < 400; i++) { await s.h.flush(8); if (s.h.inst.api.debugOps().get(p.operationId).finished) break; }
+  const op = s.h.inst.api.debugOps().get(p.operationId);
+  assert.equal(op.finished, true);
+  assert.ok(op.error && op.error !== "cancelled", "更新以真实错误收场：" + op.error);
+
+  /* 门闩已放开：同代再同步不被 skipped（同号同字节清单幂等接受） */
+  s.transport.push({ body: v2.bytes });
+  const again = await s.h.request(s.wc, { action: "theme-sync", protocol: 1 });
+  assert.equal(again.ok, true, JSON.stringify(again));
+  assert.notEqual(again.skipped, true, "更新失败后同代 theme-sync 必须重跑，不能等到宿主重启");
+
+  /* 用户取消的更新：不放开（下次启动不自动重试） */
+  const c = setup();
+  await c.install();
+  c.transport.push({ body: v2.bytes });
+  assert.equal((await c.h.request(c.wc, { action: "theme-sync", protocol: 1 })).ok, true);
+  const cdoc = c.store.get().doc;
+  const cp = await c.h.request(c.wc, { action: "theme-prepare", protocol: 1, themeId: "snowtale", intent: "update",
+    expectedRevision: cdoc.revision, lang: "zh", tokens: TOKENS });
+  assert.equal(cp.ok, true, JSON.stringify(cp));
+  const cancelled = await c.h.request(c.wc, { action: "theme-cancel", protocol: 1, operationId: cp.operationId });
+  for (let i = 0; i < 200; i++) { await c.h.flush(8); if (c.h.inst.api.debugOps().get(cp.operationId).finished) break; }
+  const cop = c.h.inst.api.debugOps().get(cp.operationId);
+  assert.equal(cop.stage, "cancelled", "取消收场（theme-cancel 回执 " + JSON.stringify(cancelled) + "）");
+  assert.equal((await c.h.request(c.wc, { action: "theme-sync", protocol: 1 })).skipped, true, "用户取消不放开门闩");
+});

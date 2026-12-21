@@ -550,6 +550,11 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  if (op.tt !== null) { try { clearTimeout(op.tt); } catch (e) {} op.tt = null; }
  for (const [token, entry] of Array.from(tTok)) if (entry.operationId === op.id) tTok.delete(token);
  op.stage = error ? "failed" : op.cx ? "cancelled" : "done";
+ /* 自动同步门闩回滚：syncAll 的 synced 只覆盖「拉清单」自身的失败路径；清单同步成功后由渲染端自动发起的更新
+  * 若以错误收场（典型：窗口不可见时试运行拿不到首帧，BOOT_MS 后 init_failed），原先不回滚——同代主题域内
+  * 之后每次浮层启动都被 skipped，直到宿主完全重启（2026-12-21 真机：清单 506 已接受、新锁已备好，主题连停三轮
+  * 热重载不升）。出错即放开，下次浮层启动重试；用户取消的不放开——尊重取消，不在下次启动又自动去更。 */
+ if (error && error !== "cancelled" && !op.cx) synced = false;
  progress(op, { stage: op.stage, error: error || undefined, detail: detail || undefined, transferred: op.tr, cached: op.cached, cancellable: false }, true);
  for (const w of op.dw.splice(0)) w();
  setTimeout(() => { ops.delete(op.id); }, KEEP_MS);

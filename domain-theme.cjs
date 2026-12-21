@@ -550,6 +550,11 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExp
  if (op.tt !== null) { try { clearTimeout(op.tt); } catch (e) {} op.tt = null; }
  for (const [token, entry] of Array.from(tTok)) if (entry.operationId === op.id) tTok.delete(token);
  op.stage = error ? "failed" : op.cx ? "cancelled" : "done";
+ 
+
+
+
+ if (error && error !== "cancelled" && !op.cx) synced = false;
  progress(op, { stage: op.stage, error: error || undefined, detail: detail || undefined, transferred: op.tr, cached: op.cached, cancellable: false }, true);
  for (const w of op.dw.splice(0)) w();
  setTimeout(() => { ops.delete(op.id); }, KEEP_MS);
