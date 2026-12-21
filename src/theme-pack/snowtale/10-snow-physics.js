@@ -3024,11 +3024,12 @@ function zuSnowCreateSimulation(opts) {
   }
   /* ── SnowFX 4.1 · F7–F10：AI 联动（Core 归一后的快照与事件经 provider 转来；schema 1.1.1 起默认开） ── */
   var aiOn = false, aiLevel = 0, aiTarget = 0, aiPhase = "unknown", aiSpeedTps = null, aiSeenAt = -1e9, aiRiskLevel = 0, aiRiskAt = -1e9,
-    aiSuccessAt = -1e9, aiErrorAt = -1e9, aiPulseAt = -1e9;
-  var AI_CELEBRATE_COOLDOWN = 30, AI_ERROR_COOLDOWN = 10, AI_PULSE_MIN_GAP = 0.2, AI_SPEED_TTL = 3;
+    aiSuccessAt = -1e9, aiErrorAt = -1e9, aiPulseAt = -1e9, aiBurstAt = -1e9;
+  var AI_CELEBRATE_COOLDOWN = 30, AI_ERROR_COOLDOWN = 10, AI_PULSE_MIN_GAP = 0.2, AI_SPEED_TTL = 3, AI_BURST_COOLDOWN = 12;
   /* 相位基线（1.3.2）：没有速度样本（tps 为 null／过期）时生成／工具也该有看得出的天气——此前目标恒为 0，
-   * 速率源一缺整条联动就没动静。思考给小风；空闲／未知恒为 0。 */
-  var AI_ACTIVE_BASE = 0.4, AI_THINK_CAP = 0.3;
+   * 速率源一缺整条联动就没动静。思考给小风；空闲／未知恒为 0。（1.3.2 后段：基线再抬到 0.55／0.45——
+   * 用户默认暴雪强风下 0.4 的耦合量被基线天气淹没，实测感知不到。） */
+  var AI_ACTIVE_BASE = 0.55, AI_THINK_CAP = 0.45;
   function setAiEnabled(enabled) {
     if (typeof enabled !== "boolean") return false;
     aiOn = enabled;
@@ -3039,7 +3040,13 @@ function zuSnowCreateSimulation(opts) {
     if (aiOn && ai === null) { aiPhase = "unknown"; aiSpeedTps = null; aiTarget = 0; aiRiskLevel = 0; return true; }   /* Core 撤回 ai：全部回中性 */
     if (!aiOn || !ai || typeof ai !== "object") return false;
     var phases = ["idle", "thinking", "generating", "tool", "unknown"];
+    var wasQuiet = aiPhase === "idle" || aiPhase === "unknown" || aiPhase === "thinking";
     aiPhase = phases.indexOf(ai.phase) >= 0 ? ai.phase : "unknown";
+    /* 开场爆发（1.3.2 后段）：从安静态踏入生成／工具的一刻来一阵暴雪（12s 冷却）——发送消息的瞬间
+     * 天气立刻迎头一变，是整条联动里最可感的一下；只点火 blizzardT，不动粒子预算。 */
+    if (wasQuiet && (aiPhase === "generating" || aiPhase === "tool") && activeClock - aiBurstAt >= AI_BURST_COOLDOWN) {
+      aiBurstAt = activeClock; blizzardT = Math.max(blizzardT, 2.2);
+    }
     var tps = typeof ai.speedTps === "number" && isFinite(ai.speedTps) ? Math.max(0, Math.min(2000, ai.speedTps)) : null;
     /* 速度过期（Core 的 TTL 到了会送 null）：生成／工具退到相位基线、思考退到小风，其余回中性。
      * 空闲／未知恒为 0；思考有速度时也只到 AI_THINK_CAP。 */
@@ -4346,12 +4353,14 @@ function zuSnowCreateSimulation(opts) {
       if (blizzardClock >= 45) { blizzardT = 4.0; blizzardClock = 0; }
     }
     /* SnowFX 4.1 · F7：AI 速度→天气目标。目标 = log1p(tps/40)/log1p(2000/40)（tps 钳 0..2000；null/过期按相位基线，
-     * 见 setAiState），上升时间常数 1.2s、回落 2s；放大阵风幅度（×(1+2.4·level)）并加一股慢摆的横向推风
-     * （≤±70px/s·level，周期约 27s）——只放大阵风时肉眼分不出（1.3.2 加强）。不改粒子预算、不进账本；
-     * 关闭或 level=0 时乘数恰为 1、推风恰为 0。 */
+     * 见 setAiState），上升时间常数 1.2s、回落 2s；放大阵风幅度（×(1+2.4·level)）、加一股慢摆横向推风
+     * （≤±150px/s·level，周期约 12.6s）与一股顺向的平均风推升（+130px/s·level），并在逐步积分里抬落速
+     * （×(1+0.45·level)，见下方 flake.vy）。（1.3.2 后段：用户默认暴雪＋0.7 强风时屏上雪量已饱和、风场本就
+     * 混乱，0.4 基线＋±70 摆动淹没在噪声里——把可感通道换成「平均风＋落速＋开场爆发」，幅度全面加大。）
+     * 不改粒子预算、不进账本；关闭或 level=0 时乘数恰为 1、推风恰为 0、落速恰为原值。 */
     aiTick(stepSize);
     var blizzardBoost = (blizzardT > 0 ? 2.2 : 1) * (1 + 2.4 * aiLevel);
-    var aiDrift = aiLevel * 70 * Math.sin(activeClock * 0.23);
+    var aiDrift = aiLevel * 150 * Math.sin(activeClock * 0.5);
     if (meteorsEnabled && !(automatic && automatic.busy) && !meteors.length) {
       meteorClock += stepSize;
       if (meteorClock >= 20 + (random() || 0) * 16) {
@@ -4392,7 +4401,7 @@ function zuSnowCreateSimulation(opts) {
      * wind = windBias*150 + gust, gustScale = 0.75 + intensityFraction*1.10. */
     var intensity = automatic ? Math.max(0, Math.min(1, (automatic.density - 40) / 910)) : 0;
     var gust = (14 * Math.sin(activeClock * 0.11) + 9 * Math.sin(activeClock * 0.37 + 1.3) + 6 * Math.sin(activeClock * 0.9 + 0.4)) * (0.75 + intensity * 1.10) * blizzardBoost;
-    var windBase = automatic ? automatic.wind * 150 + gust + aiDrift : 0;
+    var windBase = automatic ? automatic.wind * 150 + gust + aiDrift + aiLevel * 130 : 0;
     /* SnowFX 4.1 · F5：风场是物理层的单一来源，两个绘制后端经 wind() 读同一组数（围巾摆动相位、
      * 雪尘、鼠标局部风都在它上面合成）；不进 snapshot——快照形状与既有固定种子回归逐位不变。 */
     windNow.x = windBase; windNow.t = activeClock;
@@ -4410,7 +4419,8 @@ function zuSnowCreateSimulation(opts) {
         var kY = 1 - Math.exp(-stepSize / 0.65);
         var lift = Math.sin(activeClock * 0.85 + (flake.phase || 0) + flake.x * 0.005) * (flake.layer === 0 ? 1.8 : 3.6);
         flake.vx += (targetVx - flake.vx) * kX;
-        flake.vy += (Math.max(10, (flake.targetVy || flake.vy) + lift) - flake.vy) * kY;
+        /* F7 落速增益：AI 活跃时雪整体加速下落（×(1+0.45·level)），屏上最直观的运动学变化；level=0 恰为原值。 */
+        flake.vy += (Math.max(10, (flake.targetVy || flake.vy) * (1 + 0.45 * aiLevel) + lift) - flake.vy) * kY;
         if (flake.rotSpeed) flake.rotation = ((flake.rotation || 0) + stepSize * flake.rotSpeed) % 6.283185;
         if (flake.tumbleSpeed) flake.tumblePhase = ((flake.tumblePhase || 0) + stepSize * flake.tumbleSpeed) % 6.283185;
       }
