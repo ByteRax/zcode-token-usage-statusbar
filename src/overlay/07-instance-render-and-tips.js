@@ -3460,7 +3460,8 @@
     }
     /* v97：live chip（生成速度）的 tooltip 内容——子代理速率是渲染端实时状态（不在泵
      * 快照里），html() 整条渲染与 updateLive 原地改字两条路径都要能生成，抽出共用。
-     * 运行中的每个子代理一行（…sid4 · 估 X t/s），并行 ≥2 个时先给合计行。 */
+     * 运行中的每个子代理一行（…sid4 · 估 X t/s），并行 ≥2 个时先给合计行；v846 起不
+     * 限工具态，主会话生成/思考期有新鲜槽位同样列出（issue 1009）。 */
     function buildLiveTipLegacy(speedView) {   /* 重落线（#863 merge）：名字让给 HUD 包装器，经典实现改 Legacy */
 
       /* v215 速度统计卡 live 态：scope=生成中估算；主读数=状态词/估算值（speedView.cls
@@ -3516,24 +3517,25 @@
           "Last 10 turns: weighted real speed of each completed turn (all its model requests, Σrated output ÷ Σgeneration time), oldest → newest; tool waits excluded, sub-agents excluded."));
       }
       function extraHtml() {
+        /* v846（issue 1009）：明细不再锁工具态——主会话生成/思考期同样列出（后台子
+         * 代理在主会话跑正文时也看得见各自速度与合计）；仍只由槽位新鲜度驱动（3 秒
+         * 内），无槽位时不出行。 */
         var out = "";
-        if (isTool) {
-          var sids = [], now = Date.now();
-          for (var sid in subRate.slots) sids.push(sid);
-          sids.sort();
-          var fresh = 0;
-          for (var i = 0; i < sids.length; i++) {
-            var sl = subRate.slots[sids[i]];
-            if (sl.rate != null && now - sl.at <= 3000) fresh++;
-          }
-          if (sids.length) {
-            if (fresh > 1) out += '<div class="zu-stat-note">' + escHtml(L("合计 估 ", "Sum est ") + subRate.sum.rate.toFixed(1) + L(" t/s（", " t/s (") + fresh + L(" 个）", " running)")) + '</div>';
-            for (var j = 0; j < sids.length; j++) {
-              var s2 = subRate.slots[sids[j]];
-              var tail = String(sids[j]).slice(-4);
-              out += '<div class="zu-stat-note">' + escHtml(L("子代理 …" + tail + " ", "agent …" + tail + " ") +
-                (s2.rate != null && now - s2.at <= 3000 ? L("估 ", "est ") + s2.rate.toFixed(1) + L(" t/s", " t/s") : L("估算中…", "estimating…"))) + '</div>';
-            }
+        var sids = [], now = Date.now();
+        for (var sid in subRate.slots) sids.push(sid);
+        sids.sort();
+        var fresh = 0;
+        for (var i = 0; i < sids.length; i++) {
+          var sl = subRate.slots[sids[i]];
+          if (sl.rate != null && now - sl.at <= 3000) fresh++;
+        }
+        if (sids.length) {
+          if (fresh > 1) out += '<div class="zu-stat-note">' + escHtml(L("合计 估 ", "Sum est ") + subRate.sum.rate.toFixed(1) + L(" t/s（", " t/s (") + fresh + L(" 个）", " running)")) + '</div>';
+          for (var j = 0; j < sids.length; j++) {
+            var s2 = subRate.slots[sids[j]];
+            var tail = String(sids[j]).slice(-4);
+            out += '<div class="zu-stat-note">' + escHtml(L("子代理 …" + tail + " ", "agent …" + tail + " ") +
+              (s2.rate != null && now - s2.at <= 3000 ? L("估 ", "est ") + s2.rate.toFixed(1) + L(" t/s", " t/s") : L("估算中…", "estimating…"))) + '</div>';
           }
         }
         return out;

@@ -359,9 +359,24 @@ test('buildLiveTip lists per-agent rows with a sum line during the tool phase', 
   assert.ok(html.indexOf('…s_cc') >= 0 && html.indexOf('估算中…') >= 0, '思考期槽位降级文案');
   // v215 统计卡形态：槽位行在 zu-stat-note 内
   assert.match(html, /zu-stat-note[^]*?合计 估 60\.2 t\/s（2 个）/);
-  // 非工具期（思考/正文）不列子代理行
+  // v846（Issue #1009）：明细不再锁工具态——主会话思考期/生成期有新鲜槽位同样列出
   const html2 = buildTip({ phase: 'thinking' });
-  assert.ok(html2.indexOf('…s_aa') < 0, '非工具期不列槽位行');
+  assert.ok(html2.indexOf('…s_aa') >= 0 && html2.indexOf('45.2') >= 0, '思考期同样列出槽位行');
+  assert.ok(html2.indexOf('合计') >= 0 && html2.indexOf('60.2') >= 0, '思考期同样有合计行');
+  const html3 = buildTip({ phase: 'estimate', text: '88.8 t/s', cls: 'warm', rate: 88.8 });
+  assert.ok(html3.indexOf('合计') >= 0 && html3.indexOf('…s_cc') >= 0, '主会话生成期同样列出明细与合计');
+  // 无槽位时任何状态都不出行
+  const emptyTip = vm.runInNewContext(bandHelpers + cardHelpers + '\n' + src.slice(blStart, blClose + 6) + '\nbuildLiveTip;', {
+    L: (zh, en) => zh, lastView: null,
+    speedChartHover: -1, speedTipSess: '', speedTipRebuild: null,
+    speedSpan: (started, ended) => started ? { start: 'S', end: ended ? 'E' : '' } : null,
+    Date: { now: () => now },
+    state: { cost: 0 },
+    fmt: v => String(v || 0), countFmt: v => String(v || 0), fmtMoney: usd => '$' + usd.toFixed(2),
+    subRate: { slots: {}, sum: { rate: null, at: 0, count: 0 } },
+  });
+  const html4 = emptyTip({ phase: 'tool' });
+  assert.ok(html4.indexOf('子代理 …') < 0 && html4.indexOf('合计 估') < 0, '无槽位不出子代理行');
 });
 
 /* ---------- v158：Skill 运行期「技能名·执行中」 ---------- */
