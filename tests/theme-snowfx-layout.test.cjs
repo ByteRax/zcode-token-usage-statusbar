@@ -296,7 +296,9 @@ test("F4/G03 可见区分配：自动装饰避开文字/热区，间隔 ≥8px�
   assert.ok(after.user.count === 1 && after.auto.ratio <= before + 1e-9, "用户摆件不占自动预算");
   const midTreeA = layout.place({ id: "auto-tree-mid", kind: "tree", region: 0, x: 700, half: 12 });
   const midTreeB = layout.place({ id: "auto-tree-mid2", kind: "tree", region: 0, x: 700, half: 12 });
-  assert.ok(!midTreeA.ok || midTreeA.x < 309 + 0.3 * 982, "中区留给连续雪脊：自动树立不进去就拒绝，立得进去只落在锚侧：" + JSON.stringify([midTreeA, midTreeB]));
+  const anchorLo = 309 + 0.3 * 982, anchorHi = 1291 - 0.3 * 982;
+  const inAnchor = (r) => !r.ok || r.x < anchorLo || r.x > anchorHi;
+  assert.ok(inAnchor(midTreeA) && inAnchor(midTreeB), "中区留给连续雪脊：自动树立不进去就拒绝，立得进去只落在左／右锚侧之一（1.3.2 后段：锚侧按请求点定，中段请求按 pane 哈希二选一）：" + JSON.stringify([midTreeA, midTreeB]));
   /* 同 pane 跨表面：胶囊上的点缀与下方 ledge 的礼物不能垂直挤在同一 x 上 */
   const cap = layout.place({ id: "cap-1", kind: "gift", region: 1, x: 405, half: 9, seed: 5 });
   if (cap.ok) assert.ok(!sameSurface.some((p) => overlaps(cap.x - 9 - 8, cap.x + 9 + 8, p.x - p.half, p.x + p.half)), "同 pane 的 x 区间不重叠");
@@ -372,11 +374,13 @@ test("F4e/G03 窄面上的树仍贴锚侧：锚区放不下整棵树时不退到
   assert.ok(xs.length >= 1, "窄面至少容得下一棵树");
   for (const x of xs) assert.ok(x - 24 >= -1e-9 && x <= 24 * 2.4 + 1e-9, "落点离左缘不超过 1.2 个树宽：" + x);
   assert.ok(xs.every((x) => x < 75), "不落到面的右半边");
-  /* 锚区放得下时照旧只在锚区内 */
+  /* 锚区放得下时：请求点在右锚区就锚右（1.3.2 后段：锚侧按请求点定，不再恒左）；中段请求按 pane 哈希二选一 */
   const wide = ctx.zuSnowCreateDecorLayout();
   wide.setSurfaces([{ region: 0, role: "composer", kind: "ledge", paneKey: "a", x0: 0, x1: 400, spanL: 0, spanR: 400, blocked: [] }]);
   const r = wide.place({ id: "w", kind: "tree", region: 0, x: 300, half: 20, seed: 1 });
-  assert.ok(r.ok && r.x <= 400 * 0.3 - 20 + 1e-9, "宽面：请求落在右侧也被拉回锚区：" + JSON.stringify(r));
+  assert.ok(r.ok && r.x >= 400 * 0.7 + 20 - 1e-9, "宽面：请求落在右锚区就锚右（树站右侧空地）：" + JSON.stringify(r));
+  const rl = wide.place({ id: "wl", kind: "tree", region: 0, x: 40, half: 20, seed: 2 });
+  assert.ok(rl.ok && rl.x <= 400 * 0.3 - 20 + 1e-9, "请求落在左锚区就锚左：" + JSON.stringify(rl));
 });
 
 test("F4f/G01 用户摆件所在的面消失：只在同一个 pane 里重锚（x 夹进新面），不跨 pane；本 pane 没有面了才释放", () => {
@@ -411,10 +415,23 @@ test("G03 自动树 id 带槽位名：地面面出现／消失让每面的树数
   const sim = zuSnowCreateSimulation({ width: 400, height: 200, maxDepth: 24, surfaces: [ledge, floor] });
   sim.configure({ density: 340, flakeSize: 1, wind: 0, busy: false });
   assert.equal(sim.configureTrees({ enabled: true, placement: "both", gifts: true }), true);
-  assert.deepEqual(sim.snapshot().trees.map((t) => t.id).sort(), ["tree.floor.inner", "tree.ledge.inner"], "两类面各一棵：id＝面 id＋槽位名（贴边／靠内），不带会变的序号");
+  assert.deepEqual(sim.snapshot().trees.map((t) => t.id).sort(), ["tree.floor.inner", "tree.floor.innerR", "tree.ledge.inner"], "两类面各一棵＋地面右空地再一棵（1.3.2 后段：地面两侧都种）：id＝面 id＋槽位名（贴边／靠内／右靠内），不带会变的序号");
   assert.equal(sim.setGeometry([ledge], { width: 400, height: 200 }, null), true);
   const after = sim.snapshot().trees.map((t) => t.id).sort();
   assert.deepEqual(after, ["tree.ledge.edge", "tree.ledge.inner"], "地面面消失后：原来那棵靠内的树 id 不变，多出的一棵贴边树有自己的槽位名");
   assert.equal(sim.setGeometry([ledge, floor], { width: 400, height: 200 }, null), true);
-  assert.deepEqual(sim.snapshot().trees.map((t) => t.id).sort(), ["tree.floor.inner", "tree.ledge.inner"], "地面面回来：又回到原来的两棵");
+  assert.deepEqual(sim.snapshot().trees.map((t) => t.id).sort(), ["tree.floor.inner", "tree.floor.innerR", "tree.ledge.inner"], "地面面回来：又回到原来的三棵");
+});
+
+test("G03b 地面两侧空地各种一棵树（1.3.2 后段，用户：雪人／树只在左侧）：左空地一棵在卡片左侧、右空地一棵在卡片右侧", () => {
+  const { zuSnowCreateSimulation } = physics();
+  const floor = { id: "floor", epoch: 1, kind: "floor", role: "ground", x0: 0, x1: 1000, top: 0, baseY: 200, legal: true,
+    occluders: [{ role: "composer", x: 350, y: 150, width: 300, height: 50 }] };
+  const sim = zuSnowCreateSimulation({ width: 1000, height: 200, maxDepth: 24, surfaces: [floor] });
+  sim.configure({ density: 340, flakeSize: 1, wind: 0, busy: false });
+  assert.equal(sim.configureTrees({ enabled: true, placement: "both", gifts: true }), true);
+  const trees = sim.snapshot().trees;
+  const left = trees.filter((t) => t.x < 350), right = trees.filter((t) => t.x > 650);
+  assert.ok(trees.length === 2 || trees.length === 3, "地面两到三棵（只有地面一类面时原有 edge＋inner 两棵都在左空地）：" + trees.map((t) => t.id + "@" + t.x.toFixed(0)).join(" "));
+  assert.ok(left.length >= 1 && right.length === 1, "左右空地都有树：左 " + left.map((t) => t.x.toFixed(0)) + " 右 " + right.map((t) => t.x.toFixed(0)));
 });

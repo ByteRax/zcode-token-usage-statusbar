@@ -116,7 +116,7 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
    * edgeBank 首次抬升前捕获整条原基线，堤列改写为 baseY；没建堤的雪面恒为 null（渲染侧零开销）。
    * 1.3.2 后段：堤参与「清扫↔积累」循环——bankLift＝当前抬升（铲刀过境削到残根）、bankLiftMax＝设计堤形
    * （回长目标，tau 75s）；两者都不进账本，推平／回长不动雪量守恒。 */
-  var bankFill = null, bankLift = null, bankLiftMax = null;
+  var bankFill = null, bankLift = null, bankLiftMax = null, bankExtendL = 0, bankExtendR = 0;
   var ZU_SNOW_BANK_REGROW_TAU = 150;
   function topCurveY(cx) {
     if (raised && cx >= raised.left && cx < raised.right) return raised.y;
@@ -258,10 +258,18 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
   /* 1.3.2 靠墙雪堤（用户 2026-12-21：窗口两侧的雪堆太小）：贴着雪视口左／右缘的地面，把基线本身抬成一垄平滑的堤——
    * 边缘处最高 peak、向内 span 宽 smoothstep 降到原基线。它是「地面」不是质量：不进账本、铲车清不掉（清的只是堤上新增的雪），
    * 落雪与伙伴都站在堤顶上。堤上列的容量相应收一半，免得边缘越叠越高。 */
-  function edgeBank(side, peak, span) {
+  /* extend＝堤峰外端相对 pile 边缘的外推距离（1.3.2 后段，用户：除雪后雪堆右侧出现黑色竖条）——
+   * 地面 pile 右端固定比窗格右缘内缩 16px（05-host 的 `limit = bounds.right − 16`），堤峰若落在 pile 边缘，
+   * 推平回长后 pile 边缘→窗缘这段就成了一条直壁黑缝。把堤的坐标原点外推到雪视口边缘：pile 内的列按
+   * 「距视口缘的距离」算 smoothstep（pile 最外一列就是堤峰），pile 之外的空隙由渲染侧的封口裙补上
+   * （见 39 的 raxSnowBuildPileSegments：堤段外端追加 bankExtend 个点）。 */
+  function edgeBank(side, peak, span, extend) {
     if (role !== "ground" || !(peak > 0) || !(span > 0)) return false;
     if (!bankFill) { bankFill = new Float64Array(count); }
     if (!bankLift) { bankLift = new Float64Array(count); bankLiftMax = new Float64Array(count); }
+    var ext = Number.isFinite(extend) && extend > 0 ? Math.min(extend, span) : 0;
+    var dist0 = side === "left" ? -ext : ext;   /* 堤峰原点相对 pile 边缘的偏移：左侧向左外推为负 */
+    if (side === "left") bankExtendL = ext; else bankExtendR = ext;
     /* 内侧收口（1.3.2 后段，用户：两侧雪堆和输入框的雪堆衔接不连贯）：找到这一侧第一个被控件压住的列，
      * 堤高在贴近它之前按 0.9×峰宽的顺坡收到 0——堤以坡面汇入输入框下沿的薄雪线，不再一个方角抵着卡片圆角。
      * 没有贴面控件（空地开阔）时不收口，靠窗缘的自然 smoothstep 照旧。 */
@@ -270,7 +278,7 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
     else { for (bi = count - 1; bi >= 0; bi--) if (gapCapped[bi]) { xInner = (bins[bi].left + bins[bi].right) * 0.5; break; } }
     var blendW = peak * 0.9;
     for (var ei = 0; ei < count; ei++) {
-      var ecx = (bins[ei].left + bins[ei].right) * 0.5, dist = side === "left" ? ecx - x0 : x1 - ecx;
+      var ecx = (bins[ei].left + bins[ei].right) * 0.5, dist = side === "left" ? ecx - (x0 + dist0) : (x1 + dist0) - ecx;
       var t = Math.max(0, Math.min(1, 1 - dist / span)), s = t * t * (3 - 2 * t);
       if (s <= 0) { if (bankFill[ei] === 0) bankFill[ei] = baseProfile[ei]; continue; }
       /* 被控件压住的列（gapCapped：上方卡片贴着面）不抬堤——地面 pile 横贯全窗、输入框只是中段的遮挡物，
@@ -597,6 +605,7 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
       maxDepth: surfaceMaxDepth, binWidth: binWidth,
       binEdges: bins.map(function (bin) { return [bin.left, bin.right]; }),
       baseProfile: Array.from(baseProfile), capProfile: Array.from(capProfile), bankFill: bankFill ? Array.from(bankFill) : null,
+      bankExtendL: bankFill ? bankExtendL : 0, bankExtendR: bankFill ? bankExtendR : 0,
       heights: Array.from(heights),
       density: snapDensity, compaction: snapCompaction
     };
@@ -2028,11 +2037,16 @@ function zuSnowCreateSimulation(opts) {
           var half = Math.min(24 * baseScale, Math.max(4, span / 2 - 1));   /* 窄面：占位收窄，渲染端按面宽缩树 */
           var onLedge = ledges[i], wants = config.placement === "both" && ((onLedge && !hasFloor) || (!onLedge && !hasLedge)) ? ["edge", "inner"] :
             [config.placement === "edges" ? "edge" : "inner"];
+          /* 地面两侧都种（1.3.2 后段，用户：雪人只在左侧活动，请随机两侧都活动）：地面横贯全窗、输入框
+           * 居中遮挡，左右各有一块空地——以前只种左锚一棵；现在左空地一棵、右空地再一棵（innerR，请求点在
+           * 面的右 30% 锚区，分配器按请求点定锚侧）。只有一块空地时第二棵落不下就不种。 */
+          if (!onLedge && wants.indexOf("innerR") < 0) wants = wants.concat(["innerR"]);
           for (var wi = 0; wi < wants.length && autoTrees < 4; wi++) {
             /* id 带槽位名而不是序号：地面面出现／消失让 wants 从 1 个变 2 个时，同一条边的树 id 不变，成长与挂着的礼物得以保留。 */
             var treeId = "tree." + s.id + "." + wants[wi];
+            var innerRel = wants[wi] === "innerR" ? 1 - 0.3 * 0.55 : 0.3 * 0.55;
             /* 自动树按成熟宽度占预算（reserveHalf）：成长过程不会把 pane 顶过 35%（SnowFX v2.1 R2 · D）。 */
-            var spot = decor.place({ id: treeId, kind: "tree", region: i, x: wants[wi] === "edge" ? r.x0 + half : r.x0 + span * 0.3 * 0.55, half: half,
+            var spot = decor.place({ id: treeId, kind: "tree", region: i, x: wants[wi] === "edge" ? r.x0 + half : r.x0 + span * innerRel, half: half,
               reserveHalf: half * ZU_SNOW_TREE_MAX_GROWTH, reserveShare: wants.length, seed: 17 + i });
             if (!spot.ok) continue;
             var tx = Math.max(r.x0 + 9, Math.min(r.x1 - 9, spot.x));
@@ -2229,8 +2243,8 @@ function zuSnowCreateSimulation(opts) {
         var np = next[nb2];
         if (np !== leftMost && np !== rightMost) continue;
         var nps = np.snapshot(), bankRun = Math.min(bankSpan, (nps.x1 - nps.x0) * 0.9);
-        if (np === leftMost) np.edgeBank("left", bankPeak, bankRun);
-        if (np === rightMost) np.edgeBank("right", bankPeak, bankRun);
+        if (np === leftMost) np.edgeBank("left", bankPeak, bankRun, Math.max(0, nps.x0 - snowViewport.x));
+        if (np === rightMost) np.edgeBank("right", bankPeak, bankRun, Math.max(0, snowViewport.x + snowViewport.width - nps.x1));
       }
     }
     var previous = piles.map(function (pile) { return pile.snapshot(); });
@@ -3690,8 +3704,11 @@ function zuSnowCreateSimulation(opts) {
     var lane = ranges[b.region];
     /* SnowTale buildSnowman (Buddies.swift:1486-1512): Dock [15,11,8] / ground [19,14,10]. */
     var radii = ledges[b.region] ? [15, 11, 8] : [19, 14, 10];
-    /* 自动雪人与自动树同在锚侧成组（主视觉集中在一侧）；落位由分配器裁决，没位就不堆。 */
-    var desiredX = Math.max(lane.x0 + 22, Math.min(lane.x1 - 22, lane.x0 + (lane.x1 - lane.x0) * 0.16 + b.idx * 9));
+    /* 自动雪人落在伙伴这一侧的空地（1.3.2 后段，用户：雪人只在左侧活动，请随机两侧都活动）——以前恒落在
+     * 面宽 16% 处（左锚），现在按伙伴序号奇偶在左右空地轮换：请求点给左／右 16%，分配器按请求点定锚侧。
+     * 落位由分配器裁决，没位就不堆。 */
+    var laneW = lane.x1 - lane.x0, smRel = (b.idx % 2 === 0) ? 0.16 : 1 - 0.16;
+    var desiredX = Math.max(lane.x0 + 22, Math.min(lane.x1 - 22, lane.x0 + laneW * smRel + (b.idx % 2 === 0 ? 1 : -1) * b.idx * 9));
     var existing = snowmen.filter(function (m) { return m.region === b.region; });
     var sx = safeSnowmanXIn(piles[b.region], lane, desiredX, radii, existing);
     if (sx === null) return false;

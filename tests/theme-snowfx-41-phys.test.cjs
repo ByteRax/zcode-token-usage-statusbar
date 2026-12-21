@@ -432,6 +432,29 @@ test("靠墙雪堤避开被控件压住的列：窄窗地面横贯全窗、输�
   }
 });
 
+/* ---------- 1.3.2 后段：pile 边缘与雪视口缘之间的封口裙（用户：除雪后雪堆右侧出现黑色竖条） ---------- */
+test("靠墙雪堤外推到雪视口缘：pile 右端比视口内缩 16px 时，堤峰在 pile 最外列、封口裙把空隙填到视口缘（轮廓末点 x＝视口缘、fb＝地面）", () => {
+  const SURF = [{ id: "g", epoch: 1, kind: "floor", role: "ground", x0: 0, x1: 984, top: 0, baseY: 400, legal: true }];
+  const sim = api.zuSnowCreateSimulation({ width: 1000, height: 400, maxDepth: 44, rng: lcg(4236), snowBody: true, surfaces: SURF });
+  assert.equal(sim.setGeometry(SURF, { width: 1000, height: 400 }, { x: 0, y: 0, width: 1000, height: 400 }), true);
+  const p = sim.snapshot().piles[0], n = p.binEdges.length, peak = 2.4 * 44;
+  assert.deepEqual([p.bankExtendL, p.bankExtendR], [0, 16], "右端外推量＝pile 右端到视口缘的距离（16px）；左端贴缘为 0");
+  assert.ok(Math.abs(400 - p.baseProfile[n - 1] - peak) < 1.2, "外推后 pile 最外一列就是堤峰（列中心距视口缘 1.5px，smoothstep 自然降 <1px）：" + (400 - p.baseProfile[n - 1]).toFixed(1));
+  const disp = load(["39-snow-display"], ["raxSnowBuildPileSegments"], {});
+  const segs = disp.raxSnowBuildPileSegments(Object.assign({}, p, { heights: new Float64Array(n).fill(6) }), 44, 1, 4000);
+  const last = segs[segs.length - 1].points[segs[segs.length - 1].points.length - 1];
+  assert.ok(Math.abs(last.x - 1000) < 0.6, "封口裙末点落在视口缘 x=1000：" + last.x.toFixed(1));
+  assert.ok(Math.abs(last.base - (400 - peak)) < 1.2 && last.fb === 400, "封口裙高度／填充底取最外列：base≈堤线 " + last.base.toFixed(1) + "、fb＝地面");
+  /* 左侧对称：pile 左端在视口内侧 16px 时左端外推 */
+  const SURF2 = [{ id: "g", epoch: 1, kind: "floor", role: "ground", x0: 16, x1: 1000, top: 0, baseY: 400, legal: true }];
+  const sim2 = api.zuSnowCreateSimulation({ width: 1000, height: 400, maxDepth: 44, rng: lcg(4237), snowBody: true, surfaces: SURF2 });
+  sim2.setGeometry(SURF2, { width: 1000, height: 400 }, { x: 0, y: 0, width: 1000, height: 400 });
+  const p2 = sim2.snapshot().piles[0];
+  assert.deepEqual([p2.bankExtendL, p2.bankExtendR], [16, 0], "左侧夹具：左端外推 16、右端贴缘为 0");
+  const segs2 = disp.raxSnowBuildPileSegments(Object.assign({}, p2, { heights: new Float64Array(p2.binEdges.length).fill(6) }), 44, 1, 4000);
+  assert.ok(Math.abs(segs2[0].points[0].x) < 0.6, "左侧封口裙首点落在视口缘 x=0：" + segs2[0].points[0].x.toFixed(1));
+});
+
 /* ---------- 1.3.2 后段：铲车推平两侧雪堤＋慢回长（用户：除雪时两侧的雪堆雪丘没有清理掉） ---------- */
 test("铲车推平两侧雪堤：刀过处清到 0（与中间被清空的地面一致）、账本不动；之后按 tau150s 回长", () => {
   const SURF = [{ id: "g", epoch: 1, kind: "floor", role: "ground", x0: 0, x1: 600, top: 0, baseY: 400, legal: true }];

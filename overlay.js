@@ -62029,7 +62029,7 @@ function zuRcTopMenuKey(e) {
 
 
 
- var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.3.2", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.3.2", "snowtale.schema@1.1.1"], bytes: { raw: 1685839, compressed: 363538 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.0", packages: ["frostrink@1.1.0", "frostrink.schema@1.0.1"], bytes: { raw: 295508, compressed: 68474 } } ];
+ var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.3.2", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.3.2", "snowtale.schema@1.1.1"], bytes: { raw: 1688895, compressed: 364258 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.0", packages: ["frostrink@1.1.0", "frostrink.schema@1.0.1"], bytes: { raw: 295508, compressed: 68474 } } ];
 
 
 
@@ -66390,7 +66390,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v859";   // v858 old → v859 new（雪景两连修：①黑色竖纹＝踩实把列高压穿成地形列、填充体在着色器退化成贴地暗色——地形列填充体名义厚度放大（v 钳 0.65 中调雪体）＋踩实保底 0.4px 不再踩穿；②铲车推平改整条清到 0（原 15% 残根＋75s 回长太快，用户看着没清）＋回长放慢 tau 150s（2026-12-21 用户：黑色依旧＋除雪车没清空两侧高雪堆）；静态目录字节随之更新，常驻体积不变）
+    var VERSION = "v860";   // v859 old → v860 new（雪景两修：①除雪后右侧黑色竖条＝地面 pile 右端比窗格内缩 16px，堤峰落在 pile 边缘、推平回长后 pile→窗缘成直壁黑缝——堤峰外推到雪视口缘（bankExtendL/R）＋39 封口裙节点填满空隙；②树／雪人只在左侧＝分配器锚侧恒左 30%＋树请求点 0.3×0.55＋雪人 0.16 硬编码——改为按请求点定锚侧、地面左右空地各种一棵树、自动雪人按伙伴序号左右轮换（2026-12-22 用户）；静态目录字节随之更新，常驻体积不变）
+    
     
     
     
