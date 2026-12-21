@@ -40,7 +40,7 @@ function fragmentSource(name) {
 
 function buildPackFactorySource() {
   const body = ['external', ...packFileNames()].map((name) => fragmentSource(name)).join('');
-  return '/* raxbox-theme-pkg snowtale@1.3.1 */\n(function (__raxRequire, __raxExports) {\n"use strict";\n' +
+  return '/* raxbox-theme-pkg snowtale@1.3.2 */\n(function (__raxRequire, __raxExports) {\n"use strict";\n' +
     body + '\n})\n';
 }
 
@@ -80,7 +80,7 @@ function loadPack({ pixi, fx, schema, globals } = {}) {
   const source = buildPackFactorySource();
   /* 规格里包文件本体就是工厂表达式：装载＝求值出函数，再以 __raxRequire／__raxExports 调用
    * （主进程引导头同型）。求值阶段不得有任何副作用。 */
-  const factory = vm.runInContext('(' + source + ')', sandbox, { filename: 'snowtale@1.3.1', timeout: 10000 });
+  const factory = vm.runInContext('(' + source + ')', sandbox, { filename: 'snowtale@1.3.2', timeout: 10000 });
   if (typeof factory !== 'function') throw new Error('pack factory did not evaluate to a function');
   factory(makeRequireMap({ pixi, fx, schema }), exports);
   return { exports, sandbox, source };
@@ -238,7 +238,7 @@ const PACK_TOKENS = Object.freeze({
     "c-warning": Object.freeze({ fallback: "#ff8a30" }), "c-text-inverse": Object.freeze({ fallback: "#000" }) })
 });
 
-/* 基线 33 键默认值（与 01-config.js 的 spec.defaults 一致，测试侧独立持有做对账；SnowFX 4.1 起含两个默认关的联动开关）。 */
+/* 基线 33 键默认值（与 01-config.js 的 spec.defaults 一致，测试侧独立持有做对账；SnowFX 4.1 起含两个联动开关，schema 1.1.1 起默认开）。 */
 function packDefaults() {
   return { scope: 'workspace', density: 340, flakeSize: 1, wind: 0, maxPileDepth: 24,
     accumulation: true, windowSnow: true, dockSnow: true, cornerSnow: true,
@@ -246,14 +246,14 @@ function packDefaults() {
     plowStyle: 'classic', plowSpeed: 1,
     trees: true, treePlacement: 'edges', sleigh: true, santa: true, sleighIntervalMin: 10, sleighRelease: true, bell: false,
     gifts: true, meteors: true,
-    aiWeatherEnabled: false, pointerWindEnabled: false,
+    aiWeatherEnabled: true, pointerWindEnabled: true,
     buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 1, buddyGingerbread: 1, buddyPolarBear: 1, buddyElf: 1 };
 }
 
 /* 激活一个实例并返回句柄；boot/post 形态与主进程引导头一致。 */
 function activatePack(exports, dom, { lang = 'zh', post = () => {}, n = 1, tokens = PACK_TOKENS } = {}) {
   return exports.pkg.activate({
-    instance: String(n).repeat(32), nonce: String(n + 1).repeat(32), themeId: 'snowtale', version: '1.3.1',
+    instance: String(n).repeat(32), nonce: String(n + 1).repeat(32), themeId: 'snowtale', version: '1.3.2',
     lockDigest: 'c'.repeat(64), lang, tokens, post
   });
 }

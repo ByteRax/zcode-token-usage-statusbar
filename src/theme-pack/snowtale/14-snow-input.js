@@ -69,26 +69,15 @@ function zuSnowCreateInput(opts) {
     if (typeof opts.bell.play === "function") { try { opts.bell.play("snowball"); } catch (e) { } }
     else { try { opts.bell.ring(); } catch (e) { } }
   }
-  /* F12 鼠标局部风（opts.pointerWind === true 才启用，默认关闭）：不新增监听，只挂在下面两处既有
+  /* F12 鼠标局部风（opts.pointerWind === true 才启用；schema 1.1.1 起默认开）：不新增监听，只挂在下面两处既有
    * document 级 pointermove 通道上。无任何拖拽的鼠标移动按 ≥80ms 一拍折算位移速度（钳 ±3000px/s，
-   * ×0.12 后交给模拟 pointerPulse）。宿主控件与 hardZone 上的移动不发；blur／隐藏即清采样，
-   * 回来重新起测，不把陈旧位移当风速。不拦截拖拽、选区与点击。 */
+   * ×0.25 后交给模拟 pointerPulse）。设置里写的是「扫过输入框」，所以输入框等宿主控件上一律照采（只是风，
+   * 不拦截拖拽、选区与点击）；blur／隐藏即清采样，回来重新起测，不把陈旧位移当风速。 */
   var wind = null, menuKeys = null;
-  function inHardZone(x, y) {
-    var zones = opts.hardZones;
-    if (!Array.isArray(zones)) return false;
-    for (var i = 0; i < zones.length; i++) {
-      var zone = zones[i];
-      if (!zone || !Number.isFinite(zone.x) || x < zone.x || x > zone.x + (Number.isFinite(zone.width) ? zone.width : 0)) continue;
-      if (!Number.isFinite(zone.y) || (y >= zone.y && y <= zone.y + (Number.isFinite(zone.height) ? zone.height : 0))) return true;
-    }
-    return false;
-  }
   function windSample(event) {
     if (opts.pointerWind !== true || active || buddyDrag || ballDrag || giftDrag || treeDrag || snowDrag ||
         event.pointerType !== "mouse" || event.buttons !== 0 || !allowed() ||
-        !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY) ||
-        zuSnowIsHostControl(event.target) || inHardZone(event.clientX, event.clientY)) return;
+        !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
     var t = Number.isFinite(event.timeStamp) ? event.timeStamp : 0;
     if (!wind || !(t > wind.t)) { wind = { x: event.clientX, y: event.clientY, t: t }; return; }
     if (t - wind.t < 80) return;
@@ -97,7 +86,7 @@ function zuSnowCreateInput(opts) {
     var vy = Math.max(-3000, Math.min(3000, (event.clientY - wind.y) / dt));
     wind = { x: event.clientX, y: event.clientY, t: t };
     if (typeof opts.simulation.pointerPulse === "function") {
-      try { opts.simulation.pointerPulse(event.clientX, event.clientY, vx * 0.12, vy * 0.12); } catch (e) { }
+      try { opts.simulation.pointerPulse(event.clientX, event.clientY, vx * 0.25, vy * 0.25); } catch (e) { }
     }
   }
   function windReset() { wind = null; }

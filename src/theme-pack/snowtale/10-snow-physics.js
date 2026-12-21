@@ -2980,10 +2980,13 @@ function zuSnowCreateSimulation(opts) {
     else if (turnedOn && blizzardT <= 0) { blizzardT = 4.0; blizzardClock = 0; }
     return true;
   }
-  /* ── SnowFX 4.1 · F7–F10：AI 联动（Core 归一后的快照与事件经 provider 转来；默认关） ── */
+  /* ── SnowFX 4.1 · F7–F10：AI 联动（Core 归一后的快照与事件经 provider 转来；schema 1.1.1 起默认开） ── */
   var aiOn = false, aiLevel = 0, aiTarget = 0, aiPhase = "unknown", aiSpeedTps = null, aiSeenAt = -1e9, aiRiskLevel = 0, aiRiskAt = -1e9,
     aiSuccessAt = -1e9, aiErrorAt = -1e9, aiPulseAt = -1e9;
   var AI_CELEBRATE_COOLDOWN = 30, AI_ERROR_COOLDOWN = 10, AI_PULSE_MIN_GAP = 0.2, AI_SPEED_TTL = 3;
+  /* 相位基线（1.3.2）：没有速度样本（tps 为 null／过期）时生成／工具也该有看得出的天气——此前目标恒为 0，
+   * 速率源一缺整条联动就没动静。思考给小风；空闲／未知恒为 0。 */
+  var AI_ACTIVE_BASE = 0.4, AI_THINK_CAP = 0.3;
   function setAiEnabled(enabled) {
     if (typeof enabled !== "boolean") return false;
     aiOn = enabled;
@@ -2996,10 +2999,12 @@ function zuSnowCreateSimulation(opts) {
     var phases = ["idle", "thinking", "generating", "tool", "unknown"];
     aiPhase = phases.indexOf(ai.phase) >= 0 ? ai.phase : "unknown";
     var tps = typeof ai.speedTps === "number" && isFinite(ai.speedTps) ? Math.max(0, Math.min(2000, ai.speedTps)) : null;
-    /* 速度过期（Core 的 TTL 到了会送 null）回中性；空闲／思考按微雪：目标不高于 0.12。 */
-    if (tps === null) { aiSpeedTps = null; aiTarget = 0; }
+    /* 速度过期（Core 的 TTL 到了会送 null）：生成／工具退到相位基线、思考退到小风，其余回中性。
+     * 空闲／未知恒为 0；思考有速度时也只到 AI_THINK_CAP。 */
+    if (tps === null) { aiSpeedTps = null; aiTarget = aiPhase === "generating" || aiPhase === "tool" ? AI_ACTIVE_BASE : aiPhase === "thinking" ? AI_THINK_CAP : 0; }
     else { aiSpeedTps = tps; aiSeenAt = activeClock; aiTarget = Math.log1p(tps / 40) / Math.log1p(2000 / 40); }
-    if (aiPhase === "idle" || aiPhase === "thinking") aiTarget = Math.min(aiTarget, 0.12);
+    if (aiPhase === "idle" || aiPhase === "unknown") aiTarget = 0;
+    else if (aiPhase === "thinking") aiTarget = Math.min(aiTarget, AI_THINK_CAP);
     aiRiskTick(ai);
     return true;
   }
@@ -3021,7 +3026,7 @@ function zuSnowCreateSimulation(opts) {
   }
   function aiTick(dt) {
     if (!aiOn) return;
-    if (aiSpeedTps !== null && activeClock - aiSeenAt > AI_SPEED_TTL) { aiSpeedTps = null; aiTarget = aiPhase === "generating" || aiPhase === "tool" ? aiTarget : 0; }
+    if (aiSpeedTps !== null && activeClock - aiSeenAt > AI_SPEED_TTL) { aiSpeedTps = null; aiTarget = aiPhase === "generating" || aiPhase === "tool" ? Math.max(aiTarget, AI_ACTIVE_BASE) : aiPhase === "thinking" ? Math.min(aiTarget, AI_THINK_CAP) : 0; }
     var tau = aiTarget > aiLevel ? 1.2 : 2.0, k = 1 - Math.exp(-dt / tau);
     aiLevel += (aiTarget - aiLevel) * k;
     if (Math.abs(aiLevel) < 1e-4 && aiTarget === 0) aiLevel = 0;
@@ -4298,10 +4303,13 @@ function zuSnowCreateSimulation(opts) {
       blizzardClock += stepSize;
       if (blizzardClock >= 45) { blizzardT = 4.0; blizzardClock = 0; }
     }
-    /* SnowFX 4.1 · F7：AI 速度→天气目标。目标 = log1p(tps/40)/log1p(2000/40)（tps 钳 0..2000，null/过期＝0），
-     * 上升时间常数 1.2s、回落 2s；只放大阵风幅度（×(1+1.2·level)），不改粒子预算、不进账本。关闭或 level=0 时乘数恰为 1。 */
+    /* SnowFX 4.1 · F7：AI 速度→天气目标。目标 = log1p(tps/40)/log1p(2000/40)（tps 钳 0..2000；null/过期按相位基线，
+     * 见 setAiState），上升时间常数 1.2s、回落 2s；放大阵风幅度（×(1+2.4·level)）并加一股慢摆的横向推风
+     * （≤±70px/s·level，周期约 27s）——只放大阵风时肉眼分不出（1.3.2 加强）。不改粒子预算、不进账本；
+     * 关闭或 level=0 时乘数恰为 1、推风恰为 0。 */
     aiTick(stepSize);
-    var blizzardBoost = (blizzardT > 0 ? 2.2 : 1) * (1 + 1.2 * aiLevel);
+    var blizzardBoost = (blizzardT > 0 ? 2.2 : 1) * (1 + 2.4 * aiLevel);
+    var aiDrift = aiLevel * 70 * Math.sin(activeClock * 0.23);
     if (meteorsEnabled && !(automatic && automatic.busy) && !meteors.length) {
       meteorClock += stepSize;
       if (meteorClock >= 20 + (random() || 0) * 16) {
@@ -4342,7 +4350,7 @@ function zuSnowCreateSimulation(opts) {
      * wind = windBias*150 + gust, gustScale = 0.75 + intensityFraction*1.10. */
     var intensity = automatic ? Math.max(0, Math.min(1, (automatic.density - 40) / 910)) : 0;
     var gust = (14 * Math.sin(activeClock * 0.11) + 9 * Math.sin(activeClock * 0.37 + 1.3) + 6 * Math.sin(activeClock * 0.9 + 0.4)) * (0.75 + intensity * 1.10) * blizzardBoost;
-    var windBase = automatic ? automatic.wind * 150 + gust : 0;
+    var windBase = automatic ? automatic.wind * 150 + gust + aiDrift : 0;
     /* SnowFX 4.1 · F5：风场是物理层的单一来源，两个绘制后端经 wind() 读同一组数（围巾摆动相位、
      * 雪尘、鼠标局部风都在它上面合成）；不进 snapshot——快照形状与既有固定种子回归逐位不变。 */
     windNow.x = windBase; windNow.t = activeClock;
@@ -4352,8 +4360,9 @@ function zuSnowCreateSimulation(opts) {
         var wf = flake.windFactor || 1;
         var eddy = Math.sin(flake.x * 0.0042 + flake.y * 0.0028 + activeClock * 0.52) * 12 * (0.35 + 0.65 * wf);
         var drift = Math.sin(activeClock * (flake.swayFreq || 0.7) + (flake.phase || 0)) * (flake.swayAmp || 0);
-        /* F12：近层雪花（layer 2）吃指针风脉冲的局部合成风；没有脉冲时与全局基风逐位相同。 */
-        var flakeWind = pulses.length && flake.layer === 2 ? windAt(flake.x, flake.y) : windBase;
+        /* F12：中近两层雪花（layer 1／2）吃指针风脉冲的局部合成风（只扰近层约一成雪花，看不出——1.3.2 扩到中层）；
+         * 没有脉冲时与全局基风逐位相同。 */
+        var flakeWind = pulses.length && flake.layer >= 1 ? windAt(flake.x, flake.y) : windBase;
         var targetVx = flakeWind * wf + eddy + drift;
         var kX = 1 - Math.exp(-stepSize / (flake.tau || 0.45));
         var kY = 1 - Math.exp(-stepSize / 0.65);
@@ -5088,7 +5097,7 @@ function zuSnowCreateSimulation(opts) {
       if (arguments.length >= 2) return { x: windAt(x, y), t: windNow.t };
       return { x: windNow.x, t: windNow.t };
     },
-    /* SnowFX 4.1 · F7–F10（AI 联动，默认关）：见 setAiEnabled。 */
+    /* SnowFX 4.1 · F7–F10（AI 联动，schema 1.1.1 起默认开）：见 setAiEnabled。 */
     setAiEnabled: setAiEnabled, setAiState: setAiState, onSceneEvent: onSceneEvent, aiWeather: function () { return { level: aiLevel, phase: aiPhase, successAt: aiSuccessAt, errorAt: aiErrorAt }; },
     stampFoot: stampFoot, pointerPulse: pointerPulse, sceneActionLimits: sceneActionLimits, fogDensity: fogDensity,
     cannonRandom: function () { var v = random(); return v === null ? 0.5 : v; },

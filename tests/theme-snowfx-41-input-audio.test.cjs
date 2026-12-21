@@ -136,7 +136,7 @@ test("F3 Esc 只在菜单展开期间监听：收起且回焦、不吞宿主控�
 });
 
 /* ---------- F12 鼠标局部风 ---------- */
-test("F12 默认关闭：再密的鼠标移动也零 pointerPulse", () => {
+test("F12 开关关闭时：再密的鼠标移动也零 pointerPulse", () => {
   const sim = stubSim(), f = inputFixture(sim);
   assert.ok(f.input.mount());
   for (let i = 0; i <= 20; i++) f.move(i * 30, i * 10, i * 8);
@@ -144,7 +144,7 @@ test("F12 默认关闭：再密的鼠标移动也零 pointerPulse", () => {
   f.input.dispose();
 });
 
-test("F12 开启时限频：10 次 dt=8ms 一拍不发；41 次 320ms 里恰好 4 拍，速度 2000px/s×0.12=240", () => {
+test("F12 开启时限频：10 次 dt=8ms 一拍不发；41 次 320ms 里恰好 4 拍，速度 2000px/s×0.25=500", () => {
   const sim = stubSim(), f = inputFixture(sim, { pointerWind: true });
   assert.ok(f.input.mount());
   for (let i = 0; i < 10; i++) f.move(i * 16, 0, i * 8);
@@ -153,13 +153,13 @@ test("F12 开启时限频：10 次 dt=8ms 一拍不发；41 次 320ms 里恰好 
   const all = pulses(sim);
   assert.equal(all.length, 4, "320ms 里 ≤ 每 80ms 一拍：" + all.length);
   assert.deepEqual(all.map(p => p[1]), [160, 320, 480, 640], "第一拍在 t=80ms、x=160 处");
-  assert.ok(all.every(p => p[2] === 0 && p[3] === 240 && p[4] === 0),
-    "位移 160px/80ms = 2000px/s，×0.12 = 240：" + JSON.stringify(all));
+  assert.ok(all.every(p => p[2] === 0 && p[3] === 500 && p[4] === 0),
+    "位移 160px/80ms = 2000px/s，×0.25 = 500：" + JSON.stringify(all));
   f.input.dispose();
 });
 
-test("F12 blur/隐藏即清采样：回来先重新起测不发陈旧速度；宿主控件与 hardZone 上不采不发", () => {
-  const sim = stubSim(), f = inputFixture(sim, { pointerWind: true, hardZones: [{ x: 300, y: 0, width: 100, height: 100 }] });
+test("F12 blur/隐藏即清采样：回来先重新起测不发陈旧速度；输入框等宿主控件与 hardZone 上照采（设置写的就是「扫过输入框」）", () => {
+  const sim = stubSim(), f = inputFixture(sim, { pointerWind: true });
   assert.ok(f.input.mount());
   f.move(0, 0, 0); f.move(900, 0, 4);                        // 起测＋一次若不清采样就成了超高速的位移
   f.win.emit("blur");
@@ -170,12 +170,17 @@ test("F12 blur/隐藏即清采样：回来先重新起测不发陈旧速度；�
   const before = pulses(sim).length;
   f.move(1200, 0, 400, { target: { closest() { return {}; } } });
   f.move(1400, 0, 800, { target: { closest() { return {}; } } });
-  assert.equal(pulses(sim).length, before, "宿主控件上的移动不触发");
-  f.move(320, 0, 1200); f.move(340, 0, 1280);                // hardZone [300,400] 内的移动同样跳过
-  assert.ok(pulses(sim).every(p => !(p[1] > 300 && p[1] < 400)), "hardZone 内不发");
+  f.move(1560, 0, 880);
+  assert.deepEqual(pulses(sim).slice(before).map(p => p[1]), [1200, 1400, 1560], "宿主控件上的移动也出风（输入框承载盒＝hardZone，此前被整段排除）");
+  f.move(320, 0, 1200); f.move(340, 0, 1280);                // 输入框承载盒一带（原 hardZone [300,400]）同样照采
+  assert.ok(pulses(sim).some(p => p[1] > 300 && p[1] < 400), "hardZone 内照发");
   f.doc.visibilityState = "hidden"; f.doc.emit("visibilitychange");
   f.move(360, 0, 1400); f.move(380, 0, 1500);
-  assert.equal(pulses(sim).length, before, "visibilitychange 隐藏清空采样：无新脉冲");
+  const visibleCount = pulses(sim).length;
+  assert.equal(visibleCount, 6, "到此处共 6 拍");
+  f.doc.visibilityState = "hidden"; f.doc.emit("visibilitychange");
+  f.move(360, 0, 1400); f.move(380, 0, 1500);
+  assert.equal(pulses(sim).length, visibleCount, "visibilitychange 隐藏清空采样：无新脉冲");
   f.input.dispose();
 });
 

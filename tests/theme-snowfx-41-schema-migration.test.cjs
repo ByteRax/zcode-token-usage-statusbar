@@ -1,6 +1,6 @@
 "use strict";
 /* SnowFX 4.1 设置结构迁移对账：snowtale.schema 1.0.0（31 键）→ 1.1.0（33 键，新增 aiWeatherEnabled／
- * pointerWindEnabled，默认 false）。迁移算法（工作包裁决）：旧版精确键集校验 → 仅补两个缺省字段 → 新版精确
+ * pointerWindEnabled；1.1.0 时默认 false，schema 1.1.1 起默认 true）。迁移算法（工作包裁决）：旧版精确键集校验 → 仅补两个缺省字段 → 新版精确
  * 校验 → 原子保存（theme-store 的 config 事务，文件锁内 CAS）；重复迁移幂等；未知键／非法值报 corrupt_config
  * 且原存盘字节不动；下载失败／缓存不匹配（无结构描述包）迁移不发生；回滚方向（新值＋旧 schema）缺省新键
  * 剥掉（明确逆迁移）、非缺省保留并报告。落点：读路径（theme-store.get(schemas)）内存补齐应答，
@@ -61,14 +61,15 @@ test("contract.migrateSettings：正向补缺省、逆向剥缺省新键、非�
   assert.deepEqual(Object.keys(up.value).sort(), Object.keys(NEW_SCHEMA.defaults).sort(), "补齐后恰为新代 33 键");
   assert.equal(up.value.density, 500);
   assert.equal(up.value.sleighIntervalMin, 30, "旧值逐键保留");
-  assert.equal(up.value.aiWeatherEnabled, false);
-  assert.equal(up.value.pointerWindEnabled, false, "仅补缺省字段");
+  assert.equal(up.value.aiWeatherEnabled, true, "补的是当前 schema 的缺省值（1.1.1 起默认开）");
+  assert.equal(up.value.pointerWindEnabled, true, "仅补缺省字段");
 
   assert.deepEqual(contract.migrateSettings(NEW_SCHEMA, up.value), { ok: true, value: up.value, changed: false }, "重复迁移幂等");
 });
 
 test("contract.migrateSettings：逆迁移只剥缺省新键；带非缺省新键的值原样保留并标 incompatible", () => {
-  const value33 = JSON.parse(JSON.stringify(NEW_SCHEMA.defaults));
+  /* 可剥的「缺省」按迁移表（1.1.0 时代的 false）：1.1.1 起的新缺省 true 是明确选择，不剥。 */
+  const value33 = Object.assign(JSON.parse(JSON.stringify(NEW_SCHEMA.defaults)), { aiWeatherEnabled: false, pointerWindEnabled: false });
   const stripped = contract.migrateSettings(OLD_SCHEMA, value33);
   assert.equal(stripped.ok, true);
   assert.equal(stripped.changed, true);
@@ -100,7 +101,7 @@ test("读路径：旧存盘 31 键 → 应答即补齐 33（revision+1、原值�
   assert.equal(got.doc.revision, 6, "迁移写回的文档 revision+1");
   assert.equal(Object.keys(got.doc.settings.snowtale).length, 33);
   assert.equal(got.doc.settings.snowtale.density, 500);
-  assert.equal(got.doc.settings.snowtale.aiWeatherEnabled, false);
+  assert.equal(got.doc.settings.snowtale.aiWeatherEnabled, true);
   assert.deepEqual(storedBytes(root), before, "写回前原存盘字节不变");
 });
 
@@ -116,7 +117,7 @@ test("原子写回：config 事务补齐落盘；重复迁移幂等（不再改�
   assert.equal(onDisk.revision, 6, "落盘文档带 revision+1");
   assert.equal(Object.keys(onDisk.settings.snowtale).length, 33, "33 键原子落盘");
   assert.equal(onDisk.settings.snowtale.density, 500, "原值保留");
-  assert.equal(onDisk.settings.snowtale.pointerWindEnabled, false);
+  assert.equal(onDisk.settings.snowtale.pointerWindEnabled, true);
   assert.equal(contract.validate(onDisk), true, "落盘文档过 v2 全量校验");
 
   const again = await store.migrate({ snowtale: NEW_SCHEMA });
@@ -159,7 +160,7 @@ test("无结构描述包（下载失败／缓存不匹配／对象缺失）：�
 test("降级（新存盘值＋旧 schema 包）：缺省新键剥掉并原子写回；非缺省保留、报告 incompatible、盘上不动", async t => {
   const root = makeRoot(t, "snowfx41-down-");
   const store = createThemeStore({ root, contract, python: pythonExe() });
-  writeDoc(root, docWith({ snowtale: NEW_SCHEMA.defaults }, 7));
+  writeDoc(root, docWith({ snowtale: Object.assign(JSON.parse(JSON.stringify(NEW_SCHEMA.defaults)), { aiWeatherEnabled: false, pointerWindEnabled: false }) }, 7));
   const got = store.get({ snowtale: OLD_SCHEMA });
   assert.equal(got.ok, true);
   assert.equal(got.migrated, true);

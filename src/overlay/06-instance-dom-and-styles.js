@@ -2,7 +2,9 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v850";   // v849 old → v850 new（像素伙伴画到雪景前面：停靠态舞台原是 composer 输入面的子节点，困在外壳 z-10/z-20 的层叠上下文里，
+    var VERSION = "v851";   // v850 old → v851 new（主题包版本顺延：snowtale 1.3.1→1.3.2、snowtale.schema 1.1.0→1.1.1——冰棱每帧写回宽高不再回弹闪烁、
+    //   AI 联动加相位基线与推风、鼠标扫风扩到输入框与中层、两个联动开关默认开；静态目录与契约随之更新，常驻体积不变）
+    // 上一版（主线）：v849 old → v850 new（像素伙伴画到雪景前面：停靠态舞台原是 composer 输入面的子节点，困在外壳 z-10/z-20 的层叠上下文里，
     //   永远低于主题图层 .zu-theme-layer（z-index:30），状态行上沿的雪檐盖住伙伴下半截；现在舞台挂到 body、固定定位、z-index 31，每拍按宿主客户矩形镜像几何，
     //   宿主断连/inert/零矩形/礼貌隐藏即整台隐藏；通知链的重建判据不再看父节点）
     // 上一版（主线）：v848 old → v849 new（主题包版本再顺延：frostrink.schema 的字节与线上 503/504 已接受的 1.0.1 不同却同号，清单 505 因此被客户端整份判 version_conflict、雪景升不上去，schema 顺延到 1.0.2；frostrink 因入口写死 schema 版本随之升到 1.1.1；静态目录与契约随之更新，常驻体积不变）

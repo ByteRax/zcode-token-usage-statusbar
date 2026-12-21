@@ -3,7 +3,7 @@
 function zuThemeSnowProvider(opts) {
   return {
     manifest: {
-      schemaVersion: 1, version: "1.3.1", engineApi: 1, requiresPet: false, network: false, assets: [],
+      schemaVersion: 1, version: "1.3.2", engineApi: 1, requiresPet: false, network: false, assets: [],
       id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, supportedHosts: ["zcode"],
       channels: ["foreground", "interaction"], capabilities: ["particles", "accumulation", "snowballs", "snowmen", "plow", "trees", "sleigh", "gifts", "meteors", "audio"],
       settingsKey: "snowtale"
@@ -205,13 +205,13 @@ function zuThemeSnowProvider(opts) {
             interaction = zuSnowCreateInput({ document: opts.document, window: opts.window, root: opts.root,
               sceneLabels: opts.sceneLabels, sleigh: settings.sleigh, res: opts.res || null,
               bell: bell, snowballs: settings.snowballs, snowmen: settings.snowmen, stackLabel: opts.stackLabel,
-              /* SnowFX 4.1 · F12：鼠标扫风是独立开关（默认关）；风避开宿主硬区。 */
-              pointerWind: settings.pointerWindEnabled === true, hardZones: host.hardZones || null,
+              /* SnowFX 4.1 · F12：鼠标扫风是独立开关（schema 1.1.1 起默认开）；输入框上也照采。 */
+              pointerWind: settings.pointerWindEnabled === true,
               simulation: simulation, surfaces: host.surfaces, label: opts.snowballLabel, subscribeInvalidation: opts.subscribeInteractionInvalidation,
               isCurrent: function () { return !ctx.signal.aborted && opts.isCurrent(ctx.generation) === true; } });
             if (!interaction.mount()) throw new Error("interaction unavailable");
           }
-          /* SnowFX 4.1 · F7–F10：AI 联动是独立开关（默认关）。开＝把 Core 归一后的 ai 快照与离散事件转给模拟：
+          /* SnowFX 4.1 · F7–F10：AI 联动是独立开关（schema 1.1.1 起默认开）。开＝把 Core 归一后的 ai 快照与离散事件转给模拟：
            * 速度只改天气目标（阵风强度、近层扰动），不动粒子预算；成功→一次克制庆祝（30s 冷却），失败→轻反馈（10s），
            * 发送→一小撮有界雪屑；未知／过期速度回中性。关＝一个字节都不转发。 */
           if (settings.aiWeatherEnabled === true && typeof simulation.setAiEnabled === "function") {

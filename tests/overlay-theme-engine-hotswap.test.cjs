@@ -45,9 +45,9 @@ function makeInstanceReplacementHarness() {
   const { exports } = pack.loadPack({ pixi: FAILING_PIXI, fx: fx.stub,
     globals: { window: dom.win, document: dom.doc, performance: dom.win.performance, ZU_DEBUG: [], ZU_TOKENS: TOKENS, L: (zh) => zh } });
   const sent = [];
-  const defaults = { scope: 'workspace', density: 340, flakeSize: 1, wind: 0, maxPileDepth: 24, accumulation: true, windowSnow: true, dockSnow: true, cornerSnow: true, blizzard: false, snowballs: true, snowmen: true, autoClear: true, sweepIntervalMin: 3, plowStyle: 'classic', plowSpeed: 1, trees: true, treePlacement: 'edges', sleigh: true, santa: true, sleighIntervalMin: 10, sleighRelease: true, bell: false, gifts: true, meteors: true, aiWeatherEnabled: false, pointerWindEnabled: false, buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 1, buddyGingerbread: 1, buddyPolarBear: 1, buddyElf: 1 };
+  const defaults = { scope: 'workspace', density: 340, flakeSize: 1, wind: 0, maxPileDepth: 24, accumulation: true, windowSnow: true, dockSnow: true, cornerSnow: true, blizzard: false, snowballs: true, snowmen: true, autoClear: true, sweepIntervalMin: 3, plowStyle: 'classic', plowSpeed: 1, trees: true, treePlacement: 'edges', sleigh: true, santa: true, sleighIntervalMin: 10, sleighRelease: true, bell: false, gifts: true, meteors: true, aiWeatherEnabled: true, pointerWindEnabled: true, buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 1, buddyGingerbread: 1, buddyPolarBear: 1, buddyElf: 1 };
   function boot(n) {
-    return { instance: String(n).repeat(32), nonce: String(n + 1).repeat(32), themeId: 'snowtale', version: '1.3.1',
+    return { instance: String(n).repeat(32), nonce: String(n + 1).repeat(32), themeId: 'snowtale', version: '1.3.2',
       lockDigest: 'c'.repeat(64), lang: 'zh', tokens: TOKENS, post: (m) => sent.push({ n, ...m }) };
   }
   function envelope(n, type, extra) { return Object.assign({ __raxTheme: String(n + 1).repeat(32), dir: 'host', instance: String(n).repeat(32), type }, extra); }

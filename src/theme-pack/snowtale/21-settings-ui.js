@@ -52,13 +52,14 @@ function zuThemeSettingsCss() {
     '.zu-theme-form .zu-theme-presets{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:14px 0 0;padding:0;border:0}' +
     '.zu-theme-form .zu-theme-presets>span{flex:0 0 auto;font-weight:600}' +
     '.zu-theme-form .zu-theme-presets>button{appearance:none;font:inherit;font-size:12px;padding:3px 10px;border:1px solid var(--theme-line);border-radius:999px;background:transparent;color:inherit;cursor:pointer}' +
-    '.zu-theme-form .zu-theme-presets>button[data-preset-recommended]{border-color:var(--theme-accent);background:color-mix(in srgb,var(--theme-accent) 12%,transparent)}' +
+    '.zu-theme-form .zu-theme-presets>button[data-preset-recommended],.zu-theme-form .zu-theme-presets>button[data-preset-active]{border-color:var(--theme-accent);background:color-mix(in srgb,var(--theme-accent) 12%,transparent)}' +
+    '.zu-theme-form .zu-theme-grid>label>.zu-pnote{flex:0 0 100%;margin:0;white-space:normal;line-height:1.4;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8d95a5))}' +
     '</style>';
 }
 
 /* SnowFX 4.1 · F15-b：六种草稿预设。每个预设只写 33 个已有字段的子集（quality 不在其中、bell 一律 false）：
  * 点击＝把给出的键合并进当前草稿、其余字段保留用户现值，走既有 emitEdit() 草稿语义——不持久化预设、
- * 不改 schema、保存／取消／自定义不被覆盖；「自定义」不是一种预设（按钮组无常驻选中态）。 */
+ * 不改 schema、保存／取消／自定义不被覆盖。点中的按钮带 data-preset-active（底色跟随），之后任一字段再改即摘掉。 */
 function zuThemeSettingsPresets() {
   return {
     "quiet-night": { label: ["静夜微雪", "Quiet night"], values: {
@@ -150,9 +151,9 @@ function zuThemeSettingsHtml(L) {
         (section.keys[0] === "buddyPuppy" ? ' zu-grid-buddies' : section.keys[0] === "density" ? ' zu-grid-weather' : '') + '">' + body + '</div>';
     }).join("");
   }
-  /* SnowFX 4.1 · F15-b：预设按钮行（「天气」分区上方）。按钮是瞬时的（type=button、无选中态）：
-   * 点击把预设合并进当前草稿；推荐高亮（data-preset-recommended）只是提示——缺省推荐「静夜微雪」
-   * （默认设置本身就是它），浅色外观下推荐「冬日晨光」；只点亮边框，不自动写草稿。 */
+  /* SnowFX 4.1 · F15-b：预设按钮行（「天气」分区上方）。type=button；点击把预设合并进当前草稿，
+   * 点中的按钮带 data-preset-active（见 click／sync）。推荐高亮（data-preset-recommended）只是提示——
+   * 缺省推荐「静夜微雪」（默认设置本身就是它），浅色外观下推荐「冬日晨光」；有选中预设时让位给它。 */
   var presets = zuThemeSettingsPresets();
   var presetsHtml = '<div class="zu-theme-presets" role="group"><span>' + L("预设", "Presets") + '</span>' +
     Object.keys(presets).map(function (id) {
@@ -164,15 +165,16 @@ function zuThemeSettingsHtml(L) {
     '<option value="composer">' + L("输入框周围", "Composer") + '</option><option value="workspace">' + L("工作区", "Workspace") + '</option><option value="window">' + L("本窗口安全区域", "Safe window areas") + '</option></select></label>' +
     '<label class="zu-settings-row zu-row-select"><span>' + L("性能模式", "Performance") + '</span><select data-theme-field="quality">' +
     '<option value="adaptive">' + L("自适应", "Adaptive") + '</option><option value="balanced">' + L("平衡", "Balanced") + '</option><option value="eco">' + L("节能", "Eco") + '</option></select></label>' +
-    /* SnowFX 4.1 的两条独立开关（默认关）：说明文字是静态 pnote（不带 data-theme-reason，sync 不会据此禁用控件）——
-     * 依赖说明写全：aiWeatherEnabled 只把宿主会话状态（思考/生成/工具与额度、上下文风险）折算成天气目标，
-     * 不增资源预算、不上传任何文本或数值明细；pointerWindEnabled 只让鼠标扫过输入框扰动风向，同样不加预算。 */
-    '<label class="zu-settings-row zu-row-checkbox"><span>' + L("AI 联动天气（默认关）", "AI weather sync (off by default)") + '</span>' +
+    /* SnowFX 4.1 的两条独立开关（默认开）：第一行＝名称＋开关，第二行（.zu-pnote 独占整行）是说明——静态 pnote
+     * （不带 data-theme-reason，sync 不会据此禁用控件）。依赖说明写全：aiWeatherEnabled 只把宿主会话状态
+     * （思考/生成/工具与额度、上下文风险）折算成天气目标，不增资源预算、不上传任何文本或数值明细；
+     * pointerWindEnabled 只让鼠标扫过输入框扰动风向，同样不加预算。 */
+    '<label class="zu-settings-row zu-row-checkbox"><span>' + L("AI 联动天气", "AI weather sync") + '</span>' +
     '<input data-theme-field="aiWeatherEnabled" type="checkbox" />' +
-    '<span class="pnote">' + L("开启后随宿主会话状态（思考／生成／工具、额度与上下文风险）调整天气目标；不增加粒子预算，不上传文本或数值。", "When on, weather targets follow host session state (thinking / generating / tools, quota and context risk); no extra particle budget, no text or numbers leave the window.") + '</span></label>' +
-    '<label class="zu-settings-row zu-row-checkbox"><span>' + L("鼠标扫风（默认关）", "Pointer wind (off by default)") + '</span>' +
+    '<span class="pnote zu-pnote">' + L("开启后随宿主会话状态（思考／生成／工具、额度与上下文风险）调整天气目标；不增加粒子预算，不上传文本或数值。", "When on, weather targets follow host session state (thinking / generating / tools, quota and context risk); no extra particle budget, no text or numbers leave the window.") + '</span></label>' +
+    '<label class="zu-settings-row zu-row-checkbox"><span>' + L("鼠标扫风", "Pointer wind") + '</span>' +
     '<input data-theme-field="pointerWindEnabled" type="checkbox" />' +
-    '<span class="pnote">' + L("开启后鼠标扫过输入框会短暂扰动风向，只影响天气表现、不影响性能。", "When on, the pointer stirring the composer briefly stirs the wind; visual only, no performance cost.") + '</span></label></div>' +
+    '<span class="pnote zu-pnote">' + L("开启后鼠标扫过输入框会短暂扰动风向，只影响天气表现、不影响性能。", "When on, the pointer stirring the composer briefly stirs the wind; visual only, no performance cost.") + '</span></label></div>' +
     '<div class="zu-theme-cards">' +
     '<section class="zu-theme-card"><h4>' + L("兼容性诊断", "Compatibility diagnostics") + '</h4><p data-theme-diagnostics></p><p data-theme-budget></p></section>' +
     '<section class="zu-theme-card"><h4>' + L("今日场景统计", "Scene statistics") + '</h4><p data-theme-stats role="status"></p><button type="button" data-theme-action="stats-clear">' + L("清空统计", "Clear statistics") + '</button></section>' +
@@ -186,6 +188,10 @@ function zuThemeCreateSettingsUi(opts) {
   var slot = opts.slot, post = opts.post, contract = opts.contract, L = opts.L || function (zh) { return zh; };
   var statusOf = typeof opts.status === "function" ? opts.status : function () { return null; };
   var opened = false, draft = null, quality = "adaptive", stats = null, pendingConfirm = false;
+  var activePreset = null;   /* { id, sig }：刚点过的预设与点完那一刻的草稿签名；草稿一变就失效 */
+  function syncActivePreset() {
+    if (activePreset && JSON.stringify(draft) !== activePreset.sig) activePreset = null;
+  }
   var numeric = ["density", "flakeSize", "wind", "maxPileDepth", "plowSpeed", "sweepIntervalMin", "sleighIntervalMin",
     "buddyPuppy", "buddyPenguin", "buddyReindeer", "buddyGingerbread", "buddyPolarBear", "buddyElf"];
   function copy(value) { return JSON.parse(JSON.stringify(value)); }
@@ -283,11 +289,19 @@ function zuThemeCreateSettingsUi(opts) {
   function sync() {
     if (!opened || !draft) return;
     /* F15-b：推荐高亮只是提示（浅色外观推「冬日晨光」、其余推「静夜微雪」＝默认设置本身），不写草稿；
-     * appearance 由调用方经 opts.appearance 传入（未传按深色处理）。 */
+     * appearance 由调用方经 opts.appearance 传入（未传按深色处理）。有选中的预设时推荐高亮让位（免得两枚同亮）。 */
     var recommended = opts.appearance === "light" ? "morning-light" : "quiet-night";
+    syncActivePreset();
     slot.querySelectorAll("[data-theme-preset]").forEach(function (button) {
-      if (button.getAttribute("data-theme-preset") === recommended) button.setAttribute("data-preset-recommended", "");
-      else button.removeAttribute("data-preset-recommended");
+      var id = button.getAttribute("data-theme-preset");
+      if (activePreset) {
+        if (id === activePreset.id) button.setAttribute("data-preset-active", ""); else button.removeAttribute("data-preset-active");
+        button.removeAttribute("data-preset-recommended");
+      } else {
+        button.removeAttribute("data-preset-active");
+        if (id === recommended) button.setAttribute("data-preset-recommended", "");
+        else button.removeAttribute("data-preset-recommended");
+      }
     });
     slot.querySelectorAll("[data-theme-field]").forEach(function (input) {
       var key = input.getAttribute("data-theme-field"), value = key === "quality" ? quality : draft[key];
@@ -329,6 +343,7 @@ function zuThemeCreateSettingsUi(opts) {
         Object.keys(preset.values).forEach(function (key) {
           if (Object.prototype.hasOwnProperty.call(draft, key)) draft[key] = preset.values[key];
         });
+        activePreset = { id: presetButton.getAttribute("data-theme-preset"), sig: JSON.stringify(draft) };
         emitEdit();
         sync();
       }
@@ -344,7 +359,7 @@ function zuThemeCreateSettingsUi(opts) {
       if (!confirmButton.hidden) { pendingConfirm = false; confirmButton.hidden = true; if (typeof opts.statsClear === "function") opts.statsClear(); }
       return;
     }
-    if (action === "reset") { draft = contract.defaults(); emitEdit(); sync(); }
+    if (action === "reset") { activePreset = null; draft = contract.defaults(); emitEdit(); sync(); }
   }
   function paintPreviews() {
     var thumbnail = slot.querySelector("[data-theme-snow-thumbnail]");
@@ -382,6 +397,7 @@ function zuThemeCreateSettingsUi(opts) {
     draft = payload && payload.settings && contract.validateSettings(payload.settings) ? copy(payload.settings) : contract.defaults();
     quality = payload && payload.runtime && payload.runtime.quality ? payload.runtime.quality : "adaptive";
     stats = payload && payload.stats ? payload.stats : null;
+    activePreset = null;
     if (!opened) { opened = true; bind(); }
     slot.innerHTML = zuThemeSettingsHtml(L);
     paintPreviews();
@@ -390,7 +406,7 @@ function zuThemeCreateSettingsUi(opts) {
   }
   function close() {
     if (opened) unbind();
-    opened = false; draft = null; stats = null; pendingConfirm = false;
+    opened = false; draft = null; stats = null; pendingConfirm = false; activePreset = null;
     try { slot.innerHTML = ""; } catch (e) { }
   }
   return { open: open, close: close, refresh: function (payload) { return open(payload); }, sync: sync,

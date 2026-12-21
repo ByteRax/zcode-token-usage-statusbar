@@ -364,6 +364,50 @@ test("D2 Canvas2D 冰晶不再画线稿：sparkle 分支零 stroke、path 全部
   assert.ok(fills.length >= 3, "柔光＋枝翼＋中心盘都是 fill：" + fills.length);
 });
 
+/* ---------- E0: 冰棱宽高不随 moved 门控回弹（真机「冰柱一直闪烁」回归） ---------- */
+test("E0 冰棱：getSprite 每帧复位 scale，宽高必须每帧重写——同快照连渲、雪高微变跨整数后，每枚冰棱仍是 10×len", () => {
+  const { Pixi, doc } = miniPixi();
+  /* 迷你 Sprite 的 width 只存 _w；这里换成真实 Pixi 语义（width/height 即 scale × 子帧尺寸），回弹才 observable。 */
+  class ScaledSprite extends Pixi.Sprite {
+    get width() { return this.scale.x * (this.texture && this.texture.frame ? this.texture.frame.width : 1); }
+    set width(v) { this.scale.x = v / (this.texture && this.texture.frame ? this.texture.frame.width : 1); }
+    get height() { return this.scale.y * (this.texture && this.texture.frame ? this.texture.frame.height : 1); }
+    set height(v) { this.scale.y = v / (this.texture && this.texture.frame ? this.texture.frame.height : 1); }
+  }
+  const RealPixi = Object.assign({}, Pixi, { Sprite: ScaledSprite });
+  const icicles = Array.from({ length: 6 }, (_, i) => ({ region: 0, x: 60 + i * 40, y: 120, len: 8.4 + (i % 3) * 3.2, k: i % 3 }));
+  const lamps = [{ id: "l0", x: 700, y: 300 }];
+  let snapshot = emptySnapshot({ icicles, lamps, viewport: { width: 800, height: 400 } });
+  const api = load(SCENE_NAMES, ["raxCreateSnowTaleScene"], { window: { devicePixelRatio: 2 }, FX: loadFxBatch() });
+  const host = { appearance: "dark", surfaces: [{ rect: { x: 0, y: 100, width: 400, height: 40 } }], viewport: { width: 800, height: 400 },
+    snowViewport: { x: 0, y: 0, width: 800, height: 400 }, hardZones: [], readingZones: [] };
+  const stage = new Pixi.Container();
+  const scene = api.raxCreateSnowTaleScene({ Pixi: RealPixi, document: doc, simulation: { advance() {}, drawSnapshot: () => snapshot }, host, now: () => 0, flakePath: "instanced" });
+  scene.mount({ app: { renderer: { resolution: 2, gl: webgl2Bare } }, stage });
+  const needles = () => {
+    const out = [];
+    (function walk(n) { for (const c of n.children) { if (c instanceof ScaledSprite && c.anchor.y === 0 && c.anchor.x === 0.5) out.push(c); walk(c); } })(stage);
+    return out;
+  };
+  const expect = (label, lens) => {
+    const sp = needles();
+    assert.equal(sp.length, 6, label + "：六枚冰棱在画：" + sp.length);
+    lens.forEach((len, i) => {
+      const s = sp.find((x) => Math.abs(x.position.x - (60 + i * 40)) < 0.001);
+      assert.ok(s, label + "：冰棱 " + i + " 在场");
+      assert.ok(Math.abs(s.width - 10) < 1e-6, label + "：冰棱 " + i + " 宽 10，得 " + s.width.toFixed(3));
+      assert.ok(Math.abs(s.height - Math.max(2, len)) < 1e-6, label + "：冰棱 " + i + " 高＝len，得 " + s.height.toFixed(3));
+    });
+  };
+  scene.render(); expect("首帧", icicles.map((ic) => ic.len));
+  scene.render(); scene.render(); expect("同快照再渲两帧（moved=false）", icicles.map((ic) => ic.len));
+  /* 雪高缓变：len 涨 0.9 → 签名里 (len|0) 跨整数，变一帧之后又是不变帧。 */
+  const grown = icicles.map((ic) => ic.len + 0.9);
+  snapshot = emptySnapshot({ icicles: icicles.map((ic, i) => Object.assign({}, ic, { len: grown[i] })), lamps, viewport: { width: 800, height: 400 } });
+  scene.render(); scene.render(); expect("涨高后的不变帧", grown);
+  scene.dispose();
+});
+
 /* ---------- E: mock 每帧 CPU 护栏（850 片＋3 面＋64 脚印，1000 帧取中位数） ---------- */
 test("E 每帧 CPU 护栏：重快照（850 雪花＋3 雪面＋64 脚印＋装饰）1000 帧中位数 ≤0.25ms（mock 相对比较，真机数据见报告）", () => {
   const api = load(SCENE_NAMES, ["raxCreateSnowTaleScene"], { window: { devicePixelRatio: 2 }, FX: loadFxBatch() });

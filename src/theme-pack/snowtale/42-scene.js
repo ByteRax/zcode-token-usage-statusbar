@@ -944,7 +944,9 @@ function raxCreateSnowTaleScene(opts) {
       var ic = icicles[i], tex = icicleNeedleTex[(ic.k || 0) % 3] || icicleStripTex;
       if (!tex || !Number.isFinite(ic.x) || !Number.isFinite(ic.y) || !(ic.len > 0)) continue;
       var isp = getSprite(pools.icicles, layers.trees, tex, 0.5, 0);
-      if (moved) { isp.position.set(ic.x, ic.y); isp.width = 10; isp.height = Math.max(2, ic.len); }
+      /* 冰棱的宽高每帧都写：getSprite 复位 scale，而宽高在 Pixi 里就是 scale——放进 moved 门控会让没变的帧
+       * 弹回贴图原尺寸（18×22），雪高缓变跨整数时整排一闪一闪。池至多几枚，代价可忽略。 */
+      isp.position.set(ic.x, ic.y); isp.width = 10; isp.height = Math.max(2, ic.len);
     }
     var campfireCount = 0;
     if (cf && fireTex && Number.isFinite(cf.x) && Number.isFinite(cf.y)) {

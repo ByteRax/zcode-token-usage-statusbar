@@ -40,10 +40,11 @@ test("F7 速度映射：0／40／70／300／800／2000 → log1p(tps/40)/log1p(5
     assert.ok(Math.abs(sim.aiWeather().level - target(tps)) < 0.01, "tps=" + tps + " level=" + sim.aiWeather().level + " 目标 " + target(tps));
   }
   /* 异常值：NaN／负数／字符串／超上限 → 钳制或中性，不抛 */
+  /* 非法速度按「没有速度样本」处理：生成中退到相位基线 0.4（1.3.2：不再归零，否则速率源一缺整条联动没动静）。 */
   sim.setAiState({ version: 1, phase: "generating", speedTps: NaN }); settle(sim, 14);
-  assert.ok(Math.abs(sim.aiWeather().level) < 0.01, "NaN 速度回中性");
+  assert.ok(Math.abs(sim.aiWeather().level - 0.4) < 0.01, "NaN 速度 → 生成中相位基线：" + sim.aiWeather().level);
   sim.setAiState({ version: 1, phase: "generating", speedTps: "900" }); settle(sim, 14);
-  assert.ok(Math.abs(sim.aiWeather().level) < 0.01, "字符串速度回中性");
+  assert.ok(Math.abs(sim.aiWeather().level - 0.4) < 0.01, "字符串速度 → 相位基线：" + sim.aiWeather().level);
   sim.setAiState({ version: 1, phase: "generating", speedTps: 99999 });
   assert.ok(Math.abs(target(2000) - Math.log1p(Math.min(2000, 99999) / 40) / Math.log1p(50)) < 1e-12, "超上限只钳到 2000（视觉钳制，不改统计）");
   /* 上升 1.2s／回落 2s：约一个时间常数后到 63% */
@@ -51,12 +52,34 @@ test("F7 速度映射：0／40／70／300／800／2000 → log1p(tps/40)/log1p(5
   const up = sim.aiWeather().level / target(2000);
   assert.ok(up > 0.55 && up < 0.72, "上升时间常数 ≈1.2s：" + up.toFixed(3));
   const startLevel = sim.aiWeather().level;
-  sim.setAiState({ version: 1, phase: "generating", speedTps: null }); settle(sim, 2.0);
+  sim.setAiState({ version: 1, phase: "idle", speedTps: null }); settle(sim, 2.0);
   const down = sim.aiWeather().level / startLevel;
   assert.ok(down > 0.30 && down < 0.45, "回落时间常数 ≈2s：" + down.toFixed(3));
-  /* 空闲／思考回归微雪：目标不高于 0.12 */
+  /* 空闲回归无风：目标 0；思考有速度也只到 0.3 */
   for (let i = 0; i < 12; i++) { sim.setAiState({ version: 1, phase: "idle", speedTps: 2000 }); settle(sim, 0.5); }
-  assert.ok(sim.aiWeather().level <= 0.13 && sim.aiWeather().level >= 0.10, "空闲时目标钳在微雪：" + sim.aiWeather().level);
+  assert.ok(sim.aiWeather().level < 0.02, "空闲时目标为 0：" + sim.aiWeather().level);
+  for (let i = 0; i < 12; i++) { sim.setAiState({ version: 1, phase: "thinking", speedTps: 2000 }); settle(sim, 0.5); }
+  assert.ok(Math.abs(sim.aiWeather().level - 0.3) < 0.01, "思考时目标钳在 0.3：" + sim.aiWeather().level);
+});
+
+test("F7 相位基线与推风（1.3.2）：没有速度样本的生成／工具也有可见天气；风场相对关闭时偏差足够大；过期不归零", () => {
+  const off = makeSim(), on = makeSim();
+  for (const s of [off, on]) s.configure({ density: 340, flakeSize: 1, wind: 0, busy: false });
+  on.setAiEnabled(true);
+  on.setAiState({ version: 1, phase: "generating", speedTps: null });
+  let maxGap = 0;
+  for (let i = 0; i < 60 * 20; i++) {
+    if (i % 15 === 0) on.setAiState({ version: 1, phase: "generating", speedTps: null });   /* Core 4Hz 续样本（无速度） */
+    off.advance(1 / 60); on.advance(1 / 60);
+    if (i > 60 * 3) maxGap = Math.max(maxGap, Math.abs(on.wind().x - off.wind().x));
+  }
+  assert.ok(Math.abs(on.aiWeather().level - 0.4) < 0.01, "无速度的生成中停在相位基线 0.4：" + on.aiWeather().level);
+  /* 基线 0.4：阵风乘数 ×1.96（峰值约 +29px/s）＋推风 ±28px/s —— 与关闭时的差要远大于无风时的数值噪声。 */
+  assert.ok(maxGap > 20, "无速度的生成中，风场与关闭时的最大偏差应肉眼可辨：" + maxGap.toFixed(1));
+  const ai = makeSim(); ai.configure({ density: 340, flakeSize: 1, wind: 0, busy: false }); ai.setAiEnabled(true);
+  for (let i = 0; i < 60 * 12; i++) { if (i % 15 === 0) ai.setAiState({ version: 1, phase: "tool", speedTps: 2000 }); ai.advance(1 / 60); }
+  const full = ai.aiWeather().level;
+  assert.ok(full > 0.99, "工具相位有速度 → 满目标：" + full);
 });
 
 test("F7 AI 风力只改天气目标：粒子预算与账本输入不因 AI 速度增加", () => {
@@ -70,7 +93,13 @@ test("F7 AI 风力只改天气目标：粒子预算与账本输入不因 AI 速�
     maxCalm = Math.max(maxCalm, calm.snapshot().flakes.length); maxAi = Math.max(maxAi, ai.snapshot().flakes.length);
   }
   assert.ok(maxAi <= maxCalm + 2, "AI 速度不抬高粒子数量上限：calm=" + maxCalm + " ai=" + maxAi);
-  assert.ok(ai.wind().x !== calm.wind().x, "阵风幅度随 AI 速度变化（天气目标变了）");
+  let maxGap = 0;
+  for (let i = 0; i < 60 * 12; i++) {
+    if (i % 15 === 0) ai.setAiState({ version: 1, phase: "generating", speedTps: 2000 });
+    ai.advance(1 / 60); calm.advance(1 / 60);
+    maxGap = Math.max(maxGap, Math.abs(ai.wind().x - calm.wind().x));
+  }
+  assert.ok(maxGap > 60, "满目标下风场与关闭时差得肉眼可辨（阵风 ×3.4 ＋推风 ±70）：" + maxGap.toFixed(1));
   assert.equal(calm.snapshot().flakes[0] && true, true);
   assert.ok(Math.abs(ai.ledger().error) <= ai.ledger().input * 0.001, "账本仍守恒：" + ai.ledger().error);
 });

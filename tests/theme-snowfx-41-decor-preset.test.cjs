@@ -288,6 +288,46 @@ test("F15-b 推荐高亮只是提示：深浅主题只换推荐按钮、不自�
   }
 });
 
+test("预设选中态：点中的按钮带 data-preset-active（底色跟随）、推荐高亮让位；再改字段／恢复默认／重开面板即摘掉", () => {
+  const h = makeUiHarness("dark");
+  h.ui.open({ settings: h.contract.defaults(), runtime: { quality: "adaptive" } });
+  const button = (id) => h.slot.querySelectorAll("[data-theme-preset]").find((b) => b.getAttribute("data-theme-preset") === id);
+  assert.equal(h.slot.querySelectorAll("[data-preset-active]").length, 0, "刚打开：没有选中的预设");
+  h.dispatch("click", button("snow-globe"));
+  let active = h.slot.querySelectorAll("[data-preset-active]");
+  assert.equal(active.length, 1, "点中后恰有一个选中态：" + active.length);
+  assert.equal(active[0].getAttribute("data-theme-preset"), "snow-globe", "选中的是被点的那个");
+  assert.equal(button("snow-globe").hasAttribute("data-preset-active"), true, "选中态落在被点的按钮上");
+  assert.equal(h.slot.querySelectorAll("[data-preset-recommended]").length, 0, "有选中预设时推荐高亮让位（两枚不同亮）");
+  h.dispatch("click", button("polar-storm"));
+  active = h.slot.querySelectorAll("[data-preset-active]");
+  assert.equal(active.length === 1 && active[0].getAttribute("data-theme-preset") === "polar-storm", true, "换点另一个：选中态跟着换");
+  const density = h.slot.querySelectorAll("[data-theme-field=\"density\"]")[0];
+  density.value = "620";
+  h.dispatch("input", density);
+  assert.equal(h.slot.querySelectorAll("[data-preset-active]").length, 0, "改字段后不再是「某个预设」：选中态摘掉");
+  assert.equal(h.slot.querySelectorAll("[data-preset-recommended]").length, 1, "摘掉后推荐高亮回来");
+  h.dispatch("click", button("snow-globe"));
+  assert.equal(h.slot.querySelectorAll("[data-preset-active]").length, 1, "再点预设：选中");
+  h.dispatch("click", h.slot.querySelector("[data-theme-action=\"reset\"]"));
+  assert.equal(h.slot.querySelectorAll("[data-preset-active]").length, 0, "恢复默认草稿：选中态清掉");
+  h.dispatch("click", button("snow-globe"));
+  h.ui.open({ settings: h.contract.defaults(), runtime: { quality: "adaptive" } });
+  assert.equal(h.slot.querySelectorAll("[data-preset-active]").length, 0, "重开面板：不沿用上次的选中态");
+  /* 样式：选中态与推荐高亮同一份底色规则；两条新开关的说明独占第二行。 */
+  const css = h.ctx.zuThemeSettingsCss();
+  assert.ok(css.indexOf(".zu-theme-presets>button[data-preset-recommended],.zu-theme-form .zu-theme-presets>button[data-preset-active]{") >= 0,
+    "选中态与推荐高亮共用同一条底色规则");
+  assert.ok(css.indexOf(".zu-theme-grid>label>.zu-pnote{flex:0 0 100%;") >= 0, "说明文字独占整行（两行版式）");
+  const html = h.ctx.zuThemeSettingsHtml((zh) => zh);
+  for (const key of ["aiWeatherEnabled", "pointerWindEnabled"]) {
+    const at = html.indexOf('data-theme-field="' + key + '"');
+    assert.ok(at >= 0 && html.indexOf("默认关", at - 80) < 0 || html.lastIndexOf("默认关", at) < html.lastIndexOf("<label", at), key + " 标签不带「默认关」");
+    assert.ok(new RegExp('<input data-theme-field="' + key + '" type="checkbox" /><span class="pnote zu-pnote">').test(html), key + " 说明紧随开关、带 zu-pnote");
+  }
+  assert.equal(html.indexOf("默认关）"), -1, "表单里不再有「默认关」括注");
+});
+
 /* ---------- F15-a 双后端对拍：同一快照的新装饰数量一致 ---------- */
 test("F15-a 对拍：Canvas2D 与 GPU 对同一快照画出的路灯／冰棱／篝火／访客数量一致", () => {
   const snapshot = { viewport: { width: 400, height: 200 }, clock: 2.5, appearance: "dark", visible: true, focused: true, busy: false, reduceMotion: false,

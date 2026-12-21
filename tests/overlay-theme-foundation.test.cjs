@@ -8,7 +8,7 @@ const vm = require("node:vm");
 const pack = require("./helpers/theme-pack-load.cjs");
 
 /* 基线对账夹具：逐键取自迁移前 theme-contract.cjs / 05-theme-config.js 的 snow 表与 defaults
- * （规格 §7 勘误为 31 键；SnowFX 4.1 起新增 aiWeatherEnabled／pointerWindEnabled 两个 boolean（默认 false），
+ * （规格 §7 勘误为 31 键；SnowFX 4.1 起新增 aiWeatherEnabled／pointerWindEnabled 两个 boolean；schema 1.1.1 起默认 true，
  * 精确键集升为 33——键名/取值域/默认值必须与基线一致，这里复制基线原文做差分）。 */
 const BASELINE_SNOW = {
   scope: ["composer", "workspace", "window"], density: { min: 40, max: 950, legacy: ["low", "medium", "high"] },
@@ -28,7 +28,7 @@ const BASELINE_DEFAULTS = { scope: "workspace", density: 340, flakeSize: 1, wind
   blizzard: false, snowballs: true, snowmen: true, autoClear: true, sweepIntervalMin: 3,
   plowStyle: "classic", plowSpeed: 1,
   trees: true, treePlacement: "edges", sleigh: true, santa: true, sleighIntervalMin: 10, sleighRelease: true, bell: false,
-  gifts: true, meteors: true, aiWeatherEnabled: false, pointerWindEnabled: false,
+  gifts: true, meteors: true, aiWeatherEnabled: true, pointerWindEnabled: true,
   buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 1, buddyGingerbread: 1, buddyPolarBear: 1, buddyElf: 1 };
 
 const core = pack.loadFragments(["external", "gate", "01-config", "02-core", "03-runtime", "04-coordinator", "05-host", "06-host-watch", "07-document"], { L: zh => zh });

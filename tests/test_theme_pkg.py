@@ -413,7 +413,7 @@ class TestBuildCommand(unittest.TestCase):
                          {"snowtale", "snowtale.schema", "theme:snowtale",
                           "frostrink", "frostrink.schema", "theme:frostrink", "fixture.rain"})
         self.assertEqual(bmap["themes"], [])
-        self.assertIn("SKIP snowtale@1.3.1", out + err)
+        self.assertIn("SKIP snowtale@1.3.2", out + err)
         self.assertEqual(len(list((cer.dist / "objects").iterdir())), 2, "被跳过的包不落对象文件")
 
     def test_build_map_deterministic_across_runs_and_dirs(self):
