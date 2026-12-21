@@ -14,7 +14,7 @@
 | `snowtale` | 1.2.7 | pixi, fx@1.1.0, snowtale.schema | `src/overlay/05-theme-external.js`（与 Core 共享的外部冲突探测）去注释前置＋`src/theme-pack/snowtale/*.js` 按文件名序（含宿主几何网关 `05a-host-gate.js`，只属于包） | pkg（§3.3） |
 | `snowtale.schema` | 1.0.0 | 无 | node vm 执行 `src/theme-pack/snowtale/01-config.js` 取 `zuSnowSettingsSpec()`，键排序紧凑 JSON | schema |
 | `frostrink` | 1.0.1 | frostrink.schema | `src/overlay/05-theme-external.js`（与 Core 共享的外部冲突探测）去注释前置＋`src/theme-pack/frostrink/*.js` 按文件名序（含宿主网关 `05a-host-gate.js`） | pkg（§3.3） |
-| `frostrink.schema` | 1.0.0 | 无 | node vm 执行 `src/theme-pack/frostrink/01-config.js` 取 `zuFrostRinkSettingsSpec()`，键排序紧凑 JSON | schema |
+| `frostrink.schema` | 1.0.1 | 无 | node vm 执行 `src/theme-pack/frostrink/01-config.js` 取 `zuFrostRinkSettingsSpec()`，键排序紧凑 JSON | schema |
 | `fixture.rain`（仅测试） | 1.0.1 | pixi, fx@1.1.0 | `tests/fixtures/theme-pkg/fixture-rain/*.js` | pkg |
 
 包工厂格式（§3.1）：单文件 `(function (__raxRequire, __raxExports) { "use strict"; … })` 表达式，
