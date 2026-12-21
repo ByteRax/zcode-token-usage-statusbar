@@ -280,8 +280,8 @@ class PerfFixtureScenariosTests(unittest.TestCase):
         self.assertEqual(len(sc["requests"]), sc["expected"]["total"])
         self.assertAlmostEqual(sum(r["out"] for r in rated) * 1000 / sum(r["ms"] for r in rated), sc["expected"]["tps"])
         arithmetic = sum(r["out"] / (r["ms"] / 1000) for r in rated) / len(rated)
-        self.assertEqual(arithmetic, 300.0)
-        self.assertNotAlmostEqual(arithmetic, sc["expected"]["tps"], places=3, msg="算术平均 300 不是加权 166.67")
+        self.assertEqual(arithmetic, 210.0)
+        self.assertNotAlmostEqual(arithmetic, sc["expected"]["tps"], places=3, msg="算术平均 210 不是加权 104.55")
 
     def test_ttft_gradient_expectations(self):
         case = fx.scenarios()["ttft_gradient"]

@@ -264,7 +264,7 @@ class SubListBatchTests(unittest.TestCase):
             " provider_id, started_at, first_token_at, completed_at,"
             " time_to_first_token_ms, output_tokens) values (?,?,?,?,?,?,?,?,?,?,?)",
             ("rate-unrated", unrated_sid, "subagent", "completed", "unrated-rate-model",
-             "p1", T + count, None, T + count + 5000, None, 700))
+             "p1", None, None, T + count + 5000, None, 700))   # 无窗行（缺首字且缺 started_at）
         self.con.commit()
 
         class CountedRateMap(dict):
@@ -378,7 +378,7 @@ class SubListBatchTests(unittest.TestCase):
             " provider_id, started_at, first_token_at, completed_at,"
             " time_to_first_token_ms, output_tokens) values (?,?,?,?,?,?,?,?,?,?,?)",
             ("all-unrated", child_sid, "subagent", "completed", "all-unrated-model",
-             "p1", T + 101, None, T + 5101, None, 700))
+             "p1", None, None, T + 5101, None, 700))   # 无窗行（缺首字且缺 started_at）
         self.con.commit()
 
         result = self._snapshot_list(self.con, parent_sid)

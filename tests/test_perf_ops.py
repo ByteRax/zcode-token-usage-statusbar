@@ -91,7 +91,7 @@ class PerfPureMetricTests(unittest.TestCase):
         self.assertEqual(got["total"], want["total"])
         self.assertEqual(got["excluded_by_reason"], want["excluded_by_reason"])
         self.assertEqual((got["unit"], got["n"], got["accuracy"], got["reason"]),
-                         ("tok/s", 2, "derived", None))
+                         ("tok/s", 3, "derived", None))
 
     def test_weighted_tps_empty_is_unavailable_not_zero(self):
         got = zusage._perf_weighted_tps([{"eligible": False, "output_tokens": 300, "gen_ms": None,
@@ -156,8 +156,8 @@ class PerfRequestsTests(EnvCase):
                          ["w1", "w2", "w3", "p1", "p2", "m1", "live1"], "(started_at, id) 升序")
         self.assertIsNone(env["next_cursor"])
         cov = env["coverage"]
-        self.assertEqual((cov["eligible"], cov["total"], cov["truncated"], cov["partial"]), (6, 7, False, False))
-        self.assertEqual(cov["excluded_by_reason"], {"missing_generation_window": 1})
+        self.assertEqual((cov["eligible"], cov["total"], cov["truncated"], cov["partial"]), (7, 7, False, False))
+        self.assertEqual(cov["excluded_by_reason"], {})
         self.assertEqual(cov["from_ms"], fx.at("a") + 11000)
         self.assertEqual(cov["to_ms"], fx.at("a", 3) + 5000)
         # 首页缺 until：钉在 as_of 并回写 data.window
@@ -180,7 +180,7 @@ class PerfRequestsTests(EnvCase):
             "retry_count": 0, "error_type": None})
         w3 = next(i for i in env["data"]["items"] if i["id"] == "w3")
         self.assertEqual((w3["eligible"], w3["tps"], w3["method"], w3["first_token_at"]),
-                         (False, None, "unavailable", None))
+                         (True, 30.0, "derived_token_window", None))   # 无首字回退 started 窗
 
     def test_three_pages_cover_all_rows_exactly_once(self):
         self.use_db("full")
@@ -334,17 +334,18 @@ class PerfHistoryTests(EnvCase):
         env = self.query("history", {"scope": {"kind": "session", "session_id": fx.SID["a"]}})
         buckets = env["data"]["buckets"]
         self.assertEqual([(b["day"], b["window_from"], b["source"]) for b in buckets],
-                         [("2025-12-17", None, "main"), ("2025-12-17", "first_token", "main")],
-                         "桶键 (day, provider_id, model_id, window_from, source) 升序（null 归空串排最前）")
-        main = buckets[1]
-        self.assertEqual(main["requests"], 6)
-        self.assertEqual((main["completed"], main["error"], main["cancelled"]), (6, 0, 0))
-        self.assertEqual(main["eligible"], 6)
-        self.assertEqual(main["output_tokens"], 6300, "只累加 eligible 行")
-        self.assertEqual(main["gen_ms"], 54100)
-        self.assertEqual(main["weighted_tps"]["value"], 6300 * 1000.0 / 54100)
+                         [("2025-12-17", "first_token", "main")],
+                         "桶键 (day, provider_id, model_id, window_from, source) 升序"
+                         "（w3 回退 started 窗后并入 first_token 桶，2026-12-18 前单列 window_from=None 桶）")
+        main = buckets[0]
+        self.assertEqual(main["requests"], 7)
+        self.assertEqual((main["completed"], main["error"], main["cancelled"]), (7, 0, 0))
+        self.assertEqual(main["eligible"], 7)
+        self.assertEqual(main["output_tokens"], 6600, "只累加 eligible 行")
+        self.assertEqual(main["gen_ms"], 64100)
+        self.assertEqual(main["weighted_tps"]["value"], 6600 * 1000.0 / 64100)
         self.assertEqual(main["ttft"], {"n": 3, "sum_ms": 2900}, "ttft 只统计 >0 的首字值")
-        self.assertEqual(main["retries"], {"with_retries": 0, "known": 6})
+        self.assertEqual(main["retries"], {"with_retries": 0, "known": 7})
         self.assertEqual(main["from_ms"] + zusage._PERF_DAY_MS, main["until_ms"])
         wtps = main["weighted_tps"]
         self.assertEqual(sorted(wtps), ["accuracy", "method", "n", "unit", "value"],
@@ -450,10 +451,10 @@ class PerfModelsTests(EnvCase):
         self.use_db("full")
         env = self.query("models", {"scope": {"kind": "session", "session_id": fx.SID["a"]}})
         g = next(g for g in env["data"]["groups"] if g["window_from"] == "first_token")
-        self.assertEqual(g["n"], 6)
+        self.assertEqual(g["n"], 7)   # w3 回退窗口后并入 FAST 组
         self.assertEqual(g["tps"]["p50"]["reason"], "insufficient_samples", "p50 需 n≥10")
         self.assertIsNone(g["tps"]["p50"]["value"])
-        self.assertEqual(g["tps"]["weighted"]["value"], 6300 * 1000.0 / 54100,
+        self.assertEqual(g["tps"]["weighted"]["value"], 6600 * 1000.0 / 64100,
                          "加权不受分位门槛限制")
         self.assertEqual(g["ttft_ms"]["p50"]["reason"], "insufficient_samples")
 
@@ -463,12 +464,12 @@ class PerfModelsTests(EnvCase):
         groups = env["data"]["groups"]
         self.assertEqual([g["model_id"] for g in groups], sorted(g["model_id"] for g in groups))
         by_model = {g["model_id"]: g for g in groups}
-        # Mix-A：10 条 eligible（mx1..5、mx10..14，tps=100+2.5i）；Mix-B：4 条（mx6..9）
+        # Mix-A：11 条 eligible（mx0 20 t/s＋mx1..5、mx10..14，tps=100+2.5i）；Mix-B：4 条（mx6..9）
         a, b = by_model[fx.MIX_A], by_model[fx.MIX_B]
-        self.assertEqual((a["n"], b["n"]), (10, 4))
+        self.assertEqual((a["n"], b["n"]), (11, 4))
         self.assertEqual(a["tps"]["p50"]["value"], sorted(
-            [100.0 + 2.5 * i for i in (1, 2, 3, 4, 5, 10, 11, 12, 13, 14)])[4],
-            "最近秩 P50＝第 ceil(10·0.5)=5 个（未取整的原始 tps）")
+            [20.0] + [100.0 + 2.5 * i for i in (1, 2, 3, 4, 5, 10, 11, 12, 13, 14)])[5],
+            "最近秩 P50＝第 ceil(11·0.5)=6 个（未取整的原始 tps）")
         self.assertEqual(b["tps"]["p50"]["reason"], "insufficient_samples")
 
     def test_group_cap_sixty_four(self):
@@ -503,9 +504,9 @@ class PerfTraceTests(EnvCase):
         db = self.use_db("full")
         env = self.query("trace", {"scope": {"kind": "session", "session_id": fx.SID["a"]}})
         idx = self.span_index(env)
-        self.assertEqual(len(env["data"]["spans"]), 18, "9 请求跨度 + 3 轮容器 + 4 工具 + 2 子代理")
+        self.assertEqual(len(env["data"]["spans"]), 19, "10 请求跨度 + 3 轮容器 + 4 工具 + 2 子代理")
         self.assertEqual(sorted(s["kind"] for s in env["data"]["spans"]),
-                         sorted(["agent"] * 2 + ["request"] * 9 + ["tool"] * 4 + ["turn"] * 3))
+                         sorted(["agent"] * 2 + ["request"] * 10 + ["tool"] * 4 + ["turn"] * 3))
         # 请求的双叶子跨度：waiting 仅当首字晚于开始；generation 挂 §2.1 条目
         w1w = idx["req:w1:waiting"]
         self.assertEqual((w1w["category"], w1w["leaf"], w1w["start"], w1w["end"],
@@ -588,7 +589,7 @@ class PerfTraceTests(EnvCase):
             if env["next_cursor"] is None:
                 break
             env = self.query("trace", dict(body, cursor=env["next_cursor"]))
-        self.assertEqual(len(seen), 18, "分页不重不漏")
+        self.assertEqual(len(seen), 19, "分页不重不漏")
         self.assertEqual(len(seen), len(set(seen)))
 
     def test_trace_without_turn_table_degrades(self):
@@ -1130,29 +1131,28 @@ class PerfTurnV44Tests(EnvCase):
         return json.loads(out.stdout)
 
     def test_turn_block_v44_fields_hand_computed(self):
-        """turn_weighted 轮：w1=1000token/10000ms→100t/s，w2=1000/2000→500t/s（加权
-        2000/12s=166.7），w3 无首字无窗口——计入 models/total_output/preview（显式 null），
-        不进速度统计；coverage.eligible 仍是扫线口径（=2，与 req_eligible 在无工具轮相等
-        但语义不同）。"""
+        """turn_weighted 轮：w1=1000token/10000ms→100t/s，w2=1000/2000→500t/s，w3=300/10000
+        →30t/s（2026-12-18 起无首字回退 started 窗；加权 2300/22s=104.5）；coverage.eligible
+        仍是扫线口径（=3，与 req_eligible 在无工具轮相等但语义不同）。"""
         db = self.use_db("full")
         turns = {t["turn_id"]: t for t in self._snap(db)["data"]["turns"]}
         self.assertIn("turn_weighted", turns)
         tw = turns["turn_weighted"]
-        self.assertEqual(tw["req_eligible"], 2)
-        self.assertEqual(tw["speed_output_tokens"], 2000)
-        self.assertEqual(tw["speed_gen_ms"], 12000)
-        self.assertEqual(tw["weighted_tps"], 166.7)
-        self.assertEqual(tw["min_tps"], 100.0)
+        self.assertEqual(tw["req_eligible"], 3)
+        self.assertEqual(tw["speed_output_tokens"], 2300)
+        self.assertEqual(tw["speed_gen_ms"], 22000)
+        self.assertEqual(tw["weighted_tps"], 104.5)
+        self.assertEqual(tw["min_tps"], 30.0)
         self.assertEqual(tw["max_tps"], 500.0)
         self.assertEqual(tw["ttft_p50"], 1000)
         self.assertEqual(tw["total_output_tokens"], 2300)
         models = {(m["provider_id"], m["model_id"]): m["n"] for m in tw["models"]}
         self.assertEqual(models, {(fx.PROVIDER, fx.FAST): 3})
-        self.assertEqual(tw["coverage"]["eligible"], 2)
+        self.assertEqual(tw["coverage"]["eligible"], 3)
         self.assertEqual([p["id"] for p in tw["preview"]], ["w1", "w2", "w3"])
         self.assertFalse(tw["preview_truncated"])
-        self.assertIsNone(tw["preview"][2]["tps"])
-        self.assertIsNone(turns["turn_weighted"]["preview"][2]["gen_ms"])
+        self.assertEqual(tw["preview"][2]["tps"], 30.0)   # w3 回退 started 窗后可评
+        self.assertEqual(turns["turn_weighted"]["preview"][2]["gen_ms"], 10000)
 
     def test_turn_pool_is_recent_completed_turns_capped_at_twenty(self):
         """轮池=最近完成轮直取：长度 ≤20、completed_at 旧 → 新、每轮带 V4.4 字段；
@@ -1787,6 +1787,154 @@ class PerfRecentTests(EnvCase):
         self.assertEqual(bad.returncode, 2, "未知选项键拒绝（与 snapshot 同门）")
         body = json.loads(bad.stdout)
         self.assertEqual(body["error"]["code"], "INVALID_REQUEST")
+
+
+class PerfModelStatsTests(EnvCase):
+    """V4.5 双栏排行的数据增量（specs/raxbox-performance.md §8 V4.5「数据增量」）：轮块与最近档
+    范围级 model_stats 只增不改——每模型 requests／eligible／output_tokens／gen_ms 取自与轮均
+    速度同一条有效请求流；last_model 是最近完成轮的最后一条主请求。"""
+
+    TZ = 480
+
+    def _recent(self, sid):
+        return zusage._perf_recent(self.ctx(), sid, self.TZ)["data"]
+
+    def _by_key(self, entries):
+        return {(m["provider_id"], m["model_id"]): m for m in entries}
+
+    def _expected(self, count, extras):
+        """按夹具自己的行逐条走 _perf_request_metrics 累出来的期望（不另抄一份常数）。"""
+        acc = {}
+        for row in fx._models_plan(count, extras)["requests"]:
+            m = zusage._perf_request_metrics(row, frozenset())
+            key = (row["provider_id"], row["model_id"])
+            e = acc.setdefault(key, [0, 0, 0, 0])
+            e[0] += 1
+            if m["eligible"]:
+                e[1] += 1
+                e[2] += m["output_tokens"]
+                e[3] += m["gen_ms"]
+        return acc
+
+    def test_turn_block_model_stats_weighted_not_averaged(self):
+        """算术：Model-00 同一轮 100tok/1s 与 900tok/3s → Σ1000tok/Σ4s = 250.0（不是 200）；
+        既有 models[].n 原义不变；无速度身份 requests 照计、eligible=0、gen_ms=0。"""
+        db = self.use_db("models:10:x")
+        turns = {t["turn_id"]: t for t in self._recent(fx.SID["models"])["turns"]}
+        stats = self._by_key(turns["turn_models_00"]["model_stats"])
+        m0 = stats[(fx.MODELS_PROVIDER, "Model-00")]
+        self.assertEqual((m0["requests"], m0["eligible"], m0["output_tokens"], m0["gen_ms"]), (2, 2, 1000, 4000))
+        self.assertEqual(m0["output_tokens"] * 1000.0 / m0["gen_ms"], 250.0)
+        self.assertNotEqual(m0["output_tokens"] * 1000.0 / m0["gen_ms"], 200.0)
+        self.assertEqual([(m["provider_id"], m["model_id"], m["n"]) for m in turns["turn_models_00"]["models"]],
+                         [(fx.MODELS_PROVIDER, "Model-00", 2)], "既有 models 原义不变")
+        self.assertNotIn("model_stats_folded", turns["turn_models_00"])
+        slow_turn = [t for t in turns.values() if any(m["model_id"] == "Model-02" for m in t["model_stats"])][0]
+        slow = self._by_key(slow_turn["model_stats"])[(fx.MODELS_PROVIDER, "Model-02")]
+        self.assertEqual((slow["requests"], slow["eligible"], slow["output_tokens"], slow["gen_ms"]), (3, 0, 0, 0),
+                         "无生成窗口的请求：计入 requests，不进分子分母")
+        for t in turns.values():
+            self.assertEqual(sum(m["requests"] for m in t["model_stats"]), sum(m["n"] for m in t["models"]),
+                             "requests 与 models[].n 同口径（主＋确认归属的子代理）")
+            self.assertEqual(sum(m["eligible"] for m in t["model_stats"]), t["req_eligible"])
+            self.assertEqual(sum(m["output_tokens"] for m in t["model_stats"]), t["speed_output_tokens"])
+            self.assertEqual(sum(m["gen_ms"] for m in t["model_stats"]), t["speed_gen_ms"],
+                             "各模型分子分母之和＝轮级分子分母（同一条有效请求流）")
+
+    def test_recent_model_stats_merge_pool_turns_and_subagent(self):
+        """范围级 model_stats＝轮池入选轮的按模型合计（不多扫一行）：与夹具逐条累加逐值相等、
+        按请求数降序再按身份键；仅子代理身份（确认归属）进最新轮；同名不同供应商是两行。"""
+        db = self.use_db("models:10:x")
+        data = self._recent(fx.SID["models"])
+        self.assertIn("model_stats", data, "recent 信封带范围级 model_stats")
+        self.assertNotIn("model_stats_truncated", data)
+        got = self._by_key(data["model_stats"])
+        want = self._expected(10, True)
+        self.assertEqual(set(got), set(want), "身份集合与夹具一致（含子代理、同名双供应商、未知身份）")
+        for key, (n, e, out, gen) in want.items():
+            self.assertEqual((got[key]["requests"], got[key]["eligible"], got[key]["output_tokens"], got[key]["gen_ms"]),
+                             (n, e, out, gen), key)
+        order = [(m["requests"], repr((m["provider_id"], m["model_id"]))) for m in data["model_stats"]]
+        self.assertEqual(order, sorted(order, key=lambda x: (-x[0], x[1])), "请求数降序、再按身份键")
+        sub = got[(fx.MODELS_PROVIDER, "Model-03")]
+        self.assertEqual((sub["requests"], sub["eligible"], sub["output_tokens"], sub["gen_ms"]), (2, 2, 600, 6000))
+        latest = self._by_key(data["turns"][-1]["model_stats"])
+        self.assertEqual(latest[(fx.MODELS_PROVIDER, "Model-03")]["requests"], 2, "仅子代理身份经确认归属进轮块")
+        self.assertIn((fx.MODELS_PROVIDER_B, "Model-01"), got, "同名不同供应商是独立一行")
+        self.assertIn(("", ""), got, "未知身份（空串）归自己一行，不丢")
+
+    def test_snapshot_and_recent_agree_on_model_stats(self):
+        db = self.use_db("models:5")
+        recent = self._recent(fx.SID["models"])
+        snap = zusage._perf_snapshot(self.ctx(), fx.SID["models"], self.TZ)["data"]
+        self.assertEqual(recent["model_stats"], snap["model_stats"], "snapshot 与 recent 同一份口径")
+        self.assertEqual(recent["last_model"], snap["last_model"])
+
+    def test_last_model_is_latest_main_request_of_latest_turn(self):
+        db = self.use_db("models:10:x")
+        data = self._recent(fx.SID["models"])
+        self.assertEqual(data["last_model"], {"provider_id": fx.MODELS_PROVIDER_B, "model_id": "Model-01"},
+                         "最新轮最后一条主请求（不是子代理、不是最快模型）")
+        # 没有完成轮的会话：退回 latest_request 的身份；没有任何请求：null
+        cover = zusage._perf_recent(self.ctx(), fx.SID["cover"], self.TZ)["data"]
+        self.assertEqual(cover["turns"], [])
+        self.assertEqual(cover["last_model"], {"provider_id": fx.PROVIDER, "model_id": fx.COVER})
+        self.assertEqual(cover["model_stats"], [])
+        aux = zusage._perf_recent(self.ctx(), fx.SID["scale"], self.TZ)["data"]
+        self.assertIsNone(aux["last_model"])
+        self.assertEqual(aux["model_stats"], [])
+
+    def test_turn_block_model_stats_cover_only_rows_read(self):
+        """轮被读取预算截断时：model_stats 只覆盖传进来的行（与轮级分子分母同一集合）。"""
+        plan = fx._models_plan(5, False)
+        rows = [r for r in plan["requests"] if r["turn_id"] == plan["latest_turn"]]
+        turn = [t for t in plan["turns"] if t["turn_id"] == plan["latest_turn"]][0]
+        full = zusage._perf_turn_block(turn, rows, [], frozenset())
+        part = zusage._perf_turn_block(turn, rows[:1], [], frozenset())
+        self.assertEqual(sum(m["output_tokens"] for m in full["model_stats"]), full["speed_output_tokens"])
+        self.assertEqual(sum(m["gen_ms"] for m in part["model_stats"]), part["speed_gen_ms"])
+        self.assertEqual(sum(m["requests"] for m in part["model_stats"]), 1)
+
+    def test_model_stats_fold_and_range_cap(self):
+        """单轮 >12 个身份折入 other 并标 model_stats_folded；范围级 >50 组折入 other 并标
+        model_stats_truncated（夹具 68 个身份实测）。"""
+        out, folded = zusage._perf_model_stats_out({("p", "m%02d" % i): [i + 1, i, 10 * (i + 1), 1000] for i in range(13)}, 12)
+        self.assertTrue(folded)
+        self.assertEqual(len(out), 13, "12 组＋other")
+        self.assertEqual(out[-1]["provider_id"], None)
+        self.assertEqual(out[-1]["model_id"], "other")
+        self.assertEqual(out[-1]["requests"], 1, "请求数最少的第 13 组折入 other")
+        db = self.use_db("models:65:x")
+        data = self._recent(fx.SID["models"])
+        self.assertTrue(data["model_stats_truncated"])
+        self.assertEqual(len(data["model_stats"]), 51, "50 组＋other")
+        other = data["model_stats"][-1]
+        self.assertEqual((other["provider_id"], other["model_id"]), (None, "other"))
+        kept_min = min(m["requests"] for m in data["model_stats"][:-1])
+        self.assertGreaterEqual(kept_min, 3, "留下的都是请求数最多的组（夹具里每组 ≥3 条，最快模型 2 条）")
+        want = self._expected(65, True)
+        self.assertEqual(sum(m["requests"] for m in data["model_stats"]), sum(v[0] for v in want.values()),
+                         "折并不丢请求数")
+        # 单轮折并在真实路径上：给第一个历史轮再插 13 个单请求身份（落在该轮墙钟内）
+        con = sqlite3.connect(str(db))
+        base, end = con.execute("select started_at, completed_at from turn_usage where session_id = ?"
+                                " and turn_id = 'turn_models_00'", (fx.SID["models"],)).fetchone()
+        for i in range(13):
+            st = base + 5000 + i * 6000
+            self.assertLess(st + 4500, end, "插入行必须落在轮墙钟内")
+            con.execute("insert into model_usage (id, logical_request_id, session_id, turn_id, query_source,"
+                        " provider_id, model_id, status, started_at, first_token_at, completed_at, output_tokens)"
+                        " values (?,?,?,?,?,?,?,?,?,?,?,?)",
+                        ("zx%02d" % i, "lr-zx%02d" % i, fx.SID["models"], "turn_models_00", "main_turn",
+                         fx.MODELS_PROVIDER, "Model-z%02d" % i, "completed", st, st + 500, st + 4500, 400))
+        con.commit()
+        con.close()
+        turns = {t["turn_id"]: t for t in self._recent(fx.SID["models"])["turns"]}
+        blk = turns["turn_models_00"]
+        self.assertTrue(blk["model_stats_folded"])
+        self.assertEqual(len(blk["model_stats"]), 13)
+        self.assertEqual(sum(m["requests"] for m in blk["model_stats"]), sum(m["n"] for m in blk["models"]),
+                         "折并后 requests 总数不变")
 
 
 if __name__ == "__main__":

@@ -1320,6 +1320,8 @@ _PERF_BASELINE_GROUPS_MAX = 4   # 一次 snapshot 逐组算 as-of 基线的可�
 _PERF_TURN_POOL_LIMIT = 20      # 轮次池窗口（V4.4：最近 ≤20 个已完成轮，主图每点一轮；10→20 12-14 用户定——数值标签密档实测过 24/30，轮池批量查询按池大小线性有界）
 _PERF_TURN_PREVIEW_KEEP = 5     # 最近 N 个轮保留逐次预览，更旧的轮置空（32KiB 信封预算：20 轮全带预览实测 54KiB；旧轮下钻走 perf-requests 按需读全量）
 _PERF_TURN_PREVIEW_LIMIT = 6    # 轮内逐次预览上限（V4.4 §19.1 有界预览；全量走 perf-requests 按需查）
+_PERF_MODEL_STATS_TURN_MAX = 12   # 轮块 model_stats 的身份上限（V4.5 双栏排行：超出折入 other 并标 model_stats_folded）
+_PERF_MODEL_STATS_RANGE_MAX = 50  # 范围级 model_stats 的身份上限（recent／snapshot／overview：超出折入 other 并标 model_stats_truncated）
 _PERF_BUCKET_DAYS = 30          # 快照日桶范围（V4.4 §10：7 天／30 天视图同源）
 _PERF_BUCKET_SCAN_MAX = 4000    # 快照桶的行扫描上限（触顶 truncated，桶只少不多）
 _PERF_DAY_MS = 86400000
@@ -1793,6 +1795,52 @@ def _perf_source_bucket(query_source):
     return "aux"
 
 
+def _perf_model_add(acc, key, m):
+    """V4.5 双栏排行的按模型累加（纯函数）：acc＝{(provider_id, model_id) → [requests, eligible,
+    output_tokens, gen_ms]}，m＝_perf_request_metrics 的行。requests 恒计（与 models[].n 同口径）；
+    eligible／output_tokens／gen_ms 只累计有效速度样本——与轮均速度、桶 weighted_tps 是同一条有效
+    请求流、同一个资格判定。模型均速＝Σoutput×1000÷Σgen 由消费端算，Python 不取整。"""
+    e = acc.get(key)
+    if e is None:
+        e = acc[key] = [0, 0, 0, 0]
+    e[0] += 1
+    if m.get("eligible") is True:
+        e[1] += 1
+        e[2] += m["output_tokens"] or 0
+        e[3] += m["gen_ms"] or 0
+
+
+def _perf_model_merge(acc, other):
+    """两个按模型累加器相加（acc 就地累加 other）。"""
+    for key, v in other.items():
+        e = acc.get(key)
+        if e is None:
+            acc[key] = list(v)
+        else:
+            e[0] += v[0]
+            e[1] += v[1]
+            e[2] += v[2]
+            e[3] += v[3]
+
+
+def _perf_model_stats_out(acc, cap, keep=None):
+    """按模型累加器 → (条目列表, 是否折并)：条目＝{provider_id, model_id, requests, eligible,
+    output_tokens, gen_ms}，请求数降序、再按身份键（稳定）。keep 给了只留名单里的身份（范围级
+    名单），否则留请求数最多的 cap 组；其余一律并入 {provider_id: None, model_id: "other"} 一行，
+    请求数与分子分母都不丢。"""
+    items = sorted(acc.items(), key=lambda kv: (-kv[1][0], repr(kv[0])))
+    head = [kv for kv in items if kv[0] in keep] if keep is not None else items[:cap]
+    head_keys = set(kv[0] for kv in head)
+    tail = [kv for kv in items if kv[0] not in head_keys]
+    out = [{"provider_id": k[0], "model_id": k[1], "requests": v[0], "eligible": v[1],
+            "output_tokens": v[2], "gen_ms": v[3]} for k, v in head]
+    if tail:
+        out.append({"provider_id": None, "model_id": "other",
+                    "requests": sum(v[0] for _, v in tail), "eligible": sum(v[1] for _, v in tail),
+                    "output_tokens": sum(v[2] for _, v in tail), "gen_ms": sum(v[3] for _, v in tail)})
+    return out, bool(tail)
+
+
 def _perf_window_pool(scanned, metrics_list, limit, scan_truncated):
     """请求趋势数据池（V4.1）：跨模型取最近 limit 条 eligible 主请求，旧 → 新。资格
     与 latest_request／trend 完全同口径（_perf_request_metrics 的 eligible），不按模型
@@ -1975,7 +2023,7 @@ def _perf_scan_requests(session, session_id, is_child, mu_cols):
     return session.read(sql, (session_id, _PERF_SCAN_LIMIT + 1), limit=_PERF_SCAN_LIMIT + 1)
 
 
-def _perf_turn_block(turn, requests, tools, covers, subs=()):
+def _perf_turn_block(turn, requests, tools, covers, subs=(), macc=None):
     """轮块（冻结 §1.2 turn）：扫线 composition + 覆盖。该轮请求数与工具数里，缺起止、
     负值哨兵、end<start、越出轮墙钟的计入 excluded_by_reason（每行只记第一个成立的
     原因），请求无生成窗口记 missing_generation_window；partial 只在缺端点/负值/反向/
@@ -1991,7 +2039,11 @@ def _perf_turn_block(turn, requests, tools, covers, subs=()):
     （_perf_turn_preview，超界走 perf-requests 按需查）。数值缺失一律显式 null。
     subs＝归属到本轮的子代理请求（UA3.2 权威链确认的子会话行；2026-12-14 用户定）：
     速度/输出/模型/逐次预览含子（preview 行带 "sub": True 标记），扫线 composition 与
-    墙钟保持主线程口径——子请求与主线程并行跑，混进互斥构成会撑破「六桶之和＝墙钟」。"""
+    墙钟保持主线程口径——子请求与主线程并行跑，混进互斥构成会撑破「六桶之和＝墙钟」。
+    V4.5 只增不改：model_stats＝按模型的 requests／eligible／output_tokens／gen_ms
+    （_perf_model_add，与 models[].n、轮级分子分母同一条有效请求流；每轮 ≤12 组，超出折入
+    other 并标 model_stats_folded）；macc 给了就把本轮的累加器并进去（范围级合计用，轮块只算
+    一次所以只并一次）。轮被读取预算截断时这些数字同样只覆盖传进来的行。"""
     st, ct = turn.get("started_at"), turn.get("completed_at")
     wall_ok = (st is not None and ct is not None and _is_finite_num(st) and _is_finite_num(ct)
                and st >= 0 and ct >= st)
@@ -2031,10 +2083,7 @@ def _perf_turn_block(turn, requests, tools, covers, subs=()):
         out = row.get("output_tokens")
         if out is not None and _is_finite_num(out) and out >= 0:
             total_out += out
-        mk = (row.get("provider_id"), row.get("model_id"))
-        if mk not in models:
-            models[mk] = 0
-        models[mk] += 1
+        _perf_model_add(models, (row.get("provider_id"), row.get("model_id")), m)
         preview_rows.append({"id": m["id"], "at": m["completed_at"], "status": m["status"],
                              "provider_id": m["provider_id"], "model_id": m["model_id"],
                              "tps": m["tps"], "ttft_ms": m["ttft_ms"], "gen_ms": m["gen_ms"],
@@ -2076,10 +2125,7 @@ def _perf_turn_block(turn, requests, tools, covers, subs=()):
         out = row.get("output_tokens")
         if out is not None and _is_finite_num(out) and out >= 0:
             total_out += out
-        mk = (row.get("provider_id"), row.get("model_id"))
-        if mk not in models:
-            models[mk] = 0
-        models[mk] += 1
+        _perf_model_add(models, (row.get("provider_id"), row.get("model_id")), m)
         preview_rows.append({"id": m["id"], "at": m["completed_at"], "status": m["status"],
                              "provider_id": m["provider_id"], "model_id": m["model_id"],
                              "tps": m["tps"], "ttft_ms": m["ttft_ms"], "gen_ms": m["gen_ms"],
@@ -2101,11 +2147,14 @@ def _perf_turn_block(turn, requests, tools, covers, subs=()):
                                     "outside_wall"))
     preview_rows.sort(key=lambda r: (r["at"] if r["at"] is not None else 0, 1 if r.get("sub") else 0))   # 主+子按完成时刻合流（同刻主前子后）；主行原本即升序，稳定排序不改既有次序
     preview, preview_truncated = _perf_turn_preview(preview_rows)
-    models_sorted = sorted(models.items(), key=lambda kv: (-kv[1], repr(kv[0])))
+    models_sorted = sorted(((k, v[0]) for k, v in models.items()), key=lambda kv: (-kv[1], repr(kv[0])))
     models_out = [{"provider_id": k[0], "model_id": k[1], "n": n} for k, n in models_sorted[:8]]
     if len(models_sorted) > 8:
         models_out.append({"provider_id": None, "model_id": "other", "n": sum(n for _, n in models_sorted[8:])})   # 病态多模型有界（R2-P2：32KiB 信封预算）
-    return {"turn_id": turn.get("turn_id"), "started_at": st, "completed_at": ct,
+    model_stats, stats_folded = _perf_model_stats_out(models, _PERF_MODEL_STATS_TURN_MAX)
+    if macc is not None:
+        _perf_model_merge(macc, models)
+    blk = {"turn_id": turn.get("turn_id"), "started_at": st, "completed_at": ct,
             "wall_ms": (ct - st) if wall_ok else None, "status": turn.get("status"),
             "requests": turn.get("model_request_count") or 0,
             "sub_requests": n_sub, "sub_excluded_by_reason": sub_excluded,
@@ -2122,7 +2171,11 @@ def _perf_turn_block(turn, requests, tools, covers, subs=()):
             "max_tps": (max(tps_vals) if tps_vals else None),
             "ttft_p50": _perf_nearest_rank(sorted(ttft_vals), 50),
             "models": models_out,
+            "model_stats": model_stats,
             "preview": preview, "preview_truncated": preview_truncated}
+    if stats_folded:
+        blk["model_stats_folded"] = True
+    return blk
 
 
 def _perf_turn_preview(rows):
@@ -2413,10 +2466,14 @@ def _perf_turns_section(session, con, tables, session_id, is_child, covers, mu_c
     """snapshot／recent 共用的轮次段：最近完成轮块 + 最近 ≤20 个完成轮池。
     每轮独立预算（§F02）：窗口函数按 turn_id 分区取每轮升序前 1000（SQLite <3.25
     回退有界逐轮），超大轮次不再挤占其它轮次；截断用宿主真实数量如实披露
-    （reqs_truncated/tools_truncated）。返回 (turn, turns)。"""
+    （reqs_truncated/tools_truncated）。返回 (turn, turns, macc, last_model)：macc＝轮池
+    入选轮的按模型累加器（V4.5 范围级 model_stats，每轮只并一次）；last_model＝最新一个有
+    主请求的轮里最后一条主请求的 {provider_id, model_id}（按完成时刻，不取子代理），没有为 None。"""
     # 最近终态轮：turn_usage 里 completed_at 非空的最近一条（请求与轮都是完成才落库）
     turn = None
     turns = []
+    macc = {}   # V4.5：轮池入选轮的按模型累加器（范围级 model_stats 的数据源）
+    trows, pool_reqs = [], {}   # turn_usage 表缺席时保持空：last_model 落 None，由调用方回退 latest_request
     if "turn_usage" in tables:
         tu_cols = _perf_columns(con, "turn_usage")
         want = ("turn_id", "status", "started_at", "completed_at", "model_request_count",
@@ -2454,7 +2511,8 @@ def _perf_turns_section(session, con, tables, session_id, is_child, covers, mu_c
                 tool_trunc = len(tool_all) > 1000
                 tool_rows = tool_all[:1000]
                 blk = _perf_turn_block(turn_row, reqs, tool_rows, covers,
-                                       subs=sub_rows_by_turn.get(str(turn_row["turn_id"]), []))
+                                       subs=sub_rows_by_turn.get(str(turn_row["turn_id"]), []),
+                                       macc=macc)
                 # 截断只认探测（G03，R1 终审对齐）：读满 1001 必触发探测；读不满预算时宿主
                 # 计数可能含主条件外行（R1-P2 契约）——不虚报，与池化路径同口径。
                 blk["reqs_truncated"] = bool(req_trunc)
@@ -2602,7 +2660,7 @@ def _perf_turns_section(session, con, tables, session_id, is_child, covers, mu_c
                 # 预览截断（展示口径）互不混用；N+1 探测行只作证据，宿主计数仅辅助对账
                 blk = _perf_turn_block(turn_row, pool_reqs.get(tid, []),
                                        pool_tools.get(tid, []), covers,
-                                       subs=sub_rows_by_turn.get(str(tid), []))
+                                       subs=sub_rows_by_turn.get(str(tid), []), macc=macc)
                 blk["reqs_truncated"] = bool(req_probe.get(tid))
                 blk["tools_truncated"] = bool(tool_probe.get(tid))
                 blk["sub_truncated"] = bool(sub_probe.get(str(tid)))
@@ -2617,7 +2675,28 @@ def _perf_turns_section(session, con, tables, session_id, is_child, covers, mu_c
                 if len(turns) - rank > _PERF_TURN_PREVIEW_KEEP and blk.get("preview"):
                     blk["preview"] = []   # turns 是旧 → 新：保留最新 KEEP 个，更旧的瘦身
                     blk["preview_truncated"] = True
-    return turn, turns
+    last_model = None   # trows 是新 → 旧：找第一个带主请求的轮；池内行按 (completed_at, rowid) 升序，末行即最后一条主请求
+    for trow in trows:
+        prows = pool_reqs.get(trow["turn_id"])
+        if prows:
+            last_model = {"provider_id": prows[-1].get("provider_id"), "model_id": prows[-1].get("model_id")}
+            break
+    return turn, turns, macc, last_model
+
+
+def _perf_model_stats_block(macc, last_model, latest_m):
+    """范围级 model_stats 的收尾（recent／snapshot 共用，V4.5）：条目超出上限折入 other 时才带
+    model_stats_truncated；last_model 轮池给不出（没有完成轮）就回退最近终态主请求的身份，
+    都没有是 None——只增键，不改既有输出。"""
+    out, truncated = _perf_model_stats_out(macc, _PERF_MODEL_STATS_RANGE_MAX)
+    data = {"model_stats": out}
+    if truncated:
+        data["model_stats_truncated"] = True
+    lm = last_model
+    if lm is None and latest_m is not None:
+        lm = {"provider_id": latest_m.get("provider_id"), "model_id": latest_m.get("model_id")}
+    data["last_model"] = lm
+    return data
 
 
 def _perf_snapshot(context, session_id, tz_offset_min=0):
@@ -2747,8 +2826,8 @@ def _perf_snapshot(context, session_id, tz_offset_min=0):
                     "items": items}
 
         # 最近终态轮 + 轮池：与 recent 共用（_perf_turns_section，每轮独立预算）
-        turn, turns = _perf_turns_section(session, con, tables, session_id, is_child,
-                                          covers, mu_cols)
+        turn, turns, macc, last_model = _perf_turns_section(session, con, tables, session_id,
+                                                            is_child, covers, mu_cols)
 
         # 近 7 天同宿主已完成工具的墙钟按类别 P50（n≥10 才出数；负值哨兵/缺端点/反向不入样本）
         tools = {cls: {"n": 0, "p50_ms": None} for cls in _PERF_TOOL_CLASSES}
@@ -2778,17 +2857,19 @@ def _perf_snapshot(context, session_id, tz_offset_min=0):
         buckets = _perf_session_buckets(session, session_id, is_child, mu_cols, covers,
                                         as_of, tz_offset_min)
 
+        data = {"session_id": session_id, "is_child": is_child,
+                "latest_request": latest_m, "trend": trend, "turn": turn,
+                "baseline": baseline, "tools": tools,
+                "buckets": buckets,
+                "session": {"requests": req_count, "turns": turn_count},
+                "requests": requests, "turns": turns}
+        data.update(_perf_model_stats_block(macc, last_model, latest_m))   # V4.5：model_stats／last_model（只增键）
         return {"v": 1, "ok": True, "op": "snapshot", "source_key": _perf_source_key(context),
                 "as_of_ms": as_of,
                 "capability": {"data_read": adapter_capabilities(context.data_host_id)["data_read"],
                                "features": _perf_features(session)},
                 "coverage": coverage,
-                "data": {"session_id": session_id, "is_child": is_child,
-                         "latest_request": latest_m, "trend": trend, "turn": turn,
-                         "baseline": baseline, "tools": tools,
-                         "buckets": buckets,
-                         "session": {"requests": req_count, "turns": turn_count},
-                         "requests": requests, "turns": turns}}
+                "data": data}
     finally:
         session.close()
 
@@ -2805,18 +2886,20 @@ def _perf_recent(context, session_id, tz_offset_min=0):
     p = _perf_snapshot_prologue(context, session_id)
     session = p["session"]
     try:
-        turn, turns = _perf_turns_section(session, p["con"], p["tables"], session_id,
-                                          p["is_child"], p["covers"], p["mu_cols"])
+        turn, turns, macc, last_model = _perf_turns_section(session, p["con"], p["tables"], session_id,
+                                                            p["is_child"], p["covers"], p["mu_cols"])
         req_count, turn_count = _perf_session_counts(session, session_id, p["is_child"])
+        data = {"session_id": session_id, "is_child": p["is_child"],
+                "latest_request": p["latest_m"], "turn": turn,
+                "session": {"requests": req_count, "turns": turn_count},
+                "turns": turns, "profile": "recent"}
+        data.update(_perf_model_stats_block(macc, last_model, p["latest_m"]))   # V4.5：model_stats／last_model（只增键）
         return {"v": 1, "ok": True, "op": "recent", "source_key": _perf_source_key(context),
                 "as_of_ms": p["as_of"],
                 "capability": {"data_read": adapter_capabilities(context.data_host_id)["data_read"],
                                "features": _perf_features(session)},
                 "coverage": p["coverage"],
-                "data": {"session_id": session_id, "is_child": p["is_child"],
-                         "latest_request": p["latest_m"], "turn": turn,
-                         "session": {"requests": req_count, "turns": turn_count},
-                         "turns": turns, "profile": "recent"}}
+                "data": data}
     finally:
         session.close()
 
@@ -3515,7 +3598,11 @@ def _perf_op_overview(context, session, tables, mu_cols, opts, as_of):
     _PERF_HIST_SCAN_MAX，触顶 coverage.truncated 如实披露（§11.4），且每桶带 cov
     （complete/partial/uncovered）：截断切点之前的桶是「未读取」，不是零请求。边界口径：
     切点所在桶一律 partial——降序扫描对同刻并列行取哪一半是不确定的（无 rowid tiebreak，
-    基线继承），partial 披露把这部分不确定性如实交给渲染端。cursor 无效。"""
+    基线继承），partial 披露把这部分不确定性如实交给渲染端。cursor 无效。
+    V4.5 只增不改（双栏排行）：范围级 model_stats（扫描窗内按模型的 requests／eligible／
+    output_tokens／gen_ms，与桶的 weighted_tps 同一份有效请求流；≤50 组，超出折入 other 并标
+    model_stats_truncated）、每桶 model_stats（只列该桶出现过、且在范围级名单里的身份，其余并入
+    other）、last_model（作用域内最新一条顶层主请求的身份；没有就取最新一条）。"""
     if opts.get("cursor") is not None:
         raise PerfFailure("INVALID_REQUEST", "cursor is not valid for overview (it is not paginated)")
     tz = opts["tz_offset_min"]
@@ -3560,6 +3647,8 @@ def _perf_op_overview(context, session, tables, mu_cols, opts, as_of):
     total = eligible = 0
     times = []
     partial = False
+    last_model = None   # 行按 started_at 降序：第一条顶层主请求就是「最近使用」；last_any＝最新一条任意来源
+    last_any = None
     for row in rows:
         ct = row.get("completed_at")
         st = row.get("started_at")
@@ -3581,7 +3670,7 @@ def _perf_op_overview(context, session, tables, mu_cols, opts, as_of):
         idx = (int(st) + tz * 60000) // span
         b = acc.get(idx)
         if b is None:
-            b = acc[idx] = {"requests": 0, "eligible": 0, "out": 0, "gen": 0, "models": {}, "subs": {}}
+            b = acc[idx] = {"requests": 0, "eligible": 0, "out": 0, "gen": 0, "models": {}, "subs": {}, "macc": {}}
         b["requests"] += 1
         if m["eligible"]:
             b["eligible"] += 1
@@ -3596,6 +3685,11 @@ def _perf_op_overview(context, session, tables, mu_cols, opts, as_of):
             s["gen_ms"] += m["gen_ms"] or 0
         mk = (row.get("provider_id"), row.get("model_id"))
         b["models"][mk] = b["models"].get(mk, 0) + 1
+        _perf_model_add(b["macc"], mk, m)
+        if last_any is None:
+            last_any = {"provider_id": mk[0], "model_id": mk[1]}
+        if last_model is None and not row.get("is_child") and _perf_source_bucket(row.get("query_source")) == "main":
+            last_model = {"provider_id": mk[0], "model_id": mk[1]}
     truncated = truncated[0]   # 流式扫描：迭代耗尽后才知道是否触顶（+1 判定）
     coverage = {"eligible": eligible, "total": total,
                 "from_ms": min(times) if times else None,
@@ -3607,6 +3701,13 @@ def _perf_op_overview(context, session, tables, mu_cols, opts, as_of):
     # 请求，那是另一个维度）；partial=截断恰好落在桶中间（只有后半段数据）；uncovered=该桶
     # 没有被读取。不触顶时整个窗口都扫全了，空桶就是真的零请求。
     cut = coverage["from_ms"] if truncated else None
+    macc = {}
+    for b in acc.values():   # 范围级＝各桶之和（同一批扫到的行，不多扫一行）
+        _perf_model_merge(macc, b["macc"])
+    model_stats, stats_truncated = _perf_model_stats_out(macc, _PERF_MODEL_STATS_RANGE_MAX)
+    keep = set((m["provider_id"], m["model_id"]) for m in model_stats)
+    if last_model is None:
+        last_model = last_any   # 作用域里没有顶层主请求（比如只有子代理或辅助请求）：如实取最新一条
     out = []
     for i in range(slot_count):
         idx = base_idx + i
@@ -3632,13 +3733,16 @@ def _perf_op_overview(context, session, tables, mu_cols, opts, as_of):
                  "cov": cov}
         if b:   # 模型行一律带出（HUD 气泡显示模型，单模型也要知道是谁）；细分速度序列有才带
             entry.update(_perf_models_out(b["models"], b["requests"]))
+            entry["model_stats"] = _perf_model_stats_out(b["macc"], _PERF_MODEL_STATS_RANGE_MAX, keep=keep)[0]
             samples = _perf_samples_out(from_ms, span, b["subs"])
             if samples:
                 entry["samples"] = samples
         out.append(entry)
     data = {"bucket": granularity, "tz_offset_min": tz, "aggregates_only": True,
             "revision": rev, "scope_effective": scope_effective, "days": days,
-            "buckets": out}
+            "buckets": out, "model_stats": model_stats, "last_model": last_model}
+    if stats_truncated:
+        data["model_stats_truncated"] = True
     return _perf_query_envelope("overview", context, session, opts, as_of, coverage, data, None)
 
 
@@ -10999,27 +11103,33 @@ def _provider_first_token_cover_rules(con, wm=None, use_cache=True):
 
 def _row_gen_ms(r, covers=frozenset()):
     """按 usage_stats.row_gen_ms / token_rate.py 同款口径算一行 model_usage 的生成时长；
-    first_token_at 缺失、非正或窗口非正则不可信，返回 None；思考/Claude 非 covers 行缺少
-    有效 started_at 时返回 None（v540 对齐 request_stats/scope_totals）。
+    窗口起点与 usage_stats.row_window_start 同构——首字有效按思考形态选窗，无首字
+    （宿主对直出工具调用的请求常不记首字）回退 started_at 取最宽诚实窗口，两者皆
+    无效才返回 None。
     底层计算委派 usage_stats.row_gen_ms（支持远端单文件直跑无 usage_stats.py 时的内联兜底）。"""
     if _shared_row_gen_ms is not None:
         return _shared_row_gen_ms(r, covers, hides_reasoning_fn=hides_reasoning)
     ft, ct, st = r["first_token_at"], r["completed_at"], r["started_at"]
-    if not (_is_finite_num(ft) and _is_finite_num(ct) and ft > 0 and ct > ft):
-        return None
-    rt = r["reasoning_tokens"] or 0
-    mid = r["model_id"]
-    if (_is_finite_num(rt) and rt > 0) or hides_reasoning(mid):
-        try:
-            pid = r["provider_id"]
-        except (KeyError, IndexError):
-            pid = None
-        is_covered = covers.covers(pid, mid) if hasattr(covers, "covers") else (pid in covers)
-        if not is_covered:
-            if not (_is_finite_num(st) and st >= 0 and ct > st):
-                return None
-            return ct - st   # 推理前置/Claude/判定缺证据：窗口前移到 started_at
-    return ct - ft
+    st_ok = _is_finite_num(st) and st >= 0
+    if _is_finite_num(ft) and ft > 0:
+        rt = r["reasoning_tokens"] or 0
+        mid = r["model_id"]
+        if (_is_finite_num(rt) and rt > 0) or hides_reasoning(mid):
+            try:
+                pid = r["provider_id"]
+            except (KeyError, IndexError):
+                pid = None
+            is_covered = covers.covers(pid, mid) if hasattr(covers, "covers") else (pid in covers)
+            if not is_covered:
+                if not (st_ok and ct > st):
+                    return None
+                return ct - st   # 推理前置/Claude/判定缺证据：窗口前移到 started_at（与首字时刻无关，ct<=ft 也不例外）
+        if not (_is_finite_num(ct) and ct > ft):
+            return None
+        return ct - ft
+    if st_ok and _is_finite_num(ct) and ct > st:
+        return ct - st   # 无首字（直出工具调用常见）：窗口前移 started_at，与思考模型同口径族
+    return None
 
 
 def _rate_sample(row, covers=frozenset()):
@@ -19866,7 +19976,8 @@ def _qu_inner(con, req):
 
     速率判定是 _ud_row_rate 的内联展开（生成窗规则逐条对应 zusage._row_gen_ms /
     usage_stats.row_gen_ms：output>0 且窗有效且 200ms–1h；含思考段/Claude 系默认
-    started_at 窗、covers 提供者保持首字窗；无效样本绝不冒充 0）。内联是 100 万行
+    started_at 窗、covers 提供者保持首字窗、无首字回退 started_at 窗（NULL≠0 要区分）；
+    无效样本绝不冒充 0）。内联是 100 万行
     预算的实测要求（cProfile：每行一次函数调用 + 逐行 hides_reasoning/_qu_num 共
     ~1.1s），语义不变；tests.test_quota_model_usage 的漂移守卫用例以 _ud_row_rate
     参考循环逐形态对账。hides_reasoning/covers/模型名小写均按 model 缓存
@@ -19914,7 +20025,10 @@ def _qu_inner(con, req):
         if out > 0:
             if type(ft) is not int and type(ft) is not float:
                 ft = _qu_num(ft)
-            if 0 < ft < ct:
+            st_null = st is None   # NULL started_at ≠ 0：无窗判定要区分（_qu_num 会把 NULL 归 0）
+            if type(st) is not int and type(st) is not float:
+                st = _qu_num(st)
+            if 0 < ft:   # 归一后 None→0：无首字统一落入下方 started 回退
                 hid = hidden.get(mid)
                 if hid is None:
                     hid = hidden[mid] = hides_reasoning(mid)
@@ -19925,15 +20039,15 @@ def _qu_inner(con, req):
                                else (provider in covers))
                         covered[mid] = cov
                     if cov:
-                        gen = ct - ft   # covers 提供者：思考在首字后流式，保持首字窗
+                        gen = ct - ft if ft < ct else 0   # covers 提供者：思考在首字后流式，保持首字窗
                     else:
-                        if type(st) is not int and type(st) is not float:
-                            st = _qu_num(st)
-                        gen = ct - st if 0 <= st < ct else 0   # 推理前置行缺有效 started_at → 窗口不可信，不评分
+                        gen = ct - st if (not st_null and 0 <= st < ct) else 0   # 推理前置：started 窗（与首字时刻无关，ct<=ft 也不例外；缺有效 started_at → 不评分）
                 else:
-                    gen = ct - ft
-                if min_gen <= gen < max_gen:
-                    rated = True
+                    gen = ct - ft if ft < ct else 0
+            elif not st_null and 0 <= st < ct:
+                gen = ct - st   # 无首字（直出工具调用常见）：窗口前移 started_at，与思考模型同口径族
+            if min_gen <= gen < max_gen:
+                rated = True
         m = mcache.get(mid)
         if m is None:
             name0 = mid if type(mid) is str else ""

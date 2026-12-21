@@ -247,8 +247,10 @@ class PerfPureFunctionTests(unittest.TestCase):
             return zusage._perf_request_metrics(row, covers)["ineligible_reason"]
 
         # 优先序：missing_generation_window → generation_window_out_of_range → no_output → not_completed
-        self.assertEqual(reason(first_token_at=None, time_to_first_token_ms=None, output_tokens=0,
-                                status="cancelled"), "missing_generation_window")
+        # （2026-12-18 起缺首字回退 started 窗：单缺首字不再是 missing_generation_window，
+        #   要连 started_at 一起缺才无窗）
+        self.assertEqual(reason(first_token_at=None, started_at=None, time_to_first_token_ms=None,
+                                output_tokens=0, status="cancelled"), "missing_generation_window")
         self.assertEqual(reason(completed_at=10 ** 7, output_tokens=0, status="error"),
                          "generation_window_out_of_range")
         self.assertEqual(reason(output_tokens=0, status="error"), "no_output")
@@ -276,7 +278,7 @@ class PerfPureFunctionTests(unittest.TestCase):
                  "started_at": 30000, "first_token_at": 30100, "completed_at": 34000,
                  "time_to_first_token_ms": 100, "output_tokens": 400, "reasoning_tokens": 0},
                 {"id": "bad", "status": "completed", "provider_id": "p", "model_id": "m2",
-                 "started_at": 20000, "first_token_at": None, "completed_at": 25000,
+                 "started_at": None, "first_token_at": None, "completed_at": 25000,
                  "time_to_first_token_ms": None, "output_tokens": 100, "reasoning_tokens": 0},
                 {"id": "mid", "status": "completed", "provider_id": "p", "model_id": "m1",
                  "started_at": 10000, "first_token_at": 10100, "completed_at": 14000,
@@ -379,7 +381,7 @@ class PerfSnapshotFixtureTests(EnvCase):
         self.use_db("full")
         snap = zusage._perf_snapshot(zusage.default_context("zcode"), fx.SID["a"])
         self.assertEqual(snap["coverage"], {
-            "eligible": 6, "total": 7, "excluded_by_reason": {"missing_generation_window": 1},
+            "eligible": 7, "total": 7, "excluded_by_reason": {},
             "from_ms": fx.at("a") + 11000, "to_ms": fx.at("a", 3) + 5000,
             "partial": False, "truncated": False})
         self.assertEqual(snap["data"]["session"], {"requests": 7, "turns": 4})
@@ -403,15 +405,18 @@ class PerfSnapshotFixtureTests(EnvCase):
         self.use_db("full")
         snap = zusage._perf_snapshot(zusage.default_context("zcode"), fx.SID["a"])
         trend = snap["data"]["trend"]
-        self.assertEqual(trend["n"], 6)
+        self.assertEqual(trend["n"], 7)
         self.assertTrue(trend["comparable"])
         self.assertEqual(trend["group"], {"provider_id": fx.PROVIDER, "model_id": fx.FAST,
                                           "window_from": "first_token", "source": "main"})
-        self.assertEqual([s["id"] for s in trend["samples"]], ["w1", "w2", "p1", "p2", "m1", "live1"])
-        self.assertEqual([s["tps"] for s in trend["samples"]], [100.0, 500.0, 100.0, 100.0, 100.0, 122.0])
+        self.assertEqual([s["id"] for s in trend["samples"]],
+                         ["w1", "w2", "w3", "p1", "p2", "m1", "live1"])
+        self.assertEqual([s["tps"] for s in trend["samples"]],
+                         [100.0, 500.0, 30.0, 100.0, 100.0, 100.0, 122.0])
         self.assertEqual([s["at"] for s in trend["samples"]],
-                         [fx.at("a") + 11000, fx.at("a") + 15000, fx.at("a", 1) + 15000,
-                          fx.at("a", 1) + 20000, fx.at("a", 2) + 8000, fx.at("a", 3) + 5000])
+                         [fx.at("a") + 11000, fx.at("a") + 15000, fx.at("a") + 30000,
+                          fx.at("a", 1) + 15000, fx.at("a", 1) + 20000, fx.at("a", 2) + 8000,
+                          fx.at("a", 3) + 5000])
         # 总控补充（优先于已读接口冻结）：每个样本带 ttft_ms／gen_ms／output_tokens，
         # 与主值出自同一条请求；末样本（=latest_request live1）逐值钉死。
         for s in trend["samples"]:
@@ -420,8 +425,9 @@ class PerfSnapshotFixtureTests(EnvCase):
         self.assertEqual(trend["samples"][-1], {"id": "live1", "at": fx.at("a", 3) + 5000, "tps": 122.0,
                                                 "ttft_ms": 900, "gen_ms": 4100, "output_tokens": 500})
         self.assertEqual([(s["ttft_ms"], s["gen_ms"], s["output_tokens"]) for s in trend["samples"]],
-                         [(1000, 10000, 1000), (1000, 2000, 1000), (None, 15000, 1500),
-                          (None, 15000, 1500), (None, 8000, 800), (900, 4100, 500)])
+                         [(1000, 10000, 1000), (1000, 2000, 1000), (None, 10000, 300),
+                          (None, 15000, 1500), (None, 15000, 1500), (None, 8000, 800),
+                          (900, 4100, 500)])
 
     def test_session_a_baseline_and_tools_are_outside_7d_window(self):
         self.use_db("full")
@@ -462,7 +468,8 @@ class PerfSnapshotFixtureTests(EnvCase):
         covers = zusage._provider_first_token_cover_rules(con)
         for turn_id, want in (
             ("turn_parallel", six({"generation": 10000, "overlap": 10000})),
-            ("turn_weighted", six({"generation": 12000, "waiting": 2000, "unknown": 16000})),
+            # w3 无首字回退 started 窗（2026-12-18）：生成 Σ=10000+2000+10000
+            ("turn_weighted", six({"generation": 22000, "waiting": 2000, "unknown": 6000})),
         ):
             turn = dict(con.execute("select * from turn_usage where session_id=? and turn_id=?",
                                     (fx.SID["a"], turn_id)).fetchone())
@@ -503,11 +510,11 @@ class PerfSnapshotFixtureTests(EnvCase):
 
         got = block("turn_weighted")
         self.assertEqual(got["composition"],
-                         {"generation": 12000, "waiting": 2000, "tool": 0, "other": 0, "overlap": 0,
-                          "unknown": 16000})
+                         {"generation": 22000, "waiting": 2000, "tool": 0, "other": 0, "overlap": 0,
+                          "unknown": 6000})
         self.assertEqual(got["coverage"],
-                         {"eligible": 2,
-                          "excluded_by_reason": {"missing_generation_window": 1, "outside_wall": 2},
+                         {"eligible": 3,
+                          "excluded_by_reason": {"outside_wall": 2},
                           "partial": True})
         mixed = block("turn_mixed")
         self.assertEqual(mixed["coverage"], {"eligible": 2, "excluded_by_reason": {}, "partial": False})
@@ -565,8 +572,8 @@ class PerfSnapshotFixtureTests(EnvCase):
         rw.commit()
         snap = zusage._perf_snapshot(zusage.default_context("zcode"), fx.SID["a"])
         self.assertEqual(snap["coverage"]["total"], 8)
-        self.assertEqual(snap["coverage"]["eligible"], 6)
-        self.assertEqual(snap["coverage"]["excluded_by_reason"], {"missing_generation_window": 2})
+        self.assertEqual(snap["coverage"]["eligible"], 7)
+        self.assertEqual(snap["coverage"]["excluded_by_reason"], {"missing_generation_window": 1})
         self.assertTrue(snap["coverage"]["partial"])
         self.assertEqual(snap["data"]["latest_request"]["id"], "live1")
         self.assertEqual(snap["data"]["session"], {"requests": 8, "turns": 4})
@@ -596,18 +603,22 @@ class PerfSnapshotFixtureTests(EnvCase):
 
     def test_mixed_requests_pool_items_and_baselines(self):
         """V4.1 数据池（mixed 变体手算，§任务简报）：跨模型最近 10 条 mx5…mx14
-        （14 条有效 → truncated=true），每条带 as-of 基线——门槛不足全 null，
-        mx14 恰好凑满 A 组 10 条才出 P50。"""
+        （mx0 回退 started 窗后 15 条有效 → truncated=true），每条带 as-of 基线——
+        门槛不足全 null；A 组基线含 mx0（20 t/s）后 n 全 +1，mx13 恰好凑满 10 条
+        才出 P50（第 5 位=110.0），mx14 第 6 位=112.5。"""
         self.use_db("mixed")
         snap = zusage._perf_snapshot(zusage.default_context("zcode"), fx.SID["mix"])
         pool = snap["data"]["requests"]
         base = fx.at("mix")
         self.assertEqual((pool["limit"], pool["n"], pool["truncated"]), (10, 10, True))
         self.assertEqual([it["id"] for it in pool["items"]], ["mx%d" % i for i in range(5, 15)])
+        n_map = {5: 6, 6: 1, 7: 2, 8: 3, 9: 4, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11}
+        tps_p50_map = {13: 110.0, 14: 112.5}   # 最近秩：10 样本取第 5、11 样本取第 6
+        ttft_p50_map = {14: 1000}   # mx0 无 ttft：mx13 的 ttft 样本只有 9 个，不满 10 不出
         want_items = []
         for i in range(5, 15):
             at = base + (i - 1) * 60000 + 5000
-            n = {5: 5, 6: 1, 7: 2, 8: 3, 9: 4, 10: 6, 11: 7, 12: 8, 13: 9, 14: 10}[i]
+            n = n_map[i]
             full = n >= 10
             want_items.append({
                 "id": "mx%d" % i, "at": at,
@@ -617,8 +628,8 @@ class PerfSnapshotFixtureTests(EnvCase):
                 "window_from": "first_token", "tps": 100.0 + 2.5 * i,
                 "ttft_ms": None if i == 8 else 1000, "gen_ms": 4000,
                 "output_tokens": 400 + 10 * i, "e2e_ms": 5000, "first_token_at": at - 4000,
-                "baseline": {"n": n, "tps_p50": 112.5 if full else None,
-                             "ttft_p50": 1000 if full else None, "ttft_p90": None}})
+                "baseline": {"n": n, "tps_p50": tps_p50_map.get(i) if full else None,
+                             "ttft_p50": ttft_p50_map.get(i) if full else None, "ttft_p90": None}})
         self.assertEqual(pool["items"], want_items)
 
     def test_mixed_turns_pool_matches_turn_blocks(self):
@@ -641,15 +652,15 @@ class PerfSnapshotFixtureTests(EnvCase):
         self.assertEqual(snap["data"]["turn"], turns[-1], "顶层 turn＝最新完成轮，与池尾同块")
 
     def test_mixed_baseline_is_asof_no_future_samples(self):
-        """as-of 语义的直接断言：mx10 的基线不含 mx11–14（n=6 而非 10）；mx5 的基线
-        不含 mx6 之后才完成的任何 A 样本（n=5）。"""
+        """as-of 语义的直接断言：mx10 的基线不含 mx11–14（A 组 n=7＝mx0–5＋mx10，而非 11）；
+        mx5 的基线不含 mx6 之后才完成的任何 A 样本（n=6＝mx0–5）。"""
         self.use_db("mixed")
         snap = zusage._perf_snapshot(zusage.default_context("zcode"), fx.SID["mix"])
         items = {it["id"]: it for it in snap["data"]["requests"]["items"]}
         self.assertEqual(items["mx10"]["baseline"],
-                         {"n": 6, "tps_p50": None, "ttft_p50": None, "ttft_p90": None})
+                         {"n": 7, "tps_p50": None, "ttft_p50": None, "ttft_p90": None})
         self.assertEqual(items["mx5"]["baseline"],
-                         {"n": 5, "tps_p50": None, "ttft_p50": None, "ttft_p90": None})
+                         {"n": 6, "tps_p50": None, "ttft_p50": None, "ttft_p90": None})
 
     def test_asof_baseline_window_bounds_are_exactly_seven_days(self):
         """as-of 回看窗口的两个边界：恰好 7 天前的样本算、7 天零 1 毫秒前的不算；上界含该
@@ -704,14 +715,14 @@ class PerfSnapshotFixtureTests(EnvCase):
 
     def test_mixed_ab_switch_keeps_both_segments_and_separate_baselines(self):
         """A → B → A：窗口里 A 的两段都在（不被切换清空），两组基线分开算——mx14 的
-        A 组基线 n=10 只数 A，不含 B 的 mx6–9；mx9 的 B 组 n=4 只数 B。"""
+        A 组基线 n=11（含 mx0）只数 A，不含 B 的 mx6–9；mx9 的 B 组 n=4 只数 B。"""
         self.use_db("mixed")
         snap = zusage._perf_snapshot(zusage.default_context("zcode"), fx.SID["mix"])
         items = snap["data"]["requests"]["items"]
         self.assertEqual([it["model_id"] for it in items],
                          [fx.MIX_A] + [fx.MIX_B] * 4 + [fx.MIX_A] * 5)
         by_id = {it["id"]: it for it in items}
-        self.assertEqual(by_id["mx14"]["baseline"], {"n": 10, "tps_p50": 112.5, "ttft_p50": 1000,
+        self.assertEqual(by_id["mx14"]["baseline"], {"n": 11, "tps_p50": 112.5, "ttft_p50": 1000,
                                                      "ttft_p90": None})
         self.assertEqual(by_id["mx9"]["baseline"],
                          {"n": 4, "tps_p50": None, "ttft_p50": None, "ttft_p90": None})
@@ -728,7 +739,7 @@ class PerfSnapshotFixtureTests(EnvCase):
         self.assertEqual(it["baseline"]["n"], 3)
 
     def test_mixed_invalid_request_never_enters_pool_or_turns(self):
-        """缺生成窗口的 mx0：不进 items、不占窗口名额；V4.4 轮池按完成轮直取，
+        """无首字的 mx0（回退窗口后可评，15 条有效里最旧）：不进 items 只因窗口名额；V4.4 轮池按完成轮直取，
         turn_mx1 作为完成轮照常在池（该轮的代表性由其它请求提供），其 weighted_tps 只计有效样本。"""
         self.use_db("mixed")
         snap = zusage._perf_snapshot(zusage.default_context("zcode"), fx.SID["mix"])
@@ -760,7 +771,7 @@ class PerfSnapshotFixtureTests(EnvCase):
                    " query_source, provider_id, model_id, status, started_at, completed_at,"
                    " output_tokens) values ('solo0', 'lr-solo0', 'sess_solo', 'turn_solo',"
                    " 'main_turn', ?, 'Model-Solo', 'completed', ?, ?, 100)",
-                   (fx.PROVIDER, now + 10000, now + 15000))
+                   (fx.PROVIDER, now + 15000, now + 15000))   # 零窗行（started==completed，无生成窗口）
         rw.commit()
         snap = zusage._perf_snapshot(zusage.default_context("zcode"), "sess_solo")
         pool = snap["data"]["requests"]
@@ -796,9 +807,9 @@ class PerfSnapshotFixtureTests(EnvCase):
         self.assertEqual((pool["n"], pool["truncated"]), (2, False))
         self.assertEqual([it["id"] for it in pool["items"]], ["h1", "h2"])
         self.assertEqual([it["tps"] for it in pool["items"]], [100.0, 500.0])
-        self.assertEqual(pool["items"][0]["baseline"], {"n": 15, "tps_p50": 100.0,
+        self.assertEqual(pool["items"][0]["baseline"], {"n": 16, "tps_p50": 100.0,
                                                         "ttft_p50": 1000, "ttft_p90": None})
-        self.assertEqual(pool["items"][1]["baseline"], {"n": 16, "tps_p50": 100.0,
+        self.assertEqual(pool["items"][1]["baseline"], {"n": 17, "tps_p50": 100.0,
                                                         "ttft_p50": 1000, "ttft_p90": None})
         self.assertEqual(snap["data"]["turns"], [])
 
@@ -1307,6 +1318,173 @@ class PerfOverviewCoverageTests(EnvCase):
         for b in env["data"]["buckets"]:
             self.assertEqual(b["cov"], "complete", "未触顶：每桶都完整（含真空档）")
         self.assertEqual(sum(b["requests"] for b in env["data"]["buckets"]), 8)
+
+
+class PerfOverviewModelStatsTests(EnvCase):
+    """V4.5 双栏排行的 overview 数据增量（specs/raxbox-performance.md §8 V4.5「数据增量」）：
+    范围级与桶级 model_stats 与桶的 weighted_tps 取自同一份有效请求流；范围级完整列出
+    （不被既有「前 4 个＋other」的桶 models 截断），超 50 组才折入 other 并标截断。"""
+
+    DAY = 86400000
+
+    def _tz(self):   # 夹具按本机本地日落位，查询偏移也用本机当前偏移（不写死 480）
+        return int(time.localtime().tm_gmtoff) // 60
+
+    def _cli(self, db, body, extra_env=None):
+        out = self.run_cli(db, "perf", "overview", json.dumps(body), extra_env=extra_env)
+        self.assertEqual(out.returncode, 0, out.stderr[-300:] or out.stdout[-300:])
+        return json.loads(out.stdout)
+
+    def _db_rows(self, db, sids):
+        """从库里读回夹具行（dict 形状，供 _perf_request_metrics 用），期望值不另抄常数。"""
+        con = sqlite3.connect(str(db))
+        con.row_factory = sqlite3.Row
+        marks = ",".join("?" * len(sids))
+        rows = [dict(r) for r in con.execute(
+            "select id, turn_id, query_source, provider_id, model_id, status, started_at, first_token_at,"
+            " completed_at, time_to_first_token_ms, output_tokens, reasoning_tokens, retry_count, error_type"
+            " from model_usage where session_id in (%s) order by started_at" % marks, tuple(sids))]
+        con.close()
+        return rows
+
+    def _expected(self, rows, since_ms=None):
+        acc = {}
+        for row in rows:
+            if since_ms is not None and row["started_at"] < since_ms:
+                continue
+            m = zusage._perf_request_metrics(row, frozenset())
+            e = acc.setdefault((row["provider_id"], row["model_id"]), [0, 0, 0, 0])
+            e[0] += 1
+            if m["eligible"]:
+                e[1] += 1
+                e[2] += m["output_tokens"]
+                e[3] += m["gen_ms"]
+        return acc
+
+    def _check(self, entries, want):
+        got = {(m["provider_id"], m["model_id"]): m for m in entries}
+        self.assertEqual(set(got), set(want))
+        for key, (n, e, out, gen) in want.items():
+            self.assertEqual((got[key]["requests"], got[key]["eligible"], got[key]["output_tokens"], got[key]["gen_ms"]),
+                             (n, e, out, gen), key)
+
+    def test_overview_model_stats_complete_not_top_four(self):
+        """覆盖：10 个模型，最快的 Model-09 只有 2 条请求（按请求数排在第五名之后）——范围级
+        model_stats 完整列出全部身份（同名双供应商两行、未知身份一行），与库里的行逐条累加相等；
+        既有桶 models 仍是前 4 个＋other（原义不变）。"""
+        db = self.use_db("models:10:x")
+        rows = self._db_rows(db, (fx.SID["models"], fx.SID["models_child"]))
+        env = self._cli(db, {"scope": {"kind": "project", "session_id": fx.SID["models"]},
+                             "granularity": "day", "days": 30, "tz_offset_min": self._tz(), "query_id": "hud-30d"})
+        data = env["data"]
+        self.assertIn("model_stats", data)
+        self.assertNotIn("model_stats_truncated", data)
+        self._check(data["model_stats"], self._expected(rows))
+        names = [m["model_id"] for m in data["model_stats"]]
+        self.assertGreaterEqual(names.index("Model-09"), 4, "最快模型按请求数排在第五名之后，仍被完整列出")
+        fast = [m for m in data["model_stats"] if m["model_id"] == "Model-09"][0]
+        self.assertEqual(fast["output_tokens"] * 1000.0 / fast["gen_ms"], 300.0)
+        self.assertEqual({m["provider_id"] for m in data["model_stats"] if m["model_id"] == "Model-01"},
+                         {fx.MODELS_PROVIDER, fx.MODELS_PROVIDER_B}, "同名不同供应商各一行")
+        self.assertIn(("", ""), {(m["provider_id"], m["model_id"]) for m in data["model_stats"]}, "未知身份归自己一行")
+        for b in data["buckets"]:
+            if b["requests"]:
+                self.assertLessEqual(len(b["models"]), 5, "既有桶 models 仍是前 4 个＋other")
+
+    def test_overview_bucket_model_stats_and_range_sum(self):
+        """桶级 model_stats 只在有请求的桶上出；各桶按模型求和＝范围级；昨天那个日桶只列该轮的模型。"""
+        db = self.use_db("models:10:x")
+        tz = self._tz()
+        env = self._cli(db, {"scope": {"kind": "project", "session_id": fx.SID["models"]},
+                             "granularity": "day", "days": 7, "tz_offset_min": tz, "query_id": "hud-7d"})
+        buckets = env["data"]["buckets"]
+        nonempty = [b for b in buckets if b["requests"]]
+        self.assertTrue(nonempty)
+        for b in buckets:
+            self.assertEqual("model_stats" in b, b["requests"] > 0, "空桶不出 model_stats")
+        merged = {}
+        for b in nonempty:
+            for m in b["model_stats"]:
+                e = merged.setdefault((m["provider_id"], m["model_id"]), [0, 0, 0, 0])
+                e[0] += m["requests"]
+                e[1] += m["eligible"]
+                e[2] += m["output_tokens"]
+                e[3] += m["gen_ms"]
+        self._check(env["data"]["model_stats"], merged)
+        yesterday = [b for b in nonempty if not b["ongoing"]][-1]
+        self.assertEqual(sum(m["requests"] for m in yesterday["model_stats"]), yesterday["requests"])
+        self.assertEqual(sum(m["output_tokens"] for m in yesterday["model_stats"]), yesterday["output_tokens"])
+        self.assertEqual(sum(m["gen_ms"] for m in yesterday["model_stats"]), yesterday["gen_ms"])
+        hist = [m for m in yesterday["model_stats"] if m["model_id"].startswith("Model-")]
+        self.assertEqual(len(hist), 1, "历史轮是单模型轮：昨天的日桶只列一个模型")
+
+    def test_overview_hour_bucket_includes_subagent_and_last_model(self):
+        """今天的小时桶含确认归属之外的子会话请求（同项目）；last_model＝作用域内最新一条顶层主请求。"""
+        db = self.use_db("models:10:x")
+        env = self._cli(db, {"scope": {"kind": "project", "session_id": fx.SID["models"]},
+                             "granularity": "hour", "days": 1, "tz_offset_min": self._tz()})
+        nonempty = [b for b in env["data"]["buckets"] if b["requests"]]
+        self.assertTrue(nonempty, "最新一轮落在今天的小时桶里")
+        sub = [m for b in nonempty for m in b["model_stats"] if m["model_id"] == "Model-03"]
+        self.assertEqual(sum(m["requests"] for m in sub), 2, "子会话的子代理请求进项目作用域的桶")
+        self.assertEqual(env["data"]["last_model"], {"provider_id": fx.MODELS_PROVIDER_B, "model_id": "Model-01"})
+
+    def test_overview_model_stats_truncated_scan(self):
+        """扫描触顶：范围级 model_stats 只统计读到的行（Σrequests＝coverage.total），截断位如实。"""
+        db = self.dir / "trunc-ms" / "db.sqlite"
+        self.dir.joinpath("trunc-ms").mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(str(db))
+        con.executescript(fx.SCHEMA)
+        now = int(time.time() * 1000)
+        tz_ms = self._tz() * 60000
+        day0 = (now + tz_ms) // self.DAY * self.DAY - tz_ms
+        con.execute("insert into session (id, project_id, slug, directory, title, version, title_source,"
+                    " time_created, time_updated) values (?,?,?,?,?,?,'default',?,?)",
+                    (fx.SID["a"], "proj_a", "slug-a", "/tmp/a", "t-a", "4.2.0", now, now))
+        payload, stamps = [], []
+        base1, base2 = day0 - self.DAY + 3600000, day0 - 2 * self.DAY + 3600000
+        for i in range(14000):   # 昨天：A／B 交替各 7000（时刻严格递增，避免并列）
+            st = base1 + i * 1000
+            payload.append(("ra%05d" % i, "lra%05d" % i, fx.SID["a"], None, "main_turn", fx.PROVIDER,
+                            fx.FAST if i % 2 == 0 else fx.REASON, "completed", st, st + 200, st + 5000, 500))
+            stamps.append(st)
+        for i in range(10000):   # 前天：全是 COVER（只读到最新的 6000 条）
+            st = base2 + i * 1000
+            payload.append(("rc%05d" % i, "lrc%05d" % i, fx.SID["a"], None, "main_turn", fx.PROVIDER,
+                            fx.COVER, "completed", st, st + 200, st + 5000, 500))
+            stamps.append(st)
+        con.executemany("insert into model_usage (id, logical_request_id, session_id, turn_id, query_source,"
+                        " provider_id, model_id, status, started_at, first_token_at, completed_at, output_tokens)"
+                        " values (?,?,?,?,?,?,?,?,?,?,?,?)", payload)
+        con.commit()
+        con.close()
+        env = self._cli(db, {"scope": {"kind": "all"}, "granularity": "day", "days": 4, "tz_offset_min": self._tz()},
+                        extra_env={"ZUSAGE_PERF_HIST_SCAN_MAX": "20000"})
+        self.assertTrue(env["coverage"]["truncated"])
+        got = {(m["provider_id"], m["model_id"]): m for m in env["data"]["model_stats"]}
+        self.assertEqual((got[(fx.PROVIDER, fx.FAST)]["requests"], got[(fx.PROVIDER, fx.REASON)]["requests"],
+                          got[(fx.PROVIDER, fx.COVER)]["requests"]), (7000, 7000, 6000))
+        self.assertEqual(sum(m["requests"] for m in got.values()), env["coverage"]["total"])
+        partial = [b for b in env["data"]["buckets"] if b["cov"] == "partial"]
+        self.assertEqual(len(partial), 1)
+        self.assertEqual([m["model_id"] for m in partial[0]["model_stats"]], [fx.COVER])
+        self.assertEqual(env["data"]["last_model"], {"provider_id": fx.PROVIDER, "model_id": fx.REASON},
+                         "昨天最后一条（st 最大）是奇数 i → REASON")
+
+    def test_overview_model_stats_cap_fifty(self):
+        """68 个身份（65 名＋B/Model-01 同名族＋空串身份＋星火，:x 变体）→ 范围级 50 组＋other、model_stats_truncated；桶里只引用这 50 组与 other。"""
+        db = self.use_db("models:65:x")
+        env = self._cli(db, {"scope": {"kind": "project", "session_id": fx.SID["models"]},
+                             "granularity": "day", "days": 30, "tz_offset_min": self._tz(), "query_id": "hud-30d"})
+        data = env["data"]
+        self.assertTrue(data["model_stats_truncated"])
+        self.assertEqual(len(data["model_stats"]), 51)
+        rows = self._db_rows(db, (fx.SID["models"], fx.SID["models_child"]))
+        self.assertEqual(sum(m["requests"] for m in data["model_stats"]), len(rows), "折并不丢请求数")
+        keys = {(m["provider_id"], m["model_id"]) for m in data["model_stats"]}
+        for b in data["buckets"]:
+            for m in b.get("model_stats", []):
+                self.assertIn((m["provider_id"], m["model_id"]), keys, "桶里的身份都在范围级名单里（或 other）")
 
 
 if __name__ == "__main__":

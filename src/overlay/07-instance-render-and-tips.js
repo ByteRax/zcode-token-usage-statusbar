@@ -3373,7 +3373,8 @@
         stale: !!(sess.remote && (sess.remote_stale || sess.remote_error || sess.remote_missing)),
         sameTurn: !!(bridge.turnId && lt && lt.turn_id && lt.turn_id === bridge.turnId),
         /* 请求级明细只在 HUD 真开着（或即将打开）时才去问主进程：关着时不发请求 */
-        enrichWant: !!(typeof tip !== "undefined" && tip && tip.style && tip.style.display === "block" && typeof tipSig !== "undefined" &&
+        enrichWant: hudPrewarmNow ||
+          !!(typeof tip !== "undefined" && tip && tip.style && tip.style.display === "block" && typeof tipSig !== "undefined" &&
           String(tipSig).indexOf("zu-perf-hud") > 0) ||
           !!(typeof tpsTip !== "undefined" && tpsTip && tpsTip.style.display === "block" && typeof tpsTip.__zuTipSig === "string" &&
             tpsTip.__zuTipSig.indexOf("zu-perf-hud") > 0),
@@ -3382,6 +3383,53 @@
          * 能力门与 trace 面板「在扩展中打开」同款（nativeContext），不可用就不出图标 */
         centerAvail: typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("nativeContext") };
       return input;
+    }
+    /* V4.5 验收反馈（12-18 用户：最近档「读取中」较长）：常驻 Python 闲置 3 分钟自退，冷启动查询要
+     * 1.5～2.5 秒——第一次悬停不该等它。会话就绪后预热一次 perf-recent（每会话一次，单飞；缓存在实例侧
+     * 跨开关浮层存活，过期后本就「先画旧数据再后台刷新」）。后台/最小化窗口不预热。 */
+    var hudPrewarmSid = "", hudPrewarmNow = false, hudPrewarmTimer = null;
+    /* 汇总档（今天／7 天／30 天）预热：会话就绪 40 秒后、面板关着、明细已就绪时，把三个档的汇总各查一次
+     * （30 天扫描实测 ~0.9 秒）。放 40 秒后＝用户此刻多半还没开面板；不满足条件就顺延重试（每次 60 秒、至多
+     * 4 次）——正在用面板时切档自会查询，不丢这一轮预热。每会话一轮。 */
+    var ZU_HUD_OV_PREWARM_RANGES = ["today", "7d", "30d"];
+    var hudPrewarmOvTimer = null, hudPrewarmOvDone = false, hudPrewarmOvTries = 0;
+    function zuHudHudPanelOpen() {   /* 主浮层或精简 chip 的浮层正显示性能 HUD（chip 浮层同用 tpsTip，要看内容认） */
+      var t2 = typeof tpsTip !== "undefined" ? tpsTip : null;
+      return !!(tip && tip.style && tip.style.display === "block") ||
+        !!(t2 && t2.style && t2.style.display === "block" && t2.querySelector && t2.querySelector(".zu-perf-hud"));
+    }
+    function hudPrewarmOvDefer() {   /* 有界顺延：至多 4 次（约 4 分钟）后放弃；看不见／明细未就绪／面板开着都再等一拍，不静默丢弃 */
+      hudPrewarmOvTries++;
+      if (hudPrewarmOvTries > 4) { hudPrewarmOvDone = true; return; }
+      if (!hudPrewarmOvTimer) hudPrewarmOvTimer = setTimeout(function () { hudPrewarmOvTimer = null; zuHudPrewarmOverview(); }, 60000);
+    }
+    function zuHudPrewarmOverview() {
+      if (hudPrewarmOvDone) return;
+      if (typeof document === "undefined" || !document.visibilityState || document.visibilityState !== "visible" ||
+          !(hudSt && hudSt.model && hudSt.model.enrich === "ready") || zuHudHudPanelOpen()) { hudPrewarmOvDefer(); return; }
+      hudPrewarmOvDone = true;
+      for (var i = 0; i < ZU_HUD_OV_PREWARM_RANGES.length; i++) {
+        try { if (typeof zuHudOverviewEnsure === "function") zuHudOverviewEnsure(hudSt, { range: ZU_HUD_OV_PREWARM_RANGES[i], sid: hudSt.shownSid || "" }, Date.now()); } catch (eOv) { }
+      }
+    }
+    function zuHudPrewarmTick() {
+      if (typeof document === "undefined" || !document.visibilityState || document.visibilityState !== "visible") return;
+      var sid = String((hudSt && hudSt.shownSid) || (lastView && lastView.session && lastView.session.sid) || pickedSid || "");
+      if (!sid || sid === "draft" || hudPrewarmSid === sid) return;
+      if (hudSt && hudSt.model && hudSt.model.sid === sid && hudSt.model.enrich && hudSt.model.enrich !== "none") { hudPrewarmSid = sid; return; }   // 本会话已有数据／在途／已降级：等打开装配（关面板不重建模型，旧会话状态不替新会话记账）
+      if (hudPrewarmTimer) return;
+      hudPrewarmTimer = setTimeout(function () {
+        hudPrewarmTimer = null;
+        if (hudPrewarmSid === sid) return;
+        if (typeof document === "undefined" || !document.visibilityState || document.visibilityState !== "visible") return;   // 排程后转后台：不记账，可见后再由 tick 重排
+        if (zuHudHudPanelOpen()) { hudPrewarmSid = sid; return; }   // 开着（主浮层或 chip）：打开装配在发
+        hudPrewarmSid = sid; hudPrewarmNow = true;
+        hudPrewarmOvDone = false; hudPrewarmOvTries = 0;   // 汇总预热预算按会话记账（复审 12-18：实例级不复位会锁死长命实例的后续会话）
+        try {
+          if (typeof zuHudBuild === "function") zuHudBuild(null, false);
+          if (!hudPrewarmOvDone && !hudPrewarmOvTimer) hudPrewarmOvTimer = setTimeout(function () { hudPrewarmOvTimer = null; zuHudPrewarmOverview(); }, 40000);
+        } catch (ePw) { } finally { hudPrewarmNow = false; }
+      }, 1200);
     }
     function zuHudBuild(speedView, live, pinned) {
       if (!hudSt || typeof zuHudModel !== "function" || typeof zuHudHtml !== "function") return null;

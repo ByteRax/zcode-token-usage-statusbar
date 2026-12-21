@@ -3414,7 +3414,9 @@ function zuCsSideOf(key, nativeAfter, order) {
         hudC.act(hudAct);
         return;
       }
-      if (hudAct) return;
+      
+
+      if (hudAct) { e.stopPropagation(); if (hudC.act) hudC.act(hudAct, e.target); return; }
     }
     if (e.target && e.target.closest && e.target.closest(".tps-cfg")) {
       e.stopPropagation();
@@ -3553,26 +3555,8 @@ function zuCsSideOf(key, nativeAfter, order) {
   function cancelTpsHide() {
     if (tpsHideTimer) { clearTimeout(tpsHideTimer); tpsHideTimer = 0; }
   }
-  
-
-
-  function zuTpsWireLens() {
-    var lens = document.querySelector(".zu-hud-lens");
-    if (!lens || lens.__zuTpsWired) return;
-    lens.__zuTpsWired = true;
-    lens.addEventListener("mouseenter", cancelTpsHide);
-    lens.addEventListener("mouseleave", function (e) {
-      var rt = e.relatedTarget;
-      if (rt && tpsTip.contains(rt)) return;   
-      scheduleTpsHide();
-    });
-  }
   tpsTip.addEventListener("mouseenter", cancelTpsHide);
-  tpsTip.addEventListener("mouseleave", function (e) {
-    var rt = e.relatedTarget;
-    if (rt && rt.closest && rt.closest(".zu-hud-lens")) { zuTpsWireLens(); return; }
-    scheduleTpsHide();
-  });
+  tpsTip.addEventListener("mouseleave", function () { scheduleTpsHide(); });   
   
 
 
@@ -3745,6 +3729,7 @@ function zuCsSideOf(key, nativeAfter, order) {
 
     if (wasTpsPinned && typeof ZUsagePerfTracePanel !== "undefined" && ZUsagePerfTracePanel) ZUsagePerfTracePanel.closeFrom(tpsTip, "tip-hide");    
     if (tpsTipFor && tpsTipFor.__zuHud && tpsTipFor.__zuHud.reset) tpsTipFor.__zuHud.reset();    
+    if (typeof zuHudUnplace === "function") zuHudUnplace(tpsTip);    
      
     var tpsHideSel = tpsTipFor && tpsTipFor.__zuT && tpsTipFor.__zuT.speedSel;
     if (tpsHideSel && tpsHideSel.mpop) tpsHideSel.mpop.open = false;
@@ -13223,6 +13208,12 @@ function zuMktSettingsSync(panelEl) {
 
       selId: "", lockId: "", selLock: false, hoverIdx: -1, range: "recent", drillId: "",
       focusModel: "",   
+      
+
+
+
+      filterKey: "", rankSort: "speed", query: "", compareOn: false, compareIds: [], chartKind: "", gran: "turn",
+      rankOpen: false, rankNote: "", rankNoteAt: 0,
       evicted: false, evictedAt: 0, input: null };
   }
    
@@ -13534,6 +13525,8 @@ function zuMktSettingsSync(panelEl) {
           ttftP50: zuHudIsNum(t.ttft_p50) ? t.ttft_p50 : null,
           wallMs: zuHudPos(t.wall_ms) || null,
           models: Array.isArray(t.models) ? t.models : [],
+           
+          modelStats: zuHudStatsMap(t.model_stats),
           composition: t.composition || null,
           partial: !!(t.coverage && t.coverage.partial),
           reqsTruncated: !!t.reqs_truncated,
@@ -13557,7 +13550,8 @@ function zuMktSettingsSync(panelEl) {
       var p = rows[i];
       pts.push({ x: n > 1 ? i / (n - 1) : 1, y: zuHudIsNum(p.tps) && p.tps >= 0 ? p.tps : null,
         key: (p.provider_id == null ? "" : String(p.provider_id)) + "\x1f" + (p.model_id == null ? "" : String(p.model_id)),
-        t: zuHudPos(p.at) || zuHudPos(p.completed_at) || null, req: p });
+        t: zuHudPos(p.at) || zuHudPos(p.completed_at) || null, req: p,
+        reqs: 1, eligible: p.tps != null ? 1 : 0, out: zuHudIsNum(p.output_tokens) ? p.output_tokens : 0, gen: zuHudPos(p.gen_ms) });   
     }
     return pts;
   }
@@ -13678,6 +13672,7 @@ function zuMktSettingsSync(panelEl) {
     return hm;
   }
   function zuHudDayStart(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); }
+  function zuHudDayShort(ms) { var d = new Date(ms); return (d.getMonth() + 1) + "/" + d.getDate(); }    
   
 
   function zuHudRequestSegments(it, time) {
@@ -13703,6 +13698,179 @@ function zuMktSettingsSync(panelEl) {
   
 
   function zuHudDur(ms, time) { return zuHudPos(ms) ? (ms < 60000 ? (ms / 1000).toFixed(1) + "s" : (time(ms) || "")) : null; }
+
+  
+
+
+  var ZU_HUD_COMPARE_MAX = 3;        
+  var ZU_HUD_DENSE_BARS_MAX = 16;    
+  var ZU_HUD_RANK_NOTE_MS = 4000;    
+  function zuHudKeyOf(p, m) { return (p == null ? "" : String(p)) + "\x1f" + (m == null ? "" : String(m)); }
+   
+  function zuHudModelTps(e) {
+    if (!e) return null;
+    var g = zuHudPos(e.gen_ms);
+    return g > 0 ? zuHudPos(e.output_tokens) * 1000 / g : null;
+  }
+   
+  function zuHudStatsMap(list) {
+    var out = {}, i, e;
+    if (!Array.isArray(list)) return out;
+    for (i = 0; i < list.length; i++) {
+      e = list[i];
+      if (!e) continue;
+      out[zuHudKeyOf(e.provider_id, e.model_id)] = { requests: e.requests | 0, eligible: e.eligible | 0,
+        output_tokens: zuHudPos(e.output_tokens), gen_ms: zuHudPos(e.gen_ms) };
+    }
+    return out;
+  }
+  
+
+  function zuHudStatsFromModels(models, otherN) {
+    var out = {}, i, m;
+    for (i = 0; i < (Array.isArray(models) ? models.length : 0); i++) {
+      m = models[i];
+      if (!m) continue;
+      var k = m.model_id === "other" && m.provider_id == null ? "\x1fother" : zuHudKeyOf(m.provider_id, m.model_id);
+      out[k] = out[k] || { provider_id: m.provider_id, model_id: m.model_id, requests: 0, eligible: 0, output_tokens: 0, gen_ms: 0 };
+      out[k].requests += m.n | 0;
+    }
+    if (zuHudPos(otherN)) {
+      out["\x1fother"] = out["\x1fother"] || { provider_id: null, model_id: "other", requests: 0, eligible: 0, output_tokens: 0, gen_ms: 0 };
+      out["\x1fother"].requests += otherN | 0;
+    }
+    var list = [], ks = Object.keys(out);
+    for (i = 0; i < ks.length; i++) list.push(out[ks[i]]);
+    return list;
+  }
+  
+
+
+  function zuHudRank(entries, opts) {
+    var o = opts || {}, q = String(o.query || "").trim().toLowerCase(), by = o.sort === "share" ? "share" : "speed";
+    var rows = [], total = 0, i, e;
+    for (i = 0; i < (Array.isArray(entries) ? entries.length : 0); i++) {
+      e = entries[i];
+      if (!e) continue;
+      var req = e.requests | 0, provider = e.provider_id == null ? "" : String(e.provider_id), model = e.model_id == null ? "" : String(e.model_id);
+      total += req;
+      var other = model === "other" && provider === "";
+      rows.push({ key: zuHudKeyOf(e.provider_id, e.model_id), provider: provider, model: model, other: other,
+        name: other ? L("其他", "other") : (model || L("模型未知", "unknown model")), requests: req, eligible: e.eligible | 0,
+        out: zuHudPos(e.output_tokens), gen: zuHudPos(e.gen_ms), tps: zuHudModelTps(e), share: null });
+    }
+    for (i = 0; i < rows.length; i++) rows[i].share = total > 0 ? rows[i].requests / total * 100 : null;
+    var names = {};
+    for (i = 0; i < rows.length; i++) names[rows[i].name] = (names[rows[i].name] | 0) + 1;
+    for (i = 0; i < rows.length; i++) rows[i].dup = (names[rows[i].name] | 0) > 1 && !!rows[i].provider;
+    var shown = [];
+    for (i = 0; i < rows.length; i++) {
+      if (!q || rows[i].name.toLowerCase().indexOf(q) >= 0 || rows[i].provider.toLowerCase().indexOf(q) >= 0) shown.push(rows[i]);
+    }
+    var metric = function (r) { return by === "share" ? (r.share == null ? -1 : r.share) : (r.tps == null ? -1 : r.tps); };
+    shown.sort(function (a, b) { var d = metric(b) - metric(a); if (d) return d; d = b.requests - a.requests; return d || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0); });
+    return { rows: shown, total: total, count: rows.length, query: q, sort: by };
+  }
+  
+
+  function zuHudStatsRow(pts, modelCount) {
+    var out = 0, gen = 0, reqs = 0, latest = null, hi = null, lo = null, i, p, seen = false;
+    for (i = 0; i < pts.length; i++) {
+      p = pts[i];
+      if (!p || p.cov === "uncovered") continue;
+      reqs += p.reqs | 0;
+      if (p.y == null || !isFinite(p.y)) continue;
+      var po = p.out != null ? p.out : p.spdOut, pg = p.gen != null ? p.gen : p.spdGen;   
+      if (zuHudIsNum(po) && zuHudIsNum(pg)) { out += po; gen += pg; }
+      latest = p.y;
+      if (!seen || p.y > hi) hi = p.y;
+      if (!seen || p.y < lo) lo = p.y;
+      seen = true;
+    }
+    return { avg: gen > 0 ? out * 1000 / gen : null, latest: latest, hi: seen ? hi : null, lo: seen ? lo : null, reqs: reqs, models: modelCount | 0 };
+  }
+   
+  function zuHudEmphasis(entries, lastKey) {
+    var set = {}, top = null, topN = -1, i, e, n;
+    for (i = 0; i < (Array.isArray(entries) ? entries.length : 0); i++) {
+      e = entries[i];
+      if (!e) continue;
+      n = e.requests | 0;
+      if (n > topN) { topN = n; top = zuHudKeyOf(e.provider_id, e.model_id); }
+    }
+    if (lastKey) set[lastKey] = 1;
+    if (top) set[top] = 1;
+    return set;
+  }
+   
+  function zuHudCompareToggle(ids, key) {
+    var out = ids.slice(), i = out.indexOf(key), note = "";
+    if (!key) return { ids: out, note: note };
+    if (i >= 0) { if (out.length > 1) out.splice(i, 1); else note = "last"; }
+    else if (out.length < ZU_HUD_COMPARE_MAX) out.push(key);
+    else note = "full";
+    return { ids: out, note: note };
+  }
+  function zuHudKeySet(keys) { var s = {}, i; for (i = 0; i < keys.length; i++) s[keys[i]] = 1; return s; }
+  
+
+
+  function zuHudLegendRow(legend, emph, opts) {
+    var o = opts || {}, items = [], i, l, n = Array.isArray(legend) ? legend.length : 0;
+    var cmpOn = !!(o.compareOn && Array.isArray(o.compareIds));
+    var pick = cmpOn ? zuHudKeySet(o.compareIds) : (o.filterKey ? zuHudKeySet([o.filterKey]) : (emph || {}));
+    var all = !cmpOn && !o.filterKey && !!o.buckets, names = {};
+    for (i = 0; i < n; i++) if (legend[i]) names[legend[i].name] = (names[legend[i].name] | 0) + 1;
+    for (i = 0; i < n; i++) {
+      l = legend[i];
+       
+      if (l && !all && pick[l.key]) items.push({ key: l.key, name: l.name, provider: l.provider, color: l.color, dup: (names[l.name] | 0) > 1 && !!l.provider });
+    }
+    return { items: items, rest: n - items.length, all: all, filtered: !!o.filterKey, compare: cmpOn };
+  }
+   
+  function zuHudLastKeyOf(d, turns) {
+    if (!d) return "";
+    var i, j, pv;
+    if (d.last_model) return zuHudKeyOf(d.last_model.provider_id, d.last_model.model_id);
+    for (i = turns.length - 1; i >= 0; i--) {
+      pv = turns[i].preview || [];
+      for (j = pv.length - 1; j >= 0; j--) if (pv[j] && !pv[j].sub) return zuHudKeyOf(pv[j].provider_id, pv[j].model_id);
+    }
+    return d.latest_request ? zuHudKeyOf(d.latest_request.provider_id, d.latest_request.model_id) : "";
+  }
+   
+  function zuHudRequestGranular(turns) {
+    var i, t;
+    if (!turns || !turns.length) return { ok: false, reason: "none" };
+    for (i = 0; i < turns.length; i++) {
+      t = turns[i];
+      if (t.reqsTruncated || t.subTruncated || t.previewTruncated) return { ok: false, reason: "truncated" };
+    }
+    return { ok: true, reason: "" };
+  }
+   
+  function zuHudRequestPoints(turns) {
+    var rows = [], pts = [], i, j, t;
+    for (i = 0; i < turns.length; i++) {
+      t = turns[i];
+      for (j = 0; j < t.preview.length; j++) rows.push({ p: t.preview[j], turn: t });
+    }
+    for (i = 0; i < rows.length; i++) {
+      var p = rows[i].p, rq = p;
+      pts.push({ x: rows.length > 1 ? i / (rows.length - 1) : 1, y: zuHudIsNum(p.tps) && p.tps >= 0 ? p.tps : null, t: zuHudPos(p.at) || zuHudPos(p.completed_at) || null,
+        key: (p.provider_id == null ? "" : String(p.provider_id)) + "\x1f" + (p.model_id == null ? "" : String(p.model_id)),
+        reqs: 1, eligible: p.tps != null ? 1 : 0, out: zuHudIsNum(p.output_tokens) ? p.output_tokens : 0, gen: zuHudPos(p.gen_ms),
+        spdOut: zuHudIsNum(p.output_tokens) ? p.output_tokens : 0, spdGen: zuHudPos(p.gen_ms), segs: null, req: rq, turn: rows[i].turn });
+    }
+    return pts;
+  }
+  
+
+  function zuHudFingerprint(range, extra) {
+    var e = extra || {};
+    return [range, e.gen | 0, e.sid || "", e.scope || "", e.gran || "", e.filter || "", e.asOf | 0, e.turns || "", e.rev || ""].join("|");
+  }
 
   
 
@@ -13734,6 +13902,11 @@ function zuMktSettingsSync(panelEl) {
     var runningSubs = input.runningSubagents | 0;
     var range = ZU_HUD_RANGES.indexOf(input.range) >= 0 ? input.range : "recent";
     var drillId = input.drillId || "";
+     
+    var filterKey = input.filterKey || "";
+    var cmpIds = Array.isArray(input.compareIds) ? input.compareIds.filter(function (k) { return !!k; }) : [];
+    var cmpOn = !!input.compareOn && cmpIds.length >= 2 && !drillId;
+    var byReq = function (mode) { return mode === "drill" || mode === "requests"; };   
     var key = zuHudDecide(input);
     var live = key !== "idle" && key !== "cancel" && key !== "empty" && key !== "stale";
     
@@ -13750,7 +13923,13 @@ function zuMktSettingsSync(panelEl) {
       scope: "",    
       evicted: evicted, pinned: !!input.pinned, center: !!input.centerAvail,
       enrich: en ? en.state : "none", enrichReason: en && en.reason || "",
-      chart: { mode: "none", n: 0, pts: [], min: 0, max: 0, lo: 0, hi: 0, avg: null, xLabels: [], selIdx: -1, hovering: false, locked: false, legend: [], color: "success", cap: "", drillTurn: null },
+      
+
+      stats: null, statsLabels: [], rank: null, filterKey: filterKey, query: String(input.query || ""), rankSort: input.rankSort === "share" ? "share" : "speed",
+      compare: { on: cmpOn, pending: !!input.compareOn && !cmpOn && !drillId, ids: cmpIds, note: String(input.rankNote || "") },
+      rankOpen: !!input.rankOpen, ct: "", fp: "", bodySub: "",
+      chart: { mode: "none", n: 0, pts: [], min: 0, max: 0, lo: 0, hi: 0, avg: null, xLabels: [], selIdx: -1, hovering: false, locked: false, legend: [], color: "success", cap: "", drillTurn: null,
+        kind: "trend", emph: {}, compare: null, gran: "turn", granOk: false, granReason: "", rangeText: "" },
       body: { kind: "notice", tone: "", text: "" }, note: "" };
     function setHero(value, unitText, bandCls) {
       m.hero = value; m.unit = unitText || ""; m.bandCls = bandCls || "";
@@ -13781,7 +13960,17 @@ function zuMktSettingsSync(panelEl) {
       var legendColorOf = null;   
       if (range === "recent") {
         if (!turns.length) { c.cap = L("暂无已完成的轮次", "No completed turns yet"); return; }
+         
+        c.rankEntries = Array.isArray(d.model_stats) ? d.model_stats
+          : zuHudStatsFromModels([].concat.apply([], turns.map(function (t) { return t.models; })));
+        c.rankLegacy = !Array.isArray(d.model_stats);
+        c.statsTruncated = !!d.model_stats_truncated;
+        c.lastKey = zuHudLastKeyOf(d, turns);
         var drillTurn = null;
+        var granGate = drillId ? { ok: false, reason: "" } : zuHudRequestGranular(turns);   
+        c.granOk = granGate.ok; c.granReason = granGate.reason;
+        var reqGran = input.gran === "request" && granGate.ok;
+        c.gran = reqGran ? "request" : "turn";
         if (drillId) {
           for (i = 0; i < turns.length; i++) if (turns[i].id === drillId) drillTurn = turns[i];
           if (!drillTurn) drillId = "";   
@@ -13789,7 +13978,11 @@ function zuMktSettingsSync(panelEl) {
         if (drillId) {
           var dFull = input.drillFull && input.drillFull.turnId === drillId ? input.drillFull : null;
           pts = zuHudDrillPoints(drillTurn, dFull && dFull.items);
+          for (i = 0; i < pts.length; i++) legendPush(pts[i].req.provider_id, pts[i].req.model_id);
           c.drillFull = dFull ? { state: dFull.state, done: !!dFull.done, capped: !!dFull.capped, n: dFull.items ? dFull.items.length : 0 } : null;
+        } else if (reqGran) {   
+          pts = zuHudRequestPoints(turns);
+          for (i = 0; i < pts.length; i++) legendPush(pts[i].req.provider_id, pts[i].req.model_id);
         } else {
           for (i = 0; i < turns.length; i++) {
             var t = turns[i];
@@ -13807,12 +14000,20 @@ function zuMktSettingsSync(panelEl) {
         }
         
         c.avg = drillTurn ? zuHudWindowAvg([{ out: drillTurn.spdOut, gen: drillTurn.spdGen }]) : zuHudWindowAvg(turns);
+        if (reqGran) c.avg = zuHudWindowAvg(pts);
       } else {
         
 
         var ovw = input.overview;
         if (ovw && ovw.data) {
           var arr = ovw.data.buckets;
+           
+          c.rankLegacy = !Array.isArray(ovw.data.model_stats);
+          c.rankEntries = Array.isArray(ovw.data.model_stats) ? ovw.data.model_stats : zuHudStatsFromModels(
+            [].concat.apply([], arr.map(function (b) { return b && Array.isArray(b.models) ? b.models : []; })),
+            arr.reduce(function (s, b) { return s + (b ? zuHudPos(b.models_other_n) : 0); }, 0));
+          c.statsTruncated = !!ovw.data.model_stats_truncated;
+          c.lastKey = ovw.data.last_model ? zuHudKeyOf(ovw.data.last_model.provider_id, ovw.data.last_model.model_id) : "";
           
 
           var anyUncovered = false;
@@ -13824,14 +14025,26 @@ function zuMktSettingsSync(panelEl) {
                 y: null, reqs: 0, eligible: 0, out: 0, gen: 0, ongoing: false, cov: "uncovered" });
               continue;
             }
+            
+
+            var domKey = null, domN = -1, dm;
+            var bms = Array.isArray(bk.models) ? bk.models : [];
+            for (var di = 0; di < bms.length; di++) {
+              dm = bms[di];
+              if (!dm || !(dm.n > 0) || dm.n < domN) continue;
+              var dk = zuHudKeyOf(dm.provider_id, dm.model_id);
+              if (dm.n === domN && (domKey == null || dk >= domKey)) continue;   
+              domN = dm.n; domKey = dk;
+            }
             pts.push({ x: arr.length > 1 ? i / (arr.length - 1) : 1, t: bk.from_ms,
               y: zuHudIsNum(bk.weighted_tps) && bk.weighted_tps >= 0 ? bk.weighted_tps : null,
               reqs: bk.requests | 0, eligible: bk.eligible | 0,
               out: zuHudPos(bk.output_tokens), gen: zuHudPos(bk.gen_ms),
-              ongoing: !!bk.ongoing, cov: bk.cov === "partial" ? "partial" : "complete",
+              ongoing: !!bk.ongoing, cov: bk.cov === "partial" ? "partial" : "complete", key: domKey,
               
 
               models: Array.isArray(bk.models) ? bk.models : [], modelsOther: bk.models_other_n | 0,
+              modelStats: zuHudStatsMap(bk.model_stats),
               samples: Array.isArray(bk.samples) ? bk.samples.filter(function (s) { return s && zuHudIsNum(s.weighted_tps) && s.weighted_tps >= 0 && zuHudIsNum(s.from_ms); }) : [] });
           }
           var anyOv = false;
@@ -13863,24 +14076,67 @@ function zuMktSettingsSync(panelEl) {
           }
         }
       }
+      
+
+      var dense = 0;
+      for (i = 0; i < pts.length; i++) if (pts[i].reqs > 0) dense++;
+      c.kind = cmpOn ? "compare" : (input.chartKind === "bars" || input.chartKind === "trend" ? input.chartKind
+        : (range === "recent" || (range === "today" && dense <= ZU_HUD_DENSE_BARS_MAX) ? "bars" : "trend"));
+      var mode0 = drillId && range === "recent" ? "drill" : (reqGran ? "requests" : (range === "recent" ? "turns" : "buckets"));
+      if (filterKey && !cmpOn) {
+        for (i = 0; i < pts.length; i++) {
+          var pe = pts[i], fe = null, ms = pe.turn ? pe.turn.modelStats : pe.modelStats;
+          if (pe.cov === "uncovered") continue;
+          if (byReq(mode0)) {   
+            if (pe.key !== filterKey) { pe.y = null; pe.reqs = 0; pe.eligible = 0; pe.out = 0; pe.gen = 0; pe.spdOut = 0; pe.spdGen = 0; pe.segs = null; }
+            continue;
+          }
+          fe = ms ? ms[filterKey] : null;
+          if (fe) {
+            pe.y = zuHudModelTps(fe); pe.reqs = fe.requests | 0; pe.eligible = fe.eligible | 0;
+            pe.out = zuHudPos(fe.output_tokens); pe.gen = zuHudPos(fe.gen_ms); pe.spdOut = pe.out; pe.spdGen = pe.gen;
+            pe.segs = null; pe.key = filterKey;
+          } else { pe.y = null; pe.reqs = 0; pe.eligible = 0; pe.out = 0; pe.gen = 0; pe.spdOut = 0; pe.spdGen = 0; pe.segs = null; }
+        }
+        c.avg = zuHudWindowAvg(pts);   
+      }
       var lo = Infinity, hi = -Infinity, maxReqs = 0;
       for (i = 0; i < pts.length; i++) {
         var y = pts[i].y;
         if (zuHudIsNum(y)) { if (y < lo) lo = y; if (y > hi) hi = y; }
         if (pts[i].reqs > maxReqs) maxReqs = pts[i].reqs;
         if (pts[i].segs === undefined || pts[i].segs === null) {
-          if (pts[i].turn) pts[i].segs = zuHudRingSegs(pts[i].turn.models, colorOf);
+          if (pts[i].turn && !filterKey && !cmpOn) pts[i].segs = zuHudRingSegs(pts[i].turn.models, colorOf);
         }
       }
+      var clo = Infinity, chi = -Infinity;
+      if (cmpOn) {   
+        c.compare = cmpIds.map(function (k) {
+          return { key: k, pts: pts.map(function (pe) {
+             
+            if (mode0 === "requests") {
+              var own = pe.cov !== "uncovered" && pe.key === k;
+              return { x: pe.x, t: pe.t, y: own ? pe.y : null, reqs: own ? (pe.reqs | 0) : 0 };
+            }
+            var e = pe.cov === "uncovered" ? null : ((pe.turn ? pe.turn.modelStats : pe.modelStats) || {})[k];
+            return { x: pe.x, t: pe.t, y: e ? zuHudModelTps(e) : null, reqs: e ? e.requests | 0 : 0 };
+          }) };
+        });
+        for (i = 0; i < c.compare.length; i++) for (var q2 = 0; q2 < c.compare[i].pts.length; q2++) {
+          var cy = c.compare[i].pts[q2].y;
+          if (zuHudIsNum(cy)) { if (cy < clo) clo = cy; if (cy > chi) chi = cy; }
+        }
+        lo = clo; hi = chi;
+      }
       if (!(hi >= lo)) { lo = 0; hi = 1; }   
-      var b = zuHudBounds(lo, hi);
+      var b = c.kind === "bars" && !cmpOn ? zuHudBounds(0, hi) : zuHudBounds(lo, hi);   
       var nValid = 0;
       for (i = 0; i < pts.length; i++) if (zuHudIsNum(pts[i].y)) nValid++;
-      c.mode = drillId && range === "recent" ? "drill" : (range === "recent" ? "turns" : "buckets");
+      c.mode = mode0;
       c.n = pts.length; c.pts = pts; c.min = lo; c.max = hi; c.lo = b.lo; c.hi = b.hi;
       c.nValid = nValid;
       c.maxReqs = maxReqs;
-      c.barsOff = c.mode === "drill";   
+      c.barsOff = byReq(c.mode) || c.kind === "bars";   
       for (i = 0; i < pts.length; i++) c.pts[i].bar = maxReqs > 0 && c.pts[i].reqs > 0 ? c.pts[i].reqs / maxReqs : null;
       c.turns = turns; c.range = range;
       c.drillTurn = c.mode === "drill" ? drillTurn : null;
@@ -13888,7 +14144,7 @@ function zuMktSettingsSync(panelEl) {
       var selIdx = -1;
       if (input.selId) {
         for (i = 0; i < pts.length; i++) {
-          var pid = c.mode === "drill" ? (pts[i].req && String(pts[i].req.id)) : (pts[i].turn && pts[i].turn.id);
+          var pid = byReq(c.mode) ? (pts[i].req && String(pts[i].req.id)) : (pts[i].turn && pts[i].turn.id);
           if (pid === String(input.selId)) { selIdx = i; break; }
         }
       }
@@ -13910,9 +14166,22 @@ function zuMktSettingsSync(panelEl) {
         for (i = 0; i < turns.length; i++) c.xLabels.push({ x: pts[i].x, text: zuHudStamp(turns[i].at, now) });
       } else if (c.mode === "drill" && drillTurn) {
         for (i = 0; i < pts.length; i++) c.xLabels.push({ x: pts[i].x, text: pts[i].t ? zuHudClock(pts[i].t) : "" });
+      } else if (c.mode === "requests") {
+        for (i = 0; i < pts.length; i++) c.xLabels.push({ x: pts[i].x, text: pts[i].t ? zuHudStamp(pts[i].t, now) : "" });
       }
+      
+
+      c.legend = cmpOn ? zuHudLegend(cmpIds.map(function (k) { var q3 = k.split("\x1f"); return { provider: q3[0], model: q3[1] }; })) : zuHudLegend(legendKeys);
+      
+
+      var palOf = {};
+      zuHudLegend((c.rankEntries || []).map(function (e) { return { provider: (e || {}).provider_id, model: (e || {}).model_id }; })).forEach(function (l) { palOf[l.key] = l.color; });
+      for (i = 0; i < c.legend.length; i++) if (palOf[c.legend[i].key]) c.legend[i].color = palOf[c.legend[i].key];
        
-      c.legend = zuHudLegend(legendKeys);
+      
+
+      c.emph = cmpOn ? zuHudKeySet(cmpIds) : (filterKey ? zuHudKeySet([filterKey])
+        : (c.mode === "buckets" ? null : zuHudEmphasis(c.rankEntries, c.lastKey)));
       c.truncated = pool.truncated;
       c.src = pool.src;
       legendColorOf = {};
@@ -13928,7 +14197,7 @@ function zuMktSettingsSync(panelEl) {
         c.focusModel = input.focusModel;
         for (i = 0; i < pts.length; i++) {
           var ptD = pts[i], has = false;
-          if (c.mode === "drill") has = ptD.key === input.focusModel;
+          if (byReq(c.mode)) has = ptD.key === input.focusModel;
           else if (ptD.models) {   
             if (ptD.key === input.focusModel) has = true;
             else for (var fb = 0; fb < ptD.models.length; fb++) {
@@ -13948,23 +14217,114 @@ function zuMktSettingsSync(panelEl) {
       }
     }
     fillChart();
+    
+
+    var rgE = m.chart.rankEntries || null, rgHas = !!rgE, rgCount = rgE ? rgE.length : 0, ri;
+    var rgColorOf = {};
+    zuHudLegend((rgE || []).map(function (e) { return { provider: (e || {}).provider_id, model: (e || {}).model_id }; })).forEach(function (l) { rgColorOf[l.key] = l.color; });
+    m.rank = zuHudRank(rgE || [], { query: input.query, sort: input.rankSort });
+    m.rank.loaded = rgHas; m.rank.single = rgCount === 1; m.rank.truncated = !!m.chart.statsTruncated; m.rank.legacy = !!m.chart.rankLegacy;   
+    m.rank.lastKey = m.chart.lastKey || ""; m.rank.lastRank = -1; m.rank.lastListed = false; m.rank.lastName = ""; m.rank.lastColor = "";
+    for (ri = 0; ri < (rgE || []).length; ri++) {
+      var le = rgE[ri];
+      if (le && zuHudKeyOf(le.provider_id, le.model_id) === m.rank.lastKey) {
+        m.rank.lastName = le.model_id === "other" && le.provider_id == null ? L("其他", "other") : (String(le.model_id || "") || L("模型未知", "unknown model"));
+        m.rank.lastColor = rgColorOf[m.rank.lastKey] || "";
+      }
+    }
+    for (ri = 0; ri < m.rank.rows.length; ri++) {
+      m.rank.rows[ri].color = rgColorOf[m.rank.rows[ri].key] || "";
+      m.rank.rows[ri].selected = m.rank.rows[ri].key === filterKey;
+      m.rank.rows[ri].inCompare = cmpIds.indexOf(m.rank.rows[ri].key) >= 0;
+      m.rank.rows[ri].isLast = m.rank.rows[ri].key === m.rank.lastKey;
+      if (m.rank.rows[ri].isLast) { m.rank.lastRank = ri; m.rank.lastListed = true; }
+    }
+     
+    m.filterLost = !!(filterKey && rgHas && !m.chart.rankLegacy && !rgE.some(function (e) { return e && zuHudKeyOf(e.provider_id, e.model_id) === filterKey; }));   
+     
+    var rgState = range === "recent" ? (en ? en.state : "none") : (input.overview ? input.overview.state : (en ? en.state : "none"));
+    m.rank.fail = !rgHas && rgState !== "" && rgState !== "none" && rgState !== "loading" && rgState !== "ready";
+     
+    var gUnit = m.chart.mode === "buckets" ? (range === "today" ? ["小时", "hour"] : ["日", "day"])
+      : (m.chart.mode === "turns" ? ["轮", "turn"] : ["请求", "request"]);
+    m.statsLabels = [["最新" + gUnit[0], "latest " + gUnit[1]], ["最高" + gUnit[0], "top " + gUnit[1]], ["最低" + gUnit[0], "low " + gUnit[1]],
+      ["请求数", "requests"], ["模型数", "models"]];
+    if (m.chart.mode !== "none" && !(m.chart.skeleton)) {
+       
+      m.stats = zuHudStatsRow(m.chart.compare ? [].concat.apply([], m.chart.compare.map(function (s) { return s.pts.map(function (p) { return { y: p.y, reqs: p.reqs, out: 0, gen: 0, spdOut: 0, spdGen: 0 }; }); })) : m.chart.pts,
+        filterKey ? 1 : m.chart.compare ? m.chart.compare.length : (byReq(m.chart.mode) ? m.chart.legend.length : rgCount));
+       
+      if (m.chart.compare) {
+        var cOut = 0, cGen = 0;
+        var reqModeC = m.chart.mode === "requests";   
+        for (ri = 0; ri < m.chart.compare.length; ri++) for (var rj = 0; rj < m.chart.pts.length; rj++) {
+          var peC = m.chart.pts[rj], cE = null;
+          if (peC.cov !== "uncovered") {   
+             
+            if (reqModeC) { if (peC.key === m.chart.compare[ri].key) cE = { output_tokens: peC.out, gen_ms: peC.gen }; }
+            else if (peC.turn) cE = peC.turn.modelStats[m.chart.compare[ri].key];
+            else if (peC.modelStats) cE = peC.modelStats[m.chart.compare[ri].key];
+          }
+          if (cE && cE.gen_ms > 0) { cOut += cE.output_tokens; cGen += cE.gen_ms; }
+        }
+        m.stats.avg = cGen > 0 ? cOut * 1000 / cGen : null;
+      }
+       
+      if (m.chart.mode === "drill" && m.chart.drillTurn) {
+        var dT = m.chart.drillTurn;
+        m.stats.avg = dT.spdGen > 0 ? dT.spdOut * 1000 / dT.spdGen : null;
+      }
+    }
+     
+    var dtC = m.chart.drillTurn;
+    m.ct = cmpOn ? L("模型速度对比", "Model comparison")
+      : m.chart.mode === "drill" && dtC ? L("本轮 · ", "turn · ") + ((dtC.reqsTruncated || dtC.subTruncated) ? "≥ " : "") + (dtC.reqs | 0) +
+          (dtC.subReqs ? "+" + (dtC.subReqs | 0) : "") + L(" 次请求", " requests")
+      : m.chart.mode === "requests" ? L("最近 ", "last ") + m.chart.n + L(" 次请求", " requests")
+      : m.chart.mode === "turns" ? L("最近 ", "last ") + turns.length + L(" 轮", " turns")
+      : range === "today" ? L("今天 · 小时均速", "today · hourly") : range === "7d" ? L("7 天 · 日均速度", "7d · daily") : L("30 天 · 日均速度", "30d · daily");
+    var spanA = "", spanB = "";
+    for (ri = 0; ri < m.chart.pts.length; ri++) {
+      var sp = m.chart.pts[ri];
+      if (!sp.t || sp.cov === "uncovered" || !(sp.reqs > 0) ) continue;
+      var spl = m.chart.mode === "buckets" ? (range === "today" ? zuHudClock(sp.t) : zuHudDayShort(sp.t)) : zuHudStamp(sp.t, now);
+      if (!spanA) spanA = spl;
+      spanB = spl;
+    }
+    m.chart.rangeText = spanA ? spanA + " – " + spanB : "";
+    m.sid = input.sid || "";
+    m.fp = zuHudFingerprint(range, { gen: input.gen, sid: input.sid, scope: m.chart.scopeEffect || "", gran: m.chart.mode,
+      filter: filterKey, asOf: range === "recent" ? (input.enrich && (input.enrich.asOfMs || input.enrich.as_of_ms) || 0) : (input.overview ? input.overview.asOfMs : 0),
+      turns: turns.map(function (t2) { return t2.id; }).join(","), rev: range !== "recent" && input.overview && input.overview.data ? input.overview.data.revision : "" });
+     
+    var setLegendRow = function () {
+      m.legendRow = m.chart.mode === "none" ? null : zuHudLegendRow(m.chart.legend, m.chart.emph,
+        { compareOn: cmpOn, compareIds: cmpIds, filterKey: filterKey, buckets: m.chart.mode === "buckets" });
+    };
     if (range !== "recent") {
       
 
       var chB = m.chart;
       var partialCov = !!chB.partialCov;    
+       
+      var unitAgg = cmpOn ? L("比较均速 t/s", "compare avg t/s") : filterKey ? L("模型均速 t/s", "model avg t/s") : (partialCov ? L("样本均速 t/s", "sample avg t/s") : L("窗口均速 t/s", "window avg t/s"));   
       if (chB.avg) {
-        setHero(chB.avg.tps.toFixed(1), partialCov ? L("样本均速 t/s", "sample avg t/s") : L("窗口均速 t/s", "window avg t/s"),
+        setHero(chB.avg.tps.toFixed(1), unitAgg,
           tpsBand(chB.avg.tps) ? tpsBand(chB.avg.tps).cls : "");
-        var reqSum = 0, k2;
-        for (k2 = 0; k2 < chB.pts.length; k2++) reqSum += chB.pts[k2].reqs | 0;
-        side(String(reqSum), partialCov ? L("已统计请求", "requests counted") : L("范围内请求", "requests in range"));
+        
+
         var bandB = tpsBand(chB.avg.tps);
         if (bandB) { m.cap = tpsBandText(bandB); m.capCls = bandB.cls; }
       } else {
-        setHero("—", chB.n ? (partialCov ? L("样本均速 t/s", "sample avg t/s") : L("窗口均速 t/s", "window avg t/s")) : "", "");
+        setHero("—", chB.n ? unitAgg : "", "");
         var hlB = heroLastTurn();
         side(hlB ? hlB.v : "—", L("最近实测", "last measured"));
+      }
+      if (m.stats && m.stats.avg != null) {   
+        m.hero = m.stats.avg.toFixed(1);
+        var bandS = tpsBand(m.stats.avg);
+        m.bandCls = bandS ? bandS.cls : "";
+        if (bandS) { m.cap = tpsBandText(bandS); m.capCls = bandS.cls; }
       }
       if (chB.scopeEffect) {
         var scopeLabel = chB.scopeEffect === "project" ? L("当前项目", "current project")
@@ -13978,12 +14338,14 @@ function zuMktSettingsSync(panelEl) {
       if (chB.legend && chB.legend.length) m.modelsLine = chB.legend;
       var covTo = input.overview && input.overview.coverage && zuHudIsNum(input.overview.coverage.to_ms)
         ? input.overview.coverage.to_ms : (input.overview && input.overview.asOfMs);
+       
       if (zuHudIsNum(covTo)) {
-        m.time = L("截至 ", "as of ") + zuHudFullStamp(covTo);
-        m.timeFull = new Date(covTo).toLocaleString();
+        m.asOf = zuHudFullStamp(covTo);
+        m.asOfFull = new Date(covTo).toLocaleString();
       }
-      m.cap2 = zuHudPos(sess.avg_tps) ? L("会话均速（当前会话） ", "session avg (this session) ") + sess.avg_tps.toFixed(1) + L(" t/s", " t/s") : "";
+      m.cap2 = "";
       fillBody();
+      setLegendRow();
       return m;
     }
     
@@ -13995,10 +14357,11 @@ function zuMktSettingsSync(panelEl) {
 
       var selTurn = null;
       if (m.chart.mode === "drill" && m.chart.drillTurn) selTurn = m.chart.drillTurn;
-      else if (m.chart.mode === "turns" && m.chart.selIdx >= 0 && m.chart.pts[m.chart.selIdx] && m.chart.pts[m.chart.selIdx].turn) selTurn = m.chart.pts[m.chart.selIdx].turn;
+      else if ((m.chart.mode === "turns" || m.chart.mode === "requests") && m.chart.selIdx >= 0 && m.chart.pts[m.chart.selIdx] && m.chart.pts[m.chart.selIdx].turn) selTurn = m.chart.pts[m.chart.selIdx].turn;
       else selTurn = lastCompleted;
-      m.bodyTitle = m.chart.mode === "drill" ? L("所属轮次耗时", "Turn time")
-        : (viewing ? L("历史轮次耗时", "History turn time") : L("最近轮次耗时", "Latest turn time"));
+      m.bodyTitle = m.chart.mode === "drill" ? L("所属轮次", "Turn")
+        : (m.chart.mode === "requests" ? L("请求所属轮次", "Turn of request")
+        : (viewing ? L("历史轮次", "History turn") : L("最近轮次", "Latest turn")));   
       if (selTurn && selTurn.composition) {
         m.body = { kind: "segment", wallText: zuHudDur(selTurn.wallMs, time) || "—",
           segments: zuHudSegments(selTurn.composition, function (ms) { return zuHudDur(ms, time) || ""; }),
@@ -14086,8 +14449,9 @@ function zuMktSettingsSync(panelEl) {
     if (layout === "think") {
       var hlK = heroLastTurn();
       setHero(hlK ? hlK.v : "—", hlK ? hlK.unit : "", hlK && hlK.band ? hlK.band.cls : "");
-      m.line2 = L("宿主已提供推理行", "host reports reasoning");
-      m.cap = L("未收到可见输出", "no visible output yet");
+       
+      m.line2 = L("模型正在思考，还没有可见输出", "the model is thinking; no visible output yet");
+      m.cap = L("思考内容不显示，正文还没开始", "reasoning is not shown; the answer has not started");
       side(time(since) || "—", L("思考经过", "thinking for"));
       fillBody();
       return m;
@@ -14118,47 +14482,43 @@ function zuMktSettingsSync(panelEl) {
       fillBody();
       return m;
     }
-     
+    
+
     fillBody();
     var chart = m.chart, selPt = chart.selIdx >= 0 ? chart.pts[chart.selIdx] : null;
     var selTurn = chart.mode === "drill" ? chart.drillTurn : (selPt && selPt.turn ? selPt.turn : null);
-    var selReq = chart.mode === "drill" && selPt ? selPt.req : null;
+    var selReq = byReq(chart.mode) && selPt ? selPt.req : null;
+    var sampleRecent = false;
+    for (var sr2 = 0; sr2 < turns.length; sr2++) if (turns[sr2].reqsTruncated || turns[sr2].subTruncated) sampleRecent = true;
+    if (m.stats && m.stats.avg != null) {
+      setHero(m.stats.avg.toFixed(1), chart.mode === "drill" ? L("本轮均速 t/s", "turn avg t/s") : cmpOn ? L("比较均速 t/s", "compare avg t/s") : filterKey ? L("模型均速 t/s", "model avg t/s")
+        : (sampleRecent ? L("样本均速 t/s", "sample avg t/s") : L("窗口均速 t/s", "window avg t/s")), tpsBand(m.stats.avg) ? tpsBand(m.stats.avg).cls : "");
+      var bandR = tpsBand(m.stats.avg);
+      if (bandR) { m.cap = tpsBandText(bandR); m.capCls = bandR.cls; }
+      m.cap2 = "";   
+    } else {
+      setHero("—", chart.mode === "none" || chart.skeleton ? "" : (cmpOn ? L("比较均速 t/s", "compare avg t/s") : filterKey ? L("模型均速 t/s", "model avg t/s")
+        : (sampleRecent ? L("样本均速 t/s", "sample avg t/s") : L("窗口均速 t/s", "window avg t/s"))), "");
+    }
     if (selReq) {
-      var rTps = zuHudPos(selReq.tps);
-      var rBand = rTps ? tpsBand(rTps) : null;
-      setHero(rTps ? rTps.toFixed(1) : "—", rTps ? L(" t/s", " t/s") : "", rBand ? rBand.cls : "");
-      if (rBand) { m.cap = tpsBandText(rBand); m.capCls = rBand.cls; }
-      m.line2 = (selReq.model_id || L("模型未知", "unknown model")) + L(" · 单次请求", " · single request");
-      m.time = (zuHudDayStamp(selReq.at || selReq.completed_at) ? zuHudDayStamp(selReq.at || selReq.completed_at) + L(" · ", " · ") : "") + L("请求 ", "request ") + (chart.selIdx + 1) + "/" + chart.n;
+      m.bodySub = (selReq.model_id || L("模型未知", "unknown model")) + L(" · 单次请求 ", " · request ") + (chart.selIdx + 1) + "/" + chart.n +
+        " · " + (zuHudIsNum(selReq.tps) && selReq.tps >= 0 ? selReq.tps.toFixed(1) + L(" t/s", " t/s") : "—");
       m.timeFull = (selReq.at || selReq.completed_at) ? new Date(selReq.at || selReq.completed_at).toLocaleString() : "";
       m.modelsLine = chart.legend;   
-      side("—", L("单次请求无轮内波动", "no intra-turn spread"));
     } else if (selTurn) {
-      var heroTps = selTurn.tps;
-      var heroBand = heroTps ? tpsBand(heroTps) : null;
-       
-      setHero(heroTps ? heroTps.toFixed(1) : "—", selTurn.reqsTruncated ? L("轮均 t/s（样本）", " avg t/s (sample)") : L("轮均 t/s", " avg t/s"), heroBand ? heroBand.cls : "");
-      if (heroBand) { m.cap = tpsBandText(heroBand); m.capCls = heroBand.cls; }
-      else m.cap = ready ? (selTurn.reqs > 0 ? L("本轮没有可比的速度样本", "no comparable speed samples this turn") : "") : "";
       
 
-      if (selTurn.models.length > 1) {
-        side(String(selTurn.models.length) + L(" 个模型", " model(s)"), L("混合模型 · 不比较", "mixed models · not compared"));
-      } else {
-        side(selTurn.models[0] ? (selTurn.models[0].model_id || L("模型未知", "unknown model")) : L("模型未知", "unknown model"), L("单模型轮", "single-model turn"));
-      }
-      m.line2 = "";
-      
-
-      m.modelsLine = chart.legend;
-      m.time = (zuHudDayStamp(selTurn.at) ? zuHudDayStamp(selTurn.at) + L(" · ", " · ") : "") +
-        L("本轮 ", "turn · ") + ((selTurn.reqsTruncated || selTurn.subTruncated) ? "≥ " : "") + (selTurn.reqs | 0) +
-        (selTurn.subReqs ? "+" + (selTurn.subReqs | 0) : "") + L(" 次请求", " request(s)");
+      var selModels = selTurn.models.length > 1 ? selTurn.models.length + L(" 个模型", " model(s)")
+        : (selTurn.models[0] ? (selTurn.models[0].model_id || L("模型未知", "unknown model")) : L("模型未知", "unknown model"));
+      m.bodySub = selModels +
+        L(" · 本轮 ", " · turn ") + ((selTurn.reqsTruncated || selTurn.subTruncated) ? "≥ " : "") + (selTurn.reqs | 0) +
+        (selTurn.subReqs ? "+" + (selTurn.subReqs | 0) : "") + L(" 次请求", " request(s)") +
+        (filterKey ? "" : " · " + (selTurn.tps != null ? selTurn.tps.toFixed(1) + L(" t/s", " t/s") : "—"));
       m.timeFull = selTurn.at ? new Date(selTurn.at).toLocaleString() : "";
-      m.cap2 = zuHudPos(sess.avg_tps) ? L("会话均速 ", "session avg ") + sess.avg_tps.toFixed(1) + L(" t/s", " t/s") : "";
-    } else {
-      setHero("—", "", "");
     }
+     
+    m.modelsLine = chart.legend;
+    setLegendRow();
     if (chart.mode === "drill" && chart.drillTurn && chart.drillTurn.previewTruncated && !m.note) {
       var dF = chart.drillFull;
       if (dF && dF.state === "ready" && dF.done)
@@ -14219,8 +14579,14 @@ function zuMktSettingsSync(panelEl) {
     var bg = "var(--zu-ui-c-tooltip-bg,var(--color-tooltip,#171717))", focus = "var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff))";
     var surface = "var(--zu-ui-c-surface,var(--color-card,rgba(255,255,255,.06)))";
     return "<style>" +
-      ".tip:has(.zu-perf-hud){box-sizing:border-box;width:min(560px,calc(100vw - 24px))!important;max-width:min(560px,calc(100vw - 24px))!important;max-height:calc(100vh - 12px)!important;overflow:hidden!important}" +
-      ".zu-perf-hud{white-space:normal;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));line-height:1.45;font-size:var(--zu-ui-fs-base);font-variant-numeric:tabular-nums}" +
+      
+
+      ".tip:has(.zu-perf-hud){box-sizing:border-box;width:min(880px,calc(100vw - 24px))!important;max-width:min(880px,calc(100vw - 24px))!important;max-height:var(--zu-hud-max-h,calc(100vh - 12px))!important;overflow:hidden!important}" +
+      "@media (min-width:1200px){.tip:has(.zu-perf-hud){width:min(960px,calc(100vw - 24px))!important;max-width:min(960px,calc(100vw - 24px))!important}}" +
+      
+
+      ".tip:has(.zu-perf-hud) .tbody{max-height:none!important;overflow:visible!important;scrollbar-gutter:auto!important}" +
+      ".zu-perf-hud{white-space:normal;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));line-height:1.45;font-size:var(--zu-ui-fs-base);font-variant-numeric:tabular-nums;display:flex;flex-direction:column;min-height:0;container-type:inline-size;container-name:zuhud}" +
       ".zu-perf-hud *{box-sizing:border-box}" +
       "/* 隐藏必须说了算：图例、耗时构成标题行都是 flex 容器，作者样式里的 display 会盖掉 UA 的 [hidden]{display:none} */" +
       ".zu-perf-hud [hidden]{display:none!important}" +
@@ -14239,6 +14605,8 @@ function zuMktSettingsSync(panelEl) {
       ".zu-perf-hud .zu-hud-c-faint{color:" + dim + "}" +
       ".zu-perf-hud .zu-hud-dim{color:" + dim + "}" +
       ".zu-perf-hud .zu-hud-btn{cursor:pointer;background:none;border:1px solid " + border + ";border-radius:6px;padding:2px 8px;font:inherit;font-size:var(--zu-ui-fs-sm);color:inherit;white-space:nowrap}" +
+      "/* 宿主样式表带 svg{display:block} 一类的规则（12-18 真机实测）：按钮里的图标会被换到文字上一行、按钮高 34px——图标行内化并对齐基线 */" +
+      ".zu-perf-hud .zu-hud-btn svg{display:inline-block;vertical-align:-2px}" +
       ".zu-perf-hud .zu-hud-btn:hover,.zu-perf-hud .zu-hud-btn:focus-visible{border-color:" + focus + "}" +
       ".zu-perf-hud .zu-hud-btn:focus-visible{outline:2px solid " + focus + ";outline-offset:1px}" +
       ".zu-perf-hud .zu-hud-btn[aria-pressed=\"true\"]{background:" + surface + "}" +
@@ -14246,10 +14614,6 @@ function zuMktSettingsSync(panelEl) {
       ".zu-perf-hud .zu-hud-pin,.zu-perf-hud .zu-hud-insight{display:inline-flex;align-items:center;justify-content:center;width:26px;height:22px;padding:0;border-color:transparent;color:" + dim + "}" +
       ".zu-perf-hud .zu-hud-pin[aria-pressed=\"true\"]{background:none;border-color:" + border + ";color:var(--zu-ui-c-success,var(--color-success,#40bd83))}" +
       ".zu-perf-hud .zu-hud-insight:hover,.zu-perf-hud .zu-hud-insight:focus-visible{border-color:" + border + ";color:inherit}" +
-      ".zu-perf-hud .zu-hud-meta{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin:10px 0 2px;min-width:0}" +
-      ".zu-perf-hud .zu-hud-meta>span{min-width:0;overflow-wrap:anywhere}" +
-      ".zu-perf-hud .zu-hud-models{display:inline-flex;align-items:center;gap:5px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
-      ".zu-perf-hud .zu-hud-models .zu-hud-dot{width:6px;height:6px}" +
       "/* 模型条目（色点＋简称）：横向排列、色点与文字垂直居中（此前无规则，行内色点底边贴基线、看着偏下） */" +
       ".zu-perf-hud .zu-hud-lg-i,.zu-hud-lens .zu-hud-lg-i{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}" +
       ".zu-perf-hud .zu-hud-time{white-space:nowrap;flex:0 0 auto}" +
@@ -14257,28 +14621,22 @@ function zuMktSettingsSync(panelEl) {
       ".zu-perf-hud .zu-hud-val{font-size:calc(var(--zu-ui-fs-xl) * 1.6);line-height:1.1;font-weight:700;letter-spacing:-.02em;min-width:0;overflow-wrap:anywhere}" +
       ".zu-perf-hud .zu-hud-val.zu-hud-none{font-size:var(--zu-ui-fs-lg);font-weight:600;letter-spacing:0;color:" + dim + "}" +
       ".zu-perf-hud .zu-hud-unit{margin-left:6px;color:" + dim + "}" +
-      ".zu-perf-hud .zu-hud-side{text-align:right;margin-left:auto;max-width:45%;min-width:0}" +
+      ".zu-perf-hud .zu-hud-side{text-align:right;margin-left:auto;max-width:45%;min-width:0;padding-right:12px}" +   
       ".zu-perf-hud .zu-hud-side b{font-weight:600}" +
       ".zu-perf-hud .zu-hud-side.zu-hud-side-dim b{font-weight:400;color:" + dim + "}" +
       ".zu-perf-hud .zu-hud-cap{display:flex;justify-content:space-between;gap:4px 8px;flex-wrap:wrap;margin:6px 0 0;min-width:0}" +
       ".zu-perf-hud .zu-hud-cap>span{min-width:0;overflow-wrap:anywhere}" +
       "/* 顶层提示行（固定节点，空时隐藏不占位） */" +
       ".zu-perf-hud .zu-hud-note{margin-top:4px;font-size:var(--zu-ui-fs-sm);min-width:0;overflow-wrap:anywhere}" +
+      "/* line2 状态行常驻一行高：实时态有字、查看态空——空时 visibility 藏字不藏行，实时态↔查看态（悬停历史轮次）面板高度不跳（12-18 用户反馈） */" +
+      ".zu-perf-hud .zu-hud-line2{min-height:1.45em}" +
       ".zu-perf-hud .zu-hud-cap .zu-hud-band{font-weight:600}" +
       "/* 趋势控制行：左侧标题（下钻时变「‹ 返回轮次」）；四档 Tab 已上移标题行最右（无外层边框，§10） */" +
-      ".zu-perf-hud .zu-hud-ctls{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:8px 0 0;min-width:0}" +
-      ".zu-perf-hud .zu-hud-ctls-title{font-weight:650;min-width:0;overflow-wrap:anywhere}" +
-      "/* 趋势标题旁的一次性单位（低强调、同一行、不新增行高）；左组让标题与单位贴在一起，窄屏时标题自己换行 */" +
-      ".zu-perf-hud .zu-hud-ctls-l{display:flex;align-items:baseline;gap:6px;min-width:0}" +
-      ".zu-perf-hud .zu-hud-ctls-unit{color:" + dim + ";font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));font-weight:400;white-space:nowrap;flex:0 0 auto}" +
       ".zu-perf-hud .zu-hud-back{border-color:transparent;padding-left:0;color:var(--zu-ui-c-chart-1,var(--color-usage-chart-1,#4099ff))}" +
       ".zu-perf-hud .zu-hud-tabs{display:inline-flex;gap:2px;flex:0 0 auto}" +
       ".zu-perf-hud .zu-hud-tab{padding:1px 8px;border-color:transparent}" +
       ".zu-perf-hud .zu-hud-tab[aria-pressed=\"true\"]{border-color:" + border + "}" +
       "/* 模型图例行：左「均速图标+值 │ 请求数图标」、右模型 chips（§16 精致微图元＋竖线分隔） */" +
-      ".zu-perf-hud .zu-hud-lg-avg,.zu-perf-hud .zu-hud-lg-reqs{display:inline-flex;align-items:center;gap:5px;color:" + dim + ";white-space:nowrap}" +
-      ".zu-perf-hud .zu-hud-lg-avg b,.zu-perf-hud .zu-hud-lg-reqs b{font-weight:550;color:inherit}" +
-      ".zu-perf-hud .zu-hud-lg-sep{width:1px;height:10px;background:" + border + ";flex:0 0 auto;margin:0 2px}" +
       "/* 绘图区：折线 SVG 铺满 .zu-hud-plot；左侧是纵轴刻度列（宽度按刻度文本自适应，js 里量）。数据点、比例环、准线、数值标签、Hover Lens 都是盖在上面的 HTML/SVG 元素（不随主 SVG 拉伸变形）。 */" +
       ".zu-perf-hud .zu-hud-chart{height:84px;margin:6px 0 0;position:relative;min-width:0;padding:0 0 14px 22px;outline:none}" +
       ".zu-perf-hud .zu-hud-chart-trend{padding-left:34px}" +
@@ -14305,10 +14663,8 @@ function zuMktSettingsSync(panelEl) {
       ".zu-perf-hud .zu-hud-chart-cap{margin-top:2px}" +
       "/* Hover Lens：轮次放大镜（§17）——可停留可点击（v761）；指针进出守卫见 zuHudWire 与本块 pointerleave */" +
       "/* Lens＝body 级 Portal（WP02）：fixed 视口坐标、不进 HUD 文档流、不被 overflow:hidden 裁剪 */" +
-      ".zu-hud-lens{position:fixed;width:268px;max-width:min(268px,calc(100vw - 16px));padding:8px 10px;border-radius:8px;border:1px solid " + border + ";background:" + bg + ";color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));box-shadow:0 6px 18px color-mix(in srgb, black 28%, transparent);pointer-events:auto;cursor:default;-webkit-app-region:no-drag;z-index:2147483647;font-size:var(--zu-ui-fs-sm);line-height:1.45}" +
-      ".zu-hud-lens.zu-hud-click{cursor:pointer}" +
-      "/* 点之上档的透明尾巴：气泡底边高过绘图区顶边时，用 10px 把两者接上——指针从绘图区上移进气泡不断悬停（可停留可点击）；只盖图顶上方那条空档，不占绘图区 */" +
-      ".zu-hud-lens.zu-hud-lens-tail::after{content:\"\";position:absolute;left:0;right:0;top:100%;height:10px}" +
+      ".zu-hud-lens{position:fixed;width:268px;max-width:min(268px,calc(100vw - 16px));padding:8px 10px;border-radius:8px;border:1px solid " + border + ";background:" + bg + ";color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));box-shadow:0 6px 18px color-mix(in srgb, black 28%, transparent);pointer-events:none;-webkit-app-region:no-drag;z-index:2147483647;font-size:var(--zu-ui-fs-sm);line-height:1.45}" +
+      "/* V4.5：气泡不拦指针（pointer-events:none）——指针「进气泡」实际还在绘图区上，悬停不会冻住；点击落到绘图区即下钻／锁定 */" +
       ".zu-hud-lens .zu-hud-lens-h{display:flex;justify-content:space-between;gap:8px;font-weight:650}" +
       ".zu-hud-lens .zu-hud-lens-models{display:flex;flex-wrap:wrap;gap:4px 10px;margin:4px 0 0;color:" + dim + "}" +
       ".zu-hud-lens .zu-hud-lens-models .zu-hud-dot{width:6px;height:6px}" +
@@ -14325,7 +14681,7 @@ function zuMktSettingsSync(panelEl) {
       ".zu-hud-lens.zu-hud-lens-compact .zu-hud-lens-mini-wrap{display:none}" +
       ".zu-hud-lens.zu-hud-lens-compact .zu-hud-lens-rows,.zu-hud-lens.zu-hud-lens-compact .zu-hud-lens-foot{margin-top:4px;padding-top:4px}" +
       "/* 本轮耗时：标题+条+总值一行，阶段图例次行（§21） */" +
-      ".zu-perf-hud .zu-hud-timerow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px;margin-top:9px;min-width:0}" +
+      ".zu-perf-hud .zu-hud-timerow{display:grid;grid-template-columns:minmax(0,max-content) minmax(140px,1fr) auto;align-items:center;gap:10px;margin-top:9px;min-width:0}" +
       ".zu-perf-hud .zu-hud-timerow strong{white-space:nowrap}" +
       ".zu-perf-hud .zu-hud-timerow .zu-hud-timerow-bar{margin:0}" +
       ".zu-perf-hud .zu-hud-wall{white-space:nowrap;font-weight:650}" +
@@ -14342,7 +14698,83 @@ function zuMktSettingsSync(panelEl) {
       ".zu-perf-hud .zu-hud-notice{border-left:3px solid currentColor;padding:8px 12px;border-radius:4px;background:" + surface + ";color:" + dim + ";margin-top:9px}" +
       ".zu-perf-hud .zu-hud-notice.zu-hud-c-warning{color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30))}" +
       ".zu-perf-hud .zu-hud-sep{height:1px;background:" + border + ";margin:9px 0 0}" +
-      "@media (max-width:340px){.zu-perf-hud .zu-hud-ctls-unit{display:none}}" +
+      "/* ---------- V4.5 双栏 ---------- */" +
+      "/* 统计行：左＝主值＋说明（辅值、状态行、档位、会话均速、提示、时间行）；右＝五个辅助格。进行中状态只出主值与辅值（辅助格隐藏）。 */" +
+      ".zu-perf-hud .zu-hud-stats{display:grid;grid-template-columns:calc(32% - 1px) repeat(5,minmax(0,1fr));align-items:center;min-width:0;margin:10px 0 0}" +
+      ".zu-perf-hud .zu-hud-stats.zu-hud-live{grid-template-columns:minmax(0,1fr) minmax(0,auto)}" +
+      ".zu-perf-hud .zu-hud-main{min-width:0;padding:0 4px}" +
+      ".zu-perf-hud .zu-hud-main .zu-hud-cap{margin:2px 0 0;flex-wrap:wrap;row-gap:1px;overflow:hidden}" +
+      ".zu-perf-hud .zu-hud-main .zu-hud-cap>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+      ".zu-perf-hud .zu-hud-time{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+      ".zu-perf-hud .zu-hud-stat{min-width:0;text-align:center;padding:0 4px;border-left:1px solid " + border + "}" +
+      ".zu-perf-hud .zu-hud-stat small{display:block;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+      ".zu-perf-hud .zu-hud-stat b{display:block;font-size:calc(var(--zu-ui-fs-base,calc(var(--ui-font-size,14px) + 0px)) + 4px);font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+      ".zu-perf-hud .zu-hud-stats.zu-hud-live .zu-hud-stat{display:none}" +
+       
+      ".zu-perf-hud .zu-hud-split{display:grid;grid-template-columns:32% minmax(0,1fr);height:var(--zu-hud-split-h,330px);min-height:0;min-width:0;margin-top:8px;border-top:1px solid " + border + "}" +
+      ".zu-perf-hud .zu-hud-aside,.zu-perf-hud .zu-hud-art{display:flex;flex-direction:column;min-width:0;min-height:0}" +
+      ".zu-perf-hud .zu-hud-aside{padding:7px 10px 4px 0;border-right:1px solid " + border + "}" +
+      ".zu-perf-hud .zu-hud-art{padding:7px 0 4px 12px;position:relative}" +
+      ".zu-perf-hud .zu-hud-rank-h,.zu-perf-hud .zu-hud-art-h{display:flex;align-items:center;gap:6px;min-width:0;flex:0 0 auto}" +
+      ".zu-perf-hud .zu-hud-rank-h strong{font-weight:650;white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}" +
+      ".zu-perf-hud .zu-hud-search{flex:1 1 auto;min-width:36px;width:0;box-sizing:border-box;background:" + surface + ";border:1px solid transparent;border-radius:6px;padding:2px 8px;font:inherit;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));color:inherit;cursor:text;outline:none}" +
+      ".zu-perf-hud .zu-hud-search:focus{border-color:" + focus + "}" +
+      ".zu-perf-hud .zu-hud-search::placeholder{color:" + dim + "}" +
+      ".zu-perf-hud .zu-hud-rank-cols{display:grid;grid-template-columns:minmax(0,1fr) 48px 44px;gap:6px;align-items:center;padding:4px 6px 4px 24px;background:" + surface + ";font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";flex:0 0 auto}" +
+      ".zu-perf-hud .zu-hud-rank-cols .zu-hud-btn{padding:0;font-size:inherit;border-color:transparent;color:inherit;min-width:0}" +
+      ".zu-perf-hud .zu-hud-rank-cols .zu-hud-btn[aria-pressed=\"true\"]{color:inherit;font-weight:650}" +
+      ".zu-perf-hud .zu-hud-rank-list{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-gutter:stable;padding:2px 2px 2px 0}" +
+      ".zu-perf-hud .zu-hud-rank-row{display:block;width:100%;box-sizing:border-box;text-align:left;background:none;border:0;border-radius:6px;padding:4px 6px;cursor:pointer;color:inherit;font:inherit;white-space:normal;line-height:1.35}" +
+      ".zu-perf-hud .zu-hud-rank-row:hover,.zu-perf-hud .zu-hud-rank-row.zu-hud-lit{background:" + surface + "}" +
+      ".zu-perf-hud .zu-hud-rank-row:focus-visible{outline:2px solid " + focus + ";outline-offset:-1px}" +
+      ".zu-perf-hud .zu-hud-rank-row[aria-pressed=\"true\"]{background:var(--zu-rk-tint," + surface + ")}" +   
+      ".zu-perf-hud .zu-hud-rk-data{display:grid;grid-template-columns:minmax(0,1fr) 48px 44px;gap:6px;align-items:center;text-align:right}" +
+      ".zu-perf-hud .zu-hud-rk-data>span:first-child{display:flex;align-items:center;gap:5px;min-width:0;text-align:left}" +
+      ".zu-perf-hud .zu-hud-rk-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:550}" +
+      ".zu-perf-hud .zu-hud-rk-em{font-style:normal;flex:0 0 15px;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";text-align:right}" +
+      ".zu-perf-hud .zu-hud-rk-data b{font-weight:600}" +
+      ".zu-perf-hud .zu-hud-rk-track{display:block;position:relative;height:5px;margin:3px 0 0 20px;border-radius:4px;background:" + border + "}" +
+      ".zu-perf-hud .zu-hud-rk-fill{display:block;height:100%;border-radius:4px}" +
+      ".zu-perf-hud .zu-hud-rank-foot{display:flex;justify-content:space-between;align-items:center;gap:6px;flex:0 0 auto;min-height:24px;margin-top:4px;padding-top:4px;border-top:1px solid " + border + ";font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";white-space:nowrap;min-width:0}" +
+      ".zu-perf-hud .zu-hud-rank-foot>span{min-width:0;overflow:hidden;text-overflow:ellipsis;display:inline-flex;align-items:center;gap:4px}" +
+      ".zu-perf-hud .zu-hud-rank-foot .zu-hud-btn{font-size:inherit;padding:0 2px;border-color:transparent;color:" + dim + ";min-width:0}" +
+      ".zu-perf-hud .zu-hud-rank-empty{padding:12px 6px;color:" + dim + ";font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
+      ".zu-perf-hud .zu-hud-art-h b{font-weight:650;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
+      ".zu-perf-hud .zu-hud-segc{display:inline-flex;gap:1px;flex:0 0 auto}" +
+      ".zu-perf-hud .zu-hud-segc .zu-hud-btn{padding:1px 7px;border-color:transparent}" +
+      ".zu-perf-hud .zu-hud-segc .zu-hud-btn[aria-pressed=\"true\"]{border-color:" + border + "}" +
+      ".zu-perf-hud .zu-hud-art-h .zu-hud-btn[disabled]{opacity:.45;cursor:not-allowed}" +
+      ".zu-perf-hud .zu-hud-sp{flex:1 1 auto;min-width:0}" +
+      ".zu-perf-hud .zu-hud-art-h .zu-hud-back{padding:1px 4px 1px 0}" +
+      ".zu-perf-hud .zu-hud-lg{display:flex;align-items:center;gap:2px;flex:0 0 auto;min-width:0;min-height:22px;margin-top:4px;overflow:hidden;white-space:nowrap}" +
+      ".zu-perf-hud .zu-hud-lg .zu-hud-chip{display:inline-flex;align-items:center;gap:5px;flex:0 1 auto;min-width:0;max-width:min(230px,32%);padding:1px 6px;border-color:transparent;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
+      ".zu-perf-hud .zu-hud-lg .zu-hud-chip>span{min-width:0;overflow:hidden;text-overflow:ellipsis}" +
+      "/* 折并项「其他 N 个」与整行说明「全部模型 · 加权均速」：不可点、不进 Tab 序 */" +
+      ".zu-perf-hud .zu-hud-chip-more{display:inline-flex;align-items:center;gap:5px;flex:0 0 auto;padding:1px 6px;white-space:nowrap;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));color:" + dim + "}" +
+      ".zu-perf-hud .zu-hud-lg .zu-hud-chip[aria-pressed=\"true\"],.zu-perf-hud .zu-hud-lg .zu-hud-chip.zu-hud-lit{border-color:" + border + "}" +
+      ".zu-perf-hud .zu-hud-art .zu-hud-chart{flex:1 1 auto;min-height:0;margin-top:2px}" +
+      ".zu-perf-hud .zu-hud-art-foot{display:flex;justify-content:space-between;gap:8px;flex:0 0 auto;min-height:18px;margin-top:3px;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";white-space:nowrap;min-width:0}" +
+      ".zu-perf-hud .zu-hud-art-foot>span{min-width:0;overflow:hidden;text-overflow:ellipsis}" +
+       
+      ".zu-perf-hud .zu-hud-bars{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:0}" +
+      ".zu-perf-hud .zu-hud-plot>svg{z-index:1}.zu-perf-hud .zu-hud-pt,.zu-perf-hud .zu-hud-pring,.zu-perf-hud .zu-hud-xh{z-index:2}" +
+      ".zu-perf-hud .zu-hud-bar{position:absolute;bottom:0;transform:translateX(-50%);width:min(24px,calc(100% / var(--zu-hud-n,1) * 0.63));border-radius:3px 3px 0 0;background:currentColor;pointer-events:none}" +
+      ".zu-perf-hud .zu-hud-bar.zu-hud-bar-dim{opacity:.45}" +   
+      "/* 未被强调的单模型点／柱：中性灰（悬停或聚焦恢复身份色） */" +
+      ".zu-perf-hud .zu-hud-bar.zu-hud-bar-neutral,.zu-perf-hud .zu-hud-pt.zu-hud-pt-neutral{background:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
+      "/* 聚合档（桶）无筛选：桶是多个模型的合计，不属于任何一个身份色——折线、点、柱统一中性灰（预览口径）；筛选态与比较模式才用身份色 */" +
+      ".zu-perf-hud .zu-hud-timerow .zu-hud-bodysub{font-weight:400;color:" + dim + "}" +
+      ".zu-perf-hud .zu-hud-tt{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+      ".zu-perf-hud .zu-hud-rank-toggle{display:none}" +
+       
+      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-cap,.zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-note,.zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-line2,.zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-stats .zu-hud-stat:nth-child(n+4){display:none}" +
+      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-val{font-size:calc(var(--zu-ui-fs-xl) * 1.25)}" +
+      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-stats{margin-top:4px;grid-template-columns:calc(32% - 1px) repeat(2,minmax(0,1fr))}" +
+      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-split{height:clamp(200px,calc(var(--zu-hud-max-h,9999px) - var(--zu-hud-chrome,150px)),330px)}" +
+       
+      "@container zuhud (max-width:719px){.zu-perf-hud .zu-hud-split{grid-template-columns:37% minmax(0,1fr)}.zu-perf-hud .zu-hud-stats{grid-template-columns:calc(37% - 1px) repeat(3,minmax(0,1fr))}.zu-perf-hud .zu-hud-stats .zu-hud-stat:nth-child(n+5){display:none}.zu-perf-hud .zu-hud-rank-cols,.zu-perf-hud .zu-hud-rk-data{grid-template-columns:minmax(0,1fr) 48px}.zu-perf-hud .zu-hud-share{display:none}}" +
+      "@container zuhud (max-width:559px){.zu-perf-hud .zu-hud-split{display:block;position:relative}.zu-perf-hud .zu-hud-aside{display:none;position:absolute;inset:0;z-index:5;background:" + bg + ";padding:7px 10px 4px;border-right:0}.zu-perf-hud .zu-hud-art{padding-left:0;height:100%}.zu-perf-hud[data-zu-hud-rank-open=\"1\"] .zu-hud-aside{display:flex}.zu-perf-hud .zu-hud-rank-toggle{display:inline-flex}.zu-perf-hud .zu-hud-art-h .zu-hud-segc-gran{display:none}}" +
+      "@container zuhud (max-width:439px){.zu-perf-hud .zu-hud-top{flex-wrap:wrap;row-gap:4px}.zu-perf-hud .zu-hud-tabs{margin-left:auto}.zu-perf-hud .zu-hud-main .zu-hud-cap{flex-wrap:wrap}}" +
       "@media (max-width:480px){.zu-perf-hud .zu-hud-side{max-width:100%;text-align:left;margin-left:0}" +
       "}}" +
       "</style>";
@@ -14392,7 +14824,7 @@ function zuMktSettingsSync(panelEl) {
       '" data-zu-hud-enrich="' + zuHudEsc(m.enrich) + '" data-zu-hud-pinned="' + (m.pinned ? "1" : "0") + '" role="group" aria-label="' +
       zuHudEsc(L("生成性能", "Generation performance")) + '">' + zuHudCss();
      
-    var drill = m.chart.mode === "drill";
+    var drill = m.chart.mode === "drill", i;
     h += '<div class="zu-hud-top"><span class="zu-hud-title">' + zuIcon("performance", 16, "zu-hud-ico") + "<span data-zu-hud-f=\"title\">" + zuHudEsc(m.title) + '</span></span>' +
       '<span class="zu-hud-dim zu-hud-agg-note" data-zu-hud-f="scope"' + (m.scope ? "" : " hidden") + '></span>' +
       '<span class="zu-hud-state' + color + '" aria-live="polite"><i class="zu-hud-dot" aria-hidden="true"></i><span data-zu-hud-f="stateLabel">' + zuHudEsc(m.label) + "</span></span>" +
@@ -14401,32 +14833,63 @@ function zuMktSettingsSync(panelEl) {
       '<button type="button" class="zu-hud-btn zu-hud-pin" data-zu-hud-act="pin" data-zu-hud-f="pin" aria-pressed="' + (m.pinned ? "true" : "false") +
       '" aria-label="' + zuHudEsc(pinLabel) + '" title="' + zuHudEsc(pinLabel) + '">' + zuIcon("pin", 14) + "</button>" +
       '<span class="zu-hud-tabs" data-zu-hud-f="tabs"' + (drill ? " hidden" : "") + '>';
-    for (var ri = 0; ri < ZU_HUD_RANGES.length; ri++) {
-      var rg = ZU_HUD_RANGES[ri];
+    for (i = 0; i < ZU_HUD_RANGES.length; i++) {
+      var rg = ZU_HUD_RANGES[i];
       h += '<button type="button" class="zu-hud-btn zu-hud-tab" data-zu-hud-act="range-' + rg + '" data-zu-hud-f="tab-' + rg + '" aria-pressed="' + (m.range === rg ? "true" : "false") + '">' + zuHudEsc(zuHudRangeLabel(rg)) + "</button>";
     }
     h += '</span></div>';
-    h += '<div class="zu-hud-meta"><span class="zu-hud-models" data-zu-hud-f="modelsLine"' + (m.modelsLine && m.modelsLine.length ? "" : " hidden") + '></span>' +
-      '<span data-zu-hud-f="line2"' + (m.modelsLine && m.modelsLine.length ? " hidden" : "") + '></span>' +
-      '<span class="zu-hud-dim zu-hud-time" data-zu-hud-f="time">' + zuHudEsc(m.time) + "</span></div>";
-    h += '<div class="zu-hud-hero"><div><span class="' + zuHudHeroClass(m) + '" data-zu-hud-f="hero">' + zuHudEsc(m.hero) + '</span><span class="zu-hud-unit" data-zu-hud-f="unit">' + zuHudEsc(m.unit) + '</span></div>' +
-      '<div class="zu-hud-side" data-zu-hud-f="side"' + (m.sideV ? "" : " hidden") + '><b data-zu-hud-f="sideV">' + zuHudEsc(m.sideV) + '</b><br><span class="zu-hud-dim" data-zu-hud-f="sideL">' + zuHudEsc(m.sideL) + "</span></div></div>";
-    h += '<div class="zu-hud-cap"><span' + (zuHudCapClass(m) ? ' class="' + zuHudCapClass(m) + '"' : '') + ' data-zu-hud-f="cap">' + zuHudEsc(m.cap) + '</span><span class="zu-hud-dim" data-zu-hud-f="cap2">' + zuHudEsc(m.cap2) + "</span></div>";
-    h += '<div class="zu-hud-note zu-hud-dim" data-zu-hud-f="note"' + (m.note ? "" : " hidden") + ">" + zuHudEsc(m.note) + "</div>";
-     
-    h += '<div class="zu-hud-ctls" data-zu-hud-f="ctls"><span class="zu-hud-ctls-l"><span class="zu-hud-ctls-title" data-zu-hud-f="ctlsTitle">' + zuHudEsc(L("性能趋势", "Performance trend")) + '</span>' +
-      '<span class="zu-hud-ctls-unit" aria-hidden="true">t/s</span></span>' +
-      '<button type="button" class="zu-hud-btn zu-hud-back" data-zu-hud-act="back" data-zu-hud-f="back"' + (drill ? "" : " hidden") + '>‹ ' + zuHudEsc(L("返回轮次", "Back to turns")) + "</button></div>";
-     
-     
-    h += '<div class="zu-hud-chart' + (m.chart.color ? " zu-hud-c-" + m.chart.color : "") + '" data-zu-hud-f="chart"' + (m.chart.mode === "none" ? " hidden" : "") +
+    
+
+    h += '<div class="zu-hud-stats' + (m.stats ? "" : " zu-hud-live") + '" data-zu-hud-f="stats"><div class="zu-hud-main">' +
+      '<div class="zu-hud-hero"><div><span class="' + zuHudHeroClass(m) + '" data-zu-hud-f="hero">' + zuHudEsc(m.hero) + '</span><span class="zu-hud-unit" data-zu-hud-f="unit">' + zuHudEsc(m.unit) + '</span></div>' +
+      '<div class="zu-hud-side" data-zu-hud-f="side"' + (m.sideV ? "" : " hidden") + '><b data-zu-hud-f="sideV">' + zuHudEsc(m.sideV) + '</b><br><span class="zu-hud-dim" data-zu-hud-f="sideL">' + zuHudEsc(m.sideL) + "</span></div></div>" +
+      '<div class="zu-hud-dim zu-hud-line2" data-zu-hud-f="line2">' + zuHudEsc(m.line2) + "</div>" +
+      '<div class="zu-hud-cap"><span' + (zuHudCapClass(m) ? ' class="' + zuHudCapClass(m) + '"' : "") + ' data-zu-hud-f="cap">' + zuHudEsc(m.cap) + '</span><span class="zu-hud-dim" data-zu-hud-f="cap2">' + zuHudEsc(m.cap2) + "</span></div>" +
+      '<div class="zu-hud-note zu-hud-dim" data-zu-hud-f="note"' + (m.note ? "" : " hidden") + ">" + zuHudEsc(m.note) + "</div>" +
+      '<span class="zu-hud-dim zu-hud-time" data-zu-hud-f="time"' + (m.time ? "" : " hidden") + ">" + zuHudEsc(m.time) + "</span>" +
+      "</div>";
+    for (i = 0; i < 5; i++) h += '<div class="zu-hud-stat" data-zu-hud-f="stat-' + i + '" hidden><small data-zu-hud-f="statL-' + i + '"></small><b data-zu-hud-f="statV-' + i + '"></b></div>';
+    h += "</div>";
+    
+
+    var searchLabel = L("搜索模型", "Search models");
+    h += '<div class="zu-hud-split" data-zu-hud-f="split"><aside class="zu-hud-aside" data-zu-hud-f="aside">' +
+      '<div class="zu-hud-rank-h"><strong data-zu-hud-f="rankTitle"></strong>' +
+      '<input type="text" class="zu-hud-search" data-zu-hud-f="search" data-zu-hud-act="search" autocomplete="off" spellcheck="false" aria-label="' + zuHudEsc(searchLabel) + '" placeholder="' + zuHudEsc(searchLabel) + '">' +
+      '<button type="button" class="zu-hud-btn zu-hud-cmp" data-zu-hud-act="compare" data-zu-hud-f="cmpBtn" aria-pressed="false">' + zuHudEsc(L("对比", "Compare")) + "</button>" +
+      '<button type="button" class="zu-hud-btn zu-hud-rank-toggle" data-zu-hud-act="rank-toggle" data-zu-hud-f="rankClose" aria-label="' + zuHudEsc(L("关闭排行", "Close model rank")) + '" title="' + zuHudEsc(L("关闭排行", "Close model rank")) + '">' + zuIcon("x", 14) + "</button>" +
+      "</div>" +
+      '<div class="zu-hud-rank-cols"><span>' + zuHudEsc(L("模型", "Model")) + "</span>" +
+      '<button type="button" class="zu-hud-btn" data-zu-hud-act="sort-speed" data-zu-hud-f="sortSpeed" aria-pressed="true"></button>' +
+      '<button type="button" class="zu-hud-btn zu-hud-share" data-zu-hud-act="sort-share" data-zu-hud-f="sortShare" aria-pressed="false"></button></div>' +
+      '<div class="zu-hud-rank-list" data-zu-hud-f="rankList" role="listbox" aria-label="' + zuHudEsc(L("模型排行", "Model rank")) + '"></div>' +
+      '<div class="zu-hud-rank-foot" data-zu-hud-f="rankFoot"><span data-zu-hud-f="rankLast"></span><button type="button" class="zu-hud-btn" data-zu-hud-act="locate" data-zu-hud-f="locate" aria-label="' + zuHudEsc(L("定位最近使用的模型", "Locate the most recently used model")) + '" hidden></button></div>' +
+      "</aside>" +
+      '<article class="zu-hud-art" data-zu-hud-f="art">' +
+      '<div class="zu-hud-art-h"><button type="button" class="zu-hud-btn zu-hud-rank-toggle" data-zu-hud-act="rank-toggle" data-zu-hud-f="rankOpenBtn" aria-pressed="false">' + zuHudEsc(L("排行", "Rank")) + "</button>" +
+      '<button type="button" class="zu-hud-btn zu-hud-back" data-zu-hud-act="back" data-zu-hud-f="back"' + (drill ? "" : " hidden") + ">‹ " + zuHudEsc(L("返回轮次", "Back to turns")) + "</button>" +
+      '<b data-zu-hud-f="ct">' + zuHudEsc(m.ct) + "</b>" +
+       
+      '<span class="zu-hud-sp"></span><span class="zu-hud-segc" role="group" aria-label="' + zuHudEsc(L("图表类型", "Chart type")) + '">' +
+      '<button type="button" class="zu-hud-btn" data-zu-hud-act="kind-bars" data-zu-hud-f="kind-bars" aria-pressed="false">' + zuIcon("chartBars", 13) + " " + zuHudEsc(L("柱状", "Bars")) + "</button>" +
+      '<button type="button" class="zu-hud-btn" data-zu-hud-act="kind-trend" data-zu-hud-f="kind-trend" aria-pressed="false">' + zuIcon("activity", 13) + " " + zuHudEsc(L("趋势", "Trend")) + "</button>" +
+      '<button type="button" class="zu-hud-btn" data-zu-hud-act="compare" data-zu-hud-f="kind-compare" aria-pressed="false">' + zuHudEsc(L("对比", "Compare")) + "</button></span>" +
+      '<span class="zu-hud-segc zu-hud-segc-gran" role="group" aria-label="' + zuHudEsc(L("粒度", "Granularity")) + '" data-zu-hud-f="gran"' + (m.range === "recent" && !drill ? "" : " hidden") + ">" +
+      '<button type="button" class="zu-hud-btn" data-zu-hud-act="gran-turn" data-zu-hud-f="gran-turn" aria-pressed="true">' + zuHudEsc(L("轮次", "Turns")) + "</button>" +
+      '<button type="button" class="zu-hud-btn" data-zu-hud-act="gran-request" data-zu-hud-f="gran-request" aria-pressed="false">' + zuHudEsc(L("请求", "Requests")) + "</button></span>" +
+      "</div>" +
+      '<div class="zu-hud-lg" data-zu-hud-f="modelsLine"' + (m.legendRow && (m.legendRow.items.length || m.legendRow.all || m.legendRow.rest > 0) ? "" : " hidden") + "></div>" +
+      
+
+      '<div class="zu-hud-chart' + (m.chart.color ? " zu-hud-c-" + m.chart.color : "") + '" data-zu-hud-f="chart"' + (m.chart.mode === "none" ? " hidden" : "") +
       ' aria-label="' + zuHudEsc(L("性能趋势", "Performance trend")) + '">' +
       '<span class="zu-hud-ax zu-hud-ax-max" data-zu-hud-f="axMax" aria-hidden="true"></span><span class="zu-hud-ax zu-hud-ax-min" data-zu-hud-f="axMin" aria-hidden="true"></span>' +
-      '<div class="zu-hud-plot" data-zu-hud-f="plot"></div></div>';    
-
-    h += '<div class="zu-hud-chart-cap zu-hud-dim" data-zu-hud-f="chartCap"' + (m.chart.cap && m.chart.mode === "none" ? "" : " hidden") + ">" + zuHudEsc(m.chart.cap) + "</div>";
+      '<div class="zu-hud-plot" data-zu-hud-f="plot"></div></div>' +    
+      '<div class="zu-hud-chart-cap zu-hud-dim" data-zu-hud-f="chartCap"' + (m.chart.cap && m.chart.mode === "none" ? "" : " hidden") + ">" + zuHudEsc(m.chart.cap) + "</div>" +
+      '<div class="zu-hud-art-foot"><span data-zu-hud-f="avgLine"></span><span data-zu-hud-f="rangeText"></span><span data-zu-hud-f="asOf" hidden></span></div>' +
+      "</article></div>";
      
-    h += '<div class="zu-hud-sep"></div><div class="zu-hud-timerow"><strong data-zu-hud-f="bodyTitle"></strong>' +
+    h += '<div class="zu-hud-sep"></div><div class="zu-hud-timerow"><span class="zu-hud-tt" data-zu-hud-f="tt"><strong data-zu-hud-f="bodyTitle"></strong> <span class="zu-hud-bodysub" data-zu-hud-f="bodySub"' + (m.bodySub ? "" : " hidden") + ">" + zuHudEsc(m.bodySub) + "</span></span>" +
       '<div class="zu-hud-seg zu-hud-timerow-bar" data-zu-hud-f="barRow" role="img" aria-label="' + zuHudEsc(L("耗时构成", "Time breakdown")) + '"></div>' +
       '<span class="zu-hud-wall" data-zu-hud-f="wall"></span></div><div data-zu-hud-f="body">' + zuHudBodyHtml(m.body) + "</div>";
     h += "</div>";
@@ -14458,14 +14921,15 @@ function zuMktSettingsSync(panelEl) {
   
 
   function zuHudChartSig(chart) {
-    return chart.mode + "#" + chart.n + "#" + (chart.avg ? chart.avg.tps.toFixed(2) : "na") + "#" + chart.min.toFixed(2) + "#" + chart.max.toFixed(2) + "#" + chart.lo.toFixed(2) + "#" + chart.hi.toFixed(2) + "#" +
+    return chart.mode + "/" + (chart.kind || "") + "#" + chart.n + "#" + (chart.avg ? chart.avg.tps.toFixed(2) : "na") + "#" + chart.min.toFixed(2) + "#" + chart.max.toFixed(2) + "#" + chart.lo.toFixed(2) + "#" + chart.hi.toFixed(2) + "#" +
       chart.pts.map(function (p) { return p.x.toFixed(3) + ":" + (p.y == null ? "na" : p.y.toFixed(2)) + ":" + (p.key || "") + ":" + (p.t || 0) + ":" + (p.reqs | 0) + ":" + (p.bar == null ? "na" : p.bar.toFixed(3)) + ":" + (p.segs ? p.segs.map(function (s) { return s.key + "@" + s.frac.toFixed(3) + "=" + (s.color || ""); }).join("~") : "-"); }).join(",") + "#" +
-      chart.xLabels.map(function (l) { return l.x.toFixed(3) + "=" + l.text; }).join("|");
+      chart.xLabels.map(function (l) { return l.x.toFixed(3) + "=" + l.text; }).join("|") +
+      (chart.compare ? "#" + chart.compare.map(function (se) { return se.key + ":" + se.pts.map(function (q) { return q.y == null ? "na" : q.y.toFixed(2); }).join(","); }).join(";") : "");
   }
   function zuHudChartOf(chart) {
     var tl = zuHudIsNum(chart.lo) ? chart.lo : 0, th = zuHudIsNum(chart.hi) ? chart.hi : 0;
     if (!(th > tl)) { var tb = zuHudBounds(chart.min, chart.max); tl = tb.lo; th = tb.hi; }
-    return { mode: chart.mode, n: chart.n, pts: chart.pts, min: chart.min, max: chart.max, lo: tl, hi: th,
+    return { mode: chart.mode, kind: chart.kind, compare: chart.compare, n: chart.n, pts: chart.pts, min: chart.min, max: chart.max, lo: tl, hi: th,
       avg: chart.avg, xLabels: chart.xLabels, barsOff: chart.barsOff, maxReqs: chart.maxReqs, range: chart.range };
   }
   
@@ -14534,8 +14998,32 @@ function zuMktSettingsSync(panelEl) {
     }
     
 
+    if (chart.compare) {
+      var cmpColors = {};
+      for (k = 0; k < chart.legend.length; k++) cmpColors[chart.legend[k].key] = chart.legend[k].color;
+      for (var cs = 0; cs < chart.compare.length; cs++) {
+        var run = [];
+        for (k = 0; k <= chart.compare[cs].pts.length; k++) {
+          var cp = k < chart.compare[cs].pts.length ? chart.compare[cs].pts[k] : null;
+          if (cp && cp.y != null && isFinite(cp.y)) { run.push(zuHudPtAt(c, { x: cp.x, y: cp.y })); continue; }
+          if (run.length >= 2) {
+            var cd = "M" + run[0].x.toFixed(2) + " " + run[0].y.toFixed(2);
+            for (var q4 = 1; q4 < run.length; q4++) cd += "L" + run[q4].x.toFixed(2) + " " + run[q4].y.toFixed(2);
+            var cpath = document.createElementNS(ns, "path");
+            cpath.setAttribute("d", cd);
+            cpath.setAttribute("fill", "none"); cpath.setAttribute("stroke", cmpColors[chart.compare[cs].key] || "currentColor");
+            cpath.setAttribute("stroke-width", "1.7"); cpath.setAttribute("stroke-linejoin", "round"); cpath.setAttribute("stroke-linecap", "round"); cpath.setAttribute("vector-effect", "non-scaling-stroke");
+            svg.appendChild(cpath);
+          }
+          run = [];
+        }
+      }
+    }
+    
+
+
     var segs = [], cur = [];
-    for (k = 0; k < chart.pts.length; k++) {
+    for (k = 0; chart.kind !== "bars" && !chart.compare && k < chart.pts.length; k++) {
       var p = chart.pts[k];
       if (p.y != null && isFinite(p.y)) cur.push(p);
     }
@@ -14584,7 +15072,10 @@ function zuMktSettingsSync(panelEl) {
     var r = plot.__zuHudRect;
     if (!r) r = plot.__zuHudRect = plot.getBoundingClientRect();
     if (!(r.width > 0)) return false;
-    var fx = (clientX - r.left) / r.width, py = clientY - r.top, pts = chart.pts, i, lo = -1, hi = -1;
+    
+
+
+    var fx = ((clientX - r.left) / r.width - ZU_HUD_XPAD / 100) / (1 - 2 * ZU_HUD_XPAD / 100), py = clientY - r.top, pts = chart.pts, i, lo = -1, hi = -1;
     for (i = 0; i < pts.length; i++) {
       var q = pts[i];
       if (q.y == null || !isFinite(q.y) || q.cov === "uncovered") continue;
@@ -14619,6 +15110,21 @@ function zuMktSettingsSync(panelEl) {
     }
     return bestI;
   }
+  
+
+
+  function zuHudValidateSel(hud, m) {
+    var ents = m && m.chart && m.chart.rankEntries;
+    if (!hud || !ents || !m.rank || !m.rank.loaded || m.rank.legacy) return false;
+    var has = function (k) { for (var i = 0; i < ents.length; i++) if (ents[i] && zuHudKeyOf(ents[i].provider_id, ents[i].model_id) === k) return true; return false; };
+    var changed = false;
+    if (hud.filterKey && !has(hud.filterKey)) { hud.filterKey = ""; zuHudNote(hud, "lost"); changed = true; }
+    if ((hud.compareIds || []).length) {
+      var kept = hud.compareIds.filter(has);
+      if (kept.length !== hud.compareIds.length) { hud.compareIds = kept; zuHudNote(hud, "dropped"); changed = true; }
+    }
+    return changed;
+  }
    
   function zuHudResync(hud, el) {
     if (!hud || !hud.input || typeof zuHudModel !== "function") return false;
@@ -14630,8 +15136,10 @@ function zuMktSettingsSync(panelEl) {
     var input = hud.input;
     input.now = Date.now(); input.selId = hud.selId; input.selLock = !!hud.selLock; input.lockId = hud.lockId;
     input.hoverIdx = hud.hoverIdx; input.range = hud.range; input.drillId = hud.drillId; input.evicted = false;
+    zuHudInputState(hud, input);   
     var h0 = typeof root.offsetHeight === "number" ? root.offsetHeight : -1;   
     hud.model = zuHudModel(input);
+    if (zuHudValidateSel(hud, hud.model)) { zuHudInputState(hud, input); hud.model = zuHudModel(input); }   
     var ok = zuHudSync(root, hud.model, hud);
     if (ok && typeof hud.reposition === "function") {
       var h1 = typeof root.offsetHeight === "number" ? root.offsetHeight : -1;
@@ -14645,18 +15153,20 @@ function zuMktSettingsSync(panelEl) {
     if (!hud || !hud.model || !hud.model.chart) return;
     if (idx < 0) {   
       if (hud.hoverIdx < 0) return;
-      hud.hoverIdx = -1; hud.selId = hud.lockId;
+      hud.hoverIdx = -1; hud.selId = hud.lockId; hud.focusModel = "";
     } else {
       var pts = hud.model.chart.pts;
       if (!pts || !pts[idx] || (hud.hoverIdx === idx && hud.selId === zuHudPointSelId(hud.model.chart, idx))) return;
       hud.hoverIdx = idx; hud.selId = zuHudPointSelId(hud.model.chart, idx);
+       
+      hud.focusModel = pts[idx] && pts[idx].key && !hud.model.chart.compare ? pts[idx].key : "";
     }
     zuHudResync(hud, plot);
   }
   function zuHudPointSelId(chart, idx) {
     var p = chart.pts[idx];
     if (!p) return "";
-    if (chart.mode === "drill") return p.req && String(p.req.id) || "";
+    if (chart.mode === "drill" || chart.mode === "requests") return p.req && String(p.req.id) || "";
     if (chart.mode === "turns") return p.turn && p.turn.id || "";
     return "";
   }
@@ -14703,17 +15213,34 @@ function zuMktSettingsSync(panelEl) {
     var ok = zuHudResync(hud, plot);
     return same ? false : ok;   
   }
-   
+  
+
+  function zuHudHasLayers(hud) {
+    return !!(hud && (hud.rankOpen || hud.lockId || hud.selLock || hud.drillId || hud.compareOn || hud.filterKey || hud.query));
+  }
   function zuHudClearSel(hud, root) {
     if (!hud) return false;
+    if (hud.rankOpen) { hud.rankOpen = false; return zuHudResync(hud, root); }
     if (hud.lockId || hud.selLock) { hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1; return zuHudResync(hud, root); }
     if (hud.drillId) { hud.drillId = ""; hud.selId = ""; hud.hoverIdx = -1; return zuHudResync(hud, root); }
+    if (hud.compareOn) { hud.compareOn = false; return zuHudResync(hud, root); }
+    if (hud.filterKey) { hud.filterKey = ""; return zuHudResync(hud, root); }
+    if (hud.query) return zuHudSetQuery(hud, root, "");
     if (!hud.selId && hud.hoverIdx < 0) return false;
     hud.selId = ""; hud.hoverIdx = -1;
     return zuHudResync(hud, root);
   }
+   
+  function zuHudInputState(hud, input) {
+    var now = Date.now();
+    input.filterKey = hud.filterKey || ""; input.compareOn = !!hud.compareOn; input.compareIds = hud.compareIds || [];
+    input.chartKind = hud.chartKind || ""; input.gran = hud.gran || "turn"; input.query = hud.query || ""; input.rankSort = hud.rankSort || "speed";
+    input.rankOpen = !!hud.rankOpen; input.gen = hud.gen | 0;
+    input.rankNote = hud.rankNote && now - (hud.rankNoteAt || 0) < ZU_HUD_RANK_NOTE_MS ? hud.rankNote : "";
+  }
+  function zuHudNote(hud, n) { hud.rankNote = n; hud.rankNoteAt = Date.now(); }
   function zuHudResetSel(hud) {
-    if (hud) { hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1; hud.selGen = (hud.selGen | 0) + 1; }
+    if (hud) { hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1; hud.selGen = (hud.selGen | 0) + 1; hud.rankOpen = false; hud.locateAt = 0; hud.focusModel = ""; }
     if (typeof zuHudLensHide === "function") zuHudLensHide();   
   }
   
@@ -14784,12 +15311,64 @@ function zuMktSettingsSync(panelEl) {
     }
     return e;
   }
+  function zuHudComparePick(hud, root, key) {
+    var r = zuHudCompareToggle(hud.compareIds || [], key);
+    hud.compareIds = r.ids;
+    if (r.note) zuHudNote(hud, r.note);
+    return zuHudResync(hud, root);
+  }
+  
+
+
   function zuHudAct(hud, root, act) {
     if (act === "back" && hud) { hud.drillId = ""; hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1; return zuHudResync(hud, root); }
+    if (act === "search") return false;   
+    var srcEl = arguments[3], actEl = srcEl && srcEl.closest ? srcEl.closest("[data-zu-hud-act]") : srcEl;   
+    var key = zuHudKeyOfEl(actEl || srcEl);
+    if (act === "pick" && hud && key) {
+      if (hud.compareOn) return zuHudComparePick(hud, root, key);
+      hud.filterKey = hud.filterKey === key ? "" : key;
+      return zuHudResync(hud, root);
+    }
+    if (act === "clear-filter" && hud && hud.filterKey) { hud.filterKey = ""; return zuHudResync(hud, root); }
+    if ((act === "sort-speed" || act === "sort-share") && hud) {
+      var srt = act === "sort-share" ? "share" : "speed";
+      if (hud.rankSort === srt) return false;
+      hud.rankSort = srt;
+      return zuHudResync(hud, root);
+    }
+    if (act === "compare" && hud) {
+      hud.compareOn = !hud.compareOn;
+       
+      if (hud.compareOn && !(hud.compareIds || []).length && hud.model && hud.model.rank && hud.model.rank.loaded && !hud.model.rank.legacy) {
+        hud.compareIds = Object.keys(zuHudEmphasis(hud.model.chart.rankEntries || [], hud.model.rank.lastKey));   
+      }
+      return zuHudResync(hud, root);
+    }
+    if ((act === "kind-bars" || act === "kind-trend") && hud) {
+      var kd = act === "kind-bars" ? "bars" : "trend";
+      if (hud.chartKind === kd && !hud.compareOn) return false;
+      hud.chartKind = kd; hud.compareOn = false;
+      return zuHudResync(hud, root);
+    }
+    if ((act === "gran-turn" || act === "gran-request") && hud) {
+      var gr = act === "gran-request" ? "request" : "turn";
+      if (hud.gran === gr) return false;
+      if (gr === "request" && !(hud.model && hud.model.chart.granOk)) return false;   
+      hud.gran = gr; hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1;
+      return zuHudResync(hud, root);
+    }
+    if (act === "rank-toggle" && hud) { hud.rankOpen = !hud.rankOpen; return zuHudResync(hud, root); }
+    if (act === "locate" && hud) {
+      if (hud.query) hud.query = "";   
+      hud.locateAt = Date.now();
+      return zuHudResync(hud, root);
+    }
     var m = /^range-(recent|today|7d|30d)$/.exec(String(act || ""));
     if (m && hud) {
       if (hud.range === m[1]) return false;
       hud.range = m[1]; hud.drillId = ""; hud.selId = ""; hud.lockId = ""; hud.selLock = false; hud.hoverIdx = -1;
+       
       
 
       if (hud.input) {
@@ -14812,37 +15391,33 @@ function zuMktSettingsSync(panelEl) {
     function apply() {   
       frame = 0; if (gen !== (hud.selGen | 0)) return;
       var idx = zuHudIndexAt(plot, pendingX), hit = idx >= 0 ? plot.__zuHudChart.pts[idx] : null;
-       
-      if (hit && hit.y != null && isFinite(hit.y) && !zuHudNearCurve(plot, plot.__zuHudChart, pendingX, pendingY)) idx = -1;
+      
+
+      if (hit && hit.y != null && isFinite(hit.y) && plot.__zuHudChart.kind === "trend" && !plot.__zuHudChart.compare && !zuHudNearCurve(plot, plot.__zuHudChart, pendingX, pendingY)) idx = -1;
       zuHudHover(hud, plot, idx);
     }
     plot.addEventListener("pointerenter", function () { plot.__zuHudRect = null; });
     plot.addEventListener("pointermove", function (e) {
-      pendingX = e.clientX; pendingY = e.clientY; plot.__zuHudPtrX = e.clientX; plot.__zuHudPtrY = e.clientY; gen = hud.selGen | 0;   
+      pendingX = e.clientX; pendingY = e.clientY; gen = hud.selGen | 0;
       if (!frame) frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(apply) : (apply(), 0);
     });
-    plot.addEventListener("pointerleave", function (e) {
-      
-
-      if (e.relatedTarget && ZU_HUD_LENS && ZU_HUD_LENS.el && ZU_HUD_LENS.el.contains(e.relatedTarget)) return;
-      plot.__zuHudPtrX = null; plot.__zuHudPtrY = null;   
+    plot.addEventListener("pointerleave", function () {
       if (frame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
-      frame = 0; zuHudHover(hud, plot, -1);
+      frame = 0; zuHudHover(hud, plot, -1);   
     });
     plot.addEventListener("click", function (e) { zuHudLockAt(hud, plot, zuHudIndexAt(plot, e.clientX)); });
     var focusEl = plot.parentNode || plot;
     focusEl.addEventListener("keydown", function (e) {
-      
-
-      var acted = false;
-      if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); acted = zuHudArrow(hud, plot, e.key === "ArrowRight" ? 1 : -1) === true; }
-      else if (e.key === "Home") { e.preventDefault(); e.stopPropagation(); acted = zuHudArrow(hud, plot, -1, true) === true; }
-      else if (e.key === "End") { e.preventDefault(); e.stopPropagation(); acted = zuHudArrow(hud, plot, 1, true) === true; }
-      else if ((e.key === " " || e.key === "Enter") && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); acted = zuHudLockAt(hud, plot, zuHudCurIdx(hud)) === true; }
+       
+      if (e.isComposing) return;
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); zuHudArrow(hud, plot, e.key === "ArrowRight" ? 1 : -1); }
+      else if (e.key === "Home") { e.preventDefault(); e.stopPropagation(); zuHudArrow(hud, plot, -1, true); }
+      else if (e.key === "End") { e.preventDefault(); e.stopPropagation(); zuHudArrow(hud, plot, 1, true); }
+      else if ((e.key === " " || e.key === "Enter") && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); zuHudLockAt(hud, plot, zuHudCurIdx(hud)); }
       else if (e.key === "Escape" && zuHudClearSel(hud, plot)) { e.preventDefault(); e.stopPropagation(); }
-      if (acted) plot.__zuHudSynthAt = Date.now();
     });
     focusEl.addEventListener("focusout", function () {
+      if (hud.focusModel) { hud.focusModel = ""; zuHudResync(hud, plot); }
       if (hud.lockId || hud.drillId || !hud.selId) return;
       hud.selId = ""; hud.hoverIdx = -1; zuHudResync(hud, plot);
     });
@@ -14942,6 +15517,23 @@ function zuMktSettingsSync(panelEl) {
         bars.push({ left: px - bw / 2, top: h - bh, right: px + bw / 2, bottom: h });
       }
     }
+    if (chart.compare) {   
+      for (i = 0; i < chart.compare.length; i++) for (var cj2 = 0; cj2 < chart.compare[i].pts.length; cj2++) {
+        var cp3 = chart.compare[i].pts[cj2];
+        if (cp3.y == null || !isFinite(cp3.y)) continue;
+        var cq3 = zuHudPtAt(chart, cp3), cx3 = cq3.x / 100 * w, cy3 = cq3.y / 100 * h;
+        bars.push({ left: cx3 - 4, top: cy3 - 4, right: cx3 + 4, bottom: cy3 + 4 });
+      }
+    }
+    if (chart.kind === "bars" && !chart.compare) {   
+      var bbw = Math.min(24, w / Math.max(1, chart.n) * 0.63), bj;
+      for (bj = 0; bj < chart.pts.length; bj++) {
+        var bpt = chart.pts[bj];
+        if (bpt.cov === "uncovered" || bpt.y == null || !isFinite(bpt.y)) continue;
+        var bq5 = zuHudPtAt(chart, bpt), bx5 = bq5.x / 100 * w;
+        bars.push({ left: bx5 - bbw / 2, top: bq5.y / 100 * h, right: bx5 + bbw / 2, bottom: h });
+      }
+    }
     holder.__zuHudObstacles = bars;   
     var pri = zuHudLabelPriority(inPts);
     for (i = 0; i < inPts.length; i++) inPts[i].priority = pri[i];
@@ -14979,7 +15571,7 @@ function zuMktSettingsSync(panelEl) {
       
 
       if (plot) {
-        var olds = plot.querySelectorAll(".zu-hud-pt,.zu-hud-pring"), oi;
+        var olds = plot.querySelectorAll(".zu-hud-pt,.zu-hud-pring,.zu-hud-bars"), oi;
         for (oi = olds.length - 1; oi >= 0; oi--) plot.removeChild(olds[oi]);
         plot.__zuHudDotsSig = null;   
         var xs = plot.__zuHudAxXs;
@@ -14998,11 +15590,36 @@ function zuMktSettingsSync(panelEl) {
     var sig = zuHudChartSig(chart);
     if (plot.__zuHudDotsSig !== sig) {
       plot.__zuHudDotsSig = sig; plot.__zuHudRect = null;
-      for (var old = plot.querySelectorAll(".zu-hud-pt,.zu-hud-pring"), i = old.length - 1; i >= 0; i--) plot.removeChild(old[i]);
+      for (var old = plot.querySelectorAll(".zu-hud-pt,.zu-hud-pring,.zu-hud-bars"), i = old.length - 1; i >= 0; i--) plot.removeChild(old[i]);
       var colors = {}, j;
       for (j = 0; j < chart.legend.length; j++) colors[chart.legend[j].key] = chart.legend[j].color;
       var ns = "http://www.w3.org/2000/svg";
-      for (j = 0; j < chart.pts.length; j++) {
+      var cmp = chart.compare;   
+      if (chart.kind === "bars" && !cmp) {   
+        var bhold = document.createElement("div");
+        bhold.className = "zu-hud-bars"; bhold.setAttribute("aria-hidden", "true");
+        bhold.style.cssText = "--zu-hud-n:" + Math.max(1, chart.n);   
+        for (j = 0; j < chart.pts.length; j++) {
+          if (chart.pts[j].cov === "uncovered" || chart.pts[j].y == null || !isFinite(chart.pts[j].y)) continue;
+          var bq = zuHudPtAt(chart, chart.pts[j]);
+          var bel = document.createElement("i");
+          bel.className = "zu-hud-bar"; bel.setAttribute("data-zu-hud-i", String(j));
+          bel.style.left = bq.x.toFixed(2) + "%"; bel.style.height = (100 - bq.y).toFixed(2) + "%";
+          bhold.appendChild(bel);
+        }
+        plot.appendChild(bhold);   
+      }
+      if (cmp) {
+        for (j = 0; j < cmp.length; j++) for (var cj = 0; cj < cmp[j].pts.length; cj++) {
+          var cp2 = cmp[j].pts[cj];
+          if (cp2.y == null || !isFinite(cp2.y)) continue;
+          var cq = zuHudPtAt(chart, cp2);
+          var cdot = document.createElement("i");
+          cdot.className = "zu-hud-pt"; cdot.setAttribute("data-zu-hud-i", String(cj)); cdot.setAttribute("data-zu-hud-s", String(j)); cdot.setAttribute("aria-hidden", "true");
+          cdot.style.left = cq.x.toFixed(2) + "%"; cdot.style.top = cq.y.toFixed(2) + "%";
+          plot.appendChild(cdot);
+        }
+      } else for (j = 0; j < chart.pts.length; j++) {
         
 
 
@@ -15044,17 +15661,37 @@ function zuMktSettingsSync(panelEl) {
     }
     plot.__zuHudChart = chart;
     zuHudLabelsSync(plot, chart, sig);
+    
+
+    var colorsNow = {}, ci;
+    for (ci = 0; ci < chart.legend.length; ci++) colorsNow[chart.legend[ci].key] = chart.legend[ci].color;
+    var emph = chart.emph || null, foc = chart.focusModel || "", hasCmp = !!chart.compare;
+    var litOf = function (k2) { return !k2 || hasCmp || !emph || !!emph[k2] || foc === k2; };
     var dots = plot.querySelectorAll(".zu-hud-pt"), k, sel = chart.selIdx;
     for (k = 0; k < dots.length; k++) {   
       
 
       var pi = parseInt(dots[k].getAttribute("data-zu-hud-i") || "", 10);
       if (!(pi >= 0)) continue;
+      var sj = parseInt(dots[k].getAttribute("data-zu-hud-s") || "", 10);
+      var dkey = hasCmp ? (chart.compare[sj] ? chart.compare[sj].key : "") : (chart.pts[pi] ? chart.pts[pi].key || "" : "");
+      var dlit = litOf(dkey), dneutral = !dkey && !hasCmp && chart.mode === "turns";   
+      var dbg = !dkey ? (dneutral ? "" : "currentColor") : (dlit ? (colorsNow[dkey] || "currentColor") : "");
+      if ((dots[k].style.background || "") !== dbg) dots[k].style.background = dbg;
       var on = pi === sel, last = pi === chart.pts.length - 1 && chart.mode !== "drill";
-      var want = "zu-hud-pt" + (last ? " zu-hud-pt-last" : "") + (on ? " zu-hud-pt-sel" : "");
+      var want = "zu-hud-pt" + (last ? " zu-hud-pt-last" : "") + (on ? " zu-hud-pt-sel" : "") + ((dkey && !dlit) || dneutral ? " zu-hud-pt-neutral" : "");
       if (dots[k].getAttribute("class") !== want) dots[k].setAttribute("class", want);
-      var op = chart.focusModel && chart.pts[pi] && chart.pts[pi].dim ? "0.2" : "";   
+      var op = foc ? (hasCmp ? (dkey !== foc ? "0.45" : "") : (chart.pts[pi] && chart.pts[pi].dim ? "0.45" : "")) : "";   
       if ((dots[k].style.opacity || "") !== op) dots[k].style.opacity = op;
+    }
+    var bars = plot.querySelectorAll(".zu-hud-bar");
+    for (k = 0; k < bars.length; k++) {
+      var bi2 = parseInt(bars[k].getAttribute("data-zu-hud-i") || "", 10);
+      var bkey = chart.pts[bi2] ? chart.pts[bi2].key || "" : "", blit = litOf(bkey), bneutral = !bkey && !hasCmp && chart.mode === "turns";   
+      var bbg = bkey && blit && colorsNow[bkey] ? colorsNow[bkey] : "";
+      if ((bars[k].style.background || "") !== bbg) bars[k].style.background = bbg;
+      var bwant = "zu-hud-bar" + ((bkey && !blit) || bneutral ? " zu-hud-bar-neutral" : "") + (foc && bkey && bkey !== foc ? " zu-hud-bar-dim" : "");
+      if (bars[k].getAttribute("class") !== bwant) bars[k].setAttribute("class", bwant);
     }
     zuHudLabelsSelSync(plot, chart);
     var xh = plot.__zuHudXh, pt = sel >= 0 ? chart.pts[sel] : null;
@@ -15191,43 +15828,13 @@ function zuMktSettingsSync(panelEl) {
       el.className = "zu-hud-lens";
       el.hidden = true;
       el.setAttribute("aria-hidden", "true");
-      el.addEventListener("mousedown", function (e) { e.preventDefault(); });   
-      el.addEventListener("click", function () {   
-        var owner = ZU_HUD_LENS ? ZU_HUD_LENS.plot : null;
-        if (owner) owner.__zuHudSynthAt = Date.now();   
-        var hudO = owner && owner.__zuHudHud;
-        var chartO = hudO && hudO.model && hudO.model.chart ? hudO.model.chart : null;
-        if (chartO && chartO.selIdx >= 0) zuHudLockAt(hudO, owner, chartO.selIdx);
-      });
-      el.addEventListener("pointerleave", function (e) {   
-        var own = ZU_HUD_LENS ? ZU_HUD_LENS.plot : null;
-        var rt = e.relatedTarget;
-        if (own && rt && own.contains(rt)) return;   
-        
+      
 
-
-
-
-        if (Date.now() - (own.__zuHudSynthAt || 0) < 600) return;
-        own.__zuHudPtrX = null; own.__zuHudPtrY = null;
-        var hudO = own && own.__zuHudHud;
-        if (hudO) zuHudHover(hudO, own, -1);
-      });
-      el.addEventListener("pointermove", function (e) {   
-
-
-        var L = ZU_HUD_LENS, own = L && L.plot;
-        if (!own || !L.last) return;
-        own.__zuHudPtrX = e.clientX; own.__zuHudPtrY = e.clientY;
-        own.__zuHudLensDodge = Date.now();
-        zuHudLensSync(L.last.plot, L.last.chart, L.last.sel, L.last.colors);
-      });
       (document.body || document.documentElement).appendChild(el);
-      ZU_HUD_LENS = { el: el, plot: null, cache: {}, order: [], sel: null, last: null };   
+      ZU_HUD_LENS = { el: el, plot: null, cache: {}, order: [], sel: null };   
     }
     if (ZU_HUD_LENS.plot !== plot) { ZU_HUD_LENS.el.hidden = true; ZU_HUD_LENS.plot = plot; ZU_HUD_LENS.sel = null; }   
     var lens = ZU_HUD_LENS.el;
-    ZU_HUD_LENS.last = { plot: plot, chart: chart, sel: sel, colors: colors };
      
     var lightOn = !!(plot.closest && plot.closest(".zu-light"));
     if (lightOn && !lens.classList.contains("zu-light")) lens.classList.add("zu-light");
@@ -15250,8 +15857,6 @@ function zuMktSettingsSync(panelEl) {
 
 
 
-
-
     var pos = zuHudPtAt(chart, pt);
     var rect = plot.getBoundingClientRect();
     lens.hidden = false;
@@ -15266,28 +15871,17 @@ function zuMktSettingsSync(panelEl) {
       lens.classList.remove("zu-hud-lens-compact");
       if (lens.offsetHeight > vh - 2 * MG) lens.classList.add("zu-hud-lens-compact");
     }
-    lens.classList.toggle("zu-hud-click", !!zuHudPointSelId(chart, sel));   
     var lw = lens.offsetWidth, lh = lens.offsetHeight;
     var vx = rect.left + pos.x / 100 * rect.width, vy = rect.top + pos.y / 100 * rect.height;
     
 
 
 
-    var px2 = plot.__zuHudPtrX, py = plot.__zuHudPtrY, on = null, sameSel = ZU_HUD_LENS.sel === zuHudLensSelKey(chart, pt);
-    try { if (!lens.hidden && typeof lens.getBoundingClientRect === "function") on = lens.getBoundingClientRect(); } catch (e) { on = null; }
-    if (on && sameSel && Date.now() - (plot.__zuHudLensDodge || 0) > 300 &&
-        typeof py === "number" && typeof px2 === "number" && px2 >= on.left && px2 <= on.right && py >= on.top && on.bottom - py > 10) {
-      lens.classList.toggle("zu-hud-lens-tail", on.bottom < rect.top);
-      lens.style.left = Math.max(MG, Math.min(vx - lw / 2, vw - lw - MG)).toFixed(1) + "px";
-      return;
-    }
-    var anchorY = (typeof py === "number" && py < vy) ? py : vy;
-    var bottom = anchorY - 10;   
+    var bottom = vy - 10;   
     if (bottom < rect.top) bottom = rect.top - 10;
-    var best = null, tail = false;
+    var best = null;
     if (bottom - lh >= MG) {
       best = { x: vx - lw / 2, y: bottom - lh };
-      tail = bottom < rect.top;
     } else {
       var cands = [
         { x: vx - lw / 2, y: vy - 10 - lh },
@@ -15306,7 +15900,6 @@ function zuMktSettingsSync(panelEl) {
         if (score < bestScore) { bestScore = score; best = cd; }
       }
     }
-    lens.classList.toggle("zu-hud-lens-tail", tail);
     lens.style.left = Math.max(MG, Math.min(best.x, vw - lw - MG)).toFixed(1) + "px";
     lens.style.top = Math.max(MG, Math.min(best.y, vh - lh - MG > MG ? vh - lh - MG : MG)).toFixed(1) + "px";
     ZU_HUD_LENS.sel = zuHudLensSelKey(chart, pt);
@@ -15488,21 +16081,177 @@ function zuMktSettingsSync(panelEl) {
     }
     return h;
   }
-   
-  function zuHudPlaceTps(tipEl, anchor) {
-    if (!tipEl || !anchor || !anchor.getBoundingClientRect || anchor.isConnected === false) return;
-    var r = anchor.getBoundingClientRect(), tw = tipEl.offsetWidth, th = tipEl.offsetHeight;
-    var vw = window.innerWidth, vh = window.innerHeight;
-    var left = Math.max(8, Math.min(r.left, vw - tw - 8)), top = r.top - th - 8;
-    if (top < 8) top = Math.max(8, Math.min(r.bottom + 8, vh - th - 8));
+  
+
+
+
+
+
+
+
+  var ZU_HUD_PLACE_GAP = 8, ZU_HUD_PLACE_SAFE = 8, ZU_HUD_SPLIT_MIN = 200, ZU_HUD_SPLIT_MAX = 330, ZU_HUD_LOW_CHROME_FALLBACK = 154;
+  
+
+
+  function zuHudTipFrame(tipEl) {
+    var cs = typeof window.getComputedStyle === "function" ? window.getComputedStyle(tipEl) : null;
+    if (!cs) return 0;
+    var px = function (v) { var n = parseFloat(v); return isFinite(n) ? n : 0; };
+    return px(cs.paddingTop) + px(cs.paddingBottom) + px(cs.borderTopWidth) + px(cs.borderBottomWidth);
+  }
+  function zuHudPlace(tipEl, anchor, align) {
+    if (!tipEl || !anchor || !anchor.getBoundingClientRect || anchor.isConnected === false) return false;
+    var root = tipEl.querySelector ? tipEl.querySelector(".zu-perf-hud") : null;
+    if (!root || !tipEl.style || typeof tipEl.style.setProperty !== "function") return false;
+    var r = anchor.getBoundingClientRect(), vw = window.innerWidth, vh = window.innerHeight, f = root.__zuHudFields;
+    var low = root.getAttribute("data-zu-hud-low") === "1";
+     
+    var frame = zuHudTipFrame(tipEl);
+    if (!low) tipEl.__zuHudNeedH = root.scrollHeight + frame;
+    else if (f && f.split && f.split.getBoundingClientRect) tipEl.__zuHudLowChrome = root.scrollHeight - f.split.getBoundingClientRect().height + frame;
+    var needH = tipEl.__zuHudNeedH > 0 ? tipEl.__zuHudNeedH : 0, chrome = tipEl.__zuHudLowChrome > 0 ? tipEl.__zuHudLowChrome : ZU_HUD_LOW_CHROME_FALLBACK;
+    var above = r.top - 2 * ZU_HUD_PLACE_GAP, below = vh - r.bottom - 2 * ZU_HUD_PLACE_GAP, tw = tipEl.offsetWidth;
+    var side = needH <= above ? "above" : (needH <= below ? "below" : (above >= below ? "above" : "below"));
+    var maxH = Math.floor(side === "above" ? above : below);
+    var whole = false;
+    if (maxH < chrome + ZU_HUD_SPLIT_MIN) { whole = true; maxH = vh - 2 * ZU_HUD_PLACE_SAFE; }
+    var lowNow = !whole && maxH < needH;
+    var dispH = whole ? Math.min(needH, maxH) : (lowNow ? Math.min(maxH, chrome + Math.max(ZU_HUD_SPLIT_MIN, Math.min(ZU_HUD_SPLIT_MAX, maxH - chrome))) : needH);
+    var left = align === "center" ? r.left + r.width / 2 - tw / 2 : r.left;
+    left = Math.max(ZU_HUD_PLACE_SAFE, Math.min(left, vw - tw - ZU_HUD_PLACE_SAFE));
+    var top = whole ? ZU_HUD_PLACE_SAFE : (side === "above" ? r.top - dispH - ZU_HUD_PLACE_GAP : r.bottom + ZU_HUD_PLACE_GAP);
+    top = Math.max(ZU_HUD_PLACE_SAFE, Math.min(top, vh - dispH - ZU_HUD_PLACE_SAFE));
+     
+    if (tipEl.style.getPropertyValue("--zu-hud-max-h") !== maxH + "px") tipEl.style.setProperty("--zu-hud-max-h", maxH + "px");
+    if (lowNow && tipEl.style.getPropertyValue("--zu-hud-chrome") !== chrome + "px") tipEl.style.setProperty("--zu-hud-chrome", chrome + "px");
+    zuHudAria(root, "data-zu-hud-low", lowNow ? "1" : "0");
     tipEl.style.left = Math.round(left) + "px";
     tipEl.style.top = Math.round(top) + "px";
+    return true;
+  }
+   
+  function zuHudUnplace(tipEl) {
+    if (!tipEl || !tipEl.style || typeof tipEl.style.removeProperty !== "function") return;
+    tipEl.style.removeProperty("--zu-hud-max-h");
+    tipEl.style.removeProperty("--zu-hud-chrome");
+    tipEl.__zuHudNeedH = 0; tipEl.__zuHudLowChrome = 0;
+  }
+   
+  function zuHudPlaceTps(tipEl, anchor) {
+    return zuHudPlace(tipEl, anchor, "left");
   }
   function zuHudSetPressed(el, on) {
     if (el && el.getAttribute("aria-pressed") !== (on ? "true" : "false")) el.setAttribute("aria-pressed", on ? "true" : "false");
   }
   function zuHudAria(el, name, value) {
     if (el && el.getAttribute(name) !== value) el.setAttribute(name, value);
+  }
+   
+   
+  function zuHudKeyAttr(key) { try { return encodeURIComponent(String(key || "")); } catch (e) { return ""; } }
+  function zuHudKeyOfEl(el) {
+    var v = el && el.getAttribute ? el.getAttribute("data-zu-hud-key") : "";
+    if (!v) return "";
+    try { return decodeURIComponent(v); } catch (e) { return ""; }
+  }
+  function zuHudToneOf(i) { return i === 1 ? "success" : i === 2 ? "warning" : ""; }
+  
+
+  function zuHudShortProvider(p) { return p.length > 16 ? "\u2026" + p.slice(-14) : p; }
+  function zuHudRankName(r) { return r.dup ? r.name + " \u00b7 " + zuHudShortProvider(r.provider) : r.name; }
+  
+
+
+  function zuHudRankRowsHtml(m) {
+    var rk = m.rank, cmp = !!(m.compare && m.compare.on), by = rk.sort === "share";
+    var h = "", i, r, maxT = 0, maxS = 0;
+    for (i = 0; i < rk.rows.length; i++) {
+      r = rk.rows[i];
+      if (r.tps != null && r.tps > maxT) maxT = r.tps;
+      if (r.share != null && r.share > maxS) maxS = r.share;
+    }
+    for (i = 0; i < rk.rows.length; i++) {
+      r = rk.rows[i];
+      var v = by ? (r.share == null ? "—" : r.share.toFixed(1) + "%") : (r.tps == null ? "—" : r.tps.toFixed(1));
+      var alt = by ? (r.tps == null ? "—" : r.tps.toFixed(1)) : (r.share == null ? "—" : r.share.toFixed(1) + "%");
+      var frac = by ? (maxS > 0 && r.share != null ? r.share / maxS : 0) : (maxT > 0 && r.tps != null ? r.tps / maxT : 0);
+      var title = (r.provider ? r.provider + " / " : "") + r.name + " · " + L("请求 ", "requests ") + r.requests +
+        (r.eligible ? " · " + L("有效 ", "valid ") + r.eligible : "");
+      var on = cmp ? r.inCompare : r.selected;   
+      h += '<button type="button" class="zu-hud-btn zu-hud-rank-row' + (r.isLast ? " zu-hud-rk-last" : "") + '" role="option" data-zu-hud-act="pick"' + (r.isLast ? ' data-zu-hud-last="1"' : "") + (r.color ? ' style="--zu-rk-tint:color-mix(in srgb, ' + zuHudEsc(r.color) + ' 16%, transparent)"' : "") + ' data-zu-hud-key="' + zuHudEsc(zuHudKeyAttr(r.key)) +
+        '" data-zu-hud-rk="' + i + '" aria-pressed="' + (on ? "true" : "false") + '" aria-selected="' + (on ? "true" : "false") + '" title="' + zuHudEsc(title) + '">' +
+        '<span class="zu-hud-rk-data"><span><em class="zu-hud-rk-em">' + (cmp ? (r.inCompare ? "✓" : "□") : String(i + 1)) + "</em>" +
+        '<i class="zu-hud-dot"' + (r.color ? ' style="background:' + zuHudEsc(r.color) + '"' : "") + ' aria-hidden="true"></i><span class="zu-hud-rk-name">' + zuHudEsc(zuHudRankName(r)) + "</span></span>" +
+        '<b>' + zuHudEsc(v) + '</b><span class="zu-hud-share">' + zuHudEsc(alt) + "</span></span>" +
+        '<span class="zu-hud-rk-track" aria-hidden="true">' + (frac > 0 ? '<span class="zu-hud-rk-fill" style="width:' + (frac * 100).toFixed(1) + "%" + (r.color ? ";background:" + zuHudEsc(r.color) : "") + '"></span>' : "") + "</span></button>";
+    }
+    if (h) return h;
+    return '<div class="zu-hud-rank-empty">' + zuHudEsc(!rk.loaded ? (rk.fail ? (m.chart.cap || L("性能域读不到数据", "performance data unavailable")) : L("读取中…", "loading"))
+      : (rk.query ? L("无匹配模型", "No matching model") : L("这个范围内还没有请求", "No requests in this range"))) + "</div>";
+  }
+  
+
+
+  function zuHudLegendHtml(m) {
+    var row = m.legendRow;
+    if (!row) return "";
+    if (row.all) return '<span class="zu-hud-lg-i zu-hud-dim">' + zuHudEsc(L("全部模型 · 加权均速", "all models · weighted avg")) + "</span>";
+    var h = "", i, l;
+    for (i = 0; i < row.items.length; i++) {
+      l = row.items[i];
+      var nm = l.dup ? l.name + " \u00b7 " + zuHudShortProvider(l.provider) : (l.key === "\x1fother" ? L("其他", "other") : l.name);
+      h += '<button type="button" class="zu-hud-btn zu-hud-chip" data-zu-hud-act="pick" data-zu-hud-key="' + zuHudEsc(zuHudKeyAttr(l.key)) +
+        '" aria-pressed="' + (row.compare || row.filtered ? "true" : "false") + '" title="' + zuHudEsc((l.provider ? l.provider + " / " : "") + l.name) + '"><i class="zu-hud-dot"' +
+        (l.color ? ' style="background:' + zuHudEsc(l.color) + '"' : "") + ' aria-hidden="true"></i><span>' + zuHudEsc(nm) + "</span></button>";
+    }
+    if (row.filtered) h += '<button type="button" class="zu-hud-btn zu-hud-chip zu-hud-chip-clear" data-zu-hud-act="clear-filter" title="' + zuHudEsc(L("恢复全部模型", "Show all models")) + '">' + zuHudEsc(L("恢复全部 ×", "All ×")) + "</button>";
+    else if (row.rest > 0) h += '<span class="zu-hud-chip-more"><i class="zu-hud-dot" aria-hidden="true"></i>' + zuHudEsc(L("其他 ", "other ") + row.rest + L(" 个", "")) + "</span>";
+    return h;
+  }
+  var ZU_HUD_RANK_NOTE_TEXT = { full: ["最多 3 个，请先取消一个", "Up to 3; deselect one first"], last: ["至少保留一个", "Keep at least one"],
+    lost: ["筛选的模型不在这一档，已恢复全部", "The filtered model is not in this range; showing all"],
+    dropped: ["有的模型不在这一档，已移出比较", "Some compared models are not in this range; removed"] };
+  function zuHudSetFocus(hud, key, root) {
+    if (!hud || hud.focusModel === key) return;
+    hud.focusModel = key;
+    zuHudResync(hud, root || hud.root);
+  }
+   
+  function zuHudWireFocus(el, hud, sel) {
+    if (!el || el.__zuHudFocusWired) return;
+    el.__zuHudFocusWired = true;
+    var rowOf = function (t) { return t && t.closest ? t.closest(sel) : null; };
+    var hover = null;
+    el.addEventListener("pointerover", function (e) {
+      var row = rowOf(e.target);
+      if (!row || row === hover) return;
+      hover = row;
+      zuHudSetFocus(hud, zuHudKeyOfEl(row));
+    });
+    el.addEventListener("pointerleave", function () { hover = null; zuHudSetFocus(hud, ""); });
+    el.addEventListener("focusin", function (e) { var row = rowOf(e.target); if (row) zuHudSetFocus(hud, zuHudKeyOfEl(row)); });
+    el.addEventListener("focusout", function (e) { if (!e.relatedTarget || !el.contains(e.relatedTarget)) zuHudSetFocus(hud, ""); });
+  }
+  function zuHudSetQuery(hud, root, q) {
+    if (!hud) return false;
+    var v = String(q == null ? "" : q);
+    if (hud.query === v) return false;
+    hud.query = v;
+    return zuHudResync(hud, root || hud.root);
+  }
+   
+  function zuHudWireSearch(el, hud, root) {
+    if (!el || el.__zuHudSearchWired) return;
+    el.__zuHudSearchWired = true;
+    el.__zuHudIme = false;
+    el.addEventListener("compositionstart", function () { el.__zuHudIme = true; });
+    el.addEventListener("compositionend", function () { el.__zuHudIme = false; zuHudSetQuery(hud, root, el.value); });
+    el.addEventListener("blur", function () { if (el.__zuHudIme) el.__zuHudIme = false; });   
+    el.addEventListener("input", function () { if (!el.__zuHudIme) zuHudSetQuery(hud, root, el.value); });
+    el.addEventListener("keydown", function (e) {
+      if (e.isComposing || el.__zuHudIme) return;
+      if (e.key === "Escape" && hud && hud.query) { e.preventDefault(); e.stopPropagation(); zuHudSetQuery(hud, root, ""); }
+    });
   }
   
 
@@ -15531,47 +16280,138 @@ function zuMktSettingsSync(panelEl) {
       zuHudSetPressed(f.pin, m.pinned); zuHudAria(f.pin, "aria-label", pinLabel); zuHudAria(f.pin, "title", pinLabel);
     }
     zuHudHidden(f.insight, !m.center);
+    zuHudAria(root, "data-zu-hud-kind", m.chart.kind || "");
+    zuHudAria(root, "data-zu-hud-rank-open", m.rankOpen ? "1" : "0");
+    zuHudAria(root, "data-zu-hud-filter", m.filterKey ? "1" : "0");
+    zuHudAria(root, "data-zu-hud-fp", m.fp || "");
      
-    var ml = m.modelsLine && m.modelsLine.length ? m.modelsLine : null;
+    var row = m.legendRow || null;
+    var ml = !!(row && (row.items.length || row.all || row.rest > 0));
     if (ml && f.modelsLine) {
-      var sig = ml.map(function (l) { return l.key + "=" + l.name + "=" + l.color; }).join("|");
+      var sig = row.items.map(function (l) { return l.key + "=" + l.name + "=" + l.color; }).join("|") + "#" + row.rest + "#" + row.all + "#" + row.filtered + "#" + row.compare;
       if (f.modelsLine.__zuHudSig !== sig) {
         f.modelsLine.__zuHudSig = sig;
-        f.modelsLine.innerHTML = zuHudChipsHtml(ml);
+        f.modelsLine.innerHTML = zuHudLegendHtml(m);
       }
+      var chips = f.modelsLine.querySelectorAll(".zu-hud-chip"), ck;
+      for (ck = 0; ck < chips.length; ck++) {   
+        var ccn = "zu-hud-btn zu-hud-chip" + (chips[ck].getAttribute("data-zu-hud-act") === "clear-filter" ? " zu-hud-chip-clear" : "") + (m.chart.focusModel && zuHudKeyOfEl(chips[ck]) === m.chart.focusModel ? " zu-hud-lit" : "");
+        if (chips[ck].className !== ccn) chips[ck].className = ccn;
+      }
+      if (hud) zuHudWireFocus(f.modelsLine, hud, ".zu-hud-chip");
     }
     zuHudHidden(f.modelsLine, !ml);
-    zuHudHidden(f.line2, !!ml);
-    if (!ml) zuHudText(f.line2, m.line2);
+    
+
+
+    if (f.line2) { var l2v = !!m.line2; if (f.line2.style.visibility !== (l2v ? "visible" : "hidden")) f.line2.style.visibility = l2v ? "visible" : "hidden"; }
+    zuHudText(f.line2, m.line2);
      
     if (f.scope) { zuHudHidden(f.scope, !m.scope); zuHudText(f.scope, m.scope || ""); }
-    zuHudText(f.time, m.time); zuHudAria(f.time, "title", m.timeFull || "");
+    zuHudHidden(f.time, !m.time); zuHudText(f.time, m.time); zuHudAria(f.time, "title", m.timeFull || "");
     if (f.hero) { zuHudText(f.hero, m.hero); var hc = zuHudHeroClass(m); if (f.hero.className !== hc) f.hero.className = hc; }
     if (f.cap) { var capCls = zuHudCapClass(m); if (f.cap.className !== capCls) f.cap.className = capCls; }
     zuHudText(f.unit, m.unit);
     if (f.side) { var sc = "zu-hud-side" + (m.sideTone ? " zu-hud-side-" + m.sideTone : ""); if (f.side.className !== sc) f.side.className = sc; }
     zuHudHidden(f.side, !m.sideV); zuHudText(f.sideV, m.sideV); zuHudText(f.sideL, m.sideL);
-    zuHudText(f.cap, m.cap); zuHudText(f.cap2, m.cap2);
+    zuHudText(f.cap, m.cap);
+    if (f.cap2) { var c2v = !!m.cap2; if (f.cap2.style.visibility !== (c2v ? "visible" : "hidden")) f.cap2.style.visibility = c2v ? "visible" : "hidden"; }
+    zuHudText(f.cap2, m.cap2);
     if (f.note) { zuHudHidden(f.note, !m.note); zuHudText(f.note, m.note || ""); }
+     
+    var showStats = !!(m.stats && !(m.compare && m.compare.on));
+    if (f.stats) { var stc = "zu-hud-stats" + (showStats ? "" : " zu-hud-live"); if (f.stats.className !== stc) f.stats.className = stc; }
+    for (i = 0; i < 5; i++) {
+      if (!f["stat-" + i]) break;
+      var lab = m.statsLabels && m.statsLabels[i] ? m.statsLabels[i] : null, raw = null, sv = "";
+      if (m.stats && lab) {
+        raw = i === 0 ? m.stats.latest : i === 1 ? m.stats.hi : i === 2 ? m.stats.lo : i === 3 ? m.stats.reqs : m.stats.models;
+        sv = i < 3 ? (zuHudIsNum(raw) ? raw.toFixed(1) : "—") : (zuHudIsNum(raw) ? zuHudTokText(raw, null) : "—");
+      }
+      zuHudHidden(f["stat-" + i], !showStats);
+      zuHudText(f["statL-" + i], lab ? L(lab[0], lab[1]) : "");
+      zuHudText(f["statV-" + i], sv);
+      var svc = raw == null || sv === "—" ? "" : "zu-hud-c-" + zuHudToneOf(i);
+      if (f["statV-" + i].className !== svc) f["statV-" + i].className = svc;
+    }
      
     var drill = m.chart.mode === "drill";
     zuHudHidden(f.tabs, drill);
     zuHudHidden(f.back, !drill);
-    if (drill) {
-      var dt = m.chart.drillTurn;
-      zuHudText(f.ctlsTitle, dt ? (zuHudDayStamp(dt.at) + L(" · 本轮 ", " · turn · ") +
-        ((dt.reqsTruncated || dt.subTruncated) ? "≥ " : "") + (dt.reqs | 0) +
-        (dt.subReqs ? "+" + (dt.subReqs | 0) : "") + L(" 次请求", " request(s)")) : "");
-    } else {
-      zuHudText(f.ctlsTitle, L("性能趋势", "Performance trend"));
-      for (i = 0; i < ZU_HUD_RANGES.length; i++) {
-        var rg = ZU_HUD_RANGES[i];
-        if (f["tab-" + rg]) zuHudSetPressed(f["tab-" + rg], m.range === rg);
+    for (i = 0; i < ZU_HUD_RANGES.length; i++) {
+      var rg = ZU_HUD_RANGES[i];
+      if (f["tab-" + rg]) zuHudSetPressed(f["tab-" + rg], m.range === rg);
+    }
+    zuHudText(f.ct, m.ct || "");
+    zuHudSetPressed(f["kind-bars"], m.chart.kind === "bars");
+    zuHudSetPressed(f["kind-trend"], m.chart.kind === "trend");
+    zuHudSetPressed(f["kind-compare"], m.chart.kind === "compare");
+    var granOn = m.range === "recent" && !drill && m.chart.mode !== "none";
+    zuHudHidden(f.gran, !granOn);
+    if (f["gran-turn"]) zuHudSetPressed(f["gran-turn"], m.chart.gran !== "request");
+    if (f["gran-request"]) {
+      zuHudSetPressed(f["gran-request"], m.chart.gran === "request");
+      var gDis = !m.chart.granOk;
+      if (f["gran-request"].disabled !== gDis) f["gran-request"].disabled = gDis;
+      zuHudAria(f["gran-request"], "title", gDis ? L("逐次明细只对最近的轮完整，可点轮下钻", "Per-request detail is complete only for recent turns; click a turn to drill down") : L("每点一请求", "one point per request"));
+    }
+    zuHudText(f.avgLine, m.chart.avg && zuHudIsNum(m.chart.avg.tps) ? "— " + (m.filterKey ? L("模型均速 ", "model avg ") : m.chart.mode === "drill" ? L("本轮均速 ", "turn avg ") : L("窗口均速 ", "window avg ")) + m.chart.avg.tps.toFixed(1) + L(" t/s", " t/s") : "");
+    zuHudText(f.rangeText, m.chart.rangeText || "");
+    if (f.asOf) { zuHudHidden(f.asOf, !m.asOf); zuHudText(f.asOf, m.asOf || ""); zuHudAria(f.asOf, "title", m.asOfFull || ""); }   
+    zuHudHidden(f.bodySub, !m.bodySub); zuHudText(f.bodySub, m.bodySub || "");
+     
+    var rk = m.rank, cmpOn = !!(m.compare && m.compare.on), cmpPend = !!(m.compare && m.compare.pending);
+    zuHudText(f.rankTitle, rk ? (rk.single ? L("模型", "Model") : L("模型排行 · ", "Models · ") + rk.count) : L("模型排行", "Models"));
+    if (f.cmpBtn) { zuHudText(f.cmpBtn, cmpOn ? m.compare.ids.length + "/3 ✓" : L("对比", "Compare")); zuHudSetPressed(f.cmpBtn, cmpOn || cmpPend); }
+    if (f.sortSpeed) { zuHudText(f.sortSpeed, rk && rk.sort === "speed" ? L("均速 ↓", "avg ↓") : L("均速", "avg")); zuHudSetPressed(f.sortSpeed, !rk || rk.sort === "speed"); zuHudAria(f.sortSpeed, "aria-label", L("按均速排序", "Sort by average speed")); }
+    if (f.sortShare) { zuHudText(f.sortShare, rk && rk.sort === "share" ? L("占比 ↓", "share ↓") : L("占比", "share")); zuHudSetPressed(f.sortShare, !!(rk && rk.sort === "share")); zuHudAria(f.sortShare, "aria-label", L("按请求占比排序", "Sort by request share")); }
+    if (f.search) {
+      if (hud) zuHudWireSearch(f.search, hud, root);
+      if (!f.search.__zuHudIme && f.search.value !== m.query) f.search.value = m.query;   
+    }
+    if (f.rankList) {
+      var rsig = rk ? rk.rows.map(function (r) { return r.key + "," + r.tps + "," + r.share + "," + r.selected + "," + r.inCompare + "," + r.color + "," + r.isLast + "," + !!r.dup; }).join("|") + "#" + rk.sort + "#" + rk.loaded + "#" + !!rk.fail + "#" + rk.query + "#" + cmpOn + "#" + (m.chart.avg ? m.chart.avg.tps : "") : "none";
+      if (f.rankList.__zuHudSig !== rsig) {
+        var st0 = f.rankList.scrollTop;
+        f.rankList.innerHTML = rk ? zuHudRankRowsHtml(m) : "";
+        f.rankList.__zuHudSig = rsig;
+        f.rankList.scrollTop = st0;
+        if (hud) zuHudWireFocus(f.rankList, hud, ".zu-hud-rank-row");
       }
+      var rrows = f.rankList.querySelectorAll(".zu-hud-rank-row"), rr;
+      for (rr = 0; rr < rrows.length; rr++) {   
+        var rcn = "zu-hud-btn zu-hud-rank-row" + (rrows[rr].getAttribute("data-zu-hud-last") === "1" ? " zu-hud-rk-last" : "") + (m.chart.focusModel && zuHudKeyOfEl(rrows[rr]) === m.chart.focusModel ? " zu-hud-lit" : "");
+        if (rrows[rr].className !== rcn) rrows[rr].className = rcn;
+      }
+      if (hud && hud.locateAt) {   
+        hud.locateAt = 0;
+        var lrow = f.rankList.querySelector('[data-zu-hud-last="1"]');
+        if (lrow && lrow.getBoundingClientRect && f.rankList.getBoundingClientRect) {
+          var lrr = lrow.getBoundingClientRect(), llr = f.rankList.getBoundingClientRect();
+          if (lrr.height) f.rankList.scrollTop = Math.max(0, f.rankList.scrollTop + (lrr.top - llr.top) - Math.max(0, (f.rankList.clientHeight - lrr.height) / 2));
+        }
+      }
+    }
+    if (f.rankLast) {   
+      var note = m.compare && m.compare.note ? m.compare.note : "", lastRow = rk && rk.lastRank >= 0 ? rk.rows[rk.lastRank] : null;
+      var lastHtml = "", locLabel = "";
+      if (rk && rk.loaded && rk.count === 1 && rk.rows.length === 1) {
+        lastHtml = zuHudEsc(L("样本 ", "samples ") + rk.rows[0].requests + L(" 次请求", " requests") + " · " + L("有效 ", "valid ") + rk.rows[0].eligible);
+      } else if (note && ZU_HUD_RANK_NOTE_TEXT[note]) {
+        lastHtml = '<span class="zu-hud-rank-note">' + zuHudEsc(L(ZU_HUD_RANK_NOTE_TEXT[note][0], ZU_HUD_RANK_NOTE_TEXT[note][1])) + "</span>";
+      } else if (rk && rk.loaded && rk.lastKey) {
+        var lr = lastRow || null, lastTxt = zuHudEsc(L("最近使用 ", "last used ") + (lr ? zuHudRankName(lr) : (rk.lastName || L("模型未知", "unknown model"))));
+        lastHtml = (rk.lastColor ? '<i class="zu-hud-dot" style="background:' + zuHudEsc(rk.lastColor) + '" aria-hidden="true"></i>' : "") + lastTxt;
+        if (!rk.single) locLabel = lr ? L("第 ", "# ") + (rk.lastRank + 1) + L(" 名 ↗", " ↗") : L("清除搜索并定位 ↗", "Clear search & locate ↗");
+        if (!lr) zuHudAria(f.rankLast, "title", rk.lastName || "");
+      }
+      if (f.rankLast.__zuHudSig !== lastHtml) { f.rankLast.__zuHudSig = lastHtml; f.rankLast.innerHTML = lastHtml; }
+      if (f.locate) { zuHudHidden(f.locate, !locLabel); zuHudText(f.locate, locLabel); }
     }
     if (f.chart) {
       var skel = m.chart.mode === "none" && m.chart.skeleton;
-      var cc = "zu-hud-chart" + (m.chart.color ? " zu-hud-c-" + m.chart.color : "") + (m.chart.mode === "none" ? "" : " zu-hud-chart-trend") + (skel ? " zu-hud-chart-skeleton" : "");
+      var cc = "zu-hud-chart" + (m.chart.color ? " zu-hud-c-" + m.chart.color : "") + (m.chart.mode === "none" ? "" : " zu-hud-chart-trend") + (m.chart.kind === "bars" ? " zu-hud-chart-bars" : "") +
+        (skel ? " zu-hud-chart-skeleton" : "");
       if (f.chart.className !== cc) f.chart.className = cc;
       if (skel) {
         f.chart.setAttribute("data-zu-hud-skel", L("读取中…", "loading"));
@@ -15625,6 +16465,7 @@ function zuMktSettingsSync(panelEl) {
     zuHudHidden(f.chartCap, !(m.chart.cap && m.chart.mode === "none" && !m.chart.skeleton)); zuHudText(f.chartCap, m.chart.cap);   
     if (m.chart.mode === "none" && typeof zuHudLensHide === "function") zuHudLensHide();
     zuHudText(f.bodyTitle, m.bodyTitle || "");
+    if (f.tt) zuHudAria(f.tt, "title", ((m.bodyTitle || "") + " " + (m.bodySub || "")).trim());   
     if (f.barRow) {
       var barHtml = "", bi;
       if (m.body && m.body.kind === "segment" && m.body.segments.length) {
@@ -15652,7 +16493,7 @@ function zuMktSettingsSync(panelEl) {
     try { return !!(container && el && container.querySelector && container.querySelector(".zu-perf-hud") && container.contains(el)); } catch (e) { return false; }
   }
   function zuHudFocusables(root) {
-    var out = [], els = root && root.querySelectorAll ? root.querySelectorAll("button.zu-hud-btn") : [], i;
+    var out = [], els = root && root.querySelectorAll ? root.querySelectorAll("button.zu-hud-btn,input.zu-hud-search") : [], i;
     for (i = 0; i < els.length; i++) if (!els[i].hidden && !els[i].disabled) out.push(els[i]);
     return out;
   }
@@ -15681,7 +16522,7 @@ function zuMktSettingsSync(panelEl) {
 
   function zuHudEnrichView(hud) {
     return { state: hud.enrich, reason: hud.enrichReason, data: hud.enrich === "ready" ? hud.enrichData : null,
-      at: hud.enrichAt || 0 };
+      at: hud.enrichAt || 0, asOfMs: hud.enrichAsOfMs || 0 };
   }
   function zuHudEnrich(hud, sid, now, remote) {
     if (!hud) return { state: "none", reason: "", data: null };
@@ -15741,7 +16582,7 @@ function zuMktSettingsSync(panelEl) {
         hud.enrichPending = false;
         if (reply && reply.ok === true && perf && perf.v === 1 && perf.ok === true && perf.data && perf.data.session_id === sid) {
           hud.enrichAt = at;    
-          hud.enrich = "ready"; hud.enrichData = perf.data; hud.enrichReason = ""; hud.enrichNextAt = at + ZU_HUD_ENRICH_TTL_MS;
+          hud.enrich = "ready"; hud.enrichData = perf.data; hud.enrichAsOfMs = perf.as_of_ms || 0; hud.enrichReason = ""; hud.enrichNextAt = at + ZU_HUD_ENRICH_TTL_MS;
         } else {
            
           hud.enrichNextAt = at + ZU_HUD_ENRICH_TTL_MS * 3;
@@ -15817,13 +16658,15 @@ function zuMktSettingsSync(panelEl) {
     input.banner = zuHudBanner(hud, input.sid, now);
     input.runningSubagents = st && Array.isArray(st.runningSubagents) ? st.runningSubagents.length : 0;
     input.hasReasoning = !!(st && Array.isArray(st.kinds) && st.kinds.indexOf("reasoning") >= 0);
-    input.enrich = input.enrichWant ? zuHudEnrich(hud, input.sid, now, input.remote) : (hud.enrich === "ready" ? zuHudEnrichView(hud) : { state: "none", reason: "", data: null });
+    input.enrich = input.enrichWant ? zuHudEnrich(hud, input.sid, now, input.remote) : (hud.enrich === "ready" ? zuHudEnrichView(hud) : { state: "none", reason: "", data: null, asOfMs: 0 });
     
 
     if (hud.selSid !== (input.sid || "")) {
       hud.selSid = input.sid || "";
       hud.gen = (hud.gen | 0) + 1;    
       zuHudResetSel(hud); hud.drillId = ""; hud.range = "recent"; hud.evictedAt = 0;
+       
+      hud.filterKey = ""; hud.compareOn = false; hud.compareIds = []; hud.query = ""; hud.chartKind = ""; hud.gran = "turn"; hud.rankOpen = false; hud.rankNote = "";
       hud.overviews = {};   
       hud.drills = {};      
     }
@@ -15868,6 +16711,24 @@ function zuMktSettingsSync(panelEl) {
       }
     }
     input.evictedAt = hud.evictedAt || 0;
+     
+    var rgData = input.range === "recent" ? (input.enrich.state === "ready" && input.enrich.data ? input.enrich.data : null)
+      : (input.overview && input.overview.state === "ready" && input.overview.data ? input.overview.data : null);
+    if (rgData && Array.isArray(rgData.model_stats)) {
+      var inRange = function (k) {
+        for (var hi2 = 0; hi2 < rgData.model_stats.length; hi2++) {
+          var e2 = rgData.model_stats[hi2];
+          if (e2 && zuHudKeyOf(e2.provider_id, e2.model_id) === k) return true;
+        }
+        return false;
+      };
+      if (hud.filterKey && !inRange(hud.filterKey)) { hud.filterKey = ""; zuHudNote(hud, "lost"); }
+      if ((hud.compareIds || []).length) {
+        var kept = hud.compareIds.filter(inRange);
+        if (kept.length !== hud.compareIds.length) { hud.compareIds = kept; zuHudNote(hud, "dropped"); }
+      }
+    }
+    zuHudInputState(hud, input);
     input.selId = hud.selId; input.selLock = !!hud.selLock; input.lockId = hud.lockId; input.hoverIdx = hud.hoverIdx; input.evicted = hud.evicted;
     input.focusModel = hud.focusModel || "";
     hud.evicted = false; hud.input = input;
@@ -65376,7 +66237,11 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v838";   // v837 old → v838 new（口径七：「没勾就不显示」——模式改 pinned-only，勾选序即面序，当前套餐不再自动置顶；不勾兜底只显当前套餐）   // v836 old → v837 new（排序卡名单改用提示词增强「ZCode 已有供应商」同款逻辑：官方套餐 Key 映射原生行（BigModel Coding Plan／BigModel Start Plan）、中转行按完整 id 取名（BX-GPT 而非 custom xxx））   // v835 old → v836 new（口径收紧：「已配置」＝真查到过数据或有 Key 的宿主中转——⚙ 开关开着但没配 Key 的源不再列）   // v834 old → v835 new（用户口径四度校准：排序卡候选只列已配置——⚙ 已启用源＋宿主已有中转＋查询发现过的；「未启用」标注退役）   // v833 old → v834 new（二次撞号归一顺延：主线 PR 1007 已用到 v833（FrostRink 桥面修复），本线此前归一的 v832 与之再撞——本线内容＝套餐额度排序卡开关三连（三选退役／开关独立于显示位置可并存／格只显数值＋候选全量含宿主自定义中转）＋spawn 首拍守卫＋并存退路守卫＋宿主中转 per-id 门控）
+    var VERSION = "v838";   // v837 old → v838 new（口径七：「没勾就不显示」——模式改 pinned-only，勾选序即面序，当前套餐不再自动置顶；不勾兜底只显当前套餐）
+    
+    
+    
+    
     
     
     
@@ -72964,7 +73829,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
         stale: !!(sess.remote && (sess.remote_stale || sess.remote_error || sess.remote_missing)),
         sameTurn: !!(bridge.turnId && lt && lt.turn_id && lt.turn_id === bridge.turnId),
          
-        enrichWant: !!(typeof tip !== "undefined" && tip && tip.style && tip.style.display === "block" && typeof tipSig !== "undefined" &&
+        enrichWant: hudPrewarmNow ||
+          !!(typeof tip !== "undefined" && tip && tip.style && tip.style.display === "block" && typeof tipSig !== "undefined" &&
           String(tipSig).indexOf("zu-perf-hud") > 0) ||
           !!(typeof tpsTip !== "undefined" && tpsTip && tpsTip.style.display === "block" && typeof tpsTip.__zuTipSig === "string" &&
             tpsTip.__zuTipSig.indexOf("zu-perf-hud") > 0),
@@ -72973,6 +73839,53 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
         centerAvail: typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("nativeContext") };
       return input;
+    }
+    
+
+
+    var hudPrewarmSid = "", hudPrewarmNow = false, hudPrewarmTimer = null;
+    
+
+
+    var ZU_HUD_OV_PREWARM_RANGES = ["today", "7d", "30d"];
+    var hudPrewarmOvTimer = null, hudPrewarmOvDone = false, hudPrewarmOvTries = 0;
+    function zuHudHudPanelOpen() {    
+      var t2 = typeof tpsTip !== "undefined" ? tpsTip : null;
+      return !!(tip && tip.style && tip.style.display === "block") ||
+        !!(t2 && t2.style && t2.style.display === "block" && t2.querySelector && t2.querySelector(".zu-perf-hud"));
+    }
+    function hudPrewarmOvDefer() {    
+      hudPrewarmOvTries++;
+      if (hudPrewarmOvTries > 4) { hudPrewarmOvDone = true; return; }
+      if (!hudPrewarmOvTimer) hudPrewarmOvTimer = setTimeout(function () { hudPrewarmOvTimer = null; zuHudPrewarmOverview(); }, 60000);
+    }
+    function zuHudPrewarmOverview() {
+      if (hudPrewarmOvDone) return;
+      if (typeof document === "undefined" || !document.visibilityState || document.visibilityState !== "visible" ||
+          !(hudSt && hudSt.model && hudSt.model.enrich === "ready") || zuHudHudPanelOpen()) { hudPrewarmOvDefer(); return; }
+      hudPrewarmOvDone = true;
+      for (var i = 0; i < ZU_HUD_OV_PREWARM_RANGES.length; i++) {
+        try { if (typeof zuHudOverviewEnsure === "function") zuHudOverviewEnsure(hudSt, { range: ZU_HUD_OV_PREWARM_RANGES[i], sid: hudSt.shownSid || "" }, Date.now()); } catch (eOv) { }
+      }
+    }
+    function zuHudPrewarmTick() {
+      if (typeof document === "undefined" || !document.visibilityState || document.visibilityState !== "visible") return;
+      var sid = String((hudSt && hudSt.shownSid) || (lastView && lastView.session && lastView.session.sid) || pickedSid || "");
+      if (!sid || sid === "draft" || hudPrewarmSid === sid) return;
+      if (hudSt && hudSt.model && hudSt.model.sid === sid && hudSt.model.enrich && hudSt.model.enrich !== "none") { hudPrewarmSid = sid; return; }   
+      if (hudPrewarmTimer) return;
+      hudPrewarmTimer = setTimeout(function () {
+        hudPrewarmTimer = null;
+        if (hudPrewarmSid === sid) return;
+        if (typeof document === "undefined" || !document.visibilityState || document.visibilityState !== "visible") return;   
+        if (zuHudHudPanelOpen()) { hudPrewarmSid = sid; return; }   
+        hudPrewarmSid = sid; hudPrewarmNow = true;
+        hudPrewarmOvDone = false; hudPrewarmOvTries = 0;   
+        try {
+          if (typeof zuHudBuild === "function") zuHudBuild(null, false);
+          if (!hudPrewarmOvDone && !hudPrewarmOvTimer) hudPrewarmOvTimer = setTimeout(function () { hudPrewarmOvTimer = null; zuHudPrewarmOverview(); }, 40000);
+        } catch (ePw) { } finally { hudPrewarmNow = false; }
+      }, 1200);
     }
     function zuHudBuild(speedView, live, pinned) {
       if (!hudSt || typeof zuHudModel !== "function" || typeof zuHudHtml !== "function") return null;
@@ -74867,6 +75780,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
         }
       }
       liveStatsCur = stats;
+      if (typeof zuHudPrewarmTick === "function") { try { zuHudPrewarmTick(); } catch (ePw) { } }   
       if (typeof zuSuggestTick === "function" && typeof api !== "undefined" && api) {
          
         try { zuSuggestTick(api); } catch (e) { }
@@ -75735,6 +76649,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
       tipFor = null;
       tipSig = "";
       tip.__zuHudPinned = false;   
+      if (typeof zuHudUnplace === "function") zuHudUnplace(tip);   
       if (wasHudPinned && typeof zuTracePanelHideForHud === "function") zuTracePanelHideForHud(tip, cause, hudCellForPanel);   
       if (typeof hudSt !== "undefined" && hudSt) { hudSt.evictedAt = 0; hudSt.drillId = ""; if (typeof zuHudResetSel === "function") zuHudResetSel(hudSt); }   
       hideFxTip();   
@@ -75800,6 +76715,11 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
       tip.style.left = Math.round(left) + "px";
       tip.style.top = Math.round(top) + "px";
       tip.__zuLastH = tr.height;    
+      
+
+      if (typeof zuHudPlace === "function" && tip.style.display === "block" && tip.querySelector && tip.querySelector(".zu-perf-hud")) {
+        zuHudPlace(tip, el, tip.__zuAlignLeft ? "left" : "center");
+      }
     }
     
 
@@ -76013,7 +76933,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
         if (tip.__zuHudPinned) zuTracePanelOpenForHud(tip);
         else if (typeof ZUsagePerfTracePanel !== "undefined" && ZUsagePerfTracePanel) ZUsagePerfTracePanel.closeFrom(tip, "unpin");
-      } else if (e.type === "click" && typeof zuHudAct === "function" && zuHudAct(hudSt, tip, act)) {
+      } else if (e.type === "click" && typeof zuHudAct === "function" && zuHudAct(hudSt, tip, act, e.target)) {
         e.preventDefault();
         e.stopPropagation();
       }
@@ -76034,7 +76954,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
       }
     }
     function zuHudEscCapture(e) {
-      if (!e || e.key !== "Escape" || inactive() || !zuHudIsOpen() || typeof hudSt === "undefined" || !hudSt || !hudSt.lockId) return;
+       
+      if (!e || e.key !== "Escape" || inactive() || !zuHudIsOpen() || typeof hudSt === "undefined" || !hudSt || typeof zuHudHasLayers !== "function" || !zuHudHasLayers(hudSt)) return;
       e.preventDefault();
       e.stopPropagation();
       if (typeof zuHudClearSel === "function") zuHudClearSel(hudSt, tip);
@@ -76151,14 +77072,6 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
         mouseInBar = true;
         cancelTipGrace();
         subPopCancelHide();
-        return;
-      }
-      
-
-
-      if (mt && mt.closest && mt.closest(".zu-hud-lens")) {
-        mouseInBar = true;
-        cancelTipGrace();
         return;
       }
       
@@ -83069,7 +83982,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
 
 
       if (el && el.closest && el.closest(".zu-theme-cfg")) return true;  
-      try { return !!(el && el.closest && el.closest(".zu-arc-logdlg,.zusage-tip-root,.panel,.zusage-exc,.zu-trace-panel,.zu-mp-ov,.zu-rot-pk-dlg,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zusage-upd-note-tip,.zusage-ctx-bkd-tip,.zu-hud-lens,.zu-pico-ov,#zu-ah-panel,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-settings-backdrop")); } catch (e) { return false; }
+      try { return !!(el && el.closest && el.closest(".zu-arc-logdlg,.zusage-tip-root,.panel,.zusage-exc,.zu-trace-panel,.zu-mp-ov,.zu-rot-pk-dlg,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zusage-upd-note-tip,.zusage-ctx-bkd-tip,.zu-pico-ov,#zu-ah-panel,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-settings-backdrop")); } catch (e) { return false; }
     }
     
 
@@ -83999,11 +84912,13 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
             requestHostAction("nativeContext", "open-ext-view", { viewId: "performance" });
             return true;
           }
-          if (hs && typeof zuHudAct === "function") return zuHudAct(hs, tpsTip, name);
+          if (hs && typeof zuHudAct === "function") return zuHudAct(hs, tpsTip, name, arguments[1]);
         },
-        esc: function () {    
+        esc: function () {   
+
           var hs = zuHudStChip();
-          return !!(hs && hs.lockId && typeof zuHudClearSel === "function" && zuHudClearSel(hs, tpsTip));
+          if (!hs || typeof zuHudClearSel !== "function") return false;
+          return !!(typeof zuHudHasLayers === "function" && zuHudHasLayers(hs) && zuHudClearSel(hs, tpsTip));
         },
         kick: function () {    
           var hs = zuHudStChip();
