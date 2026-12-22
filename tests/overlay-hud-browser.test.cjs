@@ -169,7 +169,7 @@ async function roundTripAny(b, domain, mutate, sel = '.zu-perf-hud') {
   await delay(250);
   return { request, reply: delivery.result };
 }
-const HUD_SHOWN = `(() => { const t = document.querySelector('.zusage-tip-root'); return !!t && t.style.display === 'block' && !!t.querySelector('.zu-perf-hud'); })()`;
+const HUD_SHOWN = `(() => { const t = document.querySelector('.zusage-tip-root'); return !!t && !!t.querySelector('.zu-perf-hud') && getComputedStyle(t).display !== 'none'; })()`;   // 读实际显示值：极低档的样式表规则（display:flex!important）曾压过收起时写的内联 display:none，只读内联值会把「没收掉」当成已收
 async function center(b, sel) {
   return b.evaluate(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
 }
@@ -646,6 +646,7 @@ test('V4.4 下钻与锁定（真实点击/键盘）：点多请求轮进下钻�
    * 合并主线与本线两处独立修复：点数与所选请求的速度从回包的真实 preview 摘要里取（不抄夹具旧事实），同时钉住现行口径 3 个点、30.0 t/s。 */
   const pv = reply.perf.data.turns[0].preview, lastR = pv[pv.length - 1];
   const withSpeed = pv.filter(p => typeof p.tps === 'number' && isFinite(p.tps)).length;
+  assert.equal(pv.length, 3, `前提：turn_weighted 共 3 次请求（回包 ${pv.length} 次）`);
   assert.equal(withSpeed, 3, `前提：turn_weighted 3 次请求全部可评分（w3 回退 started 窗评分；回包里有速度的 ${withSpeed} 次）`);
   assert.ok(Math.abs(lastR.tps - 30) < 0.05, `默认选中的最新请求（w3）：回退窗评分 300tok/10s＝30.0（回包 ${lastR.tps}）`);
   assert.equal(hud.dots.length, withSpeed, `下钻点＝该轮有速度的 ${withSpeed} 次请求（真实 preview 摘要；无速度的请求不画）`);
@@ -1058,8 +1059,14 @@ test('V4.5 气泡定位（真实指针）：首选所述点正上方——点贴
     const ctl = document.querySelector('[data-zu-hud-f=title]').getBoundingClientRect(); const y = ctl.top + ctl.height / 2;   // 标题行＝卡面空白
     const x = (lens.left - tip.left >= 36) ? lens.left - 20 : Math.min(lens.right + 20, tip.right - 14);
     return { x: Math.round(x), y: Math.round(y) }; })()`);
-  /* 一步直达目标（避免滑移路径扫过绘图区的别的列） */
-  await mouse(b, 'mouseMoved', { x: out2.x, y: lc.y }); await delay(120);
+  /* 先在同一列竖直移出绘图区、停在气泡罩着的卡面上，再横向走出气泡、进卡面空白。不能从 lc 直接横穿绘图区：
+   * 会落进别的点的贴线门（±16px），气泡跟着换点，按旧气泡算出的目标点就不再是「气泡外」。V4.7 气泡走廊（HUD-09）起
+   * 指针在气泡矩形里就不丢悬停——竖直出图后只要还在气泡上，气泡必须还在；走出气泡才收 */
+  const lift = { x: lc.x, y: R(g.plot.t - 6) };
+  await mouse(b, 'mouseMoved', lift); await delay(160);
+  g = await geom(lift.x, lift.y);
+  if (g.lens && g.lens.t <= lift.y && lift.y <= g.lens.b) assert.equal(g.shown, true, '竖直移出绘图区、指针仍在气泡上：气泡还在（气泡走廊） ' + JSON.stringify({ lift, lens: g.lens }));
+  await mouse(b, 'mouseMoved', { x: out2.x, y: lift.y }); await delay(120);
   await mouse(b, 'mouseMoved', { x: out2.x, y: out2.y }); await delay(320);
   g = await geom(out2.x, out2.y);
   assert.equal(g.shown, false, '移出折线范围（卡面空白）：气泡收起 ' + JSON.stringify({ at: out2, lens: g.lens, sel: g.sel }));
@@ -2108,9 +2115,11 @@ test('V4.6 尺寸稳定性（真实点击／键盘／指针·models:50）：读�
     /* 气泡出不出取决于环境（本机基线里「气泡定位」两例本就 lens:null），这里只钉「悬停不改尺寸」；不归位，指针接着去点右栏按钮 */ }
   await step('[data-zu-hud-f="kind-trend"]'); await take('趋势');
   await step('[data-zu-hud-f="kind-compare"]'); await take('对比（初选）');
+  assert.equal(await b.evaluate(`document.querySelector('[data-zu-hud-f="rankList"]').getAttribute('aria-multiselectable')`), 'true', '对比模式：榜单声明可多选（读屏）');
   await clickRow(b, 0); await take('对比＋1');
   await clickRow(b, 2); await take('对比选 3');
   await step('[data-zu-hud-f="kind-compare"]'); await take('退出对比');
+  assert.equal(await b.evaluate(`document.querySelector('[data-zu-hud-f="rankList"]').getAttribute('aria-multiselectable')`), 'false', '退出对比：榜单不再是多选列表');
   await clickRow(b, 1); { const g = await take('筛选'); const st = await b.evaluate(`(() => { const h = document.querySelector('.zu-perf-hud'); return { filtered: h.getAttribute('data-zu-hud-filter'), pressed: h.querySelectorAll('.zu-hud-rank-row[aria-pressed="true"]').length }; })()`);
     assert.deepEqual(st, { filtered: '1', pressed: 1 }, '前提：点行筛选只看它（榜单仍列全部模型，选中的那一行按下）'); assert.equal(g.rows, 50, '筛选不改榜单行数'); }
   await clickRow(b, 1); { const g = await take('恢复'); assert.equal(await b.evaluate(`document.querySelector('.zu-perf-hud').getAttribute('data-zu-hud-filter')`), '0', '前提：再点同一行恢复全部'); assert.equal(g.rows, 50, '恢复后榜单 50 行'); }
@@ -2277,7 +2286,7 @@ test('V4.7 极低高度可访问（真实链路）：视口高 520／480／420�
   const REACH = `(() => { const t = document.querySelector('.zusage-tip-root'), h = t.querySelector('.zu-perf-hud');
     const sc = [h, t.querySelector('.tbody'), t].find(e => e && /(auto|scroll)/.test(getComputedStyle(e).overflowY));
     const tr = t.getBoundingClientRect(); const vis = e => { if (!e) return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.top >= tr.top - 0.5 && r.bottom <= tr.bottom + 0.5; };
-    const out = { scroller: !!sc, scrollable: !!sc && sc.scrollHeight > sc.clientHeight + 1, st0: sc ? sc.scrollTop : 0, tip: { t: tr.top, b: tr.bottom, h: tr.height }, vh: innerHeight, min: h.getAttribute('data-zu-hud-low') + '/' + h.getAttribute('data-zu-hud-min') };
+    const out = { scroller: !!sc, scrollable: !!sc && sc.scrollHeight > sc.clientHeight + 1, st0: sc ? sc.scrollTop : 0, tip: { t: tr.top, b: tr.bottom, h: tr.height }, vh: innerHeight, min: h.getAttribute('data-zu-hud-low') + '/' + h.getAttribute('data-zu-hud-min'), splitH: h.querySelector('[data-zu-hud-f=split]').getBoundingClientRect().height };
     if (sc) sc.scrollTop = sc.scrollHeight;
     out.st1 = sc ? sc.scrollTop : 0;
     for (const [k, s] of Object.entries({ title: '.zu-hud-top', pin: '[data-zu-hud-act="pin"]', timerow: '.zu-hud-timerow', legend: '.zu-hud-legend-seg', rankFoot: '.zu-hud-rank-foot', artFoot: '.zu-hud-art-foot', search: '.zu-hud-search', list: '[data-zu-hud-f=rankList]' })) out[k] = vis(h.querySelector(s));
@@ -2297,6 +2306,7 @@ test('V4.7 极低高度可访问（真实链路）：视口高 520／480／420�
       assert.ok(await b.evaluate(`(() => { const r = document.querySelector('.zusage-tip-root').getBoundingClientRect(); return r.left >= 7.5 && r.right <= innerWidth - 7.5; })()`), `${tag}：横向也落在视口安全边距内`);
       for (const k of ['title', 'pin', 'timerow', 'legend', 'rankFoot', 'artFoot', 'search', 'list']) assert.equal(r[k], true, `${tag}：滚到底后「${k}」看得到（${JSON.stringify(r)}）`);
       assert.equal(r.pinHit, true, `${tag}：图钉可点`);
+      assert.ok(r.splitH >= 149.5, `${tag}：双栏不低于下限 150（实际 ${r.splitH.toFixed(1)}）——极低档靠内部滚动腾空间，不把图表压扁`);
       if (r.scrollable) {
         assert.ok(r.st1 > r.st0, `${tag}：内部可滚（${r.st0}→${r.st1}）`);
         const pt = await center(b, '.zusage-tip-root');
@@ -2309,8 +2319,10 @@ test('V4.7 极低高度可访问（真实链路）：视口高 520／480／420�
         assert.ok(Math.abs(again.tip.t - r.tip.t) <= 1 && Math.abs(again.tip.h - r.tip.h) <= 1, `${tag}：滚动后浮层不挪位`);
       }
       if (n++ % 3 === 0) await shot(b, `v47-min-${vh}-${where}`);
+      const was = await b.evaluate(`(() => { const r = document.querySelector('.zusage-tip-root').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 30 }; })()`);
       await press(b, 'Escape'); await delay(250);
-      assert.equal(await b.evaluate(HUD_SHOWN), false, `${tag}：Esc 收起`);
+      assert.equal(await b.evaluate(HUD_SHOWN), false, `${tag}：Esc 收起（读实际显示值）`);
+      assert.equal(await b.evaluate(`(() => { const t = document.querySelector('.zusage-tip-root'), hit = document.elementFromPoint(${was.x}, ${was.y}); return !!hit && t.contains(hit); })()`), false, `${tag}：收起后浮层不残留在屏幕上、不拦点击`);
       await park(b);
     }
   }
@@ -2322,6 +2334,7 @@ const LENS_GEO = `(() => { const plot = document.querySelector('.zusage-tip-root
   return { sel: c ? c.selIdx : -1, shown: on, lens: lr ? { l: lr.left, t: lr.top, r: lr.right, b: lr.bottom } : null, tip: { t: t.top, b: t.bottom }, plot: { l: r.left, t: r.top, r: r.right, b: r.bottom },
     dots: [...plot.querySelectorAll('.zu-hud-pt')].map(e => ({ i: Number(e.getAttribute('data-zu-hud-i')), x: r.left + parseFloat(e.style.left) / 100 * r.width, y: r.top + parseFloat(e.style.top) / 100 * r.height })) }; })()`;
 test('V4.7 气泡走廊（真实指针·主浮层与精简 chip 浮层两个入口）：气泡伸出浮层上沿时，指针从绘图区移进气泡——气泡不消失、命中不换、浮层不收；移出气泡才收；回到绘图区悬停继续', { skip: fx.skipReason, timeout: 600000 }, async t => {
+  const TPS_SHOWN_EXPR = tipSel => tipSel === '.zusage-tip-root' ? HUD_SHOWN : `(() => { const x = document.querySelector('.zusage-tps-tip'); return !!x && getComputedStyle(x).display !== 'none'; })()`;
   const run = async (b, tipSel, open, close, tag) => {
     await open();
     let g = await b.evaluate(LENS_GEO.replace(/\.zusage-tip-root/g, tipSel.replace(/^\.zusage-tip-root/, '.zusage-tip-root')));
@@ -2341,17 +2354,18 @@ test('V4.7 气泡走廊（真实指针·主浮层与精简 chip 浮层两个入�
     g = await b.evaluate(LENS_GEO.replace(/\.zusage-tip-root/g, tipSel));
     assert.equal(g.shown, true, `${tag}：指针在气泡里——气泡还在 ${JSON.stringify({ lc, lens: g.lens })}`);
     assert.equal(g.sel, sel0, `${tag}：命中没换`);
-    assert.equal(await b.evaluate(tipSel === '.zusage-tip-root' ? HUD_SHOWN : `(() => { const x = document.querySelector('.zusage-tps-tip'); return !!x && x.style.display === 'block'; })()`), true, `${tag}：浮层没收（指针其实出了浮层）`);
+    assert.equal(await b.evaluate(tipSel === '.zusage-tip-root' ? HUD_SHOWN : `(() => { const x = document.querySelector('.zusage-tps-tip'); return !!x && getComputedStyle(x).display !== 'none'; })()`), true, `${tag}：浮层没收（指针其实出了浮层）`);
     await delay(900);   // 越过浮层离开宽限（400ms）与周期拍
     g = await b.evaluate(LENS_GEO.replace(/\.zusage-tip-root/g, tipSel));
     assert.equal(g.shown, true, `${tag}：停在气泡里过了宽限期与周期拍，气泡与浮层都还在`);
+    assert.equal(await b.evaluate(TPS_SHOWN_EXPR(tipSel)), true, `${tag}：浮层这一侧也持住——没有它，400ms 离开宽限一到浮层就收`);
     /* 再往上走出气泡：真离开——气泡收，浮层按既有离开链收 */
     const out = { x: lc.x, y: Math.max(2, Math.round(g.lens.t - 40)) };
     if (out.y < g.lens.t - 4) {
       await glide(b, at, out); at = out; await delay(1400);
       g = await b.evaluate(LENS_GEO.replace(/\.zusage-tip-root/g, tipSel));
       assert.equal(g.shown, false, `${tag}：走出气泡后气泡收起`);
-      assert.equal(await b.evaluate(tipSel === '.zusage-tip-root' ? HUD_SHOWN : `(() => { const x = document.querySelector('.zusage-tps-tip'); return !!x && x.style.display === 'block'; })()`), false, `${tag}：走出气泡（也在浮层外）后浮层收起`);
+      assert.equal(await b.evaluate(tipSel === '.zusage-tip-root' ? HUD_SHOWN : `(() => { const x = document.querySelector('.zusage-tps-tip'); return !!x && getComputedStyle(x).display !== 'none'; })()`), false, `${tag}：走出气泡（也在浮层外）后浮层收起`);
     }
     /* 重开：移进气泡再回到绘图区——悬停继续（绘图区自己的监听接管） */
     await open();
@@ -2385,6 +2399,41 @@ test('V4.7 气泡走廊（真实指针·主浮层与精简 chip 浮层两个入�
       if (!opened) { await roundTripAny(b, domain, null, '.zusage-tps-tip .zu-perf-hud'); opened = true; }
     }, async () => { await b.evaluate(`(() => { const x = document.querySelector('.zusage-tps-tip'); if (x && typeof hideTpsTip === 'function') hideTpsTip(); return true; })()`); }, '精简 chip 浮层');
   }
+});
+
+test('V4.7 气泡走廊不跨子文档（真实指针）：气泡伸出浮层上沿、压在 iframe 上——指针从绘图区移进气泡后气泡收起、浮层按离开宽限收起、不残留（父文档收不到 iframe 里的 mousemove，走廊不能持住）', { skip: fx.skipReason, timeout: 300000 }, async t => {
+  const { b, frame, domain } = await setup(t);
+  await load(b, { frame, narrow: true, paneStyle: { left: '640px', width: '440px' }, hostTheme: true });
+  /* 宿主的聊天区是子文档：在状态条以上盖一层 iframe（比浮层低），气泡探出浮层上沿的那一段就压在它上面 */
+  await b.evaluate(`(() => { const pane = document.getElementById('pane-a').getBoundingClientRect();
+    const f = document.createElement('iframe'); f.id = 'hud-chat-frame';
+    f.setAttribute('srcdoc', '<body style="margin:0"><script>addEventListener("mousemove",function(){parent.__hudFrameMoves=(parent.__hudFrameMoves||0)+1;});<\\/script>chat</body>');
+    Object.assign(f.style, { position: 'fixed', left: '0', top: '0', width: innerWidth + 'px', height: Math.round(pane.top) + 'px', border: '0', zIndex: '1', background: '#eef' });
+    document.body.appendChild(f); return true; })()`);
+  await delay(500);
+  await openHud(b); await roundTrip(b, domain);
+  let g = await b.evaluate(LENS_GEO);
+  assert.ok(g.dots.length >= 3, '夹具至少三个点');
+  let at = await center(b, CELL);
+  const tg = { x: Math.round(g.dots[0].x), y: Math.round(g.dots[0].y - 12) };
+  await glide(b, at, tg); at = tg; await delay(300);
+  g = await b.evaluate(LENS_GEO);
+  assert.equal(g.shown, true, '悬停出了气泡 ' + JSON.stringify(g));
+  assert.ok(g.lens.t < g.tip.t, `前提——气泡探出浮层上沿（气泡顶 ${g.lens.t.toFixed(0)}，浮层顶 ${g.tip.t.toFixed(0)}）`);
+  const over = { x: Math.round((g.lens.l + g.lens.r) / 2), y: Math.round((g.lens.t + g.tip.t) / 2) };
+  assert.equal(await b.evaluate(`(() => { const e = document.elementFromPoint(${over.x}, ${over.y}); return e ? e.tagName : ''; })()`), 'IFRAME', '前提——气泡探出的那一段压在 iframe 上');
+  await b.evaluate('window.__hudFrameMoves = 0; true');
+  await glide(b, at, over); at = over; await delay(600);
+  /* 进了 iframe：父文档不再有 mousemove——走廊必须在跨界那一刻放手（气泡收、浮层走离开宽限） */
+  g = await b.evaluate(LENS_GEO);
+  assert.equal(g.shown, false, `指针进气泡压在 iframe 上的那一段：气泡收起 ${JSON.stringify(g)}`);
+  assert.ok(await b.evaluate('window.__hudFrameMoves') > 0, '前提——指针确实在 iframe 里动过');
+  await delay(900);   // 越过浮层离开宽限（400ms）
+  assert.equal(await b.evaluate(HUD_SHOWN), false, '浮层按离开宽限收起，不残留在屏幕上');
+  await glide(b, at, { x: over.x + 60, y: Math.max(4, over.y - 30) }); await delay(500);
+  assert.equal(await b.evaluate(HUD_SHOWN), false, '在 iframe 里继续移动：浮层仍是收起的');
+  assert.equal(await b.evaluate(`(() => document.querySelector('.zusage-tip-root .zu-perf-hud').getBoundingClientRect().width)()`), 0, '收起后浮层不占位、不拦点击');
+  await park(b);
 });
 
 test('V4.7 模型名：三个只差版本号的模型各自带上版本号；行按钮的无障碍名称带完整模型名／供应商／均速／占比；改字号后按新字体重新适配（放得进、不溢出）；排序后显示不变', { skip: fx.skipReason, timeout: 600000 }, async t => {
@@ -2421,8 +2470,25 @@ test('V4.7 模型名：三个只差版本号的模型各自带上版本号；行
   assert.equal(new Set(ds2.map(r => r.fit)).size, 3, '换字体后三个 deepseek 仍互不相同');
   await shot(b, 'v47-name-fit-font18');
   await b.evaluate(`document.documentElement.style.setProperty('--ui-font-size', ''); true`);
-  { const pt = await center(b, '.zusage-tip-root .zu-hud-plot'); await mouse(b, 'mouseMoved', { x: Math.round(pt.x + 60), y: Math.round(pt.y) }); await delay(500); }   // 字号还原后的下一拍同步：按原字体重新适配
+  const hoverDot = async i => { const g = await b.evaluate(LENS_GEO), d = g.dots[((i % g.dots.length) + g.dots.length) % g.dots.length]; await mouse(b, 'mouseMoved', { x: Math.round(d.x), y: Math.round(d.y) }); await delay(450); };   // 换一列悬停＝一次确定的同步
+  await hoverDot(1); await hoverDot(0);   // 字号还原后的同步：按原字体重新适配
   assert.equal((await read()).find(r => r.full === 'GLM-5.3-FlashX').clip, false, '字号还原后：放得下的名字又完整显示');
+  /* 跨断点（视口 1440 → 800：760 档 → 680 档，名字列变窄）：数据没变，悬停触发同步 → 按新宽度重新适配，仍放得进
+   * （适配签名只含榜单签名与字体时，空闲态跨断点后名字会按旧宽度截着不更新——被样式硬裁、没有省略号） */
+  const FIT_MEASURE = `(() => { const cv = document.createElement('canvas').getContext('2d'); return [...document.querySelectorAll('.zu-perf-hud .zu-hud-rk-nm')].map(nm => { const fit = nm.querySelector('.zu-hud-rk-fit'), full = nm.querySelector('.zu-hud-rk-name'); const el = getComputedStyle(fit).display !== 'none' ? fit : full; cv.font = getComputedStyle(el).font; const w = cv.measureText(el.textContent).width; return { full: full.textContent, text: el.textContent, w: Math.round(w * 10) / 10, avail: nm.clientWidth, over: w > nm.clientWidth + 0.5 }; }); })()`;
+  await hoverDot(1); await hoverDot(0);
+  const atW = await b.evaluate(FIT_MEASURE);
+  await metrics(b, 800, 600); await delay(300);
+  await hoverDot(1);   // 跨档后的第一次同步就该按新宽度适配（数据没变）
+  const atN = await b.evaluate(FIT_MEASURE);
+  assert.ok(atN[0].avail < atW[0].avail - 10, `前提：跨断点后名字列变窄（${atW[0].avail} → ${atN[0].avail}）`);
+  assert.deepEqual(atN.filter(m => m.over), [], '跨断点后每个名字按新宽度重新适配、仍量得进：' + JSON.stringify(atN.filter(m => m.over)));
+  assert.notDeepEqual(atN.filter(m => m.text !== m.full).map(m => m.text), atW.filter(m => m.text !== m.full).map(m => m.text), '前提：窄列下至少一个名字的截短形态变了');
+  await metrics(b, 1440, 900); await delay(300);
+  await hoverDot(0);   // 窗口还原后的第一次同步：回到原宽度下的形态
+  const atBack = await b.evaluate(FIT_MEASURE);
+  assert.deepEqual(atBack.map(m => m.text), atW.map(m => m.text), '窗口还原后：按原宽度重新适配，显示回到原来的文本');
+  await hoverDot(1);
   /* 排序（按占比）：同一模型的显示文本不变（HUD-05：方案按模型集合记，不随排序变） */
   const shown = r => r.clip ? r.fit : r.full;   // 看得见的文本（没被适配的行显示的是全名节点）
   const fitsBefore = Object.fromEntries((await read()).map(r => [r.full, shown(r)]));

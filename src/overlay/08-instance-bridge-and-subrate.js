@@ -1966,7 +1966,7 @@
       var force = arguments[2] === true;
       if (el && el.__zuTipStale) liveTipRefresh(el);
       var t = el && el.__tip;
-      if (!t) { if (typeof statChartClose === "function") statChartClose(); tip.style.display = "none"; tipFor = null; return; }
+      if (!t) { if (typeof statChartClose === "function") statChartClose(); tip.style.display = "none"; if (typeof zuHudUnplace === "function") zuHudUnplace(tip); tipFor = null; return; }   // V4.7：内容没了也清 HUD 的档位属性（极低档的 display:flex!important 压得过内联 display:none）
       /* 幂等：内容没变就只调位置，不重建 innerHTML（重建=悬停中每 1.5s 闪烁） */
       if (!force && t === tipSig && tip.style.display === "block") {
         if (typeof statChartMount === "function") statChartMount();
