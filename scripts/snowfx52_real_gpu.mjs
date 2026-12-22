@@ -36,7 +36,10 @@ const fill = (page, extra) => readFileSync(join(here, 'snowfx52_pages', page), '
   .split('__WGSL_TAG__').join(JSON.stringify(extra && extra.tag ? extra.tag : 'snowfx52-current'))   /* join(undefined) 的分隔符是逗号——标签缺省必须给字符串 */
 
   .split('__BLADE__').join(JSON.stringify(extra && extra.blade ? extra.blade : null));
-const stamp = { date: new Date().toISOString().slice(0, 19) + 'Z', node: process.version, host: process.platform + ' ' + process.arch };
+const gitText = (args) => { try { return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch (e) { return null; } };
+/* 采集时点写进每个 JSON：被测代码的提交、工作树是否干净、对照组是哪个提交——证据与代码的对应关系靠它，不靠口头（收口审查终审）。 */
+const stamp = { date: new Date().toISOString().slice(0, 19) + 'Z', node: process.version, host: process.platform + ' ' + process.arch,
+  head: gitText(['rev-parse', 'HEAD']), treeClean: gitText(['status', '--porcelain']) === '', baseline: BASELINE };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /* 临时目录用完即清。Chrome 被杀后它的子进程可能还在往 profile 里写：有界等它退出再删，删不动重试几次；

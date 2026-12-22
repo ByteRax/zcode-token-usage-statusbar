@@ -7,7 +7,7 @@
 复现：`node scripts/snowfx52_preview.mjs --out <目录> --baseline-root <基线仓库>`（基线取 main 0ec3d35a 的 worktree；
 每个场景约 40 s；独立临时 profile 的无头 Chrome，不读写、不连正在运行的 Chrome／ZCode）。
 
-每张图**上＝main 0ec3d35a（snowtale 1.5.4），下＝SnowFX 5.2**（出图时版本号为 1.5.5，之后因与并行线撞号顺延为 1.5.6，仅版本串不同），同场景、同种子、同推进秒数；原图 2 倍像素密度，
+每张图**上＝main 0ec3d35a（snowtale 1.5.4），下＝SnowFX 5.2**（下侧出图于 2026-12-22 晚，代码是当时的工作树：变基到 main 34ef1a1d 之前、三轮收口审查的修复之前，版本号当时是 1.5.5，之后顺延为 1.5.6），同场景、同种子、同推进秒数；原图 2 倍像素密度，
 这里缩到 50% 存为 JPEG。截图时刻的场景统计在 `scenes.json`（帧数、网格顶点数、上传字节、各承载面的峰高）。
 
 ## 场景
@@ -44,6 +44,8 @@
 
 ## 没有覆盖到的
 
+- **出图时点**：下侧的图不是在最终提交上出的。出图之后到最终提交之间的改动——雪球输入层、GPU 生命周期、WGSL 退化材料点处理、
+  若干测试与阈值——没有重新出图，静态场景的观感是否逐像素不变没有验证。合并后部署时在最终提交上重出一套。
 - Canvas2D 回退后端不出图：在这个页面骨架里 eco 档与 `--disable-webgl` 两种方式在基线上就挂载失败
   （`mount_failed`／`render_failed`），属既有行为。Canvas2D 的绘制由 Node 记录型上下文的用例覆盖
   （`tests/theme-snowfx-52-gpu-layout`、`theme-snowfx-52-plow-wave`、`theme-snowfx-41-render`），不拿别的东西冒充回退路径的截图。

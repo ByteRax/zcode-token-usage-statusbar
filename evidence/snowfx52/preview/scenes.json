@@ -1,6 +1,6 @@
 {
  "layer": "chromium-preview-real-pack-webgl",
- "note": "上＝main 0ec3d35a（snowtale 1.5.4），下＝SnowFX 5.2（1.5.5）；同场景同种子。stats 来自截图时刻的最后一次 stats 消息。",
+ "note": "上＝main 0ec3d35a（snowtale 1.5.4），下＝SnowFX 5.2（1.5.5）；同场景同种子。下侧出图于 2026-12-22 晚，代码为当时的工作树（变基到 main 34ef1a1d 之前、收口审查修复之前）。stats 来自截图时刻的最后一次 stats 消息。",
  "generated": "2026-12-22",
  "scenes": [
   {
