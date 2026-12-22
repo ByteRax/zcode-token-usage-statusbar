@@ -1332,11 +1332,12 @@
     if (v.kind === "error") return zuRcTipInfo(zuRcEsc(L("读取主题诊断失败：", "Could not read theme diagnostics: ") + zuRcTipThemeErrText(v.s.err)), true);
     if (v.kind === "idle") return zuRcTipInfo(L("主题包还没有在这个窗口里跑起来，暂无可读的诊断。", "The theme pack is not running in this window yet; nothing to read."), true);
     var snap = v.snap, s = v.s, d = s.diag, th = d.theme || {}, sc = d.scene || null, i, c, list, px = 0;
-    var lock = snap.lock && snap.lock.themeId === snap.activeThemeId ? snap.lock : null;
-    var trial = !!(d.instance && v.live && d.instance !== v.live);   /* 试用实例会顶掉实载实例的钩子：读到的是它的数 */
+    var trial = v.instance.mode === "trial";
+    var themeId = v.instance.themeId || snap.activeThemeId;
+    var lock = !trial && snap.lock && snap.lock.themeId === themeId ? snap.lock : null;
     var paused = s.fps !== null && s.fps < 0.5;
     /* 头行：主题 · 版本（＋试用实例标记）；上一次读取失败时样本照留，挂一条提示 */
-    var h = '<div class="zu-rc-kv"><span>' + zuRcEsc(L("主题", "Theme")) + '</span><b>' + zuRcEsc(snap.activeThemeId + (lock && lock.version ? " · " + lock.version : "")) +
+    var h = '<div class="zu-rc-kv"><span>' + zuRcEsc(L("主题", "Theme")) + '</span><b>' + zuRcEsc(themeId + (lock && lock.version ? " · " + lock.version : "")) +
       (trial ? ' <span class="zu-rc-tag">' + zuRcEsc(L("试用实例", "trial instance")) + "</span>" : "") + "</b></div>";
     if (s.err) h += zuRcTipInfo(zuRcEsc(L("最近一次读取失败（", "The last read failed (") + zuRcTipThemeErrText(s.err) + L("）；下面是上一次读到的样本。", "); showing the previous sample.")), true);
     /* 三卡：帧率（包内帧计数在相邻两次采样间的差分）/ 场景耗时（最近一帧的抽样滑动平均；配色预算＝阶梯的目标刷新周期，
@@ -1371,9 +1372,9 @@
         zuRcTipKv(zuRcEsc(L("累计帧", "Frames drawn")), zuRcEsc(num(sc.frames)));
     }
     /* 画布背板像素从共享 DOM 现读（两个世界同一份 DOM）：背板像素是显存占用的主项，包的计数器只给个数 */
-    if (v.live) {
+    if (/^[0-9a-f]{32}$/.test(v.instance.id)) {
       try {
-        list = document.querySelectorAll('.zu-theme-layer[data-zu-theme-instance="' + v.live + '"] canvas');
+        list = document.querySelectorAll('.zu-theme-layer[data-zu-theme-instance="' + v.instance.id + '"] canvas');
         for (i = 0; i < list.length; i++) { c = list[i]; px += (Number(c.width) || 0) * (Number(c.height) || 0); }
       } catch (e) { px = 0; }
     }

@@ -2,7 +2,8 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v865";   // v864 old → v865 new（1031 号 PR 与 main 的 1034 号 PR 并档收口：VERSION 台账双链合并——1034 号 PR 的红包卡条目为 v864 正典、雪堤线 v852–v863 转为历史链保留；
+    var VERSION = "v866";   // v865 old → v866 new（resmon-diag-fix 线收编：资源中心「主题」页签采样修复——文档隐藏即复位采样会话（visibilitychange 作废在途回执与差分基线）、主题切换/换代按身份指纹拒绝旧回执、回执实例与会话实例表比对防陈旧样本、两拍差分加 3s 间隙上限；主题卡使用中亮白边（data-theme-active 配套）；bytes 回填对齐 snowtale 1.4.3 闭包）
+    // 上一版（主线）：v864 old → v865 new（1031 号 PR 与 main 的 1034 号 PR 并档收口：VERSION 台账双链合并——1034 号 PR 的红包卡条目为 v864 正典、雪堤线 v852–v863 转为历史链保留；
     //   本号只为并档占位，无独立功能变更； SnowFX 5.0 审查修复（patch 事务返回形状、GPU WGSL 死链、渲染两后端对齐、贴地摩擦方向）随本 PR 进 main）
     // 上一版（主线）：v852 old → v864 new（撞号顺延：v853 已被在途 1030 号 PR 认领，在途 1031 号 PR 的分支台账已依次占到 v863；联系与支持弹窗三卡化——
     //   新增「领红包」卡（支付宝扫码领红包，二维码资产由 scripts/build_contact_qr.py 从活动原始数据本地生成、Apple Vision 离线解码验收），
@@ -1504,7 +1505,9 @@
       "& .zu-theme-editor [hidden]{display:none!important}& .zu-theme-editor button{min-height:32px;padding:5px 12px;border:1px solid var(--theme-line);border-radius:8px;cursor:pointer;color:inherit;font:inherit;line-height:1.4}" +
       "& .zu-theme-editor button:disabled{opacity:.55;cursor:default}& .zu-theme-editor button:focus-visible{outline:2px solid var(--theme-accent);outline-offset:2px}" +
       "& .zu-theme-card{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:10px;min-width:0;margin:0;padding:14px 16px;border:1px solid var(--theme-line);border-radius:10px;font-weight:600}" +
-      "& .zu-theme-card[data-theme-card=builtin.native]{border-color:color-mix(in srgb,var(--theme-accent) 35%,var(--theme-line))}& .zu-theme-card h4{margin:0;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));font-weight:600;line-height:1.4}" +
+      "& .zu-theme-card[data-theme-card=builtin.native]{border-color:color-mix(in srgb,var(--theme-accent) 35%,var(--theme-line))}" +
+      /* 使用中的主题卡亮白边（2026-12-21 用户要求）：边框取前景色——深色 UI 下即白，浅色主题下自动换成深色不至于隐身；规则放在原生特例之后，原生使用中时同样亮白 */
+      "& .zu-theme-card[data-theme-active=\"1\"]{border-color:var(--zu-ui-c-text,var(--color-foreground,#fff))}& .zu-theme-card h4{margin:0;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));font-weight:600;line-height:1.4}" +
       "& .zu-theme-card p{margin:0;font-size:var(--fs-xs);line-height:1.6;overflow-wrap:anywhere}& .zu-theme-card button{align-self:flex-start;margin-top:auto}" +
       "& .zu-theme-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:16px;margin:4px 0 8px}" +
       "& .zu-theme-thumb,.zu-thumb-native{width:100%;aspect-ratio:5/2;border-radius:6px;border:1px solid var(--theme-line)}& .zu-theme-thumb{object-fit:cover;pointer-events:none}& .zu-thumb-native{display:block;border-style:dashed;background:linear-gradient(var(--theme-line),var(--theme-line)) 50% 50%/76% 12px no-repeat}" +

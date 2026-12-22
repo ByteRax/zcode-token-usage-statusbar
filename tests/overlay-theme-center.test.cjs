@@ -93,6 +93,17 @@ test("cards render the native default first plus one card per catalog entry with
   assert.equal(applyBtn(root, "snowtale").tagName, "button");
 });
 
+test("使用中的主题卡带 data-theme-active=1、切换后翻转（审查回归路：亮白边 CSS 的 DOM 契约）", () => {
+  const { root, client, open } = makeFixture();
+  open();   /* 静态模板不含该属性：open()→sync() 首绘即写（真机同链路） */
+  const cardOf = (id) => root.querySelector('[data-theme-card="' + id + '"]');
+  assert.equal(cardOf("builtin.native").getAttribute("data-theme-active"), "1", "原生默认使用中");
+  assert.equal(cardOf("snowtale").getAttribute("data-theme-active"), "0", "未下载的使用标记为 0");
+  client.publish(docV2({ revision: 4, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.4.3", digest: "d1" }, settings: { snowtale: {} } }));
+  assert.equal(cardOf("snowtale").getAttribute("data-theme-active"), "1", "切换后 snowtale 使用中");
+  assert.equal(cardOf("builtin.native").getAttribute("data-theme-active"), "0", "原生翻转为非使用中");
+});
+
 test("卡片 HTML 标签严格配平：操作按钮不得落进错误区（真浏览器里未闭合的 button 会吞掉后面整行）", () => {
   /* tests/helpers/theme-core-dom.cjs 是宽松解析器，查得出节点却查不出错配——这里按真解析器的口径核对配平 */
   const html = ctx.zuThemeCenterHtml((zh) => zh, "pane-1");

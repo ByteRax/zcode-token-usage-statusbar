@@ -148,7 +148,7 @@ test('两拍贴得太近（定时器被节流后连发）：差分是假象—�
 });
 
 test('没有新帧＝已暂停（帧率 0、耗时清空）；换实例／帧计数回绕／时钟不动 → 派生量按未知', () => {
-  const h = load();
+  const h = load({ sess: { state: 'ready', instances: [{ id: INST, mode: 'live' }, { id: INST2, mode: 'trial' }] } });
   h.ctx.zuRcThemeEnter();
   h.last().done(ok(sample()));
   h.round(ok(sample({ t: T0 + 1000 }, { frames: 660, costMs: 0.4 })));
@@ -303,8 +303,54 @@ test('实载实例按 mode 找、不按顺序：试用实例排在前面时 live
   assert.equal(h.ctx.zuRcThemeView().live, INST, '不取 instances[0]，取 mode === "live" 的那个');
   const none = load({ sess: { state: 'ready', instances: [{ id: TRIAL, mode: 'trial' }], lastFault: null } });
   none.ctx.zuRcThemeEnter();
-  none.last().done(ok(sample()));
+  none.last().done(ok(sample({ instance: TRIAL })));
   assert.equal(none.ctx.zuRcThemeView().live, null, '没有实载实例就是 null（渲染端不读画布）');
+});
+
+test('切换主题拒绝旧回执，长间隔后重新建立差分基线', () => {
+  const doc = snapOf();
+  const sess = { state: 'ready', instances: [{ id: INST, mode: 'live', themeId: 'snowtale' }] };
+  const h = load({ doc, sess });
+  h.ctx.zuRcThemeEnter();
+  h.last().done(ok(sample()));
+  h.beat();
+  doc.activeThemeId = 'frostrink';
+  sess.instances = [{ id: INST2, mode: 'live', themeId: 'frostrink' }];
+  h.last().done(ok(sample({ t: T0 + 1000 }, { frames: 660 })));
+  assert.equal(h.ctx.zuRcThemeView().kind, 'loading');
+  h.round(ok(sample({ t: T0 + 2000, instance: INST2 }, { frames: 120 })));
+  h.round(ok(sample({ t: T0 + 62000, instance: INST2 }, { frames: 180 })), 60000);
+  assert.equal(h.ctx.zuRcThemeView().s.fps, null);
+  assert.equal(h.ctx.zuRcThemeView().s.cost, null);
+  h.round(ok(sample({ t: T0 + 63000, instance: INST2 }, { frames: 240 })));
+  assert.equal(h.ctx.zuRcThemeView().s.fps, 60);
+});
+
+test('短暂隐藏也作废在途回执与差分基线，离开页签移除监听', () => {
+  const h = load();
+  let hidden = false;
+  const events = new Map();
+  h.ctx.zuRcTipDocHidden = () => hidden;
+  h.ctx.document = {
+    addEventListener: (type, fn) => events.set(type, fn),
+    removeEventListener: (type, fn) => { if (events.get(type) === fn) events.delete(type); },
+  };
+  h.ctx.zuRcThemeEnter();
+  h.last().done(ok(sample()));
+  h.beat();
+  const old = h.last();
+  hidden = true;
+  events.get('visibilitychange')();
+  hidden = false;
+  h.beat();
+  old.done(ok(sample({ t: T0 + 1000 }, { frames: 660 })));
+  assert.equal(h.ctx.zuRcThemeView().kind, 'loading');
+  h.last().done(ok(sample({ t: T0 + 2000 }, { frames: 700 })));
+  assert.equal(h.ctx.zuRcThemeView().s.fps, null);
+  h.round(ok(sample({ t: T0 + 3000 }, { frames: 760 })));
+  assert.equal(h.ctx.zuRcThemeView().s.fps, 60);
+  h.ctx.zuRcThemeLeave();
+  assert.equal(events.size, 0);
 });
 
 test('文档隐藏时经 API 进页签也不发首拍（规则 21）：可见后由心跳续上', () => {
