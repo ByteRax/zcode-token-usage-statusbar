@@ -997,6 +997,23 @@ test("主题分区 CSS：贴底条吸底时盖住滚动容器内边距、⋯ 菜
   }
 });
 
+/* ---------- 2026-12-21 使用中的主题卡片亮白边 ---------- */
+test("使用中的主题卡片带 data-theme-active=1 亮边，切回原生后亮边跟着权威走", () => {
+  const { root, client, open } = makeFixture({ doc: activeDoc("1.3.1") });
+  open();
+  const snow = root.querySelector('[data-theme-card="snowtale"]');
+  const native = root.querySelector('[data-theme-card="builtin.native"]');
+  assert.equal(snow.getAttribute("data-theme-active"), "1", "使用中的卡片带亮边标记");
+  assert.equal(native.getAttribute("data-theme-active"), "0", "非使用中的卡片不带亮边");
+  assert.equal(stateOf(root, "snowtale").textContent, "使用中", "亮边与状态行同源（activeThemeId）");
+  client.publish(docV2({ revision: 3 }));   // 切回原生：亮边换家（草稿吞 revision ≤ 当前的快照，必须带更高 revision）
+  assert.equal(native.getAttribute("data-theme-active"), "1", "原生使用中时同样亮白");
+  assert.equal(snow.getAttribute("data-theme-active"), "0");
+  const styles = fs.readFileSync(path.join(ROOT, "src/overlay/06-instance-dom-and-styles.js"), "utf8");
+  assert.ok(/& \.zu-theme-card\[data-theme-active=\\"1\\"\]\{border-color:var\(--zu-ui-c-text,var\(--color-foreground,#fff\)\)\}/.test(styles), "CSS：亮边取前景色（深色 UI 下即白）");
+  assert.ok(styles.indexOf('[data-theme-active=\\"1\\"]') > styles.indexOf("[data-theme-card=builtin.native]"), "亮边规则在原生特例之后，原生使用中时亮边压过淡 accent");
+});
+
 /* ---------- 2026-12-19 SnowFX v2.1 R2 验收演练里撞出的面板行为 ---------- */
 const activeDoc = (version, revision = 2) => docV2({ revision, activeThemeId: "snowtale", lock: { themeId: "snowtale", version, digest: "d-" + version }, settings: { snowtale: {} } });
 const themeListing = (state, version, latest) => listingFixture({ themes: [{ id: "snowtale", state, installedVersion: version, latest, bytes: null, reclaimable: 0, shared: 0 }] });

@@ -27,7 +27,15 @@ function raxCreateSnowTaleScene(opts) {
   var host = opts.host, assets = null, root = null, actorRoot = null, disposed = false;
   var appearance = (host && host.appearance) || "dark";
   var layers = null, animTime = 0, lastPileSigs = [];
-  var renderDpr = 1;
+  var renderDpr = 1, snowRenderer = null;
+  /* FX 在挂载和跨屏时先按通用预算定尺寸。仅大雪景收紧至约 450 万像素，保留小窗原生精度。 */
+  function limitSnowPixels(width, height) {
+    if (!snowRenderer || typeof snowRenderer.resize !== "function" || !(width > 0 && height > 0)) return;
+    var limit = Math.sqrt(4500000 / (width * height));
+    if (renderDpr <= limit) return;
+    snowRenderer.resize(width, height, limit);
+    renderDpr = snowRenderer.app.renderer.resolution;
+  }
   /* 自适应质量阶梯（SnowFX v2 · CP3，44-snow-ladder）：策略取既有 runtime.quality——adaptive 阶梯生效、
    * balanced 固定在「飞屑关」。帧间隔与场景耗时由本场景自测（now＝单调毫秒），每帧喂一次状态机；
    * 档位变化→飞屑／近雪交给模拟（setRenderTier），材质交给雪面网格（setSimple）。 */
@@ -1033,6 +1041,8 @@ function raxCreateSnowTaleScene(opts) {
       assets = raxCreateSnowTaleAssets(Pixi, doc, opts.res || null);
       renderDpr = (pixiRenderer && pixiRenderer.app && pixiRenderer.app.renderer && pixiRenderer.app.renderer.resolution) ||
         (typeof window !== "undefined" && window.devicePixelRatio ? Math.min(2, window.devicePixelRatio) : 1);
+      snowRenderer = pixiRenderer;
+      limitSnowPixels(host.viewport.width, host.viewport.height);
       /* 两根容器：snowRoot 带表面遮罩（积雪/雪花严格贴着 ZCode 表面），actorRoot 不带遮罩
        * （雪人礼帽、驯鹿鹿角、圣诞树尖、雪橇可以完整伸出表面，不再被一刀切平）。 */
       root = new Pixi.Container(); root.label = "snowtale-snow";
@@ -1245,7 +1255,10 @@ function raxCreateSnowTaleScene(opts) {
       if (prevAppearance !== appearance && ladder) resetLadder();
     },
     resize: function (size) {
-      if (size && Number.isFinite(size.dpr) && size.dpr > 0) renderDpr = Math.min(2, size.dpr);
+      if (size && Number.isFinite(size.dpr) && size.dpr > 0) {
+        renderDpr = Math.min(2, size.dpr);
+        limitSnowPixels(size.width, size.height);
+      }
       lastPileSigs = [];
     },
     onContextRestored: function () {
@@ -1256,6 +1269,7 @@ function raxCreateSnowTaleScene(opts) {
       if (flakeBatch && typeof flakeBatch.invalidate === "function") flakeBatch.invalidate();
     },
     dispose: function () {
+      snowRenderer = null;
       if (disposed) return;
       disposed = true;
       treeNodes = Object.create(null); buddyNodes = Object.create(null);

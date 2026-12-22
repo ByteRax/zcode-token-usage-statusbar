@@ -451,3 +451,37 @@ test("双后端一致性：Canvas2D 雪面顶线＝raxSnowBuildPileSegments 同�
   assert.ok(/raxSnowMeteorDustAt\(/.test(pack.fragmentSource("42-scene.js")) && /raxSnowMeteorDustAt\(/.test(pack.fragmentSource("11-render.js")), "GPU 与 Canvas2D 都走共享尘埃函数");
   assert.ok(/raxSnowScarfSwing\(/.test(pack.fragmentSource("42-scene.js")) && /raxSnowScarfSwing\(/.test(pack.fragmentSource("11-render.js")), "GPU 与 Canvas2D 都走共享围巾函数");
 });
+
+test("Graphics 复用上次绘制的亚像素雪面，累积变化、换色与恢复强制重建", () => {
+  const api = load(SCENE_NAMES, ["raxCreateSnowPileMesh"]);
+  const { Pixi } = miniPixi();
+  const mesh = api.raxCreateSnowPileMesh(Pixi, new Pixi.Container(), "dark", null);
+  mesh.setSimple(true);
+  const pile = pileWith(300, even);
+  for (const height of [8, 8.08, 8.16, 8.24, 8.32]) {
+    pile.heights.fill(height);
+    mesh.update([pile], "dark", 2, 24, [true]);
+  }
+  assert.equal(mesh.stats().uploads, 2);
+  mesh.update([pile], "light", 2, 24, [true]);
+  mesh.invalidate();
+  mesh.update([pile], "light", 2, 24, [true]);
+  assert.equal(mesh.stats().uploads, 4);
+  mesh.destroy();
+});
+
+test("大窗 SnowTale 挂载和跨屏均限制背板，小窗保留原生分辨率", () => {
+  const api = load(SCENE_NAMES, ["raxCreateSnowTaleScene"]);
+  const { Pixi, doc } = miniPixi();
+  const host = { appearance: "dark", surfaces: [], viewport: { width: 1782, height: 1099 } };
+  const scene = api.raxCreateSnowTaleScene({ Pixi, document: doc, simulation: { drawSnapshot: () => emptySnapshot() }, host });
+  const pixels = [];
+  scene.mount({ app: { renderer: { resolution: 2 } }, stage: new Pixi.Container(), resize(w, h, dpr) {
+    this.app.renderer.resolution = dpr;
+    pixels.push(Math.round(w * h * dpr * dpr));
+  } });
+  scene.resize({ width: 640, height: 480, dpr: 2 });
+  scene.resize({ width: 1920, height: 1080, dpr: 2 });
+  assert.deepEqual(pixels, [4500000, 4500000]);
+  scene.dispose();
+});
