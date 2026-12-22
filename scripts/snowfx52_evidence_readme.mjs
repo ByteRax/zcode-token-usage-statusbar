@@ -3,7 +3,7 @@
  * evidence/snowfx52/real-gpu/README.md 里的数字全部取自同目录的 JSON（由 scripts/snowfx52_real_gpu.mjs 与
  * 真机冒烟用例的变异记录产出），不手抄——收口审查第二轮 R2 发现手写的表格与重跑后的 JSON 对不上。
  * 固定的叙述文字写在这里；每次重跑证据后执行一次：
- *   node scripts/snowfx52_real_gpu.mjs --out evidence/snowfx52/real-gpu --baseline 0ec3d35a
+ *   node scripts/snowfx52_real_gpu.mjs --out evidence/snowfx52/real-gpu --baseline 34ef1a1d
  *   node scripts/snowfx52_evidence_readme.mjs
  * 零 npm 依赖；只读同目录 JSON、只写 README.md。 */
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -13,8 +13,9 @@ import { fileURLToPath } from 'node:url';
 const here = resolve(fileURLToPath(import.meta.url), '..');
 const DIR = resolve(here, '..', 'evidence', 'snowfx52', 'real-gpu');
 const load = (name) => JSON.parse(readFileSync(join(DIR, name), 'utf8'));
-const main = load('selftest-and-tiers.json'), cmp = load('substep-compare.json').result, base = load('substep-baseline-0ec3d35a.json').result;
-const blade = load('substep-blade.json').result, bself = load('selftest-baseline-0ec3d35a.json').result, muts = load('mutations.json');
+const main = load('selftest-and-tiers.json'), cmp = load('substep-compare.json').result, base = load('substep-baseline-34ef1a1d.json').result;
+const blade = load('substep-blade.json').result, bself = load('selftest-baseline-34ef1a1d.json').result;
+const mutRec = load('mutations.json'), muts = mutRec.mutations;
 const r = main.result, st = main.stamp;
 const ready = r.states.find((x) => x.s === 'ready').d;
 const f = (v, n = 2) => (typeof v === 'number' ? v.toFixed(n) : String(v));
@@ -43,33 +44,34 @@ const text = `# SnowFX 5.2 · 真实 WebGPU 验证证据
 本文件的表格数字由 \`scripts/snowfx52_evidence_readme.mjs\` 从同目录 JSON 生成，不手抄。复现：
 
 \`\`\`sh
-node scripts/snowfx52_real_gpu.mjs --out evidence/snowfx52/real-gpu --baseline 0ec3d35a
+node scripts/snowfx52_real_gpu.mjs --out evidence/snowfx52/real-gpu --baseline 34ef1a1d
 node scripts/snowfx52_evidence_readme.mjs
 \`\`\`
 
 （独立临时 profile 的无头 Chrome，用完即清，不读写、不连正在运行的 Chrome／ZCode；本机没有 WebGPU 或适配器是软件回退时
-报 UNVERIFIED 并以非零码退出。）采集时间与环境写在每个 JSON 的 \`stamp\`（本批 ${st.date}，Node ${st.node}，darwin arm64）。
+报 UNVERIFIED 并以非零码退出。）采集时间与环境写在每个 JSON 的 \`stamp\`：本批 ${st.date}，Node ${st.node}，darwin arm64；
+被测代码 head \`${st.head}\`，采集时工作树${st.treeClean ? '干净' : '有未提交改动'}；对照组 \`${st.baseline}\`。
 日常回归入口是 \`tests/theme-snowfx-52-gpu-real.test.cjs\`（自检＋铲斗段＋退化材料点，约 0.7 s；没有 Chrome／WebGPU 或适配器是
 软件回退时用 \`t.skip\` 显式跳过，跳过记为 SKIP、不是通过）。
 
 文件：\`selftest-and-tiers.json\`（生产自检＋五档基准＋扰动）、\`substep-compare.json\`（自由落体 240 子步逐点对照）、
-\`substep-blade.json\`（铲斗扫掠段逐子步对照）、\`selftest-baseline-0ec3d35a.json\` 与 \`substep-baseline-0ec3d35a.json\`
-（main 0ec3d35a 的对照组，不参与通过判定）、\`mutations.json\`（真机冒烟用例的变异记录）。
+\`substep-blade.json\`（铲斗扫掠段逐子步对照）、\`selftest-baseline-34ef1a1d.json\` 与 \`substep-baseline-34ef1a1d.json\`
+（main 34ef1a1d＝本 PR 合并基线的对照组，不参与通过判定）、\`mutations.json\`（真机冒烟用例的变异记录）。
 
-## 1. 基线（main 0ec3d35a）的 WGSL 在真机上与自己的 CPU 参考解对不上
+## 1. 基线（main 34ef1a1d，本 PR 的合并基线）的 WGSL 在真机上与自己的 CPU 参考解对不上
 
-\`selftest-baseline-0ec3d35a.json\`：把基线提交的 17＋18＋19 原样注入，跑基线自己的生产自检，结果是
+\`selftest-baseline-34ef1a1d.json\`：把基线提交的 17＋18＋19 原样注入，跑基线自己的生产自检，结果是
 \`${bself.selfTest}\`，原因 \`${bself.lastError.reason}\`（GPU 与 CPU 的最大速度差 ${f(bself.lastError.maxVelDiff, 1)} px/s）。
 **基线的 GPU 自检在真机上从未通过**；Node 的假设备执行不了 WGSL，所以既有单测发现不了。
 
-逐子步对照（\`substep-baseline-0ec3d35a.json\` 对 \`substep-compare.json\`）：同一布点（126 点、厚 20 px、7 层）、同一
+逐子步对照（\`substep-baseline-34ef1a1d.json\` 对 \`substep-compare.json\`）：同一布点（126 点、厚 20 px、7 层）、同一
 CPU 参考解、同一参数槽，只有 WGSL 不同。
 
 - 前 4 个子步新旧两版 WGSL 彼此逐位相同（雪块还没落到任何东西上）；新版对 CPU 从第 3 子步起只有单精度舍入差——
   前 8 个子步的最大位置差依次是 ${first8} px。
 - 差异从落地接触（约第 26 个子步）开始分岔：
 
-| 指标 | main 0ec3d35a 的 WGSL | SnowFX 5.2 的 WGSL |
+| 指标 | main 34ef1a1d 的 WGSL | SnowFX 5.2 的 WGSL |
 |---|---|---|
 | 第 40 子步（落地碰撞中）最大位置差 / 速度差 | ${pair(base, 40)} | ${pair(cmp, 40)} |
 | 第 60 子步（落地碰撞中）最大位置差 / 速度差 | ${pair(base, 60)} | ${pair(cmp, 60)} |
@@ -85,9 +87,9 @@ CPU 参考解、同一参数槽，只有 WGSL 不同。
 2. 形变梯度更新写成 \`g*F\`（等于 F·G），CPU 是 \`(I+dt·C)·F\`。
 3. 越出内域的粒子 CPU 钳回、GPU 照常求值。
 
-真机冒烟用例在最终代码上做的变异（每处只改一个 WGSL 片段，其余不动；\`mutations.json\`）：
+真机冒烟用例的变异记录（每处只改一个 WGSL 片段，其余不动；\`mutations.json\`，在 head \`${mutRec.head}\` 上复跑于 ${mutRec.date}）：
 
-| 变异 | 结果 | 用例报出的原因 |
+| 变异 | 结果 | 用例报出的原因（「生产自检通过」＝变异后自检仍然通过，用例据此判红） |
 |---|---|---|
 ${mutRows}
 

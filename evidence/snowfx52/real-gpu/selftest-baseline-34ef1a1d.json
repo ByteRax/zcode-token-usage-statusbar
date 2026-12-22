@@ -1,8 +1,11 @@
 {
   "stamp": {
-    "date": "2026-12-22T18:32:48Z",
+    "date": "2026-12-22T21:44:27Z",
     "node": "v26.13.0",
-    "host": "darwin arm64"
+    "host": "darwin arm64",
+    "head": "9cf30e41d2585ecfe75f04201d03652d76810d83",
+    "treeClean": true,
+    "baseline": "34ef1a1d"
   },
   "layer": "chromium-headless-real-webgpu",
   "elapsedMs": 57,
@@ -44,7 +47,7 @@
     },
     "probe": "probed",
     "selfTest": "selftest-failed",
-    "selfTestMs": 51.60000014305115,
+    "selfTestMs": 50.89999985694885,
     "lastError": {
       "maxVelDiff": 6532.515086698087,
       "reason": "cpu-diff 6532.5"
