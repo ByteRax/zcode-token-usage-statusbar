@@ -81,13 +81,17 @@ function zuThemeSnowProvider(opts) {
       /* SnowFX 5.1（goal 12.1/13.2，P0-08）：GPU 生命周期——挂载后异步 probe→selfTest（绝不阻塞
        * mount／首帧／theme-ready，goal 13.2 启动顺序）；实例引用先于自检交给模拟（patch 激活时读
        * 当下状态）。失败有界（工厂内 MAX_FAIL=2），失败沉默回退 CPU，不占任何设置键。 */
-      var gpuMpm = null;
+      /* 生命周期（Theme Engine 3.1 R10）：每个 run 一份工厂，dispose 时必须销毁它的 WebGPU 缓冲与设备——此前从不调用工厂的 dispose，
+       * 改设置／几何重挂／热更每开一个新 run 就多留一个 GPU 设备；探测的异步续体在 run 释放后也不再自检、建缓冲。 */
+      var gpuMpm = null, gpuReleased = false;
       function ensureGpuMpm() {
+        if (gpuReleased) return null;
         if (gpuMpm || typeof zuGpuMpmCreate !== "function") return gpuMpm;
-        gpuMpm = zuGpuMpmCreate({ onState: function () { } });
-        gpuMpm.probe().then(function (state) {
-          if (state !== "probed") return null;
-          return gpuMpm.selfTest(function (o) { return zuMpmCreateSolver(o); });
+        var created = zuGpuMpmCreate({ onState: function () { } });
+        gpuMpm = created;
+        created.probe().then(function (state) {
+          if (state !== "probed" || gpuReleased || gpuMpm !== created) return null;
+          return created.selfTest(function (o) { return zuMpmCreateSolver(o); });
         }).catch(function () { /* 有界失败已由工厂记账；运行时回退 CPU */ });
         return gpuMpm;
       }
@@ -320,6 +324,8 @@ function zuThemeSnowProvider(opts) {
             if (budget) opts.onBudget(budget);
           }
           renderer = null; settings = null; simulation = null;
+          gpuReleased = true;
+          if (gpuMpm) { try { gpuMpm.dispose(); } catch (e) { } gpuMpm = null; }
         }
       };
     }

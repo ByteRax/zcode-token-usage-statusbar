@@ -381,7 +381,8 @@ test("T16 各边界中断后重建域：只选完整版本", async () => {
   s.memfs.setMtime(ASSETS + "/staging/leftover.part", 1);
   const outA = await install(s, s.wcA);
   assert.equal(outA.ready.ok, true);
-  /* (b) 锁文件半截（写入中断形态）：重建域后该主题不可载入（完整性核对拒绝），重新安装恢复 */
+  /* (b) 锁文件半截（写入中断形态）：重建域后按可信来源（配置文档内嵌的同摘要锁）就地重建、回读复核后才载入
+   * （Theme Engine 3.1 R02：能本地恢复的先恢复，不再永久 integrity_failed）； rebuilt 内容必须与文档里的锁逐项一致 */
   const docB = s.store.get().doc;
   assert.equal(docB.activeThemeId, "snowtale", "重建域仍认完整版本");
   const lockDigest = docB.lock.digest;
@@ -390,8 +391,10 @@ test("T16 各边界中断后重建域：只选完整版本", async () => {
     services: { fs: s.memfs, timers: s.timers } });
   const wc2 = makeWindow(3);
   const load2 = await h2.request(wc2, { action: "theme-load", protocol: 1, themeId: "snowtale", lang: "zh", tokens: TOKENS });
-  assert.equal(load2.ok, false, "半截锁文件被拒");
-  assert.equal(load2.error, "integrity_failed");
+  assert.equal(load2.ok, true, "半截锁文件按配置文档内嵌的锁重建后可载入");
+  assert.equal(load2.lockDigest, lockDigest, "还是同一把锁");
+  assert.deepEqual(JSON.parse(s.memfs.readFileSync(ASSETS + "/locks/" + lockDigest + ".json").toString()), docB.lock, "盘上锁恢复为与文档一致的自洽内容");
+  assert.equal(s.store.get().doc.revision, docB.revision, "修复不改用户配置");
   const rev = s.store.get().doc.revision;
   const out2 = await installOn(h2, wc2, s, { rev });
   assert.equal(out2.ready.ok, true, "重新安装成功");
@@ -581,7 +584,7 @@ test("T19 夹具主题共享 Pixi：删一方不破坏另一方；窗口载入�
   assert.equal(gone.error, "not_installed");
 });
 
-test("删除上一个主题（可回滚锚点）会真正释放其独占对象，此后回滚失败关闭", async () => {
+test("删除上一个主题（可回滚锚点）会真正释放其独占对象，previous 同步清空（此后回滚 no_previous）", async () => {
   const s = setup();
   await install(s, s.wcA);
   const pre = s.store.get().doc;
@@ -604,8 +607,9 @@ test("删除上一个主题（可回滚锚点）会真正释放其独占对象�
   assert.equal(rm2.freed, info.reclaimable, "实际释放与面板预告一致");
   for (const p of all) assert.equal(s.memfs.existsSync(ASSETS + "/objects/" + p.rawSha256), false, "显式删除后对象全部回收，不再因 previous 保留");
   const rb = await s.h.request(s.wcA, { action: "theme-rollback", protocol: 1, expectedRevision: s.store.get().doc.revision });
+  assert.equal(s.store.get().doc.previous, null, "卸载事务：previous 不再悬空引用已删除的主题");
   assert.equal(rb.ok, false);
-  assert.equal(rb.error, "integrity_failed", "回滚锚点已被用户删除：失败关闭，不复活已删除的主题");
+  assert.equal(rb.error, "no_previous", "回滚锚点已随卸载清除：不复活已删除的主题");
   const after = await s.h.request(s.wcA, { action: "theme-list" });
   assert.equal(after.themes.find((t) => t.id === "snowtale").state, "available", "删除后回到未安装");
 });
@@ -691,8 +695,12 @@ test("theme-ready 形状校验与引导脚本（隔离世界交付面）", async
   assert.ok(code.includes("__raxRequire") && code.includes("__raxRegister"));
   assert.ok(code.includes(".activate("));
   assert.ok(code.includes("lockDigest"), "boot 携带 lockDigest");
-  assert.ok(code.includes(JSON.stringify(TOKENS).slice(0, 24)), "boot.tokens 为请求传入的纯数据字面量");
   assert.doesNotThrow(() => new vm.Script(code, { filename: "check" }), "引导脚本可编译");
+  /* Theme Engine 3.1 R08：BOOT（随机 instance／nonce、lang、tokens）单独一段先写进隔离世界的 window；脚本体与锁一一对应、文本固定 */
+  const pre = s.wcA.isoCalls[s.wcA.isoCalls.length - 2].code;
+  assert.ok(pre.startsWith("window.__raxBoot="), "BOOT 段");
+  assert.ok(pre.includes(JSON.stringify(TOKENS).slice(0, 24)), "boot.tokens 为请求传入的纯数据字面量");
+  assert.ok(code.includes("var BOOT=window.__raxBoot;"), "脚本体从 window 取 BOOT");
 });
 
 /* ---------- P5 反向审查修复（多窗口／离线／磁盘） ---------- */

@@ -249,6 +249,7 @@ var ZU_GPU_MPM_LAMBDA0 = 25000, ZU_GPU_MPM_MU0 = 37500;
 function zuGpuMpmCreate(opts) {
   if (!opts || typeof opts.onState !== "function") throw new TypeError("invalid gpu mpm options");
   var state = "idle", device = null, failCount = 0, lastError = null;
+  var disposed = false;   // 实例释放后，迟到的异步续体（requestAdapter／requestDevice）不再建设备（Theme Engine 3.1 R10）
   var MAX_FAIL = 2;
   var resources = null;
 
@@ -257,12 +258,15 @@ function zuGpuMpmCreate(opts) {
   /* 能力探测（goal 12.1：后台异步，绝不阻塞 mount）；failed 且重试计满后不再自动探测。 */
   function probe() {
     if (state !== "idle" && !(state === "failed" && failCount < MAX_FAIL)) return Promise.resolve(state);
+    disposed = false;
     report("probing");
     return new Promise(function (resolve) {
       if (typeof navigator === "undefined" || !navigator.gpu) { fail("no-webgpu"); return resolve("failed"); }
       navigator.gpu.requestAdapter().then(function (adapter) {
         if (!adapter) { fail("adapter-rejected"); return resolve("failed"); }
+        if (disposed) return resolve("failed");   // 探测期间实例已被释放：不再申请设备
         return adapter.requestDevice().then(function (dev) {
+          if (disposed) { try { dev.destroy(); } catch (e) { } return resolve("failed"); }
           device = dev;
           dev.lost.then(function () { fail("device-lost"); });
           report("probed", { features: Array.from(dev.features).slice(0, 8), limits: { maxComputeWorkgroupSizeX: dev.limits.maxComputeWorkgroupSizeX } });
@@ -526,6 +530,7 @@ function zuGpuMpmCreate(opts) {
   }
 
   function dispose() {
+    disposed = true;
     if (resources && device) { Object.keys(resources.buffers).forEach(function (key) { try { resources.buffers[key].destroy(); } catch (e) { } }); }
     if (device) { try { device.destroy(); } catch (e) { } }
     device = null; resources = null;

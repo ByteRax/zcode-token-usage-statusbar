@@ -33,14 +33,18 @@ test("域拼装的引导脚本在空沙箱里激活真包：boot id 32 位十六
   assert.ok(trial, "走到试用");
   assert.match(trial.instance, /^[0-9a-f]{32}$/, "instance 为 32 位小写十六进制（§9.2）");
   assert.match(trial.nonce, /^[0-9a-f]{32}$/, "nonce 为 32 位小写十六进制（§9.2）");
-  assert.equal(wc.isoCalls.length, 1);
-  assert.equal(wc.isoCalls[0].worldId, 1010);
+  /* Theme Engine 3.1 R08：引导分两段——先写 BOOT（随机 instance／nonce），再投与锁一一对应的固定脚本体（V8 编译缓存可命中） */
+  assert.equal(wc.isoCalls.length, 2, "BOOT 一段＋固定脚本体一段");
+  assert.deepEqual(wc.isoCalls.map((c) => c.worldId), [1010, 1010]);
+  assert.ok(!wc.isoCalls[1].code.includes(trial.instance), "随机 id 不再出现在固定脚本体里（否则每次都是新字符串，编译缓存永不命中）");
+  assert.ok(wc.isoCalls[0].code.includes(trial.instance) && wc.isoCalls[0].code.includes(trial.nonce), "随机 id 随 BOOT 段传入");
 
   /* 隔离世界语义的沙箱：只有 DOM 桩与标准全局，没有插件闭包名（ZU_TOKENS／L 由 BOOT.tokens／BOOT.lang 带入） */
   const dom = pack.makeThemeDom();
   const sandbox = { window: dom.win, document: dom.doc, performance: dom.win.performance, setTimeout, clearTimeout, console };
   vm.createContext(sandbox);
-  const result = vm.runInContext(wc.isoCalls[0].code, sandbox, { filename: "zusage-theme://pkg", timeout: 10000 });
+  vm.runInContext(wc.isoCalls[0].code, sandbox, { filename: "zusage-theme://boot", timeout: 10000 });
+  const result = vm.runInContext(wc.isoCalls[1].code, sandbox, { filename: "zusage-theme://pkg", timeout: 10000 });
   assert.equal(result, trial.instance, "引导脚本返回 BOOT.instance");
   assert.equal(dom.win.__raxThemeDiag().instances, 1, "真包被激活了一个实例");
   const diag = dom.win.__raxThemeDiag();
@@ -67,9 +71,11 @@ test("theme-load 的引导脚本同样带 32 位 boot id，且隔离世界脚本
   assert.equal(loaded.ok, true, JSON.stringify(loaded));
   assert.match(loaded.instance, /^[0-9a-f]{32}$/);
   assert.match(loaded.nonce, /^[0-9a-f]{32}$/);
-  const code = wc.isoCalls[wc.isoCalls.length - 1].code;
-  assert.ok(code.includes('"lang":"en"'), "语言随 boot 传入");
-  assert.ok(code.includes('"tokens":{"scene":{"env-sun"'), "tokens 真实载荷随 boot 传入");
+  const boot = wc.isoCalls[wc.isoCalls.length - 2].code, code = wc.isoCalls[wc.isoCalls.length - 1].code;
+  assert.ok(boot.startsWith("window.__raxBoot="), "BOOT 段写进隔离世界的 window");
+  assert.ok(boot.includes('"lang":"en"'), "语言随 boot 传入");
+  assert.ok(boot.includes('"tokens":{"scene":{"env-sun"'), "tokens 真实载荷随 boot 传入");
+  assert.ok(code.includes("var BOOT=window.__raxBoot;"), "固定脚本体从 window 取 BOOT");
   /* 引导头（第一个 __raxRegister 之前）只有加载器与 BOOT：主世界的插件闭包名一个都不得出现 */
   const head = code.slice(0, code.indexOf("__raxRegister("));
   for (const banned of ["__zusagePluginRequests", "__zusageTheme", "zuTheme", "ZU_TOKENS"]) assert.ok(!head.includes(banned), "引导头不得出现主世界闭包名：" + banned);

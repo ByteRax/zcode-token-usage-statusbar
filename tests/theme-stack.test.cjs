@@ -143,7 +143,7 @@ test("真栈首装：数据根不存在→首次应用自建私有目录链，�
   const load = await again.request(wc2, { action: "theme-load", protocol: 1, themeId: "snowtale", lang: "zh", tokens: TOKENS });
   assert.equal(load.ok, true, JSON.stringify(load));
   assert.equal(load.version, "1.0.1");
-  assert.deepEqual(wc2.isoCalls.map((c) => c.worldId), [1010], "下载字节只在隔离世界 1010 执行");
+  assert.deepEqual(wc2.isoCalls.map((c) => c.worldId), [1010, 1010], "下载字节只在隔离世界 1010 执行（BOOT 段＋固定脚本体段）");
   assert.ok(wc2.isoCalls[0].code.includes(JSON.stringify(TOKENS).slice(0, 24)), "引导脚本内嵌同一份 tokens");
   assert.equal(s.origin.hits.length, 5, "首装＝清单 1 次＋对象 4 次；离线恢复零网络");
 });

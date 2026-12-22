@@ -337,8 +337,7 @@ function zuFrostRinkCreateInstance(boot) {
     /* Trial or pre-firstFrame: render one frame immediately so 8s trial always passes (#30) */
     if (!firstFrameSent || forceFrame) {
       if (!firstFrameSent || trial) freezeProgress = 1;
-      drawOneFrame(0.016);
-      emitFirstFrame();
+      if (drawOneFrame(0.016)) emitFirstFrame();   /* 首帧只认真正画出来的一帧（拿不到 2d 上下文就不报首帧） */
       if (trial) { frostLayer.setFrozen(true); return; }
     } else if (lastReduceMotion && (frozen || thawing) && canvasRebuilt) {
       drawOneFrame(0);
@@ -562,6 +561,7 @@ function zuFrostRinkCreateInstance(boot) {
     lastBlurredTarget = null;
     if (ui) { try { ui.close(); } catch (e) { } ui = null; uiSlot = null; }
     if (frostLayer) { try { frostLayer.dispose(); } catch (e) { } frostLayer = null; }
+    sceneEngine = null; hostLayer = null;   // 最后一实例经 __raxThemeDiag 闭包可达：体素场景与宿主图层随实例释放
     if (typeof zuFrVoxel === "object" && zuFrVoxel && typeof zuFrVoxel.clearScratch === "function") {
       try { zuFrVoxel.clearScratch(); } catch (e) { }
     }

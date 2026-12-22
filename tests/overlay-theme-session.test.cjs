@@ -683,3 +683,56 @@ test("boot gates on plugin-update protocol 2 and wires client plus session", () 
   ctxOld.zuThemeBoot();
   assert.equal(ctxOld.zuThemeClient, null, "protocol 1 never boots");
 });
+
+/* ---------- Theme Engine 3.1 R10：theme-load 在途去重（审计 07 实跑复现的双 live 实例） ---------- */
+test("Theme Engine 3.1：theme-load 在途时再来快照——同一把锁不重复请求；回执晚到（快照已换锁）不挂第二个 live，晚到实例收到 dispose", () => {
+  const lockA = { themeId: "snowtale", version: "1.0.0", digest: "d1" }, lockB = { themeId: "snowtale", version: "1.1.0", digest: "d2" };
+  const h = sessionHarness({ doc: docV2({ revision: 1, activeThemeId: "snowtale", lock: lockA }) });
+  const pending = () => h.client.requests.filter((r) => r.action === "theme-load");
+  assert.equal(pending().length, 1, "首份快照发一条 theme-load");
+  /* 在途期间再来一份同锁的新 revision 快照（设置迁移写回、改设置）：不重复发 */
+  h.client.publish(docV2({ revision: 2, activeThemeId: "snowtale", lock: lockA }));
+  assert.equal(pending().length, 1, "同一把锁在途：不重复请求");
+  /* 快照换到另一把锁：为新锁再发一条；旧那条的回执晚到时不得挂第二个 live */
+  h.client.publish(docV2({ revision: 3, activeThemeId: "snowtale", lock: lockB }));
+  const all = pending();
+  assert.equal(all.length, 2, "换锁后的载入请求照发");
+  all[0].done({ ok: true, instance: "aaaa0000aaaa0000aaaa0000aaaa0000", nonce: "bbbb1110bbbb1110bbbb1110bbbb1110", lockDigest: "d1", version: "1.0.0" });
+  const stale = h.world.posted.filter((m) => m.instance === "aaaa0000aaaa0000aaaa0000aaaa0000");
+  assert.deepEqual(JSON.parse(JSON.stringify(stale.map((m) => m.type))), ["dispose"], "晚到的旧锁实例只收到 dispose，不挂载");
+  assert.equal(h.world.document.body.children.length, 0, "没有它的图层");
+  assert.equal(h.session.status().instances.length, 0);
+  /* 新锁的回执到达：正常起跑，且是唯一的实载实例 */
+  all[1].done({ ok: true, instance: "cccc2222cccc2222cccc2222cccc2222", nonce: "dddd3333dddd3333dddd3333dddd3333", lockDigest: "d2", version: "1.1.0" });
+  assert.equal(h.session.status().lockDigest, "d2");
+  assert.equal(h.session.status().instances.length, 1, "只有一个 live");
+  assert.equal(h.world.document.body.children.length, 1, "只有一个图层");
+});
+
+test("Theme Engine 3.1：回滚的 theme-load 回执晚于试用转正——同主题已有实载实例时，晚到实例收到 dispose 而不是并存", () => {
+  const lockA = { themeId: "snowtale", version: "1.0.0", digest: "d1" }, lockB = { themeId: "snowtale", version: "1.1.0", digest: "d2" };
+  const h = sessionHarness({ doc: docV2({ revision: 1, activeThemeId: "snowtale", lock: lockA }) });
+  const load = h.client.requests.find((r) => r.action === "theme-load");   // A 的实载在途
+  /* 试用 B 并由 done 事件转正（同摘要重下以外的路径：快照切到 B） */
+  h.client.emit({ type: "trial", operationId: "op-t", themeId: "snowtale", lockDigest: "d2", instance: "eeee4444eeee4444eeee4444eeee4444", nonce: "ffff5555ffff5555ffff5555ffff5555", token: "tok-t", settings: {}, runtime: { quality: "adaptive" } });
+  h.world.receive({ __raxTheme: "ffff5555ffff5555ffff5555ffff5555", dir: "pkg", instance: "eeee4444eeee4444eeee4444eeee4444", type: "firstFrame", t: 5 });
+  h.client.publish(docV2({ revision: 2, activeThemeId: "snowtale", lock: lockB }));
+  assert.equal(h.session.status().lockDigest, "d2", "试用已转正");
+  /* A 的实载回执这才到：不得并存 */
+  load.done({ ok: true, instance: "aaaa0000aaaa0000aaaa0000aaaa0000", nonce: "bbbb1110bbbb1110bbbb1110bbbb1110", lockDigest: "d1", version: "1.0.0" });
+  const stale = h.world.posted.filter((m) => m.instance === "aaaa0000aaaa0000aaaa0000aaaa0000");
+  assert.deepEqual(JSON.parse(JSON.stringify(stale.map((m) => m.type))), ["dispose"]);
+  assert.equal(h.session.status().instances.length, 1, "仍只有转正的那个实例");
+});
+
+test("Theme Engine 3.1：晚到的失败载入回执——快照已换走时不拆现有实例、不挂别的主题的错误行", () => {
+  const h = sessionHarness({ doc: docV2({ revision: 1, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.0.0", digest: "d1" } }) });
+  const load = h.client.requests.find((r) => r.action === "theme-load");   // snowtale 的实载在途
+  h.client.publish(docV2({ revision: 2, activeThemeId: "builtin.native" }));   // 用户切到默认
+  load.done({ ok: false, error: "exec_timeout" });                          // 这时它才失败
+  assert.deepEqual(h.session.status(), { themeId: "builtin.native", lockDigest: null, state: "idle", instances: [], lastFault: null }, "不记 fault");
+  /* 对照：快照没换走时照常记 fault（回到默认后的下一份快照清掉） */
+  const h2 = sessionHarness({ doc: docV2({ revision: 1, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.0.0", digest: "d1" } }) });
+  h2.client.requests.find((r) => r.action === "theme-load").done({ ok: false, error: "exec_timeout" });
+  assert.equal(h2.session.status().state, "failed");
+});

@@ -69,7 +69,7 @@ test("真桥栈：trial → hello/mount 过桥 → 真包首帧 → theme-ready 
   let trial = null;
   for (let i = 0; i < 600 && !trial; i++) { await h.flush(4); trial = trialEvent(wc); }
   assert.ok(trial, "走到试用");
-  const boot = wc.isoCalls[wc.isoCalls.length - 1].code;
+  const bootPre = wc.isoCalls[wc.isoCalls.length - 2].code, boot = wc.isoCalls[wc.isoCalls.length - 1].code;   /* BOOT 段＋固定脚本体段 */
 
   /* 2) 两个世界共享一份 DOM；出站消息一律 structuredClone 后派发给两个世界的 message 监听 */
   const dom = pack.makeThemeDom({}, { make2dContext: pack.makeCtxStub });
@@ -112,6 +112,7 @@ test("真桥栈：trial → hello/mount 过桥 → 真包首帧 → theme-ready 
   }
   const packWorld = mkWorld(Object.create(dom.win));   /* 隔离世界：只有标准全局与共享 DOM，没有插件闭包名 */
   const ctxB = vm.createContext({ window: packWorld.win, document: dom.doc, performance: dom.win.performance, setTimeout, clearTimeout, console });
+  vm.runInContext(bootPre, ctxB, { filename: "zusage-theme://boot", timeout: 10000 });
   assert.equal(vm.runInContext(boot, ctxB, { filename: "zusage-theme://pkg", timeout: 10000 }), trial.instance, "引导脚本在隔离世界激活真包");
   const mainWorld = mkWorld({ setTimeout, clearTimeout, crypto: webcrypto, performance: dom.win.performance });   /* 主世界：Core 会话 */
   const ctxA = vm.createContext({ window: mainWorld.win, document: dom.doc, setTimeout, clearTimeout });

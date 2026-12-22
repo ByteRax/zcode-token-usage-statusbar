@@ -11,7 +11,7 @@ var LK = "schema themeId version hostApi catalogSequence catalogDigest packages 
 var PK = ["id", "version", "rawSha256", "rawBytes"], CK = ["activeThemeId", "runtime", "settings"];
 var SK = ["schema", "key", "fields", "defaults", "stats"], QK = ["quality"], RK = ["protocol", "expectedRevision"];
  
-var CATALOG = [{ id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.5.4", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.5.4", "snowtale.schema@1.1.1"], bytes: { raw: 1770910, compressed: 382772 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.1", packages: ["frostrink@1.1.1", "frostrink.schema@1.0.2"], bytes: { raw: 295508, compressed: 68474 } }];
+var CATALOG = [{ id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.5.5", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.5.5", "snowtale.schema@1.1.1"], bytes: { raw: 1771370, compressed: 382790 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.2", packages: ["frostrink@1.1.2", "frostrink.schema@1.0.2"], bytes: { raw: 295555, compressed: 68519 } }];
 var IDS = new Set(CATALOG.map(t => t.id));
 var obj = v => v !== null && typeof v === "object" && !Array.isArray(v), sv = v => typeof v === "string";
 var has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
@@ -119,6 +119,8 @@ var CK2 = RK.concat(["themeId", "lock", "settings"]);
 var validateCommit = q => { try { return (revReq(q, RK.concat(["themeId", "lock"])) || revReq(q, CK2) && obj(q.settings)) && isId(q.themeId) && validateLock(q.lock); } catch (e) { return false; } };
 var validateRollback = q => { try { return revReq(q, RK); } catch (e) { return false; } };
  
+var validatePrune = q => { try { return revReq(q, RK.concat(["themeId"])) && isId(q.themeId); } catch (e) { return false; } };
+ 
 var base = (doc, id) => ({ schemaVersion: 2, revision: doc.revision, activeThemeId: id, lock: doc.lock, previous: doc.previous, runtime: doc.runtime, settings: doc.settings });
 function applyDoc(doc, q, schemas) {
  try {
@@ -144,6 +146,14 @@ function commitDoc(doc, themeId, lock, settings) {
  } catch (e) { return null; }
 }
  
+function prunePreviousDoc(doc, themeId) {
+ try {
+ if (!validate(doc) || !isId(themeId) || doc.previous === null || doc.previous.themeId !== themeId) return null;
+ var next = base(doc, doc.activeThemeId); next.previous = null;
+ return validate(next) ? next : null;
+ } catch (e) { return null; }
+}
+ 
 function rollbackDoc(doc) {
  try {
   if (!validate(doc) || doc.previous === null) return null;
@@ -154,6 +164,6 @@ function rollbackDoc(doc) {
 var defaults = () => ({ schemaVersion: 2, revision: 0, activeThemeId: "builtin.native", lock: null, previous: null, runtime: { quality: "adaptive" }, settings: {} });
 var catalog = () => JSON.parse(JSON.stringify(CATALOG));
 function zuThemeContract() {
- return { schemaVersion: 2, catalog, defaults, validate, validateLock, validateSchemaAsset, validateSettings, migrateSettings, validateApply, validateCommit, validateRollback, canonicalJson, lockDigest, applyDoc, commitDoc, rollbackDoc };
+ return { schemaVersion: 2, catalog, defaults, validate, validateLock, validateSchemaAsset, validateSettings, migrateSettings, validateApply, validateCommit, validateRollback, validatePrune, canonicalJson, lockDigest, applyDoc, commitDoc, rollbackDoc, prunePreviousDoc };
 }
 module.exports = { zuThemeContract, parseThemeJson };

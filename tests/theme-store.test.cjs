@@ -280,6 +280,36 @@ test("apply only allows the current theme or builtin.native and moves lock to pr
   assert.equal(store.get().doc.revision, 3);
 });
 
+test("prunePrevious（卸载事务）：previous 属于被删主题才清空并递增 revision；别的主题不改；revision 不等冲突；坏请求拒绝", async t => {
+  const root = makeRoot(t, "theme-prune-previous-");
+  const store = createThemeStore({ root, contract, python: pythonExe() });
+  const lock = makeLock("snowtale", "1.0.0");
+  assert.equal((await store.commit({ protocol: 1, expectedRevision: 0, themeId: "snowtale", lock, settings: SNOW_SETTINGS })).doc.revision, 1);
+  assert.equal((await store.apply({ protocol: 1, expectedRevision: 1,
+    candidate: { activeThemeId: "builtin.native", runtime: { quality: "eco" }, settings: { snowtale: SNOW_SETTINGS } } })).doc.revision, 2);
+  assert.equal(store.get().doc.previous.digest, lock.digest);
+  const before = fs.readFileSync(path.join(root, "theme-config.json"));
+  /* 不是该主题：不改文档、不动盘上字节 */
+  const other = await store.prunePrevious({ protocol: 1, expectedRevision: 2, themeId: "frostrink" });
+  assert.deepEqual([other.ok, other.changed, other.doc.previous.digest], [true, false, lock.digest]);
+  assert.ok(fs.readFileSync(path.join(root, "theme-config.json")).equals(before));
+  /* revision 不等：冲突、不写 */
+  assert.equal((await store.prunePrevious({ protocol: 1, expectedRevision: 1, themeId: "snowtale" })).error, "revision_conflict");
+  assert.ok(fs.readFileSync(path.join(root, "theme-config.json")).equals(before));
+  /* 坏形状：拒绝 */
+  assert.equal((await store.prunePrevious({ protocol: 1, expectedRevision: 2, themeId: "builtin.native" })).error, "invalid_config");
+  assert.equal((await store.prunePrevious({ protocol: 1, expectedRevision: 2 })).error, "invalid_config");
+  /* 正确卸载事务：previous 清空、revision+1，活动主题／runtime／主题偏好／原文件其余内容不变 */
+  const pruned = await store.prunePrevious({ protocol: 1, expectedRevision: 2, themeId: "snowtale" });
+  assert.deepEqual([pruned.ok, pruned.changed, pruned.doc.previous, pruned.doc.revision, pruned.doc.activeThemeId, pruned.doc.lock], [true, true, null, 3, "builtin.native", null]);
+  assert.deepEqual(pruned.doc.runtime, { quality: "eco" });
+  assert.deepEqual(pruned.doc.settings, { snowtale: SNOW_SETTINGS });
+  assert.deepEqual(store.get().doc, pruned.doc);
+  assert.equal((await store.rollback({ protocol: 1, expectedRevision: 3 })).error, "no_previous");
+  /* 幂等：再来一次不改 */
+  assert.deepEqual([ (await store.prunePrevious({ protocol: 1, expectedRevision: 3, themeId: "snowtale" })).changed, store.get().doc.revision], [false, 3]);
+});
+
 test("settings are validated against the schema objects passed by the caller", async t => {
   const root = makeRoot(t, "theme-settings-");
   const store = createThemeStore({ root, contract, python: pythonExe() });
