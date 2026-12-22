@@ -40,9 +40,17 @@ const SNOW_SETTINGS = { ...SNOW_SCHEMA.defaults };
 test("contract exposes the v2 schema version, static catalog and default document", () => {
   assert.equal(contract.schemaVersion, 2);
   const [entry] = contract.catalog();
+  /* 版本与依赖键随包入口声明同源取值（90-entry 的 PKG_VERSION 与 __raxRequire 行）：
+   * 目录若漏随包升版（2026-12-22 theme_pkg.py PACKAGES 同类漏改），这里直接红而不是等发布链炸。 */
+  const entrySrc = fs.readFileSync(path.join(__dirname, "..", "src", "theme-pack", "snowtale", "90-entry.js"), "utf8");
+  const declared = (re) => { const m = re.exec(entrySrc); if (!m) throw new Error("90-entry declaration lost: " + re); return m[1]; };
+  const sv = declared(/var PKG_VERSION = "([^"]+)";/);
+  const pv = declared(/__raxRequire\("pixi@([^"]+)"\)/);
+  const fv = declared(/__raxRequire\("fx@([^"]+)"\)/);
+  const kv = declared(/__raxRequire\("snowtale\.schema@([^"]+)"\)/);
   assert.deepEqual(entry, { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" },
     blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" },
-    hostApi: 1, version: "1.3.2", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.3.2", "snowtale.schema@1.1.1"],
+    hostApi: 1, version: sv, packages: ["pixi@" + pv, "fx@" + fv, "snowtale@" + sv, "snowtale.schema@" + kv],
     bytes: entry.bytes });   // bytes 由 theme_pkg.py build 回填闭包实测值：只锁形状，不写死数字
   assert.deepEqual(Object.keys(entry.bytes).sort(), ["compressed", "raw"]);
   assert.ok(Number.isSafeInteger(entry.bytes.raw) && entry.bytes.raw >= 0 && Number.isSafeInteger(entry.bytes.compressed) && entry.bytes.compressed >= 0);
