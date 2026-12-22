@@ -1340,11 +1340,12 @@
       ov.__zuMpEsc = onEsc;
       return ov;
     }
-    /* v652 联系与支持弹窗：设置底栏入口（specs/contact-support.md），同一弹窗并排展示「联系我」与
-     * 「打赏我」两张透明底艺术二维码（内嵌资源按宿主主题取深/浅版，纯本地零联网；单视图无放大态，
-     * 196px 普通态即可扫）。艺术码加载失败自动降级同类型标准码一次，标准码再失败给占位与重试
-     * （不循环、不跨卡替换，live region 播报）。生命周期令牌 = gen（弹窗代际：关闭/主题换装递增）×
-     * cardAttempt（每卡尝试序号）× img.isConnected，所有异步 load/error 回调先核验再动 DOM；
+    /* v652 联系与支持弹窗：设置底栏入口（specs/contact-support.md），同一弹窗并排展示二维码卡——
+     * v864 起三卡（联系我 / 打赏我 / 领红包）等宽等高、绿金红三色强调；艺术码按宿主主题取深/浅版，纯本地零联网。
+     * 二维码可点击放大：弹窗内预览层展示白底黑白标准码（最高扫码兼容）；Escape 分层——第一次关预览、
+     * 第二次关弹窗，关预览后焦点回到原二维码按钮。艺术码加载失败自动降级同类型标准码一次，标准码再失败
+     * 给占位与重试（不循环、不跨卡替换，live region 播报）。生命周期令牌 = gen（弹窗代际：关闭/主题换装
+     * 递增）× cardAttempt（每卡尝试序号）× img.isConnected，所有异步 load/error 回调先核验再动 DOM；
      * 焦点打开落关闭钮、Tab 循环、关闭经 mpWaiters 还焦入口；状态不持久化、不写任何配置。 */
     function openContactSupportModal() {
       /* 重复打开：no-op，聚焦当前弹窗 */
@@ -1354,31 +1355,59 @@
         return mpModal;
       }
       var triggerEl = (document.activeElement && document.activeElement !== document.body) ? document.activeElement : (panel.querySelector(".zu-settings-contact") || null);
+      /* 卡片数据驱动：类型（对应 ZU_CS_QR_ASSETS 键）、图标、标题、说明与放大预览文案全在这张表里 */
       var ZU_CS_META = [
-        { type: "contact", icon: "chat", accent: "zu-cs-ico-contact", title: L("联系我", "Contact me"),
-          hint: L("微信扫码 · 交流与建议", "Scan with WeChat · Feedback & discussion") },
-        { type: "support", icon: "coffee", accent: "zu-cs-ico-support", title: L("打赏我", "Support me"),
-          hint: L("微信扫码 · 请作者喝杯咖啡", "Scan with WeChat · Buy the author a coffee") }
+        { type: "contact", icon: "chat", title: L("联系我", "Contact Me"),
+          hint: L("微信扫码 · 交流与建议", "WeChat · Feedback"),
+          previewTitle: L("微信联系作者", "Contact via WeChat"),
+          previewHint: L("微信扫一扫添加作者", "Scan with WeChat to contact the author"),
+          alt: L("微信二维码", " WeChat QR code") },
+        { type: "support", icon: "coffee", title: L("打赏我", "Buy Me a Coffee"),
+          hint: L("微信扫码 · 请我喝杯咖啡", "WeChat · Buy me a coffee"),
+          previewTitle: L("微信赞赏作者", "Support via WeChat"),
+          previewHint: L("微信扫一扫赞赏作者", "Scan with WeChat to support the author"),
+          alt: L("微信二维码", " WeChat QR code") },
+        { type: "redpacket", icon: "redpacket", title: L("领红包", "Claim a Reward"),
+          hint: L("支付宝扫码 · 领取红包", "Alipay · Claim a reward"),
+          previewTitle: L("支付宝扫码领红包", "Claim an Alipay Reward"),
+          previewHint: L("打开支付宝扫一扫领取红包", "Scan with Alipay to claim your reward"),
+          previewNote: L("红包金额及领取条件以支付宝活动页面为准。", "Rewards and eligibility are subject to the terms shown in Alipay."),
+          alt: L("支付宝红包二维码", " Alipay reward QR code") }
       ];
       var OVERVIEW_TITLE = L("联系与支持", "Contact & Support");
       var bodyHtml = '<div class="zu-cs-overview"><p class="zu-cs-sub">' +
-        L("欢迎交流使用体验，感谢每一份对开源项目的支持。", "Feedback and discussion are welcome. Thank you for every bit of support for this open-source project.") + '</p><div class="zu-cs-cards">';
+        L("欢迎交流使用体验，感谢你对开源项目的支持。", "Feedback is welcome. Thank you for supporting this open-source project.") + '</p><div class="zu-cs-cards">';
       for (var mi = 0; mi < ZU_CS_META.length; mi++) {
         var mm = ZU_CS_META[mi];
-        bodyHtml += '<article class="zu-cs-card zu-cs-card-' + mm.type + '"><h3 class="zu-cs-card-title"><span class="zu-cs-ico ' + mm.accent + '" aria-hidden="true">' + zuIcon(mm.icon, 17) + '</span>' + mm.title + '</h3>' +
+        bodyHtml += '<article class="zu-cs-card zu-cs-card-' + mm.type + '"><h3 class="zu-cs-card-title"><span class="zu-cs-ico" aria-hidden="true">' + zuIcon(mm.icon, 17) + '</span>' + mm.title + '</h3>' +
           '<div class="zu-cs-qrbox" data-zu-cs-box="' + mm.type + '"></div>' +
           '<p class="zu-cs-hint">' + mm.hint + '</p></article>';
       }
       bodyHtml += '</div></div>' +
         /* v685 名单互切入口（specs/supporters.md）：内容底部、上边框分隔的单行按钮，单层切换到名单弹窗；
          * 移动远控页不渲染（与底栏入口同门，TEST-MATRIX IPC02） */
-        ((typeof mobileMode !== "undefined" && mobileMode) ? "" : '<div class="zu-cs-supnav"><button type="button" class="zu-cs-supnav-btn">' + L("查看支持者名单", "View supporters") + ' ›</button></div>') +
-        '<p class="zu-cs-live zu-cs-sr" role="status" aria-live="polite"></p>';
+        ((typeof mobileMode !== "undefined" && mobileMode) ? "" : '<div class="zu-cs-supnav"><button type="button" class="zu-cs-supnav-btn">' + L("查看支持者名单", "View supporters") + ' <span class="zu-cs-supnav-arrow" aria-hidden="true">›</span></button></div>') +
+        '<p class="zu-cs-live zu-cs-sr" role="status" aria-live="polite"></p>' +
+        /* 放大预览层（v864）：盖在弹窗内容区之上，标题/说明/标准码由 openPreview 按卡片填入 */
+        '<div class="zu-cs-preview" hidden>' +
+          '<div class="zu-cs-preview-head">' +
+            '<button type="button" class="zu-cs-preview-back">' + zuIcon("left", 14) + L("返回", "Back") + '</button>' +
+            '<div class="zu-cs-preview-title"></div>' +
+            '<button type="button" class="zu-cs-preview-close" aria-label="' + L("关闭", "Close") + '">✕</button>' +
+          '</div>' +
+          '<div class="zu-cs-preview-body">' +
+            '<div class="zu-cs-preview-qrbox"><img class="zu-cs-preview-img" alt="" draggable="false"></div>' +
+            '<p class="zu-cs-preview-hint"></p>' +
+            '<p class="zu-cs-preview-note"></p>' +
+          '</div></div>';
 
       var gen = 0;                                  /* 弹窗代际：主题换装/清理时递增，旧回调一律丢弃 */
-      var cardStyle = { contact: "art", support: "art" };   /* 当前生效样式；主题切换保持标准码选择 */
-      var cardFailed = { contact: false, support: false };  /* 该卡 art→standard 链耗尽，等待重试 */
-      var cardAttempt = { contact: 0, support: 0 };
+      var cardStyle = {}, cardFailed = {}, cardAttempt = {};
+      for (var si = 0; si < ZU_CS_META.length; si++) {   /* 当前样式 / 链是否耗尽 / 尝试序号，按卡片类型分键 */
+        cardStyle[ZU_CS_META[si].type] = "art";
+        cardFailed[ZU_CS_META[si].type] = false;
+        cardAttempt[ZU_CS_META[si].type] = 0;
+      }
 
       function metaOf(type) {
         for (var i = 0; i < ZU_CS_META.length; i++) if (ZU_CS_META[i].type === type) return ZU_CS_META[i];
@@ -1416,7 +1445,8 @@
         return box;
       }
       /* 渲染一张二维码：按当前 cardStyle 装载；同一次尝试内 art 失败自动降级 standard 一次，
-       * standard 再失败置 cardFailed 并给占位（状态机 LoadingArt/LoadingStandard/Failed）。 */
+       * standard 再失败置 cardFailed 并给占位（状态机 LoadingArt/LoadingStandard/Failed）。
+       * 图片包在放大按钮里（整码可点，data-zu-cs-qr 供弹窗级委托识别）。 */
       function renderQr(container, type) {
         if (!container) return;
         container.innerHTML = "";
@@ -1426,9 +1456,15 @@
           return;
         }
         var meta = metaOf(type);
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "zu-cs-qrbtn";
+        btn.setAttribute("data-zu-cs-qr", type);
+        btn.setAttribute("data-tip", L("点击放大二维码", "Click to enlarge QR code"));
+        btn.setAttribute("aria-label", meta.title + L("（点击放大二维码）", " (click to enlarge)"));
         var img = document.createElement("img");
         img.className = "zu-cs-img";
-        img.alt = meta.title + L("微信二维码", " WeChat QR code");
+        img.alt = meta.title + meta.alt;
         img.draggable = false;
         var myGen = gen, myAttempt = ++cardAttempt[type], seq = 0;
         function alive() { return myGen === gen && myAttempt === cardAttempt[type] && ov.isConnected && img.isConnected; }
@@ -1449,19 +1485,101 @@
           container.appendChild(failBox(type));
           setLive(meta.title + L("二维码加载失败", " QR code failed to load"));
         });
-        container.appendChild(img);
+        btn.appendChild(img);
+        container.appendChild(btn);
         assign(cardStyle[type] === "standard" ? assetOf(type, "standard") : assetOf(type, "art"));
       }
       var ov = openMpShell(OVERVIEW_TITLE, bodyHtml);
       ov.classList.add("zu-cs-ov");   /* openMpShell 写死 className，弹窗专属样式靠此后加类生效（v342 同款） */
-      /* Tab 焦点循环（捕获相，随弹窗清理摘除） */
+      var modal = ov.querySelector(".zu-mp-modal");
+      var head = ov.querySelector(".zu-mp-head");
+      var overview = ov.querySelector(".zu-cs-overview");
+      var previewLayer = ov.querySelector(".zu-cs-preview");
+      var pvTitle = ov.querySelector(".zu-cs-preview-title");
+      var pvImg = ov.querySelector(".zu-cs-preview-img");
+      var pvHint = ov.querySelector(".zu-cs-preview-hint");
+      var pvNote = ov.querySelector(".zu-cs-preview-note");
+      var previewType = "", previewReturn = null;
+      /* 预览图加载失败（内嵌 data URI，概率极低）：藏图并经 live region 播报，下次打开预览时清空重取 */
+      pvImg.addEventListener("error", function () {
+        if (!previewType) return;
+        pvImg.hidden = true;
+        setLive(L("二维码加载失败", " QR code failed to load"));
+      });
+      /* 放大预览：只换资源与文案、不重建节点；总览区与标题栏置 inert＋aria-hidden，焦点落「返回」 */
+      function openPreview(type, fromBtn) {
+        var meta = metaOf(type);
+        var src = assetOf(type, "standard");
+        if (!src || cardFailed[type]) return;
+        previewType = type;
+        previewReturn = fromBtn || null;
+        pvTitle.textContent = meta.previewTitle;
+        pvHint.textContent = meta.previewHint;
+        pvNote.textContent = meta.previewNote || "";
+        pvNote.hidden = !meta.previewNote;
+        pvImg.alt = meta.previewTitle + meta.alt;
+        pvImg.hidden = false;
+        setLive("");
+        pvImg.src = src;
+        head.setAttribute("inert", "");
+        head.setAttribute("aria-hidden", "true");
+        overview.setAttribute("inert", "");
+        overview.setAttribute("aria-hidden", "true");
+        modal.setAttribute("aria-label", meta.previewTitle);
+        previewLayer.hidden = false;
+        var back = ov.querySelector(".zu-cs-preview-back");
+        if (back && back.focus) back.focus();
+      }
+      function closePreview(restoreFocus) {
+        if (!previewType) return;
+        var type = previewType;
+        previewType = "";
+        previewLayer.hidden = true;
+        pvImg.removeAttribute("src");
+        head.removeAttribute("inert");
+        head.removeAttribute("aria-hidden");
+        overview.removeAttribute("inert");
+        overview.removeAttribute("aria-hidden");
+        modal.setAttribute("aria-label", OVERVIEW_TITLE);
+        if (restoreFocus) {
+          /* 原按钮已随主题换装重渲染时，回到同类型当前按钮 */
+          var target = previewReturn && previewReturn.isConnected !== false ? previewReturn : ov.querySelector('[data-zu-cs-qr="' + type + '"]');
+          if (target && target.focus) { try { target.focus(); } catch (e) { } }
+        }
+        previewReturn = null;
+      }
+      /* 点击放大：弹窗级委托（二维码按钮无逐卡监听）；预览层「返回」回总览并还焦，「✕」关整个弹窗 */
+      ov.addEventListener("click", function (e) {
+        var t = e.target;
+        var btn = t && t.closest ? t.closest("[data-zu-cs-qr]") : null;
+        if (btn) openPreview(btn.getAttribute("data-zu-cs-qr"), btn);
+      });
+      ov.querySelector(".zu-cs-preview-back").addEventListener("click", function () { closePreview(true); });
+      ov.querySelector(".zu-cs-preview-close").addEventListener("click", cleanupMpModal);
+      /* Escape 分层：接管壳的捕获相监听（同一位置、同一 flag，cleanupMpModal 照常摘除）——预览开着时
+       * 只关预览，否则沿用壳行为关整个弹窗；不叠第二个 Escape 监听 */
+      var shellEsc = ov.__zuMpEsc;
+      var onEsc = function (e) {
+        if (e.key !== "Escape") return;
+        if (previewType) {
+          e.preventDefault();
+          e.stopPropagation();
+          closePreview(true);
+          return;
+        }
+        shellEsc(e);
+      };
+      document.removeEventListener("keydown", shellEsc, true);
+      document.addEventListener("keydown", onEsc, true);
+      ov.__zuMpEsc = onEsc;
+      /* Tab 焦点循环（捕获相，随弹窗清理摘除）：预览开着时只在预览层内循环 */
       var tabTrap = function (e) {
         if (e.key !== "Tab") return;
-        var nodes = ov.querySelectorAll("button");
+        var nodes = (previewType ? previewLayer : ov).querySelectorAll("button");
         var els = [];
         for (var i = 0; i < nodes.length; i++) {
           var el = nodes[i];
-          if (el.hidden) continue;
+          if (el.hidden || (el.closest && el.closest("[hidden]"))) continue;   /* 自身或祖先隐藏（如收起的预览层）不可达 */
           if (typeof el.getClientRects === "function" && el.getClientRects().length === 0) continue;
           els.push(el);
         }
@@ -1482,7 +1600,7 @@
       }
       mpWaiters.push(csCleanup);
       /* 主题换装：包装 mpModalThemeSync（壳自带 zu-light 同步之后追加）——艺术码重取当前主题资源并
-       * 递增 gen 作废旧回调；保持标准码选择（状态机 Theme changed）。 */
+       * 递增 gen 作废旧回调；保持标准码选择（状态机 Theme changed）。预览层只展示标准码，无需换装。 */
       var prevThemeSync = mpModalThemeSync;
       mpModalThemeSync = function (lite) {
         if (prevThemeSync) prevThemeSync(lite);

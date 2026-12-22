@@ -2,8 +2,25 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v854";   // v853 old → v854 new（生成性能浮层紧凑化二轮：定位与样式共用同一对档位属性、三级高度策略都不盖锚点、低高度态自然高按布局环境签名失效；极低高度档改为只占锚点一侧并内部滚动（盖住速度格会让浮层反复开关直到卡死）；窄屏分档改按 HUD 内容宽 650／540／440，请求数与模型数并成一格、占比排序入口保留；字号可读性下限与统计行高随字号；模型名适配缓存键带字体签名、榜单级消歧、字素安全截断、行按钮补完整 aria-label、读取改两级缓存；气泡走廊——指针移进伸出浮层的气泡不再丢悬停）
-    // 上一版（主线）：v852 old → v853 new（生成性能浮层紧凑化：默认 760×400 CSS px（原 960×530，面积约减 40%），按视口四档 800×420／760×400／720×380／680×360；字号在 HUD 根上收一档（正文 12、说明 11、图表标签 10.5、主值 24、统计数字 16），统计行定高、各状态与档位间外层尺寸一致；左栏行高 35→24、760 宽下完整显示 6 行；模型名与图例 chip 放不下时换「家族…后缀」智能省略；柱状图数值标签单排放不下时按顶边对齐叠一排、顶部留白按真实高度换算；柱宽上限 24→20、节点与柱顶圆角同步收小；窄屏渐进收起阈值随新宽度改为 680／540）
+    var VERSION = "v866";   // v865 old → v866 new（撞号顺延：二轮原选的 v854 已被主线占用、顺延到 v866；生成性能浮层紧凑化二轮：定位与样式共用同一对档位属性、三级高度策略都不盖锚点、低高度态自然高按布局环境签名失效；极低高度档改为只占锚点一侧并内部滚动（盖住速度格会让浮层反复开关直到卡死）；窄屏分档改按 HUD 内容宽 650／540／440，请求数与模型数并成一格、占比排序入口保留；字号可读性下限与统计行高随字号；模型名适配缓存键带字体签名、榜单级消歧、字素安全截断、行按钮补完整 aria-label、读取改两级缓存；气泡走廊——指针移进伸出浮层的气泡不再丢悬停）
+    // 上一版（主线）：v864 old → v865 new（1031 号 PR 与 main 的 1034 号 PR 并档收口：VERSION 台账双链合并——1034 号 PR 的红包卡条目为 v864 正典、雪堤线 v852–v863 转为历史链保留；
+    //   本号只为并档占位，无独立功能变更； SnowFX 5.0 审查修复（patch 事务返回形状、GPU WGSL 死链、渲染两后端对齐、贴地摩擦方向）随本 PR 进 main）
+    // 上一版（主线）：v852 old → v864 new（撞号顺延：v853 已被在途 1030 号 PR 认领，在途 1031 号 PR 的分支台账已依次占到 v863；联系与支持弹窗三卡化——
+    //   新增「领红包」卡（支付宝扫码领红包，二维码资产由 scripts/build_contact_qr.py 从活动原始数据本地生成、Apple Vision 离线解码验收），
+    //   联系我/打赏我/领红包三卡等宽等高、绿金红三色强调走宿主 success/warning/danger Token；设置底栏入口改名「联系与支持 · 领红包」；
+    //   三个二维码均可点击放大——弹窗内预览层展示白底黑白标准码，Escape 分层（先关预览再关弹窗）并把焦点还回原二维码；
+    //   列数按弹窗内容宽容器查询降档（三栏→两栏→单栏），短屏内滚；零新增网络请求、零追踪）
+    // 上一版（雪堤线，1031 号 PR 链，与本地 main 的 18879c9d 同内容）：v862 old → v863 new（雪堤坡脚方角真因（读真机 __raxGeometrySnapshot 定案）：方角是**积雪**堆的——坡脚列基线落地了但容量仍按主 smoothstep 收（落地 taper 没进容量），deposit 的雪丘生长又把它抬回满厚度，坡脚积雪 20px 堆成垂直边；容量改为 ×taper 收到 0.6px 并给坡脚／内侧收口带的列打 gapCapped（雪丘不得抬回）（2026-12-22）；静态目录字节随之更新，常驻体积不变）
+    // 上一版（雪堤线）：v861 old → v862 new（雪堤坡脚方角：v861 的落地坡在 lift≈1.7px 处被分段谓词垂直截止（落地列无雪不算地形列）、底顶点 padBot 又让坡脚 alpha≈0.7 不淡出——39 段尾吞紧邻的坡脚列画到 0（occluders 投影下的卡下列不吞）、41 坡脚列按 lift 收窄 padBot 让 thick→0 被着色器丢弃、堤体名义基线放大只给坡身（2026-12-22 真机复量）；静态目录字节随之更新，常驻体积不变）
+    // 上一版（雪堤线）：v860 old → v861 new（雪堤外端坡脚落地：v860 的「外推到雪视口缘＋封口裙」在真机无效——雪视口右缘同样内缩 16px，外推量恒 0、右缘仍有 20px 背景缝；改为堤峰内收 FOOT＝max(pile 边缘内缩量, 0.35×峰高)、外端 16px 内加落地 smoothstep，坡脚在 pile 边缘落到 ≈0，雪堆以自然坡脚收尾不再直壁贴背景（封口裙代码撤回）（2026-12-22 用户续做）；静态目录字节随之更新，常驻体积不变）
+    // 上一版（雪堤线）：v859 old → v860 new（雪景两修：①除雪后右侧黑色竖条＝地面 pile 右端比窗格内缩 16px，堤峰落在 pile 边缘、推平回长后 pile→窗缘成直壁黑缝——堤峰外推到雪视口缘（bankExtendL/R）＋39 封口裙节点填满空隙；②树／雪人只在左侧＝分配器锚侧恒左 30%＋树请求点 0.3×0.55＋雪人 0.16 硬编码——改为按请求点定锚侧、地面左右空地各种一棵树、自动雪人按伙伴序号左右轮换（2026-12-22 用户）；静态目录字节随之更新，常驻体积不变）
+    // 上一版（雪堤线）：v858 old → v859 new（雪景两连修：①黑色竖纹＝踩实把列高压穿成地形列、填充体在着色器退化成贴地暗色——地形列填充体名义厚度放大（v 钳 0.65 中调雪体）＋踩实保底 0.4px 不再踩穿；②铲车推平改整条清到 0（原 15% 残根＋75s 回长太快，用户看着没清）＋回长放慢 tau 150s（2026-12-21 用户：黑色依旧＋除雪车没清空两侧高雪堆）；静态目录字节随之更新，常驻体积不变）
+    // 上一版（雪堤线）：v857 old → v858 new（雪景脚印去黑：伙伴站立不再原地盖章（与上次盖印位移 ≥5px 才落印）＋印迹 alpha 0.55→0.24＋寿命 30s→12s——原地同位印叠成黑团、来回散步叠成黑带（2026-12-21 用户：雪堆上黑色的东西太丑）；静态目录字节随之更新，常驻体积不变）
+    // 上一版（雪堤线）：v855 old → v856 new（雪景铲车推平两侧雪堤：刀口过境把堤高削到残根（≥2px 或 15%）并喷雪屑，之后按 tau 75s 慢回长设计堤形——两侧雪堆从永久地形改为「清扫↔积累」循环（2026-12-21 用户：除雪时两侧的雪堆雪丘没有清理掉）；堤不在账本、推平回长不动守恒；静态目录字节随之更新，常驻体积不变）
+    // 上一版（雪堤线）：v854 old → v855 new（雪景窄窗防遮框：靠墙雪堤跳过被控件压住的列——地面 pile 横贯全窗时堤跨 316px 会伸进输入框正下方，堤体（fb 填到底）整段画在卡片上（2026-12-21 用户：窗口缩小后两侧积雪遮盖输入框）；堤只留在卡片两侧空地、空地坡形照旧；静态目录字节随之更新，常驻体积不变）
+    // 上一版（雪堤线）：v853 old → v854 new（雪景脚印跟脚走：步印记录加 dx/dy 左右脚交替与 rx/ry 印面尺寸——按物种脚宽表 BUDDY_FOOT_W×scale 折算、渲染按元数据落印，不再全是同一个 4.2×1.7 中心点（2026-12-21 用户：印子和雪人的脚对不上）；无元数据的盖印退回固定小印；静态目录字节随之更新，常驻体积不变）
+    // 上一版（雪堤线）：v852 old → v853 new（雪景 AI 联动可感化：相位基线 0.4/0.3→0.55/0.45、平均风 +130px/s·level、慢摆 ±150px/s·12.6s、落速 ×(1+0.45·level)、安静态入场暴雪一阵（12s 冷却）——用户默认暴雪强风下原幅度淹没在基线天气里（2026-12-21 用户反馈感知不到）；开场一阵借既有暴雪配额语义；静态目录字节随之更新，常驻体积不变）
+    // 上一版（主线，1030 号 PR 一轮）：v852 old → v853 new（生成性能浮层紧凑化：默认 760×400 CSS px（原 960×530，面积约减 40%），按视口四档 800×420／760×400／720×380／680×360；字号在 HUD 根上收一档（正文 12、说明 11、图表标签 10.5、主值 24、统计数字 16），统计行定高、各状态与档位间外层尺寸一致；左栏行高 35→24、760 宽下完整显示 6 行；模型名与图例 chip 放不下时换「家族…后缀」智能省略；柱状图数值标签单排放不下时按顶边对齐叠一排、顶部留白按真实高度换算；柱宽上限 24→20、节点与柱顶圆角同步收小；窄屏渐进收起阈值随新宽度改为 680／540）
     // 上一版（主线）：v851 old → v852 new（资源与性能监控加「主题」页签：动态主题包跑在隔离世界、它自带的只读诊断钩子主世界读不到——主进程主题域新增只读动作 theme-diag
     //   经既有原语读一次 __raxThemeDiag／__raxSceneStats／__raxDiag；渲染端新分片 05-resmon-theme 只在页签打开期间搭 Tooltip 心跳采样，派生帧率／场景耗时／积雪上传速率，
     //   画三卡＋渲染／负载／资源／状态；原生主题、会话失败、文档隐藏、离开页签零请求，不翻 __raxSnowDebug、不改主题包与协议；主进程主题域是热换域，零重启生效）
@@ -1635,6 +1652,17 @@
       /* 底栏重启按钮的二次确认/发送中与更新区同款强调（.zu-rr-armed 由 syncUpdate 按 restartRequired 挂） */
       ".zu-settings .zu-settings-relaunch.zu-rr-armed{border-color:#ff6b57;color:#ff6b57}" +
       ".zu-settings .zu-settings-relaunch:disabled{opacity:.5;cursor:default}" +
+      /* v864 底栏「联系与支持 · 领红包」入口内构：主体色不变，分隔符次要文字色，红包段（图标＋文字）danger 同族强调色；
+       * 图标与文字间距 4px、分隔符两侧 8px；≤380px 隐藏装饰性红包图标、间距收到 6px，文字永不换行 */
+      ".zu-settings .zu-settings-contact{display:inline-flex;align-items:center;white-space:nowrap}" +
+      ".zu-settings .zu-settings-contact-sep{margin-left:8px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
+      ".zu-settings .zu-settings-contact-rp{display:inline-flex;align-items:center;gap:4px;margin-left:8px;color:var(--zu-ui-c-danger,var(--color-destructive,#ff8c83))}" +
+      ".zu-settings .zu-settings-contact-ico{display:inline-flex;align-items:center}" +
+      ".zu-settings .zu-settings-contact-ico svg{display:block}" +
+      "@media (max-width:380px){.zu-settings .zu-settings-contact-ico{display:none}.zu-settings .zu-settings-contact-rp{margin-left:6px}.zu-settings .zu-settings-contact-sep{margin-left:6px}}" +
+      /* 入口的 data-tip 纯 CSS 气泡（.zu-mp-tst 同款通道）；替代文本写法（/''）让生成内容不进无障碍名称 */
+      ".zu-settings .zu-settings-contact[data-tip]{position:relative}" +
+      ".zu-settings .zu-settings-contact[data-tip]:hover::after,.zu-settings .zu-settings-contact[data-tip]:focus-visible::after{content:attr(data-tip)/'';position:absolute;left:50%;bottom:calc(100% + 8px);transform:translateX(-50%);z-index:5;width:max-content;max-width:min(340px,80vw);padding:6px 10px;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:8px;background:var(--zu-ui-c-surface-alt,var(--color-popover,#20242e));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));font-size:calc(var(--ui-font-size,14px) - 2px);font-weight:400;line-height:1.5;white-space:normal;text-align:center;box-shadow:var(--zu-ui-sh-popover,0 6px 20px rgba(0,0,0,.35));pointer-events:none}" +
       /* v559 硬件传感器增强（Fastfetch 可选组件）卡片与 Tooltip 逐设备样式（全走设计 Token，窄屏自动折行无横向滚动） */
       ".zu-rc .zu-rc-ff-card{position:relative;padding:10px 12px}" +
       ".zu-rc .zu-rc-ff-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;min-width:0}" +
@@ -1663,34 +1691,85 @@
       ".zu-rc .zu-rc-ff-btn{max-width:100%;white-space:normal;text-align:center;overflow-wrap:anywhere}" +
       ".zu-rc .zu-rc-ff-live{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}" +
       ".zu-rc-tip .zu-rc-ff-srow{padding-left:10px;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));min-width:0;overflow-wrap:anywhere}" +
-      /* v652 联系与支持弹窗：复用 .zu-mp-ov/.zu-mp-modal 外壳（specs/contact-support.md）——单视图双卡、
-       * 196px 艺术码；≤460px 视口单列、短屏靠壳 max-height 内滚（v697：壳的高度帽改按视口留边，内滚容器是
-       * .zu-cs-overview）；颜色全走语义 Token
-       * （c-success/c-warning 两条强调色形态已在 GOLD_FORMS 登记）。 */
+      /* v652 联系与支持弹窗：复用 .zu-mp-ov/.zu-mp-modal 外壳（specs/contact-support.md）——v864 起三卡等宽等高
+       * （196px 艺术码）、绿/金/红三色强调（--zu-cs-accent 逐卡取宿主 success/warning/danger Token，随主题与
+       * 自定义主题翻转）、二维码点击放大预览；短屏靠壳 max-height 内滚（v697：高度帽按视口留边，内滚容器是
+       * .zu-cs-overview）；列数按弹窗内容宽降档（容器查询命中滚动容器 .zu-cs-overview：三栏→两栏→单栏，旧宿主按视口近似）；
+       * 颜色全走语义 Token（c-success/c-warning/c-danger 三条强调色形态已在 GOLD_FORMS 登记）。 */
       /* v697：壳的 76vh 只约束内容盒（content-box），内容高过它时先溢进下内边距、再画出圆角框外（隔离 Chromium 实测
-       * 800×400：卡片说明与导航行落在壳外 72px）；高度帽改按视口留 16px 上下边——壳是 content-box，帽要连 40px 内边距
-       * 与 2px 边框一起扣（100vh − 32 − 42），内容装得下时与原先一样不滚 */
-      ".zu-cs-ov .zu-mp-modal{width:min(520px,calc(100vw - 32px));padding:20px;gap:0;max-height:calc(100vh - 74px)}" +
+       * 800×400：卡片说明与导航行落在壳外 72px）——壳显式钉 border-box，帽=视口−48（上下各留 24px，含内边距与边框），
+       * 内容装得下时与原先一样不滚 */
+      ".zu-cs-ov .zu-mp-modal{box-sizing:border-box;width:min(880px,calc(100vw - 48px));padding:24px 26px;gap:0;border-radius:16px;max-height:calc(100vh - 48px);max-height:calc(100dvh - 48px);animation:zuCsOpen var(--zu-ui-dur-base,180ms) var(--zu-ui-ease,cubic-bezier(.2,0,0,1))}" +
+      ".zu-cs-ov{animation:zuSetFadeIn var(--zu-ui-dur-base,180ms) var(--zu-ui-ease,cubic-bezier(.2,0,0,1))}" +
+      "@keyframes zuCsOpen{from{opacity:0;transform:translateY(6px) scale(.985)}to{opacity:1;transform:none}}" +   /* 入场结束不留 transform，二维码回到像素对齐 */
+      ".zu-cs-ov .zu-mp-title{font-size:calc(var(--ui-font-size,14px) + 4px);line-height:1.4}" +
+      ".zu-cs-ov .zu-mp-close{top:22px;right:22px;width:28px;height:28px;display:grid;place-items:center;padding:0;border-radius:8px;font-size:var(--ui-font-size,14px)}" +
+      ".zu-cs-ov .zu-mp-close:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}" +
       /* 短屏内滚落在这里：纵向 flex 子项缺省 min-height:auto 不收缩，要能缩、能滚（.zu-sup-body 同款做法） */
       ".zu-cs-overview{min-height:0;overflow-y:auto}" +
+      ".zu-cs-ov .zu-cs-overview{container-type:inline-size}" +   /* 降列断点的容器＝滚动容器自己；经典滚动条宽度由阈值预留（见下方断点注释） */
       ".zu-cs-overview[hidden]{display:none}" +   /* 作者显隐压过 UA（.zu-update-progress 同款先例） */
-      ".zu-cs-sub{margin:2px 0 16px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 2px)}" +
-      ".zu-cs-cards{display:grid;grid-template-columns:1fr 1fr;gap:16px}" +
-      ".zu-cs-card{position:relative;min-width:0;padding:12px 10px 13px;text-align:center;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));border-radius:8px}" +
-      ".zu-cs-card-title{display:flex;align-items:center;justify-content:center;gap:7px;margin:0 0 11px;font-weight:600;font-size:var(--ui-font-size,14px);color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))}" +
-      ".zu-cs-ico{display:inline-flex;flex:0 0 auto}" +
-      ".zu-cs-ico-contact{color:var(--zu-ui-c-success,var(--color-success,#3ccf9a))}" +
-      ".zu-cs-ico-support{color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76))}" +
-      ".zu-cs-qrbox{width:min(196px,100%);aspect-ratio:1;margin:0 auto;min-width:0}" +
+      ".zu-cs-sub{margin:8px 0 20px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 1px);line-height:1.5}" +
+      ".zu-cs-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}" +
+      /* 卡片底＝不透明表面层（表面色＋悬停色叠层，观感同旧版半透明卡），二维码区复用同一底色——二维码
+       * 不再透出壳的毛玻璃底与页面内容，背景始终稳定 */
+      ".zu-cs-card{--zu-cs-accent:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));position:relative;min-width:0;padding:18px 16px 20px;text-align:center;" +
+      "background-color:var(--zu-ui-c-surface,var(--color-card,#13161e));background-image:linear-gradient(var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06))),var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06))));" +
+      "border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));border-radius:12px;transition:transform var(--zu-ui-dur-base,180ms) ease-out,border-color var(--zu-ui-dur-base,180ms) ease-out,box-shadow var(--zu-ui-dur-base,180ms) ease-out}" +
+      ".zu-cs-card-contact{--zu-cs-accent:var(--zu-ui-c-success,var(--color-success,#3ccf9a))}" +
+      ".zu-cs-card-support{--zu-cs-accent:var(--zu-ui-c-warning,var(--color-warning,#e0ae76))}" +
+      ".zu-cs-card-redpacket{--zu-cs-accent:var(--zu-ui-c-danger,var(--color-destructive,#ff8c83))}" +
+      /* 悬停（仅支持 hover 的设备）：上浮 2px＋边框转强调色＋由边缘向内衰减的极淡强调色光晕＋标题图标微亮；
+       * 不平铺整卡淡底——那样会在二维码稳定底四周留出一圈色差方块；光晕到二维码区已衰减为 0，二维码尺寸/颜色/背景不变 */
+      "@media (hover:hover){.zu-cs-card:hover{transform:translateY(-2px);border-color:color-mix(in srgb,var(--zu-cs-accent) 55%,transparent);box-shadow:inset 0 0 22px color-mix(in srgb,var(--zu-cs-accent) 14%,transparent)}.zu-cs-card:hover .zu-cs-ico{filter:brightness(1.12)}}" +
+      ".zu-cs-card-title{display:flex;align-items:center;justify-content:center;gap:8px;margin:0 0 16px;font-weight:600;font-size:calc(var(--ui-font-size,14px) + 2px);line-height:1.4;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))}" +
+      ".zu-cs-ico{display:inline-flex;flex:0 0 auto;color:var(--zu-cs-accent);transition:filter var(--zu-ui-dur-base,180ms) ease-out}" +
+      ".zu-cs-ico svg{display:block}" +
+      ".zu-cs-qrbox{width:min(196px,100%);aspect-ratio:1;margin:0 auto;min-width:0;" +
+      "background-color:var(--zu-ui-c-surface,var(--color-card,#13161e));background-image:linear-gradient(var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06))),var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06))))}" +
+      /* 二维码放大按钮：整码可点（提示走 data-tip 气泡），自身透明、不画底 */
+      ".zu-cs-qrbtn{display:block;width:100%;height:100%;padding:0;margin:0;border:0;border-radius:8px;background:transparent;cursor:zoom-in;font:inherit;color:inherit;-webkit-appearance:none;appearance:none}" +
       ".zu-cs-img{display:block;width:100%;height:100%;object-fit:contain}" +
-      ".zu-cs-hint{margin:10px 0 0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.5}" +
+      ".zu-cs-hint{margin:14px 0 0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 1px);line-height:1.5}" +
       ".zu-cs-qr-fail{width:100%;height:100%;display:grid;place-content:center;gap:8px;border:1px dashed var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:6px;cursor:default}" +
       ".zu-cs-failtext{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 2px)}" +
       ".zu-cs-btn{display:inline-flex;align-items:center;gap:6px;padding:4px 12px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.07)));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:6px;cursor:pointer}" +
       ".zu-cs-btn:hover{background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636))}" +
       ".zu-cs-sr{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}" +
       ".zu-cs-ov button:focus-visible,.zu-sup-ov button:focus-visible,.zu-sup-ov input:focus-visible,.zu-sup-ov select:focus-visible{outline:2px solid var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff));outline-offset:2px}" +
-      "@media (max-width:460px){.zu-cs-cards{grid-template-columns:1fr}.zu-cs-ov .zu-mp-modal{padding:16px}.zu-cs-qrbox{margin-left:auto;margin-right:auto;width:min(196px,100%)}}" +
+      ".zu-cs-qrbtn:focus-visible{outline-offset:-2px}" +   /* 二维码按钮外缘贴卡片内边距，焦点环画在内侧不出卡片 */
+      /* v864 data-tip 纯 CSS 气泡（.zu-mp-tst 同款通道：宿主内原生 title 不弹，v307 实证）——二维码放大按钮用；
+       * content 的替代文本写法（/''）让生成内容不进无障碍名称 */
+      ".zu-cs-qrbtn[data-tip]{position:relative}" +
+      ".zu-cs-qrbtn[data-tip]:hover::after,.zu-cs-qrbtn[data-tip]:focus-visible::after{content:attr(data-tip)/'';position:absolute;left:50%;bottom:calc(100% + 6px);transform:translateX(-50%);z-index:5;width:max-content;max-width:min(320px,80vw);padding:6px 10px;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:8px;background:var(--zu-ui-c-surface-alt,var(--color-popover,#20242e));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));font-size:calc(var(--ui-font-size,14px) - 2px);font-weight:400;line-height:1.5;white-space:normal;text-align:center;box-shadow:var(--zu-ui-sh-popover,0 6px 20px rgba(0,0,0,.35));pointer-events:none}" +
+      /* v864 放大预览层：盖在弹窗内容区之上（绝对定位铺满壳），白底黑白标准码取最高扫码兼容；
+       * 正文可纵滚，码的边长随视口高收缩（100dvh 不支持时回落 vh） */
+      ".zu-cs-preview{position:absolute;inset:0;display:flex;flex-direction:column;border-radius:inherit;overflow:hidden;background:var(--zu-ui-c-surface,var(--color-card,#13161e))}" +
+      ".zu-cs-preview[hidden]{display:none}" +   /* 显隐压过 UA（v687 同款教训：display:flex 类会盖掉 [hidden]） */
+      ".zu-cs-preview-head{display:flex;align-items:center;gap:8px;min-height:28px;padding-right:40px}" +
+      ".zu-cs-preview-back{display:inline-flex;align-items:center;gap:4px;flex:0 0 auto;min-height:28px;padding:2px 8px 2px 4px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 1px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));background:none;border:0;border-radius:6px;cursor:pointer}" +
+      ".zu-cs-preview-back:hover{color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}" +
+      ".zu-cs-preview-back svg{display:block}" +
+      ".zu-cs-preview-title{flex:1;min-width:0;font-weight:600;font-size:calc(var(--ui-font-size,14px) + 4px);line-height:1.4;color:var(--zu-ui-c-text,var(--color-foreground,#eef2f8));overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
+      ".zu-cs-preview-close{position:absolute;top:22px;right:22px;width:28px;height:28px;display:grid;place-items:center;padding:0;font:inherit;font-size:var(--ui-font-size,14px);line-height:1;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));background:none;border:0;border-radius:8px;cursor:pointer}" +
+      ".zu-cs-preview-close:hover{color:var(--zu-ui-c-text,var(--color-foreground,#fafafa));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}" +
+      ".zu-cs-preview-body{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;align-items:center;text-align:center;padding:16px 0 6px}" +
+      ".zu-cs-preview-qrbox{width:min(320px,100%,calc(100vh - 236px));width:min(320px,100%,calc(100dvh - 236px));aspect-ratio:1;flex:0 0 auto;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:12px;overflow:hidden}" +
+      ".zu-cs-preview-img{display:block;width:100%;height:100%;object-fit:contain}" +
+      ".zu-cs-preview-img[hidden]{display:none}" +
+      ".zu-cs-preview-hint{margin:16px 0 0;font-size:var(--ui-font-size,14px);line-height:1.5;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))}" +
+      ".zu-cs-preview-note{margin:6px 0 0;font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.5;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
+      ".zu-cs-preview-note[hidden]{display:none}" +
+      /* 列数按 .zu-cs-overview 的宽度降档（每档都保证码 ≥160px）：≥623 三栏标准；591–622 三栏紧凑（间距/内边距
+       * 收窄、码 176px）；415–590 两栏（第三卡落在第二行、占中间两轨，与前两卡同宽且居中）；<415 单栏。阈值比
+       * 「码恰为 160」的名义宽（608/576/396，两栏档沿用紧凑档的 12px 间距）各多留 15–19px：容器查询按滚动容器的内容盒宽（含经典滚动条）判定，
+       * 短屏出现纵向滚动条时可用宽会少一截。旧宿主无 @container 时按视口近似（弹窗=100vw−48、内容=弹窗−54）。 */
+      "@media (max-width:724px){.zu-cs-cards{gap:12px}.zu-cs-card{padding:14px 12px 16px}.zu-cs-qrbox{width:min(176px,100%)}}" +
+      "@media (max-width:692px){.zu-cs-cards{grid-template-columns:repeat(4,minmax(0,1fr))}.zu-cs-card{grid-column:span 2;padding:16px}.zu-cs-card-redpacket{grid-column:2/4}.zu-cs-qrbox{width:min(196px,100%)}}" +
+      "@media (max-width:516px){.zu-cs-cards{grid-template-columns:1fr}.zu-cs-card,.zu-cs-card-redpacket{grid-column:auto}.zu-cs-ov .zu-mp-modal{padding:20px 16px}}" +
+      "@container (max-width:622px){.zu-cs-cards{gap:12px}.zu-cs-card{padding:14px 12px 16px}.zu-cs-qrbox{width:min(176px,100%)}}" +
+      "@container (max-width:590px){.zu-cs-cards{grid-template-columns:repeat(4,minmax(0,1fr))}.zu-cs-card{grid-column:span 2;padding:16px}.zu-cs-card-redpacket{grid-column:2/4}.zu-cs-qrbox{width:min(196px,100%)}}" +
+      "@container (max-width:414px){.zu-cs-cards{grid-template-columns:1fr}.zu-cs-card,.zu-cs-card-redpacket{grid-column:auto}}" +
       /* v685 鸣谢与支持名单弹窗：复用 .zu-mp-ov/.zu-mp-modal 外壳（specs/supporters.md）——
        * 颜色全走语义 Token、头像四色低饱和双主题对（--zu-sup-av-bg/fg 内联变量由 09 分片提供）。
        * v701 方案 A+ 紧凑改版（2026-12-08 设计定稿）：名单即主体——头部压缩为标题行+一行感谢文案，
@@ -1756,9 +1835,13 @@
       ".zu-sup-cta{display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:0 0 auto;background:color-mix(in srgb,var(--zu-ui-c-warning,var(--color-warning,#e0ae76)) 12%,transparent);color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76));border:1px solid transparent;border-radius:7px;padding:4px 12px;min-height:30px;font-weight:550;font-size:calc(var(--ui-font-size,14px) - 2px);cursor:pointer}" +
       ".zu-sup-cta:hover{background:color-mix(in srgb,var(--zu-ui-c-warning,var(--color-warning,#e0ae76)) 20%,transparent)}" +
       /* 二维码弹窗底部的名单互切入口行（v685）：单层互切（名单弹窗内另有对应回入口） */
-      ".zu-cs-supnav{border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));margin-top:15px;padding-top:9px;display:flex;justify-content:center}" +
+      ".zu-cs-supnav{border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));margin-top:20px;padding-top:12px;display:flex;justify-content:center}" +
       ".zu-cs-supnav-btn{display:inline-flex;align-items:center;gap:4px;min-height:29px;padding:3px 8px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-warning,var(--color-warning,#e0ae76));background:none;border:1px solid transparent;border-radius:6px;cursor:pointer}" +
-      ".zu-cs-supnav-btn:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}" +
+      /* v864：悬停微亮＋右侧箭头右移 2px（150ms；浅色系 #946200 文字改为微暗），不抢三张卡的视觉焦点 */
+      ".zu-cs-supnav-btn:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)));filter:brightness(1.1)}" +
+      ".zu-mp-ov.zu-light .zu-cs-supnav-btn:hover{filter:brightness(.9)}" +
+      ".zu-cs-supnav-arrow{display:inline-block;transition:transform 150ms ease-out}" +
+      ".zu-cs-supnav-btn:hover .zu-cs-supnav-arrow{transform:translateX(2px)}" +
       /* v701 响应式：旧宿主（无 @container）按视口近似降列（弹窗=100vw-32、内容=弹窗-42 再扣滚动条），
        * 现代宿主由下方 @container 同名变量按名单实际宽度精确覆盖（后置规则胜出）。 */
       "@media (max-width:541px){.zu-sup-scroll{--sup-cols:4}}" +
@@ -3462,7 +3545,12 @@
       '<div class="zu-settings-foot"><button type="button" class="zu-settings-relaunch" data-update="relaunch"' + (zuFeatOn("pluginUpdates") ? "" : " hidden") + '>' + L("重启 ZCode", "Restart ZCode") + '</button>' +
       '<span class="zu-settings-foot-spacer" aria-hidden="true"></span>' +
       '<span class="zu-settings-feedback-status" role="status" aria-live="polite"></span>' +
-      '<button type="button" class="zu-settings-contact">' + L("联系与支持", "Contact & Support") + '</button>' +
+      /* v864：入口整枚仍是一个按钮——「联系与支持 · 红包图标 领红包」，红包段走 danger 同族强调色；
+       * 用途说明放 data-tip 气泡（宿主内原生 title 不弹，v307 实证）。原按钮本无前导图标（底栏入口纯文本，与同排一致），不新增 */
+      '<button type="button" class="zu-settings-contact" data-tip="' + L("联系作者、微信打赏或使用支付宝扫码领红包", "Contact the author, support via WeChat, or claim a reward by scanning with Alipay") + '">' +
+        '<span class="zu-settings-contact-main">' + L("联系与支持", "Contact & Support") + '</span>' +
+        '<span class="zu-settings-contact-sep" aria-hidden="true">·</span>' +
+        '<span class="zu-settings-contact-rp"><span class="zu-settings-contact-ico" aria-hidden="true">' + (typeof zuIcon === "function" ? zuIcon("redpacket", 14) : "") + '</span>' + L("领红包", "Rewards") + '</span></button>' +
       /* 鸣谢与支持（v685）：移动远控页不渲染（TEST-MATRIX IPC02「非支持 capability 不暴露不可用控制」；
        * 桌面旧主进程仍渲染入口、点开走 UNAVAILABLE 视图）。行级 mobileMode 门与 v583 分区隐藏同款。 */
       /* 底栏入口纯文本（2026-12-08 用户指定：去掉心形图标） */

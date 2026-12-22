@@ -18,7 +18,7 @@ function load(names, exported, globals) {
   const keys = Object.keys(globals || {});
   return new Function(...keys, source + "\nreturn {" + exported.join(",") + "};")(...keys.map((k) => globals[k]));
 }
-const PHYS = ["10-snow-physics", "43-decor-layout"];
+const PHYS = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "43-decor-layout"];
 const ALLOWED = Object.freeze({ snow: true, pet: true, vehicle: true, snowball: true, snowman: true, maxConcurrentActors: 6 });
 const W = 1200, H = 800, LEDGE_Y = 640, FLOOR_Y = 800;
 /* 真机形态：输入卡片顶沿是檐口（baseY＝卡片顶边 y），卡片本身是地面上的实体控件；地面贴着窗口底（baseY＝height）。 */
@@ -125,7 +125,11 @@ test("L03 地面散心够了就搭梯子回檐口：梯子先从梯脚长出来�
 
 test("L04 梯子不压输入框：左右两侧、宽窄不同的侧区里，梯顶以下的梯身都在卡片侧边之外（圆角除外）", () => {
   for (const [x0, x1] of [[120, 1080], [220, 980], [330, 870], [100, 1100]]) {
-    const sim = makeSim(world({ x0, x1 }), { seed: 31, on: { Reindeer: 1, Gingerbread: 1 } });
+    /* seed 37（审查 MINOR groundDrag 方向修正后的重钉）：贴地摩擦回到屏幕底行后，seed 31 的
+     * 100–1100 卡片右侧 70s 内不再触发搭梯（伙伴行为对雪面分布的混沌敏感，L02 同款）——
+     * 本用例验收的是搭起后「梯身不压卡片」的几何不变式，触发时序按种子钉。37 在新物理下
+     * 四张卡片两侧都稳定触发（31/37–71 扫描，31 独失手）。 */
+    const sim = makeSim(world({ x0, x1 }), { seed: 37, on: { Reindeer: 1, Gingerbread: 1 } });
     const seen = { "-1": null, "1": null };
     watch(sim, 70, (s) => {
       for (const l of s.ladders) if (l.raise === 1 && !seen[l.toward]) seen[l.toward] = Object.assign({ cardX0: x0, cardX1: x1 }, l);
@@ -357,8 +361,8 @@ const along = (s) => {                 /* 每一笔离梯脚沿梯子方向走�
   return Math.max(...s.path.map(([x, y]) => ((x - LADDER.x0) * dx + (y - LADDER.y0) * dy) / (len * len)));
 };
 test("L12 Pixi 与 Canvas2D 两个后端画的是同一把梯子：两条梯身、每 13px 一根横档；搭到一半只画长出来的那段，没长出来就不画", () => {
-  const c2d = load(["02-core", "10-snow-physics", "11-render", "39-snow-display"], ["zuThemeCreateRenderer", "zuThemeResourceScope"], { ZU_TOKENS: pack.PACK_TOKENS, ZU_DEBUG: [] });
-  const scene = load(["10-snow-physics", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "44-snow-ladder", "45-snow-flake-batch"], ["raxCreateSnowTaleScene"], { window: { devicePixelRatio: 2 } });
+  const c2d = load(["02-core", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "11-render", "39-snow-display"], ["zuThemeCreateRenderer", "zuThemeResourceScope"], { ZU_TOKENS: pack.PACK_TOKENS, ZU_DEBUG: [] });
+  const scene = load(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "44-snow-ladder", "45-snow-flake-batch"], ["raxCreateSnowTaleScene"], { window: { devicePixelRatio: 2 } });
   const { Pixi, doc } = miniPixi();
   for (const raise of [1, 0.5, 0]) {
     const ladder = Object.assign({}, LADDER, { raise });

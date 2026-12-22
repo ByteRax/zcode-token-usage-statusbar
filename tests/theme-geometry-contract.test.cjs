@@ -11,6 +11,11 @@ function loadPhysics() {
   const ctx = { console, Math, JSON, Object, Array, Number, String, Set, Map, Float64Array, TypeError };
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(PACK_DIR, "10-snow-physics.js"), "utf8"), ctx, { filename: "10-snow-physics.js" });
+  vm.runInContext(fs.readFileSync(path.join(PACK_DIR, "17-mpm-solver.js"), "utf8"), ctx, { filename: "17-mpm-solver.js" });
+  vm.runInContext(fs.readFileSync(path.join(PACK_DIR, "18-mpm-patches.js"), "utf8"), ctx, { filename: "18-mpm-patches.js" });
+  vm.runInContext(fs.readFileSync(path.join(PACK_DIR, "16-wind-field.js"), "utf8"), ctx, { filename: "16-wind-field.js" });
+  vm.runInContext(fs.readFileSync(path.join(PACK_DIR, "17-mpm-solver.js"), "utf8"), ctx, { filename: "17-mpm-solver.js" });
+  vm.runInContext(fs.readFileSync(path.join(PACK_DIR, "18-mpm-patches.js"), "utf8"), ctx, { filename: "18-mpm-patches.js" });
 vm.runInContext(fs.readFileSync(path.join(PACK_DIR, "43-decor-layout.js"), "utf8"), ctx, { filename: "43-decor-layout.js" });   // SnowFX v2：分配器与物理同属一个工厂作用域
   return ctx;
 }
@@ -414,6 +419,11 @@ function loadPhysicsAndDisplay() {
   const ctx = { console, Math, JSON, Object, Array, Number, String, Set, Map, Float64Array, Uint8Array, TypeError };
   vm.createContext(ctx);
   for (const f of ["10-snow-physics.js", "43-decor-layout.js", "39-snow-display.js"]) vm.runInContext(fs.readFileSync(path.join(PACK_DIR, f), "utf8"), ctx, { filename: f });
+  for (const f of ["17-mpm-solver.js", "43-decor-layout.js", "39-snow-display.js"]) vm.runInContext(fs.readFileSync(path.join(PACK_DIR, f), "utf8"), ctx, { filename: f });
+  for (const f of ["18-mpm-patches.js", "43-decor-layout.js", "39-snow-display.js"]) vm.runInContext(fs.readFileSync(path.join(PACK_DIR, f), "utf8"), ctx, { filename: f });
+  for (const f of ["16-wind-field.js", "43-decor-layout.js", "39-snow-display.js"]) vm.runInContext(fs.readFileSync(path.join(PACK_DIR, f), "utf8"), ctx, { filename: f });
+  for (const f of ["17-mpm-solver.js", "43-decor-layout.js", "39-snow-display.js"]) vm.runInContext(fs.readFileSync(path.join(PACK_DIR, f), "utf8"), ctx, { filename: f });
+  for (const f of ["18-mpm-patches.js", "43-decor-layout.js", "39-snow-display.js"]) vm.runInContext(fs.readFileSync(path.join(PACK_DIR, f), "utf8"), ctx, { filename: f });
   return ctx;
 }
 /* 角内下落量：u 是离切点的距离占半径的比例（0＝切点，1＝角的端点）；超椭圆 (1−u)^n + (1−v)^n = 1，n＝2 即圆弧 */

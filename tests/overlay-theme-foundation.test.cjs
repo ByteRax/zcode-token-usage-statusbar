@@ -28,7 +28,7 @@ const BASELINE_DEFAULTS = { scope: "workspace", density: 950, flakeSize: 1.65, w
   blizzard: true, snowballs: true, snowmen: true, autoClear: true, sweepIntervalMin: 1,
   plowStyle: "ice", plowSpeed: 1.8,
   trees: true, treePlacement: "both", sleigh: true, santa: true, sleighIntervalMin: 5, sleighRelease: true, bell: false,
-  gifts: false, meteors: true, aiWeatherEnabled: true, pointerWindEnabled: true,
+  gifts: true, meteors: true, aiWeatherEnabled: true, pointerWindEnabled: true,
   buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 1, buddyGingerbread: 1, buddyPolarBear: 1, buddyElf: 1 };
 
 const core = pack.loadFragments(["external", "gate", "01-config", "02-core", "03-runtime", "04-coordinator", "05-host", "06-host-watch", "07-document"], { L: zh => zh });
@@ -968,6 +968,11 @@ test("composer restricts snow to the dock perimeter and window adds only an empt
   assert.deepEqual(resized.surfaces.map(s => s.id).sort(), composer.surfaces.map(s => s.id).sort());
   const physics = vm.createContext({});
   vm.runInContext(fs.readFileSync(path.join(pack.PACK_DIR, "10-snow-physics.js"), "utf8"), physics);
+  vm.runInContext(fs.readFileSync(path.join(pack.PACK_DIR, "17-mpm-solver.js"), "utf8"), physics);
+  vm.runInContext(fs.readFileSync(path.join(pack.PACK_DIR, "18-mpm-patches.js"), "utf8"), physics);
+  vm.runInContext(fs.readFileSync(path.join(pack.PACK_DIR, "16-wind-field.js"), "utf8"), physics);
+  vm.runInContext(fs.readFileSync(path.join(pack.PACK_DIR, "17-mpm-solver.js"), "utf8"), physics);
+  vm.runInContext(fs.readFileSync(path.join(pack.PACK_DIR, "18-mpm-patches.js"), "utf8"), physics);
   vm.runInContext(fs.readFileSync(path.join(pack.PACK_DIR, "43-decor-layout.js"), "utf8"), physics);   // SnowFX v2：分配器与物理同属一个工厂作用域
   for (const ledgeSnow of [true, false]) {
     const surfaces = resized.surfaces.map(({ id, epoch, kind, rect }) => ({ id, epoch, kind, legal: true,

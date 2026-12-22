@@ -1083,7 +1083,9 @@ test('v493 真实 tracker：宿主子代理投影形态（轮头无 outputTokens
   assert.equal(s.complete, true);
   assert.equal(s.observedLive, true);
   assert.equal(s.outputTokens, null, '缺字段读作 null，不是 0');
-  assert.equal(s.modelMs, 0);
+  // modelDurationMs=0 视为宿主算不出（2026-12-18 估窗兜底）：无工具记账可估 → 保持 null
+  // 不冒充 0（本用例钉的 v493 前提只依赖 complete/observedLive/outputTokens）
+  assert.equal(s.modelMs, null);
   tr.dispose();
 });
 

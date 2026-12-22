@@ -245,7 +245,7 @@ function packDefaults() {
     blizzard: true, snowballs: true, snowmen: true, autoClear: true, sweepIntervalMin: 1,
     plowStyle: 'ice', plowSpeed: 1.8,
     trees: true, treePlacement: 'both', sleigh: true, santa: true, sleighIntervalMin: 5, sleighRelease: true, bell: false,
-    gifts: false, meteors: true,
+    gifts: true, meteors: true,
     aiWeatherEnabled: true, pointerWindEnabled: true,
     buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 1, buddyGingerbread: 1, buddyPolarBear: 1, buddyElf: 1 };
 }

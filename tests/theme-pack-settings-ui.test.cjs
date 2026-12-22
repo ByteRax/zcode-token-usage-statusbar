@@ -8,7 +8,7 @@ const pack = require('./helpers/theme-pack-load.cjs');
 const { TEl } = require('./helpers/mini-dom.cjs');
 
 function makeUiHarness() {
-  const ctx = pack.loadFragments(['01-config', '10-snow-physics', '11-render', '21-settings-ui', '39-snow-display', '43-decor-layout'], { ZU_TOKENS: pack.PACK_TOKENS });
+  const ctx = pack.loadFragments(['01-config', '10-snow-physics', '18-mpm-patches', '17-mpm-solver', '16-wind-field', '11-render', '21-settings-ui', '39-snow-display', '43-decor-layout'], { ZU_TOKENS: pack.PACK_TOKENS });
   const slot = new TEl('div');
   const sent = [];
   const plowPaints = [];

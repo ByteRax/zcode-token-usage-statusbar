@@ -839,7 +839,8 @@ test('V4.5 浮层内容串：标题行＋统计行＋双栏（左排行／右图
   assert.ok(!h.includes('@container zuhud (max-width:559px)') && !h.includes('@container zuhud (max-width:719px)') && !h.includes('@container zuhud (max-width:679px)'), '旧的 720／560／680 阈值不残留（V4.7 起收起边界是 650／540／440）');
   /* HUD-09（历史失败的根因与闭环）：v820（4d72af91）起站长裁定「插件所有动画效果不再遵循系统『减少动态效果』」，HUD 里的
    * @media (prefers-reduced-motion) 两段随之删除；本断言原按旧决定要求规则在场，自那之后一直红。现在反过来钉现行决定：
-   * HUD 样式表里不再有减少动效的降级块（要恢复遵循，得连同这条断言一起改）。 */
+   * HUD 样式表里不再有减少动效的降级块（要恢复遵循，得连同这条断言一起改）。
+   * 主线同一处（守卫 tests/ignore-reduced-motion.test.cjs）断言的是「@media (prefers-reduced-motion」整段不在场，被下面这条更严的缺席断言包含。 */
   assert.doesNotMatch(h, /prefers-reduced-motion/, 'v820 裁定：HUD 不再带「减少动态效果」降级块');
   assert.doesNotMatch(h, /class="zu-hud-seg (zu-hud-seg-gran|zu-hud-segc)|class="zu-hud-seg" role="group"/, '图种／粒度按钮组不与耗时进度条共用类名 zu-hud-seg');
   assert.match(core, /模型正在思考，还没有可见输出/, '思考中文案按用户口径（12-18 验收反馈：不再用「宿主已提供推理行」开发腔）');

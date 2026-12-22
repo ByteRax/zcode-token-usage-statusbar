@@ -105,7 +105,7 @@ test("F5 流星尘埃与围巾摆动：GPU 与 Canvas2D 共用同一组数值（
 
 /* ---------- F5 共享风场：模拟对两个后端暴露 wind() ---------- */
 test("F5 模拟的 wind() 是两个绘制后端共用的风场来源，快照形状不变", () => {
-  const api = load(["10-snow-physics", "43-decor-layout"], ["zuSnowCreateSimulation"]);
+  const api = load(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "43-decor-layout"], ["zuSnowCreateSimulation"]);
   const sim = api.zuSnowCreateSimulation({ width: 600, height: 400, maxDepth: 24, rng: LCG(963), surfaces: [{ id: "a", epoch: 0, x0: 0, x1: 600, top: 300, baseY: 400, legal: true }] });
   sim.configure({ density: 340, flakeSize: 1, wind: 0.6, busy: false });
   const keys = Object.keys(sim.snapshot()).sort();
