@@ -7,6 +7,8 @@
  * 激活协议（goal 12.1：不阻塞 mount/首帧/theme-ready）：
  *   probe()（后台异步：adapter/device/能力）→ selfTest()（256 粒子小规模 dispatch、与 CPU 参考解
  *   对照、误差超容差即拒绝）→ 可用后由 QualityController 按实测收益决定切换。
+ *   审查 M7 声明：当前运行链未消费本工厂——10/18 只接 CPU solver，zuGpuMpmCreate 是独立的实验
+ *   入口（真机取证脚本 snowfx5_gpu3.mjs 用），接线等 selfTest 数值对照达标后随 QualityController 一起落。
  *
  * 数值口径（与 17 逐条对应，goal 12.4 定点压缩）：
  *   质量与动量定点化 Q16.16（i32 原子加），缩放系数 65536；最坏单格聚集 4 粒 × 每粒 mass 3 →
@@ -32,7 +34,9 @@ struct Particle { pos: vec2<f32>, vel: vec2<f32>, F00: f32, F01: f32, F10: f32, 
 @group(0) @binding(2) var<storage, read_write> gridMass: array<atomic<i32>>;
 @group(0) @binding(3) var<storage, read_write> gridMomX: array<atomic<i32>>;
 @group(0) @binding(4) var<storage, read_write> gridMomY: array<atomic<i32>>;
-@group(0) @binding(5) var<storage, read_write> densityOut: array<u32>;   /* R8 打包 u32（4 格/字） */
+/* 审查渲染路 BLOCKER：densityOut（binding 5）曾有声明无写入方——auto layout 会把它从 pipeline
+ * 布局剔除，setBindGroup 传第 6 项即验证错误、selfTest 必败。当前无密度可视化消费者，整链删除
+ * （WGSL 声明、buffers.density、三处 bind group 条目）；将来做网格密度借读时随消费者一起回加。 */
 
 const FIXED: f32 = 65536.0;
 
@@ -55,7 +59,8 @@ fn polarR(a: f32, b: f32, c: f32, d: f32) -> mat2x2<f32> {
     r = mat2x2<f32>(h * t0, h * t1, h * t2, h * t3);
   }
   let detF = r[0][0] * r[1][1] - r[0][1] * r[1][0];
-  if (abs(detF) < 1e-9) { return mat2x2<f32>(1.0, 0.0, 0.0, 1.0); }
+  /* !(detF >= 1e-9) 同时挡 NaN（自比较 false 语义）、负值与近零——负 det 走 sqrt 会得 NaN。 */
+  if (!(detF >= 1e-9)) { return mat2x2<f32>(1.0, 0.0, 0.0, 1.0); }
   let inv = 1.0 / sqrt(detF);
   return mat2x2<f32>(r[0][0] * inv, r[0][1] * inv, r[1][0] * inv, r[1][1] * inv);
 }
@@ -242,7 +247,6 @@ function zuGpuMpmCreate(opts) {
       gridMass: d.createBuffer({ size: gridN * 4, usage: GPUBufferUsage.STORAGE }),
       gridMomX: d.createBuffer({ size: gridN * 4, usage: GPUBufferUsage.STORAGE }),
       gridMomY: d.createBuffer({ size: gridN * 4, usage: GPUBufferUsage.STORAGE }),
-      density: d.createBuffer({ size: ((gridN + 3) / 4 | 0) * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC }),
       readback: d.createBuffer({ size: particleBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
     };
     resources = { module: module, pointCount: pointCount, buffers: buffers,
@@ -273,7 +277,7 @@ function zuGpuMpmCreate(opts) {
           var u32 = new Uint32Array(params), f32 = new Float32Array(params);
           u32[0] = 48; u32[1] = 24; f32[2] = 2.5; f32[3] = 1 / 480;
           f32[4] = 980; f32[5] = 22; u32[6] = 256; u32[7] = f;
-          f32[8] = 12; f32[9] = 37500; f32[10] = 78125; f32[11] = 0.03;
+          f32[8] = 12; f32[9] = 37500; f32[10] = 25000; f32[11] = 0.03;   /* λ0=25000 对齐 17 matId 0（E0=90000/ν=0.2 的 Lame λ）；78125 是审查定案的错误值 */
           f32[12] = 0.009; f32[13] = 0.35; f32[14] = 1e9; f32[15] = 0;
           f32[16] = 0; f32[18] = 4 / 6.25;
           d.queue.writeBuffer(r.buffers.params, 0, params);
@@ -283,19 +287,19 @@ function zuGpuMpmCreate(opts) {
           pass.setBindGroup(0, d.createBindGroup({ layout: r.pipelines.p2g.getBindGroupLayout(0), entries: [
             { binding: 0, resource: { buffer: r.buffers.params } }, { binding: 1, resource: { buffer: r.buffers.particles } },
             { binding: 2, resource: { buffer: r.buffers.gridMass } }, { binding: 3, resource: { buffer: r.buffers.gridMomX } },
-            { binding: 4, resource: { buffer: r.buffers.gridMomY } }, { binding: 5, resource: { buffer: r.buffers.density } }] }));
+            { binding: 4, resource: { buffer: r.buffers.gridMomY } }] }));
           pass.dispatchWorkgroups(Math.ceil(256 / 64));
           pass.setPipeline(r.pipelines.gridStep);
           pass.setBindGroup(0, d.createBindGroup({ layout: r.pipelines.gridStep.getBindGroupLayout(0), entries: [
             { binding: 0, resource: { buffer: r.buffers.params } }, { binding: 1, resource: { buffer: r.buffers.particles } },
             { binding: 2, resource: { buffer: r.buffers.gridMass } }, { binding: 3, resource: { buffer: r.buffers.gridMomX } },
-            { binding: 4, resource: { buffer: r.buffers.gridMomY } }, { binding: 5, resource: { buffer: r.buffers.density } }] }));
+            { binding: 4, resource: { buffer: r.buffers.gridMomY } }] }));
           pass.dispatchWorkgroups(Math.ceil(48 * 24 / 64));
           pass.setPipeline(r.pipelines.g2p);
           pass.setBindGroup(0, d.createBindGroup({ layout: r.pipelines.g2p.getBindGroupLayout(0), entries: [
             { binding: 0, resource: { buffer: r.buffers.params } }, { binding: 1, resource: { buffer: r.buffers.particles } },
             { binding: 2, resource: { buffer: r.buffers.gridMass } }, { binding: 3, resource: { buffer: r.buffers.gridMomX } },
-            { binding: 4, resource: { buffer: r.buffers.gridMomY } }, { binding: 5, resource: { buffer: r.buffers.density } }] }));
+            { binding: 4, resource: { buffer: r.buffers.gridMomY } }] }));
           pass.dispatchWorkgroups(Math.ceil(256 / 64));
           pass.end();
           d.queue.submit([enc.finish()]);

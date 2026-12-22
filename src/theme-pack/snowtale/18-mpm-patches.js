@@ -21,8 +21,9 @@ function zuMpmCreatePatchManager(opts) {
   if (!opts || typeof opts.extract !== "function" || typeof opts.deposit !== "function" ||
       typeof opts.thicknessAt !== "function" || typeof opts.floorAt !== "function") throw new TypeError("invalid patch manager hooks");
   /* hooks 首参都是 region——排水时铲车对象可能已经离场（plow=null），回写必须按 patch 自记的
-   * 承载面分发，不能借道 plow 引用。 */
-  var extract = opts.extract, deposit = opts.deposit, thicknessAt = opts.thicknessAt, floorAt = opts.floorAt;
+   * 承载面分发，不能借道 plow 引用。regionBounds 可选：排水回铺钳到承载面边界用。 */
+  var extract = opts.extract, deposit = opts.deposit, thicknessAt = opts.thicknessAt, floorAt = opts.floorAt,
+    regionBounds = typeof opts.regionBounds === "function" ? opts.regionBounds : null;
   var patch = null, seq = 0;
   var stats = { activated: 0, drained: 0, cancelled: 0, massConserved: 0 };
 
@@ -56,7 +57,11 @@ function zuMpmCreatePatchManager(opts) {
     }
     if (pts.length < 8) return false;
     var mass = extract(region, x0, x0 + ZU_MPM_PATCH_W, 1, undefined, false);
-    if (!Number.isFinite(mass) || mass <= 1) return false;
+    if (!Number.isFinite(mass) || mass <= 1) {
+      /* 审查 M7：已提取的 (0,1] 质量原路回铺——active 不留无主窗口。 */
+      if (Number.isFinite(mass) && mass > 0) deposit(region, x0 + ZU_MPM_PATCH_W * 0.5, mass, false);
+      return false;
+    }
     var floorY = floorAt(region, front + dir * ZU_MPM_PATCH_W * 0.5);
     var solver = zuMpmCreateSolver({ gridW: ZU_MPM_PATCH_GRID_W, gridH: ZU_MPM_PATCH_GRID_H, dx: ZU_MPM_PATCH_DX,
       capacity: ZU_MPM_PATCH_MAX_POINTS, gravity: 980, groundY: ZU_MPM_PATCH_H });
@@ -80,8 +85,8 @@ function zuMpmCreatePatchManager(opts) {
     var outOfZone = plow ? (plow.dir > 0 ? plow.front > patch.x1 + 12 : plow.front < patch.x0 - 12) : true;
     if (gone || outOfZone || patch.age >= ZU_MPM_PATCH_MAX_AGE) {
       patch.lastFront = plow ? plow.front : undefined;
-      var toBlade = drain(gone ? "plow-gone" : outOfZone ? "out-of-zone" : "timeout");
-      return { drained: true, toBlade: toBlade };
+      var drained = drain(gone ? "plow-gone" : outOfZone ? "out-of-zone" : "timeout");
+      return { drained: true, toBlade: drained.toBlade, lost: drained.lost };
     }
     patch.lastFront = plow.front;
     /* 铲斗线在区域局部坐标：solver 域 x = 世界 x − x0、地面 = 域底（建时已设 groundY=H）。 */
@@ -90,7 +95,7 @@ function zuMpmCreatePatchManager(opts) {
     patch.solver.step(dt, 4);
     if (!Number.isFinite(patch.solver.totalMass()) || patch.solver.stats().resets > 40) {
       var div = drain("diverged");
-      return { drained: true, toBlade: div };
+      return { drained: true, toBlade: div.toBlade, lost: div.lost };
     }
     /* 视图对象复用（审查 P2-8：活动期间 60/s 小分配 → 单对象字段更新）。 */
     var view = patch.viewObj || (patch.viewObj = { id: 0, x0: 0, x1: 0, floorY: 0, dir: 1, count: 0, mass: 0, positions: null });
@@ -102,9 +107,10 @@ function zuMpmCreatePatchManager(opts) {
 
   /* 排水：材料点按 ZU_MPM_PATCH_BIN 聚合——车头前方的回写高度场（active→pile/capLoss），
    * 车后（已被铲斗越过）的质量转交铲斗 bladeLoad（active→active，随铲车卸载结算）。
-   * 返回转交铲斗的质量。 */
+   * 统一返回 { toBlade, lost }：toBlade 转交铲斗的质量、lost 回铺被拒收（越界）的质量，
+   * 由 simulation 记 retired——消费端（step/forceDrain/10 的四处）都按此形状解构。 */
   function drain(reason) {
-    if (!patch) return 0;
+    if (!patch) return { toBlade: 0, lost: 0 };
     var solver = patch.solver;
     var n = solver.count, pos = new Float64Array(n * 2), mass = new Float64Array(n);
     solver.readPositions(pos); solver.readMasses(mass);
@@ -118,18 +124,26 @@ function zuMpmCreatePatchManager(opts) {
       var key = Math.round(wx / ZU_MPM_PATCH_BIN) * ZU_MPM_PATCH_BIN;
       bins[key] = (bins[key] || 0) + mass[i];
     }
+    var lost = 0;
     Object.keys(bins).forEach(function (key) {
       var mx = Number(key);
-      mx = Math.max(patch.x0 + 2, Math.min(patch.x1 - 2, mx));
-      deposit(patch.region, mx, bins[key], false);
+      /* 审查 M5：bin 同时钳到 patch 与承载面边界——patch 窗口可越出 pile.x1，越界部分 deposit
+       * 会静默拒收（返回 false 不吸收质量），显式计入 lost 交 simulation 记 retired。 */
+      var bounds = regionBounds ? regionBounds(patch.region) : null;
+      var lo = Math.max(patch.x0 + 2, bounds ? bounds.x0 + 2 : patch.x0 + 2);
+      var hi = Math.min(patch.x1 - 2, bounds ? bounds.x1 - 2 : patch.x1 - 2);
+      mx = Math.max(lo, Math.min(hi, mx));
+      var got = deposit(patch.region, mx, bins[key], false);
+      if (got === false || got === null) lost += bins[key];
     });
     stats.drained++;
+    stats.lastLost = lost;
     if (reason !== "plow-gone" && reason !== "out-of-zone" && reason !== "timeout") stats.cancelled++;
     patch = null;
-    return toBlade;
+    return { toBlade: toBlade, lost: lost };
   }
 
-  function forceDrain() { if (patch) return drain("plow-gone"); return 0; }
+  function forceDrain() { return drain("plow-gone"); }
 
   /* 场景整体重置（resetScene）用：雪面账本即将清零，patch 内质量随场景丢弃、不走 deposit。 */
   function discard() { patch = null; }

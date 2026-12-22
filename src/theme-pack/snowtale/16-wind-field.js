@@ -57,8 +57,9 @@ function zuSnowCreateWindField(opts) {
     var baseX = baseWind + aiDrift;
     for (var r = 0; r < rows; r++) {
       var fy = r / (rows - 1);
-      /* 垂直结构：底部略减速（贴地摩擦）、顶部自由；小幅垂直扰动（翻转/升降气流）。 */
-      var groundDrag = 1 - 0.18 * Math.pow(1 - fy, 2);
+      /* 垂直结构：底部略减速（贴地摩擦）、顶部自由；小幅垂直扰动（翻转/升降气流）。
+       * 屏幕坐标 y 向下——fy=1 是 r=rows−1 的贴地行（审查 MINOR：旧式 (1−fy)² 把摩擦给到了顶行）。 */
+      var groundDrag = 1 - 0.18 * fy * fy;
       for (var c = 0; c < cols; c++) {
         var fx2 = c / (cols - 1);
         var px2 = fx2 * width, py = fy * height;
@@ -88,6 +89,8 @@ function zuSnowCreateWindField(opts) {
   function writeWake(x, y, pvx, pvy, radius, gain) {
     var speed = Math.sqrt(pvx * pvx + pvy * pvy);
     if (speed < 1) return;
+    /* 审查 MINOR：radius ≤0/非法会把 rMain² 弄成 0/NaN（dM2 除零污染整行网格）——钳到默认核半径。 */
+    if (!(radius > 0) || !Number.isFinite(radius)) radius = 24;
     var nx = pvx / speed, ny = pvy / speed;
     var rMain = radius, rTail = radius * ZU_WIND_WAKE_TAIL;
     /* 影响盒：主核＋尾流核的并集。 */
@@ -133,6 +136,8 @@ function zuSnowCreateWindField(opts) {
   }
 
   function resize(nextW, nextH) {
+    /* 审查 MINOR：非法尺寸（非有限/非正）会让 cellW/H 变 NaN/Inf、采样全坏——保留旧尺寸直接拒绝。 */
+    if (!Number.isFinite(nextW) || !Number.isFinite(nextH) || nextW <= 0 || nextH <= 0) return;
     if (nextW === width && nextH === height) return;
     width = nextW; height = nextH;
     cellW = width / (cols - 1); cellH = height / (rows - 1);

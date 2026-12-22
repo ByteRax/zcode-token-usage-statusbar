@@ -1,17 +1,17 @@
 'use strict';
-/* SnowFX 5.0 · 统一风场网格（16-wind-field）与 CPU MLS-MPM 求解器（17-mpm-solver）的固定输入回归。
-/* SnowFX 5.0 · 统一风场网格（18-mpm-patches）与 CPU MLS-MPM 求解器（17-mpm-solver）的固定输入回归。
+/* SnowFX 5.0 · 统一风场网格（16-wind-field）、CPU MLS-MPM 求解器（17-mpm-solver）与
+ * 铲斗区事务（18-mpm-patches）的固定输入回归。
  * goal 十八 B/C 组的求解器基础项：P2G 质量守恒、单点静止稳定、自由落体、CFL 有界、塑性夹紧、
- * NaN 安全岛；风场的确定性重建、边界钳制、尾流注入与消散。两个分片都是纯算法——不经 DOM/时钟。 */
+ * NaN 安全岛；风场的确定性重建、边界钳制、尾流注入与消散；patch 的激活→推进→排水守恒。
+ * 三个分片都是纯算法——不经 DOM/时钟。 */
 
 const test = require('node:test');
 const assert = require('node:assert');
 const { loadFragments } = require('./helpers/theme-pack-load.cjs');
 
-const ctx = loadFragments(['16-wind-field.js', '17-mpm-solver.js']);
+const ctx = loadFragments(['16-wind-field.js', '17-mpm-solver.js', '18-mpm-patches.js']);
 
 /* ---------- 16-wind-field ---------- */
-/* ---------- 18-mpm-patches ---------- */
 
 test('风场网格：确定性重建——同输入两次 rebuild 逐位相同，且不消耗 rng', () => {
   const a = ctx.zuSnowCreateWindField({ width: 1280, height: 800 });
@@ -57,13 +57,15 @@ test('风场网格：尾流注入增强局部风、随寿命平滑消散；地�
   wf.rebuild(0, 0, 0, 0, [], true);
   wf.sample(500, 300, out);
   assert.ok(Math.abs(out.x - calm) < 1e-6, "尾流源撤除后消失");
-  /* 垂直结构：底行风速低于顶行（贴地摩擦 groundDrag）。 */
+  /* 垂直结构：屏幕坐标 y 向下——y=570 是贴地行（fy=1、groundDrag 0.82），y=30 是顶行（自由风）。
+   * 审查 MINOR 修正后重写：旧断言 |high|>|low| 的变量把 y=570 当「海拔高」，与旧 groundDrag
+   * 方向 bug（摩擦给到顶行）碰巧自洽——摩擦方向修正后按物理与注释原意断言。 */
   wf.rebuild(2, 200, 0, 0, [], true);
   wf.sample(500, 30, out);
-  const low = out.x;
+  const top = out.x;
   wf.sample(500, 570, out);
-  const high = out.x;
-  assert.ok(Math.abs(high) > Math.abs(low), "顶行比底行更接近自由风：" + low.toFixed(1) + " vs " + high.toFixed(1));
+  const bottom = out.x;
+  assert.ok(Math.abs(bottom) < Math.abs(top), "屏幕底行有贴地摩擦、顶行更自由：" + top.toFixed(1) + " vs " + bottom.toFixed(1));
 });
 
 test('风场网格：AI 等级放大阵风幅度但不改变背景符号结构；blizzard 增幅', () => {
@@ -213,4 +215,32 @@ test('MLS-MPM：removeAt 交换删除——质量随粒子离开、剩余粒子�
   assert.equal(pos[0], 36, "交换删除后位置平移正确");
   s.clear();
   assert.equal(s.count, 0);
+});
+
+/* ---------- 18-mpm-patches ---------- */
+
+test('MPM patch 生命周期：激活→推进→车离排水——提取质量全额分流到回铺/转交，无蒸发；forceDrain 返回形状统一', () => {
+  let extracted = 0, deposited = 0;
+  const pm = ctx.zuMpmCreatePatchManager({
+    extract: () => (extracted = 500),
+    deposit: (region, x, mass) => { deposited += mass; return true; },
+    thicknessAt: () => 12,
+    floorAt: () => 300,
+    regionBounds: () => ({ x0: 0, x1: 1000 })
+  });
+  const plow = { vm: 'plowing', region: 0, dir: 1, front: 200, x: 180, vx: 60, style: 'classic', scale: 1 };
+  assert.equal(pm.maybeActivate(plow), true, '前方厚雪激活 patch');
+  assert.ok(pm.totalMass > 0, '提取的质量已灌进材料点');
+  const v = pm.step(1 / 60, plow);
+  assert.ok(v && !v.drained && v.count > 0, '正常推进返回活动视图');
+  plow.front = 400;   /* 驶出 patch 窗口（x1≈296）→ out-of-zone 排水 */
+  const drained = pm.step(1 / 60, plow);
+  assert.ok(drained && drained.drained, '车离区域触发排水');
+  assert.equal(pm.totalMass, 0, 'patch 排空');
+  /* 守恒：提取量 = 回铺受理 + 转交铲斗 + 拒收（本例 bounds 足够宽，lost 应为 0）。
+   * forceDrain/step 的返回统一为 {toBlade, lost} 对象——审查：三套返回形状曾致 NaN 污染账本。 */
+  assert.ok(Math.abs(deposited + drained.toBlade + drained.lost - 500) < 1e-6,
+    '提取质量全额分流: deposited=' + deposited.toFixed(1) + ' toBlade=' + drained.toBlade.toFixed(1) + ' lost=' + drained.lost.toFixed(1));
+  assert.equal(pm.step(1 / 60, plow), null, '排空后不再返回视图');
+  assert.deepEqual(pm.forceDrain(), { toBlade: 0, lost: 0 }, '无 patch 时 forceDrain 返回零对象');
 });

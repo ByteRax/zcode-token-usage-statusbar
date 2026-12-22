@@ -171,7 +171,7 @@ test("F2 景深映射连续：16 档直径产生 ≥12 档渲染宽度（不是�
   scene.dispose();
 });
 test("F2 近层拖影沿实际速度方向（实例批 cos/sin＋scaleX 拉伸）；极近景（直径 ≥22）映射预烘焙虚焦；冰晶不拖影", () => {
-  const mk = (over) => Object.assign({ x: 60, y: 100, vx: 0, vy: 60, mass: 1, layer: 2, region: 0, diameter: 12, vKind: "soft", variant: 0, alphaBase: 0.6 }, over || {});
+  const mk = (over) => Object.assign({ x: 60, y: 100, vx: 0, vy: 60, mass: 1, layer: 2, region: 0, diameter: 12, vKind: "soft", variant: 0, alphaBase: 0.6, tumblePhase: 0 }, over || {});
   const snapshot = emptySnapshot({ flakes: [mk({ y: 85 })] });
   const clock = { value: 0 };
   const { scene, stage } = flakeScene(snapshot, clock);
@@ -196,10 +196,10 @@ test("F2 近层拖影沿实际速度方向（实例批 cos/sin＋scaleX 拉伸�
   clock.value += 1000 / 60;
   scene.render();
   const dIdle = near.geometry.buffers.aPos.data;
-  /* SnowFX 5.0：静止片仍带翻滚投影椭圆（proj/projY）——「无速度不拉伸」的口径更新为
-   * 「无拖影形状（长短轴差 < 投影椭圆全相位上界 45%，而不是拖影的 >50% 拉伸；q=0.56 相位 π/2 的
-   * 投影差 ≈0.44——审查 P1-4：界随投影公式收紧会变成碰巧绿的弱守卫）。 */
-  assert.ok(Math.abs(dIdle[2] - dIdle[3]) < dIdle[3] * 0.45, "无速度不拉伸（只有翻滚投影）：" + dIdle[2].toFixed(1) + " vs " + dIdle[3].toFixed(1));
+  /* SnowFX 5.0：静止片仍带翻滚投影椭圆（proj/projY）。夹具已钉 tumblePhase:0（审查测试路）——
+   * 相位 0 时 rollX=1、rollY=0.80+0.20q=0.912，长短轴差/短轴 ≈0.0965；界从 0.45 收紧到 0.12
+   * （0.45 对应全相位上界 ≈0.44 的旧口径，对钉死的相位 0 是碰巧绿的弱守卫）。 */
+  assert.ok(Math.abs(dIdle[2] - dIdle[3]) < dIdle[3] * 0.12, "无速度不拉伸（只有翻滚投影，界随钉死的相位收紧）：" + dIdle[2].toFixed(1) + " vs " + dIdle[3].toFixed(1));
   /* 极近景虚焦：直径 24 → bokeh 子帧（row 4）；冰晶快速下落保持 crys（保留闪烁不拖影） */
   const api2 = load(DISPLAY, ["raxCreateSnowTaleAssets"]);
   const { Pixi: P2, doc: doc2 } = miniPixi();

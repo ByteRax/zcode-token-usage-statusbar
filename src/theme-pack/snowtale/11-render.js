@@ -133,7 +133,10 @@ function zuThemePaintSnow(ctx, snapshot, light, motion, counts) {
      * raxSnowBokehAmount>0、22px 完全虚焦，柔度与半径随量连续）、近层快速粉雪／聚合沿速度方向
      * 拖影（长度分两档，39 的 raxSnowStreakTier）。冰晶保留闪烁、不拖不虚。 */
     var diam = Number.isFinite(flake.diameter) && flake.diameter > 0 ? flake.diameter : (flake.visualRadius || flake.radius) * 1.2;
-    if (flake.layer === 2) diam = Math.min(26, diam * 1.15);   /* SnowFX 5.0：与 GPU 同款渲染口径极近景（42 的 RAX_FLAKE_NEAR_VIS_BOOST） */
+    if (flake.layer === 2) {
+      diam = Math.min(26, diam * 1.15);   /* SnowFX 5.0：与 GPU 同款渲染口径极近景（42 的 RAX_FLAKE_NEAR_VIS_BOOST） */
+      size = Math.min(13, size * 1.15);   /* 审查渲染路：绘制半径与 diam 同步放大，否则 tr/br 仍按未放大值画 */
+    }
     var mv = motion && motion.length > fi * 2 + 1 ? [motion[fi * 2], motion[fi * 2 + 1]] :
       (Number.isFinite(flake.vx) && Number.isFinite(flake.vy) ? [flake.vx, flake.vy] : null);
     var speed = mv ? Math.hypot(mv[0], mv[1]) : 0;
@@ -146,6 +149,15 @@ function zuThemePaintSnow(ctx, snapshot, light, motion, counts) {
     if (isStreak) alpha *= 0.85;
     else if (isBokeh) alpha *= 0.95 - 0.18 * bokehAmt;   /* 虚焦量越大越压能量（goal 6.3，与 GPU 同式） */
     if (counts) { if (isBokeh) counts.bokeh++; else if (isStreak) counts.streak++; else counts.normal++; }
+    /* 翻滚投影（与 GPU proj/projY 同式）：普通片与虚焦盘共用（审查渲染路：bokeh 分支此前漏投影）；
+     * 亮度随受光面积的微调只在普通片分支做——bokeh 的能量已由 bokehAmt 单源压制，不再叠乘。 */
+    var rollX = 1, rollY = 1;
+    if (flake.layer > 0 && !flake.sparkle && !isStreak) {
+      var tph = flake.tumblePhase || 0, tq = Number.isFinite(flake.tumbleQ) ? flake.tumbleQ : 0.56;
+      var tc = Math.cos(tph), ts = Math.sin(tph);
+      rollX = Math.sqrt(tc * tc + tq * tq * ts * ts);
+      rollY = 0.80 + 0.20 * Math.sqrt(ts * ts + tq * tq * tc * tc);
+    }
     if (flake.sparkle) {
       /* 实心柔边冰晶（与 GPU 图集同规则，光栅差异允许）：不再画线稿——先一朵冷白粉雪柔光，
        * 再画六枝实心菱形翼＋四枚小枝翼（一个 path 一次 fill），中心实心盘；亮度随 twinkle。 */
@@ -200,7 +212,11 @@ function zuThemePaintSnow(ctx, snapshot, light, motion, counts) {
     } else if (isStreak) {
       /* 拖影：渐变圆盘经 rotate(速度角)＋scaleX 拉伸成长条（与 GPU 实例批同一拉伸语义）；
        * 长度档与 GPU 子帧同分档（≥330px/s 长档）。 */
-      var stretch = raxSnowStreakStretch(speed) * (raxSnowStreakTier(speed) === 0 ? 1.35 : 1);
+      /* 长度分式按层对齐 GPU（42:285）：近层长/短档用 raxSnowStreakStretch（tier 0 ×1.35），
+       * 中层高速片用独立短档 1+min(0.55,(speed−260)·0.6/380)——审查渲染路：此前中层误走近层公式。 */
+      var stretch = flake.layer === 1
+        ? 1 + Math.min(0.55, Math.max(0, (speed - 260) * 0.6 / 380))
+        : raxSnowStreakStretch(speed) * (raxSnowStreakTier(speed) === 0 ? 1.35 : 1);
       ctx.save();
       ctx.translate(x, y);
       if (ctx.rotate) ctx.rotate(Math.atan2(mv[1], mv[0]));
@@ -216,7 +232,8 @@ function zuThemePaintSnow(ctx, snapshot, light, motion, counts) {
       ctx.restore();
       ctx.globalAlpha = 1;
     } else if (isBokeh && hasGrad) {
-      /* 极近景虚焦：柔盘＋微亮环，半径与环亮度随虚焦量连续增强（GPU 按 39 的档选子帧）。 */
+      /* 极近景虚焦：柔盘＋微亮环，半径与环亮度随虚焦量连续增强（GPU 按 39 的档选子帧）；
+       * 投影椭圆与普通片同一套变换原语（审查渲染路补齐）。 */
       var br = Math.max(3, size * (0.30 + 0.16 * bokehAmt));
       var bg = ctx.createRadialGradient(x, y, br * 0.55, x, y, br);
       bg.addColorStop(0, zuThemeRgba(crystalWhite, 0.10 + 0.08 * bokehAmt));
@@ -224,18 +241,22 @@ function zuThemePaintSnow(ctx, snapshot, light, motion, counts) {
       bg.addColorStop(1, zuThemeRgba(crystalWhite, 0));
       ctx.globalAlpha = alpha;
       ctx.fillStyle = bg;
-      ctx.beginPath(); ctx.arc(x, y, br, 0, Math.PI * 2); ctx.fill();
+      if (rollX !== 1 || rollY !== 1) {
+        ctx.save();
+        ctx.translate(x, y);
+        if (ctx.scale) ctx.scale(rollX, rollY);
+        ctx.beginPath(); ctx.arc(0, 0, br, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      } else {
+        ctx.beginPath(); ctx.arc(x, y, br, 0, Math.PI * 2); ctx.fill();
+      }
       ctx.globalAlpha = 1;
     } else {
       /* SnowTale makeFlakeTexture: soft warm-white radial glow fading to 0 at edge.
        * SnowFX 5.0（goal 6.4）：近/中层普通片按翻滚相位画双轴投影椭圆（与 GPU 的 proj/projY 同式）——
-       * Canvas2D 不再是恒圆盘；亮度按受光面积（proj）微调，与 GPU tumbleLight 同步。 */
-      var rollX = 1, rollY = 1;
+       * Canvas2D 不再是恒圆盘；亮度按受光面积（proj）微调，与 GPU tumbleLight 同步。
+       * rollX/rollY 已在分支前统一计算（虚焦盘共用）。 */
       if (flake.layer > 0) {
-        var tph = flake.tumblePhase || 0, tq = Number.isFinite(flake.tumbleQ) ? flake.tumbleQ : 0.56;
-        var tc = Math.cos(tph), ts = Math.sin(tph);
-        rollX = Math.sqrt(tc * tc + tq * tq * ts * ts);
-        rollY = 0.80 + 0.20 * Math.sqrt(ts * ts + tq * tq * tc * tc);
         alpha = Math.min(1, alpha * (0.86 + 0.14 * rollX));
       }
       if (hasGrad) {

@@ -125,7 +125,11 @@ test("L03 地面散心够了就搭梯子回檐口：梯子先从梯脚长出来�
 
 test("L04 梯子不压输入框：左右两侧、宽窄不同的侧区里，梯顶以下的梯身都在卡片侧边之外（圆角除外）", () => {
   for (const [x0, x1] of [[120, 1080], [220, 980], [330, 870], [100, 1100]]) {
-    const sim = makeSim(world({ x0, x1 }), { seed: 31, on: { Reindeer: 1, Gingerbread: 1 } });
+    /* seed 37（审查 MINOR groundDrag 方向修正后的重钉）：贴地摩擦回到屏幕底行后，seed 31 的
+     * 100–1100 卡片右侧 70s 内不再触发搭梯（伙伴行为对雪面分布的混沌敏感，L02 同款）——
+     * 本用例验收的是搭起后「梯身不压卡片」的几何不变式，触发时序按种子钉。37 在新物理下
+     * 四张卡片两侧都稳定触发（31/37–71 扫描，31 独失手）。 */
+    const sim = makeSim(world({ x0, x1 }), { seed: 37, on: { Reindeer: 1, Gingerbread: 1 } });
     const seen = { "-1": null, "1": null };
     watch(sim, 70, (s) => {
       for (const l of s.ladders) if (l.raise === 1 && !seen[l.toward]) seen[l.toward] = Object.assign({ cardX0: x0, cardX1: x1 }, l);
