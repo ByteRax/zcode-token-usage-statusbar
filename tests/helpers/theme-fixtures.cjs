@@ -241,7 +241,7 @@ function fakeValidateSettings(schema, value) {
 }
 function createFakeStore({ doc, fail: failSpec } = {}) {
   let state = doc ? clone(doc) : fakeDefaultDoc();
-  const calls = { get: 0, apply: 0, commit: 0, rollback: 0, reset: 0, stats: 0 };
+  const calls = { get: 0, apply: 0, commit: 0, rollback: 0, reset: 0, stats: 0, prunePrevious: 0 };
   const empty = () => ({ landedFlakes: 0, snowmenBuilt: 0, cleansCompleted: 0 });
   const totals = empty();
   const sources = new Map();
@@ -262,6 +262,9 @@ function createFakeStore({ doc, fail: failSpec } = {}) {
       const settings = c.settings && typeof c.settings === "object" && !Array.isArray(c.settings) ? c.settings : null;
       if (!settings) return { ok: false, error: "invalid_config" };
       for (const key of Object.keys(settings)) {
+        /* 与真契约 applyDoc 同语义：与当前文档逐字节相同的设置原样放行（没有 schema 的主题——如夹具雨——改别的字段不受牵连） */
+        const cur = state.settings[key];
+        if (cur !== undefined && JSON.stringify(cur) === JSON.stringify(settings[key])) continue;
         const schema = opts.schemas && opts.schemas[key];
         if (!schema || !fakeValidateSettings(schema, settings[key])) return { ok: false, error: "invalid_config" };
       }
@@ -303,6 +306,19 @@ function createFakeStore({ doc, fail: failSpec } = {}) {
       const lock = clone(state.lock);
       const prev = clone(state.previous);
       state = Object.assign(clone(state), { lock: prev, previous: lock, activeThemeId: prev.themeId, revision: state.revision + 1 });
+      return { ok: true, changed: true, doc: clone(state) };
+    },
+    /* 卸载事务（Theme Engine 3.1／§6.3 prunePrevious）：previous 指向被删主题时在文件锁内清空；与真 store 同语义——
+     * 不是该主题＝不改（changed:false），revision 不等＝revision_conflict。 */
+    async prunePrevious(req) {
+      calls.prunePrevious++; const f = failing("prunePrevious"); if (f) return f;
+      if (!req || req.protocol !== 1 || !Number.isSafeInteger(req.expectedRevision)) return { ok: false, error: "invalid_request" };
+      if (req.expectedRevision !== state.revision) return { ok: false, error: "revision_conflict", doc: clone(state) };
+      if (!state.previous || state.previous.themeId !== String(req.themeId)) return { ok: true, changed: false, doc: clone(state) };
+      const next = clone(state);
+      next.previous = null;
+      next.revision = state.revision + 1;
+      state = next;
       return { ok: true, changed: true, doc: clone(state) };
     },
     async reset(req) {

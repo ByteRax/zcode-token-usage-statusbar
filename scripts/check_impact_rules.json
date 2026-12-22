@@ -732,6 +732,7 @@
       "source_globs": [
         "src/theme-engine/**",
         "src/theme-pack/**",
+        "src/overlay/05-theme-external.js",
         "src/theme-contract.cjs",
         "src/theme-json.cjs",
         "src/theme-store.cjs",

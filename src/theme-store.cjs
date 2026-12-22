@@ -156,6 +156,17 @@ function createThemeStore({ root, contract, python = (process.platform === "win3
    return okDoc(cand);
   }), request);
  }
+ /* 卸载事务（Theme Engine 3.1 R04）：previous 指向被删除的主题时在文件锁内清空；不是该主题＝不改（changed:false），revision 不等＝revision_conflict。
+  * 冷层服务：运行中的旧 store 没有这一步，域按能力探测降级（previous 原样保留）。 */
+ function prunePrevious(request) {
+ return configTx(q => contract.validatePrune(q), guarded((doc, request) => {
+ const cand = contract.prunePreviousDoc(doc, request.themeId);
+ if (!cand) return { ok: true, changed: false, doc };
+ if (cand.revision >= MAXR) return bad("invalid_config");
+ cand.revision++;
+ return okDoc(cand);
+ }), request);
+ }
  function reset(request) {
   if (!request || typeof request !== "object" || Array.isArray(request) || Object.keys(request).length !== 1 || request.confirmed !== true) return err("invalid_request");
   return transaction("reset", bytes => {
@@ -253,6 +264,6 @@ function createThemeStore({ root, contract, python = (process.platform === "win3
   const { day, today, total, generation } = result.doc;
   return { ok: true, changed: result.changed, day, today, total, generation: generation || 0 };
  }
- return { get, migrate, apply, commit, rollback, reset, stats };
+ return { get, migrate, apply, commit, rollback, prunePrevious, reset, stats };
 }
 module.exports = { createThemeStore };
