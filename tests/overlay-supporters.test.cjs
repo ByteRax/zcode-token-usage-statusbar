@@ -733,8 +733,8 @@ test('CTA and supnav: both directions are single-layer switches and never send s
   ov.querySelector('.zu-sup-cta').click();
   assert.ok(ctx.mpModal.classList.contains('zu-cs-ov'));
   assert.equal(ctx.__reqs.length, reqsAfterSup, '切往 contact 不发名单请求');
-  /* 二维码资产零改动：两张卡照常渲染 */
-  assert.equal(ctx.mpModal.querySelectorAll('[data-zu-cs-box]').length, 2);
+  /* 二维码资产零改动：三张卡（v864 起含领红包）照常渲染 */
+  assert.equal(ctx.mpModal.querySelectorAll('[data-zu-cs-box]').length, 3);
   ctx.mpModal.querySelector('.zu-cs-supnav-btn').click();
   assert.ok(ctx.mpModal.classList.contains('zu-sup-ov'), '回切名单');
   assert.equal(ctx.__reqs.length, reqsAfterSup + 1, '回切重新请求（普通打开路径）');
