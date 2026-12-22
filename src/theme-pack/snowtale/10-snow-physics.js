@@ -1884,8 +1884,10 @@ function zuSnowCreateSimulation(opts) {
     /* SnowFX 5.0：取消时结算铲斗实持质量——安全回铺到当前承载面（active→pile 直接回流），
      * 接不住的进 capLoss；cleared 统计保持「真离场量」口径，取消不产生清除量。
      * MPM patch 同拍排空（审查 P1：否则 patch 永久 ACTIVE、质量僵死在 active 桶）。 */
-    if (plow) plow.bladeLoad = (plow.bladeLoad || 0) + patchMgr.forceDrain().toBlade;
-    else retired += patchMgr.forceDrain().toBlade;
+    var drainedCancel = patchMgr.forceDrain();
+    if (plow) plow.bladeLoad = (plow.bladeLoad || 0) + drainedCancel.toBlade;
+    else retired += drainedCancel.toBlade;
+    if (drainedCancel.lost) retired += drainedCancel.lost;   /* 复审 P2：lost 与 setGeometry/step 路径同通道记 retired */
     if (plow && plow.bladeLoad > 0.0001 && piles[plow.region]) {
       var cX = Math.max(ranges[plow.region].x0 + 4, Math.min(ranges[plow.region].x1 - 4, plow.x));
       piles[plow.region].deposit(cX, plow.bladeLoad, false);
@@ -5253,8 +5255,11 @@ function zuSnowCreateSimulation(opts) {
     /* SnowFX 5.0（审查 M4）：preRoll 期间自动铲车可能已激活 patch——不排空则 patch 永久 ACTIVE、
      * maybeActivate 从此恒 false（MPM 整场报废）；斗内质量入 retired（预滚不计统计、账本要闭合）。 */
     if (plow) { retired += plow.bladeLoad || 0; plow = null; plowExit = null; }
-    /* forceDrain 的车前回写进雪面（preRoll 后雪景保留）、车后 toBlade 随预滚结束离场。 */
-    retired += patchMgr.totalMass + patchMgr.forceDrain().toBlade;
+    /* forceDrain 的车前回写进雪面（preRoll 后雪景保留，记账走 pile 桶）、车后 toBlade 与回铺被拒的
+     * lost 随预滚结束离场——retired 只拿这两项。审查 P0：totalMass 是 patch 全量 M（车前 A＋车后 B），
+     * A 已由 forceDrain 回铺进 pile，再叠加进 retired 会把 A 双计（净多记恰好 M，err ≈ −M 永久存留）。 */
+    var drainedPreRoll = patchMgr.forceDrain();
+    retired += drainedPreRoll.toBlade + drainedPreRoll.lost;
     patchMgr.discard(); patchView = null;
     if (sleigh) sleigh = null;
     plowClock = 0; sleighClock = 0;

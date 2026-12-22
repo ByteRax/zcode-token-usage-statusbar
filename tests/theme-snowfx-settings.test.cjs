@@ -264,9 +264,12 @@ test("I03 静态画面预滚：减少动态效果／节能下首帧就是成型�
   assert.ok(Math.abs(sim.ledger().error) < 1e-6, "质量账本守恒：" + JSON.stringify(sim.ledger()));
   assert.ok(ms < 20000, "一次性预滚在 vm 夹具里也跑得完（本机 " + ms + " ms；主 realm 实测见 results/preRoll-bench.json）");
   assert.ok(s1.landedFlakes > 0, "预滚里的落雪只进场景自身的计数，不进用户统计");
-  /* 预滚之后的真实推进照常记账（短预滚，雪面未满时落雪才会被接受） */
+  /* 预滚之后的真实推进照常记账（复审 P0-2 重钉：groundDrag 贴地摩擦回到屏幕底行后，preRoll(5)
+   * 的雪量会把这个小世界（400×200、maxDepth 24）的雪面顶到容量上限——满库后落雪全进 capLoss、
+   * landedFlakes 计 0 是合法态，base 的 0–3 次本来就是钉在脆弱边缘事件上的。改用 preRoll(2)：
+   * 同夹具实测推进期落地计数 81 次、远离 0 边界；「预滚不记统计」断言原样保留。 */
   const metrics2 = [], sim2 = mk((n) => metrics2.push(n));
-  sim2.preRoll(5);
+  sim2.preRoll(2);
   assert.equal(metrics2.length, 0);
   for (let i = 0; i < 900; i++) sim2.advance(1 / 60);
   assert.ok(metrics2.length > 0, "预滚之后的真实推进照常记账（实测 " + metrics2.length + " 次）");
