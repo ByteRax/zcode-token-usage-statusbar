@@ -268,7 +268,7 @@ test('open: one shared-shell modal, three themed art cards in order, close butto
   const boxes = ov.querySelectorAll('[data-zu-cs-box]');
   assert.equal(boxes.length, 3, '三个二维码容器');
   assert.deepEqual(boxes.map((b) => b.getAttribute('data-zu-cs-box')), KINDS, '顺序：联系我、打赏我、领红包');
-  assert.equal(ov.querySelectorAll('button').length, 7, '按钮=壳关闭钮 + 三个二维码放大钮 + 一枚名单导航按钮 + 预览层「返回」「✕」（v864 放大态回归，仍无保存/致谢）');
+  assert.equal(ov.querySelectorAll('button').length, 6, '按钮=壳关闭钮 + 三个二维码放大钮 + 一枚名单导航按钮 + 预览层右上「返回」（v867 起预览层无标题行与独立关闭钮，仍无保存/致谢）');
   assert.equal(ov.querySelectorAll('[data-zu-cs-qr]').length, 3, '三枚二维码都是放大按钮');
   assert.match(ov.querySelector('[data-zu-cs-qr="redpacket"]').getAttribute('data-tip'), /点击放大二维码/);
   assert.match(ov.querySelector('[data-zu-cs-qr="redpacket"]').getAttribute('aria-label'), /领红包.*点击放大二维码/);
@@ -455,7 +455,9 @@ test('preview: clicking a QR button opens the in-dialog preview with the standar
   qrBtn(ov, 'redpacket').click();
   assert.equal(ov.querySelector('.zu-cs-preview').hidden, false, '预览层显示');
   assert.equal(ov.querySelector('.zu-cs-preview-img').src, ctx.ZU_CS_QR_ASSETS.redpacket.standard, '预览展示白底黑白标准码');
-  assert.equal(ov.querySelector('.zu-cs-preview-title').textContent, '支付宝扫码领红包');
+  assert.equal(ov.querySelector('.zu-cs-preview-back').getAttribute('aria-label'), '返回', '预览层唯一控件＝右上「返回」');
+  assert.ok(ov.querySelector('.zu-cs-preview-close') === null, 'v867：预览层没有独立关闭钮');
+  assert.ok(ov.querySelector('.zu-cs-preview-title') === null, 'v867：预览层没有标题行');
   assert.equal(ov.querySelector('.zu-cs-preview-hint').textContent, '打开支付宝扫一扫领取红包');
   assert.equal(ov.querySelector('.zu-cs-preview-note').hidden, false, '红包预览带活动规则说明');
   assert.match(ov.querySelector('.zu-cs-preview-note').textContent, /以支付宝活动页面为准/);
@@ -474,12 +476,12 @@ test('preview: WeChat cards use their own titles/standard codes and never show t
   const ctx = mkEnv();
   const ov = ctx.open();
   qrBtn(ov, 'contact').click();
-  assert.equal(ov.querySelector('.zu-cs-preview-title').textContent, '微信联系作者');
+  assert.equal(ov.querySelector('.zu-mp-modal').getAttribute('aria-label'), '微信联系作者', '微信卡预览的标题进对话框名称');
   assert.equal(ov.querySelector('.zu-cs-preview-note').hidden, true);
   assert.equal(ov.querySelector('.zu-cs-preview-img').src, ctx.ZU_CS_QR_ASSETS.contact.standard);
   ov.querySelector('.zu-cs-preview-back').click();
   qrBtn(ov, 'support').click();
-  assert.equal(ov.querySelector('.zu-cs-preview-title').textContent, '微信赞赏作者');
+  assert.equal(ov.querySelector('.zu-mp-modal').getAttribute('aria-label'), '微信赞赏作者');
   assert.equal(ov.querySelector('.zu-cs-preview-img').src, ctx.ZU_CS_QR_ASSETS.support.standard);
   assert.equal(ov.querySelector('.zu-cs-preview-note').hidden, true);
 });
@@ -508,7 +510,7 @@ test('escape is layered: first closes the preview and refocuses its QR button, s
   assert.equal(ctx.__doc.activeElement, ctx.__entry, '关弹窗还焦入口按钮');
 });
 
-test('preview back returns to overview with focus restored; preview close closes the whole dialog', () => {
+test('preview back returns to overview with focus restored and never closes the whole dialog', () => {
   const ctx = mkEnv();
   const ov = ctx.open();
   const btn = qrBtn(ov, 'support');
@@ -518,9 +520,10 @@ test('preview back returns to overview with focus restored; preview close closes
   assert.equal(ctx.__doc.activeElement, btn, '「返回」还焦原二维码按钮');
   assert.equal(ctx.mpModal, ov);
   qrBtn(ov, 'support').click();
-  ov.querySelector('.zu-cs-preview-close').click();
-  assert.equal(ctx.mpModal, null, '预览层 ✕ 关整个弹窗');
-  assert.equal(ctx.__doc.activeElement, ctx.__entry, '关弹窗还焦入口');
+  ov.querySelector('.zu-cs-preview-back').click();
+  assert.equal(ov.querySelector('.zu-cs-preview').hidden, true);
+  assert.equal(ctx.mpModal, ov, 'v867：右上「返回」只回总览，不关整个弹窗（旧预览 ✕ 关弹窗行为已移除）');
+  assert.equal(ctx.__doc.activeElement, qrBtn(ov, 'support'), '还焦同类型当前按钮');
 });
 
 test('theme flip while the preview is open: preview keeps the standard code; focus later lands on the re-rendered button of the same card', () => {
@@ -546,12 +549,12 @@ test('tab trap is scoped to the preview layer while it is open', () => {
   const ov = ctx.open();
   const trap = ctx.__doc.keydownCaps[2];
   qrBtn(ov, 'redpacket').click();
-  const close = ov.querySelector('.zu-cs-preview-close');
-  close.focus();
+  const back = ov.querySelector('.zu-cs-preview-back');
+  back.focus();
   const e = { key: 'Tab', prevented: false, preventDefault() { this.prevented = true; }, shiftKey: false, stopPropagation() {} };
   trap(e);
-  assert.ok(e.prevented, '预览层末位 Tab 回绕');
-  assert.equal(ctx.__doc.activeElement.classList.contains('zu-cs-preview-back'), true, '只在预览层内循环，不落到总览区按钮');
+  assert.ok(e.prevented, '预览层唯一控件 Tab 回绕');
+  assert.equal(ctx.__doc.activeElement, back, '只在预览层内循环，不落到总览区按钮');
 });
 
 test('preview image load error hides the image and announces it; reopening clears the announcement and reloads', () => {
@@ -607,7 +610,8 @@ test('english locale: three cards and the preview render without CJK; preview st
   assert.equal(ov.querySelector('[data-zu-cs-box="redpacket"] img').alt, 'Claim a Reward Alipay reward QR code');
   qrBtn(ov, 'redpacket').click();
   assert.equal(ov.querySelector('.zu-cs-preview-img').alt, 'Claim an Alipay Reward Alipay reward QR code');
-  assert.equal(ov.querySelector('.zu-cs-preview-title').textContent, 'Claim an Alipay Reward');
+  assert.equal(ov.querySelector('.zu-mp-modal').getAttribute('aria-label'), 'Claim an Alipay Reward');
+  assert.equal(ov.querySelector('.zu-cs-preview-back').getAttribute('aria-label'), 'Back', '英文返回钮无 CJK');
   assert.match(ov.querySelector('.zu-cs-preview-note').textContent, /subject to the terms shown in Alipay/);
   assert.ok(!CJK.test(ov.textContent));
 });
@@ -618,5 +622,7 @@ test('v864 source contract: QR click is one delegated listener, escape is taken 
   assert.equal((src.match(/document\.addEventListener\("keydown"/g) || []).length, 2, 'Escape 接管 ＋ Tab trap，不叠第二个 Escape 监听');
   assert.ok(src.includes('document.removeEventListener("keydown", shellEsc, true)'), '接管前先摘壳的 Escape 监听');
   assert.ok(src.includes('ov.__zuMpEsc = onEsc'), '接管监听登记到壳的摘除位');
+  assert.ok(!src.includes('zu-cs-preview-close'), 'v867：预览层不再有独立关闭钮（右上 ✕ 已改为「返回」）');
+  assert.ok(!src.includes('zu-cs-preview-title'), 'v867：预览层不再有标题行（标题只进对话框 aria-label）');
   for (const bad of ['addEventListener("keydown", function (e) { if (e.key === "Escape")']) assert.ok(!src.includes(bad));
 });

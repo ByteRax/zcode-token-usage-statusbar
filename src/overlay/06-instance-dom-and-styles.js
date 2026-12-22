@@ -2,7 +2,9 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v868";   // v867 old → v868 new（撞号顺延：v867 被 1036 号 PR 的 DOM 性能批与本 PR（resmon 采样收编）同轮占用——本号记 resmon 收编：
+    var VERSION = "v870";   // v869 old → v870 new（联系与支持预览层右上钮字形改 ✕：外观用关闭形、行为仍是返回总览（aria 与悬停提示仍报「返回」），纯字形替换零协议改动）
+    // 上一版（v869 重上批）：v868 old → v869 new（联系与支持预览层按用户反馈改版：去掉左上「返回」钮与标题行，右上 ✕ 改为唯一「返回」——只关预览回总览、不再关整个弹窗（关弹窗仍走 Escape 分层/遮罩/壳关闭钮）；焦点、Tab 循环与 Escape 接管协议零改动；本号为重部署顺延——上一轮 v867 构建热修上线后未及提交，即被 1036/1038 两 PR 的 main 构建覆盖，功能在此号完整重上）
+    // 上一版（主线，resmon 采样收编）：v867 old → v868 new（撞号顺延：v867 被 1036 号 PR 的 DOM 性能批与本 PR（resmon 采样收编）同轮占用——本号记 resmon 收编：
     //   ① 资源中心「主题」页签采样修复——文档隐藏即复位采样会话（visibilitychange 作废在途回执与差分基线）、主题切换/换代按身份指纹拒绝旧回执、回执实例与会话实例表比对防陈旧样本、两拍差分加 3s 间隙上限；
     //   ② 主题卡使用中亮白边（data-theme-active 配套））
     // 上一版（主线，DOM 性能批）：v866 old → v867 new（DOM 性能批：状态条与浮层的重复读写减负——额度续跑精确查任务条与主面板、报错重试与额度横幅的观察器只在空闲时预过滤，
@@ -1755,14 +1757,10 @@
        * 正文可纵滚，码的边长随视口高收缩（100dvh 不支持时回落 vh） */
       ".zu-cs-preview{position:absolute;inset:0;display:flex;flex-direction:column;border-radius:inherit;overflow:hidden;background:var(--zu-ui-c-surface,var(--color-card,#13161e))}" +
       ".zu-cs-preview[hidden]{display:none}" +   /* 显隐压过 UA（v687 同款教训：display:flex 类会盖掉 [hidden]） */
-      ".zu-cs-preview-head{display:flex;align-items:center;gap:8px;min-height:28px;padding-right:40px}" +
-      ".zu-cs-preview-back{display:inline-flex;align-items:center;gap:4px;flex:0 0 auto;min-height:28px;padding:2px 8px 2px 4px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 1px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));background:none;border:0;border-radius:6px;cursor:pointer}" +
-      ".zu-cs-preview-back:hover{color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}" +
-      ".zu-cs-preview-back svg{display:block}" +
-      ".zu-cs-preview-title{flex:1;min-width:0;font-weight:600;font-size:calc(var(--ui-font-size,14px) + 4px);line-height:1.4;color:var(--zu-ui-c-text,var(--color-foreground,#eef2f8));overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
-      ".zu-cs-preview-close{position:absolute;top:22px;right:22px;width:28px;height:28px;display:grid;place-items:center;padding:0;font:inherit;font-size:var(--ui-font-size,14px);line-height:1;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));background:none;border:0;border-radius:8px;cursor:pointer}" +
-      ".zu-cs-preview-close:hover{color:var(--zu-ui-c-text,var(--color-foreground,#fafafa));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}" +
-      ".zu-cs-preview-body{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;align-items:center;text-align:center;padding:16px 0 6px}" +
+      ".zu-cs-preview-back{position:absolute;top:22px;right:22px;width:28px;height:28px;display:grid;place-items:center;padding:0;font:inherit;font-size:var(--ui-font-size,14px);line-height:1;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));background:none;border:0;border-radius:8px;cursor:pointer}" +
+      ".zu-cs-preview-back:hover{color:var(--zu-ui-c-text,var(--color-foreground,#fafafa));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}" +
+      ".zu-cs-preview-back[data-tip]:hover::after,.zu-cs-preview-back[data-tip]:focus-visible::after{content:attr(data-tip)/'';position:absolute;top:calc(100% + 6px);right:0;z-index:5;width:max-content;max-width:min(320px,80vw);padding:6px 10px;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:8px;background:var(--zu-ui-c-surface-alt,var(--color-popover,#20242e));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));font-size:calc(var(--ui-font-size,14px) - 2px);font-weight:400;line-height:1.5;white-space:normal;text-align:right;box-shadow:var(--zu-ui-sh-popover,0 6px 20px rgba(0,0,0,.35));pointer-events:none}" +
+      ".zu-cs-preview-body{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;align-items:center;text-align:center;padding:56px 0 6px}" +   /* 顶部 56px 让位右上浮动「返回」钮（22+28），窄幅下码不与钮重叠 */
       ".zu-cs-preview-qrbox{width:min(320px,100%,calc(100vh - 236px));width:min(320px,100%,calc(100dvh - 236px));aspect-ratio:1;flex:0 0 auto;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:12px;overflow:hidden}" +
       ".zu-cs-preview-img{display:block;width:100%;height:100%;object-fit:contain}" +
       ".zu-cs-preview-img[hidden]{display:none}" +

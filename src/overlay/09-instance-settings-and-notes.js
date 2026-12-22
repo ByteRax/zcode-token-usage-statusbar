@@ -1388,13 +1388,11 @@
          * 移动远控页不渲染（与底栏入口同门，TEST-MATRIX IPC02） */
         ((typeof mobileMode !== "undefined" && mobileMode) ? "" : '<div class="zu-cs-supnav"><button type="button" class="zu-cs-supnav-btn">' + L("查看支持者名单", "View supporters") + ' <span class="zu-cs-supnav-arrow" aria-hidden="true">›</span></button></div>') +
         '<p class="zu-cs-live zu-cs-sr" role="status" aria-live="polite"></p>' +
-        /* 放大预览层（v864）：盖在弹窗内容区之上，标题/说明/标准码由 openPreview 按卡片填入 */
+        /* 放大预览层（v870）：盖在弹窗内容区之上，说明/标准码由 openPreview 按卡片填入；无标题行，
+         * 右上唯一「✕」钮——外观关闭形、语义是返回（aria/悬停提示报「返回」）：只关预览回总览，
+         * 不关整个弹窗（关弹窗仍走 Escape 分层/遮罩/壳关闭钮） */
         '<div class="zu-cs-preview" hidden>' +
-          '<div class="zu-cs-preview-head">' +
-            '<button type="button" class="zu-cs-preview-back">' + zuIcon("left", 14) + L("返回", "Back") + '</button>' +
-            '<div class="zu-cs-preview-title"></div>' +
-            '<button type="button" class="zu-cs-preview-close" aria-label="' + L("关闭", "Close") + '">✕</button>' +
-          '</div>' +
+          '<button type="button" class="zu-cs-preview-back" aria-label="' + L("返回", "Back") + '" data-tip="' + L("返回", "Back") + '">✕</button>' +
           '<div class="zu-cs-preview-body">' +
             '<div class="zu-cs-preview-qrbox"><img class="zu-cs-preview-img" alt="" draggable="false"></div>' +
             '<p class="zu-cs-preview-hint"></p>' +
@@ -1495,7 +1493,6 @@
       var head = ov.querySelector(".zu-mp-head");
       var overview = ov.querySelector(".zu-cs-overview");
       var previewLayer = ov.querySelector(".zu-cs-preview");
-      var pvTitle = ov.querySelector(".zu-cs-preview-title");
       var pvImg = ov.querySelector(".zu-cs-preview-img");
       var pvHint = ov.querySelector(".zu-cs-preview-hint");
       var pvNote = ov.querySelector(".zu-cs-preview-note");
@@ -1506,14 +1503,14 @@
         pvImg.hidden = true;
         setLive(L("二维码加载失败", " QR code failed to load"));
       });
-      /* 放大预览：只换资源与文案、不重建节点；总览区与标题栏置 inert＋aria-hidden，焦点落「返回」 */
+      /* 放大预览：只换资源与文案、不重建节点；总览区与标题栏置 inert＋aria-hidden，焦点落右上「返回」。
+       * 标题只进对话框 aria-label（v867 去掉可见标题行），读屏仍报当前预览的是哪张码 */
       function openPreview(type, fromBtn) {
         var meta = metaOf(type);
         var src = assetOf(type, "standard");
         if (!src || cardFailed[type]) return;
         previewType = type;
         previewReturn = fromBtn || null;
-        pvTitle.textContent = meta.previewTitle;
         pvHint.textContent = meta.previewHint;
         pvNote.textContent = meta.previewNote || "";
         pvNote.hidden = !meta.previewNote;
@@ -1548,14 +1545,14 @@
         }
         previewReturn = null;
       }
-      /* 点击放大：弹窗级委托（二维码按钮无逐卡监听）；预览层「返回」回总览并还焦，「✕」关整个弹窗 */
+      /* 点击放大：弹窗级委托（二维码按钮无逐卡监听）；预览层右上「返回」回总览并还焦——预览层没有独立
+       * 关闭钮，关整个弹窗仍走 Escape（分层）/遮罩/壳关闭钮（v867 用户反馈：预览 ✕ 直接关弹窗太重） */
       ov.addEventListener("click", function (e) {
         var t = e.target;
         var btn = t && t.closest ? t.closest("[data-zu-cs-qr]") : null;
         if (btn) openPreview(btn.getAttribute("data-zu-cs-qr"), btn);
       });
       ov.querySelector(".zu-cs-preview-back").addEventListener("click", function () { closePreview(true); });
-      ov.querySelector(".zu-cs-preview-close").addEventListener("click", cleanupMpModal);
       /* Escape 分层：接管壳的捕获相监听（同一位置、同一 flag，cleanupMpModal 照常摘除）——预览开着时
        * 只关预览，否则沿用壳行为关整个弹窗；不叠第二个 Escape 监听 */
       var shellEsc = ov.__zuMpEsc;
