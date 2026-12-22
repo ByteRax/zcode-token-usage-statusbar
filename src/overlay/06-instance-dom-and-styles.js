@@ -2,7 +2,8 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v870";   // v869 old → v870 new（联系与支持预览层右上钮字形改 ✕：外观用关闭形、行为仍是返回总览（aria 与悬停提示仍报「返回」），纯字形替换零协议改动）
+    var VERSION = "v871";   // v870 old → v871 new（SnowTale 卡顿双修（2026-12-21 深夜取证批）：R1 宿主读链——祖先布局趟内解析一次（layoutOf 缓存）＋屏外文本块按几何早剔除，重读不再逐层重复 getComputedStyle；R2 雪景背板——canvas 像素预算 8M→4.5M 且挂载/跨屏按 limitSnowPixels 再钳制；主题包 Core 热换只标记 data-zu-theme-released 不发 dispose 时，实例自查标记兜底拆会话与监听（防隐藏窗口旧读链滞留）；目录 snowtale 1.5.3→1.5.4 登记）
+    // 上一版（v870 预览层 ✕ 字形）：v869 old → v870 new（联系与支持预览层右上钮字形改 ✕：外观用关闭形、行为仍是返回总览（aria 与悬停提示仍报「返回」），纯字形替换零协议改动）
     // 上一版（v869 重上批）：v868 old → v869 new（联系与支持预览层按用户反馈改版：去掉左上「返回」钮与标题行，右上 ✕ 改为唯一「返回」——只关预览回总览、不再关整个弹窗（关弹窗仍走 Escape 分层/遮罩/壳关闭钮）；焦点、Tab 循环与 Escape 接管协议零改动；本号为重部署顺延——上一轮 v867 构建热修上线后未及提交，即被 1036/1038 两 PR 的 main 构建覆盖，功能在此号完整重上）
     // 上一版（主线，resmon 采样收编）：v867 old → v868 new（撞号顺延：v867 被 1036 号 PR 的 DOM 性能批与本 PR（resmon 采样收编）同轮占用——本号记 resmon 收编：
     //   ① 资源中心「主题」页签采样修复——文档隐藏即复位采样会话（visibilitychange 作废在途回执与差分基线）、主题切换/换代按身份指纹拒绝旧回执、回执实例与会话实例表比对防陈旧样本、两拍差分加 3s 间隙上限；

@@ -80,3 +80,33 @@ test("读数不正常、宿主表面失联、实例已关闭：都不重挂", ()
   h.captured.onSnapshot(HOST_OK);
   assert.deepEqual(h.calls, [], "实例已关闭");
 });
+
+test("Core 热换只标记释放、没有 dispose 消息时，旧包也拆掉会话和监听器", () => {
+  let release, disconnected = 0, disposed = 0;
+  const listeners = new Set();
+  const layer = { setAttribute() {}, released: false, hasAttribute(name) { return name === RELEASED && this.released; } };
+  const window = {
+    addEventListener(type, fn) { listeners.add(fn); },
+    removeEventListener(type, fn) { listeners.delete(fn); },
+    MutationObserver: class {
+      constructor(fn) { release = fn; }
+      observe(target, options) { assert.equal(target, layer); assert.deepEqual([...options.attributeFilter], [RELEASED]); }
+      disconnect() { disconnected++; }
+    }
+  };
+  const ctx = vm.createContext({ window, document: {}, zuSnowSettingsContract: () => ({ validateSettings: () => true }),
+    zuThemeResCounter: () => ({ add() {}, all: () => ({}) }),
+    zuThemeConnectDocument: () => ({ dispose() { disposed++; } }) });
+  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/20-scene-host.js"), "utf8"), ctx);
+  const pack = ctx.zuThemeCreatePackInstance({ version: "1.3.2", instance: "a", nonce: "b", post() {} });
+  assert.equal(pack.handle({ type: "mount", dir: "host", instance: "a", __raxTheme: "b", generation: 1,
+    mode: "live", layer, settings: {}, runtime: { quality: "adaptive" } }), true);
+  assert.equal(typeof release, "function");
+  layer.released = true;
+  release();
+  assert.equal(listeners.size, 0);
+  assert.equal(disposed, 1);
+  pack.dispose();
+  assert.equal(disposed, 1);
+  assert.equal(disconnected, 1);
+});

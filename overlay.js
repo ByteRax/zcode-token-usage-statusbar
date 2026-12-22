@@ -62454,7 +62454,7 @@ function zuRcTopMenuKey(e) {
 
 
 
- var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.5.3", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.5.3", "snowtale.schema@1.1.1"], bytes: { raw: 1688544, compressed: 364173 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.0", packages: ["frostrink@1.1.0", "frostrink.schema@1.0.1"], bytes: { raw: 295508, compressed: 68474 } } ];
+ var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.5.4", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.5.4", "snowtale.schema@1.1.1"], bytes: { raw: 1770910, compressed: 382686 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.0", packages: ["frostrink@1.1.0", "frostrink.schema@1.0.1"], bytes: { raw: 295508, compressed: 68474 } } ];
 
 
 
@@ -66815,7 +66815,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v870";   // v869 old → v870 new（联系与支持预览层右上钮字形改 ✕：外观用关闭形、行为仍是返回总览（aria 与悬停提示仍报「返回」），纯字形替换零协议改动）
+    var VERSION = "v871";   // v870 old → v871 new（SnowTale 卡顿双修（2026-12-21 深夜取证批）：R1 宿主读链——祖先布局趟内解析一次（layoutOf 缓存）＋屏外文本块按几何早剔除，重读不再逐层重复 getComputedStyle；R2 雪景背板——canvas 像素预算 8M→4.5M 且挂载/跨屏按 limitSnowPixels 再钳制；主题包 Core 热换只标记 data-zu-theme-released 不发 dispose 时，实例自查标记兜底拆会话与监听（防隐藏窗口旧读链滞留）；目录 snowtale 1.5.3→1.5.4 登记）
+    
     
     
     
