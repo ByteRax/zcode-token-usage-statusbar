@@ -66636,7 +66636,9 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v864";   // v852 old → v864 new（撞号顺延：v853 已被在途 1030 号 PR 认领，在途 1031 号 PR 的分支台账已依次占到 v863；联系与支持弹窗三卡化——
+    var VERSION = "v865";   // v864 old → v865 new（1031 号 PR 与 main 的 1034 号 PR 并档收口：VERSION 台账双链合并——1034 号 PR 的红包卡条目为 v864 正典、雪堤线 v852–v863 转为历史链保留；
+    
+    
     
     
     
