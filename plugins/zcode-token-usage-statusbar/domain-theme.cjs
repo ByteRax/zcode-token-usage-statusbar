@@ -167,6 +167,8 @@
  
 
 
+
+ let docRevSeen;   
  const badTried = new Map();
  function scanLocks() {
  const out = [], bad = [];
@@ -174,7 +176,7 @@
   
  let srcSig = null;
  const sourceSig = () => {
- if (srcSig === null) srcSig = ls("catalog").sort().map((name) => { try { const l = fs.lstatSync(path.join(assetsRoot, "catalog", name)); return name + "@" + l.size + ":" + l.mtimeMs; } catch (e) { return name + "@-"; } }).join(",");
+ if (srcSig === null) srcSig = String(docRevSeen === undefined ? "-" : docRevSeen) + "|" + ls("catalog").sort().map((name) => { try { const l = fs.lstatSync(path.join(assetsRoot, "catalog", name)); return name + "@" + l.size + ":" + l.mtimeMs; } catch (e) { return name + "@-"; } }).join(",");
  return srcSig;
  };
  let scanCats = null;   
@@ -543,7 +545,8 @@
 
 
 
- const rawDoc = () => themeStore.get();
+ const sawRev = (got) => { if (got && got.ok && got.doc) docRevSeen = got.doc.revision; return got; };   
+ const rawDoc = () => sawRev(themeStore.get());
  
 
 
@@ -565,7 +568,7 @@
  }, () => {});
  }
  }
- return got;
+ return sawRev(got);
  };
  
 

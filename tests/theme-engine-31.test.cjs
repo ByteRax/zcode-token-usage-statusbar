@@ -1061,7 +1061,10 @@ test("名不符的锁副本是唯一的好副本：正确名字下的文件已�
   s.memfs.setMtime(ASSETS + "/locks/" + bName, s.clock.t);
   const listing = await s.list();
   assert.equal(listing.diagnostics.corruptLocks, 0, "没有坏锁");
-  assert.ok(lockOk(s.memfs.readFileSync(ASSETS + "/locks/" + bName).toString()), "副本改名覆盖过去：B 的锁完好");
+  const bLock = lockOk(s.memfs.readFileSync(ASSETS + "/locks/" + bName).toString());
+  assert.ok(bLock, "副本改名覆盖过去：B 的锁完好");
+  assert.equal(bLock.digest, bName.slice(0, -5), "就是这个版本（B）的锁");
+  assert.equal(bLock.themeId + "@" + bLock.version, "snowtale@1.1.0");
   assert.equal(s.memfs.existsSync(junk), false, "副本归位后不残留");
 });
 
@@ -1321,7 +1324,8 @@ test("theme-list 的操作记录带 own：本窗口发起的为 true，别的窗
   assert.equal(theirs.cancellable, false);
 });
 
-/* 装好 A、预取 B 后把 B 的锁写坏；清单 8 删掉（delete）或换成半截（truncate）；重启域——B 成了一把本代修不好的坏锁 */
+/* 装好 A、预取 B 后把 B 的锁写坏；清单 8 删掉（delete）、换成半截（truncate）或换成字数相同的坏文件（sameSize）；重启域——
+ * B 成了一把本代修不好的坏锁 */
 async function unrepairedLock(catBreak) {
   const s = setup();
   const a = await s.installSnow(s.wcA);
@@ -1331,6 +1335,8 @@ async function unrepairedLock(catBreak) {
   const bName = s.files("locks").find((n) => n !== a.digest + ".json");
   s.memfs.unlinkSync(ASSETS + "/catalog/8.json");
   if (catBreak === "truncate") s.memfs.writeFileSync(ASSETS + "/catalog/8.json", s.b8.bytes.subarray(0, 40));
+  if (catBreak === "sameSize") { const bad = Buffer.from(s.b8.bytes); bad[bad.length - 1] = 0x20; s.memfs.writeFileSync(ASSETS + "/catalog/8.json", bad); }   // 末尾的 } 换成空格：JSON 不完整
+  if (catBreak !== "delete") s.memfs.setMtime(ASSETS + "/catalog/8.json", s.clock.t);
   s.memfs.writeFileSync(ASSETS + "/locks/" + bName, "{\"schema\":1,\"themeId\":");
   s.memfs.setMtime(ASSETS + "/locks/" + bName, s.clock.t);
   s.restart();
@@ -1339,7 +1345,7 @@ async function unrepairedLock(catBreak) {
   return { s, bName };
 }
 
-test("修不好的坏锁：盘上清单变了（补回、同名重写成完好）会再试一次重建", async () => {
+test("修不好的坏锁：盘上清单变了（补回、同名重写成完好——字数变与不变）会再试一次重建", async () => {
   /* ① 清单补回（文件名集合变了）→ 再试 → 重建 */
   const x = await unrepairedLock("delete");
   x.s.memfs.writeFileSync(ASSETS + "/catalog/8.json", x.s.b8.bytes);
@@ -1352,6 +1358,34 @@ test("修不好的坏锁：盘上清单变了（补回、同名重写成完好�
   const l2 = await y.s.list();
   assert.equal(l2.diagnostics.corruptLocks, 0, "清单同名重写后重建");
   assert.ok(lockOk(y.s.memfs.readFileSync(ASSETS + "/locks/" + y.bName).toString()));
+  /* ③ 清单同名重写且字数不变（坏文件换成完好的）：文件名与大小都没变，靠修改时间发现签名变了 → 再试 → 重建 */
+  const z = await unrepairedLock("sameSize");
+  z.s.memfs.writeFileSync(ASSETS + "/catalog/8.json", z.s.b8.bytes);
+  z.s.memfs.setMtime(ASSETS + "/catalog/8.json", z.s.clock.t + 5000);
+  const l3 = await z.s.list();
+  assert.equal(l3.diagnostics.corruptLocks, 0, "同字数的重写后重建");
+  assert.ok(lockOk(z.s.memfs.readFileSync(ASSETS + "/locks/" + z.bName).toString()));
+});
+
+test("配置一度读不出：其间试过一次重建的坏锁，配置恢复后（签名里的 revision 变了）会再试并按配置里的锁重建", async () => {
+  const s = setup();
+  const a = await s.installSnow(s.wcA);
+  const up = await s.updateToB(s.wcA);
+  const trial = await s.untilTrial(s.wcA, up.operationId);
+  assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: up.operationId, token: trial.token })).ok, true);
+  await s.waitTerminal(up.operationId);
+  const bName = s.doc().lock.digest + ".json";
+  s.memfs.unlinkSync(ASSETS + "/catalog/8.json");   // 本地清单没了：配置文档里的锁是唯一剩下的可信来源
+  s.memfs.writeFileSync(ASSETS + "/locks/" + bName, "{\"schema\":1,\"themeId\":");
+  s.memfs.setMtime(ASSETS + "/locks/" + bName, s.clock.t);
+  let down = true;
+  s.restart(Object.assign({}, s.store, { get() { return down ? { ok: false, error: "io_error" } : s.store.get(); } }));   // 这一域代里配置先读不出
+  await s.list();   // 配置仍读不出：这次扫描试过了，只是拿不到配置里的锁
+  assert.equal(lockOk(s.memfs.readFileSync(ASSETS + "/locks/" + bName).toString()), null, "没有可信来源：重建不了");
+  down = false;
+  const l1 = await s.list();
+  assert.equal(l1.diagnostics.corruptLocks, 0, "配置恢复后重建");
+  assert.ok(lockOk(s.memfs.readFileSync(ASSETS + "/locks/" + bName).toString()));
 });
 
 test("修不好的坏锁：坏锁文件换了别的坏内容会再试一次（仍重建不了），之后不再试", async () => {
