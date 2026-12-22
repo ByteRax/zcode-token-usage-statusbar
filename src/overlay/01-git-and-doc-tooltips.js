@@ -899,7 +899,15 @@
     if (tpsHideTimer) { clearTimeout(tpsHideTimer); tpsHideTimer = 0; }
   }
   tpsTip.addEventListener("mouseenter", cancelTpsHide);
-  tpsTip.addEventListener("mouseleave", function () { scheduleTpsHide(); });   // V4.5：气泡不拦指针，不再需要「卡面→气泡」的保活桥
+  tpsTip.addEventListener("mouseleave", function (e) {   // V4.5：气泡不拦指针，不再需要「卡面→气泡」的保活桥
+    /* V4.7 气泡走廊：指针是移进了性能 HUD 的气泡（可能伸出浮层）——视同还在浮层上，真离开气泡再排延迟收起 */
+    if (typeof zuHudLensHold === "function" && zuHudLensHold("tpsTip", function (lx, ly) {
+      var el = document.elementFromPoint(lx, ly);
+      if (el && tpsTip.contains(el)) return;
+      scheduleTpsHide();
+    }, e.clientX, e.clientY)) return;
+    scheduleTpsHide();
+  });
   /* ---------- v281 档位说明浮层（底部常驻图例移除后的承载） ----------
    * 图表标题栏「单位：t/s」旁问号按钮 hover/focus 即显（不点击）；body 级浮层脱离
    * overflow 裁剪、显示即移尾（B1 同款）；十档内容 spdLegendCardHTML 自 TPS_BANDS

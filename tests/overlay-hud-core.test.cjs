@@ -834,10 +834,13 @@ test('V4.5 浮层内容串：标题行＋统计行＋双栏（左排行／右图
   assert.equal(h.split('</style>').length, 2, '样式表只闭合一次');
   assert.ok(h.includes('</style><div class="zu-hud-top">'), '样式表闭合后紧跟标题行');
   /* V4.6 紧凑化：窄屏两道渐进收起阈值随新宽度改为 680／540（原 720／560）——行为照旧（先收占比列与后两个辅助格，再把左栏变覆盖页） */
-  for (const rule of ['.zu-perf-hud .zu-hud-chip-more{', '@container zuhud (min-width:680px) and (max-width:759px)', '@container zuhud (max-width:679px)', '@container zuhud (max-width:539px)',
-    '@media (prefers-reduced-motion:reduce){.zu-perf-hud *{animation:none!important;transition:none!important}}'])
+  for (const rule of ['.zu-perf-hud .zu-hud-chip-more{', '@container zuhud (min-width:650px) and (max-width:759px)', '@container zuhud (max-width:649px)', '@container zuhud (max-width:539px)'])
     assert.ok(h.includes(rule), '样式表后段规则在场：' + rule.slice(0, 48));
-  assert.ok(!h.includes('@container zuhud (max-width:559px)') && !h.includes('@container zuhud (max-width:719px)'), '旧的 720／560 阈值不残留');
+  assert.ok(!h.includes('@container zuhud (max-width:559px)') && !h.includes('@container zuhud (max-width:719px)') && !h.includes('@container zuhud (max-width:679px)'), '旧的 720／560／680 阈值不残留（V4.7 起收起边界是 650／540／440）');
+  /* HUD-09（历史失败的根因与闭环）：v820（4d72af91）起站长裁定「插件所有动画效果不再遵循系统『减少动态效果』」，HUD 里的
+   * @media (prefers-reduced-motion) 两段随之删除；本断言原按旧决定要求规则在场，自那之后一直红。现在反过来钉现行决定：
+   * HUD 样式表里不再有减少动效的降级块（要恢复遵循，得连同这条断言一起改）。 */
+  assert.doesNotMatch(h, /prefers-reduced-motion/, 'v820 裁定：HUD 不再带「减少动态效果」降级块');
   assert.doesNotMatch(h, /class="zu-hud-seg (zu-hud-seg-gran|zu-hud-segc)|class="zu-hud-seg" role="group"/, '图种／粒度按钮组不与耗时进度条共用类名 zu-hud-seg');
   assert.match(core, /模型正在思考，还没有可见输出/, '思考中文案按用户口径（12-18 验收反馈：不再用「宿主已提供推理行」开发腔）');
   assert.match(core, /思考内容不显示，正文还没开始/, '第二行文案同步钉住');
@@ -2157,21 +2160,170 @@ test('V4.6 模型名智能中间省略：优先完整；放不下留家族＋最
 test('V4.6 紧凑样式：外层四档尺寸与内容区高写在浮层自定义属性上；字号 Token 只在 HUD 根上收一档；统计行定高；柱宽与节点同步收小', () => {
   const c = makeCtx();
   const h = c.zuHudCss();
-  assert.ok(h.includes('.tip:has(.zu-perf-hud){--zu-hud-w:760px;--zu-hud-split-h:225px;'), '默认档 760×400：宽与内容区高是浮层上的自定义属性');
+  assert.ok(h.includes('.tip:has(.zu-perf-hud){--zu-hud-w:760px;--zu-hud-split-h:225px;--zu-hud-split-min:150px;'), '默认档 760×400：宽、内容区高与下限都是浮层上的自定义属性（定位函数读同一份）');
   assert.ok(h.includes('@media (min-width:1600px){.tip:has(.zu-perf-hud){--zu-hud-w:800px;--zu-hud-split-h:245px}}'), '≥1600 → 800×420');
   assert.ok(h.includes('@media (max-width:1279px){.tip:has(.zu-perf-hud){--zu-hud-w:720px;--zu-hud-split-h:205px}}'), '1024–1279 → 720×380');
   assert.ok(h.includes('@media (max-width:1023px){.tip:has(.zu-perf-hud){--zu-hud-w:680px;--zu-hud-split-h:185px}}'), '800–1023 → 680×360');
   assert.ok(h.includes('width:min(var(--zu-hud-w),calc(100vw - 24px))!important'), '留视口 24px 边距');
-  assert.ok(h.includes('--zu-ui-fs-xs:calc(var(--ui-font-size,14px) * 0.75)'), '图表标签 10.5px：从宿主字号派生');
-  assert.equal(h.indexOf('.zu-perf-hud{--zu-ui-fs-xs') < 0, true);
-  assert.ok(h.indexOf('.zu-perf-hud{--zu-ui-fs-2xs') > 0 && h.indexOf('--zu-ui-fs-2xs') === h.indexOf('--zu-ui-fs-2xs'), '字号 Token 只在 HUD 根上重定义一次');
-  assert.match(h, /--zu-ui-fs-base:calc\(var\(--ui-font-size,14px\) - 2px\)/, '正文 12px');
+  assert.ok(h.includes('--zu-ui-fs-xs:max(10px,calc(var(--ui-font-size,14px) * 0.75))'), '图表标签 14px 基准下 10.5px、下限 10px：从宿主字号派生（V4.7 可读性下限）');
+  assert.ok(h.indexOf('.zu-perf-hud{--zu-ui-fs-2xs') > 0, '字号 Token 只在 HUD 根上重定义');
+  assert.equal(h.match(/--zu-ui-fs-xs:/g).length, 1, '每个字号 Token 只重定义一次');
+  for (const tok of ['--zu-ui-fs-sm:max(10px,', '--zu-ui-fs-base:max(11px,', '--zu-ui-fs-lg:max(12px,']) assert.ok(h.includes(tok), '字号下限 ' + tok);
+  assert.match(h, /--zu-ui-fs-base:max\(11px,calc\(var\(--ui-font-size,14px\) - 2px\)\)/, '正文 14px 基准下 12px、下限 11px');
   assert.ok(!/zoom:|transform:scale\(/.test(h.replace(/translateX\(-50%\)/g, '')), '不用整体缩放');
-  assert.match(h, /\.zu-hud-stats\{[^}]*height:66px/, '统计行定高（各状态行高一致）');
+  assert.ok(h.includes('height:calc(var(--zu-ui-fs-base) * 4.86 + 7.7px)'), '统计行定高且随字号长（12px 正文时恰是 66px；各状态行高一致）');
   assert.match(h, /\.zu-hud-split\{[^}]*height:var\(--zu-hud-split-h,225px\)/, '内容区定高');
   assert.match(h, /\.zu-hud-bar\{[^}]*width:min\(20px,/, '柱宽上限 20px');
   assert.match(ui, /Math\.min\(20, w \/ Math\.max\(1, chart\.n\) \* 0\.63\)/, '标签避让里的柱宽与样式同一上限');
   assert.match(h, /\.zu-hud-rk-nm\{flex:1 1 0;min-width:0;overflow:hidden\}/, '模型名外框按列宽定（适配文本的可用宽度稳定）');
   const m = c.zuHudModel(doneInput(c, turnEnvelope([turnBlock('t1', NOW - 10000, 100, 1, [{ provider_id: 'p', model_id: 'A', n: 1 }])]), { centerAvail: true }));
   assert.ok(c.zuHudRankRowsHtml(m).includes('<span class="zu-hud-rk-nm"><span class="zu-hud-rk-name">A</span><span class="zu-hud-rk-fit" aria-hidden="true"></span></span>'), '榜单行：全名节点常驻，适配文本另放一个 aria-hidden 节点');
+});
+
+/* ---------- V4.7 紧凑化二轮：定位几何、字体缓存键、榜单级消歧、Unicode、气泡走廊 ---------- */
+/* 合成几何：把 zuHudPlace 放进一个最小的「CSS 仿真」里——档位属性从 window.getComputedStyle 读，浮层高按样式同款规则算
+ * （普通＝自然高；低高度＝外框＋clamp(下限, 可用高 − 外框, 本档上限)；极低＝再被限高截断），看它写下的 top 与间距。 */
+function placeEnv(c, o) {
+  const frame = 24, attrs = {}, vars = {}, writes = [];
+  const splitH = o.splitH, splitMin = o.splitMin || 150, needH = o.needH, lowChrome = o.lowChrome;
+  const lowOn = () => attrs['data-zu-hud-low'] === '1';
+  const split = { getBoundingClientRect: () => ({ height: lowOn() ? Math.max(splitMin, Math.min(splitH, (parseFloat(vars['--zu-hud-max-h']) || 1e9) - (parseFloat(vars['--zu-hud-chrome']) || lowChrome))) : splitH }) };
+  const root = { __zuHudFields: { split }, get scrollHeight() { return (lowOn() ? lowChrome - frame + split.getBoundingClientRect().height : needH - frame); },   // 内容高＝外框（含内边距与边框）− 边框 ＋ 双栏
+    getAttribute: n => (n in attrs ? attrs[n] : null), setAttribute: (n, v) => { attrs[n] = v; }, removeAttribute: n => { delete attrs[n]; } };
+  const tipH = () => { if (!lowOn()) return needH; const h = lowChrome + split.getBoundingClientRect().height; return Math.min(h, parseFloat(vars['--zu-hud-max-h']) || 1e9); };
+  const tip = { style: { setProperty: (k, v) => { vars[k] = v; }, getPropertyValue: k => vars[k] || '' }, querySelector: () => root, offsetWidth: o.tipW || 760,
+    getBoundingClientRect: () => ({ height: tipH() }) };
+  const win = { innerWidth: o.vw || 1440, innerHeight: o.vh, getComputedStyle: () => ({ getPropertyValue: n => ({ '--zu-hud-split-h': splitH + 'px', '--zu-hud-split-min': splitMin + 'px' })[n] || '', fontSize: o.font || '12px', fontFamily: 'sans',
+    paddingTop: '11px', paddingBottom: '11px', borderTopWidth: '1px', borderBottomWidth: '1px' }) };
+  Object.defineProperty(tip.style, 'left', { set: v => { writes.push(['left', v]); }, get: () => writes.filter(w => w[0] === 'left').slice(-1)[0]?.[1] });
+  Object.defineProperty(tip.style, 'top', { set: v => { writes.push(['top', v]); }, get: () => writes.filter(w => w[0] === 'top').slice(-1)[0]?.[1] });
+  const anchor = { isConnected: true, getBoundingClientRect: () => ({ top: o.cellTop, bottom: o.cellTop + (o.cellH || 20), left: o.cellLeft || 40, width: 120 }) };
+  c.window = win;
+  return { tip, anchor, attrs, vars, writes, root, top: () => parseFloat(tip.style.top), h: tipH, run: (align) => c.zuHudPlace(tip, anchor, align || 'center') };
+}
+test('V4.7 定位几何（合成几何）：普通上方／下方间距 8px；低高度档按 CSS 同一套档位算高（间距 8px、不再多留空隙）；极低高度只占锚点一侧、不盖锚点；四档上限与下限读样式；跨档与放大后缓存失效重判', () => {
+  const c = makeCtx();
+  // 普通上方：760 档自然高 399.6、锚点在窗口底部
+  { const e = placeEnv(c, { vh: 900, splitH: 225, needH: 399.6, lowChrome: 141, cellTop: 840 }); assert.equal(e.run(), true);
+    assert.equal(e.attrs['data-zu-hud-low'], '0'); assert.equal(e.attrs['data-zu-hud-min'], '0');
+    assert.ok(Math.abs((e.top() + e.h()) - (840 - 8)) <= 0.6, `上方：浮层底边离锚点 8px（底 ${e.top() + e.h()}）`); }
+  // 普通下方：锚点贴窗口顶部、下方放得下
+  { const e = placeEnv(c, { vh: 900, splitH: 225, needH: 399.6, lowChrome: 141, cellTop: 100 }); e.run();
+    assert.ok(Math.abs(e.top() - (120 + 8)) <= 0.6, `下方：浮层顶边离锚点 8px（顶 ${e.top()}）`); assert.equal(e.attrs['data-zu-hud-low'], '0'); }
+  // 四档各自的低高度：上方可用＝自然高 −31 → 低高度；双栏 clamp 到本档上限以内，浮层高＝外框＋双栏，间距恒 8px
+  for (const [vw, splitH, needH] of [[1920, 245, 419.6], [1440, 225, 399.6], [1024, 205, 379.6], [800, 185, 359.6]]) {
+    const vh = Math.round(needH + 45), cellTop = vh - 60, e = placeEnv(c, { vw, vh, splitH, needH, lowChrome: 141, cellTop });
+    e.run();
+    assert.equal(e.attrs['data-zu-hud-low'], '1', `视口 ${vw}：进低高度档`); assert.equal(e.attrs['data-zu-hud-min'], '0', `视口 ${vw}：放得下低高度档，不进极低`);
+    assert.ok(Math.abs((e.top() + e.h()) - (cellTop - 8)) <= 0.6, `视口 ${vw}：低高度档浮层底边离锚点 8px（底 ${e.top() + e.h()}）`);
+    assert.equal(e.vars['--zu-hud-chrome'], '141px'); assert.equal(parseFloat(e.vars['--zu-hud-max-h']), cellTop - 16);
+    assert.ok(e.h() < needH - 20, `视口 ${vw}：确实比自然高矮（${e.h()} < ${needH}）`);
+    // 放大后回普通档（低高度态下记着的自然高按新的布局环境签名作废、重量）
+    e.anchor.getBoundingClientRect = () => ({ top: cellTop + 300, bottom: cellTop + 320, left: 40, width: 120 }); c.window.innerHeight = vh + 300;
+    e.run();
+    assert.equal(e.attrs['data-zu-hud-low'], '0', `视口 ${vw}：放大后回普通档`); assert.ok(Math.abs((e.top() + e.h()) - (cellTop + 300 - 8)) <= 0.6, `视口 ${vw}：放大后间距仍是 8px`);
+  }
+  // 极低高度：上方可用放不下「外框＋下限」→ 限高就是这一侧的可用高，不盖锚点
+  { const e = placeEnv(c, { vw: 760, vh: 300, splitH: 185, needH: 360, lowChrome: 141, cellTop: 244 }); e.run();
+    assert.equal(e.attrs['data-zu-hud-min'], '1'); assert.equal(e.attrs['data-zu-hud-low'], '1');
+    assert.equal(parseFloat(e.vars['--zu-hud-max-h']), 228, '限高＝锚点上方可用高（244 − 16）');
+    assert.equal(e.h(), 228); assert.equal(e.top(), 8); assert.ok(e.top() + e.h() <= 244 - 8, '不盖锚点'); }
+  // 连低高度外框都是兜备值时（首次打开）：按真实浮层高摆位，不靠估算
+  { const e = placeEnv(c, { vw: 1440, vh: 440, splitH: 225, needH: 399.6, lowChrome: 150, cellTop: 380 }); e.run();
+    assert.equal(e.attrs['data-zu-hud-low'], '1'); assert.ok(Math.abs((e.top() + e.h()) - (380 - 8)) <= 0.6, `外框估错也能摆准（底 ${e.top() + e.h()}）`); }
+  // 幂等：同一环境连摆两次，值不变；没有 NaN
+  { const e = placeEnv(c, { vw: 1440, vh: 440, splitH: 225, needH: 399.6, lowChrome: 141, cellTop: 380 }); e.run(); const t1 = e.top(), h1 = e.h(); e.run();
+    assert.equal(e.top(), t1); assert.equal(e.h(), h1); assert.ok(!/NaN/.test(e.writes.map(w => w[1]).join(' '))); }
+});
+
+test('V4.7 模型名缓存键带字体签名（HUD-02）：同一名字同一宽度、换了字体量尺必须重新适配且放得下；同字体命中缓存不重量；换字号同理', () => {
+  const c = makeCtx();
+  const calls = { a: 0, b: 0 };
+  const monoA = n => t => { calls.a++; return t.length * n; }, monoB = n => t => { calls.b++; return t.length * n; };
+  const name = 'deepseek-v4.1-flash', avail = 100;
+  const f1 = c.zuHudFitName(monoA(7), name, avail, 'fontA|7px');
+  assert.equal(f1, 'deepseek…flash', '每字符 7px：家族＋后缀 98px 放得下'); assert.equal(f1.length * 7 <= avail, true);
+  const callsA = calls.a; calls.b = 0;
+  const again = c.zuHudFitName(monoA(7), name, avail, 'fontA|7px');
+  assert.equal(again, f1); assert.equal(calls.a, callsA, '同字体同宽度：直接命中缓存，不再量');
+  const f2 = c.zuHudFitName(monoB(9), name, avail, 'fontB|9px');
+  assert.notEqual(f2, f1, '换了字体（每字符 9px）：不能沿用旧字体下的结果'); assert.equal(f2.length * 9 <= avail, true, '新结果按新字体量得进 100px');
+  // 不传字体签名（旧调用方式）时不同量尺也可能撞同一个键——所以调用方必须传；这里钉住「传了就分得开」
+  const f3 = c.zuHudFitName(monoB(9), name, avail, 'fontB|12px');
+  assert.equal(f3.length * 9 <= avail, true);
+});
+
+test('V4.7 榜单级消歧（HUD-05）：三个只有版本号不同的模型适配后互不相同；方案只由模型集合决定（与行序无关）；都放得下时返回全名', () => {
+  const c = makeCtx();
+  const measure = t => Array.from(t).length * 7;   // 等宽 7px/字
+  const mk = full => ({ full, el: { textContent: '', __zuHudFitDirty: false }, clip: { _c: false, classList: { contains() { return this._c; }, toggle(_, v) { this._c = v; } } } });
+  const names = ['deepseek-v4.1-flash-provider-a', 'deepseek-v4.2-flash-provider-a', 'deepseek-v4.3-flash-provider-a'];
+  const rows = names.map(mk), fits = c.zuHudFitApply(rows, 'f', measure, 150);
+  assert.equal(new Set(Object.values(fits)).size, 3, `三个适配文本互不相同：${JSON.stringify(fits)}`);
+  for (const n of names) { assert.ok(Array.from(fits[n]).length * 7 <= 150, `「${fits[n]}」放得进 150px`); assert.ok(/v4\.[123]/.test(fits[n]), `「${fits[n]}」保住了版本号`); }
+  const rows2 = names.slice().reverse().map(mk), fits2 = c.zuHudFitApply(rows2, 'f', measure, 150);
+  assert.equal(JSON.stringify(fits2), JSON.stringify(fits), '行序反过来（排序变了），每个模型的显示不变');
+  const wide = c.zuHudFitApply(['Alpha', 'Beta'].map(mk), 'f', measure, 500);
+  assert.equal(JSON.stringify(wide), JSON.stringify({ Alpha: 'Alpha', Beta: 'Beta' }), '都放得下：全名');
+  // 两个只是提供商尾部不同的同名模型（Model-01 · …a／Model-01 · …b）：差异在尾部，均衡截断保住尾部
+  const dup = c.zuHudFitApply(['Model-01-very-long-name-x', 'Model-01-very-long-name-y'].map(mk), 'f', measure, 12 * 7);
+  assert.notEqual(dup['Model-01-very-long-name-x'], dup['Model-01-very-long-name-y'], JSON.stringify(dup));
+});
+
+test('V4.7 Unicode 安全截断（HUD-05）：中文、代理对 emoji、组合序列、超长无分隔符名字——不产生替换字符、末词保住、结果放得进', () => {
+  const c = makeCtx();
+  const measure = t => Array.from(t).length * 10;   // 等宽 10px/字（按字素计）
+  const cases = ['星火-认知模型-超长版本号-预览版', '模型👨‍👩‍👧‍👦家庭版-preview', 'e\u0301clipse-café-model', 'a'.repeat(60) + '-flash', 'GPT-5-极速版'];
+  for (const name of cases) for (const avail of [0, 5, 30, 60, 120, 400]) {
+    const out = c.zuHudFitName(measure, name, avail, 'u');
+    assert.ok(!/\uFFFD/.test(out), `「${name}」@${avail}：没有替换字符（${out}）`);
+    assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(out), `「${name}」@${avail}：没有落单的代理项（${out}）`);
+    assert.ok(Array.from(out).length * 10 <= avail || out === '\u2026', `「${name}」@${avail}：「${out}」放得进`);
+    if (avail >= 5) assert.ok(out.endsWith('\u2026') || name.includes(out.slice(out.lastIndexOf('\u2026') + 1)) || out === name, `「${name}」@${avail}：后缀取自原名（${out}）`);
+  }
+  assert.equal(c.zuHudFitName(measure, 'GPT-5-极速版', 400, 'u'), 'GPT-5-极速版');
+  assert.equal(c.zuHudFitName(measure, '星火-认知模型-超长版本号-预览版', 0, 'u'), '\u2026', '宽度为 0：只剩省略号');
+});
+
+test('V4.7 缓存有界：塞过上限后表长不超过上限，旧条目按先进先出丢', () => {
+  const c = makeCtx();
+  const measure = t => t.length * 7;
+  for (let i = 0; i < 1000; i++) c.zuHudFitName(measure, 'x'.repeat(60) + '-v' + i, 100, 'f');
+  assert.ok(Object.keys(c.ZU_HUD_FIT.map).length <= c.ZU_HUD_FIT_MAX + 1, `表长 ${Object.keys(c.ZU_HUD_FIT.map).length} ≤ ${c.ZU_HUD_FIT_MAX + 1}`);
+  assert.equal(c.ZU_HUD_FIT.order.length, c.ZU_HUD_FIT_MAX);
+});
+
+test('V4.7 气泡走廊（纯逻辑）：指针在气泡矩形里→登记释放回调并挂临时跟踪；真离开气泡→逐个回调（延到当前调用栈之后，不嵌进同步）；回到绘图区→作废；气泡藏起→兑现回调；跟踪器随释放摘掉', async () => {
+  const c = makeCtx();
+  const tick = () => new Promise(r => setTimeout(r, 0));   // 释放回调走微任务：等它落地
+  const listeners = [];
+  c.document = { addEventListener: (t, fn) => listeners.push([t, fn]), removeEventListener: (t, fn) => { const i = listeners.findIndex(x => x[0] === t && x[1] === fn); if (i >= 0) listeners.splice(i, 1); } };
+  const lensEl = { hidden: false, getBoundingClientRect: () => ({ left: 100, top: 50, right: 300, bottom: 200 }) };
+  const plot = { getBoundingClientRect: () => ({ left: 100, top: 380, right: 500, bottom: 500 }) };
+  c.ZU_HUD_LENS = { el: lensEl, plot, hold: null, track: null };
+  const fired = [];
+  assert.equal(c.zuHudLensAt(150, 100), true); assert.equal(c.zuHudLensAt(50, 100), false, '气泡外');
+  assert.equal(c.zuHudLensHold('plot', () => fired.push('plot'), 150, 100), true);
+  assert.equal(c.zuHudLensHold('tip', (x, y) => fired.push(['tip', x, y]), 150, 100), true);
+  assert.equal(listeners.length, 1, '只挂一个 document mousemove 跟踪');
+  c.zuHudLensTrack(160, 120); assert.equal(fired.length, 0, '还在气泡里：不回调');
+  c.zuHudLensTrack(250, 450); await tick(); assert.deepEqual(fired, [], '回到绘图区：回调作废'); assert.equal(listeners.length, 0, '跟踪器摘掉');
+  assert.equal(c.ZU_HUD_LENS.hold, null);
+  c.zuHudLensHold('plot', () => fired.push('plot'), 150, 100); c.zuHudLensHold('tip', (x, y) => fired.push(['tip', x, y]), 150, 100);
+  c.zuHudLensTrack(150, 20); assert.deepEqual(fired, [], '回调不在同一步同步触发（延后）'); await tick();
+  assert.deepEqual(fired, ['plot', ['tip', 150, 20]], '真离开气泡：逐个回调并带上指针坐标'); assert.equal(listeners.length, 0);
+  c.zuHudLensHold('plot', () => fired.push('hide'), 150, 100); c.zuHudLensHide(); await tick();
+  assert.equal(fired.slice(-1)[0], 'hide', '气泡藏起：持住的回调兑现'); assert.equal(lensEl.hidden, true); assert.equal(listeners.length, 0);
+  assert.equal(c.zuHudLensHold('plot', () => {}, 150, 100), false, '气泡已藏：不再持住');
+});
+
+test('V4.7 定位首拍不靠估算（合成几何）：还没量过低高度外框时按估算判档，落盘后立刻按真实外框重判——估大了不白进极低档，估小了不会把放不下的硬塞进低高度档', () => {
+  const c = makeCtx();
+  // 真实外框只有 120（估算 139.6＋150＝289.6 > 275 会误判成极低档）：应按真值判成低高度档
+  { const e = placeEnv(c, { vh: 320, splitH: 225, needH: 399.6, lowChrome: 120, cellTop: 291 }); e.run();   // avail＝291 − 16＝275
+    assert.equal(e.attrs['data-zu-hud-low'], '1'); assert.equal(e.attrs['data-zu-hud-min'], '0', '120＋150＝270 ≤ 275：低高度档，不是极低');
+    assert.equal(e.vars['--zu-hud-chrome'], '120px', '样式里的外框换成量到的值'); assert.ok(Math.abs((e.top() + e.h()) - (291 - 8)) <= 0.6, '间距 8px'); }
+  // 真实外框 160（估算 139.6＋150＝289.6 ≤ 300 会误判成低高度档）：应按真值判成极低档
+  { const e = placeEnv(c, { vh: 345, splitH: 225, needH: 399.6, lowChrome: 160, cellTop: 316 }); e.run();   // avail＝300
+    assert.equal(e.attrs['data-zu-hud-min'], '1', '160＋150＝310 > 300：极低档'); assert.equal(e.h(), 300, '限高＝可用高'); assert.ok(e.top() + e.h() <= 316 - 8, '不盖锚点'); }
 });

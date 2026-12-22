@@ -3556,7 +3556,15 @@ function zuCsSideOf(key, nativeAfter, order) {
     if (tpsHideTimer) { clearTimeout(tpsHideTimer); tpsHideTimer = 0; }
   }
   tpsTip.addEventListener("mouseenter", cancelTpsHide);
-  tpsTip.addEventListener("mouseleave", function () { scheduleTpsHide(); });   
+  tpsTip.addEventListener("mouseleave", function (e) {   
+     
+    if (typeof zuHudLensHold === "function" && zuHudLensHold("tpsTip", function (lx, ly) {
+      var el = document.elementFromPoint(lx, ly);
+      if (el && tpsTip.contains(el)) return;
+      scheduleTpsHide();
+    }, e.clientX, e.clientY)) return;
+    scheduleTpsHide();
+  });
   
 
 
@@ -14593,7 +14601,9 @@ function zuMktSettingsSync(panelEl) {
 
 
 
-      ".tip:has(.zu-perf-hud){--zu-hud-w:760px;--zu-hud-split-h:225px;box-sizing:border-box;width:min(var(--zu-hud-w),calc(100vw - 24px))!important;max-width:min(var(--zu-hud-w),calc(100vw - 24px))!important;max-height:var(--zu-hud-max-h,calc(100vh - 12px))!important;overflow:hidden!important}" +
+
+
+      ".tip:has(.zu-perf-hud){--zu-hud-w:760px;--zu-hud-split-h:225px;--zu-hud-split-min:150px;box-sizing:border-box;width:min(var(--zu-hud-w),calc(100vw - 24px))!important;max-width:min(var(--zu-hud-w),calc(100vw - 24px))!important;max-height:var(--zu-hud-max-h,calc(100vh - 12px))!important;overflow:hidden!important}" +
       "@media (min-width:1600px){.tip:has(.zu-perf-hud){--zu-hud-w:800px;--zu-hud-split-h:245px}}" +
       "@media (max-width:1279px){.tip:has(.zu-perf-hud){--zu-hud-w:720px;--zu-hud-split-h:205px}}" +
       "@media (max-width:1023px){.tip:has(.zu-perf-hud){--zu-hud-w:680px;--zu-hud-split-h:185px}}" +
@@ -14602,7 +14612,9 @@ function zuMktSettingsSync(panelEl) {
       ".tip:has(.zu-perf-hud) .tbody{max-height:none!important;overflow:visible!important;scrollbar-gutter:auto!important}" +
       
 
-      ".zu-perf-hud{--zu-ui-fs-2xs:calc(var(--ui-font-size,14px) - 4.5px);--zu-ui-fs-xs:calc(var(--ui-font-size,14px) * 0.75);--zu-ui-fs-sm:calc(var(--ui-font-size,14px) - 3px);--zu-ui-fs-caption:calc(var(--ui-font-size,14px) - 2.5px);--zu-ui-fs-base:calc(var(--ui-font-size,14px) - 2px);--zu-ui-fs-lg:calc(var(--ui-font-size,14px) - 1px);--zu-ui-fs-xl:calc(var(--ui-font-size,14px) - 1px);white-space:normal;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));line-height:1.33;font-size:var(--zu-ui-fs-base);padding-top:5px;font-variant-numeric:tabular-nums;display:flex;flex-direction:column;min-height:0;container-type:inline-size;container-name:zuhud}" +
+
+
+      ".zu-perf-hud{--zu-ui-fs-2xs:max(9px,calc(var(--ui-font-size,14px) - 4.5px));--zu-ui-fs-xs:max(10px,calc(var(--ui-font-size,14px) * 0.75));--zu-ui-fs-sm:max(10px,calc(var(--ui-font-size,14px) - 3px));--zu-ui-fs-caption:max(10.5px,calc(var(--ui-font-size,14px) - 2.5px));--zu-ui-fs-base:max(11px,calc(var(--ui-font-size,14px) - 2px));--zu-ui-fs-lg:max(12px,calc(var(--ui-font-size,14px) - 1px));--zu-ui-fs-xl:max(12px,calc(var(--ui-font-size,14px) - 1px));white-space:normal;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));line-height:1.33;font-size:var(--zu-ui-fs-base);padding-top:5px;font-variant-numeric:tabular-nums;display:flex;flex-direction:column;min-height:0;container-type:inline-size;container-name:zuhud}" +
       ".zu-perf-hud *{box-sizing:border-box}" +
       "/* 隐藏必须说了算：图例、耗时构成标题行都是 flex 容器，作者样式里的 display 会盖掉 UA 的 [hidden]{display:none} */" +
       ".zu-perf-hud [hidden]{display:none!important}" +
@@ -14635,7 +14647,7 @@ function zuMktSettingsSync(panelEl) {
       ".zu-perf-hud .zu-hud-time{white-space:nowrap;flex:0 0 auto}" +
       ".zu-perf-hud .zu-hud-hero{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}" +
       ".zu-perf-hud .zu-hud-hero>div{min-height:calc(var(--zu-ui-fs-base) * 2 * 1.1)}" +    
-      ".zu-perf-hud .zu-hud-val{font-size:calc(var(--zu-ui-fs-base) * 2);line-height:1.1;font-weight:700;letter-spacing:-.02em;min-width:0;overflow-wrap:anywhere}" +
+      ".zu-perf-hud .zu-hud-val{font-size:max(21px,calc(var(--zu-ui-fs-base) * 2));line-height:1.1;font-weight:700;letter-spacing:-.02em;min-width:0;overflow-wrap:anywhere}" +
       ".zu-perf-hud .zu-hud-val.zu-hud-none{font-size:var(--zu-ui-fs-lg);font-weight:600;letter-spacing:0;color:" + dim + "}" +
       ".zu-perf-hud .zu-hud-unit{margin-left:5px;color:" + dim + "}" +
       ".zu-perf-hud .zu-hud-side{text-align:right;margin-left:auto;max-width:42%;min-width:0;padding-right:8px}" +   
@@ -14718,7 +14730,7 @@ function zuMktSettingsSync(panelEl) {
       "/* ---------- V4.5 双栏 ---------- */" +
       "/* 统计行：左＝主值＋说明（辅值、状态行、档位、会话均速、提示、时间行）；右＝五个辅助格。进行中状态只出主值与辅值（辅助格隐藏）。 */" +
        
-      ".zu-perf-hud .zu-hud-stats{display:grid;grid-template-columns:calc(clamp(200px,33%,280px) - 1px) repeat(5,minmax(0,1fr));align-items:center;min-width:0;height:66px;margin:8px 0 0}" +
+      ".zu-perf-hud .zu-hud-stats{display:grid;grid-template-columns:calc(clamp(200px,33%,280px) - 1px) repeat(5,minmax(0,1fr));align-items:center;min-width:0;height:calc(var(--zu-ui-fs-base) * 4.86 + 7.7px);margin:8px 0 0}" +    
       ".zu-perf-hud .zu-hud-stats.zu-hud-live{grid-template-columns:minmax(0,1fr) minmax(0,auto)}" +
       ".zu-perf-hud .zu-hud-main{min-width:0;padding:0 4px;display:flex;flex-direction:column;justify-content:center;overflow:hidden}" +
       ".zu-perf-hud .zu-hud-main .zu-hud-cap{margin:0;flex-wrap:nowrap;overflow:hidden}" +
@@ -14726,7 +14738,7 @@ function zuMktSettingsSync(panelEl) {
       ".zu-perf-hud .zu-hud-time{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
       ".zu-perf-hud .zu-hud-stat{min-width:0;text-align:center;padding:0 3px;border-left:1px solid " + border + "}" +
       ".zu-perf-hud .zu-hud-stat small{display:block;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
-      ".zu-perf-hud .zu-hud-stat b{display:block;font-size:calc(var(--zu-ui-fs-base,calc(var(--ui-font-size,14px) + 0px)) + 4px);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+      ".zu-perf-hud .zu-hud-stat b{display:block;font-size:max(14px,calc(var(--zu-ui-fs-base,calc(var(--ui-font-size,14px) + 0px)) + 4px));font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
       ".zu-perf-hud .zu-hud-stats.zu-hud-live .zu-hud-stat{display:none}" +
        
       ".zu-perf-hud .zu-hud-split{display:grid;grid-template-columns:clamp(200px,33%,280px) minmax(0,1fr);height:var(--zu-hud-split-h,225px);min-height:0;min-width:0;margin-top:6px;border-top:1px solid " + border + "}" +
@@ -14791,15 +14803,24 @@ function zuMktSettingsSync(panelEl) {
       ".zu-perf-hud .zu-hud-tt{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
       ".zu-perf-hud .zu-hud-rank-toggle{display:none}" +
        
-      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-cap,.zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-note,.zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-line2,.zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-stats .zu-hud-stat:nth-child(n+4){display:none}" +
+      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-cap,.zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-note,.zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-line2,.zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-stats .zu-hud-stat:nth-child(n+6){display:none}" +
       ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-val{font-size:calc(var(--zu-ui-fs-base) * 1.5)}" +
-      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-stats{height:36px;margin-top:4px;grid-template-columns:calc(clamp(200px,33%,280px) - 1px) repeat(2,minmax(0,1fr))}" +
-      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-split{height:clamp(150px,calc(var(--zu-hud-max-h,9999px) - var(--zu-hud-chrome,120px)),var(--zu-hud-split-h,225px))}" +
+      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-stats{height:calc(var(--zu-ui-fs-base) * 2.2 + 9.6px);margin-top:4px;grid-template-columns:calc(clamp(200px,33%,280px) - 1px) repeat(4,minmax(0,1fr))}" +    
+      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-stats .zu-hud-stat:nth-child(5) b::after{content:\" · \" attr(data-zu-hud-v2)}" +
+      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-stats .zu-hud-stat:nth-child(5) small::after{content:\" · \" attr(data-zu-hud-l2)}" +
+      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-split{height:clamp(var(--zu-hud-split-min,150px),calc(var(--zu-hud-max-h,9999px) - var(--zu-hud-chrome,120px)),var(--zu-hud-split-h,225px))}" +    
        
-      "@container zuhud (min-width:680px) and (max-width:759px){.zu-perf-hud .zu-hud-split{grid-template-columns:36% minmax(0,1fr)}.zu-perf-hud .zu-hud-stats{grid-template-columns:calc(36% - 1px) repeat(5,minmax(0,1fr))}}" +
-      "@container zuhud (max-width:679px){.zu-perf-hud .zu-hud-split{grid-template-columns:37% minmax(0,1fr)}.zu-perf-hud .zu-hud-stats{grid-template-columns:calc(clamp(200px,37%,280px) - 1px) repeat(3,minmax(0,1fr))}.zu-perf-hud .zu-hud-stats .zu-hud-stat:nth-child(n+5){display:none}.zu-perf-hud .zu-hud-rank-cols,.zu-perf-hud .zu-hud-rk-data{grid-template-columns:minmax(0,1fr) 48px}.zu-perf-hud .zu-hud-share{display:none}}" +
+      ".tip:has(.zu-perf-hud[data-zu-hud-min=\"1\"]){display:flex!important;flex-direction:column}" +
+      ".tip:has(.zu-perf-hud[data-zu-hud-min=\"1\"]) .tbody{flex:1 1 auto;min-height:0;overflow-y:auto!important;overscroll-behavior:contain;scrollbar-width:thin}" +
+      ".zu-perf-hud[data-zu-hud-min=\"1\"]{overflow-x:clip}" +    
+      ".zu-perf-hud[data-zu-hud-min=\"1\"] .zu-hud-top{position:sticky;top:0;z-index:6;background:" + bg + "}" +
+      
+
+
+      "@container zuhud (min-width:650px) and (max-width:759px){.zu-perf-hud .zu-hud-split{grid-template-columns:36% minmax(0,1fr)}.zu-perf-hud .zu-hud-stats{grid-template-columns:calc(36% - 1px) repeat(5,minmax(0,1fr))}.zu-perf-hud .zu-hud-rank-cols,.zu-perf-hud .zu-hud-rk-data{grid-template-columns:minmax(0,1fr) 44px 40px}}" +    
+      "@container zuhud (max-width:649px){.zu-perf-hud .zu-hud-split{grid-template-columns:37% minmax(0,1fr)}.zu-perf-hud .zu-hud-stats{grid-template-columns:calc(clamp(200px,37%,280px) - 1px) repeat(4,minmax(0,1fr))}.zu-perf-hud .zu-hud-stats .zu-hud-stat:nth-child(6){display:none}.zu-perf-hud .zu-hud-stats .zu-hud-stat:nth-child(5) b::after{content:\" · \" attr(data-zu-hud-v2)}.zu-perf-hud .zu-hud-stats .zu-hud-stat:nth-child(5) small::after{content:\" · \" attr(data-zu-hud-l2)}.zu-perf-hud .zu-hud-rank-cols{grid-template-columns:minmax(0,1fr) 46px 32px}.zu-perf-hud .zu-hud-rk-data{grid-template-columns:minmax(0,1fr) 46px}.zu-perf-hud .zu-hud-rk-data .zu-hud-share{display:none}.zu-perf-hud .zu-hud-rank-cols .zu-hud-btn{padding:0}}" +    
       "@container zuhud (max-width:539px){.zu-perf-hud .zu-hud-split{display:block;position:relative}.zu-perf-hud .zu-hud-aside{display:none;position:absolute;inset:0;z-index:5;background:" + bg + ";padding:5px 8px 2px;border-right:0}.zu-perf-hud .zu-hud-art{padding-left:0;height:100%}.zu-perf-hud[data-zu-hud-rank-open=\"1\"] .zu-hud-aside{display:flex}.zu-perf-hud .zu-hud-rank-toggle{display:inline-flex}.zu-perf-hud .zu-hud-art-h .zu-hud-segc-gran{display:none}}" +
-      "@container zuhud (max-width:439px){.zu-perf-hud .zu-hud-stats{grid-template-columns:minmax(0,1fr) repeat(2,minmax(0,1fr))}.zu-perf-hud .zu-hud-stats .zu-hud-stat:nth-child(n+4){display:none}.zu-perf-hud .zu-hud-top{flex-wrap:wrap;row-gap:4px}.zu-perf-hud .zu-hud-tabs{margin-left:auto}.zu-perf-hud .zu-hud-main .zu-hud-cap{flex-wrap:wrap}}" +
+      "@container zuhud (max-width:439px){.zu-perf-hud .zu-hud-stats{grid-template-columns:minmax(0,1.4fr) repeat(3,minmax(0,1fr))}.zu-perf-hud .zu-hud-stats .zu-hud-stat:nth-child(4),.zu-perf-hud .zu-hud-stats .zu-hud-stat:nth-child(6){display:none}.zu-perf-hud .zu-hud-top{flex-wrap:wrap;row-gap:4px}.zu-perf-hud .zu-hud-tabs{margin-left:auto}.zu-perf-hud .zu-hud-main .zu-hud-cap{flex-wrap:wrap}}" +
       "@media (max-width:480px){.zu-perf-hud .zu-hud-side{max-width:100%;text-align:left;margin-left:0}" +
       "}}" +
       "</style>";
@@ -15426,9 +15447,11 @@ function zuMktSettingsSync(panelEl) {
       pendingX = e.clientX; pendingY = e.clientY; gen = hud.selGen | 0;
       if (!frame) frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(apply) : (apply(), 0);
     });
-    plot.addEventListener("pointerleave", function () {
+    plot.addEventListener("pointerleave", function (e) {
       if (frame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
-      frame = 0; zuHudHover(hud, plot, -1);   
+      frame = 0;
+      if (typeof zuHudLensHold === "function" && zuHudLensHold("plot", function () { zuHudHover(hud, plot, -1); }, e.clientX, e.clientY)) return;   
+      zuHudHover(hud, plot, -1);   
     });
     plot.addEventListener("click", function (e) { zuHudLockAt(hud, plot, zuHudIndexAt(plot, e.clientX)); });
     var focusEl = plot.parentNode || plot;
@@ -15762,7 +15785,11 @@ function zuMktSettingsSync(panelEl) {
       if (cp && chart.mode === "turns" && cp.y == null) continue;
       xl.push(all[i]);
     }
-    var sig = xl.map(function (l) { return l.x.toFixed(3) + "=" + l.text; }).join("|") + "@" + (w | 0);
+    
+
+    var fsx = 10;
+    try { if (typeof getComputedStyle === "function") { var bpx = parseFloat(getComputedStyle(plot).fontSize); if (bpx > 0) fsx = Math.max(10, bpx * 0.75); } } catch (eFs) { fsx = 10; }
+    var sig = xl.map(function (l) { return l.x.toFixed(3) + "=" + l.text; }).join("|") + "@" + (w | 0) + "@" + fsx;
     if (holder.__zuHudSig === sig) return;
     holder.__zuHudSig = sig;
     holder.innerHTML = "";
@@ -15770,7 +15797,7 @@ function zuMktSettingsSync(panelEl) {
     chart = { xLabels: xl };   
     chart.xLabels = xl;
     var n = chart.xLabels.length;
-    var half = function (i2) { return (chart.xLabels[i2].text.length * 6 + 2) / 2; };   
+    var half = function (i2) { return (chart.xLabels[i2].text.length * (fsx * 0.62) + 2 + 4) / 2; };   
     var keep = new Array(n);
     for (i = 0; i < n; i++) keep[i] = false;
     keep[0] = true; keep[n - 1] = true;
@@ -15808,7 +15835,42 @@ function zuMktSettingsSync(panelEl) {
    
   var ZU_HUD_LENS = null;   
   var ZU_HUD_LENS_CACHE_MAX = 24;   
+  
+
+
+
+  function zuHudLensAt(x, y) {
+    var L = ZU_HUD_LENS;
+    if (!L || !L.el || L.el.hidden || !L.el.getBoundingClientRect) return false;
+    var r = L.el.getBoundingClientRect();
+    return x >= r.left - 2 && x <= r.right + 2 && y >= r.top - 2 && y <= r.bottom + 2;
+  }
+  function zuHudLensHold(owner, onRelease, x, y) {
+    if (!zuHudLensAt(x, y)) return false;
+    var L = ZU_HUD_LENS;
+    L.hold = L.hold || {}; L.hold[owner] = onRelease;
+    if (!L.track) { L.track = function (e) { zuHudLensTrack(e.clientX, e.clientY); }; document.addEventListener("mousemove", L.track); }
+    return true;
+  }
+  function zuHudLensRelease(fire, x, y) {
+    var L = ZU_HUD_LENS;
+    if (!L || !L.hold) return;
+    var holds = L.hold; L.hold = null;
+    if (L.track) { document.removeEventListener("mousemove", L.track); L.track = null; }
+    if (!fire) return;
+    var run = function () { for (var k in holds) { try { holds[k](x, y); } catch (e) { } } };
+    if (typeof Promise === "function" && typeof Promise.resolve === "function") Promise.resolve().then(run);   
+    else run();
+  }
+  function zuHudLensTrack(x, y) {
+    if (!zuHudLensAt(x, y)) {
+      var plot = ZU_HUD_LENS.plot, inPlot = false;
+      if (plot && plot.getBoundingClientRect) { var r = plot.getBoundingClientRect(); inPlot = x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; }
+      zuHudLensRelease(!inPlot, x, y);
+    }
+  }
   function zuHudLensHide() {
+    zuHudLensRelease(true);   
     if (ZU_HUD_LENS && !ZU_HUD_LENS.el.hidden) ZU_HUD_LENS.el.hidden = true;
   }
   
@@ -16120,7 +16182,11 @@ function zuMktSettingsSync(panelEl) {
 
 
 
-  var ZU_HUD_PLACE_GAP = 8, ZU_HUD_PLACE_SAFE = 8, ZU_HUD_SPLIT_MIN = 150, ZU_HUD_SPLIT_MAX = 249, ZU_HUD_LOW_CHROME_FALLBACK = 124;
+
+  var ZU_HUD_PLACE_GAP = 8, ZU_HUD_PLACE_SAFE = 8;
+  
+
+  var ZU_HUD_SPLIT_MIN_FALLBACK = 150, ZU_HUD_SPLIT_MAX_FALLBACK = 245;
   
 
 
@@ -16130,34 +16196,93 @@ function zuMktSettingsSync(panelEl) {
     var px = function (v) { var n = parseFloat(v); return isFinite(n) ? n : 0; };
     return px(cs.paddingTop) + px(cs.paddingBottom) + px(cs.borderTopWidth) + px(cs.borderBottomWidth);
   }
+  function zuHudCssPx(cs, name, dflt) {
+    var v = cs && typeof cs.getPropertyValue === "function" ? parseFloat(cs.getPropertyValue(name)) : NaN;
+    return isFinite(v) && v > 0 ? v : dflt;
+  }
+  
+
+  function zuHudLowChromeOf(root, f, frame) {
+    var splitH = f && f.split && f.split.getBoundingClientRect ? f.split.getBoundingClientRect().height : 0, total = root.scrollHeight;
+    return total > splitH ? Math.max(0, total - splitH + frame) : 0;
+  }
+  
+
+
+
+
+
+
+
+
+
   function zuHudPlace(tipEl, anchor, align) {
     if (!tipEl || !anchor || !anchor.getBoundingClientRect || anchor.isConnected === false) return false;
     var root = tipEl.querySelector ? tipEl.querySelector(".zu-perf-hud") : null;
     if (!root || !tipEl.style || typeof tipEl.style.setProperty !== "function") return false;
     var r = anchor.getBoundingClientRect(), vw = window.innerWidth, vh = window.innerHeight, f = root.__zuHudFields;
-    var low = root.getAttribute("data-zu-hud-low") === "1";
-     
+    var cs = typeof window.getComputedStyle === "function" ? window.getComputedStyle(root) : null;   
     var frame = zuHudTipFrame(tipEl);
-    if (!low) tipEl.__zuHudNeedH = root.scrollHeight + frame;
-    else if (f && f.split && f.split.getBoundingClientRect) tipEl.__zuHudLowChrome = root.scrollHeight - f.split.getBoundingClientRect().height + frame;
-    var needH = tipEl.__zuHudNeedH > 0 ? tipEl.__zuHudNeedH : 0, chrome = tipEl.__zuHudLowChrome > 0 ? tipEl.__zuHudLowChrome : ZU_HUD_LOW_CHROME_FALLBACK;
+    var splitMax = zuHudCssPx(cs, "--zu-hud-split-h", ZU_HUD_SPLIT_MAX_FALLBACK), splitMin = Math.min(splitMax, zuHudCssPx(cs, "--zu-hud-split-min", ZU_HUD_SPLIT_MIN_FALLBACK));
+    var low = root.getAttribute("data-zu-hud-low") === "1", mode0 = (low ? "1" : "0") + (root.getAttribute("data-zu-hud-min") === "1" ? "1" : "0");
+    
+
+    var envSig = Math.round(tipEl.offsetWidth) + "|" + splitMax + "|" + (cs ? cs.fontSize + "|" + cs.fontFamily : "");
+    if (!low) { tipEl.__zuHudNeedH = root.scrollHeight + frame; tipEl.__zuHudNeedSig = envSig; }
+    else {
+      if (tipEl.__zuHudNeedSig !== envSig || !(tipEl.__zuHudNeedH > 0)) {   
+        var min0 = root.getAttribute("data-zu-hud-min");
+        root.setAttribute("data-zu-hud-low", "0"); if (min0 != null) root.removeAttribute("data-zu-hud-min");
+        tipEl.__zuHudNeedH = root.scrollHeight + frame;
+        root.setAttribute("data-zu-hud-low", "1"); if (min0 != null) root.setAttribute("data-zu-hud-min", min0);
+        tipEl.__zuHudNeedSig = envSig;
+      }
+      var lc = zuHudLowChromeOf(root, f, frame);
+      if (lc > 0) tipEl.__zuHudLowChrome = lc;
+    }
+    var needH = tipEl.__zuHudNeedH > 0 ? tipEl.__zuHudNeedH : 0, chromeMeasured = tipEl.__zuHudLowChrome > 0;
+    
+
+    var lowChrome = chromeMeasured ? tipEl.__zuHudLowChrome : Math.max(120, needH - splitMax - 35);
     var above = r.top - 2 * ZU_HUD_PLACE_GAP, below = vh - r.bottom - 2 * ZU_HUD_PLACE_GAP, tw = tipEl.offsetWidth;
     var side = needH <= above ? "above" : (needH <= below ? "below" : (above >= below ? "above" : "below"));
-    var maxH = Math.floor(side === "above" ? above : below);
-    var whole = false;
-    if (maxH < chrome + ZU_HUD_SPLIT_MIN) { whole = true; maxH = vh - 2 * ZU_HUD_PLACE_SAFE; }
-    var lowNow = !whole && maxH < needH;
-    var dispH = whole ? Math.min(needH, maxH) : (lowNow ? Math.min(maxH, chrome + Math.max(ZU_HUD_SPLIT_MIN, Math.min(ZU_HUD_SPLIT_MAX, maxH - chrome))) : needH);
-    var left = align === "center" ? r.left + r.width / 2 - tw / 2 : r.left;
-    left = Math.max(ZU_HUD_PLACE_SAFE, Math.min(left, vw - tw - ZU_HUD_PLACE_SAFE));
-    var top = whole ? ZU_HUD_PLACE_SAFE : (side === "above" ? r.top - dispH - ZU_HUD_PLACE_GAP : r.bottom + ZU_HUD_PLACE_GAP);
-    top = Math.max(ZU_HUD_PLACE_SAFE, Math.min(top, vh - dispH - ZU_HUD_PLACE_SAFE));
+    var avail = Math.floor(side === "above" ? above : below);
+    var lowNow = needH > avail && avail >= lowChrome + splitMin, whole = needH > avail && !lowNow, lowOrMin = lowNow || whole;
+    var maxH = avail;   
      
     if (tipEl.style.getPropertyValue("--zu-hud-max-h") !== maxH + "px") tipEl.style.setProperty("--zu-hud-max-h", maxH + "px");
-    if (lowNow && tipEl.style.getPropertyValue("--zu-hud-chrome") !== chrome + "px") tipEl.style.setProperty("--zu-hud-chrome", chrome + "px");
-    zuHudAria(root, "data-zu-hud-low", lowNow ? "1" : "0");
+    if (lowOrMin && tipEl.style.getPropertyValue("--zu-hud-chrome") !== lowChrome + "px") tipEl.style.setProperty("--zu-hud-chrome", lowChrome + "px");
+    zuHudAria(root, "data-zu-hud-low", lowOrMin ? "1" : "0");
+    zuHudAria(root, "data-zu-hud-min", whole ? "1" : "0");
+    if (lowOrMin && !chromeMeasured) {   
+      var lc2 = zuHudLowChromeOf(root, f, frame);
+      if (lc2 > 0) {
+        tipEl.__zuHudLowChrome = lc2; lowChrome = lc2;
+        var lowNow2 = needH > avail && avail >= lowChrome + splitMin, whole2 = needH > avail && !lowNow2, lowOrMin2 = lowNow2 || whole2;
+        if (lowOrMin2 && tipEl.style.getPropertyValue("--zu-hud-chrome") !== lowChrome + "px") tipEl.style.setProperty("--zu-hud-chrome", lowChrome + "px");   
+        if (lowOrMin2 !== lowOrMin || whole2 !== whole) {
+          zuHudAria(root, "data-zu-hud-low", lowOrMin2 ? "1" : "0");
+          zuHudAria(root, "data-zu-hud-min", whole2 ? "1" : "0");
+          lowOrMin = lowOrMin2; whole = whole2;
+        }
+      }
+    }
+     
+    var th = tipEl.getBoundingClientRect().height;
+    if (!(th > 0)) th = lowOrMin ? lowChrome + Math.max(splitMin, Math.min(splitMax, avail - lowChrome)) : needH;   
+    var left = align === "center" ? r.left + r.width / 2 - tw / 2 : r.left;
+    left = Math.max(ZU_HUD_PLACE_SAFE, Math.min(left, vw - tw - ZU_HUD_PLACE_SAFE));
+    var top = side === "above" ? r.top - th - ZU_HUD_PLACE_GAP : r.bottom + ZU_HUD_PLACE_GAP;
+    top = Math.max(ZU_HUD_PLACE_SAFE, Math.min(top, vh - th - ZU_HUD_PLACE_SAFE));
     tipEl.style.left = Math.round(left) + "px";
     tipEl.style.top = Math.round(top) + "px";
+    
+
+    if ((lowOrMin ? "1" : "0") + (whole ? "1" : "0") !== mode0 && root.__zuHudHud && !root.__zuHudPlaceResync) {
+      root.__zuHudPlaceResync = true;
+      try { zuHudResync(root.__zuHudHud, root); } catch (e) { }
+      root.__zuHudPlaceResync = false;
+    }
     return true;
   }
    
@@ -16165,7 +16290,7 @@ function zuMktSettingsSync(panelEl) {
     if (!tipEl || !tipEl.style || typeof tipEl.style.removeProperty !== "function") return;
     tipEl.style.removeProperty("--zu-hud-max-h");
     tipEl.style.removeProperty("--zu-hud-chrome");
-    tipEl.__zuHudNeedH = 0; tipEl.__zuHudLowChrome = 0;
+    tipEl.__zuHudNeedH = 0; tipEl.__zuHudLowChrome = 0; tipEl.__zuHudNeedSig = "";
   }
    
   function zuHudPlaceTps(tipEl, anchor) {
@@ -16206,11 +16331,16 @@ function zuMktSettingsSync(panelEl) {
       var v = by ? (r.share == null ? "—" : r.share.toFixed(1) + "%") : (r.tps == null ? "—" : r.tps.toFixed(1));
       var alt = by ? (r.tps == null ? "—" : r.tps.toFixed(1)) : (r.share == null ? "—" : r.share.toFixed(1) + "%");
       var frac = by ? (maxS > 0 && r.share != null ? r.share / maxS : 0) : (maxT > 0 && r.tps != null ? r.tps / maxT : 0);
+      var spT = r.share == null ? "—" : r.share.toFixed(1) + "%", tpT = r.tps == null ? "—" : r.tps.toFixed(1);
+      
+
       var title = (r.provider ? r.provider + " / " : "") + r.name + " · " + L("请求 ", "requests ") + r.requests +
-        (r.eligible ? " · " + L("有效 ", "valid ") + r.eligible : "");
+        (r.eligible ? " · " + L("有效 ", "valid ") + r.eligible : "") + " · " + L("占比 ", "share ") + spT;
+      var aria = L("第 ", "# ") + (i + 1) + L(" 名，", ", ") + r.name + (r.provider ? "，" + L("提供商 ", "provider ") + r.provider : "") +
+        "，" + L("平均速度 ", "average speed ") + tpT + L("，请求占比 ", ", request share ") + spT;
       var on = cmp ? r.inCompare : r.selected;   
       h += '<button type="button" class="zu-hud-btn zu-hud-rank-row' + (r.isLast ? " zu-hud-rk-last" : "") + '" role="option" data-zu-hud-act="pick"' + (r.isLast ? ' data-zu-hud-last="1"' : "") + (r.color ? ' style="--zu-rk-tint:color-mix(in srgb, ' + zuHudEsc(r.color) + ' 16%, transparent)"' : "") + ' data-zu-hud-key="' + zuHudEsc(zuHudKeyAttr(r.key)) +
-        '" data-zu-hud-rk="' + i + '" aria-pressed="' + (on ? "true" : "false") + '" aria-selected="' + (on ? "true" : "false") + '" title="' + zuHudEsc(title) + '">' +
+        '" data-zu-hud-rk="' + i + '" aria-pressed="' + (on ? "true" : "false") + '" aria-selected="' + (on ? "true" : "false") + '" aria-label="' + zuHudEsc(aria) + '" title="' + zuHudEsc(title) + '">' +
         '<span class="zu-hud-rk-data"><span><em class="zu-hud-rk-em">' + (cmp ? (r.inCompare ? "✓" : "□") : String(i + 1)) + "</em>" +
         '<i class="zu-hud-dot"' + (r.color ? ' style="background:' + zuHudEsc(r.color) + '"' : "") + ' aria-hidden="true"></i><span class="zu-hud-rk-nm"><span class="zu-hud-rk-name">' + zuHudEsc(zuHudRankName(r)) + '</span><span class="zu-hud-rk-fit" aria-hidden="true"></span></span></span>' +
         '<b>' + zuHudEsc(v) + '</b><span class="zu-hud-share">' + zuHudEsc(alt) + "</span></span>" +
@@ -16290,16 +16420,77 @@ function zuMktSettingsSync(panelEl) {
 
 
 
-  var ZU_HUD_FIT = { cv: null, ctx: null, map: {}, order: [], max: 800 };
-  function zuHudFitName(measure, text, avail) {
-    var key = text + "\x1f" + (avail | 0), hit = ZU_HUD_FIT.map[key];
+
+
+
+
+
+  var ZU_HUD_FIT = { cv: null, ctx: null, map: {}, order: [], max: 800, fonts: {}, epoch: 0, seg: null, segOk: null };
+  var ZU_HUD_FIT_VER = 3;   
+   
+  function zuHudFontsChanged() { ZU_HUD_FIT.epoch++; ZU_HUD_FIT.map = {}; ZU_HUD_FIT.order = []; ZU_HUD_FIT.fonts = {}; }
+   
+  function zuHudFitFont(el, weight) {
+    var cs = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
+    var px = cs ? parseFloat(cs.fontSize) || 0 : 0; if (!(px > 0)) px = 12;
+    var fam = cs && cs.fontFamily ? cs.fontFamily : "sans-serif", style = cs && cs.fontStyle ? cs.fontStyle : "normal", ls = cs && cs.letterSpacing && cs.letterSpacing !== "normal" ? cs.letterSpacing : "0px";
+    return { px: px, letterSpacing: ls, css: style + " " + (weight || 500) + " " + px + "px " + fam,
+      key: style + "|" + (weight || 500) + "|" + px + "|" + fam + "|" + ls + "|" + ZU_HUD_FIT.epoch };
+  }
+   
+  function zuHudFitMeasurer(font) {
+    var m = ZU_HUD_FIT.fonts[font.key];
+    if (m) return m;
+    try {
+      if (!ZU_HUD_FIT.cv && typeof document !== "undefined" && document.createElement) {
+        ZU_HUD_FIT.cv = document.createElement("canvas");
+        ZU_HUD_FIT.ctx = ZU_HUD_FIT.cv && typeof ZU_HUD_FIT.cv.getContext === "function" ? ZU_HUD_FIT.cv.getContext("2d") : null;
+      }
+    } catch (e) { ZU_HUD_FIT.ctx = null; }
+    var ctx = ZU_HUD_FIT.ctx;
+    if (!ctx || typeof ctx.measureText !== "function") return null;
+    var digitMax = 0, digitW = {};
+    try {
+      ctx.font = font.css;
+      if (typeof ctx.letterSpacing === "string") ctx.letterSpacing = font.letterSpacing;   
+      
+
+      for (var dg = 0; dg < 10; dg++) { var dw = ctx.measureText(String(dg)).width; digitW[dg] = dw; if (dw > digitMax) digitMax = dw; }
+    } catch (e2) { return null; }
+    m = function (t) {
+      var w = ctx.measureText(t).width;
+      for (var i = 0; i < t.length; i++) { var cd = t.charCodeAt(i) - 48; if (cd >= 0 && cd <= 9 && digitMax > digitW[cd]) w += digitMax - digitW[cd]; }
+      return w;
+    };
+    var keys = Object.keys(ZU_HUD_FIT.fonts);
+    if (keys.length >= 8) delete ZU_HUD_FIT.fonts[keys[0]];   
+    ZU_HUD_FIT.fonts[font.key] = m;
+    return m;
+  }
+   
+  function zuHudGraphemes(text) {
+    if (ZU_HUD_FIT.segOk === null) {
+      try { ZU_HUD_FIT.seg = typeof Intl !== "undefined" && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : false; } catch (e) { ZU_HUD_FIT.seg = false; }
+      ZU_HUD_FIT.segOk = !!ZU_HUD_FIT.seg;
+    }
+    if (ZU_HUD_FIT.seg) { var out = []; for (const x of ZU_HUD_FIT.seg.segment(text)) out.push(x.segment); return out; }   
+    return Array.from(text);
+  }
+  function zuHudTokens(text) {   
+    var toks = [], re = /[^\s\-.\/]+/g, mt;
+    while ((mt = re.exec(text))) toks.push({ s: mt.index, t: mt[0] });
+    return toks;
+  }
+  
+
+  function zuHudFitName(measure, text, avail, fontKey) {
+    var key = (fontKey || "") + "\x1f" + text.length + ":" + text + "\x1f" + Math.round(avail * 2), hit = ZU_HUD_FIT.map[key];
     if (hit !== undefined) return hit;
     var out = text, EL = "\u2026", fit = function (t) { return measure(t) <= avail; };
     if (!fit(text)) {
-      var toks = [], re = /[^\s\-.\/]+/g, mt;
-      while ((mt = re.exec(text))) toks.push({ s: mt.index, t: mt[0] });
       out = EL;
-      if (toks.length) {
+      var toks = zuHudTokens(text);
+      if (toks.length && fit(EL)) {
         var k, suf, fam = toks[0].t, best = null;
         
 
@@ -16315,80 +16506,131 @@ function zuMktSettingsSync(panelEl) {
         }
         if (best) out = best.text;
         if (out === EL) {   
-          var last = toks[toks.length - 1].t, lo = 0, hi = fam.length, mid, n = 0;
-          if (fit(EL + last)) { while (lo <= hi) { mid = (lo + hi) >> 1; if (fit(fam.slice(0, mid) + EL + last)) { n = mid; lo = mid + 1; } else hi = mid - 1; } out = (n ? fam.slice(0, n) : "") + EL + last; }
-          else { lo = 1; hi = fam.length; n = 0; while (lo <= hi) { mid = (lo + hi) >> 1; if (fit(fam.slice(0, mid) + EL)) { n = mid; lo = mid + 1; } else hi = mid - 1; } out = (n ? fam.slice(0, n) : "") + EL; }
+          var g = zuHudGraphemes(fam), last = toks[toks.length - 1].t, lo = 0, hi = g.length, mid, n = 0;
+          var head = function (c) { return g.slice(0, c).join(""); };
+          if (fit(EL + last)) { while (lo <= hi) { mid = (lo + hi) >> 1; if (fit(head(mid) + EL + last)) { n = mid; lo = mid + 1; } else hi = mid - 1; } out = head(n) + EL + last; }
+          else { lo = 1; while (lo <= hi) { mid = (lo + hi) >> 1; if (fit(head(mid) + EL)) { n = mid; lo = mid + 1; } else hi = mid - 1; } out = head(n) + EL; }
         }
       }
     }
-    if (ZU_HUD_FIT.order.length >= ZU_HUD_FIT.max) delete ZU_HUD_FIT.map[ZU_HUD_FIT.order.shift()];   
+    if (ZU_HUD_FIT.order.length >= ZU_HUD_FIT_MAX) { delete ZU_HUD_FIT.map[ZU_HUD_FIT.order.shift()]; }   
     ZU_HUD_FIT.map[key] = out; ZU_HUD_FIT.order.push(key);
     return out;
   }
+  var ZU_HUD_FIT_MAX = 800;
   
 
-  function zuHudFitRun(items) {
-    if (!items.length || typeof getComputedStyle !== "function") return;
-    var first = items[0], font = zuHudLabelFont(first.el, 0, first.weight || 500).css, geo = [], i;
-    for (i = 0; i < items.length; i++) geo.push(Math.round(Math.max(0, items[i].avail != null ? items[i].avail : items[i].box.clientWidth - (items[i].pad || 0)) * 2) / 2);   
-    var stamp = first.sig + "@" + font + "@" + geo.join(",");
-    if (first.host.__zuHudFitSig === stamp) return;
-    first.host.__zuHudFitSig = stamp;
-    try {
-      if (!ZU_HUD_FIT.cv && typeof document !== "undefined" && document.createElement) {
-        ZU_HUD_FIT.cv = document.createElement("canvas");
-        ZU_HUD_FIT.ctx = ZU_HUD_FIT.cv && typeof ZU_HUD_FIT.cv.getContext === "function" ? ZU_HUD_FIT.cv.getContext("2d") : null;
+
+  function zuHudFitDistinct(measure, full, peers, avail, fontKey) {
+    var toks = zuHudTokens(full), EL = "\u2026", k, p;
+    if (!toks.length) return null;
+    var pt = peers.map(zuHudTokens), lead = 0, tail = 0;
+    for (k = 0; k < toks.length; k++) { var same = true; for (p = 0; p < pt.length; p++) if (!pt[p][k] || pt[p][k].t !== toks[k].t) { same = false; break; } if (!same) break; lead++; }
+    for (k = 0; k < toks.length - lead; k++) { var same2 = true; for (p = 0; p < pt.length; p++) { var o = pt[p][pt[p].length - 1 - k]; if (!o || o.t !== toks[toks.length - 1 - k].t) { same2 = false; break; } } if (!same2) break; tail++; }
+    if (lead + tail >= toks.length) return null;
+    var lastMid = toks[toks.length - 1 - tail], mStart = toks[lead].s;
+    if (lead > 0 && toks[lead - 1].t.length <= 3) mStart = toks[lead - 1].s;   
+    var mid = full.slice(mStart, lastMid.s + lastMid.t.length);
+    var g = zuHudGraphemes(toks[0].t), fit = function (t) { return measure(t) <= avail; }, head = function (c) { return g.slice(0, c).join(""); };
+    for (var e = toks.length; e >= toks.length - tail; e--) {
+      var suf = e > toks.length - tail ? full.slice(toks[toks.length - tail].s, toks[e - 1].s + toks[e - 1].t.length) : "";
+      var lo = 0, hi = g.length, n = -1, m2, cand;
+      while (lo <= hi) { m2 = (lo + hi) >> 1; cand = head(m2) + EL + mid + (suf ? EL + suf : ""); if (fit(cand)) { n = m2; lo = m2 + 1; } else hi = m2 - 1; }
+      if (n >= 0) { var txt = head(n) + EL + mid + (suf ? EL + suf : ""); if (txt !== full) return txt; }
+    }
+    return null;
+  }
+   
+  function zuHudFitBalanced(measure, full, avail) {
+    var g = zuHudGraphemes(full), EL = "\u2026", a = 0, b = g.length, mid, best = full;
+    while (a <= b) { mid = (a + b) >> 1; var cand = g.slice(0, Math.ceil(mid / 2)).join("") + EL + g.slice(g.length - (mid >> 1)).join(""); if (cand.length < full.length && measure(cand) <= avail) { best = cand; a = mid + 1; } else b = mid - 1; }
+    return best;
+  }
+   
+  function zuHudFitApply(rows, fontKey, measure, width) {
+    var base = {}, byFull = {}, full, i;
+    for (i = 0; i < rows.length; i++) { full = rows[i].full; if (byFull[full] === undefined) { byFull[full] = zuHudFitName(measure, full, width, fontKey); base[full] = []; } base[full].push(i); }
+    var groups = {};
+    for (full in base) { var t0 = byFull[full]; if (t0 !== full) (groups[t0] = groups[t0] || []).push(full); }
+    var fits = {};
+    for (var t in groups) {
+      if (groups[t].length < 2) continue;   
+      var mem = groups[t].slice().sort();
+      var used = {};
+      for (i = 0; i < mem.length; i++) {   
+        var f1 = mem[i], others = mem.filter(function (x) { return x !== f1; });
+        var d = zuHudFitDistinct(measure, f1, others, width, fontKey), bal = d && !used[d] ? d : zuHudFitBalanced(measure, f1, width);
+        var txt = used[bal] && d && !used[d] ? d : bal;
+        used[txt] = 1; fits[f1] = txt;
       }
-    } catch (e) { ZU_HUD_FIT.ctx = null; }
-    var ctx = ZU_HUD_FIT.ctx, measure = null;
-    if (ctx && typeof ctx.measureText === "function") { try { ctx.font = font; measure = function (t) { return ctx.measureText(t).width; }; } catch (e2) { measure = null; } }
-    if (!measure) return;   
-    var seen = {}, EL = "\u2026";
-    for (i = 0; i < items.length; i++) {   
-      var it = items[i], full = it.full, avail = Math.max(0, geo[i] - 0.5), txt = full;
-      if (!(measure(full) <= avail)) {
-        txt = zuHudFitName(measure, full, avail);
-        if (seen[txt] && txt !== full) {   
-          var a = 0, b = full.length, mid2, best = txt;
-          while (a <= b) { mid2 = (a + b) >> 1; var cand = full.slice(0, Math.ceil(mid2 / 2)) + EL + full.slice(full.length - (mid2 >> 1));
-            if (cand.length < full.length && measure(cand) <= avail) { best = cand; a = mid2 + 1; } else b = mid2 - 1; }
-          txt = best;
-        }
-        seen[txt] = 1;
-      }
-      var clip = txt !== full;
-      if (clip) { if (it.el.textContent !== txt) it.el.textContent = txt; }
-      else if (it.el.__zuHudFitDirty) { it.el.textContent = full; }
+    }
+    for (full in base) if (fits[full] === undefined) fits[full] = byFull[full];
+    for (i = 0; i < rows.length; i++) {   
+      var it = rows[i], txt2 = fits[it.full], clip = txt2 !== it.full;
+      if (clip) { if (it.el.textContent !== txt2) it.el.textContent = txt2; }
+      else if (it.el.__zuHudFitDirty) it.el.textContent = it.full;
       it.el.__zuHudFitDirty = clip;
       if (it.clip && it.clip.classList.contains("zu-hud-rk-clip") !== clip) it.clip.classList.toggle("zu-hud-rk-clip", clip);
     }
+    return fits;
   }
-   
-  function zuHudFitNames(list, sig) {
-    var nms = list && list.querySelectorAll ? list.querySelectorAll(".zu-hud-rk-nm") : [], items = [], i;
-    if (!nms.length) { if (list) list.__zuHudFitSig = ""; return; }
-    if (!(list.clientWidth > 0)) return;   
-    for (i = 0; i < nms.length; i++) {
-      var fullEl = nms[i].querySelector(".zu-hud-rk-name"), fitEl = nms[i].querySelector(".zu-hud-rk-fit");
-      if (fullEl && fitEl) items.push({ box: nms[i], pad: 0, el: fitEl, full: fullEl.textContent, clip: nms[i], sig: sig, host: list });
+  
+
+  function zuHudFitNames(list, sig, setSig, filtered) {
+    if (!list || !list.querySelectorAll || !list.querySelector) return;
+    if (!sig) { list.__zuHudFitSig = ""; return; }
+    var font = zuHudFitFont(list.querySelector(".zu-hud-rk-name") || list, 500);
+    zuHudGraphemes("");   
+    var stamp = sig + "@" + font.key + "#" + ZU_HUD_FIT.segOk;
+    if (list.__zuHudFitSig === stamp) return;   
+    var rows = list.__zuHudFitRows;
+    if (!rows || list.__zuHudFitRowsSig !== sig) {   
+      var nms = list.querySelectorAll(".zu-hud-rk-nm"); rows = [];
+      for (var i = 0; i < nms.length; i++) { var fullEl = nms[i].querySelector(".zu-hud-rk-name"), fitEl = nms[i].querySelector(".zu-hud-rk-fit"); if (fullEl && fitEl) rows.push({ nm: nms[i], el: fitEl, full: fullEl.textContent, clip: nms[i], fitEl: fitEl, fullEl: fullEl }); }
+      list.__zuHudFitRows = rows; list.__zuHudFitRowsSig = sig;
     }
-    zuHudFitRun(items);
+    if (!rows.length) { list.__zuHudFitSig = stamp; return; }
+    var width = rows[0].nm.clientWidth;   
+    if (!(width > 0)) return;             
+    var measure = zuHudFitMeasurer(font);
+    list.__zuHudFitSig = stamp;
+    if (!measure) return;                 
+    var avail = Math.max(0, width - 0.5), plan = list.__zuHudFitPlan, usePlan = plan && !filtered && plan.font === font.key && plan.width === width && setSig && plan.setSig === setSig;
+    if (usePlan && rows.every(function (r) { return typeof plan.fits[r.full] === "string"; })) {   
+      for (var j = 0; j < rows.length; j++) { var it = rows[j], txt = plan.fits[it.full], clip = txt !== it.full;
+        if (clip) { if (it.el.textContent !== txt) it.el.textContent = txt; } else if (it.el.__zuHudFitDirty) it.el.textContent = it.full;
+        it.el.__zuHudFitDirty = clip; if (it.clip.classList.contains("zu-hud-rk-clip") !== clip) it.clip.classList.toggle("zu-hud-rk-clip", clip); }
+      return;
+    }
+    var fits = zuHudFitApply(rows, font.key, measure, avail);
+    if (!filtered && setSig) list.__zuHudFitPlan = { setSig: setSig, font: font.key, width: width, fits: fits };
   }
   
 
 
   function zuHudFitChips(row, sig) {
-    var chips = row && row.querySelectorAll ? row.querySelectorAll(".zu-hud-chip") : [], items = [], i;
-    if (!chips.length) { row.__zuHudFitSig = ""; return; }
-    if (!(row.clientWidth > 0)) return;   
-    for (i = 0; i < chips.length; i++) {
+    if (!row || !row.querySelectorAll || !row.querySelector) return;
+    if (!sig) { row.__zuHudFitSig = ""; return; }
+    var first = row.querySelector(".zu-hud-chip span");
+    if (!first) { row.__zuHudFitSig = ""; return; }
+    var font = zuHudFitFont(first, 500), stamp = sig + "@" + font.key;
+    if (row.__zuHudFitSig === stamp) return;
+    var rowW = row.clientWidth;
+    if (!(rowW > 0)) return;   
+    var chips = row.querySelectorAll(".zu-hud-chip");
+    if (!(row.__zuHudChipChrome >= 0)) row.__zuHudChipChrome = Math.max(0, chips[0].clientWidth - first.clientWidth);
+    row.__zuHudFitSig = stamp;
+    var measure = zuHudFitMeasurer(font);
+    if (!measure) return;
+    var avail = Math.max(0, Math.min(230, rowW * 0.32) - row.__zuHudChipChrome - 0.5);
+    for (var i = 0; i < chips.length; i++) {   
       var sp = chips[i].querySelector("span");
       if (!sp) continue;
-      if (!(row.__zuHudChipChrome >= 0)) row.__zuHudChipChrome = Math.max(0, chips[i].clientWidth - sp.clientWidth);
       if (sp.__zuHudFull === undefined) sp.__zuHudFull = sp.textContent;
-      items.push({ box: chips[i], avail: Math.min(230, row.clientWidth * 0.32) - row.__zuHudChipChrome, el: sp, full: sp.__zuHudFull, sig: sig, host: row });
+      var txt = zuHudFitName(measure, sp.__zuHudFull, avail, font.key), clip = txt !== sp.__zuHudFull;
+      if (clip) { if (sp.textContent !== txt) sp.textContent = txt; } else if (sp.__zuHudFitDirty) sp.textContent = sp.__zuHudFull;
+      sp.__zuHudFitDirty = clip;
     }
-    zuHudFitRun(items);
   }
   function zuHudSync(container, m, hud) {
     if (!container || !m) return false;
@@ -16396,7 +16638,7 @@ function zuMktSettingsSync(panelEl) {
       : (container.querySelector ? container.querySelector(".zu-perf-hud") : null);
     if (!root) return false;
     var f = zuHudFields(root), i;
-    if (hud) hud.root = root;
+    if (hud) { hud.root = root; root.__zuHudHud = hud; }   
     zuHudAria(root, "data-zu-hud-state", m.state);
     zuHudAria(root, "data-zu-hud-view", m.view || "state");
     zuHudAria(root, "data-zu-hud-enrich", m.enrich);
@@ -16468,6 +16710,11 @@ function zuMktSettingsSync(panelEl) {
       zuHudHidden(f["stat-" + i], !showStats);
       zuHudText(f["statL-" + i], lab ? L(lab[0], lab[1]) : "");
       zuHudText(f["statV-" + i], sv);
+      if (i === 3 && m.stats && lab) {   
+        var lab4 = m.statsLabels && m.statsLabels[4] ? m.statsLabels[4] : null, raw4 = m.stats.models;
+        var sv4 = lab4 && zuHudIsNum(raw4) ? zuHudTokText(raw4, null) : "—";
+        zuHudAria(f["statV-3"], "data-zu-hud-v2", sv4); zuHudAria(f["statL-3"], "data-zu-hud-l2", lab4 ? L(lab4[0], lab4[1]) : "");
+      }
       var svc = raw == null || sv === "—" ? "" : "zu-hud-c-" + zuHudToneOf(i);
       if (f["statV-" + i].className !== svc) f["statV-" + i].className = svc;
     }
@@ -16508,6 +16755,7 @@ function zuMktSettingsSync(panelEl) {
     }
     if (f.rankList) {
       var rsig = rk ? rk.rows.map(function (r) { return r.key + "," + r.tps + "," + r.share + "," + r.selected + "," + r.inCompare + "," + r.color + "," + r.isLast + "," + !!r.dup; }).join("|") + "#" + rk.sort + "#" + rk.loaded + "#" + !!rk.fail + "#" + rk.query + "#" + cmpOn + "#" + (m.chart.avg ? m.chart.avg.tps : "") : "none";
+      var rset = rk ? rk.rows.map(function (r) { return r.key; }).join(",") + "#" + !!rk.loaded + "#" + !!rk.fail : "";   
       if (f.rankList.__zuHudSig !== rsig) {
         var st0 = f.rankList.scrollTop;
         f.rankList.innerHTML = rk ? zuHudRankRowsHtml(m) : "";
@@ -16520,7 +16768,8 @@ function zuMktSettingsSync(panelEl) {
         var rcn = "zu-hud-btn zu-hud-rank-row" + (rrows[rr].getAttribute("data-zu-hud-last") === "1" ? " zu-hud-rk-last" : "") + (m.chart.focusModel && zuHudKeyOfEl(rrows[rr]) === m.chart.focusModel ? " zu-hud-lit" : "");
         if (rrows[rr].className !== rcn) rrows[rr].className = rcn;
       }
-      zuHudFitNames(f.rankList, rsig);   
+      zuHudFitNames(f.rankList, rsig, rset, !!(rk && rk.query));   
+      zuHudAria(f.rankList, "aria-multiselectable", cmpOn ? "true" : "false");   
       if (hud && hud.locateAt) {   
         hud.locateAt = 0;
         var lrow = f.rankList.querySelector('[data-zu-hud-last="1"]');
@@ -66773,7 +67022,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v853";   // v852 old → v853 new（生成性能浮层紧凑化：默认 760×400 CSS px（原 960×530，面积约减 40%），按视口四档 800×420／760×400／720×380／680×360；字号在 HUD 根上收一档（正文 12、说明 11、图表标签 10.5、主值 24、统计数字 16），统计行定高、各状态与档位间外层尺寸一致；左栏行高 35→24、760 宽下完整显示 6 行；模型名与图例 chip 放不下时换「家族…后缀」智能省略；柱状图数值标签单排放不下时按顶边对齐叠一排、顶部留白按真实高度换算；柱宽上限 24→20、节点与柱顶圆角同步收小；窄屏渐进收起阈值随新宽度改为 680／540）
+    var VERSION = "v854";   // v853 old → v854 new（生成性能浮层紧凑化二轮：定位与样式共用同一对档位属性、三级高度策略都不盖锚点、低高度态自然高按布局环境签名失效；极低高度档改为只占锚点一侧并内部滚动（盖住速度格会让浮层反复开关直到卡死）；窄屏分档改按 HUD 内容宽 650／540／440，请求数与模型数并成一格、占比排序入口保留；字号可读性下限与统计行高随字号；模型名适配缓存键带字体签名、榜单级消歧、字素安全截断、行按钮补完整 aria-label、读取改两级缓存；气泡走廊——指针移进伸出浮层的气泡不再丢悬停）
+    
     
     
     
@@ -77696,6 +77946,12 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
         subPopCancelHide();
         return;
       }
+       
+      if (typeof zuHudIsOpen === "function" && zuHudIsOpen() && typeof zuHudLensAt === "function" && zuHudLensAt(e.clientX, e.clientY)) {
+        mouseInBar = true;
+        cancelTipGrace();
+        return;
+      }
       
 
       if (subPopOpen()) {
@@ -77830,6 +78086,12 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
       tipHoverCancel();
       if (!tipFor) return;
        
+      if (typeof zuHudLensHold === "function" && zuHudLensHold("tip", function (lx, ly) {
+        var el = document.elementFromPoint(lx, ly);
+        if (el && tip.contains(el)) return;   
+        tipLeaveAt(lx, ly);
+      }, x, y)) return;
+       
       if (typeof lastTipDownAt !== "undefined" && lastTipDownAt &&
           Date.now() - lastTipDownAt < 1200) return;
       if (x <= 1 || x >= innerWidth - 2 || y <= 1 || y >= innerHeight - 2) {
@@ -77868,6 +78130,10 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
     tip.addEventListener("pointerdown", zuHudActivate);
     tip.addEventListener("keydown", zuHudKeydown);
     tip.addEventListener("focusin", zuHudFocusIn);
+     
+    if (typeof document.fonts !== "undefined" && document.fonts && document.fonts.addEventListener && typeof zuHudFontsChanged === "function") {
+      listenGlobal(document.fonts, "loadingdone", function () { zuHudFontsChanged(); });
+    }
     
 
     tip.addEventListener("keydown", zuHudEscCapture, true);

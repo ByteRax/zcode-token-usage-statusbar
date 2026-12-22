@@ -2305,6 +2305,12 @@
         subPopCancelHide();
         return;
       }
+      /* V4.7 气泡走廊：性能 HUD 的气泡不拦指针，指针在气泡矩形里时目标不是它——按坐标认：视同仍在 tooltip 上（同 fxTip 的保活） */
+      if (typeof zuHudIsOpen === "function" && zuHudIsOpen() && typeof zuHudLensAt === "function" && zuHudLensAt(e.clientX, e.clientY)) {
+        mouseInBar = true;
+        cancelTipGrace();
+        return;
+      }
       /* v217 统一子代理浮层：进出判定先于 150ms 节流（preview 离开要跟手）；
        * pinned 不受鼠标影响，浮层/入口内移动取消延迟关闭 */
       if (subPopOpen()) {
@@ -2438,6 +2444,12 @@
        * 最后坐标、elementFromPoint 仍命中原格，会照弹且无事件路径收起。 */
       tipHoverCancel();
       if (!tipFor) return;
+      /* V4.7 气泡走廊：指针是移进了性能 HUD 的气泡（body 级、不拦指针，可能伸出浮层上沿）——视同还在浮层上；真离开气泡再按这里的分流走 */
+      if (typeof zuHudLensHold === "function" && zuHudLensHold("tip", function (lx, ly) {
+        var el = document.elementFromPoint(lx, ly);
+        if (el && tip.contains(el)) return;   // 又回到了浮层里
+        tipLeaveAt(lx, ly);
+      }, x, y)) return;
       /* v329：按压硬保活窗（1.2s）内不触发任何离开（防止合成 leave / 边缘跳动误关） */
       if (typeof lastTipDownAt !== "undefined" && lastTipDownAt &&
           Date.now() - lastTipDownAt < 1200) return;
@@ -2477,6 +2489,10 @@
     tip.addEventListener("pointerdown", zuHudActivate);
     tip.addEventListener("keydown", zuHudKeydown);
     tip.addEventListener("focusin", zuHudFocusIn);
+    /* V4.7：字体资源到位／换字体（主题热更新）后模型名的适配结果要按新字体重算——监听挂在实例的登记表上，随实例 dispose 解绑 */
+    if (typeof document.fonts !== "undefined" && document.fonts && document.fonts.addEventListener && typeof zuHudFontsChanged === "function") {
+      listenGlobal(document.fonts, "loadingdone", function () { zuHudFontsChanged(); });
+    }
     /* 性能 HUD V4.1：锁定着请求时 Escape 先解除锁定、浮层不收。06 的 tip 键盘监听注册在前、见到 Escape 就收，
      * 所以这里走捕获阶段先接；只在 HUD 开着且有锁定时才拦，其余按键与场景一律放行。 */
     tip.addEventListener("keydown", zuHudEscCapture, true);
