@@ -91575,7 +91575,8 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var now = Date.now();
       if (state.csPillMode === "full" || curDisplay !== "flex") return;
       if (!live && now - csFoldAt < 250) { csFoldPending = true; trackOvPending = true; return; }   
-      csFoldAt = now; csFoldPending = false;
+      if (!live) csFoldAt = now;   
+      csFoldPending = false;
       function vis(el) { return el.getAttribute("data-zu-folded") !== "1"; }
       
 
@@ -91697,7 +91698,8 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       if (!csBox || csBox.getAttribute("data-zu-off") === "1") return;
       if (!bar.isConnected || (typeof bar.getClientRects === "function" && bar.getClientRects().length === 0)) return;   
       if (!live && now - csFoldAt < 250) { csFoldPending = true; trackOvPending = true; return; }
-      csFoldAt = now; csFoldPending = false;
+      if (!live) csFoldAt = now;   
+      csFoldPending = false;
       function vis(el) { return el.getAttribute("data-zu-folded") !== "1"; }
       function ov() { return main.scrollWidth - main.clientWidth; }
       var cells = Array.prototype.slice.call(main.querySelectorAll(":scope > .it"));

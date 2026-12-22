@@ -1,9 +1,16 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
-const { skipReason, startBrowser } = require('./helpers/quota-model-usage-fixture.cjs');
-const { fixtureUrl, overlay } = require('./helpers/quota-model-usage-fixture.cjs');
+const { skipReason } = require('./helpers/quota-model-usage-fixture.cjs');
+const { fixtureUrl } = require('./helpers/quota-model-usage-fixture.cjs');
+const { createBrowserPool } = require('./helpers/quota-browser-pool.cjs');
+
+const CONCURRENCY = Math.max(1, Math.min(4, ((os.availableParallelism ? os.availableParallelism() : os.cpus().length) || 2)));
+const pool = createBrowserPool({ virtualClock: false });
+const startBrowser = t => pool.acquire(t);
+test.after(() => pool.closeAll());
 
 /* issue 982 多来源额度监控——隔离浏览器夹具（系统 headless Chrome + CDP；范式同 overlay-quota-model-usage-browser）。
  * 页面＝tests/fixtures/quota-model-usage/actual.html：真实 overlay.js 走生产渲染路径、宿主主题变量与 composer 复刻。
@@ -30,10 +37,8 @@ const frame = () => ({ remote_evidence: false, today: {}, not_local: [], provide
 async function openMulti(b, prefs, { width = 1200, theme = 'dark', lang = 'zh', dsf = 1 } = {}) {
   await b.call('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: dsf, mobile: false });
   const token = Math.random().toString(36).slice(2);
-  /* 先落到同源空白页写偏好（localStorage 按 file 源保留），再加载夹具页——overlay 启动时即读到多来源配置 */
-  await b.call('Page.navigate', { url: b.url + '?case=' + token });
-  await b.waitFor('document.readyState === "complete"', 'blank page did not load');
-  await b.evaluate(`(() => { localStorage.clear(); ${Object.entries(Object.assign({ 'zusage3.tipHoverMs': '0', 'zusage3.lang': lang }, prefs)).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(String(v))});`).join(' ')} })()`);
+  /* 在文档脚本执行前写入偏好（省掉空白页导航），overlay 启动时即读到多来源配置 */
+  await b.setInitPrefs(Object.assign({ 'zusage3.tipHoverMs': '0', 'zusage3.lang': lang }, prefs), fixtureUrl);
   await b.call('Page.navigate', { url: fixtureUrl + '?fixture=1&theme=' + theme + '&case=' + token });
   await b.waitFor('document.readyState === "complete" && document.title === "mu-ready"', 'fixture page not ready', 600);
   /* 新引导层能力标记 + 多来源帧 */
@@ -71,19 +76,20 @@ const HOST_ROW = `(() => {
   [['width', '28px'], ['height', '28px'], ['min-width', '0'], ['max-width', '28px'], ['min-height', '0'], ['max-height', '28px'], ['padding', '0'], ['box-sizing', 'border-box'], ['overflow', 'hidden'], ['flex', '0 0 28px']]
     .forEach(([k, v]) => btn.style.setProperty(k, v, 'important'));
 })()`;
+const raf2 = b => b.evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
 const mouseClick = async (b, x, y) => {
   await b.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, buttons: 0, pointerType: 'mouse' });
-  await delay(30);
+  await delay(15);
   await b.call('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1, pointerType: 'mouse' });
   await b.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1, pointerType: 'mouse' });
-  await delay(80);
+  await raf2(b);
 };
 const center = (b, selector) => b.evaluate(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; const r = el.getBoundingClientRect(); return r.width < 1 ? null : [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]; })()`);
 const refreshReqs = b => b.evaluate(`(window.__zusagePluginRequests || []).filter(r => r.action === 'quota-refresh').map(r => [r.sourceId || '', r.exact === true])`);
 const key = async (b, k, code, keyCode) => {
   await b.call('Input.dispatchKeyEvent', { type: 'keyDown', key: k, code, windowsVirtualKeyCode: keyCode });
   await b.call('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code, windowsVirtualKeyCode: keyCode });
-  await delay(80);
+  await raf2(b);
 };
 async function shot(b, name) {
   if (!process.env.ZU_Q982_SHOTS) return;
@@ -91,6 +97,8 @@ async function shot(b, name) {
   const { data } = await b.call('Page.captureScreenshot', { format: 'png' });
   fs.writeFileSync(path.join(process.env.ZU_Q982_SHOTS, name + '.png'), Buffer.from(data, 'base64'));
 }
+
+test.describe('issue 982 browser', { concurrency: CONCURRENCY }, () => {
 
 test('issue 982 browser: mixed mode renders real per-source items in order; a real click on one item refreshes exactly that source', { skip: skipReason }, async (t) => {
   const b = await startBrowser(t);
@@ -178,8 +186,7 @@ test('issue 982 browser: narrowing folds monotonically, widening restores with h
   for (const w of widths) {
     await b.call('Emulation.setDeviceMetricsOverride', { width: w, height: 800, deviceScaleFactor: 1, mobile: false });
     await b.evaluate(HOST_ROW);
-    await delay(160);   // 尺寸观察器回调在帧后到达：容器变宽变窄即失效缓存并即时重选级（不靠数据帧）
-    await b.evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
+    await raf2(b);   // 等 ResizeObserver 与两拍 rAF 完成重选级（不靠 160ms 死等）
     series.push([w, await read()]);
   }
   const down = series.slice(0, widths.length / 2).map(s => s[1]);
@@ -204,7 +211,7 @@ test('issue 982 browser: narrowing folds monotonically, widening restores with h
     for (let i = 0; i < 10; i++) {
       for (const w of [critical + 20, critical]) {
         await b.call('Emulation.setDeviceMetricsOverride', { width: w, height: 800, deviceScaleFactor: 1, mobile: false });
-        await delay(160);
+        await raf2(b);
         seen.add(w + '=' + await read());
       }
     }
@@ -247,7 +254,9 @@ test('issue 982 browser: the floating panel stays a single current card even wit
   /* 条面变窄：额度格按余量在组内折叠（其余格不动），仍留在条面内；变宽后恢复 */
   await b.call('Emulation.setDeviceMetricsOverride', { width: 320, height: 800, deviceScaleFactor: 1, mobile: false });
   await b.evaluate(`window.__zusageUpdate(${JSON.stringify(frame())})`);
-  await delay(400);
+  await raf2(b);
+  await delay(60);
+  await raf2(b);
   const narrow = await fit();
   /* 折叠行为由窄化测试专项覆盖（3 勾选单调折叠＋迟滞）；此处 2 个短项在窄条可能仍放得下，不强制折叠 */
   assert.ok(narrow.itRight <= narrow.mainRight + 0.5 && narrow.itLeft >= narrow.mainLeft - 0.5, 'and still stays inside the bar: ' + JSON.stringify(narrow));
@@ -255,7 +264,9 @@ test('issue 982 browser: the floating panel stays a single current card even wit
   await shot(b, 'statusbar-multi-dark-zh-320');
   await b.call('Emulation.setDeviceMetricsOverride', { width: 1200, height: 800, deviceScaleFactor: 1, mobile: false });
   await b.evaluate(`window.__zusageUpdate(${JSON.stringify(frame())})`);
-  await delay(400);
+  await raf2(b);
+  await delay(60);
+  await raf2(b);
   const back = await fit();
   assert.equal(back.items, wide.items, 'widening restores the items');
 });
@@ -325,7 +336,7 @@ test('issue 982 browser: the ordering-card switch is independent of Placement; t
   assert.equal(s.srcMode, false, 'the three-way source dropdown is gone');
   assert.equal(s.goto, false, 'no jump badge any more');
   await b.evaluate(`document.querySelector('.zu-layout-row[data-zu-layout-key="quota"]').scrollIntoView({ block: 'center' })`);
-  await delay(200);
+  await raf2(b);
   await shot(b, 'ordering-card-quota-switch-off');
   /* 真实鼠标点开关 */
   const cb = await center(b, '.zu-layout-quota');
@@ -358,5 +369,7 @@ test('issue 982 browser: the ordering-card switch is independent of Placement; t
   assert.deepEqual(srcs.cell, ['deepseek:ds-a'], 'only the checked provider — real DOM (pinned-only)');
   assert.match(srcs.chip, /26%/, 'the toolbar chip is still there beside the cell (Placement = toolbar)');
   await shot(b, 'statusbar-after-switch-on');
+});
+
 });
 

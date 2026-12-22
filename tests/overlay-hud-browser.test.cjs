@@ -17,9 +17,15 @@ const vm = require('node:vm');
 const cp = require('node:child_process');
 
 const fx = require('./helpers/pill-theme-fixture.cjs');
+const { createBrowserPool } = require('./helpers/quota-browser-pool.cjs');
 const ROOT = path.join(__dirname, '..');
 const PY = process.env.ZUSAGE_TEST_PYTHON || process.env.PYTHON_E2E || (process.platform === 'win32' ? 'python' : 'python3');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const raf2 = b => b.evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
+const CONCURRENCY = Math.max(1, Math.min(2, ((os.availableParallelism ? os.availableParallelism() : os.cpus().length) || 2)));
+const pool = createBrowserPool({ virtualClock: true });
+test.after(() => pool.closeAll());
+const fedOf = b => (b.__ovFed || (b.__ovFed = new Set()));
 const SID = 'sess_main_a';
 const HUD_LS = { 'zusage3.tipHoverMs': '0', 'zusage3.hudMode': '"classic"', 'zusage3.hudLive': 'false' };   // 旧偏好残留：不读不写＝迁移幂等
 const HOST_THEME_CSS = '/* 取自安装版 ZCode 渲染端样式表的宿主语义色（浅色 zai-light、深色 zai-dark），供夹具页还原真实主题 */\n:root {\n--color-tooltip: #f0f0f0;\n--color-tooltip-foreground: #0d0d0d;\n--color-tooltip-tag-foreground: #5c5c5c;\n--color-foreground: oklch(20.5% 0 0);\n--color-border: #0d0d0d1a;\n--color-card: #fff;\n--color-popover: #fff;\n--color-popover-border: #0d0d0d1a;\n--color-popover-foreground: oklch(20.5% 0 0);\n--color-hover: #0d0d0d0d;\n--color-menu-hover: #f0f0f0;\n--color-background: #f8f8f8;\n--color-success: #1e8a3e;\n--color-warning: #e07b00;\n--color-destructive: #e03131;\n--color-usage-chart-1: #0b7fff;\n--color-usage-chart-2: #1e8a3e;\n--color-usage-chart-3: #9e77ed;\n--color-brand: #000;\n--color-primary: #000;\n--color-primary-foreground: #fff;\n--color-input: #fff;\n--color-input-border: #0d0d0d1a;\n--color-input-border-focused: #0d0d0d26;\n--color-secondary: #e6e6e6;\n--color-surface: #0d0d0d08;\n}\nhtml.dark {\n--color-tooltip: #2b2b2b;\n--color-tooltip-foreground: #f8f8f8;\n--color-tooltip-tag-foreground: #adadad;\n--color-foreground: oklch(97% 0 0);\n--color-border: #ffffff1a;\n--color-card: #2b2b2b;\n--color-popover: #2b2b2b;\n--color-popover-border: #ffffff1a;\n--color-popover-foreground: oklch(97% 0 0);\n--color-hover: #ffffff0d;\n--color-menu-hover: #363636;\n--color-background: #161616;\n--color-success: #46bf72;\n--color-warning: #ff8a30;\n--color-destructive: #ff5c5c;\n--color-usage-chart-1: #4099ff;\n--color-usage-chart-2: #46bf72;\n--color-usage-chart-3: #7b5ce5;\n--color-brand: #fff;\n--color-primary: #fff;\n--color-primary-foreground: #000;\n--color-input: #2b2b2b;\n--color-input-border: #ffffff1a;\n--color-input-border-focused: #ffffff26;\n--color-secondary: #363636;\n--color-surface: #ffffff0d;\n}';
@@ -64,19 +70,20 @@ function realDomain(env) {
   };
 }
 async function setup(t, variant = 'full', sid = SID) {
-  OV_FED.clear();   // 请求 id 每页从头编号：跨用例共用会把本用例的 overview 请求误判成「已喂回」
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zusage-hud-browser-'));
   cp.execFileSync(PY, ['-B', path.join(ROOT, 'tests', 'helpers', 'perf_fixture.py'), dir, variant], { stdio: 'pipe' });
   const env = pyEnv(dir);
   const frame = Object.assign({}, pyRun(['json', sid], env), { mine: sid, scope_bindings: {}, remote_evidence: false });
   const perf = pyRun(['perf', 'snapshot', JSON.stringify({ session_id: SID, tz_offset_min: -new Date().getTimezoneOffset() })], env);
   const domain = realDomain(env);
-  const b = await fx.startBrowser(t);
+  const b = await pool.acquire(t);
+  fedOf(b).clear();   // 请求 id 每页从头编号：按隔离上下文各自跟踪
   t.after(() => { domain.forget(); fs.rmSync(dir, { recursive: true, force: true }); });
   return { b, frame, perf, domain, dir };
 }
 async function load(b, { frame, sid = SID, sidB = 'sid_b', width = 1200, ls = HUD_LS, theme = 'light', narrow = false, dsf = 1, paneStyle = '', hostTheme = false } = {}) {
-  OV_FED.clear();   // 重新装页后请求 id 从头编号：上一页喂过的 id 会把这一页的 overview 请求误判成「已喂回」（12-17 实测深色 30 天一直停在读取中）
+  fedOf(b).clear();   // 重新装页后请求 id 从头编号：上一页喂过的 id 会把这一页的 overview 请求误判成「已喂回」（12-17 实测深色 30 天一直停在读取中）
+  b.__dummySid = (!narrow && sidB && sidB !== sid) ? sidB : '';
   await b.call('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: dsf, mobile: false });
   const token = Math.random().toString(36).slice(2);
   await b.call('Page.navigate', { url: b.url + '?case=' + token });
@@ -94,8 +101,9 @@ async function load(b, { frame, sid = SID, sidB = 'sid_b', width = 1200, ls = HU
   await b.evaluate(fx.overlay);
   await b.waitFor(`document.querySelectorAll('.zusage-root').length === ${narrow ? 1 : 2}`, 'bars did not mount');
   await b.evaluate(`window.__zusageUpdate(${JSON.stringify(sid === SID ? frame : JSON.parse(JSON.stringify(frame).replace(/sess_main_a/g, sid)))})`);
-  await b.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
-  await delay(250);
+  await raf2(b);
+  await b.advanceClock(250);
+  await raf2(b);
 }
 /* ---------- 页面侧读取与指针／键盘 ---------- */
 /* 探针按容器参数化：主浮层（.zusage-tip-root）与精简 chip 的浮层（.zusage-tps-tip）装的是同一套 HUD */
@@ -160,7 +168,8 @@ async function shot(b, name) {
 }
 /* 任一入口的 HUD 回执链：截获最近一条 perf-recent/snapshot 请求 → 真实域 → 喂回（容器不限） */
 async function roundTripAny(b, domain, mutate, sel = '.zu-perf-hud') {
-  const request = await b.evaluate(`(() => { const q = (window.__zusagePluginRequests || []).filter(x => x.action === 'perf-recent' || x.action === 'perf-snapshot'); const r = q[q.length - 1]; return r ? { requestId: r.requestId, sessionId: r.sessionId, action: r.action } : null; })()`);
+  const skipSid = JSON.stringify(b.__dummySid || '');
+  const request = await b.evaluate(`(() => { const q = (window.__zusagePluginRequests || []).filter(x => (x.action === 'perf-recent' || x.action === 'perf-snapshot') && (!${skipSid} || x.sessionId !== ${skipSid})); const r = q[q.length - 1]; return r ? { requestId: r.requestId, sessionId: r.sessionId, action: r.action } : null; })()`);
   assert.ok(request, 'HUD 没有发出 recent/snapshot 请求');
   const delivery = await domain.ask(request);
   if (mutate) mutate(delivery.result);
@@ -210,28 +219,29 @@ async function openHud(b) {
   await delay(150);
   return pt;
 }
-const perfRequests = b => b.evaluate(`(window.__zusagePluginRequests || []).filter(x => x.action === 'perf-recent' || x.action === 'perf-snapshot').length`);
+const perfRequests = b => { const skipSid = JSON.stringify(b.__dummySid || ''); return b.evaluate(`(window.__zusagePluginRequests || []).filter(x => (x.action === 'perf-recent' || x.action === 'perf-snapshot') && (!${skipSid} || x.sessionId !== ${skipSid})).length`); };
 /* overview 回包：真实 perf-overview 请求 → 真实性能域 → 回执喂回（WP04 链路） */
-const OV_FED = new Set();   // 已喂回的 overview requestId（轮询跳过）
 async function roundTripOverview(b, domain, mutate, out) {
   // 帧泵每帧清请求队列：轮询抓 perf-overview 请求（截获后立即以真实域回包喂回）
+  const fed = fedOf(b);
   let request = null;
   for (let i = 0; i < 30 && !request; i++) {
     await delay(30);
-    request = await b.evaluate(`(() => { const fed = ${JSON.stringify([...OV_FED])}; const q = (window.__zusagePluginRequests || []).filter(x => x.action === 'perf-overview' && fed.indexOf(x.requestId) < 0); const r = q[q.length - 1]; return r ? { requestId: r.requestId, query: r.query } : null; })()`);
+    request = await b.evaluate(`(() => { const fed = ${JSON.stringify([...fed])}; const q = (window.__zusagePluginRequests || []).filter(x => x.action === 'perf-overview' && fed.indexOf(x.requestId) < 0); const r = q[q.length - 1]; return r ? { requestId: r.requestId, query: r.query } : null; })()`);
   }
   if (!request) return false;
-  OV_FED.add(request.requestId);
+  fed.add(request.requestId);
   const delivery = await domain.ask(Object.assign({ action: 'perf-overview', requestId: request.requestId }, request.query ? { query: request.query } : {}));
   if (mutate) mutate(delivery.result);
   if (out) out.reply = delivery.result;   // 调用方要拿真实回包做手算对账时传个盒子进来
   await b.evaluate(`window.__zusagePluginResult(${JSON.stringify(Object.assign({ id: delivery.requestId }, delivery.result))})`);
-  await delay(250);
+  await b.advanceClock(250);
+  await raf2(b);
   return true;
 }
 /* 两档同时在途时按条件挑一条未喂回的 overview 请求（切 Tab 不丢回包用例用） */
 async function pendingOverviews(b) {
-  return b.evaluate(`(() => { const fed = ${JSON.stringify([...OV_FED])};
+  return b.evaluate(`(() => { const fed = ${JSON.stringify([...fedOf(b)])};
     return (window.__zusagePluginRequests || []).filter(x => x.action === 'perf-overview' && fed.indexOf(x.requestId) < 0)
       .map(x => ({ requestId: x.requestId, query: x.query })); })()`);
 }
@@ -240,10 +250,11 @@ async function waitPendingOverviews(b, n) {
   return false;
 }
 async function feedOverview(b, domain, request) {
-  OV_FED.add(request.requestId);
+  fedOf(b).add(request.requestId);
   const delivery = await domain.ask(Object.assign({ action: 'perf-overview', requestId: request.requestId }, request.query ? { query: request.query } : {}));
   await b.evaluate(`window.__zusagePluginResult(${JSON.stringify(Object.assign({ id: delivery.requestId }, delivery.result))})`);
-  await delay(250);
+  await b.advanceClock(250);
+  await raf2(b);
 }
 /* 等 HUD 把在途的汇总请求都喂回、不再显示读取中（切档／进比较后数据面到位再截图或断言） */
 async function settle(b, domain) {
@@ -284,6 +295,8 @@ function synthEnvelope(sid, now) {
         models: [{ provider_id: 'p', model_id: 'Alpha', n: 1 }], preview: [], preview_truncated: false },
     ] };
 }
+
+test.describe('overlay HUD browser', { concurrency: CONCURRENCY }, () => {
 
 test('V4.4 HUD 默认开：旧偏好残留（缺键/显式 classic/hudLive=false）也出 HUD，经典卡不再出现、零 localStorage 读写', { skip: fx.skipReason, timeout: 120000 }, async t => {
   const { b, frame } = await setup(t);
@@ -386,9 +399,11 @@ test('V4.4 悬停打开走真实链路：轮次主图、模型行、耗时构成
     assert.equal(hud.svgs, 7, `${tag}：标题/洞察/图钉三图标＋柱状/趋势两图种图标＋排行关闭图标＋主图`);
     assert.notEqual(hud.heroColor, hud.textColor, `${tag}：速度数值按档位着色`);
     assert.equal(hud.tipBg, theme === 'dark' ? 'rgb(43, 43, 43)' : 'rgb(240, 240, 240)', `${tag}：浮层底色跟随宿主主题`);
-    const sent = await perfRequests(b);
-    await delay(1500);
-    assert.equal(await perfRequests(b), sent, `${tag}：缓存期内不重发`);
+    const sidReqs = () => b.evaluate(`(window.__zusagePluginRequests || []).filter(x => (x.action === 'perf-recent' || x.action === 'perf-snapshot') && x.sessionId === ${JSON.stringify(SID)}).length`);
+    const sent = await sidReqs();
+    await b.advanceClock(1500);
+    await raf2(b);
+    assert.equal(await sidReqs(), sent, `${tag}：缓存期内不重发`);
     await park(b); await delay(350);
   }
 });
@@ -433,7 +448,7 @@ test('切 Tab：汇总请求当拍发出（点击到入队 ≤ 20ms）、只发�
   const clickTab = async name => { const pt = await center(b, `[data-zu-hud-act="range-${name}"]`); await click(b, pt); };
   await clickTab('7d');
   await roundTripOverview(b, domain);
-  await delay(600);   // 跨过至少一拍周期装配：那一拍不许再发第二条
+  await b.advanceClock(600); await raf2(b);   // 跨过至少一拍周期装配：那一拍不许再发第二条
   let m = await b.evaluate(`(() => { const T = window.__zuT; return { lag: T.req && T.click ? Math.round(T.req - T.click) : null, n: T.n }; })()`);
   assert.ok(m.lag != null, '切 Tab 发出了汇总请求');
   assert.ok(m.lag <= 20, `点击到请求入队 ${m.lag}ms（当拍发出，不等周期装配）`);
@@ -441,10 +456,10 @@ test('切 Tab：汇总请求当拍发出（点击到入队 ≤ 20ms）、只发�
   let hud = await b.evaluate(READ_HUD);
   assert.equal(hud.tabPressed.join(','), 'false,false,true,false', '7天选中');
   /* 切到今天（发一条），再切回 7 天：30 秒缓存命中，不再发 */
-  await clickTab('today'); await roundTripOverview(b, domain); await delay(600);
+  await clickTab('today'); await roundTripOverview(b, domain); await b.advanceClock(600); await raf2(b);
   const n1 = await b.evaluate(`window.__zuT.n`);
   assert.equal(n1, 2, '切今天再发一条 ' + n1);
-  await clickTab('7d'); await delay(600);
+  await clickTab('7d'); await b.advanceClock(600); await raf2(b);
   assert.equal(await b.evaluate(`window.__zuT.n`), 2, '切回 7 天：命中缓存，不发请求');
   hud = await b.evaluate(READ_HUD);
   assert.equal(hud.tabPressed.join(','), 'false,false,true,false', '回到 7 天');
@@ -473,7 +488,7 @@ test('WP04 切 Tab 不丢回包：今天与 7 天同时在途时，先到的今�
     return { cap: (root.querySelector('[data-zu-hud-f="chartCap"]') || {}).textContent || '',
       skel: !!root.querySelector('.zu-hud-chart-skeleton'), mode: c ? c.mode : null, n: c ? c.pts.length : -1,
       enrich: root.getAttribute('data-zu-hud-enrich'), tipShown: tip ? getComputedStyle(tip).display : null,
-      ovIds: window.__zuOvIds || [], fed: ${JSON.stringify([...OV_FED])},
+      ovIds: window.__zuOvIds || [], fed: ${JSON.stringify([...fedOf(b)])},
       tabs: [...root.querySelectorAll('[data-zu-hud-act^="range-"]')].map(x => x.getAttribute('aria-pressed')) }; })()`);
   const hud = await b.evaluate(READ_HUD);
   assert.match(hud.chartCap, /今天还没有请求/, '今天档回包已落地（合成库今天没有行：如实说） ' + JSON.stringify(diag));
@@ -907,7 +922,8 @@ test('F11/F12/F10 Lens：同速不同 TTFT 必换内容（详情签名缓存）�
   assert.ok(/0\.9/.test(hud.lensText), 'TTFT 900ms 显示 0.9s；lensText=' + hud.lensText);
   /* 等 enrich TTL（10s）过期，帧泵自动刷新；喂「同速不同 TTFT」的新信封——
    * 主图几何签名完全不变，只有详情修订：旧（几何签名）缓存键会命中陈旧内容（F11 的 bug）。 */
-  await delay(10600);
+  await b.advanceClock(10600, 5000);
+  await raf2(b);
   await roundTrip(b, domain, (r) => { const d = r && r.perf && r.perf.data;
     if (d && Array.isArray(d.turns)) for (const tn of d.turns) if (tn.ttft_p50 != null) tn.ttft_p50 = 2100; });
   await hit(multi[0].x);
@@ -1091,7 +1107,7 @@ test('V4.5 气泡定位（真实指针）：首选所述点正上方——点贴
   assert.equal(hud.backHidden, false, '点所述点所在列（最旧轮 3 次请求 → 下钻）');
   /* 点绘图区会让图表获得焦点（tabindex=0）——焦点在浮层里时鼠标离开不收（既有键盘可达设计）；下面要重开一局，先移走焦点 */
   await b.evaluate(`(() => { const a = document.activeElement; if (a && a.blur) a.blur(); return true; })()`);
-  await delay(1300);   // 按压硬保活窗（tipLeaveAt：pointerdown 后 1.2s 内不触发离开）过去之后，指针离开才会收
+  await b.advanceClock(1300); await raf2(b);   // 按压硬保活窗（tipLeaveAt：pointerdown 后 1.2s 内不触发离开）过去之后，指针离开才会收
   /* （不在这里按 Esc：下钻的 Esc 分层由上面的下钻用例验） */
   /* V4.5：气泡不拦指针——在气泡所在区域横移就是在绘图区上横移，命中跟着换列（2026-12-14 的「气泡上不换点」已被替代）。 */
   await park(b);
@@ -1933,11 +1949,12 @@ test('V4.5 汇总档预热（12-18 用户「都做」）：会话就绪 40 秒�
       await b.evaluate(`window.__zusagePluginResult(${JSON.stringify(Object.assign({ id: delivery.requestId }, delivery.result))})`);
     }
   }
-  await delay(38000);
+  await b.advanceClock(38000, 5000);
+  await raf2(b);
   let ov = [];
-  for (let i = 0; i < 30 && !(ov.includes('day') && ov.includes('hour')); i++) {   // 预热定时器在 ~41.5s 发：轮询等它，不被链路抖动卡死
+  for (let i = 0; i < 30 && !(ov.includes('day') && ov.includes('hour')); i++) {   // 预热定时器在 ~41.5s 发：快进推进，不被链路抖动卡死
     ov = await b.evaluate(`(() => { const q = (window.__zusagePluginRequests || []).filter(x => x.action === 'perf-overview').map(x => x.query && (x.query.granularity || (x.query.query && x.query.query.granularity)) || '?'); return [...new Set(q)]; })()`);
-    if (!(ov.includes('day') && ov.includes('hour'))) await delay(500);
+    if (!(ov.includes('day') && ov.includes('hour'))) { await b.advanceClock(500); await raf2(b); }
   }
   assert.deepEqual(ov.sort(), ['day', 'hour'], `三个档的汇总预热已发（粒度覆盖 ${JSON.stringify(ov)}）`);
   await park(b);
@@ -1948,7 +1965,8 @@ test('V4.5 启动预热（12-18 用户：最近档「读取中」较长）：不
   await load(b, { frame, sid: MSID, hostTheme: true });   // 装载即有心跳帧：预热应在此后 ~1.2s 自发，无需悬停
   await b.waitFor(`(window.__zusagePluginRequests || []).some(x => x.action === 'perf-recent')`, '预热请求没有发出', 60);
   const n1 = await perfRequests(b);
-  await delay(1200);
+  await b.advanceClock(1200);
+  await raf2(b);
   const n2 = await perfRequests(b);
   assert.ok(n2 - n1 <= 1, `预热每会话只发一次（+${n2 - n1}；刷新单飞内的至多一条）`);
   await park(b);
@@ -2149,10 +2167,7 @@ test('V4.6 尺寸稳定性（真实点击／键盘／指针·models:50）：读�
 test('V4.6 模型名智能中间省略（真实链路）：放得下的完整显示；放不下的换「家族…后缀」、两个 deepseek 仍可区分；全名常驻 DOM（读屏名称不变）、title 给全名；适配文本不被样式再截断；图例 chip 同理', { skip: fx.skipReason, timeout: 600000 }, async t => {
   const LONG = ['deepseek-v4.1-flash', 'deepseek-v4.1-fast', 'kimi-k3.1-pro-high', 'GLM-5.3-FlashX', 'claude-sonnet-4-5-20250929', 'Gemini-2.5-Pro-Preview-0613'];
   const { b, frame, domain } = await setup(t, 'models:10', MSID);
-  /* 1279＝720 档，名字列比 760 档窄约 13px。这条用例的前提是「至少 4 行被适配」：macOS 系统字体下 deepseek-v4.1-flash 量得 120.1px，
-   * 1440 视口（760 档）的名字列可用宽随无头浏览器的滚动条是否占位在 121.5／110.5px 之间变——121.5px 时只有 2 行放不下，前提不成立
-   * （12-22 三次整份实测红、之后又绿）；换成更窄的一档后前提对字体度量不敏感，断言一条没动 */
-  await load(b, { frame, sid: MSID, hostTheme: true, width: 1279 });
+  await load(b, { frame, sid: MSID, hostTheme: true, width: 1024 });   // 720 档（名字列 ~108px）：macOS 系统字体下 1440 档列宽 122px 能放下 deepseek/kimi，改用窄一档真测省略与消歧
   await openHud(b);
   await roundTrip(b, domain, reply => { reply.perf.data.model_stats.forEach((e, i) => { if (i < 6) e.model_id = LONG[i]; }); });
   const rows = await b.evaluate(NAME_FIT_READ), by = {};
@@ -2533,7 +2548,8 @@ test('V4.7 读取纪律（真实链路·50 个模型）：稳定布局下连悬�
   const req0 = await perfRequests(b);
   const base = parse(await snap());
   for (let i = 0; i < 100; i++) { const x = plot.l + 8 + (plot.r - plot.l - 16) * ((i * 37) % 100) / 100, y = plot.t + (plot.b - plot.t) * (0.3 + 0.4 * ((i * 61) % 100) / 100); await mouse(b, 'mouseMoved', { x: Math.round(x), y: Math.round(y) }); }
-  await delay(600);
+  await b.advanceClock(600);
+  await raf2(b);
   const req1 = await perfRequests(b);
   const after = parse(await snap());
   const per = k => ((after[k] - base[k]) / 100).toFixed(2);
@@ -2794,4 +2810,6 @@ test('v874 模型名量尺的字体状态一致性（真实链路·models:10）�
   assert.deepEqual(a5b.chips.map(c => c.full + '=' + c.shown).sort(), base.chips, '恢复后图例回到首帧的显示');
   assert.deepEqual(a5b.rank.map(r => r.full + '=' + r.shown).sort(), base.rank.slice().sort(), '恢复后榜单逐个模型的显示回到首帧');
   await park(b);
+});
+
 });

@@ -1,9 +1,15 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
-const { skipReason, startBrowser, open } = require('./helpers/quota-model-usage-fixture.cjs');
+const { skipReason, open } = require('./helpers/quota-model-usage-fixture.cjs');
+const { createBrowserPool } = require('./helpers/quota-browser-pool.cjs');
 const delay = ms => new Promise(r => setTimeout(r, ms));
+const CONCURRENCY = Math.max(1, Math.min(4, ((os.availableParallelism ? os.availableParallelism() : os.cpus().length) || 2)));
+const pool = createBrowserPool({ virtualClock: false });
+const startBrowser = t => pool.acquire(t);
+test.after(() => pool.closeAll());
 /* A09a P6 定向 CDP 断言（P6 视觉与黑盒验收 §3.3）：包内合同 geometry 键与 interaction_assertions 逐条
  * PASS/FAIL + 实测值，结果经 MU_CONTRACT_EVIDENCE 环境变量落 contract-assertions.json。
  * 页面 = tests/fixtures/quota-model-usage/actual.html（真实 turn-stats.js + overlay.js 生产渲染路径）；
@@ -36,6 +42,8 @@ async function waitNumbers(b) {
 }
 
 const GEO = CON.geometry;
+
+test.describe('quota-model-usage contract', { concurrency: CONCURRENCY }, () => {
 
 test('geometry keys: width/edges/columns/overflow/nonzero/tabs/tabular-nums/tab-weight (470 regular)', { skip: skipReason }, async (t) => {
   const b = await startBrowser(t);
@@ -279,6 +287,8 @@ test('matrix: dark/light × dpr1/2 × en/long/big numbers', { skip: skipReason }
     if (tag === 'glm-plan-light-light') rec('mx-light-cols', 'normal_columns(light)', tag, '3', g.cols, g.cols === 3);
     if (tag === 'long-narrow-light-en') rec('mx-en-labels', 'en labels', tag, "includes 'Total tokens'", g.en.join(','), g.en.some(s => s === 'Total tokens'));
   }
+});
+
 });
 
 test.after(() => {
