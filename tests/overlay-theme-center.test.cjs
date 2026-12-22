@@ -54,13 +54,14 @@ function makeFixture(opts) {
   const ctx = opts.ctx || globalThis.__themeCenterCtx;
   const root = dom.panelFromHtml(ctx.zuThemeCenterHtml((zh) => zh, "pane-1"));
   const calls = { openSettings: [], closeSettings: 0, navigate: [] };
-  const session = opts.session === null ? null : {
+  const makeSession = () => (opts.session === null ? null : {
     statistics: null,
     status: () => (opts.sessionStatus || { state: "idle" }),
     openSettings(el) { calls.openSettings.push(el); },
     closeSettings() { calls.closeSettings++; },
     applySettingsEdit() {},
-  };
+  });
+  const session = makeSession();
   const center = ctx.zuThemeCreateCenter({ root, client, L: (zh) => zh, session,
     navigate: (sec) => calls.navigate.push(sec) });
   function open(list) {
@@ -68,7 +69,16 @@ function makeFixture(opts) {
     client.replyList(list || listingFixture());
     return center;
   }
-  return { center, root, client, calls, open, docV2 };
+  /* 关了再开＝同一客户端上新建一个面板中心（新根节点）：按客户端记的东西只有这样才能验到 */
+  function reopen(list) {
+    const root2 = dom.panelFromHtml(ctx.zuThemeCenterHtml((zh) => zh, "pane-2"));
+    const again = ctx.zuThemeCreateCenter({ root: root2, client, L: (zh) => zh, session: makeSession(),
+      navigate: (sec) => calls.navigate.push(sec) });
+    assert.equal(again.open(), true);
+    client.replyList(list || listingFixture());
+    return { center: again, root: root2 };
+  }
+  return { center, root, client, calls, open, reopen, docV2, ctx };
 }
 
 const stateOf = (root, id) => root.querySelector(`[data-theme-state="${id}"]`);
@@ -1547,6 +1557,26 @@ test("Theme Engine 3.1：失败经实时进度事件到达（面板开着）→�
   client.replyList(listingFixture({ themes: [availRow], operations: [failedRec({ operationId: "op-e" })] }));
   assert.equal(errorBox(root, "snowtale").hidden, true, "重试成功：经事件到达的旧记录不复活");
   assert.equal(stateOf(root, "snowtale").textContent, "");
+});
+
+test("Theme Engine 3.1：失败经实时事件到达后关面板再开、重列带着同一条记录——错误区不复活", () => {
+  const { center, root, client, open } = makeFixture();
+  open(listingFixture({ themes: [availRow] }));
+  client.emit({ type: "progress", operationId: "op-e", themeId: "snowtale", intent: "apply", seq: 3, stage: "failed", error: "offline" });
+  assert.equal(errorBox(root, "snowtale").hidden, false, "面板开着：事件到达即显示");
+  center.close();
+  open(listingFixture({ themes: [availRow], operations: [failedRec({ operationId: "op-e" })] }));
+  assert.equal(errorBox(root, "snowtale").hidden, true, "经事件到达时已登记：关面板再开不重新采纳");
+});
+
+test("Theme Engine 3.1：已采纳的失败记录按客户端记——关掉面板后在同一客户端上新建的面板不重新采纳", () => {
+  const { center, root, open, reopen, ctx } = makeFixture();
+  assert.equal(typeof ctx.zuThemeAdoptedFor(null).has, "function", "客户端缺席时不抛错");
+  open(listingFixture({ themes: [availRow], operations: [failedRec()] }));
+  assert.equal(errorBox(root, "snowtale").hidden, false, "第一个面板：采纳");
+  center.close();
+  const again = reopen(listingFixture({ themes: [availRow], operations: [failedRec()] }));
+  assert.equal(errorBox(again.root, "snowtale").hidden, true, "同一客户端的新面板：同一条记录不再采纳");
 });
 
 test("Theme Engine 3.1：重试成功后 60 秒内关面板再开，旧失败记录不重新采纳（按客户端记）", () => {

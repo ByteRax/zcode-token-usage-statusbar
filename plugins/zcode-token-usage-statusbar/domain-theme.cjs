@@ -166,13 +166,17 @@
  let lockRepairs = 0;   
  
 
+
  const badTried = new Map();
- function scanLocks(docRev) {
+ function scanLocks() {
  const out = [], bad = [];
  lockRepairs = 0;
   
  let srcSig = null;
- const sourceSig = () => { if (srcSig === null) srcSig = String(docRev === undefined ? "-" : docRev) + ":" + ls("catalog").sort().join(","); return srcSig; };
+ const sourceSig = () => {
+ if (srcSig === null) srcSig = ls("catalog").sort().map((name) => { try { const l = fs.lstatSync(path.join(assetsRoot, "catalog", name)); return name + "@" + l.size + ":" + l.mtimeMs; } catch (e) { return name + "@-"; } }).join(",");
+ return srcSig;
+ };
  let scanCats = null;   
  const repaired = () => { schKey = null; };   
  const triedKey = (abs, name) => { try { const l = fs.lstatSync(abs); return name + ":" + l.size + ":" + l.mtimeMs; } catch (e) { return name + "::"; } };
@@ -185,6 +189,7 @@
  if (lock && lock.digest === digest) { out.push(lock); continue; }
  if (lock) {   
  try { lockRepairs++; if (readLock(lock.digest + ".json")) fs.unlinkSync(abs); else fs.renameSync(abs, lP(lock.digest)); fixed = readLock(lock.digest + ".json"); repaired(); } catch (e) {}   
+ if (fixed) { const i = bad.findIndex((b) => b.digest === lock.digest); if (i >= 0) bad.splice(i, 1); }   
  } else if (!(raw === null || badTried.has(triedKey(abs, name) + "|" + sourceSig()))) {   
  let cand = trustedLocks().find((l) => l && l.digest === digest) || null;
  if (!cand) { if (!scanCats) scanCats = cats(); for (const c of scanCats) { for (const th of Array.isArray(c.cat.themes) ? c.cat.themes : []) { if (!plain(th)) continue; try { const l = mkLock(c.cat, c.bytes, th); if (l.digest === digest) { cand = l; break; } } catch (e) {} } if (cand) break; } }   
@@ -783,9 +788,10 @@
  if (op.intent === "redownload") {
  
 
+ const lockBad = op.lockBad || !readLock(op.lock.digest + ".json");   
  const chk = chain(op.lock, op.bufs, true);   
  if (!chk.ok) throw err(chk.error);
- if (op.lockBad) { op.rep++; op.lockBad = false; }
+ if (lockBad) op.rep++;
  if (!op.rep) return finish(op, null, { same: true, checked: op.lock.packages.length });
  }
  if (op.same) return finish(op, null, { same: true }); 
@@ -839,7 +845,7 @@
 
 
  function gc(doc, drop) {
- const scan = scanLocks(doc ? doc.revision : undefined), files = scan.ok, anchors = [], add = (l) => { if (l && str(l.digest) && HEX.test(l.digest)) anchors.push(l); };
+ const scan = scanLocks(), files = scan.ok, anchors = [], add = (l) => { if (l && str(l.digest) && HEX.test(l.digest)) anchors.push(l); };
  add(doc && doc.lock);
  if (!(drop && doc && doc.previous && doc.previous.themeId === drop)) add(doc && doc.previous); 
  loaded.forEach(add);
@@ -1027,7 +1033,7 @@
  
 
 
- const got = getDoc(), doc = got.ok ? got.doc : null, scan = scanLocks(got.ok ? doc.revision : undefined), files = scan.ok, newest = new Map(), byTheme = new Map();
+ const got = getDoc(), doc = got.ok ? got.doc : null, scan = scanLocks(), files = scan.ok, newest = new Map(), byTheme = new Map();
  for (const l of files) {
  const c = newest.get(l.themeId); if (!c || l.catalogSequence > c.catalogSequence) newest.set(l.themeId, l);
  if (!byTheme.has(l.themeId)) byTheme.set(l.themeId, []);

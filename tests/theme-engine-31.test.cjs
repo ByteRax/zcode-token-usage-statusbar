@@ -988,6 +988,30 @@ test("回滚遇上一个锁文件损坏：先按配置文档重建再回滚，�
   assert.ok(lockOk(s.memfs.readFileSync(lockPath(a.digest)).toString()), "半截文件已重建");
 });
 
+test("回滚遇上锁文件损坏且重建失败（锁目录写不进）：integrity_failed、回滚指针保留；恢复后可再回滚", async () => {
+  const s = setup();
+  const a = await s.installSnow(s.wcA);
+  const up = await s.updateToB(s.wcA);
+  const trial = await s.untilTrial(s.wcA, up.operationId);
+  assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: up.operationId, token: trial.token })).ok, true);
+  await s.waitTerminal(up.operationId);
+  const bDigest = s.doc().lock.digest;
+  s.memfs.writeFileSync(lockPath(a.digest), "{\"schema\":1,\"themeId\":");   // previous 的锁文件半截
+  const pr = s.store.calls.prunePrevious;
+  s.memfs.failNext("renameSync", { pathRe: /\/locks\//, code: "EACCES" });   // 重建走临时文件＋原子替换：替换这一步失败
+  const rb = await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision });
+  assert.equal(rb.ok, false);
+  assert.equal(rb.error, "integrity_failed", JSON.stringify(rb));
+  assert.equal(s.store.calls.prunePrevious, pr, "不清回滚指针");
+  assert.equal(s.doc().previous.digest, a.digest, "previous 仍在");
+  assert.equal(s.doc().lock.digest, bDigest, "活动主题不变");
+  assert.equal(s.files("locks").some((n) => n.includes(".tmp-")), false, "失败的临时文件已清");
+  const rb2 = await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision });
+  assert.equal(rb2.ok, true, JSON.stringify(rb2));
+  assert.equal(s.doc().lock.digest, a.digest, "恢复后回滚成功");
+  assert.ok(lockOk(s.memfs.readFileSync(lockPath(a.digest)).toString()), "半截文件已重建");
+});
+
 test("载入等待执行期间锁被删：回执带实例 id 交给窗口销毁、不记载入账", async () => {
   const s = setup();
   const a = await s.installSnow(s.wcA);
@@ -1019,6 +1043,26 @@ test("名不符的锁副本：正确名字下的文件已损坏时，副本改�
   assert.equal(s.memfs.existsSync(junk), false, "副本归位后不残留");
   assert.equal(s.row(listing, "snowtale").state, "active");
   assert.equal((await s.req(s.wcA, { action: "theme-load", themeId: "snowtale", lang: "zh", tokens: TOKENS })).ok, true);
+});
+
+test("名不符的锁副本是唯一的好副本：正确名字下的文件已坏、又无可信来源——副本改名覆盖过去，版本不丢", async () => {
+  const s = setup();
+  const a = await s.installSnow(s.wcA);
+  await s.stageB(s.wcA);
+  const pf = await s.req(s.wcA, { action: "theme-prefetch", themeId: "snowtale", expectedRevision: s.doc().revision });
+  await s.waitTerminal(pf.operationId);
+  const bName = s.files("locks").find((n) => n !== a.digest + ".json");
+  const good = s.memfs.readFileSync(ASSETS + "/locks/" + bName);
+  s.memfs.unlinkSync(ASSETS + "/catalog/8.json");   // 本地再无可信来源（配置文档里也没有 B）
+  s.restart();   // 预取操作手里的锁也算可信来源：重启域，让它真的无处可重建
+  const junk = lockPath("ab".repeat(32));
+  s.memfs.writeFileSync(junk, good);
+  s.memfs.writeFileSync(ASSETS + "/locks/" + bName, "{\"schema\":1,\"themeId\":");   // 正确名字下的那份坏了
+  s.memfs.setMtime(ASSETS + "/locks/" + bName, s.clock.t);
+  const listing = await s.list();
+  assert.equal(listing.diagnostics.corruptLocks, 0, "没有坏锁");
+  assert.ok(lockOk(s.memfs.readFileSync(ASSETS + "/locks/" + bName).toString()), "副本改名覆盖过去：B 的锁完好");
+  assert.equal(s.memfs.existsSync(junk), false, "副本归位后不残留");
 });
 
 test("健康记录只认白名单失败码；at 在未来（时钟回拨）按过期", async () => {
@@ -1224,6 +1268,45 @@ test("「校验并修复」遇活动锁文件丢失：按可信锁重建并报�
   assert.ok(lockOk(s.memfs.readFileSync(lockPath(a.digest)).toString()), "锁文件已重建");
 });
 
+/* 「校验并修复」停在中途下载上：删掉一个对象让它必须联网补，对象请求先攥在测试手里（放行前操作到不了收尾核对） */
+async function parkedRedownload(before) {
+  const s = setup();
+  const a = await s.installSnow(s.wcA);
+  s.memfs.unlinkSync(objPath(digestOf(s.built, "pixi@8.23.0")));
+  s.programObjects(s.built, ["pixi@8.23.0"]);
+  if (before) before(s, a);
+  const real = s.transport.request;
+  let gate = null;
+  s.transport.request = (o) => new Promise((res) => { gate = res; }).then(() => real(o));
+  const reply = await s.prepare(s.wcA, { themeId: "snowtale", intent: "redownload", expectedRevision: s.doc().revision });
+  await s.until(() => gate !== null, "对象请求已到、未应答");
+  return { s, a, reply, release: () => gate() };
+}
+async function finishRepair(s, reply) {
+  const trial = await s.untilTrial(s.wcA, reply.operationId);
+  assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: reply.operationId, token: trial.token })).ok, true);
+  const op = await s.waitTerminal(reply.operationId);
+  assert.equal(op.stage, "done", op.error);
+  assert.ok(lockOk(s.memfs.readFileSync(lockPath(s.doc().lock.digest)).toString()), "锁文件完好");
+  return op.detail && op.detail.repaired;
+}
+
+test("「校验并修复」：受理之后、收尾核对之前锁文件才被弄坏——核对重建了也算一处修复", async () => {
+  const p = await parkedRedownload();
+  p.s.memfs.writeFileSync(lockPath(p.a.digest), "{\"schema\":1,\"themeId\":");
+  p.release();
+  assert.equal(await finishRepair(p.s, p.reply), 2, "补回的对象一处＋重建的锁文件一处");
+});
+
+test("「校验并修复」：受理时锁文件已坏、途中被列表扫描重建——收尾核对时文件已好，仍算一处修复", async () => {
+  const p = await parkedRedownload((s, a) => s.memfs.writeFileSync(lockPath(a.digest), "{\"schema\":1,\"themeId\":"));
+  assert.equal(lockOk(p.s.memfs.readFileSync(lockPath(p.a.digest)).toString()), null, "受理与下载途中锁文件一直是坏的");
+  await p.s.list();   // 途中的列表扫描按配置文档里的锁把它重建了
+  assert.ok(lockOk(p.s.memfs.readFileSync(lockPath(p.a.digest)).toString()), "收尾核对之前已被重建");
+  p.release();
+  assert.equal(await finishRepair(p.s, p.reply), 2, "对象一处＋锁文件一处（重建不是收尾核对做的也算）");
+});
+
 test("theme-list 的操作记录带 own：本窗口发起的为 true，别的窗口看到的为 false", async () => {
   const s = setup();
   s.programCatalog(s.built);
@@ -1238,35 +1321,53 @@ test("theme-list 的操作记录带 own：本窗口发起的为 true，别的窗
   assert.equal(theirs.cancellable, false);
 });
 
-test("修不好的坏锁：可信来源后来到位（清单补回）会再试一次重建；坏锁文件被替换也会再试", async () => {
-  const mk = async () => {
-   const s = setup();
-   const a = await s.installSnow(s.wcA);
-   await s.stageB(s.wcA);
-   const pf = await s.req(s.wcA, { action: "theme-prefetch", themeId: "snowtale", expectedRevision: s.doc().revision });
-   await s.waitTerminal(pf.operationId);
-   const bName = s.files("locks").find((n) => n !== a.digest + ".json");
-   s.memfs.unlinkSync(ASSETS + "/catalog/8.json");
-   s.memfs.writeFileSync(ASSETS + "/locks/" + bName, "{\"schema\":1,\"themeId\":");
-   s.memfs.setMtime(ASSETS + "/locks/" + bName, s.clock.t);
-   s.restart();
-   assert.equal((await s.list()).diagnostics.corruptLocks, 1);
-   return { s, bName };
-  };
-  /* ① 清单补回（文件没变）：可信来源签名变了 → 再试 → 重建 */
-  const x = await mk();
+/* 装好 A、预取 B 后把 B 的锁写坏；清单 8 删掉（delete）或换成半截（truncate）；重启域——B 成了一把本代修不好的坏锁 */
+async function unrepairedLock(catBreak) {
+  const s = setup();
+  const a = await s.installSnow(s.wcA);
+  await s.stageB(s.wcA);
+  const pf = await s.req(s.wcA, { action: "theme-prefetch", themeId: "snowtale", expectedRevision: s.doc().revision });
+  await s.waitTerminal(pf.operationId);
+  const bName = s.files("locks").find((n) => n !== a.digest + ".json");
+  s.memfs.unlinkSync(ASSETS + "/catalog/8.json");
+  if (catBreak === "truncate") s.memfs.writeFileSync(ASSETS + "/catalog/8.json", s.b8.bytes.subarray(0, 40));
+  s.memfs.writeFileSync(ASSETS + "/locks/" + bName, "{\"schema\":1,\"themeId\":");
+  s.memfs.setMtime(ASSETS + "/locks/" + bName, s.clock.t);
+  s.restart();
+  const l0 = await s.list();
+  assert.equal(l0.diagnostics.corruptLocks, 1, "第一次：试过、重建不了");
+  return { s, bName };
+}
+
+test("修不好的坏锁：盘上清单变了（补回、同名重写成完好）会再试一次重建", async () => {
+  /* ① 清单补回（文件名集合变了）→ 再试 → 重建 */
+  const x = await unrepairedLock("delete");
   x.s.memfs.writeFileSync(ASSETS + "/catalog/8.json", x.s.b8.bytes);
   const l1 = await x.s.list();
   assert.equal(l1.diagnostics.corruptLocks, 0, "清单补回后重建");
   assert.ok(lockOk(x.s.memfs.readFileSync(ASSETS + "/locks/" + x.bName).toString()));
-  /* ② 坏锁文件被换成一把好锁（名不符）：文件变了 → 再试 → 归位 */
-  const y = await mk();
-  const good = JSON.parse(y.s.memfs.readFileSync(lockPath(y.s.doc().lock.digest)).toString());
-  y.s.memfs.writeFileSync(ASSETS + "/locks/" + y.bName, JSON.stringify(good));
-  y.s.memfs.setMtime(ASSETS + "/locks/" + y.bName, y.s.clock.t + 5000);
+  /* ② 清单同名重写：半截的 8.json 换成完好的（文件名集合没变，大小与修改时间变了）→ 再试 → 重建 */
+  const y = await unrepairedLock("truncate");
+  y.s.memfs.writeFileSync(ASSETS + "/catalog/8.json", y.s.b8.bytes);
   const l2 = await y.s.list();
-  assert.equal(l2.diagnostics.corruptLocks, 0, "文件被替换后重新处理");
-  assert.equal(y.s.memfs.existsSync(ASSETS + "/locks/" + y.bName), false, "多余副本清掉");
+  assert.equal(l2.diagnostics.corruptLocks, 0, "清单同名重写后重建");
+  assert.ok(lockOk(y.s.memfs.readFileSync(ASSETS + "/locks/" + y.bName).toString()));
+});
+
+test("修不好的坏锁：坏锁文件换了别的坏内容会再试一次（仍重建不了），之后不再试", async () => {
+  const y = await unrepairedLock("delete");
+  const g0 = y.s.store.calls.get;
+  await y.s.list();
+  const once = y.s.store.calls.get - g0;   // 一次列表自己读配置的次数（坏锁已试过：不为它多读）
+  y.s.memfs.writeFileSync(ASSETS + "/locks/" + y.bName, "{\"schema\":1,\"themeId\":\"snowtale\",");
+  y.s.memfs.setMtime(ASSETS + "/locks/" + y.bName, y.s.clock.t + 5000);
+  const g1 = y.s.store.calls.get;
+  const l1 = await y.s.list();
+  assert.equal(y.s.store.calls.get - g1, once + 1, "文件变了：再读一次配置找可信锁");
+  assert.equal(l1.diagnostics.corruptLocks, 1, "清单还缺：仍重建不了");
+  const g2 = y.s.store.calls.get;
+  await y.s.list();
+  assert.equal(y.s.store.calls.get - g2, once, "文件没再变：不再重试");
 });
 
 test("提交成功解除回滚保留：回滚 B→A 后手动更新回 B 并提交，健康文件不再保留 B", async () => {
