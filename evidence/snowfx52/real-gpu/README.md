@@ -13,8 +13,8 @@ node scripts/snowfx52_evidence_readme.mjs
 ```
 
 （独立临时 profile 的无头 Chrome，用完即清，不读写、不连正在运行的 Chrome／ZCode；本机没有 WebGPU 或适配器是软件回退时
-报 UNVERIFIED 并以非零码退出。）采集时间与环境写在每个 JSON 的 `stamp`：本批 2026-12-22T21:44:27Z，Node v26.13.0，darwin arm64；
-被测代码 head `9cf30e41d2585ecfe75f04201d03652d76810d83`，采集时工作树干净；对照组 `34ef1a1d`。
+报 UNVERIFIED 并以非零码退出。）采集时间与环境写在每个 JSON 的 `stamp`：本批 2026-12-22T21:59:43Z，Node v26.13.0，darwin arm64；
+被测代码 head `e3e6ff50f7e6a406dcd68cdd7331bea74c41c007`，采集时工作树干净；对照组 `34ef1a1d`。
 日常回归入口是 `tests/theme-snowfx-52-gpu-real.test.cjs`（自检＋铲斗段＋退化材料点，约 0.7 s；没有 Chrome／WebGPU 或适配器是
 软件回退时用 `t.skip` 显式跳过，跳过记为 SKIP、不是通过）。
 
@@ -51,14 +51,14 @@ CPU 参考解、同一参数槽，只有 WGSL 不同。
 2. 形变梯度更新写成 `g*F`（等于 F·G），CPU 是 `(I+dt·C)·F`。
 3. 越出内域的粒子 CPU 钳回、GPU 照常求值。
 
-真机冒烟用例的变异记录（每处只改一个 WGSL 片段，其余不动；`mutations.json`，在 head `9cf30e41d2585ecfe75f04201d03652d76810d83` 上复跑于 2026-12-22T21:44:53Z）：
+真机冒烟用例的变异记录——由 `scripts/snowfx52_real_gpu_mutations.mjs` 在只读副本上产出（每处只改一个 WGSL 片段，其余不动；`mutations.json`，head `e3e6ff50f7e6a406dcd68cdd7331bea74c41c007`，2026-12-22T22:00:00Z）：
 
 | 变异 | 结果 | 用例报出的原因（「生产自检通过」＝变异后自检仍然通过，用例据此判红） |
 |---|---|---|
 | 极分解读回转置 | 红 | `生产自检通过：{"reason":"cpu-diff pos-median 1.7601,vel-rms 335.7,centroid 1.729,kinetic 2150.538","maxVelDiff":336.0639634791428,"posDiffRms":1.7514202488901311,"posDiffMedian":1.760059708618926,"velDiffRms":335.7193593635736,"jpDiff":5.960464477539063e-8,"centroidDiff":1.7285168822052517,"kineticRatio":2150.538002469458}` |
 | F 更新乘法序 | 红 | `生产自检通过：{"reason":"cpu-diff pos-rms 13.192,pos-median 11.1839,vel-rms 480.3,jp 3.86e-2,centroid 8.664,kinetic 4370.933","maxVelDiff":531.2955026709843,"posDiffRms":13.191633548286319,"posDiffMedian":11.183935427471214,"velDiffRms":480.31971038268625,"jpDiff":0.03859508037567139,"centroidDiff":8.663557514587332,"kineticRatio":4370.933007834679}` |
-| 删铲面扫掠碰撞 | 红 | `生产自检通过：{"reason":"blade penetration -16.87","maxVelDiff":0.5401928948930166,"posDiffRms":0.007766341503040368,"posDiffMedian":0.004464664380637378,"velDiffRms":0.2063687880203386,"jpDiff":5.960464477539063e-8,"centroidDiff":0.005963803618000803,"kineticRatio":0.966793423841878,"bladePenetration":-16.866251678466796,"bladePushPx":-0.004123494029045105,"bladeCentroid` |
-| 投回方向翻转 | 红 | `生产自检通过：{"reason":"blade centroid 0.771","maxVelDiff":0.5401928948930166,"posDiffRms":0.007766341503040368,"posDiffMedian":0.004464664380637378,"velDiffRms":0.2063687880203386,"jpDiff":5.960464477539063e-8,"centroidDiff":0.005963803618000803,"kineticRatio":0.966793423841878,"bladePenetration":-0.05000099182129247,"bladePushPx":14.937373727560043,"bladeCentroidDiff":` |
+| 删铲面扫掠碰撞 | 红 | `生产自检通过：{"reason":"blade penetration -16.87","maxVelDiff":0.5401928948930166,"posDiffRms":0.007766341503040368,"posDiffMedian":0.004464664380637378,"velDiffRms":0.2063687880203386,"jpDiff":5.960464477539063e-8,"centroidDiff":0.005963803618000803,"kineticRatio":0.966793423841878,"bladePenetration":-16.866251678466796,"bladePushPx":-0.004123494029045105,"bladeCentroidDiff":15.581411349243824,"bladePo` |
+| 投回方向翻转 | 红 | `生产自检通过：{"reason":"blade centroid 0.771","maxVelDiff":0.5401928948930166,"posDiffRms":0.007766341503040368,"posDiffMedian":0.004464664380637378,"velDiffRms":0.2063687880203386,"jpDiff":5.960464477539063e-8,"centroidDiff":0.005963803618000803,"kineticRatio":0.966793423841878,"bladePenetration":-0.05000099182129247,"bladePushPx":14.937373727560043,"bladeCentroidDiff":0.771063892791225,"bladePosDiffRm` |
 | 删偏应变上限 | 红 | `生产自检通过：{"reason":"cpu-diff kinetic 3.148","maxVelDiff":62.56003582425234,"posDiffRms":0.441816535718554,"posDiffMedian":0.04128552107687452,"velDiffRms":11.535464519864304,"jpDiff":5.960464477539063e-8,"centroidDiff":0.038303156391872525,"kineticRatio":3.147616918934099}` |
 | 速度上限 480→999 | 红 | `主段位置差 RMS：0.1514` |
 | p2g 退化 F 不重置（旧写法） | 红 | `退化材料点页 点 1 字段 3：GPU 0 vs CPU 1.5414583683013916` |
@@ -72,7 +72,7 @@ CPU 参考解、同一参数槽，只有 WGSL 不同。
 
 - 环境：`navigator.gpu` 可用，WebGL2 与 WebGPU 同页共存（`webgl2Coexists:true`），设备上限
   `maxComputeInvocationsPerWorkgroup:256`、`maxStorageBufferBindingSize:128 MiB`；设备校验错误 0 条。
-- 生产自检 `ready`（99.1 ms）：位置差 RMS 0.0078 px、中位数 0.0045 px、速度差 RMS 0.21 px/s、
+- 生产自检 `ready`（86.3 ms）：位置差 RMS 0.0078 px、中位数 0.0045 px、速度差 RMS 0.21 px/s、
   质心差 0.0060 px、动能比 0.967、塑性差 6.0e-8；
   铲斗扫掠段穿透 0、推走 15.36 px、质心差 0.0730 px。
 - 扰动：只把第 100 个材料点挪 4 px，回读里它变化 4.000 px、其余点最大变化 4.2e-5 px——GPU 输出确实来自上传的数据。
@@ -82,11 +82,11 @@ CPU 参考解、同一参数槽，只有 WGSL 不同。
 
 | 点数 | 子步 | CPU 步 p50/p95 | GPU 提交 p50/p95 | 回读延迟 p50/p95 | 位置差 max/p95 | 质量守恒 / 每步有回读 |
 |---|---|---|---|---|---|---|
-| 64 | 8 | 0.10 / 0.20 ms | 0.10 / 0.10 ms | 16.3 / 18.1 ms | 0.48 / 0.46 px | 是 / 是 |
-| 128 | 8 | 0.20 / 0.30 ms | 0.00 / 0.10 ms | 16.4 / 18.1 ms | 5.77 / 5.70 px | 是 / 是 |
-| 256 | 7 | 0.30 / 0.40 ms | 0.00 / 0.10 ms | 16.2 / 18.0 ms | 4.57 / 4.56 px | 是 / 是 |
-| 512 | 8 | 0.60 / 0.70 ms | 0.00 / 0.10 ms | 16.0 / 17.8 ms | 8.94 / 8.83 px | 是 / 是 |
-| 1024 | 8 | 1.20 / 1.30 ms | 0.00 / 0.10 ms | 15.4 / 17.0 ms | 9.89 / 9.73 px | 是 / 是 |
+| 64 | 8 | 0.10 / 0.20 ms | 0.00 / 0.10 ms | 16.5 / 16.7 ms | 0.48 / 0.46 px | 是 / 是 |
+| 128 | 8 | 0.20 / 0.30 ms | 0.00 / 0.10 ms | 16.4 / 16.9 ms | 5.77 / 5.70 px | 是 / 是 |
+| 256 | 7 | 0.40 / 0.50 ms | 0.00 / 0.10 ms | 16.2 / 16.4 ms | 4.57 / 4.56 px | 是 / 是 |
+| 512 | 8 | 0.60 / 0.80 ms | 0.00 / 0.10 ms | 16.0 / 16.2 ms | 8.94 / 8.83 px | 是 / 是 |
+| 1024 | 8 | 1.20 / 1.60 ms | 0.10 / 0.10 ms | 15.4 / 15.6 ms | 9.89 / 9.73 px | 是 / 是 |
 
 ## 3. 逐子步对照
 
@@ -109,7 +109,7 @@ CPU 参考解、同一参数槽，只有 WGSL 不同。
 | GPU Compute 实际执行（真实适配器上 dispatch＋回读） | VERIFIED | 零回退适配器、扰动响应、零校验错误 |
 | GPU 与 CPU 结果一致（公式与数值） | VERIFIED（有上述混沌分叉的上界） | 自检统计、三段逐子步对照 |
 | 铲斗扫掠碰撞在 GPU 上零穿透 | VERIFIED | `substep-blade.json` 的 `behindAllSubsteps` |
-| GPU 替代 CPU 主求解的收益 | 实测无收益 | CPU 64–1024 点 0.10–1.20 ms/步（p50），远低于 AUTO 交棒线 4 ms；GPU 提交 ≤0.10 ms 但回读往返 15.4–18.1 ms/步 |
+| GPU 替代 CPU 主求解的收益 | 实测无收益 | CPU 64–1024 点 0.10–1.20 ms/步（p50），远低于 AUTO 交棒线 4 ms；GPU 提交 ≤0.10 ms 但回读往返 15.4–16.9 ms/步 |
 | ZCode Electron 隔离世界里的 WebGPU | VERIFIED（自检通过；GPU 主求解仍未启用） | `../real-host/`：部署后只读探针读到 `gpuState: ready`，统计量与本文件一致 |
 
 AUTO 因此在本机落在 `cpu-only`；`gpu-primary`（检查点＋质量对账＋超龄接管）与 `mirror-validate` 保留为显式可选模式
