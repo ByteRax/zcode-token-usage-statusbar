@@ -62951,7 +62951,7 @@ function zuRcTopMenuKey(e) {
 
 
 
- var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.5.5", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.5.5", "snowtale.schema@1.1.1"], bytes: { raw: 1771370, compressed: 382790 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.2", packages: ["frostrink@1.1.2", "frostrink.schema@1.0.2"], bytes: { raw: 295555, compressed: 68519 } } ];
+ var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.5.6", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.5.6", "snowtale.schema@1.1.1"], bytes: { raw: 1835181, compressed: 397100 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.2", packages: ["frostrink@1.1.2", "frostrink.schema@1.0.2"], bytes: { raw: 295555, compressed: 68519 } } ];
 
 
 
@@ -67371,7 +67371,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v875";   // v874 old → v875 new（RaxBox Theme Engine 3.1 渲染端：主题中心「重新下载」统一为「校验并修复」并照实反馈结果、在途操作给「取消」、未安装主题不显示修复／删除、busy／no_previous 不再露内部码、可更新写明目标版本、主进程持久的失败记录重开面板仍说明「更新失败，继续使用 x」、同 revision 再广播触发重列；会话 theme-load 在途去重（不再挂出两个 live 实例）、回默认清 lastFault、done 账随试用实例清、转正后旧草稿不回流、dispose 冲刷统计；客户端自动同步链终态先于回执不再白等 120 秒；静态目录 snowtale 1.5.5、frostrink 1.1.2（WebGPU 设备随 run 释放、首帧只认真画的一帧））
+    var VERSION = "v876";   // v875 old → v876 new（SnowFX 5.2 Living Snow & Verified GPU Physics：两侧雪丘＋铲雪车状态机＋连续雪浪＋倾斜铲斗扫掠碰撞＋MLS-MPM 四种材料＋GPU 材料点布局与回读代际；主题包 snowtale 由 1.5.5 升 1.5.6，目录版本随动；状态条布局与交互不变）
+    
     
     
     

@@ -15,10 +15,10 @@ const path = require("node:path");
 const pack = require("./helpers/theme-pack-load.cjs");
 
 const GPU_SRC = fs.readFileSync(path.join(__dirname, "..", "src", "theme-pack", "snowtale", "19-gpu-mpm.js"), "utf8");
-const GPU_STAGES = { COMPUTE: 0x20 };
+const GPU_STAGES = { COMPUTE: 0x4 };   /* 真实值（SnowFX 5.2 订正：此前写成 0x20） */
 const GPU_USAGE = { UNIFORM: 0x40, STORAGE: 0x80, COPY_DST: 0x8, COPY_SRC: 0x4, MAP_READ: 0x1 };
 function loadGpu(extraGlobals) {
-  const source = pack.fragmentSource("19-gpu-mpm") + "\nreturn { zuGpuMpmCreate: zuGpuMpmCreate, ZU_GPU_MPM_WGSL: ZU_GPU_MPM_WGSL, ZU_GPU_MPM_PARTICLE_FLOATS: ZU_GPU_MPM_PARTICLE_FLOATS, ZU_GPU_MPM_PARTICLE_STRIDE: ZU_GPU_MPM_PARTICLE_STRIDE, ZU_GPU_MPM_LAMBDA0: ZU_GPU_MPM_LAMBDA0 };";
+  const source = pack.fragmentSource("17-mpm-solver") + pack.fragmentSource("19-gpu-mpm") + "\nreturn { zuGpuMpmCreate: zuGpuMpmCreate, ZU_GPU_MPM_WGSL: ZU_GPU_MPM_WGSL, ZU_GPU_MPM_PARTICLE_FLOATS: ZU_GPU_MPM_PARTICLE_FLOATS, ZU_GPU_MPM_PARTICLE_STRIDE: ZU_GPU_MPM_PARTICLE_STRIDE, ZU_GPU_MPM_LAMBDA0: ZU_GPU_MPM_LAMBDA0 };";
   const globals = Object.assign({ GPUShaderStage: GPU_STAGES, GPUBufferUsage: GPU_USAGE, GPUMapMode: { READ: 1 } }, extraGlobals || {});
   const keys = Object.keys(globals);
   return new Function(...keys, source + ";")(...keys.map((k) => globals[k]));
@@ -68,9 +68,11 @@ function makeFakeDevice(opts) {
   const counts = { bindGroups: 0, pipelines: 0, submits: 0, writeBuffers: 0, passes: 0, dispatches: 0 };
   let readbackBehavior = opts && opts.readbackBehavior;
   const buffers = [];
+  let particleSize = 0, paramsBuffer = null, lastBlade = null;
   function makeBuffer(size, usage) {
-    /* createBuffer 调用序固定：0=params 1=particles 2-4=grid 5=density 6=readback 7=densityReadback */
-    const tag = usage & GPU_USAGE.MAP_READ ? (buffers.length === 6 ? "readback" : "densityReadback") : null;
+    /* createBuffer 调用序固定：0=params 1=particles 2-4=grid 5=density 6-7=readback（SnowFX 5.2 起两块轮转） 8=densityReadback。
+     * 回读缓冲按「MAP_READ 且尺寸＝粒子缓冲」识别（两块同尺寸，不靠序号）。 */
+    const tag = (usage & GPU_USAGE.MAP_READ) && size === particleSize ? "readback" : (usage & GPU_USAGE.MAP_READ ? "densityReadback" : null);
     const b = { size, tag, destroyed: false, mapped: null,
       mapAsync: async function () {
         if (b.tag === "readback") {
@@ -93,7 +95,13 @@ function makeFakeDevice(opts) {
     createPipelineLayout: function () { return {}; },
     createComputePipeline: function () { counts.pipelines++; return {}; },
     createBindGroup: function () { counts.bindGroups++; return { id: counts.bindGroups }; },
-    createBuffer: function ({ size, usage }) { return makeBuffer(size, usage); },
+    createBuffer: function ({ size, usage }) {
+      if ((usage & GPU_USAGE.STORAGE) && !particleSize) particleSize = size;
+      const b = makeBuffer(size, usage);
+      /* 参数环＝UNIFORM｜COPY_DST 的那块（每次 buildResources 一块；记最新的）。 */
+      if (usage & GPU_USAGE.UNIFORM) paramsBuffer = b;
+      return b;
+    },
     createCommandEncoder: function () {
       return {
         beginComputePass: function () {
@@ -110,12 +118,19 @@ function makeFakeDevice(opts) {
       writeBuffer: function (buffer, offset, data) {
         counts.writeBuffers++;
         buffer._data = data && data.slice ? data.slice(0) : data;   /* 按对象身份挂数据 */
+        /* SnowFX 5.2：自检多了一段铲斗扫掠——参数环首槽带铲斗时（writeParams 的字段序：14 铲刃 x、15 推进速度、
+         * 16 斗顶、17 后倾角），喂回的 CPU 参考解也推同一个铲斗，否则自检会判「没推走雪」。 */
+        if (buffer === paramsBuffer && data && data.byteLength >= 80) {
+          const view = ArrayBuffer.isView(data) ? data : new Uint8Array(data);   /* 自检写的是整块 ArrayBuffer，runner 写的是 TypedArray */
+          const f = new Float32Array(view.buffer, view.byteOffset, 20);
+          lastBlade = { x: f[14], vx: f[15], top: f[16], tan: f[17] };
+        }
       },
       submit: function () { counts.submits++; }
     },
     destroy: function () { }
   };
-  return { device, counts, buffers, setReadback(fn) { readbackBehavior = fn; } };
+  return { device, counts, buffers, get lastBlade() { return lastBlade; }, setReadback(fn) { readbackBehavior = fn; } };
 }
 
 function installWebgpu(fake) {
@@ -196,12 +211,14 @@ test("P0-08：生产 runner——CPU 参考解喂回的模拟 GPU 全链跑通�
       const b = q * 16;
       cpu.setParticle(q, out[b], out[b + 1], out[b + 2], out[b + 3], out[b + 13], 0, out[b + 12] || 1);
     }
+    if (fake.lastBlade && fake.lastBlade.vx > 0) cpu.setBlade(fake.lastBlade.x, fake.lastBlade.top, fake.lastBlade.vx, fake.lastBlade.tan);
     for (let f = 0; f < 30; f++) cpu.stepFixed(1 / 60, 8);
-    const pos = new Float64Array(512), vel = new Float64Array(512);
-    cpu.readPositions(pos); cpu.readVelocities(vel);
+    const pos = new Float64Array(512), vel = new Float64Array(512), jp = new Float64Array(256);
+    cpu.readPositions(pos); cpu.readVelocities(vel); cpu.readDensityJp(jp);
     for (let q = 0; q < 256; q++) {
       out[q * 16] = pos[q * 2]; out[q * 16 + 1] = pos[q * 2 + 1];
       out[q * 16 + 2] = vel[q * 2]; out[q * 16 + 3] = vel[q * 2 + 1];
+      out[q * 16 + 12] = jp[q];   /* 塑性也一并喂回：SnowFX 5.2 的自检把塑性差纳入判据 */
     }
     return out.buffer;
   });
@@ -211,29 +228,48 @@ test("P0-08：生产 runner——CPU 参考解喂回的模拟 GPU 全链跑通�
     const g = api.zuGpuMpmCreate({ onState: () => { } });
     assert.equal(await g.probe(), "probed");
     const result = await g.selfTest((o) => solverMod.zuMpmCreateSolver(o));
-    assert.equal(result, "ready", "模拟 GPU（CPU 参考解喂回）下自检通过");
+    assert.equal(result, "ready", "模拟 GPU（CPU 参考解喂回）下自检通过：" + JSON.stringify(g.lastError));
     const runner = g.createRunner({ pointCount: 256, gravity: 980, groundY: 55 });
     assert.ok(runner, "ready 状态下生产 runner 创建成功（P0-08：不再只有 probe/selfTest/dispose）");
     const init = new Float32Array(256 * 16);
     for (let q = 0; q < 256; q++) { const b = q * 16; init[b] = 20 + (q % 16) * 2.2; init[b + 1] = 20 + Math.floor(q / 16) * 2.2; init[b + 4] = 1; init[b + 7] = 1; init[b + 12] = 1; init[b + 13] = 1; }
     assert.equal(runner.upload(init), true, "upload 接受 16-float 布点");
     assert.equal(runner.upload(new Float32Array(10)), false, "尺寸不符拒绝");
+    /* SnowFX 5.2（P0-02）：回读带发起时的 { patchId, stepId }；代际由物理步推进，回读次数不参与。 */
     for (let f = 0; f < 6; f++) {
       runner.setBlade(40, 30, 60);
       assert.equal(runner.step(1 / 60, 4), true, "每物理步单 encoder 单 submit");
-      runner.requestReadback();
+      runner.requestReadback({ patchId: 7, stepId: f + 1 });
     }
     await new Promise((r) => setImmediate(r));   /* 异步回读落地 */
     const st = runner.stats();
-    assert.equal(st.submits, 6, "6 帧恰好 6 次 submit：" + st.submits);
+    assert.equal(st.submits, 6, "6 帧恰好 6 次计算 submit：" + st.submits);
     assert.equal(st.dispatches, 6 * 4 * 5, "每帧 4 子步 × 5 kernel 计数");
     assert.ok(st.readbacks >= 1, "回读完成过：" + st.readbacks);
+    assert.ok(st.readbackRequested === 2 && st.readbackSkipped === 4, "在途 ≤2：前两次受理、之后跳过到有回读落地（" + st.readbackRequested + "/" + st.readbackSkipped + "）");
     const latest = runner.peek();
-    assert.ok(latest && latest.gen >= 1, "peek 给出最新代际");
+    assert.ok(latest && latest.requestId >= 1 && latest.sessionEpoch === runner.epoch, "peek 给出最新结果（带会话代际）");
+    assert.ok(latest.patchId === 7 && latest.physicsStepId >= 1 && latest.physicsStepId <= 2, "结果原样带回发起回读时的 patchId 与物理步号：" + latest.physicsStepId);
+    assert.ok(latest.submittedAt <= latest.completedAt, "带发起／完成时间戳");
+    /* P0-01：渲染契约＝紧凑 xy（每点 2 个浮点），16-float 的原始数据不出 19。 */
     const consumed = runner.takeForRender();
-    assert.ok(consumed && consumed.positions instanceof Float32Array, "渲染消费拿到位移缓冲");
-    assert.equal(runner.stats().consumed, 1, "takeForRender 计消费（goal 16 gpuResultConsumedCount）");
+    assert.ok(consumed === latest, "takeForRender 给出最新结果");
+    assert.ok(consumed.positions instanceof Float32Array && consumed.positions.length === 256 * 2, "渲染消费拿到紧凑 xy 缓冲（每点恰好 2 个浮点）");
+    assert.equal(consumed.floatsPerPoint, 2);
+    assert.equal(consumed.masses.length, 256);
+    let massSum = 0;
+    for (let q = 0; q < 256; q++) massSum += consumed.masses[q];
+    assert.ok(Math.abs(massSum - 256) < 1e-3, "回读质量对账＝上传总质量：" + massSum);
+    /* 消费分级（goal 16 修订）：取结果≠已提交。同一份结果的「有效几何已提交」只计一次。 */
+    assert.equal(runner.stats().uniqueRendered, 0, "takeForRender 不计消费");
+    assert.equal(runner.noteRendered(consumed), true, "首次提交计一次");
+    assert.equal(runner.noteRendered(consumed), false, "同一份结果重复绘制不重复计");
+    assert.equal(runner.stats().uniqueRendered, 1, "唯一代际消费＝1");
+    assert.equal(runner.stats().visiblePoints, 256, "可见材料点数随首次提交记账");
     runner.dispose();
+    assert.equal(runner.peek(), null, "dispose 后结果作废");
+    runner.dispose();   /* 幂等 */
+    assert.equal(g.stats().activeRunnerCount, 0, "dispose 后 runner 出册");
     /* 设备丢失（device-lost → fail → 非 ready）：createRunner 返回 null、集成侧静默回退 CPU。 */
     const g2 = api.zuGpuMpmCreate({ onState: () => { } });
     assert.equal(g2.createRunner({ pointCount: 64 }), null, "未 ready 时 runner 拒建");

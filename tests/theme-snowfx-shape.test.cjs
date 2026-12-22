@@ -349,7 +349,8 @@ test("S4/R01 材质：ES 300 与 ES 100 两套 GLSL 各自独立成文可预编�
   assert.ok(/^precision mediump float;\n#define SHADER_NAME snow-pile-probe-fragment\n\nprecision highp float;/m.test(pixi300.fragment), "Pixi 等价文本：默认精度行＋程序名＋原源码");
   const body = api.RAX_SNOW_MESH_FRAG_BODY;
   assert.ok(/mix\(uLook\.z, 0\.985, smoothstep\(0\.0, 2\.5, thick\)\)/.test(body), "薄雪半透明：alpha 随厚度从下限升到不透明");
-  assert.ok(/col = mix\(col, uBotColor, clamp\(vDepth, 0\.0, 1\.0\) \* v \* 0\.35 \* mix\(0\.62, 1\.18, 1\.0 - ndl\)\)/.test(body), "厚雪底部偏冷：归一化深度驱动＋受光调制（深蓝只留局部低光，Living Snow World 6.1）");
+  /* SnowFX 5.2：厚处偏冷改为按绝对深度驱动（≥14px 起压实层、55px 饱和）＋压实度调制；光照另由近似法线给（不混进色带）。 */
+  assert.ok(/snow = mix\(snow, uBotColor, smoothstep\(14\.0, 55\.0, distTop\) \* \(0\.75 \+ 0\.25 \* pack\)\);/.test(body), "厚雪深部偏冷：绝对深度驱动＋压实度调制（深蓝只留深部与背光，Living Snow World 6.1）");
   assert.ok(/float distTop = max\(0\.0, vWorldY - vTopY\);/.test(body) && /smoothstep\(0\.0, uLook\.x, distTop\)/.test(body), "亮边只在雪内（distTop≥0）且宽度受限");
   assert.ok(!/goldRim/.test(body), "去掉宽幅暖金描边");
   assert.ok(/uLook\.y \* uLook\.w/.test(body), "深色主题按 glow 降低发光");
@@ -466,17 +467,24 @@ test("S5/R01 兼容后端：Canvas2D 雪面顶线与 GPU 取同一个显示轮�
     let maxDev = 0;
     for (let i = 0; i < top.length; i++) maxDev = Math.max(maxDev, Math.abs(top[i][0] - nodes[i][0]), Math.abs(top[i][1] - nodes[i][1]));
     assert.equal(maxDev, 0, "两后端顶线逐点相同（偏差 " + maxDev + "px ≤1 CSS px）");
-    /* 冷底：纵向渐变顶部近白、底部偏冷；另有一条贴地接触带 */
-    const g = rec.grads[0];
-    assert.equal(g.stops.length, 3);
-    assert.notEqual(g.stops[0][1], g.stops[2][1], "顶部与底部颜色不同（冷底）");
-    /* 雪体三段色与 GPU 网格同取共享调色板（P5 复审 R4）：0＝pal.top、0.55＝pal.mid、1＝pal.bot；没有线性渐变时用 pal.mid */
+    /* SnowFX 5.2：Canvas2D 与 GLSL 同口径按「距顶面的绝对深度」分层——主体带是整段纯顶部新雪色（pal.top），
+       叠加带给松散层（pal.mid，顶下 5–16px）与压实层（顶下 14px 起，四级实色：松散色→压实色的 18%／45%／73%／100%，
+       最后一级一直到雪底）。压实层用整段一个多边形的实色分级，不再每几列建一个竖向渐变（第三轮审查：334 列的雪面
+       一帧 79 个渐变、365 次填充）；旧版更是从本段最高点拉到最低底的整段渐变，100px 的丘会拉成一张白幕。 */
     const rgb = (c) => "rgb(" + c.map((v) => Math.round(v * 255)).join(",") + ")";
-    assert.deepEqual(g.stops.map((s) => [s[0], s[1]]), [[0, rgb(pal.top)], [0.55, rgb(pal.mid)], [1, rgb(pal.bot)]], "渐变三段色＝共享调色板");
-    assert.equal(rec.fills[0].style, g, "主体带用这条渐变填充");
+    const mix = (t) => "rgb(" + pal.mid.map((v, i) => Math.round((v + (pal.bot[i] - v) * t) * 255)).join(",") + ")";
+    assert.equal(rec.grads.length, 0, "分层不再用渐变");
+    assert.equal(rec.fills[0].style, rgb(pal.top), "主体带整段填顶部新雪色");
+    assert.ok(rec.fills.some((f) => f !== rec.fills[0] && f.style === rgb(pal.mid)), "有松散层的叠加带");
+    for (const [t, style] of [[0.18, mix(0.18)], [0.45, mix(0.45)], [0.73, mix(0.73)], [1, rgb(pal.bot)]]) {
+      assert.ok(rec.fills.some((f) => f !== rec.fills[0] && f.style === style), "压实层有 " + (t * 100) + "% 档的叠加带：" + style);
+    }
+    /* 这片雪最厚 24px：压实层最深的一档（顶下 44px 起）在这里没有面积——它的路径上缘与下缘重合在雪底。 */
+    const deep = rec.fills.filter((f) => f.style === rgb(pal.bot));
+    assert.ok(deep.length >= 1 && deep.every((f) => f.path.every((c) => c.length < 3 || c[2] >= 400 - 24 - 1e-9)), "厚雪不足 44px 时最深一档贴在雪底（零面积）");
     const flat = recordingCtx(); delete flat.ctx.createLinearGradient;
     c2d.zuThemePaintSnow(flat.ctx, { piles: [snap], flakes: [], viewport: { height: 400 } }, light);
-    assert.equal(flat.fills[0].style, rgb(pal.mid), "没有渐变时雪体用调色板中段色");
+    assert.deepEqual(flat.fills.map((f) => f.style), rec.fills.map((f) => f.style), "有没有 createLinearGradient 结果相同（不再依赖它）");
     const contactStyle = "rgb(" + pal.contact.map((v) => Math.round(v * 255)).join(",") + ")";
     assert.ok(rec.fills.some((f) => f.style === contactStyle && f.alpha > 0.2), "贴地接触带用冷色");
     /* 窄亮边：宽度随主题且 ≤1.25px，整条落在雪内（顶线下方 inset 处） */
@@ -500,7 +508,9 @@ test("S5/R01 兼容后端：Canvas2D 雪面顶线与 GPU 取同一个显示轮�
     const rec = recordingCtx();
     c2d.zuThemePaintSnow(rec.ctx, { piles: [pileWith(240, () => h)], flakes: [], viewport: { height: 400 } }, false);
     const opaque = rec.fills.filter((f) => f.alpha >= 0.98).length;
-    assert.equal(opaque, opaqueExpected, "高度 " + h + "px：不透明层数 " + opaqueExpected);
+    /* SnowFX 5.2：厚雪多了一组不透明的分层叠加带（每 3 个采样点一块压实层）；薄雪（无叠加带）仍精确等于旧层数。 */
+    if (opaqueExpected > 0) assert.ok(opaque >= opaqueExpected, "高度 " + h + "px：不透明层数 ≥ " + opaqueExpected + "（实测 " + opaque + "）");
+    else assert.equal(opaque, opaqueExpected, "高度 " + h + "px：不透明层数 " + opaqueExpected);
     assert.ok(rec.fills.some((f) => Math.abs(f.alpha - thinAlphaExpected) < 1e-9), "高度 " + h + "px：薄层 alpha＝" + thinAlphaExpected.toFixed(3) + "（实测 " + rec.fills.map((f) => f.alpha.toFixed(3)).join(",") + "）");
     assert.ok(rec.fills.every((f) => f.alpha > 0 && f.alpha <= 0.985 + 1e-9), "没有任何一层超过不透明上限");
   }

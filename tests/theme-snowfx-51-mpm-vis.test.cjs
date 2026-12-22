@@ -46,15 +46,17 @@ test("MPM 视图进 drawSnapshot：铲车作业期间 patch 带真实材料点�
   assert.ok(seen, "作业期间 drawSnapshot().patch 出现过");
   assert.ok(seen.count >= 8, "材料点数 ≥ 布点下限：" + seen.count);
   assert.ok(seen.x1 - seen.x0 === 96, "patch 域宽 96");
-  let posOk = true, massSum = 0;
+  let posOk = true, massSum = 0, behindSum = 0;
   for (let i = 0; i < seen.count; i++) {
     const px = seenPos[i * 2], py = seenPos[i * 2 + 1];
     if (!(px >= 0 && px <= 96 && py >= 0 && py <= 56 && Number.isFinite(px) && Number.isFinite(py))) posOk = false;
     if (!(seenMass[i] > 0 && Number.isFinite(seenMass[i]))) massSum = NaN;
     else massSum += seenMass[i];
+    /* SnowFX 5.2 连续载重：车后（已被铲斗越过）的材料点质量已转交铲斗，不在视图的 active 质量里。 */
+    if (Number.isFinite(seen.bladeX) && (seen.dir > 0 ? px < seen.bladeX : px > seen.bladeX)) behindSum += seenMass[i];
   }
   assert.ok(posOk, "材料点位置全部有限且在局部域 96×56 内");
-  assert.ok(Math.abs(massSum - seen.mass) < Math.max(1e-6, seen.mass * 1e-6), "视图质量＝材料点质量和：" + massSum.toFixed(3) + " vs " + seen.mass.toFixed(3));
+  assert.ok(Math.abs(massSum - behindSum - seen.mass) < Math.max(1e-6, seen.mass * 1e-6), "视图质量＝铲前材料点质量和（车后的已转交铲斗）：" + massSum.toFixed(3) + " - " + behindSum.toFixed(3) + " vs " + seen.mass.toFixed(3));
   assert.ok(!sim.drawSnapshot().patch, "铲车结束后 patch 视图消失");
   const led = sim.ledger();
   assert.ok(Math.abs(led.error) <= led.input * 0.001, "全程账本闭合：" + led.error.toExponential(2));
@@ -73,33 +75,43 @@ test("drain 守卫（P0-13／P1-05）：deposit 拒收计入 stats.lost 不再�
   const plow = { vm: "plowing", dir: 1, front: 50, region: 0, scale: 1, style: "classic", x: 10 };
   assert.equal(mgr.maybeActivate(plow), true, "patch 激活");
   const bufA = mgr.step(1 / 60, plow);
+  const toBladeA = bufA.toBlade;   /* 视图对象跨步复用（P2-8），连续载重的增量要当场记下 */
   assert.ok(bufA && bufA.positions instanceof Float64Array && bufA.masses instanceof Float64Array, "活动视图 positions／masses 是真实缓冲（修：原来存的是 readXxx 的返回值 count）");
   const sameBuf = mgr.step(1 / 60, Object.assign({}, plow, { front: 100 }));
+  const toBladeB = sameBuf.toBlade;
   assert.equal(sameBuf.positions, bufA.positions, "positions scratch 缓冲复用（P1-05）");
   assert.equal(sameBuf.masses, bufA.masses, "masses scratch 缓冲复用");
-  /* 车头停在域中部（world x=100）排水：车前（x≥100）聚合列回写 deposit、车后转交 toBlade；全拒收时计入 lost。
-   * main #1031 复审后 drain 返回 { toBlade, lost }。 */
+  /* 车头停在域中部（world x=100）：上一步已把车后的质量连续转交铲斗（视图的 toBlade）；排水只补差额，
+   * 车前（x≥100）聚合列回写 deposit；全拒收时计入 lost。main #1031 复审后 drain 返回 { toBlade, lost }。 */
+  const transferred = toBladeA + toBladeB;
+  assert.ok(transferred > 0, "车后质量在物理步里连续转交铲斗：" + transferred.toFixed(2));
+  assert.ok(mgr.totalMass < 500, "已转交的部分不在 patch 的 active 质量里：" + mgr.totalMass.toFixed(2));
   refuse = true;
   const drained = mgr._test.drain("timeout");
-  assert.ok(drained.toBlade > 0, "车后质量转交铲斗：" + drained.toBlade.toFixed(2));
+  assert.ok(drained.toBlade + transferred > 0, "车后质量转交铲斗（连续＋排水补差额）：" + (drained.toBlade + transferred).toFixed(2));
   assert.ok(deposits.length > 0, "车前聚合列回写过 deposit");
   const lost = drained.lost;
   const depositSum = deposits.reduce((s, d) => s + d.m, 0);
   assert.ok(Math.abs(lost - depositSum) < 1e-9, "拒收量＝drain.lost（P0-13）：" + lost.toFixed(3) + " vs " + depositSum.toFixed(3));
-  assert.ok(Math.abs(drained.toBlade + lost - 500) < 0.5, "质量去向闭合（toBlade＋lost ≈ 提取量）");
+  assert.ok(Math.abs(drained.toBlade + transferred + lost - 500) < 0.5, "质量去向闭合（toBlade＋lost ≈ 提取量）");
 });
 
-test("渲染消费静态守卫（P0-07）：两条后端都读 snapshot.patch 的 positions／masses 并换算世界坐标", () => {
-  const canvasSrc = srcOf("11-render"), gpuSrc = srcOf("42-scene");
+test("渲染消费静态守卫（P0-07／SnowFX 5.2）：两条后端都把 snapshot.patch 的 positions／masses 投影成连续雪浪，几何、路径、配色只来自 39", () => {
+  const canvasSrc = srcOf("11-render"), gpuSrc = srcOf("42-scene"), displaySrc = srcOf("39-snow-display");
   for (const [name, src] of [["11-render (Canvas2D)", canvasSrc], ["42-scene (GPU)", gpuSrc]]) {
     assert.ok(src.includes("snapshot.patch") || src.includes("snapshot && snapshot.patch"), name + " 读取 drawSnapshot().patch");
-    assert.ok(src.includes(".positions"), name + " 消费材料点位置");
-    assert.ok(src.includes(".masses"), name + " 消费材料点质量（密度加权，禁均一白点）");
-    assert.ok(src.includes("floorY - (56 -"), name + " 按局部域底＝承载面换算世界 y");
+    assert.ok(/raxSnowWaveOutline\((patch|pv)\)/.test(src), name + " 经共享几何 raxSnowWaveOutline 消费材料点位置与质量（禁均一白点）");
+    assert.ok(src.includes("raxSnowWavePath("), name + " 路径只经共享 raxSnowWavePath");
+    assert.ok(src.includes("raxSnowWavePaint("), name + " 配色只经共享 raxSnowWavePaint");
+    assert.ok(!/fillRect\(pworld|mpmGfx\.rect\(/.test(src), name + " 不再逐点画小方块");
+    assert.ok(!src.includes("floorY - (56 -"), name + " 不再硬编码 patch 域高 56");
+    assert.ok(src.includes("onRendered("), name + " 提交几何后回报有效消费");
   }
+  assert.ok(displaySrc.includes("patch.floorY - patch.patchHeight"), "共享几何读 patchHeight（紧凑 positions、不硬编码域高）");
+  assert.ok(displaySrc.includes("patch.positions[i * 2") && displaySrc.includes("mass[i]"), "共享几何读紧凑 positions 与 masses");
+  assert.ok(displaySrc.includes("patch.floorY - patch.patchHeight + patch.positions[i * 2 + 1]"), "逐点换算 raxSnowPatchToWorld 仍读 patchHeight 与紧凑 positions");
   assert.ok(gpuSrc.includes("syncMpm(snap)"), "GPU render 序列接入 syncMpm");
 });
-
 test("P1-01／P1-02／P1-03：雪浪随负载连续增长（去 32 封顶）；faceDir 全程恒等行进方向；自然驶离不留残影", () => {
   const api = loadPhys(["zuSnowCreateSimulation"]);
   const SURF = [{ id: "g", epoch: 1, kind: "floor", role: "ground", x0: 0, x1: 600, top: 0, baseY: 400, legal: true }];

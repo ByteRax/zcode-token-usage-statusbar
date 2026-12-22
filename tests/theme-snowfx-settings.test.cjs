@@ -6,7 +6,9 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const pack = require("./helpers/theme-pack-load.cjs");
-const context = pack.loadFragments(["02-core", "01-config", "03-runtime", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "11-render", "12-snow-audio", "14-snow-input", "15-snow-pack", "39-snow-display", "43-decor-layout"], {
+/* SnowFX 5.2 起静态首帧（预滚后）可能带雪人，Canvas2D 画围巾要读共享风场 raxSnowSimWind（42-scene）——分片清单补上 42。
+ * 整包里它一直都在；此前这个夹具没画到雪人，纯属基线上的随机结果。 */
+const context = pack.loadFragments(["02-core", "01-config", "03-runtime", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "11-render", "12-snow-audio", "14-snow-input", "15-snow-pack", "39-snow-display", "43-decor-layout", "42-scene"], {
   PIXI: { Application: class { async init() { throw new Error("no webgl in fixture"); } } }, FX: null, ZU_DEBUG: [], ZU_TOKENS: pack.PACK_TOKENS });
 function lcg(seed) {
   let s = seed >>> 0;

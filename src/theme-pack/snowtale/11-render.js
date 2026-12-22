@@ -46,7 +46,6 @@ function zuThemePaintSnow(ctx, snapshot, light, motion, counts) {
   var palTop = palRgb(pal.top), palMid = palRgb(pal.mid), palBot = palRgb(pal.bot);
   var contactColor = "rgb(" + pal.contact.map(function (v) { return Math.round(v * 255); }).join(",") + ")";
   var hasGrad = typeof ctx.createRadialGradient === "function";
-  var hasLinGrad = typeof ctx.createLinearGradient === "function";
   function band(pts, a, b, topH, botH) {
     /* 一条带：上缘沿 a→b（高度 topH），下缘沿 b→a 回到支撑线（高度 botH）；fb 在场时下缘落到填充底（雪堤列一路填到平地面）。 */
     ctx.beginPath(); ctx.moveTo(pts[a].x, pts[a].base - topH(pts[a].h));
@@ -57,7 +56,9 @@ function zuThemePaintSnow(ctx, snapshot, light, motion, counts) {
   var THIN = 1.8;
   function smoothstep(e0, e1, x) { var t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); }
   function thin(h) { return Math.min(h, THIN); }
-  function contact(h) { return Math.min(h * 0.28, 3.0); }
+  /* 接触带宽度随厚度（丘体比薄雪宽），与 GLSL 同式：clamp(厚度×0.14, 2, 9)×smoothstep(0.8, 3, 厚度)，且不超过雪本身的厚度——
+   * 第二轮审查：薄雪（<2px）上按 2px 画会把带子画到雪面之上，顶线比 GPU 高出 1.7px。 */
+  function contact(h) { return Math.min(h, Math.min(Math.max(2.0, h * 0.14), 9.0)) * smoothstep(0.8, 3, h); }
   function thick(h) { return Math.max(THIN, h); }
   function floorH() { return 0; }
   function thinFloor() { return THIN; }
@@ -79,15 +80,67 @@ function zuThemePaintSnow(ctx, snapshot, light, motion, counts) {
           var bb = pts[k].fb === undefined ? pts[k].base : pts[k].fb;
           if (bb > baseMax) baseMax = bb;
         }
-        var lg = hasLinGrad ? ctx.createLinearGradient(0, topMin, 0, baseMax) : null;
-        if (lg) { lg.addColorStop(0, palTop); lg.addColorStop(0.55, palMid); lg.addColorStop(1, palBot); }
+  /* SnowFX 5.2 · Canvas2D 材质与 GLSL 同口径：色带按「距顶面的绝对深度」分层——0–5px 顶部新雪（最亮）、
+     5–16px 松散层、14–55px 压实层（越深越冷）、底部接触带。旧版从本段最高点拉到最低底的整段竖向渐变
+     会把 100px 的丘拉成一张白幕。主体仍是整段一个路径（顶线节点与 GPU 同源不变），分层用叠加带表达：
+     每 3 个采样点一块、以块内最高顶为深度基准。 */
+  var DEPTH_MID = 16, DEPTH_PACK = 14, DEPTH_TOP = 5;   /* 距顶面的深度（px）：5–16 松散层、14 起压实层 */
+  var shadeLight = "rgb(255,255,255)", shadeDark = contactColor;
+  /* 带的上／下缘按「距顶面的深度」折成离雪底的高度：深度 cap 处的高度＝max(0, h−cap)，雪不够厚时收成零面积。
+   * 第二轮审查：旧写法 min(h, cap) 是离雪底的高度，100px 的丘上松散层落到了离底 5–16px（应贴着顶面）。 */
+  function depthToHeight(cap) { return function (h) { return Math.max(0, h - cap); }; }
+  function zuThemeMixRgb(a, b, t) {
+    var pa = /\d+(\.\d+)?/g, ca = a.match(pa).map(Number), cb = b.match(pa).map(Number);
+    return "rgb(" + [0, 1, 2].map(function (i) { return Math.round(ca[i] + (cb[i] - ca[i]) * t); }).join(",") + ")";
+  }
         /* 不透明度规则与 GLSL 版同规则、按段近似：GLSL 逐片元取局部厚度，这里取整段非零部分的最大厚度 maxH
          * （cov＝smoothstep(0, 0.65, 厚度) 盖住极薄的雪；薄层 alpha＝mix(thinAlpha, 0.985, smoothstep(0, 2.5, 厚度))），
          * 所以锥形雪脚在 Canvas2D 上比 GPU 略实一点。 */
         var cov = smoothstep(0, 0.65, maxH), fade = Math.min(1, maxH / THIN);
-        /* 厚雪主体：不透明；纵向渐变把底部压向冷色 */
-        ctx.fillStyle = lg || palMid; ctx.globalAlpha = 0.985 * cov;
-        if (maxH > THIN) band(pts, a, b, thick, thinFloor);
+        /* 厚雪主体：整段一个路径填顶部新雪色（不透明），再用叠加带按绝对深度分层 */
+        ctx.fillStyle = palTop; ctx.globalAlpha = 0.985 * cov;
+        if (maxH > THIN) {
+          band(pts, a, b, thick, thinFloor);
+          /* 松散层：顶下 5–16px，整段一条带（上／下缘逐列跟着各自的顶面走） */
+          ctx.fillStyle = palMid; ctx.globalAlpha = 0.985 * cov * 0.85;
+          band(pts, a, b, depthToHeight(DEPTH_TOP), depthToHeight(DEPTH_MID));
+          /* 压实层：顶下 14px 起分四级实色（松散层色→压实层色的线性混合），每级整段一个多边形——上缘跟着逐列的顶面走
+           * （top＋该级深度），下缘到雪底为止。第三轮审查：旧写法每 3 列一个竖向渐变，334 列的雪面一帧要建 79 个渐变、
+           * 365 次填充；现在一帧 0 个渐变、十来次填充。各级颜色中点对应连续渐变的 18%／45%／73%／100%。
+           * 第二轮审查：带的上下缘按「距顶面的深度」折成离雪底的高度（旧写法按距底，丘上松散层落到了丘脚）。 */
+          var PACK_TIERS = [[DEPTH_PACK, 24, 0.18], [24, 34, 0.45], [34, 44, 0.73]];
+          for (var tier = 0; tier < PACK_TIERS.length; tier++) {
+            ctx.fillStyle = zuThemeMixRgb(palMid, palBot, PACK_TIERS[tier][2]); ctx.globalAlpha = 0.985 * cov;
+            band(pts, a, b, depthToHeight(PACK_TIERS[tier][0]), depthToHeight(PACK_TIERS[tier][1]));
+          }
+          ctx.fillStyle = palBot; ctx.globalAlpha = 0.985 * cov;
+          band(pts, a, b, depthToHeight(44), floorH);   /* 顶下 44px 到雪底：压实层色 */
+          /* 坡向明暗（GLSL 近似法线光照在 Canvas2D 上的等价）：光从左上来，上坡（slope＝dh/dx>0，坡面朝左）受光压一条白、
+             下坡背光压一条冷灰，alpha 很低——坡面转角逐列可读，丘体不再是平的一片白。连续同向的列并成一个多边形
+             （第三轮审查：旧写法逐列一次填充）。第二轮审查：此前符号写反（下坡提亮），与 GLSL 相反。 */
+          var topOf = function (pt) { return pt.base - pt.h; };
+          var SHADE = 0.11, runK = a, runSign = 0, runW = 0;
+          var flushRun = function () {
+            if (!(runSign && runK < k)) return;
+            var r0 = runK, r1 = k, w0 = runW;
+            ctx.fillStyle = runSign > 0 ? shadeLight : shadeDark;
+            ctx.globalAlpha = 0.985 * cov * SHADE * w0;
+            ctx.beginPath();
+            ctx.moveTo(pts[r0].x, topOf(pts[r0]));
+            for (var q = r0 + 1; q <= r1; q++) ctx.lineTo(pts[q].x, topOf(pts[q]));
+            for (var q2 = r1; q2 >= r0; q2--) ctx.lineTo(pts[q2].x, pts[q2].base);
+            ctx.closePath(); ctx.fill();
+            runSign = 0;
+          };
+          for (k = a; k < b; k++) {
+            var sl = Math.max(-1.2, Math.min(1.2, pts[k].slope || 0));
+            var lit = Math.abs(sl) > 1e-4 && pts[k].h > 1.5 && pts[k + 1].h > 0.02 ? (sl > 0 ? 1 : -1) : 0;   /* 平雪没有坡向：不画 */
+            var wNow = lit ? Math.min(1.2, Math.abs(sl)) * smoothstep(1.5, 6, pts[k].h) : 0;
+            if (lit !== runSign) { flushRun(); runSign = lit; runK = k; runW = wNow; }
+            else runW = Math.max(runW, wNow);
+          }
+          k = b; flushRun();
+        }
         /* 薄层：半透明 */
         ctx.globalAlpha = (look.thinAlpha + (0.985 - look.thinAlpha) * smoothstep(0, 2.5, maxH)) * cov;
         band(pts, a, b, thin, contact);
@@ -114,22 +167,40 @@ function zuThemePaintSnow(ctx, snapshot, light, motion, counts) {
     });
   });
   ctx.globalAlpha = 1;
-  /* SnowFX 5.1（goal 10.5，P0-07）：MPM 材料点的真实渲染消费——patch 活动期把 solver 的
-   * 真实材料点画成质量加权的小方片（质量越大越大越实），与 GPU 路径同数据同语义；
-   * patch 不在（多数帧）时这段零成本。局部域 96×56、域底＝承载面 floorY。 */
+  /* SnowFX 5.1（goal 10.5，P0-07）：MPM 结果进入可见画面。SnowFX 5.2 · 连续雪浪：材料点投影成逐列连续轮廓
+   * （39 的 raxSnowWaveOutline／raxSnowWavePath，与 GPU 路径 42 的 syncMpm 同一份几何、同一组配色）——
+   * 实体带＋松散雪尖带，不再逐点画小方块。几何来自视图的 positions／masses（CPU 与 GPU 回读同格式，
+   * 域高读视图自带的 patchHeight，不硬编码 56）；patch 不在（多数帧）时这段零成本。画完回报一次有效提交。 */
+  /* 返回值交给调用方（draw）去更新渲染器闭包里的「雪浪在画面上」的时钟——这是包级函数，写不到那个闭包变量；此前在这里
+   * 直接赋值，生产工厂是严格模式，补丁激活的第一帧就抛 ReferenceError、整幅雪景按 render_failed 被拆掉（第二轮审查；
+   * 旧测试用非严格的 new Function 装载所以没抓到）。
+   *   画了实体带 → 那一刻的模拟钟；补丁在但轮廓里没有实体 → −Infinity（程序化雪浪立刻全额顶上）；
+   *   补丁不在 → NaN（「保持原值」：上一个补丁刚画过的 0.05s 内程序化雪浪只是淡入，盖住相邻补丁之间的几帧间隔）。 */
+  var mpmClock = NaN;
   if (snapshot.patch && snapshot.patch.count > 0 && snapshot.patch.positions) {
-    var pv = snapshot.patch, pc = Math.min(pv.count, 1024), ppos = pv.positions, pmass = pv.masses, pmax = 0;
-    for (var pvI = 0; pvI < pc; pvI++) if (pmass && pmass[pvI] > pmax) pmax = pmass[pvI];
-    if (!(pmax > 0)) pmax = 1;
-    ctx.fillStyle = palTop;
-    for (var pvJ = 0; pvJ < pc; pvJ++) {
-      var pwx = pv.x0 + ppos[pvJ * 2], pwy = pv.floorY - (56 - ppos[pvJ * 2 + 1]);
-      var prel = pmass ? Math.min(1, pmass[pvJ] / pmax) : 0.6;
-      var psize = 1.4 + 1.4 * prel;
-      ctx.globalAlpha = 0.5 + 0.42 * prel;
-      ctx.fillRect(pwx - psize / 2, pwy - psize / 2, psize, psize);
+    var pv = snapshot.patch, wavePv = raxSnowWaveOutline(pv), paintPv = raxSnowWavePaint(wavePv, light);
+    if (wavePv.n >= 2) {
+      if (wavePv.solid) {
+        raxSnowWavePath(ctx, wavePv, 0);
+        ctx.fillStyle = paintPv.bodyCss;
+        ctx.globalAlpha = paintPv.bodyAlpha;
+        ctx.fill();
+        ctx.globalAlpha = paintPv.edgeAlpha;
+        ctx.strokeStyle = paintPv.edgeCss;
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+        mpmClock = Number.isFinite(snapshot.clock) ? snapshot.clock : 0;   /* 只有真画出了实体带才算「雪浪在画面上」 */
+      }
+      if (paintPv.hasCrest) {
+        raxSnowWavePath(ctx, wavePv, 1);   /* 没有实体时贴着地面起笔：不画空多边形、不描边 */
+        ctx.fillStyle = paintPv.crestCss;
+        ctx.globalAlpha = paintPv.crestAlpha;
+        ctx.fill();
+      }
     }
     ctx.globalAlpha = 1;
+    if (!(mpmClock > -Infinity)) mpmClock = -Infinity;   /* 补丁在、却没画实体：不算雪浪在画面上 */
+    if (typeof pv.onRendered === "function") pv.onRendered(pv);
   }
   /* SnowTale layers carry their own alpha; Canvas2D y is top-down so hNorm = 1 - y/height. */
   var layerAlpha = [[0.36, 0.56], [0.65, 0.85], [0.88, 1.0]];
@@ -303,9 +374,13 @@ function zuThemePaintSnow(ctx, snapshot, light, motion, counts) {
     }
   });
   ctx.globalAlpha = 1;
+  return mpmClock;
 }
 
-function zuThemePaintPlow(ctx, style, dir, waveMass) {
+function zuThemePaintPlow(ctx, style, dir, waveMass, waveFade) {
+  /* SnowFX 5.2：waveFade＝程序化雪浪的不透明度系数（0–1，缺省 1）。MPM 连续雪浪离开画面后它在 0.05s 内淡入——
+   * 补丁尾部轮廓变空、或相邻补丁之间的几帧间隔里，既不空帧也不闪一整块楔形。GPU（42）同口径。 */
+  var waveFadeK = Number.isFinite(waveFade) ? Math.max(0, Math.min(1, waveFade)) : 1;
   /* SnowTale makeSnowplow: sprite space x -35..39, y 0..36, nose to +x, y up.
    * dir = -1 mirrors X so the blade leads left while ctx.scale stays positive. */
   var scene = ZU_TOKENS.scene, colors = ZU_TOKENS.color;
@@ -413,7 +488,7 @@ function zuThemePaintPlow(ctx, style, dir, waveMass) {
   /* SnowTale growing snow ridge wave right ahead of the blade.
    * SnowFX 5.0（goal 9.5）：与 GPU 同款不对称雪浪——后坡陡、波峰靠后、前坡缓长带雪尖，高度随负载增强。 */
   var wm = Number.isFinite(waveMass) ? waveMass : 0;
-  if (wm > 0.6) {
+  if (wm > 0.6 && waveFadeK > 0.01) {
     var ww = 18 + wm * 1.5, wh = (5 + wm * 0.72) * (0.8 + 0.5 * Math.min(1, wm / 24));
     var peak = 37 + 0.36 * ww;
     ctx.beginPath(); ctx.moveTo(X(37), Y(0));
@@ -421,8 +496,8 @@ function zuThemePaintPlow(ctx, style, dir, waveMass) {
     quad(peak + 0.36 * ww, 0.5 * wh, 37 + ww, 0.08 * wh);
     ctx.lineTo(X(37 + ww), Y(0));
     ctx.closePath();
-    ctx.globalAlpha = 0.97; fill(snow);
-    ctx.globalAlpha = 0.7; ctx.strokeStyle = scene["env-snow-ground"]; ctx.lineWidth = 0.6; ctx.stroke();
+    ctx.globalAlpha = 0.97 * waveFadeK; fill(snow);
+    ctx.globalAlpha = 0.7 * waveFadeK; ctx.strokeStyle = scene["env-snow-ground"]; ctx.lineWidth = 0.6; ctx.stroke();
     ctx.globalAlpha = 1;
   }
   ctx.restore();
@@ -438,6 +513,7 @@ function zuThemeCreateRenderer(opts) {
   var disposed = false, active = false, longFrames = 0, bindings = [], animationTime = 0, contactBuf = [];
   var flakeTrack = {}, lastVelAt = null;   /* F2：雪花实际速度估计的复用状态（与 GPU 同一共享函数） */
   var plowFace = { dir: NaN, region: -1 };   /* SnowFX 5.0：铲车视觉朝向的跨帧平滑（GPU 同款） */
+  var mpmFreshClock = -1e9;   /* SnowFX 5.2：最近一次把 MPM 连续雪浪画上画面的模拟钟（drawPlow 据此收起程序化楔形） */
   var drawnFrames = 0, particles = 0, objects = 0, backingPixels = 0, regions = 0;
   var failedModules = Object.create(null);
   function paintModule(name, paint, snapshot, light) {
@@ -538,7 +614,8 @@ function zuThemeCreateRenderer(opts) {
       ctx.rect(right, r.y, r.x + r.width - right, r.height);
     });
     ctx.clip();
-    zuThemePaintSnow(ctx, snapshot, light, motion);
+    var paintedMpm = zuThemePaintSnow(ctx, snapshot, light, motion);   /* 画了连续雪浪＝那一刻的模拟钟；空轮廓＝−Infinity；无补丁＝NaN（保持） */
+    if (!Number.isNaN(paintedMpm)) mpmFreshClock = paintedMpm;
     if (snapshot.glints && snapshot.glints.length) paintModule("glints", drawGlints, snapshot, light);
     ctx.restore();   /* 解除表面裁剪：以下所有前景角色允许完整伸出表面（雪人礼帽、伙伴头顶、鹿角、树尖、雪橇），不被齐头截断或胶囊挖洞 */
     drawContacts(snapshot, light);
@@ -1032,12 +1109,19 @@ function zuThemeCreateRenderer(opts) {
       else plowFace.dir += (wantFace - plowFace.dir) * 0.22;
       if (Math.abs(plowFace.dir - wantFace) < 0.02) plowFace.dir = wantFace;
       var lift = Number.isFinite(plow.bladeLift) ? Math.max(0, Math.min(1, plow.bladeLift)) : 0;
-      ctx.translate(center, pose.floor - lift * 3.2 * size * 0.35);
+      var squat = Number.isFinite(plow.squat) ? Math.max(0, Math.min(1, plow.squat)) : 0;   /* SnowFX 5.2：负载下蹲（GPU syncPlow 同式） */
+      ctx.translate(center, pose.floor + squat * 1.6 * size - lift * 3.2 * size * 0.35);
       ctx.rotate(pose.tilt - lift * 0.13);
       /* zuThemePaintPlow mirrors internally (dir=-1 => shovel LEFT); flip again for dir=+1 so the
       /* shovel always leads in the travel direction, matching the GPU path. */
       ctx.scale(-plowFace.dir * size, size);
-      zuThemePaintPlow(ctx, plow.style, -1, plow.waveMass);
+      /* SnowFX 5.2：MPM 连续雪浪刚画上画面（0.2s 内）时收起程序化楔形雪浪，与 GPU syncPlow 同口径。 */
+      /* SnowFX 5.2：MPM 连续雪浪在画面上时程序化楔形让位（两层雪浪叠在一起是一块白幕）；它离开后在 0.05s 内淡入——
+       * 补丁尾部轮廓已空时立刻全额顶上，相邻补丁之间的几帧间隔只是淡淡一层（0.2s 的硬保持窗实测让铲车雪浪
+       * 每个补丁周期消失 0.25–0.7s）。 */
+      var sinceWave = (Number.isFinite(snapshot.clock) ? snapshot.clock : 0) - mpmFreshClock;
+      var waveFade = sinceWave > 0 ? Math.min(1, sinceWave / 0.05) : 0;
+      zuThemePaintPlow(ctx, plow.style, -1, plow.waveMass, waveFade);
     }
     /* Living Snow World（goal 11.8，P1-03）：残影只剩「被控件盖住」退场的短淡出（life 0.25s）——
      * 俯冲弧线、旋转、缩放退役（与 GPU syncPlowExit 同语义）。plowExit 在场时活跃 plow 必为 null。 */

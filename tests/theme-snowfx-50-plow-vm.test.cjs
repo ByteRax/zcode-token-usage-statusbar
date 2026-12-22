@@ -77,9 +77,11 @@ test("铲车状态机：提前制动——接近端点速度下降，停车后�
   while (sim.snapshot().plow && steps < 60 * 30) {
     const snap = sim.snapshot();
     if (snap.plow) {
+      /* 只在作业态取样：卸完雪后的倒车／驶离会沿原路把 remaining 再走一遍（SnowFX 5.2 起统一倒车驶离），速度不是制动曲线。 */
+      const working = snap.plow.vm === "accel" || snap.plow.vm === "plowing" || snap.plow.vm === "heavy";
       const remaining = Math.abs(snap.plow.end - snap.plow.x);
-      if (remaining > 120 && Math.abs(snap.plow.vx) > vMid) vMid = Math.abs(snap.plow.vx);
-      if (remaining < 40 && remaining > 2) vNear = Math.abs(snap.plow.vx);
+      if (working && remaining > 120 && Math.abs(snap.plow.vx) > vMid) vMid = Math.abs(snap.plow.vx);
+      if (working && remaining < 40 && remaining > 2) vNear = Math.abs(snap.plow.vx);
       if (snap.plow.vm === "unloading" && !beforePile) {
         beforePile = sim.snapshot().piles[1].heights.reduce((a, b) => a + b, 0);
       }
