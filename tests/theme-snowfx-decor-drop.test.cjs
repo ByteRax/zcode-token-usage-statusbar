@@ -531,10 +531,22 @@ test("D07c 正下方有更高的面就落在它上面：时间线台阶上方的
   const tree = sim.snapshot().trees[0], tid = sim.grabTreeAt(tree.x, tree.baseY);
   assert.equal(sim.dragTree(tid, 700, 150), true);
   assert.equal(sim.releaseTree(), true, "台阶上方 150px（离台阶面 150px、离檐口雪面将近 500px）：掉到台阶上");
+  /* 落地那一刻严对雪面顶：SnowFX 5.x 起窄台阶也一片一片积雪（雪面顶随时呈 2～6px 的台阶式抬高），树留在落地的高度、
+   * 被新雪慢慢埋脚，不随雪面抬高——所以等满 1.5 秒后只断言不悬空、不穿过台阶。 */
+  let prev = 150, landed = null;
+  for (let i = 0; i < 120 && !landed; i++) {
+    step(sim, 1 / 60);
+    const cur = treeOf(sim, tid);
+    if (!cur) break;
+    if (cur.baseY > 150 + 60 && Math.abs(cur.baseY - prev) < 1e-9) landed = cur;   /* 落了一程之后第一次停住的那一帧＝落地 */
+    prev = cur.baseY;
+  }
+  assert.ok(landed, "树落到台阶上停住：" + JSON.stringify(treeOf(sim, tid)));
+  assert.ok(Math.abs(landed.baseY - surfaceTop(sim, SHELF, 700)) < 1, "落地那一刻树脚在台阶的雪面上：" + JSON.stringify([landed.baseY, surfaceTop(sim, SHELF, 700)]));
   step(sim, 1.5);
   let now = treeOf(sim, tid);
   assert.deepEqual([now.region, now.x, now.user], [SHELF, 700, true], "树落在台阶上：" + JSON.stringify(now));
-  assert.ok(Math.abs(now.baseY - surfaceTop(sim, SHELF, 700)) < 1, "树脚在台阶的雪面上：" + JSON.stringify([now.baseY, surfaceTop(sim, SHELF, 700)]));
+  assert.ok(now.baseY >= surfaceTop(sim, SHELF, 700) - 1 && now.baseY <= 300 + 1e-6, "树留在台阶上：脚不低于雪面顶（不悬空）、不超过台阶承载线（不穿下去）：" + JSON.stringify([now.baseY, surfaceTop(sim, SHELF, 700)]));
   const id = sim.grabGiftAt(gift.x, gift.y);
   assert.equal(sim.dragGift(id, 700, 150), true);
   assert.equal(sim.releaseGift(), true);
@@ -556,8 +568,13 @@ test("D08 用户拖放过的礼物遇上檐口收窄：越界时夹回新的支�
   const sim = makeSim({ gifts: true });
   const first = restingGift(sim, 2);
   assert.ok(first, "前提：檐口上有两件落定的礼物");
-  const [left, autoGift] = sim.snapshot().gifts.filter((g) => g.resting && g.region === LEDGE).sort((a, b) => a.x - b.x).slice(0, 2);
-  assert.ok(left.x < CHIP.x && autoGift.x > CHIP.x + CHIP.width, "前提：一件在状态胶囊左侧（拖一下，成为用户摆件）、一件在右侧（留作自动礼物）：" + JSON.stringify([left.x, autoGift.x]));
+  const resting = sim.snapshot().gifts.filter((g) => g.resting && g.region === LEDGE).sort((a, b) => a.x - b.x);
+  const MARGIN = 20;   /* 下面收窄后，檐口右沿要在状态胶囊右侧留的余量 */
+  const left = resting.find((g) => g.x < CHIP.x);
+  /* 自动礼物取胶囊右侧留够余量的第一件：SnowFX 5.x 起雪橇撒礼的落位间距变了，紧挨胶囊右侧的那件离胶囊太近，
+   * 拿它定右沿会让收窄后的檐口在胶囊右侧只剩十几像素。 */
+  const autoGift = resting.find((g) => Math.floor(g.x) - 2 > CHIP.x + CHIP.width + MARGIN);
+  assert.ok(left && autoGift && left.x < CHIP.x && autoGift.x > CHIP.x + CHIP.width, "前提：一件在状态胶囊左侧（拖一下，成为用户摆件）、一件在右侧（留作自动礼物）：" + JSON.stringify([left && left.x, autoGift && autoGift.x]));
   const id = sim.grabGiftAt(left.x, left.y);
   assert.equal(sim.dragGift(id, left.x, left.y - 2), true);
   assert.equal(sim.releaseGift(), true, "原地放下：种回檐口");
@@ -575,7 +592,7 @@ test("D08 用户拖放过的礼物遇上檐口收窄：越界时夹回新的支�
   /* 右沿收到右侧那件的左边（左沿不动、不平移）：用户摆件不受影响、照旧保留；自动礼物越界就不恢复 */
   const right = Math.floor(autoGift.x) - 2;
   narrow(220, right);
-  assert.ok(right > CHIP.x + CHIP.width + 20, "前提：收窄后的檐口仍在状态胶囊右侧留有余量：" + right);
+  assert.ok(right > CHIP.x + CHIP.width + MARGIN, "前提：收窄后的檐口仍在状态胶囊右侧留有余量：" + right);
   const kept = giftOf(sim, id);
   assert.ok(kept && Math.abs(kept.x - mine.x) < 1 && kept.user === true && kept.resting === true, "用户摆件照旧保留：" + JSON.stringify(kept));
   assert.equal(giftOf(sim, autoGift.id), undefined, "留在原地的自动礼物越界：不恢复");

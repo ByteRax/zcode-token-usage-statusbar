@@ -443,8 +443,10 @@ class CheckDepsRealRepoSmokeTests(unittest.TestCase):
         # 整份读取是大头（含产物字面量直读与 helper 全量），但不应吞掉全部分片级测试。
         # 上限 160→170（2026-12-17，主题按需下载）：雪物理／音频源码移到 src/theme-pack 后，直接读包源的用例按
         # 保守原则归 whole（snow-audio／snow-pile 由 parts 转 whole，另加 gate／session 两条新用例），159→163。
+        # 上限 170→172（2026-12-22，DOM 性能批）：fit-model-names（含 browser）、quota-group-place、
+        # enhance-history-shell-browser 四条新用例直读产物字面量，按保守原则归 whole，168→172。
         self.assertGreaterEqual(counts.get("whole", 0), 60)
-        self.assertLessEqual(counts.get("whole", 0), 170)
+        self.assertLessEqual(counts.get("whole", 0), 172)
         self.assertGreater(counts.get("parts", 0), 20)
         print("\n[check_deps 真实仓库冒烟] fam_overlay={} 分布: {}".format(len(fam_files), counts))
         kept, out = check_deps.refine_overlay_tests(
