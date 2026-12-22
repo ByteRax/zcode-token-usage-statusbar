@@ -182,6 +182,8 @@
    * options={ measure(text)→px 宽, fontPx, gap, pad, maxShift, obstacles:[{left,top,right,bottom}] }。
    * 候选顺序＝正上方 → 正下方 → 左上方 → 右上方 → 小幅横移（越界时再贴边夹取并换 text-anchor）；
    * 全部放不下就 hidden（不移动数据点、不截断数字、不缩字号）。
+   * options.stack＝额外叠几排（柱状图用）：上面都放不下时，按绘图区顶边对齐的横带再往上叠（每带一字高加间距）——
+   * 绘图区变窄后一格容不下一枚标签，同排要让位，叠排才放得下；照旧与已落位的标签、数据点、障碍逐一查碰，越界或相碰就隐藏。
    * 返回按输入序号升序的 [{ id, index, text, visible, anchor, x, y, w, h, left, top, right, bottom, place }]：
    * x＝锚点横坐标（anchor 决定 start/middle/end 对齐），y＝文本框顶边；无有效速度的点不进结果。 */
   function zuHudLayoutDataLabels(points, bounds, options) {
@@ -210,19 +212,23 @@
     }
     for (k = 0; k < items.length; k++) {
       var it = items[k], D = it.r + gap, d = D * 0.7, cands = [], found = null;
-      /* 正上方 / 正下方：先居中；越界时在有限幅度内横移，仍越界就贴边并换锚点（首尾不裁剪） */
-      for (var side = 0; side < 2; side++) {
-        var top = side ? it.y + D : it.y - D - it.h, name = side ? "below" : "above";
+      /* 某一行高处的候选：先居中；越界时在有限幅度内横移，仍越界就贴边并换锚点（首尾不裁剪）。正上方／正下方／叠排共用 */
+      var ms = o.maxShift > 0 ? o.maxShift : Math.min(Math.round(it.w * 0.5), 16);
+      function addRow(top, name) {
         var l = it.x - it.w / 2, rr = it.x + it.w / 2, ovL = bounds.left - l, ovR = rr - bounds.right;
-        var ms = o.maxShift > 0 ? o.maxShift : Math.min(Math.round(it.w * 0.5), 16);
         cands.push({ left: l, top: top, right: rr, bottom: top + it.h, anchor: "middle", x: it.x, place: name });
         if (ovL > 0 && ovL <= ms) cands.push({ left: bounds.left, top: top, right: bounds.left + it.w, bottom: top + it.h, anchor: "middle", x: it.x + ovL, place: name + "-shift" });
         if (ovR > 0 && ovR <= ms) cands.push({ left: bounds.right - it.w, top: top, right: bounds.right, bottom: top + it.h, anchor: "middle", x: it.x - ovR, place: name + "-shift" });
         if (ovL > 0) cands.push({ left: bounds.left, top: top, right: bounds.left + it.w, bottom: top + it.h, anchor: "start", x: bounds.left, place: name + "-edge" });
         if (ovR > 0) cands.push({ left: bounds.right - it.w, top: top, right: bounds.right, bottom: top + it.h, anchor: "end", x: bounds.right, place: name + "-edge" });
       }
+      addRow(it.y - D - it.h, "above");   // 正上方
+      addRow(it.y + D, "below");          // 正下方
       cands.push({ left: it.x - d - it.w, top: it.y - d - it.h, right: it.x - d, bottom: it.y - d, anchor: "end", x: it.x - d, place: "upleft" });
       cands.push({ left: it.x + d, top: it.y - d - it.h, right: it.x + d + it.w, bottom: it.y - d, anchor: "start", x: it.x + d, place: "upright" });
+      /* 叠排（stack＝额外叠几排）：按绘图区顶边对齐成整条横带（每带一字高加间距），不按各自的柱顶算——各柱高矮不一时，
+       * 各自「再抬高一行」会互相交错而撞车。调用方保证顶部留白放得下这么多带（zuHudSync 按同一公式留） */
+      for (var tier = 2, bands = 1 + (o.stack > 0 ? o.stack : 0); tier <= bands; tier++) addRow(bounds.top + (bands - tier) * (it.h + pad + 1), "above-" + tier);
       for (j = 0; j < cands.length; j++) if (fits(cands[j])) { found = cands[j]; break; }
       var used = found || cands[0];
       out.push({ id: it.id, index: it.idx, text: it.text, visible: !!found, anchor: used.anchor, x: used.x, y: used.top,

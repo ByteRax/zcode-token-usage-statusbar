@@ -3559,7 +3559,15 @@ function zuCsSideOf(key, nativeAfter, order) {
     if (tpsHideTimer) { clearTimeout(tpsHideTimer); tpsHideTimer = 0; }
   }
   tpsTip.addEventListener("mouseenter", cancelTpsHide);
-  tpsTip.addEventListener("mouseleave", function () { scheduleTpsHide(); });   
+  tpsTip.addEventListener("mouseleave", function (e) {   
+     
+    if (typeof zuHudLensHold === "function" && zuHudLensHold("tpsTip", function (lx, ly) {
+      var el = document.elementFromPoint(lx, ly);
+      if (el && tpsTip.contains(el)) return;
+      scheduleTpsHide();
+    }, e.clientX, e.clientY)) return;
+    scheduleTpsHide();
+  });
   
 
 
@@ -13413,6 +13421,8 @@ function zuMktSettingsSync(panelEl) {
 
 
 
+
+
   function zuHudLayoutDataLabels(points, bounds, options) {
     var o = options || {}, measure = typeof o.measure === "function" ? o.measure : null,   
       fontPx = o.fontPx > 0 ? o.fontPx : 10, gap = o.gap >= 0 ? o.gap : 4,
@@ -13440,18 +13450,22 @@ function zuMktSettingsSync(panelEl) {
     for (k = 0; k < items.length; k++) {
       var it = items[k], D = it.r + gap, d = D * 0.7, cands = [], found = null;
        
-      for (var side = 0; side < 2; side++) {
-        var top = side ? it.y + D : it.y - D - it.h, name = side ? "below" : "above";
+      var ms = o.maxShift > 0 ? o.maxShift : Math.min(Math.round(it.w * 0.5), 16);
+      function addRow(top, name) {
         var l = it.x - it.w / 2, rr = it.x + it.w / 2, ovL = bounds.left - l, ovR = rr - bounds.right;
-        var ms = o.maxShift > 0 ? o.maxShift : Math.min(Math.round(it.w * 0.5), 16);
         cands.push({ left: l, top: top, right: rr, bottom: top + it.h, anchor: "middle", x: it.x, place: name });
         if (ovL > 0 && ovL <= ms) cands.push({ left: bounds.left, top: top, right: bounds.left + it.w, bottom: top + it.h, anchor: "middle", x: it.x + ovL, place: name + "-shift" });
         if (ovR > 0 && ovR <= ms) cands.push({ left: bounds.right - it.w, top: top, right: bounds.right, bottom: top + it.h, anchor: "middle", x: it.x - ovR, place: name + "-shift" });
         if (ovL > 0) cands.push({ left: bounds.left, top: top, right: bounds.left + it.w, bottom: top + it.h, anchor: "start", x: bounds.left, place: name + "-edge" });
         if (ovR > 0) cands.push({ left: bounds.right - it.w, top: top, right: bounds.right, bottom: top + it.h, anchor: "end", x: bounds.right, place: name + "-edge" });
       }
+      addRow(it.y - D - it.h, "above");   
+      addRow(it.y + D, "below");          
       cands.push({ left: it.x - d - it.w, top: it.y - d - it.h, right: it.x - d, bottom: it.y - d, anchor: "end", x: it.x - d, place: "upleft" });
       cands.push({ left: it.x + d, top: it.y - d - it.h, right: it.x + d + it.w, bottom: it.y - d, anchor: "start", x: it.x + d, place: "upright" });
+      
+
+      for (var tier = 2, bands = 1 + (o.stack > 0 ? o.stack : 0); tier <= bands; tier++) addRow(bounds.top + (bands - tier) * (it.h + pad + 1), "above-" + tier);
       for (j = 0; j < cands.length; j++) if (fits(cands[j])) { found = cands[j]; break; }
       var used = found || cands[0];
       out.push({ id: it.id, index: it.idx, text: it.text, visible: !!found, anchor: used.anchor, x: used.x, y: used.top,
@@ -14667,6 +14681,8 @@ function zuMktSettingsSync(panelEl) {
 
 
 
+
+
   function zuHudEsc(s) { return zuEsc(s == null ? "" : s, { gt: true, quote: true }); }
   function zuHudCss() {
     var dim = "var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))", border = "var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)))";
@@ -14675,21 +14691,31 @@ function zuMktSettingsSync(panelEl) {
     return "<style>" +
       
 
-      ".tip:has(.zu-perf-hud){box-sizing:border-box;width:min(880px,calc(100vw - 24px))!important;max-width:min(880px,calc(100vw - 24px))!important;max-height:var(--zu-hud-max-h,calc(100vh - 12px))!important;overflow:hidden!important}" +
-      "@media (min-width:1200px){.tip:has(.zu-perf-hud){width:min(960px,calc(100vw - 24px))!important;max-width:min(960px,calc(100vw - 24px))!important}}" +
+
+
+
+
+      ".tip:has(.zu-perf-hud){--zu-hud-w:760px;--zu-hud-split-h:225px;--zu-hud-split-min:150px;box-sizing:border-box;width:min(var(--zu-hud-w),calc(100vw - 24px))!important;max-width:min(var(--zu-hud-w),calc(100vw - 24px))!important;max-height:var(--zu-hud-max-h,calc(100vh - 12px))!important;overflow:hidden!important}" +
+      "@media (min-width:1600px){.tip:has(.zu-perf-hud){--zu-hud-w:800px;--zu-hud-split-h:245px}}" +
+      "@media (max-width:1279px){.tip:has(.zu-perf-hud){--zu-hud-w:720px;--zu-hud-split-h:205px}}" +
+      "@media (max-width:1023px){.tip:has(.zu-perf-hud){--zu-hud-w:680px;--zu-hud-split-h:185px}}" +
       
 
       ".tip:has(.zu-perf-hud) .tbody{max-height:none!important;overflow:visible!important;scrollbar-gutter:auto!important}" +
-      ".zu-perf-hud{white-space:normal;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));line-height:1.45;font-size:var(--zu-ui-fs-base);font-variant-numeric:tabular-nums;display:flex;flex-direction:column;min-height:0;container-type:inline-size;container-name:zuhud}" +
+      
+
+
+
+      ".zu-perf-hud{--zu-ui-fs-2xs:max(9px,calc(var(--ui-font-size,14px) - 4.5px));--zu-ui-fs-xs:max(10px,calc(var(--ui-font-size,14px) * 0.75));--zu-ui-fs-sm:max(10px,calc(var(--ui-font-size,14px) - 3px));--zu-ui-fs-caption:max(10.5px,calc(var(--ui-font-size,14px) - 2.5px));--zu-ui-fs-base:max(11px,calc(var(--ui-font-size,14px) - 2px));--zu-ui-fs-lg:max(12px,calc(var(--ui-font-size,14px) - 1px));--zu-ui-fs-xl:max(12px,calc(var(--ui-font-size,14px) - 1px));white-space:normal;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));line-height:1.33;font-size:var(--zu-ui-fs-base);padding-top:5px;font-variant-numeric:tabular-nums;display:flex;flex-direction:column;min-height:0;container-type:inline-size;container-name:zuhud}" +
       ".zu-perf-hud *{box-sizing:border-box}" +
       "/* 隐藏必须说了算：图例、耗时构成标题行都是 flex 容器，作者样式里的 display 会盖掉 UA 的 [hidden]{display:none} */" +
       ".zu-perf-hud [hidden]{display:none!important}" +
-      ".zu-perf-hud .zu-hud-top{display:flex;align-items:center;gap:8px;min-width:0}" +
-      ".zu-perf-hud .zu-hud-title{display:inline-flex;align-items:center;gap:6px;font-weight:650;min-width:0}" +
+      ".zu-perf-hud .zu-hud-top{display:flex;align-items:center;gap:6px;min-width:0}" +
+      ".zu-perf-hud .zu-hud-title{display:inline-flex;align-items:center;gap:5px;font-weight:600;font-size:var(--zu-ui-fs-lg);min-width:0}" +
       ".zu-perf-hud .zu-hud-title .zu-ico{color:var(--zu-ui-c-success,var(--color-success,#40bd83))}" +
       "/* 聚合作用域标签：紧跟标题、低强调一行；放不下自己截断，不挤右侧门与四档 Tab */" +
       ".zu-perf-hud .zu-hud-agg-note{font-size:var(--zu-ui-fs-sm);white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}" +
-      ".zu-perf-hud .zu-hud-state{display:inline-flex;align-items:center;gap:5px;margin-left:auto;white-space:nowrap;font-size:var(--zu-ui-fs-sm)}" +
+      ".zu-perf-hud .zu-hud-state{display:inline-flex;align-items:center;gap:4px;margin-left:auto;white-space:nowrap;font-size:var(--zu-ui-fs-sm)}" +
       ".zu-perf-hud .zu-hud-dot{width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block;flex:0 0 auto}" +
       ".zu-perf-hud .zu-hud-c-success{color:var(--zu-ui-c-success,var(--color-success,#40bd83))}" +
       ".zu-perf-hud .zu-hud-c-warning{color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30))}" +
@@ -14698,37 +14724,38 @@ function zuMktSettingsSync(panelEl) {
       ".zu-perf-hud .zu-hud-c-purple{color:var(--zu-ui-c-chart-3,var(--color-usage-chart-3,#7b5ce5))}" +
       ".zu-perf-hud .zu-hud-c-faint{color:" + dim + "}" +
       ".zu-perf-hud .zu-hud-dim{color:" + dim + "}" +
-      ".zu-perf-hud .zu-hud-btn{cursor:pointer;background:none;border:1px solid " + border + ";border-radius:6px;padding:2px 8px;font:inherit;font-size:var(--zu-ui-fs-sm);color:inherit;white-space:nowrap}" +
+      ".zu-perf-hud .zu-hud-btn{cursor:pointer;background:none;border:1px solid " + border + ";border-radius:5px;min-height:20px;padding:1px 7px;font:inherit;font-size:var(--zu-ui-fs-sm);color:inherit;white-space:nowrap}" +
       "/* 宿主样式表带 svg{display:block} 一类的规则（12-18 真机实测）：按钮里的图标会被换到文字上一行、按钮高 34px——图标行内化并对齐基线 */" +
       ".zu-perf-hud .zu-hud-btn svg{display:inline-block;vertical-align:-2px}" +
       ".zu-perf-hud .zu-hud-btn:hover,.zu-perf-hud .zu-hud-btn:focus-visible{border-color:" + focus + "}" +
       ".zu-perf-hud .zu-hud-btn:focus-visible{outline:2px solid " + focus + ";outline-offset:1px}" +
       ".zu-perf-hud .zu-hud-btn[aria-pressed=\"true\"]{background:" + surface + "}" +
       "/* 顶部门：状态点、性能洞察图标（与 Pin 同尺寸对齐，§22）、图钉 */" +
-      ".zu-perf-hud .zu-hud-pin,.zu-perf-hud .zu-hud-insight{display:inline-flex;align-items:center;justify-content:center;width:26px;height:22px;padding:0;border-color:transparent;color:" + dim + "}" +
+      ".zu-perf-hud .zu-hud-pin,.zu-perf-hud .zu-hud-insight{display:inline-flex;align-items:center;justify-content:center;width:24px;height:20px;padding:0;border-color:transparent;color:" + dim + "}" +
       ".zu-perf-hud .zu-hud-pin[aria-pressed=\"true\"]{background:none;border-color:" + border + ";color:var(--zu-ui-c-success,var(--color-success,#40bd83))}" +
       ".zu-perf-hud .zu-hud-insight:hover,.zu-perf-hud .zu-hud-insight:focus-visible{border-color:" + border + ";color:inherit}" +
       "/* 模型条目（色点＋简称）：横向排列、色点与文字垂直居中（此前无规则，行内色点底边贴基线、看着偏下） */" +
       ".zu-perf-hud .zu-hud-lg-i,.zu-hud-lens .zu-hud-lg-i{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}" +
       ".zu-perf-hud .zu-hud-time{white-space:nowrap;flex:0 0 auto}" +
-      ".zu-perf-hud .zu-hud-hero{display:flex;align-items:flex-end;justify-content:space-between;gap:8px;flex-wrap:wrap}" +
-      ".zu-perf-hud .zu-hud-val{font-size:calc(var(--zu-ui-fs-xl) * 1.6);line-height:1.1;font-weight:700;letter-spacing:-.02em;min-width:0;overflow-wrap:anywhere}" +
+      ".zu-perf-hud .zu-hud-hero{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}" +
+      ".zu-perf-hud .zu-hud-hero>div{min-height:calc(var(--zu-ui-fs-base) * 2 * 1.1)}" +    
+      ".zu-perf-hud .zu-hud-val{font-size:max(21px,calc(var(--zu-ui-fs-base) * 2));line-height:1.1;font-weight:700;letter-spacing:-.02em;min-width:0;overflow-wrap:anywhere}" +
       ".zu-perf-hud .zu-hud-val.zu-hud-none{font-size:var(--zu-ui-fs-lg);font-weight:600;letter-spacing:0;color:" + dim + "}" +
-      ".zu-perf-hud .zu-hud-unit{margin-left:6px;color:" + dim + "}" +
-      ".zu-perf-hud .zu-hud-side{text-align:right;margin-left:auto;max-width:45%;min-width:0;padding-right:12px}" +   
+      ".zu-perf-hud .zu-hud-unit{margin-left:5px;color:" + dim + "}" +
+      ".zu-perf-hud .zu-hud-side{text-align:right;margin-left:auto;max-width:42%;min-width:0;padding-right:8px}" +   
       ".zu-perf-hud .zu-hud-side b{font-weight:600}" +
       ".zu-perf-hud .zu-hud-side.zu-hud-side-dim b{font-weight:400;color:" + dim + "}" +
-      ".zu-perf-hud .zu-hud-cap{display:flex;justify-content:space-between;gap:4px 8px;flex-wrap:wrap;margin:6px 0 0;min-width:0}" +
+      ".zu-perf-hud .zu-hud-cap{display:flex;justify-content:space-between;gap:1px 8px;flex-wrap:wrap;margin:2px 0 0;min-width:0}" +
       ".zu-perf-hud .zu-hud-cap>span{min-width:0;overflow-wrap:anywhere}" +
       "/* 顶层提示行（固定节点，空时隐藏不占位） */" +
       ".zu-perf-hud .zu-hud-note{margin-top:4px;font-size:var(--zu-ui-fs-sm);min-width:0;overflow-wrap:anywhere}" +
       "/* line2 状态行常驻一行高：实时态有字、查看态空——空时 visibility 藏字不藏行，实时态↔查看态（悬停历史轮次）面板高度不跳（12-18 用户反馈） */" +
-      ".zu-perf-hud .zu-hud-line2{min-height:1.45em}" +
+      ".zu-perf-hud .zu-hud-line2{min-height:1.33em}" +
       ".zu-perf-hud .zu-hud-cap .zu-hud-band{font-weight:600}" +
       "/* 趋势控制行：左侧标题（下钻时变「‹ 返回轮次」）；四档 Tab 已上移标题行最右（无外层边框，§10） */" +
       ".zu-perf-hud .zu-hud-back{border-color:transparent;padding-left:0;color:var(--zu-ui-c-chart-1,var(--color-usage-chart-1,#4099ff))}" +
       ".zu-perf-hud .zu-hud-tabs{display:inline-flex;gap:2px;flex:0 0 auto}" +
-      ".zu-perf-hud .zu-hud-tab{padding:1px 8px;border-color:transparent}" +
+      ".zu-perf-hud .zu-hud-tab{padding:0 7px;border-color:transparent}" +
       ".zu-perf-hud .zu-hud-tab[aria-pressed=\"true\"]{border-color:" + border + "}" +
       "/* 模型图例行：左「均速图标+值 │ 请求数图标」、右模型 chips（§16 精致微图元＋竖线分隔） */" +
       "/* 绘图区：折线 SVG 铺满 .zu-hud-plot；左侧是纵轴刻度列（宽度按刻度文本自适应，js 里量）。数据点、比例环、准线、数值标签、Hover Lens 都是盖在上面的 HTML/SVG 元素（不随主 SVG 拉伸变形）。 */" +
@@ -14738,9 +14765,9 @@ function zuMktSettingsSync(panelEl) {
       ".zu-perf-hud .zu-hud-chart-trend .zu-hud-plot{left:34px;width:calc(100% - 34px)}" +
       ".zu-perf-hud .zu-hud-plot svg{position:absolute;left:0;top:0;display:block;width:100%;height:100%;overflow:visible}" +
       ".zu-perf-hud .zu-hud-chart:focus-visible .zu-hud-plot{outline:2px solid " + focus + ";outline-offset:2px;border-radius:4px}" +
-      ".zu-perf-hud .zu-hud-pt{position:absolute;width:6px;height:6px;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none}" +
-      ".zu-perf-hud .zu-hud-pt.zu-hud-pt-last{width:8px;height:8px}" +
-      ".zu-perf-hud .zu-hud-pt.zu-hud-pt-sel{width:10px;height:10px;box-shadow:0 0 0 2px white}" +   
+      ".zu-perf-hud .zu-hud-pt{position:absolute;width:5px;height:5px;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none}" +
+      ".zu-perf-hud .zu-hud-pt.zu-hud-pt-last{width:10px;height:10px}" +
+      ".zu-perf-hud .zu-hud-pt.zu-hud-pt-sel{width:12px;height:12px;box-shadow:0 0 0 2px white}" +   
       ".zu-perf-hud .zu-hud-plot svg.zu-hud-pring{position:absolute;width:14px;height:14px;transform:translate(-50%,-50%);pointer-events:none;overflow:visible}" +
       ".zu-perf-hud .zu-hud-xh{position:absolute;top:0;bottom:0;width:1px;background:currentColor;opacity:.28;pointer-events:none}" +
       "/* X 轴时间标签（每点真实完成时间，碰撞自动跳标）与 Y 轴刻度 */" +
@@ -14775,7 +14802,7 @@ function zuMktSettingsSync(panelEl) {
       ".zu-hud-lens.zu-hud-lens-compact .zu-hud-lens-mini-wrap{display:none}" +
       ".zu-hud-lens.zu-hud-lens-compact .zu-hud-lens-rows,.zu-hud-lens.zu-hud-lens-compact .zu-hud-lens-foot{margin-top:4px;padding-top:4px}" +
       "/* 本轮耗时：标题+条+总值一行，阶段图例次行（§21） */" +
-      ".zu-perf-hud .zu-hud-timerow{display:grid;grid-template-columns:minmax(0,max-content) minmax(140px,1fr) auto;align-items:center;gap:10px;margin-top:9px;min-width:0}" +
+      ".zu-perf-hud .zu-hud-timerow{display:grid;grid-template-columns:minmax(0,max-content) minmax(120px,1fr) auto;align-items:center;gap:8px;margin-top:6px;min-width:0;min-height:calc(var(--zu-ui-fs-base) * 1.33)}" +   
       ".zu-perf-hud .zu-hud-timerow strong{white-space:nowrap}" +
       ".zu-perf-hud .zu-hud-timerow .zu-hud-timerow-bar{margin:0}" +
       ".zu-perf-hud .zu-hud-wall{white-space:nowrap;font-weight:650}" +
@@ -14786,73 +14813,80 @@ function zuMktSettingsSync(panelEl) {
       ".zu-perf-hud .zu-hud-chart-skeleton::after{content:attr(data-zu-hud-skel);position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding-top:38px;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:var(--zu-ui-fs-sm)}" +
       "@keyframes zuHudSkelPulse{0%,100%{opacity:.45}50%{opacity:1}}" +
 
-      ".zu-perf-hud .zu-hud-seg{display:flex;gap:2px;height:8px;border-radius:3px;overflow:hidden;background:" + surface + ";margin:9px 0 0}" +
+      ".zu-perf-hud .zu-hud-seg{display:flex;gap:1px;height:7px;border-radius:3px;overflow:hidden;background:" + surface + ";margin:5px 0 0}" +
       ".zu-perf-hud .zu-hud-seg i{display:block;min-width:2px;height:100%;background:currentColor}" +
-      ".zu-perf-hud .zu-hud-legend-seg{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:7px;font-size:var(--zu-ui-fs-sm)}" +
-      ".zu-perf-hud .zu-hud-notice{border-left:3px solid currentColor;padding:8px 12px;border-radius:4px;background:" + surface + ";color:" + dim + ";margin-top:9px}" +
+      ".zu-perf-hud .zu-hud-legend-seg{display:flex;flex-wrap:wrap;gap:2px 12px;margin-top:4px;font-size:var(--zu-ui-fs-sm)}" +
+      ".zu-perf-hud .zu-hud-notice{border-left:3px solid currentColor;padding:0 6px;border-radius:4px;background:" + surface + ";color:" + dim + ";margin-top:calc(4px - (var(--zu-ui-fs-base) - var(--zu-ui-fs-sm)) * 1.33)}" +   
       ".zu-perf-hud .zu-hud-notice.zu-hud-c-warning{color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30))}" +
-      ".zu-perf-hud .zu-hud-sep{height:1px;background:" + border + ";margin:9px 0 0}" +
+      ".zu-perf-hud .zu-hud-sep{height:1px;background:" + border + ";margin:6px 0 0}" +
       "/* ---------- V4.5 双栏 ---------- */" +
       "/* 统计行：左＝主值＋说明（辅值、状态行、档位、会话均速、提示、时间行）；右＝五个辅助格。进行中状态只出主值与辅值（辅助格隐藏）。 */" +
-      ".zu-perf-hud .zu-hud-stats{display:grid;grid-template-columns:calc(32% - 1px) repeat(5,minmax(0,1fr));align-items:center;min-width:0;margin:10px 0 0}" +
+       
+      ".zu-perf-hud .zu-hud-stats{display:grid;grid-template-columns:calc(clamp(200px,33%,280px) - 1px) repeat(5,minmax(0,1fr));align-items:center;min-width:0;height:calc(var(--zu-ui-fs-base) * 4.86 + 7.7px);margin:8px 0 0}" +    
       ".zu-perf-hud .zu-hud-stats.zu-hud-live{grid-template-columns:minmax(0,1fr) minmax(0,auto)}" +
-      ".zu-perf-hud .zu-hud-main{min-width:0;padding:0 4px}" +
-      ".zu-perf-hud .zu-hud-main .zu-hud-cap{margin:2px 0 0;flex-wrap:wrap;row-gap:1px;overflow:hidden}" +
+      ".zu-perf-hud .zu-hud-main{min-width:0;padding:0 4px;display:flex;flex-direction:column;justify-content:center;overflow:hidden}" +
+      ".zu-perf-hud .zu-hud-main .zu-hud-cap{margin:0;flex-wrap:nowrap;overflow:hidden}" +
       ".zu-perf-hud .zu-hud-main .zu-hud-cap>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
       ".zu-perf-hud .zu-hud-time{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
-      ".zu-perf-hud .zu-hud-stat{min-width:0;text-align:center;padding:0 4px;border-left:1px solid " + border + "}" +
+      ".zu-perf-hud .zu-hud-stat{min-width:0;text-align:center;padding:0 3px;border-left:1px solid " + border + "}" +
       ".zu-perf-hud .zu-hud-stat small{display:block;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
-      ".zu-perf-hud .zu-hud-stat b{display:block;font-size:calc(var(--zu-ui-fs-base,calc(var(--ui-font-size,14px) + 0px)) + 4px);font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+      ".zu-perf-hud .zu-hud-stat b{display:block;font-size:max(14px,calc(var(--zu-ui-fs-base,calc(var(--ui-font-size,14px) + 0px)) + 4px));font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
       ".zu-perf-hud .zu-hud-stats.zu-hud-live .zu-hud-stat{display:none}" +
        
-      ".zu-perf-hud .zu-hud-split{display:grid;grid-template-columns:32% minmax(0,1fr);height:var(--zu-hud-split-h,330px);min-height:0;min-width:0;margin-top:8px;border-top:1px solid " + border + "}" +
+      ".zu-perf-hud .zu-hud-split{display:grid;grid-template-columns:clamp(200px,33%,280px) minmax(0,1fr);height:var(--zu-hud-split-h,225px);min-height:0;min-width:0;margin-top:6px;border-top:1px solid " + border + "}" +
       ".zu-perf-hud .zu-hud-aside,.zu-perf-hud .zu-hud-art{display:flex;flex-direction:column;min-width:0;min-height:0}" +
-      ".zu-perf-hud .zu-hud-aside{padding:7px 10px 4px 0;border-right:1px solid " + border + "}" +
-      ".zu-perf-hud .zu-hud-art{padding:7px 0 4px 12px;position:relative}" +
-      ".zu-perf-hud .zu-hud-rank-h,.zu-perf-hud .zu-hud-art-h{display:flex;align-items:center;gap:6px;min-width:0;flex:0 0 auto}" +
+      ".zu-perf-hud .zu-hud-aside{padding:5px 8px 2px 0;border-right:1px solid " + border + "}" +
+      ".zu-perf-hud .zu-hud-art{padding:6px 0 2px 10px;position:relative}" +
+      ".zu-perf-hud .zu-hud-rank-h,.zu-perf-hud .zu-hud-art-h{display:flex;align-items:center;gap:4px;min-width:0;flex:0 0 auto}" +
       ".zu-perf-hud .zu-hud-rank-h strong{font-weight:650;white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}" +
-      ".zu-perf-hud .zu-hud-search{flex:1 1 auto;min-width:36px;width:0;box-sizing:border-box;background:" + surface + ";border:1px solid transparent;border-radius:6px;padding:2px 8px;font:inherit;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));color:inherit;cursor:text;outline:none}" +
+      ".zu-perf-hud .zu-hud-search{flex:1 1 auto;min-width:36px;width:0;box-sizing:border-box;background:" + surface + ";border:1px solid transparent;border-radius:5px;padding:1px 6px;font:inherit;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));color:inherit;cursor:text;outline:none}" +
       ".zu-perf-hud .zu-hud-search:focus{border-color:" + focus + "}" +
       ".zu-perf-hud .zu-hud-search::placeholder{color:" + dim + "}" +
-      ".zu-perf-hud .zu-hud-rank-cols{display:grid;grid-template-columns:minmax(0,1fr) 48px 44px;gap:6px;align-items:center;padding:4px 6px 4px 24px;background:" + surface + ";font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";flex:0 0 auto}" +
+      ".zu-perf-hud .zu-hud-rank-cols{display:grid;grid-template-columns:minmax(0,1fr) 46px 42px;gap:4px;align-items:center;padding:1px 6px 1px 20px;background:" + surface + ";font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";flex:0 0 auto}" +
       ".zu-perf-hud .zu-hud-rank-cols .zu-hud-btn{padding:0;font-size:inherit;border-color:transparent;color:inherit;min-width:0}" +
       ".zu-perf-hud .zu-hud-rank-cols .zu-hud-btn[aria-pressed=\"true\"]{color:inherit;font-weight:650}" +
       ".zu-perf-hud .zu-hud-rank-list{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-gutter:stable;padding:2px 2px 2px 0}" +
-      ".zu-perf-hud .zu-hud-rank-row{display:block;width:100%;box-sizing:border-box;text-align:left;background:none;border:0;border-radius:6px;padding:4px 6px;cursor:pointer;color:inherit;font:inherit;white-space:normal;line-height:1.35}" +
+      ".zu-perf-hud .zu-hud-rank-row{display:block;width:100%;box-sizing:border-box;text-align:left;background:none;border:0;border-radius:5px;padding:2px 5px;cursor:pointer;color:inherit;font:inherit;white-space:normal;line-height:1.25}" +
       ".zu-perf-hud .zu-hud-rank-row:hover,.zu-perf-hud .zu-hud-rank-row.zu-hud-lit{background:" + surface + "}" +
       ".zu-perf-hud .zu-hud-rank-row:focus-visible{outline:2px solid " + focus + ";outline-offset:-1px}" +
       ".zu-perf-hud .zu-hud-rank-row[aria-pressed=\"true\"]{background:var(--zu-rk-tint," + surface + ")}" +   
-      ".zu-perf-hud .zu-hud-rk-data{display:grid;grid-template-columns:minmax(0,1fr) 48px 44px;gap:6px;align-items:center;text-align:right}" +
-      ".zu-perf-hud .zu-hud-rk-data>span:first-child{display:flex;align-items:center;gap:5px;min-width:0;text-align:left}" +
-      ".zu-perf-hud .zu-hud-rk-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:550}" +
-      ".zu-perf-hud .zu-hud-rk-em{font-style:normal;flex:0 0 15px;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";text-align:right}" +
-      ".zu-perf-hud .zu-hud-rk-data b{font-weight:600}" +
-      ".zu-perf-hud .zu-hud-rk-track{display:block;position:relative;height:5px;margin:3px 0 0 20px;border-radius:4px;background:" + border + "}" +
-      ".zu-perf-hud .zu-hud-rk-fill{display:block;height:100%;border-radius:4px}" +
-      ".zu-perf-hud .zu-hud-rank-foot{display:flex;justify-content:space-between;align-items:center;gap:6px;flex:0 0 auto;min-height:24px;margin-top:4px;padding-top:4px;border-top:1px solid " + border + ";font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";white-space:nowrap;min-width:0}" +
+      ".zu-perf-hud .zu-hud-rk-data{display:grid;grid-template-columns:minmax(0,1fr) 46px 42px;gap:4px;align-items:center;text-align:right}" +
+      ".zu-perf-hud .zu-hud-rk-data>span:first-child{display:flex;align-items:center;gap:4px;min-width:0;text-align:left}" +
+      
+
+      ".zu-perf-hud .zu-hud-rk-nm{flex:1 1 0;min-width:0;overflow:hidden}" +
+      ".zu-perf-hud .zu-hud-rk-name{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}" +
+      ".zu-perf-hud .zu-hud-rk-fit{display:none;white-space:nowrap;font-weight:500}" +
+      ".zu-perf-hud .zu-hud-rk-nm.zu-hud-rk-clip .zu-hud-rk-name{display:none}" +
+      ".zu-perf-hud .zu-hud-rk-nm.zu-hud-rk-clip .zu-hud-rk-fit{display:block}" +
+      ".zu-perf-hud .zu-hud-rk-em{font-style:normal;flex:0 0 14px;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";text-align:right}" +
+      ".zu-perf-hud .zu-hud-rk-data b{font-weight:550}" +
+      ".zu-perf-hud .zu-hud-rk-track{display:block;position:relative;height:3px;margin:2px 0 0 18px;border-radius:2px;background:" + border + "}" +
+      ".zu-perf-hud .zu-hud-rk-fill{display:block;height:100%;border-radius:2px}" +
+      ".zu-perf-hud .zu-hud-rank-foot{display:flex;justify-content:space-between;align-items:center;gap:6px;flex:0 0 auto;min-height:18px;margin-top:2px;padding-top:2px;border-top:1px solid " + border + ";font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";white-space:nowrap;min-width:0}" +
       ".zu-perf-hud .zu-hud-rank-foot>span{min-width:0;overflow:hidden;text-overflow:ellipsis;display:inline-flex;align-items:center;gap:4px}" +
       ".zu-perf-hud .zu-hud-rank-foot .zu-hud-btn{font-size:inherit;padding:0 2px;border-color:transparent;color:" + dim + ";min-width:0}" +
-      ".zu-perf-hud .zu-hud-rank-empty{padding:12px 6px;color:" + dim + ";font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
+      ".zu-perf-hud .zu-hud-rank-empty{padding:8px 6px;color:" + dim + ";font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
       ".zu-perf-hud .zu-hud-art-h b{font-weight:650;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
       ".zu-perf-hud .zu-hud-segc{display:inline-flex;gap:1px;flex:0 0 auto}" +
-      ".zu-perf-hud .zu-hud-segc .zu-hud-btn{padding:1px 7px;border-color:transparent}" +
+      ".zu-perf-hud .zu-hud-segc .zu-hud-btn{padding:0 6px;border-color:transparent}" +
       ".zu-perf-hud .zu-hud-segc .zu-hud-btn[aria-pressed=\"true\"]{border-color:" + border + "}" +
       ".zu-perf-hud .zu-hud-art-h .zu-hud-btn[disabled]{opacity:.45;cursor:not-allowed}" +
       ".zu-perf-hud .zu-hud-sp{flex:1 1 auto;min-width:0}" +
       ".zu-perf-hud .zu-hud-art-h .zu-hud-back{padding:1px 4px 1px 0}" +
-      ".zu-perf-hud .zu-hud-lg{display:flex;align-items:center;gap:2px;flex:0 0 auto;min-width:0;min-height:22px;margin-top:4px;overflow:hidden;white-space:nowrap}" +
-      ".zu-perf-hud .zu-hud-lg .zu-hud-chip{display:inline-flex;align-items:center;gap:5px;flex:0 1 auto;min-width:0;max-width:min(230px,32%);padding:1px 6px;border-color:transparent;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
+      ".zu-perf-hud .zu-hud-lg{display:flex;align-items:center;gap:2px;flex:0 0 auto;min-width:0;min-height:18px;margin-top:2px;overflow:hidden;white-space:nowrap}" +
+      ".zu-perf-hud .zu-hud-lg .zu-hud-chip{display:inline-flex;align-items:center;gap:4px;flex:0 1 auto;min-width:0;max-width:min(230px,32%);padding:0 6px;border-color:transparent;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
       ".zu-perf-hud .zu-hud-lg .zu-hud-chip>span{min-width:0;overflow:hidden;text-overflow:ellipsis}" +
       "/* 折并项「其他 N 个」与整行说明「全部模型 · 加权均速」：不可点、不进 Tab 序 */" +
       ".zu-perf-hud .zu-hud-chip-more{display:inline-flex;align-items:center;gap:5px;flex:0 0 auto;padding:1px 6px;white-space:nowrap;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));color:" + dim + "}" +
       ".zu-perf-hud .zu-hud-lg .zu-hud-chip[aria-pressed=\"true\"],.zu-perf-hud .zu-hud-lg .zu-hud-chip.zu-hud-lit{border-color:" + border + "}" +
       ".zu-perf-hud .zu-hud-art .zu-hud-chart{flex:1 1 auto;min-height:0;margin-top:2px}" +
-      ".zu-perf-hud .zu-hud-art-foot{display:flex;justify-content:space-between;gap:8px;flex:0 0 auto;min-height:18px;margin-top:3px;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";white-space:nowrap;min-width:0}" +
+      ".zu-perf-hud .zu-hud-art-foot{display:flex;justify-content:space-between;gap:8px;flex:0 0 auto;min-height:16px;margin-top:2px;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";white-space:nowrap;min-width:0}" +
       ".zu-perf-hud .zu-hud-art-foot>span{min-width:0;overflow:hidden;text-overflow:ellipsis}" +
        
       ".zu-perf-hud .zu-hud-bars{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:0}" +
       ".zu-perf-hud .zu-hud-plot>svg{z-index:1}.zu-perf-hud .zu-hud-pt,.zu-perf-hud .zu-hud-pring,.zu-perf-hud .zu-hud-xh{z-index:2}" +
-      ".zu-perf-hud .zu-hud-bar{position:absolute;bottom:0;transform:translateX(-50%);width:min(24px,calc(100% / var(--zu-hud-n,1) * 0.63));border-radius:3px 3px 0 0;background:currentColor;pointer-events:none}" +
+      ".zu-perf-hud .zu-hud-bar{position:absolute;bottom:0;transform:translateX(-50%);width:min(20px,calc(100% / var(--zu-hud-n,1) * 0.63));border-radius:2px 2px 0 0;background:currentColor;pointer-events:none}" +
       ".zu-perf-hud .zu-hud-bar.zu-hud-bar-dim{opacity:.45}" +   
       "/* 未被强调的单模型点／柱：中性灰（悬停或聚焦恢复身份色） */" +
       ".zu-perf-hud .zu-hud-bar.zu-hud-bar-neutral,.zu-perf-hud .zu-hud-pt.zu-hud-pt-neutral{background:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
@@ -14861,14 +14895,24 @@ function zuMktSettingsSync(panelEl) {
       ".zu-perf-hud .zu-hud-tt{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
       ".zu-perf-hud .zu-hud-rank-toggle{display:none}" +
        
-      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-cap,.zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-note,.zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-line2,.zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-stats .zu-hud-stat:nth-child(n+4){display:none}" +
-      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-val{font-size:calc(var(--zu-ui-fs-xl) * 1.25)}" +
-      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-stats{margin-top:4px;grid-template-columns:calc(32% - 1px) repeat(2,minmax(0,1fr))}" +
-      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-split{height:clamp(200px,calc(var(--zu-hud-max-h,9999px) - var(--zu-hud-chrome,150px)),330px)}" +
+      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-cap,.zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-note,.zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-line2,.zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-stats .zu-hud-stat:nth-child(n+6){display:none}" +
+      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-val{font-size:calc(var(--zu-ui-fs-base) * 1.5)}" +
+      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-stats{height:calc(var(--zu-ui-fs-base) * 2.2 + 9.6px);margin-top:4px;grid-template-columns:calc(clamp(200px,33%,280px) - 1px) repeat(4,minmax(0,1fr))}" +    
+      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-stats .zu-hud-stat:nth-child(5) b::after{content:\" · \" attr(data-zu-hud-v2)}" +
+      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-stats .zu-hud-stat:nth-child(5) small::after{content:\" · \" attr(data-zu-hud-l2)}" +
+      ".zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-split{height:clamp(var(--zu-hud-split-min,150px),calc(var(--zu-hud-max-h,9999px) - var(--zu-hud-chrome,120px)),var(--zu-hud-split-h,225px))}" +    
        
-      "@container zuhud (max-width:719px){.zu-perf-hud .zu-hud-split{grid-template-columns:37% minmax(0,1fr)}.zu-perf-hud .zu-hud-stats{grid-template-columns:calc(37% - 1px) repeat(3,minmax(0,1fr))}.zu-perf-hud .zu-hud-stats .zu-hud-stat:nth-child(n+5){display:none}.zu-perf-hud .zu-hud-rank-cols,.zu-perf-hud .zu-hud-rk-data{grid-template-columns:minmax(0,1fr) 48px}.zu-perf-hud .zu-hud-share{display:none}}" +
-      "@container zuhud (max-width:559px){.zu-perf-hud .zu-hud-split{display:block;position:relative}.zu-perf-hud .zu-hud-aside{display:none;position:absolute;inset:0;z-index:5;background:" + bg + ";padding:7px 10px 4px;border-right:0}.zu-perf-hud .zu-hud-art{padding-left:0;height:100%}.zu-perf-hud[data-zu-hud-rank-open=\"1\"] .zu-hud-aside{display:flex}.zu-perf-hud .zu-hud-rank-toggle{display:inline-flex}.zu-perf-hud .zu-hud-art-h .zu-hud-segc-gran{display:none}}" +
-      "@container zuhud (max-width:439px){.zu-perf-hud .zu-hud-top{flex-wrap:wrap;row-gap:4px}.zu-perf-hud .zu-hud-tabs{margin-left:auto}.zu-perf-hud .zu-hud-main .zu-hud-cap{flex-wrap:wrap}}" +
+      ".tip:has(.zu-perf-hud[data-zu-hud-min=\"1\"]){display:flex!important;flex-direction:column}" +
+      ".tip:has(.zu-perf-hud[data-zu-hud-min=\"1\"]) .tbody{flex:1 1 auto;min-height:0;overflow-y:auto!important;overscroll-behavior:contain;scrollbar-width:thin}" +
+      ".zu-perf-hud[data-zu-hud-min=\"1\"]{overflow-x:clip}" +    
+      ".zu-perf-hud[data-zu-hud-min=\"1\"] .zu-hud-top{position:sticky;top:0;z-index:6;background:" + bg + "}" +
+      
+
+
+      "@container zuhud (min-width:650px) and (max-width:759px){.zu-perf-hud .zu-hud-split{grid-template-columns:36% minmax(0,1fr)}.zu-perf-hud .zu-hud-stats{grid-template-columns:calc(36% - 1px) repeat(5,minmax(0,1fr))}.zu-perf-hud .zu-hud-rank-cols,.zu-perf-hud .zu-hud-rk-data{grid-template-columns:minmax(0,1fr) 44px 40px}}" +    
+      "@container zuhud (max-width:649px){.zu-perf-hud .zu-hud-split{grid-template-columns:37% minmax(0,1fr)}.zu-perf-hud .zu-hud-stats{grid-template-columns:calc(clamp(200px,37%,280px) - 1px) repeat(4,minmax(0,1fr))}.zu-perf-hud .zu-hud-stats .zu-hud-stat:nth-child(6){display:none}.zu-perf-hud .zu-hud-stats .zu-hud-stat:nth-child(5) b::after{content:\" · \" attr(data-zu-hud-v2)}.zu-perf-hud .zu-hud-stats .zu-hud-stat:nth-child(5) small::after{content:\" · \" attr(data-zu-hud-l2)}.zu-perf-hud .zu-hud-rank-cols{grid-template-columns:minmax(0,1fr) 46px 32px}.zu-perf-hud .zu-hud-rk-data{grid-template-columns:minmax(0,1fr) 46px}.zu-perf-hud .zu-hud-rk-data .zu-hud-share{display:none}.zu-perf-hud .zu-hud-rank-cols .zu-hud-btn{padding:0}}" +    
+      "@container zuhud (max-width:539px){.zu-perf-hud .zu-hud-split{display:block;position:relative}.zu-perf-hud .zu-hud-aside{display:none;position:absolute;inset:0;z-index:5;background:" + bg + ";padding:5px 8px 2px;border-right:0}.zu-perf-hud .zu-hud-art{padding-left:0;height:100%}.zu-perf-hud[data-zu-hud-rank-open=\"1\"] .zu-hud-aside{display:flex}.zu-perf-hud .zu-hud-rank-toggle{display:inline-flex}.zu-perf-hud .zu-hud-art-h .zu-hud-segc-gran{display:none}}" +
+      "@container zuhud (max-width:439px){.zu-perf-hud .zu-hud-stats{grid-template-columns:minmax(0,1.4fr) repeat(3,minmax(0,1fr))}.zu-perf-hud[data-zu-hud-low=\"1\"] .zu-hud-stats{grid-template-columns:calc(clamp(200px,33%,280px) - 1px) repeat(3,minmax(0,1fr))}.zu-perf-hud .zu-hud-stats .zu-hud-stat:nth-child(4),.zu-perf-hud .zu-hud-stats .zu-hud-stat:nth-child(6){display:none}.zu-perf-hud .zu-hud-top{flex-wrap:wrap;row-gap:4px}.zu-perf-hud .zu-hud-tabs{margin-left:auto}.zu-perf-hud .zu-hud-main .zu-hud-cap{flex-wrap:wrap}}" +
       "@media (max-width:480px){.zu-perf-hud .zu-hud-side{max-width:100%;text-align:left;margin-left:0}" +
       "}}" +
       "</style>";
@@ -15008,7 +15052,7 @@ function zuMktSettingsSync(panelEl) {
   }
    
   function zuHudPtAt(chart, p) {
-    var yp = ZU_HUD_YPAD, v = chart.hi > chart.lo && p.y != null ? (p.y - chart.lo) / (chart.hi - chart.lo) : 0.5;
+    var yp = chart.ypad > 0 ? chart.ypad : ZU_HUD_YPAD, v = chart.hi > chart.lo && p.y != null ? (p.y - chart.lo) / (chart.hi - chart.lo) : 0.5;   
     var xp = ZU_HUD_XPAD;
     return { x: xp + p.x * (100 - 2 * xp), y: yp + (1 - v) * (100 - 2 * yp) };
   }
@@ -15017,14 +15061,14 @@ function zuMktSettingsSync(panelEl) {
   function zuHudChartSig(chart) {
     return chart.mode + "/" + (chart.kind || "") + "#" + chart.n + "#" + (chart.avg ? chart.avg.tps.toFixed(2) : "na") + "#" + chart.min.toFixed(2) + "#" + chart.max.toFixed(2) + "#" + chart.lo.toFixed(2) + "#" + chart.hi.toFixed(2) + "#" +
       chart.pts.map(function (p) { return p.x.toFixed(3) + ":" + (p.y == null ? "na" : p.y.toFixed(2)) + ":" + (p.key || "") + ":" + (p.t || 0) + ":" + (p.reqs | 0) + ":" + (p.bar == null ? "na" : p.bar.toFixed(3)) + ":" + (p.segs ? p.segs.map(function (s) { return s.key + "@" + s.frac.toFixed(3) + "=" + (s.color || ""); }).join("~") : "-"); }).join(",") + "#" +
-      chart.xLabels.map(function (l) { return l.x.toFixed(3) + "=" + l.text; }).join("|") +
+      chart.xLabels.map(function (l) { return l.x.toFixed(3) + "=" + l.text; }).join("|") + "#y" + (chart.ypad || 0) +
       (chart.compare ? "#" + chart.compare.map(function (se) { return se.key + ":" + se.pts.map(function (q) { return q.y == null ? "na" : q.y.toFixed(2); }).join(","); }).join(";") : "");
   }
   function zuHudChartOf(chart) {
     var tl = zuHudIsNum(chart.lo) ? chart.lo : 0, th = zuHudIsNum(chart.hi) ? chart.hi : 0;
     if (!(th > tl)) { var tb = zuHudBounds(chart.min, chart.max); tl = tb.lo; th = tb.hi; }
     return { mode: chart.mode, kind: chart.kind, compare: chart.compare, n: chart.n, pts: chart.pts, min: chart.min, max: chart.max, lo: tl, hi: th,
-      avg: chart.avg, xLabels: chart.xLabels, barsOff: chart.barsOff, maxReqs: chart.maxReqs, range: chart.range };
+      avg: chart.avg, xLabels: chart.xLabels, barsOff: chart.barsOff, maxReqs: chart.maxReqs, range: chart.range, ypad: chart.ypad };   
   }
   
 
@@ -15495,9 +15539,11 @@ function zuMktSettingsSync(panelEl) {
       pendingX = e.clientX; pendingY = e.clientY; gen = hud.selGen | 0;
       if (!frame) frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(apply) : (apply(), 0);
     });
-    plot.addEventListener("pointerleave", function () {
+    plot.addEventListener("pointerleave", function (e) {
       if (frame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
-      frame = 0; zuHudHover(hud, plot, -1);   
+      frame = 0;
+      if (typeof zuHudLensHold === "function" && zuHudLensHold("plot", function () { zuHudHover(hud, plot, -1); }, e.clientX, e.clientY)) return;   
+      zuHudHover(hud, plot, -1);   
     });
     plot.addEventListener("click", function (e) { zuHudLockAt(hud, plot, zuHudIndexAt(plot, e.clientX)); });
     var focusEl = plot.parentNode || plot;
@@ -15552,6 +15598,12 @@ function zuMktSettingsSync(panelEl) {
   }
   
 
+  function zuHudLabelRows(chart, plotW, labelPx) {
+    if (!chart || chart.kind !== "bars" || chart.compare || !(chart.n > 1) || !(plotW > 0)) return 1;
+    return Math.min(2, Math.ceil(chart.n * (labelPx * 3 + 4) / plotW));
+  }
+  
+
   function zuHudLabelFont(el, px, weight) {
     var fam = "sans-serif", cs = null;
     try {
@@ -15603,7 +15655,7 @@ function zuMktSettingsSync(panelEl) {
       if (drawn) {
         
 
-        var rad = p.segs ? 7 : (i === chart.selIdx ? 5 : 4);
+        var rad = p.segs ? 8 : (i === chart.selIdx ? 7 : (i === chart.pts.length - 1 ? 6 : 4));   
         inPts.push({ id: i, x: px, y: py, value: p.y, radius: rad, selected: i === chart.selIdx });
       }
       if (barDrawn) {   
@@ -15620,7 +15672,7 @@ function zuMktSettingsSync(panelEl) {
       }
     }
     if (chart.kind === "bars" && !chart.compare) {   
-      var bbw = Math.min(24, w / Math.max(1, chart.n) * 0.63), bj;
+      var bbw = Math.min(20, w / Math.max(1, chart.n) * 0.63), bj;   
       for (bj = 0; bj < chart.pts.length; bj++) {
         var bpt = chart.pts[bj];
         if (bpt.cov === "uncovered" || bpt.y == null || !isFinite(bpt.y)) continue;
@@ -15632,7 +15684,7 @@ function zuMktSettingsSync(panelEl) {
     var pri = zuHudLabelPriority(inPts);
     for (i = 0; i < inPts.length; i++) inPts[i].priority = pri[i];
     var res = zuHudLayoutDataLabels(inPts, { left: 0, top: 0, right: w, bottom: h },
-      { measure: zuHudTextMeasurer(font.css), fontPx: font.px, gap: 4, pad: 2, obstacles: bars });
+      { measure: zuHudTextMeasurer(font.css), fontPx: font.px, gap: 4, pad: 2, obstacles: bars, stack: zuHudLabelRows(chart, w, font.px) - 1 });   
     for (i = 0; i < res.length; i++) {
       if (!res[i].visible) continue;
       var sp = document.createElement("span");
@@ -15825,7 +15877,11 @@ function zuMktSettingsSync(panelEl) {
       if (cp && chart.mode === "turns" && cp.y == null) continue;
       xl.push(all[i]);
     }
-    var sig = xl.map(function (l) { return l.x.toFixed(3) + "=" + l.text; }).join("|") + "@" + (w | 0);
+    
+
+    var fsx = 10;
+    try { if (typeof getComputedStyle === "function") { var bpx = parseFloat(getComputedStyle(plot).fontSize); if (bpx > 0) fsx = Math.max(10, bpx * 0.75); } } catch (eFs) { fsx = 10; }
+    var sig = xl.map(function (l) { return l.x.toFixed(3) + "=" + l.text; }).join("|") + "@" + (w | 0) + "@" + fsx;
     if (holder.__zuHudSig === sig) return;
     holder.__zuHudSig = sig;
     holder.innerHTML = "";
@@ -15833,7 +15889,7 @@ function zuMktSettingsSync(panelEl) {
     chart = { xLabels: xl };   
     chart.xLabels = xl;
     var n = chart.xLabels.length;
-    var half = function (i2) { return (chart.xLabels[i2].text.length * 6 + 2) / 2; };   
+    var half = function (i2) { return (chart.xLabels[i2].text.length * (fsx * 0.62) + 2 + 4) / 2; };   
     var keep = new Array(n);
     for (i = 0; i < n; i++) keep[i] = false;
     keep[0] = true; keep[n - 1] = true;
@@ -15871,8 +15927,73 @@ function zuMktSettingsSync(panelEl) {
    
   var ZU_HUD_LENS = null;   
   var ZU_HUD_LENS_CACHE_MAX = 24;   
+  
+
+
+
+  function zuHudLensAt(x, y) {
+    var L = ZU_HUD_LENS;
+    if (!L || !L.el || L.el.hidden) return false;
+    var r = L.rect;   
+    if (!r) { if (!L.el.getBoundingClientRect) return false; r = L.el.getBoundingClientRect(); }   
+    return x >= r.left - 2 && x <= r.right + 2 && y >= r.top - 2 && y <= r.bottom + 2;
+  }
+  function zuHudLensIsFrame(el) { var tag = el && el.tagName ? String(el.tagName).toUpperCase() : ""; return tag === "IFRAME" || tag === "FRAME" || tag === "WEBVIEW"; }   
+  function zuHudLensHold(owner, onRelease, x, y) {
+    if (!zuHudLensAt(x, y)) return false;
+    
+
+    var under = typeof document !== "undefined" && document.elementFromPoint ? document.elementFromPoint(x, y) : null;
+    if (under && zuHudLensIsFrame(under)) return false;
+    var L = ZU_HUD_LENS;
+    L.hold = L.hold || {}; L.hold[owner] = onRelease;
+    L.lastX = x; L.lastY = y;   
+    if (!L.track) {
+      L.track = function (e) { zuHudLensTrack(e.clientX, e.clientY); };
+       
+      L.guard = function (e) {
+        if (e.type === "mouseover" ? zuHudLensIsFrame(e.target) : e.type === "mouseleave") zuHudLensRelease(true, e.clientX, e.clientY);
+      };
+      document.addEventListener("mousemove", L.track, true);
+      document.addEventListener("mouseover", L.guard, true);
+      (document.documentElement || document).addEventListener("mouseleave", L.guard);
+    }
+    return true;
+  }
+  function zuHudLensRelease(fire, x, y) {
+    var L = ZU_HUD_LENS;
+    if (!L || !L.hold) return;
+    if (!(x >= 0)) { x = L.lastX; y = L.lastY; }   
+    var holds = L.hold; L.hold = null;
+    if (L.track) {
+      document.removeEventListener("mousemove", L.track, true);
+      if (L.guard) { document.removeEventListener("mouseover", L.guard, true); (document.documentElement || document).removeEventListener("mouseleave", L.guard); L.guard = null; }
+      L.track = null;
+    }
+    if (!fire) return;
+    var run = function () { for (var k in holds) { try { holds[k](x, y); } catch (e) { } } };
+    if (typeof Promise === "function" && typeof Promise.resolve === "function") Promise.resolve().then(run);   
+    else run();
+  }
+  function zuHudLensTrack(x, y) {
+    ZU_HUD_LENS.lastX = x; ZU_HUD_LENS.lastY = y;
+    if (!zuHudLensAt(x, y)) {
+      var L = ZU_HUD_LENS, plot = L.plot, r = L.plotRect, inPlot = false;
+      if (!r && plot && plot.getBoundingClientRect) r = plot.getBoundingClientRect();
+      if (r) inPlot = x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+      zuHudLensRelease(!inPlot, x, y);
+    }
+  }
+   
+  function zuHudLensMoved() {
+    var L = ZU_HUD_LENS;
+    if (L && L.hold && !zuHudLensAt(L.lastX, L.lastY)) zuHudLensRelease(true, L.lastX, L.lastY);
+  }
   function zuHudLensHide() {
-    if (ZU_HUD_LENS && !ZU_HUD_LENS.el.hidden) ZU_HUD_LENS.el.hidden = true;
+    zuHudLensRelease(true);   
+    if (!ZU_HUD_LENS) return;
+    ZU_HUD_LENS.rect = null;
+    if (!ZU_HUD_LENS.el.hidden) ZU_HUD_LENS.el.hidden = true;
   }
   
 
@@ -15927,7 +16048,7 @@ function zuMktSettingsSync(panelEl) {
       (document.body || document.documentElement).appendChild(el);
       ZU_HUD_LENS = { el: el, plot: null, cache: {}, order: [], sel: null };   
     }
-    if (ZU_HUD_LENS.plot !== plot) { ZU_HUD_LENS.el.hidden = true; ZU_HUD_LENS.plot = plot; ZU_HUD_LENS.sel = null; }   
+    if (ZU_HUD_LENS.plot !== plot) { ZU_HUD_LENS.el.hidden = true; ZU_HUD_LENS.rect = null; ZU_HUD_LENS.plot = plot; ZU_HUD_LENS.sel = null; }   
     var lens = ZU_HUD_LENS.el;
      
     var lightOn = !!(plot.closest && plot.closest(".zu-light"));
@@ -15996,7 +16117,12 @@ function zuMktSettingsSync(panelEl) {
     }
     lens.style.left = Math.max(MG, Math.min(best.x, vw - lw - MG)).toFixed(1) + "px";
     lens.style.top = Math.max(MG, Math.min(best.y, vh - lh - MG > MG ? vh - lh - MG : MG)).toFixed(1) + "px";
+     
+    ZU_HUD_LENS.rect = { left: parseFloat(lens.style.left), top: parseFloat(lens.style.top), right: 0, bottom: 0 };
+    ZU_HUD_LENS.rect.right = ZU_HUD_LENS.rect.left + lw; ZU_HUD_LENS.rect.bottom = ZU_HUD_LENS.rect.top + lh;
+    ZU_HUD_LENS.plotRect = { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
     ZU_HUD_LENS.sel = zuHudLensSelKey(chart, pt);
+    zuHudLensMoved();
   }
   
 
@@ -16183,7 +16309,11 @@ function zuMktSettingsSync(panelEl) {
 
 
 
-  var ZU_HUD_PLACE_GAP = 8, ZU_HUD_PLACE_SAFE = 8, ZU_HUD_SPLIT_MIN = 200, ZU_HUD_SPLIT_MAX = 330, ZU_HUD_LOW_CHROME_FALLBACK = 154;
+
+  var ZU_HUD_PLACE_GAP = 8, ZU_HUD_PLACE_SAFE = 8;
+  
+
+  var ZU_HUD_SPLIT_MIN_FALLBACK = 150, ZU_HUD_SPLIT_MAX_FALLBACK = 245;
   
 
 
@@ -16193,34 +16323,93 @@ function zuMktSettingsSync(panelEl) {
     var px = function (v) { var n = parseFloat(v); return isFinite(n) ? n : 0; };
     return px(cs.paddingTop) + px(cs.paddingBottom) + px(cs.borderTopWidth) + px(cs.borderBottomWidth);
   }
+  function zuHudCssPx(cs, name, dflt) {
+    var v = cs && typeof cs.getPropertyValue === "function" ? parseFloat(cs.getPropertyValue(name)) : NaN;
+    return isFinite(v) && v > 0 ? v : dflt;
+  }
+  
+
+  function zuHudLowChromeOf(root, f, frame) {
+    var splitH = f && f.split && f.split.getBoundingClientRect ? f.split.getBoundingClientRect().height : 0, total = root.scrollHeight;
+    return total > splitH ? Math.max(0, total - splitH + frame) : 0;
+  }
+  
+
+
+
+
+
+
+
+
+
   function zuHudPlace(tipEl, anchor, align) {
     if (!tipEl || !anchor || !anchor.getBoundingClientRect || anchor.isConnected === false) return false;
     var root = tipEl.querySelector ? tipEl.querySelector(".zu-perf-hud") : null;
     if (!root || !tipEl.style || typeof tipEl.style.setProperty !== "function") return false;
     var r = anchor.getBoundingClientRect(), vw = window.innerWidth, vh = window.innerHeight, f = root.__zuHudFields;
-    var low = root.getAttribute("data-zu-hud-low") === "1";
-     
+    var cs = typeof window.getComputedStyle === "function" ? window.getComputedStyle(root) : null;   
     var frame = zuHudTipFrame(tipEl);
-    if (!low) tipEl.__zuHudNeedH = root.scrollHeight + frame;
-    else if (f && f.split && f.split.getBoundingClientRect) tipEl.__zuHudLowChrome = root.scrollHeight - f.split.getBoundingClientRect().height + frame;
-    var needH = tipEl.__zuHudNeedH > 0 ? tipEl.__zuHudNeedH : 0, chrome = tipEl.__zuHudLowChrome > 0 ? tipEl.__zuHudLowChrome : ZU_HUD_LOW_CHROME_FALLBACK;
+    var splitMax = zuHudCssPx(cs, "--zu-hud-split-h", ZU_HUD_SPLIT_MAX_FALLBACK), splitMin = Math.min(splitMax, zuHudCssPx(cs, "--zu-hud-split-min", ZU_HUD_SPLIT_MIN_FALLBACK));
+    var low = root.getAttribute("data-zu-hud-low") === "1", mode0 = (low ? "1" : "0") + (root.getAttribute("data-zu-hud-min") === "1" ? "1" : "0");
+    
+
+    var envSig = Math.round(tipEl.offsetWidth) + "|" + splitMax + "|" + (cs ? cs.fontSize + "|" + cs.fontFamily : "");
+    if (!low) { tipEl.__zuHudNeedH = root.scrollHeight + frame; tipEl.__zuHudNeedSig = envSig; }
+    else {
+      if (tipEl.__zuHudNeedSig !== envSig || !(tipEl.__zuHudNeedH > 0)) {   
+        var min0 = root.getAttribute("data-zu-hud-min");
+        root.setAttribute("data-zu-hud-low", "0"); if (min0 != null) root.removeAttribute("data-zu-hud-min");
+        tipEl.__zuHudNeedH = root.scrollHeight + frame;
+        root.setAttribute("data-zu-hud-low", "1"); if (min0 != null) root.setAttribute("data-zu-hud-min", min0);
+        tipEl.__zuHudNeedSig = envSig;
+      }
+      var lc = zuHudLowChromeOf(root, f, frame);
+      if (lc > 0) { tipEl.__zuHudLowChrome = lc; tipEl.__zuHudLowChromeSig = envSig; }
+    }
+    var needH = tipEl.__zuHudNeedH > 0 ? tipEl.__zuHudNeedH : 0, chromeMeasured = tipEl.__zuHudLowChrome > 0 && tipEl.__zuHudLowChromeSig === envSig;   
+    
+
+    var lowChrome = chromeMeasured ? tipEl.__zuHudLowChrome : Math.max(120, needH - splitMax - 35);
     var above = r.top - 2 * ZU_HUD_PLACE_GAP, below = vh - r.bottom - 2 * ZU_HUD_PLACE_GAP, tw = tipEl.offsetWidth;
     var side = needH <= above ? "above" : (needH <= below ? "below" : (above >= below ? "above" : "below"));
-    var maxH = Math.floor(side === "above" ? above : below);
-    var whole = false;
-    if (maxH < chrome + ZU_HUD_SPLIT_MIN) { whole = true; maxH = vh - 2 * ZU_HUD_PLACE_SAFE; }
-    var lowNow = !whole && maxH < needH;
-    var dispH = whole ? Math.min(needH, maxH) : (lowNow ? Math.min(maxH, chrome + Math.max(ZU_HUD_SPLIT_MIN, Math.min(ZU_HUD_SPLIT_MAX, maxH - chrome))) : needH);
-    var left = align === "center" ? r.left + r.width / 2 - tw / 2 : r.left;
-    left = Math.max(ZU_HUD_PLACE_SAFE, Math.min(left, vw - tw - ZU_HUD_PLACE_SAFE));
-    var top = whole ? ZU_HUD_PLACE_SAFE : (side === "above" ? r.top - dispH - ZU_HUD_PLACE_GAP : r.bottom + ZU_HUD_PLACE_GAP);
-    top = Math.max(ZU_HUD_PLACE_SAFE, Math.min(top, vh - dispH - ZU_HUD_PLACE_SAFE));
+    var avail = Math.floor(side === "above" ? above : below);
+    var lowNow = needH > avail && avail >= lowChrome + splitMin, whole = needH > avail && !lowNow, lowOrMin = lowNow || whole;
+    var maxH = avail;   
      
     if (tipEl.style.getPropertyValue("--zu-hud-max-h") !== maxH + "px") tipEl.style.setProperty("--zu-hud-max-h", maxH + "px");
-    if (lowNow && tipEl.style.getPropertyValue("--zu-hud-chrome") !== chrome + "px") tipEl.style.setProperty("--zu-hud-chrome", chrome + "px");
-    zuHudAria(root, "data-zu-hud-low", lowNow ? "1" : "0");
+    if (lowOrMin && tipEl.style.getPropertyValue("--zu-hud-chrome") !== lowChrome + "px") tipEl.style.setProperty("--zu-hud-chrome", lowChrome + "px");
+    zuHudAria(root, "data-zu-hud-low", lowOrMin ? "1" : "0");
+    zuHudAria(root, "data-zu-hud-min", whole ? "1" : "0");
+    if (lowOrMin && !chromeMeasured) {   
+      var lc2 = zuHudLowChromeOf(root, f, frame);
+      if (lc2 > 0) {
+        tipEl.__zuHudLowChrome = lc2; tipEl.__zuHudLowChromeSig = envSig; lowChrome = lc2;
+        var lowNow2 = needH > avail && avail >= lowChrome + splitMin, whole2 = needH > avail && !lowNow2, lowOrMin2 = lowNow2 || whole2;
+        if (lowOrMin2 && tipEl.style.getPropertyValue("--zu-hud-chrome") !== lowChrome + "px") tipEl.style.setProperty("--zu-hud-chrome", lowChrome + "px");   
+        if (lowOrMin2 !== lowOrMin || whole2 !== whole) {
+          zuHudAria(root, "data-zu-hud-low", lowOrMin2 ? "1" : "0");
+          zuHudAria(root, "data-zu-hud-min", whole2 ? "1" : "0");
+          lowOrMin = lowOrMin2; whole = whole2;
+        }
+      }
+    }
+     
+    var th = tipEl.getBoundingClientRect().height;
+    if (!(th > 0)) th = lowOrMin ? lowChrome + Math.max(splitMin, Math.min(splitMax, avail - lowChrome)) : needH;   
+    var left = align === "center" ? r.left + r.width / 2 - tw / 2 : r.left;
+    left = Math.max(ZU_HUD_PLACE_SAFE, Math.min(left, vw - tw - ZU_HUD_PLACE_SAFE));
+    var top = side === "above" ? r.top - th - ZU_HUD_PLACE_GAP : r.bottom + ZU_HUD_PLACE_GAP;
+    top = Math.max(ZU_HUD_PLACE_SAFE, Math.min(top, vh - th - ZU_HUD_PLACE_SAFE));
     tipEl.style.left = Math.round(left) + "px";
     tipEl.style.top = Math.round(top) + "px";
+    
+
+    if ((lowOrMin ? "1" : "0") + (whole ? "1" : "0") !== mode0 && root.__zuHudHud && !root.__zuHudPlaceResync) {
+      root.__zuHudPlaceResync = true;
+      try { zuHudResync(root.__zuHudHud, root); } catch (e) { }
+      root.__zuHudPlaceResync = false;
+    }
     return true;
   }
    
@@ -16228,7 +16417,11 @@ function zuMktSettingsSync(panelEl) {
     if (!tipEl || !tipEl.style || typeof tipEl.style.removeProperty !== "function") return;
     tipEl.style.removeProperty("--zu-hud-max-h");
     tipEl.style.removeProperty("--zu-hud-chrome");
-    tipEl.__zuHudNeedH = 0; tipEl.__zuHudLowChrome = 0;
+    tipEl.__zuHudNeedH = 0; tipEl.__zuHudLowChrome = 0; tipEl.__zuHudNeedSig = ""; tipEl.__zuHudLowChromeSig = "";
+    
+
+    var root = tipEl.querySelector ? tipEl.querySelector(".zu-perf-hud") : null;
+    if (root) { zuHudAria(root, "data-zu-hud-low", "0"); zuHudAria(root, "data-zu-hud-min", "0"); }
   }
    
   function zuHudPlaceTps(tipEl, anchor) {
@@ -16269,13 +16462,18 @@ function zuMktSettingsSync(panelEl) {
       var v = by ? (r.share == null ? "—" : r.share.toFixed(1) + "%") : (r.tps == null ? "—" : r.tps.toFixed(1));
       var alt = by ? (r.tps == null ? "—" : r.tps.toFixed(1)) : (r.share == null ? "—" : r.share.toFixed(1) + "%");
       var frac = by ? (maxS > 0 && r.share != null ? r.share / maxS : 0) : (maxT > 0 && r.tps != null ? r.tps / maxT : 0);
+      var spT = r.share == null ? "—" : r.share.toFixed(1) + "%", tpT = r.tps == null ? "—" : r.tps.toFixed(1);
+      
+
       var title = (r.provider ? r.provider + " / " : "") + r.name + " · " + L("请求 ", "requests ") + r.requests +
-        (r.eligible ? " · " + L("有效 ", "valid ") + r.eligible : "");
+        (r.eligible ? " · " + L("有效 ", "valid ") + r.eligible : "") + " · " + L("占比 ", "share ") + spT;
+      var aria = L("第 ", "# ") + (i + 1) + L(" 名，", ", ") + r.name + (r.provider ? L("，", ", ") + L("提供商 ", "provider ") + r.provider : "") +
+        "，" + L("平均速度 ", "average speed ") + tpT + L("，请求占比 ", ", request share ") + spT;
       var on = cmp ? r.inCompare : r.selected;   
       h += '<button type="button" class="zu-hud-btn zu-hud-rank-row' + (r.isLast ? " zu-hud-rk-last" : "") + '" role="option" data-zu-hud-act="pick"' + (r.isLast ? ' data-zu-hud-last="1"' : "") + (r.color ? ' style="--zu-rk-tint:color-mix(in srgb, ' + zuHudEsc(r.color) + ' 16%, transparent)"' : "") + ' data-zu-hud-key="' + zuHudEsc(zuHudKeyAttr(r.key)) +
-        '" data-zu-hud-rk="' + i + '" aria-pressed="' + (on ? "true" : "false") + '" aria-selected="' + (on ? "true" : "false") + '" title="' + zuHudEsc(title) + '">' +
+        '" data-zu-hud-rk="' + i + '" aria-pressed="' + (on ? "true" : "false") + '" aria-selected="' + (on ? "true" : "false") + '" aria-label="' + zuHudEsc(aria) + '" title="' + zuHudEsc(title) + '">' +
         '<span class="zu-hud-rk-data"><span><em class="zu-hud-rk-em">' + (cmp ? (r.inCompare ? "✓" : "□") : String(i + 1)) + "</em>" +
-        '<i class="zu-hud-dot"' + (r.color ? ' style="background:' + zuHudEsc(r.color) + '"' : "") + ' aria-hidden="true"></i><span class="zu-hud-rk-name">' + zuHudEsc(zuHudRankName(r)) + "</span></span>" +
+        '<i class="zu-hud-dot"' + (r.color ? ' style="background:' + zuHudEsc(r.color) + '"' : "") + ' aria-hidden="true"></i><span class="zu-hud-rk-nm"><span class="zu-hud-rk-name">' + zuHudEsc(zuHudRankName(r)) + '</span><span class="zu-hud-rk-fit" aria-hidden="true"></span></span></span>' +
         '<b>' + zuHudEsc(v) + '</b><span class="zu-hud-share">' + zuHudEsc(alt) + "</span></span>" +
         '<span class="zu-hud-rk-track" aria-hidden="true">' + (frac > 0 ? '<span class="zu-hud-rk-fill" style="width:' + (frac * 100).toFixed(1) + "%" + (r.color ? ";background:" + zuHudEsc(r.color) : "") + '"></span>' : "") + "</span></button>";
     }
@@ -16349,13 +16547,249 @@ function zuMktSettingsSync(panelEl) {
   }
   
 
+  
+
+
+
+
+
+
+
+
+  var ZU_HUD_FIT = { cv: null, ctx: null, map: {}, order: [], max: 800, fonts: {}, epoch: 0, seg: null, segOk: null };
+  var ZU_HUD_FIT_VER = 3;   
+   
+  function zuHudFontsChanged() { ZU_HUD_FIT.epoch++; ZU_HUD_FIT.map = {}; ZU_HUD_FIT.order = []; ZU_HUD_FIT.fonts = {}; }
+   
+  function zuHudFitFont(el, weight) {
+    var cs = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
+    var px = cs ? parseFloat(cs.fontSize) || 0 : 0; if (!(px > 0)) px = 12;
+    var fam = cs && cs.fontFamily ? cs.fontFamily : "sans-serif", style = cs && cs.fontStyle ? cs.fontStyle : "normal", ls = cs && cs.letterSpacing && cs.letterSpacing !== "normal" ? cs.letterSpacing : "0px";
+    return { px: px, letterSpacing: ls, css: style + " " + (weight || 500) + " " + px + "px " + fam,
+      key: style + "|" + (weight || 500) + "|" + px + "|" + fam + "|" + ls + "|" + ZU_HUD_FIT.epoch };
+  }
+   
+  function zuHudFitMeasurer(font) {
+    var m = ZU_HUD_FIT.fonts[font.key];
+    if (m) return m;
+    try {
+      if (!ZU_HUD_FIT.cv && typeof document !== "undefined" && document.createElement) {
+        ZU_HUD_FIT.cv = document.createElement("canvas");
+        ZU_HUD_FIT.ctx = ZU_HUD_FIT.cv && typeof ZU_HUD_FIT.cv.getContext === "function" ? ZU_HUD_FIT.cv.getContext("2d") : null;
+      }
+    } catch (e) { ZU_HUD_FIT.ctx = null; }
+    var ctx = ZU_HUD_FIT.ctx;
+    if (!ctx || typeof ctx.measureText !== "function") return null;
+    var digitMax = 0, digitW = {};
+    try {
+      ctx.font = font.css;
+      if (typeof ctx.letterSpacing === "string") ctx.letterSpacing = font.letterSpacing;   
+      
+
+      for (var dg = 0; dg < 10; dg++) { var dw = ctx.measureText(String(dg)).width; digitW[dg] = dw; if (dw > digitMax) digitMax = dw; }
+    } catch (e2) { return null; }
+    m = function (t) {
+      var w = ctx.measureText(t).width;
+      for (var i = 0; i < t.length; i++) { var cd = t.charCodeAt(i) - 48; if (cd >= 0 && cd <= 9 && digitMax > digitW[cd]) w += digitMax - digitW[cd]; }
+      return w;
+    };
+    var keys = Object.keys(ZU_HUD_FIT.fonts);
+    if (keys.length >= 8) delete ZU_HUD_FIT.fonts[keys[0]];   
+    ZU_HUD_FIT.fonts[font.key] = m;
+    return m;
+  }
+   
+  function zuHudGraphemes(text) {
+    if (ZU_HUD_FIT.segOk === null) {
+      try { ZU_HUD_FIT.seg = typeof Intl !== "undefined" && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : false; } catch (e) { ZU_HUD_FIT.seg = false; }
+      ZU_HUD_FIT.segOk = !!ZU_HUD_FIT.seg;
+    }
+    if (ZU_HUD_FIT.seg) { var out = []; for (const x of ZU_HUD_FIT.seg.segment(text)) out.push(x.segment); return out; }   
+    return Array.from(text);
+  }
+  function zuHudTokens(text) {   
+    var toks = [], re = /[^\s\-.\/]+/g, mt;
+    while ((mt = re.exec(text))) toks.push({ s: mt.index, t: mt[0] });
+    return toks;
+  }
+  
+
+  function zuHudFitName(measure, text, avail, fontKey) {
+    var key = "f" + ZU_HUD_FIT_VER + "\x1f" + (fontKey || "") + "\x1f" + text.length + ":" + text + "\x1f" + Math.round(avail * 2), hit = ZU_HUD_FIT.map[key];
+    if (hit !== undefined) return hit;
+    var out = text, EL = "\u2026", fit = function (t) { return measure(t) <= avail; };
+    if (!fit(text)) {
+      out = EL;
+      var toks = zuHudTokens(text);
+      if (toks.length && fit(EL)) {
+        var k, suf, fam = toks[0].t, best = null;
+        
+
+        for (var fi = 0; fi < 2; fi++) {
+          var fk = fi === 0 ? 1 : (toks.length > 2 && toks[1].t.length <= 4 && toks[1].t.indexOf(EL) < 0 ? 2 : -1);
+          if (fk < 0) continue;
+          var f2 = text.slice(0, toks[fk - 1].s) + toks[fk - 1].t;
+          for (k = fk; k < toks.length; k++) {
+            suf = text.slice(toks[k].s).replace(/^[\s\-.\u2026]+/, "");
+            if (!suf) continue;
+            if (fit(f2 + EL + suf)) { var score = fk + (toks.length - k); if (!best || score > best.score) best = { text: f2 + EL + suf, score: score }; break; }
+          }
+        }
+        if (best) out = best.text;
+        if (out === EL) {   
+          var g = zuHudGraphemes(fam), last = toks[toks.length - 1].t, lo = 0, hi = g.length, mid, n = 0;
+          var head = function (c) { return g.slice(0, c).join(""); };
+          if (fit(EL + last)) { while (lo <= hi) { mid = (lo + hi) >> 1; if (fit(head(mid) + EL + last)) { n = mid; lo = mid + 1; } else hi = mid - 1; } out = head(n) + EL + last; }
+          else { lo = 1; while (lo <= hi) { mid = (lo + hi) >> 1; if (fit(head(mid) + EL)) { n = mid; lo = mid + 1; } else hi = mid - 1; } out = head(n) + EL; }
+        }
+      }
+    }
+    if (ZU_HUD_FIT.order.length >= ZU_HUD_FIT_MAX) { delete ZU_HUD_FIT.map[ZU_HUD_FIT.order.shift()]; }   
+    ZU_HUD_FIT.map[key] = out; ZU_HUD_FIT.order.push(key);
+    return out;
+  }
+  var ZU_HUD_FIT_MAX = 800;
+  
+
+
+  function zuHudFitDistinct(measure, full, peers, avail, fontKey) {
+    var toks = zuHudTokens(full), EL = "\u2026", k, p;
+    if (!toks.length) return null;
+    var pt = peers.map(zuHudTokens), lead = 0, tail = 0;
+    for (k = 0; k < toks.length; k++) { var same = true; for (p = 0; p < pt.length; p++) if (!pt[p][k] || pt[p][k].t !== toks[k].t) { same = false; break; } if (!same) break; lead++; }
+    for (k = 0; k < toks.length - lead; k++) { var same2 = true; for (p = 0; p < pt.length; p++) { var o = pt[p][pt[p].length - 1 - k]; if (!o || o.t !== toks[toks.length - 1 - k].t) { same2 = false; break; } } if (!same2) break; tail++; }
+    if (lead + tail >= toks.length) return null;
+    var lastMid = toks[toks.length - 1 - tail], mStart = toks[lead].s;
+    if (lead > 0 && toks[lead - 1].t.length <= 3) mStart = toks[lead - 1].s;   
+    var mid = full.slice(mStart, lastMid.s + lastMid.t.length);
+    var g = zuHudGraphemes(toks[0].t), fit = function (t) { return measure(t) <= avail; }, head = function (c) { return g.slice(0, c).join(""); };
+    for (var e = toks.length; e >= toks.length - tail; e--) {
+      var suf = e > toks.length - tail ? full.slice(toks[toks.length - tail].s, toks[e - 1].s + toks[e - 1].t.length) : "";
+      var lo = 0, hi = g.length, n = -1, m2, cand;
+      while (lo <= hi) { m2 = (lo + hi) >> 1; cand = head(m2) + EL + mid + (suf ? EL + suf : ""); if (fit(cand)) { n = m2; lo = m2 + 1; } else hi = m2 - 1; }
+      if (n >= 0) { var txt = head(n) + EL + mid + (suf ? EL + suf : ""); if (txt !== full) return txt; }
+    }
+    return null;
+  }
+   
+  function zuHudFitBalanced(measure, full, avail) {
+    var g = zuHudGraphemes(full), EL = "\u2026", a = 0, b = g.length, mid, best = full;
+    while (a <= b) { mid = (a + b) >> 1; var cand = g.slice(0, Math.ceil(mid / 2)).join("") + EL + g.slice(g.length - (mid >> 1)).join(""); if (cand.length < full.length && measure(cand) <= avail) { best = cand; a = mid + 1; } else b = mid - 1; }
+    return best;
+  }
+   
+  function zuHudFitUnique(measure, full, peers, avail, fontKey, owner) {
+    var has = function (t) { return Object.prototype.hasOwnProperty.call(owner, t); };
+    var d = zuHudFitDistinct(measure, full, peers, avail, fontKey);
+    if (d && !has(d)) return d;
+    var g = zuHudGraphemes(full), EL = "\u2026", n = g.length;
+    for (var drop = 0; drop < n; drop++) {
+      var keep = n - drop, cand = g.slice(0, Math.ceil(keep / 2)).join("") + EL + g.slice(n - (keep >> 1)).join("");
+      if (cand !== full && measure(cand) <= avail && !has(cand)) return cand;
+    }
+    return null;
+  }
+   
+  function zuHudFitApply(rows, fontKey, measure, width) {
+    var base = {}, byFull = {}, full, i;
+    for (i = 0; i < rows.length; i++) { full = rows[i].full; if (byFull[full] === undefined) { byFull[full] = zuHudFitName(measure, full, width, fontKey); base[full] = []; } base[full].push(i); }
+    var groups = {};
+    for (full in base) { var t0 = byFull[full]; if (t0 !== full) (groups[t0] = groups[t0] || []).push(full); }
+    var fits = {};
+    for (var t in groups) {
+      if (groups[t].length < 2) continue;   
+      var mem = groups[t].slice().sort();
+      var used = {};
+      for (i = 0; i < mem.length; i++) {   
+        var f1 = mem[i], others = mem.filter(function (x) { return x !== f1; });
+        var d = zuHudFitDistinct(measure, f1, others, width, fontKey), bal = d && !used[d] ? d : zuHudFitBalanced(measure, f1, width);
+        var txt = used[bal] && d && !used[d] ? d : bal;
+        used[txt] = 1; fits[f1] = txt;
+      }
+    }
+    for (full in base) if (fits[full] === undefined) fits[full] = byFull[full];
+    
+
+    var owner = {};
+    for (i = 0; i < rows.length; i++) {
+      var fu = rows[i].full, tx = fits[fu];
+      if (Object.prototype.hasOwnProperty.call(owner, tx) && owner[tx] !== fu) { var alt = zuHudFitUnique(measure, fu, [owner[tx]], width, fontKey, owner); if (alt) { tx = alt; fits[fu] = alt; } }
+      owner[tx] = fu;
+    }
+    for (i = 0; i < rows.length; i++) {   
+      var it = rows[i], txt2 = fits[it.full], clip = txt2 !== it.full;
+      if (clip) { if (it.el.textContent !== txt2) it.el.textContent = txt2; }
+      else if (it.el.__zuHudFitDirty) it.el.textContent = it.full;
+      it.el.__zuHudFitDirty = clip;
+      if (it.clip && it.clip.classList.contains("zu-hud-rk-clip") !== clip) it.clip.classList.toggle("zu-hud-rk-clip", clip);
+    }
+    return fits;
+  }
+  
+
+  function zuHudFitNames(list, sig, setSig, filtered, env) {
+    if (!list || !list.querySelectorAll || !list.querySelector) return;
+    if (!sig) { list.__zuHudFitSig = ""; return; }
+    var font = zuHudFitFont(list.querySelector(".zu-hud-rk-name") || list, 500);
+    zuHudGraphemes("");   
+    var stamp = sig + "@" + font.key + "#" + ZU_HUD_FIT.segOk + "@" + (env || "na");   
+    if (list.__zuHudFitSig === stamp) return;   
+    var rows = list.__zuHudFitRows;
+    if (!rows || list.__zuHudFitRowsSig !== sig) {   
+      var nms = list.querySelectorAll(".zu-hud-rk-nm"); rows = [];
+      for (var i = 0; i < nms.length; i++) { var fullEl = nms[i].querySelector(".zu-hud-rk-name"), fitEl = nms[i].querySelector(".zu-hud-rk-fit"); if (fullEl && fitEl) rows.push({ nm: nms[i], el: fitEl, full: fullEl.textContent, clip: nms[i], fitEl: fitEl, fullEl: fullEl }); }
+      list.__zuHudFitRows = rows; list.__zuHudFitRowsSig = sig;
+    }
+    if (!rows.length) { list.__zuHudFitSig = stamp; return; }
+    var width = rows[0].nm.clientWidth;   
+    if (!(width > 0)) return;             
+    var measure = zuHudFitMeasurer(font);
+    list.__zuHudFitSig = stamp;
+    if (!measure) return;                 
+    var avail = Math.max(0, width - 0.5), plan = list.__zuHudFitPlan, usePlan = plan && plan.font === font.key && plan.width === width && setSig && plan.setSig === setSig;   
+    if (usePlan && rows.every(function (r) { return typeof plan.fits[r.full] === "string"; })) {   
+      for (var j = 0; j < rows.length; j++) { var it = rows[j], txt = plan.fits[it.full], clip = txt !== it.full;
+        if (clip) { if (it.el.textContent !== txt) it.el.textContent = txt; } else if (it.el.__zuHudFitDirty) it.el.textContent = it.full;
+        it.el.__zuHudFitDirty = clip; if (it.clip.classList.contains("zu-hud-rk-clip") !== clip) it.clip.classList.toggle("zu-hud-rk-clip", clip); }
+      return;
+    }
+    var fits = zuHudFitApply(rows, font.key, measure, avail);
+    if (!filtered && setSig) list.__zuHudFitPlan = { setSig: setSig, font: font.key, width: width, fits: fits };
+  }
+  
+
+
+  function zuHudFitChips(row, sig, env) {
+    if (!row || !row.querySelectorAll || !row.querySelector) return;
+    if (!sig) { row.__zuHudFitSig = ""; return; }
+    var first = row.querySelector(".zu-hud-chip span");
+    if (!first) { row.__zuHudFitSig = ""; return; }
+    var font = zuHudFitFont(first, 500), stamp = sig + "@" + font.key + "@" + (env || "na");
+    if (row.__zuHudFitSig === stamp) return;
+    var rowW = row.clientWidth;
+    if (!(rowW > 0)) return;   
+    var chips = row.querySelectorAll(".zu-hud-chip");
+    if (!(row.__zuHudChipChrome >= 0)) row.__zuHudChipChrome = Math.max(0, chips[0].clientWidth - first.clientWidth);
+    row.__zuHudFitSig = stamp;
+    var measure = zuHudFitMeasurer(font);
+    if (!measure) return;
+    var avail = Math.max(0, Math.min(230, rowW * 0.32) - row.__zuHudChipChrome - 0.5);
+    var rows = [];   
+    for (var i = 0; i < chips.length; i++) {
+      var sp = chips[i].querySelector("span");
+      if (!sp) continue;
+      if (sp.__zuHudFull === undefined) sp.__zuHudFull = sp.textContent;
+      rows.push({ el: sp, full: sp.__zuHudFull, clip: null });
+    }
+    zuHudFitApply(rows, font.key, measure, avail);
+  }
   function zuHudSync(container, m, hud) {
     if (!container || !m) return false;
     var root = container.classList && container.classList.contains("zu-perf-hud") ? container
       : (container.querySelector ? container.querySelector(".zu-perf-hud") : null);
     if (!root) return false;
     var f = zuHudFields(root), i;
-    if (hud) hud.root = root;
+    if (hud) { hud.root = root; root.__zuHudHud = hud; }   
     zuHudAria(root, "data-zu-hud-state", m.state);
     zuHudAria(root, "data-zu-hud-view", m.view || "state");
     zuHudAria(root, "data-zu-hud-enrich", m.enrich);
@@ -16386,6 +16820,7 @@ function zuMktSettingsSync(panelEl) {
       if (f.modelsLine.__zuHudSig !== sig) {
         f.modelsLine.__zuHudSig = sig;
         f.modelsLine.innerHTML = zuHudLegendHtml(m);
+        f.modelsLine.__zuHudChipChrome = -1;   
       }
       var chips = f.modelsLine.querySelectorAll(".zu-hud-chip"), ck;
       for (ck = 0; ck < chips.length; ck++) {   
@@ -16395,6 +16830,9 @@ function zuMktSettingsSync(panelEl) {
       if (hud) zuHudWireFocus(f.modelsLine, hud, ".zu-hud-chip");
     }
     zuHudHidden(f.modelsLine, !ml);
+     
+    var fitEnv = (typeof window !== "undefined" && window && window.innerWidth ? Math.round(window.innerWidth) : "na") + "|" + (root && root.getAttribute && root.getAttribute("data-zu-hud-min") === "1" ? 1 : 0);
+    if (ml && f.modelsLine) zuHudFitChips(f.modelsLine, (f.modelsLine.__zuHudSig || "") + "#" + ml, fitEnv);   
     
 
 
@@ -16425,6 +16863,11 @@ function zuMktSettingsSync(panelEl) {
       zuHudHidden(f["stat-" + i], !showStats);
       zuHudText(f["statL-" + i], lab ? L(lab[0], lab[1]) : "");
       zuHudText(f["statV-" + i], sv);
+      if (i === 3 && m.stats && lab) {   
+        var lab4 = m.statsLabels && m.statsLabels[4] ? m.statsLabels[4] : null, raw4 = m.stats.models;
+        var sv4 = lab4 && zuHudIsNum(raw4) ? zuHudTokText(raw4, null) : "—";
+        zuHudAria(f["statV-3"], "data-zu-hud-v2", sv4); zuHudAria(f["statL-3"], "data-zu-hud-l2", lab4 ? L(lab4[0], lab4[1]) : "");
+      }
       var svc = raw == null || sv === "—" ? "" : "zu-hud-c-" + zuHudToneOf(i);
       if (f["statV-" + i].className !== svc) f["statV-" + i].className = svc;
     }
@@ -16465,6 +16908,7 @@ function zuMktSettingsSync(panelEl) {
     }
     if (f.rankList) {
       var rsig = rk ? rk.rows.map(function (r) { return r.key + "," + r.tps + "," + r.share + "," + r.selected + "," + r.inCompare + "," + r.color + "," + r.isLast + "," + !!r.dup; }).join("|") + "#" + rk.sort + "#" + rk.loaded + "#" + !!rk.fail + "#" + rk.query + "#" + cmpOn + "#" + (m.chart.avg ? m.chart.avg.tps : "") : "none";
+      var rset = rk ? rk.rows.map(function (r) { return r.key; }).join(",") + "#" + !!rk.loaded + "#" + !!rk.fail : "";   
       if (f.rankList.__zuHudSig !== rsig) {
         var st0 = f.rankList.scrollTop;
         f.rankList.innerHTML = rk ? zuHudRankRowsHtml(m) : "";
@@ -16477,6 +16921,8 @@ function zuMktSettingsSync(panelEl) {
         var rcn = "zu-hud-btn zu-hud-rank-row" + (rrows[rr].getAttribute("data-zu-hud-last") === "1" ? " zu-hud-rk-last" : "") + (m.chart.focusModel && zuHudKeyOfEl(rrows[rr]) === m.chart.focusModel ? " zu-hud-lit" : "");
         if (rrows[rr].className !== rcn) rrows[rr].className = rcn;
       }
+      zuHudFitNames(f.rankList, rsig, rset, !!(rk && rk.query), fitEnv);   
+      zuHudAria(f.rankList, "aria-multiselectable", cmpOn ? "true" : "false");   
       if (hud && hud.locateAt) {   
         hud.locateAt = 0;
         var lrow = f.rankList.querySelector('[data-zu-hud-last="1"]');
@@ -16524,6 +16970,16 @@ function zuMktSettingsSync(panelEl) {
       } else {
         if (f.chart.getAttribute("data-zu-hud-skel") !== null && typeof f.chart.removeAttribute === "function") f.chart.removeAttribute("data-zu-hud-skel");
         if (f.chart.__zuHudSkelBars && f.chart.__zuHudSkelBars.parentNode === f.chart) f.chart.removeChild(f.chart.__zuHudSkelBars);
+      }
+      
+
+
+      var ph = f.plot.clientHeight;
+      if (ph > 0) {
+        var basePx = typeof getComputedStyle === "function" ? parseFloat(getComputedStyle(f.plot).fontSize) || 12 : 12, labPx = basePx * 0.75;   
+        var rows = m.chart.mode === "none" ? 1 : zuHudLabelRows(m.chart, f.plot.clientWidth, labPx);
+        var needTop = 8 + 4 + labPx + 2 + (rows - 1) * (labPx + 3), yp = Math.max(ZU_HUD_YPAD, Math.ceil(needTop / ph * 1000) / 10);
+        if (m.chart.ypad !== yp) m.chart.ypad = yp;
       }
       zuHudSpark(f.plot, m.chart);
       zuHudPlotSync(f.plot, m.chart, hud);
@@ -66815,7 +67271,9 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v871";   // v870 old → v871 new（SnowTale 卡顿双修（2026-12-21 深夜取证批）：R1 宿主读链——祖先布局趟内解析一次（layoutOf 缓存）＋屏外文本块按几何早剔除，重读不再逐层重复 getComputedStyle；R2 雪景背板——canvas 像素预算 8M→4.5M 且挂载/跨屏按 limitSnowPixels 再钳制；主题包 Core 热换只标记 data-zu-theme-released 不发 dispose 时，实例自查标记兜底拆会话与监听（防隐藏窗口旧读链滞留）；目录 snowtale 1.5.3→1.5.4 登记）
+    var VERSION = "v872";   // v871 old → v872 new（撞号顺延：本线二轮原选 v854，第一次合并主线时顺延的 v866 又被主线占用，再顺延到 v872；生成性能浮层紧凑化二轮：定位与样式共用同一对档位属性、三级高度策略都不盖锚点、低高度态自然高按布局环境签名失效；极低高度档改为只占锚点一侧并内部滚动（盖住速度格会让浮层反复开关直到卡死）；窄屏分档改按 HUD 内容宽 650／540／440，请求数与模型数并成一格、占比排序入口保留；字号可读性下限与统计行高随字号；模型名适配缓存键带字体签名、榜单级消歧、字素安全截断、行按钮补完整 aria-label、读取改两级缓存；气泡走廊——指针移进伸出浮层的气泡不再丢悬停；二轮审查修复随本 PR 进 main：极低高度档收得起、气泡走廊不跨子文档、外框缓存与名字适配随布局环境失效、图例 chip 消歧与整表查重）
+    
+    
     
     
     
@@ -77496,7 +77954,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
       var force = arguments[2] === true;
       if (el && el.__zuTipStale) liveTipRefresh(el);
       var t = el && el.__tip;
-      if (!t) { if (typeof statChartClose === "function") statChartClose(); tip.style.display = "none"; tipFor = null; return; }
+      if (!t) { if (typeof statChartClose === "function") statChartClose(); tip.style.display = "none"; if (typeof zuHudUnplace === "function") zuHudUnplace(tip); tipFor = null; return; }   
        
       if (!force && t === tipSig && tip.style.display === "block") {
         if (typeof statChartMount === "function") statChartMount();
@@ -77835,6 +78293,12 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
         subPopCancelHide();
         return;
       }
+       
+      if (typeof zuHudIsOpen === "function" && zuHudIsOpen() && typeof zuHudLensAt === "function" && zuHudLensAt(e.clientX, e.clientY)) {
+        mouseInBar = true;
+        cancelTipGrace();
+        return;
+      }
       
 
       if (subPopOpen()) {
@@ -77969,6 +78433,12 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
       tipHoverCancel();
       if (!tipFor) return;
        
+      if (typeof zuHudLensHold === "function" && zuHudLensHold("tip", function (lx, ly) {
+        var el = document.elementFromPoint(lx, ly);
+        if (el && tip.contains(el)) return;   
+        tipLeaveAt(lx, ly);
+      }, x, y)) return;
+       
       if (typeof lastTipDownAt !== "undefined" && lastTipDownAt &&
           Date.now() - lastTipDownAt < 1200) return;
       if (x <= 1 || x >= innerWidth - 2 || y <= 1 || y >= innerHeight - 2) {
@@ -78007,6 +78477,10 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
     tip.addEventListener("pointerdown", zuHudActivate);
     tip.addEventListener("keydown", zuHudKeydown);
     tip.addEventListener("focusin", zuHudFocusIn);
+     
+    if (typeof document.fonts !== "undefined" && document.fonts && document.fonts.addEventListener && typeof zuHudFontsChanged === "function") {
+      listenGlobal(document.fonts, "loadingdone", function () { zuHudFontsChanged(); });
+    }
     
 
     tip.addEventListener("keydown", zuHudEscCapture, true);
