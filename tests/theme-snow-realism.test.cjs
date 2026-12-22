@@ -19,6 +19,9 @@ function loadPhysics() {
   const ctx = { console, Math, JSON, Object, Array, Number, String, Set, Map, Float64Array, TypeError };
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/10-snow-physics.js"), "utf8"), ctx, { filename: "10-snow-physics.js" });
+  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/17-mpm-solver.js"), "utf8"), ctx, { filename: "17-mpm-solver.js" });
+  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/18-mpm-patches.js"), "utf8"), ctx, { filename: "18-mpm-patches.js" });
+  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/16-wind-field.js"), "utf8"), ctx, { filename: "16-wind-field.js" });
   vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/43-decor-layout.js"), "utf8"), ctx, { filename: "43-decor-layout.js" });   // SnowFX v2：分配器与物理同属一个工厂作用域
   return ctx;
 }
@@ -28,6 +31,8 @@ function loadSceneBundle() {
   vm.createContext(ctx);
   for (const rel of [
     "src/theme-pack/snowtale/10-snow-physics.js",
+    "src/theme-pack/snowtale/16-wind-field.js",
+    "src/theme-pack/snowtale/18-mpm-patches.js",
     "src/theme-pack/snowtale/39-snow-display.js",
     "src/theme-pack/snowtale/40-scene-assets.js",
     "src/theme-pack/snowtale/41-scene-pile-mesh.js",

@@ -8,6 +8,9 @@ var RAX_SNOW_TARGET_BUDGET_MS = 1000 / 60;
  * 再用出生相位把用量摊满全部变体（相位出生即定、逐帧不变，同一片雪永远同一枚变体）。
  * 例外：bokeh／streak 的子帧按深度／速度选档（39 的 tier 函数），档位即变体。 */
 var RAX_FLAKE_KIND_VARIANTS = { soft: 16, floc: 16, crys: 8, bokeh: 4, streak: 4 };
+/* SnowFX 5.0（goal 6.2）：近层视觉直径放大 ×1.15——让约 2% 的片自然滑过 14px 虚焦起点进入连续 bokeh
+ * 带。只放大渲染口径：物理 diameter 与质量序列保持 1.3.2（固定种子账本回归逐位不变）。 */
+var RAX_FLAKE_NEAR_VIS_BOOST = 1.15;
 /* SnowFX 4.1 · F2：拖影/虚焦的共享阈值（与 39 的映射函数同一套判据，字面值两处对账——
  * 本文件可能在不含 39 的夹具里单独装载）。虚焦连续带：直径 ≥14px 起过渡、22px 完全虚焦
  * （旧版 ≥22 一刀切，已改 smoothstep）。 */
@@ -98,6 +101,8 @@ function raxCreateSnowTaleScene(opts) {
   var icicleStripTex = null, icicleNeedleTex = [], visitorDrawn = 0, lastDecorSig = null;
   var pileMesh = null, snowmanLayer = null, snowmanGfx = null, cannonGfx = null, ladderGfx = null, meteorGfx = null, sleighGfx = null;
   var plowBox = null, plowSprite = null, plowWaveGfx = null, plowWheels = [], plowBeacon = null;
+  /* SnowFX 5.0 铲雪车视觉状态：平滑朝向（禁瞬间 flipX）、按真实行驶距离累积的轮转角、本帧时长。 */
+  var plowFace = { dir: NaN, region: -1 }, plowSpinAccum = 0, renderFrameDt = 1 / 60;
   var groundPlowBox = null, groundPlowSprite = null, groundPlowWaveGfx = null, groundPlowWheels = [];
   var fogSprite = null;   /* F13：单张预烘焙雾条 Sprite，每帧只改 alpha／位置（无纹理上传） */
   var lightBuf = [];      /* 统一光照：本帧的光源请求，flushLights 按优先级取前 12 */
@@ -253,6 +258,7 @@ function raxCreateSnowTaleScene(opts) {
         if (!insideAnySurface(f.x, f.y)) continue;
       }
       var diam = Number.isFinite(f.diameter) && f.diameter > 0 ? f.diameter : (f.layer === 0 ? 1.2 : f.layer === 1 ? 2.6 : 4.8);
+      if (f.layer === 2) diam = Math.min(26, diam * RAX_FLAKE_NEAR_VIS_BOOST);   /* 渲染口径极近景（见常量注释） */
       var renderedPx = diam * dpr;
       var kind = f.vKind || (f.sparkle ? "crys" : f.layer === 0 ? "soft" : "floc");
       if (kind === "crys" && renderedPx < 11.5) kind = "floc";
@@ -263,13 +269,20 @@ function raxCreateSnowTaleScene(opts) {
       var zNorm = raxSnowFlakeZ(diam);
       var streakAngle = 0, streakStretch = 1, bokehAmt = 0;
       if (f.layer === 2) {
-        bokehAmt = raxSnowBokehAmount(diam);
+        /* 冰晶不虚焦（规格：保留旋转与闪烁）——直径放大也不让它越过 bokeh 起点。 */
+        bokehAmt = (kind === "crys" || f.sparkle) ? 0 : raxSnowBokehAmount(diam);
         if (bokehAmt > 0) kind = "bokeh";
         else if (kind !== "crys" && speed2 > RAX_FLAKE_STREAK_SPEED) {
           kind = "streak";
           streakAngle = Math.atan2(vy2, vx2);
           streakStretch = raxSnowStreakStretch(speed2);
         }
+      } else if (f.layer === 1 && kind !== "crys" && speed2 > 260) {
+        /* SnowFX 5.0（goal 6.5）：中层高速片也映射短档拖影（阈值 260 比近层 170 高、增益 0.6 压短）——
+         * 阵风扫过时中层成片横飞的「雪片拉丝」而不是雨丝；冰晶保留旋转不拖。 */
+        kind = "streak";
+        streakAngle = Math.atan2(vy2, vx2);
+        streakStretch = 1 + Math.min(0.55, (speed2 - 260) * 0.6 / 380);
       }
       var vCount = RAX_FLAKE_KIND_VARIANTS[kind] || 4;
       var vIdx;
@@ -311,14 +324,17 @@ function raxCreateSnowTaleScene(opts) {
         /* F2：拖影沿实际速度方向——实例批的 cos/sin 旋转＋scaleX 拉伸（长轴是子帧的 +x），零额外成本。 */
         scaleX = baseScale * streakStretch;
       } else if (f.layer > 0) {
-        /* 翻滚 → 投影面积变化：物理给的 tumbleQ（椭圆度）驱动投影宽度，投影高度与亮度随相位微变。 */
+        /* SnowFX 5.0（goal 6.4）：翻滚 → 双轴投影面积＋亮度连续变化——投影宽度吃 proj（椭圆度 q 压短轴）、
+         * 投影高度吃正交主轴 projY，亮度跟受光面积（proj）走；相位由 tumblePhase 连续推进（物理层积分），
+         * 不再是固定周期的正弦闪烁。 */
         var ph = f.tumblePhase || 0;
         var q = Number.isFinite(f.tumbleQ) ? f.tumbleQ : 0.56;
         var cosP = Math.cos(ph), sinP = Math.sin(ph);
         var proj = Math.sqrt(cosP * cosP + q * q * sinP * sinP);
+        var projY = Math.sqrt(sinP * sinP + q * q * cosP * cosP);
         scaleX = baseScale * proj;
-        scaleY = baseScale * (1 + 0.04 * sinP);
-        tumbleLight = 0.88 + 0.12 * Math.abs(cosP);
+        scaleY = baseScale * (0.80 + 0.20 * projY);
+        tumbleLight = 0.86 + 0.14 * proj;
       }
       var baseA = Number.isFinite(f.alphaBase) ? f.alphaBase : (f.layer === 0 ? 0.36 : f.layer === 1 ? 0.65 : 0.56);
       /* SnowTale applyVerticalFade (SnowScene.swift:1748-1757): hNorm = 1 - y/H (Swift y is
@@ -329,12 +345,14 @@ function raxCreateSnowTaleScene(opts) {
       var svTop = sv ? sv.y : 0, svHeight = sv ? Math.max(1, sv.height) : Math.max(1, vh);
       var hNorm = Math.max(0, Math.min(1, 1 - (f.y - svTop) / svHeight));
       var fade = 0.45 + 0.55 * Math.min(1, hNorm / 0.75);
-      var twinkle = kind === "crys" ? 0.62 + 0.38 * Math.sin(animTime * 4.2 + (f.phase || 0) * 3) : 1;
+      /* SnowFX 5.0（goal 6.4）：降低持续正弦闪烁——晶体微闪幅度 0.38→0.20、频率 4.2→3.1，
+       * 亮度主体让给翻滚投影姿态（tumbleLight）；相位仍逐片去同步。 */
+      var twinkle = kind === "crys" ? 0.80 + 0.20 * Math.sin(animTime * 3.1 + (f.phase || 0) * 3) : 1;
       var topFade = sv ? smoothstep(sv.y - 2, sv.y + 18, f.y) : 1;
       scaleX *= fade; scaleY *= fade;
       var alpha = Math.max(0, Math.min(1.0, baseA * lightAlphaMul * tumbleLight * twinkle * fade * visWeight * topFade * (0.88 + 0.24 * zNorm)));
       if (kind === "streak") alpha *= 0.85;   /* 拖影长条压暗一档，避免亮线感 */
-      else if (kind === "bokeh") alpha *= 0.9;
+      else if (kind === "bokeh") alpha *= 0.95 - 0.18 * bokehAmt;   /* SnowFX 5.0（goal 6.3）：虚焦量越大越压能量——极近景大雪花不形成刺眼白斑 */
       if (alpha <= 0.012) continue;
       var isNear = f.layer === 2;
       if (instanced) {
@@ -744,15 +762,29 @@ function raxCreateSnowTaleScene(opts) {
     var size = pose.size, dir = pose.dir, center = plow.x;
     if (!Number.isFinite(pose.floor)) pose.floor = rect.y + rect.height;
     box.visible = true;
-    box.position.set(center, pose.floor);
+    /* SnowFX 5.0（goal 9.7 禁瞬间 flipX）：视觉朝向向物理目标每帧插值（约 5 帧完成换向）；
+     * 物理碰撞（extract）只看 plow.dir，与视觉朝向无关——过渡期不清雪。 */
+    var wantFace = Number.isFinite(plow.faceDir) ? plow.faceDir : dir;
+    if (!Number.isFinite(plowFace.dir) || plowFace.region !== plow.region) plowFace.dir = wantFace;
+    plowFace.region = plow.region;
+    plowFace.dir += (wantFace - plowFace.dir) * 0.22;
+    if (Math.abs(plowFace.dir - wantFace) < 0.02) plowFace.dir = wantFace;
+    var lift = Number.isFinite(plow.bladeLift) ? Math.max(0, Math.min(1, plow.bladeLift)) : 0;
+    box.position.set(center, pose.floor - lift * 3.2 * size * 0.35);
     box.alpha = 1;
-    /* Texture shovel faces LEFT natively, so dir=+1 (travel right) needs a horizontal mirror. */
-    box.scale.set(-dir * size, size);
-    box.rotation = pose.tilt;
+    /* Texture shovel faces LEFT natively, so dir=+1 (travel right) needs a horizontal mirror.
+     * 换向插值会穿过 0（审查 MINOR：scale.x 瞬时压扁成线）——穿 0 附近钳 12% 幅度，快速翻面不塌缩。 */
+    var faceForScale = plowFace.dir;
+    if (Math.abs(faceForScale) < 0.12) faceForScale = faceForScale < 0 ? -0.12 : 0.12;
+    box.scale.set(-faceForScale * size, size);
+    /* 铲斗抬升视觉：车身绕后轴微仰（goal 9.2 LIFTING_BLADE）；tilt 仍来自双轮触地姿态。 */
+    box.rotation = pose.tilt - lift * 0.13;
     var tex = assets.get("plow." + (plow.style || "classic")) || assets.get("plow.classic");
     if (sprite.texture !== tex) sprite.texture = tex;
     var isIce = plow.style === "ice";
-    var spin = (animTime * Math.PI * 2) / (0.45 / Math.max(0.5, plow.speed || 1));
+    /* 车轮按真实行驶距离滚动（goal 9.3）：|vx|·dt 累积弧长，半径≈7px·scale。 */
+    plowSpinAccum += Math.abs(Number.isFinite(plow.vx) ? plow.vx : 0) * renderFrameDt;
+    var spin = plowSpinAccum / Math.max(2, 7 * size);
     wheels[0].visible = !isIce; wheels[1].visible = !isIce;
     if (!isIce) { wheels[0].rotation = -spin; wheels[1].rotation = -spin; }
     var phase = (animTime % 0.52) / 0.52;
@@ -762,9 +794,14 @@ function raxCreateSnowTaleScene(opts) {
     waveGfx.clear();
     var wm = Number.isFinite(plow.waveMass) ? plow.waveMass : 0;
     if (wm > 0.6) {
-      var ww = 18 + wm * 1.5, wh = 5 + wm * 0.72;
-      waveGfx.moveTo(-37, 0).quadraticCurveTo(-(37 + 0.15 * ww), -0.9 * wh, -(37 + 0.45 * ww), -wh)
-        .quadraticCurveTo(-(37 + 0.78 * ww), -0.65 * wh, -(37 + ww), 0).closePath()
+      /* SnowFX 5.0（goal 9.5）不对称雪浪：后坡陡（贴铲斗挤压面）、波峰靠后、前坡缓长带雪尖——
+       * 高度随负载增强；不再是固定白色三角。 */
+      var ww = 18 + wm * 1.5, wh = (5 + wm * 0.72) * (0.8 + 0.5 * Math.min(1, wm / 24));
+      var peak = -(37 + 0.36 * ww);
+      waveGfx.moveTo(-37, 0)
+        .quadraticCurveTo(-(37 + 0.05 * ww), -0.78 * wh, peak, -wh)
+        .quadraticCurveTo(peak - 0.36 * ww, -0.5 * wh, -(37 + ww), -0.08 * wh)   /* 审查渲染路：+0.36ww 展开后 =−37 落在波峰右侧，前坡回卷穿铲斗；改减后控制点在峰与坡脚之间 */
+        .lineTo(-(37 + ww), 0).closePath()
         .fill({ color: 0xfcfcfc, alpha: 0.97 }).stroke({ width: 0.6, color: 0xc7d9f5, alpha: 0.7 });
     }
   }
@@ -1088,6 +1125,7 @@ function raxCreateSnowTaleScene(opts) {
       /* F2：帧 dt（供雪花实际速度估计）。nowMs 不动或倒退时退回 1/60，不产生虚假速度。
        * 取时点＝本帧的 t0（不加新的 nowMs 调用：取时次数是既有阶梯夹具的相位假设）。 */
       frameDt = lastRenderAt === null || !(t0 > lastRenderAt) ? 1 / 60 : Math.max(1 / 240, Math.min(0.1, (t0 - lastRenderAt) / 1000));
+      renderFrameDt = frameDt;   /* SnowFX 5.0：铲车轮距滚动同款帧时长 */
       lastRenderAt = t0;
       var snap = simulation.drawSnapshot ? simulation.drawSnapshot() : simulation.snapshot();
       beginPools();

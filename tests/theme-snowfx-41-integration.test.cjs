@@ -9,7 +9,7 @@ function load(names, exported, globals) {
   return new Function(...keys, source + "\nreturn {" + exported.join(",") + "};")(...keys.map((k) => globals[k]));
 }
 function lcg(seed) { let s = seed >>> 0; return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; }; }
-const PHYS = ["10-snow-physics", "43-decor-layout"];
+const PHYS = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "43-decor-layout"];
 function makeSim(opts) {
   const api = load(PHYS, ["zuSnowCreateSimulation"]);
   return api.zuSnowCreateSimulation(Object.assign({ width: 600, height: 400, maxDepth: 24, rng: lcg(963), snowBody: true,
@@ -40,11 +40,11 @@ test("F7 速度映射：0／40／70／300／800／2000 → log1p(tps/40)/log1p(5
     assert.ok(Math.abs(sim.aiWeather().level - target(tps)) < 0.01, "tps=" + tps + " level=" + sim.aiWeather().level + " 目标 " + target(tps));
   }
   /* 异常值：NaN／负数／字符串／超上限 → 钳制或中性，不抛 */
-  /* 非法速度按「没有速度样本」处理：生成中退到相位基线 0.4（1.3.2：不再归零，否则速率源一缺整条联动没动静）。 */
+  /* 非法速度按「没有速度样本」处理：生成中退到相位基线 0.55（1.3.2 后段：0.4 的耦合量被默认暴雪强风淹没）。 */
   sim.setAiState({ version: 1, phase: "generating", speedTps: NaN }); settle(sim, 14);
-  assert.ok(Math.abs(sim.aiWeather().level - 0.4) < 0.01, "NaN 速度 → 生成中相位基线：" + sim.aiWeather().level);
+  assert.ok(Math.abs(sim.aiWeather().level - 0.55) < 0.01, "NaN 速度 → 生成中相位基线：" + sim.aiWeather().level);
   sim.setAiState({ version: 1, phase: "generating", speedTps: "900" }); settle(sim, 14);
-  assert.ok(Math.abs(sim.aiWeather().level - 0.4) < 0.01, "字符串速度 → 相位基线：" + sim.aiWeather().level);
+  assert.ok(Math.abs(sim.aiWeather().level - 0.55) < 0.01, "字符串速度 → 相位基线：" + sim.aiWeather().level);
   sim.setAiState({ version: 1, phase: "generating", speedTps: 99999 });
   assert.ok(Math.abs(target(2000) - Math.log1p(Math.min(2000, 99999) / 40) / Math.log1p(50)) < 1e-12, "超上限只钳到 2000（视觉钳制，不改统计）");
   /* 上升 1.2s／回落 2s：约一个时间常数后到 63% */
@@ -59,7 +59,7 @@ test("F7 速度映射：0／40／70／300／800／2000 → log1p(tps/40)/log1p(5
   for (let i = 0; i < 12; i++) { sim.setAiState({ version: 1, phase: "idle", speedTps: 2000 }); settle(sim, 0.5); }
   assert.ok(sim.aiWeather().level < 0.02, "空闲时目标为 0：" + sim.aiWeather().level);
   for (let i = 0; i < 12; i++) { sim.setAiState({ version: 1, phase: "thinking", speedTps: 2000 }); settle(sim, 0.5); }
-  assert.ok(Math.abs(sim.aiWeather().level - 0.3) < 0.01, "思考时目标钳在 0.3：" + sim.aiWeather().level);
+  assert.ok(Math.abs(sim.aiWeather().level - 0.45) < 0.01, "思考时目标钳在 0.45：" + sim.aiWeather().level);
 });
 
 test("F7 相位基线与推风（1.3.2）：没有速度样本的生成／工具也有可见天气；风场相对关闭时偏差足够大；过期不归零", () => {
@@ -73,9 +73,9 @@ test("F7 相位基线与推风（1.3.2）：没有速度样本的生成／工具
     off.advance(1 / 60); on.advance(1 / 60);
     if (i > 60 * 3) maxGap = Math.max(maxGap, Math.abs(on.wind().x - off.wind().x));
   }
-  assert.ok(Math.abs(on.aiWeather().level - 0.4) < 0.01, "无速度的生成中停在相位基线 0.4：" + on.aiWeather().level);
-  /* 基线 0.4：阵风乘数 ×1.96（峰值约 +29px/s）＋推风 ±28px/s —— 与关闭时的差要远大于无风时的数值噪声。 */
-  assert.ok(maxGap > 20, "无速度的生成中，风场与关闭时的最大偏差应肉眼可辨：" + maxGap.toFixed(1));
+  assert.ok(Math.abs(on.aiWeather().level - 0.55) < 0.01, "无速度的生成中停在相位基线 0.55：" + on.aiWeather().level);
+  /* 基线 0.55：阵风乘数 ×2.32＋平均风 +71.5px/s＋摆动 ±82px/s —— 与关闭时的差要远大于无风时的数值噪声。 */
+  assert.ok(maxGap > 60, "无速度的生成中，风场与关闭时的最大偏差应肉眼可辨：" + maxGap.toFixed(1));
   const ai = makeSim(); ai.configure({ density: 340, flakeSize: 1, wind: 0, busy: false }); ai.setAiEnabled(true);
   for (let i = 0; i < 60 * 12; i++) { if (i % 15 === 0) ai.setAiState({ version: 1, phase: "tool", speedTps: 2000 }); ai.advance(1 / 60); }
   const full = ai.aiWeather().level;
@@ -86,6 +86,9 @@ test("F7 AI 风力只改天气目标：粒子预算与账本输入不因 AI 速�
   const calm = makeSim(), ai = makeSim();
   for (const s of [calm, ai]) { s.configure({ density: 340, flakeSize: 1, wind: 0, busy: false }); s.setAiEnabled(true); }
   ai.setAiState({ version: 1, phase: "generating", speedTps: 2000 });
+  /* 开场暴雪一阵（1.3.2 后段：安静态入场点火 blizzardT，借用既有暴雪机制——配额 ×1.6 只在 2.2s 一阵内）
+   * 先烧掉再量稳态：常驻耦合（风／落速）不抬粒子预算，开场一阵按暴雪本身的配额语义走。 */
+  settle(ai, 15); settle(calm, 15);
   let maxCalm = 0, maxAi = 0;
   for (let i = 0; i < 600; i++) {
     if (i % 15 === 0) ai.setAiState({ version: 1, phase: "generating", speedTps: 2000 });
@@ -99,9 +102,36 @@ test("F7 AI 风力只改天气目标：粒子预算与账本输入不因 AI 速�
     ai.advance(1 / 60); calm.advance(1 / 60);
     maxGap = Math.max(maxGap, Math.abs(ai.wind().x - calm.wind().x));
   }
-  assert.ok(maxGap > 60, "满目标下风场与关闭时差得肉眼可辨（阵风 ×3.4 ＋推风 ±70）：" + maxGap.toFixed(1));
+  assert.ok(maxGap > 60, "满目标下风场与关闭时差得肉眼可辨（阵风 ×3.4＋推风 +130）：" + maxGap.toFixed(1));
   assert.equal(calm.snapshot().flakes[0] && true, true);
   assert.ok(Math.abs(ai.ledger().error) <= ai.ledger().input * 0.001, "账本仍守恒：" + ai.ledger().error);
+});
+
+test("F7 可感增幅（1.3.2 后段）：安静态入场触发暴雪一阵；平均风推升在 wind=0 时也显著顺风；落速可见加快", () => {
+  const burst = makeSim(), calm = makeSim();
+  for (const s of [burst, calm]) { s.configure({ density: 340, flakeSize: 1, wind: 0, busy: false }); s.setAiEnabled(true); }
+  for (let i = 0; i < 12; i++) { for (const s of [burst, calm]) { s.setAiState({ version: 1, phase: "idle", speedTps: null }); s.advance(1 / 60); } }
+  /* 安静态→生成：开场暴雪一阵＋推升，4 秒内风场大幅偏离同种子空闲对照；双方都保持空闲时几乎无差。 */
+  let actGap = 0;
+  for (let i = 0; i < 60 * 4; i++) {
+    if (i % 15 === 0) { burst.setAiState({ version: 1, phase: "generating", speedTps: null }); calm.setAiState({ version: 1, phase: "idle", speedTps: null }); }
+    burst.advance(1 / 60); calm.advance(1 / 60);
+    actGap = Math.max(actGap, Math.abs(burst.wind().x - calm.wind().x));
+  }
+  assert.ok(actGap > 60, "进入生成 4 秒内风场大幅偏离：" + actGap.toFixed(1));
+  /* 平均风推升：wind 设置为 0 也显著顺风（基线 0.55 → +71.5px/s 平均推升，摆动零均值）。 */
+  let sum = 0, n = 0;
+  for (let i = 0; i < 60 * 6; i++) { if (i % 15 === 0) burst.setAiState({ version: 1, phase: "generating", speedTps: null }); burst.advance(1 / 60); sum += burst.wind().x; n++; }
+  assert.ok(sum / n > 40, "生成中平均风显著顺风：" + (sum / n).toFixed(1));
+  /* 落速：满目标（level→1）同种子雪的下落速度可见加快（×1.45）。 */
+  const fast = makeSim(), slow = makeSim();
+  for (const s of [fast, slow]) { s.configure({ density: 340, flakeSize: 1, wind: 0, busy: false }); s.setAiEnabled(true); }
+  for (let i = 0; i < 60 * 8; i++) {
+    if (i % 15 === 0) { fast.setAiState({ version: 1, phase: "generating", speedTps: 2000 }); slow.setAiState({ version: 1, phase: "idle", speedTps: 2000 }); }
+    fast.advance(1 / 60); slow.advance(1 / 60);
+  }
+  const meanVy = (s) => { const fs = s.snapshot().flakes; return fs.reduce((acc, f) => acc + (f.vy || 0), 0) / Math.max(1, fs.length); };
+  assert.ok(meanVy(fast) > meanVy(slow) * 1.15, "满目标落速 ≥1.15×：fast=" + meanVy(fast).toFixed(1) + " slow=" + meanVy(slow).toFixed(1));
 });
 
 test("F8 成功终态：一次克制庆祝，30 秒冷却内不重复；失败轻反馈 10 秒冷却；重试无正反馈", () => {

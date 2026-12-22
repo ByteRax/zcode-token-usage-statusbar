@@ -30,13 +30,13 @@ function zuSnowSettingsSpec() {
     },
     defaults: {
       /* 2026-12-21 维护者定版的新用户缺省（原为 340／无风／经典铲车那一套轻雪）：暴雪鹅毛、右强风、积雪 44、
-       * 暴雪爆发、每 1 分钟冰晶铲车 1.8×、树两头都有、雪橇 5 分钟、礼物关。 */
+       * 暴雪爆发、每 1 分钟冰晶铲车 1.8×、树两头都有、雪橇 5 分钟。 */
       scope: "workspace", density: 950, flakeSize: 1.65, wind: 0.7, maxPileDepth: 44,
       accumulation: true, windowSnow: true, dockSnow: true, cornerSnow: true,
       blizzard: true, snowballs: true, snowmen: true, autoClear: true, sweepIntervalMin: 1,
       plowStyle: "ice", plowSpeed: 1.8,
       trees: true, treePlacement: "both", sleigh: true, santa: true, sleighIntervalMin: 5, sleighRelease: true, bell: false,
-      gifts: false, meteors: true,
+      gifts: true, meteors: true,
       aiWeatherEnabled: true, pointerWindEnabled: true,
       buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 1, buddyGingerbread: 1, buddyPolarBear: 1, buddyElf: 1
     },

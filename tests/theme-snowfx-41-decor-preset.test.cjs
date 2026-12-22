@@ -14,7 +14,7 @@ function load(names, exported, globals) {
   return new Function(...keys, source + "\nreturn {" + exported.join(",") + "};")(...keys.map((k) => globals[k]));
 }
 function lcg(seed) { let s = seed >>> 0; return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; }; }
-const PHYS = ["10-snow-physics", "43-decor-layout"];
+const PHYS = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "43-decor-layout"];
 
 function makeSim(opts) {
   const api = load(PHYS, ["zuSnowCreateSimulation"]);
@@ -196,9 +196,16 @@ test("F15-a 脚印：伙伴走过雪面产生 footprints；stampFoot 列内压�
   const prints = sim.snapshot().footprints;
   assert.ok(prints.length > 0, "伙伴走过雪面留下脚印：" + prints.length + " 枚");
   for (const fp of prints) {
-    assert.deepEqual(Object.keys(fp).sort(), ["life", "region", "t0", "x"], "记录形状 {region,x,t0,life}");
+    assert.deepEqual(Object.keys(fp).sort(), ["dx", "dy", "life", "region", "rx", "ry", "t0", "x"], "记录形状固定八键");
     assert.ok(fp.region === 0 || fp.region === 1);
   }
+  /* 脚印跟脚走（1.3.2 后段）：左右脚交替（dx／dy 双符号）、印面按物种脚宽表×scale 折算
+   * （本夹具只有地面与檐口伙伴：scale 0.84–1.06、脚宽 22–26 → rx 3.6–5.3）。 */
+  assert.ok(prints.every((fp) => fp.rx > 0 && fp.ry > 0 && fp.ry < fp.rx), "伙伴步印全部带印面尺寸");
+  assert.ok(prints.some((fp) => fp.dx > 0) && prints.some((fp) => fp.dx < 0), "左右脚交替：dx 双符号都有");
+  assert.ok(prints.some((fp) => fp.dy > 0) && prints.some((fp) => fp.dy < 0), "近远脚交替：dy 双符号都有");
+  assert.ok(prints.every((fp) => fp.rx >= 3.4 && fp.rx <= 5.5), "印面尺寸落在物种脚宽折算区间：" +
+    Math.min(...prints.map((fp) => fp.rx)).toFixed(2) + "–" + Math.max(...prints.map((fp) => fp.rx)).toFixed(2));
   assert.ok(Math.abs(after.error) <= after.input * 0.001, "账本守恒在既有家族容差内（≤0.1% 输入，同 F11 门槛）："
     + after.error.toExponential(2) + " / 输入 " + after.input.toFixed(0));
   /* 手动批量 stampFoot：面质量逐位不变（列内高度↔密度交换）。 */
@@ -359,7 +366,7 @@ test("F15-a 对拍：Canvas2D 与 GPU 对同一快照画出的路灯／冰棱／
     const doc = { createElement: () => ({ width: 0, height: 0, getContext: fakeCtx }) };
     return { Pixi: { Container: Node, Sprite, Graphics, CanvasSource, Texture, Rectangle, Geometry, Shader, Mesh }, doc };
   }
-  const gpuApi = load(["10-snow-physics", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "44-snow-ladder", "45-snow-flake-batch"], ["raxCreateSnowTaleScene"],
+  const gpuApi = load(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "44-snow-ladder", "45-snow-flake-batch"], ["raxCreateSnowTaleScene"],
     { window: { devicePixelRatio: 2 }, FX: null });
   const { Pixi, doc: gpuDoc } = miniPixi();
   const gpuHost = { appearance: "dark", surfaces: [{ rect: { x: 0, y: 140, width: 400, height: 60 } }], viewport: { width: 400, height: 200 }, hardZones: [], readingZones: [] };

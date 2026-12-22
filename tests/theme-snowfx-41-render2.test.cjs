@@ -15,7 +15,7 @@ function load(names, exported, globals) {
   return new Function(...keys, source + "\nreturn {" + exported.join(",") + "};")(...keys.map((k) => globals[k]));
 }
 const DISPLAY = ["39-snow-display", "40-scene-assets"];
-const SCENE_NAMES = ["10-snow-physics", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "44-snow-ladder", "45-snow-flake-batch"];
+const SCENE_NAMES = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "44-snow-ladder", "45-snow-flake-batch"];
 
 /* ---- 迷你 Pixi＋文档桩（同 theme-snowfx-41-render.miniPixi） ---- */
 function miniPixi() {
@@ -294,7 +294,7 @@ test("C 双后端分类一致：同一固定快照＋同一份速度估计，GPU
   const st = scene.getStats();
   assert.equal(st.visibleFlakes, 6, "六片全部可见");
   /* Canvas2D 同一快照、同一 motion 数组（下标对齐） */
-  const c2d = load(["02-core", "10-snow-physics", "39-snow-display", "11-render"], ["zuThemePaintSnow"], { ZU_TOKENS: pack.PACK_TOKENS, ZU_DEBUG: [] });
+  const c2d = load(["02-core", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "39-snow-display", "11-render"], ["zuThemePaintSnow"], { ZU_TOKENS: pack.PACK_TOKENS, ZU_DEBUG: [] });
   const fills = [], strokes = [], arcs = [];
   let pathN = 0;
   const ctx = {
@@ -327,7 +327,7 @@ test("D1 脚印二分：600 列雪面＋64 个脚印，与测试内线性扫描�
   const clock = 10, marks = [];
   let s = 12345;
   const rnd = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
-  for (let i = 0; i < 64; i++) marks.push({ region: 0, x: rnd() * 620 - 10, t0: clock - rnd() * 20, life: 30 });
+  for (let i = 0; i < 64; i++) marks.push({ region: 0, x: rnd() * 620 - 10, t0: clock - rnd() * 14, life: 12 });
   const snapshot = { footprints: marks, clock, piles: [pile] };
   const got = [];
   api.raxSnowFootprintList(snapshot, got);
@@ -338,7 +338,7 @@ test("D1 脚印二分：600 列雪面＋64 个脚印，与测试内线性扫描�
     let h = 0;
     for (let b = 0; b < pile.binEdges.length; b++) { if (m.x >= pile.binEdges[b][0] && m.x < pile.binEdges[b][1]) { h = pile.heights[b]; break; } }
     if (!(h > 0.5)) continue;
-    want.push([m.x, pile.baseY - h + 0.6, 4.2, 1.7, 0.55 * fade]);
+    want.push([m.x, pile.baseY - h + 0.6, 4.2, 1.7, 0.24 * fade]);
   }
   assert.equal(got.length, want.length, "在世脚印数一致：" + got.length);
   for (let i = 0; i < want.length; i++) assert.deepEqual(got[i], want[i], "脚印 " + i + " 坐标与强度逐位一致");
@@ -346,7 +346,7 @@ test("D1 脚印二分：600 列雪面＋64 个脚印，与测试内线性扫描�
 
 /* ---------- D2: Canvas2D 冰晶是实心填充（零描边线稿） ---------- */
 test("D2 Canvas2D 冰晶不再画线稿：sparkle 分支零 stroke、path 全部 fill（与 GPU 实心柔边晶体同规则）", () => {
-  const c2d = load(["02-core", "10-snow-physics", "39-snow-display", "11-render"], ["zuThemePaintSnow"], { ZU_TOKENS: pack.PACK_TOKENS, ZU_DEBUG: [] });
+  const c2d = load(["02-core", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "39-snow-display", "11-render"], ["zuThemePaintSnow"], { ZU_TOKENS: pack.PACK_TOKENS, ZU_DEBUG: [] });
   const fills = [], strokes = [];
   const ctx = {
     set globalAlpha(v) { this._a = v; }, get globalAlpha() { return this._a === undefined ? 1 : this._a; },

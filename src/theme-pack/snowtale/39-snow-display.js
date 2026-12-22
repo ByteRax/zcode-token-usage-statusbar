@@ -145,6 +145,11 @@ function raxSnowBuildPileSegments(pile, maxDepth, dpr, maxVerts) {
 
   function binLeft(i) { return pile.binEdges ? pile.binEdges[i][0] : pile.x0 + i * pile.binWidth; }
   function binRight(i) { return pile.binEdges ? pile.binEdges[i][1] : (i === count - 1 ? pile.x1 : pile.x0 + (i + 1) * pile.binWidth); }
+  /* 雪堤是地形不是质量（1.3.2）：堤列的雪被清零（滚雪球压出的窄道、铲车过境）后按 h>0.02 分段会把堤体整段跳过，
+   * 地面到堤顶之间透出一条通底竖缝。堤列＝bankFill 抬到平地面（lift＞0.5px），没雪也要把堤体画出来。 */
+  function terrainBin(i) {
+    return !!(pile.bankFill && pile.baseProfile) && pile.bankFill[i] - pile.baseProfile[i] > 0.5;
+  }
 
   function processShelf(leftEdge, rightEdge, baseY) {
     if (!(rightEdge > leftEdge)) return;
@@ -154,10 +159,24 @@ function raxSnowBuildPileSegments(pile, maxDepth, dpr, maxVerts) {
     if (end <= first) return;
     var i = first;
     while (i < end && usedVerts < vertBudget) {
-      while (i < end && !(heights[i] > 0.02)) i++;
+      while (i < end && !(heights[i] > 0.02) && !terrainBin(i)) i++;
       if (i >= end) break;
       var segStart = i;
-      while (i < end && heights[i] > 0.02) i++;
+      while (i < end && (heights[i] > 0.02 || terrainBin(i))) i++;
+      /* 堤坡脚闭合（1.3.2 后段，2026-12-22 真机：右端坡脚在 pile 边界留方角）：堤的落地坡在边缘处 lift→0，
+       * 那几列既无雪也不是地形列、会被上面的谓词剔掉，段就在 lift≈1.7px 处垂直截止。段尾若是堤列，就
+       * 把紧随其后的落地列（bankFill 在场、lift=0）也纳入段内，坡脚一路画到 0。 */
+      if (i > segStart && i < end && pile.bankFill && terrainBin(i - 1)) {
+        /* 坡脚列＝紧邻堤列、填充底仍是平地面（bankFill＝baseY）、无雪；且不能是控件正下方的列——
+         * 卡下列的 bankFill 同样是 baseY，用 occluders 的 x 投影把它排除（朝卡片一侧由内侧收口负责闭合）。 */
+        var footN = 0, occ = pile.occluders || [];
+        while (i < end && footN < 4 && pile.bankFill[i] === pile.baseY && !(heights[i] > 0.02)) {
+          var fcx = (binLeft(i) + binRight(i)) * 0.5, under = false;
+          for (var oi = 0; oi < occ.length; oi++) if (fcx >= occ[oi].x && fcx <= occ[oi].x + occ[oi].width) { under = true; break; }
+          if (under) break;
+          i++; footN++;
+        }
+      }
       var segEnd = i; /* exclusive */
       var rawLen = segEnd - segStart;
       var rawH = new Float64Array(rawLen);
@@ -185,9 +204,18 @@ function raxSnowBuildPileSegments(pile, maxDepth, dpr, maxVerts) {
       var leftFoot = Math.max(leftEdge, binLeft(segStart));
       var rightFoot = Math.min(rightEdge, binRight(segEnd - 1));
       var nodeCount = rawLen + 2;
+      /* 雪堤列的填充底（bankFill）：带体要一路画到平地面，否则抬升的堤线下面镂空。未建堤（bankFill 缺）时不出 fb。 */
+      var fillArr = null;
+      if (pile.bankFill) {
+        fillArr = new Float64Array(rawLen + 2);
+        for (var fb0 = 0; fb0 < rawLen + 2; fb0++) fillArr[fb0] = baseY;
+        for (var fb1 = 0; fb1 < rawLen; fb1++) { var fv = pile.bankFill[segStart + fb1]; fillArr[fb1 + 1] = Number.isFinite(fv) ? fv : baseArr[fb1 + 1]; }
+        fillArr[0] = fillArr[1]; fillArr[rawLen + 1] = fillArr[rawLen];
+      }
       var xs = new Float64Array(nodeCount);
       var ys = new Float64Array(nodeCount);
       var bs = Float64Array.from(baseArr);
+      var fs = fillArr ? Float64Array.from(fillArr) : null;
       var idx = 0;
       xs[idx] = leftFoot; ys[idx] = taperL ? 0 : smoothH[0]; idx++;
       for (var r2 = 0; r2 < rawLen; r2++) {
@@ -198,11 +226,11 @@ function raxSnowBuildPileSegments(pile, maxDepth, dpr, maxVerts) {
         idx++;
       }
       xs[idx] = rightFoot; ys[idx] = taperR ? 0 : smoothH[rawLen - 1]; idx++;
-      /* Guard strictly increasing xs */
+      /* Guard strictly increasing xs（idx＝实际节点数：含上面可能追加的两个封口裙节点） */
       var cleanN = 0;
-      for (var c = 0; c < nodeCount; c++) {
+      for (var c = 0; c < idx; c++) {
         if (cleanN === 0 || xs[c] > xs[cleanN - 1] + 1e-4) {
-          xs[cleanN] = xs[c]; ys[cleanN] = ys[c]; bs[cleanN] = bs[c];
+          xs[cleanN] = xs[c]; ys[cleanN] = ys[c]; bs[cleanN] = bs[c]; if (fs) fs[cleanN] = fs[c];
           cleanN++;
         } else {
           ys[cleanN - 1] = Math.max(ys[cleanN - 1], ys[c]);
@@ -213,16 +241,18 @@ function raxSnowBuildPileSegments(pile, maxDepth, dpr, maxVerts) {
       var pts = [];
       var evalOut = { x: 0, h: 0, slope: 0 };
       /* Node-aligned base lookup (piecewise-linear over surviving nodes). */
-      var baseNodes = bs.subarray(0, cleanN);
-      function baseAt(x) {
-        if (!baseNodes) return baseY;
-        if (x <= xs[0]) return baseNodes[0];
-        if (x >= xs[cleanN - 1]) return baseNodes[cleanN - 1];
+      var baseNodes = bs.subarray(0, cleanN), fillNodes = fs ? fs.subarray(0, cleanN) : null;
+      function nodeAt(nodes, x) {
+        if (!nodes) return baseY;
+        if (x <= xs[0]) return nodes[0];
+        if (x >= xs[cleanN - 1]) return nodes[cleanN - 1];
         var lo = 0, hi = cleanN - 1;
         while (lo + 1 < hi) { var mid = (lo + hi) >>> 1; if (xs[mid] <= x) lo = mid; else hi = mid; }
         var t = (x - xs[lo]) / Math.max(1e-6, xs[hi] - xs[lo]);
-        return baseNodes[lo] + (baseNodes[hi] - baseNodes[lo]) * t;
+        return nodes[lo] + (nodes[hi] - nodes[lo]) * t;
       }
+      function baseAt(x) { return nodeAt(baseNodes, x); }
+      function fillAt(x) { return nodeAt(fillNodes, x); }
       for (var s = 0; s < cleanN - 1; s++) {
         var x0 = xs[s], y0 = ys[s], m0 = tangents[s];
         var x1 = xs[s + 1], y1 = ys[s + 1], m1 = tangents[s + 1];
@@ -234,12 +264,12 @@ function raxSnowBuildPileSegments(pile, maxDepth, dpr, maxVerts) {
         if (usedVerts + sub + 2 > vertBudget) sub = 1;
         for (var k = 0; k < sub; k++) {
           raxSnowEvalPchip(x0, y0, m0, x1, y1, m1, k / sub, evalOut);
-          pts.push({ x: evalOut.x, h: evalOut.h, slope: evalOut.slope, base: baseAt(evalOut.x) });
+          pts.push({ x: evalOut.x, h: evalOut.h, slope: evalOut.slope, base: baseAt(evalOut.x), fb: fillNodes ? fillAt(evalOut.x) : undefined });
           usedVerts++;
         }
       }
       raxSnowEvalPchip(xs[cleanN - 2], ys[cleanN - 2], tangents[cleanN - 2], xs[cleanN - 1], ys[cleanN - 1], tangents[cleanN - 1], 1, evalOut);
-      pts.push({ x: evalOut.x, h: evalOut.h, slope: evalOut.slope, base: baseAt(evalOut.x) });
+      pts.push({ x: evalOut.x, h: evalOut.h, slope: evalOut.slope, base: baseAt(evalOut.x), fb: fillNodes ? fillAt(evalOut.x) : undefined });
       usedVerts++;
       segments.push({ baseY: baseY, originX: pile.x0, points: pts, role: pile.role || null });
     }
@@ -409,7 +439,11 @@ function raxSnowFootprintList(snapshot, out) {
     if (b < 0) continue;
     var h = pile.heights[b];
     if (!(h > 0.5)) continue;
-    out.push([m.x, pile.baseY - h + 0.6, 4.2, 1.7, 0.55 * fade]);
+    /* 1.3.2 后段：dx／dy＝左右脚交替偏移、rx／ry＝按物种脚宽折算的印面（0 退回 4.2×1.7 旧印）——
+     * 印子跟脚走，不再全是同一个中心点（用户：印子和雪人的脚对不上）。
+     * 1.3.2 后段再软化：alpha 0.55→0.24——印迹是浅灰压痕，几枚交叠也不再发黑成泥点（用户：黑色的东西太丑）。 */
+    out.push([m.x + (Number.isFinite(m.dx) ? m.dx : 0), pile.baseY - h + 0.6 + (Number.isFinite(m.dy) ? m.dy : 0),
+      Number.isFinite(m.rx) && m.rx > 0.5 ? m.rx : 4.2, Number.isFinite(m.ry) && m.ry > 0.5 ? m.ry : 1.7, 0.24 * fade]);
   }
   return out.length - n0;
 }

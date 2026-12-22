@@ -16,6 +16,22 @@ var ZU_SNOW_DECOR = { gap: 8, capsuleGap: 24, widthShare: 0.35, anchorShare: 0.3
 
 function zuSnowCreateDecorLayout() {
   var surfaces = Object.create(null), panes = Object.create(null), items = Object.create(null), nextSeq = 0;
+  var anchorSides = Object.create(null);
+  /* 锚侧判定（1.3.2 后段）：立件（树、雪人）锚在「请求点所在的那一侧」——请求点落在面的左 30% 锚左、
+   * 右 30% 锚右；落在中段（老调用方给的比例点）按 paneKey＋面宽的确定性哈希二选一（以前恒左，用户的
+   * 树和雪人全堆一侧）。返回 −1＝左、+1＝右。不取随机数：布局器是纯数据模块，模拟的「固定种子逐位复现」
+   * 契约（W1）不能被打破。 */
+  function anchorSide(s, reqX) {
+    var span = s.spanR - s.spanL, share = ZU_SNOW_DECOR.anchorShare;
+    if (!(span > 0)) return -1;
+    var rel = (reqX - s.spanL) / span;
+    if (rel < share) return -1;
+    if (rel > 1 - share) return 1;
+    var key = (s.paneKey === undefined || s.paneKey === null ? "" : String(s.paneKey)) + "|" + Math.round(span) + "|" + Math.round(s.spanL), h = 2166136261;
+    for (var i = 0; i < key.length; i++) { h ^= key.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+    if (anchorSides[key] === undefined) anchorSides[key] = ((h >>> 7) & 1) === 1 ? 1 : -1;
+    return anchorSides[key];
+  }
   function descriptor(region) { return surfaces[region] || null; }
   function isCapsule(s) { return s.kind === "capsule"; }
   function bucketOf(kind) { return kind === "gift" ? "gift" : "standing"; }
@@ -166,14 +182,18 @@ function zuSnowCreateDecorLayout() {
       var gap = capsule ? ZU_SNOW_DECOR.capsuleGap : ZU_SNOW_DECOR.gap;
       var lo = s.spanL + half, hi = s.spanR - half, candidates = [];
       if (standing(req.kind) && !capsule) {
-        var anchorHi = s.spanL + span * ZU_SNOW_DECOR.anchorShare - half;
-        if (anchorHi >= lo) {
-          candidates.push(Math.max(lo, Math.min(anchorHi, req.x)), s.spanL + half * 1.2, anchorHi, (lo + anchorHi) * 0.5);
-          hi = anchorHi;
+        /* 立件落两侧空地（1.3.2 后段，用户：雪人只在左侧雪堆上活动，请随机两侧都活动）——以前锚侧恒为左 30%，
+         * 树和自动雪人全堆在左。现在按「请求点所在的那一侧」锚：请求点在左 30% 就锚左、在右 30% 就锚右，
+         * 落位仍贴锚侧缘、不压遮挡、彼此留 gap；请求点落在中段（老调用方）按 pane 哈希二选一。 */
+        var side = anchorSide(s, req.x);
+        var anchorLo = side < 0 ? lo : s.spanR - span * ZU_SNOW_DECOR.anchorShare + half, anchorHi = side < 0 ? s.spanL + span * ZU_SNOW_DECOR.anchorShare - half : hi;
+        if (anchorHi >= anchorLo) {
+          candidates.push(Math.max(anchorLo, Math.min(anchorHi, req.x)), side < 0 ? s.spanL + half * 1.2 : s.spanR - half * 1.2, side < 0 ? anchorHi : anchorLo, (anchorLo + anchorHi) * 0.5);
+          if (side < 0) hi = anchorHi; else lo = anchorLo;
         } else {
-          /* 锚区（左 30%）放不下整棵树：落点仍贴锚侧（离左缘不超过 1.2 个树宽），不退到整条面随便选。 */
-          hi = Math.max(lo, Math.min(hi, s.spanL + half * 2.4));
-          candidates.push(hi, Math.max(lo, Math.min(hi, req.x)));
+          /* 锚区（30%）放不下整棵树：落点仍贴锚侧（离锚侧缘不超过 1.2 个树宽），不退到整条面随便选。 */
+          if (side < 0) hi = Math.max(lo, Math.min(hi, s.spanL + half * 2.4)); else lo = Math.min(hi, Math.max(lo, s.spanR - half * 2.4));
+          candidates.push(side < 0 ? hi : lo, Math.max(lo, Math.min(hi, req.x)));
         }
       } else candidates.push(Math.max(lo, Math.min(hi, req.x)));
       /* Stable-seed jitter: the same request always probes the same offsets in the same order. */
@@ -196,7 +216,8 @@ function zuSnowCreateDecorLayout() {
         if (blockedAt(s, x - half, x + half)) continue;
         if (conflicts(s.paneKey, x - half, x + half, gap, null)) continue;
         register(req, x, false);
-        return { ok: true, x: x, region: req.region, zone: x - s.spanL < span * ZU_SNOW_DECOR.anchorShare ? "anchor" : (s.spanR - x < span * ZU_SNOW_DECOR.anchorShare ? "move" : "mid") };
+        var inLeftAnchor = x - s.spanL < span * ZU_SNOW_DECOR.anchorShare, inRightAnchor = s.spanR - x < span * ZU_SNOW_DECOR.anchorShare;
+        return { ok: true, x: x, region: req.region, zone: inLeftAnchor || inRightAnchor ? "anchor" : "mid" };
       }
       return { ok: false, reason: "spacing" };
     },
