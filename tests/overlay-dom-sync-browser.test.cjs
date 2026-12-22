@@ -13,10 +13,17 @@
  * 夹具与 tests/overlay-pill-theme*.test.cjs 同源（tests/helpers/pill-theme-fixture.cjs）。 */
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { skipReason, startBrowser, reset, payload, delay } = require('./helpers/pill-theme-fixture.cjs');
+const os = require('node:os');
+const { skipReason, reset, payload, delay } = require('./helpers/pill-theme-fixture.cjs');
 const { createBarChain } = require('./helpers/pill-theme-bar-chain.cjs');
+const { createBrowserPool } = require('./helpers/quota-browser-pool.cjs');
 const { sliceOverlay } = require('./helpers/overlay-extract.cjs');
 const { ser } = require('./helpers/mini-dom.cjs');
+
+const CONCURRENCY = Math.max(1, Math.min(4, os.availableParallelism ? os.availableParallelism() : 2));
+const pool = createBrowserPool({ virtualClock: false });
+const startBrowser = t => pool.acquire(t);
+test.after(() => pool.closeAll());
 
 const HELPERS = sliceOverlay('  function zuHtmlSame(el, s) {', '  function subTipDocOver(e) {', { file: 'src/overlay/01-git-and-doc-tooltips.js' });
 const clone = obj => JSON.parse(JSON.stringify(obj));
@@ -38,10 +45,10 @@ const VERIFY = `(() => {
   return { kept, fresh, top: main.childNodes.length, chips: main.querySelectorAll(':scope > .it').length, text: main.textContent };
 })()`;
 
-test('v757 DOM sync in a real browser (isolated fixture)', { skip: skipReason, timeout: 300000 }, async t => {
-  const b = await startBrowser(t);
+test.describe('v757 DOM sync in a real browser (isolated fixture)', { skip: skipReason, concurrency: CONCURRENCY }, () => {
 
-  await t.test('① a pushed frame keeps every bar node; fold markers survive the sync; a chip that leaves the data is removed', async () => {
+  test('① a pushed frame keeps every bar node; fold markers survive the sync; a chip that leaves the data is removed', { timeout: 120000 }, async t => {
+    const b = await startBrowser(t);
     for (const [name, opts] of [['default', {}], ['pill', { stored: 'pill' }]]) {
       await reset(b, opts);
       await b.waitFor(`document.querySelector('.zusage-root .zu-main').querySelectorAll(':scope > .it').length >= 4`, `${name}: bar did not populate`, 200);
@@ -96,7 +103,8 @@ test('v757 DOM sync in a real browser (isolated fixture)', { skip: skipReason, t
     }
   });
 
-  await t.test('② speed cell keeps its cell / svg / face across phases; running animations are not restarted by ticks', async () => {
+  test('② speed cell keeps its cell / svg / face across phases; running animations are not restarted by ticks', { timeout: 120000 }, async t => {
+    const b = await startBrowser(t);
     const { H, T, TOOL, push, face, bind } = createBarChain(b);
     /* 一次快照：格 / 图标 svg / 面 span 与两个文字节点的身份，加上正在跑的动画对象是否还是 __idProbe 记下的那批 */
     const SHOT = `label => {
@@ -198,7 +206,8 @@ test('v757 DOM sync in a real browser (isolated fixture)', { skip: skipReason, t
     }
   });
 
-  await t.test('③ sync primitives on a real DOM: same shape as innerHTML, SVG kept, text and comments edited in place', async () => {
+  test('③ sync primitives on a real DOM: same shape as innerHTML, SVG kept, text and comments edited in place', { timeout: 120000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b);
     await b.evaluate(HELPERS + '\ntrue');
     const report = await b.evaluate(`(() => {
@@ -313,7 +322,8 @@ test('v757 DOM sync in a real browser (isolated fixture)', { skip: skipReason, t
       'the mini-DOM fixture parses and serializes comments exactly like the real parser');
   });
 
-  await t.test('④ narrow-width probe lives in a persistent holder: same widths and tier as the old parent mount, no leftovers', async () => {
+  test('④ narrow-width probe lives in a persistent holder: same widths and tier as the old parent mount, no leftovers', { timeout: 120000 }, async t => {
+    const b = await startBrowser(t);
     /* 页面侧量具：用旧的「挂条父级」挂法量完整 / 紧凑两档自然宽，按状态机的首轮规则给出应有档位 */
     const probeReport = barSel => b.evaluate(`(() => {
       const hosts = [...document.querySelectorAll('.zu-probe-host')];
@@ -415,7 +425,8 @@ test('v757 DOM sync in a real browser (isolated fixture)', { skip: skipReason, t
     assert.equal(copies.some(c => c.includes('var(')), false, `copied values are substituted values, never var() token streams (${JSON.stringify(copies)})`);
   });
 
-  await t.test('⑤ probes are really inserted inside the holder (never in the bar parent or straight under body) and are removed again; dispose removes the holder', async () => {
+  test('⑤ probes are really inserted inside the holder (never in the bar parent or straight under body) and are removed again; dispose removes the holder', { timeout: 120000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, {});
     await b.waitFor(`document.querySelectorAll('.zu-probe-host').length === document.querySelectorAll('.zusage-root').length`, 'one holder per bar', 200);
     /* 探针外壳的特征：条的类名（去掉档位类）+ 左偏 -10000px 的 fixed 盒。MutationObserver 记下每一个被插入的探针的父节点：

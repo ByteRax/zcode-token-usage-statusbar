@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const {
   skipReason,
@@ -8,7 +9,6 @@ const {
   turnStats,
   delay,
   getJson,
-  startBrowser,
   fixtureHtml,
   payload,
   reset,
@@ -27,15 +27,21 @@ const {
   tsbGeo,
   tsbFaceProbe,
 } = require('./helpers/pill-theme-fixture.cjs');
+const { createBrowserPool } = require('./helpers/quota-browser-pool.cjs');
+
+const CONCURRENCY = Math.max(1, Math.min(4, os.availableParallelism ? os.availableParallelism() : 2));
+const pool = createBrowserPool({ virtualClock: false });
+const startBrowser = t => pool.acquire(t);
+test.after(() => pool.closeAll());
 
 /* 90s 在 Apple Silicon / Windows 上是足量（后者实测 38s），但 macos-13 Intel runner 上 17 个子用例的
  * 固定 delay 与 CDP 往返累计 ~92s（CI run 47636354761 实证：顶满 90s 被掐断最后一个子用例
  * "an attachment error remains visible above the pill"），放宽到 4 分钟给 2.6 倍余量；
  * 真挂死仍然会红，只是等得久一点。 */
-test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, timeout: 240000 }, async t => {
-  const b = await startBrowser(t);
+test.describe('dual theme browser behaviour (isolated fixture)', { skip: skipReason, concurrency: CONCURRENCY }, () => {
 
-  await t.test('theme change resets the main scroll offset (scrolled pill → default)', async () => {
+  test('theme change resets the main scroll offset (scrolled pill → default)', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     /* 速度格稳定占位后默认条的横向滚动不再可达：折叠回展触发器改按
        真实内容宽判富余（scrollWidth 以 clientWidth 为下限，旧判据从未成立、回展分支是死分支），默认条
        钳 .zu-main 会触发重算，把剩余格（含速度格）折进「···」吸收溢出。旧版本「默认条 220px 全折后钳
@@ -52,7 +58,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     assert.equal(await b.evaluate(`window.__testMain.scrollLeft`), 0);
   });
 
-  await t.test('secondary counts use a compact step before hiding and restore', async () => {
+  test('secondary counts use a compact step before hiding and restore', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b);
     await b.evaluate(`document.querySelector('#pane-a').style.width = '1100px'`);
     await b.waitFor(`!document.querySelector('#pane-a .zusage-root').classList.contains('zu-narrow')`, 'wide bar did not restore');
@@ -88,7 +95,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     await b.waitFor(`(() => { const b = document.querySelector('#pane-a .zusage-root'); return !b.classList.contains('zu-tight') && !b.classList.contains('zu-narrow'); })()`, 'full counts did not return');
   });
 
-  await t.test('default bar adapts counts, folds through the speed cell, and restores independently', async () => {
+  test('default bar adapts counts, folds through the speed cell, and restores independently', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     /* 规则 19 信号驱动批起内嵌形态只按信号对账：直接钳 .zu-main 的内联宽没有
      * composer/卡片尺寸信号，不再是产品路径（钳了也不重算）。全程改沿真实信号路径——每次改窗格宽度都触发
      * composer/卡片的 ResizeObserver；目标 .zu-main 宽 = 窗格宽 − 卡片内边距 − 条面固定件（··· 与齿轮），
@@ -165,7 +173,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
   /* 速度格稳定占位核心不变量的真实布局证据：同一布局档位里，状态
      面怎么变速度格宽度都恒定、邻格 left 不动；数值右缘不得越过速度格内容区（亚像素判据）；三种界面
      字号覆盖 em 随字号缩放与图标定宽的交互；药丸紧张档与默认条紧张档同宽。 */
-  await t.test('speed cell keeps one fixed width across all state faces (v459); neighbours stay put and no value crosses the cell edge', async () => {
+  test('speed cell keeps one fixed width across all state faces (v459); neighbours stay put and no value crosses the cell edge', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b);
     await b.evaluate(`document.querySelector('#pane-a').style.width = '1100px'`);
     await b.waitFor(`!document.querySelector('#pane-a .zusage-root').classList.contains('zu-tight')`, 'wide bar did not restore');
@@ -209,7 +218,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     assert.equal(await b.evaluate(`getComputedStyle(document.querySelector('#pane-a .zusage-root')).display !== 'none' && !!document.querySelector('#pane-a .it.zu-speed .zu-live') && !document.documentElement.style.getPropertyValue('--ui-font-size')`), true, 'bar and font variable restored after the probe');
   });
 
-  await t.test('default and invalid values fall back; pill restores on boot', async () => {
+  test('default and invalid values fall back; pill restores on boot', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     for (const [stored, expected] of [[undefined, 'default'], ['', 'default'], ['invalid', 'default'], ['PILL', 'default'], ['default', 'default'], ['pill', 'pill']]) {
       await reset(b, { stored });
       assert.deepEqual(await themes(b), [expected, expected], `stored theme ${String(stored)}`);
@@ -219,7 +229,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     }
   });
 
-  await t.test('theme writes are independent, synchronized across panes, and reversible', async () => {
+  test('theme writes are independent, synchronized across panes, and reversible', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b);
     const clickCnNum = () => withSettings(b, 0, () => b.evaluate(`document.querySelector('.zu-cn-num').click()`));
     await clickCnNum();
@@ -242,7 +253,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     assert.deepEqual(await b.evaluate('window.__testWrites'), [['zusage3.theme', 'default']]);
   });
 
-  await t.test('storage exceptions do not prevent rendering or switching', async () => {
+  test('storage exceptions do not prevent rendering or switching', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, { stored: 'pill', brokenRead: true });
     assert.deepEqual(await themes(b), ['default', 'default']);
     await choose(b, 'pill');
@@ -254,7 +266,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     assert.deepEqual(await themes(b), ['default', 'default']);
   });
 
-  await t.test('all six cells off auto-switches to compact and restores the source theme (v226)', async () => {
+  test('all six cells off auto-switches to compact and restores the source theme (v226)', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     const uncheckSix = `(() => {
       const panel = document.querySelector('.zu-settings');
       for (const k of ['turn', 'win', 'proj', 'tools', 'today', 'sub']) {
@@ -291,7 +304,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     });
   });
 
-  await t.test('horizontal alignment: three choices, default-theme-only, right packs via first-child auto margin (v226)', async () => {
+  test('horizontal alignment: three choices, default-theme-only, right packs via first-child auto margin (v226)', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b);
     const pickJust = value => withSettings(b, 0, () => b.evaluate(`document.querySelector('.zu-settings .zu-just-choice[value="${value}"]').click()`));
     const firstMargin = `getComputedStyle(document.querySelector('.zusage-root .zu-main').firstElementChild).marginLeft`;
@@ -322,7 +336,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     assert.equal(await b.evaluate(`localStorage.getItem('zusage3.barJust')`), 'between');
   });
 
-  await t.test('pill follows each card, fits the viewport, and leaves settings clickable', async () => {
+  test('pill follows each card, fits the viewport, and leaves settings clickable', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, { stored: 'pill' });
     // Give content enough room to grow instead of immediately saturating card max-width.
     await b.evaluate(`Object.assign(document.querySelector('#pane-a').style, { left: '20px', width: '570px' });
@@ -440,7 +455,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     assert.equal(keyboard.hit, true, 'focused control must not be covered by the gear');
   });
 
-  await t.test('default fallback retains its 2px viewport-bottom gap', async () => {
+  test('default fallback retains its 2px viewport-bottom gap', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b);
     await b.evaluate(`(() => {
       document.querySelector('#pane-b').remove();
@@ -454,7 +470,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     assert.ok(Math.abs(gap - 2) <= 1, `default fallback bottom gap: ${gap}px`);
   });
 
-  await t.test('bottom-docked cards leave 8px above and below the pill', async () => {
+  test('bottom-docked cards leave 8px above and below the pill', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, { stored: 'pill' });
     // Unlike an absolutely-positioned pane, a bottom flex dock moves up as the
     // card's margin grows, reproducing the host's available-space constraint
@@ -505,7 +522,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
   });
 
 
-  await t.test('extra host padding does not overlap a bottom-docked pill', async () => {
+  test('extra host padding does not overlap a bottom-docked pill', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, { stored: 'pill' });
     await b.evaluate(`(() => {
       document.querySelector('#pane-b').remove();
@@ -524,7 +542,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
   });
 
 
-  await t.test('preserves host margin changes made while pill mode is active', async () => {
+  test('preserves host margin changes made while pill mode is active', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, { stored: 'pill' });
     await b.evaluate(`document.querySelector('#card-a').style.marginBottom = '11px'`);
     await delay(700);
@@ -534,7 +553,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
   });
 
 
-  await t.test('replacing an attachment error with a new node retains its position above the pill', async () => {
+  test('replacing an attachment error with a new node retains its position above the pill', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, { stored: 'pill' });
     await b.evaluate(`(() => {
       document.querySelector('#pane-b').remove();
@@ -567,7 +587,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     assert.ok(m.above >= 7 && m.below >= 7, JSON.stringify(m));
   });
 
-  await t.test('switching back to default resets the compact bar scroll position', async () => {
+  test('switching back to default resets the compact bar scroll position', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, { stored: 'pill', width: 500, narrow: true });
     const before = await b.evaluate(`(() => {
       const main = document.querySelector('.zusage-root .zu-main');
@@ -588,7 +609,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     assert.equal(await b.evaluate(`document.querySelector('.zusage-root .zu-main').scrollLeft`), 0, 'later frames must not restore the old offset');
   });
 
-  await t.test('the left pane settings panel centers in the application viewport independent of its card width', async () => {
+  test('the left pane settings panel centers in the application viewport independent of its card width', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, { stored: 'pill' });
     const initial = await b.evaluate(`(() => {
       const gear = document.querySelector('.zusage-root .zu-gear'), r = gear.getBoundingClientRect();
@@ -618,7 +640,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     assert.ok(Math.abs(geometry.panelLeft - (geometry.viewportWidth - geometry.panelRight)) <= 2, JSON.stringify(geometry));
   });
 
-  await t.test('moving a surface out of an animating ancestor stops the sampling timer', async () => {
+  test('moving a surface out of an animating ancestor stops the sampling timer', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, { stored: 'pill' });
     const result = await b.evaluate(`(async () => {
       const card = document.querySelector('#card-a'), parent = card.parentElement;
@@ -649,7 +672,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     assert.equal(result.inputConnected, true);
   });
 
-  await t.test('pill inherits its own surface in light, dark, focus and highspeed phase changes', async () => {
+  test('pill inherits its own surface in light, dark, focus and highspeed phase changes', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, { stored: 'pill' });
     const check = async (i, selector) => {
       /* 主题翻转换的是 html（documentElement）上的类，不在观察器祖先链（到 body 为止）里，bar 面只能靠
@@ -700,7 +724,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     assert.notDeepEqual(highLight.surface, highBlur.surface, 'final theme flip must actually change the fixture');
   });
 
-  await t.test('focus changing an inner wrapper background does not change the owning card', async () => {
+  test('focus changing an inner wrapper background does not change the owning card', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, { stored: 'pill' });
     await b.evaluate(`(() => {
       const card = document.querySelector('#card-a'), input = card.querySelector('textarea');
@@ -742,7 +767,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     assert.equal(focused.wrapperMargin, '', 'transparent wrapper must never receive the spacer');
   });
 
-  await t.test('an existing composer follows in-place highspeed activation and removal', async () => {
+  test('an existing composer follows in-place highspeed activation and removal', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, { stored: 'pill' });
     // Insert the stable wrapper before the observations. The input, card and wrapper
     // then remain connected and identical while only the highspeed attributes change.
@@ -806,7 +832,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     assert.equal(restored.outerMargin, '', 'highspeed surface spacer must be restored');
   });
 
-  await t.test('in-place highspeed marker is discovered without a 600ms reconciliation', async () => {
+  test('in-place highspeed marker is discovered without a 600ms reconciliation', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, { stored: 'pill', freeze600: true });
     // Reuse an ancestor that was already present when the overlay mounted.
     // The input remains connected and in the same place throughout the test.
@@ -867,7 +894,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     assert.ok(removed.elapsed < 500, JSON.stringify(removed));
   });
 
-  await t.test('a newly inserted ancestor is observed before its highspeed marker changes', async () => {
+  test('a newly inserted ancestor is observed before its highspeed marker changes', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, { stored: 'pill', freeze600: true });
     await b.evaluate(`(() => {
       const card = document.querySelector('#card-a'), outer = document.createElement('div');
@@ -907,7 +935,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     assert.ok(result.elapsed < 500, JSON.stringify(result));
   });
 
-  await t.test('highspeed exit restores a card whose outer surface has no chat-composer class', async () => {
+  test('highspeed exit restores a card whose outer surface has no chat-composer class', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, { stored: 'pill', freeze600: true });
     // #highspeed exists before injection and intentionally has only the highspeed
     // class. Keep the same connected input while disabling that outer surface.
@@ -950,7 +979,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     assert.ok(after.elapsed < 500, JSON.stringify(after));
   });
 
-  await t.test('pill tooltips explicitly show zero cache hit rate when input is positive', async () => {
+  test('pill tooltips explicitly show zero cache hit rate when input is positive', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, { stored: 'pill' });
     const zeroCache = JSON.parse(JSON.stringify(payload));
     for (const entry of zeroCache.recent) {
@@ -973,7 +1003,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     assert.match(String(tips.session), /缓存命中率\s*0%/, 'positive session input and zero cached tokens must show 0% in Tile #1 (v711 §10.2)');
   });
 
-  await t.test('focused turn tooltip refreshes hidden values without replacing its unchanged item', async () => {
+  test('focused turn tooltip refreshes hidden values without replacing its unchanged item', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, { stored: 'pill' });
     const initial = await b.evaluate(`(() => {
       const main = document.querySelector('.zusage-root .zu-main');
@@ -1019,7 +1050,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     assert.doesNotMatch(afterRequests.tip, /本轮[\s\S]*?3\s*次请求/);
   });
 
-  await t.test('focused item keeps focus and its updated tooltip relationship across a content change', async () => {
+  test('focused item keeps focus and its updated tooltip relationship across a content change', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, { stored: 'pill' });
     const before = await b.evaluate(`(() => {
       const bar = document.querySelector('.zusage-root');
@@ -1058,7 +1090,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     assert.match(after.tip, /缓存命中率\s*25%/, 'tooltip must reflect updated cache ratio in Tile #1 (v711 §10.2)');
   });
 
-  await t.test('focused item removed by a data change hands focus to the item now at that position', async () => {
+  test('focused item removed by a data change hands focus to the item now at that position', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, { stored: 'pill' });
     // 夹具里有两个窗格、两条条：只看第一条（聚焦的那条）
     const before = await b.evaluate(`(() => {
@@ -1093,7 +1126,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     }
   });
 
-  await t.test('compact display keeps values, detail tooltip, units and quota across round trip', async () => {
+  test('compact display keeps values, detail tooltip, units and quota across round trip', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b);
     // Remove width-based shrink hysteresis from this content-only comparison.
     await b.evaluate(`document.querySelectorAll('.zusage-root .zu-main').forEach(el => {
@@ -1140,7 +1174,8 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     assert.equal(restored.quota, normal.quota);
   });
 
-  await t.test('reinjection removes the previous generation and leaves no duplicate handlers', async () => {
+  test('reinjection removes the previous generation and leaves no duplicate handlers', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, { stored: 'pill' });
     /* 旧代两片面板的引用只能在打开时接住（关闭态不在文档）；第 0 片接着保持打开去重注入——
      * 「重注入摘掉旧代打开着的面板」才量得出来；新代各自的齿轮打开的必须是两个互不相同的新节点 */

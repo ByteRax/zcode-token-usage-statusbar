@@ -188,7 +188,7 @@ function createCdpTransport(socket, opts = {}) {
   });
   socket.addEventListener('close', () => rejectAll('CDP socket closed'));
   socket.addEventListener('error', () => rejectAll('CDP socket error'));
-  function call(method, params = {}) {
+  function call(method, params = {}, sessionId) {
     return new Promise((resolve, reject) => {
       const next = ++id;
       const timer = setTimer(() => {
@@ -197,7 +197,8 @@ function createCdpTransport(socket, opts = {}) {
       }, timeoutMs);
       if (timer && typeof timer.unref === 'function') timer.unref();
       pending.set(next, { resolve, reject, timer });
-      try { socket.send(JSON.stringify({ id: next, method, params })); }
+      const msg = sessionId ? { id: next, method, params, sessionId } : { id: next, method, params };
+      try { socket.send(JSON.stringify(msg)); }
       catch (e) { pending.delete(next); clearTimer(timer); reject(e); }
     });
   }
@@ -248,7 +249,7 @@ async function startBrowser(t) {
         proc.kill('SIGKILL');
         await Promise.race([exited, delay(2000)]);
       }
-      await delay(500);
+      if (process.platform === 'win32') await delay(500);
     }
     fs.rmSync(temp, { recursive: true, force: true, maxRetries: 50, retryDelay: 100 });
   });
@@ -296,8 +297,10 @@ async function startBrowser(t) {
   await call('Runtime.enable');
   await call('Network.enable');
   await call('Network.setBlockedURLs', { urls: ['http://*', 'https://*'] });
+  // Chrome 159 headless 未开焦点仿真时，Escape 会隐藏页面停掉 rAF，且 dispatchMouseEvent 会卡满 5.1s（与 market-browser-session / quota-browser-pool 同口径）
+  await call('Emulation.setFocusEmulationEnabled', { enabled: true });
   await waitFor('document.readyState === "complete" && location.protocol === "file:"', 'initial fixture page did not load');
-  return { call, evaluate, waitFor, url: pathToFileURL(fixture).href };
+  return { call, evaluate, waitFor, url: pathToFileURL(fixture).href, port };
 }
 
 const fixtureHtml = `

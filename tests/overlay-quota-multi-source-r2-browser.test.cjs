@@ -4,7 +4,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { skipReason, startBrowser, delay } = require('./helpers/quota-model-usage-fixture.cjs');
+const { skipReason, delay } = require('./helpers/quota-model-usage-fixture.cjs');
+const { createBrowserPool } = require('./helpers/quota-browser-pool.cjs');
+
+const CONCURRENCY = Math.max(1, Math.min(4, ((os.availableParallelism ? os.availableParallelism() : os.cpus().length) || 2)));
+const pool = createBrowserPool({ virtualClock: true });
+const startBrowser = (t, opts) => pool.acquire(t, opts);
+test.after(() => pool.closeAll());
 
 /* RaxBox Quota Monitor 1.1 R2——隔离浏览器夹具（系统 headless Chrome + CDP，范式同 overlay-quota-multi-source-browser）。
  * 页面＝tests/fixtures/quota-multi-source-r2/r2.html：真实 overlay.js + 复刻 ZCode 4.2.1 的 composer 结构（原生状态行、
@@ -134,10 +140,8 @@ const FOCUS_NEXT = `(() => { const s = ${SURF}; if (!s || !s.getBoundingClientRe
 async function open(b, layout, { width = 1100, prefs = {}, theme = 'dark', quotaOn = true } = {}) {
   const token = Math.random().toString(36).slice(2);
   await b.call('Emulation.setDeviceMetricsOverride', { width: 1400, height: 800, deviceScaleFactor: 1, mobile: false });
-  await b.call('Page.navigate', { url: b.url + '?blank=' + token });   // 同源空白页：先写偏好再加载夹具
-  await b.waitFor('document.readyState === "complete"', 'blank page did not load');
   const all = Object.assign({}, BASE_PREFS, LAYOUT_PREFS[layout], prefs);
-  await b.evaluate(`(() => { localStorage.clear(); ${Object.entries(all).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(String(v))});`).join(' ')}; return 1; })()`);
+  await b.setInitPrefs(all, fixtureUrl);   // 在文档脚本执行前写入偏好（省掉空白页导航）
   await b.call('Page.navigate', { url: fixtureUrl + '?fixture=1&theme=' + theme + '&case=' + token });
   await b.waitFor('document.readyState === "complete" && document.title === "r2-ready"', 'r2 fixture page not ready', 600);
   await ev(b, ARM_PROBES);
@@ -151,16 +155,18 @@ async function open(b, layout, { width = 1100, prefs = {}, theme = 'dark', quota
 const setWidth = (b, w) => b.evaluate(`(() => { document.getElementById('stage').style.width = '${w}px'; return 1; })()`);
 const push = (b, frame = frameOf()) => b.evaluate(`(() => { window.__zusageUpdate(${JSON.stringify(frame)}); return 1; })()`);
 const raf2 = b => b.evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
-async function settle(b, ms = 750) { await delay(ms); await raf2(b); await delay(120); await raf2(b); }   // 250ms 折叠限频窗 + 600ms 对账拍 + 尺寸观察器回调
+const raf4 = b => b.evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r)))))');
+async function settle(b, ms = 750) { await raf4(b); await b.advanceClock(ms); await raf2(b); await b.advanceClock(120); await raf2(b); }   // 先让 ResizeObserver/rAF（含工具行余量探测）完成折叠，再快进 250ms 限频窗 + 600ms 对账拍
 const read = b => ev(b, READ);
 const center = (b, jsEl) => ev(b, `(() => { const el = ${jsEl}; if (!el) return null; const r = el.getBoundingClientRect(); return r.width < 1 ? null : [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]; })()`);
 async function mouseClick(b, p) {
   assert.ok(p, 'click target has a visible hit box');
   await b.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p[0], y: p[1], buttons: 0, pointerType: 'mouse' });
-  await delay(30);
+  await delay(15);
   await b.call('Input.dispatchMouseEvent', { type: 'mousePressed', x: p[0], y: p[1], button: 'left', buttons: 1, clickCount: 1, pointerType: 'mouse' });
   await b.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: p[0], y: p[1], button: 'left', buttons: 0, clickCount: 1, pointerType: 'mouse' });
-  await delay(120);
+  await delay(20);
+  await raf2(b);
 }
 const refreshReqs = b => ev(b, `(window.__zusagePluginRequests || []).filter(r => r.action === 'quota-refresh').map(r => ({ sourceId: r.sourceId, exact: r.exact === true }))`);
 const clearReqs = b => b.evaluate(`(() => { (window.__zusagePluginRequests || []).forEach(r => { if (r.action === 'quota-refresh') r.action = 'quota-refresh:consumed'; }); return 1; })()`);
@@ -169,9 +175,9 @@ const TIP_ANY = `getComputedStyle(document.querySelector('.zusage-quota-tip')).d
 async function closeTip(b) {   // 收面板：先移开指针、移走焦点；还开着就真点一下页面空白处（清单面板是可交互浮层：外点即关）
   await b.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5, buttons: 0, pointerType: 'mouse' });
   await b.evaluate(`(() => { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); return 1; })()`);
-  await delay(60);
+  await b.advanceClock(60); await raf2(b);
   if (await ev(b, TIP_ANY)) await mouseClick(b, [5, 5]);
-  await delay(60);
+  await b.advanceClock(60); await raf2(b);
   assert.equal(await ev(b, TIP_ANY), false, 'the quota panel is closed again (an open panel would cover the native row / controls at the next width)');
 }
 /* 打开完整清单并读逻辑顺序：有 +N 点 +N；没有 +N（全部直显）点面上空白；整格被折进 ··· 则经 ··· 菜单的额度项 */
@@ -238,6 +244,8 @@ const saveTrace = () => {
   fs.writeFileSync(path.join(OUT_DIR, 'trace.full.json'), JSON.stringify(trace, null, 1));
 };
 
+test.describe('R2 browser suite', { concurrency: CONCURRENCY }, () => {
+
 /* ---------- 几何矩阵：layout × width ---------- */
 for (const layout of LAYOUTS) {
   test(`R2 browser ${layout}: real geometry across widths — order, +N, reachability, no overlap, no extra wrap, no overflow, stable snapshots`, { skip: skipReason }, async (t) => {
@@ -274,7 +282,7 @@ for (const layout of LAYOUTS) {
          按「被压扁的宿主胶囊」量预算的实现会逐拍级联（v1:name → v1:short → more），稳定后再读是发现不了的。
          允许往上走：邻居整格折叠有 250ms 限频，··· 出现后余量才放开，额度组可能晚一拍才展开 */
       const early = [];
-      for (const d of [40, 100, 160, 220, 280]) { await delay(d); early.push(await ev(b, `(() => { const f = window.__zusageQuotaFns, d = f && f.quotaBarDebug ? f.quotaBarDebug() : null; return d ? d.level : 'none'; })()`)); }
+      for (const d of [40, 100, 160, 220, 280]) { await b.advanceClock(d); await raf2(b); early.push(await ev(b, `(() => { const f = window.__zusageQuotaFns, d = f && f.quotaBarDebug ? f.quotaBarDebug() : null; return d ? d.level : 'none'; })()`)); }
       await settle(b);
       const act = await ev(b, ACTIVE), focusLost = !!(hadFocus && act.body);
       const focusAfter = act;
@@ -304,11 +312,11 @@ for (const layout of LAYOUTS) {
       /* 振荡：字体就绪 + 限频窗结束后连续采样，档位不变 */
       await b.evaluate('document.fonts && document.fonts.ready ? document.fonts.ready.then(() => 1) : 1');
       const samples = [];
-      for (let i = 0; i < 8; i++) { await delay(110); samples.push(sigOf(await read(b))); }
+      for (let i = 0; i < 8; i++) { await b.advanceClock(110); await raf2(b); samples.push(sigOf(await read(b))); }
       const oscillation = new Set(samples).size !== 1;
       /* 稳定快照：100 份同形同值帧 → 零候选测量、零结构替换 */
       const before = await read(b);
-      for (let i = 0; i < 100; i++) await push(b);
+      await b.evaluate(`(() => { const f = ${JSON.stringify(frameOf())}; for (let i = 0; i < 100; i++) window.__zusageUpdate(f); return 1; })()`);
       await settle(b, 700);
       const after = await read(b);
       const idleMeasures = (after.measureCalls != null && before.measureCalls != null ? after.measureCalls - before.measureCalls : 0) + (after.probeReads - before.probeReads) + (after.probeWrites - before.probeWrites);
@@ -385,7 +393,7 @@ for (const layout of ['row', 'pill', 'toolbar']) {
     const s639 = await at(639), s640 = await at(640), s641 = await at(641);
     const again = [await at(641), await at(640), await at(639)];
     assert.deepEqual(again, [s641, s640, s639], layout + ': 639/640/641 readings are stable on the way back: ' + [s639, s640, s641].join(' | ') + ' vs ' + again.join(' | '));
-    const gapAt = async w => { await setWidth(b, w); await delay(260); return ev(b, `getComputedStyle(document.getElementById('hostRow')).columnGap`); };
+    const gapAt = async w => { await setWidth(b, w); await b.advanceClock(260); await raf2(b); return ev(b, `getComputedStyle(document.getElementById('hostRow')).columnGap`); };
     const gap639 = await gapAt(639), gap641 = await gapAt(641);
     assert.deepEqual([gap639, gap641], ['4px', '8px'], layout + ': the host gap switches at the 640px container boundary (budget reads the real gap)');
     /* 动态临界点：二分找档位变化处，±1px 往返 10 次。组内档位带 20px 展开迟滞（规格 quota-multi-source：「展开迟滞只
@@ -430,7 +438,7 @@ test('R2 browser: focus survives folding — a focused source item that folds ha
     const n = await ev(b, `${SURF}.querySelectorAll('.zu-qitem').length`);
     assert.ok(n >= 1, layout + ': at least one source visible at 1100 to focus');
     await b.evaluate(`(() => { ${SURF}.querySelectorAll('.zu-qitem')[${n - 1}].focus(); return 1; })()`);
-    await delay(80);
+    await b.advanceClock(80); await raf2(b);
     assert.equal(await ev(b, `!!document.activeElement && document.activeElement.matches('.zu-qitem')`), true, layout + ': the source item takes focus');
     await setWidth(b, KEEP[layout]);
     await push(b); await settle(b, 900);
@@ -444,7 +452,7 @@ test('R2 browser: focus survives folding — a focused source item that folds ha
   for (const layout of ['row', 'toolbar']) {
     await open(b, layout, { width: 1100 });
     await b.evaluate(`(() => { ${SURF}.querySelector('.zu-qitem').focus(); return 1; })()`);
-    await delay(80);
+    await b.advanceClock(80); await raf2(b);
     assert.equal(await ev(b, `!!document.activeElement && document.activeElement.matches('.zu-qitem')`), true, layout + ': the source item takes focus');
     await setWidth(b, 641);
     await push(b); await settle(b, 900);
@@ -475,16 +483,16 @@ test('R2 browser: actions send exactly one exact refresh for the second source a
   /* keyboard：焦点在第二个来源上按 Enter */
   await clearReqs(b);
   await b.evaluate(`(() => { ${itemJs(1)}.focus(); return 1; })()`);
-  await delay(60);
+  await b.advanceClock(60); await raf2(b);
   await b.call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
   await b.call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
-  await delay(120);
+  await b.advanceClock(120); await raf2(b);
   actions.keyboard = await refreshReqs(b);
   /* Space 同样只触发一次（子项上抬起被截住，不再冒到格的开清单） */
   await clearReqs(b);
   await b.call('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
   await b.call('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
-  await delay(120);
+  await b.advanceClock(120); await raf2(b);
   actions.space = await refreshReqs(b);
   await b.evaluate(`(() => { document.activeElement && document.activeElement.blur(); return 1; })()`);
   /* list：最多直显 1 → +N → 清单第二行 ↻ */
@@ -630,7 +638,7 @@ for (const [layout, target] of [['row', 640], ['toolbar', 800]]) {
     /* 连续 8 次改宽、每次 30ms 后推一帧（都落在 250ms 限频窗内），最后停在目标宽度不再动 */
     await open(b, layout, { width: 1100 });
     const path = [1000, 700, 900, 640, target + 60, 500, target + 1, target];
-    for (const w of path) { await setWidth(b, w); await push(b); await delay(30); }
+    for (const w of path) { await setWidth(b, w); await push(b); await b.advanceClock(30); await raf2(b); }
     await settle(b, 1000);
     const burstRead = await read(b);
     const burst = sigOf(burstRead);
@@ -654,7 +662,7 @@ for (const [layout, target] of [['row', 640], ['toolbar', 800]]) {
     await setWidth(b, 1100); await push(b); await settle(b, 520);
     const wideDirect = foldSig(await read(b));
     await open(b, layout, { width: 1100 });
-    for (const w of [700, 500, 360, 900, 1100]) { await setWidth(b, w); await push(b); await delay(30); }
+    for (const w of [700, 500, 360, 900, 1100]) { await setWidth(b, w); await push(b); await b.advanceClock(30); await raf2(b); }
     await settle(b, 1000);
     const wideBurst = foldSig(await read(b));
     assert.equal(wideBurst, wideDirect, layout + ': a widening burst unfolds every cell again like a direct resize (' + wideBurst + ' vs ' + wideDirect + ')');
@@ -664,6 +672,11 @@ for (const [layout, target] of [['row', 640], ['toolbar', 800]]) {
   });
 }
 
+});
+
+/* ---------- R2 实时帧节奏冒烟（顺序执行，避免并发标签争抢渲染线程导致单帧误报）---------- */
+test.describe('R2 browser real-time bursts', { concurrency: 1 }, () => {
+
 /* ---------- R2 真机取证的回归：拖拽式连续收窄（真实 Electron 4.2.1 隔离实例实录；夹具的工具栏同构）----------
  * 对账段 250ms 节流期间尺寸信号逐帧到：工具行形态的宽帽若等节流窗才更新，插件盒保持旧宽——先把工具栏前导区
  * （flex:1 min-width:0）挤成 0，再把模型选择与发送按钮推出输入框卡片外（真机 1405→1105px 连续 25 步：发送按钮
@@ -671,7 +684,7 @@ for (const [layout, target] of [['row', 640], ['toolbar', 800]]) {
  * 这里逐步收窄、每步只让 track 帧跑过（不等稳定）：每一步之后发送按钮都还在工具行内、前导区没被挤没；停手后的读数
  * 与一步到位相同。 */
 test('R2 browser toolbar: a drag-like burst of shrink steps keeps the send button inside the toolbar and never squeezes the leading controls away', { skip: skipReason }, async (t) => {
-  const b = await startBrowser(t);
+  const b = await startBrowser(t, { virtualClock: false });
   await open(b, 'toolbar', { width: 1100 });
   const GEO = `(() => { const row = document.querySelector('.zc-toolbar'), lead = document.querySelector('.zc-leading'), leadContent = document.querySelector('[data-composer-leading-content]');
     const send = document.querySelector('[data-testid="chat-send-button"]'), box = document.querySelector('[data-zu-kind]');
@@ -681,11 +694,8 @@ test('R2 browser toolbar: a drag-like burst of shrink steps keeps the send butto
   const samples = [];
   const widths = []; for (let w = 1100; w > 800; w -= 20) widths.push(w); widths.push(800);
   for (const w of widths) {
-    await b.evaluate(`(() => { document.getElementById('stage').style.width = '${w}px'; return 1; })()`);
-    /* 两帧：宽度改在一帧的任务里，ResizeObserver 信号在本帧 rAF 回调之后才到，插件的 track 帧要到下一帧才看得到——给它一帧；
-       再多就不给了（不等稳定、不推帧），对账段的 250ms 节流窗内照样要步步跟上 */
-    await b.evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
-    samples.push(Object.assign({ width: w }, await ev(b, GEO)));
+    /* 改宽、两拍 rAF 与读数合成同一次页面执行：消除两段 CDP 往返之间的帧相位抖动（恰好 2 帧） */
+    samples.push(Object.assign({ width: w }, await b.evaluate(`new Promise(res => { document.getElementById('stage').style.width = '${w}px'; requestAnimationFrame(() => requestAnimationFrame(() => res(${GEO}))); })`)));
   }
   const maxSendBeyondRow = Math.max(...samples.map(s => s.sendRight - s.rowRight));
   const minLead = Math.min(...samples.map(s => s.leadW - s.leadContentW));
@@ -705,7 +715,7 @@ test('R2 browser toolbar: a drag-like burst of shrink steps keeps the send butto
 /* 行态同款：原生行随窗口收窄时额度组当场收紧，宿主胶囊不被挤到比「额度关着」更窄，行内容不越出行内容盒。
    对照是同一宽度下额度关着的读数（宿主自己在窄宽度也会收胶囊标签，那不算额度挤的），所以先跑一遍额度关的逐档基线。 */
 test('R2 browser row: a drag-like burst of shrink steps tightens the quota group on the spot — host capsules are never squeezed below their quota-off width', { skip: skipReason }, async (t) => {
-  const b = await startBrowser(t);
+  const b = await startBrowser(t, { virtualClock: false });
   const CAPS = `(() => { const row = document.getElementById('hostRow'); const caps = [...document.querySelectorAll('[data-status-capsule]')].map(c => c.getBoundingClientRect().width);
     const rr = row.getBoundingClientRect(), rcs = getComputedStyle(row); const right = rr.right - parseFloat(rcs.paddingRight);
     /* 行里真正的 flex 项＝宿主胶囊＋插件的格 / ··· / ⚙：插件盒是 display:contents，row.children 看不到插件的格，只看胶囊量不到「插件越出行」 */
@@ -717,9 +727,8 @@ test('R2 browser row: a drag-like burst of shrink steps tightens the quota group
     await open(b, 'row', { width: 1100, quotaOn });
     const out = [];
     for (const w of widths) {
-      await b.evaluate(`(() => { document.getElementById('stage').style.width = '${w}px'; return 1; })()`);
-      await b.evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');   // 同上：给 track 帧一帧
-      out.push(Object.assign({ width: w }, await ev(b, CAPS)));
+      /* 改宽、两拍 rAF 与读数合成同一次页面执行：消除两段 CDP 往返之间的帧相位抖动（恰好 2 帧） */
+      out.push(Object.assign({ width: w }, await b.evaluate(`new Promise(res => { document.getElementById('stage').style.width = '${w}px'; requestAnimationFrame(() => requestAnimationFrame(() => res(${CAPS}))); })`)));
     }
     await settle(b, 520);
     return out;
@@ -738,15 +747,14 @@ test('R2 browser row: a drag-like burst of shrink steps tightens the quota group
 /* 独立药丸同款（真实 Electron 4.2.1 隔离实例实录）：药丸条自己逐帧跟着输入框变窄，但条里额度组的选级原先只在低频对账里做——
    拖拽时额度面越出条右缘最多 180px、被条裁掉约 250ms。要求：每一步之后额度面都在条盒之内。 */
 test('R2 browser pill: a drag-like burst of shrink steps keeps the quota surface inside the pill bar at every step', { skip: skipReason }, async (t) => {
-  const b = await startBrowser(t);
+  const b = await startBrowser(t, { virtualClock: false });
   await open(b, 'pill', { width: 1100 });
   const GEO = `(() => { const bar = document.querySelector('.zusage-root.zu-pill'); const s = ${SURF}; const f = window.__zusageQuotaFns, d = f && f.quotaBarDebug ? f.quotaBarDebug() : null;
     return bar && s ? { barRight: bar.getBoundingClientRect().right, surfRight: s.getBoundingClientRect().right, surfW: s.getBoundingClientRect().width, cap: bar.style.maxWidth, level: d ? d.level : null } : null; })()`;
   const samples = [];
   for (let w = 1100; w > 800; w -= 20) {
-    await b.evaluate(`(() => { document.getElementById('stage').style.width = '${w}px'; return 1; })()`);
-    await b.evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');   // 给 track 帧一帧
-    samples.push(Object.assign({ width: w }, await ev(b, GEO)));
+    /* 同上：改宽、两拍 rAF 与读数合成单次页面执行 */
+    samples.push(Object.assign({ width: w }, await b.evaluate(`new Promise(res => { document.getElementById('stage').style.width = '${w}px'; requestAnimationFrame(() => requestAnimationFrame(() => res(${GEO}))); })`)));
   }
   const worst = Math.max(...samples.map(s => s.surfRight - s.barRight));
   trace.notes.dragPill = { steps: samples.length, worstSurfBeyondBar: Math.round(worst * 10) / 10, levels: [...new Set(samples.map(s => s.level))], caps: [...new Set(samples.map(s => s.cap))] };
@@ -754,6 +762,11 @@ test('R2 browser pill: a drag-like burst of shrink steps keeps the quota surface
   assert.ok(samples.every(s => s && Number.isFinite(s.surfRight) && s.surfW > 0), 'the quota surface is on stage at every step');
   assert.ok(worst <= 1, 'the quota surface never extends beyond the pill bar while the window is dragged narrower: ' + JSON.stringify(samples.filter(s => s.surfRight - s.barRight > 1).map(s => [s.width, Math.round(s.surfRight - s.barRight), s.cap, s.level])));
 });
+
+});
+
+test.describe('R2 browser remaining', { concurrency: CONCURRENCY }, () => {
+
 /* 工具行形态：宿主自己的按钮不得被插件盒挤成图标（真实 Electron 4.2.1 隔离实例实录）。宿主的模式、模型选择按钮带粘性收放——
    被插件盒的旧宽度挤过就收成图标（真机：前导内容 158→60px、右侧按钮组 297→164px），余量回来才再展开；量余量时若照收拢后的占位算，
    宽帽就偏大（524px，按自然宽应是 294px），宿主从此展不回去、只剩图标。这一幕在插件没跑帧的时候发生（热更新换实例的间隙、页面
@@ -844,7 +857,12 @@ test('R2 browser toolbar: after starving out of the toolbar the plugin does not 
      这期间有一拍对账（限频窗 250ms 之后的补账）会跑挂回判据 */
   await ev(b, `(() => { document.querySelector('.zc-toolbar').setAttribute('data-zc-compact', '1'); return 1; })()`);
   const during = [];
-  for (const d of [10, 100, 100, 100]) { await delay(d); await push(b); during.push(await ev(b, STATE)); }
+  await ev(b, `window.__zuClockFreeze ? (window.__zuClockFreeze(true), 1) : 0`);
+  try {
+    for (const d of [10, 100, 100, 100]) { await b.advanceClock(d); await raf2(b); await push(b); during.push(await ev(b, STATE)); }
+  } finally {
+    await ev(b, `window.__zuClockFreeze ? (window.__zuClockFreeze(false), 1) : 0`);
+  }
   await ev(b, `(() => { document.querySelector('.zc-toolbar').removeAttribute('data-zc-compact'); return 1; })()`);
   trace.notes.starveReturn = { starved, during, after: null, back: null };
   saveTrace();
@@ -1010,7 +1028,7 @@ test('R2 browser toolbar: when ··· goes away while it holds focus, focus stay
    页面侧逐帧采样（在插件的帧回调之后跑）：第一次看到盒离场就把整条工具行藏起来（这一轮让帧的结算量不到）并让宿主回到自然占位；
    盒回场后的下一帧放回工具行，之后数「回场之后又离场的帧数」——作废了就会再让两帧，没作废就是 0 */
 test('R2 browser toolbar: when the measurement at the end of a settle fails the earlier reading is discarded — the next reading goes through a full settle again', { skip: skipReason }, async (t) => {
-  const b = await startBrowser(t);
+  const b = await startBrowser(t, { virtualClock: false });
   const SAMPLER = `(() => { const S = window.__r2Settle = { hid: false, restored: false, oofBefore: 0, oofAfter: 0 }; const tb = document.querySelector('.zc-toolbar');
     const tick = () => { const box = document.querySelector('[data-zu-kind]'); const out = !!(box && box.style.position === 'absolute');
       if (out) { if (S.restored) S.oofAfter++; else S.oofBefore++; if (!S.hid) { S.hid = true; tb.style.display = 'none'; tb.removeAttribute('data-zc-compact'); } }
@@ -1131,9 +1149,10 @@ test('R2 screenshots: dark / light × four layouts — face and open list, every
   saveTrace();
 });
 
+});
+
 /* ---------- 汇总：整份 trace 过工作包的 verify（或镜像断言）---------- */
 test('R2 browser: the full trace passes the package verifier (verify-r2.cjs) or its in-file mirror', { skip: skipReason }, async (t) => {
-  await startBrowser(t);   // 占位：保持 skip 语义一致（无 Chrome 时整文件跳过）
   if (!trace.frames.length) { t.skip('geometry matrix did not run in this process'); return; }
   const slim = JSON.parse(JSON.stringify(slimOf(trace)));
   fs.mkdirSync(OUT_DIR, { recursive: true });

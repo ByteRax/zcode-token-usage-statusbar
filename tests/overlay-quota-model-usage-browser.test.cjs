@@ -1,7 +1,14 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { skipReason, startBrowser, open } = require('./helpers/quota-model-usage-fixture.cjs');
+const os = require('node:os');
+const { skipReason, open } = require('./helpers/quota-model-usage-fixture.cjs');
+const { createBrowserPool } = require('./helpers/quota-browser-pool.cjs');
 const delay = ms => new Promise(r => setTimeout(r, ms));
+const raf2 = b => b.evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
+const CONCURRENCY = Math.max(1, Math.min(4, ((os.availableParallelism ? os.availableParallelism() : os.cpus().length) || 2)));
+const pool = createBrowserPool({ virtualClock: false });
+const startBrowser = t => pool.acquire(t);
+test.after(() => pool.closeAll());
 /* 真实指针：CDP Input 事件（合成事件驱不动 hover 卡，tests.md §4） */
 async function moveMouse(b, x, y, steps = 1) {
   for (let i = 1; i <= steps; i++) {
@@ -45,6 +52,8 @@ async function hoverChipToTip(b) {
   })()`);
   await b.waitFor(`(() => { const t = document.querySelector('.zusage-quota-tip.zu-mu'); if (t && !t.id) t.id = 'card'; return !!t; })()`, 'mu tip did not open');
 }
+
+test.describe('quota-model-usage browser', { concurrency: CONCURRENCY }, () => {
 
 test('geometry: width ≤450 / edges ≥8px / no doc overflow / 3 columns / nonzero rects / height stable on period switch', { skip: skipReason }, async (t) => {
   const b = await startBrowser(t);
@@ -382,7 +391,7 @@ test('v793 真浏览器：重置区几何——倒计时在左、绝对时间在
   assert.match(wide.title, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/, '完整绝对时间进 title');
   /* 窄屏：完整时间退到同年 MM-DD HH:mm:ss，倒计时保持可见 */
   await b.call('Emulation.setDeviceMetricsOverride', { width: 320, height: 800, deviceScaleFactor: 1, mobile: false });
-  await delay(200);
+  await raf2(b);
   const narrow = await b.evaluate(measure);
   assert.equal(narrow.fullVisible, false, '窄屏隐藏完整格式');
   assert.equal(narrow.shortVisible, true, '窄屏显示同年短格式');
@@ -391,21 +400,21 @@ test('v793 真浏览器：重置区几何——倒计时在左、绝对时间在
   assert.equal(narrow.overflow, false, '窄屏无横向溢出');
   /* ≤260 档：同年短格式退场，「今日」档（夹具重置日非今日 → 同形态 MM-DD HH:mm:ss）登场（审查 MINOR-2 覆盖缺口） */
   await b.call('Emulation.setDeviceMetricsOverride', { width: 280, height: 800, deviceScaleFactor: 1, mobile: false });
-  await delay(200);
+  await raf2(b);
   const n260 = await b.evaluate(measure);
   assert.equal(n260.shortVisible, false, '≤260 档同年短格式退场');
   assert.equal(n260.todayVisible, true, '≤260 档「今日」档登场');
   assert.match(n260.todayText, /^(今日 |Today )\d{2}:\d{2}:\d{2}$/, '≤260 档形态（夹具重置日=冻结今日）：' + n260.todayText);
   /* ≤230 末档：可见绝对时间全部退场，完整时间只留 title（降级链第 4 档，审查 MINOR-2） */
   await b.call('Emulation.setDeviceMetricsOverride', { width: 240, height: 800, deviceScaleFactor: 1, mobile: false });
-  await delay(200);
+  await raf2(b);
   const n230 = await b.evaluate(measure);
   assert.equal(n230.todayVisible, false, '≤230 档可见绝对时间全部退场');
   assert.match(n230.title, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/, 'title 仍带完整时间');
   assert.equal(n230.overflow, false, '≤230 档无横向溢出');
   /* 点击倒计时区：继承所属窗口行行为（选中 weekly），不新增统计请求 */
   await b.call('Emulation.setDeviceMetricsOverride', { width: 470, height: 660, deviceScaleFactor: 1, mobile: false });
-  await delay(200);
+  await raf2(b);
   /* 到点翻转后重摆（审查 MINOR-1）：时钟推过重置时刻 → 文案转中性、行高变化，位置必须按摆放算法重算 */
   const flip = await b.evaluate(`(() => {
     const T = window.__zuMuTest; if (!T || !T.setNow) return { cdText: null };
@@ -511,4 +520,6 @@ test('v793 真浏览器：多窗口独立倒计时、无重置时间不渲染、
   s = await openAnd('scenario=dueq&theme=dark&period=fiveHour');
   assert.equal(s.five, '等待额度刷新', '到点给中性文案');
   assert.equal(s.soft, true, '到点转次级样式（不再强调）');
+});
+
 });

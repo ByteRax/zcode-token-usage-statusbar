@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const {
   skipReason,
@@ -8,7 +9,6 @@ const {
   turnStats,
   delay,
   getJson,
-  startBrowser,
   fixtureHtml,
   payload,
   reset,
@@ -26,6 +26,14 @@ const {
   tsbGeo,
   tsbFaceProbe,
 } = require('./helpers/pill-theme-fixture.cjs');
+const { createBrowserPool } = require('./helpers/quota-browser-pool.cjs');
+
+const CONCURRENCY = Math.max(1, Math.min(4, os.availableParallelism ? os.availableParallelism() : 2));
+const pool = createBrowserPool({ virtualClock: false });
+const startBrowser = t => pool.acquire(t);
+test.after(() => pool.closeAll());
+
+test.describe('pill theme regressions misc (pooled)', { skip: skipReason, concurrency: CONCURRENCY }, () => {
 
 test('bottom-docked gaps do not depend on the host padding or bottom inset', { skip: skipReason, timeout: 120000 }, async t => {
   const b = await startBrowser(t);
@@ -462,6 +470,8 @@ test('v146 compact theme browser behaviour (isolated fixture)', { skip: skipReas
       return getComputedStyle(bar).display === 'none' && document.querySelectorAll('.zu-tsb').length === 2; })()`,
       'compact round-trip failed');
   });
+});
+
 });
 
 /* ---------- 速度格走真实数据链（目标 §1.2 / §4.2 / §6.2）：伪造会话 store → turn-stats.js →

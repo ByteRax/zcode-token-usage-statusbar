@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const {
   skipReason,
@@ -8,7 +9,6 @@ const {
   turnStats,
   delay,
   getJson,
-  startBrowser,
   fixtureHtml,
   payload,
   reset,
@@ -27,6 +27,14 @@ const {
   tsbFaceProbe,
 } = require('./helpers/pill-theme-fixture.cjs');
 const { createBarChain, checkSlotReport } = require('./helpers/pill-theme-bar-chain.cjs');
+const { createBrowserPool } = require('./helpers/quota-browser-pool.cjs');
+
+const CONCURRENCY = Math.max(1, Math.min(4, os.availableParallelism ? os.availableParallelism() : 2));
+const pool = createBrowserPool({ virtualClock: false });
+const startBrowser = t => pool.acquire(t);
+test.after(() => pool.closeAll());
+
+test.describe('speed slot probes (pooled)', { skip: skipReason, concurrency: CONCURRENCY }, () => {
 
 test('speed slot geometry is device-pixel-ratio independent (1.25×, 1.5×, 1.75×, 2×; high-DPI scaling)', { skip: skipReason, timeout: 120000 }, async t => {
   const b = await startBrowser(t);
@@ -229,4 +237,6 @@ test('speed slot watch-mode sampler: one width across faces through live transit
       await setStack('');
     }
   });
+});
+
 });
