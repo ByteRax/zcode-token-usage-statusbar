@@ -413,7 +413,7 @@ class TestBuildCommand(unittest.TestCase):
                          {"snowtale", "snowtale.schema", "theme:snowtale",
                           "frostrink", "frostrink.schema", "theme:frostrink", "fixture.rain"})
         self.assertEqual(bmap["themes"], [])
-        self.assertIn("SKIP snowtale@1.3.2", out + err)
+        self.assertRegex(out + err, r"SKIP snowtale@\d+\.\d+\.\d+")   # 版本随 PACKAGES 走，钉行为不钉代际
         self.assertEqual(len(list((cer.dist / "objects").iterdir())), 2, "被跳过的包不落对象文件")
 
     def test_build_map_deterministic_across_runs_and_dirs(self):
@@ -456,6 +456,33 @@ class TestBuildCommand(unittest.TestCase):
                 self.assertIsNotNone(m, "%s (%s)" % (rel, tid))
                 self.assertEqual((int(m.group(1)), int(m.group(2))), (theme["rawBytes"], theme["compressedBytes"]),
                                  "%s (%s) 的 bytes 落后于源码：请按顺序重跑构建链（theme_pkg.py build → build_theme.py → build_overlay.py → sync_plugin.py）" % (rel, tid))
+
+    def test_packages_versions_match_entries_and_catalog(self):
+        """PACKAGES ↔ 入口源码声明 ↔ 两份静态目录三方一致（2026-12-22 frostrink 活体漂移病类：
+        backfill 只回填 bytes，版本串全靠手维护，stamp 又只在打包时对齐——目录按旧版招牌、
+        构建产出新盖戳，两条边此前都没有任何测试把守）。"""
+        pk = {p["id"]: p["version"] for p in self.mod.PACKAGES}
+        for tid in ("snowtale", "frostrink"):
+            entry_src = (ROOT / "src" / "theme-pack" / tid / "90-entry.js").read_text(encoding="utf8")
+            m = re.search(r'^var PKG_VERSION = "([^"]+)";$', entry_src, re.M)
+            self.assertIsNotNone(m, "%s 90-entry 丢了 PKG_VERSION 声明" % tid)
+            self.assertEqual(m.group(1), pk[tid],
+                             "%s：入口 PKG_VERSION(%s) ≠ PACKAGES(%s)——build 会把入口盖成 PACKAGES 版本，先对齐再升版" % (tid, m.group(1), pk[tid]))
+            for rel in ("src/overlay/05-theme-catalog.js", "src/theme-contract.cjs"):
+                text = (ROOT / rel).read_text(encoding="utf8")
+                # {0,400}? 界定段内窗口：目录将来插第三个主题时，防止段键丢失后非贪婪越过段尾吃别人的值
+                mv = re.search(r'id:\s*"%s"[\s\S]{0,400}?version:\s*"([^"]+)"' % re.escape(tid), text)
+                self.assertIsNotNone(mv, "%s (%s) 缺 version" % (rel, tid))
+                self.assertEqual(mv.group(1), pk[tid],
+                                 "%s (%s) 的 %s version(%s) 落后于 PACKAGES(%s)：目录按旧版招牌、构建产出新盖戳" % (rel, tid, tid, mv.group(1), pk[tid]))
+                mp = re.search(r'id:\s*"%s"[\s\S]{0,400}?packages:\s*\[([^\]]*)\]' % re.escape(tid), text)
+                self.assertIsNotNone(mp, "%s (%s) 缺 packages" % (rel, tid))
+                keys = re.findall(r'"([A-Za-z0-9._-]+@\d+\.\d+\.\d+)"', mp.group(1))
+                for key in keys:
+                    pid, _, ver = key.rpartition("@")
+                    if pid in pk:   # 入口键（pid==tid）必在 PACKAGES，同走此分支
+                        self.assertEqual(ver, pk[pid],
+                                         "%s (%s) 的依赖键 %s 落后于 PACKAGES(%s)" % (rel, tid, key, pk[pid]))
 
     def test_gzip_compression_variant(self):
         code, out, err = _cli(self.mod, "build", "--root", str(ROOT), "--out", str(self.out), "--no-backfill",

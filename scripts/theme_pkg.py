@@ -382,7 +382,7 @@ PACKAGES = [
     {"id": "fx", "version": "1.1.0", "hostApi": 1, "deps": ["pixi@8.23.0"], "kind": "layers",
      "layers": FX_LAYERS, "index": "src/theme-engine/index.js",
      "exports": ["raxCreateThemeFxRuntime", "raxCreateShaderLayer", "raxCreateSurfaceRegistry", "raxCreateInstancedQuadBatch"]},
-    {"id": "snowtale", "version": "1.5.3", "hostApi": 1,
+    {"id": "snowtale", "version": "1.5.4", "hostApi": 1,
      "deps": ["pixi@8.23.0", "fx@1.1.0", "snowtale.schema@1.1.1"], "kind": "files",
      # prefix＝与 Core 共享源码的文件（外部冲突探测）：进 overlay 供面板预检，同时内联进包。
      "prefix": "src/overlay/05-theme-external.js", "dir": "src/theme-pack/snowtale"},

@@ -102,6 +102,9 @@ test("Core 热换只标记释放、没有 dispose 消息时，旧包也拆掉会
   assert.equal(pack.handle({ type: "mount", dir: "host", instance: "a", __raxTheme: "b", generation: 1,
     mode: "live", layer, settings: {}, runtime: { quality: "adaptive" } }), true);
   assert.equal(typeof release, "function");
+  release();   /* 未打标记：不得误拆（丢掉 hasAttribute 门的实现在这里就会红） */
+  assert.equal(disposed, 0);
+  assert.equal(listeners.size, 1);
   layer.released = true;
   release();
   assert.equal(listeners.size, 0);

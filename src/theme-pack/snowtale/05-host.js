@@ -697,10 +697,10 @@ function zuThemeCreateHostReader(opts) {
                   var blocks = columns[col].querySelectorAll("p,h1,h2,h3,h4,h5,h6,li,pre,blockquote,table,button,[data-testid]");
                   for (var bi = 0; bi < blocks.length && readingZones.length < 96; bi++) {
                     var blk = blocks[bi];
-                    /* 裁剪只能缩小盒子，屏外文本无需再查祖先。 */
+                    if (blk.parentElement && blk.parentElement.closest && blk.parentElement.closest("pre,li,table,button")) continue;
+                    /* 裁剪只能缩小盒子，屏外文本无需再查祖先；放 closest 过滤之后，嵌套块不再白付一次几何。 */
                     var raw = rectOf(blk);
                     if (raw.width <= 0 || raw.height <= 0 || raw.top + raw.height <= bounds.y || raw.top >= box.y) continue;
-                    if (blk.parentElement && blk.parentElement.closest && blk.parentElement.closest("pre,li,table,button")) continue;
                     if (!visible(blk)) continue;
                     var br = rect(blk);
                     if (br.width <= 0 || br.height <= 0 || br.y + br.height <= bounds.y || br.y >= box.y) continue;

@@ -380,7 +380,7 @@ function loadFrostRinkInVm(dom) {
 
   const schemaSb = {};
   vm.createContext(schemaSb);
-  const schemaFactory = vm.runInNewContext(schemaSrc, schemaSb, { filename: "frostrink.schema@1.0.0.js" });
+  const schemaFactory = vm.runInNewContext(schemaSrc, schemaSb, { filename: "frostrink.schema@1.0.2.js" });
   assert.equal(typeof schemaFactory, "function");
   assert.deepEqual(Object.getOwnPropertyNames(schemaSb), [], "schema package must have zero global leaks");
   const schemaExports = {};
