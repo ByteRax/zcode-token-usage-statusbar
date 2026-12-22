@@ -486,7 +486,7 @@ test("gitExec 并发上限：16 个子仓同时查询时在途 git 子进程恰�
     await flushMicro();
     assert.equal(ex.inflight(), cap, "结算一条即补一条，在途回到上限");
     assert.equal(ex.calls.length, ++started, "补位恰启动一条");
-    assert.equal(norm(ex.calls[ex.calls.length - 1].args[1]), path.join(parent, "r" + String(6 + i).padStart(2, "0")), "先入先出：第 " + (6 + i) + " 个子仓");
+    assert.equal(norm(ex.calls[ex.calls.length - 1].args[1]), norm(path.join(parent, "r" + String(6 + i).padStart(2, "0"))), "先入先出：第 " + (6 + i) + " 个子仓");
   }
   for (let i = 11; i < ex.calls.length; i++) ex.settle(i, { stdout: "## main\x00" });
   const st = await p;
@@ -526,7 +526,7 @@ test("gitExec 并发上限：同步抛错、超时、失败都释放许可，条
     const idx = calls.length - 1;
     if (repo.endsWith("r01") && throwOnce) { throwOnce = false; calls[idx].settled = true; throw new Error("spawnSync git EACCES"); }
     setImmediate(() => { calls[idx].settled = true;
-      if (repo === parent) cb(Object.assign(new Error("128"), { code: 128 }), "", "fatal: not a git repository (or any of the parent directories): .git");
+      if (repo === norm(parent)) cb(Object.assign(new Error("128"), { code: 128 }), "", "fatal: not a git repository (or any of the parent directories): .git");
       else if (repo.endsWith("r02")) cb(Object.assign(new Error("timeout"), { killed: true, signal: "SIGTERM" }), "", "");
       else if (repo.endsWith("r03")) cb(Object.assign(new Error("128"), { code: 128 }), "", "fatal: not a git repository (or any of the parent directories): .git");
       else cb(null, "## main\x00", ""); });
@@ -590,9 +590,11 @@ function fakeFsFor(table, opts = {}) {
   const statDir = (e) => !!e && (kind(e) === "dir" || kind(e) === "symlink-dir" || kind(e) === "unknown-dir");
   const calls = { readdir: 0, stat: 0, access: 0, statSync: 0, existsSync: 0, inFlight: 0, peak: 0 };
   const track = async (p, n, fn) => { calls[n]++; calls.inFlight++; calls.peak = Math.max(calls.peak, calls.inFlight); try { if (opts.jitter) await new Promise((r) => setTimeout(r, opts.jitter(nameOf(p)))); return await fn(); } finally { calls.inFlight--; } };
-  const nameOf = (p) => String(p).split(path.sep).filter(Boolean).slice(-1)[0];
+  /* 子项路径是产品 path.join(parent, name) 的原生产物（win32 反斜杠）：拆名字/父目录按两种分隔符来，父目录键再过 norm
+   * （正斜杠、去盘符）才命中按 POSIX 字面量写的表键；POSIX 上与 path.basename / path.dirname 等价（每日巡检 2026-12-23） */
+  const parentOf = (p) => { const s = norm(p); const i = s.lastIndexOf("/"); return i > 0 ? s.slice(0, i) : "/"; };
+  const nameOf = (p) => { const s = norm(p); return s.slice(s.lastIndexOf("/") + 1); };
   const dirent = (e) => ({ name: e.name, isDirectory: () => kind(e) === "dir", isFile: () => kind(e) === "file", isSymbolicLink: () => kind(e) === "symlink-dir" || kind(e) === "symlink-file" });
-  const parentOf = (p) => path.dirname(String(p));
   const ENOENT = () => Object.assign(new Error("ENOENT"), { code: "ENOENT" });
   const fsp = {
     async readdir(dir, o) {
