@@ -48,7 +48,9 @@ function makeFakeDevice(modules) {
   const PARTICLE_USAGE = GPU_USAGE.STORAGE | GPU_USAGE.COPY_SRC | GPU_USAGE.COPY_DST;
   let particleSize = 0, readback = null, autoFlush = true, lose = null, lastUpload = null;
   let shaderErrors = null, devicesCreated = 0;
-  /* 设备丢失时「在途映射被拒」与 lost 兑现的先后由实现定（收口审查第三轮）：缺省 lost 先到，可切成映射先被拒——两种都要测得到。 */
+  /* 设备丢失时「在途映射被拒」与 lost 兑现的先后由实现定（收口审查第三轮）：缺省 lost 先到；'reject-first' 先拒在途映射、
+   * 紧接着同步兑现 lost（自检那条 catch 隔着 promise 链的好几个微任务，管理器看来仍是 lost 先落地）；'reject-then-later-lost'
+   * 先拒在途映射、lost 隔一个宏任务才兑现——这才是 catch 先跑的时序。 */
   let lossOrder = 'lost-first';
   counts.devicesCreated = 0;
   let lastParticles = null;   /* 最近一次上传的粒子缓冲（每个粒子缓冲各挂一个影子求解器） */
@@ -204,12 +206,18 @@ function makeFakeDevice(modules) {
     /* 注入 WGSL 编译错误（自检必须拒绝并清理资源）；清空用 null。 */
     setShaderErrors(message) { shaderErrors = message || null; },
     particleBuffers: () => buffers.filter((b) => b.usage === PARTICLE_USAGE),
-    /* 真实的设备丢失（不是我们主动销毁）：缺省先兑现 lost；setLossOrder('reject-first') 时先拒在途映射、再兑现 lost。 */
+    /* 真实的设备丢失（不是我们主动销毁）。到达顺序见 setLossOrder。 */
     lose(reason) {
+      const info = { reason: reason || 'destroyed' };
       if (lossOrder === 'reject-first') rejectPendingMaps('GPUBuffer: mapAsync on a lost device');
-      lose({ reason: reason || 'destroyed' });
+      if (lossOrder === 'reject-then-later-lost') {
+        rejectPendingMaps('GPUBuffer: mapAsync on a lost device');
+        setTimeout(() => lose(info), 0);          // lost 晚一个宏任务才兑现（Promise 只会兑现一次，之后管理器 destroy 里的再兑现是空操作）
+        return;
+      }
+      lose(info);
     },
-    setLossOrder(order) { lossOrder = order === 'reject-first' ? 'reject-first' : 'lost-first'; },
+    setLossOrder(order) { lossOrder = ['reject-first', 'reject-then-later-lost'].includes(order) ? order : 'lost-first'; },
     /* 回读被拒而设备没丢（比如映射时内存不足）：在途的映射全部被拒，lost 不兑现。 */
     rejectPending(message) { rejectPendingMaps(message || 'GPUBuffer: mapAsync failed'); },
     /* 每次 requestDevice 相当于新一代设备：destroyed 标记复位、lost 是一条新的 Promise（真机每台设备各有自己的 lost；

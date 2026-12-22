@@ -5,6 +5,7 @@
  * 固定的叙述文字写在这里；每次重跑证据后执行一次：
  *   node scripts/snowfx52_real_gpu.mjs --out evidence/snowfx52/real-gpu --baseline 34ef1a1d
  *   node scripts/snowfx52_evidence_readme.mjs
+ *   （mutations.json 由 scripts/snowfx52_real_gpu_mutations.mjs 产出。）
  * 零 npm 依赖；只读同目录 JSON、只写 README.md。 */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -50,7 +51,7 @@ node scripts/snowfx52_evidence_readme.mjs
 
 （独立临时 profile 的无头 Chrome，用完即清，不读写、不连正在运行的 Chrome／ZCode；本机没有 WebGPU 或适配器是软件回退时
 报 UNVERIFIED 并以非零码退出。）采集时间与环境写在每个 JSON 的 \`stamp\`：本批 ${st.date}，Node ${st.node}，darwin arm64；
-被测代码 head \`${st.head}\`，采集时工作树${st.treeClean ? '干净' : '有未提交改动'}；对照组 \`${st.baseline}\`。
+被测代码 head ${st.head ? '\`' + st.head + '\`' : '未知（采集处不是 git 仓库）'}，采集时工作树${st.treeClean === null ? '未知' : st.treeClean ? '干净' : '有未提交改动'}；对照组 ${st.baseline ? '\`' + st.baseline + '\`' : '无'}。
 日常回归入口是 \`tests/theme-snowfx-52-gpu-real.test.cjs\`（自检＋铲斗段＋退化材料点，约 0.7 s；没有 Chrome／WebGPU 或适配器是
 软件回退时用 \`t.skip\` 显式跳过，跳过记为 SKIP、不是通过）。
 
@@ -87,7 +88,7 @@ CPU 参考解、同一参数槽，只有 WGSL 不同。
 2. 形变梯度更新写成 \`g*F\`（等于 F·G），CPU 是 \`(I+dt·C)·F\`。
 3. 越出内域的粒子 CPU 钳回、GPU 照常求值。
 
-真机冒烟用例的变异记录（每处只改一个 WGSL 片段，其余不动；\`mutations.json\`，在 head \`${mutRec.head}\` 上复跑于 ${mutRec.date}）：
+真机冒烟用例的变异记录——由 \`scripts/snowfx52_real_gpu_mutations.mjs\` 在只读副本上产出（每处只改一个 WGSL 片段，其余不动；\`mutations.json\`，head \`${mutRec.head}\`，${mutRec.date}）：
 
 | 变异 | 结果 | 用例报出的原因（「生产自检通过」＝变异后自检仍然通过，用例据此判红） |
 |---|---|---|

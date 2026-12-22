@@ -86,8 +86,10 @@ test("生命周期：probe 在途时卸载——适配器还没回来就不再�
 
 test("生命周期：自检途中设备丢失——只记一次 device-lost，随后的回读被拒按中止收尾，不盖掉真实原因、不进终态", { timeout: 8000 }, async () => {
   /* 两种时序：主段回读在途时丢、铲斗段回读在途时丢（后一种走铲斗段那条链自己的 catch）。
-   * 每种时序再分两种到达顺序：lost 先兑现、在途映射先被拒——真机上两者的先后由实现定，判据不能依赖它（终审）。 */
-  for (const [orderName, order] of [["lost 先兑现", "lost-first"], ["回读先被拒", "reject-first"]]) {
+   * 每种时序再分两种到达顺序：lost 先兑现；在途映射先被拒、lost 紧接着同步兑现——后一种在管理器看来 lost 仍先落地
+   * （自检那条 catch 隔着 promise 链的几个微任务）。真机上同一个任务里两者的先后由实现定，判据不能依赖它（终审）。
+   * lost 晚一个宏任务才兑现的时序在下一条用例。 */
+  for (const [orderName, order] of [["lost 先兑现", "lost-first"], ["映射先被拒、lost 紧随", "reject-first"]]) {
     for (const when of ["主段回读在途", "铲斗段回读在途"]) {
       const tag = orderName + "／" + when;
       const e = env();
@@ -110,6 +112,27 @@ test("生命周期：自检途中设备丢失——只记一次 device-lost，�
       } finally { e.restore(); }
     }
   }
+});
+
+test("生命周期：自检回读先被拒、lost 隔一个宏任务才兑现——catch 先跑，只记一次失败（原因记成 selftest）、晚到的 lost 不再记、缓冲释放", { timeout: 8000 }, async () => {
+  const e = env();
+  try {
+    const manager = e.m.zuGpuMpmCreate({ onState: () => {} });
+    await manager.probe();
+    e.fake.setLossOrder("reject-then-later-lost");
+    e.fake.setAutoFlush(false);
+    const selftest = manager.selfTest((o) => e.m.zuMpmCreateSolver(o));
+    await settle();
+    e.fake.lose("destroyed");
+    await assert.rejects(selftest, /mapAsync on a lost device/, "回读被拒时 lost 还没到：自检以被拒收尾，不悬挂");
+    assert.equal(manager.failCount, 1, "记一次失败");
+    assert.match(manager.lastError, /^selftest: Error: GPUBuffer: mapAsync on a lost device$/, "这一种时序下原因记成 selftest（设备代判不出丢失，已知取舍）：" + manager.lastError);
+    await new Promise((resolve) => setTimeout(resolve, 10));   // 等晚到的 lost
+    assert.equal(manager.failCount, 1, "晚到的 lost 看到设备已换代：不再记第二次");
+    assert.equal(manager.state, "idle", "没进终态，仍可重试");
+    assert.equal(e.fake.liveBuffers(), 0, "自检缓冲全部释放");
+    assert.equal(e.fake.pendingMaps.length, 0, "不留悬挂的映射");
+  } finally { e.restore(); }
 });
 
 test("生命周期：自检回读被拒而设备没丢（比如映射时内存不足）——记一次 selftest 失败、自检 reject、缓冲释放、仍可重试", { timeout: 8000 }, async () => {

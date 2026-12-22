@@ -542,8 +542,10 @@ function zuGpuMpmCreate(opts) {
         var d = device;
         /* 回读被拒的收尾（主段、铲斗段两处 catch 共用）。设备丢失时「在途映射被拒」与 lost 兑现是同一次丢失的两次通知，
          * 到达先后由实现定（收口审查终审）：按当下的设备代判——lost 回调已落地（记下 device-lost、设备置空）就按中止收尾，
-         * 不记第二次失败、不盖掉真实原因；设备还在才是真的自检失败。卸载中途的回读同理（dispose 同样把设备置空）。两种先后都有用例
-         * （夹具可切「先拒在途映射、再兑现 lost」）。若实现把 lost 的兑现拖到这条 catch 之后，这次失败会记成 selftest 原因，仍只记一次。 */
+         * 不记第二次失败、不盖掉真实原因；设备还在才是真的自检失败。卸载中途的回读同理（dispose 同样把设备置空）。
+         * 同一个任务里兑现的 lost 总先于这条 catch 落地（中间隔着 promise 链的几个微任务），按中止收尾——夹具的两种到达顺序
+         * 都有用例。若实现把 lost 拖到下一个宏任务之后，这里只能记成 selftest 失败；晚到的 lost 回调看到设备已换代会跳过，
+         * 仍只记一次（也有用例）。 */
         function readbackFailed(e) {
           if (device !== d) { releaseSelfTest(r); resolve("aborted"); return; }
           releaseSelfTest(r); fail("selftest: " + e); reject(e);
