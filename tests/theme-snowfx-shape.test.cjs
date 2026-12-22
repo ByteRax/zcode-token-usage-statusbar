@@ -349,7 +349,7 @@ test("S4/R01 材质：ES 300 与 ES 100 两套 GLSL 各自独立成文可预编�
   assert.ok(/^precision mediump float;\n#define SHADER_NAME snow-pile-probe-fragment\n\nprecision highp float;/m.test(pixi300.fragment), "Pixi 等价文本：默认精度行＋程序名＋原源码");
   const body = api.RAX_SNOW_MESH_FRAG_BODY;
   assert.ok(/mix\(uLook\.z, 0\.985, smoothstep\(0\.0, 2\.5, thick\)\)/.test(body), "薄雪半透明：alpha 随厚度从下限升到不透明");
-  assert.ok(/col = mix\(col, uBotColor, clamp\(vDepth, 0\.0, 1\.0\) \* v \* 0\.35\)/.test(body), "厚雪底部偏冷：归一化深度驱动");
+  assert.ok(/col = mix\(col, uBotColor, clamp\(vDepth, 0\.0, 1\.0\) \* v \* 0\.35 \* mix\(0\.62, 1\.18, 1\.0 - ndl\)\)/.test(body), "厚雪底部偏冷：归一化深度驱动＋受光调制（深蓝只留局部低光，Living Snow World 6.1）");
   assert.ok(/float distTop = max\(0\.0, vWorldY - vTopY\);/.test(body) && /smoothstep\(0\.0, uLook\.x, distTop\)/.test(body), "亮边只在雪内（distTop≥0）且宽度受限");
   assert.ok(!/goldRim/.test(body), "去掉宽幅暖金描边");
   assert.ok(/uLook\.y \* uLook\.w/.test(body), "深色主题按 glow 降低发光");

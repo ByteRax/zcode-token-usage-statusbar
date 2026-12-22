@@ -25,7 +25,13 @@ function zuMpmCreatePatchManager(opts) {
   var extract = opts.extract, deposit = opts.deposit, thicknessAt = opts.thicknessAt, floorAt = opts.floorAt,
     regionBounds = typeof opts.regionBounds === "function" ? opts.regionBounds : null;
   var patch = null, seq = 0;
-  var stats = { activated: 0, drained: 0, cancelled: 0, massConserved: 0 };
+  var stats = { activated: 0, drained: 0, cancelled: 0, massConserved: 0, gpuActivations: 0 };
+
+  /* SnowFX 5.1（goal 13）：材料参数 → GPU Params（17 的 ZU_MPM_MATERIALS 经 zuMpmLame 折算）。 */
+  function gpuMaterialCfg(matId) {
+    var m = ZU_MPM_MATERIALS[matId === 1 ? "packed" : "powder"], lame = zuMpmLame(m.E0, m.nu);
+    return { hardening: m.hardening, mu0: lame.mu, lambda0: lame.lambda, thetaC: m.thetaC, thetaS: m.thetaS };
+  }
 
   /* 前方平均厚度（采样 7 点）。 */
   function aheadThickness(region, x, dir) {
@@ -63,6 +69,24 @@ function zuMpmCreatePatchManager(opts) {
       return false;
     }
     var floorY = floorAt(region, front + dir * ZU_MPM_PATCH_W * 0.5);
+    /* SnowFX 5.1（goal 13，P0-08）：GPU 生产接入——runner 只在 probe+selfTest 通过（"ready"）时创建。
+     * CPU 求解器保持质量权威（drain 的质量路由恒走 CPU 位置）；runner 镜像同一初始状态，每物理步
+     * 同步步进＋异步回读，最新回读（代际新鲜）替换渲染视图的材料点位置。任何失败静默回退 CPU。 */
+    var runner = null;
+    if (opts.gpu && typeof opts.gpu.createRunner === "function" && opts.gpu.state === "ready") {
+      runner = opts.gpu.createRunner(Object.assign({ pointCount: pts.length, groundY: ZU_MPM_PATCH_H, groundFriction: 0.35 }, gpuMaterialCfg(matId)));
+      if (runner) {
+        var packed = new Float32Array(pts.length * 16);
+        for (var pk = 0; pk < pts.length; pk++) {
+          var o16 = pk * 16;
+          packed[o16] = pts[pk].x; packed[o16 + 1] = pts[pk].y;
+          packed[o16 + 4] = 1; packed[o16 + 7] = 1;   /* F = I */
+          packed[o16 + 12] = 1; packed[o16 + 13] = perMass;   /* Jp=1 mass=perMass */
+        }
+        if (!runner.upload(packed)) { runner.dispose(); runner = null; }
+        else stats.gpuActivations++;
+      }
+    }
     var solver = zuMpmCreateSolver({ gridW: ZU_MPM_PATCH_GRID_W, gridH: ZU_MPM_PATCH_GRID_H, dx: ZU_MPM_PATCH_DX,
       capacity: ZU_MPM_PATCH_MAX_POINTS, gravity: 980, groundY: ZU_MPM_PATCH_H });
     var perMass = mass / pts.length;
@@ -71,7 +95,8 @@ function zuMpmCreatePatchManager(opts) {
       solver.setParticle(i, pts[i].x, pts[i].y, 0, 0, perMass, matId, 1);
     }
     patch = { id: ++seq, gen: 0, region: region, plowStyle: plow.style, x0: x0, x1: x0 + ZU_MPM_PATCH_W,
-      dir: dir, floorY: floorY, solver: solver, age: 0, mass: mass, points: pts.length, state: "ACTIVE" };
+      dir: dir, floorY: floorY, solver: solver, age: 0, mass: mass, points: pts.length, state: "ACTIVE",
+      runner: runner, stepSeq: 0 };
     stats.activated++;
     return true;
   }
@@ -93,15 +118,41 @@ function zuMpmCreatePatchManager(opts) {
     var bxLocal = plow.front - patch.x0;
     patch.solver.setBlade(bxLocal, ZU_MPM_PATCH_H - 26 * plow.scale, plow.vx || 0);
     patch.solver.step(dt, 4);
+    /* SnowFX 5.1（goal 13.4）：GPU 镜像步进——同一状态、同一子步数；回读异步在途 ≤1，代际随 stepSeq 递增。 */
+    if (patch.runner) {
+      patch.runner.setBlade(bxLocal, ZU_MPM_PATCH_H - 26 * plow.scale, plow.vx || 0);
+      if (patch.runner.step(dt, 4)) { patch.stepSeq++; patch.runner.requestReadback(); }
+      else { patch.runner.dispose(); patch.runner = null; }   /* 设备丢失等：静默回退 CPU */
+    }
     if (!Number.isFinite(patch.solver.totalMass()) || patch.solver.stats().resets > 40) {
       var div = drain("diverged");
       return { drained: true, toBlade: div.toBlade, lost: div.lost };
     }
-    /* 视图对象复用（审查 P2-8：活动期间 60/s 小分配 → 单对象字段更新）。 */
-    var view = patch.viewObj || (patch.viewObj = { id: 0, x0: 0, x1: 0, floorY: 0, dir: 1, count: 0, mass: 0, positions: null });
+    /* 视图对象复用（审查 P2-8：活动期间 60/s 小分配 → 单对象字段更新）。
+     * SnowFX 5.1：视图补 masses（密度加权渲染）；修一个审查漏网的真缺陷——readPositions 的返回值
+     * 是 count（数字）不是数组，原写法把视图 positions 存成了 count，borrowed 视图从未带过坐标。 */
+    var view = patch.viewObj || (patch.viewObj = { id: 0, x0: 0, x1: 0, floorY: 0, dir: 1, count: 0, mass: 0, positions: null, masses: null, gpuGen: -1 });
     view.id = patch.id; view.x0 = patch.x0; view.x1 = patch.x1; view.floorY = patch.floorY; view.dir = patch.dir;
     view.count = patch.solver.count; view.mass = patch.solver.totalMass();
-    view.positions = patch.solver.readPositions(patch.posBuf || (patch.posBuf = new Float64Array(ZU_MPM_PATCH_MAX_POINTS * 2)));
+    var viewMass = patch.massBuf || (patch.massBuf = new Float64Array(ZU_MPM_PATCH_MAX_POINTS));
+    patch.solver.readMasses(viewMass);
+    view.masses = viewMass;
+    /* 渲染位置：GPU 最新回读（代际新鲜 ≤2 步）优先——GPU 结果真实进入可见画面（消费计数）；
+     * 回读迟到或 GPU 不在时用 CPU 位置，语义不变。 */
+    var gpuRead = null;
+    if (patch.runner) {
+      var gPeek = patch.runner.peek();
+      if (gPeek && patch.stepSeq - gPeek.gen <= 2 && gPeek.pointCount === view.count) gpuRead = patch.runner.takeForRender();
+    }
+    if (gpuRead) {
+      view.positions = gpuRead.positions;
+      view.gpuGen = gpuRead.gen;
+    } else {
+      var viewPos = patch.posBuf || (patch.posBuf = new Float64Array(ZU_MPM_PATCH_MAX_POINTS * 2));
+      patch.solver.readPositions(viewPos);
+      view.positions = viewPos;
+      view.gpuGen = -1;
+    }
     return view;
   }
 
@@ -112,7 +163,10 @@ function zuMpmCreatePatchManager(opts) {
   function drain(reason) {
     if (!patch) return { toBlade: 0, lost: 0 };
     var solver = patch.solver;
-    var n = solver.count, pos = new Float64Array(n * 2), mass = new Float64Array(n);
+    var n = solver.count;
+    /* SnowFX 5.1（P1-05）：读写缓冲挂 patch 复用（原来每次排水两块新 TypedArray）。 */
+    var pos = patch.posBuf || (patch.posBuf = new Float64Array(ZU_MPM_PATCH_MAX_POINTS * 2));
+    var mass = patch.massBuf || (patch.massBuf = new Float64Array(ZU_MPM_PATCH_MAX_POINTS));
     solver.readPositions(pos); solver.readMasses(mass);
     var front = patch.lastFront !== undefined ? patch.lastFront : (patch.dir > 0 ? patch.x1 : patch.x0);
     var toBlade = 0;
@@ -139,6 +193,7 @@ function zuMpmCreatePatchManager(opts) {
     stats.drained++;
     stats.lastLost = lost;
     if (reason !== "plow-gone" && reason !== "out-of-zone" && reason !== "timeout") stats.cancelled++;
+    if (patch.runner) patch.runner.dispose();
     patch = null;
     return { toBlade: toBlade, lost: lost };
   }
@@ -146,7 +201,7 @@ function zuMpmCreatePatchManager(opts) {
   function forceDrain() { return drain("plow-gone"); }
 
   /* 场景整体重置（resetScene）用：雪面账本即将清零，patch 内质量随场景丢弃、不走 deposit。 */
-  function discard() { patch = null; }
+  function discard() { if (patch && patch.runner) patch.runner.dispose(); patch = null; }
 
   return {
     maybeActivate: maybeActivate,
@@ -155,6 +210,7 @@ function zuMpmCreatePatchManager(opts) {
     discard: discard,
     get active() { return patch ? { id: patch.id, region: patch.region, mass: patch.mass, points: patch.points, x0: patch.x0, x1: patch.x1 } : null; },
     get totalMass() { return patch ? patch.solver.totalMass() : 0; },
+    get gpuStats() { return patch && patch.runner ? patch.runner.stats() : null; },
     stats: function () { return Object.assign({}, stats); },
     _test: { drain: drain }
   };
