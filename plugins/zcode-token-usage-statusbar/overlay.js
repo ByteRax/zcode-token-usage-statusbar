@@ -2981,7 +2981,7 @@ function zuCsSideOf(key, nativeAfter, order) {
   }
   function showRateTip(el) {
     if (stale() || !state.rateLine || (typeof supportsFeature === "function" && !supportsFeature("turnStatsLine")) || !isRateLine(el)) { hideRateTip(); return; }
-    rateTip.innerHTML = rateTipHTML();
+    zuHtmlSet(rateTip, rateTipHTML());   
     rateTip.style.display = "block";
     var r = el.getBoundingClientRect(), tw = rateTip.offsetWidth, th = rateTip.offsetHeight;
     var vw = window.innerWidth, vh = window.innerHeight;
@@ -3292,7 +3292,7 @@ function zuCsSideOf(key, nativeAfter, order) {
       if (th <= side + 0.5 || cap <= 72) break;
       cap -= Math.ceil(th - side);   
     }
-    var th = quotaTip.offsetHeight, tw = quotaTip.offsetWidth;
+     
     var left = Math.max(8, Math.min(r.left, vw - tw - 8));
     var top = up ? r.top - th - 8 : Math.min(r.bottom + 8, vh - th - 8);
     if (top < 8) top = 8;
@@ -5007,10 +5007,12 @@ function zuCsSideOf(key, nativeAfter, order) {
         for (var pg2 = 0; pg2 < totalPages; pg2++) pageBtns += '<button type="button" class="zu-eh-pg-btn' + (pg2 === ehFullPage ? " zu-eh-pg-cur" : "") + '" data-page="' + pg2 + '">' + (pg2 + 1) + '</button>';
       }
       var sizeOpts = [20, 50, 100].map(function (n) { return '<option value="' + n + '"' + (ehFullPageSize === n ? " selected" : "") + ">" + n + "</option>"; }).join("");
-      var providerOpts = '<option value="">' + L("全部供应商", "All providers") + "</option>";
+      
+
+      var providerOpts = '<option value=""' + (ehFullProvider ? "" : " selected") + '>' + L("全部供应商", "All providers") + "</option>";
       var provSet = {};
       (ehFullCache && ehFullCache.records || []).forEach(function (r) { if (r.providerName && !provSet[r.providerName]) { provSet[r.providerName] = 1; providerOpts += '<option value="' + ehEsc(r.providerName) + '"' + (ehFullProvider === r.providerName ? " selected" : "") + ">" + ehEsc(ehProvLabel(r.providerName)) + "</option>"; } });
-      var modelOpts = '<option value="">' + L("全部模型", "All models") + "</option>";
+      var modelOpts = '<option value=""' + (ehFullModel ? "" : " selected") + '>' + L("全部模型", "All models") + "</option>";
       var modelSet = {};
       (ehFullCache && ehFullCache.records || []).forEach(function (r) { if (ehFullProvider && r.providerName !== ehFullProvider) return; if (r.modelId && !modelSet[r.modelId]) { modelSet[r.modelId] = 1; modelOpts += '<option value="' + ehEsc(r.modelId) + '"' + (ehFullModel === r.modelId ? " selected" : "") + ">" + ehEsc(r.modelId) + "</option>"; } });
       var timeOpts = [["all", L("全部时间", "All time")], ["today", L("今天", "Today")], ["week", L("近 7 天", "Last 7 days")], ["month", L("本月", "This month")]].map(function (t) { return '<option value="' + t[0] + '"' + (ehFullTime === t[0] ? " selected" : "") + ">" + t[1] + "</option>"; }).join("");
@@ -5022,7 +5024,7 @@ function zuCsSideOf(key, nativeAfter, order) {
        
       var searchFocus = document.activeElement && document.activeElement.classList && document.activeElement.classList.contains("zu-eh-search") ? document.activeElement : null;
       var searchCaret = searchFocus && typeof searchFocus.selectionStart === "number" ? searchFocus.selectionStart : -1;
-      ehFull.innerHTML = '<div class="zu-eh-full-head"><div class="zu-eh-head-l"><span class="zu-eh-title">' + EH_ICON.history + L("增强历史", "Enhancement history") + '</span><span class="zu-eh-total">' + L("共 ", "total ") + all.length + L(" 条", "") + '</span></div>' +
+      var shellHtml = '<div class="zu-eh-full-head"><div class="zu-eh-head-l"><span class="zu-eh-title">' + EH_ICON.history + L("增强历史", "Enhancement history") + '</span><span class="zu-eh-total">' + L("共 ", "total ") + all.length + L(" 条", "") + '</span></div>' +
         '<div class="zu-eh-head-r"><button type="button" class="zu-eh-cfg" data-ehset>' + EH_ICON.gear + L("设置", "Settings") + '</button><button type="button" class="zu-eh-act zu-eh-clear" data-clear>' + EH_ICON.trash + L("清空记录", "Clear all") + '</button><button type="button" class="zu-eh-close" data-close aria-label="' + L("关闭", "Close") + '">' + EH_ICON.close + '</button></div></div>' +
         '<div class="zu-eh-full-filter"><div class="zu-eh-searchbox">' + EH_ICON.search + '<input class="zu-eh-search" type="search" placeholder="' + L("搜索原文、增强结果、模型或供应商", "Search texts, model or provider") + '" value="' + searchVal + '" aria-label="' + L("搜索历史记录", "Search history") + '"></div>' +
         '<select class="zu-eh-filter zu-eh-f-src" data-f="source" aria-label="' + L("来源筛选", "Source filter") + '">' + srcOpts + '</select>' +
@@ -5030,16 +5032,30 @@ function zuCsSideOf(key, nativeAfter, order) {
         '<select class="zu-eh-filter zu-eh-f-model" data-f="model" aria-label="' + L("模型筛选", "Model filter") + '">' + modelOpts + '</select>' +
         '<select class="zu-eh-filter zu-eh-f-time" data-f="time" aria-label="' + L("时间筛选", "Time filter") + '">' + timeOpts + '</select></div>' +
         '<div class="zu-eh-table-wrap"><table class="zu-eh-table">' + colgroup + '<thead>' + thead + '</thead><tbody>' + rows + '</tbody></table></div>' + footer;
+      
+
+
+      if (typeof zuHtmlSync === "function") {
+        zuHtmlSync(ehFull, shellHtml);
+         
+        var ehWrapNow = ehFull.querySelector ? ehFull.querySelector(".zu-eh-table-wrap") : null;
+        if (ehWrapNow && ehWrapNow.scrollTop) ehWrapNow.scrollTop = 0;
+      } else ehFull.innerHTML = shellHtml;
       if (searchFocus) {
         var searchEl = ehFull.querySelector(".zu-eh-search");
-        if (searchEl) {
+        
+
+        if (searchEl && searchEl !== searchFocus) {
           searchEl.focus();
           try { if (searchCaret >= 0) searchEl.setSelectionRange(searchCaret, searchCaret); } catch (e) { }
         }
       }
     };
     if (refetch || !ehFullCache) {
-      if (!ehFullCache) ehFull.innerHTML = '<div class="zu-eh-empty" style="padding:40px 16px;text-align:center;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999))">' + L("正在读取历史…", "Loading history…") + '</div>';   
+      if (!ehFullCache) {   
+        var ehLoadingHtml = '<div class="zu-eh-empty" style="padding:40px 16px;text-align:center;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999))">' + L("正在读取历史…", "Loading history…") + '</div>';
+        if (typeof zuHtmlSync === "function") zuHtmlSync(ehFull, ehLoadingHtml); else ehFull.innerHTML = ehLoadingHtml;
+      }
       pluginRequest("enhance-history-list", { limit: 100 }, function (res) {
         if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance")) return;
         if (res && res.ok && Array.isArray(res.records)) ehFullCache = res;
@@ -5805,7 +5821,8 @@ function zuCsSideOf(key, nativeAfter, order) {
 
 
 
-  function hideTipsOnScroll() { hideRateTip(); }
+
+  function hideTipsOnScroll() { if (rateTipFor) hideRateTip(); }
   window.addEventListener("scroll", hideTipsOnScroll, true);
    
   var rateScanTimer = setInterval(scanRateLines, 500);
@@ -7404,18 +7421,53 @@ function zuCsSideOf(key, nativeAfter, order) {
     }
     return out + "</div>";
   }
-   
+  
+
+
+
+
+
+
   function fitModelNames(root) {
     if (!root || !root.querySelectorAll) return;
-    var nodes = root.querySelectorAll(".zu-model-fit");
-    for (var i = 0; i < nodes.length; i++) {
-      var el = nodes[i];
-      if (!el.style || !el.clientWidth) continue;
+    var nodes = root.querySelectorAll(".zu-model-fit"), vis = [], i, el;
+    for (i = 0; i < nodes.length; i++) { el = nodes[i]; if (el.style && el.clientWidth) vis.push(el); }
+    if (!vis.length || fitModelNamesByRounds(vis)) return;
+     
+    for (i = 0; i < vis.length; i++) vis[i].style.removeProperty("font-size");
+    fitModelNamesOneByOne(vis);
+  }
+  function fitModelNamesOneByOne(vis) {   
+    for (var i = 0; i < vis.length; i++) {
+      var el = vis[i], size;
       el.style.removeProperty("font-size");
       var initial = parseFloat(getComputedStyle(el).fontSize) || 14;
       el.style.setProperty("white-space", "nowrap", "important");
-      for (var size = Math.floor(initial); el.scrollWidth > el.clientWidth + 1 && size > 10; )
+      for (size = Math.floor(initial); el.scrollWidth > el.clientWidth + 1 && size > 10; )
         el.style.setProperty("font-size", (--size) + "px", "important");
+    }
+  }
+  function fitModelNamesByRounds(vis) {   
+    var i, st = [];
+    for (i = 0; i < vis.length; i++) vis[i].style.removeProperty("font-size");   
+    for (i = 0; i < vis.length; i++) {
+      var size = Math.floor(parseFloat(getComputedStyle(vis[i]).fontSize) || 14);
+      vis[i].style.setProperty("white-space", "nowrap", "important");
+      st.push({ el: vis[i], size: size, w: 0 });
+    }
+    for (i = 0; i < st.length; i++) st[i].w = st[i].el.clientWidth;   
+    for (;;) {
+      var still = [];
+      for (i = 0; i < st.length; i++) {
+        var w = st[i].el.clientWidth;
+        if (w !== st[i].w) return false;   
+        if (st[i].size > 10 && st[i].el.scrollWidth > w + 1) still.push(st[i]);
+      }
+      if (!still.length) return true;
+      for (i = 0; i < still.length; i++) {
+        still[i].size--;
+        still[i].el.style.setProperty("font-size", still[i].size + "px", "important");
+      }
     }
   }
    
@@ -10504,6 +10556,7 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
   var ZU_CER_LS_CLAIM = "zusage3.errRetryClaim";
   var ZU_CER_MINS = [1, 3, 5, 10, 15, 30];
   var zuCerT = 0, zuCerDeb = 0, zuCerObs = null, zuCerCount = 0;
+  var zuCerBannerCount = 0;           
   var zuCerWho = String(Math.random());   
   var zuCerEntries = [];              
   var zuCerCancelled = [];            
@@ -10878,6 +10931,7 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     var banners = null;
     try { banners = document.querySelectorAll(ZU_CER_BANNER_SEL); } catch (e) { }
     var list = banners ? banners : [];
+    if (banners) zuCerBannerCount = list.length;
     for (i = 0; i < list.length; i++) {
       var region = zuCerRegionOf(list[i]);
       if (!region) continue;
@@ -10933,7 +10987,36 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     zuCerT = setTimeout(zuCerTick, ZU_CER_TICK_MS);
     if (zuCerT && typeof zuCerT.unref === "function") zuCerT.unref();
   }
-  function zuCerScanDebounced() {
+  
+
+
+
+
+  function zuCerNodeIsBanner(n) {
+    return !!n && n.nodeType === 1 && typeof n.getAttribute === "function" && n.getAttribute("data-testid") === "chat-error-banner";
+  }
+  function zuCerNodeHasBanner(n) {
+    return zuCerNodeIsBanner(n) || (!!n && n.nodeType === 1 && !!n.querySelector('[data-testid="chat-error-banner"]'));
+  }
+  function zuCerBatchRelevant(records) {
+    var i, r, k, nodes;
+    if (zuCerEntries.length || zuCerBannerCount || !records.length) return true;
+    try {
+      for (i = 0; i < records.length; i++) {
+        r = records[i];
+        if (r.type === "attributes") { if (zuCerNodeIsBanner(r.target)) return true; continue; }
+        if (r.target && r.target.closest && r.target.closest('[data-testid="chat-error-banner"]')) return true;
+        nodes = r.addedNodes;
+        if (!nodes || !r.removedNodes) return true;
+        for (k = 0; k < nodes.length; k++) if (zuCerNodeHasBanner(nodes[k])) return true;
+        nodes = r.removedNodes;
+        for (k = 0; k < nodes.length; k++) if (zuCerNodeHasBanner(nodes[k])) return true;
+      }
+    } catch (e) { return true; }
+    return false;
+  }
+  function zuCerScanDebounced(records) {
+    if (records && !zuCerBatchRelevant(records)) return;
     if (zuCerDeb || typeof setTimeout !== "function") return;
     zuCerDeb = setTimeout(function () {
       zuCerDeb = 0;
@@ -37244,7 +37327,7 @@ var zuPetCompanion = (function () {
 
 
 
-    var elCards = (typeof document !== "undefined" && document.querySelectorAll) ? document.querySelectorAll("[data-elicitation-dialog-card]") : null;
+    var elCards = (typeof document !== "undefined" && document.querySelectorAll) ? zuMascotElicitationCards() : null;
     if (elCards && elCards.length && hr && hr.right > hr.left) {
       var bestTop = -1;
       for (var m = 0; m < elCards.length; m++) {
@@ -37324,10 +37407,21 @@ var zuPetCompanion = (function () {
     return hidden;
   }
 
-  function zuMascotCheckPolite(hostEl, stage) {
-    if (!hostEl || !stage || typeof hostEl.querySelector !== "function") return;
-    var mode = "";
-    try {
+  
+
+  var zuMascotTickCards = null;   
+  function zuMascotElicitationCards() {
+    if (zuMascotTickCards === null) return document.querySelectorAll("[data-elicitation-dialog-card]");
+    if (zuMascotTickCards === undefined) zuMascotTickCards = document.querySelectorAll("[data-elicitation-dialog-card]");
+    return zuMascotTickCards;
+  }
+  
+
+  function zuMascotCheckPolite(hostEl, stage, forceHide) {
+    if (!hostEl || !stage) return;
+    if (!forceHide && typeof hostEl.querySelector !== "function") return;
+    var mode = forceHide ? "hide" : "";
+    if (!mode) try {
       var box = hostEl.closest ? (hostEl.closest("[data-testid=\"agent-input-box\"]") || hostEl) : hostEl;
       if (box && box.querySelector) {
         if (box.querySelector("[role=\"listbox\"],[role=\"option\"],[data-testid=\"slash-command-menu\"]")) mode = "hide";
@@ -37338,7 +37432,7 @@ var zuPetCompanion = (function () {
       }
       if (!mode && typeof document !== "undefined" && document.querySelectorAll) {
          
-        var elCards2 = document.querySelectorAll("[data-elicitation-dialog-card]");
+        var elCards2 = zuMascotElicitationCards();
         for (var q = 0; q < elCards2.length; q++) {
           var ec2 = elCards2[q];
           if (!ec2.getClientRects || !ec2.getClientRects().length) continue;
@@ -37347,6 +37441,9 @@ var zuPetCompanion = (function () {
         }
       }
     } catch (e) { }
+     
+    var cur = stage.getAttribute ? (stage.getAttribute("data-polite") || "") : mode + "?";
+    if (cur === mode) return;
     if (mode) stage.setAttribute("data-polite", mode);
     else stage.removeAttribute("data-polite");
   }
@@ -37359,6 +37456,7 @@ var zuPetCompanion = (function () {
     var ev = opts && opts.ev;
     var now = Date.now();
     actor.dragging = false;
+    if (typeof actor.dragWinOff === "function") { try { actor.dragWinOff(); } catch (eW) { } }   
     actor.springMode = false;
     actor.dragLastCX = null;   
     actor.dragLastCY = null;
@@ -38157,7 +38255,7 @@ var zuPetCompanion = (function () {
       happyUntil: 0, squashUntil: 0, pokeUntil: 0, pokePose: "", tickleUntil: 0, wakeUntil: 0,
       extraUntil: 0, extraPose: "", theaterUntil: 0, theaterPose: "",
       nextExtraAt: Date.now() + (isMini ? 2000 : 2600 + idx * 1800),
-      asleep: false, lastActiveAt: Date.now(), dragging: false, dragMoved: false,
+      asleep: false, lastActiveAt: Date.now(), dragging: false, dragMoved: false, dragWinBound: false,
       dragStartX: 0, dragStartY: 0, dragBaseX: 0, dragBaseY: 0, moveSamples: [], sym: "", clicks: [],
       
       adapter: null, slotState: "", spriteDirty: true, lastDrawKey: "", lastRectKey: "",
@@ -38185,6 +38283,7 @@ var zuPetCompanion = (function () {
       }
       var move = actor.thinkingMove;
       actor.dragging = true;
+      dragWinOn();   
       actor.flying = false;
       actor.floorJump = null;
       actor.dragMoved = false;
@@ -38548,9 +38647,22 @@ var zuPetCompanion = (function () {
     el.addEventListener("lostpointercapture", onDragCancel);
     el.addEventListener("pointerenter", onHoverEnter);
     el.addEventListener("pointerleave", onHoverLeave);
-    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    
+
+    var dragWinOn = function () {
+      if (actor.dragWinBound || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
+      actor.dragWinBound = true;
+    };
+    var dragWinOff = function () {
+      actor.dragWinBound = false;
+      if (typeof window === "undefined" || typeof window.removeEventListener !== "function") return;
+      try { window.removeEventListener("pointermove", onMove); } catch (e) { }
+      try { window.removeEventListener("pointerup", onUp); } catch (e) { }
+    };
+    actor.dragWinOff = dragWinOff;
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
       actor.cleanup = function () {
         zuMascotSlingUiRemove(actor);
         if (zuMascotHoverActor === actor) zuMascotHoverActor = null;   
@@ -38568,8 +38680,7 @@ var zuPetCompanion = (function () {
         try { el.removeEventListener("lostpointercapture", onDragCancel); } catch (e) { }
         try { el.removeEventListener("pointerenter", onHoverEnter); } catch (e) { }
         try { el.removeEventListener("pointerleave", onHoverLeave); } catch (e) { }
-        try { window.removeEventListener("pointermove", onMove); } catch (e) { }
-        try { window.removeEventListener("pointerup", onUp); } catch (e) { }
+        dragWinOff();
         actor.torndown = true;
         if (actor.adapter) { try { actor.adapter.dispose(); } catch (e2) { } actor.adapter = null; }
       };
@@ -40808,8 +40919,7 @@ var zuPetCompanion = (function () {
     if (!rec.isFree) zuMascotSyncHabitatEl(rec);
     var now = Date.now(), reduced = zuMascotReducedMotion();
     var liftHidden = zuMascotAdjustStage(rec, now);
-    zuMascotCheckPolite(rec.host, rec.stage);
-    if (liftHidden) rec.stage.setAttribute("data-polite", "hide");
+    zuMascotCheckPolite(rec.host, rec.stage, liftHidden);   
     
 
     var sw = rec.stage.clientWidth || 320;
@@ -40869,6 +40979,7 @@ var zuPetCompanion = (function () {
   function zuMascotTick() {
     if (zuMascotTimer) { try { clearTimeout(zuMascotTimer); } catch (eT) { } zuMascotTimer = 0; }
     try {
+    zuMascotTickCards = undefined;   
     if (stale() || (!zuMascotIsEnabled() && !zuMascotPreviewRec)) return;
     if (zuDocHidden()) {
       
@@ -40953,6 +41064,7 @@ var zuPetCompanion = (function () {
     if (zuMascotIsEnabled() && typeof zuPetLookSyncArm === "function") zuPetLookSyncArm();
     zuMascotQuietNext = !anyRender && !anyMenuHidden;   
     } finally {
+      zuMascotTickCards = null;   
        
       if (!stale()) zuMascotArm();
     }
@@ -44787,6 +44899,7 @@ scripts/js_strip_comments.py so the license ships with every distributed copy.
   var zuQarWho = String(Math.random());   
   var zuQarEntries = [];              
   var zuQarLastFire = {};             
+  var zuQarBannerCount = 0;           
 
   function zuQarEnabled() {
     try {
@@ -44910,22 +45023,21 @@ scripts/js_strip_comments.py so the license ships with every distributed copy.
   }
   
 
+
   function zuQarItem(sid) {
     if (!zuQarValidSid(sid)) return null;
-    try {
-      var items = document.querySelectorAll("[data-testid]"), want = "task-item-" + sid, i;
-      for (i = 0; i < items.length; i++) if (items[i].getAttribute("data-testid") === want) return items[i];
-    } catch (e) { zuQarFail(); }
+    try { return document.querySelector('[data-testid="task-item-' + sid + '"]') || null; }
+    catch (e) { zuQarFail(); }
     return null;
   }
+  
+
   function zuQarMainSid() {
     try {
-      var nodes = document.querySelectorAll("[data-testid]"), i;
-      for (i = 0; i < nodes.length; i++) {
-        if (nodes[i].getAttribute("data-testid") !== ZU_QR_MAIN_PANE_TESTID) continue;
-        var sid = nodes[i].getAttribute("data-session-id");
-        return sid ? String(sid) : "";
-      }
+      var pane = document.querySelector('[data-testid="' + ZU_QR_MAIN_PANE_TESTID + '"]');
+      if (!pane) return "";
+      var sid = pane.getAttribute("data-session-id");
+      return sid ? String(sid) : "";
     } catch (e) { zuQarFail(); }
     return "";
   }
@@ -45526,6 +45638,7 @@ scripts/js_strip_comments.py so the license ships with every distributed copy.
     var banners = null;
     try { banners = document.querySelectorAll(ZU_QR_BANNER_SEL); } catch (e) { }
     var list = banners ? banners : [];
+    if (banners) zuQarBannerCount = list.length;
     for (i = 0; i < list.length; i++) {
       var region = zuQarRegionOf(list[i]);
       if (!region) continue;
@@ -45650,7 +45763,33 @@ scripts/js_strip_comments.py so the license ships with every distributed copy.
     }
     zuQarEntries = [];
   }
-  function zuQarScanDebounced() {
+  
+
+
+
+
+  function zuQarNodeHasBanner(n) {
+    if (!n || n.nodeType !== 1) return false;
+    return n.matches(ZU_QR_BANNER_SEL) || !!n.querySelector(ZU_QR_BANNER_SEL);
+  }
+  function zuQarBatchRelevant(records) {
+    var i, r, k, nodes;
+    if (zuQarEntries.length || zuQarBannerCount || !records.length) return true;
+    try {
+      for (i = 0; i < records.length; i++) {
+        r = records[i];
+        if (r.target && r.target.closest && r.target.closest(ZU_QR_BANNER_SEL)) return true;
+        nodes = r.addedNodes;
+        if (!nodes || !r.removedNodes) return true;
+        for (k = 0; k < nodes.length; k++) if (zuQarNodeHasBanner(nodes[k])) return true;
+        nodes = r.removedNodes;
+        for (k = 0; k < nodes.length; k++) if (zuQarNodeHasBanner(nodes[k])) return true;
+      }
+    } catch (e) { return true; }
+    return false;
+  }
+  function zuQarScanDebounced(records) {
+    if (records && !zuQarBatchRelevant(records)) return;
     if (zuQarDeb || typeof setTimeout !== "function") return;
     zuQarDeb = setTimeout(function () {
       zuQarDeb = 0;
@@ -66636,7 +66775,10 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v866";   // v865 old → v866 new（SnowFX 5.1「Living Snow World」：主题目录 snowtale 1.3.2→1.5.3——两侧自然雪丘改真实质量域（heights，edgeBank/bankTick 地形线退役）、
+    var VERSION = "v867";   // v866 old → v867 new（DOM 性能批：状态条与浮层的重复读写减负——额度续跑精确查任务条与主面板、报错重试与额度横幅的观察器只在空闲时预过滤，
+    
+    
+    
     
     
     
@@ -85981,6 +86123,8 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         zuQuotaAliasOf: zuQuotaAliasOf, zuQuotaAliasTable: zuQuotaAliasTable, zuQuotaIdCompare: zuQuotaIdCompare, zuQuotaDisplayName: zuQuotaDisplayName,
         zuQuotaPinListCommit: zuQuotaPinListCommit, zuQuotaGroupRoom: zuQuotaGroupRoom, ZU_QUOTA_SOURCE_MAX: ZU_QUOTA_SOURCE_MAX,
         quotaLeafNatural: quotaLeafNatural,   
+         
+        fitModelNames: function (root) { return fitModelNames(root); },
         __zuInst: quotaSeamInst,
         all: function () { return {
           quotaShortLabel: quotaShortLabel, pickQuotaPrimary: pickQuotaPrimary, quotaCandidates: quotaCandidates,
@@ -86708,9 +86852,10 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var deficit = 0, list, i, n, ncs, d;
       var mx = /^([\d.]+)px$/.exec(String(cs.maxWidth || "")), mxv = mx && parseFloat(mx[1]) > 0 ? parseFloat(mx[1]) : 0;   
       try { d = el.scrollWidth - el.clientWidth; if (d > 0) deficit += d; } catch (e) { return w; }
-      try { list = el.querySelectorAll("*"); } catch (e2) { list = []; }
+       
+      var capped = mxv > 0 && w + deficit >= mxv;
+      try { list = capped ? [] : el.querySelectorAll("*"); } catch (e2) { list = []; }
       for (i = 0; i < list.length; i++) {   
-        if (mxv > 0 && w + deficit >= mxv) break;
         n = list[i];
         try {
           ncs = getComputedStyle(n);

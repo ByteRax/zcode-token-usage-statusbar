@@ -1219,3 +1219,81 @@ test('zuProbeInherit：属性名写法——清单里全是小写连字符形式
   assert.equal(wraps[0].style['font-style'], undefined);
   assert.equal(wraps[0].style['letter-spacing'], 'x', '仍是连字符写法的项照常抄到');
 });
+
+/* ---------- 速率行浮层 rateTip：重显不重复覆写、滚动回调无浮层时不写 ----------
+ * rateTip 是 document 级独立浮层（01 分片），showRateTip 每次 mouseenter 都写 innerHTML。内容只随语言变，
+ * 同内容重显应零覆写（走 01 分片既有的幂等写入 zuHtmlSet：缓存对不上真实内容时照常重写）；
+ * 显隐、定位、锚点与健康检查每次照做。滚动回调只在浮层开着时才写隐藏样式。 */
+const RATE_TIP_BLOCK = sliceOverlay('  var rateTipFor = null;', '  /* ---------- v96 套餐额度 chip', { file: F.p01 });
+const HIDE_ON_SCROLL = sliceOverlay('  function hideTipsOnScroll() {', '  window.addEventListener("scroll", hideTipsOnScroll', { file: F.p01 });
+function rateTipEnv(lang) {
+  const { doc } = makeDocument();
+  doc.body = new TEl('body');
+  const rateTip = new TEl('div');
+  doc.body.appendChild(rateTip);
+  rateTip.offsetWidth = 260; rateTip.offsetHeight = 120;
+  const line = (left, top) => {
+    const el = new TEl('span');
+    el.getBoundingClientRect = () => ({ left, top, right: left + 300, bottom: top + 16 });
+    return el;
+  };
+  const ctx = sandbox({ extra: { L: lang || zh, stale: () => false, state: { rateLine: true }, isRateLine: () => true, rateTip,
+    window: { innerWidth: 1200, innerHeight: 800 } } });
+  vm.runInContext(RATE_TIP_BLOCK, ctx);
+  vm.runInContext(HIDE_ON_SCROLL, ctx);
+  return { ctx, rateTip, line };
+}
+
+test('rateTip 重显：同内容再次悬停零 innerHTML 覆写，显隐与定位照常；换锚点跟随、语言切换与外部清空后重写', () => {
+  const e = rateTipEnv();
+  const a = e.line(100, 300), b = e.line(600, 500);
+  e.ctx.showRateTip(a);
+  assert.equal(e.rateTip.innerHTMLSets, 1, '首次悬停写入一次');
+  assert.equal(e.rateTip.style.display, 'block');
+  assert.equal(e.ctx.rateTipFor, a, '锚点照常记下');
+  assert.ok(e.rateTip.innerHTML.includes('本问速率'), '内容是当前语言的说明');
+  e.ctx.hideRateTip();
+  assert.equal(e.rateTip.style.display, 'none');
+  assert.equal(e.ctx.rateTipFor, null);
+  e.ctx.showRateTip(a);
+  assert.equal(e.rateTip.innerHTMLSets, 1, '同内容重显：零覆写');
+  assert.equal(e.rateTip.style.display, 'block', '显示照常');
+  assert.equal(e.ctx.rateTipFor, a, '锚点照常');
+  e.ctx.hideRateTip();
+  e.ctx.showRateTip(b);
+  assert.equal(e.rateTip.innerHTMLSets, 1, '换锚点、同内容：不重写');
+  assert.equal(e.rateTip.style.left, '600px', '定位跟随新锚点');
+  assert.equal(e.ctx.rateTipFor, b, '锚点换成新的统计行');
+  /* 语言切换：renderAll → showRateTip(rateTipFor)，串变即重写 */
+  e.ctx.hideRateTip();
+  e.ctx.L = (_zh, en) => en;
+  e.ctx.showRateTip(b);
+  assert.equal(e.rateTip.innerHTMLSets, 2, '语言切换后重写一次');
+  assert.ok(e.rateTip.innerHTML.includes('Rate line'), '内容已是另一种语言');
+  /* 内容被外部清空后再显：缓存对不上真实内容，照常重写 */
+  e.ctx.hideRateTip();
+  e.rateTip.innerHTML = '';
+  const cleared = e.rateTip.innerHTMLSets;   // 夹具自己的清空也计入
+  e.ctx.showRateTip(b);
+  assert.equal(e.rateTip.innerHTMLSets, cleared + 1, '外部清空后重写');
+  assert.ok(e.rateTip.innerHTML.includes('Rate line'));
+});
+
+test('滚动回调：没有速率浮层时不写隐藏样式；浮层开着时滚动即收，收起后再滚动零写', () => {
+  const e = rateTipEnv();
+  const writes = [];
+  Object.defineProperty(e.rateTip.style, 'display', {
+    get: () => (writes.length ? writes[writes.length - 1] : ''),
+    set: (v) => { writes.push(v); },
+    configurable: true, enumerable: true,
+  });
+  e.ctx.hideTipsOnScroll();
+  assert.deepEqual(writes, [], '无浮层：零隐藏写');
+  e.ctx.showRateTip(e.line(100, 300));
+  assert.deepEqual(writes, ['block'], '显示写一次');
+  e.ctx.hideTipsOnScroll();
+  assert.deepEqual(writes, ['block', 'none'], '浮层开着：滚动即收');
+  assert.equal(e.ctx.rateTipFor, null, '锚点清空');
+  e.ctx.hideTipsOnScroll();
+  assert.deepEqual(writes, ['block', 'none'], '收起后再滚动：零写');
+});
