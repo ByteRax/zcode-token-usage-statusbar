@@ -451,7 +451,8 @@ test('pets stay on the row floor in the middle and on both sides (v847 single-le
   assert.ok(a.x >= 120 && a.x + a.w <= 286, 'automatic position is above the buttons');
   assert.equal(rec.stage.style.left, undefined); assert.equal(rec.stage.style.right, undefined);
   const down = a.el._listeners.find(e => e.type === 'pointerdown').fn;
-  const move = h.winListeners.find(e => e.type === 'pointermove').fn;
+  // window 指针对在按下进入拖拽后才挂（空闲 actor 零 window 监听）：调用时再取
+  const move = ev => h.winListeners.find(e => e.type === 'pointermove').fn(ev);
   const cancel = a.el._listeners.find(e => e.type === 'pointercancel').fn;
   const drop = dx => {
     down({ button: 0, preventDefault() {}, clientX: 0, clientY: 0 });
@@ -537,7 +538,8 @@ test('GLM code sparkles are exclusive, animated and triggered by four clicks', (
   const rec = [...h.ctx.zuMascotStages.values()][0];
   const actor = rec.actors[0];
   const down = actor.el._listeners.find(e => e.type === 'pointerdown').fn;
-  const up = h.winListeners.find(e => e.type === 'pointerup').fn;
+  // window 指针对在按下进入拖拽后才挂（空闲 actor 零 window 监听）：调用时再取
+  const up = ev => h.winListeners.find(e => e.type === 'pointerup').fn(ev);
   for (let i = 0; i < 4; i++) { down({ button: 0, preventDefault() {}, clientX: 0, clientY: 0 }); up({ clientX: 0 }); }
   assert.ok(actor.glmCodeUntil > Date.now());
   const p = h.ctx.ZU_MASCOT_ATLAS.props;
@@ -606,7 +608,8 @@ test('a long task keeps animating on a tower across repeated composer attachment
   assert.ok(['thinking', 'idle-look', 'idle'].includes(frames.get('glm').pose), 'animation keeps running naturally');
 
   const down = glm.el._listeners.find(e => e.type === 'pointerdown').fn;
-  const up = h.winListeners.find(e => e.type === 'pointerup').fn;
+  // window 指针对在按下进入拖拽后才挂（空闲 actor 零 window 监听）：调用时再取
+  const up = ev => h.winListeners.find(e => e.type === 'pointerup').fn(ev);
   const point = { button: 0, clientX: 0, clientY: 0, preventDefault() {} };
   down(point);
   ctx.zuMascotRenderStage(rec);
@@ -826,6 +829,90 @@ test('hidden document stops the tick; becoming visible resumes it (F-01 backgrou
   assert.ok(live.size >= 1, 'tick timer re-armed after visible resume');
   h.ctx.zuMascotDispose();
   assert.equal(live.size, 0);
+});
+
+test('拖拽 window 指针对按下才挂：8 只空闲宠物零 window 拖拽监听；拖拽中恰一对；各出口解绑；反复拖拽后回到基线', () => {
+  const h = createHarness({ mascotRoster: { c: 1, k: 1, d: 1, w: 1, m: 1, g: 1 } });
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer);
+  const rec = [...h.ctx.zuMascotStages.values()][0];
+  assert.ok(rec.actors.length >= 8, `夹具：至少 8 只（实际 ${rec.actors.length}）`);
+  const dragPair = () => h.winListeners.filter((e) => e.type === 'pointermove' || e.type === 'pointerup');
+  const ptr = (id, x, y) => ({ button: 0, pointerId: id, clientX: x, clientY: y, preventDefault() {} });
+  assert.equal(dragPair().length, 0, '空闲：8 只宠物零 window 拖拽监听');
+  const a = rec.actors[0];
+  const on = (type) => a.el._listeners.find((e) => e.type === type).fn;
+  /* 拖拽中恰一对，且是这只 actor 自己的闭包：move 跟手、up 结束并解绑 */
+  on('pointerdown')(ptr(1, 0, 0));
+  assert.equal(dragPair().length, 2, '拖拽中恰一对');
+  dragPair().find((e) => e.type === 'pointermove').fn({ clientX: 30, clientY: 0 });
+  assert.equal(a.dragMoved, true, '拖拽跟手');
+  dragPair().find((e) => e.type === 'pointerup').fn({ clientX: 30, clientY: 0 });
+  assert.equal(a.dragging, false, '抬起结束拖拽');
+  assert.equal(dragPair().length, 0, '抬起即解绑');
+  /* 重复按下不重复注册 */
+  on('pointerdown')(ptr(2, 0, 0)); on('pointerdown')(ptr(2, 0, 0));
+  assert.equal(dragPair().length, 2, '重复按下仍只有一对');
+  on('pointercancel')();
+  assert.equal(a.dragging, false);
+  assert.equal(dragPair().length, 0, 'pointercancel 解绑');
+  on('pointerdown')(ptr(3, 0, 0));
+  on('lostpointercapture')();
+  assert.equal(dragPair().length, 0, 'lostpointercapture 解绑');
+  /* 页面隐藏：tick 里的全量收口 */
+  on('pointerdown')(ptr(4, 0, 0));
+  assert.equal(dragPair().length, 2);
+  h.ctx.zuDocHidden = () => true;
+  h.ctx.zuMascotTick();
+  assert.equal(a.dragging, false, '隐藏取消拖拽');
+  assert.equal(dragPair().length, 0, '隐藏出口解绑');
+  h.ctx.zuDocHidden = () => false;
+  /* 拖拽中 dispose */
+  on('pointerdown')(ptr(5, 0, 0));
+  h.ctx.zuMascotDispose();
+  assert.equal(a.dragging, false, 'dispose 取消拖拽');
+  assert.equal(dragPair().length, 0, 'dispose 解绑');
+  /* 拖拽中单只移除（cleanup 兜底） */
+  const h3 = createHarness({ mascotRoster: { g: 1 } });
+  h3.ctx.zuMascotBoot(); h3.ctx.zuMascotNotify(h3.composer);
+  const a3 = [...h3.ctx.zuMascotStages.values()][0].actors[0];
+  a3.el._listeners.find((e) => e.type === 'pointerdown').fn(ptr(6, 0, 0));
+  assert.equal(h3.winListeners.filter((e) => e.type === 'pointermove' || e.type === 'pointerup').length, 2);
+  a3.cleanup();
+  assert.equal(h3.winListeners.filter((e) => e.type === 'pointermove' || e.type === 'pointerup').length, 0, 'cleanup 兜底解绑');
+  h3.ctx.zuMascotDispose();
+  /* 反复拖拽后回到基线 */
+  const h2 = createHarness({ mascotRoster: { g: 1 } });
+  h2.ctx.zuMascotBoot(); h2.ctx.zuMascotNotify(h2.composer);
+  const a2 = [...h2.ctx.zuMascotStages.values()][0].actors[0];
+  const down2 = a2.el._listeners.find((e) => e.type === 'pointerdown').fn;
+  const before = h2.winListeners.length;
+  for (let i = 0; i < 6; i++) {
+    down2(ptr(10 + i, 0, 0));
+    const pair = h2.winListeners.filter((e) => e.type === 'pointermove' || e.type === 'pointerup');
+    assert.equal(pair.length, 2, `第 ${i + 1} 次拖拽：恰一对`);
+    pair.find((e) => e.type === 'pointermove').fn({ clientX: 20 + i, clientY: 0 });
+    pair.find((e) => e.type === 'pointerup').fn({ clientX: 20 + i, clientY: 0 });
+    assert.equal(h2.winListeners.length, before, `第 ${i + 1} 次拖拽后回到基线`);
+  }
+  h2.ctx.zuMascotDispose();
+  assert.equal(h2.winListeners.length, 0);
+});
+
+test('多指基线不变：两只同时拖拽时任意一次抬起都结束全部拖拽（各 actor 自己的一对闭包，无全局单槽）', () => {
+  const h = createHarness({ mascotRoster: { g: 1, k: 1 } });
+  h.ctx.zuMascotBoot(); h.ctx.zuMascotNotify(h.composer);
+  const [a, b] = [...h.ctx.zuMascotStages.values()][0].actors;
+  const ptr = (id) => ({ button: 0, pointerId: id, clientX: 0, clientY: 0, preventDefault() {} });
+  a.el._listeners.find((e) => e.type === 'pointerdown').fn(ptr(1));
+  b.el._listeners.find((e) => e.type === 'pointerdown').fn(ptr(2));
+  assert.equal(a.dragging, true); assert.equal(b.dragging, true);
+  const pair = h.winListeners.filter((e) => e.type === 'pointermove' || e.type === 'pointerup');
+  assert.equal(pair.length, 4, '两只各一对');
+  for (const e of pair.filter((e) => e.type === 'pointerup')) e.fn({ clientX: 0, clientY: 0 });   // 一次 pointerup 派发给当时在册的全部 handler
+  assert.equal(a.dragging, false); assert.equal(b.dragging, false);
+  assert.equal(h.winListeners.filter((e) => e.type === 'pointermove' || e.type === 'pointerup').length, 0);
+  h.ctx.zuMascotDispose();
 });
 
 test('disabling removes stage, styles and listeners; mobileMode does not boot', () => {
@@ -1411,4 +1498,68 @@ test('lift (v850 review): the fast-yield hook margin-bottom is folded into the r
   rec.lift = 40;
   h.ctx.zuMascotPhysTick(1000);
   assert.equal(stage.style.top, '504px', 'lift change re-placed from cached host rect (600 - 40 - 56)');
+});
+
+/* 问询卡候选与 data-polite 写入（DOM 性能批）：同一同步总拍里避让（AdjustStage）与贴顶判定（CheckPolite）
+ * 共用一份候选列表，每拍至多查一次；拍外直调实时查。data-polite 只在值变化时写，几何隐藏的 hide 与礼貌值
+ * 一次成型（不再先摘再挂）。两处过滤条件（可见性＋水平重叠 / 高度＋56px）与菜单关闭当拍恢复照旧。 */
+test('问询卡候选同一同步拍只查一次（拍外直调实时查）；data-polite 同值零写，几何隐藏的 hide 一次成型', () => {
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  h.ctx.zuMascotBoot(); h.ctx.zuMascotNotify(h.composer);
+  const rec = [...h.ctx.zuMascotStages.values()][0];
+  const stage = rec.stage;
+  rec.host.getBoundingClientRect = () => ({ top: 524, left: 500, right: 1000, bottom: 700, width: 500, height: 176 });   // 宿主（输入卡）在窗口下半部
+  let cardQueries = 0, cards = [];
+  const realQSA = h.ctx.document.querySelectorAll;
+  h.ctx.document.querySelectorAll = (sel) => (sel === '[data-elicitation-dialog-card]' ? (cardQueries++, cards) : realQSA(sel));
+  const writes = { set: 0, remove: 0 };
+  const sa = stage.setAttribute.bind(stage), ra = stage.removeAttribute.bind(stage);
+  stage.setAttribute = function (k, v) { if (k === 'data-polite') writes.set++; return sa(k, v); };
+  stage.removeAttribute = function (k) { if (k === 'data-polite') writes.remove++; return ra(k); };
+  const tickRender = () => { rec.geo.dirty = true; rec.lastRenderAt = 0; h.ctx.zuMascotTick(); };   // 让本拍既重读几何又整帧渲染
+
+  /* 稳态（无卡无菜单）：几何门开着的 5 拍里，避让与贴顶判定合计每拍至多查一次候选；属性零写 */
+  tickRender();
+  assert.ok(rec.geo, '夹具：几何缓存已挂');
+  const q0 = cardQueries;
+  for (let i = 0; i < 5; i++) tickRender();
+  assert.equal(cardQueries - q0, 5, `每拍候选查询恰一次（5 拍实测 ${cardQueries - q0}）`);
+  assert.deepEqual({ ...writes }, { set: 0, remove: 0 }, '稳态 data-polite 零写');
+
+  /* 贴顶问询卡出现 → hide 只写一次；卡不动则零写；卡离开贴顶区 → 摘一次（菜单/卡关闭当拍恢复的契约不变） */
+  cards = [{ getClientRects: () => [{}], getBoundingClientRect: () => ({ top: 40, bottom: 300, left: 0, right: 1000, width: 1000, height: 260 }) }];
+  tickRender();
+  assert.equal(stage.getAttribute('data-polite'), 'hide', '贴顶卡：hide');
+  assert.deepEqual({ ...writes }, { set: 1, remove: 0 }, 'hide 只写一次');
+  for (let i = 0; i < 3; i++) tickRender();
+  assert.equal(stage.getAttribute('data-polite'), 'hide');
+  assert.deepEqual({ ...writes }, { set: 1, remove: 0 }, '卡不动：同值零写');
+  cards = [{ getClientRects: () => [{}], getBoundingClientRect: () => ({ top: 300, bottom: 500, left: 0, right: 1000, width: 1000, height: 200 }) }];
+  tickRender();
+  assert.equal(stage.getAttribute('data-polite'), null, '卡离开贴顶区：摘除');
+  assert.deepEqual({ ...writes }, { set: 1, remove: 1 }, '摘一次');
+
+  /* 几何隐藏（队列盒贴顶）且无菜单/卡：礼貌值本为空，终值仍是 hide——一次成型、稳态零写（原先每帧先摘再挂） */
+  cards = [];   // 问询卡都已消失，只剩队列盒
+  const queue = { getClientRects: () => [{}], getBoundingClientRect: () => ({ top: 10, bottom: 520, left: 500, right: 1000, width: 500, height: 510 }) };
+  const scope = { querySelector: (sel) => (sel === '[data-testid="v4-queue"]' ? queue : null) };
+  const closest0 = rec.host.closest;
+  rec.host.closest = (sel) => (sel === '[data-testid="v4-composer"]' ? scope : closest0.call(rec.host, sel));
+  tickRender();
+  assert.equal(rec.liftHidden, true, '夹具：队列盒贴顶 → 几何隐藏');
+  assert.equal(stage.getAttribute('data-polite'), 'hide', '几何隐藏：hide');
+  assert.deepEqual({ ...writes }, { set: 2, remove: 1 }, '几何隐藏的 hide 只写一次（不先摘再挂）');
+  for (let i = 0; i < 4; i++) tickRender();
+  assert.deepEqual({ ...writes }, { set: 2, remove: 1 }, '几何隐藏稳态：零写');
+  scope.querySelector = () => null;   // 队列盒消失
+  tickRender();
+  assert.equal(rec.liftHidden, false);
+  assert.equal(stage.getAttribute('data-polite'), null, '恢复可见');
+  rec.host.closest = closest0;
+
+  /* 拍外直调：候选实时查，不沿用总拍里那份 */
+  const q1 = cardQueries;
+  rec.geo.dirty = true;
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(cardQueries - q1, 2, '拍外直调：避让与贴顶判定各自实时查一次');
 });

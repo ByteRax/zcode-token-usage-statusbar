@@ -39,12 +39,14 @@ function matchSel(el, sel) {
 }
 function makeEl(name) {
   const el = {
+    nodeType: 1,
     tagName: name || 'div',
     attrs: Object.create(null),
     children: [],
     _clicked: 0,
     _text: '',
     api: null,
+    matches(sel) { return matchSel(this, sel); },
     setAttribute(k, v) { this.attrs[k] = String(v); },
     getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
     removeAttribute(k) { delete this.attrs[k]; },
@@ -167,6 +169,7 @@ function docStub(body) {
   return {
     body,
     querySelectorAll: (sel) => body.querySelectorAll(sel),
+    querySelector: (sel) => body.querySelectorAll(sel)[0] || null,
     addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
     removeEventListener(type, fn) { listeners[type] = (listeners[type] || []).filter((f) => f !== fn); },
     _listeners: listeners,
@@ -1164,6 +1167,29 @@ test('自动切会话：空闲后点侧栏项，会话区挂出即走发送链�
   assert.equal(sb.zuQarBackT, 0, '切回定时器结算后清');
   sb.zuQarProcess(Date.now());   // 会话库还没来得及落新消息，快照仍列出它
   assert.equal(sb.zuQarEntries.length, 0, '冷却期内不重新武装（库滞后不等于再次中断）');
+});
+
+test('自动切会话：侧栏项与主窗格走精确选择器，正常路径不枚举全页 [data-testid]', () => {
+  // 侧栏里另有不同 SID 的会话项（cur / other），主窗格带 v4-session-pane-workspace-main
+  const { w, sb } = worldSandbox({ extra: ['session_other'] });
+  const calls = [];
+  const doc = sb.document;
+  for (const m of ['querySelectorAll', 'querySelector']) {
+    const orig = doc[m];
+    doc[m] = function (sel) { calls.push(sel); return orig.call(this, sel); };
+  }
+  idle(sb);
+  sb.zuQarProcess(Date.now());
+  // 行为与全页枚举版一致：首匹配仍点到目标会话项，前台 sid 仍取自主窗格节点
+  assert.equal(w.items.session_goal._clicked, 1, '点到目标会话项');
+  assert.equal(w.items.session_cur._clicked, 0, '不误点别的会话项');
+  assert.equal(w.items.session_other._clicked, 0, '不误点别的会话项');
+  assert.equal(w.main.getAttribute('data-session-id'), 'session_goal');
+  assert.equal(sb.zuQarEntries[0].navPrev, 'session_cur', '主窗格 sid 取自精确命中的节点');
+  assert.equal(sb.FATAL.qrErr, undefined);
+  assert.equal(calls.filter((s) => s === '[data-testid]').length, 0, '全页 [data-testid] 枚举为零');
+  assert.ok(calls.includes('[data-testid="task-item-session_goal"]'), '按 sid 精确查侧栏项');
+  assert.ok(calls.includes('[data-testid="v4-session-pane-workspace-main"]'), '精确查主窗格');
 });
 
 test('切换后用户在中断会话里打了字：不发、不清用户输入，没发成立即切回原会话', () => {
@@ -3033,4 +3059,77 @@ test('v804 事件唤醒：多源键插入顺序颠倒不算签名变化——不
   f.sb.zuQarFrameWake();
   assert.equal(f.e.earlyNext, at, '键序抖动不算签名变化：档位不动');
   assert.equal(settleTimers(f.sb), before, '键序抖动不挂唤醒');
+});
+
+/* ---------- DOM 性能批：body 观察器按相关性预过滤 ----------
+ * 额度续跑没有任何周期重扫兜底（30 秒拍不调 zuQarScan），预过滤只在「完全空闲」（无挂起条目且上次扫描
+ * 没见到横幅）时生效：此时一次扫描本就什么都不做，跳过它不可能改变结果。有挂起条目或有横幅在场时，
+ * 任何记录都沿原路径全量对账（条目清理、用户点开中断会话、宿主重渲染瞬间的重查全靠它）。
+ * 唤醒数＝排出去抖定时器的次数；扫描数＝document 上横幅选择器的查询次数，分开计。 */
+test('观察器预过滤：完全空闲时无关流式记录不排去抖、不扫页；带横幅的包装树增删、横幅内文字替换、未知记录、有挂起条目时照常对账', async () => {
+  const w = buildWorld({});   // goal 会话区（含横幅）未挂进文档：启动即空闲
+  const sb = makeSandbox(w.cur);
+  sb.localStorage.setItem('zusage3.autoResume', '1');
+  const scans = [];
+  const doc = sb.document, orig = doc.querySelectorAll;
+  doc.querySelectorAll = function (sel) { if (sel === sb.ZU_QR_BANNER_SEL) scans.push(1); return orig.call(this, sel); };
+  sb.zuQarBoot();
+  assert.equal(scans.length, 1, '启动首扫一次');
+  assert.equal(sb.zuQarEntries.length, 0, '空闲：无挂起条目');
+  const bodyObs = MoStub.all.find((m) => !m.disconnected && m.target === doc.body && m.opts && m.opts.subtree);
+  assert.ok(bodyObs, 'body 观察器已挂');
+  const MS = sb.ZU_QR_DEBOUNCE_MS;
+  const settle = () => new Promise((r) => setTimeout(r, MS + 80));
+  const debounceT = () => sb.__scheduled.filter((t) => t.ms === MS).length;
+  const text = () => ({ nodeType: 3 });
+  const attach = (parent, child) => { child._parent = parent; parent.children.push(child); };   // 不经桩的通知入口，记录由用例投递
+  const detach = (parent, child) => { parent.children = parent.children.filter((x) => x !== child); child._parent = null; };
+  const timeline = makeEl('div');
+  attach(w.cur.body, timeline);
+  const idle = scans.length, t0 = debounceT();
+  /* 无关流式：50 批文字/行节点增删 */
+  for (let i = 0; i < 50; i++) bodyObs.cb([{ type: 'childList', target: timeline, addedNodes: i % 2 ? [text()] : [makeEl('span')], removedNodes: [] }]);
+  assert.equal(debounceT(), t0, '无关记录不排去抖');
+  await settle();
+  assert.equal(scans.length, idle, '无关记录不扫页');
+  /* 未知形状（夹具旧式最小记录）→ 沿原路径对账 */
+  bodyObs.cb([{ type: 'childList' }]);
+  assert.equal(debounceT(), t0 + 1, '未知记录照常排去抖');
+  await settle();
+  assert.equal(scans.length, idle + 1, '未知记录照常扫页');
+  /* 整棵包装树（会话窗格）带横幅插入 → 相关：一批只排一次去抖、扫一次并武装
+   * （横幅文案换成未来的重置时刻：夹具缺省文案是写死的过去时刻，条目一到空闲就会到期发送） */
+  w.goal.banner.textContent = futureBannerText(30);
+  attach(w.cur.body, w.goal.pane);
+  bodyObs.cb([{ type: 'childList', target: w.cur.body, addedNodes: [w.goal.pane], removedNodes: [] },
+    { type: 'childList', target: timeline, addedNodes: [text()], removedNodes: [] }]);
+  assert.equal(debounceT(), t0 + 2, '批中任一相关：恰排一次去抖');
+  await settle();
+  assert.equal(scans.length, idle + 2, '恰扫一次');
+  assert.equal(sb.zuQarEntries.length, 1, '横幅照常武装');
+  assert.equal(sb.zuQarEntries[0].sid, 'session_goal');
+  /* 有挂起条目：无关记录也照常对账 */
+  let live = scans.length;
+  bodyObs.cb([{ type: 'childList', target: timeline, addedNodes: [text()], removedNodes: [] }]);
+  assert.equal(debounceT(), t0 + 3, '有挂起条目：无关记录照常排去抖');
+  await settle();
+  assert.equal(scans.length, live + 1, '有挂起条目：无关记录照常扫页');
+  /* 横幅内文字替换（宿主改口）→ 相关，条目按新重置时刻改排 */
+  const reset0 = sb.zuQarEntries[0].resetAt;
+  w.goal.banner.textContent = futureBannerText(95);
+  bodyObs.cb([{ type: 'childList', target: w.goal.banner, addedNodes: [text()], removedNodes: [text()] }]);
+  assert.equal(debounceT(), t0 + 4, '横幅内文字替换排去抖');
+  await settle();
+  assert.notEqual(sb.zuQarEntries[0].resetAt, reset0, '改口生效：重置时刻已按新文案覆盖');
+  /* 整棵窗格移除 → 相关：条目随会话区消失而清掉，回到空闲 */
+  detach(w.cur.body, w.goal.pane);
+  bodyObs.cb([{ type: 'childList', target: w.cur.body, addedNodes: [], removedNodes: [w.goal.pane] }]);
+  await settle();
+  assert.equal(sb.zuQarEntries.length, 0, '会话区没了：条目清掉');
+  const back = scans.length, t1 = debounceT();
+  for (let i = 0; i < 20; i++) bodyObs.cb([{ type: 'childList', target: timeline, addedNodes: [text()], removedNodes: [] }]);
+  await settle();
+  assert.equal(scans.length, back, '回到空闲：无关记录又被过滤');
+  assert.equal(debounceT(), t1, '回到空闲：不排去抖');
+  assert.equal(sb.FATAL.qrErr, undefined);
 });

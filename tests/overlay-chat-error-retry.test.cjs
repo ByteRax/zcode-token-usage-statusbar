@@ -39,6 +39,7 @@ function matchSel(el, sel) {
 }
 function makeEl(name) {
   const el = {
+    nodeType: 1,
     tagName: name || 'div',
     attrs: Object.create(null),
     children: [],
@@ -47,6 +48,7 @@ function makeEl(name) {
     api: null,
     _ev: Object.create(null),
     style: { cssText: '' },
+    matches(sel) { return matchSel(this, sel); },
     setAttribute(k, v) { this.attrs[k] = String(v); },
     getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
     removeAttribute(k) { delete this.attrs[k]; },
@@ -869,4 +871,82 @@ test('SnowFX 4.1 · F10：自动重试真的发出去的那一刻给雪景一个
   fireNow(sb, en);
   assert.deepEqual(events, ['retry'], '发送成功恰一次 retry 事件');
   assert.equal(sb.FATAL.cerErr || 0, 0, '无异常计数');
+});
+
+/* ---------- DOM 性能批：body 观察器按相关性预过滤 ----------
+ * 「每 10 拍强制重扫」的 tick 链只在有条目时才点着，零条目时同样只能靠观察器。预过滤只在「完全空闲」
+ * （无条目且上次扫描没见到 1302 横幅）时生效：此时一次扫描本就什么都不做。横幅增删、横幅上的错误码改写、
+ * 未知记录、有条目时都沿原路径对账。唤醒数＝排出去抖定时器的次数；扫描数＝横幅选择器的查询次数。 */
+test('观察器预过滤：完全空闲时无关流式记录与非横幅上的错误码属性不排去抖、不扫页；横幅增删、横幅上错误码改写、未知记录、有条目时照常对账', async () => {
+  const sess = buildSession({ mountless: true });   // 窗格未挂进文档：启动即空闲
+  roots.add(sess.body);
+  const sb = makeSandbox(sess, makeBridgeStub(sess, [userRow()]));
+  enable(sb);
+  const scans = [];
+  const doc = sb.document, orig = doc.querySelectorAll;
+  doc.querySelectorAll = function (sel) { if (sel === sb.ZU_CER_BANNER_SEL) scans.push(1); return orig.call(this, sel); };
+  sb.zuCerBoot();
+  assert.equal(scans.length, 1, '启动首扫一次');
+  assert.equal(sb.zuCerEntries.length, 0, '空闲：无条目');
+  const bodyObs = MoStub.all.find((m) => !m.disconnected && m.target === doc.body && m.opts && m.opts.subtree);
+  assert.ok(bodyObs, 'body 观察器已挂');
+  const MS = sb.ZU_CER_DEBOUNCE_MS;
+  const settle = () => new Promise((r) => setTimeout(r, MS + 80));
+  const debounceT = () => sb.__scheduled.filter((t) => t.ms === MS).length;
+  const text = () => ({ nodeType: 3 });
+  const attach = (parent, child) => { child._parent = parent; parent.children.push(child); };
+  const detach = (parent, child) => { parent.children = parent.children.filter((x) => x !== child); child._parent = null; };
+  const timeline = makeEl('div'), other = makeEl('div');
+  attach(sess.body, timeline); attach(sess.body, other);
+  const idle = scans.length, t0 = debounceT();
+  /* 无关流式 + 非横幅元素上的 data-error-code 属性记录 */
+  for (let i = 0; i < 50; i++) {
+    bodyObs.cb([{ type: 'childList', target: timeline, addedNodes: i % 2 ? [text()] : [makeEl('span')], removedNodes: [] }]);
+    if (i % 10 === 0) {
+      other.setAttribute('data-error-code', String(i));
+      bodyObs.cb([{ type: 'attributes', target: other, attributeName: 'data-error-code', addedNodes: [], removedNodes: [] }]);
+    }
+  }
+  assert.equal(debounceT(), t0, '无关记录不排去抖');
+  await settle();
+  assert.equal(scans.length, idle, '无关记录不扫页');
+  /* 未知形状 → 沿原路径对账 */
+  bodyObs.cb([{ type: 'childList' }]);
+  assert.equal(debounceT(), t0 + 1, '未知记录照常排去抖');
+  await settle();
+  assert.equal(scans.length, idle + 1, '未知记录照常扫页');
+  /* 带横幅的整棵窗格插入 → 相关：一批只排一次去抖、扫一次并武装 */
+  attach(sess.body, sess.pane);
+  bodyObs.cb([{ type: 'childList', target: sess.body, addedNodes: [sess.pane], removedNodes: [] },
+    { type: 'childList', target: timeline, addedNodes: [text()], removedNodes: [] }]);
+  assert.equal(debounceT(), t0 + 2, '批中任一相关：恰排一次去抖');
+  await settle();
+  assert.equal(scans.length, idle + 2, '恰扫一次');
+  assert.equal(sb.zuCerEntries.length, 1, '横幅照常武装');
+  /* 有条目：无关记录照常对账 */
+  let live = scans.length;
+  bodyObs.cb([{ type: 'childList', target: timeline, addedNodes: [text()], removedNodes: [] }]);
+  assert.equal(debounceT(), t0 + 3, '有条目：无关记录照常排去抖');
+  await settle();
+  assert.equal(scans.length, live + 1, '有条目：无关记录照常扫页');
+  /* 横幅上错误码原地改写（1302 → 1308）→ 相关：条目清理 */
+  sess.banner.setAttribute('data-error-code', '1308');
+  bodyObs.cb([{ type: 'attributes', target: sess.banner, attributeName: 'data-error-code', addedNodes: [], removedNodes: [] }]);
+  assert.equal(debounceT(), t0 + 4, '横幅上错误码改写排去抖');
+  await settle();
+  assert.equal(sb.zuCerEntries.length, 0, '错误换了：条目清理');
+  await settle();   // 条目清理摘 chip，桩的 removeChild 会给 body 观察器补送一条最小形状记录（未知→对账一次），等它结算完
+  /* 回到空闲（横幅在场但非 1302 且无条目：此后无关记录可过滤） */
+  const back = scans.length, t1 = debounceT();
+  for (let i = 0; i < 20; i++) bodyObs.cb([{ type: 'childList', target: timeline, addedNodes: [text()], removedNodes: [] }]);
+  await settle();
+  assert.equal(scans.length, back, '回到空闲：无关记录被过滤');
+  assert.equal(debounceT(), t1, '回到空闲：不排去抖');
+  /* 横幅本体被移除（连窗格一起）→ 相关 */
+  detach(sess.body, sess.pane);
+  bodyObs.cb([{ type: 'childList', target: sess.body, addedNodes: [], removedNodes: [sess.pane] }]);
+  assert.equal(debounceT(), t1 + 1, '横幅移除排去抖');
+  await settle();
+  assert.equal(scans.length, back + 1, '横幅移除扫页');
+  assert.equal(sb.FATAL.cerErr, undefined);
 });

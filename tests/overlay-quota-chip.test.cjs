@@ -312,8 +312,9 @@ test('tooltip survives scroll bursts: chip is fixed in the composer toolbar, str
   assert.equal(tip.style.display, 'block', 'quota tooltip stays open across scroll bursts');
   chip.listeners.get('mouseleave')[0].call(chip);
   assert.equal(tip.style.display, 'none', 'mouseleave still dismisses it');
-  /* 速率行浮层的宿主在消息流内，滚动即收的既有契约保持；只有额度 chip 被豁免 */
-  assert.match(source, /function hideTipsOnScroll\(\) \{ hideRateTip\(\); \}/);
+  /* 速率行浮层的宿主在消息流内，滚动即收的既有契约保持；只有额度 chip 被豁免
+   * （浮层没开时回调不写隐藏样式——零覆写用例见 tests/overlay-dom-sync-writes.test.cjs） */
+  assert.match(source, /function hideTipsOnScroll\(\) \{ if \(rateTipFor\) hideRateTip\(\); \}/);
 });
 
 test('tooltip is swept by the 500ms scan when its chip is detached (React rebuild sends no mouseleave), not left dangling (v106)', () => {

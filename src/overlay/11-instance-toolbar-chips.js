@@ -900,6 +900,8 @@
         zuQuotaAliasOf: zuQuotaAliasOf, zuQuotaAliasTable: zuQuotaAliasTable, zuQuotaIdCompare: zuQuotaIdCompare, zuQuotaDisplayName: zuQuotaDisplayName,
         zuQuotaPinListCommit: zuQuotaPinListCommit, zuQuotaGroupRoom: zuQuotaGroupRoom, ZU_QUOTA_SOURCE_MAX: ZU_QUOTA_SOURCE_MAX,
         quotaLeafNatural: quotaLeafNatural,   // R2（复审）：可收缩宿主项的自然宽——真实几何下单测（后代多于 24 个、绝对定位裁剪盒）
+        /* 模型名缩字号（02 分片）：真实几何下的 Layout 计数与差分用例入口。跨分片引用放在函数体内（调用时才解析） */
+        fitModelNames: function (root) { return fitModelNames(root); },
         __zuInst: quotaSeamInst,
         all: function () { return {
           quotaShortLabel: quotaShortLabel, pickQuotaPrimary: pickQuotaPrimary, quotaCandidates: quotaCandidates,
@@ -1627,9 +1629,10 @@
       var deficit = 0, list, i, n, ncs, d;
       var mx = /^([\d.]+)px$/.exec(String(cs.maxWidth || "")), mxv = mx && parseFloat(mx[1]) > 0 ? parseFloat(mx[1]) : 0;   // 自然宽不超过它自己的 px 上限
       try { d = el.scrollWidth - el.clientWidth; if (d > 0) deficit += d; } catch (e) { return w; }
-      try { list = el.querySelectorAll("*"); } catch (e2) { list = []; }
-      for (i = 0; i < list.length; i++) {   // 全量遍历（R2 复审：原先只扫前 24 个后代，裁剪盒排在后面就漏量、预算偏大晚折）；已到自身的 px 上限就不必再量
-        if (mxv > 0 && w + deficit >= mxv) break;
+      /* 自身缺口已把自然宽顶到该项的 px 上限：后代不必再量（循环第一轮就会跳出），也不必先枚举整棵子树 */
+      var capped = mxv > 0 && w + deficit >= mxv;
+      try { list = capped ? [] : el.querySelectorAll("*"); } catch (e2) { list = []; }
+      for (i = 0; i < list.length; i++) {   // 全量遍历（R2 复审：原先只扫前 24 个后代，裁剪盒排在后面就漏量、预算偏大晚折）
         n = list[i];
         try {
           ncs = getComputedStyle(n);

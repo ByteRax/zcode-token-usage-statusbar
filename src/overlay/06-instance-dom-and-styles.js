@@ -2,10 +2,13 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v867";   // v866 old → v867 new（撞号顺延：v866 被 SnowFX 5.1「Living Snow World」与 1038 号 PR 的 resmon 采样收编同轮占用——本号记 resmon 收编，5.1 条目留档为上一版：
+    var VERSION = "v868";   // v867 old → v868 new（撞号顺延：v867 被 1036 号 PR 的 DOM 性能批与本 PR（resmon 采样收编）同轮占用——本号记 resmon 收编：
     //   ① 资源中心「主题」页签采样修复——文档隐藏即复位采样会话（visibilitychange 作废在途回执与差分基线）、主题切换/换代按身份指纹拒绝旧回执、回执实例与会话实例表比对防陈旧样本、两拍差分加 3s 间隙上限；
-    //   ② 主题卡使用中亮白边（data-theme-active 配套）；静态目录 bytes 随 snowtale 1.5.3 闭包对齐）
-    // 上一版（主线，SnowFX 5.1）：v865 old → v866 new（SnowFX 5.1「Living Snow World」：主题目录 snowtale 1.3.2→1.5.3——两侧自然雪丘改真实质量域（heights，edgeBank/bankTick 地形线退役）、
+    //   ② 主题卡使用中亮白边（data-theme-active 配套））
+    // 上一版（主线，DOM 性能批）：v866 old → v867 new（DOM 性能批：状态条与浮层的重复读写减负——额度续跑精确查任务条与主面板、报错重试与额度横幅的观察器只在空闲时预过滤，
+    //   悬停浮层内容不变不再整段重写、模型名缩字号按轮读写（强制布局随轮数不随节点数）、额度项触顶后不再扫后代、增强历史面板外壳走树同步（搜索框与下拉不再重建），
+    //   宠物拖拽监听按下才绑、问询卡同一拍只查一次；行为与界面不变）
+    // 上一版（主线）：v865 old → v866 new（SnowFX 5.1「Living Snow World」：主题目录 snowtale 1.3.2→1.5.3——两侧自然雪丘改真实质量域（heights，edgeBank/bankTick 地形线退役）、
     //   整丘鼠标交互（动态命中带/挖雪/风蚀/丘区滚坡）、CPU MPM 材料点进双后端渲染（mpmVisible）、WebGPU 生产 runner（CPU 质量权威＋GPU 回读视图）、新调色板与受光调制；
     //   主题包内容全在包分片（10/11/14/15/17/18/19/39/41/42），Core 静态目录只随版本与体积登记，主题独立热更）
     //   上一版（v865）：1031 号 PR 与 main 的 1034 号 PR 并档收口：VERSION 台账双链合并——1034 号 PR 的红包卡条目为 v864 正典、雪堤线 v852–v863 转为历史链保留；

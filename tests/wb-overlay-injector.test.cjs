@@ -138,3 +138,164 @@ test('tick 装配：主循环经 ensureInjected（探针→按需全量），不
     'tick 必须走 ensureInjected');
   assert.ok(!main.includes('await inject(cdp)'), 'tick 不得绕过探针直接整份注入');
 });
+
+/* ---------- 页面侧挂载逻辑（PAGE_SCRIPT 里的 mount + MutationObserver） ----------
+ * 切出 mount() 到 staleTimer 之间的区段，放进带真实语义的迷你 DOM（锚点缓存 mountCard / mountRescan
+ * 是区段外的 var，沙箱里预置）：
+ * 首个 .cr-input-container 是锚点；条（bar）被宿主摘掉要在下一帧贴回；锚点没了回退 body（fallback 类）、
+ * 回来再迁回。全页重查只在锚点缓存失效或候选增删时发生，条内更新与别处的流式改动不排帧、不查页。 */
+const MOUNT_START = '  function mount(';
+const MOUNT_END = '  var staleTimer = setInterval(function(){';
+const mountA = source.indexOf(MOUNT_START), mountB = source.indexOf(MOUNT_END);
+assert.ok(mountA > 0 && mountB > mountA, 'wb-overlay.cjs 挂载区段锚点失配');
+const MOUNT_BLOCK = source.slice(mountA, mountB);
+
+function page() {
+  function node(tag, classes) {
+    const el = { nodeType: 1, tag, classes: new Set(classes || []), children: [], parentElement: null, text: '' };
+    el.classList = { contains: (c) => el.classes.has(c), add: (c) => el.classes.add(c), remove: (c) => el.classes.delete(c) };
+    Object.defineProperty(el, 'isConnected', {
+      get() { for (let p = el; p; p = p.parentElement) if (p.nodeType === 9) return true; return false; },
+    });
+    el.matches = (sel) => sel === '.cr-input-container' && el.classes.has('cr-input-container');
+    el.contains = (n) => { for (let p = n; p; p = p.parentElement) if (p === el) return true; return false; };
+    el.querySelector = (sel) => {
+      for (const c of el.children) { if (c.matches(sel)) return c; const hit = c.querySelector(sel); if (hit) return hit; }
+      return null;
+    };
+    el.appendChild = (c) => {
+      if (c.parentElement) c.parentElement.children.splice(c.parentElement.children.indexOf(c), 1);
+      c.parentElement = el; el.children.push(c); return c;
+    };
+    el.removeChild = (c) => { const i = el.children.indexOf(c); if (i >= 0) el.children.splice(i, 1); c.parentElement = null; return c; };
+    return el;
+  }
+  const root = node('#document'); root.nodeType = 9;
+  const body = node('body'); root.appendChild(body);
+  const timeline = node('div', ['chat-timeline']); body.appendChild(timeline);
+  const card = node('div', ['cr-input-container']); body.appendChild(card);
+  const bar = node('div', ['zusage-wb-bar']);
+  const raf = [];
+  let moInstance = null;
+  const p = {
+    body, timeline, card, bar, raf, queries: 0,
+    node,
+    text: () => ({ nodeType: 3 }),
+    fire(records) {   // 真实 MutationRecord 恒带 addedNodes / removedNodes 两个数组
+      assert.ok(moInstance && moInstance.observing, '观察器已挂');
+      moInstance.cb(records.map((r) => ({ addedNodes: [], removedNodes: [], ...r })));
+    },
+    flush() { const q = raf.splice(0); for (const fn of q) fn(); return q.length; },
+    ctx: null,
+  };
+  const ctx = {
+    bar,
+    mountCard: null, mountRescan: true,
+    document: {
+      body,
+      querySelector(sel) {
+        assert.equal(sel, '.cr-input-container', '页面侧只按这个选择器查锚点');
+        p.queries++;
+        return root.querySelector(sel);
+      },
+    },
+    MutationObserver: class { constructor(cb) { this.cb = cb; this.observing = false; moInstance = this; } observe() { this.observing = true; } disconnect() { this.observing = false; } },
+    requestAnimationFrame: (fn) => { raf.push(fn); return raf.length; },
+    __out: null,
+  };
+  vm.createContext(ctx);
+  vm.runInContext(MOUNT_BLOCK + '\n__out = { mount: mount };', ctx, { filename: 'wb-overlay-mount-slice.js' });
+  p.ctx = ctx;
+  return p;
+}
+
+test('WB mount：首挂进输入卡；条内更新与无关流式改动不排帧不查页；条被摘按缓存锚点贴回', () => {
+  const p = page();   // 区段自带的首次 mount() 已执行
+  assert.equal(p.bar.parentElement, p.card, '挂进输入卡');
+  const q0 = p.queries;
+  assert.equal(q0, 1, '首挂查一次页');
+  /* 别处的流式文字 + 条内数值更新：与锚点无关 */
+  p.fire([{ target: p.timeline, addedNodes: [p.text()] }, { target: p.bar, addedNodes: [p.text()], removedNodes: [p.text()] }]);
+  assert.equal(p.raf.length, 0, '无关更新不排帧');
+  p.flush();
+  assert.equal(p.queries, q0, '无关更新不查页');
+  assert.equal(p.bar.parentElement, p.card);
+  /* 宿主重渲染摘掉了条：下一帧贴回同一张卡，不重查 */
+  p.card.removeChild(p.bar);
+  assert.equal(p.bar.isConnected, false);
+  p.fire([{ target: p.card, removedNodes: [p.bar] }]);
+  assert.equal(p.raf.length, 1, '条被摘排一帧');
+  p.flush();
+  assert.equal(p.bar.parentElement, p.card, '贴回原卡');
+  assert.equal(p.queries, q0, '贴回不查页');
+  /* 贴回自己产生的记录不触发新一轮 */
+  p.fire([{ target: p.card, addedNodes: [p.bar] }]);
+  assert.equal(p.raf.length, 0);
+  assert.equal(p.bar.classList.contains('fallback'), false);
+});
+
+test('WB mount：锚点被移除回退 body（fallback 类）并重查；卡片回来迁回；fallback 态的无关更新不排帧', () => {
+  const p = page();
+  const q0 = p.queries;
+  p.body.removeChild(p.card);
+  p.fire([{ target: p.body, removedNodes: [p.card] }]);
+  p.flush();
+  assert.equal(p.bar.parentElement, p.body, '回退到 body');
+  assert.equal(p.bar.classList.contains('fallback'), true, '带 fallback 定位类');
+  assert.equal(p.queries, q0 + 1, '锚点没了重查一次');
+  p.fire([{ target: p.timeline, addedNodes: [p.node('span')] }]);
+  assert.equal(p.raf.length, 0, 'fallback 态无关更新不排帧');
+  const card2 = p.node('div', ['cr-input-container']);
+  p.body.appendChild(card2);
+  p.fire([{ target: p.body, addedNodes: [card2] }]);
+  p.flush();
+  assert.equal(p.bar.parentElement, card2, '卡片回来迁回');
+  assert.equal(p.bar.classList.contains('fallback'), false, '摘掉 fallback');
+  assert.equal(p.queries, q0 + 2);
+});
+
+test('WB mount：旧卡仍连着时，前面插入新卡要重选首个、插在后面不动；包装整体替换跟着新卡走', () => {
+  const p = page();
+  const q0 = p.queries;
+  const front = p.node('div', ['cr-input-container']);
+  p.body.children.unshift(front); front.parentElement = p.body;   // 插在旧卡前面
+  p.fire([{ target: p.body, addedNodes: [front] }]);
+  p.flush();
+  assert.equal(p.bar.parentElement, front, '首个匹配换成新卡，条跟过去');
+  assert.equal(p.queries, q0 + 1);
+  const back = p.node('div', ['cr-input-container']);
+  p.body.appendChild(back);
+  p.fire([{ target: p.body, addedNodes: [back] }]);
+  p.flush();
+  assert.equal(p.bar.parentElement, front, '插在后面的卡不抢条');
+  assert.equal(p.queries, q0 + 2);
+  /* 宿主把包着输入卡的包装整体换掉：旧包装（三张旧卡与条一起）摘除、新包装（含新卡）插入 */
+  const wrapOld = p.node('section');
+  for (const c of [front, p.card, back]) { p.body.removeChild(c); wrapOld.appendChild(c); }
+  const wrapNew = p.node('section'); const cardNew = p.node('div', ['cr-input-container']);
+  wrapNew.appendChild(cardNew); p.body.appendChild(wrapNew);
+  p.fire([{ target: p.body, removedNodes: [wrapOld], addedNodes: [wrapNew] }]);
+  p.flush();
+  assert.equal(p.bar.parentElement, cardNew, '条挂到新包装里的新卡');
+  assert.equal(p.queries, q0 + 3);
+});
+
+test('WB mount：数据拍兜底重选——只改 class 出现的候选（观察器看不见）由 mount(true) 接住；update 不再自己查页', () => {
+  const p = page();
+  const q0 = p.queries;
+  const late = p.node('div');
+  p.body.children.unshift(late); late.parentElement = p.body;
+  late.classes.add('cr-input-container');   // 只改属性：没有 childList 记录
+  p.fire([]);
+  p.flush();
+  assert.equal(p.bar.parentElement, p.card, '没有相关记录时仍挂在旧卡');
+  assert.equal(p.queries, q0, '也不查页');
+  assert.equal(p.ctx.__out.mount(true), true);
+  assert.equal(p.bar.parentElement, late, '数据拍重选到首个匹配');
+  assert.equal(p.queries, q0 + 1);
+  const upd = source.slice(source.indexOf('  window.__zusageWB_update = function(d){'), source.indexOf('  window.__zusageWB_destroy'));
+  assert.ok(upd.length > 100, 'update 区段切出来了');
+  assert.equal((upd.match(/document\.querySelector\('\.cr-input-container'\)/g) || []).length, 0, 'update 不再为 fallback 类另查一次页');
+  assert.match(upd, /var inCard = mount\(true\);/, 'update 复用 mount 的挂载结果');
+  assert.match(upd, /\+ \(inCard \? '' : ' fallback'\)/, 'fallback 类按挂载位置补回');
+});
