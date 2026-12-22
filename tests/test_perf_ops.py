@@ -1832,7 +1832,7 @@ class PerfModelStatsTests(EnvCase):
         slow_turn = [t for t in turns.values() if any(m["model_id"] == "Model-02" for m in t["model_stats"])][0]
         slow = self._by_key(slow_turn["model_stats"])[(fx.MODELS_PROVIDER, "Model-02")]
         self.assertEqual((slow["requests"], slow["eligible"], slow["output_tokens"], slow["gen_ms"]), (3, 0, 0, 0),
-                         "无生成窗口的请求：计入 requests，不进分子分母")
+                         "无速度的请求（未完成 not_completed）：计入 requests，不进分子分母")
         for t in turns.values():
             self.assertEqual(sum(m["requests"] for m in t["model_stats"]), sum(m["n"] for m in t["models"]),
                              "requests 与 models[].n 同口径（主＋确认归属的子代理）")

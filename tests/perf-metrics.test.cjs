@@ -32,12 +32,13 @@ test('weightedTps：scenarios 手算 Σ分子÷Σ分母（不是各条 tps 的�
   const want = scn.weighted.expected;
   const got = M.weightedTps(weightedRows(scn.weighted.requests));
   almost(got.value, want.tps);
-  assert.ok(Math.abs(got.value - 300) > 100, '加权是 Σ/Σ=166.67，平均各条 tps 才是 300');
+  // 2026-12-18 起 weighted 场景第 3 条（300/10s）可评：Σ2300/Σ22s=104.55，各条 tps 平均 210
+  assert.ok(Math.abs(got.value - 210) > 100, '加权是 Σ/Σ=104.55，平均各条 tps 才是 210');
   assert.equal(got.eligible, want.eligible);
   assert.equal(got.total, want.total);
   assert.deepEqual(plain(got.excluded_by_reason), want.excluded_by_reason);
   assert.deepEqual({ n: got.n, unit: got.unit, method: got.method, accuracy: got.accuracy, reason: got.reason },
-    { n: 2, unit: 'tok/s', method: 'derived_token_window', accuracy: 'derived', reason: null });
+    { n: 3, unit: 'tok/s', method: 'derived_token_window', accuracy: 'derived', reason: null });
   const empty = M.weightedTps([]);
   assert.equal(empty.value, null);
   assert.deepEqual({ reason: empty.reason, accuracy: empty.accuracy, eligible: empty.total && empty.eligible },
@@ -159,7 +160,8 @@ test('JS 专属反例：非有限数不认（isFinite 不查 typeof 会放过字
     { eligible: true, output_tokens: NaN, gen_ms: 5000 },
     { eligible: true, output_tokens: 1000, gen_ms: Infinity },
     ...weightedRows(scn.weighted.requests)]);
-  almost(got.value, 166.66666666666666);
+  // 剔 2 条非有限后＝weighted 场景的可评三条：Σ2300/Σ22s = 104.545…
+  almost(got.value, 104.54545454545455);
   assert.deepEqual(plain(got.excluded_by_reason), { non_finite: 2, missing_generation_window: 1 });
   const pr = M.percentiles([1, NaN, 3, Infinity], { p50: 1 });   // 剔非有限后 [1,3]，第 ceil(1)=1 个
   assert.deepEqual([pr.p50.value, pr.p50.n], [1, 2]);
