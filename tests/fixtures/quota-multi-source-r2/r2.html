@@ -167,11 +167,24 @@ if (localStorage.getItem('zcSrOnly') === '1') {
     document.querySelector('[data-testid="chat-model-select-trigger"] .zc-label').textContent = 'GLM-5.3-FlashX（工作区专用长期名称）';
     content.querySelector('.zc-btn:last-child .zc-label').textContent = '模式与权限设置';
   }
-  var full = content.getBoundingClientRect().width, compact = false;
+  var trail = document.querySelector('.zc-trailing');
+  var hostTrailW = function () {
+    if (!trail) return 0;
+    var sum = 0;
+    for (var i = 0; i < trail.children.length; i++) {
+      var el = trail.children[i];
+      if (el.closest('.zusage-root') || el.hasAttribute('data-zu-kind') || /(^|\s)zu-/.test(String(el.className || ''))) continue;
+      sum += el.getBoundingClientRect().width;
+    }
+    return sum;
+  };
+  var full = content.getBoundingClientRect().width, trailFull = hostTrailW(), compact = false;
   window.__zcCompact = { full: full, flips: 0 };
   var apply = function () {
     var w = lead.getBoundingClientRect().width;
-    var next = compact ? w < full + 6 : w < full - 0.5;
+    /* 紧凑态时扣回右侧宿主按钮隐藏文字省出的宽度，避免 360px 等窄宽度下在 0/1 间每帧振荡 */
+    var saved = compact ? Math.max(0, trailFull - hostTrailW()) : 0;
+    var next = compact ? (w - saved) < full + 6 : w < full - 0.5;
     if (next !== compact) { compact = next; tb.setAttribute('data-zc-compact', compact ? '1' : '0'); window.__zcCompact.flips++; }
   };
   apply();

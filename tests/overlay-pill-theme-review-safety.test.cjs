@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const {
   skipReason,
@@ -8,7 +9,6 @@ const {
   turnStats,
   delay,
   getJson,
-  startBrowser,
   fixtureHtml,
   payload,
   reset,
@@ -26,12 +26,18 @@ const {
   tsbGeo,
   tsbFaceProbe,
 } = require('./helpers/pill-theme-fixture.cjs');
+const { createBrowserPool } = require('./helpers/quota-browser-pool.cjs');
+
+const CONCURRENCY = Math.max(1, Math.min(4, os.availableParallelism ? os.availableParallelism() : 2));
+const pool = createBrowserPool({ virtualClock: false });
+const startBrowser = t => pool.acquire(t);
+test.after(() => pool.closeAll());
 
 // Regression cases for split-pane stability, tooltips and highspeed transitions.
-test('pill review browser regressions (isolated fixture)', { skip: skipReason, timeout: 120000 }, async t => {
-  const b = await startBrowser(t);
+test.describe('pill review browser regressions (isolated fixture)', { skip: skipReason, concurrency: CONCURRENCY }, () => {
 
-  await t.test('vertical split keeps both pill instances when the upper composer moves across 45%', async () => {
+  test('vertical split keeps both pill instances when the upper composer moves across 45%', { timeout: 60000 }, async t => {
+    const b = await startBrowser(t);
     // Lay out the upper dock before boot; the pill spacer must move the actual input.
     await b.call('Emulation.setDeviceMetricsOverride', { width: 1200, height: 900, deviceScaleFactor: 1, mobile: false });
     const token = Math.random().toString(36).slice(2);
@@ -96,7 +102,8 @@ test('pill review browser regressions (isolated fixture)', { skip: skipReason, t
     { name: 'duration', path: 'last_turn', key: 'avg_duration_ms', value: 8100, old: /平均耗时\s*3\.5s/, updated: /平均耗时\s*8\.1s/ },
     { name: 'request count', path: 'last_turn', key: 'requests', value: 7, old: /本轮[\s\S]*?3\s*次请求/, updated: /本轮[\s\S]*?7\s*次请求/ },
   ]) {
-    await t.test(`hovered turn tooltip refreshes hidden ${change.name} without pointer movement`, async () => {
+    test(`hovered turn tooltip refreshes hidden ${change.name} without pointer movement`, { timeout: 45000 }, async t => {
+      const b = await startBrowser(t);
       await reset(b, { stored: 'pill' });
       await b.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
       await delay(200); // The renderer throttles real pointer moves to 150ms.
@@ -136,7 +143,8 @@ test('pill review browser regressions (isolated fixture)', { skip: skipReason, t
     });
   }
 
-  await t.test('Escape keeps a focused turn tooltip closed across a data rebuild', async () => {
+  test('Escape keeps a focused turn tooltip closed across a data rebuild', { timeout: 45000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, { stored: 'pill' });
     await b.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
     /* 性能 HUD（V4.4，specs/raxbox-performance.md「固定与键盘」）接住了速度格的浮层：键盘从速度格 Tab 进的是
@@ -208,7 +216,8 @@ test('pill review browser regressions (isolated fixture)', { skip: skipReason, t
     assert.ok(reopened.focused && reopened.described && reopened.visible, JSON.stringify(reopened));
   });
 
-  await t.test('hover remains associated across repeated bar rebuilds and preserves text selection', async () => {
+  test('hover remains associated across repeated bar rebuilds and preserves text selection', { timeout: 45000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, { stored: 'pill' });
     await b.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
     await delay(200);
@@ -245,7 +254,8 @@ test('pill review browser regressions (isolated fixture)', { skip: skipReason, t
     assert.match(await b.evaluate(`document.querySelector('.zusage-tip-root').textContent`), /40万/);
   });
 
-  await t.test('focused and hovered items keep independent tooltips during a rebuild', async () => {
+  test('focused and hovered items keep independent tooltips during a rebuild', { timeout: 45000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, { stored: 'pill' });
     const point = await b.evaluate(`(() => {
       const items = document.querySelectorAll('.zusage-root .zu-main .it');
@@ -269,7 +279,8 @@ test('pill review browser regressions (isolated fixture)', { skip: skipReason, t
     assert.match(state.text, /会话累计/);
   });
 
-  await t.test('default bar returns to the input card after an initially active highspeed exits', async () => {
+  test('default bar returns to the input card after an initially active highspeed exits', { timeout: 45000 }, async t => {
+    const b = await startBrowser(t);
     await b.call('Emulation.setDeviceMetricsOverride', { width: 1200, height: 900, deviceScaleFactor: 1, mobile: false });
     const token = Math.random().toString(36).slice(2);
     await b.call('Page.navigate', { url: b.url + '?case=' + token });
@@ -348,7 +359,7 @@ test('pill review browser regressions (isolated fixture)', { skip: skipReason, t
     assert.equal(after.cardMargin, '', JSON.stringify(after));
   });
 
-  await t.test('host alertdialog and backdrop hide the bar even while plugin settings are open', async () => {
+  test('host alertdialog and backdrop hide the bar even while plugin settings are open', { timeout: 45000 }, async t => {
     const modalBrowser = await startBrowser(t);
     await reset(modalBrowser, { stored: 'pill' });
     const gear = await modalBrowser.evaluate(`(() => {
@@ -402,10 +413,10 @@ test('pill review browser regressions (isolated fixture)', { skip: skipReason, t
 
 // Exercise the full renderer in Chromium. Hiding the pill is a safe fallback
 // when an immovable card leaves no space for it below the composer.
-test('pill layout safety browser regressions (isolated fixture)', { skip: skipReason, timeout: 45000 }, async t => {
-  const b = await startBrowser(t);
+test.describe('pill layout safety browser regressions (isolated fixture)', { skip: skipReason, concurrency: CONCURRENCY }, () => {
 
-  await t.test('absolute bottom card does not accumulate margin or cover controls', async () => {
+  test('absolute bottom card does not accumulate margin or cover controls', { timeout: 45000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, { stored: 'default' });
     const before = await b.evaluate(`(() => {
       document.querySelector('#pane-b').remove();
@@ -489,7 +500,8 @@ test('pill layout safety browser regressions (isolated fixture)', { skip: skipRe
       'bar did not become visible again after leaving pill theme');
   });
 
-  await t.test('stacked pane shells contain each pill and leave the lower controls clickable', async () => {
+  test('stacked pane shells contain each pill and leave the lower controls clickable', { timeout: 45000 }, async t => {
+    const b = await startBrowser(t);
     await b.call('Emulation.setDeviceMetricsOverride', { width: 1200, height: 900, deviceScaleFactor: 1, mobile: false });
     const token = Math.random().toString(36).slice(2);
     await b.call('Page.navigate', { url: b.url + '?case=' + token });
@@ -561,7 +573,8 @@ test('pill layout safety browser regressions (isolated fixture)', { skip: skipRe
   });
 
   for (const startTop of [360, 420]) {
-    await t.test(`plain upper textarea ${startTop < 405 ? 'starts above' : 'crosses'} the 45% threshold`, async () => {
+    test(`plain upper textarea ${startTop < 405 ? 'starts above' : 'crosses'} the 45% threshold`, { timeout: 45000 }, async t => {
+      const b = await startBrowser(t);
       await b.call('Emulation.setDeviceMetricsOverride', { width: 1200, height: 900, deviceScaleFactor: 1, mobile: false });
       const token = Math.random().toString(36).slice(2);
       await b.call('Page.navigate', { url: b.url + '?case=' + token });
@@ -617,7 +630,8 @@ test('pill layout safety browser regressions (isolated fixture)', { skip: skipRe
     });
   }
 
-  await t.test('ghosted upper composer (inert/opacity-0) is not promoted to an instance', async () => {
+  test('ghosted upper composer (inert/opacity-0) is not promoted to an instance', { timeout: 45000 }, async t => {
+    const b = await startBrowser(t);
     // v143 added a candidate pre-filter (opacity:0/inert composers are not
     // promoted) to stop mount/unmount flapping; lock it with a real fixture —
     // without it a composer hidden by the host ghost shell spawns a bar anyway.
@@ -657,7 +671,8 @@ test('pill layout safety browser regressions (isolated fixture)', { skip: skipRe
     assert.deepEqual(observed.events.map(event => event.kind), ['added'], JSON.stringify(observed));
   });
 
-  await t.test('zero-margin bottom dock keeps both 8px gaps after padding changes from 0 to 16', async () => {
+  test('zero-margin bottom dock keeps both 8px gaps after padding changes from 0 to 16', { timeout: 45000 }, async t => {
+    const b = await startBrowser(t);
     await reset(b, { stored: 'default' });
     const before = await b.evaluate(`(() => {
       document.querySelector('#pane-b').remove();

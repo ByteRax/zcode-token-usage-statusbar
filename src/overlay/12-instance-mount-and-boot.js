@@ -296,7 +296,8 @@
       var now = Date.now();
       if (state.csPillMode === "full" || curDisplay !== "flex") return;
       if (!live && now - csFoldAt < 250) { csFoldPending = true; trackOvPending = true; return; }   // Quota Monitor 1.1 R2：限频窗口内的尺寸信号记为欠账，随后的对账拍（≤250ms，随既有 trackOverflowPass 节奏）补测最终尺寸——不新增定时器；同时记对账欠账，直接调用方（挂载当拍 / 设置重排）错过限频窗后由届满轻量帧补上最终尺寸
-      csFoldAt = now; csFoldPending = false;
+      if (!live) csFoldAt = now;   // 信号帧即时折叠不推进非 live 节流窗，避免紧随其后跨过 250ms 窗的对账拍被误跳过一帧
+      csFoldPending = false;
       function vis(el) { return el.getAttribute("data-zu-folded") !== "1"; }
       /* Quota Monitor 1.1 R2：有效溢出＝滚动溢出＋被压掉的可收缩宿主叶子宽度。行里 goal / todo 胶囊 flex-shrink:1、标签可裁，
          放不下时它们先于滚动溢出让出宽度——只看 scrollWidth−clientWidth 量不到「插件格压着胶囊」这件事：逐帧收窄
@@ -418,7 +419,8 @@
       if (!csBox || csBox.getAttribute("data-zu-off") === "1") return;
       if (!bar.isConnected || (typeof bar.getClientRects === "function" && bar.getClientRects().length === 0)) return;   // 盒被极窄让位 / 未布局：延迟到有效尺寸（不能拿 main.clientWidth 判——各格全折进 ··· 时它本来就是 0）
       if (!live && now - csFoldAt < 250) { csFoldPending = true; trackOvPending = true; return; }
-      csFoldAt = now; csFoldPending = false;
+      if (!live) csFoldAt = now;   // 同 csFoldRow：信号帧即时折叠不推进非 live 节流窗
+      csFoldPending = false;
       function vis(el) { return el.getAttribute("data-zu-folded") !== "1"; }
       function ov() { return main.scrollWidth - main.clientWidth; }
       var cells = Array.prototype.slice.call(main.querySelectorAll(":scope > .it"));
