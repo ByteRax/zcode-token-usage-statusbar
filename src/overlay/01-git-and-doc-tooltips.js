@@ -2347,10 +2347,12 @@
         for (var pg2 = 0; pg2 < totalPages; pg2++) pageBtns += '<button type="button" class="zu-eh-pg-btn' + (pg2 === ehFullPage ? " zu-eh-pg-cur" : "") + '" data-page="' + pg2 + '">' + (pg2 + 1) + '</button>';
       }
       var sizeOpts = [20, 50, 100].map(function (n) { return '<option value="' + n + '"' + (ehFullPageSize === n ? " selected" : "") + ">" + n + "</option>"; }).join("");
-      var providerOpts = '<option value="">' + L("全部供应商", "All providers") + "</option>";
+      /* 「全部」首项在状态为空时显式带 selected：外壳走树同步后下拉节点不再重建，选中的回落全靠标记里的 selected 属性
+         （浏览器只在 selected 属性增删时才重拨选中态；一个都不写就会保留用户上一次手选的项，与已清空的筛选状态对不上） */
+      var providerOpts = '<option value=""' + (ehFullProvider ? "" : " selected") + '>' + L("全部供应商", "All providers") + "</option>";
       var provSet = {};
       (ehFullCache && ehFullCache.records || []).forEach(function (r) { if (r.providerName && !provSet[r.providerName]) { provSet[r.providerName] = 1; providerOpts += '<option value="' + ehEsc(r.providerName) + '"' + (ehFullProvider === r.providerName ? " selected" : "") + ">" + ehEsc(ehProvLabel(r.providerName)) + "</option>"; } });
-      var modelOpts = '<option value="">' + L("全部模型", "All models") + "</option>";
+      var modelOpts = '<option value=""' + (ehFullModel ? "" : " selected") + '>' + L("全部模型", "All models") + "</option>";
       var modelSet = {};
       (ehFullCache && ehFullCache.records || []).forEach(function (r) { if (ehFullProvider && r.providerName !== ehFullProvider) return; if (r.modelId && !modelSet[r.modelId]) { modelSet[r.modelId] = 1; modelOpts += '<option value="' + ehEsc(r.modelId) + '"' + (ehFullModel === r.modelId ? " selected" : "") + ">" + ehEsc(r.modelId) + "</option>"; } });
       var timeOpts = [["all", L("全部时间", "All time")], ["today", L("今天", "Today")], ["week", L("近 7 天", "Last 7 days")], ["month", L("本月", "This month")]].map(function (t) { return '<option value="' + t[0] + '"' + (ehFullTime === t[0] ? " selected" : "") + ">" + t[1] + "</option>"; }).join("");
@@ -2362,7 +2364,7 @@
       /* 重建销毁聚焦中的搜索框：记录焦点与光标，重建后恢复（连续输入/IME 不因翻页筛选打断） */
       var searchFocus = document.activeElement && document.activeElement.classList && document.activeElement.classList.contains("zu-eh-search") ? document.activeElement : null;
       var searchCaret = searchFocus && typeof searchFocus.selectionStart === "number" ? searchFocus.selectionStart : -1;
-      ehFull.innerHTML = '<div class="zu-eh-full-head"><div class="zu-eh-head-l"><span class="zu-eh-title">' + EH_ICON.history + L("增强历史", "Enhancement history") + '</span><span class="zu-eh-total">' + L("共 ", "total ") + all.length + L(" 条", "") + '</span></div>' +
+      var shellHtml = '<div class="zu-eh-full-head"><div class="zu-eh-head-l"><span class="zu-eh-title">' + EH_ICON.history + L("增强历史", "Enhancement history") + '</span><span class="zu-eh-total">' + L("共 ", "total ") + all.length + L(" 条", "") + '</span></div>' +
         '<div class="zu-eh-head-r"><button type="button" class="zu-eh-cfg" data-ehset>' + EH_ICON.gear + L("设置", "Settings") + '</button><button type="button" class="zu-eh-act zu-eh-clear" data-clear>' + EH_ICON.trash + L("清空记录", "Clear all") + '</button><button type="button" class="zu-eh-close" data-close aria-label="' + L("关闭", "Close") + '">' + EH_ICON.close + '</button></div></div>' +
         '<div class="zu-eh-full-filter"><div class="zu-eh-searchbox">' + EH_ICON.search + '<input class="zu-eh-search" type="search" placeholder="' + L("搜索原文、增强结果、模型或供应商", "Search texts, model or provider") + '" value="' + searchVal + '" aria-label="' + L("搜索历史记录", "Search history") + '"></div>' +
         '<select class="zu-eh-filter zu-eh-f-src" data-f="source" aria-label="' + L("来源筛选", "Source filter") + '">' + srcOpts + '</select>' +
@@ -2370,16 +2372,30 @@
         '<select class="zu-eh-filter zu-eh-f-model" data-f="model" aria-label="' + L("模型筛选", "Model filter") + '">' + modelOpts + '</select>' +
         '<select class="zu-eh-filter zu-eh-f-time" data-f="time" aria-label="' + L("时间筛选", "Time filter") + '">' + timeOpts + '</select></div>' +
         '<div class="zu-eh-table-wrap"><table class="zu-eh-table">' + colgroup + '<thead>' + thead + '</thead><tbody>' + rows + '</tbody></table></div>' + footer;
+      /* 外壳走树同步（规则 35 同款原语）：搜索框、四个筛选下拉、表头、滚动容器保留原节点，只原地更新计数、选项与行；
+         搜索/筛选/翻页每次重建不再销毁聚焦中的输入框（IME 组合、选区随之保住）。切片沙箱没有 01 原语时回退整写。
+         同步不了（解析失败、含 template）原语内部也会整写——结果与原先一致。 */
+      if (typeof zuHtmlSync === "function") {
+        zuHtmlSync(ehFull, shellHtml);
+        /* 节点不再重建后表格滚动位会跨次保留；原先整写随重建回顶——保持原行为 */
+        var ehWrapNow = ehFull.querySelector ? ehFull.querySelector(".zu-eh-table-wrap") : null;
+        if (ehWrapNow && ehWrapNow.scrollTop) ehWrapNow.scrollTop = 0;
+      } else ehFull.innerHTML = shellHtml;
       if (searchFocus) {
         var searchEl = ehFull.querySelector(".zu-eh-search");
-        if (searchEl) {
+        /* 搜索框还是原来那个节点（树同步保住了它）：焦点、选区、IME 组合都还在，不重复 focus、不把选区钳成光标；
+           只有回退整写换了节点才按记录恢复焦点与光标 */
+        if (searchEl && searchEl !== searchFocus) {
           searchEl.focus();
           try { if (searchCaret >= 0) searchEl.setSelectionRange(searchCaret, searchCaret); } catch (e) { }
         }
       }
     };
     if (refetch || !ehFullCache) {
-      if (!ehFullCache) ehFull.innerHTML = '<div class="zu-eh-empty" style="padding:40px 16px;text-align:center;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999))">' + L("正在读取历史…", "Loading history…") + '</div>';   // 首开占位，避免 IPC 往返前闪白
+      if (!ehFullCache) {   // 首开占位，避免 IPC 往返前闪白（同样走树同步；没有 01 原语的沙箱整写）
+        var ehLoadingHtml = '<div class="zu-eh-empty" style="padding:40px 16px;text-align:center;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999))">' + L("正在读取历史…", "Loading history…") + '</div>';
+        if (typeof zuHtmlSync === "function") zuHtmlSync(ehFull, ehLoadingHtml); else ehFull.innerHTML = ehLoadingHtml;
+      }
       pluginRequest("enhance-history-list", { limit: 100 }, function (res) {
         if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance")) return;
         if (res && res.ok && Array.isArray(res.records)) ehFullCache = res;
