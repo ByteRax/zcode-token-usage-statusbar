@@ -631,14 +631,15 @@ test('V4.4 下钻与锁定（真实点击/键盘）：点多请求轮进下钻�
   }
   hud = await b.evaluate(READ_HUD);
   assert.equal(hud.backHidden, false, '进入下钻：返回按钮出现');
-  // 2026-12-14 起下钻里没有速度的「—」请求不画点（悬停整列保留、数据层在）：turn_weighted 的第 3 次请求没有首字窗口，
-  // 3 次请求只画 2 个点
-  assert.equal(hud.dots.length, 2, '下钻点＝该轮有速度的 2 次请求（真实 preview 摘要；无速度的请求不画）');
+  // 下钻画点看该请求有没有可评分窗口：turn_weighted 第 3 次请求（w3）无首字，
+  // 9b6594d4（无首字请求回退 started 窗评分）起按 started→completed 回退窗计速＝300tok/[(30000−20000)ms]=30.0，
+  // 3 次请求全部可评分 → 画 3 个点（「无速度不画点」口径只剩完全无窗可评的请求）
+  assert.equal(hud.dots.length, 3, '下钻点＝该轮 3 次请求（w3 回退 started 窗评分 30.0 后全部可画）');
   assert.equal(hud.bars, 0, '下钻隐藏微柱');
 
   assert.ok(hud.hero === '—' || /^\d/.test(hud.hero), '下钻主值＝所选请求（无窗口的请求如实 —）');
   assert.equal(hud.unit, '本轮均速 t/s', 'V4.5：下钻主值是这一轮的整轮真值、口径写明「本轮均速」（不随所选请求变，也不冒充整个窗口）');
-  assert.match(hud.bodySub, /单次请求 3\/3 · —$/, '默认选中最新请求：所述请求的序号与速度在耗时区标题旁（无窗口的请求如实 —）');
+  assert.match(hud.bodySub, /单次请求 3\/3 · 30\.0 t\/s$/, '默认选中最新请求（w3）：回退窗评分 300tok/10s=30.0（无首字不再如实 —）');
   /* 点第二个请求锁定（坐标在联动稳定后重取） */
   await clickStable(b, '.zu-hud-chart');
   hud = await b.evaluate(READ_HUD);
@@ -1029,7 +1030,10 @@ test('V4.5 气泡定位（真实指针）：首选所述点正上方——点贴
   }
   /* 移出折线范围：指针在气泡上时向上离开气泡、进卡面空白（不在绘图区也不在气泡上）→ 气泡收起（2026-12-11 用户要求） */
   let g = await geom(at.x, at.y);
-  const lc = { x: R((g.lens.l + g.lens.r) / 2), y: R((g.lens.t + g.lens.b) / 2) };
+  /* v826 起气泡 pointer-events:none（不拦指针）＋摆位按上下可用空间选边：气泡中心大多已不在贴线门
+   * （±16px）内，落在那里的指针会如实丢悬停。「指针在气泡上」的前提点改取靠点一侧边缘内 4px、
+   * 所述点所在列——距点 10+4=14px＜16px 门、必在绘图区里，气泡确实罩着指针。 */
+  const lc = { x: R(g.dot.x), y: g.lens.b <= g.dot.y ? R(g.lens.b) - 4 : R(g.lens.t) + 4 };
   await glide(b, at, lc); await delay(240);
   g = await geom(lc.x, lc.y);
   assert.equal(g.shown, true, '前提：指针在气泡上 ' + JSON.stringify({ lc, lens: g.lens }));
@@ -1240,12 +1244,15 @@ test('V4.5 气泡不拦指针跨周期拍：指针停在气泡所在位置不换
   assert.equal(g.shown, true, '前提：气泡已出');
   assert.equal(g.pe, 'none', '前提：气泡声明 pointer-events:none（不拦指针）');
   assert.ok(g.lens.l <= dot.x && g.lens.r >= dot.x, '前提：气泡横向罩着所述点，竖直上移不用跨列 ' + JSON.stringify({ dot, lens: g.lens }));
-  /* 从点竖直上移、探进气泡底边内 4px：横坐标不动、不跨列。气泡不拦指针：指针下的元素是绘图区，悬停保持、命中不变、气泡不让位。 */
-  const probe = { x: dot.x, y: Math.round(g.lens.b) - 4 };
+  /* 从点竖直移进气泡靠点一侧的边缘内 4px：横坐标不动、不跨列。v826 起气泡摆位按上下可用空间选边
+   * （无首字回退评分后气泡内容更满、高度越过「点上方放得下」阈值时摆到点下方且底边可越过绘图区底），
+   * 固定取「底边内 4px」会落到卡面空白（spec：进卡面空白就收）。取靠点边缘：距点 10（间隙）+4=14px
+   * ＜贴线门 16px、必在绘图区里——气泡不拦指针：指针下的元素是绘图区，悬停保持、命中不变、气泡不让位。 */
+  const probe = { x: dot.x, y: g.lens.b <= dot.y ? Math.round(g.lens.b) - 4 : Math.round(g.lens.t) + 4 };
   await mouse(b, 'mouseMoved', probe); await delay(260);
   g = await look(probe.x, probe.y);
   assert.equal(g.shown, true, '探进气泡后气泡还显示 ' + JSON.stringify(g));
-  assert.equal(g.sel, 1, '同一列内上移：不换点');
+  assert.equal(g.sel, 1, '同一列内竖移：不换点');
   assert.equal(g.onLens, false, '命中测试落不到气泡上（pointer-events:none）');
   assert.equal(g.onPlot, true, '指针下的元素在绘图区里 ' + JSON.stringify(g));
   const resting = g.lens;

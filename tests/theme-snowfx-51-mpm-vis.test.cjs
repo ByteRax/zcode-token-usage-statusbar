@@ -77,15 +77,16 @@ test("drain 守卫（P0-13／P1-05）：deposit 拒收计入 stats.lost 不再�
   const sameBuf = mgr.step(1 / 60, Object.assign({}, plow, { front: 100 }));
   assert.equal(sameBuf.positions, bufA.positions, "positions scratch 缓冲复用（P1-05）");
   assert.equal(sameBuf.masses, bufA.masses, "masses scratch 缓冲复用");
-  /* 车头停在域中部（world x=100）排水：车前（x≥100）聚合列回写 deposit、车后转交 toBlade；全拒收时计入 lost */
+  /* 车头停在域中部（world x=100）排水：车前（x≥100）聚合列回写 deposit、车后转交 toBlade；全拒收时计入 lost。
+   * main #1031 复审后 drain 返回 { toBlade, lost }。 */
   refuse = true;
-  const toBlade = mgr._test.drain("timeout");
-  assert.ok(toBlade > 0, "车后质量转交铲斗：" + toBlade.toFixed(2));
+  const drained = mgr._test.drain("timeout");
+  assert.ok(drained.toBlade > 0, "车后质量转交铲斗：" + drained.toBlade.toFixed(2));
   assert.ok(deposits.length > 0, "车前聚合列回写过 deposit");
-  const lost = mgr.stats().lost;
+  const lost = drained.lost;
   const depositSum = deposits.reduce((s, d) => s + d.m, 0);
-  assert.ok(Math.abs(lost - depositSum) < 1e-9, "拒收量＝stats.lost（P0-13）：" + lost.toFixed(3) + " vs " + depositSum.toFixed(3));
-  assert.ok(Math.abs(toBlade + lost - 500) < 0.5, "质量去向闭合（toBlade＋lost ≈ 提取量）");
+  assert.ok(Math.abs(lost - depositSum) < 1e-9, "拒收量＝drain.lost（P0-13）：" + lost.toFixed(3) + " vs " + depositSum.toFixed(3));
+  assert.ok(Math.abs(drained.toBlade + lost - 500) < 0.5, "质量去向闭合（toBlade＋lost ≈ 提取量）");
 });
 
 test("渲染消费静态守卫（P0-07）：两条后端都读 snapshot.patch 的 positions／masses 并换算世界坐标", () => {

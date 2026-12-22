@@ -798,8 +798,11 @@ function raxCreateSnowTaleScene(opts) {
     var lift = Number.isFinite(plow.bladeLift) ? Math.max(0, Math.min(1, plow.bladeLift)) : 0;
     box.position.set(center, pose.floor - lift * 3.2 * size * 0.35);
     box.alpha = 1;
-    /* Texture shovel faces LEFT natively, so dir=+1 (travel right) needs a horizontal mirror. */
-    box.scale.set(-plowFace.dir * size, size);
+    /* Texture shovel faces LEFT natively, so dir=+1 (travel right) needs a horizontal mirror.
+     * 换向插值会穿过 0（审查 MINOR：scale.x 瞬时压扁成线）——穿 0 附近钳 12% 幅度，快速翻面不塌缩。 */
+    var faceForScale = plowFace.dir;
+    if (Math.abs(faceForScale) < 0.12) faceForScale = faceForScale < 0 ? -0.12 : 0.12;
+    box.scale.set(-faceForScale * size, size);
     /* 铲斗抬升视觉：车身绕后轴微仰（goal 9.2 LIFTING_BLADE）；tilt 仍来自双轮触地姿态。 */
     box.rotation = pose.tilt - lift * 0.13;
     var tex = assets.get("plow." + (plow.style || "classic")) || assets.get("plow.classic");
@@ -823,7 +826,7 @@ function raxCreateSnowTaleScene(opts) {
       var peak = -(37 + 0.36 * ww);
       waveGfx.moveTo(-37, 0)
         .quadraticCurveTo(-(37 + 0.05 * ww), -0.78 * wh, peak, -wh)
-        .quadraticCurveTo(peak + 0.36 * ww, -0.5 * wh, -(37 + ww), -0.08 * wh)
+        .quadraticCurveTo(peak - 0.36 * ww, -0.5 * wh, -(37 + ww), -0.08 * wh)   /* 审查渲染路：+0.36ww 展开后 =−37 落在波峰右侧，前坡回卷穿铲斗；改减后控制点在峰与坡脚之间 */
         .lineTo(-(37 + ww), 0).closePath()
         .fill({ color: 0xfcfcfc, alpha: 0.97 }).stroke({ width: 0.6, color: 0xc7d9f5, alpha: 0.7 });
     }

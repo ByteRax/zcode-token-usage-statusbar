@@ -139,8 +139,18 @@ test("铲车状态机：取消时铲斗质量安全回铺（active 归零、账�
   }
   assert.ok(sawLoad > 5, "作业已装载: " + sawLoad.toFixed(1));
   const clearedBefore = sim.ledger().cleared;
+  const snapB = sim.snapshot();
+  const patchMass = snapB.patch ? snapB.patch.mass : 0;   /* patch 内质量（cancel 同帧一并结算回铺） */
+  const pileBefore = snapB.piles[1].heights.reduce((a, b) => a + b, 0);
+  const capBefore = sim.ledger().capLoss;
   assert.equal(sim.cancelPlow(), true);
   assert.equal(sim.snapshot().plow, null);
+  /* 上界（审查测试路）：取消是同帧原子结算、无落雪干扰——回铺进 pile 的＋接不住进 capLoss 的
+   * 合计不得超过斗内实持＋patch 实持（不凭空出雪）。 */
+  const pileAfter = sim.snapshot().piles[1].heights.reduce((a, b) => a + b, 0);
+  const capAfter = sim.ledger().capLoss;
+  assert.ok(pileAfter - pileBefore + (capAfter - capBefore) <= sawLoad + patchMass + 1e-6,
+    "取消回铺+拒收 ≤ 斗内+patch 实持: 回铺Δ=" + (pileAfter - pileBefore).toFixed(1) + " capLossΔ=" + (capAfter - capBefore).toFixed(1) + " 上界=" + (sawLoad + patchMass).toFixed(1));
   step(sim, 1);
   const led = sim.ledger();
   assert.ok(Math.abs(led.error) < 0.001 * Math.max(1, led.input), "取消后账本闭合: " + led.error.toExponential(2));

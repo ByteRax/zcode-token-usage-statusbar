@@ -879,20 +879,17 @@ function zuSnowCreateSimulation(opts) {
     gpu: opts.gpu || null,   /* SnowFX 5.1（goal 13）：GPU 工厂实例（15-snow-pack 挂载时异步 probe+selfTest） */
     extract: function (region, l, r, f, lim, w) { return piles[region] ? piles[region].extract(l, r, f, lim, w) : null; },
     deposit: function (region, x, m, req) {
-      var p = piles[region];
-      /* SnowFX 5.1（P0-13）：承载面没了／入参被拒时，质量显式落 historicCapLoss——
-       * 账本 error 仍闭合，不再有无声消失的雪。 */
-      if (!p) { historicCapLoss += m; return true; }
-      var ok = p.deposit(x, m, req);
-      if (ok === false) historicCapLoss += m;
-      return ok;
+      /* SnowFX 5.1（P0-13）合并口径：拒收量由 drain 计 stats.lost、simulation 侧按 retired 结算
+       * （main #1031 复审同通道）——这里保持直通，不双计。 */
+      return piles[region] ? piles[region].deposit(x, m, req) : false;
     },
     thicknessAt: function (region, x) {
       if (!piles[region]) return null;
       var top = piles[region].topAt(x);
       return top === null ? null : piles[region].floorAt(x) - top;
     },
-    floorAt: function (region, x) { return piles[region] ? piles[region].floorAt(x) : 0; }
+    floorAt: function (region, x) { return piles[region] ? piles[region].floorAt(x) : 0; },
+    regionBounds: function (region) { return ranges[region] ? { x0: ranges[region].x0, x1: ranges[region].x1 } : null; }
   });
   var patchView = null;   /* 最近一次 step 的 patch 视图（drawSnapshot 借阅给渲染） */
   /* Living Snow World：丘区车道的内缘（每 region 一份，setGeometry 重建）——铲车地面路线在车道内行驶，
@@ -2003,7 +2000,10 @@ function zuSnowCreateSimulation(opts) {
     /* SnowFX 5.0：取消时结算铲斗实持质量——安全回铺到当前承载面（active→pile 直接回流），
      * 接不住的进 capLoss；cleared 统计保持「真离场量」口径，取消不产生清除量。
      * MPM patch 同拍排空（审查 P1：否则 patch 永久 ACTIVE、质量僵死在 active 桶）。 */
-    if (plow) plow.bladeLoad = (plow.bladeLoad || 0) + patchMgr.forceDrain();
+    var drainedCancel = patchMgr.forceDrain();
+    if (plow) plow.bladeLoad = (plow.bladeLoad || 0) + drainedCancel.toBlade;
+    else retired += drainedCancel.toBlade;
+    if (drainedCancel.lost) retired += drainedCancel.lost;   /* 复审 P2：lost 与 setGeometry/step 路径同通道记 retired */
     if (plow && plow.bladeLoad > 0.0001 && piles[plow.region]) {
       var cX = Math.max(ranges[plow.region].x0 + 4, Math.min(ranges[plow.region].x1 - 4, plow.x));
       piles[plow.region].deposit(cX, plow.bladeLoad, false);
@@ -2391,9 +2391,17 @@ function zuSnowCreateSimulation(opts) {
   function setGeometry(surfaces, viewport, nextSnowViewport) {
     var next;
     try { next = zuSnowCreatePiles(surfaces, maxDepth, bodyOn); } catch (e) { return false; }
-    /* SnowFX 5.0：几何换代前排空 MPM patch——材料点回写到「旧 piles 索引」对应的面（换代前仍有效），
-     * 避免 region 索引在新面集合里漂移后回错面。车在途则随 plow 的重锚语义继续。 */
-    patchMgr.forceDrain();
+    /* SnowFX 5.0（审查 B1/B2）：几何换代前结算全部在途质量，且必须在迁移快照（previous/next snapshot）
+     * 之前落账——快照后 deposit 进旧 pile 的质量不进搬运、随旧 pile 丢弃。
+     * ① patch 排水：车前材料点回写旧 pile（进快照随雪搬迁），刀后质量并入 bladeLoad；
+     * ② 斗内实持质量 deposit 回旧 pile（接不住进 capLoss）。 */
+    var drained = patchMgr.forceDrain();
+    if (plow) plow.bladeLoad = (plow.bladeLoad || 0) + drained.toBlade;
+    retired += drained.lost;   /* 越承载面界的回铺拒收量按离场结算 */
+    if (plow && plow.bladeLoad > 0.0001 && piles[plow.region]) {
+      var gX0 = Math.max(ranges[plow.region].x0 + 4, Math.min(ranges[plow.region].x1 - 4, plow.x));
+      piles[plow.region].deposit(gX0, plow.bladeLoad, false);
+    }
     patchView = null;
     if (viewport) {
       if (![viewport.width, viewport.height].every(function (size) { return Number.isFinite(size) && size > 0 && size <= 1000000; })) return false;
@@ -2629,14 +2637,6 @@ function zuSnowCreateSimulation(opts) {
       }
       else { man.region = manRegion; man.x = manX; man.bottomY = manTop - radii[0]; placedSnowmen.push(man); }
     }
-    /* SnowFX 5.0：几何换代解散在途铲车前先结算斗内实持质量——旧面索引还活着，安全回铺（接不住进
-     * capLoss），否则在途质量随 plow=null 从账本消失（审查 P0）。 */
-    if (plow && plow.bladeLoad > 0.0001 && piles[plow.region]) {
-      var gX = Math.max(ranges[plow.region].x0 + 4, Math.min(ranges[plow.region].x1 - 4, plow.x));
-      piles[plow.region].deposit(gX, plow.bladeLoad, false);
-    }
-    patchMgr.forceDrain();
-    patchView = null;
     piles = next; ranges = nextRanges; ledges = nextLedges; plowSurfaces = plowSurfacesOf(surfaces, width); plow = null; plowClock = 0; plowChain = []; sleigh = null; sleighClock = 0; meteors = []; meteorClock = 0; cannons = []; occupancyDirty = true;
     /* R2-P1A: roles/allowed/subtypes must follow the NEW surface order, otherwise a capsule that
      * appears/disappears/reorders at runtime is matched against stale indices (auto trigger, buddy
@@ -5046,16 +5046,20 @@ function zuSnowCreateSimulation(opts) {
     }
     if (plow) {
       /* ── SnowFX 5.0（goal 九）铲雪车真实作业状态机 ──
-       * 质量流（goal 9.6）：extract 的雪进 bladeLoad（账本 active 桶），统计口径 cleared 在提取时记账、
-       * 卸载回铺时按实际接收量扣回——cleared（清除统计）与物理质量（pile/capLoss）语义分离且守恒闭合。
+       * 质量流（goal 9.6）：extract 的雪进 bladeLoad（账本 active 桶）；卸载时车前回铺（active→pile）、
+       * 倾出面外（active→retired）、残余记 cleared（active→cleared，真离场量）——cleared 统计与物理
+       * 质量语义分离，四条非正常退出路径（cancel/几何换代/preRoll/reset）各自结算闭合。
        * 铲斗已抬（bladeLift>0）或未入作业态（lowering 前）不清雪；倒车不重复清雪。 */
       plow.vmT += stepSize;
       /* SnowFX 5.0 · MPM patch：作业态每 4 步问一次激活；每步推进（车后质量转交 bladeLoad）。 */
       patchTick++;
       if (patchTick % 4 === 0) patchMgr.maybeActivate(plow);
       patchView = patchMgr.step(stepSize, plow);
-      if (patchView && patchView.drained && plow) plow.bladeLoad = (plow.bladeLoad || 0) + patchView.toBlade;
-      else if (patchView && !patchView.drained) { /* 活动视图供 drawSnapshot 借阅 */ }
+      if (patchView && patchView.drained) {
+        if (plow) plow.bladeLoad = (plow.bladeLoad || 0) + patchView.toBlade;
+        else retired += patchView.toBlade;   /* 车已不在（几何换代），刀后质量按离场结算 */
+        if (patchView.lost) retired += patchView.lost;   /* 回铺被拒收的越界质量 */
+      }
       var pScale = plow.scale;
       var cruise = plow.baseSpeed * Math.max(0.45, plow.speed);
       /* 负载感的展示参考量（goal 9.3 负载倍率的归一分母）：非硬容量——bladeLoad 只增不减直到卸载。 */
@@ -5187,15 +5191,18 @@ function zuSnowCreateSimulation(opts) {
           for (var spk = 0; spk < sprayCount; spk++) pushClump(plow.front + rand(-4, 4) * plow.scale, pFloor - rand(2, 12) * plow.scale, plow.dir * rand(140, 320) * plow.scale, -rand(90, 220) * plow.scale);
         }
       } else plow.waveMass = (plow.waveMass || 0) * (1 - stepSize * 1.4);
-      for (var pb = balls.length - 1; pb >= 0; pb--) {
+      /* SnowFX 5.0（审查 M6）：扫实体与切雪同门——斗未放下（entering/lowering）或已抬起（reversing/exiting）
+       * 不扫走雪球/雪人；下落中的雪人也不扫（loM/hiM 只该命中站稳的）。 */
+      var canSweep = canCut;
+      if (canSweep) for (var pb = balls.length - 1; pb >= 0; pb--) {
         var sweptBall = balls[pb];
         var loB = Math.min(previousX, plow.front), hiB = Math.max(previousX, plow.front);
         if (sweptBall.grounded && sweptBall.region === plow.region && sweptBall.x >= loB && sweptBall.x <= hiB) { cleared += sweptBall.mass; balls.splice(pb, 1); }
       }
-      for (var pm = snowmen.length - 1; pm >= 0; pm--) {
+      if (canSweep) for (var pm = snowmen.length - 1; pm >= 0; pm--) {
         var sweptMan = snowmen[pm];
         var loM = Math.min(previousX, plow.front), hiM = Math.max(previousX, plow.front);
-        if (sweptMan.region === plow.region && sweptMan.x >= loM && sweptMan.x <= hiM) { cleared += sweptMan.mass; snowmen.splice(pm, 1); }
+        if (!sweptMan.falling && sweptMan.region === plow.region && sweptMan.x >= loM && sweptMan.x <= hiM) { cleared += sweptMan.mass; snowmen.splice(pm, 1); }
       }
       var exitGone = plow.routeClass === "ground" ? (plow.x - plow.end) * plow.dir > 40 * pScale : plow.vmT >= 0.5;
       if (plow.vm === "exiting" && (exitGone ||
@@ -5454,12 +5461,24 @@ function zuSnowCreateSimulation(opts) {
     opts.onMetric = null;
     try { for (; done < steps; done++) fixedStep(); } finally { opts.onMetric = mute; }
     accumulator = 0;
-    if (plow) { plow = null; plowExit = null; }
+    /* SnowFX 5.0（审查 M4）：preRoll 期间自动铲车可能已激活 patch——不排空则 patch 永久 ACTIVE、
+     * maybeActivate 从此恒 false（MPM 整场报废）；斗内质量入 retired（预滚不计统计、账本要闭合）。 */
+    if (plow) { retired += plow.bladeLoad || 0; plow = null; plowExit = null; }
+    /* forceDrain 的车前回写进雪面（preRoll 后雪景保留，记账走 pile 桶）、车后 toBlade 与回铺被拒的
+     * lost 随预滚结束离场——retired 只拿这两项。审查 P0：totalMass 是 patch 全量 M（车前 A＋车后 B），
+     * A 已由 forceDrain 回铺进 pile，再叠加进 retired 会把 A 双计（净多记恰好 M，err ≈ −M 永久存留）。 */
+    var drainedPreRoll = patchMgr.forceDrain();
+    retired += drainedPreRoll.toBlade + drainedPreRoll.lost;
+    patchMgr.discard(); patchView = null;
     if (sleigh) sleigh = null;
     plowClock = 0; sleighClock = 0;
     return done;
   }
   function resetScene() {
+    /* SnowFX 5.0（审查 B3）：input/retired/cleared 跨 resetScene 延续——在途质量必须入桶，账本才闭合。 */
+    if (plow && plow.bladeLoad) retired += plow.bladeLoad;
+    retired += patchMgr.totalMass;
+    patchMgr.discard(); patchView = null; patchTick = 0;
     flakes.forEach(function (flake) { retired += flake.mass; });
     balls.forEach(function (ball) { retired += ball.mass; });
     snowmen.forEach(function (man) { retired += man.mass; });
@@ -5472,7 +5491,6 @@ function zuSnowCreateSimulation(opts) {
     trees.forEach(function (tree) { tree.growth = 0; tree.clock = 0; tree.hungGifts = []; tree.scale = tree.baseScale || 0.84; tree.targetScale = tree.baseScale || 0.84; });
     pendingStack = null; plow = null; plowChain = []; sleigh = null; treeDrop = null; draggedTree = null;
     plowClock = 0; sleighClock = 0; meteorClock = 0; emission = 0; accumulator = 0; activeClock = 0;
-    patchMgr.discard(); patchView = null; patchTick = 0;   /* SnowFX 5.0：patch 质量随场景账本一并清零 */
     nextLayer = 0; seeded = false; occupancyDirty = true; windNow.x = 0; windNow.t = 0;
     footprints = []; pulses = []; fogFlux.fill(0); cannonClock = 0; bodyTick = 0;   /* F3／F11／F12／F13 状态一并清零 */
     if (campfire) campfire.lit = false;   /* F15-a：篝火的点燃状态随 resetScene 复位（落位本身随 sleigh 配置保留） */

@@ -823,6 +823,11 @@ test('v338 高度自下而上：增高/收缩底边固定、顶边钳 8px、无�
   h.window.__zuProjGrowUp(tip, 500);
   assert.equal(parseFloat(tip.style.top), 8, '顶边不低于 8px');
   // 无基线（首次弹出）：回退 positionTip 原锚定，不抛错（先清 top 防残留假绿）
+  // v826 起 positionTip 尾部挂了 V4.5 HUD 摆位钩子（6d1bda5b）：tip 内含 .zu-perf-hud 才触发。
+  // 真实 DOM 里项目卡永不含该节点，querySelector 返回 null；桩 Element 的 querySelector 对
+  // 未登记选择器会自动 new Element 返回真值，把钩子误触发（zuHudPlace whole 分支写 top=8，
+  // 覆盖锚定公式算出的 92）——这里按真实语义把该查询钉为 null（WDA-376 同款：夹具补新依赖）。
+  tip.queries.set('.zu-perf-hud', null);
   tipH = 200;
   tip.style.top = '';
   h.window.__zuProjGrowUp(tip, 0);

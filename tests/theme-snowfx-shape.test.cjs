@@ -1061,16 +1061,22 @@ test("S6 场景接入：阶梯按帧驱动模拟档位与雪面材质，外观�
   assert.ok(sb.flakes.every((f) => f.layer <= 1), "档位 ≥2：近层不再出生");
   assert.ok(Math.abs(b.ledger().error) < 1e-6, "档位下质量账本仍守恒：" + JSON.stringify(b.ledger()));
   const c = mk();
-  /* SnowFX 5.0：统一风场移动落雪分布后，「600 步达满态稳态」的前提不再成立——a 与 c 改为等长
-   * （各 1000 步、同种子同 tier 的确定性对比），「档位不影响物理」的本意不变。 */
   /* SnowFX 5.0：统一风场移动落雪分布后，「600 步预热+400 步对比」依赖的满态收敛时序不再成立。
-   * 「档位不影响物理」的本意改为干净的确定性对比：tier 0 显式设置 vs 从不设置，两个全新实例
-   * 等长（600 步）逐位一致（预热历史不同的 a/c 收敛对比随分布漂移失效，已由逐帧对拍证实模拟本身确定）。 */
-  const d0 = mk(), dn = mk();
-  d0.setRenderTier(0);
-  for (let i = 0; i < 600; i++) { d0.advance(1 / 60); dn.advance(1 / 60); }
-  assert.deepEqual([d0.snapshot().landedFlakes, d0.ledger().pile, d0.snapshot().flakes.length],
-    [dn.snapshot().landedFlakes, dn.ledger().pile, dn.snapshot().flakes.length], "档位 0 与不设档位逐位一致");
+   * 档位往返验收（审查测试路 BLOCKER 重写）：旧的「tier 0 显式设置 vs 从不设置逐位一致」是恒真
+   * ——0 就是初始值，setRenderTier(0) 是 no-op，无鉴别力。改为真实往返：tier 2 跑 150 步（近层
+   * 停出生）→ 回 0 → 近层必须恢复出生且账本守恒。若门单向（回 0 失效）或切换损坏账本即红。
+   * 注：不与「从未设置」实例做逐位对拍——tier 2 期间近层改中层使 2638 的 crystal 抽取阈值
+   * (0.75→0.55) 走不同支，visRand 视觉流 → diameter 分布 → 落地时序本来就会漂移，这是档位的
+   * 设计内影响（名额让给中层），不是残留；物理 rng 流（每出生固定 5 次 random()）仍与档位无关。 */
+  const d2 = mk();
+  d2.setRenderTier(2);
+  for (let i = 0; i < 150; i++) d2.advance(1 / 60);
+  assert.ok(d2.snapshot().flakes.every((f) => f.layer <= 1), "预热：tier 2 下近层未出生");
+  d2.setRenderTier(0);
+  let sawNear = false;
+  for (let i = 0; i < 600; i++) { d2.advance(1 / 60); sawNear = sawNear || d2.snapshot().flakes.some((f) => f.layer === 2); }
+  assert.ok(sawNear, "回 0 后近层恢复出生（档位往返切换无单向门）");
+  assert.ok(Math.abs(d2.ledger().error) < 1e-6, "往返切换后质量账本仍守恒：" + JSON.stringify(d2.ledger()));
   /* 飞屑：摇树溅出的雪块与迸发在档位 ≥1 不出生 */
   function treeTapDebris(tier) {
     const s2 = mk(); s2.configureTrees({ enabled: true, placement: "edges", gifts: true }); s2.setRenderTier(tier);

@@ -76,7 +76,9 @@ fn polarR(a: f32, b: f32, c: f32, d: f32) -> mat2x2<f32> {
     r = mat2x2<f32>(h * t0, h * t1, h * t2, h * t3);
   }
   let detF = r[0][0] * r[1][1] - r[0][1] * r[1][0];
-  if (abs(detF) < 1e-9) { return mat2x2<f32>(1.0, 0.0, 0.0, 1.0); }
+  /* !(detF >= 1e-9) 同时挡 NaN（自比较 false 语义）、负值与近零——负 det 走 sqrt 会得 NaN
+   * （main #1031 复审同款守卫，合并采纳）。 */
+  if (!(detF >= 1e-9)) { return mat2x2<f32>(1.0, 0.0, 0.0, 1.0); }
   let inv = 1.0 / sqrt(detF);
   return mat2x2<f32>(r[0][0] * inv, r[0][1] * inv, r[1][0] * inv, r[1][1] * inv);
 }

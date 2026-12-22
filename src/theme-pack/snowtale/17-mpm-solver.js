@@ -95,7 +95,8 @@ function zuMpmCreateSolver(opts) {
       r0 = h * t0; r1 = h * t1; r2 = h * t2; r3 = h * t3;
     }
     var detF = r0 * r3 - r1 * r2;
-    if (!Number.isFinite(detF) || Math.abs(detF) < 1e-9) { out[0] = 1; out[1] = 0; out[2] = 0; out[3] = 1; return; }
+    /* !(detF >= 1e-9) 同时挡 NaN、负值与近零——负 det 开平方得 NaN（审查 GPU/CPU 同源发现）。 */
+    if (!(detF >= 1e-9)) { out[0] = 1; out[1] = 0; out[2] = 0; out[3] = 1; return; }
     var inv = 1 / Math.sqrt(detF);
     out[0] = r0 * inv; out[1] = r1 * inv; out[2] = r2 * inv; out[3] = r3 * inv;
   }
