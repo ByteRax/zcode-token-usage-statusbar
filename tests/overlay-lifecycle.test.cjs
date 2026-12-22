@@ -688,6 +688,94 @@ test('issue #342: heavy tick skips reconciliation rounds while the measured cost
   h.window.__zusageDispose();
 });
 
+/* 墙钟停走（浏览器夹具把 Date.now 冻结成常量、单调钟照走）：降频窗口必须按单调钟到期。BASE 上首个 ≥16ms 拍之后
+ * Date.now 差值恒为 0、窗口永不到期，对账永久跳拍——协调器派发的 composer 与会话同步不进实例（2026-12-23 每日巡检：
+ * 额度浏览器夹具在慢机/负载下「fixture page not ready」的根因）。墙钟在走时仍只认墙钟（上面两例不动）。 */
+test('issue #342: with a frozen wall clock the heavy backoff window expires by the monotonic clock', () => {
+  const store = new Map([['zusage3.theme', 'compact']]);
+  const h = harness({ getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) });
+  h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
+  const FROZEN = 1700000000000;
+  vm.runInContext(`Date.now = function () { return ${FROZEN}; }; var __zuPerf = { v: 0 }; var performance = { now: function () { return __zuPerf.v; } };`, h.sandbox);
+  const perf = h.sandbox.__zuPerf;
+  // 成本标记：heavy 每次实跑恰补挂一次 compact 条 → 恰 +16ms（只推单调钟，墙钟不动）
+  const realAppend = h.document.body.appendChild.bind(h.document.body);
+  let costPerMount = 0;
+  h.document.body.appendChild = function (el) {
+    if (costPerMount && /zusage-root/.test(el.className || '')) perf.v += costPerMount;
+    return realAppend(el);
+  };
+  const bar = () => h.document.body.children.find(e => /zusage-root/.test(e.className || ''));
+  costPerMount = 16;
+  bar().remove();
+  h.tick();
+  assert.ok(bar(), '昂贵拍仍执行对账：heavy 补挂 bar');
+  assert.equal(h.window.__zusageDiag.heavyCost, 16, 'heavyCost 按单调钟计且恰为阈值');
+  // 窗口内（单调钟 +300 < 600ms×1 档）：墙钟差值恒 0，但按单调钟仍在窗内 → 跳拍
+  perf.v += 300;
+  bar().remove();
+  h.tick();
+  assert.equal(bar(), undefined, '降频窗口内的 heavy 仍被跳过（单调钟未满 600ms）');
+  // 单调钟满 600ms（窗口右开）：必须执行——墙钟冻结时 BASE 在此永久跳拍（条此刻仍是上面被清掉的状态）
+  perf.v += 300;
+  h.tick();
+  assert.ok(bar(), '单调钟满 600ms：对账恢复（墙钟冻结时 BASE 在此永久跳拍）');
+  // 2 档同口径：贵拍后窗口 1200ms，+700 仍跳、再 +500 执行（再贵一拍升到 3 档，窗口 1800ms）
+  perf.v += 700; bar().remove(); h.tick(); assert.equal(bar(), undefined, '2 档窗口（1200ms）内 +700 仍跳拍');
+  perf.v += 500; h.tick(); assert.ok(bar(), '2 档窗口 +1200 到期：对账恢复（条此刻仍是上面被清掉的状态）');
+  // 恢复：廉价拍（3 档窗口 1800ms 之后）后档位回落，下一拍照常对账
+  costPerMount = 0;
+  perf.v += 1900; bar().remove(); h.tick(); assert.ok(bar(), '恢复拍执行');
+  perf.v += 300;  bar().remove(); h.tick(); assert.ok(bar(), '廉价拍后档位回落 600ms：下一拍正常对账');
+  h.window.__zusageDispose();
+});
+
+/* 同一根因的协调器门：墙钟冻结时降频窗口也按单调钟到期（BASE 上首个 ≥16ms 拍之后协调器永久跳拍：实例不再随 pane 回收/派发） */
+test('issue #342: with a frozen wall clock the coordinator backoff window expires by the monotonic clock', () => {
+  const h = harness(); h.setPanes(['a']); h.inject(); h.boot();
+  const FROZEN = 1700000000000;
+  vm.runInContext(`Date.now = function () { return ${FROZEN}; }; var __zuPerf = { v: 0 }; var performance = { now: function () { return __zuPerf.v; } };`, h.sandbox);
+  const perf = h.sandbox.__zuPerf;
+  // 成本标记：协调器每拍恰做一次 SEL 文档查询 → 恰 +16ms（只推单调钟；heavy 不查 SEL，互不干扰）
+  const realQS = h.document.querySelectorAll.bind(h.document);
+  let costSel = 0;
+  h.document.querySelectorAll = function (sel) {
+    if (costSel && String(sel).indexOf('textarea,') === 0) perf.v += costSel;
+    return realQS(sel);
+  };
+  const pidOf = () => { const inst = h.window.lifecycleTest.instances().find(i => i.pid !== 'auto'); return inst ? inst.pid : '(none)'; };
+  costSel = 16;
+  h.tick();   // 贵拍（恰 16ms）：升到 1 档
+  assert.equal(pidOf(), 'a');
+  assert.equal(h.window.__zusageDiag.coordCost, 16, 'coordCost 按单调钟计且恰为阈值');
+  h.setPanes(['b']);
+  perf.v += 300;
+  h.tick();
+  assert.equal(pidOf(), 'a', '降频窗口内（单调钟 +300 < 600）的 coordinator 被跳过：实例未被回收');
+  h.setPanes(['c']);
+  perf.v += 300;   // 单调钟恰 600ms（窗口右开）：必须执行；成本仍贵 → 升到 2 档
+  h.tick();
+  assert.equal(pidOf(), 'c', '单调钟满 600ms：协调器对账恢复（墙钟冻结时 BASE 在此永久跳拍）');
+  h.setPanes(['d']);
+  perf.v += 650;
+  h.tick();
+  assert.equal(pidOf(), 'c', '2 档窗口（1200ms）内 +650 仍跳拍');
+  h.setPanes(['e']);
+  perf.v += 550;   // 累计 +1200 ≥ 600×2：执行，升至 3 档
+  h.tick();
+  assert.equal(pidOf(), 'e');
+  costSel = 0;   // 恢复廉价：3 档窗口 1800ms 之后执行，档位回落
+  h.setPanes(['g']);
+  perf.v += 1800;
+  h.tick();
+  assert.equal(pidOf(), 'g', '恢复拍执行');
+  h.setPanes(['h']);
+  perf.v += 300;
+  h.tick();
+  assert.equal(pidOf(), 'h', '廉价拍后档位回落 600ms：下一拍正常对账');
+  h.window.__zusageDispose();
+});
+
 test('issue #342: coordinator tick skips instance reconciliation while over budget, disposes after recovery', () => {
   const h = harness(); h.setPanes(['a']); h.inject(); h.boot();
   const now = fakeClock(h, 2000000);

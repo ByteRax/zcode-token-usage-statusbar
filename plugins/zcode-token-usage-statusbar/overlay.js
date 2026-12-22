@@ -62666,13 +62666,18 @@ function zuRcTopMenuKey(e) {
     
 
 
-    var coordLvl = 0, coordRunAt = 0;
+    var coordLvl = 0, coordRunAt = 0, coordRunPerf = 0;
     function tick() {
       if (stale()) return;
       var nowMs = Date.now();
        
-      if (coordLvl > 0 && nowMs - coordRunAt >= 0 && nowMs - coordRunAt < 600 * coordLvl) return;
+      if (coordLvl > 0 && nowMs - coordRunAt >= 0 && nowMs - coordRunAt < 600 * coordLvl) {
+        
+
+        if (nowMs !== coordRunAt || perfMs() - coordRunPerf < 600 * coordLvl) return;
+      }
       coordRunAt = nowMs;
+      coordRunPerf = perfMs();
       var t0 = perfMs();
       try {
         var best = {};
@@ -67371,7 +67376,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v875";   // v874 old → v875 new（RaxBox Theme Engine 3.1 渲染端：主题中心「重新下载」统一为「校验并修复」并照实反馈结果、在途操作给「取消」、未安装主题不显示修复／删除、busy／no_previous 不再露内部码、可更新写明目标版本、主进程持久的失败记录重开面板仍说明「更新失败，继续使用 x」、同 revision 再广播触发重列；会话 theme-load 在途去重（不再挂出两个 live 实例）、回默认清 lastFault、done 账随试用实例清、转正后旧草稿不回流、dispose 冲刷统计；客户端自动同步链终态先于回执不再白等 120 秒；静态目录 snowtale 1.5.5、frostrink 1.1.2（WebGPU 设备随 run 释放、首帧只认真画的一帧））
+    var VERSION = "v877";   // v875 old → v877 new（heavy 对账拍的降频退避在墙钟停走时改按单调钟计窗：测试夹具把 Date.now 冻结成常量时，首个不低于 16ms 的拍之后退避窗永不到期、对账永久跳拍，协调器派发的 composer 与会话同步不进实例（额度格永不挂出、重推帧不自愈）；墙钟在走时行为逐字不变；v876 已被在途分支 1048 占用，让号）
+    
     
     
     
@@ -92612,14 +92618,19 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
     
 
 
-    var heavyLvl = 0, heavyRunAt = 0;
+    var heavyLvl = 0, heavyRunAt = 0, heavyRunPerf = 0;
     function heavy() {
       if (inactive()) return;
       if (!trackArmed) trackKick();   
       var nowMs = Date.now();
        
-      if (heavyLvl > 0 && nowMs - heavyRunAt >= 0 && nowMs - heavyRunAt < 600 * heavyLvl) return;
+      if (heavyLvl > 0 && nowMs - heavyRunAt >= 0 && nowMs - heavyRunAt < 600 * heavyLvl) {
+        
+
+        if (nowMs !== heavyRunAt || perfMs() - heavyRunPerf < 600 * heavyLvl) return;
+      }
       heavyRunAt = nowMs;
+      heavyRunPerf = perfMs();
       var heavyT0 = perfMs();
       if (pid === "auto") {
         

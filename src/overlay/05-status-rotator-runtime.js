@@ -2384,13 +2384,18 @@
     /* v349（issue #342 规则 18b）：单拍同步 ≥16ms（一帧预算）时
      * 跳拍降频（600ms→最长 2.4s），只在宿主主线程已被 guest 长帧/GC 占满时降低对账频率；
      * <16ms 立即回 600ms，健康机器逐字不变。定时器拓扑与 dispose 不变。 */
-    var coordLvl = 0, coordRunAt = 0;
+    var coordLvl = 0, coordRunAt = 0, coordRunPerf = 0;
     function tick() {
       if (stale()) return;
       var nowMs = Date.now();
       /* 时钟回拨后差值为负恒小于跳拍窗：负差视为到期（同 heavy 门，防对账冻结到墙钟追回） */
-      if (coordLvl > 0 && nowMs - coordRunAt >= 0 && nowMs - coordRunAt < 600 * coordLvl) return;
+      if (coordLvl > 0 && nowMs - coordRunAt >= 0 && nowMs - coordRunAt < 600 * coordLvl) {
+        /* 墙钟停走（上一拍与这一拍读到同一毫秒：测试夹具把 Date.now 冻结成常量等）：窗口改按单调钟计——同 heavy 门，
+         * 否则首个不低于 16ms 的拍之后协调器永久跳拍（不再派发/回收实例）。墙钟在走时行为逐字不变。 */
+        if (nowMs !== coordRunAt || perfMs() - coordRunPerf < 600 * coordLvl) return;
+      }
       coordRunAt = nowMs;
+      coordRunPerf = perfMs();
       var t0 = perfMs();
       try {
         var best = {};
