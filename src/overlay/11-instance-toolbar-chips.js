@@ -1819,11 +1819,15 @@
       var font = "";
       try { var cs = getComputedStyle(target); font = [cs.fontSize, cs.fontFamily, cs.fontWeight, cs.letterSpacing, cs.fontVariantNumeric].join("/"); } catch (e) { }
       font += "|" + state.lang + "|" + state.theme + "|" + (bar.classList.contains("zu-light") ? 1 : 0);
+      var pillQuota = target.classList.contains("zu-qbar");   // 状态条格全部主题同款盒模型（12-22 起不再只限 pill）：探针与真格共用同一套 .zu-qval 间距
+      font += "|" + pillQuota;
       var gap = quotaGapOf(target) || 7;
       if (!quotaMeas || quotaMeas.font !== font) quotaMeas = { font: font, gap: gap, items: new Map(), more: new Map() };
       quotaMeas.gap = gap;
       var probe = quotaMeasureProbe();
       if (probe.__zuFont !== font) {
+        if (pillQuota) probe.setAttribute("data-zu-pill-quota", "1");
+        else probe.removeAttribute("data-zu-pill-quota");
         probe.setAttribute("data-zusage-qlevel", "multi");
         try {
           var cs2 = getComputedStyle(target);

@@ -2,7 +2,8 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v872";   // v871 old → v872 new（撞号顺延：本线二轮原选 v854，第一次合并主线时顺延的 v866 又被主线占用，再顺延到 v872；生成性能浮层紧凑化二轮：定位与样式共用同一对档位属性、三级高度策略都不盖锚点、低高度态自然高按布局环境签名失效；极低高度档改为只占锚点一侧并内部滚动（盖住速度格会让浮层反复开关直到卡死）；窄屏分档改按 HUD 内容宽 650／540／440，请求数与模型数并成一格、占比排序入口保留；字号可读性下限与统计行高随字号；模型名适配缓存键带字体签名、榜单级消歧、字素安全截断、行按钮补完整 aria-label、读取改两级缓存；气泡走廊——指针移进伸出浮层的气泡不再丢悬停；二轮审查修复随本 PR 进 main：极低高度档收得起、气泡走廊不跨子文档、外框缓存与名字适配随布局环境失效、图例 chip 消歧与整表查重）
+    var VERSION = "v873";   // v872 old → v873 new（issue 1042 药丸样式优化：状态条额度格字重 600、条目间距 12px、竖线两侧 5px 由胶囊主题推广到默认等全部主题；量宽探针缓存键同步去 pill 限定，折叠档按新盒模型量宽；选择器以 .zusage-root 限界，工具栏 chip 与浮窗不受影响）
+    // 上一版（v872）：生成性能浮层紧凑化二轮：定位与样式共用同一对档位属性、三级高度策略都不盖锚点、低高度态自然高按布局环境签名失效；极低高度档改为只占锚点一侧并内部滚动（盖住速度格会让浮层反复开关直到卡死）；窄屏分档改按 HUD 内容宽 650／540／440，请求数与模型数并成一格、占比排序入口保留；字号可读性下限与统计行高随字号；模型名适配缓存键带字体签名、榜单级消歧、字素安全截断、行按钮补完整 aria-label、读取改两级缓存；气泡走廊——指针移进伸出浮层的气泡不再丢悬停；二轮审查修复随本 PR 进 main：极低高度档收得起、气泡走廊不跨子文档、外框缓存与名字适配随布局环境失效、图例 chip 消歧与整表查重（撞号说明：该线二轮原选 v854，第一次合并主线时顺延的 v866 又被主线占用，再顺延到 v872）
     // 上一版（主线）：v870 old → v871 new（SnowTale 卡顿双修（2026-12-21 深夜取证批）：R1 宿主读链——祖先布局趟内解析一次（layoutOf 缓存）＋屏外文本块按几何早剔除，重读不再逐层重复 getComputedStyle；R2 雪景背板——canvas 像素预算 8M→4.5M 且挂载/跨屏按 limitSnowPixels 再钳制；主题包 Core 热换只标记 data-zu-theme-released 不发 dispose 时，实例自查标记兜底拆会话与监听（防隐藏窗口旧读链滞留）；目录 snowtale 1.5.3→1.5.4 登记）
     // 上一版（v870 预览层 ✕ 字形）：v869 old → v870 new（联系与支持预览层右上钮字形改 ✕：外观用关闭形、行为仍是返回总览（aria 与悬停提示仍报「返回」），纯字形替换零协议改动）
     // 上一版（v869 重上批）：v868 old → v869 new（联系与支持预览层按用户反馈改版：去掉左上「返回」钮与标题行，右上 ✕ 改为唯一「返回」——只关预览回总览、不再关整个弹窗（关弹窗仍走 Escape 分层/遮罩/壳关闭钮）；焦点、Tab 循环与 Escape 接管协议零改动；本号为重部署顺延——上一轮 v867 构建热修上线后未及提交，即被 1036/1038 两 PR 的 main 构建覆盖，功能在此号完整重上）
@@ -720,6 +721,8 @@
       "font-weight:700;font-size:.9em;line-height:1;cursor:pointer}" +
       ".zu-quota .zu-qmore:hover,.zu-quota .zu-qmore:focus-visible,.zu-qbar .zu-qmore:hover,.zu-qbar .zu-qmore:focus-visible{color:var(--zu-ui-c-text,var(--color-foreground,#fff))}" +
       ".zu-quota .zu-qitem-restart .zu-qseg.dim,.zu-qbar .zu-qitem-restart .zu-qseg.dim{text-decoration:underline dotted;text-underline-offset:3px}" +
+      ".zusage-root .zu-main>.it.zu-qbar{font-weight:600;gap:12px}" +   /* issue 1042 药丸样式优化；12-22 维护者定：默认等全部主题照搬同款（字重 600、条目间距 12px、竖线两侧 5px） */
+      ".zusage-root .zu-qbar .zu-qval,.zu-qmeasure[data-zu-pill-quota] .zu-qval{display:inline-flex;align-items:center;gap:5px}" +
       ".zu-qbar{display:inline-flex;align-items:center;cursor:pointer}" +
       /* Quota Monitor 1.1 R2：面上的状态标记（查询中 ⟳ / 过期），文字符号＋aria，不只靠颜色；探针里的片段包装层
        * （每片段一个 flex 项，宽即该来源子项的固有宽）。不新增颜色字面量。 */
