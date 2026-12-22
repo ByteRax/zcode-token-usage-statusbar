@@ -66815,7 +66815,9 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v868";   // v867 old → v868 new（撞号顺延：v867 被 1036 号 PR 的 DOM 性能批与本 PR（resmon 采样收编）同轮占用——本号记 resmon 收编：
+    var VERSION = "v870";   // v869 old → v870 new（联系与支持预览层右上钮字形改 ✕：外观用关闭形、行为仍是返回总览（aria 与悬停提示仍报「返回」），纯字形替换零协议改动）
+    
+    
     
     
     
@@ -68568,14 +68570,10 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
       ".zu-cs-preview{position:absolute;inset:0;display:flex;flex-direction:column;border-radius:inherit;overflow:hidden;background:var(--zu-ui-c-surface,var(--color-card,#13161e))}" +
       ".zu-cs-preview[hidden]{display:none}" +    
-      ".zu-cs-preview-head{display:flex;align-items:center;gap:8px;min-height:28px;padding-right:40px}" +
-      ".zu-cs-preview-back{display:inline-flex;align-items:center;gap:4px;flex:0 0 auto;min-height:28px;padding:2px 8px 2px 4px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 1px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));background:none;border:0;border-radius:6px;cursor:pointer}" +
-      ".zu-cs-preview-back:hover{color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}" +
-      ".zu-cs-preview-back svg{display:block}" +
-      ".zu-cs-preview-title{flex:1;min-width:0;font-weight:600;font-size:calc(var(--ui-font-size,14px) + 4px);line-height:1.4;color:var(--zu-ui-c-text,var(--color-foreground,#eef2f8));overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
-      ".zu-cs-preview-close{position:absolute;top:22px;right:22px;width:28px;height:28px;display:grid;place-items:center;padding:0;font:inherit;font-size:var(--ui-font-size,14px);line-height:1;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));background:none;border:0;border-radius:8px;cursor:pointer}" +
-      ".zu-cs-preview-close:hover{color:var(--zu-ui-c-text,var(--color-foreground,#fafafa));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}" +
-      ".zu-cs-preview-body{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;align-items:center;text-align:center;padding:16px 0 6px}" +
+      ".zu-cs-preview-back{position:absolute;top:22px;right:22px;width:28px;height:28px;display:grid;place-items:center;padding:0;font:inherit;font-size:var(--ui-font-size,14px);line-height:1;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));background:none;border:0;border-radius:8px;cursor:pointer}" +
+      ".zu-cs-preview-back:hover{color:var(--zu-ui-c-text,var(--color-foreground,#fafafa));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}" +
+      ".zu-cs-preview-back[data-tip]:hover::after,.zu-cs-preview-back[data-tip]:focus-visible::after{content:attr(data-tip)/'';position:absolute;top:calc(100% + 6px);right:0;z-index:5;width:max-content;max-width:min(320px,80vw);padding:6px 10px;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:8px;background:var(--zu-ui-c-surface-alt,var(--color-popover,#20242e));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));font-size:calc(var(--ui-font-size,14px) - 2px);font-weight:400;line-height:1.5;white-space:normal;text-align:right;box-shadow:var(--zu-ui-sh-popover,0 6px 20px rgba(0,0,0,.35));pointer-events:none}" +
+      ".zu-cs-preview-body{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;align-items:center;text-align:center;padding:56px 0 6px}" +    
       ".zu-cs-preview-qrbox{width:min(320px,100%,calc(100vh - 236px));width:min(320px,100%,calc(100dvh - 236px));aspect-ratio:1;flex:0 0 auto;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:12px;overflow:hidden}" +
       ".zu-cs-preview-img{display:block;width:100%;height:100%;object-fit:contain}" +
       ".zu-cs-preview-img[hidden]{display:none}" +
@@ -80202,13 +80200,11 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
 
         ((typeof mobileMode !== "undefined" && mobileMode) ? "" : '<div class="zu-cs-supnav"><button type="button" class="zu-cs-supnav-btn">' + L("查看支持者名单", "View supporters") + ' <span class="zu-cs-supnav-arrow" aria-hidden="true">›</span></button></div>') +
         '<p class="zu-cs-live zu-cs-sr" role="status" aria-live="polite"></p>' +
-         
+        
+
+
         '<div class="zu-cs-preview" hidden>' +
-          '<div class="zu-cs-preview-head">' +
-            '<button type="button" class="zu-cs-preview-back">' + zuIcon("left", 14) + L("返回", "Back") + '</button>' +
-            '<div class="zu-cs-preview-title"></div>' +
-            '<button type="button" class="zu-cs-preview-close" aria-label="' + L("关闭", "Close") + '">✕</button>' +
-          '</div>' +
+          '<button type="button" class="zu-cs-preview-back" aria-label="' + L("返回", "Back") + '" data-tip="' + L("返回", "Back") + '">✕</button>' +
           '<div class="zu-cs-preview-body">' +
             '<div class="zu-cs-preview-qrbox"><img class="zu-cs-preview-img" alt="" draggable="false"></div>' +
             '<p class="zu-cs-preview-hint"></p>' +
@@ -80309,7 +80305,6 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var head = ov.querySelector(".zu-mp-head");
       var overview = ov.querySelector(".zu-cs-overview");
       var previewLayer = ov.querySelector(".zu-cs-preview");
-      var pvTitle = ov.querySelector(".zu-cs-preview-title");
       var pvImg = ov.querySelector(".zu-cs-preview-img");
       var pvHint = ov.querySelector(".zu-cs-preview-hint");
       var pvNote = ov.querySelector(".zu-cs-preview-note");
@@ -80320,14 +80315,14 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         pvImg.hidden = true;
         setLive(L("二维码加载失败", " QR code failed to load"));
       });
-       
+      
+
       function openPreview(type, fromBtn) {
         var meta = metaOf(type);
         var src = assetOf(type, "standard");
         if (!src || cardFailed[type]) return;
         previewType = type;
         previewReturn = fromBtn || null;
-        pvTitle.textContent = meta.previewTitle;
         pvHint.textContent = meta.previewHint;
         pvNote.textContent = meta.previewNote || "";
         pvNote.hidden = !meta.previewNote;
@@ -80362,14 +80357,14 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         }
         previewReturn = null;
       }
-       
+      
+
       ov.addEventListener("click", function (e) {
         var t = e.target;
         var btn = t && t.closest ? t.closest("[data-zu-cs-qr]") : null;
         if (btn) openPreview(btn.getAttribute("data-zu-cs-qr"), btn);
       });
       ov.querySelector(".zu-cs-preview-back").addEventListener("click", function () { closePreview(true); });
-      ov.querySelector(".zu-cs-preview-close").addEventListener("click", cleanupMpModal);
       
 
       var shellEsc = ov.__zuMpEsc;
