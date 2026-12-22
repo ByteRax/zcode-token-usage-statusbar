@@ -2981,7 +2981,7 @@ function zuCsSideOf(key, nativeAfter, order) {
   }
   function showRateTip(el) {
     if (stale() || !state.rateLine || (typeof supportsFeature === "function" && !supportsFeature("turnStatsLine")) || !isRateLine(el)) { hideRateTip(); return; }
-    rateTip.innerHTML = rateTipHTML();
+    zuHtmlSet(rateTip, rateTipHTML());   
     rateTip.style.display = "block";
     var r = el.getBoundingClientRect(), tw = rateTip.offsetWidth, th = rateTip.offsetHeight;
     var vw = window.innerWidth, vh = window.innerHeight;
@@ -5805,7 +5805,8 @@ function zuCsSideOf(key, nativeAfter, order) {
 
 
 
-  function hideTipsOnScroll() { hideRateTip(); }
+
+  function hideTipsOnScroll() { if (rateTipFor) hideRateTip(); }
   window.addEventListener("scroll", hideTipsOnScroll, true);
    
   var rateScanTimer = setInterval(scanRateLines, 500);
@@ -37359,6 +37360,7 @@ var zuPetCompanion = (function () {
     var ev = opts && opts.ev;
     var now = Date.now();
     actor.dragging = false;
+    if (typeof actor.dragWinOff === "function") { try { actor.dragWinOff(); } catch (eW) { } }   
     actor.springMode = false;
     actor.dragLastCX = null;   
     actor.dragLastCY = null;
@@ -38157,7 +38159,7 @@ var zuPetCompanion = (function () {
       happyUntil: 0, squashUntil: 0, pokeUntil: 0, pokePose: "", tickleUntil: 0, wakeUntil: 0,
       extraUntil: 0, extraPose: "", theaterUntil: 0, theaterPose: "",
       nextExtraAt: Date.now() + (isMini ? 2000 : 2600 + idx * 1800),
-      asleep: false, lastActiveAt: Date.now(), dragging: false, dragMoved: false,
+      asleep: false, lastActiveAt: Date.now(), dragging: false, dragMoved: false, dragWinBound: false,
       dragStartX: 0, dragStartY: 0, dragBaseX: 0, dragBaseY: 0, moveSamples: [], sym: "", clicks: [],
       
       adapter: null, slotState: "", spriteDirty: true, lastDrawKey: "", lastRectKey: "",
@@ -38185,6 +38187,7 @@ var zuPetCompanion = (function () {
       }
       var move = actor.thinkingMove;
       actor.dragging = true;
+      dragWinOn();   
       actor.flying = false;
       actor.floorJump = null;
       actor.dragMoved = false;
@@ -38548,9 +38551,22 @@ var zuPetCompanion = (function () {
     el.addEventListener("lostpointercapture", onDragCancel);
     el.addEventListener("pointerenter", onHoverEnter);
     el.addEventListener("pointerleave", onHoverLeave);
-    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    
+
+    var dragWinOn = function () {
+      if (actor.dragWinBound || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
+      actor.dragWinBound = true;
+    };
+    var dragWinOff = function () {
+      actor.dragWinBound = false;
+      if (typeof window === "undefined" || typeof window.removeEventListener !== "function") return;
+      try { window.removeEventListener("pointermove", onMove); } catch (e) { }
+      try { window.removeEventListener("pointerup", onUp); } catch (e) { }
+    };
+    actor.dragWinOff = dragWinOff;
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
       actor.cleanup = function () {
         zuMascotSlingUiRemove(actor);
         if (zuMascotHoverActor === actor) zuMascotHoverActor = null;   
@@ -38568,8 +38584,7 @@ var zuPetCompanion = (function () {
         try { el.removeEventListener("lostpointercapture", onDragCancel); } catch (e) { }
         try { el.removeEventListener("pointerenter", onHoverEnter); } catch (e) { }
         try { el.removeEventListener("pointerleave", onHoverLeave); } catch (e) { }
-        try { window.removeEventListener("pointermove", onMove); } catch (e) { }
-        try { window.removeEventListener("pointerup", onUp); } catch (e) { }
+        dragWinOff();
         actor.torndown = true;
         if (actor.adapter) { try { actor.adapter.dispose(); } catch (e2) { } actor.adapter = null; }
       };
@@ -44910,22 +44925,21 @@ scripts/js_strip_comments.py so the license ships with every distributed copy.
   }
   
 
+
   function zuQarItem(sid) {
     if (!zuQarValidSid(sid)) return null;
-    try {
-      var items = document.querySelectorAll("[data-testid]"), want = "task-item-" + sid, i;
-      for (i = 0; i < items.length; i++) if (items[i].getAttribute("data-testid") === want) return items[i];
-    } catch (e) { zuQarFail(); }
+    try { return document.querySelector('[data-testid="task-item-' + sid + '"]') || null; }
+    catch (e) { zuQarFail(); }
     return null;
   }
+  
+
   function zuQarMainSid() {
     try {
-      var nodes = document.querySelectorAll("[data-testid]"), i;
-      for (i = 0; i < nodes.length; i++) {
-        if (nodes[i].getAttribute("data-testid") !== ZU_QR_MAIN_PANE_TESTID) continue;
-        var sid = nodes[i].getAttribute("data-session-id");
-        return sid ? String(sid) : "";
-      }
+      var pane = document.querySelector('[data-testid="' + ZU_QR_MAIN_PANE_TESTID + '"]');
+      if (!pane) return "";
+      var sid = pane.getAttribute("data-session-id");
+      return sid ? String(sid) : "";
     } catch (e) { zuQarFail(); }
     return "";
   }
@@ -66636,7 +66650,10 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v866";   // v865 old → v866 new（SnowFX 5.1「Living Snow World」：主题目录 snowtale 1.3.2→1.5.3——两侧自然雪丘改真实质量域（heights，edgeBank/bankTick 地形线退役）、
+    var VERSION = "v867";   // v866 old → v867 new（DOM 性能批：状态条与浮层的重复读写减负——额度续跑精确查任务条与主面板、报错重试与额度横幅的观察器只在空闲时预过滤，
+    
+    
+    
     
     
     

@@ -1301,6 +1301,7 @@
     var ev = opts && opts.ev;
     var now = Date.now();
     actor.dragging = false;
+    if (typeof actor.dragWinOff === "function") { try { actor.dragWinOff(); } catch (eW) { } }   // 拖拽期的 window 指针对随手势结束解绑
     actor.springMode = false;
     actor.dragLastCX = null;   // 增量基准随手势结束归零，下次 onDown 重起算
     actor.dragLastCY = null;
@@ -2099,7 +2100,7 @@
       happyUntil: 0, squashUntil: 0, pokeUntil: 0, pokePose: "", tickleUntil: 0, wakeUntil: 0,
       extraUntil: 0, extraPose: "", theaterUntil: 0, theaterPose: "",
       nextExtraAt: Date.now() + (isMini ? 2000 : 2600 + idx * 1800),
-      asleep: false, lastActiveAt: Date.now(), dragging: false, dragMoved: false,
+      asleep: false, lastActiveAt: Date.now(), dragging: false, dragMoved: false, dragWinBound: false,
       dragStartX: 0, dragStartY: 0, dragBaseX: 0, dragBaseY: 0, moveSamples: [], sym: "", clicks: [],
       // sprite 接线字段：adapter 就绪前不绘制
       adapter: null, slotState: "", spriteDirty: true, lastDrawKey: "", lastRectKey: "",
@@ -2127,6 +2128,7 @@
       }
       var move = actor.thinkingMove;
       actor.dragging = true;
+      dragWinOn();   // 进入拖拽才挂 window 指针对（捕获失败时拖拽仍靠它跟手）
       actor.flying = false;
       actor.floorJump = null;
       actor.dragMoved = false;
@@ -2490,9 +2492,22 @@
     el.addEventListener("lostpointercapture", onDragCancel);
     el.addEventListener("pointerenter", onHoverEnter);
     el.addEventListener("pointerleave", onHoverLeave);
-    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    /* window 指针对（move/up）只在拖拽进行期间挂着：按下进入拖拽时绑（onDown），EndDrag 与 cleanup 幂等解绑——
+     * 空闲 actor 零 window 监听（摆件手势 habDown 同款纪律）。每只 actor 各自一对闭包，不设全局单槽。 */
+    var dragWinOn = function () {
+      if (actor.dragWinBound || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
+      actor.dragWinBound = true;
+    };
+    var dragWinOff = function () {
+      actor.dragWinBound = false;
+      if (typeof window === "undefined" || typeof window.removeEventListener !== "function") return;
+      try { window.removeEventListener("pointermove", onMove); } catch (e) { }
+      try { window.removeEventListener("pointerup", onUp); } catch (e) { }
+    };
+    actor.dragWinOff = dragWinOff;
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
       actor.cleanup = function () {
         zuMascotSlingUiRemove(actor);
         if (zuMascotHoverActor === actor) zuMascotHoverActor = null;   // 键盘 T/S 门：防悬空引用（C §6）
@@ -2510,8 +2525,7 @@
         try { el.removeEventListener("lostpointercapture", onDragCancel); } catch (e) { }
         try { el.removeEventListener("pointerenter", onHoverEnter); } catch (e) { }
         try { el.removeEventListener("pointerleave", onHoverLeave); } catch (e) { }
-        try { window.removeEventListener("pointermove", onMove); } catch (e) { }
-        try { window.removeEventListener("pointerup", onUp); } catch (e) { }
+        dragWinOff();
         actor.torndown = true;
         if (actor.adapter) { try { actor.adapter.dispose(); } catch (e2) { } actor.adapter = null; }
       };

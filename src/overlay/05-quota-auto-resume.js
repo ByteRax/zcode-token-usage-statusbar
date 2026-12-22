@@ -211,23 +211,22 @@
     try { return !!region.querySelector(ZU_QR_SEND_SEL); } catch (e) { return false; }
   }
   /* 侧栏会话项 LI[data-testid="task-item-<sid>"]（宿主行 onClick 即选中会话；合成 click 的 detail 为 0，
-   * 不被「双击第二击」分支吞掉）。 */
+   * 不被「双击第二击」分支吞掉）。sid 过白名单后才拼进属性选择器（白名单内无引号/方括号），
+   * 文档序首个匹配；找不到返回 null。 */
   function zuQarItem(sid) {
     if (!zuQarValidSid(sid)) return null;
-    try {
-      var items = document.querySelectorAll("[data-testid]"), want = "task-item-" + sid, i;
-      for (i = 0; i < items.length; i++) if (items[i].getAttribute("data-testid") === want) return items[i];
-    } catch (e) { zuQarFail(); }
+    try { return document.querySelector('[data-testid="task-item-' + sid + '"]') || null; }
+    catch (e) { zuQarFail(); }
     return null;
   }
+  /* 宿主主窗格（ZU_QR_MAIN_PANE_TESTID 与 data-session-id 同节点）当前会话 sid：
+   * 精确命中的首个节点上读；窗格缺席或无该属性返回空串。 */
   function zuQarMainSid() {
     try {
-      var nodes = document.querySelectorAll("[data-testid]"), i;
-      for (i = 0; i < nodes.length; i++) {
-        if (nodes[i].getAttribute("data-testid") !== ZU_QR_MAIN_PANE_TESTID) continue;
-        var sid = nodes[i].getAttribute("data-session-id");
-        return sid ? String(sid) : "";
-      }
+      var pane = document.querySelector('[data-testid="' + ZU_QR_MAIN_PANE_TESTID + '"]');
+      if (!pane) return "";
+      var sid = pane.getAttribute("data-session-id");
+      return sid ? String(sid) : "";
     } catch (e) { zuQarFail(); }
     return "";
   }

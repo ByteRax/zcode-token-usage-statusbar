@@ -321,7 +321,7 @@
   }
   function showRateTip(el) {
     if (stale() || !state.rateLine || (typeof supportsFeature === "function" && !supportsFeature("turnStatsLine")) || !isRateLine(el)) { hideRateTip(); return; }
-    rateTip.innerHTML = rateTipHTML();
+    zuHtmlSet(rateTip, rateTipHTML());   // 内容只随语言变：同内容重显零覆写（缓存对不上真实内容时照常重写）
     rateTip.style.display = "block";
     var r = el.getBoundingClientRect(), tw = rateTip.offsetWidth, th = rateTip.offsetHeight;
     var vw = window.innerWidth, vh = window.innerHeight;
@@ -3144,8 +3144,9 @@
    * 不跟随即指向错误位置）。额度 chip 与 git chip 同款固定在 composer 工具行，消息流滚动
    * 不移动它，豁免（v106）：思考中流式输出驱动聊天容器持续自动滚动，若一并收起则 tooltip
    * 悬停弹出即灭。quotaTip 由 mouseleave/blur/代际清理/开关关闭收起；chip 随宿主重建被
-   * 替换（无 mouseleave）由 scanRateLines 的 isConnected 健康检查兜底。 */
-  function hideTipsOnScroll() { hideRateTip(); }
+   * 替换（无 mouseleave）由 scanRateLines 的 isConnected 健康检查兜底。
+   * 浮层没开（rateTipFor 为空）时不写隐藏样式：流式自动滚动每一拍都进本回调，空写只是白跑样式解析。 */
+  function hideTipsOnScroll() { if (rateTipFor) hideRateTip(); }
   window.addEventListener("scroll", hideTipsOnScroll, true);
   /* v88：扫描与心跳统一 0.5s（用户要求计时 0.5s 步进；富文本重试上限同步放大保持 ~12s 等库窗口） */
   var rateScanTimer = setInterval(scanRateLines, 500);

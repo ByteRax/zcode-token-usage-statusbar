@@ -451,7 +451,8 @@ test('pets stay on the row floor in the middle and on both sides (v847 single-le
   assert.ok(a.x >= 120 && a.x + a.w <= 286, 'automatic position is above the buttons');
   assert.equal(rec.stage.style.left, undefined); assert.equal(rec.stage.style.right, undefined);
   const down = a.el._listeners.find(e => e.type === 'pointerdown').fn;
-  const move = h.winListeners.find(e => e.type === 'pointermove').fn;
+  // window 指针对在按下进入拖拽后才挂（空闲 actor 零 window 监听）：调用时再取
+  const move = ev => h.winListeners.find(e => e.type === 'pointermove').fn(ev);
   const cancel = a.el._listeners.find(e => e.type === 'pointercancel').fn;
   const drop = dx => {
     down({ button: 0, preventDefault() {}, clientX: 0, clientY: 0 });
@@ -537,7 +538,8 @@ test('GLM code sparkles are exclusive, animated and triggered by four clicks', (
   const rec = [...h.ctx.zuMascotStages.values()][0];
   const actor = rec.actors[0];
   const down = actor.el._listeners.find(e => e.type === 'pointerdown').fn;
-  const up = h.winListeners.find(e => e.type === 'pointerup').fn;
+  // window 指针对在按下进入拖拽后才挂（空闲 actor 零 window 监听）：调用时再取
+  const up = ev => h.winListeners.find(e => e.type === 'pointerup').fn(ev);
   for (let i = 0; i < 4; i++) { down({ button: 0, preventDefault() {}, clientX: 0, clientY: 0 }); up({ clientX: 0 }); }
   assert.ok(actor.glmCodeUntil > Date.now());
   const p = h.ctx.ZU_MASCOT_ATLAS.props;
@@ -606,7 +608,8 @@ test('a long task keeps animating on a tower across repeated composer attachment
   assert.ok(['thinking', 'idle-look', 'idle'].includes(frames.get('glm').pose), 'animation keeps running naturally');
 
   const down = glm.el._listeners.find(e => e.type === 'pointerdown').fn;
-  const up = h.winListeners.find(e => e.type === 'pointerup').fn;
+  // window 指针对在按下进入拖拽后才挂（空闲 actor 零 window 监听）：调用时再取
+  const up = ev => h.winListeners.find(e => e.type === 'pointerup').fn(ev);
   const point = { button: 0, clientX: 0, clientY: 0, preventDefault() {} };
   down(point);
   ctx.zuMascotRenderStage(rec);
@@ -826,6 +829,90 @@ test('hidden document stops the tick; becoming visible resumes it (F-01 backgrou
   assert.ok(live.size >= 1, 'tick timer re-armed after visible resume');
   h.ctx.zuMascotDispose();
   assert.equal(live.size, 0);
+});
+
+test('拖拽 window 指针对按下才挂：8 只空闲宠物零 window 拖拽监听；拖拽中恰一对；各出口解绑；反复拖拽后回到基线', () => {
+  const h = createHarness({ mascotRoster: { c: 1, k: 1, d: 1, w: 1, m: 1, g: 1 } });
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer);
+  const rec = [...h.ctx.zuMascotStages.values()][0];
+  assert.ok(rec.actors.length >= 8, `夹具：至少 8 只（实际 ${rec.actors.length}）`);
+  const dragPair = () => h.winListeners.filter((e) => e.type === 'pointermove' || e.type === 'pointerup');
+  const ptr = (id, x, y) => ({ button: 0, pointerId: id, clientX: x, clientY: y, preventDefault() {} });
+  assert.equal(dragPair().length, 0, '空闲：8 只宠物零 window 拖拽监听');
+  const a = rec.actors[0];
+  const on = (type) => a.el._listeners.find((e) => e.type === type).fn;
+  /* 拖拽中恰一对，且是这只 actor 自己的闭包：move 跟手、up 结束并解绑 */
+  on('pointerdown')(ptr(1, 0, 0));
+  assert.equal(dragPair().length, 2, '拖拽中恰一对');
+  dragPair().find((e) => e.type === 'pointermove').fn({ clientX: 30, clientY: 0 });
+  assert.equal(a.dragMoved, true, '拖拽跟手');
+  dragPair().find((e) => e.type === 'pointerup').fn({ clientX: 30, clientY: 0 });
+  assert.equal(a.dragging, false, '抬起结束拖拽');
+  assert.equal(dragPair().length, 0, '抬起即解绑');
+  /* 重复按下不重复注册 */
+  on('pointerdown')(ptr(2, 0, 0)); on('pointerdown')(ptr(2, 0, 0));
+  assert.equal(dragPair().length, 2, '重复按下仍只有一对');
+  on('pointercancel')();
+  assert.equal(a.dragging, false);
+  assert.equal(dragPair().length, 0, 'pointercancel 解绑');
+  on('pointerdown')(ptr(3, 0, 0));
+  on('lostpointercapture')();
+  assert.equal(dragPair().length, 0, 'lostpointercapture 解绑');
+  /* 页面隐藏：tick 里的全量收口 */
+  on('pointerdown')(ptr(4, 0, 0));
+  assert.equal(dragPair().length, 2);
+  h.ctx.zuDocHidden = () => true;
+  h.ctx.zuMascotTick();
+  assert.equal(a.dragging, false, '隐藏取消拖拽');
+  assert.equal(dragPair().length, 0, '隐藏出口解绑');
+  h.ctx.zuDocHidden = () => false;
+  /* 拖拽中 dispose */
+  on('pointerdown')(ptr(5, 0, 0));
+  h.ctx.zuMascotDispose();
+  assert.equal(a.dragging, false, 'dispose 取消拖拽');
+  assert.equal(dragPair().length, 0, 'dispose 解绑');
+  /* 拖拽中单只移除（cleanup 兜底） */
+  const h3 = createHarness({ mascotRoster: { g: 1 } });
+  h3.ctx.zuMascotBoot(); h3.ctx.zuMascotNotify(h3.composer);
+  const a3 = [...h3.ctx.zuMascotStages.values()][0].actors[0];
+  a3.el._listeners.find((e) => e.type === 'pointerdown').fn(ptr(6, 0, 0));
+  assert.equal(h3.winListeners.filter((e) => e.type === 'pointermove' || e.type === 'pointerup').length, 2);
+  a3.cleanup();
+  assert.equal(h3.winListeners.filter((e) => e.type === 'pointermove' || e.type === 'pointerup').length, 0, 'cleanup 兜底解绑');
+  h3.ctx.zuMascotDispose();
+  /* 反复拖拽后回到基线 */
+  const h2 = createHarness({ mascotRoster: { g: 1 } });
+  h2.ctx.zuMascotBoot(); h2.ctx.zuMascotNotify(h2.composer);
+  const a2 = [...h2.ctx.zuMascotStages.values()][0].actors[0];
+  const down2 = a2.el._listeners.find((e) => e.type === 'pointerdown').fn;
+  const before = h2.winListeners.length;
+  for (let i = 0; i < 6; i++) {
+    down2(ptr(10 + i, 0, 0));
+    const pair = h2.winListeners.filter((e) => e.type === 'pointermove' || e.type === 'pointerup');
+    assert.equal(pair.length, 2, `第 ${i + 1} 次拖拽：恰一对`);
+    pair.find((e) => e.type === 'pointermove').fn({ clientX: 20 + i, clientY: 0 });
+    pair.find((e) => e.type === 'pointerup').fn({ clientX: 20 + i, clientY: 0 });
+    assert.equal(h2.winListeners.length, before, `第 ${i + 1} 次拖拽后回到基线`);
+  }
+  h2.ctx.zuMascotDispose();
+  assert.equal(h2.winListeners.length, 0);
+});
+
+test('多指基线不变：两只同时拖拽时任意一次抬起都结束全部拖拽（各 actor 自己的一对闭包，无全局单槽）', () => {
+  const h = createHarness({ mascotRoster: { g: 1, k: 1 } });
+  h.ctx.zuMascotBoot(); h.ctx.zuMascotNotify(h.composer);
+  const [a, b] = [...h.ctx.zuMascotStages.values()][0].actors;
+  const ptr = (id) => ({ button: 0, pointerId: id, clientX: 0, clientY: 0, preventDefault() {} });
+  a.el._listeners.find((e) => e.type === 'pointerdown').fn(ptr(1));
+  b.el._listeners.find((e) => e.type === 'pointerdown').fn(ptr(2));
+  assert.equal(a.dragging, true); assert.equal(b.dragging, true);
+  const pair = h.winListeners.filter((e) => e.type === 'pointermove' || e.type === 'pointerup');
+  assert.equal(pair.length, 4, '两只各一对');
+  for (const e of pair.filter((e) => e.type === 'pointerup')) e.fn({ clientX: 0, clientY: 0 });   // 一次 pointerup 派发给当时在册的全部 handler
+  assert.equal(a.dragging, false); assert.equal(b.dragging, false);
+  assert.equal(h.winListeners.filter((e) => e.type === 'pointermove' || e.type === 'pointerup').length, 0);
+  h.ctx.zuMascotDispose();
 });
 
 test('disabling removes stage, styles and listeners; mobileMode does not boot', () => {

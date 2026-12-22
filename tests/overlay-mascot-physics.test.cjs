@@ -212,12 +212,14 @@ function boot(h) {
 }
 
 function listeners(h, actor) {
+  // window 指针对（move/up）在按下进入拖拽后才挂、手势结束即解（空闲 actor 零 window 监听）：调用时再取
+  const win = (type) => h.winListeners.find((e) => e.type === type).fn;
   return {
     down: actor.el._listeners.find((e) => e.type === 'pointerdown').fn,
     cancel: actor.el._listeners.find((e) => e.type === 'pointercancel').fn,
     lost: actor.el._listeners.find((e) => e.type === 'lostpointercapture').fn,
-    move: h.winListeners.find((e) => e.type === 'pointermove').fn,
-    up: h.winListeners.find((e) => e.type === 'pointerup').fn,
+    move: (ev) => win('pointermove')(ev),
+    up: (ev) => win('pointerup')(ev),
     blur: h.winListeners.find((e) => e.type === 'blur'),
   };
 }
@@ -345,11 +347,12 @@ test('manual sleep: tap only wakes (requestSleepIntent) and never starts a drag 
   h.ctx.ZU_MASCOT_PC4_API.requestSleepIntent('native:g', 'manual', true, 'test');   // 入睡（乐观投影 intent=manual × enter）
   const intents = [];
   h.ctx.ZU_MASCOT_PC4_API.setSleepIntentHook((pk, intent, on, source) => intents.push([pk, intent, on, source]));
-  const { down, up } = listeners(h, actor);
+  const { down } = listeners(h, actor);
   down({ button: 0, pointerId: 1, clientX: 5, clientY: 5, preventDefault() {} });
   assert.equal(actor.dragging, false, 'manual-asleep press does not start a drag');
   assert.deepEqual(intents, [['native:g', 'manual', false, 'drag']], 'tap wakes via requestSleepIntent（petKey 是 V2 身份键，带 drag 来源标注）');
-  up({ clientX: 5, clientY: 5 });
+  // 没进拖拽就没挂 window 指针对：抬起时无监听可触发，比「监听空转」更直接地保证不计数
+  assert.equal(h.winListeners.filter((e) => e.type === 'pointermove' || e.type === 'pointerup').length, 0, 'waking tap binds no window drag pair');
   assert.equal(actor.clicks.length, 0, 'waking tap does not count');
   h.ctx.zuMascotDispose();
 });
@@ -696,14 +699,12 @@ function freePair(h) {
 }
 
 function freeListeners(h, frec, actor) {
-  // 双 sprite 夹具：window 指针监听按演员注册序一一对应，listeners() 的 find 只回第一个，会拿错人
-  const idx = frec.actors.indexOf(actor);
-  const moves = h.winListeners.filter((e) => e.type === 'pointermove');
-  const ups = h.winListeners.filter((e) => e.type === 'pointerup');
+  // window 指针对在按下进入拖拽后才挂：同屏只有被拖的那只在册，调用时取当前在册的那一对
+  const win = (type) => h.winListeners.find((e) => e.type === type).fn;
   return {
     down: actor.el._listeners.find((e) => e.type === 'pointerdown').fn,
-    move: moves[idx].fn,
-    up: ups[idx].fn,
+    move: (ev) => win('pointermove')(ev),
+    up: (ev) => win('pointerup')(ev),
   };
 }
 

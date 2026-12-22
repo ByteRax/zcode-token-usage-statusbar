@@ -359,8 +359,9 @@ test('endDrag: pointerup, pointercancel, lostpointercapture, blur, hidden and di
   glm.el.setPointerCapture = (id) => { captured = id; };
   glm.el.releasePointerCapture = (id) => { released.push(id); };
   const down = (pid) => glm.el._listeners.find((e) => e.type === 'pointerdown').fn({ button: 0, pointerId: pid, clientX: 0, clientY: 0, preventDefault() {} });
-  const up = h.winListeners.find((e) => e.type === 'pointerup');
-  const move = h.winListeners.find((e) => e.type === 'pointermove');
+  // window 指针对在按下进入拖拽后才挂（空闲 actor 零 window 监听）：调用时再取
+  const up = { fn: (ev) => h.winListeners.find((e) => e.type === 'pointerup').fn(ev) };
+  const move = { fn: (ev) => h.winListeners.find((e) => e.type === 'pointermove').fn(ev) };
 
   down(5);
   assert.equal(glm.dragging, true);
@@ -438,15 +439,17 @@ test('free placement: one window stage for all keys, clamped, avoids composer, a
   assert.equal(h.ctx.zuMascotFreeRec.actors.length, 3, 'repeated notify does not duplicate actors');
 
   // 拖拽结束：至多一次 setConfig，位置写回 freePositions（sprite 是第三个 actor，取它自己的窗口级句柄）
-  const moves = h.winListeners.filter((e) => e.type === 'pointermove');
-  const ups = h.winListeners.filter((e) => e.type === 'pointerup');
-  const move = moves[2];
-  const up = ups[2];
-  assert.ok(move && up, 'sprite actor has its own window drag handlers');
+  // window 指针对在按下进入拖拽后才挂（空闲 actor 零 window 监听）：调用时取当前在册的那一对
+  const move = { fn: (ev) => h.winListeners.find((e) => e.type === 'pointermove').fn(ev) };
+  const up = { fn: (ev) => h.winListeners.find((e) => e.type === 'pointerup').fn(ev) };
+  const dragPair = () => h.winListeners.filter((e) => e.type === 'pointermove' || e.type === 'pointerup').length;
+  assert.equal(dragPair(), 0, 'idle sprite actor carries no window drag pair');
   spriteActor.el._listeners.find((e) => e.type === 'pointerdown').fn({ button: 0, pointerId: 3, clientX: 100, clientY: 100, preventDefault() {} });
+  assert.equal(dragPair(), 2, 'sprite actor binds its own window drag pair on drag start');
   move.fn({ clientX: 160, clientY: 120 });
   up.fn({ clientX: 160, clientY: 120 });
   assert.equal(spriteActor.dragging, false);
+  assert.equal(dragPair(), 0, 'drag end unbinds the pair');
   assert.equal(h.setConfigCalls.length, 1, 'exactly one config write per drag');
   const patch = h.setConfigCalls[0];
   assert.equal(patch.freePositions['local-demo'].nx >= 0 && patch.freePositions['local-demo'].nx <= 1, true);
@@ -524,7 +527,7 @@ test('no capability flag: zero probes, zero subscriptions, zero extra window lis
   assert.equal(h.probeCalls.length, 0, 'capability gate keeps the client cold');
   assert.equal(h.subs.length, 0);
   assert.equal(h.winListeners.filter((e) => e.type === 'blur').length, 0, 'no pet UI listeners without sprite actors');
-  assert.equal(h.winListeners.length - before, 4, 'only the pre-existing per-actor pair plus storage/focus');
+  assert.equal(h.winListeners.length - before, 2, 'only storage/focus: idle actors carry no window drag pair');
   h.ctx.zuMascotDispose();
   assert.equal(h.winListeners.length, 0);
 });
@@ -683,8 +686,9 @@ test('R1-12: dragLastCX/CY reset on pointerdown and endDrag prevents false rever
   const actor = rec.actors[0];
   const ad = spriteOf(actor);
   const down = actor.el._listeners.find((e) => e.type === 'pointerdown').fn;
-  const move = h.winListeners.find((e) => e.type === 'pointermove').fn;
-  const up = h.winListeners.find((e) => e.type === 'pointerup').fn;
+  // window 指针对在按下进入拖拽后才挂：调用时再取
+  const move = (ev) => h.winListeners.find((e) => e.type === 'pointermove').fn(ev);
+  const up = (ev) => h.winListeners.find((e) => e.type === 'pointerup').fn(ev);
 
   down({ button: 0, pointerId: 1, clientX: 100, clientY: 100, preventDefault() {} });
   move({ clientX: 500, clientY: 100 });
@@ -1068,8 +1072,9 @@ test('R2-08: cancelled free-mode drag (blur / pointercancel / hidden / dispose) 
   const actor = h.ctx.zuMascotFreeRec.actors[0];
   const down = actor.el._listeners.find((e) => e.type === 'pointerdown').fn;
   const cancel = actor.el._listeners.find((e) => e.type === 'pointercancel').fn;
-  const move = h.winListeners.find((e) => e.type === 'pointermove').fn;
-  const up = h.winListeners.find((e) => e.type === 'pointerup').fn;
+  // window 指针对在按下进入拖拽后才挂：调用时再取
+  const move = (ev) => h.winListeners.find((e) => e.type === 'pointermove').fn(ev);
+  const up = (ev) => h.winListeners.find((e) => e.type === 'pointerup').fn(ev);
   const blur = h.winListeners.find((e) => e.type === 'blur').fn;
 
   // blur 取消不落盘

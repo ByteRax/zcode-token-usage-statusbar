@@ -167,6 +167,7 @@ function docStub(body) {
   return {
     body,
     querySelectorAll: (sel) => body.querySelectorAll(sel),
+    querySelector: (sel) => body.querySelectorAll(sel)[0] || null,
     addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
     removeEventListener(type, fn) { listeners[type] = (listeners[type] || []).filter((f) => f !== fn); },
     _listeners: listeners,
@@ -1164,6 +1165,29 @@ test('自动切会话：空闲后点侧栏项，会话区挂出即走发送链�
   assert.equal(sb.zuQarBackT, 0, '切回定时器结算后清');
   sb.zuQarProcess(Date.now());   // 会话库还没来得及落新消息，快照仍列出它
   assert.equal(sb.zuQarEntries.length, 0, '冷却期内不重新武装（库滞后不等于再次中断）');
+});
+
+test('自动切会话：侧栏项与主窗格走精确选择器，正常路径不枚举全页 [data-testid]', () => {
+  // 侧栏里另有不同 SID 的会话项（cur / other），主窗格带 v4-session-pane-workspace-main
+  const { w, sb } = worldSandbox({ extra: ['session_other'] });
+  const calls = [];
+  const doc = sb.document;
+  for (const m of ['querySelectorAll', 'querySelector']) {
+    const orig = doc[m];
+    doc[m] = function (sel) { calls.push(sel); return orig.call(this, sel); };
+  }
+  idle(sb);
+  sb.zuQarProcess(Date.now());
+  // 行为与全页枚举版一致：首匹配仍点到目标会话项，前台 sid 仍取自主窗格节点
+  assert.equal(w.items.session_goal._clicked, 1, '点到目标会话项');
+  assert.equal(w.items.session_cur._clicked, 0, '不误点别的会话项');
+  assert.equal(w.items.session_other._clicked, 0, '不误点别的会话项');
+  assert.equal(w.main.getAttribute('data-session-id'), 'session_goal');
+  assert.equal(sb.zuQarEntries[0].navPrev, 'session_cur', '主窗格 sid 取自精确命中的节点');
+  assert.equal(sb.FATAL.qrErr, undefined);
+  assert.equal(calls.filter((s) => s === '[data-testid]').length, 0, '全页 [data-testid] 枚举为零');
+  assert.ok(calls.includes('[data-testid="task-item-session_goal"]'), '按 sid 精确查侧栏项');
+  assert.ok(calls.includes('[data-testid="v4-session-pane-workspace-main"]'), '精确查主窗格');
 });
 
 test('切换后用户在中断会话里打了字：不发、不清用户输入，没发成立即切回原会话', () => {
