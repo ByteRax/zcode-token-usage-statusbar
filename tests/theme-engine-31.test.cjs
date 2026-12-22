@@ -1365,9 +1365,16 @@ test("修不好的坏锁：盘上清单变了（补回、同名重写成完好�
   const l3 = await z.s.list();
   assert.equal(l3.diagnostics.corruptLocks, 0, "同字数的重写后重建");
   assert.ok(lockOk(z.s.memfs.readFileSync(ASSETS + "/locks/" + z.bName).toString()));
+  /* ④ 清单同名重写、修改时间没变、只有字数变了：靠大小发现 */
+  const w = await unrepairedLock("truncate");
+  w.s.memfs.writeFileSync(ASSETS + "/catalog/8.json", w.s.b8.bytes);
+  w.s.memfs.setMtime(ASSETS + "/catalog/8.json", w.s.clock.t);   // 与坏文件同一个修改时间
+  const l4 = await w.s.list();
+  assert.equal(l4.diagnostics.corruptLocks, 0, "只有字数变的重写后重建");
+  assert.ok(lockOk(w.s.memfs.readFileSync(ASSETS + "/locks/" + w.bName).toString()));
 });
 
-test("配置一度读不出：其间试过一次重建的坏锁，配置恢复后（签名里的 revision 变了）会再试并按配置里的锁重建", async () => {
+test("配置一度读不出：其间试过一次重建的坏锁，配置恢复成可读后会再试并按配置里的锁重建", async () => {
   const s = setup();
   const a = await s.installSnow(s.wcA);
   const up = await s.updateToB(s.wcA);
@@ -1378,14 +1385,56 @@ test("配置一度读不出：其间试过一次重建的坏锁，配置恢复�
   s.memfs.unlinkSync(ASSETS + "/catalog/8.json");   // 本地清单没了：配置文档里的锁是唯一剩下的可信来源
   s.memfs.writeFileSync(ASSETS + "/locks/" + bName, "{\"schema\":1,\"themeId\":");
   s.memfs.setMtime(ASSETS + "/locks/" + bName, s.clock.t);
+  const objects = s.files("objects");
   let down = true;
   s.restart(Object.assign({}, s.store, { get() { return down ? { ok: false, error: "io_error" } : s.store.get(); } }));   // 这一域代里配置先读不出
+  assert.deepEqual(s.files("objects"), objects, "读不出期间启动维护不回收对象（失败关闭）");
   await s.list();   // 配置仍读不出：这次扫描试过了，只是拿不到配置里的锁
   assert.equal(lockOk(s.memfs.readFileSync(ASSETS + "/locks/" + bName).toString()), null, "没有可信来源：重建不了");
   down = false;
   const l1 = await s.list();
   assert.equal(l1.diagnostics.corruptLocks, 0, "配置恢复后重建");
   assert.ok(lockOk(s.memfs.readFileSync(ASSETS + "/locks/" + bName).toString()));
+});
+
+test("先读到过配置、之后读不出时坏锁才试失败：配置恢复后同样再试并重建（不按 revision 记）", async () => {
+  const s = setup();
+  const a = await s.installSnow(s.wcA);
+  const up = await s.updateToB(s.wcA);
+  const trial = await s.untilTrial(s.wcA, up.operationId);
+  assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: up.operationId, token: trial.token })).ok, true);
+  await s.waitTerminal(up.operationId);
+  const bName = s.doc().lock.digest + ".json";
+  let down = false;
+  s.restart(Object.assign({}, s.store, { get() { return down ? { ok: false, error: "io_error" } : s.store.get(); } }));
+  await s.list();   // 本代先正常读到配置
+  down = true;
+  s.memfs.unlinkSync(ASSETS + "/catalog/8.json");
+  s.memfs.writeFileSync(ASSETS + "/locks/" + bName, "{\"schema\":1,\"themeId\":");
+  s.memfs.setMtime(ASSETS + "/locks/" + bName, s.clock.t);
+  await s.list();   // 读不出期间扫描：试过、拿不到配置里的锁
+  assert.equal(lockOk(s.memfs.readFileSync(ASSETS + "/locks/" + bName).toString()), null, "读不出期间重建不了");
+  down = false;
+  const l1 = await s.list();   // 配置恢复：revision 没变，只是又能读出了
+  assert.equal(l1.diagnostics.corruptLocks, 0, "恢复可读后重建");
+  assert.ok(lockOk(s.memfs.readFileSync(ASSETS + "/locks/" + bName).toString()));
+});
+
+test("配置读不出时维护回收什么都不删（失败关闭）：恢复后活动主题照常载入", async () => {
+  const s = setup();
+  const a = await s.installSnow(s.wcA);
+  await s.stageB(s.wcA);   // 预取 B：盘上两把锁（活动 A、更新的 B），B 是每主题最新锁
+  const pf = await s.req(s.wcA, { action: "theme-prefetch", themeId: "snowtale", expectedRevision: s.doc().revision });
+  await s.waitTerminal(pf.operationId);
+  const locks = s.files("locks"), objects = s.files("objects");
+  let down = true;
+  s.restart(Object.assign({}, s.store, { get() { return down ? { ok: false, error: "io_error" } : s.store.get(); } }));   // 启动维护在配置读不出时跑
+  assert.deepEqual(s.files("locks"), locks, "锁文件一个不少（活动的 A 不是「每主题最新」，照常回收会把它删掉）");
+  assert.deepEqual(s.files("objects"), objects, "对象一个不少");
+  down = false;
+  const l1 = await s.list();
+  assert.equal(l1.diagnostics.corruptLocks, 0);
+  assert.equal((await s.req(s.wcA, { action: "theme-load", themeId: "snowtale", lang: "zh", tokens: TOKENS })).ok, true, "活动主题照常载入");
 });
 
 test("修不好的坏锁：坏锁文件换了别的坏内容会再试一次（仍重建不了），之后不再试", async () => {

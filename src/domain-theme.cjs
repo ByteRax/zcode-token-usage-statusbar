@@ -164,11 +164,11 @@
  return out;
  }
  let lockRepairs = 0;   // 最近一次扫描重建／归位的锁数（诊断用）
- /* 本代已试过重建且失败的坏锁：键＝文件名:大小:mtime + 可信来源签名（域最近读到的配置 revision、盘上清单各文件的名字／大小／修改时间）——
-  * 文件与可信来源都没变就不再重试（读路径不反复读配置与清单）；清单后来补回、同名重写，或配置一度读不出之后恢复，签名变了会再试一次。
-  * revision 统一取域最近读到的值，不按调用方手里的文档分键；它进签名只为认出「上一次试的时候配置读不出」（缺了最主要的可信来源）——
-  * 配置换锁本身不会让坏锁变得可修：写进配置的锁都先过了载入核对 */
- let docRevSeen;   // 域最近一次读到的配置 revision（读不出时保持不变；从未读到为 undefined）
+ /* 本代已试过重建且失败的坏锁：键＝文件名:大小:mtime + 可信来源签名（域最近一次读配置是否成功、盘上清单各文件的名字／大小／修改时间）——
+  * 文件与可信来源都没变就不再重试（读路径不反复读配置与清单）；清单后来补回、同名重写，或配置从读不出恢复成可读，签名变了会再试一次。
+  * 只记「读没读得出」不记 revision：读不出时缺了最主要的可信来源（文档里的锁），恢复后就该再试；可读期间配置换锁不会让坏锁变得可修
+  * （写进配置的锁都先过了载入核对），每次配置写入不必多试 */
+ let docOk;   // 域最近一次读配置是否成功（读不出为 false；本代还没读过为 undefined）
  const badTried = new Map();
  function scanLocks() {
  const out = [], bad = [];
@@ -176,7 +176,7 @@
  /* 盘上清单签名：清单按序号落盘，同名文件可能从半截被重写成完好的，所以除了文件名还要大小与修改时间；盘上清单只有最近几份，逐个 lstat 便宜 */
  let srcSig = null;
  const sourceSig = () => {
- if (srcSig === null) srcSig = String(docRevSeen === undefined ? "-" : docRevSeen) + "|" + ls("catalog").sort().map((name) => { try { const l = fs.lstatSync(path.join(assetsRoot, "catalog", name)); return name + "@" + l.size + ":" + l.mtimeMs; } catch (e) { return name + "@-"; } }).join(",");
+ if (srcSig === null) srcSig = String(docOk) + "|" + ls("catalog").sort().map((name) => { try { const l = fs.lstatSync(path.join(assetsRoot, "catalog", name)); return name + "@" + l.size + ":" + l.mtimeMs; } catch (e) { return name + "@-"; } }).join(",");
  return srcSig;
  };
  let scanCats = null;   // 本次扫描读到的盘上清单（按需、只读一遍）
@@ -545,8 +545,8 @@
   * get(schemas) 在内存里补齐旧代设置并应答新文档，随后这里节流发起一次 CAS 事务把迁移原子写回；
   * 写回成功才 broadcastTheme（窗口看到的快照与盘上逐字节一致）。节流：同一签名只发一次，
   * 失败 5 s 后随下一次读取重试（迁移应答始终是内存补齐的，写回失败不影响本进程行为，原存盘不动）。 */
- const sawRev = (got) => { if (got && got.ok && got.doc) docRevSeen = got.doc.revision; return got; };   // 域读配置的两个入口都经这里记下 revision（坏锁重试签名用）
- const rawDoc = () => sawRev(themeStore.get());
+ const sawDoc = (got) => { docOk = !!(got && got.ok); return got; };   // 域读配置的两个入口都经这里记下「读没读得出」（坏锁重试签名用；读不出要记成 false，恢复后才会再试）
+ const rawDoc = () => sawDoc(themeStore.get());
  /* 热换安全（SnowFX 4.1 本机部署）：contract／store 由冷层 inject-main 在启动时加载并作为服务注入，域可以先于它们换代——
   * 运行中的旧 store／contract 没有 migrate(schemas)／migrateSettings。能力探测：旧服务在时迁移整体不跑，文档原样应答、
   * 旧代主题照常服务；新的 contract／store 落盘后待完全重启，届时迁移自然生效。 */
@@ -568,7 +568,7 @@
  }, () => {});
  }
  }
- return sawRev(got);
+ return sawDoc(got);
  };
  /* 清单拉取在途合并：同一时刻的多次拉取（双窗口同时首装、自动同步与手动检查撞车）共用一次网络；失败后自动同步按
   * 次数退避（30 秒→2 分钟→10 分钟→1 小时，记在 health.sync），手动路径的任何一次成功拉取都清掉退避（R09）。 */
@@ -848,6 +848,7 @@
   * 坏锁的引用关系无法确认：其正文里出现过的对象摘要一律保留（推迟清理，不因解析失败误删可能仍被使用的共享资源），
   * 有坏锁在时清单文件也不清（留作日后重建的来源）。返回实际删掉的对象摘要（卸载按它核算释放字节）。 */
  function gc(doc, drop) {
+ if (!doc) return new Map();   // 配置读不出：文档里的活动锁与回滚锚点都看不到，照常回收会把在用版本当「没人引用」删掉——失败关闭，什么都不删
  const scan = scanLocks(), files = scan.ok, anchors = [], add = (l) => { if (l && str(l.digest) && HEX.test(l.digest)) anchors.push(l); };
  add(doc && doc.lock);
  if (!(drop && doc && doc.previous && doc.previous.themeId === drop)) add(doc && doc.previous); // 被显式删除的主题不再当回滚锚点

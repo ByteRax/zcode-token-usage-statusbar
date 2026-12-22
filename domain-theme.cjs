@@ -168,7 +168,7 @@
 
 
 
- let docRevSeen;   
+ let docOk;   
  const badTried = new Map();
  function scanLocks() {
  const out = [], bad = [];
@@ -176,7 +176,7 @@
   
  let srcSig = null;
  const sourceSig = () => {
- if (srcSig === null) srcSig = String(docRevSeen === undefined ? "-" : docRevSeen) + "|" + ls("catalog").sort().map((name) => { try { const l = fs.lstatSync(path.join(assetsRoot, "catalog", name)); return name + "@" + l.size + ":" + l.mtimeMs; } catch (e) { return name + "@-"; } }).join(",");
+ if (srcSig === null) srcSig = String(docOk) + "|" + ls("catalog").sort().map((name) => { try { const l = fs.lstatSync(path.join(assetsRoot, "catalog", name)); return name + "@" + l.size + ":" + l.mtimeMs; } catch (e) { return name + "@-"; } }).join(",");
  return srcSig;
  };
  let scanCats = null;   
@@ -545,8 +545,8 @@
 
 
 
- const sawRev = (got) => { if (got && got.ok && got.doc) docRevSeen = got.doc.revision; return got; };   
- const rawDoc = () => sawRev(themeStore.get());
+ const sawDoc = (got) => { docOk = !!(got && got.ok); return got; };   
+ const rawDoc = () => sawDoc(themeStore.get());
  
 
 
@@ -568,7 +568,7 @@
  }, () => {});
  }
  }
- return sawRev(got);
+ return sawDoc(got);
  };
  
 
@@ -848,6 +848,7 @@
 
 
  function gc(doc, drop) {
+ if (!doc) return new Map();   
  const scan = scanLocks(), files = scan.ok, anchors = [], add = (l) => { if (l && str(l.digest) && HEX.test(l.digest)) anchors.push(l); };
  add(doc && doc.lock);
  if (!(drop && doc && doc.previous && doc.previous.themeId === drop)) add(doc && doc.previous); 
