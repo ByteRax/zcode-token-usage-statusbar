@@ -51,7 +51,7 @@ async function evalInChrome(expression) {
      * （收口审查第三轮追查：这条用例此前只杀进程、从不删临时目录，每跑一次留一份 profile。） */
     const running = proc.exitCode === null && !proc.signalCode;
     if (running) proc.kill('SIGKILL');
-    if (running) await Promise.race([new Promise((resolve) => proc.once('exit', resolve)), delay(3000)]);
+    if (running) await new Promise((resolve) => { const timer = setTimeout(resolve, 3000); proc.once('exit', () => { clearTimeout(timer); resolve(); }); });   // 输给 exit 的定时器要清掉，否则把测试进程多拖 3 秒
     for (let i = 0; i < 3; i++) {
       try { fs.rmSync(temp, { recursive: true, force: true }); break; } catch (e) { await delay(200); }
     }

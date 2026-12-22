@@ -84,8 +84,13 @@ test("远端挡墙不拖慢 relax：带墙与不带墙的耗时在同量级", ()
   const a = mk(), b = mk();
   const wake = (pile) => pile.extract(300, 303, 0.05);
   wake(a); wake(b);
-  /* 每轮先叫醒（没有搬运时 relax 休眠），两侧做同样的全表扫描，只差一道墙的判定。 */
-  const t1 = timed(400, () => { wake(a); a.relax(); });
-  const t2 = timed(400, () => { wake(b); b.relax(undefined, 300); });
-  assert.ok(pct(t2, 0.5) < pct(t1, 0.5) * 2 + 0.01, "带墙 relax p50 " + pct(t2, 0.5).toFixed(4) + "ms vs 不带墙 " + pct(t1, 0.5).toFixed(4) + "ms");
+  /* 每轮先叫醒（没有搬运时 relax 休眠），两侧做同样的全表扫描，只差一道墙的判定。
+   * 两边交替计时、各取最快的一次：先后各量一段的话，机器满载时两段会落在不同的机器状态上
+   * （12-23 并行跑时实测 p50 0.0031 vs 0.0202 ms，单跑稳定通过）。 */
+  const t1 = [], t2 = [];
+  for (let i = 0; i < 400; i++) {
+    let t0 = process.hrtime.bigint(); wake(a); a.relax(); t1.push(Number(process.hrtime.bigint() - t0) / 1e6);
+    t0 = process.hrtime.bigint(); wake(b); b.relax(undefined, 300); t2.push(Number(process.hrtime.bigint() - t0) / 1e6);
+  }
+  assert.ok(Math.min(...t2) < Math.min(...t1) * 2 + 0.01, "带墙 relax 最快 " + Math.min(...t2).toFixed(4) + "ms vs 不带墙 " + Math.min(...t1).toFixed(4) + "ms");
 });

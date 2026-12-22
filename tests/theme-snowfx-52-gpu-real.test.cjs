@@ -68,7 +68,7 @@ async function inChrome(expressions) {
      * 仍删不掉也不让用例变红。 */
     const running = proc.exitCode === null && !proc.signalCode;
     if (running) proc.kill('SIGKILL');
-    if (running) await Promise.race([new Promise((resolve) => proc.once('exit', resolve)), delay(3000)]);
+    if (running) await new Promise((resolve) => { const timer = setTimeout(resolve, 3000); proc.once('exit', () => { clearTimeout(timer); resolve(); }); });   // 输给 exit 的定时器要清掉，否则把测试进程多拖 3 秒
     for (let i = 0; i < 3; i++) {
       try { fs.rmSync(temp, { recursive: true, force: true }); break; } catch (e) { await delay(200); }
     }

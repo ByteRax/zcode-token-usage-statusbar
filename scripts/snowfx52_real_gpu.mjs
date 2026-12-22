@@ -44,7 +44,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function cleanup(dir, proc) {
   if (proc && proc.exitCode === null && proc.signalCode === null) {
     try { proc.kill('SIGKILL'); } catch (e) { }
-    await Promise.race([new Promise((r) => proc.once('exit', r)), sleep(3000)]);
+    await new Promise((r) => { const timer = setTimeout(r, 3000); proc.once('exit', () => { clearTimeout(timer); r(); }); });
   }
   for (let i = 0; i < 3; i++) {
     try { rmSync(dir, { recursive: true, force: true }); return; } catch (e) { await sleep(200); }
