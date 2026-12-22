@@ -44,6 +44,7 @@
   var ZU_CER_LS_CLAIM = "zusage3.errRetryClaim";
   var ZU_CER_MINS = [1, 3, 5, 10, 15, 30];
   var zuCerT = 0, zuCerDeb = 0, zuCerObs = null, zuCerCount = 0;
+  var zuCerBannerCount = 0;           // 上次扫描见到的 1302 横幅数：为 0 且无条目＝完全空闲，观察器记录才允许预过滤
   var zuCerWho = String(Math.random());   // 本页面标识：发送认领据此区分窗口
   var zuCerEntries = [];              // {sid, region, banner, chip, fireAt, text, sending, abort}
   var zuCerCancelled = [];            // {sid, banner}：放弃本轮（预算耗尽等）记表的横幅本体在场期间不再武装
@@ -418,6 +419,7 @@
     var banners = null;
     try { banners = document.querySelectorAll(ZU_CER_BANNER_SEL); } catch (e) { }
     var list = banners ? banners : [];
+    if (banners) zuCerBannerCount = list.length;
     for (i = 0; i < list.length; i++) {
       var region = zuCerRegionOf(list[i]);
       if (!region) continue;
@@ -473,7 +475,36 @@
     zuCerT = setTimeout(zuCerTick, ZU_CER_TICK_MS);
     if (zuCerT && typeof zuCerT.unref === "function") zuCerT.unref();
   }
-  function zuCerScanDebounced() {
+  /* 观察器记录预过滤：只在完全空闲（无条目、上次扫描没见到 1302 横幅）时丢弃可以证明无关的记录——此时
+     zuCerScan 本就什么都不做（「每 10 拍强制重扫」的 tick 链只在有条目时才点着）。横幅在场或有条目时任何
+     记录都相关（条目清理靠「横幅不再匹配选择器」）。相关＝增删的节点是或含报错横幅（任意错误码：之后原地
+     改成 1302 时属性记录会再到）、横幅本体上的 data-error-code 属性记录、记录目标在横幅内；形状不全或空的
+     记录按相关处理（沿原路径对账）。 */
+  function zuCerNodeIsBanner(n) {
+    return !!n && n.nodeType === 1 && typeof n.getAttribute === "function" && n.getAttribute("data-testid") === "chat-error-banner";
+  }
+  function zuCerNodeHasBanner(n) {
+    return zuCerNodeIsBanner(n) || (!!n && n.nodeType === 1 && !!n.querySelector('[data-testid="chat-error-banner"]'));
+  }
+  function zuCerBatchRelevant(records) {
+    var i, r, k, nodes;
+    if (zuCerEntries.length || zuCerBannerCount || !records.length) return true;
+    try {
+      for (i = 0; i < records.length; i++) {
+        r = records[i];
+        if (r.type === "attributes") { if (zuCerNodeIsBanner(r.target)) return true; continue; }
+        if (r.target && r.target.closest && r.target.closest('[data-testid="chat-error-banner"]')) return true;
+        nodes = r.addedNodes;
+        if (!nodes || !r.removedNodes) return true;
+        for (k = 0; k < nodes.length; k++) if (zuCerNodeHasBanner(nodes[k])) return true;
+        nodes = r.removedNodes;
+        for (k = 0; k < nodes.length; k++) if (zuCerNodeHasBanner(nodes[k])) return true;
+      }
+    } catch (e) { return true; }
+    return false;
+  }
+  function zuCerScanDebounced(records) {
+    if (records && !zuCerBatchRelevant(records)) return;
     if (zuCerDeb || typeof setTimeout !== "function") return;
     zuCerDeb = setTimeout(function () {
       zuCerDeb = 0;

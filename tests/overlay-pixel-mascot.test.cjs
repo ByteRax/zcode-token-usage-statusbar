@@ -1499,3 +1499,67 @@ test('lift (v850 review): the fast-yield hook margin-bottom is folded into the r
   h.ctx.zuMascotPhysTick(1000);
   assert.equal(stage.style.top, '504px', 'lift change re-placed from cached host rect (600 - 40 - 56)');
 });
+
+/* 问询卡候选与 data-polite 写入（DOM 性能批）：同一同步总拍里避让（AdjustStage）与贴顶判定（CheckPolite）
+ * 共用一份候选列表，每拍至多查一次；拍外直调实时查。data-polite 只在值变化时写，几何隐藏的 hide 与礼貌值
+ * 一次成型（不再先摘再挂）。两处过滤条件（可见性＋水平重叠 / 高度＋56px）与菜单关闭当拍恢复照旧。 */
+test('问询卡候选同一同步拍只查一次（拍外直调实时查）；data-polite 同值零写，几何隐藏的 hide 一次成型', () => {
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  h.ctx.zuMascotBoot(); h.ctx.zuMascotNotify(h.composer);
+  const rec = [...h.ctx.zuMascotStages.values()][0];
+  const stage = rec.stage;
+  rec.host.getBoundingClientRect = () => ({ top: 524, left: 500, right: 1000, bottom: 700, width: 500, height: 176 });   // 宿主（输入卡）在窗口下半部
+  let cardQueries = 0, cards = [];
+  const realQSA = h.ctx.document.querySelectorAll;
+  h.ctx.document.querySelectorAll = (sel) => (sel === '[data-elicitation-dialog-card]' ? (cardQueries++, cards) : realQSA(sel));
+  const writes = { set: 0, remove: 0 };
+  const sa = stage.setAttribute.bind(stage), ra = stage.removeAttribute.bind(stage);
+  stage.setAttribute = function (k, v) { if (k === 'data-polite') writes.set++; return sa(k, v); };
+  stage.removeAttribute = function (k) { if (k === 'data-polite') writes.remove++; return ra(k); };
+  const tickRender = () => { rec.geo.dirty = true; rec.lastRenderAt = 0; h.ctx.zuMascotTick(); };   // 让本拍既重读几何又整帧渲染
+
+  /* 稳态（无卡无菜单）：几何门开着的 5 拍里，避让与贴顶判定合计每拍至多查一次候选；属性零写 */
+  tickRender();
+  assert.ok(rec.geo, '夹具：几何缓存已挂');
+  const q0 = cardQueries;
+  for (let i = 0; i < 5; i++) tickRender();
+  assert.equal(cardQueries - q0, 5, `每拍候选查询恰一次（5 拍实测 ${cardQueries - q0}）`);
+  assert.deepEqual({ ...writes }, { set: 0, remove: 0 }, '稳态 data-polite 零写');
+
+  /* 贴顶问询卡出现 → hide 只写一次；卡不动则零写；卡离开贴顶区 → 摘一次（菜单/卡关闭当拍恢复的契约不变） */
+  cards = [{ getClientRects: () => [{}], getBoundingClientRect: () => ({ top: 40, bottom: 300, left: 0, right: 1000, width: 1000, height: 260 }) }];
+  tickRender();
+  assert.equal(stage.getAttribute('data-polite'), 'hide', '贴顶卡：hide');
+  assert.deepEqual({ ...writes }, { set: 1, remove: 0 }, 'hide 只写一次');
+  for (let i = 0; i < 3; i++) tickRender();
+  assert.equal(stage.getAttribute('data-polite'), 'hide');
+  assert.deepEqual({ ...writes }, { set: 1, remove: 0 }, '卡不动：同值零写');
+  cards = [{ getClientRects: () => [{}], getBoundingClientRect: () => ({ top: 300, bottom: 500, left: 0, right: 1000, width: 1000, height: 200 }) }];
+  tickRender();
+  assert.equal(stage.getAttribute('data-polite'), null, '卡离开贴顶区：摘除');
+  assert.deepEqual({ ...writes }, { set: 1, remove: 1 }, '摘一次');
+
+  /* 几何隐藏（队列盒贴顶）且无菜单/卡：礼貌值本为空，终值仍是 hide——一次成型、稳态零写（原先每帧先摘再挂） */
+  cards = [];   // 问询卡都已消失，只剩队列盒
+  const queue = { getClientRects: () => [{}], getBoundingClientRect: () => ({ top: 10, bottom: 520, left: 500, right: 1000, width: 500, height: 510 }) };
+  const scope = { querySelector: (sel) => (sel === '[data-testid="v4-queue"]' ? queue : null) };
+  const closest0 = rec.host.closest;
+  rec.host.closest = (sel) => (sel === '[data-testid="v4-composer"]' ? scope : closest0.call(rec.host, sel));
+  tickRender();
+  assert.equal(rec.liftHidden, true, '夹具：队列盒贴顶 → 几何隐藏');
+  assert.equal(stage.getAttribute('data-polite'), 'hide', '几何隐藏：hide');
+  assert.deepEqual({ ...writes }, { set: 2, remove: 1 }, '几何隐藏的 hide 只写一次（不先摘再挂）');
+  for (let i = 0; i < 4; i++) tickRender();
+  assert.deepEqual({ ...writes }, { set: 2, remove: 1 }, '几何隐藏稳态：零写');
+  scope.querySelector = () => null;   // 队列盒消失
+  tickRender();
+  assert.equal(rec.liftHidden, false);
+  assert.equal(stage.getAttribute('data-polite'), null, '恢复可见');
+  rec.host.closest = closest0;
+
+  /* 拍外直调：候选实时查，不沿用总拍里那份 */
+  const q1 = cardQueries;
+  rec.geo.dirty = true;
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(cardQueries - q1, 2, '拍外直调：避让与贴顶判定各自实时查一次');
+});

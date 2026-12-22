@@ -10505,6 +10505,7 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
   var ZU_CER_LS_CLAIM = "zusage3.errRetryClaim";
   var ZU_CER_MINS = [1, 3, 5, 10, 15, 30];
   var zuCerT = 0, zuCerDeb = 0, zuCerObs = null, zuCerCount = 0;
+  var zuCerBannerCount = 0;           
   var zuCerWho = String(Math.random());   
   var zuCerEntries = [];              
   var zuCerCancelled = [];            
@@ -10879,6 +10880,7 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     var banners = null;
     try { banners = document.querySelectorAll(ZU_CER_BANNER_SEL); } catch (e) { }
     var list = banners ? banners : [];
+    if (banners) zuCerBannerCount = list.length;
     for (i = 0; i < list.length; i++) {
       var region = zuCerRegionOf(list[i]);
       if (!region) continue;
@@ -10934,7 +10936,36 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     zuCerT = setTimeout(zuCerTick, ZU_CER_TICK_MS);
     if (zuCerT && typeof zuCerT.unref === "function") zuCerT.unref();
   }
-  function zuCerScanDebounced() {
+  
+
+
+
+
+  function zuCerNodeIsBanner(n) {
+    return !!n && n.nodeType === 1 && typeof n.getAttribute === "function" && n.getAttribute("data-testid") === "chat-error-banner";
+  }
+  function zuCerNodeHasBanner(n) {
+    return zuCerNodeIsBanner(n) || (!!n && n.nodeType === 1 && !!n.querySelector('[data-testid="chat-error-banner"]'));
+  }
+  function zuCerBatchRelevant(records) {
+    var i, r, k, nodes;
+    if (zuCerEntries.length || zuCerBannerCount || !records.length) return true;
+    try {
+      for (i = 0; i < records.length; i++) {
+        r = records[i];
+        if (r.type === "attributes") { if (zuCerNodeIsBanner(r.target)) return true; continue; }
+        if (r.target && r.target.closest && r.target.closest('[data-testid="chat-error-banner"]')) return true;
+        nodes = r.addedNodes;
+        if (!nodes || !r.removedNodes) return true;
+        for (k = 0; k < nodes.length; k++) if (zuCerNodeHasBanner(nodes[k])) return true;
+        nodes = r.removedNodes;
+        for (k = 0; k < nodes.length; k++) if (zuCerNodeHasBanner(nodes[k])) return true;
+      }
+    } catch (e) { return true; }
+    return false;
+  }
+  function zuCerScanDebounced(records) {
+    if (records && !zuCerBatchRelevant(records)) return;
     if (zuCerDeb || typeof setTimeout !== "function") return;
     zuCerDeb = setTimeout(function () {
       zuCerDeb = 0;
@@ -37245,7 +37276,7 @@ var zuPetCompanion = (function () {
 
 
 
-    var elCards = (typeof document !== "undefined" && document.querySelectorAll) ? document.querySelectorAll("[data-elicitation-dialog-card]") : null;
+    var elCards = (typeof document !== "undefined" && document.querySelectorAll) ? zuMascotElicitationCards() : null;
     if (elCards && elCards.length && hr && hr.right > hr.left) {
       var bestTop = -1;
       for (var m = 0; m < elCards.length; m++) {
@@ -37325,10 +37356,21 @@ var zuPetCompanion = (function () {
     return hidden;
   }
 
-  function zuMascotCheckPolite(hostEl, stage) {
-    if (!hostEl || !stage || typeof hostEl.querySelector !== "function") return;
-    var mode = "";
-    try {
+  
+
+  var zuMascotTickCards = null;   
+  function zuMascotElicitationCards() {
+    if (zuMascotTickCards === null) return document.querySelectorAll("[data-elicitation-dialog-card]");
+    if (zuMascotTickCards === undefined) zuMascotTickCards = document.querySelectorAll("[data-elicitation-dialog-card]");
+    return zuMascotTickCards;
+  }
+  
+
+  function zuMascotCheckPolite(hostEl, stage, forceHide) {
+    if (!hostEl || !stage) return;
+    if (!forceHide && typeof hostEl.querySelector !== "function") return;
+    var mode = forceHide ? "hide" : "";
+    if (!mode) try {
       var box = hostEl.closest ? (hostEl.closest("[data-testid=\"agent-input-box\"]") || hostEl) : hostEl;
       if (box && box.querySelector) {
         if (box.querySelector("[role=\"listbox\"],[role=\"option\"],[data-testid=\"slash-command-menu\"]")) mode = "hide";
@@ -37339,7 +37381,7 @@ var zuPetCompanion = (function () {
       }
       if (!mode && typeof document !== "undefined" && document.querySelectorAll) {
          
-        var elCards2 = document.querySelectorAll("[data-elicitation-dialog-card]");
+        var elCards2 = zuMascotElicitationCards();
         for (var q = 0; q < elCards2.length; q++) {
           var ec2 = elCards2[q];
           if (!ec2.getClientRects || !ec2.getClientRects().length) continue;
@@ -37348,6 +37390,9 @@ var zuPetCompanion = (function () {
         }
       }
     } catch (e) { }
+     
+    var cur = stage.getAttribute ? (stage.getAttribute("data-polite") || "") : mode + "?";
+    if (cur === mode) return;
     if (mode) stage.setAttribute("data-polite", mode);
     else stage.removeAttribute("data-polite");
   }
@@ -40823,8 +40868,7 @@ var zuPetCompanion = (function () {
     if (!rec.isFree) zuMascotSyncHabitatEl(rec);
     var now = Date.now(), reduced = zuMascotReducedMotion();
     var liftHidden = zuMascotAdjustStage(rec, now);
-    zuMascotCheckPolite(rec.host, rec.stage);
-    if (liftHidden) rec.stage.setAttribute("data-polite", "hide");
+    zuMascotCheckPolite(rec.host, rec.stage, liftHidden);   
     
 
     var sw = rec.stage.clientWidth || 320;
@@ -40884,6 +40928,7 @@ var zuPetCompanion = (function () {
   function zuMascotTick() {
     if (zuMascotTimer) { try { clearTimeout(zuMascotTimer); } catch (eT) { } zuMascotTimer = 0; }
     try {
+    zuMascotTickCards = undefined;   
     if (stale() || (!zuMascotIsEnabled() && !zuMascotPreviewRec)) return;
     if (zuDocHidden()) {
       
@@ -40968,6 +41013,7 @@ var zuPetCompanion = (function () {
     if (zuMascotIsEnabled() && typeof zuPetLookSyncArm === "function") zuPetLookSyncArm();
     zuMascotQuietNext = !anyRender && !anyMenuHidden;   
     } finally {
+      zuMascotTickCards = null;   
        
       if (!stale()) zuMascotArm();
     }
@@ -44802,6 +44848,7 @@ scripts/js_strip_comments.py so the license ships with every distributed copy.
   var zuQarWho = String(Math.random());   
   var zuQarEntries = [];              
   var zuQarLastFire = {};             
+  var zuQarBannerCount = 0;           
 
   function zuQarEnabled() {
     try {
@@ -45540,6 +45587,7 @@ scripts/js_strip_comments.py so the license ships with every distributed copy.
     var banners = null;
     try { banners = document.querySelectorAll(ZU_QR_BANNER_SEL); } catch (e) { }
     var list = banners ? banners : [];
+    if (banners) zuQarBannerCount = list.length;
     for (i = 0; i < list.length; i++) {
       var region = zuQarRegionOf(list[i]);
       if (!region) continue;
@@ -45664,7 +45712,33 @@ scripts/js_strip_comments.py so the license ships with every distributed copy.
     }
     zuQarEntries = [];
   }
-  function zuQarScanDebounced() {
+  
+
+
+
+
+  function zuQarNodeHasBanner(n) {
+    if (!n || n.nodeType !== 1) return false;
+    return n.matches(ZU_QR_BANNER_SEL) || !!n.querySelector(ZU_QR_BANNER_SEL);
+  }
+  function zuQarBatchRelevant(records) {
+    var i, r, k, nodes;
+    if (zuQarEntries.length || zuQarBannerCount || !records.length) return true;
+    try {
+      for (i = 0; i < records.length; i++) {
+        r = records[i];
+        if (r.target && r.target.closest && r.target.closest(ZU_QR_BANNER_SEL)) return true;
+        nodes = r.addedNodes;
+        if (!nodes || !r.removedNodes) return true;
+        for (k = 0; k < nodes.length; k++) if (zuQarNodeHasBanner(nodes[k])) return true;
+        nodes = r.removedNodes;
+        for (k = 0; k < nodes.length; k++) if (zuQarNodeHasBanner(nodes[k])) return true;
+      }
+    } catch (e) { return true; }
+    return false;
+  }
+  function zuQarScanDebounced(records) {
+    if (records && !zuQarBatchRelevant(records)) return;
     if (zuQarDeb || typeof setTimeout !== "function") return;
     zuQarDeb = setTimeout(function () {
       zuQarDeb = 0;

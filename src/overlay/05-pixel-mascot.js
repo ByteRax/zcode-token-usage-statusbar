@@ -1186,7 +1186,7 @@
      * 舞台跳到面板顶上方 4px——宠物站在问题上沿，不遮挡提问文字；面板顶逼近窗口顶（<56px，与队列同
      * 阈值）时置 hidden（贴顶的视觉隐藏由 zuMascotCheckPolite 负责）。多分栏取与输入卡水平重叠的最低
      * 可见卡（离输入卡最近者）；面板既挂在 composer 上方也覆盖面板内回答输入卡两种 host 形态统一适用。 */
-    var elCards = (typeof document !== "undefined" && document.querySelectorAll) ? document.querySelectorAll("[data-elicitation-dialog-card]") : null;
+    var elCards = (typeof document !== "undefined" && document.querySelectorAll) ? zuMascotElicitationCards() : null;
     if (elCards && elCards.length && hr && hr.right > hr.left) {
       var bestTop = -1;
       for (var m = 0; m < elCards.length; m++) {
@@ -1266,10 +1266,21 @@
     return hidden;
   }
 
-  function zuMascotCheckPolite(hostEl, stage) {
-    if (!hostEl || !stage || typeof hostEl.querySelector !== "function") return;
-    var mode = "";
-    try {
+  /* 问询卡候选：同一同步总拍内惰性取一次、拍末释放——避让（zuMascotAdjustStage）与贴顶判定（zuMascotCheckPolite）
+     同拍各查一次时共用这一份（两处的过滤条件各自保留）；总拍外的直调实时查，不跨拍缓存。 */
+  var zuMascotTickCards = null;   // null＝不在总拍里；undefined＝本拍还没查；NodeList＝本拍共享
+  function zuMascotElicitationCards() {
+    if (zuMascotTickCards === null) return document.querySelectorAll("[data-elicitation-dialog-card]");
+    if (zuMascotTickCards === undefined) zuMascotTickCards = document.querySelectorAll("[data-elicitation-dialog-card]");
+    return zuMascotTickCards;
+  }
+  /* forceHide＝本拍几何隐藏（zuMascotAdjustStage 的 liftHidden）：终值必为 hide，跳过菜单/卡片查询、直接按终值写——
+     与原先「先按礼貌值写、再被 liftHidden 覆盖成 hide」结果相同，但稳态不再每帧先摘再挂。 */
+  function zuMascotCheckPolite(hostEl, stage, forceHide) {
+    if (!hostEl || !stage) return;
+    if (!forceHide && typeof hostEl.querySelector !== "function") return;
+    var mode = forceHide ? "hide" : "";
+    if (!mode) try {
       var box = hostEl.closest ? (hostEl.closest("[data-testid=\"agent-input-box\"]") || hostEl) : hostEl;
       if (box && box.querySelector) {
         if (box.querySelector("[role=\"listbox\"],[role=\"option\"],[data-testid=\"slash-command-menu\"]")) mode = "hide";
@@ -1280,7 +1291,7 @@
       }
       if (!mode && typeof document !== "undefined" && document.querySelectorAll) {
         /* v566 问询面板顶逼近窗口顶（<56px）时上方无处可跳，直接隐藏（正常让位由 zuMascotAdjustStage 负责） */
-        var elCards2 = document.querySelectorAll("[data-elicitation-dialog-card]");
+        var elCards2 = zuMascotElicitationCards();
         for (var q = 0; q < elCards2.length; q++) {
           var ec2 = elCards2[q];
           if (!ec2.getClientRects || !ec2.getClientRects().length) continue;
@@ -1289,6 +1300,9 @@
         }
       }
     } catch (e) { }
+    /* 只在值变化时写（稳态零属性写入）；没有 getAttribute 的桩环境按原样写 */
+    var cur = stage.getAttribute ? (stage.getAttribute("data-polite") || "") : mode + "?";
+    if (cur === mode) return;
     if (mode) stage.setAttribute("data-polite", mode);
     else stage.removeAttribute("data-polite");
   }
@@ -4764,8 +4778,7 @@
     if (!rec.isFree) zuMascotSyncHabitatEl(rec);
     var now = Date.now(), reduced = zuMascotReducedMotion();
     var liftHidden = zuMascotAdjustStage(rec, now);
-    zuMascotCheckPolite(rec.host, rec.stage);
-    if (liftHidden) rec.stage.setAttribute("data-polite", "hide");
+    zuMascotCheckPolite(rec.host, rec.stage, liftHidden);   // 几何隐藏时终值 hide 一次成型
     /* D+ F03：环境不再由单舞台渲染拍喂入——统一场景收集器在总拍/Notify 于布局·物理·叠塔
      * 完成后对全窗口 reconcile 一次（RenderStage 无创建/销毁/迁挂环境层的权限）。 */
     var sw = rec.stage.clientWidth || 320;
@@ -4825,6 +4838,7 @@
   function zuMascotTick() {
     if (zuMascotTimer) { try { clearTimeout(zuMascotTimer); } catch (eT) { } zuMascotTimer = 0; }
     try {
+    zuMascotTickCards = undefined;   // 本拍的问询卡候选：首次用到时取，拍末释放
     if (stale() || (!zuMascotIsEnabled() && !zuMascotPreviewRec)) return;
     if (zuDocHidden()) {
       // 页面隐藏也是拖拽出口：先收口再停拍。
@@ -4909,6 +4923,7 @@
     if (zuMascotIsEnabled() && typeof zuPetLookSyncArm === "function") zuPetLookSyncArm();
     zuMascotQuietNext = !anyRender && !anyMenuHidden;   // 全舞台几何隐藏且无预览/自由舞台：下次续约降为 1s 长拍
     } finally {
+      zuMascotTickCards = null;   // 拍末释放：总拍外的直调不沿用本拍的候选
       /* AGENTS §4：异常后续帧——体步进抛错也续约，代际更替时停摆 */
       if (!stale()) zuMascotArm();
     }

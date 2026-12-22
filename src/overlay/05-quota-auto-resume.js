@@ -89,6 +89,7 @@
   var zuQarWho = String(Math.random());   // 本页面标识：认领互斥据此区分窗口
   var zuQarEntries = [];              // {sid, resetAt, recordedAt, attempts, nextTryAt, st, region, earlyAttempts, earlyNext, earlyDone}（early 三字段进程内，不落镜像；v627 另有 db 与 nav* 进程内字段）
   var zuQarLastFire = {};             // sid → 发送时刻（冷却与 tooltip「已发送」共用；发送时落 localStorage，zuQarBoot 读回）
+  var zuQarBannerCount = 0;           // 上次扫描见到的限额横幅数：为 0 且无挂起条目＝完全空闲，观察器记录才允许预过滤
 
   function zuQarEnabled() {
     try {
@@ -827,6 +828,7 @@
     var banners = null;
     try { banners = document.querySelectorAll(ZU_QR_BANNER_SEL); } catch (e) { }
     var list = banners ? banners : [];
+    if (banners) zuQarBannerCount = list.length;
     for (i = 0; i < list.length; i++) {
       var region = zuQarRegionOf(list[i]);
       if (!region) continue;
@@ -951,7 +953,33 @@
     }
     zuQarEntries = [];
   }
-  function zuQarScanDebounced() {
+  /* 观察器记录预过滤：只在完全空闲（无挂起条目、上次扫描没见到横幅）时丢弃可以证明无关的记录——此时
+     zuQarScan 本就什么都不做，跳过不改结果；流式输出的文字/行节点增删不再每批排去抖、全页扫横幅。
+     横幅在场或有挂起条目时任何记录都相关（条目清理、用户点开中断会话、宿主重渲染瞬间的重查全靠扫描，
+     且本功能没有周期重扫兜底）。相关＝增删的节点是或含横幅（整棵包装树/窗格替换也算）、或记录目标在横幅
+     内（宿主改口换文字节点）；形状不全或空的记录按相关处理（沿原路径对账）。 */
+  function zuQarNodeHasBanner(n) {
+    if (!n || n.nodeType !== 1) return false;
+    return n.matches(ZU_QR_BANNER_SEL) || !!n.querySelector(ZU_QR_BANNER_SEL);
+  }
+  function zuQarBatchRelevant(records) {
+    var i, r, k, nodes;
+    if (zuQarEntries.length || zuQarBannerCount || !records.length) return true;
+    try {
+      for (i = 0; i < records.length; i++) {
+        r = records[i];
+        if (r.target && r.target.closest && r.target.closest(ZU_QR_BANNER_SEL)) return true;
+        nodes = r.addedNodes;
+        if (!nodes || !r.removedNodes) return true;
+        for (k = 0; k < nodes.length; k++) if (zuQarNodeHasBanner(nodes[k])) return true;
+        nodes = r.removedNodes;
+        for (k = 0; k < nodes.length; k++) if (zuQarNodeHasBanner(nodes[k])) return true;
+      }
+    } catch (e) { return true; }
+    return false;
+  }
+  function zuQarScanDebounced(records) {
+    if (records && !zuQarBatchRelevant(records)) return;
     if (zuQarDeb || typeof setTimeout !== "function") return;
     zuQarDeb = setTimeout(function () {
       zuQarDeb = 0;
