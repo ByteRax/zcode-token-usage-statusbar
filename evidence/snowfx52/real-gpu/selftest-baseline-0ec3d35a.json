@@ -1,0 +1,53 @@
+{
+  "stamp": {
+    "date": "2026-12-22T18:32:48Z",
+    "node": "v26.13.0",
+    "host": "darwin arm64"
+  },
+  "layer": "chromium-headless-real-webgpu",
+  "elapsedMs": 57,
+  "consoleLines": [],
+  "result": {
+    "reports": [
+      {
+        "s": "probing"
+      },
+      {
+        "s": "probed",
+        "d": {
+          "features": [
+            "core-features-and-limits"
+          ],
+          "limits": {
+            "maxComputeWorkgroupSizeX": 256
+          }
+        }
+      },
+      {
+        "s": "selftest"
+      },
+      {
+        "s": "selftest-failed",
+        "d": {
+          "maxVelDiff": 6532.515086698087,
+          "reason": "cpu-diff 6532.5"
+        }
+      },
+      {
+        "s": "idle"
+      }
+    ],
+    "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3",
+      "isFallbackAdapter": false
+    },
+    "probe": "probed",
+    "selfTest": "selftest-failed",
+    "selfTestMs": 51.60000014305115,
+    "lastError": {
+      "maxVelDiff": 6532.515086698087,
+      "reason": "cpu-diff 6532.5"
+    }
+  }
+}

@@ -1,0 +1,42 @@
+[
+ {
+  "mutation": "极分解读回转置",
+  "killed": true,
+  "message": "生产自检通过：{\"reason\":\"cpu-diff pos-median 1.7601,vel-rms 335.7,centroid 1.729,kinetic 2150.538\",\"maxVelDiff\":336.0639634791428,\"posDiffRms\":1.7514202488901311,\"posDiffMedian\":1.760059708618926,\"velDiffRms"
+ },
+ {
+  "mutation": "F 更新乘法序",
+  "killed": true,
+  "message": "生产自检通过：{\"reason\":\"cpu-diff pos-rms 13.192,pos-median 11.1839,vel-rms 480.3,jp 3.86e-2,centroid 8.664,kinetic 4370.933\",\"maxVelDiff\":531.2955026709843,\"posDiffRms\":13.191633548286319,\"posDiffMedian\":11"
+ },
+ {
+  "mutation": "删铲面扫掠碰撞",
+  "killed": true,
+  "message": "生产自检通过：{\"reason\":\"blade penetration -16.87\",\"maxVelDiff\":0.5401928948930166,\"posDiffRms\":0.007766341503040368,\"posDiffMedian\":0.004464664380637378,\"velDiffRms\":0.2063687880203386,\"jpDiff\":5.9604644775"
+ },
+ {
+  "mutation": "投回方向翻转",
+  "killed": true,
+  "message": "生产自检通过：{\"reason\":\"blade centroid 0.771\",\"maxVelDiff\":0.5401928948930166,\"posDiffRms\":0.007766341503040368,\"posDiffMedian\":0.004464664380637378,\"velDiffRms\":0.2063687880203386,\"jpDiff\":5.96046447753906"
+ },
+ {
+  "mutation": "删偏应变上限",
+  "killed": true,
+  "message": "生产自检通过：{\"reason\":\"cpu-diff kinetic 3.148\",\"maxVelDiff\":62.55811807218584,\"posDiffRms\":0.44183526840387355,\"posDiffMedian\":0.043416674900768226,\"velDiffRms\":11.536307266189118,\"jpDiff\":5.96046447753906"
+ },
+ {
+  "mutation": "速度上限 480→999",
+  "killed": true,
+  "message": "主段位置差 RMS：0.1514"
+ },
+ {
+  "mutation": "p2g 退化 F 不重置（旧写法）",
+  "killed": true,
+  "message": "退化材料点页 点 1 字段 3：GPU 0 vs CPU 1.5414583683013916"
+ },
+ {
+  "mutation": "p2g 去掉 NaN 位置守卫",
+  "killed": true,
+  "message": "③ 的位置原样保留（NaN）"
+ }
+]
