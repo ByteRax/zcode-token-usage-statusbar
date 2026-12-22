@@ -2716,6 +2716,7 @@ test('v874 宽度量化（HUD-FONT-04）：可用宽度按 0.5px 向下取整—
   assert.equal(c2.zuHudFitName(w, NAME, 100.26, 'f'), 'Model…flash'); assert.equal(c2.zuHudFitName(w, NAME, 100.74, 'f'), 'Model-01…flash', '反过来：先窄后宽，宽的那份按自己的宽度重算');
   const c3 = makeCtx(), seen = [];
   for (let i = 0; i < 400; i++) seen.push(c3.zuHudFitName(w, NAME, 60 + i * 0.497, 'f'));   // 宽度一路微变：缓存条数有界、每份都放得进
+  seen.forEach((t, i) => assert.ok(t.length * 7.17 <= 60 + i * 0.497 + 1e-9, `第 ${i + 1} 份「${t}」放得进自己的可用宽度 ${60 + i * 0.497}`));
   assert.ok(Object.keys(c3.ZU_HUD_FIT.map).length <= c3.ZU_HUD_FIT_MAX, '宽度维度不把缓存撑爆');
   // 整表适配里差异段、均衡截断按未量化的宽度量（它们不进名称缓存）：结果也都不超出
   const mk = full => ({ full, el: { textContent: '', __zuHudFitDirty: false }, clip: { _c: false, classList: { contains() { return this._c; }, toggle(_, v) { this._c = v; } } } });

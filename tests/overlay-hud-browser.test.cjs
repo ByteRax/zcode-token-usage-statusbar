@@ -2628,10 +2628,12 @@ function assertFontAudit(a, tag, opt = {}) {
   if (opt.only === 'rank') assert.ok(a.seen.length >= 1 && fontsOf(a).every(f => f === a.rankId), `${tag}：这一步只有榜单在量——每次量宽时 context 里都是榜单的字体 ${a.rankId}（实际 ${fontsOf(a).join(' ／ ')}；chip 是 ${a.chipId}）`);
   if (opt.none) assert.deepEqual(fontsOf(a), [], `${tag}：字体、宽度、名字都没变就不该再量（实际 ${fontsOf(a).join(' ／ ')}）`);
 }
+async function tick(b, ms) { await b.advanceClock(ms); await raf2(b); }   // 等「页面定时器到期＋渲染落地」：推进混合时钟 ms 毫秒（到期定时器当场触发），再等两帧——确定性等待，不是赌时间的固定 sleep（docs/rules/tests.md §1）；不开虚拟时钟的浏览器上 advanceClock 自己退回真实等待
+// 名字别取 settle：文件开头那个 settle(b, domain) 是「等某一档数据到位」，同名的函数声明不报错、后一个静默盖掉前一个，既有用例就都不等数据了
 async function resyncFont(b) {   // 指针在图表上动两下＝两次确定的同步（改样式、派发字体事件之后都要来一次）
-  const pt = await center(b, '.zusage-tip-root .zu-hud-plot'); await mouse(b, 'mouseMoved', pt); await delay(380); await mouse(b, 'mouseMoved', { x: Math.round(pt.x + 24), y: Math.round(pt.y) }); await delay(480);
+  const pt = await center(b, '.zusage-tip-root .zu-hud-plot'); await mouse(b, 'mouseMoved', pt); await tick(b, 380); await mouse(b, 'mouseMoved', { x: Math.round(pt.x + 24), y: Math.round(pt.y) }); await tick(b, 480);
 }
-async function restPointer(b) { const pt = await center(b, '.zusage-tip-root .zu-hud-rank-h'); await mouse(b, 'mouseMoved', pt); await delay(450); }   // 挪到榜单标题上：图表气泡收起、浮层仍开着
+async function restPointer(b) { const pt = await center(b, '.zusage-tip-root .zu-hud-rank-h'); await mouse(b, 'mouseMoved', pt); await tick(b, 450); }   // 挪到榜单标题上：图表气泡收起、浮层仍开着
 const setStyle = (b, id, css) => b.evaluate(`(() => { let e = document.getElementById(${JSON.stringify(id)}); if (${JSON.stringify(css)} === '') { if (e) e.remove(); return true; } if (!e) { e = document.createElement('style'); e.id = ${JSON.stringify(id)}; document.head.appendChild(e); } e.textContent = ${JSON.stringify(css)}; return true; })()`);
 
 test('v874 模型名量尺的字体状态一致性（真实链路·models:10）：图例 chip 与榜单两套字体交替适配各按各的字体量；换字号 12→16→12 与 14→18→14、换字族、深浅色、自定义主题、字体延迟到位、字体事件热更新、卸载重挂、点行筛选后都放得进、不被多截，还原后显示与最初逐行相同', { skip: fx.skipReason, timeout: 600000 }, async t => {
@@ -2714,7 +2716,7 @@ test('v874 模型名量尺的字体状态一致性（真实链路·models:10）�
   await setStyle(b, 'zu-font-probe', '.zu-perf-hud{font-family:monospace !important}'); await resyncFont(b);
   const m1 = await audit(); assertFontAudit(m1, '等宽字体', {});
   assert.ok(m1.rankId.includes('monospace') && m1.chipId.includes('monospace'), `前提：两处都换成等宽（${m1.rankId}）`);
-  await restPointer(b); await shot(b, '07-theme-switch');
+  await restPointer(b); await shot(b, '07a-theme-font-mono');   // 等宽字体态另存，别盖掉下面的深色主题截图
   await setStyle(b, 'zu-font-probe', ''); await resyncFont(b);
   const m2 = await audit(); assertFontAudit(m2, '换回原生字体', {}); assert.deepEqual(shownOf(m2), base, '换回原生字体后与首帧逐行相同');
   /* ⑧ 深色 → 浅色 → 深色：颜色变、字体不变——不该重量，显示不变 */
@@ -2730,19 +2732,19 @@ test('v874 模型名量尺的字体状态一致性（真实链路·models:10）�
   assert.deepEqual(shownOf(h1), base, '热更新后显示与首帧逐行相同');
   await restPointer(b); await shot(b, '08-theme-hot-reload');
   /* ⑩ 跨断点（1440 → 1279：760 档 → 720 档，两处宽度都变）：两处都重量，仍各按各的字体 */
-  await metrics(b, 1279, 900); await delay(300); await resyncFont(b);
+  await metrics(b, 1279, 900); await tick(b, 300); await resyncFont(b);
   const n1 = await audit(); assertFontAudit(n1, '跨到 720 档', { only: 'both' });
   assert.ok(n1.rank[0].avail < a1.rank[0].avail - 5, `前提：跨断点后名字列变窄（${a1.rank[0].avail} → ${n1.rank[0].avail}）`);
-  await metrics(b, 1440, 900); await delay(300); await resyncFont(b);
+  await metrics(b, 1440, 900); await tick(b, 300); await resyncFont(b);
   const n2 = await audit(); assertFontAudit(n2, '跨回 760 档', { only: 'both' }); assert.deepEqual(shownOf(n2), base, '跨回原档位后与首帧逐行相同');
   /* ⑪ 像素比 1.5 与 2（Retina、缩放）：布局环境、字体签名、适配签名都没变，这一步不重量、复用适配结果——只验高像素比下的几何
    * （CSS 像素下序号列与名字格仍各行同宽、显示文本的实际渲染宽不超过可用宽度、占比格在行内）与显示不变 */
   for (const dsf of [1.5, 2]) {
-    await b.call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: dsf, mobile: false }); await delay(300); await resyncFont(b);
+    await b.call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: dsf, mobile: false }); await tick(b, 300); await resyncFont(b);
     const p = await audit(); assertFontAudit(p, '像素比 ' + dsf, {});
     assert.deepEqual(shownOf(p).rank.slice().sort(), base.rank.slice().sort(), `像素比 ${dsf}：逐个模型的显示不变`);
   }
-  await b.call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false }); await delay(300); await resyncFont(b);
+  await b.call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false }); await tick(b, 300); await resyncFont(b);
   const p1 = await audit(); assertFontAudit(p1, '像素比回到 1', {}); assert.deepEqual(shownOf(p1), base, '像素比回到 1：与首帧逐行相同');
   /* ⑫ 字体资源尚未就绪：两处字族先指到一个还没登记的字族 HudLate（回退到原生字体）；再把 HudLate 登记成一个与本机原生字体度量不同的
    * 系统字体（FontFace 的 local()，不联网、不依赖字体文件）——字体到位时浏览器派发 loadingdone → 纪元推进 → 下一拍两套量尺重建、都按新字体
@@ -2753,23 +2755,23 @@ test('v874 模型名量尺的字体状态一致性（真实链路·models:10）�
     const w1 = u1.rank.map(r => r.domW), s1 = shownOf(u1);
     const st = await b.evaluate(`(async () => { const ff = new FontFace('HudLate', 'local(' + JSON.stringify(${JSON.stringify(lateFont)}) + ')'); document.fonts.add(ff); await ff.load(); return ff.status; })()`);
     assert.equal(st, 'loaded', `前提：HudLate（${lateFont}）登记并加载成功`);
-    await delay(400); await resyncFont(b);   // loadingdone 是异步派发的：等它落地再触发同步
+    await b.waitFor("document.fonts.status === 'loaded'", '字体没有加载完', 200); await tick(b, 100); await resyncFont(b);   // 字体加载不走页面定时器：等它真的加载完（条件成立即返回），再推进一拍让 loadingdone 的监听落地后触发同步
     const u2 = await audit(); assertFontAudit(u2, '字体到位（loadingdone → 纪元推进）', {});
     assert.ok(fontsOf(u2).includes(u2.rankId) && fontsOf(u2).includes(u2.chipId), `字体到位后两套量尺都重建、都重量过（${fontsOf(u2).join(' ／ ')}）`);
     assert.ok(u2.rank.some((r, i) => Math.abs(r.domW - w1[i]) > 0.5), `前提：字体到位后文本的实际渲染宽变了（${lateFont}）`);
     await setStyle(b, 'zu-font-probe', ''); await resyncFont(b);
     const u3 = await audit(); assertFontAudit(u3, '撤回原生字体', {}); assert.deepEqual(shownOf(u3), base, '撤回后与首帧逐行相同');
     console.log('  [v874-font] 字体未就绪 → 到位：' + lateFont + '，渲染宽 ' + w1.slice(0, 4).map(x => x.toFixed(1)).join('/') + ' → ' + u2.rank.slice(0, 4).map(r => r.domW.toFixed(1)).join('/') + '；到位前显示 ' + JSON.stringify(s1.rank.slice(0, 3)) + '，到位后 ' + JSON.stringify(u2.rank.slice(0, 3).map(r => r.full + '=' + r.shown)));
-  } else console.log('  [v874-font] 跳过「字体尚未就绪」一步：本机找不到与原生字体度量不同的可用字体（不算通过）');
+  } else { console.log('  [v874-font] 跳过「字体尚未就绪」一步：本机找不到与原生字体度量不同的可用字体（不算通过）'); t.diagnostic('「字体尚未就绪」一步在本机跳过：找不到与原生字体度量不同的可用字体（不算通过）'); }
   /* ⑬ 浮层卸载后重新挂载（与线上同序的真实二次注入 overlay.js＝Overlay 热重载）：新一代从空缓存起步，首帧仍各按各的字体量、与第一代逐行相同 */
   const gen1 = await b.evaluate('window.__zusageGen');
   await park(b);
   await b.evaluate(`(function(){if(window.__zusageDispose)window.__zusageDispose();else{document.querySelectorAll(".zusage-root,.zusage-tip-root,.zusage-exc").forEach(function(e){e.remove()});if(window.__zusageRateCleanup)window.__zusageRateCleanup()}window.__zusageOverlay=false;})();`);
   await b.evaluate(fx.overlay);
   await b.waitFor(`window.__zusageGen === ${gen1 + 1} && document.querySelectorAll('.zusage-root').length === 2`, '新一代没有挂载', 400);
-  await delay(300);
+  await tick(b, 300);
   await b.evaluate(`window.__zusageUpdate(${JSON.stringify(frame)})`);
-  await delay(250);
+  await tick(b, 250);
   await openHud(b);
   await roundTrip(b, domain, rename);
   await restPointer(b);
@@ -2789,7 +2791,7 @@ test('v874 模型名量尺的字体状态一致性（真实链路·models:10）�
   assertFontAudit(a2, '点行筛选（只有图例重量）', { only: 'chip' });
   assert.equal(a2.chips.length, 1, '前提：筛选态图例只列所选'); assert.equal(a2.chips[0].full, g1.rank[pick].full, '前提：那枚 chip 是新名字');
   assert.deepEqual(a2.rank.map(r => r.full + '=' + r.shown).sort(), base.rank.slice().sort(), '筛选后榜单仍带着适配文本（行序可变，逐个模型的显示不变）');
-  await restPointer(b); await shot(b, '05-model-chips');
+  await restPointer(b); await shot(b, '05b-model-chips-filtered');   // 筛选态另存：05 号留给首帧的图例 chip
   await clickRow(b, pick);
   const a2b = await audit();
   assertFontAudit(a2b, '再点恢复', {});
