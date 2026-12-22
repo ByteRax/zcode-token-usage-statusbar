@@ -24,8 +24,8 @@ var ZU_WIND_WAKE_SIDE_GAIN = 0.30;
 function zuSnowCreateWindField(opts) {
   if (!opts || typeof opts !== "object") throw new TypeError("invalid wind field options");
   var width = opts.width, height = opts.height;
-  /* 下限 8px：测试的迷你世界（几十 px 视口）也要能建场——cellW 允许 <1px，纯数值无碍。 */
-  if (!Number.isFinite(width) || width < 8 || width > 32768 || !Number.isFinite(height) || height < 8 || height > 16384) throw new TypeError("invalid wind field size");
+  /* 下限 4px：既有雪面测试的迷你世界（6px 宽的门槛世界）也要能建场——cellW 允许 <1px，纯数值无碍。 */
+  if (!Number.isFinite(width) || width < 4 || width > 32768 || !Number.isFinite(height) || height < 4 || height > 16384) throw new TypeError("invalid wind field size");
   var cols = (opts.cols | 0) || ZU_WIND_GRID_COLS, rows = (opts.rows | 0) || ZU_WIND_GRID_ROWS;
   if (cols < 8 || cols > 96 || rows < 6 || rows > 64) throw new TypeError("invalid wind field grid");
   var cellW = width / (cols - 1), cellH = height / (rows - 1);

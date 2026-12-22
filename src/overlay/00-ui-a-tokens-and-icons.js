@@ -263,6 +263,9 @@ var ZU_ICONS = {
   /* v652：联系与支持弹窗（specs/contact-support.md）——对话气泡 / 咖啡杯，取自设计原型线性稿 */
   chat: '<path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H5l1.7-3.4A8.5 8.5 0 1 1 21 11.5Z"/><path d="M9 12h.01M15 12h.01" stroke-width="2.5"/>',
   coffee: '<path d="M4 8h13v7a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zM17 9h2a3 3 0 0 1 0 6h-2M3 23h17M8 4c-2-2 2-2 0-4M13 4c-2-2 2-2 0-4"/>',
+  /* 领红包卡：红包线性图标（封口弧线让位给中心印章圆）——几何与 scripts/build_contact_qr.py::logo_svg_inner
+   * 逐字相同，二维码中心图标与本图标同源（tests/test_contact_qr_assets.py 核对） */
+  redpacket: '<rect x="4" y="3" width="16" height="18" rx="3"/><path d="M4 8.5q2.5 2.0312 5 2.793M15 11.293q2.5 -0.7617 5 -2.793"/><circle cx="12" cy="11.4" r="2.3"/>',
   /* v685：鸣谢与支持入口（specs/supporters.md）——心形，与 chat/coffee 同族线性稿 */
   heart: '<path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/>',
   /* v694：项目行「运行中」转圈——宿主会话行转圈（animate-spin）同款 loader-circle 弧线；

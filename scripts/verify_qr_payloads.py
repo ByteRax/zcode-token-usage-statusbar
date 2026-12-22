@@ -6,19 +6,21 @@
 1. 字节身份：SHA-256（tests/test_contact_qr_assets.py::MANIFEST_SHA256 已钉）；
 2. 内容可扫性：本工具解码出的 payload 逐图等于权威常量。
 
-矩阵（6 图 × 合成变体 = 40 次解码，全部门禁口径见下）：
-- 已提交资产：src/overlay/05-contact-support-assets.js 内嵌 6 张 980×980 PNG
-  （196px 展示尺寸没有提交文件，它是 CSS 展示框宽度，specs/contact-support.md:11）。
-- 背景合成：深色 rgb(33,36,44)＝06-instance-dom-and-styles.js:771 弹窗底 #13161e
-  叠 :1550 卡片 rgba(255,255,255,.06) 折算；浅色 rgb(242,244,247)＝宿主浅色表面令牌的
-  代表性近似（令牌随宿主，仓库无固定值）。合成顺序＝先合成后缩放（同浏览器合成模型）。
-- DPR 缩放：196 CSS px 展示框 × DPR 1/2/3 → 196/392/588 物理px；面积平均近似浏览器缩放。
+矩阵（9 图 × 合成变体 = 105 次解码，63 个进门禁，口径见下）：
+- 已提交资产：src/overlay/05-contact-support-assets.js 内嵌 9 张 980×980 PNG（联系 / 打赏 /
+  领红包 × 深浅艺术码 + 各自黑白标准码；v864 起三卡）。展示尺寸没有提交文件，它们是 CSS 展示框
+  宽度（specs/contact-support.md）。
+- 背景合成：深色 rgb(33,36,44)＝06-instance-dom-and-styles.js 弹窗底 #13161e 叠卡片
+  rgba(255,255,255,.06) 折算；浅色 rgb(242,244,247)＝宿主浅色表面令牌的代表性近似
+  （令牌随宿主，仓库无固定值）。合成顺序＝先合成后缩放（同浏览器合成模型）。
+- 缩放档：980 原图；320＝放大预览边长（DPR 1）；196/392/588＝卡片展示框 × DPR 1/2/3；
+  176/160＝窄容器降档时的展示框（DPR 1）。面积平均近似浏览器缩放。
 - 门禁口径：只对运行时真实配对判 PASS/FAIL——深色主题 artDark / 浅色主题 artLight
-  （09-instance-settings-and-notes.js:1362 `themeDark ? artDark : artLight`）、standard 两种
-  主题都可用（不透明白底，合成是可证 no-op，只跑原图＋三档缩放）。交叉配对（深码×浅底、
+  （09-instance-settings-and-notes.js `themeDark ? artDark : artLight`）、standard 两种
+  主题都可用（不透明白底，合成是可证 no-op，只跑原图＋各档缩放）。交叉配对（深码×浅底、
   浅码×深底）运行时不存在，结果仅 INFO 报告，不进门禁。
 
-运行时验收项（本工具不覆盖，不得视为已验）：微信实机扫码（specs/contact-support.md §5 口径）、
+运行时验收项（本工具不覆盖，不得视为已验）：微信/支付宝实机扫码（specs/contact-support.md §5 口径）、
 保存/导出图片到未知底色、浏览器真实缩放算法（mipmap＋双线性）、透明区与真实卡片背景的
 混合（backdrop-filter、半透明底叠加宿主内容）——工具输出与测试 docstring 均如实列明。
 
@@ -46,18 +48,18 @@ TEST_FILE = REPO / "tests" / "test_contact_qr_assets.py"
 
 # 与 tests/test_contact_qr_assets.py::SHARD_RE 保持同一正则（改动需两侧同步）。
 SHARD_RE = re.compile(
-    r"(contact|support): \{\s*artDark: \"([^\"]+)\",\s*"
+    r"(contact|support|redpacket): \{\s*artDark: \"([^\"]+)\",\s*"
     r"artLight: \"([^\"]+)\",\s*standard: \"([^\"]+)\"\s*\}",
     re.S,
 )
 
-# 运行时展示框 196 CSS px（06-instance-dom-and-styles.js:1555）；980 为提交原图。
-SIZES = (980, 588, 392, 196)          # 980=原图，588/392/196=DPR 3/2/1
+# 运行时展示框：卡片 196 CSS px（窄容器降档 176/160）、放大预览 320；980 为提交原图。
+SIZES = (980, 588, 392, 320, 196, 176, 160)   # 980=原图，588/392/196=卡片 × DPR 3/2/1，320=预览，176/160=降档
 DARK_BG = (33, 36, 44)                # #13161e 弹窗底叠 6% 白卡片
 LIGHT_BG = (242, 244, 247)            # 宿主浅色表面代表性近似
 
 RUNTIME_ONLY_ITEMS = (
-    "微信实机扫码（specs/contact-support.md §5，离线解码不等于实机可扫）",
+    "微信/支付宝实机扫码（specs/contact-support.md §5，离线解码不等于实机可扫/可领）",
     "保存/导出图片后在未知底色上的可扫性（标准码白底为此设计，实机行为不在此验证）",
     "浏览器真实缩放算法（mipmap+双线性；本工具用面积平均近似）",
     "透明区与真实卡片背景的混合（backdrop-filter/半透明底叠加宿主内容；本工具用纯色近似）",
@@ -68,7 +70,7 @@ RUNTIME_ONLY_ITEMS = (
 # ---------------------------------------------------------------------------
 
 def load_authoritative_payloads():
-    """contact/support 两条 payload，来自仓库内两处权威记录并要求一致：
+    """contact/support/redpacket 三条 payload，来自仓库内两处权威记录并要求一致：
     1. tests/test_contact_qr_assets.py::PAYLOAD_PROVENANCE（ast 读取字面量，机器可读）；
     2. specs/contact-support.md「唯一现行口径」正文里反引号包裹的 payload 原文（按文档顺序
        contact 在前、support 在后）。任一缺失或不一致即抛错，不静默降级。"""
@@ -79,19 +81,20 @@ def load_authoritative_payloads():
             for target in node.targets:
                 if isinstance(target, ast.Name) and target.id == "PAYLOAD_PROVENANCE":
                     provenance = ast.literal_eval(node.value)
-    if not isinstance(provenance, dict) or sorted(provenance) != ["contact", "support"]:
+    kinds = ["contact", "support", "redpacket"]
+    if not isinstance(provenance, dict) or sorted(provenance) != sorted(kinds):
         raise RuntimeError("tests/test_contact_qr_assets.py 缺少合法的 PAYLOAD_PROVENANCE")
     spec_text = SPEC.read_text(encoding="utf-8")
     spec_urls = re.findall(r"payload `([^`]+)`", spec_text)
-    if len(spec_urls) != 2:
-        raise RuntimeError("specs/contact-support.md 的 payload 记录数不是 2：%d" % len(spec_urls))
-    if spec_urls != [provenance["contact"], provenance["support"]]:
+    if len(spec_urls) != len(kinds):
+        raise RuntimeError("specs/contact-support.md 的 payload 记录数不是 %d：%d" % (len(kinds), len(spec_urls)))
+    if spec_urls != [provenance[k] for k in kinds]:
         raise RuntimeError(
             "payload 双源不一致：spec=%r vs PAYLOAD_PROVENANCE=%r" % (spec_urls, provenance)
         )
     return dict(provenance), [
         "tests/test_contact_qr_assets.py::PAYLOAD_PROVENANCE",
-        "specs/contact-support.md:18（正文 payload 原文，双源一致）",
+        "specs/contact-support.md §2（正文 payload 原文，按 contact/support/redpacket 顺序，双源一致）",
     ]
 
 
@@ -198,19 +201,20 @@ def decode_png_planes(data):
         return {"w": w, "h": h, "r": flat[0::4], "g": flat[1::4],
                 "b": flat[2::4], "a": flat[3::4]}
     if ctype == 3:
-        if not plte or len(plte) % 3:
+        if not plte or len(plte) % 3 or len(plte) > 768:
             raise ValueError("PLTE 缺失或长度非法")
         colors = len(plte) // 3
-        if len(plte) != 768:
-            plte = plte + b"\x00" * (768 - len(plte))
+        # PLTE 是逐项交错的 RGB 三元组（索引 i 的颜色＝plte[3i:3i+3]）；translate 需要 256 字节的
+        # 分通道查表——此前按「三个 256 字节平面」切片，调色板多于一项时颜色解错（v864 修正）
+        pad = b"\x00" * (256 - colors)
         if trns is None:
             trns = b"\xff" * colors
         if len(trns) < 256:
             trns = trns + b"\xff" * (256 - len(trns))
         idx = b"".join(lines)
         return {"w": w, "h": h,
-                "r": idx.translate(plte[0:256]), "g": idx.translate(plte[256:512]),
-                "b": idx.translate(plte[512:768]), "a": idx.translate(trns)}
+                "r": idx.translate(plte[0::3] + pad), "g": idx.translate(plte[1::3] + pad),
+                "b": idx.translate(plte[2::3] + pad), "a": idx.translate(trns)}
     raise ValueError("不可达分支")
 
 
@@ -428,8 +432,8 @@ def extract_shard_pngs(shard_path):
             if not uri.startswith("data:image/png;base64,"):
                 raise RuntimeError("%s/%s 不是 png data URI" % (kind, style))
             found[(kind, style)] = base64.b64decode(uri.split(",", 1)[1])
-    if len(found) != 6:
-        raise RuntimeError("分片应含 6 张 PNG，实得 %d" % len(found))
+    if len(found) != 9:
+        raise RuntimeError("分片应含 9 张 PNG（三类 × 三张），实得 %d" % len(found))
     return found
 
 
@@ -446,8 +450,8 @@ def run_acceptance(shard_path=SHARD):
         "variants": [],
         "not_run": [],
         "runtime_only_not_covered": list(RUNTIME_ONLY_ITEMS),
-        "committed_sizes_note": "已提交尺寸仅 980×980；196px 是 CSS 展示框（specs/contact-support.md:11），"
-                                "196/392/588 为 DPR 1/2/3 的合成缩放变体，非仓库资产。",
+        "committed_sizes_note": "已提交尺寸仅 980×980；320/196/176/160 是 CSS 展示框（specs/contact-support.md），"
+                                "各档为合成缩放变体，非仓库资产。",
         "evidence_lines_note": "SHA-256 字节身份（tests/test_contact_qr_assets.py）与解码 payload（本工具）"
                                "是两条独立证据，任一条通过都不替代另一条。",
     }
@@ -455,11 +459,12 @@ def run_acceptance(shard_path=SHARD):
     report["decoder"]["available"] = ok
     report["decoder"]["not_run_reason"] = reason
     if not ok:
-        report["not_run"].append({"scope": "全部 40 个解码变体", "reason": reason})
+        report["not_run"].append({"scope": "全部 %d 个解码变体" % (len(payloads) * (2 * 2 * len(SIZES) + len(SIZES))),
+                                  "reason": reason})
         return report
 
     variants = []           # (meta, png_bytes)
-    for kind in ("contact", "support"):
+    for kind in sorted(payloads):            # contact / redpacket / support
         for style in ("artDark", "artLight", "standard"):
             img = decode_png_planes(pngs[(kind, style)])
             alpha = img["a"]

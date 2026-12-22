@@ -52,8 +52,11 @@ test("sparkle flakes draw six arms with V-chevrons while distant snow stays a so
     /* The far dot is small and round; the sparkle has a golden glow and a
      * near-white core, so at least two arcs exist. */
     assert.ok(arcs.length >= 3);
-    assert.ok(arcs.some(a => a[2] >= 20 * 0.30 && a[2] <= 20 * 0.36), "golden glow radius");
-    assert.ok(arcs.some(a => a[2] >= 20 * 0.050 && a[2] <= 20 * 0.058), "core radius");
+    /* SnowFX 5.0 审查渲染路：Canvas2D 近层绘制半径与放大 diam 同步（layer 2：size=min(13, r×1.15)，
+     * 与 GPU 的 diam×1.15/min26 同比例——本例 visualRadius 20 → 13）；glow=0.34×、core=0.054×。 */
+    const spSize = Math.min(13, 20 * 1.15);
+    assert.ok(arcs.some(a => a[2] >= spSize * 0.30 && a[2] <= spSize * 0.36), "golden glow radius");
+    assert.ok(arcs.some(a => a[2] >= spSize * 0.050 && a[2] <= spSize * 0.058), "core radius");
     assert.ok(arcs.every(a => Number.isFinite(a[3]) && a[3] > 0));
   }
 });

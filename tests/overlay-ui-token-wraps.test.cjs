@@ -180,6 +180,7 @@ const GOLD_FORMS = {
     'var(--color-destructive,#ff5c77)',
     'var(--color-destructive,#ff6b57)',
     'var(--color-destructive,#ff8a73)',
+    'var(--color-destructive,#ff8c83)',   // 联系与支持弹窗（06 v864）：领红包卡强调色与底栏入口红包段 = 主题红（danger 同族，与珊瑚色艺术码同族；浅色随宿主变量翻转，回退为设计稿深色值）
   ],
   'c-focus': [
     'var(--color-input-border-focused,#57c8ff)',

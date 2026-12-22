@@ -7,7 +7,9 @@ const { readOverlayPart, sliceOverlay } = require('./helpers/overlay-extract.cjs
 /* v652 联系与支持弹窗行为套件（specs/contact-support.md）：真 openMpShell/cleanupMpModal/
  * openContactSupportModal 切片直跑，DOM 桩带轻量 HTML 解析（壳与弹窗内容都经 innerHTML 拼接后
  * querySelector）。Image load/error 由测试手动触发；异步回调的生命周期令牌（gen × cardAttempt ×
- * isConnected）是本套件的重点打击面。单视图：无放大态、无保存链（用户 12-06 拍板）。 */
+ * isConnected）是本套件的重点打击面。
+ * v864（2026-12-22 用户拍板，取代 12-06 的单视图口径）：三卡（联系我/打赏我/领红包）、二维码可点击放大
+ * ——预览层展示标准码、Escape 分层、焦点还回原二维码；仍无保存链、无致谢区。 */
 
 const shellSource = sliceOverlay('    /* 通用弹窗壳：body 级遮罩', '    /* v652 联系与支持弹窗：', { file: 'src/overlay/09-instance-settings-and-notes.js' });
 const modalSource = sliceOverlay('    /* v652 联系与支持弹窗：', '    /* 模型选择弹窗：勾选', { file: 'src/overlay/09-instance-settings-and-notes.js' });
@@ -102,10 +104,12 @@ class Element {
     this.style = { setProperty: (k, v) => { this.style[k] = v; }, removeProperty: (k) => { delete this.style[k]; } };
     this._text = '';
     this.isConnected = false;
-    this.hidden = false;
     this.draggable = true;
     this.clicked = 0;
   }
+  /* hidden 属性／特性同步（真实 DOM 语义）：赋值即增删特性，祖先 [hidden] 判定才可靠 */
+  get hidden() { return Object.prototype.hasOwnProperty.call(this._attrs, 'hidden'); }
+  set hidden(v) { if (v) this._attrs.hidden = ''; else delete this._attrs.hidden; }
   get classList() {
     const s = this._class;
     return {
@@ -152,12 +156,18 @@ class Element {
     return el;
   }
   remove() { if (this.parentElement) this.parentElement.removeChild(this); }
+  removeAttribute(k) { delete this._attrs[k]; }
   contains(el) { for (let p = el; p; p = p.parentElement) if (p === this) return true; return false; }
+  closest(sel) {   /* 复合选择器（tag/.class/[attr]），自本节点向上找 */
+    const parts = sel.trim().split(/\s+/);
+    for (let n = this; n; n = n.parentElement) if (matchParts(n, parts)) return n;
+    return null;
+  }
   addEventListener(t, fn) { const a = this.listeners.get(t) || []; a.push(fn); this.listeners.set(t, a); }
   removeEventListener(t, fn) { this.listeners.set(t, (this.listeners.get(t) || []).filter((f) => f !== fn)); }
-  dispatch(t, ev = {}) {
+  dispatch(t, ev = {}) {   /* 真实冒泡：祖先链上的监听也收到同一事件（target 不变）——弹窗级点击委托靠它 */
     const e = Object.assign({ target: this, prevented: false, stopPropagation() {}, preventDefault() {} }, ev);
-    (this.listeners.get(t) || []).slice().forEach((fn) => fn.call(this, e));
+    for (let n = this; n; n = n.parentElement) (n.listeners.get(t) || []).slice().forEach((fn) => fn.call(n, e));
     return e;
   }
   click() { this.clicked++; this.dispatch('click'); }
@@ -195,10 +205,9 @@ function mkDoc() {
   return doc;
 }
 function mkAssets() {
-  return {
-    contact: { artDark: 'data:image/png;base64,AA==', artLight: 'data:image/png;base64,AA==', standard: 'data:image/png;base64,AA==' },
-    support: { artDark: 'data:image/png;base64,AA==', artLight: 'data:image/png;base64,AA==', standard: 'data:image/png;base64,AA==' }
-  };
+  /* 每种类型 × 每种样式用不同的占位 data URI：艺术码与标准码必须可区分（变异「预览改取艺术码」要能被杀） */
+  const mk = (kind) => ({ artDark: 'data:image/png;base64,' + kind + '-artDark', artLight: 'data:image/png;base64,' + kind + '-artLight', standard: 'data:image/png;base64,' + kind + '-standard' });
+  return { contact: mk('contact'), support: mk('support'), redpacket: mk('redpacket') };
 }
 function mkEnv(opts = {}) {
   const doc = mkDoc();
@@ -226,14 +235,14 @@ function mkEnv(opts = {}) {
   ctx.open = () => { ctx.__entry.focus(); return ctx.openContactSupportModal(); };
   return ctx;
 }
-const imgsOf = (ctx, sel) => ctx.__doc.body.querySelectorAll(sel + ' img');
+const imgsOf = (ctx, sel) => ctx.__doc.body.querySelectorAll(sel + ' img');   /* 卡片码用 '.zu-cs-card'：弹窗里还有一枚预览层 img */
 
-test('assets shard: six data URIs, png base64 only, no script surface', () => {
+test('assets shard: nine data URIs (three kinds), png base64 only, no script surface', () => {
   const ctx = { ZU_CS_QR_ASSETS: undefined };
   vm.runInNewContext(assetsSource, ctx);
   const a = ctx.ZU_CS_QR_ASSETS;
-  assert.ok(a && a.contact && a.support);
-  for (const kind of ['contact', 'support']) {
+  assert.ok(a && a.contact && a.support && a.redpacket);
+  for (const kind of ['contact', 'support', 'redpacket']) {
     for (const key of ['artDark', 'artLight', 'standard']) {
       assert.match(a[kind][key], /^data:image\/png;base64,[A-Za-z0-9+/=]+$/, kind + '.' + key);
       assert.ok(Buffer.from(a[kind][key].slice(22), 'base64').length > 1000, kind + '.' + key + ' 非占位字节');
@@ -242,24 +251,38 @@ test('assets shard: six data URIs, png base64 only, no script surface', () => {
   assert.ok(!/<script|javascript:/i.test(assetsSource), '资产分片无脚本面');
 });
 
-test('open: one shared-shell modal, two themed art cards, close button focused, zero network urls', () => {
+const KINDS = ['contact', 'support', 'redpacket'];
+
+test('open: one shared-shell modal, three themed art cards in order, close button focused, preview hidden', () => {
   const ctx = mkEnv();
   const ov = ctx.open();
   assert.ok(ov.classList.contains('zu-mp-ov') && ov.classList.contains('zu-cs-ov'));
   assert.equal(ctx.mpModal, ov, '同一弹窗壳单例');
-  const imgs = imgsOf(ctx, '.zu-cs-ov');
-  assert.equal(imgs.length, 2);
+  const cards = ov.querySelectorAll('.zu-cs-card');
+  assert.equal(cards.length, 3, '三张卡');
+  assert.deepEqual(KINDS.map((k) => ov.querySelector('.zu-cs-card-' + k + ' .zu-cs-card-title').textContent), ['联系我', '打赏我', '领红包'], '标题：联系我、打赏我、领红包');
+  const imgs = imgsOf(ctx, '.zu-cs-card');
+  assert.equal(imgs.length, 3);
   for (const img of imgs) assert.match(img.src, /^data:image\/png;base64,/);
-  assert.ok(ctx.themeDark && imgs.every((i) => i.src === ctx.ZU_CS_QR_ASSETS.contact.artDark || i.src === ctx.ZU_CS_QR_ASSETS.support.artDark), '深色主题取 artDark');
+  assert.ok(ctx.themeDark && imgs.every((i) => i.src === ctx.ZU_CS_QR_ASSETS.contact.artDark || i.src === ctx.ZU_CS_QR_ASSETS.support.artDark || i.src === ctx.ZU_CS_QR_ASSETS.redpacket.artDark), '深色主题取 artDark');
   const boxes = ov.querySelectorAll('[data-zu-cs-box]');
-  assert.equal(boxes.length, 2, '两张二维码容器');
-  assert.equal(ov.querySelectorAll('button').length, 2, '单视图：唯一卡片动作按钮=壳关闭钮 + 一枚名单导航按钮（v685，无放大/保存/查看标准码）');
+  assert.equal(boxes.length, 3, '三个二维码容器');
+  assert.deepEqual(boxes.map((b) => b.getAttribute('data-zu-cs-box')), KINDS, '顺序：联系我、打赏我、领红包');
+  assert.equal(ov.querySelectorAll('button').length, 7, '按钮=壳关闭钮 + 三个二维码放大钮 + 一枚名单导航按钮 + 预览层「返回」「✕」（v864 放大态回归，仍无保存/致谢）');
+  assert.equal(ov.querySelectorAll('[data-zu-cs-qr]').length, 3, '三枚二维码都是放大按钮');
+  assert.match(ov.querySelector('[data-zu-cs-qr="redpacket"]').getAttribute('data-tip'), /点击放大二维码/);
+  assert.match(ov.querySelector('[data-zu-cs-qr="redpacket"]').getAttribute('aria-label'), /领红包.*点击放大二维码/);
+  assert.ok(ov.querySelector('.zu-cs-card-redpacket svg'), '红包卡标题图标走 zuIcon');
+  assert.match(ov.querySelector('.zu-cs-card-redpacket .zu-cs-hint').textContent, /支付宝扫码/);
+  const preview = ov.querySelector('.zu-cs-preview');
+  assert.ok(preview && preview.hidden === true, '预览层随弹窗创建、默认隐藏');
   assert.equal(ctx.__doc.activeElement.classList.contains('zu-mp-close'), true, '打开聚焦可见关闭按钮');
   assert.equal(ov.querySelector('.zu-mp-title').textContent, '联系与支持');
   assert.equal(ov.querySelector('.zu-mp-modal').getAttribute('aria-label'), '联系与支持');
   assert.ok(ov.querySelector('.zu-cs-live'), 'live region 存在');
   assert.ok(ov.querySelector('.zu-cs-notice') === null, '致谢区已按用户拍板移除');
-  assert.ok(ov.querySelector('[data-zu-cs-enlarged]') === null, '放大态已按用户拍板移除');
+  const html = ov.innerHTML;
+  for (const bad of ['http://', 'https://', 'wxp://', 'alipay://', 'target="_blank"', 'zu-cs-save', 'zu-cs-back']) assert.ok(!html.includes(bad), '弹窗无 ' + bad);
 });
 
 test('reopen while open: no second modal, focus lands on close', () => {
@@ -273,10 +296,10 @@ test('reopen while open: no second modal, focus lands on close', () => {
 
 function escEvent() { return { key: 'Escape', prevented: false, preventDefault() { this.prevented = true; }, stopPropagation() {} }; }
 
-test('esc of the shared shell closes the single-view modal and restores entry focus', () => {
+test('esc of the shared shell (no preview open) closes the modal and restores entry focus', () => {
   const ctx = mkEnv();
   const ov = ctx.open();
-  const esc = ctx.__doc.keydownCaps[0];   // 壳的 Esc 捕获相监听（先于 tabTrap 注册）
+  const esc = ov.__zuMpEsc;   // 接管后的 Esc 捕获相监听（v864：预览开着只关预览，否则沿用壳行为）
   const e1 = escEvent();
   esc(e1);
   assert.ok(e1.prevented);
@@ -352,11 +375,13 @@ test('theme flip during in-flight standard fallback: subsequent error still land
 test('stale img callbacks after close: no state mutation, listeners cleaned', () => {
   const ctx = mkEnv();
   const ov = ctx.open();
+  const escTakenOver = ov.__zuMpEsc;
   const contactImg = ov.querySelector('[data-zu-cs-box="contact"] img');
-  assert.equal(ctx.__doc.keydownCaps.length, 2, '壳 Esc + Tab trap');
+  assert.equal(ctx.__doc.keydownCaps.length, 3, '壳 Esc（登记后被接管摘除）＋接管后的 Esc ＋ Tab trap');
   ctx.cleanupMpModal();
   assert.equal(ctx.mpModal, null);
-  assert.equal(ctx.__doc.keydownRemoved.length, 2, 'Esc 与 Tab 监听同 flag 摘除');
+  assert.equal(ctx.__doc.keydownRemoved.length, 3, 'Esc（壳原监听＋接管监听）与 Tab 监听同 flag 摘除');
+  assert.ok(ctx.__doc.keydownRemoved.some((r) => r[1] === escTakenOver), '接管的 Esc 监听随关壳摘除');
   contactImg.dispatch('error');   // isConnected=false 守卫短路
   contactImg.dispatch('load');
   assert.ok(true, '关闭后的回调不抛错不改状态');
@@ -365,8 +390,8 @@ test('stale img callbacks after close: no state mutation, listeners cleaned', ()
 test('tab trap wraps focus across the modal buttons', () => {
   const ctx = mkEnv();
   const ov = ctx.open();
-  const trap = ctx.__doc.keydownCaps[1];   // 第二个捕获监听 = tabTrap
-  const btns = ov.querySelectorAll('button');
+  const trap = ctx.__doc.keydownCaps[2];   // 第三个捕获监听 = tabTrap（前两个是壳 Esc 与接管的 Esc）
+  const btns = ov.querySelectorAll('button').filter((b) => !b.closest('.zu-cs-preview'));   /* 预览层隐藏（祖先 [hidden]）时其按钮不进循环 */
   btns[btns.length - 1].focus();
   const e = { key: 'Tab', prevented: false, preventDefault() { this.prevented = true; }, shiftKey: false, stopPropagation() {} };
   trap(e);
@@ -378,11 +403,11 @@ test('tab trap wraps focus across the modal buttons', () => {
   assert.equal(ctx.__doc.activeElement, btns[btns.length - 1], 'Shift+Tab 从首位回绕到末位');
 });
 
-test('light theme open picks artLight assets', () => {
+test('light theme open picks artLight assets for all three cards', () => {
   const ctx = mkEnv({ themeDark: false });
   const ov = ctx.open();
-  const imgs = imgsOf(ctx, '.zu-cs-ov');
-  assert.ok(imgs.every((i) => i.src === ctx.ZU_CS_QR_ASSETS.contact.artLight || i.src === ctx.ZU_CS_QR_ASSETS.support.artLight));
+  const imgs = imgsOf(ctx, '.zu-cs-card');
+  assert.ok(imgs.every((i) => i.src === ctx.ZU_CS_QR_ASSETS.contact.artLight || i.src === ctx.ZU_CS_QR_ASSETS.support.artLight || i.src === ctx.ZU_CS_QR_ASSETS.redpacket.artLight));
 });
 
 /* ---------- v685 名单互切导航行（specs/supporters.md）：单视图唯一放宽 = +一枚名单导航按钮 ---------- */
@@ -414,8 +439,184 @@ test('contact-support overview is its own scroll container on short viewports (v
   const css = readOverlayPart('06-instance-dom-and-styles.js');
   const scroll = '".zu-cs-overview{min-height:0;overflow-y:auto}"';   // 连引号一起找：台账行里提到同一段文字不算
   assert.ok(css.includes(scroll), '内滚规则缺失：短视口下内容画出圆角框外');
-  assert.ok(css.includes('".zu-cs-ov .zu-mp-modal{width:min(520px,calc(100vw - 32px));padding:20px;gap:0;max-height:calc(100vh - 74px)}"'),
-    '壳的高度帽须按视口留边（壳是 content-box：100vh − 上下各 16px − 40px 内边距 − 2px 边框）：沿用 76vh 会让装得下的高度也出滚动条');
+  assert.ok(css.includes('".zu-cs-ov .zu-mp-modal{box-sizing:border-box;width:min(880px,calc(100vw - 48px));padding:24px 26px;gap:0;border-radius:16px;max-height:calc(100vh - 48px);max-height:calc(100dvh - 48px);'),
+    '壳显式 border-box 且高度帽按视口留边（帽=100vh−48 含内边距与边框，上下各留 24px）：沿用 76vh 会让装得下的高度也出滚动条');
   const later = css.slice(css.indexOf(scroll) + scroll.length);
   assert.ok(!/\.zu-cs-overview\s*\{[^}]*overflow/.test(later), '后续规则不得改写 .zu-cs-overview 的 overflow');
+});
+
+/* ---------- v864 二维码点击放大预览层（用户 2026-12-22 拍板，取代 12-06 单视图口径） ---------- */
+const qrBtn = (ov, type) => ov.querySelector('[data-zu-cs-qr="' + type + '"]');
+const CJK = /[\u3400-\u9fff\uff01-\uffef\u3000-\u303f]/;
+
+test('preview: clicking a QR button opens the in-dialog preview with the standard code, hides the overview from AT, focuses back', () => {
+  const ctx = mkEnv();
+  const ov = ctx.open();
+  qrBtn(ov, 'redpacket').click();
+  assert.equal(ov.querySelector('.zu-cs-preview').hidden, false, '预览层显示');
+  assert.equal(ov.querySelector('.zu-cs-preview-img').src, ctx.ZU_CS_QR_ASSETS.redpacket.standard, '预览展示白底黑白标准码');
+  assert.equal(ov.querySelector('.zu-cs-preview-title').textContent, '支付宝扫码领红包');
+  assert.equal(ov.querySelector('.zu-cs-preview-hint').textContent, '打开支付宝扫一扫领取红包');
+  assert.equal(ov.querySelector('.zu-cs-preview-note').hidden, false, '红包预览带活动规则说明');
+  assert.match(ov.querySelector('.zu-cs-preview-note').textContent, /以支付宝活动页面为准/);
+  for (const el of [ov.querySelector('.zu-mp-head'), ov.querySelector('.zu-cs-overview')]) {
+    assert.notEqual(el.getAttribute('inert'), null, '总览区与标题栏置 inert');
+    assert.equal(el.getAttribute('aria-hidden'), 'true');
+  }
+  assert.equal(ov.querySelector('.zu-mp-modal').getAttribute('aria-label'), '支付宝扫码领红包', '对话框可访问名称随预览');
+  assert.equal(ctx.__doc.activeElement.classList.contains('zu-cs-preview-back'), true, '焦点落「返回」');
+  assert.equal(ctx.mpModal, ov, '仍是同一个弹窗壳（没有第二层遮罩）');
+  assert.equal(ctx.__doc.body.querySelectorAll('.zu-mp-ov').length, 1);
+  assert.equal(ov.querySelectorAll('[data-zu-cs-box]').length, 3, '总览三卡仍在（不重建）');
+});
+
+test('preview: WeChat cards use their own titles/standard codes and never show the Alipay note', () => {
+  const ctx = mkEnv();
+  const ov = ctx.open();
+  qrBtn(ov, 'contact').click();
+  assert.equal(ov.querySelector('.zu-cs-preview-title').textContent, '微信联系作者');
+  assert.equal(ov.querySelector('.zu-cs-preview-note').hidden, true);
+  assert.equal(ov.querySelector('.zu-cs-preview-img').src, ctx.ZU_CS_QR_ASSETS.contact.standard);
+  ov.querySelector('.zu-cs-preview-back').click();
+  qrBtn(ov, 'support').click();
+  assert.equal(ov.querySelector('.zu-cs-preview-title').textContent, '微信赞赏作者');
+  assert.equal(ov.querySelector('.zu-cs-preview-img').src, ctx.ZU_CS_QR_ASSETS.support.standard);
+  assert.equal(ov.querySelector('.zu-cs-preview-note').hidden, true);
+});
+
+test('escape is layered: first closes the preview and refocuses its QR button, second closes the dialog', () => {
+  const ctx = mkEnv();
+  const ov = ctx.open();
+  const btn = qrBtn(ov, 'redpacket');
+  btn.click();
+  const esc = ov.__zuMpEsc;
+  const e1 = escEvent();
+  esc(e1);
+  assert.ok(e1.prevented, '预览层吃掉第一次 Escape');
+  assert.equal(ov.querySelector('.zu-cs-preview').hidden, true, '预览关闭');
+  assert.equal(ctx.mpModal, ov, '弹窗仍开着');
+  assert.equal(ctx.__doc.activeElement, btn, '焦点回到原二维码按钮');
+  for (const el of [ov.querySelector('.zu-mp-head'), ov.querySelector('.zu-cs-overview')]) {
+    assert.equal(el.getAttribute('inert'), null, '总览区恢复可交互');
+    assert.equal(el.getAttribute('aria-hidden'), null);
+  }
+  assert.equal(ov.querySelector('.zu-mp-modal').getAttribute('aria-label'), '联系与支持', '对话框名称恢复');
+  const e2 = escEvent();
+  esc(e2);
+  assert.ok(e2.prevented);
+  assert.equal(ctx.mpModal, null, '第二次 Escape 关弹窗');
+  assert.equal(ctx.__doc.activeElement, ctx.__entry, '关弹窗还焦入口按钮');
+});
+
+test('preview back returns to overview with focus restored; preview close closes the whole dialog', () => {
+  const ctx = mkEnv();
+  const ov = ctx.open();
+  const btn = qrBtn(ov, 'support');
+  btn.click();
+  ov.querySelector('.zu-cs-preview-back').click();
+  assert.equal(ov.querySelector('.zu-cs-preview').hidden, true);
+  assert.equal(ctx.__doc.activeElement, btn, '「返回」还焦原二维码按钮');
+  assert.equal(ctx.mpModal, ov);
+  qrBtn(ov, 'support').click();
+  ov.querySelector('.zu-cs-preview-close').click();
+  assert.equal(ctx.mpModal, null, '预览层 ✕ 关整个弹窗');
+  assert.equal(ctx.__doc.activeElement, ctx.__entry, '关弹窗还焦入口');
+});
+
+test('theme flip while the preview is open: preview keeps the standard code; focus later lands on the re-rendered button of the same card', () => {
+  const ctx = mkEnv();
+  const ov = ctx.open();
+  const btn = qrBtn(ov, 'contact');
+  btn.click();
+  const pvImg = ov.querySelector('.zu-cs-preview-img');
+  ctx.themeDark = false;
+  ctx.mpModalThemeSync(false);
+  assert.equal(ov.querySelector('.zu-cs-preview').hidden, false, '预览不随换装关闭');
+  assert.ok(ov.querySelector('.zu-cs-preview-img') === pvImg, '预览图不重建');
+  assert.equal(pvImg.src, ctx.ZU_CS_QR_ASSETS.contact.standard, '标准码与主题无关');
+  assert.equal(ov.querySelector('[data-zu-cs-box="contact"] img').src, ctx.ZU_CS_QR_ASSETS.contact.artLight, '背后卡片照常换装');
+  ov.__zuMpEsc(escEvent());
+  const now = qrBtn(ov, 'contact');
+  assert.ok(now && now !== btn, '换装后同类型二维码按钮已重渲染');
+  assert.equal(ctx.__doc.activeElement, now, '原按钮不在场：焦点落到同类型当前按钮');
+});
+
+test('tab trap is scoped to the preview layer while it is open', () => {
+  const ctx = mkEnv();
+  const ov = ctx.open();
+  const trap = ctx.__doc.keydownCaps[2];
+  qrBtn(ov, 'redpacket').click();
+  const close = ov.querySelector('.zu-cs-preview-close');
+  close.focus();
+  const e = { key: 'Tab', prevented: false, preventDefault() { this.prevented = true; }, shiftKey: false, stopPropagation() {} };
+  trap(e);
+  assert.ok(e.prevented, '预览层末位 Tab 回绕');
+  assert.equal(ctx.__doc.activeElement.classList.contains('zu-cs-preview-back'), true, '只在预览层内循环，不落到总览区按钮');
+});
+
+test('preview image load error hides the image and announces it; reopening clears the announcement and reloads', () => {
+  const ctx = mkEnv();
+  const ov = ctx.open();
+  qrBtn(ov, 'contact').click();
+  const pvImg = ov.querySelector('.zu-cs-preview-img');
+  pvImg.dispatch('error');
+  assert.equal(pvImg.hidden, true, '加载失败的标准码不显示破图');
+  assert.match(ov.querySelector('.zu-cs-live').textContent, /二维码加载失败/, '失败经 live region 播报');
+  ov.querySelector('.zu-cs-preview-back').click();
+  qrBtn(ov, 'support').click();
+  const again = ov.querySelector('.zu-cs-preview-img');
+  assert.equal(again.hidden, false, '重开预览恢复显示并重取资源');
+  assert.equal(again.src, ctx.ZU_CS_QR_ASSETS.support.standard);
+  assert.equal(ov.querySelector('.zu-cs-live').textContent, '', '重开时清空上一次的失败播报');
+});
+
+test('preview image error arriving while the preview is closed is ignored: no hide, no announcement', () => {
+  const ctx = mkEnv();
+  const ov = ctx.open();
+  const pvImg = ov.querySelector('.zu-cs-preview-img');
+  pvImg.dispatch('error');                       // 从没开过预览
+  assert.equal(pvImg.hidden, false, '预览未开着：不藏图');
+  assert.equal(ov.querySelector('.zu-cs-live').textContent, '', '预览未开着：不播报');
+  qrBtn(ov, 'contact').click();
+  ov.querySelector('.zu-cs-preview-back').click();
+  ov.querySelector('.zu-cs-preview-img').dispatch('error');   // 关闭预览后迟到的 error
+  assert.equal(ov.querySelector('.zu-cs-live').textContent, '', '预览已关：不播报');
+});
+
+test('a failed card has no QR button so it cannot open the preview; other cards still enlarge', () => {
+  const assets = mkAssets();
+  assets.redpacket.standard = 'data:image/png;base64,AA==';
+  const ctx = mkEnv({ assets });
+  const ov = ctx.open();
+  const img = ov.querySelector('[data-zu-cs-box="redpacket"] img');
+  img.dispatch('error');
+  img.dispatch('error');                       // art 失败 → standard 在途 → 再失败 = Failed
+  assert.ok(ov.querySelector('[data-zu-cs-box="redpacket"] .zu-cs-retry'));
+  assert.ok(ov.querySelector('[data-zu-cs-qr="redpacket"]') === null, '失败卡没有放大按钮');
+  qrBtn(ov, 'contact').click();
+  assert.equal(ov.querySelector('.zu-cs-preview').hidden, false, '其它卡照常放大');
+});
+
+test('english locale: three cards and the preview render without CJK; preview strings are bilingual', () => {
+  const ctx = mkEnv({ lang: 'en' });
+  const ov = ctx.open();
+  assert.equal(ov.querySelector('.zu-mp-title').textContent, 'Contact & Support');
+  assert.deepEqual(['contact', 'support', 'redpacket'].map((k) => ov.querySelector('.zu-cs-card-' + k + ' .zu-cs-card-title').textContent), ['Contact Me', 'Buy Me a Coffee', 'Claim a Reward']);
+  assert.ok(!CJK.test(ov.textContent), '英文渲染不泄露中文/全角标点：' + ov.textContent);
+  assert.equal(ov.querySelector('[data-zu-cs-box="contact"] img').alt, 'Contact Me WeChat QR code', '英文 alt 由标题与类型名以空格相接');
+  assert.equal(ov.querySelector('[data-zu-cs-box="redpacket"] img').alt, 'Claim a Reward Alipay reward QR code');
+  qrBtn(ov, 'redpacket').click();
+  assert.equal(ov.querySelector('.zu-cs-preview-img').alt, 'Claim an Alipay Reward Alipay reward QR code');
+  assert.equal(ov.querySelector('.zu-cs-preview-title').textContent, 'Claim an Alipay Reward');
+  assert.match(ov.querySelector('.zu-cs-preview-note').textContent, /subject to the terms shown in Alipay/);
+  assert.ok(!CJK.test(ov.textContent));
+});
+
+test('v864 source contract: QR click is one delegated listener, escape is taken over (not stacked), no per-card listeners', () => {
+  const src = sliceOverlay('    /* v652 联系与支持弹窗：', '    /* v685 支持者名单弹窗', { file: 'src/overlay/09-instance-settings-and-notes.js' });
+  assert.equal((src.match(/ov\.addEventListener\("click"/g) || []).length, 1, '弹窗级点击委托只有一处');
+  assert.equal((src.match(/document\.addEventListener\("keydown"/g) || []).length, 2, 'Escape 接管 ＋ Tab trap，不叠第二个 Escape 监听');
+  assert.ok(src.includes('document.removeEventListener("keydown", shellEsc, true)'), '接管前先摘壳的 Escape 监听');
+  assert.ok(src.includes('ov.__zuMpEsc = onEsc'), '接管监听登记到壳的摘除位');
+  for (const bad of ['addEventListener("keydown", function (e) { if (e.key === "Escape")']) assert.ok(!src.includes(bad));
 });

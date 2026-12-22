@@ -1758,7 +1758,7 @@ test('footer feedback click falls back to window.open when the bridge is absent'
   assert.equal(opened.length, 1);
 });
 
-test('v342 contact button sits left of feedback with localized copy', () => {
+test('v864 contact button: one button "联系与支持 · 领红包" (red-packet accent span + icon + tip), left of feedback, localized copy', () => {
   const buildSource = getNamedSlice('barOrderHelpers') + '\n' +
     extract('    function settingRow(', '    function syncSettingsScroll() {');
   const body = { scrollTop: 0 };
@@ -1771,14 +1771,27 @@ test('v342 contact button sits left of feedback with localized copy', () => {
     state: { lang: 'zh', show: {}, ctxOv: '' },
     L: (zh, en) => context.state.lang === 'en' ? en : zh,
     syncUpdate: () => {}, syncSettingsScroll: () => {},
+    zuIcon: (name, size) => '<svg class="zu-ico" data-icon="' + name + '" width="' + size + '"></svg>',
   };
   vm.runInNewContext(buildSource + '\nbuildPanel();', context);
-  assert.match(context.panel.innerHTML, /class="zu-settings-contact">联系与支持<\/button>/);
-  assert.ok(context.panel.innerHTML.indexOf('zu-settings-contact') > context.panel.innerHTML.indexOf('zu-settings-foot-spacer'));
-  assert.ok(context.panel.innerHTML.indexOf('zu-settings-contact') < context.panel.innerHTML.indexOf('class="zu-settings-feedback"'));
+  const html = context.panel.innerHTML;
+  const btn = html.match(/<button type="button" class="zu-settings-contact"[^>]*>([\s\S]*?)<\/button>/);
+  assert.ok(btn, '入口按钮存在');
+  assert.equal((html.match(/class="zu-settings-contact"/g) || []).length, 1, '入口只有一枚按钮，不拆成两个');
+  assert.match(btn[0], /data-tip="联系作者、微信打赏或使用支付宝扫码领红包"/, '用途说明走 data-tip 气泡');
+  assert.ok(!/\stitle=/.test(btn[0]), '不重复挂原生 title');
+  assert.equal(btn[1],
+    '<span class="zu-settings-contact-main">联系与支持</span>' +
+    '<span class="zu-settings-contact-sep" aria-hidden="true">·</span>' +
+    '<span class="zu-settings-contact-rp"><span class="zu-settings-contact-ico" aria-hidden="true"><svg class="zu-ico" data-icon="redpacket" width="14"></svg></span>领红包</span>',
+    '结构：联系与支持 · [红包图标] 领红包（原按钮本无前导图标，不新增）');
+  assert.ok(html.indexOf('zu-settings-contact') > html.indexOf('zu-settings-foot-spacer'));
+  assert.ok(html.indexOf('zu-settings-contact') < html.indexOf('class="zu-settings-feedback"'));
   context.state.lang = 'en';
   vm.runInNewContext('buildPanel();', context);
-  assert.match(context.panel.innerHTML, /class="zu-settings-contact">Contact & Support<\/button>/);
+  const en = context.panel.innerHTML.match(/<button type="button" class="zu-settings-contact"[^>]*>([\s\S]*?)<\/button>/);
+  assert.match(en[1], /<span class="zu-settings-contact-main">Contact & Support<\/span>.*<span class="zu-settings-contact-rp">.*<\/span>Rewards<\/span>$/);
+  assert.ok(!/[\u3400-\u9fff]/.test(en[0]), '英文入口不泄露中文');
 });
 test('v652 contact click opens the contact-support modal via the shared shell', () => {
   assert.match(source, /function openContactSupportModal\(\)/);
@@ -1805,7 +1818,7 @@ test('v652 contact click opens the contact-support modal via the shared shell', 
   assert.equal(contactOpens, 1);
   assert.equal(pluginCalls, 0);
 });
-test('v652 contact-support modal source contract: single view, inline assets, no save/enlarge/notice', () => {
+test('v864 contact-support modal source contract: three cards, in-dialog preview, inline assets, no save/notice', () => {
   const fnSource = extract('    function openContactSupportModal() {', '    /* 模型选择弹窗：勾选');
   assert.match(fnSource, /openMpShell\(OVERVIEW_TITLE, bodyHtml\)/, '壳调用保持二参原样（本轮零壳改动）');
   assert.match(fnSource, /ov\.classList\.add\("zu-cs-ov"\)/, '弹窗专属样式靠此后加类生效（openMpShell 写死 className，变异守卫）');
@@ -1814,13 +1827,22 @@ test('v652 contact-support modal source contract: single view, inline assets, no
   assert.match(fnSource, /document\.addEventListener\("keydown", tabTrap, true\)/, 'Tab 焦点循环注册在捕获相');
   assert.match(fnSource, /mpWaiters\.push\(csCleanup\)/, '清理走 mpWaiters（关壳统一回调）');
   assert.ok(fnSource.indexOf('http://') < 0 && fnSource.indexOf('https://') < 0, '弹窗实现零网络 URL（内嵌 data URI）');
-  assert.ok(fnSource.indexOf('zu-cs-save') < 0 && fnSource.indexOf('zu-cs-style') < 0 && fnSource.indexOf('zu-cs-back') < 0 && fnSource.indexOf('saveStandard') < 0, '放大态/保存链/样式切换已按用户拍板整体移除');
+  assert.ok(fnSource.indexOf('zu-cs-save') < 0 && fnSource.indexOf('zu-cs-style') < 0 && fnSource.indexOf('zu-cs-back') < 0 && fnSource.indexOf('saveStandard') < 0, '保存链/样式切换未随放大态回归（12-06 单视图口径中仅放大预览被 12-22 新口径取代）');
+  for (const type of ['contact', 'support', 'redpacket']) assert.ok(fnSource.includes('type: "' + type + '"'), '卡片数据表含 ' + type);
+  assert.match(fnSource, /class="zu-cs-preview" hidden/, '放大预览层随弹窗创建、默认隐藏');
+  assert.match(fnSource, /document\.removeEventListener\("keydown", shellEsc, true\)[\s\S]*ov\.__zuMpEsc = onEsc/, 'Escape 分层靠接管壳监听而非叠加');
   assert.equal(fnSource.indexOf('开源不易'), -1, '致谢区文案已按用户拍板移除');
   const dom = readOverlayPart('06-instance-dom-and-styles.js');
   assert.match(dom, /"\.zu-cs-img\{display:block;width:100%;height:100%;object-fit:contain\}"/, '二维码正方形 contain 不变形（06 分片样式）');
-  assert.ok(dom.includes('.zu-cs-ov .zu-mp-modal{width:min(520px,calc(100vw - 32px));padding:20px;gap:0;max-height:calc(100vh - 74px)}'), '桌面 520px 弹窗 + 20px 内边距（v697：高度帽按视口留边，壳是 content-box，帽连内边距与边框一起扣）');
-  assert.ok(dom.includes('@media (max-width:460px){.zu-cs-cards{grid-template-columns:1fr}'), '窄可用宽度单列');
-  assert.equal(dom.indexOf('.zu-cs-enlarged'), -1, '放大态样式已移除');
+  assert.ok(dom.includes('.zu-cs-ov .zu-mp-modal{box-sizing:border-box;width:min(880px,calc(100vw - 48px));padding:24px 26px;gap:0;border-radius:16px;max-height:calc(100vh - 48px);max-height:calc(100dvh - 48px);'), '桌面 880px 三栏弹窗 + 24/26px 内边距 + 16px 圆角（壳 border-box，高度帽按视口留边：100dvh−48 含内边距与边框）');
+  assert.ok(dom.includes('.zu-cs-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}'), '三栏等宽（minmax(0,1fr)）＋16px 间距');
+  assert.ok(dom.includes('@container (max-width:590px){.zu-cs-cards{grid-template-columns:repeat(4,minmax(0,1fr))}'), '两栏降档按容器查询（第三卡居中占中间两轨）');
+  assert.ok(dom.includes('@container (max-width:414px){.zu-cs-cards{grid-template-columns:1fr}'), '窄容器单栏');
+  assert.ok(dom.includes('@media (max-width:516px){.zu-cs-cards{grid-template-columns:1fr}'), '旧宿主按视口媒体查询近似降为单栏');
+  assert.ok(dom.includes('.zu-cs-card-redpacket{--zu-cs-accent:var(--zu-ui-c-danger,var(--color-destructive,#ff8c83))}'), '红包卡强调色走 danger Token（深浅随宿主翻转）');
+  assert.ok(dom.includes('.zu-cs-card-contact{--zu-cs-accent:var(--zu-ui-c-success,var(--color-success,#3ccf9a))}') && dom.includes('.zu-cs-card-support{--zu-cs-accent:var(--zu-ui-c-warning,var(--color-warning,#e0ae76))}'), '联系/打赏强调色沿用 success/warning Token');
+  assert.ok(dom.includes('.zu-cs-preview[hidden]{display:none}'), '预览层显隐压过 UA（v687 同款教训）');
+  assert.equal(dom.indexOf('.zu-cs-enlarged'), -1, '旧放大态样式未复活');
   assert.equal(dom.indexOf('zu-cs-notice'), -1, '致谢区样式已移除');
 });
 test('v342 mp shell Esc is capture-phase with cleanup removing the same flag', () => {
