@@ -2318,6 +2318,8 @@ test('V4.7 气泡走廊（纯逻辑）：指针在气泡矩形里→登记释放
   // 指针底下是子文档（iframe）：不持住——父文档收不到它的 mousemove，持住了就永远等不到释放
   c.document.elementFromPoint = () => ({ tagName: 'IFRAME' });
   assert.equal(c.zuHudLensHold('plot', () => fired.push('plot'), 150, 100), false, '气泡压在 iframe 上：不持住');
+  c.document.elementFromPoint = () => ({ tagName: 'WEBVIEW' });
+  assert.equal(c.zuHudLensHold('plot', () => fired.push('plot'), 150, 100), false, '气泡压在 webview 上：同样不持住');
   assert.equal(listeners.length, 0, '不挂跟踪');
   c.document.elementFromPoint = () => ({ tagName: 'DIV' });
   // 持住期间指针进了 iframe（mouseover 的目标是 iframe）或离开了窗口（documentElement 的 mouseleave）：立刻释放
@@ -2332,6 +2334,17 @@ test('V4.7 气泡走廊（纯逻辑）：指针在气泡矩形里→登记释放
   listeners.find(x => x[0] === 'mouseleave')[1]({ type: 'mouseleave', clientX: 150, clientY: 0 });
   assert.equal(c.ZU_HUD_LENS.hold, null, '离开窗口：立刻释放'); assert.equal(listeners.length, 0);
   await tick(); assert.deepEqual(fired.splice(0), ['plot']);
+  // 气泡自己挪了位（键盘换点、数据拍）：指针不动也立刻释放，回调带上最近一次已知的指针坐标
+  c.zuHudLensHold('plot', () => fired.push('plot'), 150, 100); c.zuHudLensHold('tip', (x, y) => fired.push(['tip', x, y]), 150, 100);
+  lensEl.getBoundingClientRect = () => ({ left: 400, top: 400, right: 600, bottom: 500 });
+  c.zuHudLensMoved(); assert.equal(c.ZU_HUD_LENS.hold, null, '气泡挪走：立刻释放'); assert.equal(listeners.length, 0);
+  await tick(); assert.deepEqual(fired.splice(0), ['plot', ['tip', 150, 100]], '回调带上最近一次已知的指针坐标');
+  lensEl.getBoundingClientRect = () => ({ left: 100, top: 50, right: 300, bottom: 200 });
+  // 气泡藏起（不是指针触发的释放）：回调同样拿到指针坐标，浮层照常走离开宽限
+  c.zuHudLensHold('tip', (x, y) => fired.push(['tip', x, y]), 150, 100); c.zuHudLensTrack(160, 120); c.zuHudLensHide(); await tick();
+  assert.deepEqual(fired.splice(0), [['tip', 160, 120]], '藏起时的释放回调带最近一次跟踪到的坐标');
+  assert.equal(lensEl.hidden, true);
+  lensEl.hidden = false;
   c.zuHudLensHold('plot', () => fired.push('hide'), 150, 100); c.zuHudLensHide(); await tick();
   assert.equal(fired.slice(-1)[0], 'hide', '气泡藏起：持住的回调兑现'); assert.equal(lensEl.hidden, true); assert.equal(listeners.length, 0);
   assert.equal(c.zuHudLensHold('plot', () => {}, 150, 100), false, '气泡已藏：不再持住');
@@ -2426,28 +2439,49 @@ test('V4.7 消歧的边界：恰好两个撞车的模型也消歧；不撞车的
   assert.equal(c.zuHudFitDistinct(measure, 'a-b-c', ['a-b-c-d'], 100, 'f'), null, '对方是自己的加长版、没有差异段：null');
 });
 
-test('V4.7 读取纪律第一级缓存（HUD-07）：榜单签名、字体、布局环境都没变时 zuHudFitNames 整段跳过——不读行宽、不量字；布局环境变了重量；筛选态复用记住的方案', () => {
+test('V4.7 读取纪律第一级缓存（HUD-07）：榜单签名、字体、布局环境都没变时 zuHudFitNames 整段跳过——不读行宽、不量字；布局环境变了重新定方案；行集合签名没变的筛选态复用记住的方案；行集合变了重新定', () => {
   const c = makeCtx(); let cw = 0, mt = 0;
   const ctx = { font: '', letterSpacing: '0px', measureText: t => { mt++; return { width: Array.from(t).length * 7 }; } };
   c.document = { createElement: () => ({ getContext: () => ctx }) };
   c.getComputedStyle = () => ({ fontSize: '12px', fontFamily: 'sans', fontStyle: 'normal', letterSpacing: '0px' });
-  const nameEl = { textContent: 'deepseek-v4.1-flash-provider-a' }, fitEl = { textContent: '', __zuHudFitDirty: false };
-  const nm = { querySelector: s => (s === '.zu-hud-rk-name' ? nameEl : fitEl), classList: { contains: () => false, toggle() {} } };
-  Object.defineProperty(nm, 'clientWidth', { get() { cw++; return 100; } });
-  const list = { querySelector: () => nameEl, querySelectorAll: () => [nm] };
+  const row = full => { const nameEl = { textContent: full }, fitEl = { textContent: '', __zuHudFitDirty: false }; const nm = { querySelector: s => (s === '.zu-hud-rk-name' ? nameEl : fitEl), classList: { contains: () => false, toggle() {} } }; Object.defineProperty(nm, 'clientWidth', { get() { cw++; return 100.5; } }); return { nm, fitEl, full }; };   // 可用宽＝100.5−0.5＝100
+  const A = row('deepseek-v4.1-flash'), B = row('deepseek-v4.2-flash');   // 两个撞车的名字：各自带版本号才区分得开，且适配文本不同于各自的基础适配
+  let rowsNow = [A, B];
+  const list = { querySelector: () => A.nm.querySelector('.zu-hud-rk-name'), querySelectorAll: () => rowsNow.map(r => r.nm) };
   c.zuHudFitNames(list, 'sig1', 'set1', false, 'env1');
-  assert.ok(mt > 0 && fitEl.textContent !== '' && fitEl.textContent !== nameEl.textContent, '首次调用真的量了并落了截短文本 ' + JSON.stringify([mt, fitEl.textContent]));
-  const c0 = cw, m0 = mt, t0 = fitEl.textContent;
+  assert.ok(mt > 0 && A.fitEl.textContent && A.fitEl.textContent !== A.full && B.fitEl.textContent !== A.fitEl.textContent, '首次调用真的量了、落了截短文本且互不相同 ' + JSON.stringify([A.fitEl.textContent, B.fitEl.textContent]));
+  const c0 = cw, m0 = mt, tA = A.fitEl.textContent, tB = B.fitEl.textContent;
   c.zuHudFitNames(list, 'sig1', 'set1', false, 'env1');
-  assert.equal(cw, c0, '同签名第二次调用不读行宽'); assert.equal(mt, m0, '不重量'); assert.equal(fitEl.textContent, t0, '显示不变');
-  /* 往下看「有没有重新定方案」用榜单上记住的方案对象有没有换新：逐个名字的量宽结果另有二级缓存（同字同宽不再 measureText），不能拿它当判据 */
+  assert.equal(cw, c0, '同签名第二次调用不读行宽'); assert.equal(mt, m0, '不重量'); assert.equal(A.fitEl.textContent, tA, '显示不变');
   c.zuHudFitNames(list, 'sig1', 'set1', false, 'env2');   // 布局环境（跨断点）变了：重读宽度、重新定方案
   assert.ok(cw > c0, '布局环境变了就重新读宽度 ' + (cw - c0));
-  const plan1 = list.__zuHudFitPlan; assert.ok(plan1 && plan1.width === 100 && typeof plan1.fits[nameEl.textContent] === 'string', '重新定过方案并记住');
-  c.zuHudFitNames(list, 'sig2', 'set1', true, 'env2');   // 筛选（搜索）态、模型集合没变：复用记住的方案（方案对象不换新）
-  assert.strictEqual(list.__zuHudFitPlan, plan1, '筛选态复用记住的方案：不重新定');
+  const plan1 = list.__zuHudFitPlan; assert.ok(plan1 && plan1.width === 100.5 && plan1.fits[A.full] === tA, '重新定过方案并记住');
+  rowsNow = [A];   // 行集合签名没变的筛选态（例如图表筛选、搜索命中全部行）：复用记住的方案——A 的显示不因为复用而变
+  c.zuHudFitNames(list, 'sigF', 'set1', true, 'env2');
+  assert.notEqual(tA, 'deepseek…flash', '前提：A 记住的方案不是它的基础适配（只剩它一行、重新定方案时才会退回基础适配）');
+  assert.equal(A.fitEl.textContent, tA, `筛选态复用记住的方案：A 仍显示「${tA}」（实际「${A.fitEl.textContent}」）`); assert.strictEqual(list.__zuHudFitPlan, plan1, '筛选态不重新定方案');
+  rowsNow = [A, B];
   c.zuHudFitNames(list, 'sig3', 'set2', false, 'env2');   // 模型集合变了：重新定方案
   assert.notStrictEqual(list.__zuHudFitPlan, plan1, '模型集合变了就重新定方案');
+});
+
+test('V4.7 图例 chip 整行消歧（HUD-05）：同家族多版本放不下时不出现两枚同文 chip——与榜单同一套适配，每枚都放得进', () => {
+  const c = makeCtx();
+  const ctx = { font: '', letterSpacing: '0px', measureText: t => ({ width: Array.from(t).length * 12 }) };
+  c.document = { createElement: () => ({ getContext: () => ctx }) };
+  c.getComputedStyle = () => ({ fontSize: '12px', fontFamily: 'sans', fontStyle: 'normal', letterSpacing: '0px' });
+  /* 色点与内边距的占位（chrome）按 chip 与文字两处 clientWidth 之差算，桩里都给 0 */
+  const mkChip = full => { const sp = { textContent: full, clientWidth: 0 }; return { clientWidth: 0, querySelector: s => (s === 'span' ? sp : null), sp }; };
+  const chips = ['deepseek-v4.1-flash', 'deepseek-v4.2-flash'].map(mkChip);
+  let rw = 0;
+  const row = { querySelector: s => (s === '.zu-hud-chip span' ? chips[0].sp : null), querySelectorAll: s => (s === '.zu-hud-chip' ? chips : []) };
+  Object.defineProperty(row, 'clientWidth', { get() { rw++; return 600; } });
+  c.zuHudFitChips(row, 'sig1', 'env1');   // 可用宽＝min(230, 600×32%)−0.5＝191.5 → 每枚最多 15 个字符
+  const texts = chips.map(x => x.sp.textContent);
+  assert.equal(new Set(texts).size, 2, `两枚 chip 文本不同：${texts.join('｜')}`);
+  for (const x of chips) { assert.notEqual(x.sp.textContent, 'deepseek…flash', '不再是各管各的基础适配'); assert.ok(Array.from(x.sp.textContent).length <= 15 && x.sp.textContent !== x.sp.__zuHudFull, `「${x.sp.textContent}」放得进且带省略`); }
+  const rw0 = rw; c.zuHudFitChips(row, 'sig1', 'env1'); assert.equal(rw, rw0, '同签名：整段跳过，不读行宽');
+  c.zuHudFitChips(row, 'sig1', 'env2'); assert.equal(rw, rw0 + 1, '布局环境（跨断点）变了：重新读宽度、重新适配');
 });
 
 test('V4.7 zuHudAria：值没变不写属性（每拍的属性同步不制造无谓的 DOM 写）', () => {

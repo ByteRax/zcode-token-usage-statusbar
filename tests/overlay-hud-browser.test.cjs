@@ -347,6 +347,8 @@ test('V4.4 悬停打开走真实链路：轮次主图、模型行、耗时构成
     const cw = hudW(width) - 28;   // HUD 内容宽＝浮层宽 − 26 内边距 − 2 边框
     const wantCells = cw >= 650 ? 5 : cw >= 440 ? 4 : 3;   // V4.7 按 HUD 内容宽分档：≥650 五格；440～649 四格（请求数与模型数并格，低高度档同样四格）；≤439 三格
     assert.equal(hud.stats.length, wantCells, `${tag}：统计行可见辅助格 ${wantCells} 个（低高度档／窄容器按档收起）`);
+    { const g = await b.evaluate(`(() => { const s = document.querySelector('.zusage-tip-root .zu-hud-stats'); return { tracks: getComputedStyle(s).gridTemplateColumns.split(' ').filter(x => x).length, vis: [...s.children].filter(e => getComputedStyle(e).display !== 'none').length, low: document.querySelector('.zu-perf-hud').getAttribute('data-zu-hud-low') }; })()`);
+      assert.equal(g.tracks, g.vis, `${tag}：统计行的轨道数＝可见格数（${g.vis} 格／${g.tracks} 轨，低高度 ${g.low}），不多出空列`); }
     assert.equal(hud.stats[0].replace('最新轮', ''), '100.0', `${tag}：最新轮＝turn_mixed 的轮均（${hud.stats[0]}）`);
     const reqCell = hud.stats.find(x => /请求数/.test(x));   // 窄屏与低高度档收起后几个辅助格：在场的才核
     if (reqCell) assert.equal(reqCell.replace('请求数', ''), String(T.reduce((a, tn) => a + tn.requests, 0)), `${tag}：请求数＝三轮请求数之和`);
@@ -2322,10 +2324,20 @@ test('V4.7 极低高度可访问（真实链路）：视口高 520／480／420�
       const was = await b.evaluate(`(() => { const r = document.querySelector('.zusage-tip-root').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 30 }; })()`);
       await press(b, 'Escape'); await delay(250);
       assert.equal(await b.evaluate(HUD_SHOWN), false, `${tag}：Esc 收起（读实际显示值）`);
-      assert.equal(await b.evaluate(`(() => { const t = document.querySelector('.zusage-tip-root'), hit = document.elementFromPoint(${was.x}, ${was.y}); return !!hit && t.contains(hit); })()`), false, `${tag}：收起后浮层不残留在屏幕上、不拦点击`);
+        assert.equal(await b.evaluate(`(() => { const t = document.querySelector('.zusage-tip-root'), hit = document.elementFromPoint(${was.x}, ${was.y}); return !!hit && t.contains(hit); })()`), false, `${tag}：收起后浮层不残留在屏幕上、不拦点击`);
       await park(b);
     }
   }
+  /* 低高度档叠在极窄容器（视口 480 → HUD 内容宽 428）：统计行是「主值＋最新＋最高＋请求·模型合并格」四格，轨道也是四条（低高度档的列模板特异度高于窄容器规则，另有一条同特异度规则收成四列） */
+  await load(b, { frame, sid: MSID, hostTheme: true, width: 480, narrow: true, paneStyle: { left: '8px', width: '300px' } });
+  await metrics(b, 480, 420); await putCell(b, 420 - 56);
+  await openHud(b); await roundTrip(b, domain); await delay(500);
+  const narrow = await b.evaluate(`(() => { const h = document.querySelector('.zu-perf-hud'), s = h.querySelector('.zu-hud-stats'); return { low: h.getAttribute('data-zu-hud-low'), tracks: getComputedStyle(s).gridTemplateColumns.split(' ').filter(x => x).length, vis: [...s.children].filter(e => getComputedStyle(e).display !== 'none').length, cells: [...s.querySelectorAll('.zu-hud-stat')].filter(e => getComputedStyle(e).display !== 'none').map(e => e.querySelector('small') ? e.querySelector('small').textContent : '') }; })()`);
+  assert.equal(narrow.low, '1', '前提：窄而矮的窗口里在低高度档');
+  assert.equal(narrow.vis, 4, `主值＋三格（最新／最高／请求·模型合并格）：${JSON.stringify(narrow.cells)}`);
+  assert.equal(narrow.tracks, narrow.vis, `统计行的轨道数＝可见格数（${narrow.vis} 格／${narrow.tracks} 轨），不多出空列`);
+  await shot(b, 'v47-low-narrow-480');
+  await press(b, 'Escape'); await park(b);
 });
 
 /* ---------- V4.7 二轮续：气泡走廊、字体变化重适配、无障碍名称、性能计数 ---------- */

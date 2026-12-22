@@ -15855,7 +15855,7 @@ function zuMktSettingsSync(panelEl) {
     if (!r) { if (!L.el.getBoundingClientRect) return false; r = L.el.getBoundingClientRect(); }   
     return x >= r.left - 2 && x <= r.right + 2 && y >= r.top - 2 && y <= r.bottom + 2;
   }
-  function zuHudLensIsFrame(el) { var tag = el && el.tagName ? String(el.tagName).toUpperCase() : ""; return tag === "IFRAME" || tag === "FRAME"; }
+  function zuHudLensIsFrame(el) { var tag = el && el.tagName ? String(el.tagName).toUpperCase() : ""; return tag === "IFRAME" || tag === "FRAME" || tag === "WEBVIEW"; }   
   function zuHudLensHold(owner, onRelease, x, y) {
     if (!zuHudLensAt(x, y)) return false;
     
@@ -15864,6 +15864,7 @@ function zuMktSettingsSync(panelEl) {
     if (under && zuHudLensIsFrame(under)) return false;
     var L = ZU_HUD_LENS;
     L.hold = L.hold || {}; L.hold[owner] = onRelease;
+    L.lastX = x; L.lastY = y;   
     if (!L.track) {
       L.track = function (e) { zuHudLensTrack(e.clientX, e.clientY); };
        
@@ -15879,6 +15880,7 @@ function zuMktSettingsSync(panelEl) {
   function zuHudLensRelease(fire, x, y) {
     var L = ZU_HUD_LENS;
     if (!L || !L.hold) return;
+    if (!(x >= 0)) { x = L.lastX; y = L.lastY; }   
     var holds = L.hold; L.hold = null;
     if (L.track) {
       document.removeEventListener("mousemove", L.track, true);
@@ -15891,12 +15893,18 @@ function zuMktSettingsSync(panelEl) {
     else run();
   }
   function zuHudLensTrack(x, y) {
+    ZU_HUD_LENS.lastX = x; ZU_HUD_LENS.lastY = y;
     if (!zuHudLensAt(x, y)) {
       var L = ZU_HUD_LENS, plot = L.plot, r = L.plotRect, inPlot = false;
       if (!r && plot && plot.getBoundingClientRect) r = plot.getBoundingClientRect();
       if (r) inPlot = x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
       zuHudLensRelease(!inPlot, x, y);
     }
+  }
+   
+  function zuHudLensMoved() {
+    var L = ZU_HUD_LENS;
+    if (L && L.hold && !zuHudLensAt(L.lastX, L.lastY)) zuHudLensRelease(true, L.lastX, L.lastY);
   }
   function zuHudLensHide() {
     zuHudLensRelease(true);   
@@ -16031,6 +16039,7 @@ function zuMktSettingsSync(panelEl) {
     ZU_HUD_LENS.rect.right = ZU_HUD_LENS.rect.left + lw; ZU_HUD_LENS.rect.bottom = ZU_HUD_LENS.rect.top + lh;
     ZU_HUD_LENS.plotRect = { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
     ZU_HUD_LENS.sel = zuHudLensSelKey(chart, pt);
+    zuHudLensMoved();
   }
   
 
@@ -67083,7 +67092,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v866";   // v865 old → v866 new（撞号顺延：二轮原选的 v854 已被主线占用、顺延到 v866；生成性能浮层紧凑化二轮：定位与样式共用同一对档位属性、三级高度策略都不盖锚点、低高度态自然高按布局环境签名失效；极低高度档改为只占锚点一侧并内部滚动（盖住速度格会让浮层反复开关直到卡死）；窄屏分档改按 HUD 内容宽 650／540／440，请求数与模型数并成一格、占比排序入口保留；字号可读性下限与统计行高随字号；模型名适配缓存键带字体签名、榜单级消歧、字素安全截断、行按钮补完整 aria-label、读取改两级缓存；气泡走廊——指针移进伸出浮层的气泡不再丢悬停）
+    var VERSION = "v866";   // v865 old → v866 new（撞号顺延：二轮原选的 v854 已被主线占用、顺延到 v866；生成性能浮层紧凑化二轮：定位与样式共用同一对档位属性、三级高度策略都不盖锚点、低高度态自然高按布局环境签名失效；极低高度档改为只占锚点一侧并内部滚动（盖住速度格会让浮层反复开关直到卡死）；窄屏分档改按 HUD 内容宽 650／540／440，请求数与模型数并成一格、占比排序入口保留；字号可读性下限与统计行高随字号；模型名适配缓存键带字体签名、榜单级消歧、字素安全截断、行按钮补完整 aria-label、读取改两级缓存；气泡走廊——指针移进伸出浮层的气泡不再丢悬停；二轮审查修复随本 PR 进 main：极低高度档收得起、气泡走廊不跨子文档、外框缓存与名字适配随布局环境失效、图例 chip 消歧与整表查重）
     
     
     
