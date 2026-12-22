@@ -78,6 +78,19 @@ function zuThemeSnowProvider(opts) {
         firstFrameSent = true;
         try { if (typeof opts.onFirstFrame === "function") opts.onFirstFrame(); } catch (e) { }
       }
+      /* SnowFX 5.1（goal 12.1/13.2，P0-08）：GPU 生命周期——挂载后异步 probe→selfTest（绝不阻塞
+       * mount／首帧／theme-ready，goal 13.2 启动顺序）；实例引用先于自检交给模拟（patch 激活时读
+       * 当下状态）。失败有界（工厂内 MAX_FAIL=2），失败沉默回退 CPU，不占任何设置键。 */
+      var gpuMpm = null;
+      function ensureGpuMpm() {
+        if (gpuMpm || typeof zuGpuMpmCreate !== "function") return gpuMpm;
+        gpuMpm = zuGpuMpmCreate({ onState: function () { } });
+        gpuMpm.probe().then(function (state) {
+          if (state !== "probed") return null;
+          return gpuMpm.selfTest(function (o) { return zuMpmCreateSolver(o); });
+        }).catch(function () { /* 有界失败已由工厂记账；运行时回退 CPU */ });
+        return gpuMpm;
+      }
       return {
         prepare: function (ctx, candidate, signal) {
           if (signal.aborted || !zuSnowSettingsContract().validateSettings(candidate)) throw new Error("invalid settings");
@@ -105,6 +118,7 @@ function zuThemeSnowProvider(opts) {
             dockSnow: settings.windowSnow !== false, cornerSnow: settings.cornerSnow !== false,
             snowViewport: host.snowViewport || null,
             surfaces: surfaces, rng: opts.rng, buddies: true,
+            gpu: ensureGpuMpm(),
             /* SnowFX 4.1 · F11：雪体按质量-密度建模（压实不丢雪、脚印、风蚀再沉积）。物理与渲染解耦——画质档位不影响同一模拟输入下的积雪速率。 */
             snowBody: true });
           if (opts.statistics) ctx.scope.defer(function () { opts.statistics.flush(); });

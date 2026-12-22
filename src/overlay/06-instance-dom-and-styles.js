@@ -2,8 +2,20 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v866";   // v865 old → v866 new（撞号顺延：二轮原选的 v854 已被主线占用、顺延到 v866；生成性能浮层紧凑化二轮：定位与样式共用同一对档位属性、三级高度策略都不盖锚点、低高度态自然高按布局环境签名失效；极低高度档改为只占锚点一侧并内部滚动（盖住速度格会让浮层反复开关直到卡死）；窄屏分档改按 HUD 内容宽 650／540／440，请求数与模型数并成一格、占比排序入口保留；字号可读性下限与统计行高随字号；模型名适配缓存键带字体签名、榜单级消歧、字素安全截断、行按钮补完整 aria-label、读取改两级缓存；气泡走廊——指针移进伸出浮层的气泡不再丢悬停；二轮审查修复随本 PR 进 main：极低高度档收得起、气泡走廊不跨子文档、外框缓存与名字适配随布局环境失效、图例 chip 消歧与整表查重）
-    // 上一版（主线）：v864 old → v865 new（1031 号 PR 与 main 的 1034 号 PR 并档收口：VERSION 台账双链合并——1034 号 PR 的红包卡条目为 v864 正典、雪堤线 v852–v863 转为历史链保留；
+    var VERSION = "v872";   // v871 old → v872 new（撞号顺延：本线二轮原选 v854，第一次合并主线时顺延的 v866 又被主线占用，再顺延到 v872；生成性能浮层紧凑化二轮：定位与样式共用同一对档位属性、三级高度策略都不盖锚点、低高度态自然高按布局环境签名失效；极低高度档改为只占锚点一侧并内部滚动（盖住速度格会让浮层反复开关直到卡死）；窄屏分档改按 HUD 内容宽 650／540／440，请求数与模型数并成一格、占比排序入口保留；字号可读性下限与统计行高随字号；模型名适配缓存键带字体签名、榜单级消歧、字素安全截断、行按钮补完整 aria-label、读取改两级缓存；气泡走廊——指针移进伸出浮层的气泡不再丢悬停；二轮审查修复随本 PR 进 main：极低高度档收得起、气泡走廊不跨子文档、外框缓存与名字适配随布局环境失效、图例 chip 消歧与整表查重）
+    // 上一版（主线）：v870 old → v871 new（SnowTale 卡顿双修（2026-12-21 深夜取证批）：R1 宿主读链——祖先布局趟内解析一次（layoutOf 缓存）＋屏外文本块按几何早剔除，重读不再逐层重复 getComputedStyle；R2 雪景背板——canvas 像素预算 8M→4.5M 且挂载/跨屏按 limitSnowPixels 再钳制；主题包 Core 热换只标记 data-zu-theme-released 不发 dispose 时，实例自查标记兜底拆会话与监听（防隐藏窗口旧读链滞留）；目录 snowtale 1.5.3→1.5.4 登记）
+    // 上一版（v870 预览层 ✕ 字形）：v869 old → v870 new（联系与支持预览层右上钮字形改 ✕：外观用关闭形、行为仍是返回总览（aria 与悬停提示仍报「返回」），纯字形替换零协议改动）
+    // 上一版（v869 重上批）：v868 old → v869 new（联系与支持预览层按用户反馈改版：去掉左上「返回」钮与标题行，右上 ✕ 改为唯一「返回」——只关预览回总览、不再关整个弹窗（关弹窗仍走 Escape 分层/遮罩/壳关闭钮）；焦点、Tab 循环与 Escape 接管协议零改动；本号为重部署顺延——上一轮 v867 构建热修上线后未及提交，即被 1036/1038 两 PR 的 main 构建覆盖，功能在此号完整重上）
+    // 上一版（主线，resmon 采样收编）：v867 old → v868 new（撞号顺延：v867 被 1036 号 PR 的 DOM 性能批与本 PR（resmon 采样收编）同轮占用——本号记 resmon 收编：
+    //   ① 资源中心「主题」页签采样修复——文档隐藏即复位采样会话（visibilitychange 作废在途回执与差分基线）、主题切换/换代按身份指纹拒绝旧回执、回执实例与会话实例表比对防陈旧样本、两拍差分加 3s 间隙上限；
+    //   ② 主题卡使用中亮白边（data-theme-active 配套））
+    // 上一版（主线，DOM 性能批）：v866 old → v867 new（DOM 性能批：状态条与浮层的重复读写减负——额度续跑精确查任务条与主面板、报错重试与额度横幅的观察器只在空闲时预过滤，
+    //   悬停浮层内容不变不再整段重写、模型名缩字号按轮读写（强制布局随轮数不随节点数）、额度项触顶后不再扫后代、增强历史面板外壳走树同步（搜索框与下拉不再重建），
+    //   宠物拖拽监听按下才绑、问询卡同一拍只查一次；行为与界面不变）
+    // 上一版（主线）：v865 old → v866 new（SnowFX 5.1「Living Snow World」：主题目录 snowtale 1.3.2→1.5.3——两侧自然雪丘改真实质量域（heights，edgeBank/bankTick 地形线退役）、
+    //   整丘鼠标交互（动态命中带/挖雪/风蚀/丘区滚坡）、CPU MPM 材料点进双后端渲染（mpmVisible）、WebGPU 生产 runner（CPU 质量权威＋GPU 回读视图）、新调色板与受光调制；
+    //   主题包内容全在包分片（10/11/14/15/17/18/19/39/41/42），Core 静态目录只随版本与体积登记，主题独立热更）
+    //   上一版（v865）：1031 号 PR 与 main 的 1034 号 PR 并档收口：VERSION 台账双链合并——1034 号 PR 的红包卡条目为 v864 正典、雪堤线 v852–v863 转为历史链保留；
     //   本号只为并档占位，无独立功能变更； SnowFX 5.0 审查修复（patch 事务返回形状、GPU WGSL 死链、渲染两后端对齐、贴地摩擦方向）随本 PR 进 main）
     // 上一版（主线）：v852 old → v864 new（撞号顺延：v853 已被在途 1030 号 PR 认领，在途 1031 号 PR 的分支台账已依次占到 v863；联系与支持弹窗三卡化——
     //   新增「领红包」卡（支付宝扫码领红包，二维码资产由 scripts/build_contact_qr.py 从活动原始数据本地生成、Apple Vision 离线解码验收），
@@ -20,7 +32,7 @@
     // 上一版（雪堤线）：v854 old → v855 new（雪景窄窗防遮框：靠墙雪堤跳过被控件压住的列——地面 pile 横贯全窗时堤跨 316px 会伸进输入框正下方，堤体（fb 填到底）整段画在卡片上（2026-12-21 用户：窗口缩小后两侧积雪遮盖输入框）；堤只留在卡片两侧空地、空地坡形照旧；静态目录字节随之更新，常驻体积不变）
     // 上一版（雪堤线）：v853 old → v854 new（雪景脚印跟脚走：步印记录加 dx/dy 左右脚交替与 rx/ry 印面尺寸——按物种脚宽表 BUDDY_FOOT_W×scale 折算、渲染按元数据落印，不再全是同一个 4.2×1.7 中心点（2026-12-21 用户：印子和雪人的脚对不上）；无元数据的盖印退回固定小印；静态目录字节随之更新，常驻体积不变）
     // 上一版（雪堤线）：v852 old → v853 new（雪景 AI 联动可感化：相位基线 0.4/0.3→0.55/0.45、平均风 +130px/s·level、慢摆 ±150px/s·12.6s、落速 ×(1+0.45·level)、安静态入场暴雪一阵（12s 冷却）——用户默认暴雪强风下原幅度淹没在基线天气里（2026-12-21 用户反馈感知不到）；开场一阵借既有暴雪配额语义；静态目录字节随之更新，常驻体积不变）
-    // 上一版（HUD 线，1030 号 PR 一轮；该号只在本线分支内用过、未单独发布，二轮顺延为 v866）：v852 old → v853 new（生成性能浮层紧凑化：默认 760×400 CSS px（原 960×530，面积约减 40%），按视口四档 800×420／760×400／720×380／680×360；字号在 HUD 根上收一档（正文 12、说明 11、图表标签 10.5、主值 24、统计数字 16），统计行定高、各状态与档位间外层尺寸一致；左栏行高 35→24、760 宽下完整显示 6 行；模型名与图例 chip 放不下时换「家族…后缀」智能省略；柱状图数值标签单排放不下时按顶边对齐叠一排、顶部留白按真实高度换算；柱宽上限 24→20、节点与柱顶圆角同步收小；窄屏渐进收起阈值随新宽度改为 680／540）
+    // 上一版（HUD 线，1030 号 PR 一轮；该号只在本线分支内用过、未单独发布，二轮顺延为 v872）：v852 old → v853 new（生成性能浮层紧凑化：默认 760×400 CSS px（原 960×530，面积约减 40%），按视口四档 800×420／760×400／720×380／680×360；字号在 HUD 根上收一档（正文 12、说明 11、图表标签 10.5、主值 24、统计数字 16），统计行定高、各状态与档位间外层尺寸一致；左栏行高 35→24、760 宽下完整显示 6 行；模型名与图例 chip 放不下时换「家族…后缀」智能省略；柱状图数值标签单排放不下时按顶边对齐叠一排、顶部留白按真实高度换算；柱宽上限 24→20、节点与柱顶圆角同步收小；窄屏渐进收起阈值随新宽度改为 680／540）
     // 上一版（主线）：v851 old → v852 new（资源与性能监控加「主题」页签：动态主题包跑在隔离世界、它自带的只读诊断钩子主世界读不到——主进程主题域新增只读动作 theme-diag
     //   经既有原语读一次 __raxThemeDiag／__raxSceneStats／__raxDiag；渲染端新分片 05-resmon-theme 只在页签打开期间搭 Tooltip 心跳采样，派生帧率／场景耗时／积雪上传速率，
     //   画三卡＋渲染／负载／资源／状态；原生主题、会话失败、文档隐藏、离开页签零请求，不翻 __raxSnowDebug、不改主题包与协议；主进程主题域是热换域，零重启生效）
@@ -1506,7 +1518,9 @@
       "& .zu-theme-editor [hidden]{display:none!important}& .zu-theme-editor button{min-height:32px;padding:5px 12px;border:1px solid var(--theme-line);border-radius:8px;cursor:pointer;color:inherit;font:inherit;line-height:1.4}" +
       "& .zu-theme-editor button:disabled{opacity:.55;cursor:default}& .zu-theme-editor button:focus-visible{outline:2px solid var(--theme-accent);outline-offset:2px}" +
       "& .zu-theme-card{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:10px;min-width:0;margin:0;padding:14px 16px;border:1px solid var(--theme-line);border-radius:10px;font-weight:600}" +
-      "& .zu-theme-card[data-theme-card=builtin.native]{border-color:color-mix(in srgb,var(--theme-accent) 35%,var(--theme-line))}& .zu-theme-card h4{margin:0;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));font-weight:600;line-height:1.4}" +
+      "& .zu-theme-card[data-theme-card=builtin.native]{border-color:color-mix(in srgb,var(--theme-accent) 35%,var(--theme-line))}" +
+      /* 使用中的主题卡亮白边（2026-12-21 用户要求）：边框取前景色——深色 UI 下即白，浅色主题下自动换成深色不至于隐身；规则放在原生特例之后，原生使用中时同样亮白 */
+      "& .zu-theme-card[data-theme-active=\"1\"]{border-color:var(--zu-ui-c-text,var(--color-foreground,#fff))}& .zu-theme-card h4{margin:0;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));font-weight:600;line-height:1.4}" +
       "& .zu-theme-card p{margin:0;font-size:var(--fs-xs);line-height:1.6;overflow-wrap:anywhere}& .zu-theme-card button{align-self:flex-start;margin-top:auto}" +
       "& .zu-theme-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:16px;margin:4px 0 8px}" +
       "& .zu-theme-thumb,.zu-thumb-native{width:100%;aspect-ratio:5/2;border-radius:6px;border:1px solid var(--theme-line)}& .zu-theme-thumb{object-fit:cover;pointer-events:none}& .zu-thumb-native{display:block;border-style:dashed;background:linear-gradient(var(--theme-line),var(--theme-line)) 50% 50%/76% 12px no-repeat}" +
@@ -1746,14 +1760,10 @@
        * 正文可纵滚，码的边长随视口高收缩（100dvh 不支持时回落 vh） */
       ".zu-cs-preview{position:absolute;inset:0;display:flex;flex-direction:column;border-radius:inherit;overflow:hidden;background:var(--zu-ui-c-surface,var(--color-card,#13161e))}" +
       ".zu-cs-preview[hidden]{display:none}" +   /* 显隐压过 UA（v687 同款教训：display:flex 类会盖掉 [hidden]） */
-      ".zu-cs-preview-head{display:flex;align-items:center;gap:8px;min-height:28px;padding-right:40px}" +
-      ".zu-cs-preview-back{display:inline-flex;align-items:center;gap:4px;flex:0 0 auto;min-height:28px;padding:2px 8px 2px 4px;font:inherit;font-size:calc(var(--ui-font-size,14px) - 1px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));background:none;border:0;border-radius:6px;cursor:pointer}" +
-      ".zu-cs-preview-back:hover{color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}" +
-      ".zu-cs-preview-back svg{display:block}" +
-      ".zu-cs-preview-title{flex:1;min-width:0;font-weight:600;font-size:calc(var(--ui-font-size,14px) + 4px);line-height:1.4;color:var(--zu-ui-c-text,var(--color-foreground,#eef2f8));overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
-      ".zu-cs-preview-close{position:absolute;top:22px;right:22px;width:28px;height:28px;display:grid;place-items:center;padding:0;font:inherit;font-size:var(--ui-font-size,14px);line-height:1;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));background:none;border:0;border-radius:8px;cursor:pointer}" +
-      ".zu-cs-preview-close:hover{color:var(--zu-ui-c-text,var(--color-foreground,#fafafa));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}" +
-      ".zu-cs-preview-body{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;align-items:center;text-align:center;padding:16px 0 6px}" +
+      ".zu-cs-preview-back{position:absolute;top:22px;right:22px;width:28px;height:28px;display:grid;place-items:center;padding:0;font:inherit;font-size:var(--ui-font-size,14px);line-height:1;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));background:none;border:0;border-radius:8px;cursor:pointer}" +
+      ".zu-cs-preview-back:hover{color:var(--zu-ui-c-text,var(--color-foreground,#fafafa));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)))}" +
+      ".zu-cs-preview-back[data-tip]:hover::after,.zu-cs-preview-back[data-tip]:focus-visible::after{content:attr(data-tip)/'';position:absolute;top:calc(100% + 6px);right:0;z-index:5;width:max-content;max-width:min(320px,80vw);padding:6px 10px;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:8px;background:var(--zu-ui-c-surface-alt,var(--color-popover,#20242e));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));font-size:calc(var(--ui-font-size,14px) - 2px);font-weight:400;line-height:1.5;white-space:normal;text-align:right;box-shadow:var(--zu-ui-sh-popover,0 6px 20px rgba(0,0,0,.35));pointer-events:none}" +
+      ".zu-cs-preview-body{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;align-items:center;text-align:center;padding:56px 0 6px}" +   /* 顶部 56px 让位右上浮动「返回」钮（22+28），窄幅下码不与钮重叠 */
       ".zu-cs-preview-qrbox{width:min(320px,100%,calc(100vh - 236px));width:min(320px,100%,calc(100dvh - 236px));aspect-ratio:1;flex:0 0 auto;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:12px;overflow:hidden}" +
       ".zu-cs-preview-img{display:block;width:100%;height:100%;object-fit:contain}" +
       ".zu-cs-preview-img[hidden]{display:none}" +

@@ -192,3 +192,18 @@ test('measure 单趟布局缓存：同一元素一趟只取一次样式/盒子�
   assert.equal(h.counts.boxes - before.b, h.counts.boxEls.size + 1, '第二趟盒子同样趟内去重');
   assert.equal(pickGeometry(r2), pickGeometry(r1), '重算几何与第一趟一致（缓存不串味）');
 });
+
+test('一次重读只解析一次共享祖先的 CSS 可见性，下次重读重新解析', () => {
+  const h = makeReaderHarness();
+  const original = h.dom.win.getComputedStyle;
+  let reads = 0;
+  h.dom.win.getComputedStyle = el => {
+    const style = original(el);
+    if (el !== h.dom.root) return style;
+    return { ...style, get opacity() { reads++; return style.opacity; } };
+  };
+  assert.equal(h.reader.read().ok, true);
+  assert.equal(reads, 1);
+  assert.equal(h.reader.read().ok, true);
+  assert.equal(reads, 2);
+});

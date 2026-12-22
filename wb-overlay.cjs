@@ -286,7 +286,7 @@ function toPayload(snap) {
 
 /* ---------- 注入到页面的脚本（自包含，幂等） ---------- */
 
-const PAGE_VERSION = 'wb-2.9.2';   // 页面脚本版本：一致就复用，升级后下一次 tick 自动重建
+const PAGE_VERSION = 'wb-2.9.3';   // 页面脚本版本：一致就复用，升级后下一次 tick 自动重建
 const PAGE_SCRIPT = `(function(){
   var ID = 'zusage-wb-bar';
   var VER = '${PAGE_VERSION}';
@@ -1262,8 +1262,18 @@ const PAGE_SCRIPT = `(function(){
   tipEl.addEventListener('pointerenter', function () { clearTimeout(tipTimer); });
   tipEl.addEventListener('pointerleave', laterHide);
 
-  function mount(){
-    var card = document.querySelector('.cr-input-container');
+  /* 锚点缓存：首个 .cr-input-container。全页重查只在三处发生——注入首挂、数据拍（兜住只改 class 才出现的候选，
+     观察器看不见）、观察器见到候选增删。条被宿主摘掉时按缓存的锚点直接贴回，不查页。 */
+  var mountCard = null;
+  var mountRescan = true;
+  function mount(rescan){
+    if (rescan) mountRescan = true;
+    var card;
+    if (mountRescan || !mountCard || !mountCard.isConnected) {
+      mountRescan = false;
+      card = document.querySelector('.cr-input-container');
+      mountCard = card;
+    } else card = mountCard;
     if (card) {
       /* 只在被宿主摘掉时贴回；顺序交给 CSS 的 flex order:9999，不反复搬节点
          （来回 appendChild 会打断悬停、也容易和 React 的插入互相打架）。 */
@@ -1281,14 +1291,33 @@ const PAGE_SCRIPT = `(function(){
   }
 
   /* 宿主 React 重渲染会移除非它创建的节点（bar 就在其中）：只靠 2.5s 数据 tick
-     贴回，中间会有一段可见空窗（闪烁）。用 MutationObserver 在下一帧补回。 */
+     贴回，中间会有一段可见空窗（闪烁）。用 MutationObserver 在下一帧补回。
+     只对与锚点有关的变更排帧：条被摘掉；增删的节点是或含输入卡候选（新卡插在旧卡前面时首个匹配会换人，
+     必须重选）。条自己的更新（target 在条内）与别处的流式改动不排帧、不查页。 */
+  function moCandidate(n){
+    if (!n || n.nodeType !== 1) return false;
+    if (n === mountCard) return true;
+    return n.matches('.cr-input-container') || !!n.querySelector('.cr-input-container');
+  }
+  function moRelevant(records){
+    if (!bar.isConnected) return true;
+    var i, r, j;
+    for (i = 0; i < records.length; i++) {
+      r = records[i];
+      if (bar.contains(r.target)) continue;
+      for (j = 0; j < r.addedNodes.length; j++) if (moCandidate(r.addedNodes[j])) { mountRescan = true; return true; }
+      for (j = 0; j < r.removedNodes.length; j++) if (moCandidate(r.removedNodes[j])) { mountRescan = true; return true; }
+    }
+    return false;
+  }
   var moRaf = 0;
-  var mo = new MutationObserver(function(){
+  var mo = new MutationObserver(function(records){
+    if (!moRelevant(records)) return;
     if (moRaf) return;
     moRaf = requestAnimationFrame(function(){ moRaf = 0; mount(); });
   });
   try { mo.observe(document.body, {childList: true, subtree: true}); } catch (e) { /* 老内核 */ }
-  mount();
+  mount(true);
 
   var staleTimer = setInterval(function(){
     var stale = !lastAt || (Date.now() - lastAt > 12000);
@@ -1301,10 +1330,10 @@ const PAGE_SCRIPT = `(function(){
     lastPayload = d;
     lastAt = Date.now();
     fxRate = Number(d.fxRate) || 0;
-    mount();
+    var inCard = mount(true);   // 数据拍兜底重选锚点（只改 class 才出现的候选，观察器看不见）
     // className 重置会抹掉 fallback 定位类（无输入卡回退 body 时整条 fixed 靠它），按挂载位置补回
     bar.className = band(Number(d.pct) || 0)
-      + (document.querySelector('.cr-input-container') ? '' : ' fallback');
+      + (inCard ? '' : ' fallback');
     applyPrefs();   // className 被重置，排布模式与分段显隐按偏好重贴
     bar.querySelector('.st').classList.toggle('bad', !d.ok);
     bar.querySelector('.sts').textContent = d.ok ? '本地库' : '未找到库';

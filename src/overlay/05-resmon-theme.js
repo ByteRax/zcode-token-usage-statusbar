@@ -8,16 +8,45 @@
   var ZU_RC_THEME_TIMEOUT_MS = 8000;   /* 单次请求超时：超时按失败计，不让页签一直停在「读取中」 */
   var ZU_RC_THEME_MIN_GAP_MS = 250;    /* 相邻两拍的最小间隔：定时器被节流后连发时两拍只隔几毫秒，差分出的帧率／速率是假象（内置浏览器后台标签页实测 70fps／280 次/s）——这种拍只留原始样本 */
   var ZU_RC_THEME_S = null;            /* 采样会话（null＝没在采样：页签不在前台或浮层已关） */
+  var ZU_RC_THEME_MAX_GAP_MS = 3000;   /* 两拍差分的最大间隔：超过它（失败退避恢复、长暂停后首拍）的差分是无意义旧数据——只重建基线，派生量显示「—」 */
   function zuRcThemeEnter() {
     if (ZU_RC_THEME_S) return;
     ZU_RC_THEME_S = { inflight: false, seq: 0, dog: 0, fails: 0, lastAt: 0, diag: null, err: null, fps: null, cost: null, upRate: null, upBytes: null };
+    if (typeof document !== "undefined" && document.addEventListener) document.addEventListener("visibilitychange", zuRcThemeVisibility);
     zuRcThemeTick();
   }
   function zuRcThemeLeave() {
     var s = ZU_RC_THEME_S;
     if (!s) return;
+    if (typeof document !== "undefined" && document.removeEventListener) document.removeEventListener("visibilitychange", zuRcThemeVisibility);
     ZU_RC_THEME_S = null;   /* 会话对象整体作废：在途回执按身份丢弃（ZU_RC_THEME_S !== s） */
     if (s.dog) { try { clearTimeout(s.dog); } catch (e) { } }
+  }
+  function zuRcThemeVisibility() {
+    var s = ZU_RC_THEME_S;
+    if (!s || !zuRcTipDocHidden()) return;
+    if (s.dog) clearTimeout(s.dog);
+    s.seq++;
+    s.inflight = false;
+    s.dog = s.lastAt = 0;
+    zuRcThemeResetSample(s);
+  }
+  function zuRcThemeResetSample(s) {
+    s.diag = s.fps = s.cost = s.upRate = s.upBytes = s.err = null;
+    s.fails = 0;
+  }
+  function zuRcThemeIdentity(snap, sess) {
+    return JSON.stringify([snap && snap.activeThemeId, snap && snap.lock && snap.lock.digest, zuRcThemeLiveId(sess)]);
+  }
+  function zuRcThemeSessionStatus() {
+    return typeof zuThemeSession !== "undefined" && zuThemeSession ? zuThemeSession.status() : null;
+  }
+  function zuRcThemeSampleInstance(sess, diag, snap) {
+    var list = sess && sess.instances;
+    return list && list.find(function (r) {
+      return r && r.id === diag.instance && (r.mode === "trial" ||
+        (r.mode === "live" && (!r.themeId || r.themeId === snap.activeThemeId)));
+    });
   }
   /* 心跳拍（Tooltip 的 1 秒年龄心跳在文档可见时调用）：单飞、按节拍、不满足前提就空过。 */
   function zuRcThemeTick() {
@@ -27,10 +56,13 @@
     /* 规则 21：文档隐藏时不发。心跳本就只在可见时调，这里再挡一道——经 API 在隐藏期进页签时首拍也不发（切回可见后由心跳续上） */
     if (typeof zuRcTipDocHidden === "function" && zuRcTipDocHidden()) return;
     if (s.lastAt && Date.now() - s.lastAt < (s.fails >= 2 ? ZU_RC_THEME_FAIL_MS : ZU_RC_THEME_POLL_MS)) return;
-    try { snap = zuThemeClient.snapshot(); if (typeof zuThemeSession !== "undefined" && zuThemeSession) sess = zuThemeSession.status(); } catch (e) { return; }
+    try { snap = zuThemeClient.snapshot(); sess = zuRcThemeSessionStatus(); } catch (e) { return; }
     /* 原生主题与已失败的会话：隔离世界里没有在跑的包，不发请求（原生用户全程零读取） */
     if (!snap || snap.activeThemeId === "builtin.native" || (sess && sess.state === "failed")) { s.lastAt = Date.now(); return; }
     s.lastAt = Date.now();
+    var identity = zuRcThemeIdentity(snap, sess);
+    if (identity !== s.identity || (s.diag && s.diag.instance && !zuRcThemeSampleInstance(sess, s.diag, snap))) zuRcThemeResetSample(s);
+    s.identity = identity;
     s.inflight = true;
     seq = ++s.seq;
     s.dog = setTimeout(function () {
@@ -44,8 +76,13 @@
         if (ZU_RC_THEME_S !== s || !s.inflight || s.seq !== seq) return;   /* 已离开页签，或超时之后才到的迟到回执：丢弃 */
         s.inflight = false;
         if (s.dog) { try { clearTimeout(s.dog); } catch (e) { } s.dog = 0; }
+        var currentSnap, currentSess;
+        try { currentSnap = zuThemeClient.snapshot(); currentSess = zuRcThemeSessionStatus(); } catch (e) { return; }
+        if (zuRcThemeIdentity(currentSnap, currentSess) !== identity || (currentSess && currentSess.state === "failed")) return;
         if (!result || !result.ok || !result.diag) { zuRcThemeFail(s, (result && result.error) || "unavailable"); return; }
-        zuRcThemeAccept(s, result.diag);
+        var d = result.diag;
+        if ((d.theme || d.scene) && !zuRcThemeSampleInstance(currentSess, d, currentSnap)) return;
+        zuRcThemeAccept(s, d);
       });
     } catch (e) { s.inflight = false; if (s.dog) { try { clearTimeout(s.dog); } catch (e2) { } s.dog = 0; } zuRcThemeFail(s, "unavailable"); }
   }
@@ -63,7 +100,7 @@
         typeof d.t === "number" && typeof p.t === "number") {
       sec = (d.t - p.t) / 1000;
       if (sec > 0 && sec < ZU_RC_THEME_MIN_GAP_MS / 1000) { s.diag = d; zuRcThemeNotify(); return; }   /* 两拍贴得太近：差分是假象，派生量沿用上一拍 */
-      if (sec > 0 && sc.frames >= ps.frames) {
+      if (sec > 0 && sec <= ZU_RC_THEME_MAX_GAP_MS / 1000 && sc.frames >= ps.frames) {
         s.fps = Math.max(0, Math.min(240, (sc.frames - ps.frames) / sec));
         s.upRate = zuRcThemeRate(ps.pileUploads, sc.pileUploads, sec);
         s.upBytes = zuRcThemeRate(ps.pileUploadBytes, sc.pileUploadBytes, sec);
@@ -101,10 +138,12 @@
     if (!out.snap) { out.kind = "loading"; return out; }
     if (out.snap.activeThemeId === "builtin.native") { out.kind = "native"; return out; }
     if (out.sess && out.sess.state === "failed") { out.kind = "failed"; return out; }
-    if (!ZU_RC_THEME_S) { out.kind = "loading"; return out; }
+    if (!ZU_RC_THEME_S || ZU_RC_THEME_S.identity !== zuRcThemeIdentity(out.snap, out.sess)) { out.kind = "loading"; return out; }
     out.s = ZU_RC_THEME_S;
     if (!out.s.diag) { out.kind = out.s.err ? "error" : "loading"; return out; }
     if (!out.s.diag.theme && !out.s.diag.scene) { out.kind = "idle"; return out; }
+    out.instance = zuRcThemeSampleInstance(out.sess, out.s.diag, out.snap);
+    if (!out.instance) { out.kind = "loading"; return out; }
     out.kind = "ok";
     out.live = zuRcThemeLiveId(out.sess);
     return out;

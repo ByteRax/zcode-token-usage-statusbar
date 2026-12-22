@@ -432,6 +432,26 @@ function zuThemeCreateHostReader(opts) {
     if (!box) { box = el.getBoundingClientRect(); pass.rects.set(el, box); }
     return box;
   }
+  /* CSSStyleDeclaration 是实时对象。共享祖先只在本趟解析一次，定位逃逸仍按各自路径计算。 */
+  function layoutOf(parent) {
+    var cached = pass && pass.layout.get(parent);
+    if (cached) return cached;
+    var style = styleOf(parent), position = style.position;
+    var clips = /^(hidden|clip|scroll|auto)$/;
+    var layout = {
+      position: position,
+      clipX: style.display !== "contents" && clips.test(style.overflowX || style.overflow || ""),
+      clipY: style.display !== "contents" && clips.test(style.overflowY || style.overflow || ""),
+      visible: style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity) !== 0 &&
+        style.contentVisibility !== "hidden" && style.contentVisibility !== "auto" &&
+        (!style.clipPath || style.clipPath === "none" || zuThemeClipLeavesArea(style.clipPath, parent)),
+      containing: position === "absolute" || position === "relative" || position === "fixed" ||
+          (!!style.transform && style.transform !== "none") || (!!style.filter && style.filter !== "none") || (!!style.perspective && style.perspective !== "none") ||
+          /^(paint|layout|strict|content)/.test(style.contain || "")
+    };
+    if (pass) pass.layout.set(parent, layout);
+    return layout;
+  }
   /* Single ancestor walk for both clipping and visibility: the old rect()/visible() pair climbed
    * the same 128-level chain twice and called getComputedStyle up to 256 times per node, which
    * was the main cost of a structural host re-read during AI streaming. */
@@ -448,30 +468,15 @@ function zuThemeCreateHostReader(opts) {
      * transformed/filtered/painted-contained one. Visibility still follows every ancestor. */
     var ownStyle = styleOf(el), escape = ownStyle && ownStyle.position === "fixed" ? 2 : (ownStyle && ownStyle.position === "absolute" ? 1 : 0);
     while (parent && depth++ < 128) {
-    var style = styleOf(parent), clipX = /^(hidden|clip|scroll|auto)$/.test(style.overflowX || style.overflow || ""),
-        clipY = /^(hidden|clip|scroll|auto)$/.test(style.overflowY || style.overflow || "");
-      if (visibleOk && (!style || style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0 ||
-          style.contentVisibility === "hidden" || style.contentVisibility === "auto")) visibleOk = false;
-      if (visibleOk && style && style.clipPath && style.clipPath !== "none" && !zuThemeClipLeavesArea(style.clipPath, parent)) visibleOk = false;
-      var position = style && style.position;
-      if (parent !== el && style && escape) {
-        var containing = position === "absolute" || position === "relative" || position === "fixed" ||
-          (!!style.transform && style.transform !== "none") || (!!style.filter && style.filter !== "none") || (!!style.perspective && style.perspective !== "none") ||
-          /^(paint|layout|strict|content)/.test(style.contain || "");
-        if (escape === 1 ? containing : (containing && position !== "fixed")) escape = 0;
-        else clipX = clipY = false;
+      var layout = layoutOf(parent), position = layout.position;
+      if (!layout.visible) visibleOk = false;
+      if (parent !== el && escape && layout.containing && (escape === 1 || position !== "fixed")) escape = 0;
+      if ((parent === el || !escape) && (layout.clipX || layout.clipY)) {
+        var box = rectOf(parent);
+        if (layout.clipX) { left = Math.max(left, box.left); right = Math.min(right, box.left + box.width); }
+        if (layout.clipY) { top = Math.max(top, box.top); bottom = Math.min(bottom, box.top + box.height); }
       }
-      if (clipX || clipY) {
-        /* display:contents generates no box (getBoundingClientRect 0x0) and clips nothing even
-         * when overflow is specified — the plugin's .zu-caps/.zu-main wrappers are exactly that
-         * shape; intersecting with their empty box zeroed real chips out of every surface. */
-        if (style.display !== "contents") {
-          var box = rectOf(parent);
-          if (clipX) { left = Math.max(left, box.left); right = Math.min(right, box.left + box.width); }
-          if (clipY) { top = Math.max(top, box.top); bottom = Math.min(bottom, box.top + box.height); }
-        }
-      }
-      if (parent !== el && style && !escape) { if (position === "absolute") escape = 1; else if (position === "fixed") escape = 2; }
+      if (parent !== el && !escape) { if (position === "absolute") escape = 1; else if (position === "fixed") escape = 2; }
       parent = parent.parentElement;
     }
     if (parent) throw new Error("ancestor depth");
@@ -479,18 +484,14 @@ function zuThemeCreateHostReader(opts) {
     if (pass) pass.measured.set(el, measured);
     return { rect: { x: left, y: top, width: measured.rect.width, height: measured.rect.height }, visible: visibleOk };
   }
-  function measure(el, checkInert) {
-    if (checkInert === true && typeof el.closest === "function" && el.closest('[inert],[aria-hidden="true"]')) return { rect: null, visible: false };
-    return measureRaw(el);
-  }
   function rect(el) {
-    var measured = measure(el);
+    var measured = measureRaw(el);
     return measured.rect;
   }
   function visible(el) {
     if (!el || el.isConnected !== true || typeof el.getBoundingClientRect !== "function" || typeof el.closest !== "function" ||
         el.closest('[inert],[aria-hidden="true"]')) return false;
-    var measured = measure(el, true);
+    var measured = measureRaw(el);
     return measured.visible && measured.rect && measured.rect.width > 0 && measured.rect.height > 0;
   }
   function read() {
@@ -501,7 +502,7 @@ function zuThemeCreateHostReader(opts) {
       if (gate.external === "possible_conflict" || gate.external === "unknown") return fail("external_owner");
       var scope = gate.scope === undefined ? "workspace" : gate.scope;
       if (["composer", "workspace", "window"].indexOf(scope) < 0) return fail("unsupported_scope");
-      pass = { styles: new Map(), rects: new Map(), measured: new Map() };   /* 本趟读数的合并表；finally 里清掉 */
+      pass = { styles: new Map(), layout: new Map(), rects: new Map(), measured: new Map() };   /* 本趟读数的合并表；finally 里清掉 */
       var root = doc.querySelector('[data-root-workspace-surface="interactive"]');
       if (!visible(root)) return fail("no_surface");
       var timelines = Array.from(root.querySelectorAll('[data-v4-timeline-scroll="true"]'));
@@ -692,10 +693,13 @@ function zuThemeCreateHostReader(opts) {
                 /* Collect fine-grained visible text/code/card blocks for soft reading protection
                  * while keeping blank inter-turn / inter-paragraph gaps open for mid-window snow. */
                 var addedInner = 0;
-                if (typeof columns[col].querySelectorAll === "function") {
+                if (readingZones.length < 96 && typeof columns[col].querySelectorAll === "function") {
                   var blocks = columns[col].querySelectorAll("p,h1,h2,h3,h4,h5,h6,li,pre,blockquote,table,button,[data-testid]");
                   for (var bi = 0; bi < blocks.length && readingZones.length < 96; bi++) {
                     var blk = blocks[bi];
+                    /* 裁剪只能缩小盒子，屏外文本无需再查祖先。 */
+                    var raw = rectOf(blk);
+                    if (raw.width <= 0 || raw.height <= 0 || raw.top + raw.height <= bounds.y || raw.top >= box.y) continue;
                     if (blk.parentElement && blk.parentElement.closest && blk.parentElement.closest("pre,li,table,button")) continue;
                     if (!visible(blk)) continue;
                     var br = rect(blk);

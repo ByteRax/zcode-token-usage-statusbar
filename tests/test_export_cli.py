@@ -138,6 +138,25 @@ class ExportCliTests(unittest.TestCase):
         # error 行也在（原样导出 status，消费端自滤）；gen_ms 对无生成窗口的行为空
         self.assertEqual(by_id["error:r2"]["gen_ms"], "")
 
+    def test_csv_export_gen_ms_falls_back_to_started_window_without_first_token(self):
+        """导出路径的回退正例：无首字但 started→completed 有效时 gen_ms 如实给出（窗口取 started_at，
+        与 usage_stats.row_gen_ms 同口径），不是空也不是 0；有首字的行仍取 completed−first_token。"""
+        db = self.tmp / "fallback.sqlite"
+        base = self.now - 24 * 3600 * 1000
+        make_db(db, [
+            ("f1", "sess-c", "t1", "main_turn", "m-a", "completed", base, None, base + 2000,
+             None, 1000, 300, 0, 1300, "prov-a", 0, 0, "chat"),
+            ("f2", "sess-c", "t1", "main_turn", "m-a", "completed", base + 5000, base + 5400, base + 8000,
+             400, 1000, 300, 0, 1300, "prov-a", 0, 0, "chat"),
+        ])
+        out = self.out_path("fallback.csv")
+        code = run_export(self.tmp, db, ["--days", "7", "--format", "csv", "--out", str(out)])
+        self.assertEqual(code, 0)
+        with open(out, encoding="utf-8-sig", newline="") as fh:
+            by_id = {r["id"]: r for r in csv.DictReader(fh)}
+        self.assertEqual(by_id["f1"]["gen_ms"], "2000", "无首字：回退 started 窗 2000−0")
+        self.assertEqual(by_id["f2"]["gen_ms"], "2600", "有首字：completed−first_token")
+
     def test_json_export_meta_contract(self):
         out = self.out_path("out.json")
         code = run_export(self.tmp, self.db, ["--days", "7", "--format", "json", "--out", str(out)])

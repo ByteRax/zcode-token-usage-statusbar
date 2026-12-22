@@ -12,6 +12,7 @@ function zuThemeCreatePackInstance(boot) {
   var contract = zuSnowSettingsContract();
   var disposed = false, phase = "ready", firstFrameSent = false, unknownMessages = 0;
   var session = null, ui = null, generation = 0, mode = null, trial = false;
+  var releaseObserver = null;
   /* SnowFX 4.1 离散事件账：seq 取收到的最大单调安全整数，旧代际／重复／乱序／畸形各记一桶（有界计数）。 */
   var EVENT_KINDS = ["success", "error", "retry", "inputPulse", "submitPulse"];
   var eventSeq = 0, eventGen = -1, eventDrops = { stale: 0, seq: 0, shape: 0 };
@@ -73,6 +74,16 @@ function zuThemeCreatePackInstance(boot) {
       env: msg.env && typeof msg.env === "object" ? msg.env : null,
       inTrial: function () { return trial; }, onFirstFrame: onFirstFrame });
     if (!session) { sendFault("init_failed", "session unavailable"); return true; }
+    /* Core 热换只标记并移除图层，不发 dispose。直接观察本实例的所有权标记，
+     * 即使窗口隐藏、图层已离树也能拆掉旧读链。宿主临时摘层不带标记，仍可重挂。 */
+    if (layer && typeof layer.hasAttribute === "function" && typeof window.MutationObserver === "function") {
+      var onRelease = function () {
+        if (layer.hasAttribute("data-zu-theme-released")) dispose("released");
+      };
+      releaseObserver = new window.MutationObserver(onRelease);
+      releaseObserver.observe(layer, { attributes: true, attributeFilter: ["data-zu-theme-released"] });
+      onRelease();
+    }
     return true;
   }
   function onEnv(msg) {
@@ -172,6 +183,7 @@ function zuThemeCreatePackInstance(boot) {
     if (disposed) return;
     disposed = true;
     phase = "disposed";
+    if (releaseObserver) { releaseObserver.disconnect(); releaseObserver = null; }
     if (ui) { try { ui.close(); } catch (e) { } ui = null; }
     if (session) { try { session.dispose(); } catch (e) { } session = null; }
     try {

@@ -49,7 +49,7 @@ test('信封校验：nonce/dir/instance 全等、只收纯对象、未知类型�
   assert.ok(h.instance.handle({ __raxTheme: nonce, dir: 'host', instance: id, type: 'hello' }), '合法 hello 接受');
   assert.deepEqual(h.sent.map((m) => m.type), ['ready']);
   assert.equal(h.sent[0].hostApi, 1);
-  assert.equal(h.sent[0].version, '1.3.2');
+  assert.equal(h.sent[0].version, pack.packVersions().versions.snowtale, 'ready 版本随包 PKG_VERSION 自洽（升版不再漏改钉子）');
   assert.equal(h.dom.win.__raxThemeDiag().dropped, 1, '未知类型进诊断计数');
 });
 

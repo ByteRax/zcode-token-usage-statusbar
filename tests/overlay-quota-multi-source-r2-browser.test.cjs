@@ -903,6 +903,37 @@ test('R2 browser: quotaLeafNatural measures a clipped box anywhere below a shrin
   assert.equal(r.absolute.natural, 80, 'an absolutely positioned clip box (screen-reader-only text) is not a squeeze');
 });
 
+/* 触顶路径零后代查询（DOM 性能批）：自身缺口已把自然宽顶到该项的 px 上限时，不必再枚举后代——原来 querySelectorAll("*")
+   先于循环内的短路执行，每次白扫一遍子树；返回值逐分支保持（含「w 已超过上限、自身缺口为零」原样返回 w 的分支） */
+test('R2 browser: quotaLeafNatural skips the descendant scan once the item’s own deficit already reaches its px max-width, and returns exactly what it used to', { skip: skipReason }, async (t) => {
+  const b = await startBrowser(t);
+  await open(b, 'row', { width: 1100 });
+  const r = await ev(b, `(() => { const f = window.__zusageQuotaFns;
+    // run(css, max, w, withLab)：w 是调用方传入的「外宽」（含左右外边距）——max-width 只钳内容盒，外边距能把 w 顶过上限
+    const run = (css, max, w, withLab, kids) => { const el = document.createElement('div'); el.style.cssText = 'flex-shrink:1;width:80px;' + (max ? 'max-width:' + max + 'px;' : '') + css;
+      for (let i = 0; i < (kids == null ? 12 : kids); i++) { const s = document.createElement('span'); s.style.display = 'inline-block'; s.textContent = kids == null ? 'plain' : 'ab'; el.appendChild(s); }
+      if (withLab) { const lab = document.createElement('span'); lab.style.cssText = 'display:block;width:40px;overflow:hidden;'; lab.textContent = 'x'.repeat(100); el.appendChild(lab); }
+      document.body.appendChild(el);
+      let scans = 0; const qsa = el.querySelectorAll.bind(el); el.querySelectorAll = function (sel) { if (sel === '*') scans++; return qsa(sel); };
+      const natural = f.quotaLeafNatural(el, getComputedStyle(el), w); const own = el.scrollWidth - el.clientWidth; el.remove(); return { natural, scans, own }; };
+    return {
+      // ① w（含外边距）已超过上限、自身缺口为零、没有会裁剪的后代：原样返回 w，且不该扫后代
+      overNoDeficit: run('display:block;white-space:nowrap;margin:0 20px;', 60, 100, false, 1),
+      // ② 自身就是裁剪盒（overflow hidden、内容超宽）：自身缺口 > 0，w + 缺口 ≥ 上限 → 钳在上限，后代里有裁剪盒也不必扫
+      overOwnDeficit: run('display:block;white-space:nowrap;overflow:hidden;', 120, 80, true),
+      // ③ 未触顶：后代照常全量扫（裁剪盒排在第 13 个后代也要量到）
+      under: run('display:block;', 600, 80, true) }; })()`);
+  assert.equal(r.__err, undefined, JSON.stringify(r));
+  assert.equal(r.overNoDeficit.own, 0, '夹具：自身没有缺口');
+  assert.equal(r.overNoDeficit.natural, 100, 'w 已超过上限且自身缺口为零：原样返回 w（与旧实现一致，不钳到 60）');
+  assert.equal(r.overNoDeficit.scans, 0, '触顶：零后代查询（原实现先 querySelectorAll("*") 再在循环第一轮跳出）');
+  assert.ok(r.overOwnDeficit.own > 0, '夹具：自身确实是裁剪盒 ' + r.overOwnDeficit.own);
+  assert.equal(r.overOwnDeficit.natural, 120, '自身缺口把自然宽顶过上限：钳在上限');
+  assert.equal(r.overOwnDeficit.scans, 0, '触顶：零后代查询');
+  assert.ok(r.under.natural > 80, '未触顶：量到后代的裁剪缺口 ' + r.under.natural);
+  assert.equal(r.under.scans, 1, '未触顶：后代恰扫一次');
+});
+
 /* 行态夹具里植入读屏专用文本（偏好 zcSrOnly）：额度组的选级必须与没有它时逐档相同——假缺口计入的话预算凭空变小、组白收一截 */
 test('R2 browser row: screen-reader-only text inside a host capsule never changes the quota level (it is not a squeeze)', { skip: skipReason }, async (t) => {
   const b = await startBrowser(t);

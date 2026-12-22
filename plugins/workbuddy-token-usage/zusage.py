@@ -1759,9 +1759,13 @@ def _perf_request_metrics(row, covers=frozenset()):
     else:
         reason = None
     eligible = reason is None
+    ft_raw = row.get("first_token_at")
     if gen is None:
         window_from = None
-    elif _perf_uses_started_window(row, covers):
+    elif _perf_uses_started_window(row, covers) or not (_is_finite_num(ft_raw) and ft_raw > 0):
+        # 窗口方法按实际选窗（与 usage_stats.row_window_start 同构）：思考/Claude 非 covers 用 started 窗；
+        # 首字缺失/非正回退 started 窗（2026-12-18 起可评）同样是 started 窗——标成 first_token 会把
+        # 回退行混进首字窗分组（raxbox-performance ADR-P08：窗口方法入组键）。
         window_from = "start"
     else:
         window_from = "first_token"

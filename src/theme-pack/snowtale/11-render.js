@@ -114,6 +114,23 @@ function zuThemePaintSnow(ctx, snapshot, light, motion, counts) {
     });
   });
   ctx.globalAlpha = 1;
+  /* SnowFX 5.1（goal 10.5，P0-07）：MPM 材料点的真实渲染消费——patch 活动期把 solver 的
+   * 真实材料点画成质量加权的小方片（质量越大越大越实），与 GPU 路径同数据同语义；
+   * patch 不在（多数帧）时这段零成本。局部域 96×56、域底＝承载面 floorY。 */
+  if (snapshot.patch && snapshot.patch.count > 0 && snapshot.patch.positions) {
+    var pv = snapshot.patch, pc = Math.min(pv.count, 1024), ppos = pv.positions, pmass = pv.masses, pmax = 0;
+    for (var pvI = 0; pvI < pc; pvI++) if (pmass && pmass[pvI] > pmax) pmax = pmass[pvI];
+    if (!(pmax > 0)) pmax = 1;
+    ctx.fillStyle = palTop;
+    for (var pvJ = 0; pvJ < pc; pvJ++) {
+      var pwx = pv.x0 + ppos[pvJ * 2], pwy = pv.floorY - (56 - ppos[pvJ * 2 + 1]);
+      var prel = pmass ? Math.min(1, pmass[pvJ] / pmax) : 0.6;
+      var psize = 1.4 + 1.4 * prel;
+      ctx.globalAlpha = 0.5 + 0.42 * prel;
+      ctx.fillRect(pwx - psize / 2, pwy - psize / 2, psize, psize);
+    }
+    ctx.globalAlpha = 1;
+  }
   /* SnowTale layers carry their own alpha; Canvas2D y is top-down so hNorm = 1 - y/height. */
   var layerAlpha = [[0.36, 0.56], [0.65, 0.85], [0.88, 1.0]];
   var snow = ZU_TOKENS.scene["env-snow-crystal"], gold = "rgb(" + RAX_SNOW_POWDER.edge.join(",") + ")";   /* SnowFX 4.1：粉雪光晕取冷白（与 GPU 图集同源），不再用暖金 */
@@ -1010,7 +1027,9 @@ function zuThemeCreateRenderer(opts) {
       var wantFace = Number.isFinite(plow.faceDir) ? plow.faceDir : dir;
       if (!Number.isFinite(plowFace.dir) || plowFace.region !== plow.region) plowFace.dir = wantFace;
       plowFace.region = plow.region;
-      plowFace.dir += (wantFace - plowFace.dir) * 0.22;
+      /* Living Snow World（goal 11.7，P1-02）：镜像系数禁跨零（与 GPU syncPlow 同兜底）。 */
+      if (wantFace * plowFace.dir < 0) plowFace.dir = wantFace;
+      else plowFace.dir += (wantFace - plowFace.dir) * 0.22;
       if (Math.abs(plowFace.dir - wantFace) < 0.02) plowFace.dir = wantFace;
       var lift = Number.isFinite(plow.bladeLift) ? Math.max(0, Math.min(1, plow.bladeLift)) : 0;
       ctx.translate(center, pose.floor - lift * 3.2 * size * 0.35);
@@ -1020,25 +1039,17 @@ function zuThemeCreateRenderer(opts) {
       ctx.scale(-plowFace.dir * size, size);
       zuThemePaintPlow(ctx, plow.style, -1, plow.waveMass);
     }
-    /* 2.1 A05-02：退出动画——与 GPU 路径（snow-scene syncPlowExit / SnowTale Festive:1113-1141）
-     * 同轨迹：window/dock 面 0.72s 二次弧（rotate 0.96·dir、scale −45%·t、0.44s 后线性淡出），
-     * ground 面原地 0.3s 线性淡出。plowExit 在场时活跃 plow 必为 null（物理侧同帧交接）。 */
+    /* Living Snow World（goal 11.8，P1-03）：残影只剩「被控件盖住」退场的短淡出（life 0.25s）——
+     * 俯冲弧线、旋转、缩放退役（与 GPU syncPlowExit 同语义）。plowExit 在场时活跃 plow 必为 null。 */
     var exit = snapshot.plowExit;
     if (exit) {
       var tExit = Math.max(0, Math.min(1, exit.age / exit.life));
-      var isGround = exit.routeClass === "ground";
       var dirE = exit.dir === -1 ? -1 : 1;
       var sizeE = Number.isFinite(exit.scale) && exit.scale > 0 ? exit.scale : 1;
-      var arcT = isGround ? 0 : tExit;
-      var exX = exit.x + dirE * 26 * sizeE * arcT;
-      var exY = exit.y + (isGround ? 0 : 78 * sizeE * arcT * arcT);
-      var alphaE = isGround ? Math.max(0, 1 - tExit) : (tExit < 0.44 ? 1 : Math.max(0, 1 - (tExit - 0.44) / 0.56));
-      var scaleE = isGround ? 1 : 1 - 0.45 * tExit;
       ctx.save();
-      ctx.globalAlpha = alphaE;
-      ctx.translate(exX, exY);
-      ctx.rotate(isGround ? 0 : dirE * 0.96 * tExit);
-      ctx.scale(-dirE * sizeE * scaleE, sizeE * scaleE);
+      ctx.globalAlpha = Math.max(0, 1 - tExit);
+      ctx.translate(exit.x, exit.y);
+      ctx.scale(-dirE * sizeE, sizeE);
       zuThemePaintPlow(ctx, exit.style || "classic", -1, exit.waveMass);
       ctx.restore();
     }
@@ -1395,9 +1406,9 @@ function zuThemeCreateRenderer(opts) {
       canvas.style.cssText = "position:fixed;inset:0;pointer-events:none";
       var w = snapshot.viewport.width, h = snapshot.viewport.height;
       var dpr = Number.isFinite(opts.window.devicePixelRatio) && opts.window.devicePixelRatio > 0 ? opts.window.devicePixelRatio : 1;
-      var scale = Math.min(dpr, 2, Math.sqrt(8000000 / (w * h)), 32767 / w, 32767 / h);
+      var scale = Math.min(dpr, 2, Math.sqrt(4500000 / (w * h)), 32767 / w, 32767 / h);
       canvas.width = Math.max(1, Math.floor(w * scale)); canvas.height = Math.max(1, Math.floor(h * scale));
-      if (canvas.width * canvas.height > 8000000) throw new Error("canvas budget");
+      if (canvas.width * canvas.height > 4500000) throw new Error("canvas budget");
       canvas.style.width = w + "px";
       canvas.style.height = h + "px";
       ctx = canvas.getContext("2d");
@@ -1460,9 +1471,9 @@ function zuThemeCreateRenderer(opts) {
     var dpr = Number.isFinite(opts.window.devicePixelRatio) && opts.window.devicePixelRatio > 0 ? opts.window.devicePixelRatio : 1;
     if (w !== prevW || h !== prevH || dpr !== updateHost.__lastDpr) {
       updateHost.__lastDpr = dpr;   /* 复审 D4：纯 DPR 变化（跨屏/缩放）同样重算背板，CSS 视口不变也生效 */
-      var scale = Math.min(dpr, 2, Math.sqrt(8000000 / (w * h)), 32767 / w, 32767 / h);
+      var scale = Math.min(dpr, 2, Math.sqrt(4500000 / (w * h)), 32767 / w, 32767 / h);
       canvas.width = Math.max(1, Math.floor(w * scale)); canvas.height = Math.max(1, Math.floor(h * scale));
-      if (canvas.width * canvas.height > 8000000) { fault("canvas budget"); return false; }
+      if (canvas.width * canvas.height > 4500000) { fault("canvas budget"); return false; }
       canvas.style.width = w + "px";
       canvas.style.height = h + "px";
     }

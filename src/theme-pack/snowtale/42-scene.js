@@ -27,7 +27,15 @@ function raxCreateSnowTaleScene(opts) {
   var host = opts.host, assets = null, root = null, actorRoot = null, disposed = false;
   var appearance = (host && host.appearance) || "dark";
   var layers = null, animTime = 0, lastPileSigs = [];
-  var renderDpr = 1;
+  var renderDpr = 1, snowRenderer = null;
+  /* FX 在挂载和跨屏时先按通用预算定尺寸。仅大雪景收紧至约 450 万像素，保留小窗原生精度。 */
+  function limitSnowPixels(width, height) {
+    if (!snowRenderer || typeof snowRenderer.resize !== "function" || !(width > 0 && height > 0)) return;
+    var limit = Math.sqrt(4500000 / (width * height));
+    if (renderDpr <= limit) return;
+    snowRenderer.resize(width, height, limit);
+    renderDpr = snowRenderer.app.renderer.resolution;
+  }
   /* 自适应质量阶梯（SnowFX v2 · CP3，44-snow-ladder）：策略取既有 runtime.quality——adaptive 阶梯生效、
    * balanced 固定在「飞屑关」。帧间隔与场景耗时由本场景自测（now＝单调毫秒），每帧喂一次状态机；
    * 档位变化→飞屑／近雪交给模拟（setRenderTier），材质交给雪面网格（setSimple）。 */
@@ -99,7 +107,7 @@ function raxCreateSnowTaleScene(opts) {
   var treeNodes = Object.create(null), buddyNodes = Object.create(null);
   /* F15-a：冰棱的整条贴图与三枚单针子帧（挂载时从 icicle.edge 的 TextureSource 裁出，零逐帧生成）。 */
   var icicleStripTex = null, icicleNeedleTex = [], visitorDrawn = 0, lastDecorSig = null;
-  var pileMesh = null, snowmanLayer = null, snowmanGfx = null, cannonGfx = null, ladderGfx = null, meteorGfx = null, sleighGfx = null;
+  var pileMesh = null, snowmanLayer = null, snowmanGfx = null, cannonGfx = null, ladderGfx = null, meteorGfx = null, sleighGfx = null, mpmGfx = null;
   var plowBox = null, plowSprite = null, plowWaveGfx = null, plowWheels = [], plowBeacon = null;
   /* SnowFX 5.0 铲雪车视觉状态：平滑朝向（禁瞬间 flipX）、按真实行驶距离累积的轮转角、本帧时长。 */
   var plowFace = { dir: NaN, region: -1 }, plowSpinAccum = 0, renderFrameDt = 1 / 60;
@@ -735,6 +743,29 @@ function raxCreateSnowTaleScene(opts) {
       sleighGfx.circle(sx(-15), sy(15 + wave), 3.4 * sc).fill({ color: 0xffffff });
     }
   }
+  /* SnowFX 5.1（goal 10.5，P0-07）：MPM 材料点的真实渲染消费——patch 活动期把 solver 的真实
+   * 材料点画成质量加权的小方片（质量越大越大越实），与 Canvas2D 路径同数据同语义；
+   * patch 不在（多数帧）时只做一次 clear 标记，零几何提交。局部域 96×56、域底＝承载面 floorY。 */
+  function syncMpm(snapshot) {
+    if (!mpmGfx) return;
+    var patch = snapshot && snapshot.patch;
+    if (!patch || !(patch.count > 0) || !patch.positions) {
+      if (mpmGfx.didDraw) { mpmGfx.clear(); mpmGfx.didDraw = false; }
+      return;
+    }
+    mpmGfx.clear();
+    var pos = patch.positions, mass = patch.masses, count = Math.min(patch.count, 1024), maxMass = 0, i;
+    for (i = 0; i < count; i++) if (mass && mass[i] > maxMass) maxMass = mass[i];
+    if (!(maxMass > 0)) maxMass = 1;
+    var color = appearance === "light" ? 0xc9d9ec : 0xe8f1fb;
+    for (i = 0; i < count; i++) {
+      var rel = mass ? Math.min(1, mass[i] / maxMass) : 0.6;
+      var sz = 1.4 + 1.4 * rel;
+      mpmGfx.rect(patch.x0 + pos[i * 2] - sz / 2, patch.floorY - (56 - pos[i * 2 + 1]) - sz / 2, sz, sz);
+    }
+    mpmGfx.fill({ color: color, alpha: 0.55 });
+    mpmGfx.didDraw = true;
+  }
   function syncPlow(snapshot) {
     if (!snapshot.plow || !host.surfaces[snapshot.plow.region]) {
       plowBox.visible = false;
@@ -767,7 +798,10 @@ function raxCreateSnowTaleScene(opts) {
     var wantFace = Number.isFinite(plow.faceDir) ? plow.faceDir : dir;
     if (!Number.isFinite(plowFace.dir) || plowFace.region !== plow.region) plowFace.dir = wantFace;
     plowFace.region = plow.region;
-    plowFace.dir += (wantFace - plowFace.dir) * 0.22;
+    /* Living Snow World（goal 11.7，P1-02）：镜像系数禁跨零——物理 faceDir 已恒等行进方向，
+     * 这里对跨零做瞬时对齐兜底（插值中段 scale.x≈0 会把整车压扁到 ≈5% 宽）。 */
+    if (wantFace * plowFace.dir < 0) plowFace.dir = wantFace;
+    else plowFace.dir += (wantFace - plowFace.dir) * 0.22;
     if (Math.abs(plowFace.dir - wantFace) < 0.02) plowFace.dir = wantFace;
     var lift = Number.isFinite(plow.bladeLift) ? Math.max(0, Math.min(1, plow.bladeLift)) : 0;
     box.position.set(center, pose.floor - lift * 3.2 * size * 0.35);
@@ -819,11 +853,12 @@ function raxCreateSnowTaleScene(opts) {
     var dir = exit.dir === -1 ? -1 : 1, size = exit.scale;
     var tex = assets.get("plow." + (exit.style || "classic")) || assets.get("plow.classic");
     if (sprite.texture !== tex) sprite.texture = tex;
-    var arcT = isGround ? 0 : t;
-    box.position.set(exit.x + dir * 26 * size * arcT, exit.y + (isGround ? 0 : 78 * size * arcT * arcT));
-    box.scale.set(-dir * size * (isGround ? 1 : 1 - 0.45 * t), size * (isGround ? 1 : 1 - 0.45 * t));
-    box.rotation = isGround ? 0 : dir * 0.96 * t;
-    box.alpha = isGround ? Math.max(0, 1 - t) : (t < 0.44 ? 1 : Math.max(0, 1 - (t - 0.44) / 0.56));
+    /* Living Snow World（goal 11.8，P1-03）：残影只剩「被控件盖住」退场的短淡出——
+     * 俯冲弧线、旋转、缩放退役（物理侧 life 已收 0.25s）。 */
+    box.position.set(exit.x, exit.y);
+    box.scale.set(-dir * size, size);
+    box.rotation = 0;
+    box.alpha = Math.max(0, 1 - t);
     if (plowBeacon) plowBeacon.visible = false;
   }
   /* 遮挡区（弹窗、气泡等宿主交互控件）内不出短命粒子：雪花在 syncFlakes 里按带 feather 的 signedDist 完全剔除，
@@ -1036,6 +1071,8 @@ function raxCreateSnowTaleScene(opts) {
       assets = raxCreateSnowTaleAssets(Pixi, doc, opts.res || null);
       renderDpr = (pixiRenderer && pixiRenderer.app && pixiRenderer.app.renderer && pixiRenderer.app.renderer.resolution) ||
         (typeof window !== "undefined" && window.devicePixelRatio ? Math.min(2, window.devicePixelRatio) : 1);
+      snowRenderer = pixiRenderer;
+      limitSnowPixels(host.viewport.width, host.viewport.height);
       /* 两根容器：snowRoot 带表面遮罩（积雪/雪花严格贴着 ZCode 表面），actorRoot 不带遮罩
        * （雪人礼帽、驯鹿鹿角、圣诞树尖、雪橇可以完整伸出表面，不再被一刀切平）。 */
       root = new Pixi.Container(); root.label = "snowtale-snow";
@@ -1078,6 +1115,9 @@ function raxCreateSnowTaleScene(opts) {
       cannonGfx = new Pixi.Graphics(); layers.buddies.addChild(cannonGfx);
       meteorGfx = new Pixi.Graphics(); layers.festive.addChild(meteorGfx);
       sleighGfx = new Pixi.Graphics(); layers.festive.addChild(sleighGfx);
+      /* SnowFX 5.1（goal 10.5）：MPM 材料点层——短期效果层（fx），patch 活动期才画；
+       * 不进雪体层（那层的 Graphics 语义＝材质档降级画法，混入会破坏「找材质档画笔」的测试探针）。 */
+      mpmGfx = new Pixi.Graphics(); layers.fx.addChild(mpmGfx);
       plowBox = new Pixi.Container(); plowBox.visible = false;
       plowSprite = new Pixi.Sprite(assets.get("plow.classic")); plowSprite.anchor.set(44 / 88, 42 / 44); plowBox.addChild(plowSprite);
       plowWheels = [-14, 20].map(function (wx) {
@@ -1142,6 +1182,8 @@ function raxCreateSnowTaleScene(opts) {
       syncGiftsAndPrizes(snap);
       syncSleigh(snap);
       syncPlow(snap);
+      syncMpm(snap);
+      stats.mpmVisible = !!(mpmGfx && mpmGfx.didDraw);   /* goal 16：MPM 结果确实参与可见画面 */
       syncDecorItems(snap);
       syncFx(snap);
       syncAmbient(snap);
@@ -1156,7 +1198,10 @@ function raxCreateSnowTaleScene(opts) {
       /* 帧时明细只在调试模式暴露（window.__raxSnowDebug＝true）：平时不外露、不上传。 */
       out.debug = debugOn && ladder ? Object.assign({ budgetMs: ladder.budgetMs, frameCostMs: stats.costMs, uploadBytes: stats.pileUploadBytes,
         uploads: stats.pileUploads, vertexUploads: stats.pileVertexUploads, indexUploads: stats.pileIndexUploads, gl: glFrame,
-        flakeBatch: flakeBatch ? flakeBatch.stats() : null }, ladder.block()) : null;
+        flakeBatch: flakeBatch ? flakeBatch.stats() : null }, ladder.block(),
+        /* Living Snow World（goal 16）：物理后端／GPU 计数／丘质量等开发诊断——仅调试模式透出。 */
+        typeof simulation.debugStats === "function" ? simulation.debugStats() : {},
+        { mpmVisible: stats.mpmVisible === true, renderBackend: stats.backend || null }) : null;
       return out;
     },
     setDebug: function (on) {
@@ -1248,7 +1293,10 @@ function raxCreateSnowTaleScene(opts) {
       if (prevAppearance !== appearance && ladder) resetLadder();
     },
     resize: function (size) {
-      if (size && Number.isFinite(size.dpr) && size.dpr > 0) renderDpr = Math.min(2, size.dpr);
+      if (size && Number.isFinite(size.dpr) && size.dpr > 0) {
+        renderDpr = Math.min(2, size.dpr);
+        limitSnowPixels(size.width, size.height);
+      }
       lastPileSigs = [];
     },
     onContextRestored: function () {
@@ -1259,6 +1307,7 @@ function raxCreateSnowTaleScene(opts) {
       if (flakeBatch && typeof flakeBatch.invalidate === "function") flakeBatch.invalidate();
     },
     dispose: function () {
+      snowRenderer = null;
       if (disposed) return;
       disposed = true;
       treeNodes = Object.create(null); buddyNodes = Object.create(null);
@@ -1266,6 +1315,7 @@ function raxCreateSnowTaleScene(opts) {
       Object.keys(pools).forEach(function (k) { pools[k] = []; });
       if (flakeBatch) { try { flakeBatch.destroy(); } catch (e) { } flakeBatch = null; flakeInst = null; }
       if (pileMesh) { try { pileMesh.destroy(); } catch (e) { } pileMesh = null; }
+      mpmGfx = null;
       if (root) { try { root.destroy({ children: true }); } catch (e) { } root = null; }
       if (actorRoot) { try { actorRoot.destroy({ children: true }); } catch (e) { } actorRoot = null; }
       if (assets) { assets.destroy(); assets = null; }
