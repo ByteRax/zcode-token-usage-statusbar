@@ -2598,7 +2598,7 @@ test('主题页签失败面：一次都没读到画错误原因；读到过之�
   h.reply({ ok: true, diag: themeSample({ t: THEME_T0 + 10000 }, { frames: 1200 }) });
   html = body(ctx).innerHTML;
   assert.equal(html.indexOf('最近一次读取失败'), -1, '恢复后提示撤掉');
-  assert.equal(h.stat('帧率').querySelector('.v').innerHTML, '60 fps', '恢复拍与失败前的上一样本做差（10 秒 600 帧）');
+  assert.equal(h.stat('帧率').querySelector('.v').innerHTML, '—', '超出最大采样间隔，恢复拍只建立基线');
 });
 
 test('主题页签分态：主题域未起／原生主题／会话出错／包未在窗口内跑——都不发请求或停下', () => {
@@ -2630,10 +2630,22 @@ test('主题页签分态：主题域未起／原生主题／会话出错／包�
 
 test('主题页签：不带场景统计的包（frostrink）只画渲染／资源／状态，场景键原样显示；钩子属于试用实例时标出来；动态文本转义', () => {
   const trial = 'b'.repeat(32);
-  const h = themeCtx(), ctx = h.ctx;
+  const h = themeCtx({ sess: { state: 'ready', instances: [{ id: THEME_INST, mode: 'live' }, { id: trial, mode: 'trial', themeId: 'frostrink' }] } }), ctx = h.ctx;
+  for (const [id, width] of [[THEME_INST, 2000], [trial, 1000]]) {
+    const layer = ctx.document.createElement('div');
+    layer.className = 'zu-theme-layer';
+    layer.setAttribute('data-zu-theme-instance', id);
+    const canvas = ctx.document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = 1000;
+    layer.appendChild(canvas);
+    ctx.document.body.appendChild(layer);
+  }
   open(ctx, 'theme');
   h.reply({ ok: true, diag: themeSample({ instance: trial, theme: { instances: 2, tickers: 1, listeners: 6, textures: 3, canvases: 1, audioContexts: 0, phase: 'running', scene: '<b>hockey</b>', sceneReason: 'idle', appearance: 'light', dropped: 2, generation: 7 } }, null) });
   const html = body(ctx).innerHTML;
+  assert.match(html, /frostrink/);
+  assert.equal(h.kv('画布').children[1].innerHTML, '1 · 1.0 MP');
   assert.equal(h.tip().querySelectorAll('.zu-rc-stat').length, 3, '三卡照画');
   assert.equal(h.stat('帧率').querySelector('.v').innerHTML, '—', '包不提供帧计数');
   assert.equal(h.stat('质量档位').querySelector('.s').innerHTML, '包未提供');
