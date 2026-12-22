@@ -2673,7 +2673,10 @@ test('v874 模型名量尺的字体状态一致性（真实链路·models:10）�
   const a3 = await audit();
   assertFontAudit(a3, '宿主 18px（名 16px）', {});
   { const geo = JSON.parse(await b.evaluate(`JSON.stringify([...document.querySelectorAll('.zusage-tip-root .zu-hud-rank-row')].map(e => [+e.querySelector('.zu-hud-rk-em').getBoundingClientRect().width.toFixed(2), +e.querySelector('.zu-hud-rk-em').scrollWidth, e.querySelector('.zu-hud-rk-nm').clientWidth]))`));
-    assert.ok(geo.every(g => g[0] === geo[0][0] && g[0] > 14), `大字号下序号格跟着两位数变宽、各行同宽（各行：${geo.map(g => g[0]).join('/')}）`);   // v874 之前写死 14px，「10」那一行被撑到 16.8
+    /* 各行是独立的 flex 行、序号格同一条 flex:0 0 max(14px,2ch)：Windows 上各行 getBoundingClientRect 宽按 LayoutUnit（1/64px）取整，
+     * 同一 CSS 宽会差 0.01～0.02px（实测 15.83×9／15.84×1）——按亚像素容差比，不用两位小数字符串严格相等 */
+    const rankW = geo.map(g => +g[0]);
+    assert.ok(rankW.every(w => Math.abs(w - rankW[0]) <= 0.05 && w > 14), `大字号下序号格跟着两位数变宽、各行同宽（各行：${geo.map(g => g[0]).join('/')}）`);   // v874 之前写死 14px，「10」那一行被撑到 16.8
     assert.ok(geo.every(g => g[1] <= g[0] + 0.5), '两位数序号在格子里放得下、不被挤压');
     console.log('  [v874-font] 宿主 18px 各行「序号格宽／序号内容宽／名字格宽」：' + JSON.stringify(geo.slice(0, 2).concat(geo.slice(-1)))); }
   assert.equal(a3.rankSize, '16px', '前提：榜单名跟着宿主变成 16px'); assert.ok(fontsOf(a3).includes(a3.rankId), '榜单按新字体重量');
