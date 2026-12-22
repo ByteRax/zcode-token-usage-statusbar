@@ -1,0 +1,349 @@
+{
+ "tag": "iter1179",
+ "seq": 1179,
+ "at": "2026-12-21T18:24:34.970Z",
+ "served": "{\"channel\":\"stable\",\"expiresAt\":\"2027-01\nserving release-1179 (pid 30183)",
+ "before": {
+  "pid": 422,
+  "page": "bc9bd2d5-0f89-45f7-8ddc-4d07aa88eecc",
+  "core": "055ff492086b7f8a996f2c8b7716e0dfce4e9d5660c77592be01d3ed8dc41c2f",
+  "scene": "f777d0dc138aa829b8371f8a7b8cc56a58652d2e9a059960f66a92fc3288d3ff",
+  "lock": "03d7b3f9649bea73c0255cbd5f04c8c26ad56a0796d9e9b4085d717fb0d2485e",
+  "revision": 553
+ },
+ "checkMs": 4520,
+ "cardAfterCheck": "使用中 · 可更新",
+ "hitsCheck": [
+  {
+   "t": "2026-12-21T18:24:42.679Z",
+   "method": "GET",
+   "path": "/stable.json",
+   "hit": "ok",
+   "bytes": 0
+  },
+  {
+   "t": "2026-12-21T18:24:42.680Z",
+   "method": "GET",
+   "path": "/stable.json",
+   "hit": "ok",
+   "event": "sent",
+   "bytes": 3048,
+   "sha256": "2a6a26364af985c356b5f0a50c93bfc68212771cf273446ff32e9e50870c893a"
+  }
+ ],
+ "panelLines": [
+  {
+   "ms": 0,
+   "text": "正在应用",
+   "status": "配置已同步。",
+   "error": null
+  },
+  {
+   "ms": 5122,
+   "text": "使用中 · 可更新",
+   "status": "配置已同步。",
+   "error": null
+  },
+  {
+   "ms": 9559,
+   "text": "使用中",
+   "status": "配置已同步。",
+   "error": null
+  }
+ ],
+ "timeline": [
+  {
+   "t": 4954.8,
+   "k": "event",
+   "type": "progress",
+   "stage": "resolve",
+   "intent": "update",
+   "seq": 1,
+   "op": "2076dccf336abb447948be6f"
+  },
+  {
+   "t": 4956.4,
+   "k": "event",
+   "type": "progress",
+   "stage": "download",
+   "intent": "update",
+   "seq": 2,
+   "op": "2076dccf336abb447948be6f"
+  },
+  {
+   "t": 4973,
+   "k": "event",
+   "type": "progress",
+   "stage": "download",
+   "intent": "update",
+   "seq": 3,
+   "op": "2076dccf336abb447948be6f"
+  },
+  {
+   "t": 4973.6,
+   "k": "event",
+   "type": "progress",
+   "stage": "verify",
+   "intent": "update",
+   "seq": 4,
+   "op": "2076dccf336abb447948be6f"
+  },
+  {
+   "t": 4988.8,
+   "k": "event",
+   "type": "progress",
+   "stage": "install",
+   "intent": "update",
+   "seq": 5,
+   "op": "2076dccf336abb447948be6f"
+  },
+  {
+   "t": 4989.4,
+   "k": "event",
+   "type": "progress",
+   "stage": "trial",
+   "intent": "update",
+   "seq": 6,
+   "op": "2076dccf336abb447948be6f"
+  },
+  {
+   "t": 5020.6,
+   "k": "event",
+   "type": "trial",
+   "op": "2076dccf336abb447948be6f"
+  },
+  {
+   "t": 5025.3,
+   "k": "bridge",
+   "dir": "host",
+   "type": "hello",
+   "inst": "415b3b"
+  },
+  {
+   "t": 5026.9,
+   "k": "bridge",
+   "dir": "host",
+   "type": "mount",
+   "inst": "415b3b",
+   "mode": "trial",
+   "gen": 3
+  },
+  {
+   "t": 5027.9,
+   "k": "event",
+   "type": "progress",
+   "stage": "trial",
+   "intent": "update",
+   "seq": 7,
+   "op": "2076dccf336abb447948be6f"
+  },
+  {
+   "t": 5028.5,
+   "k": "bridge",
+   "dir": "pkg",
+   "type": "ready",
+   "inst": "415b3b"
+  },
+  {
+   "t": 5028.6,
+   "k": "bridge",
+   "dir": "pkg",
+   "type": "status",
+   "inst": "415b3b",
+   "phase": "mounting"
+  },
+  {
+   "t": 5073.4,
+   "k": "bridge",
+   "dir": "host",
+   "type": "env",
+   "inst": "05b283"
+  },
+  {
+   "t": 5073.4,
+   "k": "bridge",
+   "dir": "host",
+   "type": "env",
+   "inst": "415b3b"
+  },
+  {
+   "t": 5121.7,
+   "k": "bridge",
+   "dir": "pkg",
+   "type": "status",
+   "inst": "415b3b",
+   "phase": "running"
+  },
+  {
+   "t": 5121.8,
+   "k": "bridge",
+   "dir": "pkg",
+   "type": "firstFrame",
+   "inst": "415b3b"
+  },
+  {
+   "t": 5541.6,
+   "k": "event",
+   "type": "progress",
+   "stage": "commit",
+   "intent": "update",
+   "seq": 8,
+   "op": "2076dccf336abb447948be6f"
+  },
+  {
+   "t": 5583.4,
+   "k": "snapshot",
+   "rev": 554,
+   "lock": "d09226427700f255e692b244aae0a436d167229d06d8e1ea96062e018305ba66",
+   "active": "snowtale"
+  },
+  {
+   "t": 5584.8,
+   "k": "bridge",
+   "dir": "host",
+   "type": "dispose",
+   "inst": "05b283"
+  },
+  {
+   "t": 5589.6,
+   "k": "bridge",
+   "dir": "host",
+   "type": "promote",
+   "inst": "415b3b"
+  },
+  {
+   "t": 5589.7,
+   "k": "event",
+   "type": "progress",
+   "stage": "done",
+   "intent": "update",
+   "seq": 9,
+   "op": "2076dccf336abb447948be6f"
+  }
+ ],
+ "pageAfter": "bc9bd2d5-0f89-45f7-8ddc-4d07aa88eecc",
+ "ready": {
+  "instances": 1,
+  "tickers": 1,
+  "listeners": 24,
+  "textures": 35,
+  "canvases": 1,
+  "audioContexts": 0,
+  "phase": "running",
+  "scene": "ready",
+  "sceneReason": null,
+  "appearance": "dark",
+  "dropped": 0,
+  "generation": 3,
+  "ai": {
+   "version": 1,
+   "phase": "idle",
+   "speedTps": null,
+   "contextRisk": "normal",
+   "quotaRisk": "unknown"
+  },
+  "events": {
+   "last": null,
+   "counts": {}
+  },
+  "eventDrops": {
+   "stale": 0,
+   "seq": 0,
+   "shape": 0
+  }
+ },
+ "sceneReadyMs": 155,
+ "after": {
+  "pid": 422,
+  "page": "bc9bd2d5-0f89-45f7-8ddc-4d07aa88eecc",
+  "core": "055ff492086b7f8a996f2c8b7716e0dfce4e9d5660c77592be01d3ed8dc41c2f",
+  "scene": "f4e3fdccc6bfd200515ec9c0ed7ff98503cac8fbf3cee678202ae50b80f50a85",
+  "lock": "d09226427700f255e692b244aae0a436d167229d06d8e1ea96062e018305ba66",
+  "revision": 554
+ },
+ "promotedLock": "d09226427700f255e692b244aae0a436d167229d06d8e1ea96062e018305ba66",
+ "oldInstances": 0,
+ "diagAfter": {
+  "instances": 1,
+  "tickers": 1,
+  "listeners": 24,
+  "textures": 35,
+  "canvases": 1,
+  "audioContexts": 0,
+  "phase": "running",
+  "scene": "ready",
+  "sceneReason": null,
+  "appearance": "dark",
+  "dropped": 0,
+  "generation": 3,
+  "ai": {
+   "version": 1,
+   "phase": "idle",
+   "speedTps": null,
+   "contextRisk": "normal",
+   "quotaRisk": "unknown"
+  },
+  "events": {
+   "last": null,
+   "counts": {}
+  },
+  "eventDrops": {
+   "stale": 0,
+   "seq": 0,
+   "shape": 0
+  }
+ },
+ "packAfter": {
+  "backend": "pixi-webgl2-es300",
+  "path": "instanced",
+  "tier": 0,
+  "visible": 472,
+  "total": 498
+ },
+ "downloads": [
+  "f4e3fdccc6bfd200515ec9c0ed7ff98503cac8fbf3cee678202ae50b80f50a85"
+ ],
+ "objectBytes": 169340,
+ "catalogBytes": 3048,
+ "firstFrameMs": 5121.8,
+ "promoteMs": 5589.6,
+ "oldDisposedMs": 5584.8,
+ "stages": [
+  [
+   "resolve",
+   4954.8
+  ],
+  [
+   "download",
+   4956.4
+  ],
+  [
+   "download",
+   4973
+  ],
+  [
+   "verify",
+   4973.6
+  ],
+  [
+   "install",
+   4988.8
+  ],
+  [
+   "trial",
+   4989.4
+  ],
+  [
+   "trial",
+   5027.9
+  ],
+  [
+   "commit",
+   5541.6
+  ],
+  [
+   "done",
+   5589.7
+  ]
+ ]
+}

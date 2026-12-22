@@ -18,7 +18,7 @@ function zuSnowIsHostControl(target) {
 
 function zuSnowCreateInput(opts) {
   var res = opts.res || null;
-  var handles = [], bindings = [], active = null, buddyDrag = null, treeDrag = null, snowDrag = null, ballDrag = null, giftDrag = null, disposed = false, mounted = false, unwatch = null;
+  var handles = [], bindings = [], active = null, buddyDrag = null, treeDrag = null, snowDrag = null, ballDrag = null, giftDrag = null, digDrag = null, disposed = false, mounted = false, unwatch = null;
   var suspended = false, surfaces = opts.surfaces;
   /* 按在雪球上直接拖（雪景 1.2.5，用户要求）：ballDrag 记手里那个球与指针采样；松手时手速够快就甩出去。 */
   var BALL_THROW_SPEED = 250;
@@ -88,6 +88,22 @@ function zuSnowCreateInput(opts) {
     if (typeof opts.simulation.pointerPulse === "function") {
       try { opts.simulation.pointerPulse(event.clientX, event.clientY, vx * 0.25, vy * 0.25); } catch (e) { }
     }
+    /* Living Snow World（goal 8.3）：高速扫过雪面时的受控侵蚀——表层薄薄一层被风带走（模拟侧
+     * 走 retired 记账，纯视觉粒子不回填质量）。命中判定用统一采样面；只在雪面上空 ≤30px 掠过时生效。 */
+    if (Math.abs(vx) > 1800 && typeof opts.simulation.surfaceSample === "function" && typeof opts.simulation.erodeSnow === "function") {
+      for (var wi = 0; wi < surfaces.length; wi++) {
+        var ws = surfaces[wi], wr = ws && ws.rect;
+        if (!wr || ws.kind === "capsule" || (ws.allowed && ws.allowed.snow === false)) continue;
+        if (event.clientX < wr.x || event.clientX >= wr.x + wr.width) continue;
+        var wSample = null;
+        try { wSample = opts.simulation.surfaceSample(wi, event.clientX); } catch (e) { }
+        if (!wSample) continue;
+        if (event.clientY >= wSample.top - 30 && event.clientY <= wSample.floor) {
+          try { opts.simulation.erodeSnow(wi, event.clientX, Math.min(20, 6 + Math.abs(vx) / 300)); } catch (e) { }
+          break;
+        }
+      }
+    }
   }
   function windReset() { wind = null; }
   /* F3：Esc 只在菜单展开期间临时挂在 document 上（收起即拆，不常驻 keydown）。 */
@@ -154,7 +170,7 @@ function zuSnowCreateInput(opts) {
   }
   /* 挂载态、失效订阅与挂起态都不动——updateSurfaces 靠它原地重建。 */
   function teardown() {
-    end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag(); endBallDrag(); endGiftDrag(); disarmMenuKeys();
+    end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag(); endBallDrag(); endGiftDrag(); digDrag = null; disarmMenuKeys();
     while (bindings.length) { var item = bindings.pop(); try { item[0].removeEventListener(item[1], item[2]); } catch (e) { } if (res) res.add("listeners", -1); }
     while (handles.length) { try { handles.pop().remove(); } catch (e) { } }
   }
@@ -249,6 +265,23 @@ function zuSnowCreateInput(opts) {
             }
           }
           if (typeof opts.simulation.tapTree === "function") opts.simulation.tapTree(x, y);
+          /* Living Snow World（goal 8.5）：以上都没抓到、按在合法雪面上＝挖雪／推雪——拖动成沟、
+           * 雪向前方与两侧成垄（物理在模拟侧按质量守恒转移）。宿主控件守卫在按下链最前，雪面
+           * 互动不抢任何宿主事件；preventDefault 只为避免页面选字。 */
+          if (typeof opts.simulation.surfaceSample === "function" && typeof opts.simulation.digSnow === "function" &&
+              !isHostControl(event.target)) {
+            for (var dgi = 0; dgi < surfaces.length; dgi++) {
+              var dgS = surfaces[dgi], dgR = dgS && dgS.rect;
+              if (!dgR || dgS.kind === "capsule" || (dgS.allowed && (dgS.allowed.snow === false || dgS.allowed.snowball === false))) continue;
+              if (x < dgR.x || x >= dgR.x + dgR.width) continue;
+              var dgSample = null;
+              try { dgSample = opts.simulation.surfaceSample(dgi, x); } catch (e) { }
+              if (!dgSample || y < dgSample.top - 14 || y >= dgSample.floor) continue;
+              digDrag = { region: dgi, pointer: event.pointerId, lastX: x, armed: false };
+              if (event.cancelable) event.preventDefault();
+              return;
+            }
+          }
         });
         listen(opts.document, "pointermove", function (event) {
           if (opts.pointerWind === true) windSample(event);
@@ -277,6 +310,16 @@ function zuSnowCreateInput(opts) {
             if (event.pointerId !== snowDrag.pointer || !allowed() ||
                 !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
             if (typeof opts.simulation.dragSnowman === "function") opts.simulation.dragSnowman(snowDrag.id, event.clientX, event.clientY);
+            return;
+          }
+          if (digDrag) {
+            if (event.pointerId !== digDrag.pointer || !allowed() || !Number.isFinite(event.clientX)) return;
+            var ddx = event.clientX - digDrag.lastX;
+            if (!digDrag.armed && Math.abs(ddx) > 6) digDrag.armed = true;
+            if (digDrag.armed && Math.abs(ddx) >= 4) {
+              try { opts.simulation.digSnow(digDrag.region, digDrag.lastX, event.clientX); } catch (e) { }
+              digDrag.lastX = event.clientX;
+            }
             return;
           }
           if (!buddyDrag || event.pointerId !== buddyDrag.pointer || !allowed() ||
@@ -321,11 +364,21 @@ function zuSnowCreateInput(opts) {
                 typeof opts.simulation.tapTree === "function") opts.simulation.tapTree(event.clientX, event.clientY);
             return;
           }
+          if (digDrag) {
+            if (event.pointerId !== digDrag.pointer) return;
+            digDrag = null;
+            return;
+          }
           if (!buddyDrag || event.pointerId !== buddyDrag.pointer) return;
           buddyDrag = null;
           opts.simulation.releaseBuddy(event.clientX, event.clientY);
         });
         listen(opts.document, "pointercancel", function (event) {
+          if (digDrag) {
+            if (event.pointerId !== digDrag.pointer) return;
+            digDrag = null;   /* 取消＝收手，沟保持现状（不回填） */
+            return;
+          }
           if (ballDrag) {
             if (event.pointerId !== ballDrag.pointer) return;
             endBallDrag();   /* 取消不算扔：球从手里落下停住，不砸散 */
@@ -367,8 +420,17 @@ function zuSnowCreateInput(opts) {
             if (opts.pointerWind === true) windSample(event);
             if (active || buddyDrag || event.pointerType !== "mouse" || event.buttons !== 0 || !allowed() ||
                 !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY) || !Number.isFinite(event.timeStamp)) { hover = null; return; }
-            var x = event.clientX, y = event.clientY, floor = surface.raised && x >= surface.raised.left && x < surface.raised.right ? surface.raised.y : rect.y + rect.height;
-            if (x < rect.x || x >= rect.x + rect.width || y < floor - 52 || y >= floor ||
+            var x = event.clientX, y = event.clientY;
+            /* Living Snow World（goal 8.1）：命中窗跟随动态雪面（统一采样面，含雪丘顶）——基准从
+             * 静态承载面换成动态雪面顶，52px 顶部余量不变（平面夹具逐位同旧行为；雪丘上命中窗
+             * 随丘顶上移，丘顶与丘身从此可滚）。旧模拟没有 surfaceSample 时退回静态带（兼容）。 */
+            var sample = null;
+            if (typeof opts.simulation.surfaceSample === "function") {
+              try { sample = opts.simulation.surfaceSample(region, x); } catch (e) { }
+            }
+            var floor = sample ? sample.floor : (surface.raised && x >= surface.raised.left && x < surface.raised.right ? surface.raised.y : rect.y + rect.height);
+            var topBand = (sample ? sample.top : floor) - 52;
+            if (x < rect.x || x >= rect.x + rect.width || y < topBand || y >= floor ||
                 isHostControl(event.target)) {
               finishRoll(); return;
             }
@@ -519,8 +581,8 @@ function zuSnowCreateInput(opts) {
         });
         opts.root.appendChild(node);
       });
-      listen(opts.window, "blur", function () { end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag(); endBallDrag(); endGiftDrag(); windReset(); });
-      listen(opts.document, "visibilitychange", function () { if (!allowed()) { end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag(); endBallDrag(); endGiftDrag(); windReset(); } });
+      listen(opts.window, "blur", function () { end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag(); endBallDrag(); endGiftDrag(); digDrag = null; windReset(); });
+      listen(opts.document, "visibilitychange", function () { if (!allowed()) { end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag(); endBallDrag(); endGiftDrag(); digDrag = null; windReset(); } });
     }
   }
   /* 手柄消费的表面字段签名（2.1 A03-01）：kind/rect/raised/allowed.snowball——内容恒等的表面
