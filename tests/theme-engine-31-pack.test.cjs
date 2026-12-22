@@ -89,4 +89,9 @@ test("provider：run 的 dispose 销毁它的 GPU 工厂——设备销毁、探
   await flush();
   assert.equal(log.destroyed, 1, "run 释放后工厂 dispose：迟到的设备被销毁");
   assert.equal(log.buffers, 0, "不再自检、不建缓冲");
+  /* 释放后的 run 再走一遍会申请工厂的路径：不再新建 */
+  run0.prepare(ctx, settings, controller.signal);
+  try { run0.mount(ctx); } catch (e) { /* 已释放的 run 再挂载允许被拒 */ }
+  await flush();
+  assert.equal(log.requested, 1, "释放后不再申请新的 GPU 设备");
 });

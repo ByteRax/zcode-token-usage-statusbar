@@ -164,11 +164,13 @@
  return out;
  }
  let lockRepairs = 0;   // 最近一次扫描重建／归位的锁数（诊断用）
+ const badTried = new Map();   // 本代已试过重建且失败的坏锁（文件名:大小:mtime → true）：文件没变就不再重试，读路径不反复读清单
  function scanLocks() {
  const out = [], bad = [];
  lockRepairs = 0;
  let scanCats = null;   // 本次扫描读到的盘上清单（按需、只读一遍）
  const repaired = () => { schKey = null; };   // 锁目录内容变了：结构描述集的缓存作废
+ const triedKey = (abs, name) => { try { const l = fs.lstatSync(abs); return name + ":" + l.size + ":" + l.mtimeMs; } catch (e) { return name + "::"; } };
  for (const name of ls("locks")) {
  if (!/^[0-9a-f]{64}\.json$/.test(name)) continue;
  const digest = name.slice(0, -5), abs = path.join(assetsRoot, "locks", name);
@@ -177,11 +179,12 @@
  if (raw !== null) lock = parseLock(raw);
  if (lock && lock.digest === digest) { out.push(lock); continue; }
  if (lock) {   // 文件名与内容摘要不一致：内容自洽就归位；正确名字已存在＝多余副本，删掉
- try { lockRepairs++; if (fs.existsSync(lP(lock.digest))) fs.unlinkSync(abs); else fs.renameSync(abs, lP(lock.digest)); fixed = readLock(lock.digest + ".json"); repaired(); } catch (e) {}
- } else {
+ try { lockRepairs++; if (readLock(lock.digest + ".json")) fs.unlinkSync(abs); else fs.renameSync(abs, lP(lock.digest)); fixed = readLock(lock.digest + ".json"); repaired(); } catch (e) {}   // 只有正确名字下的文件本身有效时这份副本才算多余，否则它可能是唯一的好副本：改名覆盖过去
+ } else if (!badTried.has(triedKey(abs, name))) {   // 本代对这把坏锁（文件未变）已经试过：不再读配置、清单重建
  let cand = trustedLocks().find((l) => l && l.digest === digest) || null;
  if (!cand) { if (!scanCats) scanCats = cats(); for (const c of scanCats) { for (const th of Array.isArray(c.cat.themes) ? c.cat.themes : []) { if (!plain(th)) continue; try { const l = mkLock(c.cat, c.bytes, th); if (l.digest === digest) { cand = l; break; } } catch (e) {} } if (cand) break; } }   // 多把坏锁共用同一次清单读取
  if (cand) { fixed = restoreLock(cand); if (fixed) { lockRepairs++; repaired(); } }
+ if (!fixed) badTried.set(triedKey(abs, name), true);
  }
  if (fixed) out.push(fixed);
  else bad.push({ name, digest, keep: raw ? raw.toString("latin1").match(/[0-9a-f]{64}/g) || [] : [] });
@@ -272,7 +275,7 @@
  /* 记账身份＝主题@版本：入口包摘要——与清单序号无关（锁摘要把 catalogSequence／catalogDigest 算了进去：清单一重新编号，
   * 按锁摘要记的回滚保留就失效，自动同步会把用户更回刚回滚的版本）。 */
  const ident = (lock) => { if (!lock || !Array.isArray(lock.packages)) return null; const entry = lock.packages.find((p) => p.id === lock.themeId); return lock.themeId + "@" + lock.version + ":" + (entry ? entry.rawSha256 : lock.digest); };
- const failedNow = (d) => { const f = healthRead().failed[d]; return !!f && now() - (isInt(f.at) ? f.at : 0) < FAIL_TTL; };
+ const failedNow = (d) => { const f = healthRead().failed[d]; return !!f && VERSION_FAULTS.indexOf(f.error) >= 0 && isInt(f.at) && f.at <= now() && now() - f.at < FAIL_TTL; };   // 只认两类失败码（文件可被本机改写，不下发任意文本）；at 在未来＝时钟回拨，按过期
  const cooling = (d) => { const f = healthRead().failed[d]; return !!f && failedNow(d) && now() - f.at < FAIL_BACKOFF[Math.min(f.count || 1, FAIL_BACKOFF.length) - 1]; };
  const heldNow = (d) => !!healthRead().held[d];
  const markFailed = (d, error) => { if (!d) return; const h = healthRead(), prev = h.failed[d] || {}; h.failed[d] = { error, count: (prev.count || 0) + 1, at: now() }; healthWrite(); };
@@ -725,16 +728,25 @@
   * 进试运行前或操作结束即停（试运行期间由内核的定向取件接手，它在 trial 事件推出时启动）。取件是已受理操作自己的事，走 opTimeout（排水期照常触发）。取走即必须分发：
   * 请求已从页面队列摘除，常规轮询不会再见到它。 */
  const drains = new Map();   // wc → { timer, stopped }
+ const WRITES = ["theme-prepare", "theme-prefetch", "theme-remove", "theme-rollback", "theme-apply", "theme-reset-config"];
  function drainStart(wc) {
  if (!wc || typeof themeTakeRequests !== "function" || drains.has(wc)) return null;
  const d = { timer: null, stopped: false };
  const arm = () => { d.timer = null; if (!d.stopped) d.timer = opTimeout(tick, DRAIN_MS); };
  const tick = () => {
  d.timer = null;
- if (d.stopped) return;
+ if (d.stopped || draining) return;
  let taken;
  try { taken = themeTakeRequests(wc); } catch (e) { taken = null; }
- Promise.resolve(taken).then((list) => { for (const req of Array.isArray(list) ? list : []) void handleRequest(req, wc).catch(() => {}); arm(); }, arm);   /* handleRequest 自带回执兜底，这里只防它自己抛出去 */
+ Promise.resolve(taken).then((list) => {
+ /* 取走即必须分发：请求已从页面队列摘除，常规轮询不会再见到它。排水期取回的写类请求不能进旧代（栅栏下新操作起不了定时器，会一直挂着）：回 unavailable 让渲染端重发 */
+ for (const req of Array.isArray(list) ? list : []) {
+ if ((draining || d.stopped) && req && WRITES.indexOf(req.action) >= 0) { try { void deliverPluginRequest(wc, req.requestId, { ok: false, error: "unavailable" }); } catch (e) {} continue; }
+ void handleRequest(req, wc).catch(() => {});   /* handleRequest 自带回执兜底，这里只防它自己抛出去 */
+ }
+ if (draining || d.stopped) { if (drains.get(wc) === d) drains.delete(wc); return; }
+ arm();
+ }, arm);
  };
  drains.set(wc, d);
  arm();
@@ -757,13 +769,20 @@
  step(op);
  /* 「校验并修复」（redownload 意图）：锁与对象都完好就到此为止——不试用不提交，终态带 detail.same／checked（面板说「未发现损坏」）；
   * 有损坏才重取缺失／损坏的对象（完好的共享依赖照常复用），照旧走试运行＋提交。 */
- if (op.intent === "redownload" && op.rep + missing.length === 0) return finish(op, null, { same: true, checked: op.lock.packages.length });
  op.rep += missing.length;
  await dlMissing(op, missing, op.byKey);
  live(op);
  op.stage = "verify";
  step(op);
  await verify(op);
+ if (op.intent === "redownload") {
+ /* 「校验并修复」收尾前照旧过一遍载入核对（锁文件、清单摘要、闭包；对象已在 verify 核对）：锁与对象完好时此前直接收尾，
+  * 清单被改坏查不出来——面板说「未发现损坏」而载入仍 integrity_failed。缺对象时不在这里查（要先补下） */
+ const lockBad = !readLock(op.lock.digest + ".json"), chk = chain(op.lock, op.bufs);
+ if (!chk.ok) throw err(chk.error);
+ if (lockBad) op.rep++;
+ if (!op.rep) return finish(op, null, { same: true, checked: op.lock.packages.length });
+ }
  if (op.same) return finish(op, null, { same: true }); // 已是最新：完整性照验，不试用不提交；终态带 detail.same，面板据此摘掉过期的「可更新」并说明
  live(op);
  op.stage = "install";
@@ -803,11 +822,13 @@
  return true;
  }
  /* 成功换锁后的延迟清理（R07）：合并调度（同一时刻至多一个）、空闲账定时器（排水期不触发——换代中途旧域不能去删新域在途操作的对象） */
- let gcTimer = null;
+ let gcTimer = null, gcPending = false;
  const GC_MS = 30000;
+ function gcRun() { gcTimer = null; gcPending = false; try { const got = getDoc(); gc(got.ok ? got.doc : null); } catch (e) {} }
  function gcLater() {
+ gcPending = true;   // 排水会撤掉定时器、栅栏下也排不上：resume() 时补排，不等下一次提交
  if (gcTimer !== null) return;
- gcTimer = setTimeout(() => { gcTimer = null; try { const got = getDoc(); gc(got.ok ? got.doc : null); } catch (e) {} }, GC_MS) || null;   // 排不上（排水栅栏回 0）：句柄留空，下次提交再排
+ gcTimer = setTimeout(gcRun, GC_MS) || null;
  }
  /* 可达性（§5）＝活动锁 ∪ previous ∪ 其余锁文件引用的包 ∪ 进行中操作的目标包 ∪ 仍被窗口载入的锁 ∪ 每个主题最高序号的锁。
   * 坏锁的引用关系无法确认：其正文里出现过的对象摘要一律保留（推迟清理，不因解析失败误删可能仍被使用的共享资源），
@@ -880,10 +901,12 @@
   * 脚本把 BOOT 写进隔离世界的 window，再投「与锁一一对应」的固定脚本体：同一把锁第二次起编译≈0 ms。两段都经 themeExec（位置卫兵＋
   * 只编译不运行的语法校验＋执行同一份字符串，§8.3 不变）。按窗口串行投递：同一窗口的实载与试用（同锁重下时并存）不能交错，
   * 否则后到的脚本体可能读到另一段 BOOT。 */
- const bootChains = new Map();
+ const bootChains = new Map(), bootGen = new Map();   // 投递代际：窗口导航／销毁时前进，两段之间换了文档就不再投脚本体
  function bootScript(lock, cat, theme, lang, tokens, instance, nonce, bufs) {
  const boot = { instance, nonce, themeId: lock.themeId, version: lock.version, lockDigest: lock.digest, lang: lang === "en" ? "en" : "zh", tokens };
- const L = ["(function(){", "var BOOT=window.__raxBoot;", "var M=Object.create(null);",
+ const L = ["(function(){", "var BOOT=window.__raxBoot;",
+ "if(!BOOT||!/^[0-9a-f]{32}$/.test(String(BOOT.instance))||!/^[0-9a-f]{32}$/.test(String(BOOT.nonce)))throw new Error('rax theme: boot missing');",   // 固定文本里的形状断言：BOOT 段落到旧文档、本段落到新文档时失败关闭
+ "var M=Object.create(null);",
  "function __raxRequire(k){var m=M[k];if(!m)throw new Error('rax theme: missing package '+k);return m;}",
  "function __raxRegister(k,f){var e={};f(__raxRequire,e);M[k]=Object.freeze(e);}", "var ENTRY=" + JSON.stringify(theme.entry) + ";"];
  for (const key of topo(cat, theme)) {
@@ -899,11 +922,14 @@
  }
  /* gate：两段之间复查（试用操作在此期间被取消就不再投脚本体——包还没 activate，没有实例要收拾） */
  async function deliver(wc, lock, v, lang, tokens, instance, nonce, label, gate) {
- const b = bootScript(lock, v.cat, v.theme, lang, tokens, instance, nonce, v.bufs), key = wc && wc.id;
+ const b = bootScript(lock, v.cat, v.theme, lang, tokens, instance, nonce, v.bufs), key = wc && wc.id, gen = bootGen.get(key) || 0;
+ const moved = () => (bootGen.get(key) || 0) !== gen;
  const prev = bootChains.get(key) || Promise.resolve();
  const next = prev.then(async () => {
+ if (moved()) return fail("unsupported_target");
  const pre = await themeExec(wc, b.pre, label + "-boot");
  if (!pre || !pre.ok) return pre;
+ if (moved()) return fail("unsupported_target");   // BOOT 段与脚本体之间窗口导航了：新文档里没有 BOOT，不投
  if (gate) gate();
  return themeExec(wc, b.main, label);
  });
@@ -1041,7 +1067,7 @@
  themes.push(view(themeId, !!(doc && doc.lock && doc.lock.themeId === themeId), byTheme.get(themeId) || []));
  }
  const operations = [];
- for (const op of ops.values()) operations.push({ operationId: op.id, themeId: op.themeId, intent: op.intent, stage: op.stage, seq: op.seq, received: op.rcv, total: op.tot, cancellable: op.canc && !op.finished && op.wcId === (wc && wc.id), error: op.error });
+ for (const op of ops.values()) operations.push({ operationId: op.id, themeId: op.themeId, intent: op.intent, stage: op.stage, seq: op.seq, received: op.rcv, total: op.tot, cancellable: op.canc && !op.finished && op.wcId === (wc && wc.id), own: op.wcId === (wc && wc.id), error: op.error });   // own＝本窗口发起：面板只采纳本窗的失败记录
  return { ok: true, themes, operations, catalog: top ? { sequence: top.sequence, digest: top.digest, expiresAt: top.cat.expiresAt || null } : null,
  channel: trustOk() ? String(themeTrust.trust.channel || "") : null, diagnostics: { loadedWindows: loaded.size, flights: flights.size, corruptLocks: scan.bad.length, lockRepairs } };
  }
@@ -1140,8 +1166,8 @@
  const res = await deliver(wc, lock, v, req.lang, req.tokens, instance, nonce, "zusage-theme-" + lock.digest.slice(0, 12));
  if (!res || !res.ok) return fail(execFail(res));
  /* 等待执行期间主题可能被卸载或换了锁：锁已不在盘上就不记这笔账（幻影账会让别的主题误报共用依赖） */
- if (!readLock(lock.digest + ".json")) return fail("not_installed");
  if (!wc || (typeof wc.isDestroyed === "function" && wc.isDestroyed())) return fail("unsupported_host");   // 等待执行期间窗口已销毁：不记幻影账
+ if (!readLock(lock.digest + ".json")) return Object.assign(fail("not_installed"), { instance, nonce });   // 等待期间主题被别的窗口卸载：包已激活，把实例 id 交给窗口由会话销毁
  loaded.set(wc.id, lock);
  return { ok: true, instance, nonce, lockDigest: lock.digest, version: lock.version };
  }
@@ -1265,7 +1291,8 @@
  const doc = getDoc();
  if (!doc.ok) return snapErr(doc.error);
  if (doc.doc.revision !== req.expectedRevision) return Object.assign(fail("revision_conflict"), { snapshot: snap(doc.doc) });   // 冲突回执带权威快照（客户端据此落账，双窗口不必点两次）
- if (doc.doc.previous && !readLock(doc.doc.previous.digest + ".json")) {   // 上一个锁的文件已不在（主题被删）：有清 previous 的事务就清掉，回滚按钮随之消失；没有就失败关闭、不复活
+ /* 上一个锁的文件读不出：文件还在（半截／被改）就先按文档里的锁重建；文件确实不在（主题被删）才清掉 previous（回滚按钮随之消失），旧 store 下失败关闭、不复活 */
+ if (doc.doc.previous && !readLock(doc.doc.previous.digest + ".json") && !(fs.existsSync(lP(doc.doc.previous.digest)) && restoreLock(doc.doc.previous))) {
  const staleDoc = doc.doc;
  if (typeof themeStore.prunePrevious === "function") { const pr = await themeStore.prunePrevious({ protocol: 1, expectedRevision: staleDoc.revision, themeId: staleDoc.previous.themeId }); if (pr && pr.ok && pr.changed !== false && pr.doc) { try { cast(pr.doc); } catch (e) {} } }
  return fail("no_previous");
@@ -1298,6 +1325,7 @@
  function forget(wcId) {
  loaded.delete(wcId);
  bootChains.delete(wcId);
+ bootGen.set(wcId, (bootGen.get(wcId) || 0) + 1);
  for (const op of ops.values()) if (!op.finished && op.wcId === wcId) { if (cancel(op)) synced = false; }   // 窗口没了不是用户取消：自动同步的门闩放开，浮层重载后可续跑
  for (const [token, entry] of Array.from(tTok)) if (entry.wcId === wcId) tTok.delete(token);
  try { const got = getDoc(); gc(got.ok ? got.doc : null); } catch (e) {}
@@ -1329,7 +1357,7 @@
  activate(scopeArg) {
  try {
  const unsub = onWebContentsGone((wc) => { try { forget(wc && wc.id); } catch (e) {} });
- if (scopeArg && typeof scopeArg.addDisposer === "function") scopeArg.addDisposer(() => { try { unsub(); } catch (e) {} if (gcTimer !== null) { try { clearTimeout(gcTimer); } catch (e) {} gcTimer = null; } });
+ if (scopeArg && typeof scopeArg.addDisposer === "function") scopeArg.addDisposer(() => { try { unsub(); } catch (e) {} gcPending = false; if (gcTimer !== null) { try { clearTimeout(gcTimer); } catch (e) {} gcTimer = null; } });
  } catch (e) {}
  sweep();
  try { void healPrevious(); } catch (e) {}   // 启动维护：清悬空的 previous、补回收上次中断留下的孤儿对象、清过期的健康记录
@@ -1382,7 +1410,7 @@
  for (const op of Array.from(ops.values())) if (!op.finished) cancel(op);
  return scope.idle();
  },
- resume() { draining = false; },   // 监督核保留旧代继续服务（延后换代／回退）时复位：退避等待恢复，重试不再零间隔连发
+ resume() { draining = false; if (gcPending && gcTimer === null) gcLater(); },   // 监督核保留旧代继续服务（延后换代／回退）时复位：退避等待恢复；撤掉的延迟回收补排
  api: { handleRequest, debugOps: () => ops },
  };
  },

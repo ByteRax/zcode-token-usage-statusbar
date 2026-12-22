@@ -883,3 +883,35 @@ test("frostrink voxel & layer helpers: ground layer sort, hockey no-arg/resize s
   assert.equal(edits[0].settings.pixelScale, 2, "reset edit must keep pixelScale aligned to schema default 2");
   ui.close();
 });
+
+test("frostrink 1.1.2：首帧只认真正画出来的一帧——拿不到 2d 上下文时不发 firstFrame；上下文恢复、宿主重读后才发", () => {
+  const dom = makeFakeDom();
+  const layerEl = dom.doc.createElement("div");
+  layerEl.setAttribute("data-zu-theme-instance", INSTANCE_ID);
+  dom.doc.body.appendChild(layerEl);
+  const { pkg } = loadFrostRinkInVm(dom);
+  const posted = [];
+  const inst = pkg.activate(makeBoot(posted));
+  assert.equal(inst.handle(msg("hello", { hostApi: 1 })), true);
+  /* 画布拿不到 2d 上下文（GPU 不可用／画布被外部重置等）：此时不能报首帧 */
+  const realCreate = dom.doc.createElement;
+  let deny = true;
+  const denied = [];
+  dom.doc.createElement = function (tag) { const el = realCreate(tag); if (deny && String(tag).toLowerCase() === "canvas") { el._ctx = null; denied.push(el); } return el; };
+  assert.equal(inst.handle(msg("mount", {
+    layer: INSTANCE_ID, mode: "trial", generation: 1, runtime: { quality: "balanced" },
+    settings: { scene: "hockey", idleSeconds: 10, frostOpacity: 0.76, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true },
+    env: { busy: false, mobile: false, panelOpen: true }
+  })), true);
+  assert.ok(denied.length >= 1, "夹具确实造了拿不到上下文的画布");
+  for (let i = 0; i < 6; i++) dom.stepRaf(16);
+  assert.ok(!posted.some((m) => m.type === "firstFrame"), "没画出来就不报首帧");
+  deny = false;
+  for (const el of denied) el._ctx = makeCanvasCtx();
+  /* 上下文恢复后不会自己重试（避免空转）：宿主几何变化／轮询到点时重读，才画下一帧 */
+  assert.equal(inst.handle(msg("invalidate")), true);
+  for (let i = 0; i < 6 && !posted.some((m) => m.type === "firstFrame"); i++) { firePollTick(dom); dom.stepRaf(16); }
+  assert.ok(posted.some((m) => m.type === "firstFrame"), "画得出来后才报首帧");
+  assert.equal(posted.filter((m) => m.type === "firstFrame").length, 1, "只报一次");
+  inst.dispose();
+});

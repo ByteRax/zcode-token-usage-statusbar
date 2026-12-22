@@ -89,7 +89,11 @@
  if (dead || !current()) return;
  var now = client.snapshot(), stale = !now || now.activeThemeId !== id || !now.lock || now.lock.digest !== want;
  /* 晚到的失败回执：快照已换走就不是这个主题的事了——不能把别的主题／默认主题下的实例拆掉、挂上它的错误行 */
- if (!result || !result.ok || !result.instance || !result.nonce) { if (!stale) fail(id, result && result.error || "init_failed"); return; }
+ if (!result || !result.ok || !result.instance || !result.nonce) {
+ /* 失败回执带了实例 id（主进程说：包已在隔离世界激活，但等待期间主题被卸载）：让那个实例自行销毁，不留孤儿 */
+ if (result && zuThemeHexId(result.instance) && zuThemeHexId(result.nonce)) post({ id: result.instance, nonce: result.nonce }, "dispose", { reason: "stale_load" });
+ if (!stale) fail(id, result && result.error || "init_failed"); return;
+ }
  if (!now || now.activeThemeId !== id || !now.lock || now.lock.digest !== want || live()) { post({ id: result.instance, nonce: result.nonce }, "dispose", { reason: "stale_load" }); return; }   /* 与请求时的锁摘要比（回执里的摘要只是回显） */
  startInstance({ id: result.instance, nonce: result.nonce, themeId: id, lockDigest: result.lockDigest, version: result.version, mode: "live" });
  }); } function onFirstFrame(r) { if (r.firstFrame) return; r.firstFrame = true; r.state = "ready";

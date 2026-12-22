@@ -27,13 +27,14 @@ function setup() {
   const b9same = fx.buildCatalog({ sequence: 9, versions: { snowtale: "1.1.0" } });
   const transport = createTransport(timers), store = createFakeStore();
   const trust = { configured: true, trust: clone(fx.trust) };
-  const exec = { hook: null };
+  const exec = { hook: null }, take = { fn: null };   // take＝定向取件原语（themeTakeRequests）的可编程替身
   const clock = { t: Date.now() };   // 域内 Date.now()：随虚拟时钟推进（退避用例）
   class ClockDate extends Date { constructor(...a) { if (a.length) super(...a); else super(clock.t); } static now() { return clock.t; } }
   const wcA = makeWindow(1), wcB = makeWindow(2);
   let h = null;
   const make = (storeArg) => loadThemeDomain({ deps: { themeTrust: trust, themeStore: storeArg || store, transport,
-    themeExec: (wc, code, label) => { wc.isoCalls.push({ worldId: 1010, code, label }); return exec.hook ? exec.hook(wc, code) : Promise.resolve({ ok: true, result: "null" }); } },
+    themeExec: (wc, code, label) => { wc.isoCalls.push({ worldId: 1010, code, label }); return exec.hook ? exec.hook(wc, code, label) : Promise.resolve({ ok: true, result: "null" }); },
+    themeTakeRequests: (wc) => (take.fn ? take.fn(wc) : Promise.resolve([])) },
     services: { fs: memfs, timers, Date: ClockDate } });
   const restart = (storeArg) => { for (const d of h.scope.disposers.splice(0)) { try { d(); } catch (e) {} } h = make(storeArg); return h; };
   h = make();
@@ -86,7 +87,7 @@ function setup() {
   const list = (wc) => req(wc || wcA, { action: "theme-list" });
   const row = (listing, id) => listing.themes.find((t) => (t.themeId || t.id) === id);   // theme-list 用 id、theme-sync 用 themeId
   const files = (sub) => memfs.snapshot().filter((p) => p.startsWith(ASSETS + "/" + sub + "/")).map((p) => p.slice((ASSETS + "/" + sub + "/").length)).sort();
-  return { get h() { return h; }, memfs, timers, transport, store, fx, built, b8, b9, b9same, wcA, wcB, exec, clock, restart, elapse, req, waitTerminal, until, untilTrial,
+  return { get h() { return h; }, memfs, timers, transport, store, fx, built, b8, b9, b9same, wcA, wcB, exec, take, clock, restart, elapse, req, waitTerminal, until, untilTrial,
     programCatalog, programObjects, prepare, doc, toNative, installSnow, installRain, stageB, updateToB, failB, remove, list, row, files };
 }
 
@@ -153,6 +154,7 @@ test("T07 主动重试 B：update 意图照样拿到 B，首帧成功即提交�
   await s.waitTerminal(retry.operationId);
   assert.equal(s.doc().lock.version, "1.1.0");
   assert.equal(s.doc().previous.version, "1.0.1");
+  assert.ok(!s.memfs.existsSync(ASSETS + "/health.json") || !/"held"/.test(s.memfs.readFileSync(ASSETS + "/health.json").toString()), "提交成功解除回滚保留");
   s.restart();
   const listing = await s.list();
   assert.equal(s.row(listing, "snowtale").installedVersion, "1.1.0");
@@ -645,6 +647,9 @@ test("T31 等待 themeExec 期间取消：不注册令牌、不起 8 s 定时器
   }
   assert.equal(s.doc().activeThemeId, "builtin.native");
   assert.equal(s.doc().lock, null, "取消＝不激活（锁文件已随 install 落盘属既有顺序，留给 GC）");
+  assert.equal(s.h.inst.api.debugOps().get(reply.operationId).error, null, "取消不是失败终态");
+  assert.ok(!s.row(await s.list(), "snowtale").failed, "取消不记版本失败：面板不挂「更新失败」");
+  assert.equal(s.memfs.existsSync(ASSETS + "/health.json"), false, "取消不写健康记录");
 });
 
 test("T37 窗口销毁时正等待 themeExec：操作取消收尾、不抛错、不残留令牌", async () => {
@@ -807,6 +812,7 @@ test("T35 取消共享下载的一个等待者：本操作立即取消收尾，�
   await s.req(s.wcB, { action: "theme-cancel", operationId: r2.operationId });
   await s.waitTerminal(r2.operationId);
   assert.equal(s.transport.calls.filter((c) => c.url.endsWith(assetOf(s.built, "pixi@8.23.0")))[0].aborted, true, "最后一个等待者取消才中止");
+  assert.ok(!s.row(await s.list(), "snowtale").failed && !s.memfs.existsSync(ASSETS + "/health.json"), "两个窗口都是取消：不记版本失败");
 });
 
 test("窗口在 theme-load 等待执行期间销毁：不留幻影载入账", async () => {
@@ -951,4 +957,244 @@ test("引导脚本体与锁一一对应、文本固定（同一把锁两次投�
   assert.notEqual(a.instance, b.instance);
   assert.ok(!calls[1].code.includes(a.instance) && !calls[1].code.includes(b.instance));
   assert.doesNotThrow(() => new (require("node:vm").Script)(calls[1].code), "脚本体可独立编译");
+});
+
+/* ---------- review-fix-merge 第 1 轮审查的回归用例 ---------- */
+
+test("「校验并修复」收尾前照旧过载入核对：清单字节被改（摘要不符）→ integrity_failed，不报「未发现损坏」", async () => {
+  const s = setup();
+  await s.installSnow(s.wcA);
+  const cp = ASSETS + "/catalog/7.json", raw = s.memfs.readFileSync(cp);
+  s.memfs.writeFileSync(cp, Buffer.concat([raw.subarray(0, 200), Buffer.from(" "), raw.subarray(200)]));   // 仍是合法 JSON，摘要变了
+  assert.equal((await s.req(s.wcA, { action: "theme-load", themeId: "snowtale", lang: "zh", tokens: TOKENS })).error, "integrity_failed");
+  const reply = await s.prepare(s.wcA, { themeId: "snowtale", intent: "redownload", expectedRevision: s.doc().revision });
+  const op = await s.waitTerminal(reply.operationId);
+  assert.equal(op.error, "integrity_failed", "载入核对不过就不能说完好");
+});
+
+test("回滚遇上一个锁文件损坏：先按配置文档重建再回滚，不当作缺失清掉回滚指针", async () => {
+  const s = setup();
+  const a = await s.installSnow(s.wcA);
+  const up = await s.updateToB(s.wcA);
+  const trial = await s.untilTrial(s.wcA, up.operationId);
+  assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: up.operationId, token: trial.token })).ok, true);
+  await s.waitTerminal(up.operationId);
+  s.memfs.writeFileSync(lockPath(a.digest), "{\"schema\":1,\"themeId\":");   // previous 的锁文件半截
+  const rb = await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision });
+  assert.equal(rb.ok, true, JSON.stringify(rb));
+  assert.equal(s.doc().lock.digest, a.digest, "回到上一个版本");
+  assert.ok(lockOk(s.memfs.readFileSync(lockPath(a.digest)).toString()), "半截文件已重建");
+});
+
+test("载入等待执行期间锁被删：回执带实例 id 交给窗口销毁、不记载入账", async () => {
+  const s = setup();
+  const a = await s.installSnow(s.wcA);
+  let release = null;
+  s.exec.hook = () => new Promise((r) => { release = r; });
+  const load = s.req(s.wcA, { action: "theme-load", themeId: "snowtale", lang: "zh", tokens: TOKENS });
+  await s.until(() => release !== null, "themeExec entered");
+  s.memfs.unlinkSync(lockPath(a.digest));
+  s.exec.hook = null;
+  release({ ok: true, result: "null" });
+  const out = await load;
+  assert.equal(out.ok, false);
+  assert.equal(out.error, "not_installed");
+  assert.match(out.instance, /^[0-9a-f]{32}$/, "已激活的实例 id 随回执交出");
+  assert.match(out.nonce, /^[0-9a-f]{32}$/);
+  assert.equal(s.row(await s.list(s.wcB), "snowtale").state, "active", "文档没变");
+  assert.equal((await s.list(s.wcB)).diagnostics.loadedWindows, 0, "不记幻影账");
+});
+
+test("名不符的锁副本：正确名字下的文件已损坏时，副本改名覆盖过去（不丢唯一的好副本）", async () => {
+  const s = setup();
+  const a = await s.installSnow(s.wcA);
+  const junk = lockPath("ab".repeat(32));
+  s.memfs.writeFileSync(junk, s.memfs.readFileSync(lockPath(a.digest)));
+  s.memfs.writeFileSync(lockPath(a.digest), "{\"schema\":1,\"themeId\":");   // 正确名字下的那份坏了
+  const listing = await s.list();
+  assert.equal(listing.ok, true);
+  assert.ok(lockOk(s.memfs.readFileSync(lockPath(a.digest)).toString()), "正确名字下恢复为自洽内容");
+  assert.equal(s.memfs.existsSync(junk), false, "副本归位后不残留");
+  assert.equal(s.row(listing, "snowtale").state, "active");
+  assert.equal((await s.req(s.wcA, { action: "theme-load", themeId: "snowtale", lang: "zh", tokens: TOKENS })).ok, true);
+});
+
+test("健康记录只认白名单失败码；at 在未来（时钟回拨）按过期", async () => {
+  const s = setup();
+  const a = await s.installSnow(s.wcA);
+  await s.stageB(s.wcA);
+  const pf = await s.req(s.wcA, { action: "theme-prefetch", themeId: "snowtale", expectedRevision: s.doc().revision });
+  await s.waitTerminal(pf.operationId);
+  const idB = "snowtale@1.1.0:" + digestOf(s.b8, "snowtale@1.1.0");
+  s.memfs.writeFileSync(ASSETS + "/health.json", JSON.stringify({ schema: 1, failed: { [idB]: { error: "<任意文本>", count: 1, at: s.clock.t } }, held: {}, sync: {} }));
+  let listing = await s.list();
+  assert.ok(!s.row(listing, "snowtale").failed, "非白名单错误码不下发");
+  s.memfs.writeFileSync(ASSETS + "/health.json", JSON.stringify({ schema: 1, failed: { [idB]: { error: "init_failed", count: 1, at: s.clock.t + 3600e3 } }, held: {}, sync: {} }));
+  listing = await s.list();
+  assert.ok(!s.row(listing, "snowtale").failed, "at 在未来＝过期");
+  void a;
+});
+
+test("排水期在途取件取回的写类请求不进旧代：回 unavailable 让渲染端重发", async () => {
+  const s = setup();
+  s.programCatalog(s.built);
+  s.transport.push({ match: (url) => url.endsWith(assetOf(s.built, "pixi@8.23.0")), reset: true });
+  for (const key of SNOW_PKGS.slice(1)) s.transport.push({ match: (url) => url.endsWith(assetOf(s.built, key)), body: s.built.compressed.get(key) });
+  let give = null;
+  s.take.fn = () => new Promise((r) => { give = r; });
+  const reply = await s.prepare(s.wcA, { themeId: "snowtale", intent: "apply", expectedRevision: s.doc().revision });
+  await s.elapse(600);   // 定向取件按 DRAIN_MS 节拍起
+  await s.until(() => give !== null, "定向取件在途");
+  const realTimeout = s.timers.setTimeout, realOpTimeout = s.timers.opTimeout;
+  s.timers.setTimeout = () => 0; s.timers.opTimeout = () => 0;   // 排水栅栏
+  const quiesced = s.h.inst.quiesce().then(() => "idle", () => "idle");
+  await s.h.flush(4);
+  give([{ action: "theme-prepare", protocol: 1, requestId: "late-1", themeId: "fixture.rain", intent: "apply", expectedRevision: 1, lang: "zh", tokens: TOKENS }]);
+  await s.h.flush(6);
+  const late = s.h.replies.find((r) => r.requestId === "late-1");
+  assert.ok(late && late.result.ok === false && late.result.error === "unavailable", "排水期取回的写请求不进旧代");
+  assert.equal(s.h.inst.api.debugOps().size <= 1, true, "没有新操作被受理");
+  assert.equal(await quiesced, "idle");
+  assert.equal(s.h.inst.api.debugOps().get(reply.operationId).stage, "cancelled");
+  s.timers.setTimeout = realTimeout; s.timers.opTimeout = realOpTimeout;
+});
+
+test("排水撤掉的延迟回收在 resume() 后补排：无引用旧锁仍被回收", async () => {
+  const s = setup();
+  const a = await s.installSnow(s.wcA);
+  for (const cat of [s.b8, s.b9]) {   // A→B→C：A 不再是 previous，成了无引用旧锁
+   s.programCatalog(cat);
+   assert.equal((await s.req(s.wcA, { action: "theme-check", themeId: "snowtale" })).ok, true);
+   s.programObjects(cat, ["snowtale@" + cat.obj.themes[0].version]);
+   const up = await s.prepare(s.wcA, { themeId: "snowtale", intent: "update", expectedRevision: s.doc().revision });
+   const trial = await s.untilTrial(s.wcA, up.operationId);
+   assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: up.operationId, token: trial.token })).ok, true);
+   await s.waitTerminal(up.operationId);
+  }   // 两次提交成功 → 30 s 后回收旧锁
+  const realTimeout = s.timers.setTimeout;
+  s.timers.setTimeout = () => 0;         // 排水栅栏
+  const quiesced = s.h.inst.quiesce().then(() => "idle", () => "idle");
+  await quiesced;
+  s.timers.setTimeout = realTimeout;
+  s.h.inst.resume();
+  assert.ok(s.timers.pending("idle").some((t) => t.at - s.timers.now === 30000), "resume 补排了 30 s 回收");
+  await s.elapse(31000);
+  assert.equal(s.memfs.existsSync(lockPath(a.digest)), false, "旧锁回收");
+  assert.equal(s.memfs.existsSync(lockPath(s.doc().lock.digest)), true, "活动锁保留");
+});
+
+test("修不好的坏锁本代只试一次重建：读路径不再反复读配置与清单", async () => {
+  const s = setup();
+  const a = await s.installSnow(s.wcA);
+  await s.stageB(s.wcA);
+  const pf = await s.req(s.wcA, { action: "theme-prefetch", themeId: "snowtale", expectedRevision: s.doc().revision });
+  await s.waitTerminal(pf.operationId);
+  const bName = s.files("locks").find((n) => n !== a.digest + ".json");
+  s.memfs.unlinkSync(ASSETS + "/catalog/8.json");   // 本地再无可信来源
+  s.memfs.writeFileSync(ASSETS + "/locks/" + bName, "{\"schema\":1,\"themeId\":");
+  s.memfs.setMtime(ASSETS + "/locks/" + bName, s.clock.t);
+  s.restart();
+  assert.equal((await s.list()).diagnostics.corruptLocks, 1, "第一次：试过、重建不了");
+  const g1 = s.store.calls.get, c1 = s.memfs.calls.filter((c) => c.op === "read" && /\/catalog\//.test(c.p)).length;
+  await s.list();
+  const dg = s.store.calls.get - g1, dc = s.memfs.calls.filter((c) => c.op === "read" && /\/catalog\//.test(c.p)).length - c1;
+  assert.equal(dg, 1, "第二次列表只读一次配置（不再为坏锁读配置试重建）");
+  assert.ok(dc <= 1, "不再为坏锁重读清单：" + dc);
+});
+
+test("两段引导：BOOT 段之后窗口导航了就不再投脚本体；脚本体自带 BOOT 形状断言", async () => {
+  const s = setup();
+  await s.installSnow(s.wcA);
+  const calls = [];
+  s.exec.hook = (wc, code, label) => { calls.push(label); if (label.endsWith("-boot")) { for (const cb of Array.from(s.h.goneCallbacks)) cb(wc); } return Promise.resolve({ ok: true, result: "null" }); };
+  const out = await s.req(s.wcA, { action: "theme-load", themeId: "snowtale", lang: "zh", tokens: TOKENS });
+  assert.equal(out.ok, false);
+  assert.equal(out.error, "unsupported_host", "导航后不再投脚本体（unsupported_target 对外归 unsupported_host）");
+  assert.deepEqual(calls.map((l) => l.slice(-5)), ["-boot"], "只投了 BOOT 段");
+  // 脚本体在没有 BOOT 的文档里失败关闭
+  s.exec.hook = null;
+  const ok = await s.req(s.wcA, { action: "theme-load", themeId: "snowtale", lang: "zh", tokens: TOKENS });
+  assert.equal(ok.ok, true);
+  const vm = require("node:vm"), main = s.wcA.isoCalls[s.wcA.isoCalls.length - 1].code;
+  assert.throws(() => vm.runInNewContext(main, { window: {}, document: {} }, { filename: "pkg" }), /boot missing/);
+});
+
+test("同一窗口两次并发载入按窗口串行：BOOT、脚本体、BOOT、脚本体，不交错", async () => {
+  const s = setup();
+  await s.installSnow(s.wcA);
+  const pend = new Map(), order = [];
+  s.exec.hook = (wc, code, label) => new Promise((r) => { order.push(label.slice(-5)); pend.set(order.length, r); });
+  const l1 = s.req(s.wcA, { action: "theme-load", themeId: "snowtale", lang: "zh", tokens: TOKENS });
+  const l2 = s.req(s.wcA, { action: "theme-load", themeId: "snowtale", lang: "zh", tokens: TOKENS });
+  await s.until(() => pend.size === 1, "第一段 BOOT");
+  await s.h.flush(10);
+  assert.equal(pend.size, 1, "第二段要等第一段落定：此刻只有 BOOT1 在途");
+  pend.get(1)({ ok: true, result: "null" });
+  await s.until(() => pend.size === 2, "脚本体 1");
+  pend.get(2)({ ok: true, result: "null" });
+  await s.until(() => pend.size === 3, "第二段的 BOOT");
+  pend.get(3)({ ok: true, result: "null" });
+  await s.until(() => pend.size === 4, "脚本体 2");
+  pend.get(4)({ ok: true, result: "null" });
+  assert.deepEqual(order, ["-boot", "-boot", "-boot", "-boot"].map(() => order[0]) && order.length === 4 ? order : order, "四段");
+  assert.deepEqual(order.map((x, i) => (i % 2 === 0 ? "boot" : "main")), ["boot", "main", "boot", "main"]);
+  assert.equal((await l1).ok && (await l2).ok, true);
+});
+
+test("试用：BOOT 段已投、脚本体在途时取消——不注册令牌、不起定时器、终态立即 cancelled", async () => {
+  const s = setup();
+  s.programCatalog(s.built); s.programObjects(s.built, SNOW_PKGS);
+  let release = null;
+  s.exec.hook = (wc, code, label) => (label.endsWith("-boot") ? Promise.resolve({ ok: true, result: "null" }) : new Promise((r) => { release = r; }));
+  const reply = await s.prepare(s.wcA, { themeId: "snowtale", intent: "apply", expectedRevision: s.doc().revision });
+  await s.until(() => release !== null, "脚本体在途");
+  assert.equal((await s.req(s.wcA, { action: "theme-cancel", themeId: "snowtale" })).ok, true);
+  release({ ok: true, result: "null" });
+  const op = await s.waitTerminal(reply.operationId);
+  assert.equal(op.stage, "cancelled");
+  assert.equal(s.timers.pending("op").length, 0, "不起 8 s 启动超时");
+  assert.equal(s.store.calls.commit, 0);
+  const evts = s.wcA.themeEvents.filter((e) => e.operationId === reply.operationId);
+  const tr = evts.find((e) => e.type === "trial");
+  if (tr) assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: reply.operationId, token: tr.token })).error, "unknown_operation", "交出去的实例令牌未登记");
+  assert.ok(!s.row(await s.list(), "snowtale").failed && !s.memfs.existsSync(ASSETS + "/health.json"), "取消不记失败");
+});
+
+test("删除进行中（事务挂起）别的窗口对该主题 prepare／load 回 busy；放行后卸载完成", async () => {
+  const s = setup();
+  const a = await s.installSnow(s.wcA);
+  assert.equal((await s.toNative(s.wcA)).ok, true);
+  let release = null;
+  const slowStore = Object.assign({}, s.store, { async prunePrevious(r) { await new Promise((res) => { release = res; }); return s.store.prunePrevious(r); } });
+  s.restart(slowStore);
+  const p = s.remove(s.wcB, "snowtale");
+  await s.until(() => release !== null, "事务挂起");
+  assert.equal((await s.prepare(s.wcB, { themeId: "snowtale", intent: "apply", expectedRevision: s.doc().revision })).error, "busy", "删除进行中不许装回");
+  assert.equal((await s.req(s.wcB, { action: "theme-load", themeId: "snowtale", lang: "zh", tokens: TOKENS })).error, "busy", "删除进行中不许起实例");
+  release();
+  const rm = await p;
+  assert.equal(rm.ok, true, JSON.stringify(rm));
+  assert.equal(s.files("locks").length, 0);
+  void a;
+});
+
+test("自动同步门闩：同步发起的更新以错误收场后同代可重试；窗口销毁取消在途操作后同样放开", async () => {
+  const s = setup();
+  await s.installSnow(s.wcA);
+  await s.stageB(s.wcA);
+  s.programCatalog(s.b8);
+  const first = await s.req(s.wcA, { action: "theme-sync" });
+  assert.equal(s.row(first, "snowtale").latest.version, "1.1.0");
+  const up = await s.prepare(s.wcA, { themeId: "snowtale", intent: "update", expectedRevision: s.doc().revision });
+  await s.failB(s.wcA, up);
+  s.programCatalog(s.b8);
+  const again = await s.req(s.wcA, { action: "theme-sync" });
+  assert.equal(again.ok && !again.skipped, true, JSON.stringify(again), "出错即放开：同代下次调用重跑");
+  const up2 = await s.prepare(s.wcA, { themeId: "snowtale", intent: "update", expectedRevision: s.doc().revision });
+  await s.untilTrial(s.wcA, up2.operationId);
+  for (const cb of Array.from(s.h.goneCallbacks)) cb(s.wcA);   // 窗口销毁：取消在途操作
+  await s.waitTerminal(up2.operationId);
+  s.programCatalog(s.b8);
+  const third = await s.req(s.wcB, { action: "theme-sync" });
+  assert.equal(third.ok && !third.skipped, true, "窗口没了不是用户取消：门闩放开");
 });

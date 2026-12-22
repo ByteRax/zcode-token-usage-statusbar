@@ -62969,7 +62969,7 @@ function zuThemeConfigHtml(L, name) { return '<div class="zu-theme-cfg-card zu-s
 
  var zuThemeCheckMemo = new WeakMap();
  function zuThemeCheckMemoFor(client) { if (!client || typeof client !== "object") return {}; var memo = zuThemeCheckMemo.get(client); if (!memo) { memo = {}; zuThemeCheckMemo.set(client, memo); } return memo; }
- function zuThemeCreateCenter(opts) { var root = opts.root, client = opts.client, L = opts.L; var session = opts.session || null, navigate = typeof opts.navigate === "function" ? opts.navigate : null; var draft = null, waiting = null, opened = false, unsubs = []; var listing = null, checks = zuThemeCheckMemoFor(client), progress = new Map(), errors = new Map(), inflight = {}, armed = null, cfg = null, cfgFocus = null, slotOn = false, note = null, poll = null, listGen = 0, listFloor = 0, listFails = 0, evtSeq = 0, opSeq = new Map(); function q(sel) { return root.querySelector(sel); } function f(a, i) { return '[data-theme-' + a + '="' + i + '"]'; } function ga(el, a) { return el.getAttribute("data-theme-" + a); }
+ function zuThemeCreateCenter(opts) { var root = opts.root, client = opts.client, L = opts.L; var session = opts.session || null, navigate = typeof opts.navigate === "function" ? opts.navigate : null; var draft = null, waiting = null, opened = false, unsubs = []; var listing = null, checks = zuThemeCheckMemoFor(client), progress = new Map(), errors = new Map(), inflight = {}, armed = null, cfg = null, cfgFocus = null, slotOn = false, note = null, poll = null, listGen = 0, listFloor = 0, listFails = 0, evtSeq = 0, opSeq = new Map(), adopted = new Set();     function q(sel) { return root.querySelector(sel); } function f(a, i) { return '[data-theme-' + a + '="' + i + '"]'; } function ga(el, a) { return el.getAttribute("data-theme-" + a); }
  function sd() { return draft && draft.state(); } function loadErr() { try { return client.loadError && client.loadError(); } catch (e) { return null; } } function fatal(code) { return code === "unsupported_schema" || code === "corrupt_config" || code === "io_error"; }     function snap() { try { return client.snapshot(); } catch (e) { return null; } } function verified() { var s = sd(); return s && s.open ? s.verified : null; } function usable() { var s = sd(); return !!(s && s.open); } function blocked() { var s = sd(); return !usable() || !!(s && s.open && (s.pending || s.conflict)); }
  
 
@@ -62985,15 +62985,15 @@ function zuThemeConfigHtml(L, name) { return '<div class="zu-theme-cfg-card zu-s
  function updatable(id) { var i = info(id), c = checks[id], have = i.installedVersion || (listing && c && c.current) || null, latest = c && c.latest ? c.latest.version : i.latest && i.latest.version; return !!(have && latest && zuThemeVersionNewer(latest, have)); } function rank(stage) { return stage === "done" || stage === "failed" || stage === "cancelled" ? 2 : 1; } function opFor(id) {
   
  var found = null; progress.forEach(function (op) { if (op.themeId === id) found = op; }); return found; }  
- function runningOp(id) { var op = opFor(id); return op && rank(op.stage) === 1 && (op.cancellable !== false || op.stage === "commit") ? op : null; } function busyTheme(id) { return !!inflight[id] || !!runningOp(id); }  
+ function runningOp(id) { var op = opFor(id); return op && rank(op.stage) === 1 && (op.cancellable !== false || (op.stage === "commit" && opSeq.has(op.operationId))) ? op : null; }     function busyTheme(id) { return !!inflight[id] || !!runningOp(id); }  
  function anyBusy() { var busy = Object.keys(inflight).length > 0; progress.forEach(function (op) { if (rank(op.stage) === 1 && op.cancellable !== false) busy = true; }); return busy; }
  
 
    
   var ERROR_ROW = { offline: 0, not_found: 0, timeout: 0, no_space: 1, integrity_failed: 2, catalog_invalid: 2, version_conflict: 2, too_large: 2, unsafe_redirect: 2,
    unsupported_host_api: 3, unsupported_format: 3, expired_catalog: 10, replayed_catalog: 11, init_failed: 4, revision_conflict: 5, channel_unconfigured: 6,
-   unsupported_schema: 7, corrupt_config: 7, io_error: 8, file_in_use: 8, busy: 12, no_previous: 12, not_installed: 13 };
-  var ERROR_ACTION = ["prepare", "prepare", ["prepare", "redownload"], "update", "prepare", "refresh", "update", "reset", "prepare", "prepare", "update", "update", "none", "prepare"];
+   unsupported_schema: 7, corrupt_config: 7, io_error: 8, file_in_use: 8, busy: 12, not_installed: 13, no_previous: 14 };
+  var ERROR_ACTION = ["prepare", "prepare", ["prepare", "redownload"], "update", "prepare", "refresh", "update", "reset", "prepare", "prepare", "update", "update", "none", "prepare", "none"];
   var ERROR_ROWS = [
   ["离线，无法连接主题源。", "Offline; the theme source is unreachable.", "重试", "Retry"],
   ["存储空间不足。", "Not enough storage space.", "重试", "Retry"],
@@ -63010,7 +63010,8 @@ function zuThemeConfigHtml(L, name) { return '<div class="zu-theme-cfg-card zu-s
   ["主题目录比已接受过的旧或内容不同，已忽略。", "The theme catalog is older than or differs from an accepted one; it was ignored.", "检查插件更新", "Check for plugin updates"],
    
   ["另一个操作正在进行，请等它结束。", "Another operation is still running; wait for it to finish.", "", ""],
-  ["主题尚未安装。", "The theme is not installed yet.", "重试", "Retry"]];
+  ["主题尚未安装。", "The theme is not installed yet.", "重试", "Retry"],
+  ["没有可回滚的版本。", "There is no previous version to roll back to.", "", ""]];
   
   
  function failureOf(id) { var f = errors.get(id); if (f) return f; var meta = info(id); return meta.failed ? { error: meta.failed.error, intent: "update" } : null; }
@@ -63032,8 +63033,9 @@ function zuThemeConfigHtml(L, name) { return '<div class="zu-theme-cfg-card zu-s
  if (!ops) listFails++; else { listFails = 0;
  progress.forEach(function (op, key) { if (rank(op.stage) === 1 && !(opSeq.get(key) > sentAt) && !ops.some(function (o) { return o && o.operationId === key; })) { progress.delete(key); opSeq.delete(key); } });
  ops.forEach(function (op) { if (op && op.operationId && !(opSeq.get(op.operationId) > sentAt) && (!progress.has(op.operationId) || (rank(op.stage) === 2 && rank(progress.get(op.operationId).stage) === 1))) progress.set(op.operationId, op);
-    
-   if (op && op.stage === "failed" && op.error && op.themeId && !inflight[op.themeId] && !errors.has(op.themeId)) errors.set(op.themeId, { error: op.error, intent: op.intent }); }); }
+   
+
+   if (op && op.stage === "failed" && op.error && op.themeId && op.own === true && op.operationId && !inflight[op.themeId] && !errors.has(op.themeId) && !adopted.has(op.operationId)) { adopted.add(op.operationId); errors.set(op.themeId, { error: op.error, intent: op.intent }); } }); }
  if (opened && poll === null && listRunning() && (ops || listFails < LIST_FAIL_LIMIT)) poll = setTimeout(function () { poll = null; relist(); }, 2000);
  sync(); }
  function relist(done) { if (!opened) return; var gen = ++listGen, sentAt = evtSeq; request("theme-list", {}, function (result) { var live = opened && gen > listFloor; if (live) { if (result && result.ok) listFloor = gen; applyList(result, sentAt); } if (done) done(result); }); } function sizeText(bytes) { bytes = Number(bytes) || 0; return bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(bytes / 1024)) + " KB"; }
@@ -63114,7 +63116,7 @@ function sync() { if (!opened) return;     var s = sd();
  
 
 
- prepare(applyId, "apply"); return; } var configId = ga(target, "config"); if (configId) { cfgFocus = target; cfgOpen(configId); return; } var menuId = ga(target, "menu"); if (menuId) { var list = q(f('menu-list', menuId)); if (list) { var expand = list.hidden, first = menuItems(list)[0]; closeMenus(); list.hidden = !expand; target.setAttribute("aria-expanded", expand ? "true" : "false"); if (expand && first) first.focus(); } return; } var item = ga(target, "menu-item"); if (item) { var cardOf = target.closest("[data-theme-card]"), menuBtnOf = cardOf && cardOf.querySelector("[data-theme-menu]"); menuItem(ga(cardOf, "card"), item); if (menuBtnOf && menuBtnOf.focus) menuBtnOf.focus(); return; }     if (target.hasAttribute("data-theme-error-retry")) { var card = target.closest("[data-theme-card]"); errorRetry(card ? ga(card, "card") : (ids()[0] || "builtin.native")); return; } if (ga(target, "action") === "rebase") { if (draft) draft.rebase(); sync(); } } function change(event) { var target = event.target; if (!target || target.disabled || !root.contains(target)) return; if (target.hasAttribute && target.hasAttribute("data-theme-master")) masterChange(target.checked === true); } function keydown(event) { var target = event.target, card = target && target.closest ? target.closest("[data-theme-card]") : null, btn = card && card.querySelector("[data-theme-menu]"); if (event.key === "Escape") {
+ prepare(applyId, "apply"); return; } var configId = ga(target, "config"); if (configId) { cfgFocus = target; cfgOpen(configId); return; } var menuId = ga(target, "menu"); if (menuId) { var list = q(f('menu-list', menuId)); if (list) { var expand = list.hidden, first = menuItems(list)[0]; closeMenus(); list.hidden = !expand; target.setAttribute("aria-expanded", expand ? "true" : "false"); if (expand && first) first.focus(); } return; } var item = ga(target, "menu-item"); if (item) { var cardOf = target.closest("[data-theme-card]"), menuBtnOf = cardOf && cardOf.querySelector("[data-theme-menu]"); if (menuBtnOf && menuBtnOf.focus) menuBtnOf.focus();     menuItem(ga(cardOf, "card"), item); return; } if (target.hasAttribute("data-theme-error-retry")) { var card = target.closest("[data-theme-card]"); errorRetry(card ? ga(card, "card") : (ids()[0] || "builtin.native")); return; } if (ga(target, "action") === "rebase") { if (draft) draft.rebase(); sync(); } } function change(event) { var target = event.target; if (!target || target.disabled || !root.contains(target)) return; if (target.hasAttribute && target.hasAttribute("data-theme-master")) masterChange(target.checked === true); } function keydown(event) { var target = event.target, card = target && target.closest ? target.closest("[data-theme-card]") : null, btn = card && card.querySelector("[data-theme-menu]"); if (event.key === "Escape") {
    
 
 
@@ -63127,7 +63129,7 @@ function sync() { if (!opened) return;     var s = sd();
     
    if (evt.stage === "done" && evt.intent === "redownload" && evt.themeId) note = [evt.themeId, evt.detail && evt.detail.repaired ? L("已修复 " + evt.detail.repaired + " 项资源。", "Repaired " + evt.detail.repaired + " item(s).") : L("未发现损坏。", "No damage found.")];
    else if (evt.stage === "done" && evt.detail && evt.detail.same && evt.themeId) { if (checks[evt.themeId]) checks[evt.themeId].latest = null; note = [evt.themeId, L("已是最新版本。", "You are up to date.")]; }
-   relist(); } sync(); })); if (!draft.begin()) { try { waiting = client.subscribe(function () { if (opened && draft && !draft.state().open && snap() && draft.begin() && waiting) { var stop = waiting; waiting = null; stop(); } sync(); }); unsubs.push(waiting); } catch (e) { } if (!(snap() && draft.begin())) { setTimeout(function () { if (opened && draft && !draft.state().open) { try { draft.begin(); } catch (e) { } sync(); } }, 3000); } } relist(); sync(); return true; } function close() { if (!opened) return; cfgClose(); opened = false; if (session && session.watch) session.watch(null); if (slotOn && session) dropSlot(); unsubs.forEach(function (u) { try { u(); } catch (e) { } }); unsubs = []; if (waiting) { try { waiting(); } catch (e) { } waiting = null; } if (draft) draft.close(); draft = null; progress = new Map(); errors = new Map(); inflight = {}; armed = null; note = null; if (poll !== null) clearTimeout(poll); poll = null; listFloor = listGen; listFails = 0; opSeq = new Map(); unbind(); } function rebind(nextRoot) { if (!opened || !nextRoot || typeof nextRoot.addEventListener !== "function") return false; unbind(); root = nextRoot; bind(); sync(); return true; } return { open: open, close: close, rebind: rebind, sync: sync, refresh: sync }; }
+   relist(); } sync(); })); if (!draft.begin()) { try { waiting = client.subscribe(function () { if (opened && draft && !draft.state().open && snap() && draft.begin() && waiting) { var stop = waiting; waiting = null; stop(); } sync(); }); unsubs.push(waiting); } catch (e) { } if (!(snap() && draft.begin())) { setTimeout(function () { if (opened && draft && !draft.state().open) { try { draft.begin(); } catch (e) { } sync(); } }, 3000); } } relist(); sync(); return true; } function close() { if (!opened) return; cfgClose(); opened = false; if (session && session.watch) session.watch(null); if (slotOn && session) dropSlot(); unsubs.forEach(function (u) { try { u(); } catch (e) { } }); unsubs = []; if (waiting) { try { waiting(); } catch (e) { } waiting = null; } if (draft) draft.close(); draft = null; progress = new Map(); errors = new Map(); inflight = {}; armed = null; note = null; if (poll !== null) clearTimeout(poll); poll = null; listFloor = listGen; listFails = 0; opSeq = new Map(); adopted = new Set(); unbind(); } function rebind(nextRoot) { if (!opened || !nextRoot || typeof nextRoot.addEventListener !== "function") return false; unbind(); root = nextRoot; bind(); sync(); return true; } return { open: open, close: close, rebind: rebind, sync: sync, refresh: sync }; }
 
 
 
@@ -63346,7 +63348,11 @@ function zuThemeExternalState(doc, win) { try { if (typeof doc.getElementById !=
  if (dead || !current()) return;
  var now = client.snapshot(), stale = !now || now.activeThemeId !== id || !now.lock || now.lock.digest !== want;
   
- if (!result || !result.ok || !result.instance || !result.nonce) { if (!stale) fail(id, result && result.error || "init_failed"); return; }
+ if (!result || !result.ok || !result.instance || !result.nonce) {
+  
+ if (result && zuThemeHexId(result.instance) && zuThemeHexId(result.nonce)) post({ id: result.instance, nonce: result.nonce }, "dispose", { reason: "stale_load" });
+ if (!stale) fail(id, result && result.error || "init_failed"); return;
+ }
  if (!now || now.activeThemeId !== id || !now.lock || now.lock.digest !== want || live()) { post({ id: result.instance, nonce: result.nonce }, "dispose", { reason: "stale_load" }); return; }    
  startInstance({ id: result.instance, nonce: result.nonce, themeId: id, lockDigest: result.lockDigest, version: result.version, mode: "live" });
  }); } function onFirstFrame(r) { if (r.firstFrame) return; r.firstFrame = true; r.state = "ready";

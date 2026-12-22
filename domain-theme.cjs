@@ -164,11 +164,13 @@
  return out;
  }
  let lockRepairs = 0;   
+ const badTried = new Map();   
  function scanLocks() {
  const out = [], bad = [];
  lockRepairs = 0;
  let scanCats = null;   
  const repaired = () => { schKey = null; };   
+ const triedKey = (abs, name) => { try { const l = fs.lstatSync(abs); return name + ":" + l.size + ":" + l.mtimeMs; } catch (e) { return name + "::"; } };
  for (const name of ls("locks")) {
  if (!/^[0-9a-f]{64}\.json$/.test(name)) continue;
  const digest = name.slice(0, -5), abs = path.join(assetsRoot, "locks", name);
@@ -177,11 +179,12 @@
  if (raw !== null) lock = parseLock(raw);
  if (lock && lock.digest === digest) { out.push(lock); continue; }
  if (lock) {   
- try { lockRepairs++; if (fs.existsSync(lP(lock.digest))) fs.unlinkSync(abs); else fs.renameSync(abs, lP(lock.digest)); fixed = readLock(lock.digest + ".json"); repaired(); } catch (e) {}
- } else {
+ try { lockRepairs++; if (readLock(lock.digest + ".json")) fs.unlinkSync(abs); else fs.renameSync(abs, lP(lock.digest)); fixed = readLock(lock.digest + ".json"); repaired(); } catch (e) {}   
+ } else if (!badTried.has(triedKey(abs, name))) {   
  let cand = trustedLocks().find((l) => l && l.digest === digest) || null;
  if (!cand) { if (!scanCats) scanCats = cats(); for (const c of scanCats) { for (const th of Array.isArray(c.cat.themes) ? c.cat.themes : []) { if (!plain(th)) continue; try { const l = mkLock(c.cat, c.bytes, th); if (l.digest === digest) { cand = l; break; } } catch (e) {} } if (cand) break; } }   
  if (cand) { fixed = restoreLock(cand); if (fixed) { lockRepairs++; repaired(); } }
+ if (!fixed) badTried.set(triedKey(abs, name), true);
  }
  if (fixed) out.push(fixed);
  else bad.push({ name, digest, keep: raw ? raw.toString("latin1").match(/[0-9a-f]{64}/g) || [] : [] });
@@ -272,7 +275,7 @@
  
 
  const ident = (lock) => { if (!lock || !Array.isArray(lock.packages)) return null; const entry = lock.packages.find((p) => p.id === lock.themeId); return lock.themeId + "@" + lock.version + ":" + (entry ? entry.rawSha256 : lock.digest); };
- const failedNow = (d) => { const f = healthRead().failed[d]; return !!f && now() - (isInt(f.at) ? f.at : 0) < FAIL_TTL; };
+ const failedNow = (d) => { const f = healthRead().failed[d]; return !!f && VERSION_FAULTS.indexOf(f.error) >= 0 && isInt(f.at) && f.at <= now() && now() - f.at < FAIL_TTL; };   
  const cooling = (d) => { const f = healthRead().failed[d]; return !!f && failedNow(d) && now() - f.at < FAIL_BACKOFF[Math.min(f.count || 1, FAIL_BACKOFF.length) - 1]; };
  const heldNow = (d) => !!healthRead().held[d];
  const markFailed = (d, error) => { if (!d) return; const h = healthRead(), prev = h.failed[d] || {}; h.failed[d] = { error, count: (prev.count || 0) + 1, at: now() }; healthWrite(); };
@@ -725,16 +728,25 @@
 
 
  const drains = new Map();   
+ const WRITES = ["theme-prepare", "theme-prefetch", "theme-remove", "theme-rollback", "theme-apply", "theme-reset-config"];
  function drainStart(wc) {
  if (!wc || typeof themeTakeRequests !== "function" || drains.has(wc)) return null;
  const d = { timer: null, stopped: false };
  const arm = () => { d.timer = null; if (!d.stopped) d.timer = opTimeout(tick, DRAIN_MS); };
  const tick = () => {
  d.timer = null;
- if (d.stopped) return;
+ if (d.stopped || draining) return;
  let taken;
  try { taken = themeTakeRequests(wc); } catch (e) { taken = null; }
- Promise.resolve(taken).then((list) => { for (const req of Array.isArray(list) ? list : []) void handleRequest(req, wc).catch(() => {}); arm(); }, arm);    
+ Promise.resolve(taken).then((list) => {
+  
+ for (const req of Array.isArray(list) ? list : []) {
+ if ((draining || d.stopped) && req && WRITES.indexOf(req.action) >= 0) { try { void deliverPluginRequest(wc, req.requestId, { ok: false, error: "unavailable" }); } catch (e) {} continue; }
+ void handleRequest(req, wc).catch(() => {});    
+ }
+ if (draining || d.stopped) { if (drains.get(wc) === d) drains.delete(wc); return; }
+ arm();
+ }, arm);
  };
  drains.set(wc, d);
  arm();
@@ -757,13 +769,20 @@
  step(op);
  
 
- if (op.intent === "redownload" && op.rep + missing.length === 0) return finish(op, null, { same: true, checked: op.lock.packages.length });
  op.rep += missing.length;
  await dlMissing(op, missing, op.byKey);
  live(op);
  op.stage = "verify";
  step(op);
  await verify(op);
+ if (op.intent === "redownload") {
+ 
+
+ const lockBad = !readLock(op.lock.digest + ".json"), chk = chain(op.lock, op.bufs);
+ if (!chk.ok) throw err(chk.error);
+ if (lockBad) op.rep++;
+ if (!op.rep) return finish(op, null, { same: true, checked: op.lock.packages.length });
+ }
  if (op.same) return finish(op, null, { same: true }); 
  live(op);
  op.stage = "install";
@@ -803,11 +822,13 @@
  return true;
  }
   
- let gcTimer = null;
+ let gcTimer = null, gcPending = false;
  const GC_MS = 30000;
+ function gcRun() { gcTimer = null; gcPending = false; try { const got = getDoc(); gc(got.ok ? got.doc : null); } catch (e) {} }
  function gcLater() {
+ gcPending = true;   
  if (gcTimer !== null) return;
- gcTimer = setTimeout(() => { gcTimer = null; try { const got = getDoc(); gc(got.ok ? got.doc : null); } catch (e) {} }, GC_MS) || null;   
+ gcTimer = setTimeout(gcRun, GC_MS) || null;
  }
  
 
@@ -880,10 +901,12 @@
 
 
 
- const bootChains = new Map();
+ const bootChains = new Map(), bootGen = new Map();   
  function bootScript(lock, cat, theme, lang, tokens, instance, nonce, bufs) {
  const boot = { instance, nonce, themeId: lock.themeId, version: lock.version, lockDigest: lock.digest, lang: lang === "en" ? "en" : "zh", tokens };
- const L = ["(function(){", "var BOOT=window.__raxBoot;", "var M=Object.create(null);",
+ const L = ["(function(){", "var BOOT=window.__raxBoot;",
+ "if(!BOOT||!/^[0-9a-f]{32}$/.test(String(BOOT.instance))||!/^[0-9a-f]{32}$/.test(String(BOOT.nonce)))throw new Error('rax theme: boot missing');",   
+ "var M=Object.create(null);",
  "function __raxRequire(k){var m=M[k];if(!m)throw new Error('rax theme: missing package '+k);return m;}",
  "function __raxRegister(k,f){var e={};f(__raxRequire,e);M[k]=Object.freeze(e);}", "var ENTRY=" + JSON.stringify(theme.entry) + ";"];
  for (const key of topo(cat, theme)) {
@@ -899,11 +922,14 @@
  }
   
  async function deliver(wc, lock, v, lang, tokens, instance, nonce, label, gate) {
- const b = bootScript(lock, v.cat, v.theme, lang, tokens, instance, nonce, v.bufs), key = wc && wc.id;
+ const b = bootScript(lock, v.cat, v.theme, lang, tokens, instance, nonce, v.bufs), key = wc && wc.id, gen = bootGen.get(key) || 0;
+ const moved = () => (bootGen.get(key) || 0) !== gen;
  const prev = bootChains.get(key) || Promise.resolve();
  const next = prev.then(async () => {
+ if (moved()) return fail("unsupported_target");
  const pre = await themeExec(wc, b.pre, label + "-boot");
  if (!pre || !pre.ok) return pre;
+ if (moved()) return fail("unsupported_target");   
  if (gate) gate();
  return themeExec(wc, b.main, label);
  });
@@ -1041,7 +1067,7 @@
  themes.push(view(themeId, !!(doc && doc.lock && doc.lock.themeId === themeId), byTheme.get(themeId) || []));
  }
  const operations = [];
- for (const op of ops.values()) operations.push({ operationId: op.id, themeId: op.themeId, intent: op.intent, stage: op.stage, seq: op.seq, received: op.rcv, total: op.tot, cancellable: op.canc && !op.finished && op.wcId === (wc && wc.id), error: op.error });
+ for (const op of ops.values()) operations.push({ operationId: op.id, themeId: op.themeId, intent: op.intent, stage: op.stage, seq: op.seq, received: op.rcv, total: op.tot, cancellable: op.canc && !op.finished && op.wcId === (wc && wc.id), own: op.wcId === (wc && wc.id), error: op.error });   
  return { ok: true, themes, operations, catalog: top ? { sequence: top.sequence, digest: top.digest, expiresAt: top.cat.expiresAt || null } : null,
  channel: trustOk() ? String(themeTrust.trust.channel || "") : null, diagnostics: { loadedWindows: loaded.size, flights: flights.size, corruptLocks: scan.bad.length, lockRepairs } };
  }
@@ -1140,8 +1166,8 @@
  const res = await deliver(wc, lock, v, req.lang, req.tokens, instance, nonce, "zusage-theme-" + lock.digest.slice(0, 12));
  if (!res || !res.ok) return fail(execFail(res));
   
- if (!readLock(lock.digest + ".json")) return fail("not_installed");
  if (!wc || (typeof wc.isDestroyed === "function" && wc.isDestroyed())) return fail("unsupported_host");   
+ if (!readLock(lock.digest + ".json")) return Object.assign(fail("not_installed"), { instance, nonce });   
  loaded.set(wc.id, lock);
  return { ok: true, instance, nonce, lockDigest: lock.digest, version: lock.version };
  }
@@ -1265,7 +1291,8 @@
  const doc = getDoc();
  if (!doc.ok) return snapErr(doc.error);
  if (doc.doc.revision !== req.expectedRevision) return Object.assign(fail("revision_conflict"), { snapshot: snap(doc.doc) });   
- if (doc.doc.previous && !readLock(doc.doc.previous.digest + ".json")) {   
+  
+ if (doc.doc.previous && !readLock(doc.doc.previous.digest + ".json") && !(fs.existsSync(lP(doc.doc.previous.digest)) && restoreLock(doc.doc.previous))) {
  const staleDoc = doc.doc;
  if (typeof themeStore.prunePrevious === "function") { const pr = await themeStore.prunePrevious({ protocol: 1, expectedRevision: staleDoc.revision, themeId: staleDoc.previous.themeId }); if (pr && pr.ok && pr.changed !== false && pr.doc) { try { cast(pr.doc); } catch (e) {} } }
  return fail("no_previous");
@@ -1298,6 +1325,7 @@
  function forget(wcId) {
  loaded.delete(wcId);
  bootChains.delete(wcId);
+ bootGen.set(wcId, (bootGen.get(wcId) || 0) + 1);
  for (const op of ops.values()) if (!op.finished && op.wcId === wcId) { if (cancel(op)) synced = false; }   
  for (const [token, entry] of Array.from(tTok)) if (entry.wcId === wcId) tTok.delete(token);
  try { const got = getDoc(); gc(got.ok ? got.doc : null); } catch (e) {}
@@ -1329,7 +1357,7 @@
  activate(scopeArg) {
  try {
  const unsub = onWebContentsGone((wc) => { try { forget(wc && wc.id); } catch (e) {} });
- if (scopeArg && typeof scopeArg.addDisposer === "function") scopeArg.addDisposer(() => { try { unsub(); } catch (e) {} if (gcTimer !== null) { try { clearTimeout(gcTimer); } catch (e) {} gcTimer = null; } });
+ if (scopeArg && typeof scopeArg.addDisposer === "function") scopeArg.addDisposer(() => { try { unsub(); } catch (e) {} gcPending = false; if (gcTimer !== null) { try { clearTimeout(gcTimer); } catch (e) {} gcTimer = null; } });
  } catch (e) {}
  sweep();
  try { void healPrevious(); } catch (e) {}   
@@ -1382,7 +1410,7 @@
  for (const op of Array.from(ops.values())) if (!op.finished) cancel(op);
  return scope.idle();
  },
- resume() { draining = false; },   
+ resume() { draining = false; if (gcPending && gcTimer === null) gcLater(); },   
  api: { handleRequest, debugOps: () => ops },
  };
  },

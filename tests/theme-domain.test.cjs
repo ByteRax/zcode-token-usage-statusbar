@@ -770,3 +770,71 @@ test("theme-diag 同窗口单飞：上一拍没回来时同窗口的重复请求
   resolvers[2]();
   assert.equal((await p4).ok, true);
 });
+
+test("渲染端 zuThemeAutoSync（有 window 定时器）：终态早于回执→回执一到就放行；回执后 15 s 查操作表按阶段补判；仍在途则等 120 s 兜底", async () => {
+  const fs2 = require("node:fs"), path2 = require("node:path"), vm = require("node:vm");
+  const sandbox = {};
+  vm.createContext(sandbox);
+  /* 可控 window 定时器：只记不跑，用 run(ms) 按延时到点 */
+  const timers = new Map(); let tid = 0;
+  sandbox.window = { setTimeout(fn, ms) { timers.set(++tid, { fn, ms }); return tid; }, clearTimeout(id) { timers.delete(id); } };
+  const run = (ms) => { for (const [id, t] of Array.from(timers)) if (t.ms === ms) { timers.delete(id); t.fn(); } };
+  vm.runInContext(fs2.readFileSync(path2.join(__dirname, "..", "src", "overlay", "05-theme-client.js"), "utf8"), sandbox, { filename: "05-theme-client.js" });
+  const flush = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r)); };
+  const themes = [{ themeId: "snowtale", current: "1.0.1", active: true, latest: { version: "1.2.0", sequence: 8 } }, { themeId: "fixture.rain", current: "1.0.0", active: false, latest: { version: "1.0.1", sequence: 8 } }];
+  const mkClient = (opts) => { const sent = [], evtSubs = [], issued = []; let n = 0; return { sent,
+    snapshot: () => ({ revision: 5, lock: { themeId: "snowtale" } }), lang: () => "zh", tokens: () => ({ scene: {}, color: {} }),
+    onEvent(fn) { evtSubs.push(fn); return function () { const i = evtSubs.indexOf(fn); if (i >= 0) evtSubs.splice(i, 1); }; },
+    fire(evt) { for (const fn of evtSubs.slice()) fn(evt); },
+    request(action, payload, done) { if (action === "theme-sync") { sent.push({ action, payload }); done({ ok: true, themes }); return; }
+      const id = "op-" + (++n); sent.push({ action, payload, id });
+      if (action !== "theme-list") issued.push(id);
+      if (opts.asyncReceipt && action === "theme-prepare") { setImmediate(() => done({ ok: true, operationId: id })); return; }   // 回执晚于事件到达
+      if (action === "theme-list") { done({ ok: true, themes: [], operations: opts.listOps ? opts.listOps(issued[issued.length - 1]) : [] }); return; }   // 查的是在途的那条操作
+      done({ ok: true, operationId: id }); } }; };
+  /* ① 终态早于回执：秒级完成的操作（已是最新／全缓存预取）——回执一到立即放行下一项，不等 15 s */
+  const c1 = mkClient({ asyncReceipt: true });
+  sandbox.zuThemeAutoSync(c1);
+  assert.deepEqual(c1.sent.map((x) => x.action), ["theme-sync", "theme-prepare"]);
+  c1.fire({ type: "progress", operationId: "op-1", stage: "done" });   // 回执还没到，终态先到
+  await flush();
+  assert.deepEqual(c1.sent.map((x) => x.action), ["theme-sync", "theme-prepare", "theme-prefetch"], "回执到达即放行第一项（不等 15 s）");
+  assert.equal([...timers.values()].filter((t) => t.ms === 120000).length, 1, "此刻的定时器是为第二项（预取，在等它自己的终态）起的");
+  c1.fire({ type: "progress", operationId: c1.sent[2].id, stage: "done" });
+  await flush();
+  assert.equal(timers.size, 0, "两项都落定：没有残留定时器");
+  /* ② 终态事件丢失：回执后 15 s 查操作表，记录已是终态 → 放行 */
+  const c2 = mkClient({ listOps: (id) => [{ operationId: id, stage: "done", cancellable: false }] });
+  sandbox.zuThemeAutoSync(c2);
+  assert.equal(c2.sent.length, 2, "受理后等终态");
+  assert.ok([...timers.values()].some((t) => t.ms === 15000) && [...timers.values()].some((t) => t.ms === 120000), "起了 15 s 补判与 120 s 兜底");
+  run(15000);
+  await flush();
+  assert.deepEqual(c2.sent.map((x) => x.action), ["theme-sync", "theme-prepare", "theme-list", "theme-prefetch"], "补判看到已结束：放行");
+  assert.equal([...timers.values()].filter((t) => t.ms === 120000).length, 1, "第一项的兜底随放行清掉，剩的一个是第二项的");
+  c2.fire({ type: "progress", operationId: c2.sent[3].id, stage: "done" });
+  await flush();
+  assert.equal(timers.size, 0, "没有残留定时器");
+  /* ③ 15 s 时操作仍在途：不放行；120 s 兜底放行 */
+  const c3 = mkClient({ listOps: (id) => [{ operationId: id, stage: "download", received: 1, total: 2, cancellable: true }] });
+  sandbox.zuThemeAutoSync(c3);
+  run(15000);
+  await flush();
+  assert.equal(c3.sent.filter((x) => x.action === "theme-prefetch").length, 0, "仍在途：不放行");
+  assert.equal([...timers.values()].filter((t) => t.ms === 120000).length, 1, "兜底定时器还在");
+  run(120000);
+  await flush();
+  assert.equal(c3.sent.filter((x) => x.action === "theme-prefetch").length, 1, "兜底放行");
+  c3.fire({ type: "progress", operationId: c3.sent[3].id, stage: "done" });
+  await flush();
+  assert.equal(timers.size, 0, "没有残留定时器");
+  /* ④ 已结束记录保留 60 s（仍在表里）不算在途：补判看阶段 */
+  const c4 = mkClient({ listOps: (id) => [{ operationId: id, stage: "failed", error: "offline", cancellable: false }] });
+  sandbox.zuThemeAutoSync(c4);
+  run(15000);
+  await flush();
+  assert.equal(c4.sent.filter((x) => x.action === "theme-prefetch").length, 1, "失败终态也算结束");
+  c4.fire({ type: "progress", operationId: c4.sent[3].id, stage: "done" });
+  await flush();
+  assert.equal(timers.size, 0, "没有残留定时器");
+});

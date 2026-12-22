@@ -736,3 +736,15 @@ test("Theme Engine 3.1：晚到的失败载入回执——快照已换走时不�
   h2.client.requests.find((r) => r.action === "theme-load").done({ ok: false, error: "exec_timeout" });
   assert.equal(h2.session.status().state, "failed");
 });
+
+test("Theme Engine 3.1：失败的载入回执带实例 id（等待期间主题被卸载）——让那个实例自行销毁，不留孤儿", () => {
+  const h = sessionHarness({ doc: docV2({ revision: 1, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.0.0", digest: "d1" } }) });
+  const instance = "aaaa0000aaaa0000aaaa0000aaaa0000", nonce = "bbbb1110bbbb1110bbbb1110bbbb1110";
+  h.client.requests.find((r) => r.action === "theme-load").done({ ok: false, error: "not_installed", instance, nonce });
+  const toIt = h.world.posted.filter((m) => m.instance === instance);
+  assert.deepEqual(JSON.parse(JSON.stringify(toIt.map((m) => m.type))), ["dispose"], "已激活的实例收到 dispose");
+  assert.equal(h.world.posted.some((m) => m.type === "mount" && m.instance === instance), false, "不挂载");
+  /* 活动主题载入失败照旧记 fault（面板给「主题尚未安装。重试」）；区别只在：已在隔离世界激活的实例被销毁了，不留孤儿 */
+  assert.equal(h.session.status().lastFault.code, "not_installed");
+  assert.equal(h.session.status().instances.length, 0);
+});
