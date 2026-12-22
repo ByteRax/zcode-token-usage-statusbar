@@ -748,3 +748,30 @@ test("Theme Engine 3.1：失败的载入回执带实例 id（等待期间主题�
   assert.equal(h.session.status().lastFault.code, "not_installed");
   assert.equal(h.session.status().instances.length, 0);
 });
+
+test("Theme Engine 3.1：同一把锁的载入回执晚于同摘要试用转正——晚到实例收到 dispose，只有一个 live", () => {
+  const lock = { themeId: "snowtale", version: "1.0.0", digest: "d1" };
+  const h = sessionHarness({ doc: docV2({ revision: 1, activeThemeId: "snowtale", lock }) });
+  const load = h.client.requests.find((r) => r.action === "theme-load");   // 同锁 L 的实载在途
+  h.client.emit({ type: "trial", operationId: "op-t", themeId: "snowtale", lockDigest: "d1", instance: "eeee4444eeee4444eeee4444eeee4444", nonce: "ffff5555ffff5555ffff5555ffff5555", token: "tok-t", settings: {}, runtime: { quality: "adaptive" } });
+  h.world.receive({ __raxTheme: "ffff5555ffff5555ffff5555ffff5555", dir: "pkg", instance: "eeee4444eeee4444eeee4444eeee4444", type: "firstFrame", t: 5 });
+  h.client.publish(docV2({ revision: 2, activeThemeId: "snowtale", lock }));   // 同摘要重下：提交不改锁，快照摘要与回执相同
+  h.client.emit({ type: "progress", operationId: "op-t", themeId: "snowtale", intent: "redownload", seq: 9, stage: "done" });   // 同摘要的试用由 done 事件转正（#22）
+  assert.equal(h.session.status().lockDigest, "d1");
+  assert.equal(h.session.status().instances.length, 1, "试用已转正");
+  load.done({ ok: true, instance: "aaaa0000aaaa0000aaaa0000aaaa0000", nonce: "bbbb1110bbbb1110bbbb1110bbbb1110", lockDigest: "d1", version: "1.0.0" });   // 摘要对得上，但已有 live
+  const stale = h.world.posted.filter((m) => m.instance === "aaaa0000aaaa0000aaaa0000aaaa0000");
+  assert.deepEqual(JSON.parse(JSON.stringify(stale.map((m) => m.type))), ["dispose"], "晚到实例只收到 dispose");
+  assert.equal(h.session.status().instances.length, 1, "仍只有转正的那个实例（不挂第二个 live）");
+  assert.equal(h.world.document.body.children.length, 1, "只有一个图层");
+});
+
+test("Theme Engine 3.1：主题已切走后到达的带实例失败回执——销毁孤儿实例，不挂 fault", () => {
+  const h = sessionHarness({ doc: docV2({ revision: 1, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.0.0", digest: "d1" } }) });
+  const load = h.client.requests.find((r) => r.action === "theme-load");
+  h.client.publish(docV2({ revision: 2, activeThemeId: "builtin.native" }));
+  load.done({ ok: false, error: "not_installed", instance: "aaaa0000aaaa0000aaaa0000aaaa0000", nonce: "bbbb1110bbbb1110bbbb1110bbbb1110" });
+  const toIt = h.world.posted.filter((m) => m.instance === "aaaa0000aaaa0000aaaa0000aaaa0000");
+  assert.deepEqual(JSON.parse(JSON.stringify(toIt.map((m) => m.type))), ["dispose"], "孤儿实例仍被销毁");
+  assert.deepEqual(h.session.status(), { themeId: "builtin.native", lockDigest: null, state: "idle", instances: [], lastFault: null }, "已切走的主题不挂 fault");
+});

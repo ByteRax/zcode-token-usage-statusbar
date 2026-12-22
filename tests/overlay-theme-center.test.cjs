@@ -1529,3 +1529,44 @@ test("Theme Engine 3.1：激活菜单项时先把焦点放回 ⋯ 按钮再执�
   assert.deepEqual(order, ["focus", "request:theme-check"], "聚焦发生在动作之前");
   assert.equal(btn.disabled, true, "动作开始后 ⋯ 已被禁用（所以必须先聚焦）");
 });
+
+test("Theme Engine 3.1：失败经实时进度事件到达（面板开着）→重试成功后同一条 60 秒内的记录不复活", () => {
+  const { root, client, open } = makeFixture();
+  open(listingFixture({ themes: [availRow] }));
+  client.emit({ type: "progress", operationId: "op-e", themeId: "snowtale", intent: "apply", seq: 3, stage: "failed", error: "offline" });   // 面板开着：失败先由事件写进错误区
+  assert.equal(errorBox(root, "snowtale").hidden, false);
+  client.requests.length = 0;
+  root.dispatchEvent("click", root.querySelector('[data-theme-card="snowtale"] [data-theme-error-retry]'));
+  const prep = client.requests.find((r) => r.action === "theme-prepare");
+  assert.ok(prep && prep.payload.intent === "apply");
+  prep.done({ ok: true, operationId: "op-n" });
+  /* 受理回执后的重列带着那条旧记录（60 秒内） */
+  client.replyList(listingFixture({ themes: [availRow], operations: [failedRec({ operationId: "op-e" }), { operationId: "op-n", themeId: "snowtale", intent: "apply", stage: "download", received: 1, total: 2, cancellable: true, own: true }] }));
+  assert.equal(errorBox(root, "snowtale").hidden, true, "重试进行中：旧记录不复活");
+  client.emit({ type: "progress", operationId: "op-n", themeId: "snowtale", intent: "apply", seq: 4, stage: "done" });
+  client.replyList(listingFixture({ themes: [availRow], operations: [failedRec({ operationId: "op-e" })] }));
+  assert.equal(errorBox(root, "snowtale").hidden, true, "重试成功：经事件到达的旧记录不复活");
+  assert.equal(stateOf(root, "snowtale").textContent, "");
+});
+
+test("Theme Engine 3.1：重试成功后 60 秒内关面板再开，旧失败记录不重新采纳（按客户端记）", () => {
+  const { center, root, client, open } = makeFixture();
+  open(listingFixture({ themes: [availRow], operations: [failedRec()] }));
+  assert.equal(errorBox(root, "snowtale").hidden, false, "第一次：采纳");
+  center.close();
+  open(listingFixture({ themes: [availRow], operations: [failedRec()] }));
+  assert.equal(errorBox(root, "snowtale").hidden, true, "关面板再开：同一条记录不再采纳");
+  /* 新的一条失败记录照常采纳（先触发一次重列） */
+  client.emit({ type: "progress", operationId: "op-z", themeId: "snowtale", intent: "apply", seq: 9, stage: "cancelled" });
+  client.replyList(listingFixture({ themes: [availRow], operations: [failedRec(), failedRec({ operationId: "op-g", error: "timeout" })] }));
+  assert.equal(errorBox(root, "snowtale").hidden, false, "新的失败记录仍会显示");
+  assert.match(errorBox(root, "snowtale").textContent, /离线/, "timeout 归「离线」类文案");
+});
+
+test("Theme Engine 3.1：面板关着时本窗操作走到提交段，重开后算本窗在途（显示正在应用、按钮禁用）", () => {
+  const { root, open } = makeFixture();
+  open(listingFixture({ themes: [availRow], operations: [{ operationId: "op-c", themeId: "snowtale", intent: "apply", stage: "commit", received: 2, total: 2, cancellable: false, own: true }] }));
+  assert.equal(stateOf(root, "snowtale").textContent, "正在应用");
+  assert.equal(applyBtn(root, "snowtale").disabled, true, "提交段不可点");
+  assert.equal(root.querySelector('[data-theme-cancel="snowtale"]').hidden, true, "提交段不可取消");
+});

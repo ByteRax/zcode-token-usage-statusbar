@@ -164,10 +164,15 @@
  return out;
  }
  let lockRepairs = 0;   // 最近一次扫描重建／归位的锁数（诊断用）
- const badTried = new Map();   // 本代已试过重建且失败的坏锁（文件名:大小:mtime → true）：文件没变就不再重试，读路径不反复读清单
- function scanLocks() {
+ /* 本代已试过重建且失败的坏锁：键＝文件名:大小:mtime + 可信来源签名（配置文档 revision、盘上清单最大序号）——文件没变且可信来源没变
+  * 就不再重试（读路径不反复读配置与清单）；清单后来补回、配置换了锁，签名变了会再试一次 */
+ const badTried = new Map();
+ function scanLocks(docRev) {
  const out = [], bad = [];
  lockRepairs = 0;
+ /* 可信来源签名：调用方手里的配置文档 revision（没有就记「-」）＋盘上清单的文件名集合——都是已有信息，不多读文件 */
+ let srcSig = null;
+ const sourceSig = () => { if (srcSig === null) srcSig = String(docRev === undefined ? "-" : docRev) + ":" + ls("catalog").sort().join(","); return srcSig; };
  let scanCats = null;   // 本次扫描读到的盘上清单（按需、只读一遍）
  const repaired = () => { schKey = null; };   // 锁目录内容变了：结构描述集的缓存作废
  const triedKey = (abs, name) => { try { const l = fs.lstatSync(abs); return name + ":" + l.size + ":" + l.mtimeMs; } catch (e) { return name + "::"; } };
@@ -180,11 +185,11 @@
  if (lock && lock.digest === digest) { out.push(lock); continue; }
  if (lock) {   // 文件名与内容摘要不一致：内容自洽就归位；正确名字已存在＝多余副本，删掉
  try { lockRepairs++; if (readLock(lock.digest + ".json")) fs.unlinkSync(abs); else fs.renameSync(abs, lP(lock.digest)); fixed = readLock(lock.digest + ".json"); repaired(); } catch (e) {}   // 只有正确名字下的文件本身有效时这份副本才算多余，否则它可能是唯一的好副本：改名覆盖过去
- } else if (!badTried.has(triedKey(abs, name))) {   // 本代对这把坏锁（文件未变）已经试过：不再读配置、清单重建
+ } else if (!(raw === null || badTried.has(triedKey(abs, name) + "|" + sourceSig()))) {   // 读不到字节（瞬时 I/O）不记；本代对这把坏锁（文件与可信来源都没变）已经试过：不再读配置、清单重建
  let cand = trustedLocks().find((l) => l && l.digest === digest) || null;
  if (!cand) { if (!scanCats) scanCats = cats(); for (const c of scanCats) { for (const th of Array.isArray(c.cat.themes) ? c.cat.themes : []) { if (!plain(th)) continue; try { const l = mkLock(c.cat, c.bytes, th); if (l.digest === digest) { cand = l; break; } } catch (e) {} } if (cand) break; } }   // 多把坏锁共用同一次清单读取
  if (cand) { fixed = restoreLock(cand); if (fixed) { lockRepairs++; repaired(); } }
- if (!fixed) badTried.set(triedKey(abs, name), true);
+ if (!fixed) badTried.set(triedKey(abs, name) + "|" + srcSig, true);
  }
  if (fixed) out.push(fixed);
  else bad.push({ name, digest, keep: raw ? raw.toString("latin1").match(/[0-9a-f]{64}/g) || [] : [] });
@@ -567,7 +572,7 @@
  if (out.ok) syncRecovered();
  return out;
  };
- const syncCooling = () => { const b = healthRead().sync; return !!b.fails && now() - (isInt(b.at) ? b.at : 0) < SYNC_BACKOFF[Math.min(b.fails, SYNC_BACKOFF.length) - 1]; };
+ const syncCooling = () => { const b = healthRead().sync; return !!b.fails && isInt(b.at) && b.at <= now() && now() - b.at < SYNC_BACKOFF[Math.min(b.fails, SYNC_BACKOFF.length) - 1]; };   // at 在未来＝时钟回拨，不退避
  const syncFailed = () => { const h = healthRead(); h.sync = { fails: (h.sync.fails || 0) + 1, at: now() }; healthWrite(); };
  const syncRecovered = () => { const h = healthRead(); if (h.sync.fails) { h.sync = {}; healthWrite(); } };
  async function resolve(op) {
@@ -586,7 +591,7 @@
  };
  if (op.intent === "redownload") {
  if (!have) throw err("not_installed");
- op.rep = readLock(have.digest + ".json") ? 0 : 1;   // 锁文件损坏（扫描时已按可信来源重建）也算一处修复
+ op.lockBad = !readLock(have.digest + ".json");   // 锁文件读不出：修复（扫描或下面核对时按可信来源重建）算一处，收尾前记一次
  await keep();
  return;
  }
@@ -778,9 +783,9 @@
  if (op.intent === "redownload") {
  /* 「校验并修复」收尾前照旧过一遍载入核对（锁文件、清单摘要、闭包；对象已在 verify 核对）：锁与对象完好时此前直接收尾，
   * 清单被改坏查不出来——面板说「未发现损坏」而载入仍 integrity_failed。缺对象时不在这里查（要先补下） */
- const lockBad = !readLock(op.lock.digest + ".json"), chk = chain(op.lock, op.bufs);
+ const chk = chain(op.lock, op.bufs, true);   // 允许按 op.lock（pickLock 选出的可信锁）重建缺失的锁文件，否则文件丢失时在重建之前就失败
  if (!chk.ok) throw err(chk.error);
- if (lockBad) op.rep++;
+ if (op.lockBad) { op.rep++; op.lockBad = false; }
  if (!op.rep) return finish(op, null, { same: true, checked: op.lock.packages.length });
  }
  if (op.same) return finish(op, null, { same: true }); // 已是最新：完整性照验，不试用不提交；终态带 detail.same，面板据此摘掉过期的「可更新」并说明
@@ -834,7 +839,7 @@
   * 坏锁的引用关系无法确认：其正文里出现过的对象摘要一律保留（推迟清理，不因解析失败误删可能仍被使用的共享资源），
   * 有坏锁在时清单文件也不清（留作日后重建的来源）。返回实际删掉的对象摘要（卸载按它核算释放字节）。 */
  function gc(doc, drop) {
- const scan = scanLocks(), files = scan.ok, anchors = [], add = (l) => { if (l && str(l.digest) && HEX.test(l.digest)) anchors.push(l); };
+ const scan = scanLocks(doc ? doc.revision : undefined), files = scan.ok, anchors = [], add = (l) => { if (l && str(l.digest) && HEX.test(l.digest)) anchors.push(l); };
  add(doc && doc.lock);
  if (!(drop && doc && doc.previous && doc.previous.themeId === drop)) add(doc && doc.previous); // 被显式删除的主题不再当回滚锚点
  loaded.forEach(add);
@@ -1022,7 +1027,7 @@
  /* 一次扫描、一次读文档（此前同一次列表请求要扫 7 遍锁目录、读 3 遍配置）；版本号按「选锁」口径报——活动锁，否则该主题未判失败的
   * 最高序号锁（R01：失败候选的版本不得顶替在用版本）；failed＝最新候选的失败记录（面板据此说明「更新失败，继续使用 x」）；
   * rollback＝previous 指向的锁在盘且自洽（无有效 previous 时不给可执行的回滚）。 */
- const got = getDoc(), doc = got.ok ? got.doc : null, scan = scanLocks(), files = scan.ok, newest = new Map(), byTheme = new Map();
+ const got = getDoc(), doc = got.ok ? got.doc : null, scan = scanLocks(got.ok ? doc.revision : undefined), files = scan.ok, newest = new Map(), byTheme = new Map();
  for (const l of files) {
  const c = newest.get(l.themeId); if (!c || l.catalogSequence > c.catalogSequence) newest.set(l.themeId, l);
  if (!byTheme.has(l.themeId)) byTheme.set(l.themeId, []);
@@ -1292,10 +1297,13 @@
  if (!doc.ok) return snapErr(doc.error);
  if (doc.doc.revision !== req.expectedRevision) return Object.assign(fail("revision_conflict"), { snapshot: snap(doc.doc) });   // 冲突回执带权威快照（客户端据此落账，双窗口不必点两次）
  /* 上一个锁的文件读不出：文件还在（半截／被改）就先按文档里的锁重建；文件确实不在（主题被删）才清掉 previous（回滚按钮随之消失），旧 store 下失败关闭、不复活 */
- if (doc.doc.previous && !readLock(doc.doc.previous.digest + ".json") && !(fs.existsSync(lP(doc.doc.previous.digest)) && restoreLock(doc.doc.previous))) {
- const staleDoc = doc.doc;
- if (typeof themeStore.prunePrevious === "function") { const pr = await themeStore.prunePrevious({ protocol: 1, expectedRevision: staleDoc.revision, themeId: staleDoc.previous.themeId }); if (pr && pr.ok && pr.changed !== false && pr.doc) { try { cast(pr.doc); } catch (e) {} } }
+ if (doc.doc.previous && !readLock(doc.doc.previous.digest + ".json")) {
+ const prev = doc.doc.previous;
+ if (fs.existsSync(lP(prev.digest))) { if (!restoreLock(prev)) return fail("integrity_failed"); }   // 文件还在但重建不了（I/O 占用等）：失败关闭，不清回滚指针
+ else {
+ if (typeof themeStore.prunePrevious === "function") { const pr = await themeStore.prunePrevious({ protocol: 1, expectedRevision: doc.doc.revision, themeId: prev.themeId }); if (pr && pr.ok && pr.changed !== false && pr.doc) { try { cast(pr.doc); } catch (e) {} } }
  return fail("no_previous");
+ }
  }
  if (doc.doc.previous && !chain(doc.doc.previous).ok) return fail("integrity_failed");
  const res = await themeStore.rollback({ protocol: 1, expectedRevision: req.expectedRevision });

@@ -164,10 +164,15 @@
  return out;
  }
  let lockRepairs = 0;   
- const badTried = new Map();   
- function scanLocks() {
+ 
+
+ const badTried = new Map();
+ function scanLocks(docRev) {
  const out = [], bad = [];
  lockRepairs = 0;
+  
+ let srcSig = null;
+ const sourceSig = () => { if (srcSig === null) srcSig = String(docRev === undefined ? "-" : docRev) + ":" + ls("catalog").sort().join(","); return srcSig; };
  let scanCats = null;   
  const repaired = () => { schKey = null; };   
  const triedKey = (abs, name) => { try { const l = fs.lstatSync(abs); return name + ":" + l.size + ":" + l.mtimeMs; } catch (e) { return name + "::"; } };
@@ -180,11 +185,11 @@
  if (lock && lock.digest === digest) { out.push(lock); continue; }
  if (lock) {   
  try { lockRepairs++; if (readLock(lock.digest + ".json")) fs.unlinkSync(abs); else fs.renameSync(abs, lP(lock.digest)); fixed = readLock(lock.digest + ".json"); repaired(); } catch (e) {}   
- } else if (!badTried.has(triedKey(abs, name))) {   
+ } else if (!(raw === null || badTried.has(triedKey(abs, name) + "|" + sourceSig()))) {   
  let cand = trustedLocks().find((l) => l && l.digest === digest) || null;
  if (!cand) { if (!scanCats) scanCats = cats(); for (const c of scanCats) { for (const th of Array.isArray(c.cat.themes) ? c.cat.themes : []) { if (!plain(th)) continue; try { const l = mkLock(c.cat, c.bytes, th); if (l.digest === digest) { cand = l; break; } } catch (e) {} } if (cand) break; } }   
  if (cand) { fixed = restoreLock(cand); if (fixed) { lockRepairs++; repaired(); } }
- if (!fixed) badTried.set(triedKey(abs, name), true);
+ if (!fixed) badTried.set(triedKey(abs, name) + "|" + srcSig, true);
  }
  if (fixed) out.push(fixed);
  else bad.push({ name, digest, keep: raw ? raw.toString("latin1").match(/[0-9a-f]{64}/g) || [] : [] });
@@ -567,7 +572,7 @@
  if (out.ok) syncRecovered();
  return out;
  };
- const syncCooling = () => { const b = healthRead().sync; return !!b.fails && now() - (isInt(b.at) ? b.at : 0) < SYNC_BACKOFF[Math.min(b.fails, SYNC_BACKOFF.length) - 1]; };
+ const syncCooling = () => { const b = healthRead().sync; return !!b.fails && isInt(b.at) && b.at <= now() && now() - b.at < SYNC_BACKOFF[Math.min(b.fails, SYNC_BACKOFF.length) - 1]; };   
  const syncFailed = () => { const h = healthRead(); h.sync = { fails: (h.sync.fails || 0) + 1, at: now() }; healthWrite(); };
  const syncRecovered = () => { const h = healthRead(); if (h.sync.fails) { h.sync = {}; healthWrite(); } };
  async function resolve(op) {
@@ -586,7 +591,7 @@
  };
  if (op.intent === "redownload") {
  if (!have) throw err("not_installed");
- op.rep = readLock(have.digest + ".json") ? 0 : 1;   
+ op.lockBad = !readLock(have.digest + ".json");   
  await keep();
  return;
  }
@@ -778,9 +783,9 @@
  if (op.intent === "redownload") {
  
 
- const lockBad = !readLock(op.lock.digest + ".json"), chk = chain(op.lock, op.bufs);
+ const chk = chain(op.lock, op.bufs, true);   
  if (!chk.ok) throw err(chk.error);
- if (lockBad) op.rep++;
+ if (op.lockBad) { op.rep++; op.lockBad = false; }
  if (!op.rep) return finish(op, null, { same: true, checked: op.lock.packages.length });
  }
  if (op.same) return finish(op, null, { same: true }); 
@@ -834,7 +839,7 @@
 
 
  function gc(doc, drop) {
- const scan = scanLocks(), files = scan.ok, anchors = [], add = (l) => { if (l && str(l.digest) && HEX.test(l.digest)) anchors.push(l); };
+ const scan = scanLocks(doc ? doc.revision : undefined), files = scan.ok, anchors = [], add = (l) => { if (l && str(l.digest) && HEX.test(l.digest)) anchors.push(l); };
  add(doc && doc.lock);
  if (!(drop && doc && doc.previous && doc.previous.themeId === drop)) add(doc && doc.previous); 
  loaded.forEach(add);
@@ -1022,7 +1027,7 @@
  
 
 
- const got = getDoc(), doc = got.ok ? got.doc : null, scan = scanLocks(), files = scan.ok, newest = new Map(), byTheme = new Map();
+ const got = getDoc(), doc = got.ok ? got.doc : null, scan = scanLocks(got.ok ? doc.revision : undefined), files = scan.ok, newest = new Map(), byTheme = new Map();
  for (const l of files) {
  const c = newest.get(l.themeId); if (!c || l.catalogSequence > c.catalogSequence) newest.set(l.themeId, l);
  if (!byTheme.has(l.themeId)) byTheme.set(l.themeId, []);
@@ -1292,10 +1297,13 @@
  if (!doc.ok) return snapErr(doc.error);
  if (doc.doc.revision !== req.expectedRevision) return Object.assign(fail("revision_conflict"), { snapshot: snap(doc.doc) });   
   
- if (doc.doc.previous && !readLock(doc.doc.previous.digest + ".json") && !(fs.existsSync(lP(doc.doc.previous.digest)) && restoreLock(doc.doc.previous))) {
- const staleDoc = doc.doc;
- if (typeof themeStore.prunePrevious === "function") { const pr = await themeStore.prunePrevious({ protocol: 1, expectedRevision: staleDoc.revision, themeId: staleDoc.previous.themeId }); if (pr && pr.ok && pr.changed !== false && pr.doc) { try { cast(pr.doc); } catch (e) {} } }
+ if (doc.doc.previous && !readLock(doc.doc.previous.digest + ".json")) {
+ const prev = doc.doc.previous;
+ if (fs.existsSync(lP(prev.digest))) { if (!restoreLock(prev)) return fail("integrity_failed"); }   
+ else {
+ if (typeof themeStore.prunePrevious === "function") { const pr = await themeStore.prunePrevious({ protocol: 1, expectedRevision: doc.doc.revision, themeId: prev.themeId }); if (pr && pr.ok && pr.changed !== false && pr.doc) { try { cast(pr.doc); } catch (e) {} } }
  return fail("no_previous");
+ }
  }
  if (doc.doc.previous && !chain(doc.doc.previous).ok) return fail("integrity_failed");
  const res = await themeStore.rollback({ protocol: 1, expectedRevision: req.expectedRevision });

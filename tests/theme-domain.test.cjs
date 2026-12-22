@@ -837,4 +837,13 @@ test("渲染端 zuThemeAutoSync（有 window 定时器）：终态早于回执�
   c4.fire({ type: "progress", operationId: c4.sent[3].id, stage: "done" });
   await flush();
   assert.equal(timers.size, 0, "没有残留定时器");
+  /* ⑤ 取消也是终态：补判放行 */
+  const c5 = mkClient({ listOps: (id) => [{ operationId: id, stage: "cancelled", cancellable: false }] });
+  sandbox.zuThemeAutoSync(c5);
+  run(15000);
+  await flush();
+  assert.equal(c5.sent.filter((x) => x.action === "theme-prefetch").length, 1, "取消终态也算结束");
+  c5.fire({ type: "progress", operationId: c5.sent[3].id, stage: "done" });
+  await flush();
+  assert.equal(timers.size, 0, "没有残留定时器");
 });
