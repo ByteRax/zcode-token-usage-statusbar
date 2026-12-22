@@ -191,7 +191,7 @@
       ".zu-perf-hud .zu-hud-rk-fit{display:none;white-space:nowrap;font-weight:500}" +
       ".zu-perf-hud .zu-hud-rk-nm.zu-hud-rk-clip .zu-hud-rk-name{display:none}" +
       ".zu-perf-hud .zu-hud-rk-nm.zu-hud-rk-clip .zu-hud-rk-fit{display:block}" +
-      ".zu-perf-hud .zu-hud-rk-em{font-style:normal;flex:0 0 14px;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";text-align:right}" +
+      ".zu-perf-hud .zu-hud-rk-em{font-style:normal;flex:0 0 max(14px,2ch);font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";text-align:right}" +   /* 序号列：取「14px 与两位数字宽」的较大者——默认档仍是 14px；大字号下跟着两位数变宽、所有行一致（写死 14px 时两位数会把这一行撑宽，名字格比别的行窄） */
       ".zu-perf-hud .zu-hud-rk-data b{font-weight:550}" +
       ".zu-perf-hud .zu-hud-rk-track{display:block;position:relative;height:3px;margin:2px 0 0 18px;border-radius:2px;background:" + border + "}" +
       ".zu-perf-hud .zu-hud-rk-fill{display:block;height:100%;border-radius:2px}" +
@@ -1888,47 +1888,75 @@
    * 读取纪律（HUD-07）：两级缓存——先按「榜单内容签名＋字体签名＋字素切分器是否可用」判断要不要重量（一次 getComputedStyle，
    * 不碰布局），要重量才读一次可用宽度（同一张网格的行宽相同，只读一行），不再逐行读 clientWidth；不在 pointermove、
    * 不在每拍刷新里重量。 */
-  var ZU_HUD_FIT = { cv: null, ctx: null, map: {}, order: [], max: 800, fonts: {}, epoch: 0, seg: null, segOk: null };
-  var ZU_HUD_FIT_VER = 3;   // 适配算法版本：进了缓存键，改算法不会读到旧结果
-  /* 字体资源到位、换字体、主题换了字号（document.fonts 的 loadingdone）：所有量尺与适配结果作废，下一拍同步按新字体重量 */
-  function zuHudFontsChanged() { ZU_HUD_FIT.epoch++; ZU_HUD_FIT.map = {}; ZU_HUD_FIT.order = []; ZU_HUD_FIT.fonts = {}; }
-  /* 字体签名：族、字号、字重、样式、字距＋字体纪元——任何一项变了键就变 */
+  var ZU_HUD_FIT = { cv: null, ctx: null, act: null, actCtx: null, map: {}, order: [], max: 800, fonts: {}, epoch: 0, seg: null, segOk: null };
+  var ZU_HUD_FIT_VER = 4;   // 适配算法版本：进了缓存键，改算法不会读到旧结果（v4：可用宽度先按 0.5px 向下取整再适配）
+  var ZU_HUD_FIT_PROBE = "1px zu-hud-fit-probe";   // 建档前的置位值：回读不等于它，才知道字体赋值真的生效（引擎对字体串只忽略、不报错）
+  /* 字体资源到位、换字体、主题换了字号（document.fonts 的 loadingdone）：所有量尺、适配结果与当前激活的字体签名作废，下一拍同步按新字体重量 */
+  function zuHudFontsChanged() { ZU_HUD_FIT.epoch++; ZU_HUD_FIT.map = {}; ZU_HUD_FIT.order = []; ZU_HUD_FIT.fonts = {}; ZU_HUD_FIT.act = null; ZU_HUD_FIT.actCtx = null; }
+  /* 字体签名：族、字号、字重、样式、字距＋字体纪元——任何一项变了键就变。字重取元素的真实计算值（榜单名是 500、图例 chip 继承宿主的字重，
+   * 不能共用一个兜底字重），读不到计算样式或样式没报字重才用调用方给的兜底值。font-stretch 不进签名：canvas 不吃它，HUD 也没设；
+   * tabular-nums canvas 同样不吃，由量尺的数字步进补差 */
   function zuHudFitFont(el, weight) {
     var cs = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
     var px = cs ? parseFloat(cs.fontSize) || 0 : 0; if (!(px > 0)) px = 12;
     var fam = cs && cs.fontFamily ? cs.fontFamily : "sans-serif", style = cs && cs.fontStyle ? cs.fontStyle : "normal", ls = cs && cs.letterSpacing && cs.letterSpacing !== "normal" ? cs.letterSpacing : "0px";
-    return { px: px, letterSpacing: ls, css: style + " " + (weight || 500) + " " + px + "px " + fam,
-      key: style + "|" + (weight || 500) + "|" + px + "|" + fam + "|" + ls + "|" + ZU_HUD_FIT.epoch };
+    var wt = cs && cs.fontWeight ? cs.fontWeight : (weight || 500);
+    return { px: px, letterSpacing: ls, css: style + " " + wt + " " + px + "px " + fam,
+      key: style + "|" + wt + "|" + px + "|" + fam + "|" + ls + "|" + ZU_HUD_FIT.epoch };
   }
-  /* 每套字体一个量尺：ctx.font／letterSpacing 只在换字体时设一次；没有 canvas（VM 沙箱）返回 null，留给样式的尾部省略号兜底 */
+  /* 让共享 context 切到 st 这套字体。已是这套（签名、context 实例、回读的字体与字距都对得上）零赋值返回——回读每次量之前都做，canvas 被外部重置
+   * （宽高被重新赋值会让字体、字距回到默认）时激活签名不会跟着脱节。否则赋值后回读核对：引擎对字体串只忽略不报错，不回读会把「还停在上一套
+   * 字体」当成已激活。切不过去时清掉激活签名、返回 false（失败不记成成功，下次再试）。字距只核对赋值后的回读值前后一致，
+   * 不探测引擎是否真的吃了这个赋值（Chromium 支持 letterSpacing；忽略它的引擎量不出字距，与此前的行为相同）。 */
+  function zuHudFitActivate(ctx, st) {
+    if (!ctx) return false;
+    if (ZU_HUD_FIT.actCtx === ctx && ZU_HUD_FIT.act === st.key && st.set !== undefined && ctx.font === st.set && ctx.letterSpacing === st.setLs) return true;
+    try {
+      if (st.set === undefined) { ctx.font = ZU_HUD_FIT_PROBE; if (ctx.font !== ZU_HUD_FIT_PROBE) { ZU_HUD_FIT.act = null; ZU_HUD_FIT.actCtx = null; return false; } }   // 连置位都没生效（引擎忽略一切字体串）：就此停下，免得把停在上一套字体的回读当成「赋值生效」
+      ctx.font = st.css;
+      if (typeof ctx.letterSpacing === "string") ctx.letterSpacing = st.letterSpacing || "0px";   // Chromium 支持；不支持的引擎字距恒 0，键里仍带着
+    } catch (e) { ZU_HUD_FIT.act = null; ZU_HUD_FIT.actCtx = null; return false; }
+    var now = ctx.font, lsNow = ctx.letterSpacing;   // 没有 letterSpacing 的引擎两头都是 undefined，照样相等
+    if (st.set === undefined) { if (now === ZU_HUD_FIT_PROBE) { ZU_HUD_FIT.act = null; ZU_HUD_FIT.actCtx = null; return false; } st.set = now; st.setLs = lsNow; }
+    else if (now !== st.set || lsNow !== st.setLs) { ZU_HUD_FIT.act = null; ZU_HUD_FIT.actCtx = null; return false; }
+    ZU_HUD_FIT.actCtx = ctx; ZU_HUD_FIT.act = st.key; return true;
+  }
+  /* 数字步进：按 st 的字体量 0–9。HUD 用 tabular-nums（等宽数字），canvas 量的是比例数字：逐个数字按「最宽数字」的步进补差，否则带版本号的
+   * 适配文本（Model-01…x、deep…v4.1…flash）会被量窄、落进 DOM 后溢出被样式截掉一截（V4.7 实测） */
+  function zuHudFitDigits(ctx, st) {
+    var max = 0, w = {};
+    try { for (var dg = 0; dg < 10; dg++) { var dw = ctx.measureText(String(dg)).width; w[dg] = dw; if (dw > max) max = dw; } } catch (e) { return false; }
+    st.digitMax = max; st.digitW = w; st.epoch = ZU_HUD_FIT.epoch; return true;
+  }
+  /* 每套字体一个量尺，共用一块 canvas（全页只建一次）。量之前先确认 context 已切到这套字体：各套量尺交替使用时，上一套把 ctx.font／letterSpacing
+   * 改走了，缓存命中的量尺直接量会用到别人的字体。没有 canvas（VM 沙箱）、切不过去都返回 null，留给样式的尾部省略号兜底；取不到 context
+   * 不记档，下次再试。 */
   function zuHudFitMeasurer(font) {
-    var m = ZU_HUD_FIT.fonts[font.key];
-    if (m) return m;
-    try {
-      if (!ZU_HUD_FIT.cv && typeof document !== "undefined" && document.createElement) {
-        ZU_HUD_FIT.cv = document.createElement("canvas");
-        ZU_HUD_FIT.ctx = ZU_HUD_FIT.cv && typeof ZU_HUD_FIT.cv.getContext === "function" ? ZU_HUD_FIT.cv.getContext("2d") : null;
-      }
-    } catch (e) { ZU_HUD_FIT.ctx = null; }
-    var ctx = ZU_HUD_FIT.ctx;
-    if (!ctx || typeof ctx.measureText !== "function") return null;
-    var digitMax = 0, digitW = {};
-    try {
-      ctx.font = font.css;
-      if (typeof ctx.letterSpacing === "string") ctx.letterSpacing = font.letterSpacing;   // Chromium 支持；不支持的引擎字距恒 0，键里仍带着
-      /* HUD 用 tabular-nums（等宽数字），canvas 量的是比例数字：逐个数字按「最宽数字」的步进补差，否则带版本号的适配文本
-       * （Model-01…x、deep…v4.1…flash）会被量窄、落进 DOM 后溢出被样式截掉一截（V4.7 实测） */
-      for (var dg = 0; dg < 10; dg++) { var dw = ctx.measureText(String(dg)).width; digitW[dg] = dw; if (dw > digitMax) digitMax = dw; }
-    } catch (e2) { return null; }
-    m = function (t) {
-      var w = ctx.measureText(t).width;
-      for (var i = 0; i < t.length; i++) { var cd = t.charCodeAt(i) - 48; if (cd >= 0 && cd <= 9 && digitMax > digitW[cd]) w += digitMax - digitW[cd]; }
-      return w;
-    };
-    var keys = Object.keys(ZU_HUD_FIT.fonts);
-    if (keys.length >= 8) delete ZU_HUD_FIT.fonts[keys[0]];   // 有界
-    ZU_HUD_FIT.fonts[font.key] = m;
-    return m;
+    var st = ZU_HUD_FIT.fonts[font.key];
+    if (!st) {
+      try {
+        if (typeof document !== "undefined" && document.createElement) {
+          if (!ZU_HUD_FIT.cv) ZU_HUD_FIT.cv = document.createElement("canvas");   // 只建一次；建不起来下次再试
+          if (ZU_HUD_FIT.cv && !ZU_HUD_FIT.ctx && typeof ZU_HUD_FIT.cv.getContext === "function") ZU_HUD_FIT.ctx = ZU_HUD_FIT.cv.getContext("2d");   // 取不到 context：留着 canvas，下次只重试这一步
+        }
+      } catch (e) { ZU_HUD_FIT.ctx = null; }
+      var ctx = ZU_HUD_FIT.ctx;
+      if (!ctx || typeof ctx.measureText !== "function") { ZU_HUD_FIT.ctx = null; return null; }   // 没有 canvas、或取到的 context 没有 measureText：丢掉它，下次重试 getContext
+      st = { key: font.key, css: font.css, letterSpacing: font.letterSpacing, set: undefined, epoch: -1, digitMax: 0, digitW: null, m: null };
+      if (!zuHudFitActivate(ctx, st) || !zuHudFitDigits(ctx, st)) return null;   // 建不起来的不进缓存
+      st.m = function (t) {
+        var cx = ZU_HUD_FIT.ctx;
+        if (!zuHudFitActivate(cx, st)) return NaN;   // 切不过去：量不了（NaN 让所有「放得下」的判断为假）
+        if (st.epoch !== ZU_HUD_FIT.epoch) zuHudFitDigits(cx, st);   // 旧纪元的量尺在新纪元里又被用到：数字步进按现在的字体资源重量
+        var w; try { w = cx.measureText(t).width; } catch (e) { return NaN; }   // 量的时候抛了：同切不过去，交给上一步的不适配路径，不往上冒
+        for (var i = 0; i < t.length; i++) { var cd = t.charCodeAt(i) - 48; if (cd >= 0 && cd <= 9 && st.digitMax > st.digitW[cd]) w += st.digitMax - st.digitW[cd]; }
+        return w;
+      };
+      var keys = Object.keys(ZU_HUD_FIT.fonts);
+      if (keys.length >= 8) delete ZU_HUD_FIT.fonts[keys[0]];   // 有界
+      ZU_HUD_FIT.fonts[font.key] = st;
+    }
+    return zuHudFitActivate(ZU_HUD_FIT.ctx, st) ? st.m : null;
   }
   /* 按字素切分（HUD-05 Unicode）：代理对、组合序列、ZWJ 连写的 emoji 不被切开；没有 Intl.Segmenter 时退回按码点（仍不切代理对） */
   function zuHudGraphemes(text) {
@@ -1947,9 +1975,10 @@
   /* 单个名字的适配：放得下返回全名；否则 家族…最长后缀 → 家族按字素收缩＋末词 → 只剩家族开头… → 只剩省略号（宽度连省略号都容不下）。
    * 除了最后一种，返回的文本一定量得进 avail（measure(out) ≤ avail）。 */
   function zuHudFitName(measure, text, avail, fontKey) {
-    var key = "f" + ZU_HUD_FIT_VER + "\x1f" + (fontKey || "") + "\x1f" + text.length + ":" + text + "\x1f" + Math.round(avail * 2), hit = ZU_HUD_FIT.map[key];
+    var q = Math.floor(avail * 2 + 1e-6), room = q / 2;   // 可用宽度按 0.5px 向下取整：同一格里的两个宽度共用一份结果，窄的那个也放得进（＋1e-6 容浮点噪声）
+    var key = "f" + ZU_HUD_FIT_VER + "\x1f" + (fontKey || "") + "\x1f" + text.length + ":" + text + "\x1f" + q, hit = ZU_HUD_FIT.map[key];
     if (hit !== undefined) return hit;
-    var out = text, EL = "\u2026", fit = function (t) { return measure(t) <= avail; };
+    var out = text, EL = "\u2026", bad = false, fit = function (t) { var w = measure(t); if (!(typeof w === "number" && isFinite(w))) { bad = true; return false; } return w <= room; };   // 量尺切不过去时交回非有限值：按放不下算，且这一次的结果不进缓存（见下）
     if (!fit(text)) {
       out = EL;
       var toks = zuHudTokens(text);
@@ -1976,6 +2005,7 @@
         }
       }
     }
+    if (bad) return text;   // 量不了的那一次不适配、返回全名（留给样式的尾部省略号兜底），也不写缓存：否则这次的结果会被当成正常结果一直复用
     if (ZU_HUD_FIT.order.length >= ZU_HUD_FIT_MAX) { delete ZU_HUD_FIT.map[ZU_HUD_FIT.order.shift()]; }   // 有界：先进先出
     ZU_HUD_FIT.map[key] = out; ZU_HUD_FIT.order.push(key);
     return out;
@@ -2065,19 +2095,23 @@
     var font = zuHudFitFont(list.querySelector(".zu-hud-rk-name") || list, 500);
     zuHudGraphemes("");   // 字素切分器是否可用也进签名（首次调用后不再变）
     var stamp = sig + "@" + font.key + "#" + ZU_HUD_FIT.segOk + "@" + (env || "na");   // 布局环境（视口宽、极低档）变了也重适配——只读视口宽与档位属性，不读布局
-    if (list.__zuHudFitSig === stamp) return;   // 布局环境没变：直接复用（没有读布局）
     var rows = list.__zuHudFitRows;
-    if (!rows || list.__zuHudFitRowsSig !== sig) {   // 榜单内容变了：行节点重新收一次（只遍历 DOM，不读布局）
+    /* 缓存的行节点已被换掉：重建榜单时若焦点在被点的行上，移除节点会同步派发 focusout → zuHudSetFocus 重入一次同步，里层先重建并落了字、
+     * 记下签名；外层的赋值接着完成又换了一批节点，签名却与里层相同——只看签名会直接跳过，新节点没有适配文本。节点脱离开了文档就重收重落
+     * （isConnected 是属性读，不碰布局） */
+    var stale = !!(rows && rows.length && rows[0].nm && rows[0].nm.isConnected === false);
+    if (list.__zuHudFitSig === stamp && !stale) return;   // 布局环境没变：直接复用（没有读布局）
+    if (stale || !rows || list.__zuHudFitRowsSig !== sig) {   // 榜单内容变了：行节点重新收一次（只遍历 DOM，不读布局）
       var nms = list.querySelectorAll(".zu-hud-rk-nm"); rows = [];
       for (var i = 0; i < nms.length; i++) { var fullEl = nms[i].querySelector(".zu-hud-rk-name"), fitEl = nms[i].querySelector(".zu-hud-rk-fit"); if (fullEl && fitEl) rows.push({ nm: nms[i], el: fitEl, full: fullEl.textContent, clip: nms[i], fitEl: fitEl, fullEl: fullEl }); }
       list.__zuHudFitRows = rows; list.__zuHudFitRowsSig = sig;
     }
     if (!rows.length) { list.__zuHudFitSig = stamp; return; }
     var width = rows[0].nm.clientWidth;   // 读：同一张网格行宽相同，只读一行
-    if (!(width > 0)) return;             // 榜单还藏着（窄屏覆盖页没开）：这一拍不量也不记签名，显示后的下一拍再算
+    if (!(width > 0)) { list.__zuHudFitSig = ""; return; }   // 榜单还藏着（窄屏覆盖页没开）：这一拍不量、签名清空，显示后的下一拍再算（行节点被换过而签名没变时，不清会被当成已适配）
     var measure = zuHudFitMeasurer(font);
+    if (!measure) return;                 // 没有 canvas、或这一拍切不过去：留给样式里的尾部省略号兜底；签名不记，下一拍再试
     list.__zuHudFitSig = stamp;
-    if (!measure) return;                 // 没有 canvas：留给样式里的尾部省略号兜底
     var avail = Math.max(0, width - 0.5), plan = list.__zuHudFitPlan, usePlan = plan && plan.font === font.key && plan.width === width && setSig && plan.setSig === setSig;   // 行集合没变就复用（排序、搜索命中全部行都是）；搜索后榜单只剩匹配行＝行集合变了，按匹配到的行重新定方案
     if (usePlan && rows.every(function (r) { return typeof plan.fits[r.full] === "string"; })) {   // 模型集合没变（只是排序或搜索变了）：按记住的方案落字，不重量
       for (var j = 0; j < rows.length; j++) { var it = rows[j], txt = plan.fits[it.full], clip = txt !== it.full;
@@ -2085,7 +2119,11 @@
         it.el.__zuHudFitDirty = clip; if (it.clip.classList.contains("zu-hud-rk-clip") !== clip) it.clip.classList.toggle("zu-hud-rk-clip", clip); }
       return;
     }
-    var fits = zuHudFitApply(rows, font.key, measure, avail);
+    /* 整表适配包一层：量到非有限值（量尺切不过去）就按放不下算，这一次不记方案、不记签名——否则「全名」会被当成记住的方案，
+     * 之后同一集合只换排序时按它落字、不再重量；签名清空后下一拍重做 */
+    var bad = false, m2 = function (t) { var w = measure(t); if (!(typeof w === "number" && isFinite(w))) { bad = true; return NaN; } return w; };
+    var fits = zuHudFitApply(rows, font.key, m2, avail);
+    if (bad) { list.__zuHudFitSig = ""; return; }
     if (!filtered && setSig) list.__zuHudFitPlan = { setSig: setSig, font: font.key, width: width, fits: fits };
   }
   /* 右栏图例 chips：单枚最宽 32%，放不下同样换「家族…后缀」（title 另给供应商与全名）。可用宽度＝这枚 chip 的宽度上限
@@ -2102,9 +2140,9 @@
     if (!(rowW > 0)) return;   // 行还藏着（没排版宽度）：这一拍不量也不记签名，显示后的下一拍再算
     var chips = row.querySelectorAll(".zu-hud-chip");
     if (!(row.__zuHudChipChrome >= 0)) row.__zuHudChipChrome = Math.max(0, chips[0].clientWidth - first.clientWidth);
-    row.__zuHudFitSig = stamp;
     var measure = zuHudFitMeasurer(font);
-    if (!measure) return;
+    if (!measure) return;   // 没有 canvas、或这一拍切不过去：签名不记，下一拍再试
+    row.__zuHudFitSig = stamp;
     var avail = Math.max(0, Math.min(230, rowW * 0.32) - row.__zuHudChipChrome - 0.5);
     var rows = [];   // 与榜单同一套适配（zuHudFitApply）：放不下的换「家族…后缀」，同家族多版本适配后撞车的整行一起消歧，不出两枚同文 chip
     for (var i = 0; i < chips.length; i++) {
@@ -2113,7 +2151,9 @@
       if (sp.__zuHudFull === undefined) sp.__zuHudFull = sp.textContent;
       rows.push({ el: sp, full: sp.__zuHudFull, clip: null });
     }
-    zuHudFitApply(rows, font.key, measure, avail);
+    var bad = false, m2 = function (t) { var w = measure(t); if (!(typeof w === "number" && isFinite(w))) { bad = true; return NaN; } return w; };
+    zuHudFitApply(rows, font.key, m2, avail);
+    if (bad) row.__zuHudFitSig = "";   // 量到非有限值：这一次不记签名，下一拍重做（同 zuHudFitNames）
   }
   function zuHudSync(container, m, hud) {
     if (!container || !m) return false;
@@ -2152,6 +2192,7 @@
       if (f.modelsLine.__zuHudSig !== sig) {
         f.modelsLine.__zuHudSig = sig;
         f.modelsLine.innerHTML = zuHudLegendHtml(m);
+        f.modelsLine.__zuHudFitSig = "";   // 换了节点就作废适配签名：赋值中途若被重入的同步抢先适配并记了签名（被点的 chip 有焦点时同步派发 focusout，同 zuHudFitNames 的说明），外层这批新 chip 会被跳过、显示全名被样式硬裁
         f.modelsLine.__zuHudChipChrome = -1;   // chips 重建：色点与内边距占的宽度重新量
       }
       var chips = f.modelsLine.querySelectorAll(".zu-hud-chip"), ck;

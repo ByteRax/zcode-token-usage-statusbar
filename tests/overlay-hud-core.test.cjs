@@ -2491,3 +2491,436 @@ test('V4.7 zuHudAria：值没变不写属性（每拍的属性同步不制造无
   c.zuHudAria(el, 'a', '1'); assert.equal(el.attrs.a, '1'); c.zuHudAria(el, 'a', '0'); assert.equal(el.attrs.a, '0', '值变了就写');
   c.zuHudAria(null, 'a', '1');
 });
+
+/* ---------- v874 量尺字体状态一致性（HUD-FONT-01～05）：共享 canvas 的字体激活签名、字体签名完整性、降级路径、宽度量化 ---------- */
+/* 模拟 canvas：宽度按「此刻 ctx.font 的字号／字重／字族」与 ctx.letterSpacing 现算——量尺用错字体、字距没恢复，数字立刻不对。
+ * 每字符宽＝字号×字族系数×字重系数；fonts[字族]＝字族系数（数字与其它同宽给一个数；{ d, o } 分开给，d 可按数字字符给系数的函数），缺省 1；
+ * 字重系数＝1＋(字重−400)÷2000。
+ * 记录：建了几块 canvas、取了几次 context、ctx.font／letterSpacing 各被赋值几次、每次量宽时的文本与当时的字体。 */
+function fakeCanvas(c, o = {}) {
+  const log = { created: 0, got: 0, fontSets: 0, lsSets: 0, texts: [], fontAt: [] };
+  const widths = o.fonts || {};
+  let font = '10px sans-serif', ls = '0px';
+  const ctx = {
+    measureText(t) {
+      log.texts.push(t); log.fontAt.push(this.font);
+      const m = /(\S+) (\d+(?:\.\d+)?)px (.+)$/.exec(this.font) || [], px = +m[2] || 10, wt = +m[1] || 400, fam = m[3] || 'sans-serif';
+      const w = widths[fam] || 1, dw = typeof w === 'number' ? w : w.d, ow = typeof w === 'number' ? w : w.o, k = px * (1 + (wt - 400) / 2000), lsNow = parseFloat(this.letterSpacing) || 0;
+      let out = 0; for (const ch of String(t)) out += (ch >= '0' && ch <= '9' ? (typeof dw === 'function' ? dw(ch) : dw) : ow) * k;
+      return { width: out + lsNow * Array.from(String(t)).length };
+    },
+  };
+  Object.defineProperty(ctx, 'font', { configurable: true, get: () => font, set: v => { log.fontSets++; if (o.failFont && o.failFont(v)) throw new Error('font rejected'); if (!(o.ignoreFont && o.ignoreFont(v, log.fontSets))) font = v; } });
+  if (!o.noLs) Object.defineProperty(ctx, 'letterSpacing', { configurable: true, get: () => ls, set: v => { log.lsSets++; if (!(o.ignoreLs && o.ignoreLs(v))) ls = v; } });
+  c.document = { createElement: () => { log.created++; if (o.noCreate) throw new Error('no canvas'); return { getContext: () => { log.got++; return o.getContext ? o.getContext(log) : ctx; } }; } };
+  return { ctx, log, o, digitInits: () => log.texts.filter(t => t === '0').length };
+}
+const mkFont = (px, o = {}) => {   // 与 zuHudFitFont 同形的字体签名
+  const weight = o.weight || 400, fam = o.fam || 'sans-serif', style = o.style || 'normal';   // 默认 400：字重系数 1，每字符宽＝字号
+  return { px, letterSpacing: o.ls || '0px', css: style + ' ' + weight + ' ' + px + 'px ' + fam, key: [style, weight, px, fam, o.ls || '0px', o.epoch || 0].join('|') };
+};
+const styled = (c, cs) => { c.getComputedStyle = () => cs; };   // 计算样式桩：改 cs 的字段即换字体
+const refWidth = (t, px, weight = 400, fam = 1) => {   // 独立参考：不经生产量尺，直接按上面的字宽定义算
+  const k = px * (1 + (weight - 400) / 2000); let out = 0; for (const ch of t) out += (typeof fam === 'number' ? fam : ch >= '0' && ch <= '9' ? fam.d : fam.o) * k; return out;
+};
+
+test('v874 量尺字体状态（HUD-FONT-01／TEST-01、02）：A(12px)→B(16px)→A——缓存命中后再拿到的仍是同一个量尺、同一块 canvas，且按 A 的字体量', () => {
+  const c = makeCtx(), cv = fakeCanvas(c), A = mkFont(12), B = mkFont(16);
+  const a1 = c.zuHudFitMeasurer(A);
+  assert.equal(a1('abcd'), 48, '字体 A 首次：12×4');
+  assert.equal(c.zuHudFitMeasurer(B)('abcd'), 64, '字体 B：16×4');
+  const a2 = c.zuHudFitMeasurer(A);
+  assert.strictEqual(a2, a1, '再次取 A：命中量尺缓存，拿到同一个函数');
+  assert.equal(a2('abcd'), 48, '再次用 A：仍是 12×4（不是上一个字体 B 留在 context 里的 16px）');
+  assert.equal(a1('abcd'), 48, '早先拿到的旧量尺同样正确');
+  assert.equal(cv.log.created, 1, '全程只有一块 canvas'); assert.equal(cv.log.got, 1, '只取过一次 context');
+});
+
+test('v874 量尺字体状态（HUD-FONT-01／TEST-03）：先拿齐三套量尺再任意交叉调用——每一次都按自己的字体量', () => {
+  const c = makeCtx(), cv = fakeCanvas(c), a = mkFont(10), b = mkFont(14), d = mkFont(18);
+  const ma = c.zuHudFitMeasurer(a), mb = c.zuHudFitMeasurer(b), md = c.zuHudFitMeasurer(d), T = 'GLM-5.3-FlashX', n = T.length;
+  assert.deepEqual([ma(T), mb(T), ma(T), md(T), mb(T), md(T), ma(T)], [10, 14, 10, 18, 14, 18, 10].map(px => px * n));
+  assert.deepEqual([mb(T), ma(T), md(T), ma(T)], [14, 10, 18, 10].map(px => px * n));
+  assert.equal(cv.log.created, 1, '还是那一块 canvas');
+});
+
+test('v874 字体签名完整性（HUD-FONT-02／TEST-04）：字重取元素的真实计算值，不拿调用方的兜底字重量——400／500／600／700 各成一套量尺、交叉量各自正确', () => {
+  const c = makeCtx(), cv = fakeCanvas(c), cs = { fontSize: '12px', fontFamily: 'sans-serif', fontStyle: 'normal', letterSpacing: 'normal', fontWeight: '400' };
+  styled(c, cs);
+  const fonts = [400, 500, 600, 700].map(w => { cs.fontWeight = String(w); return c.zuHudFitFont({}, 500); });   // 调用方照旧传 500 兜底
+  assert.equal(new Set(fonts.map(f => f.key)).size, 4, `四个字重是四套签名：${fonts.map(f => f.key).join(' ／ ')}`);
+  for (const f of fonts) assert.equal(f.css, 'normal ' + f.key.split('|')[1] + ' 12px sans-serif', `量尺用的字重＝元素的真实字重（${f.css}）`);
+  const ms = fonts.map(f => c.zuHudFitMeasurer(f)), want = w => refWidth('abcd', 12, w);   // 12px：48×字重系数
+  assert.deepEqual([0, 1, 0, 2, 3, 2, 1, 3, 0].map(i => ms[i]('abcd')), [0, 1, 0, 2, 3, 2, 1, 3, 0].map(i => want([400, 500, 600, 700][i])));
+  assert.equal(c.zuHudFitFont({}, 500).key, fonts[3].key, '同签名再取命中同一套量尺');
+  // 样式也进签名：斜体另成一套
+  cs.fontStyle = 'italic'; assert.notEqual(c.zuHudFitFont({}, 500).key, fonts[3].key, '字体样式变了键就变');
+});
+
+test('v874 字距（HUD-FONT-01／TEST-05）：0→1→0、0.5→−0.5→0.5 都恢复到位；normal 当 0px 落到 context；引擎没有 letterSpacing 时不建属性也不抛', () => {
+  const c = makeCtx(), cv = fakeCanvas(c), cs = { fontSize: '10px', fontFamily: 'sans-serif', fontStyle: 'normal', fontWeight: '500', letterSpacing: '0px' };   // 10px／500：每字符 10.5
+  styled(c, cs);
+  const f = v => { cs.letterSpacing = v; return c.zuHudFitFont({}, 500); };
+  const m0 = c.zuHudFitMeasurer(f('0px')), m1 = c.zuHudFitMeasurer(f('1px')), mp = c.zuHudFitMeasurer(f('0.5px')), mn = c.zuHudFitMeasurer(f('-0.5px'));
+  assert.deepEqual([m0('abcd'), m1('abcd'), m0('abcd')], [42, 46, 42], '0 → 1 → 0：最后回到 0px');
+  assert.equal(cv.ctx.letterSpacing, '0px', 'context 里的字距确实回到了 0px');
+  assert.deepEqual([mp('abcd'), mn('abcd'), mp('abcd')], [44, 40, 44], '0.5 → −0.5 → 0.5');
+  assert.equal(cv.ctx.letterSpacing, '0.5px');
+  assert.deepEqual([...new Set([f('0px').key, f('1px').key, f('0.5px').key, f('-0.5px').key, f('normal').key, f('').key])].map(k => k.split('|')[4]).sort(), ['-0.5px', '0.5px', '0px', '1px'], '四套字距签名（normal 与空串都当 0px，与 0px 同键）');
+  const mn2 = c.zuHudFitMeasurer(f('normal'));
+  assert.deepEqual([m1('abcd'), mn2('abcd'), m1('abcd')], [46, 42, 46], '1 → normal → 1：normal 落到 context 的是 0px（Chromium 对 letterSpacing="normal" 静默忽略，不归一就带着上一套字距）');
+  assert.equal(cv.ctx.letterSpacing, '1px');
+  // 引擎不支持 letterSpacing：不建属性、不抛，量宽照常
+  const c2 = makeCtx(), cv2 = fakeCanvas(c2, { noLs: true }), A = mkFont(12), B = mkFont(16);
+  const a = c2.zuHudFitMeasurer(A); assert.equal(c2.zuHudFitMeasurer(B)('abcd'), 64); assert.equal(a('abcd'), 48);
+  assert.equal('letterSpacing' in cv2.ctx, false, '没有给 context 凭空造出 letterSpacing 属性');
+});
+
+test('v874 字族（HUD-FONT-02／TEST-06）：同一串名字换字族各按各的量，交叉后不串', () => {
+  const specs = { 'system-ui': 1, 'sans-serif': 1.1, monospace: 1.6, 'PingFang SC': 1.7, 'Microsoft YaHei': 1.5 };
+  const c = makeCtx(), cv = fakeCanvas(c, { fonts: specs }), cs = { fontSize: '12px', fontFamily: 'sans-serif', fontStyle: 'normal', fontWeight: '500', letterSpacing: 'normal' };
+  styled(c, cs);
+  const fams = Object.keys(specs), fonts = fams.map(x => { cs.fontFamily = x; return c.zuHudFitFont({}, 500); }), ms = fonts.map(f => c.zuHudFitMeasurer(f));
+  assert.equal(new Set(fonts.map(f => f.key)).size, fams.length, '五个字族五套签名');
+  const T = 'GLM-5.3-FlashX', order = [0, 1, 2, 3, 4, 0, 2, 4, 1, 3, 0, 4, 0];
+  assert.deepEqual(order.map(i => ms[i](T)), order.map(i => refWidth(T, 12, 500, specs[fams[i]])));
+  assert.equal(cv.log.created, 1);
+});
+
+test('v874 等宽数字补偿（HUD-FONT-01／TEST-07）：数字步进跟着量尺的字体走，不跨字体复用', () => {
+  const specs = { Alpha: { d: 0.6, o: 0.7 }, Beta: { d: 0.9, o: 0.5 }, Gamma: { d: 1.1, o: 0.5 }, Delta: { d: n => (n === '1' ? 0.4 : 1), o: 0.7 }, Epsilon: { d: n => (n === '9' ? 0.4 : 1), o: 0.7 } };   // 10px 下：数字／其它字符各宽 6·7／9·5／11·5／（1 → 4，其余 10）·7／（9 → 4，其余 10）·7
+  const c = makeCtx(), cv = fakeCanvas(c, { fonts: specs }), cs = { fontSize: '10px', fontFamily: 'Alpha', fontStyle: 'normal', fontWeight: '400', letterSpacing: 'normal' };
+  styled(c, cs);
+  const fonts = Object.keys(specs).map(x => { cs.fontFamily = x; return c.zuHudFitFont({}, 500); }), [mA, mB, mC, mD, mE] = fonts.map(f => c.zuHudFitMeasurer(f));
+  /* 期望：每个数字按该字体「最宽的数字」补差（DOM 是 tabular-nums），其它字符按原宽 */
+  const exp = (t, s) => { let w = 0; for (const ch of t) { if (ch >= '0' && ch <= '9') { let mx = 0; for (let d = 0; d < 10; d++) mx = Math.max(mx, typeof s.d === 'function' ? s.d(String(d)) : s.d); w += mx * 10; } else w += s.o * 10; } return w; };
+  const names = ['Model-111111', 'Model-888888', 'Model-101010', 'GLM-5.3-FlashX', 'GLM-5.4', 'deepseek-v4.1-flash', 'MiniMax-M4', 'kimi-k3.1-pro-high', 'Model-01', 'Model-11', 'Model-88', 'Model-99', 'Model-999', 'Model-999999'];
+  for (const [m, fam] of [[mA, 'Alpha'], [mB, 'Beta'], [mC, 'Gamma'], [mD, 'Delta'], [mE, 'Epsilon']]) for (const n of names) assert.equal(m(n), exp(n, specs[fam]), `${fam} × ${n}`);
+  // 两套字体交替量同一个带版本号的名字：各自的数字步进各归各
+  assert.deepEqual([mA('Model-11'), mB('Model-11'), mC('Model-11'), mD('Model-11'), mA('Model-11'), mB('Model-11')], [54, 48, 52, 62, 54, 48]);
+  assert.equal(mD('Model-88'), 62, 'Delta：数字 1 与 8 在 DOM 里同宽，量尺补到一致');
+  assert.equal(mE('Model-99'), 62, 'Epsilon：只有 9 窄——0–9 每个数字都量到、9 也补到最宽（漏量 9 或不给 9 补差都会量成 50）');
+  assert.equal(cv.digitInits(), 5, '五套字体各量过一次数字步进，交叉调用不重量');
+});
+
+test('v874 量尺缓存淘汰（TEST-08）：8／9／20／100 套字体——表长不超上限、淘汰后能重建、全程只有一块 canvas，早先拿到的量尺照常正确', () => {
+  for (const n of [8, 9, 20, 100]) {
+    const c = makeCtx(), cv = fakeCanvas(c), fs = Array.from({ length: n }, (_, i) => mkFont(12 + i)), ms = fs.map(f => c.zuHudFitMeasurer(f));
+    assert.equal(Object.keys(c.ZU_HUD_FIT.fonts).length, Math.min(n, 8), `${n} 套字体：量尺表长 ${Object.keys(c.ZU_HUD_FIT.fonts).length}`);
+    for (let i = 0; i < n; i++) assert.equal(ms[i]('abcd'), 4 * (12 + i), `${n} 套：第 ${i} 套（已不在表里）再量仍正确`);
+    const again = c.zuHudFitMeasurer(fs[0]);
+    if (n > 8) assert.notStrictEqual(again, ms[0], `${n} 套：最早的一套被淘汰后重新建立`);
+    assert.equal(again('abcd'), 48, `${n} 套：淘汰后重建的量尺正确`);
+    assert.equal(c.zuHudFitMeasurer(fs[n - 1])('abcd'), 4 * (11 + n), `${n} 套：最后一套仍可取`);
+    assert.equal(cv.log.created, 1, `${n} 套：没有为哪套字体另建 canvas`); assert.equal(cv.log.got, 1);
+  }
+});
+
+test('v874 字体资源变化（HUD-FONT-01／TEST-09）：zuHudFontsChanged 推进纪元——量尺、适配结果、激活签名一并作废；旧量尺再被用到时按新纪元的字体重量数字步进', () => {
+  const specs = { Custom: { d: 0.6, o: 0.7 } };   // 10px 下数字 6、其它 7；到位后都是 9
+  const c = makeCtx(), cv = fakeCanvas(c, { fonts: specs }), cs = { fontSize: '10px', fontFamily: 'Custom', fontStyle: 'normal', fontWeight: '400', letterSpacing: 'normal' };
+  styled(c, cs);
+  const A = c.zuHudFitFont({}, 500), mA = c.zuHudFitMeasurer(A), NAME = 'deepseek-v4.1-flash-provider-x';
+  assert.equal(mA('Model-1'), 48, '字体资源到位前：按当时的字宽（6×7＋6）');
+  const before = c.zuHudFitName(mA, NAME, 60, A.key);
+  assert.equal(before, 'deepse…x', '前提：旧字宽下的适配结果（8 字符×7＝56）');
+  specs.Custom = { d: n => (n === '1' ? 0.4 : 0.9), o: 0.9 };              // 字体资源到位：同一字族名字变宽了，且只有「1」窄——数字步进按哪套字体量，从结果分得出（按别人的字体量会得到 58）
+  c.zuHudFontsChanged();
+  assert.equal(c.ZU_HUD_FIT.epoch, 1, '纪元推进');
+  assert.equal(Object.keys(c.ZU_HUD_FIT.fonts).length, 0, '量尺作废'); assert.equal(Object.keys(c.ZU_HUD_FIT.map).length, 0, '适配结果作废');
+  assert.equal(c.ZU_HUD_FIT.act, null, '当前激活签名作废');
+  const A2 = c.zuHudFitFont({}, 500);
+  assert.notEqual(A2.key, A.key, '同一元素的字体签名换了纪元');
+  const mA2 = c.zuHudFitMeasurer(A2);
+  assert.equal(mA2('Model-1'), 63, '新量尺按新字宽量（6×9＋9）');
+  assert.notStrictEqual(mA2, mA, '拿到的是新纪元的量尺');
+  assert.equal(c.zuHudFitName(mA2, NAME, 60, A2.key), 'deep…x', '旧纪元的适配结果不再冒头：新结果按新字宽（9px／字符，6 字符 54px）重新算、放得进 60（退化成「…」或沿用旧纪元的 deepse…x 都会红）');
+  // 旧纪元的量尺被别处攥着、在新纪元里又被调到：字体照旧激活成它自己，数字步进按新字体重量
+  assert.equal(c.zuHudFitMeasurer(mkFont(20))('abcd'), 80, '先量一套别的字体，把 context 切走');
+  assert.equal(mA('Model-1'), 63, '旧量尺：不沿用旧纪元的数字步进');
+  assert.equal(cv.ctx.font, A.css, '旧量尺被调到时 context 激活的是它自己的字体');
+  assert.equal(cv.digitInits(), 4, '数字步进：首套、新纪元那套、20px 那套、旧量尺按新纪元重量——各一次');
+  mA('Model-1'); assert.equal(cv.digitInits(), 4, '旧量尺重量一次就够，不每次重量');
+  // 主题换了字距／字重（不经 document.fonts）：签名直接变，不需要纪元
+  cs.fontWeight = '600'; assert.notEqual(c.zuHudFitFont({}, 500).key, A2.key, '字重变了键就变');
+});
+
+test('v874 同一字体连续测量（TEST-10）：1000 次只有建档时的一次激活——不重复设字体、不重复量数字；换字体只恢复字体本身', () => {
+  const c = makeCtx(), cv = fakeCanvas(c), A = mkFont(12), B = mkFont(16), m = c.zuHudFitMeasurer(A), T = 'GLM-5.3-FlashX';
+  const base = { font: cv.log.fontSets, ls: cv.log.lsSets, dig: cv.digitInits() };
+  assert.equal(base.dig, 1, '建档时量过一次数字步进');
+  for (let i = 0; i < 1000; i++) assert.equal(m(T), 168);
+  for (let i = 0; i < 1000; i++) assert.equal(c.zuHudFitMeasurer(A)('x'), 12);
+  assert.equal(cv.log.fontSets, base.font, `1000＋1000 次同一字体：ctx.font 赋值停在建档时的 ${base.font} 次`);
+  assert.equal(cv.log.lsSets, base.ls, 'letterSpacing 同样不再赋值'); assert.equal(cv.digitInits(), 1, '不重复量数字步进');
+  assert.equal(cv.log.created, 1); assert.equal(cv.log.got, 1);
+  const mb = c.zuHudFitMeasurer(B), f0 = cv.log.fontSets, d0 = cv.digitInits();
+  for (let i = 0; i < 100; i++) { assert.equal(m(T), 168); assert.equal(mb(T), 224); }
+  assert.ok(cv.log.fontSets - f0 >= 200 && cv.log.fontSets - f0 <= 204, `交替 200 次：每次切换只赋一次字体（实际 ${cv.log.fontSets - f0} 次）`);
+  assert.equal(cv.digitInits(), d0, '切来切去不重量数字步进'); assert.equal(cv.log.created, 1, '不另建 canvas');
+});
+
+test('v874 降级路径（HUD-FONT-05）：没有 document、建不了 canvas、取不到 context、设字体抛异常或被忽略、没有 measureText——都返回 null、不缓存失败、不连带别的字体', () => {
+  const A = mkFont(12), Bogus = mkFont(16, { fam: 'Bogus' }), B = mkFont(16);
+  { const c = makeCtx(); assert.equal(c.zuHudFitMeasurer(A), null, '没有 document：null'); }
+  { const c = makeCtx(), cv = fakeCanvas(c, { noCreate: true });   // 建不了 canvas：null；环境恢复后能重试
+    assert.equal(c.zuHudFitMeasurer(A), null); cv.o.noCreate = false; assert.equal(c.zuHudFitMeasurer(A)('abcd'), 48); }
+  { const c = makeCtx(), cv = fakeCanvas(c); cv.o.getContext = l => (l.got === 1 ? null : cv.ctx);   // getContext 第一次给 null
+    assert.equal(c.zuHudFitMeasurer(A), null, '取不到 context：null'); assert.equal(c.zuHudFitMeasurer(A)('abcd'), 48, '下一次再取：恢复可用'); assert.equal(cv.log.created, 1, 'canvas 只建一次（取不到 context 不丢 canvas）'); assert.equal(cv.log.got, 2, '只重试了取 context'); }
+  { const c = makeCtx(), cv = fakeCanvas(c, { failFont: v => /Bogus/.test(v) }), a = c.zuHudFitMeasurer(A);   // 设字体抛异常
+    assert.equal(a('abcd'), 48); assert.equal(c.zuHudFitMeasurer(Bogus), null, '抛异常：null'); assert.equal(c.ZU_HUD_FIT.fonts[Bogus.key], undefined, '失败不进缓存');
+    assert.equal(c.ZU_HUD_FIT.act, null, '激活签名清空'); assert.equal(a('abcd'), 48, '不连带别的字体'); assert.equal(c.ZU_HUD_FIT.fonts[A.key] ? 1 : 0, 1, '别的字体的量尺还在'); }
+  { const c = makeCtx(), cv = fakeCanvas(c, { ignoreFont: v => /Bogus/.test(v) }), a = c.zuHudFitMeasurer(A);   // 赋值被引擎静默忽略：context 还停在上一套字体
+    assert.equal(c.zuHudFitMeasurer(Bogus), null, '回读对不上：不当成已激活'); assert.equal(c.ZU_HUD_FIT.fonts[Bogus.key], undefined, '失败不进缓存');
+    assert.equal(c.ZU_HUD_FIT.act, null, '激活签名清空'); assert.equal(a('abcd'), 48, '下一套字体照常激活'); }
+  { const c = makeCtx(), cv = fakeCanvas(c); cv.o.getContext = () => ({}); assert.equal(c.zuHudFitMeasurer(A), null, '没有 measureText：null');
+    cv.o.getContext = () => cv.ctx; assert.equal(c.zuHudFitMeasurer(A)('abcd'), 48, '之后取到能用的 context：恢复可用（不把没有 measureText 的对象留着）'); assert.equal(cv.log.created, 1, 'canvas 只建一次'); assert.equal(cv.log.got, 2, '只重试了取 context'); }
+  // 数字步进量到一半抛异常：交回 null、不进缓存，下一次照常
+  { const c = makeCtx(), cv = fakeCanvas(c), orig = cv.ctx.measureText.bind(cv.ctx); let k = 0;
+    cv.ctx.measureText = t => { if (t === '3' && k++ === 0) throw new Error('boom'); return orig(t); };
+    assert.equal(c.zuHudFitMeasurer(mkFont(12)), null, '数字步进中途抛异常：null'); assert.equal(Object.keys(c.ZU_HUD_FIT.fonts).length, 0, '不进缓存');
+    assert.equal(c.zuHudFitMeasurer(mkFont(12))('abcd'), 48, '下一次正常'); }
+  // 直接调早先拿到的量尺、这一次切不过去：交回 NaN（不拿别人的字体量出一个像样的数）
+  { const c = makeCtx(), cv = fakeCanvas(c), A = mkFont(12), B = mkFont(16); cv.o.ignoreFont = (v, k) => k >= 9 && /12px/.test(v);   // 前 8 次赋值（两套各建档 2 次＋四次切换）正常，之后 12px 的赋值被忽略
+    const ma = c.zuHudFitMeasurer(A), mb = c.zuHudFitMeasurer(B); assert.equal(ma('abcd'), 48); assert.equal(mb('abcd'), 64);
+    assert.equal(c.zuHudFitMeasurer(A)('abcd'), 48, '切回 A：正常'); assert.equal(mb('abcd'), 64, '切到 B：正常');
+    assert.ok(Number.isNaN(ma('abcd')), '再调 A、这次切不过去：交回 NaN'); assert.equal(c.ZU_HUD_FIT.act, null, '激活签名清空'); }
+  // 字距赋值被引擎忽略（context 还停在上一套字距）：交回 null
+  { const c = makeCtx(), cv = fakeCanvas(c), L0 = mkFont(12, { ls: '0px' }), L1 = mkFont(16, { ls: '1px' });
+    const m0 = c.zuHudFitMeasurer(L0), m1 = c.zuHudFitMeasurer(L1); assert.equal(m0('abcd'), 48); assert.equal(m1('abcd'), 68, '16px＋1px 字距');
+    cv.o.ignoreLs = v => v === '1px';   // 之后 1px 的字距赋值被忽略
+    assert.equal(m0('abcd'), 48, '切回 0px：正常');
+    assert.equal(c.zuHudFitMeasurer(L1), null, '再切 1px 时字距赋值被忽略、context 还停在 0px：交回 null'); assert.equal(c.ZU_HUD_FIT.act, null, '激活签名清空'); }
+  // 已建好的量尺：别的字体先上，轮到它时赋值被引擎忽略（context 还停在上一套）——切不过去就交回 null，不拿别人的字体量、不把量不了的结果带进适配
+  { const c = makeCtx(), cv = fakeCanvas(c), A = mkFont(12), B = mkFont(16); cv.o.ignoreFont = (v, k) => k >= 7 && /16px/.test(v);   // 前 6 次赋值（两套各建档 2 次＋各切换一次）都正常，之后 16px 的赋值被忽略
+    const ma = c.zuHudFitMeasurer(A), mb = c.zuHudFitMeasurer(B); assert.equal(ma('abcd'), 48); assert.equal(mb('abcd'), 64);
+    assert.equal(c.zuHudFitMeasurer(A)('abcd'), 48, '切回 A：正常');
+    assert.equal(c.zuHudFitMeasurer(B), null, '再切 B 时赋值被忽略：context 还停在 A 上，交回 null（不交出一个会按 A 的字体量的量尺）');
+    assert.equal(c.ZU_HUD_FIT.act, null, '激活签名清空'); assert.equal(c.ZU_HUD_FIT.fonts[B.key] ? 1 : 0, 1, 'B 的量尺本身还在缓存里（只是这次切不过去）');
+    assert.equal(c.zuHudFitMeasurer(A)('abcd'), 48, '下一套字体照常'); }
+});
+
+test('v874 宽度量化（HUD-FONT-04）：可用宽度按 0.5px 向下取整——不落同一格的相近宽度各算各的、窄的那份不超出自己；同一格共用一份结果，窄的也放得进', () => {
+  const c = makeCtx(), w = t => t.length * 7.17, NAME = 'Model-01-abcdefgh-flash';   // 「Model-01…flash」14 字符＝100.38px
+  const wide = c.zuHudFitName(w, NAME, 100.74, 'f'); assert.equal(wide, 'Model-01…flash', '可用 100.74：带型号的家族＋后缀放得下');
+  const narrow = c.zuHudFitName(w, NAME, 100.26, 'f');
+  assert.ok(narrow.length * 7.17 <= 100.26 + 1e-9, `可用 100.26：不能沿用 100.74 那份（100.38px 会超出 0.12px）——实际「${narrow}」`);
+  assert.equal(narrow, 'Model…flash');
+  // 同一格（向下取整后同一个键）里先宽后窄：窄的那份命中宽的那份算出的结果，也放得进——量化只进键、不进适配宽度时会沿用 100.38px 的那份、超出 0.37px
+  const cg = makeCtx();
+  assert.equal(cg.zuHudFitName(w, NAME, 100.49, 'f'), 'Model…flash', '可用 100.49 落在 100 的格（floor(200.98)＝200）：按 100 量');   // 命题里 100.38 > 100，所以是 Model…flash
+  const g2 = cg.zuHudFitName(w, NAME, 100.01, 'f'); assert.equal(g2, 'Model…flash', '同一格的 100.01 命中同一份结果：78.87px ≤ 100.01'); assert.ok(g2.length * 7.17 <= 100.01 + 1e-9);
+  let mc = 0; const cc = makeCtx(), wc = t => { mc++; return t.length * 7.17; };
+  cc.zuHudFitName(wc, NAME, 100.49, 'f'); const mc0 = mc; cc.zuHudFitName(wc, NAME, 100.01, 'f'); assert.equal(mc, mc0, '同一格的另一个宽度直接命中缓存，不再量');
+  const c2 = makeCtx();
+  assert.equal(c2.zuHudFitName(w, NAME, 100.26, 'f'), 'Model…flash'); assert.equal(c2.zuHudFitName(w, NAME, 100.74, 'f'), 'Model-01…flash', '反过来：先窄后宽，宽的那份按自己的宽度重算');
+  const c3 = makeCtx(), seen = [];
+  for (let i = 0; i < 400; i++) seen.push(c3.zuHudFitName(w, NAME, 60 + i * 0.497, 'f'));   // 宽度一路微变：缓存条数有界、每份都放得进
+  seen.forEach((t, i) => assert.ok(t.length * 7.17 <= 60 + i * 0.497 + 1e-9, `第 ${i + 1} 份「${t}」放得进自己的可用宽度 ${60 + i * 0.497}`));
+  assert.ok(Object.keys(c3.ZU_HUD_FIT.map).length <= c3.ZU_HUD_FIT_MAX, '宽度维度不把缓存撑爆');
+  // 整表适配里差异段、均衡截断按未量化的宽度量（它们不进名称缓存）：结果也都不超出
+  const mk = full => ({ full, el: { textContent: '', __zuHudFitDirty: false }, clip: { _c: false, classList: { contains() { return this._c; }, toggle(_, v) { this._c = v; } } } });
+  const fits = c3.zuHudFitApply(['deepseek-v4.1-flash-provider-a', 'deepseek-v4.2-flash-provider-a'].map(mk), 'f', w, 100.26);
+  for (const t of Object.values(fits)) assert.ok(t.length * 7.17 <= 100.26 + 1e-9, `「${t}」放得进 100.26`);
+});
+
+test('v874 生产路径（HUD-FONT-01／03）：图例 chip 与榜单两套字体交替适配（chips→榜单→chips→榜单）——量谁的名字时 context 里就是谁的字体，每份都放得进', () => {
+  const c = makeCtx(), cv = fakeCanvas(c);
+  const CHIP = { fontSize: '11px', fontWeight: '400', fontFamily: 'sans-serif', fontStyle: 'normal', letterSpacing: 'normal' }, RANK = { fontSize: '12px', fontWeight: '500', fontFamily: 'sans-serif', fontStyle: 'normal', letterSpacing: 'normal' };
+  c.getComputedStyle = el => (el && el.__cs) || RANK;   // 实测：chip 11px／400，榜单名 12px／500
+  /* 榜单桩：行宽 100.5 → 可用 100；图例桩：行宽可换、chip 与文字的 clientWidth 之差＝0 */
+  let rankW = 100.5, rankRows = [];
+  const rankRow = full => { const nameEl = { textContent: full, __cs: RANK }, fitEl = { textContent: '', __zuHudFitDirty: false }; const nm = { querySelector: s => (s === '.zu-hud-rk-name' ? nameEl : fitEl), classList: { contains: () => false, toggle() {} } }; Object.defineProperty(nm, 'clientWidth', { get: () => rankW }); return { nm, fitEl, full, nameEl }; };
+  const list = { querySelector: () => (rankRows[0] ? rankRows[0].nm.querySelector('.zu-hud-rk-name') : null), querySelectorAll: () => rankRows.map(r => r.nm) };
+  const chipRow = names => { const sps = names.map(full => ({ textContent: full, clientWidth: 0, __cs: CHIP })); const chips = sps.map(sp => ({ clientWidth: 0, querySelector: s => (s === 'span' ? sp : null), sp })); const row = { chips, querySelector: () => chips[0].querySelector('span'), querySelectorAll: () => chips }; let w = 600; Object.defineProperty(row, 'clientWidth', { get: () => w }); row.setW = v => { w = v; }; return row; };
+  const NAMES = ['deepseek-v4.1-flash-provider-a', 'deepseek-v4.2-flash-provider-a', 'GLM-5.3-FlashX', 'kimi-k3.1-pro-high'], WS = [600, 580, 560, 540], RS = [100.5, 110.5, 120.5, 96.5];   // 每轮图例行宽与榜单行宽都换：每一轮都有不命中缓存的量
+  const fontsSeen = (from) => [...new Set(cv.log.fontAt.slice(from))];
+  let mark = cv.log.fontAt.length;
+  for (const round of [0, 1, 2, 3]) {
+    // 每轮：图例集合换一批（新名字不命中缓存）、榜单签名换一次——顺序同 zuHudSync：先 chips 后榜单
+    const row = chipRow(NAMES.slice(round % 2, round % 2 + 2)); row.setW(WS[round]); rankRows = NAMES.map(rankRow); rankW = RS[round];
+    const cAvail = Math.floor((Math.min(230, WS[round] * 0.32) - 0.5) * 2) / 2, rAvail = rankW - 0.5;
+    mark = cv.log.fontAt.length; c.zuHudFitChips(row, 'chip-sig-' + round, 'env');
+    const chipFonts = fontsSeen(mark);
+    assert.ok(chipFonts.length > 0 && chipFonts.every(f => f === 'normal 400 11px sans-serif'), `第 ${round + 1} 轮：量 chip 名字时 context 里是 chip 自己的字体（实际 ${chipFonts.join(' ／ ')}）`);
+    /* 等价性：同一套适配算法（含消歧）喂「按 chip 字体独立算的量尺」，结果应与生产量尺逐枚相同——不同即说明生产量尺量 chip 时用了别的字体 */
+    const stub = full => ({ full, el: { textContent: '', __zuHudFitDirty: false }, clip: null }), refChip = x => refWidth(x, 11, 400);
+    const refFits = c.zuHudFitApply(row.chips.map(ch => stub(ch.sp.__zuHudFull)), 'ref-chip', refChip, cAvail);
+    for (const ch of row.chips) { const t = ch.sp.textContent; assert.ok(refWidth(t, 11, 400) <= cAvail + 1e-9, `chip「${t}」按 chip 字体放得进`); assert.equal(t, refFits[ch.sp.__zuHudFull], `chip「${t}」＝按 chip 字体独立跑同一套适配的结果`); }
+    mark = cv.log.fontAt.length; c.zuHudFitNames(list, 'rank-sig-' + round, 'set-' + round, false, 'env');
+    const rankFonts = fontsSeen(mark);
+    assert.ok(rankFonts.every(f => f === 'normal 500 12px sans-serif'), `第 ${round + 1} 轮：量榜单名字时 context 里是榜单的字体（实际 ${rankFonts.join(' ／ ')}）`);
+    const refRank = c.zuHudFitApply(rankRows.map(r => stub(r.full)), 'ref-rank', x => refWidth(x, 12, 500), rAvail);
+    for (const r of rankRows) { const t = r.fitEl.textContent || r.full; assert.ok(refWidth(t, 12, 500) <= rAvail + 1e-9, `榜单「${t}」按榜单字体放得进`); assert.equal(t, refRank[r.full], `榜单「${t}」＝按榜单字体独立跑同一套适配的结果`); }
+  }
+  assert.equal(cv.log.created, 1, '两套字体共用一块 canvas');
+});
+
+test('v874 榜单重建后缓存的行节点已脱离文档（同一次同步里重入重建、签名相同）：不能只看签名跳过——重收新节点、把适配文本落上去，且不重量', () => {
+  const c = makeCtx(); let mt = 0, cw = 0;
+  const ctx = { font: '', letterSpacing: '0px', measureText: t => { mt++; return { width: Array.from(t).length * 7 }; } };
+  c.document = { createElement: () => ({ getContext: () => ctx }) };
+  c.getComputedStyle = () => ({ fontSize: '12px', fontFamily: 'sans', fontStyle: 'normal', letterSpacing: '0px', fontWeight: '500' });
+  let dom = [];
+  const mkRow = full => { const nameEl = { textContent: full }, fitEl = { textContent: '', __zuHudFitDirty: false }; const row = { full, nameEl, fitEl };
+    row.nm = { querySelector: s => (s === '.zu-hud-rk-name' ? nameEl : fitEl), classList: { _c: false, contains() { return this._c; }, toggle(_, v) { this._c = v; } } };
+    Object.defineProperty(row.nm, 'clientWidth', { get() { cw++; return 60; } });   // 可用 59.5：每字符 7px 放 8 个字符，两个 deepseek 都得适配
+    Object.defineProperty(row.nm, 'isConnected', { get() { return dom.indexOf(row) >= 0; } });
+    return row; };
+  const A = mkRow('deepseek-v4.1-flash'), B = mkRow('deepseek-v4.2-flash'); dom = [A, B];
+  const list = { querySelector: () => dom[0].nm.querySelector('.zu-hud-rk-name'), querySelectorAll: () => dom.map(r => r.nm) };
+  c.zuHudFitNames(list, 'sig1', 'set1', false, 'env1');
+  const tA = A.fitEl.textContent, tB = B.fitEl.textContent, m0 = mt;
+  assert.ok(tA && tA !== A.full && tB !== tA, `前提：两个 deepseek 都被适配且互不相同（${tA}｜${tB}）`);
+  const w0 = cw; c.zuHudFitNames(list, 'sig1', 'set1', false, 'env1');
+  assert.equal(cw, w0, '前提：同签名、节点没换——不读行宽'); assert.equal(mt, m0, '前提：不重量');
+  // 重建：同一次同步里重入重建，外层又换了一批节点；签名没变
+  const A2 = mkRow('deepseek-v4.1-flash'), B2 = mkRow('deepseek-v4.2-flash'); dom = [A2, B2];
+  c.zuHudFitNames(list, 'sig1', 'set1', false, 'env1');
+  assert.deepEqual([A2.fitEl.textContent, B2.fitEl.textContent], [tA, tB], '新节点得到同一份适配文本（不是空着留给样式硬裁）');
+  assert.equal(list.__zuHudFitRows[0].nm, A2.nm, '行节点缓存指向新节点');
+  assert.equal(mt, m0, '复用记住的方案落字，不重量');
+});
+
+test('v874 共享 canvas 被外部重置、context 被换成新实例（HUD-FONT-03）：激活签名不能跟着脱节——量之前回读发现字体或字距变了就重新激活，context 换了也跟着走', () => {
+  const c = makeCtx(), cv = fakeCanvas(c), A = mkFont(12), B = mkFont(16), m = c.zuHudFitMeasurer(A), n = c.zuHudFitMeasurer(B);
+  assert.equal(n('abcd'), 64);
+  // 模拟 canvas 被外部重置（此刻激活签名仍记着 B）：两种动法分开验，免得一种核对替另一种挡住
+  cv.ctx.font = '10px sans-serif';   // 只有字体被动了（字距没动）
+  assert.equal(n('abcd'), 64, '字体被动：量之前回读发现就切回自己的字体'); assert.equal(cv.ctx.font, B.css, 'context 重新激活成 B');
+  cv.ctx.letterSpacing = '3px';   // 只有字距被动了（字体没动）
+  assert.equal(n('abcd'), 64, '字距被动了：同样发现并恢复'); assert.equal(cv.ctx.letterSpacing, '0px');
+  const f0 = cv.log.fontSets, l0 = cv.log.lsSets;
+  for (let i = 0; i < 50; i++) assert.equal(n('abcd'), 64);
+  assert.equal(cv.log.fontSets, f0, '回读核对不产生赋值：没被外部动过时连续量 50 次零赋值'); assert.equal(cv.log.lsSets, l0);
+  // context 被换成新实例（旧闭包跟着当前 context 走）
+  const cv2 = fakeCanvas(c); c.ZU_HUD_FIT.ctx = cv2.ctx;
+  assert.equal(m('abcd'), 48, '旧量尺在新 context 上照常按自己的字体量'); assert.equal(cv2.ctx.font, A.css, '新 context 被激活成 A 的字体');
+  assert.equal(c.zuHudFitMeasurer(B)('abcd'), 64, '从入口再取 B 的量尺：切到 B'); assert.equal(cv2.ctx.font, B.css);
+});
+
+test('v874 榜单序号列各档字号下同宽（HUD-FONT-04 可用宽度口径）：.zu-hud-rk-em 的宽度取「14px 与两位数字宽」的较大者，不随序号位数变（VM 层钉样式串；真实布局行为由 overlay-hud-browser 的「v874 」用例验：默认档 14px、大字号 17px、各行同宽）', () => {
+  const c = makeCtx();
+  assert.match(c.zuHudCss(), /\.zu-perf-hud \.zu-hud-rk-em\{[^}]*flex:0 0 max\(14px,2ch\)[^}]*\}/, '序号格：max(14px, 2ch)——默认档仍是 14px，大字号下跟着两位数变宽、所有行一致（写死 14px 时两位数会把这一行撑宽，名字格比别的行窄）');
+});
+
+test('v874 量尺切不过去的那一次（量回 NaN）名称不适配、返回全名交给样式兜底，结果不进缓存——量尺恢复后同一个键重新算出正确结果', () => {
+  const c = makeCtx(); let nan = true;
+  const flaky = t => (nan ? NaN : t.length * 7);
+  const out1 = c.zuHudFitName(flaky, 'deepseek-v4.1-flash', 60, 'k');
+  assert.equal(out1, 'deepseek-v4.1-flash', '量不了：不适配，返回全名（显示交给样式的尾部省略号兜底）');
+  assert.equal(Object.keys(c.ZU_HUD_FIT.map).length, 0, '失败结果不进缓存（否则「…」会被当成正常结果一直复用）');
+  nan = false;
+  const out2 = c.zuHudFitName(flaky, 'deepseek-v4.1-flash', 60, 'k');
+  assert.notEqual(out2, '\u2026', '量尺恢复后同一个键重新算'); assert.ok(out2.length * 7 <= 60, `「${out2}」放得进`);
+  assert.equal(Object.keys(c.ZU_HUD_FIT.map).length, 1, '这次的结果正常进缓存');
+});
+
+test('v874 图例行换节点后作废适配签名（与榜单的行节点守卫同源）：innerHTML 换节点之后紧跟清空适配签名，重入返回后外层的新 chip 不会被跳过（VM 层钉源码顺序；重入的真实行为由 overlay-hud-browser 的「v874 」用例「点图例 chip」一步验）', () => {
+  assert.match(ui, /f\.modelsLine\.innerHTML = zuHudLegendHtml\(m\);\s*\n\s*f\.modelsLine\.__zuHudFitSig = "";/, '换节点之后紧跟作废适配签名（行为由 overlay-hud-browser 的「v874 」用例「点图例 chip」一步验）');
+});
+
+test('v874 量回非有限值（NaN／undefined／Infinity）一律不适配、返回全名且不进缓存；整表适配量到非有限值时不记方案、不记签名，量尺恢复后重新定方案', () => {
+  for (const val of [NaN, undefined, Infinity, -Infinity, '12']) {
+    const c = makeCtx(); let bad = true;
+    const flaky = t => (bad ? val : t.length * 7);
+    assert.equal(c.zuHudFitName(flaky, 'deepseek-v4.1-flash', 60, 'k'), 'deepseek-v4.1-flash', `量回 ${String(val)}：不适配、返回全名`);
+    assert.equal(Object.keys(c.ZU_HUD_FIT.map).length, 0, `量回 ${String(val)}：不进缓存`);
+  }
+  // 整表：量到非有限值的那一拍不把「全名」记成方案；量尺恢复后同一个行集合重新定方案（不是按旧方案落全名）
+  const c = makeCtx(); let mt = 0, bad = true;
+  const ctx = { font: '', letterSpacing: '0px', measureText: t => { mt++; return { width: bad ? NaN : Array.from(t).length * 7 }; } };
+  c.document = { createElement: () => ({ getContext: () => ctx }) };
+  c.getComputedStyle = () => ({ fontSize: '12px', fontFamily: 'sans', fontStyle: 'normal', letterSpacing: '0px', fontWeight: '500' });
+  const mkRow = full => { const nameEl = { textContent: full }, fitEl = { textContent: '', __zuHudFitDirty: false }; const row = { full, nameEl, fitEl };
+    row.nm = { isConnected: true, querySelector: s => (s === '.zu-hud-rk-name' ? nameEl : fitEl), classList: { _c: false, contains() { return this._c; }, toggle(_, v) { this._c = v; } } };
+    Object.defineProperty(row.nm, 'clientWidth', { get: () => 60 }); return row; };
+  const rows = ['deepseek-v4.1-flash', 'deepseek-v4.2-flash'].map(mkRow);
+  const list = { querySelector: () => rows[0].nm.querySelector('.zu-hud-rk-name'), querySelectorAll: () => rows.map(r => r.nm) };
+  c.zuHudFitNames(list, 'sig1', 'set1', false, 'env1');
+  assert.equal(list.__zuHudFitPlan, undefined, '量到非有限值：不记方案'); assert.equal(list.__zuHudFitSig, '', '不记签名');
+  assert.equal(rows[0].fitEl.textContent, '', '这一拍留给样式的尾部省略号兜底（不写适配文本）');
+  const m0 = mt; bad = false;
+  c.zuHudFitNames(list, 'sig1', 'set1', false, 'env1');
+  assert.ok(mt > m0, '量尺恢复后重新量'); assert.ok(rows[0].fitEl.textContent && rows[0].fitEl.textContent !== rows[0].full && rows[0].fitEl.textContent.length * 7 <= 59.5, `落了适配文本（${rows[0].fitEl.textContent}）`);
+  assert.ok(list.__zuHudFitPlan && list.__zuHudFitPlan.fits[rows[0].full] === rows[0].fitEl.textContent, '方案记住了');
+  // 图例同理：量到非有限值的那一拍不记签名、不写适配文本；量尺恢复后重新适配并记签名
+  const FULL = 'deepseek-v4.2-flash-provider-a', sp = { __zuHudFull: FULL, textContent: FULL, clientWidth: 0 }, chip = { clientWidth: 0, querySelector: s => (s === 'span' ? sp : null) };
+  const line = { clientWidth: 600, querySelector: s => (s === '.zu-hud-chip span' ? sp : null), querySelectorAll: s => (s === '.zu-hud-chip' ? [chip] : []) };
+  bad = true; c.zuHudFitChips(line, 'csig1', 'env1');
+  assert.equal(sp.textContent, FULL, '图例：量到非有限值的那一拍不写适配文本'); assert.equal(line.__zuHudFitSig, '', '图例：不记签名');
+  bad = false; c.zuHudFitChips(line, 'csig1', 'env1');
+  assert.ok(sp.textContent !== FULL && sp.textContent.length * 7 <= Math.floor((Math.min(230, 600 * 0.32) - 0.5) * 2) / 2, `图例：量尺恢复后落了适配文本（${sp.textContent}）`); assert.ok(line.__zuHudFitSig, '图例：记签名');
+});
+
+test('v874 量尺取不到的那一拍不记适配签名、行宽为 0 时清签名、连置位都被忽略时不建档——恢复后同一个签名重做', () => {
+  // 连置位都被引擎忽略：不建档、不进缓存、不把停在上一套字体的回读当成成功
+  { const c = makeCtx(), cv = fakeCanvas(c); cv.o.ignoreFont = () => true;
+    assert.equal(c.zuHudFitMeasurer(mkFont(12)), null, '置位没生效：null'); assert.equal(Object.keys(c.ZU_HUD_FIT.fonts).length, 0, '不进缓存'); assert.equal(c.ZU_HUD_FIT.act, null); }
+  // 榜单：量尺取不到（这一拍切不过去）→ 签名不记；量尺恢复后同一个签名重做
+  { const c = makeCtx(), cv = fakeCanvas(c), cs = { fontSize: '12px', fontFamily: 'sans', fontStyle: 'normal', letterSpacing: '0px', fontWeight: '500' }; styled(c, cs);
+    const row = full => { const nameEl = { textContent: full }, fitEl = { textContent: '', __zuHudFitDirty: false }; const nm = { isConnected: true, querySelector: s => (s === '.zu-hud-rk-name' ? nameEl : fitEl), classList: { _c: false, contains() { return this._c; }, toggle(_, v) { this._c = v; } } }; Object.defineProperty(nm, 'clientWidth', { configurable: true, get: () => 60 }); return { nm, fitEl, full }; };
+    const hiddenRow = full => { const r = row(full); let w = 0; Object.defineProperty(r.nm, 'clientWidth', { configurable: true, get: () => w }); r.show = () => { w = 60; }; return r; };   // 起初藏着（行宽 0）
+    const A = row('deepseek-v4.1-flash'), B = row('deepseek-v4.2-flash'), rows = [A, B];
+    const list = { querySelector: () => A.nm.querySelector('.zu-hud-rk-name'), querySelectorAll: () => rows.map(r => r.nm) };
+    cs.fontSize = '16px'; c.zuHudFitMeasurer(c.zuHudFitFont({}, 500)); cs.fontSize = '12px';   // 先建一套别的字体，让 context 停在它上
+    cv.o.ignoreFont = (v, k) => k >= 4 && /12px/.test(v);   // 榜单量尺还没建档：建档的置位是第 3 次、正式赋值是第 4 次——第 4 次被忽略，回读停在置位值上
+    c.zuHudFitNames(list, 'sig1', 'set1', false, 'env1');
+    assert.equal(list.__zuHudFitSig, undefined, '量尺取不到：签名不记'); assert.equal(A.fitEl.textContent, '', '不写适配文本（样式兜底）');
+    cv.o.ignoreFont = null; c.zuHudFitNames(list, 'sig1', 'set1', false, 'env1');
+    assert.ok(list.__zuHudFitSig && A.fitEl.textContent && A.fitEl.textContent !== A.full, `量尺恢复后同一个签名重做（${A.fitEl.textContent}）`);
+    // 图例同理：量尺取不到的那一拍不记签名，恢复后同一个签名重做
+    { const FULL = 'deepseek-v4.2-flash-provider-a', sp = { __zuHudFull: FULL, textContent: FULL, clientWidth: 0 }, chip = { clientWidth: 0, querySelector: q => (q === 'span' ? sp : null) };
+      const line = { clientWidth: 600, querySelector: q => (q === '.zu-hud-chip span' ? sp : null), querySelectorAll: q => (q === '.zu-hud-chip' ? [chip] : []) };
+      cs.fontSize = '11px'; cs.fontWeight = '400';   // chip 字体与榜单不同：另建一套量尺（置位是第 7 次、正式赋值是第 8 次）
+      cv.o.ignoreFont = (v, k) => k >= 8 && /11px/.test(v);
+      c.zuHudFitChips(line, 'csig1', 'env1');
+      assert.equal(line.__zuHudFitSig, undefined, '图例：量尺取不到的那一拍签名不记'); assert.equal(sp.textContent, FULL, '不写适配文本');
+      cv.o.ignoreFont = null; c.zuHudFitChips(line, 'csig1', 'env1');
+      assert.ok(line.__zuHudFitSig && sp.textContent !== FULL, `图例：恢复后同一个签名重做（${sp.textContent}）`); }
+    // 行节点被换过、签名没变、而那一刻榜单还藏着（行宽 0）：签名清空，显示后才适配
+    const A2 = hiddenRow('deepseek-v4.1-flash'), B2 = hiddenRow('deepseek-v4.2-flash'); rows.splice(0, 2, A2, B2); A.nm.isConnected = false; B.nm.isConnected = false;
+    c.zuHudFitNames(list, 'sig1', 'set1', false, 'env1');
+    assert.equal(list.__zuHudFitSig, '', '藏着的那一拍：签名清空'); assert.equal(list.__zuHudFitRows[0].nm, A2.nm, '行节点已重收成新节点');
+    A2.show(); B2.show();
+    c.zuHudFitNames(list, 'sig1', 'set1', false, 'env1');
+    assert.ok(A2.fitEl.textContent && A2.fitEl.textContent !== A2.full, `显示后重新适配（${A2.fitEl.textContent}）`);
+  }
+});
+
+test('v874 中途才量回 NaN（前几次量得数、之后非有限）：无论从第几次开始量不了，都不适配、不进缓存——含只有家族收缩的二分探针量到非有限值的情形', () => {
+  const NAME = 'deepseek-v4.1-flash';
+  for (const avail of [200, 60, 45, 30, 20]) {
+    const c0 = makeCtx(); let total = 0; c0.zuHudFitName(t => { total++; return t.length * 7; }, NAME, avail, 'k');   // 正常量尺下这次适配一共量几次
+    assert.ok(total >= 1, '前提：至少量一次');
+    for (let upto = 0; upto < total; upto++) {   // 第 upto＋1 次起量不了
+      const c = makeCtx(); let n = 0;
+      const flaky = t => (++n <= upto ? t.length * 7 : NaN);
+      const out = c.zuHudFitName(flaky, NAME, avail, 'k');
+      assert.ok(n > upto, `可用 ${avail}、第 ${upto + 1} 次起量不了：确实量到了（共 ${n} 次）`);
+      assert.equal(out, NAME, `可用 ${avail}、第 ${upto + 1} 次起量不了：返回全名（实际「${out}」）`);
+      assert.equal(Object.keys(c.ZU_HUD_FIT.map).length, 0, `可用 ${avail}、第 ${upto + 1} 次起量不了：不进缓存`);
+    }
+    for (let a = 0; a < total; a++) for (let b = a; b < total; b++) {   // 任意一段（第 a＋1 到 b＋1 次）量不了、其余正常：量到过非有限值就不算数
+      const c = makeCtx(); let n = 0;
+      const flaky = t => { const i = n++; return (i >= a && i <= b) ? NaN : t.length * 7; };
+      const out = c.zuHudFitName(flaky, NAME, avail, 'k');
+      assert.equal(out, NAME, `可用 ${avail}、第 ${a + 1}–${b + 1} 次量不了：返回全名（实际「${out}」）`);
+      assert.equal(Object.keys(c.ZU_HUD_FIT.map).length, 0, `可用 ${avail}、第 ${a + 1}–${b + 1} 次量不了：不进缓存`);
+    }
+  }
+});
+
+test('v874 量尺量的时候抛异常（建档之后）：闭包交回 NaN、不适配不缓存、不往上冒；图例「空签名」「没有 chip」两条提前返回分支照样清签名', () => {
+  // 建档之后 measureText 抛：闭包交回 NaN → 名称不适配、返回全名、不进缓存；抛完恢复后照常
+  { const c = makeCtx(), cv = fakeCanvas(c), orig = cv.ctx.measureText.bind(cv.ctx); let boom = false;
+    cv.ctx.measureText = t => { if (boom) throw new Error('boom'); return orig(t); };
+    const m = c.zuHudFitMeasurer(mkFont(12)); assert.equal(typeof m, 'function'); assert.equal(m('abcd'), 48);
+    boom = true; assert.ok(Number.isNaN(m('abcd')), '量的时候抛了：交回 NaN');
+    assert.equal(c.zuHudFitName(m, 'deepseek-v4.1-flash', 60, 'k'), 'deepseek-v4.1-flash', '不适配、返回全名'); assert.equal(Object.keys(c.ZU_HUD_FIT.map).length, 0, '不进缓存');
+    boom = false; assert.equal(m('abcd'), 48, '恢复后照常'); assert.ok(c.zuHudFitName(m, 'deepseek-v4.1-flash', 60, 'k') !== 'deepseek-v4.1-flash', '恢复后正常适配'); }
+  // 图例：空签名、没有 chip——两条提前返回分支都清签名（否则之后同一个签名会被当成已适配）
+  { const c = makeCtx(); const line = { __zuHudFitSig: 'old', querySelector: () => null, querySelectorAll: () => [] };
+    c.zuHudFitChips(line, 'sig', 'env'); assert.equal(line.__zuHudFitSig, '', '没有 chip：清签名');
+    line.__zuHudFitSig = 'old'; c.zuHudFitChips(line, '', 'env'); assert.equal(line.__zuHudFitSig, '', '空签名：清签名'); }
+});
