@@ -314,8 +314,10 @@ class DiagCliTests(unittest.TestCase):
         con.close()
 
     def test_envelope_13_rules_and_insufficient_honesty(self):
-        """T26：信封 13 规则齐全、形状统一；D06/D12 诚实 insufficient；时移后窗口有数据，
-        规则吃到真实 n（非全 insufficient 的形状测试）。"""
+        """T26：信封 13 个规则 id 齐全、形状统一；D06/D12 诚实 insufficient；时移后窗口有数据，
+        规则吃到真实 n（非全 insufficient 的形状测试）。WDA-412 后 session a 有 first_token
+        （6 样本）与 start（w3 无首字回退，1 样本）两个可比组：组级规则 D01/D02/D10/D11
+        每组一条 → 2×4＋9 条全局规则 = 17 条实例。"""
         db = fx.build(self.dir / "full", "full")
         self._shift_to_now(db)
         body = json.dumps({"schema_version": 1, "scope": {"kind": "session", "session_id": fx.SID["a"]},
@@ -325,7 +327,21 @@ class DiagCliTests(unittest.TestCase):
         env = json.loads(out.stdout)
         self.assertEqual((env["op"], env["ok"]), ("diagnostics", True))
         rules = env["data"]["rules"]
-        self.assertEqual([r["rule_id"] for r in rules], ["D%02d" % i for i in range(1, 14)], "13 规则按序齐全")
+        # 组级规则每组一条（样本多组在前）：D01/D02/D10/D11 ×（first_token＋start 两组）
+        # ＋D03–D09/D12/D13 全局各一条；13 个规则 id 仍齐全有序
+        self.assertEqual([r["rule_id"] for r in rules],
+                         ["D01", "D01", "D02", "D02", "D03", "D04", "D05", "D06", "D07",
+                          "D08", "D09", "D10", "D10", "D11", "D11", "D12", "D13"],
+                         "13 规则 id 按序齐全，组级规则每组一条（WDA-412 后 session a 两组）")
+        d01s = [r for r in rules if r["rule_id"] == "D01"]
+        self.assertEqual([(r["scope"]["group"]["window_from"], r["n"], r["baseline_n"]) for r in d01s],
+                         [("first_token", 3, 0), ("start", 0, 0)],
+                         "D01 n 只数带首字样本：first_token 组 w1/w2/live1=3；start 组只有无首字的 w3 → 0")
+        sg = next(r for r in d01s if r["scope"]["group"]["window_from"] == "start")
+        self.assertEqual((sg["scope"]["group"]["provider_id"], sg["scope"]["group"]["model_id"],
+                          sg["scope"]["group"]["source"], sg["scope"]["group"]["is_child"]),
+                         (fx.PROVIDER, fx.FAST, "main", False), "start 组＝w3 所在可比组")
+        self.assertEqual(sg["evidence_status"], "insufficient")
         for r in rules:
             for key in ("rule_id", "rule_version", "severity", "evidence_status", "scope", "window",
                         "baseline_window", "n", "baseline_n", "coverage", "observed", "threshold",

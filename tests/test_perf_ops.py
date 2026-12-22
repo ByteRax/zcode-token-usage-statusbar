@@ -334,23 +334,30 @@ class PerfHistoryTests(EnvCase):
         env = self.query("history", {"scope": {"kind": "session", "session_id": fx.SID["a"]}})
         buckets = env["data"]["buckets"]
         self.assertEqual([(b["day"], b["window_from"], b["source"]) for b in buckets],
-                         [("2025-12-17", "first_token", "main")],
-                         "桶键 (day, provider_id, model_id, window_from, source) 升序"
-                         "（w3 回退 started 窗后并入 first_token 桶，2026-12-18 前单列 window_from=None 桶）")
+                         [("2025-12-17", "first_token", "main"), ("2025-12-17", "start", "main")],
+                         "桶键 (day, provider_id, model_id, window_from, source) 升序——窗口方法按实际选窗："
+                         "w3 无首字回退 started 窗，单列 start 桶（2026-12-18 前是 window_from=None 桶；"
+                         "12-18 起曾被误标成 first_token 并入首字窗桶，WDA-412）")
         main = buckets[0]
-        self.assertEqual(main["requests"], 7)
-        self.assertEqual((main["completed"], main["error"], main["cancelled"]), (7, 0, 0))
-        self.assertEqual(main["eligible"], 7)
-        self.assertEqual(main["output_tokens"], 6600, "只累加 eligible 行")
-        self.assertEqual(main["gen_ms"], 64100)
-        self.assertEqual(main["weighted_tps"]["value"], 6600 * 1000.0 / 64100)
+        self.assertEqual(main["requests"], 6)
+        self.assertEqual((main["completed"], main["error"], main["cancelled"]), (6, 0, 0))
+        self.assertEqual(main["eligible"], 6)
+        self.assertEqual(main["output_tokens"], 6300, "只累加 eligible 行（6600 − w3 的 300）")
+        self.assertEqual(main["gen_ms"], 54100)   # 64100 − w3 回退窗的 10000
+        self.assertEqual(main["weighted_tps"]["value"], 6300 * 1000.0 / 54100)
         self.assertEqual(main["ttft"], {"n": 3, "sum_ms": 2900}, "ttft 只统计 >0 的首字值")
-        self.assertEqual(main["retries"], {"with_retries": 0, "known": 7})
+        self.assertEqual(main["retries"], {"with_retries": 0, "known": 6})
         self.assertEqual(main["from_ms"] + zusage._PERF_DAY_MS, main["until_ms"])
         wtps = main["weighted_tps"]
         self.assertEqual(sorted(wtps), ["accuracy", "method", "n", "unit", "value"],
                          "aggregates_only：日级不输出分位与 reason（§2.2 的形状）")
         self.assertEqual((wtps["method"], wtps["accuracy"]), ("derived_token_window", "derived"))
+        start = buckets[1]
+        self.assertEqual((start["requests"], start["completed"], start["eligible"], start["output_tokens"], start["gen_ms"]),
+                         (1, 1, 1, 300, 10000), "start 桶只有 w3：300tok / (30000−20000)ms")
+        self.assertEqual(start["weighted_tps"]["value"], 30.0)
+        self.assertEqual(start["ttft"], {"n": 0, "sum_ms": 0}, "回退窗行没有首字，ttft 不计")
+        self.assertEqual(start["retries"], {"with_retries": 0, "known": 1})
         self.assertEqual(env["data"]["aggregates_only"], True)
         self.assertIsNone(env["next_cursor"])
         self.assertEqual(env["coverage"]["truncated"], False)
@@ -451,26 +458,46 @@ class PerfModelsTests(EnvCase):
         self.use_db("full")
         env = self.query("models", {"scope": {"kind": "session", "session_id": fx.SID["a"]}})
         g = next(g for g in env["data"]["groups"] if g["window_from"] == "first_token")
-        self.assertEqual(g["n"], 7)   # w3 回退窗口后并入 FAST 组
+        # WDA-412：w3 无首字回退 started 窗后单列 start 组，首字窗组只剩 w1/w2/p1/p2/m1/live1
+        self.assertEqual(g["n"], 6)
         self.assertEqual(g["tps"]["p50"]["reason"], "insufficient_samples", "p50 需 n≥10")
         self.assertIsNone(g["tps"]["p50"]["value"])
-        self.assertEqual(g["tps"]["weighted"]["value"], 6600 * 1000.0 / 64100,
-                         "加权不受分位门槛限制")
+        self.assertEqual(g["tps"]["weighted"]["value"], 6300 * 1000.0 / 54100,
+                         "加权不受分位门槛限制（Σout=6300，Σgen=10000+2000+15000+15000+8000+4100）")
         self.assertEqual(g["ttft_ms"]["p50"]["reason"], "insufficient_samples")
+        # start 组只有 w3：300tok / (30000−20000)ms → 加权 30.0；n=1 远不足任何分位门槛
+        s = next(g for g in env["data"]["groups"] if g["window_from"] == "start")
+        self.assertEqual((s["provider_id"], s["model_id"], s["source"]),
+                         (fx.PROVIDER, fx.FAST, "main"))
+        self.assertEqual(s["n"], 1)
+        self.assertEqual(s["tps"]["weighted"]["value"], 30.0)
+        self.assertEqual(s["tps"]["p50"]["reason"], "insufficient_samples")
+        self.assertEqual(s["ttft_ms"]["p50"]["reason"], "no_samples",
+                         "回退窗行没有首字，ttft 样本为空（0 样本→no_samples，n<10→insufficient_samples）")
 
     def test_mixed_variant_two_model_groups_sorted(self):
         self.use_db("mixed")
         env = self.query("models", {"scope": {"kind": "session", "session_id": fx.SID["mix"]}})
         groups = env["data"]["groups"]
         self.assertEqual([g["model_id"] for g in groups], sorted(g["model_id"] for g in groups))
-        by_model = {g["model_id"]: g for g in groups}
-        # Mix-A：11 条 eligible（mx0 20 t/s＋mx1..5、mx10..14，tps=100+2.5i）；Mix-B：4 条（mx6..9）
-        a, b = by_model[fx.MIX_A], by_model[fx.MIX_B]
-        self.assertEqual((a["n"], b["n"]), (11, 4))
+        # WDA-412 后 mx0（无首字回退 started 窗）单列 Mix-A 的 start 组：组键
+        # (provider_id, model_id, window_from, source) 升序 → 三个组
+        self.assertEqual([(g["model_id"], g["window_from"]) for g in groups],
+                         [(fx.MIX_A, "first_token"), (fx.MIX_A, "start"),
+                          (fx.MIX_B, "first_token")])
+        by_group = {(g["model_id"], g["window_from"]): g for g in groups}
+        # Mix-A 首字窗：10 条 eligible（mx1..5、mx10..14，tps=100+2.5i）；Mix-B：4 条（mx6..9）
+        a, b = by_group[(fx.MIX_A, "first_token")], by_group[(fx.MIX_B, "first_token")]
+        self.assertEqual((a["n"], b["n"]), (10, 4))
         self.assertEqual(a["tps"]["p50"]["value"], sorted(
-            [20.0] + [100.0 + 2.5 * i for i in (1, 2, 3, 4, 5, 10, 11, 12, 13, 14)])[5],
-            "最近秩 P50＝第 ceil(11·0.5)=6 个（未取整的原始 tps）")
+            [100.0 + 2.5 * i for i in (1, 2, 3, 4, 5, 10, 11, 12, 13, 14)])[4],
+            "最近秩 P50＝第 ceil(10·0.5)=5 个（未取整的原始 tps）")
         self.assertEqual(b["tps"]["p50"]["reason"], "insufficient_samples")
+        # start 组只有 mx0：100tok / 5s → 加权 20.0；n=1 不出分位
+        s = by_group[(fx.MIX_A, "start")]
+        self.assertEqual(s["n"], 1)
+        self.assertEqual(s["tps"]["weighted"]["value"], 20.0)
+        self.assertEqual(s["tps"]["p50"]["reason"], "insufficient_samples")
 
     def test_group_cap_sixty_four(self):
         db = self.use_db("empty")

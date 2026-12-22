@@ -240,6 +240,13 @@ class PerfPureFunctionTests(unittest.TestCase):
         m = zusage._perf_request_metrics(base, covers)
         self.assertEqual((m["eligible"], m["ineligible_reason"], m["window_from"]), (True, None, "first_token"))
         self.assertEqual((m["gen_ms"], m["tps"], m["method"], m["accuracy"]), (900, 555.6, "derived_token_window", "derived"))
+        # WDA-412：无首字回退 started 窗的行，窗口方法如实标 start（此前误标 first_token，回退行被混进
+        # 首字窗分组——ADR-P08：窗口方法入组键）。首字缺失、0、负值都算无首字。
+        for ft in (None, 0, -1):
+            fb = zusage._perf_request_metrics(dict(base, first_token_at=ft, time_to_first_token_ms=None), covers)
+            self.assertEqual((fb["gen_ms"], fb["window_from"], fb["tps"], fb["ttft_ms"]), (1000, "start", 500.0, None), repr(ft))
+        # 首字有效且非思考：仍是首字窗（900ms）
+        self.assertEqual(zusage._perf_request_metrics(base, covers)["window_from"], "first_token")
 
         def reason(**kw):
             row = dict(base)
@@ -405,16 +412,19 @@ class PerfSnapshotFixtureTests(EnvCase):
         self.use_db("full")
         snap = zusage._perf_snapshot(zusage.default_context("zcode"), fx.SID["a"])
         trend = snap["data"]["trend"]
-        self.assertEqual(trend["n"], 7)
+        # WDA-412：w3 无首字回退 started 窗后 window_from 标 "start"，单列 start 可比组；
+        # 趋势取最新可评请求（live1）所在的 first_token 组，不再含 w3 → 6 条。
+        # （快照的 trend 只出基准请求那一组；start 组在 models/history/diagnostics 里各自可见。）
+        self.assertEqual(trend["n"], 6)
         self.assertTrue(trend["comparable"])
         self.assertEqual(trend["group"], {"provider_id": fx.PROVIDER, "model_id": fx.FAST,
                                           "window_from": "first_token", "source": "main"})
         self.assertEqual([s["id"] for s in trend["samples"]],
-                         ["w1", "w2", "w3", "p1", "p2", "m1", "live1"])
+                         ["w1", "w2", "p1", "p2", "m1", "live1"])
         self.assertEqual([s["tps"] for s in trend["samples"]],
-                         [100.0, 500.0, 30.0, 100.0, 100.0, 100.0, 122.0])
+                         [100.0, 500.0, 100.0, 100.0, 100.0, 122.0])
         self.assertEqual([s["at"] for s in trend["samples"]],
-                         [fx.at("a") + 11000, fx.at("a") + 15000, fx.at("a") + 30000,
+                         [fx.at("a") + 11000, fx.at("a") + 15000,
                           fx.at("a", 1) + 15000, fx.at("a", 1) + 20000, fx.at("a", 2) + 8000,
                           fx.at("a", 3) + 5000])
         # 总控补充（优先于已读接口冻结）：每个样本带 ttft_ms／gen_ms／output_tokens，
@@ -425,7 +435,7 @@ class PerfSnapshotFixtureTests(EnvCase):
         self.assertEqual(trend["samples"][-1], {"id": "live1", "at": fx.at("a", 3) + 5000, "tps": 122.0,
                                                 "ttft_ms": 900, "gen_ms": 4100, "output_tokens": 500})
         self.assertEqual([(s["ttft_ms"], s["gen_ms"], s["output_tokens"]) for s in trend["samples"]],
-                         [(1000, 10000, 1000), (1000, 2000, 1000), (None, 10000, 300),
+                         [(1000, 10000, 1000), (1000, 2000, 1000),
                           (None, 15000, 1500), (None, 15000, 1500), (None, 8000, 800),
                           (900, 4100, 500)])
 
@@ -604,17 +614,20 @@ class PerfSnapshotFixtureTests(EnvCase):
     def test_mixed_requests_pool_items_and_baselines(self):
         """V4.1 数据池（mixed 变体手算，§任务简报）：跨模型最近 10 条 mx5…mx14
         （mx0 回退 started 窗后 15 条有效 → truncated=true），每条带 as-of 基线——
-        门槛不足全 null；A 组基线含 mx0（20 t/s）后 n 全 +1，mx13 恰好凑满 10 条
-        才出 P50（第 5 位=110.0），mx14 第 6 位=112.5。"""
+        门槛不足全 null；WDA-412 后 mx0 单列 start 组，A 组（首字窗）基线不再含它：
+        n＝A 组里完成不晚于自己的条数（mx1–5 为 1–5、mx10–14 为 6–10）；
+        mx13 差 1 条不满 10 门槛（此前靠 mx0 凑满 10 才出 110.0），mx14 恰好 10 条
+        出 P50（最近秩第 5 位=112.5）。"""
         self.use_db("mixed")
         snap = zusage._perf_snapshot(zusage.default_context("zcode"), fx.SID["mix"])
         pool = snap["data"]["requests"]
         base = fx.at("mix")
         self.assertEqual((pool["limit"], pool["n"], pool["truncated"]), (10, 10, True))
         self.assertEqual([it["id"] for it in pool["items"]], ["mx%d" % i for i in range(5, 15)])
-        n_map = {5: 6, 6: 1, 7: 2, 8: 3, 9: 4, 10: 7, 11: 8, 12: 9, 13: 10, 14: 11}
-        tps_p50_map = {13: 110.0, 14: 112.5}   # 最近秩：10 样本取第 5、11 样本取第 6
-        ttft_p50_map = {14: 1000}   # mx0 无 ttft：mx13 的 ttft 样本只有 9 个，不满 10 不出
+        # B 组（mx6–9）不含 mx0，n 不变；A 组各项比「并入 mx0」的旧钉法各少 1
+        n_map = {5: 5, 6: 1, 7: 2, 8: 3, 9: 4, 10: 6, 11: 7, 12: 8, 13: 9, 14: 10}
+        tps_p50_map = {14: 112.5}   # 最近秩：10 样本取第 5（mx13 只有 9 条，n<10 不出分位）
+        ttft_p50_map = {14: 1000}   # ttft 样本＝A 组带首字行：mx13 只有 9 个，不满 10 不出
         want_items = []
         for i in range(5, 15):
             at = base + (i - 1) * 60000 + 5000
@@ -652,15 +665,16 @@ class PerfSnapshotFixtureTests(EnvCase):
         self.assertEqual(snap["data"]["turn"], turns[-1], "顶层 turn＝最新完成轮，与池尾同块")
 
     def test_mixed_baseline_is_asof_no_future_samples(self):
-        """as-of 语义的直接断言：mx10 的基线不含 mx11–14（A 组 n=7＝mx0–5＋mx10，而非 11）；
-        mx5 的基线不含 mx6 之后才完成的任何 A 样本（n=6＝mx0–5）。"""
+        """as-of 语义的直接断言：mx10 的基线不含 mx11–14（A 组 n=6＝mx1–5＋mx10，而非 10；
+        WDA-412 后 mx0 单列 start 组，不再算进 A 首字窗基线）；mx5 的基线不含 mx6 之后才
+        完成的任何 A 样本（n=5＝mx1–5）。"""
         self.use_db("mixed")
         snap = zusage._perf_snapshot(zusage.default_context("zcode"), fx.SID["mix"])
         items = {it["id"]: it for it in snap["data"]["requests"]["items"]}
         self.assertEqual(items["mx10"]["baseline"],
-                         {"n": 7, "tps_p50": None, "ttft_p50": None, "ttft_p90": None})
-        self.assertEqual(items["mx5"]["baseline"],
                          {"n": 6, "tps_p50": None, "ttft_p50": None, "ttft_p90": None})
+        self.assertEqual(items["mx5"]["baseline"],
+                         {"n": 5, "tps_p50": None, "ttft_p50": None, "ttft_p90": None})
 
     def test_asof_baseline_window_bounds_are_exactly_seven_days(self):
         """as-of 回看窗口的两个边界：恰好 7 天前的样本算、7 天零 1 毫秒前的不算；上界含该
@@ -715,14 +729,16 @@ class PerfSnapshotFixtureTests(EnvCase):
 
     def test_mixed_ab_switch_keeps_both_segments_and_separate_baselines(self):
         """A → B → A：窗口里 A 的两段都在（不被切换清空），两组基线分开算——mx14 的
-        A 组基线 n=11（含 mx0）只数 A，不含 B 的 mx6–9；mx9 的 B 组 n=4 只数 B。"""
+        A 组基线 n=10（mx1–5＋mx10–14；WDA-412 后 mx0 单列 start 组，不再并入 A 首字窗
+        基线）只数 A，不含 B 的 mx6–9；mx9 的 B 组 n=4 只数 B。"""
         self.use_db("mixed")
         snap = zusage._perf_snapshot(zusage.default_context("zcode"), fx.SID["mix"])
         items = snap["data"]["requests"]["items"]
         self.assertEqual([it["model_id"] for it in items],
                          [fx.MIX_A] + [fx.MIX_B] * 4 + [fx.MIX_A] * 5)
         by_id = {it["id"]: it for it in items}
-        self.assertEqual(by_id["mx14"]["baseline"], {"n": 11, "tps_p50": 112.5, "ttft_p50": 1000,
+        # n=10：最近秩 P50＝第 ceil(10·0.5)=5 个＝112.5（10 样本：102.5…135）
+        self.assertEqual(by_id["mx14"]["baseline"], {"n": 10, "tps_p50": 112.5, "ttft_p50": 1000,
                                                      "ttft_p90": None})
         self.assertEqual(by_id["mx9"]["baseline"],
                          {"n": 4, "tps_p50": None, "ttft_p50": None, "ttft_p90": None})
@@ -800,16 +816,21 @@ class PerfSnapshotFixtureTests(EnvCase):
     def test_legacy_variant_pool_without_turn_blocks(self):
         """legacy_schema：requests 照常出（NULL 来源的 h1 也算主请求），turns=[]
         （turn_h 没有轮行）。as-of 基线跨全部本地会话：h1 的组含 a/b 会话的同组样本
-        （都完成于 h1 之前），但绝不含比自己晚完成的 h2（h2 要到 h1 的基线才有）。"""
+        （都完成于 h1 之前），但绝不含比自己晚完成的 h2（h2 要到 h1 的基线才有）。
+        WDA-412：无首字的 w3 回退 started 窗、window_from 标 start，不再并入
+        first_token 组——h1 的基线少 1（16→15）。"""
         self.use_db("legacy_schema")
         snap = zusage._perf_snapshot(zusage.default_context("zcode"), fx.SID["hist"])
         pool = snap["data"]["requests"]
         self.assertEqual((pool["n"], pool["truncated"]), (2, False))
         self.assertEqual([it["id"] for it in pool["items"]], ["h1", "h2"])
         self.assertEqual([it["tps"] for it in pool["items"]], [100.0, 500.0])
-        self.assertEqual(pool["items"][0]["baseline"], {"n": 16, "tps_p50": 100.0,
+        # h1 的 first_token 组 as-of 样本：a 会话 w1/w2/p1/p2/m1/live1（6）＋b 会话 r0–r7（8）
+        # ＋h1 自己 = 15；tps 13×100＋122.0＋500 → 最近秩 P50=100.0，ttft 样本不含 w3 不变
+        self.assertEqual(pool["items"][0]["baseline"], {"n": 15, "tps_p50": 100.0,
                                                         "ttft_p50": 1000, "ttft_p90": None})
-        self.assertEqual(pool["items"][1]["baseline"], {"n": 17, "tps_p50": 100.0,
+        # h2 的基线再加 h1 = 16
+        self.assertEqual(pool["items"][1]["baseline"], {"n": 16, "tps_p50": 100.0,
                                                         "ttft_p50": 1000, "ttft_p90": None})
         self.assertEqual(snap["data"]["turns"], [])
 
