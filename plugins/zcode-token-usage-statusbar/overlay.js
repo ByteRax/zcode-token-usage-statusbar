@@ -67271,7 +67271,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v872";   // v871 old → v872 new（撞号顺延：本线二轮原选 v854，第一次合并主线时顺延的 v866 又被主线占用，再顺延到 v872；生成性能浮层紧凑化二轮：定位与样式共用同一对档位属性、三级高度策略都不盖锚点、低高度态自然高按布局环境签名失效；极低高度档改为只占锚点一侧并内部滚动（盖住速度格会让浮层反复开关直到卡死）；窄屏分档改按 HUD 内容宽 650／540／440，请求数与模型数并成一格、占比排序入口保留；字号可读性下限与统计行高随字号；模型名适配缓存键带字体签名、榜单级消歧、字素安全截断、行按钮补完整 aria-label、读取改两级缓存；气泡走廊——指针移进伸出浮层的气泡不再丢悬停；二轮审查修复随本 PR 进 main：极低高度档收得起、气泡走廊不跨子文档、外框缓存与名字适配随布局环境失效、图例 chip 消歧与整表查重）
+    var VERSION = "v873";   // v872 old → v873 new（issue 1042 药丸样式优化：状态条额度格字重 600、条目间距 12px、竖线两侧 5px 由胶囊主题推广到默认等全部主题；量宽探针缓存键同步去 pill 限定，折叠档按新盒模型量宽；选择器以 .zusage-root 限界，工具栏 chip 与浮窗不受影响）
+    
     
     
     
@@ -67989,6 +67990,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
       "font-weight:700;font-size:.9em;line-height:1;cursor:pointer}" +
       ".zu-quota .zu-qmore:hover,.zu-quota .zu-qmore:focus-visible,.zu-qbar .zu-qmore:hover,.zu-qbar .zu-qmore:focus-visible{color:var(--zu-ui-c-text,var(--color-foreground,#fff))}" +
       ".zu-quota .zu-qitem-restart .zu-qseg.dim,.zu-qbar .zu-qitem-restart .zu-qseg.dim{text-decoration:underline dotted;text-underline-offset:3px}" +
+      ".zusage-root .zu-main>.it.zu-qbar{font-weight:600;gap:12px}" +    
+      ".zusage-root .zu-qbar .zu-qval,.zu-qmeasure[data-zu-pill-quota] .zu-qval{display:inline-flex;align-items:center;gap:5px}" +
       ".zu-qbar{display:inline-flex;align-items:center;cursor:pointer}" +
       
 
@@ -87557,11 +87560,15 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var font = "";
       try { var cs = getComputedStyle(target); font = [cs.fontSize, cs.fontFamily, cs.fontWeight, cs.letterSpacing, cs.fontVariantNumeric].join("/"); } catch (e) { }
       font += "|" + state.lang + "|" + state.theme + "|" + (bar.classList.contains("zu-light") ? 1 : 0);
+      var pillQuota = target.classList.contains("zu-qbar");   
+      font += "|" + pillQuota;
       var gap = quotaGapOf(target) || 7;
       if (!quotaMeas || quotaMeas.font !== font) quotaMeas = { font: font, gap: gap, items: new Map(), more: new Map() };
       quotaMeas.gap = gap;
       var probe = quotaMeasureProbe();
       if (probe.__zuFont !== font) {
+        if (pillQuota) probe.setAttribute("data-zu-pill-quota", "1");
+        else probe.removeAttribute("data-zu-pill-quota");
         probe.setAttribute("data-zusage-qlevel", "multi");
         try {
           var cs2 = getComputedStyle(target);
