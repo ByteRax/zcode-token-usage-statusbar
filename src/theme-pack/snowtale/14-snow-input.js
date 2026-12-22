@@ -274,6 +274,9 @@ function zuSnowCreateInput(opts) {
       var isHostControl = zuSnowIsHostControl;
       if (typeof opts.simulation.grabBuddy === "function") {
         listen(opts.document, "pointerdown", function (event) {
+          /* 抓取还在，同一个指针又按下＝上一次的抬起丢了（球会跟手不放，既有问题）。记下：这次按下之后的抬起不是球的松手，
+           * 续期到顶也不装回吞 click 的监听——那一下 click 是给宿主的（收口审查终审）。 */
+          if (ballDrag && event.pointerId === ballDrag.pointer) ballDrag.orphan = true;
           if (!allowed() || active || buddyDrag || ballDrag || giftDrag || event.button !== 0 ||
               !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
           var x = event.clientX, y = event.clientY;
@@ -411,8 +414,9 @@ function zuSnowCreateInput(opts) {
             if (event.pointerId !== ballDrag.pointer) return;
             var held = ballDrag;
             /* 控件上起的抓取、续期到顶（按住超过 30 秒）后才松手：监听已被拆，装回这一个 click——上限只管「抬起事件丢了」，
-             * 不该让按得久的用户一松手就误触球底下的按钮（收口审查第三轮）。装回后照旧下一个宏任务拆。 */
-            if (held.onControl && (!swallow || !swallow.armed)) armClickSwallow();
+             * 不该让按得久的用户一松手就误触球底下的按钮（收口审查第三轮）。抬起确实丢了（之后同一个指针又按下过）就不装回。
+             * 装回后照旧下一个宏任务拆。 */
+            if (held.onControl && !held.orphan && (!swallow || !swallow.armed)) armClickSwallow();
             ballDrag = null;
             disarmClickSwallowSoon();
             sample(held, event);

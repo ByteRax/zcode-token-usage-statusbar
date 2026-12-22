@@ -85,26 +85,50 @@ test("生命周期：probe 在途时卸载——适配器还没回来就不再�
 });
 
 test("生命周期：自检途中设备丢失——只记一次 device-lost，随后的回读被拒按中止收尾，不盖掉真实原因、不进终态", { timeout: 8000 }, async () => {
-  /* 两种时序：主段回读在途时丢、铲斗段回读在途时丢（后一种走铲斗段那条链自己的 catch）。 */
-  for (const when of ["主段回读在途", "铲斗段回读在途"]) {
-    const e = env();
-    try {
-      const manager = e.m.zuGpuMpmCreate({ onState: () => {} });
-      await manager.probe();
-      e.fake.setAutoFlush(false);
-      const selftest = manager.selfTest((o) => e.m.zuMpmCreateSolver(o));
-      await settle();
-      assert.equal(e.fake.pendingMaps.length, 1, when + "：自检回读在途");
-      if (when === "铲斗段回读在途") { e.fake.flushMaps(); await settle(); assert.equal(e.fake.pendingMaps.length, 1, "主段回读落地后铲斗段的回读在途"); }
-      e.fake.lose("destroyed");          // 真实的设备丢失（不是我们主动销毁）：在途的映射随设备失效被拒
-      assert.equal(await selftest, "aborted", when + "：自检以 aborted 收尾，不再记第二次失败");
-      assert.equal(manager.failCount, 1, when + "：只记 device-lost 这一次（此前回读被拒又记一次，上限 2 直接进终态）");
-      assert.equal(manager.lastError, "device-lost", when + "：真实原因保留（没有被 selftest 回读被拒的原因盖掉）");
-      assert.equal(manager.state, "idle", when + "：没进终态，仍可重试");
-      assert.equal(e.fake.liveBuffers(), 0, when + "：自检缓冲全部释放");
-      assert.equal(e.fake.pendingMaps.length, 0, when + "：不留悬挂的映射");
-    } finally { e.restore(); }
+  /* 两种时序：主段回读在途时丢、铲斗段回读在途时丢（后一种走铲斗段那条链自己的 catch）。
+   * 每种时序再分两种到达顺序：lost 先兑现、在途映射先被拒——真机上两者的先后由实现定，判据不能依赖它（终审）。 */
+  for (const [orderName, order] of [["lost 先兑现", "lost-first"], ["回读先被拒", "reject-first"]]) {
+    for (const when of ["主段回读在途", "铲斗段回读在途"]) {
+      const tag = orderName + "／" + when;
+      const e = env();
+      try {
+        const manager = e.m.zuGpuMpmCreate({ onState: () => {} });
+        await manager.probe();
+        e.fake.setLossOrder(order);
+        e.fake.setAutoFlush(false);
+        const selftest = manager.selfTest((o) => e.m.zuMpmCreateSolver(o));
+        await settle();
+        assert.equal(e.fake.pendingMaps.length, 1, tag + "：自检回读在途");
+        if (when === "铲斗段回读在途") { e.fake.flushMaps(); await settle(); assert.equal(e.fake.pendingMaps.length, 1, tag + "：主段回读落地后铲斗段的回读在途"); }
+        e.fake.lose("destroyed");      // 真实的设备丢失（不是我们主动销毁）：在途的映射随设备失效被拒
+        assert.equal(await selftest, "aborted", tag + "：自检以 aborted 收尾，不再记第二次失败");
+        assert.equal(manager.failCount, 1, tag + "：只记 device-lost 这一次（此前回读被拒又记一次，上限 2 直接进终态）");
+        assert.equal(manager.lastError, "device-lost", tag + "：真实原因保留（没有被 selftest 回读被拒的原因盖掉）");
+        assert.equal(manager.state, "idle", tag + "：没进终态，仍可重试");
+        assert.equal(e.fake.liveBuffers(), 0, tag + "：自检缓冲全部释放");
+        assert.equal(e.fake.pendingMaps.length, 0, tag + "：不留悬挂的映射");
+      } finally { e.restore(); }
+    }
   }
+});
+
+test("生命周期：自检回读被拒而设备没丢（比如映射时内存不足）——记一次 selftest 失败、自检 reject、缓冲释放、仍可重试", { timeout: 8000 }, async () => {
+  const e = env();
+  try {
+    const manager = e.m.zuGpuMpmCreate({ onState: () => {} });
+    await manager.probe();
+    e.fake.setAutoFlush(false);
+    const selftest = manager.selfTest((o) => e.m.zuMpmCreateSolver(o));
+    await settle();
+    assert.equal(e.fake.pendingMaps.length, 1, "自检回读在途");
+    e.fake.rejectPending("GPUBuffer: mapAsync failed");   // 只有映射被拒，lost 不兑现
+    await assert.rejects(selftest, /mapAsync failed/, "自检以被拒收尾，不悬挂");
+    assert.equal(manager.failCount, 1, "记一次失败");
+    assert.match(manager.lastError, /^selftest: Error: GPUBuffer: mapAsync failed$/, "原因带上被拒的原始错误：" + manager.lastError);
+    assert.equal(manager.state, "idle", "没进终态，仍可重试");
+    assert.equal(e.fake.liveBuffers(), 0, "自检缓冲全部释放");
+    assert.equal(e.fake.pendingMaps.length, 0, "不留悬挂的映射");
+  } finally { e.restore(); }
 });
 
 test("生命周期：自检在途时卸载——回读迟到不报状态、不读已销毁的缓冲", async () => {

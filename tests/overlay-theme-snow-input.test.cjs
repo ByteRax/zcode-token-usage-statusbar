@@ -631,6 +631,26 @@ test("在控件上按住球超过续期上限才松手：松手那一下 click �
   f.input.dispose();
 });
 
+/* 抬起事件被宿主截走（球跟手不放）、续期到顶之后，同一个指针在别处按下再抬起：这次不是球的松手，不装回监听。 */
+test("抬起丢了、续期到顶之后同一个指针在别处按下抬起：不装回吞 click 的监听，click 原样到宿主", () => {
+  const f = fixture(); f.input.mount();
+  const ft = fakeTimers(f.win);
+  f.simulation.createBall(0, 100); const b = f.simulation.snapshot().balls[0];
+  f.doc.emit("pointerdown", { ...f.event(1, b.x, b.y, 1), target: { closest() { return {}; } } });   /* 之后一直没有 pointerup */
+  let fires = 0;
+  while (ft.timers.size && f.win.events.has("click") && fires < 40) { ft.fire([...ft.timers.keys()][0]); fires++; }
+  assert.equal(fires, 16, "前提：续期到顶，监听已拆");
+  f.doc.emit("pointerdown", f.event(1, 150, 20, 31000));              /* 同一个指针在别处按下：抓取还在，不新抓 */
+  assert.equal(f.simulation.snapshot().balls[0].grounded, false, "前提：球还在手里");
+  f.doc.emit("pointerup", f.event(1, 150, 20, 31050));
+  assert.equal(f.win.events.has("click"), false, "这次抬起不是球的松手：不装回");
+  const click = { ...f.event(1, 150, 20, 31051), stopPropagation() { this.stopped = true; } };
+  f.win.emit("click", click);
+  assert.equal(click.stopped, undefined, "click 原样到宿主");
+  assert.equal(ft.timers.size, 0);
+  f.input.dispose();
+});
+
 test("续期过的次数不带给下一次抓取：控件上抓球松手后紧接着再抓，续期次数从头数", () => {
   const f = fixture(); f.input.mount();
   const ft = fakeTimers(f.win);

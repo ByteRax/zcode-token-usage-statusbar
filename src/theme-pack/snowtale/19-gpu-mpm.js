@@ -540,6 +540,14 @@ function zuGpuMpmCreate(opts) {
         var FRAMES = 30, SUBSTEPS = 8, POINTS = 256;
         r = buildResources(POINTS, FRAMES * SUBSTEPS);
         var d = device;
+        /* 回读被拒的收尾（主段、铲斗段两处 catch 共用）。设备丢失时「在途映射被拒」与 lost 兑现是同一次丢失的两次通知，
+         * 到达先后由实现定（收口审查终审）：按当下的设备代判——lost 回调已落地（记下 device-lost、设备置空）就按中止收尾，
+         * 不记第二次失败、不盖掉真实原因；设备还在才是真的自检失败。卸载中途的回读同理（dispose 同样把设备置空）。两种先后都有用例
+         * （夹具可切「先拒在途映射、再兑现 lost」）。若实现把 lost 的兑现拖到这条 catch 之后，这次失败会记成 selftest 原因，仍只记一次。 */
+        function readbackFailed(e) {
+          if (device !== d) { releaseSelfTest(r); resolve("aborted"); return; }
+          releaseSelfTest(r); fail("selftest: " + e); reject(e);
+        }
         var cfg = { gridW: 48, gridH: 24, dx: 2.5, gravity: 980, groundY: 55,
           hardening: 12, mu0: ZU_GPU_MPM_MU0, lambda0: ZU_GPU_MPM_LAMBDA0, thetaC: 0.03, thetaS: 0.009,
           groundFriction: 0.35, bladeX: 1e9, bladeVx: 0, bladeTop: 0, bladeTan: 0 };
@@ -703,17 +711,15 @@ function zuGpuMpmCreate(opts) {
               report(ok ? "ready" : "selftest-failed", Object.assign({ reason: why }, detail || { maxVelDiff: cpuMax }));
               resolve(ok ? "ready" : "selftest-failed");
             }).catch(function (e) {
-              /* 自检途中设备丢失（不是主动销毁）：lost 回调已记过 device-lost，回读随后被拒是同一件事的余波——
-               * 按中止收尾，不再记第二次失败、不盖掉真实原因（收口审查第二轮 R2）。 */
-              if (device !== d) { releaseSelfTest(r); resolve("aborted"); return; }
-              releaseSelfTest(r); fail("selftest: " + e); reject(e);
+              /* 自检途中设备丢失（不是主动销毁）：lost 已记过 device-lost，回读随后被拒是同一件事的余波——按中止收尾
+               * （收口审查第二轮 R2；先后顺序不依赖实现，见 readbackFailed）。 */
+              readbackFailed(e);
             });
           });
         }).catch(function (e) {
           /* 自检在途时已卸载：dispose 销毁了映射缓冲、mapAsync 被拒——这是正常收尾，不报状态、不计失败。
            * 卸载后 device 已置空，同一个判据（设备已不是自检开头那一台）一并覆盖。 */
-          if (device !== d) { releaseSelfTest(r); resolve("aborted"); return; }
-          releaseSelfTest(r); fail("selftest: " + e); reject(e);
+          readbackFailed(e);
         });
       } catch (e) { fail("build: " + e); reject(e); }
     });

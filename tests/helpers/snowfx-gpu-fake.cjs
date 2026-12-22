@@ -48,6 +48,8 @@ function makeFakeDevice(modules) {
   const PARTICLE_USAGE = GPU_USAGE.STORAGE | GPU_USAGE.COPY_SRC | GPU_USAGE.COPY_DST;
   let particleSize = 0, readback = null, autoFlush = true, lose = null, lastUpload = null;
   let shaderErrors = null, devicesCreated = 0;
+  /* 设备丢失时「在途映射被拒」与 lost 兑现的先后由实现定（收口审查第三轮）：缺省 lost 先到，可切成映射先被拒——两种都要测得到。 */
+  let lossOrder = 'lost-first';
   counts.devicesCreated = 0;
   let lastParticles = null;   /* 最近一次上传的粒子缓冲（每个粒子缓冲各挂一个影子求解器） */
   let lastParams = null, pendingSlots = 0;
@@ -167,10 +169,13 @@ function makeFakeDevice(modules) {
       if (device.destroyed) return;
       device.destroyed = true; counts.devicesDestroyed++;
       /* 与真机一致：设备失效时在途的 mapAsync 全部被拒（收口审查第三轮：此前不拒，自检「回读被拒」的 catch 在夹具上走不到）。 */
-      for (const item of pendingMaps.splice(0, pendingMaps.length)) item.reject(new Error('GPUBuffer: mapAsync on a lost device'));
+      rejectPendingMaps('GPUBuffer: mapAsync on a lost device');
       lose({ reason: 'destroyed' });
     }
   };
+  function rejectPendingMaps(message) {
+    for (const item of pendingMaps.splice(0, pendingMaps.length)) item.reject(new Error(message));
+  }
   function packShadow(solver) {
     const n = solver.count, out = new Float32Array(n * 16);
     const pos = new Float64Array(n * 2), vel = new Float64Array(n * 2), mass = new Float64Array(n), jp = new Float64Array(n);
@@ -199,7 +204,14 @@ function makeFakeDevice(modules) {
     /* 注入 WGSL 编译错误（自检必须拒绝并清理资源）；清空用 null。 */
     setShaderErrors(message) { shaderErrors = message || null; },
     particleBuffers: () => buffers.filter((b) => b.usage === PARTICLE_USAGE),
-    lose(reason) { lose({ reason: reason || 'destroyed' }); },
+    /* 真实的设备丢失（不是我们主动销毁）：缺省先兑现 lost；setLossOrder('reject-first') 时先拒在途映射、再兑现 lost。 */
+    lose(reason) {
+      if (lossOrder === 'reject-first') rejectPendingMaps('GPUBuffer: mapAsync on a lost device');
+      lose({ reason: reason || 'destroyed' });
+    },
+    setLossOrder(order) { lossOrder = order === 'reject-first' ? 'reject-first' : 'lost-first'; },
+    /* 回读被拒而设备没丢（比如映射时内存不足）：在途的映射全部被拒，lost 不兑现。 */
+    rejectPending(message) { rejectPendingMaps(message || 'GPUBuffer: mapAsync failed'); },
     /* 每次 requestDevice 相当于新一代设备：destroyed 标记复位、lost 是一条新的 Promise（真机每台设备各有自己的 lost；
      * 复用同一个已销毁的对象，会让上一代的 device-lost 回调打到新一代上）。 */
     newDevice() {
