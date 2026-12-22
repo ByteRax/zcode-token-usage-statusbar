@@ -347,6 +347,16 @@ function zuMpmCreateSolver(opts) {
       stats.lastSubsteps = plan.substeps;
       return plan.substeps;
     },
+    /* 固定子步接口（SnowFX 5.1，goal 12.3）：GPU 对照专用——不经过 CFL 建议，frameDt 平分为
+     * 恰好 substeps 步，与 GPU 侧自检消费同一条时间步计划（GPU: 8 子步 × dt=1/480）。 */
+    stepFixed: function (frameDt, substeps) {
+      if (!Number.isFinite(frameDt) || frameDt <= 0 || frameDt > 0.25 ||
+          !Number.isSafeInteger(substeps) || substeps < 1 || substeps > 4096) throw new TypeError("invalid mpm fixed step");
+      var dt = frameDt / substeps;
+      for (var s = 0; s < substeps; s++) substep(dt);
+      stats.lastSubsteps = substeps;
+      return substeps;
+    },
     suggestDt: suggestDt,
     /* 铲斗/地面等外部边界的参数口（18 层每帧更新；本层只消费 groundY/friction）。 */
     setGround: function (y, friction) {

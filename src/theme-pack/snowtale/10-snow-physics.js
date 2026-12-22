@@ -114,12 +114,13 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
   var baseProfile = new Float64Array(count);
   var capProfile = new Float64Array(count);
   var cornerProfile = new Float64Array(count);
-  /* 1.3.2 靠墙雪堤的「填充底」：轮廓带的下缘 ordinarily 沿 baseProfile（抬升后的堤线会镂空），雪堤列要一路填到平地面。
-   * edgeBank 首次抬升前捕获整条原基线，堤列改写为 baseY；没建堤的雪面恒为 null（渲染侧零开销）。
-   * 1.3.2 后段：堤参与「清扫↔积累」循环——bankLift＝当前抬升（铲刀过境削到残根）、bankLiftMax＝设计堤形
-   * （回长目标，tau 75s）；两者都不进账本，推平／回长不动雪量守恒。 */
-  var bankFill = null, bankLift = null, bankLiftMax = null;
-  var ZU_SNOW_BANK_REGROW_TAU = 150;
+  /* Living Snow World（SnowFX 5.1）：两侧雪丘是真实质量——目标轮廓由 setGeometry 的真实空间规划
+   * 生成、逐列存进 heights（与普通积雪同一套质量账本），baseProfile 回归纯承载面（窗口底／输入框实体缘，
+   * 不再被堤抬升）。duneZone 标记丘区列：relax 用松散角阈值、自动铲车的翼区门不计丘区（goal 11.5 保留主体积）。
+   * 旧 1.3.2 设计（bankLift 抬基线＝地形不进账本、plowErodeBank 推平清零、bankTick 指数回长）整体退役——
+   * 雪量守恒由此贯通：挖掉的坑不会凭空回长，铲走的雪在卸载点回来。bankFill 键保留导出（恒 null，
+   * 渲染侧的分段器对它判空旁路），快照顶层键集不变。 */
+  var duneZone = null;
   function topCurveY(cx) {
     if (raised && cx >= raised.left && cx < raised.right) return raised.y;
     if (radii.tl > 0.01 && cx < x0 + radii.tl) {
@@ -239,6 +240,9 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
         if (cx >= occluders[oj].x && cx <= occluders[oj].x + occluders[oj].width) { shadowed = true; break; }
       }
       if (shadowed) continue;
+      /* 丘区列不进翼区门（goal 11.5：日常清雪保丘）——门衡量的是「车道」的填充率，
+       * 丘是积雪的去处不是待清对象；否则丘一成形自动铲车就永远满足触发阈值。 */
+      if (duneZone && duneZone[oi]) continue;
       mass += heights[oi] * binW[oi]; cap += capProfile[oi] * binW[oi];
     }
     return { mass: mass, cap: cap };
@@ -257,92 +261,65 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
     if (!Number.isFinite(x)) return baseY;
     return baseProfile[indexAt(Math.max(x0, Math.min(x1, x)))];
   }
-  /* 1.3.2 靠墙雪堤（用户 2026-12-21：窗口两侧的雪堆太小）：贴着雪视口左／右缘的地面，把基线本身抬成一垄平滑的堤——
-   * 边缘处最高 peak、向内 span 宽 smoothstep 降到原基线。它是「地面」不是质量：不进账本、铲车清不掉（清的只是堤上新增的雪），
-   * 落雪与伙伴都站在堤顶上。堤上列的容量相应收一半，免得边缘越叠越高。 */
-  /* 堤峰内收（1.3.2 后段，用户：除雪后雪堆右侧出现黑色竖条）——地面 pile 右端固定比窗格右缘内缩 16px
-   * （05-host 的 `limit = bounds.right − 16`，给滚动条留的），雪视口右缘也同步内缩，所以 pile 之外到窗缘
-   * 有一段任何雪都到不了的 16px 背景。堤峰若落在 pile 最外列，这段背景贴着堤的直壁就是一条黑竖条。
-   * 把堤的坐标原点往 pile 内收 FOOT：堤峰在距 pile 边缘 FOOT 处，坡在到达 pile 边缘前已经落到地面
-   * （smoothstep 在 FOOT/跨度处 ≈ 0）——雪堆以自然的坡脚收尾，不再被垂直切断。 */
-  function edgeBank(side, peak, span, foot) {
-    if (role !== "ground" || !(peak > 0) || !(span > 0)) return false;
-    if (!bankFill) { bankFill = new Float64Array(count); }
-    if (!bankLift) { bankLift = new Float64Array(count); bankLiftMax = new Float64Array(count); }
-    /* FOOT＝外端落地带宽：至少盖住 pile 边缘的内缩量（右端 16px），且不窄于 0.35×峰高——落地坡太窄
-     * （16px 内落 105px）视觉上仍近似直壁；37px 的坡脚才看得出是「坡」。上限取跨度的一半。 */
-    var FOOT = Math.max(Number.isFinite(foot) && foot > 0 ? foot : 0, peak * 0.35);
-    FOOT = Math.min(FOOT, span * 0.5);
-    var dist0 = side === "left" ? FOOT : -FOOT;   /* 堤峰原点相对 pile 边缘往内收 */
-    /* 内侧收口（1.3.2 后段，用户：两侧雪堆和输入框的雪堆衔接不连贯）：找到这一侧第一个被控件压住的列，
-     * 堤高在贴近它之前按 0.9×峰宽的顺坡收到 0——堤以坡面汇入输入框下沿的薄雪线，不再一个方角抵着卡片圆角。
-     * 没有贴面控件（空地开阔）时不收口，靠窗缘的自然 smoothstep 照旧。 */
-    var xInner = -1, bi;
-    if (side === "left") { for (bi = 0; bi < count; bi++) if (gapCapped[bi]) { xInner = (bins[bi].left + bins[bi].right) * 0.5; break; } }
-    else { for (bi = count - 1; bi >= 0; bi--) if (gapCapped[bi]) { xInner = (bins[bi].left + bins[bi].right) * 0.5; break; } }
-    var blendW = peak * 0.9;
-    for (var ei = 0; ei < count; ei++) {
-      var ecx = (bins[ei].left + bins[ei].right) * 0.5, dist = side === "left" ? ecx - (x0 + dist0) : (x1 + dist0) - ecx;
-      var t = Math.max(0, Math.min(1, 1 - dist / span)), s = t * t * (3 - 2 * t);
-      if (s <= 0) { if (bankFill[ei] === 0) bankFill[ei] = baseProfile[ei]; continue; }
-      /* 被控件压住的列（gapCapped：上方卡片贴着面）不抬堤——地面 pile 横贯全窗、输入框只是中段的遮挡物，
-       * 窗口收窄后堤的跨度会伸进卡片正下方，基线一抬、堤体（fb 填到底）整段画在输入框上（2026-12-21 用户：
-       * 窗口缩小后两侧积雪遮盖输入框）。堤只留在卡片两侧的真实空地，跨度不回缩——空地上的坡形照旧。 */
-      if (gapCapped[ei]) { if (bankFill[ei] === 0) bankFill[ei] = baseProfile[ei]; continue; }
-      if (!bankFill[ei]) bankFill[ei] = baseProfile[ei];   /* 首次触及：捕获未抬升的原线 */
-      var taper = 1;
-      if (xInner >= 0) {
-        var dInner = side === "left" ? xInner - ecx : ecx - xInner;
-        if (dInner < blendW) { var t2 = Math.max(0, dInner / blendW); taper = t2 * t2 * (3 - 2 * t2); }
-      }
-      /* 外端落地（同上）：距 pile 边缘 FOOT 内再乘一道落地 smoothstep，坡脚在 pile 边缘处恰好为 0——
-       * 没有这道，主 smoothstep 在 16px 处还剩约 8px 的台阶，贴着背景仍是一道细直壁。 */
-      var dEdge = side === "left" ? ecx - x0 : x1 - ecx;
-      if (FOOT > 0 && dEdge < FOOT) { var t3 = Math.max(0, dEdge / FOOT); taper *= t3 * t3 * (3 - 2 * t3); }
-      var lift = peak * s * taper;
-      if (lift > bankLiftMax[ei]) bankLiftMax[ei] = lift;
-      bankLift[ei] = bankLiftMax[ei];
-      baseProfile[ei] = Math.min(baseProfile[ei], baseY - bankLift[ei]);
-      bankFill[ei] = baseY;                                /* 该列的雪体要填到平地面 */
-      /* 容量随地形一起收（1.3.2 后段，2026-12-22 真机：坡脚方角是积雪堆的）——基线落地了但容量仍是满厚度，
-       * 落在坡脚的雪就把落地坡重新堆成一道 20px 的垂直边。坡脚带与内侧收口带的容量按 taper 线性收到 0.6px
-       * 以下（留一粒薄雪让坡面有质感），中段照旧只收一半。 */
-      capProfile[ei] = Math.min(capProfile[ei], Math.max(0.6, surfaceMaxDepth * (1 - 0.5 * s) * taper));
-      /* 坡脚带与内侧收口带的列容量被钉死（gapCapped：雪丘生长不得抬回）——不钉的话 deposit 的雪丘
-       * 把坡脚容量一路抬回满厚度，落地坡被积雪重新堆成垂直边（2026-12-22 真机：坡脚方角）。 */
-      if (taper < 0.999) gapCapped[ei] = 1;
+  /* Living Snow World（SnowFX 5.1，goal §5/§7）：两侧自然雪丘的成形入口。目标轮廓由 setGeometry 的
+   * 真实空间规划生成，这里只负责落地：targets 与 pile 列一一对齐，capacity 模式（withMass=false）只抬
+   * 容量不落质量——几何换代时先于质量迁移调用，旧丘质量才经 importSegment 搬得进来；mass 模式把
+   * 缺口补成目标高度（质量入账 spawned，与普通积雪同一套账本）。gapCapped 列（上方控件压住）永远
+   * 薄雪、不参与；目标 >0.8px 的列登记 duneZone——relax 的松散角阈值与自动铲车翼区门都认这份登记。
+   * 容量＝目标＋增长余量（降雪继续堆积不进 capLoss）。返回落地的质量（capacity 模式恒 0）。 */
+  function shapeDune(targets, withMass) {
+    if (role !== "ground" || !targets || targets.length !== count) return 0;
+    if (!duneZone) duneZone = new Uint8Array(count);
+    var mass = 0;
+    for (var i = 0; i < count; i++) {
+      var target = targets[i];
+      if (!Number.isFinite(target) || target <= 0 || gapCapped[i]) continue;
+      if (target > 0.8) duneZone[i] = 1;
+      var headroom = target * 0.25 + surfaceMaxDepth * 0.4;
+      var cap = Math.min(target + headroom, baseY - top);
+      if (cap > capProfile[i]) capProfile[i] = cap;
+      if (!withMass) continue;
+      var add = Math.max(0, target - heights[i]), w = binW[i];
+      if (add <= 0) continue;
+      if (density) {
+        var oldMass = heights[i] * density[i] * w;
+        heights[i] += add;
+        if (heights[i] > 1e-12) density[i] = Math.min(ZU_SNOW_DENSITY_MAX, (oldMass + add * w) / (heights[i] * w));
+      } else heights[i] += add;
+      mass += add * w;
     }
-    return true;
+    if (mass > 0) { spawned += mass; relaxActive = true; }
+    return mass;
+  }
+  /* 丘区质量（可按左右半面拆分——调试面 duneMassLeft/Right 的数据源；只读、无分配）。 */
+  function duneMass(side) {
+    if (!duneZone) return 0;
+    var mid = (x0 + x1) * 0.5, sum = 0;
+    for (var i = 0; i < count; i++) {
+      if (!duneZone[i]) continue;
+      var cx5 = (bins[i].left + bins[i].right) * 0.5;
+      if (side === "left" && cx5 > mid) continue;
+      if (side === "right" && cx5 <= mid) continue;
+      sum += heights[i] * (density ? density[i] : 1) * binW[i];
+    }
+    return sum;
+  }
+  /* x 是否落在丘区列（滚雪球只认丘坡下滚的依据；普通积雪面维持「放哪儿停哪儿」）。 */
+  function duneAt(x) {
+    return !!(duneZone && Number.isFinite(x) && x >= x0 && x <= x1 && duneZone[indexAt(x)]);
+  }
+  /* 这一侧丘区的内缘 x（从外缘向内第一个被控件压住的列中心；整面开阔没有贴面控件时返回 null）。
+   * 自动铲车路线与挖雪范围用它把「通行车道」和「雪丘主体」分开（goal 11.5：清雪保丘）。 */
+  function duneInnerX(side) {
+    if (side !== "left" && side !== "right") return null;
+    if (side === "left") { for (var i = 0; i < count; i++) if (gapCapped[i]) return (bins[i].left + bins[i].right) * 0.5; }
+    else { for (var j = count - 1; j >= 0; j--) if (gapCapped[j]) return (bins[j].left + bins[j].right) * 0.5; }
+    return null;
   }
   function sameShelf(a, b) {
     if (!raised) return true;
     var left = Math.min(a, b), right = Math.max(a, b);
     return right < raised.left || left >= raised.right || (left >= raised.left && right < raised.right);
-  }
-  /* 铲刀过境推平堤（1.3.2 后段，用户：除雪时两侧的雪堆没有清理掉）：刀口扫过的列把当前抬升清到 0
-   * （推平后与中间被清空的地面一致、透出背景），返回削掉的「堤面积」（px²，供调用方喷雪屑）。
-   * 之后 bankTick 按长周期回长（tau 150s，用户反馈 75s 回长太快、清空状态看不见）。堤不在账本里，
-   * 推平不动雪量守恒。 */
-  function plowErodeBank(left, right) {
-    if (!bankLift || role !== "ground") return 0;
-    var first = indexAt(Math.max(x0, left)), last = indexAt(Math.min(x1, right)), area = 0;
-    for (var i = first; i <= last; i++) {
-      if (bankLift[i] <= 0) continue;
-      area += bankLift[i] * binW[i];
-      bankLift[i] = 0;
-      baseProfile[i] = baseY;
-    }
-    return area;
-  }
-  /* 堤的回长：按长周期向设计堤形靠拢（tau 75s）——铲车每分钟一趟，两侧雪堆在「推平↔长回来」里循环。 */
-  function bankTick(dt) {
-    if (!bankLift || role !== "ground" || !(dt > 0)) return;
-    var k = 1 - Math.exp(-dt / ZU_SNOW_BANK_REGROW_TAU);
-    for (var i = 0; i < count; i++) {
-      if (bankLiftMax[i] <= 0 || bankLift[i] >= bankLiftMax[i]) continue;
-      bankLift[i] = Math.min(bankLiftMax[i], bankLift[i] + (bankLiftMax[i] - bankLift[i]) * k);
-      baseProfile[i] = baseY - bankLift[i];
-    }
   }
   function total() {
     var sum = 0;
@@ -377,11 +354,13 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
      * above this surface) keep their fixed gap cap so snow never pushes into the host control,
      * (3) capsule thin snow is excluded, (4) the growth is written to capProfile so the same
      * ledger/relax/import path stays conservative. */
-    if (role !== "capsule" && !(occluders.length && role === "ground")) {
+    if (role !== "capsule" && (!(occluders.length && role === "ground") || duneZone)) {
       var moundCeiling = surfaceMaxDepth * 1.6;
       for (var mi = 0; mi < targets.length; mi++) {
         var mIdx = targets[mi].index;
         if (capProfile[mIdx] <= 0 || heights[mIdx] < capProfile[mIdx] * 0.94 || gapCapped[mIdx]) continue;
+        /* 有遮挡的地面（输入卡片压着中段）：雪丘生长只允许发生在丘区列——车道列保持薄雪封顶（goal 5.1）。 */
+        if (occluders.length && role === "ground" && !duneZone[mIdx]) continue;
         var edgeDist = Math.min(mIdx + 0.5, count - mIdx - 0.5) * binWidth;
         /* 顶高从离面缘 1.1×厚度处起按同一坡度线性升到 1.6×厚度（起坡位置沿用原 sqrt(edgeT) 的 footprint；
          * 原 sqrt 在面缘处斜率 >1px/px，自己就会堆出侧壁）。面缘 1.1×厚度以内不抬：窄条雪面仍严格封顶在
@@ -479,6 +458,10 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
         var difference = hI - hJ;
         var wi = binW[i], wj = binW[i + 1];
         var thresh = Math.min(1.0, Math.max(0.45, (wi + wj) * 0.165));
+        /* Living Snow World（goal 5.3）：丘区列按松散雪的稳定角松弛（tan 32°≈0.62）——普通薄雪的
+         * 0.165px/px 阈值会把雪丘摊成薄饼；挖出的陡壁、卸雪堆起的高坡超过稳定角时才搬运，松弛到
+         * 自然坡度为止（转移量仍受每拍流出/流入上限约束，不会一次塌光）。 */
+        if (duneZone && (duneZone[i] || duneZone[i + 1])) thresh = Math.max(thresh, (wi + wj) * 0.62);
         if (Math.abs(difference) <= thresh) continue;
         var high = difference > 0 ? i : i + 1, low = difference > 0 ? i + 1 : i;
         var wH = binW[high], wL = binW[low];
@@ -570,7 +553,9 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
     /* SnowFX v2.1 R2：新几何上这一列头顶有控件（间隙钉死容量）时不再恢复旧雪丘——布局变窄后胶囊挪到此处，
      * 旧几何的 24px 上限会把雪抬回胶囊里（真机：换布局后状态胶囊下半截被埋）。 */
     if (gapCapped[idx]) return false;
-    var capCeiling = surfaceMaxDepth * 1.6 * cornerProfile[idx];
+    /* 雪丘列的容量是 setGeometry 真实空间规划给的（可远超 1.6×厚度）：天花板取「标准封顶」与
+     * 「现有容量」的较大者——迁移 carry 旧几何 grown cap 时不得把规划好的丘容量夹回去。 */
+    var capCeiling = Math.max(surfaceMaxDepth * 1.6, capProfile[idx]) * cornerProfile[idx];
     var nextCap = Math.min(value, capCeiling);
     if (nextCap <= capProfile[idx]) return false;
     capProfile[idx] = nextCap;
@@ -605,12 +590,15 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
   }
   function snapshot() {
     /* F11：density／compaction 恒有（渲染侧不判空）：snowBody 关闭时 density 全 1、compaction 全 0（脚印记录与 snowBody 无关，由 stampFoot 调用方决定）。
-     * 压实度＝(ρ−1)/(ρmax−1) 归一，只读导出；冰棱/水珠等是渲染侧的事，物理只暴露 density。 */
-    var snapDensity = new Array(count), snapCompaction = new Array(count);
+     * 压实度＝(ρ−1)/(ρmax−1) 归一，只读导出；冰棱/水珠等是渲染侧的事，物理只暴露 density。
+     * displayCap（SnowFX 5.1）：容量上限的实际最大值——雪丘列的容量远超 1.6×厚度，渲染顶线的显示
+     * 封顶改认它（39 分段器），否则 100px 雪丘被削到 70px、角色与轮子悬空。 */
+    var snapDensity = new Array(count), snapCompaction = new Array(count), capMax = 0;
     for (var ci = 0; ci < count; ci++) {
       snapDensity[ci] = density ? density[ci] : 1;
       var comp = density ? (density[ci] - 1) * (1 / (ZU_SNOW_DENSITY_MAX - 1)) : 0;
       snapCompaction[ci] = comp < 0 ? 0 : comp > 1 ? 1 : comp;
+      if (capProfile[ci] > capMax) capMax = capProfile[ci];
     }
     return {
       id: id, epoch: epoch, paneKey: paneKey, role: role, subtype: subtype, layerKey: layerKey,
@@ -618,7 +606,9 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
       supportSpan: supportSpan, occluders: occluders, allowed: allowed, degradeReason: degradeReason,
       maxDepth: surfaceMaxDepth, binWidth: binWidth,
       binEdges: bins.map(function (bin) { return [bin.left, bin.right]; }),
-      baseProfile: Array.from(baseProfile), capProfile: Array.from(capProfile), bankFill: bankFill ? Array.from(bankFill) : null,
+      baseProfile: Array.from(baseProfile), capProfile: Array.from(capProfile),
+      displayCap: capMax > surfaceMaxDepth ? capMax : 0,
+      bankFill: null,
       heights: Array.from(heights),
       density: snapDensity, compaction: snapCompaction
     };
@@ -704,7 +694,7 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body) {
   }
   /* isSettled()：松弛是否在休眠（测试观测点，不进逐帧日志）；span()：支撑区间的零分配读法（热路径不再为读一个
    * 冻结对象去复制整份快照——SnowFX v2.1 R2 资源审计发现胶囊伙伴每个定步复制一次雪面数组）。 */
-  return { deposit: deposit, extract: extract, relax: relax, smoothGapRidge: smoothGapRidge, crossing: crossing, topAt: topAt, capAt: capAt, growCap: growCap, floorAt: floorAt, edgeBank: edgeBank, plowErodeBank: plowErodeBank, bankTick: bankTick, sameShelf: sameShelf, importSegment: importSegment, capTotal: capTotal, openFill: openFill, snapshot: snapshot, copyHeights: copyHeights, copyBody: copyBody, ledger: ledger, stamp: stamp, bodyStep: bodyStep,
+  return { deposit: deposit, extract: extract, relax: relax, smoothGapRidge: smoothGapRidge, crossing: crossing, topAt: topAt, capAt: capAt, growCap: growCap, floorAt: floorAt, shapeDune: shapeDune, duneInnerX: duneInnerX, duneAt: duneAt, duneMass: duneMass, sameShelf: sameShelf, importSegment: importSegment, capTotal: capTotal, openFill: openFill, snapshot: snapshot, copyHeights: copyHeights, copyBody: copyBody, ledger: ledger, stamp: stamp, bodyStep: bodyStep,
     isSettled: function () { return !relaxActive; }, span: function () { return supportSpan; },
     allow: function (next) { allowed = next || { snow: true, pet: true, vehicle: true, snowball: role !== "capsule", snowman: role !== "capsule", maxConcurrentActors: role === "capsule" ? 1 : 6 }; } };
 }
@@ -782,6 +772,87 @@ function zuSnowPlowPose(plow, pile, rect) {
   return { ax: ax, bx: bx, ay: ay, by: by, floor: floor, tilt: tilt, size: size, dir: dir };
 }
 
+/* ── Living Snow World（SnowFX 5.1 · goal §5）：两侧自然雪丘的真实空间规划 ──
+ * 峰高按「本侧可用跨度」连续插值（goal 5.1 分档基准：<80px 只留低矮积雪；80–160→18–42；
+ * 160–280→35–70；280–420→55–100；更宽封顶 120 并增多隆起而非无限增高），再乘用户厚度系数、
+ * 按雪视口高度封顶。轮廓＝不对称主丘（峰位 22–45%·外缘侧更陡）＋1–2 次级隆起＋低频粉雪＋
+ * 风蚀凹坑；左右 seed 独立派生（同 id 同侧形状稳定，不随重排重摇），禁镜像。 */
+var ZU_DUNE_SLOPE_MAX = 0.78;   /* 生成钳制角 tan 38°（压实雪上限）：规划轮廓不得出现垂直边 */
+function zuSnowDuneSeed(str) {
+  var h = 2166136261;
+  for (var i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+  return h >>> 0;
+}
+function zuSnowDuneRand(seed, n) {   /* 确定性派生（mulberry32）：state 由 seed 与通道号合成 */
+  var t = (seed + Math.imul(n + 1, 0x9E3779B9)) >>> 0;
+  t = (t + 0x6D2B79F5) >>> 0;
+  var u = t;
+  u = Math.imul(u ^ (u >>> 15), u | 1);
+  u ^= u + Math.imul(u ^ (u >>> 7), u | 61);
+  return ((u ^ (u >>> 14)) >>> 0) / 4294967296;
+}
+function zuSnowDunePeak(span, maxDepth, viewportH) {
+  var h;
+  if (span < 80) h = Math.min(10, 14 * span / 80);
+  else if (span < 160) h = 18 + 24 * (span - 80) / 80;
+  else if (span < 280) h = 42 + 28 * (span - 160) / 120;
+  else if (span < 420) h = 70 + 30 * (span - 280) / 140;
+  else h = 100 + Math.min(20, (span - 420) / 30);
+  h *= 0.62 + 0.38 * Math.min(1, maxDepth / 44);   /* 「积雪厚度」仍是主导档杆之一，不再是唯一来源 */
+  var cap = viewportH > 0 ? Math.min(120, viewportH * 0.3) : 110;
+  return Math.max(3, Math.min(h, cap));
+}
+/* 返回逐列目标高度函数（x＝列中心）：调用方按 binEdges 采样并做坡度钳制后交给 pile.shapeDune。 */
+function zuSnowDuneProfile(opts) {
+  var side = opts.side === "right" ? "right" : "left";
+  var span = opts.span, peakH = opts.peak, seed = opts.seed >>> 0, foot = opts.foot;
+  var dir = side === "left" ? 1 : -1, origin = opts.edgeX;
+  function h(n) { return zuSnowDuneRand(seed, n); }
+  var p = span * (0.22 + 0.23 * h(1));
+  var wIn = span * (0.34 + 0.14 * h(2));
+  var wOut = wIn * (0.5 + 0.2 * h(3));
+  var bumps = [], bumpCount = span > 260 ? 2 : 1;
+  for (var k = 0; k < bumpCount; k++) {
+    bumps.push({ at: span * (0.55 + 0.4 * h(4 + k * 3)), amp: peakH * (0.14 + 0.16 * h(5 + k * 3)), w: span * (0.08 + 0.07 * h(6 + k * 3)) });
+  }
+  var dipAt = span * (0.6 + 0.35 * h(10)), dipW = span * (0.05 + 0.04 * h(11));
+  var powFreq = 1.5 + 1.5 * h(12), powPhase = h(13) * 6.283;
+  var innerBlend = Math.max(span * 0.2, peakH * 1.2);
+  return function (x) {
+    var t = (x - origin) * dir;
+    if (!(t >= 0) || t > span) return 0;
+    var edgeTaper = 1;
+    if (foot > 0 && t < foot) {                      /* 外端坡脚：pile 边缘处恰好为 0（黑竖条教训） */
+      var f = Math.max(0, t / foot);
+      edgeTaper = f * f * (3 - 2 * f);
+    }
+    var dOut = (t - p) / (t < p ? wOut : wIn);
+    var height = peakH * Math.exp(-0.5 * dOut * dOut);
+    for (var b = 0; b < bumps.length; b++) {
+      var db = (t - bumps[b].at) / bumps[b].w;
+      height += bumps[b].amp * Math.exp(-0.5 * db * db);
+    }
+    height += peakH * 0.05 * (1 + Math.sin(t / span * 6.283 * powFreq + powPhase));
+    var dd = (t - dipAt) / dipW;
+    height -= peakH * 0.12 * Math.exp(-0.5 * dd * dd);
+    if (height < 0) height = 0;
+    if (height > peakH * 1.25) height = peakH * 1.25;   /* 次级隆起叠加不越过设计峰 25%：主丘仍是构图锚 */
+    height *= edgeTaper;
+    /* 跨度内保持一层 ≥0.4px 的薄雪底：粉雪低频项可能触零，分段器在 h≤0.02 处断段会把丘体截成几段
+     * （goal 6 禁「低画质镂空」）。 */
+    var dust = 0.4 * edgeTaper;
+    if (height < dust) height = dust;
+    /* 内缘收口（goal 5.5）：帽线在收口带内降到「薄雪线」（≤0.15×峰）——贴卡列汇入输入框下沿的薄雪，
+     * 不再一个方角抵着卡片圆角（乘性收口压不住次级隆起，帽线法对全轮廓生效）。 */
+    if (t > span - innerBlend) {
+      var u = Math.max(0, (span - t) / innerBlend), ss2 = u * u * (3 - 2 * u);
+      var capH = dust + peakH * 0.15 * ss2;
+      if (height > capH) height = capH;
+    }
+    return height;
+  };
+}
+
 /* Fixed-step scene kernel; the caller controls scheduling and supplies randomness. */
 function zuSnowCreateSimulation(opts) {
   if (!opts || !Number.isFinite(opts.width) || !Number.isFinite(opts.height) || opts.width <= 0 || opts.height <= 0 ||
@@ -805,8 +876,17 @@ function zuSnowCreateSimulation(opts) {
   /* SnowFX 5.0 · 局部 MPM 区域事务（18-mpm-patches）：铲斗前方的真实雪体物理。hooks 按当前铲车
    * 的承载面分发；patch 内质量在场景账本的 active 桶（totalMass 聚合），排水时车前回铺、车后转 bladeLoad。 */
   var patchMgr = zuMpmCreatePatchManager({
+    gpu: opts.gpu || null,   /* SnowFX 5.1（goal 13）：GPU 工厂实例（15-snow-pack 挂载时异步 probe+selfTest） */
     extract: function (region, l, r, f, lim, w) { return piles[region] ? piles[region].extract(l, r, f, lim, w) : null; },
-    deposit: function (region, x, m, req) { return piles[region] ? piles[region].deposit(x, m, req) : false; },
+    deposit: function (region, x, m, req) {
+      var p = piles[region];
+      /* SnowFX 5.1（P0-13）：承载面没了／入参被拒时，质量显式落 historicCapLoss——
+       * 账本 error 仍闭合，不再有无声消失的雪。 */
+      if (!p) { historicCapLoss += m; return true; }
+      var ok = p.deposit(x, m, req);
+      if (ok === false) historicCapLoss += m;
+      return ok;
+    },
     thicknessAt: function (region, x) {
       if (!piles[region]) return null;
       var top = piles[region].topAt(x);
@@ -815,6 +895,10 @@ function zuSnowCreateSimulation(opts) {
     floorAt: function (region, x) { return piles[region] ? piles[region].floorAt(x) : 0; }
   });
   var patchView = null;   /* 最近一次 step 的 patch 视图（drawSnapshot 借阅给渲染） */
+  /* Living Snow World：丘区车道的内缘（每 region 一份，setGeometry 重建）——铲车地面路线在车道内行驶，
+   * 不穿越雪丘主体（goal 11.5 清雪保丘）；null 内缘＝该侧无丘。duneSeeded＝已赠种地面身份（初始雪量
+   * 每个面身份只播一次：重排不重复生成、挖空不重播）。 */
+  var duneLanes = [], duneSeeded = new Set(), dunePlanTargets = [], dunePlanSides = [];
   var plowWake = { wake: 1, x: 0, y: 0, vx: 0, vy: 0, radius: 0, age: 0, life: 1 };   /* SnowFX 5.0 车辆尾流复用对象 */
   /* F11 脚印记录：{region, x, t0, life, dx, dy, rx, ry}（dx／dy 左右脚交替偏移、rx／ry 印面尺寸，
    * 无元数据的盖印全 0＝渲染退回固定小印），上限 64 环形覆盖，经 snapshot().footprints 给两个绘制后端。 */
@@ -842,7 +926,7 @@ function zuSnowCreateSimulation(opts) {
   /* SnowFX 5.0（goal 九）铲雪车作业状态机动力学：受限加速度/减速度（px/s²）、铲斗姿态时长（s）、
    * 铲斗容量（按尺度的质量上限）、extract 留残雪比例（goal 9.6：原雪层 5%–15% 压实残底）。 */
   var PLOW_ACCEL = 240, PLOW_DECEL = 320, PLOW_LOWER_T = 0.18, PLOW_LIFT_T = 0.22,
-    PLOW_UNLOAD_T = 0.62, PLOW_REVERSE_T = 0.55, PLOW_EXIT_T = 0.5,
+    PLOW_UNLOAD_T = 0.62, PLOW_REVERSE_T = 0.55,
     /* 铲斗容量＝车前雪浪的真实持有量级（goal 9.6 BladeLoad：刃前 ~30px 宽 × 十几 px 高的雪浪），
      * 不是小斗——容量太小会让每步 extract 都「挤出回铺」，雪浪在斗与面之间打转。 */
     PLOW_BLADE_CAP_PER_SCALE = 400, PLOW_RESIDUE = 0.9, PLOW_REVERSE_MIN_RUN = 90;
@@ -1595,6 +1679,37 @@ function zuSnowCreateSimulation(opts) {
     if (ball.grounded) ball.y = piles[ball.region].topAt(ball.x) - Math.sqrt(ball.mass / (Math.PI * 0.7)) + 1.5;
     return gained;
   }
+  /* Living Snow World（goal 8.5）：挖雪／推雪——沿拖动段挖起表层雪，向前方与两侧转移成低矮雪垄
+   * （质量守恒；容量接不住的走 deposit 内部 capLoss 记账）。由输入层按住拖动时按段调用；
+   * 返回本段挖起的质量（0＝这段没有雪可挖）。 */
+  function digSnow(region, fromX, toX) {
+    if (preview || !Number.isInteger(region) || region < 0 || region >= piles.length ||
+        !Number.isFinite(fromX) || !Number.isFinite(toX) || fromX === toX) return 0;
+    var range = ranges[region];
+    var lo = Math.max(range.x0 + 1, Math.min(fromX, toX)), hi = Math.min(range.x1 - 1, Math.max(fromX, toX));
+    if (hi <= lo) return 0;
+    var dug = piles[region].extract(lo, hi, 0.4);
+    if (!(dug > 0)) return 0;
+    var dir = toX > fromX ? 1 : -1;
+    var frontX = Math.max(range.x0 + 1, Math.min(range.x1 - 1, (dir > 0 ? hi : lo) + dir * 7));
+    var sideL = Math.max(range.x0 + 1, lo - 9), sideR = Math.min(range.x1 - 1, hi + 9);
+    piles[region].deposit(frontX, dug * 0.34, false);
+    piles[region].deposit(sideL, dug * 0.33, false);
+    piles[region].deposit(sideR, dug * 0.33, false);
+    occupancyDirty = true;
+    return dug;
+  }
+  /* 快速扫风受控侵蚀（goal 8.3）：表层薄薄一层被风带走（retired＝吹出场景，账本诚实记账）。
+   * 由输入层 windSample 在高速采样时调用（80ms 节拍天然限频）。返回带走的质量。 */
+  function erodeSnow(region, x, halfWidth) {
+    if (preview || !Number.isInteger(region) || region < 0 || region >= piles.length || !Number.isFinite(x)) return 0;
+    var range = ranges[region], w = Math.max(3, Math.min(24, halfWidth || 10));
+    var lo = Math.max(range.x0 + 1, x - w), hi = Math.min(range.x1 - 1, x + w);
+    if (hi <= lo) return 0;
+    var gone = piles[region].extract(lo, hi, 0.06);
+    if (gone > 0) { retired += gone; occupancyDirty = true; }
+    return gone;
+  }
   function moveBall(id, x, lift) {
     var ball = balls.find(function (item) { return item.id === id; });
     if (!ball || (!ball.grounded && !ball.held) || !Number.isFinite(x) || x < ranges[ball.region].x0 || x > ranges[ball.region].x1) return false;
@@ -1851,8 +1966,13 @@ function zuSnowCreateSimulation(opts) {
        * ZCode hero route is explicitly left-to-right so the plow passes behind the Composer and
        * exits past the pane's right edge (previous-round contract, V05). Keep that direction. */
       dir = 1;
-      startX = range.x0 - bodyHalf - margin;
-      endX = range.x0 + pileWidth + bodyHalf + margin;
+      /* Living Snow World（goal 11.5/11.6）：地面作业路线钳进丘区车道——从左丘内缘进场、推着车道积雪
+       * 向右、在右丘坡脚处收斗卸雪，不穿越雪丘主体（保留两侧雪丘的主要体积）。无丘的侧照旧全宽。 */
+      var dLane = duneLanes[region];
+      var laneL = dLane && dLane.innerL !== null && dLane.innerL !== undefined ? dLane.innerL : range.x0;
+      var laneR = dLane && dLane.innerR !== null && dLane.innerR !== undefined ? dLane.innerR : range.x0 + pileWidth;
+      startX = Math.max(range.x0, laneL) - bodyHalf - margin;
+      endX = Math.min(range.x0 + pileWidth, laneR) + bodyHalf * 0.2 + margin;
     } else {
       dir = -1;
       startX = range.x0 + Math.max(20 * scale, pileWidth - 18 * scale);
@@ -2284,26 +2404,64 @@ function zuSnowCreateSimulation(opts) {
       snowViewport = nextSnowViewport && [nextSnowViewport.x, nextSnowViewport.y, nextSnowViewport.width, nextSnowViewport.height].every(Number.isFinite) &&
         nextSnowViewport.width > 0 && nextSnowViewport.height > 0 ? { x: nextSnowViewport.x, y: nextSnowViewport.y, width: nextSnowViewport.width, height: nextSnowViewport.height } : null;
     }
-    /* 靠墙雪堤：给「最靠外」的地面两端——左端最靠左的地面堤左缘、右端最靠右的地面堤右缘（单面兼两端时都堤）。
-     * 不再要求面的边缘与雪视口边缘逐像素对齐（窗格重排后地面常常止于窗格边，留出一条窄雪带，按边缘对齐判就漏掉右侧——
-     * 真机 2026-12-21「只有左侧有倾斜」）。窄面按面宽的 90% 收堤宽，不顶到输入框边上；高度随「积雪厚度」设置走
-     * （2.4×，44 → 约 105px，与输入框卡片同高），向内 3 倍高度宽（约 320px）平滑落地。 */
+    /* Living Snow World（goal §5/§7.2）：两侧自然雪丘的真实空间规划——给「最靠外」的地面两端
+     * （单面兼两端时两侧都规划）按本侧可用跨度连续插值峰高，非对称多尺度轮廓由稳定 seed 派生
+     * （同 id 同侧布局再变形状不变）。这里只做容量成形（withMass=false）；真正落种在迁移之后——
+     * 只有没有任何迁移来源的全新面才播初始雪量，重排／DPR 变化不重复生成初始质量（goal 7.2/7.6）。 */
+    var duneSeeds = null;
     if (snowViewport && maxDepth > 0) {
-      var bankPeak = 2.4 * maxDepth, bankSpan = 3 * bankPeak, leftMost = null, rightMost = null, leftMostS = null, rightMostS = null;
+      var leftMost = null, rightMost = null, leftMostS = null, rightMostS = null;
       for (var nb = 0; nb < next.length; nb++) {
         var nq = next[nb].snapshot();
         if (nq.role !== "ground" || nq.x1 - nq.x0 < 120) continue;
+        /* 候选必须落在雪视口内：侧栏／停靠区下方被控件全遮的地面（x0 在视口外）不参与
+         * 最左／最右争夺——否则它抢走 leftMost 后自身跨度不足被跳过，真正贴视口缘的地面
+         * 反而长不出左丘（隔离实例真机：左侧栏布局左丘缺席）。 */
+        if (nq.x0 < snowViewport.x - 8 || nq.x1 > snowViewport.x + snowViewport.width + 8) continue;
         if (!leftMostS || nq.x0 < leftMostS.x0) { leftMost = next[nb]; leftMostS = nq; }
         if (!rightMostS || nq.x1 > rightMostS.x1) { rightMost = next[nb]; rightMostS = nq; }   // 比较用快照，别拿 pile 对象
       }
       for (var nb2 = 0; nb2 < next.length; nb2++) {
         var np = next[nb2];
         if (np !== leftMost && np !== rightMost) continue;
-        var nps = np.snapshot(), bankRun = Math.min(bankSpan, (nps.x1 - nps.x0) * 0.9);
-        /* 堤峰内收 FOOT＝pile 边缘到窗格缘的内缩量（sim width＝窗格宽；右端 05-host 留了 16px 给滚动条，
-         * 左端 bounds.x 贴缘为 0）——坡脚在 pile 边缘前落地，贴着背景不再是一道直壁。 */
-        if (np === leftMost) np.edgeBank("left", bankPeak, bankRun, Math.max(0, snowViewport ? nps.x0 - snowViewport.x : nps.x0));
-        if (np === rightMost) np.edgeBank("right", bankPeak, bankRun, Math.max(0, width - nps.x1));
+        var nps = np.snapshot(), cols = nps.heights.length;
+        var dTargets = new Float64Array(cols), bothSides = np === leftMost && np === rightMost;
+        var dSides = bothSides ? ["left", "right"] : [np === leftMost ? "left" : "right"];
+        for (var sd = 0; sd < dSides.length; sd++) {
+          var dSide = dSides[sd], dLeft = dSide === "left";
+          /* 本侧可用跨度：外缘→第一个被控件压住的列中心；没有贴面控件的裸地面退化为外侧 35%
+           * （雪丘留在窗缘、车道留在中段——自动铲车的翼区门有列可量）。 */
+          var dGapInner = np.duneInnerX(dSide), dEdge = dLeft ? nps.x0 : nps.x1;
+          var dInner = dGapInner !== null ? dGapInner : (dLeft ? nps.x0 + (nps.x1 - nps.x0) * 0.35 : nps.x1 - (nps.x1 - nps.x0) * 0.35);
+          var dSpanAll = Math.abs(dInner - dEdge);
+          if (dSpanAll < 24) continue;
+          var dFoot = Math.max(0, dLeft ? nps.x0 - snowViewport.x : width - nps.x1);
+          var dSeedVal = zuSnowDuneSeed(nps.id + "|" + dSide);
+          var dPeak = zuSnowDunePeak(dSpanAll, maxDepth, snowViewport.height);
+          /* 结构性左右差（goal 5.2 禁镜像）：峰高 ±18%、跨度 ±12.5% 每侧独立派生——同跨度的两侧
+           * 不再是孪生形（平滑与松弛会抹平微小相位差，只有量级差留得下来）。 */
+          dPeak = Math.min(dPeak * (0.82 + 0.3 * zuSnowDuneRand(dSeedVal, 0)), Math.min(120, snowViewport.height * 0.3));
+          var dSpan = Math.min(dSpanAll, Math.max(150, dPeak * 5) * (0.85 + 0.25 * zuSnowDuneRand(dSeedVal, 14)));
+          var dFootBand = Math.min(Math.max(dFoot, dPeak * 0.35), dSpan * 0.5);
+          var dProfile = zuSnowDuneProfile({ side: dSide, edgeX: dEdge, span: dSpan, peak: dPeak, foot: dFootBand, seed: dSeedVal });
+          for (var dci = 0; dci < cols; dci++) {
+            var dcx = (nps.binEdges[dci][0] + nps.binEdges[dci][1]) * 0.5;
+            var dv = dProfile(dcx);
+            if (dv > dTargets[dci]) dTargets[dci] = dv;
+          }
+          /* 生成坡度钳制（≤ tan38°）：双向各扫一遍，相邻列高差不得超坡度上限×列宽——轮廓自身不带垂直边。 */
+          for (var dcf = 1; dcf < cols; dcf++) {
+            var dbwF = nps.binEdges[dcf][1] - nps.binEdges[dcf][0];
+            if (dTargets[dcf] - dTargets[dcf - 1] > ZU_DUNE_SLOPE_MAX * dbwF) dTargets[dcf] = dTargets[dcf - 1] + ZU_DUNE_SLOPE_MAX * dbwF;
+          }
+          for (var dcb = cols - 2; dcb >= 0; dcb--) {
+            var dbwB = nps.binEdges[dcb + 1][1] - nps.binEdges[dcb + 1][0];
+            if (dTargets[dcb] - dTargets[dcb + 1] > ZU_DUNE_SLOPE_MAX * dbwB) dTargets[dcb] = dTargets[dcb + 1] + ZU_DUNE_SLOPE_MAX * dbwB;
+          }
+        }
+        np.shapeDune(dTargets, false);   /* 容量先行：迁移的旧丘质量才装得下 */
+        if (!duneSeeds) duneSeeds = [];
+        duneSeeds.push({ idx: nb2, pile: np, targets: dTargets, side: dSide, inner: dInner });
       }
     }
     var previous = piles.map(function (pile) { return pile.snapshot(); });
@@ -2383,6 +2541,24 @@ function zuSnowCreateSimulation(opts) {
         if (loss === null) retired += retained;
         else retired += loss;
       }
+    }
+    /* 雪丘落种（goal 7.2/7.6）：每个地面身份只赠种一次（duneSeeded 记账）——重排不重复生成初始质量，
+     * 旧丘质量经迁移带走；被挖掉的坑不靠重播回填（只能等真实降雪）。首次 setGeometry 与构造同面的
+     * 精确映射也覆盖（此时迁移是空搬运，赠种照常发生）。初始质量显式记入 input（pile 侧同步记
+     * spawned），账本 error 仍闭合（input＝进入系统的全部雪量，含初始 endowed，等价 initialMass 字段）。
+     * 车道内缘一并登记给铲车路线。 */
+    duneLanes = []; dunePlanTargets = []; dunePlanSides = [];
+    if (duneSeeds) for (var ds = 0; ds < duneSeeds.length; ds++) {
+      var dSeed = duneSeeds[ds], dSnap = dSeed.pile.snapshot();
+      if (!duneLanes[dSeed.idx]) duneLanes[dSeed.idx] = { innerL: dSeed.pile.duneInnerX("left"), innerR: dSeed.pile.duneInnerX("right") };
+      duneLanes[dSeed.idx][dSeed.side === "left" ? "innerL" : "innerR"] = dSeed.inner;   /* 规划的有效内缘（含裸地面退化值） */
+      dunePlanTargets[dSeed.idx] = dSeed.targets;
+      if (!dunePlanSides[dSeed.idx]) dunePlanSides[dSeed.idx] = [];
+      dunePlanSides[dSeed.idx].push(dSeed.side);
+      if (duneSeeded.has(dSnap.id)) continue;
+      duneSeeded.add(dSnap.id);
+      var seededMass = dSeed.pile.shapeDune(dSeed.targets, true);
+      if (seededMass > 0) { input += seededMass; occupancyDirty = true; }
     }
     for (var f = flakes.length - 1; f >= 0; f--) {
       var nextRegion = mapping[flakes[f].region];
@@ -4646,6 +4822,41 @@ function zuSnowCreateSimulation(opts) {
       if (ball.grounded) {
         var restingTop = piles[ball.region].topAt(ball.x);
         if (restingTop !== null) ball.y = restingTop - radius + 1.5;
+        /* Living Snow World（goal 8.4）：松开在坡面上的球自然下滚——切向重力＋滚动阻力＋速度限，
+         * 沿途 sweepBall 收雪（滚雪球长个、留下浅沟）。起滚门槛 0.6（≈31°，雪丘松弛角 0.62 的下沿）：
+         * 雪丘坡与挖出的陡壁够格；自然落雪面的瞬时坡实测最高 ≈0.41、普通积雪面 relax 后 ≤0.165，
+         * 都不触发（既有「球放哪儿停哪儿」契约不破）。摞着的球（supportId）与摞底球（托着别人）不滚；
+         * 刚放稳的（stableSteps ≤ 5）不动。 */
+        var rollSlope = 0;
+        if (snowballsEnabled && ball.supportId === null && ball.stableSteps > 5 &&
+            typeof piles[ball.region].duneAt === "function" && piles[ball.region].duneAt(ball.x)) {
+          var stackedOn = false;
+          for (var sc = 0; sc < balls.length; sc++) if (balls[sc] !== ball && balls[sc].supportId === ball.id) { stackedOn = true; break; }
+          if (!stackedOn) {
+            var rollRange0 = ranges[ball.region];
+            var lx = Math.max(rollRange0.x0 + 2, ball.x - 3), rx2 = Math.min(rollRange0.x1 - 2, ball.x + 3);
+            var lt = piles[ball.region].topAt(lx), rt2 = piles[ball.region].topAt(rx2);
+            if (lt !== null && rt2 !== null) rollSlope = (rt2 - lt) / Math.max(1, rx2 - lx);
+          }
+        }
+        if (Math.abs(rollSlope) >= 0.6 || (ball.rollVx || 0) !== 0) {
+          ball.rollVx = (ball.rollVx || 0) + rollSlope * 980 * stepSize * 0.55;
+          ball.rollVx *= Math.max(0, 1 - 2.6 * stepSize);
+          if (Math.abs(rollSlope) < 0.6 && Math.abs(ball.rollVx) < 60) ball.rollVx = 0;   /* 缓坡不续滚：动量耗尽即停 */
+          ball.rollVx = Math.max(-320, Math.min(320, ball.rollVx));
+          var rollRange = ranges[ball.region];
+          var rollX = ball.x + ball.rollVx * stepSize;
+          if (rollX < rollRange.x0 + 1 || rollX > rollRange.x1 - 1) { rollX = Math.max(rollRange.x0 + 1, Math.min(rollRange.x1 - 1, rollX)); ball.rollVx = 0; }
+          var rollTop = piles[ball.region].topAt(rollX);
+          if (rollTop === null || rollTop < radius + 2) ball.rollVx = 0;
+          else if (Math.abs(rollX - ball.x) > 0.01) {
+            sweepBall(ball.id, Math.min(ball.x, rollX), Math.max(ball.x, rollX));   /* 沿途收雪长个 */
+            ball.x = rollX;
+            ball.y = piles[ball.region].topAt(ball.x) - radius + 1.5;
+            ball.rotation = (ball.rotation || 0) - (ball.rollVx * stepSize) / Math.max(1, radius);
+            occupancyDirty = true;
+          }
+        }
         ball.placed = false; ball.stableSteps++;
         continue;
       }
@@ -4924,7 +5135,8 @@ function zuSnowCreateSimulation(opts) {
         plow.bladeLift = 1;
         if (plow.vmT >= PLOW_REVERSE_T) { plow.vm = "exiting"; plow.vmT = 0; }
       } else if (plow.vm === "exiting") {
-        targetV = -cruise * 0.75 * plow.dir;   /* 朝离开的方向驶出 */
+        /* goal 11.7/11.8：长面朝行进方向继续驶出画面（靠边界裁掉），短面／胶囊原地倒车退离。 */
+        targetV = (plow.routeClass === "ground" ? 0.75 : -0.6) * cruise * plow.dir;
         plow.bladeLift = 1;
       }
       /* 速度积分（受限加速度/减速度；jerk 不单控——视觉级平滑已足够）。 */
@@ -4935,8 +5147,9 @@ function zuSnowCreateSimulation(opts) {
       if (plow.vm === "accel" || plow.vm === "plowing" || plow.vm === "heavy" || plow.vm === "entering" || plow.vm === "lowering") {
         plow.x = plow.dir > 0 ? Math.min(plow.end, nextX) : Math.max(plow.end, nextX);
       } else plow.x = nextX;   /* 倒车/驶离不钳边界 */
-      /* 视觉朝向（goal 9.7 禁瞬间 flipX）：物理侧只报目标朝向，渲染侧每帧向它插值。 */
-      plow.faceDir = plow.vm === "reversing" || plow.vm === "exiting" ? -plow.dir : plow.dir;
+      /* 视觉朝向（goal 11.7，P1-02）：倒车／驶离保持车头朝向（真实铲车倒车不掉头，车轮反转即可）——
+       * 渲染侧镜像系数不再跨零（旧版换向插值中段把整车水平压扁到 ≈5% 宽）。 */
+      plow.faceDir = plow.dir;
       var previousX = plow.front;
       plow.front = plow.x + plow.dir * Math.abs(plow.frontOffset);
       /* accel 也切雪（blade 已放下）：否则 entering/lowering 段走过的雪面成为提取盲区。 */
@@ -4954,20 +5167,18 @@ function zuSnowCreateSimulation(opts) {
         }
         removed = piles[plow.region].extract(sweptLo, sweptHi,
           plow.routeClass === "capsule" ? 1 : PLOW_RESIDUE, undefined, true);
-        /* 铲刀顺带推平靠墙雪堤（main v861-863 线）：刀口扫过的列削到残根，削落量按面积喷几粒雪屑——
-         * 用户：除雪时两侧的雪堆雪丘没有清理掉。雪堤是地形不进账本，削落只出视觉粒子。 */
-        var bankArea = piles[plow.region].plowErodeBank(sweptLo, sweptHi);
-        if (bankArea > 3) {
-          var bFloor = piles[plow.region].floorAt(Math.max(ranges[plow.region].x0, Math.min(ranges[plow.region].x1, plow.front)));
-          for (var bbk = 0; bbk < 2; bbk++) pushClump(plow.front + rand(-4, 4) * plow.scale, bFloor - rand(4, 16) * plow.scale, plow.dir * rand(110, 260) * plow.scale, -rand(70, 190) * plow.scale, rand(1.6, 3.0));
-        }
+        /* Living Snow World：雪丘是真实质量（heights），刀口过境经 extract 自然削进 bladeLoad——
+         * 旧 v861-863 的 plowErodeBank「推平清零」随之退役（削落量不再凭空消失）。 */
       }
       if (removed !== null) {
         var gathered = removed > 0 ? removed : 0;
         /* SnowFX 5.0：全部进 bladeLoad（pile→active 唯一记账）。真实铲车推着整条雪浪前进，
          * 不设硬容量——负载感（load/heavy 减速）按展示参考量标定。 */
         plow.bladeLoad = (plow.bladeLoad || 0) + gathered;
-        plow.waveMass = Math.min(32, (plow.bladeLoad || 0) * 0.45 * pScale);
+        /* Living Snow World（goal 11.3，P1-01）：雪浪去饱和——旧 min(32, load×0.45·pScale) 在
+         * bladeLoad≈71/pScale 就封顶（负载再翻几十倍浪形不变）。改连续归一：负载比 λ=bladeLoad/
+         * (cap×4) 经有界非线性映射，低负载到设计满载全程有可见增长、渐近封顶不硬截。 */
+        plow.waveMass = 50 * (1 - Math.exp(-3 * (plow.bladeLoad || 0) / Math.max(1e-9, bladeCap * 4))) * pScale;
         if (gathered > 0) {
           occupancyDirty = true;
           var pFloor = piles[plow.region].floorAt(Math.max(ranges[plow.region].x0, Math.min(ranges[plow.region].x1, plow.front)));
@@ -4986,18 +5197,20 @@ function zuSnowCreateSimulation(opts) {
         var loM = Math.min(previousX, plow.front), hiM = Math.max(previousX, plow.front);
         if (sweptMan.region === plow.region && sweptMan.x >= loM && sweptMan.x <= hiM) { cleared += sweptMan.mass; snowmen.splice(pm, 1); }
       }
-      if (plow.vm === "exiting" && (plow.vmT >= PLOW_EXIT_T ||
+      var exitGone = plow.routeClass === "ground" ? (plow.x - plow.end) * plow.dir > 40 * pScale : plow.vmT >= 0.5;
+      if (plow.vm === "exiting" && (exitGone ||
           coveredAt(plow.region, plow.x, piles[plow.region].floorAt(plow.x)))) {
-        /* 收尾保留 SnowTale 的离场残影（渲染侧淡出）；作业动画已由状态机演完。
-         * 车退进实体控件背后（coveredAt）时提前收尾——用户已看不见它，快照过滤会让外层
-         * 等待者误判「已结束」，不留隐形在场的车。
+        /* 收尾（goal 11.8，P1-03）：正常作业＝车驶出／倒出画面后自然收场——旧版固定俯冲
+         * （非地面 0.72s 二次弧）与原地淡出（地面 0.3s）退役。残影只留给「被实体控件提前
+         * 盖住」的退场：用户已看不见它，快照过滤会让外层等待者误判「已结束」，不留隐形
+         * 在场的车，0.25s 短淡出兜平滑。
          * 斗内残余（含 MPM patch 在卸载后转交的尾部质量）记真清除——车把它带出了承载面。 */
         cleared += plow.bladeLoad || 0;
         plow.bladeLoad = 0;
         var exitY = piles[plow.region].floorAt(plow.front);
-        if (plow.routeClass !== "ground") {
-          plowExit = { region: plow.region, x: plow.x, y: exitY, dir: plow.faceDir, scale: plow.scale, style: plow.style, speed: plow.speed, routeClass: plow.routeClass, age: 0, life: 0.72 };
-        } else plowExit = { region: plow.region, x: plow.x, y: exitY, dir: plow.faceDir, scale: plow.scale, style: plow.style, speed: plow.speed, routeClass: "ground", age: 0, life: 0.3 };
+        if (coveredAt(plow.region, plow.x, piles[plow.region].floorAt(plow.x))) {
+          plowExit = { region: plow.region, x: plow.x, y: exitY, dir: plow.faceDir, scale: plow.scale, style: plow.style, speed: plow.speed, routeClass: plow.routeClass, age: 0, life: 0.25 };
+        } else plowExit = null;
         var chainedLeg = plow.chained === true;
         plow = null; plowClock = 0; cleanupGraceUntil = activeClock + 1.2;
         if (!preview && !chainedLeg) { cleansCompleted++; metric("cleansCompleted"); }
@@ -5168,7 +5381,7 @@ function zuSnowCreateSimulation(opts) {
      * 换代或超支驱逐后立件池永远不再重生）。顺序＝对账（树/礼物的占位与预算先就位）→ 篝火/路灯按
      * 优先级落位（放不下才走让位链）→ 礼物队列；立件不挤掉礼物落位。 */
     if (++decorClock >= 15) { decorClock = 0; reconcileDecor(); syncGroundDecor(); drainGiftQueue(); }
-    for (var ri = 0; ri < piles.length; ri++) { piles[ri].relax(plow && plow.region === ri ? plow.front : undefined); piles[ri].bankTick(stepSize); }
+    for (var ri = 0; ri < piles.length; ri++) { piles[ri].relax(plow && plow.region === ri ? plow.front : undefined); }
     stepVisualAndBuddies();
     for (var n = snowmen.length - 1; n >= 0; n--) {
       var man = snowmen[n];
@@ -5263,6 +5476,13 @@ function zuSnowCreateSimulation(opts) {
     nextLayer = 0; seeded = false; occupancyDirty = true; windNow.x = 0; windNow.t = 0;
     footprints = []; pulses = []; fogFlux.fill(0); cannonClock = 0; bodyTick = 0;   /* F3／F11／F12／F13 状态一并清零 */
     if (campfire) campfire.lit = false;   /* F15-a：篝火的点燃状态随 resetScene 复位（落位本身随 sleigh 配置保留） */
+    /* Living Snow World：清场后按最近一次的丘规划重新赠种（雪丘随场景重开回来；input 记账、error 闭合；
+     * duneSeeded 不清——后续 setGeometry 不会因此二次赠种）。 */
+    for (var dr = 0; dr < dunePlanTargets.length; dr++) {
+      if (!dunePlanTargets[dr] || !piles[dr]) continue;
+      var duneMass = piles[dr].shapeDune(dunePlanTargets[dr], true);
+      if (duneMass > 0) { input += duneMass; occupancyDirty = true; }
+    }
     return true;
   }
   // The renderer borrows these buffers for one synchronous draw. Public snapshots stay independent.
@@ -5466,6 +5686,33 @@ function zuSnowCreateSimulation(opts) {
       error: input - active - pileMass - ballMass - snowmanMass - escaped - capLoss - retired - cleared };
   }
   return { spawn: spawn, seedStatic: seedStatic, createBall: createBall, launchSnowball: launchSnowball, cannonFire: cannonFire, rollSnow: rollSnow, sweepBall: sweepBall, moveBall: moveBall, releaseBall: releaseBall, throwBall: throwBall, stackBall: stackBall,
+    /* Living Snow World（goal 7.4／8）：统一雪面采样（top＝动态雪面含雪丘、floor＝承载面、cap＝列剩余
+     * 容量）——输入层命中、挖雪、验收共用同一坐标来源；digSnow／erodeSnow 是雪面直互动的物理入口。 */
+    /* Living Snow World 调试面（goal 16）：由 42 在 __raxSnowDebug=true 时透出；这里只读、零副作用。 */
+    debugStats: function () {
+      var led = ledger(), gs = patchMgr.gpuStats, act = patchMgr.active;
+      var out = { physicsBackend: "heightfield+patch-mpm", computeBackend: gs ? "gpu-mpm" : "cpu-mpm",
+        gpuAvailable: !!gs, gpuSelfTestPassed: !!gs, gpuDispatchCount: gs ? gs.dispatches : 0,
+        gpuResultConsumedCount: gs ? gs.consumed : 0, gpuReadbackLatencyMs: gs ? Math.round(gs.readbackLatencyMs * 100) / 100 : 0,
+        mpmActive: !!act, mpmParticleCount: act ? act.points : 0, mpmPatchId: act ? act.id : 0,
+        duneMassLeft: 0, duneMassRight: 0, bladeLoad: plow ? (plow.bladeLoad || 0) : 0,
+        waveSaturationRatio: plow ? Math.min(1, (plow.bladeLoad || 0) / Math.max(1e-9, PLOW_BLADE_CAP_PER_SCALE * plow.scale * 4)) : 0,
+        massError: led.error, fallbackReason: gs ? null : "gpu-not-ready-or-failed",
+        gpuState: opts.gpu ? opts.gpu.state : null, gpuError: opts.gpu ? JSON.stringify(opts.gpu.lastError || "") : null,
+        ledger: led };
+      for (var dq = 0; dq < dunePlanSides.length; dq++) {
+        if (!dunePlanSides[dq] || !piles[dq]) continue;
+        if (dunePlanSides[dq].indexOf("left") >= 0) out.duneMassLeft += piles[dq].duneMass("left");
+        if (dunePlanSides[dq].indexOf("right") >= 0) out.duneMassRight += piles[dq].duneMass("right");
+      }
+      return out;
+    },
+    surfaceSample: function (region, x) {
+      if (!Number.isInteger(region) || region < 0 || region >= piles.length || !Number.isFinite(x)) return null;
+      var top = piles[region].topAt(x);
+      return top === null ? null : { top: top, floor: piles[region].floorAt(x), cap: piles[region].capAt(x) };
+    },
+    digSnow: digSnow, erodeSnow: erodeSnow,
     activeTime: function () { return activeClock; },
     /* F5／F12：wind() 返回全局基风 {x,t}；wind(x, y) 返回该点的合成风（基风＋指针脉冲高斯核），形状不变。 */
     wind: function (x, y) {

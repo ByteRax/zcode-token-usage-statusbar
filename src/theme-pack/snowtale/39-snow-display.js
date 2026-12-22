@@ -1,22 +1,25 @@
 /* SnowTale 显示几何与材质常量（SnowFX v2 · CP2b）——Canvas2D（11-render）与 GPU（41/42）共用：
  * 两条后端取同一条显示轮廓、同一组材质参数与同一份接触点清单。对物理 Float64Array 高度只读。 */
 
+/* Living Snow World（SnowFX 5.1，goal 6.1）：主体以冷白／浅灰白／雾白为主——旧版 bot 的深蓝
+ * (#A7BEDB) 铺满整个雪体下半段，在 100px 雪丘上读作「蓝色梯形平台」；新口径深蓝只留在局部
+ * 低光（接触带／凹陷），由 41 片元的 ndl 调制把冷色洗染限制在背光处。 */
 var RAX_SNOW_PILE_PALETTES = {
   light: {
-    top: [0.968, 0.984, 0.996],     /* #F7FBFE cool highlight */
-    mid: [0.894, 0.933, 0.968],     /* #E4EEF7 readable snow body on white UI */
-    bot: [0.735, 0.805, 0.890],     /* thicker snow reads colder toward its base (SnowFX v2) */
-    contact: [0.545, 0.655, 0.790], /* stronger separation along the bottom edge on white UI */
-    contactStrength: 0.60,
+    top: [0.969, 0.980, 0.996],     /* #F7FAFE 顶部新雪 */
+    mid: [0.894, 0.929, 0.969],     /* #E4EDF7 主体粉雪（白 UI 上仍可读） */
+    bot: [0.827, 0.878, 0.933],     /* #D3E0EE 压实积雪——底部只轻微偏冷，不再大渐变 */
+    contact: [0.576, 0.671, 0.769], /* #93ABC4 深层阴影（局部低光） */
+    contactStrength: 0.52,
     grainStrength: 0.026
   },
   dark: {
-    top: [0.933, 0.965, 0.988],     /* #EEF6FC */
-    mid: [0.863, 0.918, 0.961],     /* #DCEAF5 */
-    bot: [0.655, 0.745, 0.860],     /* colder base; the theme also glows less (RAX_SNOW_MESH_LOOK) */
-    contact: [0.470, 0.585, 0.715], /* cool underside shadow on dark UI */
-    contactStrength: 0.34,
-    grainStrength: 0.024
+    top: [0.969, 0.980, 0.996],     /* #F7FAFE 顶部新雪 */
+    mid: [0.894, 0.929, 0.969],     /* #E4EDF7 主体冷白／雾白 */
+    bot: [0.733, 0.804, 0.878],     /* #BBCDE0 局部凹陷色（深色 UI 上柔和一档） */
+    contact: [0.576, 0.671, 0.769], /* #93ABC4 深层阴影（局部低光） */
+    contactStrength: 0.30,
+    grainStrength: 0.026
   }
 };
 /* Material look per theme (DESIGN): narrow bright top edge (px, strength), thin-snow alpha floor and
@@ -136,9 +139,11 @@ function raxSnowBuildPileSegments(pile, maxDepth, dpr, maxVerts) {
   var heights = pile && pile.heights;
   if (!heights || !heights.length) return [];
   var count = heights.length;
-  /* 显示高度的上限取雪面自己的物理封顶（用户厚度 × 雪丘 1.6 倍＋1px 余量）：调用方传的 maxDepth 只在雪面没带
-   * maxDepth 时兜底。写死 48 会在厚度 >30 时把雪丘顶削平，角色与轮子悬在画面雪面之上（P5 复审 R4）。 */
-  var base = pile && Number.isFinite(pile.maxDepth) && pile.maxDepth > 0 ? pile.maxDepth : (maxDepth || 24), cap = base * 1.6 + 1;
+  /* 显示高度的上限取雪面自己的物理封顶（用户厚度 × 雪丘 1.6 倍＋1px 余量；SnowFX 5.1 起丘区列的
+   * 容量由真实空间规划给出、经 snapshot.displayCap 外露——有值时优先）。调用方传的 maxDepth 只在
+   * 雪面没带 maxDepth 时兜底。写死 48 会在厚度 >30 时把雪丘顶削平，角色与轮子悬在画面雪面之上（P5 复审 R4）。 */
+  var base = pile && Number.isFinite(pile.maxDepth) && pile.maxDepth > 0 ? pile.maxDepth : (maxDepth || 24);
+  var cap = pile && Number.isFinite(pile.displayCap) && pile.displayCap > base ? pile.displayCap + 1 : base * 1.6 + 1;
   var vertBudget = maxVerts || 1200;
   var usedVerts = 0;
   var segments = [];
