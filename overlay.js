@@ -14859,7 +14859,7 @@ function zuMktSettingsSync(panelEl) {
       ".zu-perf-hud .zu-hud-rk-fit{display:none;white-space:nowrap;font-weight:500}" +
       ".zu-perf-hud .zu-hud-rk-nm.zu-hud-rk-clip .zu-hud-rk-name{display:none}" +
       ".zu-perf-hud .zu-hud-rk-nm.zu-hud-rk-clip .zu-hud-rk-fit{display:block}" +
-      ".zu-perf-hud .zu-hud-rk-em{font-style:normal;flex:0 0 14px;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";text-align:right}" +
+      ".zu-perf-hud .zu-hud-rk-em{font-style:normal;flex:0 0 max(14px,2ch);font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));color:" + dim + ";text-align:right}" +    
       ".zu-perf-hud .zu-hud-rk-data b{font-weight:550}" +
       ".zu-perf-hud .zu-hud-rk-track{display:block;position:relative;height:3px;margin:2px 0 0 18px;border-radius:2px;background:" + border + "}" +
       ".zu-perf-hud .zu-hud-rk-fill{display:block;height:100%;border-radius:2px}" +
@@ -16556,47 +16556,75 @@ function zuMktSettingsSync(panelEl) {
 
 
 
-  var ZU_HUD_FIT = { cv: null, ctx: null, map: {}, order: [], max: 800, fonts: {}, epoch: 0, seg: null, segOk: null };
-  var ZU_HUD_FIT_VER = 3;   
+  var ZU_HUD_FIT = { cv: null, ctx: null, act: null, actCtx: null, map: {}, order: [], max: 800, fonts: {}, epoch: 0, seg: null, segOk: null };
+  var ZU_HUD_FIT_VER = 4;   
+  var ZU_HUD_FIT_PROBE = "1px zu-hud-fit-probe";   
    
-  function zuHudFontsChanged() { ZU_HUD_FIT.epoch++; ZU_HUD_FIT.map = {}; ZU_HUD_FIT.order = []; ZU_HUD_FIT.fonts = {}; }
-   
+  function zuHudFontsChanged() { ZU_HUD_FIT.epoch++; ZU_HUD_FIT.map = {}; ZU_HUD_FIT.order = []; ZU_HUD_FIT.fonts = {}; ZU_HUD_FIT.act = null; ZU_HUD_FIT.actCtx = null; }
+  
+
+
   function zuHudFitFont(el, weight) {
     var cs = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
     var px = cs ? parseFloat(cs.fontSize) || 0 : 0; if (!(px > 0)) px = 12;
     var fam = cs && cs.fontFamily ? cs.fontFamily : "sans-serif", style = cs && cs.fontStyle ? cs.fontStyle : "normal", ls = cs && cs.letterSpacing && cs.letterSpacing !== "normal" ? cs.letterSpacing : "0px";
-    return { px: px, letterSpacing: ls, css: style + " " + (weight || 500) + " " + px + "px " + fam,
-      key: style + "|" + (weight || 500) + "|" + px + "|" + fam + "|" + ls + "|" + ZU_HUD_FIT.epoch };
+    var wt = cs && cs.fontWeight ? cs.fontWeight : (weight || 500);
+    return { px: px, letterSpacing: ls, css: style + " " + wt + " " + px + "px " + fam,
+      key: style + "|" + wt + "|" + px + "|" + fam + "|" + ls + "|" + ZU_HUD_FIT.epoch };
   }
-   
-  function zuHudFitMeasurer(font) {
-    var m = ZU_HUD_FIT.fonts[font.key];
-    if (m) return m;
-    try {
-      if (!ZU_HUD_FIT.cv && typeof document !== "undefined" && document.createElement) {
-        ZU_HUD_FIT.cv = document.createElement("canvas");
-        ZU_HUD_FIT.ctx = ZU_HUD_FIT.cv && typeof ZU_HUD_FIT.cv.getContext === "function" ? ZU_HUD_FIT.cv.getContext("2d") : null;
-      }
-    } catch (e) { ZU_HUD_FIT.ctx = null; }
-    var ctx = ZU_HUD_FIT.ctx;
-    if (!ctx || typeof ctx.measureText !== "function") return null;
-    var digitMax = 0, digitW = {};
-    try {
-      ctx.font = font.css;
-      if (typeof ctx.letterSpacing === "string") ctx.letterSpacing = font.letterSpacing;   
-      
+  
 
-      for (var dg = 0; dg < 10; dg++) { var dw = ctx.measureText(String(dg)).width; digitW[dg] = dw; if (dw > digitMax) digitMax = dw; }
-    } catch (e2) { return null; }
-    m = function (t) {
-      var w = ctx.measureText(t).width;
-      for (var i = 0; i < t.length; i++) { var cd = t.charCodeAt(i) - 48; if (cd >= 0 && cd <= 9 && digitMax > digitW[cd]) w += digitMax - digitW[cd]; }
-      return w;
-    };
-    var keys = Object.keys(ZU_HUD_FIT.fonts);
-    if (keys.length >= 8) delete ZU_HUD_FIT.fonts[keys[0]];   
-    ZU_HUD_FIT.fonts[font.key] = m;
-    return m;
+
+
+  function zuHudFitActivate(ctx, st) {
+    if (!ctx) return false;
+    if (ZU_HUD_FIT.actCtx === ctx && ZU_HUD_FIT.act === st.key && st.set !== undefined && ctx.font === st.set && ctx.letterSpacing === st.setLs) return true;
+    try {
+      if (st.set === undefined) { ctx.font = ZU_HUD_FIT_PROBE; if (ctx.font !== ZU_HUD_FIT_PROBE) { ZU_HUD_FIT.act = null; ZU_HUD_FIT.actCtx = null; return false; } }   
+      ctx.font = st.css;
+      if (typeof ctx.letterSpacing === "string") ctx.letterSpacing = st.letterSpacing || "0px";   
+    } catch (e) { ZU_HUD_FIT.act = null; ZU_HUD_FIT.actCtx = null; return false; }
+    var now = ctx.font, lsNow = ctx.letterSpacing;   
+    if (st.set === undefined) { if (now === ZU_HUD_FIT_PROBE) { ZU_HUD_FIT.act = null; ZU_HUD_FIT.actCtx = null; return false; } st.set = now; st.setLs = lsNow; }
+    else if (now !== st.set || lsNow !== st.setLs) { ZU_HUD_FIT.act = null; ZU_HUD_FIT.actCtx = null; return false; }
+    ZU_HUD_FIT.actCtx = ctx; ZU_HUD_FIT.act = st.key; return true;
+  }
+  
+
+  function zuHudFitDigits(ctx, st) {
+    var max = 0, w = {};
+    try { for (var dg = 0; dg < 10; dg++) { var dw = ctx.measureText(String(dg)).width; w[dg] = dw; if (dw > max) max = dw; } } catch (e) { return false; }
+    st.digitMax = max; st.digitW = w; st.epoch = ZU_HUD_FIT.epoch; return true;
+  }
+  
+
+
+  function zuHudFitMeasurer(font) {
+    var st = ZU_HUD_FIT.fonts[font.key];
+    if (!st) {
+      try {
+        if (typeof document !== "undefined" && document.createElement) {
+          if (!ZU_HUD_FIT.cv) ZU_HUD_FIT.cv = document.createElement("canvas");   
+          if (ZU_HUD_FIT.cv && !ZU_HUD_FIT.ctx && typeof ZU_HUD_FIT.cv.getContext === "function") ZU_HUD_FIT.ctx = ZU_HUD_FIT.cv.getContext("2d");   
+        }
+      } catch (e) { ZU_HUD_FIT.ctx = null; }
+      var ctx = ZU_HUD_FIT.ctx;
+      if (!ctx || typeof ctx.measureText !== "function") { ZU_HUD_FIT.ctx = null; return null; }   
+      st = { key: font.key, css: font.css, letterSpacing: font.letterSpacing, set: undefined, epoch: -1, digitMax: 0, digitW: null, m: null };
+      if (!zuHudFitActivate(ctx, st) || !zuHudFitDigits(ctx, st)) return null;   
+      st.m = function (t) {
+        var cx = ZU_HUD_FIT.ctx;
+        if (!zuHudFitActivate(cx, st)) return NaN;   
+        if (st.epoch !== ZU_HUD_FIT.epoch) zuHudFitDigits(cx, st);   
+        var w; try { w = cx.measureText(t).width; } catch (e) { return NaN; }   
+        for (var i = 0; i < t.length; i++) { var cd = t.charCodeAt(i) - 48; if (cd >= 0 && cd <= 9 && st.digitMax > st.digitW[cd]) w += st.digitMax - st.digitW[cd]; }
+        return w;
+      };
+      var keys = Object.keys(ZU_HUD_FIT.fonts);
+      if (keys.length >= 8) delete ZU_HUD_FIT.fonts[keys[0]];   
+      ZU_HUD_FIT.fonts[font.key] = st;
+    }
+    return zuHudFitActivate(ZU_HUD_FIT.ctx, st) ? st.m : null;
   }
    
   function zuHudGraphemes(text) {
@@ -16615,9 +16643,10 @@ function zuMktSettingsSync(panelEl) {
   
 
   function zuHudFitName(measure, text, avail, fontKey) {
-    var key = "f" + ZU_HUD_FIT_VER + "\x1f" + (fontKey || "") + "\x1f" + text.length + ":" + text + "\x1f" + Math.round(avail * 2), hit = ZU_HUD_FIT.map[key];
+    var q = Math.floor(avail * 2 + 1e-6), room = q / 2;   
+    var key = "f" + ZU_HUD_FIT_VER + "\x1f" + (fontKey || "") + "\x1f" + text.length + ":" + text + "\x1f" + q, hit = ZU_HUD_FIT.map[key];
     if (hit !== undefined) return hit;
-    var out = text, EL = "\u2026", fit = function (t) { return measure(t) <= avail; };
+    var out = text, EL = "\u2026", bad = false, fit = function (t) { var w = measure(t); if (!(typeof w === "number" && isFinite(w))) { bad = true; return false; } return w <= room; };   
     if (!fit(text)) {
       out = EL;
       var toks = zuHudTokens(text);
@@ -16644,6 +16673,7 @@ function zuMktSettingsSync(panelEl) {
         }
       }
     }
+    if (bad) return text;   
     if (ZU_HUD_FIT.order.length >= ZU_HUD_FIT_MAX) { delete ZU_HUD_FIT.map[ZU_HUD_FIT.order.shift()]; }   
     ZU_HUD_FIT.map[key] = out; ZU_HUD_FIT.order.push(key);
     return out;
@@ -16733,19 +16763,23 @@ function zuMktSettingsSync(panelEl) {
     var font = zuHudFitFont(list.querySelector(".zu-hud-rk-name") || list, 500);
     zuHudGraphemes("");   
     var stamp = sig + "@" + font.key + "#" + ZU_HUD_FIT.segOk + "@" + (env || "na");   
-    if (list.__zuHudFitSig === stamp) return;   
     var rows = list.__zuHudFitRows;
-    if (!rows || list.__zuHudFitRowsSig !== sig) {   
+    
+
+
+    var stale = !!(rows && rows.length && rows[0].nm && rows[0].nm.isConnected === false);
+    if (list.__zuHudFitSig === stamp && !stale) return;   
+    if (stale || !rows || list.__zuHudFitRowsSig !== sig) {   
       var nms = list.querySelectorAll(".zu-hud-rk-nm"); rows = [];
       for (var i = 0; i < nms.length; i++) { var fullEl = nms[i].querySelector(".zu-hud-rk-name"), fitEl = nms[i].querySelector(".zu-hud-rk-fit"); if (fullEl && fitEl) rows.push({ nm: nms[i], el: fitEl, full: fullEl.textContent, clip: nms[i], fitEl: fitEl, fullEl: fullEl }); }
       list.__zuHudFitRows = rows; list.__zuHudFitRowsSig = sig;
     }
     if (!rows.length) { list.__zuHudFitSig = stamp; return; }
     var width = rows[0].nm.clientWidth;   
-    if (!(width > 0)) return;             
+    if (!(width > 0)) { list.__zuHudFitSig = ""; return; }   
     var measure = zuHudFitMeasurer(font);
-    list.__zuHudFitSig = stamp;
     if (!measure) return;                 
+    list.__zuHudFitSig = stamp;
     var avail = Math.max(0, width - 0.5), plan = list.__zuHudFitPlan, usePlan = plan && plan.font === font.key && plan.width === width && setSig && plan.setSig === setSig;   
     if (usePlan && rows.every(function (r) { return typeof plan.fits[r.full] === "string"; })) {   
       for (var j = 0; j < rows.length; j++) { var it = rows[j], txt = plan.fits[it.full], clip = txt !== it.full;
@@ -16753,7 +16787,11 @@ function zuMktSettingsSync(panelEl) {
         it.el.__zuHudFitDirty = clip; if (it.clip.classList.contains("zu-hud-rk-clip") !== clip) it.clip.classList.toggle("zu-hud-rk-clip", clip); }
       return;
     }
-    var fits = zuHudFitApply(rows, font.key, measure, avail);
+    
+
+    var bad = false, m2 = function (t) { var w = measure(t); if (!(typeof w === "number" && isFinite(w))) { bad = true; return NaN; } return w; };
+    var fits = zuHudFitApply(rows, font.key, m2, avail);
+    if (bad) { list.__zuHudFitSig = ""; return; }
     if (!filtered && setSig) list.__zuHudFitPlan = { setSig: setSig, font: font.key, width: width, fits: fits };
   }
   
@@ -16770,9 +16808,9 @@ function zuMktSettingsSync(panelEl) {
     if (!(rowW > 0)) return;   
     var chips = row.querySelectorAll(".zu-hud-chip");
     if (!(row.__zuHudChipChrome >= 0)) row.__zuHudChipChrome = Math.max(0, chips[0].clientWidth - first.clientWidth);
-    row.__zuHudFitSig = stamp;
     var measure = zuHudFitMeasurer(font);
-    if (!measure) return;
+    if (!measure) return;   
+    row.__zuHudFitSig = stamp;
     var avail = Math.max(0, Math.min(230, rowW * 0.32) - row.__zuHudChipChrome - 0.5);
     var rows = [];   
     for (var i = 0; i < chips.length; i++) {
@@ -16781,7 +16819,9 @@ function zuMktSettingsSync(panelEl) {
       if (sp.__zuHudFull === undefined) sp.__zuHudFull = sp.textContent;
       rows.push({ el: sp, full: sp.__zuHudFull, clip: null });
     }
-    zuHudFitApply(rows, font.key, measure, avail);
+    var bad = false, m2 = function (t) { var w = measure(t); if (!(typeof w === "number" && isFinite(w))) { bad = true; return NaN; } return w; };
+    zuHudFitApply(rows, font.key, m2, avail);
+    if (bad) row.__zuHudFitSig = "";   
   }
   function zuHudSync(container, m, hud) {
     if (!container || !m) return false;
@@ -16820,6 +16860,7 @@ function zuMktSettingsSync(panelEl) {
       if (f.modelsLine.__zuHudSig !== sig) {
         f.modelsLine.__zuHudSig = sig;
         f.modelsLine.innerHTML = zuHudLegendHtml(m);
+        f.modelsLine.__zuHudFitSig = "";   
         f.modelsLine.__zuHudChipChrome = -1;   
       }
       var chips = f.modelsLine.querySelectorAll(".zu-hud-chip"), ck;
@@ -67271,7 +67312,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v873";   // v872 old → v873 new（issue 1042 药丸样式优化：状态条额度格字重 600、条目间距 12px、竖线两侧 5px 由胶囊主题推广到默认等全部主题；量宽探针缓存键同步去 pill 限定，折叠档按新盒模型量宽；选择器以 .zusage-root 限界，工具栏 chip 与浮窗不受影响）
+    var VERSION = "v874";   // v873 old → v874 new（生成性能浮层 Compact 1.1.1：模型名量尺的字体状态一致性——共享 canvas 的每套量尺在量之前都回读核对自己的字体与字距是否在 context 上（canvas 被外部重置也不脱节），换了字体才重新赋 ctx.font 与 letterSpacing、赋值后回读核对、切不过去不记成成功；字体签名改取元素的真实字重（图例 chip 继承宿主字重，不再与榜单共用 500）；字体纪元推进时激活签名一并作废，旧纪元的量尺再被用到时数字步进按新字体资源重量；取不到 context 不再一次性挡住后面的测量；名称适配的可用宽度按 0.5px 向下取整，相近宽度共用一份缓存时窄的那份不超出自己；榜单重建后缓存的行节点已脱离文档时不再只看签名跳过——点行后重建榜单会同步派发 focusout 重入一次同步，外层换出的新节点此前拿不到适配文本、全名被尾部省略号硬裁；榜单序号列宽改取 14px 与两位数字宽的较大者，大字号下两位数不再把那一行撑宽、各行名字格同宽；量尺切不过去的那一次不把结果写进名称缓存；图例行换节点后作废适配签名，点图例 chip 后新 chip 不再显示全名被硬裁）
+    
     
     
     
