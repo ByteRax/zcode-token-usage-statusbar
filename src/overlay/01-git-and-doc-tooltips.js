@@ -632,7 +632,7 @@
       if (th <= side + 0.5 || cap <= 72) break;
       cap -= Math.ceil(th - side);   // 头尾说明比预估高：按实测再收
     }
-    var th = quotaTip.offsetHeight, tw = quotaTip.offsetWidth;
+    /* th / tw 复用循环最后一轮的实测（循环至少跑一轮；退出后到定位写入之间没有任何写入，再读一遍只会多一次强制布局） */
     var left = Math.max(8, Math.min(r.left, vw - tw - 8));
     var top = up ? r.top - th - 8 : Math.min(r.bottom + 8, vh - th - 8);
     if (top < 8) top = 8;

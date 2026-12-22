@@ -3292,7 +3292,7 @@ function zuCsSideOf(key, nativeAfter, order) {
       if (th <= side + 0.5 || cap <= 72) break;
       cap -= Math.ceil(th - side);   
     }
-    var th = quotaTip.offsetHeight, tw = quotaTip.offsetWidth;
+     
     var left = Math.max(8, Math.min(r.left, vw - tw - 8));
     var top = up ? r.top - th - 8 : Math.min(r.bottom + 8, vh - th - 8);
     if (top < 8) top = 8;
@@ -7405,18 +7405,53 @@ function zuCsSideOf(key, nativeAfter, order) {
     }
     return out + "</div>";
   }
-   
+  
+
+
+
+
+
+
   function fitModelNames(root) {
     if (!root || !root.querySelectorAll) return;
-    var nodes = root.querySelectorAll(".zu-model-fit");
-    for (var i = 0; i < nodes.length; i++) {
-      var el = nodes[i];
-      if (!el.style || !el.clientWidth) continue;
+    var nodes = root.querySelectorAll(".zu-model-fit"), vis = [], i, el;
+    for (i = 0; i < nodes.length; i++) { el = nodes[i]; if (el.style && el.clientWidth) vis.push(el); }
+    if (!vis.length || fitModelNamesByRounds(vis)) return;
+     
+    for (i = 0; i < vis.length; i++) vis[i].style.removeProperty("font-size");
+    fitModelNamesOneByOne(vis);
+  }
+  function fitModelNamesOneByOne(vis) {   
+    for (var i = 0; i < vis.length; i++) {
+      var el = vis[i], size;
       el.style.removeProperty("font-size");
       var initial = parseFloat(getComputedStyle(el).fontSize) || 14;
       el.style.setProperty("white-space", "nowrap", "important");
-      for (var size = Math.floor(initial); el.scrollWidth > el.clientWidth + 1 && size > 10; )
+      for (size = Math.floor(initial); el.scrollWidth > el.clientWidth + 1 && size > 10; )
         el.style.setProperty("font-size", (--size) + "px", "important");
+    }
+  }
+  function fitModelNamesByRounds(vis) {   
+    var i, st = [];
+    for (i = 0; i < vis.length; i++) vis[i].style.removeProperty("font-size");   
+    for (i = 0; i < vis.length; i++) {
+      var size = Math.floor(parseFloat(getComputedStyle(vis[i]).fontSize) || 14);
+      vis[i].style.setProperty("white-space", "nowrap", "important");
+      st.push({ el: vis[i], size: size, w: 0 });
+    }
+    for (i = 0; i < st.length; i++) st[i].w = st[i].el.clientWidth;   
+    for (;;) {
+      var still = [];
+      for (i = 0; i < st.length; i++) {
+        var w = st[i].el.clientWidth;
+        if (w !== st[i].w) return false;   
+        if (st[i].size > 10 && st[i].el.scrollWidth > w + 1) still.push(st[i]);
+      }
+      if (!still.length) return true;
+      for (i = 0; i < still.length; i++) {
+        still[i].size--;
+        still[i].el.style.setProperty("font-size", still[i].size + "px", "important");
+      }
     }
   }
    
@@ -86072,6 +86107,8 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         zuQuotaAliasOf: zuQuotaAliasOf, zuQuotaAliasTable: zuQuotaAliasTable, zuQuotaIdCompare: zuQuotaIdCompare, zuQuotaDisplayName: zuQuotaDisplayName,
         zuQuotaPinListCommit: zuQuotaPinListCommit, zuQuotaGroupRoom: zuQuotaGroupRoom, ZU_QUOTA_SOURCE_MAX: ZU_QUOTA_SOURCE_MAX,
         quotaLeafNatural: quotaLeafNatural,   
+         
+        fitModelNames: function (root) { return fitModelNames(root); },
         __zuInst: quotaSeamInst,
         all: function () { return {
           quotaShortLabel: quotaShortLabel, pickQuotaPrimary: pickQuotaPrimary, quotaCandidates: quotaCandidates,
@@ -86799,9 +86836,10 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var deficit = 0, list, i, n, ncs, d;
       var mx = /^([\d.]+)px$/.exec(String(cs.maxWidth || "")), mxv = mx && parseFloat(mx[1]) > 0 ? parseFloat(mx[1]) : 0;   
       try { d = el.scrollWidth - el.clientWidth; if (d > 0) deficit += d; } catch (e) { return w; }
-      try { list = el.querySelectorAll("*"); } catch (e2) { list = []; }
+       
+      var capped = mxv > 0 && w + deficit >= mxv;
+      try { list = capped ? [] : el.querySelectorAll("*"); } catch (e2) { list = []; }
       for (i = 0; i < list.length; i++) {   
-        if (mxv > 0 && w + deficit >= mxv) break;
         n = list[i];
         try {
           ncs = getComputedStyle(n);

@@ -816,18 +816,53 @@
     }
     return out + "</div>";
   }
-  /* 模型名按实际宽度缩小至不低于 10px，仍放不下时保留既有省略兜底。 */
+  /* 模型名按实际宽度缩小至不低于 10px，仍放不下时保留既有省略兜底。
+     读写分轮：原先逐节点「读宽 → 清字号 → 读初始字号 → nowrap → 读溢出 → 写下一档 → 读溢出…」，N 个节点各降 S 档
+     就是 N×S 次写后读（每次都把布局强制进本回调）。现在先批量过写入面（零宽跳过、清字号、读初始字号、nowrap），
+     再按轮统一读溢出、只给仍溢出的项写下一档——强制布局随轮数走。档位序列不变：自然字号放得下不写；否则从
+     floor(initial) − 1 逐档降到 10（10px 仍溢出沿用省略兜底）；+1px 容差不变。各节点宽度互不影响时结果与逐节点
+     算法逐节点相同；某轮里有节点宽度变了（共享弹性宽度：表格列、inline-block 收缩盒——一项缩字号会挤动别的项，
+     结果依赖处理顺序）就整批退回原逐节点算法。 */
   function fitModelNames(root) {
     if (!root || !root.querySelectorAll) return;
-    var nodes = root.querySelectorAll(".zu-model-fit");
-    for (var i = 0; i < nodes.length; i++) {
-      var el = nodes[i];
-      if (!el.style || !el.clientWidth) continue;
+    var nodes = root.querySelectorAll(".zu-model-fit"), vis = [], i, el;
+    for (i = 0; i < nodes.length; i++) { el = nodes[i]; if (el.style && el.clientWidth) vis.push(el); }
+    if (!vis.length || fitModelNamesByRounds(vis)) return;
+    /* 退回前把分轮已写的字号全部清掉：逐节点算法量前几项时，后面几项必须是自然字号（与从头跑它一致） */
+    for (i = 0; i < vis.length; i++) vis[i].style.removeProperty("font-size");
+    fitModelNamesOneByOne(vis);
+  }
+  function fitModelNamesOneByOne(vis) {   // 原逐节点算法：共享弹性宽度的容器走这里（结果依赖处理顺序）
+    for (var i = 0; i < vis.length; i++) {
+      var el = vis[i], size;
       el.style.removeProperty("font-size");
       var initial = parseFloat(getComputedStyle(el).fontSize) || 14;
       el.style.setProperty("white-space", "nowrap", "important");
-      for (var size = Math.floor(initial); el.scrollWidth > el.clientWidth + 1 && size > 10; )
+      for (size = Math.floor(initial); el.scrollWidth > el.clientWidth + 1 && size > 10; )
         el.style.setProperty("font-size", (--size) + "px", "important");
+    }
+  }
+  function fitModelNamesByRounds(vis) {   // 返回 false＝检测到共享弹性宽度，调用方退回逐节点算法
+    var i, st = [];
+    for (i = 0; i < vis.length; i++) vis[i].style.removeProperty("font-size");   // 先全部清掉，初始字号才量得准
+    for (i = 0; i < vis.length; i++) {
+      var size = Math.floor(parseFloat(getComputedStyle(vis[i]).fontSize) || 14);
+      vis[i].style.setProperty("white-space", "nowrap", "important");
+      st.push({ el: vis[i], size: size, w: 0 });
+    }
+    for (i = 0; i < st.length; i++) st[i].w = st[i].el.clientWidth;   // 一次布局读齐基准宽
+    for (;;) {
+      var still = [];
+      for (i = 0; i < st.length; i++) {
+        var w = st[i].el.clientWidth;
+        if (w !== st[i].w) return false;   // 宽度被别的项挤动了
+        if (st[i].size > 10 && st[i].el.scrollWidth > w + 1) still.push(st[i]);
+      }
+      if (!still.length) return true;
+      for (i = 0; i < still.length; i++) {
+        still[i].size--;
+        still[i].el.style.setProperty("font-size", still[i].size + "px", "important");
+      }
     }
   }
   /* 只按筛选栏和左卡量尺寸，不读取图表横滚内容，避免随历史桶数量撑宽。 */
