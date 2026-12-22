@@ -1420,6 +1420,30 @@ test("先读到过配置、之后读不出时坏锁才试失败：配置恢复�
   assert.ok(lockOk(s.memfs.readFileSync(ASSETS + "/locks/" + bName).toString()));
 });
 
+test("上次读到过配置、之后读不出：首个扫描走「接受清单」（theme-check）时不按旧值记账，配置恢复后照常再试", async () => {
+  const s = setup();
+  const a = await s.installSnow(s.wcA);
+  const up = await s.updateToB(s.wcA);
+  const trial = await s.untilTrial(s.wcA, up.operationId);
+  assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: up.operationId, token: trial.token })).ok, true);
+  await s.waitTerminal(up.operationId);
+  const bName = s.doc().lock.digest + ".json";
+  let down = false;
+  s.restart(Object.assign({}, s.store, { get() { return down ? { ok: false, error: "io_error" } : s.store.get(); } }));
+  await s.list();   // 本代读到的配置是可读的
+  down = true;
+  s.memfs.unlinkSync(ASSETS + "/catalog/8.json");   // 本地清单没了：只有配置里的锁能重建它
+  s.memfs.writeFileSync(ASSETS + "/locks/" + bName, "{\"schema\":1,\"themeId\":");
+  s.memfs.setMtime(ASSETS + "/locks/" + bName, s.clock.t);
+  s.programCatalog(s.built);   // 旧清单（序号 7，盘上现在也是 7）：接受时判幂等、不落盘
+  await s.req(s.wcA, { action: "theme-check", themeId: "snowtale" });   // 这条路先接受清单（扫描）、后读配置
+  assert.equal(lockOk(s.memfs.readFileSync(ASSETS + "/locks/" + bName).toString()), null, "读不出期间重建不了");
+  down = false;
+  const l1 = await s.list();
+  assert.equal(l1.diagnostics.corruptLocks, 0, "配置恢复后重建");
+  assert.ok(lockOk(s.memfs.readFileSync(ASSETS + "/locks/" + bName).toString()));
+});
+
 test("配置读不出时维护回收什么都不删（失败关闭）：恢复后活动主题照常载入", async () => {
   const s = setup();
   const a = await s.installSnow(s.wcA);

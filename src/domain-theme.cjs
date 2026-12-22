@@ -167,7 +167,8 @@
  /* 本代已试过重建且失败的坏锁：键＝文件名:大小:mtime + 可信来源签名（域最近一次读配置是否成功、盘上清单各文件的名字／大小／修改时间）——
   * 文件与可信来源都没变就不再重试（读路径不反复读配置与清单）；清单后来补回、同名重写，或配置从读不出恢复成可读，签名变了会再试一次。
   * 只记「读没读得出」不记 revision：读不出时缺了最主要的可信来源（文档里的锁），恢复后就该再试；可读期间配置换锁不会让坏锁变得可修
-  * （写进配置的锁都先过了载入核对），每次配置写入不必多试 */
+  * （写进配置的锁都先过了载入核对），每次配置写入不必多试。扫描开头的「读没读得出」可能是上一次读的旧值（theme-check／theme-sync
+  * 先接受清单、后读配置），所以记失败时用试过之后的值 */
  let docOk;   // 域最近一次读配置是否成功（读不出为 false；本代还没读过为 undefined）
  const badTried = new Map();
  function scanLocks() {
@@ -196,7 +197,7 @@
  let cand = trustedLocks().find((l) => l && l.digest === digest) || null;
  if (!cand) { if (!scanCats) scanCats = cats(); for (const c of scanCats) { for (const th of Array.isArray(c.cat.themes) ? c.cat.themes : []) { if (!plain(th)) continue; try { const l = mkLock(c.cat, c.bytes, th); if (l.digest === digest) { cand = l; break; } } catch (e) {} } if (cand) break; } }   // 多把坏锁共用同一次清单读取
  if (cand) { fixed = restoreLock(cand); if (fixed) { lockRepairs++; repaired(); } }
- if (!fixed) badTried.set(triedKey(abs, name) + "|" + srcSig, true);
+ if (!fixed) { srcSig = null; badTried.set(triedKey(abs, name) + "|" + sourceSig(), true); }   // 记「试过之后」的签名：上面找可信锁时刚读过配置，读没读得出以那一次为准（扫描开头的值可能是上一次读的旧值）
  }
  if (fixed) out.push(fixed);
  else bad.push({ name, digest, keep: raw ? raw.toString("latin1").match(/[0-9a-f]{64}/g) || [] : [] });

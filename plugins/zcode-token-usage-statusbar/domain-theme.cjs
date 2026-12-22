@@ -168,6 +168,7 @@
 
 
 
+
  let docOk;   
  const badTried = new Map();
  function scanLocks() {
@@ -196,7 +197,7 @@
  let cand = trustedLocks().find((l) => l && l.digest === digest) || null;
  if (!cand) { if (!scanCats) scanCats = cats(); for (const c of scanCats) { for (const th of Array.isArray(c.cat.themes) ? c.cat.themes : []) { if (!plain(th)) continue; try { const l = mkLock(c.cat, c.bytes, th); if (l.digest === digest) { cand = l; break; } } catch (e) {} } if (cand) break; } }   
  if (cand) { fixed = restoreLock(cand); if (fixed) { lockRepairs++; repaired(); } }
- if (!fixed) badTried.set(triedKey(abs, name) + "|" + srcSig, true);
+ if (!fixed) { srcSig = null; badTried.set(triedKey(abs, name) + "|" + sourceSig(), true); }   
  }
  if (fixed) out.push(fixed);
  else bad.push({ name, digest, keep: raw ? raw.toString("latin1").match(/[0-9a-f]{64}/g) || [] : [] });
