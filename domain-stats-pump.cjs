@@ -496,8 +496,8 @@ function runQuery(request) {
      * 防异常值把刷新频率永久拖死。 */
     const nowDone = Date.now();
     const spent = nowDone - startedAt;
-    if (spent >= 0) { lastQueryMs = Math.min(15000, spent); lastDoneAt = nowDone; }
-    lastQueryLocal = isLocalRequest(request);
+    /* 本地标记与耗时、结算时刻同门：墙钟回拨（spent < 0）的帧三者一并不记，免得拿上一帧的耗时配这一帧的标记 */
+    if (spent >= 0) { lastQueryMs = Math.min(15000, spent); lastDoneAt = nowDone; lastQueryLocal = isLocalRequest(request); }
     const keys = requestKeys(request);
     if (payload && !payload.error) {
       statsError = null;

@@ -589,6 +589,21 @@ test("lastQueryLocal seam: a frame the seam marks non-local keeps the plain T co
   await f.advance(700);
   assert.equal(f.lines.length, 2, "按远端帧口径只冷却 T=6s，不是本地慢帧的 16.5s");
 });
+test("clock rollback at settle: lastQueryLocal stays untouched behind the same guard as lastQueryMs", async () => {
+  /* 结算时墙钟早于发起（回拨）：耗时、结算时刻与本地标记一并不记——否则会拿上一帧的耗时配这一帧的标记。
+   * 夹具时钟可以倒着走（advance 负数）。上一帧的本地标记经接缝置 false，第二帧其实是本地帧：
+   * 守卫在，标记保持 false；守卫不在，它会被改回 true。 */
+  const f = loadPump({ activity_min_ms: 1500 });
+  await start(f, ""); await f.advance(6000); f.respond({ recent: [] });
+  f.api.statsSet({ lastQueryLocal: false });
+  f.bumpDb(); f.api.maybeSpawn(); await flush(); await f.advance(16500); f.api.maybeSpawn(); await flush();
+  assert.equal(f.lines.length, 2, "冷却满后发起第二帧");
+  await f.advance(-11000);                    // 结算时钟早于第二帧发起
+  f.respond({ recent: [] });
+  const st = f.api.statsState();
+  assert.equal(st.lastQueryMs, 6000, "回拨的帧不进冷却");
+  assert.equal(st.lastQueryLocal, false, "本地标记同样不动");
+});
 test("resident timeout is widened for slow frames but stays 15s for fast ones", async () => {
   const slow = loadPump({ activity_min_ms: 1500 });
   await start(slow, ""); await slow.advance(8000); slow.respond({ recent: [] });   // 上帧 8s → 超时 max(15,16)=16s；冷却 22.5s

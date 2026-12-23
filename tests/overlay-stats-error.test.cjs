@@ -179,7 +179,7 @@ test('the empty-shell failure frame renders the badge and the zeros are explaine
   assert.match(b.html, /用量查询失败/);
 });
 
-test('a busy-lock reason is worded for users: the SQLite text never reaches the badge (v876)', () => {
+test('a busy-lock reason is worded for users: the SQLite text never reaches the badge (v878)', () => {
   for (const message of ['database is locked', 'database table is locked: model_usage', 'Database is busy',
                            'database schema is locked', 'SQLITE_BUSY']) {
     const h = harness(); setup(h);

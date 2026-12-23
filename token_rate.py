@@ -501,7 +501,10 @@ def _cover_rules_from_cache(db):
     """持久增量缓存的主流程；只被 first_token_cover_rules 以 try 包住调用。
     水位先读 max(rowid)，其后的计数与聚合一律钉在 rowid <= 水位 内：扫描期间别处新增的行
     留给下一次增量，不会既进了这次的聚合、又被下一次重复累加。水位行的主键在聚合之前读取并随
-    缓存保存：下次调用先核对它，被换过（删掉最新的行之后新行复用了 rowid）就全量重建。"""
+    缓存保存：下次调用先核对它，被换过（删掉最新的行之后新行复用了 rowid）就全量重建。
+    刻意先读：聚合期间水位行被换时，本次统计可能已含新行而记下的主键还是旧行，下次调用核对
+    失配、多一次全量重建就自洽；改在聚合之后读则会留下「统计还含被删的旧行、主键已是新行」
+    的缓存，下次调用误判成命中。"""
     if query_first_token_cover_rules is None or db is None:
         return query_first_token_cover_rules(db)
     identity = _cover_cache_identity()
