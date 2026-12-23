@@ -775,3 +775,63 @@ test("Theme Engine 3.1：主题已切走后到达的带实例失败回执——�
   assert.deepEqual(JSON.parse(JSON.stringify(toIt.map((m) => m.type))), ["dispose"], "孤儿实例仍被销毁");
   assert.deepEqual(h.session.status(), { themeId: "builtin.native", lockDigest: null, state: "idle", instances: [], lastFault: null }, "已切走的主题不挂 fault");
 });
+
+/* Theme Engine 3.1 R2（T55，渲染端会话侧）：连续切换 100 次。主进程侧的 100 次在 tests/theme-engine-31-r2.test.cjs；
+ * 这里的观察点是会话对外可见的东西——实载实例数、图层数、窗口消息监听数、出站的 mount／dispose 消息。 */
+test("Theme Engine 3.1 R2：连续切换 100 次——同一时刻至多一个实载实例、一个图层、一个消息监听；每个实例恰收到一次 dispose", () => {
+  const h = sessionHarness();
+  let seq = 0;
+  const hex = () => (++seq).toString(16).padStart(32, "0").slice(-32);
+  const themes = ["snowtale", "fixture.rain"], seen = new Map(), samples = [];
+  let rev = 1, checked = 0, checkedDispose = 0;   // 每轮只核对新增加的 mount／dispose
+  for (let i = 0; i < 100; i++) {
+    if (i % 3 === 2) h.client.publish(docV2({ revision: ++rev }));   // 回默认
+    else {
+      const id = themes[i % 2], dg = "d" + String(i).padStart(3, "0") + "0".repeat(60);
+      h.client.publish(docV2({ revision: ++rev, activeThemeId: id, lock: { themeId: id, version: "1.0.0", digest: dg, packages: [] } }));
+      const req = h.client.requests[h.client.requests.length - 1];
+      assert.equal(req.action, "theme-load", "i=" + i);
+      const instance = hex(), nonce = hex();
+      h.client.reply(h.client.requests.length - 1, { ok: true, instance, nonce, lockDigest: dg, version: "1.0.0" });
+      const mount = h.world.posted.filter((m) => m.type === "mount").pop();
+      assert.equal(mount && mount.instance, instance, "i=" + i + "：每条 theme-load 回执只挂出一个实载实例");
+      assert.equal(mount.mode, "live");
+      h.world.receive({ __raxTheme: nonce, dir: "pkg", instance, type: "firstFrame", t: 1 });
+      assert.equal(h.session.status().state, "ready", "i=" + i);
+    }
+    const mounts = h.world.posted.filter((m) => m.type === "mount"), disposes = h.world.posted.filter((m) => m.type === "dispose");
+    for (const m of mounts.slice(checked)) { assert.ok(!seen.has(m.instance), "同一个实例不会被挂两次"); seen.set(m.instance, 0); }
+    checked = mounts.length;
+    for (const m of disposes.slice(checkedDispose)) seen.set(m.instance, (seen.get(m.instance) || 0) + 1);
+    checkedDispose = disposes.length;
+    for (const [id, n] of seen) assert.ok(n <= 1, "每个实例至多收到一次 dispose（" + id + " 收到 " + n + "）");
+    const st = h.session.status();
+    assert.ok(st.instances.length <= 1, "i=" + i + "：实载实例至多一个（" + st.instances.length + "）");
+    assert.ok(h.world.document.body.children.length <= 1, "i=" + i + "：图层至多一个（" + h.world.document.body.children.length + "）");
+    assert.equal(h.world.listeners.size, 1, "i=" + i + "：窗口消息监听只有一个");
+    if ((i + 1) % 10 === 0) samples.push([i + 1, st.instances.length, h.world.document.body.children.length, h.world.listeners.size, mounts.length, disposes.length].join("/"));
+  }
+  const mounts = h.world.posted.filter((m) => m.type === "mount").length, disposes = h.world.posted.filter((m) => m.type === "dispose").length;
+  const live = h.session.status().instances.length;
+  assert.equal(mounts, 67, "100 步里 67 步是主题、33 步是默认");
+  assert.equal(disposes, mounts - live, "每个挂出的实例都恰好收尾一次");
+  assert.deepEqual(h.world.postErrors, []);
+  /* 每 10 次一采：步数/实载实例/图层/监听/mount 累计/dispose 累计 */
+  assert.equal(samples.length, 10);
+});
+
+test("Theme Engine 3.1 R2：retry()——实载失败后重新走一遍快照仲裁（重新发 theme-load）；有实载实例时不做事", () => {
+  const h = sessionHarness();
+  h.client.publish(docV2({ revision: 2, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.0.0", digest: "d1" } }));
+  const first = h.client.requests.find((r) => r.action === "theme-load");
+  assert.ok(first, "快照到了：发了 theme-load");
+  first.done({ ok: false, error: "integrity_failed" });
+  assert.equal(h.session.status().state, "failed");
+  assert.equal(h.raw.retry(), true, "没有实载实例：重新仲裁");
+  const again = h.client.requests.filter((r) => r.action === "theme-load");
+  assert.equal(again.length, 2, "重新发了 theme-load");
+  again[1].done({ ok: true, instance: "a".repeat(32), nonce: "b".repeat(32), lockDigest: "d1", version: "1.0.0" });
+  assert.equal(h.session.status().state, "loading");
+  assert.equal(h.raw.retry(), false, "已有实载实例：什么都不做");
+  assert.equal(h.client.requests.filter((r) => r.action === "theme-load").length, 2, "不重复载入（两个 live＝两份引擎）");
+});
