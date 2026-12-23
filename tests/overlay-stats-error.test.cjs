@@ -179,6 +179,40 @@ test('the empty-shell failure frame renders the badge and the zeros are explaine
   assert.match(b.html, /用量查询失败/);
 });
 
+test('a busy-lock reason is worded for users: the SQLite text never reaches the badge (v878)', () => {
+  for (const message of ['database is locked', 'database table is locked: model_usage', 'Database is busy',
+                           'database schema is locked', 'SQLITE_BUSY']) {
+    const h = harness(); setup(h);
+    h.window.__zusageUpdate(failedFrame(message));
+    const b = badge(h);
+    assert.ok(b, message);
+    assert.match(b.tip, /原因：用量库正忙（宿主正在写入）/, message);
+    assert.doesNotMatch(b.tip, /locked|busy/i, '不出 SQLite 原话：' + message);
+    assert.match(b.tip, /会自动重试/, '仍说明会自动重试');
+  }
+  // 常驻 Python 的新版已经回可读文案：原样显示，不重复套话
+  const h = harness(); setup(h);
+  h.window.__zusageUpdate(failedFrame('用量库正忙（宿主正在写入）'));
+  assert.ok(badge(h).tip.includes('原因：用量库正忙（宿主正在写入）'));
+  // 其它原因照原文显示——它们是排障线索；报文里恰好带 locked / busy 字样的非忙锁报错也不套话
+  h.window.__zusageUpdate(failedFrame(REASON));
+  assert.ok(badge(h).tip.includes('原因：' + REASON));
+  const PATH_LIKE = 'unable to open database file: /home/u/locked/db.sqlite';
+  h.window.__zusageUpdate(failedFrame(PATH_LIKE));
+  assert.ok(badge(h).tip.includes('原因：' + PATH_LIKE), '路径里带 locked 的其它报错照原文显示');
+  h.window.__zusageUpdate(failedFrame('no such table: busy_rates'));
+  assert.ok(badge(h).tip.includes('原因：no such table: busy_rates'));
+});
+
+test('English UI words a busy-lock reason too', () => {
+  const h = harness({ lang: 'en' }); setup(h);
+  h.window.__zusageUpdate(failedFrame('database is locked'));
+  const b = badge(h, true);
+  assert.ok(b);
+  assert.match(b.tip, /Reason: The usage database is busy \(the host is writing\)/);
+  assert.doesNotMatch(b.tip, /locked/i);
+});
+
 test('a success frame without stats_error removes the badge', () => {
   const h = harness(); setup(h);
   h.window.__zusageUpdate(Object.assign({}, goodFrame(), { stats_error: { message: 'boom', at: 1 } }));

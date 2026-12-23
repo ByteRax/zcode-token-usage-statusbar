@@ -303,7 +303,8 @@ test('statusText/reasonText: 枚举命中与未知回退', () => {
   assert.equal(C.statusText('weird').zh, 'weird', '未知状态原样展示不虚构');
   assert.equal(C.statusText(null).zh, '未知状态');
   assert.equal(C.reasonText('no_verified_navigation').zh, '当前宿主没有已验证的会话跳转通道');
-  assert.equal(C.reasonText('db_locked').en, 'Local usage DB is locked');
+  assert.equal(C.reasonText('db_locked').en, 'Usage DB is busy, try again shortly');
+  assert.equal(C.reasonText('db_locked').zh, '用量库正忙，请稍后重试', 'v876：忙锁文案不出 "locked" 原话');
   assert.equal(C.reasonText(undefined).zh, '');
   assert.equal(C.reasonText('internal').zh, '内部错误', 'Python 兜底原因码有文案，不裸显枚举串');
   assert.equal(C.reasonText('unsupported_host').zh, '当前数据宿主不支持本机用量查询');
