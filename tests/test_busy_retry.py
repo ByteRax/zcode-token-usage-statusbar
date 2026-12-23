@@ -113,6 +113,51 @@ class BusyClassifierTests(unittest.TestCase):
                     None, "", RuntimeError("x")):
             self.assertFalse(us.is_busy_error(exc), repr(exc))
 
+    def test_bare_words_in_other_messages_are_not_busy(self):
+        # 路径或对象名里带 locked / busy 的非忙锁报文：不该被当成忙锁去重试，也不该被换成「库正忙」
+        for text in ("unable to open database file: /home/u/locked/db.sqlite",
+                     "unable to open database file: C:\\Users\\busy\\db.sqlite",
+                     "no such table: busy_rates", "database disk image is malformed (page locked)",
+                     "SQLITE_BUSY_LOOKUP", "table_locked_v2: no such table"):
+            self.assertFalse(us.is_busy_error(sqlite3.OperationalError(text)), text)
+            self.assertFalse(us.is_busy_error(text), text)
+
+    def test_numeric_error_code_wins(self):
+        # Python 3.11+ 的驱动把数字错误码写进异常：有码只认码（SQLITE_BUSY 5 / SQLITE_LOCKED 6 及扩展码）
+        for code, expected in ((5, True), (6, True), (261, True), (517, True), (262, True),
+                               (1, False), (14, False), (11, False)):
+            exc = sqlite3.OperationalError("database is locked")
+            exc.sqlite_errorcode = code
+            self.assertIs(us.is_busy_error(exc), expected, code)
+        looks_busy = sqlite3.OperationalError("unable to open database file: /x/locked/db.sqlite")
+        looks_busy.sqlite_errorcode = 5
+        self.assertTrue(us.is_busy_error(looks_busy), "错误码说是忙锁就算，即使报文不像")
+        code_only = sqlite3.OperationalError("x")
+        code_only.sqlite_errorcode = True   # 布尔不算错误码
+        self.assertFalse(us.is_busy_error(code_only))
+
+    def test_real_driver_errors(self):
+        # 真实驱动写进异常的错误码：另一条连接持有写锁时是 SQLITE_BUSY，别的错误不是
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(_cleanup, tmp)
+        p = str(Path(tmp.name) / "t.db")
+        holder = sqlite3.connect(p)
+        self.addCleanup(holder.close)
+        holder.execute("create table t (x)")
+        holder.execute("insert into t values (1)")
+        holder.commit()
+        holder.execute("begin immediate")            # 持有写锁（回滚日志库：别的连接的写入立刻撞锁）
+        holder.execute("insert into t values (2)")
+        other = sqlite3.connect(p, timeout=0.05)
+        self.addCleanup(other.close)
+        with self.assertRaises(sqlite3.OperationalError) as ctx:
+            other.execute("insert into t values (3)")
+        self.assertTrue(us.is_busy_error(ctx.exception), repr(ctx.exception))
+        with self.assertRaises(sqlite3.OperationalError) as ctx2:
+            other.execute("select * from nosuch")
+        self.assertFalse(us.is_busy_error(ctx2.exception), repr(ctx2.exception))
+        holder.rollback()
+
 
 class Fixture(unittest.TestCase):
     def setUp(self):
@@ -177,10 +222,19 @@ class RetryHelperTests(Fixture):
 
     def test_inline_fallback_matches_shared_classifier(self):
         # 远端单文件直跑没有 usage_stats：内联兜底与共享实现同判
-        for text in ("database is locked", "database is busy", "no such table", ""):
+        for text in ("database is locked", "database is busy", "database table is locked", "no such table",
+                     "unable to open database file: /home/u/locked/db.sqlite", "SQLITE_LOCKED", ""):
             with mock.patch.object(self.z, "_shared_is_busy_error", None):
                 inline = self.z._is_busy_error(sqlite3.OperationalError(text))
             self.assertEqual(inline, us.is_busy_error(text), text)
+        coded = sqlite3.OperationalError("x")
+        coded.sqlite_errorcode = 5
+        with mock.patch.object(self.z, "_shared_is_busy_error", None):
+            self.assertTrue(self.z._is_busy_error(coded), "内联兜底同样先认错误码")
+        not_coded = sqlite3.OperationalError("database is locked")
+        not_coded.sqlite_errorcode = 14
+        with mock.patch.object(self.z, "_shared_is_busy_error", None):
+            self.assertFalse(self.z._is_busy_error(not_coded))
 
     def test_connect_retries_busy_opens(self):
         con = types.SimpleNamespace(close=lambda: None)
@@ -268,6 +322,14 @@ class OpenProbeTests(Fixture):
         self.assertEqual(calls, [3])
         self.assertEqual(self.sleeps, [])
 
+    def test_open_failure_mentioning_locked_is_not_retried(self):
+        calls, fake = self.connect_script(
+            [sqlite3.OperationalError("unable to open database file: /home/u/locked/db.sqlite")])
+        with mock.patch.object(sqlite3, "connect", fake):
+            self.assertEqual(self.z._open_ro_probe(self.db, "db_locked"), (None, "db_locked"))
+        self.assertEqual(calls, [3], "不是忙锁：不重试")
+        self.assertEqual(self.sleeps, [])
+
     def test_database_level_error_maps_to_db_reason(self):
         db_error = sqlite3.DatabaseError("file is not a database")
         calls, fake = self.connect_script([db_error, db_error])
@@ -276,6 +338,11 @@ class OpenProbeTests(Fixture):
             self.assertEqual(self.z._open_ro_probe(self.db, "db_missing"), (None, "db_missing"),
                              "未给 db_reason 时同 reason")
         self.assertEqual(calls, [3, 3])
+        # 捕获面统一为 sqlite3.Error：InterfaceError 这类非 DatabaseError 的错误原先在两个入口会外抛，
+        # 现在同样按不可用回报（见 _open_ro_probe 的说明）
+        with mock.patch.object(sqlite3, "connect", side_effect=sqlite3.InterfaceError("bad connection")):
+            self.assertEqual(self.z._open_ro_probe(self.db, "db_locked", "internal"), (None, "internal"))
+            self.assertEqual(self.z._open_ro_probe(self.db, "db_missing"), (None, "db_missing"))
 
     def test_failed_probe_closes_the_connection(self):
         con = mock.MagicMock()
@@ -376,6 +443,15 @@ class ServeBusyTests(Fixture):
         self.assertEqual(len(calls), 2, "只重试一次")
         self.assertEqual(self.sleeps, [0.15])
 
+    def test_non_busy_error_mentioning_locked_keeps_its_raw_text(self):
+        calls, fake = self.snapshot_script(
+            [sqlite3.OperationalError("unable to open database file: /home/u/locked/db.sqlite")])
+        with mock.patch.object(self.z, "snapshot", fake):
+            payloads = self.run_serve(["\n", ""])
+        self.assertEqual(payloads, [{"error": "unable to open database file: /home/u/locked/db.sqlite"}])
+        self.assertEqual(len(calls), 1, "不是忙锁：不重试、不换成「库正忙」")
+        self.assertEqual(self.sleeps, [])
+
     def test_english_notice(self):
         with mock.patch.object(self.z, "_LANG", "en"):
             self.assertEqual(self.z.busy_notice(), "The usage database is busy (the host is writing)")
@@ -455,6 +531,16 @@ class McpBusyTests(unittest.TestCase):
         self.assertIn("不是库损坏或结构变更", text)
         self.assertNotIn("database is locked", text)
         self.assertNotIn("升级改了用量库结构", text, "忙锁不是库结构漂移")
+
+    def test_non_busy_error_mentioning_locked_is_not_retried_or_reworded(self):
+        msg = "unable to open database file: /home/u/locked/db.sqlite"
+        with mock.patch.object(self.z, "connect", side_effect=sqlite3.OperationalError(msg)), \
+                mock.patch.object(self.z, "render_today", lambda c: "ok"):
+            reply = self.call()
+        text = reply["result"]["content"][0]["text"]
+        self.assertIn(msg, text)
+        self.assertNotIn("暂时被宿主占用", text)
+        self.assertEqual(self.sleeps, [])
 
     def test_non_busy_operational_error_keeps_schema_hint(self):
         with mock.patch.object(self.z, "connect", side_effect=sqlite3.OperationalError("no such table: model_usage")), \

@@ -174,13 +174,20 @@ except ImportError:   # 同上：远端单文件直跑等无 usage_stats.py 的�
 # 既有口径报不可用，对外文案不再带原话。只重试忙锁：其余异常原样立即抛出。
 _BUSY_RETRY_ATTEMPTS = 3
 _BUSY_RETRY_BASE_S = 0.15
+# 忙锁报文（与 usage_stats._BUSY_MESSAGE_RE 同款，改动两处同步）：只认完整说法，不用裸子串
+_BUSY_MESSAGE_RE = re.compile(
+    r"\b(?:database|table|schema)\s+(?:is\s+)?(?:locked|busy)\b|\bSQLITE_(?:BUSY|LOCKED)\b", re.IGNORECASE)
 
 
 def _is_busy_error(exc):
+    """有共享实现就委派；没有 usage_stats.py 时内联同款：先认 sqlite_errorcode（SQLITE_BUSY 5 /
+    SQLITE_LOCKED 6 及扩展码），没有错误码再按报文匹配。"""
     if _shared_is_busy_error is not None:
         return _shared_is_busy_error(exc)
-    text = str(exc if exc is not None else "").lower()
-    return "locked" in text or "busy" in text
+    code = getattr(exc, "sqlite_errorcode", None)
+    if isinstance(code, int) and not isinstance(code, bool):
+        return (code & 0xFF) in (5, 6)
+    return bool(_BUSY_MESSAGE_RE.search(str(exc if exc is not None else "")))
 
 
 def retry_on_busy(fn, attempts=_BUSY_RETRY_ATTEMPTS, base=_BUSY_RETRY_BASE_S):
@@ -894,7 +901,9 @@ def _open_ro_probe(path, reason="db_locked", db_reason=None, row_factory=True):
     忙锁（"database is locked" 等）先短退避静默重试（WAL 库上几乎都是宿主提交 / 检查点 / 恢复的
     瞬时占用），仍忙才按调用方的枚举 reason 报不可用；打不开 / 路径类错误与库级错误
     （损坏等其它 sqlite3.Error）不重试，分别映射 reason 与 db_reason（缺省同 reason）。
-    返回 (con, None) 或 (None, reason)。"""
+    捕获面在此三处统一为 sqlite3.Error：宠物事件与工具用量原先只映射 DatabaseError（InterfaceError
+    等会外抛），用量明细原本就映射全部 sqlite3.Error——统一后任何 sqlite 错误都按不可用回报，
+    不再向调用方抛。返回 (con, None) 或 (None, reason)。"""
     def attempt(timeout):
         con = None
         try:

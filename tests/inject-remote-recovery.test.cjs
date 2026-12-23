@@ -576,6 +576,19 @@ test("cooldown is continuous at half the interval (800ms frame cools 900ms, 700m
   await fast.advance(100);
   assert.equal(fast.lines.length, 2, "T=700：冷却被旧限频门（发起+1500）覆盖，1550ms 放行");
 });
+test("lastQueryLocal seam: a frame the seam marks non-local keeps the plain T cooldown (seam has a consumer)", async () => {
+  /* 真实帧的 lastQueryLocal 由结算按请求集写入（上面远端帧那例驱动）；这里钉测试接缝本身：
+   * 置 false 后同一本地 sid 的 6s 帧只冷却 6s。接缝条目被删时置位无效、按 16.5s 冷却，这里等不到放行。 */
+  const f = loadPump({ activity_min_ms: 1500 });
+  await start(f, ""); await f.advance(6000); f.respond({ recent: [] });
+  assert.equal(f.api.statsState().lastQueryLocal, true, "本地帧结算后记为本地");
+  f.api.statsSet({ lastQueryLocal: false });
+  f.bumpDb(); f.api.maybeSpawn(); await flush(); assert.equal(f.lines.length, 1, "结算瞬间不放行");
+  await f.advance(5500);
+  assert.equal(f.lines.length, 1, "冷却 6s 未满不放行");
+  await f.advance(700);
+  assert.equal(f.lines.length, 2, "按远端帧口径只冷却 T=6s，不是本地慢帧的 16.5s");
+});
 test("resident timeout is widened for slow frames but stays 15s for fast ones", async () => {
   const slow = loadPump({ activity_min_ms: 1500 });
   await start(slow, ""); await slow.advance(8000); slow.respond({ recent: [] });   // 上帧 8s → 超时 max(15,16)=16s；冷却 22.5s

@@ -75437,9 +75437,10 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
       
 
 
+
       function statsErrorReason(message) {
         var raw = String(message || "no response");
-        return /database is (?:locked|busy)|database table is locked/i.test(raw)
+        return /database (?:is (?:locked|busy)|(?:table|schema) is locked)\b|\bSQLITE_(?:BUSY|LOCKED)\b/i.test(raw)
           ? L("用量库正忙（宿主正在写入）", "The usage database is busy (the host is writing)") : raw;
       }
       if (d.remote) {   

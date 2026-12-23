@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Usage rate calculations shared by CLI and snapshots; no database or host state."""
 import math
+import re
 
 MIN_GEN_MS = 200
 MAX_GEN_MS = 3_600_000
@@ -205,12 +206,21 @@ def query_first_token_cover_rules(con):
     return cover_rules_from_stats(cover_stats_from_rows(rows))
 
 
+# 忙锁报文：只认这些完整说法，不用 "locked" / "busy" 裸子串（路径或对象名里带这两个词的
+# 非忙锁报文不该被当成忙锁去重试、也不该被换成「库正忙」的文案）
+_BUSY_MESSAGE_RE = re.compile(
+    r"\b(?:database|table|schema)\s+(?:is\s+)?(?:locked|busy)\b|\bSQLITE_(?:BUSY|LOCKED)\b", re.IGNORECASE)
+
+
 def is_busy_error(exc):
-    """SQLite 忙锁判定：只看 message 子串（"database is locked"、"database table is locked"、
-    "database is busy" 等 SQLITE_BUSY / SQLITE_LOCKED 族的报文），与资源中心 assets_query._database_reason
-    同口径。exc 可以是异常、字符串或 None。"""
-    text = str(exc if exc is not None else "").lower()
-    return "locked" in text or "busy" in text
+    """SQLite 忙锁判定。异常带数字错误码时（Python 3.11+ 由驱动写进 sqlite_errorcode）只认错误码：
+    SQLITE_BUSY(5)、SQLITE_LOCKED(6) 及其扩展码（低 8 位相同）。没有错误码时（手工构造的异常、
+    字符串）按报文匹配 "database is locked" / "database table is locked" / "database schema is locked" /
+    "database is busy" 与 SQLITE_BUSY / SQLITE_LOCKED 字样。exc 可以是异常、字符串或 None。"""
+    code = getattr(exc, "sqlite_errorcode", None)
+    if isinstance(code, int) and not isinstance(code, bool):
+        return (code & 0xFF) in (5, 6)
+    return bool(_BUSY_MESSAGE_RE.search(str(exc if exc is not None else "")))
 
 
 def _uses_started_window(row, covers=frozenset(), hides_reasoning_fn=hides_reasoning):

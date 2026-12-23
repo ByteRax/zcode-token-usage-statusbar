@@ -202,9 +202,12 @@ STATE_TTL_MS = 7 * 24 * 3600 * 1000  # 过旧的状态文件视为失效
 N = 5                 # 上轮行的统计窗口（均/峰）
 # 「首块即落章」规则的持久增量缓存（逐问一次性进程用）。
 # 规则本身是整张 model_usage 的全表聚合，耗时随历史请求总量线性增长；hook 与 --turn 每次
-# 都是新进程，进程内缓存帮不上，所以落到文件：记 (库身份, max_rowid, 行数, 各 (供应商, 模型)
-# 的五元充分统计量)。下次调用只聚合 rowid 更大的新增行并合并，只有「非纯追加」（删行、
-# rowid 复用、库文件被换）或缓存超过 COVER_CACHE_TTL_S 才全量重建。
+# 都是新进程，进程内缓存帮不上，所以落到文件：记 (库身份, max_rowid, 水位行的主键, 行数, 各
+# (供应商, 模型) 的五元充分统计量)。下次调用只聚合 rowid 更大的新增行并合并。走增量的前提有两条，
+# 都是 O(1) 或只读新增行的廉价核对：旧水位那一行还是原来那一行（主键没变——SQLite 只在最大的
+# rowid 被删之后才让新行复用它下面的 rowid，所以水位行没被换就说明下面没有被复用），且旧水位
+# 之下的行数没变（中间删过行就对不上；不能只比总数，删 k 行再补 k 行时总数照样对得上）。
+# 任一条不成立、库文件被换、缓存损坏或缓存超过 COVER_CACHE_TTL_S 才全量重建。
 # - 文件位置：ZUSAGE_COVER_RULES_FILE 显式指定；缺省与 STATE_FILE 同目录（测试隔离状态文件
 #   时缓存一并隔离）。ZUSAGE_COVER_RULES_CACHE=0 关闭（每次全量，排查用）。
 # - 只对 open_db() 自己开的连接生效（库身份取自 DB_PATH 文件）：别的连接不认，避免把测试库的
@@ -212,11 +215,12 @@ N = 5                 # 上轮行的统计窗口（均/峰）
 # - 任何一步出错都退回直接全量计算，不让缓存拖垮调用方；写失败静默（下次重建）。
 # - 并发：多个进程同时更新时后写者整份覆盖，结果仍是「某次读到的缓存 + 其后的新增行」的
 #   自洽组合，最坏丢一段增量、由下一次调用补上，不会重复累加。
-# - 已知取舍：命中路径不查总行数，删行（如清理会话）要到 TTL 到期或 max_rowid 回落才校正；
-#   规则只看 (供应商, 模型) 的首字/思考斜率，几条历史行进出不翻判定。TTL 取 7 天（与状态文件
+# - 已知取舍：命中路径（水位没变、水位行没被换）不查行数——只删中间或较早的行时被删行的统计
+#   要到 TTL 到期或水位移动才校正。不在命中路径加全表计数：它是每次提问都走的热路径，而规则
+#   只看 (供应商, 模型) 的首字/思考斜率，几条历史行进出不翻判定。TTL 取 7 天（与状态文件
 #   同口径）：全量重建在大库上要秒级，不值得更频繁地落到某一次提问上。
 COVER_CACHE_NAME = "zusage-cover-rules.json"
-COVER_CACHE_VERSION = 1
+COVER_CACHE_VERSION = 2   # 2：多记水位行主键；旧版文件没有这个字段，读成「没有缓存」重建一次
 COVER_CACHE_TTL_S = 7 * 24 * 3600.0
 
 
@@ -450,19 +454,23 @@ def _cover_cache_load(path, identity):
                     or not all(isinstance(v, int) and not isinstance(v, bool) for v in vals)):
                 return None
             stats[key] = vals
+        wm_id = data["wm_id"]
+        if not (wm_id is None or isinstance(wm_id, str)):
+            return None
     except (KeyError, TypeError, ValueError):
         return None
-    return {"max_rowid": max_rowid, "row_count": row_count, "built_at": built_at, "stats": stats}
+    return {"max_rowid": max_rowid, "row_count": row_count, "built_at": built_at, "stats": stats,
+            "wm_id": wm_id}
 
 
-def _cover_cache_save(path, identity, max_rowid, row_count, built_at, stats):
+def _cover_cache_save(path, identity, max_rowid, row_count, built_at, stats, wm_id):
     """原子落盘（临时文件 + 替换）；任何失败静默——缓存只是加速，写不进去下次重建。"""
     tmp = None
     try:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         data = {"v": COVER_CACHE_VERSION, "db": identity, "max_rowid": max_rowid,
-                "row_count": row_count, "built_at": built_at,
+                "row_count": row_count, "built_at": built_at, "wm_id": wm_id,
                 "stats": [[pid, mid] + list(v) for (pid, mid), v in stats.items()]}
         fd, tmp = bounded_mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
@@ -479,10 +487,21 @@ def _cover_cache_save(path, identity, max_rowid, row_count, built_at, stats):
                 pass
 
 
+def _cover_row_id(db, rowid):
+    """rowid 上那一行的主键（没有这一行为 None）：按 rowid 定位是 O(1)。用来认出「水位行被换过」——
+    SQLite 只在最大的 rowid 被删掉之后才会让新行复用它下面的 rowid，所以旧水位那一行还是原来
+    那一行，就说明它下面没有被复用的 rowid。"""
+    if not rowid:
+        return None
+    row = db.execute("select id from model_usage where rowid = ?", (rowid,)).fetchone()
+    return row[0] if row else None
+
+
 def _cover_rules_from_cache(db):
     """持久增量缓存的主流程；只被 first_token_cover_rules 以 try 包住调用。
     水位先读 max(rowid)，其后的计数与聚合一律钉在 rowid <= 水位 内：扫描期间别处新增的行
-    留给下一次增量，不会既进了这次的聚合、又被下一次重复累加。"""
+    留给下一次增量，不会既进了这次的聚合、又被下一次重复累加。水位行的主键在聚合之前读取并随
+    缓存保存：下次调用先核对它，被换过（删掉最新的行之后新行复用了 rowid）就全量重建。"""
     if query_first_token_cover_rules is None or db is None:
         return query_first_token_cover_rules(db)
     identity = _cover_cache_identity()
@@ -491,18 +510,21 @@ def _cover_rules_from_cache(db):
     cached = _cover_cache_load(_cover_cache_path(), identity)
     row = db.execute("select max(rowid) from model_usage").fetchone()
     rid = (row[0] if row else None) or 0
+    wm_now = _cover_row_id(db, rid)
     now = time.time()
     stats = row_count = built_at = None
     age = now - cached["built_at"] if cached is not None else None
     if age is not None and 0 <= age < COVER_CACHE_TTL_S:
         if rid == cached["max_rowid"]:
-            return cover_rules_from_stats(cached["stats"])   # 命中：没有新增行，不写盘
-        if rid > cached["max_rowid"]:
-            total = db.execute("select count(*) from model_usage where rowid <= ?", (rid,)).fetchone()[0]
-            fresh = db.execute("select count(*) from model_usage where rowid > ? and rowid <= ?",
-                               (cached["max_rowid"], rid)).fetchone()[0]
-            if total == cached["row_count"] + fresh:
-                # 纯追加：只聚合新增行并合并（行数对不上＝删过行或 rowid 被复用，走下面的全量重建）
+            if wm_now == cached["wm_id"]:
+                return cover_rules_from_stats(cached["stats"])   # 命中：水位没变、水位行没被换，不查行数、不写盘
+        elif rid > cached["max_rowid"] and _cover_row_id(db, cached["max_rowid"]) == cached["wm_id"]:
+            # 旧水位那一行还在 → 它下面没有 rowid 被复用。再核对行数：中间删过行就对不上——
+            # 不能只比总数，删 k 行之后再补 k 行时总数照样对得上
+            below = db.execute("select count(*) from model_usage where rowid <= ?",
+                               (cached["max_rowid"],)).fetchone()[0]
+            if below == cached["row_count"]:
+                total = db.execute("select count(*) from model_usage where rowid <= ?", (rid,)).fetchone()[0]
                 delta = cover_stats_from_rows(db.execute(
                     cover_stats_sql(True, True), (cached["max_rowid"], rid)).fetchall())
                 stats = cover_stats_merge(cached["stats"], delta)
@@ -511,7 +533,7 @@ def _cover_rules_from_cache(db):
         stats = cover_stats_from_rows(db.execute(cover_stats_sql(False, True), (rid,)).fetchall())
         row_count = db.execute("select count(*) from model_usage where rowid <= ?", (rid,)).fetchone()[0]
         built_at = now
-    _cover_cache_save(_cover_cache_path(), identity, rid, row_count, built_at, stats)
+    _cover_cache_save(_cover_cache_path(), identity, rid, row_count, built_at, stats, wm_now)
     return cover_rules_from_stats(stats)
 
 

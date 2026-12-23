@@ -279,6 +279,10 @@ class CoverCacheBuildTests(Fixture):
             self.assertEqual(data["row_count"], con.execute("select count(*) from model_usage").fetchone()[0])
         self.assertEqual(sorted(s[0] for s in data["stats"]),
                          ["p-cov", "p-mix", "p-mix", "p-small", "p-std"])
+        # 水位行的主键随缓存保存：下次调用凭它认出「最新的行被删后新行复用了 rowid」
+        with contextlib.closing(self.connect()) as con:
+            self.assertEqual(data["wm_id"], con.execute(
+                "select id from model_usage where rowid = (select max(rowid) from model_usage)").fetchone()[0])
 
     def test_hit_reads_only_the_watermark_and_leaves_file_untouched(self):
         self.seed()
@@ -286,7 +290,10 @@ class CoverCacheBuildTests(Fixture):
         self.traced(mod, lambda db: mod.first_token_cover_rules(db))
         before = self.cache.read_bytes()
         (rules, stmts) = self.traced(mod, lambda db: mod.first_token_cover_rules(db))
-        self.assertEqual(stmts, ["select max(rowid) from model_usage"])
+        # 命中只读水位与水位行的主键（O(1) 定位），不查行数；trace 回传的语句里绑定值已展开成字面量
+        self.assertEqual(len(stmts), 2, stmts)
+        self.assertEqual(stmts[0], "select max(rowid) from model_usage")
+        self.assertRegex(stmts[1], r"^select id from model_usage where rowid = \d+$")
         self.assertEqual(rules_view(rules), self.direct())
         self.assertEqual(self.cache.read_bytes(), before, "命中不写盘")
 
@@ -414,6 +421,53 @@ class CoverCacheIncrementTests(Fixture):
         self.assert_full_build(self.rebuild_and_check())
         self.assertGreater(self.read_cache()["built_at"], data["built_at"])
 
+    def test_watermark_row_replaced_at_same_rowid_forces_full_rebuild(self):
+        # 删掉最新的那一行，再插入一行：SQLite 让新行复用同一个 rowid，水位没变、行数没变——
+        # 只有水位行的主键能认出来。若当成命中，替换行的统计要等 TTL 到期才进缓存
+        with contextlib.closing(self.connect()) as con:
+            top = con.execute("select max(rowid) from model_usage").fetchone()[0]
+            old_id = con.execute("select id from model_usage where rowid = ?", (top,)).fetchone()[0]
+            con.execute("delete from model_usage where rowid = ?", (top,))
+            con.commit()
+        self.add("p-small", "m-s", 1, True)   # 种子里 n=3 的那一对：再凑到 5 才出模型级判定
+        with contextlib.closing(self.connect()) as con:
+            self.assertEqual(con.execute("select max(rowid) from model_usage").fetchone()[0], top, "rowid 被复用")
+            self.assertNotEqual(con.execute("select id from model_usage where rowid = ?", (top,)).fetchone()[0], old_id)
+        rules, stmts = self.traced(self.mod, lambda db: self.mod.first_token_cover_rules(db))
+        self.assert_full_build(stmts)
+        self.assertEqual(rules_view(rules), self.direct())
+        saved = dict((tuple(x[:2]), x[2:]) for x in self.read_cache()["stats"])
+        self.assertEqual(saved[("p-small", "m-s")][0], 4, "替换进来的那一行被计入；当成命中则仍是 3")
+
+    def test_top_rows_deleted_then_refilled_forces_full_rebuild(self):
+        # 删掉最新的两行（比如删了最近一个会话）再补三行：新行复用 38、39 并多出 40，
+        # 旧水位之下的行数与原来一样——水位行的主键对不上，才认得出下面的 rowid 被复用过
+        with contextlib.closing(self.connect()) as con:
+            top = con.execute("select max(rowid) from model_usage").fetchone()[0]
+            con.execute("delete from model_usage where rowid > ?", (top - 2,))
+            con.commit()
+        self.add("p-small", "m-s", 3, True)
+        with contextlib.closing(self.connect()) as con:
+            below = con.execute("select count(*) from model_usage where rowid <= ?", (top,)).fetchone()[0]
+            cached_count = self.read_cache()["row_count"]
+            self.assertEqual(below, cached_count, "前提：旧水位之下的行数与缓存记录的一样")
+        rules, stmts = self.traced(self.mod, lambda db: self.mod.first_token_cover_rules(db))
+        self.assert_full_build(stmts)
+        self.assertEqual(rules_view(rules), self.direct())
+        self.assertEqual(rules.by_model.get(("p-small", "m-s")), True, "三行都计入才够 5 行出判定")
+
+    def test_delete_k_then_insert_k_in_the_middle_forces_full_rebuild(self):
+        # 中间删两行、末尾补两行：总数与新增行数的关系照样成立，只有「旧水位之下的行数」对不上
+        with contextlib.closing(self.connect()) as con:
+            con.execute("delete from model_usage where id in ('id00003', 'id00004')")   # p-cov 的两行
+            con.commit()
+        self.add("p-std", "m-std", 2, False)
+        rules, stmts = self.traced(self.mod, lambda db: self.mod.first_token_cover_rules(db))
+        self.assert_full_build(stmts)
+        self.assertEqual(rules_view(rules), self.direct())
+        self.assertNotIn(("p-cov", "m-cov"), rules.by_model, "p-cov 只剩 4 行不足 5；按增量合并会沿用 6 行的旧判定")
+        self.assertNotIn("p-cov", rules.by_provider)
+
     def test_stale_cache_base_still_yields_exact_rules(self):
         # 并发丢更新的模拟：别的进程把一份「落后好几轮」的缓存整份写回。
         # 充分统计量可加：落后基线 + 其后的全部新增行 = 直接全量计算，不重复累加。
@@ -494,6 +548,8 @@ class CoverCacheGuardTests(Fixture):
             "重复键": json.dumps(dict(good, stats=good["stats"][:1] * 2)),
             "缺字段": json.dumps({k: v for k, v in good.items() if k != "row_count"}),
             "built_at 不是数": json.dumps(dict(good, built_at="abc")),
+            "wm_id 不是字符串": json.dumps(dict(good, wm_id=123)),
+            "缺 wm_id": json.dumps({k: v for k, v in good.items() if k != "wm_id"}),
             "水位是负数": json.dumps(dict(good, max_rowid=-1)),
         }
         for label, text in variants.items():
