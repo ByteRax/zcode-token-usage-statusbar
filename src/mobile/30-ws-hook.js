@@ -1,5 +1,5 @@
-  // ── WebSocket 劫持（observe-only）；复用前置 hook 的 __zmWSList ──
-  var NativeWS = null, PatchedWS = null;
+  // ── 从宿主的正常发送发现远控连接；不替换 WebSocket 构造器 ──
+  var sendHook = null;
   var NativeWorker = null, PatchedWorker = null, NativeSW = null, PatchedSW = null;
   function safeUrl(value) {
     try {
@@ -8,34 +8,35 @@
       return url.protocol + "//" + url.host + url.pathname;
     } catch (e) { return "[URL 不可解析]"; }
   }
-  function installHooks() {
-    var Constructor = window.WebSocket;
-    NativeWS = Constructor;
-    PatchedWS = function (url, protocols) {
-      var text = "";
-      try { text = String(url); } catch (e) {}
-      stats.wsAll++;
-      stats.lastWsUrl = safeUrl(url);
-      var ws = protocols === undefined ? new Constructor(url) : new Constructor(url, protocols);
-      try {
-        if (text.indexOf(RELAY_URL_HINT) !== -1) {
-          var list = window.__zmWSList;
-          if (!Array.isArray(list)) list = window.__zmWSList = [];
-          if (list.indexOf(ws) < 0) list.push(ws);
-          attachRelay(ws);
-        }
-      } catch (e) {}
-      return ws;
-    };
+  function installSendHook() {
     try {
-      PatchedWS.prototype = NativeWS.prototype;
-      Object.defineProperties(PatchedWS, {
-        CONNECTING: { value: NativeWS.CONNECTING }, OPEN: { value: NativeWS.OPEN },
-        CLOSING: { value: NativeWS.CLOSING }, CLOSED: { value: NativeWS.CLOSED },
-        prototype: { value: NativeWS.prototype, writable: false },
+      var Constructor = window.WebSocket, proto = Constructor.prototype;
+      var descriptor = Object.getOwnPropertyDescriptor(proto, "send");
+      var urlGetter = Object.getOwnPropertyDescriptor(proto, "url")?.get;
+      if (typeof descriptor?.value !== "function" || typeof urlGetter !== "function") return;
+      var inspected = new WeakSet();
+      var hook = new Proxy(descriptor.value, {
+        apply(target, socket, args) {
+          var result = Reflect.apply(target, socket, args);
+          try {
+            if (!active || disposed || sendHook?.hook !== hook || inspected.has(socket)) return result;
+            var url = new URL(Reflect.apply(urlGetter, socket, []));
+            if (url.origin === "wss://zcode.z.ai" && url.pathname === RELAY_URL_HINT) {
+              if (socket.readyState !== Constructor.OPEN) return result;
+              attachRelay(socket);
+            }
+            /* 已接入的连接不能因发送失败被清退后又获得新的顺序代际。 */
+            inspected.add(socket);
+          } catch (e) { /* 旁路识别失败不能改变宿主 send 的结果。 */ }
+          return result;
+        },
       });
-      Object.defineProperty(window, "WebSocket", { value: PatchedWS, writable: true, configurable: true });
-    } catch (e) {}
+      Object.defineProperty(proto, "send", { ...descriptor, value: hook });
+      sendHook = { proto, descriptor, hook };
+    } catch (e) { /* 安装失败由调试面板显示。 */ }
+  }
+  function installHooks() {
+    installSendHook();
     /* Worker 包装仅用于调试诊断，正式版不额外挂钩。 */
     if (DEBUG_BUILD) {
       try {
@@ -65,7 +66,13 @@
     }
   }
   function removeHooks() {
-    try { if (window.WebSocket === PatchedWS) window.WebSocket = NativeWS; } catch (e) {}
+    var send = sendHook;
+    sendHook = null;
+    try {
+      if (send && Object.getOwnPropertyDescriptor(send.proto, "send")?.value === send.hook) {
+        Object.defineProperty(send.proto, "send", send.descriptor);
+      }
+    } catch (e) {}
     try { if (PatchedWorker && window.Worker === PatchedWorker) window.Worker = NativeWorker; } catch (e) {}
     try { if (PatchedSW && window.SharedWorker === PatchedSW) window.SharedWorker = NativeSW; } catch (e) {}
   }
