@@ -870,7 +870,7 @@ token 数量单位默认跟随 **⚙ → 通用 →「中文单位（万/亿）�
 
 ### 排查连接与补装
 
-排查时可切换到[调试版油猴脚本](https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/zusage-mobile.debug.user.js)，两版只启用其中一个；调试版的更新地址同样指向调试版资产，不会变成正式版。调试面板没有捕获到连接时，可手动刷新远控页面。
+排查时可切换到[调试版油猴脚本](https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/zusage-mobile.debug.user.js)，两版只启用其中一个；调试版的更新地址同样指向调试版资产，不会变成正式版。脚本在远控页面正常发送消息时识别已有的中继连接。若调试面板显示 `ws hook: send`，但 `ws(relay) attached` 仍为 0，可以切换一次工作区触发远控通信，无需反复刷新。若已识别连接但 `zusage frames` 仍为 0，再检查桌面是否已启用状态栏数据推送。
 
 `app.asar` 中的中继钩子由插件 `/install-overlay` 和 SessionStart 安装链维护。开启推送后，SessionStart 可按归档状态给出以下提示。
 
