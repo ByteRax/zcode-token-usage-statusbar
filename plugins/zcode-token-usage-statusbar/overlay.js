@@ -1740,6 +1740,87 @@
   
 
 
+
+
+
+
+
+  var heavySticky = (typeof window !== "undefined" && window.__zusageHeavySticky) || {};
+  if (mobileMode) heavySticky = null;
+  var heavyRefMiss = {}, heavyRefPending = false;
+  var HEAVY_MISS_TTL_MS = 60000;    
+  if (heavySticky) {
+    try { window.__zusageHeavySticky = heavySticky; window.__zusageHeavyRef = 1; } catch (_) { }
+  }
+  function zuHeavyRef(d) {
+    if (!heavySticky || !d || typeof d !== "object") return;
+    var rows = [], i, row, ref, sid, cached, fresh = null, heard = null;
+    if (d.session && typeof d.session === "object") rows.push(d.session);
+    if (d.recent) for (i = 0; i < d.recent.length; i++) if (d.recent[i] && typeof d.recent[i] === "object") rows.push(d.recent[i]);
+    for (i = 0; i < rows.length; i++) {
+      row = rows[i];
+      sid = row.sid;
+      if (typeof sid !== "string" || !sid) continue;
+      ref = row.heavy_ref;
+      if (ref && typeof ref === "object" && typeof ref._ref === "string") {
+        delete row.heavy_ref;    
+        cached = heavySticky[sid];
+        if (ref._ref === "unchanged" && cached && cached.rev === ref.rev) {
+          row.sub = cached.sub;
+          row.agentUsage = cached.agentUsage;
+        } else {
+          
+
+          if (!fresh) fresh = [];
+          fresh.push(sid);
+          FATAL.heavyRef = { t: Date.now(), miss: sid };
+        }
+      } else if (typeof row.heavy_rev === "string" && row.heavy_rev &&
+                 (row.sub !== undefined || row.agentUsage !== undefined)) {
+        cached = heavySticky[sid];
+        if (!cached || cached.rev !== row.heavy_rev) {
+          if (!cached) {
+            var n = 0, k;
+            for (k in heavySticky) n++;
+             
+            if (n >= 128) {
+              heavySticky = {};
+              try { window.__zusageHeavySticky = heavySticky; } catch (_) { }
+            }
+          }
+          cached = heavySticky[sid] = { rev: row.heavy_rev };
+        }
+        cached.sub = row.sub;
+        cached.agentUsage = row.agentUsage;
+        if (heavyRefMiss[sid]) delete heavyRefMiss[sid];
+        if (!heard) heard = {};
+        heard[sid] = true;    
+      }
+    }
+    var pending = false, i2, missNow = Date.now();
+     
+    for (var key in heavyRefMiss) {
+      if (!(missNow - heavyRefMiss[key] < HEAVY_MISS_TTL_MS)) delete heavyRefMiss[key];
+    }
+    for (key in heavyRefMiss) { pending = true; break; }
+    if (!pending) heavyRefPending = false;    
+    if (fresh) {
+       
+      for (i2 = 0; i2 < fresh.length; i2++) {
+        if ((!heard || !heard[fresh[i2]]) && heavyRefMiss[fresh[i2]] === undefined) heavyRefMiss[fresh[i2]] = missNow;
+      }
+    }
+    pending = false;
+    for (key in heavyRefMiss) { pending = true; break; }
+    if (!pending) return;
+    if (!heavyRefPending) {
+      heavyRefPending = true;
+      if (typeof pluginRequest === "function") pluginRequest("need-full-snapshot", { field: "heavy", requestId: "zusage-" + MY_GEN + "-" + (++pluginRequestSeq) });
+    }
+  }
+  
+
+
   var lastSpeedDays = (typeof window !== "undefined" && window.__zusageSpdDaysSticky) || null;
   if (mobileMode) lastSpeedDays = null;
   
@@ -1935,6 +2016,7 @@
 
 
   function zuDesktopPrepareFrame(d) {
+    if (typeof zuHeavyRef === "function") zuHeavyRef(d);   
     if (typeof zuSnapRef === "function") zuSnapRef(d, false);   
     
 
@@ -67371,7 +67453,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v878";   // v876 old → v878 new（读库忙锁文案收口：状态条「用量查询失败」徽标与用量／工具明细弹窗不再出 "database is locked" 原话——徽标原因显示「用量库正忙（宿主正在写入）」并照旧说明会自动重试，明细弹窗的 db_locked 改为「用量库正忙，请稍后重试」；Python 侧已对忙锁短退避静默重试，这里是仍忙时的兜底文案；v877 已被在途的 1051 号 PR 占用，让号，上一跳 v876 是 SnowFX 5.2）
+    var VERSION = "v879";   // v878 old → v879 new（issue 1049 会话重块按修订下发：完整会话行的 sub / agentUsage 按会话族变更戳缓存、未变不重传，渲染端把 heavy_ref 行还原成与全量帧逐字相同的完整行；状态条布局与交互不变）
+    
     
     
     

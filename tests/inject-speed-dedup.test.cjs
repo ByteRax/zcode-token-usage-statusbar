@@ -794,3 +794,213 @@ test("rule 28: wants are reused for 5s (no per-cycle page eval) until a window s
   assert.equal(reads(), before + 1, "导航后重新求值");
   assert.equal(h.api.perfState().wantsCache.get(wc.id), JSON.stringify(wc.page), "重新求值的结果回填缓存");
 });
+
+/* ---------- issue #1049：会话重块（sub / agentUsage）按修订下发 ---------- */
+
+/* 合成桌面帧：完整行带 heavy_rev 与两个重块；withBlocks=false 模拟 Python 对修订号未变的行省略重块。
+ * 顶层 session 与 recent[0] 给两份独立对象（真实链路上线后就是两份拷贝）。 */
+const heavyRow = (sid, rev, withBlocks = true) => Object.assign({ sid, title: sid, requests: 3, total: 30 },
+  rev ? { heavy_rev: rev } : {},
+  withBlocks ? { sub: { requests: 1, total: 11, active: false, list: [{ sid: sid + "_c1", active: false, last: 0 }] },
+    agentUsage: { v: 1, session: { status: "complete", childrenCount: 1 } } } : {});
+const heavyFrame = (rows) => ({ recent: rows, session: Object.assign({}, rows[0]), today: { requests: 3 } });
+const heavyRowOf = (p) => p.session;
+/* 让窗口声明「会还原 heavy_ref」的能力：页面 wants 串带 h:1，经一次真实的 wants 读回进泵 */
+async function declareHeavy(h, wc) {
+  /* 只作废 wants 缓存、不导航：导航会连带重注入链再作废一次代际（能力随代际作废是另一条规则） */
+  await h.settle(0);                // 查询在途时 maybeSpawn 只排 300ms 补拍、不读 wants：先结算
+  wc.page.h = 1;
+  h.evalCode("invalidateWants(" + wc.id + ")");
+  h.bumpDb(); h.api.maybeSpawn(); await flush();
+  await h.settle(0);                // 结算这次对账可能发起的查询（没有在途查询时这一行被丢弃）
+}
+
+test("issue #1049: without a declared window the protocol stays off (no heavy in requests, rows pushed untouched)", async () => {
+  const h = harness(); await flush(); await h.settle(200);
+  const wc = h.windows[0]; wc.pushes.length = 0;
+  const frame = heavyFrame([heavyRow("sA", "H1"), heavyRow("sB", "H1b")]);
+  h.api.handlePayload(frame); h.api.handlePayload(frame);
+  for (const p of pushesOf(wc)) {
+    assert.deepEqual(p.session.sub, frame.session.sub, "未声明能力的窗口两次都是整帧（旧浮层不认 heavy_ref）");
+    assert.equal("heavy_ref" in p.session, false);
+    assert.equal(p.recent[1].heavy_rev, "H1b", "修订号原样透传，其余键不动");
+  }
+  /* 经泵的响应路径：主进程照样记住重块，但没有声明能力的窗口就不带 heavy、不折 _ref */
+  h.evalCode('runQuery({ sids: ["sA"], scopes: [] })');
+  assert.deepEqual(JSON.parse(h.lines.at(-1)), { sids: ["sA"], scopes: [] }, "请求行不带 heavy：与改前逐字节同形");
+  h.procs.at(-1).stdout.emit("data", Buffer.from(JSON.stringify(frame) + "\n")); await flush();
+  assert.equal(h.api.statsState().heavyCache.size, 2, "主进程照样记住各会话的重块（能力到了即可用）");
+  assert.equal("heavy_ref" in pushesOf(wc).at(-1).session, false);
+  h.evalCode('runQuery({ sids: ["sA"], scopes: [] })');
+  assert.equal("heavy" in JSON.parse(h.lines.at(-1)), false, "没有声明能力的窗口：请求行不带 heavy");
+  await h.settle(0);
+});
+
+test("issue #1049: a declared window gets {_ref} for unchanged heavy blocks; omitted rows are refilled before they are stored or pushed", async () => {
+  const h = harness(); await flush(); await h.settle(200);
+  const wc = h.windows[0];
+  await declareHeavy(h, wc);
+  wc.pushes.length = 0;
+  const full = heavyFrame([heavyRow("sA", "H1"), heavyRow("sB", "H1b")]);
+  /* ① 首帧：主进程还没有任何重块，请求也带空表开启协议——Python 只在请求带 heavy 键时才登记修订号，
+   *   不带就永远拿不到第一个修订号（启动死锁，端到端探针实证）；响应全量，登记「已向本窗下发 H1 / H1b」 */
+  h.evalCode('runQuery({ sids: ["sA"], scopes: [] })');
+  assert.deepEqual(JSON.parse(h.lines.at(-1)).heavy, {}, "缓存为空也带 heavy: {} 开启协议");
+  h.procs.at(-1).stdout.emit("data", Buffer.from(JSON.stringify(full) + "\n")); await flush();
+  let p = pushesOf(wc)[0];
+  assert.deepEqual(p.session.sub, full.session.sub, "首推全量");
+  assert.equal("heavy_ref" in p.session, false);
+  /* ② 之后的常驻请求行带上主进程已持有的修订号 */
+  h.evalCode('runQuery({ sids: ["sA"], scopes: [] })');
+  assert.deepEqual(JSON.parse(h.lines.at(-1)).heavy, { sA: "H1", sB: "H1b" });
+  /* ③ Python 省略修订号未变的重块：先回填再存再推 */
+  const omitted = { recent: [heavyRow("sA", "H1", false), heavyRow("sB", "H1b", false)],
+    session: heavyRow("sA", "H1", false), today: { requests: 4 } };
+  h.procs.at(-1).stdout.emit("data", Buffer.from(JSON.stringify(omitted) + "\n")); await flush();
+  p = pushesOf(wc).at(-1);
+  assert.deepEqual(p.session.heavy_ref, { _ref: "unchanged", rev: "H1" }, "已下发且修订号未变：折成 _ref");
+  assert.equal("sub" in p.session, false, "推送里不带重块实体");
+  assert.equal("agentUsage" in p.session, false);
+  assert.deepEqual(p.recent[1].heavy_ref, { _ref: "unchanged", rev: "H1b" });
+  assert.equal(p.today.requests, 4, "行外字段是新帧的值");
+  const last = JSON.parse(JSON.stringify(h.api.statsState().lastGoodPayload));
+  assert.deepEqual(last.session.sub, full.session.sub, "lastGoodPayload 存的是回填后的完整行（暖推 / need-full-snapshot 不缺块）");
+  assert.deepEqual(last.recent[1].agentUsage, full.recent[1].agentUsage);
+  assert.equal("heavy_ref" in last.session, false, "回填帧上没有 _ref 标记");
+  /* ④ 修订号变了：全量下发、记录更新、下一帧请求带新修订号 */
+  const changed = heavyFrame([heavyRow("sA", "H2"), heavyRow("sB", "H1b", false)]);
+  h.evalCode('runQuery({ sids: ["sA"], scopes: [] })');
+  h.procs.at(-1).stdout.emit("data", Buffer.from(JSON.stringify(changed) + "\n")); await flush();
+  p = pushesOf(wc).at(-1);
+  assert.deepEqual(p.session.sub, changed.session.sub, "修订号变化：重块全量");
+  assert.equal("heavy_ref" in p.session, false);
+  assert.deepEqual(p.recent[1].heavy_ref, { _ref: "unchanged", rev: "H1b" }, "同帧里未变的会话照常省");
+  h.evalCode('runQuery({ sids: ["sA"], scopes: [] })');
+  assert.deepEqual(JSON.parse(h.lines.at(-1)).heavy, { sA: "H2", sB: "H1b" }, "请求带新修订号");
+  /* ⑤ 省略行的修订号主进程没有（缓存被清 / 常驻重启交错）：不回填、不折 _ref、不污染缓存 */
+  h.procs.at(-1).stdout.emit("data", Buffer.from(JSON.stringify(
+    { recent: [heavyRow("sA", "H9", false)], session: heavyRow("sA", "H9", false) }) + "\n")); await flush();
+  p = pushesOf(wc).at(-1);
+  assert.equal("sub" in p.session, false, "对不上的省略行按缺块降级，不拿旧缓存冒充");
+  assert.equal("heavy_ref" in p.session, false);
+  assert.equal(h.api.statsState().heavyCache.get("sA").rev, "H2", "缓存没被未知修订号覆盖");
+  h.evalCode('runQuery({ sids: ["sA"], scopes: [] })');
+  assert.deepEqual(JSON.parse(h.lines.at(-1)).heavy, { sA: "H2", sB: "H1b" }, "Python 回全量后自愈");
+  await h.settle(0);
+});
+
+test("issue #1049: records are per window; the shared payload is never rewritten; navigation drops both the capability and the sent record", async () => {
+  const h = harness({ windows: 2, cfg: { quota_enabled: false, reset_badge_enabled: false } });
+  await flush(); await h.settle(200);
+  const [a, b] = h.windows;
+  await declareHeavy(h, a);
+  a.pushes.length = 0; b.pushes.length = 0;
+  const frame = heavyFrame([heavyRow("sA", "H1")]);
+  const subObj = frame.session.sub;
+  h.api.handlePayload(frame); h.api.handlePayload(frame);
+  assert.equal(frame.session.sub, subObj, "共用原载荷对象未被改写");
+  assert.deepEqual(parseUpdate(a.pushes[0]).session.sub, subObj, "声明了能力的窗口首推全量");
+  assert.deepEqual(parseUpdate(a.pushes[1]).session.heavy_ref, { _ref: "unchanged", rev: "H1" });
+  for (const s of b.pushes) assert.deepEqual(parseUpdate(s).session.sub, subObj, "未声明能力的窗口两帧都是整帧");
+  /* A 导航：渲染端的粘性缓存与 pane 集合都换了——下发记录作废、能力随 wants 代际作废，先整帧 */
+  a.pushes.length = 0;
+  a.emit("did-navigate"); await flush();
+  h.api.handlePayload(frame);
+  assert.deepEqual(parseUpdate(a.pushes[0]).session.sub, subObj, "导航后第一帧全量");
+  h.api.handlePayload(frame);
+  assert.deepEqual(parseUpdate(a.pushes[1]).session.sub, subObj, "能力尚未重新声明：仍整帧");
+  h.evalCode('runQuery({ sids: ["sA"], scopes: [] })');
+  assert.equal("heavy" in JSON.parse(h.lines.at(-1)), false, "没有声明能力的窗口时请求行不带 heavy");
+  /* 再次读到 h:1：能力恢复，下发记录从新代际重新累计 */
+  await declareHeavy(h, a);
+  a.pushes.length = 0;
+  h.api.handlePayload(frame); h.api.handlePayload(frame);
+  assert.deepEqual(parseUpdate(a.pushes[0]).session.sub, subObj);
+  assert.deepEqual(parseUpdate(a.pushes[1]).session.heavy_ref, { _ref: "unchanged", rev: "H1" });
+  /* 窗口销毁：能力与下发记录随活窗口集合释放（真实 Electron 里已销毁的 webContents 不再出现在
+   * getAllWebContents；夹具窗口要自己报 isDestroyed） */
+  a.emit("destroyed");
+  a.isDestroyed = () => true;
+  h.api.maybeSpawn(); await flush(); await h.settle(0);
+  assert.equal(h.api.statsState().heavyCapByWc.has(a.id), false);
+  assert.equal(h.api.statsState().heavySentByWc.has(a.id), false);
+});
+
+test("issue #1049: a row without a revision (one-shot process frame) is pushed in full and drops the window's record", async () => {
+  const h = harness(); await flush(); await h.settle(200);
+  const wc = h.windows[0];
+  await declareHeavy(h, wc);
+  wc.pushes.length = 0;
+  const frame = heavyFrame([heavyRow("sA", "H1")]);
+  h.api.handlePayload(frame); h.api.handlePayload(frame);
+  assert.deepEqual(parseUpdate(wc.pushes[1]).session.heavy_ref, { _ref: "unchanged", rev: "H1" });
+  /* 一次性进程的帧：行没有 heavy_rev，渲染端拿到的是无修订号的全量——记录作废 */
+  h.api.handlePayload(heavyFrame([heavyRow("sA", null)]));
+  assert.deepEqual(parseUpdate(wc.pushes[2]).session.sub, frame.session.sub, "无修订号的行原样全量");
+  assert.equal("heavy_rev" in parseUpdate(wc.pushes[2]).session, false);
+  h.api.handlePayload(frame);
+  assert.deepEqual(parseUpdate(wc.pushes[3]).session.sub, frame.session.sub, "记录已作废：同修订号先全量一次");
+  h.api.handlePayload(frame);
+  assert.deepEqual(parseUpdate(wc.pushes[4]).session.heavy_ref, { _ref: "unchanged", rev: "H1" }, "重新登记后照常省");
+});
+
+test("issue #1049: the pump diag block carries the last query cost, response size and heavy cache size", async () => {
+  const h = harness(); await flush(); await h.settle(200);
+  const wc = h.windows[0];
+  await declareHeavy(h, wc);
+  h.evalCode('runQuery({ sids: ["sA"], scopes: [] })');
+  h.advance(37);
+  const line = JSON.stringify(heavyFrame([heavyRow("sA", "H1")])) + "\n";
+  h.procs.at(-1).stdout.emit("data", Buffer.from(line)); await flush();
+  wc.diagReply = '{"mount":{}}';
+  h.evalCode("collectDiag()"); await flush();
+  const written = diagFiles(h).map((f) => JSON.parse(f.data)).at(-1);
+  assert.equal(written.pump.version, 11);
+  assert.equal(written.pump.queryMs, 37, "上一帧查询墙钟耗时");
+  assert.equal(written.pump.frameBytes, line.length - 1, "上一条常驻响应行的字节数（不含换行）");
+  assert.equal(written.pump.heavyCached, 1, "已持有重块的会话数");
+  assert.equal(written.pump.resident, true, "既有字段照旧");
+});
+
+test("issue #1049: a hidden window does not consume the sent record; the first frame after it is shown is full again", async () => {
+  /* 规则 27 同款纪律（可见性门之后登记）：pushOnce 对隐藏窗口不推送。隐藏期间若照样记「已下发」，
+   * 恢复可见后同修订号的帧会被折成 _ref，而渲染端没收到过那份全量。 */
+  const h = harness(); await flush(); await h.settle(200);
+  const wc = h.windows[0];
+  await declareHeavy(h, wc);
+  wc.pushes.length = 0;
+  h.api.handlePayload(heavyFrame([heavyRow("sA", "H1")]));
+  assert.equal("heavy_ref" in parseUpdate(wc.pushes[0]).session, false, "可见时首推全量并登记");
+  wc.flags.visible = false;                       // 全部隐藏
+  const h2 = heavyFrame([heavyRow("sA", "H2")]);
+  h.api.handlePayload(h2);
+  assert.equal(wc.pushes.length, 1, "隐藏窗口不推送");
+  wc.flags.visible = true; wc.win.emit("show"); await flush();   // 恢复可见：内核补推暖帧
+  wc.pushes.length = 0;
+  h.api.handlePayload(heavyFrame([heavyRow("sA", "H2")]));        // 同修订号：H2 没被记成已下发
+  const first = parseUpdate(wc.pushes[0]).session;
+  assert.equal("heavy_ref" in first, false, "恢复可见后的第一帧全量");
+  assert.deepEqual(first.sub, h2.session.sub);
+  h.api.handlePayload(heavyFrame([heavyRow("sA", "H2")]));
+  assert.deepEqual(parseUpdate(wc.pushes[1]).session.heavy_ref, { _ref: "unchanged", rev: "H2" }, "登记之后照常省");
+  await h.settle(0);
+});
+
+test("issue #1049: a row that carries a revision but no blocks (refill failed) is never recorded as sent", async () => {
+  const h = harness(); await flush(); await h.settle(200);
+  const wc = h.windows[0];
+  await declareHeavy(h, wc);
+  wc.pushes.length = 0;
+  /* 回填失败的行（主进程缓存被清 / 常驻重启交错）：有修订号、没有块 */
+  h.api.handlePayload({ recent: [heavyRow("sA", "H7", false)], session: heavyRow("sA", "H7", false), today: { requests: 3 } });
+  const bare = parseUpdate(wc.pushes[0]).session;
+  assert.equal("sub" in bare, false, "按缺块原样下发（不伪造）");
+  assert.equal("heavy_ref" in bare, false, "没有块就没有可省的东西");
+  const full = heavyFrame([heavyRow("sA", "H7")]);
+  h.api.handlePayload(full);
+  assert.deepEqual(parseUpdate(wc.pushes[1]).session.sub, full.session.sub, "没被登记：同修订号的第一份带块行全量");
+  assert.equal("heavy_ref" in parseUpdate(wc.pushes[1]).session, false, "渲染端这时才学到缓存，之前不能折");
+  h.api.handlePayload(full);
+  assert.deepEqual(parseUpdate(wc.pushes[2]).session.heavy_ref, { _ref: "unchanged", rev: "H7" }, "之后照常省");
+  await h.settle(0);
+});
