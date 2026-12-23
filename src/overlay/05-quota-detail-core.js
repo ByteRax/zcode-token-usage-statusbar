@@ -329,7 +329,7 @@
     var REASON_TEXT = {
       local_disabled: ["本机统计已停用", "Local stats are disabled"],
       db_missing: ["本机用量库不存在", "Local usage DB is missing"],
-      db_locked: ["用量库被占用", "Local usage DB is locked"],
+      db_locked: ["用量库正忙，请稍后重试", "Usage DB is busy, try again shortly"],
       no_table: ["用量表尚未建立", "Usage tables not created yet"],
       schema_changed: ["库结构已变化", "DB schema changed"],
       timeout: ["查询超时", "Query timed out"],

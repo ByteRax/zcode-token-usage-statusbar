@@ -179,6 +179,34 @@ test('the empty-shell failure frame renders the badge and the zeros are explaine
   assert.match(b.html, /用量查询失败/);
 });
 
+test('a busy-lock reason is worded for users: the SQLite text never reaches the badge (v876)', () => {
+  for (const message of ['database is locked', 'database table is locked: model_usage', 'Database is busy']) {
+    const h = harness(); setup(h);
+    h.window.__zusageUpdate(failedFrame(message));
+    const b = badge(h);
+    assert.ok(b, message);
+    assert.match(b.tip, /原因：用量库正忙（宿主正在写入）/, message);
+    assert.doesNotMatch(b.tip, /locked|busy/i, '不出 SQLite 原话：' + message);
+    assert.match(b.tip, /会自动重试/, '仍说明会自动重试');
+  }
+  // 常驻 Python 的新版已经回可读文案：原样显示，不重复套话
+  const h = harness(); setup(h);
+  h.window.__zusageUpdate(failedFrame('用量库正忙（宿主正在写入）'));
+  assert.ok(badge(h).tip.includes('原因：用量库正忙（宿主正在写入）'));
+  // 其它原因照原文显示——它们是排障线索
+  h.window.__zusageUpdate(failedFrame(REASON));
+  assert.ok(badge(h).tip.includes('原因：' + REASON));
+});
+
+test('English UI words a busy-lock reason too', () => {
+  const h = harness({ lang: 'en' }); setup(h);
+  h.window.__zusageUpdate(failedFrame('database is locked'));
+  const b = badge(h, true);
+  assert.ok(b);
+  assert.match(b.tip, /Reason: The usage database is busy \(the host is writing\)/);
+  assert.doesNotMatch(b.tip, /locked/i);
+});
+
 test('a success frame without stats_error removes the badge', () => {
   const h = harness(); setup(h);
   h.window.__zusageUpdate(Object.assign({}, goodFrame(), { stats_error: { message: 'boom', at: 1 } }));

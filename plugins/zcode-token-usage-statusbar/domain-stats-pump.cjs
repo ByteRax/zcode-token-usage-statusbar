@@ -167,16 +167,29 @@ let busy = false;
 let pushCount = 0;
 let diagBootPending = true;   // 规则 26：首个成功落盘的 diag 之前为真（见 handlePayload）
 let lastSpawn = 0;    // 上次发起查询时刻（activity_min_ms 限频用）
-let lastQueryMs = 0;  // 上一帧实际耗时（规则 16：慢帧自适应冷却，占空比封顶约 50%）
+let lastQueryMs = 0;  // 上一帧实际耗时（规则 16：慢帧自适应冷却，占空比封顶约 50%；本地慢帧经修订收紧到 25%）
 let lastDoneAt = 0;   // 上一帧结算时刻（冷却从结算起算：从发起起算时慢帧结算瞬间间隔已满，仍会无缝连发）
+let lastQueryLocal = true;   // 上一帧是否纯本地（规则 16 修订：只有本地慢帧收紧占空比，远端/混合帧不收紧）
 let lastStamp = 0;    // 上次拉取时的 db mtime（去重：无新写入不拉）
 let lastWants = "";   // 上次查询用的会话 id 集合（变化即拉，防"会话切了但 db 没写入"滞留旧数据）
 let lastRequest = { sids: [], scopes: [] };
 let lastSourceStamp = "";
-function scopeKey(sid, identity) { return JSON.stringify([sid, identity || ""]); }
-function requestKeys(request) {
-  return request.sids.map((sid) => scopeKey(sid, "")).concat(request.scopes.map((s) => scopeKey(s.sid, s.workspaceIdentity)));
-}
+  function scopeKey(sid, identity) { return JSON.stringify([sid, identity || ""]); }
+  function requestKeys(request) {
+    return request.sids.map((sid) => scopeKey(sid, "")).concat(request.scopes.map((s) => scopeKey(s.sid, s.workspaceIdentity)));
+  }
+  /* 规则 16 修订（2026-12-23）：纯本地慢帧的占空比上限由 50% 连续收紧到 25%。
+   * 冷却 = T + 2·max(0, T − 有效间隔/2)。T ≤ 间隔/2 时加量为 0——旧限频门（发起+间隔）本就比
+   * 冷却更严，快帧节奏与修订前逐字一致；T 越过间隔一半后每多 1ms 冷却多等 2ms，周期 = 4T − 有效间隔，
+   * 占空比 T/(4T − 间隔) 从 50% 连续降到 25%（T=1s→40%、2s→31%、6s→27%），不在间隔一半处跳变。
+   * 只对纯本地帧生效：远端帧与混合帧的耗时含 ssh 往返、不占本机 CPU，冷却仍取 T（与修订前一致）。
+   * 代价：本地慢帧的刷新周期由 ~2T 变为 ~4T。activity_min_ms 仍是下限。 */
+  function cooldownMs(effWait) {
+    return lastQueryMs + (lastQueryLocal ? 2 * Math.max(0, lastQueryMs - effWait / 2) : 0);
+  }
+  function isLocalRequest(request) {
+    return !(request.scopes || []).length && !(request.sids || []).some((sid) => isRemoteSid(sid));
+  }
 function sourceStamp() {
   const home = (process.env && process.env.ZCODE_DESKTOP_HOME_DIR) || app.getPath("home");
   const files = [CONFIG, path.join(home, ".zcode", "v2", "setting.json")];
@@ -484,6 +497,7 @@ function runQuery(request) {
     const nowDone = Date.now();
     const spent = nowDone - startedAt;
     if (spent >= 0) { lastQueryMs = Math.min(15000, spent); lastDoneAt = nowDone; }
+    lastQueryLocal = isLocalRequest(request);
     const keys = requestKeys(request);
     if (payload && !payload.error) {
       statsError = null;
@@ -738,8 +752,9 @@ function maybeSpawn() {
       /* 规则 16 慢帧冷却：结算后须再等 ≥ 上帧实耗才放行 → 占空比 T/(T+T) ≤ 50%。对所有帧生效、
        * 不设「T > 有效间隔」门槛：真库实测冷帧 ~1.05s 低于 activity_min_ms(1.5s)，有门槛时冷却不介入，
        * 占空比仍达 ~70%（T 贴近间隔时近 100%），且在 T 跨过间隔处从 ~100% 骤降到 50%（不连续）。
-       * T ≤ 有效间隔/2 时该门被上面的旧限频门覆盖（下一帧 ≥ 发起+间隔 ≥ 结算+T），行为逐字不变。 */
-      const cool = lastDoneAt + lastQueryMs - now;
+       * T ≤ 有效间隔/2 时该门被上面的旧限频门覆盖（下一帧 ≥ 发起+间隔 ≥ 结算+T），行为逐字不变。
+       * 本地慢帧（T > 有效间隔/2）另按 cooldownMs 的修订加长冷却，占空比连续降到 25%。 */
+      const cool = lastDoneAt + cooldownMs(effWait) - now;
       if (cool > 0) { scheduleRetry(cool + 50); return; }   // 冷却期内 wakePending 保留：到点的补拍即唤醒帧
       if (!forced && now - lastSpawn < effWait) { scheduleRetry(effWait - (now - lastSpawn) + 50); return; }
       wakePending = false;
@@ -863,7 +878,7 @@ function noteStatsError(payload) {
 /* ---------- 测试接缝与跨代交接 ---------- */
 function state() {   // 内核测试接缝（__zusageTest.statsState）经稳定路由取：在途标记、去重键、远端表、常驻进程句柄与排程中的定时器
   return { busy, collectingWants, wakePending, pushCount, diagBootPending, pyRes, pyFail, pyBackoff, lastGoodPayload, statsError, statsStopIntentional,
-    lastRequest, lastWants, lastStamp, lastSourceStamp, lastHadRemote, lastSpawn, lastQueryMs, lastDoneAt, wantsCacheAt, revCache, desktopDirty,
+      lastRequest, lastWants, lastStamp, lastSourceStamp, lastHadRemote, lastSpawn, lastQueryMs, lastDoneAt, lastQueryLocal, wantsCacheAt, revCache, desktopDirty,
     remoteSids, pendingSids, targetByIdentity, dbWatcher, draining, disposed, residentIdleMs: RESIDENT_IDLE_MS,
     pending: { retry: !!slotRetry.due, db: !!slotDb.due, restart: !!slotRestart.due, idle: !!slotIdle.due, watch: !!slotWatch.due },
     timers: { db: slotDb.timer, retry: slotRetry.timer, restart: slotRestart.timer, idle: slotIdle.timer, watch: slotWatch.timer } };
@@ -874,8 +889,9 @@ function testSet(patch) {   // 只供内核测试接缝（__zusageTest.statsSet�
   if ("collectingWants" in patch) collectingWants = !!patch.collectingWants;
   if ("lastGoodPayload" in patch) lastGoodPayload = patch.lastGoodPayload;
   if ("lastHadRemote" in patch) lastHadRemote = !!patch.lastHadRemote;
-  if ("lastQueryMs" in patch) lastQueryMs = patch.lastQueryMs | 0;
-  if ("lastDoneAt" in patch) lastDoneAt = patch.lastDoneAt | 0;
+    if ("lastQueryMs" in patch) lastQueryMs = patch.lastQueryMs | 0;
+    if ("lastDoneAt" in patch) lastDoneAt = patch.lastDoneAt | 0;
+    if ("lastQueryLocal" in patch) lastQueryLocal = !!patch.lastQueryLocal;
   if ("pyFail" in patch) pyFail = patch.pyFail | 0;
 }
 

@@ -486,8 +486,12 @@ test("one-shot uses JSON protocol and retries after error/close once", async () 
 });
 /* 规则 16：大库慢帧冷却。纯本地会话 + db 戳变化才会越过去重短路。
  * 旧门只从「发起」起算：帧耗时 ≥ 间隔时结算瞬间已满、下一帧零间隔紧接（占空比 ≈100%）——
- * 冷却从「结算」起算后，慢帧结算起须再等 ≥ 上帧实耗。 */
-test("slow frame cools down for its own duration after settling (duty cycle capped)", async () => {
+ * 冷却从「结算」起算，基础冷却 = 上帧实耗 T。
+ * 2026-12-23 修订：本地慢帧的冷却加长为 T + 2·(T − 有效间隔/2)（activity_min_ms=1500 时间隔一半是
+ * 750ms）：周期 = 4T − 间隔，占空比由 50% 连续收紧到 25%；T ≤ 间隔/2 加量为 0、快帧节奏逐字不变；
+ * 远端帧与混合帧不收紧（耗时含 ssh 往返、不占本机 CPU）。下面的时序都按修订后的公式给。 */
+const cooldownFor = (frameMs, intervalMs = 1500) => frameMs + 2 * Math.max(0, frameMs - intervalMs / 2);
+test("slow local frame cools down for longer than its own duration (duty cycle tightened)", async () => {
   const f = loadPump({ activity_min_ms: 1500 });
   await start(f, "");                                        // 本地 sid，无远端身份
   assert.equal(f.lines.length, 1);
@@ -495,9 +499,12 @@ test("slow frame cools down for its own duration after settling (duty cycle capp
   f.respond({ recent: [] });                                 // 结算：lastQueryMs=6000
   f.bumpDb(); f.api.maybeSpawn(); await flush();
   assert.equal(f.lines.length, 1, "结算瞬间不得零间隔紧接下一帧（旧门在此处会放行）");
-  await f.advance(5500);
-  assert.equal(f.lines.length, 1, "结算后冷却未满 6s 仍不放行");
-  await f.advance(700);                                      // 总冷却 6.2s ≥ 6s + 50ms
+  await f.advance(6200);
+  assert.equal(f.lines.length, 1, "修订前的冷却（T=6s）已满、修订后的 16.5s 未满：仍不放行");
+  assert.equal(cooldownFor(6000), 16500);
+  await f.advance(10200);                                    // 结算后共 16.4s
+  assert.equal(f.lines.length, 1, "冷却 16.5s 差 100ms 仍不放行");
+  await f.advance(200);                                      // 共 16.6s ≥ 16.5s + 50ms
   assert.equal(f.lines.length, 2, "冷却满后由 scheduleRetry 自驱放行");
 });
 /* 占空比驱动：宿主持续写库——每步 bumpDb 后投递真实的 db watcher 事件（规则 28 起事件先过
@@ -514,26 +521,26 @@ async function drivePump(f, FRAME, WINDOW, STEP) {
   }
   return { sent, frames, idleMs };
 }
-test("duty cycle stays at or below ~50% under sustained slow frames", async () => {
+test("duty cycle of sustained slow local frames is capped near 25%", async () => {
   const f = loadPump({ activity_min_ms: 1500 });
   await start(f, "");
-  const FRAME = 6000, WINDOW = 120000;
+  const FRAME = 6000, WINDOW = 240000;
   const { frames, idleMs } = await drivePump(f, FRAME, WINDOW, 250);
-  assert.ok(frames >= 5, "窗口内必须真的发生多帧（防空转假绿灯），实测 " + frames + " 帧");
+  assert.ok(frames >= 10, "窗口内必须真的发生多帧（防空转假绿灯），实测 " + frames + " 帧");
   const duty = (frames * FRAME) / WINDOW;
-  assert.ok(duty <= 0.55, "占空比应 ≤ ~50%，实测 " + Math.round(duty * 100) + "%（" + frames + " 帧）");
+  assert.ok(duty <= 0.30, "占空比应 ≤ ~27%（周期 4T − 间隔 = 22.5s），实测 " + Math.round(duty * 100) + "%（" + frames + " 帧）");
   assert.ok(idleMs > 0, "帧间必须存在冷却空闲");
 });
-test("frames just under activity_min_ms are capped too (no discontinuity at the interval)", async () => {
+test("frames just over half the interval are capped continuously (no jump at the interval)", async () => {
   /* 真库实测冷帧 ~1.05s 低于 activity_min_ms=1.5s。冷却若只在「帧耗时 > 间隔」时介入，T=1.2s 的帧
-   * 占空比 ≈ 1.2/1.55 ≈ 77%，且在 T 跨过间隔处从 ~100% 骤降到 50%——这一档正是冷却最该覆盖的区间。 */
+   * 占空比 ≈ 1.2/1.55 ≈ 77%。修订后周期 = 4T − 间隔：T=1.2s → 3.3s，占空比 ≈ 36%。 */
   const f = loadPump({ activity_min_ms: 1500 });
   await start(f, "");
   const FRAME = 1200, WINDOW = 60000;
   const { frames } = await drivePump(f, FRAME, WINDOW, 100);
   assert.ok(frames >= 10, "窗口内必须真的发生多帧，实测 " + frames + " 帧");
   const duty = (frames * FRAME) / WINDOW;
-  assert.ok(duty <= 0.55, "占空比应 ≤ ~50%，实测 " + Math.round(duty * 100) + "%（" + frames + " 帧）");
+  assert.ok(duty <= 0.40, "占空比应 ≤ ~36%，实测 " + Math.round(duty * 100) + "%（" + frames + " 帧）");
 });
 test("fast frames keep the original activity_min_ms cadence (no behaviour change)", async () => {
   const f = loadPump({ activity_min_ms: 1500 });
@@ -545,17 +552,34 @@ test("fast frames keep the original activity_min_ms cadence (no behaviour change
 });
 test("frames up to half the interval keep the original cadence (cooldown is covered by the old gate)", async () => {
   /* 帧耗时 T ≤ 间隔/2 时，旧限频门（发起+间隔）已比冷却（结算+T = 发起+2T）更严，节奏必须与旧版逐字一致。
-   * 变异守卫：冷却若比 T 更长（如 2×T 或固定加量），这里的节奏会掉下来。 */
+   * 变异守卫：冷却若比 T 更长（如一律 2×T 或固定加量），这里的节奏会掉下来。 */
   const f = loadPump({ activity_min_ms: 1500 });
   await start(f, "");
   const { sent } = await drivePump(f, 600, 30000, 100);
   // 旧版/实测：每 ~1.43–1.55s 一帧 → 30s 内 21 帧；冷却若比 T 更长（2×T=1.8s 周期 → ~17 帧）会掉下来
   assert.ok(sent >= 20, "T=600ms 的节奏应保持 ~1.5s/帧，30s 内至少 20 帧，实测 " + sent);
 });
+test("cooldown is continuous at half the interval (800ms frame cools 900ms, 700ms frame is rate-gated)", async () => {
+  /* T = 间隔/2 = 750ms 处两式相等，加量从 0 起连续增长：T=800 → 冷却 900ms、周期 1700ms；
+   * T=700 仍由旧限频门做主（周期 1500ms）。变异守卫：加量若写成阶跃（T 一过间隔一半就翻倍），
+   * T=800 的周期会跳到 2400ms。 */
+  const slow = loadPump({ activity_min_ms: 1500 });
+  await start(slow, ""); await slow.advance(800); slow.respond({ recent: [] });
+  slow.bumpDb(); slow.api.maybeSpawn(); await flush(); await slow.advance(900);
+  assert.equal(slow.lines.length, 1, "结算后 0.9s 未满冷却（900ms）");
+  await slow.advance(150);
+  assert.equal(slow.lines.length, 2, "结算后冷却 900ms 到点即放行（周期 1700ms，不是阶跃后的 2400ms）");
+  const fast = loadPump({ activity_min_ms: 1500 });
+  await start(fast, ""); await fast.advance(700); fast.respond({ recent: [] });
+  fast.bumpDb(); fast.api.maybeSpawn(); await flush(); await fast.advance(800);   // 距发起共 1500ms
+  assert.equal(fast.lines.length, 1, "T=700：冷却 700ms 在 1450ms 先到点，被旧限频门续等到 1550ms");
+  await fast.advance(100);
+  assert.equal(fast.lines.length, 2, "T=700：冷却被旧限频门（发起+1500）覆盖，1550ms 放行");
+});
 test("resident timeout is widened for slow frames but stays 15s for fast ones", async () => {
   const slow = loadPump({ activity_min_ms: 1500 });
-  await start(slow, ""); await slow.advance(8000); slow.respond({ recent: [] });   // 上帧 8s → 超时 max(15,16)=16s
-  slow.bumpDb(); await slow.advance(8100); slow.api.maybeSpawn(); await flush();
+  await start(slow, ""); await slow.advance(8000); slow.respond({ recent: [] });   // 上帧 8s → 超时 max(15,16)=16s；冷却 22.5s
+  slow.bumpDb(); await slow.advance(22600); slow.api.maybeSpawn(); await flush();
   assert.equal(slow.lines.length, 2);
   const old = slow.procs[0];
   await slow.advance(15500);
@@ -564,49 +588,52 @@ test("resident timeout is widened for slow frames but stays 15s for fast ones", 
   await start(fast, ""); await fast.advance(15100);
   assert.equal(fast.procs[0].killed, true, "快帧场景仍保持 15s 硬超时");
 });
-/* 以下 5 例守护冷却门的边角（变异审查补全）：失败结算同样冷却、远端帧同样冷却、放行不早不晚、快帧后冷却归零、
+/* 以下 5 例守护冷却门的边角（变异审查补全）：失败结算同样冷却、远端帧不收紧、放行不早不晚、快帧后冷却归零、
  * 15s 封顶与超时比例。超时被硬杀的帧同样按实耗记入冷却是有意取舍（见 specs/perf-lag-reduction.md 规则 16）。 */
 test("error/null settle also starts cooldown (not only success)", async () => {
   for (const payload of [{ error: "x" }, null]) {
-    const f = loadPump({ activity_min_ms: 1500 });
+    // 出错结算会进远端重试链（pendingDue），此后有效间隔取 poll_ms：这里把它设成 1500，冷却才是 16.5s
+    const f = loadPump({ activity_min_ms: 1500, remote: { poll_ms: 1500 } });
     await start(f, ""); await f.advance(6000); f.respond(payload);
     f.bumpDb(); f.api.maybeSpawn(); await flush();
     assert.equal(f.lines.length, 1, "结算瞬间不放行");
-    await f.advance(5500);
+    await f.advance(16500 - 1);
     assert.equal(f.lines.length, 1, "错误结算后冷却同样生效 " + JSON.stringify(payload));
+    await f.advance(200);
+    assert.equal(f.lines.length, 2, "冷却到点照常放行 " + JSON.stringify(payload));
   }
 });
-test("remote frames are cooled too", async () => {
+test("remote frames keep the plain T cooldown (tightening is local-only)", async () => {
   const f = loadPump({ activity_min_ms: 1500, remote: { poll_ms: 1000 } });
   await start(f, A); await f.advance(6000); f.respond(success(A));   // 标记 remoteActive，绕过去重
   f.api.maybeSpawn(); await flush(); assert.equal(f.lines.length, 1, "结算瞬间不放行"); await f.advance(5500);
   assert.equal(f.lines.length, 1, "远端帧结算后冷却未满不放行");
   await f.advance(700);
-  assert.equal(f.lines.length, 2);
+  assert.equal(f.lines.length, 2, "远端帧冷却仍是 T=6s（6.2s 放行）；本地 6s 帧要等 16.5s");
 });
 test("cooldown releases promptly (no more than ~250ms late) and not early", async () => {
   const f = loadPump({ activity_min_ms: 1500 });
-  await start(f, ""); await f.advance(6100); f.respond({ recent: [] }); f.bumpDb();
+  await start(f, ""); await f.advance(6100); f.respond({ recent: [] }); f.bumpDb();   // 冷却 6100 + 2×5350 = 16800
   f.api.maybeSpawn(); await flush();
-  await f.advance(6100 - 1); assert.equal(f.lines.length, 1);
+  await f.advance(16800 - 1); assert.equal(f.lines.length, 1);
   await f.advance(200); assert.equal(f.lines.length, 2, "冷却满后 ≤ ~250ms 内放行");
 });
 test("a fast frame after a slow one resets the cooldown", async () => {
   const f = loadPump({ activity_min_ms: 1500 });
   await start(f, ""); await f.advance(6000); f.respond({ recent: [] });
-  f.bumpDb(); f.api.maybeSpawn(); await flush(); await f.advance(6100); assert.equal(f.lines.length, 2);
+  f.bumpDb(); f.api.maybeSpawn(); await flush(); await f.advance(16600); assert.equal(f.lines.length, 2);
   f.respond({ recent: [] });                               // 0ms 帧
   f.bumpDb(); f.api.maybeSpawn(); await flush(); await f.advance(1700);
   assert.equal(f.lines.length, 3, "快帧后冷却归零，仅受 activity_min_ms 约束");
 });
 test("lastQueryMs capped at 15s and timeout scales to 30s", async () => {
   const f = loadPump({ activity_min_ms: 1500 });
-  await start(f, ""); await f.advance(10000); f.respond({ recent: [] });   // T=10s → timeout 20s
-  f.bumpDb(); f.api.maybeSpawn(); await flush(); await f.advance(10100); assert.equal(f.lines.length, 2);
+  await start(f, ""); await f.advance(10000); f.respond({ recent: [] });   // T=10s → 超时 20s；冷却 28.5s
+  f.bumpDb(); f.api.maybeSpawn(); await flush(); await f.advance(28600); assert.equal(f.lines.length, 2);
   await f.advance(19000);                                    // 帧2 共 19s 仍在 20s 超时内
   f.respond({ recent: [] });                                 // spent=19s → 封顶 15s
-  f.bumpDb(); f.api.maybeSpawn(); await flush(); await f.advance(14900); assert.equal(f.lines.length, 2, "冷却 15s 未满");
-  await f.advance(400); assert.equal(f.lines.length, 3, "封顶 15s：不应等 19s");
+  f.bumpDb(); f.api.maybeSpawn(); await flush(); await f.advance(43400); assert.equal(f.lines.length, 2, "冷却 43.5s 未满");
+  await f.advance(400); assert.equal(f.lines.length, 3, "封顶 15s：冷却按 15s 算（43.5s），不是按 19s 算（55.5s）");
   // 此时 lastQueryMs=15000 → 超时 30s
   const p = f.procs.at(-1);
   await f.advance(29500); assert.equal(p.killed, undefined, "29.5s 仍在 2× 超时内");

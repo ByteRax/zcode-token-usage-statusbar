@@ -90,15 +90,11 @@ def query_first_token_covers(con):
     return frozenset(out)
 
 
-def query_first_token_cover_rules(con):
-    """三态「首块即落章」规则查询（v540）：单条 SQL 按 (provider_id, model_id)
-    汇总充分统计量，在 Python 侧同时算出模型级判定（含负覆写 False）与非异构
-    provider 级兜底集合；任一异常静默降级为空规则（fail-closed 走 started_at）。"""
-    if con is None:
-        return FirstTokenCoverRules()
-    try:
-        rows = con.execute(
-            """select provider_id, model_id, count(*) n,
+# 「首块即落章」充分统计量的汇总 SQL（单源）：按 (provider_id, model_id) 聚出五元组
+# (n, Σx, Σy, Σxy, Σxx)，x = reasoning_tokens、y = time_to_first_token_ms。五元组对行是可加的，
+# 全量与增量（rowid 更大的行）用的是同一条口径。调用方要 SQL 文本一律经 cover_stats_sql，
+# 不在这里拼第二份。
+_COVER_STATS_SQL = """select provider_id, model_id, count(*) n,
                       sum(reasoning_tokens) sx, sum(time_to_first_token_ms) sy,
                       sum(reasoning_tokens * time_to_first_token_ms) sxy,
                       sum(reasoning_tokens * reasoning_tokens) sxx
@@ -107,20 +103,65 @@ def query_first_token_cover_rules(con):
                  and reasoning_tokens > 0 and time_to_first_token_ms is not null
                  and time_to_first_token_ms >= 0
                  and provider_id is not null and provider_id != ''
-               group by provider_id, model_id""").fetchall()
-    except Exception:
-        return FirstTokenCoverRules()
+               group by provider_id, model_id"""
+_COVER_STATS_ROWID_ANCHOR = "where status = 'completed'"
+
+
+def cover_stats_sql(rowid_after=False, rowid_to=False):
+    """汇总 SQL 文本，可选 rowid 上下界（绑定参数排在最前：先下界、再上界）。
+    增量段给下界：按主 B 树的范围扫描只读新增行，耗时与历史总量无关；
+    同时给上界：把一次构建钉在读到的水位之内，扫描期间别的新增行留给下一次，不重复累加。"""
+    if not rowid_after and not rowid_to:
+        return _COVER_STATS_SQL
+    bounds = []
+    if rowid_after:
+        bounds.append("rowid > ?")
+    if rowid_to:
+        bounds.append("rowid <= ?")
+    # 锚点必须命中：命中不了时返回的仍是全量语句，带界调用会把参数绑错
+    assert _COVER_STATS_ROWID_ANCHOR in _COVER_STATS_SQL
+    return _COVER_STATS_SQL.replace(
+        _COVER_STATS_ROWID_ANCHOR, "where " + " and ".join(bounds) + " and status = 'completed'", 1)
+
+
+def cover_stats_from_rows(rows):
+    """汇总 SQL 的行 → {(provider_id, model_id): [n, sx, sy, sxy, sxx]}。
+    同键多行（分片合并）按元素相加；NULL 分量按 0 计。model_id 可为 None（SQL 的 NULL 组）。"""
+    stats = {}
+    for r in rows:
+        key = (r[0], r[1])
+        acc = stats.get(key)
+        vals = [r[2] or 0, r[3] or 0, r[4] or 0, r[5] or 0, r[6] or 0]
+        if acc is None:
+            stats[key] = vals
+        else:
+            for i in range(5):
+                acc[i] += vals[i]
+    return stats
+
+
+def cover_stats_merge(base, delta):
+    """充分统计量按 (provider_id, model_id) 合并：五元组逐元素相加（Σ 可加），返回新字典。
+    base / delta 均不被修改。"""
+    out = {key: list(v) for key, v in base.items()}
+    for key, vals in delta.items():
+        acc = out.get(key)
+        if acc is None:
+            out[key] = list(vals)
+        else:
+            for i in range(5):
+                acc[i] += vals[i]
+    return out
+
+
+def cover_rules_from_stats(stats):
+    """由 {(provider_id, model_id): [n, sx, sy, sxy, sxx]} 推导三态规则
+    （与 zusage._cover_rules_from_agg 逐行同式；那份是单文件部署的内联同款，改动两处同步）。"""
     by_model = {}
     verdicts = {}
     prov_agg = {}
-    for r in rows:
-        pid = r[0]
-        mid = r[1]
-        n = r[2] or 0
-        sx = r[3] or 0
-        sy = r[4] or 0
-        sxy = r[5] or 0
-        sxx = r[6] or 0
+    for (pid, mid), stat in stats.items():
+        n, sx, sy, sxy, sxx = stat
         agg = prov_agg.get(pid)
         if agg is None:
             prov_agg[pid] = [n, sx, sy, sxy, sxx]
@@ -147,6 +188,29 @@ def query_first_token_cover_rules(con):
             if (pn * psxy - psx * psy) / pdenom < 2.0:
                 by_provider.add(pid)
     return FirstTokenCoverRules(by_model, by_provider, heterogeneous)
+
+
+def query_first_token_cover_rules(con):
+    """三态「首块即落章」规则查询（v540）：单条 SQL 按 (provider_id, model_id)
+    汇总充分统计量，在 Python 侧同时算出模型级判定（含负覆写 False）与非异构
+    provider 级兜底集合；任一异常静默降级为空规则（fail-closed 走 started_at）。
+    这条是全表聚合：耗时随历史请求总量线性增长，逐问一次性进程（token_rate 的
+    hook / --turn 路径）走 token_rate 的持久增量缓存，不在这里加记忆。"""
+    if con is None:
+        return FirstTokenCoverRules()
+    try:
+        rows = con.execute(cover_stats_sql()).fetchall()
+    except Exception:
+        return FirstTokenCoverRules()
+    return cover_rules_from_stats(cover_stats_from_rows(rows))
+
+
+def is_busy_error(exc):
+    """SQLite 忙锁判定：只看 message 子串（"database is locked"、"database table is locked"、
+    "database is busy" 等 SQLITE_BUSY / SQLITE_LOCKED 族的报文），与资源中心 assets_query._database_reason
+    同口径。exc 可以是异常、字符串或 None。"""
+    text = str(exc if exc is not None else "").lower()
+    return "locked" in text or "busy" in text
 
 
 def _uses_started_window(row, covers=frozenset(), hides_reasoning_fn=hides_reasoning):

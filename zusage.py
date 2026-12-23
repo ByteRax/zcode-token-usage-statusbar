@@ -162,6 +162,44 @@ except ImportError:   # 远端单文件直跑等无 usage_stats.py 场景：本�
     _query_first_token_cover_rules = None
     _shared_row_gen_ms = None
 
+try:
+    from usage_stats import is_busy_error as _shared_is_busy_error
+except ImportError:   # 同上：远端单文件直跑等无 usage_stats.py 的场景走内联兜底
+    _shared_is_busy_error = None
+
+
+# 读库忙锁的静默重试（2026-12-23）：WAL 库上读连接撞到 "database is locked"，几乎都是宿主提交 /
+# 检查点 / 恢复的瞬时占用。此前各入口第一次撞锁就把 SQLite 原话报出去（状态条徽标、明细弹窗、
+# MCP 工具回文——MCP 还会给它附上「库结构变了」的误导提示）。现在先短退避重试，仍忙才按各入口
+# 既有口径报不可用，对外文案不再带原话。只重试忙锁：其余异常原样立即抛出。
+_BUSY_RETRY_ATTEMPTS = 3
+_BUSY_RETRY_BASE_S = 0.15
+
+
+def _is_busy_error(exc):
+    if _shared_is_busy_error is not None:
+        return _shared_is_busy_error(exc)
+    text = str(exc if exc is not None else "").lower()
+    return "locked" in text or "busy" in text
+
+
+def retry_on_busy(fn, attempts=_BUSY_RETRY_ATTEMPTS, base=_BUSY_RETRY_BASE_S):
+    """调 fn()；抛出忙锁（sqlite3.OperationalError 且报文属忙锁族）时按 base·2^n 短退避重试，
+    共至多 attempts 次（缺省 0.15s + 0.3s）。仍忙则把最后一次的异常原样抛给调用方；
+    非忙锁异常不重试、立即抛出。fn 每次应自备连接（上一次的连接在锁上失败后不可复用）。"""
+    for attempt in range(attempts):
+        try:
+            return fn()
+        except sqlite3.OperationalError as exc:
+            if attempt == attempts - 1 or not _is_busy_error(exc):
+                raise
+            time.sleep(base * (2 ** attempt))
+
+
+def busy_notice():
+    """读库忙锁的用户可读文案（不出 SQLite 原话）；调用方按场景补「自动重试 / 稍后再试」。"""
+    return L("用量库正忙（宿主正在写入）", "The usage database is busy (the host is writing)")
+
 
 def load_config():
     cfg = {"context_window": 128000, "poll_ms": 2000}
@@ -408,7 +446,8 @@ def connect(host=None):
     连接（内置工厂体 = 旧实现的两行原样）。注册表缺内置条目（只能由测试变异造成）
     fail-closed 抛 RuntimeError，绝不回退 if/else——分派权在注册表，不在分支。"""
     target = resolve_host(host)
-    con = _adapter_open(target)
+    # 忙锁短退避重试（见 retry_on_busy）：打开阶段的瞬时占用不外抛；非忙锁错误照旧立即抛出
+    con = retry_on_busy(lambda: _adapter_open(target))
     if con is None:
         raise RuntimeError(
             f"adapter not registered: {target!r} (expected one of {', '.join(HOSTS)})")
@@ -843,6 +882,53 @@ def _sql_statement_end(text):
         else:
             i += 1
     return -1
+
+
+# 明细类只读打开每轮的忙等上限：首轮沿用既有的 3s，重试两轮各 1s——三轮连同退避共 ≤ 约 5.5s
+_BUSY_OPEN_TIMEOUTS = (3, 1, 1)
+
+
+def _open_ro_probe(path, reason="db_locked", db_reason=None, row_factory=True):
+    """明细类查询的只读打开（工具用量 / 宠物事件 / 用量明细共用）：mode=ro + query_only + 探测，
+    失败不回落普通连接——普通连接可能触发 WAL 恢复写库，违反「绝不写库」契约。
+    忙锁（"database is locked" 等）先短退避静默重试（WAL 库上几乎都是宿主提交 / 检查点 / 恢复的
+    瞬时占用），仍忙才按调用方的枚举 reason 报不可用；打不开 / 路径类错误与库级错误
+    （损坏等其它 sqlite3.Error）不重试，分别映射 reason 与 db_reason（缺省同 reason）。
+    返回 (con, None) 或 (None, reason)。"""
+    def attempt(timeout):
+        con = None
+        try:
+            con = sqlite3.connect(_ro_db_uri(path), uri=True, timeout=timeout)
+            if row_factory:
+                con.row_factory = sqlite3.Row
+            con.execute("PRAGMA query_only = ON")
+            con.execute("SELECT count(*) FROM sqlite_master").fetchone()   # 锁在此浮出
+            return con, None
+        except (sqlite3.OperationalError, OSError, ValueError) as exc:
+            try:
+                if con is not None:
+                    con.close()
+            except Exception:
+                pass
+            if isinstance(exc, sqlite3.OperationalError) and _is_busy_error(exc):
+                raise   # 忙锁交给下面的短退避重试；其余打不开类错误不重试
+            return None, reason
+        except sqlite3.Error:
+            try:
+                if con is not None:
+                    con.close()
+            except Exception:
+                pass
+            return None, (db_reason if db_reason is not None else reason)
+
+    for index, timeout in enumerate(_BUSY_OPEN_TIMEOUTS):
+        try:
+            return attempt(timeout)
+        except sqlite3.OperationalError:
+            if index == len(_BUSY_OPEN_TIMEOUTS) - 1:
+                return None, reason
+            time.sleep(_BUSY_RETRY_BASE_S * (2 ** index))
+    return None, reason
 
 
 class ReadSession:
@@ -12165,14 +12251,21 @@ def _session_snapshot(con, sid, cfg):
     # compact/main_turn 行；零新增查询（既有扫描加 4 列）。
     scan_model_rows = {}
     if sub_rows:
+        # 计划（2026-12-23）：query_source 前置一元 +、子会话集合走 session 的 parent_id 子查询。
+        # 不干预时计划器用 model_usage 上 query_source 的单列索引：每帧把全库的子代理请求行扫一遍
+        # 再按父会话过滤，耗时随历史总量线性增长（真库实测 44–54 ms）；干预后走 (session_id, turn_id)
+        # 索引、只读本父会话的子会话行（真库实测 2–14 ms）。行序显式钉成 (query_source, rowid)：
+        # 与原计划的输出逐行同序——逐任务模型明细按首次出现排序，依赖这个顺序。
         for r in con.execute(
             """select m.session_id, m.output_tokens, m.first_token_at, m.completed_at,
                       m.started_at, m.reasoning_tokens, m.model_id, m.provider_id,
                       m.duration_ms, m.time_to_first_token_ms, m.turn_id,
                       m.input_tokens, m.cache_read_input_tokens,
                       m.cache_creation_input_tokens, m.computed_total_tokens
-               from model_usage m join session s2 on m.session_id = s2.id
-               where m.query_source in ('subagent','workflow_child') and s2.parent_id=? and m.status='completed'""",
+               from model_usage m
+               where +m.query_source in ('subagent','workflow_child') and m.status='completed'
+                 and m.session_id in (select id from session where parent_id=?)
+               order by m.query_source, m.rowid""",
             (sid,),
         ):
             scan_model_rows.setdefault(r["session_id"], []).append(
@@ -12216,8 +12309,9 @@ def _session_snapshot(con, sid, cfg):
     sub_avg_ttft = round(sub_ttft_pos / sub_ttft_n) if sub_ttft_n else 0
     child_prov = {}   # 3.2：子分区供应商统计（combined 供应商数按集合去重用）
     if sub_rows:
+        # query_source 前置一元 +（同上方子代理行扫描的计划说明）：不让它驱动 query_source 索引去扫全库
         sub_models, sub_cost = _scope_models_cost(
-            con, "query_source in ('subagent','workflow_child') and session_id in (select id from session where parent_id=?)", (sid,),
+            con, "+query_source in ('subagent','workflow_child') and session_id in (select id from session where parent_id=?)", (sid,),
             sub_model_gen, prov_out=child_prov)
     else:
         sub_models, sub_cost = (_models_cost_from_rows([], sub_model_gen)
@@ -14357,6 +14451,7 @@ def describe_host(cfg=None):
 # ---------- CLI ----------
 
 _SERVE_IDLE_S = 60.0   # serve 复用连接的空闲重建阈值（测试把它调成负数即可覆盖回收分支）
+_SERVE_BUSY_RETRIES = 1   # serve 查询期撞忙锁的原样重试次数（见 serve() 内说明）
 
 
 def _perf_serve_rss_windows():
@@ -14549,28 +14644,40 @@ def serve():
                 # 的 fail-closed——常驻泵必须降级重建而非裸栈杀进程（S02 R3 前瞻加固，
                 # S04 收口；specs/raxbox-foundation.md §3.3）。
                 con = None
-        try:
-            force_sid, routes = _parse_query(line.strip())
-            # 手机中继请求体显式 lean:true：跳过两个桌面增强字段（手机 projection 不消费），
-            # 其余 CLI/MCP/桌面调用不带该键，行为不变。
-            lean = _query_lean(line)
-            # 主进程 rev 缓存：请求集合未变的后续帧带
-            # since，rev 未变的三个桌面块只回 field_rev，省 ~105KB 的序列化/管道/解析；
-            # 不带 since 的请求（CLI/MCP/旧主进程）与旧实现逐字节一致。
-            since = _query_since(line)
-            # v384：紧凑分隔符（默认 ", " 每帧 ~2.5 万个多余空格；纯字节布局变化，
-            # JSON 语义不变，speed_days 满帧实测 105→81KiB）
-            out = json.dumps(snapshot(force_sid, routes, serve_con=con,
-                                      include_speed_history=not lean,
-                                      include_all_projects=not lean,
-                                      include_speed_days=not lean,
-                                      include_worktree=not lean,
-                                      include_compactions=not lean,
-                                      include_peak=not lean, since=since,
-                                      include_quota_interrupted=not lean), separators=(",", ":"))
-        except Exception as e:
-            out = json.dumps({"error": str(e)[:200]})   # 单次查询失败不杀常驻进程
-            _drop()   # 异常路径下连接状态未知：弃用，下轮重建
+        # 查询期忙锁（"database is locked"：宿主提交 / 检查点的瞬时占用）先原样重试一次，不让一次
+        # 瞬时占用变成状态条上的「用量查询失败」徽标；重试前重连（出错的那条连接已弃用）。仍忙或
+        # 非忙锁错误按既有口径回 error——忙锁回可读文案，不出 SQLite 原话。
+        for busy_try in range(_SERVE_BUSY_RETRIES + 1):
+            try:
+                force_sid, routes = _parse_query(line.strip())
+                # 手机中继请求体显式 lean:true：跳过两个桌面增强字段（手机 projection 不消费），
+                # 其余 CLI/MCP/桌面调用不带该键，行为不变。
+                lean = _query_lean(line)
+                # 主进程 rev 缓存：请求集合未变的后续帧带
+                # since，rev 未变的三个桌面块只回 field_rev，省 ~105KB 的序列化/管道/解析；
+                # 不带 since 的请求（CLI/MCP/旧主进程）与旧实现逐字节一致。
+                since = _query_since(line)
+                # v384：紧凑分隔符（默认 ", " 每帧 ~2.5 万个多余空格；纯字节布局变化，
+                # JSON 语义不变，speed_days 满帧实测 105→81KiB）
+                out = json.dumps(snapshot(force_sid, routes, serve_con=con,
+                                          include_speed_history=not lean,
+                                          include_all_projects=not lean,
+                                          include_speed_days=not lean,
+                                          include_worktree=not lean,
+                                          include_compactions=not lean,
+                                          include_peak=not lean, since=since,
+                                          include_quota_interrupted=not lean), separators=(",", ":"))
+            except Exception as e:
+                _drop()   # 异常路径下连接状态未知：弃用，下轮重建
+                if busy_try < _SERVE_BUSY_RETRIES and _is_busy_error(e):
+                    time.sleep(_BUSY_RETRY_BASE_S)
+                    try:
+                        con = connect()
+                    except (sqlite3.Error, RuntimeError):
+                        con = None   # 重连也失败：下一轮以 serve_con=None 走一次性路径
+                    continue
+                out = json.dumps({"error": busy_notice() if _is_busy_error(e) else str(e)[:200]})   # 单次查询失败不杀常驻进程
+            break
         last_used = time.monotonic()
         sys.stdout.write(out + "\n")
         sys.stdout.flush()
@@ -14848,31 +14955,12 @@ def _pet_events_line(obj):
 
 def _pet_events_open_ro(path):
     """只读打开。mode=ro 失败不回落普通连接——普通连接可能触发 WAL 恢复写库，
-    违反「绝不写库」契约；缺文件/锁/损坏映射成枚举 reason。"""
+    违反「绝不写库」契约；缺文件/锁/损坏映射成枚举 reason（忙锁先经 _open_ro_probe
+    短退避重试，仍忙才报 db_locked；库级错误仍报 db_error）。"""
     p = Path(path)
     if not p.is_file():
         return None, "db_missing"
-    con = None
-    try:
-        con = sqlite3.connect(_ro_db_uri(p), uri=True, timeout=3)
-        con.row_factory = sqlite3.Row
-        con.execute("PRAGMA query_only=ON")
-        con.execute("SELECT count(*) FROM sqlite_master").fetchone()   # 锁在此浮出
-        return con, None
-    except (sqlite3.OperationalError, OSError, ValueError):
-        try:
-            if con is not None:
-                con.close()
-        except Exception:
-            pass
-        return None, "db_locked"
-    except sqlite3.DatabaseError:
-        try:
-            if con is not None:
-                con.close()
-        except Exception:
-            pass
-        return None, "db_error"
+    return _open_ro_probe(p, "db_locked", "db_error")
 
 
 def _pet_events_table_cols(con, table):
@@ -16740,31 +16828,12 @@ def _tool_usage_unavailable(kind, view, norm, reason):
 
 def _tool_usage_open():
     """只读打开。mode=ro 失败不回落普通连接——普通连接可能触发 WAL 恢复写库，
-    违反「绝不写库」契约；锁与缺文件都映射成枚举 reason。"""
+    违反「绝不写库」契约；锁与缺文件都映射成枚举 reason（忙锁先经 _open_ro_probe
+    短退避重试，仍忙才报 db_locked；库级错误仍报 internal）。"""
     path = zcode_db_path()
     if not path.exists():
         return None, "db_missing"
-    con = None
-    try:
-        con = sqlite3.connect(_ro_db_uri(path), uri=True, timeout=3)
-        con.row_factory = sqlite3.Row
-        con.execute("PRAGMA query_only=ON")
-        con.execute("SELECT count(*) FROM sqlite_master").fetchone()   # 锁在此浮出
-        return con, None
-    except (sqlite3.OperationalError, OSError, ValueError):
-        try:
-            if con is not None:
-                con.close()
-        except Exception:
-            pass
-        return None, "db_locked"
-    except sqlite3.DatabaseError:
-        try:
-            if con is not None:
-                con.close()
-        except Exception:
-            pass
-        return None, "internal"
+    return _open_ro_probe(path, "db_locked", "internal")
 
 
 def _tool_usage_tables(con):
@@ -17810,23 +17879,12 @@ def _ud_envelope(norm, view, status="unavailable", reason=None, items=None,
 
 def _ud_open():
     """只读打开（§1.3）：mode=ro 失败不回落普通连接——普通连接可能触发 WAL 恢复
-    写库。错误枚举（修订 v2）无 db_locked，缺文件/被锁/打不开统一映射 db_missing。"""
+    写库。错误枚举（修订 v2）无 db_locked，缺文件/被锁/打不开统一映射 db_missing
+    （忙锁先经 _open_ro_probe 短退避重试，仍忙才报）。"""
     path = zcode_db_path()
     if not path.exists():
         return None, "db_missing"
-    con = None
-    try:
-        con = sqlite3.connect(_ro_db_uri(path), uri=True, timeout=3)
-        con.execute("PRAGMA query_only=ON")
-        con.execute("SELECT count(*) FROM sqlite_master").fetchone()   # 锁在此浮出
-        return con, None
-    except (sqlite3.Error, OSError, ValueError):
-        try:
-            if con is not None:
-                con.close()
-        except Exception:
-            pass
-        return None, "db_missing"
+    return _open_ro_probe(path, "db_missing", "db_missing", row_factory=False)
 
 
 def _ud_rows(con, sql, params=()):
