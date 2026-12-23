@@ -5,21 +5,23 @@
  * (#A7BEDB) 铺满整个雪体下半段，在 100px 雪丘上读作「蓝色梯形平台」；新口径深蓝只留在局部
  * 低光（接触带／凹陷），由 41 片元的 ndl 调制把冷色洗染限制在背光处。 */
 var RAX_SNOW_PILE_PALETTES = {
+  /* SnowFX 5.2：拉开层次——顶部新雪近白、松散层微冷、压实层明显偏冷灰蓝、接触层更深。旧版三色亮度差 <0.14，
+     100px 的丘读作一张白幕。深色主题压住顶缘亮度防过曝；浅色主题把压实与接触色再压深一档，白底上轮廓仍可辨。 */
   light: {
-    top: [0.969, 0.980, 0.996],     /* #F7FAFE 顶部新雪 */
-    mid: [0.894, 0.929, 0.969],     /* #E4EDF7 主体粉雪（白 UI 上仍可读） */
-    bot: [0.827, 0.878, 0.933],     /* #D3E0EE 压实积雪——底部只轻微偏冷，不再大渐变 */
-    contact: [0.576, 0.671, 0.769], /* #93ABC4 深层阴影（局部低光） */
-    contactStrength: 0.52,
-    grainStrength: 0.026
+    top: [0.976, 0.984, 0.996],     /* #F9FBFE 顶部新雪 */
+    mid: [0.878, 0.918, 0.957],     /* #E0EAF4 主体粉雪 */
+    bot: [0.663, 0.741, 0.831],     /* #A9BDD4 压实积雪（白底上靠它读出体积） */
+    contact: [0.400, 0.502, 0.635], /* #6680A2 深层阴影 */
+    contactStrength: 0.70,
+    grainStrength: 0.034
   },
   dark: {
-    top: [0.969, 0.980, 0.996],     /* #F7FAFE 顶部新雪 */
-    mid: [0.894, 0.929, 0.969],     /* #E4EDF7 主体冷白／雾白 */
-    bot: [0.733, 0.804, 0.878],     /* #BBCDE0 局部凹陷色（深色 UI 上柔和一档） */
-    contact: [0.576, 0.671, 0.769], /* #93ABC4 深层阴影（局部低光） */
-    contactStrength: 0.30,
-    grainStrength: 0.026
+    top: [0.961, 0.973, 0.988],     /* #F5F8FC 顶部新雪（深色 UI 上不过曝） */
+    mid: [0.847, 0.890, 0.937],     /* #D8E3EF 主体冷白／雾白 */
+    bot: [0.631, 0.718, 0.812],     /* #A1B7CF 压实积雪——局部凹陷与深层的冷灰蓝 */
+    contact: [0.435, 0.525, 0.647], /* #6F86A5 深层阴影 */
+    contactStrength: 0.46,
+    grainStrength: 0.034
   }
 };
 /* Material look per theme (DESIGN): narrow bright top edge (px, strength), thin-snow alpha floor and
@@ -451,6 +453,135 @@ function raxSnowFootprintList(snapshot, out) {
       Number.isFinite(m.rx) && m.rx > 0.5 ? m.rx : 4.2, Number.isFinite(m.ry) && m.ry > 0.5 ? m.ry : 1.7, 0.24 * fade]);
   }
   return out.length - n0;
+}
+
+/* ── SnowFX 5.2（P0-01）：MPM patch 局部坐标 → 世界坐标，两条渲染后端的唯一换算入口 ──
+ * positions 是紧凑 [x0,y0,x1,y1,…]（CPU 与 GPU 回读同格式）；域高读视图自带的 patchHeight（求解器地面），
+ * 任何后端不得再硬编码 56。往 out 里写 [x, y] 并返回它；两条后端同步画完即弃，共用下面这一份暂存。 */
+var RAX_SNOW_PATCH_WORLD = [0, 0];
+function raxSnowPatchToWorld(patch, i, out) {
+  out[0] = patch.x0 + patch.positions[i * 2];
+  out[1] = patch.floorY - patch.patchHeight + patch.positions[i * 2 + 1];
+  return out;
+}
+
+/* ── SnowFX 5.2 · 连续雪浪：MPM 材料点 → 逐列连续轮廓（两条绘制后端共用同一份几何）──
+ * 旧画法是「每个材料点一个小方块」：点距 5px、每列 1–8 层，看上去是一把散点。这里按 5px 列（＝布点间距）分箱：
+ *   · body＝实体轮廓：列高按质量折算（雪堆的质量单位是 CSS 像素面积×密度，新雪 ρ=1 → 高＝质量/列宽），
+ *     再用「列内最高点＋2px」封顶——实体不会高于真实材料点；
+ *   · crest＝雪尖：列内最高点（相邻三列取最高）到实体面之间的松散部分，最多高出实体 10px，孤立的飞点立不起高塔；
+ *   · loose＝实体高/雪尖高：点比质量摊得更高（飞溅、松散）→ 小于 1。
+ * 每个点代表一列宽 bin 的雪：质量按与相邻列的重叠长度摊开——列与点错位时不会一行高一行低。
+ * 输出全部是世界（承载面局部）坐标：xs 列中心、body／crest 顶线 y、ground 地面。没有材料的列高度为 0。
+ * 复用同一份输出对象，不逐帧分配。 */
+var RAX_SNOW_WAVE_BIN = 5, RAX_SNOW_WAVE_COLS = 40;
+var RAX_SNOW_WAVE_COLM = new Float64Array(RAX_SNOW_WAVE_COLS), RAX_SNOW_WAVE_COLHI = new Float64Array(RAX_SNOW_WAVE_COLS);
+var RAX_SNOW_WAVE = { n: 0, bin: RAX_SNOW_WAVE_BIN, xs: new Float32Array(RAX_SNOW_WAVE_COLS), body: new Float32Array(RAX_SNOW_WAVE_COLS),
+  crest: new Float32Array(RAX_SNOW_WAVE_COLS), loose: new Float32Array(RAX_SNOW_WAVE_COLS), ground: 0, solid: false };
+/* 轮廓里「有实体」的判据：至少一列的实体高过这个值（px）。渲染端只在有实体时才算雪浪在画面上——补丁尾部
+ * 所有点都已转交铲斗时轮廓是空的，这时程序化雪浪必须顶上（第二轮审查：每个补丁末尾有 15–24 帧空轮廓）。 */
+var RAX_SNOW_WAVE_SOLID_PX = 0.75;
+function raxSnowWaveOutline(patch, out) {
+  out = out || RAX_SNOW_WAVE;
+  out.solid = false;
+  var pos = patch.positions, mass = patch.masses, n = Math.min(patch.count | 0, 1024);
+  var bin = RAX_SNOW_WAVE_BIN, cols = Math.min(RAX_SNOW_WAVE_COLS, Math.ceil((patch.x1 - patch.x0) / bin)), half = bin / 2;
+  /* 防御：窗口不是有限数（坏视图）时给空轮廓——否则 n＝NaN，路径函数的列循环永远到不了终点。 */
+  if (!(cols >= 2) || !Number.isFinite(patch.floorY) || !Number.isFinite(patch.x0) || !pos) { out.n = 0; out.bin = bin; return out; }
+  /* 局部 y 向下、地面在 ly＝patchHeight（世界 y＝floorY）；域顶（ly＝0）的世界 y＝floorY−patchHeight——
+   * 与 raxSnowPatchToWorld 同一换算，域高只读视图自带的 patchHeight。 */
+  var ground = patch.floorY, top = patch.floorY - patch.patchHeight, bladeX = patch.bladeX, bladeTan = patch.bladeTan || 0, bladeH = patch.bladeH || 26;
+  var colM = RAX_SNOW_WAVE_COLM, colHi = RAX_SNOW_WAVE_COLHI, i, k, b;
+  for (k = 0; k < cols; k++) { colM[k] = 0; colHi[k] = Infinity; }
+  for (i = 0; i < n; i++) {
+    var lx = pos[i * 2], ly = pos[i * 2 + 1];
+    if (!(lx >= -half && lx < cols * bin + half) || !Number.isFinite(ly)) continue;
+    /* 车后（铲面背后）的材料点已转交铲斗，不再画成落在地上的雪——与 18 的记账同一条铲面线：沿斜面爬升的点
+     * x 虽然小于铲刃，仍在雪浪里，照画（否则贴着铲斗的那一段雪浪缺一块）。 */
+    if (Number.isFinite(bladeX)) {
+      var faceX = bladeX - patch.dir * Math.min(Math.max(0, patch.patchHeight - ly), bladeH) * bladeTan;
+      if (patch.dir * (lx - faceX) < 0) continue;
+    }
+    var c = Math.min(cols - 1, Math.max(0, (lx / bin) | 0)), wy = top + ly;   /* wy 越小越高 */
+    var mi = mass && Number.isFinite(mass[i]) ? mass[i] : 1;
+    for (b = c - 1; b <= c + 1; b++) {
+      if (b < 0 || b >= cols) continue;
+      var overlap = Math.min(lx + half, (b + 1) * bin) - Math.max(lx - half, b * bin);
+      if (overlap > 0) colM[b] += mi * overlap / bin;
+    }
+    if (wy < colHi[c]) colHi[c] = wy;
+  }
+  out.ground = ground; out.n = cols; out.bin = bin;
+  for (k = 0; k < cols; k++) {
+    var m = colM[k] * 0.5;   /* 三点 [1 2 1] 平滑：抹掉列间残余的锯齿，总质量不变 */
+    if (k > 0) m += colM[k - 1] * 0.25;
+    if (k + 1 < cols) m += colM[k + 1] * 0.25;
+    var bodyH = m / bin, hi = Infinity;
+    for (var s = -1; s <= 1; s++) { var ks = k + s; if (ks >= 0 && ks < cols && colHi[ks] < hi) hi = colHi[ks]; }
+    var crestH = hi === Infinity ? 0 : Math.max(0, ground - hi);
+    if (bodyH > crestH + 2) bodyH = crestH + 2;
+    if (crestH > bodyH + 10) crestH = bodyH + 10;
+    if (!(bodyH > 0.15)) { bodyH = 0; crestH = Math.min(crestH, 1.5); }   /* 没有质量的列：只剩一点雪尖 */
+    out.xs[k] = patch.x0 + (k + 0.5) * bin;
+    out.body[k] = ground - bodyH; out.crest[k] = ground - crestH;
+    out.loose[k] = bodyH > 0.5 ? Math.max(0, Math.min(1, bodyH / Math.max(crestH, 0.5))) : 0;
+    if (bodyH > RAX_SNOW_WAVE_SOLID_PX) out.solid = true;
+  }
+  return out;
+}
+/* 轮廓 → 路径。path 是任意带 moveTo／lineTo／quadraticCurveTo／closePath 的对象（Pixi Graphics 与
+ * CanvasRenderingContext2D 同签名），填充方式由各后端自己决定。part＝0 实体带（地面到实体顶线的闭合多边形），
+ * part＝1 雪尖带（实体顶线与雪尖顶线之间的环带；两线贴合处零厚度）。 */
+function raxSnowWavePath(path, wave, part) {
+  var n = wave.n, bin = wave.bin, xs = wave.xs, left = xs[0] - bin / 2, right = xs[n - 1] + bin / 2;
+  /* 沿顶线从 k0 列走到 k1 列（两个方向都行）：列间中点二次贝塞尔。循环按步数计——k !== k1 在 k1 非有限时永不成立。 */
+  function edge(top, k0, k1) {
+    var step = k1 > k0 ? 1 : -1, k, steps = Math.abs(k1 - k0);
+    for (var t = 0; t < steps; t++) { k = k0 + t * step; path.quadraticCurveTo(xs[k], top[k], (xs[k] + xs[k + step]) / 2, (top[k] + top[k + step]) / 2); }
+    path.quadraticCurveTo(xs[k1], top[k1], xs[k1] + step * bin / 2, top[k1]);
+  }
+  if (!(n >= 2) || !(Number.isFinite(left) && Number.isFinite(right) && Number.isFinite(wave.ground))) return path;
+  /* 逐句调用、不链式：Pixi Graphics 的 moveTo 返回自身，CanvasRenderingContext2D 的返回 undefined。 */
+  if (part === 1) {
+    path.moveTo(left, wave.body[0]);
+    edge(wave.crest, 0, n - 1);
+    path.lineTo(right, wave.body[n - 1]);
+    edge(wave.body, n - 1, 0);
+    path.closePath();
+  } else {
+    path.moveTo(left, wave.ground);
+    path.lineTo(left, wave.body[0]);
+    edge(wave.body, 0, n - 1);
+    path.lineTo(right, wave.ground);
+    path.closePath();
+  }
+  return path;
+}
+/* 雪浪配色（两条后端同一组数值）：实体带取雪堆调色板的表层色（与雪堆网格同源，不再另写一组数），
+ * 松散（loose 小）略透；雪尖带比表层再亮一档、更透；描边取冷蓝。颜色与 CSS 写法按外观缓存——活动期每帧都来问一次，
+ * 不逐帧做 toString(16)（第三轮审查）；返回对象里的透明度随 loose 逐帧变，仍每帧新建。 */
+var RAX_SNOW_WAVE_CREST_LIFT = 0.6, RAX_SNOW_WAVE_EDGE = 0xc7d9f5, RAX_SNOW_WAVE_COLORS = {};
+function raxSnowWaveColor(light) {
+  var key = light ? "light" : "dark";
+  if (!RAX_SNOW_WAVE_COLORS[key]) {
+    var top = RAX_SNOW_PILE_PALETTES[key].top, channel = function (v) { return Math.round(255 * Math.max(0, Math.min(1, v))); };
+    var lift = function (v) { return channel(v + (1 - v) * RAX_SNOW_WAVE_CREST_LIFT); };
+    var body = (channel(top[0]) << 16) | (channel(top[1]) << 8) | channel(top[2]);
+    var crest = (lift(top[0]) << 16) | (lift(top[1]) << 8) | lift(top[2]);
+    RAX_SNOW_WAVE_COLORS[key] = { body: body, bodyCss: "#" + body.toString(16), crest: crest, crestCss: "#" + crest.toString(16),
+      edge: RAX_SNOW_WAVE_EDGE, edgeCss: "#" + RAX_SNOW_WAVE_EDGE.toString(16) };
+  }
+  return RAX_SNOW_WAVE_COLORS[key];
+}
+function raxSnowWavePaint(wave, light) {
+  var looseSum = 0, looseN = 0, hasCrest = false, k;
+  for (k = 0; k < wave.n; k++) {
+    if (wave.loose[k] > 0) { looseSum += wave.loose[k]; looseN++; }
+    if (wave.crest[k] < wave.body[k] - 0.3) hasCrest = true;
+  }
+  var c = raxSnowWaveColor(light);
+  return { hasCrest: hasCrest, solid: wave.solid !== false, body: c.body, bodyCss: c.bodyCss, bodyAlpha: 0.80 + 0.16 * (looseN ? looseSum / looseN : 1),
+    crest: c.crest, crestCss: c.crestCss, crestAlpha: 0.5, edge: c.edge, edgeCss: c.edgeCss, edgeAlpha: 0.55 };
 }
 
 /* ── SnowFX 4.1 · F5：两个绘制后端共用的风场衍生量（风本身来自模拟的 wind()，这里只做映射） ── */

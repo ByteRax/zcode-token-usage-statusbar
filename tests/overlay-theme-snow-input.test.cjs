@@ -449,14 +449,221 @@ test("取消、失焦、场景失效都不算扔：球从手里落下停住，�
   }
 });
 
-test("按在宿主控件上不抓球（输入守卫照旧优先）", () => {
+/* SnowFX 5.2（用户真机反馈：球停在输入框下沿、球身压在工具栏的「切换模式」按钮上时拖不动）：
+ * 指针落在宿主控件上时，压在看得见的球身内也抓球；球身光环与控件其余部分照旧放行给宿主（I01 守卫不变）。 */
+test("按在宿主控件上：压在看得见的球身内才抓球，并吞掉松手时控件的 click；球身光环与空处照旧放行给宿主", async () => {
   const f = fixture(); f.input.mount(); const scene = f.simulation;
+  /* 吞 click 的监听靠 window 定时器撤销：给假窗口补上 */
+  f.win.setTimeout = (fn, ms) => setTimeout(fn, ms); f.win.clearTimeout = (id) => clearTimeout(id);
   const id = scene.createBall(0, 100); assert.ok(id !== null);
-  const onControl = { ...f.event(1, 100, scene.snapshot().balls[0].y, 1), target: { closest() { return {}; } } };
-  f.doc.emit("pointerdown", onControl);
-  assert.equal(onControl.prevented, undefined, "宿主控件上的按下不被场景消费");
-  f.doc.emit("pointermove", f.event(1, 150, 20, 11));
-  f.doc.emit("pointerup", f.event(1, 150, 20, 21));
-  assert.deepEqual([scene.snapshot().balls[0].x, scene.snapshot().balls[0].grounded], [100, true], "球没被抓起");
+  const b0 = scene.snapshot().balls[0], r = b0.radius;
+  assert.ok(r < 8, "前提：新球半径小于 8，光环（r+8）比球身宽：" + r);
+  const onControl = (x, y, t) => ({ ...f.event(1, x, y, t), target: { closest() { return {}; } } });
+  const ball = () => scene.snapshot().balls.find((item) => item.id === id);
+  /* 光环上（球身外、r+8 内）与空处：宿主优先，不抓、不消费、不挂监听 */
+  for (const dx of [r + 4, 60]) {
+    const halo = onControl(b0.x + dx, b0.y, 1); f.doc.emit("pointerdown", halo);
+    assert.equal(halo.prevented, undefined, "dx=" + dx + "：宿主控件上的按下不被场景消费");
+    f.doc.emit("pointermove", f.event(1, 150, 20, 11));
+    f.doc.emit("pointerup", f.event(1, 150, 20, 21));
+    assert.deepEqual([ball().x, ball().grounded], [b0.x, true], "dx=" + dx + "：球没被抓起");
+  }
+  assert.equal(f.win.events.has("click"), false, "没抓球就不挂吞 click 的监听");
+  /* 球身内（严格按绘制半径）：抓球、按下被消费 */
+  const down = onControl(b0.x + r - 1, b0.y, 100); f.doc.emit("pointerdown", down);
+  assert.equal(down.prevented, true, "按在球身内：按下被场景消费");
+  assert.equal(f.win.events.has("click"), true, "挂上吞 click 的捕获监听");
+  f.doc.emit("pointermove", f.event(1, 130, 40, 111));
+  assert.deepEqual([ball().x, ball().y, ball().grounded], [130, 40, false], "球跟指针走、悬空不吃重力");
+  f.doc.emit("pointerup", f.event(1, 130, 40, 400));
+  assert.equal(f.win.events.has("click"), true, "松手后的那一个 click 还要吞：监听到下一个宏任务才拆");
+  /* 宿主按钮在松手时收到的 click：捕获期被拦下——不再冒泡给宿主，也不触发默认动作 */
+  const click = { ...f.event(1, 130, 40, 401), stopPropagation() { this.stopped = true; }, target: { closest() { return {}; } } };
+  f.win.emit("click", click);
+  assert.deepEqual([click.stopped, click.prevented], [true, true], "这一下 click 被吞");
+  for (let i = 0; i < 60; i++) scene.advance(1 / 60);
+  assert.deepEqual([ball().x, ball().grounded], [130, true], "球落到雪面停住");
+  assert.ok(Math.abs(scene.ledger().error) < 1e-9);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(f.win.events.has("click"), false, "吞完即拆，不留监听");
+  const later = { ...f.event(1, 130, 40, 900), stopPropagation() { this.stopped = true; } };
+  f.win.emit("click", later);
+  assert.equal(later.stopped, undefined, "之后的 click 原样到宿主");
+  /* 取消抓取：同样拆监听；场景卸载当场拆 */
+  for (const kind of ["pointercancel", "dispose"]) {
+    const g = fixture(); g.input.mount();
+    g.win.setTimeout = (fn, ms) => setTimeout(fn, ms); g.win.clearTimeout = (id2) => clearTimeout(id2);
+    g.simulation.createBall(0, 100);
+    const gb = g.simulation.snapshot().balls[0];
+    const gd = { ...g.event(1, gb.x, gb.y, 1), target: { closest() { return {}; } } };
+    g.doc.emit("pointerdown", gd);
+    assert.equal(gd.prevented, true, kind + "：前提是抓到了球");
+    assert.equal(g.win.events.has("click"), true);
+    if (kind === "pointercancel") {
+      g.doc.emit("pointercancel", g.event(1, gb.x, gb.y, 9));
+      assert.equal(g.win.events.has("click"), true, "取消后的那一个 click 仍要吞");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(g.win.events.has("click"), false, "取消后拆监听");
+      g.input.dispose();
+    } else {
+      g.input.dispose();
+      assert.equal(g.win.events.has("click"), false, "卸载当场拆监听");
+    }
+    assert.equal(g.doc.events.size, 0);
+  }
+});
+
+/* SnowFX 5.2 收口审查（第一轮 R3）：兜底定时器此前不看抓取是否还在进行——按住球超过 2 秒再松手，
+ * 监听已被拆掉，球底下那个按钮的 click 就漏过去（发送／停止／切换模式）。 */
+function fakeTimers(win) {
+  const timers = new Map(); let seq = 0;
+  win.setTimeout = (fn, ms) => { timers.set(++seq, { fn, ms }); return seq; };
+  win.clearTimeout = (id) => { timers.delete(id); };
+  return { timers, fire(id) { const t = timers.get(id); timers.delete(id); t.fn(); } };
+}
+test("按住球超过 2 秒再松手：兜底到点时抓取还在进行，吞 click 的监听不拆而是续期，松手那一下 click 仍被吞", () => {
+  const f = fixture(); f.input.mount(); const scene = f.simulation;
+  const ft = fakeTimers(f.win);
+  const id = scene.createBall(0, 100); const b = scene.snapshot().balls[0];
+  const onControl = (x, y, t) => ({ ...f.event(1, x, y, t), target: { closest() { return {}; } } });
+  const ball = () => scene.snapshot().balls.find((item) => item.id === id);
+  f.doc.emit("pointerdown", onControl(b.x, b.y, 1));
+  assert.equal(f.win.events.has("click"), true, "前提：挂上了吞 click 的监听");
+  assert.equal(ft.timers.size, 1, "挂上 2 秒兜底");
+  const fallbackId = [...ft.timers.keys()][0];
+  ft.fire(fallbackId);                                  /* 按住满 2 秒：兜底到点，手还没松 */
+  assert.equal(f.win.events.has("click"), true, "抓取进行中：监听不拆");
+  assert.equal(ft.timers.size, 1, "续期一次");
+  assert.equal(ball().grounded, false, "球还在手里");
+  f.doc.emit("pointerup", f.event(1, b.x, b.y, 2300));
+  assert.equal(ft.timers.size, 1, "松手：排一个 0 延迟撤销，替换掉续期的兜底");
+  const click = { ...f.event(1, b.x, b.y, 2301), stopPropagation() { this.stopped = true; }, target: { closest() { return {}; } } };
+  f.win.emit("click", click);
+  assert.deepEqual([click.stopped, click.prevented], [true, true], "长按后松手的那一下 click 仍被吞");
+  ft.fire([...ft.timers.keys()][0]);
+  assert.equal(f.win.events.has("click"), false, "吞完即拆");
+  /* 兜底到点时抓取早已结束（比如抬起事件丢了）：照旧拆掉，不留监听 */
+  const g = fixture(); g.input.mount();
+  g.simulation.createBall(0, 100); const gb = g.simulation.snapshot().balls[0];
+  const gt = fakeTimers(g.win);
+  const gd = { ...g.event(1, gb.x, gb.y, 1), target: { closest() { return {}; } } };
+  g.doc.emit("pointerdown", gd);
+  g.doc.emit("pointercancel", g.event(1, gb.x, gb.y, 9));
+  gt.fire([...gt.timers.keys()][0]);
+  assert.equal(g.win.events.has("click"), false, "取消后兜底到点：拆");
+  g.input.dispose(); f.input.dispose();
+});
+
+test("本层自己的手柄（⋯ 菜单与菜单项也是 button）上按下：不算宿主控件上的抓球，交给手柄自己的监听", () => {
+  const f = fixture({ left: 20, right: 180, y: 50 }); f.input.mount(); const scene = f.simulation;
+  const handle = f.root.children.find((node) => node.getAttribute && node.getAttribute("aria-label") === "Create and roll a snowball");
+  assert.ok(handle, "前提：雪球手柄在");
+  handle.closest = function () { return {}; };                       /* 它是 <button>：宿主控件判定会命中 */
+  const id = scene.createBall(0, 28); assert.ok(id !== null, "前提：一颗球停在手柄正下方");
+  const b = scene.snapshot().balls[0];
+  const down = { ...f.event(1, b.x, b.y, 1), target: handle };       /* 指针落在球身上，DOM 目标是本层手柄 */
+  f.doc.emit("pointerdown", down);
+  assert.equal(down.prevented, undefined, "不在宿主控件分支里消费按下");
+  assert.equal(f.win.events.has("click"), false, "不挂吞 click 的监听");
+  assert.deepEqual([scene.snapshot().balls[0].x, scene.snapshot().balls[0].grounded], [b.x, true], "球没被这条路抓起");
+  f.input.dispose();
+});
+
+test("抬起事件被宿主中间层截走时：兜底续期有上限（15 次＝30 秒），到顶拆监听，不吞之后无关的 click", () => {
+  const f = fixture(); f.input.mount();
+  const ft = fakeTimers(f.win);
+  f.simulation.createBall(0, 100); const b = f.simulation.snapshot().balls[0];
+  f.doc.emit("pointerdown", { ...f.event(1, b.x, b.y, 1), target: { closest() { return {}; } } });   /* 之后一直没有 pointerup */
+  let fires = 0;
+  while (ft.timers.size && f.win.events.has("click") && fires < 40) { ft.fire([...ft.timers.keys()][0]); fires++; }
+  assert.equal(fires, 16, "续期 15 次后第 16 次到点拆监听：" + fires);
+  assert.equal(f.win.events.has("click"), false, "监听已拆");
+  assert.equal(ft.timers.size, 0, "不留定时器");
+  f.input.dispose();
+});
+
+/* SnowFX 5.2 收口审查（第三轮）：续期判据里的「只认同一次抓取」要有用例咬住。 */
+test("控件上抓球松手后、0 延迟撤销还没跑就在控件外抓球：上一次的吞 click 监听照拆，不在控件上抓的球松手时 click 原样到宿主", () => {
+  const f = fixture(); f.input.mount(); const scene = f.simulation;
+  const ft = fakeTimers(f.win);
+  scene.createBall(0, 100); const b = scene.snapshot().balls[0];
+  const ball = () => scene.snapshot().balls[0];
+  const onControl = (x, y, t) => ({ ...f.event(1, x, y, t), target: { closest() { return {}; } } });
+  f.doc.emit("pointerdown", onControl(b.x, b.y, 1));
+  f.doc.emit("pointermove", f.event(1, 130, 40, 11));
+  f.doc.emit("pointerup", f.event(1, 130, 40, 21));                 /* 松手：监听留到下一个宏任务才拆 */
+  assert.equal(f.win.events.has("click"), true, "前提：监听还没拆");
+  f.doc.emit("pointerdown", f.event(1, 130, 40, 22));               /* 同一个任务里，在控件外把球再抓起来 */
+  f.doc.emit("pointermove", f.event(1, 150, 60, 23));
+  assert.deepEqual([ball().x, ball().y], [150, 60], "前提：控件外抓到了球");
+  assert.equal(ft.timers.size, 1, "控件外的抓取不新排定时器");
+  ft.fire([...ft.timers.keys()][0]);                                /* 上一次松手排的 0 延迟撤销到点 */
+  assert.equal(f.win.events.has("click"), false, "抓取已换人：上一次的监听照拆，不续期");
+  f.doc.emit("pointerup", f.event(1, 150, 60, 30));
+  const click = { ...f.event(1, 150, 60, 31), stopPropagation() { this.stopped = true; } };
+  f.win.emit("click", click);
+  assert.equal(click.stopped, undefined, "不在控件上抓的球：松手的 click 原样到宿主");
+  assert.equal(ft.timers.size, 0);
+  f.input.dispose();
+});
+
+/* 续期到顶之后才松手（按住超过 30 秒）：监听装回来吞掉这一个 click——球底下的按钮不会被误触。 */
+test("在控件上按住球超过续期上限才松手：松手那一下 click 仍被吞，吞完即拆", () => {
+  const f = fixture(); f.input.mount();
+  const ft = fakeTimers(f.win);
+  f.simulation.createBall(0, 100); const b = f.simulation.snapshot().balls[0];
+  f.doc.emit("pointerdown", { ...f.event(1, b.x, b.y, 1), target: { closest() { return {}; } } });   /* 之后一直没有 pointerup */
+  let fires = 0;
+  while (ft.timers.size && f.win.events.has("click") && fires < 40) { ft.fire([...ft.timers.keys()][0]); fires++; }
+  assert.equal(fires, 16, "前提：续期 15 次后到顶，监听已拆");
+  assert.equal(f.simulation.snapshot().balls[0].grounded, false, "球还在手里");
+  f.doc.emit("pointerup", f.event(1, b.x, b.y, 31000));              /* 按了 31 秒才松手 */
+  assert.equal(f.win.events.has("click"), true, "真松手：装回这一个 click");
+  const click = { ...f.event(1, b.x, b.y, 31001), stopPropagation() { this.stopped = true; }, target: { closest() { return {}; } } };
+  f.win.emit("click", click);
+  assert.deepEqual([click.stopped, click.prevented], [true, true], "松手的 click 被吞");
+  ft.fire([...ft.timers.keys()][0]);
+  assert.equal(f.win.events.has("click"), false, "吞完即拆");
+  assert.equal(ft.timers.size, 0, "不留定时器");
+  const later = { ...f.event(1, b.x, b.y, 32000), stopPropagation() { this.stopped = true; } };
+  f.win.emit("click", later);
+  assert.equal(later.stopped, undefined, "之后的 click 原样到宿主");
+  f.input.dispose();
+});
+
+/* 抬起事件被宿主截走（球跟手不放）、续期到顶之后，同一个指针在别处按下再抬起：这次不是球的松手，不装回监听。 */
+test("抬起丢了、续期到顶之后同一个指针在别处按下抬起：不装回吞 click 的监听，click 原样到宿主", () => {
+  const f = fixture(); f.input.mount();
+  const ft = fakeTimers(f.win);
+  f.simulation.createBall(0, 100); const b = f.simulation.snapshot().balls[0];
+  f.doc.emit("pointerdown", { ...f.event(1, b.x, b.y, 1), target: { closest() { return {}; } } });   /* 之后一直没有 pointerup */
+  let fires = 0;
+  while (ft.timers.size && f.win.events.has("click") && fires < 40) { ft.fire([...ft.timers.keys()][0]); fires++; }
+  assert.equal(fires, 16, "前提：续期到顶，监听已拆");
+  f.doc.emit("pointerdown", f.event(1, 150, 20, 31000));              /* 同一个指针在别处按下：抓取还在，不新抓 */
+  assert.equal(f.simulation.snapshot().balls[0].grounded, false, "前提：球还在手里");
+  f.doc.emit("pointerup", f.event(1, 150, 20, 31050));
+  assert.equal(f.win.events.has("click"), false, "这次抬起不是球的松手：不装回");
+  const click = { ...f.event(1, 150, 20, 31051), stopPropagation() { this.stopped = true; } };
+  f.win.emit("click", click);
+  assert.equal(click.stopped, undefined, "click 原样到宿主");
+  assert.equal(ft.timers.size, 0);
+  f.input.dispose();
+});
+
+test("续期过的次数不带给下一次抓取：控件上抓球松手后紧接着再抓，续期次数从头数", () => {
+  const f = fixture(); f.input.mount();
+  const ft = fakeTimers(f.win);
+  f.simulation.createBall(0, 100); const b = f.simulation.snapshot().balls[0];
+  const onControl = (x, y, t) => ({ ...f.event(1, x, y, t), target: { closest() { return {}; } } });
+  f.doc.emit("pointerdown", onControl(b.x, b.y, 1));
+  for (let i = 0; i < 3; i++) ft.fire([...ft.timers.keys()][0]);      /* 第一次抓取续期 3 次 */
+  f.doc.emit("pointerup", f.event(1, b.x, b.y, 6500));
+  f.doc.emit("pointerdown", onControl(b.x, b.y, 6501));               /* 0 延迟撤销还没跑就再抓（同一个任务里） */
+  assert.equal(f.win.events.has("click"), true, "第二次抓取的监听在");
+  let fires = 0;
+  while (ft.timers.size && f.win.events.has("click") && fires < 40) { ft.fire([...ft.timers.keys()][0]); fires++; }   /* 之后一直没有 pointerup */
+  assert.equal(fires, 16, "第二次抓取从 0 数起，同样是 16 拍到顶：" + fires);
+  assert.equal(ft.timers.size, 0);
   f.input.dispose();
 });

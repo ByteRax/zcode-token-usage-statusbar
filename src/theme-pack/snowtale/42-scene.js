@@ -743,9 +743,13 @@ function raxCreateSnowTaleScene(opts) {
       sleighGfx.circle(sx(-15), sy(15 + wave), 3.4 * sc).fill({ color: 0xffffff });
     }
   }
-  /* SnowFX 5.1（goal 10.5，P0-07）：MPM 材料点的真实渲染消费——patch 活动期把 solver 的真实
-   * 材料点画成质量加权的小方片（质量越大越大越实），与 Canvas2D 路径同数据同语义；
-   * patch 不在（多数帧）时只做一次 clear 标记，零几何提交。局部域 96×56、域底＝承载面 floorY。 */
+  /* SnowFX 5.1（goal 10.5，P0-07）：MPM 结果的真实渲染消费；patch 不在（多数帧）时只做一次 clear 标记，零几何提交。
+   * 画完回报一次有效提交（onRendered）。 */
+  /* SnowFX 5.2：MPM 连续雪浪「在画面上」的时刻。程序化楔形雪浪只在这之后的 RAX_SNOW_WAVE_HOLD 秒内让位——
+   * 这点余量只够盖住相邻补丁之间的三四帧激活间隔；补丁尾部所有点都已转交铲斗时轮廓是空的，
+   * 那时不能再刷新这个时刻，否则两层雪浪一起消失（第二轮审查实测每个补丁末尾空 15–24 帧、补丁消失后再空 13–48 帧）。 */
+  var RAX_SNOW_WAVE_HOLD = 0.05;
+  var mpmFreshAt = -1e9;
   function syncMpm(snapshot) {
     if (!mpmGfx) return;
     var patch = snapshot && snapshot.patch;
@@ -754,17 +758,29 @@ function raxCreateSnowTaleScene(opts) {
       return;
     }
     mpmGfx.clear();
-    var pos = patch.positions, mass = patch.masses, count = Math.min(patch.count, 1024), maxMass = 0, i;
-    for (i = 0; i < count; i++) if (mass && mass[i] > maxMass) maxMass = mass[i];
-    if (!(maxMass > 0)) maxMass = 1;
-    var color = appearance === "light" ? 0xc9d9ec : 0xe8f1fb;
-    for (i = 0; i < count; i++) {
-      var rel = mass ? Math.min(1, mass[i] / maxMass) : 0.6;
-      var sz = 1.4 + 1.4 * rel;
-      mpmGfx.rect(patch.x0 + pos[i * 2] - sz / 2, patch.floorY - (56 - pos[i * 2 + 1]) - sz / 2, sz, sz);
+    /* SnowFX 5.1（goal 10.5，P0-07）：MPM 结果进入可见画面。SnowFX 5.2 · 连续雪浪：材料点投影成逐列连续轮廓
+     * （39 的 raxSnowWaveOutline／raxSnowWavePath，与 Canvas2D 路径同一份几何、同一组配色）——实体带＋松散雪尖带，
+     * 不再逐点画小方块。几何来自视图的 positions／masses（CPU 与 GPU 回读同格式）。 */
+    var wave = raxSnowWaveOutline(patch), paint = raxSnowWavePaint(wave, appearance === "light"), drawn = false;
+    if (wave.n >= 2) {
+      if (wave.solid) {
+        raxSnowWavePath(mpmGfx, wave, 0);
+        mpmGfx.fill({ color: paint.body, alpha: paint.bodyAlpha });
+        mpmGfx.stroke({ width: 0.8, color: paint.edge, alpha: paint.edgeAlpha });
+        drawn = true;
+        mpmFreshAt = animTime;   /* 只有真画出了实体带才算「雪浪在画面上」 */
+      }
+      if (paint.hasCrest) {
+        /* 雪尖带（实体顶线与雪尖顶线之间的环带；两线贴合处零厚度）。没有实体时它贴着地面起笔——不画空的多边形、不描边。 */
+        raxSnowWavePath(mpmGfx, wave, 1);
+        mpmGfx.fill({ color: paint.crest, alpha: paint.crestAlpha });
+        drawn = true;
+      }
     }
-    mpmGfx.fill({ color: color, alpha: 0.55 });
-    mpmGfx.didDraw = true;
+    mpmGfx.didDraw = drawn;
+    /* 补丁在、轮廓里却没有实体（尾部所有点都已转交铲斗）：不算雪浪在画面上，程序化雪浪立刻全额顶上。 */
+    if (!wave.solid) mpmFreshAt = -1e9;
+    if (typeof patch.onRendered === "function") patch.onRendered(patch);
   }
   function syncPlow(snapshot) {
     if (!snapshot.plow || !host.surfaces[snapshot.plow.region]) {
@@ -804,7 +820,9 @@ function raxCreateSnowTaleScene(opts) {
     else plowFace.dir += (wantFace - plowFace.dir) * 0.22;
     if (Math.abs(plowFace.dir - wantFace) < 0.02) plowFace.dir = wantFace;
     var lift = Number.isFinite(plow.bladeLift) ? Math.max(0, Math.min(1, plow.bladeLift)) : 0;
-    box.position.set(center, pose.floor - lift * 3.2 * size * 0.35);
+    /* SnowFX 5.2：负载下蹲——斗载越重车身（连同轮胎）压得越低，最多 1.6px·scale（轮胎陷进雪里）；Canvas2D 同式。 */
+    var squat = Number.isFinite(plow.squat) ? Math.max(0, Math.min(1, plow.squat)) : 0;
+    box.position.set(center, pose.floor + squat * 1.6 * size - lift * 3.2 * size * 0.35);
     box.alpha = 1;
     /* Texture shovel faces LEFT natively, so dir=+1 (travel right) needs a horizontal mirror.
      * 换向插值会穿过 0（审查 MINOR：scale.x 瞬时压扁成线）——穿 0 附近钳 12% 幅度，快速翻面不塌缩。 */
@@ -827,7 +845,10 @@ function raxCreateSnowTaleScene(opts) {
     plowBeacon.visible = !isGroundRoute;
     waveGfx.clear();
     var wm = Number.isFinite(plow.waveMass) ? plow.waveMass : 0;
-    if (wm > 0.6) {
+    /* SnowFX 5.2：MPM 连续雪浪在画面上时程序化楔形让位（两层雪浪叠在一起是一块白幕）；它离开后在 RAX_SNOW_WAVE_HOLD
+     * 秒内淡入——补丁尾部轮廓已空时立刻全额顶上，相邻补丁之间的几帧间隔只是淡淡一层（Canvas2D 同口径）。 */
+    var sinceWave = animTime - mpmFreshAt, waveFade = sinceWave > 0 ? Math.min(1, sinceWave / RAX_SNOW_WAVE_HOLD) : 0;
+    if (wm > 0.6 && waveFade > 0.01) {
       /* SnowFX 5.0（goal 9.5）不对称雪浪：后坡陡（贴铲斗挤压面）、波峰靠后、前坡缓长带雪尖——
        * 高度随负载增强；不再是固定白色三角。 */
       var ww = 18 + wm * 1.5, wh = (5 + wm * 0.72) * (0.8 + 0.5 * Math.min(1, wm / 24));
@@ -836,7 +857,7 @@ function raxCreateSnowTaleScene(opts) {
         .quadraticCurveTo(-(37 + 0.05 * ww), -0.78 * wh, peak, -wh)
         .quadraticCurveTo(peak - 0.36 * ww, -0.5 * wh, -(37 + ww), -0.08 * wh)   /* 审查渲染路：+0.36ww 展开后 =−37 落在波峰右侧，前坡回卷穿铲斗；改减后控制点在峰与坡脚之间 */
         .lineTo(-(37 + ww), 0).closePath()
-        .fill({ color: 0xfcfcfc, alpha: 0.97 }).stroke({ width: 0.6, color: 0xc7d9f5, alpha: 0.7 });
+        .fill({ color: 0xfcfcfc, alpha: 0.97 * waveFade }).stroke({ width: 0.6, color: 0xc7d9f5, alpha: 0.7 * waveFade });
     }
   }
   /* SnowTale Festive:1113-1141 edge-exit dive: 0.72s quadratic arc (rotate 0.96, scale 0.55) with a
@@ -1181,8 +1202,10 @@ function raxCreateSnowTaleScene(opts) {
       syncCannons(snap);
       syncGiftsAndPrizes(snap);
       syncSleigh(snap);
-      syncPlow(snap);
+      /* SnowFX 5.2：MPM 连续雪浪先于铲车同步——同一帧里它只要在画面上，程序化楔形雪浪就让位
+       * （反过来的话补丁激活的第一帧两层雪浪会叠在一起）。 */
       syncMpm(snap);
+      syncPlow(snap);
       stats.mpmVisible = !!(mpmGfx && mpmGfx.didDraw);   /* goal 16：MPM 结果确实参与可见画面 */
       syncDecorItems(snap);
       syncFx(snap);

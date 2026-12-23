@@ -30,9 +30,23 @@ var ZU_MPM_MATERIALS = {
   /* 新雪：松软、易压实、易翻滚——低硬度、宽塑性窗、强硬化。 */
   powder: { E0: 90000, nu: 0.2, thetaC: 0.03, thetaS: 0.009, hardening: 12 },
   /* 压实雪：更硬、屈服窗更窄、弱硬化（初始 Jp 可 <1 表示预压实）。 */
-  packed: { E0: 160000, nu: 0.22, thetaC: 0.02, thetaS: 0.012, hardening: 7 }
+  packed: { E0: 160000, nu: 0.22, thetaC: 0.02, thetaS: 0.012, hardening: 7 },
+  /* SnowFX 5.2（四种材料）：湿雪——融雪条件下的雪，更重更硬、几乎不可压、回弹小（θS 最小）；
+   * 冰壳雪——被反复踩实／车压过的老雪，最硬、屈服窗最窄、几乎没有硬化（脆）。 */
+  wet:   { E0: 210000, nu: 0.30, thetaC: 0.015, thetaS: 0.006, hardening: 9 },
+  crust: { E0: 400000, nu: 0.25, thetaC: 0.008, thetaS: 0.004, hardening: 3 }
 };
-var ZU_MPM_CFL = 0.4;   /* goal 11.8：dt ≤ C·dx/(waveSpeed+maxVelocity)，C=0.4 含二次样条频散余量 */
+/* 材料点 mat 字段的取值序（0 新雪／1 压实雪／2 湿雪／3 冰壳雪）。 */
+var ZU_MPM_MATERIAL_ORDER = ["powder", "packed", "wet", "crust"];
+var ZU_MPM_CFL = 0.4;
+/* 材料点速度上限 px/s（见 g2p）：≈从 117px 高自由落体。斗速 ≤260、翻卷飞溅 ≈300 都在它之下；会触顶的是铲面挤压处
+ * 个别被挤飞的点（实测新雪 757px/s）——那正是要削的数值伪影。19 的 WGSL 从这里取同一个数（模板插值）。 */
+var ZU_MPM_VMAX = 480;   /* goal 11.8：dt ≤ C·dx/(waveSpeed+maxVelocity)，C=0.4 含二次样条频散余量 */
+/* 粒子布局（唯一事实源，SnowFX 5.2）：调试读出、检查点导入与 GPU（19）的上传／回读解包都只经这张表取字段——
+ * pos.xy vel.xy F(2×2 行主序) C(2×2) Jp mass mat pad ＝ 16 floats，与 19 的 WGSL struct Particle 同序。 */
+var ZU_MPM_PARTICLE_FLOATS = 16;
+var ZU_MPM_PARTICLE_F = { px: 0, py: 1, vx: 2, vy: 3, F00: 4, F01: 5, F10: 6, F11: 7,
+  C00: 8, C01: 9, C10: 10, C11: 11, Jp: 12, mass: 13, mat: 14 };
 /* 2D 泊松比→拉梅系数（E、λ、μ 同为 px²/s²）。 */
 function zuMpmLame(E, nu) { return { mu: E / (2 * (1 + nu)), lambda: E * nu / ((1 + nu) * (1 - 2 * nu)) }; }
 
@@ -52,9 +66,9 @@ function zuMpmCreateSolver(opts) {
   var Ng = gridW * gridH;
   var gridMass = new Float32Array(Ng), gridMomX = new Float32Array(Ng), gridMomY = new Float32Array(Ng);
   var gridVX = new Float32Array(Ng), gridVY = new Float32Array(Ng);
-  /* 铲斗运动学边界（goal 11.6：车辆初始阶段运动学驱动）：竖直推雪线 x=bladeX、顶 y=bladeTop，
-   * 以 bladeVx 匀速推进——穿越判据在网格归一化后覆写格点速度。 */
-  var bladeX = Infinity, bladeTop = 0, bladeVx = 0;
+  /* 铲斗运动学边界（goal 11.6：车辆初始阶段运动学驱动）。SnowFX 5.2 改斜铲面：铲刃在 x=bladeX 的地面处，
+   * 铲面向后上方倾斜（bladeTan＝tan β，px/px），斗顶 y=bladeTop，以 bladeVx 推进。β=0 退化为竖直推雪线。 */
+  var bladeX = Infinity, bladeTop = 0, bladeVx = 0, bladeTan = 0, bladeCos = 1, bladeSin = 0, bladeDir = 1;
   /* 材料点 SoA（行主序 2×2：[F00,F01,F10,F11]，与数学公式一一对应）。 */
   var px = new Float32Array(capacity * 2), pv = new Float32Array(capacity * 2);
   var pF = new Float32Array(capacity * 4), pC = new Float32Array(capacity * 4);
@@ -63,10 +77,10 @@ function zuMpmCreateSolver(opts) {
   var pMu = new Float32Array(capacity), pLam = new Float32Array(capacity);
   var pThetaC = new Float32Array(capacity), pThetaS = new Float32Array(capacity), pHard = new Float32Array(capacity);
   var count = 0;
-  var stats = { substeps: 0, resets: 0, maxSpeed: 0, minGridMass: 0, lastDt: 0, lastSubsteps: 0 };
+  var stats = { substeps: 0, resets: 0, maxSpeed: 0, minGridMass: 0, lastDt: 0, lastSubsteps: 0, imports: 0 };
 
   function refreshParticleLame(i) {
-    var m = ZU_MPM_MATERIALS[pMat[i] === 1 ? "packed" : "powder"];
+    var m = ZU_MPM_MATERIALS[ZU_MPM_MATERIAL_ORDER[pMat[i]]] || ZU_MPM_MATERIALS.powder;
     var lame = zuMpmLame(m.E0, m.nu);
     pMu[i] = lame.mu; pLam[i] = lame.lambda;
     pThetaC[i] = m.thetaC; pThetaS[i] = m.thetaS; pHard[i] = m.hardening;
@@ -177,14 +191,6 @@ function zuMpmCreateSolver(opts) {
         vy += gravity * dt;
         if (gxx <= 1 || gxx >= gridW - 2) vx = 0;                      /* 侧墙 */
         if (gyy <= 1) vy = vy > 0 ? vy : 0;                            /* 顶棚只出不进 */
-        /* 铲斗推雪线（运动学耦合）：线前方一格内的格点被钳到铲斗速度——不可穿透、切向随动。 */
-        if (bladeVx !== 0 || bladeX !== Infinity) {
-          var gxPx = gxx * dx;
-          if (bladeVx > 0 ? (gxPx < bladeX && bladeX - gxPx <= 2.5 * dx) : (gxPx > bladeX && gxPx - bladeX <= 2.5 * dx)) {
-            var nodeY = gyy * dx;
-            if (nodeY >= bladeTop) { vx = bladeVx; vy = Math.min(0, vy * 0.2); }
-          }
-        }
         if (gyy >= groundRow - 1) {                                    /* 地面：法向不穿透＋库仑摩擦 */
           vy = vy < 0 ? vy : 0;
           vx *= 1 - groundFriction;
@@ -231,9 +237,40 @@ function zuMpmCreateSolver(opts) {
       var cNorm = Math.sqrt(c00 * c00 + c01 * c01 + c10 * c10 + c11 * c11);
       var cCap = 0.9 / dt;
       if (cNorm > cCap) { var cSc = cCap / cNorm; c00 *= cSc; c01 *= cSc; c10 *= cSc; c11 *= cSc; }
+      /* 速度上限第一道（SnowFX 5.2）：雪块比斗高时顶层翻下来的点落进斗前会被挤飞（实测单点 757px/s，是同高度
+       * 自由落体的两倍多，纯数值伪影）。480px/s ≈ 从 117px 高自由落体，远在生产里任何真实速度之上（斗速 ≤260、
+       * 翻卷飞溅 ≈300），只削伪影不削物理。顺序（WGSL 同式，19）：截断 → 按截断后的速度积分位置 → 铲面投回抬速 →
+       * 再截断一次。位置必须按最终速度积分、投回的结果必须留下——两者任缺其一，GPU 与 CPU 一遇到被截断的
+       * 粒子就分道扬镳（真机实测质心差 2.8px）。 */
+      var spP = nvx * nvx + nvy * nvy;
+      if (spP > ZU_MPM_VMAX * ZU_MPM_VMAX) { var scP = ZU_MPM_VMAX / Math.sqrt(spP); nvx *= scP; nvy *= scP; }
       pv[o2] = nvx; pv[o2 + 1] = nvy;
       pC[o4] = c00; pC[o4 + 1] = c01; pC[o4 + 2] = c10; pC[o4 + 3] = c11;
-      px[o2] = X + nvx * dt; px[o2 + 1] = Y + nvy * dt;
+      var nX = X + nvx * dt, nY = Y + nvy * dt;
+      /* 铲斗扫掠碰撞（SnowFX 5.2）：铲面不可穿透——材料点推进后落进铲面后侧（被斗追上）就投回雪侧，并把法向
+       * 速度抬到铲面速度。旧版只在网格上给一格宽的速度带、不约束粒子：斗一步跳 2–3px，被推的雪只拿到斗速的
+       * 一半左右，斗从雪里穿过去、雪留在原地（本轮探针实测）；那道速度带在带缘还是不连续的，一并退役。WGSL（19）同式。 */
+      if (bladeX !== Infinity) {
+        var pH = groundY - nY;
+        if (pH >= -dx && pH <= groundY - bladeTop + dx) {
+          var bDirP = bladeDir, faceP = bladeX - bDirP * Math.max(0, pH) * bladeTan, dP = bDirP * (nX - faceP);
+          if (dP < 0) {
+            /* 只在真穿进铲面时才作用（投回雪侧＋法向速度抬到铲面速度，切向不动）：每次接触后位置与法向速度都
+             * 重新对齐到铲面，两侧浮点舍入差不会跨接触累积。此前在铲面前 1.25px 内都抬速——粒子骑到这条边界上时，
+             * 单精度舍入让 GPU 与 CPU 在同一子步一个「还在推」一个「松手」，速度瞬间差 170px/s（真机逐子步实证）。 */
+            nX = faceP + bDirP * 0.05;
+            var needP = Math.abs(bladeVx) * bladeCos, haveP = nvx * bDirP * bladeCos - nvy * bladeSin;
+            if (haveP < needP) {
+              var pushP = needP - haveP; nvx += pushP * bDirP * bladeCos; nvy -= pushP * bladeSin;
+              /* 抬速后再截断一次：被投回的点照样受速度上限约束（下一子步若跟不上铲面会再次被投回）。 */
+              var spB = nvx * nvx + nvy * nvy;
+              if (spB > ZU_MPM_VMAX * ZU_MPM_VMAX) { var scB = ZU_MPM_VMAX / Math.sqrt(spB); nvx *= scB; nvy *= scB; }
+              pv[o2] = nvx; pv[o2 + 1] = nvy;
+            }
+          }
+        }
+      }
+      px[o2] = nX; px[o2 + 1] = nY;
       /* F = (I + dt·∇v)·F，随后 log 域塑性：Jp_trial = Jp·det(F)，夹紧即各向同性缩放 F。 */
       var g00 = 1 + dt * c00, g01 = dt * c01, g10 = dt * c10, g11 = 1 + dt * c11;
       var nF00 = g00 * pF[o4] + g01 * pF[o4 + 2];
@@ -252,9 +289,26 @@ function zuMpmCreateSolver(opts) {
         var s0 = Math.sqrt(pJp[i] / jpTrial);
         nF00 *= s0; nF01 *= s0; nF10 *= s0; nF11 *= s0;
       }
+      /* 偏应变上限（SnowFX 5.2）：本模型只对体积做塑性（上面的 Jp 夹紧），剪切与转动不受限——贴着铲面的那一层
+       * 被斗往前带、被地面摩擦往后拽，局部像滚筒一样转，F 的迹一路掉到负值（邻域翻了个面），应力随之爆炸、粒子被甩飞
+       * （真机逐子步实证：第 176→180 子步单点速度从 103 跳到 −7／＋151）。真实颗粒材料的弹性剪切应变有限，
+       * 届服后靠滑移耗掉。这里在迹低于 1（转动超过 60° 或强烈偏斜）时按连续权重把 F 拉回同体积的各向同性——
+       * 各向同性的压缩（纯体积）本来就等于目标，不受影响。平滑过渡而不是硬重置：两侧浮点舍入不会在同一子步
+       * 走进不同分支。WGSL（19）同式。 */
+      var trF = nF00 + nF11;
+      if (trF < 1) {
+        var iso = Math.sqrt(pJp[i] > 1e-9 ? pJp[i] : 1e-9), back = Math.min(1, (1 - trF) * 1.5), keep = 1 - back;
+        nF00 += (iso - nF00) * back; nF11 += (iso - nF11) * back; nF01 *= keep; nF10 *= keep;
+        /* 拉回后体积要对得上：det(F) 重新归一到 Jp（下一步的体积试算 Jp·det(F) 才不错账）。 */
+        var detB = nF00 * nF11 - nF01 * nF10;
+        if (detB > 1e-9) { var volB = Math.sqrt(pJp[i] / detB); nF00 *= volB; nF01 *= volB; nF10 *= volB; nF11 *= volB; }
+      }
       pF[o4] = nF00; pF[o4 + 1] = nF01; pF[o4 + 2] = nF10; pF[o4 + 3] = nF11;
     }
     stats.substeps++; stats.lastDt = dt;
+    /* 铲斗在子步内连续推进（SnowFX 5.2）：setBlade 给的是本物理步起点的位置，之后每个子步前进 bladeVx·dt——
+     * 扫掠碰撞按连续运动的铲面判定，不是一步一跳。GPU 参数环逐子步写同一序列（19 的 writeParams）。 */
+    if (bladeX !== Infinity && bladeVx !== 0) bladeX += bladeVx * dt;
     var ms2 = 0;
     for (i = 0; i < count; i++) {
       o2 = i * 2;
@@ -275,32 +329,49 @@ function zuMpmCreateSolver(opts) {
   }
 
   /* CFL 子步计划（goal 11.8：不无限追帧，超过 maxSubsteps 就用更大 dt——高负载时由 18 层降档）。
-   * 波速上限取最硬材料的 c=sqrt(E0·Jp_max^h)，Jp 夹紧上界 e^{θs}（硬化因子实际只有 ≈1.09–1.11）。 */
-  function suggestDt(frameDt, maxSubsteps) {
-    var waveMax = 0, key;
-    for (key in ZU_MPM_MATERIALS) {
-      var mm = ZU_MPM_MATERIALS[key];
-      var cE = mm.E0 * Math.exp(mm.hardening * mm.thetaS);
-      if (cE > waveMax) waveMax = cE;
+   * 波速上限取「本求解器里实际在用的最硬材料」c=sqrt(E0·Jp_max^h)，Jp 夹紧上界 e^{θs}（硬化因子实际只有
+   * ≈1.09–1.11）。SnowFX 5.2：此前对材料表全体取最大——加入冰壳雪后全体最大会把所有补丁（哪怕只有新雪）
+   * 的时间步压到 1/3 实时；在用材料集在布点／删点时标脏，取计划时才重算。压实雪恒在集合里——两种旧材料的
+   * 时间步与此前逐位相同（新雪单独放宽会在落地时被弹飞）。 */
+  var waveInUse = 0, waveDirty = true;
+  function refreshWaveInUse() {
+    var used = 0, k;
+    for (k = 0; k < count; k++) used |= 1 << (pMat[k] & 3);
+    waveInUse = 0;
+    used |= 2;   /* 压实雪恒在集合里：新雪单独用更宽的 dt 落地会被弹飞（实测 4×0.00316 时单点触到 480 上限），沿用旧口径 */
+    for (k = 0; k < 4; k++) {
+      if (!(used & (1 << k))) continue;
+      var mk = ZU_MPM_MATERIALS[ZU_MPM_MATERIAL_ORDER[k]], cEk = mk.E0 * Math.exp(mk.hardening * mk.thetaS);
+      if (cEk > waveInUse) waveInUse = cEk;
     }
+    waveDirty = false;
+  }
+  /* 计划对象复用（每个物理步都会问一次，不逐步分配）；调用方只读、不跨步持有。 */
+  var planOut = { substeps: 1, dt: 0 };
+  function suggestDt(frameDt, maxSubsteps) {
+    if (waveDirty) refreshWaveInUse();
+    var waveMax = waveInUse;
     var wave = Math.sqrt(waveMax);
     var dtMax = ZU_MPM_CFL * dx / (wave + stats.maxSpeed);
     var cap = Number.isFinite(maxSubsteps) && maxSubsteps > 0 ? maxSubsteps : 6;
     var n = Math.ceil(frameDt / dtMax);
     if (n < 1) n = 1;
     if (n > cap) n = cap;
-    return { substeps: n, dt: Math.min(frameDt / n, dtMax) };
+    planOut.substeps = n; planOut.dt = Math.min(frameDt / n, dtMax);
+    return planOut;
   }
 
   return {
     get count() { return count; },
     get capacity() { return capacity; },
+    /* 只读标量：18 每个物理步查一次「是否发散」，不必为此建一个 stats() 对象。 */
+    get resetCount() { return stats.resets; },
     get gridW() { return gridW; },
     get gridH() { return gridH; },
     get dx() { return dx; },
     get groundY() { return groundY; },
     stats: function () {
-      return { substeps: stats.substeps, lastSubsteps: stats.lastSubsteps, resets: stats.resets, maxSpeed: stats.maxSpeed, minGridMass: stats.minGridMass, lastDt: stats.lastDt, particles: count };
+      return { substeps: stats.substeps, lastSubsteps: stats.lastSubsteps, resets: stats.resets, maxSpeed: stats.maxSpeed, minGridMass: stats.minGridMass, lastDt: stats.lastDt, particles: count, imports: stats.imports };
     },
     /* 材料点写入（区域激活一次性灌入；i<count 之外时扩 count）。 */
     setParticle: function (i, x, y, vx, vy, mass, matId, Jp) {
@@ -311,9 +382,10 @@ function zuMpmCreateSolver(opts) {
       pF[o4] = 1; pF[o4 + 1] = 0; pF[o4 + 2] = 0; pF[o4 + 3] = 1;
       pC[o4] = 0; pC[o4 + 1] = 0; pC[o4 + 2] = 0; pC[o4 + 3] = 0;
       pJp[i] = Number.isFinite(Jp) && Jp > 0 ? Jp : 1;
-      pMat[i] = matId === 1 ? 1 : 0;
+      pMat[i] = Number.isInteger(matId) && matId >= 0 && matId < ZU_MPM_MATERIAL_ORDER.length ? matId : 0;   /* 0–3；非法值按新雪 */
       pMass[i] = mass;
       refreshParticleLame(i);
+      waveDirty = true;
       if (i >= count) count = i + 1;
     },
     /* 交换删除（drain 时的批量出料）；返回被删粒子的快照供质量结算。 */
@@ -330,6 +402,7 @@ function zuMpmCreateSolver(opts) {
         pJp[i] = pJp[last]; pMat[i] = pMat[last]; pMass[i] = pMass[last];
         pMu[i] = pMu[last]; pLam[i] = pLam[last]; pThetaC[i] = pThetaC[last]; pThetaS[i] = pThetaS[last]; pHard[i] = pHard[last];
       }
+      waveDirty = true;
       count--;
       return snap;
     },
@@ -358,21 +431,79 @@ function zuMpmCreateSolver(opts) {
       stats.lastSubsteps = substeps;
       return substeps;
     },
+    /* 计划步进（SnowFX 5.2）：调用方给定每子步 dt 与子步数（suggestDt 的产物）——CPU 与 GPU 共用同一条
+     * 时间步计划时用它，两侧逐子步同 dt。与 step(dt, maxSubsteps) 的数值逐位相同。 */
+    stepPlan: function (dtSub, substeps) {
+      if (!Number.isFinite(dtSub) || dtSub <= 0 || dtSub * substeps > 0.25 ||
+          !Number.isSafeInteger(substeps) || substeps < 1 || substeps > 4096) throw new TypeError("invalid mpm plan step");
+      for (var s = 0; s < substeps; s++) substep(dtSub);
+      stats.lastSubsteps = substeps;
+      return substeps;
+    },
     suggestDt: suggestDt,
     /* 铲斗/地面等外部边界的参数口（18 层每帧更新；本层只消费 groundY/friction）。 */
     setGround: function (y, friction) {
       if (Number.isFinite(y) && y > dx) groundY = y;
       if (Number.isFinite(friction)) groundFriction = Math.max(0, Math.min(1, friction));
     },
-    /* 铲斗推雪线（goal 11.6 运动学耦合）：x＝线位置 px、top＝斗顶 y、vx＝推进速度（0 或 Infinity＝撤销）。 */
-    setBlade: function (x, top, vx) {
+    /* 铲斗铲面（goal 11.6 运动学耦合）：x＝铲刃位置 px、top＝斗顶 y、vx＝推进速度（0 或 Infinity＝撤销）；
+     * tan 可选＝铲面后倾角正切（SnowFX 5.2，缺省 0＝竖直）；dir 可选＝行进方向 ±1。
+     * 方向优先取显式参数，其次取速度符号，再次沿用上一次的（vx＝0 时车停下，铲面不会掉头）——
+     * 第一轮审查：此前只看速度符号，dir=−1 的路线在 vx＝0 或 −0 的那一步，斗前的雪被投到铲面另一侧。 */
+    setBlade: function (x, top, vx, tan, dir) {
       if (x === Infinity || x === null || (Number.isFinite(x) && Number.isFinite(vx))) {
-        bladeX = Number.isFinite(x) ? x : Infinity;
+        /* ＞1e8 的有限值是 GPU 参数缺省的「无铲斗」写法（1e9）——与 Infinity 同义，否则扫掠碰撞会把整片雪投到 1e9 去。 */
+        bladeX = Number.isFinite(x) && x <= 1e8 ? x : Infinity;
         bladeTop = Number.isFinite(top) ? top : 0;
         bladeVx = Number.isFinite(vx) ? vx : 0;
+        bladeTan = Number.isFinite(tan) && tan >= 0 && tan < 4 ? tan : 0;
+        bladeCos = 1 / Math.sqrt(1 + bladeTan * bladeTan); bladeSin = bladeTan * bladeCos;
+        if (dir === 1 || dir === -1) bladeDir = dir;
+        else if (bladeVx > 0) bladeDir = 1;
+        else if (bladeVx < 0) bladeDir = -1;
       }
     },
     /* 调试钩子（goal 十七：显示局部网格用，生产热路径不调用）。 */
-    debugGrid: function () { return { mass: gridMass, vx: gridVX, vy: gridVY, w: gridW, h: gridH, dx: dx }; }
+    debugGrid: function () { return { mass: gridMass, vx: gridVX, vy: gridVY, w: gridW, h: gridH, dx: dx }; },
+    /* 调试钩子（SnowFX 5.2：真机逐子步对照用，生产热路径不调用）：第 i 个材料点的完整状态，
+     * 字段序与 GPU 的 16-float 布局一致（px py vx vy F00 F01 F10 F11 C00 C01 C10 C11 Jp mass mat pad）。 */
+    debugParticle: function (i) {
+      if (!(i >= 0 && i < count)) return null;
+      var o2 = i * 2, o4 = i * 4, F = ZU_MPM_PARTICLE_F;
+      var out = new Float64Array(ZU_MPM_PARTICLE_FLOATS);
+      out[F.px] = px[o2]; out[F.py] = px[o2 + 1]; out[F.vx] = pv[o2]; out[F.vy] = pv[o2 + 1];
+      out[F.F00] = pF[o4]; out[F.F01] = pF[o4 + 1]; out[F.F10] = pF[o4 + 2]; out[F.F11] = pF[o4 + 3];
+      out[F.C00] = pC[o4]; out[F.C01] = pC[o4 + 1]; out[F.C10] = pC[o4 + 2]; out[F.C11] = pC[o4 + 3];
+      out[F.Jp] = pJp[i]; out[F.mass] = pMass[i]; out[F.mat] = pMat[i];
+      return out;
+    },
+    /* 检查点导入（SnowFX 5.2 · GPU_PRIMARY）：把一份 16-float 布局的完整粒子状态（GPU 回读）写回，
+     * CPU 求解器由此成为 GPU 状态的检查点——drain 与接管都从它出发。质量逐点对账：GPU 不改质量，
+     * 任一点对不上、或位置／速度／形变出现非有限值，整份拒绝（保持原状态、返回 false）。 */
+    importState: function (raw, floatsPerPoint) {
+      if (!(raw instanceof Float32Array) || floatsPerPoint !== ZU_MPM_PARTICLE_FLOATS || raw.length !== count * ZU_MPM_PARTICLE_FLOATS) return false;
+      var F = ZU_MPM_PARTICLE_F, i, s;
+      for (i = 0; i < count; i++) {
+        s = i * ZU_MPM_PARTICLE_FLOATS;
+        for (var f = 0; f < ZU_MPM_PARTICLE_FLOATS - 1; f++) if (!Number.isFinite(raw[s + f])) return false;
+        if (Math.abs(raw[s + F.mass] - pMass[i]) > Math.abs(pMass[i]) * 1e-6) return false;
+        if (!(raw[s + F.Jp] > 0)) return false;
+      }
+      for (i = 0; i < count; i++) {
+        var o2 = i * 2, o4 = i * 4;
+        s = i * ZU_MPM_PARTICLE_FLOATS;
+        px[o2] = raw[s + F.px]; px[o2 + 1] = raw[s + F.py]; pv[o2] = raw[s + F.vx]; pv[o2 + 1] = raw[s + F.vy];
+        pF[o4] = raw[s + F.F00]; pF[o4 + 1] = raw[s + F.F01]; pF[o4 + 2] = raw[s + F.F10]; pF[o4 + 3] = raw[s + F.F11];
+        pC[o4] = raw[s + F.C00]; pC[o4 + 1] = raw[s + F.C01]; pC[o4 + 2] = raw[s + F.C10]; pC[o4 + 3] = raw[s + F.C11];
+        pJp[i] = raw[s + F.Jp];
+      }
+      /* GPU 主求解下 CPU 不跑子步，stats.maxSpeed 不会随步更新——suggestDt 的 CFL 会恒按 0 排子步，与 CPU 路径不是
+       * 同一条时间步计划。导入时按导入速度刷新它（收口审查第一轮 R2）。 */
+      var ms2 = 0;
+      for (i = 0; i < count; i++) ms2 = Math.max(ms2, pv[i * 2] * pv[i * 2] + pv[i * 2 + 1] * pv[i * 2 + 1]);
+      stats.maxSpeed = Math.sqrt(ms2);
+      stats.imports++;
+      return true;
+    }
   };
 }

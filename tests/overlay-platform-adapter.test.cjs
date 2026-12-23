@@ -85,8 +85,10 @@ function harness({ stored = {}, desktop = false, noBody = false, readyState = 'c
     createElement: tag => new Element(tag) });
   const pageListeners = new Map(), opened = [];
   class WS extends Element {
-    constructor(url) { super(); this.url = url; this.readyState = 1; this.sent = []; }
-    send(data) { this.sent.push(JSON.parse(data).payload.zuCfg); }
+    static OPEN = 1;
+    constructor(url) { super(); this._url = url; this.readyState = 1; this.sent = []; }
+    get url() { return this._url; }
+    send(data) { const cfg = JSON.parse(data).payload?.zuCfg; if (cfg) this.sent.push(cfg); }
     close() { this.readyState = 3; this.emit('close'); }
   }
   class Worker { constructor(url) { this.url = url; } }
@@ -134,9 +136,10 @@ const FEATURE_KEY = 'zusage3.featureEnabled.manageRelayPush';
 test('saved mobile display preferences send once to capable sockets and wait for a new handshake on resume', async () => {
   const h = harness();
   const win = h.sandbox;
-  const a = new win.WebSocket('wss://example.invalid/api/v1/remote/ws2');
-  const b = new win.WebSocket('wss://example.invalid/api/v1/remote/ws2');
-  const cap = cfgGen => ({ zuUpCap: 2, cfgGen });
+  const a = new win.WebSocket('wss://zcode.z.ai/api/v1/remote/ws2');
+  const b = new win.WebSocket('wss://zcode.z.ai/api/v1/remote/ws2');
+  const ping = '{"type":"ping"}', cap = cfgGen => ({ zuUpCap: 2, cfgGen });
+  a.send(ping); b.send(ping);
 
   win.__testSavePrefs('en', 'pill');
   await Promise.resolve();
@@ -157,6 +160,7 @@ test('saved mobile display preferences send once to capable sockets and wait for
   h.pageHide();
   h.pageShow(true);
   await Promise.resolve();
+  a.send(ping); b.send(ping);
   assert.equal(a.sent.length, 2);
   assert.deepEqual(b.sent, []);
   win.__testNoteDownlink(cap(2), a);

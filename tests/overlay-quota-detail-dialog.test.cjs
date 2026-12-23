@@ -840,7 +840,7 @@ test('记录页：空态不伪造行；搜索 250ms 去抖进 q；不可用显�
     }
   });
   await openRecords(h2, io2);
-  assert.ok(openRoot(h2).textContent.includes('占用'), 'db_locked 文案');
+  assert.ok(openRoot(h2).textContent.includes('用量库正忙'), 'db_locked 文案');
 });
 
 test('记录页抽屉：从正文区顶边起算，不盖住标题栏与页签（v514 真机回归：抽屉盖住 ✕ 致弹框关不掉）', async () => {
@@ -1123,9 +1123,9 @@ test('记录页：信封状态不得覆盖状态筛选值（真机缺陷：下�
   assert.equal(openRoot(h).querySelectorAll('.zu-qd-tb select')[2].value, '', '重绘后状态筛选框仍显示首项');
 });
 
-test('记录页：失败原因取 reason——库被锁显示「用量库被占用」，不是「查询输出异常」', async () => {
+test('记录页：失败原因取 reason——库被锁显示「用量库正忙」，不是「查询输出异常」', async () => {
   for (const [reply, expected] of [
-    [{ ok: false, status: 'unavailable', reason: 'db_locked' }, '用量库被占用'],
+    [{ ok: false, status: 'unavailable', reason: 'db_locked' }, '用量库正忙'],
     [{ v: 1, ok: false, status: 'unavailable', reason: 'db_missing', range: null, categories: [], coverage: null, data: null }, '本机用量库不存在'],
     [{ ok: false, status: 'unavailable', reason: 'timeout' }, '查询超时'],
     [{ ok: true, epoch: 1, v: 1, status: 'unavailable', reason: 'no_table', kind: 'tool', view: 'records', range: null, categories: [], coverage: null, data: null }, '用量表尚未建立'],

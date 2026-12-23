@@ -19,6 +19,10 @@ const overlayStub = `(() => {
 const script = debug => source.replace('var DEBUG_BUILD = __ZM_DEBUG__;', `var DEBUG_BUILD = ${debug};`)
   .replace('var OVERLAY_CODE = __ZM_OVERLAY_SOURCE__;', `var OVERLAY_CODE = ${JSON.stringify(overlayStub)};`)
   .replace(/\}\)\(\);\s*$/, 'window.__test = { stats, relayStates, fragMap, heartbeat, safeUrl }; })();');
+const relayUrl = 'wss://zcode.z.ai/api/v1/remote/ws2';
+const productDir = process.env.ZUSAGE_MOBILE_PRODUCT_DIR;
+const products = productDir && [false, true].map(debug => fs.readFileSync(
+  path.join(productDir, `zusage-mobile${debug ? '.debug' : ''}.user.js`), 'utf8'));
 
 function vql(value) {
   const out = [];
@@ -29,7 +33,9 @@ function encoded(body) {
   const data = Buffer.from(JSON.stringify(body));
   return Buffer.from([4, 2, 6, ...vql(204), 6, ...vql(2147483647), 5, ...vql(data.length), ...data]);
 }
-function harness({ stored = {}, debug = false, preexisting = false, readyState = 'complete', noBody = false, pluginState } = {}) {
+const hostMessage = '{"type":"ping"}';
+const hostSend = ws => ws.send(hostMessage);
+function harness({ stored = {}, debug = false, preexisting = false, readyState = 'complete', noBody = false, pluginState, beforeInject, artifact } = {}) {
   let time = 100000, timerId = 0, reloads = 0;
   const timers = new Map(), elements = [], infos = [], storage = new Map(Object.entries(stored));
   const overlays = { installed: 0, updates: [], disposed: 0, pluginStates: [] };
@@ -48,15 +54,16 @@ function harness({ stored = {}, debug = false, preexisting = false, readyState =
     appendChild(child) {
       if (child.parentNode) child.parentNode.removeChild(child);
       this.children.push(child); child.parentNode = this;
-      if (child.tagName === 'script') vm.runInContext(child.textContent, context, { filename: 'embedded-overlay.js' });
+      if (child.tagName === 'script') vm.runInContext(artifact ? overlayStub : child.textContent, context, { filename: 'embedded-overlay.js' });
       return child;
     }
     removeChild(child) { this.children = this.children.filter(c => c !== child); child.parentNode = null; }
   }
   class WS extends Events {
     static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
-    constructor(url, protocols) { super(); this.url = url; this.protocols = protocols; this.readyState = 1; this.sent = []; }
-    send(data) { this.sent.push(JSON.parse(data)); }
+    constructor(url, protocols) { super(); this._url = url; this.protocols = protocols; this.readyState = 1; this.sent = []; }
+    get url() { return this._url; }
+    send(data) { if (data !== hostMessage) this.sent.push(JSON.parse(data)); }
     close() { this.readyState = 3; this.emit('close'); }
   }
   class Worker { constructor(url, options) { this.url = url; this.options = options; } }
@@ -77,11 +84,16 @@ function harness({ stored = {}, debug = false, preexisting = false, readyState =
   };
   sandbox.window = sandbox;
   let early;
-  if (preexisting) { early = new WS('wss://example.invalid/api/v1/remote/ws2'); sandbox.__zmWSList = [early]; }
+  if (preexisting) early = new WS(relayUrl);
   const context = vm.createContext(sandbox);
-  function inject(isDebug = debug) { vm.runInContext(script(isDebug), context, { filename: 'mobile-shards.js' }); }
+  function inject(isDebug = debug) { vm.runInContext(artifact || script(isDebug), context, { filename: 'mobile-userscript.js' }); }
+  if (beforeInject) beforeInject(sandbox);
   inject();
-  const socket = (url = 'wss://example.invalid/api/v1/remote/ws2', protocols) => new sandbox.WebSocket(url, protocols);
+  const socket = () => {
+    const ws = new sandbox.WebSocket(relayUrl);
+    hostSend(ws);
+    return ws;
+  };
   let sequence = 0;
   function part(ws, bytes, { seq, bridge = 'bridge', count = 1, index = 0 } = {}) {
     ws.emit('message', { data: JSON.stringify({ type: 'data', payload: { zcode_type: 'rpc-frame', bridgeSessionId: bridge,
@@ -112,6 +124,67 @@ test('starts embedded desktop overlay in mobile waiting mode without independent
   assert.equal(h.debugNodes().length, 0);
   assert.equal(h.elements.some(el => /zm-root|zm-bar|zm-panel/.test(el.className)), false);
   assert.equal(h.document.head.children.length, 0, 'inline script element must be removed after execution');
+});
+
+for (const debug of [false, true]) test(`${debug ? 'debug' : 'formal'} adopts an existing socket through send without replacing its constructor`, () => {
+  const artifact = products && products[Number(debug)];
+  const payload = {}, sent = [], failure = new Error('native send failed');
+  let saved, relay, unrelated, descriptor;
+  const h = harness({ debug, artifact, beforeInject(page) {
+    saved = page.WebSocket;
+    saved.prototype.send = function (value) {
+      if (value === failure) throw failure;
+      sent.push({ socket: this, value, listeners: this.count('message') });
+      return value;
+    };
+    descriptor = Object.getOwnPropertyDescriptor(saved.prototype, 'send');
+    relay = new saved(relayUrl + '?token=fixture-only');
+    unrelated = ['wss://example.invalid/api/v1/remote/ws2', relayUrl + '-extra',
+      relayUrl.replace('wss:', 'ws:'), relayUrl.replace('zcode.z.ai', 'zcode.z.ai:8443')].map(url => new saved(url));
+    page.__zmWSList = [relay, ...unrelated]; // A stale list does not grant access to any connection.
+  } });
+  assert.equal(h.sandbox.WebSocket, saved);
+  const hooked = Object.getOwnPropertyDescriptor(saved.prototype, 'send');
+  assert.notEqual(hooked.value, descriptor.value);
+  assert.deepEqual({ ...hooked, value: descriptor.value }, descriptor);
+  assert.equal(relay.count('message'), 0);
+  assert.equal(sent.length, 0, 'the hook must not probe the relay');
+  assert.throws(() => relay.send(failure), e => e === failure);
+  assert.equal(relay.count('message'), 0);
+  for (const ws of unrelated) {
+    ws.send(payload);
+    assert.equal(ws.count('message'), 0);
+  }
+  relay.readyState = saved.CLOSING;
+  relay.send(payload);
+  assert.equal(relay.count('message'), 0);
+  relay.readyState = saved.OPEN;
+  assert.equal(relay.send(payload), payload);
+  assert.deepEqual(sent.at(-1), { socket: relay, value: payload, listeners: 0 });
+  relay.send(payload);
+  assert.equal(relay.count('message'), 1);
+  h.frame(relay, cap()); h.frame(relay, dataFrame());
+  assert.equal(h.last().session.total, 42);
+  assert.equal(sent.filter(item => typeof item.value === 'string').length, 1);
+  h.fireTimer(2000);
+  if (debug) {
+    const panel = h.debugNodes().find(el => el.className === 'zm-dbg');
+    assert.match(panel.textContent, /ws hook\s+: send/);
+    assert.match(panel.textContent, /ws\(relay\) attached\s+: 1/);
+    assert.doesNotMatch(panel.textContent, /fixture-only|ws\(all\)/);
+  } else {
+    assert.equal(h.debugNodes().length, 0);
+  }
+  h.pageEvents.emit('pagehide');
+  assert.deepEqual(Object.getOwnPropertyDescriptor(h.nativeWS.prototype, 'send'), descriptor);
+  assert.equal(relay.count('message'), 0);
+  h.pageEvents.emit('pageshow', { persisted: true });
+  relay.send(payload);
+  assert.equal(relay.count('message'), 1);
+  relay.close();
+  assert.equal(relay.count('message'), 0);
+  h.sandbox.__zmDispose();
+  assert.deepEqual(Object.getOwnPropertyDescriptor(h.nativeWS.prototype, 'send'), descriptor);
 });
 
 test('mobile activation always seeds relay disabled and unsupported without enabling desktop configuration', () => {
@@ -280,7 +353,7 @@ test('newer socket data retires older socket data and partial frames even after 
   h.frame(current, cap(), { bridge: 'cap-bridge', seq: 500 });
   h.frame(old, dataFrame('old-still-live'), { seq: 3 });
   assert.equal(h.last().mine, 'old-still-live', 'new socket capability alone cannot take over');
-  h.frame(current, dataFrame('new'), { seq: 1 });
+  h.frame(current, { ...dataFrame('new'), ts: 100001 }, { seq: 1 });
   const latest = h.last();
   assert.equal(h.sandbox.__test.fragMap.has(old), false);
   h.part(old, bytes.subarray(mid), { seq: 2, count: 2, index: 1 });
@@ -290,8 +363,39 @@ test('newer socket data retires older socket data and partial frames even after 
   current.close(); const waiting = h.last();
   h.frame(old, dataFrame('old-after-close'), { bridge: 'another-old-bridge', seq: 2000 });
   assert.equal(h.last(), waiting, 'closing current source cannot revive an obsolete socket');
-  const next = h.socket(); h.frame(next, dataFrame('newest'), { seq: 1 });
+  const next = h.socket(); h.frame(next, { ...dataFrame('newest'), ts: 100002 }, { seq: 1 });
   assert.equal(h.last().mine, 'newest');
+});
+
+test('a socket first observed late cannot replace newer data with queued frames', () => {
+  const h = harness(), old = new h.nativeWS(relayUrl), current = h.socket();
+  h.advance(100);
+  h.frame(current, { ...dataFrame('current'), ts: 100100 }, { seq: 1 });
+  const latest = h.last();
+  hostSend(old);
+  h.frame(old, cap(), { seq: 500 });
+  h.frame(old, dataFrame('old'), { seq: 2 });
+  h.frame(old, { ...unavailable('old'), ts: 100100 }, { seq: 3 });
+  assert.equal(h.last(), latest);
+  current.close(); const waiting = h.last();
+  h.frame(old, dataFrame('old'), { seq: 4 });
+  assert.equal(h.last(), waiting, 'close cannot let a queued frame revive old data');
+  const next = h.socket();
+  h.frame(next, { ...dataFrame('next'), ts: 100101 }, { seq: 1 });
+  assert.equal(h.last().mine, 'next');
+});
+
+test('source time watermark expires so a reconnect can recover after clock skew', () => {
+  const h = harness(), original = h.socket();
+  h.frame(original, { ...dataFrame('first'), ts: 110000 });
+  original.close();
+  const next = h.socket();
+  h.advance(30000);
+  h.frame(next, { ...dataFrame('early'), ts: 105000 });
+  assert.equal(h.last().mobile.state, 'waiting');
+  h.advance(1);
+  h.frame(next, { ...dataFrame('recovered'), ts: 105001 });
+  assert.equal(h.last().mine, 'recovered');
 });
 
 test('older socket first data cannot replace a newer active source', () => {
@@ -372,7 +476,6 @@ test('capability, acknowledgements, rollback and retry belong to the same socket
   h.frame(a, cap(0)); assert.equal(a.sent.length, 3, 'same rollback must not flood');
   h.frame(b, cap(5)); assert.equal(b.sent[0].payload.zuCfg.gen, 6);
   a.close(); assert.equal(h.sandbox.__test.relayStates.has(a), false);
-  assert.equal(h.sandbox.__zmWSList.includes(a), false);
   h.advance(31000); h.heartbeat(); assert.equal(a.sent.length, 3); assert.equal(b.sent.length, 2);
 });
 
@@ -403,16 +506,18 @@ test('legacy preferences migrate only to missing desktop keys and retain unknown
   assert.equal(current.just, 'end'); assert.equal(current.lang, 'zh');
 });
 
-test('duplicate injection reuses early sockets, cleans resources and requires fresh capability', () => {
+test('duplicate injection reattaches on the next host send, cleans resources and requires fresh capability', () => {
   const h = harness({ preexisting: true }), ws = h.early;
-  const list = h.sandbox.__zmWSList;
+  hostSend(ws);
   h.frame(ws, cap()); h.frame(ws, dataFrame());
   assert.equal(ws.count('message'), 1); assert.equal(ws.count('close'), 1); assert.equal(h.timers.size, 2);
   const previous = h.sandbox.__test;
   h.inject();
   assert.equal(h.overlays.installed, 2); assert.equal(h.overlays.disposed, 1);
-  assert.equal(h.last().mobile.state, 'waiting'); assert.equal(h.sandbox.__zmWSList, list);
-  assert.equal(ws.count('message'), 1); assert.equal(ws.count('close'), 1); assert.equal(h.timers.size, 2);
+  assert.equal(h.last().mobile.state, 'waiting');
+  assert.equal(ws.count('message'), 0); assert.equal(ws.count('close'), 0); assert.equal(h.timers.size, 2);
+  hostSend(ws); hostSend(ws);
+  assert.equal(ws.count('message'), 1); assert.equal(ws.count('close'), 1);
   h.heartbeat(); assert.equal(ws.sent.length, 1, 'new generation cannot reuse capability');
   h.frame(ws, dataFrame('s2')); assert.equal(h.last().mine, 's2');
   assert.equal(previous.stats.magicFrames, 2, 'old consumer must remain inactive');
@@ -421,45 +526,94 @@ test('duplicate injection reuses early sockets, cleans resources and requires fr
   assert.equal(ws.count('message'), 0); assert.equal(ws.count('close'), 0); assert.equal(h.timers.size, 0);
   assert.equal(h.pageEvents.count('pagehide'), 0); assert.equal(h.pageEvents.count('pageshow'), 0);
   assert.equal(h.document.count('DOMContentLoaded'), 0); assert.equal(h.sandbox.WebSocket, h.nativeWS);
-  assert.equal(ws.readyState, 1); assert.equal(list.includes(ws), true); assert.equal(h.sandbox.__zusageMobileMode, undefined);
+  assert.equal(ws.readyState, 1); assert.equal(h.sandbox.__zusageMobileMode, undefined);
 });
 
-test('pagehide suspends consumers and bfcache pageshow restores them once', () => {
+test('pagehide suspends consumers and bfcache pageshow permits reattachment once', () => {
   const h = harness({ preexisting: true }), ws = h.early;
+  hostSend(ws);
   h.frame(ws, cap()); h.frame(ws, dataFrame());
   h.pageEvents.emit('pagehide'); assert.equal(h.timers.size, 0); assert.equal(ws.count('message'), 0);
+  hostSend(ws); assert.equal(ws.count('message'), 0);
   h.pageEvents.emit('pageshow', { persisted: true });
-  assert.equal(h.last().mobile.state, 'waiting'); assert.equal(ws.count('message'), 1);
+  assert.equal(h.last().mobile.state, 'waiting'); assert.equal(ws.count('message'), 0);
+  hostSend(ws); assert.equal(ws.count('message'), 1);
   assert.equal(h.timers.size, 2); h.heartbeat(); assert.equal(ws.sent.length, 1);
   const afterResume = h.socket(); assert.equal(afterResume instanceof h.nativeWS, true); assert.equal(afterResume.count('message'), 1);
   h.pageEvents.emit('pageshow', { persisted: true }); assert.equal(ws.count('message'), 1);
   h.sandbox.__zmDispose(); h.pageEvents.emit('pageshow', { persisted: true }); assert.equal(h.timers.size, 0);
 });
 
+test('a detached socket cannot acquire a new source generation on another send', () => {
+  const h = harness({ beforeInject(page) {
+    const proto = page.WebSocket.prototype, original = proto.send;
+    proto.send = function (data) {
+      if (this.failConfig && data !== hostMessage) throw new Error('config send failed');
+      return Reflect.apply(original, this, [data]);
+    };
+  } });
+  const old = h.socket(), current = h.socket();
+  h.frame(old, cap()); h.frame(old, dataFrame('old'));
+  h.frame(current, { ...dataFrame('current'), ts: 100001 });
+  old.failConfig = true;
+  h.sandbox.localStorage.setItem('zusage3.theme', 'pill'); h.heartbeat();
+  assert.equal(old.count('message'), 0);
+  hostSend(old);
+  assert.equal(old.count('message'), 0);
+  h.frame(old, { ...dataFrame('obsolete'), ts: 100002 });
+  assert.equal(h.last().mine, 'current');
+});
+
+test('dispose leaves a newer send wrapper intact and makes its saved hook transparent', () => {
+  const h = harness();
+  const hooked = h.nativeWS.prototype.send;
+  const later = function (data) { return Reflect.apply(hooked, this, [data]); };
+  h.nativeWS.prototype.send = later;
+  h.sandbox.__zmDispose();
+  assert.equal(h.nativeWS.prototype.send, later);
+  const ws = h.socket();
+  assert.equal(ws.count('message'), 0);
+});
+
 test('socket close clears displayed data and removes the consumer without closing other sockets', () => {
   const h = harness(), a = h.socket(), b = h.socket();
   h.frame(a, dataFrame()); a.close(); assert.equal(h.last().mobile.state, 'waiting');
   assert.deepEqual(plain(h.last().recent), []); assert.equal(a.count('close'), 0); assert.equal(a.count('message'), 0);
-  assert.equal(b.readyState, 1); h.frame(b, dataFrame('s2')); assert.equal(h.last().mine, 's2');
+  assert.equal(b.readyState, 1); h.frame(b, { ...dataFrame('s2'), ts: 100001 }); assert.equal(h.last().mine, 's2');
 });
 
-test('diagnostic URLs omit userinfo, query, fragment and never trigger an automatic refresh', () => {
+test('debug diagnostics redact worker URLs and suggest host activity instead of a refresh', () => {
   const h = harness({ debug: true });
-  const ws = h.socket('wss://user:secret@example.invalid/api/v1/remote/ws2?token=supersecret#fragment', ['p']);
-  assert.equal(ws instanceof h.nativeWS, true); assert.deepEqual(ws.protocols, ['p']);
   new h.sandbox.Worker('https://worker:password@example.invalid/js/worker.js?key=secret#tail');
   new h.sandbox.SharedWorker('https://shared:password@example.invalid/js/shared.js?key=secret#tail');
   const dbg = h.debugNodes().find(el => el.className === 'zm-dbg'); h.heartbeat();
-  assert.match(dbg.textContent, /wss:\/\/example.invalid\/api\/v1\/remote\/ws2/);
-  assert.doesNotMatch(dbg.textContent, /user:|secret|token=|#fragment|password|key=/);
+  assert.match(dbg.textContent, /https:\/\/example.invalid\/js\/shared.js/);
+  assert.doesNotMatch(dbg.textContent, /shared:|secret|#tail|password|key=/);
   assert.equal(h.sandbox.__test.safeUrl('data:text/javascript,password'), '[非网络 URL]');
-  ws.close(); h.fireTimer(8000); assert.match(dbg.textContent, /请手动刷新页面/); assert.equal(h.reloads(), 0);
+  h.fireTimer(8000); assert.match(dbg.textContent, /切换一次工作区/); assert.equal(h.reloads(), 0);
+  h.socket(); h.heartbeat(); assert.doesNotMatch(dbg.textContent, /切换一次工作区/);
   h.sandbox.__zmDispose(); assert.equal(h.debugNodes().length, 0); assert.equal(h.sandbox.Worker, h.nativeWorker);
 });
 
-test('formal script creates no diagnostic nodes or styles and emits manual refresh guidance', () => {
+test('formal script creates no diagnostic nodes or styles and waits for host activity', () => {
   const h = harness(); h.fireTimer(8000);
   assert.equal(h.debugNodes().length, 0); assert.equal(h.document.head.children.length, 0);
   assert.equal(h.sandbox.Worker, h.nativeWorker); assert.equal(h.reloads(), 0);
-  assert.match(h.infos[0], /请手动刷新页面/); assert.equal(h.last().mobile.state, 'waiting');
+  assert.match(h.infos[0], /等待远控页面发送消息/); assert.equal(h.last().mobile.state, 'waiting');
+});
+
+test('debug reports an unavailable send hook without touching the native send', () => {
+  let send;
+  const h = harness({ debug: true, beforeInject(page) {
+    const proto = page.WebSocket.prototype;
+    send = proto.send;
+    Object.defineProperty(proto, 'send', { value: send, writable: false, configurable: false });
+  } });
+  const ws = h.socket(); h.fireTimer(8000);
+  assert.equal(ws.send, send);
+  assert.equal(ws.count('message'), 0);
+  const panel = h.debugNodes().find(el => el.className === 'zm-dbg');
+  assert.match(panel.textContent, /ws hook\s+: unavailable/);
+  assert.match(panel.textContent, /发送观察钩子未安装/);
+  assert.equal(h.reloads(), 0);
 });

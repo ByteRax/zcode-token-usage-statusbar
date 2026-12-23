@@ -3,6 +3,7 @@
   var relaySockets = [], relayStates = new Map();
   var overlayReady = false, overlayDispose = null;
   var activeSource = null, activeSourceEpoch = 0, nextSourceEpoch = 0;
+  var sourceTs = 0, sourceTsUntil = 0;
   var readyUntil = 0, DATA_TTL_MS = 30000;
   var pendingFrame = emptyFrame("waiting");
   var OVERLAY_CODE = __ZM_OVERLAY_SOURCE__;
@@ -86,10 +87,15 @@
       /* 公告不推进数据水位，也不刷新有效数据时间。 */
       if (typeof body.zuUpCap === "number" || typeof body.cfgGen === "number") noteDownlink(body, ws);
       var kind = frameKind(body), now = Date.now();
-      if (!kind || (kind === "ready" && (!Number.isFinite(body.ts) || body.ts <= 0 || now - body.ts > DATA_TTL_MS)) ||
-          !acceptDataOrder(ws, order)) return;
+      var ts = Number.isFinite(body.ts) && body.ts > 0 ? body.ts : 0;
+      var until = Math.min(now, ts) + DATA_TTL_MS;
+      if (!kind || (kind === "ready" && (!ts || now > until)) ||
+          !acceptDataOrder(ws, order, ts, now)) return;
+      if (ts && (ts > sourceTs || now > sourceTsUntil)) {
+        sourceTs = ts; sourceTsUntil = until;
+      }
       stats.lastTs = now;
-      readyUntil = kind === "ready" ? Math.min(now, body.ts) + DATA_TTL_MS : 0;
+      readyUntil = kind === "ready" ? until : 0;
       if (kind === "ready") {
         pendingFrame = Object.assign({}, body.snap, { mine: body.target.taskId, mobile: {
           taskId: body.target.taskId, binding: body.binding, scopeKind: body.scopeKind, state: body.state || "ready",
@@ -150,9 +156,12 @@
     try { handleFrameBytes(base64ToBytes(payload.dataBase64), ws, order); }
     catch (e) { stats.errors++; stats.lastError = "base64 decode failed"; renderDebug(); }
   }
-  function acceptDataOrder(ws, order) {
+  function acceptDataOrder(ws, order, ts, now) {
     var state = relayStates.get(ws);
     if (!state || state.sourceEpoch < activeSourceEpoch || state.retiredBridges.has(order.bridge)) return false;
+    /* 首次发送的观察顺序不是建连顺序。切换 socket 时，不能用迟到的数据覆盖较新的帧；
+     * 关闭连接不撤销这个时间水位，水位到期后再允许时钟偏差或旧版无时间戳数据。 */
+    if (state.sourceEpoch > activeSourceEpoch && sourceTs && now <= sourceTsUntil && ts <= sourceTs) return false;
     var previous = state.dataSeq.get(order.bridge);
     if (order.seq === null ? previous !== undefined : previous !== undefined && order.seq <= previous) return false;
     /* 只有完整、有效且新鲜的数据能切换桥，seq 从新桥自己的起点重新计。 */
@@ -378,9 +387,9 @@
     relayStates.set(ws, state);
     ws.addEventListener("close", state.onClose);
     ws.addEventListener("message", handleWsMessage);
-    stats.wsOpened++;
+    stats.wsAttached++;
   }
-  function removeRelay(ws, preserveSocket) {
+  function removeRelay(ws) {
     var state = relayStates.get(ws);
     var index = relaySockets.indexOf(ws); if (index >= 0) relaySockets.splice(index, 1);
     relayStates.delete(ws);
@@ -388,10 +397,6 @@
     try {
       ws.removeEventListener("message", handleWsMessage);
       if (state) ws.removeEventListener("close", state.onClose);
-      var list = window.__zmWSList;
-      if (!preserveSocket && Array.isArray(list)) {
-        var position = list.indexOf(ws); if (position >= 0) list.splice(position, 1);
-      }
     } catch (e) {}
     if (activeSource === ws) {
       activeSource = null;
@@ -399,14 +404,4 @@
       pendingFrame = emptyFrame("waiting");
       if (active) deliverFrame();
     }
-  }
-  function lateAttachRelays() {
-    var list = window.__zmWSList;
-    if (!Array.isArray(list)) return;
-    list.slice().forEach(function (ws) {
-      try {
-        if (ws && ws.readyState <= 1) attachRelay(ws);
-        else removeRelay(ws);
-      } catch (e) {}
-    });
   }

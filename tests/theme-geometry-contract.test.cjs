@@ -234,8 +234,10 @@ test("V01-V03,V07,V08 four plow styles sweep ground/composer/capsule in both dir
       for (const idx of [pileIdx.capsule, pileIdx.composer, pileIdx.ground]) {
         assert.equal(sim.requestPlow("manual", idx), true, style + " request on region " + idx);
         const targetBefore = sim.snapshot().piles.map(p => p.heights.reduce((a, b) => a + b, 0));
+        /* 25s→40s：这是防死循环的保险丝，不是时延断言。SnowFX 5.2 起铲车驶离要等「车身完全出承载面」
+         * （旧版冲 40px／倒 0.5s 就原地消失），檐口厚雪里还多一道切雪阻力——檐口路线接力胶囊那趟实测 23.6s→24.9s。 */
         let steps = 0;
-        while (sim.snapshot().plow && steps < 60 * 25) { sim.advance(1 / 60); steps++; }
+        while (sim.snapshot().plow && steps < 60 * 40) { sim.advance(1 / 60); steps++; }
         const targetAfter = sim.snapshot().piles.map(p => p.heights.reduce((a, b) => a + b, 0));
         assert.ok(targetAfter[idx] < targetBefore[idx], style + " cleared its own surface region " + idx);
         if (idx === pileIdx.capsule) {

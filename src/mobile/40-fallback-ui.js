@@ -20,7 +20,7 @@
     dbg.style.display = prefs.debug ? "block" : "none";
     if (!prefs.debug) return;
     dbg.textContent = "zusage relay debug\n" +
-      "ws(relay) opened : " + stats.wsOpened + "\n" +
+      "ws(relay) attached : " + stats.wsAttached + "\n" +
       "rpc-frames       : " + stats.relayFrames + "\n" +
       "EventFire parsed : " + stats.decoded + "\n" +
       "zusage frames    : " + stats.magicFrames + "\n" +
@@ -29,14 +29,13 @@
       "inject           : " + (stats.ranAt || "–") + " v" + SCRIPT_VERSION + "\n" +
       "desktop overlay  : " + (overlayReady ? "已加载（内嵌桌面 overlay.js）" : "尚未激活") + "\n" +
       "mobile state     : " + pendingFrame.mobile.state + "\n" +
-      "ws(all) created  : " + stats.wsAll + (stats.lastWsUrl ? "\nlast ws url      : " + stats.lastWsUrl : "") + "\n" +
+      "ws hook          : " + (sendHook ? "send" : "unavailable") + "\n" +
       "workers          : " + stats.workers + " (shared " + stats.sharedWorkers + ")" +
       (stats.lastWorkerUrl ? "\nlast worker url  : " + stats.lastWorkerUrl : "") + "\n" +
-      (stats.reloadHint || "");
+      (hintTimer || relaySockets.length ? "" : relayHint());
   }
   function heartbeat() {
     if (!active || disposed) return;
-    lateAttachRelays();
     fragSweep(Date.now());
     ensureDebug();
     if (!overlayReady) deliverFrame();
@@ -49,23 +48,24 @@
     /* document-start 时无根节点则在 DOM 就绪时补激活，不换一份 UI。 */
     if (!overlayReady) deliverFrame();
   }
-  function showManualRefreshHint() {
+  function relayHint() {
+    return sendHook ? "尚未识别中继连接：等待远控页面发送消息，可以切换一次工作区。" : "WebSocket 发送观察钩子未安装。";
+  }
+  function showRelayHint() {
     hintTimer = 0;
     if (!active || disposed || relaySockets.length) return;
-    stats.reloadHint = "尚未捕获中继连接，请手动刷新页面以捕获连接；脚本不会自动刷新。";
-    try { console.info("zusage：" + stats.reloadHint); } catch (e) {}
+    try { console.info("zusage：" + relayHint()); } catch (e) {}
     renderDebug();
   }
   function start() {
     if (disposed || active) return;
     active = true;
     installHooks();
-    lateAttachRelays();
+    hintTimer = setTimeout(showRelayHint, 8000);
     deliverFrame();
     ensureDebug();
     document.addEventListener("DOMContentLoaded", onDomReady);
     heartbeatTimer = setInterval(heartbeat, 2000);
-    hintTimer = setTimeout(showManualRefreshHint, 8000);
     heartbeatTimer.unref?.(); hintTimer.unref?.();
   }
   function suspend() {
@@ -74,9 +74,9 @@
     clearInterval(heartbeatTimer); clearTimeout(hintTimer);
     heartbeatTimer = 0; hintTimer = 0;
     document.removeEventListener("DOMContentLoaded", onDomReady);
-    relaySockets.slice().forEach(function (ws) { removeRelay(ws, true); });
+    relaySockets.slice().forEach(removeRelay);
     relayStates.clear(); fragMap.clear();
-    activeSource = null; pendingFrame = emptyFrame("waiting");
+    activeSource = null; sourceTs = 0; sourceTsUntil = 0; pendingFrame = emptyFrame("waiting");
     removeHooks(); stopDesktopOverlay();
     [dbg, toggle, debugStyle].forEach(function (node) {
       if (node && node.parentNode) node.parentNode.removeChild(node);

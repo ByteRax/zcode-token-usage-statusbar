@@ -18,7 +18,9 @@ function fakeDevice(log) {
   };
 }
 function loadGpu(navigator) {
-  const source = pack.fragmentSource("19-gpu-mpm") + "\nreturn zuGpuMpmCreate;";
+  /* SnowFX 5.2（P0-01）：材料点的 16 浮点字段表挪到 CPU 参考侧（17 的 ZU_MPM_PARTICLE_F／ZU_MPM_PARTICLE_FLOATS），
+   * 19 与 17 共用同一份——单独装载 19 会缺常量，这里把 17 一并装上。 */
+  const source = pack.fragmentSource("17-mpm-solver") + "\n" + pack.fragmentSource("19-gpu-mpm") + "\nreturn zuGpuMpmCreate;";
   return new Function("navigator", "GPUShaderStage", "GPUBufferUsage", "GPUMapMode", source)(navigator, GPU_STAGES, GPU_USAGE, { READ: 1 });
 }
 const flush = async (n = 12) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };

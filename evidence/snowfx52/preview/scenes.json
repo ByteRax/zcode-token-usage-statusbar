@@ -1,0 +1,2137 @@
+{
+ "layer": "chromium-preview-real-pack-webgl",
+ "note": "上＝main 0ec3d35a（snowtale 1.5.4），下＝SnowFX 5.2（1.5.5）；同场景同种子。下侧出图于 2026-12-22 晚，代码为当时的工作树（变基到 main 34ef1a1d 之前、收口审查修复之前）。stats 来自截图时刻的最后一次 stats 消息。",
+ "generated": "2026-12-22",
+ "scenes": [
+  {
+   "scene": "01-fresh-dark-wide",
+   "image": "01-fresh-dark-wide.jpg",
+   "baseline": {
+    "version": "1.5.4",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     1440,
+     900
+    ],
+    "dpr": 2,
+    "theme": "dark",
+    "settings": {},
+    "seconds": 2,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 868,
+     "crystalCount": 152,
+     "flocCount": 126,
+     "softCount": 587,
+     "bokehCount": 3,
+     "streakCount": 0,
+     "totalFlakes": 937,
+     "frames": 111,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 95,
+     "pileVertices": 1390,
+     "pileTriangles": 1384,
+     "pileIndexUploads": 104,
+     "pileVertexUploads": 570,
+     "pileUploadBytes": 3851532,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 868,
+     "grid": [
+      75,
+      53,
+      38.28268005707186,
+      197,
+      86,
+      105.85843010635551,
+      138.91225468178857,
+      44.56450868071721,
+      119.1282897613383
+     ],
+     "lights": 2,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 2,
+      "icicles": 6,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 0.40000009536743164,
+     "mpmVisible": false
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 222,
+      "maxH": 36.22,
+      "peakAtX": 527,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 475,
+      "maxH": 44,
+      "peakAtX": 325.3,
+      "capMax": 44,
+      "occluders": 1
+     }
+    ]
+   },
+   "snowfx52": {
+    "version": "1.5.5",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     1440,
+     900
+    ],
+    "dpr": 2,
+    "theme": "dark",
+    "settings": {},
+    "seconds": 2,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 857,
+     "crystalCount": 150,
+     "flocCount": 128,
+     "softCount": 576,
+     "bokehCount": 3,
+     "streakCount": 0,
+     "totalFlakes": 930,
+     "frames": 114,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 92,
+     "pileVertices": 1374,
+     "pileTriangles": 1366,
+     "pileIndexUploads": 82,
+     "pileVertexUploads": 549,
+     "pileUploadBytes": 3752360,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 857,
+     "grid": [
+      76,
+      48,
+      59,
+      202,
+      96,
+      95.1552011168961,
+      137,
+      43.49658293640687,
+      92.59833420847129
+     ],
+     "lights": 2,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 2,
+      "icicles": 6,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 0.20000004768371582,
+     "mpmVisible": false
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 222,
+      "maxH": 36.05,
+      "peakAtX": 524,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 475,
+      "maxH": 108.56,
+      "peakAtX": 1290.6,
+      "capMax": 110.82,
+      "occluders": 1
+     }
+    ]
+   }
+  },
+  {
+   "scene": "02-snowfall-dark-wide",
+   "image": "02-snowfall-dark-wide.jpg",
+   "baseline": {
+    "version": "1.5.4",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     1440,
+     900
+    ],
+    "dpr": 2,
+    "theme": "dark",
+    "settings": {},
+    "seconds": 14,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 880,
+     "crystalCount": 125,
+     "flocCount": 110,
+     "softCount": 642,
+     "bokehCount": 2,
+     "streakCount": 1,
+     "totalFlakes": 938,
+     "frames": 831,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 789,
+     "pileVertices": 1398,
+     "pileTriangles": 1394,
+     "pileIndexUploads": 191,
+     "pileVertexUploads": 4734,
+     "pileUploadBytes": 34745484,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 880,
+     "grid": [
+      80,
+      18,
+      43.215720006534326,
+      181,
+      52,
+      138.8535197946544,
+      207.75274175536444,
+      14,
+      141
+     ],
+     "lights": 3,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 2,
+      "icicles": 6,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 0.6000001430511475,
+     "mpmVisible": false
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 222,
+      "maxH": 65.35,
+      "peakAtX": 778.4,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 475,
+      "maxH": 44,
+      "peakAtX": 1314.6,
+      "capMax": 44,
+      "occluders": 1
+     }
+    ]
+   },
+   "snowfx52": {
+    "version": "1.5.5",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     1440,
+     900
+    ],
+    "dpr": 2,
+    "theme": "dark",
+    "settings": {},
+    "seconds": 14,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 874,
+     "crystalCount": 135,
+     "flocCount": 90,
+     "softCount": 647,
+     "bokehCount": 2,
+     "streakCount": 0,
+     "totalFlakes": 937,
+     "frames": 834,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 817,
+     "pileVertices": 1398,
+     "pileTriangles": 1394,
+     "pileIndexUploads": 89,
+     "pileVertexUploads": 4899,
+     "pileUploadBytes": 36229844,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 874,
+     "grid": [
+      73,
+      16,
+      50.043456823469434,
+      189,
+      77,
+      133.15621601417715,
+      169.54389387250603,
+      33,
+      125.95921917473167
+     ],
+     "lights": 2,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 2,
+      "icicles": 6,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 0.40000009536743164,
+     "mpmVisible": false
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 222,
+      "maxH": 56.8,
+      "peakAtX": 491,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 475,
+      "maxH": 110.82,
+      "peakAtX": 1281.6,
+      "capMax": 110.82,
+      "occluders": 1
+     }
+    ]
+   }
+  },
+  {
+   "scene": "03-light-wide",
+   "image": "03-light-wide.jpg",
+   "baseline": {
+    "version": "1.5.4",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     1440,
+     900
+    ],
+    "dpr": 2,
+    "theme": "light",
+    "settings": {},
+    "seconds": 6,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 890,
+     "crystalCount": 144,
+     "flocCount": 84,
+     "softCount": 655,
+     "bokehCount": 7,
+     "streakCount": 0,
+     "totalFlakes": 938,
+     "frames": 352,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 312,
+     "pileVertices": 1398,
+     "pileTriangles": 1394,
+     "pileIndexUploads": 142,
+     "pileVertexUploads": 1872,
+     "pileUploadBytes": 13462928,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 890,
+     "grid": [
+      73,
+      17,
+      56.549826360846374,
+      164,
+      89,
+      135.7305463824579,
+      157.5755077365731,
+      61.289950130943545,
+      129.96099214845978
+     ],
+     "lights": 2,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 2,
+      "icicles": 6,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 0.2999999523162842,
+     "mpmVisible": true
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 222,
+      "maxH": 50.05,
+      "peakAtX": 482.1,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 475,
+      "maxH": 44,
+      "peakAtX": 334.3,
+      "capMax": 44,
+      "occluders": 1
+     }
+    ]
+   },
+   "snowfx52": {
+    "version": "1.5.5",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     1440,
+     900
+    ],
+    "dpr": 2,
+    "theme": "light",
+    "settings": {},
+    "seconds": 6,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 885,
+     "crystalCount": 159,
+     "flocCount": 108,
+     "softCount": 615,
+     "bokehCount": 3,
+     "streakCount": 0,
+     "totalFlakes": 945,
+     "frames": 354,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 343,
+     "pileVertices": 1398,
+     "pileTriangles": 1394,
+     "pileIndexUploads": 94,
+     "pileVertexUploads": 2055,
+     "pileUploadBytes": 15028000,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 885,
+     "grid": [
+      72,
+      25,
+      40.983146376074565,
+      176,
+      104,
+      127.6299076484025,
+      152.80428121115986,
+      54.118614860228725,
+      127.19439792983779
+     ],
+     "lights": 2,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 2,
+      "icicles": 6,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 0.7999999523162842,
+     "mpmVisible": false
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 222,
+      "maxH": 55.19,
+      "peakAtX": 506,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 475,
+      "maxH": 110.82,
+      "peakAtX": 1281.6,
+      "capMax": 110.82,
+      "occluders": 1
+     }
+    ]
+   }
+  },
+  {
+   "scene": "04-narrow-dark",
+   "image": "04-narrow-dark.jpg",
+   "baseline": {
+    "version": "1.5.4",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     760,
+     720
+    ],
+    "dpr": 2,
+    "theme": "dark",
+    "settings": {},
+    "seconds": 6,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 819,
+     "crystalCount": 126,
+     "flocCount": 92,
+     "softCount": 600,
+     "bokehCount": 1,
+     "streakCount": 0,
+     "totalFlakes": 945,
+     "frames": 354,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 322,
+     "pileVertices": 720,
+     "pileTriangles": 716,
+     "pileIndexUploads": 90,
+     "pileVertexUploads": 1932,
+     "pileUploadBytes": 7473044,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 819,
+     "grid": [
+      79,
+      21,
+      72.1981218031128,
+      188,
+      95,
+      109.91419365814602,
+      114.67836575112548,
+      8,
+      120.98528896510719
+     ],
+     "lights": 1,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 1,
+      "icicles": 3,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 0.40000009536743164,
+     "mpmVisible": true
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 118,
+      "maxH": 64.52,
+      "peakAtX": 384.5,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 248,
+      "maxH": 44,
+      "peakAtX": 76.5,
+      "capMax": 44,
+      "occluders": 1
+     }
+    ]
+   },
+   "snowfx52": {
+    "version": "1.5.5",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     760,
+     720
+    ],
+    "dpr": 2,
+    "theme": "dark",
+    "settings": {},
+    "seconds": 6,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 826,
+     "crystalCount": 114,
+     "flocCount": 112,
+     "softCount": 600,
+     "bokehCount": 0,
+     "streakCount": 0,
+     "totalFlakes": 936,
+     "frames": 356,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 341,
+     "pileVertices": 736,
+     "pileTriangles": 732,
+     "pileIndexUploads": 46,
+     "pileVertexUploads": 2040,
+     "pileUploadBytes": 7956976,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 826,
+     "grid": [
+      85,
+      19,
+      59.17548509484182,
+      175,
+      77,
+      107.95559649845329,
+      151.5506071936848,
+      16.250781956966502,
+      125.83277183588946
+     ],
+     "lights": 1,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 1,
+      "icicles": 6,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 0.40000009536743164,
+     "mpmVisible": false
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 118,
+      "maxH": 67.92,
+      "peakAtX": 402.3,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 248,
+      "maxH": 61.77,
+      "peakAtX": 670.5,
+      "capMax": 61.77,
+      "occluders": 1
+     }
+    ]
+   }
+  },
+  {
+   "scene": "05-plow-dark-wide",
+   "image": "05-plow-dark-wide.jpg",
+   "baseline": {
+    "version": "1.5.4",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     1440,
+     900
+    ],
+    "dpr": 2,
+    "theme": "dark",
+    "settings": {
+     "autoClear": true,
+     "sweepIntervalMin": 1
+    },
+    "seconds": 9,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 875,
+     "crystalCount": 132,
+     "flocCount": 103,
+     "softCount": 637,
+     "bokehCount": 3,
+     "streakCount": 0,
+     "totalFlakes": 947,
+     "frames": 532,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 511,
+     "pileVertices": 1398,
+     "pileTriangles": 1394,
+     "pileIndexUploads": 177,
+     "pileVertexUploads": 3066,
+     "pileUploadBytes": 22449184,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 875,
+     "grid": [
+      62,
+      14,
+      50.874268846151054,
+      175,
+      61,
+      125.1342915686353,
+      192,
+      31,
+      157.4952555796457
+     ],
+     "lights": 2,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 2,
+      "icicles": 6,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 0.39999985694885254,
+     "mpmVisible": false
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 222,
+      "maxH": 48.24,
+      "peakAtX": 760.4,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 475,
+      "maxH": 44,
+      "peakAtX": 1137.7,
+      "capMax": 44,
+      "occluders": 1
+     }
+    ]
+   },
+   "snowfx52": {
+    "version": "1.5.5",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     1440,
+     900
+    ],
+    "dpr": 2,
+    "theme": "dark",
+    "settings": {
+     "autoClear": true,
+     "sweepIntervalMin": 1
+    },
+    "seconds": 9,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 879,
+     "crystalCount": 128,
+     "flocCount": 96,
+     "softCount": 652,
+     "bokehCount": 2,
+     "streakCount": 1,
+     "totalFlakes": 937,
+     "frames": 534,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 527,
+     "pileVertices": 1398,
+     "pileTriangles": 1394,
+     "pileIndexUploads": 95,
+     "pileVertexUploads": 3159,
+     "pileUploadBytes": 23215608,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 879,
+     "grid": [
+      68,
+      15,
+      68,
+      165,
+      54,
+      150.31078920349142,
+      184.73253681541723,
+      35,
+      135.25396301532052
+     ],
+     "lights": 2,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 2,
+      "icicles": 6,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 0.5,
+     "mpmVisible": false
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 222,
+      "maxH": 48.56,
+      "peakAtX": 978.9,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 475,
+      "maxH": 110.82,
+      "peakAtX": 1281.6,
+      "capMax": 110.82,
+      "occluders": 1
+     }
+    ]
+   }
+  },
+  {
+   "scene": "06-dpr1-dark-wide",
+   "image": "06-dpr1-dark-wide.jpg",
+   "baseline": {
+    "version": "1.5.4",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     1440,
+     900
+    ],
+    "dpr": 1,
+    "theme": "dark",
+    "settings": {},
+    "seconds": 6,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 890,
+     "crystalCount": 144,
+     "flocCount": 84,
+     "softCount": 655,
+     "bokehCount": 7,
+     "streakCount": 0,
+     "totalFlakes": 938,
+     "frames": 353,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 330,
+     "pileVertices": 1398,
+     "pileTriangles": 1394,
+     "pileIndexUploads": 130,
+     "pileVertexUploads": 1980,
+     "pileUploadBytes": 14301948,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 890,
+     "grid": [
+      73,
+      17,
+      56.549826360846374,
+      164,
+      89,
+      135.7305463824579,
+      157.5755077365731,
+      61.289950130943545,
+      129.96099214845978
+     ],
+     "lights": 2,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 2,
+      "icicles": 6,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 0.5,
+     "mpmVisible": true
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 222,
+      "maxH": 50.05,
+      "peakAtX": 482.1,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 475,
+      "maxH": 44,
+      "peakAtX": 334.3,
+      "capMax": 44,
+      "occluders": 1
+     }
+    ]
+   },
+   "snowfx52": {
+    "version": "1.5.5",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     1440,
+     900
+    ],
+    "dpr": 1,
+    "theme": "dark",
+    "settings": {},
+    "seconds": 6,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 884,
+     "crystalCount": 160,
+     "flocCount": 108,
+     "softCount": 613,
+     "bokehCount": 3,
+     "streakCount": 0,
+     "totalFlakes": 944,
+     "frames": 356,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 341,
+     "pileVertices": 1398,
+     "pileTriangles": 1394,
+     "pileIndexUploads": 92,
+     "pileVertexUploads": 2043,
+     "pileUploadBytes": 14897652,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 884,
+     "grid": [
+      72,
+      27,
+      41.92399632528688,
+      176,
+      103,
+      126.48443372405018,
+      153.4388888121677,
+      53,
+      125.51052820602685
+     ],
+     "lights": 2,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 2,
+      "icicles": 6,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 0.40000009536743164,
+     "mpmVisible": false
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 222,
+      "maxH": 55.08,
+      "peakAtX": 506,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 475,
+      "maxH": 110.82,
+      "peakAtX": 1281.6,
+      "capMax": 110.82,
+      "occluders": 1
+     }
+    ]
+   }
+  },
+  {
+   "scene": "07-closeup-dark-wide",
+   "image": "07-closeup-dark-wide.jpg",
+   "baseline": {
+    "version": "1.5.4",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     1440,
+     900
+    ],
+    "dpr": 2,
+    "theme": "dark",
+    "settings": {},
+    "seconds": 14,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 880,
+     "crystalCount": 125,
+     "flocCount": 110,
+     "softCount": 642,
+     "bokehCount": 2,
+     "streakCount": 1,
+     "totalFlakes": 938,
+     "frames": 833,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 801,
+     "pileVertices": 1398,
+     "pileTriangles": 1394,
+     "pileIndexUploads": 177,
+     "pileVertexUploads": 4806,
+     "pileUploadBytes": 35306784,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 880,
+     "grid": [
+      80,
+      18,
+      43.215720006534326,
+      181,
+      52,
+      138.8535197946544,
+      207.75274175536444,
+      14,
+      141
+     ],
+     "lights": 3,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 2,
+      "icicles": 6,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 0.5999999046325684,
+     "mpmVisible": false
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 222,
+      "maxH": 65.35,
+      "peakAtX": 778.4,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 475,
+      "maxH": 44,
+      "peakAtX": 1314.6,
+      "capMax": 44,
+      "occluders": 1
+     }
+    ]
+   },
+   "snowfx52": {
+    "version": "1.5.5",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     1440,
+     900
+    ],
+    "dpr": 2,
+    "theme": "dark",
+    "settings": {},
+    "seconds": 14,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 869,
+     "crystalCount": 134,
+     "flocCount": 89,
+     "softCount": 644,
+     "bokehCount": 2,
+     "streakCount": 0,
+     "totalFlakes": 933,
+     "frames": 834,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 821,
+     "pileVertices": 1398,
+     "pileTriangles": 1394,
+     "pileIndexUploads": 92,
+     "pileVertexUploads": 4923,
+     "pileUploadBytes": 36421988,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 869,
+     "grid": [
+      73,
+      16,
+      49.9132557936919,
+      185,
+      78,
+      132.43242267904867,
+      169.90924992395804,
+      34,
+      123.5611672807924
+     ],
+     "lights": 2,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 2,
+      "icicles": 6,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 0.40000009536743164,
+     "mpmVisible": false
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 222,
+      "maxH": 56,
+      "peakAtX": 491,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 475,
+      "maxH": 110.82,
+      "peakAtX": 1281.6,
+      "capMax": 110.82,
+      "occluders": 1
+     }
+    ]
+   }
+  },
+  {
+   "scene": "08-closeup-light-wide",
+   "image": "08-closeup-light-wide.jpg",
+   "baseline": {
+    "version": "1.5.4",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     1440,
+     900
+    ],
+    "dpr": 2,
+    "theme": "light",
+    "settings": {},
+    "seconds": 14,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 875,
+     "crystalCount": 124,
+     "flocCount": 112,
+     "softCount": 637,
+     "bokehCount": 2,
+     "streakCount": 0,
+     "totalFlakes": 932,
+     "frames": 832,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 830,
+     "pileVertices": 1398,
+     "pileTriangles": 1394,
+     "pileIndexUploads": 192,
+     "pileVertexUploads": 4980,
+     "pileUploadBytes": 36624600,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 875,
+     "grid": [
+      79,
+      20,
+      42,
+      181,
+      52,
+      138.50158467359526,
+      204.2068998533601,
+      12,
+      142.85883612361536
+     ],
+     "lights": 3,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 2,
+      "icicles": 6,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 0.40000009536743164,
+     "mpmVisible": false
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 222,
+      "maxH": 64.52,
+      "peakAtX": 778.4,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 475,
+      "maxH": 44,
+      "peakAtX": 76.4,
+      "capMax": 44,
+      "occluders": 1
+     }
+    ]
+   },
+   "snowfx52": {
+    "version": "1.5.5",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     1440,
+     900
+    ],
+    "dpr": 2,
+    "theme": "light",
+    "settings": {},
+    "seconds": 14,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 869,
+     "crystalCount": 134,
+     "flocCount": 89,
+     "softCount": 644,
+     "bokehCount": 2,
+     "streakCount": 0,
+     "totalFlakes": 933,
+     "frames": 834,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 811,
+     "pileVertices": 1398,
+     "pileTriangles": 1394,
+     "pileIndexUploads": 90,
+     "pileVertexUploads": 4863,
+     "pileUploadBytes": 35974624,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 869,
+     "grid": [
+      73,
+      16,
+      49.9132557936919,
+      185,
+      78,
+      132.43242267904867,
+      169.90924992395804,
+      34,
+      123.5611672807924
+     ],
+     "lights": 2,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 2,
+      "icicles": 6,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 0.3000001907348633,
+     "mpmVisible": false
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 222,
+      "maxH": 56,
+      "peakAtX": 491,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 475,
+      "maxH": 110.82,
+      "peakAtX": 1281.6,
+      "capMax": 110.82,
+      "occluders": 1
+     }
+    ]
+   }
+  },
+  {
+   "scene": "09-left-dune-zoom",
+   "image": "09-left-dune-zoom.jpg",
+   "baseline": {
+    "version": "1.5.4",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     1440,
+     900
+    ],
+    "dpr": 2,
+    "theme": "dark",
+    "settings": {},
+    "seconds": 14,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 880,
+     "crystalCount": 125,
+     "flocCount": 110,
+     "softCount": 642,
+     "bokehCount": 2,
+     "streakCount": 1,
+     "totalFlakes": 938,
+     "frames": 831,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 812,
+     "pileVertices": 1398,
+     "pileTriangles": 1394,
+     "pileIndexUploads": 184,
+     "pileVertexUploads": 4872,
+     "pileUploadBytes": 35825088,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 880,
+     "grid": [
+      80,
+      18,
+      43.215720006534326,
+      181,
+      52,
+      138.8535197946544,
+      207.75274175536444,
+      14,
+      141
+     ],
+     "lights": 3,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 2,
+      "icicles": 6,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 0.5999999046325684,
+     "mpmVisible": false
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 222,
+      "maxH": 65.35,
+      "peakAtX": 778.4,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 475,
+      "maxH": 44,
+      "peakAtX": 1314.6,
+      "capMax": 44,
+      "occluders": 1
+     }
+    ]
+   },
+   "snowfx52": {
+    "version": "1.5.5",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     1440,
+     900
+    ],
+    "dpr": 2,
+    "theme": "dark",
+    "settings": {},
+    "seconds": 14,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 869,
+     "crystalCount": 134,
+     "flocCount": 89,
+     "softCount": 644,
+     "bokehCount": 2,
+     "streakCount": 0,
+     "totalFlakes": 933,
+     "frames": 834,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 813,
+     "pileVertices": 1398,
+     "pileTriangles": 1394,
+     "pileIndexUploads": 89,
+     "pileVertexUploads": 4875,
+     "pileUploadBytes": 36037860,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 869,
+     "grid": [
+      73,
+      16,
+      49.9132557936919,
+      185,
+      78,
+      132.43242267904867,
+      169.90924992395804,
+      34,
+      123.5611672807924
+     ],
+     "lights": 2,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 2,
+      "icicles": 6,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 0.5,
+     "mpmVisible": false
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 222,
+      "maxH": 56,
+      "peakAtX": 491,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 475,
+      "maxH": 110.82,
+      "peakAtX": 1281.6,
+      "capMax": 110.82,
+      "occluders": 1
+     }
+    ]
+   }
+  },
+  {
+   "scene": "10-left-dune-zoom-light",
+   "image": "10-left-dune-zoom-light.jpg",
+   "baseline": {
+    "version": "1.5.4",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     1440,
+     900
+    ],
+    "dpr": 2,
+    "theme": "light",
+    "settings": {},
+    "seconds": 14,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 878,
+     "crystalCount": 126,
+     "flocCount": 113,
+     "softCount": 637,
+     "bokehCount": 2,
+     "streakCount": 0,
+     "totalFlakes": 937,
+     "frames": 832,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 795,
+     "pileVertices": 1398,
+     "pileTriangles": 1394,
+     "pileIndexUploads": 179,
+     "pileVertexUploads": 4770,
+     "pileUploadBytes": 35109756,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 878,
+     "grid": [
+      78,
+      18,
+      44.575397563570675,
+      181,
+      51,
+      137.48822160056918,
+      205.14318033048585,
+      15,
+      143
+     ],
+     "lights": 3,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 2,
+      "icicles": 6,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 0.6000001430511475,
+     "mpmVisible": false
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 222,
+      "maxH": 66.02,
+      "peakAtX": 778.4,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 475,
+      "maxH": 44,
+      "peakAtX": 118.4,
+      "capMax": 44,
+      "occluders": 1
+     }
+    ]
+   },
+   "snowfx52": {
+    "version": "1.5.5",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     1440,
+     900
+    ],
+    "dpr": 2,
+    "theme": "light",
+    "settings": {},
+    "seconds": 14,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 869,
+     "crystalCount": 134,
+     "flocCount": 89,
+     "softCount": 644,
+     "bokehCount": 2,
+     "streakCount": 0,
+     "totalFlakes": 933,
+     "frames": 834,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 831,
+     "pileVertices": 1398,
+     "pileTriangles": 1394,
+     "pileIndexUploads": 101,
+     "pileVertexUploads": 4983,
+     "pileUploadBytes": 36757612,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 869,
+     "grid": [
+      73,
+      16,
+      49.9132557936919,
+      185,
+      78,
+      132.43242267904867,
+      169.90924992395804,
+      34,
+      123.5611672807924
+     ],
+     "lights": 2,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 2,
+      "icicles": 6,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 0.40000009536743164,
+     "mpmVisible": false
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 222,
+      "maxH": 56,
+      "peakAtX": 491,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 475,
+      "maxH": 110.82,
+      "peakAtX": 1281.6,
+      "capMax": 110.82,
+      "occluders": 1
+     }
+    ]
+   }
+  },
+  {
+   "scene": "11-plow-light-wide",
+   "image": "11-plow-light-wide.jpg",
+   "baseline": {
+    "version": "1.5.4",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     1440,
+     900
+    ],
+    "dpr": 2,
+    "theme": "light",
+    "settings": {
+     "autoClear": true,
+     "sweepIntervalMin": 1
+    },
+    "seconds": 9,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 869,
+     "crystalCount": 132,
+     "flocCount": 102,
+     "softCount": 633,
+     "bokehCount": 2,
+     "streakCount": 0,
+     "totalFlakes": 941,
+     "frames": 533,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 515,
+     "pileVertices": 1398,
+     "pileTriangles": 1394,
+     "pileIndexUploads": 177,
+     "pileVertexUploads": 3090,
+     "pileUploadBytes": 22603696,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 869,
+     "grid": [
+      60,
+      13,
+      50.954596335384515,
+      176,
+      61,
+      122.99964588870861,
+      194.727645903957,
+      28,
+      157.3307826641008
+     ],
+     "lights": 2,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 2,
+      "icicles": 6,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 0.40000009536743164,
+     "mpmVisible": false
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 222,
+      "maxH": 47.91,
+      "peakAtX": 760.4,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 475,
+      "maxH": 44,
+      "peakAtX": 343.3,
+      "capMax": 44,
+      "occluders": 1
+     }
+    ]
+   },
+   "snowfx52": {
+    "version": "1.5.5",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     1440,
+     900
+    ],
+    "dpr": 2,
+    "theme": "light",
+    "settings": {
+     "autoClear": true,
+     "sweepIntervalMin": 1
+    },
+    "seconds": 9,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 882,
+     "crystalCount": 130,
+     "flocCount": 96,
+     "softCount": 653,
+     "bokehCount": 2,
+     "streakCount": 1,
+     "totalFlakes": 941,
+     "frames": 534,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 527,
+     "pileVertices": 1398,
+     "pileTriangles": 1394,
+     "pileIndexUploads": 97,
+     "pileVertexUploads": 3159,
+     "pileUploadBytes": 23130600,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 882,
+     "grid": [
+      69,
+      15,
+      69,
+      164,
+      54,
+      151.6295821382592,
+      187.01219751241308,
+      35.38276860173756,
+      133.3904398751597
+     ],
+     "lights": 2,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 2,
+      "icicles": 6,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 0.5,
+     "mpmVisible": false
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 222,
+      "maxH": 48.58,
+      "peakAtX": 978.9,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 475,
+      "maxH": 110.82,
+      "peakAtX": 1281.6,
+      "capMax": 110.82,
+      "occluders": 1
+     }
+    ]
+   }
+  },
+  {
+   "scene": "12-plow-unload-dark-wide",
+   "image": "12-plow-unload-dark-wide.jpg",
+   "baseline": {
+    "version": "1.5.4",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     1440,
+     900
+    ],
+    "dpr": 2,
+    "theme": "dark",
+    "settings": {
+     "autoClear": true,
+     "sweepIntervalMin": 1
+    },
+    "seconds": 9,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 869,
+     "crystalCount": 134,
+     "flocCount": 102,
+     "softCount": 631,
+     "bokehCount": 2,
+     "streakCount": 0,
+     "totalFlakes": 941,
+     "frames": 534,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 518,
+     "pileVertices": 1398,
+     "pileTriangles": 1394,
+     "pileIndexUploads": 176,
+     "pileVertexUploads": 3108,
+     "pileUploadBytes": 22815500,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 869,
+     "grid": [
+      63,
+      14,
+      50.58628099073752,
+      177,
+      63,
+      121.73408750098237,
+      188.45355392193954,
+      28,
+      157.68265062542628
+     ],
+     "lights": 2,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 2,
+      "icicles": 6,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 0.5,
+     "mpmVisible": false
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 222,
+      "maxH": 47.64,
+      "peakAtX": 760.4,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 475,
+      "maxH": 44,
+      "peakAtX": 139.4,
+      "capMax": 44,
+      "occluders": 1
+     }
+    ]
+   },
+   "snowfx52": {
+    "version": "1.5.5",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     1440,
+     900
+    ],
+    "dpr": 2,
+    "theme": "dark",
+    "settings": {
+     "autoClear": true,
+     "sweepIntervalMin": 1
+    },
+    "seconds": 9,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 885,
+     "crystalCount": 132,
+     "flocCount": 97,
+     "softCount": 654,
+     "bokehCount": 2,
+     "streakCount": 0,
+     "totalFlakes": 940,
+     "frames": 535,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 535,
+     "pileVertices": 1398,
+     "pileTriangles": 1394,
+     "pileIndexUploads": 103,
+     "pileVertexUploads": 3207,
+     "pileUploadBytes": 23464172,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 885,
+     "grid": [
+      69,
+      15,
+      70,
+      168,
+      54,
+      151.97871118010625,
+      183.46499338208525,
+      34,
+      135.957597443539
+     ],
+     "lights": 2,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 2,
+      "icicles": 6,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 1,
+     "mpmVisible": false
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 222,
+      "maxH": 48.43,
+      "peakAtX": 978.9,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 475,
+      "maxH": 110.82,
+      "peakAtX": 1281.6,
+      "capMax": 110.82,
+      "occluders": 1
+     }
+    ]
+   }
+  },
+  {
+   "scene": "13-narrow-light-plow",
+   "image": "13-narrow-light-plow.jpg",
+   "baseline": {
+    "version": "1.5.4",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     760,
+     720
+    ],
+    "dpr": 2,
+    "theme": "light",
+    "settings": {
+     "autoClear": true,
+     "sweepIntervalMin": 1
+    },
+    "seconds": 7,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 819,
+     "crystalCount": 112,
+     "flocCount": 92,
+     "softCount": 612,
+     "bokehCount": 2,
+     "streakCount": 1,
+     "totalFlakes": 944,
+     "frames": 415,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 414,
+     "pileVertices": 736,
+     "pileTriangles": 732,
+     "pileIndexUploads": 102,
+     "pileVertexUploads": 2484,
+     "pileUploadBytes": 9616816,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 819,
+     "grid": [
+      77,
+      17,
+      46.473361278748726,
+      202,
+      83,
+      115.3408504809392,
+      159.42129360410112,
+      7.902061954941114,
+      101.1512327123074
+     ],
+     "lights": 1,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 1,
+      "icicles": 6,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 0.20000004768371582,
+     "mpmVisible": false
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 118,
+      "maxH": 68.75,
+      "peakAtX": 402.3,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 248,
+      "maxH": 44,
+      "peakAtX": 70.5,
+      "capMax": 44,
+      "occluders": 1
+     }
+    ]
+   },
+   "snowfx52": {
+    "version": "1.5.5",
+    "seed": 520252,
+    "layer": "chromium-preview-real-pack-webgl",
+    "viewport": [
+     760,
+     720
+    ],
+    "dpr": 2,
+    "theme": "light",
+    "settings": {
+     "autoClear": true,
+     "sweepIntervalMin": 1
+    },
+    "seconds": 7,
+    "webgl": true,
+    "stats": {
+     "visibleFlakes": 819,
+     "crystalCount": 123,
+     "flocCount": 90,
+     "softCount": 603,
+     "bokehCount": 2,
+     "streakCount": 1,
+     "totalFlakes": 937,
+     "frames": 412,
+     "pileMode": "mesh-glsl",
+     "pileUploads": 388,
+     "pileVertices": 736,
+     "pileTriangles": 732,
+     "pileIndexUploads": 46,
+     "pileVertexUploads": 2322,
+     "pileUploadBytes": 9076400,
+     "pileGlsl": "es300",
+     "qualityTier": 0,
+     "qualityReason": "policy_adaptive",
+     "backend": "pixi-webgl2-es300",
+     "flakePath": "instanced",
+     "flakePathFallback": null,
+     "flakeInstances": 819,
+     "grid": [
+      76,
+      19,
+      50.826900598386935,
+      200,
+      75,
+      99.55919983515359,
+      156.88696620062964,
+      3,
+      124.84063419673606
+     ],
+     "lights": 1,
+     "fog": 0.16,
+     "decor": {
+      "lamps": 1,
+      "icicles": 6,
+      "campfire": 1,
+      "visitors": 0
+     },
+     "costMs": 0.39999985694885254,
+     "mpmVisible": true
+    },
+    "surfaces": [
+     {
+      "id": "timeline.1.composer",
+      "role": "composer",
+      "cols": 118,
+      "maxH": 66.46,
+      "peakAtX": 354.7,
+      "capMax": 44,
+      "occluders": 0
+     },
+     {
+      "id": "timeline.1.ground",
+      "role": "ground",
+      "cols": 248,
+      "maxH": 61.77,
+      "peakAtX": 670.5,
+      "capMax": 61.77,
+      "occluders": 1
+     }
+    ]
+   }
+  }
+ ]
+}

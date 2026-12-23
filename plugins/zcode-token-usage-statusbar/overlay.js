@@ -1740,6 +1740,87 @@
   
 
 
+
+
+
+
+
+  var heavySticky = (typeof window !== "undefined" && window.__zusageHeavySticky) || {};
+  if (mobileMode) heavySticky = null;
+  var heavyRefMiss = {}, heavyRefPending = false;
+  var HEAVY_MISS_TTL_MS = 60000;    
+  if (heavySticky) {
+    try { window.__zusageHeavySticky = heavySticky; window.__zusageHeavyRef = 1; } catch (_) { }
+  }
+  function zuHeavyRef(d) {
+    if (!heavySticky || !d || typeof d !== "object") return;
+    var rows = [], i, row, ref, sid, cached, fresh = null, heard = null;
+    if (d.session && typeof d.session === "object") rows.push(d.session);
+    if (d.recent) for (i = 0; i < d.recent.length; i++) if (d.recent[i] && typeof d.recent[i] === "object") rows.push(d.recent[i]);
+    for (i = 0; i < rows.length; i++) {
+      row = rows[i];
+      sid = row.sid;
+      if (typeof sid !== "string" || !sid) continue;
+      ref = row.heavy_ref;
+      if (ref && typeof ref === "object" && typeof ref._ref === "string") {
+        delete row.heavy_ref;    
+        cached = heavySticky[sid];
+        if (ref._ref === "unchanged" && cached && cached.rev === ref.rev) {
+          row.sub = cached.sub;
+          row.agentUsage = cached.agentUsage;
+        } else {
+          
+
+          if (!fresh) fresh = [];
+          fresh.push(sid);
+          FATAL.heavyRef = { t: Date.now(), miss: sid };
+        }
+      } else if (typeof row.heavy_rev === "string" && row.heavy_rev &&
+                 (row.sub !== undefined || row.agentUsage !== undefined)) {
+        cached = heavySticky[sid];
+        if (!cached || cached.rev !== row.heavy_rev) {
+          if (!cached) {
+            var n = 0, k;
+            for (k in heavySticky) n++;
+             
+            if (n >= 128) {
+              heavySticky = {};
+              try { window.__zusageHeavySticky = heavySticky; } catch (_) { }
+            }
+          }
+          cached = heavySticky[sid] = { rev: row.heavy_rev };
+        }
+        cached.sub = row.sub;
+        cached.agentUsage = row.agentUsage;
+        if (heavyRefMiss[sid]) delete heavyRefMiss[sid];
+        if (!heard) heard = {};
+        heard[sid] = true;    
+      }
+    }
+    var pending = false, i2, missNow = Date.now();
+     
+    for (var key in heavyRefMiss) {
+      if (!(missNow - heavyRefMiss[key] < HEAVY_MISS_TTL_MS)) delete heavyRefMiss[key];
+    }
+    for (key in heavyRefMiss) { pending = true; break; }
+    if (!pending) heavyRefPending = false;    
+    if (fresh) {
+       
+      for (i2 = 0; i2 < fresh.length; i2++) {
+        if ((!heard || !heard[fresh[i2]]) && heavyRefMiss[fresh[i2]] === undefined) heavyRefMiss[fresh[i2]] = missNow;
+      }
+    }
+    pending = false;
+    for (key in heavyRefMiss) { pending = true; break; }
+    if (!pending) return;
+    if (!heavyRefPending) {
+      heavyRefPending = true;
+      if (typeof pluginRequest === "function") pluginRequest("need-full-snapshot", { field: "heavy", requestId: "zusage-" + MY_GEN + "-" + (++pluginRequestSeq) });
+    }
+  }
+  
+
+
   var lastSpeedDays = (typeof window !== "undefined" && window.__zusageSpdDaysSticky) || null;
   if (mobileMode) lastSpeedDays = null;
   
@@ -1935,6 +2016,7 @@
 
 
   function zuDesktopPrepareFrame(d) {
+    if (typeof zuHeavyRef === "function") zuHeavyRef(d);   
     if (typeof zuSnapRef === "function") zuSnapRef(d, false);   
     
 
@@ -46687,7 +46769,7 @@ scripts/js_strip_comments.py so the license ships with every distributed copy.
     var REASON_TEXT = {
       local_disabled: ["本机统计已停用", "Local stats are disabled"],
       db_missing: ["本机用量库不存在", "Local usage DB is missing"],
-      db_locked: ["用量库被占用", "Local usage DB is locked"],
+      db_locked: ["用量库正忙，请稍后重试", "Usage DB is busy, try again shortly"],
       no_table: ["用量表尚未建立", "Usage tables not created yet"],
       schema_changed: ["库结构已变化", "DB schema changed"],
       timeout: ["查询超时", "Query timed out"],
@@ -62956,7 +63038,7 @@ function zuRcTopMenuKey(e) {
 
 
 
- var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.5.5", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.5.5", "snowtale.schema@1.1.1"], bytes: { raw: 1771370, compressed: 382790 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.2", packages: ["frostrink@1.1.2", "frostrink.schema@1.0.2"], bytes: { raw: 295555, compressed: 68519 } } ];
+ var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.5.6", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.5.6", "snowtale.schema@1.1.1"], bytes: { raw: 1835268, compressed: 397143 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.2", packages: ["frostrink@1.1.2", "frostrink.schema@1.0.2"], bytes: { raw: 295555, compressed: 68519 } } ];
 
 
 
@@ -67376,7 +67458,10 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v877";   // v875 old → v877 new（heavy 对账拍的降频退避在墙钟停走时改按单调钟计窗：测试夹具把 Date.now 冻结成常量时，首个不低于 16ms 的拍之后退避窗永不到期、对账永久跳拍，协调器派发的 composer 与会话同步不进实例（额度格永不挂出、重推帧不自愈）；墙钟在走时行为逐字不变；v876 已被在途分支 1048 占用，让号）
+    var VERSION = "v881";   // v879 old → v881 new（heavy 对账拍的降频退避在墙钟停走时改按单调钟计窗：测试夹具把 Date.now 冻结成常量时，首个不低于 16ms 的拍之后退避窗永不到期、对账永久跳拍，协调器派发的 composer 与会话同步不进实例（额度格永不挂出、重推帧不自愈）；墙钟在走时行为逐字不变；v880 已被在途分支 goal/theme-engine-31-r2 占用，让号）
+    
+    
+    
     
     
     
@@ -75438,6 +75523,15 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
         return L("若这是 SSH/WSL 远程会话：客户端连过的远端工作区会自动被发现并查询（零配置）；没查到时核对远端已部署 zusage.py（WSL 需发行版内有 python3），或在 config.json 配置 remote 段（README「远程会话」；ssh 也可写成 argv 数组，docker exec / wsl --exec / kubectl exec 等通道都能借道）",
             "If this is a remote SSH/WSL session: remote workspaces the client connected to are discovered and queried automatically (zero config); if it's still missing, make sure zusage.py is deployed on the remote machine (WSL needs python3 inside the distro), or add the remote section to config.json (see README; ssh may also be an argv array, so docker exec / wsl --exec / kubectl exec all work)");
       }
+      
+
+
+
+      function statsErrorReason(message) {
+        var raw = String(message || "no response");
+        return /\b(?:database|table|schema)\s+(?:is\s+)?(?:locked|busy)\b|\bSQLITE_(?:BUSY|LOCKED)\b/i.test(raw)
+          ? L("用量库正忙（宿主正在写入）", "The usage database is busy (the host is writing)") : raw;
+      }
       if (d.remote) {   
         
 
@@ -75481,7 +75575,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
                 : '<circle cx="12" cy="12" r="9"/><path d="M12 16h.01"/><path d="M12 8h.01"/>') +
           '<span class="dim">' + L("用量查询失败", "usage query failed") + "</span>",
           L("用量统计查询失败：下面的 0 不是真实用量。", "The usage query failed; the zeros below are not real usage.") + "\n" +
-          L("原因：", "Reason: ") + String(d.stats_error.message || "no response") + "\n" +
+          L("原因：", "Reason: ") + statsErrorReason(d.stats_error.message) + "\n" +
           L("会自动重试，恢复后数字自动更新。一直不恢复时，在对话里运行 /zusage-doctor 体检。",
             "Retrying automatically; numbers refresh once it recovers. If it persists, run /zusage-doctor in the chat."));
       }

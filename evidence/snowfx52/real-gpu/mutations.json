@@ -1,0 +1,47 @@
+{
+ "head": "e3e6ff50f7e6a406dcd68cdd7331bea74c41c007",
+ "date": "2026-12-22T22:00:00Z",
+ "note": "由 scripts/snowfx52_real_gpu_mutations.mjs 产出：每条变异只改 19-gpu-mpm.js 里一个 WGSL 片段（速度上限一条改的是模板插进 WGSL 的两个常数），其余不动；判红的是 tests/theme-snowfx-52-gpu-real.test.cjs（无头 Chrome＋真实 GPU）。变异只落在临时副本上，被测的 src 与 head 逐字节相同。",
+ "mutations": [
+  {
+   "mutation": "极分解读回转置",
+   "killed": true,
+   "message": "生产自检通过：{\"reason\":\"cpu-diff pos-median 1.7601,vel-rms 335.7,centroid 1.729,kinetic 2150.538\",\"maxVelDiff\":336.0639634791428,\"posDiffRms\":1.7514202488901311,\"posDiffMedian\":1.760059708618926,\"velDiffRms\":335.7193593635736,\"jpDiff\":5.960464477539063e-8,\"centroidDiff\":1.7285168822052517,\"kineticRatio\":2150.538002469458}"
+  },
+  {
+   "mutation": "F 更新乘法序",
+   "killed": true,
+   "message": "生产自检通过：{\"reason\":\"cpu-diff pos-rms 13.192,pos-median 11.1839,vel-rms 480.3,jp 3.86e-2,centroid 8.664,kinetic 4370.933\",\"maxVelDiff\":531.2955026709843,\"posDiffRms\":13.191633548286319,\"posDiffMedian\":11.183935427471214,\"velDiffRms\":480.31971038268625,\"jpDiff\":0.03859508037567139,\"centroidDiff\":8.663557514587332,\"kineticRatio\":4370.933007834679}"
+  },
+  {
+   "mutation": "删铲面扫掠碰撞",
+   "killed": true,
+   "message": "生产自检通过：{\"reason\":\"blade penetration -16.87\",\"maxVelDiff\":0.5401928948930166,\"posDiffRms\":0.007766341503040368,\"posDiffMedian\":0.004464664380637378,\"velDiffRms\":0.2063687880203386,\"jpDiff\":5.960464477539063e-8,\"centroidDiff\":0.005963803618000803,\"kineticRatio\":0.966793423841878,\"bladePenetration\":-16.866251678466796,\"bladePushPx\":-0.004123494029045105,\"bladeCentroidDiff\":15.581411349243824,\"bladePo"
+  },
+  {
+   "mutation": "投回方向翻转",
+   "killed": true,
+   "message": "生产自检通过：{\"reason\":\"blade centroid 0.771\",\"maxVelDiff\":0.5401928948930166,\"posDiffRms\":0.007766341503040368,\"posDiffMedian\":0.004464664380637378,\"velDiffRms\":0.2063687880203386,\"jpDiff\":5.960464477539063e-8,\"centroidDiff\":0.005963803618000803,\"kineticRatio\":0.966793423841878,\"bladePenetration\":-0.05000099182129247,\"bladePushPx\":14.937373727560043,\"bladeCentroidDiff\":0.771063892791225,\"bladePosDiffRm"
+  },
+  {
+   "mutation": "删偏应变上限",
+   "killed": true,
+   "message": "生产自检通过：{\"reason\":\"cpu-diff kinetic 3.148\",\"maxVelDiff\":62.56003582425234,\"posDiffRms\":0.441816535718554,\"posDiffMedian\":0.04128552107687452,\"velDiffRms\":11.535464519864304,\"jpDiff\":5.960464477539063e-8,\"centroidDiff\":0.038303156391872525,\"kineticRatio\":3.147616918934099}"
+  },
+  {
+   "mutation": "速度上限 480→999",
+   "killed": true,
+   "message": "主段位置差 RMS：0.1514"
+  },
+  {
+   "mutation": "p2g 退化 F 不重置（旧写法）",
+   "killed": true,
+   "message": "退化材料点页 点 1 字段 3：GPU 0 vs CPU 1.5414583683013916"
+  },
+  {
+   "mutation": "p2g 去掉 NaN 位置守卫",
+   "killed": true,
+   "message": "③ 的位置原样保留（NaN）"
+  }
+ ]
+}

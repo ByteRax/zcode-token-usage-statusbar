@@ -1,0 +1,152 @@
+{
+ "layer": "zcode-electron-isolated-world",
+ "note": "SnowFX 5.2 经 dev-local.json 本地直连部署到本机正在运行的 ZCode 后，用 CDP（127.0.0.1:9229）只读探针取证。不含任何用户界面文字以外的内容。",
+ "stamp": {
+  "date": "2026-12-23T00:05:00+08:00",
+  "node": "v26.13.0"
+ },
+ "host": {
+  "app": "ZCode 4.2.1",
+  "electron": "44.7.0",
+  "os": "macOS 27.2 arm64",
+  "gl": "ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro), WebGL 2.0",
+  "viewport": [
+   1902,
+   873
+  ],
+  "dpr": 2,
+  "reduceMotion": false
+ },
+ "deploy": {
+  "method": "~/Library/Application Support/ZCode/raxbox-theme/dev-local.json 增加 snowtale → 本工作树（主题域装载入口包时读 dev-local.json）",
+  "runtimeDirOverlay": "未部署：运行目录现役的是并行线（HUD 字体修复）的 v874 overlay.js，本线 overlay.js 差异只有版本号与目录串",
+  "themeContract": "未部署：整包可信同步面文件，随发版/整包同步",
+  "trigger": "主世界调用 window.__zusageThemeDevBounce()（等价于主题域 dev-local 文件监听的去抖广播）；收尾再调一次换回未开调试的干净场景",
+  "lockVersion": "1.5.4（域把 PKG_VERSION 改写为锁版本；实际代码是工作树源码）",
+  "overlayGen": "10 → 10（状态条未重注入）",
+  "backup": "~/.zcode/deploy-backups/dev-local.json.pre-snowfx52-20261222-235518"
+ },
+ "evidence": {
+  "themeScript": {
+   "url": "zusage-theme://pkg",
+   "newest": {
+    "scriptId": 737442,
+    "bytes": 2011690,
+    "pkgVersionLine": "var PKG_VERSION = \"1.5.4\";",
+    "markers": [
+     "ZU_MPM_PATCH_SUBSTEPS = 8",
+     "function raxSnowWaveOutline",
+     "setGpu: function (gpu)",
+     "ZU_SNOW_DUMP_GROW",
+     "var ZU_MPM_VMAX = 480",
+     "RAX_SNOW_WAVE_HOLD"
+    ],
+    "found": "6/6"
+   },
+   "previousInstalled_1_5_4": {
+    "bytes": 1769137,
+    "found": "0/6"
+   }
+  },
+  "themeDiagAfterBounce": {
+   "client": true,
+   "revision": 48,
+   "loadError": null,
+   "status": {
+    "themeId": "snowtale",
+    "state": "ready",
+    "instances": [
+     {
+      "themeId": "snowtale",
+      "mode": "live",
+      "state": "ready"
+     }
+    ],
+    "lastFault": null
+   }
+  },
+  "instanceDiag": {
+   "phase": "running",
+   "scene": "ready",
+   "tickers": 1,
+   "canvases": 1,
+   "textures": 27,
+   "dropped": 0,
+   "events": {
+    "stale": 0,
+    "seq": 0,
+    "shape": 0
+   }
+  },
+  "engineDiag": {
+   "stage": "mounted",
+   "renderer": "pixi",
+   "degraded": false,
+   "contextLost": 0,
+   "budget": 340
+  },
+  "gpu": {
+   "gpuAvailable": true,
+   "gpuSelfTestPassed": true,
+   "gpuState": "ready",
+   "gpuError": {
+    "reason": null,
+    "maxVelDiff": 0.5401928948930166,
+    "posDiffRms": 0.007766341503040368,
+    "posDiffMedian": 0.004464664380637378,
+    "velDiffRms": 0.2063687880203386,
+    "jpDiff": 5.960464477539063e-08,
+    "centroidDiff": 0.005963803618000803,
+    "kineticRatio": 0.966793423841878,
+    "bladePenetration": 0,
+    "bladePushPx": 15.358832940459251,
+    "bladeCentroidDiff": 0.07299139421535066,
+    "bladePosDiffRms": 0.07299189966018657
+   },
+   "mode": "auto",
+   "modeActivations": {
+    "cpu-only": 15,
+    "gpu-primary": 0,
+    "mirror-validate": 0
+   },
+   "cpuSolverTimeP95": 0.2,
+   "gpuDispatchCount": 0,
+   "gpuFallbackCount": 0,
+   "computeBackend": "cpu-mpm",
+   "physicsBackend": "heightfield+patch-mpm"
+  },
+  "duneLane": {
+   "surfaceIndex": 11,
+   "innerL": 575.7278481012659,
+   "innerR": 1722.259493670886
+  },
+  "ledgerAtProbe": {
+   "input": 71811.22832531146,
+   "active": 1634.245725196737,
+   "pile": 24210.065616128817,
+   "escaped": 11157.019848929162,
+   "capLoss": 14462.894557592377,
+   "retireLoss": 20326.639061962975,
+   "cleared": 0,
+   "error": 20.36351550137624,
+   "relative": 0.00028,
+   "note": "约 7 分钟长跑的残差，来自输入框顶沿落雪的既有记账小数：同一仿真机布局无铲车跑 2 分钟，main 0ec3d35a 误差 −1250（1.09%），SnowFX 5.2 −248（0.22%），只有地面没有输入框时两版都是 1e-10 量级。单次完整铲雪循环仍是 1e-16。"
+  },
+  "qualityAfterCleanupBounce": {
+   "qualityTier": 0,
+   "qualityReason": "policy_adaptive",
+   "pileMode": "mesh-glsl",
+   "backend": "pixi-webgl2-es300",
+   "flakeInstances": 133,
+   "note": "取证中途读到的 tier 3（budget_over_3s）发生在我开调试器批量取脚本的期间，收尾热更后回到 tier 0；不能据此判断主题本身的帧耗。"
+  }
+ },
+ "images": {
+  "left-dune-before-after.png": "左丘局部：左＝部署前（已安装的 1.5.4，成熟雪面），右＝部署后（5.2，热更后约 1 分钟）",
+  "right-dune-before-after.png": "右丘局部，同上"
+ },
+ "caveats": [
+  "截图只截窗口底部条带再裁出两角，不含聊天内容。",
+  "这是本机这一台机器、这一位用户的设置（密度 170、风 0.1、自动铲雪 5 分钟、指针风关闭）下的结果，不代表别的设备。"
+ ]
+}

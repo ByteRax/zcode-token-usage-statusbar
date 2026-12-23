@@ -719,3 +719,111 @@ test('rule 27 (WP6): mobile frames never reuse speed_days via _ref and never sen
   assert.equal(needs(h).filter(r => r.field === 'speed_days').length, 0, '移动模式不发 need-full-snapshot');
   h.window.__zusageDispose();
 });
+
+/* ---------- issue 1049：会话重块 heavy_ref 指纹帧的消费 ---------- */
+test('issue 1049: heavy_ref rows reuse the cached sub/agentUsage by reference; a missing cache degrades the row and asks for a full frame once', () => {
+  const h = harness(); h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
+  const data = () => h.window.visTest.state().data;
+  const row = (sid, extra) => Object.assign({ sid, title: sid, requests: 3, total: 30, last_turn: {}, last: {} }, extra || {});
+  const frame = (...rows) => ({ session: rows[0], recent: rows, today: {}, context_window: 0 });
+  const ref = rev => ({ _ref: 'unchanged', rev });
+  const heavyNeeds = () => needs(h).filter(r => r.field === 'heavy');
+  assert.equal(h.window.__zusageHeavyRef, 1, '能力声明：主进程读到 wants 串里的 h:1 才折 heavy_ref');
+  // 带修订号的全量行：建粘性缓存（window 级，跨代际）
+  const sub = { requests: 1, total: 11, active: false, list: [{ sid: 'sA_c1', active: false, last: 0 }] };
+  const au = { v: 1, session: { status: 'complete', childrenCount: 1 } };
+  h.window.__zusageUpdate(frame(row('sA', { heavy_rev: 'H1', sub, agentUsage: au }), row('sB')));
+  assert.equal(h.window.__zusageHeavySticky.sA.rev, 'H1');
+  assert.equal(h.window.__zusageHeavySticky.sA.sub, sub);
+  assert.equal('heavy_rev' in data().recent[1], false, '不带修订号的轻量行原样');
+  // _ref 命中：还原成与全量帧逐字相同的完整行（同一对象引用），标记不外泄，不发 need-full-snapshot
+  const top = row('sA', { heavy_rev: 'H1', heavy_ref: ref('H1'), requests: 4 });
+  const inRecent = row('sA', { heavy_rev: 'H1', heavy_ref: ref('H1'), requests: 4 });
+  h.window.__zusageUpdate({ session: top, recent: [inRecent, row('sB')], today: {}, context_window: 0 });
+  for (const r of [top, inRecent]) {
+    assert.equal(r.sub, sub, 'sub 沿用粘性缓存（同一引用）');
+    assert.equal(r.agentUsage, au);
+    assert.equal('heavy_ref' in r, false, 'heavy_ref 标记不外泄给消费端');
+    assert.equal(r.requests, 4, '行上其它字段是本帧的值');
+  }
+  assert.equal(heavyNeeds().length, 0, '命中不发 need-full-snapshot');
+  // 缓存缺失（新文档 / 回滚后的首帧）：按缺块降级，同一代同一会话至多回发一次
+  const missed = row('sZ', { heavy_rev: 'H9', heavy_ref: ref('H9') });
+  h.window.__zusageUpdate(frame(missed));
+  assert.equal('sub' in missed, false, '缓存缺失不伪造 sub');
+  assert.equal('agentUsage' in missed, false);
+  assert.equal(h.window.__zusageDiag.heavyRef.miss, 'sZ');
+  assert.equal(heavyNeeds().length, 1, '回发一次');
+  assert.match(String(heavyNeeds()[0].requestId), /^zusage-\d+-\d+$/, '带请求身份');
+  h.window.__zusageUpdate(frame(row('sZ', { heavy_rev: 'H9', heavy_ref: ref('H9') })));
+  assert.equal(heavyNeeds().length, 1, '同一代在途期间不重复回发');
+  // 在途期间别的会话也缺块：一次全量帧覆盖全部，不再回发
+  h.window.__zusageUpdate(frame(row('sY', { heavy_rev: 'H8', heavy_ref: ref('H8') })));
+  assert.equal(heavyNeeds().length, 1, '一次 need-full-snapshot 换来的全量帧覆盖所有缺块会话');
+  // 全量帧到达（need-full-snapshot 的应答就是整帧全量）：缓存建立、回发标复位；之后照常命中
+  const sub9 = { requests: 2, total: 22, active: false, list: [] };
+  const sub8 = { requests: 3, total: 33, active: false, list: [] };
+  h.window.__zusageUpdate(frame(row('sZ', { heavy_rev: 'H9', sub: sub9 }), row('sY', { heavy_rev: 'H8', sub: sub8 })));
+  const again = row('sZ', { heavy_rev: 'H9', heavy_ref: ref('H9') });
+  const againY = row('sY', { heavy_rev: 'H8', heavy_ref: ref('H8') });
+  h.window.__zusageUpdate({ session: again, recent: [againY], today: {}, context_window: 0 });
+  assert.equal(again.sub, sub9, '缓存建立后命中');
+  assert.equal(againY.sub, sub8);
+  assert.equal(heavyNeeds().length, 1, '全量到达后不再回发');
+  // 未知 _ref 变体按缺失降级并照常要全量；修订号对不上同样算缺（回发标已复位：再回发一次）
+  const odd = row('sQ', { heavy_ref: { _ref: 'future', rev: 'x' } });
+  const stale = row('sA', { heavy_rev: 'H1', heavy_ref: ref('H0') });
+  h.window.__zusageUpdate({ session: odd, recent: [stale], today: {}, context_window: 0 });
+  assert.equal('sub' in odd, false, '未知 _ref 变体按缺块处理');
+  assert.equal('heavy_ref' in odd, false);
+  assert.equal('sub' in stale, false, '修订号对不上不拿旧缓存冒充');
+  assert.equal(heavyNeeds().length, 2);
+  // 没有 Sid 的行（空壳 / 桩）不看
+  h.window.__zusageUpdate({ session: {}, recent: [{ sid: '' }, null, 'x'], today: {}, context_window: 0 });
+  assert.equal(heavyNeeds().length, 2);
+  // 热重载换代：粘性缓存 window 级继承，新代首帧就能还原
+  h.window.__zusageUpdate(frame(row('sA', { heavy_rev: 'H1', sub, agentUsage: au }), row('sQ', { heavy_rev: 'Hq', sub: { list: [] } })));
+  assert.equal(heavyNeeds().length, 2, '缺块会话的全量行到齐后回发标复位');
+  h.window.__zusageDispose();
+  h.inject(); h.boot();
+  assert.equal(h.window.__zusageHeavyRef, 1, '新代重新声明能力（重注入后主进程按 wants 代际重新认领）');
+  const next = row('sA', { heavy_rev: 'H1', heavy_ref: ref('H1') });
+  h.window.__zusageUpdate(frame(next));
+  assert.equal(next.sub, sub, '换代后 _ref 命中：沿用上一代的粘性缓存');
+  h.window.__zusageDispose();
+});
+
+test('issue 1049: mobile mode declares no capability and keeps no heavy sticky cache', () => {
+  const h = harness(); h.window.__zusageMobileMode = true;
+  h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
+  const sub = { requests: 1, total: 11, active: false, list: [] };
+  h.window.__zusageUpdate({ session: { sid: 'sA', heavy_rev: 'H1', sub }, recent: [], today: {}, context_window: 0 });
+  assert.equal(h.window.__zusageHeavyRef, undefined, '移动页不声明能力');
+  assert.equal(h.window.__zusageHeavySticky, undefined, '移动模式不建重块粘性');
+  assert.equal(needs(h).filter(r => r.field === 'heavy').length, 0);
+  h.window.__zusageDispose();
+});
+
+test('issue 1049: a miss whose full row never arrives expires after 60s, so a persistently missing session asks again instead of blocking later requests', () => {
+  const h = harness(); h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
+  const clock = fakeClock(h, 1000000);
+  const ref = rev => ({ _ref: 'unchanged', rev });
+  const heavyNeeds = () => needs(h).filter(r => r.field === 'heavy');
+  const miss = (sid, rev) => h.window.__zusageUpdate({ session: { sid, heavy_rev: rev, heavy_ref: ref(rev) }, recent: [], today: {}, context_window: 0 });
+  miss('sZ', 'H9');
+  assert.equal(heavyNeeds().length, 1, '缺块回发一次');
+  miss('sZ', 'H9'); miss('sY', 'H8');
+  assert.equal(heavyNeeds().length, 1, '在途期间（含别的会话缺块）不重复');
+  clock.v += 59000; miss('sZ', 'H9');
+  assert.equal(heavyNeeds().length, 1, '60s 内仍算在途');
+  clock.v += 2000; miss('sZ', 'H9');           // 首次缺块已满一个寿命：旧记录出表、在途标复位，本帧的缺块随即重新回发
+  assert.equal(heavyNeeds().length, 2, '持续缺块的会话满一个寿命后重新回发');
+  miss('sZ', 'H9');
+  assert.equal(heavyNeeds().length, 2, '新的在途期间仍不重复');
+  // 旧记录过期与新一轮缺块落在同一帧：复位之后照常回发，不被还没复位的在途标吞掉
+  clock.v += 61000; miss('sQ', 'H5');
+  assert.equal(heavyNeeds().length, 3, '过期帧里的新缺块当帧回发');
+  miss('sQ', 'H5');
+  assert.equal(heavyNeeds().length, 3);
+  h.window.__zusageDispose();
+});

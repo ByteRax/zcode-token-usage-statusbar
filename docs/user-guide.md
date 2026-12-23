@@ -306,7 +306,7 @@ Windows 对应用户目录下的 `.zcode\zcode-token-usage-statusbar\config.json
 | `pricing` | 预估费用（v202）数据链配置，整块可省略：`fetch`（默认 `true`）设 `false` 彻底关闭价表/汇率联网同步（已落盘的缓存仍参与显示）；`url` 覆盖价表源（默认 `https://models.dev/api.json`）；`fx.url` 覆盖汇率源（默认 `https://open.er-api.com/v6/latest/USD`，响应须含 `rates.CNY` 数值；仅使用默认主源时，失败会按序兜底到公益源 `https://api.exchangerate.fun/latest?base=USD`，显式配置的源失败即失败、不擅自换源）。同步在常驻查询进程内每 12 小时一次（启动时缓存超期才拉，超时 10 秒、失败静默保留旧值），结果落运行目录 `pricing-cache.json`；一次性 CLI（`json` 子命令）只读不联网。费用在悬停本轮/会话累计/项目累计/今日合计的 tooltip 里按 models.dev 官方模型价格估算（内置 326 条随插件发版），USD 计算、按拉取汇率折 ¥ 显示，无有效汇率显示 $ 原值；匹配不到模型价格的模型按默认均价（$1/$5 每百万）估算，⚙ 通用区「预估费用」开关只门控显示；悬停费用旁的「?」说明会标注该模型牌价的匹配层级（精确牌价 / 近似牌价 / 默认牌价）——按当前牌价估算，不是账单；同一范围同一模型对应多个供应商时会提示显示价为首个供应商的牌价 |
 | `context_window` | 自动识别失败时的上下文窗口大小兜底 |
 | `resident` | 使用常驻 Python 查询进程，默认开（只管状态条的常驻进程；性能浮层另有一个专属的常驻进程，不受它控制：内存到 150MB 换新、闲置 3 分钟自退） |
-| `activity_min_ms` | 活跃期最小查询间隔，默认 1500ms。大库上一帧查询耗时 T 超过该值一半（约 750ms）时会自动拉长：下一帧在上一帧结算后再冷却 T，把常驻 Python 的单核占用控制在约 50% 以内（代价是此时数字刷新周期约 2T）；T 较小时节奏不变 |
+| `activity_min_ms` | 活跃期最小查询间隔，默认 1500ms。上一帧查询耗时 T 超过该值一半（约 750ms）时会自动拉长：下一帧在上一帧结算后再冷却 T + 2×(T − 间隔/2)，把本地慢帧下常驻 Python 的单核占用从约 50% 连续压到 25% 以内（代价是此时数字刷新周期约 4T：2 秒的帧约 6.5 秒一刷、6 秒的帧约 22 秒一刷）；T 较小时节奏不变；远端会话的帧含 ssh 往返、不占本机 CPU，仍只冷却 T |
 | `heartbeat_ms` | 文件事件丢失时的兜底检查间隔，默认 30000ms |
 
 配置是 JSON，不能直接粘贴带注释的示例。
@@ -870,7 +870,7 @@ token 数量单位默认跟随 **⚙ → 通用 →「中文单位（万/亿）�
 
 ### 排查连接与补装
 
-排查时可切换到[调试版油猴脚本](https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/zusage-mobile.debug.user.js)，两版只启用其中一个；调试版的更新地址同样指向调试版资产，不会变成正式版。调试面板没有捕获到连接时，可手动刷新远控页面。
+排查时可切换到[调试版油猴脚本](https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/zusage-mobile.debug.user.js)，两版只启用其中一个；调试版的更新地址同样指向调试版资产，不会变成正式版。脚本在远控页面正常发送消息时识别已有的中继连接。若调试面板显示 `ws hook: send`，但 `ws(relay) attached` 仍为 0，可以切换一次工作区触发远控通信，无需反复刷新。若已识别连接但 `zusage frames` 仍为 0，再检查桌面是否已启用状态栏数据推送。
 
 `app.asar` 中的中继钩子由插件 `/install-overlay` 和 SessionStart 安装链维护。开启推送后，SessionStart 可按归档状态给出以下提示。
 
@@ -1143,6 +1143,7 @@ python3 plugins/zcode-token-usage-statusbar/overlay_install.py remove
 - 市场缓存 `~/.zcode/cli/plugins/marketplaces/zusage-marketplace/`：与市场注册分开检查，本地目录市场可能保留源码副本。
 - 插件数据目录：按宿主显示的 `dataPath` 检查，不猜测固定子路径。
 - 回答速率状态 `~/.zcode/zusage-rate.last-session.json` 及其 `.lock`：不在运行目录中，若保留过其它安装或多个会话，先确认没有继续使用它。
+- 回答速率规则缓存 `~/.zcode/zusage-cover-rules.json`：逐问速率行判定「首字／思考窗口」用的本地缓存，同样不在运行目录中；删掉后下次提问自动重建（那一次提问会慢一点）。把环境变量 `ZUSAGE_COVER_RULES_CACHE` 设为 `0` 可彻底关闭这个缓存。
 - 宠物素材库 `~/.zcode/zusage-pets/`：卸载插件不会自动删除已导入的第三方宠物素材与配置，不再需要时可手动清理。
 - 独立安装维护技能 `~/.zcode/skills/zcode-statusbar-install/`：与插件卸载互不影响，如需一并移除可手动删除该目录。
 - 一键安装器的配置备份 `~/.zcode/cli/config.json.zusage.bak`：可能含完整客户端设置。只处理备份，**不要删除原 `config.json`**。

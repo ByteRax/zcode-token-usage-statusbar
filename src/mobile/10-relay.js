@@ -8,7 +8,7 @@
   /* 调试变体开关（构建注入 __ZM_DEBUG__）：正式版 false——不创建 zm-dbg 面板与 ☰ 钮，
    * 页面零调试痕迹；调试版 true 默认显示排障面板。stats 帧统计两版都照常收集。 */
   var DEBUG_BUILD = __ZM_DEBUG__;
-  /* 前代负责撤除自己的消费者；宿主连接保留给本代补挂。 */
+  /* 前代撤除自己的监听；宿主下次发送时本代重新接入。 */
   try { if (typeof window.__zmDispose === "function") window.__zmDispose(); } catch (e) {}
   var disposed = false, active = false;
   var RELAY_URL_HINT = "/api/v1/remote/ws2";
@@ -97,7 +97,7 @@
   }
 
   // ── 帧统计与解码 ──
-  var stats = { wsOpened: 0, relayFrames: 0, decoded: 0, magicFrames: 0, errors: 0, lastError: "", lastTs: 0,
-    wsAll: 0, lastWsUrl: "", workers: 0, sharedWorkers: 0, lastWorkerUrl: "", ranAt: "" };
+  var stats = { wsAttached: 0, relayFrames: 0, decoded: 0, magicFrames: 0, errors: 0, lastError: "", lastTs: 0,
+    workers: 0, sharedWorkers: 0, lastWorkerUrl: "", ranAt: "" };
 
   var previousMobileMode = window.__zusageMobileMode;

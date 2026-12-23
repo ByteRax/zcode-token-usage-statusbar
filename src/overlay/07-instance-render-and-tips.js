@@ -3718,6 +3718,15 @@
         return L("若这是 SSH/WSL 远程会话：客户端连过的远端工作区会自动被发现并查询（零配置）；没查到时核对远端已部署 zusage.py（WSL 需发行版内有 python3），或在 config.json 配置 remote 段（README「远程会话」；ssh 也可写成 argv 数组，docker exec / wsl --exec / kubectl exec 等通道都能借道）",
             "If this is a remote SSH/WSL session: remote workspaces the client connected to are discovered and queried automatically (zero config); if it's still missing, make sure zusage.py is deployed on the remote machine (WSL needs python3 inside the distro), or add the remote section to config.json (see README; ssh may also be an argv array, so docker exec / wsl --exec / kubectl exec all work)");
       }
+      /* 统计查询失败原因的可读化（v878）：读库忙锁不出 SQLite 原话。常驻 Python 的新版已对忙锁
+       * 短退避重试、仍忙才回可读文案；这里再兜一层——旧版常驻进程、一次性查询路径仍可能回
+       * "database is locked" 原话。只认忙锁族的完整报文（与 usage_stats.is_busy_error 同口径，
+       * 不用裸子串：路径或对象名里带 locked / busy 的其它报错照原文显示，它们是排障线索）。 */
+      function statsErrorReason(message) {
+        var raw = String(message || "no response");
+        return /\b(?:database|table|schema)\s+(?:is\s+)?(?:locked|busy)\b|\bSQLITE_(?:BUSY|LOCKED)\b/i.test(raw)
+          ? L("用量库正忙（宿主正在写入）", "The usage database is busy (the host is writing)") : raw;
+      }
       if (d.remote) {   // v9：SSH 远程会话（数据取自远端机），置顶徽标标明数据源
         /* v615（issue #670）：查询从未成功（missing 且非 stale）时徽标升为「远端未同步」，
          * tooltip 首行通告「下面的 0 不是真实用量」——与 stats_error 徽标同一通告标准，
@@ -3761,7 +3770,7 @@
                 : '<circle cx="12" cy="12" r="9"/><path d="M12 16h.01"/><path d="M12 8h.01"/>') +
           '<span class="dim">' + L("用量查询失败", "usage query failed") + "</span>",
           L("用量统计查询失败：下面的 0 不是真实用量。", "The usage query failed; the zeros below are not real usage.") + "\n" +
-          L("原因：", "Reason: ") + String(d.stats_error.message || "no response") + "\n" +
+          L("原因：", "Reason: ") + statsErrorReason(d.stats_error.message) + "\n" +
           L("会自动重试，恢复后数字自动更新。一直不恢复时，在对话里运行 /zusage-doctor 体检。",
             "Retrying automatically; numbers refresh once it recovers. If it persists, run /zusage-doctor in the chat."));
       }

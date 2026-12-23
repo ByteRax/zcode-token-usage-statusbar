@@ -531,9 +531,25 @@ def main():
                     reply_error(req_id, -32602, "arguments must be an object")
                 continue
             try:
-                text = tool_token_usage(**args)
+                # 忙锁短退避重试（zusage.retry_on_busy）：宿主写入时的瞬时占用不该让一次查询失败。
+                # 热文件分批部署时 zusage 可能还没带上这个入口，届时退回直接查询。
+                retry = getattr(zusage, "retry_on_busy", None)
+                text = retry(lambda: tool_token_usage(**args)) if callable(retry) else tool_token_usage(**args)
                 reply(req_id, {"content": [{"type": "text", "text": text}], "isError": False})
             except Exception as e:  # noqa: BLE001
+                is_busy = getattr(zusage, "_is_busy_error", None)
+                if callable(is_busy) and is_busy(e):
+                    # 重试后仍忙：忙锁不是库结构漂移——不附下面的「升级改了库结构」提示，
+                    # 也不把 SQLite 原话（database is locked）回给模型
+                    reply(
+                        req_id,
+                        {"content": [{"type": "text",
+                                      "text": L("本地用量库暂时被宿主占用（正在写入），不是库损坏或结构变更；稍等几秒重试即可。",
+                                                 "The local usage database is temporarily busy (the host is writing); "
+                                                 "it is not corrupted or schema-changed. Retry in a few seconds.")}],
+                         "isError": True},
+                    )
+                    continue
                 hint = ""
                 if isinstance(e, sqlite3.OperationalError):
                     # 库结构漂移（宿主升级改列/表）给出可行动提示，与 zusage.py CLI 同款；

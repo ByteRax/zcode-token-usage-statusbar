@@ -1224,7 +1224,7 @@ test("D22 用户树站在胶囊上、胶囊被撤掉又哪儿都站不下（松�
   const now = treeOf(sim, id);
   assert.ok(now, "用户树不丢：" + JSON.stringify(sim.snapshot().trees.map((t) => [t.id, t.region])));
   assert.deepEqual([now.region, now.x], [LEDGE, 609], "重锚到同一个窗格的檐面上（夹进支撑区间左端）：" + JSON.stringify(now));
-  assert.ok(Math.abs(now.baseY - LEDGE_Y) < 1.5, "站在檐口的承载线上：" + now.baseY);
+  assert.ok(now.baseY <= LEDGE_Y + 1.5 && now.baseY >= LEDGE_Y - 26, "站在檐口的雪面上（SnowFX 5.2：树种在落位时的雪面顶，根埋 1.5px）：" + now.baseY);
 });
 
 test("D22b 站在悬空胶囊上的用户雪人、胶囊被撤掉、下面整排胶囊占满檐口而且没有地面：哪儿都站不下也不丢，像用户树一样落到同一个窗格的檐面上（雪量照旧记在它名下）", () => {
