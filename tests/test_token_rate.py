@@ -87,6 +87,102 @@ def _load_root_usage_stats():
     return mod
 
 
+# 「首块即落章」规则缓存（token_rate.COVER_CACHE_NAME）缺省位置的 tripwire。缓存文件缺省落在
+# STATE_FILE 同目录，进程内用例只把 DB_PATH 换成临时库时，临时库的缓存会写进真实 HOME（先例：
+# FirstTokenCoversTests 的端到端用例，#1053 合并后的冒烟发现，每跑一次本文件写一次）。审计钩子
+# 只看本进程对「临时目录之外的 zusage-cover-rules.json*」的写打开与改名（原子落盘先建
+# `<名字>.<随机>.tmp` 再替换，两步都算）：命中即记下调用栈里的用例并抛异常拦下——
+# _cover_cache_save 吞一切异常，用例行为不变——模块收尾时统一判红。刻意不用环境变量哨兵：
+# 正经隔离的子进程用例会继承它，把本该落在自己临时状态目录旁的缓存写到哨兵上（误报）。
+_COVER_CACHE_NAME = "zusage-cover-rules.json"
+_COVER_TEMP_DIR = os.path.normcase(os.path.realpath(tempfile.gettempdir()))   # 导入期定死：钩子里不再碰 tempfile
+_COVER_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
+_cover_leaks = []          # [(事件, 规范路径, 用例名)]，模块收尾判红用
+
+
+class CoverCacheLeak(RuntimeError):
+    """审计钩子的拦截异常。刻意不是 PermissionError：_replace_state_file 只重试它。"""
+
+
+def _cover_leak_path(path):
+    """临时目录之外的规则缓存文件 → 规范路径；其余一律 None。"""
+    try:
+        text = os.fsdecode(path)
+        if not os.path.basename(text).startswith(_COVER_CACHE_NAME):
+            return None
+        norm = os.path.normcase(os.path.realpath(text))
+    except (TypeError, ValueError, OSError):
+        return None
+    if norm == _COVER_TEMP_DIR or norm.startswith(_COVER_TEMP_DIR + os.sep):
+        return None
+    return norm
+
+
+def _cover_leak_test():
+    """调用栈里最内层的用例（模块.类.test_x），给判红信息定位用。"""
+    frame = sys._getframe(1)
+    while frame is not None:
+        if frame.f_code.co_name.startswith("test_"):
+            owner = getattr(frame.f_locals.get("self"), "__class__", None)
+            return "%s.%s.%s" % (frame.f_globals.get("__name__", "?"),
+                                 owner.__name__ if owner else "?", frame.f_code.co_name)
+        frame = frame.f_back
+    return "（调用栈里没有用例帧）"
+
+
+def _outside_temp_probe(*names):
+    """临时目录之外的一个探针路径（父目录不存在）：只用于字符串判定与「被钩子拦下的写打开」，
+    钩子不在时那次写打开也只会因父目录不存在而失败，磁盘上不会出现任何东西。锚在临时目录的
+    上一级而不是仓库或 HOME——后两者都可能落在临时目录里（私有副本就建在 TEMP 下）。"""
+    return Path(tempfile.gettempdir()).parent.joinpath("no-such-dir-tripwire-probe", *names)
+
+
+def _cover_audit_hook(event, args):
+    try:
+        _cover_audit_check(event, args)
+    except CoverCacheLeak:
+        raise
+    except Exception:
+        pass          # 钩子常驻进程、经手之后的每一次文件操作：自身的毛病不得波及它们，只放行拦截异常
+
+
+def _cover_audit_check(event, args):
+    if event == "open":
+        path, _mode, flags = args
+        if not (isinstance(flags, int) and flags & _COVER_WRITE_FLAGS):
+            return
+        candidates = (path,)
+    elif event == "os.rename":            # os.replace 报的也是这个事件
+        candidates = args[:2]
+    else:
+        return
+    for path in candidates:
+        leak = _cover_leak_path(path)
+        if leak is not None:
+            who = _cover_leak_test()
+            _cover_leaks.append((event, leak, who))
+            raise CoverCacheLeak("规则缓存不得写到临时目录之外：%s（%s）" % (leak, who))
+
+
+_cover_hook_installed = False
+
+
+def setUpModule():
+    global _cover_hook_installed
+    # 钩子装上就卸不掉（进程级）：之后别的模块再往缺省位置写照样被拦，只是不再有人判红。
+    # 幂等：同一进程里模块夹具可能被跑两次（按名字分组加载同一模块），不重复装。
+    if not _cover_hook_installed:
+        sys.addaudithook(_cover_audit_hook)
+        _cover_hook_installed = True
+
+
+def tearDownModule():
+    if _cover_leaks:
+        raise AssertionError("用例把规则缓存写到了临时目录之外（进程内换库路径时没一并隔离状态文件位置）：\n"
+                             + "\n".join("  %s  ← %s（%s）" % (path, who, event)
+                                         for event, path, who in _cover_leaks))
+
+
 class RateTestBase(unittest.TestCase):
     """fixture：提问时刻 T0；上轮 turn_a 两段（T0 前），本问 turn_b 两段（T0 后）。
 
@@ -903,12 +999,14 @@ create table model_usage (id text primary key, session_id text, turn_id text, qu
         return db_path
 
     def _with_db(self, db_path, sid):
-        old = self.tr.DB_PATH
-        self.tr.DB_PATH = db_path
+        # 库路径与状态文件位置一并换：「首块即落章」规则缓存缺省落在 STATE_FILE 同目录，只换库
+        # 路径会把临时库的缓存写进真实 HOME（模块级 tripwire 会判红）
+        old = (self.tr.DB_PATH, self.tr.STATE_FILE)
+        self.tr.DB_PATH, self.tr.STATE_FILE = db_path, str(Path(db_path).with_name("state.json"))
         try:
             return self.tr.query_latest(session_id=sid)
         finally:
-            self.tr.DB_PATH = old
+            self.tr.DB_PATH, self.tr.STATE_FILE = old
 
     def test_old_schema_without_provider_column_still_queries(self):
         # 旧库缺 provider_id 列（评审第一轮 MAJOR 回归）：不崩、main_turn 过滤不被
@@ -933,6 +1031,15 @@ create table model_usage (id text primary key, session_id text, turn_id text, qu
         self.assertEqual(covered["latest"]["genMs"], 4000)   # ct−ft（首字窗口）
         before = self._with_db(self._file_db(bulk("prov-before")), "s")
         self.assertEqual(before["latest"]["genMs"], 7000)    # ct−st（默认窗口）
+
+    def test_with_db_restores_both_paths(self):
+        # 模块对象跨用例共享：换过的库路径与状态文件位置都必须原样换回，否则后面的类会沿着
+        # 陈旧的临时路径读写
+        saved = (self.tr.DB_PATH, self.tr.STATE_FILE)
+        out = self._with_db(self._file_db([("main", "s", "t1", "main_turn", "m", "completed",
+                                            11000, 14000, 19000, 3000, 100, 500, 300, 0, "p")]), "s")
+        self.assertEqual(out["latest"]["outputTokens"], 500)
+        self.assertEqual((self.tr.DB_PATH, self.tr.STATE_FILE), saved)
 
 
 class TestTurnLineV376(unittest.TestCase):
@@ -1829,6 +1936,87 @@ class ScopeTotalsSinglePassTests(unittest.TestCase):
         self.assertEqual(from_list, self.us.aggregate_requests(iter(items)))
         self.assertEqual(from_list["peak"],
                          max(i["tokPerSec"] for i in items if i["tokPerSec"] is not None))
+
+
+class CoverCacheTripwireTests(unittest.TestCase):
+    """规则缓存 tripwire（模块级 _cover_audit_hook）自测：判定逻辑直调，外加钩子确实装在本进程。"""
+
+    def setUp(self):
+        # 自测会往记录里塞条目：记下起点，收尾把自造的清掉，免得留给模块收尾判红
+        self._mark = len(_cover_leaks)
+
+        def drop_own_records():
+            del _cover_leaks[self._mark:]
+        self.addCleanup(drop_own_records)
+
+    def test_only_cover_cache_files_outside_temp_dirs_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(_cover_leak_path(os.path.join(tmp, _COVER_CACHE_NAME)))
+            self.assertIsNone(_cover_leak_path(os.path.join(tmp, _COVER_CACHE_NAME + ".0123abcd.tmp")))
+            # Windows 上 tempfile 给的是 8.3 短路径：解析后的长路径形态同样算临时目录之内
+            self.assertIsNone(_cover_leak_path(str((Path(tmp) / _COVER_CACHE_NAME).resolve())))
+        self.assertIsNotNone(_cover_leak_path(_outside_temp_probe(_COVER_CACHE_NAME)))
+        self.assertIsNotNone(_cover_leak_path(str(_outside_temp_probe(_COVER_CACHE_NAME + ".0123abcd.tmp"))))
+        self.assertIsNone(_cover_leak_path(_outside_temp_probe("zusage-rate.last-session.json")))   # 状态文件不归它管
+        self.assertIsNone(_cover_leak_path(_outside_temp_probe("usage-cover-rules.json")))          # 前缀不同的另一个名字
+        self.assertIsNone(_cover_leak_path(_outside_temp_probe("old-" + _COVER_CACHE_NAME)))       # 只是包含它
+        self.assertIsNone(_cover_leak_path(None))
+        self.assertIsNone(_cover_leak_path(3))
+
+    def test_module_setup_installs_once(self):
+        self.assertTrue(_cover_hook_installed)          # 本模块的 setUpModule 已经装过
+        with mock.patch.object(sys, "addaudithook") as install:
+            setUpModule()                              # 同一进程里模块夹具再跑一次：不得再装一份
+        install.assert_not_called()
+
+    def test_hook_passes_reads_unrelated_events_and_temp_writes(self):
+        outside = str(_outside_temp_probe(_COVER_CACHE_NAME))
+        other = str(_outside_temp_probe("a.txt"))
+        _cover_audit_hook("open", (outside, "r", os.O_RDONLY))                    # 读打开：读缓存本身无害
+        _cover_audit_hook("os.remove", (outside, -1))
+        _cover_audit_hook("os.rename", (other, other, -1, -1))                    # 名字不沾缓存
+        _cover_audit_hook("os.rename", (other,))
+        _cover_audit_hook("open", (other,))                                      # 参数形状不对也不许抛
+        _cover_audit_hook("exec", ("print(1)",))
+        with tempfile.TemporaryDirectory() as tmp:
+            inside = os.path.join(tmp, _COVER_CACHE_NAME)
+            _cover_audit_hook("open", (inside, None, os.O_CREAT | os.O_EXCL | os.O_RDWR))   # bounded_mkstemp 的那次 os.open
+            _cover_audit_hook("open", (inside, "w", os.O_WRONLY | os.O_CREAT | os.O_TRUNC))
+            _cover_audit_hook("os.rename", (inside + ".abc.tmp", inside, -1, -1))
+        self.assertEqual(_cover_leaks[self._mark:], [])
+
+    def test_hook_blocks_and_records_writes_outside_temp_dirs(self):
+        tmp_name = str(_outside_temp_probe(_COVER_CACHE_NAME + ".abc.tmp"))
+        final_name = str(_outside_temp_probe(_COVER_CACHE_NAME))
+        with self.assertRaises(CoverCacheLeak):
+            _cover_audit_hook("open", (tmp_name, None, os.O_CREAT | os.O_EXCL | os.O_RDWR))
+        with self.assertRaises(CoverCacheLeak):            # 源就是缓存临时文件：在源这一步拦下
+            _cover_audit_hook("os.rename", (tmp_name, final_name, -1, -1))
+        with self.assertRaises(CoverCacheLeak):            # 源无关、目标是缓存文件：拦在目标上
+            _cover_audit_hook("os.rename", (str(_outside_temp_probe("elsewhere.tmp")), final_name, -1, -1))
+        self.assertEqual([(event, os.path.basename(path)) for event, path, _ in _cover_leaks],
+                         [("open", _COVER_CACHE_NAME + ".abc.tmp"),
+                          ("os.rename", _COVER_CACHE_NAME + ".abc.tmp"),
+                          ("os.rename", _COVER_CACHE_NAME)])
+        self.assertEqual({who for _, _, who in _cover_leaks}, {
+            "%s.%s.%s" % (__name__, type(self).__name__,
+                          "test_hook_blocks_and_records_writes_outside_temp_dirs")})
+
+    def test_hook_is_live_in_this_process(self):
+        # setUpModule 装的钩子真的在：对一个「父目录不存在」的缓存文件做写打开——钩子在就抛
+        # CoverCacheLeak（审计先于系统调用，磁盘上什么也不会出现）；钩子不在则是 FileNotFoundError。
+        target = _outside_temp_probe(_COVER_CACHE_NAME + ".abc.tmp")
+        with self.assertRaises(CoverCacheLeak):
+            open(target, "w")
+        self.assertFalse(target.parent.exists())
+        self.assertEqual(len(_cover_leaks), self._mark + 1)
+
+    def test_module_teardown_names_the_leaking_tests(self):
+        _cover_leaks.append(("open", str(_outside_temp_probe(_COVER_CACHE_NAME)),
+                             "some.module.SomeTests.test_leaky"))
+        with self.assertRaises(AssertionError) as caught:
+            tearDownModule()
+        self.assertIn("some.module.SomeTests.test_leaky", str(caught.exception))
 
 
 if __name__ == "__main__":
