@@ -167,6 +167,10 @@ function heavyMergeInto(payload) {
     for (let i = 0; i < payload.recent.length; i++) if (payload.recent[i] && typeof payload.recent[i] === "object") heavyMergeRow(payload.recent[i]);
   }
 }
+function heavyWindowHidden(wc) {
+  try { return typeof visibility().windowHidden === "function" && visibility().windowHidden(wc); }
+  catch (e) { return false; }
+}
 function heavyViewFor(wc, payload) {
   if (!heavyCapable(wc.id)) return payload;
   const gen = wantsGen.get(wc.id) || 0;
@@ -187,7 +191,10 @@ function heavyViewFor(wc, payload) {
       copy.heavy_ref = { _ref: "unchanged", rev };
       return copy;
     }
-    sent.sids.set(row.sid, rev);
+    /* 只有带着重块的行才登记：回填失败的行（有修订号、没有块）渲染端学不到缓存，
+     * 登记了下一帧就会折出必然 miss 的 _ref。 */
+    if (heavyHasBlocks(row)) sent.sids.set(row.sid, rev);
+    else sent.sids.delete(row.sid);
     return row;
   };
   if (payload.session && typeof payload.session === "object") {
@@ -345,7 +352,11 @@ function handlePayload(payload) {
   const pushTargets = webContents.getAllWebContents();
   let heavyPush = false;
   for (let i = 0; i < pushTargets.length && !heavyPush; i++) heavyPush = heavyCapable(pushTargets[i].id);
-  for (const wc of pushTargets) pushOnce(wc, heavyPush ? heavyViewFor(wc, payload) : payload);
+  for (const wc of pushTargets) {
+    /* 规则 27 同款纪律（「可见性门之后登记」）：pushOnce 对隐藏窗口不推送，这里就不能把这一帧记成
+     * 「已向本窗下发」——否则恢复可见后的同修订号帧会被折成 _ref，而渲染端其实没收到过那份全量 */
+    pushOnce(wc, heavyPush && !heavyWindowHidden(wc) ? heavyViewFor(wc, payload) : payload);
+  }
   /* 定位诊断：收集每个窗口各自的 __zusageDiag，附加泵侧证据后写 diag-<n>.json（多窗口互不覆盖）。
    * 规则 26诊断落盘门控：首个推送帧（pushCount === 1）恒写——
    * install_monitor.py 只靠 diag-<n>.json 的更新时间确认注入链路已加载；此后仅 config.diag === true

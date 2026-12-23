@@ -96,8 +96,10 @@ class HeavyCacheBase(unittest.TestCase):
         fixture_b(self.con)
         self.con.commit()
 
-    def snap(self, sid=MAIN):
-        return zusage._session_snapshot(self.con, sid, CFG)
+    def snap(self, sid=MAIN, heavy=None):
+        if heavy is None:       # 协议关闭：调用形状与旧实现一致
+            return zusage._session_snapshot(self.con, sid, CFG)
+        return zusage._session_snapshot(self.con, sid, CFG, heavy=heavy)
 
     def count_heavy(self, sid=MAIN):
         """跑一帧并返回 (行, 这一帧里发出的子代理聚合语句数)。"""
@@ -147,9 +149,11 @@ class HeavyCacheHitTests(HeavyCacheBase):
         _mu(self.con, "live-1", SUB_D, "turn_live", "subagent", "Fix-Sub", 1000, 100,
             st=real_now - 30500, ft=real_now - 30000, ct=real_now - 29500)
         self.con.commit()
-        first = self.snap()
+        first = self.snap(heavy={})
         self.assertEqual([it["sid"] for it in first["sub"]["list"] if it["active"]], [SUB_D])
         self.assertTrue(first["sub"]["active"])
+        rev1 = first["heavy_rev"]
+        self.assertTrue(rev1, "入缓存的重块带修订号")
         later = (real_now + 2000) / 1000.0
         with mock.patch.object(time, "time", return_value=later):
             second, n = self.count_heavy()
@@ -162,6 +166,17 @@ class HeavyCacheHitTests(HeavyCacheBase):
         def strip(row):
             return [{k: v for k, v in it.items() if k != "active"} for it in row["sub"]["list"]]
         self.assertEqual(strip(second), strip(first))
+        # 翻转必须换修订号：否则 serve 仍按旧修订号省略、主进程回填旧块，翻转到不了渲染端
+        with mock.patch.object(time, "time", return_value=later):
+            flipped = self.snap(heavy={MAIN: rev1})
+        self.assertIn("sub", flipped, "标记翻转即换号：带旧修订号的请求必须回全量")
+        self.assertFalse(flipped["sub"]["active"])
+        rev2 = flipped["heavy_rev"]
+        self.assertNotEqual(rev2, rev1)
+        with mock.patch.object(time, "time", return_value=later):
+            stable = self.snap(heavy={MAIN: rev2})
+        self.assertNotIn("sub", stable, "换号之后照常省略")
+        self.assertEqual(stable["heavy_rev"], rev2)
 
 
 class HeavyCacheInvalidationTests(HeavyCacheBase):
@@ -225,6 +240,20 @@ class HeavyCacheInvalidationTests(HeavyCacheBase):
         self.assertRebuilt(row, n)
         self.assertEqual(row["last_turn"]["requests"], 9)
         self.assertEqual(row["agentUsage"]["turn"]["main"]["requests"], 9)
+
+    def test_in_place_tool_status_rewrite_keeps_agent_usage_consistent(self):
+        """tool_usage 行以 running 插入、原地改成 error：行号水位不动，靠轻量输入里的工具错误数兜住，
+        agentUsage 内嵌的工具错误数必须与本帧现算的 tools.errors 一致。"""
+        _tool(self.con, "tu-run", MAIN, "call-r9", T1, status="running")
+        self.con.commit()
+        row, n = self.count_heavy()          # 新行：重建
+        self.assertRebuilt(row, n)
+        self.assertEqual((row["tools"]["errors"], row["agentUsage"]["session"]["main"]["tool_errors"]), (0, 0))
+        self.con.execute("update tool_usage set status='error' where id='tu-run'")
+        self.con.commit()
+        row, n = self.count_heavy()          # 水位不变：必须经轻量输入比对重建
+        self.assertRebuilt(row, n)
+        self.assertEqual((row["tools"]["errors"], row["agentUsage"]["session"]["main"]["tool_errors"]), (1, 1))
 
     def test_other_session_change_does_not_rebuild(self):
         """别的会话（非本会话族）来了新数据，本会话的重块照旧复用。"""

@@ -1748,12 +1748,13 @@
   var heavySticky = (typeof window !== "undefined" && window.__zusageHeavySticky) || {};
   if (mobileMode) heavySticky = null;
   var heavyRefMiss = {}, heavyRefPending = false;
+  var HEAVY_MISS_TTL_MS = 60000;   /* 缺块记录的寿命：在途的补推迟迟不到（会话滚出池子 / 窗口转隐藏被跳过）就过期，在途标随之复位 */
   if (heavySticky) {
     try { window.__zusageHeavySticky = heavySticky; window.__zusageHeavyRef = 1; } catch (_) { }
   }
   function zuHeavyRef(d) {
     if (!heavySticky || !d || typeof d !== "object") return;
-    var rows = [], i, row, ref, sid, cached;
+    var rows = [], i, row, ref, sid, cached, fresh = null, heard = null;
     if (d.session && typeof d.session === "object") rows.push(d.session);
     if (d.recent) for (i = 0; i < d.recent.length; i++) if (d.recent[i] && typeof d.recent[i] === "object") rows.push(d.recent[i]);
     for (i = 0; i < rows.length; i++) {
@@ -1768,7 +1769,10 @@
           row.sub = cached.sub;
           row.agentUsage = cached.agentUsage;
         } else {
-          heavyRefMiss[sid] = true;
+          /* 本帧的缺块先记在一旁：等旧记录过期、在途标复位之后再入表（同一帧里既有过期又有新缺块时，
+           * 新缺块不能被还没复位的在途标吞掉） */
+          if (!fresh) fresh = [];
+          fresh.push(sid);
           FATAL.heavyRef = { t: Date.now(), miss: sid };
         }
       } else if (typeof row.heavy_rev === "string" && row.heavy_rev &&
@@ -1789,11 +1793,26 @@
         cached.sub = row.sub;
         cached.agentUsage = row.agentUsage;
         if (heavyRefMiss[sid]) delete heavyRefMiss[sid];
+        if (!heard) heard = {};
+        heard[sid] = true;   /* 本帧已拿到全量的会话不再入缺块表（同一会话在顶层与池内是两份拷贝时可能出现） */
       }
     }
-    var pending = false;
-    for (var key in heavyRefMiss) { pending = true; break; }
-    if (!pending) { heavyRefPending = false; return; }
+    var pending = false, i2, missNow = Date.now();
+    /* 旧记录到期即出表：在那之前在途的补推不会再来了（会话滚出池子 / 窗口转隐藏被跳过 / 补推丢失） */
+    for (var key in heavyRefMiss) {
+      if (!(missNow - heavyRefMiss[key] < HEAVY_MISS_TTL_MS)) delete heavyRefMiss[key];
+    }
+    for (key in heavyRefMiss) { pending = true; break; }
+    if (!pending) heavyRefPending = false;   /* 表空即在途结束：之后的缺块重新回发 */
+    if (fresh) {
+      /* 只记首次缺块的时刻：同一个会话持续缺块满一个寿命就会重新回发 */
+      for (i2 = 0; i2 < fresh.length; i2++) {
+        if ((!heard || !heard[fresh[i2]]) && heavyRefMiss[fresh[i2]] === undefined) heavyRefMiss[fresh[i2]] = missNow;
+      }
+    }
+    pending = false;
+    for (key in heavyRefMiss) { pending = true; break; }
+    if (!pending) return;
     if (!heavyRefPending) {
       heavyRefPending = true;
       if (typeof pluginRequest === "function") pluginRequest("need-full-snapshot", { field: "heavy", requestId: "zusage-" + MY_GEN + "-" + (++pluginRequestSeq) });

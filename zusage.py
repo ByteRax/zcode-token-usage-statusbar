@@ -11878,10 +11878,11 @@ def _cached_heavy(con, sid, covers, build, live):
       ① 变更戳相等（_heavy_stamp）；
       ② 距建块不足 _WM_MAX_AGE_MS（兜底重算，盖住行号水位看不见的原地改写）；
       ③ 轻量输入内容相等——last_turn / 会话用量 / 会话均速 / 模型费用 / 供应商集合 / 起止
-         时刻：agentUsage 内嵌这些值，缓存住的块必须与本帧行上的同源字段逐值一致，
+         时刻 / 工具错误数：agentUsage 内嵌这些值，缓存住的块必须与本帧行上的同源字段逐值一致，
          否则「本轮」格与 tooltip 会各说各话；
       ④ 取得到库身份（内存库 / 桩连接每次真算，与改前一致）。
-    修订号随建块分配（进程内唯一），只在该会话的重块对象被复用时保持不变；未入缓存的
+    修订号随建块分配（进程内唯一），只在该会话的重块对象被复用时保持不变（「运行中」标记
+    翻转换了对象就换号）；未入缓存的
     重块修订号为 None（调用方不下发省略标记）。缓存超过 _HEAVY_CACHE_MAX 条整体清空
     （同 _SESS_CACHE 纪律：只损失缓存，不损正确性）。"""
     if _db_cache_key(con) is None:
@@ -11894,8 +11895,13 @@ def _cached_heavy(con, sid, covers, build, live):
     if (hit is not None and hit["stamp"] == stamp and now - hit["at"] < _WM_MAX_AGE_MS
             and hit["live"] == live):
         val = _heavy_refresh_running(hit["val"], now)
+        rev = hit["rev"]
+        if val is not hit["val"]:
+            # 标记翻转换了对象：修订号随之换代。不换号的话 serve 仍按旧修订号省略、主进程回填
+            # 旧块，翻转到不了渲染端（审查 A 路实证）
+            rev = hit["rev"] = _rev_new("heavy", None)
         hit["val"] = val
-        return val, hit["rev"]
+        return val, rev
     sub, agent_usage = build()
     val = {"sub": sub, "agentUsage": agent_usage}
     rev = None
@@ -12440,7 +12446,8 @@ def _session_snapshot(con, sid, cfg, heavy=None):
     # 轻量输入：agentUsage 的主分区与轮分区内嵌这些值，缓存命中时必须与本帧行上的同源字段逐值一致
     bundle, heavy_rev = _cached_heavy(
         con, sid, covers, build_heavy,
-        (u, lt, sess_av, sess_rate, sess_prov, models, sess_cost, main_prov_sets, started_ms, latest_at))
+        (u, lt, sess_av, sess_rate, sess_prov, models, sess_cost, main_prov_sets, started_ms, latest_at,
+         tools["errors"]))   # 工具错误数：tool_usage 行以 running 插入后原地改成 error 时行号水位不动
     row = {
         "sid": sid,
         "title": (srow["title"] if srow is not None else "") or "",

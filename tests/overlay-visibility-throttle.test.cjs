@@ -803,3 +803,27 @@ test('issue 1049: mobile mode declares no capability and keeps no heavy sticky c
   assert.equal(needs(h).filter(r => r.field === 'heavy').length, 0);
   h.window.__zusageDispose();
 });
+
+test('issue 1049: a miss whose full row never arrives expires after 60s, so a persistently missing session asks again instead of blocking later requests', () => {
+  const h = harness(); h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
+  const clock = fakeClock(h, 1000000);
+  const ref = rev => ({ _ref: 'unchanged', rev });
+  const heavyNeeds = () => needs(h).filter(r => r.field === 'heavy');
+  const miss = (sid, rev) => h.window.__zusageUpdate({ session: { sid, heavy_rev: rev, heavy_ref: ref(rev) }, recent: [], today: {}, context_window: 0 });
+  miss('sZ', 'H9');
+  assert.equal(heavyNeeds().length, 1, '缺块回发一次');
+  miss('sZ', 'H9'); miss('sY', 'H8');
+  assert.equal(heavyNeeds().length, 1, '在途期间（含别的会话缺块）不重复');
+  clock.v += 59000; miss('sZ', 'H9');
+  assert.equal(heavyNeeds().length, 1, '60s 内仍算在途');
+  clock.v += 2000; miss('sZ', 'H9');           // 首次缺块已满一个寿命：旧记录出表、在途标复位，本帧的缺块随即重新回发
+  assert.equal(heavyNeeds().length, 2, '持续缺块的会话满一个寿命后重新回发');
+  miss('sZ', 'H9');
+  assert.equal(heavyNeeds().length, 2, '新的在途期间仍不重复');
+  // 旧记录过期与新一轮缺块落在同一帧：复位之后照常回发，不被还没复位的在途标吞掉
+  clock.v += 61000; miss('sQ', 'H5');
+  assert.equal(heavyNeeds().length, 3, '过期帧里的新缺块当帧回发');
+  miss('sQ', 'H5');
+  assert.equal(heavyNeeds().length, 3);
+  h.window.__zusageDispose();
+});

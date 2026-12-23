@@ -1748,12 +1748,13 @@
   var heavySticky = (typeof window !== "undefined" && window.__zusageHeavySticky) || {};
   if (mobileMode) heavySticky = null;
   var heavyRefMiss = {}, heavyRefPending = false;
+  var HEAVY_MISS_TTL_MS = 60000;    
   if (heavySticky) {
     try { window.__zusageHeavySticky = heavySticky; window.__zusageHeavyRef = 1; } catch (_) { }
   }
   function zuHeavyRef(d) {
     if (!heavySticky || !d || typeof d !== "object") return;
-    var rows = [], i, row, ref, sid, cached;
+    var rows = [], i, row, ref, sid, cached, fresh = null, heard = null;
     if (d.session && typeof d.session === "object") rows.push(d.session);
     if (d.recent) for (i = 0; i < d.recent.length; i++) if (d.recent[i] && typeof d.recent[i] === "object") rows.push(d.recent[i]);
     for (i = 0; i < rows.length; i++) {
@@ -1768,7 +1769,10 @@
           row.sub = cached.sub;
           row.agentUsage = cached.agentUsage;
         } else {
-          heavyRefMiss[sid] = true;
+          
+
+          if (!fresh) fresh = [];
+          fresh.push(sid);
           FATAL.heavyRef = { t: Date.now(), miss: sid };
         }
       } else if (typeof row.heavy_rev === "string" && row.heavy_rev &&
@@ -1789,11 +1793,26 @@
         cached.sub = row.sub;
         cached.agentUsage = row.agentUsage;
         if (heavyRefMiss[sid]) delete heavyRefMiss[sid];
+        if (!heard) heard = {};
+        heard[sid] = true;    
       }
     }
-    var pending = false;
-    for (var key in heavyRefMiss) { pending = true; break; }
-    if (!pending) { heavyRefPending = false; return; }
+    var pending = false, i2, missNow = Date.now();
+     
+    for (var key in heavyRefMiss) {
+      if (!(missNow - heavyRefMiss[key] < HEAVY_MISS_TTL_MS)) delete heavyRefMiss[key];
+    }
+    for (key in heavyRefMiss) { pending = true; break; }
+    if (!pending) heavyRefPending = false;    
+    if (fresh) {
+       
+      for (i2 = 0; i2 < fresh.length; i2++) {
+        if ((!heard || !heard[fresh[i2]]) && heavyRefMiss[fresh[i2]] === undefined) heavyRefMiss[fresh[i2]] = missNow;
+      }
+    }
+    pending = false;
+    for (key in heavyRefMiss) { pending = true; break; }
+    if (!pending) return;
     if (!heavyRefPending) {
       heavyRefPending = true;
       if (typeof pluginRequest === "function") pluginRequest("need-full-snapshot", { field: "heavy", requestId: "zusage-" + MY_GEN + "-" + (++pluginRequestSeq) });

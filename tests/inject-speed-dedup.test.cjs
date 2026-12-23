@@ -961,3 +961,46 @@ test("issue #1049: the pump diag block carries the last query cost, response siz
   assert.equal(written.pump.heavyCached, 1, "已持有重块的会话数");
   assert.equal(written.pump.resident, true, "既有字段照旧");
 });
+
+test("issue #1049: a hidden window does not consume the sent record; the first frame after it is shown is full again", async () => {
+  /* 规则 27 同款纪律（可见性门之后登记）：pushOnce 对隐藏窗口不推送。隐藏期间若照样记「已下发」，
+   * 恢复可见后同修订号的帧会被折成 _ref，而渲染端没收到过那份全量。 */
+  const h = harness(); await flush(); await h.settle(200);
+  const wc = h.windows[0];
+  await declareHeavy(h, wc);
+  wc.pushes.length = 0;
+  h.api.handlePayload(heavyFrame([heavyRow("sA", "H1")]));
+  assert.equal("heavy_ref" in parseUpdate(wc.pushes[0]).session, false, "可见时首推全量并登记");
+  wc.flags.visible = false;                       // 全部隐藏
+  const h2 = heavyFrame([heavyRow("sA", "H2")]);
+  h.api.handlePayload(h2);
+  assert.equal(wc.pushes.length, 1, "隐藏窗口不推送");
+  wc.flags.visible = true; wc.win.emit("show"); await flush();   // 恢复可见：内核补推暖帧
+  wc.pushes.length = 0;
+  h.api.handlePayload(heavyFrame([heavyRow("sA", "H2")]));        // 同修订号：H2 没被记成已下发
+  const first = parseUpdate(wc.pushes[0]).session;
+  assert.equal("heavy_ref" in first, false, "恢复可见后的第一帧全量");
+  assert.deepEqual(first.sub, h2.session.sub);
+  h.api.handlePayload(heavyFrame([heavyRow("sA", "H2")]));
+  assert.deepEqual(parseUpdate(wc.pushes[1]).session.heavy_ref, { _ref: "unchanged", rev: "H2" }, "登记之后照常省");
+  await h.settle(0);
+});
+
+test("issue #1049: a row that carries a revision but no blocks (refill failed) is never recorded as sent", async () => {
+  const h = harness(); await flush(); await h.settle(200);
+  const wc = h.windows[0];
+  await declareHeavy(h, wc);
+  wc.pushes.length = 0;
+  /* 回填失败的行（主进程缓存被清 / 常驻重启交错）：有修订号、没有块 */
+  h.api.handlePayload({ recent: [heavyRow("sA", "H7", false)], session: heavyRow("sA", "H7", false), today: { requests: 3 } });
+  const bare = parseUpdate(wc.pushes[0]).session;
+  assert.equal("sub" in bare, false, "按缺块原样下发（不伪造）");
+  assert.equal("heavy_ref" in bare, false, "没有块就没有可省的东西");
+  const full = heavyFrame([heavyRow("sA", "H7")]);
+  h.api.handlePayload(full);
+  assert.deepEqual(parseUpdate(wc.pushes[1]).session.sub, full.session.sub, "没被登记：同修订号的第一份带块行全量");
+  assert.equal("heavy_ref" in parseUpdate(wc.pushes[1]).session, false, "渲染端这时才学到缓存，之前不能折");
+  h.api.handlePayload(full);
+  assert.deepEqual(parseUpdate(wc.pushes[2]).session.heavy_ref, { _ref: "unchanged", rev: "H7" }, "之后照常省");
+  await h.settle(0);
+});
