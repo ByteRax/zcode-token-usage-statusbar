@@ -358,7 +358,15 @@ test("两侧自然雪丘（真实质量）：最靠外的地面两端按可用�
   assert.ok(led0.pile > 1500, "雪丘质量入账本：" + led0.pile.toFixed(0));
   assert.ok(Math.abs(led0.error) <= Math.max(1e-6, led0.input * 0.001), "赠种后账本闭合：" + led0.error.toExponential(2));
   /* displayCap：丘区容量外露（渲染顶线封顶不削峰）。 */
-  assert.ok(piles[0].displayCap > 25 && piles[1].displayCap > 25, "displayCap 覆盖丘高：" + piles[0].displayCap.toFixed(1));
+  /* displayCap＝超过用户厚度的那部分容量外露（渲染顶线的显示封顶不削峰）。SnowFX 5.2 起丘区增长余量以比例为主
+   * （＋25%＋≤3px，不再每列加 0.4×厚度的定额——那会把峰谷一起填成平台）：峰 25px、余量 ≈9px 时容量仍在厚度以内，
+   * displayCap 为 0，渲染按用户厚度封顶、不削峰；容量一旦超过厚度才外露。两种情形都要求「封顶 ≥ 实际峰高」。 */
+  for (const [name, p] of [["左", piles[0]], ["右", piles[1]]]) {
+    const peak = peakOf(H(p));
+    const cap = p.displayCap > 0 ? p.displayCap : 44 * 1.6 + 1;
+    assert.ok(cap >= peak, name + "丘显示封顶不削峰：封顶 " + cap.toFixed(1) + " ≥ 峰 " + peak.toFixed(1));
+    assert.ok(Array.from(p.heights).every((h, i) => h <= p.capProfile[i] + 1e-9), name + "丘每列雪高不超过容量");
+  }
   /* 丘体走普通雪分段（bankFill 退役恒 null，不再出 fb 填充底）。 */
   const disp = load(["39-snow-display"], ["raxSnowBuildPileSegments"], {});
   const mk = (p) => ({ x0: p.x0, x1: p.x1, baseY: 400, raised: null, role: "ground", maxDepth: 44,

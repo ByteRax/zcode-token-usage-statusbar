@@ -52,8 +52,11 @@ function watch(sim, seconds, each) {
   }
   return null;
 }
-const onFloor = (b) => b.region === 1 && Math.abs(b.y - FLOOR_Y) < 1e-6;
-const onLedge = (b) => b.region === 0 && Math.abs(b.y - LEDGE_Y) < 1e-6;
+/* SnowFX 5.2：伙伴的脚踩在真实雪面顶上（松雪里最多再陷 2.5px），不再钉在承载面的地面线——
+ * 面内任意处：基线 ≥ y ≥ 基线 −（积雪厚度上限 24 ＋下陷 2.5）。 */
+const SNOW_BAND = 24 * 1.6 + 2.5 + 1e-6;   /* 面上雪最厚可到 1.6×厚度（抬顶锥） */
+const onFloor = (b) => b.region === 1 && b.y <= FLOOR_Y + 1e-6 && b.y >= FLOOR_Y - SNOW_BAND;
+const onLedge = (b) => b.region === 0 && b.y <= LEDGE_Y + 16 + 1e-6 && b.y >= LEDGE_Y - SNOW_BAND;   /* 端部圆角里的雪面比基线低 ≤16px */
 const inSideZone = (b, x0, x1) => (b.x >= 18 - 1e-6 && b.x <= x0 - 18 + 1e-6) || (b.x >= x1 + 18 - 1e-6 && b.x <= 1166 + 1e-6);
 
 /* ------------------------------------------------------------------ 地面上的伙伴只待在两侧 */
@@ -109,13 +112,13 @@ test("L03 地面散心够了就搭梯子回檐口：梯子先从梯脚长出来�
   assert.ok(l0 && l0.state === "raise" && l0.raise < 0.2, "先搭梯子（从梯脚往上长）：" + JSON.stringify(l0));
   assert.ok(up && up.raise === 1, "梯子搭好");
   assert.ok(l0.x0 <= 220 - 24 + 1e-6 && l0.x0 >= 18, "梯脚在卡片左外侧的侧区里：" + l0.x0);
-  assert.ok(Math.abs(l0.y0 - FLOOR_Y) < 1e-6 && l0.y1 >= LEDGE_Y - 1e-6 && l0.y1 <= LEDGE_Y + 16, "从地面雪面搭到檐口端部的雪面上（圆角处略低）：" + JSON.stringify([l0.y0, l0.y1]));
+  assert.ok(l0.y0 <= FLOOR_Y + 1e-6 && l0.y0 >= FLOOR_Y - SNOW_BAND && l0.y1 >= LEDGE_Y - SNOW_BAND && l0.y1 <= LEDGE_Y + 16, "从地面雪面搭到檐口端部的雪面上（两端都踩真实雪面；圆角处略低）：" + JSON.stringify([l0.y0, l0.y1]));
   assert.equal(l0.x1, 220, "梯顶停在檐口左端（卡片侧边）上");
   assert.ok(l0.region === 1 && l0.targetRegion === 0 && l0.toward === 1, "从地面搭到檐口：" + JSON.stringify(l0));
   assert.ok(climb.length > 60, "爬了一段（至少一秒）：" + climb.length);
   for (let i = 1; i < climb.length; i++) assert.ok(climb[i].y <= climb[i - 1].y + 1e-9, "只往上爬：" + JSON.stringify([climb[i - 1], climb[i]]));
   for (const c of climb) {
-    const k = (FLOOR_Y - c.y) / (FLOOR_Y - l0.y1);
+    const k = (l0.y0 - c.y) / (l0.y0 - l0.y1);   /* 进度按梯子自身两端（两端都踩真实雪面，不再是地面／檐口基线） */
     assert.ok(Math.abs(c.x - (l0.x0 + (l0.x1 - l0.x0) * k)) < 0.5, "人在梯子上：" + JSON.stringify(c));
     assert.ok(Math.abs(c.scaleX - 0.84) < 1e-9 && c.dir === 1, "侧身贴着梯子、面朝卡片");
   }
@@ -165,7 +168,7 @@ test("L05 檐口那一头的空档站满了就不搭梯子：两端各一个身�
   watch(sim, 120, (s) => {
     const pockets = [[228, 256, 1], [944, 972, -1]];   /* [空档左沿, 右沿, 空档在卡片的哪一侧] */
     for (const [lo, hi, toward] of pockets) {
-      const standing = s.buddies.filter((b) => b.region === 0 && Math.abs(b.y - LEDGE_Y) < 1.5 && b.x >= lo - 1e-6 && b.x <= hi + 1e-6).length;
+      const standing = s.buddies.filter((b) => b.region === 0 && !b.climbing && !b.falling && onLedge(b) && b.x >= lo - 1e-6 && b.x <= hi + 1e-6).length;
       const arriving = s.buddies.filter((b) => b.climbing && b.climbingToward === toward).length;
       assert.ok(standing + arriving <= 1, "空档里站着的加正爬进来的不超过一个位：" + JSON.stringify([lo, standing, arriving]));
     }
@@ -184,12 +187,13 @@ test("L06 同一侧两个人共用一把梯子：后面的人等前面的人爬�
     watch(sim, 70, (s) => {
       maxLadders = Math.max(maxLadders, s.ladders.length);
       const climbing = s.buddies.filter((b) => b.climbing);
-      if (climbing.length === 2) { both++; worst = Math.min(worst, Math.max(...climbing.map((b) => (FLOOR_Y - b.y) / (FLOOR_Y - s.ladders[0].y1)))); }
+      if (climbing.length === 2) { const lad = s.ladders[0]; both++; worst = Math.min(worst, Math.max(...climbing.map((b) => (lad.y0 - b.y) / (lad.y0 - lad.y1)))); }
       if (s.buddies.every((b) => b.region === 0)) { finished++; return false; }
       return true;
     });
   }
-  assert.ok(both >= 200, "采到两个人同时在梯子上的样本：" + both);
+  /* SnowFX 5.2：梯子两端都踩真实雪面（地面雪面顶比地面线高 ≈22px），梯身短约 20%、爬得更快——同时在梯上的帧数按比例下降（实测 172）。 */
+  assert.ok(both >= 150, "采到两个人同时在梯子上的样本：" + both);
   assert.equal(finished, 9, "九局里两个人都回到了檐口：" + finished);
   assert.ok(maxLadders <= 1, "同一侧只有一把梯子：" + maxLadders);
   assert.ok(worst >= 0.45 - 1e-6, "两个人同时在梯子上时，前面的人已经爬过 45%（实测最小 " + worst.toFixed(3) + "）");

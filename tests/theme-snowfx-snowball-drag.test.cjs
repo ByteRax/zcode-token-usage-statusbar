@@ -546,3 +546,54 @@ test("B20 薄檐口下方落着的球不算「埋在雪里」：从檐口和地�
   assert.ok(after.y > 200, "没有被抬到檐口上（球心在檐口底线 200 之下）：" + after.y);
   assert.equal(sim.snapshot().clumps.length, 0);
 });
+
+/* SnowFX 5.2（用户真机反馈：球停在输入框下沿、球身压在工具栏按钮上时拖不动）。
+ * 指针落在宿主控件上时输入层按 strict 口径抓球（tests/overlay-theme-snow-input.test.cjs），这里钉模拟侧的两条边界。 */
+test("B21 strict 口径：只认绘制半径的球身——r+8 的光环在普通按下里抓得到，在 strict 里不算", () => {
+  const sim = makeSim(), id = makeBall(sim, 100), b = ballOf(sim, id);   // 新球半径 3
+  assert.equal(sim.grabBallAt(b.x + b.radius + 4, b.y), id, "普通按下：光环内也抓");
+  assert.equal(sim.throwBall(id, 0, 0), true, "松手");
+  step(sim, 60);
+  const settled = ballOf(sim, id);
+  assert.ok(settled && settled.grounded);
+  assert.equal(sim.grabBallAt(settled.x + settled.radius + 2, settled.y, true), null, "strict：光环上不抓");
+  assert.equal(sim.grabBallAt(settled.x + settled.radius + 0.5, settled.y, true), null, "strict：刚出球身半像素也不抓");
+  assert.equal(sim.grabBallAt(settled.x - settled.radius + 0.5, settled.y, true), id, "strict：球身内抓");
+  assert.equal(sim.dragBall(id, 200, 60), true, "抓起后拖得动");
+  assert.equal(sim.grabBallAt(NaN, 0, true), null);
+  sim.throwBall(id, 0, 0);
+});
+
+test("B22 画得出来就抓得到：球身压着控件下沿的球照常出镜、照常抓；掉进卡片内部的球不画也抓不到，落到下面的地面后重新出镜可抓", () => {
+  const { zuSnowCreateSimulation } = physics();
+  /* ① 地面上方一块 100px 高的控件，下沿在 y=250；球停在地面雪面上，球底在控件下沿之下。 */
+  const sim = zuSnowCreateSimulation({ width: WIDTH, height: HEIGHT, maxDepth: 24, rng: lcg(9), surfaces: [
+    { id: "floor", epoch: 0, x0: 0, x1: WIDTH, baseY: BASE_Y, legal: true, occluders: [{ role: "composer", x: 60, y: 150, width: 80, height: 100 }] }] });
+  assert.equal(sim.configure({ density: 40, flakeSize: 1, wind: 0, busy: false }), true);
+  const under = sim.createBall(0, 100); assert.notEqual(under, null);
+  step(sim, 30);
+  assert.deepEqual(sim.snapshot().balls.map((b) => b.id), [under], "球身压着控件下沿：出镜");
+  assert.equal(sim.grabBallAt(100, restY), under, "出镜的球抓得到");
+  sim.throwBall(under, 0, 0);
+  assert.equal(sim.grabBallAt(100, restY, true), under, "strict 口径同样抓得到（球身内）");
+  sim.throwBall(under, 0, 0);
+  assert.ok(Math.abs(sim.ledger().error) < 1e-6);
+  /* ② 檐口（输入框顶沿，底线 y=200）下方还有一层地面：檐面上的球被拖到卡片内部再松手。 */
+  const two = zuSnowCreateSimulation({ width: WIDTH, height: HEIGHT, maxDepth: 24, rng: lcg(11), surfaces: [
+    { id: "dock", epoch: 0, x0: 0, x1: WIDTH, top: 100, baseY: 200, role: "composer", kind: "ledge", legal: true },
+    { id: "lower", epoch: 0, x0: 0, x1: WIDTH, baseY: BASE_Y, legal: true }] });
+  assert.equal(two.configure({ density: 40, flakeSize: 1, wind: 0, busy: false }), true);
+  const id = two.createBall(0, 100), b = two.snapshot().balls.find((x) => x.id === id);
+  assert.equal(two.grabBallAt(b.x, b.y), id);
+  assert.equal(two.snapshot().balls.some((x) => x.id === id), true, "手里拖着的球出镜");
+  two.dragBall(id, 200, 240);                 // 檐口底线（200）下方 40px：卡片内部
+  two.throwBall(id, 0, 0);                    // 不带速度松手
+  assert.equal(two.snapshot().balls.some((x) => x.id === id), false, "卡片内部：不画");
+  assert.equal(two.grabBallAt(200, 240), null, "卡片内部：抓不到");
+  step(two, 90);
+  const after = ballOf(two, id);
+  assert.ok(after && after.grounded && after.region === 1, "落到下面的地面：" + JSON.stringify(after));
+  assert.equal(two.snapshot().balls.some((x) => x.id === id), true, "落回地面后重新出镜");
+  assert.equal(two.grabBallAt(after.x, after.y), id, "重新出镜后抓得到");
+  assert.ok(Math.abs(two.ledger().error) < 1e-6);
+});

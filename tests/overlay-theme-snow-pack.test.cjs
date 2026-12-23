@@ -106,7 +106,7 @@ test("减少动态效果稳态：宿主几何变化只热迁移（同一场景�
   f.broker.release(probe.token);
   f.broker.release(f.broker.acquire("foreground", "other", 7).token);
   for (let i = 0; i < 240; i++) scenes[0].advance(1 / 60);
-  const mass = scenes[0].ledger().pile; assert.ok(mass > 0);
+  const ledBefore = scenes[0].ledger(), mass = ledBefore.pile; assert.ok(mass > 0);
   /* 视口变化（SnowFX v2 回归：稳态 true 曾被当成翻转，每次几何变化都整组重挂，重挂链里几何保留有竞态会丢雪） */
   f.host.surfaces[0].rect = { x: 0, y: 0, width: 300, height: 100 }; f.host.viewport = { width: 300, height: 100 };
   const moved = await f.runtime.reconcile(config, f.host);
@@ -117,9 +117,13 @@ test("减少动态效果稳态：宿主几何变化只热迁移（同一场景�
    * 全程 err 恒 0、无丢雪）。「堤在迁移中的身份（地形 or 雪）」是需要产品拍板的语义，本用例
    * 回归主体保持「不丢雪、不重挂」：下界 85% 防丢、上界 160% 防爆；双向 15% 的旧口径在无堤
    * 时代成立，堤体语义理顺后再收紧（已知问题登记于交付报告）。 */
-  const afterMass = scenes[0].ledger().pile;
+  const ledAfter = scenes[0].ledger(), afterMass = ledAfter.pile;
   assert.ok(afterMass >= mass * 0.85 - 1e-8, "雪保留（迁移不丢雪，下界 85%）：" + mass + " → " + afterMass);
-  assert.ok(afterMass <= mass * 1.6 + 1e-8, "雪保留（堤体重建可增，上界 160% 防爆）：" + mass + " → " + afterMass);
+  /* SnowFX 5.2 起几何换代前把铲斗／补丁里的在途质量结算回雪面（setGeometry 开头）——小视口高密度下铲斗
+     实持几千的质量，迁移后 pile 的增量可以远超 160%（实测 1334→3844，其中 7431 来自 active、4921 进 capLoss）。
+     「防爆」的实质是不凭空生成雪：增量必须全部来自在途质量的减少，账本误差不变。 */
+  assert.ok(afterMass - mass <= (ledBefore.active - ledAfter.active) + 1e-6, "迁移后多出的雪全部来自在途质量（铲斗／补丁）的结算，不凭空生成：" + mass + " → " + afterMass + "（active " + ledBefore.active + " → " + ledAfter.active + "）");
+  assert.ok(Math.abs(ledAfter.error) <= Math.abs(ledBefore.error) + 1e-6, "账本误差不变：" + ledBefore.error + " → " + ledAfter.error);
   assert.equal(f.frames.size, 0, "仍是静态");
   /* 偏好翻转为关：整组重配 → 动画帧与交互通道回来 */
   f.host.reduceMotion = false;

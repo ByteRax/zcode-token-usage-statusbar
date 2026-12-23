@@ -80,19 +80,23 @@ function zuThemeSnowProvider(opts) {
       }
       /* SnowFX 5.1（goal 12.1/13.2，P0-08）：GPU 生命周期——挂载后异步 probe→selfTest（绝不阻塞
        * mount／首帧／theme-ready，goal 13.2 启动顺序）；实例引用先于自检交给模拟（patch 激活时读
-       * 当下状态）。失败有界（工厂内 MAX_FAIL=2），失败沉默回退 CPU，不占任何设置键。 */
-      /* 生命周期（Theme Engine 3.1 R10）：每个 run 一份工厂，dispose 时必须销毁它的 WebGPU 缓冲与设备——此前从不调用工厂的 dispose，
-       * 改设置／几何重挂／热更每开一个新 run 就多留一个 GPU 设备；探测的异步续体在 run 释放后也不再自检、建缓冲。 */
-      var gpuMpm = null, gpuReleased = false;
+       * 当下状态）。失败沉默回退 CPU，不占任何设置键；重试按 provider 生命周期有界（见下）。
+       * SnowFX 5.2（生命周期审计）：实例归本 provider 所有，dispose 必须释放（此前整条链路没有调过
+       * gpuMpm.dispose——每次主题切换都留下一个独占 GPU 设备）；卸载后不再建、probe 迟到也不进自检。 */
+      var gpuMpm = null, gpuDisposed = false;
       function ensureGpuMpm() {
-        if (gpuReleased) return null;
-        if (gpuMpm || typeof zuGpuMpmCreate !== "function") return gpuMpm;
-        var created = zuGpuMpmCreate({ onState: function () { } });
-        gpuMpm = created;
-        created.probe().then(function (state) {
-          if (state !== "probed" || gpuReleased || gpuMpm !== created) return null;
-          return created.selfTest(function (o) { return zuMpmCreateSolver(o); });
-        }).catch(function () { /* 有界失败已由工厂记账；运行时回退 CPU */ });
+        if (gpuDisposed) return null;
+        if (typeof zuGpuMpmCreate !== "function") return gpuMpm;
+        if (!gpuMpm) {
+          gpuMpm = zuGpuMpmCreate({ onState: function () { } });
+          /* SnowFX 5.2（第三轮审查）：有界重试在生产里靠 provider 的生命周期达成——每次整组重挂都是新 provider、
+           * 新管理器、新的一次探测；探测失败（回到 idle）后同一 provider 内不再自动重试，等下一次重挂。 */
+          var mine = gpuMpm;
+          mine.probe().then(function (state) {
+            if (state !== "probed" || gpuDisposed || mine !== gpuMpm) return null;
+            return mine.selfTest(function (o) { return zuMpmCreateSolver(o); });
+          }).catch(function () { /* 有界失败已由工厂记账；运行时回退 CPU */ });
+        }
         return gpuMpm;
       }
       return {
@@ -111,7 +115,11 @@ function zuThemeSnowProvider(opts) {
           frozenMotion = host.reduceMotion === true && ctx.runtime.quality !== "eco";
           var themeHost = Object.assign({}, host, { reduceMotion: still });
           var surfaces = mapSurfaces(host);
+          /* SnowFX 5.2（第三轮审查追查）：几何被保留的重挂（失焦／缩放／滚动／宿主结构变化）里模拟对象跨 provider 存活，
+           * 但 GPU 管理器归 provider 所有——旧 provider 卸载时已把它连同设备释放，保留的模拟还攥着那个死管理器，
+           * 此后整个会话静默退回 CPU。这里把本 provider 的新管理器交给保留下来的模拟（新模拟在下面建时自带）。 */
           simulation = ctx.geometryState;
+          if (simulation && typeof simulation.setGpu === "function") simulation.setGpu(ensureGpuMpm());
           if (simulation && !simulation.setGeometry(surfaces, host.viewport, host.snowViewport || null)) throw new Error("invalid geometry");
           if (!simulation) simulation = zuSnowCreateSimulation({ width: host.viewport.width, height: host.viewport.height,
             onMetric: opts.statistics ? opts.statistics.record : null,
@@ -125,6 +133,10 @@ function zuThemeSnowProvider(opts) {
             gpu: ensureGpuMpm(),
             /* SnowFX 4.1 · F11：雪体按质量-密度建模（压实不丢雪、脚印、风蚀再沉积）。物理与渲染解耦——画质档位不影响同一模拟输入下的积雪速率。 */
             snowBody: true });
+            /* SnowFX 5.2（首次挂载不规划雪丘）：两侧雪丘的空间规划与赠种只在 setGeometry 里做，而新建模拟走的是
+             * 「构造＋首份快照」这条路、从不调它——丘要等到第一次几何变化（窗口尺寸／布局）才出现，布局稳定时永远没有。
+             * 新建后立即按同一份几何走一遍 setGeometry（空搬运），丘与首帧同时落地。 */
+            if (!simulation.setGeometry(surfaces, host.viewport, host.snowViewport || null)) throw new Error("invalid geometry");
           if (opts.statistics) ctx.scope.defer(function () { opts.statistics.flush(); });
           if (!simulation.configure({ density: settings.density, flakeSize: settings.flakeSize, wind: settings.wind, busy: host.busy !== false })) throw new Error("simulation unavailable");
           lastPhysicalSig = physicalSignature(host);
@@ -316,16 +328,18 @@ function zuThemeSnowProvider(opts) {
           return resumed;
         },
         dispose: function () {
+          /* 释放顺序（SnowFX 5.2）：停输入 → 标记卸载（禁止新的 GPU 请求）→ 停动画并释放渲染资源 →
+           * GPU 管理器整体释放（会话代际作废、在途回调失效、在册 runner 与缓冲、独占设备）→ 清引用。幂等。 */
           stopInput();
+          gpuDisposed = true;
           if (busyTimer !== null) { try { opts.window.clearTimeout(busyTimer); } catch (e) { } busyTimer = null; }
           if (renderer) {
             var budget = typeof opts.onBudget === "function" ? renderer.diagnostics() : null;
             renderer.dispose();
             if (budget) opts.onBudget(budget);
           }
-          renderer = null; settings = null; simulation = null;
-          gpuReleased = true;
           if (gpuMpm) { try { gpuMpm.dispose(); } catch (e) { } gpuMpm = null; }
+          renderer = null; settings = null; simulation = null;
         }
       };
     }

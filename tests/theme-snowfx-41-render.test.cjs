@@ -241,8 +241,14 @@ test("F3 GLSL 判据：剥离 /*…*/ 注释后，两套片元文本里 sin( 恰
   assert.ok(/float microNX = \(vnoise\(surfUV \* 0\.9/.test(body), "近似法线：显示高度场梯度＋稳定微噪声梯度");
   assert.ok(/vec2 surfUV = vec2\(vLocalX, vWorldY - vBaseY\);/.test(body), "噪声坐标锚定雪体（世界 x＋离底高度）");
   assert.ok(!/uTime[^;]*vnoise|vnoise[^;]*uTime/.test(body.replace(/\/\*[\s\S]*?\*\//g, "")), "几何噪声不含 uTime（零逐帧噪声）");
-  assert.ok(/float pack = clamp\(vDensity, 0\.0, 2\.0\) \* 0\.5;/.test(body) && /0\.55 \+ 0\.45 \* pack/.test(body), "压实／湿度进光泽（顶点带 vDensity，缺失＝新雪）");
-  assert.ok(/float sss = \(1\.0 - v\)/.test(body), "柔和次表面散射近似（薄雪透光）");
+  /* SnowFX 5.2：材质改为按「距顶面的绝对深度」分五层（旧版按相对厚度 v 归一化，高丘把色带拉成幕布）——意图不变，钉新文本。 */
+  assert.ok(/float pack = clamp\(vDensity \* 0\.5, 0\.0, 1\.0\);/.test(body) && /0\.55 \+ 0\.45 \* pack/.test(body), "压实／湿度进光泽（顶点带 vDensity，缺失＝新雪）");
+  assert.ok(/snow = mix\(snow, uBotColor, smoothstep\(14\.0, 55\.0, distTop\) \* \(0\.75 \+ 0\.25 \* pack\)\);/.test(body), "压实层按绝对深度出现（≥14px 起、55px 饱和），压实度越高越冷");
+  assert.ok(/snow = mix\(snow, uMidColor, smoothstep\(5\.0, 16\.0, distTop\)\);/.test(body), "松散层按绝对深度过渡，不随丘高拉伸");
+  assert.ok(!/\(vWorldY - vTopY\) \/ max\(thick, 0\.5\)/.test(body), "不再有按相对厚度归一化的色带");
+  assert.ok(/float sss = \(1\.0 - smoothstep\(0\.0, 4\.0, thick\)\)/.test(body), "柔和次表面散射近似（薄雪透光）");
+  assert.ok(/float light = 0\.70 \+ 0\.46 \* ndl;/.test(body) && /vec3 N = normalize\(vec3\(n2\.x, n2\.y, 0\.72\)\);/.test(body), "坡度光照：带 z 分量的近似法线＋方向光，平面也受光、坡面转角逐像素可见");
+  assert.ok(/float contactW = clamp\(thick \* 0\.14, 2\.0, 9\.0\);/.test(body), "接触阴影宽度随厚度（丘体比薄雪宽）");
   assert.ok(/float crystalGlint = step\(0\.965/.test(body), "稀疏微晶反光（哈希稀疏栅格）");
   assert.ok(/mix\(uLook\.z, 0\.985, smoothstep\(0\.0, 2\.5, thick\)\)/.test(body), "薄雪厚雪连续过渡保持");
   assert.ok(/vDensity = aSnowExtra\.y;/.test(api.RAX_SNOW_MESH_VERT_BODY), "顶点第二分量＝密度×压实");

@@ -1037,6 +1037,13 @@ test("V02 矮盒子不算卡片顶沿：不足 40px 的 v4-queue 照旧走胶囊
   assert.equal(r.caps.length, 2, "盒子 672px 宽，超出胶囊微表面的宽度上限，不承载面；两枚胶囊照常");
   assert.equal(r.snap.hardZones.length, 5, "硬保护区：2 枚胶囊＋矮盒＋输入壳＋滚动条");
 });
+/* SnowFX 5.2：伙伴的脚踩在真实雪面上（该列雪面顶＋松雪下陷 ≤2.5px），不再钉在承载面的基线上——
+ * 「在某面上」＝区域对、不高于该面基线、且脚恰好贴着该列雪面顶。面上雪最厚 1.6×24px。 */
+function onSnowFace(sim, b, baseY) {
+  if (!b || b.y > baseY + 1e-6 || b.y < baseY - 24 * 1.6 - 2.5 - 1e-6) return false;
+  const s = sim.surfaceSample(b.region, b.x);
+  return !!s && b.y >= s.top - 1e-6 && b.y <= s.top + 2.5 + 1e-6;
+}
 test("V02 伙伴跟着面走：胶囊出现在面序里时地面上的伙伴不被摆到胶囊顶上；胶囊撤掉后胶囊上的伙伴落回檐面（2026-12-20 隔离实例实测）", () => {
   const ALLOWED_CAP = Object.freeze({ snow: true, pet: true, vehicle: false, snowball: false, snowman: false, maxConcurrentActors: 1 });
   const bare = ledge("L", "L", 1000, 100, { top: 0 });
@@ -1055,7 +1062,7 @@ test("V02 伙伴跟着面走：胶囊出现在面序里时地面上的伙伴不�
   const after = sim.snapshot().buddies;
   for (const old of before.filter((b) => b.region === 1)) {
     const now = after.find((b) => b.id === old.id);
-    assert.ok(now && now.region === 2 && Math.abs(now.y - 140) < 1e-6, `地面上的 ${old.kind} 还在地面（新下标 2），没有被摆到胶囊顶上：` + JSON.stringify(now));
+    assert.ok(now && now.region === 2 && onSnowFace(sim, now, 140), `地面上的 ${old.kind} 还在地面（新下标 2）的雪面上，没有被摆到胶囊顶上：` + JSON.stringify(now));
   }
   for (const old of before.filter((b) => b.region === 0)) {
     const now = after.find((b) => b.id === old.id);
@@ -1065,21 +1072,21 @@ test("V02 伙伴跟着面走：胶囊出现在面序里时地面上的伙伴不�
   const born = makeSim([withChip, capsule, ground], 1000, 140, true);
   step(born, 60);
   const bornFirst = born.snapshot().buddies;
-  const rider = bornFirst.find((b) => b.region === 1 && Math.abs(b.y - 84) < 1e-6);
+  const rider = bornFirst.find((b) => b.region === 1 && onSnowFace(born, b, 84));
   assert.ok(rider, "前提：有伙伴站在胶囊上（下标 1）：" + JSON.stringify(born.snapshot().buddies.map((b) => [b.kind, b.region, b.x, b.y])));
   assert.ok(rider.scale < 1, "胶囊上是小尺寸：" + rider.scale);
   assert.equal(born.setGeometry([bare, ground], { width: 1000, height: 140 }, null), true);
   assert.equal(born.snapshot().buddies.find((b) => b.id === rider.id).region, 0, "几何一换，它的区域立刻指到檐面（不等落地）");
   step(born, 90);
   const landed = born.snapshot().buddies.find((b) => b.id === rider.id);
-  assert.ok(landed && landed.region === 0 && Math.abs(landed.y - 100) < 1e-6, "胶囊撤掉后它落在檐面（下标 0）上：" + JSON.stringify(landed));
+  assert.ok(landed && landed.region === 0 && onSnowFace(born, landed, 100), "胶囊撤掉后它落在檐面（下标 0）的雪面上：" + JSON.stringify(landed));
   assert.ok(Math.abs(landed.scale - 1) < 1e-6, "落回檐面恢复原尺寸：" + landed.scale);
   /* 别的伙伴各回各面：出生在地面上的还在地面（新下标 1），出生在檐面上的还在檐面 */
   for (const b of born.snapshot().buddies) {
     if (b.id === rider.id) continue;
     const origin = bornFirst.find((o) => o.id === b.id);
     if (!origin || origin.region === 1 || origin.falling) continue;
-    assert.ok(b.region === (origin.region === 2 ? 1 : 0) && Math.abs(b.y - (origin.region === 2 ? 140 : 100)) < 1e-6, `出生在${origin.region === 2 ? "地面" : "檐面"}的 ${b.kind} 还在原面：` + JSON.stringify([b.region, b.y]));
+    assert.ok(b.region === (origin.region === 2 ? 1 : 0) && onSnowFace(born, b, origin.region === 2 ? 140 : 100), `出生在${origin.region === 2 ? "地面" : "檐面"}的 ${b.kind} 还在原面：` + JSON.stringify([b.region, b.y]));
   }
 });
 test("V02 伙伴按窗格重锚：站在 B 窗格胶囊上的伙伴，胶囊撤掉后落在 B 窗格自己的檐面上（不是面序里的第一个檐面）", () => {
@@ -1090,13 +1097,13 @@ test("V02 伙伴按窗格重锚：站在 B 窗格胶囊上的伙伴，胶囊撤�
     radii: { tl: 16, tr: 16, br: 16, bl: 16 }, supportSpan: { left: 716, right: 794 }, occluders: [], allowed: ALLOWED_CAP };
   const sim = makeSim([a, capsule, b], 1000, 140, true);
   step(sim, 60);
-  const rider = sim.snapshot().buddies.find((x) => x.region === 1 && Math.abs(x.y - 84) < 1e-6);
+  const rider = sim.snapshot().buddies.find((x) => x.region === 1 && onSnowFace(sim, x, 84));
   assert.ok(rider, "前提：有伙伴出生在 B 窗格的胶囊上：" + JSON.stringify(sim.snapshot().buddies.map((x) => [x.kind, x.region, Math.round(x.x), Math.round(x.y)])));
   assert.equal(sim.setGeometry([a, b], { width: 1000, height: 140 }, null), true);
   assert.equal(sim.snapshot().buddies.find((x) => x.id === rider.id).region, 1, "几何一换，它的区域立刻指到 B 窗格的檐面（新下标 1），不是 A 窗格的（下标 0）");
   step(sim, 90);
   const landed = sim.snapshot().buddies.find((x) => x.id === rider.id);
-  assert.ok(landed && landed.region === 1 && Math.abs(landed.y - 100) < 1e-6, "落在 B 窗格的檐面上：" + JSON.stringify(landed));
+  assert.ok(landed && landed.region === 1 && onSnowFace(sim, landed, 100), "落在 B 窗格的檐面上：" + JSON.stringify(landed));
   assert.ok(landed.x >= 600 && landed.x <= 1000, "还在自己窗格的横向范围里：" + landed.x);
 });
 test("V02 伙伴跳向地面的途中面序变了（檐口与地面之间新插一颗胶囊）：落点面跟着换号，照旧落到地面——不会被旧面号拽回檐面或拽向别处", () => {
@@ -1112,7 +1119,7 @@ test("V02 伙伴跳向地面的途中面序变了（檐口与地面之间新插�
     radii: round, supportSpan: { left: 336, right: 384 }, occluders: [], allowed: ALLOWED_CAP };
   const sim = makeSim([ledgeNow([]), floor], 1200, 400, true);   /* 地面放低到 400：跳下去要飞一秒多，途中有工夫换几何 */
   assert.equal(sim.setBuddyCounts({ buddyPuppy: 1, buddyPenguin: 0, buddyReindeer: 0, buddyGingerbread: 0, buddyPolarBear: 0, buddyElf: 0 }), true, "只留一只小狗");
-  assert.deepEqual(sim.snapshot().buddies.map((b) => [b.region, Math.abs(b.y - 100) < 1e-6]), [[0, true]], "前提：它出生在檐面上");
+  assert.deepEqual(sim.snapshot().buddies.map((b) => [b.region, onSnowFace(sim, b, 100)]), [[0, true]], "前提：它出生在檐面上");
   assert.equal(sim.setGeometry([ledgeNow([ROW]), floor], { width: 1200, height: 400 }, null), true);
   step(sim, 6);
   const air = sim.snapshot().buddies[0];
@@ -1120,7 +1127,7 @@ test("V02 伙伴跳向地面的途中面序变了（檐口与地面之间新插�
   assert.equal(sim.setGeometry([ledgeNow([ROW, LEFT]), sideCap, floor], { width: 1200, height: 400 }, null), true);   /* 左端新插一颗胶囊：檐口还是 0，地面挪到下标 2 */
   /* 落差大了它会开降落伞慢慢飘：等到脚碰到地面雪面为止 */
   let landed = null;
-  step(sim, 60 * 15, () => { const b = sim.snapshot().buddies[0]; if (Math.abs(b.y - 400) < 1e-6) { landed = b; return false; } return true; });
+  step(sim, 60 * 15, () => { const b = sim.snapshot().buddies[0]; if (b.region === 2 && !b.falling && onSnowFace(sim, b, 400)) { landed = b; return false; } return true; });
   assert.ok(landed, "落到地面高度上：" + JSON.stringify(sim.snapshot().buddies[0]));
   assert.equal(landed.region, 2, "落点面跟着面序挪到新下标 2（地面），不是留在 1：" + JSON.stringify(landed));
   assert.ok(Math.abs(landed.x - 964) < 30, "落在原来要去的卡片右侧那段（≈964），没有被旧面号横向拽走：" + landed.x);
@@ -1142,8 +1149,8 @@ test("V02 排队盒子出现又撤掉（真机形态）：读取器的快照直�
       if (i < 150) return true;   /* 头 2.5 秒允许从投影里走出来 */
       for (const b of sim.snapshot().buddies) {
         if (b.region !== ledgeIdx || b.climbing || b.wallSide) continue;
-        if (Math.abs(b.y - oldTop) <= 1.5) parked++;
-        if (Math.abs(b.y - baseY) > 4) continue;
+        if (onSnowFace(sim, b, oldTop)) parked++;
+        if (!onSnowFace(sim, b, baseY) && !(b.falling && Math.abs(b.y - baseY) <= 4)) continue;   /* 站在该高度的雪面上；跳在空中的（±4px）仍算檐面上的样本 */
         samples++;
         if (b.x > 520 - 18 && b.x < 815 + 18) intruders++;   /* 两枚胶囊（520–713、721–815）连成一簇 */
       }
@@ -1266,9 +1273,9 @@ test("V02 檐面两端各只留一个身位：重排后被胶囊行挤出来的�
   let maxOnLedge = 0, intruders = 0, samples = 0;
   step(sim, 60 * 30, (i) => {
     if (i % 5 || i < 60) return true;                                   // 头 1 秒允许挪位与下落
-    const on = sim.snapshot().buddies.filter((b) => b.region === 0 && Math.abs(b.y - 100) <= 1);
+    const on = sim.snapshot().buddies.filter((b) => b.region === 0 && onSnowFace(sim, b, 100));
     maxOnLedge = Math.max(maxOnLedge, on.length);
-    for (const b of on) { if (Math.abs(b.y - 100) > 1) continue; samples++; if (DENSE_CHIPS.some((c) => b.x > c.x - 15 && b.x < c.x + c.width + 15)) intruders++; }   /* 只数站在檐面上的（跳在空中的不算） */
+    for (const b of on) { samples++; if (DENSE_CHIPS.some((c) => b.x > c.x - 15 && b.x < c.x + c.width + 15)) intruders++; }   /* 只数站在檐面上的（跳在空中的不算） */
     return true;
   });
   assert.ok(samples > 100, "采到檐面伙伴样本：" + samples);

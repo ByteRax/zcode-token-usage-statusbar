@@ -673,7 +673,14 @@ test("a full plow trip leaves no old snow and does not erase fresh snow behind t
     assert.ok(finished, "作业在预算内完整走完");
     assert.equal(scene.snapshot().cleansCompleted, 1);
     const led = scene.ledger();
-    assert.ok(led.cleared > initial * 0.2, "至少两成雪量真离场: " + led.cleared.toFixed(0) + "/" + initial.toFixed(0));
+    /* SnowFX 5.2 重钉：卸雪线性排空＋倒到面上（receiveDump 先抬容量再落地），雪不再凭空离场。实测同夹具：
+     * cleared 0、capLoss 6、pile 1994/2000——车道旧雪全部收进斗、在终点边缘堆成雪堆（最高 53px）；
+     * 基线（0ec3d35a）是 cleared 570＋capLoss 512、只剩 918 留在面上。上一版钉的「至少两成真离场」
+     * 量的是「卸到点还剩 29% 记进 cleared」那个漏洞本身，随守恒要求一并退役。
+     * 现在钉：整趟循环里离场＋损耗 ≤5%（规格要求的 0.5% 是账本误差口径，见下）、支出侧不超输入、账本闭合。 */
+    assert.ok(led.cleared <= initial * 0.005, "雪不凭空离场（线性排空后 cleared ≤0.5%）: " + led.cleared.toFixed(1) + "/" + initial.toFixed(0));
+    assert.ok(led.cleared + led.capLoss + led.retireLoss + led.escaped <= initial * 0.05, "整趟循环的离场＋容量损耗 ≤5%: " + (led.cleared + led.capLoss + led.retireLoss + led.escaped).toFixed(1) + "/" + initial.toFixed(0));
+    assert.ok(led.pile >= initial * 0.9, "收进的雪回到了面上（终点边缘雪堆）: pile=" + led.pile.toFixed(0) + "/" + initial.toFixed(0));
     assert.ok(led.cleared + led.pile + led.capLoss + led.retireLoss + led.escaped <= initial + (fresh ? 30 : 0) + 1e-6, "支出侧不超输入（守恒上界）");
     assert.ok(Math.abs(led.error) < 0.001 * Math.max(1, led.input), "账本闭合: " + led.error.toExponential(2));
     if (fresh) {

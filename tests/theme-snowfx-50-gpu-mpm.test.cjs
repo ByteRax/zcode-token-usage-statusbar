@@ -6,7 +6,8 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { loadFragments } = require('./helpers/theme-pack-load.cjs');
 
-const ctx = loadFragments(['19-gpu-mpm.js']);
+/* SnowFX 5.2：粒子布局的事实源在 17（ZU_MPM_PARTICLE_F），19 引用它——装载时 17 必须在前（与包内名序一致）。 */
+const ctx = loadFragments(['17-mpm-solver.js', '19-gpu-mpm.js']);
 
 test('GPU MPM 工厂：参数校验与无 WebGPU 环境的有界失败', async () => {
   assert.throws(() => ctx.zuGpuMpmCreate({}));

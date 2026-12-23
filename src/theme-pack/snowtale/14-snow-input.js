@@ -2,7 +2,8 @@
 
 /* 宿主控件守卫（SnowFX v2 · I01）：按下／悬停落在这类元素上时一律不触发场景抓取（礼物、伙伴、树、雪人、
  * 滚雪），中文输入法、选区与复制、拖附件、发送／停止、弹窗、滚动条与全部 ARIA 控件都在其中。只做 closest
- * 选择器匹配，不读节点内容；选择器不合法时保守地当作宿主控件（放行给宿主）。 */
+ * 选择器匹配，不读节点内容；选择器不合法时保守地当作宿主控件（放行给宿主）。
+ * SnowFX 5.2 起唯一的例外：压在看得见的雪球球身内仍抓球（用户真机反馈：球停在输入框下沿时拖不动），见 zuSnowCreateInput。 */
 var ZU_SNOW_HOST_CONTROLS = [
   "button", "input", "textarea", "select", "label", "summary", "option", "dialog", "img", "video", "audio", "iframe",
   "a[href]", "[contenteditable]:not([contenteditable=false])", "[tabindex]:not([tabindex=\"-1\"])", "[draggable=true]",
@@ -37,12 +38,59 @@ function zuSnowCreateInput(opts) {
     }
   }
   function endBallDrag() {
+    disarmClickSwallowSoon();
     if (!ballDrag) return;
     var id = ballDrag.id;
     ballDrag = null;
     if (typeof opts.simulation.releaseBall === "function") {
       try { opts.simulation.releaseBall(id, false); } catch (e) { }
     }
+  }
+  /* SnowFX 5.2（真机反馈：球停在输入框下沿、球身压在工具栏按钮上时拖不动）：指针落在宿主控件上时，按在看得见的
+   * 球身内也抓球（球身之外照旧放行给宿主）。pointerdown 被 preventDefault 后宿主按钮在松手时仍会收到 click——
+   * 抓球那一下的 click 用 window 捕获期的一次性监听吞掉；抓取结束（抬起／取消／失焦／失效）后撤销，兜底 2 秒。
+   * 只吞 click，不动其它事件；撤销后不留监听。 */
+  var swallow = null;
+  function onSwallowedClick(event) {
+    if (!swallow || !swallow.armed) return;
+    swallow.armed = false;
+    try { event.stopPropagation(); } catch (e) { }
+    if (event.cancelable) event.preventDefault();
+    disarmClickSwallowSoon();
+  }
+  function armClickSwallow() {
+    /* 重新装上＝新的一次抓取：续期次数从头数（上一次抓取用掉的不带过来，收口审查第三轮）。 */
+    if (swallow) { swallow.armed = true; swallow.drag = ballDrag; swallow.renewals = 0; return; }
+    swallow = { armed: true, timer: null, delay: 0, drag: ballDrag, renewals: 0 };
+    try { opts.window.addEventListener("click", onSwallowedClick, true); } catch (e) { swallow = null; return; }
+    if (res) res.add("listeners", 1);
+    disarmClickSwallowSoon(2000);
+  }
+  function disarmClickSwallowNow() {
+    if (!swallow) return;
+    if (swallow.timer !== null) { try { opts.window.clearTimeout(swallow.timer); } catch (e) { } }
+    swallow = null;
+    try { opts.window.removeEventListener("click", onSwallowedClick, true); } catch (e) { }
+    if (res) res.add("listeners", -1);
+  }
+  /* 已排的撤销只会提前、不会推后：抬起后的那一个 click 在同一个任务里就到，下一个宏任务再拆监听。 */
+  function disarmClickSwallowSoon(delay) {
+    if (!swallow) return;
+    var wait = delay === undefined ? 0 : delay;
+    if (swallow.timer !== null && swallow.delay <= wait) return;
+    if (swallow.timer !== null) { try { opts.window.clearTimeout(swallow.timer); } catch (e) { } }
+    try {
+      swallow.timer = opts.window.setTimeout(function () {
+        if (!swallow) return;
+        swallow.timer = null;
+        /* 兜底到点时抓取还在进行（按住球不放超过 2 秒）：不拆，续期——松手那一下的 click 仍要吞。
+         * 只认同一次抓取、最多续 15 次（30 秒）：抬起事件若被宿主中间层截走，球会跟手不放（既有问题），
+         * 续期不能因此无限进行，否则之后任意一处无关 click 都会被吞一次（收口审查第二轮 R3）。 */
+        if (ballDrag && ballDrag === swallow.drag && swallow.renewals < 15) { swallow.renewals++; disarmClickSwallowSoon(2000); return; }
+        disarmClickSwallowNow();
+      }, wait);
+      swallow.delay = wait;
+    } catch (e) { disarmClickSwallowNow(); }   /* 没有 setTimeout 的夹具：当场拆掉，不留监听 */
   }
   function endSnowDrag() {
     if (!snowDrag) return;
@@ -88,20 +136,34 @@ function zuSnowCreateInput(opts) {
     if (typeof opts.simulation.pointerPulse === "function") {
       try { opts.simulation.pointerPulse(event.clientX, event.clientY, vx * 0.25, vy * 0.25); } catch (e) { }
     }
-    /* Living Snow World（goal 8.3）：高速扫过雪面时的受控侵蚀——表层薄薄一层被风带走（模拟侧
-     * 走 retired 记账，纯视觉粒子不回填质量）。命中判定用统一采样面；只在雪面上空 ≤30px 掠过时生效。 */
-    if (Math.abs(vx) > 1800 && typeof opts.simulation.surfaceSample === "function" && typeof opts.simulation.erodeSnow === "function") {
+    /* Living Snow World（goal 8.3 → SnowFX 5.2 第十二节 A）：扫过雪面改变地形——中速起浅沟、快速侵蚀并卷起雪粉，
+     * 带走的雪一部分堆到下风侧（windScour 按速度分档、质量守恒）。带符号的 vx 一并传进去：堆积分清下风侧。
+     * 命中判定用统一采样面；只在雪面上空 ≤30px 掠过时生效。 */
+    var wSpeed = Math.abs(vx), wFrom = wind.x - vx * dt, wTo = wind.x;   /* 这一拍扫过的线段 */
+    /* SnowFX 5.2（第二轮审查）：指针落在宿主控件（消息、按钮、输入框）上时不做扫风「侵蚀」——与挖沟路径同一道守卫；
+     * 风本身照采（设置写的就是「扫过输入框也出风」，F12 契约）。判定只在真要侵蚀的快扫那一拍才做：
+     * closest 要过三十多个选择器，不在每个 pointermove 上扫 DOM。 */
+    if (wSpeed > 600 && typeof opts.simulation.surfaceSample === "function" && typeof opts.simulation.windScour === "function" &&
+        !(typeof zuSnowIsHostControl === "function" && zuSnowIsHostControl(event.target))) {
+      var wHit = false;
       for (var wi = 0; wi < surfaces.length; wi++) {
         var ws = surfaces[wi], wr = ws && ws.rect;
         if (!wr || ws.kind === "capsule" || (ws.allowed && ws.allowed.snow === false)) continue;
-        if (event.clientX < wr.x || event.clientX >= wr.x + wr.width) continue;
-        var wSample = null;
-        try { wSample = opts.simulation.surfaceSample(wi, event.clientX); } catch (e) { }
-        if (!wSample) continue;
-        if (event.clientY >= wSample.top - 30 && event.clientY <= wSample.floor) {
-          try { opts.simulation.erodeSnow(wi, event.clientX, Math.min(20, 6 + Math.abs(vx) / 300)); } catch (e) { }
-          break;
+        /* 80ms 一拍之间鼠标可能跨过一两百像素：沿线段每 16px 补一个采样点（最多 12 个），
+         * 快扫留下的沟才是连续的一道，而不是只在终点挖一个坑。 */
+        var wStep = wTo >= wFrom ? 16 : -16, wHits = 0;
+        for (var sx = wTo; wHits < 12 && (wStep > 0 ? sx >= wFrom : sx <= wFrom); sx -= wStep, wHits++) {
+          if (sx < wr.x || sx >= wr.x + wr.width) continue;
+          var wSample = null;
+          try { wSample = opts.simulation.surfaceSample(wi, sx); } catch (e) { }
+          if (!wSample) continue;
+          if (event.clientY >= wSample.top - 30 && event.clientY <= wSample.floor) {
+            try { opts.simulation.windScour(wi, sx, vx, wSpeed); wHit = true; } catch (e) { }
+          }
         }
+        /* 多个承载面（输入框檐面＋地面）：这一面确有采样命中才收工，否则接着看下一个面。此前无条件 break，
+         * 只有列表里第一个合格的面会被侵蚀——真实宿主里地面与檐面必有一个面扫不动（收口审查第二轮 R3）。 */
+        if (wHit) break;
       }
     }
   }
@@ -170,6 +232,7 @@ function zuSnowCreateInput(opts) {
   }
   /* 挂载态、失效订阅与挂起态都不动——updateSurfaces 靠它原地重建。 */
   function teardown() {
+    disarmClickSwallowNow();
     end(false); endBuddyDrag(); endTreeDrag(); endSnowDrag(); endBallDrag(); endGiftDrag(); digDrag = null; disarmMenuKeys();
     while (bindings.length) { var item = bindings.pop(); try { item[0].removeEventListener(item[1], item[2]); } catch (e) { } if (res) res.add("listeners", -1); }
     while (handles.length) { try { handles.pop().remove(); } catch (e) { } }
@@ -211,9 +274,27 @@ function zuSnowCreateInput(opts) {
       var isHostControl = zuSnowIsHostControl;
       if (typeof opts.simulation.grabBuddy === "function") {
         listen(opts.document, "pointerdown", function (event) {
-          if (!allowed() || active || buddyDrag || ballDrag || giftDrag || event.button !== 0 || isHostControl(event.target) ||
+          /* 抓取还在，同一个指针又按下＝上一次的抬起丢了（球会跟手不放，既有问题）。记下：这次按下之后的抬起不是球的松手，
+           * 续期到顶也不装回吞 click 的监听——那一下 click 是给宿主的（收口审查终审）。 */
+          if (ballDrag && event.pointerId === ballDrag.pointer) ballDrag.orphan = true;
+          if (!allowed() || active || buddyDrag || ballDrag || giftDrag || event.button !== 0 ||
               !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
           var x = event.clientX, y = event.clientY;
+          /* SnowFX 5.2（真机反馈：球停在输入框下沿、球身压在工具栏按钮上时拖不动）：指针落在宿主控件上时，只有压在
+           * 看得见的球身内（绘制半径，不含 r+8 的光环；控件背后与卡片内部的球不算）才抓球——控件上其余按下照旧放行给
+           * 宿主，礼物／篝火／伙伴／树／雪人／挖雪在宿主控件上仍然一律不触发（I01 守卫不变）。 */
+          if (isHostControl(event.target)) {
+            /* 本层自己的句柄（⋯ 菜单按钮与菜单项也是 <button>）不算宿主控件上的按下：交给它们自己的监听，
+             * 球身停在它们后面也不抢（同 Esc 的放行口径）。 */
+            if (handles.indexOf(event.target) >= 0) return;
+            var overId = typeof opts.simulation.grabBallAt === "function" ? opts.simulation.grabBallAt(x, y, true) : null;
+            if (overId === null) return;
+            ballDrag = { id: overId, pointer: event.pointerId, samples: [], onControl: true };
+            sample(ballDrag, event);
+            armClickSwallow();
+            if (event.cancelable) event.preventDefault();
+            return;
+          }
           /* 雪球最先判（雪景 1.2.5）：命中是贴着球身的一圈，最窄——球画在树／礼物／伙伴后面，按到露出来的球身就抓球。 */
           if (typeof opts.simulation.grabBallAt === "function") {
             var ballId = opts.simulation.grabBallAt(x, y);
@@ -277,7 +358,7 @@ function zuSnowCreateInput(opts) {
               var dgSample = null;
               try { dgSample = opts.simulation.surfaceSample(dgi, x); } catch (e) { }
               if (!dgSample || y < dgSample.top - 14 || y >= dgSample.floor) continue;
-              digDrag = { region: dgi, pointer: event.pointerId, lastX: x, armed: false };
+              digDrag = { region: dgi, pointer: event.pointerId, lastX: x, armed: false, x0: x, y0: event.clientY, t0: event.timeStamp || 0 };   /* SnowFX 5.2：记按下时刻与位置——没拖动就松手＝点坑 */
               if (event.cancelable) event.preventDefault();
               return;
             }
@@ -331,7 +412,13 @@ function zuSnowCreateInput(opts) {
         listen(opts.document, "pointerup", function (event) {
           if (ballDrag) {
             if (event.pointerId !== ballDrag.pointer) return;
-            var held = ballDrag; ballDrag = null;
+            var held = ballDrag;
+            /* 控件上起的抓取、续期到顶（按住超过 30 秒）后才松手：监听已被拆，装回这一个 click——上限只管「抬起事件丢了」，
+             * 不该让按得久的用户一松手就误触球底下的按钮（收口审查第三轮）。抬起确实丢了（之后同一个指针又按下过）就不装回。
+             * 装回后照旧下一个宏任务拆。 */
+            if (held.onControl && !held.orphan && (!swallow || !swallow.armed)) armClickSwallow();
+            ballDrag = null;
+            disarmClickSwallowSoon();
             sample(held, event);
             if (typeof opts.simulation.releaseBall === "function") opts.simulation.releaseBall(held.id, false);
             if (!allowed() || typeof opts.simulation.throwBall !== "function") return;
@@ -366,7 +453,14 @@ function zuSnowCreateInput(opts) {
           }
           if (digDrag) {
             if (event.pointerId !== digDrag.pointer) return;
+            /* SnowFX 5.2（第十二节 B）：按住没动、600ms 内松手＝点击松雪出小坑（坑里的雪堆到两侧，质量守恒）；
+             * 拖过（挖沟）或按太久才松不算点击。「没动」横竖都算：只看横向时，竖着拖很远再松手也会被当成点击（第二轮审查）。 */
+            var poke = digDrag;
             digDrag = null;
+            if (!poke.armed && allowed() && typeof opts.simulation.pokeSnow === "function" &&
+                (event.timeStamp || 0) - poke.t0 <= 600 && Math.abs(event.clientX - poke.x0) <= 5 && Math.abs(event.clientY - poke.y0) <= 5) {
+              try { opts.simulation.pokeSnow(poke.region, poke.x0); } catch (e) { }
+            }
             return;
           }
           if (!buddyDrag || event.pointerId !== buddyDrag.pointer) return;
