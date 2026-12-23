@@ -11801,8 +11801,119 @@ def _speed_segments(con, sid, covers=frozenset()):
     return [dict(segment) for segment in value]
 
 
-def _session_snapshot(con, sid, cfg):
-    """单个会话的完整快照（最新会话与 recent 列表共用一份结构）。"""
+# ---------------------------------------------------------------------------
+# Issue #1049：完整会话行的重块（sub / agentUsage）按「会话族数据变没变」缓存。
+# 流式期泵每 1.5~3s 拉一帧；最近池里的完整行（force + latest + 最近活跃）原先每帧无条件
+# 重算子代理聚合、子代理行扫描与 agentUsage 装配，成本随子代理数线性增长（报告者 316 个
+# 子代理的历史会话单行 1.36s），而其中只有当前显示的会话在变。渲染端从不显示非 force 行，
+# 闲置行的重块每帧重建纯属浪费。缓存只省计算，任何命中帧与冷算帧逐字节相同。
+# 进程内状态，不落盘、不进 CLI / MCP 输出契约；内存库 / 桩连接（取不到库身份）每次真算。
+# ---------------------------------------------------------------------------
+_HEAVY_CACHE = {}            # (库身份, sid) → {"stamp", "at", "val", "live", "rev"}
+_HEAVY_CACHE_MAX = 64
+
+
+def _heavy_stamp(con, sid, covers):
+    """重块变更戳（None = 不缓存，调用方每次真算）。
+
+    组成：本会话增量修订 (epoch, sess_rev)——session_usage / 会话均速 / 耗时均值与它同键，
+    它变了重块的主分区就得跟着变；首块规则键（与 _turn_state_version 同款）；价表代
+    （费用随之变）；会话族四张表的行号水位——model_usage / tool_usage 取「本会话 + 直系
+    子会话」，turn_usage / part 只取本会话（子会话行不进 last_turn，Agent 工具 part 只挂在
+    父会话）。行号只在插入时分配：族内任何新行必抬高水位；原地改写与删行看不见，由
+    _WM_MAX_AGE_MS 兜底重算与轻量输入内容比对兜住。四条子查询都走 (session_id, …) /
+    parent_id 索引，本机 41 个子代理的会话实测合计约 1.2ms（对照重块 180ms）。
+    任何查询失败返回 None（fail-closed 向重算）。"""
+    try:
+        st = _incr_get(con)
+        if st is None or not st.sess_rev_complete:
+            return None
+        try:
+            cover_key = (tuple(sorted(covers.by_model.items())),
+                         tuple(sorted(covers.by_provider)), tuple(sorted(covers.heterogeneous)))
+        except AttributeError:
+            cover_key = tuple(sorted(covers))
+        row = con.execute(
+            """select
+                 (select max(rowid) from model_usage
+                   where session_id=? or session_id in (select id from session where parent_id=?)),
+                 (select max(rowid) from tool_usage
+                   where session_id=? or session_id in (select id from session where parent_id=?)),
+                 (select max(rowid) from turn_usage where session_id=?),
+                 (select max(rowid) from part where session_id=?)""",
+            (sid, sid, sid, sid, sid, sid)).fetchone()
+    except (sqlite3.Error, AttributeError, TypeError, ValueError, IndexError):
+        return None
+    if row is None:
+        return None
+    return (st.epoch, st.sess_rev.get(sid, 0), cover_key, _speed_pricing_gen(),
+            row[0], row[1], row[2], row[3])
+
+
+def _heavy_refresh_running(val, now_ms):
+    """「运行中」是时间量，不入缓存：命中时按各子代理 last 时刻现算（口径与建块时相同：
+    30s 内有完成即运行中）。标记只会由亮转灭——再亮必有新行、必走重建；所以整体已灭就
+    不必逐项看。有翻转就换新对象（对象身份即修订号，规则 27 同款：翻转后的帧必须重新
+    下发），无翻转沿用原对象。agentUsage 块不含时间量，不动。"""
+    sub = val["sub"]
+    if not sub.get("active"):
+        return val
+    items = sub.get("list") or []
+    fresh = None
+    for i, it in enumerate(items):
+        flag = bool(it.get("last") and now_ms - it["last"] < 30000)
+        if flag != it.get("active"):
+            if fresh is None:
+                fresh = list(items)
+            fresh[i] = dict(it, active=flag)
+    if fresh is None:
+        return val
+    return dict(val, sub=dict(sub, list=fresh, active=any(it["active"] for it in fresh)))
+
+
+def _cached_heavy(con, sid, covers, build, live):
+    """返回 ({"sub", "agentUsage"}, 修订号或 None)。
+
+    命中条件四条全成立才复用上一帧的重块对象（不发子代理聚合 SQL）：
+      ① 变更戳相等（_heavy_stamp）；
+      ② 距建块不足 _WM_MAX_AGE_MS（兜底重算，盖住行号水位看不见的原地改写）；
+      ③ 轻量输入内容相等——last_turn / 会话用量 / 会话均速 / 模型费用 / 供应商集合 / 起止
+         时刻：agentUsage 内嵌这些值，缓存住的块必须与本帧行上的同源字段逐值一致，
+         否则「本轮」格与 tooltip 会各说各话；
+      ④ 取得到库身份（内存库 / 桩连接每次真算，与改前一致）。
+    修订号随建块分配（进程内唯一），只在该会话的重块对象被复用时保持不变；未入缓存的
+    重块修订号为 None（调用方不下发省略标记）。缓存超过 _HEAVY_CACHE_MAX 条整体清空
+    （同 _SESS_CACHE 纪律：只损失缓存，不损正确性）。"""
+    if _db_cache_key(con) is None:
+        sub, agent_usage = build()
+        return {"sub": sub, "agentUsage": agent_usage}, None
+    now = int(time.time() * 1000)
+    stamp = _heavy_stamp(con, sid, covers)
+    key = (_db_cache_key(con), sid)
+    hit = _HEAVY_CACHE.get(key) if stamp is not None else None
+    if (hit is not None and hit["stamp"] == stamp and now - hit["at"] < _WM_MAX_AGE_MS
+            and hit["live"] == live):
+        val = _heavy_refresh_running(hit["val"], now)
+        hit["val"] = val
+        return val, hit["rev"]
+    sub, agent_usage = build()
+    val = {"sub": sub, "agentUsage": agent_usage}
+    rev = None
+    if stamp is not None:
+        if len(_HEAVY_CACHE) > _HEAVY_CACHE_MAX:
+            _HEAVY_CACHE.clear()   # 保险防膨胀：清空只损失缓存，不损正确性
+        rev = _rev_new("heavy", None)
+        _HEAVY_CACHE[key] = {"stamp": stamp, "at": now, "val": val, "live": live, "rev": rev}
+    return val, rev
+
+
+def _session_snapshot(con, sid, cfg, heavy=None):
+    """单个会话的完整快照（最新会话与 recent 列表共用一份结构）。
+
+    heavy（issue #1049，仅 serve 常驻链传入）：{sid: 主进程已持有的重块修订号}。None = 协议
+    关闭，输出与旧实现逐字节一致；给值（空对象也算）时行尾追加 heavy_rev，本会话修订号
+    与 heavy[sid] 相等则省略 sub / agentUsage 两个重块（主进程回填）。轻量行 / 空行 /
+    远端行不经本函数。"""
     scope = _FRAME_CONTEXT.get()
     srows_map = scope[3].get("session_rows") if (scope is not None and scope[0] is con) else None
     if srows_map is not None and sid in srows_map:
@@ -12117,152 +12228,6 @@ def _session_snapshot(con, sid, cfg):
     lr = (latest_at,)
     active = bool(lr and lr[0] and int(time.time() * 1000) - lr[0] < SESSION_TIMEOUT_MS)
     rate = _last_valid_rate(con, sid, last, covers, is_child=is_child)
-    has_ch_checked = scope[3].get("has_children_checked") if (scope is not None and scope[0] is con) else None
-    has_ch_set = scope[3].get("has_children") if (scope is not None and scope[0] is con) else None
-    if has_ch_checked is not None and sid in has_ch_checked and sid not in has_ch_set:
-        sub_rows = []
-    else:
-        sub_rows = con.execute(
-            """select m.session_id, coalesce(m.agent,''), coalesce(s2.title,''), count(*),
-                      coalesce(sum(m.computed_total_tokens),0),
-                      coalesce(sum(m.input_tokens),0), coalesce(sum(m.output_tokens),0),
-                      coalesce(sum(m.cache_read_input_tokens),0), coalesce(sum(m.reasoning_tokens),0),
-                      coalesce(sum(m.cache_creation_input_tokens),0), max(m.completed_at), s2.time_created,
-                      min(m.started_at),
-                      coalesce(sum(m.tool_call_count),0), coalesce(sum(m.retry_count),0),
-                      coalesce(te.err,0)
-               from model_usage m join session s2 on m.session_id = s2.id
-               left join (select tu.session_id, count(*) as err from tool_usage tu
-                           where tu.status='error'
-                             and tu.session_id in (select id from session where parent_id=?)
-                           group by tu.session_id) te on te.session_id=m.session_id
-               where m.query_source in ('subagent','workflow_child') and s2.parent_id=? and m.status='completed'
-                 and m.session_id in (select id from session where parent_id=?)
-               group by m.session_id order by max(m.completed_at) desc""",
-            (sid, sid, sid),
-        ).fetchall()
-    # 子代理任务名：Agent 工具调用 part 的 input.description（与右侧"子智能体目录"面板同源）。
-    # 主关联用官方回执：完成后 part.state.output 尾部带 "agentId: agent_xxx" 行，
-    # 子会话 id 即 "sess_subagent_"+agentId（客户端自己的硬关联，无歧义）。
-    # 兜底只给运行中尚未出现回执的条目：prompt 前缀匹配且候选唯一才绑（同前缀多候选宁可
-    # 无名，不做时间猜测——历史 part 不带 childSessionId，时间最近邻存在错位风险）。
-    sub_tasks = _sub_agent_tasks_hot(con, sid) if sub_rows else {}
-    # 子代理已完成段速率（v97）：每子会话 Σ有效 output / Σ有效生成窗口的加权平均，
-    # 口径与 _turn_rate 完全一致（first_token_at 缺失即无窗、含思考段窗口用 started_at）；
-    # 无效段不进分母。运行中的请求未入库，这里只有已完成段。
-    sub_gen = {}
-    # v375 子代理逐模型速度：汇总按模型、单任务按 (子会话, 模型) 两粒度累加，
-    # 数据源与 sub_gen 同（已完成 subagent/workflow_child 行），供模型明细平均速度列。
-    sub_model_gen = {}
-    sub_sid_model_gen = {}
-    # v304 子代理级耗时/轮数聚合（子代理面板四行 KPI 第三行）：按子会话累加
-    # duration/ttft 分量（avg 口径同 v300 会话：>0 样本过滤）与 Σduration（总耗时，
-    # 全部 completed 行）+ distinct turn_id（请求轮数，轮=turn_id 分组）。全部在既有
-    # sub_gen 扫描内顺带完成，零额外查询；旧快照缺字段消费端按 >0 门控降级。
-    sub_timing = {}
-    # 3.2（Issue #862，审查 R1-MINOR-2）：逐行模型费用行（与父级汇总同 query_source
-    # 过滤）——轮分区模型明细不再经 _sub_models_cost_rows 混入子会话自身的
-    # compact/main_turn 行；零新增查询（既有扫描加 4 列）。
-    scan_model_rows = {}
-    if sub_rows:
-        for r in con.execute(
-            """select m.session_id, m.output_tokens, m.first_token_at, m.completed_at,
-                      m.started_at, m.reasoning_tokens, m.model_id, m.provider_id,
-                      m.duration_ms, m.time_to_first_token_ms, m.turn_id,
-                      m.input_tokens, m.cache_read_input_tokens,
-                      m.cache_creation_input_tokens, m.computed_total_tokens
-               from model_usage m join session s2 on m.session_id = s2.id
-               where m.query_source in ('subagent','workflow_child') and s2.parent_id=? and m.status='completed'""",
-            (sid,),
-        ):
-            scan_model_rows.setdefault(r["session_id"], []).append(
-                (r["model_id"] or "", r["provider_id"] or "", 1,
-                 r["computed_total_tokens"] or 0, r["input_tokens"] or 0,
-                 r["output_tokens"] or 0, r["cache_read_input_tokens"] or 0,
-                 r["cache_creation_input_tokens"] or 0))
-            g = sub_gen.setdefault(r["session_id"], [0, 0])
-            tokens = r["output_tokens"] or 0
-            gen_ms = _row_gen_ms(r, covers)
-            if tokens > 0 and gen_ms and _TPS_MIN_GEN_MS <= gen_ms < _TPS_MAX_GEN_MS:
-                g[0] += tokens
-                g[1] += gen_ms
-                mkey = (r["model_id"] or "").lower()
-                sm = sub_model_gen.setdefault(mkey, [0, 0])
-                sm[0] += tokens
-                sm[1] += gen_ms
-                ssm = sub_sid_model_gen.setdefault((r["session_id"], mkey), [0, 0])
-                ssm[0] += tokens
-                ssm[1] += gen_ms
-            t = sub_timing.setdefault(r["session_id"], [0, 0, 0, 0, 0, set()])
-            t[0] += r["duration_ms"] or 0
-            if (r["duration_ms"] or 0) > 0:
-                t[1] += r["duration_ms"]
-                t[2] += 1
-            if (r["time_to_first_token_ms"] or 0) > 0:
-                t[3] += r["time_to_first_token_ms"]
-                t[4] += 1
-            t[5].add(r["turn_id"])
-    now_ms = int(time.time() * 1000)
-    # v304 汇总级耗时/轮数（子代理面板四行 KPI）：全部子代理行聚合（>0 样本过滤同
-    # 会话口径；轮数=session+turn 组合去重求和；sessions=子会话去重数由 list 长度
-    # 承载不下发）。无子代理时全 0，消费端按 >0 门控降级。
-    sub_turns = sum(len(t[5]) for t in sub_timing.values())
-    sub_dur_ms = sum(t[0] for t in sub_timing.values())
-    sub_dur_n = sum(t[2] for t in sub_timing.values())
-    sub_dur_pos = sum(t[1] for t in sub_timing.values())
-    sub_ttft_n = sum(t[4] for t in sub_timing.values())
-    sub_ttft_pos = sum(t[3] for t in sub_timing.values())
-    sub_avg_dur = round(sub_dur_pos / sub_dur_n) if sub_dur_n else 0
-    sub_avg_ttft = round(sub_ttft_pos / sub_ttft_n) if sub_ttft_n else 0
-    child_prov = {}   # 3.2：子分区供应商统计（combined 供应商数按集合去重用）
-    if sub_rows:
-        sub_models, sub_cost = _scope_models_cost(
-            con, "query_source in ('subagent','workflow_child') and session_id in (select id from session where parent_id=?)", (sid,),
-            sub_model_gen, prov_out=child_prov)
-    else:
-        sub_models, sub_cost = (_models_cost_from_rows([], sub_model_gen)
-                                if _pricing is not None else (None, None))
-    # WP5.2：逐任务模型/费用批取（原循环每任务一条 GROUP BY，改为按片 IN 查询）
-    if sub_rows:
-        sub_cost_rows, sub_cost_failed = _sub_models_cost_rows(con, [r[0] for r in sub_rows])
-    else:
-        sub_cost_rows, sub_cost_failed = {}, set()
-    # 每任务只取本会话速率桶，避免 _sub_item 重扫完整父级映射。
-    sub_model_gen_by_sid = _bucket_sub_model_gen(sub_sid_model_gen)
-    # 旧路径给每个任务传同一个平面映射：当前任务无有效速率、但同父任务有其它有效速率时，
-    # 明细仍写 avg_tps=0；只有整张父级速率表为空时才省略该字段，保留这一边界语义。
-    sub_has_any_model_rate = bool(sub_sid_model_gen)
-    sub = {
-        "requests": sum(r[3] for r in sub_rows),
-        "total": sum(r[4] for r in sub_rows),
-        "input": sum(r[5] for r in sub_rows),
-        "output": sum(r[6] for r in sub_rows),
-        "cache_read": sum(r[7] for r in sub_rows),
-        "reasoning": sum(r[8] for r in sub_rows),
-        "cache_write": sum(r[9] for r in sub_rows),
-        "active": any(r[10] and now_ms - r[10] < 30000 for r in sub_rows),
-        "rate_avg": _rated_tps(sum(g[0] for g in sub_gen.values()),
-                               sum(g[1] for g in sub_gen.values())),
-        # v304 汇总级耗时/轮数（见上方 sub_timing 聚合注释）
-        "turns": sub_turns,
-        "avg_duration_ms": sub_avg_dur,
-        "avg_ttft_ms": sub_avg_ttft,
-        "duration_ms": sub_dur_ms,
-        # v202 子代理群的预估费用与模型明细（可选增强字段，缺失省略）
-        **({"cost_usd": sub_cost} if sub_cost is not None else {}),
-        **({"models": sub_models} if sub_models else {}),
-        # WP5.2：逐任务模型/费用批取——N 条单会话 GROUP BY 合并为 ≤⌈N/500⌉ 条 IN 查询
-        # （行序与逐任务查询一致，见 _sub_models_cost_rows），条目输出逐字段不变；
-        # 某片失败仅该片回退逐任务路径，单任务隔离语义保持。防御：批里没有该会话的
-        # 分组行时传空行列表走同一后处理（sub_rows 只含已有完成行的任务，正常不会走到）。
-        "list": [
-            _sub_item(con, r, sub_tasks, sub_gen, sub_timing,
-                      (sub_model_gen_by_sid.get(r[0], {}) if sub_has_any_model_rate else None),
-                      cost_rows=None if r[0] in sub_cost_failed
-                      else sub_cost_rows.get(r[0], []))
-            for r in sub_rows
-        ],
-    }
     # 工具调用明细（tool_usage 表，本会话按工具分组；status=running 的行不计入）
     tools_map = scope[3].get("tool_rows") if (scope is not None and scope[0] is con) else None
     if tools_map is not None and sid in tools_map:
@@ -12304,22 +12269,179 @@ def _session_snapshot(con, sid, cfg):
                 "select coalesce(model_id,''), coalesce(provider_id,'') from model_usage"
                 " where session_id=? and status='completed' group by 1, 2", (sid,)):
             main_prov_sets.setdefault((r[0] or "").lower(), set()).add(r[1] or "")
-    # ---- Issue #862 主+子代理统一用量（Usage Inspector 3.2）----
-    # 会话合并零新增 SQL（M=既有 session_usage、C=既有 sub 扫描内存结构）；
-    # 轮归属走权威链（part.metadata.childSessionId|agentId 回执 → part.callID =
-    # tool_usage.tool_call_id → tool_usage.turn_id），复用冲突只作未确认候选。
-    # 装配异常不拖垮快照：消费端按缺块走旧主统计（honest legacy 降级）。
-    try:
-        cand, link_cap = _agent_turn_links_hot(con, sid)
-        agent_usage = _agent_usage_build(
-            u, sess_av, sess_rate, sess_prov, models, sess_cost,
-            lt, started_ms, latest_at, sub_rows, sub_turns,
-            sub_gen, sub_timing, sub_cost_rows, sub_sid_model_gen,
-            _models_cost_from_rows, cand, link_cap, scan_model_rows,
-            sess_tool_errors=tools["errors"], main_prov_sets=main_prov_sets)
-    except Exception:
-        agent_usage = None
-    return {
+    # issue #1049：子代理聚合 / 子代理行扫描 / agentUsage 装配是完整行里最贵的一段，且只随
+    # 会话族的数据变化。收进 build_heavy 交给 _cached_heavy：数据没变的帧复用上一帧的重块对象，
+    # 只有当前显示且在写的会话每帧真算。工具明细 / 模型费用 / 供应商集合仍每帧现算。
+    def build_heavy():
+        has_ch_checked = scope[3].get("has_children_checked") if (scope is not None and scope[0] is con) else None
+        has_ch_set = scope[3].get("has_children") if (scope is not None and scope[0] is con) else None
+        if has_ch_checked is not None and sid in has_ch_checked and sid not in has_ch_set:
+            sub_rows = []
+        else:
+            sub_rows = con.execute(
+                """select m.session_id, coalesce(m.agent,''), coalesce(s2.title,''), count(*),
+                          coalesce(sum(m.computed_total_tokens),0),
+                          coalesce(sum(m.input_tokens),0), coalesce(sum(m.output_tokens),0),
+                          coalesce(sum(m.cache_read_input_tokens),0), coalesce(sum(m.reasoning_tokens),0),
+                          coalesce(sum(m.cache_creation_input_tokens),0), max(m.completed_at), s2.time_created,
+                          min(m.started_at),
+                          coalesce(sum(m.tool_call_count),0), coalesce(sum(m.retry_count),0),
+                          coalesce(te.err,0)
+                   from model_usage m join session s2 on m.session_id = s2.id
+                   left join (select tu.session_id, count(*) as err from tool_usage tu
+                               where tu.status='error'
+                                 and tu.session_id in (select id from session where parent_id=?)
+                               group by tu.session_id) te on te.session_id=m.session_id
+                   where m.query_source in ('subagent','workflow_child') and s2.parent_id=? and m.status='completed'
+                     and m.session_id in (select id from session where parent_id=?)
+                   group by m.session_id order by max(m.completed_at) desc""",
+                (sid, sid, sid),
+            ).fetchall()
+        # 子代理任务名：Agent 工具调用 part 的 input.description（与右侧"子智能体目录"面板同源）。
+        # 主关联用官方回执：完成后 part.state.output 尾部带 "agentId: agent_xxx" 行，
+        # 子会话 id 即 "sess_subagent_"+agentId（客户端自己的硬关联，无歧义）。
+        # 兜底只给运行中尚未出现回执的条目：prompt 前缀匹配且候选唯一才绑（同前缀多候选宁可
+        # 无名，不做时间猜测——历史 part 不带 childSessionId，时间最近邻存在错位风险）。
+        sub_tasks = _sub_agent_tasks_hot(con, sid) if sub_rows else {}
+        # 子代理已完成段速率（v97）：每子会话 Σ有效 output / Σ有效生成窗口的加权平均，
+        # 口径与 _turn_rate 完全一致（first_token_at 缺失即无窗、含思考段窗口用 started_at）；
+        # 无效段不进分母。运行中的请求未入库，这里只有已完成段。
+        sub_gen = {}
+        # v375 子代理逐模型速度：汇总按模型、单任务按 (子会话, 模型) 两粒度累加，
+        # 数据源与 sub_gen 同（已完成 subagent/workflow_child 行），供模型明细平均速度列。
+        sub_model_gen = {}
+        sub_sid_model_gen = {}
+        # v304 子代理级耗时/轮数聚合（子代理面板四行 KPI 第三行）：按子会话累加
+        # duration/ttft 分量（avg 口径同 v300 会话：>0 样本过滤）与 Σduration（总耗时，
+        # 全部 completed 行）+ distinct turn_id（请求轮数，轮=turn_id 分组）。全部在既有
+        # sub_gen 扫描内顺带完成，零额外查询；旧快照缺字段消费端按 >0 门控降级。
+        sub_timing = {}
+        # 3.2（Issue #862，审查 R1-MINOR-2）：逐行模型费用行（与父级汇总同 query_source
+        # 过滤）——轮分区模型明细不再经 _sub_models_cost_rows 混入子会话自身的
+        # compact/main_turn 行；零新增查询（既有扫描加 4 列）。
+        scan_model_rows = {}
+        if sub_rows:
+            for r in con.execute(
+                """select m.session_id, m.output_tokens, m.first_token_at, m.completed_at,
+                          m.started_at, m.reasoning_tokens, m.model_id, m.provider_id,
+                          m.duration_ms, m.time_to_first_token_ms, m.turn_id,
+                          m.input_tokens, m.cache_read_input_tokens,
+                          m.cache_creation_input_tokens, m.computed_total_tokens
+                   from model_usage m join session s2 on m.session_id = s2.id
+                   where m.query_source in ('subagent','workflow_child') and s2.parent_id=? and m.status='completed'""",
+                (sid,),
+            ):
+                scan_model_rows.setdefault(r["session_id"], []).append(
+                    (r["model_id"] or "", r["provider_id"] or "", 1,
+                     r["computed_total_tokens"] or 0, r["input_tokens"] or 0,
+                     r["output_tokens"] or 0, r["cache_read_input_tokens"] or 0,
+                     r["cache_creation_input_tokens"] or 0))
+                g = sub_gen.setdefault(r["session_id"], [0, 0])
+                tokens = r["output_tokens"] or 0
+                gen_ms = _row_gen_ms(r, covers)
+                if tokens > 0 and gen_ms and _TPS_MIN_GEN_MS <= gen_ms < _TPS_MAX_GEN_MS:
+                    g[0] += tokens
+                    g[1] += gen_ms
+                    mkey = (r["model_id"] or "").lower()
+                    sm = sub_model_gen.setdefault(mkey, [0, 0])
+                    sm[0] += tokens
+                    sm[1] += gen_ms
+                    ssm = sub_sid_model_gen.setdefault((r["session_id"], mkey), [0, 0])
+                    ssm[0] += tokens
+                    ssm[1] += gen_ms
+                t = sub_timing.setdefault(r["session_id"], [0, 0, 0, 0, 0, set()])
+                t[0] += r["duration_ms"] or 0
+                if (r["duration_ms"] or 0) > 0:
+                    t[1] += r["duration_ms"]
+                    t[2] += 1
+                if (r["time_to_first_token_ms"] or 0) > 0:
+                    t[3] += r["time_to_first_token_ms"]
+                    t[4] += 1
+                t[5].add(r["turn_id"])
+        now_ms = int(time.time() * 1000)
+        # v304 汇总级耗时/轮数（子代理面板四行 KPI）：全部子代理行聚合（>0 样本过滤同
+        # 会话口径；轮数=session+turn 组合去重求和；sessions=子会话去重数由 list 长度
+        # 承载不下发）。无子代理时全 0，消费端按 >0 门控降级。
+        sub_turns = sum(len(t[5]) for t in sub_timing.values())
+        sub_dur_ms = sum(t[0] for t in sub_timing.values())
+        sub_dur_n = sum(t[2] for t in sub_timing.values())
+        sub_dur_pos = sum(t[1] for t in sub_timing.values())
+        sub_ttft_n = sum(t[4] for t in sub_timing.values())
+        sub_ttft_pos = sum(t[3] for t in sub_timing.values())
+        sub_avg_dur = round(sub_dur_pos / sub_dur_n) if sub_dur_n else 0
+        sub_avg_ttft = round(sub_ttft_pos / sub_ttft_n) if sub_ttft_n else 0
+        child_prov = {}   # 3.2：子分区供应商统计（combined 供应商数按集合去重用）
+        if sub_rows:
+            sub_models, sub_cost = _scope_models_cost(
+                con, "query_source in ('subagent','workflow_child') and session_id in (select id from session where parent_id=?)", (sid,),
+                sub_model_gen, prov_out=child_prov)
+        else:
+            sub_models, sub_cost = (_models_cost_from_rows([], sub_model_gen)
+                                    if _pricing is not None else (None, None))
+        # WP5.2：逐任务模型/费用批取（原循环每任务一条 GROUP BY，改为按片 IN 查询）
+        if sub_rows:
+            sub_cost_rows, sub_cost_failed = _sub_models_cost_rows(con, [r[0] for r in sub_rows])
+        else:
+            sub_cost_rows, sub_cost_failed = {}, set()
+        # 每任务只取本会话速率桶，避免 _sub_item 重扫完整父级映射。
+        sub_model_gen_by_sid = _bucket_sub_model_gen(sub_sid_model_gen)
+        # 旧路径给每个任务传同一个平面映射：当前任务无有效速率、但同父任务有其它有效速率时，
+        # 明细仍写 avg_tps=0；只有整张父级速率表为空时才省略该字段，保留这一边界语义。
+        sub_has_any_model_rate = bool(sub_sid_model_gen)
+        sub = {
+            "requests": sum(r[3] for r in sub_rows),
+            "total": sum(r[4] for r in sub_rows),
+            "input": sum(r[5] for r in sub_rows),
+            "output": sum(r[6] for r in sub_rows),
+            "cache_read": sum(r[7] for r in sub_rows),
+            "reasoning": sum(r[8] for r in sub_rows),
+            "cache_write": sum(r[9] for r in sub_rows),
+            "active": any(r[10] and now_ms - r[10] < 30000 for r in sub_rows),
+            "rate_avg": _rated_tps(sum(g[0] for g in sub_gen.values()),
+                                   sum(g[1] for g in sub_gen.values())),
+            # v304 汇总级耗时/轮数（见上方 sub_timing 聚合注释）
+            "turns": sub_turns,
+            "avg_duration_ms": sub_avg_dur,
+            "avg_ttft_ms": sub_avg_ttft,
+            "duration_ms": sub_dur_ms,
+            # v202 子代理群的预估费用与模型明细（可选增强字段，缺失省略）
+            **({"cost_usd": sub_cost} if sub_cost is not None else {}),
+            **({"models": sub_models} if sub_models else {}),
+            # WP5.2：逐任务模型/费用批取——N 条单会话 GROUP BY 合并为 ≤⌈N/500⌉ 条 IN 查询
+            # （行序与逐任务查询一致，见 _sub_models_cost_rows），条目输出逐字段不变；
+            # 某片失败仅该片回退逐任务路径，单任务隔离语义保持。防御：批里没有该会话的
+            # 分组行时传空行列表走同一后处理（sub_rows 只含已有完成行的任务，正常不会走到）。
+            "list": [
+                _sub_item(con, r, sub_tasks, sub_gen, sub_timing,
+                          (sub_model_gen_by_sid.get(r[0], {}) if sub_has_any_model_rate else None),
+                          cost_rows=None if r[0] in sub_cost_failed
+                          else sub_cost_rows.get(r[0], []))
+                for r in sub_rows
+            ],
+        }
+
+        # ---- Issue #862 主+子代理统一用量（Usage Inspector 3.2）----
+        # 会话合并零新增 SQL（M=既有 session_usage、C=既有 sub 扫描内存结构）；
+        # 轮归属走权威链（part.metadata.childSessionId|agentId 回执 → part.callID =
+        # tool_usage.tool_call_id → tool_usage.turn_id），复用冲突只作未确认候选。
+        # 装配异常不拖垮快照：消费端按缺块走旧主统计（honest legacy 降级）。
+        try:
+            cand, link_cap = _agent_turn_links_hot(con, sid)
+            agent_usage = _agent_usage_build(
+                u, sess_av, sess_rate, sess_prov, models, sess_cost,
+                lt, started_ms, latest_at, sub_rows, sub_turns,
+                sub_gen, sub_timing, sub_cost_rows, sub_sid_model_gen,
+                _models_cost_from_rows, cand, link_cap, scan_model_rows,
+                sess_tool_errors=tools["errors"], main_prov_sets=main_prov_sets)
+        except Exception:
+            agent_usage = None
+        return sub, agent_usage
+
+    # 轻量输入：agentUsage 的主分区与轮分区内嵌这些值，缓存命中时必须与本帧行上的同源字段逐值一致
+    bundle, heavy_rev = _cached_heavy(
+        con, sid, covers, build_heavy,
+        (u, lt, sess_av, sess_rate, sess_prov, models, sess_cost, main_prov_sets, started_ms, latest_at))
+    row = {
         "sid": sid,
         "title": (srow["title"] if srow is not None else "") or "",
         "active": active,
@@ -12344,7 +12466,7 @@ def _session_snapshot(con, sid, cfg):
         "avg_ttft_ms": round(sess_av[1] or 0),
         "duration_ms": int(sess_av[2] or 0),
         "speed_segs": _speed_segments(con, sid, covers),
-        "sub": sub,
+        "sub": bundle["sub"],
         "tools": tools,
         "models": models,
         # 供应商统计（usage-inspector 3.1）：本会话范围去重非空 provider 数（空串/NULL
@@ -12382,8 +12504,13 @@ def _session_snapshot(con, sid, cfg):
         "parent": (srow["parent_id"] if srow is not None else None),
         # 3.2 主+子代理统一用量（Issue #862）：版本化块；轻量行/旧宿主缺块，
         # 渲染端按缺块回退旧主统计并显「仅主」
-        "agentUsage": agent_usage,
+        "agentUsage": bundle["agentUsage"],
     }
+    if heavy_rev is not None and heavy is not None:
+        if heavy.get(sid) == heavy_rev:
+            del row["sub"], row["agentUsage"]   # 修订号没变：省略重块，主进程按 heavy_rev 回填
+        row["heavy_rev"] = heavy_rev
+    return row
 
 
 # ---------- SCNet 超算互联网（阶段 3：外部快照优先，缺失时按官方 Credits 抵扣表本地估算） ----------
@@ -12949,6 +13076,31 @@ def _query_since(line):
     return out or None
 
 
+def _query_heavy(line):
+    """请求内 heavy 修订表（issue #1049，仅 serve 常驻链消费）：{sid: rev}。
+
+    主进程对已持有重块的会话带上修订号，rev 未变的完整行只回 heavy_rev、省略 sub /
+    agentUsage 两个重块，主进程用上一帧缓存回填后再推送。键存在且是对象即视为开启协议
+    （空对象 = 只登记修订号、不省略）；只收非空字符串键值。缺键 / 非对象一律 None——
+    一次性 json 子命令、手机中继与旧版主进程不解析该键，输出逐字节同旧（硬边界）。
+    单独解析而不改 _parse_query 的二元组签名，与 _query_lean / _query_since 同款。"""
+    line = (line or "").lstrip()
+    if not line.startswith("{"):
+        return None
+    try:
+        data = json.loads(line)
+    except ValueError:
+        return None
+    raw = data.get("heavy") if isinstance(data, dict) else None
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for sid, rev in raw.items():
+        if isinstance(sid, str) and sid and isinstance(rev, str) and rev:
+            out[sid] = rev
+    return out
+
+
 def _remote_exec(sids, rcfg, key):
     """执行通道返回 (by_sid, today, error)，远端子查询禁止再次访问远端。"""
     argv = ["env", "ZUSAGE_REMOTE_CHILD=1", rcfg["python"], rcfg["script"], "json", ",".join(sids)]
@@ -13228,7 +13380,7 @@ def _quota_interrupted_safe(con):
 def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=False,
              include_all_projects=False, include_speed_days=False, include_worktree=False,
              include_compactions=False, include_peak=False, since=None,
-             include_quota_interrupted=False):
+             include_quota_interrupted=False, heavy=None):
     """单次快照：最新会话 + 最近 6+6 会话池 + 今日。
     force_sid：各窗口当前会话 id，逗号分隔（泵按窗口汇总上报：主进程 IPC 映射的焦点会话 +
     overlay localStorage 键兜底），全部强制纳入快照——不在 6+6 池里的会话（新开的、久远的）
@@ -13258,6 +13410,9 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
     since（snapshot-revision-delta.md（git 历史），仅 serve 常驻链传入）：{field: 已知 rev} 表，
     三个 rev 字段修订未变时省略块体只回 field_rev，主进程回填后再推送；None（CLI/一次性
     json/远端子查询）时输出与旧实现逐字节一致。
+    heavy（issue #1049，仅 serve 常驻链传入）：{sid: 主进程已持有的重块修订号}。None =
+    协议关闭，输出与旧实现逐字节一致；给值（空对象也算）时完整行尾追加 heavy_rev，修订号
+    相等的行省略 sub / agentUsage，由主进程回填后再推送。
     连接所有权归调用方：serve 模式下查询期出错会就地 close（调用方下次探活重建），
     finally 不重复关闭。"""
     con = serve_con
@@ -13403,7 +13558,11 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
             if con is None:
                 return _empty_snapshot(sid, cfg)
             try:
-                return (_light_snapshot if light else _session_snapshot)(con, sid, cfg)
+                if light:
+                    return _light_snapshot(con, sid, cfg)
+                if heavy is None:   # 协议关闭：调用形状与旧实现一致（替身 / 桩按旧签名打桩）
+                    return _session_snapshot(con, sid, cfg)
+                return _session_snapshot(con, sid, cfg, heavy=heavy)
             except sqlite3.Error as exc:
                 # 本地明细表缺失不能丢弃已成功的远端分片，失败行单独降级。
                 local_error = str(exc)[:200]
@@ -14558,6 +14717,8 @@ def serve():
             # since，rev 未变的三个桌面块只回 field_rev，省 ~105KB 的序列化/管道/解析；
             # 不带 since 的请求（CLI/MCP/旧主进程）与旧实现逐字节一致。
             since = _query_since(line)
+            # issue #1049：主进程已持有的各会话重块修订号（协议开关随键存在性）
+            heavy = _query_heavy(line)
             # v384：紧凑分隔符（默认 ", " 每帧 ~2.5 万个多余空格；纯字节布局变化，
             # JSON 语义不变，speed_days 满帧实测 105→81KiB）
             out = json.dumps(snapshot(force_sid, routes, serve_con=con,
@@ -14567,7 +14728,8 @@ def serve():
                                       include_worktree=not lean,
                                       include_compactions=not lean,
                                       include_peak=not lean, since=since,
-                                      include_quota_interrupted=not lean), separators=(",", ":"))
+                                      include_quota_interrupted=not lean,
+                                      heavy=heavy), separators=(",", ":"))
         except Exception as e:
             out = json.dumps({"error": str(e)[:200]})   # 单次查询失败不杀常驻进程
             _drop()   # 异常路径下连接状态未知：弃用，下轮重建

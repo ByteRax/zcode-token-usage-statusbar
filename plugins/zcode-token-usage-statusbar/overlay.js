@@ -1740,6 +1740,68 @@
   
 
 
+
+
+
+
+
+  var heavySticky = (typeof window !== "undefined" && window.__zusageHeavySticky) || {};
+  if (mobileMode) heavySticky = null;
+  var heavyRefMiss = {}, heavyRefPending = false;
+  if (heavySticky) {
+    try { window.__zusageHeavySticky = heavySticky; window.__zusageHeavyRef = 1; } catch (_) { }
+  }
+  function zuHeavyRef(d) {
+    if (!heavySticky || !d || typeof d !== "object") return;
+    var rows = [], i, row, ref, sid, cached;
+    if (d.session && typeof d.session === "object") rows.push(d.session);
+    if (d.recent) for (i = 0; i < d.recent.length; i++) if (d.recent[i] && typeof d.recent[i] === "object") rows.push(d.recent[i]);
+    for (i = 0; i < rows.length; i++) {
+      row = rows[i];
+      sid = row.sid;
+      if (typeof sid !== "string" || !sid) continue;
+      ref = row.heavy_ref;
+      if (ref && typeof ref === "object" && typeof ref._ref === "string") {
+        delete row.heavy_ref;    
+        cached = heavySticky[sid];
+        if (ref._ref === "unchanged" && cached && cached.rev === ref.rev) {
+          row.sub = cached.sub;
+          row.agentUsage = cached.agentUsage;
+        } else {
+          heavyRefMiss[sid] = true;
+          FATAL.heavyRef = { t: Date.now(), miss: sid };
+        }
+      } else if (typeof row.heavy_rev === "string" && row.heavy_rev &&
+                 (row.sub !== undefined || row.agentUsage !== undefined)) {
+        cached = heavySticky[sid];
+        if (!cached || cached.rev !== row.heavy_rev) {
+          if (!cached) {
+            var n = 0, k;
+            for (k in heavySticky) n++;
+             
+            if (n >= 128) {
+              heavySticky = {};
+              try { window.__zusageHeavySticky = heavySticky; } catch (_) { }
+            }
+          }
+          cached = heavySticky[sid] = { rev: row.heavy_rev };
+        }
+        cached.sub = row.sub;
+        cached.agentUsage = row.agentUsage;
+        if (heavyRefMiss[sid]) delete heavyRefMiss[sid];
+      }
+    }
+    var pending = false;
+    for (var key in heavyRefMiss) { pending = true; break; }
+    if (!pending) { heavyRefPending = false; return; }
+    if (!heavyRefPending) {
+      heavyRefPending = true;
+      if (typeof pluginRequest === "function") pluginRequest("need-full-snapshot", { field: "heavy", requestId: "zusage-" + MY_GEN + "-" + (++pluginRequestSeq) });
+    }
+  }
+  
+
+
   var lastSpeedDays = (typeof window !== "undefined" && window.__zusageSpdDaysSticky) || null;
   if (mobileMode) lastSpeedDays = null;
   
@@ -1935,6 +1997,7 @@
 
 
   function zuDesktopPrepareFrame(d) {
+    if (typeof zuHeavyRef === "function") zuHeavyRef(d);   
     if (typeof zuSnapRef === "function") zuSnapRef(d, false);   
     
 
@@ -67371,7 +67434,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v876";   // v875 old → v876 new（SnowFX 5.2 Living Snow & Verified GPU Physics：两侧雪丘＋铲雪车状态机＋连续雪浪＋倾斜铲斗扫掠碰撞＋MLS-MPM 四种材料＋GPU 材料点布局与回读代际；主题包 snowtale 由 1.5.5 升 1.5.6，目录版本随动；状态条布局与交互不变）
+    var VERSION = "v878";   // v876 old → v878 new（issue 1049 会话重块按修订下发：完整会话行的 sub / agentUsage 按会话族变更戳缓存、未变不重传，渲染端把 heavy_ref 行还原成与全量帧逐字相同的完整行；状态条布局与交互不变；v877 已被在途 PR 1051 占用，让号）
     
     
     

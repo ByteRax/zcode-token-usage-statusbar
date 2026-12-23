@@ -104,6 +104,108 @@ function revMergeInto(payload, reqKey, sinceSent) {
   revCache = Object.keys(blocks).length ? { reqKey, blocks } : null;
 }
 
+/* ---------- 会话重块按修订下发（issue #1049）----------
+ * zusage.py 把完整会话行里最贵的 sub / agentUsage 两个重块按「会话族数据变没变」缓存，
+ * 重块对象带进程内修订号（行上的 heavy_rev）。这里做三件事，只在至少一个窗口的渲染端
+ * 声明了能力之后启用（wants 串带 h:1 = 新浮层会还原 heavy_ref）：
+ *   ① 请求：常驻请求行附 heavy:{sid: 主进程已持有的修订号}（一次性进程 legacySpawn 不附）；
+ *      Python 对修订号未变的行只回 heavy_rev、省略重块，省掉序列化 / 管道 / 解析。
+ *   ② 回填：响应里缺重块的行按 sid+rev 从 heavyCache 拷回，之后 lastGoodPayload / 推送 /
+ *      暖推拿到的都是完整行（规则 27 的 revCache 同款纪律：先回填、再存、再推）。
+ *   ③ 推送：对声明了能力的窗口，已向该窗全量下发过且修订号未变的重块折成
+ *      heavy_ref:{_ref:"unchanged",rev}（浅拷贝载荷与行，不改窗口间共用的对象；未声明能力的
+ *      窗口与不经本域的推送路径一律整帧）。渲染端按 sid 从粘性缓存还原，缓存缺失时经既有
+ *      need-full-snapshot 要一帧全量。
+ * 能力与「已下发修订号」都绑在 wants 代际上：导航 / 重注入 / 窗口 IPC 之后渲染端缓存与 pane
+ * 集合都可能换了，对不上代际就当没声明 / 没下发，等下一次 wants 读回重新认领（期间整帧）。
+ * 回填与 wants 代际无关：请求发出后能力掉了，响应里的省略行照样要回填。 */
+const HEAVY_KEYS = ["sub", "agentUsage"];
+let heavyCache = new Map();      // sid → { rev, blocks }
+let heavyCapByWc = new Map();    // wcId → 读到 h:1 时的 wants 代际
+let heavySentByWc = new Map();   // wcId → { gen, sids: Map<sid, rev> }
+let lastFrameBytes = 0;          // 上一条常驻响应行的字节数（诊断用）
+function heavyCapable(wcId) {
+  return heavyCapByWc.has(wcId) && heavyCapByWc.get(wcId) === (wantsGen.get(wcId) || 0);
+}
+function heavyAnyCapable() {
+  for (const wc of webContents.getAllWebContents()) if (heavyCapable(wc.id)) return true;
+  return false;
+}
+function heavyHasBlocks(row) {
+  for (let i = 0; i < HEAVY_KEYS.length; i++) if (row[HEAVY_KEYS[i]] !== undefined) return true;
+  return false;
+}
+function heavySinceFor() {
+  if (!heavyCache.size || !heavyAnyCapable()) return null;
+  const out = {};
+  for (const [sid, entry] of heavyCache) out[sid] = entry.rev;
+  return out;
+}
+function heavyMergeRow(row) {
+  const rev = row.heavy_rev;
+  if (typeof rev !== "string" || !rev || typeof row.sid !== "string") return;
+  if (heavyHasBlocks(row)) {
+    const blocks = {};
+    for (let i = 0; i < HEAVY_KEYS.length; i++) if (row[HEAVY_KEYS[i]] !== undefined) blocks[HEAVY_KEYS[i]] = row[HEAVY_KEYS[i]];
+    if (heavyCache.size > 64) heavyCache.clear();   // 保险防膨胀：只影响能否省一次全量
+    heavyCache.set(row.sid, { rev, blocks });
+    return;
+  }
+  /* 重块省略：rev 与缓存一致才回填。不一致（缓存被清 / 常驻重启交错）按缺块降级——该 sid
+   * 已不在缓存里，下一帧请求不带它的修订号，Python 回全量自愈。 */
+  const cached = heavyCache.get(row.sid);
+  if (cached && cached.rev === rev) {
+    for (let i = 0; i < HEAVY_KEYS.length; i++) if (cached.blocks[HEAVY_KEYS[i]] !== undefined) row[HEAVY_KEYS[i]] = cached.blocks[HEAVY_KEYS[i]];
+  }
+}
+function heavyMergeInto(payload) {
+  if (!payload || typeof payload !== "object") return;
+  if (payload.session && typeof payload.session === "object") heavyMergeRow(payload.session);
+  if (Array.isArray(payload.recent)) {
+    for (let i = 0; i < payload.recent.length; i++) if (payload.recent[i] && typeof payload.recent[i] === "object") heavyMergeRow(payload.recent[i]);
+  }
+}
+function heavyViewFor(wc, payload) {
+  if (!heavyCapable(wc.id)) return payload;
+  const gen = wantsGen.get(wc.id) || 0;
+  let sent = heavySentByWc.get(wc.id);
+  if (!sent || sent.gen !== gen) { sent = { gen, sids: new Map() }; heavySentByWc.set(wc.id, sent); }
+  let view = null;
+  const rewrite = (row) => {
+    const rev = row.heavy_rev;
+    if (typeof rev !== "string" || !rev) {
+      /* 不带修订号的行（一次性进程的帧 / 未入缓存的重块）：渲染端拿到的是无修订号的全量，
+       * 记录作废——之后的修订号帧先全量一次，再折 _ref。 */
+      if (heavyHasBlocks(row)) sent.sids.delete(row.sid);
+      return row;
+    }
+    if (sent.sids.get(row.sid) === rev && heavyHasBlocks(row)) {
+      const copy = {};
+      for (const k in row) if (k !== "heavy_ref" && !HEAVY_KEYS.includes(k)) copy[k] = row[k];
+      copy.heavy_ref = { _ref: "unchanged", rev };
+      return copy;
+    }
+    sent.sids.set(row.sid, rev);
+    return row;
+  };
+  if (payload.session && typeof payload.session === "object") {
+    const row = rewrite(payload.session);
+    if (row !== payload.session) { view = Object.assign({}, payload); view.session = row; }
+  }
+  if (Array.isArray(payload.recent)) {
+    for (let i = 0; i < payload.recent.length; i++) {
+      const row = payload.recent[i];
+      if (!row || typeof row !== "object") continue;
+      const out = rewrite(row);
+      if (out === row) continue;
+      if (!view) view = Object.assign({}, payload);
+      if (view.recent === payload.recent) view.recent = payload.recent.slice();
+      view.recent[i] = out;
+    }
+  }
+  return view || payload;
+}
+
 /* 规则 22 / 28：渲染端切回可见（300ms 槽）经插件请求通道请求立即补拉一帧。不等 activity_min_ms
  * 间隔，但仍受规则 16 的慢帧冷却约束（冷却期内保留请求，由到点的 scheduleRetry 补拍）；查询在途
  * 或正在收集 wants 时忽略——那一帧本来就会推。返回是否受理（回执给渲染端）。 */
@@ -238,7 +340,10 @@ function handlePayload(payload) {
   for (const key of pendingSids.keys()) if (!keys.includes(key)) pendingSids.delete(key);
   if (disabled) clearRemoteRecovery(); // 关闭期间返回的迟到成功快照也不能重建粘性标记。
   else lastHadRemote = keys.some((key) => isRemoteSid(key) || pendingSids.has(key));
-  for (const wc of webContents.getAllWebContents()) pushOnce(wc, payload);
+  const pushTargets = webContents.getAllWebContents();
+  let heavyPush = false;
+  for (let i = 0; i < pushTargets.length && !heavyPush; i++) heavyPush = heavyCapable(pushTargets[i].id);
+  for (const wc of pushTargets) pushOnce(wc, heavyPush ? heavyViewFor(wc, payload) : payload);
   /* 定位诊断：收集每个窗口各自的 __zusageDiag，附加泵侧证据后写 diag-<n>.json（多窗口互不覆盖）。
    * 规则 26诊断落盘门控：首个推送帧（pushCount === 1）恒写——
    * install_monitor.py 只靠 diag-<n>.json 的更新时间确认注入链路已加载；此后仅 config.diag === true
@@ -273,10 +378,13 @@ function collectDiag() {
           try {
             const obj = JSON.parse(s);
             obj.pump = {
-              version: 10,
+              version: 11,
               resident: !!pyRes,
               activeMap: Array.from(activeSid.entries()).slice(0, 12),
               wants: lastWants,
+              queryMs: lastQueryMs,      // issue #1049：上一帧查询墙钟耗时（含 Python 建帧与管道）
+              frameBytes: lastFrameBytes,   // 上一条常驻响应行字节数（一次性进程帧不计）
+              heavyCached: heavyCache.size,   // 已持有重块的会话数（协议启用后 >0）
             };
             obj.enginePatch = enginePatchStatus();
             fs.writeFileSync(file, JSON.stringify(obj));
@@ -297,6 +405,9 @@ function onWindowsGone() {   // 内核 hook：末窗关闭——撤补拉定时�
   lastHadRemote = false;
   lastWants = "";
   lastStamp = 0;
+  heavyCache.clear();   // issue #1049：末窗关闭，常驻进程随之回收；重开窗口首帧全量
+  heavyCapByWc.clear();
+  heavySentByWc.clear();
   stopResident();
 }
 
@@ -441,6 +552,7 @@ function startResident() {
       state.buf = state.buf.slice(i + 1);
       const w = state.waiters.shift();
       if (!w) continue;
+      lastFrameBytes = line.length;   // 诊断：serve 输出 ensure_ascii（纯 ASCII），字符数即字节数
       let payload = null;
       try { payload = JSON.parse(line); } catch (e) { }
       w(payload);
@@ -477,6 +589,7 @@ function runQuery(request) {
     settled = true;
     busy = false;
     if (payload && typeof payload === "object" && !payload.error) revMergeInto(payload, reqKey, sinceSent);
+    heavyMergeInto(payload);   // issue #1049：省略的重块先回填，再进 lastGoodPayload / 推送
     /* 规则 16：记录本帧实耗与结算时刻，供 maybeSpawn 做慢帧冷却。
      * 大库/长会话单帧可能远慢于 activity_min_ms：限频若只从「发起」起算，慢帧结算瞬间间隔
      * 已满，下一帧零间隔紧接着发出，serve 连续执行把单核占满（占空比 ≈100%）。上限 15s
@@ -511,7 +624,10 @@ function runQuery(request) {
   /* since 只附在常驻请求行上；legacySpawn 一次性
    * json 的请求行保持原样（新进程 rev 必不重复，附了永远落空），无 since 行逐字节同旧。 */
   const line = JSON.stringify(request);
-  const residentLine = sinceSent ? JSON.stringify(Object.assign({}, request, { since: sinceSent })) : line;
+  const heavySince = heavySinceFor();
+  const extra = sinceSent || heavySince
+    ? Object.assign({}, sinceSent ? { since: sinceSent } : null, heavySince ? { heavy: heavySince } : null) : null;
+  const residentLine = extra ? JSON.stringify(Object.assign({}, request, extra)) : line;
   if (residentAllowed()) {
     cancelSlot(slotRestart);
     if (!pyRes) startResident();
@@ -625,6 +741,8 @@ function maybeSpawn() {
   if (!wcs.length) return;
   const liveIds = new Set(wcs.map((wc) => wc.id));
   pruneDeadWindows(liveIds);   // 已销毁窗口的映射兜底修剪：窗口事实归引导层所有，按活窗口集合回调
+  for (const id of heavyCapByWc.keys()) if (!liveIds.has(id)) heavyCapByWc.delete(id);
+  for (const id of heavySentByWc.keys()) if (!liveIds.has(id)) heavySentByWc.delete(id);
   /* 规则 28：wants 5s 内复用——全部窗口都有 5s 内的成功求值串时跳过本轮页面求值（每窗一次
    * executeJavaScript 是泵在渲染端的主进程外开销），直接用缓存拼请求；请求集未变仍由下方短路
    * 不重算。窗口集合变化 / 导航重载 / 窗口 IPC（焦点会话、工作区、任务）已各自作废对应缓存。 */
@@ -638,7 +756,7 @@ function maybeSpawn() {
    * v12 附带 __zusageSidWs（sid→workspaceIdentity）与 __zusagePaneScopes（pane 绑定，
    * 多服务器路由）。 */
   collectingWants = true;
-  const readWantsJs = '(function(){var a=window.__zusageWantSids;if(!a||!a.length){a=window.__zusageWantSid?[window.__zusageWantSid]:[]}return JSON.stringify({s:a,w:window.__zusageSidWs||{},p:window.__zusagePaneScopes||{}})})()';
+  const readWantsJs = '(function(){var a=window.__zusageWantSids;if(!a||!a.length){a=window.__zusageWantSid?[window.__zusageWantSid]:[]}return JSON.stringify({s:a,w:window.__zusageSidWs||{},p:window.__zusagePaneScopes||{},h:window.__zusageHeavyRef?1:0})})()';
   /* 发起时的作废代际：结算时对不上（求值期间该窗被重注入 / 导航 / 窗口 IPC 作废）就不进缓存 */
   const genAll = wantsGenAll(), genOf = new Map(wcs.map((wc) => [wc.id, wantsGen.get(wc.id) || 0]));
   /* Promise.resolve().then 包裹：renderer 同步销毁时 executeJavaScript 直接 throw，
@@ -675,6 +793,8 @@ function maybeSpawn() {
       wcs.forEach((wc, i) => {
         let parsed = {};
         try { parsed = JSON.parse(vals[i] || "{}"); } catch (e) { }
+        if (parsed.h === 1) heavyCapByWc.set(wcs[i].id, genOf.get(wcs[i].id));   // issue #1049：能力声明绑在读到它的 wants 代际上
+        else heavyCapByWc.delete(wcs[i].id);
         const wants = Array.isArray(parsed.s) ? parsed.s.slice() : [];
         if (activeSid.get(wc.id)) wants.push(activeSid.get(wc.id));
         const workspaces = windowWorkspaces.get(wc.id) || [];
@@ -864,6 +984,7 @@ function noteStatsError(payload) {
 function state() {   // 内核测试接缝（__zusageTest.statsState）经稳定路由取：在途标记、去重键、远端表、常驻进程句柄与排程中的定时器
   return { busy, collectingWants, wakePending, pushCount, diagBootPending, pyRes, pyFail, pyBackoff, lastGoodPayload, statsError, statsStopIntentional,
     lastRequest, lastWants, lastStamp, lastSourceStamp, lastHadRemote, lastSpawn, lastQueryMs, lastDoneAt, wantsCacheAt, revCache, desktopDirty,
+    heavyCache, heavyCapByWc, heavySentByWc, lastFrameBytes,
     remoteSids, pendingSids, targetByIdentity, dbWatcher, draining, disposed, residentIdleMs: RESIDENT_IDLE_MS,
     pending: { retry: !!slotRetry.due, db: !!slotDb.due, restart: !!slotRestart.due, idle: !!slotIdle.due, watch: !!slotWatch.due },
     timers: { db: slotDb.timer, retry: slotRetry.timer, restart: slotRestart.timer, idle: slotIdle.timer, watch: slotWatch.timer } };
@@ -901,7 +1022,8 @@ module.exports = { id: "stats-pump", abi: 1, dependencies: [], stateVersion: 1,
         return { stateVersion: 1, lastGoodPayload, lastRequest, lastWants, lastStamp, lastSourceStamp, lastHadRemote, lastSpawn, lastQueryMs,
           lastDoneAt, wantsCacheAt, pushCount, diagBootPending, pyFail, pyBackoff, wakePending, revCache, statsError,
         desktopDirty: desktopDirty || !!slotRetry.due || !!slotDb.due || !!slotRestart.due,
-          remoteSids, pendingSids, targetByIdentity };
+          remoteSids, pendingSids, targetByIdentity,
+          heavyCache, heavyCapByWc, heavySentByWc, lastFrameBytes };   // issue #1049：重块缓存与各窗下发记录跨代移交
       },
       importState(prev) {   // 与 exportState 同形态（同一进程里上一代的原对象）；Map 原地清填，保持对外句柄不变
         lastGoodPayload = prev.lastGoodPayload; lastRequest = prev.lastRequest; lastWants = prev.lastWants; lastStamp = prev.lastStamp;
@@ -909,10 +1031,13 @@ module.exports = { id: "stats-pump", abi: 1, dependencies: [], stateVersion: 1,
         lastDoneAt = prev.lastDoneAt; wantsCacheAt = prev.wantsCacheAt; pushCount = prev.pushCount; diagBootPending = prev.diagBootPending;
         pyFail = prev.pyFail; pyBackoff = prev.pyBackoff; wakePending = prev.wakePending; revCache = prev.revCache; statsError = prev.statsError;
         desktopDirty = !!prev.desktopDirty;
-        for (const [mine, theirs] of [[remoteSids, prev.remoteSids], [pendingSids, prev.pendingSids], [targetByIdentity, prev.targetByIdentity]]) {
+        for (const [mine, theirs] of [[remoteSids, prev.remoteSids], [pendingSids, prev.pendingSids], [targetByIdentity, prev.targetByIdentity],
+          [heavyCache, prev.heavyCache], [heavyCapByWc, prev.heavyCapByWc]]) {
           mine.clear();
           if (theirs && typeof theirs.forEach === "function") theirs.forEach((v, k) => mine.set(k, v));
         }
+        if (prev.heavySentByWc) heavySentByWc = prev.heavySentByWc;   // 按窗口的下发记录：窗口没换，照旧有效
+        if (typeof prev.lastFrameBytes === "number") lastFrameBytes = prev.lastFrameBytes;
       },
       replay() {   // 换代后：可见窗口才恢复预热与补拍；隐藏只保留欠账，不重新起进程
         if (!desktopHidden()) {

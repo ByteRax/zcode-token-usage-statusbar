@@ -1737,6 +1737,68 @@
       }
     }
   }
+  /* issue 1049 会话重块按修订下发的渲染端一侧（规则 27 同款纪律）：主进程对已向本窗下发过且修订号
+   * 未变的 sub / agentUsage 折成 row.heavy_ref={_ref:"unchanged",rev}，这里按 sid 从粘性缓存还原成与
+   * 全量帧逐字相同的完整行——同一对象引用，子代理面板按 sub 串签名、按引用判等的缓存都不失效。
+   * 缓存缺失时该行本帧按缺块降级（「仅主」/ 子代理列表空），经 need-full-snapshot 要一帧全量，
+   * 同一代同一会话至多回发一次、该会话带修订号的全量行到达后复位；不伪造数据。
+   * 只认带 heavy_rev 的全量行；粘性缓存 window 级跨代际（热重载继承），移动模式不粘。
+   * window.__zusageHeavyRef 是给主进程的能力声明：主进程读 wants 串时带回（h:1）才折 heavy_ref，
+   * 旧浮层不声明、整帧照旧。重注入 / 导航后主进程按 wants 代际作废能力，等新代重新声明。 */
+  var heavySticky = (typeof window !== "undefined" && window.__zusageHeavySticky) || {};
+  if (mobileMode) heavySticky = null;
+  var heavyRefMiss = {}, heavyRefPending = false;
+  if (heavySticky) {
+    try { window.__zusageHeavySticky = heavySticky; window.__zusageHeavyRef = 1; } catch (_) { }
+  }
+  function zuHeavyRef(d) {
+    if (!heavySticky || !d || typeof d !== "object") return;
+    var rows = [], i, row, ref, sid, cached;
+    if (d.session && typeof d.session === "object") rows.push(d.session);
+    if (d.recent) for (i = 0; i < d.recent.length; i++) if (d.recent[i] && typeof d.recent[i] === "object") rows.push(d.recent[i]);
+    for (i = 0; i < rows.length; i++) {
+      row = rows[i];
+      sid = row.sid;
+      if (typeof sid !== "string" || !sid) continue;
+      ref = row.heavy_ref;
+      if (ref && typeof ref === "object" && typeof ref._ref === "string") {
+        delete row.heavy_ref;   /* 标记不外泄给消费端 */
+        cached = heavySticky[sid];
+        if (ref._ref === "unchanged" && cached && cached.rev === ref.rev) {
+          row.sub = cached.sub;
+          row.agentUsage = cached.agentUsage;
+        } else {
+          heavyRefMiss[sid] = true;
+          FATAL.heavyRef = { t: Date.now(), miss: sid };
+        }
+      } else if (typeof row.heavy_rev === "string" && row.heavy_rev &&
+                 (row.sub !== undefined || row.agentUsage !== undefined)) {
+        cached = heavySticky[sid];
+        if (!cached || cached.rev !== row.heavy_rev) {
+          if (!cached) {
+            var n = 0, k;
+            for (k in heavySticky) n++;
+            /* 有界：清空只影响能否还原（主进程那一帧照发 _ref，这里回发一次 need-full-snapshot 即重建） */
+            if (n >= 128) {
+              heavySticky = {};
+              try { window.__zusageHeavySticky = heavySticky; } catch (_) { }
+            }
+          }
+          cached = heavySticky[sid] = { rev: row.heavy_rev };
+        }
+        cached.sub = row.sub;
+        cached.agentUsage = row.agentUsage;
+        if (heavyRefMiss[sid]) delete heavyRefMiss[sid];
+      }
+    }
+    var pending = false;
+    for (var key in heavyRefMiss) { pending = true; break; }
+    if (!pending) { heavyRefPending = false; return; }
+    if (!heavyRefPending) {
+      heavyRefPending = true;
+      if (typeof pluginRequest === "function") pluginRequest("need-full-snapshot", { field: "heavy", requestId: "zusage-" + MY_GEN + "-" + (++pluginRequestSeq) });
+    }
+  }
   /* v384：speed_days（全历史日桶）同款粘性——旧 Python/serve 重启窗口缺帧时兜底，
    * 语义与轮表粘性一致（历史统计分钟级陈旧可接受），下一帧成功即覆盖。逐帧独立
    * 捕获/回填（M3/S10：不挂在缺轮表分支，否则正常帧永不更新）。 */
@@ -1935,6 +1997,7 @@
    * 帧对象（原地增强，不复制）。手机实现由 loader 交付（20 分片 zuMobilePrepareFrame），
    * 走 __zusageUpdate 的移动分支。 */
   function zuDesktopPrepareFrame(d) {
+    if (typeof zuHeavyRef === "function") zuHeavyRef(d);   // issue 1049：会话行的 heavy_ref 先还原成完整行
     if (typeof zuSnapRef === "function") zuSnapRef(d, false);   // Expand reference frames before updating the sticky data.
     /* v384（M3/S10 修复）：speed_days 粘性逐帧独立执行，不再挂在「缺轮表」分支——
      * 正常帧恒有 speed_history，原位会让捕获/回填在主路径死代码化（speed_days 单独
