@@ -3724,7 +3724,7 @@
        * 不用裸子串：路径或对象名里带 locked / busy 的其它报错照原文显示，它们是排障线索）。 */
       function statsErrorReason(message) {
         var raw = String(message || "no response");
-        return /database (?:is (?:locked|busy)|(?:table|schema) is locked)\b|\bSQLITE_(?:BUSY|LOCKED)\b/i.test(raw)
+        return /\b(?:database|table|schema)\s+(?:is\s+)?(?:locked|busy)\b|\bSQLITE_(?:BUSY|LOCKED)\b/i.test(raw)
           ? L("用量库正忙（宿主正在写入）", "The usage database is busy (the host is writing)") : raw;
       }
       if (d.remote) {   // v9：SSH 远程会话（数据取自远端机），置顶徽标标明数据源

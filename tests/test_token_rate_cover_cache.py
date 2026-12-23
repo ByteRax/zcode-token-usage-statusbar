@@ -6,7 +6,8 @@
    取值，不干预时计划器选 query_source 单列索引、每次提问把全库的 main_turn 行扫一遍再按会话过滤，
    耗时随历史请求总量线性增长。scope_for / latest_turn_id 的回退探测给低选择性列前置一元 +。
 2. 「首块即落章」规则的持久增量缓存：规则是整张 model_usage 的全表聚合，hook 与 --turn 每次都是
-   新进程、进程内缓存帮不上，落到文件；命中只读一条 max(rowid)，纯追加只聚合新增行。
+   新进程、进程内缓存帮不上，落到文件；命中只读水位与水位行主键两条 O(1) 语句，水位移动时先核对
+   水位行没被换、再核对旧水位之下的行数，两条都成立才只聚合新增行。
 
 夹具照宿主 model_usage 的列与索引铺；每个用例用临时目录（库、状态文件、缓存文件都在里面），
 不触碰执行者的真实库、真实状态文件与真实缓存。实现取仓库根（拷进暂存目录后按路径加载），
@@ -468,6 +469,15 @@ class CoverCacheIncrementTests(Fixture):
         self.assertNotIn(("p-cov", "m-cov"), rules.by_model, "p-cov 只剩 4 行不足 5；按增量合并会沿用 6 行的旧判定")
         self.assertNotIn("p-cov", rules.by_provider)
 
+    def test_row_count_below_watermark_mismatch_forces_full_rebuild(self):
+        # 缓存记的行数与旧水位之下的真实行数对不上（记少了）就不走增量——即使真实行数比记的还多；
+        # 判定必须是相等，不能放宽成大于等于
+        data = self.read_cache()
+        data["row_count"] -= 1
+        self.write_cache(data)
+        self.add("p-small", "m-s", 1, True)   # 水位前进一帧，才会走到增量判定
+        self.assert_full_build(self.rebuild_and_check())
+
     def test_stale_cache_base_still_yields_exact_rules(self):
         # 并发丢更新的模拟：别的进程把一份「落后好几轮」的缓存整份写回。
         # 充分统计量可加：落后基线 + 其后的全部新增行 = 直接全量计算，不重复累加。
@@ -550,6 +560,7 @@ class CoverCacheGuardTests(Fixture):
             "built_at 不是数": json.dumps(dict(good, built_at="abc")),
             "wm_id 不是字符串": json.dumps(dict(good, wm_id=123)),
             "缺 wm_id": json.dumps({k: v for k, v in good.items() if k != "wm_id"}),
+            "版本是旧版 1": json.dumps(dict(good, v=1)),
             "水位是负数": json.dumps(dict(good, max_rowid=-1)),
         }
         for label, text in variants.items():
@@ -561,6 +572,27 @@ class CoverCacheGuardTests(Fixture):
                 rebuilt = self.read_cache()
                 rebuilt.pop("built_at")
                 self.assertEqual(rebuilt, {k: v for k, v in good.items() if k != "built_at"})
+
+    def test_load_accepts_good_shape_and_rejects_malformed_shape(self):
+        # 读取端的校验直接钉住：字段形状不对一律当作没有缓存，不靠后续自愈兜
+        self.seed()
+        mod = self.load()
+        self.traced(mod, lambda db: mod.first_token_cover_rules(db))
+        good = self.read_cache()
+        identity = mod._cover_cache_identity()
+        self.cache.write_text(json.dumps(good, ensure_ascii=False), encoding="utf-8")
+        loaded = mod._cover_cache_load(self.cache, identity)
+        self.assertEqual(loaded["wm_id"], good["wm_id"])
+        self.assertEqual(sorted(loaded["stats"]), sorted((tuple(x[:2])) for x in good["stats"]))
+        for label, text in {
+            "wm_id 不是字符串": json.dumps(dict(good, wm_id=123)),
+            "缺 wm_id": json.dumps({k: v for k, v in good.items() if k != "wm_id"}),
+            "版本是旧版 1": json.dumps(dict(good, v=1)),
+            "统计量是布尔": json.dumps(dict(good, stats=[["p", "m", True, 0, 0, 0, 0]])),
+        }.items():
+            with self.subTest(label):
+                self.cache.write_text(text, encoding="utf-8")
+                self.assertIsNone(mod._cover_cache_load(self.cache, identity))
 
     def test_replaced_database_file_rebuilds(self):
         self.seed()

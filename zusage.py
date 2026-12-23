@@ -191,7 +191,7 @@ def _is_busy_error(exc):
 
 
 def retry_on_busy(fn, attempts=_BUSY_RETRY_ATTEMPTS, base=_BUSY_RETRY_BASE_S):
-    """调 fn()；抛出忙锁（sqlite3.OperationalError 且报文属忙锁族）时按 base·2^n 短退避重试，
+    """调 fn()；抛出忙锁（sqlite3.OperationalError，由 _is_busy_error 判定：先认错误码、再按完整报文）时按 base·2^n 短退避重试，
     共至多 attempts 次（缺省 0.15s + 0.3s）。仍忙则把最后一次的异常原样抛给调用方；
     非忙锁异常不重试、立即抛出。fn 每次应自备连接（上一次的连接在锁上失败后不可复用）。"""
     for attempt in range(attempts):

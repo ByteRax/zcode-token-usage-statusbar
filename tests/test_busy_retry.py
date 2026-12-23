@@ -6,7 +6,8 @@ WAL 库上读连接撞到 "database is locked"，几乎都是宿主提交 / 检�
 第一次撞锁就把 SQLite 原话报出去：状态条徽标（serve 的 error 载荷）、明细弹窗（db_locked）、
 MCP 工具回文（还会给它附上「库结构变了」的误导提示）。现在：
 
-- usage_stats.is_busy_error：忙锁判定（报文子串）。
+- usage_stats.is_busy_error：忙锁判定——先认 sqlite_errorcode（SQLITE_BUSY / SQLITE_LOCKED 及扩展码），
+  没有错误码再按完整报文匹配，不用裸子串。
 - zusage.retry_on_busy：短退避重试，只重试忙锁；非忙锁异常原样立即抛出。
 - connect()：打开阶段的忙锁重试。
 - _open_ro_probe：工具用量 / 宠物事件 / 用量明细三个打开入口共用，忙锁重试三轮（3s / 1s / 1s），

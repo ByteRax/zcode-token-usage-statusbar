@@ -540,8 +540,8 @@ def _cover_rules_from_cache(db):
 def first_token_cover_rules(db):
     """三态「首块即落章」规则查询（v540，模型级优先 + 异构 provider fail-closed）；
     旧版运行目录缺该导出时回退 first_token_covers。
-    open_db() 开的连接走持久增量缓存（见 COVER_CACHE_NAME 处的说明）：命中时只读一条
-    max(rowid)；缓存不适用、损坏或中途出错一律退回直接全量计算，结果口径不变。"""
+    open_db() 开的连接走持久增量缓存（见 COVER_CACHE_NAME 处的说明）：命中时只读水位与
+    水位行主键两条 O(1) 语句；缓存不适用、损坏或中途出错一律退回直接全量计算，结果口径不变。"""
     if query_first_token_cover_rules is None:
         return first_token_covers(db)
     if _COVER_CACHE_API and getattr(db, "zusage_rate_db", False):
