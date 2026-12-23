@@ -32,7 +32,7 @@ const chromeCandidates = [process.env.ZUSAGE_TEST_CHROME, '/Applications/Google 
 const chrome = chromeCandidates.find((file) => { try { fs.accessSync(file, fs.constants.X_OK); return true; } catch (e) { return false; } });
 const skipReason = process.env.ZUSAGE_SKIP_GPU_REAL ? 'ZUSAGE_SKIP_GPU_REAL is set' : !chrome ? 'Chromium/Chrome not available' : typeof WebSocket !== 'function' ? 'Node WebSocket not available' : false;
 
-async function inChrome(expressions) {
+async function inChrome(expressions, stopAfterFirst) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'snowfx52-gpu-real-'));
   const blank = path.join(temp, 'blank.html');
   fs.writeFileSync(blank, '<!doctype html><meta charset="utf-8"><title>snowfx52</title>');
@@ -64,7 +64,12 @@ async function inChrome(expressions) {
       ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }));
     });
     const out = [];
-    for (const expression of expressions) out.push(await evaluate(expression));
+    for (let i = 0; i < expressions.length; i++) {
+      /* 首个表达式是环境判定：它说「本机没有真实 GPU」（页面无 WebGPU／适配器被拒／软件回退）时，后面依赖 GPU 的页面脚本
+       * 不再求值——它们拿不到适配器时会在 requestDevice 处抛 TypeError，让本该显式跳过的机器变红（每日巡检 2026-12-24）。 */
+      if (i > 0 && stopAfterFirst && stopAfterFirst(out[0])) break;
+      out.push(await evaluate(expressions[i]));
+    }
     return out;
   } finally {
     /* 不在系统临时目录留 profile（收口审查第二轮 R2）。Chrome 被杀后它的子进程可能还在写 profile——紧跟 kill 就删，
@@ -116,7 +121,8 @@ function bladeExpression() {
 
 test('真实 WebGPU：生产自检 ready，主段与铲斗段和 CPU 参考解一致（WGSL 真的在适配器上执行）',
   { skip: skipReason, timeout: 120000 }, async (t) => {
-    const [self, blade, degenerate] = await inChrome([selfTestExpression, bladeExpression(), degenerateExpression()]);
+    const [self, blade, degenerate] = await inChrome([selfTestExpression, bladeExpression(), degenerateExpression()],
+      (first) => !!(first && (first.unsupported || first.fallback)));   // 无真实 GPU：后两个页面脚本不求值，直接走下面的显式跳过
     if (self.unsupported) return t.skip('页面里没有 WebGPU：' + self.unsupported);
     if (self.fallback) return t.skip('软件回退适配器，不算真实 GPU：' + JSON.stringify(self.info));
     assert.ok(self.info && self.info.isFallbackAdapter === false, '真实 GPU 适配器：' + JSON.stringify(self.info));
