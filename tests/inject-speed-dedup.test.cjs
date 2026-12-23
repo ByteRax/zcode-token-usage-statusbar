@@ -842,9 +842,10 @@ test("issue #1049: a declared window gets {_ref} for unchanged heavy blocks; omi
   await declareHeavy(h, wc);
   wc.pushes.length = 0;
   const full = heavyFrame([heavyRow("sA", "H1"), heavyRow("sB", "H1b")]);
-  /* ① 首帧（Python 还不知道主进程持有什么）：全量；登记「已向本窗下发 H1 / H1b」 */
+  /* ① 首帧：主进程还没有任何重块，请求也带空表开启协议——Python 只在请求带 heavy 键时才登记修订号，
+   *   不带就永远拿不到第一个修订号（启动死锁，端到端探针实证）；响应全量，登记「已向本窗下发 H1 / H1b」 */
   h.evalCode('runQuery({ sids: ["sA"], scopes: [] })');
-  assert.equal("heavy" in JSON.parse(h.lines.at(-1)), false, "主进程还没有任何重块：首帧请求不带 heavy");
+  assert.deepEqual(JSON.parse(h.lines.at(-1)).heavy, {}, "缓存为空也带 heavy: {} 开启协议");
   h.procs.at(-1).stdout.emit("data", Buffer.from(JSON.stringify(full) + "\n")); await flush();
   let p = pushesOf(wc)[0];
   assert.deepEqual(p.session.sub, full.session.sub, "首推全量");

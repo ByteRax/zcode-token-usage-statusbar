@@ -136,7 +136,9 @@ function heavyHasBlocks(row) {
   return false;
 }
 function heavySinceFor() {
-  if (!heavyCache.size || !heavyAnyCapable()) return null;
+  if (!heavyAnyCapable()) return null;
+  /* 缓存为空也要带空对象：Python 只在请求带 heavy 键时才给完整行登记修订号，
+   * 不带就永远拿不到第一个修订号（协议启动死锁，端到端探针实证）。 */
   const out = {};
   for (const [sid, entry] of heavyCache) out[sid] = entry.rev;
   return out;
