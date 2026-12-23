@@ -509,11 +509,11 @@ test("stats-wake starts a frame immediately (no activity_min_ms wait), still hon
   await h.api.pollPluginRequests(); await flush();
   assert.equal(h.lines.length, 2, "在途查询未结算时忽略");
   assert.ok(wc.results.at(-1).includes('"id":"w2"') && wc.results.at(-1).includes('"ok":false'), wc.results.at(-1));
-  await h.settle(6000);                                      // 慢帧 6s：规则 16 冷却 6s
+  await h.settle(6000);                                      // 慢帧 6s：规则 16 修订后本地帧冷却 16.5s
   wc.queue.push({ action: "stats-wake", requestId: "w3" });
   await h.api.pollPluginRequests(); await flush();
   assert.equal(h.lines.length, 2, "冷却期内不立即发起（仍受规则 16 约束）");
-  h.advance(6100); h.runTimer(6050); await flush();           // 冷却到点的补拍就是唤醒帧
+  h.advance(16600); h.runTimer(16550); await flush();         // 冷却到点的补拍就是唤醒帧
   assert.equal(h.lines.length, 3, "冷却满后放行，且不再受 activity_min_ms 约束");
   assert.equal(h.api.perfState().wakePending, false, "唤醒请求消费后清零");
 });
@@ -740,8 +740,8 @@ test("rule 28: db events are throttled by the previous frame cost (300 / 800 / 1
   h.advance(1500);                                          // 节流档位走完，对账发起
   const cooldownId = h.api.statsState().timers.db;
   h.timers.get(cooldownId).fn(); h.timers.delete(cooldownId); await flush();
-  const cooldown = h.timerDelays().filter((ms) => ms > 4000 && ms < 5000);
-  assert.equal(cooldown.length, 1, "1500ms 后的对账撞上冷却（剩 ~4.5s）→ 顺延而不是硬发");
+  const cooldown = h.timerDelays().filter((ms) => ms > 15000 && ms < 15100);
+  assert.equal(cooldown.length, 1, "1500ms 后的对账撞上冷却（修订后 16.5s 里剩 ~15s）→ 顺延而不是硬发");
 });
 
 test("rule 28: wants are reused for 5s (no per-cycle page eval) until a window signal invalidates them", async () => {

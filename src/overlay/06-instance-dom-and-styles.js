@@ -2,7 +2,9 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v878";   // v876 old → v878 new（issue 1049 会话重块按修订下发：完整会话行的 sub / agentUsage 按会话族变更戳缓存、未变不重传，渲染端把 heavy_ref 行还原成与全量帧逐字相同的完整行；状态条布局与交互不变；v877 已被在途 PR 1051 占用，让号）
+    var VERSION = "v879";   // v878 old → v879 new（issue 1049 会话重块按修订下发：完整会话行的 sub / agentUsage 按会话族变更戳缓存、未变不重传，渲染端把 heavy_ref 行还原成与全量帧逐字相同的完整行；状态条布局与交互不变）
+    // 上一版（主线）：v876 old → v878 new（读库忙锁文案收口：状态条「用量查询失败」徽标与用量／工具明细弹窗不再出 "database is locked" 原话——徽标原因显示「用量库正忙（宿主正在写入）」并照旧说明会自动重试，明细弹窗的 db_locked 改为「用量库正忙，请稍后重试」；Python 侧已对忙锁短退避静默重试，这里是仍忙时的兜底文案；v877 已被在途的 1051 号 PR 占用，让号，上一跳 v876 是 SnowFX 5.2）
+    // 上一版（主线）：v875 old → v876 new（SnowFX 5.2 Living Snow & Verified GPU Physics：两侧雪丘＋铲雪车状态机＋连续雪浪＋倾斜铲斗扫掠碰撞＋MLS-MPM 四种材料＋GPU 材料点布局与回读代际；主题包 snowtale 由 1.5.5 升 1.5.6，目录版本随动；状态条布局与交互不变）
     // 上一版（v875）：RaxBox Theme Engine 3.1 渲染端：主题中心「重新下载」统一为「校验并修复」并照实反馈结果、在途操作给「取消」、未安装主题不显示修复／删除、busy／no_previous 不再露内部码、可更新写明目标版本、主进程持久的失败记录重开面板仍说明「更新失败，继续使用 x」、同 revision 再广播触发重列；会话 theme-load 在途去重（不再挂出两个 live 实例）、回默认清 lastFault、done 账随试用实例清、转正后旧草稿不回流、dispose 冲刷统计；客户端自动同步链终态先于回执不再白等 120 秒；静态目录 snowtale 1.5.5、frostrink 1.1.2（WebGPU 设备随 run 释放、首帧只认真画的一帧）
     // 上一版（主线）：v873 old → v874 new（生成性能浮层 Compact 1.1.1：模型名量尺的字体状态一致性——共享 canvas 的每套量尺在量之前都回读核对自己的字体与字距是否在 context 上（canvas 被外部重置也不脱节），换了字体才重新赋 ctx.font 与 letterSpacing、赋值后回读核对、切不过去不记成成功；字体签名改取元素的真实字重（图例 chip 继承宿主字重，不再与榜单共用 500）；字体纪元推进时激活签名一并作废，旧纪元的量尺再被用到时数字步进按新字体资源重量；取不到 context 不再一次性挡住后面的测量；名称适配的可用宽度按 0.5px 向下取整，相近宽度共用一份缓存时窄的那份不超出自己；榜单重建后缓存的行节点已脱离文档时不再只看签名跳过——点行后重建榜单会同步派发 focusout 重入一次同步，外层换出的新节点此前拿不到适配文本、全名被尾部省略号硬裁；榜单序号列宽改取 14px 与两位数字宽的较大者，大字号下两位数不再把那一行撑宽、各行名字格同宽；量尺切不过去的那一次不把结果写进名称缓存；图例行换节点后作废适配签名，点图例 chip 后新 chip 不再显示全名被硬裁）
     // 上一版（主线）：v872 old → v873 new（issue 1042 药丸样式优化：状态条额度格字重 600、条目间距 12px、竖线两侧 5px 由胶囊主题推广到默认等全部主题；量宽探针缓存键同步去 pill 限定，折叠档按新盒模型量宽；选择器以 .zusage-root 限界，工具栏 chip 与浮窗不受影响）

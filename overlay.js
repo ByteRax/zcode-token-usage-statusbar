@@ -46769,7 +46769,7 @@ scripts/js_strip_comments.py so the license ships with every distributed copy.
     var REASON_TEXT = {
       local_disabled: ["本机统计已停用", "Local stats are disabled"],
       db_missing: ["本机用量库不存在", "Local usage DB is missing"],
-      db_locked: ["用量库被占用", "Local usage DB is locked"],
+      db_locked: ["用量库正忙，请稍后重试", "Usage DB is busy, try again shortly"],
       no_table: ["用量表尚未建立", "Usage tables not created yet"],
       schema_changed: ["库结构已变化", "DB schema changed"],
       timeout: ["查询超时", "Query timed out"],
@@ -67453,7 +67453,9 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v878";   // v876 old → v878 new（issue 1049 会话重块按修订下发：完整会话行的 sub / agentUsage 按会话族变更戳缓存、未变不重传，渲染端把 heavy_ref 行还原成与全量帧逐字相同的完整行；状态条布局与交互不变；v877 已被在途 PR 1051 占用，让号）
+    var VERSION = "v879";   // v878 old → v879 new（issue 1049 会话重块按修订下发：完整会话行的 sub / agentUsage 按会话族变更戳缓存、未变不重传，渲染端把 heavy_ref 行还原成与全量帧逐字相同的完整行；状态条布局与交互不变）
+    
+    
     
     
     
@@ -75515,6 +75517,15 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
         return L("若这是 SSH/WSL 远程会话：客户端连过的远端工作区会自动被发现并查询（零配置）；没查到时核对远端已部署 zusage.py（WSL 需发行版内有 python3），或在 config.json 配置 remote 段（README「远程会话」；ssh 也可写成 argv 数组，docker exec / wsl --exec / kubectl exec 等通道都能借道）",
             "If this is a remote SSH/WSL session: remote workspaces the client connected to are discovered and queried automatically (zero config); if it's still missing, make sure zusage.py is deployed on the remote machine (WSL needs python3 inside the distro), or add the remote section to config.json (see README; ssh may also be an argv array, so docker exec / wsl --exec / kubectl exec all work)");
       }
+      
+
+
+
+      function statsErrorReason(message) {
+        var raw = String(message || "no response");
+        return /\b(?:database|table|schema)\s+(?:is\s+)?(?:locked|busy)\b|\bSQLITE_(?:BUSY|LOCKED)\b/i.test(raw)
+          ? L("用量库正忙（宿主正在写入）", "The usage database is busy (the host is writing)") : raw;
+      }
       if (d.remote) {   
         
 
@@ -75558,7 +75569,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
                 : '<circle cx="12" cy="12" r="9"/><path d="M12 16h.01"/><path d="M12 8h.01"/>') +
           '<span class="dim">' + L("用量查询失败", "usage query failed") + "</span>",
           L("用量统计查询失败：下面的 0 不是真实用量。", "The usage query failed; the zeros below are not real usage.") + "\n" +
-          L("原因：", "Reason: ") + String(d.stats_error.message || "no response") + "\n" +
+          L("原因：", "Reason: ") + statsErrorReason(d.stats_error.message) + "\n" +
           L("会自动重试，恢复后数字自动更新。一直不恢复时，在对话里运行 /zusage-doctor 体检。",
             "Retrying automatically; numbers refresh once it recovers. If it persists, run /zusage-doctor in the chat."));
       }

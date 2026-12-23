@@ -40,9 +40,10 @@ from tests.test_unified_agent_usage import (
 zusage = load_module("issue1049_heavy_zusage", "zusage.py")
 
 CFG = {"context_window": 200000}
-# 子代理聚合与子代理行扫描两条语句共有的联结条件。set_trace_callback 回传的语句里
-# 绑定参数已展开成字面量，所以不能拿 "?" 做锚点。
-HEAVY_SQL = "s2.parent_id="
+# 只在 build_heavy() 里发出的两条语句各自的独有片段：子代理聚合的联结条件、子代理行扫描的显式行序
+# （子代理范围模型费用与任务名扫描只在有子会话行时才发，不作锚点）。命中帧一条都不发。
+# set_trace_callback 回传的语句里绑定参数已展开成字面量，所以不能拿 "?" 做锚点。
+HEAVY_SQL = ("s2.parent_id=", "order by m.query_source, m.rowid")
 CACHE_NAMES = ("_HEAVY_CACHE", "_AGENT_LINK_CACHE", "_AGENT_LINK_STAMP", "_AGENT_LINK_AT",
                "_AGENT_LINK_POLL_AT", "_TASK_CACHE", "_TASK_AT", "_SESS_CACHE", "_SESS_WM",
                "_SESS_REV", "_AGG_CACHE", "_AGG_WM", "_PROJ_CACHE", "_PROJ_WM", "_PROJ_REV",
@@ -106,7 +107,7 @@ class HeavyCacheBase(unittest.TestCase):
         seen = []
 
         def trace(stmt):
-            if HEAVY_SQL in stmt:
+            if any(mark in stmt for mark in HEAVY_SQL):
                 seen.append(stmt)
 
         self.con.set_trace_callback(trace)
@@ -283,7 +284,7 @@ class HeavyCacheDegradationTests(HeavyCacheBase):
         mem.executescript(SESSION_DDL)
         fixture_b(mem)
         seen = []
-        mem.set_trace_callback(lambda stmt: seen.append(stmt) if HEAVY_SQL in stmt else None)
+        mem.set_trace_callback(lambda stmt: seen.append(stmt) if any(mark in stmt for mark in HEAVY_SQL) else None)
         self.addCleanup(mem.set_trace_callback, None)
         first = zusage._session_snapshot(mem, MAIN, CFG)
         second = zusage._session_snapshot(mem, MAIN, CFG)
