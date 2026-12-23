@@ -16,7 +16,11 @@ const { pathToFileURL } = require('node:url');
 const pack = require('./helpers/theme-pack-load.cjs');
 
 const chromeCandidates = [process.env.ZUSAGE_TEST_CHROME, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium', '/usr/bin/chromium', '/usr/bin/google-chrome'].filter(Boolean);
+  '/Applications/Chromium.app/Contents/MacOS/Chromium', '/usr/bin/chromium', '/usr/bin/google-chrome',
+  /* Windows（与 tests/helpers/pill-theme-fixture.cjs 同一份候选）：此前只列 macOS／Linux，Windows 上本用例恒 SKIP，
+   * 雪堆 GLSL 在 Windows 的 WebGL（ANGLE）里从未被真编译过（每日巡检 2026-12-24）。 */
+  process.env.PROGRAMFILES && path.join(process.env.PROGRAMFILES, 'Google/Chrome/Application/chrome.exe'),
+  process.env['PROGRAMFILES(X86)'] && path.join(process.env['PROGRAMFILES(X86)'], 'Google/Chrome/Application/chrome.exe')].filter(Boolean);
 const chrome = chromeCandidates.find((file) => { try { fs.accessSync(file, fs.constants.X_OK); return true; } catch (e) { return false; } });
 const skipReason = !chrome ? 'Chromium/Chrome not available' : typeof WebSocket !== 'function' ? 'Node WebSocket not available' : false;
 
