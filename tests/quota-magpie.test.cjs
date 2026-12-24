@@ -26,12 +26,13 @@ function customCfgFile(entries) {
     { providerId: id, providerName: name || id, config: { api: { type: "anthropic-messages", baseUrl }, access: { type: "api-key", apiKey } } }
   )) } } };
 }
-function magpieClient({ cfgEntries, secrets, env, getCfg } = {}) {
+function magpieClient({ cfgEntries, secrets, env, getCfg, onUpdate } = {}) {
   const clock = { t: T0 };
   const calls = [];
   const client = Q.createQuotaClient({
     env: Object.assign({}, ENV, env || {}),
     now: () => clock.t,
+    onUpdate,
     credsPath: "/virtual/credentials.json",
     secretsPath: "/virtual/quota-secrets.json",
     readFile: (p) => {
@@ -42,7 +43,7 @@ function magpieClient({ cfgEntries, secrets, env, getCfg } = {}) {
     customCfgPath: "/virtual/provider_config.json",
     fetchImpl: (url, opts) => {
       const d = deferred();
-      calls.push({ url, headers: (opts && opts.headers) || {}, d });
+      calls.push({ url, headers: (opts && opts.headers) || {}, signal: opts && opts.signal, d });
       return d.promise;
     },
   });
@@ -340,6 +341,10 @@ test("magpie: gateway address keeps a reverse-proxy path prefix, drops a trailin
   proxied.client.setProviders(["magpie"], [], { magpie: "r4coder/a" });
   proxied.client.tick();
   assert.equal(proxied.calls[0].url, "https://gw.example.com/magpie/v1/magpie/quotas", "路径前缀保留，结尾的 /v1 不重复");
+  const upper = magpieClient({ cfgEntries: [["magpie", "https://gw.example.com/MAGPIE/V1/", "gw-key"]] });
+  upper.client.setProviders(["magpie"], [], { magpie: "r4coder/a" });
+  upper.client.tick();
+  assert.equal(upper.calls[0].url, "https://gw.example.com/MAGPIE/v1/magpie/quotas", "结尾 /v1 的大小写不敏感（URL 路径其余部分保持原样）");
   const urlsOf = (opts) => { const h = magpieClient(opts); h.client.setProviders(["other"], [], {}); h.client.tick(); return h.calls.map((c) => c.url); };
   assert.deepEqual(urlsOf({ secrets: { sources: { magpie: { enabled: true, apiKey: "k", baseUrl: "https://panel.example.com/gw/" } } } }),
     ["https://panel.example.com/gw/v1/magpie/quotas"], "没有宿主供应商、只在 ⚙ 打开 magpie 行：用面板行自己的地址");
@@ -347,6 +352,9 @@ test("magpie: gateway address keeps a reverse-proxy path prefix, drops a trailin
     ["https://env.example.com/prefix/v1/magpie/quotas"], "面板行没给地址时用 MAGPIE_ADDR");
   assert.deepEqual(urlsOf({ env: { MAGPIE_API_KEY: "k" }, secrets: { sources: { magpie: { enabled: true } } } }),
     ["http://127.0.0.1:3425/v1/magpie/quotas"], "都没有时回落本机默认端口");
+  assert.deepEqual(urlsOf({ env: { MAGPIE_API_KEY: "k", MAGPIE_ADDR: "https://env.example.com/prefix" },
+    secrets: { sources: { magpie: { enabled: true, baseUrl: "https://panel.example.com/gw/" } } } }),
+    ["https://panel.example.com/gw/v1/magpie/quotas"], "面板行地址与 MAGPIE_ADDR 都有：面板行优先");
 });
 
 test("magpie: switching models within the same upstream keeps the settled card; only an upstream change refetches", async () => {
@@ -407,12 +415,14 @@ test("magpie: two panes on one gateway with different upstreams each get their o
 });
 
 test("magpie: split-source lifecycle — cap, distinct ids and cards, key-independent ids, in-flight kept, credential rotation, legacy single-source mode", async () => {
-  /* 上限与去重：一个供应商至多认 8 个模型（首个为主源 + 至多 7 个附属源），重复模型不重复算 */
+  /* 上限与去重：一个供应商至多认 8 个模型（首个为主源 + 至多 7 个附属源）；重复模型不占位——重复项排在前 8 个之内，
+   * 去重后第 8 个不同模型仍在名单里（只把重复项放在名单末尾的话，去重先后结果一样，守不住去重） */
   const capped = magpieClient({ cfgEntries: MAGPIE_CFG });
   const many = Array.from({ length: 10 }, (_, i) => "u" + i + "/m");
-  capped.client.setProviders(["magpie"], [], { magpie: [...many, "u3/m", "u3/m"] });
+  capped.client.setProviders(["magpie"], [], { magpie: ["u0/m", "u0/m", "u3/m", ...many.slice(1)] });
   capped.client.tick();
-  assert.equal(capped.calls.length, 8, "10 个不同上游只立 8 个源");
+  assert.equal(capped.calls.length, 8, "只立 8 个源");
+  assert.ok("magpie\u001fu7/m" in capped.client.view().byProviderModel, "重复项不占位：第 8 个不同模型（u7）仍在名单里");
   /* 两个附属源：id 各不相同，各显示各的卡 */
   const { client, calls } = magpieClient({ cfgEntries: MAGPIE_CFG });
   client.setProviders(["magpie"], [], { magpie: [...MULTI, "third/c"] });
@@ -450,25 +460,63 @@ test("magpie: split-source lifecycle — cap, distinct ids and cards, key-indepe
     assert.equal(c.url, "http://127.0.0.1:9999/v1/magpie/quotas", "不再打旧地址");
     assert.equal(c.headers.authorization, "Bearer gw-key-2", "不再用旧 key");
   });
-  /* 固定来源（用户把 magpie:magpie 钉在状态条）取首个模型的上游卡 */
+  /* 固定来源（用户把 magpie:magpie 钉在状态条）：旧渲染端的两参调用没有模型提示，固定来源沿用之前 noteProvider 记下的
+   * 模型上下文——rememberFixedSources 必须把模型带进去，否则多卡网关下这个固定来源只会显示「暂不支持」。当前供应商
+   * 故意换成别的（other），保证这条源只经「固定来源」这一条路径立起来，不会被当前供应商的重设盖住。 */
   const pinned = magpieClient({ cfgEntries: MAGPIE_CFG });
-  pinned.client.setProviders(["magpie"], ["magpie:magpie"], { magpie: "r4coder/deepseek-v4.1-flash" });
+  pinned.client.noteProvider("magpie", "r4coder/deepseek-v4.1-flash");
+  pinned.client.setProviders(["other"], ["magpie:magpie"]);
   pinned.client.tick();
   ok(pinned.calls);
   await flush();
-  assert.equal(pinned.client.view().sources["magpie:magpie"].label, "R4 Coder", "固定来源带着主模型的上下文");
-  /* 旧渲染端单源模式：noteProvider 回单源后，按模型映射撤下、附属源退场 */
+  assert.equal(pinned.client.view().sources["magpie:magpie"].label, "R4 Coder", "固定来源带着记下的模型上下文");
+  /* 旧渲染端单源模式：noteProvider 回单源后，按模型映射撤下、附属源退场（状态表里也删掉） */
   const legacy = magpieClient({ cfgEntries: MAGPIE_CFG });
   legacy.client.setProviders(["magpie"], [], { magpie: MULTI });
   legacy.client.tick();
   ok(legacy.calls);
   await flush();
   assert.ok(legacy.client.view().byProviderModel, "多 pane 时有按模型映射");
+  const legacyExtra = [...legacy.client._states.keys()].find((id) => id.indexOf("@") > 0);
+  assert.ok(legacyExtra, "分源时状态表里有附属源");
   legacy.client.noteProvider("magpie", "r4coder/deepseek-v4.1-flash");
   assert.equal(legacy.client.view().byProviderModel, undefined, "回到单源模式：按模型映射撤下");
+  assert.equal(legacy.client._states.has(legacyExtra), false, "附属源从状态表删除");
+  assert.equal(legacy.client.view().sources[legacyExtra], undefined, "视图里不再下发它");
   legacy.clock.t += 6 * 60 * 1000;
   legacy.client.tick();
   assert.equal(legacy.calls.length, 3, "TTL 到点只重查主源一次，退场的附属源不再查询");
+});
+
+test("magpie: an extra source retired while its request is in flight is aborted, and its late reply is dropped without reviving it", async () => {
+  let pushes = 0;
+  const { client, calls } = magpieClient({ cfgEntries: MAGPIE_CFG, onUpdate: () => { pushes += 1; } });
+  client.setProviders(["magpie"], [], { magpie: MULTI });
+  client.tick();
+  assert.equal(calls.length, 2, "主源与附属源各有一发在途");
+  client.setProviders(["magpie"], [], { magpie: MULTI[0] });   // 用附属源的那个 pane 关掉：附属源退场
+  assert.equal(calls[1].signal.aborted, true, "附属源那发的 AbortSignal 已中止（夹具的 fetch 不看信号，用来模拟中止之后响应才到）");
+  assert.equal(calls[0].signal.aborted, false, "主源那发不受影响");
+  const before = pushes;
+  ok(calls);                                                     // 两发在途此刻才回来
+  await flush();
+  const v = client.view();
+  assert.equal(v.sources["magpie:magpie"].status, "ok", "主源照常结算");
+  assert.equal(Object.keys(v.sources).some((id) => id.indexOf("@") > 0), false, "迟到的附属源响应没有把它复活");
+  assert.equal(client._states.size, 1, "状态表里只剩主源");
+  assert.equal(pushes - before, 2, "只有主源那发触发推送（结算一次、在途清空一次）；附属源的迟到响应被代际守卫丢弃，一次推送都不触发");
+});
+
+test("magpie: an empty card reaches the view marked noReading — the tooltip shows — instead of ✓", async () => {
+  const { client, calls } = magpieClient({ cfgEntries: MAGPIE_CFG });
+  client.setProviders(["magpie"], [], { magpie: "p/m" });
+  client.tick();
+  ok(calls, { data: [{ provider: "p", name: "P", kind: "subscription", windows: [{ name: "Prompt", text: true }] }], object: "list" });
+  await flush();
+  const src = client.view().sources["magpie:magpie"];
+  assert.equal(src.status, "ok");
+  assert.equal(src.windows, undefined, "没有可展示的窗口");
+  assert.equal(src.noReading, true, "空卡标记透传到视图（渲染端据此在「其他源」行显示「—」）");
 });
 
 test("model hints never split sources for adapters that ignore the model (r4 on its official domain)", () => {

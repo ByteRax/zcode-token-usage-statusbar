@@ -325,11 +325,14 @@ test("usage: an optional modelId is handed to the client — a pane on a split p
   assert.deepEqual(seen, [["magpie", "codexapis/b"]], "模型 id 原样交给额度客户端按映射定源");
   assert.equal(r.ok, true);
   assert.equal(r.sourceId, EXTRA, "明细按附属源解析，不再落到主源");
-  const legacy = await delivered({ requestId: "s2", providerId: "magpie" });
-  assert.deepEqual(seen[seen.length - 1], ["magpie", undefined], "不带模型 id（旧渲染端）时仍按供应商解析");
-  assert.equal(legacy.sourceId, "src-1");
+  const legacy = await delivered({ requestId: "s2", providerId: "magpie", modelId: "模型-1" });
+  assert.deepEqual(seen[seen.length - 1], ["magpie", "模型-1"], "模型 id 原样交给额度客户端（非 ASCII 的模型名也放行）");
+  assert.equal(legacy.sourceId, "src-1", "模型不在映射里：按供应商解析");
+  const bare = await delivered({ requestId: "s2b", providerId: "magpie" });
+  assert.deepEqual(seen[seen.length - 1], ["magpie", undefined], "不带模型 id（旧渲染端、或未分源的供应商）时仍按供应商解析");
+  assert.equal(bare.sourceId, "src-1");
   const before = env.spawned.length;
-  for (const bad of [{ modelId: "" }, { modelId: 7 }, { modelId: "a\nb" }, { modelId: "   " }, { modelId: "m".repeat(161) }, { modelid: "x" }, { sourceId: EXTRA }, { ranges: [] }]) {
+  for (const bad of [{ modelId: "" }, { modelId: 7 }, { modelId: "a\nb" }, { modelId: "a\u0085b" }, { modelId: "a\u2028b" }, { modelId: "a\u202eb" }, { modelId: "a\u200bb" }, { modelId: "   " }, { modelId: "m".repeat(161) }, { modelid: "x" }, { sourceId: EXTRA }, { ranges: [] }]) {
     await env.call(Object.assign({}, USAGE_REQ, { requestId: "s3", providerId: "magpie" }, bad));
     const res = env.deliveries.filter((d) => d.requestId === "s3").pop().result;   // 同步回执从投递记录里取
     assert.deepEqual(plain(res), { ok: false, v: 1, status: "bad_request", reason: "bad_request" }, "坏形状整包拒绝：" + JSON.stringify(bad));

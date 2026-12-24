@@ -2,7 +2,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v887";   // v886 old → v887 new（额度按本 pane 模型取源：同一供应商被多个 pane 用不同模型选中且额度各不相同时（Magpie 网关多上游），主进程按模型另立额度源并随视图推 byProviderModel 映射（供应商加模型为键），渲染端取源时先查这张表，各 pane 各看各的额度，不再都显示先上报的那个 pane 的套餐；未分源的供应商（旧主进程、适配器不认模型）仍走 byProvider 的供应商级映射，已分源的供应商查不到映射时不出 chip（回退会显示别的 pane 的额度）；额度消耗明细请求带上本 pane 的源 id，明细跟着各自的源走；其他源一行里没有读数的空卡不再显示成有额度；外部贡献 PR 1065 审查修复）
+    var VERSION = "v887";   // v886 old → v887 new（额度按本 pane 模型取源：同一供应商被多个 pane 用不同模型选中且额度各不相同时（Magpie 网关多上游），主进程按模型另立额度源并随视图推 byProviderModel 映射（供应商加模型为键），渲染端取源时先查这张表，各 pane 各看各的额度，不再都显示先上报的那个 pane 的套餐；未分源的供应商（旧主进程、适配器不认模型）仍走 byProvider 的供应商级映射，已分源的供应商查不到映射时不出 chip（回退会显示别的 pane 的额度）；额度消耗明细请求在本 pane 的模型命中分源映射时带上模型 id，由主进程按映射定源，明细跟着各自的源走；其他源一行里没有读数的空卡不再显示成有额度；外部贡献 PR 1065 审查修复）
     // 上一版（主线）：v885 old → v886 new（审查收口：撤回 v884 的芯片行就位量测——所引诊断并不指向它改的状态，稳态每帧读一次几何，落穿后每两拍重挂一次同一条隐藏行；主题锚定弹层豁免收窄并统一成一条判据——只豁免带 hideOthers 标记 data-aria-hidden 的 aria-hidden 祖先且须有 Radix 弹层壳在文档里，inert 与不带标记的 aria-hidden 照旧，SnowTale 网关与 reader、FrostRink 网关与输入壳读取四处同步；目录版本数据随 snowtale 1.5.10、frostrink 1.1.5 更新）
     // 上一版（主线）：v884 old → v885 new（修复：打开模型列表雪堆立马清空——主题 reader 的 visible() 对祖先 aria-hidden 的检查与网关同口径豁免（Radix 锚定弹层壳在场时；inert 不豁免），输入壳与芯片不再被判不可见，雪檐、芯片帽、地面不再整块退化成 dock 边条（真机 reader 读数 4 面→10 面）；目录版本数据随 snowtale 1.5.9 更新）
     // 上一版（主线）：v883 old → v884 new（修复：芯片行「就位早退」补可见性量测——选视觉模型等重切换把原生状态行留在隐藏子树（isConnected 在、盒子 0×0）时不再永远就位，连续两拍 0×0 落穿重挂，芯片行连雪帽不再整行消失（真机 csMountFail rowInRoot:false 实证）；并带主题包 1.5.8/1.1.4 目录版本数据；此条的芯片行量测已在 v886 撤回）

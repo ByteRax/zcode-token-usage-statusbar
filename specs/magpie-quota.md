@@ -19,13 +19,13 @@ Magpie（yetone/magpie）在 ZCode 里写入自定义供应商：`providerId` / 
 - 无模型上下文（例如旧引导层两参 `setProviders`）：只有网关全局仅一张卡时展示；多卡返回 `unsupported`，不按 `last:true` 猜，防错配别的套餐。
 - 空卡列表同样返回 `null`（不判 `no_plan` 冻结；后续换模型/补配置可重查）。
 - 源上下文只记上游前缀（`ctx.upstream`），不记完整模型 id：同一上游换模型上下文不变、不重查；换上游才换代重查。
-- 同一供应商被多个 pane 用不同模型选中（2026-12-25 审查修复）：主进程收集全部在用模型（`modelHints[providerId]` 为数组，首个为主，至多 8 个），调度器对每个与主源上下文不同的模型另立附属源（上下文相同的模型共用一个附属源；id＝主源 id 加 `@` 与「供应商＋模型」的 12 位哈希，不含凭据），`view()` 透传映射 `byProviderModel`（键＝`providerId` + `\x1f` + `modelId`）与已分源的供应商名单 `modelSplitProviders`，两者只在真另立了源时发布。渲染端（overlay v887）：供应商在名单里时只认映射，查不到就不出 chip（回退会显示别的 pane 的额度）；不在名单里（旧主进程、适配器不认模型）走 `byProvider`。退场的附属源当场作废并从状态表删除（在途请求中止、不留旧凭据、⚙ 行的手动重试不会再查它）。每个在用的上游各查一次同一接口（每轮 TTL 一次），不做同供应商共享响应。
-- 额度消耗明细面板（`quota-detail-usage`）：渲染端只带上自己的 `modelId`（不挑源、不传范围），主进程 `resolveModelUsageSource(providerId, modelId)` 按映射定源，明细跟着各 pane 自己的源走；没分源、模型不在映射里、旧渲染端不带模型时按供应商解析到主源。已知限制：用量行按供应商统计（Period Sync 协议如此），同一供应商下多个上游的用量会合并显示在各上游卡的周期里。
+- 同一供应商被多个 pane 用不同模型选中（2026-12-25 审查修复）：主进程收集全部在用模型（`modelHints[providerId]` 为数组，首个为主，至多 8 个），调度器对每个与主源上下文不同的模型另立附属源（上下文相同的模型共用一个附属源；id＝主源 id 加 `@` 与「供应商＋模型」的 12 位哈希，不含凭据），`view()` 透传映射 `byProviderModel`（键＝`providerId` + `\x1f` + `modelId`）与已分源的供应商名单 `modelSplitProviders`，两者只在真另立了源时发布。渲染端（overlay v887）：供应商在名单里时只认映射，查不到就不出 chip（回退会显示别的 pane 的额度）；不在名单里（旧主进程、适配器不认模型）走 `byProvider`。没有宿主模型标记的窗格照旧上报空选择，主进程收不到它的模型：该供应商已分源时这类窗格取不到映射就不出 chip（宁可不出，也不显示别的上游的额度，标记回来即恢复）；没分源时与升版前一致。退场的附属源当场作废并从状态表删除（在途请求中止、不留旧凭据、⚙ 行的手动重试不会再查它）。每个在用的上游各查一次同一接口（每轮 TTL 一次），不做同供应商共享响应。
+- 额度消耗明细面板（`quota-detail-usage`）：渲染端不挑源、不传范围，只在本 pane 的模型命中分源映射（`byProviderModel` 里有「供应商＋模型」这个键）时才带上自己的 `modelId`，其余情形的请求与升版前逐字相同；主进程 `resolveModelUsageSource(providerId, modelId)` 按映射定源，明细跟着各 pane 自己的源走，没分源、模型不在映射里、旧渲染端不带模型时按供应商解析到主源。已知限制：用量行按供应商统计（Period Sync 协议如此），同一供应商下多个上游的用量会合并显示在各上游卡的周期里。
 
 ## 字段映射
 
 - 窗口名归类（上游不随窗口给协议窗长，只能看名字）：`5 hours` / `Session` → `fiveHour`；`1 day` / `Daily` / `Today` → `daily`；`7 days` / `Weekly` → `weekly`；`30 days` / `Monthly` → `monthly`；无法归类的非周期窗（如 `Credits`）→ `plan` 通用池。`group: true` 是用户自己起的名字，不当周期名解析，直接归 `plan`；「1M tokens」「200k credits」这类「数量级 + 计数单位」不是时长，先剔掉再找「数字 + 时间单位」。同类多窗保留已用比例更高者。
-- 不造百分比窗口的四种：`unlimited: true`、`text: true`（不是百分比读数）、带 `notReadSince`（窗口已重置、尚未重读：上游给的 `used=0`、`remaining=100` 只是路由占位，当读数会显示「已用 0%」）、带 `balance` 的钱包型窗口（上游明说此时 `used`/`remaining` 不是份额）。全部窗口都属于这四种时：有钱包 `balance` 回落余额卡，带 `error` 抛 `network_error`，否则返回只有 `label` 与 `kind: "plan"` 的空卡并标 `noReading: true`（不判 `unsupported`、不造 0%；tooltip「其他源」行显示「—」）。
+- 不造百分比窗口的四种：`unlimited: true`、`text: true`（不是百分比读数）、带 `notReadSince`（窗口已重置、尚未重读：上游给的 `used=0`、`remaining=100` 只是路由占位，当读数会显示「已用 0%」）、带 `balance` 的钱包型窗口（上游明说此时 `used`/`remaining` 不是份额）。全部窗口都属于这四种时：有钱包 `balance` 回落余额卡，带 `error` 抛 `network_error`，否则返回 `kind: "plan"`、标 `noReading: true` 的空卡（保留 `label`，有套餐名则带上 `plan`；不判 `unsupported`、不造 0%；tooltip「其他源」行显示「—」）。
 - `used`/`remaining` 为百分比（`used` 缺失时用 `100 - remaining`），钳制到 `[0,100]`，保留一位小数 → `percent`；`resetsAt` 透传为 `resetsAt`。
 - `amount` / `limit` 是「以 `unit` 计的计数」，只在 `unit` 是货币时写入 `used` / `total` / `remaining` / `currency`：`unit` 得是 ISO 4217 流通货币码（白名单，大小写不敏感）或 `$`、`¥`、`￥`、`€`、`£` 之一（折成 `USD`、`CNY`、`EUR`、`GBP`）；`remaining = max(0, limit - amount)`；`amount` 为 0 时被上游 omitempty 省略，有 `limit` 就按 0 计。`credits`、`tokens` 这类计数单位、不是货币码的三位字母（如 `pts`、`RMB`）或没给 `unit` 时都不写金额——渲染端会把它按货币拼成「credits 1200.00 / credits 5000.00」。
 - `plan` 字符串 → `plan.productName`；`until` 的日期前缀 → `plan.validEnd`。
@@ -38,12 +38,12 @@ Magpie（yetone/magpie）在 ZCode 里写入自定义供应商：`providerId` / 
 - `syncQuotaProviders` 从各窗口 `windowQuotaSelections.panes` 用 `quotaNoteProviderModel` 收集每个 provider 的**全部在用** `modelId`（首个为主）；旧渲染器未上报时由 `quotaProvidersFromSnapshot` 从 `lastGoodPayload.session/recent` 的 `last.provider_id/model` 兼容收集。
 - `resolvePrimary(providerId, modelId)` 把 `modelId` 作为第三参传给各适配器 `detect`；Magpie 适配器把上游前缀写入源上下文，上游变化触发 `rememberSource` 上下文换代并重查；固定来源也使用同一模型提示（取首个模型的上下文）。
 - 其他适配器忽略第三参，上下文不随模型变：不另立源、不多查（附属源只在 `detect` 给出的上下文随模型不同时才立）。
-- 混部安全：新渲染端配旧主进程（没有 `byProviderModel`）仍走 `byProvider`；旧引导层的两参调用没有模型提示，多卡网关显示「暂不支持」而不猜卡；新引导层配旧额度模块时数组提示被当作无效，同样退到「暂不支持」。
+- 混部安全：新渲染端配旧主进程（没有 `byProviderModel`）仍走 `byProvider`；旧引导层的两参调用没有模型提示，多卡网关显示「暂不支持」而不猜卡；新引导层配旧额度模块时数组提示被当作无效，同样退到「暂不支持」。明细请求只在命中分源映射时才带 `modelId`，所以新渲染端先热更、明细域文件（`domain-quota-detail.cjs`，走域组热部署）后生效的窗口里，旧域不会因为请求里多出一个键而整包拒绝。
 
 ## ⚙ 注册表
 
 - 宿主供应商已被专用适配器认领（官方域适配器、`magpie` 等）时，⚙ 数据源列表不再为它另立 `custom:<pid>` 行。那条行此前是死行：`resolvePrimary` 恒优先专用适配器，开启它也不会进入活动集合，只会在面板里重复出现。没被任何适配器认领的宿主中转照旧列出（v831 行为不变）。
-- 有宿主供应商、面板里没打开 magpie 行时，源随当前会话照常查询（其余主显来源同此约定）；面板行显示的 `enabled: false` 只管「没有宿主供应商、仅凭 key 激活」这一条路径。
+- 有宿主供应商、面板里没打开 magpie 行时，源随当前会话照常查询（其余主显来源同此约定）；面板行显示的 `enabled: false` 只管「没有宿主供应商、仅凭 key 激活」这一条路径。面板里显式关掉（`sources.magpie.enabled === false`）则两条路径都停，视图报 `disabled`。
 
 ## 验证边界
 
@@ -51,4 +51,4 @@ Magpie（yetone/magpie）在 ZCode 里写入自定义供应商：`providerId` / 
 - `code4ai` 等未配置 Magpie 余额查询的 provider 在网关 `/v1/magpie/quotas` 没有卡，返回 `unsupported`（`magpie quota code4ai --json` 返回 `not configured · no balance endpoint known for it`）。
 - 2026-12-25 审查修复后另一本机真实网关复测（3 张卡、21 个模型、6 个上游前缀，真实 `provider_config.json` + 真实网关，经 `createQuotaClient` 全链）：三个上游各立一源、映射正确；`unit` 为 `credits` 的窗口只输出百分比（修复前同一份数据输出 `currency: "credits"`）；窗口名 `Credits` / `MCP · Month` / `5 hours` / `1 day` / `7 days` / `30 days` 归类正确。这次样本里没有带 `notReadSince`、钱包型、`error` / `readError` 的卡，这几种只有夹具覆盖。
 - 夹具覆盖：模型前缀切卡、换上游重查、同上游换模型不重查；同供应商多模型分源（上限与去重、附属源 id 各异且与 key 无关、在途请求不被重复上报打断、凭据轮换后跟着换地址与 key、退场即清、旧渲染端单源模式、固定来源）；不认模型的适配器不分源；明细面板按模型 id 取源（渲染端只报模型、主进程按映射定源、坏形状整包拒绝）；多账号 `last:true` 与 `lastServedAt`；路由组与无卡 provider 不串显；无模型上下文多卡不猜；四种非读数窗口与空卡、旧读数标记；窗口名归类（周期词、数量级、用户自定义 group）；货币码白名单与符号、金额为 0；接口根的四种来源；env/secrets/provider_config 优先级；401 冻结；渲染端按（供应商，模型）取源、已分源不回退、tooltip 其他源行的名称与「—」；主进程收集全部在用模型与旧渲染器快照兼容路径；⚙ 注册表不为已认领的宿主供应商立 `custom:<pid>` 行。
-- ZCode 桌面 chip 展示需完全重启（冷文件 `inject-main.cjs`、`domain-quota-detail.cjs`）后复核；离线夹具不替代真账号 UI 验收。
+- ZCode 桌面 chip 与明细面板的展示需部署后复核：`inject-main.cjs` 是冷文件，要完全重启才生效（`domain-quota-detail.cjs` 走域组热部署，浮层按 mtime 热重载）；离线夹具不替代真账号 UI 验收。

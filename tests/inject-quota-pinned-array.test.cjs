@@ -57,7 +57,7 @@ function boot() {
     },
   };
   vm.runInNewContext(source, sandbox);
-  return { poll: () => intervals.find(t => t.delay === 1000).fn(), queues, windows, providerSets, pinnedSets, modelSets, scripts, request, pane, sandbox };
+  return { poll: () => intervals.find(t => t.delay === 1000).fn(), queues, windows, providerSets, pinnedSets, modelSets, scripts, request, pane, sandbox, intervals };
 }
 
 test('issue 982: fixedSourceIds is authoritative including [] and merges across windows; the legacy single value still works', async () => {
@@ -186,6 +186,20 @@ test('magpie: legacy renderer (no pane reports) falls back to each session’s l
   }, providers, (pid, m) => f.sandbox.quotaNoteProviderModel(map, pid, m));
   assert.deepEqual(plain(map), { magpie: ['r4coder/a', 'codexapis/b'], other: '42' }, '同一供应商的两个会话用了不同上游：两个模型都收集，模型 id 统一成字符串');
   assert.deepEqual([...providers].sort(), ['magpie', 'other'], '没有 last 的行跳过');
+});
+
+test('magpie: the sync itself wires the legacy snapshot path — with no pane reports the models come from the last good payload', async () => {
+  const f = boot();
+  /* 泵域里的「最近一次成功快照」由 pumpSync 取：这里换成打桩，驱动真实的 syncQuotaProviders 接线 */
+  f.sandbox.pumpSync = (method) => (method === 'lastGoodPayload'
+    ? { session: { last: { provider_id: 'magpie', model: 'r4coder/a' } }, recent: [{ last: { provider_id: 'magpie', model: 'codexapis/b' } }, { last: {} }] }
+    : undefined);
+  /* 驱动「兜底每分钟重判 provider 绑定」那个定时器本身（空请求队列时 poll 不会走到同步）：三个主窗口都在、没有任何 pane 上报 → 走快照兼容路径 */
+  const syncTick = f.intervals.find(t => t.delay === 60000 && /syncQuotaProviders/.test(String(t.fn)));
+  assert.ok(syncTick, '找到兜底重判 provider 绑定的定时器');
+  syncTick.fn();
+  assert.deepEqual(JSON.parse(JSON.stringify(f.modelSets.at(-1))), { magpie: ['r4coder/a', 'codexapis/b'] }, '同一供应商的两个会话用了不同上游：模型数组（首个为主）送达额度客户端');
+  assert.deepEqual(f.providerSets.at(-1), ['magpie']);
 });
 
 test('magpie: at most 8 models per provider are noted, duplicates collapse, order keeps the first as primary', () => {

@@ -921,8 +921,8 @@ ADAPTERS.push({
  * 尚未重读，上游给的 used=0 与 remaining=100 只是路由占位）、钱包型窗口（带 balance，used 与 remaining
  * 不是份额）；四种都不出现时整张卡是没有可展示读数的空卡，不判 unsupported。金额明细只认货币（ISO 4217
  * 货币码，$ ¥ ￥ € £ 五个符号折成 USD、CNY、EUR、GBP），credits 等计数不按钱显示。 */
-function magpieBaseOf(u) {   // http(s) URL → 接口根：origin 加路径（去掉末尾斜杠与结尾的 /v1，保留反代路径前缀）
-  return u.origin + u.pathname.replace(/\/+$/, "").replace(/\/v1$/, "");
+function magpieBaseOf(u) {   // http(s) URL → 接口根：origin 加路径（去掉末尾斜杠与结尾的 /v1，大小写不敏感；保留反代路径前缀）
+  return u.origin + u.pathname.replace(/\/+$/, "").replace(/\/v1$/i, "");
 }
 function magpieBaseFromEnv(env) {
   const raw = env && typeof env.MAGPIE_ADDR === "string" ? env.MAGPIE_ADDR.trim() : "";

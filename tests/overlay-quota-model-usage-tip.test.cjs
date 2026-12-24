@@ -76,6 +76,26 @@ test('legacy 逐字节不变：同一帧不带 modelUsage 时输出与改动前�
   assert.equal(tip.style.maxWidth || '', '', 'legacy 内联 max-width 不被改动（cssText 520px 帽保持）');
 });
 
+test('quota-detail-usage 只在本 pane 的模型命中分源映射时带 modelId：其余请求与升版前逐字相同（新渲染端配旧明细域也不受影响）', () => {
+  const P = 'account:bigmodel-individual-coding-plan', M = 'GLM-5.3-Flash';   // 夹具 pane 的供应商与模型（见 quota-chip-harness 的 payload）
+  const run = (extra) => {
+    const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
+    h.inject(); h.boot(); h.tick();
+    h.window.__zusageUpdate(h.payload({ quota: Object.assign(quotaPayload(muOf(threePeriods())), extra || {}) }));
+    openTip(h, h.chipOf(ui.wrap));
+    return muReqs(h);
+  };
+  const plain = run();
+  assert.equal(plain.length, 1);
+  assert.ok(!('modelId' in plain[0]), '没分源：不带 modelId');
+  const hit = run({ byProviderModel: { [P + '\x1f' + M]: 'bigmodel' }, modelSplitProviders: [P] });
+  assert.equal(hit.length, 1);
+  assert.equal(hit[0].modelId, M, '命中分源映射：带上本 pane 的模型 id，主进程据此让明细跟着各自的源走');
+  const miss = run({ byProviderModel: { [P + '\x1f' + 'GLM-9.9-Huge']: 'bigmodel' }, modelSplitProviders: [P] });
+  assert.equal(miss.length, 1);
+  assert.ok(!('modelId' in miss[0]), '供应商分了源但本 pane 的模型不在映射里：不带');
+});
+
 test('新布局结构：3 周期 → tablist/tab/tabpanel/窗口行 aria-pressed/无关联行非 button/六宫格 6 单元', () => {
   const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
   const chip = freshChip(h, ui, muOf(threePeriods()));
@@ -103,7 +123,7 @@ test('新布局结构：3 周期 → tablist/tab/tabpanel/窗口行 aria-pressed
   assert.equal(reqs[0].remote, false);
   assert.equal(reqs[0].sid, 'sid_main');
   assert.ok(!('sourceId' in reqs[0]) && !('ranges' in reqs[0]), '渲染端不传范围/SQL 等额外面');
-  assert.equal(reqs[0].modelId, 'GLM-5.3-Flash', '只带上本 pane 的模型 id：源由主进程按映射定（同一供应商按模型分源时明细跟着各自的源）');
+  assert.ok(!('modelId' in reqs[0]), '这个供应商没按模型分源：请求与升版前逐字相同，不带 modelId');
   // 回执落地：数值进视图（fields），loading → ok
   respond(h);
   const v = h.window.__zuMuTest.cur();
