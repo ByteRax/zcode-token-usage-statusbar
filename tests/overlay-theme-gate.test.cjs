@@ -73,6 +73,7 @@ function world(opts) {
     getElementById(id) { return (opts.ids && opts.ids[id]) || null; },
     querySelectorAll(selector) {
       if (selector === '[data-root-workspace-surface="interactive"]') return opts.roots || [root];
+      if (selector === '[data-radix-popper-content-wrapper]') return opts.poppers || [];
       return (opts.covers || []).filter((cover) => selector.includes(cover.selector)).map((cover) => cover.node);
     },
     elementFromPoint: () => null,
@@ -125,6 +126,39 @@ test("gate rejects mobile, hidden page, broken workspace and external conflict",
   /* 原形状：外部冲突不压 verified，由调用方以 external 字段让位（Core 包装规则同此） */
   assert.equal(r3.verified, true);
   assert.equal(r3.external, "possible_conflict");
+});
+
+test("ancestor aria-hidden from a live Radix anchored popup no longer kills the gate", () => {
+  const gate = loadGate();
+  /* 宿主「选择模型」＝Radix Popover modal:true：开着时 aria-hidden 包的 hideOthers 给工作区祖先
+   * 整棵挂 aria-hidden，弹层壳（PopperContent wrapper）同拍在场。工作区仍是真视图：网关放行，
+   * 雪景继续画（2026-12-24 真机：此前选模型雪景整片消失、关弹层从零重播）。 */
+  const open = world({ poppers: [node("div", { "data-radix-popper-content-wrapper": "" })] });
+  open.root.attrs["aria-hidden"] = "true";
+  const r = gate.zuThemeReadWorkspaceGate(open.doc, open.win, false, false);
+  assert.equal(r.verified, true);
+  assert.equal(r.covered, false, "锚定弹层不是遮挡，不挂起");
+  /* 弹层壳不在场（弹层已关或真隐藏视图）维持原保护 */
+  const closed = world();
+  closed.root.attrs["aria-hidden"] = "true";
+  assert.equal(gate.zuThemeReadWorkspaceGate(closed.doc, closed.win, false, false).verified, false);
+});
+
+test("a dialog inside a Radix popper shell is an anchored popup, not a cover", () => {
+  const gate = loadGate();
+  /* 宿主「选择模型」面板＝Radix Popover 内容，默认 role="dialog"：开着时命中 covers 清单，
+   * covered→suspend 把画布藏掉＝主题肉眼消失（2026-12-24 真机 CDP 实证 canvas visibility:hidden）。
+   * 壳（PopperContent wrapper）内跳过；真对话框不在壳里，照常算遮挡。 */
+  const wrapper = node("div", { "data-radix-popper-content-wrapper": "" });
+  const panel = node("div", { role: "dialog" });
+  panel.parent = wrapper;
+  const open = world({ covers: [{ selector: '[role="dialog"]', node: panel }], poppers: [wrapper] });
+  const r = gate.zuThemeReadWorkspaceGate(open.doc, open.win, false, false);
+  assert.equal(r.verified, true);
+  assert.equal(r.covered, false, "壳内 dialog 不是遮挡：雪景继续画");
+  const bare = world({ covers: [{ selector: '[role="dialog"]', node: node("div", { role: "dialog" }) }] });
+  const r2 = gate.zuThemeReadWorkspaceGate(bare.doc, bare.win, false, false);
+  assert.equal(r2.covered, true, "壳不在场时维持遮挡判定");
 });
 
 test("gate keeps covered on the verified shape but parked sandbox webviews are not covers", () => {

@@ -957,3 +957,85 @@ test("frostrink 3.0 状态迁移（U04）：非场景设置变化原位生效、
   inst.dispose();
   assert.equal(dom.win.__raxThemeDiag().instances, 0, "释放后零实例");
 });
+
+test("frostrink gate: ancestor aria-hidden from a live Radix anchored popup no longer kills the gate", () => {
+  /* 宿主「选择模型」＝Radix Popover modal:true：开着时 aria-hidden 包的 hideOthers 给工作区祖先
+   * 整棵挂 aria-hidden，弹层壳（PopperContent wrapper）同拍在场。工作区仍是真视图：网关放行
+   * （2026-12-24 真机：此前选模型主题整片消失、关弹层从零重播）。壳不在场维持原保护。 */
+  const ctx = vm.createContext({});
+  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/overlay/05-theme-external.js"), "utf8"), ctx, { filename: "05-theme-external.js" });
+  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/frostrink/05a-host-gate.js"), "utf8"), ctx, { filename: "05a-host-gate.js" });
+  function nd(tag, attrs, parent) {
+    const el = {
+      tagName: tag, isConnected: true, attrs: attrs || {}, parent: parent || null, children: [],
+      checkVisibility: () => true,
+      getBoundingClientRect: () => ({ x: 0, y: 0, width: 800, height: 600, left: 0, top: 0, right: 800, bottom: 600 }),
+      closest(sel) {
+        const parts = String(sel).split(",").map((s) => s.trim()).filter(Boolean);
+        for (let cur = el; cur; cur = cur.parent) {
+          for (const p of parts) {
+            const m = /^\[([^\]=]+)(?:="([^"]*)")?\]$/.exec(p);
+            if (m && Object.hasOwn(cur.attrs, m[1]) && (m[2] === undefined || cur.attrs[m[1]] === m[2])) return cur;
+          }
+        }
+        return null;
+      },
+      querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        if (sel === "[data-radix-popper-content-wrapper]") return el.poppers || [];
+        const m = /^\[([^\]=]+)(?:="([^"]*)")?\]$/.exec(String(sel));
+        const out = [];
+        (function walk(n) {
+          for (const c of n.children) {
+            if (m && Object.hasOwn(c.attrs, m[1]) && (m[2] === undefined || c.attrs[m[1]] === m[2])) out.push(c);
+            walk(c);
+          }
+        })(el);
+        return out;
+      },
+      classList: { contains: () => false },
+    };
+    if (parent) parent.children.push(el);
+    return el;
+  }
+  function world(poppers, covers, plain) {
+    const timeline = nd("div", { "data-v4-timeline-scroll": "true" });
+    const frame = nd("div", { "data-workspace-conversation-frame": "" });
+    const shell = nd("div", { "data-workspace-shell": "" });
+    const root = nd("div", { "data-root-workspace-surface": "interactive" });
+    const app = nd("div", plain ? {} : { "aria-hidden": "true" });
+    root.children = [shell]; shell.parent = root;
+    shell.children = [frame]; frame.parent = shell;
+    frame.children = [timeline]; timeline.parent = frame;
+    app.children = [root]; root.parent = app;
+    const doc = {
+      visibilityState: "visible",
+      documentElement: nd("html", {}),
+      head: nd("head"), body: nd("body"),
+      getElementById: () => null, elementFromPoint: () => null,
+      querySelectorAll(sel) {
+        if (sel === '[data-root-workspace-surface="interactive"]') return [root];
+        if (sel === "[data-radix-popper-content-wrapper]") return poppers;
+        if (covers && covers.length && String(sel).indexOf('[role="dialog"]') >= 0) return covers;
+        return [];
+      },
+    };
+    const win = { innerWidth: 1600, innerHeight: 1000, matchMedia: () => ({ matches: false }) };
+    return { doc, win };
+  }
+  const gate = ctx.zuThemeReadWorkspaceGate;
+  const open = world([nd("div", { "data-radix-popper-content-wrapper": "" })]);
+  assert.equal(gate(open.doc, open.win, false, false).verified, true, "锚定弹层在场：祖先 aria-hidden 不再判视图消失");
+  const closed = world([]);
+  assert.equal(gate(closed.doc, closed.win, false, false).verified, false, "弹层壳不在场：维持原保护");
+  /* 壳内「dialog」不是遮挡（宿主模型面板＝Popover role="dialog"，2026-12-24 真机实证）；真对话框照常算 */
+  const wrapper = nd("div", { "data-radix-popper-content-wrapper": "" });
+  const panel = nd("div", { role: "dialog" });
+  panel.parent = wrapper; wrapper.children = [panel];
+  const popupOpen = world([wrapper], [panel]);
+  const rOpen = gate(popupOpen.doc, popupOpen.win, false, false);
+  assert.equal(rOpen.verified, true);
+  assert.equal(rOpen.covered, false, "壳内 dialog 不是遮挡：主题继续画");
+  const bare = world([], [nd("div", { role: "dialog" })], true);
+  assert.equal(gate(bare.doc, bare.win, false, false).covered, true, "壳不在场时维持遮挡判定");
+});
