@@ -2751,17 +2751,44 @@ ADAPTERS.push({
 
 
 
-function magpieOriginFromEnv(env) {
+
+function magpieBaseOf(u) {   
+  return u.origin + u.pathname.replace(/\/+$/, "").replace(/\/v1$/, "");
+}
+function magpieBaseFromEnv(env) {
   const raw = env && typeof env.MAGPIE_ADDR === "string" ? env.MAGPIE_ADDR.trim() : "";
   if (!raw) return "";
   try {
     const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : "http://" + raw);
-    return u.protocol === "http:" || u.protocol === "https:" ? u.origin : "";
+    return (u.protocol === "http:" || u.protocol === "https:") && u.hostname ? magpieBaseOf(u) : "";
   } catch (e) { return ""; }
 }
-function magpieWindowOf(name) {
-  const s = String(name || "").toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+function magpieCfgBase(j) {   
+  const b = ((j.secrets && j.secrets.sources || {}).magpie || {}).baseUrl;
+  if (typeof b !== "string" || !b.trim()) return "";
+  try {
+    const u = new URL(b.trim());
+    return (u.protocol === "http:" || u.protocol === "https:") && u.hostname ? magpieBaseOf(u) : "";
+  } catch (e) { return ""; }
+}
+const MAGPIE_CURRENCY_RE = /^(AED|AFN|ALL|AMD|ANG|AOA|ARS|AUD|AWG|AZN|BAM|BBD|BDT|BGN|BHD|BIF|BMD|BND|BOB|BRL|BSD|BTN|BWP|BYN|BZD|CAD|CDF|CHF|CLP|CNY|COP|CRC|CUP|CVE|CZK|DJF|DKK|DOP|DZD|EGP|ERN|ETB|EUR|FJD|FKP|GBP|GEL|GHS|GIP|GMD|GNF|GTQ|GYD|HKD|HNL|HTG|HUF|IDR|ILS|INR|IQD|IRR|ISK|JMD|JOD|JPY|KES|KGS|KHR|KMF|KPW|KRW|KWD|KYD|KZT|LAK|LBP|LKR|LRD|LSL|LYD|MAD|MDL|MGA|MKD|MMK|MNT|MOP|MRU|MUR|MVR|MWK|MXN|MYR|MZN|NAD|NGN|NIO|NOK|NPR|NZD|OMR|PAB|PEN|PGK|PHP|PKR|PLN|PYG|QAR|RON|RSD|RUB|RWF|SAR|SBD|SCR|SDG|SEK|SGD|SHP|SLE|SOS|SRD|SSP|STN|SVC|SYP|SZL|THB|TJS|TMT|TND|TOP|TRY|TTD|TWD|TZS|UAH|UGX|USD|UYU|UZS|VES|VND|VUV|WST|XAF|XCD|XOF|XPF|YER|ZAR|ZMW|ZWG)$/;   
+function magpieCurrencyOf(unit) {
+  const u = typeof unit === "string" ? unit.trim() : "";
+  if (u === "$") return "USD";
+  if (u === "¥" || u === "￥") return "CNY";
+  if (u === "€") return "EUR";
+  if (u === "£") return "GBP";
+  const code = u.toUpperCase();
+  return MAGPIE_CURRENCY_RE.test(code) ? code : "";
+}
+
+
+function magpieWindowOf(name, group) {
+  if (group === true) return "plan";
+  let s = String(name || "").toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
   if (!s) return "";
+  s = s.replace(/\d+(?:\.\d+)?\s*[kmb]\s+(?:tokens?|credits?|requests?|calls?|messages?|msgs?)\b/g, " ").trim();
+  if (!s) return "plan";
   if (/\bsession\b/.test(s)) return "fiveHour";
   const m = /(\d+(?:\.\d+)?)\s*([a-z]+)/.exec(s);
   if (m) {
@@ -2778,7 +2805,7 @@ function magpieWindowOf(name) {
       return "plan";
     }
   }
-  if (/\b(daily|day)\b/.test(s)) return "daily";
+  if (/\b(daily|day|today)\b/.test(s)) return "daily";
   if (/\b(weekly|week)\b/.test(s)) return "weekly";
   if (/\b(monthly|month)\b/.test(s)) return "monthly";
   if (/\b(hourly|hour)\b/.test(s)) return "fiveHour";
@@ -2799,23 +2826,26 @@ function normalizeMagpieEntry(entry) {
   const out = { label: name.slice(0, 60) };
   const windows = {};
   let hasWindow = false, noReading = false;
+   
+  const readingFailed = (typeof entry.error === "string" && !!entry.error.trim()) || (typeof entry.readError === "string" && !!entry.readError.trim());
   for (const w of (Array.isArray(entry.windows) ? entry.windows : [])) {
     if (!w || typeof w !== "object" || Array.isArray(w)) continue;
-    if (w.unlimited === true || w.text === true) continue;   
+    if (w.unlimited === true || w.text === true) { noReading = true; continue; }   
     
 
     if ((w.notReadSince != null && w.notReadSince !== "") || typeof w.balance === "number") { noReading = true; continue; }
     let pct = magpiePctNum(w.used);
     if (pct == null) { const left = magpiePctNum(w.remaining); if (left != null) pct = 100 - left; }
     if (pct == null) continue;
-    const key = magpieWindowOf(w.name);
+    const key = magpieWindowOf(w.name, w.group);
     if (!key) continue;
     const win = { percent: Math.round(clampPct(pct) * 10) / 10, resetsAt: resetOf(w.resetsAt) };
-    const amt = magpieMoneyNum(w.amount), lim = magpieMoneyNum(w.limit);
     
 
-    const unit = typeof w.unit === "string" ? w.unit.trim() : "";
-    const cur = /^[a-z]{3}$/i.test(unit) ? unit.toUpperCase() : unit === "$" ? "USD" : unit === "¥" ? "CNY" : "";
+
+    const cur = magpieCurrencyOf(w.unit);
+    const lim = magpieMoneyNum(w.limit);
+    const amt = lim != null && w.amount === undefined ? 0 : magpieMoneyNum(w.amount);
     if (cur && amt != null && lim != null && lim > 0) {
       win.used = amt;
       win.total = lim;
@@ -2829,6 +2859,7 @@ function normalizeMagpieEntry(entry) {
   if (planName) out.plan = { productName: planName };
   const until = typeof entry.until === "string" ? /^(\d{4}-\d{2}-\d{2})/.exec(entry.until) : null;
   if (out.plan && until) out.plan.validEnd = until[1];
+  if (readingFailed) out.staleReading = true;
   if (hasWindow) {
     out.kind = "plan";
     out.windows = windows;
@@ -2843,7 +2874,7 @@ function normalizeMagpieEntry(entry) {
     return out;
   }
   if (typeof entry.error === "string" && entry.error.trim()) throw qErr("network_error", "magpie " + entry.error.trim().slice(0, 80));
-  if (noReading) { out.kind = "plan"; return out; }   
+  if (noReading) { out.kind = "plan"; out.noReading = true; return out; }   
   return null;
 }
  
@@ -2892,7 +2923,7 @@ ADAPTERS.push({
     if ((u.protocol !== "http:" && u.protocol !== "https:") || !u.hostname) return null;
     
 
-    return { key: cp.apiKey || "", origin: u.origin, upstream: magpieUpstreamOf(modelId) };
+    return { key: cp.apiKey || "", base: magpieBaseOf(u), upstream: magpieUpstreamOf(modelId) };
   },
   resolveCred(j, ctx) {
     for (const k of this.envKeys) {
@@ -2904,9 +2935,11 @@ ADAPTERS.push({
     if (ctx && ctx.key) return { token: ctx.key, fingerprint: "cfg:" + sha16(ctx.key), source: "provider_config" };
     return null;
   },
+  
+
   async fetchOne(j, ctx, cred, ctl) {
-    const origin = (ctx && ctx.origin) || magpieOriginFromEnv(j.env) || "http://127.0.0.1:3425";
-    const body = await j.http.getJson(origin + "/v1/magpie/quotas", { authorization: "Bearer " + cred.token }, ctl);
+    const base = (ctx && ctx.base) || magpieCfgBase(j) || magpieBaseFromEnv(j.env) || "http://127.0.0.1:3425";
+    const body = await j.http.getJson(base + "/v1/magpie/quotas", { authorization: "Bearer " + cred.token }, ctl);
     return magpieNormalize(body, ctx && ctx.upstream);
   },
 });
@@ -4706,8 +4739,19 @@ function createQuotaClient(opts) {
 
 
 
+
+
+  let modelSplitProviders = [];   
+  function retireSource(id) {
+    const st = states.get(id);
+    if (!st) return;
+    st.epoch += 1;
+    if (st.ctl) { try { st.ctl.abort(); } catch (e) { } }
+    st.inFlight = null;
+    states.delete(id);
+  }
   function syncModelSources() {
-    const next = new Set();
+    const next = new Set(), splitList = [];
     for (const key of Object.keys(byProviderModel)) delete byProviderModel[key];
     for (const p of Object.keys(providerModelSets)) {
       const primaryId = byProvider[p] || "";
@@ -4715,6 +4759,7 @@ function createQuotaClient(opts) {
       const primaryStamp = primarySt && primarySt.ctx ? JSON.stringify(primarySt.ctx) : "";
       const list = providerModelSets[p];
       const own = Object.create(null);   
+      const seen = new Map();            
       let split = false;
       for (const m of list) {
         let id = primaryId;
@@ -4723,7 +4768,8 @@ function createQuotaClient(opts) {
           try { ctx = (resolvedProviderSource(p, m) || {}).ctx || null; } catch (e) { ctx = null; }
           const stamp = ctx ? JSON.stringify(ctx) : "";
           if (stamp && stamp !== primaryStamp) {
-            id = primaryId + "@" + sha16(stamp).slice(0, 12);
+            if (!seen.has(stamp)) seen.set(stamp, primaryId + "@" + sha16(p + "\u001f" + m).slice(0, 12));
+            id = seen.get(stamp);
             rememberSource({ id, ctx });
             next.add(id);
             split = true;
@@ -4731,14 +4777,21 @@ function createQuotaClient(opts) {
         }
         own[m] = id;
       }
-      if (split) for (const m of list) byProviderModel[p + "\u001f" + m] = own[m];
+      if (split) {
+        for (const m of list) byProviderModel[p + "\u001f" + m] = own[m];
+        splitList.push(p);
+      }
     }
+    for (const id of extraModelIds) if (!next.has(id)) retireSource(id);
     extraModelIds = next;
+    modelSplitProviders = splitList;
   }
   function clearModelSources() {
     for (const key of Object.keys(providerModelSets)) delete providerModelSets[key];
     for (const key of Object.keys(byProviderModel)) delete byProviderModel[key];
+    for (const id of extraModelIds) retireSource(id);
     extraModelIds = new Set();
+    modelSplitProviders = [];
   }
 
    
@@ -4774,8 +4827,9 @@ function createQuotaClient(opts) {
     const a = adapterOf(st.id);
     const ttl = a && a.kind === "balance" ? TTL_BALANCE_MS : TTL_MS;
     const cfg = a ? ((j.secrets.sources || {})[secretsKeyOf(st.id, a.id)] || {}) : {};
+     
     const v = { status: cfg.enabled === false ? "disabled" : st.status, reason: st.reason, fetchedAt: st.fetchedAt,
-      stale: !!(st.fetchedAt && t - st.fetchedAt > ttl), error: st.lastError };
+      stale: !!(st.fetchedAt && t - st.fetchedAt > ttl) || !!(st.value && st.value.staleReading === true), error: st.lastError };
      
     v.tier = (a && a.tier) || "experimental";
     v.consecutiveFails = st.consecutiveFails || 0;
@@ -4792,6 +4846,7 @@ function createQuotaClient(opts) {
       v.models = st.value.models;
       v.ledger = st.value.ledger || null;
       if (st.value.label) v.label = st.value.label;
+      if (st.value.noReading === true) v.noReading = true;   
       if (st.value.kind) v.kind = st.value.kind;
       if (st.value.subscription) v.subscription = st.value.subscription;
       if (st.value.accessPeriod) v.accessPeriod = st.value.accessPeriod;   
@@ -5396,7 +5451,14 @@ function createQuotaClient(opts) {
       if (!st) return null;
       return entryView(st).modelUsage || null;
     },
-    resolveModelUsageSource(providerId) {   
+    resolveModelUsageSource(providerId, modelId) {   
+      
+
+
+      if (typeof modelId === "string" && modelId) {
+        const mapped = byProviderModel[providerId + "\u001f" + modelId];
+        if (mapped) return { sourceId: mapped };
+      }
       const r = resolvedProviderSource(providerId, providerModels[providerId] || "");
       return r && r.id ? { sourceId: r.id } : null;
     },
@@ -5532,7 +5594,10 @@ function createQuotaClient(opts) {
       const sources = {};
       for (const [id, st] of states) sources[id] = entryView(st);
       const out = { active: primaryId || "", byProvider: Object.assign({}, byProvider), sources };
-      if (Object.keys(byProviderModel).length) out.byProviderModel = Object.assign({}, byProviderModel);   
+      if (Object.keys(byProviderModel).length) {   
+        out.byProviderModel = Object.assign({}, byProviderModel);
+        out.modelSplitProviders = modelSplitProviders.slice();
+      }
       const prim = primaryId ? sources[primaryId] : null;   
       if (prim) Object.assign(out, {
         status: prim.status, reason: prim.reason, providerId: primaryProvider,

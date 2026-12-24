@@ -57,7 +57,7 @@ function boot() {
     },
   };
   vm.runInNewContext(source, sandbox);
-  return { poll: () => intervals.find(t => t.delay === 1000).fn(), queues, windows, providerSets, pinnedSets, modelSets, scripts, request, pane };
+  return { poll: () => intervals.find(t => t.delay === 1000).fn(), queues, windows, providerSets, pinnedSets, modelSets, scripts, request, pane, sandbox };
 }
 
 test('issue 982: fixedSourceIds is authoritative including [] and merges across windows; the legacy single value still works', async () => {
@@ -174,4 +174,27 @@ test('magpie: one model on a provider stays a single string hint (old two-shape 
     { fixedSourceIds: [] }));
   await f.poll();
   assert.deepEqual(f.modelSets.at(-1), { magpie: 'r4coder/deepseek-v4.1-flash' }, '两个窗口同一模型：仍是字符串，不升级成数组');
+});
+
+test('magpie: legacy renderer (no pane reports) falls back to each session’s last completed request and still collects every model', () => {
+  const f = boot();
+  const map = Object.create(null), providers = new Set();
+  const plain = (x) => JSON.parse(JSON.stringify(x));   // 沙箱 realm 里建的数组／集合：按 JSON 往返后的纯数据比较
+  f.sandbox.quotaProvidersFromSnapshot({
+    session: { last: { provider_id: 'magpie', model: 'r4coder/a' } },
+    recent: [{ last: { provider_id: 'magpie', model: 'codexapis/b' } }, { last: { provider_id: 'other', model: 42 } }, { last: {} }, null],
+  }, providers, (pid, m) => f.sandbox.quotaNoteProviderModel(map, pid, m));
+  assert.deepEqual(plain(map), { magpie: ['r4coder/a', 'codexapis/b'], other: '42' }, '同一供应商的两个会话用了不同上游：两个模型都收集，模型 id 统一成字符串');
+  assert.deepEqual([...providers].sort(), ['magpie', 'other'], '没有 last 的行跳过');
+});
+
+test('magpie: at most 8 models per provider are noted, duplicates collapse, order keeps the first as primary', () => {
+  const f = boot();
+  const map = Object.create(null);
+  const models = Array.from({ length: 10 }, (_, i) => 'u' + i + '/m');
+  for (const m of [...models, 'u1/m', 'u3/m']) f.sandbox.quotaNoteProviderModel(map, 'magpie', m);
+  assert.deepEqual(JSON.parse(JSON.stringify(map.magpie)), models.slice(0, 8), '超过 8 个的不同模型截到 8 个；重复的不占位');
+  f.sandbox.quotaNoteProviderModel(map, 'single', 'x');
+  f.sandbox.quotaNoteProviderModel(map, 'single', 'x');
+  assert.equal(map.single, 'x', '重复的同一个模型不升级成数组');
 });

@@ -652,9 +652,20 @@ function createQuotaClient(opts) {
   /* 按模型分源：同一供应商被多个 pane 用不同模型选中、且适配器对模型敏感（detect 给出的 ctx 随模型变，如 magpie
    * 按上游前缀选卡）时，除主源（首个模型）外，每个不同的 ctx 另立一个源——各 pane 各看各的额度，不再「先上报的
    * pane 说了算」。ctx 相同（适配器不认模型，或 magpie 同上游换模型）仍归主源，不另立、不多查。附属源 id＝主源 id
-   * 加 @ 与 ctx 戳哈希；映射 byProviderModel 随 view() 透传，渲染端按本 pane 的（供应商，模型）取源。 */
+   * 加 @ 与「供应商＋模型」的哈希：id 会随 view() 下发渲染端，只用不含凭据的输入来派生。映射 byProviderModel 与
+   * 「已分源的供应商」名单随 view() 透传，渲染端对已分源的供应商只认映射、查不到不回退（回退会显示别的 pane 的额度）。
+   * 退场的附属源当场作废：换代丢在途响应、中止请求、从状态表删除——不留旧凭据，也不被 ⚙ 行的手动重试连带再查。 */
+  let modelSplitProviders = [];   // 当前按模型分了源的供应商 id
+  function retireSource(id) {
+    const st = states.get(id);
+    if (!st) return;
+    st.epoch += 1;
+    if (st.ctl) { try { st.ctl.abort(); } catch (e) { } }
+    st.inFlight = null;
+    states.delete(id);
+  }
   function syncModelSources() {
-    const next = new Set();
+    const next = new Set(), splitList = [];
     for (const key of Object.keys(byProviderModel)) delete byProviderModel[key];
     for (const p of Object.keys(providerModelSets)) {
       const primaryId = byProvider[p] || "";
@@ -662,6 +673,7 @@ function createQuotaClient(opts) {
       const primaryStamp = primarySt && primarySt.ctx ? JSON.stringify(primarySt.ctx) : "";
       const list = providerModelSets[p];
       const own = Object.create(null);   // 本供应商的（模型 → 源）；真另立了源才对外发布，否则渲染端走 byProvider 即可
+      const seen = new Map();            // 上下文戳 → 附属源 id：上下文相同的模型共用同一个附属源
       let split = false;
       for (const m of list) {
         let id = primaryId;
@@ -670,7 +682,8 @@ function createQuotaClient(opts) {
           try { ctx = (resolvedProviderSource(p, m) || {}).ctx || null; } catch (e) { ctx = null; }
           const stamp = ctx ? JSON.stringify(ctx) : "";
           if (stamp && stamp !== primaryStamp) {
-            id = primaryId + "@" + sha16(stamp).slice(0, 12);
+            if (!seen.has(stamp)) seen.set(stamp, primaryId + "@" + sha16(p + "\u001f" + m).slice(0, 12));
+            id = seen.get(stamp);
             rememberSource({ id, ctx });
             next.add(id);
             split = true;
@@ -678,14 +691,21 @@ function createQuotaClient(opts) {
         }
         own[m] = id;
       }
-      if (split) for (const m of list) byProviderModel[p + "\u001f" + m] = own[m];
+      if (split) {
+        for (const m of list) byProviderModel[p + "\u001f" + m] = own[m];
+        splitList.push(p);
+      }
     }
+    for (const id of extraModelIds) if (!next.has(id)) retireSource(id);
     extraModelIds = next;
+    modelSplitProviders = splitList;
   }
   function clearModelSources() {
     for (const key of Object.keys(providerModelSets)) delete providerModelSets[key];
     for (const key of Object.keys(byProviderModel)) delete byProviderModel[key];
+    for (const id of extraModelIds) retireSource(id);
     extraModelIds = new Set();
+    modelSplitProviders = [];
   }
 
   /* ---------- 周期引擎接线（A03 additive · 协议 §4.2/§4.4） ---------- */
@@ -721,8 +741,9 @@ function createQuotaClient(opts) {
     const a = adapterOf(st.id);
     const ttl = a && a.kind === "balance" ? TTL_BALANCE_MS : TTL_MS;
     const cfg = a ? ((j.secrets.sources || {})[secretsKeyOf(st.id, a.id)] || {}) : {};
+    /* stale：过了 TTL，或适配器声明这份值是旧读数（如 magpie 卡带 error / readError 时随卡带的缓存窗口） */
     const v = { status: cfg.enabled === false ? "disabled" : st.status, reason: st.reason, fetchedAt: st.fetchedAt,
-      stale: !!(st.fetchedAt && t - st.fetchedAt > ttl), error: st.lastError };
+      stale: !!(st.fetchedAt && t - st.fetchedAt > ttl) || !!(st.value && st.value.staleReading === true), error: st.lastError };
     /* 等级与熔断（additive，旧渲染端判空不渲染）：tier 取适配器等级，复合源经 adapterOf 解析，缺 tier 按 experimental */
     v.tier = (a && a.tier) || "experimental";
     v.consecutiveFails = st.consecutiveFails || 0;
@@ -739,6 +760,7 @@ function createQuotaClient(opts) {
       v.models = st.value.models;
       v.ledger = st.value.ledger || null;
       if (st.value.label) v.label = st.value.label;
+      if (st.value.noReading === true) v.noReading = true;   // 空卡：没有可展示读数（tooltip「其他源」行不显示成有额度）
       if (st.value.kind) v.kind = st.value.kind;
       if (st.value.subscription) v.subscription = st.value.subscription;
       if (st.value.accessPeriod) v.accessPeriod = st.value.accessPeriod;   // 周期引擎订阅来源（A03 v1.2 additive）
@@ -1343,7 +1365,14 @@ function createQuotaClient(opts) {
       if (!st) return null;
       return entryView(st).modelUsage || null;
     },
-    resolveModelUsageSource(providerId) {   // 复用 resolvedProviderSource 语义（byProvider 同源），未知/空回 null
+    resolveModelUsageSource(providerId, modelId) {   // 复用 resolvedProviderSource 语义（byProvider 同源），未知/空回 null
+      /* 渲染端带上自己的模型 id 时（额度消耗明细面板；同一供应商按模型分了源，各 pane 的明细跟着各自的附属源走）：
+       * 该供应商已分源且映射里有这个模型，就用映射到的源。其余情形（旧渲染端、没分源、模型不在映射里）按供应商解析到
+       * 主源。渲染端不挑源，只报模型；源由这里的映射定。 */
+      if (typeof modelId === "string" && modelId) {
+        const mapped = byProviderModel[providerId + "\u001f" + modelId];
+        if (mapped) return { sourceId: mapped };
+      }
       const r = resolvedProviderSource(providerId, providerModels[providerId] || "");
       return r && r.id ? { sourceId: r.id } : null;
     },
@@ -1479,7 +1508,10 @@ function createQuotaClient(opts) {
       const sources = {};
       for (const [id, st] of states) sources[id] = entryView(st);
       const out = { active: primaryId || "", byProvider: Object.assign({}, byProvider), sources };
-      if (Object.keys(byProviderModel).length) out.byProviderModel = Object.assign({}, byProviderModel);   // 按模型分源的映射（additive，旧渲染端忽略）
+      if (Object.keys(byProviderModel).length) {   // 按模型分源的映射与名单（additive，旧渲染端忽略）
+        out.byProviderModel = Object.assign({}, byProviderModel);
+        out.modelSplitProviders = modelSplitProviders.slice();
+      }
       const prim = primaryId ? sources[primaryId] : null;   // 兼容镜像（本版保留，浮层迁移完成后移除）
       if (prim) Object.assign(out, {
         status: prim.status, reason: prim.reason, providerId: primaryProvider,

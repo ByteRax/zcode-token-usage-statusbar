@@ -103,6 +103,7 @@ test('新布局结构：3 周期 → tablist/tab/tabpanel/窗口行 aria-pressed
   assert.equal(reqs[0].remote, false);
   assert.equal(reqs[0].sid, 'sid_main');
   assert.ok(!('sourceId' in reqs[0]) && !('ranges' in reqs[0]), '渲染端不传范围/SQL 等额外面');
+  assert.equal(reqs[0].modelId, 'GLM-5.3-Flash', '只带上本 pane 的模型 id：源由主进程按映射定（同一供应商按模型分源时明细跟着各自的源）');
   // 回执落地：数值进视图（fields），loading → ok
   respond(h);
   const v = h.window.__zuMuTest.cur();

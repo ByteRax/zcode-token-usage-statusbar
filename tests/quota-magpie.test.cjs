@@ -4,10 +4,12 @@ const path = require("path");
 const Q = require(path.join(__dirname, "..", "quota-client.cjs"));
 
 /* Magpie 网关适配器（ZCode providerId/providerName "magpie"，GET /v1/magpie/quotas）：
- * 夹具取自 2026-12-24 本机真实网关响应（字段原样，key/网关 key 脱敏）。 */
+ * 夹具取自 2026-12-24 本机真实网关响应（字段原样，账号标识与 key 已脱敏）。 */
 const ENV = { ZCODE_CREDENTIAL_SECRET: "test-secret" };
 const T0 = 1700000000000;
 const QUOTAS_URL = "http://127.0.0.1:3425/v1/magpie/quotas";
+const MULTI = ["r4coder/deepseek-v4.1-flash", "codexapis/gpt-6-astra"];   // 同一网关的两个上游；首个为主源
+const ok = (calls, body = RESPONSE) => calls.forEach((c) => c.d.resolve(fakeRes(200, JSON.stringify(body))));
 
 function deferred() {
   let resolve, reject;
@@ -24,7 +26,7 @@ function customCfgFile(entries) {
     { providerId: id, providerName: name || id, config: { api: { type: "anthropic-messages", baseUrl }, access: { type: "api-key", apiKey } } }
   )) } } };
 }
-function magpieClient({ cfgEntries, secrets, env } = {}) {
+function magpieClient({ cfgEntries, secrets, env, getCfg } = {}) {
   const clock = { t: T0 };
   const calls = [];
   const client = Q.createQuotaClient({
@@ -35,7 +37,7 @@ function magpieClient({ cfgEntries, secrets, env } = {}) {
     readFile: (p) => {
       if (p.endsWith("credentials.json")) throw new Error("ENOENT");
       if (p.endsWith("quota-secrets.json")) return secrets || { sources: {} };
-      return customCfgFile(cfgEntries || []);
+      return getCfg ? getCfg() : customCfgFile(cfgEntries || []);   // getCfg：用例中途改供应商配置（凭据轮换）
     },
     customCfgPath: "/virtual/provider_config.json",
     fetchImpl: (url, opts) => {
@@ -54,7 +56,7 @@ function reply(calls, url, status, body) {
 
 const R4_ENTRY = {
   provider: "r4coder", name: "R4 Coder", kind: "subscription", plan: "Code Pro +4",
-  user: "1824023734@qq.com",
+  user: "user@example.invalid",   // 真实响应里是账号邮箱：夹具用占位
   windows: [{
     name: "30 days", used: 60.85299714285715, remaining: 39.14700285714285,
     resetsAt: "2026-12-28T09:22:15.958Z", amount: 42.597098, limit: 70, unit: "USD",
@@ -219,13 +221,15 @@ test("magpie: credential precedence env > secrets > provider_config", async () =
   await flush();
   triple.calls.forEach((c) => assert.equal(c.headers.authorization, "Bearer gw-env"));
   assert.equal(triple.client.sourcesConfig().find((s) => s.id === "magpie").keySource, "env");
+  assert.equal(triple.client.view().label, "R4 Coder", "旧渲染端单源模式也按 noteProvider 带的模型选卡");
 
   const sec = magpieClient({ cfgEntries: MAGPIE_CFG, secrets: { sources: { magpie: { apiKey: "gw-sec" } } } });
-  sec.client.noteProvider("magpie", "r4coder/deepseek-v4.1-flash");
+  sec.client.noteProvider("magpie", "codexapis/gpt-6-astra");
   sec.client.tick();
   reply(sec.calls, QUOTAS_URL, 200, RESPONSE);
   await flush();
   sec.calls.forEach((c) => assert.equal(c.headers.authorization, "Bearer gw-sec"));
+  assert.equal(sec.client.view().label, "CodexApis");
 });
 
 test("magpie: providerName magpie claims, other localhost provider is not claimed", async () => {
@@ -265,7 +269,13 @@ test("magpie: notReadSince and wallet spans are not readings — skipped, never 
   assert.equal(mixed.windows.fiveHour.percent, 42.5);
   const unread = Q.normalizeMagpie({ data: [{ provider: "p", name: "P", windows: [
     { name: "30 days", used: 0, remaining: 100, notReadSince: "2026-12-25T00:00:00Z" }] }] }, "p/m");
-  assert.deepEqual(unread, { label: "P", kind: "plan" }, "全部窗口在等重读：没有可展示读数，但不判 unsupported（null）、不造 0%");
+  assert.deepEqual(unread, { label: "P", kind: "plan", noReading: true }, "全部窗口在等重读：没有可展示读数，但不判 unsupported（null）、不造 0%");
+  const noPct = (windows, extra) => Q.normalizeMagpie({ data: [Object.assign({ provider: "p", name: "P", windows }, extra || {})] }, "p/m");
+  assert.deepEqual(noPct([{ name: "Prompt", text: true, display: "1.2k / 3k" }]), { label: "P", kind: "plan", noReading: true },
+    "只有 text 窗（厂商只给文字读数）的卡同样是空卡，不判 unsupported");
+  assert.deepEqual(noPct([{ name: "30 days", unlimited: true }]), { label: "P", kind: "plan", noReading: true }, "只有 unlimited 窗的卡同样是空卡");
+  assert.deepEqual(noPct([{ name: "Credits", text: true }, { name: "30 days", unlimited: true }], { plan: "Free" }),
+    { label: "P", plan: { productName: "Free" }, kind: "plan", noReading: true }, "混着 text 与 unlimited：空卡保留套餐名");
   const withWallet = Q.normalizeMagpie({ data: [{ provider: "p", name: "P", balance: "$0.08", windows: [
     { name: "30 days", used: 0, remaining: 100, notReadSince: "2026-12-25T00:00:00Z" }] }] }, "p/m");
   assert.deepEqual(withWallet.balance, { amount: 0.08, currency: "USD" }, "钱包余额是真实读数：窗口等重读时照常回落余额卡");
@@ -283,6 +293,60 @@ test("magpie: money detail only for currency units — credit / token counts and
     { percent: 60.9, resetsAt: null, used: 42.6, total: 70, remaining: 27.4, currency: "USD" });
   assert.equal(win({ name: "30 days", used: 1, amount: 1, limit: 10, unit: "$" }).currency, "USD", "$ 按 parseCurrencyAmount 同款折成 USD");
   assert.equal(win({ name: "30 days", used: 1, amount: 1, limit: 10, unit: "¥" }).currency, "CNY", "¥ 同款折成 CNY");
+  /* 货币只认 ISO 4217 代码（外加 $ ¥ ￥ € £ 五个符号）：任意三位字母不是货币 */
+  assert.deepEqual(win({ name: "30 days", used: 24, amount: 12, limit: 500, unit: "pts" }), { percent: 24, resetsAt: null }, "pts 不是货币码：不显示成「PTS 12.00」");
+  assert.deepEqual(win({ name: "30 days", used: 24, amount: 5, limit: 10, unit: "RMB" }), { percent: 24, resetsAt: null }, "RMB 不是货币码（人民币是 CNY）");
+  assert.equal(win({ name: "30 days", used: 1, amount: 1, limit: 10, unit: "EUR" }).currency, "EUR");
+  assert.equal(win({ name: "30 days", used: 1, amount: 1, limit: 10, unit: "€" }).currency, "EUR");
+  assert.equal(win({ name: "30 days", used: 1, amount: 1, limit: 10, unit: "£" }).currency, "GBP");
+  assert.equal(win({ name: "30 days", used: 1, amount: 1, limit: 10, unit: "￥" }).currency, "CNY", "全角￥同款");
+  /* amount 为 0 时被上游 omitempty 省略：有 limit 就按 0 计，金额明细不整段丢掉 */
+  assert.deepEqual(win({ name: "30 days", used: 0, limit: 100, unit: "USD" }),
+    { percent: 0, resetsAt: null, used: 0, total: 100, remaining: 100, currency: "USD" });
+});
+
+test("magpie: window names — magnitudes are not durations; user-named groups and unknown names fall into the plan pool", () => {
+  const key = (w) => Object.keys(Q.normalizeMagpie({ data: [{ provider: "p", name: "P", windows: [Object.assign({ used: 10 }, w)] }] }, "p/m").windows)[0];
+  assert.equal(key({ name: "1M tokens" }), "plan", "「1M tokens」是数量，不是 1 分钟窗");
+  assert.equal(key({ name: "200k credits per week" }), "weekly", "剔掉「数量级 + 计数单位」后仍按周期词归类");
+  assert.equal(key({ name: "Team 30d", group: true }), "plan", "group 窗口名是用户自己起的，不当周期名解析");
+  assert.equal(key({ name: "Today" }), "daily");
+  assert.equal(key({ name: "5 hours" }), "fiveHour");
+  assert.equal(key({ name: "7 days" }), "weekly");
+  assert.equal(key({ name: "30 days" }), "monthly");
+  assert.equal(key({ name: "MCP · Month" }), "monthly");
+  assert.equal(key({ name: "Credits" }), "plan");
+});
+
+test("magpie: a card that carries error / readError shows its cached windows as a stale reading, not as fresh", async () => {
+  const norm = (extra) => Q.normalizeMagpie({ data: [Object.assign({ provider: "p", name: "P", windows: [{ name: "30 days", used: 40 }] }, extra)] }, "p/m");
+  assert.equal(norm({}).staleReading, undefined, "读数正常时不标");
+  assert.deepEqual(norm({ error: "vendor timeout" }), { label: "P", kind: "plan", staleReading: true, windows: { monthly: { percent: 40, resetsAt: null } } },
+    "带 error 的卡：窗口照常给，但标成旧读数");
+  assert.equal(norm({ readError: "rate limited" }).staleReading, true, "带 readError（这份读数是之前失败时留下的）同样标");
+  assert.equal(norm({ readDeferred: true }).staleReading, undefined, "readDeferred 只是这一次没发请求，读数本身没有失败标记");
+  /* 调度器把它折成视图里的 stale（渲染端按「过期」显示） */
+  const { client, calls } = magpieClient({ cfgEntries: MAGPIE_CFG });
+  client.setProviders(["magpie"], [], { magpie: "p/m" });
+  client.tick();
+  ok(calls, { data: [{ provider: "p", name: "P", error: "vendor timeout", windows: [{ name: "30 days", used: 40 }] }], object: "list" });
+  await flush();
+  assert.equal(client.view().status, "ok");
+  assert.equal(client.view().stale, true);
+});
+
+test("magpie: gateway address keeps a reverse-proxy path prefix, drops a trailing /v1, and the panel-only source reads its own baseUrl", async () => {
+  const proxied = magpieClient({ cfgEntries: [["magpie", "https://gw.example.com/magpie/v1/", "gw-key"]] });
+  proxied.client.setProviders(["magpie"], [], { magpie: "r4coder/a" });
+  proxied.client.tick();
+  assert.equal(proxied.calls[0].url, "https://gw.example.com/magpie/v1/magpie/quotas", "路径前缀保留，结尾的 /v1 不重复");
+  const urlsOf = (opts) => { const h = magpieClient(opts); h.client.setProviders(["other"], [], {}); h.client.tick(); return h.calls.map((c) => c.url); };
+  assert.deepEqual(urlsOf({ secrets: { sources: { magpie: { enabled: true, apiKey: "k", baseUrl: "https://panel.example.com/gw/" } } } }),
+    ["https://panel.example.com/gw/v1/magpie/quotas"], "没有宿主供应商、只在 ⚙ 打开 magpie 行：用面板行自己的地址");
+  assert.deepEqual(urlsOf({ env: { MAGPIE_API_KEY: "k", MAGPIE_ADDR: "https://env.example.com/prefix" }, secrets: { sources: { magpie: { enabled: true } } } }),
+    ["https://env.example.com/prefix/v1/magpie/quotas"], "面板行没给地址时用 MAGPIE_ADDR");
+  assert.deepEqual(urlsOf({ env: { MAGPIE_API_KEY: "k" }, secrets: { sources: { magpie: { enabled: true } } } }),
+    ["http://127.0.0.1:3425/v1/magpie/quotas"], "都没有时回落本机默认端口");
 });
 
 test("magpie: switching models within the same upstream keeps the settled card; only an upstream change refetches", async () => {
@@ -317,16 +381,94 @@ test("magpie: two panes on one gateway with different upstreams each get their o
   assert.equal(codex.status, "ok");
   assert.equal(codex.label, "CodexApis", "附属源是另一个上游的卡，不再显示人家的套餐");
   assert.deepEqual(codex.balance, { amount: 0.08, currency: "USD" });
-  assert.equal(v.tier, "verified", "附属源沿用适配器等级");
-  /* 那个 pane 关掉：只剩主模型，附属源退场（不再查询） */
+  assert.equal(codex.tier, "verified", "附属源沿用适配器等级（断在附属源自己的条目上）");
+  assert.deepEqual(v.modelSplitProviders, ["magpie"], "视图标出已按模型分源的供应商");
+  assert.ok(extra.startsWith("magpie:magpie@") && extra.length === "magpie:magpie@".length + 12, "附属源 id＝主源 id 加 12 位哈希：" + extra);
+  /* 明细面板的取源：渲染端只报自己的模型 id；已分源的供应商按映射定源，其余按供应商解析到主源 */
+  assert.deepEqual(client.resolveModelUsageSource("magpie", "codexapis/gpt-6-astra"), { sourceId: extra }, "映射里的模型：明细跟着附属源走");
+  assert.deepEqual(client.resolveModelUsageSource("magpie", "r4coder/deepseek-v4.1-flash"), { sourceId: "magpie:magpie" }, "主模型的明细归主源");
+  assert.deepEqual(client.resolveModelUsageSource("magpie", "third/z"), { sourceId: "magpie:magpie" }, "模型不在映射里：按供应商解析到主源");
+  assert.deepEqual(client.resolveModelUsageSource("magpie"), { sourceId: "magpie:magpie" }, "不带模型 id（旧渲染端）：按供应商解析");
+  /* 那个 pane 关掉：只剩主模型，附属源退场——状态表里删掉（不留旧凭据），视图与明细解析都不再认它，⚙ 行手动重试也不再查它 */
   client.setProviders(["magpie"], [], { magpie: "r4coder/deepseek-v4.1-flash" });
   const after = client.view();
   assert.equal(after.byProviderModel, undefined, "只剩一个模型：不再需要按模型映射");
-  clock.t += 6 * 60 * 1000;   // 过了 TTL：主源到期重查，退场的附属源不在活动集合里
-  client.tick();
+  assert.equal(after.modelSplitProviders, undefined);
+  assert.equal(client._states.has(extra), false, "退场的附属源从状态表删除");
+  assert.equal(after.sources[extra], undefined, "视图里不再出现");
+  assert.deepEqual(client.resolveModelUsageSource("magpie", "codexapis/gpt-6-astra"), { sourceId: "magpie:magpie" }, "映射已撤：明细回到按供应商解析");
+  assert.equal(client.refreshSource("magpie"), true, "⚙ 行手动重试");
   reply(calls, QUOTAS_URL, 200, RESPONSE);
   await flush();
-  assert.equal(calls.length, 3, "TTL 到点只有主源再查一次，退场的附属源不再查询");
+  assert.equal(calls.length, 3, "手动重试只重查主源一次");
+  clock.t += 6 * 60 * 1000;   // 过了 TTL：主源到期重查，退场的附属源不在活动集合里
+  client.tick();
+  assert.equal(calls.length, 4, "TTL 到点只有主源再查一次，退场的附属源不再查询");
+});
+
+test("magpie: split-source lifecycle — cap, distinct ids and cards, key-independent ids, in-flight kept, credential rotation, legacy single-source mode", async () => {
+  /* 上限与去重：一个供应商至多认 8 个模型（首个为主源 + 至多 7 个附属源），重复模型不重复算 */
+  const capped = magpieClient({ cfgEntries: MAGPIE_CFG });
+  const many = Array.from({ length: 10 }, (_, i) => "u" + i + "/m");
+  capped.client.setProviders(["magpie"], [], { magpie: [...many, "u3/m", "u3/m"] });
+  capped.client.tick();
+  assert.equal(capped.calls.length, 8, "10 个不同上游只立 8 个源");
+  /* 两个附属源：id 各不相同，各显示各的卡 */
+  const { client, calls } = magpieClient({ cfgEntries: MAGPIE_CFG });
+  client.setProviders(["magpie"], [], { magpie: [...MULTI, "third/c"] });
+  client.tick();
+  assert.equal(calls.length, 3);
+  /* 同一组提示在途时重复上报（渲染端每次选择变化都会重报）：不打断附属源的在途请求 */
+  client.setProviders(["magpie"], [], { magpie: [...MULTI, "third/c"] });
+  client.tick();
+  assert.equal(calls.length, 3, "重复上报不重查");
+  ok(calls);
+  await flush();
+  const v = client.view();
+  const e1 = v.byProviderModel["magpie\u001fcodexapis/gpt-6-astra"], e2 = v.byProviderModel["magpie\u001fthird/c"];
+  assert.ok(e1 && e2 && e1 !== e2 && e1 !== "magpie:magpie" && e2 !== "magpie:magpie", "两个附属源 id 各不相同：" + e1 + " / " + e2);
+  assert.equal(v.sources[e1].status, "ok", "附属源的在途请求照常结算");
+  assert.deepEqual(v.sources[e1].balance, { amount: 0.08, currency: "USD" });
+  assert.equal(v.sources[e2].status, "unsupported", "网关没有 third 的卡：如实报不支持，不借别家的数");
+  /* 附属源 id 只由供应商与模型派生：换一把网关 key，id 不变 */
+  const otherKey = magpieClient({ cfgEntries: [["magpie", "http://127.0.0.1:3425", "another-key"]] });
+  otherKey.client.setProviders(["magpie"], [], { magpie: [...MULTI, "third/c"] });
+  assert.equal(otherKey.client.view().byProviderModel["magpie\u001fcodexapis/gpt-6-astra"], e1, "id 与 key 无关");
+  /* 凭据轮换：改了网关地址与 key 后 credentialsChanged()，主源与附属源都改打新地址、用新 key */
+  let cfg = MAGPIE_CFG;
+  const rotated = magpieClient({ getCfg: () => customCfgFile(cfg) });
+  rotated.client.setProviders(["magpie"], [], { magpie: MULTI });
+  rotated.client.tick();
+  ok(rotated.calls);
+  await flush();
+  cfg = [["magpie", "http://127.0.0.1:9999", "gw-key-2"]];
+  rotated.client.credentialsChanged();
+  rotated.client.tick();
+  const fresh = rotated.calls.slice(2);
+  assert.equal(fresh.length, 2, "主源与附属源都重查：" + fresh.length);
+  fresh.forEach((c) => {
+    assert.equal(c.url, "http://127.0.0.1:9999/v1/magpie/quotas", "不再打旧地址");
+    assert.equal(c.headers.authorization, "Bearer gw-key-2", "不再用旧 key");
+  });
+  /* 固定来源（用户把 magpie:magpie 钉在状态条）取首个模型的上游卡 */
+  const pinned = magpieClient({ cfgEntries: MAGPIE_CFG });
+  pinned.client.setProviders(["magpie"], ["magpie:magpie"], { magpie: "r4coder/deepseek-v4.1-flash" });
+  pinned.client.tick();
+  ok(pinned.calls);
+  await flush();
+  assert.equal(pinned.client.view().sources["magpie:magpie"].label, "R4 Coder", "固定来源带着主模型的上下文");
+  /* 旧渲染端单源模式：noteProvider 回单源后，按模型映射撤下、附属源退场 */
+  const legacy = magpieClient({ cfgEntries: MAGPIE_CFG });
+  legacy.client.setProviders(["magpie"], [], { magpie: MULTI });
+  legacy.client.tick();
+  ok(legacy.calls);
+  await flush();
+  assert.ok(legacy.client.view().byProviderModel, "多 pane 时有按模型映射");
+  legacy.client.noteProvider("magpie", "r4coder/deepseek-v4.1-flash");
+  assert.equal(legacy.client.view().byProviderModel, undefined, "回到单源模式：按模型映射撤下");
+  legacy.clock.t += 6 * 60 * 1000;
+  legacy.client.tick();
+  assert.equal(legacy.calls.length, 3, "TTL 到点只重查主源一次，退场的附属源不再查询");
 });
 
 test("model hints never split sources for adapters that ignore the model (r4 on its official domain)", () => {
@@ -338,4 +480,5 @@ test("model hints never split sources for adapters that ignore the model (r4 on 
   const v = client.view();
   assert.equal(v.byProvider["r4gw"], "r4:r4gw");
   assert.equal(v.byProviderModel, undefined, "没有另立源，也就没有按模型映射");
+  assert.deepEqual(client.resolveModelUsageSource("r4gw", "m1"), { sourceId: "r4:r4gw" }, "没分源的供应商：明细取源与升版前一致");
 });

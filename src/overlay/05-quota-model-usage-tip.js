@@ -574,6 +574,7 @@ function zuMuView(d, el, nowArg) {
     mu: mu, d: d, el: el, interactive: interactive, noData: noData, periods: periods, byId: byId,
     selected: selected, key: key, generation: generation, cacheKey: cacheKey,
     srcId: d.sourceId != null ? String(d.sourceId) : "", providerId: d.provider || "",
+    model: typeof d.model === "string" ? d.model : "",
     sid: typeof d.sid === "string" ? d.sid : "", remote: d.remote === true,
     title: title, sub: sub, bal: bal, meta: meta, wins: wins, rem: rem, priceLabel: priceLabel,
     toolResetAt: toolResetAt,
@@ -1130,6 +1131,7 @@ function zuMuAfterShow(el) {
   if (typeof pluginRequest !== "function") return;
   var extra = { providerId: view.providerId, generation: view.generation, remote: false };
   if (view.sid) extra.sid = view.sid;   // 无会话 id（草稿/新会话）不发该键：空串会被域判 bad_request
+  if (view.model) extra.modelId = view.model;   // 带上本 pane 的模型 id：同一供应商按模型分了源时，主进程按映射让明细跟着各自的源走（渲染端不挑源、不传范围）
   var reqKey = view.cacheKey, reqView = view;
   zuMuInflight = { key: reqKey };
   pluginRequest("quota-detail-usage", extra, function (result) {

@@ -917,20 +917,47 @@ ADAPTERS.push({
  * balance 推到顶层（渲染端余额形态优先会挤掉窗口段），仅无窗口时回退为余额卡。
  * 凭据只发配置的网关地址（缺省/环境 MAGPIE_ADDR 可给本机默认端口），绝不发第三方。
  * 源上下文只记上游前缀（upstream），不记完整模型 id：同一上游换模型上下文不变，调度器不重查；
- * 换上游才换代重查。不造百分比窗口的还有 notReadSince（窗口已重置、尚未重读，上游给的 used=0 与
- * remaining=100 只是路由占位）和钱包型窗口（带 balance，used 与 remaining 不是份额）；金额明细只认
- * 货币单位（三位货币码，$ 与 ¥ 按 parseCurrencyAmount 同款折成 USD、CNY），credits 等计数不按钱显示。 */
-function magpieOriginFromEnv(env) {
+ * 换上游才换代重查。不造百分比窗口的有四种：unlimited / text（没有百分比读数）、notReadSince（窗口已重置、
+ * 尚未重读，上游给的 used=0 与 remaining=100 只是路由占位）、钱包型窗口（带 balance，used 与 remaining
+ * 不是份额）；四种都不出现时整张卡是没有可展示读数的空卡，不判 unsupported。金额明细只认货币（ISO 4217
+ * 货币码，$ ¥ ￥ € £ 五个符号折成 USD、CNY、EUR、GBP），credits 等计数不按钱显示。 */
+function magpieBaseOf(u) {   // http(s) URL → 接口根：origin 加路径（去掉末尾斜杠与结尾的 /v1，保留反代路径前缀）
+  return u.origin + u.pathname.replace(/\/+$/, "").replace(/\/v1$/, "");
+}
+function magpieBaseFromEnv(env) {
   const raw = env && typeof env.MAGPIE_ADDR === "string" ? env.MAGPIE_ADDR.trim() : "";
   if (!raw) return "";
   try {
     const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : "http://" + raw);
-    return u.protocol === "http:" || u.protocol === "https:" ? u.origin : "";
+    return (u.protocol === "http:" || u.protocol === "https:") && u.hostname ? magpieBaseOf(u) : "";
   } catch (e) { return ""; }
 }
-function magpieWindowOf(name) {
-  const s = String(name || "").toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+function magpieCfgBase(j) {   // ⚙ 面板单独启用 magpie 行（没有宿主供应商）时的地址：secrets 里的 sources.magpie.baseUrl
+  const b = ((j.secrets && j.secrets.sources || {}).magpie || {}).baseUrl;
+  if (typeof b !== "string" || !b.trim()) return "";
+  try {
+    const u = new URL(b.trim());
+    return (u.protocol === "http:" || u.protocol === "https:") && u.hostname ? magpieBaseOf(u) : "";
+  } catch (e) { return ""; }
+}
+const MAGPIE_CURRENCY_RE = /^(AED|AFN|ALL|AMD|ANG|AOA|ARS|AUD|AWG|AZN|BAM|BBD|BDT|BGN|BHD|BIF|BMD|BND|BOB|BRL|BSD|BTN|BWP|BYN|BZD|CAD|CDF|CHF|CLP|CNY|COP|CRC|CUP|CVE|CZK|DJF|DKK|DOP|DZD|EGP|ERN|ETB|EUR|FJD|FKP|GBP|GEL|GHS|GIP|GMD|GNF|GTQ|GYD|HKD|HNL|HTG|HUF|IDR|ILS|INR|IQD|IRR|ISK|JMD|JOD|JPY|KES|KGS|KHR|KMF|KPW|KRW|KWD|KYD|KZT|LAK|LBP|LKR|LRD|LSL|LYD|MAD|MDL|MGA|MKD|MMK|MNT|MOP|MRU|MUR|MVR|MWK|MXN|MYR|MZN|NAD|NGN|NIO|NOK|NPR|NZD|OMR|PAB|PEN|PGK|PHP|PKR|PLN|PYG|QAR|RON|RSD|RUB|RWF|SAR|SBD|SCR|SDG|SEK|SGD|SHP|SLE|SOS|SRD|SSP|STN|SVC|SYP|SZL|THB|TJS|TMT|TND|TOP|TRY|TTD|TWD|TZS|UAH|UGX|USD|UYU|UZS|VES|VND|VUV|WST|XAF|XCD|XOF|XPF|YER|ZAR|ZMW|ZWG)$/;   // ISO 4217 流通货币码（不含基金、金属与测试码）
+function magpieCurrencyOf(unit) {
+  const u = typeof unit === "string" ? unit.trim() : "";
+  if (u === "$") return "USD";
+  if (u === "¥" || u === "￥") return "CNY";
+  if (u === "€") return "EUR";
+  if (u === "£") return "GBP";
+  const code = u.toUpperCase();
+  return MAGPIE_CURRENCY_RE.test(code) ? code : "";
+}
+/* 窗口名归类（上游不随窗口给协议窗长，只能看名字）。group:true 是用户在自定义供应商上自己起的名字，不当周期名
+ * 解析，直接归 plan；「1M tokens」「200k credits」这类「数量级 + 计数单位」不是时长，先剔掉再找「数字 + 时间单位」。 */
+function magpieWindowOf(name, group) {
+  if (group === true) return "plan";
+  let s = String(name || "").toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
   if (!s) return "";
+  s = s.replace(/\d+(?:\.\d+)?\s*[kmb]\s+(?:tokens?|credits?|requests?|calls?|messages?|msgs?)\b/g, " ").trim();
+  if (!s) return "plan";
   if (/\bsession\b/.test(s)) return "fiveHour";
   const m = /(\d+(?:\.\d+)?)\s*([a-z]+)/.exec(s);
   if (m) {
@@ -947,7 +974,7 @@ function magpieWindowOf(name) {
       return "plan";
     }
   }
-  if (/\b(daily|day)\b/.test(s)) return "daily";
+  if (/\b(daily|day|today)\b/.test(s)) return "daily";
   if (/\b(weekly|week)\b/.test(s)) return "weekly";
   if (/\b(monthly|month)\b/.test(s)) return "monthly";
   if (/\b(hourly|hour)\b/.test(s)) return "fiveHour";
@@ -968,23 +995,26 @@ function normalizeMagpieEntry(entry) {
   const out = { label: name.slice(0, 60) };
   const windows = {};
   let hasWindow = false, noReading = false;
+  /* 卡上带 error / readError 时，随卡带的窗口或余额是上一次读数的缓存：照常展示，但标成旧读数（渲染端按「过期」显示） */
+  const readingFailed = (typeof entry.error === "string" && !!entry.error.trim()) || (typeof entry.readError === "string" && !!entry.readError.trim());
   for (const w of (Array.isArray(entry.windows) ? entry.windows : [])) {
     if (!w || typeof w !== "object" || Array.isArray(w)) continue;
-    if (w.unlimited === true || w.text === true) continue;   // 非百分比读数：不造 0/假窗口
+    if (w.unlimited === true || w.text === true) { noReading = true; continue; }   // 非百分比读数：不造 0/假窗口
     /* notReadSince：窗口已重置但没人重读，此时 used=0、remaining=100 只是路由占位，当读数会显示「已用 0%」；
      * 钱包型窗口（带 balance）：上游明说此时 used 与 remaining 不是份额。两者都不是可展示的百分比读数。 */
     if ((w.notReadSince != null && w.notReadSince !== "") || typeof w.balance === "number") { noReading = true; continue; }
     let pct = magpiePctNum(w.used);
     if (pct == null) { const left = magpiePctNum(w.remaining); if (left != null) pct = 100 - left; }
     if (pct == null) continue;
-    const key = magpieWindowOf(w.name);
+    const key = magpieWindowOf(w.name, w.group);
     if (!key) continue;
     const win = { percent: Math.round(clampPct(pct) * 10) / 10, resetsAt: resetOf(w.resetsAt) };
-    const amt = magpieMoneyNum(w.amount), lim = magpieMoneyNum(w.limit);
-    /* 金额明细只认货币：amount 与 limit 是「以 unit 计的计数」，unit 是 credits、tokens 这类计数单位时不是钱，
-     * 不写金额（渲染端会把它拼成「credits 1200.00 / credits 5000.00」）；没给 unit 的同样不猜。 */
-    const unit = typeof w.unit === "string" ? w.unit.trim() : "";
-    const cur = /^[a-z]{3}$/i.test(unit) ? unit.toUpperCase() : unit === "$" ? "USD" : unit === "¥" ? "CNY" : "";
+    /* 金额明细只认货币：amount 与 limit 是「以 unit 计的计数」，unit 得是 ISO 4217 货币码或 $ ¥ ￥ € £；
+     * credits、tokens 这类计数单位不写金额（渲染端会把它拼成「credits 1200.00 / credits 5000.00」），没给 unit 的同样不猜。
+     * amount 为 0 时被上游 omitempty 省略：有 limit 就按 0 计。 */
+    const cur = magpieCurrencyOf(w.unit);
+    const lim = magpieMoneyNum(w.limit);
+    const amt = lim != null && w.amount === undefined ? 0 : magpieMoneyNum(w.amount);
     if (cur && amt != null && lim != null && lim > 0) {
       win.used = amt;
       win.total = lim;
@@ -998,6 +1028,7 @@ function normalizeMagpieEntry(entry) {
   if (planName) out.plan = { productName: planName };
   const until = typeof entry.until === "string" ? /^(\d{4}-\d{2}-\d{2})/.exec(entry.until) : null;
   if (out.plan && until) out.plan.validEnd = until[1];
+  if (readingFailed) out.staleReading = true;
   if (hasWindow) {
     out.kind = "plan";
     out.windows = windows;
@@ -1012,7 +1043,7 @@ function normalizeMagpieEntry(entry) {
     return out;
   }
   if (typeof entry.error === "string" && entry.error.trim()) throw qErr("network_error", "magpie " + entry.error.trim().slice(0, 80));
-  if (noReading) { out.kind = "plan"; return out; }   // 窗口都在等重读（或只有钱包型窗口）：没有可展示读数，但不判 unsupported、不造 0%
+  if (noReading) { out.kind = "plan"; out.noReading = true; return out; }   // 窗口都没有可展示的读数：空卡，不判 unsupported、不造 0%
   return null;
 }
 /* 模型 id（<上游 provider>/<model>）的上游前缀（小写）；没有斜杠（裸 id）返回 "" ＝ 无模型上下文 */
@@ -1060,8 +1091,8 @@ ADAPTERS.push({
     try { u = new URL(cp.baseUrl); } catch (e) { return null; }
     if ((u.protocol !== "http:" && u.protocol !== "https:") || !u.hostname) return null;
     /* 上下文只记上游前缀：同一上游换模型（r4coder/a → r4coder/b）上下文不变，调度器不重查；
-     * 换上游（r4coder/… 换成 codexapis/…）才换代重查。 */
-    return { key: cp.apiKey || "", origin: u.origin, upstream: magpieUpstreamOf(modelId) };
+     * 换上游（r4coder/… 换成 codexapis/…）才换代重查。地址取 baseUrl 的接口根（保留反代路径前缀）。 */
+    return { key: cp.apiKey || "", base: magpieBaseOf(u), upstream: magpieUpstreamOf(modelId) };
   },
   resolveCred(j, ctx) {
     for (const k of this.envKeys) {
@@ -1073,9 +1104,11 @@ ADAPTERS.push({
     if (ctx && ctx.key) return { token: ctx.key, fingerprint: "cfg:" + sha16(ctx.key), source: "provider_config" };
     return null;
   },
+  /* 地址来源按序：宿主供应商的 baseUrl → ⚙ 面板 magpie 行的 baseUrl（没有宿主供应商时）→ MAGPIE_ADDR → 本机默认端口。
+   * 有宿主供应商时地址只认它的 baseUrl：env / secrets 里覆盖的 key 也发往这个地址（仍是用户自己配置的网关）。 */
   async fetchOne(j, ctx, cred, ctl) {
-    const origin = (ctx && ctx.origin) || magpieOriginFromEnv(j.env) || "http://127.0.0.1:3425";
-    const body = await j.http.getJson(origin + "/v1/magpie/quotas", { authorization: "Bearer " + cred.token }, ctl);
+    const base = (ctx && ctx.base) || magpieCfgBase(j) || magpieBaseFromEnv(j.env) || "http://127.0.0.1:3425";
+    const body = await j.http.getJson(base + "/v1/magpie/quotas", { authorization: "Bearer " + cred.token }, ctl);
     return magpieNormalize(body, ctx && ctx.upstream);
   },
 });
