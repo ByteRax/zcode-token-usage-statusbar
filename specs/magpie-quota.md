@@ -38,7 +38,7 @@ Magpie（yetone/magpie）在 ZCode 里写入自定义供应商：`providerId` / 
 - `syncQuotaProviders` 从各窗口 `windowQuotaSelections.panes` 用 `quotaNoteProviderModel` 收集每个 provider 的**全部在用** `modelId`（首个为主）；旧渲染器未上报时由 `quotaProvidersFromSnapshot` 从 `lastGoodPayload.session/recent` 的 `last.provider_id/model` 兼容收集。
 - `resolvePrimary(providerId, modelId)` 把 `modelId` 作为第三参传给各适配器 `detect`；Magpie 适配器把上游前缀写入源上下文，上游变化触发 `rememberSource` 上下文换代并重查；固定来源也使用同一模型提示（取首个模型的上下文）。
 - 其他适配器忽略第三参，上下文不随模型变：不另立源、不多查（附属源只在 `detect` 给出的上下文随模型不同时才立）。
-- 混部安全：新渲染端配旧主进程（没有 `byProviderModel`）仍走 `byProvider`；旧引导层的两参调用没有模型提示，多卡网关显示「暂不支持」而不猜卡；新引导层配旧额度模块时数组提示被当作无效，同样退到「暂不支持」。明细请求只在命中分源映射时才带 `modelId`，所以新渲染端先热更、明细域文件（`domain-quota-detail.cjs`，走域组热部署）后生效的窗口里，旧域不会因为请求里多出一个键而整包拒绝。
+- 混部安全：新渲染端配旧主进程（没有 `byProviderModel`）仍走 `byProvider`；旧引导层的两参调用没有模型提示，多卡网关显示「暂不支持」而不猜卡；新引导层配旧额度模块时数组提示被当作无效，同样退到「暂不支持」。明细请求只在命中分源映射时才带 `modelId`：主进程还没分源的窗口里（旧引导层没有模型提示），新渲染端先热更、明细域文件（`domain-quota-detail.cjs`，走域组热部署）后生效也不会多出键，请求与升版前逐字相同。主进程已分源且本 pane 命中映射时请求仍带 `modelId`——分源的前提是冷文件 `inject-main.cjs` 完全重启后生效，重启时明细域一并读新，正常部署碰不到「新渲染端配旧明细域」；只有运行目录只更新了一部分或回滚时才会出现，此时旧域整包回 `bad_request`，该代际内明细面板报不可用，等代际变化或浮层重载后恢复。明细域对坏形状的 `modelId` 与其余键同口径整包拒绝（上报侧的模型 id 校验较宽；含格式符的模型 id 能进映射却被明细域拒绝，概率极低）。
 
 ## ⚙ 注册表
 

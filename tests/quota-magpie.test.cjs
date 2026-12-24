@@ -504,7 +504,18 @@ test("magpie: an extra source retired while its request is in flight is aborted,
   assert.equal(v.sources["magpie:magpie"].status, "ok", "主源照常结算");
   assert.equal(Object.keys(v.sources).some((id) => id.indexOf("@") > 0), false, "迟到的附属源响应没有把它复活");
   assert.equal(client._states.size, 1, "状态表里只剩主源");
-  assert.equal(pushes - before, 2, "只有主源那发触发推送（结算一次、在途清空一次）；附属源的迟到响应被代际守卫丢弃，一次推送都不触发");
+  /* 对照组：从一开始就只有主源、同样只有主源那一发结算。两者推送次数应当相同——附属源那发迟到的响应一次推送都不该触发
+   * （被退场时的代际推进挡掉）。不把「结算一次、在途清空一次」的次数写死，调度器改推送节奏也不会误红。 */
+  let ctrlPushes = 0;
+  const ctrl = magpieClient({ cfgEntries: MAGPIE_CFG, onUpdate: () => { ctrlPushes += 1; } });
+  ctrl.client.setProviders(["magpie"], [], { magpie: MULTI });
+  ctrl.client.tick();
+  ctrl.client.setProviders(["magpie"], [], { magpie: MULTI[0] });
+  const ctrlBefore = ctrlPushes;
+  ctrl.calls[0].d.resolve(fakeRes(200, JSON.stringify(RESPONSE)));   // 只让主源那一发回来（附属源那发已被退场，永不回来）
+  await flush();
+  ctrl.client.view();
+  assert.equal(pushes - before, ctrlPushes - ctrlBefore, "迟到的附属源响应不触发任何推送：与「只有主源结算」的对照组推送次数相同");
 });
 
 test("magpie: an empty card reaches the view marked noReading — the tooltip shows — instead of ✓", async () => {

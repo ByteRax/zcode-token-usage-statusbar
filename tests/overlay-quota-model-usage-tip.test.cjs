@@ -76,24 +76,53 @@ test('legacy 逐字节不变：同一帧不带 modelUsage 时输出与改动前�
   assert.equal(tip.style.maxWidth || '', '', 'legacy 内联 max-width 不被改动（cssText 520px 帽保持）');
 });
 
-test('quota-detail-usage 只在本 pane 的模型命中分源映射时带 modelId：其余请求与升版前逐字相同（新渲染端配旧明细域也不受影响）', () => {
-  const P = 'account:bigmodel-individual-coding-plan', M = 'GLM-5.3-Flash';   // 夹具 pane 的供应商与模型（见 quota-chip-harness 的 payload）
-  const run = (extra) => {
-    const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
+test('quota-detail-usage 只在本 pane 的模型命中分源映射时带 modelId：其余请求与升版前逐字相同（主进程未分源时新渲染端配旧明细域也不受影响）', () => {
+  const B = 'account:bigmodel-individual-coding-plan', BM = 'GLM-5.3-Flash';   // 夹具默认 pane：内置套餐供应商（见 quota-chip-harness 的 payload）
+  const P = 'magpie', M = 'r4coder/a', PRIMARY = 'magpie:magpie', EXTRA = 'magpie:magpie@k2';   // 分源只发生在自定义供应商（如 Magpie 网关）上
+  const srcOf = (providerId) => Object.assign({}, QUOTA_OK, { providerId, modelUsage: muOf(threePeriods()) });
+  const run = (prefs, payload) => {
+    const h = harness(prefs ? { prefs } : undefined), ui = h.buildComposer('workspace-main', 'sid_main');
     h.inject(); h.boot(); h.tick();
-    h.window.__zusageUpdate(h.payload({ quota: Object.assign(quotaPayload(muOf(threePeriods())), extra || {}) }));
-    openTip(h, h.chipOf(ui.wrap));
-    return muReqs(h);
+    h.window.__zusageUpdate(h.payload(payload));
+    return { h, ui };
   };
-  const plain = run();
-  assert.equal(plain.length, 1);
-  assert.ok(!('modelId' in plain[0]), '没分源：不带 modelId');
-  const hit = run({ byProviderModel: { [P + '\x1f' + M]: 'bigmodel' }, modelSplitProviders: [P] });
-  assert.equal(hit.length, 1);
-  assert.equal(hit[0].modelId, M, '命中分源映射：带上本 pane 的模型 id，主进程据此让明细跟着各自的源走');
-  const miss = run({ byProviderModel: { [P + '\x1f' + 'GLM-9.9-Huge']: 'bigmodel' }, modelSplitProviders: [P] });
-  assert.equal(miss.length, 1);
-  assert.ok(!('modelId' in miss[0]), '供应商分了源但本 pane 的模型不在映射里：不带');
+  /* 分了源的供应商：映射表把某个模型指到 target（主源或附属源） */
+  const splitQuota = (target, mappedModel = M) => ({ active: PRIMARY, byProvider: { [P]: PRIMARY }, modelSplitProviders: [P],
+    byProviderModel: { [P + '\x1f' + mappedModel]: target }, sources: { [PRIMARY]: srcOf(P), [EXTRA]: srcOf(P) } });
+  const openInline = (c) => { openTip(c.h, c.h.chipOf(c.ui.wrap)); return muReqs(c.h); };
+  const openFloat = (c) => { const fl = c.h.body.children.find(e => e.classList.contains('zu-quota-float')); assert.ok(fl && fl.__zuQ, '浮动卡挂出并带数据视图'); fl.listeners.get('mouseenter')[0].call(fl); return muReqs(c.h); };
+  /* 没分源（内置套餐供应商、夹具默认形态）：请求与升版前逐字相同 */
+  let reqs = openInline(run(null, { quota: quotaPayload(muOf(threePeriods())) }));
+  assert.equal(reqs.length, 1);
+  assert.ok(!('modelId' in reqs[0]), '没分源：不带 modelId');
+  /* 命中分源映射（映射到主源） */
+  reqs = openInline(run(null, { provider: P, model: M, quota: splitQuota(PRIMARY) }));
+  assert.equal(reqs.length, 1);
+  assert.equal(reqs[0].modelId, M, '命中分源映射：带上本 pane 的模型 id，主进程据此让明细跟着各自的源走');
+  /* 供应商分了源但本 pane 的模型不在映射里：fail-closed，连 chip 都不出，自然也没有明细请求 */
+  const miss = run(null, { provider: P, model: 'codexapis/b', quota: splitQuota(PRIMARY) });
+  assert.equal(miss.h.chipOf(miss.ui.wrap), undefined, '已分源的供应商查不到映射：不出 chip');
+  assert.equal(muReqs(miss.h).length, 0, '也就没有明细请求');
+  /* 有映射表但本 pane 的模型不在表里、供应商也没分源（适配器不认模型时映射都指主源）：照旧按供应商取源，不带 modelId */
+  reqs = openInline(run(null, { provider: P, model: M, quota: { active: PRIMARY, byProvider: { [P]: PRIMARY },
+    byProviderModel: { [P + '\x1f' + 'codexapis/b']: PRIMARY }, sources: { [PRIMARY]: srcOf(P) } } }));
+  assert.equal(reqs.length, 1);
+  assert.ok(!('modelId' in reqs[0]), '本 pane 的模型不在映射里：不带');
+  /* 映射到附属源（真实分源形状）：chip 取附属源的条目，请求照带模型 id，回执的 sourceId 是附属源，守卫放行并出数 */
+  const split = run(null, { provider: P, model: M, quota: splitQuota(EXTRA) });
+  reqs = openInline(split);
+  assert.equal(reqs.length, 1);
+  assert.equal(reqs[0].modelId, M, '映射到附属源时同样带上模型 id');
+  respond(split.h, { sourceId: EXTRA, providerId: P });
+  assert.equal(split.h.window.__zuMuTest.cur().fields.total, '2860万', '回执按附属源 id 落到视图');
+  /* 浮动卡（quotaDisplay: floating）走同一处判定：命中映射时带，没分源时不带 */
+  const FLOAT = { 'zusage3.quotaDisplay': 'floating' };
+  reqs = openFloat(run(FLOAT, { provider: P, model: M, quota: splitQuota(EXTRA) }));
+  assert.equal(reqs.length, 1);
+  assert.equal(reqs[0].modelId, M, '浮动卡的明细请求带模型 id');
+  reqs = openFloat(run(FLOAT, { provider: P, model: M, quota: { active: PRIMARY, byProvider: { [P]: PRIMARY }, sources: { [PRIMARY]: srcOf(P) } } }));
+  assert.equal(reqs.length, 1);
+  assert.ok(!('modelId' in reqs[0]), '没分源：浮动卡的请求与升版前逐字相同');
 });
 
 test('新布局结构：3 周期 → tablist/tab/tabpanel/窗口行 aria-pressed/无关联行非 button/六宫格 6 单元', () => {

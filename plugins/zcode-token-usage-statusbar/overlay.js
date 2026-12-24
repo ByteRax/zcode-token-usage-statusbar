@@ -49977,7 +49977,11 @@ function zuMuView(d, el, nowArg) {
     mu: mu, d: d, el: el, interactive: interactive, noData: noData, periods: periods, byId: byId,
     selected: selected, key: key, generation: generation, cacheKey: cacheKey,
     srcId: d.sourceId != null ? String(d.sourceId) : "", providerId: d.provider || "",
-    model: typeof d.model === "string" ? d.model : "", modelMapped: d.modelMapped === true,
+    model: typeof d.model === "string" ? d.model : "",
+    
+
+    modelMapped: !!(typeof d.model === "string" && d.model && d.provider && d.all && d.all.byProviderModel &&
+      Object.prototype.hasOwnProperty.call(d.all.byProviderModel, d.provider + "\x1f" + d.model)),
     sid: typeof d.sid === "string" ? d.sid : "", remote: d.remote === true,
     title: title, sub: sub, bal: bal, meta: meta, wins: wins, rem: rem, priceLabel: priceLabel,
     toolResetAt: toolResetAt,
@@ -87499,20 +87503,12 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
 
 
 
-    
-
-
-    function quotaModelMapped() {
-      var m = lastQuotaAll && lastQuotaAll.byProviderModel;
-      return !!(m && quotaProvider && quotaModel && Object.prototype.hasOwnProperty.call(m, quotaProvider + "\x1f" + quotaModel));
-    }
     function quotaItemView(item, floating) {
       var id = item.id, sources = lastQuotaAll && lastQuotaAll.sources, labels = {};
       (state.quotaSources || []).forEach(function (src) { if (src && typeof src.id === "string") labels[src.id] = src.label; });
       var cur = id === quotaSourceId;
       return { q: item.entry, all: sources ? Object.assign({}, lastQuotaAll, { active: id }) : lastQuotaAll, srcLabels: labels,
-        provider: cur ? quotaProvider : "", model: cur ? quotaModel : "", modelMapped: cur ? quotaModelMapped() : false,
-        mode: item.mode, sourceId: id, floating: !!floating,
+        provider: cur ? quotaProvider : "", model: cur ? quotaModel : "", mode: item.mode, sourceId: id, floating: !!floating,
         title: quotaItemName(item), short: item.short, badge: item.badge, numbered: !!item.numbered, item: true,
         gen: quotaEntryGen(item.entry), restart: !!item.restart,
         sid: ((typeof lastView !== "undefined" && lastView && lastView.session && lastView.session.sid) ||
@@ -88415,9 +88411,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var all = lastQuotaAll && lastQuotaAll.sources ? Object.assign({}, lastQuotaAll, { active: curId || quotaSourceId }) : lastQuotaAll;
        
       chip.__zuQ = { q: curEntry, all: all, srcLabels: srcLabels,
-        provider: curId === quotaSourceId ? quotaProvider : "", model: curId === quotaSourceId ? quotaModel : "",
-        modelMapped: curId === quotaSourceId ? quotaModelMapped() : false,    
-        mode: mode,
+        provider: curId === quotaSourceId ? quotaProvider : "", model: curId === quotaSourceId ? quotaModel : "", mode: mode,
          
         sid: ((typeof lastView !== "undefined" && lastView && lastView.session && lastView.session.sid) ||
               (typeof instSid !== "undefined" ? instSid : "") || (typeof pickedSid !== "undefined" ? pickedSid : "")) || "",
@@ -88735,7 +88729,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
 
       el.__zuQ = { q: q, all: all, srcLabels: labels,
         provider: fixed ? (exactSourceId && exactSourceId === quotaSourceId ? quotaProvider : "") : quotaProvider,
-        model: fixed ? "" : quotaModel, modelMapped: fixed ? false : quotaModelMapped(), mode: mode, sourceId: sourceId, floating: true, title: title,
+        model: fixed ? "" : quotaModel, mode: mode, sourceId: sourceId, floating: true, title: title,
         sid: (lastView && lastView.session && lastView.session.sid) || instSid || pickedSid || "",
         remote: !!(lastView && lastView.remote) };
       if (quotaTipFor === el) showQuotaTip(el);

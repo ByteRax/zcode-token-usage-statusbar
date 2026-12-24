@@ -1304,20 +1304,12 @@
      * provider / model 只在该来源就是本 pane 当前来源时给出（其余置空：联动布局按既有保守逻辑降级、不发请求）。
      * item＝来自多来源展示列表的条目（面板不再附「其他源」摘要行：清单已一一对应，团队条目也不混入个人来源）；
      * gen＝渲染时的账号代际（动作时比对）。 */
-    /* v887：本 pane 的（供应商，模型）是否命中分源映射——命中时额度消耗明细的请求才带 modelId（05 分片），由主进程按映射
-     * 让明细跟着各自的源走；其余情形的请求与升版前逐字相同（新渲染端先热更、明细域文件后生效时，旧域的请求白名单里
-     * 没有 modelId 这个键，带上会整包 bad_request）。描述符在实例作用域里算好，文档级的明细浮层只读这个标志。 */
-    function quotaModelMapped() {
-      var m = lastQuotaAll && lastQuotaAll.byProviderModel;
-      return !!(m && quotaProvider && quotaModel && Object.prototype.hasOwnProperty.call(m, quotaProvider + "\x1f" + quotaModel));
-    }
     function quotaItemView(item, floating) {
       var id = item.id, sources = lastQuotaAll && lastQuotaAll.sources, labels = {};
       (state.quotaSources || []).forEach(function (src) { if (src && typeof src.id === "string") labels[src.id] = src.label; });
       var cur = id === quotaSourceId;
       return { q: item.entry, all: sources ? Object.assign({}, lastQuotaAll, { active: id }) : lastQuotaAll, srcLabels: labels,
-        provider: cur ? quotaProvider : "", model: cur ? quotaModel : "", modelMapped: cur ? quotaModelMapped() : false,
-        mode: item.mode, sourceId: id, floating: !!floating,
+        provider: cur ? quotaProvider : "", model: cur ? quotaModel : "", mode: item.mode, sourceId: id, floating: !!floating,
         title: quotaItemName(item), short: item.short, badge: item.badge, numbered: !!item.numbered, item: true,
         gen: quotaEntryGen(item.entry), restart: !!item.restart,
         sid: ((typeof lastView !== "undefined" && lastView && lastView.session && lastView.session.sid) ||
@@ -2220,9 +2212,7 @@
       var all = lastQuotaAll && lastQuotaAll.sources ? Object.assign({}, lastQuotaAll, { active: curId || quotaSourceId }) : lastQuotaAll;
       /* v756：mu 联动接线（协议 §5.1）——sid=当前 pane 会话 id、remote=该会话是否远端、sourceId=本 pane 额度源 */
       chip.__zuQ = { q: curEntry, all: all, srcLabels: srcLabels,
-        provider: curId === quotaSourceId ? quotaProvider : "", model: curId === quotaSourceId ? quotaModel : "",
-        modelMapped: curId === quotaSourceId ? quotaModelMapped() : false,   /* v887：本 pane 的（供应商，模型）命中分源映射 */
-        mode: mode,
+        provider: curId === quotaSourceId ? quotaProvider : "", model: curId === quotaSourceId ? quotaModel : "", mode: mode,
         /* typeof 守卫兼容切片沙箱缺 lastView/instSid/pickedSid（10 分片同款；真机闭包里三者恒在） */
         sid: ((typeof lastView !== "undefined" && lastView && lastView.session && lastView.session.sid) ||
               (typeof instSid !== "undefined" ? instSid : "") || (typeof pickedSid !== "undefined" ? pickedSid : "")) || "",
@@ -2540,7 +2530,7 @@
        * sid/remote 同 inline 链取当前 pane 会话。 */
       el.__zuQ = { q: q, all: all, srcLabels: labels,
         provider: fixed ? (exactSourceId && exactSourceId === quotaSourceId ? quotaProvider : "") : quotaProvider,
-        model: fixed ? "" : quotaModel, modelMapped: fixed ? false : quotaModelMapped(), mode: mode, sourceId: sourceId, floating: true, title: title,
+        model: fixed ? "" : quotaModel, mode: mode, sourceId: sourceId, floating: true, title: title,
         sid: (lastView && lastView.session && lastView.session.sid) || instSid || pickedSid || "",
         remote: !!(lastView && lastView.remote) };
       if (quotaTipFor === el) showQuotaTip(el);
