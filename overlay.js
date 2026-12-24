@@ -63229,7 +63229,7 @@ function zuRcTopMenuKey(e) {
 
 
 
- var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.5.8", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.5.8", "snowtale.schema@1.1.1"], bytes: { raw: 1841254, compressed: 398062 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.4", packages: ["frostrink@1.1.4", "frostrink.schema@1.0.2"], bytes: { raw: 296056, compressed: 68634 } } ];
+ var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.5.9", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.5.9", "snowtale.schema@1.1.1"], bytes: { raw: 1841731, compressed: 398107 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.4", packages: ["frostrink@1.1.4", "frostrink.schema@1.0.2"], bytes: { raw: 296056, compressed: 68634 } } ];
 
 
 
@@ -67686,7 +67686,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v884";   // v883 old → v884 new（修复：芯片行「就位早退」补可见性量测——选视觉模型等重切换把原生状态行留在隐藏子树（isConnected 在、盒子 0×0）时不再永远就位，连续两拍 0×0 落穿重挂，芯片行连雪帽不再整行消失（真机 csMountFail rowInRoot:false 实证）；并带主题包 1.5.8/1.1.4 目录版本数据）
+    var VERSION = "v885";   // v884 old → v885 new（修复：打开模型列表雪堆立马清空——主题 reader 的 visible() 对祖先 aria-hidden 的检查与网关同口径豁免（Radix 锚定弹层壳在场时；inert 不豁免），输入壳与芯片不再被判不可见，雪檐、芯片帽、地面不再整块退化成 dock 边条（真机 reader 读数 4 面→10 面）；目录版本数据随 snowtale 1.5.9 更新）
+    
     
     
     

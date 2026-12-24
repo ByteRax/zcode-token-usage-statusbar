@@ -1106,3 +1106,46 @@ test("Z09 SnowTale never rewrites host Dock ::after or the plugin pill clip-path
     assert.equal(/clipPath\s*=\s*""/.test(src), false, file + " must not clear the host clip-path");
   }
 });
+
+/* ---------- 2026-12-24 真机：打开模型列表（Radix Popover modal:true）雪堆立马清空 ----------
+ * hideOthers 给工作区各分支挂 aria-hidden="true"（时间线根本身不被标，网关看不到），reader 的 visible()
+ * 把输入壳与芯片判成不可见 → hasCard=false → 雪檐、芯片帽、地面整块承载面换成 4 条 dock 边条。 */
+function hiddenByPopupWorld(ariaHidden, poppers, inert) {
+  function element(left, top, width, height, hiddenAttr, inertAttr) {
+    const el = { isConnected: true, getBoundingClientRect: () => ({ left, top, width, height }) };
+    el.closest = (sel) => {
+      if (!(sel.indexOf("aria-hidden") >= 0 && hiddenAttr) && !(sel.indexOf("inert") >= 0 && inertAttr)) return null;
+      const hit = { hasAttribute: (n) => n === "inert" ? !!inertAttr : false, parentElement: null };
+      return hit;
+    };
+    return el;
+  }
+  const root = element(0, 0, 1200, 800), timeline = element(240, 48, 960, 752), dock = element(400, 300, 500, 200);
+  const card = element(412, 304, 476, 160, ariaHidden, inert), chip = element(420, 268, 90, 32, ariaHidden, inert), git = element(560, 268, 90, 32, ariaHidden, inert);
+  const caps = [chip, git]; chip.getAttribute = () => "speed"; chip.classList = { contains: () => false }; git.getAttribute = () => "git"; git.classList = { contains: () => false };
+  root.querySelectorAll = () => [timeline]; timeline.querySelector = () => dock; timeline.querySelectorAll = () => [];
+  dock.querySelector = () => card; dock.querySelectorAll = () => caps;
+  const document = { visibilityState: "visible", hasFocus: () => true, querySelector: () => root, elementFromPoint: () => null, querySelectorAll: (sel) => sel === "[data-radix-popper-content-wrapper]" ? poppers : [] };
+  const window = { innerWidth: 1200, innerHeight: 800, getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1", borderRadius: "16px" }) };
+  const gate = { verified: true, mobile: false, covered: false, modal: false, viewKind: "workspace", appearance: "dark", capabilities: [], channels: [], scope: "workspace" };
+  return core.zuThemeCreateHostReader({ document, window, readGate: () => gate });
+}
+
+test("打开 Radix 锚定弹层：祖先被挂 aria-hidden 的输入壳与芯片不再被判不可见，雪檐/芯片帽/地面保留（2026-12-24 真机）", () => {
+  const shell = [{}];   // 弹层壳在场
+  const open = hiddenByPopupWorld(true, shell, false).read();
+  assert.equal(open.ok, true);
+  const roles = open.snapshot.surfaces.map(s => s.role);
+  assert.ok(roles.includes("composer"), "输入壳雪檐保留");
+  assert.equal(roles.filter(r => r === "capsule").length, 2, "两颗芯片的雪帽微表面保留");
+  assert.ok(open.snapshot.surfaces.some(s => s.id === "timeline.1.ground" && s.kind === "floor"), "地面保留");
+  assert.equal(open.snapshot.surfaces.some(s => /dock-(top|left|bottom|right)/.test(s.id)), false, "不再退化成 dock 边条");
+});
+
+test("弹层壳不在场时祖先 aria-hidden/inert 仍判不可见；inert 即使弹层在场也不豁免（真模态对话框该让位）", () => {
+  const hidden = hiddenByPopupWorld(true, [], false).read();
+  assert.equal(hidden.ok, true);
+  assert.equal(hidden.snapshot.surfaces.some(s => s.role === "composer"), false, "无弹层壳：aria-hidden 仍算隐藏");
+  const inert = hiddenByPopupWorld(false, [{}], true).read();
+  assert.equal(inert.snapshot.surfaces.some(s => s.role === "capsule"), false, "inert 不豁免：芯片不可见");
+});
