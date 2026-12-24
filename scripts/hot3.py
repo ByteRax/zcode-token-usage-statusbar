@@ -22,7 +22,7 @@
      持久预留事务号与各组 epoch（高水位 +1，不依赖时钟），记 PREPARED
   3. 写入与发布在锁内（逐文件原子替换、备份、业务域整组就绪清单）；解锁后等健康检查——禁止锁内等编译、网络、CDP
   4. 再加锁复核后 COMMITTED：权威清单一次切换；失败 ABORTING → 按前镜像补偿 → ROLLED_BACK，或 RECOVERY_REQUIRED
-崩溃重入按事务日志与权威指针幂等恢复；所有者租约过期且进程不在才允许接管，过期进程的 fence 再也提交不了。
+崩溃重入按事务日志与权威指针幂等恢复；所有者进程不在才允许接管（租约只留痕），过期进程的 fence 再也提交不了。
 """
 import contextlib
 import difflib
@@ -49,7 +49,7 @@ from runtime_lock import (FileLockBusy, _discard_tmp, _gen_epoch, _replace_retry
 SCHEMA = "hot3/1"
 RESULT_SCHEMA = "hot3-result/1"
 ABI = 1
-LEASE_S = 240            # 未决事务的租约（秒）：过期且所有者进程不在才允许别的会话接管
+LEASE_S = 240            # 未决事务日志里记的所有者租约（秒）：只作诊断留痕；接管只看所有者进程在不在，不看它
 RETRY_LIMIT = 4          # 锁内读集校验失败后的有界重试（退避 0.05s × 2^n）
 SNAPSHOT_TRIES = 3       # 冻结快照「前后两次枚举摘要一致」的尝试次数
 MAX_OBJECT_BYTES = 32 * 1024 * 1024
@@ -60,6 +60,7 @@ GC_PLAN = "gc-plan.json"          # 回收计划：候选对象与各自第一�
 DEFAULT_GC_GRACE_S = 600          # 宽限期：进计划满这么久、锁内复核仍是垃圾才删（给无锁组合中的写者留足时间）
 MIN_GC_GRACE_S = 30
 DEFAULT_CAP_MB = 2048             # 对象存储保留上限（可配，写进权威清单 limits.objectStoreBytes）：超限先回收，仍超则拒绝新写
+AMBIGUOUS_REPLAY_CAP = 16         # 顺序歧义：每个文件最多重放这么多次（含拓扑序那一次；超出的任务对不再交换）
 WATCH_INTERVAL_S = 0.5            # --watch：轮询本树已登记输入的间隔
 WATCH_QUIET_S = 0.4               # --watch：连续两次输入指纹相同且静默满这么久才算一批
 WATCH_RETRY_S = 2.0               # --watch：一批因部署锁被占（PENDING_TX）没发出去时，隔这么久原样重试
@@ -118,6 +119,8 @@ _ADVICE = {
     "FORK_MOVED": "工作树的分叉点变了（rebase、合入主干或上游已摘取部分改动），而上一版贡献里有内容无法证明运行目录已经有了："
                   "本任务的贡献保持现状、没有写入。要把它退掉请显式 --rollback／--suspend；要按新分叉点重发，请从当前基线提交"
                   "重新拉工作树、只带上还没进上游的那部分。",
+    "ORDER_AMBIGUOUS": "同层任务谁先谁后组合出来的内容不同：在后发布的那棵树用 --depends <先发布的任务> 声明先后再发布"
+                      "（自己的分叉点里已经带着对方改动的，更要声明）；运行目录保持上一代。",
     "STORE_FULL": "对象存储超过了保留上限、回收后仍然超限：先 --gc 看计划、满宽限期后 --gc --apply；"
                   "或用 --gc --gc-cap-mb 调高上限。这次没有写入任何文件。",
     "PROTECTED": "运行目录里这些文件是符号链接（指向别处的文件）：协议不写穿链接、也不替换链接。要让它们可部署，"
@@ -997,36 +1000,91 @@ def _apply_shards(host, cur, shards_delta, store, task_id, name, conflicts, merg
             cur["members"].append(task_id)
 
 
+def _flipped_order(tasks, deps, first, second):
+    """tasks（已是拓扑序）的一个与依赖一致的先后：让 first 排到 second 前面，其余尽量保持原先后；first 直接或经传递
+    依赖 second 时做不到，返回 None。deps = {任务: 它依赖的同组任务}。"""
+    placed, out, rest = set(), [], set(tasks)
+    while rest:
+        ready = [t for t in tasks if t in rest and deps[t] <= placed]
+        pick = next((t for t in (first, *[t for t in ready if t != second], second) if t in ready), None)
+        if pick is None or (pick == second and first in rest):
+            return None   # 不该发生（成环）；或只剩 second 可放而 first 还在等它：first 依赖 second
+        rest.discard(pick)
+        placed.add(pick)
+        out.append(pick)
+    return out
+
+
 def _ambiguous_units(host, store, baseline, ordered, merged_units):
-    """merged_units 里是本次真做了三方合并的单元（"文件" 或 "文件:分片"）。对每个涉及的文件，用任务向量的
-    逆序单独重组合，比较结果；不同即顺序歧义。只看互不依赖的同层任务——依赖顺序由拓扑序钉死，不参与交换。"""
+    """merged_units 里是本次真做了三方合并的单元（"文件" 或 "文件:分片"）。对每个涉及的文件，把改了它的任务先按拓扑序
+    单独重组合一次，再把每一对互不依赖的任务交换先后各重放一次；任何两次结果不同（含一边冲突）即顺序歧义。依赖先后
+    （a 直接或经传递依赖 b）由拓扑序钉死，不参与交换——依赖要看全部任务算：B 依赖 Z、Z 依赖 A 而 Z 根本不改这个文件时，
+    A 同样必须排在 B 前面。早先把整个向量倒过来重放：有依赖的任务对也被换了位置，会把拓扑上不可能出现的先后报成歧义
+    （2026-12-24 收口审查）；而只取前几种全排列的话，靠前的任务之间永远换不到位置。每个文件最多重放
+    AMBIGUOUS_REPLAY_CAP 次。"""
     touched = {}
     for unit in merged_units:
         name = unit.split(":")[0]
         touched.setdefault(name, []).append(unit)
     if not touched:
         return []
+    revs = dict(ordered)
+
+    def closure(task_id, seen):
+        """task_id 直接或经传递依赖的全部任务。"""
+        for dep in revs[task_id].get("depends") or {}:
+            if dep in revs and dep not in seen:
+                seen.add(dep)
+                closure(dep, seen)
+
     ambiguous = []
     for name, units in sorted(touched.items()):
-        if sum(1 for _t, rev in ordered if name in rev.get("delta", {})) < 2:
+        tasks = [t for t, rev in ordered if name in rev.get("delta", {})]
+        if len(tasks) < 2:
             continue
-        results = []
-        for seq in (ordered, list(reversed(ordered))):
+
+        def replay(seq):
             single = {name: _baseline_entry(store, baseline, name)} if name in baseline["files"] else {}
             conflicts = []
-            for task_id, rev in seq:
-                if name in rev.get("delta", {}):
-                    _apply_delta(host, store, single, task_id, {"delta": {name: rev["delta"][name]}, "products": rev.get("products", {})},
-                                 conflicts, set())
+            for task_id in seq:
+                rev = revs[task_id]
+                _apply_delta(host, store, single, task_id, {"delta": {name: rev["delta"][name]}, "products": rev.get("products", {})},
+                             conflicts, set())
             if conflicts:
-                results.append(None)
-                continue
+                return None
             row = single[name]
-            results.append("missing" if row.get("missing") else "deleted" if row.get("deleted") else
-                           bytes_digest(row["bytes"]) if row["kind"] != "shards" else
-                           content_digest(sorted((k, bytes_digest(v)) for k, v in row["shards"].items())))
+            return ("missing" if row.get("missing") else "deleted" if row.get("deleted") else
+                    bytes_digest(row["bytes"]) if row["kind"] != "shards" else
+                    content_digest(sorted((k, bytes_digest(v)) for k, v in row["shards"].items())))
+
+        deps = {}
+        for task_id in tasks:
+            seen = set()
+            closure(task_id, seen)
+            deps[task_id] = seen & set(tasks)
+        results, flipped, seen = [], set(), set()
+
+        def run(seq):
+            key = tuple(seq)
+            if key in seen:
+                return
+            seen.add(key)
+            results.append(replay(seq))
+            rank = {t: i for i, t in enumerate(seq)}
+            flipped.update((tasks[i], tasks[j]) for i in range(len(tasks)) for j in range(i + 1, len(tasks))
+                           if rank[tasks[j]] < rank[tasks[i]])
+
+        run(tasks)
+        for later in range(len(tasks)):
+            for earlier in range(later):
+                x, y = tasks[earlier], tasks[later]
+                if (x, y) in flipped or len(results) > 1 or len(seen) >= AMBIGUOUS_REPLAY_CAP:
+                    continue
+                seq = _flipped_order(tasks, deps, y, x)   # y 经传递依赖 x 时返回 None：这一对没有可交换的先后
+                if seq is not None:
+                    run(seq)
         if len(set(map(canonical, results))) > 1:
-            ambiguous.append((name, units[0] if len(units) == 1 else "", [t for t, _r in ordered if name in _r.get("delta", {})]))
+            ambiguous.append((name, units[0] if len(units) == 1 else "", tasks))
     return ambiguous
 
 
@@ -1427,7 +1485,7 @@ def compose(store, host, baseline, ordered, *, tool_dir, registry=None, runtime_
                                            row["members"]))
     if conflicts:
         return {"ok": False, "composition": None, "conflicts": conflicts, "checks": {}}
-    # 顺序歧义：发生过真三方合并的文件，把同层任务交换顺序再组合一次；内容不同即阻断（不赌顺序）
+    # 顺序歧义：发生过真三方合并的文件，把同层任务按每一种与依赖一致的先后再组合；内容不同即阻断（不赌顺序）
     ambiguous = _ambiguous_units(host, store, baseline, ordered, merged_units)
     if ambiguous:
         return {"ok": False, "composition": None,
@@ -1498,18 +1556,6 @@ def topo_order(revs):
     for t in ids:
         visit(t)
     return order
-
-
-def order_is_ambiguous(host, store, baseline, ordered, tool_dir, registry, runtime_dir):
-    """顺序歧义：同一层（互不依赖）的任务交换顺序后组合内容不同即阻断。只在发生过真三方合并时调用。"""
-    if len(ordered) < 2:
-        return False
-    swapped = list(reversed(ordered))
-    first = compose(store, host, baseline, ordered, tool_dir=tool_dir, registry=registry, runtime_dir=runtime_dir,
-                    check_syntax=False)
-    second = compose(store, host, baseline, swapped, tool_dir=tool_dir, registry=registry, runtime_dir=runtime_dir,
-                     check_syntax=False)
-    return bool(first["ok"] and second["ok"]) and first["composition"]["contentDigest"] != second["composition"]["contentDigest"]
 
 
 class Coordinator:
@@ -1798,7 +1844,7 @@ class Coordinator:
             if tx is None:
                 raise Hot3Error("RECOVERY_REQUIRED", "未决事务的日志缺失：" + tx_id, {"tx": tx_id})
             if not same_session(tx.get("owner"), me) and owner_alive(tx.get("owner"), self.alive):
-                # 所有者进程还在就等它（取证可能要几十秒，租约只是给「进程不在」的情形定时效用的）：不接管活着的所有者。
+                # 所有者进程还在就等它（取证可能要几十秒）：不接管活着的所有者。日志里的租约只是留痕，不参与这个判定。
                 # 带了等待窗就在锁外等它到终态、再按新基线重算；--wait 0 没有等待窗，如实报 PENDING_TX
                 if self.wait > 0:
                     raise _Wait(0.5)
@@ -3146,11 +3192,10 @@ class Coordinator:
             if manifest is None:
                 raise Hot3Error("NOT_ADOPTED", "这个运行目录还没有 hot3 活动层")
             self._check_target(manifest)
-            if cap_mb is not None:
-                manifest.setdefault("limits", {})["objectStoreBytes"] = int(cap_mb) * 1048576
-                manifest["updatedAt"] = time.time()
-                store.save(manifest)
+            # 上限：干跑按「将会变成的上限」出视图，不落盘（「查看」全是只读）；真要改上限在干跑判定之后才写进权威清单
             limit = int((manifest.get("limits") or {}).get("objectStoreBytes") or DEFAULT_CAP_MB * 1048576)
+            if cap_mb is not None:
+                limit = int(cap_mb) * 1048576
             refs = reachable_objects(store, manifest)
             objects, stale_tmp, odd = list_objects(store)
             now = time.time()
@@ -3164,10 +3209,15 @@ class Coordinator:
                     "garbageBytes": sum(row["size"] for row in garbage.values()), "totalBytes": total, "limitBytes": limit,
                     "overLimit": total > limit, "graceSeconds": grace, "oddEntries": odd[:16]}
             if dry_run:
-                return result("NO_CHANGE", "干跑：%d 个对象，%d 个不可达（%d 字节）；没有写计划也没有删" %
-                              (len(objects), len(garbage), view["garbageBytes"]),
+                return result("NO_CHANGE", "干跑：%d 个对象，%d 个不可达（%d 字节）；没有写计划也没有删%s" %
+                              (len(objects), len(garbage), view["garbageBytes"],
+                               "；上限将是 %d MiB（没有写进权威清单）" % int(cap_mb) if cap_mb is not None else ""),
                               base=self._base_view(manifest), recovery=dict(view, apply=False, dryRun=True,
-                              candidates=sorted(planned)[:64], limitChanged=cap_mb is not None))
+                              candidates=sorted(planned)[:64], limitChanged=False))
+            if cap_mb is not None:
+                manifest.setdefault("limits", {})["objectStoreBytes"] = int(cap_mb) * 1048576
+                manifest["updatedAt"] = time.time()
+                store.save(manifest)
             if not apply:
                 store.write_json(plan_path, {"schema": SCHEMA, "objects": planned, "at": now, "generation": manifest["generation"]})
                 return result("NO_CHANGE", "回收计划已写：%d 个不可达对象（%d 字节）；满 %d 秒宽限期后 --gc --apply 才删" %
@@ -3357,6 +3407,11 @@ class Coordinator:
             cur = store.load()
             for tx_id in list(cur["pending"]):
                 tx = store.read_tx(tx_id)
+                if tx is None:
+                    # 未决表里挂着、日志却不在：无从判断它写过什么，不自动改写，留在未决表里交人工核对
+                    rows.append({"tx": tx_id, "action": "none", "why": "事务日志缺失，没有自动改写"})
+                    continue
+                had_outcome = bool(tx.get("outcome"))   # 推进之前先记下：推进会把结局写进同一份日志
                 alive = owner_alive(tx.get("owner"), self.alive)
                 if alive and not same_session(tx.get("owner"), session_id()):
                     rows.append({"tx": tx_id, "action": "none", "why": "所有者仍在（PID %s）" % (tx.get("owner") or {}).get("pid")})
@@ -3364,7 +3419,7 @@ class Coordinator:
                 if dry_run:
                     # 与真接管同一判据：写入与发布都做完、盘上仍是本事务的后镜像才按回执提交；已还原了一部分或发布没做完的走补偿；
                     # 终态已落、只差权威清单跟上的只收尾。早先只看阶段与写盘结果，补偿做了一半的事务会被预告成「提交」
-                    if tx.get("outcome"):
+                    if had_outcome:
                         rows.append({"tx": tx_id, "action": "finish", "plan": "finish", "outcome": tx["outcome"]})
                         continue
                     phases = [p["phase"] for p in tx["phases"]]
@@ -3373,8 +3428,8 @@ class Coordinator:
                     rows.append({"tx": tx_id, "action": "takeover",
                                  "plan": "commit" if "ACTIVATED" in phases and landed and published else "compensate"})
                     continue
-                done = self._finish_committed(store, cur, tx) if tx.get("outcome") else self._takeover(store, cur, tx)
-                rows.append({"tx": tx_id, "action": "finish" if tx.get("outcome") else "takeover", "outcome": done.get("outcome")})
+                done = self._finish_committed(store, cur, tx) if had_outcome else self._takeover(store, cur, tx)
+                rows.append({"tx": tx_id, "action": "finish" if had_outcome else "takeover", "outcome": done.get("outcome")})
                 fresh = store.load()   # 接管已改写权威清单：拿最新的继续，绝不拿旧的覆盖回去
                 cur.clear()
                 cur.update(fresh)

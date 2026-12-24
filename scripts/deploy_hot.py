@@ -1778,6 +1778,11 @@ def _run_hot3(parser, args, action, run_dir, check, evidence, pids, alive):
             parser.error("--%s 作用于任务而不是单个文件，不能与 --files 同传" % action.replace("_", "-"))
         if action != "recover" and not args.reason and not args.dry_run:
             parser.error("--%s 是写操作，必须带 --reason <原因>（或先 --dry-run）" % action.replace("_", "-"))
+    if action == "deploy" and not args.dry_run and not args.reason:
+        # 活动层上的普通部署与旧路径同一条纪律（下方 cli 的旧出口）：不带原因不写盘。单独清备份／清陈旧来源不带协议开关时
+        # 走不到这里（_hot3_action 判成旧路径），带着协议开关就是部署，同样要原因
+        parser.error("部署必须带 --reason <原因>（写进备份名）；只看计划用 --dry-run，只清备份用 --prune-backups，"
+                     "只清陈旧来源用 --drop-stale-origins，只做闭包自检用 --audit")
     if action == "migrate" and args.adopt:
         parser.error("--migrate 与 --adopt 二选一")
     if action == "gc":

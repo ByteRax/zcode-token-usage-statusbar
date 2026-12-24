@@ -2688,6 +2688,29 @@ class Hot3GcTests(Hot3Fixture):
         total = sum(row["size"] for row in hot3.list_objects(hot3.Store(self.run))[0].values())
         self.assertLessEqual(total, 1048576, "回收后回到上限之内")
 
+    def test_t11_the_cap_in_a_dry_run_is_only_a_preview_and_never_reaches_the_manifest(self):
+        """--gc --gc-cap-mb N --dry-run 是「查看」：按将会变成的上限出视图，但权威清单字节不动、上限不写、回收计划不写、
+        一个对象不删；随后不带 --dry-run 再跑，上限才持久化（2026-12-24 收口审查：干跑曾把上限写进权威清单）。"""
+        self.adopt(self.repo)
+        a = self.wt("wt-a")
+        big = hot3.Store(self.run).put(b"/* big */\n" * 120000)   # 1.2MB：超过 1MB 的上限
+        os.utime(hot3.Store(self.run).object_path(big), (time.time() - 7200, time.time() - 7200))
+        store = hot3.Store(self.run)
+        plan_path = self.run / ".main-gen" / "hot3" / hot3.GC_PLAN
+        manifest_before, plan_before = store.manifest_path.read_bytes(), plan_path.read_bytes() if plan_path.exists() else None
+        code, report, out = self.run_json(a, ["--gc", "--gc-cap-mb", "1", "--dry-run"])
+        self.assertEqual((code, report["outcome"]), (0, "NO_CHANGE"), out)
+        self.assertEqual((report["recovery"]["dryRun"], report["recovery"]["limitChanged"]), (True, False), out)
+        self.assertEqual((report["recovery"]["limitBytes"], report["recovery"]["overLimit"]), (1048576, True), "视图按将会变成的上限算")
+        self.assertIn("上限将是 1 MiB（没有写进权威清单）", report["message"], out)
+        self.assertEqual(store.manifest_path.read_bytes(), manifest_before, "干跑不改权威清单")
+        self.assertEqual(plan_path.read_bytes() if plan_path.exists() else None, plan_before, "干跑不写回收计划")
+        self.assertTrue(store.object_path(big).exists(), "干跑不删对象")
+        self.assertNotEqual((self.store().get("limits") or {}).get("objectStoreBytes"), 1048576, "上限没有写进去")
+        code, report, out = self.run_json(a, ["--gc", "--gc-cap-mb", "1"])
+        self.assertEqual((code, report["recovery"]["limitChanged"]), (0, True), out)
+        self.assertEqual(self.store()["limits"]["objectStoreBytes"], 1048576, "不带 --dry-run 才持久化")
+
     def test_t11_the_store_does_not_grow_with_every_overlay_deploy(self):
         """写放大：每发一次 overlay.js，对象库不再净涨一份产物。修订里只有分片增量（不存产物级快照）；被换下的上一代
         产物在提交时收走；终态事务日志与幂等请求只是历史，不钉住对象；回滚按修订链重建产物，照常可用；基线永远都在。
@@ -3149,6 +3172,271 @@ class Hot3UserStateTests(Hot3Fixture):
         hot3.Store(self.run).write_json(hot3.Store(self.run).tx_path("tx-" + "0" * 24), {"outcome": "COMMITTED"})   # 无关记录不干扰
         co = hot3.Coordinator(deploy_hot, self.run, tool_dir=self.repo)
         self.assertIsNone(co._tx_for_rev(self.task_id(a), "r" + "0" * 16))
+
+
+class Hot3CloseoutReviewTests(Hot3Fixture):
+    """2026-12-24 合并前的 5 路独立只读审查点出的缺口，逐条钉住（修复都在同一轮）。"""
+
+    TS = b"var TS = 1;\nvar MID = 1;\nvar END = 1;\n"   # 三行：各任务改不同的行
+    F_A1 = TS.replace(b"var TS = 1;", b"var TS = 2;")
+
+    def _renderer(self):
+        return lambda node, port: (True, [{"url": "http://localhost:51773/index.html", "digest": hot3.disk_digest(self.run / "overlay.js"), "gen": 7}])
+
+    def _commit(self, tree, message, *paths):
+        paths = paths or ("turn-stats.js",)
+        self._git(tree, "add", "--", *paths)
+        self._git(tree, "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "-m", message)
+
+    def _seed_id(self, tree, tail):
+        """钉死同层任务的先后（topo_order 同层按 taskId 字典序）：预先写好 worktree 私有 gitdir 里的任务 UUID。"""
+        git_dir = Path(self._git(tree, "rev-parse", "--absolute-git-dir"))
+        (git_dir / hot3.UUID_FILE).write_text("0" * 31 + tail + "\n", encoding="utf-8")
+        return "0" * 31 + tail
+
+    def _turn(self, *lines):
+        return b"".join(line + b"\n" for line in lines)
+
+    def _refused(self, wt, argv):
+        """跑 deploy_hot.main 并抓命令行报错的原文（parser.error → SystemExit，文字在 stderr）。"""
+        buf = io.StringIO()
+        with mock.patch.object(deploy_hot, "ROOT", Path(wt)), contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            with self.assertRaises(SystemExit):
+                deploy_hot.main(["--wait", "0", *argv], run_dir=self.run, check=_ok_check,
+                                evidence=lambda node, port: (False, "跳过渲染端取证"), pids=lambda: None)
+        return buf.getvalue()
+
+    def test_a_a_protocol_deploy_without_a_reason_is_refused_before_anything_is_written(self):
+        """活动层上的普通部署与旧路径同一条纪律：不带 --reason、不带 --dry-run → 命令行报错，运行目录、权威清单都不动，
+        不开事务；--dry-run 不需要原因，照常只出计划。"""
+        self.adopt(self.repo)
+        a = self.wt("wt-a")
+        _write(a, "zusage.py", PY_BASE.replace(b"OMEGA = 1", b"OMEGA = 61"))
+        manifest_path = self.run / ".main-gen" / "hot3" / "store.json"
+        before = manifest_path.read_bytes()
+        for argv in ([], ["--files", "zusage.py"], ["--request-id", "req-61"], ["--prune-backups", "--expect-revision", "r" + "0" * 16]):
+            with self.subTest(argv=argv):
+                self.assertIn("部署必须带 --reason", self._refused(a, argv))
+                self.assertEqual((self.run / "zusage.py").read_bytes(), PY_BASE, "没有写入")
+        self.assertEqual(manifest_path.read_bytes(), before, "权威清单不动")
+        self.assertEqual(list((self.run / ".main-gen" / "hot3" / "tx").glob("*.json")), [], "没开事务")
+        code, report, out = self.run_json(a, ["--dry-run"])
+        self.assertEqual((code, report["dry_run"]), (0, True), out)
+        self.assertEqual([row["name"] for row in report["recovery"]["willWrite"]], ["zusage.py"], out)
+        self.assertEqual((self.run / "zusage.py").read_bytes(), PY_BASE)
+        code, report, out = self.run_json(a, ["--reason", "has-reason", "--files", "zusage.py"])
+        self.assertEqual(code, 3, out)
+        self.assertIn(b"OMEGA = 61", (self.run / "zusage.py").read_bytes())
+
+    def test_a_an_undeclared_order_is_never_guessed_and_a_declared_dependency_pins_it(self):
+        """顺序歧义：Q 的分叉点里已经有 P 发布的那一行（主干合过 P），Q 在它上面改；P、Q 互不依赖时谁先谁后内容不同
+        （P→Q 得到 Q 的版本，Q→P 撞修改与删除）——不赌顺序：ORDER_AMBIGUOUS、无写入。Q 声明依赖 P 之后先后被拓扑序
+        钉死，同一个发布照常做成。敏感的这一对排在最前面，后面还跟着三棵各改一行的树：只重放「前几种先后」会永远
+        换不到它们的位置，所以每一对互不依赖的任务都要真的交换一次。"""
+        self.adopt(self.repo)
+        p = self.wt("wt-p")
+        p_id = self._seed_id(p, "1")
+        with_p = self._turn(b"var TS = 1;", b"var MID = 1;", b"var END = 1;", b"var P = 1;")
+        _write(p, "turn-stats.js", with_p)
+        code, report, out = self.run_json(p, ["--reason", "p1", "--files", "turn-stats.js"])
+        self.assertEqual(code, 3, out)
+        _write(self.repo, "turn-stats.js", with_p)   # 主干把 P 的那一行合了进去
+        self._commit(self.repo, "main gets p")
+        q = self.wt("wt-q")                           # Q 从新主干分叉：分叉点里已经有 P 那一行
+        q_id = self._seed_id(q, "2")
+        _write(q, "turn-stats.js", with_p.replace(b"var P = 1;", b"var P = 2;"))
+        code, report, out = self.run_json(q, ["--reason", "q1", "--files", "turn-stats.js"])
+        self.assertEqual(code, 3, out)
+        neutral = []   # 另外三棵树各改一行（跟谁都合得拢）
+        for tail, old, new in (("3", b"var TS = 1;", b"var TS = 7;"), ("4", b"var MID = 1;", b"var MID = 7;"),
+                               ("5", b"var END = 1;", b"var END = 7;")):
+            tree = self.wt("wt-n" + tail)
+            self._seed_id(tree, tail)
+            _write(tree, "turn-stats.js", with_p.replace(old, new))
+            neutral.append(tree)
+        before = self.store()
+        code, report, out = self.run_json(neutral[0], ["--reason", "n3", "--files", "turn-stats.js"])
+        self.assertEqual((code, report["outcome"]), (1, "CONFLICT"), out)
+        row = report["detail"]["conflicts"][0]
+        self.assertEqual((row["kind"], row["file"], row["unit"]), ("ORDER_AMBIGUOUS", "turn-stats.js", "turn-stats.js"), out)
+        self.assertEqual(sorted(row["members"]), sorted([p_id, q_id, self.task_id(neutral[0])]), "改了这个文件的任务都点名")
+        self.assertIn("--depends", report["advice"], out)
+        self.assertEqual((self.run / "turn-stats.js").read_bytes(), with_p.replace(b"var P = 1;", b"var P = 2;"), "没有写入")
+        after = self.store()
+        self.assertEqual((after["generation"], sorted(after["composition"]["tasks"])), (before["generation"], sorted([p_id, q_id])))
+        # Q 声明依赖先发布的 P：先后由拓扑序钉死，这一对不再交换
+        code, report, out = self.run_json(q, ["--reason", "q2", "--depends", "wt-p", "--files", "turn-stats.js"])
+        self.assertEqual((code, report["outcome"]), (0, "EQUIVALENT"), out)   # 组合字节没变，只多了依赖声明
+        store = hot3.Store(self.run)
+        self.assertEqual(list(store.read_rev(q_id, self.store()["tasks"][q_id]["rev"])["depends"]), [p_id], "依赖记进了修订")
+        for tree in neutral:
+            code, report, out = self.run_json(tree, ["--reason", "n", "--files", "turn-stats.js"])
+            self.assertEqual(code, 3, out)
+        self.assertEqual((self.run / "turn-stats.js").read_bytes(),
+                         self._turn(b"var TS = 7;", b"var MID = 7;", b"var END = 7;", b"var P = 2;"))
+
+    def test_a_swapping_a_pair_never_breaks_declared_dependencies(self):
+        """_flipped_order：让 b 排到 a 前面的那个先后不破坏任何依赖；b 直接或经传递依赖 a 时做不到（这样的对不参与交换）。"""
+        tasks = ["t1", "t2", "t3", "t4"]
+        deps = {"t1": set(), "t2": {"t1"}, "t3": set(), "t4": {"t2", "t3"}}
+        self.assertEqual(hot3._flipped_order(tasks, deps, "t3", "t1"), ["t3", "t1", "t2", "t4"])
+        self.assertIsNone(hot3._flipped_order(tasks, deps, "t2", "t1"), "直接依赖")
+        self.assertIsNone(hot3._flipped_order(tasks, deps, "t4", "t1"), "经传递依赖")
+        deps = {"t1": set(), "t2": set(), "t3": {"t1"}, "t4": set()}
+        self.assertEqual(hot3._flipped_order(tasks, deps, "t4", "t1"), ["t4", "t2", "t1", "t3"])
+
+    def test_a_a_declared_dependency_is_not_reported_as_an_ambiguous_order(self):
+        """B 建在 A 的改动之上（分叉点里有 A 那一行，又改了同一行）并声明依赖 A，C 改另一行。只存在与依赖一致的先后，
+        内容唯一——不能因为「倒过来重放会撞」就报 ORDER_AMBIGUOUS 把合法发布挡掉。依赖经一个不改这个文件的 Z 传递
+        （B 依赖 Z、Z 依赖 A）时同样：先看全部任务算出的依赖先后，再决定这一对换不换。"""
+        self.adopt(self.repo)
+        a, z = self.wt("wt-a"), self.wt("wt-z")   # Z 只改 zusage.py，不碰 turn-stats.js
+        self._seed_id(a, "1")
+        _write(a, "turn-stats.js", self.F_A1)
+        code, report, out = self.run_json(a, ["--reason", "a1", "--files", "turn-stats.js"])
+        self.assertEqual(code, 3, out)
+        _write(z, "zusage.py", PY_BASE.replace(b"OMEGA = 1", b"OMEGA = 7"))
+        code, report, out = self.run_json(z, ["--reason", "z1", "--depends", "wt-a", "--files", "zusage.py"])
+        self.assertEqual(code, 3, out)
+        _write(self.repo, "turn-stats.js", self.F_A1)
+        self._commit(self.repo, "main gets a")
+        c, b = self.wt("wt-c"), self.wt("wt-b")
+        self._seed_id(c, "2")
+        self._seed_id(b, "3")
+        _write(c, "turn-stats.js", self.F_A1.replace(b"var END = 1;", b"var END = 2;"))
+        code, report, out = self.run_json(c, ["--reason", "c1", "--files", "turn-stats.js"])
+        self.assertEqual(code, 3, out)
+        _write(b, "turn-stats.js", self.F_A1.replace(b"var TS = 2;", b"var TS = 3;"))
+        code, report, out = self.run_json(b, ["--reason", "b1", "--depends", "wt-z", "--files", "turn-stats.js"])
+        self.assertEqual(code, 3, out)
+        self.assertEqual((self.run / "turn-stats.js").read_bytes(), self._turn(b"var TS = 3;", b"var MID = 1;", b"var END = 2;"))
+        self.assertIn(b"OMEGA = 7", (self.run / "zusage.py").read_bytes(), "Z 的贡献也在")
+
+    def test_b_recover_names_a_pending_transaction_whose_log_is_missing_and_rewrites_nothing(self):
+        """未决表里挂着一条、事务日志却不在（被手工清掉、盘坏）：干跑与真跑都不崩、不自动改写，如实报「需恢复」并点名，
+        权威清单与盘上字节原样。"""
+        self.adopt(self.repo)
+        store = hot3.Store(self.run)
+        manifest = store.load()
+        ghost = "tx-" + "a" * 24
+        manifest["pending"] = [ghost]
+        store.save(manifest)
+        before = store.manifest_path.read_bytes()
+        for argv in (["--recover", "--dry-run"], ["--recover"]):
+            with self.subTest(argv=argv):
+                code, report, out = self.run_json(self.repo, argv)
+                self.assertEqual((code, report["outcome"]), (1, "RECOVERY_REQUIRED"), out)
+                self.assertIn(ghost, report["message"], out)
+                self.assertEqual(report["recovery"]["txs"], [{"tx": ghost, "action": "none", "why": "事务日志缺失，没有自动改写"}], out)
+                self.assertEqual(report["recovery"]["pending"], [ghost], out)
+                self.assertEqual(store.manifest_path.read_bytes(), before, "没有自动改写")
+
+    def test_b_recover_says_whether_it_took_over_or_finished_from_the_state_before_it_moved(self):
+        """报告里的「接管」还是「收尾」按推进之前的状态说：所有者已不在的未决事务被接管推到终态之后，日志里也有了结局，
+        行动仍记 takeover（不是推进完才回头看日志、把接管说成收尾）；终态已落、只差权威清单跟上的才记 finish。"""
+        self.adopt(self.repo)
+        a = self.wt("wt-a")
+        _write(self.run, ".main-gen/evidence.json", json.dumps({
+            "schema": 1, "abi": 1, "runtimeInstanceId": "inst-sub", "identity": {"pid": os.getpid(), "startedAt": 1},
+            "state": "ACTIVE", "groups": {}}).encode("utf-8"))
+        _write(a, "zusage.py", PY_BASE.replace(b"OMEGA = 1", b"OMEGA = 43"))
+        code, out = self.cli(a, "--reason", "crash", "--files", "zusage.py", fault={"activate:after": {"kind": "crash", "code": 70}})
+        self.assertEqual(code, 70, out)
+        tx_id = self.store()["pending"][0]
+        self.assertIsNone(hot3.Store(self.run).read_tx(tx_id)["outcome"])
+        code, report, out = self.run_json(self.repo, ["--recover", "--dry-run"])
+        self.assertEqual(report["recovery"]["txs"][0], {"tx": tx_id, "action": "takeover", "plan": "commit"}, out)
+        code, report, out = self.run_json(self.repo, ["--recover"])
+        self.assertEqual((code, report["outcome"]), (0, "ACTIVE"), out)
+        self.assertEqual(report["recovery"]["txs"], [{"tx": tx_id, "action": "takeover", "outcome": "COMMITTED"}], out)
+        self.assertEqual(self.store()["pending"], [])
+        # 终态已落、权威清单没跟上（提交两步之间被杀）：只差收尾
+        _write(a, "zusage.py", PY_BASE.replace(b"OMEGA = 1", b"OMEGA = 44"))
+        code, out = self.cli(a, "--reason", "crash", "--files", "zusage.py", fault={"commit:between": {"kind": "crash", "code": 70}})
+        self.assertEqual(code, 70, out)
+        tx_id = self.store()["pending"][0]
+        self.assertEqual(hot3.Store(self.run).read_tx(tx_id)["outcome"], "COMMITTED")
+        code, report, out = self.run_json(self.repo, ["--recover"])
+        self.assertEqual((code, report["outcome"]), (0, "ACTIVE"), out)
+        self.assertEqual(report["recovery"]["txs"], [{"tx": tx_id, "action": "finish", "outcome": "COMMITTED"}], out)
+        # 所有者已不在、写入做了一半（没到激活）：接管后按前镜像补偿——推进完日志里也有了结局，行动仍是接管，不是收尾
+        _write(a, "zusage.py", PY_BASE.replace(b"OMEGA = 1", b"OMEGA = 45"))
+        code, out = self.cli(a, "--reason", "crash", "--files", "zusage.py", fault={"write:after": {"kind": "crash", "code": 70}})
+        self.assertEqual(code, 70, out)
+        tx_id = self.store()["pending"][0]
+        self.assertIn(b"OMEGA = 45", (self.run / "zusage.py").read_bytes(), "崩溃前已经落盘")
+        code, report, out = self.run_json(self.repo, ["--recover"])
+        self.assertEqual((code, report["outcome"]), (1, "ROLLED_BACK"), out)
+        self.assertEqual(report["recovery"]["txs"], [{"tx": tx_id, "action": "takeover", "outcome": "ROLLED_BACK"}], out)
+        self.assertEqual((self.run / "zusage.py").read_bytes(), PY_BASE.replace(b"OMEGA = 1", b"OMEGA = 44"), "回到上一代")
+
+    def test_b_a_busy_sync_lock_aborts_before_any_write_and_leaves_no_pending_transaction(self):
+        """拿不到 plugin-runtime.lock（整包可信同步正占着）：一个字节都不写、不发就绪清单，结局 PENDING_TX；作废的事务从
+        权威清单的未决表里摘掉（否则下一次部署会被一个早已作废的事务卡成要恢复）。锁空出来后同一发布照常做成。"""
+        self.adopt(self.repo)
+        wt = self.wt("wt-sync-busy")
+        _write(wt, "src/overlay/02-part-b.js", PART_B.replace(b"var B = 1;", b"var B = 47"))
+        before = self.store()
+        real_lock = hot3.file_lock
+        asked = []
+
+        def lock(path, *args, **kwargs):
+            if str(path).endswith("plugin-runtime.lock"):
+                asked.append(str(path))
+                raise hot3.FileLockBusy(str(path))
+            return real_lock(path, *args, **kwargs)
+        with mock.patch.object(hot3, "file_lock", lock):
+            code, report, out = self.run_json(wt, ["--reason", "sync-busy", "--files", "overlay.js"], renderer=self._renderer())
+        self.assertTrue(asked, "确实走到了取同步锁那一步")
+        self.assertEqual((code, report["outcome"]), (1, "PENDING_TX"), out)
+        self.assertIn("运行目录正被整包可信同步占用", report["message"], out)
+        self.assertIn("没有写入任何文件", report["message"], out)
+        self.assertEqual((self.run / "overlay.js").read_bytes(), self.overlay, "一个字节都没写")
+        self.assertEqual(self.sup.published, [], "没发就绪清单")
+        after = self.store()
+        self.assertEqual((after["generation"], after["pending"]), (before["generation"], []), "代次不动；作废的事务从未决表里摘掉")
+        tx = hot3.Store(self.run).read_tx(report["detail"]["tx"])
+        self.assertEqual((tx["outcome"], tx["aborted"], tx["writes"]), ("ROLLED_BACK", "runtime sync lock busy", []), out)
+        code, report, out = self.run_json(wt, ["--reason", "sync-free", "--files", "overlay.js"], renderer=self._renderer())
+        self.assertIn(code, (0, 3), out)
+        self.assertIn(b"var B = 47", (self.run / "overlay.js").read_bytes())
+        self.assertEqual(self.store()["pending"], [])
+
+    def test_b_only_a_live_foreign_owner_is_waited_for_outside_the_lock(self):
+        """锁外等待只认「别的会话、且所有者进程还在」的在途事务：活着的等一拍（0.5 秒）再按新读到的清单继续；进程不在的、
+        本会话自己的、没有等待窗（--wait 0）的都不等，原样交给锁内的未决闸。"""
+        self.adopt(self.repo)
+        co = hot3.Coordinator(deploy_hot, self.run, tool_dir=self.repo, wait=3, evidence=lambda n, p: (False, "x"), pids=lambda: None)
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait()   # 一个确定已经退出的进程
+        owners = {"live-foreign": {"pid": os.getpid(), "nonce": "other-session", "startedAt": hot3._process_started(os.getpid())},
+                  "dead": {"pid": gone.pid, "nonce": "other-session", "startedAt": None},
+                  "same-session": hot3.session_id()}
+        for label, owner in owners.items():
+            with self.subTest(owner=label):
+                for wait in (3, 0):
+                    co.wait = wait
+                    pending = {"pending": ["tx-" + "b" * 24]}
+                    store = mock.Mock()
+                    store.load.side_effect = [{"pending": []}]   # 等一拍之后重新读到的：在途事务已到终态
+                    store.read_tx.return_value = {"txId": "tx-" + "b" * 24, "owner": owner}
+                    sleeps = []
+                    with mock.patch.object(hot3.time, "sleep", lambda seconds: sleeps.append(seconds)):
+                        out = co._await_foreign(store, pending, time.time() + 3)
+                    if (label, wait) == ("live-foreign", 3):
+                        self.assertEqual(sleeps, [0.5], "所有者还在：放掉锁，在锁外等一拍再看")
+                        self.assertEqual(out, {"pending": []}, "按重新读到的清单继续")
+                    else:
+                        self.assertEqual(sleeps, [], "不等：交给锁内的未决闸")
+                        self.assertIs(out, pending)
+        co.wait = 3   # 等待窗已过：活着的所有者也不在锁外等
+        pending = {"pending": ["tx-" + "b" * 24]}
+        store = mock.Mock()
+        store.read_tx.return_value = {"txId": "tx-" + "b" * 24, "owner": owners["live-foreign"]}
+        sleeps = []
+        with mock.patch.object(hot3.time, "sleep", lambda seconds: sleeps.append(seconds)):
+            out = co._await_foreign(store, pending, time.time() - 1)
+        self.assertEqual((sleeps, out), ([], pending))
 
 
 class _ns:
