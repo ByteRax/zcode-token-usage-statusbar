@@ -71,48 +71,65 @@ const AUTO_RESET_CARD_KEYS = {
   expire_gate_mode: ["or", "and"],
   cooldown_min: [1, 300], high_water_poll_sec: [30, 600],
 };
+/* 多窗／多写方冲突（全面热更新 3.0）：next 取自配置缓存、整键替换落盘——读缓存到锁内写入之间别的窗口若改过
+   auto_reset_card，就会被这份基于旧值的整键盖掉（此前记为「已知取舍」）。现在把 cur 作为期望值交给锁内核对：
+   冲突就按最新配置重算一次再提交，仍冲突如实回执 revision_conflict，绝不盲写。旧版 runtime_lock.py 不认
+   expect、也不会报冲突，行为与从前一致。 */
+function autoResetNext(cur, patch) {
+  const next = Object.assign({}, cur);
+  let touched = 0;
+  let paramSave = false;   // v625：补丁含数值键=参数保存（区别于只拨 enabled 开关）
+  for (const k of Object.keys(patch)) {
+    /* v623：只认自有键。AUTO_RESET_CARD_KEYS[k] 对 constructor / __proto__ 这类原型链名字取到真值
+     * （函数与对象都真），曾让 {constructor: 5} 绕过白名单落进 config.json。 */
+    if (!Object.prototype.hasOwnProperty.call(AUTO_RESET_CARD_KEYS, k)) continue;
+    const rule = AUTO_RESET_CARD_KEYS[k];
+    const v = patch[k];
+    if (rule === "bool") { if (typeof v !== "boolean") throw new Error("bad " + k); }
+    else if (Array.isArray(rule) && typeof rule[0] === "string") { if (typeof v !== "string" || !rule.includes(v)) throw new Error("bad " + k); }
+    else if (typeof v !== "number" || !Number.isFinite(v) || Math.round(v) !== v || v < rule[0] || v > rule[1]) throw new Error("bad " + k);
+    next[k] = v;
+    touched++;
+    if (k !== "enabled") paramSave = true;
+  }
+  if (!touched) throw new Error("no valid keys");
+  /* v625：参数保存顺带清掉存量 dry_run（v617 已移除的试运行键；开关开着时引擎会判配置损坏，
+   * auto-reset-card.md（git 历史） §2）。只拨开关（补丁只有 enabled）不清：拨关再拨开仍是暂停，
+   * 「恢复真实核销」只认显式的保存动作。 */
+  /* 已移除键的存量残留随参数保存清掉（同 dry_run 先例；只拨开关的补丁不动）。 */
+  if (paramSave) { delete next.dry_run; delete next.min_reset_remain_min; }
+  return next;
+}
 async function setAutoResetCardPrefs(patch, wc, requestId) {
   try {
     if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("bad payload");
-    const curCfg = readCfgCached();
-    const cur = curCfg.auto_reset_card && typeof curCfg.auto_reset_card === "object" ? curCfg.auto_reset_card : {};
-    const next = Object.assign({}, cur);
-    let touched = 0;
-    let paramSave = false;   // v625：补丁含数值键=参数保存（区别于只拨 enabled 开关）
-    for (const k of Object.keys(patch)) {
-      /* v623：只认自有键。AUTO_RESET_CARD_KEYS[k] 对 constructor / __proto__ 这类原型链名字取到真值
-       * （函数与对象都真），曾让 {constructor: 5} 绕过白名单落进 config.json。 */
-      if (!Object.prototype.hasOwnProperty.call(AUTO_RESET_CARD_KEYS, k)) continue;
-      const rule = AUTO_RESET_CARD_KEYS[k];
-      const v = patch[k];
-      if (rule === "bool") { if (typeof v !== "boolean") throw new Error("bad " + k); }
-      else if (Array.isArray(rule) && typeof rule[0] === "string") { if (typeof v !== "string" || !rule.includes(v)) throw new Error("bad " + k); }
-      else if (typeof v !== "number" || !Number.isFinite(v) || Math.round(v) !== v || v < rule[0] || v > rule[1]) throw new Error("bad " + k);
-      next[k] = v;
-      touched++;
-      if (k !== "enabled") paramSave = true;
-    }
-    if (!touched) throw new Error("no valid keys");
-    /* v625：参数保存顺带清掉存量 dry_run（v617 已移除的试运行键；开关开着时引擎会判配置损坏，
-     * auto-reset-card.md（git 历史） §2）。只拨开关（补丁只有 enabled）不清：拨关再拨开仍是暂停，
-     * 「恢复真实核销」只认显式的保存动作。 */
-    /* 已移除键的存量残留随参数保存清掉（同 dry_run 先例；只拨开关的补丁不动）。 */
-    if (paramSave) { delete next.dry_run; delete next.min_reset_remain_min; }
-    /* 落盘必须走顶层 changes（auto_reset_card 整键替换），不能走 merge：runtime_lock.update_config 的 merge
-     * 是一层合并（磁盘上已有的子键全部保留），上面 delete 掉的旧键经 merge 永远到不了磁盘——存量
-     * dry_run:true 的用户点多少次「保存」都恢复不了（12-06 实测：保存后 min_reset_remain_min 仍在文件里；
-     * 此前用例把 updateConfig 换成记录桩，只断言了传参，没碰过磁盘）。
-     * 已知取舍：next 取自配置缓存，整键替换会盖掉「读缓存到锁内写入之间」别的写方对 auto_reset_card 的
-     * 改动（毫秒级窗口；仓内没有别的子键写方，盖掉的也只是刚保存的合法值）。解释器走统一解析器
-     * pythonArgv()（与其余 updateConfig 调用点同款）：此前只读 config 的 python_path，该值过期或托管
-     * 资源轮换后这条保存路径会 ENOENT 一直「保存失败」。 */
     const { updateConfig } = pluginUpdaterModule();
-    await updateConfig(HERE, { auto_reset_card: next }, pythonArgv());
+    let applied = null;
+    for (let attempt = 0; attempt < 2 && !applied; attempt++) {
+      const curCfg = readCfgCached();
+      const cur = curCfg.auto_reset_card && typeof curCfg.auto_reset_card === "object" ? curCfg.auto_reset_card : {};
+      const next = autoResetNext(cur, patch);
+      /* 落盘必须走顶层 changes（auto_reset_card 整键替换），不能走 merge：runtime_lock.update_config 的 merge
+       * 是一层合并（磁盘上已有的子键全部保留），上面 delete 掉的旧键经 merge 永远到不了磁盘——存量
+       * dry_run:true 的用户点多少次「保存」都恢复不了（12-06 实测：保存后 min_reset_remain_min 仍在文件里；
+       * 此前用例把 updateConfig 换成记录桩，只断言传参，没碰过磁盘）。
+       * 「读缓存到锁内写入之间被别的写方改过」这个窗口由 expect 收口（见上）。解释器走统一解析器
+       * pythonArgv()（与其余 updateConfig 调用点同款）：此前只读 config 的 python_path，该值过期或托管
+       * 资源轮换后这条保存路径会 ENOENT 一直「保存失败」。 */
+      try {
+        await updateConfig(HERE, { auto_reset_card: next }, pythonArgv(), undefined, undefined, { auto_reset_card: cur });
+        applied = next;
+      } catch (e) {
+        if (!e || e.code !== "revision_conflict") throw e;
+        invalidateCfgCache();   // 别的窗口刚写过：丢掉缓存，下一轮按最新配置重算
+        if (attempt === 1) throw new Error("revision_conflict");
+      }
+    }
     invalidateCfgCache();
     broadcastPluginState();
     const client = quotaClientNow();   // 同上：每次现读
     if (client) client.tick();
-    deliverPluginRequest(wc, requestId, { ok: true, applied: next });
+    deliverPluginRequest(wc, requestId, { ok: true, applied });
   } catch (e) {
     LOG("auto-reset-card prefs failed:", e.message);
     deliverPluginRequest(wc, requestId, { ok: false, error: e.message });

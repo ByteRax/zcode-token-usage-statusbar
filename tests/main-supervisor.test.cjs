@@ -19,11 +19,27 @@ const compileDomain = (text, name) => new Function("module", "exports", "__dirna
 const TRANSIENT = ["VALIDATING", "PREPARED", "DRAINING", "SWITCHING", "VERIFYING", "ROLLING_BACK"];
 const ZERO = { timeouts: 0, intervals: 0, watchers: 0, children: 0, listeners: 0, abortControllers: 0, disposers: 0, operations: 0 };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/* 本进程此刻打开的文件描述符数（macOS／Linux 可量；Windows 上量不了返回 None）。换代不留下句柄＝数量回到起点 */
+function fdCount() {
+  try {
+    for (const dir of ["/dev/fd", "/proc/self/fd"]) if (fs.existsSync(dir)) return fs.readdirSync(dir).length;
+  } catch (e) { /* 量不了就返回 null */ }
+  return null;
+}
+const rssMb = () => Math.round(process.memoryUsage.rss() / 1048576);
 const turns = async (n = 20) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };   // 有界事件循环轮数（不按时间等）
 async function settle(rt, id = "demo") {   // 等在途事务走到终态（排水有真实时限，按时间等），再多让一拍让事务收尾
   for (let i = 0; i < 1000 && TRANSIENT.includes(rt.status(id).state); i++) await sleep(2);
   await sleep(2);
   return rt.status(id);
+}
+/* 带上限的轮询：读到想要的状况才返回 true，到上限返回 false（断言紧跟其后，不用固定 sleep 等异步效果） */
+async function until(read, limitMs = 4000) {
+  for (const end = Date.now() + limitMs; ; ) {
+    if (read()) return true;
+    if (Date.now() > end) return false;
+    await sleep(2);
+  }
 }
 
 function fakeTimers() {
@@ -1191,3 +1207,287 @@ test("ready(id) reports whether the group has a live generation right now", (t) 
   assert.equal(broken.rt.ready("demo"), false, "装配失败的域没有在用代");
   assert.throws(() => broken.rt.callSync("demo", "parse", ["x"]), /不可用/, "callSync 对停用的域仍抛「不可用」：内核的同步转发先问 ready，域内抛错才照常上抛");
 });
+
+/* ---------- 全面热更新 3.0（specs/hot-update-3.md）：按事务的回执、epoch 高水位、组间独立、不重放副作用 ---------- */
+
+const RECEIPT_STATES = ["ACTIVE", "NO_CHANGE", "REJECTED", "ROLLED_BACK", "ROLLBACK_FAILED", "DEFERRED_BUSY"];
+const readReceipt = (dir, tx) => {
+  const file = path.join(dir, ".main-gen", "receipts", tx + ".json");
+  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : null;
+};
+
+test("[3.0] every transaction outcome writes a per-transaction receipt carrying fence, composition and identity; evidence advertises protocol 2", async (t) => {
+  const f = fixture(t);
+  f.rt.boot();
+  const ev = f.rt.evidence();
+  assert.equal(ev.protocol, 2, "证据标出协议版本：部署工具据此知道有按事务的回执");
+  assert.equal(ev.receipts, true);
+  assert.equal(ev.loaded, null, "内核没给 loadedDigests 钩子时留空");
+  const v2 = demoSource({ version: "v2" });
+  f.write(v2);
+  const m = f.ready(v2, { epoch: 10, fence: "abc123", composition: "a".repeat(64), requestId: "req-7" });
+  f.rt.tick();
+  let st = await settle(f.rt);
+  assert.equal(st.lastOutcome.state, "ACTIVE");
+  const receipt = readReceipt(f.dir, m.transactionId);
+  assert.ok(receipt, "按事务的回执落盘");
+  assert.equal(receipt.state, "ACTIVE");
+  assert.equal(receipt.group, "demo");
+  assert.equal(receipt.epoch, 10);
+  assert.equal(receipt.generation, st.generation);
+  assert.equal(receipt.digest, st.digest, "回执里是在用代的摘要");
+  assert.equal(receipt.fence, "abc123", "清单里的 fence 原样进回执");
+  assert.equal(receipt.composition, "a".repeat(64));
+  assert.equal(receipt.requestId, "req-7");
+  assert.equal(receipt.runtimeInstanceId, ev.runtimeInstanceId);
+  assert.deepEqual(receipt.identity, { pid: 4242, startedAt: 7 });
+  assert.ok(receipt.oldResources && Object.values(receipt.oldResources).every((n) => n === 0), "旧代资源归零进回执");
+  // 坏清单、过期清单、重复摘要也都各有回执
+  const bad = f.ready(v2, { epoch: "x" });
+  f.rt.tick(); await settle(f.rt);
+  assert.equal(readReceipt(f.dir, bad.transactionId).state, "REJECTED");
+  const stale = f.ready(v2, { epoch: 3 });
+  f.rt.tick(); await settle(f.rt);
+  assert.equal(readReceipt(f.dir, stale.transactionId).state, "REJECTED", "过期清单");
+  const same = f.ready(v2, { epoch: 11 });
+  f.rt.tick(); await settle(f.rt);
+  assert.equal(readReceipt(f.dir, same.transactionId).state, "NO_CHANGE", "重复摘要不重载，但也回执");
+  assert.equal(f.rt.evidence().identity.pid, 4242, "同一个进程：换代不是重启");
+});
+
+test("[3.0] evidence carries the digests of what is actually loaded when the kernel provides loadedDigests", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "msup-"));
+  t.after(() => rmTree(dir));
+  fs.writeFileSync(path.join(dir, FILE), demoSource({ version: "v1" }));
+  const rt = createMainRuntime({
+    here: dir, fs, compile: compileDomain, services: { LOG() { } }, timers: fakeTimers(),
+    groups: [{ id: "demo", files: [FILE], services: ["LOG"], deps: { tag: "t", ctl: {} }, drainMs: 40 }],
+    identity: () => ({ pid: 1, startedAt: 1 }),
+    loadedDigests: () => ({ hot: { "quota-client.cjs": "h".repeat(64) }, renderer: { "overlay.js": "r".repeat(64) } }),
+  });
+  rt.boot();
+  assert.deepEqual(rt.evidence().loaded, { hot: { "quota-client.cjs": "h".repeat(64) }, renderer: { "overlay.js": "r".repeat(64) } });
+  rt.shutdown();
+});
+
+test("[3.0] persistEvidence rewrites the evidence file with what the kernel holds right now (renderer asset swaps change no domain)", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "msup-"));
+  t.after(() => rmTree(dir));
+  fs.writeFileSync(path.join(dir, FILE), demoSource({ version: "v1" }));
+  const held = { "overlay.js": "a".repeat(64) };   // 引导层内存里将注入的那一份：渲染端资产换新后它会变，而这时没有域换代
+  const rt = createMainRuntime({
+    here: dir, fs, compile: compileDomain, services: { LOG() { } }, timers: fakeTimers(),
+    groups: [{ id: "demo", files: [FILE], services: ["LOG"], deps: { tag: "t", ctl: {} }, drainMs: 40 }],
+    identity: () => ({ pid: 1, startedAt: 1 }),
+    loadedDigests: () => ({ renderer: { "overlay.js": held["overlay.js"] } }),
+  });
+  const file = path.join(dir, ".main-gen", "evidence.json");
+  const onDisk = () => JSON.parse(fs.readFileSync(file, "utf8")).loaded.renderer["overlay.js"];
+  rt.boot();
+  assert.equal(onDisk(), "a".repeat(64), "装配时写一次");
+  held["overlay.js"] = "b".repeat(64);
+  assert.equal(onDisk(), "a".repeat(64), "资产换新本身不触发域换代：文件停在旧值");
+  assert.equal(rt.evidence().loaded.renderer["overlay.js"], "b".repeat(64), "内存里的证据每次现算，已是新值");
+  assert.equal(rt.persistEvidence(), true, "引导层在渲染端资产换新后调它");
+  assert.equal(onDisk(), "b".repeat(64), "文件跟上：读它的人不会把过时的摘要当成「主进程内存里的那份」");
+  rt.shutdown();
+});
+
+test("[3.0/T01] the epoch high-water survives a restart: a manifest published before the restart still applies, a stale one is refused", async (t) => {
+  const f = fixture(t);
+  f.rt.boot();
+  const v2 = demoSource({ version: "v2" });
+  f.write(v2);
+  const before = f.ready(v2, { epoch: 100 });
+  f.rt.tick();
+  await settle(f.rt);
+  assert.equal(f.ev().epoch, 100);
+  f.rt.shutdown();   // 宿主重启
+  const timers = fakeTimers();
+  const rt2 = createMainRuntime({
+    here: f.dir, fs, compile: compileDomain, log: () => { }, timers,
+    services: { LOG() { }, execFile: () => { const child = new EventEmitter(); child.kill = () => { }; return child; } },
+    groups: [{ id: "demo", files: [FILE], services: ["LOG", "execFile"], deps: { tag: "t", ctl: {} }, drainMs: 40 }],
+    isBusy: () => false, hotReloadAllowed: () => true, identity: () => ({ pid: 4243, startedAt: 9 }),
+  });
+  rt2.boot();
+  assert.equal(rt2.evidence().identity.pid, 4243);
+  assert.notEqual(rt2.evidence().runtimeInstanceId, f.rt.evidence().runtimeInstanceId, "新进程新的实例身份");
+  assert.equal(rt2.status("demo").epoch, 100, "启动时把回执里的高水位计入：重启不丢 epoch 记忆");
+  // 重启前发布、还没来得及处理的清单（epoch 101）照常生效
+  const v3 = demoSource({ version: "v3" });
+  fs.writeFileSync(path.join(f.dir, FILE), v3);
+  const pending = f.ready(v3, { epoch: 101 });
+  rt2.tick();
+  let st = await settle(rt2);
+  assert.equal(st.lastOutcome.transactionId, pending.transactionId);
+  assert.equal(st.lastOutcome.state, "ACTIVE");
+  assert.equal(rt2.callSync("demo", "version"), "v3");
+  // 比已生效过的更小的清单（时钟倒退／旧工具晚到）按过期拒绝：epoch 严增，不被倒退的时钟拉回去
+  const v4 = demoSource({ version: "v4" });
+  fs.writeFileSync(path.join(f.dir, FILE), v4);
+  const stale = f.ready(v4, { epoch: 50 });
+  rt2.tick();
+  st = await settle(rt2);
+  assert.equal(st.lastOutcome.state, "REJECTED");
+  assert.match(st.lastOutcome.reason, /epoch 不大于已生效的 101/);
+  assert.equal(readReceipt(f.dir, stale.transactionId).state, "REJECTED");
+  assert.equal(rt2.callSync("demo", "version"), "v3", "被拒的清单不影响在用代");
+  assert.equal(fs.existsSync(path.join(f.dir, ".main-gen", "ready", "demo.json")), false, "过期清单被消费掉，不给下一拍再拒一次");
+  assert.ok(readReceipt(f.dir, before.transactionId), "重启前的回执还在（有界保留，不随进程清空）");
+  rt2.shutdown();
+});
+
+test("[3.0] malformed optional protocol fields are rejected before anything loads", async (t) => {
+  const f = fixture(t);
+  f.rt.boot();
+  for (const extra of [{ fence: "bad fence!" }, { fence: 42 }, { composition: "xyz" }, { requestId: "" }]) {
+    const v2 = demoSource({ version: "v2" });
+    f.write(v2);
+    const m = f.ready(v2, extra);
+    f.rt.tick();
+    const st = await settle(f.rt);
+    assert.equal(st.lastOutcome.state, "REJECTED", JSON.stringify(extra));
+    assert.match(st.lastOutcome.reason, /不合法/);
+    assert.equal(readReceipt(f.dir, m.transactionId).state, "REJECTED");
+  }
+  assert.equal(f.ev().generation, 1, "在用代没动过");
+});
+
+test("[3.0/T04] groups are independent: a rejected candidate in one group leaves the other group's committed generation intact", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "msup-"));
+  t.after(() => rmTree(dir));
+  const timers = fakeTimers();
+  const deps = { tag: "t", ctl: {} };
+  fs.writeFileSync(path.join(dir, FILE), demoSource({ version: "v1" }));
+  fs.writeFileSync(path.join(dir, "domain-other.cjs"), demoSource({ id: "other", version: "o1" }));
+  const rt = createMainRuntime({
+    here: dir, fs, compile: compileDomain, log: () => { }, timers,
+    services: { LOG() { }, execFile: () => { const child = new EventEmitter(); child.kill = () => { }; return child; } },
+    groups: [
+      { id: "demo", files: [FILE], services: ["LOG", "execFile"], deps, drainMs: 40 },
+      { id: "other", files: ["domain-other.cjs"], services: ["LOG", "execFile"], deps, drainMs: 40 },
+    ],
+    isBusy: () => false, hotReloadAllowed: () => true, identity: () => ({ pid: 7, startedAt: 1 }),
+  });
+  rt.boot();
+  const publish = (group, file, text, epoch) => {
+    const manifest = { schema: 1, group, transactionId: "tx-" + group + "-" + epoch, epoch, source: "dev",
+      files: [{ name: file, sha256: sha(text) }] };
+    fs.writeFileSync(path.join(dir, file), text);
+    fs.mkdirSync(path.join(dir, ".main-gen", "ready"), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".main-gen", "ready", group + ".json"), JSON.stringify(manifest));
+    return manifest;
+  };
+  const good = publish("demo", FILE, demoSource({ version: "v2" }), 5);
+  const bad = publish("other", "domain-other.cjs", demoSource({ id: "other", version: "o2", health: "return { ok: false, detail: 'nope' };" }), 5);
+  rt.tick();
+  await until(() => !TRANSIENT.includes(rt.status("demo").state) && !TRANSIENT.includes(rt.status("other").state)
+               && !!rt.status("demo").lastOutcome && !!rt.status("other").lastOutcome);
+  assert.equal(rt.status("demo").lastOutcome.state, "ACTIVE", "好的那组照常换代");
+  assert.equal(rt.status("other").lastOutcome.state, "ROLLED_BACK", "坏的那组自己回退");
+  assert.equal(rt.callSync("demo", "version"), "v2");
+  assert.equal(rt.callSync("other", "version"), "o1", "回退到旧代");
+  assert.equal(readReceipt(dir, good.transactionId).state, "ACTIVE");
+  assert.equal(readReceipt(dir, bad.transactionId).state, "ROLLED_BACK");
+  assert.equal(readReceipt(dir, bad.transactionId).group, "other");
+  assert.match(readReceipt(dir, bad.transactionId).reason, /健康检查未通过/);
+  rt.shutdown();
+});
+
+test("[3.0] a routed side effect runs exactly once across a rollback: nothing is replayed on the old generation", async (t) => {
+  const f = fixture(t);
+  f.write(demoSource({ version: "v1", top: "let bumps = 0;", extraDeps: "", activate: "",
+    factory: 'module.exports = { id: "demo", abi: 1, dependencies: [], stateVersion: 1,\n    create() { return { activate(scope) { live = true; }, health() { return { ok: true }; }, quiesce() {}, resume() {},\n      api: { bump() { bumps++; return bumps; }, bumps: () => bumps, version: () => "v1" } }; } };' }));
+  f.rt.boot();
+  assert.equal(f.rt.callSync("demo", "bump"), 1, "旧代执行一次副作用");
+  const v2 = demoSource({ version: "v2", health: "return { ok: false, detail: 'candidate is bad' };" });
+  f.write(v2);
+  const m = f.ready(v2, { epoch: 2 });
+  f.rt.tick();
+  const st = await settle(f.rt);
+  assert.equal(st.lastOutcome.state, "ROLLED_BACK");
+  assert.equal(f.rt.callSync("demo", "bumps"), 1, "回退到旧代后副作用没有被重放");
+  assert.equal(f.rt.callSync("demo", "version"), "v1");
+  assert.equal(readReceipt(f.dir, m.transactionId).state, "ROLLED_BACK");
+  assert.equal(readReceipt(f.dir, m.transactionId).generation, st.generation);
+});
+
+test("[3.0] in-flight routing: cleanup calls reach the draining old generation at once, ordinary calls wait for the transaction and reach the winner", async (t) => {
+  const bumps = 'module.exports = { id: "demo", abi: 1, dependencies: [], stateVersion: 1,\n'
+    + '    create() { return { activate(scope) { live = true; }, quiesce() { return new Promise((resolve) => { ctl.gate = resolve; }); }, health() { return { ok: true }; },\n'
+    + '      api: { bump() { bumps++; return bumps; }, bumps: () => bumps, version: () => VERSION } }; } };';
+  const versioned = (version, extra) => demoSource({ version, top: "let bumps = 0;", quiesce: GATED_QUIESCE, ...extra,
+    factory: bumps.replace("VERSION", JSON.stringify(version)) });
+  const f = fixture(t);
+  f.write(versioned("v1", {}));
+  f.rt.boot();
+  assert.equal(f.rt.callSync("demo", "bump"), 1);
+  f.write(versioned("v3", {}));
+  f.ready(versioned("v3", {}), { epoch: 3 });
+  f.rt.tick();
+  assert.equal(f.ev().state, "DRAINING");
+  assert.equal(await f.rt.invokeNow("demo", "bump"), 2, "排水期 invokeNow 立即交给在用的旧代");
+  const queued = f.rt.invoke("demo", "version");   // 普通调用等事务结束
+  f.ctl.gate();
+  const st = await settle(f.rt);
+  assert.equal(st.lastOutcome.state, "ACTIVE");
+  assert.equal(await queued, "v3", "事务成功：排队的调用到达新代");
+  assert.equal(f.rt.callSync("demo", "bumps"), 0, "新代从零开始：旧代的副作用没有被重放进新代");
+  assert.equal(f.rt.callSync("demo", "version"), "v3");
+});
+
+test("[B03] 100 consecutive swaps in one process: each old generation's resources return to zero, the shared host object keeps exactly one listener, children are reclaimed, receipts stay bounded", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "msup-b03-"));
+  t.after(() => rmTree(dir));
+  const timers = fakeTimers();
+  const ctl = new EventEmitter();
+  const killed = [];
+  // 每一代在装配期登记一只定时节拍、共享宿主对象上的一只监听、一个子进程——换代时旧代的这些都必须归零
+  const ACT = "scope.setInterval(() => { ticks++; }, 1000); scope.on(ctl, 'tick', () => { ticks++; }); const child = execFile('probe', [], {}, () => {}); scope.trackChild(child);";
+  fs.writeFileSync(path.join(dir, FILE), demoSource({ version: "v0", activate: ACT }));
+  const rt = createMainRuntime({
+    here: dir, fs, compile: compileDomain, log: () => { }, timers,
+    services: { LOG() { }, execFile: () => { const child = new EventEmitter(); child.kill = () => { killed.push(1); }; return child; } },
+    groups: [{ id: "demo", files: [FILE], services: ["LOG", "execFile"], deps: { tag: "t", ctl }, drainMs: 20 }],
+    isBusy: () => false, hotReloadAllowed: () => true, identity: () => ({ pid: 7, startedAt: 1 }),
+  });
+  const fd0 = fdCount(), rss0 = rssMb();
+  rt.boot();
+  rt.tick();   // 启动后第一拍：按盘上字节装配第 1 代
+  for (let i = 0; i < 2000 && rt.evidence().groups.demo.generation !== 1; i++) await sleep(1);
+  await sleep(2);
+  const fd1 = fdCount();   // 第 1 代在用时：之后的每一代都必须回到这个数
+  const shape = () => rt.evidence().groups.demo.resources;
+  const base = shape();
+  assert.deepEqual(base, { timeouts: 0, intervals: 1, watchers: 0, children: 1, listeners: 1, abortControllers: 0, disposers: 0, operations: 0 });
+  assert.equal(ctl.listenerCount("tick"), 1, "共享宿主对象上只有在用代的那一只监听");
+  for (let k = 1; k <= 100; k++) {
+    const text = demoSource({ version: "v" + k, activate: ACT });
+    const manifest = { schema: 1, group: "demo", transactionId: "tx-b03-" + k, epoch: k + 1, source: "dev",
+      files: [{ name: FILE, sha256: sha(text) }] };
+    fs.writeFileSync(path.join(dir, FILE), text);
+    fs.mkdirSync(path.join(dir, ".main-gen", "ready"), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".main-gen", "ready", "demo.json"), JSON.stringify(manifest));
+    rt.tick();
+    await until(() => !TRANSIENT.includes(rt.status("demo").state) && rt.evidence().groups.demo.generation === k + 1
+                 && !!rt.status("demo").lastOutcome);
+    assert.equal(rt.status("demo").lastOutcome.state, "ACTIVE", "第 " + k + " 次换代");
+    assert.equal(rt.evidence().groups.demo.epoch, k + 1, "epoch 严格递增");
+    assert.deepEqual(shape(), base, "第 " + k + " 代：在用代的资源形态不变（不随换代累积）");
+    assert.equal(ctl.listenerCount("tick"), 1, "第 " + k + " 代：共享宿主对象上的监听不累积");
+    assert.equal(killed.length, k, "第 " + k + " 代：上一代的子进程已被回收");
+    if (fd1 !== null) assert.equal(fdCount(), fd1, "第 " + k + " 代：打开的文件描述符数与第 1 代在用时相同（换代不留下句柄）");
+  }
+  if (global.gc) global.gc();
+  const rss1 = rssMb();
+  t.diagnostic("100 次换代后 RSS " + rss0 + "MB → " + rss1 + "MB（含第 1 代启动；假时钟、假子进程，真编译的域模块），fd " + fd0 + " → " + fd1 + " → " + fdCount());
+  assert.ok(rss1 - rss0 < 256, "100 次换代后常驻内存增长有界（<" + 256 + "MB，实测 " + (rss1 - rss0) + "MB）：旧代的编译产物与闭包没有被一直攥着");
+  rt.shutdown();
+  assert.equal(shape(), null);
+  assert.equal(ctl.listenerCount("tick"), 0, "关停后在用代的监听也摘掉");
+  assert.equal(killed.length, 101, "在用代的子进程随关停回收");
+  const receipts = fs.existsSync(path.join(dir, ".main-gen", "receipts")) ? fs.readdirSync(path.join(dir, ".main-gen", "receipts")) : [];
+  assert.ok(receipts.length <= 64, "按事务的回执有界保留：" + receipts.length);
+});
+

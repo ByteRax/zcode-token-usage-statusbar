@@ -10,6 +10,9 @@ function zuThemeSnowProvider(opts) {
     },
     optionalCapabilities: ["audio"],
     validateSettings: function (settings) { return zuSnowSettingsContract().validateSettings(settings); },
+    /* 积雪厚度上限只在建模拟时定下（每个承载面的雪量上限随之而定）：改它时场景状态不迁移，从零重建；其余
+       设置（雪量、风力、开关、车辆、树、雪橇……）都在挂载时原位套用到迁移过来的模拟上。 */
+    rebuildKeys: ["maxPileDepth"],
     create: function () {
       var simulation = null;
       var settings = null, renderer = null, interaction = null, bell = null, firstFrameSent = false;
@@ -115,12 +118,14 @@ function zuThemeSnowProvider(opts) {
           frozenMotion = host.reduceMotion === true && ctx.runtime.quality !== "eco";
           var themeHost = Object.assign({}, host, { reduceMotion: still });
           var surfaces = mapSurfaces(host);
+          /* 3.0：迁移过来的模拟只认它认得的状态版本；不认得（未来布局）就当没有、从零建，绝不拿错版状态硬套。 */
+          simulation = ctx.geometryState && ctx.geometryState.stateVersion === 1 ? ctx.geometryState : null;
           /* SnowFX 5.2（第三轮审查追查）：几何被保留的重挂（失焦／缩放／滚动／宿主结构变化）里模拟对象跨 provider 存活，
            * 但 GPU 管理器归 provider 所有——旧 provider 卸载时已把它连同设备释放，保留的模拟还攥着那个死管理器，
            * 此后整个会话静默退回 CPU。这里把本 provider 的新管理器交给保留下来的模拟（新模拟在下面建时自带）。 */
-          simulation = ctx.geometryState;
           if (simulation && typeof simulation.setGpu === "function") simulation.setGpu(ensureGpuMpm());
           if (simulation && !simulation.setGeometry(surfaces, host.viewport, host.snowViewport || null)) throw new Error("invalid geometry");
+          if (simulation && !simulation.setSnowToggles({ ledgeSnow: settings.dockSnow !== false, dockSnow: settings.windowSnow !== false, cornerSnow: settings.cornerSnow !== false })) throw new Error("snow toggles unavailable");
           if (!simulation) simulation = zuSnowCreateSimulation({ width: host.viewport.width, height: host.viewport.height,
             onMetric: opts.statistics ? opts.statistics.record : null,
             /* SnowFX v2（I03「先核实窗口与 Dock 在插件中的语义」）：模拟里的 ledge＝ZCode 的 Dock（输入卡片顶沿），

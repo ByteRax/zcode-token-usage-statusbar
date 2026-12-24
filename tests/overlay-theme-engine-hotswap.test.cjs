@@ -47,7 +47,7 @@ function makeInstanceReplacementHarness() {
   const sent = [];
   const defaults = { scope: 'workspace', density: 950, flakeSize: 1.65, wind: 0.7, maxPileDepth: 44, accumulation: true, windowSnow: true, dockSnow: true, cornerSnow: true, blizzard: true, snowballs: true, snowmen: true, autoClear: true, sweepIntervalMin: 1, plowStyle: 'ice', plowSpeed: 1.8, trees: true, treePlacement: 'both', sleigh: true, santa: true, sleighIntervalMin: 5, sleighRelease: true, bell: false, gifts: true, meteors: true, aiWeatherEnabled: true, pointerWindEnabled: true, buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 1, buddyGingerbread: 1, buddyPolarBear: 1, buddyElf: 1 };
   function boot(n) {
-    return { instance: String(n).repeat(32), nonce: String(n + 1).repeat(32), themeId: 'snowtale', version: '1.5.6',
+    return { instance: String(n).repeat(32), nonce: String(n + 1).repeat(32), themeId: 'snowtale', version: '1.5.7',
       lockDigest: 'c'.repeat(64), lang: 'zh', tokens: TOKENS, post: (m) => sent.push({ n, ...m }) };
   }
   function envelope(n, type, extra) { return Object.assign({ __raxTheme: String(n + 1).repeat(32), dir: 'host', instance: String(n).repeat(32), type }, extra); }

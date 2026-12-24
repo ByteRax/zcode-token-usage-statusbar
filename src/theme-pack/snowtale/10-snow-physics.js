@@ -1499,6 +1499,15 @@ function zuSnowCreateSimulation(opts) {
   /* ledgeSnow＝檐口（ZCode 的输入卡片顶沿，即「Dock 积雪」设置）；dockSnow＝檐口以外的地面面（本窗口
    * 安全区域，即「窗口积雪」设置）。两个变量名沿袭 SnowTale 源码，对应关系见 15-snow-pack 的映射。 */
   var ledgeSnow = opts.ledgeSnow !== false, dockSnow = opts.dockSnow !== false, cornerSnow = opts.cornerSnow !== false, landedFlakes = 0;
+  /* 3.0 参数原位更改：三个「哪里积雪」开关原先只在构造时读一次——改设置只能整场景重建（积雪／伙伴／铲车进度全清）。
+   * 现在可在活着的模拟上直接切换：关掉只是不再往那类面积新雪，已有的雪照常留在场上（不销毁状态）。 */
+  function setSnowToggles(next) {
+    if (!next || typeof next !== "object") return false;
+    ledgeSnow = next.ledgeSnow !== false;
+    dockSnow = next.dockSnow !== false;
+    cornerSnow = next.cornerSnow !== false;
+    return true;
+  }
   var snowViewport = opts.snowViewport && [opts.snowViewport.x, opts.snowViewport.y, opts.snowViewport.width, opts.snowViewport.height].every(Number.isFinite) &&
     opts.snowViewport.width > 0 && opts.snowViewport.height > 0 ? { x: opts.snowViewport.x, y: opts.snowViewport.y, width: opts.snowViewport.width, height: opts.snowViewport.height } : null;
   syncDecor();
@@ -6042,5 +6051,9 @@ function zuSnowCreateSimulation(opts) {
     configureSleigh: configureSleigh, requestSleigh: requestSleigh, configureMeteors: configureMeteors, requestMeteor: requestMeteor,
     setAccumulationEnabled: setAccumulationEnabled, setQuietZones: setQuietZones, configure: configure, setQualityBudget: setQualityBudget, setRenderTier: setRenderTier, preRoll: preRoll, advance: advance, park: park, resetScene: resetScene, drawSnapshot: drawSnapshot,
     snapshot: function () { return snapshot(); }, ledger: ledger,
-    decorStats: function () { return decor.stats(); }, decorItem: function (id) { return decor.get(id); }, setSurfaceAllowed: setSurfaceAllowed };
+    decorStats: function () { return decor.stats(); }, decorItem: function (id) { return decor.get(id); }, setSurfaceAllowed: setSurfaceAllowed,
+    setSnowToggles: setSnowToggles,   /* 3.0：设置变化时原位切换檐口／地面／墙角积雪开关 */
+    /* 3.0 状态版本：这份模拟对象（高度场、伙伴、铲雪车、进度）的布局版本。运行时只迁移它认得的版本，
+       以后改了状态布局就在这里升版并补迁移函数。 */
+    stateVersion: 1 };
 }

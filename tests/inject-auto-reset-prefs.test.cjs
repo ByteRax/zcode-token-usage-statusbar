@@ -26,11 +26,12 @@ function run(patch, cur, opts = {}) {
   const ctx = {
     console: { log: () => {} },
     LOG: (...a) => calls.logs.push(a.join(" ")),
-    readCfgCached: () => ({ auto_reset_card: cur ? JSON.parse(JSON.stringify(cur)) : undefined }),
+    readCfgCached: () => (opts.readCfg ? opts.readCfg(calls) : { auto_reset_card: cur ? JSON.parse(JSON.stringify(cur)) : undefined }),
     pythonArgv: () => JSON.parse(JSON.stringify(pyArgv)),
-    pluginUpdaterModule: () => ({ updateConfig: async (runtime, changes, py, defaults, merge) => {   // 配置事务模块（热模块）：域每次取当前的
-      calls.updates.push({ changes, py, merge });
-      if (opts.writer) return opts.writer(runtime, changes, py, defaults, merge);   // 真实落盘用例：接 runtime_lock.py
+    readCfgHooked: undefined,
+    pluginUpdaterModule: () => ({ updateConfig: async (runtime, changes, py, defaults, merge, expect) => {   // 配置事务模块（热模块）：域每次取当前的
+      calls.updates.push({ changes, py, merge, expect });
+      if (opts.writer) return opts.writer(runtime, changes, py, defaults, merge, expect);   // 真实落盘用例：接 runtime_lock.py（expect 原样转交）
     } }),
     broadcastPluginState: () => { calls.broadcasts++; },
     quotaClientNow: () => ({ tick: () => { calls.ticks++; } }),   // 额度客户端归内核持有：域每次现读
@@ -244,4 +245,82 @@ test("expire_gate_mode accepts or/and and rejects invalid values", async () => {
   await badMode.done();
   assert.equal(badMode.calls.replies[0].ok, false);
   assert.equal(badMode.calls.updates.length, 0);
+});
+
+/* ---------- 全面热更新 3.0：多窗／多写方冲突（specs/hot-update-3.md §S5） ---------- */
+
+test("3.0 多窗冲突：锁内发现别的窗口改过 auto_reset_card → 按最新配置重算一次再提交，对方的子键保留", async () => {
+  let disk = { enabled: true, min_used_percent: 80 }, n = 0;
+  const h = run({ min_used_percent: 95 }, disk, {
+    readCfg: () => ({ auto_reset_card: JSON.parse(JSON.stringify(disk)) }),
+    writer: async (runtime, changes, py, defaults, merge, expect) => {
+      n++;
+      if (n === 1) {   // 读缓存之后、锁内写入之前：别的窗口写进了 cooldown_min
+        disk = Object.assign({}, disk, { cooldown_min: 5 });
+        throw Object.assign(new Error("revision_conflict: auto_reset_card"), { code: "revision_conflict", keys: ["auto_reset_card"] });
+      }
+      assert.deepEqual(JSON.parse(JSON.stringify(expect)), { auto_reset_card: disk }, "第二次提交带的期望值就是最新配置");
+      disk = JSON.parse(JSON.stringify(changes.auto_reset_card));
+      return { ok: true, changed: true };
+    },
+  });
+  await h.done();
+  assert.deepEqual(h.calls.updates.map((u) => JSON.parse(JSON.stringify(u.changes.auto_reset_card))),
+    [{ enabled: true, min_used_percent: 95 }, { enabled: true, min_used_percent: 95, cooldown_min: 5 }],
+    "第一次基于旧缓存（被拒），第二次合上了对方刚写的 cooldown_min");
+  assert.deepEqual(h.calls.updates.map((u) => JSON.parse(JSON.stringify(u.expect))), [{ auto_reset_card: { enabled: true, min_used_percent: 80 } }, { auto_reset_card: { enabled: true, min_used_percent: 80, cooldown_min: 5 } }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls.replies)), [{ ok: true, applied: { enabled: true, min_used_percent: 95, cooldown_min: 5 } }]);
+  assert.deepEqual([h.calls.broadcasts, h.calls.ticks], [1, 1], "只广播、只重评一次");
+  assert.equal(h.calls.invalidations, 2, "冲突一次失效 + 写后失效");
+});
+
+test("3.0 冲突两次：如实回执 revision_conflict，不广播、不盲写；非冲突错误原样上浮", async () => {
+  let n = 0;
+  const h = run({ min_used_percent: 95 }, { enabled: true, min_used_percent: 80 }, {
+    writer: async () => { n++; throw Object.assign(new Error("revision_conflict: auto_reset_card"), { code: "revision_conflict", keys: ["auto_reset_card"] }); },
+  });
+  await h.done();
+  assert.equal(n, 2, "至多重算一次");
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls.replies)), [{ ok: false, error: "revision_conflict" }]);
+  assert.deepEqual([h.calls.broadcasts, h.calls.ticks], [0, 0]);
+  const boom = run({ min_used_percent: 95 }, { enabled: true, min_used_percent: 80 }, { writer: async () => { throw new Error("disk full"); } });
+  await boom.done();
+  assert.equal(boom.calls.updates.length, 1, "非冲突错误不重试");
+  assert.deepEqual(JSON.parse(JSON.stringify(boom.calls.replies)), [{ ok: false, error: "disk full" }]);
+});
+
+test("3.0 真 runtime_lock：期望值由锁内核对，冲突不落盘；重算后的提交带上对方的改动", async (t) => {
+  const PY = process.env.ZUSAGE_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3");
+  const probe = spawnSync(PY, ["-c", "import sys; sys.exit(0)"], { encoding: "utf8", windowsHide: true });
+  if (probe.error || probe.status !== 0) { t.skip("本机没有可用的 " + PY + "，真实落盘用例跳过"); return; }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-arc-conflict-"));
+  const RL = path.join(__dirname, "..", "runtime_lock.py");
+  const file = path.join(dir, "config.json");
+  const onDisk = () => JSON.parse(fs.readFileSync(file, "utf8"));
+  let first = true;
+  const writer = async (runtime, changes, py, defaults, merge, expect) => {
+    if (first) {   // 真实的并发写方：经同一个 runtime_lock 在读缓存之后写盘
+      first = false;
+      const other = spawnSync(PY, ["-B", RL, "--update-config", runtime], { input: JSON.stringify({ changes: {}, merge: { auto_reset_card: { cooldown_min: 7 } } }),
+        encoding: "utf8", windowsHide: true, env: Object.assign({}, process.env, { PYTHONDONTWRITEBYTECODE: "1" }) });
+      assert.equal(other.status, 0, other.stderr);
+    }
+    const p = spawnSync(PY, ["-B", RL, "--update-config", runtime], { input: JSON.stringify({ changes, defaults, merge, expect }), encoding: "utf8",
+      windowsHide: true, env: Object.assign({}, process.env, { PYTHONDONTWRITEBYTECODE: "1" }) });
+    const result = JSON.parse(p.stdout);
+    if (p.status !== 0) throw Object.assign(new Error(result.error + ": " + result.keys.join(",")), { code: result.error, keys: result.keys });
+    return result;
+  };
+  try {
+    fs.writeFileSync(file, JSON.stringify({ auto_reset_card: { enabled: true, min_used_percent: 80 } }, null, 1));
+    const h = run({ min_used_percent: 95 }, { enabled: true, min_used_percent: 80 }, { here: dir, cfg: { python_path: PY }, writer,
+      readCfg: () => onDisk() });
+    await h.done();
+    assert.equal(h.calls.updates.length, 2, "第一次被锁内拒了、第二次通过：" + JSON.stringify(h.calls.replies) + h.calls.logs.join(";"));
+    assert.equal(h.calls.updates[0].expect.auto_reset_card.min_used_percent, 80);
+    assert.equal(h.calls.updates[1].expect.auto_reset_card.cooldown_min, 7, "重算时读到了对方的改动");
+    assert.equal(onDisk().auto_reset_card.cooldown_min, 7, "对方的子键没有被整键替换盖掉");
+    assert.equal(onDisk().auto_reset_card.min_used_percent, 95);
+    assert.deepEqual(JSON.parse(JSON.stringify(h.calls.replies)), [{ ok: true, applied: { enabled: true, min_used_percent: 95, cooldown_min: 7 } }]);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

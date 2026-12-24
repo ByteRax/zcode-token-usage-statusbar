@@ -544,6 +544,7 @@
         "tests/inject-git-status.test.cjs",
         "tests/inject-hidden-pump.test.cjs",
         "tests/inject-main-gen-stress.test.cjs",
+        "tests/inject-main-hot3.test.cjs",
         "tests/inject-main-lifecycle.test.cjs",
         "tests/inject-main-runtime.test.cjs",
         "tests/inject-market-settings.test.cjs",
@@ -596,6 +597,7 @@
         "tests/quota-source-lifecycle.test.cjs",
         "tests/quota-team-plan.test.cjs",
         "tests/runtime-lock.test.cjs",
+        "tests/stats-pump-hot3.test.cjs",
         "tests/sysmon-electron.test.cjs",
         "tests/usage-detail-e2e.test.cjs"
       ],
@@ -612,6 +614,7 @@
         "tests/test_fixture_portability.py",
         "tests/test_goal_gate.py",
         "tests/test_hooks_startup_perf.py",
+        "tests/test_hot3.py",
         "tests/test_impact_rules_contract.py",
         "tests/test_launchd_watcher.py",
         "tests/test_main_gen_protocol.py",
@@ -1077,15 +1080,17 @@
       "dependency_group": "script_deploy_hot",
       "source_globs": [
         "scripts/deploy_hot.py",
-        "scripts/hot_evidence.cjs"
+        "scripts/hot_evidence.cjs",
+        "scripts/hot3.py"
       ],
       "required_quick": [],
       "node_patterns": [],
       "python_patterns": [
-        "tests/test_deploy_hot.py"
+        "tests/test_deploy_hot.py",
+        "tests/test_hot3.py"
       ],
       "allow_empty_patterns": [],
-      "reason": "选择性热部署工具及证据探针"
+      "reason": "选择性热部署工具、组合协议（hot3）及证据探针"
     },
     {
       "id": "fam_single_script_model_load",

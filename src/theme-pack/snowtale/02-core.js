@@ -103,7 +103,10 @@ function zuThemeRegistry() {
     } catch (e) { return { ok: false, reason: "invalid_manifest" }; }
     if (!valid(m)) return { ok: false, reason: "invalid_manifest" };
     if (entries[m.id]) return { ok: false, reason: "duplicate_id" };
-    entries[m.id] = Object.freeze({ manifest: deepFreeze(m), optionalCapabilities: Object.freeze(optional), validateSettings: provider.validateSettings, create: provider.create });
+    /* rebuildKeys（3.0）：改了这些设置键时场景状态不能原位套用（它们只在构造时生效），运行时改为从零重建；其余设置变化照常迁移。 */
+    if (provider.rebuildKeys !== undefined && !uniqueStrings(provider.rebuildKeys, 32, function (name) { return typeof name === "string"; })) return { ok: false, reason: "invalid_provider" };
+    entries[m.id] = Object.freeze({ manifest: deepFreeze(m), optionalCapabilities: Object.freeze(optional), validateSettings: provider.validateSettings, create: provider.create,
+      rebuildKeys: Object.freeze(provider.rebuildKeys === undefined ? [] : provider.rebuildKeys.slice()) });
     return { ok: true };
   }
   function resolve(id, host) {

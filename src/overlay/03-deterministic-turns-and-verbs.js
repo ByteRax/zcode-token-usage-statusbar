@@ -1021,6 +1021,24 @@
     if (typeof window !== "undefined" && window.__zusagePetLib && window.__zusagePetLib._zuGen === MY_GEN) {
       delete window.__zusagePetLib;   // 仅删本代入口：旧代 dispose 晚于新代 boot 时绝不误删新代
     }
+    /* 3.0：只摘本代挂的状态迁移入口（新代会挂自己的；别代的不动）。与上面同一层、不看「链顶是否是自己」：
+     * 资源中心环与观测环包住本函数时（默认路径）下方那个整块都会被跳过，放进去等于生产中从不执行。 */
+    if (typeof window !== "undefined" && window) {
+      if (window.__zusageExportState && window.__zusageExportState._zuGen === MY_GEN) delete window.__zusageExportState;
+      if (window.__zusageUiBusy && window.__zusageUiBusy._zuGen === MY_GEN) delete window.__zusageUiBusy;
+      if (window.__zusageBootedAt && window.__zusageBootedAt._zuGen === MY_GEN) delete window.__zusageBootedAt;
+      if (window.__zusageLocalUpdate && window.__zusageLocalUpdate._zuGen === MY_GEN) delete window.__zusageLocalUpdate;
+    }
+    if (typeof zuUiStateDispose === "function") { try { zuUiStateDispose(); } catch (eUiState) { } }   // 3.0：本代的输入法组合监听随代际摘除
+    /* 3.0：两份「每 document 一份」的样式表随代际摘除——Token 样式表与「隐藏原生胶囊」规则（节点上记着代际，只摘本代的）。
+       此前卸载后它们留在文档里：后者是一条没人管的 display:none，插件停用／卸载后宿主原生胶囊会一直被藏着 */
+    try {
+      var zuOwnedStyles = document.querySelectorAll("style.zu-native-caps-hide, style.zu-ui-style"), zuOs;
+      for (zuOs = 0; zuOs < zuOwnedStyles.length; zuOs++) {
+        if (zuOwnedStyles[zuOs].getAttribute("data-zusage-caps-gen") === String(MY_GEN)
+            || zuOwnedStyles[zuOs].getAttribute("data-zusage-ui-gen") === String(MY_GEN)) zuOwnedStyles[zuOs].remove();
+      }
+    } catch (e) { }
     window.__zusageWantSids = [];
     window.__zusageWantSid = "";
     window.__zusageGitPaths = [];   // v96：主进程下轮 tick 读到空集即停查

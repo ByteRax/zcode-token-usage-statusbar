@@ -886,13 +886,17 @@ test("unknown resmon-* action replies ok:false without side effects", async () =
 function optionsHaveTimeout(options) { return options && typeof options.timeout === "number" && options.timeout > 0; }
 
 /* ---------- serve 常驻子进程登记 ---------- */
+/* 全面热更新 3.0（S4 预热换新）给常驻域加了一组域级状态（domain-stats-pump.cjs 顶部声明，切片起点之前）：startResident →
+   spawnResident 会读写纪元与候选账，沙箱按接缝给初值——这里只验 resmon 登记，不验换新本身（那在 tests/stats-pump-hot3.test.cjs） */
+const SERVE_STATE = { pyCand: null, pyCandFail: 0, pyCandBackoff: 1000, PY_CAND_TRIES: 3, pyEpochSeq: 0, pyLastRequest: null,
+  pyClosure: null, pyClosureStamps: null, PY_CLOSURE_DEFAULT: ["zusage.py", "token_pricing.py"] };
 test("serve resident process is tracked at spawn and untracked at finish", () => {
   const tracked = [], untracked = [];
   const relay = { track: (proc, meta) => tracked.push([proc, meta]), untrack: (pid) => untracked.push(pid) };
   const proc = { pid: 4242, handlers: {}, on(ev, fn) { this.handlers[ev] = fn; }, stdin: { on() { } }, stdout: { on() { } }, stderr: { on() { } }, kill() { } };
   const spawnCalls = [];
   const sb = {
-    pyRes: null, pyFail: 99, pyBackoff: 1000, draining: false, disposed: false, slotRestart: {}, slotIdle: {}, cancelSlot() {}, armSlot() {},
+    pyRes: null, pyFail: 99, pyBackoff: 1000, draining: false, disposed: false, slotRestart: {}, slotIdle: {}, cancelSlot() {}, armSlot() {}, ...SERVE_STATE,
     residentAllowed: () => true,
     readCfgCached: () => ({ python_path: "python3" }),
     pythonArgv: () => ({ exe: "python3", pre: [], source: "stub", epoch: 0 }),
@@ -920,7 +924,7 @@ test("serve resident process is tracked at spawn and untracked at finish", () =>
 test("serve track wiring is a zero-overhead passthrough without the relay", () => {
   const proc = { pid: 7, handlers: {}, on(ev, fn) { this.handlers[ev] = fn; }, stdin: { on() { } }, stdout: { on() { } }, stderr: { on() { } }, kill() { } };
   const sb = {
-    pyRes: null, pyFail: 99, pyBackoff: 1000, draining: false, disposed: false, slotRestart: {}, slotIdle: {}, cancelSlot() {}, armSlot() {},
+    pyRes: null, pyFail: 99, pyBackoff: 1000, draining: false, disposed: false, slotRestart: {}, slotIdle: {}, cancelSlot() {}, armSlot() {}, ...SERVE_STATE,
     residentAllowed: () => true,
     readCfgCached: () => ({ python_path: "python3" }),
     pythonArgv: () => ({ exe: "python3", pre: [], source: "stub", epoch: 0 }),
@@ -1199,7 +1203,7 @@ test("puller metering hook: throwing rcRelay rx keeps bounded read intact (m-1)"
 test("serve track/untrack throwing relay keeps resident lifecycle intact (m-1)", () => {
   const proc = { pid: 9, handlers: {}, on(ev, fn) { this.handlers[ev] = fn; }, stdin: { on() { } }, stdout: { on() { } }, stderr: { on() { } }, kill() { } };
   const sb = {
-    pyRes: null, pyFail: 99, pyBackoff: 1000, draining: false, disposed: false, slotRestart: {}, slotIdle: {}, cancelSlot() {}, armSlot() {},
+    pyRes: null, pyFail: 99, pyBackoff: 1000, draining: false, disposed: false, slotRestart: {}, slotIdle: {}, cancelSlot() {}, armSlot() {}, ...SERVE_STATE,
     residentAllowed: () => true,
     readCfgCached: () => ({ python_path: "python3" }),
     pythonArgv: () => ({ exe: "python3", pre: [], source: "stub", epoch: 0 }),

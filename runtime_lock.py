@@ -1,15 +1,12 @@
 # -*- coding: utf-8 -*-
 """Permanent-file OS locks shared by the runtime synchronizer and Node helpers."""
-import argparse
 import errno
 import hashlib
 import json
 import os
 import re
-import shutil
 import stat
 import sys
-import tempfile
 import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -31,7 +28,11 @@ def bounded_mkstemp(prefix, dir=None, suffix=""):
     返回的 fd 与 tempfile.mkstemp 一样是二进制的：Windows 上 os.open 缺省走 CRT
     文本模式，裸 os.write 会把每个 LF 翻成 CRLF，经它落盘的 UTF-16（schtasks
     任务 XML）从第一个换行起错位。"""
-    directory = os.fspath(dir) if dir is not None else tempfile.gettempdir()
+    if dir is not None:
+        directory = os.fspath(dir)
+    else:
+        import tempfile   # 用到才导入（全面热更新 3.0：--update-config 每次是一个新进程，import tempfile 占它启动时间的一成）
+        directory = tempfile.gettempdir()
     for _ in range(_MKSTEMP_ATTEMPTS):
         name = os.path.join(directory, prefix + os.urandom(8).hex() + suffix)
         try:
@@ -49,7 +50,11 @@ def bounded_tempdir(prefix, dir=None, suffix=""):
     PermissionError（WinError 32/5）把已成功的上层调用打崩（Python 3.8/3.9 亦无
     ignore_cleanup_errors）。这里单次快错 PermissionError、仅 FileExistsError 换名重试
     至多 _MKSTEMP_ATTEMPTS 次，退出时 ignore_errors=True 清理。"""
-    base = os.fspath(dir) if dir is not None else tempfile.gettempdir()
+    if dir is not None:
+        base = os.fspath(dir)
+    else:
+        import tempfile   # 同上：用到才导入
+        base = tempfile.gettempdir()
     created = None
     for _ in range(_MKSTEMP_ATTEMPTS):
         candidate = os.path.join(base, prefix + os.urandom(8).hex() + suffix)
@@ -64,6 +69,7 @@ def bounded_tempdir(prefix, dir=None, suffix=""):
     try:
         yield created
     finally:
+        import shutil   # 同上：用到才导入
         try:
             shutil.rmtree(created, ignore_errors=True)
         except OSError:
@@ -336,12 +342,39 @@ def _restore_marker_bytes(marker, previous):
         _discard_tmp(name)
 
 
+_UNSAFE_KEYS = {"__proto__", "constructor", "prototype"}
+
+
+def config_revision(config):
+    """配置修订号＝规范化内容的摘要（键排序、无空白）：不改 config.json 的形状，内容变则修订号变、
+    内容不变则不变。给「多窗／多写方冲突」做乐观并发的期望值，也给增量通知做去重键。"""
+    return hashlib.sha256(json.dumps(config, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+
+
+def update_config_checked(runtime, changes, defaults=None, merge=None, expect=None):
+    """update_config 的完整回执形态：{"ok", "changed", "revision"} 或 {"ok": False, "error": "revision_conflict",
+    "keys": […], "revision"}。
+
+    expect 是乐观并发：{顶层键: 调用方读到的那份值}。锁内核对当前配置，任一键已不是调用方读到的那份就
+    不写、回 revision_conflict——调用方据最新配置重算后再提交，别的窗口刚写进去的值不会被整键替换盖掉。
+    没给 expect 时行为与 update_config 完全一致。
+    """
+    if expect is not None:
+        if not isinstance(expect, dict) or any(not isinstance(key, str) or key in _UNSAFE_KEYS for key in expect):
+            raise ValueError("config expect must map safe string keys")
+    return _update_config(runtime, changes, defaults, merge, expect)
+
+
 def update_config(runtime, changes, defaults=None, merge=None):
     """Reread under lock, then apply defaults, top-level changes and one-level merges.
 
     merge maps literal top-level object keys to direct child replacements; it never
     interprets dot paths or recursively merges values.
     """
+    return _update_config(runtime, changes, defaults, merge, None)["changed"]
+
+
+def _update_config(runtime, changes, defaults, merge, expect):
     if not isinstance(changes, dict) or (defaults is not None and not isinstance(defaults, dict)):
         raise ValueError("config changes/defaults must be JSON objects")
     if merge is not None:
@@ -369,6 +402,11 @@ def update_config(runtime, changes, defaults=None, merge=None):
             current = {}
         if not isinstance(current, dict):
             raise ValueError("config.json must be a JSON object")
+        if expect:
+            stale = sorted(key for key in expect if current.get(key) != expect[key])
+            if stale:
+                return {"ok": False, "error": "revision_conflict", "keys": stale, "changed": False,
+                        "revision": config_revision(current)}   # 别的写方动过：不写，让调用方按最新配置重算
         updated = dict(current)
         for key, value in (defaults or {}).items():
             updated.setdefault(key, value)
@@ -383,9 +421,9 @@ def update_config(runtime, changes, defaults=None, merge=None):
             merge_changed = merge_changed or (json.dumps(nested, sort_keys=True)
                                                != json.dumps(current.get(key), sort_keys=True))
         if not merge_changed and updated == current and config.exists():
-            return False
+            return {"ok": True, "changed": False, "revision": config_revision(updated)}
         _write_marker(config, updated, config.stat() if config.exists() else None)
-        return True
+        return {"ok": True, "changed": True, "revision": config_revision(updated)}
 
 
 class ReconcileResult(object):
@@ -904,10 +942,25 @@ def _gen_epoch(evidence, group):
     return epoch if isinstance(epoch, int) and not isinstance(epoch, bool) and epoch > 0 else None
 
 
-def publish_domain_ready(runtime, group, files, *, transaction_id=None, epoch=None, source="deploy"):
+GEN_EXTRA_KEYS = ("fence", "composition", "requestId")   # 3.0 可选字段（specs/hot-update-3.md）：监督核原样进回执
+
+
+def hot3_epoch_high_water(runtime, group):
+    """组合协议（scripts/hot3.py）为该组持久预留过的 epoch 高水位；没有活动层返回 0。"""
+    try:
+        data = json.loads((Path(runtime) / GEN_DIR_NAME / "hot3" / "store.json").read_text(encoding="utf-8"))
+        value = (data.get("epochs") or {}).get(group)
+    except (OSError, ValueError, AttributeError):
+        return 0
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def publish_domain_ready(runtime, group, files, *, transaction_id=None, epoch=None, source="deploy", extra=None):
     """把一组业务域文件作为一次事务发布：原子写 <运行目录>/.main-gen/ready/<组>.json，返回清单。
     调用方保证组内文件此刻已全部写完——清单列的是运行目录现有字节的摘要，监督核据此拒绝半组。
-    epoch 必须严格大于该组已生效的值：缺省取「现在（毫秒）」与「证据里的值 + 1」里较大的那个。"""
+    epoch 必须严格大于该组已生效的值：缺省取「现在（毫秒）」「证据里的值 + 1」「组合协议预留的高水位 + 1」
+    三者里最大的那个——运行目录有 hot3 活动层时，不带 epoch 的旧调用方（可信同步）也不会发出比已预留更旧的清单。
+    extra 只接受 fence／composition／requestId 三个受限字符串字段，供监督核写进按事务的回执。"""
     runtime = Path(runtime)
     if not GEN_GROUP_RE.fullmatch(group or ""):
         raise ValueError("domain group name is invalid")
@@ -916,6 +969,14 @@ def publish_domain_ready(runtime, group, files, *, transaction_id=None, epoch=No
         raise ValueError("domain file list is invalid")
     if source not in GEN_SOURCES:
         raise ValueError("domain manifest source is unsupported")
+    extra_fields = {}
+    for key, value in (extra or {}).items():
+        if key not in GEN_EXTRA_KEYS or not isinstance(value, str) or not value or not GEN_TX_RE.fullmatch(value):
+            if key == "composition" and isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value):
+                extra_fields[key] = value
+                continue
+            raise ValueError("domain manifest extra field is invalid: " + str(key))
+        extra_fields[key] = value
     entries = []
     for name in names:
         target = runtime / name
@@ -923,7 +984,8 @@ def publish_domain_ready(runtime, group, files, *, transaction_id=None, epoch=No
             raise FileNotFoundError(errno.ENOENT, "domain file is not a regular file", str(target))
         entries.append({"name": name, "sha256": hashlib.sha256(target.read_bytes()).hexdigest()})
     if epoch is None:
-        epoch = max(int(time.time() * 1000), (_gen_epoch(read_gen_evidence(runtime), group) or 0) + 1)
+        epoch = max(int(time.time() * 1000), (_gen_epoch(read_gen_evidence(runtime), group) or 0) + 1,
+                    hot3_epoch_high_water(runtime, group) + 1)
     if not isinstance(epoch, int) or isinstance(epoch, bool) or epoch < 1:
         raise ValueError("domain manifest epoch must be a positive integer")
     if transaction_id is None:
@@ -931,7 +993,7 @@ def publish_domain_ready(runtime, group, files, *, transaction_id=None, epoch=No
     if not GEN_TX_RE.fullmatch(transaction_id):
         raise ValueError("domain transaction id is invalid")
     manifest = {"schema": 1, "group": group, "transactionId": transaction_id, "epoch": epoch,
-                "source": source, "files": entries}
+                "source": source, "files": entries, **extra_fields}
     ready = runtime / GEN_DIR_NAME / "ready"
     ready.mkdir(parents=True, exist_ok=True)
     target = ready / (group + ".json")
@@ -949,7 +1011,35 @@ def publish_domain_ready(runtime, group, files, *, transaction_id=None, epoch=No
     return manifest
 
 
+def _update_config_command(runtime):
+    """`--update-config RUNTIME` 的载荷走 stdin：读、做、按回执形状打印。返回进程退出码。"""
+    data = json.load(sys.stdin)
+    if not isinstance(data, dict) or "changes" not in data:
+        raise ValueError("config update must contain changes")
+    result = update_config_checked(runtime, data["changes"], data.get("defaults"), data.get("merge"), data.get("expect"))
+    print(json.dumps(result))
+    if result.get("ok") is False:
+        return 1   # 修订冲突：非零退出，但 stdout 的 JSON 回执仍带原因与当前修订号
+    return 0
+
+
 def main():
+    argv = sys.argv[1:]
+    if len(argv) == 2 and argv[0] == "--update-config":
+        # 快路径：更新器每次都是这个形式（`--update-config RUNTIME`＋stdin 载荷），不经命令行解析器——
+        # Python 3.14 的 argparse 会带进 shutil → dataclasses／compression 等一串，占这个一次性进程启动时间的四分之一；
+        # 用户点开关到界面生效的前台延迟里它就是瓶颈（全面热更新 3.0，隔离实例实测）。其它写法照旧走解析器。
+        # 与 _update_config_command 是同一段逻辑，这里直接内联而不调用它：失败时的 traceback 不多出一帧——
+        # 调用方只保留 stderr 的前 1000 个字符，多一帧就把最后一行「ValueError: config merge …」挤出窗口。
+        data = json.load(sys.stdin)
+        if not isinstance(data, dict) or "changes" not in data:
+            raise ValueError("config update must contain changes")
+        result = update_config_checked(argv[1], data["changes"], data.get("defaults"), data.get("merge"), data.get("expect"))
+        print(json.dumps(result))
+        if result.get("ok") is False:
+            return 1   # 修订冲突：非零退出，但 stdout 的 JSON 回执仍带原因与当前修订号
+        return 0
+    import argparse   # 用到才导入：--update-config 走上面的快路径，命令行解析与它无关
     parser = argparse.ArgumentParser()
     operation = parser.add_mutually_exclusive_group(required=True)
     operation.add_argument("--hold", metavar="LOCKPATH")
@@ -977,11 +1067,7 @@ def main():
             print(json.dumps({"ok": False, "error": "enhance_provider_save_failed"}))
             return 1
     elif args.update_config:
-        data = json.load(sys.stdin)
-        if not isinstance(data, dict) or "changes" not in data:
-            raise ValueError("config update must contain changes")
-        changed = update_config(args.update_config, data["changes"], data.get("defaults"), data.get("merge"))
-        print(json.dumps({"ok": True, "changed": changed}))
+        return _update_config_command(args.update_config)
     else:
         print(json.dumps(ack_restart(args.ack_restart[0], json.loads(args.ack_restart[1]))))
 

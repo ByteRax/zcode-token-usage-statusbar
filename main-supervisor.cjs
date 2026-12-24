@@ -14,6 +14,14 @@
  * 发布 <运行目录>/.main-gen/ready/<组>.json（schema、group、transactionId、epoch、files[{name, sha256}]）。
  * 没有清单的手工覆盖不热加载，如实记「待重启」。
  *
+ * 全面热更新 3.0（specs/hot-update-3.md）在不动 ABI 的前提下加了两样，旧清单与旧部署工具照常工作：
+ * - 按事务的回执：每个事务到终态时写 <运行目录>/.main-gen/receipts/<事务>.json（事务号、组、结论、代次、epoch、
+ *   在用摘要、进程身份、清单里的 fence 与组合摘要）。部署工具按自己的事务号核对回执，别人的更新满足不了它；
+ *   evidence.json 仍是全局视图。
+ * - epoch 高水位：启动时把该组回执里的最大 epoch 与盘上清单的 epoch 计入 lastEpoch——重启之后，重启前发布的
+ *   清单（epoch 更大）照常生效，比已生效过的更小的清单仍按过期拒绝。部署侧（scripts/hot3.py）持久预留每组
+ *   epoch 时不看时钟；本核只要求严格递增。
+ *
  * 编译：内核在其所在 realm 用 new Function 按 CJS 形参包装（域模块堆栈行号 = 文件行号 + 2），require 形参
  * 恒抛错；参与运行的正是校验过摘要的那份字节，不存在「校验后再读一次」的窗口。候选装配前后各核对一次
  * 规范路径摘要。本核不是任意 JS 的沙箱：来源、白名单、摘要与静态守卫是第一边界。 */
@@ -29,6 +37,10 @@ const TX_MEMORY = 64;                     // 每组记住的已处理事务数�
 const FILE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.cjs$/;   // 白名单文件名：单段，无路径分隔符
 const GROUP_ID_RE = /^[a-z][a-z0-9-]*$/;
 const TX_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const FENCE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const SHA_RE = /^[0-9a-f]{64}$/;
+const RECEIPTS = "receipts";                 // 按事务的回执目录（.main-gen/receipts/<事务>.json）
+const RECEIPT_KEEP = 64;                     // 每组保留的回执数（有界；旧的先删）
 const IMPLICIT = new Set(["scope", "deps", "runtimeDir", "abi", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "opTimeout"]);
 const TRACKED_SERVICES = new Set(["execFile", "spawn"]);   // 声明后交给域的是代际跟踪版
 const TERMINAL = "SHUTTING_DOWN";   // 终止态：不再激活、不再销账
@@ -425,6 +437,10 @@ function createMainRuntime(env) {
     if (!Number.isInteger(m.epoch) || m.epoch < 1) return "epoch 必须是 ≥ 1 的整数";
     if (m.abi !== undefined && m.abi !== ABI) return "清单 abi 与监督核不符";
     if (m.source !== undefined && !["deploy", "rollback", "dev"].includes(m.source)) return "source 不受支持";
+    for (const key of ["fence", "requestId"]) {   // 3.0 的可选字段：只认受限字符，原样进回执
+      if (m[key] !== undefined && (typeof m[key] !== "string" || !FENCE_RE.test(m[key]))) return key + " 不合法";
+    }
+    if (m.composition !== undefined && (typeof m.composition !== "string" || !SHA_RE.test(m.composition))) return "composition 不合法";
     const names = new Set();
     for (const it of Array.isArray(m.files) ? m.files : []) {
       if (!it || typeof it.name !== "string" || !FILE_NAME_RE.test(it.name) || !rec.files.includes(it.name)) return "files 含组外或非法路径";
@@ -444,6 +460,54 @@ function createMainRuntime(env) {
     if (current && !current.bad && current.manifest && current.manifest.transactionId === m.transactionId) {
       try { fs.unlinkSync(readyPath(rec)); } catch (e) { }
     }
+  }
+  const receiptsDir = () => nodePath.join(genRoot, RECEIPTS);
+  function receiptPath(tx) { return nodePath.join(receiptsDir(), tx + ".json"); }
+  /* 按事务的回执：事务到终态时落一份（原子写）。写不成只记日志——回执是取证面，不能反过来影响换代。 */
+  function writeReceipt(rec, m, state, extra) {
+    if (!canPersist() || !m || TX_RE.test(m.transactionId || "") === false) return;
+    const g = rec.active;
+    const row = { schema: 1, group: rec.id, transactionId: m.transactionId, state, at: Date.now(),
+      generation: g ? g.gen : 0, epoch: Number.isInteger(m.epoch) ? m.epoch : null, digest: g ? g.digest : null,
+      source: m.source || null, runtimeInstanceId, identity: env.identity ? env.identity() : null,
+      fence: m.fence || null, composition: m.composition || null, requestId: m.requestId || null,
+      reason: extra && extra.reason ? redact(extra.reason) : "", oldResources: extra && extra.oldResources ? extra.oldResources : null,
+      restoredBy: extra && extra.restoredBy ? extra.restoredBy : null };
+    try {
+      writeAtomic(receiptPath(m.transactionId), JSON.stringify(row));
+      pruneReceipts(rec);
+    } catch (e) { note(rec, "receipt", "域 " + rec.id + " 的回执没有写成：" + redact(errText(e))); }
+  }
+  /* 回执有界：本组只留最新 RECEIPT_KEEP 份（只删本协议形状、内容是本组回执的文件）。 */
+  function pruneReceipts(rec) {
+    let names;
+    try { names = fs.readdirSync(receiptsDir()); } catch (e) { return; }
+    const mine = [];
+    for (const name of names) {
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.json$/.test(name)) continue;
+      const abs = nodePath.join(receiptsDir(), name);
+      try {
+        const st = fs.lstatSync(abs);
+        if (!st.isFile()) continue;
+        const row = readJsonIfAny(abs);
+        if (!row || row.schema !== 1 || row.group !== rec.id) continue;
+        mine.push({ abs, at: typeof row.at === "number" ? row.at : st.mtimeMs });
+      } catch (e) { continue; }
+    }
+    mine.sort((a, b) => b.at - a.at);
+    for (const old of mine.slice(RECEIPT_KEEP)) { try { fs.unlinkSync(old.abs); } catch (e) { } }
+  }
+  /* 该组回执里出现过的最大 epoch：重启后据此拒绝比重启前已生效清单更旧的清单。 */
+  function receiptHighWater(rec) {
+    let names;
+    try { names = fs.readdirSync(receiptsDir()); } catch (e) { return 0; }
+    let high = 0;
+    for (const name of names) {
+      if (!/\.json$/.test(name)) continue;
+      const row = readJsonIfAny(nodePath.join(receiptsDir(), name));
+      if (row && row.group === rec.id && Number.isInteger(row.epoch) && ["ACTIVE", "NO_CHANGE"].includes(row.state) && row.epoch > high) high = row.epoch;
+    }
+    return high;
   }
   function readManifest(rec) {
     let text;
@@ -521,8 +585,11 @@ function createMainRuntime(env) {
       epoch: rec.lastEpoch, deferred: rec.deferCount, snapshot: g ? g.snapshot : null };
   }
   function evidence() {
-    return { schema: 1, abi: ABI, runtimeInstanceId, identity: env.identity ? env.identity() : null, writtenAt: Date.now(),
-      state: rtState, reload: { allowed: env.hotReloadAllowed ? !!env.hotReloadAllowed() : true },
+    let loaded = null;
+    if (typeof env.loadedDigests === "function") { try { loaded = env.loadedDigests(); } catch (e) { loaded = null; } }
+    return { schema: 1, abi: ABI, protocol: 2, runtimeInstanceId, identity: env.identity ? env.identity() : null, writtenAt: Date.now(),
+      state: rtState, reload: { allowed: env.hotReloadAllowed ? !!env.hotReloadAllowed() : true }, loaded,
+      receipts: canPersist(),
       snapshot: canPersist() ? "disk" : "memory-only",
       groups: Object.fromEntries(recs.map((rec) => [rec.id, groupEvidence(rec)])) };
   }
@@ -589,6 +656,12 @@ function createMainRuntime(env) {
   }
   function bootOne(rec) {
     let lastError = null;
+    { // 3.0 epoch 高水位：重启前已生效的 epoch（回执）与盘上待处理清单的 epoch 都要被将来的清单超过
+      let high = receiptHighWater(rec);
+      const pending = readManifest(rec);
+      if (pending && !pending.bad && Number.isInteger(pending.manifest.epoch)) high = Math.max(high, pending.manifest.epoch - 1);
+      if (high > rec.lastEpoch) rec.lastEpoch = high;
+    }
     try {
       const files = scanCanonical(rec);
       const cand = { seq: ++seqCounter, gen: 0, transactionId: "boot-" + (env.identity ? env.identity().pid : 0) + "-" + Date.now().toString(36),
@@ -678,6 +751,7 @@ function createMainRuntime(env) {
     const prepared = () => { stage = "PREPARED"; rec.state = stage; };
     const finish = (state, reason, extra) => {
       rec.lastOutcome = Object.assign({ state, transactionId: tx, at: Date.now(), durationMs: Date.now() - started, stage, reason: redact(reason) }, extra || {});
+      if (state !== "ABORTED") writeReceipt(rec, m, state, Object.assign({ reason }, extra || {}));
     };
     rec.state = stage;
     try {
@@ -797,12 +871,12 @@ function createMainRuntime(env) {
       const tx = m && typeof m.transactionId === "string" && TX_RE.test(m.transactionId) ? m.transactionId : "invalid";
       if (bad) {
         if (settle(rec, "REJECTED", tx, bad)) dirty = true;
-        if (tx !== "invalid") consume(rec, { transactionId: tx });
+        if (tx !== "invalid") { writeReceipt(rec, m, "REJECTED", { reason: bad }); consume(rec, { transactionId: tx }); }
         else { try { fs.unlinkSync(readyPath(rec)); } catch (e) { } }
         continue;
       }
       if (rec.seen.includes(tx) || rec.failedTx === tx) continue;   // 重复的 ready / 已处理过的同一事务
-      if (!files) { if (settle(rec, "REJECTED", tx, "规范路径文件缺失或不可读")) dirty = true; consume(rec, m); continue; }
+      if (!files) { if (settle(rec, "REJECTED", tx, "规范路径文件缺失或不可读")) dirty = true; writeReceipt(rec, m, "REJECTED", { reason: "规范路径文件缺失或不可读" }); consume(rec, m); continue; }
       if (!sameAsManifest(files, m.files)) {
         if (setPending(rec, { state: "WAITING_FILES", transactionId: tx, reason: "清单摘要与规范路径字节不一致（部署未写完或清单过期）" })) dirty = true;
         note(rec, "wait:" + tx, "域 " + rec.id + " 的就绪清单与规范路径字节不一致，等待部署完成（" + tx + "）");
@@ -810,6 +884,7 @@ function createMainRuntime(env) {
       }
       if (m.epoch <= rec.lastEpoch) {
         if (settle(rec, "REJECTED", tx, "清单 epoch 不大于已生效的 " + rec.lastEpoch + "（过期清单）")) dirty = true;
+        writeReceipt(rec, m, "REJECTED", { reason: "清单 epoch 不大于已生效的 " + rec.lastEpoch + "（过期清单）" });
         consume(rec, m);
         continue;
       }
@@ -818,6 +893,7 @@ function createMainRuntime(env) {
         consume(rec, m);
         setPending(rec, null);
         settle(rec, "NO_CHANGE", tx, "");
+        writeReceipt(rec, m, "NO_CHANGE");
         dirty = true;
         continue;
       }
@@ -907,6 +983,10 @@ function createMainRuntime(env) {
     /* 该组此刻有在用代且宿主未退出。内核的同步转发（callSync）据此先判「域不可用」，不必把域内抛错也当成不可用吞掉。 */
     ready: (id) => { const rec = byId.get(id); return rtState !== TERMINAL && !!(rec && rec.active && !rec.active.disposed); },
     evidence,
+    /* 3.0：把证据重写一次（evidence() 每次现算，带 env.loadedDigests() 的最新值）。渲染端资产热更新不换代任何业务域，
+     * 没有这一下 evidence.json 里的 loaded.renderer 就停在上一次域换代那一刻——读它的人会把一份过时的摘要当成「主进程
+     * 内存里的那份」。只在渲染端资产换新后调用；域换代各处本来就会写。 */
+    persistEvidence: () => writeEvidence(),
   };
   return runtime;
 }

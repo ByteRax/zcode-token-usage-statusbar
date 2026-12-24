@@ -92,6 +92,7 @@ def _init_mini_repo(base_dir):
         "tests/test_ui_lab_build.py": "# t\n",
         "tests/test_statusbar_rate.py": "# t\n",
         "tests/test_deploy_hot.py": "# t\n",
+        "tests/test_hot3.py": "# t\n",   # 组合协议（scripts/hot3.py）的消费者：fam_single_script_deploy_hot
         # fam_skill（docs/SKILL-INSTALL.md）与 fam_docs_ui（docs/ui/ui-lab.html）的消费者桩：
         # 这两个文档在 denylist，规则展开在这些迷你仓库用例里必须非空
         "tests/test_skill_asset.py": "# t\n",

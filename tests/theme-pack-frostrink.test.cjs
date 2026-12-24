@@ -376,7 +376,7 @@ function assemblePackage(pkgId, version) {
 
 function loadFrostRinkInVm(dom) {
   const schemaSrc = assemblePackage("frostrink.schema", "1.0.2");
-  const packSrc = assemblePackage("frostrink", "1.1.2");
+  const packSrc = assemblePackage("frostrink", "1.1.3");
 
   const schemaSb = {};
   vm.createContext(schemaSb);
@@ -403,7 +403,7 @@ function loadFrostRinkInVm(dom) {
     Math, Date, Number, String, Boolean, Array, Object, Error, RegExp, JSON, parseInt, parseFloat, isFinite, isNaN
   });
   vm.createContext(packSb);
-  const packFactory = vm.runInNewContext(packSrc, packSb, { filename: "frostrink@1.1.2.js" });
+  const packFactory = vm.runInNewContext(packSrc, packSb, { filename: "frostrink@1.1.3.js" });
   assert.equal(typeof packFactory, "function");
   const packExports = {};
   packFactory((dep) => {
@@ -419,7 +419,7 @@ function makeBoot(posted, overrides) {
     instance: INSTANCE_ID,
     nonce: NONCE_ID,
     themeId: "frostrink",
-    version: "1.1.2",
+    version: "1.1.3",
     lang: "zh",
     lockDigest: LOCK_DIGEST,
     tokens: {
@@ -543,7 +543,7 @@ test("frostrink lifecycle: #30 firstFrame, idle freeze, hockey/kite render, inst
 
   // hello -> ready
   assert.equal(inst.handle(msg("hello", { hostApi: 1 })), true);
-  assert.ok(posted.some((m) => m.type === "ready" && m.version === "1.1.2"));
+  assert.ok(posted.some((m) => m.type === "ready" && m.version === "1.1.3"));
 
   // mount in trial mode with panelOpen=true (#30: must still emit firstFrame!)
   assert.equal(inst.handle(msg("mount", {
@@ -914,4 +914,46 @@ test("frostrink 1.1.2：首帧只认真正画出来的一帧——拿不到 2d �
   assert.ok(posted.some((m) => m.type === "firstFrame"), "画得出来后才报首帧");
   assert.equal(posted.filter((m) => m.type === "firstFrame").length, 1, "只报一次");
   inst.dispose();
+});
+
+test("frostrink 3.0 状态迁移（U04）：非场景设置变化原位生效、场景引擎不重建（帧计数与演员连续）；换场景才重建", () => {
+  const dom = makeFakeDom();
+  const layerEl = dom.doc.createElement("div");
+  layerEl.setAttribute("data-zu-theme-instance", INSTANCE_ID);
+  dom.doc.body.appendChild(layerEl);
+  const { pkg } = loadFrostRinkInVm(dom);
+  const posted = [];
+  const inst = pkg.activate(makeBoot(posted));
+  const settings = (extra) => Object.assign({ scene: "hockey", idleSeconds: 10, frostOpacity: 0.76, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true }, extra || {});
+  assert.equal(inst.handle(msg("hello", { hostApi: 1 })), true);
+  assert.equal(inst.handle(msg("mount", { layer: INSTANCE_ID, mode: "live", generation: 1, runtime: { quality: "balanced" }, settings: settings(), env: { busy: false, mobile: false, panelOpen: false } })), true);
+  for (let i = 0; i < 4; i++) dom.stepRaf(32);
+  assert.ok(fireIdleTimers(dom, 10) >= 1, "闲置链在场");
+  for (let i = 0; i < 12; i++) dom.stepRaf(32);   // 闲置冻结后冰球场景出帧
+  const before = dom.win.__raxThemeDiag();
+  assert.equal(before.scene, "hockey");
+  assert.equal(before.frozen, true);
+  assert.equal(before.sceneBuilds, 1, "场景引擎只建过一次");
+  assert.equal(typeof before.sceneElapsed, "number", "诊断里有场景进度");
+  /* 只改显示类设置（磨砂不透明度、闲置秒数、画质）：同一实例原位生效，场景引擎不重建 */
+  assert.equal(inst.handle(msg("settings", { settings: settings({ frostOpacity: 0.5, idleSeconds: 30 }), runtime: { quality: "eco" } })), true);
+  for (let i = 0; i < 6; i++) dom.stepRaf(32);
+  const after = dom.win.__raxThemeDiag();
+  assert.equal(after.scene, "hockey", "场景没换");
+  assert.equal(after.sceneBuilds, before.sceneBuilds, "场景引擎没有重建");
+  assert.equal(after.sceneElapsed, before.sceneElapsed, "场景进度没有被重置");
+  assert.equal(after.instances, 1, "只有一个实例");
+  assert.equal(after.generation, before.generation, "没有换代重挂");
+  assert.equal(after.frozen, true, "冻结状态（场景进度）跨设置变化保留");
+  assert.equal(posted.filter((m) => m.type === "firstFrame").length, 1, "首帧只报一次：设置变化不重走首帧");
+  assert.equal(after.canvases, before.canvases, "画布数量不变");
+  /* 换场景：引擎重建是预期行为（冰球 → 风筝） */
+  assert.equal(inst.handle(msg("settings", { settings: settings({ scene: "kite" }) })), true);
+  dom.stepRaf(64);
+  const switched = dom.win.__raxThemeDiag();
+  assert.equal(switched.scene, "kite");
+  assert.equal(switched.sceneBuilds, before.sceneBuilds + 1, "换场景：引擎重建一次");
+  assert.equal(switched.instances, 1);
+  inst.dispose();
+  assert.equal(dom.win.__raxThemeDiag().instances, 0, "释放后零实例");
 });

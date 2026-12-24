@@ -14,7 +14,10 @@ const TOPBAR_SHARD = '05-resmon-topbar.js';
 const ROTATOR_SHARD = '05-status-rotator-runtime.js';
 const FAMILIES = ['color', 'fs', 'sp', 'r', 'sh', 'dur', 'z'];
 const EXPECTED_GLOBALS = ['ZU_TOKENS', 'ZU_UI_ROOTS', 'ZU_ICONS', 'zuUiDecl', 'zuUiTokensCss', 'zuUiStyleClass',
-  'zuUiEnsureStyle', 'zuUiRemoveStyle', 'zuIconBody', 'zuIcon', 'zuZ'].sort();
+  'zuUiEnsureStyle', 'zuUiRemoveStyle', 'zuIconBody', 'zuIcon', 'zuZ',
+  // 全面热更新 3.0 就地更新（只换注册表数据与样式表，不重注入）：全是函数声明，顶层仍零副作用
+  'zuUiApplyLocal', 'zuUiEnsureLocalEntry', 'zuUiLocalDeclCount', 'zuUiLocalIconOk', 'zuUiLocalPlain', 'zuUiLocalShape',
+  'zuUiLocalValueOk', 'zuUiReplaceData'].sort();
 /* 迁移前 05-resmon-registry.js 的图标字典键集合（写死锁定，别名视图不得增减）。 */
 const RC_ICON_KEYS = ['cpu', 'memory', 'storage', 'network', 'diskIo', 'gpu', 'temperature', 'battery', 'processes',
   'uptime', 'performance', 'activity', 'monitor', 'app', 'puzzle', 'settings', 'down', 'up', 'left', 'right',

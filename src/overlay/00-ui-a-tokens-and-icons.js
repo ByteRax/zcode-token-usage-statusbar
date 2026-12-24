@@ -288,3 +288,149 @@ function zuZ(level) {
   var v = ZU_TOKENS.z["z-" + level];
   return v == null ? "" : "var(--zu-ui-z-" + level + "," + v + ")";
 }
+/* 3.0 就地更新（规格 S5「代码变更局部 prepare→恢复状态→挂载验证→切换→回收」里「颜色走变量」的那一类）：overlay.js 的新一份
+ * 与页面正在跑的这一份只差 Token／图标注册表的数据时，主进程不重注入，把已在主进程求值、核对过是纯数据的新注册表（JSON）
+ * 交到 zuUiApplyLocal，在本代闭包里原地换掉（清空再写入，对象引用不变：各处缓存的 ZU_TOKENS.color 之类照旧有效）并重写
+ * Token 样式表；实例、焦点、输入法、面板、滚动、hover 全部原样。流程：prepare（核对形状、新样式文本先在临时样式表上解析）→
+ * 切换 → 验证（正式样式表读回）→ 失败按前值回滚 → 回收（摘临时样式表）。起点摘要对不上、形状不对、图标内容不安全、样式表
+ * 解析不出预期条数：如实拒绝，主进程对这一窗回退整条重注入。这里收到的只是 JSON，页面不再求值任何代码。
+ * 入口的挂载（zuUiEnsureLocalEntry）由 12 分片在实例创建时调用：本分片顶层零副作用不变。 */
+function zuUiLocalPlain(value, depth) {   /* 纯数据：普通对象／数组／字符串／有限数字／布尔／null，不带原型链名字 */
+  if (value === null) return true;
+  var t = typeof value;
+  if (t === "string" || t === "boolean") return true;
+  if (t === "number") return isFinite(value);
+  if (t !== "object" || depth > 4) return false;
+  /* 按 toString 标签认「普通对象／数组」：Date、Map、类实例都不算；跨 realm 的 JSON 对象也算（主进程经 executeJavaScript 交来的就是） */
+  if (Object.prototype.toString.call(value) !== (Array.isArray(value) ? "[object Array]" : "[object Object]")) return false;
+  for (var k in value) {
+    if (k === "__proto__" || k === "constructor" || k === "prototype") return false;
+    if (!zuUiLocalPlain(value[k], depth + 1)) return false;
+  }
+  return true;
+}
+function zuUiLocalValueOk(s) {   /* 会写进样式表声明的值：不允许能截断声明或引入外部资源的字符 */
+  return typeof s === "string" && s.length > 0 && s.length <= 200 && !/[;{}<>`\\\n\r@]/.test(s) && !/url\s*\(|expression\s*\(|import/i.test(s);
+}
+function zuUiLocalIconOk(s) {   /* 图标片段：只认画布内的绘图元素，不带外链、脚本、样式、事件处理与 SMIL 动画 */
+  return typeof s === "string" && s.length > 0 && s.length < 4096 && !/<\s*\/?\s*(script|iframe|object|embed|foreignObject|style|link|img|image|use|a|animate|animateTransform|set|svg|html|body|form|input|textarea|meta|base)\b/i.test(s)
+    && !/\bon[a-z]+\s*=/i.test(s) && !/javascript:/i.test(s) && !/\b(href|xlink:href|src|style)\s*=/i.test(s);
+}
+function zuUiLocalShape(tokens, icons) {   /* 通过返回 null，否则返回拒绝原因 */
+  var fam, k, v, extra, leaves, inDecl = { color: 1, fs: 1, sp: 1, r: 1, sh: 1, dur: 1, z: 1 };   /* inDecl 与 zuUiDecl 的族列表同一份：这些族会写进样式表声明 */
+  var scalar = function (x) { return zuUiLocalValueOk(x) || (typeof x === "number" && isFinite(x)); };
+  if (tokens !== null) {
+    if (!zuUiLocalPlain(tokens, 0)) return "tokens";
+    for (fam in tokens) {
+      if (!Object.prototype.hasOwnProperty.call(tokens, fam)) continue;
+      if (!/^[A-Za-z][A-Za-z0-9]*$/.test(fam) || !tokens[fam] || typeof tokens[fam] !== "object" || Array.isArray(tokens[fam])) return "tokens";
+      for (k in tokens[fam]) {
+        if (!Object.prototype.hasOwnProperty.call(tokens[fam], k)) continue;
+        v = tokens[fam][k];
+        if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(k)) return "tokens";
+        if (inDecl[fam]) {   /* 进声明的族：color 是 {host, fallback}，其余是标量（对象会被 String() 成 "[object Object]"） */
+          if (fam === "color") {
+            if (!v || typeof v !== "object" || Array.isArray(v)) return "tokens";
+            for (extra in v) if (extra !== "host" && extra !== "fallback") return "tokens";
+            if (v.host !== undefined && v.host !== null && !(typeof v.host === "string" && /^--[A-Za-z0-9_-]+$/.test(v.host))) return "tokens";
+            if (!zuUiLocalValueOk(v.fallback)) return "tokens";
+          } else if (!scalar(v)) return "tokens";
+        } else if (v !== null && typeof v === "object") {   /* 不进声明的族（scene／cache／agent）：可以按主题分档，叶子仍是合法值 */
+          if (Array.isArray(v)) return "tokens";
+          leaves = 0;
+          for (extra in v) { if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(extra) || !scalar(v[extra])) return "tokens"; leaves++; }
+          if (!leaves) return "tokens";
+        } else if (!scalar(v)) return "tokens";
+      }
+    }
+  }
+  if (icons !== null) {
+    if (!zuUiLocalPlain(icons, 0)) return "icons";
+    for (k in icons) {
+      if (!Object.prototype.hasOwnProperty.call(icons, k)) continue;
+      if (!/^[A-Za-z][A-Za-z0-9]*$/.test(k) || !zuUiLocalIconOk(icons[k])) return "icons";
+    }
+  }
+  return null;
+}
+function zuUiReplaceData(target, source) {   /* 原地替换：清空自有键再写入，对象引用不变 */
+  var keys = Object.keys(target), i;
+  for (i = 0; i < keys.length; i++) delete target[keys[i]];
+  for (var key in source) if (Object.prototype.hasOwnProperty.call(source, key)) target[key] = source[key];
+}
+function zuUiLocalDeclCount(tokens) {   /* zuUiDecl 会写出的声明条数（与 zuUiDecl 的族列表同一份） */
+  var fams = ["color", "fs", "sp", "r", "sh", "dur", "z"], n = 0, i, k;
+  for (i = 0; i < fams.length; i++) {
+    var fam = tokens[fams[i]];
+    if (!fam || typeof fam !== "object") continue;
+    for (k in fam) if (Object.prototype.hasOwnProperty.call(fam, k)) n++;
+  }
+  return n;
+}
+function zuUiApplyLocal(patch) {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) return { ok: false, reason: "shape" };
+  if (typeof patch.target !== "string" || !/^[0-9a-f]{64}$/.test(patch.target)) return { ok: false, reason: "target" };
+  if (String(window.__zusageDigest || "") !== String(patch.base || "")) return { ok: false, reason: "base" };
+  var tokens = patch.tokens === undefined || patch.tokens === null ? null : patch.tokens;
+  var icons = patch.icons === undefined || patch.icons === null ? null : patch.icons;
+  if (tokens && typeof tokens === "object" && !Object.keys(tokens).length) tokens = null;   // 空对象＝没有可应用的内容（绝不是「清空注册表」）
+  if (icons && typeof icons === "object" && !Object.keys(icons).length) icons = null;
+  if (!tokens && !icons) return { ok: false, reason: "empty" };
+  var bad = zuUiLocalShape(tokens, icons);
+  if (bad) return { ok: false, reason: bad };
+  var doc = typeof document !== "undefined" ? document : null;
+  var parent = doc && (doc.head || doc.documentElement || doc.body) || null;
+  if (!doc || !parent || typeof doc.createElement !== "function" || typeof parent.appendChild !== "function") return { ok: false, reason: "dom" };
+  /* prepare：登记新 Token（为了用同一份 zuUiTokensCss 生成文本），把文本放到临时样式表里解析 */
+  var prevTokens = tokens ? JSON.parse(JSON.stringify(ZU_TOKENS)) : null, prevIcons = null;
+  if (tokens) zuUiReplaceData(ZU_TOKENS, tokens);
+  var css = "", expect = 0, probe = null, rules = -1, decls = -1;
+  try { css = zuUiTokensCss(); expect = zuUiLocalDeclCount(ZU_TOKENS); } catch (e) { css = ""; }
+  if (css) {
+    try {
+      probe = doc.createElement("style");
+      probe.textContent = css;
+      parent.appendChild(probe);
+      if (probe.sheet && probe.sheet.cssRules) { rules = probe.sheet.cssRules.length; decls = rules === 1 && probe.sheet.cssRules[0].style ? probe.sheet.cssRules[0].style.length : -1; }
+      else rules = -1;   /* 读不到 CSSOM（没有样式引擎的环境）：验证跳过，不以「读不到」当失败 */
+    } catch (e) { rules = -2; }
+  }
+  /* 回收：临时样式表无论成败都摘掉 */
+  try { if (probe && probe.parentNode) probe.parentNode.removeChild(probe); else if (probe && typeof probe.remove === "function") probe.remove(); } catch (e) { }
+  if (!css || rules === -2 || rules > 1 || (rules === 1 && decls !== expect)) {
+    if (tokens) zuUiReplaceData(ZU_TOKENS, prevTokens);
+    return { ok: false, reason: "css", detail: rules > 1 || (rules === 1 && decls !== expect) ? "stylesheet parsed into " + rules + " rule(s), " + decls + " declaration(s); expected 1 and " + expect : null };
+  }
+  /* 切换：正式样式表换成新文本、图标注册表原地换新 */
+  var el = null;
+  try { el = zuUiEnsureStyle(doc); } catch (e) { el = null; }
+  if (!el) { if (tokens) zuUiReplaceData(ZU_TOKENS, prevTokens); return { ok: false, reason: "style" }; }
+  var prevCss = el.textContent;
+  try { el.textContent = css; } catch (e) { if (tokens) zuUiReplaceData(ZU_TOKENS, prevTokens); return { ok: false, reason: "switch" }; }
+  if (icons) { prevIcons = JSON.parse(JSON.stringify(ZU_ICONS)); zuUiReplaceData(ZU_ICONS, icons); }
+  /* 验证：正式样式表读回——读得到的 CSSOM 必须是恰好一条规则、声明条数对得上 */
+  var good = true;
+  try {
+    if (el.sheet && el.sheet.cssRules) {
+      var live = el.sheet.cssRules;
+      good = live.length === 1 && (!live[0].style || live[0].style.length === expect);
+    }
+  } catch (e) { good = false; }
+  if (!good) {   /* 按前值回滚 */
+    if (tokens) zuUiReplaceData(ZU_TOKENS, prevTokens);
+    if (icons) zuUiReplaceData(ZU_ICONS, prevIcons);
+    try { el.textContent = prevCss; } catch (e) { }
+    return { ok: false, reason: "verify" };
+  }
+  try { window.__zusageDigest = patch.target; window.__zusageLocalRev = (window.__zusageLocalRev | 0) + 1; } catch (e) { }
+  return { ok: true, gen: MY_GEN, localRev: window.__zusageLocalRev | 0, tokens: !!tokens, icons: !!icons, decls: expect };
+}
+function zuUiEnsureLocalEntry() {   /* 每 document 挂一次，幂等；整代卸载时由 03 分片只摘本代的 */
+  if (typeof window === "undefined" || !window) return;
+  if (window.__zusageLocalUpdate && window.__zusageLocalUpdate._zuGen === MY_GEN) return;
+  var entry = function (patch) {
+    try { return zuUiApplyLocal(patch); } catch (e) { return { ok: false, reason: "error", detail: String(e && e.message || e).slice(0, 120) }; }
+  };
+  entry._zuGen = MY_GEN;
+  window.__zusageLocalUpdate = entry;
+}

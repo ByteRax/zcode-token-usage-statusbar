@@ -287,7 +287,9 @@ class ConfigTransactionTests(unittest.TestCase):
             for child in writers:
                 out, err = child.communicate(timeout=15)
                 self.assertEqual(child.returncode, 0, err)
-                self.assertEqual(json.loads(out), {"ok": True, "changed": True})
+                row = json.loads(out)
+                self.assertEqual((row["ok"], row["changed"]), (True, True))
+                self.assertRegex(row["revision"], r"^[0-9a-f]{16}$", "回执带配置修订号")
             self.assertEqual(json.loads(config.read_text()), {
                 "unknown": {"fresh": True}, "plugin_auto_update": False,
                 "mobile_relay": {"enabled": True, "keep": "latest", "nested": {"latest": 1},
@@ -317,6 +319,110 @@ class ConfigTransactionTests(unittest.TestCase):
             self.assertEqual(json.loads(config.read_text()), {
                 "plugin_auto_update": False, "remote": {"enabled": True},
                 "asar_path": "fixture.asar", "answer_rate_line": False})
+
+
+class ConfigRevisionTests(unittest.TestCase):
+    """全面热更新 3.0：配置修订号与乐观并发（多窗／多写方不互相盖掉对方的改动）。"""
+
+    def _runtime(self):
+        runtime = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (runtime / "config.json").write_text(json.dumps({"auto_reset_card": {"enabled": True, "min_used_percent": 80}}), encoding="utf-8")
+        return runtime
+
+    def test_revision_tracks_content_and_is_stable_for_unchanged_config(self):
+        runtime = self._runtime()
+        first = runtime_lock.update_config_checked(runtime, {"answer_rate_line": False})
+        self.assertEqual((first["ok"], first["changed"]), (True, True))
+        again = runtime_lock.update_config_checked(runtime, {"answer_rate_line": False})
+        self.assertEqual((again["ok"], again["changed"], again["revision"]), (True, False, first["revision"]), "内容不变则修订号不变")
+        third = runtime_lock.update_config_checked(runtime, {}, None, {"auto_reset_card": {"min_used_percent": 90}})
+        self.assertEqual((third["changed"], third["revision"] == first["revision"]), (True, False))
+        self.assertEqual(third["revision"], runtime_lock.config_revision(json.loads((runtime / "config.json").read_text(encoding="utf-8"))))
+        self.assertEqual(runtime_lock.update_config(runtime, {"answer_rate_line": True}), True, "旧入口的布尔返回不变")
+
+    def test_expect_refuses_to_overwrite_a_value_another_writer_changed_in_the_meantime(self):
+        runtime = self._runtime()
+        # 调用方读到的是 min_used_percent=80，据此算好整键替换；期间别的窗口把 cooldown 写进去了
+        stale_expect = {"auto_reset_card": {"enabled": True, "min_used_percent": 80}}
+        runtime_lock.update_config(runtime, {}, None, {"auto_reset_card": {"cooldown_min": 5}})
+        result = runtime_lock.update_config_checked(runtime, {"auto_reset_card": {"enabled": True, "min_used_percent": 95}}, None, None, stale_expect)
+        self.assertEqual((result["ok"], result["error"], result["keys"]), (False, "revision_conflict", ["auto_reset_card"]))
+        self.assertEqual(result["changed"], False)
+        self.assertEqual(json.loads((runtime / "config.json").read_text(encoding="utf-8"))["auto_reset_card"],
+                         {"enabled": True, "min_used_percent": 80, "cooldown_min": 5}, "冲突时不写：别人的改动原样保留")
+        # 调用方按最新配置重算后再提交：通过
+        latest = json.loads((runtime / "config.json").read_text(encoding="utf-8"))["auto_reset_card"]
+        merged = dict(latest, min_used_percent=95)
+        ok = runtime_lock.update_config_checked(runtime, {"auto_reset_card": merged}, None, None, {"auto_reset_card": latest})
+        self.assertEqual((ok["ok"], ok["changed"]), (True, True))
+        self.assertEqual(json.loads((runtime / "config.json").read_text(encoding="utf-8"))["auto_reset_card"], merged)
+
+    def test_expect_on_untouched_keys_does_not_block_and_bad_expect_is_rejected(self):
+        runtime = self._runtime()
+        ok = runtime_lock.update_config_checked(runtime, {"answer_rate_line": False}, None, None,
+                                                {"auto_reset_card": {"enabled": True, "min_used_percent": 80}})
+        self.assertEqual(ok["ok"], True, "期望值只约束它点名的那几个键")
+        with self.assertRaises(ValueError):
+            runtime_lock.update_config_checked(runtime, {"answer_rate_line": False}, None, None, {"constructor": {}})
+        with self.assertRaises(ValueError):
+            runtime_lock.update_config_checked(runtime, {"answer_rate_line": False}, None, None, ["nope"])
+
+    def test_cli_reports_conflict_with_nonzero_exit_and_current_revision(self):
+        runtime = self._runtime()
+        runtime_lock.update_config(runtime, {"answer_rate_line": False})
+        proc = subprocess.run([sys.executable, "-B", str(ROOT / "runtime_lock.py"), "--update-config", str(runtime)],
+                              input=json.dumps({"changes": {"answer_rate_line": True}, "expect": {"answer_rate_line": True}}),
+                              capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(proc.returncode, 1)
+        row = json.loads(proc.stdout)
+        self.assertEqual((row["ok"], row["error"], row["keys"]), (False, "revision_conflict", ["answer_rate_line"]))
+        self.assertEqual(json.loads((runtime / "config.json").read_text(encoding="utf-8"))["answer_rate_line"], False)
+        proc = subprocess.run([sys.executable, "-B", str(ROOT / "runtime_lock.py"), "--update-config", str(runtime)],
+                              input=json.dumps({"changes": {"answer_rate_line": True}}),
+                              capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(json.loads(proc.stdout)["changed"], True)
+
+
+class ConfigWriteFastPathTests(unittest.TestCase):
+    """全面热更新 3.0：`--update-config RUNTIME` 不经命令行解析器（Python 3.14 的 argparse 会带进 shutil → dataclasses、
+    compression 等一串，占这个一次性进程启动时间的四分之一——用户点开关到界面生效的前台延迟里它就是瓶颈）；其它写法照旧走
+    解析器；两种形式的回执与退出码一致。"""
+
+    def test_the_two_argument_form_never_imports_the_argument_parser(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            (runtime / "config.json").write_text(json.dumps({"a": 1}), encoding="utf-8")
+            code = ("import sys, json; sys.path.insert(0, sys.argv[1]); import runtime_lock; "
+                    "sys.argv = [sys.argv[0], '--update-config', sys.argv[2]]; rc = runtime_lock.main(); "
+                    "sys.stderr.write(json.dumps({'rc': rc, 'argparse': 'argparse' in sys.modules, 'shutil': 'shutil' in sys.modules})); "
+                    "sys.exit(rc)")
+            proc = subprocess.run([sys.executable, "-B", "-c", code, str(ROOT), str(runtime)],
+                                  input=json.dumps({"changes": {"answer_rate_line": True}}), capture_output=True, text=True,
+                                  encoding="utf-8", timeout=60)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(json.loads(proc.stdout)["ok"], True)
+            self.assertEqual(json.loads(proc.stderr), {"rc": 0, "argparse": False, "shutil": False},
+                             "快路径不导入命令行解析器与它带进的那一串")
+            self.assertIs(json.loads((runtime / "config.json").read_text(encoding="utf-8"))["answer_rate_line"], True)
+
+    def test_the_equals_form_still_goes_through_the_parser_and_agrees(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            (runtime / "config.json").write_text(json.dumps({"answer_rate_line": False}), encoding="utf-8")
+            for argv in (["--update-config", str(runtime)], ["--update-config=" + str(runtime)]):
+                proc = subprocess.run([sys.executable, "-B", str(ROOT / "runtime_lock.py"), *argv],
+                                      input=json.dumps({"changes": {"answer_rate_line": True}}), capture_output=True, text=True,
+                                      encoding="utf-8", timeout=60)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(json.loads(proc.stdout)["ok"], True, argv)
+                self.assertIs(json.loads((runtime / "config.json").read_text(encoding="utf-8"))["answer_rate_line"], True, argv)
+            # 载荷形状不对：两条路径都按 ValueError 失败，不写盘
+            for argv in (["--update-config", str(runtime)], ["--update-config=" + str(runtime)]):
+                proc = subprocess.run([sys.executable, "-B", str(ROOT / "runtime_lock.py"), *argv],
+                                      input=json.dumps({"nope": 1}), capture_output=True, text=True, encoding="utf-8", timeout=60)
+                self.assertNotEqual(proc.returncode, 0, argv)
+                self.assertIn("config update must contain changes", proc.stderr, argv)
 
 
 class BoundedTempPrimitivesTests(unittest.TestCase):
@@ -379,11 +485,12 @@ class BoundedTempPrimitivesTests(unittest.TestCase):
 
     def test_bounded_tempdir_tolerates_cleanup_oserror(self):
         with tempfile.TemporaryDirectory() as directory:
-            with mock.patch.object(runtime_lock.shutil, "rmtree",
+            import shutil
+            with mock.patch.object(shutil, "rmtree",   # runtime_lock 在清理时才导入 shutil：打在 shutil 模块本身上
                                    side_effect=PermissionError(32, "used by another process")):
                 with runtime_lock.bounded_tempdir(prefix="zusage-t-", dir=directory) as created:
                     self.assertTrue(Path(created).is_dir())
-            runtime_lock.shutil.rmtree(created, ignore_errors=True)
+            shutil.rmtree(created, ignore_errors=True)
 
     def test_write_session_state_tolerates_unlink_permission_error(self):
         import token_rate

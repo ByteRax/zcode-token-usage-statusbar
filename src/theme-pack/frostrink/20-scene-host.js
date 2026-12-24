@@ -24,6 +24,9 @@ function zuFrostRinkCreateInstance(boot) {
   var env = { busy: false, mobile: false, panelOpen: false };
   var hostLayer = null, frostLayer = null, ui = null, uiSlot = null;
   var activeSceneKey = "hockey", sceneEngine = null;
+  /* 3.0 场景状态连续性（U04）：场景引擎每建一次记一笔、场景进度按秒累计，都进诊断——设置变化时「状态可恢复」
+     （同场景不重建、进度不归零）靠这两项对账，换场景才重建并从头计时。 */
+  var sceneBuilds = 0;
   var rafId = null, idleTimer = null, pollTimer = null, lastTs = 0, framesDrawn = 0, sceneElapsed = 0;
   var frozen = false, thawing = false, freezeProgress = 0, thawProgress = 0, thawOrigin = null;
   var lastActivityAt = 0, lastReason = null, lastAppearance = "dark", lastReduceMotion = false;
@@ -89,6 +92,7 @@ function zuFrostRinkCreateInstance(boot) {
       activeSceneKey = want;
       sceneElapsed = 0;
       sceneEngine = createSceneByKey(want);
+      sceneBuilds++;
       created = true;
     }
     var dpr = Math.min(2, Math.max(1, Number(window.devicePixelRatio) || 1));
@@ -585,6 +589,8 @@ function zuFrostRinkCreateInstance(boot) {
         audioContexts: counts.audioContexts || 0,
         phase: phase,
         scene: activeSceneKey,
+        sceneBuilds: sceneBuilds,
+        sceneElapsed: sceneElapsed,
         sceneReason: lastReason,
         appearance: lastAppearance,
         frozen: frozen,

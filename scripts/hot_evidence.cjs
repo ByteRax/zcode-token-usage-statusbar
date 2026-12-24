@@ -8,7 +8,9 @@
 
 const port = Number(process.argv[2] || 9229);
 const EXPRESSION = 'JSON.stringify({gen: window.__zusageGen ?? null,'
-  + ' version: (window.__zusageDiag && window.__zusageDiag.version) || null})';
+  + ' version: (window.__zusageDiag && window.__zusageDiag.version) || null,'
+  + ' digest: window.__zusageDigest ?? null,'   // 3.0：引导层注入前写进页面的那份 overlay.js 摘要（旧引导层为 null）
+  + ' bootedAt: (window.__zusageBootedAt && window.__zusageBootedAt.at) || null})';   // 3.0：本代建成的时刻（旧浮层为 null）
 const EVAL_TIMEOUT_MS = 5000;
 
 function evaluate(target) {
@@ -25,7 +27,8 @@ function evaluate(target) {
       if (message.id !== 1) return;
       let value = null;
       try { value = JSON.parse(message.result && message.result.result && message.result.result.value); } catch (_) { /* 页面里没有浮层 */ }
-      done(value ? { ...base, gen: value.gen, version: value.version } : { ...base, error: 'no overlay' });
+      done(value ? { ...base, gen: value.gen, version: value.version, digest: value.digest || null,
+        bootedAt: Number.isInteger(value.bootedAt) ? value.bootedAt : null } : { ...base, error: 'no overlay' });
     });
     ws.addEventListener('error', () => done({ ...base, error: 'socket error' }));
   });

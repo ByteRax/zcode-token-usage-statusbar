@@ -2125,12 +2125,32 @@
       window.__zusagePluginRequests.push(prevReq);
     }
   }
+  if (window.__zusagePluginRequests.length) setTimeout(zuRequestSignal, 0);   // 跨代带过来的取消请求：新代一启动就请主进程来取
   var pluginRequestSeq = 0, pluginRequestCallbacks = {};
   /* v536：账号管家的回调用独立的代际内回调表——胶囊在外层 IIFE、设置页在实例闭包，
    * 同一序号空间取号所以两边 ID 不会撞；表随代销毁，上一代在途的 account-hub-* 请求不带入新代重发
    * （旧回调引用的是已销毁代的界面，回执到了只会去动已摘掉的节点）。新代自己重新取帧。 */
   var accountHubCallbacks = {};
   window.__zuAhRequest = pluginRequest;
+  /* 3.0：请求通道事件驱动——入队即通知主进程立即来取（主进程只认这一条固定的控制台标记），不等它的 1 秒节拍；同一同步段里
+   * 入队的多条在微任务里合成一条通知。console.debug 是浏览器控制台默认级别不显示的那一档。Node 里 console.debug 与 console.log
+   * 是同一个函数（测试沙箱把 Node 的 console 交给页面）：这种环境不发，免得把标记打进输出；没有 console.debug 或没有微任务的
+   * 环境同样静默跳过。主进程的节拍照旧兜底。 */
+  var zuRequestSignalPending = false;
+  function zuRequestSignal() {
+    if (zuRequestSignalPending) return;
+    var hasBrowserConsole = false;
+    try { hasBrowserConsole = typeof console !== "undefined" && !!console && typeof console.debug === "function" && console.debug !== console.log; } catch (e) { hasBrowserConsole = false; }
+    if (!hasBrowserConsole) return;
+    zuRequestSignalPending = true;
+    var fire = function () {
+      zuRequestSignalPending = false;
+      try { console.debug("__zusage_req__"); } catch (e) { }
+    };
+    var micro = null;
+    try { micro = typeof Promise === "function" && Promise.resolve ? Promise.resolve() : null; } catch (e) { micro = null; }
+    if (micro && typeof micro.then === "function") micro.then(fire); else fire();
+  }
   function pluginRequest(action, extra, done) {
     /* fail-closed：未启用（含恢复支持但专属键未清的待解锁态）前禁止入队；用户在设置页勾选开启主开关
      * 时会先调 zuFeatureClearHidden(id) 再调 pluginRequest，此后立即放行（v545 审查修复）。 */
@@ -2157,6 +2177,7 @@
       callbacks[o.requestId] = done;
     }
     window.__zusagePluginRequests.push(o);
+    zuRequestSignal();
     return o.requestId || "";
   }
   function requestHostAction(feature, action, args, done) {

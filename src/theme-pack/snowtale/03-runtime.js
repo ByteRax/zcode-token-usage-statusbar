@@ -4,10 +4,22 @@ function zuThemeRuntime(opts) {
   var Controller = opts.AbortController, pending = null, active = null, serial = 0, latestRevision = -1, latestConfig = null;
   var state = { requested: null, effective: null, status: "disabled", reason: null };
   var geometryState = null;
+  /* 3.0 场景状态迁移：捕获的是带版本的信封 { version, themeId, config, settings, value }。同一主题下设置／运行档位
+   * 变了，新 run 照常接手这份状态（高度场、伙伴、铲雪车、进度都是模拟对象里的活状态）并原位套用新设置；换了主题、
+   * 版本不认得、或改了只在构造时生效的设置（provider 的 rebuildKeys）才从零重建。坐标变了由 provider 的
+   * setGeometry 按列重叠重采样（质量守恒），不在这里做。 */
+  var STATE_VERSION = 1;
   function captureGeometry(run) {
     if (!run || run.closed || typeof run.provider.geometryState !== "function") return;
-    try { geometryState = { config: run.config, value: run.provider.geometryState() }; }
+    try { geometryState = { version: STATE_VERSION, themeId: run.themeId, config: run.config, settings: run.settings, value: run.provider.geometryState() }; }
     catch (e) { geometryState = null; }
+  }
+  function adoptable(retained, themeId, def, settings) {
+    if (!retained || retained.version !== STATE_VERSION || retained.themeId !== themeId || !retained.value) return false;
+    var keys = def.rebuildKeys || [];
+    var prev = retained.settings || {};
+    for (var i = 0; i < keys.length; i++) if (JSON.stringify(prev[keys[i]]) !== JSON.stringify(settings[keys[i]])) return false;
+    return true;
   }
   function release(run, reason) {
     if (!run || run.closed) return;
@@ -37,6 +49,7 @@ function zuThemeRuntime(opts) {
   async function reconcile(config, host) {
     if (!config || !Number.isSafeInteger(config.revision) || config.revision < latestRevision || typeof config.activeThemeId !== "string") return { ok: false, reason: "invalid_config" };
     var themeId = config.activeThemeId;
+    state.requested = themeId;   /* 要的是哪个外观先记下：后面哪一步回绝（宿主不可用、主题不认识），状态里都如实显示「要的是它」 */
     if (!host || host.visible !== true || host.focused !== true) {
       /* Covered / hidden / blurred: keep the live scene and only suspend painting. Snow,
        * buddies and the GPU resources survive so uncovering resumes with no blink. */
@@ -120,6 +133,8 @@ function zuThemeRuntime(opts) {
     try { if (!def.validateSettings(settingsCopy)) throw new Error("invalid settings"); }
     catch (e) { return { ok: false, reason: "invalid_config" }; }
     if (config.revision === latestRevision && configSignature !== latestConfig) return { ok: false, reason: "revision_conflict" };
+    /* 在用实例马上要被同主题的新配置替换：先从它身上取最新的状态（比上一次 shutdown／revoke 时留下的新） */
+    if (active && !active.closed && active.themeId === themeId) captureGeometry(active);
     var retained = geometryState; geometryState = null;
     var ticket = ++serial;
     release(pending, "superseded"); pending = null;
@@ -152,7 +167,7 @@ function zuThemeRuntime(opts) {
       /* 2.1 R1a-02：engine_hot_swap 的重建同样必须捕获几何——revoke 后 geometryState 已被
        * 下一轮 reconcile 清空的时序下，不捕获＝积雪/铲车/雪橇从零重播（AD-1 契约）。 */
       if ((reason === "host_changed" || reason === "engine_hot_swap") && active === run && typeof run.provider.geometryState === "function") {
-        try { geometryState = { config: run.config, value: run.provider.geometryState() }; }
+        try { geometryState = { version: STATE_VERSION, themeId: run.themeId, config: run.config, settings: run.settings, value: run.provider.geometryState() }; }
         catch (e) { geometryState = null; }
       }
       serial++;
@@ -199,12 +214,12 @@ function zuThemeRuntime(opts) {
         run.leases.push(lease.token);
       }
       await run.provider.mount({ scope: run.scope, generation: generation, signal: run.controller.signal, host: hostCopy, runtime: runtimeCopy, revoke: revoke, degrade: degrade,
-        geometryState: retained && retained.config === configSignature ? retained.value : null });
+        geometryState: adoptable(retained, themeId, def, settingsCopy) ? retained.value : null });
       if (!current()) { release(run, "superseded"); return { ok: false, reason: "superseded" }; }
       hostValid = hostCurrent();
       if (!current()) { release(run, "superseded"); return { ok: false, reason: "superseded" }; }
       if (!hostValid) return hostChanged(run);
-      pending = null; run.signature = signature; run.config = configSignature; run.host = hostCopy; active = run;
+      pending = null; run.signature = signature; run.config = configSignature; run.settings = settingsCopy; run.themeId = themeId; run.host = hostCopy; active = run;
       state.effective = themeId; state.status = "ready"; state.reason = null;
       if (hostCopy.budgetLimited === true) {
         state.status = "degraded"; state.reason = "budget_long_frame";
