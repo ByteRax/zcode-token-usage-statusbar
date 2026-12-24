@@ -249,22 +249,25 @@ clearRelaunchRequest();
  * 都不变时零动作（overlay 无需重建）。 */
 function loadValidatedAsset(file) {
   try {
-    const m = fs.statSync(file).mtimeMs;
-    const src = fs.readFileSync(file, "utf8");
+    /* 3.0：摘要取自将要注入的那份字节本身（Buffer），不是事后回显请求——部署工具按它核对页面里实际加载的是不是组合里的那份 */
+    const buf = fs.readFileSync(file);
+    const src = buf.toString("utf8");
     new Function(src);
-    return { mtime: m, src: src };
+    return { mtime: fs.statSync(file).mtimeMs, src, sha256: createHash("sha256").update(buf).digest("hex") };
   } catch (e) { return null; }
 }
 let overlaySrc = "";
 let overlayMtime = 0;
+let overlayDigest = "";   // 当前内存里这份 overlay.js 的 sha256（随注入写进页面 window.__zusageDigest）
 let turnStatsSrc = "";
 let turnStatsMtime = 0;
+let turnStatsDigest = "";
 {
   const ov = loadValidatedAsset(OVERLAY);
-  if (ov) { overlaySrc = ov.src; overlayMtime = ov.mtime; }
+  if (ov) { overlaySrc = ov.src; overlayMtime = ov.mtime; overlayDigest = ov.sha256; }
   else LOG("overlay.js missing");
   const ts = loadValidatedAsset(TURN_STATS);
-  if (ts) { turnStatsSrc = ts.src; turnStatsMtime = ts.mtime; }
+  if (ts) { turnStatsSrc = ts.src; turnStatsMtime = ts.mtime; turnStatsDigest = ts.sha256; }
   else LOG("turn-stats.js missing (live/deterministic stats disabled)");
 }
 
@@ -380,8 +383,95 @@ function themeTakeRequests(wc) {
   });
 }
 
+/* 3.0 就地更新的判定（纯函数，规格 S5「整条重注入仅作兼容兜底」）：overlay.js 的新一份与主进程内存里这一份（＝页面正在跑的
+ * 那一代的源码）是否只差 Token／图标两个注册表字面量的内容。是 → 返回补丁：两段字面量在空上下文里求值、核对是纯数据之后的
+ * JSON（页面只收 JSON、不求值任何代码）；否 → null，照旧整条重注入。要求两段在各自的文本里恰好出现一次、两段之外逐字节
+ * 相同、字面量求值成可 JSON 往返的纯数据。覆盖的是「颜色走变量」这一类 UI 调整；逻辑代码的任何改动仍然整条重注入。 */
+const ZU_LOCAL_HEADS = [["tokens", /var ZU_TOKENS\s*=\s*\{/g], ["icons", /var ZU_ICONS\s*=\s*\{/g]];
+const OVERLAY_LOCAL_TIMEOUT_MS = 1500;
+function zuMatchBrace(src, open) {   /* src[open] 必须是 "{"；返回配对 "}" 的下标。跳过字符串字面量（产物已去注释）；遇到模板字符串不冒险 */
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    const c = src[i];
+    if (c === "`") return -1;
+    if (c === '"' || c === "'") {
+      let j = i + 1;
+      for (; j < src.length; j++) { if (src[j] === "\\") { j++; continue; } if (src[j] === c) break; }
+      if (j >= src.length) return -1;
+      i = j; continue;
+    }
+    if (c === "{") depth++;
+    else if (c === "}") { depth--; if (depth === 0) return i; }
+  }
+  return -1;
+}
+function zuLocalPatch(prev, next) {
+  if (typeof prev !== "string" || typeof next !== "string" || !prev || prev === next) return null;
+  /* 空上下文求值只能靠 vm（不能用 new Function：那会在主进程的全局作用域里执行字面量里的表达式）。这里才 require、拿不到
+     就不就地更新：整份装载的切片测试沙箱只放行固定的几个模块，顶层多一个 require 会让引导层在那类沙箱里装不起来 */
+  let vm = null;
+  try { vm = require("vm"); } catch (e) { return null; }
+  const cut = (src) => {
+    const parts = {}, spans = [];
+    for (const [name, re] of ZU_LOCAL_HEADS) {
+      re.lastIndex = 0;
+      const m = re.exec(src);
+      if (!m || re.exec(src)) return null;   // 必须恰好一处
+      const open = m.index + m[0].length - 1;
+      if (src[open] !== "{") return null;
+      const close = zuMatchBrace(src, open);
+      if (close < 0) return null;
+      parts[name] = { text: src.slice(open, close + 1) };
+      spans.push([open, close + 1]);
+    }
+    spans.sort((a, b) => a[0] - b[0]);
+    let rest = "", at = 0, order = 0;
+    for (const [s, e] of spans) { rest += src.slice(at, s) + "\u0000" + (++order) + "\u0000"; at = e; }   // 段用序号占位：只记「哪一段在此、前后文本是什么」，不记绝对下标（段变长不是代码变化）；两段互换位置则序号对不上，不算纯数据变化
+    return { parts, rest: rest + src.slice(at) };
+  };
+  let plain = null;
+  try {
+    plain = vm.runInNewContext("(function (v) { var bad = false; (function walk(x, d) { if (bad || d > 6) return; if (x === null) return;"
+    + " var t = typeof x; if (t === 'function' || t === 'undefined' || t === 'symbol' || t === 'bigint') { bad = true; return; }"
+    + " if (t === 'object') { if (Object.keys(x).length > 5000) { bad = true; return; } for (var k in x) walk(x[k], d + 1); }"
+    + " else if (t === 'number' && !isFinite(x)) bad = true; })(v, 0); return bad; })", Object.create(null), { timeout: 200 });
+  } catch (e) { return null; }
+  try {
+    const a = cut(prev), b = cut(next);
+    if (!a || !b || a.rest !== b.rest) return null;
+    const data = {};
+    for (const [name] of ZU_LOCAL_HEADS) {
+      if (a.parts[name].text === b.parts[name].text) { data[name] = null; continue; }   // 这一段没变
+      const value = vm.runInNewContext("(" + b.parts[name].text + ")", Object.create(null), { timeout: 200 });
+      const json = JSON.stringify(value);
+      if (typeof json !== "string" || JSON.stringify(JSON.parse(json)) !== json || plain(value)) return null;   // 不是纯数据：不就地更新
+      data[name] = JSON.parse(json);
+    }
+    return data.tokens === null && data.icons === null ? null : data;
+  } catch (e) { return null; }
+}
+/* 就地更新（3.0）：页面正在跑的那一代带 __zusageLocalUpdate、且它的起点摘要对得上，就只换 Token／图标数据与样式表，不重注入
+ * ——实例、焦点、输入法、面板、滚动、hover 全部原样。页面没有这个入口（上一代还没有）、起点对不上、页面自己判应用不了、
+ * 或求值超时：这一窗回退整条重注入（兼容兜底）。主进程内存里的 overlay.js 摘要已经换新：之后新开的窗口、整页重载注入的是新那一份。 */
+function applyOverlayLocal(wc, patch) {
+  let timer = null;
+  const reload = (why) => {
+    if (timer !== null) { clearTimeout(timer); timer = null; }
+    LOG("overlay in-place update declined (" + why + "), hot-reloading instead");
+    if (!wc.isDestroyed()) injectOverlayHot(wc);
+  };
+  try {
+    Promise.race([
+      Promise.resolve(wc.executeJavaScript("window.__zusageLocalUpdate && window.__zusageLocalUpdate(" + JSON.stringify(patch) + ")", true)),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(null), OVERLAY_LOCAL_TIMEOUT_MS); }),
+    ]).then((res) => {
+      if (res && res.ok === true) { if (timer !== null) { clearTimeout(timer); timer = null; } return; }
+      reload(res && res.reason ? String(res.reason) : res ? "no entry" : "timeout");
+    }).catch(() => reload("evaluate failed"));
+  } catch (e) { reload(e && e.message); }
+}
 function hotReloadIfChanged() {
-  let changed = false;
+  let changed = false, local = null, turnStatsChanged = false;
   for (const asset of [{ file: TURN_STATS, srcKey: "turnStats" }, { file: OVERLAY, srcKey: "overlay" }]) {
     let m = 0;
     try { m = fs.statSync(asset.file).mtimeMs; } catch (e) { continue; }
@@ -389,17 +479,110 @@ function hotReloadIfChanged() {
     if (m === known) continue;   // mtime 未变：不读文件（心跳零读盘）
     const loaded = loadValidatedAsset(asset.file);
     if (!loaded) continue;       // 语法没写完：保留旧 mtime，下轮重试
-    if (asset.srcKey === "turnStats") { turnStatsMtime = loaded.mtime; turnStatsSrc = loaded.src; }
-    else { overlayMtime = loaded.mtime; overlaySrc = loaded.src; }
+    /* 3.0：字节没变只是 mtime 变了（同字节重写、touch）：记下新 mtime 就够，不重载——重注入会打断输入法与焦点 */
+    if (loaded.sha256 === (asset.srcKey === "turnStats" ? turnStatsDigest : overlayDigest)) {
+      if (asset.srcKey === "turnStats") turnStatsMtime = loaded.mtime; else overlayMtime = loaded.mtime;
+      continue;
+    }
+    if (asset.srcKey === "turnStats") { turnStatsMtime = loaded.mtime; turnStatsSrc = loaded.src; turnStatsDigest = loaded.sha256; turnStatsChanged = true; }
+    else {
+      try { local = zuLocalPatch(overlaySrc, loaded.src); } catch (e) { local = null; }   // 与主进程内存里这一份比；算不出（或求值出了任何状况）就整条重注入
+      if (local) local = Object.assign({ base: overlayDigest, target: loaded.sha256 }, local);
+      overlayMtime = loaded.mtime; overlaySrc = loaded.src; overlayDigest = loaded.sha256;
+    }
     changed = true;
   }
+  if (turnStatsChanged) local = null;   // turn-stats.js 也变了：整条重注入（局部更新只管 overlay.js 的注册表数据）
   if (changed) {
-    LOG("overlay assets changed, hot-reloading");
+    /* 3.0：渲染端资产换新没有域换代，evidence.json 不会自己重写——这里补一次，让里面的 loaded.renderer 是主进程内存里的这一份 */
+    try { if (typeof mainRuntime !== "undefined" && mainRuntime && typeof mainRuntime.persistEvidence === "function") mainRuntime.persistEvidence(); } catch (e) { }
+    LOG(local ? "overlay.js changed in its token/icon data only, updating in place" : "overlay assets changed, hot-reloading");
     for (const wc of webContents.getAllWebContents()) {
       if (!isMainWindowState(wc) || wc.isDestroyed()) continue;
-      injectOverlay(wc, true);
+      if (local) { applyOverlayLocal(wc, local); continue; }   // 3.0：能就地更新就不重注入（页面拒绝时它自己回退）
+      injectOverlayHot(wc);   // 3.0：带 UI 状态迁移（输入法组合中的窗口延后）
     }
   }
+}
+/* 3.0 热更新重注入的窗口侧调度：先问页面「输入法组合进行中吗」——组合中重注入会打断输入（U01），把这一窗的
+ * 重注入延后一小拍再问，有界次；不忙就立刻重注入（injectOverlay(wc, true) 自己会先导出 UI 状态再重注入）。
+ * 旧浮层没有 __zusageUiBusy 时恒答「不忙」（只认严格的 true：替身／异常回包一律当不忙），行为与从前一致。
+ * 每窗一份调度账（hotReloadByWc）：在问或在等时来的新触发并入在途的这一次——重注入串是真正注入那一刻才拼的，
+ * 取的是最新资产，后到的变化不会漏；延后次数跨重问累计，到上限照常重注入，不让热更新被永久卡住。问页面的求值
+ * 迟迟不回（渲染进程卡死）由看门狗放开：到点直接重注入，迟到的回答作废。 */
+const HOT_RELOAD_IME_DELAY_MS = 400;
+const HOT_RELOAD_IME_TRIES = 300;   // 约 2 分钟：组合输入不会真的这么久，到点照常重注入（不让热更新被永久卡住）
+const HOT_RELOAD_ASK_WATCHDOG_MS = 10000;
+const hotReloadByWc = new Map();    // wc.id → { asking, deferred, timer, watchdog }
+function hotReloadForgetWc(id) {
+  const st = hotReloadByWc.get(id);
+  if (!st) return;
+  if (st.timer) clearTimeout(st.timer);
+  if (st.watchdog) clearTimeout(st.watchdog);
+  hotReloadByWc.delete(id);
+}
+function injectOverlayHot(wc) {
+  const id = wc.id;
+  let st = hotReloadByWc.get(id);
+  if (st && (st.asking || st.timer)) return;   // 在问或在等：并入在途的这一次
+  if (!st) hotReloadByWc.set(id, st = { asking: false, deferred: 0, timer: null, watchdog: null });
+  st.asking = true;
+  st.watchdog = setTimeout(() => {
+    if (hotReloadByWc.get(id) !== st || !st.asking) return;
+    LOG("overlay hot reload: IME probe unanswered on wc#" + id + ", reloading anyway");
+    hotReloadByWc.delete(id);
+    injectOverlay(wc, true);
+  }, HOT_RELOAD_ASK_WATCHDOG_MS);
+  if (typeof st.watchdog.unref === "function") st.watchdog.unref();
+  const settled = (busy) => {
+    if (hotReloadByWc.get(id) !== st || !st.asking) return;   // 看门狗已接管（或本窗已销毁／导航）：迟到的回答作废
+    st.asking = false;
+    clearTimeout(st.watchdog); st.watchdog = null;
+    if (busy === true && !wc.isDestroyed()) {
+      st.deferred++;
+      if (st.deferred < HOT_RELOAD_IME_TRIES) {
+        st.timer = setTimeout(() => { st.timer = null; if (!wc.isDestroyed()) injectOverlayHot(wc); else hotReloadForgetWc(id); }, HOT_RELOAD_IME_DELAY_MS);
+        if (typeof st.timer.unref === "function") st.timer.unref();
+        return;
+      }
+      LOG("overlay hot reload: IME composition still busy after bounded retries, reloading anyway");
+    }
+    hotReloadByWc.delete(id);
+    injectOverlay(wc, true);
+  };
+  try { Promise.resolve(wc.executeJavaScript("!!(window.__zusageUiBusy && window.__zusageUiBusy())", true)).then(settled, () => settled(false)); }
+  catch (e) { settled(false); }
+}
+/* 3.0 事件驱动：运行目录里的热资产一落盘就核对（去抖 50ms），不等热更节拍（2–5 秒）。监听的是目录而不是各个文件：
+ * 部署是「临时名＋改名」的原子替换，按文件监听在第一次替换后跟的就是已被换走的旧 inode，此后再也收不到事件。
+ * 一次触发做与热更节拍同款的三步（渲染端资产、热主模块、常驻 Python 闭包），去重靠各自的 mtime 比较——轮询与
+ * 监听谁先到都只换代一次；业务域走就绪目录自己的监听（下方 readyWatch）。hot_reload:false 与窗口全部隐藏由同一道门
+ * 挡住。只是一只 fs.watch 句柄、无常驻进程；建不了监听就退回纯轮询。退出时随插件一起关掉。 */
+let assetWatch = null;
+let assetWatchTimer = null;
+function hotReloadAllowedNow() {
+  try { const cfg = readCfgCached(); return !!cfg && cfg.hot_reload !== false && !mainPaused(cfg); } catch (e) { return false; }
+}
+function hotAssetsChanged() {   // 与 hotTickBody 的热更段同款（不含节拍对账与 asar 请求）
+  hotReloadIfChanged();
+  hotReloadMainModules();   // 热主模块按 mtime 自去重；自带忙态／退出／hot_reload:false 守卫
+  pumpSync("checkScriptMtime");   // zusage.py 与闭包登记里的依赖变了就换常驻进程
+}
+function onAsset(event, filename) {
+  const name = typeof filename === "string" ? filename : "";   // 只认热资产的扩展名；文件名未知（个别平台不给）按「可能是」处理，多核对一次无害
+  if (name && !/\.(py|cjs|js)$/.test(name)) return;
+  if (assetWatchTimer) clearTimeout(assetWatchTimer);
+  assetWatchTimer = setTimeout(() => {
+    assetWatchTimer = null;
+    try { if (typeof shuttingDown !== "undefined" && shuttingDown) return; if (hotReloadAllowedNow()) hotAssetsChanged(); } catch (e) { LOG("asset watch reload failed:", e && e.message); }
+  }, 50);
+  if (assetWatchTimer && typeof assetWatchTimer.unref === "function") assetWatchTimer.unref();
+}
+if (typeof fs.watch === "function") {
+  try {
+    assetWatch = fs.watch(HERE, { persistent: false }, onAsset);
+    assetWatch.on("error", () => { try { assetWatch.close(); } catch (e) { } assetWatch = null; });
+  } catch (e) { assetWatch = null; }
 }
 
 function isMainWindowState(wc) {
@@ -594,6 +777,11 @@ function onHostWindowActivity() {
 }
 const activityHooked = new Set();   // 已挂窗口事件监听的 webContents.id
 function hookHostWindowActivity(wc) {
+  /* 3.0：控制台标记监听与窗口句柄无关——窗口还没就绪时也要挂上（渲染端此刻已经可能入队请求） */
+  if (typeof wc.on === "function" && !requestConsoleHooked.has(wc.id)) {
+    requestConsoleHooked.add(wc.id);
+    wc.on("console-message", onPluginRequestConsole);
+  }
   if (activityHooked.has(wc.id)) return;
   try {
     const win = hostWindowOf(wc);
@@ -964,6 +1152,7 @@ function pruneDeadWindows(liveIds) {
   for (const id of overlayRetryTimerByWc.keys()) if (!liveIds.has(id)) { clearTimeout(overlayRetryTimerByWc.get(id)); overlayRetryTimerByWc.delete(id); }   // issue #1010：死窗的待触发重试随修剪撤销
   for (const id of overlayRetryCountByWc.keys()) if (!liveIds.has(id)) overlayRetryCountByWc.delete(id);
   for (const id of overlaySkipLoggedByWc) if (!liveIds.has(id)) overlaySkipLoggedByWc.delete(id);
+  for (const id of hotReloadByWc.keys()) if (!liveIds.has(id)) hotReloadForgetWc(id);   // 3.0：死窗的热更新调度随修剪撤销
   for (const id of hiddenWindows) if (!liveIds.has(id)) hiddenWindows.delete(id);
   for (const id of pushGenerationByWc.keys()) if (!liveIds.has(id)) pushGenerationByWc.delete(id);
   for (const id of restorePushByWc.keys()) if (!liveIds.has(id)) restorePushByWc.delete(id);
@@ -1073,6 +1262,30 @@ let modelPullerModule = null;   // v521 issue #553：puller 模块级导出（en
 let pluginUpdater = null;
 let enginePatcher = null;   // v179：声明前置——updater createUpdater 同步 notify→pushPluginState 会读它（TDZ）
 let pluginRequestBusy = false;
+/* 3.0 请求通道事件驱动：渲染端每入队请求就发一条控制台标记（console.debug，控制台默认级别不显示），这里收到就立即取一拍——
+ * 配置、主题这类前台改动从点击到生效不再等 1 秒节拍（隔离实例实测：改一个开关全链路 p50 647ms，其中 596ms 在等节拍）。
+ * 节拍照旧，是标记丢失时的兜底；窗口全部隐藏时不取（与节拍同一道门）。取件在途时来的标记只记一笔，在途的结束后补一拍：
+ * 不并发、不丢。标记只触发「从本地宿主页面取请求」这一个动作，取件本身的页面门控不变。 */
+const PLUGIN_REQUEST_MARK = "__zusage_req__";
+let pluginRequestSignalled = false;
+const requestConsoleHooked = new Set();   // 已挂控制台标记监听的 webContents.id
+function onPluginRequestSignalled() {
+  try {
+    if (typeof shuttingDown !== "undefined" && shuttingDown) return;
+    if (typeof windowActivity === "function" && windowActivity() === "hidden") return;
+    if (pluginRequestBusy) { pluginRequestSignalled = true; return; }
+    if (typeof pluginPolledAt === "number") pluginPolledAt = 0;   // 失焦可见时的 5 秒限频不拦事件触发（与窗口事件补拍同款）
+    pollPluginRequests();
+  } catch (e) { LOG("plugin request signal failed:", e && e.message); }
+}
+function onPluginRequestConsole() {
+  /* Electron 各版本的事件参数位置不同（旧：(event, level, message, line, sourceId)；新：属性挂在 event 上）——都认 */
+  const ev = arguments[0];
+  const text = ev && typeof ev === "object" && typeof ev.message === "string" ? ev.message
+    : (typeof arguments[2] === "string" ? arguments[2] : null);
+  if (text !== PLUGIN_REQUEST_MARK) return;
+  onPluginRequestSignalled();
+}
 /* 最近一次成功的统计快照（lastGoodPayload）是常驻查询泵域的状态，经 pumpSync("lastGoodPayload") 取。
  * 补推基帧：优先最近一次成功快照；统计链一帧都没成功过时用空壳。
  * 额度由主进程独立查询，不随统计查询失败一起消失——此前各补推入口都以 lastGoodPayload 非空为前提，统计持续失败时
@@ -2243,6 +2456,17 @@ async function hotReloadMainModulesOnce() {
       LOG("hot reload skipped (unreadable or invalid):", name, (e && e.message) || e);
       noteHotReload({ outcome: "skipped", modules: [name], reason: (e && e.message) || String(e) });
       return Promise.resolve(false);   // 不更新 mtime：保留旧实例，下轮重试
+    }
+  }
+  /* 3.0：部署方逐文件替换，一批里有依赖关系的模块要来自同一批——读完再核一遍 mtime，批内有文件在读的途中又被
+   * 换过就整批放弃、下一拍重来（不更新 mtime），绝不把「A 新 B 旧」两个完整但不配套的版本装进同一进程。 */
+  for (const name of changed) {
+    let again = 0;
+    try { again = fs.statSync(path.join(HERE, name)).mtimeMs; } catch (e) { again = -1; }
+    if (again !== mtimes[name]) {
+      LOG("hot reload skipped (batch changed while reading):", name);
+      noteHotReload({ outcome: "skipped", modules: changed, reason: "batch changed while reading: " + name });
+      return Promise.resolve(false);
     }
   }
   if (changed.some((n) => n === "plugin-updater.cjs" || n === "plugin-release.cjs" || n === "plugin-storage.cjs") &&
@@ -4187,7 +4411,11 @@ async function pollPluginRequests() {
       }
     }
   } catch (e) { LOG("plugin update request failed:", e.message); }
-  finally { pluginRequestBusy = false; }
+  finally {
+    pluginRequestBusy = false;
+    /* 在途期间又来了标记：补一拍（忙标志已放）。typeof 守卫：切片测试只装载本函数体，没有模块级的那个变量 */
+    if (typeof pluginRequestSignalled !== "undefined" && pluginRequestSignalled) { pluginRequestSignalled = false; pollPluginRequests(); }
+  }
 }
 setInterval(pollPluginRequests, 1000);
 setInterval(() => { if (pluginUpdater) pluginUpdater.tick().catch((e) => LOG("plugin auto update:", e.message)); }, 60000);
@@ -4337,6 +4565,12 @@ try {
       || !!(ahPendingSwitch && ahPendingSwitch.armed),
     hotReloadAllowed: () => readCfgCached().hot_reload !== false,
     groups: MAIN_DOMAINS,
+    /* 3.0：实际加载字节的摘要随证据落盘——热主模块取 loadedHashes（启动指纹／热换成功后才更新），渲染端取内存里
+     * 将要注入的那份。部署工具按它核对「跑的是不是组合里的那份」；真实 PID 不变只证明宿主没重启。 */
+    loadedDigests: () => ({
+      hot: HOT_MAIN_MODULES.reduce((out, name) => { if (loadedHashes[name]) out[name] = loadedHashes[name]; return out; }, {}),
+      renderer: { "overlay.js": overlayDigest || null, "turn-stats.js": turnStatsDigest || null },
+    }),
     onCommitted: (groupId, generation) => {   // 销账不早于提交：换代成功后才更新摘要并确认重启标记
       syncDomainHashes(mainRuntime.evidence());
       return acknowledgeRestart(() => {
@@ -4352,6 +4586,26 @@ try {
   mainRuntime = null;
   delete loadedHashes["main-supervisor.cjs"];
   LOG("main runtime unavailable (domains disabled):", e.message);
+}
+/* 3.0 事件驱动的发布通知：就绪目录来了新清单立即核对一拍（去抖 25ms），候选就绪到生效不再等热更节拍（2–5 秒）。
+   只是一个 fs.watch 句柄、无常驻进程；hot_reload:false、窗口全部隐藏、退出中都由 tick 自己的门挡住；建不了监听
+   （残缺安装、不支持 fs.watch）就静默退回纯轮询。退出时随插件一起关掉。 */
+let readyWatch = null;
+let readyWatchTimer = null;
+if (mainRuntime && typeof fs.watch === "function") {
+  try {
+    const readyDir = path.join(HERE, ".main-gen", "ready");
+    fs.mkdirSync(readyDir, { recursive: true });
+    readyWatch = fs.watch(readyDir, { persistent: false }, () => {
+      if (readyWatchTimer) clearTimeout(readyWatchTimer);
+      readyWatchTimer = setTimeout(() => {
+        readyWatchTimer = null;
+        try { if (typeof shuttingDown !== "undefined" && !shuttingDown && mainRuntime) mainRuntime.tick(); } catch (e) { LOG("ready watch tick failed:", e && e.message); }
+      }, 25);
+      if (readyWatchTimer && typeof readyWatchTimer.unref === "function") readyWatchTimer.unref();
+    });
+    readyWatch.on("error", () => { try { readyWatch.close(); } catch (e) { } readyWatch = null; });
+  } catch (e) { readyWatch = null; }
 }
 
 /* 启动先拉一次：泵在 stats-pump 域里，监督核启动（上方的 boot）之后才有在用代，所以排在这里。
@@ -4415,10 +4669,20 @@ function injectOverlay(wc, reload = false, track = true) {
    * track=false 只给挂钩时的首注入用：那一刻文档可能还没开始装载（dom-ready 才是本文档的第一次注入），
    * 它不记账，同文档随后的 dom-ready 照旧注入——既有的「dom-ready 注入」断言与行为都不变。 */
   if (track && !reload && overlaySentByWc.get(wc.id)) { Promise.resolve().then(afterInject).catch(() => { }); return; }
-  if (track) overlaySentByWc.set(wc.id, true);   // 同步记账：不能等 executeJavaScript 完成
+  /* 3.0 热更新状态迁移（U01）：重注入串的开头先向旧代要 UI 快照（设置面板开合、分区、滚动、焦点与选区、未保存草稿），
+   * 放进 window.__zusagePendingState，由新代实例按 owner 认领。取快照、摘旧代、起新代在同一次脚本执行里完成——
+   * 中间没有能被导航、输入或另一次重注入插队的空隙，注入记账也仍是同步的。旧浮层没有导出入口、导出抛错、
+   * 结果大得离谱都不带快照（与从前一致，新代从零开始）。 */
+  const capture = '(function(){try{var f=window.__zusageExportState,s=f?f():null,j=s?JSON.stringify(s):"";' +
+    'window.__zusagePendingState=s&&j&&j.length<262144?s:null;}catch(e){window.__zusagePendingState=null;}})();\n';
+  function injectCore() {   // 真正的注入：闭包内的 cleanup／afterInject／digestLine 都在这里的词法作用域里
+    if (track) overlaySentByWc.set(wc.id, true);   // 同步记账：不能等 executeJavaScript 完成
   /* 核心串只含 turn-stats + overlay：主题代码不再由冷层交付——按需下载的主题包在隔离世界
    * 由 theme 域经 themeExec 交付（specs §8）；native 用户全程零读取零执行。 */
-  wc.executeJavaScript((reload ? cleanup : "") + turnStatsSrc + "\n" + overlaySrc + "\n//# sourceURL=zusage-overlay.js\n", true)
+  /* 3.0：注入前把将要执行的两份字节摘要写进页面——取证读 window.__zusageDigest 与组合摘要逐字节核对 */
+  const digestLine = "window.__zusageDigest=" + JSON.stringify(overlayDigest) + ";window.__zusageTurnStatsDigest=" +
+    JSON.stringify(turnStatsDigest) + ";\n";
+  wc.executeJavaScript((reload ? capture + cleanup : "") + digestLine + turnStatsSrc + "\n" + overlaySrc + "\n//# sourceURL=zusage-overlay.js\n", true)
     .then(() => {
       const pendingRetry = overlayRetryTimerByWc.get(wc.id);   // 成功即撤销在途重试：装载事件在退避窗内先成功时，别把刚挂好的健康实例又摘了重挂
       if (pendingRetry !== undefined) { clearTimeout(pendingRetry); overlayRetryTimerByWc.delete(wc.id); }
@@ -4445,6 +4709,8 @@ function injectOverlay(wc, reload = false, track = true) {
         if (!wc.isDestroyed() && !shuttingDown) injectOverlay(wc, true);   // 守卫自会挡外页；退出中不再重建（与 maybeSpawn 同约定）；带 cleanup 的干净重试
       }, delay));
     });
+  }
+  injectCore();
 }
 
 const hook = (wc) => {
@@ -4456,6 +4722,7 @@ const hook = (wc) => {
     /* 规则 27/28：随窗口销毁释放本窗的 rev 记录、wants 缓存与窗口事件挂载标记 */
     sentRevByWc.delete(wc.id);
     overlaySentByWc.delete(wc.id);   // issue #926 T3：本窗的注入记账随窗释放
+    hotReloadForgetWc(wc.id);   // 3.0：本窗在途的热更新调度（IME 延后／看门狗）随窗释放
     const pendingRetry = overlayRetryTimerByWc.get(wc.id);   // issue #1010：随窗撤销待触发重试与计数
     if (pendingRetry !== undefined) { clearTimeout(pendingRetry); overlayRetryTimerByWc.delete(wc.id); }
     overlayRetryCountByWc.delete(wc.id);
@@ -4464,6 +4731,7 @@ const hook = (wc) => {
     invalidateWindowPush(wc.id);
     invalidateWants(wc.id);
     activityHooked.delete(wc.id);
+    requestConsoleHooked.delete(wc.id);   // 3.0：控制台标记监听随窗消失，挂载记账一并释放
     activeSid.delete(wc.id);
     windowWorkspaces.delete(wc.id);
     windowTasks.delete(wc.id);
@@ -4492,7 +4760,7 @@ const hook = (wc) => {
   });
   /* 规则 27/28：主文档导航完成（整页重载 / 跳转；SPA 的 pushState 属 did-navigate-in-page，不触发）。
    * did-start-navigation 后导航被取消时这里多删一次记录，代价只是下一帧全量，安全方向。 */
-  wc.on("did-navigate", () => { sentRevByWc.delete(wc.id); invalidateWindowPush(wc.id); invalidateWants(wc.id); overlaySentByWc.delete(wc.id); overlayRetryCountByWc.delete(wc.id); overlaySkipLoggedByWc.delete(wc.id); themeWindowGone(wc); });   // 新文档：重置注入记账与 issue #1010 的重试预算/跳过日志限流；主题按需交付的试用实例与载入记账随之失效
+  wc.on("did-navigate", () => { sentRevByWc.delete(wc.id); invalidateWindowPush(wc.id); invalidateWants(wc.id); overlaySentByWc.delete(wc.id); overlayRetryCountByWc.delete(wc.id); overlaySkipLoggedByWc.delete(wc.id); hotReloadForgetWc(wc.id); themeWindowGone(wc); });   // 新文档：重置注入记账与 issue #1010 的重试预算/跳过日志限流；主题按需交付的试用实例与载入记账随之失效
   hookHostWindowActivity(wc);   // 规则 28：窗口可见性/焦点事件（句柄未就绪时由 injectOverlay 重试）
   /* dom-ready 即注入（v13）：did-finish-load 要等全部子资源（图片/字体/懒加载）结束才
    * 触发，重启后条晚出现数秒；dom-ready 在 DOM 可用时到达，overlay 自带输入框轮询等待，
@@ -4530,6 +4798,10 @@ if (typeof module === "object" && module && module.exports) {
     mainRuntimeTick: () => { if (mainRuntime) mainRuntime.tick(); },            // 主进程代际监督：手动推进一拍（热换集成测试用）
     ipcState: () => ({ activeSid, windowWorkspaces, windowTasks, scopeBindings, remoteEvidence }),
     hotReloadMainModules,   // v258：热替换循环测试入口
+    /* 3.0 热更新事件驱动与窗口侧重注入调度的测试读口：handler 供夹具把本监听与业务域在同一目录上的监听区分开 */
+    hotWatch: () => ({ dir: HERE, handler: onAsset, active: !!assetWatch, pending: !!assetWatchTimer,
+      schedules: Array.from(hotReloadByWc.entries()).map(([id, st]) => ({ id, asking: st.asking, deferred: st.deferred, waiting: !!st.timer })) }),
+    injectOverlayHot, hotAssetsChanged,
     initPetLibrary, petLibraryState: () => (petLibrary ? petLibrary.status() : null),   // v554：宠物素材库装配与状态测试入口
     disposeQuotaSubsystem,   // v258：退出清理测试入口（watcher 关闭断言）
     quotaWatcherCount: () => quotaWatchers.length,
@@ -4569,6 +4841,13 @@ function disposePluginOnQuit() {
   if (typeof petLibrary !== "undefined" && petLibrary) { try { petLibrary.disposeAll(); } catch (e) { } petLibrary = null; }   // v554：在途下载中止、锁与临时目录按模块自身规则收尾
   if (pendingZipWatcher) { try { pendingZipWatcher.close(); } catch (e) { } pendingZipWatcher = null; }
   if (pendingZipTimer) { clearInterval(pendingZipTimer); pendingZipTimer = null; }
+  /* 3.0 事件驱动监听（就绪目录、运行目录热资产）与在途的热更新调度随退出撤销。这几个是文件前部的 loader 级状态：
+   * 本函数会被 account-hub 等切片夹具单独搬走（上面 sysmonSync 同款），一律 typeof 守卫。 */
+  if (typeof readyWatchTimer !== "undefined" && readyWatchTimer) { clearTimeout(readyWatchTimer); readyWatchTimer = null; }
+  if (typeof readyWatch !== "undefined" && readyWatch) { try { readyWatch.close(); } catch (e) { } readyWatch = null; }
+  if (typeof assetWatchTimer !== "undefined" && assetWatchTimer) { clearTimeout(assetWatchTimer); assetWatchTimer = null; }
+  if (typeof assetWatch !== "undefined" && assetWatch) { try { assetWatch.close(); } catch (e) { } assetWatch = null; }
+  if (typeof hotReloadByWc !== "undefined" && hotReloadByWc) { for (const id of Array.from(hotReloadByWc.keys())) hotReloadForgetWc(id); }   // IME 延后／看门狗定时器随退出撤销
   if (typeof mainRuntime !== "undefined" && mainRuntime) mainRuntime.shutdown();   // 主进程业务域（git 等）：定时器、watcher、子进程随代际作用域一并释放
 }
 app.on("before-quit", () => {

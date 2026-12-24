@@ -32,8 +32,8 @@ function visibility() {
 }
 
 /* ---------- 排新工作的定时器（经作用域门控）----------
- * 本域有五只「排新工作」的定时器：补拉（retry）、db 事件节流（db）、常驻重启（restart）、常驻空闲回收（idle）、
- * watcher 重挂（watch）。它们一律经 armSlot 排在作用域的门控定时器上并统一记到期时刻，原因是排水：监督核换代事务
+ * 本域有六只「排新工作」的定时器：补拉（retry）、db 事件节流（db）、常驻重启（restart）、常驻空闲回收（idle）、
+ * watcher 重挂（watch）、常驻预热换新的退避重试（upgrade）。它们一律经 armSlot 排在作用域的门控定时器上并统一记到期时刻，原因是排水：监督核换代事务
  * 先等本代在途操作排空（quiesce），其间门控定时器到点不会被触发（见 main-supervisor.cjs 的 scope.setTimeout）。
  * 若照旧散落成变量，排水期到点的那只被静默丢掉，而变量里还留着句柄——db 节流那只一旦这样，之后每个 db 事件都被
  * 当成「本突发已排程」挡掉，刷新链从此哑掉。所以：排水开始时把还欠着的定时器收进欠账（清句柄、留到期时刻），排水中
@@ -43,7 +43,8 @@ const slotDb = { due: 0, timer: 0, fn: fireDbEvent, unref: true };
 const slotRestart = { due: 0, timer: 0, fn: startResident };
 const slotIdle = { due: 0, timer: 0, fn: () => stopResident() };
 const slotWatch = { due: 0, timer: 0, fn: watchDb };
-const SLOTS = [slotRetry, slotDb, slotRestart, slotIdle, slotWatch];
+const slotUpgrade = { due: 0, timer: 0, fn: retryUpgrade, unref: true };
+const SLOTS = [slotRetry, slotDb, slotRestart, slotIdle, slotWatch, slotUpgrade];
 let draining = false;   // 排水中：监督核的换代事务在等本代在途操作
 let disposed = false;   // 本代已释放：迟到的回调只收尾自己，不再排新工作
 function armSlot(s, ms) {
@@ -438,9 +439,28 @@ function onWindowsGone() {   // 内核 hook：末窗关闭——撤补拉定时�
 }
 
 /* ---------- 常驻查询进程（v8）：zusage.py serve，stdin 请求行 / stdout 响应行 ---------- */
-let pyRes = null;        // { proc, buf, waiters: [fn], born }
+let pyRes = null;        // 在用常驻实例：{ proc, buf, waiters: [fn], born, epoch }
 let pyFail = 0;          // 启动 30s 内退出次数（>=3 判不稳定，回退一次性 spawn）
 let pyBackoff = 1000;
+/* ---------- 全面热更新 3.0（specs/hot-update-3.md §S4）：预热换新与纪元隔离 ----------
+ * 闭包文件变了不再直接杀旧起新：只读的快照查询允许短时双实例——先起候选、把最近一次请求重放给它预热，
+ * 候选回出第一帧合法 JSON 才切换路由；旧实例在途请求自然结算（结果按纪元丢弃，不覆盖新实例）、排空后回收。
+ * 候选失败就释放它、旧实例继续服务（退避后下一拍再试，连失败三次退回串行重启）。内存受限、刚失败过、
+ * 没有可重放的请求（没有旧实例）时走串行：停旧起新，缓存随新进程重建。
+ * epoch：每起一个进程 +1。一笔请求记下它属于哪个纪元；结算时纪元不是当前在用实例的一律不落缓存、不进
+ * 补推基线、不通告——旧实例的迟到帧永远覆盖不了新实例的结果。 */
+let pyCand = null;        // 预热中的候选：{ state, timer, changed }
+let pyCandFail = 0;       // 候选连续失败次数（与在用实例的 pyFail 分开记：候选不稳不该拖垮还在服务的旧实例）
+let pyCandBackoff = 1000; // 候选失败后重试预热换新的退避
+const PY_CAND_TRIES = 3;  // 候选连败到这个次数就退回串行重启
+let pyEpochSeq = 0;       // 常驻实例纪元（进程内单调）
+let pyLastRequest = null; // 最近一次发给常驻的请求行（不带 since）：预热候选时重放
+let pyClosure = null;     // 部署工具登记的常驻闭包 { mtime, files }；没有登记时沿用只盯入口与价表的旧口径
+let pyClosureStamps = null;   // 闭包各文件上次的 mtime（0 = 未部署）；闭包清单变化后重记，不拿旧 stamp 误判
+/* 没有登记时的缺省监视面（＝3.0 之前的旧行为：只盯入口与价表）；与两处「闭包全名单」不是一回事——
+   PYC_WARM_TARGETS 与 zusage.py 的 _SERVE_READY_DEFAULT 是「常驻进程实际会导入的本地模块」（预热与 ready 记录按它算）。
+   部署工具写过 py-closure.json 之后监视面就是登记的那份全名单。 */
+const PY_CLOSURE_DEFAULT = ["zusage.py", "token_pricing.py"];
 function residentAllowed() {
   return !isShuttingDown() && readCfgCached().resident !== false && pyFail < 3 && hasWindows();
 }
@@ -449,6 +469,15 @@ function killChild(proc) { try { proc.kill(); scope.releaseChild(proc); } catch 
 function stopResident(restart = false) {
   cancelSlot(slotRestart);
   cancelSlot(slotIdle);
+  cancelSlot(slotUpgrade);
+  if (pyCand) {   // 预热中的候选一并收掉（退出／排水／配置关闭／回退串行）
+    const cand = pyCand.state;
+    clearTimeout(pyCand.timer);
+    pyCand = null;
+    cand.intentional = true;
+    try { killChild(cand.proc); } catch (e) { }
+    cand.finish();
+  }
   const state = pyRes;
   if (!state) return;
   state.intentional = true;
@@ -510,15 +539,20 @@ function warmPyc(pa) {
 }
 function startResident() {
   if (pyRes || draining || disposed || !residentAllowed()) return;
+  const state = spawnResident();
+  if (state) { pyRes = state; notePyState("resident"); }
+}
+/* 起一个常驻进程（不接管路由）：在用实例与预热候选共用；返回它的状态对象，起不来返回 null。 */
+function spawnResident() {
   let proc;
   const pa = pythonArgv();
   warmPyc(pa);
   try { proc = spawn(pa.exe, pa.pre.concat(["-B", "-m", "zusage", "serve"]), { windowsHide: true, cwd: kernelDir(ZUSAGE) }); }
-  catch (e) { LOG("resident spawn failed:", e.message); reprobePython("resident-spawn-throw"); pyFail++; return; }
+  catch (e) { LOG("resident spawn failed:", e.message); reprobePython("resident-spawn-throw"); pyFail++; notePyState("spawn-failed"); return null; }
   proc.on("error", (e) => { reprobePython("resident-spawn-error:" + (e.code || e.message)); });
-  const state = { proc, buf: "", waiters: [], born: Date.now(), finished: false, intentional: false, restart: false, pyEpoch: pa.epoch, errHead: "" };
-  pyRes = state;
-  LOG("resident python starting");
+  const state = { proc, buf: "", waiters: [], born: Date.now(), finished: false, intentional: false, restart: false, pyEpoch: pa.epoch,
+    errHead: "", epoch: ++pyEpochSeq, retireWhenIdle: false };
+  LOG("resident python starting (epoch " + state.epoch + ")");
   /* 资源中心：登记自有常驻子进程——只记 pid 与出生
    * 时刻，不记命令行；中继由 sysmon-client.cjs 提供，采样器未部署时 undefined 零开销直通。 */
   const resmonRelay = globalThis.__zusageResmon;
@@ -526,22 +560,34 @@ function startResident() {
   state.finish = () => {
     if (state.finished) return;
     state.finished = true;
+    const wasServing = pyRes === state;   // 在用实例；否则是预热候选或已退役的旧实例
+    if (pyCand && pyCand.state === state) { clearTimeout(pyCand.timer); pyCand = null; }
     if (resmonRelay && typeof resmonRelay.untrack === "function" && proc.pid > 0) { try { resmonRelay.untrack(proc.pid); } catch (e) { } }
-    if (pyRes === state) pyRes = null;
-    cancelSlot(slotIdle);
+    if (wasServing) { pyRes = null; cancelSlot(slotIdle); }
     const pending = state.waiters;
     state.waiters = [];
-    pending.forEach((w) => w(null));
+    pending.forEach((w) => w(null, wasServing));   // 空结算带上「结算时它是不是在用实例」：在用的没了是真失败，已退役的被回收是过期
     if (state.intentional) {
-      if (state.restart && residentAllowed()) {
+      if (wasServing) notePyState("stopped");
+      if (wasServing && state.restart && residentAllowed()) {
         if (desktopHidden()) desktopDirty = true;
         else armSlot(slotRestart, 0);
       }
       return;
     }
+    if (!wasServing) {   // 候选（或已退役的旧实例）自己退了：它不是在用实例——不安排重启、不动 pyFail，旧实例继续服务
+      LOG("resident python " + (state.intentional ? "old instance closed" : "candidate exited early") + (state.errHead ? "; stderr: " + state.errHead : ""));
+      if (!state.intentional && !disposed && !draining) scheduleUpgradeRetry();   // 候选没等到第一帧就没了：退避后重试
+      return;
+    }
     if (Date.now() - state.born < 30000) {
       pyFail++;
-      if (pyFail >= 3) { LOG("resident unstable (3 early exits), fallback to one-shot spawn" + (state.errHead ? "; stderr: " + state.errHead : "")); return; }
+      if (pyFail >= 3) {
+        LOG("resident unstable (3 early exits), fallback to one-shot spawn" + (state.errHead ? "; stderr: " + state.errHead : ""));
+        notePyState("fallback");
+        return;
+      }
+      notePyState("exit");
       if (residentAllowed()) {
         if (desktopHidden()) desktopDirty = true;
         else armSlot(slotRestart, pyBackoff);
@@ -550,6 +596,7 @@ function startResident() {
     } else {
       pyFail = 0;
       pyBackoff = 1000;
+      notePyState("exit-stable");   // 活过了不稳定窗才退：不是新字节的问题
       if (residentAllowed()) {
         if (desktopHidden()) desktopDirty = true;
         else armSlot(slotRestart, 0);
@@ -582,14 +629,99 @@ function startResident() {
       let payload = null;
       try { payload = JSON.parse(line); } catch (e) { }
       w(payload);
+      if (state.retireWhenIdle && !state.waiters.length && !state.finished) retireResidentNow(state);   // 已退役：最后一笔在途结算完就回收
     }
   });
   proc.stderr.on("data", (d) => { if (!state.errHead) state.errHead = String(d).trim().slice(0, 200); });   // 只留首段：进程起不来时它是唯一的线索（例：环境里有 PYTHONSAFEPATH 时内核报 No module named zusage）
   armResidentIdle();
-  /* 进程级错误处理在 startResident 体内统一走 fail/close（state.finish 带退避重启与
+  /* 进程级错误处理在 spawnResident 体内统一走 fail/close（state.finish 带退避重启与
    * intentional 标记），main 侧旧版分段处理不再需要 */
+  return state;
 }
-function killResidentForUpgrade() { stopResident(true); }
+function killResidentForUpgrade() { stopResident(true); }   // 串行换新：停旧起新（缓存随新进程重建）
+/* 已退役的旧实例：在途请求都结算了，现在回收。 */
+function retireResidentNow(state) {
+  state.intentional = true;
+  try { killChild(state.proc); } catch (e) { }
+  state.finish();
+}
+/* 闭包热更的入口：优先预热换新，条件不满足退回串行。changed 是变了的那个文件名。 */
+function upgradeResident(changed) {
+  const old = pyRes;
+  /* 预热的条件：旧实例在、有最近一次请求可重放、候选没有连败到上限、没有别的候选在预热、
+     内存没被约束（V8 的 constrainedMemory 在有上限时返回上限字节，没有返回 0）。任一不满足走串行。 */
+  let constrained = 0;
+  try { constrained = typeof process.constrainedMemory === "function" ? Number(process.constrainedMemory()) || 0 : 0; } catch (e) { constrained = 0; }
+  const roomy = !constrained || constrained > 512 * 1024 * 1024;
+  if (!(old && !old.finished && pyLastRequest && pyCandFail < PY_CAND_TRIES && !pyCand && roomy
+        && !draining && !disposed && residentAllowed())) {
+    killResidentForUpgrade();
+    return;
+  }
+  cancelSlot(slotUpgrade);
+  const cand = spawnResident();
+  if (!cand) { killResidentForUpgrade(); return; }
+  const timer = opTimeout(() => candidateFailed(cand, "warmup timeout"), Math.max(15000, lastQueryMs * 2));
+  pyCand = { state: cand, timer, changed };
+  pyLastChanged = changed;
+  LOG("resident python warming a replacement for " + changed);
+  cand.waiters.push((payload) => {
+    /* 候选的第一帧：得是本泵读得懂的统计快照才切换——对象、不带 error、recent 是数组（两套宿主的快照帧都带它）。
+       坏帧／error 载荷／别的协议的行（性能实例的 zusage_stale、握手帧、数组）按候选失败处理，旧实例继续：
+       切给一个读不懂的实例，等于把零值当成功推出去，还把还在服务的旧实例一起退掉 */
+    if (!pyCand || pyCand.state !== cand) return;
+    clearTimeout(timer);
+    pyCand = null;
+    if (!payload || typeof payload !== "object" || Array.isArray(payload) || payload.error) { candidateFailed(cand, payload && payload.error ? "error frame: " + String(payload.error).slice(0, 80) : "bad first frame"); return; }
+    if (!Array.isArray(payload.recent)) { candidateFailed(cand, "incompatible first frame: " + (Object.keys(payload).slice(0, 6).join(",") || "(empty)") + " (proto " + (payload.proto === undefined ? "-" : payload.proto) + ")"); return; }
+    pyRes = cand;
+    pyCandFail = 0;
+    pyCandBackoff = 1000;
+    notePyState("replaced");
+    /* 语义可能变了：旧内核的块缓存作废。预热这一帧是新内核对同一请求给的全量帧，按它的 rev 重建缓存并
+       成为补推基线（不推送：下一笔真实请求自会推）——之后的 since 只认新内核发过的 rev。 */
+    revCache = null;
+    try { const req = JSON.parse(pyLastRequest); revMergeInto(payload, revReqKey(req), null); } catch (e) { revCache = null; }
+    lastGoodPayload = payload;
+    LOG("resident python replaced by warmed instance (epoch " + cand.epoch + ", was " + old.epoch + ")");
+    old.intentional = true;
+    if (!old.waiters.length) { retireResidentNow(old); return; }
+    old.retireWhenIdle = true;   // 还有在途请求：等它们各自结算（每笔自带超时哨兵）再回收
+    opTimeout(() => { if (!old.finished) { LOG("resident python old instance drain timeout, killing"); retireResidentNow(old); } },
+      Math.max(15000, lastQueryMs * 2) + 1000);
+  });
+  try {
+    cand.proc.stdin.write(pyLastRequest + "\n", (error) => { if (error && !cand.finished) candidateFailed(cand, "write failed: " + error.message); });
+  } catch (e) { candidateFailed(cand, "write threw: " + e.message); }
+}
+/* 候选失败：释放它，旧实例继续服务；退避后再试预热换新，连败到 PY_CAND_TRIES 次退回串行重启
+   （停旧起新：新内核若真起不来，走的是在用实例自己的崩溃退避与一次性 spawn 回退，旧实例的稳定不被候选拖累）。 */
+function candidateFailed(cand, why) {
+  if (pyCand && pyCand.state === cand) { clearTimeout(pyCand.timer); pyCand = null; }
+  if (cand.finished && cand.intentional) return;
+  LOG("resident python candidate failed: " + why);
+  cand.intentional = true;
+  try { killChild(cand.proc); } catch (e) { }
+  cand.finish();
+  scheduleUpgradeRetry();
+}
+function scheduleUpgradeRetry() {
+  pyCandFail++;
+  if (pyCandFail >= PY_CAND_TRIES) {
+    pyCandFail = 0;
+    LOG("resident python replacement failed " + PY_CAND_TRIES + " times, falling back to a serial restart");
+    notePyState("candidate-exhausted");
+    if (pyRes && !pyRes.finished) killResidentForUpgrade();
+    return;
+  }
+  armSlot(slotUpgrade, pyCandBackoff);
+  pyCandBackoff = Math.min(pyCandBackoff * 2, 30000);
+}
+let pyLastChanged = null;   // 最近一次触发换新的文件：候选失败后 slotUpgrade 到点按它重试
+function retryUpgrade() {
+  if (!pyRes || pyRes.finished || pyCand || !pyLastChanged || draining || disposed || !residentAllowed()) return;
+  upgradeResident(pyLastChanged);   // 不满足预热条件时它自己会退回串行，不会空转
+}
 
 /* 内核启动方式（2026-12-12）：模块方式 `python -B -m zusage <子命令>…`，工作目录＝内核所在目录（兄弟模块
    token_pricing 等靠它才找得到）。脚本方式 `python zusage.py …` 对主脚本从不用字节码缓存——每次现场编译
@@ -598,6 +730,23 @@ function killResidentForUpgrade() { stopResident(true); }
 function kernelDir(file) {
   const i = Math.max(String(file).lastIndexOf("/"), String(file).lastIndexOf("\\"));
   return i > 0 ? String(file).slice(0, i) : ".";
+}
+/* 3.0（specs/hot-update-3.md §S4／T04）：常驻状态记录 <内核目录>/.main-gen/py-state.json。只在转折点写（在用实例换人、
+ * 早退、回退一次性查询、候选失败、停掉），不是心跳。部署工具据此判定「新字节起来的常驻是不是又连着崩了」：服务自己的
+ * ready 记录只证明某个进程加载了什么，证明不了它起来之后活没活。原子写；写不成一律吞掉（不让取证拖累泵）。 */
+function notePyState(reason) {
+  try {
+    const sep = String(ZUSAGE).indexOf("\\") >= 0 ? "\\" : "/";
+    const gen = kernelDir(ZUSAGE) + sep + ".main-gen";
+    const serving = pyRes && !pyRes.finished ? pyRes : null;
+    const row = { schema: 1, at: Date.now(), reason, epoch: pyEpochSeq, pid: serving && serving.proc && serving.proc.pid > 0 ? serving.proc.pid : null,
+      resident: !!serving, mode: pyFail >= 3 ? "oneshot" : "resident", failures: pyFail, candidateFails: pyCandFail,
+      error: statsError && statsError.message ? String(statsError.message).slice(0, 160) : null };
+    fs.mkdirSync(gen, { recursive: true });
+    const tmp = gen + sep + ".py-state.json." + process.pid + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(row));
+    fs.renameSync(tmp, gen + sep + "py-state.json");
+  } catch (e) { }
 }
 /* 统一查询入口：resident 可用走 JSON 行协议（scopes 路由请求），否则一次性 spawn。
  * 每笔请求只结算一次；error 载荷转 pendingSids 由远端重试链兜底。 */
@@ -610,12 +759,19 @@ function runQuery(request) {
    * 回填省略块再进 lastGoodPayload / 推送，两处拿到的都是完整帧。 */
   const reqKey = revReqKey(request);
   const sinceSent = revSinceFor(request);
-  const done = (payload, cancelled) => {
+  const done = (payload, cancelled, epoch, wasServing) => {
     if (settled) return;
     settled = true;
     busy = false;
-    if (payload && typeof payload === "object" && !payload.error) revMergeInto(payload, reqKey, sinceSent);
-    heavyMergeInto(payload);   // issue #1049：省略的重块先回填，再进 lastGoodPayload / 推送
+    /* 3.0 纪元隔离：出这一帧的实例此刻已不是在用实例（预热换新后旧实例的迟到帧；或接任者随后就崩了、还没有
+       新的接任者）——照常结算、不作失败通告，但不落缓存、不进补推基线、不推送：已退役实例的帧永远覆盖不了别人。
+       空结算（实例没了）分两种：结算时它还是在使用实例（崩溃／超时被杀）——这是真正的查询失败，照旧通告；
+      结算时它早已退役（预热换新后被回收）——按过期处理。 */
+    const stale = epoch === undefined ? false
+      : payload ? !(pyRes && pyRes.epoch === epoch)   /* 有帧：出这一帧的实例此刻不是在用实例（接任者在服务，或随后就崩了还没有新的） */
+                : wasServing === false;               /* 空结算（实例没了）：它结算前就已不是在用实例——已退役的旧实例被回收 */
+    if (!stale && payload && typeof payload === "object" && !payload.error) revMergeInto(payload, reqKey, sinceSent);
+    if (!stale) heavyMergeInto(payload);   // issue #1049：省略的重块先回填，再进 lastGoodPayload / 推送（已退役实例的帧不回填：3.0 纪元隔离）
     /* 规则 16：记录本帧实耗与结算时刻，供 maybeSpawn 做慢帧冷却。
      * 大库/长会话单帧可能远慢于 activity_min_ms：限频若只从「发起」起算，慢帧结算瞬间间隔
      * 已满，下一帧零间隔紧接着发出，serve 连续执行把单核占满（占空比 ≈100%）。上限 15s
@@ -625,6 +781,12 @@ function runQuery(request) {
     /* 本地标记与耗时、结算时刻同门：墙钟回拨（spent < 0）的帧三者一并不记，免得拿上一帧的耗时配这一帧的标记 */
     if (spent >= 0) { lastQueryMs = Math.min(15000, spent); lastDoneAt = nowDone; lastQueryLocal = isLocalRequest(request); }
     const keys = requestKeys(request);
+    if (stale) {
+      /* 被丢弃的这一帧不白丢：可见就安排一次补拍（由在用的新实例出帧），隐藏记脏等回可见 */
+      if (hasWindows()) { if (desktopHidden()) desktopDirty = true; else armSlot(slotRetry, 300); }
+      checkIdle();
+      return;
+    }
     if (payload && !payload.error) {
       statsError = null;
       /* 成功帧无条件成为补推基线（没有窗口时不推送）：否则上一份带 stats_error 的通告帧会在
@@ -661,8 +823,10 @@ function runQuery(request) {
     if (pyRes && pyRes.proc.stdin.writable) {
       cancelSlot(slotIdle);
       const state = pyRes;
+      const epoch = state.epoch;   // 3.0：这笔请求属于这个常驻实例
+      pyLastRequest = line;        // 最近一次请求（不带 since）：闭包热更时重放给候选预热
       let timedOut = false;   // 超时哨兵杀进程属于查询失败（与有意重启区分），结算时仍要通告
-      const waiter = (payload) => { clearTimeout(timer); done(payload, !payload && !timedOut && statsStopIntentional); };
+      const waiter = (payload, wasServing) => { clearTimeout(timer); done(payload, !payload && !timedOut && statsStopIntentional, epoch, wasServing); };
       /* 规则 16：慢帧场景下 15s 硬超时会杀掉仍在正常计算（但更慢）的常驻进程，
        * 连带丢掉全部内存缓存、下一帧从冷启动重来（8,237 条消息的会话可达此量级）。
        * 放宽到 max(15s, 2×上帧耗时)；lastQueryMs 封顶 15s，故上限实为 30s；快帧时仍是原 15000ms。 */
@@ -953,27 +1117,51 @@ function watchDb() {
 /* zusage.py / token_pricing.py 的 mtime 轮询（原在内核 hotTickBody 里的泵那一半）：两个脚本被常驻进程 import，
  * 驻内存的是旧代码，mtime 变了就重启常驻进程；token_pricing.py 未部署（旧运行目录）时记 0，随 zusage.py 重启自然加载。 */
 let overlayMtimeKnown = false;
-let zusageMtime = 0;
-let pricingMtime = 0;
+/* 常驻闭包：部署工具（scripts/deploy_hot.py）在落地 .py 后把入口的本地依赖闭包登记在
+ * <内核目录>/.main-gen/py-closure.json；这里盯闭包里的每个文件，改 usage_stats.py、token_pricing.py
+ * 不再需要连带 touch 入口。没有登记（旧部署工具）时沿用旧口径：只盯 zusage.py 与 token_pricing.py。
+ * 清单本身变了（闭包新增了文件）就重记一遍 stamp，不拿旧 stamp 误判成「变了」。 */
+function pyClosureFiles() {
+  const dir = kernelDir(ZUSAGE);
+  const sep = String(ZUSAGE).indexOf("\\") >= 0 ? "\\" : "/";
+  try {
+    const m = fs.statSync(dir + sep + ".main-gen" + sep + "py-closure.json").mtimeMs;
+    if (!pyClosure || pyClosure.mtime !== m) {
+      const data = JSON.parse(fs.readFileSync(dir + sep + ".main-gen" + sep + "py-closure.json", "utf8"));
+      const files = data && Array.isArray(data.files)
+        ? data.files.filter((n) => typeof n === "string" && /^[A-Za-z0-9_.-]+\.py$/.test(n)) : [];
+      pyClosure = { mtime: m, files: files.length ? Array.from(new Set(files)) : PY_CLOSURE_DEFAULT.slice() };
+      pyClosureStamps = null;
+    }
+  } catch (e) {
+    if (!pyClosure) pyClosure = { mtime: 0, files: PY_CLOSURE_DEFAULT.slice() };
+  }
+  return pyClosure.files;
+}
 function checkScriptMtime() {   // 内核 hotTickBody 每拍经 pumpSync("checkScriptMtime") 调用
   try {
-    const m = fs.statSync(ZUSAGE).mtimeMs;
-    if (overlayMtimeKnown && m !== zusageMtime && pyRes) {
-      LOG("zusage.py changed, restarting resident python");
-      killResidentForUpgrade();
+    const dir = kernelDir(ZUSAGE);
+    const sep = String(ZUSAGE).indexOf("\\") >= 0 ? "\\" : "/";
+    const stamps = {};
+    let changed = null;
+    for (const name of pyClosureFiles()) {
+      let m = 0;
+      try { m = fs.statSync(dir + sep + name).mtimeMs; } catch (e) { m = 0; }   // 未部署（旧运行目录）：记 0，随入口重启自然加载
+      stamps[name] = m;
+      if (overlayMtimeKnown && pyClosureStamps && pyClosureStamps[name] && m && m !== pyClosureStamps[name]) changed = changed || name;
     }
-    zusageMtime = m;
-    // v202：token_pricing.py 被 zusage.py import（常驻进程驻内存旧代码），同款热重启
-    try {
-      const pm = fs.statSync(path.join(path.dirname(ZUSAGE), "token_pricing.py")).mtimeMs;
-      if (overlayMtimeKnown && pricingMtime !== 0 && pm !== pricingMtime && pyRes) {
-        LOG("token_pricing.py changed, restarting resident python");
-        killResidentForUpgrade();
-      }
-      pricingMtime = pm;
-    } catch (e2) {
-      pricingMtime = 0;   // 文件未部署（旧运行目录）：随 zusage.py 重启自然加载
+    if (changed && pyRes) {
+      LOG(changed + " changed, upgrading resident python");
+      upgradeResident(changed);
+    } else if (changed && !pyRes && pyFail >= 3) {
+      /* 一次性回退中闭包又变了（回滚或修复）：上一轮的不稳定判定属于旧字节，清掉重试。不清的话常驻永远回不来
+       * （residentAllowed 看 pyFail），回滚到好字节也只能停在一次性查询上。坏字节重试失败会再次落回一次性回退。 */
+      pyFail = 0;
+      pyBackoff = 1000;
+      notePyState("closure-changed");
+      if (residentAllowed()) { LOG(changed + " changed, restarting resident python after one-shot fallback"); startResident(); }
     }
+    pyClosureStamps = stamps;
     overlayMtimeKnown = true;
   } catch (e) { }
 }
@@ -1011,8 +1199,9 @@ function noteStatsError(payload) {
 /* ---------- 测试接缝与跨代交接 ---------- */
 function state() {   // 内核测试接缝（__zusageTest.statsState）经稳定路由取：在途标记、去重键、远端表、常驻进程句柄与排程中的定时器
   return { busy, collectingWants, wakePending, pushCount, diagBootPending, pyRes, pyFail, pyBackoff, lastGoodPayload, statsError, statsStopIntentional,
-      lastRequest, lastWants, lastStamp, lastSourceStamp, lastHadRemote, lastSpawn, lastQueryMs, lastDoneAt, lastQueryLocal, wantsCacheAt, revCache, desktopDirty,
-      heavyCache, heavyCapByWc, heavySentByWc, lastFrameBytes,
+    pyCand, pyEpoch: pyEpochSeq, pyClosure: pyClosure ? pyClosure.files.slice() : null, pyLastRequest,
+    lastRequest, lastWants, lastStamp, lastSourceStamp, lastHadRemote, lastSpawn, lastQueryMs, lastDoneAt, lastQueryLocal, wantsCacheAt, revCache, desktopDirty,
+    heavyCache, heavyCapByWc, heavySentByWc, lastFrameBytes,
     remoteSids, pendingSids, targetByIdentity, dbWatcher, draining, disposed, residentIdleMs: RESIDENT_IDLE_MS,
     pending: { retry: !!slotRetry.due, db: !!slotDb.due, restart: !!slotRestart.due, idle: !!slotIdle.due, watch: !!slotWatch.due },
     timers: { db: slotDb.timer, retry: slotRetry.timer, restart: slotRestart.timer, idle: slotIdle.timer, watch: slotWatch.timer } };

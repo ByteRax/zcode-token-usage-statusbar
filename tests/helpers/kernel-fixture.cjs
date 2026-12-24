@@ -46,7 +46,8 @@ function harness(t, opts = {}) {
     saves: [], dialogs: [], dialogResponse: undefined,   // enhance 域：供应商保存子进程（回调按需挂住）、原生确认框（缺省点「继续」）
     configHeld: [],   // quota-detail 域：按需挂住的配置事务（opts.holdConfig）
     sysmonModule: opts.sysmonModule || null,   // sysmon 域：采样器模块替身（缺省缺席 = 热模块未部署；用例可换成新版或置回 null）
-    domains: Object.fromEntries(DOMAIN_FILES.map((n) => [path.join(RT, n), (opts.domains || {})[n] === undefined ? mainRuntime.readRuntimeModule(n) : opts.domains[n]])) };
+    domains: Object.fromEntries(DOMAIN_FILES.map((n) => [path.join(RT, n), (opts.domains || {})[n] === undefined ? mainRuntime.readRuntimeModule(n) : opts.domains[n]])),
+    overlay: opts.overlay === undefined ? null : opts.overlay };   // 渲染端资产：用例可换成新版（缺省 null ＝ 运行目录里没有 overlay.js，读到 ENOENT）。3.0 起字节没变只变 mtime 不重载，要触发热更得换内容
   const dirPaths = new Set(["/fixture/repo", "/fixture/repo/.git", "/fixture/parent", "/fixture/parent/a"]);
   const enoent = (p) => Object.assign(new Error("ENOENT: " + p), { code: "ENOENT" });
   let id = 0, configMtime = 1, fdSeq = 100;
@@ -61,6 +62,7 @@ function harness(t, opts = {}) {
       const key = String(file);
       if (key === path.join(RT, "config.json")) return state.config;
       if (key === DOMAIN) return state.domain;
+      if (key === path.join(RT, "overlay.js") && state.overlay !== null) return state.overlay;
       if (state.domains[key] !== undefined && state.domains[key] !== null) return state.domains[key];
       if (files.has(key)) return files.get(key);
       throw enoent(key);   // 与真实 fs 一致：不存在的文件抛 ENOENT（监督核据此判定「没有清单」）

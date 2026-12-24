@@ -90,7 +90,11 @@ function runFile(command, args, options, input, onSpawn) {
       try { data = JSON.parse(stdout); } catch (e) { }
       if (error) {
         const detail = data && data.diagnostics && data.diagnostics.map((d) => d.message).join("; ");
-        reject(new Error(detail || String(stderr || error.message).trim().slice(0, 1000)));
+        /* 失败的回执原样挂在错误上（stdout／stderr／退出码）：有的助手以非零退出报告「可处理的结论」
+           （runtime_lock --update-config 的修订冲突），调用方要读它的 JSON，而不是只看到「命令失败」。 */
+        const failure = new Error(detail || String(stderr || error.message).trim().slice(0, 1000));
+        failure.stdout = stdout; failure.stderr = stderr; failure.exitCode = error.code;
+        reject(failure);
       } else if (!data) reject(new Error("插件管理器没有返回有效 JSON"));
       else resolve(data);
     });
@@ -106,16 +110,38 @@ function runFile(command, args, options, input, onSpawn) {
 // Example: updateConfig(HERE, {}, py, undefined, { mobile_relay: { enabled } }).
 // python 兼容两种形态：旧字符串（兼容旧主桥调用方），或 {exe, pre} —— 主桥统一解析器在
 // py -3 这类带前缀 argv 的候选上必须能展开前缀。
-async function updateConfig(runtime, changes, python, defaults, merge) {
+/* expect（全面热更新 3.0）：{顶层键: 调用方读到的那份值}，交给锁内核对——期间别的窗口写过就回
+   revision_conflict（抛出的 Error 带 .code 与 .keys），调用方按最新配置重算后再提交，不盖掉对方的改动。
+   回执里的 revision 是写后配置的内容修订号（旧版 runtime_lock.py 不带它时为 undefined）。 */
+async function updateConfig(runtime, changes, python, defaults, merge, expect) {
   const argv = python && typeof python === "object" && python !== null
     ? [].concat(Array.isArray(python.pre) ? python.pre : [], [path.join(__dirname, "runtime_lock.py"), "--update-config", runtime])
     : [path.join(__dirname, "runtime_lock.py"), "--update-config", runtime];
   const command = python && typeof python === "object" && python !== null ? python.exe : python;
-  const result = await runFile(command, argv, {
-    windowsHide: true, timeout: 15000, maxBuffer: 1024 * 1024,
-  }, JSON.stringify({ changes, defaults, merge }));
+  const payload = { changes, defaults, merge };
+  if (expect !== undefined && expect !== null) payload.expect = expect;
+  let result;
+  try {
+    result = await runFile(command, argv, {
+      windowsHide: true, timeout: 15000, maxBuffer: 1024 * 1024,
+    }, JSON.stringify(payload));
+  } catch (e) {
+    /* 修订冲突时 runtime_lock 以非零退出、stdout 仍是 JSON 回执：把它翻译成带 code 的错误，不当成「跑不成」 */
+    const conflict = e && typeof e.stdout === "string" ? parseConflict(e.stdout) : null;
+    if (conflict) throw Object.assign(new Error("revision_conflict: " + conflict.keys.join(",")), { code: "revision_conflict", keys: conflict.keys, revision: conflict.revision });
+    throw e;
+  }
+  if (result && result.ok === false && result.error === "revision_conflict") {
+    throw Object.assign(new Error("revision_conflict: " + (result.keys || []).join(",")), { code: "revision_conflict", keys: result.keys || [], revision: result.revision });
+  }
   if (result.ok !== true || typeof result.changed !== "boolean") throw new Error("配置更新没有返回有效确认");
   return result;
+}
+function parseConflict(text) {
+  try {
+    const row = JSON.parse(String(text).trim().split(/\r?\n/).pop());
+    return row && row.ok === false && row.error === "revision_conflict" ? row : null;
+  } catch (e) { return null; }
 }
 
 function readState(file, currentTime) {

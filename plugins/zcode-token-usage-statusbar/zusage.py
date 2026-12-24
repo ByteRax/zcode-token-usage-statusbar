@@ -14721,6 +14721,155 @@ def _perf_serve_handle(req):
     return buf.getvalue().strip(), (2 if rc else 0)
 
 
+# ---------- 全面热更新 3.0：常驻服务的内部 ready 记录（specs/hot-update-3.md §S4）----------
+# 主进程（domain-stats-pump.cjs）与部署工具（scripts/hot3.py）据此核对「常驻进程实际加载的是哪份字节」：
+# 真实 PID 变了只说明进程换过，加载摘要对上才算换成了目标版本。记录写在
+# <内核目录>/.main-gen/py-ready/<pid>-<nonce>.json；stdout 一个字都不多写，旧消费者零额外行。
+# 只在 <内核目录>/.main-gen 已经存在时才写（运行目录由监督核先建好；源码检出里跑 serve 或测试不落任何文件）。
+# 正常退出时删掉；被 kill（SIGTERM 不走 atexit）时留下的旧记录两处回收：每个新 serve 起进程时清掉 pid 已死的，
+# 部署工具读到 pid 已死的也顺手清。写不成（目录只读、盘满）静默跳过——取证面不能影响服务。
+# 闭包清单取部署工具写的 .main-gen/py-closure.json，没有就按内核实际导入的本地模块。
+_SERVE_READY_SCHEMA = 1
+_SERVE_READY_PROTO = 1
+_SERVE_READY_DEFAULT = ("zusage.py", "token_pricing.py", "usage_stats.py", "wb_usage.py")
+_serve_ready_path = None
+
+
+def _serve_closure():
+    """常驻进程加载的本地模块清单（内核目录下的相对文件名，含入口）。"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    names = list(_SERVE_READY_DEFAULT)
+    try:
+        with open(os.path.join(here, ".main-gen", "py-closure.json"), "rb") as f:
+            data = json.loads(f.read().decode("utf-8"))
+        files = data.get("files") if isinstance(data, dict) else None
+        if isinstance(files, list):
+            names = [n for n in files if isinstance(n, str) and n.endswith(".py") and os.path.basename(n) == n]
+    except (OSError, ValueError):
+        pass
+    if __file__ and os.path.basename(__file__) not in names:
+        names.insert(0, os.path.basename(__file__))
+    return here, names
+
+
+def _serve_pyc_state(here, name):
+    """字节码归属：__pycache__ 里按内容哈希校验的缓存是否就是这份源码编出来的（valid／stale／missing）。"""
+    try:
+        import importlib.util
+        import struct
+        src_path = os.path.join(here, name)
+        pyc_path = importlib.util.cache_from_source(src_path)
+        with open(pyc_path, "rb") as f:
+            magic, flags, held = struct.unpack("<4sI8s", f.read(16))
+        with open(src_path, "rb") as f:
+            data = f.read()
+        if flags != 0b11:
+            return "unchecked"
+        return "valid" if held == importlib.util.source_hash(data) else "stale"
+    except (OSError, ValueError, struct.error):
+        return "missing"
+
+
+def _serve_ready():
+    """写本进程的 ready 记录并登记退出清理；返回记录（失败返回 None，不抛）。"""
+    global _serve_ready_path
+    try:
+        import atexit
+        import secrets
+        here, names = _serve_closure()
+        files = {}
+        for name in names:
+            path = os.path.join(here, name)
+            if not os.path.isfile(path):
+                continue
+            with open(path, "rb") as f:
+                files[name] = hashlib.sha256(f.read()).hexdigest()
+        if os.path.basename(__file__) not in files:
+            return None   # 连入口的字节都读不到：不写半份记录
+        ready_dir = os.path.join(here, ".main-gen", "py-ready")
+        nonce = secrets.token_hex(8)
+        row = {"schema": _SERVE_READY_SCHEMA, "proto": _SERVE_READY_PROTO, "pid": os.getpid(), "nonce": nonce,
+               "at": time.time(), "files": files, "entry": os.path.basename(__file__),
+               "pyc": {name: _serve_pyc_state(here, name) for name in files},
+               "python": {"executable": sys.executable, "version": list(sys.version_info[:3]),
+                          "cache_tag": str(sys.implementation.cache_tag)},
+               "perf": "--perf" in sys.argv[1:]}
+        gen_dir = os.path.join(here, ".main-gen")
+        if not os.path.isdir(gen_dir):
+            return None   # 源码检出里跑 serve／测试：没有协议目录就不留文件
+        os.makedirs(ready_dir, exist_ok=True)
+        path = os.path.join(ready_dir, "%d-%s.json" % (os.getpid(), nonce))
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(row, f, ensure_ascii=False, separators=(",", ":"))
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        _serve_ready_path = path
+        try:
+            atexit.register(_serve_ready_done)
+        except Exception:
+            pass
+        try:
+            _serve_ready_prune(ready_dir)
+        except Exception:
+            pass
+        return row
+    except Exception:
+        return None
+
+
+_SERVE_READY_KEEP = 64
+
+
+def _serve_pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except Exception:
+        return True   # 没权限探测的进程按活着算：宁可多留一条记录，不删别人的
+    return True
+
+
+def _serve_ready_prune(ready_dir):
+    """回收旧 ready 记录：进程已不在的删掉；剩下的按修改时间只留最近 _SERVE_READY_KEEP 份。
+    只认 <pid>-<十六进制 nonce>.json 这个名字形状且内容读得出的——别的形态一律不碰。"""
+    mine = os.getpid()
+    rows = []
+    for name in os.listdir(ready_dir):
+        if not re.fullmatch(r"[0-9]+-[0-9a-f]{8,64}\.json", name):
+            continue
+        path = os.path.join(ready_dir, name)
+        if os.path.islink(path) or not os.path.isfile(path):
+            continue
+        pid = int(name.split("-", 1)[0])
+        if pid != mine and not _serve_pid_alive(pid):
+            os.unlink(path)
+            continue
+        try:
+            rows.append((os.path.getmtime(path), path))
+        except OSError:
+            pass
+    for _mtime, path in sorted(rows)[:-_SERVE_READY_KEEP]:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def _serve_ready_done():
+    """退出时删掉自己的 ready 记录（被 kill 时不会走到这里：读方按 pid 存活筛掉旧记录）。"""
+    global _serve_ready_path
+    path, _serve_ready_path = _serve_ready_path, None
+    if path:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
 def serve():
     """常驻查询服务（v8 泵配套）：省每次 ~60-100ms 的解释器启动+模块加载费。
     stdin 每行一个请求（空行 = 无强制会话），stdout 每行一个 JSON 快照。
@@ -14740,6 +14889,7 @@ def serve():
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
+    _serve_ready()   # 3.0：先落 ready 记录（文件，不动 stdout），再进请求循环
     # v202 价表/汇率 12h 定时同步（daemon 线程随本进程退出终止）；一次性 json 路径不启动。
     # 同步失败静默保留旧值，不拖垮快照链。
     if _pricing is not None:

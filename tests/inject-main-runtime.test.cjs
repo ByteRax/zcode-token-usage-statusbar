@@ -870,7 +870,8 @@ const MARKET2 = MARKET.replace(MARKET_WATCH, "const MARKET_WATCH_MS = 210;");   
 const MARKET_FILE = path.join(RT, "market-v4-config.json"), MARKET_LOCK = MARKET_FILE + ".lock";
 const marketGet = (wc, requestId) => wc.requests.push({ action: "market-config-get", requestId });
 const marketSet = (wc, requestId, patch) => wc.requests.push({ action: "market-config-set", requestId, patch });
-const marketWatches = (h) => h.watches.filter((w) => w.dir === RT);
+/* 3.0 起引导层自己也在运行目录上挂了一只热资产监听（fs.watch(HERE)）；这里只数本域的监听面，按处理器身份排除它 */
+const marketWatches = (h) => h.watches.filter((w) => w.dir === RT && w.fn !== h.api.hotWatch().handler);
 const marketFrames = (wc) => wc.stateFrames.filter((f) => f.marketSettings);
 
 test("[market-settings] the directory watcher is a generation resource: built at boot, rebuilt by the new generation, released with the old one and on quit", async (t) => {
@@ -2970,10 +2971,16 @@ test("[overlay] a hot reload (reload=true) always transfers, even for a document
   const w = overlayWindow(h);
   w.fire("dom-ready"); await h.flush();
   assert.equal(w.transfers.length, 1);
-  h.state.mtimes[path.join(RT, "overlay.js")] = 9;   // 资产 mtime 变了：热更节拍重注入
+  /* 全面热更新 3.0：字节没变只变 mtime（touch／同字节重写）不再重载；要触发热更得真的换了内容 */
+  h.state.mtimes[path.join(RT, "overlay.js")] = 9;
+  h.api.hotTickBody(); await h.flush();
+  assert.equal(w.transfers.length, 1, "字节没变只变 mtime：不重注入");
+  h.state.overlay = mainRuntime.readRuntimeModule("overlay.js") + "\nwindow.__zuHotReloadProbe = 2;\n";
+  h.state.mtimes[path.join(RT, "overlay.js")] = 10;   // 资产换了新内容：热更节拍重注入
   h.api.hotTickBody(); await h.flush();
   assert.equal(w.transfers.length, 2, "热更路径照旧传输");
   assert.ok(w.transfers[1].includes("__zusageDispose"), "热更带清理前缀");
+  assert.ok(w.transfers[1].includes("window.__zuHotReloadProbe = 2;"), "传的是新内容");
 });
 
 test("[theme] 按需交付：能力标记 protocol 2／hostApi 1／channel 真值，native 冷启动零主题执行，域缺席不下发标记", async (t) => {

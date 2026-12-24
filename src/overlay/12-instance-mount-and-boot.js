@@ -210,6 +210,9 @@
             csNativeStyleEl.className = "zu-native-caps-hide";
             (document.body || document.documentElement).appendChild(csNativeStyleEl);
           }
+          /* 3.0：节点上记下此刻在用的代际。整代卸载时只摘自己这一代的（disposeOverlay）——插件停用／卸载后，
+             不能被一条没人管的规则继续把宿主原生胶囊藏着；旧代清理晚于新代启动时也不会摘掉新代正在用的这份 */
+          try { csNativeStyleEl.setAttribute("data-zusage-caps-gen", String(MY_GEN)); } catch (eGen) { }
         }
         var rules = [];
         for (var i = 0; i < hide.length; i++) {
@@ -2551,8 +2554,116 @@
       tip.remove();
       excBubble.remove();
     }
+    /* 3.0 渲染端热更新状态迁移（U01）：元素在设置面板内的稳定定位——data 属性优先，其次面板内的 tag.class 链。
+     * 热更新是整条重注入（分片共享同一闭包，无法局部替换），上一代在卸载前导出、新代首个实例认领。 */
+    function zuUiPath(el) {
+      if (!el || el === panel || !(el.closest && panel.contains) || !panel.contains(el)) return null;
+      var key = el.getAttribute ? el.getAttribute("data-arc-key") : null;
+      if (key) return '[data-arc-key="' + key + '"]';
+      var sec = el.getAttribute ? el.getAttribute("data-sec") : null;
+      if (sec && el.classList && el.classList.contains("zu-navitem")) return '.zu-navitem[data-sec="' + sec + '"]';
+      var parts = [], cur = el;
+      while (cur && cur !== panel && cur.tagName) {
+        var parent = cur.parentElement;
+        var same = parent ? Array.prototype.filter.call(parent.children, function (c) { return c.tagName === cur.tagName; }) : [cur];
+        parts.unshift(cur.tagName.toLowerCase() + (cur.classList && cur.classList.length ? "." + cur.classList[0] : "") +
+          (same.length > 1 ? ":nth-of-type(" + (same.indexOf(cur) + 1) + ")" : ""));
+        cur = parent;
+      }
+      return parts.join(" > ") || null;
+    }
+    var pendingUiImport = null;   /* 3.0：已认领、还没导入的上一代快照（导入排在下一只 0ms 定时器上；后台标签页里它可能被拖到近一秒） */
     var api = {
       pid: pid, slot: slot, dispose: dispose,
+      uiOwner: function () { return settingsOwnerId; },   /* 3.0：热更新状态迁移的实例身份（面板归属 id） */
+      /* 3.0：认领到的快照先扣在实例上，导入的那只定时器到点才套用。这段时间里再热更新一次，导出的必须还是这份快照——
+       * 此时面板还没恢复，按现状导出就成了「面板关着」，用户的状态在这一连串重注入里丢掉 */
+      deferUiImport: function (snap) {
+        pendingUiImport = snap;
+        setTimeout(function () { try { api.importUiState(snap); } catch (e) { } }, 0);
+      },
+      /* 3.0：导出可迁移的 UI 状态——面板开合、分区、滚动、焦点与选区、未保存的草稿与筛选文本。
+       * fields：面板里全部可编辑文本类字段（文本／数字等 input、textarea、select；勾选框与按钮不算）的当前值，按稳定路径。
+       *   带「保存」按钮的文本框（行情 Token 等）、筛选框、正在键入的输入都靠它带过去；新代回填后相同的值原样不动，
+       *   不同的写回（不派发事件，不触发任何保存）。
+       * drafts：核销参数里「改过没保存」的——已触发 change 的（arcDirty），以及正在键入、还没失焦的（面板的草稿标记是
+       *   change 时才打的：只认 arcDirty 会恰好漏掉正在输入的那一格）；后者值与已保存的相同就不算。 */
+      exportUiState: function () {
+        if (inactive()) return null;
+        if (pendingUiImport) return pendingUiImport;   /* 认领了还没导入：用户的状态是那份快照，不是尚未恢复的现状 */
+        var isOpen = panel.classList.contains("open");
+        var body = panel.querySelector(".zu-settings-body");
+        var focusEl = document.activeElement;
+        var focusPath = isOpen && focusEl && panel.contains(focusEl) ? zuUiPath(focusEl) : null;
+        var drafts = {}, fields = null;
+        var view = !isOpen ? null : (typeof lastQuotaAll !== "undefined" && lastQuotaAll && typeof lastQuotaAll === "object" &&
+          lastQuotaAll.autoReset && typeof lastQuotaAll.autoReset === "object" ? lastQuotaAll.autoReset : null);
+        if (isOpen) {
+          var eds = panel.querySelectorAll("input, textarea, select");
+          for (var i = 0; i < eds.length; i++) {
+            var ed = eds[i], ty = String(ed.type || ed.tagName.toLowerCase()).toLowerCase();
+            if (ed.disabled || ty === "checkbox" || ty === "radio" || ty === "button" || ty === "submit" || ty === "reset" || ty === "hidden" || ty === "file" || ty === "image") continue;
+            var path = zuUiPath(ed);
+            if (!path) continue;
+            var k = ed.getAttribute("data-arc-key");
+            var editing = ed === focusEl && (!view || !view.cfg || String(view.cfg[k]) !== ed.value);
+            if (k && ed.classList.contains("zu-arc-num") && ((state.arcDirty && state.arcDirty[k]) || editing)) drafts[k] = ed.value;
+            if (!fields) fields = {};
+            fields[path] = ed.value;
+          }
+        }
+        var op = panel.querySelector("select.zu-arc-op");
+        return { owner: settingsOwnerId, pid: pid, slot: slot, open: isOpen,
+          section: typeof activeSettingsSec === "function" ? activeSettingsSec() : null,
+          scroll: body && isOpen ? [body.scrollTop, body.scrollLeft] : null,
+          focus: focusPath,
+          selection: focusPath && focusEl && typeof focusEl.selectionStart === "number" ? [focusEl.selectionStart, focusEl.selectionEnd] : null,
+          drafts: drafts,
+          draftOp: isOpen && op && state.arcDirty && state.arcDirty.expire_gate_mode ? op.value : null,
+          fields: fields };
+      },
+      /* 3.0：按上一代的快照恢复。面板原本开着才恢复；文本类字段先整体写回（新代已按配置回填过，只有不同的才动），
+       * 再把草稿标回 dirty（不被真值回填冲掉）；焦点只在文档仍有焦点时落回原元素（宿主输入框的焦点从不属于这里：
+       * 焦点在面板外就不记；写回的焦点让各处回填的「正在输入不覆写」豁免照常生效）。任何一步失败都不影响新代运行。 */
+      importUiState: function (snap) {
+        pendingUiImport = null;
+        if (!snap || !snap.open || inactive()) return false;
+        if (!(typeof openSettings === "function" && openSettings(snap.section ? { section: snap.section } : {})) &&
+            !panel.classList.contains("open")) return false;
+        try {
+          if (snap.fields && typeof snap.fields === "object") {
+            for (var p in snap.fields) {
+              if (!Object.prototype.hasOwnProperty.call(snap.fields, p)) continue;
+              var f = panel.querySelector(p);
+              if (f && typeof f.value === "string" && !f.disabled && f.value !== snap.fields[p]) f.value = snap.fields[p];
+            }
+          }
+          if (snap.drafts && typeof snap.drafts === "object") {
+            for (var k in snap.drafts) {
+              if (!Object.prototype.hasOwnProperty.call(snap.drafts, k)) continue;
+              var el = panel.querySelector('.zu-arc-num[data-arc-key="' + k + '"]');
+              if (!el) continue;
+              el.value = snap.drafts[k];
+              if (!state.arcDirty || typeof state.arcDirty !== "object") state.arcDirty = {};
+              state.arcDirty[k] = true;
+            }
+          }
+          if (snap.draftOp) {
+            var op = panel.querySelector("select.zu-arc-op");
+            if (op) { op.value = snap.draftOp; if (!state.arcDirty || typeof state.arcDirty !== "object") state.arcDirty = {}; state.arcDirty.expire_gate_mode = true; }
+          }
+          var body = panel.querySelector(".zu-settings-body");
+          if (body && snap.scroll) { body.scrollTop = snap.scroll[0]; body.scrollLeft = snap.scroll[1]; }
+          if (snap.focus && typeof document.hasFocus === "function" && document.hasFocus()) {
+            var target = panel.querySelector(snap.focus);
+            if (target && typeof target.focus === "function") {
+              target.focus();
+              if (snap.selection && typeof target.setSelectionRange === "function") { try { target.setSelectionRange(snap.selection[0], snap.selection[1]); } catch (eSel) { } }
+            }
+          }
+        } catch (eUi) { }
+        return true;
+      },
       csRelayout: function () { foldDirty = true; if (csMode) csSyncWidth(); csNativeHideApply(); },   // v779：分界锚/显隐变更后的即时重排（不重挂）
       csFoldPending: function () { return csFoldPending; },   // Quota Monitor 1.1 R2：行级折叠的限频欠账（只读诊断：为 true 表示还有一次最终尺寸补测排队）
       ownsComposer: function (el) { return !inactive() && composer === el; },
@@ -2730,9 +2841,14 @@
       },
     };
     instances.push(api);
+    try { zuUiStateAdopt(api); } catch (eUiAdopt) { }   /* 3.0：热更新后新代的首个实例认领上一代留下的 UI 快照 */
     try { if (typeof zuThemeBoot === "function") zuThemeBoot(); } catch (eThemeBoot) { }
     /* v509：设计 Token 样式表每 document 每代一份；00-ui-a 分片缺席的切片沙箱直接跳过 */
     try { if (typeof zuUiEnsureStyle === "function") zuUiEnsureStyle(document); } catch (e) { }
+    /* 3.0：就地更新入口每 document 挂一次（幂等；整代卸载时只摘本代的）——主进程只差 Token／图标数据的发布走它，不重注入 */
+    try { if (typeof zuUiEnsureLocalEntry === "function") zuUiEnsureLocalEntry(); } catch (e) { }
+    /* 3.0：节点上记下此刻在用的代际，整代卸载时随代际摘除（disposeOverlay 只摘自己这一代的；旧代清理晚于新代启动时不会摘掉新代的） */
+    try { var zuUiStyleNow = document.querySelector("style.zu-ui-style"); if (zuUiStyleNow && zuUiStyleNow.setAttribute) zuUiStyleNow.setAttribute("data-zusage-ui-gen", String(MY_GEN)); } catch (e) { }
     /* v512：任务侧栏「后台运行中」标识是进程级分片，顶层零副作用——随首个实例创建在此幂等启动；分片缺席的切片沙箱直接跳过 */
     try { if (typeof zuTbrBoot === "function") zuTbrBoot(); } catch (e) { }
     /* v578：项目行「运行中」转圈是进程级分片，顶层零副作用——随首个实例创建在此幂等启动；分片缺席的切片沙箱直接跳过 */
@@ -2781,6 +2897,67 @@
     applyBarTheme();
     publishPaneDemand();
     return api;
+  }
+  /* 3.0 渲染端热更新状态迁移（U01）的文档级入口，每代挂载一次、旧代卸载时只摘自己那代：
+   * - window.__zusageExportState：主桥重注入前取上一代全部实例的 UI 快照（面板、分区、滚动、焦点、草稿）；
+   * - window.__zusageUiBusy：输入法组合进行中（组合中重注入会打断输入，主桥据此把这一窗的重注入延后）；
+   * - window.__zusagePendingState：主桥在新代脚本前放进来的快照，新代实例按 owner（settingsOwnerId）认领，
+   *   认领一次即清（之后同一实例在本代内重建不再重放）；
+   * - window.__zusageBootedAt：本代首个实例建成的时刻（{ at, _zuGen }）——部署工具据此记「动盘 → 渲染端生效」的直测值。 */
+  var zuComposing = 0, zuUiStateInstalled = false, zuUiCompStart = null, zuUiCompEnd = null;
+  function zuUiInPlugin(target) {
+    try { return !!(target && target.closest && target.closest(".zusage-root, .zu-settings, .zusage-panel, .zusage-tip-root, .zusage-exc")); }
+    catch (e) { return false; }
+  }
+  function zuUiStateInstall() {
+    if (zuUiStateInstalled) return;
+    zuUiStateInstalled = true;
+    try {
+      zuUiCompStart = function (e) { if (zuUiInPlugin(e.target)) zuComposing++; };
+      zuUiCompEnd = function (e) { if (zuUiInPlugin(e.target) && zuComposing > 0) zuComposing--; };
+      document.addEventListener("compositionstart", zuUiCompStart, true);
+      document.addEventListener("compositionend", zuUiCompEnd, true);
+    } catch (e) { }
+    var exportFn = function () {
+      var out = [];
+      for (var i = 0; i < instances.length; i++) {
+        var one = instances[i] && typeof instances[i].exportUiState === "function" ? instances[i].exportUiState() : null;
+        if (one) out.push(one);
+      }
+      return { schema: 1, gen: MY_GEN, instances: out };
+    };
+    exportFn._zuGen = MY_GEN;
+    window.__zusageExportState = exportFn;
+    var busyFn = function () { return zuComposing > 0; };
+    busyFn._zuGen = MY_GEN;
+    window.__zusageUiBusy = busyFn;
+    var booted = { at: Date.now(), _zuGen: MY_GEN };
+    window.__zusageBootedAt = booted;   /* 3.0：本代建成时刻（取证读 at）；整代卸载时只摘本代的 */
+  }
+  /* 本代卸载时摘掉自己挂的两只文档级监听（disposeOverlay 调用）：不摘的话每次热更新都在 document 上多留两只
+     引用死代闭包的监听。没挂过或已摘过时是空操作。 */
+  function zuUiStateDispose() {
+    if (!zuUiStateInstalled) return;
+    try { if (zuUiCompStart) document.removeEventListener("compositionstart", zuUiCompStart, true); } catch (e) { }
+    try { if (zuUiCompEnd) document.removeEventListener("compositionend", zuUiCompEnd, true); } catch (e) { }
+    zuUiCompStart = null; zuUiCompEnd = null; zuComposing = 0;
+  }
+  function zuUiStateAdopt(api) {
+    zuUiStateInstall();
+    var pending = window.__zusagePendingState;
+    if (!pending || typeof pending !== "object" || !Array.isArray(pending.instances)) return false;
+    for (var i = 0; i < pending.instances.length; i++) {
+      var snap = pending.instances[i];
+      /* 认领按分栏身份（pid）对：owner 里带槽位号，会话切换后同一分栏回到另一个槽位时 owner 会变、pid 不变。
+         同一个 pid 至多一个实例在用；对不上槽位的快照也只被它自己的分栏认领，不会被别的分栏套用（U02）。 */
+      if (snap && ((typeof api.uiOwner === "function" && snap.owner === api.uiOwner()) || (api.pid !== undefined && snap.pid === api.pid && snap.pid))) {
+        pending.instances.splice(i, 1);   /* 只摘认领的这一条：别的分栏的快照原地留给它自己的实例 */
+        window.__zusagePendingState = pending.instances.length ? pending : null;   /* 都被认领了才清 */
+        api.deferUiImport(snap);
+        return true;
+      }
+    }
+    return false;
   }
   /* F-01 规则 22：切回可见的错峰补拍——模块级单槽，每次 hidden→visible 各至多
    * 一次，多实例/多分栏共享（防惊群）。0ms 槽：重启全部实例的 track rAF 循环；300ms 槽：主进程补拉——

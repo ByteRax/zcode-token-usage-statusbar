@@ -50,6 +50,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import types
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1179,6 +1180,57 @@ def required_py_imports(source):
     return names
 
 
+def python_closure(run_dir):
+    """常驻内核（入口 zusage.py）的本地依赖闭包：AST 解析每个已部署文件的全部本地导入——守卫过的可选导入也算
+    （在盘就会被加载）——传递展开。返回排序后的文件名列表（含入口）。只读、不执行任何 Python。"""
+    local = {n for n in (*_LEDGER_FILES, *_LEDGER_PLUGIN_ONLY) if n.endswith(".py") and "/" not in n}
+    seen, stack = [], [PYTHON_DAEMON]
+    while stack:
+        name = stack.pop()
+        if name in seen:
+            continue
+        seen.append(name)
+        data = read_bytes(Path(run_dir) / name)
+        if data is None:
+            continue
+        try:
+            tree = ast.parse(data)
+        except (SyntaxError, ValueError):
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                roots = [alias.name.split(".")[0] for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                roots = [node.module.split(".")[0]]
+            else:
+                continue
+            stack.extend(root + ".py" for root in roots if root + ".py" in local and root + ".py" not in seen)
+    return sorted(seen)
+
+
+def write_py_closure(run_dir):
+    """把常驻闭包原子写进 <运行目录>/.main-gen/py-closure.json：主进程的热更检查据此盯整条闭包（改 usage_stats.py
+    或 token_pricing.py 不再需要 touch 入口），常驻进程的 ready 记录也按它算加载摘要。返回写下的文件列表。"""
+    files = python_closure(run_dir)
+    path = Path(run_dir) / ".main-gen" / "py-closure.json"
+    row = {"schema": 1, "entry": PYTHON_DAEMON, "files": files, "at": time.time()}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = bounded_mkstemp(prefix="py-closure.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            fd = None
+            json.dump(row, stream, ensure_ascii=False)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        _replace_retrying(name, path)
+    finally:
+        if fd is not None:
+            os.close(fd)
+        _discard_tmp(name)
+    return files
+
+
 def audit_runtime_closure(run_dir, overrides=None):
     """运行目录依赖闭包自检（只读）：目标目录里每个 .cjs/.js（沙箱视图页除外）以 require("./…")
     或视图 entry:"./…" 引用的同目录文件、每个 .py 引用的台账本地模块，都必须能在同一目录就位。
@@ -1667,6 +1719,182 @@ def git_baselines(name, repo=None):
     return versions
 
 
+# ---------- 全面热更新 3.0：组合协议的接线（实现全在 scripts/hot3.py，这里只做开关互斥与旧报告形状）----------
+HOT3_ACTIONS = ("migrate", "status", "conflicts", "verify", "recover", "rollback", "suspend", "resume", "undo_last", "gc", "watch")
+_HOT3_READONLY = ("status", "conflicts", "verify")
+_hot3_module_cache = {}
+
+
+def _hot3_action(args, run_dir=None):
+    """这次调用要不要走组合协议、走哪个动作。目标运行目录已有活动层时，普通部署一律走协议（旧工具不能绕过）；
+    显式给了协议开关也走协议。纯旧的 --audit／--prune-backups 单独使用时不触发。"""
+    action = next((name for name in HOT3_ACTIONS if getattr(args, name)), None)
+    if action:
+        return action
+    protocol_flags = any(getattr(args, name) for name in ("expect_revision", "request_id", "depends", "adopt",
+                                                          "accept_drift", "to", "with_dependents", "baseline"))
+    standalone_legacy = args.audit or ((args.prune_backups or args.drop_stale_origins) and not args.reason and not args.files)
+    if protocol_flags or (not standalone_legacy and _hot3_module().layer_active(_target_dir(args, run_dir))):
+        return "deploy"
+    return None
+
+
+def _target_dir(args, run_dir=None):
+    """运行目录路径不做 resolve（macOS /var ↔ /private/var 之类符号链接会改写字面），只取绝对路径。"""
+    return Path(os.path.abspath(os.fspath(Path(run_dir or args.runtime).expanduser())))
+
+
+def _hot3_module():
+    """按需加载本树的 scripts/hot3.py（compile 已读字节执行，与构建器同一纪律）；协议未启用时不导入。"""
+    path = Path(__file__).resolve().with_name("hot3.py")
+    mod = _hot3_module_cache.get(path)
+    if mod is None:
+        code = path.read_bytes()
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_file_location("deploy_hot_hot3", path))
+        exec(compile(code, str(path), "exec"), mod.__dict__)
+        _hot3_module_cache[path] = mod
+    return mod
+
+
+def _host_module():
+    """交给协议模块的 deploy_hot 自身：命令行运行时是 sys.modules 里的本模块；被测试按路径加载、没进 sys.modules
+    时用此刻全局名字的快照（替身已打好补丁，快照里就是替身）。"""
+    host = sys.modules.get(__name__)
+    if host is not None:
+        return host
+    return types.SimpleNamespace(**{name: value for name, value in globals().items() if not name.startswith("__")})
+
+
+def _run_hot3(parser, args, action, run_dir, check, evidence, pids, alive):
+    """协议动作的参数互斥与出口：退出码 0 已生效／等效、3 待验证（离线／待验证／已替代）、1 阻断或失败。"""
+    writes = bool(args.reason or args.files)
+    if action in _HOT3_READONLY and (writes or args.dry_run or args.audit or args.prune_backups or args.drop_stale_origins):
+        parser.error("--%s 是纯只读诊断，不能与 --reason/--files/--dry-run/--audit/--prune-backups/--drop-stale-origins 同传"
+                     % action.replace("_", "-"))
+    if action not in _HOT3_READONLY and args.audit:
+        parser.error("--audit 是旧协议的只读闭包自检，不能与组合协议的动作同传")
+    if action in ("migrate", "recover", "rollback", "suspend", "resume", "undo_last"):
+        if args.files:
+            parser.error("--%s 作用于任务而不是单个文件，不能与 --files 同传" % action.replace("_", "-"))
+        if action != "recover" and not args.reason and not args.dry_run:
+            parser.error("--%s 是写操作，必须带 --reason <原因>（或先 --dry-run）" % action.replace("_", "-"))
+    if action == "deploy" and not args.dry_run and not args.reason:
+        # 活动层上的普通部署与旧路径同一条纪律（下方 cli 的旧出口）：不带原因不写盘。单独清备份／清陈旧来源不带协议开关时
+        # 走不到这里（_hot3_action 判成旧路径），带着协议开关就是部署，同样要原因
+        parser.error("部署必须带 --reason <原因>（写进备份名）；只看计划用 --dry-run，只清备份用 --prune-backups，"
+                     "只清陈旧来源用 --drop-stale-origins，只做闭包自检用 --audit")
+    if action == "migrate" and args.adopt:
+        parser.error("--migrate 与 --adopt 二选一")
+    if action == "gc":
+        if args.reason or args.files:
+            parser.error("--gc 回收对象库，不部署文件：不能与 --reason/--files 同传")
+        if args.gc_apply and args.dry_run:
+            parser.error("--gc-apply 是写操作，不能与 --dry-run 同传（只看用 --gc --dry-run）")
+        if args.gc_grace is not None and args.gc_grace < hot3.MIN_GC_GRACE_S:
+            parser.error("--gc-grace 不能小于 %d 秒" % hot3.MIN_GC_GRACE_S)
+        if args.gc_cap_mb is not None and args.gc_cap_mb < 1:
+            parser.error("--gc-cap-mb 至少 1")
+        if not args.gc:
+            parser.error("--gc-apply／--gc-cap-mb／--gc-grace 须与 --gc 同传")
+        if args.watch:
+            parser.error("--watch 与 --gc 不同传")
+    if action == "watch":
+        if args.gc or args.gc_apply or args.gc_cap_mb is not None or args.gc_grace is not None:
+            parser.error("--watch 与 --gc 不同传")
+        if args.drop_stale_origins:
+            parser.error("--watch 是持续会话：--drop-stale-origins 请单独执行")
+        if args.dry_run:
+            parser.error("--watch 是持续发布，没有干跑形态；只看计划用 --dry-run（不带 --watch）")
+        if (args.watch_interval is not None and args.watch_interval < 0.05) or (args.watch_quiet is not None and args.watch_quiet < 0):
+            parser.error("--watch-interval 不能小于 0.05 秒，--watch-quiet 不能为负")
+        if args.expect_revision or args.request_id:
+            parser.error("--watch 的每一批都是独立的新事务：不与 --expect-revision／--request-id 同传")
+    if getattr(args, "preview", False):
+        if action != "deploy":
+            parser.error("--preview 只用于部署")
+        explicit = run_dir is not None or (args.runtime and os.path.expanduser(args.runtime) != os.path.expanduser(DEFAULT_RUNTIME))
+        if not explicit:
+            parser.error("--preview 只能对显式 --runtime 指定的隔离测试根使用：默认运行目录是共享实例，预览不得抢占")
+    if args.to and action != "rollback":
+        parser.error("--to 只与 --rollback 同传")
+    if args.with_dependents and action not in ("rollback", "suspend"):
+        parser.error("--with-dependents 只与 --rollback／--suspend 同传")
+    if args.expect_revision and action not in ("deploy", "rollback", "suspend"):
+        parser.error("--expect-revision 只与部署／--rollback／--suspend 同传")
+    if args.request_id and action not in ("deploy", "rollback"):
+        parser.error("--request-id 只与部署／--rollback 同传")
+    if args.depends and action != "deploy":
+        parser.error("--depends 只与部署同传")
+    if args.accept_drift and (action != "deploy" or not args.reason or args.dry_run):
+        parser.error("--accept-drift 是写操作：与部署同传并带 --reason（先 --dry-run 看会怎么移植）")
+    if args.reason and not REASON_RE.fullmatch(args.reason):
+        parser.error("--reason 只能含字母、数字、. _ -，最长 40 个字符")
+    if args.wait < 0:
+        parser.error("--wait 不能是负数")
+    target_dir = _target_dir(args, run_dir)
+    if not target_dir.is_dir():
+        print(f"运行目录不存在：{target_dir}", file=sys.stderr)
+        return 2
+    hot3 = _hot3_module()
+    if getattr(args, "preview", False):
+        # 隔离标记：目标根里必须有 .main-gen/hot3-preview.json 且写明 isolated:true——它证明这个根是专为预览准备的，
+        # 不是谁的真实运行目录；标记缺了就拒，宁可让人多写一个文件，也不去猜哪个目录「看起来像」测试根
+        marker = target_dir / ".main-gen" / "hot3-preview.json"
+        try:
+            note = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() and not marker.is_symlink() else None
+        except (OSError, ValueError):
+            note = None
+        if not isinstance(note, dict) or note.get("schema") != 1 or note.get("isolated") is not True:
+            parser.error("--preview 只对带隔离标记的测试根：先在目标根写 .main-gen/hot3-preview.json"
+                         '（{"schema": 1, "isolated": true}），再重试')
+        if os.path.realpath(str(target_dir)) == os.path.realpath(os.path.expanduser(DEFAULT_RUNTIME)):
+            parser.error("--preview 不得指向默认运行目录（共享实例），哪怕它带着隔离标记")
+    args.hot3_action = action
+    # main() 的注入替身原样转交；缺省（真函数）传 None 让协调器用 host 的真函数（--node 已接到 host.syntax_check）
+    injected = {"check": None if check is syntax_check else check,
+                "evidence": None if evidence is renderer_state else evidence,
+                "pids": None if pids is resident_pids else pids, "alive": alive}
+    if getattr(args, "preview", False):
+        # 预览不探真实宿主：不等取证、不连调试端口、不查常驻进程——目标根本身就是隔离的，证据只有「落盘」这一层
+        args.wait = 0
+        injected["evidence"] = lambda node, port: (False, "预览：不探真实宿主")
+        injected["pids"] = lambda: None
+    if action == "watch":
+        # --watch 的进度行实时打出来（每批一行），不等整个会话结束；Ctrl-C／SIGTERM 排空在途批后正常退出
+        args.hot3_log = lambda line: print(line, flush=True)
+    if action == "watch" and args.prune_backups:
+        args.hot3_prune = lambda: run_backup_prune(target_dir, dry_run=False, log=lambda *_a: None)   # 每批提交后按保留规则收备份（显式要求才做）
+    code, report = hot3.cli(_host_module(), args, target_dir, **injected)
+    if getattr(args, "preview", False):
+        report["preview"] = True
+    # 清理开关与协议动作同跑时照旧生效（旧行为：与部署同跑作收尾步），不再被协议入口吞掉
+    if action not in _HOT3_READONLY and not args.dry_run:
+        cleanup = {}
+        if args.prune_backups:
+            try:
+                removed, failed, kept = run_backup_prune(target_dir, dry_run=False, log=lambda *_a: None)
+                cleanup["prunedBackups"] = {"removed": removed, "kept": kept, "failed": [name for name, _why in failed]}
+            except OSError as exc:
+                cleanup["prunedBackups"] = {"error": str(exc)[:200]}
+        if args.drop_stale_origins:
+            try:   # 真清理要拿部署锁：拿不到如实报告，不算成功
+                cleanup["droppedOrigins"] = prune_stale_origins(target_dir, dry_run=False)
+            except FileLockBusy:
+                cleanup["droppedOrigins"] = "deploy lock busy: not cleaned"
+                code = code or 1
+        if cleanup:
+            report["cleanup"] = cleanup
+    for line in hot3.format_report(report):
+        print(line)
+    if args.report_json:
+        try:
+            Path(args.report_json).write_text(json.dumps(report, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        except OSError as exc:
+            print(f"报告没有写成 {args.report_json}：{exc}", file=sys.stderr)
+            return 1
+    return code
+
+
 def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence=renderer_state,
          pids=resident_pids, alive=None):
     parser = argparse.ArgumentParser(description="把工作树里有改动的热文件安全地部署到运行目录并取热重载证据")
@@ -1688,8 +1916,51 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
     parser.add_argument("--port", type=int, default=9229, help="本机调试端口，默认 9229")
     parser.add_argument("--report-json", metavar="PATH",
                         help="把逐文件状态与业务域证据写成 JSON 报告（业务域部分对齐 main-hot-evidence/1）")
+    # ---- 全面热更新 3.0（组合协议，scripts/hot3.py）：目标运行目录有了活动层（.main-gen/hot3/store.json）之后，
+    # 部署一律走「冻结 → 组合 → 事务 → 回执 → 提交」；这些开关显式点名协议动作。旧开关的语义不变。
+    parser.add_argument("--migrate", action="store_true",
+                        help="把运行目录纳入组合协议：按固定提交核对运行目录字节建基线，对不上的整体封存为 legacy（不可独立撤销）；先 --dry-run 看 shadow 盘点")
+    parser.add_argument("--baseline", metavar="COMMIT", help="--migrate 的基线提交（缺省取本树相对主干的分叉点）")
+    parser.add_argument("--adopt", action="store_true", help="部署时若还没有活动层就先采纳（等同先跑 --migrate）")
+    parser.add_argument("--status", action="store_true", help="只读：活动层状态（代次、任务向量、drift、未决事务、待重启原因）")
+    parser.add_argument("--conflicts", action="store_true", help="只读：各任务最新候选的 shadow 组合与冲突单元、依赖阻断")
+    parser.add_argument("--verify", action="store_true", help="只读：可达对象完整性、磁盘投影与活动组合、业务域在用代摘要")
+    parser.add_argument("--recover", action="store_true",
+                        help="把所有者已不在的未决事务按日志推进到终态（先 --dry-run 看会怎么做）；不盲写")
+    parser.add_argument("--rollback", nargs="?", const="self", default=None, metavar="TASK",
+                        help="把任务（短号／标签，缺省本树）的活动修订退回上一个修订；只动这个任务，其余任务保留")
+    parser.add_argument("--suspend", nargs="?", const="self", default=None, metavar="TASK",
+                        help="停用任务（短号／标签，缺省本树）：从组合里移除它的贡献，修订保留，--resume 恢复")
+    parser.add_argument("--resume", nargs="?", const="self", default=None, metavar="TASK", help="恢复已停用的任务（缺省本树）")
+    parser.add_argument("--undo-last", action="store_true", help="紧急回到上一可信组合（整个任务向量退回 previousGood）")
+    parser.add_argument("--to", metavar="REV", help="--rollback 的目标修订（缺省上一个修订）")
+    parser.add_argument("--with-dependents", action="store_true", help="撤销／停用时连同依赖它的活动修订一起回退（显式授权的联合事务）")
+    parser.add_argument("--expect-revision", metavar="REV", help="只在任务的活动修订仍是这个修订时才写，否则回 STALE")
+    parser.add_argument("--request-id", metavar="ID", help="幂等键：同一 ID 重复提交返回同一结果，不重复写入")
+    parser.add_argument("--depends", action="append", default=[], metavar="TASK",
+                        help="本修订依赖的任务（短号／标签，可重复）：对方活动修订不是冻结时的那个即阻断")
+    parser.add_argument("--theme-root", metavar="DIR",
+                        help="主题存储根（<userData>/raxbox-theme）：给了就只读记录当前主题锁，撤销时对账「用户是否换过／卸载过主题」（从不改写）")
+    parser.add_argument("--accept-drift", action="append", default=[], metavar="FILE",
+                        help="把运行目录里该文件的外部字节当作本任务修订的基础（3-way 移植），其余外部字节照旧受保护")
+    parser.add_argument("--gc", action="store_true",
+                        help="对象库回收第一步：把不可达对象写进回收计划（宽限期从进计划起算）；加 --dry-run 只看不写计划")
+    parser.add_argument("--gc-apply", action="store_true",
+                        help="对象库回收第二步：部署锁内重算根集，只删「上一份计划里就有、已满宽限期、仍是垃圾」的自有对象（须与 --gc 同传）")
+    parser.add_argument("--gc-grace", type=int, default=None, metavar="SECONDS", help="回收宽限期秒数（缺省 600，最小 30）")
+    parser.add_argument("--gc-cap-mb", type=int, default=None, metavar="MB",
+                        help="对象库保留上限（MB，写进权威清单）：超限先自动回收、仍超则拒绝新写（缺省 2048）")
+    parser.add_argument("--watch", action="store_true",
+                        help="持续监视本树已登记的输入（分片与源码，不含生成物）：连续保存静默后合成一批、按协议发布；Ctrl-C 排空在途批后退出")
+    parser.add_argument("--watch-interval", type=float, default=None, metavar="SECONDS", help="--watch 的轮询间隔（缺省 0.5）")
+    parser.add_argument("--watch-quiet", type=float, default=None, metavar="SECONDS", help="--watch 的静默窗口（缺省 0.4）")
+    parser.add_argument("--preview", action="store_true",
+                        help="预览：只对带隔离标记（.main-gen/hot3-preview.json）的显式 --runtime 测试根发布，不探真实宿主、不碰共享实例")
     args = parser.parse_args(argv)
     set_verifier_node(args.node)   # 语法预检、取证、转换验证的裁判用同一个 Node
+    hot3_action = _hot3_action(args, run_dir)
+    if hot3_action:
+        return _run_hot3(parser, args, hot3_action, run_dir, check, evidence, pids, alive)
     if not args.dry_run and not args.reason and not args.prune_backups and not args.drop_stale_origins and not args.audit:
         parser.error("部署必须带 --reason <原因>（写进备份名）；只看计划用 --dry-run，只清备份用 --prune-backups，"
                      "只清陈旧来源用 --drop-stale-origins，只做闭包自检用 --audit")
@@ -1923,6 +2194,11 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
             elif state != "ok":
                 failed.append(step["name"])
 
+        if any(states.get(step["name"]) == "ok" and step["name"].endswith(".py") for step in todo):
+            try:   # 常驻闭包登记（3.0）：主进程据此盯整条闭包，不只盯入口
+                write_py_closure(target_dir)
+            except OSError as exc:
+                print(f"常驻闭包登记没有写成（{exc}）：主进程只按入口与价表的 mtime 判断重启")
         for group in groups:
             members = [step for step in todo if step.get("group") == group]
             files = list(registry[group])

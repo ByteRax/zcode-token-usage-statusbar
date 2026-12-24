@@ -189,20 +189,32 @@ test("Python context manager times out then recovers after exceptions", async (t
   const recovery = `import sys\nsys.path.insert(0,${JSON.stringify(path.dirname(helper))})\nfrom runtime_lock import file_lock\ntry:\n with file_lock(${JSON.stringify(f.lock)},timeout=0): raise ValueError('test')\nexcept ValueError: pass\nwith file_lock(${JSON.stringify(f.lock)},timeout=0): print('recovered')\n`;
   assert.equal((await execute(python, ["-c", recovery], { env })).stdout.trim(), "recovered");
 });
+/* 全面热更新 3.0（S5-a）：配置桥的回执多了修订号 revision（写后配置规范化内容的 sha256 前 16 位，runtime_lock.config_revision）——
+   调用方拿它做乐观并发（下一次写入带 expect）。下面四条按新契约断言：ok／changed 照旧，另核对修订号的形状与稳定性。 */
+async function bridged(runtime, changes, python, defaults, merge) {
+  const r = await updateConfig(runtime, changes, python, defaults, merge);
+  assert.equal(r.ok, true);
+  assert.match(r.revision, /^[0-9a-f]{16}$/, "回执带写后配置的修订号");
+  return r;
+}
 test("updateConfig bridge forwards merge while preserving unknown config fields", async (t) => {
   const f = fixture(t); const config = path.join(f.runtime, "config.json");
   fs.writeFileSync(config, JSON.stringify({ unknown: { keep: true }, plugin_auto_update: false,
     mobile_relay: { enabled: false, keep: { nested: 1 } } }));
   const merge = { mobile_relay: { enabled: true } };
-  assert.deepEqual(await updateConfig(f.runtime, {}, python, undefined, merge), { ok: true, changed: true });
+  const first = await bridged(f.runtime, {}, python, undefined, merge);
+  assert.equal(first.changed, true);
   assert.deepEqual(JSON.parse(fs.readFileSync(config)), { unknown: { keep: true }, plugin_auto_update: false,
     mobile_relay: { enabled: true, keep: { nested: 1 } } });
   assert.deepEqual(merge, { mobile_relay: { enabled: true } });
   const before = fs.readFileSync(config, "utf8");
-  assert.deepEqual(await updateConfig(f.runtime, {}, python, undefined, merge), { ok: true, changed: false });
+  const again = await bridged(f.runtime, {}, python, undefined, merge);
+  assert.equal(again.changed, false);
   assert.equal(fs.readFileSync(config, "utf8"), before);
-  assert.deepEqual(await updateConfig(f.runtime, {}, python, undefined, { mobile_relay: { enabled: false } }),
-    { ok: true, changed: true });
+  assert.equal(again.revision, first.revision, "没有写入：修订号不变");
+  const third = await bridged(f.runtime, {}, python, undefined, { mobile_relay: { enabled: false } });
+  assert.equal(third.changed, true);
+  assert.notEqual(third.revision, first.revision, "内容变了：修订号跟着变");
   assert.deepEqual(JSON.parse(fs.readFileSync(config)).mobile_relay, { enabled: false, keep: { nested: 1 } });
 });
 test("updateConfig bridge persists boolean enabled over equal legacy numbers", async (t) => {
@@ -210,27 +222,26 @@ test("updateConfig bridge persists boolean enabled over equal legacy numbers", a
   for (const [old, enabled] of [[0, false], [1, true]]) {
     fs.writeFileSync(config, JSON.stringify({ mobile_relay: { enabled: old, keep: 1 } }));
     const merge = { mobile_relay: { enabled } };
-    assert.deepEqual(await updateConfig(f.runtime, {}, python, undefined, merge), { ok: true, changed: true });
+    assert.equal((await bridged(f.runtime, {}, python, undefined, merge)).changed, true);
     assert.deepEqual(JSON.parse(fs.readFileSync(config)), { mobile_relay: { enabled, keep: 1 } });
-    assert.deepEqual(await updateConfig(f.runtime, {}, python, undefined, merge), { ok: true, changed: false });
+    assert.equal((await bridged(f.runtime, {}, python, undefined, merge)).changed, false);
   }
 });
 test("updateConfig bridge keeps legacy defaults and whole-field changes semantics", async (t) => {
   const f = fixture(t); const config = path.join(f.runtime, "config.json");
   fs.writeFileSync(config, JSON.stringify({ plugin_auto_update: false, python_path: "custom",
     mobile_relay: { enabled: true, old: 1 } }));
-  assert.deepEqual(await updateConfig(f.runtime, { mobile_relay: { enabled: false } }, python,
-    { plugin_auto_update: true, python_path: "fallback", unknown: 2 }), { ok: true, changed: true });
+  assert.equal((await bridged(f.runtime, { mobile_relay: { enabled: false } }, python,
+    { plugin_auto_update: true, python_path: "fallback", unknown: 2 })).changed, true);
   assert.deepEqual(JSON.parse(fs.readFileSync(config)), { plugin_auto_update: false, python_path: "custom",
     mobile_relay: { enabled: false }, unknown: 2 });
-  assert.deepEqual(await updateConfig(f.runtime, {}, python), { ok: true, changed: false });
+  assert.equal((await bridged(f.runtime, {}, python)).changed, false);
 });
 test("updateConfig bridge recovers non-object nested fields but preserves corrupt top-level config", async (t) => {
   const f = fixture(t); const config = path.join(f.runtime, "config.json");
   for (const value of [null, false, 0, "legacy", [], [1]]) {
     fs.writeFileSync(config, JSON.stringify({ mobile_relay: value, unknown: true }));
-    assert.deepEqual(await updateConfig(f.runtime, {}, python, undefined, { mobile_relay: { enabled: true } }),
-      { ok: true, changed: true });
+    assert.equal((await bridged(f.runtime, {}, python, undefined, { mobile_relay: { enabled: true } })).changed, true);
     assert.deepEqual(JSON.parse(fs.readFileSync(config)), { mobile_relay: { enabled: true }, unknown: true });
   }
   for (const input of ["{broken", "[]", "null", "true"]) {
