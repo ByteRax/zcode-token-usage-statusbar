@@ -2,7 +2,8 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v882";   // v881 old → v882 new（RaxBox 全面热更新 3.0 渲染端：热更新整条重注入前导出上一代 UI 快照（设置面板开合、分区、滚动、焦点与选区、未保存草稿），新代首个实例按 owner 认领并恢复；输入法组合中经 __zusageUiBusy 让主桥延后这一窗的重注入；主题包 snowtale 由 1.5.6 升 1.5.7、frostrink 由 1.1.2 升 1.1.3（场景状态迁移与参数原位更改），目录版本随动）
+    var VERSION = "v883";   // v882 old → v883 new（性能优化：状态条轮播空闲时跳过 restoreAllChatLoadingRows 全量扫描并放宽空闲探测至 250ms（活跃态仍保持 65ms）；SnowTale 失焦可见时切 30fps rAF 门控并暂停阶梯观测，减少渲染与 GPU 开销）
+    // 上一版（主线）：v881 old → v882 new（RaxBox 全面热更新 3.0 渲染端：热更新整条重注入前导出上一代 UI 快照（设置面板开合、分区、滚动、焦点与选区、未保存草稿），新代首个实例按 owner 认领并恢复；输入法组合中经 __zusageUiBusy 让主桥延后这一窗的重注入；主题包 snowtale 由 1.5.6 升 1.5.7、frostrink 由 1.1.2 升 1.1.3（场景状态迁移与参数原位更改），目录版本随动）
     // 上一版（主线）：v880 old → v881 new（heavy 对账拍的降频退避在墙钟停走时改按单调钟计窗：测试夹具把 Date.now 冻结成常量时，首个不低于 16ms 的拍之后退避窗永不到期、对账永久跳拍，协调器派发的 composer 与会话同步不进实例（额度格永不挂出、重推帧不自愈）；墙钟在走时行为逐字不变）
     // 上一版（主线）：v879 old → v880 new（RaxBox Theme Engine 3.1 R2 渲染端：主题中心状态行照实区分「已回滚至 x · 可手动重试 y」「使用中 · y 已下载，可应用」「已跳过 y，可手动重试」「资源损坏，可校验并修复」；主进程 theme-list 的候选状态（held／prefetched／damaged）与选锁同一口径，installedVersion 恒为普通应用真正会用到的版本；资源损坏的主题在错误区给「校验并修复」入口；三轮审查后的修复：「校验并修复」能修到的只有用户回滚过的版本时主进程不替用户重选——面板说明「能修复到的只有你回滚过的版本，没有替你切换。要用它，请手动更新或应用」，自动同步链的预取带 auto、网络类失败同样进退避；收口审查后的修复：卸载失败后的「重试」回到删除确认、不当成应用，同主题别的操作的终态不提前清掉回滚在途）
     // 上一版（主线）：v878 old → v879 new（issue 1049 会话重块按修订下发：完整会话行的 sub / agentUsage 按会话族变更戳缓存、未变不重传，渲染端把 heavy_ref 行还原成与全量帧逐字相同的完整行；状态条布局与交互不变）

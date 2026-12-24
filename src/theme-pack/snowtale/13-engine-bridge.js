@@ -15,6 +15,65 @@ function zuThemeCreatePixiRenderer(opts) {
   /* SnowFX v2（I03 减少动态效果）：冻结＝画一帧、停住时钟、画布保持可见——画面是同一套 GLSL 雪面与
    * 接触阴影的那一帧，只是不再动。宿主几何／外观变化、恢复、上下文恢复、隐藏再显示时只重绘一帧。 */
   var frozen = false, resizeTimer = null, covered = false;   /* covered＝被设置面板等盖住（画布隐藏）：冻结态这时不补帧，揭开时再补 */
+  /* 失焦降频（可见但窗口不在前台）：暂停 fx 60fps 时钟，改用本桥 30fps rAF 门控（物理 dt 照实推进，渲染与 GPU 减半）。 */
+  var BLUR_FRAME_INTERVAL_MS = 1000 / 30 - 2;   /* 留 2ms 容差，防 60Hz vsync 抖动跌到 20fps */
+  var blurred = false, throttling = false, throttleRaf = null, throttleLastAt = null, contextLostPaused = false;
+  function stopThrottleLoop() {
+    throttling = false;
+    throttleLastAt = null;
+    if (throttleRaf !== null) {
+      try { if (typeof win.cancelAnimationFrame === "function") win.cancelAnimationFrame(throttleRaf); } catch (e) { }
+      throttleRaf = null;
+    }
+    if (scene && typeof scene.setThrottled === "function") { try { scene.setThrottled(false); } catch (e) { } }
+  }
+  function throttleTick(time) {
+    throttleRaf = null;
+    if (!throttling || disposed || covered || frozen || contextLostPaused || (doc && doc.visibilityState !== "visible")) {
+      stopThrottleLoop();
+      return;
+    }
+    if (Number.isFinite(time)) {
+      if (throttleLastAt !== null && time < throttleLastAt) throttleLastAt = time;
+      if (throttleLastAt === null || time - throttleLastAt >= BLUR_FRAME_INTERVAL_MS) {
+        var dt = throttleLastAt === null ? 1 / 30 : Math.min(0.1, (time - throttleLastAt) / 1000);
+        throttleLastAt = time;
+        try {
+          if (scene && typeof scene.step === "function") scene.step(dt, time / 1000);
+          if (scene && typeof scene.render === "function") scene.render();
+          if (runtime && runtime.renderer && runtime.renderer.ready && !runtime.renderer.contextLost) {
+            runtime.renderer.render();
+          }
+        } catch (e) {
+          stopThrottleLoop();
+          fault("frame_error");
+          return;
+        }
+      }
+    }
+    if (throttling && !disposed) {
+      try { throttleRaf = win.requestAnimationFrame(throttleTick); }
+      catch (e) { stopThrottleLoop(); fault("frame_unavailable"); }
+    }
+  }
+  function enterBlurThrottle() {
+    if (!runtime || disposed || covered || frozen || contextLostPaused || (doc && doc.visibilityState !== "visible")) return false;
+    if (typeof win.requestAnimationFrame !== "function") return false;
+    if (throttling) return true;
+    throttling = true;
+    throttleLastAt = null;
+    if (scene && typeof scene.setThrottled === "function") { try { scene.setThrottled(true); } catch (e) { } }
+    try { runtime.pause("blur_throttle"); } catch (e) { }
+    try { throttleRaf = win.requestAnimationFrame(throttleTick); }
+    catch (e) { stopThrottleLoop(); return false; }
+    return true;
+  }
+  function resumeActiveClock(reason) {
+    if (!runtime || disposed || covered || frozen || contextLostPaused || (doc && doc.visibilityState !== "visible")) return;
+    if (blurred) { enterBlurThrottle(); return; }
+    stopThrottleLoop();
+    try { runtime.resume(reason); } catch (e) { }
+  }
   /* 本实例挂在 window 上的只读诊断句柄（按属性名记下各自的取值函数）：ZU_THEME_ENGINE 是每次包实例化各一份的
    * 模块状态，跨实例并不共享——旧实例在新实例挂载之后才被释放时（候选先出首帧再交接），按模块状态判「归属」
    * 会把新实例刚挂上的句柄删掉（真机：更新后 __raxSceneStats／__raxGeometrySnapshot 消失，几何查看器失效）。
@@ -100,11 +159,27 @@ function zuThemeCreatePixiRenderer(opts) {
           if (doc.visibilityState === "visible") {
             if (covered) return;   /* 正被面板盖住：保持暂停，揭开时 resume 再启动 */
             if (frozen) { api.renderOnce(); return; }   /* 冻结态：隐藏再显示也不重启时钟，只补一帧（与 contextrestored／resume 同一守卫） */
-            try { runtime.resume("visible"); } catch (e) { }
-          } else { try { runtime.pause("hidden"); } catch (e) { } }
+            resumeActiveClock("visible");
+          } else { stopThrottleLoop(); try { runtime.pause("hidden"); } catch (e) { } }
         };
         doc.addEventListener("visibilitychange", onVis); bindings.push([doc, "visibilitychange", onVis]);
         if (res) res.add("listeners", 1);
+        blurred = doc && typeof doc.hasFocus === "function" ? doc.hasFocus() !== true : false;
+        if (typeof win.addEventListener === "function") {
+          var onBlur = function () {
+            if (disposed || blurred) return;
+            blurred = true;
+            if (!covered && !frozen && !contextLostPaused && doc.visibilityState === "visible") enterBlurThrottle();
+          };
+          var onFocus = function () {
+            if (disposed || !blurred) return;
+            blurred = false;
+            if (throttling) resumeActiveClock("focus_restored");
+          };
+          win.addEventListener("blur", onBlur); bindings.push([win, "blur", onBlur]);
+          win.addEventListener("focus", onFocus); bindings.push([win, "focus", onFocus]);
+          if (res) res.add("listeners", 2);
+        }
         /* 2.1 A04-02：GPU 上下文丢失的受控行为——丢失即暂停（语义同 hidden：保场景/高度场/纹理，
          * 不推进模拟不提交渲染，RAF 空转消除）；恢复即 resume（纹理/网格缓存已由渲染端整体重建）。
          * 持续 20s 无法恢复：按 onFault 受控回退 Canvas2D（pack revoke→重挂），回退后 60s 冷却内
@@ -112,6 +187,8 @@ function zuThemeCreatePixiRenderer(opts) {
         var bus = runtime.events && typeof runtime.events.on === "function" ? runtime.events : null;   // 守卫：测试替身的 runtime 可能没有事件总线
         var offContextLost = bus ? bus.on("contextlost", function () {
           if (disposed) return;
+          contextLostPaused = true;
+          stopThrottleLoop();
           try { runtime.pause("context_lost"); } catch (e) { }
           if (lostTimer === null && typeof opts.window.setTimeout === "function") {
             lostTimer = opts.window.setTimeout(function () {
@@ -125,9 +202,10 @@ function zuThemeCreatePixiRenderer(opts) {
         var offContextRestored = bus ? bus.on("contextrestored", function () {
           if (lostTimer !== null) { try { opts.window.clearTimeout(lostTimer); } catch (e) { } lostTimer = null; }
           if (disposed) return;
+          contextLostPaused = false;
           if (frozen) { api.renderOnce(); return; }   /* 冻结态：缓冲已由场景按当前快照重建，补一帧即可 */
           if (covered) return;   /* 盖住期间恢复了上下文：保持暂停，不在面板底下空转渲染 */
-          try { runtime.resume("context_restored"); } catch (e) { }
+          resumeActiveClock("context_restored");
         }) : null;
         if (typeof offContextLost === "function") opts.scope && opts.scope.defer && opts.scope.defer(offContextLost);
         if (typeof offContextRestored === "function") opts.scope && opts.scope.defer && opts.scope.defer(offContextRestored);
@@ -136,6 +214,7 @@ function zuThemeCreatePixiRenderer(opts) {
         if (res) { res.add("canvases", 1); res.add("tickers", 1); counted = true; }
         try { win.__raxDiag = { stage: "mounted", renderer: "pixi", status: runtime.getStatus() }; } catch (err) { }
         mounted = true;
+        if (blurred && !covered && !frozen && !contextLostPaused && doc.visibilityState === "visible") enterBlurThrottle();
         /* Expose live scene stats for external verification (read-only). */
         try {
           expose("__raxSceneStats", { configurable: true, get: function () {
@@ -194,6 +273,7 @@ function zuThemeCreatePixiRenderer(opts) {
     freeze: function () {
       if (!runtime || frozen) return false;
       frozen = true;
+      stopThrottleLoop();
       try { runtime.pause("reduced_motion"); } catch (e) { }
       /* FX 自己的 ResizeObserver 会重设画布背板（内容清空）；冻结态没有逐帧渲染兜底，
        * 窗口 resize 后补画一帧。宿主重读后的 updateHost 还会再画一帧，带最新几何。 */
@@ -224,6 +304,7 @@ function zuThemeCreatePixiRenderer(opts) {
      * canvas stays mounted and keeps its textures, so uncovering resumes with zero blink. */
     suspend: function () {
       if (!runtime) return false;
+      stopThrottleLoop();
       try { runtime.pause("covered"); } catch (e) { }
       covered = true;
       var c = runtime && runtime.renderer ? runtime.renderer.canvas : null;
@@ -236,7 +317,7 @@ function zuThemeCreatePixiRenderer(opts) {
       if (c) c.style.visibility = "";
       covered = false;
       if (frozen) { this.renderOnce(); return true; }   /* 冻结态：揭开只补一帧，时钟不重启 */
-      try { runtime.resume("covered_cleared"); } catch (e) { }
+      resumeActiveClock("covered_cleared");
       return true;
     },
     redraw: function () { if (runtime && runtime.renderer) runtime.renderer.render(); return true; },
@@ -269,6 +350,7 @@ function zuThemeCreatePixiRenderer(opts) {
     dispose: function () {
       if (disposed) return;
       disposed = true; mounted = false;
+      stopThrottleLoop();
       if (lostTimer !== null) { try { opts.window.clearTimeout(lostTimer); } catch (e) { } lostTimer = null; }
       if (resizeTimer !== null) { try { opts.window.clearTimeout(resizeTimer); } catch (e) { } resizeTimer = null; }
       unbind();

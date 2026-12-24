@@ -230,6 +230,96 @@ test('SnowFX v2 减少动态效果：freeze 停时钟留画面；updateHost／re
   assert.equal(winEvents.size, 0, 'dispose 释放 resize 监听'); assert.equal(timers.size, timersBefore, 'dispose 清掉补画计时器');
 });
 
+test('失焦降频：blur 切 30fps rAF 门控并通知场景暂停阶梯观测；focus／隐藏／遮挡／丢失上下文／dispose 正确切换与释放', async () => {
+  const bus = { handlers: new Map(), on(n, fn) { (this.handlers.get(n) || this.handlers.set(n, []).get(n)).push(fn); return () => {}; }, emit(n) { for (const fn of this.handlers.get(n) || []) fn(); } };
+  const paused = [], resumed = [], throttledCalls = [], steps = [], winEvents = new Map(), docEvents = new Map();
+  const rafs = new Map(); let rafId = 0, renders = 0, sceneRenders = 0;
+  const fakeRuntime = { events: bus,
+    setScene(scene) {
+      if (scene) {
+        scene.setThrottled = (v) => throttledCalls.push(v);
+        scene.step = (dt) => steps.push(dt);
+        scene.render = () => { sceneRenders++; };
+      }
+    },
+    mount: async () => true, getStatus: () => ({ renderer: 'pixi' }),
+    pause(reason) { paused.push(reason); }, resume(reason) { resumed.push(reason); },
+    update() { }, resize() { }, setTheme() { }, setQuality() { }, setReducedMotion() { }, dispose() { },
+    renderer: { ready: true, contextLost: false, render() { renders++; }, canvas: { style: { visibility: '' } } } };
+  const resCount = { listeners: 0 };
+  const res = { add(k, n) { if (k === 'listeners') resCount.listeners += n; } };
+  const ctx = bridgeContext({ raxCreateThemeFxRuntime: () => fakeRuntime });
+  const win = {
+    setTimeout() { return 1; }, clearTimeout() { }, devicePixelRatio: 1,
+    requestAnimationFrame(fn) { rafs.set(++rafId, fn); return rafId; },
+    cancelAnimationFrame(id) { rafs.delete(id); },
+    addEventListener(n, fn) { winEvents.set(n, fn); }, removeEventListener(n) { winEvents.delete(n); }
+  };
+  const doc = { visibilityState: 'visible', hasFocus: () => true,
+    addEventListener(n, fn) { docEvents.set(n, fn); }, removeEventListener(n) { docEvents.delete(n); } };
+  const root = { appendChild() { }, querySelectorAll: () => [] };
+  const bridge = ctx.zuThemeCreatePixiRenderer({ document: doc, window: win, root, res,
+    quality: 'adaptive', isCurrent: () => true, onFault() { }, scope: { defer() { } } });
+  assert.equal(await bridge.mount({ viewport: { width: 200, height: 100 } }), true);
+  assert.equal(rafs.size, 0, '聚焦态不挂桥接 30fps rAF');
+  assert.equal(paused.length, 0);
+
+  const flushRaf = (t) => {
+    const entries = [...rafs.entries()];
+    rafs.clear();
+    for (const [, fn] of entries) fn(t);
+  };
+  /* 失焦：暂停 fx 60fps 时钟，改挂 30fps rAF 门控 */
+  winEvents.get('blur')();
+  assert.deepEqual(paused, ['blur_throttle']);
+  assert.deepEqual(throttledCalls.slice(-1), [true]);
+  assert.equal(rafs.size, 1);
+
+  flushRaf(0);      // 起点 0ms（验证 throttleLastAt 使用 null 而不是 0）：必画首帧
+  assert.deepEqual([renders, sceneRenders], [1, 1]);
+  flushRaf(16.6);   // 16.6ms（60Hz 第 2 拍）：跳过
+  assert.deepEqual([renders, sceneRenders], [1, 1]);
+  flushRaf(32.8);   // 32.8ms（留 2ms 容差）：照画，推进 ~0.0328s 物理 dt
+  assert.deepEqual([renders, sceneRenders], [2, 2]);
+  assert.ok(steps[1] > 0.031 && steps[1] < 0.035, 'dt=' + steps[1]);
+
+  /* 失焦期间 hide → visible：停 rAF，恢复时仍进 30fps 门控而不唤醒 60fps 时钟 */
+  doc.visibilityState = 'hidden'; docEvents.get('visibilitychange')();
+  assert.equal(rafs.size, 0);
+  doc.visibilityState = 'visible'; docEvents.get('visibilitychange')();
+  assert.equal(rafs.size, 1);
+  assert.equal(resumed.length, 0, '失焦态 visible 不恢复 60fps 时钟');
+
+  /* 失焦期间 suspend → resume：同样停/回 30fps 门控 */
+  bridge.suspend();
+  assert.equal(rafs.size, 0);
+  bridge.resume();
+  assert.equal(rafs.size, 1);
+  assert.equal(resumed.length, 0, '失焦态 resume 不恢复 60fps 时钟');
+
+  /* 失焦期间 contextlost → contextrestored：停/回 30fps 门控 */
+  bus.emit('contextlost');
+  assert.equal(rafs.size, 0);
+  bus.emit('contextrestored');
+  assert.equal(rafs.size, 1);
+  assert.equal(resumed.length, 0, '失焦态 contextrestored 不恢复 60fps 时钟');
+
+  /* 复焦：撤 30fps rAF、解除 throttled、恢复 fx 60fps 时钟 */
+  winEvents.get('focus')();
+  assert.equal(rafs.size, 0);
+  assert.deepEqual(throttledCalls.slice(-1), [false]);
+  assert.deepEqual(resumed, ['focus_restored']);
+
+  /* 再次失焦后直接 dispose：rAF 与监听全部归零 */
+  winEvents.get('blur')();
+  assert.equal(rafs.size, 1);
+  bridge.dispose();
+  assert.equal(rafs.size, 0);
+  assert.equal(winEvents.size, 0);
+  assert.equal(docEvents.size, 0);
+  assert.equal(resCount.listeners, 0, 'res 监听计数归零');
+});
+
 test('SnowFX v2 诊断句柄按身份释放：旧实例晚于新实例释放时，不得删掉新实例挂在 window 上的句柄', async () => {
   const timers = new Map(); let timerId = 0;
   const mkRuntime = () => ({ events: { on: () => () => {}, emit() { } }, setScene(scene) { this.scene = scene; }, mount: async () => true,

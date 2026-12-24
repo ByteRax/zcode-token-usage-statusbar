@@ -1037,6 +1037,7 @@
   /* ---------- 运行态驱动：短语轮播、打字机、小鲸鱼尾巴动画与双挂载点同步 ---------- */
   var rotatorRuntime = {
     active: false,
+    chatSlotsDirty: false,
     lastPhase: "thinking",
     rawPhrase: "",
     renderedPhrase: "",
@@ -1527,8 +1528,11 @@
         }
       }
 
-      var tailPath = rotatorCfg.whaleTail ? currentWhaleTailPath(ctx.nowMs, ctx.tps) : "";
-      syncChatMountSurface(ctx.active, rotatorRuntime.displayedText, tailPath, ctx.elapsedMs, ctx);
+      if (effectiveActive || wasActive || rotatorRuntime.chatSlotsDirty) {
+        var tailPath = effectiveActive && rotatorCfg.whaleTail ? currentWhaleTailPath(ctx.nowMs, ctx.tps) : "";
+        syncChatMountSurface(ctx.active, rotatorRuntime.displayedText, tailPath, ctx.elapsedMs, ctx);
+        rotatorRuntime.chatSlotsDirty = effectiveActive;
+      }
     } catch (e) {
       FATAL.rotatorErr = String((e && e.stack) || e);
     }
@@ -1537,7 +1541,8 @@
   var lastRotatorFrameAt = 0;
   function rotatorFrameStep() {
     var now = Date.now();
-    if (now - lastRotatorFrameAt < 65) return;
+    var minGap = rotatorRuntime.active ? 65 : 250;
+    if (now - lastRotatorFrameAt < minGap) return;
     lastRotatorFrameAt = now;
     rotatorMasterTick();
   }
@@ -1561,6 +1566,7 @@
    * 沿用旧起点虚高 {elapsed}。 */
   function zuRotatorStopRuntime() {
     if (rotatorTimer) { clearInterval(rotatorTimer); rotatorTimer = null; }
+    rotatorRuntime.chatSlotsDirty = false;
     restoreAllChatLoadingRows();
     try { if (!document.querySelector('[data-testid="chat-loading"]')) rotatorRuntime.turnStartedAt = 0; } catch (eReset) { }
   }
