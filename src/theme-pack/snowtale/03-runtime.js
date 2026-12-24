@@ -39,9 +39,9 @@ function zuThemeRuntime(opts) {
        * geometry and setGeometry migrates snow by semantic key. Retiring here would reset snow on
        * every React re-render (Popover, status text, scrolling). */
       reason === "structure" || reason === "text" || reason === "scroll" || reason === "work" || reason === "external" ||
-      /* watch_unavailable＝监看失联（宿主换掉工作区根：路由切换／选模型后宿主重挂运行时等），
-       * 同样是暂态：协调器带退避重挂，场景状态必须跟着走——清掉就是「雪堆消失、从零积雪」
-       * （2026-12-24 真机：选择模型后雪堆消失）。 */
+      /* watch_unavailable＝监看失联（宿主换掉工作区根等）：协调器带退避重挂，与 structure 同属暂态，
+       * 场景状态跟着走到下一次挂载（换了窗格时由 setGeometry 按列重叠重采样）。这一支是同族防御：
+       * 2026-12-24 真机定位到的「打开模型列表雪堆清空」直接原因在 reader（见 05-host.js），不是这里。 */
       reason === "watch_unavailable" || reason === "budget_probe";
     if (!keepsGeometry) geometryState = null;
     serial++;

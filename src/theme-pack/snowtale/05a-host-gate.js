@@ -14,13 +14,15 @@ function zuThemeReadWorkspaceGate(doc, win, mobile, busy) {
   if (mobile !== false || doc.visibilityState !== "visible") return { verified: false };
   var roots = doc.querySelectorAll('[data-root-workspace-surface="interactive"]');
   if (roots.length !== 1 || !visible(roots[0])) return { verified: false };
-  /* Radix 锚定弹层（宿主「选择模型」面板＝Popover modal:true）开着时会经 aria-hidden 包的 hideOthers
-   * 把工作区祖先整棵标 aria-hidden="true"。工作区此刻仍是可见真视图，不能据此判「视图没了」走拆机
-   * （2026-12-24 真机：选模型时雪景整片消失，关弹层后积雪/伙伴从零重播）。弹层壳（PopperContent
-   * wrapper，关闭即卸载）在场＝这个标记来自锚定弹层，放行为正常视图；壳不在场维持原保护。真正的
-   * 全屏遮挡（设置页/对话框）仍由下面 covers 清单按 covered 挂起，不受此豁免影响。 */
+  /* 锚定弹层豁免（判据与 reader 的 visible()、FrostRink 的网关与输入壳读取是同一条，改一处必改四处）：
+   * Radix 模态弹层（宿主「选择模型」＝Popover modal:true）打开期间，aria-hidden 包的 hideOthers 给弹层
+   * 以外的节点挂 aria-hidden="true"，并给自己处理过的节点加标记 data-aria-hidden="true"（撤销时一并
+   * 移除）。只豁免「带这个标记」的 aria-hidden 祖先，且须有弹层壳在文档里（PopperContent wrapper，
+   * 关闭即卸载；不要求壳可见——referenceHidden 时壳是 visibility:hidden 而 hideOthers 仍生效）。
+   * 不带标记的 aria-hidden 与 inert 照旧判败：那是宿主自己藏起来的视图，或真模态对话框。本机 4.2.1
+   * 实测根的祖先并没有被标（被标的是输入壳与芯片的祖先，见 reader），这一支是同族防御。 */
   var anchoredPopup = doc.querySelectorAll('[data-radix-popper-content-wrapper]').length > 0;
-  if (roots[0].closest('[inert],[aria-hidden="true"]') && !anchoredPopup) return { verified: false };
+  if (hiddenForScene(roots[0])) return { verified: false };
   var shell = roots[0].querySelector('[data-workspace-shell]');
   var frame = shell && shell.querySelector('[data-workspace-conversation-frame]');
   if (!visible(shell) || !visible(frame) || !frame.querySelector('[data-v4-timeline-scroll="true"]')) return { verified: false };
@@ -33,6 +35,17 @@ function zuThemeReadWorkspaceGate(doc, win, mobile, busy) {
    * composer-model-panel 开着时 canvas visibility:hidden）。壳（PopperContent wrapper，关闭即卸载）内
    * 元素一律跳过；真对话框直挂 body、不在壳里，照常算遮挡。 */
   function anchoredCover(node) { return typeof node.closest === "function" && !!node.closest('[data-radix-popper-content-wrapper]'); }
+  /* 祖先（含自身）的 inert／aria-hidden 命中里只要有一个不在豁免之列就算隐藏；被豁免的命中之外
+   * 可能还有更远的命中（closest 只给最近一个），逐层往上判。 */
+  function hiddenForScene(node) {
+   var hit = typeof node.closest === "function" ? node.closest('[inert],[aria-hidden="true"]') : null;
+   while (hit) {
+    if (hit.hasAttribute("inert") || !(anchoredPopup && hit.getAttribute("data-aria-hidden") === "true")) return true;
+    var up = hit.parentElement;
+    hit = up && typeof up.closest === "function" ? up.closest('[inert],[aria-hidden="true"]') : null;
+   }
+   return false;
+  }
   var covered = false;
   for (var i = 0; i < covers.length; i++) { if (parked(covers[i]) || anchoredCover(covers[i]) || !visible(covers[i])) continue; covered = true; break; }
   return { verified: true, mobile: false, covered: covered, modal: covered, viewKind: "workspace", external: zuThemeExternalState(doc, win),

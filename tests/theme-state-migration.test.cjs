@@ -58,14 +58,23 @@ test('[U04] a settings or quality change under the same theme hands the live sce
   assert.equal(h.runtime.status().status, 'ready');
 });
 
-test('[U04] watcher loss (watch_unavailable: the host replaced the workspace surface on a route switch or model switch) keeps the scene state for the remount', async () => {
+test('[U04] watcher loss (watch_unavailable: the host replaced the workspace surface) keeps the scene state for the remount, across a geometry change too', async () => {
   const h = runtimeHarness();
   assert.ok((await h.runtime.reconcile(h.config(1, { density: 340 }), h.host)).ok);
   const first = h.states[0];
   h.runtime.shutdown('watch_unavailable');
   assert.equal(h.runtime.status().status, 'disabled');
   assert.ok((await h.runtime.reconcile(h.config(2, { density: 340 }), h.host)).ok, '协调器带退避重挂');
-  assert.equal(h.mounts[1], first, '监看失联是暂态：重挂接手同一个模拟对象，雪堆不清零（2026-12-24 真机：选模型后雪堆消失）');
+  assert.equal(h.mounts[1], first, '监看失联是暂态：重挂接手同一个模拟对象（同族防御，与 structure／covered 走同一路）');
+  // 换了窗格／视口（宿主重挂后几何不同）：状态照样交给新实例，由 setGeometry 按列重叠重采样
+  const moved = Object.assign({}, h.host, { viewport: { width: 300, height: 150 }, surfaces: [{ id: 'b', epoch: 2, rect: { x: 0, y: 0, width: 300, height: 150 } }] });
+  h.runtime.shutdown('watch_unavailable');
+  assert.ok((await h.runtime.reconcile(h.config(3, { density: 340 }), moved)).ok);
+  assert.equal(h.mounts[2], h.states[1], '几何变了也接手上一个活实例的模拟状态（拆机时从在用的那个实例取最新状态）');
+  // 对照：非暂态原因（配置无效）照旧丢弃状态
+  h.runtime.shutdown('invalid_config');
+  await h.runtime.reconcile(h.config(4, { density: 340 }), moved);
+  assert.equal(h.mounts[3], null, '非暂态拆机：从零重建');
 });
 
 test('[U04] a theme change, a rebuild-key change or an unknown state version starts from scratch', async () => {

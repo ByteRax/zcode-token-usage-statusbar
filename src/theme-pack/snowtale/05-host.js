@@ -488,19 +488,22 @@ function zuThemeCreateHostReader(opts) {
     var measured = measureRaw(el);
     return measured.rect;
   }
-  /* Radix 锚定弹层（宿主模型面板＝Popover modal:true）开着时 hideOthers 给工作区各分支挂
-   * aria-hidden="true"（带 data-aria-hidden 标记）：时间线根本身不被标，网关看不到；但输入壳与
-   * 芯片的祖先会被标——下面 visible() 的 closest 检查把它们判成不可见 → hasCard=false → 雪檐、
-   * 芯片帽、地面整块承载面消失（真机 2026-12-24：打开模型列表雪堆立马清空）。与网关同口径：
-   * 弹层壳在场时祖先上的这类标记来自锚定弹层，不算隐藏。每趟 read() 入口算一次（visible()
-   * 是热路径，不逐节点查）。inert 不豁免——真模态对话框会把整棵子树设 inert，那时场景该让位。 */
+  /* 锚定弹层豁免（判据与网关 hiddenForScene()、FrostRink 的网关与输入壳读取是同一条，改一处必改四处）：
+   * Radix 模态弹层（宿主模型面板＝Popover modal:true）打开期间，aria-hidden 包的 hideOthers 给弹层以外
+   * 的节点挂 aria-hidden="true"，并给自己处理过的节点加标记 data-aria-hidden="true"（撤销时一并移除）。
+   * 本机 4.2.1 实测：时间线根本身不被标（网关看不到），输入壳与芯片的祖先会被标——不豁免则
+   * hasCard=false，雪檐、芯片帽、地面整块承载面退化成 dock 边条（2026-12-24 真机：打开模型列表
+   * 雪堆立马清空）。只豁免「带这个标记」的 aria-hidden 祖先，且须有弹层壳在文档里（不要求壳可见：
+   * referenceHidden 时壳是 visibility:hidden 而 hideOthers 仍生效）；不带标记的 aria-hidden 与 inert
+   * 照旧算隐藏——那是宿主自己藏起来的视图，或真模态对话框。每趟 read() 入口判一次壳在不在
+   * （visible() 是热路径，不逐节点查文档）。 */
   var anchoredPopup = false;
   function visible(el) {
     if (!el || el.isConnected !== true || typeof el.getBoundingClientRect !== "function" || typeof el.closest !== "function") return false;
     var hiddenAncestor = el.closest('[inert],[aria-hidden="true"]');
-    /* closest 只给最近一个命中：被豁免的 aria-hidden 外面可能还有更远的 inert——逐层往上找，inert 一律不豁免。 */
+    /* closest 只给最近一个命中：被豁免的命中之外可能还有更远的（例如 inert）——逐层往上判。 */
     while (hiddenAncestor) {
-      if (!anchoredPopup || hiddenAncestor.hasAttribute("inert")) return false;
+      if (hiddenAncestor.hasAttribute("inert") || !(anchoredPopup && hiddenAncestor.getAttribute("data-aria-hidden") === "true")) return false;
       var up = hiddenAncestor.parentElement;
       hiddenAncestor = up && typeof up.closest === "function" ? up.closest('[inert],[aria-hidden="true"]') : null;
     }

@@ -379,7 +379,8 @@ var ZU_THEME_CATALOG = [
 ### 8.5.1 网关 `zuThemeReadWorkspaceGate(doc, win, mobile, busy)`
 
 保持现网签名与返回形状：`{ verified, mobile, covered, modal, viewKind, external, appearance, reduceMotion, busy, capabilities, channels }`；
-失败时 `{ verified: false }`。`verified` 要求：非移动端、页面可见、工作区根／壳／会话帧可见、无 inert／aria-hidden（例外：存活的 Radix 锚定弹层壳 `[data-radix-popper-content-wrapper]` 在场时，祖先上的这类标记来自锚定弹层——宿主「选择模型」＝Popover `modal:true` 开着会经 `hideOthers` 给工作区祖先整棵挂 `aria-hidden`，工作区仍是可见真视图，不据此判败，2026-12-24）、无可见模态遮挡（例外：遮挡候选落在锚定弹层壳内不算——宿主模型面板是 Popover 内容，默认 `role="dialog"`，命中清单会让 covered 挂起把画布藏掉＝主题消失，2026-12-24 真机 CDP 实证；真对话框直挂 body、不在壳里，照常算遮挡）。
+失败时 `{ verified: false }`。`verified` 要求：非移动端、页面可见、工作区根／壳／会话帧可见、自身与祖先无 inert／aria-hidden（唯一例外见下）、无可见模态遮挡（例外：遮挡候选落在 Radix 弹层壳 `[data-radix-popper-content-wrapper]` 内不算——宿主模型面板是 Popover 内容，默认 `role="dialog"`，命中清单会让 covered 挂起把画布藏掉＝主题消失，2026-12-24 真机 CDP 实证；壳内 alertdialog／aria-modal 同规则；真对话框直挂 body、不在壳里，照常算遮挡）。
+**锚定弹层豁免（四处同一条判据，改一处必改全部：SnowTale 网关与 reader 的 `visible()`、FrostRink 网关与 `zuFrostRinkFindComposer`；`tests/overlay-theme-gate.test.cjs` 静态看守）**：宿主「选择模型」＝Popover `modal:true`，打开期间 aria-hidden 包的 `hideOthers` 给弹层以外的节点挂 `aria-hidden="true"`，并给自己处理过的节点加标记 `data-aria-hidden="true"`（撤销时一并移除）。只豁免「带这个标记」的 `aria-hidden` 祖先，且须有弹层壳在文档里（不要求壳可见：referenceHidden 时壳是 `visibility:hidden` 而 hideOthers 仍生效）；不带标记的 `aria-hidden`（宿主自己藏起来的视图）与 `inert`（真模态对话框）照旧算隐藏；被豁免的命中之外若还有更远的命中（例如 `inert`），继续往上判。2026-12-24 真机：被标的是输入壳与芯片的祖先（时间线根本身不被标），reader 不豁免则雪檐、芯片帽、地面整块退化成 dock 边条。
 与现网的唯一差异是能力名泛化：`capabilities = ["dom", "canvas2d"]`＋有 `AudioContext` 时加 `"audio"`（雪专属能力词由包侧在 resolve 时并入）。
 `zuThemeExternalState(doc, win)` 保持现签名与返回值；`zuThemeClipLeavesArea` 是宿主读取专用，留在包的 `05-host.js`，不进网关。
 该文件只含这两个函数，不得引用任何插件闭包名或雪专属词汇；Core 侧用小包装取 `ok = verified && external !== "possible_conflict"` 做下载前能力检查。

@@ -29,6 +29,8 @@ function node(tag, attrs, rect) {
   const self = {
     tagName: tag, isConnected: true, rect: full(rect || { x: 0, y: 0, width: 800, height: 600 }),
     attrs: attrs || {},
+    hasAttribute: (name) => Object.hasOwn(self.attrs, name),
+    getAttribute: (name) => (Object.hasOwn(self.attrs, name) ? self.attrs[name] : null),
     classList: { contains: (name) => String(self.attrs.class || "").split(/\s+/).includes(name) },
     checkVisibility: () => self.visible !== false,
     getBoundingClientRect: () => self.rect,
@@ -53,6 +55,7 @@ function node(tag, attrs, rect) {
     },
     children: [],
     parent: null,
+    get parentElement() { return self.parent; },
   };
   return self;
 }
@@ -128,20 +131,31 @@ test("gate rejects mobile, hidden page, broken workspace and external conflict",
   assert.equal(r3.external, "possible_conflict");
 });
 
-test("ancestor aria-hidden from a live Radix anchored popup no longer kills the gate", () => {
+test("ancestor aria-hidden is exempt only when hideOthers tagged it and a Radix popper shell is in the document", () => {
   const gate = loadGate();
-  /* 宿主「选择模型」＝Radix Popover modal:true：开着时 aria-hidden 包的 hideOthers 给工作区祖先
-   * 整棵挂 aria-hidden，弹层壳（PopperContent wrapper）同拍在场。工作区仍是真视图：网关放行，
-   * 雪景继续画（2026-12-24 真机：此前选模型雪景整片消失、关弹层从零重播）。 */
-  const open = world({ poppers: [node("div", { "data-radix-popper-content-wrapper": "" })] });
-  open.root.attrs["aria-hidden"] = "true";
-  const r = gate.zuThemeReadWorkspaceGate(open.doc, open.win, false, false);
-  assert.equal(r.verified, true);
-  assert.equal(r.covered, false, "锚定弹层不是遮挡，不挂起");
-  /* 弹层壳不在场（弹层已关或真隐藏视图）维持原保护 */
-  const closed = world();
-  closed.root.attrs["aria-hidden"] = "true";
-  assert.equal(gate.zuThemeReadWorkspaceGate(closed.doc, closed.win, false, false).verified, false);
+  const shell = [node("div", { "data-radix-popper-content-wrapper": "" })];
+  const run = (poppers, attrs, parent) => { const w = world({ poppers }); Object.assign(w.root.attrs, attrs); if (parent) w.root.parent = parent; return gate.zuThemeReadWorkspaceGate(w.doc, w.win, false, false); };
+  /* 宿主「选择模型」＝Radix Popover modal:true：开着时 aria-hidden 包的 hideOthers 给弹层以外的节点挂
+   * aria-hidden="true" 并加自己的标记 data-aria-hidden="true"，弹层壳（PopperContent wrapper）同拍在文档里。
+   * 工作区仍是真视图：网关放行（2026-12-24 真机：此前选模型雪景整片消失）。这一支在本机 4.2.1 上实测
+   * 不点火（根的祖先没被标，被标的是输入壳与芯片的祖先），是同族防御——所以判据必须窄：只豁免带标记的。 */
+  const tagged = { "aria-hidden": "true", "data-aria-hidden": "true" };
+  assert.equal(run(shell, tagged).verified, true, "带标记＋壳在场：放行");
+  assert.equal(run(shell, tagged).covered, false, "锚定弹层不是遮挡，不挂起");
+  assert.equal(run([], tagged).verified, false, "壳不在场（弹层已关）：维持原保护");
+  assert.equal(run(shell, { "aria-hidden": "true" }).verified, false, "不带标记的 aria-hidden（宿主自己藏的视图）：即使 Tooltip 等弹层壳在场也不豁免");
+  assert.equal(run(shell, { inert: "" }).verified, false, "inert 一律不豁免（真模态对话框会让整棵子树 inert）");
+  assert.equal(run(shell, tagged, node("div", { inert: "" })).verified, false, "被豁免的命中之外还有更远的 inert：仍判败");
+});
+
+test("anchored-popup exemption is one predicate in every place (SnowTale gate and reader, FrostRink gate and composer reader)", () => {
+  const read = (file) => fs.readFileSync(path.join(ROOT, file), "utf8");
+  for (const file of ["src/theme-pack/snowtale/05a-host-gate.js", "src/theme-pack/snowtale/05-host.js", "src/theme-pack/frostrink/05a-host-gate.js"]) {
+    const src = read(file);
+    assert.ok(src.includes('hasAttribute("inert") || !(anchoredPopup && ') && src.includes('getAttribute("data-aria-hidden") === "true"') &&
+      src.includes("'[inert],[aria-hidden=\"true\"]'"), file + " 的豁免判据与另外几处不同步（改一处必改全部）");
+  }
+  assert.equal((read("src/theme-pack/frostrink/05a-host-gate.js").match(/zuFrostRinkA11yHidden\(/g) || []).length, 3, "FrostRink 的网关与输入壳读取都走同一判据（定义 1 处＋调用 2 处）");
 });
 
 test("a dialog inside a Radix popper shell is an anchored popup, not a cover", () => {
@@ -159,6 +173,12 @@ test("a dialog inside a Radix popper shell is an anchored popup, not a cover", (
   const bare = world({ covers: [{ selector: '[role="dialog"]', node: node("div", { role: "dialog" }) }] });
   const r2 = gate.zuThemeReadWorkspaceGate(bare.doc, bare.win, false, false);
   assert.equal(r2.covered, true, "壳不在场时维持遮挡判定");
+  /* 壳内的 alertdialog／aria-modal 与 dialog 同一规则：壳内一律算锚定弹层（Radix 的 Select、菜单内容
+   * 带这类角色时也走 Popper 壳）；真对话框直挂 body、不在壳里。 */
+  const alert = node("div", { role: "alertdialog", "aria-modal": "true" });
+  alert.parent = wrapper;
+  const inShell = world({ covers: [{ selector: '[role="alertdialog"],[aria-modal="true"]', node: alert }], poppers: [wrapper] });
+  assert.equal(gate.zuThemeReadWorkspaceGate(inShell.doc, inShell.win, false, false).covered, false, "壳内 alertdialog／aria-modal 同属锚定弹层：不算遮挡");
 });
 
 test("gate keeps covered on the verified shape but parked sandbox webviews are not covers", () => {
