@@ -350,8 +350,7 @@ test('自建同位行契约（v805）：行缺席自建、升格即撤、离场�
   assert.ok(overlay.includes('csSynthRemove();   // v805：回退悬浮前撤自建行'), '宽限回退悬浮前撤自建行（surface 换代态不留 16px 空白占位带）');
   assert.ok(overlay.includes('csSynthRemove();   // v805：对账宽限回退同款撤自建行'), '对账宽限回退同款撤自建行（与 applyBarTheme 链对称）');
   assert.ok(overlay.includes('surface.parentElement.insertBefore(csSynth, surface)'), '自建行插 surface 实际父层（容忍宿主包装层，NotFoundError 会静默废掉自建）');
-  assert.ok(overlay.includes('if (csRow !== csSynth) {') && overlay.includes('if (csTryAt && Date.now() - csTryAt < 250) return;'), '自建行挂载期不就位早退（250ms 补探原生行升格，防观察器漏触发双行并存）');
-  assert.ok(overlay.includes('csHiddenStreak') && overlay.includes('++csHiddenStreak < 2'), '原生行就位补可见性量测：0×0 连续两拍落穿重挂（v882 选视觉模型重挂洞）');
+  assert.ok(overlay.includes('if (csRow !== csSynth) return;'), '自建行挂载期不就位早退（250ms 补探原生行升格，防观察器漏触发双行并存）');
   assert.ok(overlay.includes('data-raxbox-composer-row-synth'), '自建行标记');
   assert.ok(overlay.includes('synth: !!(csSynth && csSynth.isConnected)'), '限频诊断带自建行现场');
   assert.ok(overlay.includes('[data-raxbox-composer-row-synth]{display:flex;align-items:center;justify-content:center;gap:8px;min-width:0;max-width:100%;width:100%;padding:0 12px 16px}'), '自建行 CSS（居中＋px-3/pb-4/gap-2 对齐原生行活体基准）');
@@ -398,66 +397,8 @@ test('自建行补探失败同样进冷却（v809）', () => {
   assert.equal(r.ctx.mounts, 1, '补探失败的冷却保持原样（v782 起的行为）');
 });
 
-/* ---------- v882（2026-12-24）：原生行隐形（重切换留在隐藏子树）两拍落穿重挂 ---------- */
-function nativeRowReconcile() {
-  let now = 1000000;
-  const clock = { now: () => now };
-  const group = {};
-  const row = { isConnected: true, getBoundingClientRect: () => ({ width: row.w, height: row.h }) };
-  row.w = 400; row.h = 40;
-  const ctx = {
-    Date: clock, csWanted: () => true, csMode: true, cardCache: null,
-    csBox: { isConnected: true, parentElement: row }, bar: { isConnected: true, parentElement: group },
-    csGroup: group, csRow: row, csSynth: { isConnected: true }, csTryAt: 0, mounts: 0,
-    csMount: () => { ctx.mounts++; ctx.csMode = true; return true; },   // 桩模拟成功重挂（生产 csMount 会置回 csMode 并重指引用）
-    csDetach() { throw new Error('稳态不得 detach'); },
-    releasePads() { throw new Error('稳态不得走到重挂段'); },
-    mountBelowCard() { throw new Error('稳态不得回退悬浮'); },
-  };
-  vm.createContext(ctx);
-  vm.runInContext(sliceOverlay('    function csTrackReconcile() {', '    /* ---------- 定位：重活低频') +
-    '\nthis.reconcile = csTrackReconcile;', ctx);
-  return { ctx, row, beat(ms) { now += ms; ctx.reconcile(); } };
-}
-
-test('原生行被宿主留在隐藏子树（0×0）连续两拍落穿重挂；可见行保持就位（v882 选视觉模型重挂洞）', () => {
-  const r = nativeRowReconcile();
-  r.beat(16);
-  assert.equal(r.ctx.mounts, 0, '可见行：就位，不重挂');
-  r.row.w = 0; r.row.h = 0;   // 宿主重切换把行藏了（isConnected 仍在）
-  r.beat(16);
-  assert.equal(r.ctx.mounts, 0, '首拍隐形只记连拍（迟滞防布局动画抖动）');
-  r.beat(16);
-  assert.equal(r.ctx.csMode, false, '连续两拍 0×0：离开行态落穿重挂');
-  assert.equal(r.ctx.csTryAt, 0, '冷却同时清零：重挂路径立即可走');
-  r.row.w = 400; r.row.h = 40;
-  r.ctx.cardCache = {}; r.ctx.releasePads = () => {};
-  r.beat(16);
-  assert.equal(r.ctx.mounts, 1, '下一拍重挂');
-  r.beat(16);
-  assert.equal(r.ctx.mounts, 1, '重挂后可见行恢复就位，不再重挂');
-});
-
-test('量不出矩形（桩环境）维持原就位语义，不触发重挂（v882 兼容桩）', () => {
-  let now = 1000000;
-  const clock = { now: () => now };
-  const group = {};
-  const row = { isConnected: true };   // 无 getBoundingClientRect：老桩环境
-  const ctx = {
-    Date: clock, csWanted: () => true, csMode: true, cardCache: null,
-    csBox: { isConnected: true, parentElement: row }, bar: { isConnected: true, parentElement: group },
-    csGroup: group, csRow: row, csSynth: { isConnected: true }, csTryAt: 0, mounts: 0,
-    csMount: () => { ctx.mounts++; return true; },
-    csDetach() { throw new Error('稳态不得 detach'); },
-  };
-  vm.createContext(ctx);
-  vm.runInContext(sliceOverlay('    function csTrackReconcile() {', '    /* ---------- 定位：重活低频') +
-    '\nthis.reconcile = csTrackReconcile;', ctx);
-  for (let i = 0; i < 5; i++) { now += 16; ctx.reconcile(); }
-  assert.equal(ctx.mounts, 0, '量不出矩形：不落穿（原语义）');
-});
-
-test('引用失效当拍离开行态、下一拍立即重挂——自建行补探留下的冷却不得拦住重挂（v809）', () => {  const r = synthRowReconcile(true);
+test('引用失效当拍离开行态、下一拍立即重挂——自建行补探留下的冷却不得拦住重挂（v809）', () => {
+  const r = synthRowReconcile(true);
   r.beat(16);
   assert.equal(r.ctx.mounts, 1, '首拍补探一次并进入冷却');
   r.ctx.csBox.parentElement = null;   // React 整子树重挂：引用失效

@@ -2,6 +2,25 @@
  * Relies on zuThemeExternalState inlined at package prefix from 05-theme-external.js.
  * Reads the verified ZCode composer shell rect, border radii and empty-input state directly
  * from the shared DOM without touching any host JS closures. */
+/* Anchored-popup exemption: one predicate for this pack's gate and its composer reader. SnowTale's gate
+ * and reader carry the same predicate — change all of them together. While a Radix modal popup (the
+ * host model picker is a Popover with modal:true) is open, hideOthers() from the aria-hidden package
+ * sets aria-hidden="true" outside the popup and tags every node it processed with
+ * data-aria-hidden="true" (removed on undo). Only such a tagged aria-hidden ancestor is exempt, and
+ * only while a popper shell is in the document (the shell need not be visible: with referenceHidden
+ * it is visibility:hidden while hideOthers is still in force). Untagged aria-hidden and inert keep
+ * their meaning — a view the host hid itself, or a real modal dialog. An exempted hit may have a
+ * farther one (closest returns the nearest), so keep walking up. */
+function zuFrostRinkA11yHidden(node, anchoredPopup) {
+  var hit = node && typeof node.closest === "function" ? node.closest('[inert],[aria-hidden="true"]') : null;
+  while (hit) {
+    if (hit.hasAttribute("inert") || !(anchoredPopup && hit.getAttribute("data-aria-hidden") === "true")) return true;
+    var up = hit.parentElement;
+    hit = up && typeof up.closest === "function" ? up.closest('[inert],[aria-hidden="true"]') : null;
+  }
+  return false;
+}
+
 function zuThemeReadWorkspaceGate(doc, win, mobile, busy) {
   function visible(node) {
     if (!node || !node.isConnected) return false;
@@ -13,28 +32,20 @@ function zuThemeReadWorkspaceGate(doc, win, mobile, busy) {
     if (mobile !== false) return { verified: false };
     var hidden = doc.visibilityState !== "visible";
     var roots = doc.querySelectorAll('[data-root-workspace-surface="interactive"]');
-    /* Radix anchored popups (the host model picker is a Popover with modal:true) run hideOthers()
-     * from the aria-hidden package while open, marking every ancestor of the workspace root with
-     * aria-hidden="true". The workspace is still the real, visible view then — treating that flag
-     * as "view gone" tore the whole scene down whenever the model picker opened and replayed the
-     * frost scene from zero on close (live host 2026-12-24). A live Radix popper shell (the
-     * PopperContent wrapper, unmounted on close) means the flag comes from such an anchored
-     * popup: pass. Without the shell the original protection stays. Full-screen covers (settings
-     * page / dialogs) are still suspended via the covers list below. */
     var anchoredPopup = false;
     try { anchoredPopup = doc.querySelectorAll('[data-radix-popper-content-wrapper]').length > 0; } catch (error) { anchoredPopup = false; }
-    if (roots.length !== 1 || !visible(roots[0]) ||
-        (typeof roots[0].closest === "function" && roots[0].closest('[inert],[aria-hidden="true"]') && !anchoredPopup)) return { verified: false };
+    if (roots.length !== 1 || !visible(roots[0]) || zuFrostRinkA11yHidden(roots[0], anchoredPopup)) return { verified: false };
     var shell = roots[0].querySelector("[data-workspace-shell]");
     var frame = shell && shell.querySelector("[data-workspace-conversation-frame]");
     if (!visible(shell) || !visible(frame) || !frame.querySelector('[data-v4-timeline-scroll="true"]')) return { verified: false };
     var covers = doc.querySelectorAll('[role="dialog"],[role="alertdialog"],[aria-modal="true"],dialog[open],[data-testid="settings-page"],[data-settings-content-frame],[data-settings-panel-frame],[data-automations-content],.zu-settings.open,.zu-settings-backdrop,.zu-qd-dlg,webview');
     if (covers.length > 64) return { verified: false };
     function parked(node) { return node && node.tagName === "WEBVIEW" && typeof node.closest === "function" && !!node.closest('[data-sandbox-page-parking="true"]'); }
-    /* A "dialog" inside a Radix popper shell is an anchored popup, not a modal cover: the host
-     * model picker is Popover content (default role="dialog") and matching it here suspended the
-     * scene — canvas visibility:hidden — whenever the picker opened (live host 2026-12-24).
-     * Real dialogs portal straight to body and are not inside the shell, so they still count. */
+    /* A "dialog" inside a Radix popper shell is an anchored popup, not a modal cover. Same logic as the
+     * SnowTale gate, where the live host (2026-12-24) showed the model picker (Popover content, default
+     * role="dialog") suspending the scene with its canvas hidden whenever it opened; this pack was not
+     * verified on the live host on its own. Real dialogs portal straight to body and are not inside
+     * the shell, so they still count. */
     function anchoredCover(node) { return typeof node.closest === "function" && !!node.closest('[data-radix-popper-content-wrapper]'); }
     var covered = false;
     for (var i = 0; i < covers.length; i++) { if (parked(covers[i]) || anchoredCover(covers[i]) || !visible(covers[i])) continue; covered = true; break; }
@@ -87,9 +98,14 @@ function zuFrostRinkParseRadii(style, width, height) {
 }
 
 function zuFrostRinkFindComposer(doc, win) {
+  /* Same anchored-popup predicate as the gate above: while the model picker is open, hideOthers()
+   * tags the ancestors of the input shell, and without the exemption every candidate read as hidden —
+   * the caller then thaws instantly or re-fits the frost layer onto the whole dock. */
+  var anchoredPopup = false;
+  try { anchoredPopup = doc.querySelectorAll('[data-radix-popper-content-wrapper]').length > 0; } catch (error) { anchoredPopup = false; }
   function visible(node) {
     if (!node || !node.isConnected || typeof node.getBoundingClientRect !== "function") return false;
-    if (typeof node.closest === "function" && node.closest('[inert],[aria-hidden="true"]')) return false;
+    if (zuFrostRinkA11yHidden(node, anchoredPopup)) return false;
     var b = node.getBoundingClientRect();
     return b.width >= 80 && b.height >= 32 && b.right > 0 && b.bottom > 0 && b.left < win.innerWidth && b.top < win.innerHeight;
   }

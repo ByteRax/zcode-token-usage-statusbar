@@ -72,7 +72,7 @@
      * （先降档→折低优先→「···」→横滚渐隐）；room 低于最小足迹整组 data-zu-off 隐藏。
      * 幂等：容器随实例只建一次；React 整子树重挂/换卡后由 track 的 csTrackReconcile 按引用补挂。 */
     var csBox = null, csGroup = null, csDivider = null;
-    var csRow = null, csMode = false, csFailAt = 0, csLastRoot = null, csRowOkAt = 0, csTryAt = 0, csHiddenStreak = 0;   // csLastRoot=行锚根续命；csRowOkAt=行挂载成功时刻（回退宽限）；csTryAt=锚缺失冷却起点（v781）；csHiddenStreak=原生行隐形连拍（v882 选视觉模型重挂洞）
+    var csRow = null, csMode = false, csFailAt = 0, csLastRoot = null, csRowOkAt = 0, csTryAt = 0;   // csLastRoot=行锚根续命；csRowOkAt=行挂载成功时刻（回退宽限）；csTryAt=锚缺失冷却起点（v781）
     var csSynth = null;   // v805 自建同位胶囊行（宿主行缺席时在输入 surface 之前建的插件自有行，升格原生行即撤）
     var csDivEls = {}, csFoldAt = 0, csMergePrevL = null, csFoldPending = false;   // ✂ 分界线元素表（锚键→span）、行级折叠节流、合并左半边旧搭档、限频欠账（R2）
     var ZU_CS_MIN_W = 96;   // ···＋⚙＋内距＋间隙的最小可用足迹：低于此并入无意义，整组隐藏（极窄档）
@@ -784,19 +784,7 @@
       if (csMode) {
         if (csBox && csBox.isConnected && bar.isConnected && bar.parentElement === csGroup &&
             csRow && csRow.isConnected && csBox.parentElement === csRow) {
-          if (csRow !== csSynth) {
-            /* v882（2026-12-24 真机 WDA）：选视觉模型（GLM-5.4）这类重切换会让宿主把原生状态行留在
-             * 隐藏子树里（isConnected 仍在、盒子 0×0）——只查 isConnected 会永远「就位」在看不见的行上，
-             * 芯片行连雪帽整行消失、直到下一次 composer 重建才回来（__zusageDiag.csMountFail
-             * rowInRoot:false 实证）。量得出矩形且 0×0 连续两拍＝错位：落穿重挂（迟滞防宿主布局
-             * 动画期间的抖动）；量不出矩形（桩环境）维持原就位语义。 */
-            var rowBox = csRow.getBoundingClientRect ? csRow.getBoundingClientRect() : null;
-            if (!rowBox || (rowBox.width > 0 && rowBox.height > 0)) { csHiddenStreak = 0; return; }   // 就位（原生行）
-            if (++csHiddenStreak < 2) return;
-            csHiddenStreak = 0;
-            csMode = false;   // 原生行已隐形：按引用失效处理，落穿重挂（下方重挂段自带 250ms 冷却）
-            csTryAt = 0;
-          } else {
+          if (csRow !== csSynth) return;   // 就位（原生行）
           /* v805：自建行挂载期不就位早退——按同款 250ms 冷却节奏重走 csMount 补探原生行升格
            * （csRowMoArm 观察器只盯 v4-composer 根直子插入，宿主把行插进常驻包装层时收不到事件）；
            * 无原生锚时 csSynthAnchor 复用已连线的自建行，就位校正守卫零 DOM 写。
@@ -807,7 +795,6 @@
           csMount();   // v809：成功与否都按 250ms 冷却（原先成功即清零＝逐帧重挂）
           csTryAt = Date.now();
           return;
-          }
         }
         csMode = false;   // 引用失效：重走挂载（幂等，不重复创建）
         csTryAt = 0;   // v809：自建行补探留下的冷却不得拦住重挂（原生行在位时它本就是 0）
