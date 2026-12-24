@@ -647,7 +647,7 @@ requested(doc) ──► loading ──► ready ──► suspended ──► r
 - `theme-list.operations[i]` 带 `own`（是否本窗口发起）：面板只采纳本窗口的失败记录，且每条只采纳一次（主进程把失败记录留 60 秒，重试成功后不随重列复活）。
 - `theme-remove` 顺序：复核 revision 与引用（活动主题、本主题在途操作、另一窗口正在删→`busy`）→ `prunePrevious` 事务 → **事务之后复查**（R2：主题已是活动主题、本主题有了新的在途操作、修订号不是事务回来的那一个——都不删；守卫覆盖全程；归属可确认的坏锁一并清走，只剩坏锁的主题也能卸载，§17.6）→ 逐个删锁（等事务期间锁已被别的窗口的 GC 删掉＝已删，照常收尾）→ GC（`freed`＝本次实际删掉、且属于该主题锁引用的对象字节数）→ 广播。任何一步之后进程异常退出，盘上都是自洽状态（配置先落盘；删到一半的主题仍是「已安装未启用」，再点一次删除即完成）。删除期间别的窗口对该主题的 `prepare`／`prefetch`／`load` 回 `busy`。
 - 只有活动锁的文件丢了才按内存锁重建（崩溃丢文件的自愈）；`previous`／别的锁文件缺失＝主题已被删除，不复活——回滚遇 `previous` 文件读不出时：文件还在（半截／被改）先按文档里的锁重建再回滚（重建不了回 `integrity_failed`，不清回滚指针）；文件确实不在才有事务就清掉 `previous` 并回 `no_previous`，旧 store 下失败关闭、不写回锁文件。域启动时 `healPrevious()`：`previous` 指向的锁文件已不在盘上（旧版本卸载留下的悬空引用）即用事务清掉（文件还在哪怕半截，交给扫描重建，不清）；旧 store（未完全重启）没有这一步时 `previous` 原样保留、回滚照旧失败关闭。
-- 主题存储族 `theme-store.cjs`、`theme-contract.cjs`、`theme-json.cjs`、`theme-store-worker.py` 是冷文件：引导层 `inject-main.cjs` 启动时一次性 `require` 成 `themeServices`，域换代不重载——改它们要完全重启才生效，域文件里对 store 的新方法做能力探测降级（`docs/rules/install-release.md` §8 的冷文件清单以 `theme-*.cjs` 概括）。
+- 主题存储族 `theme-store.cjs`、`theme-contract.cjs`、`theme-json.cjs`、`theme-store-worker.py` 是冷文件：引导层 `inject-main.cjs` 启动时一次性 `require` 成 `themeServices`，域换代不重载——改它们要完全重启才生效，域文件里对 store 的新方法做能力探测降级（`docs/rules/install-release.md` §8 的冷文件清单已含这几个文件）。
 - GC 触发：成功换锁后延迟 30 秒（空闲账定时器，合并调度；排水期被撤掉的在 `resume()` 后补排）、正常卸载后、窗口销毁／导航、域启动、空间预检不过时先安全回收再判。启动时 `sweep()` 清理陈旧 `.part` 与各目录 `.tmp-*`。
 
 ### 16.4 取消、排水与多窗口（R06，§8.2）
