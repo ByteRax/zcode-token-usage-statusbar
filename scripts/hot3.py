@@ -60,7 +60,7 @@ GC_PLAN = "gc-plan.json"          # 回收计划：候选对象与各自第一�
 DEFAULT_GC_GRACE_S = 600          # 宽限期：进计划满这么久、锁内复核仍是垃圾才删（给无锁组合中的写者留足时间）
 MIN_GC_GRACE_S = 30
 DEFAULT_CAP_MB = 2048             # 对象存储保留上限（可配，写进权威清单 limits.objectStoreBytes）：超限先回收，仍超则拒绝新写
-AMBIGUOUS_REPLAY_CAP = 16         # 顺序歧义：每个文件最多重放这么多次（含拓扑序那一次；超出的任务对不再交换）
+AMBIGUOUS_REPLAY_CAP = 24         # 顺序歧义：与依赖一致的先后不超过这么多种就全部重放（4 个互不依赖的任务恰好 24 种），再多按对交换
 WATCH_INTERVAL_S = 0.5            # --watch：轮询本树已登记输入的间隔
 WATCH_QUIET_S = 0.4               # --watch：连续两次输入指纹相同且静默满这么久才算一批
 WATCH_RETRY_S = 2.0               # --watch：一批因部署锁被占（PENDING_TX）没发出去时，隔这么久原样重试
@@ -1015,13 +1015,59 @@ def _flipped_order(tasks, deps, first, second):
     return out
 
 
+class _MemoHost:
+    """顺序重放用的宿主代理：同一组（本侧、基线、对侧）字节的三方合并只真做一次。穷举 24 种先后时，落在同一个
+    已应用任务集合上的合并字节完全一样，重复调用占了大头（git merge-file 一次约 16ms）。只在一次顺序歧义检测内有效。"""
+
+    def __init__(self, host):
+        self._host, self._cache = host, {}
+
+    def __getattr__(self, name):
+        return getattr(self._host, name)
+
+    def git_merge_bytes(self, ours, base, theirs):
+        key = (bytes_digest(ours), bytes_digest(base), bytes_digest(theirs))
+        if key not in self._cache:
+            self._cache[key] = self._host.git_merge_bytes(ours, base, theirs)
+        return self._cache[key]
+
+
+def _consistent_orders(tasks, deps, limit):
+    """tasks（已是拓扑序）的全部与依赖一致的先后，最多 limit 个（够数就停）。deps = {任务: 它依赖的同组任务}。"""
+    out, chosen, rest = [], [], set(tasks)
+
+    def walk():
+        if not rest:
+            out.append(list(chosen))
+            return len(out) >= limit
+        placed = set(tasks) - rest
+        for task_id in tasks:
+            if task_id in rest and deps[task_id] <= placed:
+                rest.discard(task_id)
+                chosen.append(task_id)
+                stop = walk()
+                chosen.pop()
+                rest.add(task_id)
+                if stop:
+                    return True
+        return False
+    walk()
+    return out
+
+
+def _differ(results):
+    """任何两次重放的结果不同（冲突记 None，也算一种结果）。"""
+    return len(set(map(canonical, results))) > 1
+
+
 def _ambiguous_units(host, store, baseline, ordered, merged_units):
-    """merged_units 里是本次真做了三方合并的单元（"文件" 或 "文件:分片"）。对每个涉及的文件，把改了它的任务先按拓扑序
-    单独重组合一次，再把每一对互不依赖的任务交换先后各重放一次；任何两次结果不同（含一边冲突）即顺序歧义。依赖先后
-    （a 直接或经传递依赖 b）由拓扑序钉死，不参与交换——依赖要看全部任务算：B 依赖 Z、Z 依赖 A 而 Z 根本不改这个文件时，
-    A 同样必须排在 B 前面。早先把整个向量倒过来重放：有依赖的任务对也被换了位置，会把拓扑上不可能出现的先后报成歧义
-    （2026-12-24 收口审查）；而只取前几种全排列的话，靠前的任务之间永远换不到位置。每个文件最多重放
-    AMBIGUOUS_REPLAY_CAP 次。"""
+    """merged_units 里是本次真做了三方合并的单元（"文件" 或 "文件:分片"）。对每个涉及的文件，把改了它的任务从基线起
+    按不同的先后单独重组合、比较结果；任何两次结果不同（含一边冲突）即顺序歧义。先后必须与依赖一致——依赖按全部任务
+    算直接与传递（B 依赖 Z、Z 依赖 A 而 Z 根本不改这个文件时，A 同样必须排在 B 前面）。与依赖一致的先后不超过
+    AMBIGUOUS_REPLAY_CAP 种时全部重放，结论是精确的；更多时退一步：先按拓扑序重放，再把每一对互不依赖的任务交换先后
+    各重放至少一次（只换前几种全排列的话，靠前的任务之间永远换不到位置；但三四个任务联手才出现的先后敏感仍可能漏，
+    所以任务少时一律穷举）。早先把整个向量倒过来重放：有依赖的任务对也被换了位置，会把拓扑上不可能出现的先后报成
+    歧义（2026-12-24 收口审查）。"""
     touched = {}
     for unit in merged_units:
         name = unit.split(":")[0]
@@ -1038,6 +1084,7 @@ def _ambiguous_units(host, store, baseline, ordered, merged_units):
                 closure(dep, seen)
 
     ambiguous = []
+    memo_host = _MemoHost(host)
     for name, units in sorted(touched.items()):
         tasks = [t for t, rev in ordered if name in rev.get("delta", {})]
         if len(tasks) < 2:
@@ -1048,7 +1095,7 @@ def _ambiguous_units(host, store, baseline, ordered, merged_units):
             conflicts = []
             for task_id in seq:
                 rev = revs[task_id]
-                _apply_delta(host, store, single, task_id, {"delta": {name: rev["delta"][name]}, "products": rev.get("products", {})},
+                _apply_delta(memo_host, store, single, task_id, {"delta": {name: rev["delta"][name]}, "products": rev.get("products", {})},
                              conflicts, set())
             if conflicts:
                 return None
@@ -1062,28 +1109,35 @@ def _ambiguous_units(host, store, baseline, ordered, merged_units):
             seen = set()
             closure(task_id, seen)
             deps[task_id] = seen & set(tasks)
-        results, flipped, seen = [], set(), set()
+        results, seen = [], set()
 
         def run(seq):
             key = tuple(seq)
-            if key in seen:
-                return
-            seen.add(key)
-            results.append(replay(seq))
-            rank = {t: i for i, t in enumerate(seq)}
-            flipped.update((tasks[i], tasks[j]) for i in range(len(tasks)) for j in range(i + 1, len(tasks))
-                           if rank[tasks[j]] < rank[tasks[i]])
+            if key not in seen:
+                seen.add(key)
+                results.append(replay(seq))
 
-        run(tasks)
-        for later in range(len(tasks)):
-            for earlier in range(later):
-                x, y = tasks[earlier], tasks[later]
-                if (x, y) in flipped or len(results) > 1 or len(seen) >= AMBIGUOUS_REPLAY_CAP:
-                    continue
-                seq = _flipped_order(tasks, deps, y, x)   # y 经传递依赖 x 时返回 None：这一对没有可交换的先后
-                if seq is not None:
+        orders = _consistent_orders(tasks, deps, AMBIGUOUS_REPLAY_CAP + 1)
+        if len(orders) <= AMBIGUOUS_REPLAY_CAP:
+            for seq in orders:   # 先后总数在上限之内：全部重放，结论是精确的
+                run(seq)
+        else:
+            run(tasks)
+            flipped = set()
+            for later in range(len(tasks)):
+                for earlier in range(later):
+                    x, y = tasks[earlier], tasks[later]
+                    # 已经发现分歧就不用再换；只是「重放过不止一次」不算（结果相同要接着换下一对）
+                    if (x, y) in flipped or _differ(results) or len(seen) >= AMBIGUOUS_REPLAY_CAP:
+                        continue
+                    seq = _flipped_order(tasks, deps, y, x)   # y 经传递依赖 x 时返回 None：这一对没有可交换的先后
+                    if seq is None:
+                        continue
                     run(seq)
-        if len(set(map(canonical, results))) > 1:
+                    rank = {t: i for i, t in enumerate(seq)}
+                    flipped.update((tasks[i], tasks[j]) for i in range(len(tasks)) for j in range(i + 1, len(tasks))
+                                   if rank[tasks[j]] < rank[tasks[i]])
+        if _differ(results):
             ambiguous.append((name, units[0] if len(units) == 1 else "", tasks))
     return ambiguous
 

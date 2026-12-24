@@ -3189,10 +3189,14 @@ class Hot3CloseoutReviewTests(Hot3Fixture):
         self._git(tree, "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "-m", message)
 
     def _seed_id(self, tree, tail):
-        """钉死同层任务的先后（topo_order 同层按 taskId 字典序）：预先写好 worktree 私有 gitdir 里的任务 UUID。"""
+        """钉死同层任务的先后（topo_order 同层按 taskId 字典序）：预先写好 worktree 私有 gitdir 里的任务 UUID。
+        与 _create_uuid 同一写法（独占创建、不跟随符号链接）；已经注册过身份的树在这里直接报错。"""
         git_dir = Path(self._git(tree, "rev-parse", "--absolute-git-dir"))
-        (git_dir / hot3.UUID_FILE).write_text("0" * 31 + tail + "\n", encoding="utf-8")
-        return "0" * 31 + tail
+        task_id = "0" * 31 + tail
+        fd = os.open(str(git_dir / hot3.UUID_FILE), os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(task_id + "\n")
+        return task_id
 
     def _turn(self, *lines):
         return b"".join(line + b"\n" for line in lines)
@@ -3231,31 +3235,36 @@ class Hot3CloseoutReviewTests(Hot3Fixture):
     def test_a_an_undeclared_order_is_never_guessed_and_a_declared_dependency_pins_it(self):
         """顺序歧义：Q 的分叉点里已经有 P 发布的那一行（主干合过 P），Q 在它上面改；P、Q 互不依赖时谁先谁后内容不同
         （P→Q 得到 Q 的版本，Q→P 撞修改与删除）——不赌顺序：ORDER_AMBIGUOUS、无写入。Q 声明依赖 P 之后先后被拓扑序
-        钉死，同一个发布照常做成。敏感的这一对排在最前面，后面还跟着三棵各改一行的树：只重放「前几种先后」会永远
-        换不到它们的位置，所以每一对互不依赖的任务都要真的交换一次。"""
+        钉死，同一个发布照常做成。
+        排布是刻意刁难检测的：Q 另外声明依赖一棵只改别的文件的树 OUT（排先后时依赖要裁剪到改了这个文件的任务上，
+        不能被组外依赖卡死）；改了这个文件的树里敏感的一对（P、Q）不排在最前面，后面还跟着一棵各改一行的树——
+        这个规模的先后全部穷举。"""
         self.adopt(self.repo)
         p = self.wt("wt-p")
-        p_id = self._seed_id(p, "1")
+        p_id = self._seed_id(p, "2")
         with_p = self._turn(b"var TS = 1;", b"var MID = 1;", b"var END = 1;", b"var P = 1;")
         _write(p, "turn-stats.js", with_p)
         code, report, out = self.run_json(p, ["--reason", "p1", "--files", "turn-stats.js"])
         self.assertEqual(code, 3, out)
         _write(self.repo, "turn-stats.js", with_p)   # 主干把 P 的那一行合了进去
         self._commit(self.repo, "main gets p")
-        q = self.wt("wt-q")                           # Q 从新主干分叉：分叉点里已经有 P 那一行
-        q_id = self._seed_id(q, "2")
-        _write(q, "turn-stats.js", with_p.replace(b"var P = 1;", b"var P = 2;"))
-        code, report, out = self.run_json(q, ["--reason", "q1", "--files", "turn-stats.js"])
+        out_tree = self.wt("wt-out")                  # 只改 zusage.py，不碰 turn-stats.js
+        _write(out_tree, "zusage.py", PY_BASE.replace(b"OMEGA = 1", b"OMEGA = 7"))
+        code, report, out = self.run_json(out_tree, ["--reason", "out1", "--files", "zusage.py"])
         self.assertEqual(code, 3, out)
-        neutral = []   # 另外三棵树各改一行（跟谁都合得拢）
-        for tail, old, new in (("3", b"var TS = 1;", b"var TS = 7;"), ("4", b"var MID = 1;", b"var MID = 7;"),
-                               ("5", b"var END = 1;", b"var END = 7;")):
+        q = self.wt("wt-q")                           # Q 从新主干分叉：分叉点里已经有 P 那一行
+        q_id = self._seed_id(q, "3")
+        _write(q, "turn-stats.js", with_p.replace(b"var P = 1;", b"var P = 2;"))
+        code, report, out = self.run_json(q, ["--reason", "q1", "--depends", "wt-out", "--files", "turn-stats.js"])
+        self.assertEqual(code, 3, out)
+        neutral = []   # 另外两棵树各改一行（跟谁都合得拢）；第一棵的任务号排在 P、Q 前面
+        for tail, old, new in (("1", b"var TS = 1;", b"var TS = 7;"), ("4", b"var END = 1;", b"var END = 7;")):
             tree = self.wt("wt-n" + tail)
             self._seed_id(tree, tail)
             _write(tree, "turn-stats.js", with_p.replace(old, new))
             neutral.append(tree)
         before = self.store()
-        code, report, out = self.run_json(neutral[0], ["--reason", "n3", "--files", "turn-stats.js"])
+        code, report, out = self.run_json(neutral[0], ["--reason", "n1", "--files", "turn-stats.js"])
         self.assertEqual((code, report["outcome"]), (1, "CONFLICT"), out)
         row = report["detail"]["conflicts"][0]
         self.assertEqual((row["kind"], row["file"], row["unit"]), ("ORDER_AMBIGUOUS", "turn-stats.js", "turn-stats.js"), out)
@@ -3263,17 +3272,19 @@ class Hot3CloseoutReviewTests(Hot3Fixture):
         self.assertIn("--depends", report["advice"], out)
         self.assertEqual((self.run / "turn-stats.js").read_bytes(), with_p.replace(b"var P = 1;", b"var P = 2;"), "没有写入")
         after = self.store()
-        self.assertEqual((after["generation"], sorted(after["composition"]["tasks"])), (before["generation"], sorted([p_id, q_id])))
+        self.assertEqual((after["generation"], sorted(after["composition"]["tasks"])),
+                         (before["generation"], sorted([p_id, q_id, self.task_id(out_tree)])))
         # Q 声明依赖先发布的 P：先后由拓扑序钉死，这一对不再交换
-        code, report, out = self.run_json(q, ["--reason", "q2", "--depends", "wt-p", "--files", "turn-stats.js"])
+        code, report, out = self.run_json(q, ["--reason", "q2", "--depends", "wt-out", "--depends", "wt-p", "--files", "turn-stats.js"])
         self.assertEqual((code, report["outcome"]), (0, "EQUIVALENT"), out)   # 组合字节没变，只多了依赖声明
         store = hot3.Store(self.run)
-        self.assertEqual(list(store.read_rev(q_id, self.store()["tasks"][q_id]["rev"])["depends"]), [p_id], "依赖记进了修订")
+        self.assertEqual(sorted(store.read_rev(q_id, self.store()["tasks"][q_id]["rev"])["depends"]),
+                         sorted([p_id, self.task_id(out_tree)]), "依赖记进了修订")
         for tree in neutral:
             code, report, out = self.run_json(tree, ["--reason", "n", "--files", "turn-stats.js"])
             self.assertEqual(code, 3, out)
         self.assertEqual((self.run / "turn-stats.js").read_bytes(),
-                         self._turn(b"var TS = 7;", b"var MID = 7;", b"var END = 7;", b"var P = 2;"))
+                         self._turn(b"var TS = 7;", b"var MID = 1;", b"var END = 7;", b"var P = 2;"))
 
     def test_a_swapping_a_pair_never_breaks_declared_dependencies(self):
         """_flipped_order：让 b 排到 a 前面的那个先后不破坏任何依赖；b 直接或经传递依赖 a 时做不到（这样的对不参与交换）。"""
@@ -3311,6 +3322,140 @@ class Hot3CloseoutReviewTests(Hot3Fixture):
         self.assertEqual(code, 3, out)
         self.assertEqual((self.run / "turn-stats.js").read_bytes(), self._turn(b"var TS = 3;", b"var MID = 1;", b"var END = 2;"))
         self.assertIn(b"OMEGA = 7", (self.run / "zusage.py").read_bytes(), "Z 的贡献也在")
+
+    def test_a_the_order_check_agrees_with_enumerating_every_possible_order(self):
+        """顺序歧义检测对拍穷举（给 _apply_delta 打桩，不跑真合并）：随机依赖图（含「不改这个文件」的任务、经它传递的依赖、
+        任务号字典序与依赖无关）、随机指定哪些任务对「谁排在谁前面就撞」、哪些任务会撤掉另一个任务的贡献，检测的结论
+        必须与「枚举全部与依赖一致的先后、看结果是否不止一种」完全相同——不漏报、不误报。早先的版本重放过一次就停
+        （第二次重放之后把余下的任务对全跳过），靠这种对拍才抓得住。"""
+        import itertools
+        import random
+        rng = random.Random(20261224)
+        compared = ambiguous = 0
+        for _trial in range(1500):
+            ids = ["t%d" % k for k in range(rng.randint(2, 6))]
+            rng.shuffle(ids)
+            deps = {t: {u for u in ids[:i] if rng.random() < 0.2} for i, t in enumerate(ids)}
+            touching = [t for t in ids if rng.random() < 0.8]
+            clashes = {(x, y) for x in touching for y in touching if x != y and rng.random() < 0.12}   # x 已落、y 再落就撞
+            reverts = {t: rng.choice([u for u in touching if u != t]) for t in touching
+                       if len(touching) > 1 and rng.random() < 0.25}                                  # t 落下时撤掉谁的贡献
+            revs = {t: {"rev": "r", "depends": {d: "r" for d in deps[t]}, "delta": {"f": {}} if t in touching else {"g": {}},
+                    "products": {}} for t in ids}
+            ordered = [(t, revs[t]) for t in hot3.topo_order(revs)]
+
+            def step(done, marks, task_id):   # 落下一个任务：撞了返回 None，否则返回这一刻的贡献集合
+                if any(x in done for (x, y) in clashes if y == task_id):
+                    return None
+                done.add(task_id)
+                marks.discard(reverts.get(task_id))
+                marks.add(task_id)
+                return frozenset(marks)
+
+            def result(seq):
+                done, marks, out = set(), set(), frozenset()
+                for task_id in seq:
+                    out = step(done, marks, task_id)
+                    if out is None:
+                        return None
+                return out
+
+            before = {}
+            for t in ids:   # 直接与经传递依赖的全部任务
+                seen, stack = set(), list(deps[t])
+                while stack:
+                    d = stack.pop()
+                    if d not in seen:
+                        seen.add(d)
+                        stack.extend(deps[d])
+                before[t] = seen
+            if len(touching) < 2 or result([t for t, _r in ordered if t in touching]) is None:
+                continue   # 少于两个任务，或拓扑序自己就撞（compose 先按 MODIFY_vs_MODIFY 拒了，走不到这一步）
+            every = set()
+            for seq in itertools.permutations(touching):
+                rank = {t: i for i, t in enumerate(seq)}
+                if all(rank[d] < rank[t] for t in seq for d in before[t] if d in rank):
+                    every.add(result(seq))
+            expected = len(every) > 1
+            ambiguous += expected
+
+            def fake_apply(_host, _store, files, task_id, _rev, conflicts, _merged):
+                row = files["f"]
+                out = step(row["done"], row["marks"], task_id)
+                if out is None:
+                    conflicts.append({"kind": "MODIFY_vs_MODIFY"})
+                    return
+                row["bytes"] = " ".join(sorted(out)).encode()
+
+            baseline = {"files": {"f": {"kind": "plain"}}}
+            with mock.patch.object(hot3, "_apply_delta", fake_apply), mock.patch.object(hot3, "_baseline_entry", lambda *_a: {
+                    "kind": "plain", "members": [], "bytes": b"", "done": set(), "marks": set()}):
+                found = hot3._ambiguous_units(None, None, baseline, ordered, {"f"})
+            self.assertEqual(bool(found), expected, (ids, deps, touching, sorted(clashes), reverts, sorted(map(str, every)), found))
+            compared += 1
+        self.assertGreaterEqual(compared, 500, "对拍过的图要够多")
+        self.assertGreaterEqual(ambiguous, 250, "样本里要有足够多真歧义的图")
+
+    def _order_check(self, ids, deps, reverts, clashes):
+        """给 _apply_delta 打桩跑一次顺序歧义检测：每个任务落下自己的标记（或撤掉 reverts 指定的那个），clashes 里的
+        (x, y) 表示 x 已落、y 再落就撞。返回 (是否判为顺序歧义, 重放过的先后列表)。"""
+        revs = {t: {"rev": "r", "depends": {d: "r" for d in deps[t]}, "delta": {"f": {}}, "products": {}} for t in ids}
+        ordered = [(t, revs[t]) for t in hot3.topo_order(revs)]
+        replays = []
+
+        def step(done, marks, task_id):
+            if any(x in done for (x, y) in clashes if y == task_id):
+                return None
+            done.add(task_id)
+            marks.discard(reverts.get(task_id))
+            marks.add(task_id)
+            return frozenset(marks)
+
+        def fake_apply(_host, _store, files, task_id, _rev, conflicts, _merged):
+            row = files["f"]
+            if not row["order"]:
+                replays.append(row["order"])
+            out = step(row["done"], row["marks"], task_id)
+            if out is None:
+                conflicts.append({"kind": "MODIFY_vs_MODIFY"})
+                return
+            row["order"].append(task_id)
+            row["bytes"] = " ".join(sorted(out)).encode()
+
+        baseline = {"files": {"f": {"kind": "plain"}}}
+        fresh = lambda *_a: {"kind": "plain", "members": [], "bytes": b"", "done": set(), "marks": set(), "order": []}
+        with mock.patch.object(hot3, "_apply_delta", fake_apply), mock.patch.object(hot3, "_baseline_entry", fresh):
+            found = hot3._ambiguous_units(None, None, baseline, ordered, {"f"})
+        return bool(found), replays
+
+    def test_a_with_too_many_orders_to_enumerate_every_pair_is_still_swapped(self):
+        """任务多到穷举不完（5 个互不依赖的任务有 120 种先后，超过上限）时退一步按对交换：第一对换过之后内容相同，不能
+        就此停手——要接着换下一对，直到发现分歧或者每一对都换过；重放次数不超过上限。"""
+        ids = ["t%d" % k for k in range(5)]
+        no_deps = {t: set() for t in ids}
+        self.assertGreater(len(hot3._consistent_orders(ids, no_deps, hot3.AMBIGUOUS_REPLAY_CAP + 1)), hot3.AMBIGUOUS_REPLAY_CAP,
+                           "前提：这个规模的先后穷举不完，走的是按对交换")
+        # t4 撤掉 t3 的贡献：拓扑序里 t3 在 t4 前（撤得掉），t4 排到 t3 前（撤不掉）内容就不同；排在前面几对换过之后内容相同
+        found, replays = self._order_check(ids, no_deps, {"t4": "t3"}, set())
+        self.assertTrue(found, "换到后面那一对才发现分歧")
+        self.assertGreaterEqual(len(replays), 3, "第一对换过之后没有停手：%r" % (replays,))
+        self.assertLessEqual(len(replays), hot3.AMBIGUOUS_REPLAY_CAP)
+        found, replays = self._order_check(ids, no_deps, {}, set())   # 谁跟谁都不相关：怎么排都一样
+        self.assertFalse(found)
+        self.assertGreaterEqual(len(replays), 3, "每一对互不依赖的任务都换过（至少 5 次）：%r" % (replays,))
+        found, _replays = self._order_check(ids, no_deps, {}, {("t4", "t0")})   # t4 排在 t0 前面就撞
+        self.assertTrue(found)
+        # 同一个「t4 排在 t0 前面就撞」，但 t4 声明依赖 t0：先后已被钉死、怎么排都不撞——交换时不许把这对换位置
+        dep = {t: set() for t in ids}
+        dep["t4"] = {"t0"}
+        self.assertGreater(len(hot3._consistent_orders(ids, dep, hot3.AMBIGUOUS_REPLAY_CAP + 1)), hot3.AMBIGUOUS_REPLAY_CAP)
+        found, _replays = self._order_check(ids, dep, {}, {("t4", "t0")})
+        self.assertFalse(found, "有依赖先后的任务对被换了位置")
+        # 穷举得完的规模（3 个任务 6 种先后）一律全放：两个任务联手才出现的先后敏感也抓得到
+        three = ids[:3]
+        found, replays = self._order_check(three, {t: set() for t in three}, {"t2": "t0"}, set())
+        self.assertTrue(found)
+        self.assertEqual(len(replays), 6, "6 种先后全部重放")
 
     def test_b_recover_names_a_pending_transaction_whose_log_is_missing_and_rewrites_nothing(self):
         """未决表里挂着一条、事务日志却不在（被手工清掉、盘坏）：干跑与真跑都不崩、不自动改写，如实报「需恢复」并点名，

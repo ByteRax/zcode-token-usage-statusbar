@@ -62,7 +62,7 @@
 | `ADD_vs_ADD` | 两边各自新增同名（分片）文件而字节不同 |
 | `CASE_ALIAS` | 文件名或分片名只有大小写不同 |
 | `GRANULARITY` | 组合里按分片管理、任务只带来整体字节（拿不到分片原文） |
-| `ORDER_AMBIGUOUS` | 同层任务交换发布顺序会得到不同内容（每一对互不依赖的任务都按两种先后各重放一次，有依赖先后的不交换；每个文件最多重放 16 次） |
+| `ORDER_AMBIGUOUS` | 同层任务交换发布顺序会得到不同内容（每个文件：与依赖一致的先后不超过 24 种时全部重放，结论精确；更多时每一对互不依赖的任务至少交换一次；有依赖先后的不交换） |
 | `GROUP_INCOMPLETE` | 业务域整组不完整（组内有文件被删） |
 | `CLOSURE` | 合并后的字节缺依赖闭包 |
 | `IPC_DUPLICATE`／`ABI_MISMATCH`／`ID_MISMATCH`／`RESOURCE_EXCLUSIVE`／`CONTRACT_UNREADABLE` | 静态契约（§2.2）：文本合得下去、运行合不了 |
