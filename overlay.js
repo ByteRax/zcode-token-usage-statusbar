@@ -62748,13 +62748,18 @@ function zuRcTopMenuKey(e) {
     
 
 
-    var coordLvl = 0, coordRunAt = 0;
+    var coordLvl = 0, coordRunAt = 0, coordRunPerf = 0;
     function tick() {
       if (stale()) return;
       var nowMs = Date.now();
        
-      if (coordLvl > 0 && nowMs - coordRunAt >= 0 && nowMs - coordRunAt < 600 * coordLvl) return;
+      if (coordLvl > 0 && nowMs - coordRunAt >= 0 && nowMs - coordRunAt < 600 * coordLvl) {
+        
+
+        if (nowMs !== coordRunAt || perfMs() - coordRunPerf < 600 * coordLvl) return;
+      }
       coordRunAt = nowMs;
+      coordRunPerf = perfMs();
       var t0 = perfMs();
       try {
         var best = {};
@@ -67490,7 +67495,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v880";   // v879 old → v880 new（RaxBox Theme Engine 3.1 R2 渲染端：主题中心状态行照实区分「已回滚至 x · 可手动重试 y」「使用中 · y 已下载，可应用」「已跳过 y，可手动重试」「资源损坏，可校验并修复」；主进程 theme-list 的候选状态（held／prefetched／damaged）与选锁同一口径，installedVersion 恒为普通应用真正会用到的版本；资源损坏的主题在错误区给「校验并修复」入口；三轮审查后的修复：「校验并修复」能修到的只有用户回滚过的版本时主进程不替用户重选——面板说明「能修复到的只有你回滚过的版本，没有替你切换。要用它，请手动更新或应用」，自动同步链的预取带 auto、网络类失败同样进退避；收口审查后的修复：卸载失败后的「重试」回到删除确认、不当成应用，同主题别的操作的终态不提前清掉回滚在途）
+    var VERSION = "v881";   // v880 old → v881 new（heavy 对账拍的降频退避在墙钟停走时改按单调钟计窗：测试夹具把 Date.now 冻结成常量时，首个不低于 16ms 的拍之后退避窗永不到期、对账永久跳拍，协调器派发的 composer 与会话同步不进实例（额度格永不挂出、重推帧不自愈）；墙钟在走时行为逐字不变）
+    
     
     
     
@@ -92744,14 +92750,19 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
     
 
 
-    var heavyLvl = 0, heavyRunAt = 0;
+    var heavyLvl = 0, heavyRunAt = 0, heavyRunPerf = 0;
     function heavy() {
       if (inactive()) return;
       if (!trackArmed) trackKick();   
       var nowMs = Date.now();
        
-      if (heavyLvl > 0 && nowMs - heavyRunAt >= 0 && nowMs - heavyRunAt < 600 * heavyLvl) return;
+      if (heavyLvl > 0 && nowMs - heavyRunAt >= 0 && nowMs - heavyRunAt < 600 * heavyLvl) {
+        
+
+        if (nowMs !== heavyRunAt || perfMs() - heavyRunPerf < 600 * heavyLvl) return;
+      }
       heavyRunAt = nowMs;
+      heavyRunPerf = perfMs();
       var heavyT0 = perfMs();
       if (pid === "auto") {
         

@@ -1273,14 +1273,19 @@
     /* v349（issue #342 规则 18b）：单拍同步 ≥16ms（一帧预算）时
      * 跳拍降频（600ms→最长 2.4s），只在宿主主线程已被 guest 长帧/GC 占满时降低对账频率；
      * <16ms 立即回 600ms，健康机器逐字不变。setInterval 拓扑与 dispose 不变。 */
-    var heavyLvl = 0, heavyRunAt = 0;
+    var heavyLvl = 0, heavyRunAt = 0, heavyRunPerf = 0;
     function heavy() {
       if (inactive()) return;
       if (!trackArmed) trackKick();   // F-01 规则 21：兜底自愈——visibilitychange 丢失时由 heavy 拍重新武装 track 循环（隐藏中 trackKick 自拒）
       var nowMs = Date.now();
       /* 时钟回拨（NTP 步进/手动改时）后差值为负会恒小于跳拍窗，对账冻结到墙钟追回——负差一律视为到期，与 08 快照 age 门、v345 宽限的回拨口径一致 */
-      if (heavyLvl > 0 && nowMs - heavyRunAt >= 0 && nowMs - heavyRunAt < 600 * heavyLvl) return;
+      if (heavyLvl > 0 && nowMs - heavyRunAt >= 0 && nowMs - heavyRunAt < 600 * heavyLvl) {
+        /* 墙钟停走（上一拍与这一拍读到同一毫秒：测试夹具把 Date.now 冻结成常量等）：窗口改按单调钟计。否则首个
+         * 不低于 16ms 的拍之后差值恒为 0，退避窗永不到期、对账永久跳拍——协调器派发的 composer 与会话同步不进实例。墙钟在走时读数不会原地不动，行为逐字不变。 */
+        if (nowMs !== heavyRunAt || perfMs() - heavyRunPerf < 600 * heavyLvl) return;
+      }
       heavyRunAt = nowMs;
+      heavyRunPerf = perfMs();
       var heavyT0 = perfMs();
       if (pid === "auto") {
         /* 兜底模式（主文档找不到带 pane 标记的输入框，shadow/iframe 场景）：沿用原
