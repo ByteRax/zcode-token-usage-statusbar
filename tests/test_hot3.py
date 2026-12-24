@@ -3442,7 +3442,9 @@ class Hot3CloseoutReviewTests(Hot3Fixture):
         self.assertLessEqual(len(replays), hot3.AMBIGUOUS_REPLAY_CAP)
         found, replays = self._order_check(ids, no_deps, {}, set())   # 谁跟谁都不相关：怎么排都一样
         self.assertFalse(found)
-        self.assertGreaterEqual(len(replays), 3, "每一对互不依赖的任务都换过（至少 5 次）：%r" % (replays,))
+        # 拓扑序一次，再把每一对互不依赖的任务换到：每换一个任务，它前面那些对都跟着换过，所以恰好 5 次
+        self.assertEqual(replays, [["t0", "t1", "t2", "t3", "t4"], ["t1", "t2", "t3", "t4", "t0"], ["t2", "t0", "t3", "t4", "t1"],
+                                  ["t3", "t0", "t1", "t4", "t2"], ["t4", "t0", "t1", "t2", "t3"]])
         found, _replays = self._order_check(ids, no_deps, {}, {("t4", "t0")})   # t4 排在 t0 前面就撞
         self.assertTrue(found)
         # 同一个「t4 排在 t0 前面就撞」，但 t4 声明依赖 t0：先后已被钉死、怎么排都不撞——交换时不许把这对换位置
@@ -3451,11 +3453,20 @@ class Hot3CloseoutReviewTests(Hot3Fixture):
         self.assertGreater(len(hot3._consistent_orders(ids, dep, hot3.AMBIGUOUS_REPLAY_CAP + 1)), hot3.AMBIGUOUS_REPLAY_CAP)
         found, _replays = self._order_check(ids, dep, {}, {("t4", "t0")})
         self.assertFalse(found, "有依赖先后的任务对被换了位置")
-        # 穷举得完的规模（3 个任务 6 种先后）一律全放：两个任务联手才出现的先后敏感也抓得到
+        # 穷举得完的规模一律全放：两个任务联手才出现的先后敏感也抓得到（3 个任务 6 种先后；恰好 24 种的边界也走穷举档）
         three = ids[:3]
         found, replays = self._order_check(three, {t: set() for t in three}, {"t2": "t0"}, set())
         self.assertTrue(found)
         self.assertEqual(len(replays), 6, "6 种先后全部重放")
+        four = ids[:4]
+        found, replays = self._order_check(four, {t: set() for t in four}, {"t3": "t2"}, set())
+        self.assertTrue(found)
+        self.assertEqual(len(replays), hot3.AMBIGUOUS_REPLAY_CAP, "恰好 24 种先后：全部重放")
+        # 任务再多，重放次数也不超过上限
+        many = ["t%02d" % k for k in range(hot3.AMBIGUOUS_REPLAY_CAP + 1)]
+        found, replays = self._order_check(many, {t: set() for t in many}, {}, set())
+        self.assertFalse(found)
+        self.assertEqual(len(replays), hot3.AMBIGUOUS_REPLAY_CAP)
 
     def test_b_recover_names_a_pending_transaction_whose_log_is_missing_and_rewrites_nothing(self):
         """未决表里挂着一条、事务日志却不在（被手工清掉、盘坏）：干跑与真跑都不崩、不自动改写，如实报「需恢复」并点名，
