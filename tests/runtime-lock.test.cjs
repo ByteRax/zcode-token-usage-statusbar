@@ -265,6 +265,19 @@ test("updateConfig bridge rejects invalid merge types and prototype keys without
   assert.equal(Object.prototype.enabled, undefined);
 });
 
+test("updateConfig bridge keeps the decisive last line of a long helper traceback (the tail, not the head)", async (t) => {
+  const f = fixture(t);
+  // 助手把结论写在 stderr 末尾，前面是很长的栈——Windows 上安装路径更长、源码行里的中文经区域代码页后也更长，
+  // 真实 runtime_lock.py 的 traceback 就超过 1000 字符。此前桥只留开头 1000 字符：结论行被挤出窗口，
+  // 调用方认不出是哪一种拒绝（每日巡检 2026-12-25 WDA-478）。{exe, pre} 让解释器先跑这段替身：结论在末尾。
+  const noise = "x".repeat(1500);
+  const verdict = "ValueError: config merge must map safe string keys to JSON objects";
+  const pre = ["-c", `import sys; sys.stderr.write(${JSON.stringify(noise)} + "\\n${verdict}\\n"); sys.exit(1)`];
+  await assert.rejects(updateConfig(f.runtime, {}, { exe: python, pre }), (e) =>
+    e.message.endsWith(verdict) && e.message.length <= 1000, "错误消息是 stderr 的尾部：结论行在场、总长不超过上限");
+  assert.equal(fs.existsSync(path.join(f.runtime, "config.json")), false, "助手失败：没有写盘");
+});
+
 test("marker merge and acknowledgement remove only loaded hashes", async (t) => {
   const f = fixture(t); const marker = path.join(f.runtime, ".plugin-restart-required");
   // 盘检语义要求待办 digest 有真实盘上字节支撑：伪 digest 会因文件缺失被按「已被超越」剔除
