@@ -165,6 +165,37 @@ class ServeStdinTests(unittest.TestCase):
             proc.kill()
         proc.communicate()
 
+    def test_startup_prune_removes_dead_ready_records_and_never_touches_a_live_process(self):
+        """全面热更新 3.0：serve 起进程时回收 ready 记录——进程已不在的删掉，还活着的原样留着，且不终止任何进程。
+        Windows 上 os.kill(pid, 0) 对已消失的 pid 抛的是 OSError(WinError 87) 而不是 ProcessLookupError，曾被
+        「没权限探测的按活着算」那条兜底吃掉：死记录永远不回收，只剩按份数截断（每日巡检 2026-12-25 WDA-482）。"""
+        import time
+        ready = self.root / ".main-gen" / "py-ready"
+        ready.mkdir(parents=True)
+        live = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(120)"])
+        self.addCleanup(self._kill_proc, live)
+        dead = subprocess.Popen([sys.executable, "-I", "-c", "pass"])   # 立刻退出；随后放掉句柄，进程对象随之消失
+        dead_pid = dead.pid
+        dead.wait()
+        del dead
+        time.sleep(0.3)
+
+        def record(pid, nonce):
+            return json.dumps({"schema": 1, "proto": 1, "pid": pid, "nonce": nonce, "at": 1, "files": {}, "entry": "zusage.py",
+                               "pyc": {}, "python": {}, "perf": False})
+        live_rec = ready / ("%d-ab12cd34.json" % live.pid)
+        dead_rec = ready / ("%d-0000beef.json" % dead_pid)
+        other = ready / "notes.txt"
+        live_rec.write_text(record(live.pid, "ab12cd34"), encoding="utf-8")
+        dead_rec.write_text(record(dead_pid, "0000beef"), encoding="utf-8")
+        other.write_text("not a record", encoding="utf-8")
+        self.serve(isolated_env(self.home), b'{"sids": []}\n')   # 起一个真 serve：启动即写自己的记录并回收旧的
+        time.sleep(0.5)
+        self.assertIsNone(live.poll(), "还活着的进程不能被回收殃及")
+        self.assertFalse(dead_rec.exists(), "进程已不在的记录被回收")
+        self.assertTrue(live_rec.exists(), "还活着的进程的记录留着")
+        self.assertEqual(other.read_text(encoding="utf-8"), "not a record", "不是记录的文件不碰")
+
     def test_serve_since_omits_unchanged_blocks(self):
         """按修订下发真子进程对照：serve 请求带 since 时
         修订未变的块只回 field_rev 省略块体；修订不同（真算换代）回新块与新 rev；since 形状
