@@ -1043,7 +1043,17 @@ function syncQuotaProviders() {
   if (shuttingDown || !quotaClient || !quotaDataEnabled()) return;
   const providers = new Set();
   const fixedSources = new Set();
-  const providerModels = Object.create(null);   // providerId → 当前 pane 模型 id（额度适配器按模型选上游卡）
+  const providerModels = Object.create(null);   // providerId → 当前 pane 模型 id（额度适配器按模型选上游卡）；同供应商多 pane 用不同模型时为去重数组（首个为主，至多 8 个）
+  /* 同一供应商被多个 pane 用不同模型选中时各 pane 各看各的额度：全部在用模型都收集（首个仍为主），调度器按适配器
+   * 是否对模型敏感决定要不要另立源；只记首个会让别的 pane 显示人家的套餐（Magpie 多上游）。 */
+  const addProviderModel = (pid, model) => {
+    const cur = providerModels[pid];
+    if (cur === undefined) { providerModels[pid] = model; return; }
+    if (cur === model) return;
+    const list = Array.isArray(cur) ? cur : [cur];
+    if (list.length < 8 && list.indexOf(model) < 0) list.push(model);
+    providerModels[pid] = list;
+  };
   const allowFixedSources = quotaEnabled();
   let hasSelections = false, hasWindow = false;
   for (const wc of webContents.getAllWebContents()) {
@@ -1055,7 +1065,7 @@ function syncQuotaProviders() {
     for (const sel of Object.values(selection.panes)) {
       if (sel.providerId) {
         providers.add(sel.providerId);
-        if (sel.modelId && !providerModels[sel.providerId]) providerModels[sel.providerId] = sel.modelId;
+        if (sel.modelId) addProviderModel(sel.providerId, sel.modelId);
       }
     }
     if (allowFixedSources) for (const sid of selection.fixedSourceIds || []) fixedSources.add(sid);   // issue 982：跨窗口按集合取并集（旧形状无该字段时为空）
@@ -1067,7 +1077,7 @@ function syncQuotaProviders() {
       const id = last && last.provider_id;
       if (!id) continue;
       providers.add(id);
-      if (last.model && !providerModels[id]) providerModels[id] = String(last.model);
+      if (last.model) addProviderModel(id, String(last.model));
     }
   }
   quotaClient.setProviders(Array.from(providers), Array.from(fixedSources), providerModels);

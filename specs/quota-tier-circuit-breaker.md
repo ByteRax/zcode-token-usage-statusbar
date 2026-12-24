@@ -12,7 +12,7 @@
 | `zcode-start` | verified | false（不变） | 本机实测 |
 | `opencode` | verified | true（不变） | 2026-11-15 实测 |
 | `r4` | verified | true（不变） | 2026-11-17 实测 |
-| `magpie` | verified | false | 2026-12-24 本机真实 Magpie 网关 + 真实 r4coder/codexapis 配额卡适配器全链实测（桌面待完全重启复核） |
+| `magpie` | verified | false | 2026-12-24 本机真实 Magpie 网关 + 真实 r4coder/codexapis 配额卡适配器全链实测；2026-12-25 审查修复后另一本机真实网关复测（桌面待完全重启复核） |
 | `stepfun` | verified | true（不变） | 2026-11-21 外部贡献者真账号 |
 | `custom` | verified | false（不变） | sub2api `/v1/usage` 全链实测 |
 | `zai` | experimental | false（不变） | 源码/夹具证据，未真账号验收 |
@@ -105,7 +105,7 @@
 
 | 场景 | 期望与验证 |
 |---|---|
-| 等级标注 | 每个适配器都有 `tier`，取值 ∈ {verified, experimental}；表内 6 个 verified，其余 experimental；`view()` 透传，复合源取适配器等级 |
+| 等级标注 | 每个适配器都有 `tier`，取值 ∈ {verified, experimental}；表内 7 个 verified，其余 experimental；`view()` 透传，复合源取适配器等级 |
 | `defaultOn` 调整 | 5 个改 false 的源仅有 env/secrets key 时不再自动激活；显式 `enabled: true` 仍激活；作为 primary 仍进集合；显式关闭仍禁用；其余适配器激活条件不变 |
 | 连续失败熔断 | 同源连续 3 次 `network_error` → 第 3 次后 `circuitOpen`，`circuitUntil ≈ now + 15 分`；期内 `tick()` 对该源零请求；到期后放行一次探测 |
 | 升档与封顶 | 半开探测再失败 → 1 小时；再失败 → 6 小时；之后恒 6 小时 |

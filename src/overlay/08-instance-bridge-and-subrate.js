@@ -1606,8 +1606,16 @@
           if (qprov.indexOf("account:bigmodel-start-plan") === 0 || qprov.indexOf("account:zai-start-plan") === 0) qsid = "zcode-start";
           else qsid = qprov.indexOf("bigmodel") >= 0 ? "bigmodel" : (qprov.indexOf("zai") >= 0 ? "zai" : "");
           /* 未知 account 档不退 active（可能显示他窗自定义源）；team 变体由上方静态提示分支承接 */
-        } else if (lastQuotaAll.byProvider && lastQuotaAll.byProvider[qprov]) {
-          qsid = lastQuotaAll.byProvider[qprov];   // 自定义 provider：只认主进程显式映射
+        } else {
+          /* v887：先按本 pane 的（供应商，模型）取源——同一供应商被多个 pane 用不同模型选中且额度各不相同时
+           * （Magpie 网关多上游），主进程按模型另立了源并经 byProviderModel 映射（键＝provider 加 \x1f 加 model）；
+           * 查不到（旧主进程、适配器不认模型、本 pane 模型未上报）仍走 byProvider 的供应商级映射。
+           * 自有属性判定，不借原型链键名。 */
+          var byModel = lastQuotaAll.byProviderModel, mk = qprov + "\x1f" + quotaModel;
+          if (byModel && quotaModel && Object.prototype.hasOwnProperty.call(byModel, mk)) qsid = byModel[mk] || "";
+          if (!qsid && lastQuotaAll.byProvider && lastQuotaAll.byProvider[qprov]) {
+            qsid = lastQuotaAll.byProvider[qprov];   // 自定义 provider：只认主进程显式映射
+          }
         }
         quotaSourceId = qsid;
         lastQuota = qsid ? (lastQuotaAll.sources[qsid] || null) : null;

@@ -2747,6 +2747,10 @@ ADAPTERS.push({
 
 
 
+
+
+
+
 function magpieOriginFromEnv(env) {
   const raw = env && typeof env.MAGPIE_ADDR === "string" ? env.MAGPIE_ADDR.trim() : "";
   if (!raw) return "";
@@ -2794,10 +2798,13 @@ function normalizeMagpieEntry(entry) {
   const name = typeof entry.name === "string" && entry.name.trim() ? entry.name.trim() : (provider || "Magpie");
   const out = { label: name.slice(0, 60) };
   const windows = {};
-  let hasWindow = false;
+  let hasWindow = false, noReading = false;
   for (const w of (Array.isArray(entry.windows) ? entry.windows : [])) {
     if (!w || typeof w !== "object" || Array.isArray(w)) continue;
     if (w.unlimited === true || w.text === true) continue;   
+    
+
+    if ((w.notReadSince != null && w.notReadSince !== "") || typeof w.balance === "number") { noReading = true; continue; }
     let pct = magpiePctNum(w.used);
     if (pct == null) { const left = magpiePctNum(w.remaining); if (left != null) pct = 100 - left; }
     if (pct == null) continue;
@@ -2805,12 +2812,15 @@ function normalizeMagpieEntry(entry) {
     if (!key) continue;
     const win = { percent: Math.round(clampPct(pct) * 10) / 10, resetsAt: resetOf(w.resetsAt) };
     const amt = magpieMoneyNum(w.amount), lim = magpieMoneyNum(w.limit);
-    const unit = typeof w.unit === "string" ? w.unit.trim().slice(0, 12) : "";
-    if (amt != null && lim != null && lim > 0) {
+    
+
+    const unit = typeof w.unit === "string" ? w.unit.trim() : "";
+    const cur = /^[a-z]{3}$/i.test(unit) ? unit.toUpperCase() : unit === "$" ? "USD" : unit === "¥" ? "CNY" : "";
+    if (cur && amt != null && lim != null && lim > 0) {
       win.used = amt;
       win.total = lim;
       win.remaining = Math.round(Math.max(0, lim - amt) * 1e6) / 1e6;
-      if (unit) win.currency = /^[a-z]{3}$/i.test(unit) ? unit.toUpperCase() : unit;
+      win.currency = cur;
     }
     if (!windows[key] || win.percent > windows[key].percent) windows[key] = win;
     hasWindow = true;
@@ -2833,14 +2843,18 @@ function normalizeMagpieEntry(entry) {
     return out;
   }
   if (typeof entry.error === "string" && entry.error.trim()) throw qErr("network_error", "magpie " + entry.error.trim().slice(0, 80));
+  if (noReading) { out.kind = "plan"; return out; }   
   return null;
 }
-function magpiePickEntry(entries, modelId) {
+ 
+function magpieUpstreamOf(modelId) {
   const head = /^([^/\s]+)\//.exec(String(modelId || "").trim());
-  const prefix = head ? head[1].toLowerCase() : "";
+  return head ? head[1].toLowerCase() : "";
+}
+function magpiePickEntry(entries, upstream) {   
   let pool;
-  if (prefix) {
-    pool = entries.filter((e) => String(e.provider || "").trim().toLowerCase() === prefix);
+  if (upstream) {
+    pool = entries.filter((e) => String(e.provider || "").trim().toLowerCase() === upstream);
     if (!pool.length) return null;   
   } else {
     if (entries.length === 1) return entries[0];
@@ -2854,15 +2868,16 @@ function magpiePickEntry(entries, modelId) {
   timed.sort((a, b) => Date.parse(b.lastServedAt) - Date.parse(a.lastServedAt));
   return timed[0] || pool[0];
 }
-function normalizeMagpie(body, modelId) {
+function magpieNormalize(body, upstream) {
   const list = Array.isArray(body) ? body
     : (body && typeof body === "object" && Array.isArray(body.data) ? body.data : null);
   if (!list) throw qErr("parse_error", "magpie missing data");
   const entries = list.filter((e) => e && typeof e === "object" && !Array.isArray(e));
   if (!entries.length) return null;   
-  const entry = magpiePickEntry(entries, modelId);
+  const entry = magpiePickEntry(entries, upstream);
   return entry ? normalizeMagpieEntry(entry) : null;
 }
+function normalizeMagpie(body, modelId) { return magpieNormalize(body, magpieUpstreamOf(modelId)); }   
 ADAPTERS.push({
   id: "magpie", label: "Magpie", kind: "plan", defaultOn: false, tier: "verified",
   envKeys: ["MAGPIE_API_KEY"],
@@ -2875,8 +2890,9 @@ ADAPTERS.push({
     let u = null;
     try { u = new URL(cp.baseUrl); } catch (e) { return null; }
     if ((u.protocol !== "http:" && u.protocol !== "https:") || !u.hostname) return null;
-    const model = typeof modelId === "string" ? modelId.slice(0, 160) : "";
-    return { key: cp.apiKey || "", origin: u.origin, model: model };
+    
+
+    return { key: cp.apiKey || "", origin: u.origin, upstream: magpieUpstreamOf(modelId) };
   },
   resolveCred(j, ctx) {
     for (const k of this.envKeys) {
@@ -2891,7 +2907,7 @@ ADAPTERS.push({
   async fetchOne(j, ctx, cred, ctl) {
     const origin = (ctx && ctx.origin) || magpieOriginFromEnv(j.env) || "http://127.0.0.1:3425";
     const body = await j.http.getJson(origin + "/v1/magpie/quotas", { authorization: "Bearer " + cred.token }, ctl);
-    return normalizeMagpie(body, ctx && ctx.model);
+    return magpieNormalize(body, ctx && ctx.upstream);
   },
 });
 const ADAPTER_BY_ID = new Map(ADAPTERS.map((a) => [a.id, a]));
@@ -3343,7 +3359,7 @@ const MODEL_USAGE_CAPABILITIES = [
   { id: "ollama", runtimeKind: "plan（purchased 兜底 balance）", ids: ["recent5h", "recent7d", "recent30d", "localSince", "today", "thisMonth", "all"], confirmed: [],
     note: "session→fiveHour 映射自认近似", fixture: "tests/quota-ollama.test.cjs:58 形状" },
   { id: "magpie", runtimeKind: "plan（余额兜底 balance）", ids: ["recent5h", "recent7d", "recent30d", "localSince", "today", "thisMonth", "all"], confirmed: [],
-    note: "magpie 窗口名（5 hours/7 days/30 days）只用于归类，无协议窗长 → 本地近似；余额卡纯本地 Tab", fixture: "tests/quota-magpie.test.cjs:1 形状" },
+    note: "magpie 窗口名（5 hours/7 days/30 days）只用于归类，无协议窗长 → 本地近似；余额卡纯本地 Tab", fixture: "tests/quota-magpie.test.cjs:55 形状" },
   { id: "stepfun", runtimeKind: "plan", ids: ["recent30d"], confirmed: [],
     note: "validEnd（到期）与 resets_at_ms（重置）互斥，缺失不拿到期冒充", fixture: "tests/quota-stepfun.test.cjs:76 形状" },
   { id: "custom", runtimeKind: "balance（运行时按 mode: plan/balance）", ids: ["recent5h", "recent24h", "recent7d", "recent30d", "today", "thisMonth", "all"], confirmed: [],
@@ -4188,6 +4204,9 @@ function createQuotaClient(opts) {
   const states = new Map();
   const byProvider = {};   
   const providerModels = Object.create(null);   
+  const providerModelSets = Object.create(null);   
+  const byProviderModel = Object.create(null);     
+  let extraModelIds = new Set();                   
   let wantedProviders = null;   
   let fixedSourceIds = new Set(), fixedSourceSig = "", fixedContextIds = new Set();
 
@@ -4522,6 +4541,7 @@ function createQuotaClient(opts) {
     const wanted = wantedProviders === null ? [primaryProvider] : wantedProviders;
     const wantedIds = new Set(wanted.map((providerId) => byProvider[providerId] || ""));
     for (const id of fixedContextIds) wantedIds.add(id);
+    for (const id of extraModelIds) wantedIds.add(id);
     const keepAlive = autoKeepAliveBigmodel();   
     if (keepAlive) wantedIds.add("bigmodel");
     for (const id of wantedIds) {
@@ -4672,6 +4692,53 @@ function createQuotaClient(opts) {
       st.nextAt = 0;
     }
     return r;
+  }
+
+   
+  function hintModels(v) {
+    const out = [];
+    for (const m of (Array.isArray(v) ? v : [v])) {
+      if (typeof m === "string" && m && m.length <= 160 && !/[\x00-\x1f\x7f]/.test(m) && !out.includes(m) && out.length < 8) out.push(m);
+    }
+    return out;
+  }
+  
+
+
+
+  function syncModelSources() {
+    const next = new Set();
+    for (const key of Object.keys(byProviderModel)) delete byProviderModel[key];
+    for (const p of Object.keys(providerModelSets)) {
+      const primaryId = byProvider[p] || "";
+      const primarySt = primaryId ? states.get(primaryId) : null;
+      const primaryStamp = primarySt && primarySt.ctx ? JSON.stringify(primarySt.ctx) : "";
+      const list = providerModelSets[p];
+      const own = Object.create(null);   
+      let split = false;
+      for (const m of list) {
+        let id = primaryId;
+        if (m !== list[0] && primaryId) {
+          let ctx = null;
+          try { ctx = (resolvedProviderSource(p, m) || {}).ctx || null; } catch (e) { ctx = null; }
+          const stamp = ctx ? JSON.stringify(ctx) : "";
+          if (stamp && stamp !== primaryStamp) {
+            id = primaryId + "@" + sha16(stamp).slice(0, 12);
+            rememberSource({ id, ctx });
+            next.add(id);
+            split = true;
+          }
+        }
+        own[m] = id;
+      }
+      if (split) for (const m of list) byProviderModel[p + "\u001f" + m] = own[m];
+    }
+    extraModelIds = next;
+  }
+  function clearModelSources() {
+    for (const key of Object.keys(providerModelSets)) delete providerModelSets[key];
+    for (const key of Object.keys(byProviderModel)) delete byProviderModel[key];
+    extraModelIds = new Set();
   }
 
    
@@ -5367,6 +5434,7 @@ function createQuotaClient(opts) {
       }
       if (p === primaryProvider && wantedProviders === null && (!hasModel || String(modelId || "") === prevModel)) return;
       wantedProviders = null;
+      clearModelSources();   
       primaryProvider = p;
       if (!p) { primaryId = ""; primaryCtx = null; return; }
       const r = rememberProvider(p);
@@ -5378,12 +5446,13 @@ function createQuotaClient(opts) {
         .filter((p) => typeof p === "string" && p.length > 0 && p.length <= 160 && !/[\x00-\x1f\x7f]/.test(p))));
       
 
+
       if (modelHints && typeof modelHints === "object" && !Array.isArray(modelHints)) {
-        for (const p of Object.keys(providerModels)) if (!next.includes(p)) delete providerModels[p];
+        for (const p of Object.keys(providerModels)) if (!next.includes(p)) { delete providerModels[p]; delete providerModelSets[p]; }
         for (const p of next) {
-          const m = modelHints[p];
-          if (typeof m === "string" && m && m.length <= 160 && !/[\x00-\x1f\x7f]/.test(m)) providerModels[p] = m;
-          else delete providerModels[p];
+          const list = hintModels(modelHints[p]);
+          if (list.length) providerModels[p] = list[0]; else delete providerModels[p];
+          if (list.length > 1) providerModelSets[p] = list; else delete providerModelSets[p];
         }
       }
       const fixed = new Set((Array.isArray(pinnedSourceIds) ? pinnedSourceIds : [])
@@ -5402,6 +5471,8 @@ function createQuotaClient(opts) {
       primaryId = byProvider[primaryProvider] || "";
       primaryCtx = primaryId ? stateOf(primaryId).ctx : null;
       wantedProviders = next;
+      syncModelSources();   
+      for (const id of extraModelIds) ids.add(id);
       for (const [id, st] of states) {
         if (id.indexOf(":") < 0 || ids.has(id) || fixedContextIds.has(id) || !st.inFlight) continue;
         st.epoch += 1;
@@ -5420,6 +5491,7 @@ function createQuotaClient(opts) {
 
       for (const provider of registered) rememberProvider(provider);
       rememberFixedSources();
+      syncModelSources();   
       if (primaryProvider) {
         primaryId = byProvider[primaryProvider] || "";
         const st = primaryId ? states.get(primaryId) : null;
@@ -5460,6 +5532,7 @@ function createQuotaClient(opts) {
       const sources = {};
       for (const [id, st] of states) sources[id] = entryView(st);
       const out = { active: primaryId || "", byProvider: Object.assign({}, byProvider), sources };
+      if (Object.keys(byProviderModel).length) out.byProviderModel = Object.assign({}, byProviderModel);   
       const prim = primaryId ? sources[primaryId] : null;   
       if (prim) Object.assign(out, {
         status: prim.status, reason: prim.reason, providerId: primaryProvider,

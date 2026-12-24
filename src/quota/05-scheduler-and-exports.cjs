@@ -151,6 +151,9 @@ function createQuotaClient(opts) {
   const states = new Map();
   const byProvider = {};   // providerId → 源 id（同厂商不同 provider 也隔离）
   const providerModels = Object.create(null);   // providerId → 当前 pane 模型 id（适配器可选第三参；magpie 按前缀选上游卡）
+  const providerModelSets = Object.create(null);   // providerId → 同供应商在用的全部模型（去重，首个即 providerModels）；只有一个模型时不建键
+  const byProviderModel = Object.create(null);     // "<providerId>\u001f<modelId>" → 源 id（按模型分源的视图映射，渲染端按本 pane 模型取源）
+  let extraModelIds = new Set();                   // 当前在用的分模型附属源 id（主源之外、上下文随模型不同的那些）
   let wantedProviders = null;   // null 为旧渲染端单源模式；数组来自全部存活 pane 的实时选择
   let fixedSourceIds = new Set(), fixedSourceSig = "", fixedContextIds = new Set();
 
@@ -485,6 +488,7 @@ function createQuotaClient(opts) {
     const wanted = wantedProviders === null ? [primaryProvider] : wantedProviders;
     const wantedIds = new Set(wanted.map((providerId) => byProvider[providerId] || ""));
     for (const id of fixedContextIds) wantedIds.add(id);
+    for (const id of extraModelIds) wantedIds.add(id);
     const keepAlive = autoKeepAliveBigmodel();   // 自动核销保活
     if (keepAlive) wantedIds.add("bigmodel");
     for (const id of wantedIds) {
@@ -635,6 +639,53 @@ function createQuotaClient(opts) {
       st.nextAt = 0;
     }
     return r;
+  }
+
+  /* 模型提示归一：字符串＝单个模型；数组＝同供应商被多个 pane 用不同模型选中（去重，至多 8 个，首个为主） */
+  function hintModels(v) {
+    const out = [];
+    for (const m of (Array.isArray(v) ? v : [v])) {
+      if (typeof m === "string" && m && m.length <= 160 && !/[\x00-\x1f\x7f]/.test(m) && !out.includes(m) && out.length < 8) out.push(m);
+    }
+    return out;
+  }
+  /* 按模型分源：同一供应商被多个 pane 用不同模型选中、且适配器对模型敏感（detect 给出的 ctx 随模型变，如 magpie
+   * 按上游前缀选卡）时，除主源（首个模型）外，每个不同的 ctx 另立一个源——各 pane 各看各的额度，不再「先上报的
+   * pane 说了算」。ctx 相同（适配器不认模型，或 magpie 同上游换模型）仍归主源，不另立、不多查。附属源 id＝主源 id
+   * 加 @ 与 ctx 戳哈希；映射 byProviderModel 随 view() 透传，渲染端按本 pane 的（供应商，模型）取源。 */
+  function syncModelSources() {
+    const next = new Set();
+    for (const key of Object.keys(byProviderModel)) delete byProviderModel[key];
+    for (const p of Object.keys(providerModelSets)) {
+      const primaryId = byProvider[p] || "";
+      const primarySt = primaryId ? states.get(primaryId) : null;
+      const primaryStamp = primarySt && primarySt.ctx ? JSON.stringify(primarySt.ctx) : "";
+      const list = providerModelSets[p];
+      const own = Object.create(null);   // 本供应商的（模型 → 源）；真另立了源才对外发布，否则渲染端走 byProvider 即可
+      let split = false;
+      for (const m of list) {
+        let id = primaryId;
+        if (m !== list[0] && primaryId) {
+          let ctx = null;
+          try { ctx = (resolvedProviderSource(p, m) || {}).ctx || null; } catch (e) { ctx = null; }
+          const stamp = ctx ? JSON.stringify(ctx) : "";
+          if (stamp && stamp !== primaryStamp) {
+            id = primaryId + "@" + sha16(stamp).slice(0, 12);
+            rememberSource({ id, ctx });
+            next.add(id);
+            split = true;
+          }
+        }
+        own[m] = id;
+      }
+      if (split) for (const m of list) byProviderModel[p + "\u001f" + m] = own[m];
+    }
+    extraModelIds = next;
+  }
+  function clearModelSources() {
+    for (const key of Object.keys(providerModelSets)) delete providerModelSets[key];
+    for (const key of Object.keys(byProviderModel)) delete byProviderModel[key];
+    extraModelIds = new Set();
   }
 
   /* ---------- 周期引擎接线（A03 additive · 协议 §4.2/§4.4） ---------- */
@@ -1330,6 +1381,7 @@ function createQuotaClient(opts) {
       }
       if (p === primaryProvider && wantedProviders === null && (!hasModel || String(modelId || "") === prevModel)) return;
       wantedProviders = null;
+      clearModelSources();   // 回到旧渲染端单源模式：分模型附属源一并退场
       primaryProvider = p;
       if (!p) { primaryId = ""; primaryCtx = null; return; }
       const r = rememberProvider(p);
@@ -1339,14 +1391,15 @@ function createQuotaClient(opts) {
     setProviders(providerIds, pinnedSourceIds, modelHints) {
       const next = Array.from(new Set((Array.isArray(providerIds) ? providerIds : [])
         .filter((p) => typeof p === "string" && p.length > 0 && p.length <= 160 && !/[\x00-\x1f\x7f]/.test(p))));
-      /* 当前 pane 模型提示（providerId → modelId）：主进程从 pane 选择上报透传；缺省保持旧协议行为。
-       * 新对象为权威快照：未列出的 provider 清掉旧模型，避免换模型后沿用上一个前缀的额度卡。 */
+      /* 当前 pane 模型提示（providerId → modelId，或 modelId[]：同供应商被多个 pane 用不同模型选中时为数组、首个为主）：
+       * 主进程从 pane 选择上报透传；缺省保持旧协议行为。新对象为权威快照：未列出的 provider 清掉旧模型，
+       * 避免换模型后沿用上一个前缀的额度卡。 */
       if (modelHints && typeof modelHints === "object" && !Array.isArray(modelHints)) {
-        for (const p of Object.keys(providerModels)) if (!next.includes(p)) delete providerModels[p];
+        for (const p of Object.keys(providerModels)) if (!next.includes(p)) { delete providerModels[p]; delete providerModelSets[p]; }
         for (const p of next) {
-          const m = modelHints[p];
-          if (typeof m === "string" && m && m.length <= 160 && !/[\x00-\x1f\x7f]/.test(m)) providerModels[p] = m;
-          else delete providerModels[p];
+          const list = hintModels(modelHints[p]);
+          if (list.length) providerModels[p] = list[0]; else delete providerModels[p];
+          if (list.length > 1) providerModelSets[p] = list; else delete providerModelSets[p];
         }
       }
       const fixed = new Set((Array.isArray(pinnedSourceIds) ? pinnedSourceIds : [])
@@ -1365,6 +1418,8 @@ function createQuotaClient(opts) {
       primaryId = byProvider[primaryProvider] || "";
       primaryCtx = primaryId ? stateOf(primaryId).ctx : null;
       wantedProviders = next;
+      syncModelSources();   // 同供应商多模型且适配器对模型敏感：按 ctx 另立附属源（各 pane 各看各的额度）
+      for (const id of extraModelIds) ids.add(id);
       for (const [id, st] of states) {
         if (id.indexOf(":") < 0 || ids.has(id) || fixedContextIds.has(id) || !st.inFlight) continue;
         st.epoch += 1;
@@ -1383,6 +1438,7 @@ function createQuotaClient(opts) {
        * 裸家族源，丢账户隔离（多账户中转串显，实测）。 */
       for (const provider of registered) rememberProvider(provider);
       rememberFixedSources();
+      syncModelSources();   // key / baseUrl 可能被改：附属源上下文重判（变了由 rememberSource 换代）
       if (primaryProvider) {
         primaryId = byProvider[primaryProvider] || "";
         const st = primaryId ? states.get(primaryId) : null;
@@ -1423,6 +1479,7 @@ function createQuotaClient(opts) {
       const sources = {};
       for (const [id, st] of states) sources[id] = entryView(st);
       const out = { active: primaryId || "", byProvider: Object.assign({}, byProvider), sources };
+      if (Object.keys(byProviderModel).length) out.byProviderModel = Object.assign({}, byProviderModel);   // 按模型分源的映射（additive，旧渲染端忽略）
       const prim = primaryId ? sources[primaryId] : null;   // 兼容镜像（本版保留，浮层迁移完成后移除）
       if (prim) Object.assign(out, {
         status: prim.status, reason: prim.reason, providerId: primaryProvider,

@@ -67686,7 +67686,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v886";   // v885 old → v886 new（审查收口：撤回 v884 的芯片行就位量测——所引诊断并不指向它改的状态，稳态每帧读一次几何，落穿后每两拍重挂一次同一条隐藏行；主题锚定弹层豁免收窄并统一成一条判据——只豁免带 hideOthers 标记 data-aria-hidden 的 aria-hidden 祖先且须有 Radix 弹层壳在文档里，inert 与不带标记的 aria-hidden 照旧，SnowTale 网关与 reader、FrostRink 网关与输入壳读取四处同步；目录版本数据随 snowtale 1.5.10、frostrink 1.1.5 更新）
+    var VERSION = "v887";   // v886 old → v887 new（额度按本 pane 模型取源：同一供应商被多个 pane 用不同模型选中且额度各不相同时（Magpie 网关多上游），主进程按模型另立额度源并随视图推 byProviderModel 映射（供应商加模型为键），渲染端取源时先查这张表，各 pane 各看各的额度，不再都显示先上报的那个 pane 的套餐；查不到（旧主进程、适配器不认模型、本 pane 模型未上报）仍走 byProvider 的供应商级映射，行为不变；外部贡献 PR 1065 审查修复）
+    
     
     
     
@@ -78033,8 +78034,16 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
           if (qprov.indexOf("account:bigmodel-start-plan") === 0 || qprov.indexOf("account:zai-start-plan") === 0) qsid = "zcode-start";
           else qsid = qprov.indexOf("bigmodel") >= 0 ? "bigmodel" : (qprov.indexOf("zai") >= 0 ? "zai" : "");
            
-        } else if (lastQuotaAll.byProvider && lastQuotaAll.byProvider[qprov]) {
-          qsid = lastQuotaAll.byProvider[qprov];   
+        } else {
+          
+
+
+
+          var byModel = lastQuotaAll.byProviderModel, mk = qprov + "\x1f" + quotaModel;
+          if (byModel && quotaModel && Object.prototype.hasOwnProperty.call(byModel, mk)) qsid = byModel[mk] || "";
+          if (!qsid && lastQuotaAll.byProvider && lastQuotaAll.byProvider[qprov]) {
+            qsid = lastQuotaAll.byProvider[qprov];   
+          }
         }
         quotaSourceId = qsid;
         lastQuota = qsid ? (lastQuotaAll.sources[qsid] || null) : null;

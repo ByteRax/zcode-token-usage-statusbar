@@ -154,12 +154,24 @@ test('issue 982: the plugin state advertises the quotaPinnedArray capability nex
   assert.match(push.script, /"quotaPinnedArray":true/, 'renderer reads this marker to tell a restarted loader from an old one');
 });
 
-test('magpie: pane model ids are forwarded to the quota client as provider model hints (first live pane wins)', async () => {
+test('magpie: every model in use on a provider is forwarded as a model hint (array, first is primary) — not just the first pane', async () => {
   const f = boot();
-  f.queues[0].push(f.request({ a: { sid: 'session_fixture', providerId: 'magpie', modelId: 'r4coder/deepseek-v4.1-flash' } }, { fixedSourceIds: [] }));
-  f.queues[1].push(f.request({ b: { sid: 'session_fixture', providerId: 'magpie', modelId: 'codexapis/gpt-6-astra' } },
+  f.queues[0].push(f.request({ a: { sid: 'session_fixture', providerId: 'magpie', modelId: 'r4coder/deepseek-v4.1-flash' },
+    b: { sid: 'session_fixture', providerId: 'magpie', modelId: 'codexapis/gpt-6-astra' } }, { fixedSourceIds: [] }));
+  f.queues[1].push(f.request({ c: { sid: 'session_fixture', providerId: 'magpie', modelId: 'r4coder/deepseek-v4.1-flash' } },
     { fixedSourceIds: [] }));
   await f.poll();
-  assert.deepEqual(f.modelSets.at(-1), { magpie: 'r4coder/deepseek-v4.1-flash' });
+  // 沙箱里建的数组与测试进程的 Array 原型不同：按 JSON 往返后的纯数据比较
+  assert.deepEqual(JSON.parse(JSON.stringify(f.modelSets.at(-1))), { magpie: ['r4coder/deepseek-v4.1-flash', 'codexapis/gpt-6-astra'] },
+    '同一窗口两个 pane 用不同上游：两个模型都收集（重复上报的去重），首个为主');
   assert.deepEqual(f.providerSets.at(-1), ['magpie']);
+});
+
+test('magpie: one model on a provider stays a single string hint (old two-shape contract kept)', async () => {
+  const f = boot();
+  f.queues[0].push(f.request({ a: { sid: 'session_fixture', providerId: 'magpie', modelId: 'r4coder/deepseek-v4.1-flash' } }, { fixedSourceIds: [] }));
+  f.queues[1].push(f.request({ b: { sid: 'session_fixture', providerId: 'magpie', modelId: 'r4coder/deepseek-v4.1-flash' } },
+    { fixedSourceIds: [] }));
+  await f.poll();
+  assert.deepEqual(f.modelSets.at(-1), { magpie: 'r4coder/deepseek-v4.1-flash' }, '两个窗口同一模型：仍是字符串，不升级成数组');
 });

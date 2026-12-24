@@ -831,6 +831,39 @@ test('custom-provider session shows ITS source via byProvider mapping (multi-win
   assert.equal(h.chipOf(ui.wrap), undefined, '未映射自定义 provider 不显示（不能证明数据归属）');
 });
 
+test('v887 magpie multi-upstream: a pane picks its source by (provider, model) via byProviderModel; unmapped or old-main falls back to byProvider', () => {
+  const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
+  h.inject(); h.boot(); h.tick();
+  const row = (model) => ({ sid: 'sid_main', workspace_identity: '', ctx: 63400, context_window: 200000, last_at: 1, ctx_exc: 0,
+    last: { provider_id: 'magpie', model } });
+  const src = (pct) => ({ status: 'ok', fetchedAt: NOW, stale: false, error: '', windows: { fiveHour: { percent: pct, resetsAt: null }, weekly: null } });
+  const quota = {
+    active: 'magpie:magpie', byProvider: { magpie: 'magpie:magpie' },
+    byProviderModel: { 'magpie\x1fr4coder/a': 'magpie:magpie', 'magpie\x1fcodexapis/b': 'magpie:magpie@k2' },
+    sources: { 'magpie:magpie': src(42), 'magpie:magpie@k2': src(77) },
+  };
+  const push = (q, model) => h.window.__zusageUpdate({ remote_evidence: false, today: {}, not_local: [], quota: q, recent: [row(model)] });
+  // 本 pane 用 codexapis/b：按（provider，model）映射取附属源的 77%，不是主源（先上报的 pane）的 42%
+  push(quota, 'codexapis/b');
+  let chip = h.chipOf(ui.wrap);
+  assert.ok(chip, '按模型映射到了源');
+  assert.match(chip.innerHTML, /5时<\/span> 77%/, '各 pane 各看各的额度');
+  assert.doesNotMatch(chip.innerHTML, /42%/);
+  // 主模型：归主源
+  push(quota, 'r4coder/a');
+  assert.match(h.chipOf(ui.wrap).innerHTML, /5时<\/span> 42%/);
+  // 模型不在映射里（本 pane 模型没上报）：退回 byProvider 的供应商级映射
+  push(quota, 'other/z');
+  assert.match(h.chipOf(ui.wrap).innerHTML, /5时<\/span> 42%/, '未命中按模型映射时走供应商级映射');
+  // 旧主进程（没有 byProviderModel）：行为与升版前一致
+  const legacy = Object.assign({}, quota, { byProviderModel: undefined });
+  push(legacy, 'codexapis/b');
+  assert.match(h.chipOf(ui.wrap).innerHTML, /5时<\/span> 42%/, '旧主进程下仍按供应商级映射');
+  // 映射里的键不借原型链：模型名凑出 constructor 之类不算命中
+  push(Object.assign({}, quota, { byProviderModel: { 'magpie\x1fr4coder/a': 'magpie:magpie' } }), 'constructor');
+  assert.match(h.chipOf(ui.wrap).innerHTML, /5时<\/span> 42%/);
+});
+
 
 function selectionQuota() {
   return { active: 'bigmodel', byProvider: { 'new-provider-ds': 'deepseek:new-provider-ds' },

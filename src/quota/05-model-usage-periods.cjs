@@ -224,7 +224,7 @@ const MODEL_USAGE_CAPABILITIES = [
   { id: "ollama", runtimeKind: "plan（purchased 兜底 balance）", ids: ["recent5h", "recent7d", "recent30d", "localSince", "today", "thisMonth", "all"], confirmed: [],
     note: "session→fiveHour 映射自认近似", fixture: "tests/quota-ollama.test.cjs:58 形状" },
   { id: "magpie", runtimeKind: "plan（余额兜底 balance）", ids: ["recent5h", "recent7d", "recent30d", "localSince", "today", "thisMonth", "all"], confirmed: [],
-    note: "magpie 窗口名（5 hours/7 days/30 days）只用于归类，无协议窗长 → 本地近似；余额卡纯本地 Tab", fixture: "tests/quota-magpie.test.cjs:1 形状" },
+    note: "magpie 窗口名（5 hours/7 days/30 days）只用于归类，无协议窗长 → 本地近似；余额卡纯本地 Tab", fixture: "tests/quota-magpie.test.cjs:55 形状" },
   { id: "stepfun", runtimeKind: "plan", ids: ["recent30d"], confirmed: [],
     note: "validEnd（到期）与 resets_at_ms（重置）互斥，缺失不拿到期冒充", fixture: "tests/quota-stepfun.test.cjs:76 形状" },
   { id: "custom", runtimeKind: "balance（运行时按 mode: plan/balance）", ids: ["recent5h", "recent24h", "recent7d", "recent30d", "today", "thisMonth", "all"], confirmed: [],
