@@ -58,6 +58,16 @@ test('[U04] a settings or quality change under the same theme hands the live sce
   assert.equal(h.runtime.status().status, 'ready');
 });
 
+test('[U04] watcher loss (watch_unavailable: the host replaced the workspace surface on a route switch or model switch) keeps the scene state for the remount', async () => {
+  const h = runtimeHarness();
+  assert.ok((await h.runtime.reconcile(h.config(1, { density: 340 }), h.host)).ok);
+  const first = h.states[0];
+  h.runtime.shutdown('watch_unavailable');
+  assert.equal(h.runtime.status().status, 'disabled');
+  assert.ok((await h.runtime.reconcile(h.config(2, { density: 340 }), h.host)).ok, '协调器带退避重挂');
+  assert.equal(h.mounts[1], first, '监看失联是暂态：重挂接手同一个模拟对象，雪堆不清零（2026-12-24 真机：选模型后雪堆消失）');
+});
+
 test('[U04] a theme change, a rebuild-key change or an unknown state version starts from scratch', async () => {
   const h = runtimeHarness(['maxPileDepth']);
   await h.runtime.reconcile(h.config(1, { density: 340, maxPileDepth: 44 }), h.host);

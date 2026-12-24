@@ -63229,7 +63229,7 @@ function zuRcTopMenuKey(e) {
 
 
 
- var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.5.7", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.5.7", "snowtale.schema@1.1.1"], bytes: { raw: 1840891, compressed: 397898 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.3", packages: ["frostrink@1.1.3", "frostrink.schema@1.0.2"], bytes: { raw: 295673, compressed: 68664 } } ];
+ var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.5.8", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.5.8", "snowtale.schema@1.1.1"], bytes: { raw: 1841254, compressed: 398062 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.4", packages: ["frostrink@1.1.4", "frostrink.schema@1.0.2"], bytes: { raw: 296056, compressed: 68634 } } ];
 
 
 
@@ -67686,7 +67686,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v883";   // v882 old → v883 new（性能优化：状态条轮播空闲时跳过 restoreAllChatLoadingRows 全量扫描并放宽空闲探测至 250ms（活跃态仍保持 65ms）；SnowTale 失焦可见时切 30fps rAF 门控并暂停阶梯观测，减少渲染与 GPU 开销）
+    var VERSION = "v884";   // v883 old → v884 new（修复：芯片行「就位早退」补可见性量测——选视觉模型等重切换把原生状态行留在隐藏子树（isConnected 在、盒子 0×0）时不再永远就位，连续两拍 0×0 落穿重挂，芯片行连雪帽不再整行消失（真机 csMountFail rowInRoot:false 实证）；并带主题包 1.5.8/1.1.4 目录版本数据）
+    
     
     
     
@@ -91742,7 +91743,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
 
 
     var csBox = null, csGroup = null, csDivider = null;
-    var csRow = null, csMode = false, csFailAt = 0, csLastRoot = null, csRowOkAt = 0, csTryAt = 0;   
+    var csRow = null, csMode = false, csFailAt = 0, csLastRoot = null, csRowOkAt = 0, csTryAt = 0, csHiddenStreak = 0;   
     var csSynth = null;   
     var csDivEls = {}, csFoldAt = 0, csMergePrevL = null, csFoldPending = false;   
     var ZU_CS_MIN_W = 96;   
@@ -92454,7 +92455,19 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       if (csMode) {
         if (csBox && csBox.isConnected && bar.isConnected && bar.parentElement === csGroup &&
             csRow && csRow.isConnected && csBox.parentElement === csRow) {
-          if (csRow !== csSynth) return;   
+          if (csRow !== csSynth) {
+            
+
+
+
+
+            var rowBox = csRow.getBoundingClientRect ? csRow.getBoundingClientRect() : null;
+            if (!rowBox || (rowBox.width > 0 && rowBox.height > 0)) { csHiddenStreak = 0; return; }   
+            if (++csHiddenStreak < 2) return;
+            csHiddenStreak = 0;
+            csMode = false;   
+            csTryAt = 0;
+          } else {
           
 
 
@@ -92465,6 +92478,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           csMount();   
           csTryAt = Date.now();
           return;
+          }
         }
         csMode = false;   
         csTryAt = 0;   

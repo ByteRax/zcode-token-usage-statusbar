@@ -13,15 +13,31 @@ function zuThemeReadWorkspaceGate(doc, win, mobile, busy) {
     if (mobile !== false) return { verified: false };
     var hidden = doc.visibilityState !== "visible";
     var roots = doc.querySelectorAll('[data-root-workspace-surface="interactive"]');
-    if (roots.length !== 1 || !visible(roots[0]) || (typeof roots[0].closest === "function" && roots[0].closest('[inert],[aria-hidden="true"]'))) return { verified: false };
+    /* Radix anchored popups (the host model picker is a Popover with modal:true) run hideOthers()
+     * from the aria-hidden package while open, marking every ancestor of the workspace root with
+     * aria-hidden="true". The workspace is still the real, visible view then — treating that flag
+     * as "view gone" tore the whole scene down whenever the model picker opened and replayed the
+     * frost scene from zero on close (live host 2026-12-24). A live Radix popper shell (the
+     * PopperContent wrapper, unmounted on close) means the flag comes from such an anchored
+     * popup: pass. Without the shell the original protection stays. Full-screen covers (settings
+     * page / dialogs) are still suspended via the covers list below. */
+    var anchoredPopup = false;
+    try { anchoredPopup = doc.querySelectorAll('[data-radix-popper-content-wrapper]').length > 0; } catch (error) { anchoredPopup = false; }
+    if (roots.length !== 1 || !visible(roots[0]) ||
+        (typeof roots[0].closest === "function" && roots[0].closest('[inert],[aria-hidden="true"]') && !anchoredPopup)) return { verified: false };
     var shell = roots[0].querySelector("[data-workspace-shell]");
     var frame = shell && shell.querySelector("[data-workspace-conversation-frame]");
     if (!visible(shell) || !visible(frame) || !frame.querySelector('[data-v4-timeline-scroll="true"]')) return { verified: false };
     var covers = doc.querySelectorAll('[role="dialog"],[role="alertdialog"],[aria-modal="true"],dialog[open],[data-testid="settings-page"],[data-settings-content-frame],[data-settings-panel-frame],[data-automations-content],.zu-settings.open,.zu-settings-backdrop,.zu-qd-dlg,webview');
     if (covers.length > 64) return { verified: false };
     function parked(node) { return node && node.tagName === "WEBVIEW" && typeof node.closest === "function" && !!node.closest('[data-sandbox-page-parking="true"]'); }
+    /* A "dialog" inside a Radix popper shell is an anchored popup, not a modal cover: the host
+     * model picker is Popover content (default role="dialog") and matching it here suspended the
+     * scene — canvas visibility:hidden — whenever the picker opened (live host 2026-12-24).
+     * Real dialogs portal straight to body and are not inside the shell, so they still count. */
+    function anchoredCover(node) { return typeof node.closest === "function" && !!node.closest('[data-radix-popper-content-wrapper]'); }
     var covered = false;
-    for (var i = 0; i < covers.length; i++) { if (parked(covers[i]) || !visible(covers[i])) continue; covered = true; break; }
+    for (var i = 0; i < covers.length; i++) { if (parked(covers[i]) || anchoredCover(covers[i]) || !visible(covers[i])) continue; covered = true; break; }
     var external = typeof zuThemeExternalState === "function" ? zuThemeExternalState(doc, win) : "none";
     var reduceMotion = false;
     try { reduceMotion = !!(typeof win.matchMedia === "function" && win.matchMedia("(prefers-reduced-motion: reduce)").matches); } catch (e) { }
