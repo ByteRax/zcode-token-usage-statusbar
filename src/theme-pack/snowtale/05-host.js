@@ -488,14 +488,28 @@ function zuThemeCreateHostReader(opts) {
     var measured = measureRaw(el);
     return measured.rect;
   }
+  /* Radix 锚定弹层（宿主模型面板＝Popover modal:true）开着时 hideOthers 给工作区各分支挂
+   * aria-hidden="true"（带 data-aria-hidden 标记）：时间线根本身不被标，网关看不到；但输入壳与
+   * 芯片的祖先会被标——下面 visible() 的 closest 检查把它们判成不可见 → hasCard=false → 雪檐、
+   * 芯片帽、地面整块承载面消失（真机 2026-12-24：打开模型列表雪堆立马清空）。与网关同口径：
+   * 弹层壳在场时祖先上的这类标记来自锚定弹层，不算隐藏。每趟 read() 入口算一次（visible()
+   * 是热路径，不逐节点查）。inert 不豁免——真模态对话框会把整棵子树设 inert，那时场景该让位。 */
+  var anchoredPopup = false;
   function visible(el) {
-    if (!el || el.isConnected !== true || typeof el.getBoundingClientRect !== "function" || typeof el.closest !== "function" ||
-        el.closest('[inert],[aria-hidden="true"]')) return false;
+    if (!el || el.isConnected !== true || typeof el.getBoundingClientRect !== "function" || typeof el.closest !== "function") return false;
+    var hiddenAncestor = el.closest('[inert],[aria-hidden="true"]');
+    /* closest 只给最近一个命中：被豁免的 aria-hidden 外面可能还有更远的 inert——逐层往上找，inert 一律不豁免。 */
+    while (hiddenAncestor) {
+      if (!anchoredPopup || hiddenAncestor.hasAttribute("inert")) return false;
+      var up = hiddenAncestor.parentElement;
+      hiddenAncestor = up && typeof up.closest === "function" ? up.closest('[inert],[aria-hidden="true"]') : null;
+    }
     var measured = measureRaw(el);
     return measured.visible && measured.rect && measured.rect.width > 0 && measured.rect.height > 0;
   }
   function read() {
     try {
+      try { anchoredPopup = doc.querySelectorAll('[data-radix-popper-content-wrapper]').length > 0; } catch (ePopup) { anchoredPopup = false; }
       var gate = opts.readGate();
       if (!gate || gate.verified !== true) return fail("unverified_view");
       if (gate.covered === true || gate.modal === true) return fail("covered");
