@@ -25,10 +25,44 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from tests.helpers.py_test_support import load_module, real_node  # noqa: E402
+from tests.helpers.py_test_support import load_module, node_env, real_node  # noqa: E402
 
 deploy_hot = load_module("deploy_hot_under_test_hot3", ROOT / "scripts" / "deploy_hot.py")
 hot3 = deploy_hot._hot3_module()
+
+# 协议发布的组合阶段真跑 node --check（分片型产物的投影语法检查不走注入的 check），deploy_hot 缺省找 PATH 上的 node。
+# PATH 上没有 node 的机器（Windows 开发机常常只有宿主自带的 ZCode.exe）要经 --node 指过去（每日巡检 2026-12-25，
+# WDA-479：此前 35 条用例在这类机器上恒以 VERIFICATION_FAILED「node --check 没跑成」收场）。两处都没有 node 才跳过。
+NODE = real_node()
+
+
+def node_args():
+    return ["--node", NODE] if NODE else []
+
+
+def coordinator(run_dir, **kw):
+    """进程内构造协调器：node 与 CLI 入口同一条解析。"""
+    return hot3.Coordinator(deploy_hot, run_dir, node=NODE or "node", **kw)
+
+
+def _can_symlink():
+    """本机当前用户能否创建符号链接（Windows 非管理员且未开开发者模式时不能：WinError 1314）。
+    不能时依赖符号链接的篡改用例跳过——产品侧对链接／重解析点的拒绝逻辑在 Windows 上另有 junction 之外的覆盖。"""
+    global _CAN_SYMLINK
+    if _CAN_SYMLINK is None:
+        probe = tempfile.mkdtemp(prefix="hot3-symlink-probe-")
+        try:
+            os.symlink(os.path.join(probe, "target"), os.path.join(probe, "link"))
+            _CAN_SYMLINK = True
+        except (OSError, NotImplementedError, AttributeError):
+            _CAN_SYMLINK = False
+        finally:
+            shutil.rmtree(probe, ignore_errors=True)
+    return _CAN_SYMLINK
+
+
+_CAN_SYMLINK = None
+needs_symlink = unittest.skipUnless(_can_symlink(), "本机不能创建符号链接（Windows 未开开发者模式／非管理员）")
 
 PART_A = b"// part 01 header\nvar A = 1;\nvar SHARED = 'base';\n"
 PART_B = b"// part 02 top\nvar B = 1;\n\n// separator\nfunction keep() { return true; }\n\nvar TAIL = 0;\n"
@@ -136,6 +170,7 @@ class FakeSupervisor:
                 "identity": {"pid": self.pid, "startedAt": 1}, "state": "ACTIVE", "groups": groups}
 
 
+@unittest.skipUnless(NODE, "需要 node（PATH 上没有时用 ZUSAGE_TEST_NODE 指过来）：组合阶段的语法检查真跑 node --check")
 class Hot3Fixture(unittest.TestCase):
     TS = TS_BASE   # 基线里的 turn-stats.js（随机漫游用例换成多行文件，每个任务各占一行）
 
@@ -203,7 +238,7 @@ class Hot3Fixture(unittest.TestCase):
         out = io.StringIO()
         with mock.patch.object(deploy_hot, "ROOT", Path(wt)), contextlib.redirect_stdout(out), \
                 contextlib.redirect_stderr(out):
-            code = deploy_hot.main(["--wait", "0", *argv], run_dir=self.run, check=check,
+            code = deploy_hot.main(["--wait", "0", *node_args(), *argv], run_dir=self.run, check=check,
                                    evidence=renderer or (lambda node, port: (False, "跳过渲染端取证")),
                                    pids=pids or (lambda: None), alive=alive)
         return code, out.getvalue()
@@ -216,8 +251,8 @@ class Hot3Fixture(unittest.TestCase):
             hook.write_text(json.dumps(fault), encoding="utf-8")
         try:
             proc = subprocess.run([sys.executable, "-B", str(Path(wt) / "scripts" / "deploy_hot.py"), "--runtime", str(self.run),
-                                   "--wait", "0", *argv], capture_output=True, encoding="utf-8", errors="replace", timeout=120,
-                                  env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), creationflags=deploy_hot._NO_WINDOW)
+                                   "--wait", "0", *node_args(), *argv], capture_output=True, encoding="utf-8", errors="replace", timeout=120,
+                                  env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1"), creationflags=deploy_hot._NO_WINDOW)
         finally:
             hook.unlink(missing_ok=True)
         if expect is not None:
@@ -319,7 +354,7 @@ class Hot3ComposeTests(Hot3Fixture):
         self.assertEqual(len(manifest["composition"]["tasks"]), 10)
         self.assertEqual(manifest["generation"], 10)
         # 冷重组：新协调器只读 CAS 里的冻结对象，不读任何工作树
-        co = hot3.Coordinator(deploy_hot, self.run, tool_dir=self.repo)
+        co = coordinator(self.run, tool_dir=self.repo)
         code, report = hot3.cli(deploy_hot, _ns(**{"hot3_action": "verify"}), self.run)
         self.assertEqual(report["outcome"], "PASS", report)
         store = hot3.Store(self.run)
@@ -462,7 +497,7 @@ class Hot3ComposeEdgeTests(Hot3Fixture):
         store.write_json(store.rev_path(self.task_id(c), forged["rev"]), forged)
         change = {self.task_id(c): {"rev": forged["rev"], "previous": None, "candidate": forged["rev"], "state": "active"}}
         meta = {"kind": "deploy", "taskId": self.task_id(c), "rev": forged["rev"], "frozenAt": forged["frozenAt"], "reason": "forged"}
-        co = hot3.Coordinator(deploy_hot, self.run, tool_dir=self.repo, wait=0, evidence=lambda n, p: (False, "x"), pids=lambda: None)
+        co = coordinator(self.run, tool_dir=self.repo, wait=0, evidence=lambda n, p: (False, "x"), pids=lambda: None)
         with self.assertRaises(hot3.Hot3Error) as caught:
             co._transact(store, manifest, change, meta)
         self.assertEqual(caught.exception.code, "CONFLICT")
@@ -556,7 +591,7 @@ class Hot3ComposeEdgeTests(Hot3Fixture):
         tree = self.wt("wt-a")
         task_id = None
         _write(tree, "zusage.py", PY_BASE.replace(b"OMEGA = 1", b"OMEGA = 2"))
-        co = hot3.Coordinator(deploy_hot, self.run, tool_dir=tree, evidence=lambda n, p: (False, "x"), pids=lambda: None,
+        co = coordinator(self.run, tool_dir=tree, evidence=lambda n, p: (False, "x"), pids=lambda: None,
                               alive=lambda pid: True, wait=0)
         ident = hot3.task_identity(tree, create=True)
         task_id = ident["taskId"]
@@ -950,7 +985,10 @@ class Hot3CrashTests(Hot3Fixture):
         self.assertEqual(code, 1, out)
         self.assertEqual(report["outcome"], "CORRUPT")
         path.write_bytes(good)
-        # 越界／符号链接：把一个对象换成指向外部的符号链接
+
+    @needs_symlink
+    def test_an_object_that_is_a_symlink_to_the_outside_is_refused(self):
+        """T10：越界／符号链接——把一个对象换成指向外部的符号链接，按损坏拒绝（不读穿链接）。"""
         self._fresh_change(21)
         store = hot3.Store(self.run)
         obj = store.object_path(self.store()["composition"]["files"]["zusage.py"]["sha"])
@@ -1280,7 +1318,7 @@ class Hot3EvidenceTests(Hot3Fixture):
             _write(self.run, "domain-git.cjs", DOMAIN_GIT.replace(b"cap: 60", b"cap: %d" % 2))
             second = real_publish(self.run, "git", ["domain-git.cjs"], source="dev")
         self.assertEqual((first["epoch"], second["epoch"]), (5001, 5001), "不带 epoch 的发布只保证大于高水位；严格递增由协议的预留保证")
-        co = hot3.Coordinator(deploy_hot, self.run, tool_dir=self.repo)
+        co = coordinator(self.run, tool_dir=self.repo)
         self.assertEqual(co._next_epoch(manifest, "git"), 5002, "盘上还有一份 epoch 5001 的清单没消费：必须超过它")
         manifest["epochs"]["git"] = co._next_epoch(manifest, "git")
         self.assertEqual(co._next_epoch(manifest, "git"), 5003, "同毫秒再来一次：高水位 +1，不依赖时钟")
@@ -1312,9 +1350,10 @@ class Hot3RealSupervisorTests(Hot3Fixture):
     def setUp(self):
         super().setUp()
         script = _write(self.base, "supervisor-harness.cjs", HARNESS.encode("utf-8"))
-        self.proc = subprocess.Popen(["node", str(script), str(ROOT / "main-supervisor.cjs"), str(self.run)],
+        # 经 real_node() 解析：PATH 上没有 node 时是宿主自带的 ZCode.exe，要带 ELECTRON_RUN_AS_NODE=1 才是 node
+        self.proc = subprocess.Popen([NODE, str(script), str(ROOT / "main-supervisor.cjs"), str(self.run)],
                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                     creationflags=deploy_hot._NO_WINDOW)
+                                     env=node_env(), creationflags=deploy_hot._NO_WINDOW)
         self.addCleanup(self._stop)
         self.evidence_path = self.run / ".main-gen" / "evidence.json"
         deadline = time.time() + 20
@@ -1424,7 +1463,11 @@ class Hot3PythonClosureTests(Hot3Fixture):
         closure = deploy_hot.python_closure(rt)
         self.assertEqual(closure, ["token_pricing.py", "usage_stats.py", "zusage.py"], "真实内核的本地闭包")
         deploy_hot.write_py_closure(rt)
-        env = dict(os.environ, HOME=str(home), PYTHONDONTWRITEBYTECODE="1")
+        # 隔离必须两个入口都指过来：Windows 的 Path.home()／ntpath.expanduser 读 USERPROFILE、不看 HOME（只设 HOME 时
+        # 子进程照样读到真实的 ~/.zcode：配置、用量库，价表缓存也落在真实数据目录）——每日巡检 2026-12-25 WDA-484。
+        # 临时目录里的 config.json 再关掉价表联网（同 tests/test_serve_stdio.py）：回归不出网、不写任何缓存。
+        (rt / "config.json").write_text('{"pricing": {"fetch": false}}', encoding="utf-8")
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), PYTHONDONTWRITEBYTECODE="1")
 
         def run(args, feed=b"", timeout=30):
             proc = subprocess.Popen([sys.executable, "-B", "-m", "zusage", *args], cwd=str(rt), stdin=subprocess.PIPE,
@@ -2116,7 +2159,7 @@ class Hot3ReviewRegressionTests(Hot3Fixture):
         # 事务号对得上的回执才算
         (receipts / (tx_id + ".json")).write_text(json.dumps(
             {"schema": 1, "transactionId": tx_id, "group": "git", "state": "ACTIVE", "generation": 2, "epoch": 2}), encoding="utf-8")
-        co = hot3.Coordinator(deploy_hot, self.run, tool_dir=a, evidence=lambda n, p: (False, "x"), pids=lambda: None, alive=lambda pid: True, wait=0)
+        co = coordinator(self.run, tool_dir=a, evidence=lambda n, p: (False, "x"), pids=lambda: None, alive=lambda pid: True, wait=0)
         self.assertEqual(co._receipt(tx_id)["state"], "ACTIVE")
 
     def test_review_a_a_file_rewritten_underneath_at_replace_time_is_named_in_the_rollback(self):
@@ -2302,7 +2345,7 @@ class Hot3ProcessContentionTests(Hot3Fixture):
             "import sys, time, pathlib\n"
             "from unittest import mock\n"
             "go = pathlib.Path(sys.argv[1])\n"
-            "run, files, reason, tree, repo, wait, delay = sys.argv[2:9]\n"
+            "run, files, reason, tree, repo, wait, delay, node = sys.argv[2:10]\n"
             "while not go.exists():\n"           # 忙等屏障（两个进程都已启动）
             "    time.sleep(0.002)\n"
             "time.sleep(float(delay))\n"          # 后到者晚这么久才去抢锁：此刻先到者的事务必然在途
@@ -2311,7 +2354,8 @@ class Hot3ProcessContentionTests(Hot3Fixture):
             "from tests.helpers.py_test_support import load_module\n"
             "dh = load_module('racer', pathlib.Path(tree) / 'scripts' / 'deploy_hot.py')\n"
             "with mock.patch.object(dh, 'ROOT', pathlib.Path(tree)):\n"   # 工具根＝这棵临时任务树（与夹具的 main() 同一纪律）
-            "    code = dh.main(['--runtime', run, '--wait', wait, '--reason', reason, '--files', files], run_dir=pathlib.Path(run),\n"
+            "    code = dh.main(['--runtime', run, '--wait', wait, *(['--node', node] if node else []),\n"
+            "                    '--reason', reason, '--files', files], run_dir=pathlib.Path(run),\n"
             "                    check=lambda p, n, node='node': (True, ''),\n"
             "                    evidence=lambda n, p: (True, [{'url': 'p1', 'gen': 1, 'digest': '0' * 64}]), pids=lambda: None)\n"
             "print('span %.3f %.3f' % (t0, time.time()), flush=True)\n"
@@ -2319,7 +2363,8 @@ class Hot3ProcessContentionTests(Hot3Fixture):
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
         # 先到的取证窗 1 秒（这段时间它的事务必然在途）、后到的 10 秒：后到者进锁时撞上先到的在途事务，
         # 放掉锁在锁外等它到终态，再按新基线重算——不是被 PENDING_TX 挡在门外
-        procs = [subprocess.Popen([sys.executable, "-B", str(script), str(go), str(self.run), files, reason, tree, str(ROOT), wait, delay],
+        procs = [subprocess.Popen([sys.executable, "-B", str(script), str(go), str(self.run), files, reason, tree, str(ROOT), wait, delay,
+                                   NODE or ""],
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, creationflags=deploy_hot._NO_WINDOW)
                  for files, reason, tree, wait, delay in (("turn-stats.js", "race-a", a, "1", "0"), ("zusage.py", "race-b", b, "10", "0.6"))]
         try:
@@ -2431,6 +2476,7 @@ class Hot3ContractTests(Hot3Fixture):
 class Hot3BoundaryTests(Hot3Fixture):
     """T10：路径穿越、符号链接、硬链接与损坏对象——拒绝越界，绝不读／写用户路径。"""
 
+    @needs_symlink
     def test_t10_traversal_symlinks_and_corrupt_objects_are_refused(self):
         self.adopt(self.repo)
         store = hot3.Store(self.run)
@@ -2511,6 +2557,7 @@ class Hot3BoundaryTests(Hot3Fixture):
         code, report, out = self.run_json(a, ["--verify"])
         self.assertNotEqual(report["outcome"], "CORRUPT", out)
 
+    @needs_symlink
     def test_t10_a_runtime_file_that_is_a_symlink_is_never_written_through(self):
         """运行目录里的部署目标是符号链接（指向用户的文件）：不写穿它，也不悄悄把链接换成普通文件——按受保护拒绝。"""
         self.adopt(self.repo)
@@ -2612,6 +2659,7 @@ class Hot3GcTests(Hot3Fixture):
         code, report, out = self.run_json(a, ["--gc", "--gc-apply"])
         self.assertEqual(report["recovery"]["deleted"], [], out)
 
+    @needs_symlink
     def test_t11_gc_refuses_when_reachability_cannot_be_proven(self):
         self.adopt(self.repo)
         a = self.wt("wt-a")
@@ -2796,6 +2844,23 @@ class Hot3GcTests(Hot3Fixture):
         code, report, out = self.run_json(a, ["--verify"])
         self.assertEqual(report["recovery"]["problems"], [], out)
 
+    def test_t12_gc_grace_is_validated_and_applied_instead_of_crashing(self):
+        """`--gc --gc-grace N`：合法值照常写回收计划，宽限期如实出现在回执里；小于下限是用法错误——退出码 2、不写计划。
+        此前两种都在参数校验处 UnboundLocalError（协议模块在校验之后才装载——每日巡检 2026-12-25 WDA-480）。"""
+        self.adopt(self.repo)
+        a = self.wt("wt-a")
+        plan = self.run / ".main-gen" / "hot3" / hot3.GC_PLAN
+        for grace in ("600", "30"):
+            code, report, out = self.run_json(a, ["--gc", "--gc-grace", grace])
+            self.assertEqual((code, report["outcome"], report["recovery"]["graceSeconds"]), (0, "NO_CHANGE", int(grace)), out)
+        self.assertTrue(plan.is_file(), "合法的 --gc-grace 照常写回收计划")
+        plan.unlink()
+        code, out = self.cli(a, "--gc", "--gc-grace", "10")
+        self.assertEqual(code, 2, out)
+        self.assertNotIn("Traceback", out)
+        self.assertIn("gc-grace", out)
+        self.assertFalse(plan.exists(), "用法错误：没有写计划")
+
 
 class Hot3WatchTests(Hot3Fixture):
     """B04：--watch 的保存风暴合成一批、生成物写回不触发、自己的写入不触发、关停可排空。"""
@@ -2815,7 +2880,7 @@ class Hot3WatchTests(Hot3Fixture):
 
         def renderer(node, port):
             return True, [{"url": "http://localhost:51773/index.html", "digest": hot3.disk_digest(self.run / "overlay.js"), "gen": 7}]
-        co = hot3.Coordinator(deploy_hot, self.run, tool_dir=a, evidence=renderer, pids=lambda: {4321}, alive=lambda pid: True, wait=0,
+        co = coordinator(self.run, tool_dir=a, evidence=renderer, pids=lambda: {4321}, alive=lambda pid: True, wait=0,
                               log=logs.append)
         worker = threading.Thread(target=co.watch, kwargs=dict(work_dir=a, reason="watch", interval=0.05, quiet=0.15,
                                                                 stop=lambda: flag["stop"], on_batch=batches.append), daemon=True)
@@ -2859,7 +2924,7 @@ class Hot3WatchTests(Hot3Fixture):
 
     def test_b04_watch_needs_an_active_layer_and_reports_a_rejected_batch(self):
         a = self.wt("wt-w")
-        co = hot3.Coordinator(deploy_hot, self.run, tool_dir=a, evidence=lambda n, p: (False, "x"), pids=lambda: None, wait=0)
+        co = coordinator(self.run, tool_dir=a, evidence=lambda n, p: (False, "x"), pids=lambda: None, wait=0)
         with self.assertRaises(hot3.Hot3Error) as caught:
             co.watch(a, interval=0.05, quiet=0.05)
         self.assertEqual(caught.exception.code, "NOT_ADOPTED")
@@ -2891,14 +2956,16 @@ class Hot3WatchTests(Hot3Fixture):
             flag["stop"] = True
             worker.join(10)
 
+    @unittest.skipIf(os.name == "nt", "Windows 没有 SIGTERM：Popen.terminate() 是 TerminateProcess，排空路径不可达"
+                                       "（硬杀后的落点见下一条 Windows 专用用例）")
     def test_b04_cli_watch_drains_on_sigterm_and_writes_one_report(self):
         self.adopt(self.repo)
         a = self.wt("wt-cli-watch")
         report_path = self.base / "watch-report.json"
         proc = subprocess.Popen([sys.executable, "-B", str(Path(a) / "scripts" / "deploy_hot.py"), "--runtime", str(self.run),
-                                 "--wait", "0", "--port", "1", "--watch", "--watch-interval", "0.05", "--watch-quiet", "0.15",
+                                 "--wait", "0", *node_args(), "--port", "1", "--watch", "--watch-interval", "0.05", "--watch-quiet", "0.15",
                                  "--report-json", str(report_path)],   # --port 1：没有宿主在听，取证立刻落空（测试不碰真实宿主）
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1"),
                                 creationflags=deploy_hot._NO_WINDOW)
         try:
             time.sleep(1.2)   # 等它起来（装载、采纳检查）
@@ -2922,6 +2989,43 @@ class Hot3WatchTests(Hot3Fixture):
         self.assertEqual(report["recovery"]["watch"]["count"], 1, text)
         self.assertEqual(report["recovery"]["watch"]["stopped"], True)
         self.assertEqual(report["recovery"]["watch"]["signal"], 15)
+
+    @unittest.skipUnless(os.name == "nt", "Windows 专用：没有 SIGTERM，关停只能是硬杀")
+    def test_b04_cli_watch_hard_killed_after_a_batch_leaves_a_consistent_store_on_windows(self):
+        """Windows 上关停只有 TerminateProcess（不经排空）：一批已落盘后被硬杀，权威清单与盘面必须一致、没有未决事务
+        留下来挡住之后的发布——下一条发布照常落盘。（每日巡检 2026-12-25，WDA-479）"""
+        self.adopt(self.repo)
+        a = self.wt("wt-cli-watch-kill")
+        proc = subprocess.Popen([sys.executable, "-B", str(Path(a) / "scripts" / "deploy_hot.py"), "--runtime", str(self.run),
+                                 "--wait", "0", *node_args(), "--port", "1", "--watch", "--watch-interval", "0.05", "--watch-quiet", "0.15"],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1"),
+                                creationflags=deploy_hot._NO_WINDOW)
+        try:
+            time.sleep(1.2)   # 等它起来（装载、采纳检查）
+            _write(a, "turn-stats.js", b"var TS = 31;\n")
+            # 等这一批走到终态（提交：代次前进）再杀——文件落盘只说明写盘那一步过了，此刻事务还在途
+            deadline = time.time() + 20
+            while time.time() < deadline and self.store()["generation"] != 1:
+                time.sleep(0.1)
+            self.assertEqual(self.store()["generation"], 1, "真进程里的 --watch 把一批发完并提交了")
+            self.assertEqual((self.run / "turn-stats.js").read_bytes(), b"var TS = 31;\n")
+            proc.kill()
+            proc.communicate(timeout=30)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+        self.assertNotEqual(proc.returncode, 0)
+        manifest = self.store()
+        self.assertEqual(manifest["generation"], 1)
+        self.assertEqual(manifest["pending"], [], "一批落盘之后被硬杀：没有未决事务")
+        for name, entry in manifest["composition"]["files"].items():
+            self.assertEqual(hot3.disk_digest(self.run / name), entry.get("sha"), "%s 的磁盘字节等于活动组合" % name)
+        # 之后的发布照常：硬杀留下的锁文件不挡路
+        _write(a, "turn-stats.js", b"var TS = 32;\n")
+        code, out = self.cli(a, "--reason", "after-kill", "--port", "1", "--files", "turn-stats.js")
+        self.assertEqual(code, 3, out)   # 宿主离线：已落盘待验证
+        self.assertEqual((self.run / "turn-stats.js").read_bytes(), b"var TS = 32;\n")
 
 
 class Hot3PreviewTests(Hot3Fixture):
@@ -3170,7 +3274,7 @@ class Hot3UserStateTests(Hot3Fixture):
         manifest = self.store()
         rev = manifest["tasks"][self.task_id(a)]["rev"]
         hot3.Store(self.run).write_json(hot3.Store(self.run).tx_path("tx-" + "0" * 24), {"outcome": "COMMITTED"})   # 无关记录不干扰
-        co = hot3.Coordinator(deploy_hot, self.run, tool_dir=self.repo)
+        co = coordinator(self.run, tool_dir=self.repo)
         self.assertIsNone(co._tx_for_rev(self.task_id(a), "r" + "0" * 16))
 
 
@@ -3562,7 +3666,7 @@ class Hot3CloseoutReviewTests(Hot3Fixture):
         """锁外等待只认「别的会话、且所有者进程还在」的在途事务：活着的等一拍（0.5 秒）再按新读到的清单继续；进程不在的、
         本会话自己的、没有等待窗（--wait 0）的都不等，原样交给锁内的未决闸。"""
         self.adopt(self.repo)
-        co = hot3.Coordinator(deploy_hot, self.run, tool_dir=self.repo, wait=3, evidence=lambda n, p: (False, "x"), pids=lambda: None)
+        co = coordinator(self.run, tool_dir=self.repo, wait=3, evidence=lambda n, p: (False, "x"), pids=lambda: None)
         gone = subprocess.Popen([sys.executable, "-c", "pass"])
         gone.wait()   # 一个确定已经退出的进程
         owners = {"live-foreign": {"pid": os.getpid(), "nonce": "other-session", "startedAt": hot3._process_started(os.getpid())},

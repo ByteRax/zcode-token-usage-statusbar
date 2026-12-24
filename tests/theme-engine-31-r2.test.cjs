@@ -5,6 +5,7 @@
  * 夹具见 tests/helpers/theme31-harness.cjs：A＝snowtale@1.0.1（清单序号 7），B＝snowtale@1.1.0（序号 8），C＝snowtale@1.2.0（序号 9）。 */
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const path = require("path");
 const { setup, ASSETS, TOKENS, SNOW_PKGS, lockPath, objPath, snowDigest, lockOk, lockIdent: identOf, catIdent, TC } = require("./helpers/theme31-harness.cjs");
 const { clone } = require("./helpers/theme-fixtures.cjs");
 
@@ -1227,16 +1228,21 @@ test("冷层执行超时（窗口一时没空）是环境问题：操作回 wind
 
 /* ---------- 第一轮独立审查（事务与版本一致性）回归：R1-F1～F4 ---------- */
 
+/* 路径先归一成 POSIX 分隔符再匹配 pathRe：域经 path.join 在 Windows 上给出反斜杠路径，这里的 pathRe 都按 "/" 写
+ * （内存 fs 的 failNext 同样先归一）——不归一的话「清单此刻读不出」的模拟在 Windows 上从不生效，用例以别的结局失败
+ * （每日巡检 2026-12-25 WDA-483）。 */
+const slashPath = (p) => (path.sep === "/" ? String(p) : String(p).split(path.sep).join("/"));
+
 /* 让匹配 pathRe 的文件「一直读不出」（EACCES）：返回开关。用于「读不出来≠没有」的失败关闭用例 */
 function blockReads(s, pathRe) {
   const realRead = s.memfs.readFileSync, st = { on: true };
-  s.memfs.readFileSync = function (p, ...rest) { if (st.on && pathRe.test(String(p))) throw Object.assign(new Error("EACCES: " + p), { code: "EACCES" }); return realRead.call(s.memfs, p, ...rest); };
+  s.memfs.readFileSync = function (p, ...rest) { if (st.on && pathRe.test(slashPath(p))) throw Object.assign(new Error("EACCES: " + p), { code: "EACCES" }); return realRead.call(s.memfs, p, ...rest); };
   return { block(on) { st.on = on; }, peek: (file) => (s.memfs.existsSync(file) ? realRead.call(s.memfs, file).toString("utf8") : null) };
 }
 /* 让匹配 pathRe 的文件「一直写不进」（EACCES）：返回开关 */
 function blockWrites(s, pathRe) {
   const realWrite = s.memfs.writeFileSync, st = { on: true };
-  s.memfs.writeFileSync = function (p, ...rest) { if (st.on && pathRe.test(String(p))) throw Object.assign(new Error("EACCES: " + p), { code: "EACCES" }); return realWrite.call(s.memfs, p, ...rest); };
+  s.memfs.writeFileSync = function (p, ...rest) { if (st.on && pathRe.test(slashPath(p))) throw Object.assign(new Error("EACCES: " + p), { code: "EACCES" }); return realWrite.call(s.memfs, p, ...rest); };
   return { block(on) { st.on = on; } };
 }
 const noTrial = (s, wc, id) => wc.themeEvents.filter((e) => e.type === "trial" && e.operationId === id).length === 0;
@@ -2231,7 +2237,7 @@ test("「读不出」计时：清掉它的那次改动落笔之前，盘上的�
   br.block(false); bw.block(false);
   const realRead = s.memfs.readFileSync; let armed = true;
   s.memfs.readFileSync = function (p, ...rest) {   // 清计时的那次改动落笔之前读盘：这一次读到的盘上内容已被别的代改过
-    if (armed && String(p) === hp) { armed = false; const h = JSON.parse(realRead.call(s.memfs, p).toString("utf8")); h.unread[name].at += 1; s.memfs.writeFileSync(hp, JSON.stringify(h)); }
+    if (armed && slashPath(p) === hp) { armed = false; const h = JSON.parse(realRead.call(s.memfs, p).toString("utf8")); h.unread[name].at += 1; s.memfs.writeFileSync(hp, JSON.stringify(h)); }
     return realRead.call(s.memfs, p, ...rest);
   };
   assert.equal((await s.list(s.wcA)).ok, true);

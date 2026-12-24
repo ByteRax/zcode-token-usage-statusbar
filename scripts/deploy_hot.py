@@ -1767,6 +1767,9 @@ def _host_module():
 
 def _run_hot3(parser, args, action, run_dir, check, evidence, pids, alive):
     """协议动作的参数互斥与出口：退出码 0 已生效／等效、3 待验证（离线／待验证／已替代）、1 阻断或失败。"""
+    # 参数校验就要读协议模块的常量（--gc-grace 的下限）：先装载。此前它在校验之后才赋值，
+    # `--gc --gc-grace N` 一到这里就 UnboundLocalError（每日巡检 2026-12-25 WDA-480）。
+    hot3 = _hot3_module()
     writes = bool(args.reason or args.files)
     if action in _HOT3_READONLY and (writes or args.dry_run or args.audit or args.prune_backups or args.drop_stale_origins):
         parser.error("--%s 是纯只读诊断，不能与 --reason/--files/--dry-run/--audit/--prune-backups/--drop-stale-origins 同传"
@@ -1835,7 +1838,6 @@ def _run_hot3(parser, args, action, run_dir, check, evidence, pids, alive):
     if not target_dir.is_dir():
         print(f"运行目录不存在：{target_dir}", file=sys.stderr)
         return 2
-    hot3 = _hot3_module()
     if getattr(args, "preview", False):
         # 隔离标记：目标根里必须有 .main-gen/hot3-preview.json 且写明 isolated:true——它证明这个根是专为预览准备的，
         # 不是谁的真实运行目录；标记缺了就拒，宁可让人多写一个文件，也不去猜哪个目录「看起来像」测试根
