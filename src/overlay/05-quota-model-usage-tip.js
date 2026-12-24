@@ -575,7 +575,7 @@ function zuMuView(d, el, nowArg) {
     selected: selected, key: key, generation: generation, cacheKey: cacheKey,
     srcId: d.sourceId != null ? String(d.sourceId) : "", providerId: d.provider || "",
     model: typeof d.model === "string" ? d.model : "",
-    /* v887：本 pane 的（供应商，模型）是否命中分源映射。只在这里算一处（内联 chip、多来源清单条目、浮动卡三份描述符都带着
+    /* v888：本 pane 的（供应商，模型）是否命中分源映射。只在这里算一处（内联 chip、多来源清单条目、浮动卡三份描述符都带着
      * 整份额度视图 d.all）：命中时明细请求才带 modelId，由主进程按映射让明细跟着各自的源走；其余情形的请求与升版前逐字相同 */
     modelMapped: !!(typeof d.model === "string" && d.model && d.provider && d.all && d.all.byProviderModel &&
       Object.prototype.hasOwnProperty.call(d.all.byProviderModel, d.provider + "\x1f" + d.model)),

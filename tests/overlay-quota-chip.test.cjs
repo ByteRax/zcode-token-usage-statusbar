@@ -132,7 +132,7 @@ test('issue #261: info-mode tooltip still lists other ok sources; composite sour
   assert.doesNotMatch(html, /account:deepseek/, '非 ok 源不进「其他源」（失败源标 ✓ 曾误导）');
 });
 
-test('v887 magpie split sources in the other-sources row: an extra source shows its own card name; an empty card shows — instead of ✓', () => {
+test('v888 magpie split sources in the other-sources row: an extra source shows its own card name; an empty card shows — instead of ✓', () => {
   const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
   h.inject(); h.boot(); h.tick();
   h.window.__zusagePluginUpdate({ quotaEnabled: true, quotaSources: [
@@ -854,7 +854,7 @@ test('custom-provider session shows ITS source via byProvider mapping (multi-win
   assert.equal(h.chipOf(ui.wrap), undefined, '未映射自定义 provider 不显示（不能证明数据归属）');
 });
 
-test('v887 magpie multi-upstream: a pane picks its source by (provider, model); a split provider never falls back to another pane’s card', () => {
+test('v888 magpie multi-upstream: a pane picks its source by (provider, model); a split provider never falls back to another pane’s card', () => {
   const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
   h.inject(); h.boot(); h.tick();
   const row = (model) => ({ sid: 'sid_main', workspace_identity: '', ctx: 63400, context_window: 200000, last_at: 1, ctx_exc: 0,

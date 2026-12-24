@@ -648,7 +648,7 @@ def next_peak_change(time_sec, mode='deepseek'):
 # GLM Coding Plan 峰谷额度消耗系数（官方说明）：系数乘在套餐额度扣减上，不是现金单价；
 # 高峰窗口同 'glm-plan' 口径。
 # 1) 历史套餐（V2 个人版 / 团队版，usage-revision）：
-#    glm-5.3-flash 在 2026-11-24 ~ 2026-12-24（UTC+8）限时活动期间按原系数 50%（0.2/0.6）结算，
+#    glm-5.3-flash 在 2026-11-24 ~ 2027-01-31（UTC+8）限时活动期间按原系数 50%（0.2/0.6）结算，
 #    活动外按常规 0.4/1.2；glm-5.3-flashx 为体验版按常规 flash×2.5（1.0/3.0）。
 # 2) V3 新版积分套餐（overview）：所有收录模型高峰期按基础积分 1.0 倍消耗，非高峰期按 0.5 倍消耗。
 GLM_PLAN_PEAK_FACTOR = {
@@ -659,7 +659,7 @@ GLM_PLAN_PEAK_FACTOR = {
 }
 GLM_PLAN_V3_PEAK_FACTOR = {k: (0.5, 1.0) for k in GLM_PLAN_PEAK_FACTOR}
 _FLASH_PROMO_START = calendar.timegm((2026, 11, 24, 0, 0, 0)) - 8 * 3600   # 北京 2026-11-24 00:00:00
-_FLASH_PROMO_END = calendar.timegm((2026, 12, 25, 0, 0, 0)) - 8 * 3600     # 北京 2026-12-25 00:00:00（含 12.24 全天）
+_FLASH_PROMO_END = calendar.timegm((2027, 2, 1, 0, 0, 0)) - 8 * 3600       # 北京 2027-02-01 00:00:00（含 1.31 全天；2026-12-25 官方宣布延期）
 # 模型名匹配用精确等值（小写化后比较），不用子串——防 GLM-5.3-FlashX 子串误命中
 # GLM-5.3-Flash；倍率徽标场景「未收录模型不显示」依赖这一语义
 

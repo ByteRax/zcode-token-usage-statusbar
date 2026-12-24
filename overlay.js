@@ -67696,7 +67696,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v887";   // v886 old → v887 new（额度按本 pane 模型取源：同一供应商被多个 pane 用不同模型选中且额度各不相同时（Magpie 网关多上游），主进程按模型另立额度源并随视图推 byProviderModel 映射（供应商加模型为键），渲染端取源时先查这张表，各 pane 各看各的额度，不再都显示先上报的那个 pane 的套餐；未分源的供应商（旧主进程、适配器不认模型）仍走 byProvider 的供应商级映射，已分源的供应商查不到映射时不出 chip（回退会显示别的 pane 的额度）；额度消耗明细请求在本 pane 的模型命中分源映射时带上模型 id，由主进程按映射定源，明细跟着各自的源走；其他源一行里没有读数的空卡不再显示成有额度；外部贡献 PR 1065 审查修复）
+    var VERSION = "v888";   // v887 old → v888 new（额度按本 pane 模型取源：同一供应商被多个 pane 用不同模型选中且额度各不相同时（Magpie 网关多上游），主进程按模型另立额度源并随视图推 byProviderModel 映射（供应商加模型为键），渲染端取源时先查这张表，各 pane 各看各的额度，不再都显示先上报的那个 pane 的套餐；未分源的供应商（旧主进程、适配器不认模型）仍走 byProvider 的供应商级映射，已分源的供应商查不到映射时不出 chip（回退会显示别的 pane 的额度）；额度消耗明细请求在本 pane 的模型命中分源映射时带上模型 id，由主进程按映射定源，明细跟着各自的源走；其他源一行里没有读数的空卡不再显示成有额度；外部贡献 PR 1065 审查修复）
+    
     
     
     
@@ -91662,7 +91663,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         }
         var val = seg.is_peak ? pair[2] : pair[1];
         var txt = zuPeakFormat(val);
-        var promoNote = (seg.flash_promo && name === "glm-5.3-flash") ? "，含 11.24–12.24 限时 5 折" : "";
+        var promoNote = (seg.flash_promo && name === "glm-5.3-flash") ? "，含 11.24–1.31 限时 5 折" : "";
         var tip = "高峰 " + zuPeakFormat(pair[2]) + " · 非高峰 " + zuPeakFormat(pair[1]) +
                   "（" + resolved.label + promoNote + "，高峰：周一至五 14:00–18:00）";
          
