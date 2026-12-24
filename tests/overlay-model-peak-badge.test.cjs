@@ -749,7 +749,7 @@ test('区分套餐版本：未知默认 V2 历史倍率，配置钉代际优先�
   assert.equal(findBadge(r54).textContent, '2.00×');
   assert.equal(findBadge(rFlash).textContent, '0.60×');
   assert.match(findBadge(r53).attrs.title, /额度消耗倍率/);
-  assert.match(findBadge(rFlash).attrs.title, /限时 5 折/);
+  assert.match(findBadge(rFlash).attrs.title, /11\.24–1\.31 限时 5 折/);   // 日期段一并钉死：文案回退旧活动窗必红
   const banner = findInPanel('[data-zusage-peak-banner]');
   assert.ok(banner);
   banner.children[2].children[3].listeners.click[0]({ stopPropagation() {}, preventDefault() {} });

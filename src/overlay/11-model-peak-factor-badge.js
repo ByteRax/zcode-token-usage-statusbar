@@ -401,7 +401,7 @@
         }
         var val = seg.is_peak ? pair[2] : pair[1];
         var txt = zuPeakFormat(val);
-        var promoNote = (seg.flash_promo && name === "glm-5.3-flash") ? "，含 11.24–12.24 限时 5 折" : "";
+        var promoNote = (seg.flash_promo && name === "glm-5.3-flash") ? "，含 11.24–1.31 限时 5 折" : "";
         var tip = "高峰 " + zuPeakFormat(pair[2]) + " · 非高峰 " + zuPeakFormat(pair[1]) +
                   "（" + resolved.label + promoNote + "，高峰：周一至五 14:00–18:00）";
         /* 挂点=行内徽标容器（span.flex-1，视觉徽标所在）；无则退化整行末尾 */
