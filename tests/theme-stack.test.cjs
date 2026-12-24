@@ -113,7 +113,7 @@ test("真栈首装：数据根不存在→首次应用自建私有目录链，�
   const op = await s.install();
   /* 目录链由域自建（此前非递归 mkdir 在缺父链时报 ENOENT＝io_error，首装必败） */
   const assets = path.join(s.root, "assets");
-  assert.deepEqual(listDir(assets), ["catalog", "locks", "objects", "staging"]);
+  assert.deepEqual(listDir(assets), ["catalog", "health.json", "locks", "objects", "staging"]);   // health.json＝提交成功记下的「跑过」版本（Theme Engine 3.1 R2，GC 的保护锚点）
   if (posix) {
     assert.equal(fs.statSync(s.root).mode & 0o777, 0o700, "数据根由域先建时必须是私有目录（存储 worker 的 private root 检查）");
     for (const f of walkFiles(s.root)) assert.equal(fs.statSync(f).mode & 0o777, 0o600, "文件一律 0600：" + f);

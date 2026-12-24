@@ -368,14 +368,15 @@ test("P5 revision_conflict 回执带权威快照（渲染端先落账再回调�
 });
 
 /* ---------- 自动同步（插件发版后把已装主题包更到最新，§8.1／§8.2 增补）：theme-sync／theme-prefetch ---------- */
-test("theme-sync：未装主题零网络；同代重复调用 skipped；已装但通道未配置拒且不置位", async () => {
+test("theme-sync：未装主题零网络；同代重复调用 skipped；已装但通道未配置拒且不置位；失败后的自动重试受退避、手动检查清退避", async () => {
   const s = setup();
   const empty = await s.h.request(s.wc, { action: "theme-sync", protocol: 1 });
   assert.equal(empty.ok, true);
   assert.equal(empty.themes.length, 0);
   assert.equal(s.transport.calls.length, 0, "没装过主题就不碰网络");
   const again = await s.h.request(s.wc, { action: "theme-sync", protocol: 1 });
-  assert.equal(again.skipped, true, "同代重复调用一律 skipped，多窗口不重复驱动");
+  assert.equal(again.ok && again.themes.length === 0, true, "没装主题：重复调用照常零网络（Theme Engine 3.1 R2 起不占门——同代里后来装了主题，下次调用照常受理）");
+  assert.equal(s.transport.calls.length, 0, "两次都没碰网络");
   const off = setup();
   await off.install();   // 先装（通道开着）：装好之后才关通道
   off.h.deps.themeTrust.configured = false;
@@ -399,9 +400,18 @@ test("theme-sync：未装主题零网络；同代重复调用 skipped；已装�
   const firstReply = await first;
   assert.equal(firstReply.ok, false);
   assert.equal(firstReply.error, "timeout");
-  c.transport.push({ body: c.fx.buildCatalog({ versions: { snowtale: "1.2.4", fx: "1.1.0" }, sequence: 8 }).bytes });
+  const good8 = () => c.fx.buildCatalog({ versions: { snowtale: "1.2.4", fx: "1.1.0" }, sequence: 8 }).bytes;
+  c.transport.push({ body: good8() });
+  const netBefore = c.transport.calls.length;
+  const cooled = await c.h.request(c.wc, { action: "theme-sync", protocol: 1 });
+  assert.equal(cooled.ok && cooled.skipped && cooled.backoff, true, "Theme Engine 3.1 R2：失败后的退避对每一次自动调用都生效——同代立刻重试不打网络（" + JSON.stringify(cooled) + "）");
+  assert.equal(c.transport.calls.length, netBefore, "退避期内零网络");
+  /* 手动路径任何一次成功拉取都清掉退避（Theme Engine 3.1 R2 T45）：之后同代内的自动同步即可接续 */
+  const chk = await c.h.request(c.wc, { action: "theme-check", protocol: 1, themeId: "snowtale" });
+  assert.equal(chk.ok, true, JSON.stringify(chk));
+  c.transport.push({ body: good8() });
   const retried = await c.h.request(c.wc, { action: "theme-sync", protocol: 1 });
-  assert.equal(retried.ok, true, "失败回滚：同代内可重试");
+  assert.equal(retried.ok, true, "手动检查成功清退避：同代内可重试");
   assert.equal(retried.themes.find((t) => t.themeId === "snowtale").latest.version, "1.2.4");
   /* 回放与过期的回滚路径：fail 后旗标回滚，同代内推上正常清单即可接续成功 */
   const rp = setup();
@@ -412,9 +422,18 @@ test("theme-sync：未装主题零网络；同代重复调用 skipped；已装�
   const r1 = await rp.h.request(rp.wc, { action: "theme-sync", protocol: 1 });
   assert.equal(r1.ok, false);
   assert.equal(r1.error, "replayed_catalog");
-  rp.transport.push({ body: rp.fx.buildCatalog({ versions: { snowtale: "1.2.4", fx: "1.1.0" }, sequence: 8 }).bytes });
-  const r1b = await rp.h.request(rp.wc, { action: "theme-sync", protocol: 1 });
-  assert.equal(r1b.ok, true, "replayed 回滚：同代内推正常清单可接续成功");
+  const cool = async (h, wc, body) => {   // 失败之后的自动调用先受退避（不打网络），手动检查成功清退避后才能接续
+    h.transport.push({ body: body() });
+    const skipped = await h.h.request(wc, { action: "theme-sync", protocol: 1 });
+    assert.equal(skipped.ok && skipped.skipped && skipped.backoff, true, "失败后的退避拦住同代内的自动重试（" + JSON.stringify(skipped) + "）");
+    const net = h.transport.calls.length;
+    assert.equal(await h.h.request(wc, { action: "theme-check", protocol: 1, themeId: "snowtale" }).then((r) => r.ok), true, "手动检查成功");
+    assert.ok(h.transport.calls.length > net, "手动路径绕过冷却，照常联网");
+    h.transport.push({ body: body() });
+    return h.h.request(wc, { action: "theme-sync", protocol: 1 });
+  };
+  const r1b = await cool(rp, rp.wc, () => rp.fx.buildCatalog({ versions: { snowtale: "1.2.4", fx: "1.1.0" }, sequence: 8 }).bytes);
+  assert.equal(r1b.ok, true, "replayed 回滚：清退避后同代内可接续成功");
   assert.equal(r1b.themes.find((t) => t.themeId === "snowtale").latest.version, "1.2.4");
   const ex = setup();
   await ex.install();
@@ -425,9 +444,8 @@ test("theme-sync：未装主题零网络；同代重复调用 skipped；已装�
   const r2 = await ex.h.request(ex.wc, { action: "theme-sync", protocol: 1 });
   assert.equal(r2.ok, false);
   assert.equal(r2.error, "expired_catalog");
-  ex.transport.push({ body: ex.fx.buildCatalog({ versions: { snowtale: "1.2.4", fx: "1.1.0" }, sequence: 10 }).bytes });
-  const r2b = await ex.h.request(ex.wc, { action: "theme-sync", protocol: 1 });
-  assert.equal(r2b.ok, true, "expired 回滚：同代内推正常清单可接续成功");
+  const r2b = await cool(ex, ex.wc, () => ex.fx.buildCatalog({ versions: { snowtale: "1.2.4", fx: "1.1.0" }, sequence: 10 }).bytes);
+  assert.equal(r2b.ok, true, "expired 回滚：清退避后同代内可接续成功");
   assert.equal(r2b.themes.find((t) => t.themeId === "snowtale").latest.version, "1.2.4");
 });
 
@@ -593,12 +611,14 @@ test("渲染端 zuThemeAutoSync 编排：按操作终态串行、活动主题发
   assert.equal(sent[1].payload.themeId, "snowtale");
   assert.equal(sent[1].payload.intent, "update", "活动主题走 update 全链（试运行＋提交）");
   assert.equal(sent[1].payload.expectedRevision, 5, "revision 执行时现取");
+  assert.equal(sent[1].payload.auto, true, "自动同步链发起的更新带 auto：主进程据此在候选已进退避／被回滚时让路（Theme Engine 3.1 R2）");
   c1.fire({ type: "progress", operationId: "op-2", stage: "done" });
   assert.deepEqual(sent.map((x) => x.action), ["theme-sync", "theme-prepare", "theme-prefetch"], "终态事件放行第二项");
   c1.fire({ type: "progress", operationId: "op-2", stage: "done" });
   assert.equal(sent.length, 3, "同 op 迟到的重复终态不再触发（moved 守卫）：next 不双调");
   assert.equal(sent[2].payload.themeId, "fixture.rain");
   assert.equal(sent[2].payload.intent, undefined, "prefetch 不带 intent（域内固定 update 语义）");
+  assert.equal(sent[2].payload.auto, true, "自动同步链的预取也带 auto：网络类失败同样进退避（Theme Engine 3.1 R2 审查修复）");
   /* sync 期间活动主题已被切换：执行时按现取快照定臂，旧活动主题降级为预取（绝不静默切回） */
   const sent2 = [];
   const c2 = mkClient([{ themeId: "snowtale", current: "1.0.1", active: true, latest: { version: "1.2.4", sequence: 8 } }], false, "fixture.rain", sent2);
@@ -738,7 +758,7 @@ test("theme-diag 空世界：隔离世界里没有包钩子时三段都是 null�
 });
 
 test("theme-diag 失败面：执行原语失败沿用既有分类；回执不是对象 JSON（含超长）回 diag_failed", async () => {
-  for (const [error, want] of [["unsupported_target", "unsupported_host"], ["compile_failed", "integrity_failed"], ["exec_failed", "init_failed"], ["exec_timeout", "init_failed"]]) {
+  for (const [error, want] of [["unsupported_target", "unsupported_host"], ["compile_failed", "integrity_failed"], ["exec_failed", "init_failed"], ["exec_timeout", "window_busy"]]) {   // Theme Engine 3.1 R2：冷层执行超时＝窗口一时没空，是环境问题，不记成版本失败
     const s = setup({ deps: { themeExec: async () => ({ ok: false, error }) } });
     const r = await s.h.request(s.wc, { action: "theme-diag" });
     assert.equal(r.ok, false, error);

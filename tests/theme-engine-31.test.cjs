@@ -7,97 +7,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createTimers, createMemFs, createTransport, createCatalogFixture, createFakeStore,
   makeWindow, loadThemeDomain, progressEvents, clone } = require("./helpers/theme-fixtures.cjs");
-const TC = require("../theme-contract.cjs").zuThemeContract();
-
-const SNOW_PKGS = ["pixi@8.23.0", "fx@1.0.1", "snowtale@1.0.1", "snowtale.schema@1.0.0"];
-const RAIN_PKGS = ["pixi@8.23.0", "fx@1.0.1", "fixture.rain@1.0.0"];
-const ASSETS = "/fixture/home/raxbox-theme/assets";
-const TOKENS = { scene: { "s-bg": "#fff" }, color: { "c-text": "#111" } };
-const lockPath = (d) => ASSETS + "/locks/" + d + ".json";
-const objPath = (d) => ASSETS + "/objects/" + d;
-const assetOf = (built, key) => built.obj.packages.find((p) => p.id + "@" + p.version === key).assetName;
-const digestOf = (built, key) => built.obj.packages.find((p) => p.id + "@" + p.version === key).rawSha256;
-const snowDigest = (built) => digestOf(built, "snowtale@" + built.obj.themes[0].version);
-const lockOk = (text) => { try { const l = JSON.parse(text); return TC.validateLock(l) && l.digest === TC.lockDigest(l) ? l : null; } catch (e) { return null; } };
-
-function setup() {
-  /* 排水栅栏：监督核在排水期丢弃「新登记」的定时器（返回 0、不起定时器），opTimeout／setTimeout 各自独立开关。
-   * 域在装载时经 __zusageBind 捕获定时器函数，事后替换 timers.setTimeout 对已装载的域无效——必须从装载起就走这道可开关的包装。 */
-  const baseTimers = createTimers(), fence = { idle: false, op: false };
-  const timers = Object.assign(Object.create(baseTimers), {
-    setTimeout: (fn, ms) => (fence.idle ? 0 : baseTimers.setTimeout(fn, ms)),
-    opTimeout: (fn, ms) => (fence.op ? 0 : baseTimers.opTimeout(fn, ms)),
-    clearTimeout: (id) => baseTimers.clearTimeout(id), pending: (kind) => baseTimers.pending(kind), advance: (ms) => baseTimers.advance(ms),
-  });
-  const memfs = createMemFs(timers), fx = createCatalogFixture(), built = fx.buildCatalog();
-  const b8 = fx.buildCatalog({ sequence: 8, versions: { snowtale: "1.1.0" } });
-  const b9 = fx.buildCatalog({ sequence: 9, versions: { snowtale: "1.2.0" } });
-  const b9same = fx.buildCatalog({ sequence: 9, versions: { snowtale: "1.1.0" } });
-  const transport = createTransport(timers), store = createFakeStore();
-  const trust = { configured: true, trust: clone(fx.trust) };
-  const exec = { hook: null }, take = { fn: null };   // take＝定向取件原语（themeTakeRequests）的可编程替身
-  const clock = { t: Date.now() };   // 域内 Date.now()：随虚拟时钟推进（退避用例）
-  class ClockDate extends Date { constructor(...a) { if (a.length) super(...a); else super(clock.t); } static now() { return clock.t; } }
-  const wcA = makeWindow(1), wcB = makeWindow(2);
-  let h = null;
-  const make = (storeArg) => loadThemeDomain({ deps: { themeTrust: trust, themeStore: storeArg || store, transport,
-    themeExec: (wc, code, label) => { wc.isoCalls.push({ worldId: 1010, code, label }); return exec.hook ? exec.hook(wc, code, label) : Promise.resolve({ ok: true, result: "null" }); },
-    themeTakeRequests: (wc) => (take.fn ? take.fn(wc) : Promise.resolve([])) },
-    services: { fs: memfs, timers, Date: ClockDate } });
-  const restart = (storeArg) => { for (const d of h.scope.disposers.splice(0)) { try { d(); } catch (e) {} } h = make(storeArg); return h; };
-  h = make();
-  const elapse = async (ms) => { clock.t += ms; await timers.advance(ms); };
-  let ridSeq = 0;
-  const req = (wc, body) => h.inst.api.handleRequest(Object.assign({ protocol: 1, requestId: "t31-" + (++ridSeq) }, body), wc);   // 直接拿本条回执（夹具的 h.request 回最后一条，并发会串台）
-  const waitTerminal = async (operationId, { budget = 600 } = {}) => {
-    for (let i = 0; i < budget; i++) { await h.flush(4); const op = h.inst.api.debugOps().get(operationId); if (op && op.finished) return op; }
-    throw new Error("operation did not settle: " + operationId);
-  };
-  const until = async (fn, what, { budget = 600 } = {}) => {
-    for (let i = 0; i < budget; i++) { await h.flush(4); const v = fn(); if (v) return v; }
-    throw new Error("condition did not hold in time: " + what);
-  };
-  const untilTrial = (wc, operationId) => until(() => wc.themeEvents.find((e) => e.type === "trial" && e.operationId === operationId), "trial " + operationId);
-  const programCatalog = (cat) => transport.push({ body: cat.bytes });
-  const programObjects = (cat, keys) => { for (const key of keys) transport.push({ match: (url) => url.endsWith(assetOf(cat, key)), body: cat.compressed.get(key) }); };
-  const prepare = (wc, body) => req(wc, Object.assign({ action: "theme-prepare", lang: "zh", tokens: TOKENS }, body));
-  const doc = () => store.get().doc;
-  const toNative = (wc) => req(wc, { action: "theme-apply", expectedRevision: doc().revision,
-    candidate: { activeThemeId: "builtin.native", runtime: { quality: "adaptive" }, settings: clone(doc().settings) } });   // 候选随带当前设置（与面板同形）
-  /* A 落地并激活：清单＋四个对象＋试用首帧＋提交 */
-  const installSnow = async (wc) => {
-    programCatalog(built); programObjects(built, SNOW_PKGS);
-    const reply = await prepare(wc, { themeId: "snowtale", intent: "apply", expectedRevision: doc().revision });
-    assert.equal(reply.ok, true, JSON.stringify(reply));
-    const trial = await untilTrial(wc, reply.operationId);
-    const ready = await req(wc, { action: "theme-ready", operationId: reply.operationId, token: trial.token });
-    assert.equal(ready.ok, true, JSON.stringify(ready));
-    await waitTerminal(reply.operationId);
-    return { digest: doc().lock.digest, rev: doc().revision, reply };
-  };
-  const installRain = async (wc) => {
-    const cat = memfs.existsSync(ASSETS + "/catalog/8.json") ? b8 : built;   // 序号 7 在 8 已接受后会被判回放；清单 8 也带夹具雨
-    programCatalog(cat); programObjects(cat, RAIN_PKGS);
-    const reply = await prepare(wc, { themeId: "fixture.rain", intent: "apply", expectedRevision: doc().revision });
-    assert.equal(reply.ok, true, JSON.stringify(reply));
-    const trial = await untilTrial(wc, reply.operationId);
-    const ready = await req(wc, { action: "theme-ready", operationId: reply.operationId, token: trial.token });
-    assert.equal(ready.ok, true, JSON.stringify(ready));
-    await waitTerminal(reply.operationId);
-    return { digest: doc().lock.digest };
-  };
-  /* 清单 8 进盘（theme-check 拉取并接受），只补 B 的入口包；返回 update 的回执 */
-  const stageB = async (wc) => { programCatalog(b8); const chk = await req(wc, { action: "theme-check", themeId: "snowtale" }); assert.equal(chk.ok, true, JSON.stringify(chk)); programObjects(b8, ["snowtale@1.1.0"]); };
-  const updateToB = async (wc) => { await stageB(wc); return prepare(wc, { themeId: "snowtale", intent: "update", expectedRevision: doc().revision }); };
-  /* B 试运行拿不到首帧：8 s 超时 → init_failed */
-  const failB = async (wc, reply) => { await untilTrial(wc, reply.operationId); await elapse(8100); return waitTerminal(reply.operationId); };
-  const remove = (wc, themeId) => req(wc, { action: "theme-remove", themeId, expectedRevision: doc().revision });
-  const list = (wc) => req(wc || wcA, { action: "theme-list" });
-  const row = (listing, id) => listing.themes.find((t) => (t.themeId || t.id) === id);   // theme-list 用 id、theme-sync 用 themeId
-  const files = (sub) => memfs.snapshot().filter((p) => p.startsWith(ASSETS + "/" + sub + "/")).map((p) => p.slice((ASSETS + "/" + sub + "/").length)).sort();
-  return { get h() { return h; }, memfs, timers, fence, transport, store, fx, built, b8, b9, b9same, wcA, wcB, exec, take, clock, restart, elapse, req, waitTerminal, until, untilTrial,
-    programCatalog, programObjects, prepare, doc, toNative, installSnow, installRain, stageB, updateToB, failB, remove, list, row, files };
-}
+const { TC, SNOW_PKGS, RAIN_PKGS, ASSETS, TOKENS, lockPath, objPath, assetOf, digestOf, snowDigest, lockOk, catIdent, setup } = require("./helpers/theme31-harness.cjs");
 
 /* ---------- A. 版本选择与回滚 ---------- */
 
@@ -151,8 +61,10 @@ test("T07 主动重试 B：update 意图照样拿到 B，首帧成功即提交�
   await s.installSnow(s.wcA);
   const first = await s.updateToB(s.wcA);
   await s.failB(s.wcA, first);
-  const chk = await s.req(s.wcA, { action: "theme-check", themeId: "snowtale" }).catch(() => null);
-  if (chk && chk.ok) assert.equal(chk.latest && chk.latest.version, "1.1.0", "手动检查不受退避影响");
+  s.programCatalog(s.b8);   // 清单 8 再给一次（上面的更新已把排好的那份取走）：检查更新要走通，断言才不是空转
+  const chk = await s.req(s.wcA, { action: "theme-check", themeId: "snowtale" });
+  assert.equal(chk.ok, true, JSON.stringify(chk));
+  assert.equal(chk.latest && chk.latest.version, "1.1.0", "手动检查不受退避影响");
   const retry = await s.prepare(s.wcA, { themeId: "snowtale", intent: "update", expectedRevision: s.doc().revision });
   assert.equal(retry.ok, true, JSON.stringify(retry));
   const trial = await s.untilTrial(s.wcA, retry.operationId);
@@ -162,7 +74,7 @@ test("T07 主动重试 B：update 意图照样拿到 B，首帧成功即提交�
   await s.waitTerminal(retry.operationId);
   assert.equal(s.doc().lock.version, "1.1.0");
   assert.equal(s.doc().previous.version, "1.0.1");
-  assert.ok(!s.memfs.existsSync(ASSETS + "/health.json") || !/"held"/.test(s.memfs.readFileSync(ASSETS + "/health.json").toString()), "提交成功解除回滚保留");
+  assert.equal(Object.keys(s.health().held).length, 0, "提交成功解除回滚保留");   // 健康文件另有「跑过」记录，只看回滚表空不空
   s.restart();
   const listing = await s.list();
   assert.equal(s.row(listing, "snowtale").installedVersion, "1.1.0");
@@ -231,7 +143,7 @@ for (const [name, mutate] of CORRUPTIONS) test(name + "：不拖垮其他主题�
   const a = await s.installSnow(s.wcA);
   const before = s.memfs.readFileSync(lockPath(a.digest)), mtime = s.memfs.files.get(lockPath(a.digest)).mtime;
   const bad = mutate(before);
-  s.memfs.writeFileSync(lockPath(a.digest), bad.length === before.length ? bad : bad);
+  s.memfs.writeFileSync(lockPath(a.digest), bad);
   s.memfs.setMtime(lockPath(a.digest), mtime);
   /* 别的主题照常：检查更新不得被损坏锁打成 version_conflict／io_error */
   s.programCatalog(s.built);
@@ -1074,7 +986,7 @@ test("健康记录只认白名单失败码；at 在未来（时钟回拨）按�
   await s.stageB(s.wcA);
   const pf = await s.req(s.wcA, { action: "theme-prefetch", themeId: "snowtale", expectedRevision: s.doc().revision });
   await s.waitTerminal(pf.operationId);
-  const idB = "snowtale@1.1.0:" + digestOf(s.b8, "snowtale@1.1.0");
+  const idB = catIdent(s.b8, "snowtale");
   /* 域把健康文件缓存在内存里：写盘后重启域才读得到 */
   s.memfs.writeFileSync(ASSETS + "/health.json", JSON.stringify({ schema: 1, failed: { [idB]: { error: "<任意文本>", count: 1, at: s.clock.t } }, held: {}, sync: {} }));
   s.restart();
@@ -1104,14 +1016,24 @@ test("排水期在途取件取回的写类请求不进旧代：回 unavailable �
   await s.elapse(600);   // 定向取件按 DRAIN_MS 节拍起
   await s.until(() => give !== null, "定向取件在途");
   s.fence.idle = true; s.fence.op = true;   // 排水栅栏
-  const quiesced = s.h.inst.quiesce().then(() => "idle", () => "idle");
+  /* 结算口径要真的等在途操作收尾（夹具缺省的 idle 立即结算，「等到 idle」是空转断言）：这里的 idle 在操作落定之前不结算 */
+  let settledAt = null;
+  s.h.scope.idle = () => s.until(() => { const o = s.h.inst.api.debugOps().get(reply.operationId); return o && o.finished ? o : null; }, "操作收尾").then((o) => { settledAt = o.stage; return "settled"; });
+  const quiesced = s.h.inst.quiesce();
   await s.h.flush(4);
-  give([{ action: "theme-prepare", protocol: 1, requestId: "late-1", themeId: "fixture.rain", intent: "apply", expectedRevision: 1, lang: "zh", tokens: TOKENS }]);
+  give([{ action: "theme-prepare", protocol: 1, requestId: "late-1", themeId: "fixture.rain", intent: "apply", expectedRevision: 1, lang: "zh", tokens: TOKENS },
+    { action: "theme-check", protocol: 1, requestId: "late-2", themeId: "fixture.rain" },
+    { action: "theme-list", protocol: 1, requestId: "late-3" }]);
   await s.h.flush(6);
   const late = s.h.replies.find((r) => r.requestId === "late-1");
   assert.ok(late && late.result.ok === false && late.result.error === "unavailable", "排水期取回的写请求不进旧代");
-  assert.equal(s.h.inst.api.debugOps().size <= 1, true, "没有新操作被受理");
-  assert.equal(await quiesced, "idle");
+  const late2 = s.h.replies.find((r) => r.requestId === "late-2");
+  assert.ok(late2 && late2.result.ok === false && late2.result.error === "unavailable", "会起新异步工作的读类请求（检查更新要联网）同样不进旧代：栅栏下它的定时器会被丢弃，进了就没人收尾");
+  const late3 = s.h.replies.find((r) => r.requestId === "late-3");
+  assert.ok(late3 && late3.result.ok === true, "纯读的列表照常应答");
+  assert.equal(s.h.inst.api.debugOps().size, 1, "没有新操作被受理");
+  assert.equal(await quiesced, "settled", "排水等在途操作收尾之后才结算");
+  assert.equal(settledAt, "cancelled");
   assert.equal(s.h.inst.api.debugOps().get(reply.operationId).stage, "cancelled");
   s.fence.idle = false; s.fence.op = false;
 });
@@ -1301,11 +1223,12 @@ test("「校验并修复」：受理之后、收尾核对之前锁文件才被�
   assert.equal(await finishRepair(p.s, p.reply), 2, "补回的对象一处＋重建的锁文件一处");
 });
 
-test("「校验并修复」：受理时锁文件已坏、途中被列表扫描重建——收尾核对时文件已好，仍算一处修复", async () => {
+test("「校验并修复」：受理时锁文件已坏、被受理那次扫描重建——收尾核对时文件已好，仍算一处修复", async () => {
   const p = await parkedRedownload((s, a) => s.memfs.writeFileSync(lockPath(a.digest), "{\"schema\":1,\"themeId\":"));
-  assert.equal(lockOk(p.s.memfs.readFileSync(lockPath(p.a.digest)).toString()), null, "受理与下载途中锁文件一直是坏的");
-  await p.s.list();   // 途中的列表扫描按配置文档里的锁把它重建了
-  assert.ok(lockOk(p.s.memfs.readFileSync(lockPath(p.a.digest)).toString()), "收尾核对之前已被重建");
+  /* Theme Engine 3.1 R2 起 resolve() 先扫一遍锁目录（版本分类要用盘上的锁）：受理时已坏的锁当场按配置文档里的锁重建——
+   * 收尾时文件是好的，但「受理时已坏」这一处仍要算（scanLocks 的 repairs 记下这次重建） */
+  assert.ok(lockOk(p.s.memfs.readFileSync(lockPath(p.a.digest)).toString()), "受理那次扫描已按配置文档里的锁把它重建");
+  await p.s.list();
   p.release();
   assert.equal(await finishRepair(p.s, p.reply), 2, "对象一处＋锁文件一处（重建不是收尾核对做的也算）");
 });
@@ -1491,7 +1414,7 @@ test("提交成功解除回滚保留：回滚 B→A 后手动更新回 B 并提�
   assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: again.operationId, token: trial.token })).ok, true);
   await s.waitTerminal(again.operationId);
   assert.equal(s.doc().lock.version, "1.1.0");
-  assert.equal(s.memfs.existsSync(ASSETS + "/health.json") && /"held"/.test(s.memfs.readFileSync(ASSETS + "/health.json").toString()), false, "提交成功即解除保留");
+  assert.equal(Object.keys(s.health().held).length, 0, "提交成功即解除保留");
   void a;
 });
 

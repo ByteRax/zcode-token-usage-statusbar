@@ -435,8 +435,14 @@ function createCatalogFixture({ now = Date.now(), catalogHost = "catalog.test.ex
     const kv = (opts.versions && opts.versions.schema) || "1.0.0";
     /* 夹具主题依赖 fx：fx 换版本时它的包体也变（__raxRequire 的键），版本跟着真实依赖表走（rainVersionFor） */
     const rv = rainVersionFor(fv);
-    const ids = [["pixi", "8.23.0"], ["fx", fv], ["snowtale", sv], ["snowtale.schema", kv], ["fixture.rain", rv]];
-    const rawFor = (id, version) => (id === "fx" ? fxSource(version) : id === "snowtale" ? snowtaleSource(version, fv) : id === "fixture.rain" ? rainSource(fv, version) : rawSource(id, version));
+    /* opts.extra：额外的轻量夹具主题 [{ id, version, deps, body }]（状态机用例的第三个主题）：包体由用例给、无结构描述；
+     * 依赖只认「已有包的 id@版本」字符串，主题的包集合按依赖链算出（与 vCat 的闭包规则同口径） */
+    const extras = opts.extra || [];
+    for (const x of extras) if (!/^fixture\.[a-z]+$/.test(x.id) || !/^\d+\.\d+\.\d+$/.test(x.version) || !Array.isArray(x.deps) || typeof x.body !== "string") throw new Error("bad extra theme " + x.id);
+    const ids = [["pixi", "8.23.0"], ["fx", fv], ["snowtale", sv], ["snowtale.schema", kv], ["fixture.rain", rv]].concat(extras.map((x) => [x.id, x.version]));
+    const rawFor = (id, version) => { const x = extras.find((e) => e.id === id); return x ? pkgSource(id, version, x.body) : id === "fx" ? fxSource(version) : id === "snowtale" ? snowtaleSource(version, fv) : id === "fixture.rain" ? rainSource(fv, version) : rawSource(id, version); };
+    const depsOf = (key) => { const x = extras.find((e) => e.id + "@" + e.version === key); if (x) return x.deps; const [id, v] = key.split("@"); return (DEPS[id] || []).map((d) => (d.startsWith("fx@") ? "fx@" + fv : d.startsWith("snowtale.schema@") ? "snowtale.schema@" + kv : d)).filter((d) => ids.some(([i, vv]) => i + "@" + vv === d)).map((d) => d).concat(id === "fx" ? [] : []); };
+    const closureOf = (key) => { const out = [], seen = new Set(), visit = (k) => { if (seen.has(k)) return; seen.add(k); for (const d of depsOf(k)) visit(d); out.push(k); }; visit(key); return out; };
     const raw = new Map(), compressed = new Map(), packages = [];
     for (const [id, version] of ids) {
       const custom = opts.rawText && opts.rawText(id, version);
@@ -447,7 +453,7 @@ function createCatalogFixture({ now = Date.now(), catalogHost = "catalog.test.ex
       const rawSha256 = sha256Hex(buf);
       raw.set(id + "@" + version, buf);
       compressed.set(id + "@" + version, packed);
-      packages.push({ id, version, hostApi: 1, deps: DEPS[id].slice().map((d) => (d.startsWith("fx@") ? "fx@" + fv : d.startsWith("snowtale.schema@") ? "snowtale.schema@" + kv : d)), format: "iife-factory",
+      packages.push({ id, version, hostApi: 1, deps: extras.some((e) => e.id === id && e.version === version) ? extras.find((e) => e.id === id).deps.slice() : DEPS[id].slice().map((d) => (d.startsWith("fx@") ? "fx@" + fv : d.startsWith("snowtale.schema@") ? "snowtale.schema@" + kv : d)), format: "iife-factory",
         compression, assetName: rawSha256 + (compression === "br" ? ".br" : ".gz"),
         compressedBytes: packed.length, compressedSha256: sha256Hex(packed), rawBytes: buf.length, rawSha256 });
     }
@@ -460,7 +466,8 @@ function createCatalogFixture({ now = Date.now(), catalogHost = "catalog.test.ex
           name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, rawBytes: 0, compressedBytes: 0 },
         { id: "fixture.rain", version: rv, hostApi: 1, entry: "fixture.rain@" + rv,
           packages: ["pixi@8.23.0", "fx@" + fv, "fixture.rain@" + rv],
-          name: { zh: "夹具雨", en: "Fixture Rain" }, rawBytes: 0, compressedBytes: 0 }],
+          name: { zh: "夹具雨", en: "Fixture Rain" }, rawBytes: 0, compressedBytes: 0 }].concat(extras.map((x) => ({ id: x.id, version: x.version, hostApi: 1, entry: x.id + "@" + x.version,
+          packages: closureOf(x.id + "@" + x.version), name: { zh: "夹具 " + x.id, en: "Fixture " + x.id }, rawBytes: 0, compressedBytes: 0 }))),
       packages };
     if (opts.mutate) opts.mutate(obj);
     return { obj, bytes: Buffer.from(JSON.stringify(obj), "utf8"), raw, compressed };
