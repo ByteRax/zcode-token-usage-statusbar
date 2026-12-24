@@ -17,6 +17,8 @@
 | `frostrink.schema` | 1.0.2 | 无 | node vm 执行 `src/theme-pack/frostrink/01-config.js` 取 `zuFrostRinkSettingsSpec()`，键排序紧凑 JSON | schema |
 | `fixture.rain`（仅测试） | 1.0.1 | pixi, fx@1.1.0 | `tests/fixtures/theme-pkg/fixture-rain/*.js` | pkg |
 
+表内版本是首批发布时的值；现行版本以 `scripts/theme_pkg.py` 的 PACKAGES 与两份静态目录（`src/overlay/05-theme-catalog.js`、`src/theme-contract.cjs`）为准。
+
 包工厂格式（§3.1）：单文件 `(function (__raxRequire, __raxExports) { "use strict"; … })` 表达式，
 头部 `/* raxbox-theme-pkg <id>@<version> */`；依赖只经 `__raxRequire("<id>@<version>")` 取冻结导出。
 源码缺失的包记入 `build-map.json` 的 `skipped` 并打印 `SKIP`，不阻塞其余包。

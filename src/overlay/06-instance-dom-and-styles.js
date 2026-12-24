@@ -2,8 +2,9 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v885";   // v884 old → v885 new（修复：打开模型列表雪堆立马清空——主题 reader 的 visible() 对祖先 aria-hidden 的检查与网关同口径豁免（Radix 锚定弹层壳在场时；inert 不豁免），输入壳与芯片不再被判不可见，雪檐、芯片帽、地面不再整块退化成 dock 边条（真机 reader 读数 4 面→10 面）；目录版本数据随 snowtale 1.5.9 更新）
-    // 上一版（主线）：v883 old → v884 new（修复：芯片行「就位早退」补可见性量测——选视觉模型等重切换把原生状态行留在隐藏子树（isConnected 在、盒子 0×0）时不再永远就位，连续两拍 0×0 落穿重挂，芯片行连雪帽不再整行消失（真机 csMountFail rowInRoot:false 实证）；并带主题包 1.5.8/1.1.4 目录版本数据）
+    var VERSION = "v886";   // v885 old → v886 new（审查收口：撤回 v884 的芯片行就位量测——所引诊断并不指向它改的状态，稳态每帧读一次几何，落穿后每两拍重挂一次同一条隐藏行；主题锚定弹层豁免收窄并统一成一条判据——只豁免带 hideOthers 标记 data-aria-hidden 的 aria-hidden 祖先且须有 Radix 弹层壳在文档里，inert 与不带标记的 aria-hidden 照旧，SnowTale 网关与 reader、FrostRink 网关与输入壳读取四处同步；目录版本数据随 snowtale 1.5.10、frostrink 1.1.5 更新）
+    // 上一版（主线）：var VERSION = "v885";   // v884 old → v885 new（修复：打开模型列表雪堆立马清空——主题 reader 的 visible() 对祖先 aria-hidden 的检查与网关同口径豁免（Radix 锚定弹层壳在场时；inert 不豁免），输入壳与芯片不再被判不可见，雪檐、芯片帽、地面不再整块退化成 dock 边条（真机 reader 读数 4 面→10 面）；目录版本数据随 snowtale 1.5.9 更新）
+    // 上一版（主线）：v883 old → v884 new（修复：芯片行「就位早退」补可见性量测——选视觉模型等重切换把原生状态行留在隐藏子树（isConnected 在、盒子 0×0）时不再永远就位，连续两拍 0×0 落穿重挂，芯片行连雪帽不再整行消失（真机 csMountFail rowInRoot:false 实证）；并带主题包 1.5.8/1.1.4 目录版本数据；此条的芯片行量测已在 v886 撤回）
     // 上一版（主线）：v882 old → v883 new（性能优化：状态条轮播空闲时跳过 restoreAllChatLoadingRows 全量扫描并放宽空闲探测至 250ms（活跃态仍保持 65ms）；SnowTale 失焦可见时切 30fps rAF 门控并暂停阶梯观测，减少渲染与 GPU 开销）
     // 上一版（主线）：v881 old → v882 new（RaxBox 全面热更新 3.0 渲染端：热更新整条重注入前导出上一代 UI 快照（设置面板开合、分区、滚动、焦点与选区、未保存草稿），新代首个实例按 owner 认领并恢复；输入法组合中经 __zusageUiBusy 让主桥延后这一窗的重注入；主题包 snowtale 由 1.5.6 升 1.5.7、frostrink 由 1.1.2 升 1.1.3（场景状态迁移与参数原位更改），目录版本随动）
     // 上一版（主线）：v880 old → v881 new（heavy 对账拍的降频退避在墙钟停走时改按单调钟计窗：测试夹具把 Date.now 冻结成常量时，首个不低于 16ms 的拍之后退避窗永不到期、对账永久跳拍，协调器派发的 composer 与会话同步不进实例（额度格永不挂出、重推帧不自愈）；墙钟在走时行为逐字不变）
