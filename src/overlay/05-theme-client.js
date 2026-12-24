@@ -43,7 +43,7 @@ function zuThemeValidCandidate(candidate) {
  function zuThemeAutoSync(client) { client.request("theme-sync", {}, function (r) { if (!r || !r.ok || r.skipped || !Array.isArray(r.themes)) return; var chain = [], i, t;
  for (i = 0; i < r.themes.length; i++) { t = r.themes[i]; if (!t || typeof t.themeId !== "string" || !t.latest) continue;
  chain.push(function (id) { return function (next) { var s = client.snapshot(); if (!s) return next(); var active = !!(s.lock && s.lock.themeId === id);   /* 执行时按现取快照定臂：sync 窗口内被切走的主题降级为非激活预取，绝不把旧活动主题静默「更新并应用」回去 */
- var req = active ? { protocol: 1, themeId: id, intent: "update", expectedRevision: s.revision, lang: client.lang(), tokens: client.tokens() } : { protocol: 1, themeId: id, expectedRevision: s.revision };
+ var req = active ? { protocol: 1, themeId: id, intent: "update", expectedRevision: s.revision, lang: client.lang(), tokens: client.tokens(), auto: true } : { protocol: 1, themeId: id, expectedRevision: s.revision, auto: true };   // auto＝自动同步链发起：主进程据此在候选已进退避／被回滚时不再试运行（Theme Engine 3.1 R2）
  var early = Object.create(null), off0 = client.onEvent(function (evt) { if (evt && typeof evt.operationId === "string" && (evt.stage === "done" || evt.stage === "failed" || evt.stage === "cancelled")) early[evt.operationId] = true; });
  var hasWin = typeof window !== "undefined" && typeof window.setTimeout === "function" && typeof window.clearTimeout === "function";
  client.request(active ? "theme-prepare" : "theme-prefetch", req, function (reply) {

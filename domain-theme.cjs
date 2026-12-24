@@ -13,9 +13,9 @@
  const HEX = /^[0-9a-f]{64}$/, ID = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/, TID = /^(?!builtin\.)[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/, VER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/, ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/, MET = /^[a-z][A-Za-z0-9]{0,31}$/, ASSET = /^([0-9a-f]{64})\.(br|gz)$/;
  const ops = new Map(), flights = new Map(), tTok = new Map(), loaded = new Map();
  
- let synced = false, syncTried = false;
+ let synced = false;
  const now = () => Date.now(), clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v))), fail = (error, x) => Object.assign({ ok: false, error }, x || {});
- const err = (c, m) => Object.assign(new Error(m || c), { code: c }), sha = (b) => crypto.createHash("sha256").update(b).digest("hex"), rid = (n) => crypto.randomBytes(n).toString("hex");
+ const err = (c, m) => Object.assign(new Error(m || c), { code: c }), isIo = (e) => !!(e && e.code && e.code !== "ENOENT"), sha = (b) => crypto.createHash("sha256").update(b).digest("hex"), rid = (n) => crypto.randomBytes(n).toString("hex");
  
 
  const corrupt = () => err("integrity_failed"), live = (op) => { if (op.cx) throw err("cancelled"); }, step = (op) => progress(op, null, true), keyOf = (p) => p.id + "@" + p.version, cbOf = (byKey, p) => (byKey.get(keyOf(p)) || { compressedBytes: 0 }).compressedBytes, isInt = Number.isSafeInteger;
@@ -113,20 +113,31 @@
  return { byKey, inst, te };
  }
  const ls = (sub) => { try { return fs.readdirSync(path.join(assetsRoot, sub)); } catch (e) { return []; } };
+ 
+
+ const lsStrict = (sub) => { try { return { list: fs.readdirSync(path.join(assetsRoot, sub)), error: null }; } catch (e) { return { list: [], error: e && e.code !== "ENOENT" ? e.code || "io_error" : null }; } };
+  
  const cats = () => {
- const names = ls("catalog");
- const out = [];
+ const dir = lsStrict("catalog");
+ if (dir.error) throw err("io_error");
+ const names = dir.list;
+ const out = [], bad = [], unreadable = [];   
  for (const name of names) {
  const m = /^([0-9]{1,9})\.json$/.exec(name);
  if (!m) continue;
- try {
- const bytes = fs.readFileSync(path.join(assetsRoot, "catalog", name)), cat = catJsonOf(bytes);
- if (cat && cat.sequence === Number(m[1]) && vCatOk(cat)) out.push({ sequence: Number(m[1]), digest: sha(bytes), bytes, cat });
- } catch (e) {}
+ let bytes = null;
+ try { bytes = fs.readFileSync(path.join(assetsRoot, "catalog", name)); } catch (e) { if (isIo(e)) unreadable.push(Number(m[1])); continue; }
+ const dg = sha(bytes), e = catOf(dg, bytes);
+ if (e.cat && e.cat.sequence === Number(m[1]) && e.st) out.push({ sequence: Number(m[1]), digest: dg, bytes, cat: e.cat, st: e.st });
+ else bad.push(Number(m[1]));
  }
- return out.sort((a, b) => a.sequence - b.sequence);
+ out.sort((a, b) => a.sequence - b.sequence);
+ out.bad = bad; out.unreadable = unreadable;
+  
+ out.blind = unreadable.some((q) => !out.length || q > out[out.length - 1].sequence);
+ return out;
  };
- const topCat = () => { const h = cats(); return h.length ? h[h.length - 1] : null; };
+ const topCat = () => { let h; try { h = cats(); } catch (e) { return null; } return h.length ? h[h.length - 1] : null; };
  
 
 
@@ -134,13 +145,26 @@
  const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"), catExpired = (cat) => cat.expiresAt < iso(now());
  
 
- const vCatOk = (cat) => { try { vCat(cat, trustOk() ? themeTrust.trust : { channel: cat.channel }); return true; } catch (e) { return false; } };
+
+ const catMem = new Map();
+ function catOf(digest, bytes) {
+ let e = catMem.get(digest);
+ if (!e) { if (catMem.size >= 8) catMem.delete(catMem.keys().next().value); e = { cat: catJsonOf(bytes), st: undefined }; catMem.set(digest, e); }
+ if (e.st === undefined) e.st = e.cat ? vCatSt(e.cat) : false;
+ return e;
+ }
+ 
+
+ const vCatSt = (cat) => { try { return vCat(cat, trustOk() ? themeTrust.trust : { channel: cat.channel }); } catch (e) { return false; } };
  
 
 
 
 
  const lockJson = (raw) => parseThemeJson(raw.toString("utf8"), LOCK_MAX), parseLock = (raw) => { try { const lock = lockJson(raw); return plain(lock) && TC.validateLock(lock) ? lock : null; } catch (e) { return null; } };
+ 
+
+ const fileState = (abs) => { try { fs.lstatSync(abs); return "present"; } catch (e) { return e && e.code === "ENOENT" ? "missing" : "unknown"; } };
  function readLock(name) {
  try {
  const abs = path.join(assetsRoot, "locks", name), lst = fs.lstatSync(abs);
@@ -152,6 +176,7 @@
   
  function restoreLock(lock) {
  if (!TC.validateLock(lock)) return null;
+ schScan = null;   
  try { wAtom(lP(lock.digest), JSON.stringify(lock)); } catch (e) { return null; }
  schKey = null;
  return readLock(lock.digest + ".json");
@@ -170,9 +195,10 @@
 
 
  let docOk;   
- const badTried = new Map();
+ var schScan = null;   
+ const badTried = new Map(), badWho = new Map();   
  function scanLocks() {
- const out = [], bad = [];
+ const out = [], bad = [], repairs = [];   
  lockRepairs = 0;
   
  let srcSig = null;
@@ -183,26 +209,51 @@
  let scanCats = null;   
  const repaired = () => { schKey = null; };   
  const triedKey = (abs, name) => { try { const l = fs.lstatSync(abs); return name + ":" + l.size + ":" + l.mtimeMs; } catch (e) { return name + "::"; } };
- for (const name of ls("locks")) {
+ 
+
+ if (schScan) { const st = schScan; schScan = null; return st; }   
+ const dir = lsStrict("locks");
+ if (dir.error) { lockRepairs = 0; return { ok: [], bad: [], repairs, error: dir.error }; }   
+ for (const name of dir.list) {
  if (!/^[0-9a-f]{64}\.json$/.test(name)) continue;
  const digest = name.slice(0, -5), abs = path.join(assetsRoot, "locks", name);
- let raw = null, lock = null, fixed = null;
- try { const lst = fs.lstatSync(abs); if (lst.isFile() && !lst.isSymbolicLink() && lst.size <= LOCK_MAX) raw = fs.readFileSync(abs); } catch (e) {}
+ let raw = null, lock = null, fixed = null, ioErr = null;
+ try {
+ const lst = fs.lstatSync(abs);
+ if (lst.isDirectory()) continue;   
+ if (lst.isSymbolicLink() || !lst.isFile()) ioErr = "irregular";   
+ else if (lst.size > LOCK_MAX) ioErr = "oversize";
+ else raw = fs.readFileSync(abs);
+ } catch (e) { if (e && e.code === "ENOENT") continue; ioErr = (e && e.code) || "io_error"; }   
  if (raw !== null) lock = parseLock(raw);
- if (lock && lock.digest === digest) { out.push(lock); continue; }
+ if (lock && lock.digest === digest) { out.push(lock); badWho.delete(name); if (unreadNames && unreadNames.has(name)) clearUnreadable(name); continue; }   
+ if (!lock && raw === null && ioErr && ioErr !== "irregular" && ioErr !== "oversize") {   
+ 
+
+ const tw = trustedLocks().find((l) => l && l.digest === digest) || null;
+ if (tw && !badTried.has(triedKey(abs, name) + "|" + sourceSig())) { lockRepairs++; fixed = restoreLock(tw); if (fixed) { repairs.push(fixed.digest); repaired(); } else badTried.set(triedKey(abs, name) + "|" + sourceSig(), true); }
+ if (fixed) out.push(fixed);
+ else { const who = badWho.get(name); noteUnreadable(name); bad.push(Object.assign({ name, digest, full: false, keep: [] }, who || {}, { themeId: tw ? tw.themeId : who && who.themeId, unreadable: true, reason: ioErr })); }
+ continue;
+ }
  if (lock) {   
  try { lockRepairs++; if (readLock(lock.digest + ".json")) fs.unlinkSync(abs); else fs.renameSync(abs, lP(lock.digest)); fixed = readLock(lock.digest + ".json"); repaired(); } catch (e) {}   
- if (fixed) { const i = bad.findIndex((b) => b.digest === lock.digest); if (i >= 0) bad.splice(i, 1); }   
+ if (fixed) { repairs.push(fixed.digest); badWho.delete(name); const i = bad.findIndex((b) => b.digest === lock.digest); if (i >= 0) bad.splice(i, 1); }   
  } else if (!(raw === null || badTried.has(triedKey(abs, name) + "|" + sourceSig()))) {   
  let cand = trustedLocks().find((l) => l && l.digest === digest) || null;
- if (!cand) { if (!scanCats) scanCats = cats(); for (const c of scanCats) { for (const th of Array.isArray(c.cat.themes) ? c.cat.themes : []) { if (!plain(th)) continue; try { const l = mkLock(c.cat, c.bytes, th); if (l.digest === digest) { cand = l; break; } } catch (e) {} } if (cand) break; } }   
- if (cand) { fixed = restoreLock(cand); if (fixed) { lockRepairs++; repaired(); } }
+ if (!cand) { if (!scanCats) { try { scanCats = cats(); } catch (e) { scanCats = []; } } for (const c of scanCats) { for (const th of Array.isArray(c.cat.themes) ? c.cat.themes : []) { if (!plain(th)) continue; try { const l = mkLock(c.cat, c.bytes, th); if (l.digest === digest) { cand = l; break; } } catch (e) {} } if (cand) break; } }   
+ if (cand) { badWho.set(name, { themeId: cand.themeId, ident: ident(cand) }); fixed = restoreLock(cand); if (fixed) { lockRepairs++; repairs.push(fixed.digest); badWho.delete(name); repaired(); } }
  if (!fixed) { srcSig = null; badTried.set(triedKey(abs, name) + "|" + sourceSig(), true); }   
  }
  if (fixed) out.push(fixed);
- else bad.push({ name, digest, keep: raw ? raw.toString("latin1").match(/[0-9a-f]{64}/g) || [] : [] });
+ else { let full = false; try { full = !!(raw && Array.isArray(lockJson(raw).packages)); } catch (e) {} bad.push(Object.assign({ name, digest, full, keep: raw ? raw.toString("latin1").match(/[0-9a-f]{64}/g) || [] : [] }, badWho.get(name) || {},
+ { unreadable: !!(ioErr && ioErr !== "irregular" && ioErr !== "oversize"), reason: ioErr || null })); }   
  }
- return { ok: out, bad };
+  
+ const live = new Set(dir.list);
+ for (const k of badWho.keys()) if (!live.has(k)) badWho.delete(k);
+ for (const k of badTried.keys()) if (!live.has(k.slice(0, k.indexOf(":")))) badTried.delete(k);
+ return { ok: out, bad, repairs, error: null };
  }
  const locks = () => scanLocks().ok;
  const locksWith = (t, files) => (files || locks()).filter((l) => l.themeId === t).sort((a, b) => b.catalogSequence - a.catalogSequence);
@@ -214,7 +265,8 @@
  try { st = vCat(cat, themeTrust.trust); } catch (e) { return fail(e.code || "catalog_invalid"); }
  const known = new Map();
  const rec = (k, d) => { if (known.has(k) && known.get(k) !== d) throw err("version_conflict"); known.set(k, d); };
- const hist = cats();
+ let hist;
+ try { hist = cats(); } catch (e) { return fail("io_error"); }   
  try {
  for (const s of hist) for (const p of s.cat.packages) rec(keyOf(p), p.rawSha256);
  for (const l of scanLocks().ok) for (const p of l.packages) rec(keyOf(p), p.rawSha256);
@@ -230,17 +282,20 @@
  
 
 
+ 
+
+
+ const IO_FAULT = err("io_error");
  function objRead(p) {
  try {
  const f = oP(p.rawSha256), lst = fs.lstatSync(f);
  if (!lst.isFile() || lst.isSymbolicLink() || lst.size !== p.rawBytes) return null;
  const buf = fs.readFileSync(f);
  return buf.length === p.rawBytes && sha(buf) === p.rawSha256 ? buf : null;
- } catch (e) { return null; }
+ } catch (e) { if (isIo(e)) throw IO_FAULT; return null; }
  }
  const objOk = (p) => objRead(p) !== null;
- const catLoad = (seq) => { const raw = fs.readFileSync(eP(seq)); return { raw, cat: catJson(raw) }; };
- const catSt = (cat) => { try { return vCat(cat, trustOk() ? themeTrust.trust : { channel: cat.channel }); } catch (e) { return null; } };
+ const catLoad = (seq) => { let raw; try { raw = fs.readFileSync(eP(seq)); } catch (e) { if (isIo(e)) throw IO_FAULT; throw e; } const dg = sha(raw); return { raw, digest: dg, cat: catOf(dg, raw).cat }; };
  
 
 
@@ -250,12 +305,12 @@
  const no = () => ({ error: "integrity_failed" });
  try {
  if (!TC.validateLock(lock)) return no();
- if (!readLock(lock.digest + ".json")) { if (!allowCreate && !fs.existsSync(lP(lock.digest))) return no(); if (!restoreLock(lock)) return no(); }
+ if (!readLock(lock.digest + ".json")) { const st0 = fileState(lP(lock.digest)); if (!allowCreate && st0 === "missing") return no(); if (!restoreLock(lock)) return no(); }   
  const out = bufs || new Map();
  for (const p of lock.packages) if (!out.has(p.rawSha256)) { const b = objRead(p); if (!b) return no(); out.set(p.rawSha256, b); }
  let e;
- try { e = catLoad(lock.catalogSequence); } catch (e2) { return no(); }
- if (sha(e.raw) !== lock.catalogDigest) return no();
+ try { e = catLoad(lock.catalogSequence); } catch (e2) { if (e2 === IO_FAULT) return { error: "io_error" }; return no(); }
+ if (e.digest !== lock.catalogDigest) return no();
  const theme = Array.isArray(e.cat.themes) ? e.cat.themes.find((x) => plain(x) && x.id === lock.themeId && x.version === lock.version) : null;
  if (!theme || theme.hostApi !== lock.hostApi) return no();
  const closure = topo(e.cat, theme);
@@ -265,47 +320,168 @@
  if (!cp || cp.rawSha256 !== p.rawSha256 || cp.rawBytes !== p.rawBytes) return no();
  }
  return { ok: true, cat: e.cat, theme, bufs: out };
- } catch (e3) { return no(); }
+ } catch (e3) { return e3 === IO_FAULT ? { error: "io_error" } : no(); }
  }
  
 
 
 
  const FAIL_TTL = 7 * 86400e3, FAIL_BACKOFF = [600e3, 3600e3, 86400e3], SYNC_BACKOFF = [30e3, 120e3, 600e3, 3600e3], VERSION_FAULTS = ["init_failed", "integrity_failed"];
- let healthMem = null;
+ let healthMem = null, healthSig = null, healthHash = null;   
+ 
+
+
+
+
+
+ const hSig = () => { try { const st = fs.lstatSync(hP()); return st.mtimeMs + ":" + st.size; } catch (e) { return "none"; } };
+ const diskHealth = () => { try { return fs.readFileSync(hP()); } catch (e) { if (e && e.code === "ENOENT") return null; throw e; } };   
+ const healthSync = (exact) => {
+ if (!healthMem) return;
+ let same = false;
+ try { same = exact ? sha(diskHealth() || Buffer.alloc(0)) === healthHash : hSig() === healthSig; } catch (e) { same = false; }   
+ if (same) return;
+ let state = "ok", raw = null;   
+ try { raw = diskHealth(); if (raw !== null) parseThemeJson(raw.toString("utf8"), 65536); } catch (e) { state = e && e.code && e.code !== "ENOENT" ? "io" : (e && e.code === "ENOENT" ? "ok" : "corrupt"); }
+ 
+
+ if (state === "corrupt" || (state === "ok" && raw === null && !draining && healthHash !== sha(""))) { healthWrite(); return; }   
+ healthMem = null;
+ };
  const hP = () => path.join(assetsRoot, "health.json");
+  
+ const HEALTH_MAX = 64, capOrder = (e) => (e && isInt(e.k) ? e.k : (e && e.at) || 0), healthCap = (h) => { for (const k of ["failed", "held", "good", "unread"]) { if (!plain(h[k])) continue; const m = h[k], ks = Object.keys(m); if (ks.length > HEALTH_MAX) ks.sort((a, b) => capOrder(m[a]) - capOrder(m[b])).slice(0, ks.length - HEALTH_MAX).forEach((d) => { delete m[d]; }); } };   
+ const KEEP_ALL = "*";   
+ let healthUnreadable = false, unreadNames = null, corruptKeep = null;   
+ 
+
+ const nextK = (h) => { let n = isInt(h.n) ? h.n : 0; for (const d of Object.keys(h.good)) if (plain(h.good[d]) && isInt(h.good[d].k) && h.good[d].k > n) n = h.good[d].k; h.n = n + 1; return h.n; };   
+ const healthMut = [];   
  function healthRead() {
  if (healthMem) return healthMem;
- let h = null;
- try { h = parseThemeJson(fs.readFileSync(hP()).toString("utf8"), 65536); } catch (e) {}
- healthMem = { failed: plain(h) && plain(h.failed) ? h.failed : {}, held: plain(h) && plain(h.held) ? h.held : {}, sync: plain(h) && plain(h.sync) ? h.sync : {} };
+ let h = null, ioErr = false, corrupt = false, raw = null;
+ try { raw = diskHealth(); h = raw === null ? null : parseThemeJson(raw.toString("utf8"), 65536); } catch (e) { if (e && e.code && e.code !== "ENOENT") ioErr = true; else if (!(e && e.code === "ENOENT")) corrupt = true; }   
+ if (ioErr) { healthUnreadable = true; return { failed: {}, held: {}, sync: {}, good: {}, unread: {} }; }   
+ healthUnreadable = false;
+ healthSig = hSig(); healthHash = sha(raw || Buffer.alloc(0));
+ 
+
+ if (corrupt && !corruptKeep) { const d = lsStrict("locks"); corruptKeep = new Set(d.error ? [KEEP_ALL] : d.list.filter((n) => /^[0-9a-f]{64}\.json$/.test(n)).map((n) => n.slice(0, -5))); }   
+ healthMem = { failed: plain(h) && plain(h.failed) ? h.failed : {}, held: plain(h) && plain(h.held) ? h.held : {}, sync: plain(h) && plain(h.sync) ? h.sync : {}, good: {}, unread: {} };
+ const hg = plain(h) && plain(h.good) ? h.good : null;   
+ if (hg) for (const d of Object.keys(hg)) if (plain(hg[d]) && isInt(hg[d].at)) healthMem.good[d] = { at: hg[d].at, k: isInt(hg[d].k) ? hg[d].k : 0 };
+ healthMem.n = plain(h) && isInt(h.n) ? h.n : 0;   
+ const hu = plain(h) && plain(h.unread) ? h.unread : null;   
+ if (hu) for (const k of Object.keys(hu)) if (plain(hu[k]) && isInt(hu[k].at)) healthMem.unread[k] = { at: hu[k].at };
+ 
+
+ if (healthMut.length) { for (const g of healthMut.splice(0)) { try { g(healthMem); } catch (e) {} } healthWrite(); }
+ unreadNames = new Set(Object.keys(healthMem.unread));
  return healthMem;
  }
+  
+ function healthApply(fn) {
+ healthSync(true);
+ const h = healthRead();
+ if (healthUnreadable) { healthMut.push(fn); return; }
+ if (fn(h) === false) return;
+ healthWrite();
+ }
  function healthWrite() {
- const h = healthRead(), empty = !Object.keys(h.failed).length && !Object.keys(h.held).length && !Object.keys(h.sync).length;
- try { if (empty) fs.unlinkSync(hP()); else wAtom(hP(), JSON.stringify({ schema: 1, failed: h.failed, held: h.held, sync: h.sync })); } catch (e) {}
+ const h = healthRead(); if (healthUnreadable) return;   
+ const empty = !Object.keys(h.failed).length && !Object.keys(h.held).length && !Object.keys(h.good).length && !Object.keys(h.unread || {}).length && !Object.keys(h.sync).length;
+ let text = null, written = false;
+ try { if (empty) { fs.unlinkSync(hP()); text = ""; } else { const out = { schema: 1, failed: h.failed, held: h.held, good: h.good, sync: h.sync, unread: h.unread || {} }; if (h.n > 0) out.n = h.n; text = JSON.stringify(out); wAtom(hP(), text); } written = true; } catch (e) {}   
+ if (written) { healthSig = hSig(); healthHash = sha(text); }   
+
  }
  
 
- const ident = (lock) => { if (!lock || !Array.isArray(lock.packages)) return null; const entry = lock.packages.find((p) => p.id === lock.themeId); return lock.themeId + "@" + lock.version + ":" + (entry ? entry.rawSha256 : lock.digest); };
+
+
+ const closureKey = (lock) => lock.packages.map((p) => keyOf(p) + ":" + p.rawSha256).sort().join("\n");
+ const catClosureKey = (cat, theme, keys) => { const by = keys || keyMap(cat.packages); return theme.packages.map((k) => k + ":" + (by.get(k) || { rawSha256: "?" }).rawSha256).sort().join("\n"); };
+ const themeIdent = (cat, theme, keys) => theme.id + "@" + theme.version + ":" + sha(catClosureKey(cat, theme, keys)).slice(0, 32);
+ 
+
+ const hasUpdate = (theme, cat, keys, run) => !run || newer(theme.version, run.version) || (theme.version === run.version && catClosureKey(cat, theme, keys) !== closureKey(run));
+ 
+
+ const identMem = new Map();
+ const ident = (lock) => {
+ if (!lock || !Array.isArray(lock.packages)) return null;
+ const keyed = !!(str(lock.digest) && HEX.test(lock.digest));
+ if (keyed) { const d = identMem.get(lock.digest); if (d !== undefined) return d; }
+ const d = lock.packages.some((p) => p.id === lock.themeId) ? lock.themeId + "@" + lock.version + ":" + sha(closureKey(lock)).slice(0, 32) : lock.themeId + "@" + lock.version + ":" + lock.digest;
+ if (keyed) { if (identMem.size >= 512) identMem.clear(); identMem.set(lock.digest, d); }
+ return d;
+ };
  const failedNow = (d) => { const f = healthRead().failed[d]; return !!f && VERSION_FAULTS.indexOf(f.error) >= 0 && isInt(f.at) && f.at <= now() && now() - f.at < FAIL_TTL; };   
  const cooling = (d) => { const f = healthRead().failed[d]; return !!f && failedNow(d) && now() - f.at < FAIL_BACKOFF[Math.min(f.count || 1, FAIL_BACKOFF.length) - 1]; };
  const heldNow = (d) => !!healthRead().held[d];
- const markFailed = (d, error) => { if (!d) return; const h = healthRead(), prev = h.failed[d] || {}; h.failed[d] = { error, count: (prev.count || 0) + 1, at: now() }; healthWrite(); };
- const clearFailed = (d) => { if (!d || !healthRead().failed[d]) return; delete healthRead().failed[d]; healthWrite(); },
- markGood = (d) => { if (!d) return; const h = healthRead(); if (h.failed[d] || h.held[d]) { delete h.failed[d]; delete h.held[d]; healthWrite(); } };
- const markHeld = (d) => { if (!d) return; const h = healthRead(); if (!h.held[d]) { h.held[d] = { at: now() }; healthWrite(); } };
-  
- function healthPrune(doc, files) {
- const h = healthRead(), live = new Set((files || []).map(ident));
+ const markFailed = (d, error) => { if (!d) return; healthApply((h) => { const prev = h.failed[d] || {}; h.failed[d] = { error, count: (prev.count || 0) + 1, at: now() }; healthCap(h); }); },
+ clearFailed = (d) => { if (!d) return; healthApply((h) => { if (!h.failed[d]) return false; delete h.failed[d]; }); };
+ 
+
+ const markRan = (d) => { if (!d) return; healthApply((h) => { h.good[d] = { at: now(), k: nextK(h) }; healthCap(h); }); },
+ markGood = (d) => { if (!d) return; healthApply((h) => { delete h.failed[d]; delete h.held[d]; h.good[d] = { at: now(), k: nextK(h) }; healthCap(h); }); },
+ markHeld = (d) => { if (!d) return; healthApply((h) => { if (h.held[d]) return false; h.held[d] = { at: now() }; healthCap(h); }); };
+ 
+
+ const ranAt = (d, doc) => { const g = d ? healthRead().good[d] : null; if (g) return isInt(g.k) ? g.k : g.at; return doc && d && (ident(doc.lock) === d || ident(doc.previous) === d) ? 0 : null; };
+ 
+
+
+ const noteUnreadable = (name) => { if (!unreadNames) unreadNames = new Set(); if (unreadNames.has(name)) return; unreadNames.add(name); healthApply((h) => { if (!plain(h.unread)) h.unread = {}; if (h.unread[name]) return false; h.unread[name] = { at: now() }; healthCap(h); }); };
+ const clearUnreadable = (name) => { if (!unreadNames || !unreadNames.has(name)) return; healthApply((h) => { if (!h.unread || !h.unread[name]) { unreadNames.delete(name); return false; } delete h.unread[name]; unreadNames.delete(name); }); };   
+ 
+
+
+
+ function healthPrune(doc, files, top, names, sure) {
+ const h = healthRead(), live = new Set((files || []).map(ident)); if (healthUnreadable) return;   
+ names = names || new Set(files.map((l) => l.digest + ".json"));   
  if (doc) { live.add(ident(doc.lock)); live.add(ident(doc.previous)); }
+ const published = new Set();
+ if (top && top.cat && Array.isArray(top.cat.themes)) { const keys = keyMap(top.cat.packages); for (const th of top.cat.themes) { if (!plain(th)) continue; try { published.add(themeIdent(top.cat, th, keys)); } catch (e) {} } }
  let changed = false;
- for (const d of Object.keys(h.failed)) if (!live.has(d)) { delete h.failed[d]; changed = true; }
+ for (const d of Object.keys(h.failed)) if (!live.has(d) && sure && !published.has(d)) { delete h.failed[d]; changed = true; }
  for (const d of Object.keys(h.held)) if (!live.has(d)) { delete h.held[d]; changed = true; }
+ for (const d of Object.keys(h.good)) if (!live.has(d)) { delete h.good[d]; changed = true; }
+ if (h.unread) { for (const k of Object.keys(h.unread)) if (!names.has(k)) { delete h.unread[k]; changed = true; } unreadNames = new Set(Object.keys(h.unread)); }
  if (changed) healthWrite();
  }
- const pickAmong = (list) => { const good = list.filter((l) => !failedNow(ident(l))); return (good.length ? good : list)[0] || null; };
- const pickLock = (doc, t, files) => (doc && doc.lock && doc.lock.themeId === t ? doc.lock : pickAmong(locksWith(t, files)));
+ 
+
+
+
+
+
+
+
+
+
+ function classify(t, doc, files) {
+ const byId = new Map();
+ for (const l of files) {
+ if (l.themeId !== t) continue;   
+ const d = ident(l);
+ if (!d) continue;
+ let v = byId.get(d);
+ if (!v) byId.set(d, v = { ident: d, version: l.version, top: l, failed: false, held: false, ran: null });
+ if (l.catalogSequence > v.top.catalogSequence) v.top = l;
+ }
+ const bySeq = [...byId.values()].sort((a, b) => b.top.catalogSequence - a.top.catalogSequence);
+ let healthy = null;
+ for (const v of bySeq) { v.failed = failedNow(v.ident); v.held = heldNow(v.ident); v.ran = ranAt(v.ident, doc); if (v.ran !== null && (!healthy || v.ran > healthy.ran)) healthy = v; }
+ const rank = (v) => v.held ? 0 : !v.failed ? 3 : v.ran !== null ? 2 : 1;
+ const versions = bySeq.slice().sort((a, b) => rank(b) - rank(a));   
+ const active = doc && doc.lock && doc.lock.themeId === t ? doc.lock : null;
+ return { active, previous: doc && doc.previous && doc.previous.themeId === t ? doc.previous : null, versions, bySeq, newest: bySeq.length ? bySeq[0].top : null,
+ selected: active || (versions.length ? versions[0].top : null), healthy: healthy ? healthy.top : null };
+ }
+ const pickLock = (doc, t, files) => classify(t, doc, files || locks()).selected;
+ const groupBy = (files) => { const m = new Map(); for (const l of files) { if (!m.has(l.themeId)) m.set(l.themeId, []); m.get(l.themeId).push(l); } return m; };   
  const keyMap = (list) => { const m = new Map(); for (const p of list) m.set(keyOf(p), p); return m; }, catByKey = (lock) => keyMap(catLoad(lock.catalogSequence).cat.packages);
  function topo(cat, theme) {
  const byKey = keyMap(cat.packages), done = new Set(), mark = new Set(), out = [];
@@ -510,7 +686,7 @@
  async function dlMissing(op, missing, byKey) {
  if (!missing.length) return;
  if (!spaceOk(missing, byKey)) {   
- try { const got = getDoc(); gc(got.ok ? got.doc : null); } catch (e) {}
+ try { const got = getDoc(); if (got.ok) gc(got.doc); else sweep(); } catch (e) {}   
  if (!spaceOk(missing, byKey)) throw err("no_space");
  }
  const px = [];
@@ -578,44 +754,93 @@
  if (!trustOk() || !srcs().length) throw err("channel_unconfigured");
  if (!catFlight) catFlight = fCat(srcs()).finally(() => { catFlight = null; });
  const out = accept(await catFlight);
- if (out.ok) syncRecovered();
+ if (out.ok && !out.replayed && !out.expired) syncRecovered();   
  return out;
  };
  const syncCooling = () => { const b = healthRead().sync; return !!b.fails && isInt(b.at) && b.at <= now() && now() - b.at < SYNC_BACKOFF[Math.min(b.fails, SYNC_BACKOFF.length) - 1]; };   
- const syncFailed = () => { const h = healthRead(); h.sync = { fails: (h.sync.fails || 0) + 1, at: now() }; healthWrite(); };
- const syncRecovered = () => { const h = healthRead(); if (h.sync.fails) { h.sync = {}; healthWrite(); } };
+ const syncFailed = () => healthApply((h) => { h.sync = { fails: (h.sync.fails || 0) + 1, at: now() }; });
+ const syncRecovered = () => healthApply((h) => { if (!h.sync.fails) return false; h.sync = {}; });
  async function resolve(op) {
  const got = getDoc();
  if (!got.ok) throw err(cfgErr(got.error));
  if (got.doc.revision !== op.rev) throw err("revision_conflict");
- const have = pickLock(got.doc, op.themeId);
+ 
+
+ healthRead();
+ const activeL = got.doc.lock && got.doc.lock.themeId === op.themeId ? got.doc.lock : null;
+ if (healthUnreadable && !activeL) throw err("io_error");
+ 
+
+ const scan = activeL && op.intent !== "redownload" ? null : scanLocks(), c = activeL && scan === null ? { active: activeL, selected: activeL } : classify(op.themeId, got.doc, scan.ok), have = c.selected;
+ if (scan && scan.error) throw err("io_error");   
+  
+ const base = c.selected;
   
  const keep = async () => {
- op.lock = have;
- try { op.byKey = catByKey(have); return; } catch (e) {}
- let accepted = null;
- try { accepted = await pullCat(); } catch (e) {}
- op.byKey = accepted && accepted.ok ? catByKey(have) : null;
- if (!op.byKey) throw corrupt();
+ op.lock = base;
+ try { op.byKey = catByKey(base); return; } catch (e) { if (e === IO_FAULT) throw e; }   
+ let accepted = null, pullErr = null;
+ try { accepted = await pullCat(); } catch (e) { pullErr = e; }
+ if (accepted && accepted.ok) { try { op.byKey = catByKey(base); return; } catch (e) { if (e === IO_FAULT) throw e; } }
+ 
+
+ const same = (a, b) => a.length === b.length && a.every((p) => b.some((q) => keyOf(q) === keyOf(p) && q.rawSha256 === p.rawSha256 && q.rawBytes === p.rawBytes));
+ const histSame = cats();
+ for (const c of histSame.slice().reverse()) {
+ const th = c.cat.themes.find((x) => plain(x) && x.id === base.themeId && x.version === base.version);
+ if (!th) continue;
+ let l = null;
+ try { l = mkLock(c.cat, c.bytes, th); } catch (e) { continue; }
+ if (l.catalogSequence !== base.catalogSequence && same(l.packages, base.packages)) { op.lock = l; op.byKey = keyMap(c.cat.packages); op.relock = true; return; }
+ }
+ if (histSame.unreadable.length) throw IO_FAULT;   
+ 
+
+ if (op.intent === "redownload" && accepted && accepted.ok && accepted.inst.has(op.themeId)) {
+ const th0 = accepted.cat.themes.find((x) => plain(x) && x.id === op.themeId);
+ 
+
+ if (heldNow(themeIdent(accepted.cat, th0, accepted.byKey))) throw err("rolled_back");
+ op.lock = mkLock(accepted.cat, accepted.raw, th0); op.byKey = accepted.byKey; op.relock = true; return;
+ }
+ if (pullErr && netErr(pullErr.code)) throw pullErr;
+ throw corrupt();
  };
  if (op.intent === "redownload") {
- if (!have) throw err("not_installed");
- op.lockBad = !readLock(have.digest + ".json");   
+ if (!base) {
+  
+ let histRd; try { histRd = cats(); } catch (e) { throw err("io_error"); }
+ if (histRd.blind) throw err("io_error");   
+ const top = histRd.length ? histRd[histRd.length - 1] : null, th = top ? top.cat.themes.find((x) => plain(x) && x.id === op.themeId) : null, st0 = top ? top.st : null;
+ if (!top || catExpired(top.cat) || !th || !st0 || !st0.inst.has(op.themeId)) throw err(top ? (catExpired(top.cat) ? "expired_catalog" : (st0 && st0.te.get(op.themeId)) || "not_installed") : "offline");
+ if (heldNow(themeIdent(top.cat, th))) throw err("rolled_back");   
+ op.lock = mkLock(top.cat, top.bytes, th); op.byKey = keyMap(top.cat.packages); op.rep = 1;   
+ return;
+ }
+ 
+
+ if (heldNow(ident(base)) && !(c.active && c.active.digest === base.digest)) throw err("rolled_back");
+ op.lockBad = !readLock(base.digest + ".json") || scan.repairs.indexOf(base.digest) >= 0;   
  await keep();
  return;
  }
  if (op.intent === "update") {
- if (!have) throw err("not_installed");
- const top = topCat();
+ if (!base) throw err("not_installed");
+ let histUp; try { histUp = cats(); } catch (e) { throw err("io_error"); }   
+ if (histUp.blind) throw err("io_error");   
+ const top = histUp.length ? histUp[histUp.length - 1] : null;
  if (!top || catExpired(top.cat)) throw err(top ? "expired_catalog" : "offline"); 
- const theme = top.cat.themes.find((x) => plain(x) && x.id === op.themeId), st = catSt(top.cat);
+ const theme = top.cat.themes.find((x) => plain(x) && x.id === op.themeId), st = top.st;
  if (!theme) throw err("not_installed");
   
  if (!st || !st.inst.has(op.themeId)) throw err((st && st.te.get(op.themeId)) || "not_installed");
- if (!newer(theme.version, have.version)) { await keep(); op.same = true; return; }
- op.lock = mkLock(top.cat, top.bytes, theme);
- op.byKey = keyMap(top.cat.packages);
- return;
+ 
+
+ let cand = null;
+ try { cand = mkLock(top.cat, top.bytes, theme); } catch (e) { throw err("catalog_invalid"); }
+ if (!hasUpdate(theme, top.cat, null, base)) { await keep(); op.same = true; return; }
+ if (op.auto && (healthUnreadable || heldNow(themeIdent(top.cat, theme)) || cooling(themeIdent(top.cat, theme)))) { await keep(); op.skipAuto = true; return; }   
+ op.lock = cand; op.byKey = keyMap(top.cat.packages); return;
  }
  if (have) { await keep(); return; }
  const accepted = await pullCat();
@@ -660,10 +885,10 @@
 
  function install(op) {
  const name = op.lock.digest + ".json";
- if (!readLock(name)) { try { wAtom(lP(op.lock.digest), JSON.stringify(op.lock)); } catch (e) { throw err(fsErr(e)); } }
+ if (!readLock(name)) { schScan = null; try { wAtom(lP(op.lock.digest), JSON.stringify(op.lock)); } catch (e) { throw err(fsErr(e)); } }
  if (!readLock(name)) throw corrupt();
  }
- const execFail = (res) => (res && res.error === "unsupported_target" ? "unsupported_host" : res && res.error === "compile_failed" ? "integrity_failed" : "init_failed");
+ const execFail = (res) => (res && res.error === "unsupported_target" ? "unsupported_host" : res && res.error === "compile_failed" ? "integrity_failed" : res && res.error === "exec_timeout" ? "window_busy" : "init_failed");   
  async function trial(op) {
  const v = chain(op.lock, op.bufs);
  if (!v.ok) throw err(v.error);
@@ -697,12 +922,23 @@
  }
  async function commit(op) {
  const res = await themeStore.commit({ protocol: 1, expectedRevision: op.rev, themeId: op.themeId, lock: op.lock, settings: settingsFor(op.themeId) });
- if (!res || !res.ok) throw err((res && res.error) || "io_error");
- op.changed = res.changed !== false;
+ let landed = res && res.ok ? res : null;
+ if (!landed) {
+  
+ const cur = getDoc();
+ if (cur.ok && cur.doc.lock && op.lock && cur.doc.lock.digest === op.lock.digest) landed = { changed: true };
+ else throw err((res && res.error) || "io_error");
+ }
+ op.changed = landed.changed !== false;
  markGood(ident(op.lock));   
  if (op.changed) {
- let doc = res.doc;
+ let doc = landed.doc;
  if (!doc) { const got = getDoc(); doc = got.ok ? got.doc : null; }
+ 
+
+ if (doc && doc.previous && doc.previous.themeId === op.themeId && (op.relock || ident(doc.previous) === ident(op.lock)) && typeof themeStore.prunePrevious === "function") {
+ try { const pr = await themeStore.prunePrevious({ protocol: 1, expectedRevision: doc.revision, themeId: op.themeId }); if (pr && pr.ok && pr.changed !== false && pr.doc) doc = pr.doc; } catch (e) {}
+ }
  try { if (doc) cast(doc); } catch (e) {}   
  }
  }
@@ -725,7 +961,7 @@
 
 
 
- if (error && error !== "cancelled" && !op.cx) synced = false;
+ if (error && error !== "cancelled" && !op.cx) { if (op.auto && (netErr(error) || error === "io_error")) syncFailed(); synced = false; }   
  progress(op, { stage: op.stage, error: error || undefined, detail: detail || undefined, transferred: op.tr, cached: op.cached, cancellable: false }, true);
  op.endedAt = now();
  for (const w of op.dw.splice(0)) w();
@@ -742,7 +978,7 @@
 
 
  const drains = new Map();   
- const WRITES = ["theme-prepare", "theme-prefetch", "theme-remove", "theme-rollback", "theme-apply", "theme-reset-config"];
+ const DRAIN_ALLOW = ["theme-get", "theme-list", "theme-ready", "theme-cancel", "theme-diag", "theme-stats-get", "theme-stats-add", "theme-stats-clear"];   
  function drainStart(wc) {
  if (!wc || typeof themeTakeRequests !== "function" || drains.has(wc)) return null;
  const d = { timer: null, stopped: false };
@@ -755,7 +991,7 @@
  Promise.resolve(taken).then((list) => {
   
  for (const req of Array.isArray(list) ? list : []) {
- if ((draining || d.stopped) && req && WRITES.indexOf(req.action) >= 0) { try { void deliverPluginRequest(wc, req.requestId, { ok: false, error: "unavailable" }); } catch (e) {} continue; }
+ if ((draining || d.stopped) && req && DRAIN_ALLOW.indexOf(req.action) < 0) { try { void deliverPluginRequest(wc, req.requestId, { ok: false, error: "unavailable" }); } catch (e) {} continue; }
  void handleRequest(req, wc).catch(() => {});    
  }
  if (draining || d.stopped) { if (drains.get(wc) === d) drains.delete(wc); return; }
@@ -795,9 +1031,10 @@
  const lockBad = op.lockBad || !readLock(op.lock.digest + ".json");   
  const chk = chain(op.lock, op.bufs, true);   
  if (!chk.ok) throw err(chk.error);
- if (lockBad) op.rep++;
+ if (lockBad || op.relock) op.rep++;   
  if (!op.rep) return finish(op, null, { same: true, checked: op.lock.packages.length });
  }
+ if (op.skipAuto) return finish(op, null, { skipped: "cooling" });   
  if (op.same) return finish(op, null, { same: true }); 
  live(op);
  op.stage = "install";
@@ -848,37 +1085,64 @@
  
 
 
+
+
  function gc(doc, drop) {
  if (!doc) return new Map();   
- const scan = scanLocks(), files = scan.ok, anchors = [], add = (l) => { if (l && str(l.digest) && HEX.test(l.digest)) anchors.push(l); };
- add(doc && doc.lock);
- if (!(drop && doc && doc.previous && doc.previous.themeId === drop)) add(doc && doc.previous); 
+ const scan = scanLocks();
+ if (scan.error) return new Map();   
+ const files = scan.ok, anchors = [], add = (l) => { if (l && str(l.digest) && HEX.test(l.digest)) anchors.push(l); };
+ add(doc.lock);
+ if (!(drop && doc.previous && doc.previous.themeId === drop)) add(doc.previous); 
  loaded.forEach(add);
  ops.forEach((o) => { if (!o.finished) add(o.lock); });
- const newest = new Map();
- for (const l of files) { const c = newest.get(l.themeId); if (!c || l.catalogSequence > c.catalogSequence) newest.set(l.themeId, l); }
- newest.forEach(add);
+ const byTheme = groupBy(files);
+ healthSync(true);   
+ const hv = healthRead();
+ for (const [t, own] of byTheme) { if (drop && t === drop) continue; if (healthUnreadable) { for (const l of own) add(l); continue; } const c = classify(t, doc, own); add(c.selected); add(c.healthy); add(c.newest); }   
  const keep = new Set(anchors.map((l) => l.digest)), reach = new Set(), seqs = new Set();
+ if (corruptKeep) { if (corruptKeep.has(KEEP_ALL)) for (const l of files) keep.add(l.digest); else for (const d of corruptKeep) keep.add(d); }   
+ const survivors = [];   
  for (const l of files) {
- if (!keep.has(l.digest)) { try { fs.unlinkSync(lP(l.digest)); } catch (e) {} continue; }
+ if (!keep.has(l.digest)) {
+ try { fs.unlinkSync(lP(l.digest)); } catch (e) { survivors.push(l); for (const p of l.packages) reach.add(p.rawSha256); seqs.add(l.catalogSequence); }   
+ continue;
+ }
+ survivors.push(l);
  for (const p of l.packages) reach.add(p.rawSha256);
  seqs.add(l.catalogSequence);
  }
  for (const l of anchors) { for (const p of l.packages) reach.add(p.rawSha256); seqs.add(l.catalogSequence); }
- const refs = new Set(anchors.map((l) => l.digest)), stale = now() - 7 * 86400e3, stillBad = [];
+ const refs = new Set(anchors.map((l) => l.digest)), stale = now() - 7 * 86400e3, stillBad = [], unsure = [];
  for (const b of scan.bad) {
+ const hold = () => { stillBad.push(b); for (const d of b.keep) reach.add(d); if (!b.full) unsure.push(b.name); };   
+ if (b.unreadable) {   
+ if (refs.has(b.digest)) { hold(); continue; }   
+ let fresh = true, u = hv.unread ? hv.unread[b.name] : null;
+ try { const age = now() - fs.lstatSync(path.join(assetsRoot, "locks", b.name)).mtimeMs; fresh = age >= 0 && age < 7 * 86400e3; } catch (e) { if (e && e.code === "ENOENT") fresh = false; }
+ if (fresh || !(u && isInt(u.at) && u.at <= now() && now() - u.at >= 7 * 86400e3)) { hold(); continue; }   
+ try { fs.unlinkSync(path.join(assetsRoot, "locks", b.name)); } catch (e) { hold(); }
+ continue;
+ }
  let referenced = refs.has(b.digest);
- try { referenced = referenced || fs.statSync(path.join(assetsRoot, "locks", b.name)).mtimeMs > stale; } catch (e) {}
- if (referenced) { stillBad.push(b); for (const d of b.keep) reach.add(d); }
- else { try { fs.unlinkSync(path.join(assetsRoot, "locks", b.name)); } catch (e) { stillBad.push(b); for (const d of b.keep) reach.add(d); } }   
+ try { const age = now() - fs.lstatSync(path.join(assetsRoot, "locks", b.name)).mtimeMs; referenced = referenced || (age >= 0 && age < 7 * 86400e3); } catch (e) { if (!(e && e.code === "ENOENT")) referenced = true; }   
+ if (referenced) hold();
+ else { try { fs.unlinkSync(path.join(assetsRoot, "locks", b.name)); } catch (e) { hold(); } }   
  }
  scan.bad = stillBad;
- const names = ls("objects"), doomed = new Map();
- for (const name of names) if (HEX.test(name) && !reach.has(name)) { try { const n = fs.statSync(oP(name)).size; fs.unlinkSync(oP(name)); doomed.set(name, n); } catch (e) {} }
- const hist = cats(), maxSeq = hist.length ? hist[hist.length - 1].sequence : 0;
- if (!scan.bad.length) for (const s of hist) if (s.sequence < maxSeq && !seqs.has(s.sequence)) { try { fs.unlinkSync(eP(s.sequence)); } catch (e) {} }
+ const lockNames = new Set(files.map((l) => l.digest + ".json").concat(scan.bad.map((b) => b.name)));   
+ const objs = lsStrict("objects"), doomed = new Map();
+ if (!unsure.length && !objs.error) for (const name of objs.list) if (HEX.test(name) && !reach.has(name)) { try { const n = fs.statSync(oP(name)).size; fs.unlinkSync(oP(name)); doomed.set(name, n); } catch (e) {} }   
+ let hist = null;
+ try { hist = cats(); } catch (e) {}
+ if (hist && !scan.bad.length) {
+ const maxSeq = hist.length ? hist[hist.length - 1].sequence : 0;
+ for (const s of hist) if (s.sequence < maxSeq && !seqs.has(s.sequence)) { try { fs.unlinkSync(eP(s.sequence)); } catch (e) {} }
+ for (const n of hist.bad) if (n < maxSeq && !seqs.has(n)) { try { if (fs.statSync(eP(n)).mtimeMs < now() - 3600e3) fs.unlinkSync(eP(n)); } catch (e) {} }   
+ }
  for (const name of ls("catalog")) if (/^[0-9]{1,9}\.env$/.test(name)) { try { fs.unlinkSync(path.join(assetsRoot, "catalog", name)); } catch (e) {} }   
- healthPrune(doc, files);
+ const surePub = !!hist && !hist.blind && !hist.bad.length && hist.length > 0;   
+ if (!scan.bad.length) healthPrune(doc, survivors, surePub ? hist[hist.length - 1] : null, lockNames, surePub);   
  sweep();
  return doomed;
 }
@@ -995,7 +1259,7 @@
  const cur = doc.ok && plain(doc.doc.settings[op.themeId]) ? doc.doc.settings[op.themeId] : null;
  const entry = op.lock && Array.isArray(op.lock.packages) ? op.lock.packages.find((p) => p.id === op.themeId + ".schema") : null;
  let schema = null;
- if (entry) { try { schema = schemaOf(fs.readFileSync(oP(entry.rawSha256)).toString("utf8")); } catch (e) {} }
+ if (entry) { try { const b = op.bufs ? op.bufs.get(entry.rawSha256) : null; schema = schemaOf((b || fs.readFileSync(oP(entry.rawSha256))).toString("utf8")); } catch (e) {} }   
  
 
  if (!schema) return (schemas()[op.themeId] || {}).defaults || {};
@@ -1009,6 +1273,8 @@
  
 
  var schKey = null, schCache = null;
+  
+ const keepScan = (sc) => { schScan = sc; Promise.resolve().then(() => { if (schScan === sc) schScan = null; }); return sc; };
  function schemas() {
  const got = rawDoc(), key = (got.ok ? got.doc.revision + ":" + (got.doc.lock ? got.doc.lock.digest : "-") : "!") + "|" + ls("locks").filter((n) => /^[0-9a-f]{64}\.json$/.test(n)).sort().join(",");
  if (key === schKey && schCache) return schCache;
@@ -1029,8 +1295,10 @@
  } catch (e) {}
  };
  if (got.ok && got.doc.lock) take(got.doc.lock);
- for (const lock of locks().sort((a, b) => b.catalogSequence - a.catalogSequence)) take(lock);
+ const sc = schScan || scanLocks();
+ for (const lock of sc.ok.slice().sort((a, b) => b.catalogSequence - a.catalogSequence)) take(lock);
  schKey = key; schCache = out;
+ keepScan(sc);
  return out;
  }
  function list(wc) {
@@ -1038,13 +1306,11 @@
  
 
 
- const got = getDoc(), doc = got.ok ? got.doc : null, scan = scanLocks(), files = scan.ok, newest = new Map(), byTheme = new Map();
- for (const l of files) {
- const c = newest.get(l.themeId); if (!c || l.catalogSequence > c.catalogSequence) newest.set(l.themeId, l);
- if (!byTheme.has(l.themeId)) byTheme.set(l.themeId, []);
- byTheme.get(l.themeId).push(l);
- }
- const top = topCat(), st = top ? catSt(top.cat) : null;   
+ const got = getDoc(), doc = got.ok ? got.doc : null, scan = scanLocks(), files = scan.ok, byTheme = groupBy(files);   
+ if (scan.error) return fail("io_error", { diagnostics: { scanError: scan.error } });   
+ let hist = [];
+ try { hist = cats(); } catch (e) {}   
+ const top = hist.length ? hist[hist.length - 1] : null, st = top ? top.st : null, topKeys = top ? keyMap(top.cat.packages) : null, badSeq = new Set(hist.bad || []);   
  const none = { reclaimable: 0, shared: false }, themes = [Object.assign({ id: "builtin.native", state: "builtin", installedVersion: null, bytes: { raw: 0, compressed: 0 } }, none)];
  const listed = new Set(["builtin.native"]);
   
@@ -1060,15 +1326,22 @@
  for (const l of own) for (const p of l.packages) { if (reach.has(p.rawSha256)) shared = true; else if (!seen.has(p.rawSha256)) { seen.add(p.rawSha256); bytes += p.rawBytes; } }
  return { reclaimable: bytes, shared };
  };
- const rollOk = !!(doc && doc.previous && readLock(doc.previous.digest + ".json"));
+ const rollOk = !!(doc && doc.previous && readLock(doc.previous.digest + ".json") && hist.some((c) => c.sequence === doc.previous.catalogSequence));   
+ 
+
+
  const view = (id, active, own, bytes) => {
- const run = active ? doc.lock : pickAmong(own), top2 = newest.get(id);
+ const c = classify(id, doc, own), run = c.active || c.selected, cand = c.newest, h = healthRead();
  let latest;
- if (top && !catExpired(top.cat)) { const th = top.cat.themes.find((x) => plain(x) && x.id === id); if (th && (!run || newer(th.version, run.version)) && (!st || st.inst.has(id))) latest = { version: th.version, sequence: top.sequence }; }
- const f = run && top2 && top2.digest !== run.digest && failedNow(ident(top2)) ? healthRead().failed[ident(top2)] : null;
- return Object.assign({ id, state: active ? "active" : top2 ? (latest ? "update" : "installed") : "available", installedVersion: run ? run.version : null,
- bytes: bytes || (run ? { raw: run.packages.reduce((n, p) => n + p.rawBytes, 0), compressed: 0 } : { raw: 0, compressed: 0 }), latest, rollback: rollOk },
- f ? { failed: { error: f.error, count: f.count || 1, version: top2.version } } : null, top2 ? freed(id, own) : none);
+ if (top && !catExpired(top.cat)) { const th = top.cat.themes.find((x) => plain(x) && x.id === id); if (th && hasUpdate(th, top.cat, topKeys, run) && (!st || st.inst.has(id))) latest = { version: th.version, sequence: top.sequence }; }   
+ const failOf = (l) => { const d = ident(l), f = h.failed[d]; return failedNow(d) ? { error: f.error, count: f.count || 1, version: l.version } : null; };
+ const f = run && failedNow(ident(run)) ? failOf(run) : cand && (!run || cand.digest !== run.digest) ? failOf(cand) : null;
+ const d0 = cand ? ident(cand) : null, extra = {};
+ if (!f && cand && (!run || cand.digest !== run.digest)) { if (heldNow(d0)) extra.held = { version: cand.version }; else if (ranAt(d0, doc) === null) extra.prefetched = { version: cand.version }; }
+ const damaged = scan.bad.filter((b) => b.themeId === id).length + new Set([run, cand].filter((l) => l && badSeq.has(l.catalogSequence)).map((l) => l.digest)).size;   
+ if (damaged) extra.damaged = damaged;
+ return Object.assign({ id, state: active ? "active" : own.length || damaged ? (latest ? "update" : "installed") : "available", installedVersion: run ? run.version : null,
+ bytes: bytes || (run ? { raw: run.packages.reduce((n, p) => n + p.rawBytes, 0), compressed: 0 } : { raw: 0, compressed: 0 }), latest, rollback: rollOk }, f ? { failed: f } : null, extra, own.length || damaged ? freed(id, own) : none);
  };
  let catalog = [];
  try { catalog = themeContract && typeof themeContract.catalog === "function" ? themeContract.catalog() || [] : []; } catch (e) {}
@@ -1077,7 +1350,9 @@
  listed.add(entry.id);
  themes.push(view(entry.id, !!(doc && doc.lock && doc.lock.themeId === entry.id), byTheme.get(entry.id) || [], entry.bytes || { raw: 0, compressed: 0 }));
  }
- for (const [themeId, lock] of newest) {
+ const extraIds = new Set(byTheme.keys());
+ for (const b of scan.bad) if (b.themeId) extraIds.add(b.themeId);   
+ for (const themeId of extraIds) {
  if (listed.has(themeId)) continue;
  listed.add(themeId);
  themes.push(view(themeId, !!(doc && doc.lock && doc.lock.themeId === themeId), byTheme.get(themeId) || []));
@@ -1085,7 +1360,8 @@
  const operations = [];
  for (const op of ops.values()) operations.push({ operationId: op.id, themeId: op.themeId, intent: op.intent, stage: op.stage, seq: op.seq, received: op.rcv, total: op.tot, cancellable: op.canc && !op.finished && op.wcId === (wc && wc.id), own: op.wcId === (wc && wc.id), error: op.error });   
  return { ok: true, themes, operations, catalog: top ? { sequence: top.sequence, digest: top.digest, expiresAt: top.cat.expiresAt || null } : null,
- channel: trustOk() ? String(themeTrust.trust.channel || "") : null, diagnostics: { loadedWindows: loaded.size, flights: flights.size, corruptLocks: scan.bad.length, lockRepairs } };
+ channel: trustOk() ? String(themeTrust.trust.channel || "") : null, diagnostics: { loadedWindows: loaded.size, flights: flights.size, healthError: healthUnreadable ? "unreadable" : null, corruptLocks: scan.bad.length, unreadableLocks: scan.bad.filter((b) => b.unreadable).length, lockRepairs, scanError: scan.error || null,
+ corrupt: scan.bad.slice(0, 8).map((b) => ({ name: b.name.slice(0, 12), themeId: b.themeId || null, kind: b.unreadable ? "unreadable" : "corrupt", reason: b.reason || null, full: !!b.full })) } };   
  }
  async function check(req) {
  if (!tidOk(req.themeId)) return fail("invalid_request");
@@ -1094,19 +1370,20 @@
  if (!accepted.ok) return fail(accepted.error);
  if (accepted.replayed) return fail("replayed_catalog");
  if (accepted.expired) return fail("expired_catalog");
- const doc = getDoc(), existing = doc.ok ? pickLock(doc.doc, req.themeId) : null;
+ const doc = getDoc(), scan = scanLocks(), existing = doc.ok ? classify(req.themeId, doc.doc, scan.ok).selected : null;   
+ if (scan.error) return fail("io_error");   
  const theme = accepted.cat.themes.find((x) => plain(x) && x.id === req.themeId);
  if (!theme || !accepted.inst.has(req.themeId)) return existing ? { ok: true, current: existing.version } : fail(accepted.te.get(req.themeId) || "not_installed");
  
 
- return { ok: true, current: existing ? existing.version : null, latest: existing && !newer(theme.version, existing.version) ? null : { version: theme.version, sequence: accepted.sequence } };
+ return { ok: true, current: existing ? existing.version : null, latest: existing && !hasUpdate(theme, accepted.cat, null, existing) ? null : { version: theme.version, sequence: accepted.sequence } };   
  }
  function prepare(req, wc) {
- if (req.protocol !== 1 || !tidOk(req.themeId) || ["apply", "update", "redownload"].indexOf(req.intent) < 0 || !isInt(req.expectedRevision) || req.expectedRevision < 0 || !tokensOk(req.tokens) || (req.lang !== undefined && req.lang !== "zh" && req.lang !== "en")) return invalid();
+ if (req.protocol !== 1 || !tidOk(req.themeId) || ["apply", "update", "redownload"].indexOf(req.intent) < 0 || !isInt(req.expectedRevision) || req.expectedRevision < 0 || !tokensOk(req.tokens) || (req.lang !== undefined && req.lang !== "zh" && req.lang !== "en") || (req.auto !== undefined && typeof req.auto !== "boolean") || (req.auto === true && req.intent !== "update")) return invalid();   
  if (removing.has(req.themeId)) return fail("busy");
  pruneOps();
  for (const op of ops.values()) if (!op.finished && op.wcId === (wc && wc.id)) return fail("busy");
- const op = mkOp(wc, req);
+ const op = mkOp(wc, req); op.auto = req.auto === true;
  ops.set(op.id, op);
  const p = run(op);
  if (typeof scope.track === "function") scope.track(p); else void p;
@@ -1119,12 +1396,15 @@
  async function syncAll() {
  if (synced) return { ok: true, skipped: true };
  const installed = new Map();
- for (const l of locks()) { const c = installed.get(l.themeId); if (!c || l.catalogSequence > c.catalogSequence) installed.set(l.themeId, l); }
- if (!installed.size) { synced = true; return { ok: true, themes: [] }; }
+ const pre = getDoc();   
+ const scan = scanLocks(), byTheme = groupBy(scan.ok);
+ if (pre.ok && pre.doc.lock && !byTheme.has(pre.doc.lock.themeId)) byTheme.set(pre.doc.lock.themeId, []);
+ for (const [t, own] of byTheme) installed.set(t, own);
+ if (!installed.size) return { ok: true, themes: [] };   
  
 
- if (!syncTried && syncCooling()) return { ok: true, skipped: true, backoff: true };
- syncTried = true;
+ if (syncCooling()) return { ok: true, skipped: true, backoff: true };
+ if (healthUnreadable) return { ok: true, skipped: true, healthUnreadable: true };   
  synced = true;   
  const bail = (error) => { synced = false; if (error !== "channel_unconfigured") syncFailed(); return fail(error); };   
  let accepted;
@@ -1134,13 +1414,13 @@
  if (accepted.expired) return bail("expired_catalog");
  const doc = getDoc();   
  const themes = [];
- for (const [themeId, lock] of installed) {
- const active = !!(doc.ok && doc.doc.lock && doc.doc.lock.themeId === themeId), cur = active ? doc.doc.lock : lock;
+ for (const [themeId, own] of installed) {
+ const c = classify(themeId, doc.ok ? doc.doc : null, own), cur = c.selected, active = !!c.active;   
  const th = accepted.cat.themes.find((x) => plain(x) && x.id === themeId);
  let latest = null;
- if (th && accepted.inst.has(themeId) && newer(th.version, cur.version)) {
+ if (th && accepted.inst.has(themeId) && hasUpdate(th, accepted.cat, accepted.byKey, cur)) {
   
- try { const d = ident(mkLock(accepted.cat, accepted.raw, th)); if (!heldNow(d) && !cooling(d)) latest = { version: th.version, sequence: accepted.sequence }; } catch (e) {}
+ try { const d = themeIdent(accepted.cat, th); if (!heldNow(d) && !cooling(d)) latest = { version: th.version, sequence: accepted.sequence }; } catch (e) {}
  }
  themes.push({ themeId, current: cur.version, active, latest });
  }
@@ -1150,11 +1430,11 @@
 
 
  function prefetch(req, wc) {
- if (req.protocol !== 1 || !tidOk(req.themeId) || !isInt(req.expectedRevision) || req.expectedRevision < 0) return invalid();
+ if (req.protocol !== 1 || !tidOk(req.themeId) || !isInt(req.expectedRevision) || req.expectedRevision < 0 || (req.auto !== undefined && typeof req.auto !== "boolean")) return invalid();
  if (removing.has(req.themeId)) return fail("busy");
  for (const op of ops.values()) if (!op.finished && op.wcId === (wc && wc.id)) return fail("busy");
  const op = mkOp(wc, { themeId: req.themeId, intent: "update", expectedRevision: req.expectedRevision, lang: "zh", tokens: { scene: {}, color: {} } });
- op.pf = true;
+ op.pf = true; op.auto = req.auto === true;   
  ops.set(op.id, op);
  const p = run(op);
  if (typeof scope.track === "function") scope.track(p); else void p;
@@ -1174,8 +1454,14 @@
  async function load(req, wc) {
  if (!tidOk(req.themeId) || !tokensOk(req.tokens) || (req.lang !== undefined && req.lang !== "zh" && req.lang !== "en")) return invalid();
  if (removing.has(req.themeId)) return fail("busy");
- const got = getDoc(), lock = pickLock(got.ok ? got.doc : null, req.themeId);
+ const got = getDoc(), active = got.ok && got.doc.lock && got.doc.lock.themeId === req.themeId ? got.doc.lock : null;
+ 
+
+ const scan = active ? null : scanLocks(), c = active ? { active, selected: active } : classify(req.themeId, got.ok ? got.doc : null, scan.ok), lock = c.selected;
+ if (scan && scan.error) return fail("io_error");
  if (!lock) return fail("not_installed");
+ if (!c.active && healthUnreadable) return fail("io_error");   
+ if (!c.active && failedNow(ident(lock))) return fail("init_failed");   
  const v = chain(lock, undefined, !!(got.ok && got.doc.lock && got.doc.lock.digest === lock.digest));
  if (!v.ok) return fail(v.error);
  const instance = rid(16), nonce = rid(16); 
@@ -1183,7 +1469,7 @@
  if (!res || !res.ok) return fail(execFail(res));
   
  if (!wc || (typeof wc.isDestroyed === "function" && wc.isDestroyed())) return fail("unsupported_host");   
- if (!readLock(lock.digest + ".json")) return Object.assign(fail("not_installed"), { instance, nonce });   
+ if (fileState(lP(lock.digest)) === "missing") return Object.assign(fail("not_installed"), { instance, nonce });   
  loaded.set(wc.id, lock);
  return { ok: true, instance, nonce, lockDigest: lock.digest, version: lock.version };
  }
@@ -1203,24 +1489,47 @@
  if (doc.doc.lock && doc.doc.lock.themeId === themeId) return fail("busy");
  for (const op of ops.values()) if (!op.finished && op.themeId === themeId) return fail("busy");
  if (removing.has(themeId)) return fail("busy");
- const victim = locksWith(themeId);
- if (!victim.length) return fail("not_installed");
+ const scan = scanLocks();
+ if (scan.error) return fail("io_error");   
+ const victim = locksWith(themeId, scan.ok), trash = scan.bad.filter((b) => b.themeId === themeId);   
+ if (!victim.length && !trash.length && !(doc.doc.previous && doc.doc.previous.themeId === themeId)) return fail("not_installed");
+ removing.add(themeId);   
+ try {
+ 
+
+ let want = doc.doc.revision;
+ const recheck = (cur) => {
+ if (draining) return fail("unavailable");   
+ if (!cur.ok) return snapErr(cur.error);
+ if (cur.doc.lock && cur.doc.lock.themeId === themeId) return Object.assign(fail("busy"), { snapshot: snap(cur.doc) });
+ for (const op of ops.values()) if (!op.finished && op.themeId === themeId) return fail("busy");
+ if (cur.doc.revision !== want) return Object.assign(fail("revision_conflict"), { snapshot: snap(cur.doc) });
+ return null;
+ };
  if (doc.doc.previous && doc.doc.previous.themeId === themeId && typeof themeStore.prunePrevious === "function") {
- removing.add(themeId);
  let pruned;
  try { pruned = await themeStore.prunePrevious({ protocol: 1, expectedRevision: doc.doc.revision, themeId }); } catch (e) { pruned = fail("io_error"); }
- removing.delete(themeId);
- if (!pruned.ok) { const bad = fail(pruned.error || "io_error"); if (pruned.doc) bad.snapshot = snap(pruned.doc); return bad; }
- if (pruned.changed !== false && pruned.doc) { try { cast(pruned.doc); } catch (e) {} }
+ if (pruned.ok && pruned.changed !== false && pruned.doc) { try { cast(pruned.doc); } catch (e) {} if (isInt(pruned.doc.revision)) want = pruned.doc.revision; }
  doc = getDoc();
+ if (!pruned.ok) { const bad = fail(pruned.error || "io_error"); if (pruned.doc) bad.snapshot = snap(pruned.doc); return bad; }
+ const again = recheck(doc);
+ if (again) return again;
  }
+  
+ const now2 = scanLocks();
+ if (now2.error) return fail("io_error");
+ for (const l of locksWith(themeId, now2.ok)) if (!victim.some((v) => v.digest === l.digest)) victim.push(l);
+ for (const b of now2.bad.filter((x) => x.themeId === themeId)) if (!trash.some((x) => x.name === b.name)) trash.push(b);
  const own = new Set();
  for (const l of victim) for (const p of l.packages) own.add(p.rawSha256);
- removing.add(themeId);
- try {
+ for (const b of trash) for (const d of b.keep) own.add(d);
  for (const l of victim) { try { fs.unlinkSync(lP(l.digest)); } catch (e) { if (!e || e.code !== "ENOENT") return fail(delErr(e)); } }   
+ for (const b of trash) { try { fs.unlinkSync(path.join(assetsRoot, "locks", b.name)); } catch (e) { if (!e || e.code !== "ENOENT") return fail(delErr(e)); } }
  const cur = getDoc();
  const doomed = gc(cur.ok ? cur.doc : null, themeId);
+ 
+
+ healthApply((h) => { let changed = false; for (const table of ["held", "good"]) for (const d of Object.keys(h[table])) if (d.indexOf(themeId + "@") === 0) { delete h[table][d]; changed = true; } return changed ? undefined : false; });
  let freed = 0;
  for (const [name, bytes] of doomed) if (own.has(name)) freed += bytes;
  try { if (cur.ok) cast(cur.doc); } catch (e) {}   
@@ -1232,7 +1541,7 @@
  function healPrevious() {
  if (typeof themeStore.prunePrevious !== "function") return false;
  const got = rawDoc();
- if (!got.ok || !got.doc.previous || fs.existsSync(lP(got.doc.previous.digest))) return false;   
+ if (!got.ok || !got.doc.previous || fileState(lP(got.doc.previous.digest)) !== "missing") return false;   
  try {
  return Promise.resolve(themeStore.prunePrevious({ protocol: 1, expectedRevision: got.doc.revision, themeId: got.doc.previous.themeId })).then((r) => {
  if (r && r.ok && r.changed !== false && r.doc) { try { cast(r.doc); } catch (e) {} }
@@ -1309,17 +1618,23 @@
  if (doc.doc.revision !== req.expectedRevision) return Object.assign(fail("revision_conflict"), { snapshot: snap(doc.doc) });   
   
  if (doc.doc.previous && !readLock(doc.doc.previous.digest + ".json")) {
- const prev = doc.doc.previous;
- if (fs.existsSync(lP(prev.digest))) { if (!restoreLock(prev)) return fail("integrity_failed"); }   
+ const prev = doc.doc.previous, st = fileState(lP(prev.digest));
+ if (st !== "missing") { if (!restoreLock(prev)) return fail("integrity_failed"); }   
  else {
  if (typeof themeStore.prunePrevious === "function") { const pr = await themeStore.prunePrevious({ protocol: 1, expectedRevision: doc.doc.revision, themeId: prev.themeId }); if (pr && pr.ok && pr.changed !== false && pr.doc) { try { cast(pr.doc); } catch (e) {} } }
  return fail("no_previous");
  }
  }
- if (doc.doc.previous && !chain(doc.doc.previous).ok) return fail("integrity_failed");
+ 
+
+ if (doc.doc.previous) { const ch = chain(doc.doc.previous); if (!ch.ok) return fail(ch.error || "integrity_failed"); }
  const res = await themeStore.rollback({ protocol: 1, expectedRevision: req.expectedRevision });
   
  if (res && res.ok && res.doc && res.doc.previous) markHeld(ident(res.doc.previous));
+ 
+
+
+ if (res && res.ok && res.doc && res.doc.lock) markGood(ident(res.doc.lock));
  return wrap(res);
  },
  "theme-load": (req, wc) => load(req, wc),
@@ -1332,6 +1647,7 @@
  async function handleRequest(req, wc) {
  let result;
  try {
+ healthSync(false);   
  const fn = plain(req) && str(req.action) ? ACT[req.action] : null;
  result = fn ? await fn(req, wc) : invalid();
  } catch (e) {
@@ -1347,12 +1663,12 @@
  bootGen.set(wcId, (bootGen.get(wcId) || 0) + 1);
  for (const op of ops.values()) if (!op.finished && op.wcId === wcId) { if (cancel(op)) synced = false; }   
  for (const [token, entry] of Array.from(tTok)) if (entry.wcId === wcId) tTok.delete(token);
- try { const got = getDoc(); gc(got.ok ? got.doc : null); } catch (e) {}
+ if (!draining) try { const got = getDoc(); gc(got.ok ? got.doc : null); } catch (e) {}   
  }
  function sweep() {
  try {
  const cutoff = now() - STAGE_AGE;
- for (const sub of ["locks", "catalog", "objects"]) {   
+ for (const sub of ["locks", "catalog", "objects", "."]) {   
  for (const name of ls(sub)) if (/\.tmp-[0-9a-f]{12}$/.test(name)) { const abs = path.join(assetsRoot, sub, name); try { if (fs.statSync(abs).mtimeMs < cutoff) fs.unlinkSync(abs); } catch (e) {} }
  }
  if (!fs.existsSync(stg()) || flights.size) return;
@@ -1380,7 +1696,10 @@
  } catch (e) {}
  sweep();
  try { void healPrevious(); } catch (e) {}   
- try { const got = getDoc(); gc(got.ok ? got.doc : null); } catch (e) {}
+ 
+
+
+ try { const got = getDoc(), hv = got.ok ? healthRead() : null; if (hv) for (const l of [got.doc.previous, got.doc.lock]) { const d = ident(l); if (d && !hv.good[d]) markRan(d); } gc(got.ok ? got.doc : null); } catch (e) {}
  try {
  const devCfg = devLocalCfg();
  if (devCfg && typeof scope.watch === "function") {

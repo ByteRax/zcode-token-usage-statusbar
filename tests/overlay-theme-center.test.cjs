@@ -244,7 +244,7 @@ test("menu opens with aria state, Escape closes and each item dispatches its act
   root.dispatchEvent("click", items[2]);
   assert.ok(client.requests.some((r) => r.action === "theme-prepare" && r.payload.intent === "redownload"));
   root.dispatchEvent("click", items[3]);
-  client.replyList(listingFixture());   /* 删除前现取目录（#20） */
+  client.replyList(listingFixture({ themes: [{ id: "snowtale", state: "installed", installedVersion: "1.0.0", latest: null, bytes: null, reclaimable: 0, shared: 0 }] }));   /* 删除前现取目录（#20）：主题此刻仍是已安装 */
   root.dispatchEvent("click", items[3]);
   const remove = client.requests.find((r) => r.action === "theme-remove");
   assert.ok(remove, "闲置主题二次确认后删除");
@@ -1130,7 +1130,9 @@ test("重开面板、目录还没回来那一拍：非活动的已装主题不�
   assert.equal(reopened.open(), true);
   assert.equal(stateOf(root2, "snowtale").textContent, "", "目录未回：状态行空");
   assert.equal(root2.querySelector('[data-theme-menu-item="update"]').hidden, true, "目录未回：不出「更新并应用」");
-  client.replyList(themeListing("installed", "1.0.0", null));
+  /* Theme Engine 3.1 R2：检查更新成功后多了一次重列（给关掉的那个面板发的，回执到了也不采信）——这里回最后一条在途的列表请求 */
+  const pendingList = client.requests.filter((r) => r.action === "theme-list" && r.done).at(-1);
+  pendingList.done(themeListing("installed", "1.0.0", null)); pendingList.done = null;
   assert.ok(stateOf(root2, "snowtale").textContent.startsWith("已下载 · 可更新"), "目录回来后沿用记住的检查结果");
   assert.equal(root2.querySelector('[data-theme-menu-item="update"]').hidden, false);
 });
@@ -1599,4 +1601,365 @@ test("Theme Engine 3.1：面板关着时本窗操作走到提交段，重开后�
   assert.equal(stateOf(root, "snowtale").textContent, "正在应用");
   assert.equal(applyBtn(root, "snowtale").disabled, true, "提交段不可点");
   assert.equal(root.querySelector('[data-theme-cancel="snowtale"]').hidden, true, "提交段不可取消");
+});
+
+/* ---------- Theme Engine 3.1 R2：候选状态与选锁同一口径（held／prefetched／damaged） ---------- */
+
+test("Theme Engine 3.1 R2：主动回滚后——状态行说「已回滚至 x · 可手动重试 y」，实际运行版本不被「可更新」盖掉；更新并应用仍是明确重选", () => {
+  const lock = { schema: 1, themeId: "snowtale", version: "1.0.1", hostApi: 1, catalogSequence: 7, catalogDigest: "a".repeat(64), packages: [], digest: "b".repeat(64) };
+  const { root, client, open } = makeFixture({ doc: docV2({ activeThemeId: "snowtale", lock }) });
+  open(listingFixture({ themes: [{ id: "snowtale", state: "active", installedVersion: "1.0.1", latest: { version: "1.1.0", sequence: 8 },
+    held: { version: "1.1.0" }, bytes: null, reclaimable: 0, shared: 0 }] }));
+  assert.equal(stateOf(root, "snowtale").textContent, "已回滚至 1.0.1 · 可手动重试 1.1.0");
+  assert.match(root.querySelector('[data-theme-size="snowtale"]').textContent, /^1\.0\.1/, "版本行是实际在用的 A");
+  assert.equal(errorBox(root, "snowtale").hidden, true, "回滚不是错误：不挂错误行");
+  const item = menuList(root, "snowtale").querySelector('[data-theme-menu-item="update"]');
+  assert.equal(item.hidden, false, "手动重试入口仍在（明确重选才解除回滚）");
+  client.requests.length = 0;
+  root.dispatchEvent("click", item);
+  const req = client.requests.find((r) => r.action === "theme-prepare");
+  assert.ok(req && req.payload.themeId === "snowtale" && req.payload.intent === "update", "更新并应用＝用户明确重选被回滚的版本");
+});
+
+test("Theme Engine 3.1 R2：回滚后已下载未启用——「已跳过 y，可手动重试」，应用按钮用的是 x", () => {
+  const { root, client, open } = makeFixture();
+  open(listingFixture({ themes: [{ id: "snowtale", state: "update", installedVersion: "1.0.1", latest: { version: "1.1.0", sequence: 8 },
+    held: { version: "1.1.0" }, bytes: null, reclaimable: 10, shared: 0 }] }));
+  assert.equal(stateOf(root, "snowtale").textContent, "已跳过 1.1.0，可手动重试");
+  assert.match(root.querySelector('[data-theme-size="snowtale"]').textContent, /^1\.0\.1/);
+  assert.equal(applyBtn(root, "snowtale").textContent, "应用");
+  client.requests.length = 0;
+  root.dispatchEvent("click", applyBtn(root, "snowtale"));
+  const req = client.requests.find((r) => r.action === "theme-prepare");
+  assert.ok(req && req.payload.intent === "apply", "普通应用：主进程按选锁口径用 A（不选回被回滚的 B）");
+});
+
+test("Theme Engine 3.1 R2：预下载候选——「使用中 · y 已下载，可应用」，在用版本仍是 x；候选不报成失败", () => {
+  const lock = { schema: 1, themeId: "snowtale", version: "1.0.1", hostApi: 1, catalogSequence: 7, catalogDigest: "a".repeat(64), packages: [], digest: "b".repeat(64) };
+  const { root, open } = makeFixture({ doc: docV2({ activeThemeId: "snowtale", lock }) });
+  open(listingFixture({ themes: [{ id: "snowtale", state: "active", installedVersion: "1.0.1", latest: { version: "1.1.0", sequence: 8 },
+    prefetched: { version: "1.1.0" }, bytes: null, reclaimable: 0, shared: 0 }] }));
+  assert.equal(stateOf(root, "snowtale").textContent, "使用中 · 1.1.0 已下载，可应用");
+  assert.match(root.querySelector('[data-theme-size="snowtale"]').textContent, /^1\.0\.1/, "实际运行版本是 A，不是预下载的 B");
+  assert.equal(errorBox(root, "snowtale").hidden, true, "预下载不是失败");
+  assert.equal(menuList(root, "snowtale").querySelector('[data-theme-menu-item="update"]').hidden, false, "可应用：更新并应用在");
+});
+
+test("Theme Engine 3.1 R2：只剩坏锁的主题——状态行「资源损坏，可校验并修复」，错误区给修复入口（redownload），删除可用", () => {
+  const { root, client, open } = makeFixture();
+  open(listingFixture({ themes: [{ id: "snowtale", state: "installed", installedVersion: null, latest: null, damaged: 1, bytes: null, reclaimable: 10, shared: 0 }] }));
+  assert.equal(stateOf(root, "snowtale").textContent, "资源损坏，可校验并修复");
+  const box = errorBox(root, "snowtale");
+  assert.equal(box.hidden, false);
+  assert.match(box.textContent, /部分资源损坏，可校验并修复。/);
+  const repair = box.querySelector("[data-theme-error-retry]");
+  assert.equal(repair.textContent, "校验并修复");
+  assert.equal(menuList(root, "snowtale").querySelector('[data-theme-menu-item="remove"]').hidden, false, "可确认归属的损坏主题能卸载");
+  client.requests.length = 0;
+  root.dispatchEvent("click", repair);
+  assert.ok(client.requests.some((r) => r.action === "theme-prepare" && r.payload.themeId === "snowtale" && r.payload.intent === "redownload"));
+});
+
+test("Theme Engine 3.1 R2：好锁与坏锁并存——状态行照常说在用／已下载，错误区另说明资源损坏", () => {
+  const lock = { schema: 1, themeId: "snowtale", version: "1.0.1", hostApi: 1, catalogSequence: 7, catalogDigest: "a".repeat(64), packages: [], digest: "b".repeat(64) };
+  const { root, open } = makeFixture({ doc: docV2({ activeThemeId: "snowtale", lock }) });
+  open(listingFixture({ themes: [{ id: "snowtale", state: "active", installedVersion: "1.0.1", latest: null, damaged: 1, bytes: null, reclaimable: 0, shared: 0 }] }));
+  assert.equal(stateOf(root, "snowtale").textContent, "使用中");
+  assert.match(errorBox(root, "snowtale").textContent, /部分资源损坏，可校验并修复。/);
+});
+
+test("Theme Engine 3.1 R2：盘上只剩判失败的版本——错误区说初始化失败并给重试，重试走 apply（出手应用＝明确重试）", () => {
+  const { root, client, open } = makeFixture();
+  open(listingFixture({ themes: [{ id: "snowtale", state: "installed", installedVersion: "1.0.1", latest: null,
+    failed: { error: "init_failed", count: 2, version: "1.0.1" }, bytes: null, reclaimable: 10, shared: 0 }] }));
+  const box = errorBox(root, "snowtale");
+  assert.equal(box.hidden, false);
+  assert.match(box.textContent, /场景初始化失败。/, "没有可继续使用的旧版本：不说「继续使用 x」");
+  client.requests.length = 0;
+  root.dispatchEvent("click", box.querySelector("[data-theme-error-retry]"));
+  const req = client.requests.find((r) => r.action === "theme-prepare");
+  assert.ok(req && req.payload.intent === "update", "重试走更新（主进程对最新候选再试运行）");
+});
+
+/* ---------- Theme Engine 3.1 R2：在途守卫、按错误码给入口、取消反馈、检查后重列（审计 06 处置） ---------- */
+
+function r2Center(client, root, session) { return globalThis.__themeCenterCtx.zuThemeCreateCenter({ root, client, L: (zh) => zh, session, navigate() {} }); }
+
+test("R2：确认删除发出后——状态行「正在卸载…」、按钮与菜单禁用、不重复发；回执后恢复", () => {
+  const { root, client, open } = makeFixture();
+  open(listingFixture({ themes: [{ id: "snowtale", state: "installed", installedVersion: "1.0.1", latest: null, bytes: null, reclaimable: 10, shared: 0 }] }));
+  const items = menuList(root, "snowtale").querySelectorAll("[data-theme-menu-item]");
+  root.dispatchEvent("click", items[3]);   // 删除 → 确认删除
+  client.replyList(listingFixture({ themes: [{ id: "snowtale", state: "installed", installedVersion: "1.0.1", latest: null, bytes: null, reclaimable: 10, shared: 0 }] }));   /* 删除前现取目录 */
+  assert.equal(items[3].textContent, "确认删除");
+  client.requests.length = 0;
+  root.dispatchEvent("click", items[3]);   // 确认
+  assert.equal(stateOf(root, "snowtale").textContent, "正在卸载…");
+  assert.equal(applyBtn(root, "snowtale").disabled, true, "卸载在途：应用按钮禁用");
+  assert.equal(menuBtn(root, "snowtale").disabled, true, "菜单禁用");
+  root.dispatchEvent("click", items[3]);
+  root.dispatchEvent("click", applyBtn(root, "snowtale"));
+  assert.equal(client.requests.filter((r) => r.action === "theme-remove").length, 1, "不重复发");
+  assert.equal(client.requests.filter((r) => r.action === "theme-prepare").length, 0);
+  client.requests.find((r) => r.action === "theme-remove").done({ ok: true, freed: 10 }); client.requests.find((r) => r.action === "theme-remove").done = null;
+  client.replyList(listingFixture());
+  assert.equal(stateOf(root, "snowtale").textContent, "", "卸载完成：目录回来说它已卸载");
+});
+
+test("R2：回滚在途——快照到达、新实例起跑之前这一段按钮不再可点，只发一条 theme-rollback", () => {
+  const active = docV2({ revision: 4, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.0.0", digest: "d2" }, previous: { themeId: "snowtale", version: "0.9.0", digest: "d1" }, settings: { snowtale: {} } });
+  const { root, client, open } = makeFixture({ doc: active, sessionStatus: { state: "failed", lastFault: { themeId: "snowtale", code: "gpu_context" } } });
+  open(themeListing("active", "1.0.0", null));
+  const rollback = root.querySelector('[data-theme-card="snowtale"] [data-theme-error-retry]');
+  assert.equal(rollback.textContent, "回滚");
+  root.dispatchEvent("click", rollback);
+  assert.equal(stateOf(root, "snowtale").textContent, "正在回滚…");
+  assert.equal(rollback.hidden, true, "在途：错误行的按钮收起");
+  root.dispatchEvent("click", rollback);
+  assert.equal(client.requests.filter((r) => r.action === "theme-rollback").length, 1, "只发一条");
+});
+
+test("R2：点「取消」立即反馈——状态行「正在取消…」、取消按钮收起，终态前不重复发；终态后恢复", () => {
+  const { root, client, open } = makeFixture();
+  open(listingFixture({ themes: [{ id: "snowtale", state: "installed", installedVersion: "1.0.1", latest: { version: "1.1.0", sequence: 8 }, bytes: null, reclaimable: 10, shared: 0 }] }));
+  client.emit({ type: "progress", operationId: "op-c", themeId: "snowtale", intent: "update", seq: 2, stage: "download", received: 10, total: 100, cancellable: true });
+  const cancel = root.querySelector('[data-theme-cancel="snowtale"]');
+  assert.equal(cancel.hidden, false, "下载中：取消按钮在");
+  assert.equal(stateOf(root, "snowtale").textContent, "下载中 10%");
+  client.requests.length = 0;
+  root.dispatchEvent("click", cancel);
+  assert.equal(stateOf(root, "snowtale").textContent, "正在取消…");
+  assert.equal(cancel.hidden, true, "点了就收起");
+  root.dispatchEvent("click", cancel);
+  assert.equal(client.requests.filter((r) => r.action === "theme-cancel" && r.payload.operationId === "op-c").length, 1, "终态前不重复发");
+  client.emit({ type: "progress", operationId: "op-c", themeId: "snowtale", intent: "update", seq: 3, stage: "cancelled" });
+  client.replyList(listingFixture({ themes: [{ id: "snowtale", state: "installed", installedVersion: "1.0.1", latest: { version: "1.1.0", sequence: 8 }, bytes: null, reclaimable: 10, shared: 0 }], operations: [] }));
+  assert.equal(stateOf(root, "snowtale").textContent, "已下载 · 可更新至 1.1.0", "取消后回到常态");
+});
+
+test("R2：实载失败按错误码给入口——资源损坏→「校验并修复」；窗口一时没空→「重试载入」；包运行出错→照旧回滚", () => {
+  const active = docV2({ revision: 4, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.0.0", digest: "d2" }, previous: { themeId: "snowtale", version: "0.9.0", digest: "d1" }, settings: { snowtale: {} } });
+  const damaged = makeFixture({ doc: active, sessionStatus: { state: "failed", lastFault: { themeId: "snowtale", code: "integrity_failed" } } });
+  damaged.open(themeListing("active", "1.0.0", null));
+  assert.match(errorBox(damaged.root, "snowtale").textContent, /场景资源损坏，可校验并修复。/);
+  const repair = damaged.root.querySelector('[data-theme-card="snowtale"] [data-theme-error-retry]');
+  assert.equal(repair.textContent, "校验并修复");
+  damaged.root.dispatchEvent("click", repair);
+  assert.ok(damaged.client.requests.some((r) => r.action === "theme-prepare" && r.payload.intent === "redownload"), "不引导去回滚一个没出错的上一版");
+  /* 瞬态：重试载入走会话的 retry() */
+  let retried = 0;
+  const client = clientStub(active);
+  const root2 = dom.panelFromHtml(ctx.zuThemeCenterHtml((zh) => zh, "pane-r2"));
+  const session = { statistics: null, status: () => ({ state: "failed", lastFault: { themeId: "snowtale", code: "window_busy" } }), openSettings() {}, closeSettings() {}, applySettingsEdit() {}, retry() { retried++; return true; } };
+  const center = r2Center(client, root2, session);
+  assert.equal(center.open(), true);
+  client.replyList(themeListing("active", "1.0.0", null));
+  assert.match(errorBox(root2, "snowtale").textContent, /场景暂时没能载入，可以重试。/);
+  const reload = root2.querySelector('[data-theme-card="snowtale"] [data-theme-error-retry]');
+  assert.equal(reload.textContent, "重试载入");
+  root2.dispatchEvent("click", reload);
+  assert.equal(retried, 1, "走会话的重试载入");
+  assert.equal(client.requests.filter((r) => r.action === "theme-rollback" || r.action === "theme-prepare").length, 0, "不乱发别的动作");
+  center.close();
+  /* 包运行出错（gpu_context）：照旧给回滚 */
+  const faulted = makeFixture({ doc: active, sessionStatus: { state: "failed", lastFault: { themeId: "snowtale", code: "gpu_context" } } });
+  faulted.open(themeListing("active", "1.0.0", null));
+  assert.equal(faulted.root.querySelector('[data-theme-card="snowtale"] [data-theme-error-retry]').textContent, "回滚");
+});
+
+test("R2：不在用的主题更新失败——不说「继续使用」，说「已安装的 x 仍可应用」；在用的版本自己失败才说初始化失败", () => {
+  const { root, open } = makeFixture();
+  open(listingFixture({ themes: [{ id: "snowtale", state: "update", installedVersion: "1.0.1", latest: { version: "1.1.0", sequence: 8 }, failed: { error: "init_failed", count: 1, version: "1.1.0" }, bytes: null, reclaimable: 10, shared: 0 }] }));
+  assert.match(errorBox(root, "snowtale").textContent, /更新失败，已安装的 1\.0\.1 仍可应用。/);
+  const second = makeFixture();
+  second.open(listingFixture({ themes: [{ id: "snowtale", state: "installed", installedVersion: "1.0.1", latest: null, failed: { error: "init_failed", count: 2, version: "1.0.1" }, bytes: null, reclaimable: 10, shared: 0 }] }));
+  assert.match(errorBox(second.root, "snowtale").textContent, /场景初始化失败。/, "失败的就是这把锁本身：不说它仍可应用");
+});
+
+test("R2：检查更新后重列——状态行的「可更新至」跟着新目录走", () => {
+  const { root, client, open } = makeFixture();
+  open(themeListing("installed", "1.0.0", { version: "1.1.0", sequence: 3 }));
+  assert.match(stateOf(root, "snowtale").textContent, /可更新至 1\.1\.0/, "前置");
+  const before = client.requests.filter((r) => r.action === "theme-list").length;
+  root.dispatchEvent("click", menuBtn(root, "snowtale"));
+  root.dispatchEvent("click", menuList(root, "snowtale").querySelector('[data-theme-menu-item="check"]'));
+  const check = client.requests.filter((r) => r.action === "theme-check").at(-1);
+  check.done({ ok: true, current: "1.0.0", latest: { version: "1.2.0", sequence: 5 } }); check.done = null;
+  const lists = client.requests.filter((r) => r.action === "theme-list");
+  assert.equal(lists.length, before + 1, "检查成功后发起一次重列");
+  const pending = lists.at(-1);
+  pending.done(themeListing("installed", "1.0.0", { version: "1.2.0", sequence: 5 })); pending.done = null;
+  assert.match(stateOf(root, "snowtale").textContent, /可更新至 1\.2\.0/, "跟着新目录走");
+});
+
+test("Theme Engine 3.1 R2（审查修复）：「校验并修复」能修到的只有回滚过的版本——错误区说明「没有替你切换」，不带按钮（rolled_back）", () => {
+  const { root, client, open } = makeFixture();
+  open(listingFixture({ themes: [{ id: "snowtale", state: "active", installedVersion: "1.0.1", latest: null, bytes: null, reclaimable: 0, shared: 0 }] }));
+  client.publish(docV2({ revision: 2, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.0.1", digest: "d1" }, settings: { snowtale: {} } }));
+  client.requests.filter((r) => r.action === "theme-prepare").forEach((r) => { r.done = null; });
+  client.emit({ type: "progress", operationId: "op-r", themeId: "snowtale", intent: "redownload", seq: 4, stage: "failed", error: "rolled_back" });
+  const row = root.querySelector('[data-theme-error="snowtale"]');
+  assert.equal(row.hidden, false);
+  assert.match(row.textContent, /能修复到的只有你回滚过的版本，没有替你切换/);
+  assert.doesNotMatch(row.textContent, /rolled_back/, "收录的错误码不露内部码");
+  const retry = row.querySelector('[data-theme-error-retry]');
+  assert.equal(retry.getAttribute("data-theme-error-action"), "none", "说明即可：没有可执行的动作");
+  assert.equal(retry.hidden, true, "按钮收起");
+  assert.equal(stateOf(root, "snowtale").textContent, "使用中", "在用版本不变");
+});
+
+test("卸载失败（排水期 unavailable、io_error）：错误行的「重试」回到「确认删除」——不当成应用去发 theme-prepare，也不直接再删（收口审查）", () => {
+  const theme = { id: "snowtale", state: "installed", installedVersion: "1.0.0", bytes: { raw: 1434823, compressed: 312109 }, reclaimable: 1434823, shared: false, latest: null };
+  for (const code of ["unavailable", "io_error"]) {
+    const cur = makeFixture();
+    cur.open(listingFixture({ themes: [theme] }));
+    const entry = cur.root.querySelector('[data-theme-menu-item="remove"]');
+    cur.root.dispatchEvent("click", menuBtn(cur.root, "snowtale"));
+    cur.root.dispatchEvent("click", entry);
+    cur.client.replyList(listingFixture({ themes: [theme] }));
+    assert.match(stateOf(cur.root, "snowtale").textContent, /^确认删除/, "前提：进入了确认态");
+    cur.root.dispatchEvent("click", entry);
+    const remove = cur.client.requests.find((r) => r.action === "theme-remove" && r.done);
+    assert.ok(remove, "确认后发 theme-remove");
+    remove.done({ ok: false, error: code });
+    const row = errorBox(cur.root, "snowtale");
+    assert.equal(row.hidden, false, "卸载失败落在被删主题的卡片上（" + code + "）");
+    cur.client.requests.length = 0;
+    cur.root.dispatchEvent("click", row.querySelector('[data-theme-error-retry]'));
+    assert.equal(cur.client.requests.find((r) => r.action === "theme-prepare"), undefined, "「重试」不当成应用（" + code + "）");
+    assert.equal(cur.client.requests.find((r) => r.action === "theme-remove"), undefined, "也不绕过确认直接再删（" + code + "）");
+    assert.equal(errorBox(cur.root, "snowtale").hidden, true, "重试后错误行收起（" + code + "）");
+    cur.client.replyList(listingFixture({ themes: [theme] }));
+    assert.match(stateOf(cur.root, "snowtale").textContent, /^确认删除/, "回到确认态（" + code + "）");
+    cur.root.dispatchEvent("click", entry);
+    assert.ok(cur.client.requests.find((r) => r.action === "theme-remove"), "再点确认才重发 theme-remove（" + code + "）");
+    cur.center.close();
+  }
+});
+
+test("卸载回执说主题已不在（别的窗口抢先删了）：重试不卡在「确认删除」——新清单里主题已不在，退出确认态", () => {
+  const theme = { id: "snowtale", state: "installed", installedVersion: "1.0.0", bytes: { raw: 1434823, compressed: 312109 }, reclaimable: 1434823, shared: false, latest: null };
+  const { root, client, open } = makeFixture();
+  open(listingFixture({ themes: [theme] }));
+  const entry = root.querySelector('[data-theme-menu-item="remove"]');
+  root.dispatchEvent("click", menuBtn(root, "snowtale"));
+  root.dispatchEvent("click", entry);
+  client.replyList(listingFixture({ themes: [theme] }));
+  root.dispatchEvent("click", entry);
+  const remove = client.requests.find((r) => r.action === "theme-remove" && r.done);
+  assert.ok(remove, "确认后发 theme-remove");
+  remove.done({ ok: false, error: "not_installed" });
+  const row = errorBox(root, "snowtale");
+  assert.equal(row.hidden, false, "回执落在被删主题的卡片上");
+  client.requests.length = 0;
+  root.dispatchEvent("click", row.querySelector('[data-theme-error-retry]'));
+  client.replyList(listingFixture({ themes: [Object.assign({}, theme, { state: "available", installedVersion: null, reclaimable: 0 }) ] }));
+  assert.doesNotMatch(stateOf(root, "snowtale").textContent, /确认删除|正在准备删除/, "主题已不在：不进确认态");
+  assert.equal(entry.hidden, true, "未安装的主题不显示删除");
+  assert.equal(client.requests.find((r) => r.action === "theme-remove"), undefined, "没什么可删：不再发 theme-remove");
+  assert.equal(client.requests.find((r) => r.action === "theme-prepare"), undefined, "也不当成应用去重装");
+});
+
+test("卸载失败后重试时新清单已把主题刷成「未安装」（别的窗口抢先删了）：不进确认态、不发任何请求", () => {
+  const theme = { id: "snowtale", state: "installed", installedVersion: "1.0.0", bytes: { raw: 1434823, compressed: 312109 }, reclaimable: 1434823, shared: false, latest: null };
+  const gone = Object.assign({}, theme, { state: "available", installedVersion: null, reclaimable: 0 });
+  const { root, client, open } = makeFixture();
+  open(listingFixture({ themes: [theme] }));
+  const entry = root.querySelector('[data-theme-menu-item="remove"]');
+  root.dispatchEvent("click", menuBtn(root, "snowtale"));
+  root.dispatchEvent("click", entry);
+  client.replyList(listingFixture({ themes: [theme] }));
+  root.dispatchEvent("click", entry);
+  const remove = client.requests.find((r) => r.action === "theme-remove" && r.done);
+  assert.ok(remove, "确认后发 theme-remove");
+  remove.done({ ok: false, error: "unavailable" });
+  client.replyList(listingFixture({ themes: [gone] }));   // 卸载回执之后的那次重列：主题已是「未安装」
+  const row = errorBox(root, "snowtale");
+  assert.equal(row.hidden, false, "失败仍落在卡片上");
+  client.requests.length = 0;
+  root.dispatchEvent("click", row.querySelector('[data-theme-error-retry]'));
+  assert.equal(client.requests.length, 0, "主题已不在：没什么可删，不进确认态、不再取清单");
+  assert.equal(row.hidden, true, "错误行收起");
+  assert.doesNotMatch(stateOf(root, "snowtale").textContent, /确认删除|正在准备删除/);
+});
+
+test("回滚请求在途：同主题别的操作的终态事件不提前清掉在途标记——状态行仍是「正在回滚…」，也不重复发 theme-rollback（收口审查）", () => {
+  const active = docV2({ revision: 4, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.0.0", digest: "d2" }, previous: { themeId: "snowtale", version: "1.0.1", digest: "d1" }, settings: { snowtale: {} } });
+  const { root, client, open } = makeFixture({ doc: active, sessionStatus: { state: "failed", lastFault: { themeId: "snowtale", code: "gpu_context" } } });
+  open();
+  root.dispatchEvent("click", root.querySelector('[data-theme-card="snowtale"] [data-theme-error-retry]'));
+  assert.equal(stateOf(root, "snowtale").textContent, "正在回滚…");
+  client.emit({ type: "progress", operationId: "op-other-window", themeId: "snowtale", intent: "update", seq: 9, stage: "done" });   /* 别的窗口对同一主题的操作先收尾 */
+  assert.equal(stateOf(root, "snowtale").textContent, "正在回滚…", "回滚请求还没回来：仍显示在途");
+  root.dispatchEvent("click", root.querySelector('[data-theme-card="snowtale"] [data-theme-error-retry]'));
+  assert.equal(client.requests.filter((r) => r.action === "theme-rollback").length, 1, "在途期间不重复发");
+});
+
+test("取消请求被主进程拒收：撤掉「正在取消…」标记，取消按钮回来、终态前还能再点", () => {
+  const { root, client, open } = makeFixture();
+  open(listingFixture({ operations: [{ operationId: "op-1", themeId: "snowtale", intent: "apply", stage: "download", received: 40, total: 100, cancellable: true }] }));
+  const cancel = () => root.querySelector('[data-theme-cancel="snowtale"]');
+  assert.equal(cancel().hidden, false, "前提：有可取消的在途操作");
+  root.dispatchEvent("click", cancel());
+  assert.equal(stateOf(root, "snowtale").textContent, "正在取消…");
+  assert.equal(cancel().hidden, true, "点了立即反馈：按钮收起");
+  client.requests.filter((r) => r.action === "theme-cancel").pop().done({ ok: false, error: "unknown_operation" });   /* 回执丢了、操作其实已结束，或排水期拒收 */
+  assert.doesNotMatch(stateOf(root, "snowtale").textContent, /正在取消/, "「正在取消…」撤掉");
+  assert.equal(cancel().hidden, false, "取消按钮回来");
+  root.dispatchEvent("click", cancel());
+  assert.equal(client.requests.filter((r) => r.action === "theme-cancel").length, 2, "终态前还能再点");
+});
+
+test("回滚失败后的「重试」仍是回滚（theme-rollback），不当成应用去重放当前版本", () => {
+  const active = docV2({ revision: 4, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.0.0", digest: "d2" }, previous: { themeId: "snowtale", version: "1.0.1", digest: "d1" }, settings: { snowtale: {} } });
+  const { root, client, open } = makeFixture({ doc: active, sessionStatus: { state: "failed", lastFault: { themeId: "snowtale", code: "gpu_context" } } });
+  open();
+  const retry = () => root.querySelector('[data-theme-card="snowtale"] [data-theme-error-retry]');
+  root.dispatchEvent("click", retry());
+  client.requests.find((r) => r.action === "theme-rollback").done({ ok: false, error: "io_error" });   /* 上一个锁的对象此刻读不出（规格 §17.11） */
+  assert.equal(retry().textContent, "重试", "回滚失败进错误区，给「重试」");
+  client.requests.length = 0;
+  root.dispatchEvent("click", retry());
+  assert.equal(client.requests.filter((r) => r.action === "theme-rollback").length, 1, "重试仍走 theme-rollback");
+  assert.equal(client.requests.some((r) => r.action === "theme-prepare"), false, "不发 theme-prepare");
+  assert.equal(client.applies.length, 0, "不重新应用出错的当前版本");
+});
+
+test("回滚在途时不进入删除确认：⋯ 菜单的「删除」点了不切回默认、不发请求", () => {
+  const active = docV2({ revision: 4, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.0.0", digest: "d2" }, previous: { themeId: "snowtale", version: "1.0.1", digest: "d1" }, settings: { snowtale: {} } });
+  const { root, client, open } = makeFixture({ doc: active, sessionStatus: { state: "failed", lastFault: { themeId: "snowtale", code: "gpu_context" } } });
+  const theme = { id: "snowtale", state: "installed", installedVersion: "1.0.0", bytes: { raw: 1434823, compressed: 312109 }, reclaimable: 1434823, shared: false, latest: null };
+  open(listingFixture({ themes: [theme] }));
+  root.dispatchEvent("click", root.querySelector('[data-theme-card="snowtale"] [data-theme-error-retry]'));   /* 回滚在途 */
+  assert.equal(stateOf(root, "snowtale").textContent, "正在回滚…");
+  client.requests.length = 0; client.applies.length = 0;
+  root.dispatchEvent("click", menuBtn(root, "snowtale"));
+  root.dispatchEvent("click", root.querySelector('[data-theme-menu-item="remove"]'));
+  assert.equal(client.requests.length, 0, "不发任何请求");
+  assert.equal(client.applies.length, 0, "不切回默认");
+  assert.doesNotMatch(stateOf(root, "snowtale").textContent, /确认删除|切回默认|准备删除/, "不进入删除确认");
+});
+
+test("主题有在途操作时不切到「资源损坏」视图：操作收尾后才说明并给「校验并修复」", () => {
+  const { root, client, open } = makeFixture();
+  const theme = { id: "snowtale", state: "installed", installedVersion: "1.0.0", bytes: { raw: 1434823, compressed: 312109 }, reclaimable: 1434823, shared: false, latest: null, damaged: 1 };
+  open(listingFixture({ themes: [theme], operations: [{ operationId: "op-1", themeId: "snowtale", intent: "update", stage: "download", received: 40, total: 100, cancellable: true }] }));
+  assert.equal(errorBox(root, "snowtale").hidden, true, "操作在途：不显示资源损坏视图");
+  client.emit({ type: "progress", operationId: "op-1", themeId: "snowtale", intent: "update", seq: 9, stage: "done" });
+  assert.equal(errorBox(root, "snowtale").hidden, false, "操作收尾后显示");
+  assert.match(errorBox(root, "snowtale").textContent, /资源损坏/);
+});
+
+test("回滚回「配置已被其他窗口修改」后点「刷新」：清掉这条错误，会话故障的「回滚」入口回来", () => {
+  const active = docV2({ revision: 4, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.0.0", digest: "d2" }, previous: { themeId: "snowtale", version: "1.0.1", digest: "d1" }, settings: { snowtale: {} } });
+  const { root, client, open } = makeFixture({ doc: active, sessionStatus: { state: "failed", lastFault: { themeId: "snowtale", code: "gpu_context" } } });
+  open();
+  const retry = () => root.querySelector('[data-theme-card="snowtale"] [data-theme-error-retry]');
+  root.dispatchEvent("click", retry());   /* 回滚在途 */
+  client.requests.find((r) => r.action === "theme-rollback").done({ ok: false, error: "revision_conflict" });   /* 在途的这一瞬别的窗口改了配置 */
+  assert.match(errorBox(root, "snowtale").textContent, /其他窗口修改/);
+  assert.equal(retry().textContent, "刷新");
+  root.dispatchEvent("click", retry());
+  assert.doesNotMatch(errorBox(root, "snowtale").textContent, /其他窗口修改/, "刷新后这条错误清掉");
+  assert.equal(retry().textContent, "回滚", "会话故障的回滚入口回来，不用关面板重开");
 });
