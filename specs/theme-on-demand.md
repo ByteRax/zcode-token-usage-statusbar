@@ -380,7 +380,7 @@ var ZU_THEME_CATALOG = [
 
 保持现网签名与返回形状：`{ verified, mobile, covered, modal, viewKind, external, appearance, reduceMotion, busy, capabilities, channels }`；
 失败时 `{ verified: false }`。`verified` 要求：非移动端、页面可见、工作区根／壳／会话帧可见、自身与祖先无 inert／aria-hidden（唯一例外见下）、无可见模态遮挡（例外：遮挡候选落在 Radix 弹层壳 `[data-radix-popper-content-wrapper]` 内不算——宿主模型面板是 Popover 内容，默认 `role="dialog"`，命中清单会让 covered 挂起把画布藏掉＝主题消失，2026-12-24 真机 CDP 实证；壳内 alertdialog／aria-modal 同规则；真对话框直挂 body、不在壳里，照常算遮挡）。
-**锚定弹层豁免（四处同一条判据，改一处必改全部：SnowTale 网关与 reader 的 `visible()`、FrostRink 网关与 `zuFrostRinkFindComposer`；`tests/overlay-theme-gate.test.cjs` 静态看守）**：宿主「选择模型」＝Popover `modal:true`，打开期间 aria-hidden 包的 `hideOthers` 给弹层以外的节点挂 `aria-hidden="true"`，并给自己处理过的节点加标记 `data-aria-hidden="true"`（撤销时一并移除）。只豁免「带这个标记」的 `aria-hidden` 祖先，且须有弹层壳在文档里（不要求壳可见：referenceHidden 时壳是 `visibility:hidden` 而 hideOthers 仍生效）；不带标记的 `aria-hidden`（宿主自己藏起来的视图）与 `inert`（真模态对话框）照旧算隐藏；被豁免的命中之外若还有更远的命中（例如 `inert`），继续往上判。2026-12-24 真机：被标的是输入壳与芯片的祖先（时间线根本身不被标），reader 不豁免则雪檐、芯片帽、地面整块退化成 dock 边条。
+**锚定弹层豁免（四处同一条判据，改一处必改全部：SnowTale 网关与 reader 的 `visible()`、FrostRink 网关与 `zuFrostRinkFindComposer`；`tests/overlay-theme-gate.test.cjs` 静态看守）**：宿主「选择模型」＝Popover `modal:true`，打开期间 aria-hidden 包的 `hideOthers` 给弹层以外的节点挂 `aria-hidden="true"`，并给自己处理过的节点加标记 `data-aria-hidden="true"`（撤销时一并移除）。只豁免「带这个标记」的 `aria-hidden` 祖先，且须有弹层壳在文档里（不要求壳可见：referenceHidden 时壳是 `visibility:hidden` 而 hideOthers 仍生效）；不带标记的 `aria-hidden`（宿主自己藏起来的视图）与 `inert`（真模态对话框）照旧算隐藏；被豁免的命中之外若还有更远的命中（例如 `inert`），继续往上判。2026-12-24 真机：被标的是输入壳与芯片的祖先（时间线根本身不被标），reader 不豁免则雪檐、芯片帽、地面整块退化成 dock 边条。已知残余：弹层期间宿主原本就 `aria-hidden` 的祖先也会带标记而被一并豁免（撤销后恢复；只在它有非零几何时才生效）。
 与现网的唯一差异是能力名泛化：`capabilities = ["dom", "canvas2d"]`＋有 `AudioContext` 时加 `"audio"`（雪专属能力词由包侧在 resolve 时并入）。
 `zuThemeExternalState(doc, win)` 保持现签名与返回值；`zuThemeClipLeavesArea` 是宿主读取专用，留在包的 `05-host.js`，不进网关。
 该文件只含这两个函数，不得引用任何插件闭包名或雪专属词汇；Core 侧用小包装取 `ok = verified && external !== "possible_conflict"` 做下载前能力检查。
@@ -647,7 +647,7 @@ requested(doc) ──► loading ──► ready ──► suspended ──► r
 - `theme-list.operations[i]` 带 `own`（是否本窗口发起）：面板只采纳本窗口的失败记录，且每条只采纳一次（主进程把失败记录留 60 秒，重试成功后不随重列复活）。
 - `theme-remove` 顺序：复核 revision 与引用（活动主题、本主题在途操作、另一窗口正在删→`busy`）→ `prunePrevious` 事务 → **事务之后复查**（R2：主题已是活动主题、本主题有了新的在途操作、修订号不是事务回来的那一个——都不删；守卫覆盖全程；归属可确认的坏锁一并清走，只剩坏锁的主题也能卸载，§17.6）→ 逐个删锁（等事务期间锁已被别的窗口的 GC 删掉＝已删，照常收尾）→ GC（`freed`＝本次实际删掉、且属于该主题锁引用的对象字节数）→ 广播。任何一步之后进程异常退出，盘上都是自洽状态（配置先落盘；删到一半的主题仍是「已安装未启用」，再点一次删除即完成）。删除期间别的窗口对该主题的 `prepare`／`prefetch`／`load` 回 `busy`。
 - 只有活动锁的文件丢了才按内存锁重建（崩溃丢文件的自愈）；`previous`／别的锁文件缺失＝主题已被删除，不复活——回滚遇 `previous` 文件读不出时：文件还在（半截／被改）先按文档里的锁重建再回滚（重建不了回 `integrity_failed`，不清回滚指针）；文件确实不在才有事务就清掉 `previous` 并回 `no_previous`，旧 store 下失败关闭、不写回锁文件。域启动时 `healPrevious()`：`previous` 指向的锁文件已不在盘上（旧版本卸载留下的悬空引用）即用事务清掉（文件还在哪怕半截，交给扫描重建，不清）；旧 store（未完全重启）没有这一步时 `previous` 原样保留、回滚照旧失败关闭。
-- 主题存储族 `theme-store.cjs`、`theme-contract.cjs`、`theme-json.cjs`、`theme-store-worker.py` 是冷文件：引导层 `inject-main.cjs` 启动时一次性 `require` 成 `themeServices`，域换代不重载——改它们要完全重启才生效，域文件里对 store 的新方法做能力探测降级（`docs/rules/install-release.md` §8 的冷文件清单受文档字节上限约束，未展开）。
+- 主题存储族 `theme-store.cjs`、`theme-contract.cjs`、`theme-json.cjs`、`theme-store-worker.py` 是冷文件：引导层 `inject-main.cjs` 启动时一次性 `require` 成 `themeServices`，域换代不重载——改它们要完全重启才生效，域文件里对 store 的新方法做能力探测降级（`docs/rules/install-release.md` §8 的冷文件清单以 `theme-*.cjs` 概括）。
 - GC 触发：成功换锁后延迟 30 秒（空闲账定时器，合并调度；排水期被撤掉的在 `resume()` 后补排）、正常卸载后、窗口销毁／导航、域启动、空间预检不过时先安全回收再判。启动时 `sweep()` 清理陈旧 `.part` 与各目录 `.tmp-*`。
 
 ### 16.4 取消、排水与多窗口（R06，§8.2）

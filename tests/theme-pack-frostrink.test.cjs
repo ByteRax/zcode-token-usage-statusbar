@@ -1031,6 +1031,7 @@ test("frostrink gate: ancestor aria-hidden is exempt only when hideOthers tagged
   assert.equal(run(TAGGED_BY_HIDE_OTHERS, false).verified, false, "壳不在场：维持原保护");
   assert.equal(run({ "aria-hidden": "true" }, true).verified, false, "不带标记的 aria-hidden（宿主自己藏的视图）：不豁免");
   assert.equal(run({ inert: "" }, true).verified, false, "inert：不豁免");
+  assert.equal(run({ inert: "", "aria-hidden": "true", "data-aria-hidden": "true" }, true).verified, false, "inert 即使同时带 hideOthers 标记也不豁免");
   assert.equal(run(TAGGED_BY_HIDE_OTHERS, true, true).verified, false, "被豁免的命中之外还有更远的 inert：仍判败");
 });
 
@@ -1056,5 +1057,6 @@ test("frostrink composer reader applies the same exemption: tagged ancestors wit
   assert.equal(run({ "aria-hidden": "true" }, true), null, "不带标记的 aria-hidden：输入区仍判隐藏");
   assert.equal(run(TAGGED_BY_HIDE_OTHERS, false), null, "壳不在场：维持原保护");
   assert.equal(run({ inert: "" }, true), null, "inert：不豁免");
+  assert.equal(run({ inert: "", "aria-hidden": "true", "data-aria-hidden": "true" }, true), null, "inert 即使同时带 hideOthers 标记也不豁免");
   assert.equal(run(TAGGED_BY_HIDE_OTHERS, true, true), null, "被豁免的命中之外还有更远的 inert：仍判隐藏");
 });

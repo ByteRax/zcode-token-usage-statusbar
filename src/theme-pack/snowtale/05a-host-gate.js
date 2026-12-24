@@ -38,7 +38,7 @@ function zuThemeReadWorkspaceGate(doc, win, mobile, busy) {
   /* 祖先（含自身）的 inert／aria-hidden 命中里只要有一个不在豁免之列就算隐藏；被豁免的命中之外
    * 可能还有更远的命中（closest 只给最近一个），逐层往上判。 */
   function hiddenForScene(node) {
-   var hit = typeof node.closest === "function" ? node.closest('[inert],[aria-hidden="true"]') : null;
+   var hit = node && typeof node.closest === "function" ? node.closest('[inert],[aria-hidden="true"]') : null;
    while (hit) {
     if (hit.hasAttribute("inert") || !(anchoredPopup && hit.getAttribute("data-aria-hidden") === "true")) return true;
     var up = hit.parentElement;

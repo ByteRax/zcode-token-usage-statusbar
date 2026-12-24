@@ -1116,15 +1116,15 @@ function hiddenByPopupWorld(opts) {
   opts = opts || {};
   function hit(kind, above) {
     const h = {
-      hasAttribute: (n) => (n === "inert" ? kind === "inert" : n === "data-aria-hidden" ? kind === "tagged" : n === "aria-hidden" ? kind === "tagged" || kind === "untagged" : false),
-      getAttribute: (n) => (n === "data-aria-hidden" && kind === "tagged" ? "true" : n === "aria-hidden" && (kind === "tagged" || kind === "untagged") ? "true" : kind === "inert" && n === "inert" ? "" : null),
+      hasAttribute: (n) => (n === "inert" ? kind === "inert" || kind === "inertTagged" : n === "data-aria-hidden" ? kind === "tagged" || kind === "inertTagged" : n === "aria-hidden" ? kind !== "inert" : false),
+      getAttribute: (n) => (n === "data-aria-hidden" && (kind === "tagged" || kind === "inertTagged") ? "true" : n === "aria-hidden" && kind !== "inert" ? "true" : (kind === "inert" || kind === "inertTagged") && n === "inert" ? "" : null),
       parentElement: above || null,
     };
     h.closest = (sel) => (sel.indexOf("inert") < 0 ? null : h);   // 自身即命中；再往上由调用方经 parentElement 续查
     return h;
   }
   const far = opts.farInert ? hit("inert", null) : null;
-  const near = hit(opts.inert ? "inert" : opts.tagged ? "tagged" : opts.untagged ? "untagged" : "none", far);
+  const near = hit(opts.inertTagged ? "inertTagged" : opts.inert ? "inert" : opts.tagged ? "tagged" : opts.untagged ? "untagged" : "none", far);
   function element(left, top, width, height, hiddenKind) {
     const el = { isConnected: true, getBoundingClientRect: () => ({ left, top, width, height }) };
     el.closest = (sel) => {
@@ -1133,7 +1133,7 @@ function hiddenByPopupWorld(opts) {
     };
     return el;
   }
-  const kind = opts.inert ? "inert" : (opts.tagged || opts.untagged) ? "ah" : null;
+  const kind = (opts.inert || opts.inertTagged) ? "inert" : (opts.tagged || opts.untagged) ? "ah" : null;
   const root = element(0, 0, 1200, 800, null), timeline = element(240, 48, 960, 752, null), dock = element(400, 300, 500, 200, null);   // dock 本身可见（真机被标的是输入壳与芯片的祖先）
   const card = element(412, 304, 476, 160, kind), chip = element(420, 268, 90, 32, kind), git = element(560, 268, 90, 32, kind);
   const caps = [chip, git]; chip.getAttribute = (n) => (n === "data-zu-key" ? "speed" : null); chip.classList = { contains: () => false };
@@ -1165,6 +1165,8 @@ test("豁免只认带标记的祖先：不带标记的 aria-hidden、弹层壳�
   lost(hiddenByPopupWorld({ untagged: true, poppers: shell }).read());
   lost(hiddenByPopupWorld({ tagged: true, poppers: [] }).read(), "弹层已关：标记随之撤销，维持原保护");
   lost(hiddenByPopupWorld({ inert: true, poppers: shell }).read());
+  /* inert 先判：节点同时带 inert 与 hideOthers 标记时，不能因为「带标记」被放行 */
+  lost(hiddenByPopupWorld({ inertTagged: true, poppers: shell }).read());
   /* closest 只给最近一个命中：被豁免的 aria-hidden 之外还有更远的 inert，逐层往上仍要判隐藏 */
   lost(hiddenByPopupWorld({ tagged: true, poppers: shell, farInert: true }).read());
 });

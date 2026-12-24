@@ -496,17 +496,23 @@ function zuThemeCreateHostReader(opts) {
    * 雪堆立马清空）。只豁免「带这个标记」的 aria-hidden 祖先，且须有弹层壳在文档里（不要求壳可见：
    * referenceHidden 时壳是 visibility:hidden 而 hideOthers 仍生效）；不带标记的 aria-hidden 与 inert
    * 照旧算隐藏——那是宿主自己藏起来的视图，或真模态对话框。每趟 read() 入口判一次壳在不在
-   * （visible() 是热路径，不逐节点查文档）。 */
+   * （visible() 是热路径，不逐节点查文档）。已知残余：弹层期间宿主原本就 aria-hidden 的祖先也会带
+   * 标记而被一并豁免（撤销后恢复；只在它有非零几何时才生效）。 */
   var anchoredPopup = false;
+  /* 函数体与网关的 hiddenForScene()、FrostRink 的 zuFrostRinkA11yHidden() 逐字相同——
+   * tests/overlay-theme-gate.test.cjs 抽取三处函数体去空白比对，看守同步。 */
+  function hiddenForScene(node) {
+    var hit = node && typeof node.closest === "function" ? node.closest('[inert],[aria-hidden="true"]') : null;
+    while (hit) {
+      if (hit.hasAttribute("inert") || !(anchoredPopup && hit.getAttribute("data-aria-hidden") === "true")) return true;
+      var up = hit.parentElement;
+      hit = up && typeof up.closest === "function" ? up.closest('[inert],[aria-hidden="true"]') : null;
+    }
+    return false;
+  }
   function visible(el) {
     if (!el || el.isConnected !== true || typeof el.getBoundingClientRect !== "function" || typeof el.closest !== "function") return false;
-    var hiddenAncestor = el.closest('[inert],[aria-hidden="true"]');
-    /* closest 只给最近一个命中：被豁免的命中之外可能还有更远的（例如 inert）——逐层往上判。 */
-    while (hiddenAncestor) {
-      if (hiddenAncestor.hasAttribute("inert") || !(anchoredPopup && hiddenAncestor.getAttribute("data-aria-hidden") === "true")) return false;
-      var up = hiddenAncestor.parentElement;
-      hiddenAncestor = up && typeof up.closest === "function" ? up.closest('[inert],[aria-hidden="true"]') : null;
-    }
+    if (hiddenForScene(el)) return false;
     var measured = measureRaw(el);
     return measured.visible && measured.rect && measured.rect.width > 0 && measured.rect.height > 0;
   }

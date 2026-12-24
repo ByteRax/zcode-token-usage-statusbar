@@ -145,16 +145,20 @@ test("ancestor aria-hidden is exempt only when hideOthers tagged it and a Radix 
   assert.equal(run([], tagged).verified, false, "壳不在场（弹层已关）：维持原保护");
   assert.equal(run(shell, { "aria-hidden": "true" }).verified, false, "不带标记的 aria-hidden（宿主自己藏的视图）：即使 Tooltip 等弹层壳在场也不豁免");
   assert.equal(run(shell, { inert: "" }).verified, false, "inert 一律不豁免（真模态对话框会让整棵子树 inert）");
+  assert.equal(run(shell, { inert: "", "aria-hidden": "true", "data-aria-hidden": "true" }).verified, false, "inert 即使同时带 hideOthers 标记也不豁免");
   assert.equal(run(shell, tagged, node("div", { inert: "" })).verified, false, "被豁免的命中之外还有更远的 inert：仍判败");
 });
 
 test("anchored-popup exemption is one predicate in every place (SnowTale gate and reader, FrostRink gate and composer reader)", () => {
   const read = (file) => fs.readFileSync(path.join(ROOT, file), "utf8");
-  for (const file of ["src/theme-pack/snowtale/05a-host-gate.js", "src/theme-pack/snowtale/05-host.js", "src/theme-pack/frostrink/05a-host-gate.js"]) {
-    const src = read(file);
-    assert.ok(src.includes('hasAttribute("inert") || !(anchoredPopup && ') && src.includes('getAttribute("data-aria-hidden") === "true"') &&
-      src.includes("'[inert],[aria-hidden=\"true\"]'"), file + " 的豁免判据与另外几处不同步（改一处必改全部）");
-  }
+  /* 判据函数体从 `var hit =` 到 `return false;`：三处去空白后必须逐字相同（循环、壳条件、inert 先判、逐层上溯任一处改坏都会红） */
+  const body = (file) => { const m = /var hit = node && typeof node\.closest[\s\S]*?return false;/.exec(read(file)); assert.ok(m, file + " 里找不到判据函数体"); return m[0].replace(/\s+/g, ""); };
+  const expected = body("src/theme-pack/snowtale/05a-host-gate.js");
+  assert.ok(expected.includes('hasAttribute("inert")||!(anchoredPopup&&') && expected.includes('getAttribute("data-aria-hidden")==="true"'), "判据函数体抽错了位置");
+  assert.equal(body("src/theme-pack/snowtale/05-host.js"), expected, "reader 的判据函数体与网关不同步（改一处必改全部）");
+  assert.equal(body("src/theme-pack/frostrink/05a-host-gate.js"), expected, "FrostRink 的判据函数体与 SnowTale 不同步（改一处必改全部）");
+  assert.equal((read("src/theme-pack/snowtale/05a-host-gate.js").match(/hiddenForScene\(roots\[0\]\)/g) || []).length, 1, "SnowTale 网关查工作区根");
+  assert.equal((read("src/theme-pack/snowtale/05-host.js").match(/hiddenForScene\(el\)/g) || []).length, 1, "reader 查每个节点");
   assert.equal((read("src/theme-pack/frostrink/05a-host-gate.js").match(/zuFrostRinkA11yHidden\(/g) || []).length, 3, "FrostRink 的网关与输入壳读取都走同一判据（定义 1 处＋调用 2 处）");
 });
 
