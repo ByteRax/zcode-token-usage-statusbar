@@ -2545,3 +2545,55 @@ test('extra packs panel: status line and import button rendered; in-place refres
   assert.equal(html2.split('zu-rot-pack-view').length - 1, 2, 'one view button per listed pack');
   assert.ok(html2.indexOf('已导入 1 个扩展词包') > 0, 'status line reflects the import store');
 });
+
+test('空闲降频：无活跃轮次时不重复全量扫 restoreAllChatLoadingRows，空闲帧步进节流至 250ms，活跃时恢复 65ms', () => {
+  const env = makeRotatorEnv('zh');
+  const { ctx, document, body, advanceNow } = env;
+  let qsaCount = 0, qsCount = 0;
+  const origQsa = document.querySelectorAll.bind(document);
+  const origQs = document.querySelector.bind(document);
+  document.querySelectorAll = (sel) => {
+    if (String(sel).indexOf('data-zusage-rotator-slot') >= 0) qsaCount++;
+    return origQsa(sel);
+  };
+  document.querySelector = (sel) => {
+    if (String(sel).indexOf('chat-loading') >= 0) qsCount++;
+    return origQs(sel);
+  };
+
+  vm.runInContext('rotatorCfg.enabled = true; rotatorMasterTick();', ctx);
+  assert.equal(qsaCount, 0, '初次空闲对账不触发 restoreAllChatLoadingRows 扫描');
+
+  // 先锚定一次 rotatorFrameStep（lastRotatorFrameAt 初始为 0）
+  vm.runInContext('rotatorFrameStep()', ctx);
+  // 连续 3 次 65ms 步进（195ms < 250ms）应被空闲节流跳过
+  const qs0 = qsCount;
+  advanceNow(65); vm.runInContext('rotatorFrameStep()', ctx);
+  advanceNow(65); vm.runInContext('rotatorFrameStep()', ctx);
+  advanceNow(65); vm.runInContext('rotatorFrameStep()', ctx);
+  assert.equal(qsCount, qs0, '空闲期 195ms 内不重复扫 chat-loading');
+  assert.equal(qsaCount, 0, '空闲期零 restoreAllChatLoadingRows 扫描');
+
+  // 满 250ms 执行一次空闲探测，仍无行则依旧零 restoreAllChatLoadingRows 扫描
+  advanceNow(65); vm.runInContext('rotatorFrameStep()', ctx);
+  assert.equal(qsCount, qs0 + 1, '空闲期满 250ms 执行一次探测');
+  assert.equal(qsaCount, 0, '仍无活跃行时零 restoreAllChatLoadingRows 扫描');
+
+  // 出现 loading 行 → 进入活跃态 → 步进恢复 65ms
+  const { chatRow: row } = buildChatRow(body);
+  advanceNow(260); vm.runInContext('rotatorFrameStep()', ctx);
+  assert.equal(row.getAttribute('data-zusage-rotator-slot'), '1');
+  const qsActive0 = qsCount;
+  advanceNow(65); vm.runInContext('rotatorFrameStep()', ctx);
+  assert.equal(qsCount, qsActive0 + 1, '活跃态恢复 65ms 步进');
+
+  // loading 行消失 → active→idle 边沿清理恰好扫描 1 次，之后再次零扫描
+  row.remove();
+  advanceNow(65); vm.runInContext('rotatorFrameStep()', ctx);
+  assert.equal(qsaCount, 1, 'active→idle 边沿执行一次 restoreAllChatLoadingRows');
+  advanceNow(260); vm.runInContext('rotatorFrameStep()', ctx);
+  advanceNow(260); vm.runInContext('rotatorFrameStep()', ctx);
+  assert.equal(qsaCount, 1, '回到空闲态后不再重复执行 restoreAllChatLoadingRows');
+
+  env.window.__zusageRotatorDispose();
+});

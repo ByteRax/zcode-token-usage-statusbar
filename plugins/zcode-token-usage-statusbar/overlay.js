@@ -61586,6 +61586,7 @@ function zuRcTopMenuKey(e) {
    
   var rotatorRuntime = {
     active: false,
+    chatSlotsDirty: false,
     lastPhase: "thinking",
     rawPhrase: "",
     renderedPhrase: "",
@@ -62076,8 +62077,11 @@ function zuRcTopMenuKey(e) {
         }
       }
 
-      var tailPath = rotatorCfg.whaleTail ? currentWhaleTailPath(ctx.nowMs, ctx.tps) : "";
-      syncChatMountSurface(ctx.active, rotatorRuntime.displayedText, tailPath, ctx.elapsedMs, ctx);
+      if (effectiveActive || wasActive || rotatorRuntime.chatSlotsDirty) {
+        var tailPath = effectiveActive && rotatorCfg.whaleTail ? currentWhaleTailPath(ctx.nowMs, ctx.tps) : "";
+        syncChatMountSurface(ctx.active, rotatorRuntime.displayedText, tailPath, ctx.elapsedMs, ctx);
+        rotatorRuntime.chatSlotsDirty = effectiveActive;
+      }
     } catch (e) {
       FATAL.rotatorErr = String((e && e.stack) || e);
     }
@@ -62086,7 +62090,8 @@ function zuRcTopMenuKey(e) {
   var lastRotatorFrameAt = 0;
   function rotatorFrameStep() {
     var now = Date.now();
-    if (now - lastRotatorFrameAt < 65) return;
+    var minGap = rotatorRuntime.active ? 65 : 250;
+    if (now - lastRotatorFrameAt < minGap) return;
     lastRotatorFrameAt = now;
     rotatorMasterTick();
   }
@@ -62110,6 +62115,7 @@ function zuRcTopMenuKey(e) {
 
   function zuRotatorStopRuntime() {
     if (rotatorTimer) { clearInterval(rotatorTimer); rotatorTimer = null; }
+    rotatorRuntime.chatSlotsDirty = false;
     restoreAllChatLoadingRows();
     try { if (!document.querySelector('[data-testid="chat-loading"]')) rotatorRuntime.turnStartedAt = 0; } catch (eReset) { }
   }
@@ -63223,7 +63229,7 @@ function zuRcTopMenuKey(e) {
 
 
 
- var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.5.7", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.5.7", "snowtale.schema@1.1.1"], bytes: { raw: 1836990, compressed: 397305 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.3", packages: ["frostrink@1.1.3", "frostrink.schema@1.0.2"], bytes: { raw: 295673, compressed: 68664 } } ];
+ var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.5.7", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.5.7", "snowtale.schema@1.1.1"], bytes: { raw: 1840891, compressed: 397898 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.3", packages: ["frostrink@1.1.3", "frostrink.schema@1.0.2"], bytes: { raw: 295673, compressed: 68664 } } ];
 
 
 
@@ -67680,7 +67686,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v882";   // v881 old → v882 new（RaxBox 全面热更新 3.0 渲染端：热更新整条重注入前导出上一代 UI 快照（设置面板开合、分区、滚动、焦点与选区、未保存草稿），新代首个实例按 owner 认领并恢复；输入法组合中经 __zusageUiBusy 让主桥延后这一窗的重注入；主题包 snowtale 由 1.5.6 升 1.5.7、frostrink 由 1.1.2 升 1.1.3（场景状态迁移与参数原位更改），目录版本随动）
+    var VERSION = "v883";   // v882 old → v883 new（性能优化：状态条轮播空闲时跳过 restoreAllChatLoadingRows 全量扫描并放宽空闲探测至 250ms（活跃态仍保持 65ms）；SnowTale 失焦可见时切 30fps rAF 门控并暂停阶梯观测，减少渲染与 GPU 开销）
+    
     
     
     

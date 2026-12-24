@@ -39,7 +39,7 @@ function raxCreateSnowTaleScene(opts) {
   /* 自适应质量阶梯（SnowFX v2 · CP3，44-snow-ladder）：策略取既有 runtime.quality——adaptive 阶梯生效、
    * balanced 固定在「飞屑关」。帧间隔与场景耗时由本场景自测（now＝单调毫秒），每帧喂一次状态机；
    * 档位变化→飞屑／近雪交给模拟（setRenderTier），材质交给雪面网格（setSimple）。 */
-  var ladder = null, lastFrameAt = null, debugOn = false;
+  var ladder = null, lastFrameAt = null, debugOn = false, throttled = false;
   /* 雪花绘制路径（SnowFX v2 · B2）：instanced＝FX 的实例化四边形批（经 45-snow-flake-batch 适配，默认——真机 A/B：
    * 1920×1080 密度 845 重载下 CPU 提交 p95 2.5→2.0 ms，帧间隔不变，见 specs/snowtale-scene-v2.md §9）；
    * sprite＝既有 Sprite 池（Pixi 批处理）。当前上下文用不了实例化时回退 Sprite 池并记下原因（flakePathFallback），
@@ -1073,6 +1073,7 @@ function raxCreateSnowTaleScene(opts) {
   }
   function observeFrame() {
     if (!ladder) return;
+    if (throttled) { lastFrameAt = null; return; }
     var t1 = nowMs(), frameMs = lastFrameAt === null ? NaN : t1 - lastFrameAt;
     lastFrameAt = t1;
     var before = ladder.level;
@@ -1242,6 +1243,7 @@ function raxCreateSnowTaleScene(opts) {
     },
     get flakePath() { return flakePath; },
     resetLadder: resetLadder,
+    setThrottled: function (on) { throttled = on === true; lastFrameAt = null; },
     /* Phase 7 · Geometry Inspector: read-only structured export. Off by default = zero steady cost
      * (only an on-demand getter + an optional DOM overlay toggled by window.__raxGeometryInspector). */
     getGeometry: function () {
