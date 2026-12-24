@@ -150,6 +150,7 @@ function createQuotaClient(opts) {
   /* 源状态：id → st（v96 单源状态机的每源实例） */
   const states = new Map();
   const byProvider = {};   // providerId → 源 id（同厂商不同 provider 也隔离）
+  const providerModels = Object.create(null);   // providerId → 当前 pane 模型 id（适配器可选第三参；magpie 按前缀选上游卡）
   let wantedProviders = null;   // null 为旧渲染端单源模式；数组来自全部存活 pane 的实时选择
   let fixedSourceIds = new Set(), fixedSourceSig = "", fixedContextIds = new Set();
 
@@ -189,8 +190,9 @@ function createQuotaClient(opts) {
     return typeof id === "string" && id.indexOf("custom:") === 0 ? id : adapterId;
   }
 
-  /* provider → 源 id 解析（primary 专用；custom 匹配官方域适配器优先于 generic relay） */
-  function resolvePrimary(providerId) {
+  /* provider → 源 id 解析（primary 专用；custom 匹配官方域适配器优先于 generic relay）
+   * modelId 供按模型选上游额度卡的适配器（magpie）使用；其余适配器忽略第三参。 */
+  function resolvePrimary(providerId, modelId) {
     const p = String(providerId || "");
     if (!p) return { id: "" };
     if (p.indexOf("account:") === 0) {
@@ -207,7 +209,7 @@ function createQuotaClient(opts) {
     for (const a of ADAPTERS) {
       if (a.id === "custom" || a.id === "bigmodel" || a.id === "zai") continue;
       try {
-        const ctx = a.detect(j, p);
+        const ctx = a.detect(j, p, modelId);
         if (ctx) return { id: a.id, ctx, provider: p };
       } catch (e) { /* detect 抛错按不命中 */ }
     }
@@ -571,17 +573,22 @@ function createQuotaClient(opts) {
     return started;
   }
 
-  function resolvedProviderSource(providerId) {
-    const r = resolvePrimary(providerId);
+  function resolvedProviderSource(providerId, modelId) {
+    const r = resolvePrimary(providerId, modelId);
     if (r.id && providerId.indexOf("account:") !== 0 && r.id.indexOf(":") < 0) {
       r.id += ":" + providerId;
     }
     return r;
   }
 
-  function rememberProvider(providerId) {
-    const source = resolvedProviderSource(providerId);
-    byProvider[providerId] = source.id || "";
+  function rememberProvider(providerId, modelId) {
+    const p = String(providerId || "");
+    let model = modelId;
+    if (model === undefined) model = providerModels[p] || "";
+    model = String(model || "");
+    if (model) providerModels[p] = model; else delete providerModels[p];
+    const source = resolvedProviderSource(p, model);
+    byProvider[p] = source.id || "";
     return rememberSource(source);
   }
 
@@ -591,7 +598,7 @@ function createQuotaClient(opts) {
       const colon = id.indexOf(":");
       const provider = colon < 0 ? FIXED_PLAN_PROVIDERS.get(id) : id.slice(colon + 1);
       if (!provider) continue;   // 裸配置源仍由 activeSet 的启用与凭据规则决定
-      const source = resolvedProviderSource(provider);
+      const source = resolvedProviderSource(provider, providerModels[provider] || "");
       if (source.id === id && source.ctx) {
         rememberSource(source);
         fixedContextIds.add(id);
@@ -1286,7 +1293,7 @@ function createQuotaClient(opts) {
       return entryView(st).modelUsage || null;
     },
     resolveModelUsageSource(providerId) {   // 复用 resolvedProviderSource 语义（byProvider 同源），未知/空回 null
-      const r = resolvedProviderSource(providerId);
+      const r = resolvedProviderSource(providerId, providerModels[providerId] || "");
       return r && r.id ? { sourceId: r.id } : null;
     },
     modelUsageGenerationOf(sourceId) {
@@ -1313,9 +1320,15 @@ function createQuotaClient(opts) {
       }
       return started;
     },
-    noteProvider(providerId) {
+    noteProvider(providerId, modelId) {
       const p = String(providerId || "");
-      if (p === primaryProvider && wantedProviders === null) return;
+      const prevModel = providerModels[p] || "";
+      const hasModel = modelId !== undefined;
+      if (hasModel) {
+        const model = String(modelId || "");
+        if (model) providerModels[p] = model; else delete providerModels[p];
+      }
+      if (p === primaryProvider && wantedProviders === null && (!hasModel || String(modelId || "") === prevModel)) return;
       wantedProviders = null;
       primaryProvider = p;
       if (!p) { primaryId = ""; primaryCtx = null; return; }
@@ -1323,9 +1336,19 @@ function createQuotaClient(opts) {
       primaryId = r.id;
       primaryCtx = r.ctx || null;
     },
-    setProviders(providerIds, pinnedSourceIds) {
+    setProviders(providerIds, pinnedSourceIds, modelHints) {
       const next = Array.from(new Set((Array.isArray(providerIds) ? providerIds : [])
         .filter((p) => typeof p === "string" && p.length > 0 && p.length <= 160 && !/[\x00-\x1f\x7f]/.test(p))));
+      /* 当前 pane 模型提示（providerId → modelId）：主进程从 pane 选择上报透传；缺省保持旧协议行为。
+       * 新对象为权威快照：未列出的 provider 清掉旧模型，避免换模型后沿用上一个前缀的额度卡。 */
+      if (modelHints && typeof modelHints === "object" && !Array.isArray(modelHints)) {
+        for (const p of Object.keys(providerModels)) if (!next.includes(p)) delete providerModels[p];
+        for (const p of next) {
+          const m = modelHints[p];
+          if (typeof m === "string" && m && m.length <= 160 && !/[\x00-\x1f\x7f]/.test(m)) providerModels[p] = m;
+          else delete providerModels[p];
+        }
+      }
       const fixed = new Set((Array.isArray(pinnedSourceIds) ? pinnedSourceIds : [])
         .filter((id) => typeof id === "string" && id.length <= 256 && !/[\x00-\x1f\x7f]/.test(id) &&
           /^[a-z0-9-]+(?::[\s\S]{1,160})?$/.test(id) && adapterOf(id)));
@@ -1490,6 +1513,10 @@ function createQuotaClient(opts) {
           if (!hp || !hp.baseUrl || !hp.apiKey) continue;
           const planFam = apiKeyFamilyOf(pid);
           if (planFam && PLAN_FAM_LABEL[planFam]) continue;   // 官方套餐族由上面的原生映射代表，不再另立 custom 行（防双行）
+          /* 已被专用适配器认领的宿主 provider（magpie / r4 等）由该适配器行代表，不再另立 custom:<pid> 重复行 */
+          let claimed = "";
+          try { claimed = resolvePrimary(pid).id || ""; } catch (eClaim) { claimed = ""; }
+          if (claimed && claimed !== "custom:" + pid) continue;
           const id = "custom:" + pid;
           const cfg = (j.secrets.sources || {})[id] || {};
           const st = states.get(id);
@@ -1550,7 +1577,7 @@ module.exports = {
   jwtExpMs,
   normalizeQuotaBody,
   buildModelUsagePeriods,      // 周期引擎纯函数（A03 P1，测试直接驱动）
-  modelUsageCapabilities,      // 能力证据表（22 个 adapter id；函数声明导出，不直接引用顶层常量）
+  modelUsageCapabilities,      // 能力证据表（23 个 adapter id；函数声明导出，不直接引用顶层常量）
   normalizeMcpUsageBody,       // 套餐额度消耗明细
   normalizeCreditUsageDetail,
   qdSelectToolLimit,
@@ -1563,6 +1590,7 @@ module.exports = {
   normalizeSubscriptionPlan,
   normalizeSub2api,
   normalizeR4,
+  normalizeMagpie,
   normalizeOllama,
   normalizeStepfun,
   relayQuotaUrls,

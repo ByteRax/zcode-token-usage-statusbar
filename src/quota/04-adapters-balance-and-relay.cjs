@@ -902,6 +902,167 @@ ADAPTERS.push({
     return { balance: { amount: Math.round((hard - cents / 100) * 100) / 100, currency: "USD" } };
   },
 });
+
+/* --- Magpie 网关（providerId/providerName "magpie"；GET /v1/magpie/quotas） ---
+ * Magpie 的 ZCode 集成把供应商写成 providerId/providerName "magpie"，baseUrl 指向网关
+ * （默认 http://127.0.0.1:3425），apiKey 是网关 key。这里只读 GET <baseUrl>/v1/magpie/quotas
+ * （Authorization: Bearer，x-api-key 等价），响应 {data:[Quota]}：每项是一个上游 provider
+ * 的订阅账号、套餐 key 或余额 key，含 provider/name/kind/plan/windows/balance/until/last。
+ * 当前模型 id 的前缀（<provider>/<model>）匹配 provider 字段选卡；同 provider 多账号取
+ * last:true（最近经网关应答的那张）。路由组（auto/…、group/…）或该 provider 没有卡时
+ * 不冒充别的 provider（返回 null → unsupported）。无模型上下文时只在网关全局唯一一张
+ * 配额卡时展示；多卡不猜 last（旧引导层尚未透传模型 id 时避免错配别的套餐）。窗口名只用于
+ * 归类（5 hours/7 days/30 days …），不携带协议窗长 → 周期引擎
+ * 按本地近似；used/remaining 是百分比，amount/limit/unit 是金额明细。有窗口时不把钱包
+ * balance 推到顶层（渲染端余额形态优先会挤掉窗口段），仅无窗口时回退为余额卡。
+ * 凭据只发配置的网关地址（缺省/环境 MAGPIE_ADDR 可给本机默认端口），绝不发第三方。 */
+function magpieOriginFromEnv(env) {
+  const raw = env && typeof env.MAGPIE_ADDR === "string" ? env.MAGPIE_ADDR.trim() : "";
+  if (!raw) return "";
+  try {
+    const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : "http://" + raw);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.origin : "";
+  } catch (e) { return ""; }
+}
+function magpieWindowOf(name) {
+  const s = String(name || "").toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!s) return "";
+  if (/\bsession\b/.test(s)) return "fiveHour";
+  const m = /(\d+(?:\.\d+)?)\s*([a-z]+)/.exec(s);
+  if (m) {
+    const n = parseFloat(m[1]);
+    const unit = { m: 60, min: 60, mins: 60, minute: 60, minutes: 60, h: 3600, hr: 3600, hrs: 3600,
+      hour: 3600, hours: 3600, d: 86400, day: 86400, days: 86400, w: 604800, week: 604800, weeks: 604800,
+      mo: 2592000, month: 2592000, months: 2592000, y: 31536000, year: 31536000, years: 31536000 }[m[2]];
+    if (n > 0 && unit) {
+      const sec = n * unit;
+      if (sec <= 6 * 3600) return "fiveHour";
+      if (sec <= 36 * 3600) return "daily";
+      if (sec <= 8 * 86400) return "weekly";
+      if (sec <= 32 * 86400) return "monthly";
+      return "plan";
+    }
+  }
+  if (/\b(daily|day)\b/.test(s)) return "daily";
+  if (/\b(weekly|week)\b/.test(s)) return "weekly";
+  if (/\b(monthly|month)\b/.test(s)) return "monthly";
+  if (/\b(hourly|hour)\b/.test(s)) return "fiveHour";
+  return "plan";   // 非周期命名的额度窗（通用套餐池）不丢数据
+}
+function magpiePctNum(v) {
+  const n = num(v);
+  return n == null || !isFinite(n) ? null : n;
+}
+function magpieMoneyNum(v) {
+  const n = num(v);
+  return n == null || !isFinite(n) || n < 0 ? null : Math.round(n * 1e6) / 1e6;
+}
+function normalizeMagpieEntry(entry) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw qErr("parse_error", "magpie entry");
+  const provider = typeof entry.provider === "string" ? entry.provider.trim() : "";
+  const name = typeof entry.name === "string" && entry.name.trim() ? entry.name.trim() : (provider || "Magpie");
+  const out = { label: name.slice(0, 60) };
+  const windows = {};
+  let hasWindow = false;
+  for (const w of (Array.isArray(entry.windows) ? entry.windows : [])) {
+    if (!w || typeof w !== "object" || Array.isArray(w)) continue;
+    if (w.unlimited === true || w.text === true) continue;   // 非百分比读数：不造 0/假窗口
+    let pct = magpiePctNum(w.used);
+    if (pct == null) { const left = magpiePctNum(w.remaining); if (left != null) pct = 100 - left; }
+    if (pct == null) continue;
+    const key = magpieWindowOf(w.name);
+    if (!key) continue;
+    const win = { percent: Math.round(clampPct(pct) * 10) / 10, resetsAt: resetOf(w.resetsAt) };
+    const amt = magpieMoneyNum(w.amount), lim = magpieMoneyNum(w.limit);
+    const unit = typeof w.unit === "string" ? w.unit.trim().slice(0, 12) : "";
+    if (amt != null && lim != null && lim > 0) {
+      win.used = amt;
+      win.total = lim;
+      win.remaining = Math.round(Math.max(0, lim - amt) * 1e6) / 1e6;
+      if (unit) win.currency = /^[a-z]{3}$/i.test(unit) ? unit.toUpperCase() : unit;
+    }
+    if (!windows[key] || win.percent > windows[key].percent) windows[key] = win;
+    hasWindow = true;
+  }
+  const planName = typeof entry.plan === "string" ? entry.plan.trim().slice(0, 60) : "";
+  if (planName) out.plan = { productName: planName };
+  const until = typeof entry.until === "string" ? /^(\d{4}-\d{2}-\d{2})/.exec(entry.until) : null;
+  if (out.plan && until) out.plan.validEnd = until[1];
+  if (hasWindow) {
+    out.kind = "plan";
+    out.windows = windows;
+    return out;
+  }
+  const rawBal = typeof entry.balance === "string" ? entry.balance.trim()
+    : (typeof entry.balance === "number" && isFinite(entry.balance) ? entry.balance : null);
+  const bal = rawBal == null ? null : parseCurrencyAmount(rawBal, "");
+  if (bal && typeof bal.amount === "number" && isFinite(bal.amount)) {
+    out.kind = "balance";
+    out.balance = { amount: bal.amount, currency: bal.currency };
+    return out;
+  }
+  if (typeof entry.error === "string" && entry.error.trim()) throw qErr("network_error", "magpie " + entry.error.trim().slice(0, 80));
+  return null;
+}
+function magpiePickEntry(entries, modelId) {
+  const head = /^([^/\s]+)\//.exec(String(modelId || "").trim());
+  const prefix = head ? head[1].toLowerCase() : "";
+  let pool;
+  if (prefix) {
+    pool = entries.filter((e) => String(e.provider || "").trim().toLowerCase() === prefix);
+    if (!pool.length) return null;   // 路由组 / 无额度卡的 provider：不拿别的 provider 数字顶替
+  } else {
+    if (entries.length === 1) return entries[0];
+    /* 无模型上下文且多张卡：不按 last:true / 最近应答猜别的套餐（旧引导层或固定来源缺席时宁可不显示） */
+    return null;
+  }
+  if (pool.length === 1) return pool[0];
+  const lasts = pool.filter((e) => e.last === true);
+  if (lasts.length) return lasts[0];
+  const timed = pool.filter((e) => typeof e.lastServedAt === "string" && isFinite(Date.parse(e.lastServedAt)));
+  timed.sort((a, b) => Date.parse(b.lastServedAt) - Date.parse(a.lastServedAt));
+  return timed[0] || pool[0];
+}
+function normalizeMagpie(body, modelId) {
+  const list = Array.isArray(body) ? body
+    : (body && typeof body === "object" && Array.isArray(body.data) ? body.data : null);
+  if (!list) throw qErr("parse_error", "magpie missing data");
+  const entries = list.filter((e) => e && typeof e === "object" && !Array.isArray(e));
+  if (!entries.length) return null;   // 空卡列表：无可展示额度，不判无订阅冻结
+  const entry = magpiePickEntry(entries, modelId);
+  return entry ? normalizeMagpieEntry(entry) : null;
+}
+ADAPTERS.push({
+  id: "magpie", label: "Magpie", kind: "plan", defaultOn: false, tier: "verified",
+  envKeys: ["MAGPIE_API_KEY"],
+  detect(j, providerId, modelId) {
+    if (providerId.indexOf("account:") === 0) return null;
+    const cp = j.customProviderOf(providerId);
+    if (!cp || !cp.baseUrl) return null;
+    /* Magpie 集成写 providerId/providerName "magpie"；两者任一命中即认领（用户可改显示名） */
+    if (String(providerId || "").toLowerCase() !== "magpie" && String(cp.name || "").trim().toLowerCase() !== "magpie") return null;
+    let u = null;
+    try { u = new URL(cp.baseUrl); } catch (e) { return null; }
+    if ((u.protocol !== "http:" && u.protocol !== "https:") || !u.hostname) return null;
+    const model = typeof modelId === "string" ? modelId.slice(0, 160) : "";
+    return { key: cp.apiKey || "", origin: u.origin, model: model };
+  },
+  resolveCred(j, ctx) {
+    for (const k of this.envKeys) {
+      const v = j.env[k];
+      if (v) return { token: v, fingerprint: "env:" + sha16(v), source: "env" };
+    }
+    const sec = (j.secrets.sources || {}).magpie || {};
+    if (sec.apiKey) return { token: sec.apiKey, fingerprint: "sec:" + sha16(sec.apiKey), source: "secrets" };
+    if (ctx && ctx.key) return { token: ctx.key, fingerprint: "cfg:" + sha16(ctx.key), source: "provider_config" };
+    return null;
+  },
+  async fetchOne(j, ctx, cred, ctl) {
+    const origin = (ctx && ctx.origin) || magpieOriginFromEnv(j.env) || "http://127.0.0.1:3425";
+    const body = await j.http.getJson(origin + "/v1/magpie/quotas", { authorization: "Bearer " + cred.token }, ctl);
+    return normalizeMagpie(body, ctx && ctx.model);
+  },
+});
 const ADAPTER_BY_ID = new Map(ADAPTERS.map((a) => [a.id, a]));
 
 /* ---------- 预设模板（v102，⚙ 面板「预设模板」行） ----------

@@ -1043,6 +1043,7 @@ function syncQuotaProviders() {
   if (shuttingDown || !quotaClient || !quotaDataEnabled()) return;
   const providers = new Set();
   const fixedSources = new Set();
+  const providerModels = Object.create(null);   // providerId → 当前 pane 模型 id（额度适配器按模型选上游卡）
   const allowFixedSources = quotaEnabled();
   let hasSelections = false, hasWindow = false;
   for (const wc of webContents.getAllWebContents()) {
@@ -1052,18 +1053,24 @@ function syncQuotaProviders() {
     if (!selection) continue;
     hasSelections = true;
     for (const sel of Object.values(selection.panes)) {
-      if (sel.providerId) providers.add(sel.providerId);
+      if (sel.providerId) {
+        providers.add(sel.providerId);
+        if (sel.modelId && !providerModels[sel.providerId]) providerModels[sel.providerId] = sel.modelId;
+      }
     }
     if (allowFixedSources) for (const sid of selection.fixedSourceIds || []) fixedSources.add(sid);   // issue 982：跨窗口按集合取并集（旧形状无该字段时为空）
   }
   const good = pumpSync("lastGoodPayload");   // 最近一次成功快照在常驻查询泵域里
   if (hasWindow && !hasSelections && good) {   // 旧渲染器未上报时，按各会话最近完成请求兼容
     for (const row of [good.session, ...(good.recent || [])]) {
-      const id = row && row.last && row.last.provider_id;
-      if (id) providers.add(id);
+      const last = row && row.last;
+      const id = last && last.provider_id;
+      if (!id) continue;
+      providers.add(id);
+      if (last.model && !providerModels[id]) providerModels[id] = String(last.model);
     }
   }
-  quotaClient.setProviders(Array.from(providers), Array.from(fixedSources));
+  quotaClient.setProviders(Array.from(providers), Array.from(fixedSources), providerModels);
   if (hasWindow) quotaClient.tick();
 }
 function handleQuotaProviders(wc, req) {

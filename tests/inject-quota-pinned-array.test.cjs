@@ -13,7 +13,7 @@ const mainRuntime = require('./helpers/main-runtime-fixture.cjs');   // 主进�
 
 function boot() {
   const source = fs.readFileSync(path.join(__dirname, "..", "inject-main.cjs"), "utf8");
-  const intervals = [], providerSets = [], pinnedSets = [], windows = [], scripts = [];
+  const intervals = [], providerSets = [], pinnedSets = [], modelSets = [], windows = [], scripts = [];
   const queues = [[], [], []];
   const resources = path.resolve('/fixture/resources');
   const makeWindow = (id, url, queue) => ({
@@ -47,7 +47,7 @@ function boot() {
       if (id === 'child_process') return { spawn() { throw Error('isolated'); }, execFile(c, a, o, cb) { cb(null); } };
       if (id === './plugin-updater.cjs') return { createUpdater: () => ({ status: () => ({}), tick: async () => {} }) };
       if (id === './quota-client.cjs') return { resolveQuotaPaths: () => ({ credsPath: '/fixture/home/credentials.json', credsDir: '/fixture/home', customCfgPath: '/fixture/home/provider.json', customCfgDir: '/fixture/home', builtinCfgPath: '/fixture/home/builtin.json', builtinCfgDir: '/fixture/home' }), createQuotaClient: () => ({
-        setProviders(ids, pins) { providerSets.push(Array.from(ids).sort()); pinnedSets.push(Array.from(pins || [])); },
+        setProviders(ids, pins, models) { providerSets.push(Array.from(ids).sort()); pinnedSets.push(Array.from(pins || [])); modelSets.push(Object.assign({}, models || {})); },
         tick() {}, view: () => ({ sources: {}, byProvider: {} }),
         sourcesConfig: () => [], noteSnapshotExtras() {}, dispose() {},
       }) };
@@ -57,7 +57,7 @@ function boot() {
     },
   };
   vm.runInNewContext(source, sandbox);
-  return { poll: () => intervals.find(t => t.delay === 1000).fn(), queues, windows, providerSets, pinnedSets, scripts, request, pane };
+  return { poll: () => intervals.find(t => t.delay === 1000).fn(), queues, windows, providerSets, pinnedSets, modelSets, scripts, request, pane };
 }
 
 test('issue 982: fixedSourceIds is authoritative including [] and merges across windows; the legacy single value still works', async () => {
@@ -152,4 +152,14 @@ test('issue 982: the plugin state advertises the quotaPinnedArray capability nex
   const push = f.scripts.find(entry => entry.script.includes('__zusagePluginUpdate'));
   assert.ok(push, 'plugin state is pushed after a report');
   assert.match(push.script, /"quotaPinnedArray":true/, 'renderer reads this marker to tell a restarted loader from an old one');
+});
+
+test('magpie: pane model ids are forwarded to the quota client as provider model hints (first live pane wins)', async () => {
+  const f = boot();
+  f.queues[0].push(f.request({ a: { sid: 'session_fixture', providerId: 'magpie', modelId: 'r4coder/deepseek-v4.1-flash' } }, { fixedSourceIds: [] }));
+  f.queues[1].push(f.request({ b: { sid: 'session_fixture', providerId: 'magpie', modelId: 'codexapis/gpt-6-astra' } },
+    { fixedSourceIds: [] }));
+  await f.poll();
+  assert.deepEqual(f.modelSets.at(-1), { magpie: 'r4coder/deepseek-v4.1-flash' });
+  assert.deepEqual(f.providerSets.at(-1), ['magpie']);
 });

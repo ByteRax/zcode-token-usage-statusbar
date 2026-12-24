@@ -12,6 +12,7 @@
 | `zcode-start` | verified | false（不变） | 本机实测 |
 | `opencode` | verified | true（不变） | 2026-11-15 实测 |
 | `r4` | verified | true（不变） | 2026-11-17 实测 |
+| `magpie` | verified | false | 2026-12-24 本机真实 Magpie 网关 + 真实 r4coder/codexapis 配额卡适配器全链实测（桌面待完全重启复核） |
 | `stepfun` | verified | true（不变） | 2026-11-21 外部贡献者真账号 |
 | `custom` | verified | false（不变） | sub2api `/v1/usage` 全链实测 |
 | `zai` | experimental | false（不变） | 源码/夹具证据，未真账号验收 |
