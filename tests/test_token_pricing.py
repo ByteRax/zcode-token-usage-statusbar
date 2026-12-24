@@ -528,6 +528,11 @@ class PeakValleyTests(unittest.TestCase):
                 self.assertIs(tp._is_flash_promo(bad), False)
                 self.assertEqual(tp.glm_plan_peak_factor("glm-5.4", bad), 0.67, "活动判定为 False，按常规系数")
         self.assertIs(tp._is_flash_promo(tp._FLASH_PROMO_START), True, "活动起点含在窗口内")
+        # 终点边界一律用绝对日历锚点钉（self.bj），不引 _FLASH_PROMO_END——
+        # 相对锚点会随常量平移（变异自证），钉不住「常量被单独回退/缩短」（2026-12 收口审查实测）
+        self.assertIs(tp._is_flash_promo(self.bj(2026, 12, 25, 12, 0, 0)), True, "官方宣布延期后 12.25 全天仍在活动内（窗口回退旧值 12-25 必红）")
+        self.assertIs(tp._is_flash_promo(self.bj(2027, 1, 31, 23, 59, 59)), True, "活动末日 1.31 全天含在窗口内（窗口缩短丢 1.31 必红）")
+        self.assertIs(tp._is_flash_promo(self.bj(2027, 2, 1, 0, 0, 0)), False, "活动终点开区间（2027-02-01 起常规系数）")
 
     def test_epoch_normalization_keeps_valid_inputs_and_bounds_the_representable_range(self):
         n = tp._epoch_or_none
@@ -549,11 +554,11 @@ class PeakValleyTests(unittest.TestCase):
                 self.assertIsNone(n(bad))
 
     def test_glm_plan_peak_factor(self):
-        peak = self.bj(2026, 11, 26, 15, 0, 0)      # 周四 15:00 高峰（11.24–12.24 Flash 限时 50% 活动期内）
+        peak = self.bj(2026, 11, 26, 15, 0, 0)      # 周四 15:00 高峰（11.24–1.31 Flash 限时 50% 活动期内）
         off = self.bj(2026, 11, 26, 10, 0, 0)       # 周四 10:00 非高峰（glm 口径）
         sat = self.bj(2026, 11, 28, 15, 0, 0)       # 周六 15:00 非高峰
         before_promo_off = self.bj(2026, 11, 20, 10, 0, 0)   # 活动前非高峰
-        after_promo_peak = self.bj(2026, 12, 25, 15, 0, 0)   # 活动后高峰（周五）
+        after_promo_peak = self.bj(2027, 2, 1, 15, 0, 0)   # 活动后高峰（周一，2027-02-01 起活动结束）
         self.assertEqual(tp.glm_plan_peak_factor('glm-5.4', off), 0.67)
         self.assertEqual(tp.glm_plan_peak_factor('glm-5.4', peak), 2.0)
         self.assertEqual(tp.glm_plan_peak_factor('glm-5.3', peak), 3.0)
@@ -565,7 +570,7 @@ class PeakValleyTests(unittest.TestCase):
         self.assertEqual(tp.glm_plan_peak_factor('glm-5.3-flash', after_promo_peak), 1.2)
         self.assertEqual(tp.glm_plan_peak_factor('glm-5.3-flashx', off), 1.0)
         self.assertEqual(tp.glm_plan_peak_factor('glm-5.3-flashx', peak), 3.0)
-        # V3 新版积分套餐：常规 0.5×/1.0×，GLM-5.3-Flash 11.24–12.24 限时 50% 活动期为 0.25×/0.5×
+        # V3 新版积分套餐：常规 0.5×/1.0×，GLM-5.3-Flash 11.24–1.31 限时 50% 活动期为 0.25×/0.5×
         for m in ('glm-5.4', 'glm-5.3', 'glm-5.3-flashx'):
             self.assertEqual(tp.glm_plan_peak_factor(m, peak, plan_version='V3'), 1.0)
             self.assertEqual(tp.glm_plan_peak_factor(m, off, plan_version='v3'), 0.5)
@@ -599,12 +604,12 @@ class PeakValleyTests(unittest.TestCase):
             ["glm-5.3-flash", 0.25, 0.5],
             ["glm-5.3-flashx", 0.5, 1.0],
         ])
-        off = tp.peak_snapshot_segment(self.bj(2026, 12, 25, 10, 0, 0))["glm_plan"]   # 活动后谷
+        off = tp.peak_snapshot_segment(self.bj(2027, 2, 1, 10, 0, 0))["glm_plan"]   # 活动后谷（2027-02-01 周一）
         self.assertIs(off["is_peak"], False)
         self.assertIs(off["flash_promo"], False)
         self.assertEqual(off["factors"][2], ["glm-5.3-flash", 0.4, 1.2])
         self.assertEqual(off["factors_v3"][2], ["glm-5.3-flash", 0.5, 1.0])
-        self.assertEqual(off["next_change_at"], self.bj(2026, 12, 25, 14, 0, 0))
+        self.assertEqual(off["next_change_at"], self.bj(2027, 2, 1, 14, 0, 0))
         # v545 配置钉代际：归一仅认 v2/v3（大小写不敏感），其余值=自动（空串）
         self.assertEqual(g["version_override"], "")
         ov = tp.peak_snapshot_segment(self.bj(2026, 11, 26, 15, 0, 0),

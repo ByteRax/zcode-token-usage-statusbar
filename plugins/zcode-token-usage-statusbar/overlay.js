@@ -67686,7 +67686,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v886";   // v885 old → v886 new（审查收口：撤回 v884 的芯片行就位量测——所引诊断并不指向它改的状态，稳态每帧读一次几何，落穿后每两拍重挂一次同一条隐藏行；主题锚定弹层豁免收窄并统一成一条判据——只豁免带 hideOthers 标记 data-aria-hidden 的 aria-hidden 祖先且须有 Radix 弹层壳在文档里，inert 与不带标记的 aria-hidden 照旧，SnowTale 网关与 reader、FrostRink 网关与输入壳读取四处同步；目录版本数据随 snowtale 1.5.10、frostrink 1.1.5 更新）
+    var VERSION = "v887";   // v886 old → v887 new（GLM-5.3-Flash 限时 5 折活动窗官方延期至 2027-01-31——峰谷倍率徽标 Flash 行活动备注文案 11.24–12.24 → 11.24–1.31；token_pricing 倍率表终点与测试锚点同批顺延）
+    
     
     
     
@@ -91640,7 +91641,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         }
         var val = seg.is_peak ? pair[2] : pair[1];
         var txt = zuPeakFormat(val);
-        var promoNote = (seg.flash_promo && name === "glm-5.3-flash") ? "，含 11.24–12.24 限时 5 折" : "";
+        var promoNote = (seg.flash_promo && name === "glm-5.3-flash") ? "，含 11.24–1.31 限时 5 折" : "";
         var tip = "高峰 " + zuPeakFormat(pair[2]) + " · 非高峰 " + zuPeakFormat(pair[1]) +
                   "（" + resolved.label + promoNote + "，高峰：周一至五 14:00–18:00）";
          
