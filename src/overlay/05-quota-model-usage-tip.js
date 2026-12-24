@@ -574,6 +574,11 @@ function zuMuView(d, el, nowArg) {
     mu: mu, d: d, el: el, interactive: interactive, noData: noData, periods: periods, byId: byId,
     selected: selected, key: key, generation: generation, cacheKey: cacheKey,
     srcId: d.sourceId != null ? String(d.sourceId) : "", providerId: d.provider || "",
+    model: typeof d.model === "string" ? d.model : "",
+    /* v888：本 pane 的（供应商，模型）是否命中分源映射。只在这里算一处（内联 chip、多来源清单条目、浮动卡三份描述符都带着
+     * 整份额度视图 d.all）：命中时明细请求才带 modelId，由主进程按映射让明细跟着各自的源走；其余情形的请求与升版前逐字相同 */
+    modelMapped: !!(typeof d.model === "string" && d.model && d.provider && d.all && d.all.byProviderModel &&
+      Object.prototype.hasOwnProperty.call(d.all.byProviderModel, d.provider + "\x1f" + d.model)),
     sid: typeof d.sid === "string" ? d.sid : "", remote: d.remote === true,
     title: title, sub: sub, bal: bal, meta: meta, wins: wins, rem: rem, priceLabel: priceLabel,
     toolResetAt: toolResetAt,
@@ -1130,6 +1135,10 @@ function zuMuAfterShow(el) {
   if (typeof pluginRequest !== "function") return;
   var extra = { providerId: view.providerId, generation: view.generation, remote: false };
   if (view.sid) extra.sid = view.sid;   // 无会话 id（草稿/新会话）不发该键：空串会被域判 bad_request
+  /* 只在「该供应商已按模型分源、且本 pane 的模型在映射里」时才带 modelId（描述符里的 modelMapped，由窗格实例算好）：
+   * 其余情形的请求与升版前逐字相同——部署过程中新渲染端先热更、明细域文件后生效时，旧域的请求白名单里没有这个键，
+   * 带上会整包 bad_request。渲染端不挑源、不传范围，源由主进程按映射定。 */
+  if (view.model && view.modelMapped) extra.modelId = view.model;
   var reqKey = view.cacheKey, reqView = view;
   zuMuInflight = { key: reqKey };
   pluginRequest("quota-detail-usage", extra, function (result) {

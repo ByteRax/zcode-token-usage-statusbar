@@ -3329,9 +3329,10 @@ function zuCsSideOf(key, nativeAfter, order) {
           : (sv.windows ? ["plan", "fiveHour", "weekly", "monthly"].map(function (k) {
               return sv.windows[k] && typeof sv.windows[k].percent === "number"
                 ? Math.round(rem ? quotaRemainPct(sv.windows[k].percent) : sv.windows[k].percent) + "%" : null;
-            }).filter(Boolean).join(" ") : "✓");
-         
-        var lbl = (d.srcLabels && (d.srcLabels[sid] || d.srcLabels[String(sid).split(":")[0]])) || sid;
+            }).filter(Boolean).join(" ") : (sv.noReading ? "—" : "✓"));   
+        
+
+        var lbl = (String(sid).indexOf("@") > 0 && sv.label) || (d.srcLabels && (d.srcLabels[sid] || d.srcLabels[String(sid).split(":")[0]])) || sid;
         others.push(esc(lbl) + " " + sum);
       }
       return others.length ? row(L("其他源", "Other sources"), others.join(" · ")) : "";
@@ -49976,6 +49977,11 @@ function zuMuView(d, el, nowArg) {
     mu: mu, d: d, el: el, interactive: interactive, noData: noData, periods: periods, byId: byId,
     selected: selected, key: key, generation: generation, cacheKey: cacheKey,
     srcId: d.sourceId != null ? String(d.sourceId) : "", providerId: d.provider || "",
+    model: typeof d.model === "string" ? d.model : "",
+    
+
+    modelMapped: !!(typeof d.model === "string" && d.model && d.provider && d.all && d.all.byProviderModel &&
+      Object.prototype.hasOwnProperty.call(d.all.byProviderModel, d.provider + "\x1f" + d.model)),
     sid: typeof d.sid === "string" ? d.sid : "", remote: d.remote === true,
     title: title, sub: sub, bal: bal, meta: meta, wins: wins, rem: rem, priceLabel: priceLabel,
     toolResetAt: toolResetAt,
@@ -50532,6 +50538,10 @@ function zuMuAfterShow(el) {
   if (typeof pluginRequest !== "function") return;
   var extra = { providerId: view.providerId, generation: view.generation, remote: false };
   if (view.sid) extra.sid = view.sid;   
+  
+
+
+  if (view.model && view.modelMapped) extra.modelId = view.model;
   var reqKey = view.cacheKey, reqView = view;
   zuMuInflight = { key: reqKey };
   pluginRequest("quota-detail-usage", extra, function (result) {
@@ -67686,7 +67696,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v887";   // v886 old → v887 new（GLM-5.3-Flash 限时 5 折活动窗官方延期至 2027-01-31——峰谷倍率徽标 Flash 行活动备注文案 11.24–12.24 → 11.24–1.31；token_pricing 倍率表终点与测试锚点同批顺延）
+    var VERSION = "v888";   // v887 old → v888 new（额度按本 pane 模型取源：同一供应商被多个 pane 用不同模型选中且额度各不相同时（Magpie 网关多上游），主进程按模型另立额度源并随视图推 byProviderModel 映射（供应商加模型为键），渲染端取源时先查这张表，各 pane 各看各的额度，不再都显示先上报的那个 pane 的套餐；未分源的供应商（旧主进程、适配器不认模型）仍走 byProvider 的供应商级映射，已分源的供应商查不到映射时不出 chip（回退会显示别的 pane 的额度）；额度消耗明细请求在本 pane 的模型命中分源映射时带上模型 id，由主进程按映射定源，明细跟着各自的源走；其他源一行里没有读数的空卡不再显示成有额度；外部贡献 PR 1065 审查修复）
+    
     
     
     
@@ -78034,8 +78045,19 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
           if (qprov.indexOf("account:bigmodel-start-plan") === 0 || qprov.indexOf("account:zai-start-plan") === 0) qsid = "zcode-start";
           else qsid = qprov.indexOf("bigmodel") >= 0 ? "bigmodel" : (qprov.indexOf("zai") >= 0 ? "zai" : "");
            
-        } else if (lastQuotaAll.byProvider && lastQuotaAll.byProvider[qprov]) {
-          qsid = lastQuotaAll.byProvider[qprov];   
+        } else {
+          
+
+
+
+
+          var byModel = lastQuotaAll.byProviderModel, mk = qprov + "\x1f" + quotaModel;
+          var spl = lastQuotaAll.modelSplitProviders;
+          var split = !!(Array.isArray(spl) && spl.indexOf(qprov) >= 0);
+          if (byModel && quotaModel && Object.prototype.hasOwnProperty.call(byModel, mk)) qsid = byModel[mk] || "";
+          if (!qsid && !split && lastQuotaAll.byProvider && lastQuotaAll.byProvider[qprov]) {
+            qsid = lastQuotaAll.byProvider[qprov];   
+          }
         }
         quotaSourceId = qsid;
         lastQuota = qsid ? (lastQuotaAll.sources[qsid] || null) : null;

@@ -3988,6 +3988,22 @@ test("custom provider registry: an official plan key (bigmodel-api, coding-plan)
   assert.equal(client.sourcesConfig().find((s) => s.id === "custom:bigmodel-api"), undefined, "the plan provider does not double as a custom relay");
 });
 
+test("custom provider registry: a host provider already claimed by a dedicated adapter has no custom:<pid> twin row (the twin was dead — enabling it never queried)", () => {
+  const mkc = (entries) => Q.createQuotaClient({
+    env: Object.assign({}, ENV), now: () => T0,
+    credsPath: "/virtual/credentials.json", secretsPath: "/virtual/quota-secrets.json",
+    readFile: (p) => (p.endsWith("credentials.json") ? (() => { throw new Error("ENOENT"); })() : customCfgFile(entries)),
+    customCfgPath: "/virtual/provider_config.json",
+    fetchImpl: () => new Promise(() => {}),
+  });
+  const rows = mkc([["r4gw", "https://api.r4.codes/v1", "sk-r4"], ["magpie", "http://127.0.0.1:3425", "gw-key"],
+    ["gw-ok", "https://ok.example.com/v1", "sk-ok"]]).sourcesConfig();
+  assert.equal(rows.find((s) => s.id === "custom:r4gw"), undefined, "official-domain relay: the r4 adapter's row stands for it");
+  assert.equal(rows.find((s) => s.id === "custom:magpie"), undefined, "magpie gateway: the magpie adapter's row stands for it");
+  assert.equal(rows.find((s) => s.id === "r4").id, "r4");
+  assert.ok(rows.find((s) => s.id === "custom:gw-ok"), "a relay no adapter claims keeps its custom row");
+});
+
 test("custom provider registry: turning a relay off in the settings stops its polling and reports disabled (per-id key honored)", async () => {
   const off = adapterClient({
     cfgEntries: [["gw-off", "https://off.example.com/v1", "sk-off"]],

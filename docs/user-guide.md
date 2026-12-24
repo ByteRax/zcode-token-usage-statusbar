@@ -1227,6 +1227,8 @@ python3 patch_install.py check
 
 自定义供应商指向 R4 Coder（`api.r4.codes`）时，插件用该配置的 `coder_` 推理 key 并行查询 `/v1/cli/key`（Key 限额/已用/占用）与 `/v1/cli/meta`（套餐池、速率窗、钱包、到期），不需要管理密钥。套餐池与 5 小时/日/周/月窗口按接口返回归一；`limit_usd` 为空不显示 Key 总额度，`ceiling_usd` 为空的不限速窗口不渲染，没有套餐和 Key 限额时才回退钱包余额。r4 `/v1/models` 公布的 `deepseek-v4.1-flash` 三档单价已补入内置价表，缓存读取较多的会话不再按兜底均价高估。团队/组织账号与分时价格未覆盖，详见[额度支持审计矩阵](quota-support-audit.md)。
 
+使用 Magpie 网关时（Magpie 的 ZCode 集成会写入 providerId/providerName 为 `magpie` 的供应商，baseUrl 指向网关，key 是网关 key），插件只读 `GET <网关>/v1/magpie/quotas`：按当前模型 id 的前缀（`<provider>/<model>`）选择对应上游 provider 的配额卡，30 天等窗口按名称归入月/周/5 小时等周期并展示百分比（金额只在窗口单位是货币时显示，credits 这类计数只显示百分比），只有余额的 key 显示余额；卡上的窗口都没有可显示的读数时（例如刚重置还没重新读取）不显示，不会显示成 0%；网关报告这次读取失败时保留上一次读数并标成过期；同 provider 多账号取最近经网关应答的那张卡。同一供应商开多个窗格、各用不同上游的模型时，各窗格各看各的上游额度。`auto/…`、`group/…` 路由组或该 provider 没有配额卡时显示「暂不支持」，不会拿别的 provider 数字顶替。网关 key 默认沿用该自定义供应商凭据，可用 `MAGPIE_API_KEY` 或 secrets `sources.magpie.apiKey` 覆盖；请求只发该供应商配置的地址（通常是本机明文端口 `http://127.0.0.1:3425`——网关没运行时，别让来路不明的程序占着这个端口），不转发给第三方。详见[额度支持审计矩阵](quota-support-audit.md)。
+
 OpenRouter 账户余额需设置 Management Key 或 `OPENROUTER_MANAGEMENT_KEY`；普通推理 key 不代表管理权限。SiliconFlow 返回 410 时表示接口已停用，不代表余额为零。其他厂商的发现条件、凭据依赖与实测程度见[额度支持审计矩阵](quota-support-audit.md)。
 
 ### 非默认 ZCode 数据目录
