@@ -155,6 +155,30 @@ class Hot3RevisionIdentityTests(Hot3Fixture):
             self.assertEqual(name, legacy, "第 %d 次冻结同一份内容" % (seq - 20))
             store.put_rev(dict(body, rev=name, frozenAt=100 + seq, freezeSeq=seq))   # freeze_revision 落盘的那一步
 
+    def test_the_timestamp_marker_follows_even_when_its_own_timestamp_cannot_be_changed(self):
+        """沿用的旧号被重新冻结复用、标记文件的修改时刻却改不了：原子地换一份新的标记（修改时刻是此刻）。
+        留着旧标记的话它早于刷新过的修订，下一次只扫它之前的文件，找不到这一份、另起新号。"""
+        self.adopt(self.repo)
+        store = hot3.Store(self.run)
+        task = "c" * 32
+        body = {"schema": hot3.SCHEMA, "taskId": task, "fork": {"base": "b" * 40}, "delta": {}, "products": {},
+                "depends": {}, "abi": hot3.ABI, "build": {}, "scope": []}
+        legacy = "r" + hot3.content_digest(dict(body, frozenAt=1, fork={"base": "b" * 40, "main": "m" * 40}))[:16]
+        store.write_json(store.rev_path(task, legacy), dict(body, rev=legacy, frozenAt=1))
+        self.assertEqual(hot3.revision_name(store, task, dict(body, frozenAt=41)), legacy)
+        real_utime = os.utime
+
+        def stubborn(path, *args, **kw):
+            if str(path).endswith(hot3.LEGACY_FLOOR):
+                raise OSError("utime not permitted")
+            return real_utime(path, *args, **kw)
+        with mock.patch.object(hot3.os, "utime", stubborn):
+            store.put_rev(dict(body, rev=legacy, frozenAt=142, freezeSeq=42))   # 冻结落盘的那一步：修订刷新了，标记改不动
+        marker = store.root / "revs" / task / hot3.LEGACY_FLOOR
+        self.assertTrue(marker.is_file(), "标记还在")
+        self.assertGreaterEqual(marker.stat().st_mtime, store.rev_path(task, legacy).stat().st_mtime, "标记不早于刷新过的修订")
+        self.assertEqual(hot3.revision_name(store, task, dict(body, frozenAt=243)), legacy, "下一次仍然沿用它")
+
 
 class Hot3CompositionOrderTests(Hot3Fixture):
     def test_dependency_order_wins_over_fork_ancestry_in_both_directions(self):
@@ -367,9 +391,10 @@ class Hot3FaultHookScopeTests(Hot3Fixture):
         self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
 
     def test_the_wait_hook_has_an_upper_bound(self):
-        """wait 钩子停住时可能正持有部署锁：登记多久都不能没有上限。用假时钟把等待走完，不真等。"""
+        """wait 钩子停住时可能正持有部署锁：登记多久都不能没有上限。用假时钟把等待走完，不真等（登记 5 秒、封顶 0.2 秒，
+        封顶被改掉时假时钟 250 圈内就走到头）。"""
         (self.run / "hot3-fault-hook.json").write_text(
-            json.dumps({"compose:projected": {"kind": "wait", "file": "never-appears", "timeout": 999999}}), encoding="utf-8")
+            json.dumps({"compose:projected": {"kind": "wait", "file": "never-appears", "timeout": 5}}), encoding="utf-8")
         clock = [1000.0]
         with mock.patch.object(hot3, "FAULT_WAIT_MAX_S", 0.2), mock.patch.object(hot3.time, "monotonic", lambda: clock[0]), \
                 mock.patch.object(hot3.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)):

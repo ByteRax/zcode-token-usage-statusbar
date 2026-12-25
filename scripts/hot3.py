@@ -757,14 +757,15 @@ class Store:
     def _carry_legacy_floor(self, task_id):
         """沿用的旧号修订被重新冻结复用，修改时刻刷新到了此刻。revision_name 只在「时刻标记之前写的文件」里找旧号，
         标记不跟着走，下一次同一份内容冻结就找不到它、另起一个新号。标记不在就什么都不做（下一次冻结重建的标记晚于刷新过的
-        文件，照样找得到）；带不动就删掉它——留着一个早于刷新时刻的标记，下一次只扫它之前的文件，找不到这一份。"""
+        文件，照样找得到）；修改时刻改不了就原子地换一份新的（修改时刻是此刻）——留着一个早于刷新时刻的标记，下一次只扫它
+        之前的文件，找不到这一份。换不了也只能由它去：那时下一次另起新号，和没有这一步一样。"""
         marker = self.root / "revs" / task_id / LEGACY_FLOOR
         try:
             if marker.exists():
                 try:
                     os.utime(str(marker), None)
                 except OSError:
-                    os.unlink(str(marker))
+                    write_bytes_atomic(marker, b"1\n")
         except OSError:
             pass
 
@@ -2220,14 +2221,13 @@ def ordered_revs(revs, host=None, tool_dir=None):
     rows = [(t, revs[t]) for t in topo_order(revs)]
     bases = {t: ((revs[t].get("fork") or {}).get("base")) for t in revs}
     needs = needs_of(revs)
-    linked = {frozenset((t, dep)) for t, deps in needs.items() for dep in deps}
     if host is not None and tool_dir is not None:
         for _pass in range(len(rows)):   # 冒泡到不动为止；任务数是个位数
             moved = False
             for i in range(len(rows)):
                 for j in range(i + 1, len(rows)):
                     later, earlier = rows[j][0], rows[i][0]   # 排在后面的 later 分叉点更老：该挪到前面的 earlier 之前
-                    if later == EXTERNAL_TASK or earlier == EXTERNAL_TASK or frozenset((later, earlier)) in linked \
+                    if later == EXTERNAL_TASK or earlier == EXTERNAL_TASK \
                             or not bases.get(later) or not bases.get(earlier) or bases[later] == bases[earlier]:
                         continue
                     if _fork_before(host, tool_dir, bases[later], bases[earlier]) \
@@ -3233,6 +3233,8 @@ class Coordinator:
         if fresh is not None:
             kind, payload = self._resolve_request(store, fresh, req)
             if kind == "replay":
+                if not isinstance(payload[1].get("result"), dict):
+                    self._cache_request(store, payload[1], payload[0])
                 return True, payload[0]
             if not self._resolve_errors(req, kind, payload):
                 return False, None       # 等完了它也还没提交成功：照常走，锁内再判一次
@@ -3816,7 +3818,8 @@ class Coordinator:
                 return
             self._cache_request(store, dict(prior, recovered=True), self._rebuild_result(tx))
         except Exception as exc:   # 日志字段残缺时重建会抛别的异常：别人的事务已经提交，不让本次命令以未分类错误失败
-            self.log("恢复提交的事务 %s 的结果缓存没有补上（%s）：重放时按事务日志重建" % (tx.get("txId"), exc))
+            self.log("恢复提交的事务 %s 的结果缓存没有补上（%s: %s）：重放时按事务日志重建"
+                     % (tx.get("txId"), type(exc).__name__, exc))
 
     @staticmethod
     def _stale_revisions(gone):

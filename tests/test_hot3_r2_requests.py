@@ -136,6 +136,25 @@ class Hot3RequestReplayTests(Hot3Fixture):
         self.assertEqual((code, report["replayed"]), (3, False), out)
         self.assertIn(b"ALPHA = 11", (self.run / "zusage.py").read_bytes(), "回滚没有拿部署的结果来顶替")
 
+    def test_a_retry_that_arrives_while_the_dead_owners_tx_is_pending_replays_from_the_cache_recovery_wrote(self):
+        """带请求号的部署在取证之前被杀（事务在未决表里、所有者已不在）；同号重试带 --wait 0 进锁：未决闸接管提交并补写
+        结果缓存，随后锁内判定为重放。重放读的就是刚补写的那份：照实报 rebuilt，不把记录再重写一遍。"""
+        self.adopt(self.repo)
+        a = self.wt("wt-a")
+        _write(a, "zusage.py", _om(7))
+        code, out = self.cli(a, "--reason", "c", "--request-id", "rid-pending", "--files", "zusage.py",
+                             fault={"evidence:before": {"kind": "crash", "code": 70}})
+        self.assertEqual(code, 70, out)
+        self.assertEqual(len(self.store()["pending"]), 1)
+        code, report, out = self.run_json(a, ["--reason", "c", "--request-id", "rid-pending", "--files", "zusage.py"])
+        self.assertTrue(report["replayed"], out)
+        self.assertTrue(report["request"]["rebuilt"], out)
+        record = hot3.Store(self.run).read_request(report["request"]["requestKey"])
+        self.assertEqual((record["state"], record["recovered"]), ("COMMITTED", True))
+        self.assertIs(record["result"]["replayed"], False, "锁内重放读的是恢复补写的缓存，没有把重放结果（replayed=True）再写回去")
+        self.assertIsNone(record["result"]["request"])
+        self.assertEqual(self.store()["pending"], [])
+
     def test_the_same_request_id_with_different_arguments_is_a_conflict(self):
         """同一请求身份、不同语义参数：明确拒绝，不静默执行成第二个操作，也不错误返回旧结果。"""
         self.adopt(self.repo)
