@@ -262,6 +262,20 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
     shelf[bi2] = raised && bins[bi2].left >= raised.left && bins[bi2].left < raised.right ? raised.y : baseY;
   }
   binFloor = raised ? shelf : baseProfile;
+  /* SnowFX（主线程每帧预算）：最高雪沿缓存——雪花触面快判的依据（快判是顶层的 zuSnowCrossingSkips，仿真层的 crossing 调它）。
+   * topCache.limit＝本面当前最高雪沿的 y（各列 binFloor−heights 的最小值）；topCache.step＝它对哪个物理步有效，-1＝作废。
+   * 雪只会因为「长高」越过缓存（变矮只会让快判更保守）。仿真层每个物理步第一次用到时整面重算，两步之间怎么抬都不碍事；
+   * 一个物理步之内落雪循环正在逐片调快判，所以抬雪的路径各自管好缓存：
+   *   · deposit 落完顺手把落过雪的列压进限值（缓存有效时）；place／giveMass／receiveDump 都经 deposit，不另管；
+   *   · relax／smoothGapRidge 的搬运会把低列抬过原来的最高雪沿（基线落差处）：应用过非零搬运量就作废（step=-1，下一次快判先重算）；
+   *   · 不走 deposit 的其余抬雪路径（列间搬运 shiftMass、几何迁移 importSegment、丘区落种 shapeDune）也直接作废——
+   *     它们现在都在落雪循环之外调用，作废是为了不依赖这个调用时序。 */
+  var topCache = { limit: 0, step: -1, x0: x0, x1: x1 };
+  function highestTop() {
+    var m = Infinity;
+    for (var i = 0; i < count; i++) { var t = binFloor[i] - heights[i]; if (t < m) m = t; }
+    return m;
+  }
   function capTotal() {
     var sum = 0;
     for (var ci = 0; ci < count; ci++) sum += capProfile[ci] * binW[ci];
@@ -337,7 +351,7 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
       } else heights[i] += add;
       mass += add * w;
     }
-    if (mass > 0) { spawned += mass; relaxActive = true; }
+    if (mass > 0) { spawned += mass; relaxActive = true; topCache.step = -1; }   /* 落种的雪可能成为新的最高雪沿：缓存作废 */
     return mass;
   }
   /* 丘区质量（可按左右半面拆分——调试面 duneMassLeft/Right 的数据源；只读、无分配）。 */
@@ -446,7 +460,7 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
         }
       }
     }
-    var landed = 0;
+    var landed = 0, touched = targets;   /* touched＝最初那批落点：pass 循环里 targets 会被换成还有余量的子集 */
     for (var pass = 0; pass < 7 && remaining > 0 && targets.length; pass++) {
       var weightSum = 0, next = [], used = 0;
       targets.forEach(function (bin) { weightSum += bin.weight; });
@@ -469,6 +483,13 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
       landed += used;
       if (!(used > 0)) break;
       targets = next;
+    }
+    /* 最高雪沿缓存：落过雪的列逐个压进去。只在缓存没作废时维护——作废态的数值没人读，下一次快判会整面重算。 */
+    if (landed > 0 && topCache.step >= 0) {
+      for (var tci = 0; tci < touched.length; tci++) {
+        var tcTop = binFloor[touched[tci].index] - heights[touched[tci].index];
+        if (tcTop < topCache.limit) topCache.limit = tcTop;
+      }
     }
     capLoss += remaining;
     if (flow) flow("deposit", mass, landed, remaining);   /* SnowFX 5.2 R2：质量追踪（P1-05），见 pileFlow */
@@ -530,7 +551,7 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
     if (!relaxActive && barrier < 0) return;
     /* Symmetric buffered pair transfer: calibrated slope threshold, order-independent,
      * bounded outflow per bin so heights stay >= 0 and <= maxDepth with exact area conservation. */
-    var moved = false, pass, lo = count, hi = -1;
+    var moved = false, applied = false, pass, lo = count, hi = -1;
     for (pass = 0; pass < 2; pass++) {
       for (var i = 0; i + 1 < count; i++) {
         var hI = heights[i], hJ = heights[i + 1];
@@ -571,6 +592,7 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
         var delta = relaxDelta[a];
         relaxDelta[a] = 0;
         if (delta !== 0) {
+          applied = true;
           /* SnowFX 5.2 R2 复核：流出列不按容量钳——丘区列本来就立在基础容量之上（规划轮廓播种的 86px 丘、容量 44），
            * 流出只会让高度下降，钳到容量等于把「容量之上的整段雪」凭空抹掉（雪檐从丘肩取雪后丘顶列一流出就丢几十个单位质量）。
            * 流出量上文已限在本列质量的 45% 以内，高度不会为负；容量只约束流入列。 */
@@ -585,6 +607,9 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
       lo = count; hi = -1;
     }
     relaxActive = moved;
+    /* 最高雪沿缓存作废：搬运会把低列抬过原来的最高雪沿（基线落差处）。按「应用循环里出现过非零搬运量」判，不按 moved——
+     * moved 的 1e-12 闸值之下高度照样会变一点点（约 1e-13px，比高度的 ULP 大两个数量级）。 */
+    if (applied) topCache.step = -1;
   }
   function crossing(x, y, nx, ny, radius) {
     radius = radius || 0;
@@ -672,7 +697,7 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
       } else heights[i] += amount / widthOf(i);
       transferred += part; accepted += amount;
     }
-    if (accepted > 0) relaxActive = true;
+    if (accepted > 0) { relaxActive = true; topCache.step = -1; }   /* 迁入的雪可能成为新的最高雪沿：缓存作废 */
     spawned += transferred;
     capLoss += Math.max(0, transferred - accepted);
     if (flow) flow("import", mass, accepted, Math.max(0, mass - transferred));
@@ -768,7 +793,7 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
    * 现在与 relax 同式：缓冲场里装的是质量，流出列按本列密度折高度（密度不变），流入列以 ρ=1 落地再混合，
    * Σh·ρ·w 不变；关闭 snowBody（density 为 null）时 ρ≡1，逐位同旧实现。 */
   function smoothGapRidge() {
-    var delta = smoothDelta, moved = false;
+    var delta = smoothDelta, moved = false, applied = false;
     for (var i = 0; i + 1 < count; i++) {
       var diff = heights[i] - heights[i + 1];
       if (Math.abs(diff) <= 0.6) continue;
@@ -788,6 +813,7 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
       var d = delta[j];
       delta[j] = 0;   /* 应用与清零同一趟扫：下一轮拿到的仍是全零暂存场 */
       if (d === 0) continue;
+      applied = true;
       if (!density) heights[j] = Math.max(0, Math.min(capProfile[j], heights[j] + d / widthOf(j)));
       else if (d < 0) heights[j] = Math.max(0, heights[j] + d / (density[j] * widthOf(j)));   /* 流出列不按容量钳（同 relax） */
       else {
@@ -797,6 +823,7 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
       }
     }
     if (moved) relaxActive = true;   /* S01：只有真实的高度变化才重新激活松弛；静止的雪堆得以休眠 */
+    if (applied) topCache.step = -1;  /* 最高雪沿缓存同 relax：应用过非零搬运量就作废 */
   }
   /* ── SnowFX 5.2 R2 · 雪堆适配层 ──
    * 雪檐（28-cornice）、局部雪崩（29-avalanche）、铲车卸雪整形（30-plow-dynamics）都要按列读写这张高度场。原则不变：
@@ -940,6 +967,7 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
     heights[i] = Math.max(0, heights[i] - move / (rhoI * binW[i]));
     heights[j] = Math.min(capProfile[j], heights[j] + move / (rhoJ * binW[j]));
     relaxActive = true;
+    topCache.step = -1;   /* 接收列长高：最高雪沿缓存作废（不走 deposit，得自己作废） */
     if (flow) flow("shift", mass, move, 0);
     return move;
   }
@@ -1043,6 +1071,7 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
   return { deposit: deposit, extract: extract, view: view, colMass: colMass, takeColumns: takeColumns, takeMass: takeMass, skimMass: skimMass, shiftMass: shiftMass, place: place,
     giveMass: giveMass, markCut: markCut, copyZone: copyZone, copyCut: copyCut, relax: relax, smoothGapRidge: smoothGapRidge, crossing: crossing, topAt: topAt, capAt: capAt, growCap: growCap, receiveDump: receiveDump, floorAt: floorAt, densityAt: densityAt, shapeDune: shapeDune, duneInnerX: duneInnerX, duneAt: duneAt, duneMass: duneMass, sameShelf: sameShelf, importSegment: importSegment, capTotal: capTotal, openFill: openFill, snapshot: snapshot, copyHeights: copyHeights, copyBody: copyBody, ledger: ledger, stamp: stamp, bodyStep: bodyStep,
     isSettled: function () { return !relaxActive; }, span: function () { return supportSpan; },
+    highestTop: highestTop, topCache: topCache,   /* 雪花触面快判（仿真层 crossing）用 */
     allow: function (next) { allowed = next || { snow: true, pet: true, vehicle: true, snowball: role !== "capsule", snowman: role !== "capsule", maxConcurrentActors: role === "capsule" ? 1 : 6 }; } };
 }
 
@@ -1217,6 +1246,24 @@ function zuSnowDuneProfile(opts) {
   };
 }
 
+/* SnowFX（主线程每帧预算）· 雪花触面快判。仿真层的 crossing 每个物理步对每片雪花、每个承雪面调一次本函数；返回 true＝
+ * 这片雪花这一步够不着这个面的雪面，不必进 pile.crossing（两次二分查找）。一片雪花从出生到落地只有落地前那几步真的够得着，
+ * 其余的都该在这里挡掉。除按物理步号刷新雪堆的「最高雪沿缓存」（pile.topCache，见 zuSnowCreatePile）外无副作用：
+ * 不读随机数、不进账本、不改高度场。
+ *
+ * 快判与 pile.crossing（radius＝0）的命中判据逐条等价——某列命中要求 dy＞0、y ≤ top＋2、t＝(top−y)/dy ≤ 1、落点在该列的
+ * 横向范围内，而每个面的 top ≥ limit（limit 是全部列里最高的雪沿）：
+ *   · dy ≤ 0：不下落，不可能命中；
+ *   · (limit−y)/dy ＞ 1：连本面最高的雪沿都在这一步扫掠段的上方（top−y ≥ limit−y ＞ dy），每列的 t 都 ＞ 1；
+ *     除法式与 pile.crossing 里的 t 是同一个浮点算式，商恰好算成 1 的那一步两边同判（都不跳过）；
+ *   · x、nx 同在面外：与 pile.crossing 开头的横向范围早退同判据。
+ * 雪球（radius＞0，还有侧壁判定）不走这里，仍直接调 pile.crossing。 */
+function zuSnowCrossingSkips(pile, step, x, y, nx, ny) {
+  var tc = pile.topCache;
+  if (tc.step !== step) { tc.limit = pile.highestTop(); tc.step = step; }   /* 每个物理步第一次用到时整面重算 */
+  var dy = ny - y;
+  return !(dy > 0) || (tc.limit - y) / dy > 1 || (x < tc.x0 && nx < tc.x0) || (x > tc.x1 && nx > tc.x1);
+}
 /* Fixed-step scene kernel; the caller controls scheduling and supplies randomness. */
 function zuSnowCreateSimulation(opts) {
   if (!opts || !Number.isFinite(opts.width) || !Number.isFinite(opts.height) || opts.width <= 0 || opts.height <= 0 ||
@@ -3405,11 +3452,15 @@ function zuSnowCreateSimulation(opts) {
     }
     return shared;
   }
+  /* SnowFX（主线程每帧预算）：物理步号——雪堆的最高雪沿缓存（pile.topCache）按它换代。 */
+  var physStep = 0;
+  /* 雪花触面（radius＝0）：每个面先过 zuSnowCrossingSkips 的快判，够不着这一步扫掠段的雪花不进 pile.crossing。 */
   function crossing(flake, nx, ny) {
-    var first = null;
+    var first = null, x = flake.x, y = flake.y;
     for (var p = 0; p < piles.length; p++) {
       if (ledges[p] ? !ledgeSnow : !dockSnow) continue;
-      var hit = piles[p].crossing(flake.x, flake.y, nx, ny);
+      if (zuSnowCrossingSkips(piles[p], physStep, x, y, nx, ny)) continue;
+      var hit = piles[p].crossing(x, y, nx, ny);
       if (hit && (!first || hit.t < first.t)) first = { t: hit.t, x: hit.x, pile: piles[p] };
     }
     return first;
@@ -5191,6 +5242,7 @@ function zuSnowCreateSimulation(opts) {
   }
   function fixedStep() {
     if (traceOn) traceStep++;   /* SnowFX 5.2 R2：质量追踪行的物理步号 */
+    physStep++;                 /* SnowFX（主线程每帧预算）：最高雪沿缓存按物理步换代 */
     activeClock += stepSize;
     /* F11／F13 子步：雪体压实（含可选微融）与雾通量衰减都每 3 个物理步一次（≈20Hz，建议区间 15–30Hz）
      * ——不逐物理步扫列、不消耗随机数。 */
@@ -5288,6 +5340,7 @@ function zuSnowCreateSimulation(opts) {
         windField.rebuild(activeClock, windBase, aiLevel, blizzardT, pulses, true, plowWake);
       } else windField.rebuild(activeClock, windBase, aiLevel, blizzardT, pulses, true);
     }
+    var kYStep = 1 - Math.exp(-stepSize / 0.65);   /* SnowFX（主线程每帧预算）：落速阻力系数只看步长、与片无关——提出逐片循环（值逐位不变） */
     for (var i = flakes.length - 1; i >= 0; i--) {
       var flake = flakes[i];
       if (flake.automatic) {
@@ -5302,7 +5355,7 @@ function zuSnowCreateSimulation(opts) {
         /* SnowFX 5.0（goal 7.1）：阻力随翻滚连续变化——片状/聚合雪团翻滚到不同迎风面时横向响应快慢不同。 */
         var tauX = (flake.tau || 0.45) * (1 + 0.22 * Math.sin(flake.tumblePhase || 0));
         var kX = 1 - Math.exp(-stepSize / (tauX < 0.1 ? 0.1 : tauX));
-        var kY = 1 - Math.exp(-stepSize / 0.65);
+        var kY = kYStep;
         var lift = Math.sin(activeClock * 0.85 + (flake.phase || 0) + flake.x * 0.005) * (flake.layer === 0 ? 1.8 : 3.6)
           + windTmp.y * 0.22 * wf;   /* 垂直气流吃网格 y 分量（升降气流的空间变化） */
         flake.vx += (targetVx - flake.vx) * kX;
