@@ -254,8 +254,8 @@ function zuObsidianRippleWorkerMain() {
     ptrX += (ptrTX - ptrX) * pLerp; ptrY += (ptrTY - ptrY) * pLerp;
     ptrS += (ptrTS - ptrS) * Math.min(1, Math.max(0.06, safeDt * 4.5));
     if (prismBurst > 0) {
-      prismBurst *= Math.exp(-Math.max(0.016, safeDt) / 0.38);
-      if (prismBurst < 0.015) prismBurst = 0;
+      prismBurst *= Math.exp(-Math.max(0.016, safeDt) / 0.58);
+      if (prismBurst < 0.012) prismBurst = 0;
     }
     timeSec += safeDt;
     stepWaveField(safeDt);
@@ -585,7 +585,7 @@ function zuObsidianCreateRippleField(opts) {
     "  /* Four-edge feathering (edgeFeather = 0.05) */",
     "  float edgeX = smoothstep(0.0, 0.05, nx) * smoothstep(0.0, 0.05, 1.0 - nx);",
     "  float edgeY = smoothstep(0.0, 0.05, ny) * smoothstep(0.0, 0.05, 1.0 - ny);",
-    "  float chatFloor = mix(0.62, 0.42, clamp(uBurst, 0.0, 1.0));",
+    "  float chatFloor = mix(0.62, 0.24, clamp(uBurst, 0.0, 1.0));",
     "  float zoneMask = (uIsHome > 0.5 ? 1.0 : smoothstep(chatFloor, 0.94, ny)) * edgeX * edgeY;",
     "  if (zoneMask <= 0.005) { outColor = vec4(0.0); return; }",
     "  ivec2 ic = ivec2(cell);",
@@ -635,10 +635,14 @@ function zuObsidianCreateRippleField(opts) {
     "    prism = min(1.0, prism + pGlow * (uIsHome > 0.5 ? 0.45 : 0.78));",
     "    hue = fract(hue + (pCss.x - cellCenter.x) * 0.0018 + pD * 0.0014);",
     "  }",
-    "  if (uBurst > 0.015) {",
-    "    alpha += uBurst * (0.24 * driftNoise + 0.10) * uAmbient * zoneMask * calm;",
-    "    prism = min(1.0, prism + uBurst * 0.68);",
-    "    hue = fract(hue + uBurst * 0.35 + ny * 0.25);",
+    "  if (uBurst > 0.012) {",
+    "    float bProg = 1.0 - clamp(uBurst, 0.0, 1.0);",
+    "    vec2 bOrg = vec2(0.5, uIsHome > 0.5 ? 0.58 : 0.86) * uCssSize;",
+    "    float bRad = bProg * max(uCssSize.x, uCssSize.y) * 0.72;",
+    "    float bRing = exp(-pow((length(cellCenter - bOrg) * 0.85 - bRad) / 95.0, 2.0)) * smoothstep(0.0, 0.14, bProg) * uBurst;",
+    "    alpha += (uBurst * (0.26 * driftNoise + 0.10) + bRing * 0.42) * uAmbient * zoneMask * calm;",
+    "    prism = min(1.0, prism + uBurst * 0.65 + bRing * 0.90);",
+    "    hue = fract(hue + bProg * 0.65 + ny * 0.28);",
     "  }",
     "  float gIdx = floor(data.r * 255.0 + 0.5);",
     "  if (waveMag > 0.30 || (uBurst > 0.25 && h2(cell + floor(uTime * 18.0)) > 0.72)) {",
@@ -979,12 +983,22 @@ function zuObsidianCreateRippleField(opts) {
   }
   function triggerLiftoffBurst(normX, normY) {
     if (!enabled || paused || ambient <= 0.005 || width <= 0 || height <= 0) return false;
-    var x = Math.max(0, Math.min(1, Number(normX) || 0.5)) * width;
-    var y = Math.max(0, Math.min(1, Number(normY) || 0.62)) * height;
-    injectImpulse(x, y, 1.55, 3.8, 1.0);
+    var cx = Math.max(0.15, Math.min(0.85, Number(normX) || 0.5));
+    var cy = Math.max(0.15, Math.min(0.95, Number(normY) || 0.62));
+    var x = cx * width, y = cy * height;
+    var span = Math.max(120, width * 0.22);
+    injectImpulse(x, y, 1.65, 4.2, 1.0);
+    injectImpulse(Math.max(0, x - span), y, 1.35, 3.6, 0);
+    injectImpulse(Math.min(width, x + span), y, 1.35, 3.6, 0);
     if (win && typeof win.setTimeout === "function") {
-      var tid = win.setTimeout(function () { injectImpulse(x, Math.max(0, y - cellH * 1.5), 1.28, 5.2, 0); }, 35);
-      pendingTimers.push(tid);
+      var tid1 = win.setTimeout(function () {
+        injectImpulse(Math.max(0, x - span * 0.5), Math.max(0, y - cellH * 2.2), 1.40, 4.8, 0);
+        injectImpulse(Math.min(width, x + span * 0.5), Math.max(0, y - cellH * 2.2), 1.40, 4.8, 0);
+      }, 40);
+      var tid2 = win.setTimeout(function () {
+        injectImpulse(x, Math.max(0, y - cellH * 4.0), 1.45, 5.4, 0);
+      }, 90);
+      pendingTimers.push(tid1, tid2);
     }
     onRipple();
     return true;
@@ -1070,8 +1084,8 @@ function zuObsidianCreateRippleField(opts) {
     ptrX += (ptrTargetX - ptrX) * pLerp; ptrY += (ptrTargetY - ptrY) * pLerp;
     ptrStr += (ptrTargetStr - ptrStr) * Math.min(1, Math.max(0.06, safeDt * 4.5));
     if (prismBurst > 0) {
-      prismBurst *= Math.exp(-Math.max(0.016, safeDt) / 0.38);
-      if (prismBurst < 0.015) prismBurst = 0;
+      prismBurst *= Math.exp(-Math.max(0.016, safeDt) / 0.58);
+      if (prismBurst < 0.012) prismBurst = 0;
     }
     timeSec += safeDt;
     stepWaveField(safeDt);
