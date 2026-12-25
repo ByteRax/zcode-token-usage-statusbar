@@ -388,7 +388,7 @@ PACKAGES = [
      "prefix": "src/overlay/05-theme-external.js", "dir": "src/theme-pack/snowtale"},
     {"id": "snowtale.schema", "version": "1.1.1", "hostApi": 1, "deps": [], "kind": "schema",
      "config": "src/theme-pack/snowtale/01-config.js", "specFn": "zuSnowSettingsSpec", "exports": ["schema"]},
-    {"id": "frostrink", "version": "1.2.0", "hostApi": 1,
+    {"id": "frostrink", "version": "1.2.1", "hostApi": 1,
      "deps": ["frostrink.schema@1.0.3"], "kind": "files",
      "prefix": "src/overlay/05-theme-external.js", "dir": "src/theme-pack/frostrink"},
     {"id": "frostrink.schema", "version": "1.0.3", "hostApi": 1, "deps": [], "kind": "schema",
