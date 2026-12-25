@@ -63,7 +63,7 @@ function zuObsidianCreateRimController(opts) {
   var onHover = typeof opts.onHover === "function" ? opts.onHover : function () { };
   var canvas = null, hostEl = null, targetShell = null, lastRect = null, lastRadii = null;
   var ptrX = -9999, ptrY = -9999, hoverAlpha = 0, targetAlpha = 0, wasActive = false;
-  var paletteId = "obsidian", accent = "follow", ambient = 0.75, enabled = true, paused = false;
+  var paletteId = "obsidian", accent = "follow", ambient = 0.75, yieldScale = 1.0, enabled = true, paused = false;
   var frames = 0, mounted = false;
 
   function rimStops() {
@@ -143,8 +143,8 @@ function zuObsidianCreateRimController(opts) {
     var dy = ptrY < lastRect.y ? lastRect.y - ptrY : (ptrY > lastRect.y + lastRect.height ? ptrY - (lastRect.y + lastRect.height) : 0);
     var dist = Math.hypot(dx, dy);
     var inside = dist === 0;
-    var range = 120;
-    var nextAlpha = inside ? 1 : (dist < range ? Math.max(0, 1 - dist / range) * 0.72 : 0);
+    var range = 160;
+    var nextAlpha = inside ? 1 : (dist < range ? Math.max(0, 1 - dist / range) * 0.78 : 0);
     targetAlpha = nextAlpha;
     if (inside && !wasActive) { wasActive = true; onHover(); }
     else if (dist > 28) wasActive = false;
@@ -180,29 +180,29 @@ function zuObsidianCreateRimController(opts) {
     if (hoverAlpha <= 0.008) return false;
 
     var lx = ptrX - lastRect.x + 1, ly = ptrY - lastRect.y + 1;
-    var radius = Math.max(180, Math.min(340, Math.max(w, h) * 0.42));
+    var radius = Math.max(200, Math.min(360, Math.max(w, h) * 0.44));
     var stops = rimStops();
     var pal = ZU_OBSIDIAN_PALETTES[paletteId] || ZU_OBSIDIAN_PALETTES.obsidian;
-    var alpha = hoverAlpha * Math.min(1, ambient * 1.05) * (pal.dark ? 0.92 : 0.78);
+    var alpha = hoverAlpha * yieldScale * Math.min(1, ambient * 1.15) * (pal.dark ? 0.98 : 0.86);
 
     ctx.save();
     ctx.globalAlpha = alpha;
     zuObsidianTraceSuperellipseRect(ctx, 1, 1, lastRect.width, lastRect.height, lastRadii);
     var grad = ctx.createRadialGradient(lx, ly, 0, lx, ly, radius);
-    grad.addColorStop(0, pal.dark ? "rgba(255,255,255,0.96)" : stops[0]);
+    grad.addColorStop(0, pal.dark ? "rgba(255,255,255,1.0)" : stops[0]);
     var seg = stops.length;
     for (var i = 0; i < seg; i++) {
       var pos = Math.min(0.96, 0.16 + (i / seg) * 0.76);
       grad.addColorStop(pos, stops[i]);
     }
     grad.addColorStop(1, "rgba(0,0,0,0)");
-    ctx.lineWidth = 2.0;
+    ctx.lineWidth = 2.4;
     ctx.strokeStyle = grad;
     ctx.stroke();
 
     /* Subtle outer halo along the same edge */
-    ctx.globalAlpha = alpha * 0.45;
-    ctx.lineWidth = 4.8;
+    ctx.globalAlpha = alpha * 0.56;
+    ctx.lineWidth = 6.0;
     ctx.stroke();
     ctx.restore();
     frames++;
@@ -214,6 +214,7 @@ function zuObsidianCreateRimController(opts) {
     if (cfg.paletteId) paletteId = cfg.paletteId;
     if (cfg.accent) accent = cfg.accent;
     if (typeof cfg.ambient === "number") ambient = cfg.ambient;
+    if (typeof cfg.yieldScale === "number") yieldScale = Math.max(0.2, Math.min(1, cfg.yieldScale));
     if (typeof cfg.enabled === "boolean") {
       enabled = cfg.enabled;
       if (!enabled) { clearPointer(); hoverAlpha = 0; clearCanvas(); if (canvas && canvas.style) canvas.style.display = "none"; }

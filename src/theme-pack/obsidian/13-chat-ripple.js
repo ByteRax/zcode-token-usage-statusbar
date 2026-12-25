@@ -69,9 +69,9 @@ function zuObsidianCreateRippleField(opts) {
   }
 
   function disturbMove(localX, localY, nowMs) {
-    if (nowMs - lastMoveAt < 110) return false;
+    if (nowMs - lastMoveAt < 75) return false;
     lastMoveAt = nowMs;
-    return disturb(localX, localY, 0.42, false);
+    return disturb(localX, localY, 0.78, false);
   }
 
   function clear() {
@@ -107,8 +107,8 @@ function zuObsidianCreateRippleField(opts) {
 
     var dp = densityParams();
     var cInfo = waveColors();
-    var modeScale = isHome ? 1.0 : 0.72;
-    var baseAlpha = dp.alpha * ambient * modeScale * (cInfo.dark ? 0.56 : 0.42);
+    var modeScale = isHome ? 1.0 : 0.86;
+    var baseAlpha = dp.alpha * ambient * modeScale * (cInfo.dark ? 0.90 : 0.68);
     ctx.font = Math.max(9, Math.round(cellH * 0.52)) + 'px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
@@ -122,23 +122,23 @@ function zuObsidianCreateRippleField(opts) {
       for (var c = 0; c < cols; c++) {
         var px = c * cellW + cellW * 0.5;
         var drift = 0.5 + 0.5 * Math.sin(px * 0.012 + timeSec * 0.8) * Math.cos(py * 0.014 - timeSec * 0.55);
-        var energy = drift * 0.22;
+        var energy = drift * 0.34;
         var waveEnergy = 0;
         for (var i = 0; i < waves.length; i++) {
           var w = waves[i];
           var d = Math.hypot(px - w.x, py - w.y);
-          var ring = Math.exp(-Math.pow((d - w.r) / 34, 2));
+          var ring = Math.exp(-Math.pow((d - w.r) / 38, 2));
           if (ring > 0.01) {
             var contrib = ring * w.amp * w.life;
             waveEnergy += contrib;
-            energy += contrib * 0.9;
+            energy += contrib * 1.4;
           }
         }
-        if (energy < 0.09) continue;
+        if (energy < 0.08) continue;
         var idx = Math.min(gMax, Math.max(1, Math.round(Math.min(1, energy) * gMax)));
         var ch = GLYPHS.charAt(idx);
-        var isWave = waveEnergy > 0.14;
-        var a = Math.min(0.92, baseAlpha * Math.min(1.4, energy));
+        var isWave = waveEnergy > 0.10;
+        var a = Math.min(0.95, baseAlpha * Math.min(1.6, energy));
         ctx.fillStyle = (isWave ? wavePrefix : inkPrefix) + a.toFixed(3) + ")";
         ctx.fillText(ch, px, py);
       }

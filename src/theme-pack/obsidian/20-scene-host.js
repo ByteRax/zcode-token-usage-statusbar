@@ -139,7 +139,8 @@ function zuObsidianCreateInstance(boot) {
         accent: settings.accent,
         ambient: effAmbient,
         enabled: settings.enableRim,
-        paused: paused || frostYield
+        paused: paused,
+        yieldScale: frostYield ? 0.55 : 1.0
       });
     }
   }
@@ -240,7 +241,9 @@ function zuObsidianCreateInstance(boot) {
       if (active && !lastReduceMotion) startLoop();
     }
     if (rippleCtrl && settings.enableRipple && lastFrameRect && !zuObsidianIsIgnoredPointerTarget(e.target, false)) {
-      rippleCtrl.disturbMove(e.clientX - lastFrameRect.x, e.clientY - lastFrameRect.y, nowMs());
+      if (rippleCtrl.disturbMove(e.clientX - lastFrameRect.x, e.clientY - lastFrameRect.y, nowMs()) && !lastReduceMotion) {
+        startLoop();
+      }
     }
   }
 

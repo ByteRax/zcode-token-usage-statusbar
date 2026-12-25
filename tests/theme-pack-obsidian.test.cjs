@@ -270,8 +270,199 @@ test("obsidian horizon glow falls back to Canvas2D and reacts to env.ai", () => 
   assert.equal(glow.draw(0.016), true);
   assert.equal(glow.info().mode, "2d");
   assert.equal(glow.info().frames, 1);
+  const cv = parent.children[0];
+  const fillRects = cv._ctx.ops.filter((op) => op[0] === "fillRect");
+  assert.ok(fillRects.length >= 5, "Canvas2D fallback draws bottom + radial + left + right + top edge glows");
+  // Verify left/right/top edge coordinates were painted
+  assert.ok(fillRects.some((op) => op[1] === 0 && op[2] === 0 && op[4] === cv.height), "left edge glow");
+  assert.ok(fillRects.some((op) => op[1] > 0 && op[2] === 0 && op[4] === cv.height), "right edge glow");
+  assert.ok(fillRects.some((op) => op[1] === 0 && op[2] === 0 && op[3] === cv.width && op[4] < cv.height), "top edge glow");
   glow.dispose();
   assert.equal(parent.children.length, 0);
+});
+
+test("obsidian horizon glow reacts to env.ai phase/risk/speed", () => {
+  const { ctx, doc, win } = loadPackSandbox();
+  const parent = makeEl("div");
+  const glow = ctx.zuObsidianCreateHorizonGlow({ doc, win });
+  const gradStops = [];
+  const origCreate = makeEl;
+  const customParent = origCreate("div");
+  const origCreateEl = doc.createElement.bind(doc);
+  doc.createElement = (tag) => {
+    const el = origCreateEl(tag);
+    if (String(tag).toLowerCase() === "canvas") {
+      el.getContext = (kind) => {
+        if (kind !== "2d") return null;
+        if (!el._ctx) {
+          el._ctx = makeCanvasCtx();
+          const mkGrad = () => ({ addColorStop: (pos, color) => gradStops.push([pos, color]) });
+          el._ctx.createLinearGradient = mkGrad;
+          el._ctx.createRadialGradient = mkGrad;
+        }
+        return el._ctx;
+      };
+    }
+    return el;
+  };
+  assert.equal(glow.mount(customParent), true);
+  glow.resize(800, 600);
+  glow.configure({ paletteId: "obsidian", isHome: true, ambient: 0.8, ai: { phase: "idle", quotaRisk: "normal", speedTps: 0 } });
+  glow.draw(0.016);
+  const idleStops = gradStops.splice(0);
+  glow.configure({ paletteId: "obsidian", isHome: true, ambient: 0.8, ai: { phase: "generating", quotaRisk: "critical", speedTps: 180 } });
+  glow.draw(0.016);
+  const critStops = gradStops.splice(0);
+  // Critical quota risk shifts accent color c to red (~rgb(240,92,87))
+  assert.ok(critStops.some(([, c]) => c.includes("240,92,87")), "critical risk switches glow color to red");
+  assert.ok(!idleStops.some(([, c]) => c.includes("240,92,87")), "idle glow has no critical red");
+  glow.dispose();
+  void parent;
+});
+
+test("obsidian rainbow rim yields softly via yieldScale without shutting off", () => {
+  const { ctx, doc, win } = loadPackSandbox();
+  const parent = makeEl("div");
+  const shell = makeEl("div");
+  parent.appendChild(shell);
+  const rim = ctx.zuObsidianCreateRimController({ doc, win });
+  const comp = { shell, isHighspeed: false, rect: { x: 100, y: 500, width: 600, height: 120 }, radii: { tl: 24, tr: 24, br: 24, bl: 24, cornerExp: 2 } };
+  rim.syncGeometry(comp);
+  rim.configure({ yieldScale: 0.55 });
+  assert.equal(rim.updatePointer(240, 520), true);
+  assert.equal(rim.draw(0.05, true), true);
+  assert.equal(rim.info().active, true);
+  rim.dispose();
+});
+
+test("obsidian emits rippleCount, rimHovers, and paletteSwitches stats only in live mode", () => {
+  const { ctx, listeners } = loadPackSandbox({ dark: true });
+  const posted = [];
+  const inst = "11111111111111111111111111111111";
+  const nonce = "22222222222222222222222222222222";
+  const lockDigest = "3".repeat(64);
+  const host = makeEl("div", { "data-zu-theme-instance": inst });
+  const scroll = makeEl("div", { "data-v4-timeline-scroll": "true", "data-render-unit-count": "0" });
+  const frame = makeEl("div", { "data-workspace-conversation-frame": "true" });
+  frame.querySelector = (s) => (s.includes("timeline-scroll") ? scroll : null);
+  const compParent = makeEl("form");
+  const compShell = makeEl("div", { "data-composer-layout": "true" });
+  compShell.getBoundingClientRect = () => ({ left: 100, top: 500, right: 700, bottom: 620, x: 100, y: 500, width: 600, height: 120 });
+  compParent.appendChild(compShell);
+  const dock = makeEl("div", { "data-v4-composer-dock-content": "true" });
+  dock.getBoundingClientRect = () => ({ left: 100, top: 500, right: 700, bottom: 620, x: 100, y: 500, width: 600, height: 120 });
+  dock.querySelector = (s) => (s.includes("composer-layout") ? compShell : null);
+  scroll.querySelector = (s) => (s.includes("composer-dock-content") ? dock : null);
+  const wsShell = makeEl("div", { "data-workspace-shell": "true" });
+  wsShell.querySelector = (s) => (s.includes("conversation-frame") ? frame : null);
+  const root = makeEl("div", { "data-root-workspace-surface": "interactive" });
+  root.querySelector = (s) => (s.includes("workspace-shell") ? wsShell : null);
+  root.querySelectorAll = (s) => (s.includes("timeline-scroll") ? [scroll] : []);
+  ctx.document.querySelector = (sel) => {
+    if (sel.includes(inst)) return host;
+    if (sel.includes("data-root-workspace-surface")) return root;
+    return null;
+  };
+  ctx.document.querySelectorAll = (sel) => {
+    if (sel.includes("data-root-workspace-surface")) return [root];
+    if (sel.includes("data-v4-composer-dock")) return [dock];
+    return [];
+  };
+  const api = ctx.__raxExports.pkg.activate({
+    instance: inst, nonce, themeId: "obsidian", version: "1.0.0", lockDigest, lang: "zh",
+    tokens: { scene: { "s-bg": "#000" }, color: { "c-text": "#fff" } },
+    post: (m) => posted.push(m),
+  });
+  const baseSettings = ctx.zuObsidianSettingsContract().defaults();
+  // Mount as trial first: stats must NOT be emitted
+  api.handle({ __raxTheme: nonce, dir: "host", instance: inst, type: "mount", layer: inst, mode: "trial", trial: true, settings: baseSettings, runtime: { quality: "adaptive" }, env: {} });
+  const pDown = listeners.get("pointerdown");
+  const pMove = listeners.get("pointermove");
+  assert.ok(pDown && pMove);
+  pDown({ clientX: 200, clientY: 200, target: makeEl("div") });
+  pMove({ clientX: 220, clientY: 540, target: makeEl("div") });
+  api.handle({ __raxTheme: nonce, dir: "host", instance: inst, type: "settings", settings: Object.assign({}, baseSettings, { palette: "warm" }), runtime: { quality: "adaptive" } });
+  assert.equal(posted.filter((m) => m.type === "stats").length, 0, "trial mode must not emit stats");
+
+  // Promote to live: all 3 stats metrics should emit
+  api.handle({ __raxTheme: nonce, dir: "host", instance: inst, type: "promote" });
+  pMove({ clientX: 10, clientY: 10, target: makeEl("div") });
+  pDown({ clientX: 250, clientY: 250, target: makeEl("div") });
+  pMove({ clientX: 220, clientY: 540, target: makeEl("div") });
+  api.handle({ __raxTheme: nonce, dir: "host", instance: inst, type: "settings", settings: Object.assign({}, baseSettings, { palette: "obsidian" }), runtime: { quality: "adaptive" } });
+  const deltas = posted.filter((m) => m.type === "stats").map((m) => Object.keys(m.delta)[0]);
+  assert.ok(deltas.includes("rippleCount"), "emits rippleCount");
+  assert.ok(deltas.includes("rimHovers"), "emits rimHovers");
+  assert.ok(deltas.includes("paletteSwitches"), "emits paletteSwitches");
+  api.dispose();
+});
+
+test("obsidian settings UI renders followHostAppearance hint, emits valid edits, updates stats, resets, and cleans up", () => {
+  const { ctx } = loadPackSandbox();
+  const contract = ctx.zuObsidianSettingsContract();
+  const emitted = [];
+  const slotListeners = new Map();
+  const fieldEls = [
+    "palette", "enablePalette", "enableRim", "enableHorizon", "enableRipple",
+    "followHostAppearance", "accent", "surfaceMode", "corners", "ambientIntensity", "rippleDensity",
+  ].map((k) => {
+    const type = k === "palette" ? "radio" : k.startsWith("enable") || k === "followHostAppearance" ? "checkbox" : k === "ambientIntensity" ? "range" : "select";
+    return {
+      type, value: type === "radio" ? "obsidian" : "", checked: false,
+      getAttribute: (a) => (a === "data-theme-field" ? k : null),
+    };
+  });
+  const diagNode = { textContent: "" };
+  const statsNode = { textContent: "" };
+  const statusNode = { textContent: "" };
+  const outNode = { textContent: "" };
+  const slot = {
+    innerHTML: "",
+    contains: () => true,
+    addEventListener: (t, fn) => { (slotListeners.get(t) || slotListeners.set(t, []).get(t)).push(fn); },
+    removeEventListener: (t, fn) => { const list = slotListeners.get(t) || []; slotListeners.set(t, list.filter((x) => x !== fn)); },
+    querySelectorAll: (sel) => (sel === "[data-theme-field]" ? fieldEls : []),
+    querySelector: (sel) => {
+      if (sel === "[data-theme-diagnostics]") return diagNode;
+      if (sel === "[data-theme-stats]") return statsNode;
+      if (sel === "[data-theme-form-status]") return statusNode;
+      if (sel === '[data-theme-value="ambientIntensity"]') return outNode;
+      return null;
+    },
+  };
+  const ui = ctx.zuObsidianCreateSettingsUi({
+    slot, contract,
+    L: (zh) => zh,
+    post: (type, payload) => emitted.push({ type, payload }),
+    status: () => ({ palette: "obsidian", horizon: { mode: "webgl2" }, frames: 42 }),
+  });
+  ui.open({ settings: contract.defaults(), runtime: { quality: "adaptive" }, stats: { today: { rippleCount: 5, rimHovers: 3, paletteSwitches: 1 }, total: {} } });
+  assert.ok(slot.innerHTML.includes("跟随宿主明暗"));
+  assert.ok(slot.innerHTML.includes("白昼冷晶或暖白画册"));
+  assert.ok(diagNode.textContent.includes("webgl2") && diagNode.textContent.includes("42"));
+  assert.ok(statsNode.textContent.includes("5") && statsNode.textContent.includes("3") && statsNode.textContent.includes("1"));
+
+  // Update statsView
+  ui.setStats({ today: { rippleCount: 9, rimHovers: 4, paletteSwitches: 2 }, total: {} });
+  assert.ok(statsNode.textContent.includes("9"));
+
+  // Simulate user editing palette
+  const onInput = (slotListeners.get("input") || [])[0];
+  onInput({ target: { type: "radio", value: "warm", getAttribute: (a) => (a === "data-theme-field" ? "palette" : null) } });
+  assert.equal(emitted[0].type, "edit");
+  assert.equal(emitted[0].payload.valid, true);
+  assert.equal(emitted[0].payload.settings.palette, "warm");
+
+  // Simulate reset button click
+  const onClick = (slotListeners.get("click") || [])[0];
+  onClick({ target: { closest: () => ({ getAttribute: (a) => (a === "data-theme-action" ? "reset" : null) }) } });
+  assert.equal(emitted[1].payload.settings.palette, "obsidian");
+
+  ui.close();
+  assert.equal(slot.innerHTML, "");
+  assert.equal((slotListeners.get("input") || []).length, 0);
+  assert.equal((slotListeners.get("change") || []).length, 0);
+  assert.equal((slotListeners.get("click") || []).length, 0);
 });
 
 test("obsidian ripple field creates concentric wave impulses and cleans up", () => {

@@ -40,8 +40,12 @@ function zuObsidianCreateHorizonGlow(opts) {
     "  float rim = exp(-pow((y - (0.015 + crest * 0.14)) / max(0.02, span * 0.16), 2.0));",
     "  vec3 col = mix(uColA, uColB, wave1);",
     "  col = mix(col, uColC, wave2 * 0.58);",
-    "  float breath = 0.84 + 0.16 * sin(uTime * 0.92);",
-    "  float alpha = clamp((fall * 0.52 + rim * 0.48) * uStrength * breath, 0.0, 1.0);",
+    "  float breath = 0.86 + 0.14 * sin(uTime * 0.92);",
+    "  float edgeL = exp(-uv.x / 0.10);",
+    "  float edgeR = exp(-(1.0 - uv.x) / 0.10);",
+    "  float edgeT = exp(-(1.0 - y) / 0.08);",
+    "  float sideGlow = (edgeL + edgeR) * (0.28 + 0.20 * sin(y * 5.0 - uTime * 0.65)) + edgeT * 0.24;",
+    "  float alpha = clamp((fall * 0.56 + rim * 0.52 + sideGlow * 0.46) * uStrength * breath, 0.0, 1.0);",
     "  if (uDark < 0.5) alpha *= 0.62;",
     "  col += dither(gl_FragCoord.xy) / 255.0;",
     "  outColor = vec4(col * alpha, alpha);",
@@ -187,6 +191,24 @@ function zuObsidianCreateHorizonGlow(opts) {
       ctx.fillStyle = rg;
       ctx.fillRect(0, ph - bandH * 1.2, pw, bandH * 1.2);
     }
+    /* Match WebGL2 side and top ambient edge glow in Canvas2D fallback */
+    var sideW = Math.max(16, pw * 0.14);
+    var leftG = ctx.createLinearGradient(0, 0, sideW, 0);
+    leftG.addColorStop(0, rgbStr(cols.a, str * 0.26));
+    leftG.addColorStop(1, rgbStr(cols.a, 0));
+    ctx.fillStyle = leftG;
+    ctx.fillRect(0, 0, sideW, ph);
+    var rightG = ctx.createLinearGradient(pw, 0, pw - sideW, 0);
+    rightG.addColorStop(0, rgbStr(cols.c, str * 0.26));
+    rightG.addColorStop(1, rgbStr(cols.c, 0));
+    ctx.fillStyle = rightG;
+    ctx.fillRect(pw - sideW, 0, sideW, ph);
+    var topH = Math.max(16, ph * 0.10);
+    var topG = ctx.createLinearGradient(0, 0, 0, topH);
+    topG.addColorStop(0, rgbStr(cols.b, str * 0.18));
+    topG.addColorStop(1, rgbStr(cols.b, 0));
+    ctx.fillStyle = topG;
+    ctx.fillRect(0, 0, pw, topH);
     ctx.restore();
     return true;
   }
@@ -199,8 +221,8 @@ function zuObsidianCreateHorizonGlow(opts) {
     var busyBoost = aiPhase === "generating" || aiPhase === "tool" ? 1.55 : (aiPhase === "thinking" ? 1.28 : 1.0);
     var speedMul = busyBoost + Math.min(0.6, (aiSpeed || 0) / 300);
     timeSec += Math.min(0.08, Math.max(0, dt || 0.016)) * (isHome ? 1.0 : 0.72) * speedMul;
-    var baseStr = (isHome ? 0.78 : 0.38) * ambient * (aiPhase === "idle" ? 1.0 : 1.22);
-    var reach = isHome ? 0.48 : 0.30;
+    var baseStr = (isHome ? 0.96 : 0.62) * ambient * (aiPhase === "idle" ? 1.0 : 1.24);
+    var reach = isHome ? 0.58 : 0.44;
     var cols = paletteColors();
     if (!cols.dark) baseStr *= 0.76;
 
