@@ -31,6 +31,9 @@ var pc4HubDraft = null;
 var pc4HubReady = false;
 var pc4HubFetched = false;
 var pc4HubBusy = false;
+var pc4HubStateBusy = false;
+var pc4HubStateAt = 0;
+var pc4HubStateSig = "";
 var pc4HubNote = "";               /* 协议不匹配 / 能力缺失的横幅文案（""=无） */
 var pc4HubState = null;            /* pc4State 回执（{protocol,appSessionId,configRevision,roster,primaryKey,…}） */
 var pc4HubKnownRev = -1;
@@ -149,10 +152,30 @@ var zuPetCenterHub = {
       done && done(res || { ok: false, error: "unavailable" });
     });
   },
-  /* 运行态（上场阵容/主伙伴）——pc4State 包装器；缺席 → null */
+  /* 运行态（上场阵容/主伙伴）——pc4State 为回调异步接口（单飞 + 15s 丢回执放行 + 2s 节流 + 签名防 ping-pong） */
   refreshState: function () {
     if (typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.pc4State === "function") {
-      try { pc4HubState = zuPetClient.pc4State() || null; } catch (e) { pc4HubState = null; }
+      var nowT = Date.now();
+      if (pc4HubStateBusy && pc4HubStateAt && nowT - pc4HubStateAt > 15000) pc4HubStateBusy = false;
+      if (!pc4HubStateBusy && (!pc4HubStateAt || nowT - pc4HubStateAt >= 2000)) {
+        pc4HubStateBusy = true;
+        pc4HubStateAt = nowT;
+        try {
+          zuPetClient.pc4State(null, function (res) {
+            pc4HubStateBusy = false;
+            if (res && res.ok === true) {
+              var rKeys = Array.isArray(res.roster) ? res.roster : (res.roster && Array.isArray(res.roster.keys) ? res.roster.keys : []);
+              var primKey = res.primary || (res.roster && !Array.isArray(res.roster) && res.roster.primaryKey) || res.primaryKey || "";
+              var sig = (res.appSessionId || "") + "|" + (res.configRevision || 0) + "|" + primKey + "|" + rKeys.join(",");
+              pc4HubState = res;
+              if (sig !== pc4HubStateSig) {
+                pc4HubStateSig = sig;
+                petCenterResync();
+              }
+            }
+          });
+        } catch (e) { pc4HubStateBusy = false; }
+      }
     } else pc4HubState = null;
     return pc4HubState;
   },
@@ -448,8 +471,8 @@ function petCenterWatchPanel(root) {
 
 /* ---------- 伙伴区：上场状态 / 行装饰 / 行菜单 ---------- */
 function petCenterStageSummary() {
-  var state = pc4HubState;
-  var roster = state && Array.isArray(state.roster) ? state.roster : null;
+  var hubState = pc4HubState;
+  var roster = hubState && Array.isArray(hubState.roster) ? hubState.roster : (hubState && hubState.roster && Array.isArray(hubState.roster.keys) ? hubState.roster.keys : null);
   var st = petCenterLibState();
   var cfg = st && st.config;
   var enabled = (cfg && cfg.enabledCustomIds) || [];
@@ -615,7 +638,8 @@ function petCenterRowSubtitle(key) {
   var enabled = (cfg && cfg.enabledCustomIds) || [];
   var state = enabled.indexOf(key) >= 0 ? L("上场中", "Active") : L("休息中", "Resting");
   var stateInfo = pc4HubState;
-  if (stateInfo && Array.isArray(stateInfo.roster) && stateInfo.roster.indexOf(key) >= 0) state = L("上场中", "Active");
+  var rKeys = stateInfo && Array.isArray(stateInfo.roster) ? stateInfo.roster : (stateInfo && stateInfo.roster && Array.isArray(stateInfo.roster.keys) ? stateInfo.roster.keys : null);
+  if (rKeys && rKeys.indexOf(key) >= 0) state = L("上场中", "Active");
   var primary = zuPetCenterHub.ready() ? zuPetCenterHub.value("roster.primaryPetKey") : null;
   if (primary === key) state = L("主伙伴 · ", "Primary · ") + state;
   return state;
@@ -1179,6 +1203,9 @@ var zuPetCenter = {
     zuPetCenterModels.serial++;
     zuPetCenterModels.loading = false;
     pc4HubBusy = false;
+    pc4HubStateBusy = false;
+    pc4HubStateAt = 0;
+    pc4HubStateSig = "";
     zuPetCenterSec = null;
     zuPetCenterPanel = null;
     zuPetCenterPanelOpen = false;
@@ -1191,9 +1218,12 @@ function petCenterOnPush(msg) {
   if (!msg || typeof msg !== "object") return;
   var k = msg.kind;
   if (k === "view" || k === "config" || k === "ready") petCenterResync();   /* 库/旧配置帧：列表与卡回填 */
-  /* V2 配置 push（冻结接缝的推送代际）：草稿 dirty 时 pc4CfgDraftAdopt 只更新非编辑字段 */
-  if (k === "pc4-config" || (typeof msg.configRevision === "number" && msg.configRevision !== pc4HubKnownRev)) {
-    pc4HubKnownRev = typeof msg.configRevision === "number" ? msg.configRevision : pc4HubKnownRev;
+  /* V2 配置 push：仅在 pc4-config（视图已吸收）或非 pc4-evt 的 revision 变更时拉一次，避免双 fetch */
+  if (k === "pc4-config") {
+    if (typeof msg.revision === "number") pc4HubKnownRev = msg.revision;
+    zuPetCenterHub.refresh();
+  } else if (k !== "pc4-evt" && typeof msg.configRevision === "number" && msg.configRevision !== pc4HubKnownRev) {
+    pc4HubKnownRev = msg.configRevision;
     zuPetCenterHub.refresh();
   }
 }

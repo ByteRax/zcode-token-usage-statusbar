@@ -49,6 +49,7 @@ const PC4_LEASES_MAX = 8;                 // maxima.pendingCandidates（防御�
 const PC4_ACKED_MAX = 64;                 // ack 幂等记账上限（FIFO 驱逐）
 const PC4_MIRROR_MAX = 256;               // 逐 sid 镜像表（task/goal 相位）上限
 const PC4_RECENT_MAX = 1024;              // 终态/提交去重表上限（CONTRACT_LOCK §1 终态去重 1024）
+const PC4_NIGHT_TOMB_MAX = 16;             // 夜话租约墓碑上限（FIFO 驱逐）：只服务迟到的 displayed 回执
 /* R1-2(c)：kind 词表对齐引擎细粒度（05-pet-companion-core 效果词表）；冷却按基类共享
  * （care 四子类共享 900s；greeting→idle；terminal→work；dream 独立）。 */
 const PC4_GRANT_KINDS = ["work", "idle", "greeting", "terminal", "care", "sedentary", "stalled",
@@ -122,6 +123,7 @@ function pc4CreateCoordinator(deps) {
   const goalMirror = new Map();    // sid → {status, at}（goal.state 镜像）
   const recentKeys = new Map();    // 终态/提交去重 key → at（FIFO ≤1024）
   let nightUsedKey = null;         // care.lateNight 本夜段 key（每夜一次）
+  const nightTomb = new Map();     // grantId → 夜话钥匙：被 sweep 收走的夜话租约，留给迟到的 displayed 回执消费（≤16）
   let disposed = false;
 
   for (let i = 0; i < PC4_GRANT_KINDS.length; i++) {
@@ -155,12 +157,14 @@ function pc4CreateCoordinator(deps) {
       if (lease.expiresAt < t) {
         const cd = kindCd[PC4_CD_BASE[lease.kind]] || null || null;
         if (cd) cd.lockUntil = t + PC4_GRANT_TTL_MS + kindMinCooldown(lease.kind);
+        if (lease.nightKey) nightTomb.set(gid, lease.nightKey);   // 钥匙随租约走会丢：留墓碑给迟到的 displayed
         leases.delete(gid);
         if (typeof log === "function") log("pet pc4 lease lost-ack:", lease.kind);
       }
     });
     mapTrim(acked, PC4_ACKED_MAX);
     mapTrim(recentKeys, PC4_RECENT_MAX);
+    mapTrim(nightTomb, PC4_NIGHT_TOMB_MAX);
     mapTrim(taskPhase, PC4_MIRROR_MAX);
     mapTrim(goalMirror, PC4_MIRROR_MAX);
     mapTrim(sleepIntents, 64);
@@ -273,11 +277,12 @@ function pc4CreateCoordinator(deps) {
     /* DND 夜段（R1-3）：冻结夜窗 23:00-06:00 恒生效（D2 §4「深夜只允许显式 lateNight」，
      * 与用户 quietHours 配置窗取并集）；care.lateNight 显式例外每夜 key 一次（pause 优先已拦截）。 */
     const night = nightAt(t) || frozenNightAt(t);
+    let nightKey = null;
     if (night) {
       const lateOk = kind === "lateNight" && snap && snap.doc && pc4IsPlainObject(snap.doc.care) && snap.doc.care.lateNight === true;
       if (!lateOk) return denyGrant(reply, "dnd");
       if (nightUsedKey === night.key) return denyGrant(reply, "night_used");
-      nightUsedKey = night.key;   // 例外消费记账：本夜段（起点日期）只此一次
+      nightKey = night.key;   // 仅在有效 displayed ack 后真正消费（防止冷却/取消白烧整晚唯一一次例外）
     }
     /* 冷却（displayed 起算）与保守锁取较大者；再过应用级 globalAutoGap。 */
     const cd = kindCd[PC4_CD_BASE[kind]] || null;
@@ -290,6 +295,7 @@ function pc4CreateCoordinator(deps) {
       kind: kind, windowKey: req.windowKey, focusGeneration: req.focusGeneration,
       actorKey: req.actorKey, sid: typeof req.sid === "string" ? req.sid : null,
       turnId: typeof req.turnId === "string" ? req.turnId : null,
+      nightKey: nightKey,
       expiresAt: t + PC4_GRANT_TTL_MS,
     };
     leases.set(grantId, lease);
@@ -310,27 +316,46 @@ function pc4CreateCoordinator(deps) {
 
   function handleAck(req, wc, reply) {
     const t = now();
-    sweep(t);
     const gid = req.grantId;
     if (typeof gid !== "string" || !gid) { reply(pc4Rep({ ok: false, error: "invalid" })); return; }
-    if (acked.has(gid)) { reply(pc4Rep({ ok: true, duplicate: true })); return; }   // 幂等：重复 ack 不二次记账
+    if (acked.has(gid)) { sweep(t); reply(pc4Rep({ ok: true, duplicate: true })); return; }   // 幂等：重复 ack 不二次记账
     const lease = leases.get(gid);
-    if (!lease) { reply(pc4Rep({ ok: false, error: "not_found" })); return; }
+    if (!lease) {
+      /* 租约已被别的消息先一步 sweep 收走：迟到的 displayed 仍算展示过——消费墓碑里的夜话例外
+       *（保守锁 sweep 已记过）；dropped 不消费。 */
+      const tomb = nightTomb.get(gid);
+      if (tomb) {
+        // 只认合法结论：dropped 也到此为止（与租约内口径一致）；其余回执不吃掉墓碑
+        if (req.result === "displayed" || req.result === "dropped") nightTomb.delete(gid);
+        // 钥匙仍属于当前夜段才消费：跨夜残留的墓碑不得冲掉今夜已用的钥匙
+        const night = nightAt(t) || frozenNightAt(t);
+        if (req.result === "displayed" && night && night.key === tomb) nightUsedKey = tomb;
+      }
+      sweep(t);
+      reply(pc4Rep({ ok: false, error: "not_found" }));
+      return;
+    }
     if (lease.expiresAt < t) {
-      /* 迟到 ack：按丢 ack 同款保守锁后拒绝（渲染端以 expiresAt 判定重试无效）。 */
+      /* 迟到 ack：先于 sweep 判定，让 expired 分支可达；按丢 ack 同款保守锁后拒绝。 */
       bookConservativeLock(lease.kind, t);
+      /* 迟到的 displayed：渲染端确已展示，夜话例外照常消费——「每夜一次」不因回执迟到被绕过。 */
+      if (req.result === "displayed" && lease.nightKey) nightUsedKey = lease.nightKey;
       leases.delete(gid);
+      sweep(t);
       reply(pc4Rep({ ok: false, error: "expired" }));
       return;
     }
+    sweep(t);
     if (req.result === "displayed") {
       /* 焦点代际不符 = 旧窗 ack 无效（T139）：按撤下处理（保守锁），不记 displayed 冷却。 */
       if (req.focusGeneration !== undefined && req.focusGeneration !== lease.focusGeneration) {
         bookConservativeLock(lease.kind, t);
+        if (lease.nightKey) nightUsedKey = lease.nightKey;   // 同上：displayed 即消费，冷却不记但例外记
         leases.delete(gid);
         reply(pc4Rep({ ok: false, error: "focus_stale" }));
         return;
       }
+      if (lease.nightKey) nightUsedKey = lease.nightKey;
       bookDisplay(lease.kind, t);
     } else if (req.result === "dropped") {
       bookConservativeLock(lease.kind, t);
@@ -406,6 +431,10 @@ function pc4CreateCoordinator(deps) {
         reply(pc4Rep({ ok: false, error: "invalid" }));
         return;
       }
+      if (ev.focusGeneration < lastFocus.focusGeneration && ev.windowKey === lastFocus.windowKey) {
+        reply(pc4Rep({ ok: true, focusGeneration: lastFocus.focusGeneration, ignored: "stale_generation" }));
+        return;
+      }
       lastFocus.windowKey = ev.windowKey;
       lastFocus.focusGeneration = ev.focusGeneration;
       lastFocus.focused = ev.focused === true;
@@ -418,7 +447,9 @@ function pc4CreateCoordinator(deps) {
       const keys = Array.isArray(ev.keys) ? ev.keys.filter(function (k) { return pc4PetKeyValid(k) && !pc4DangerKey(k); }) : [];
       if (keys.length > 16) keys.length = 16;
       roster.keys = keys;
-      roster.primaryKey = ev.primaryKey !== undefined && pc4PetKeyValid(ev.primaryKey) ? ev.primaryKey : (keys.length ? keys[0] : null);
+      roster.primaryKey = ev.primaryKey === null
+        ? null
+        : (ev.primaryKey !== undefined && pc4PetKeyValid(ev.primaryKey) ? ev.primaryKey : (keys.length ? keys[0] : null));
       roster.stageGeneration = typeof ev.stageGeneration === "number" && Number.isInteger(ev.stageGeneration) && ev.stageGeneration > 0 ? ev.stageGeneration : roster.stageGeneration + 1;
       roster.at = t;
       reply(pc4Rep({ ok: true, roster: { keys: roster.keys, primaryKey: roster.primaryKey, stageGeneration: roster.stageGeneration } }));
@@ -451,7 +482,7 @@ function pc4CreateCoordinator(deps) {
       return;
     }
     if (ev.type === "submitted.meta") {
-      const key = "sub:" + (typeof ev.sid === "string" ? ev.sid : "") + ":" + (typeof ev.turnId === "string" ? ev.turnId : "") + ":" + (typeof ev.messageId === "string" ? ev.messageId : "");
+      const key = "sub:" + (typeof ev.sid === "string" ? ev.sid.slice(0, 120) : "") + ":" + (typeof ev.turnId === "string" ? ev.turnId.slice(0, 120) : "") + ":" + (typeof ev.messageId === "string" ? ev.messageId.slice(0, 120) : "");
       if (recentKeys.has(key)) { reply(pc4Rep({ ok: true, dup: true })); return; }
       recentKeys.set(key, t);
       reply(pc4Rep({ ok: true }));
@@ -459,7 +490,7 @@ function pc4CreateCoordinator(deps) {
     }
     /* task.terminal：goal 范围走主进程复核（notifySource DB 管道），turn 范围只记账去重。 */
     const tid = typeof ev.terminalKind === "string" ? ev.terminalKind.slice(0, 32) : "";
-    const key = "term:" + (typeof ev.sid === "string" ? ev.sid : "") + ":" + (typeof ev.turnId === "string" ? ev.turnId : "") + ":" + tid + (ev.goalId ? ":" + ev.goalId : "");
+    const key = "term:" + (typeof ev.sid === "string" ? ev.sid.slice(0, 120) : "") + ":" + (typeof ev.turnId === "string" ? ev.turnId.slice(0, 120) : "") + ":" + tid + (ev.goalId ? ":" + String(ev.goalId).slice(0, 120) : "");
     if (recentKeys.has(key)) { reply(pc4Rep({ ok: true, dup: true })); return; }
     recentKeys.set(key, t);
     if (ev.isWholeGoal !== true) {
@@ -493,7 +524,7 @@ function pc4CreateCoordinator(deps) {
       const cur = store.get();
       reply(pc4Rep({
         ok: true, revision: cur.revision, appSessionId: appSessionId(),
-        doc: store.rendererView(),   // 坐标只留主进程（渲染端视图）
+        doc: pc4SanitizeForRenderer(cur.doc),   // 复用已读 cur，免二次同步读盘（坐标只留主进程）
         caps: pc4Caps({ focusTracked: !!focusWindow }),
       }));
     } catch (e) {
@@ -618,6 +649,7 @@ function pc4CreateCoordinator(deps) {
     taskPhase.clear();
     goalMirror.clear();
     recentKeys.clear();
+    nightTomb.clear();
     paused = false;
   }
 
@@ -629,6 +661,7 @@ function pc4CreateCoordinator(deps) {
       leases: leases,
       acked: acked,
       kindCd: kindCd,
+      nightTomb: nightTomb,
       state: function () {
         return {
           appSessionId: appSessionId(), paused: paused, lastGlobalDisplayAt: lastGlobalDisplayAt,

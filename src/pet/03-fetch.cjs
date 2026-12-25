@@ -275,13 +275,24 @@ function petReadBody(res, limitBytes, onProgress, bumpIdle, signal) {
     const declaredRaw = Number(res.headers && res.headers["content-length"] || 0);
     const declared = Number.isSafeInteger(declaredRaw) && declaredRaw > 0 ? declaredRaw : null;
     const stream = res.stream;
+    let onAbort = null;
     const finish = (err, buf) => {
       if (done) return;
       done = true;
+      if (onAbort && signal && typeof signal.removeEventListener === "function") {
+        try { signal.removeEventListener("abort", onAbort); } catch (e0) { /* ignore */ }
+      }
       try { stream.destroy(); } catch (e) { /* 已毁 */ }
       if (err) reject(err);
       else resolve(buf);
     };
+    if (signal) {
+      onAbort = () => { finish(petErr("cancelled")); };
+      if (signal.aborted) { onAbort(); return; }
+      if (typeof signal.addEventListener === "function") {
+        try { signal.addEventListener("abort", onAbort); } catch (e1) { /* ignore */ }
+      }
+    }
     stream.on("data", (c) => {
       if (done) return;
       if (signal && signal.aborted) { finish(petErr("cancelled")); return; }

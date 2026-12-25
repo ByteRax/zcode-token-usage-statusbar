@@ -126,6 +126,45 @@ function petCfgSleepSync(ms) {
   try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch (e) { }
 }
 
+let petCfgLockSeq = 0;
+function petCfgMakeMarker(ns, ts) {
+  petCfgLockSeq = (petCfgLockSeq + 1) % 1e9;
+  return JSON.stringify({ pid: process.pid, ts: ts, seq: petCfgLockSeq, ns: ns });
+}
+function petCfgMakeTmp(base, ts) {
+  petCfgLockSeq = (petCfgLockSeq + 1) % 1e9;
+  return base + ".tmp." + process.pid + "." + ts + "." + petCfgLockSeq;
+}
+
+/* 有界等待（锁至多 40×100ms，替换重试 50–275ms）。定时器不 unref：要保活到 Promise 落定——
+ * 事件循环没有其它句柄时（裸 node 进程、脚本、测试），unref 会让进程在等待中直接退出，
+ * set() 既不 resolve 也不 reject；同步版靠阻塞天然没有这个问题。 */
+function petCfgSleepAsync(ms) {
+  return new Promise(function (resolve) { setTimeout(resolve, ms); });
+}
+
+/* 同目录 tmp + rename 原子替换（异步退避版，不阻塞主进程事件循环）。 */
+function petCfgReplaceFileAsync(fsMod, from, to) {
+  petStoreSyncFile(fsMod, from);
+  let i = 0;
+  function attempt() {
+    let last = null;
+    try { fsMod.renameSync(from, to); return Promise.resolve(); } catch (e) { last = e; }
+    if (last && last.code !== "EPERM" && last.code !== "EBUSY" && last.code !== "EACCES") {
+      try { fsMod.unlinkSync(from); } catch (e2) { }
+      return Promise.reject(petErr("io_error", (last && last.message) || "replace"));
+    }
+    if (i >= PET_CFG_REPLACE_RETRIES - 1) {
+      try { fsMod.unlinkSync(from); } catch (e3) { }
+      return Promise.reject(petErr("io_error", (last && last.message) || "replace"));
+    }
+    const waitMs = 50 + i * 25;
+    i++;
+    return petCfgSleepAsync(waitMs).then(attempt);
+  }
+  return attempt();
+}
+
 /* 同目录 tmp + rename 原子替换；Windows EPERM/EBUSY 有界重试（照 runtime_lock 语义）。 */
 function petCfgReplaceFile(fsMod, from, to) {
   petStoreSyncFile(fsMod, from);   // rename 前 fsync（WDA：掉电防半截 config；尽力而为）
@@ -168,17 +207,60 @@ function petCfgAcquireLock(fsMod, lockPath, marker) {
         }
       }
       if (stale) {
+        const tmp = petCfgMakeTmp(lockPath, Date.now());
         try {
-          const tmp = lockPath + ".tmp." + process.pid;
           fsMod.writeFileSync(tmp, marker);
           fsMod.renameSync(tmp, lockPath);
           if (fsMod.readFileSync(lockPath, "utf8") === marker) return lockPath;
-        } catch (e4) { }
+        } catch (e4) {
+          try { fsMod.unlinkSync(tmp); } catch (e5) { }
+        }
       }
     }
     petCfgSleepSync(PET_CFG_LOCK_TICK_MS);
   }
   throw petErr("busy", "pet config lock");
+}
+
+function petCfgAcquireLockAsync(fsMod, lockPath, marker) {
+  let i = 0;
+  function tryOnce() {
+    try {
+      const fd = fsMod.openSync(lockPath, "wx");
+      try { fsMod.writeFileSync(fd, marker); } finally { fsMod.closeSync(fd); }
+      return Promise.resolve(lockPath);
+    } catch (e) {
+      if (!e || e.code !== "EEXIST") return Promise.reject(petErr("io_error", (e && e.message) || "lock"));
+      let stale = false;
+      let age = NaN;
+      try { age = Date.now() - fsMod.statSync(lockPath).mtimeMs; } catch (e3) { }
+      if (Number.isFinite(age)) {
+        let owner = null, parsed = false;
+        try { owner = JSON.parse(fsMod.readFileSync(lockPath, "utf8")); parsed = !!(owner && typeof owner === "object"); } catch (e3) { }
+        if (!parsed) stale = age > PET_CFG_LOCK_STALE_MS;
+        else {
+          let alive = true;
+          if (typeof process.kill === "function" && Number.isFinite(owner.pid)) {
+            try { process.kill(owner.pid, 0); alive = true; } catch (e2) { alive = !!e2 && e2.code === "EPERM"; }
+          }
+          stale = !alive || age > PET_CFG_LOCK_STALE_MS;
+        }
+      }
+      if (stale) {
+        const tmp = petCfgMakeTmp(lockPath, Date.now());
+        try {
+          fsMod.writeFileSync(tmp, marker);
+          fsMod.renameSync(tmp, lockPath);
+          if (fsMod.readFileSync(lockPath, "utf8") === marker) return Promise.resolve(lockPath);
+        } catch (e4) {
+          try { fsMod.unlinkSync(tmp); } catch (e5) { }
+        }
+      }
+    }
+    if (++i >= PET_CFG_LOCK_TRIES) return Promise.reject(petErr("busy", "pet config lock"));
+    return petCfgSleepAsync(PET_CFG_LOCK_TICK_MS).then(tryOnce);
+  }
+  return tryOnce();
 }
 
 function petCfgReleaseLock(fsMod, lockPath, marker) {
@@ -262,32 +344,28 @@ function createPetConfig(opts) {
     try {
       valid = petConfigValidatePatch(patch);   // 先验参，不碰磁盘
     } catch (e) { return Promise.reject(e); }
-    return new Promise(function (resolve, reject) {
-      const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: PET_CFG_NS });
-      let lockPath;
-      try {
-        lockPath = petCfgAcquireLock(fsMod, petCfgPath.join(root, "config.json.lock"), marker);
-      } catch (e) { reject(e); return; }
-      try {
-        let cur = readState();
-        if (cur === null) cur = { state: "ok", revision: 0, config: petConfigDefaults() };   // 缺文件：以默认值为基底直接写出 revision 1
-        if (cur.state === "corrupt") throw petErr("corrupt", "config.json");
-        if (cur.state === "unsupported-schema") throw petErr("unsupported_schema", "config.json");
-        const base = cur.config || petConfigDefaults();
-        if (base.revision !== expectedRevision) throw petErr("conflict", "revision");
-        const merged = Object.assign({}, base, valid);
-        merged.schemaVersion = 1;
-        merged.revision = base.revision + 1;
-        const file = petCfgPath.join(root, "config.json");
-        const tmp = file + ".tmp." + process.pid + "." + now();
-        fsMod.writeFileSync(tmp, JSON.stringify(merged, null, 2) + "\n", "utf8");
-        petCfgReplaceFile(fsMod, tmp, file);
-        resolve({ ok: true, revision: merged.revision, config: merged });
-      } catch (e) {
-        reject(e);
-      } finally {
-        petCfgReleaseLock(fsMod, petCfgPath.join(root, "config.json.lock"), marker);
-      }
+    const marker = petCfgMakeMarker(PET_CFG_NS, now());
+    const lockFile = petCfgPath.join(root, "config.json.lock");
+    let acquired = false;
+    return petCfgAcquireLockAsync(fsMod, lockFile, marker).then(function () {
+      acquired = true;
+      let cur = readState();
+      if (cur === null) cur = { state: "ok", revision: 0, config: petConfigDefaults() };
+      if (cur.state === "corrupt") throw petErr("corrupt", "config.json");
+      if (cur.state === "unsupported-schema") throw petErr("unsupported_schema", "config.json");
+      const base = cur.config || petConfigDefaults();
+      if (base.revision !== expectedRevision) throw petErr("conflict", "revision");
+      const merged = Object.assign({}, base, valid);
+      merged.schemaVersion = 1;
+      merged.revision = base.revision + 1;
+      const file = petCfgPath.join(root, "config.json");
+      const tmp = petCfgMakeTmp(file, now());
+      fsMod.writeFileSync(tmp, JSON.stringify(merged, null, 2) + "\n", "utf8");
+      return petCfgReplaceFileAsync(fsMod, tmp, file).then(function () {
+        return { ok: true, revision: merged.revision, config: merged };
+      });
+    }).finally(function () {
+      if (acquired) petCfgReleaseLock(fsMod, lockFile, marker);
     });
   }
 

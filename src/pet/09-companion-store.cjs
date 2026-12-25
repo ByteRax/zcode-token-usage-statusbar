@@ -47,6 +47,7 @@ function pc4CreateStore(opts) {
   const markerPath = petCfgPath.join(root, PC4_MARKER_FILE);
   let lastBackupKey = null;   // 同内容的损坏态只备份一次（重复 get 不刷备份文件）
   let v1BackupDone = false;   // 进程内 V1 迁移备份只做一次（跨进程幂等由 marker 守护）
+  let readCache = null;       // { key, revision, docJson } 按 (mtimeMs, size, ino) 缓存，写后失效
 
   function fail(code, detail) { throw petErr(code, detail); }
   function storeErr(e) {
@@ -64,11 +65,29 @@ function pc4CreateStore(opts) {
     } catch (e) { log("pet companion sidecar backup failed:", e && e.message); }
   }
 
-  /* 同目录 tmp（0600）+ rename 原子替换；读者只见完整新旧之一，断电不留半写目标。 */
+  /* 同目录 tmp（0600）+ rename 原子替换；读者只见完整新旧之一，断电不留半写目标。
+   * 同步/异步两版共用下面这一段（置空缓存 → 写 tmp），免得两处各写一遍、日后改一漏一。 */
+  function writeTmp(file, text) {
+    if (file === filePath) readCache = null;
+    const tmp = petCfgMakeTmp(file, now());
+    try {
+      fsMod.writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
+    } catch (e) {
+      try { fsMod.unlinkSync(tmp); } catch (e2) { }   // 写一半失败（如 ENOSPC）不留残缺 tmp
+      throw e;
+    }
+    return tmp;
+  }
+
   function writeAtomic(file, text) {
-    const tmp = file + ".tmp." + process.pid + "." + now();
-    fsMod.writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
-    petCfgReplaceFile(fsMod, tmp, file);
+    petCfgReplaceFile(fsMod, writeTmp(file, text), file);
+    if (file === filePath) readCache = null;
+  }
+
+  function writeAtomicAsync(file, text) {
+    return petCfgReplaceFileAsync(fsMod, writeTmp(file, text), file).then(function () {
+      if (file === filePath) readCache = null;
+    });
   }
 
   /* 内部读（不建根、不拿锁）：缺文件 = null；空/半写/截断/重复键/危险键/坏形状 = corrupt；
@@ -82,6 +101,11 @@ function pc4CreateStore(opts) {
     }
     if (!st.isFile()) fail("corrupt", "not a regular file");
     if (st.size > PC4_STORE_MAX_BYTES) fail("corrupt", "sidecar too large");
+    const modeBad = process.platform !== "win32" && typeof st.mode === "number" && (st.mode & 0o077);
+    const cKey = (st.ino || 0) + ":" + st.size + ":" + (st.mtimeMs || 0) + ":" + (st.ctimeMs || 0) + ":" + ((st.mode || 0) & 0o777);
+    if (!modeBad && readCache && readCache.key === cKey) {
+      return { revision: readCache.revision, doc: JSON.parse(readCache.docJson) };
+    }
     let text;
     try { text = fsMod.readFileSync(filePath, "utf8"); } catch (e) { fail("io_error", (e && e.message) || "read companion sidecar"); }
     if (process.platform !== "win32" && typeof st.mode === "number" && (st.mode & 0o077)) {
@@ -100,6 +124,7 @@ function pc4CreateStore(opts) {
         !Object.prototype.hasOwnProperty.call(doc.environment.weather, "enabled")) {
       doc.environment.weather.enabled = false;
     }
+    readCache = { key: cKey, revision: doc.revision, docJson: JSON.stringify(doc) };
     return { revision: doc.revision, doc: doc };
   }
 
@@ -187,6 +212,14 @@ function pc4CreateStore(opts) {
    * 不迁移（可读后下次首建再迁）。 */
   function migrateIfNeededLocked() {
     if (markerRead()) return null;
+    try {
+      const v1St = fsMod.statSync(v1Path);
+      if (!v1St.isFile()) return null;
+      if (v1St.size > PC4_STORE_MAX_BYTES) {
+        markerWrite({ ns: PC4_STORE_NS, v: 1, migrated: false, reason: "v1_too_large", ts: now() });
+        return null;
+      }
+    } catch (e) { return null; }
     let text;
     try { text = fsMod.readFileSync(v1Path, "utf8"); } catch (e) { return null; }
     if (text.length > PC4_STORE_MAX_BYTES) {
@@ -241,45 +274,46 @@ function pc4CreateStore(opts) {
    * 权威 doc）→ 应用 → 整文档严格校验 → revision+1 原子写（0600）。schemaVersion/revision 不在
    * patch 白名单（08 分片），恒由本层钉 2 / baseRev+1。set 恒 resolve，绝不 reject。 */
   function set(expectedRevision, patch) {
-    return new Promise(function (resolve) {
-      try {
-        if (typeof expectedRevision !== "number" || !Number.isInteger(expectedRevision) || expectedRevision < 0) {
-          resolve({ ok: false, error: "invalid", path: "expectedRevision" });
-          return;
-        }
-        const norm = pc4NormalizePatch(patch);
-        if (!norm.ok) {
-          resolve({ ok: false, error: "invalid", path: norm.path, invalidKeys: norm.invalidKeys, reason: norm.reason });
-          return;
-        }
-        petCfgEnsureRoot(fsMod, root);
-        const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: PC4_STORE_NS });
-        const lockPath = petCfgAcquireLock(fsMod, filePath + ".lock", marker);
-        try {
-          let cur;
-          try { cur = readDoc(); } catch (e) { resolve(storeErr(e)); return; }
-          let base, baseRev;
-          if (cur !== null) {
-            base = cur.doc;
-            baseRev = cur.revision;
-          } else {
-            const migrated = migrateIfNeededLocked();
-            base = migrated || pc4Defaults();
-            baseRev = 0;
-          }
-          if (baseRev !== expectedRevision) {
-            resolve({ ok: false, error: "revision_conflict", revision: baseRev, doc: base });
-            return;
-          }
-          const merged = pc4ApplyPatch(base, norm.patch);
-          merged.schemaVersion = PC4_SCHEMA_VERSION;
-          merged.revision = baseRev + 1;
-          const chk = pc4ValidateDoc(merged);
-          if (!chk.ok) { resolve({ ok: false, error: "invalid", path: chk.path }); return; }
-          writeAtomic(filePath, JSON.stringify(merged, null, 2) + "\n");
-          resolve({ ok: true, revision: merged.revision, doc: merged });
-        } finally { petCfgReleaseLock(fsMod, filePath + ".lock", marker); }
-      } catch (e) { resolve(storeErr(e)); }
+    if (typeof expectedRevision !== "number" || !Number.isInteger(expectedRevision) || expectedRevision < 0) {
+      return Promise.resolve({ ok: false, error: "invalid", path: "expectedRevision" });
+    }
+    let norm;
+    try { norm = pc4NormalizePatch(patch); } catch (eN) { return Promise.resolve({ ok: false, error: "invalid", path: "patch" }); }   // 带抛错 getter 的补丁按 invalid 回，不得让 set 同步抛
+    if (!norm.ok) {
+      return Promise.resolve({ ok: false, error: "invalid", path: norm.path, invalidKeys: norm.invalidKeys, reason: norm.reason });
+    }
+    try { petCfgEnsureRoot(fsMod, root); } catch (e0) { return Promise.resolve(storeErr(e0)); }
+    const marker = petCfgMakeMarker(PC4_STORE_NS, now());
+    const lockFile = filePath + ".lock";
+    let acquired = false;
+    return petCfgAcquireLockAsync(fsMod, lockFile, marker).then(function () {
+      acquired = true;
+      let cur;
+      cur = readDoc();
+      let base, baseRev;
+      if (cur !== null) {
+        base = cur.doc;
+        baseRev = cur.revision;
+      } else {
+        const migrated = migrateIfNeededLocked();
+        base = migrated || pc4Defaults();
+        baseRev = 0;
+      }
+      if (baseRev !== expectedRevision) {
+        return { ok: false, error: "revision_conflict", revision: baseRev, doc: base };
+      }
+      const merged = pc4ApplyPatch(base, norm.patch);
+      merged.schemaVersion = PC4_SCHEMA_VERSION;
+      merged.revision = baseRev + 1;
+      const chk = pc4ValidateDoc(merged);
+      if (!chk.ok) return { ok: false, error: "invalid", path: chk.path };
+      return writeAtomicAsync(filePath, JSON.stringify(merged, null, 2) + "\n").then(function () {
+        return { ok: true, revision: merged.revision, doc: merged };
+      });
+    }).finally(function () {
+      if (acquired) petCfgReleaseLock(fsMod, lockFile, marker);
+    }).catch(function (e) {
+      return storeErr(e);
     });
   }
 
@@ -296,41 +330,41 @@ function pc4CreateStore(opts) {
    * null 即清空。与 set() 同款：锁内重读（缺文件先迁移）→ revision+1 → 整文档严格校验 →
    * 原子写（0600）；恒 resolve，绝不 reject。 */
   function setWeatherCity(city) {
-    return new Promise(function (resolve) {
-      try {
-        if (city !== null && !pc4CheckValue(PC4_T_WEATHER_CITY, city)) {
-          resolve({ ok: false, error: "invalid", path: "environment.weather.city" });
-          return;
-        }
-        petCfgEnsureRoot(fsMod, root);
-        const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: PC4_STORE_NS });
-        const lockPath = petCfgAcquireLock(fsMod, filePath + ".lock", marker);
-        try {
-          let cur;
-          try { cur = readDoc(); } catch (e) { resolve(storeErr(e)); return; }
-          let base, baseRev;
-          if (cur !== null) {
-            base = cur.doc;
-            baseRev = cur.revision;
-          } else {
-            const migrated = migrateIfNeededLocked();
-            base = migrated || pc4Defaults();
-            baseRev = 0;
-          }
-          if (!pc4IsPlainObject(base.environment) || !pc4IsPlainObject(base.environment.weather)) {
-            resolve({ ok: false, error: "invalid", path: "environment.weather" });
-            return;
-          }
-          const merged = JSON.parse(JSON.stringify(base));
-          merged.environment.weather.city = city === null ? null : JSON.parse(JSON.stringify(city));
-          merged.schemaVersion = PC4_SCHEMA_VERSION;
-          merged.revision = baseRev + 1;
-          const chk = pc4ValidateDoc(merged);
-          if (!chk.ok) { resolve({ ok: false, error: "invalid", path: chk.path }); return; }
-          writeAtomic(filePath, JSON.stringify(merged, null, 2) + "\n");
-          resolve({ ok: true, revision: merged.revision, doc: merged });
-        } finally { petCfgReleaseLock(fsMod, filePath + ".lock", marker); }
-      } catch (e) { resolve(storeErr(e)); }
+    if (city !== null && !pc4CheckValue(PC4_T_WEATHER_CITY, city)) {
+      return Promise.resolve({ ok: false, error: "invalid", path: "environment.weather.city" });
+    }
+    try { petCfgEnsureRoot(fsMod, root); } catch (e0) { return Promise.resolve(storeErr(e0)); }
+    const marker = petCfgMakeMarker(PC4_STORE_NS, now());
+    const lockFile = filePath + ".lock";
+    let acquired = false;
+    return petCfgAcquireLockAsync(fsMod, lockFile, marker).then(function () {
+      acquired = true;
+      const cur = readDoc();
+      let base, baseRev;
+      if (cur !== null) {
+        base = cur.doc;
+        baseRev = cur.revision;
+      } else {
+        const migrated = migrateIfNeededLocked();
+        base = migrated || pc4Defaults();
+        baseRev = 0;
+      }
+      if (!pc4IsPlainObject(base.environment) || !pc4IsPlainObject(base.environment.weather)) {
+        return { ok: false, error: "invalid", path: "environment.weather" };
+      }
+      const merged = JSON.parse(JSON.stringify(base));
+      merged.environment.weather.city = city === null ? null : JSON.parse(JSON.stringify(city));
+      merged.schemaVersion = PC4_SCHEMA_VERSION;
+      merged.revision = baseRev + 1;
+      const chk = pc4ValidateDoc(merged);
+      if (!chk.ok) return { ok: false, error: "invalid", path: chk.path };
+      return writeAtomicAsync(filePath, JSON.stringify(merged, null, 2) + "\n").then(function () {
+        return { ok: true, revision: merged.revision, doc: merged };
+      });
+    }).finally(function () {
+      if (acquired) petCfgReleaseLock(fsMod, lockFile, marker);
+    }).catch(function (e) {
+      return storeErr(e);
     });
   }
 

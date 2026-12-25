@@ -110,6 +110,11 @@
       }
       var direct = res.blob && typeof res.blob.width === "number" && typeof res.blob.height === "number" ? res.blob : null;
       var settleBitmap = function (bitmap) {
+        if (entry.refs === 0) {
+          if (bitmap && bitmap.close) { try { bitmap.close(); } catch (e0) { } }
+          if (entry.status === "pending") { entry.at = 0; }
+          return;
+        }
         if (bitmap.width !== (ext.atlas.width || 0) || bitmap.height !== (ext.atlas.height || 0)) {
           if (bitmap.close) bitmap.close();
           zuPetAnimRtFail(entry, petKey);
@@ -144,6 +149,9 @@
         handle.released = true;
         var entry = handle.entry;
         if (!entry) return;
+        var wi = entry.waiters.indexOf(handle._waiter);
+        if (wi >= 0) entry.waiters.splice(wi, 1);
+        handle._waiter = null;
         entry.refs = Math.max(0, entry.refs - 1);
         if (entry.refs === 0 && entry.bitmap && entry.bitmap.close) {
           try { entry.bitmap.close(); } catch (e) { }
@@ -168,7 +176,9 @@
     };
     if (entry.status === "ready") {
       apply(entry);
-    } else if (entry.status === "pending") {
+    } else if (entry.status === "pending" || (entry.status === "failed" && (!entry.at || zuPetAnimRtNow() - entry.at >= ZU_PET_ANIM_RT_FAIL_RETRY_MS))) {
+      if (entry.status === "failed") { entry.status = "pending"; entry.at = 0; }
+      handle._waiter = apply;
       entry.waiters.push(apply);
       var now = zuPetAnimRtNow();
       if (entry.at && now - entry.at < ZU_PET_ANIM_RT_FAIL_RETRY_MS) return handle;
@@ -177,7 +187,7 @@
         if (handle.released || adapter.disposed) return;
         var ext = zuPetAnimRtExtFor(petKey);
         if (!ext || !list || list.caps && list.caps.supported === false) {
-          if (entry.status === "pending" && !entry.waiters.length) zuPetAnimRtFail(entry, petKey);
+          if (entry.status === "pending") zuPetAnimRtFail(entry, petKey);
           return;
         }
         zuPetAnimRtDecode(entry, petKey, ext);

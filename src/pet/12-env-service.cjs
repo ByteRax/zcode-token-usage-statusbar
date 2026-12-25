@@ -706,6 +706,11 @@ function pc4CreateWeatherService(deps) {
   function actionRefresh(reqId, req) {
     syncAuth(req);
     if (req.mode === "auto") {
+      if (req.consent !== true) {
+        autoOn = false;
+        stopAuto();
+        return Promise.resolve(errResult(reqId, "consent_required", null, null));
+      }
       autoOn = req.auto === true;
       autoVisible = req.visible === true;
       rearm();

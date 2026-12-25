@@ -401,3 +401,38 @@ test('store: empty or truncated lock file is taken over only once it is older th
   assert.equal(await codeOf(store.install(pkgInput('local-fresh'))), 'busy');
   fs.unlinkSync(lockPath);
 });
+
+test('store: index 包条目逐字段校验——gen=0、小数/负数 rev、负数或小数 bytes 任一不合法即 corrupt；rev=0、bytes=0 是合法边界', (t) => {
+  const root = makeTmp(t);
+  const entry = { key: 'local-a', rev: 0, gen: 1, manifest: { sha256: 'a'.repeat(64), bytes: 0 }, atlas: { sha256: 'b'.repeat(64), bytes: 0 } };
+  const write = (pkg) => fs.writeFileSync(path.join(root, 'index.json'), JSON.stringify({ schemaVersion: 1, revision: 1, packages: [pkg] }));
+  write(entry);
+  assert.equal(pet.createPetStore({ root }).view().state, 'ok', 'rev=0、gen=1、bytes=0 合法');
+  const bad = [
+    [{ gen: 0 }, 'gen=0'], [{ gen: 2.5 }, 'gen 小数'], [{ gen: -1 }, 'gen 负数'],
+    [{ rev: -1 }, 'rev 负数'], [{ rev: 0.5 }, 'rev 小数'],
+    [{ manifest: { sha256: 'a'.repeat(64), bytes: -1 } }, 'manifest.bytes 负数'], [{ manifest: { sha256: 'a'.repeat(64), bytes: 1.5 } }, 'manifest.bytes 小数'],
+    [{ atlas: { sha256: 'b'.repeat(64), bytes: -1 } }, 'atlas.bytes 负数'], [{ atlas: { sha256: 'b'.repeat(64), bytes: Number.MAX_SAFE_INTEGER + 2 } }, 'atlas.bytes 超出安全整数'],
+  ];
+  for (const [over, label] of bad) {
+    write(Object.assign({}, entry, over));
+    assert.equal(pet.createPetStore({ root }).view().state, 'corrupt', label);
+  }
+});
+
+test('store: recover 清理超龄的 index.json.tmp.* 与 index.json.lock.tmp.*；新鲜的不动', async (t) => {
+  const root = makeTmp(t);
+  const store = pet.createPetStore({ root });
+  assert.equal((await store.install(pkgInput('local-a'))).ok, true);
+  const cut = new Date(Date.now() - 3600000);
+  const staleIdx = path.join(root, 'index.json.tmp.999.1');
+  const staleLock = path.join(root, 'index.json.lock.tmp.999.1');
+  const freshLock = path.join(root, 'index.json.lock.tmp.999.2');
+  fs.writeFileSync(staleIdx, 'junk'); fs.utimesSync(staleIdx, cut, cut);
+  fs.writeFileSync(staleLock, 'junk'); fs.utimesSync(staleLock, cut, cut);
+  fs.writeFileSync(freshLock, 'junk');
+  await store.recover();
+  assert.equal(fs.existsSync(staleIdx), false, '超龄 index tmp 已清');
+  assert.equal(fs.existsSync(staleLock), false, '超龄的锁接管 tmp 已清');
+  assert.equal(fs.existsSync(freshLock), true, '新鲜的锁接管 tmp 保留（可能是别的进程在途）');
+});

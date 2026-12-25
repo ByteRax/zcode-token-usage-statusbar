@@ -4,6 +4,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert");
 const { PassThrough } = require("stream");
+const { getEventListeners } = require("node:events");
 const { loadPetLibrary } = require("./helpers/pet_load.cjs");
 
 const pet = loadPetLibrary({ slices: ["00-parse.cjs", "03-fetch.cjs"] });
@@ -339,4 +340,42 @@ test("protocol-relative redirect //host:443/path is rejected by raw precheck whi
     transport: stubTransport({ [URL_OK]: { statusCode: 302, headers: { location: targetQ } }, [targetQ]: { body: Buffer.from("q") } }),
   });
   assert.strictEqual(Buffer.from(okQuery.bytes).toString(), "q");
+});
+
+/* 响应体读取接入 AbortSignal：取消后不再等流结束；监听器在所有出口移除 */
+test("petReadBody: 下载中途 abort -> cancelled 且流被销毁；注册前已 aborted 立即拒绝；成功路径同样移除监听", async () => {
+  const tracked = () => {
+    const stream = new PassThrough();
+    const state = { destroyed: false };
+    const orig = stream.destroy.bind(stream);
+    stream.destroy = function () { state.destroyed = true; return orig(); };
+    return { stream, state };
+  };
+  const outcome = (promise, ms) => Promise.race([
+    promise.then(() => "resolved", (e) => (e && e.code) || "rejected"),
+    new Promise((r) => setTimeout(() => r("timeout"), ms)),
+  ]);
+  // 中途 abort
+  const ctl = new AbortController();
+  const a = tracked();
+  const pa = pet.petReadBody({ headers: {}, stream: a.stream }, 1024, null, () => {}, ctl.signal);
+  a.stream.write(Buffer.alloc(10, 1));
+  assert.equal(getEventListeners(ctl.signal, "abort").length, 1, "等待期间挂着 1 个 abort 监听");
+  ctl.abort();
+  assert.equal(await outcome(pa, 1000), "cancelled", "abort 后以 cancelled 落定");
+  assert.equal(a.state.destroyed, true, "abort 后流被销毁");
+  assert.equal(getEventListeners(ctl.signal, "abort").length, 0, "落定后监听器移除");
+  // 注册前已 aborted：立即拒绝，哪怕流随后就结束也不得 resolve
+  const done = new AbortController();
+  done.abort();
+  const b = tracked();   // 不喂数据也不结束：只能靠注册前的 aborted 检查立即拒绝（数据回调里的同款检查没有机会触发）
+  assert.equal(await outcome(pet.petReadBody({ headers: {}, stream: b.stream }, 1024, null, () => {}, done.signal), 1000), "cancelled");
+  assert.equal(getEventListeners(done.signal, "abort").length, 0);
+  // 正常结束：移除监听
+  const ctl2 = new AbortController();
+  const c = tracked();
+  const pc = pet.petReadBody({ headers: {}, stream: c.stream }, 1024, null, () => {}, ctl2.signal);
+  c.stream.end(Buffer.from("ok"));
+  assert.equal((await pc).toString(), "ok");
+  assert.equal(getEventListeners(ctl2.signal, "abort").length, 0, "成功路径同样移除监听");
 });

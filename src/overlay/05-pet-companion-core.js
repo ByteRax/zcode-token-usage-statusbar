@@ -187,6 +187,8 @@
         termSeen: newLru(C.lru.terminalDedup),
         animSeen: newLru(C.maxima.animationQueue),
         sleepPets: {}, roster: { keys: [], primaryKey: null, generation: null },
+        speakerCursor: 0,
+        taskSpeaker: null,    // 未设 primaryKey 时的任务当值 { sid, turnId, actorKey }（按轮点名，见 taskActor）
         dream: { deadline: null, fired: false, awaiting: null }
       };
 
@@ -253,21 +255,74 @@
         }
         return keys;
       }
-      // 发言目标选择：primaryKey 优先、roster 顺序兜底；可要求清醒（awake）并排除手动睡眠者
-      //（睡宠只接受 dream/显式唤醒表现，绝不把醒宠气泡归到睡宠）。
+      // 发言目标选择：显式设置了 primaryKey 且在场则优先它（睡着/不可用自动兜底）；
+      // 未设 primaryKey（或不在场）时在所有在场清醒伙伴间 round-robin 轮流发言/做动作。
+      function actorBlocked(key, awakeOnly, excludeManual) {
+        var rec = s.sleepPets[key];
+        if (excludeManual && isManualAsleep(rec)) return true;
+        return !!(awakeOnly && rec && rec.phase !== "awake");
+      }
       function pickActor(awakeOnly, excludeManual) {
         var keys = petKeysAll();
-        var ordered = [];
+        if (!keys.length) return null;
         var pref = s.roster.primaryKey;
-        if (pref && keys.indexOf(pref) >= 0) ordered.push(pref);
-        for (var i = 0; i < keys.length; i++) if (keys[i] !== pref) ordered.push(keys[i]);
-        for (var j = 0; j < ordered.length; j++) {
-          var rec = s.sleepPets[ordered[j]];
-          if (excludeManual && isManualAsleep(rec)) continue;
-          if (awakeOnly && rec && rec.phase !== "awake") continue;
-          return ordered[j];
+        var hasPref = !!(pref && keys.indexOf(pref) >= 0);
+        if (hasPref) {
+          var ordered = [pref];
+          for (var i = 0; i < keys.length; i++) if (keys[i] !== pref) ordered.push(keys[i]);
+          for (var j = 0; j < ordered.length; j++) {
+            if (actorBlocked(ordered[j], awakeOnly, excludeManual)) continue;
+            return ordered[j];
+          }
+          return null;
+        }
+        var n = keys.length;
+        var start = ((s.speakerCursor || 0) % n + n) % n;
+        for (var step = 0; step < n; step++) {
+          var idx = (start + step) % n;
+          var key = keys[idx];
+          if (actorBlocked(key, awakeOnly, excludeManual)) continue;
+          s.speakerCursor = (idx + 1) % n;
+          return key;
         }
         return null;
+      }
+      // 任务当值（未设 primaryKey 时按轮点名）：同一轮任务（sid + turnId）的状态标签、工作台词与
+      // 终态标签都落在同一只伙伴身上——标签与台词连贯，观感同基线的单演员；下一轮才换下一只，
+      // 非首位伙伴（如第三方宠物）不再永远沉默。一次性气泡（闲聊/关怀/表情包）仍由 pickActor 逐次轮换。
+      // 当值被手动哄睡或离场时换人；换人时给上一只发空相位，收掉它的常驻标签。
+      function taskActor(rec, fx) {
+        if (!rec) return pickActor(false, true);
+        var keys = petKeysAll();
+        var pref = s.roster.primaryKey;
+        var cur = s.taskSpeaker;
+        if (pref && keys.indexOf(pref) >= 0) {
+          // 显式主伙伴在场：它就是本轮当值。轮值伙伴身上的常驻标签要收掉，否则主伙伴解除后会残留
+          var pinned = pickActor(false, true);
+          if (cur && typeof cur.actorKey === "string" && cur.actorKey !== pinned) fx.push({ effect: "status", actorKey: cur.actorKey, phase: "" });
+          s.speakerCursor = (keys.indexOf(pinned) + 1) % keys.length;   // 解除主伙伴后，下一轮从主伙伴之后的那只接续
+          s.taskSpeaker = { sid: rec.sid, turnId: rec.turnId, actorKey: pinned };
+          return pinned;
+        }
+        // 轮次号还没到（快照暂不带 turnId）时定下的当值，等轮次号到了不算换轮
+        if (cur && cur.sid === rec.sid && (cur.turnId === rec.turnId || cur.turnId === null) && typeof cur.actorKey === "string" &&
+            keys.indexOf(cur.actorKey) >= 0 && !actorBlocked(cur.actorKey, false, true)) {
+          cur.turnId = rec.turnId;
+          return cur.actorKey;
+        }
+        var next = pickActor(false, true);
+        if (cur && typeof cur.actorKey === "string" && cur.actorKey !== next) fx.push({ effect: "status", actorKey: cur.actorKey, phase: "" });
+        s.taskSpeaker = { sid: rec.sid, turnId: rec.turnId, actorKey: next };
+        return next;
+      }
+      // 无副作用的可用演员存在性判定（供 idleEligible / snapshot 只读查询用，不推进 speakerCursor）
+      function hasActor(awakeOnly, excludeManual) {
+        var keys = petKeysAll();
+        for (var i = 0; i < keys.length; i++) {
+          if (actorBlocked(keys[i], awakeOnly, excludeManual)) continue;
+          return true;
+        }
+        return false;
       }
       function pickSleepActor() {
         var loop = [];
@@ -298,8 +353,8 @@
         for (var k in meta) if (Object.prototype.hasOwnProperty.call(meta, k)) m[k] = meta[k];
         return { effect: "speak-request", kind: kind, actorKey: actorKey || null, semanticId: semanticId || kind, meta: m };
       }
-      function issueLease(rid, kind, candidate, t) {
-        s.leases[rid] = { kind: kind, candidate: candidate || null, expiresAt: t + C.grantTtlMs, done: false };
+      function issueLease(rid, kind, candidate, t, actorKey) {
+        s.leases[rid] = { kind: kind, candidate: candidate || null, actorKey: actorKey || null, expiresAt: t + C.grantTtlMs, done: false };
         if (candidate) candidate.lease = rid;
       }
       function clearAwaiting(rid) {
@@ -373,6 +428,17 @@
       }
 
       // ---- 事件归约 ----
+      // 记下刚离开的轮次号（最近 8 轮）：迟到的旧轮进度、旧轮终态据此识别
+      function rememberTurn(rec, oldTurnId) {
+        if (typeof oldTurnId !== "string" || !oldTurnId) return;
+        if (!rec.turnHist) rec.turnHist = [];
+        rec.turnHist.push(oldTurnId);
+        if (rec.turnHist.length > 8) rec.turnHist.shift();
+      }
+      function isStaleTurn(rec, turnId) {
+        return !!(rec && typeof turnId === "string" && turnId && rec.turnId !== turnId && rec.turnHist && rec.turnHist.indexOf(turnId) >= 0);
+      }
+
       function onTaskSnapshot(evt, t, cv, fx) {
         var sid = typeof evt.sid === "string" ? evt.sid : "";
         if (!sid) return;
@@ -382,7 +448,7 @@
         var busyBefore = busyCount() > 0;
         if (!rec) {
           rec = { sid: sid, turnId: null, goalId: null, phase: "unknown", subagentCount: 0,
-            progressSupported: false, progressMarker: undefined, stallSince: null, stallFired: false, stallCandidateId: null, seq: null };
+            progressSupported: false, progressMarker: undefined, stallSince: null, stallFired: false, stallCandidateId: null, seq: null, turnHist: [] };
           s.tasks[sid] = rec;
           s.taskKeys.push(sid);
           while (s.taskKeys.length > C.lru.activeTasks) {
@@ -393,6 +459,7 @@
         s.primarySid = sid;
         if (hasSeq) rec.seq = evt.seq;
         var turnChanged = typeof evt.turnId === "string" && !!evt.turnId && rec.turnId !== null && rec.turnId !== evt.turnId;
+        if (turnChanged) rememberTurn(rec, rec.turnId);
         if (typeof evt.turnId === "string" && evt.turnId) rec.turnId = evt.turnId;
         if (typeof evt.goalId === "string" && evt.goalId) rec.goalId = evt.goalId;
         var prevPhase = rec.phase;
@@ -413,8 +480,9 @@
         // 真实标签投影：off 档关掉整个工作气泡；status/animation/chatty/quiet 都投影且不受装饰冷却限制
         var mode = cv.companion.workMode;
         if (mode !== "off" && rec.phase !== prevPhase) {
-          fx.push({ effect: "status", actorKey: pickActor(false, true), phase: rec.phase });
-          if (mode === "animation") pushAnim(fx, pickActor(false, true), ZU_PC4_PHASE_ANIM[rec.phase], sid + ":" + rec.turnId + ":" + rec.phase);
+          var tActor = taskActor(rec, fx);
+          fx.push({ effect: "status", actorKey: tActor, phase: rec.phase });
+          if (mode === "animation") pushAnim(fx, tActor, ZU_PC4_PHASE_ANIM[rec.phase], sid + ":" + rec.turnId + ":" + rec.phase);
         }
         // 离开可判相位（waiting/终态间/空闲）即取消该任务的卡住 episode
         if (ZU_PC4_ACTIVE_PHASES.indexOf(rec.phase) < 0) {
@@ -452,7 +520,10 @@
       function onTaskProgress(evt, t, cv, fx) {
         var rec = typeof evt.sid === "string" ? s.tasks[evt.sid] : null;
         if (!rec || evt.sid !== s.primarySid) return;   // 卡住只判前台当前任务
+        // 旧轮的进度迟到：整条忽略——不改轮次号（否则当前轮的终态会被误判成旧终态），也不动卡住计时
+        if (isStaleTurn(rec, evt.turnId)) return;
         if (typeof evt.turnId === "string" && evt.turnId && rec.turnId && evt.turnId !== rec.turnId) {
+          rememberTurn(rec, rec.turnId);
           rec.turnId = evt.turnId;
           rec.stallSince = t;
           rec.stallFired = false;
@@ -483,8 +554,13 @@
          * 事实去重已记账，前台标签纠偏由下一次 task.snapshot 完成。 */
         if (sid !== s.primarySid) return;
         var mode = cv.companion.workMode;
-        var actor = pickActor(false, true);
-        if (mode !== "off") {
+        var rec = s.tasks[sid];
+        // 上一轮的终态晚于下一轮快照到达：不把终态标签盖到下一轮当值头上，也不为此重新挑演员；
+        // 没见过的轮次的终态照常投影
+        var staleTurn = isStaleTurn(rec, turnId);
+        var actor = null;
+        if (!staleTurn) actor = taskActor(rec, fx);
+        if (mode !== "off" && !staleTurn) {
           // 展示投影（含未验证终态）：真实标签通道，独立于装饰冷却
           fx.push({ effect: "status", actorKey: actor, phase: kind });
           if (verified && (kind === "success" || kind === "error")) {
@@ -493,8 +569,7 @@
         }
         if (!verified) return;   // 裁决 2：未验证终态只投影，不作事实
         // 事实：清不兼容旧 flavor（成功后不残留庆祝句/工作碎碎念）
-        fx.push({ effect: "bubble", op: "clear", actorKey: actor, lines: { flavor: 1 } });
-        var rec = s.tasks[sid];
+        if (!staleTurn) fx.push({ effect: "bubble", op: "clear", actorKey: actor, lines: { flavor: 1 } });
         if (rec && rec.turnId === turnId) {
           rec.phase = "idle";    // 该轮结束，等下一快照修正；busy 判定随之回落
           rec.stallSince = null;
@@ -503,9 +578,10 @@
         }
         // verified terminal 表现（优先级 2）：仅 wholeGoal 且工作通道空闲；人格仍受 work 冷却（D2 §2）
         if (evt.isWholeGoal === true && (kind === "success" || kind === "error") && workChannelFree(t, cv)) {
+          if (actor === null) actor = taskActor(rec, fx);   // 旧一轮的 wholeGoal 终态：只有台词需要演员
           var req = speakReq("terminal", actor, "terminal:" + kind, { terminalKind: kind, sid: sid, turnId: turnId });
           fx.push(req);
-          issueLease(req.meta.requestId, "terminal", null, t);
+          issueLease(req.meta.requestId, "terminal", null, t, req.actorKey);
           s.work.awaiting = req.meta.requestId;
           s.work.nextAt = null;
         }
@@ -627,7 +703,18 @@
           return;
         }
         grantedQueue.push({ grantId: evt.grantId, kind: kind, requestId: rid });
-        var actor = (lease.candidate && lease.candidate.actorKey) || pickActor(kind === "dream", kind !== "dream") || null;
+        var actor = lease.actorKey || (lease.candidate && lease.candidate.actorKey) || null;
+        // 点名之后到授予之间被手动哄睡或已离场：梦话之外的类型换一只清醒可用的，不让手动睡着的伙伴表演
+        if (kind !== "dream" && (typeof actor !== "string" || petKeysAll().indexOf(actor) < 0 || actorBlocked(actor, false, true))) {
+          var named = actor;   // 点名的那一只
+          actor = pickActor(true, true);
+          // 工作台词或终态台词改派后，本轮余下的状态标签也跟着落到新对象上（旧当值睡下了，它的标签一并收掉）。
+          // 当值已经换到别的轮次（下一轮快照先到）时不动它
+          if ((kind === "work" || kind === "terminal") && s.taskSpeaker && s.taskSpeaker.actorKey === named) {
+            fx.push({ effect: "status", actorKey: named, phase: "" });
+            s.taskSpeaker.actorKey = actor;
+          }
+        }
         if (kind === "dream") actor = pickSleepActor() || actor;
         var cand = lease.candidate;
         var semanticId = cand && cand.semanticId ? cand.semanticId : kind;
@@ -831,7 +918,7 @@
           var actor = pickSleepActor();
           var req = speakReq("dream", actor, "dream", {});
           fx.push(req);
-          issueLease(req.meta.requestId, "dream", null, t);
+          issueLease(req.meta.requestId, "dream", null, t, req.actorKey);
           s.dream.awaiting = req.meta.requestId;
           s.dream.deadline = null;
         }
@@ -861,7 +948,7 @@
             var req = speakReq(c.kind, pickActor(false, true), "care:" + c.kind,
               { attach: !!busyActive, attachTtlMs: C.careTtlMs.attach, sid: c.meta.sid || null, turnId: c.meta.turnId || null });
             fx.push(req);
-            issueLease(req.meta.requestId, c.kind, c, t);
+            issueLease(req.meta.requestId, c.kind, c, t, req.actorKey);
           } else if (c.kind === "meme") {
             if (dnd || inNightNow()) continue;   // R1-3：冻结夜窗
             if (cv.companion.memeMode !== "enabled") continue;     // config.changed 后关闭：候选到期即清
@@ -875,7 +962,7 @@
             var req2 = speakReq("meme", memeActor, "meme:" + c.meta.memeId,
               { memeId: c.meta.memeId, topicId: c.meta.topicId || null, attach: !!busy2 });
             fx.push(req2);
-            issueLease(req2.meta.requestId, "meme", c, t);
+            issueLease(req2.meta.requestId, "meme", c, t, req2.actorKey);
           }
         }
       }
@@ -888,12 +975,12 @@
         if (!s.presence.focused || !s.presence.visible) { s.work.nextAt = null; dbg("gate2"); return; }
         var rec = primaryTask();
         if (!rec || ZU_PC4_ACTIVE_PHASES.indexOf(rec.phase) < 0) { s.work.nextAt = null; dbg("phase"); return; }   // 门禁不过丢弃（不补播）
-        var actor = pickActor(false, true);
+        var actor = taskActor(rec, fx);
         if (!actor) { s.work.nextAt = null; dbg("actor"); return; }
         if (!autoGapOk(t) || !lockOk("work", t)) return;   // 等 gap/锁过（deadline 保留，延后不重采样）
         var req = speakReq("work", actor, "work:" + rec.phase, { phase: rec.phase, workMode: mode });
         fx.push(req);
-        issueLease(req.meta.requestId, "work", null, t);
+        issueLease(req.meta.requestId, "work", null, t, req.actorKey);
         s.work.awaiting = req.meta.requestId;
         s.work.nextAt = null;
       }
@@ -903,7 +990,7 @@
         if (s.presence.composing || s.presence.modal) return false;
         if (s.paused || isDndNow(cv) || inNightNow()) return false;   // R1-3：冻结夜窗（idle/greeting 不入夜）
         if (!zuPc4IdleWindow(cv.companion.idleMode, cv.companion.customMin)) return false;   // off 不排
-        if (!pickActor(true, true)) return false;   // 需要一只清醒且非手动睡眠的目标
+        if (!hasActor(true, true)) return false;   // 无副作用判定：需要一只清醒且非手动睡眠的目标
         return true;
       }
       function evalIdle(t, cv, fx) {
@@ -922,7 +1009,7 @@
           var req = speakReq(kind, pickActor(true, true), kind === "greeting" ? "greeting" : "idle", { idleMode: cv.companion.idleMode });
           fx.push(req);
           if (kind === "greeting") s.bootGreetPending = false;      // 同 engine 生命周期一次
-          issueLease(req.meta.requestId, kind, null, t);
+          issueLease(req.meta.requestId, kind, null, t, req.actorKey);
           s.idle.awaiting = req.meta.requestId;
           s.idle.deadline = null;
         }

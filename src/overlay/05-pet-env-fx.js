@@ -1132,6 +1132,7 @@ function pc4CreateEnvFx(opts) {
      * 平移不改变场景内容与裁剪，无需 paint（M13 强制重画变异对应回归）。 */
     if (panOnly) return status();
     if (parkedForHidden || effectiveHidden()) return status();
+    if (w === 0 || h === 0) { if (!inactiveCleared) { clearLayer(); inactiveCleared = true; } return status(); }
     if (!recomputePlan()) { if (!inactiveCleared) { clearLayer(); inactiveCleared = true; } return status(); }   // F15：只清一次
     if (geo.w <= 0 || geo.h <= 0) return status();   // 零几何：不补帧（paint 亦有守卫）
     var n = monoNow();
@@ -1224,6 +1225,7 @@ function pc4CreateEnvFx(opts) {
       canvas.style.height = uh + "px";
     }
     if (parkedForHidden || effectiveHidden()) return status();
+    if (uw === 0 || uh === 0) { if (!inactiveCleared) { clearLayer(); inactiveCleared = true; } return status(); }
     if (!recomputePlan()) { if (!inactiveCleared) { clearLayer(); inactiveCleared = true; } return status(); }   // F15：只清一次
     if (geo.w <= 0 || geo.h <= 0) return status();   // 零几何：不补帧（paint 亦有守卫）
     var n = monoNow();

@@ -1388,7 +1388,7 @@
         prim = vR && vR.roster && typeof vR.roster.primaryPetKey === "string" ? vR.roster.primaryPetKey : "";
       } catch (eV) { }
       if (prim && keys.indexOf(prim) < 0) prim = "";
-      if (!prim && keys.length) prim = keys[0];
+      /* 未显式设置主伙伴（或主伙伴不在场）时传 null，交由引擎轮询在场清醒伙伴——避免永远锁死 keys[0] 导致第三方宠物沉默 */
       var sig = keys.join(",") + "|" + prim;
       if (sig === pc4RosterSig) return;
       pc4RosterSig = sig;

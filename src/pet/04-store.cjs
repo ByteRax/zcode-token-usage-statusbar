@@ -149,12 +149,15 @@ function petStoreAcquireLock(fsMod, lockPath, marker) {
         }
       }
       if (stale) {
+        const tmp = lockPath + ".tmp." + process.pid + "." + Date.now();
         try {
-          const tmp = lockPath + ".tmp." + process.pid;
           fsMod.writeFileSync(tmp, marker);
           fsMod.renameSync(tmp, lockPath);
           if (fsMod.readFileSync(lockPath, "utf8") === marker) return lockPath;
-        } catch (e4) { /* 覆盖失败再走普通重试 */ }
+        } catch (e4) {
+          try { fsMod.unlinkSync(tmp); } catch (e5) { }
+          /* 覆盖失败再走普通重试 */
+        }
       }
     }
     petStoreSleepSync(PET_STORE_LOCK_TICK_MS);
@@ -215,9 +218,11 @@ function petStoreReadIndex(fsMod, root) {
   }
   for (let i = 0; i < st.packages.length; i++) {
     const p = st.packages[i];
-    if (!p || typeof p !== "object" || !isPetKey(p.key) || typeof p.rev !== "number" || typeof p.gen !== "number" ||
-        !p.manifest || typeof p.manifest.sha256 !== "string" || typeof p.manifest.bytes !== "number" ||
-        !p.atlas || typeof p.atlas.sha256 !== "string" || typeof p.atlas.bytes !== "number") {
+    if (!p || typeof p !== "object" || !isPetKey(p.key) ||
+        !Number.isSafeInteger(p.rev) || p.rev < 0 ||
+        !Number.isSafeInteger(p.gen) || p.gen < 1 ||
+        !p.manifest || typeof p.manifest.sha256 !== "string" || !Number.isSafeInteger(p.manifest.bytes) || p.manifest.bytes < 0 ||
+        !p.atlas || typeof p.atlas.sha256 !== "string" || !Number.isSafeInteger(p.atlas.bytes) || p.atlas.bytes < 0) {
       return { state: "corrupt" };
     }
   }
@@ -544,7 +549,7 @@ function createPetStore(opts) {
         try { rootNames = fsMod.readdirSync(root); } catch (e) { }
         if (rootNames) {
           for (let i = 0; i < rootNames.length; i++) {
-            if (rootNames[i].indexOf("index.json.tmp.") !== 0) continue;
+            if (rootNames[i].indexOf("index.json.tmp.") !== 0 && rootNames[i].indexOf("index.json.lock.tmp.") !== 0) continue;
             const full = petStorePath.join(root, rootNames[i]);
             try { if (fsMod.statSync(full).mtimeMs <= cut) petStoreRmPath(fsMod, full); } catch (e) { }
           }
