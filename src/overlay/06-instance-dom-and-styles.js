@@ -2,7 +2,8 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v894";   // v893 old → v894 new（修复昼夜像素摆件升层锚点计算与拖拽钳制、天气总开关自动联动效果范围与状态提示、恢复双层地面并纳入插件胶囊与 ⚙ 按钮、修复 csMascotLift 双重抬升舞台）
+    var VERSION = "v895";   // v894 old → v895 new（修复 Obsidian 回车提交捕获监听 capture:true，obsidian 1.0.2 同步目录版本与字节）
+    // 上一版（主线）：v893 old → v894 new（修复昼夜像素摆件升层锚点计算与拖拽钳制、天气总开关自动联动效果范围与状态提示、恢复双层地面并纳入插件胶囊与 ⚙ 按钮、修复 csMascotLift 双重抬升舞台）
     // 上一版（主线）：v892 old → v893 new（修复 Obsidian 自定义配置槽位属性 data-zu-theme-slot，obsidian 1.0.1 同步目录版本与字节）
     // 上一版（主线）：v891 old → v892 new（SnowTale 1.5.12 发版同步目录版本与字节）
     // 上一版（主线）：v889 old → v890 new（主题架构升级 schemaVersion 3：支持 Obsidian＋SnowTale＋FrostRink 原生多主题并存；静态目录新增 mode/slot 冲突规则与 v2→v3 无损自动迁移；诊断钩子按 themeId 命名空间化；结霜时彩虹光边自动让位）
