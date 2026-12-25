@@ -384,6 +384,31 @@ class ConfigRevisionTests(unittest.TestCase):
         self.assertEqual(json.loads(proc.stdout)["changed"], True)
 
 
+class ConfigExpectAbsenceTests(unittest.TestCase):
+    """expect 里「键不在」的表示是 None（JSON null）——与盘上 current.get(key) 的 None 相等；{} 与「不在」不相等。
+    调用方要把读到的原值如实带过来（每日巡检 2026-12-25 WDA-477：domain-settings.cjs 曾把归一化后的 {} 当期望值，
+    配置里还没有 auto_reset_card 的用户第一次保存就永远 revision_conflict）。"""
+
+    def test_an_absent_key_with_a_null_expectation_is_not_a_conflict_and_the_write_creates_the_key(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            (runtime / "config.json").write_text(json.dumps({"other": 1}), encoding="utf-8")
+            result = runtime_lock.update_config_checked(runtime, {"auto_reset_card": {"enabled": True}}, None, None, {"auto_reset_card": None})
+            self.assertEqual((result["ok"], result["changed"]), (True, True))
+            on_disk = json.loads((runtime / "config.json").read_text(encoding="utf-8"))
+            self.assertEqual((on_disk["auto_reset_card"], on_disk["other"]), ({"enabled": True}, 1))
+
+    def test_a_null_expectation_still_conflicts_when_the_key_appeared_since_the_read(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            (runtime / "config.json").write_text(json.dumps({}), encoding="utf-8")
+            runtime_lock.update_config(runtime, {}, None, {"auto_reset_card": {"cooldown_min": 5}})   # 读到「不在」之后别的窗口建了键
+            result = runtime_lock.update_config_checked(runtime, {"auto_reset_card": {"enabled": True}}, None, None, {"auto_reset_card": None})
+            self.assertEqual((result["ok"], result["error"], result["keys"]), (False, "revision_conflict", ["auto_reset_card"]))
+            self.assertEqual(json.loads((runtime / "config.json").read_text(encoding="utf-8"))["auto_reset_card"], {"cooldown_min": 5},
+                             "冲突时不写：别人的改动原样保留")
+
+
 class ConfigWriteFastPathTests(unittest.TestCase):
     """全面热更新 3.0：`--update-config RUNTIME` 不经命令行解析器（Python 3.14 的 argparse 会带进 shutil → dataclasses、
     compression 等一串，占这个一次性进程启动时间的四分之一——用户点开关到界面生效的前台延迟里它就是瓶颈）；其它写法照旧走
@@ -423,6 +448,24 @@ class ConfigWriteFastPathTests(unittest.TestCase):
                                       input=json.dumps({"nope": 1}), capture_output=True, text=True, encoding="utf-8", timeout=60)
                 self.assertNotEqual(proc.returncode, 0, argv)
                 self.assertIn("config update must contain changes", proc.stderr, argv)
+
+    def test_failure_diagnostics_on_stderr_are_utf8_even_under_a_legacy_code_page(self):
+        """出站 stderr 钉 UTF-8：区域代码页下（spawn 方不注入 PYTHONUTF8）traceback 里的中文源码行曾按 GBK 落 stderr，
+        按 UTF-8 读 stderr 的调用方解不出来——主进程桥拿到乱码，严格解码的读者整段拿不到（每日巡检 2026-12-25
+        WDA-478，中文 Windows 实测）。这里把子进程的管道钉成 cp1252（PYTHONIOENCODING，任何平台都生效，同
+        tests/test_cli_stdio_utf8.py 的做法）：只关 UTF-8 模式不够，macOS／Linux 的区域编码本来就是 UTF-8。"""
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            (runtime / "config.json").write_text(json.dumps({"answer_rate_line": False}), encoding="utf-8")
+            env = {name: value for name, value in os.environ.items() if name != "PYTHONIOENCODING"}
+            env["PYTHONUTF8"] = "0"
+            env["PYTHONIOENCODING"] = "cp1252"   # 关 UTF-8 模式后 macOS／Linux 仍是 UTF-8：管道必须显式钉成代码页
+            proc = subprocess.run([sys.executable, "-B", str(ROOT / "runtime_lock.py"), "--update-config", str(runtime)],
+                                  input=json.dumps({"nope": 1}).encode("utf-8"), capture_output=True, timeout=60, env=env)
+            self.assertNotEqual(proc.returncode, 0)
+            text = proc.stderr.decode("utf-8")   # 严格解码：GBK 字节在这一行抛 UnicodeDecodeError
+            self.assertIn("ValueError: config update must contain changes", text)
+            self.assertIn("事务失败", text, "traceback 里的中文源码行原样可读，不是乱码也不是替换字符")
 
 
 class BoundedTempPrimitivesTests(unittest.TestCase):

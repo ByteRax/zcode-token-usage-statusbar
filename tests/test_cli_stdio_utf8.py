@@ -8,6 +8,7 @@ doctor、check 全断），cp936 的机器上运行目录含 GBK 外字符（emo
 plugin-updater 读 `overlay_install.py sync` 的 JSON 也是按 UTF-8 解码。两个脚本入口在 `__main__`
 把 stdout / stderr 钉成 UTF-8（与 usage_mcp.py、hooks 同款防护）。`zusage.py` 的 CLI 与 serve 入口同款
 两向都钉：stderr 只按区域代码页输出时，中文 Windows 上是 GBK 字节、英文 Windows 上是 ASCII 转义。
+`runtime_lock.py` 的一次性 CLI 也两向都钉：失败 traceback 里的中文（源码行、路径）同样经 stderr 报给主进程桥。
 
 真子进程 + `PYTHONIOENCODING=cp1252`：任何平台都把管道钉成 cp1252，未修代码必崩，不靠 Windows
 默认代码页才咬得到。修好后输出必须能按 UTF-8 严格解码、是中文原文（不是 `\\uXXXX` 转义），退出码
@@ -49,14 +50,15 @@ class CliStdioUtf8Tests(unittest.TestCase):
         self.runtime.mkdir()
         make_asar(self.asar, entry=b"console.log('official v1');\n", package=is_zcode_package())
 
-    def run_cli(self, script, *args, io_encoding="cp1252", runtime=None):
+    def run_cli(self, script, *args, io_encoding="cp1252", runtime=None, stdin_text=None):
         env = {key: os.environ[key] for key in KEEP_ENV if key in os.environ}
         env.update({"HOME": str(self.home), "USERPROFILE": str(self.home),
                     "ZUSAGE_PLUGIN_RUNTIME": str(runtime or self.runtime), "ZUSAGE_PLUGIN_ASAR": str(self.asar),
                     "PYTHONIOENCODING": io_encoding, "PYTHONDONTWRITEBYTECODE": "1"})
+        # stdin_text：载荷走 stdin 的入口（runtime_lock --update-config 读 JSON）用它喂输入；其余入口不读 stdin
+        feed = {"input": stdin_text.encode("utf-8")} if stdin_text is not None else {"stdin": subprocess.DEVNULL}
         proc = subprocess.run([sys.executable, "-B", str(script), *args], cwd=str(self.home), env=env,
-                              stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
-                              creationflags=NO_WINDOW)
+                              capture_output=True, timeout=60, creationflags=NO_WINDOW, **feed)
         # 严格解码：子进程若仍按区域代码页写，中文会在这里变成解码错误
         return (proc.returncode, proc.stdout.decode("utf-8"), proc.stderr.decode("utf-8"))
 
@@ -106,6 +108,22 @@ class CliStdioUtf8Tests(unittest.TestCase):
                 self.assertEqual(out, "", "坏参数不产 stdout 契约")
                 self.assertIn("pet-events: 未知参数 --wat", err)
                 self.assertNotIn("\\u", err, "stderr 没钉 UTF-8：中文被转义或按区域代码页输出")
+
+    def test_runtime_lock_cli_failure_traceback_is_utf8_on_any_code_page(self):
+        # runtime_lock.py 的一次性 CLI（--update-config 等）失败时靠 traceback 报结论。它曾只钉 stdin：中文 Windows 上
+        # traceback 里的中文按 GBK 落 stderr，英文 Windows 上是 \uXXXX 转义，按 UTF-8 读 stderr 的主进程桥拿到乱码
+        # （每日巡检 2026-12-25 WDA-478）。用户名或安装路径带中文时，系统错误的结论行会回显这个路径：两种代码页下
+        # traceback 都必须是 UTF-8 原文（不依赖源码注释里的中文——那条会随改注释而变）
+        occupied = self.root / "运行目录"   # 同名路径已经是一个文件：--update-config 在建运行目录这一步失败
+        occupied.write_bytes(b"not a directory")
+        for code_page in ("cp1252", "gbk"):
+            with self.subTest(io_encoding=code_page):
+                code, out, err = self.run_cli(REPO / "runtime_lock.py", "--update-config", str(occupied),
+                                              io_encoding=code_page, stdin_text='{"changes": {}}')
+                self.assertNotEqual(code, 0)
+                self.assertEqual(out, "", "失败不产 stdout 契约")
+                self.assertIn("Traceback", err)
+                self.assertIn("运行目录", err, "stderr 没钉 UTF-8：中文路径被转义或按区域代码页输出")
 
 
 if __name__ == "__main__":

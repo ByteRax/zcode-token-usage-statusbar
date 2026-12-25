@@ -357,7 +357,8 @@ def update_config_checked(runtime, changes, defaults=None, merge=None, expect=No
 
     expect 是乐观并发：{顶层键: 调用方读到的那份值}。锁内核对当前配置，任一键已不是调用方读到的那份就
     不写、回 revision_conflict——调用方据最新配置重算后再提交，别的窗口刚写进去的值不会被整键替换盖掉。
-    没给 expect 时行为与 update_config 完全一致。
+    期望值如实带读到的原值：键不在带 None（JSON null）；{} 与「不在」不相等，拿 {} 当「键不在」的期望值
+    永远冲突（每日巡检 2026-12-25 WDA-477）。没给 expect 时行为与 update_config 完全一致。
     """
     if expect is not None:
         if not isinstance(expect, dict) or any(not isinstance(key, str) or key in _UNSAFE_KEYS for key in expect):
@@ -1030,7 +1031,8 @@ def main():
         # Python 3.14 的 argparse 会带进 shutil → dataclasses／compression 等一串，占这个一次性进程启动时间的四分之一；
         # 用户点开关到界面生效的前台延迟里它就是瓶颈（全面热更新 3.0，隔离实例实测）。其它写法照旧走解析器。
         # 与 _update_config_command 是同一段逻辑，这里直接内联而不调用它：失败时的 traceback 不多出一帧——
-        # 调用方只保留 stderr 的前 1000 个字符，多一帧就把最后一行「ValueError: config merge …」挤出窗口。
+        # 调用方保留 stderr 的最后 1000 个字符（结论行「ValueError: config merge …」在末尾；此前保留的是开头，
+        # Windows 上路径更长时结论被挤出窗口，每日巡检 2026-12-25 WDA-478）。
         data = json.load(sys.stdin)
         if not isinstance(data, dict) or "changes" not in data:
             raise ValueError("config update must contain changes")
@@ -1083,4 +1085,13 @@ if __name__ == "__main__":
         sys.stdin.reconfigure(encoding="utf-8")
     except Exception:
         pass
+    # 出站同样钉 UTF-8（同 zusage.py serve / token_rate / patch_install / overlay_install / MCP）：spawn 方不注入
+    # PYTHONUTF8，区域代码页下失败时的 traceback 把源码行里的中文注释按 GBK 写出 stderr，按 UTF-8 读 stderr 的
+    # 调用方（主进程桥、测试的 subprocess）解不出来——读到的是乱码，严格解码的读者直接拿不到这一段
+    # （每日巡检 2026-12-25 WDA-478，中文 Windows 实测）。诊断流用 replace：永不因为编码再失败一次。
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     raise SystemExit(main())   # main() 的 return 1（事务失败）必须传播为非零退出码，否则调用方把失败当成功
