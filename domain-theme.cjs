@@ -13,7 +13,9 @@
  const HEX = /^[0-9a-f]{64}$/, ID = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/, TID = /^(?!builtin\.)[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/, VER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/, ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/, MET = /^[a-z][A-Za-z0-9]{0,31}$/, ASSET = /^([0-9a-f]{64})\.(br|gz)$/;
  const ops = new Map(), flights = new Map(), tTok = new Map(), loaded = new Map();
  
- let synced = false;
+ 
+ const SYNC_PERIOD_MS = 6 * 3600 * 1000;
+ let synced = false, syncedAt = 0;
  const now = () => Date.now(), clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v))), fail = (error, x) => Object.assign({ ok: false, error }, x || {});
  const err = (c, m) => Object.assign(new Error(m || c), { code: c }), isIo = (e) => !!(e && e.code && e.code !== "ENOENT"), sha = (b) => crypto.createHash("sha256").update(b).digest("hex"), rid = (n) => crypto.randomBytes(n).toString("hex");
  
@@ -1393,8 +1395,9 @@
 
 
 
- async function syncAll() {
- if (synced) return { ok: true, skipped: true };
+ async function syncAll(req) {
+ const periodic = !!(req && req.periodic === true);
+ if (synced && (!periodic || now() - syncedAt < SYNC_PERIOD_MS)) return { ok: true, skipped: true };
  const installed = new Map();
  const pre = getDoc();   
  const scan = scanLocks(), byTheme = groupBy(scan.ok);
@@ -1405,7 +1408,7 @@
 
  if (syncCooling()) return { ok: true, skipped: true, backoff: true };
  if (healthUnreadable) return { ok: true, skipped: true, healthUnreadable: true };   
- synced = true;   
+ synced = true; syncedAt = now();   
  const bail = (error) => { synced = false; if (error !== "channel_unconfigured") syncFailed(); return fail(error); };   
  let accepted;
  try { accepted = await pullCat(); } catch (e) { return bail(e.code === "ECONNRESET" ? "offline" : e.code || "offline"); }
@@ -1598,7 +1601,7 @@
  "theme-reset-config": async (req) => (req.confirmed !== true ? invalid() : wrap(await themeStore.reset({ confirmed: true }))),
  "theme-list": (req, wc) => list(wc),
  "theme-check": (req) => check(req),
- "theme-sync": () => syncAll(),
+ "theme-sync": (req) => syncAll(req),
  "theme-prefetch": (req, wc) => prefetch(req, wc),
  "theme-prepare": (req, wc) => prepare(req, wc),
  "theme-cancel": (req, wc) => {

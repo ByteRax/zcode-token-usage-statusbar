@@ -12,8 +12,10 @@
  const BOOT_MS = 8000, CONN_MS = 30000, TOTAL_MS = 60000, RETRY = [1000, 3000], HOPS = 3, PUSH_MS = 100, KEEP_MS = 60000, STAGE_AGE = 3600e3, UA = "zusage-theme/2", DRAIN_MS = 500;
  const HEX = /^[0-9a-f]{64}$/, ID = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/, TID = /^(?!builtin\.)[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/, VER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/, ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/, MET = /^[a-z][A-Za-z0-9]{0,31}$/, ASSET = /^([0-9a-f]{64})\.(br|gz)$/;
  const ops = new Map(), flights = new Map(), tTok = new Map(), loaded = new Map();
- // theme-sync 每域代至多成功受理一次：浮层启动的自动同步只此一拍，同代重复调用一律 skipped（失败不置位，下次浮层起来再试——受 health.sync 的退避约束）
- let synced = false;
+ // theme-sync 每域代至多成功受理一次：浮层启动的自动同步只此一拍，同代重复调用一律 skipped（失败不置位，下次浮层起来再试——受 health.sync 的退避约束）；
+ // periodic === true 允许在距离上次成功受理超过 6 小时后执行一次低频后台复查。
+ const SYNC_PERIOD_MS = 6 * 3600 * 1000;
+ let synced = false, syncedAt = 0;
  const now = () => Date.now(), clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v))), fail = (error, x) => Object.assign({ ok: false, error }, x || {});
  const err = (c, m) => Object.assign(new Error(m || c), { code: c }), isIo = (e) => !!(e && e.code && e.code !== "ENOENT"), sha = (b) => crypto.createHash("sha256").update(b).digest("hex"), rid = (n) => crypto.randomBytes(n).toString("hex");
  /* 以下四个是域内高频写法的收口（常驻预算紧，§14 按运行副本字节计）：live＝操作已取消即抛；step＝阶段检查点进度；
@@ -1393,8 +1395,9 @@
   * 没装过主题的用户零网络。只报「目录版本比已装新」的已装主题；目录已下架或 hostApi 不符的主题不带 latest，
   * 渲染端不会动它（下架主题照常离线可用）。清单回放／过期不置位，下次浮层起来重试。执行驱动在渲染端：
   * 活动主题的更新要窗口试运行＋提交，非激活主题走 theme-prefetch 只到落锁（见 prefetch）。 */
- async function syncAll() {
- if (synced) return { ok: true, skipped: true };
+ async function syncAll(req) {
+ const periodic = !!(req && req.periodic === true);
+ if (synced && (!periodic || now() - syncedAt < SYNC_PERIOD_MS)) return { ok: true, skipped: true };
  const installed = new Map();
  const pre = getDoc();   // 活动锁的文件此刻读不出或不在：主题仍算已装（扫描只看盘上读得出来的文件）；先读文档再扫锁：同一拍只扫一遍
  const scan = scanLocks(), byTheme = groupBy(scan.ok);
@@ -1405,7 +1408,7 @@
   * 浮层重载立刻再打网络）；手动检查／更新的任何一次成功拉取都清掉退避，网络恢复后用户点一次检查即可续上。 */
  if (syncCooling()) return { ok: true, skipped: true, backoff: true };
  if (healthUnreadable) return { ok: true, skipped: true, healthUnreadable: true };   // 健康记录读不出：说不清哪个候选被回滚过、在退避——这一轮不驱动更新（不占门）
- synced = true;   // 先占门再打网络：并发第二窗口一律 skipped（下方失败路径回滚，允许同代重试）
+ synced = true; syncedAt = now();   // 先占门再打网络：并发第二窗口一律 skipped（下方失败路径回滚，允许同代重试）
  const bail = (error) => { synced = false; if (error !== "channel_unconfigured") syncFailed(); return fail(error); };   // 通道未配置不走网络，不计退避
  let accepted;
  try { accepted = await pullCat(); } catch (e) { return bail(e.code === "ECONNRESET" ? "offline" : e.code || "offline"); }
@@ -1598,7 +1601,7 @@
  "theme-reset-config": async (req) => (req.confirmed !== true ? invalid() : wrap(await themeStore.reset({ confirmed: true }))),
  "theme-list": (req, wc) => list(wc),
  "theme-check": (req) => check(req),
- "theme-sync": () => syncAll(),
+ "theme-sync": (req) => syncAll(req),
  "theme-prefetch": (req, wc) => prefetch(req, wc),
  "theme-prepare": (req, wc) => prepare(req, wc),
  "theme-cancel": (req, wc) => {

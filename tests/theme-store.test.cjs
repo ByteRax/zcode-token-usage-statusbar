@@ -54,8 +54,9 @@ test("contract exposes the v2 schema version, static catalog and default documen
     bytes: entry.bytes });   // bytes 由 theme_pkg.py build 回填闭包实测值：只锁形状，不写死数字
   assert.deepEqual(Object.keys(entry.bytes).sort(), ["compressed", "raw"]);
   assert.ok(Number.isSafeInteger(entry.bytes.raw) && entry.bytes.raw >= 0 && Number.isSafeInteger(entry.bytes.compressed) && entry.bytes.compressed >= 0);
-  assert.equal(contract.catalog().length, 2);
+  assert.equal(contract.catalog().length, 3);
   assert.equal(contract.catalog()[1].id, "frostrink");
+  assert.equal(contract.catalog()[2].id, "obsidian");
   const mutable = contract.catalog();
   mutable[0].id = "mutated";
   assert.equal(contract.catalog()[0].id, "snowtale");

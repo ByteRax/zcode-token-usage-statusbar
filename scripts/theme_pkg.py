@@ -393,6 +393,11 @@ PACKAGES = [
      "prefix": "src/overlay/05-theme-external.js", "dir": "src/theme-pack/frostrink"},
     {"id": "frostrink.schema", "version": "1.0.2", "hostApi": 1, "deps": [], "kind": "schema",
      "config": "src/theme-pack/frostrink/01-config.js", "specFn": "zuFrostRinkSettingsSpec", "exports": ["schema"]},
+    {"id": "obsidian", "version": "1.0.0", "hostApi": 1,
+     "deps": ["obsidian.schema@1.0.0"], "kind": "files",
+     "prefix": "src/overlay/05-theme-external.js", "dir": "src/theme-pack/obsidian"},
+    {"id": "obsidian.schema", "version": "1.0.0", "hostApi": 1, "deps": [], "kind": "schema",
+     "config": "src/theme-pack/obsidian/01-config.js", "specFn": "zuObsidianSettingsSpec", "exports": ["schema"]},
     {"id": "fixture.rain", "version": "1.0.1", "hostApi": 1,
      "deps": ["pixi@8.23.0", "fx@1.1.0"], "kind": "files",
      "dir": "tests/fixtures/theme-pkg/fixture-rain"},
@@ -403,6 +408,8 @@ THEMES = [
      "name": {"zh": "SnowTale · 冬日物语", "en": "SnowTale"}},
     {"id": "frostrink", "entryPackage": "frostrink",
      "name": {"zh": "FrostRink · 冰霜待机", "en": "FrostRink"}},
+    {"id": "obsidian", "entryPackage": "obsidian",
+     "name": {"zh": "Obsidian · 黑曜棱镜", "en": "Obsidian"}},
 ]
 
 
