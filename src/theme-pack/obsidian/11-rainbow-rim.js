@@ -93,7 +93,7 @@ function zuObsidianCreateRimController(opts) {
   var canvas = null, hostEl = null, targetShell = null, lastRect = null, lastRadii = null;
   var ptrX = -9999, ptrY = -9999, smoothX = -9999, smoothY = -9999, velBoost = 0, hoverAlpha = 0, targetAlpha = 0, wasActive = false;
   var paletteId = "obsidian", accent = "follow", ambient = 0.75, yieldScale = 1.0, enabled = true, paused = false;
-  var frames = 0, mounted = false, phase = 0;
+  var frames = 0, mounted = false, phase = 0, submitFlash = 0;
 
   function pickSpectrum() {
     var pal = ZU_OBSIDIAN_PALETTES[paletteId] || ZU_OBSIDIAN_PALETTES.obsidian;
@@ -211,7 +211,8 @@ function zuObsidianCreateRimController(opts) {
       return false;
     }
     var safeDt = Math.min(0.08, Math.max(0.004, dt || 0.016));
-    phase += safeDt * 0.28;
+    if (submitFlash > 0) submitFlash = Math.max(0, submitFlash - safeDt * 2.1);
+    phase += safeDt * (0.28 + submitFlash * 3.8);
     var step = Math.min(1, Math.max(0.12, safeDt * 12));
     hoverAlpha += (targetAlpha - hoverAlpha) * step;
     if (Math.abs(targetAlpha - hoverAlpha) < 0.008) hoverAlpha = targetAlpha;
@@ -237,7 +238,7 @@ function zuObsidianCreateRimController(opts) {
     var stops = spec.stops;
     var effA = yieldScale * Math.min(1, ambient * 1.15);
 
-    /* 1) Crisp resting full-perimeter 1px prism contour so the composer always reads as crystal-edged */
+    /* 1) Crisp resting full-perimeter 1px prism contour (brightens & sweeps on submitFlash) */
     if (typeof ctx.createLinearGradient === "function") {
       var sx = w * (0.5 + 0.42 * Math.sin(phase));
       var idleG = ctx.createLinearGradient(sx - rw * 0.55, 0, sx + rw * 0.55, h);
@@ -246,25 +247,25 @@ function zuObsidianCreateRimController(opts) {
       idleG.addColorStop(0.8, dark ? "rgba(234,67,53,0.42)" : "rgba(225,29,72,0.36)");
       idleG.addColorStop(1, dark ? "rgba(251,188,4,0.34)" : "rgba(217,119,6,0.32)");
       ctx.save();
-      ctx.globalAlpha = effA * (dark ? 0.78 : 0.68);
+      ctx.globalAlpha = Math.min(1, effA * ((dark ? 0.78 : 0.68) + submitFlash * 0.65));
       zuObsidianTraceSuperellipseRect(ctx, pad + 0.5, pad + 0.5, rw - 1, rh - 1, lastRadii);
-      ctx.lineWidth = 1.15;
+      ctx.lineWidth = 1.15 + submitFlash * 1.45;
       ctx.strokeStyle = idleG;
       ctx.stroke();
       ctx.restore();
     }
 
-    if (hoverAlpha <= 0.008 && !force) {
+    if (hoverAlpha <= 0.008 && submitFlash <= 0.01 && !force) {
       frames++;
       return true;
     }
-    if (hoverAlpha <= 0.008) return false;
+    if (hoverAlpha <= 0.008 && submitFlash <= 0.01) return false;
 
-    var lx = (smoothX > -5000 ? smoothX : ptrX) - lastRect.x + pad;
-    var ly = (smoothY > -5000 ? smoothY : ptrY) - lastRect.y + pad;
-    var radius = Math.max(200, Math.min(265, Math.max(rw, rh) * 0.34)) + velBoost * 34;
+    var lx = (smoothX > -5000 ? smoothX : lastRect.x + rw * 0.5) - lastRect.x + pad;
+    var ly = (smoothY > -5000 ? smoothY : lastRect.y + rh * 0.5) - lastRect.y + pad;
+    var radius = Math.max(200, Math.min(265, Math.max(rw, rh) * 0.34)) + velBoost * 34 + submitFlash * 60;
     var haloR = radius * 1.18;
-    var activeA = Math.min(1, hoverAlpha * effA * ((dark ? 0.96 : 0.88) + velBoost * 0.16));
+    var activeA = Math.min(1, Math.max(hoverAlpha, submitFlash * 0.92) * effA * ((dark ? 0.96 : 0.88) + velBoost * 0.16));
 
     /* 2) Clipped subtle radial inner glass sheen */
     if (typeof ctx.save === "function" && typeof ctx.clip === "function" && typeof ctx.fillRect === "function") {
@@ -392,15 +393,27 @@ function zuObsidianCreateRimController(opts) {
       Math.abs(b.top - lastRect.y) > 0.5;
   }
 
+  function triggerSubmitFlash() {
+    if (!enabled || paused || ambient <= 0.005) return false;
+    submitFlash = 1.0;
+    return true;
+  }
+
+  function isBusy() {
+    return submitFlash > 0.01 || Math.abs(targetAlpha - hoverAlpha) > 0.01;
+  }
+
   return {
     syncGeometry: syncGeometry,
     checkBoundsChanged: checkBoundsChanged,
     updatePointer: updatePointer,
     clearPointer: clearPointer,
+    triggerSubmitFlash: triggerSubmitFlash,
+    isBusy: isBusy,
     draw: draw,
     configure: configure,
     needsFrame: needsFrame,
     dispose: dispose,
-    info: function () { return { mounted: mounted, frames: frames, active: hoverAlpha > 0.02, hasTarget: !!targetShell }; }
+    info: function () { return { mounted: mounted, frames: frames, active: hoverAlpha > 0.02 || submitFlash > 0.01, hasTarget: !!targetShell }; }
   };
 }

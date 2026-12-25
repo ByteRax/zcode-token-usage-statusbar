@@ -252,7 +252,7 @@ test("obsidian palette CSS covers all 4 palettes and respects translucent/solid 
   assert.match(solid, /\[data-testid="v4-stop"\] svg[^{]*\{[^}]*width:10px !important;height:10px !important;[^}]*animation:none !important;/);
   // Composer submit recoil scale/shake animation synced with rim canvas
   assert.match(solid, /@keyframes zuObsComposerSubmitKick/);
-  assert.match(solid, /\[data-zu-obs-submit-kick="1"\][^{]*\{[^}]*zuObsComposerSubmitKick 340ms/);
+  assert.match(solid, /\[data-zu-obs-submit-kick="1"\][^{]*\{[^}]*zuObsComposerSubmitKick 420ms/);
   // Composer focus-within halo & user bubble hover sheen
   assert.match(solid, /\[data-composer-layout\]:focus-within/);
   assert.match(solid, /\[data-v4-user-input-bubble\]:hover/);
@@ -421,7 +421,7 @@ test("obsidian emits rippleCount, rimHovers, and paletteSwitches stats only in l
     return [];
   };
   const api = ctx.__raxExports.pkg.activate({
-    instance: inst, nonce, themeId: "obsidian", version: "1.0.2", lockDigest, lang: "zh",
+    instance: inst, nonce, themeId: "obsidian", version: "1.0.3", lockDigest, lang: "zh",
     tokens: { scene: { "s-bg": "#000" }, color: { "c-text": "#fff" } },
     post: (m) => posted.push(m),
   });
@@ -567,7 +567,7 @@ test("obsidian full lifecycle emits firstFrame, toggles palette CSS, and release
     instance: inst,
     nonce,
     themeId: "obsidian",
-    version: "1.0.2",
+    version: "1.0.3",
     lang: "zh",
     lockDigest: digest,
     tokens: { scene: {}, color: {} },
@@ -595,6 +595,9 @@ test("obsidian full lifecycle emits firstFrame, toggles palette CSS, and release
   assert.equal(rim.updatePointer(200, 540), false);
   rim.configure({ paused: false });
   assert.equal(rim.updatePointer(200, 540), true);
+  assert.equal(rim.triggerSubmitFlash(), true);
+  assert.equal(rim.isBusy(), true);
+  assert.equal(rim.draw(0.016), true);
   rim.dispose();
 
   api.receive({ __raxTheme: nonce, dir: "host", instance: inst, type: "promote" });
@@ -756,7 +759,7 @@ test("obsidian scene host pauses loop softly on window blur and resumes on focus
   const inst = "e".repeat(32), nonce = "f".repeat(32), digest = "9".repeat(64);
   const host = makeEl("div", { "data-zu-theme-host": inst });
   const api = ctx.__raxExports.pkg.activate({
-    instance: inst, nonce, themeId: "obsidian", version: "1.0.2", lang: "zh", lockDigest: digest,
+    instance: inst, nonce, themeId: "obsidian", version: "1.0.3", lang: "zh", lockDigest: digest,
     tokens: { scene: {}, color: {} }, post: () => {},
   });
   api.receive({ __raxTheme: nonce, dir: "host", instance: inst, type: "mount", generation: 1, mode: "live", host, settings: ctx.zuObsidianSettingsContract().defaults() });
