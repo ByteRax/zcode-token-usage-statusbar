@@ -34,6 +34,8 @@ function zuThemeBrighten(hex, whiteFraction) {
  * raxSnowFlakeMotion 算好后传入；省略时退化到快照自带的 vx/vy 或静止）。既有三参调用不变。
  * counts 是可选的第 5 参（{bokeh,streak,normal} 复用对象）：与 GPU getStats 同口径的雪花分类
  * 计数（虚焦／拖影／普通），供双后端一致性对拍；省略时不做任何额外工作。 */
+/* SnowFX 5.2 R2：Canvas2D 侧复用的渲染回报对象（48-render-report 契约）——逐帧 Begin 清标记，不逐帧分配。 */
+var ZU_SNOW_MPM_REPORT = null;
 function zuThemePaintSnow(ctx, snapshot, light, motion, counts) {
   /* 堆雪（Canvas2D 兼容后端）：顶线就是与 GPU 同一个显示轮廓构造器（39-snow-display）输出的 ≤3.5px
    * 采样折线本身，两条后端的雪面剪影逐点相同（R01「兼容后端顶线差 ≤1 CSS px」以构造保证，偏差为 0；
@@ -62,6 +64,16 @@ function zuThemePaintSnow(ctx, snapshot, light, motion, counts) {
   function thick(h) { return Math.max(THIN, h); }
   function floorH() { return 0; }
   function thinFloor() { return THIN; }
+  /* SnowFX 5.2 R2：背景丘层（27-dune-layers 的派生轮廓，47 的 Canvas2D 画法）先于主体雪面——同一份物理高度场
+   * 派生，只建立纵深感，不带独立质量。分片不在（旧夹具）时整段跳过，画法同 R2 之前。 */
+  if (typeof raxSnowPaintDuneLayerCanvas === "function") raxSnowPaintDuneLayerCanvas(ctx, snapshot.piles, light, "back");
+  /* SnowFX 5.2 R2：主体雪面由 47 的 raxSnowPaintPilesCanvas 画——与 GPU 同一份几何（39 的分段）、同一组材质常量（46），
+     在 5.2 内联画法正确的几何（terrain 列、堤列 fb、薄层、贴地接触带、顶缘亮边）之上补坡向＋曲率明暗、风纹、坡脚接触／投影带、
+     新鲜断面色。47 不在装载集里（只装 11 的旧夹具）时保留内联画法，行为与 R2 之前逐位相同。 */
+  if (typeof raxSnowPaintPilesCanvas === "function") {
+    raxSnowPaintPilesCanvas(ctx, snapshot.piles, light, look);
+    ctx.globalAlpha = 1;
+  } else {
   snapshot.piles.forEach(function (pile) {
     raxSnowBuildPileSegments(pile, 0, 1, 1200).forEach(function (seg) {
       var pts = seg.points, n = pts.length, i = 0;
@@ -166,6 +178,13 @@ function zuThemePaintSnow(ctx, snapshot, light, motion, counts) {
       }
     });
   });
+  }
+  /* SnowFX 5.2 R2 · 表面效果（车辙 → 雪崩 → 雪檐，30／29／28 的 Canvas2D 画法）与前景丘层：都在表面裁剪内、
+   * 主体雪面之上，次序与 GPU（42 的 syncSurfaceFx／前景层）相同。 */
+  if (snapshot.ruts && snapshot.ruts.length && typeof raxSnowRutsDrawCanvas === "function") raxSnowRutsDrawCanvas(ctx, snapshot.ruts, { light: light });
+  if (snapshot.avalanches && snapshot.avalanches.length && typeof raxSnowAvalancheDrawCanvas === "function") raxSnowAvalancheDrawCanvas(ctx, snapshot.avalanches, { light: light });
+  if (snapshot.cornices && snapshot.cornices.length && typeof raxSnowCorniceDrawCanvas === "function") raxSnowCorniceDrawCanvas(ctx, snapshot.cornices, { light: light });
+  if (typeof raxSnowPaintDuneLayerCanvas === "function") raxSnowPaintDuneLayerCanvas(ctx, snapshot.piles, light, "front");
   ctx.globalAlpha = 1;
   /* SnowFX 5.1（goal 10.5，P0-07）：MPM 结果进入可见画面。SnowFX 5.2 · 连续雪浪：材料点投影成逐列连续轮廓
    * （39 的 raxSnowWaveOutline／raxSnowWavePath，与 GPU 路径 42 的 syncMpm 同一份几何、同一组配色）——
@@ -178,29 +197,61 @@ function zuThemePaintSnow(ctx, snapshot, light, motion, counts) {
    *   补丁不在 → NaN（「保持原值」：上一个补丁刚画过的 0.05s 内程序化雪浪只是淡入，盖住相邻补丁之间的几帧间隔）。 */
   var mpmClock = NaN;
   if (snapshot.patch && snapshot.patch.count > 0 && snapshot.patch.positions) {
-    var pv = snapshot.patch, wavePv = raxSnowWaveOutline(pv), paintPv = raxSnowWavePaint(wavePv, light);
-    if (wavePv.n >= 2) {
-      if (wavePv.solid) {
-        raxSnowWavePath(ctx, wavePv, 0);
-        ctx.fillStyle = paintPv.bodyCss;
-        ctx.globalAlpha = paintPv.bodyAlpha;
-        ctx.fill();
-        ctx.globalAlpha = paintPv.edgeAlpha;
-        ctx.strokeStyle = paintPv.edgeCss;
-        ctx.lineWidth = 0.8;
-        ctx.stroke();
-        mpmClock = Number.isFinite(snapshot.clock) ? snapshot.clock : 0;   /* 只有真画出了实体带才算「雪浪在画面上」 */
-      }
-      if (paintPv.hasCrest) {
-        raxSnowWavePath(ctx, wavePv, 1);   /* 没有实体时贴着地面起笔：不画空多边形、不描边 */
-        ctx.fillStyle = paintPv.crestCss;
-        ctx.globalAlpha = paintPv.crestAlpha;
-        ctx.fill();
-      }
+    var pv = snapshot.patch;
+    /* SnowFX 5.2 R2（P1-01）：Canvas2D 的「提交」就是 fill 本身——画出几何的那一刻回报。回报带贡献点数、有效面积、
+     * 外接框与后端可知的裁剪范围（铲车所在承载面的范围），48 做几何级判定、18 做代际级判定；没画出几何不回报。 */
+    function mpmClip() {
+      var pr = snapshot.plow && snapshot.piles ? snapshot.piles[snapshot.plow.region] : null;
+      return pr && Number.isFinite(pr.x0) && Number.isFinite(pr.x1) ? { x0: pr.x0, y0: pr.top, x1: pr.x1, y1: pr.baseY } : null;
     }
-    ctx.globalAlpha = 1;
-    if (!(mpmClock > -Infinity)) mpmClock = -Infinity;   /* 补丁在、却没画实体：不算雪浪在画面上 */
-    if (typeof pv.onRendered === "function") pv.onRendered(pv);
+    function mpmSend(report, wave) {
+      if (!report || typeof raxSnowRenderReportFinish !== "function") return;
+      if (wave) {
+        var st = raxSnowWaveOutlineStats(wave), ci = wave.contrib, n = Math.min(pv.count | 0, 1024), i;
+        if (ci) for (i = 0; i < n; i++) if (ci[i]) raxSnowRenderReportContrib(report, i);
+        raxSnowRenderReportGeometry(report, st.solidArea, st.crestArea, st.contours, st.points, st.x0, st.y0, st.x1, st.y1);
+      }
+      report.submitted = true;
+      raxSnowRenderReportFinish(report, mpmClip());
+      if (typeof pv.onRendered === "function") pv.onRendered(pv, report);
+    }
+    if (typeof raxSnowWavePaintCanvas === "function") {
+      /* SnowFX 5.2 R2 · 局部二维密度场雪浪（25／26）：等密度轮廓表达同一 x 下的多段雪体（翻卷、悬空雪块、空隙、
+       * 破碎雪舌）。几何与 GPU 路径同出一份密度场、同一组等值线（孔洞用 evenodd 填充）。 */
+      var densePv = raxSnowWavePaintCanvas(ctx, pv, { light: light, clock: snapshot.clock });
+      ctx.globalAlpha = 1;
+      mpmClock = densePv && densePv.solid ? (Number.isFinite(snapshot.clock) ? snapshot.clock : 0) : -Infinity;
+      if (densePv && densePv.drawn) mpmSend(densePv.report, null);   /* 几何由 26 填好，这里只补「已提交」与裁剪范围 */
+    } else {
+      if (!RAX_SNOW_WAVE.contrib) RAX_SNOW_WAVE.contrib = new Uint8Array(1024);   /* SnowFX 5.2 R2：逐点标「进入了最终几何」 */
+      var wavePv = raxSnowWaveOutline(pv), paintPv = raxSnowWavePaint(wavePv, light), pvDrawn = false, repPv = null;
+      if (wavePv.n >= 2) {
+        if (wavePv.solid) {
+          raxSnowWavePath(ctx, wavePv, 0);
+          ctx.fillStyle = paintPv.bodyCss;
+          ctx.globalAlpha = paintPv.bodyAlpha;
+          ctx.fill();
+          ctx.globalAlpha = paintPv.edgeAlpha;
+          ctx.strokeStyle = paintPv.edgeCss;
+          ctx.lineWidth = 0.8;
+          ctx.stroke();
+          mpmClock = Number.isFinite(snapshot.clock) ? snapshot.clock : 0;   /* 只有真画出了实体带才算「雪浪在画面上」 */
+          pvDrawn = true;
+        }
+        if (paintPv.hasCrest) {
+          raxSnowWavePath(ctx, wavePv, 1);   /* 没有实体时贴着地面起笔：不画空多边形、不描边 */
+          ctx.fillStyle = paintPv.crestCss;
+          ctx.globalAlpha = paintPv.crestAlpha;
+          ctx.fill();
+          pvDrawn = true;
+        }
+      }
+      ctx.globalAlpha = 1;
+      if (!(mpmClock > -Infinity)) mpmClock = -Infinity;   /* 补丁在、却没画实体：不算雪浪在画面上 */
+      /* SnowFX 5.2 R2（P1-01）：只有真画出了几何才回报——旧写法没画出实体时照发，空轮廓的帧被记成有效提交。 */
+      if (pvDrawn && typeof raxSnowRenderReportCreate === "function") repPv = raxSnowRenderReportBegin(ZU_SNOW_MPM_REPORT || (ZU_SNOW_MPM_REPORT = raxSnowRenderReportCreate()), pv, "canvas2d");
+      if (pvDrawn) mpmSend(repPv, wavePv);
+    }
   }
   /* SnowTale layers carry their own alpha; Canvas2D y is top-down so hNorm = 1 - y/height. */
   var layerAlpha = [[0.36, 0.56], [0.65, 0.85], [0.88, 1.0]];
@@ -377,7 +428,7 @@ function zuThemePaintSnow(ctx, snapshot, light, motion, counts) {
   return mpmClock;
 }
 
-function zuThemePaintPlow(ctx, style, dir, waveMass, waveFade) {
+function zuThemePaintPlow(ctx, style, dir, waveMass, waveFade, wavePour) {
   /* SnowFX 5.2：waveFade＝程序化雪浪的不透明度系数（0–1，缺省 1）。MPM 连续雪浪离开画面后它在 0.05s 内淡入——
    * 补丁尾部轮廓变空、或相邻补丁之间的几帧间隔里，既不空帧也不闪一整块楔形。GPU（42）同口径。 */
   var waveFadeK = Number.isFinite(waveFade) ? Math.max(0, Math.min(1, waveFade)) : 1;
@@ -489,15 +540,17 @@ function zuThemePaintPlow(ctx, style, dir, waveMass, waveFade) {
    * SnowFX 5.0（goal 9.5）：与 GPU 同款不对称雪浪——后坡陡、波峰靠后、前坡缓长带雪尖，高度随负载增强。 */
   var wm = Number.isFinite(waveMass) ? waveMass : 0;
   if (wm > 0.6 && waveFadeK > 0.01) {
-    var ww = 18 + wm * 1.5, wh = (5 + wm * 0.72) * (0.8 + 0.5 * Math.min(1, wm / 24));
-    var peak = 37 + 0.36 * ww;
-    ctx.beginPath(); ctx.moveTo(X(37), Y(0));
-    quad(37 + 0.05 * ww, 0.78 * wh, peak, wh);
-    quad(peak + 0.36 * ww, 0.5 * wh, 37 + ww, 0.08 * wh);
-    ctx.lineTo(X(37 + ww), Y(0));
-    ctx.closePath();
-    ctx.globalAlpha = 0.97 * waveFadeK; fill(snow);
-    ctx.globalAlpha = 0.7 * waveFadeK; ctx.strokeStyle = scene["env-snow-ground"]; ctx.lineWidth = 0.6; ctx.stroke();
+    /* SnowFX 5.2 R2 复核：卷浪（39 的 raxSnowPlowWaveShape／raxSnowPlowWaveDraw）——与 GPU（42）同一份几何、同一组颜色。 */
+    var waveAdapter = {
+      begin: function () { ctx.beginPath(); },
+      mv: function (u, h) { ctx.moveTo(X(u), Y(h)); }, l: function (u, h) { ctx.lineTo(X(u), Y(h)); },
+      q: function (cu, ch, u, h) { quad(cu, ch, u, h); },
+      close: function () { ctx.closePath(); },
+      fill: function (k, alpha) { ctx.globalAlpha = alpha; fill(RAX_SNOW_PLOW_WAVE_LOOK[k + "Css"]); },
+      stroke: function (k, alpha, width) { ctx.globalAlpha = alpha; ctx.strokeStyle = RAX_SNOW_PLOW_WAVE_LOOK[k + "Css"]; ctx.lineWidth = width; ctx.lineJoin = "round"; ctx.lineCap = "round"; ctx.stroke(); },
+      dot: function (u, h, r, k, alpha) { ctx.globalAlpha = alpha; ctx.beginPath(); ctx.arc(X(u), Y(h), r, 0, Math.PI * 2); fill(RAX_SNOW_PLOW_WAVE_LOOK[k + "Css"]); }
+    };
+    raxSnowPlowWaveDraw(waveAdapter, raxSnowPlowWaveShape(wm, wavePour), waveFadeK);
     ctx.globalAlpha = 1;
   }
   ctx.restore();
@@ -1121,7 +1174,7 @@ function zuThemeCreateRenderer(opts) {
        * 每个补丁周期消失 0.25–0.7s）。 */
       var sinceWave = (Number.isFinite(snapshot.clock) ? snapshot.clock : 0) - mpmFreshClock;
       var waveFade = sinceWave > 0 ? Math.min(1, sinceWave / 0.05) : 0;
-      zuThemePaintPlow(ctx, plow.style, -1, plow.waveMass, waveFade);
+      zuThemePaintPlow(ctx, plow.style, -1, plow.waveMass, waveFade, raxSnowPlowWavePour(plow));
     }
     /* Living Snow World（goal 11.8，P1-03）：残影只剩「被控件盖住」退场的短淡出（life 0.25s）——
      * 俯冲弧线、旋转、缩放退役（与 GPU syncPlowExit 同语义）。plowExit 在场时活跃 plow 必为 null。 */

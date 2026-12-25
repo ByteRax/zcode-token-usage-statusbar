@@ -25,7 +25,7 @@ function lcg(seed) {
 /* 物理＋分配器按包名序装进同一个函数作用域（与包工厂同形）。30 分钟夹具要跑十万步：vm 上下文里跨 realm 的
  * TypedArray 元素访问慢两个数量级，所以和 theme-snowfx-layout 一样用主 realm。 */
 function physics() {
-  const source = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "43-decor-layout"].map((name) => pack.fragmentSource(name)).join("\n");
+  const source = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "24-mpm-auto-mode", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "43-decor-layout"].map((name) => pack.fragmentSource(name)).join("\n");
   return new Function(source + "\nreturn { zuSnowCreatePile: zuSnowCreatePile, zuSnowCreateSimulation: zuSnowCreateSimulation, zuSnowCreateDecorLayout: zuSnowCreateDecorLayout };")();
 }
 const ALLOWED = Object.freeze({ snow: true, pet: true, vehicle: true, snowball: true, snowman: true, maxConcurrentActors: 6 });
@@ -589,7 +589,7 @@ test("V07 旧面 A／B 竞争唯一新面 B：精确匹配优先，A 的雪退�
 });
 
 function providerHarness() {
-  const context = pack.loadFragments(["02-core", "01-config", "03-runtime", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "11-render", "15-snow-pack", "39-snow-display", "43-decor-layout"], {
+  const context = pack.loadFragments(["02-core", "01-config", "03-runtime", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "48-render-report", "24-mpm-auto-mode", "11-render", "15-snow-pack", "39-snow-display", "43-decor-layout"], {
     ZU_DEBUG: [], PIXI: { Application: class { async init() { throw new Error("no webgl in fixture"); } } }, FX: null,
     ZU_TOKENS: { color: { "c-danger": { fallback: "#ff5c5c" }, "c-success": { fallback: "#46b72" } },
       scene: { "env-frost": "#bcd8e8", "env-snow-crystal": "#e9f5f9", "env-sun": "#f6b73c", "env-sun-dawn": "#f6d5aa",

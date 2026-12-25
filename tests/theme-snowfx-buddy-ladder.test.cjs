@@ -18,7 +18,7 @@ function load(names, exported, globals) {
   const keys = Object.keys(globals || {});
   return new Function(...keys, source + "\nreturn {" + exported.join(",") + "};")(...keys.map((k) => globals[k]));
 }
-const PHYS = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "43-decor-layout"];
+const PHYS = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "24-mpm-auto-mode", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "43-decor-layout"];
 const ALLOWED = Object.freeze({ snow: true, pet: true, vehicle: true, snowball: true, snowman: true, maxConcurrentActors: 6 });
 const W = 1200, H = 800, LEDGE_Y = 640, FLOOR_Y = 800;
 /* 真机形态：输入卡片顶沿是檐口（baseY＝卡片顶边 y），卡片本身是地面上的实体控件；地面贴着窗口底（baseY＝height）。 */
@@ -365,8 +365,8 @@ const along = (s) => {                 /* 每一笔离梯脚沿梯子方向走�
   return Math.max(...s.path.map(([x, y]) => ((x - LADDER.x0) * dx + (y - LADDER.y0) * dy) / (len * len)));
 };
 test("L12 Pixi 与 Canvas2D 两个后端画的是同一把梯子：两条梯身、每 13px 一根横档；搭到一半只画长出来的那段，没长出来就不画", () => {
-  const c2d = load(["02-core", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "11-render", "39-snow-display"], ["zuThemeCreateRenderer", "zuThemeResourceScope"], { ZU_TOKENS: pack.PACK_TOKENS, ZU_DEBUG: [] });
-  const scene = load(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "44-snow-ladder", "45-snow-flake-batch"], ["raxCreateSnowTaleScene"], { window: { devicePixelRatio: 2 } });
+  const c2d = load(["02-core", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "48-render-report", "24-mpm-auto-mode", "11-render", "39-snow-display"], ["zuThemeCreateRenderer", "zuThemeResourceScope"], { ZU_TOKENS: pack.PACK_TOKENS, ZU_DEBUG: [] });
+  const scene = load(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "48-render-report", "24-mpm-auto-mode", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "44-snow-ladder", "45-snow-flake-batch"], ["raxCreateSnowTaleScene"], { window: { devicePixelRatio: 2 } });
   const { Pixi, doc } = miniPixi();
   for (const raise of [1, 0.5, 0]) {
     const ladder = Object.assign({}, LADDER, { raise });

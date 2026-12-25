@@ -41,7 +41,7 @@ function makeDom(events) {
 test("T57 SnowTale 场景 run 连续创建／挂载／释放 100 次：每个 WebGPU 设备都被销毁、缓冲全部 destroy、事件监听回到基线", async () => {
   const log = { destroyed: 0, buffers: 0, requested: 0, bufferList: [] };
   const navigator = { gpu: { requestAdapter: async () => { log.requested++; return { requestDevice: async () => fakeDevice(log) }; } } };
-  const FRAGS = ["02-core", "01-config", "03-runtime", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "19-gpu-mpm", "11-render", "12-snow-audio", "14-snow-input", "15-snow-pack", "39-snow-display", "43-decor-layout"];   // 与 tests/theme-engine-31-pack.test.cjs 同一份
+  const FRAGS = ["02-core", "01-config", "03-runtime", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "31-mouse-snow", "48-render-report", "24-mpm-auto-mode", "19-gpu-mpm", "11-render", "12-snow-audio", "14-snow-input", "15-snow-pack", "39-snow-display", "43-decor-layout"];   // 与 tests/theme-engine-31-pack.test.cjs 同一份
   const context = pack.loadFragments(FRAGS, { navigator, GPUShaderStage: GPU_STAGES, GPUBufferUsage: GPU_USAGE, GPUMapMode: { READ: 1 }, PIXI: { Application: class { async init() { throw new Error("no webgl in fixture"); } } }, FX: null, ZU_DEBUG: [], ZU_TOKENS: pack.PACK_TOKENS });
   const events = [];
   const dom = makeDom(events);

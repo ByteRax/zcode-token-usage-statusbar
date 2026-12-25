@@ -106,8 +106,12 @@ __raxExports.pkg = {
 ```
 src/theme-engine/            FX 包源码（vendor/、runtime/、motion/、integration/、renderers/、shaders/、index.js）
 src/theme-pack/snowtale/     SnowTale 包源码（按文件名序：00-winter-shapes、01-config、02-core、03-runtime、04-coordinator、05-host、
-                             06-host-watch、07-document、10-snow-physics、11-render、12-snow-audio、13-engine-bridge、14-snow-input、
-                             15-snow-pack、20-scene-host、21-settings-ui、39-snow-display、40-scene-assets、41-scene-pile-mesh、42-scene、43-decor-layout、44-snow-ladder、45-snow-flake-batch、90-entry）
+                             05a-host-gate、06-host-watch、07-document、10-snow-physics、11-render、12-snow-audio、13-engine-bridge、14-snow-input、
+                             15-snow-pack、16-wind-field、17-mpm-solver、18-mpm-patches、19-gpu-mpm、20-scene-host、21-settings-ui、
+                             22-mpm-history、23-patch-finalize、24-mpm-auto-mode、25-snow-density、26-wave-mesh、27-dune-layers、28-cornice、
+                             29-avalanche、30-plow-dynamics、31-mouse-snow、39-snow-display、40-scene-assets、41-scene-pile-mesh、42-scene、
+                             43-decor-layout、44-snow-ladder、45-snow-flake-batch、46-snow-material、47-snow-paint-canvas、48-render-report、90-entry；
+                             SnowFX 5.x／5.2 R2 新增分片的契约见 `specs/snowtale-scene-v2.md` §15）
 src/overlay/05-theme-*.js    Core 常驻分片（按文件名序）：05-theme-catalog、05-theme-thumbnail、05-theme-external、05-theme-client、
                              05-theme-session、05-theme-draft、05-theme-stats、05-theme-center、05-theme-env-lease
 

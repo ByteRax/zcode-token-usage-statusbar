@@ -17,9 +17,23 @@ const ctx = vm.createContext({});
 vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/10-snow-physics.js"), "utf8"), ctx);
 vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/17-mpm-solver.js"), "utf8"), ctx);
 vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/18-mpm-patches.js"), "utf8"), ctx);
+vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/22-mpm-history.js"), "utf8"), ctx);
+vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/23-patch-finalize.js"), "utf8"), ctx);
+vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/24-mpm-auto-mode.js"), "utf8"), ctx);
+vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/48-render-report.js"), "utf8"), ctx);
+vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/28-cornice.js"), "utf8"), ctx);
+vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/29-avalanche.js"), "utf8"), ctx);
+vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/30-plow-dynamics.js"), "utf8"), ctx);
 vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/16-wind-field.js"), "utf8"), ctx);
 vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/17-mpm-solver.js"), "utf8"), ctx);
 vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/18-mpm-patches.js"), "utf8"), ctx);
+vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/22-mpm-history.js"), "utf8"), ctx);
+vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/23-patch-finalize.js"), "utf8"), ctx);
+vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/24-mpm-auto-mode.js"), "utf8"), ctx);
+vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/48-render-report.js"), "utf8"), ctx);
+vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/28-cornice.js"), "utf8"), ctx);
+vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/29-avalanche.js"), "utf8"), ctx);
+vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/30-plow-dynamics.js"), "utf8"), ctx);
   vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/43-decor-layout.js"), "utf8"), ctx, { filename: "43-decor-layout.js" });   // SnowFX v2：分配器与物理同属一个工厂作用域
 
 /* 渲染端 surfY 的逐行复制（05-theme-render.js drawPlow）——锚定采样契约本体 */

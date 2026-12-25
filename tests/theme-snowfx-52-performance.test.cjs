@@ -8,7 +8,7 @@ const assert = require("node:assert/strict");
 const pack = require("./helpers/theme-pack-load.cjs");
 const fakeGpu = require("./helpers/snowfx-gpu-fake.cjs");
 
-const PHYS = ["02-core", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "43-decor-layout"];
+const PHYS = ["02-core", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "24-mpm-auto-mode", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "43-decor-layout"];
 function load(names, exported) {
   return new Function("ZU_TOKENS", names.map((n) => pack.fragmentSource(n)).join("\n") + "\nreturn {" + exported.join(",") + "};")(pack.PACK_TOKENS);
 }

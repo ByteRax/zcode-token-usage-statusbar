@@ -8,7 +8,7 @@ const assert = require("node:assert/strict");
 const pack = require("./helpers/theme-pack-load.cjs");
 /* SnowFX 5.2 起静态首帧（预滚后）可能带雪人，Canvas2D 画围巾要读共享风场 raxSnowSimWind（42-scene）——分片清单补上 42。
  * 整包里它一直都在；此前这个夹具没画到雪人，纯属基线上的随机结果。 */
-const context = pack.loadFragments(["02-core", "01-config", "03-runtime", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "11-render", "12-snow-audio", "14-snow-input", "15-snow-pack", "39-snow-display", "43-decor-layout", "42-scene"], {
+const context = pack.loadFragments(["02-core", "01-config", "03-runtime", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "31-mouse-snow", "48-render-report", "24-mpm-auto-mode", "11-render", "12-snow-audio", "14-snow-input", "15-snow-pack", "39-snow-display", "43-decor-layout", "42-scene"], {
   PIXI: { Application: class { async init() { throw new Error("no webgl in fixture"); } } }, FX: null, ZU_DEBUG: [], ZU_TOKENS: pack.PACK_TOKENS });
 function lcg(seed) {
   let s = seed >>> 0;
@@ -104,7 +104,10 @@ test("I03 天气：强度、大小、风向、厚度逐项有可见后果", () =
 
 test("I03 积雪：总开关、窗口／Dock／角落各管各的面（V1 的窗口与 Dock 接反已纠正）", () => {
   const still = { autoClear: false };
-  const on = run(still, 2400);
+  /* SnowFX 5.2 R2 复核二：对照也铺 CALM。缺省设置是暴雪＋风 0.7（向右）： flakes 下落途中横漂一两百像素，贴着窗口左缘的
+   * 24px 窄条基本在风的背风侧——四分钟能不能接到雪全看随机流（地形演化一变就翻）。这条用例要验的是「总开关开时两面都积雪」，
+   * 前提不该挂在风向上；下面的关／只关一项各条本来就是 runCalm。 */
+  const on = runCalm(still, 2400);
   assert.ok(pileSum(on.snap, 0) > 0 && pileSum(on.snap, 1) > 0, "对照：窗口地面与输入卡片顶沿都有雪");
   const off = runCalm(Object.assign({ accumulation: false }, still), 2400);
   assert.equal(Math.max(pileSum(off.snap, 0), pileSum(off.snap, 1)), 0, "总开关关：不积雪");
@@ -127,12 +130,20 @@ test("I03 积雪：总开关、窗口／Dock／角落各管各的面（V1 的窗
 
 test("I03 清扫：自动清扫、间隔（最长相隔，雪满 80% 提前出车）、四款样式、速度", () => {
   /* 低强度＋薄雪花＋厚雪层＋一条 400px 宽的地面：70 秒内雪面撑不到 80%，出车时刻只由间隔决定
-   * （缺省夹具里 24px 宽的窄条容量很小，低强度也会在一分钟内积满，不能用来量间隔）。 */
-  const gentle = { autoClear: true, density: 40, flakeSize: 0.55, maxPileDepth: 48 };
+   * （缺省夹具里 24px 宽的窄条容量很小，低强度也会在一分钟内积满，不能用来量间隔）。
+   * SnowFX 5.2 R2 复核：六种走兽关掉——「只靠降雪填充」的前提不能挂在走兽 AI 上。走兽滚雪球、堆雪人、把雪带回车道，
+   * 70 秒里让这条地面的雪量翻倍（填充率 0.40 → 0.79+），正好卡在 80% 阈值上：R2 把脚印深度上限收到 2.5px×体型后
+   * 走兽每步带走的雪变少，65.9 秒就越过 80% 提前出车（旧写法停在 0.786，擦线不过——同一条用例两种结论，全看走兽怎么踩雪）。
+   * 关掉走兽后基线与 R2 的 70 秒末态逐位相同（雪量 7730.9、填充率 0.403），下面把前提也断言出来。 */
+  const gentle = { autoClear: true, density: 40, flakeSize: 0.55, maxPileDepth: 48, buddyPuppy: 0, buddyPenguin: 0, buddyReindeer: 0, buddyGingerbread: 0, buddyPolarBear: 0, buddyElf: 0 };
   const wide = { surfaces: [{ id: "floor.w", epoch: 1, kind: "floor", rect: { x: 0, y: 190, width: 400, height: 10 } }] };
+  /* 雪面填充率＝雪量／容量（capTotal 同式：Σ 上限×列宽），自动清扫的 80% 门读的就是它。 */
+  const fillOf = (r) => { const p = r.snap.piles[0]; let mass = 0, cap = 0; for (let i = 0; i < p.heights.length; i++) { const w = p.binEdges ? p.binEdges[i][1] - p.binEdges[i][0] : p.binWidth; mass += p.heights[i] * p.density[i] * w; cap += p.capProfile[i] * w; } return cap > 0 ? mass / cap : 0; };
   /* 注意合并顺序：后一个源的 autoClear 会覆盖前一个——曾经写成 Object.assign({ autoClear: false }, gentle) 实际传的是 true */
   assert.equal(runCalm(Object.assign({}, gentle, { autoClear: false }), 4200, null, wide).plowFirst, null, "自动清扫关：70 秒内不出车");
   const soon = runCalm(Object.assign({ sweepIntervalMin: 1 }, gentle), 4200, null, wide), later = runCalm(Object.assign({ sweepIntervalMin: 5 }, gentle), 4200, null, wide);
+  assert.ok(later.snap.piles[0].heights.length > 50, "前提：量的是整条宽地面");
+  assert.ok(fillOf(later) < 0.6, `前提：70 秒末雪面填充率 ${fillOf(later).toFixed(3)}，离 80% 的提前出车门有余量`);
   assert.ok(soon.plowFirst !== null && soon.plowFirst >= 3550, `间隔 1 分钟：整分钟后出车（第 ${soon.plowFirst} 帧）`);
   assert.equal(later.plowFirst, null, "间隔 5 分钟：70 秒内不出车");
   const full = runCalm({ autoClear: true, sweepIntervalMin: 5 }, 1200);

@@ -21,7 +21,7 @@ function load(names, exported, globals) {
   return new Function(...keys, source + "\nreturn {" + exported.join(",") + "};")(...keys.map((k) => globals[k]));
 }
 function lcg(seed) { let s = seed >>> 0; return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; }; }
-const PHYS = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "43-decor-layout"];
+const PHYS = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "24-mpm-auto-mode", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "43-decor-layout"];
 function settle(sim, seconds) { for (let i = 0; i < Math.round(seconds * 60); i++) sim.advance(1 / 60); }
 
 const ALLOWED = { snow: true, pet: true, vehicle: true, snowball: true, snowman: true, maxConcurrentActors: 6 };
@@ -169,7 +169,7 @@ test("窄侧区极限（输入卡片把地面切成 <32px 条带）：放不下�
  * 不得持续吞自动礼物。修复前：18000 步里 17 件早期淡出、0 件自然老化、礼物均值 0.16；修复后礼物存活。 */
 test("C-P2 篝火因支撑不足放不下时不让位、不吞礼物", () => {
   const pack = require("./helpers/theme-pack-load.cjs");
-  const source = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "43-decor-layout"].map((n) => pack.fragmentSource(n)).join("\n");
+  const source = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "24-mpm-auto-mode", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "43-decor-layout"].map((n) => pack.fragmentSource(n)).join("\n");
   const api = new Function(source + "\nreturn { zuSnowCreateSimulation };")();
   const lcg = (seed) => { let s = seed >>> 0; return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; }; };
   const ALLOWED = { snow: true, pet: true, vehicle: true, snowball: true, snowman: true, maxConcurrentActors: 6 };

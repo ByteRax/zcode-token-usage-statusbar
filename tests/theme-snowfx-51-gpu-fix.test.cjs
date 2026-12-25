@@ -260,12 +260,16 @@ test("P0-08：生产 runner——CPU 参考解喂回的模拟 GPU 全链跑通�
     let massSum = 0;
     for (let q = 0; q < 256; q++) massSum += consumed.masses[q];
     assert.ok(Math.abs(massSum - 256) < 1e-3, "回读质量对账＝上传总质量：" + massSum);
-    /* 消费分级（goal 16 修订）：取结果≠已提交。同一份结果的「有效几何已提交」只计一次。 */
+    /* 消费分级（goal 16 修订；SnowFX 5.2 R2 · P1-01）：取结果≠已提交。noteRendered 带 48 的回报对象做二道校验——
+     * 本文件装载域没有 48 分片，走 19 的最小内联校验（submitted／valid／source／physicsStepId）。同一份结果重复展示：
+     * geometrySubmissions 逐帧累计，唯一代际（uniqueGeometryGenerations，别名 uniqueRendered）只计一次。 */
     assert.equal(runner.stats().uniqueRendered, 0, "takeForRender 不计消费");
-    assert.equal(runner.noteRendered(consumed), true, "首次提交计一次");
-    assert.equal(runner.noteRendered(consumed), false, "同一份结果重复绘制不重复计");
-    assert.equal(runner.stats().uniqueRendered, 1, "唯一代际消费＝1");
-    assert.equal(runner.stats().visiblePoints, 256, "可见材料点数随首次提交记账");
+    const report = { submitted: true, valid: true, source: "gpu", physicsStepId: consumed.physicsStepId, contributingPointCount: 256 };
+    assert.equal(runner.noteRendered(consumed, report), true, "首次有效提交计一次");
+    assert.equal(runner.noteRendered(consumed, report), true, "同一代际重复展示仍记一次逐帧提交");
+    assert.equal(runner.stats().uniqueRendered, 1, "唯一代际消费＝1（重复展示不重复计）");
+    assert.equal(runner.stats().geometrySubmissions, 2, "逐帧提交计数＝2");
+    assert.equal(runner.stats().visiblePoints, 256, "可见材料点数＝回报的贡献点数");
     runner.dispose();
     assert.equal(runner.peek(), null, "dispose 后结果作废");
     runner.dispose();   /* 幂等 */

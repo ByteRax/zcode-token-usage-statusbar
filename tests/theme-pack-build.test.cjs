@@ -160,7 +160,11 @@ test('装载序与源码布局符合规格 §3.4（共享探测前置＋文件�
   assert.equal(JSON.stringify(names), JSON.stringify(sorted), '文件名序即装载序');
   for (const expected of ['01-config.js', '02-core.js', '03-runtime.js', '05-host.js', '05a-host-gate.js', '06-host-watch.js', '10-snow-physics.js',
     '11-render.js', '12-snow-audio.js', '13-engine-bridge.js', '14-snow-input.js', '15-snow-pack.js',
-    '20-scene-host.js', '21-settings-ui.js', '39-snow-display.js', '40-scene-assets.js', '41-scene-pile-mesh.js', '42-scene.js', '43-decor-layout.js', '44-snow-ladder.js', '45-snow-flake-batch.js']) {
+    '20-scene-host.js', '21-settings-ui.js', '39-snow-display.js', '40-scene-assets.js', '41-scene-pile-mesh.js', '42-scene.js', '43-decor-layout.js', '44-snow-ladder.js', '45-snow-flake-batch.js',
+    /* SnowFX 5.2 R2 新分片：物理输入历史／统一收尾／AUTO 决策／局部二维密度场／雪浪网格／多层雪丘／雪檐／雪崩／铲车卸雪整形／鼠标分级／
+     * 共享材质常量／Canvas2D 画法／渲染回报契约 */
+    '22-mpm-history.js', '23-patch-finalize.js', '24-mpm-auto-mode.js', '25-snow-density.js', '26-wave-mesh.js', '27-dune-layers.js', '28-cornice.js', '29-avalanche.js',
+    '30-plow-dynamics.js', '31-mouse-snow.js', '46-snow-material.js', '47-snow-paint-canvas.js', '48-render-report.js']) {
     assert.ok(names.includes(expected), expected + ' in pack layout');
   }
   const source = pack.buildPackFactorySource();

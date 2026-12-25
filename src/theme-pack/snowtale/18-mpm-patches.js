@@ -38,11 +38,15 @@ var ZU_MPM_GPU_MAX_AGE_STEPS = 2, ZU_MPM_GPU_MAX_AGE_MS = 1000;
  *   "gpu-primary"      GPU 步进求解，CPU 不做全量求解；每份新回读把完整粒子状态导入 CPU 求解器作检查点（质量逐点对账），
  *                      drain 用检查点；GPU 连续 ZU_MPM_GPU_TAKEOVER_STEPS 步给不出新检查点即从检查点补步接管回 CPU。
  *   "mirror-validate"  两侧都算：CPU 是质量权威，渲染用新鲜的 GPU 回读——只用于诊断与短时验证，不默认启用。
- *   "auto"             按 CPU 步耗时的 p90 实测决定：> 4 ms（弱机或更大的 patch）且连续两个 patch 都慢才交给 GPU；
- *                      GPU 连续 4 个 patch 后回 CPU 探测一次，连续两个都快才交还，中间滞回（见 autoMode 头注释）。 */
+ *   "auto"             （SnowFX 5.2 R2 起决策在 24-mpm-auto-mode，这里只在 patch 激活时问一次）按 CPU 步耗时的 p90 实测决定：
+ *                      ≥ 4 ms（弱机或更大的 patch）且连续两个 patch 结论都慢才交给 GPU；GPU 连续 4 个 patch 后回 CPU 探测
+ *                      一次，连续两个探测都快才交还；中间滞回、最小驻留、失败冷却与端到端判据见 24 头注释。 */
 var ZU_MPM_MODES = ["auto", "cpu-only", "gpu-primary", "mirror-validate"];
-var ZU_MPM_CPU_SLOW_MS = 4, ZU_MPM_CPU_FAST_MS = 2, ZU_MPM_GPU_TAKEOVER_STEPS = 8;
-var ZU_MPM_AUTO_PROBE_EVERY = 4;   /* AUTO：GPU 主求解连续这么多 patch 后，下一个 patch 回 CPU 探测一次耗时（GPU 模式下采不到 CPU 样本） */
+var ZU_MPM_GPU_TAKEOVER_STEPS = 8;
+/* SnowFX 5.2 R2（P1-02）：有界异步收尾的等待上界。只有 step() 路径（plow-gone／out-of-zone／timeout）允许等——
+ * 最多 3 个物理步或 80ms 墙钟（先到为准）；超时按「最新有效检查点＋可用后缀重放」收尾并把缺口如实记账。
+ * forceDrain／discard／setGpu／设备丢失不走等待，必须同步立即收尾。不得在渲染主循环等 GPU、不得同步阻塞 mapAsync。 */
+var ZU_MPM_FINALIZE_MAX_WAIT_STEPS = 3, ZU_MPM_FINALIZE_MAX_WAIT_MS = 80;
 
 function zuMpmCreatePatchManager(opts) {
   if (!opts || typeof opts.extract !== "function" || typeof opts.deposit !== "function" ||
@@ -55,11 +59,20 @@ function zuMpmCreatePatchManager(opts) {
     return typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
   };
   var patch = null, seq = 0;
-  var gpuMode = ZU_MPM_MODES.indexOf(opts.gpuMode) >= 0 ? opts.gpuMode : "auto", lastAuto = "cpu-only", gpuStreak = 0, slowStreak = 0, fastStreak = 0;
+  var gpuMode = ZU_MPM_MODES.indexOf(opts.gpuMode) >= 0 ? opts.gpuMode : "auto";
   var stats = { activated: 0, drained: 0, cancelled: 0, massConserved: 0, gpuActivations: 0, gpuFallbacks: 0, gpuSteps: 0, gpuFrames: 0, cpuFrames: 0,
-    checkpoints: 0, checkpointRejects: 0, takeovers: 0, probes: 0, modes: { "cpu-only": 0, "gpu-primary": 0, "mirror-validate": 0 } };
+    checkpoints: 0, checkpointRejects: 0, takeovers: 0, probes: 0, modes: { "cpu-only": 0, "gpu-primary": 0, "mirror-validate": 0 },
+    renderAccepted: 0, renderRejected: 0,
+    finalizeExact: 0, finalizeReplayed: 0, finalizeGapSteps: 0, finalizeWaits: 0, finalizeTimeouts: 0,
+    replayTakeovers: 0, checkpointImportsFreshAtDrain: 0 };
   /* CPU 求解耗时的固定容量环（诊断读取时才排序，热路径只写一格）。 */
   var cpuRing = { buf: new Float32Array(32), i: 0, n: 0 };
+  /* SnowFX 5.2 R2（P1-03／P1-02）：物理输入历史（每 patch 复用同一缓冲，激活时重置——stepId 以 patch 内计，不重置
+   * 会串 patch）、有界异步收尾状态机（23）与 AUTO 决策（24，P1-04）。22／23／24／48 是本分片的硬依赖：生产包按名序
+   * 全量拼装恒有它们；装载集里缺了任何一个就是装配错误，让它当场抛 ReferenceError，不悄悄退回旧的估计式／旧判定。 */
+  var history = zuMpmCreateHistory(16);
+  var finalizer = zuMpmCreateFinalizer({ maxWaitSteps: ZU_MPM_FINALIZE_MAX_WAIT_STEPS, maxWaitMs: ZU_MPM_FINALIZE_MAX_WAIT_MS });
+  var autoMod = zuMpmCreateAutoMode({ now: now });
   function ringPush(ring, v) { ring.buf[ring.i] = v; ring.i = (ring.i + 1) % ring.buf.length; if (ring.n < ring.buf.length) ring.n++; }
   function ringQuantile(ring, q) {
     if (!ring.n) return 0;
@@ -79,34 +92,20 @@ function zuMpmCreatePatchManager(opts) {
     if (!(ageMs >= 0 && ageMs <= ZU_MPM_GPU_MAX_AGE_MS)) return false;
     return true;
   }
-  /* AUTO 的决策（见文件头的真机基准）：GPU 主求解期间不采 CPU 耗时样本，避免在两种模式间抖动。
-   * SnowFX 5.2（第三轮审查）：判据用 p90 而不是 p95——32 格的窗口里 p95 取到的是第 2 大值，两个偶发尖峰
-   * （激活那一步的布点与上传、GC）就能把 patch 交给 GPU；而且要连续两个 patch 都慢才交棒、连续两个都快才交还。
-   * GPU 主求解连续几个 patch 后安排一个 CPU patch 探测，负载降下来才能交还；探测样本落在滞回区就保持原决定。 */
-  function autoMode(gpuReady) {
-    if (!gpuReady) { lastAuto = "cpu-only"; gpuStreak = 0; slowStreak = 0; fastStreak = 0; return "cpu-only"; }
-    if (lastAuto === "gpu-primary" && gpuStreak >= ZU_MPM_AUTO_PROBE_EVERY) {
-      lastAuto = "cpu-only"; gpuStreak = 0; slowStreak = 0; stats.probes++;
-      return "cpu-only";
-    }
-    if (cpuRing.n >= 16) {
-      var p = ringQuantile(cpuRing, 0.9);
-      if (p > ZU_MPM_CPU_SLOW_MS) { slowStreak++; fastStreak = 0; }
-      else if (p < ZU_MPM_CPU_FAST_MS) { fastStreak++; slowStreak = 0; }
-      else { slowStreak = 0; fastStreak = 0; }
-      if (lastAuto === "cpu-only" && slowStreak >= 2) lastAuto = "gpu-primary";
-      else if (lastAuto === "gpu-primary" && fastStreak >= 2) lastAuto = "cpu-only";
-    }
-    if (lastAuto === "gpu-primary") gpuStreak++; else gpuStreak = 0;
-    return lastAuto;
-  }
-  /* runner 出册前把它的计数上交（诊断跨 patch／runner 生命周期不丢——接管、排水、设备丢失之后仍可读）。 */
-  var agg = { requested: 0, completed: 0, skipped: 0, rejected: 0, uniqueRendered: 0, visiblePoints: 0, dispatches: 0 };
+  /* runner 出册前把它的计数上交（诊断跨 patch／runner 生命周期不丢——接管、排水、设备丢失之后仍可读）。
+   * SnowFX 5.2 R2（P1-01）：19 会把 uniqueRendered→uniqueGeometryGenerations、visiblePoints→contributingPoints
+   * （每帧有效贡献点累计）并保留旧名别名——两个名字都认，读到新名用新名；几何提交／贡献帧计数读到才加。 */
+  var agg = { requested: 0, completed: 0, skipped: 0, rejected: 0, uniqueRendered: 0, visiblePoints: 0, dispatches: 0,
+    geometrySubmissions: 0, contributingPointFrames: 0 };
   function handOver(p) {
     if (!p.runner) return;
     var s = p.runner.stats();
     agg.requested += s.readbackRequested; agg.completed += s.readbacks; agg.skipped += s.readbackSkipped;
-    agg.rejected += s.readbackRejected + s.timeouts; agg.uniqueRendered += s.uniqueRendered; agg.visiblePoints += s.visiblePoints;
+    agg.rejected += s.readbackRejected + s.timeouts;
+    agg.uniqueRendered += s.uniqueGeometryGenerations !== undefined ? s.uniqueGeometryGenerations : s.uniqueRendered;
+    agg.visiblePoints += s.contributingPoints !== undefined ? s.contributingPoints : s.visiblePoints;
+    agg.geometrySubmissions += s.geometrySubmissions !== undefined ? s.geometrySubmissions : 0;
+    agg.contributingPointFrames += s.contributingPointFrames !== undefined ? s.contributingPointFrames : 0;
     agg.dispatches += s.dispatches;
   }
   function dropRunner(p, why) {
@@ -114,22 +113,35 @@ function zuMpmCreatePatchManager(opts) {
     handOver(p);
     p.runner.dispose(); p.runner = null; stats.gpuFallbacks++;
     if (why === "takeover") stats.takeovers++;
+    /* SnowFX 5.2 R2（P1-04）：runner 出册＝本 patch 的 GPU 求解结束（接管或设备丢失）。 */
+    autoMod.notePatchEnd({ patchId: p.id, mode: p.mode, outcome: why === "takeover" ? "takeover" : "device-lost" });
   }
   /* 检查点导入（GPU_PRIMARY）：有新回读就把完整粒子状态写进 CPU 求解器。物理步与排水前各调一次——
-   * 排水前那一次让 drain 用上已经落地的最新状态，少滞后一份回读。 */
+   * 排水前那一次让 drain 用上已经落地的最新状态，少滞后一份回读。返回是否导入成功（推进了 checkpointStep）。 */
   function importCheckpoint(p) {
     /* 只在 GPU 主求解下导入（镜像模式的回读不带 raw，排水前那次此前无条件调用、白记一次检查点拒收）。 */
-    if (!p.gpuPrimary || !p.runner) return;
+    if (!p.gpuPrimary || !p.runner) return false;
     var cp = p.runner.peek();
-    if (!cp || !cp.raw || cp.requestId === p.lastImportReq) return;
+    if (!cp || !cp.raw || cp.requestId === p.lastImportReq) return false;
     p.lastImportReq = cp.requestId;
+    /* SnowFX 5.2 R2（P1-02）：比已导入检查点更旧的回读一律忽略——不得用过期回读覆盖（正常老化，不计拒收）。 */
+    if (cp.physicsStepId < p.checkpointStep) return false;
     if (cp.physicsStepId >= 0 && cp.physicsStepId <= p.stepSeq && p.solver.importState(cp.raw, ZU_MPM_PARTICLE_FLOATS)) {
       p.checkpointStep = cp.physicsStepId; stats.checkpoints++;
-    } else stats.checkpointRejects++;
+      return true;
+    }
+    stats.checkpointRejects++;
+    return false;
   }
-  /* 渲染端提交几何后回调（视图上的 onRendered）：只有「当前视图确实用的是这份 GPU 结果」才计一次有效提交。 */
-  function noteRendered(view) {
-    if (patch && view === patch.viewObj && patch.renderRes && patch.runner) patch.runner.noteRendered(patch.renderRes);
+  /* 渲染端提交几何后回调（视图上的 onRendered）：只有通过代际级判定的回报才让 runner 记一次有效提交
+   * （来源是 GPU、与被消费的回读同代、确实已提交）——没画出来的帧后端不再调用 onRendered。 */
+  function noteRendered(view, report) {
+    if (!patch || view !== patch.viewObj || !patch.renderRes || !patch.runner) return;
+    /* SnowFX 5.2 R2（P1-01）：判定契约在 48-render-report（raxSnowRenderReportVerdict）；分片不在装载集里时
+     * （旧夹具）按拒收记账，不让 runner 把无回报的帧计成有效提交。 */
+    if (!raxSnowRenderReportVerdict(report, patch.renderRes)) { stats.renderRejected++; return; }
+    stats.renderAccepted++;
+    patch.runner.noteRendered(patch.renderRes, report);
   }
 
   /* 「车后」判定（SnowFX 5.2，第一轮审查）：材料点在它所在高度的铲面背后才算车后——铲面向后上方倾斜，沿面爬升的
@@ -145,6 +157,11 @@ function zuMpmCreatePatchManager(opts) {
   function gpuMaterialCfg(matId) {
     var m = ZU_MPM_MATERIALS[ZU_MPM_MATERIAL_ORDER[matId]] || ZU_MPM_MATERIALS.powder, lame = zuMpmLame(m.E0, m.nu);
     return { hardening: m.hardening, mu0: lame.mu, lambda0: lame.lambda, thetaC: m.thetaC, thetaS: m.thetaS };
+  }
+  /* SnowFX 5.2 R2（P1-04）：质量档位＝patch 质量／（区域满深质量），钳 [0,1]——AUTO 决策与采样的规模特征。 */
+  function massTierOf(p) {
+    var t = (p ? p.mass : 0) / (ZU_MPM_PATCH_W * ZU_MPM_PATCH_MAX_DEPTH);
+    return Math.max(0, Math.min(1, Number.isFinite(t) ? t : 0));
   }
 
   /* 前方平均厚度（采样 7 点）。 */
@@ -204,7 +221,9 @@ function zuMpmCreatePatchManager(opts) {
      * 同一条时间步计划步进＋异步回读，新鲜（P0-02）的最新回读替换渲染视图的材料点位置。
      * 上传只经 zuGpuMpmPackParticles（16-float 布局不出 19）；任何失败静默回退 CPU。 */
     var gpuReady = !!(opts.gpu && typeof opts.gpu.createRunner === "function" && opts.gpu.state === "ready");
-    var mode = gpuMode === "auto" ? autoMode(gpuReady) : gpuMode;
+    /* SnowFX 5.2 R2（P1-04）：AUTO 决策（24-mpm-auto-mode）只在 patch 激活这一刻调一次，patch 中途不切。 */
+    var mode = gpuMode === "auto" ? autoMod.decide({ gpuReady: gpuReady, pointCount: pts.length, substeps: ZU_MPM_PATCH_SUBSTEPS,
+      massTier: massTierOf({ mass: mass }), patchId: seq + 1 }) : gpuMode;
     if (mode === "gpu-primary" && (!gpuReady || typeof solver.importState !== "function")) mode = "cpu-only";
     var runner = null, gpuPrimary = mode === "gpu-primary";
     if (gpuReady && mode !== "cpu-only") {
@@ -215,27 +234,80 @@ function zuMpmCreatePatchManager(opts) {
         else stats.gpuActivations++;
       } else gpuPrimary = false;
     }
+    history.reset();   /* SnowFX 5.2 R2（P1-03）：stepId 以 patch 内计——旧 patch 的记录不得串进新 patch */
     patch = { id: ++seq, gen: 0, epoch: runner && Number.isSafeInteger(runner.epoch) ? runner.epoch : -1, region: region,
       plowStyle: plow.style, x0: x0, x1: x0 + ZU_MPM_PATCH_W, patchHeight: ZU_MPM_PATCH_GROUND,
       dir: dir, floorY: floorY, solver: solver, age: 0, mass: mass, points: pts.length, state: "ACTIVE", matId: matId,
       runner: runner, stepSeq: 0, renderRes: null, mode: mode, gpuPrimary: gpuPrimary, checkpointStep: 0, lastImportReq: 0,
-      advanced: 0, bladeH: 26 * (plow.scale || 1), rbMeta: { epoch: 0, patchId: 0, stepId: 0 } };   /* 连续载重：已转交铲斗的车后质量；rbMeta＝回读元数据（复用） */
+      advanced: 0, bladeH: 26 * (plow.scale || 1), rbMeta: { epoch: 0, patchId: 0, stepId: 0 },
+      lastReqStep: 0, finalizing: false, drainReason: null, finalTarget: 0 };   /* 连续载重：已转交铲斗的车后质量；rbMeta＝回读元数据（复用）；末三项＝统一收尾状态（P1-02） */
     stats.modes[mode]++;
     stats.activated++;
     return true;
   }
 
+  /* ── SnowFX 5.2 R2（P1-02）：统一收尾 ────────────────────────────────────────────────
+   * 流水线：finalizePatch → stopNewSubmission → captureTargetStep → selectLatestValidCheckpoint →
+   *         replayMissingSteps → validateState → classifyMaterial → transferMassOnce → releaseResources
+   * step() 路径（plow-gone／out-of-zone／timeout）在 GPU 主求解且检查点落后时允许「有界异步收尾」：发起目标步的
+   * 最后一次回读（已有在途的不重复发），进入 DRAINING，最多等 ZU_MPM_FINALIZE_MAX_WAIT_STEPS 个物理步或
+   * ZU_MPM_FINALIZE_MAX_WAIT_MS；期间不提交 GPU 步、不推进 stepSeq，返回上一帧视图。forceDrain／discard／
+   * setGpu／设备丢失（runner 没了）都必须同步立即收尾。 */
+  function canFinalizeAsync() {
+    return !!(patch && patch.gpuPrimary && patch.runner && patch.viewObj &&
+      patch.checkpointStep < patch.stepSeq);
+  }
+  /* 目标步回读的补发（幂等）：该步在正常求解时已发起过就不重发；在途满被跳过时，收尾等待期间每步补发一次。 */
+  function requestFinalReadback() {
+    if (!patch || !patch.runner || patch.lastReqStep >= patch.finalTarget) return;
+    patch.rbMeta.epoch = patch.epoch; patch.rbMeta.patchId = patch.id; patch.rbMeta.stepId = patch.finalTarget;
+    if (patch.runner.requestReadback(patch.rbMeta)) patch.lastReqStep = patch.finalTarget;
+  }
+  function beginFinalize(reason) {
+    patch.finalizing = true; patch.drainReason = reason; patch.finalTarget = patch.stepSeq;
+    finalizer.begin(reason);
+    stats.finalizeWaits++;
+    requestFinalReadback();
+    if (patch.viewObj) { patch.viewObj.finalizing = true; patch.viewObj.toBlade = 0; }   /* toBlade 已在原步记过账，清零防调用方重复入账 */
+  }
+  function finishDrainStep() {
+    var drained = drain(patch.drainReason || "timeout");
+    return { drained: true, toBlade: drained.toBlade, lost: drained.lost, replayedSteps: drained.replayedSteps, gapSteps: drained.gapSteps };
+  }
+  function stepFinalizing() {
+    importCheckpoint(patch);   /* 目标步（或中间步）的回读到了就导入 */
+    if (!patch.runner || patch.checkpointStep >= patch.finalTarget) { finalizer.finish(); return finishDrainStep(); }
+    if (finalizer.tick(now()) === "timeout") stats.finalizeTimeouts++;
+    if (finalizer.state() === "timeout") return finishDrainStep();   /* 等不到：按最新检查点＋可用后缀重放收尾 */
+    requestFinalReadback();    /* 目标步回读还没发出（在途满被跳过）就补发；已发出则 no-op */
+    var view = patch.viewObj;
+    if (view) { view.finalizing = true; view.toBlade = 0; return view; }
+    return finishDrainStep();
+  }
+  /* 接管补步（P1-03）：从检查点按历史记录的真实输入逐步重放到 stepSeq（22 的 zuMpmReplaySteps，与最终收尾共用）——
+   * 铲刃不再用「当前位置往回按匀速估计」（旧式 bladeX − bladeVx·dt·k 还原不了加减速、抬斗与自适应子步）。 */
+  function replayTakeover(p) {
+    var replayed = zuMpmReplaySteps(p.solver, history, p.checkpointStep, p.stepSeq).replayed;
+    stats.replayTakeovers += replayed;
+    return replayed;
+  }
+
   /* 每物理步驱动：铲斗线推进、求解。正常返回活动 patch 的只读视图（渲染消费）；
-   * drain 发生的那一步返回 { drained: true, toBlade }——车后材料点的质量转交铲斗（active→active）。 */
+   * drain 发生的那一步返回 { drained: true, toBlade, lost, replayedSteps?, gapSteps? }——车后材料点的质量转交
+   * 铲斗（active→active）。 */
   function step(dt, plow) {
     if (!patch) return null;
+    /* SnowFX 5.2 R2（P1-02）：DRAINING——有界异步收尾中。 */
+    if (patch.finalizing) return stepFinalizing();
     patch.age += dt;
     var gone = !plow || plow.region !== patch.region || (plow.vm !== "plowing" && plow.vm !== "heavy" && plow.vm !== "accel");
     var outOfZone = plow ? (plow.dir > 0 ? plow.front > patch.x1 + 12 : plow.front < patch.x0 - 12) : true;
     if (gone || outOfZone || patch.age >= ZU_MPM_PATCH_MAX_AGE) {
       patch.lastFront = plow ? plow.front : undefined;
-      var drained = drain(gone ? "plow-gone" : outOfZone ? "out-of-zone" : "timeout");
-      return { drained: true, toBlade: drained.toBlade, lost: drained.lost };
+      var reason = gone ? "plow-gone" : outOfZone ? "out-of-zone" : "timeout";
+      if (canFinalizeAsync()) { beginFinalize(reason); return patch.viewObj; }
+      var drained = drain(reason);
+      return { drained: true, toBlade: drained.toBlade, lost: drained.lost, replayedSteps: drained.replayedSteps, gapSteps: drained.gapSteps };
     }
     patch.lastFront = plow.front;
     /* 物理时钟（P0-02）：固定物理步只在这里推进；GPU 代际与它同基，回读受理与否不影响。 */
@@ -246,32 +318,38 @@ function zuMpmCreatePatchManager(opts) {
     /* CPU 与 GPU 共用 suggestDt 的同一条时间步计划（此前 CPU 走 CFL 自适应、GPU 恒 4 子步 × dt/4——
      * 两侧模拟速率不同，镜像必然漂移）。CPU 行为与旧 step(dt, 4) 逐位相同。 */
     var plan = patch.solver.suggestDt(dt, ZU_MPM_PATCH_SUBSTEPS), t0 = now();
+    /* SnowFX 5.2 R2（P1-03）：每个成功推进的物理步都把真实输入记进历史（GPU 主求解的步也记——接管补步与最终
+     * 收尾都要按「当时的输入」重放，而不是拿当前铲刃估计；外脉冲／边界态当前恒 0，留字段）。 */
+    if (history) history.record(patch.stepSeq, { dt: dt, substeps: plan.substeps, dtSub: plan.dt, bladeX: bxLocal, bladeTop: bladeTop,
+      bladeVx: bladeVx, bladeTan: ZU_MPM_BLADE_TAN, dir: plow.dir, materialId: patch.matId, boundaryState: 0, impulseX: 0, impulseY: 0 });
+    var stepGpuOk = false, stepCpOk = false, stepRunner = null;
     if (patch.gpuPrimary) {
       /* GPU 主求解：CPU 不做全量求解。每份新回读把完整粒子状态导入 CPU 求解器作检查点（质量逐点对账，
        * 对不上即拒绝）；连续多步没有新检查点（GPU 停摆、回读全被拒、设备挂起）就从检查点补步接管回 CPU。
        * 重挂换了 GPU 管理器（setGpu）后 runner 已随旧设备释放，同样落进接管分支——不另写一套补步。 */
       if (patch.runner) {
+        stepRunner = patch.runner;
         patch.runner.setBlade(bxLocal, bladeTop, bladeVx, ZU_MPM_BLADE_TAN, plow.dir);
-        if (patch.runner.step(dt, plan.substeps, plan.dt)) {
+        stepGpuOk = patch.runner.step(dt, plan.substeps, plan.dt);
+        if (stepGpuOk) {
           stats.gpuSteps++;
           patch.rbMeta.epoch = patch.epoch; patch.rbMeta.patchId = patch.id; patch.rbMeta.stepId = patch.stepSeq;
-          patch.runner.requestReadback(patch.rbMeta);
-        } else dropRunner(patch);
-        importCheckpoint(patch);
+          if (patch.runner.requestReadback(patch.rbMeta)) patch.lastReqStep = patch.stepSeq;
+        } else dropRunner(patch);   /* 设备丢失等：静默回退 CPU */
+        stepCpOk = importCheckpoint(patch);
       }
       if (!patch.runner || patch.stepSeq - patch.checkpointStep > ZU_MPM_GPU_TAKEOVER_STEPS) {
         patch.gpuPrimary = false;
         dropRunner(patch, "takeover");
-        /* 补上落后的步：从检查点那一步起逐步推进，铲刃按每个物理步的真实推进量回拨（此前一次补 k 步都停在当前
-         * 铲刃位置上，补完的铲刃比 GPU 超前 k 步——第一轮审查）。 */
-        for (var k = patch.stepSeq - patch.checkpointStep - 1; k >= 0; k--) {
-          patch.solver.setBlade(bxLocal - bladeVx * dt * k, bladeTop, bladeVx, ZU_MPM_BLADE_TAN, plow.dir);
-          patch.solver.stepPlan(plan.dt, plan.substeps);
-        }
+        /* 补上落后的步：从检查点那一步起按历史真实输入逐步重放（P1-03）。 */
+        replayTakeover(patch);
       }
     } else {
       patch.solver.stepPlan(plan.dt, plan.substeps);
-      ringPush(cpuRing, now() - t0);
+      var cpuMs = now() - t0;
+      ringPush(cpuRing, cpuMs);
+      /* SnowFX 5.2 R2（P1-04）：CPU 求解样本喂给 AUTO 决策器（ms 与环里同一次计时）。 */
+      autoMod.noteCpuSample({ patchId: patch.id, points: patch.solver.count, substeps: plan.substeps, massTier: massTierOf(patch), ms: cpuMs });
       if (patch.runner) {
         patch.runner.setBlade(bxLocal, bladeTop, bladeVx, ZU_MPM_BLADE_TAN, plow.dir);
         if (patch.runner.step(dt, plan.substeps, plan.dt)) {
@@ -282,14 +360,15 @@ function zuMpmCreatePatchManager(opts) {
       }
     }
     if (!Number.isFinite(patch.solver.totalMass()) || patch.solver.resetCount > 40) {
+      /* 发散：CPU 状态已不可信，同步立即收尾（不进 DRAINING 等回读——等来的也是坏状态）。 */
       var div = drain("diverged");
-      return { drained: true, toBlade: div.toBlade, lost: div.lost };
+      return { drained: true, toBlade: div.toBlade, lost: div.lost, replayedSteps: div.replayedSteps, gapSteps: div.gapSteps };
     }
     /* 视图对象复用（审查 P2-8：活动期间 60/s 小分配 → 单对象字段更新）。
      * 渲染契约（SnowFX 5.2 · P0-01）：positions＝[x0,y0,x1,y1,…] 每点恰好 2 个浮点，masses＝每点 1 个；
      * CPU 与 GPU 两条路径同格式。patchHeight 由渲染端读，不得硬编码域高。 */
     var view = patch.viewObj || (patch.viewObj = { id: 0, epoch: 0, x0: 0, x1: 0, floorY: 0, patchHeight: ZU_MPM_PATCH_GROUND, dir: 1,
-      count: 0, mass: 0, stepId: 0, source: "cpu", positions: null, masses: null, gpuGen: -1, toBlade: 0, bladeX: NaN, bladeTan: 0, bladeH: 26, onRendered: noteRendered });
+      count: 0, mass: 0, stepId: 0, source: "cpu", positions: null, masses: null, gpuGen: -1, toBlade: 0, bladeX: NaN, bladeTan: 0, bladeH: 26, finalizing: false, onRendered: noteRendered });
     view.id = patch.id; view.epoch = patch.epoch; view.x0 = patch.x0; view.x1 = patch.x1;
     view.floorY = patch.floorY; view.patchHeight = patch.patchHeight; view.dir = patch.dir;
     view.stepId = patch.stepSeq;
@@ -311,6 +390,7 @@ function zuMpmCreatePatchManager(opts) {
     if (gain > 1e-9) { patch.advanced += gain; view.toBlade = gain; }
     else view.toBlade = 0;
     view.mass = patch.solver.totalMass() - patch.advanced;   /* 转交之后结账：视图质量＋已转交量＝求解器质量 */
+    view.finalizing = false;                                 /* 正常步不在收尾中（DRAINING 的视图在 stepFinalizing 里标） */
     /* 渲染位置：GPU 最新回读——代际与新鲜度都过（fresh）才用（GPU 结果真实进入可见画面）；
      * 回读迟到、被跳过、布局或质量对账不过、GPU 不在时用 CPU 位置，语义不变。 */
     var gpu = patch.runner && fresh(patch, patch.runner.peek()) ? patch.runner.takeForRender() : null;
@@ -327,59 +407,123 @@ function zuMpmCreatePatchManager(opts) {
       view.source = "cpu"; view.gpuGen = -1;
       stats.cpuFrames++;
     }
+    /* SnowFX 5.2 R2（P1-04）：GPU 步样本（提交／回读耗时、结果是否新鲜、检查点是否导入成功）喂给 AUTO 决策器。
+     * runner 可能在同一步被接管丢弃——用 step 里捕获的引用读计数；lastSubmitMs／lastReadbackMs 由 19 提供，读不到按 0。 */
+    if (stepGpuOk) {
+      autoMod.noteGpuSample({ patchId: patch.id, points: patch.points, substeps: plan.substeps, massTier: massTierOf(patch),
+        submitMs: stepRunner && typeof stepRunner.lastSubmitMs === "number" ? stepRunner.lastSubmitMs : 0,
+        readbackMs: stepRunner && typeof stepRunner.lastReadbackMs === "number" ? stepRunner.lastReadbackMs : 0,
+        fresh: !!gpu, checkpointOk: stepCpOk });
+    }
     return view;
   }
 
-  /* 排水：材料点按 ZU_MPM_PATCH_BIN 聚合——车头前方的回写高度场（active→pile/capLoss），
-   * 车后（铲面背后）的质量转交铲斗 bladeLoad（active→active，随铲车卸载结算）。
-   * 统一返回 { toBlade, lost }：toBlade＝车后质量 − 连续载重已转交的量（可为负，见下）、lost 回铺被拒收（越界）的质量，
-   * 由 simulation 记 retired——消费端（step/forceDrain/10 的四处）都按此形状解构，负的 toBlade 从铲斗里扣回。 */
+  /* 排水（SnowFX 5.2 R2 · P1-02 统一收尾流水线）：
+   *   captureTargetStep      目标步＝本 patch 实际完成的最后物理步（stepSeq，只算已提交／已推进的步）；
+   *   selectLatestValidCheckpoint  导入最新完成的有效回读（比已导入检查点更旧的回读在 importCheckpoint 里被忽略）；
+   *   replayMissingSteps     GPU 主求解下 CPU 状态停在检查点——按历史真实输入重放到目标步（CPU 求解含接管后每步
+   *                          都在推进，重放会双倍步进，不做）；缺步如实记 gap，不伪造输入；
+   *   validateState          逐字段验有限、质量／塑性为正——坏账不回铺、不转交；
+   *   classifyMaterial       车后／车前分桶用目标步那一刻的铲刃位置与姿态（history.get(targetStep)，取不到才退回
+   *                          lastFront）；车头前方按 ZU_MPM_PATCH_BIN 聚合回写高度场（active→pile/capLoss）；
+   *   transferMassOnce       车后质量转交铲斗 bladeLoad，只补连续载重的差额（可负），patch.advanced 归零一次；
+   *   releaseResources       runner 出册并释放。
+   * 统一返回 { toBlade, lost, replayedSteps, gapSteps }：toBlade＝车后质量 − 连续载重已转交的量（可为负）、
+   * lost＝回铺被拒收（越界）的质量、replayedSteps／gapSteps＝收尾时重放／缺失的物理步数。已排水后再 drain
+   * 返回 { toBlade: 0, lost: 0, already: true }，无任何副作用（幂等）。 */
   function drain(reason) {
-    if (!patch) return { toBlade: 0, lost: 0 };
-    importCheckpoint(patch);   // GPU 主求解：排水前用上已落地的最新检查点
+    if (!patch) return { toBlade: 0, lost: 0, already: true };
     var solver = patch.solver;
+    var wasGpuPrimary = patch.gpuPrimary;
+    /* captureTargetStep。 */
+    var target = patch.stepSeq;
+    /* selectLatestValidCheckpoint：排水前用上已落地的最新检查点（少滞后一份回读）。 */
+    var newest = -1;
+    if (patch.runner && typeof patch.runner.peek === "function") { var pk = patch.runner.peek(); if (pk) newest = pk.physicsStepId; }
+    importCheckpoint(patch);
+    /* 收尾用的检查点＝最新完成的回读（无论它是在本调用里导入的，还是此前的物理步／收尾等待里已导入的）。 */
+    if (newest >= 0 && patch.checkpointStep === newest) stats.checkpointImportsFreshAtDrain++;
+    /* replayMissingSteps。 */
+    var replayed = 0, gap = 0;
+    if (wasGpuPrimary) {
+      if (patch.checkpointStep < target) {
+        var cov = history.coverage(patch.checkpointStep, target);
+        var fplan = zuMpmFinalizePlan({ stepSeq: target, checkpointStep: patch.checkpointStep, latestCheckpointStep: newest, historyCoverage: cov });
+        if (fplan.replaySteps > 0) {
+          var rep = zuMpmReplaySteps(solver, history, fplan.fromStep, fplan.fromStep + fplan.replaySteps);
+          replayed = rep.replayed;
+          gap = fplan.gapSteps + (fplan.replaySteps - rep.replayed);
+        } else gap = fplan.gapSteps;
+        stats.finalizeReplayed += replayed;
+        stats.finalizeGapSteps += gap;
+      }
+      /* 目标步状态到位（检查点本身就在目标步，或重放补齐无缺口）＝精确收尾。 */
+      if (gap === 0) stats.finalizeExact++;
+    }
+    /* validateState：分类前验状态（纵深防御；生产链路写入口都挡坏值，走不到拒收分支）。 */
+    var vs = solver.validateState();
+    /* classifyMaterial：目标步那一刻的铲刃位置（区域局部 → 世界）。 */
     var n = solver.count;
     /* SnowFX 5.1（P1-05）：读写缓冲挂 patch 复用（原来每次排水两块新 TypedArray）。 */
     var pos = patch.posBuf || (patch.posBuf = new Float64Array(ZU_MPM_PATCH_MAX_POINTS * 2));
     var mass = patch.massBuf || (patch.massBuf = new Float64Array(ZU_MPM_PATCH_MAX_POINTS));
     solver.readPositions(pos); solver.readMasses(mass);
-    var front = patch.lastFront !== undefined ? patch.lastFront : (patch.dir > 0 ? patch.x1 : patch.x0);
+    var front;
+    if (history) { var pose = {}; if (history.get(target, pose) && Number.isFinite(pose.bladeX)) front = patch.x0 + pose.bladeX; }
+    if (front === undefined) front = patch.lastFront !== undefined ? patch.lastFront : (patch.dir > 0 ? patch.x1 : patch.x0);
     var toBlade = 0;
-    var bins = {};
-    for (var i = 0; i < n; i++) {
-      var wx = pos[i * 2] + patch.x0;
-      if (behindFace(patch, front, wx, pos[i * 2 + 1])) { toBlade += mass[i]; continue; }
-      var key = Math.round(wx / ZU_MPM_PATCH_BIN) * ZU_MPM_PATCH_BIN;
-      bins[key] = (bins[key] || 0) + mass[i];
-    }
     var lost = 0;
-    Object.keys(bins).forEach(function (key) {
-      var mx = Number(key);
-      /* 审查 M5：bin 同时钳到 patch 与承载面边界——patch 窗口可越出 pile.x1，越界部分 deposit
-       * 会静默拒收（返回 false 不吸收质量），显式计入 lost 交 simulation 记 retired。 */
-      var bounds = regionBounds ? regionBounds(patch.region) : null;
-      var lo = Math.max(patch.x0 + 2, bounds ? bounds.x0 + 2 : patch.x0 + 2);
-      var hi = Math.min(patch.x1 - 2, bounds ? bounds.x1 - 2 : patch.x1 - 2);
-      mx = Math.max(lo, Math.min(hi, mx));
-      var got = deposit(patch.region, mx, bins[key], false);
-      if (got === false || got === null) lost += bins[key];
-    });
-    /* 连续载重已转交的部分只补差额——差额可以为负：材料点从车后回到车前（铲车倒车、翻过斗顶又落回斗前）时，
-     * 已记进铲斗的那份在这里扣回，那份雪随后由下面的 deposit 回铺，不双计（第一轮审查：旧写法钳到 0，多出一份）。 */
-    toBlade = toBlade - patch.advanced;
+    if (!vs.ok) {
+      /* 状态验不过（纵深防御）：NaN 不回铺进雪面账；已连续转交的部分按负差额从铲斗扣回，余量如实记 lost。 */
+      toBlade = -patch.advanced;
+      lost = Number.isFinite(vs.mass) && vs.mass > 0 ? vs.mass : 0;
+    } else {
+      var bins = {};
+      for (var i = 0; i < n; i++) {
+        var wx = pos[i * 2] + patch.x0;
+        if (behindFace(patch, front, wx, pos[i * 2 + 1])) { toBlade += mass[i]; continue; }
+        var key = Math.round(wx / ZU_MPM_PATCH_BIN) * ZU_MPM_PATCH_BIN;
+        bins[key] = (bins[key] || 0) + mass[i];
+      }
+      Object.keys(bins).forEach(function (key) {
+        var mx = Number(key);
+        /* 审查 M5：bin 同时钳到 patch 与承载面边界——patch 窗口可越出 pile.x1，越界部分 deposit
+         * 会静默拒收（返回 false 不吸收质量），显式计入 lost 交 simulation 记 retired。 */
+        var bounds = regionBounds ? regionBounds(patch.region) : null;
+        var lo = Math.max(patch.x0 + 2, bounds ? bounds.x0 + 2 : patch.x0 + 2);
+        var hi = Math.min(patch.x1 - 2, bounds ? bounds.x1 - 2 : patch.x1 - 2);
+        mx = Math.max(lo, Math.min(hi, mx));
+        var got = deposit(patch.region, mx, bins[key], false);
+        if (got === false || got === null) lost += bins[key];
+      });
+      /* transferMassOnce：连续载重已转交的部分只补差额——差额可以为负：材料点从车后回到车前（铲车倒车、翻过斗顶
+       * 又落回斗前）时，已记进铲斗的那份在这里扣回，那份雪随后由上面的 deposit 回铺，不双计（第一轮审查：旧写法
+       * 钳到 0，多出一份）。 */
+      toBlade = toBlade - patch.advanced;
+    }
     patch.advanced = 0;
     stats.drained++;
     stats.lastLost = lost;
     if (reason !== "plow-gone" && reason !== "out-of-zone" && reason !== "timeout") stats.cancelled++;
+    autoMod.notePatchEnd({ patchId: patch.id, mode: patch.mode,
+      outcome: reason === "diverged" ? "diverged" : (reason === "plow-gone" || reason === "out-of-zone" || reason === "timeout") ? "drained" : "cancelled" });
+    /* releaseResources：runner 出册并释放（读写缓冲随 patch 丢弃，下次激活重建）。 */
     if (patch.runner) { handOver(patch); patch.runner.dispose(); }
     patch = null;
-    return { toBlade: toBlade, lost: lost };
+    return { toBlade: toBlade, lost: lost, replayedSteps: replayed, gapSteps: gap };
   }
 
   function forceDrain() { return drain("plow-gone"); }
 
-  /* 场景整体重置（resetScene）用：雪面账本即将清零，patch 内质量随场景丢弃、不走 deposit。 */
-  function discard() { if (patch && patch.runner) { handOver(patch); patch.runner.dispose(); } patch = null; }
+  /* 场景整体重置（resetScene）用：雪面账本即将清零，patch 内质量随场景丢弃、不走 deposit。
+   * SnowFX 5.2 R2（P1-02）：同步立即收尾——DRAINING 等待中也直接丢弃，绝不等回读。 */
+  function discard() {
+    if (patch) {
+      autoMod.notePatchEnd({ patchId: patch.id, mode: patch.mode, outcome: "cancelled" });
+      if (patch.runner) { handOver(patch); patch.runner.dispose(); }
+    }
+    patch = null;
+  }
 
   return {
     maybeActivate: maybeActivate,
@@ -411,6 +555,8 @@ function zuMpmCreatePatchManager(opts) {
       if (gpu === opts.gpu) return false;
       opts.gpu = gpu || null;
       if (patch && patch.runner) { handOver(patch); patch.runner.dispose(); patch.runner = null; }
+      /* SnowFX 5.2 R2（P1-02）：换管理器必须同步立即收尾——DRAINING 等的回读随旧 runner 消失，不再等。 */
+      if (patch && patch.finalizing) drain(patch.drainReason || "plow-gone");
       return true;
     },
     gpuDiagnostics: function () {
@@ -419,7 +565,7 @@ function zuMpmCreatePatchManager(opts) {
         /* mode＝本 patch 生效的计算模式；solverMode＝本帧渲染实际用的来源。 */
         mode: patch ? patch.mode : gpuMode, requestedMode: gpuMode,
         gpuPrimary: !!(patch && patch.gpuPrimary), checkpointAgeSteps: patch && patch.gpuPrimary ? patch.stepSeq - patch.checkpointStep : null,
-        gpuCheckpointImports: stats.checkpoints, gpuCheckpointRejects: stats.checkpointRejects, gpuTakeovers: stats.takeovers, autoProbes: stats.probes,
+        gpuCheckpointImports: stats.checkpoints, gpuCheckpointRejects: stats.checkpointRejects, gpuTakeovers: stats.takeovers,
         modeActivations: Object.assign({}, stats.modes), cpuSolverTimeP95Now: ringP95(cpuRing),
         solverMode: !patch || !patch.runner ? "cpu" : res ? "gpu" : "cpu-mirror",
         activePatchCount: patch ? 1 : 0, activePointCount: patch ? patch.points : 0,
@@ -427,10 +573,21 @@ function zuMpmCreatePatchManager(opts) {
         gpuRenderedFrames: stats.gpuFrames, cpuRenderedFrames: stats.cpuFrames,
         gpuResultAgeSteps: res ? patch.stepSeq - res.physicsStepId : null,
         gpuResultAgeMs: res ? Math.max(0, now() - res.completedAt) : null,
-        gpuVisiblePointCount: agg.visiblePoints + (rs ? rs.visiblePoints : 0), gpuUniqueRenderedGenCount: agg.uniqueRendered + (rs ? rs.uniqueRendered : 0),
+        gpuVisiblePointCount: agg.visiblePoints + (rs ? (rs.contributingPoints !== undefined ? rs.contributingPoints : rs.visiblePoints) : 0),
+        gpuUniqueRenderedGenCount: agg.uniqueRendered + (rs ? (rs.uniqueGeometryGenerations !== undefined ? rs.uniqueGeometryGenerations : rs.uniqueRendered) : 0),
         gpuReadbackRequestedCount: agg.requested + (rs ? rs.readbackRequested : 0), gpuReadbackCompletedCount: agg.completed + (rs ? rs.readbacks : 0),
         gpuReadbackSkippedCount: agg.skipped + (rs ? rs.readbackSkipped : 0),
         gpuReadbackRejectedCount: agg.rejected + (rs ? rs.readbackRejected + rs.timeouts : 0),
+        /* SnowFX 5.2 R2（P1-01／P1-02）：几何提交与有效贡献帧计数（19 提供后读到才加，读不到为 0）；
+         * 收尾质量计数——exact＝达到目标步精确状态的收尾、replayed／gapSteps＝收尾时重放／缺失的步累计。 */
+        gpuGeometrySubmissions: agg.geometrySubmissions + (rs && rs.geometrySubmissions !== undefined ? rs.geometrySubmissions : 0),
+        gpuContributingPointFrames: agg.contributingPointFrames + (rs && rs.contributingPointFrames !== undefined ? rs.contributingPointFrames : 0),
+        /* SnowFX 5.2 R2（P1-01）：渲染回报的受理／拒收次数（空几何、无贡献点、代际对不上、图层没被渲染的帧不回报）。 */
+        gpuRenderAccepted: stats.renderAccepted, gpuRenderRejected: stats.renderRejected,
+        finalizeExact: stats.finalizeExact, finalizeReplayed: stats.finalizeReplayed, finalizeGapSteps: stats.finalizeGapSteps,
+        finalizeWaits: stats.finalizeWaits, finalizeTimeouts: stats.finalizeTimeouts,
+        replayTakeovers: stats.replayTakeovers, checkpointImportsFreshAtDrain: stats.checkpointImportsFreshAtDrain,
+        auto: autoMod.status(), autoProbes: autoMod.status().probes,
         /* runner 出册后它自己的原因随之清空，退回管理器级汇总里最近一次原因。 */
         gpuFallbackReason: rs ? rs.fallbackReason : (opts.gpu && typeof opts.gpu.stats === "function" ? opts.gpu.stats().gpuFallbackReason : null),
         gpuReadbackLatencyP95: rs ? rs.readbackLatencyP95 : 0,
@@ -439,7 +596,8 @@ function zuMpmCreatePatchManager(opts) {
       };
     },
     stats: function () { return Object.assign({}, stats); },
-    /* 调试／测试钩子：fresh 是 GPU 结果新鲜度的纯判定（真值表由回归测试逐项钉住）。 */
-    _test: { drain: drain, fresh: fresh, patch: function () { return patch; } }
+    /* 调试／测试钩子：fresh 是 GPU 结果新鲜度的纯判定（真值表由回归测试逐项钉住）；history 是物理输入历史
+     * （SnowFX 5.2 R2 · P1-03，未装 22 分片时为 null）。 */
+    _test: { drain: drain, fresh: fresh, patch: function () { return patch; }, history: function () { return history; } }
   };
 }

@@ -179,6 +179,10 @@ test("模式 AUTO 的滞回：CPU 步 p90 连续两个 patch 超过 4 ms 才交�
         env.clock.advance(16.7); const v = env.fx.manager.step(DT, env.plow); if (v && v.drained) break; env.fake.flushMaps(); await settle();
       }
       env.plow.front = 900; env.fx.manager.step(DT, env.plow);
+      /* SnowFX 5.2 R2（P1-02）：补丁离场走「有界异步收尾」——GPU 主求解且检查点落后时等最后一两份回读（至多 3 物理步／80ms），
+       * 期间不激活新补丁；这里把收尾等完（回读落地＋再推几步），下一个 patch 才能激活。 */
+      for (let w = 0; w < 8 && env.fx.manager.active; w++) { env.fake.flushMaps(); await settle(); env.clock.advance(16.7); env.fx.manager.step(DT, env.plow); }
+      assert.equal(env.fx.manager.active, null, "补丁收尾完成（有界）");
       return mode;
     };
     /* 慢／快交替：每个慢 patch 之后都跟一个快 patch，连续慢 streak 永远到不了 2——一次偶发尖峰（激活那一步的布点、GC）不交棒。 */
@@ -242,7 +246,7 @@ test("模式回退与切换：GPU 不可用时 gpu-primary 退回 cpu-only；set
 
 test("诊断面：simulation.gpuDiagnostics() 给出 GPU 链路的分级计数与资源占用（零 GPU 时全为零且不抛）", () => {
   const m = fakeGpu.loadModules();
-  const phys = new Function(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "43-decor-layout"].map((n) => require("./helpers/theme-pack-load.cjs").fragmentSource(n)).join("\n") +
+  const phys = new Function(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "24-mpm-auto-mode", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "43-decor-layout"].map((n) => require("./helpers/theme-pack-load.cjs").fragmentSource(n)).join("\n") +
     "\nreturn { zuSnowCreateSimulation };")();
   const SURF = [{ id: "g", epoch: 1, kind: "floor", role: "ground", x0: 0, x1: 600, top: 0, baseY: 400, legal: true }];
   const sim = phys.zuSnowCreateSimulation({ width: 600, height: 400, maxDepth: 44, rng: fakeGpu.lcg(5252), snowBody: true, surfaces: SURF });
@@ -251,8 +255,13 @@ test("诊断面：simulation.gpuDiagnostics() 给出 GPU 链路的分级计数�
     "activePatchCount", "activePointCount", "gpuDispatchCount", "gpuPhysicsStepCount", "gpuReadbackRequestedCount", "gpuReadbackSkippedCount",
     "gpuReadbackCompletedCount", "gpuReadbackRejectedCount", "gpuUniqueRenderedGenCount", "gpuVisiblePointCount", "gpuResultAgeSteps", "gpuResultAgeMs",
     "gpuFallbackCount", "gpuFallbackReason", "gpuReadbackLatencyP95", "cpuSolverTimeP95", "gpuSubmissionTimeP95",
-    "allocatedBufferBytes", "activeBufferCount", "activeRunnerCount"];
+    "allocatedBufferBytes", "activeBufferCount", "activeRunnerCount",
+    /* SnowFX 5.2 R2：分级计数、收尾与 AUTO 诊断从补丁管理器透传到仿真这一层 */
+    "gpuGeometrySubmissions", "gpuContributingPointFrames", "gpuRenderAccepted", "gpuRenderRejected",
+    "finalizeExact", "finalizeReplayed", "finalizeGapSteps", "finalizeWaits", "finalizeTimeouts", "replayTakeovers", "auto", "autoProbes", "patchSubsteps"];
   for (const k of keys) assert.ok(k in d, "诊断缺字段 " + k);
+  assert.equal(d.gpuGeometrySubmissions, 0); assert.equal(d.gpuRenderAccepted, 0); assert.equal(d.gpuRenderRejected, 0);
+  assert.equal(d.finalizeGapSteps, 0); assert.equal(d.replayTakeovers, 0);
   assert.equal(d.gpuAvailable, false);
   assert.equal(d.requestedMode, "auto");
   assert.equal(d.activePatchCount, 0);

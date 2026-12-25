@@ -119,7 +119,7 @@ function zuThemeSnowProvider(opts) {
           var themeHost = Object.assign({}, host, { reduceMotion: still });
           var surfaces = mapSurfaces(host);
           /* 3.0：迁移过来的模拟只认它认得的状态版本；不认得（未来布局）就当没有、从零建，绝不拿错版状态硬套。 */
-          simulation = ctx.geometryState && ctx.geometryState.stateVersion === 1 ? ctx.geometryState : null;
+          simulation = ctx.geometryState && ctx.geometryState.stateVersion === 2 ? ctx.geometryState : null;   /* SnowFX 5.2 R2：模拟布局 v2（旧 v1 不迁移、从零建） */
           /* SnowFX 5.2（第三轮审查追查）：几何被保留的重挂（失焦／缩放／滚动／宿主结构变化）里模拟对象跨 provider 存活，
            * 但 GPU 管理器归 provider 所有——旧 provider 卸载时已把它连同设备释放，保留的模拟还攥着那个死管理器，
            * 此后整个会话静默退回 CPU。这里把本 provider 的新管理器交给保留下来的模拟（新模拟在下面建时自带）。 */
