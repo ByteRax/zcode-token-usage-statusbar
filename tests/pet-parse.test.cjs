@@ -482,3 +482,23 @@ test("codex-pets add 命令 → codex-pet-share/share-zip plan；URL 形态仍 u
   assert.deepEqual([...Object.keys(norm)], ["id", "description"]);
   throws(() => p.petNormalizeManifestKeys("x"), "manifest_not_object");
 });
+
+/* v900 字符串解析改分段切片：与 JSON.parse 逐字等价；控制字符 fail-closed */
+test('parsePetJson 字符串：转义、\\uXXXX 与代理对与 JSON.parse 逐字等价；裸控制字符、反斜杠结尾、非法转义一律 bad_json', () => {
+  const srcs = ['""', '"plain"', '"a\\/b"', '"a\\\\b"', '"a\\"b"', '"a\\nb\\tc\\rd\\bf\\f"', '"a\\u0041b"', '"\\u4e2d\\u6587"', '"\\ud83d\\ude00"', '"\\ud83d\\ude00\\ud83d\\ude01"'];
+  for (const src of srcs) {
+    const want = JSON.parse(src);
+    assert.equal(p.parsePetJson(src), want, src);
+    assert.equal(p.parsePetJson('{"k":' + src + '}').k, want, '嵌套 ' + src);
+  }
+  for (let c = 0; c < 0x20; c++) throws(() => p.parsePetJson('"a' + String.fromCharCode(c) + 'b"'), 'bad_json', '裸控制字符 U+' + c);
+  for (const bad of ['"abc\\', '"\\u12', '"\\x41"']) {
+    assert.throws(() => JSON.parse(bad), SyntaxError, '对照：JSON.parse 也拒绝 ' + bad);
+    throws(() => p.parsePetJson(bad), 'bad_json', bad);
+  }
+});
+
+test('URL 形态未带尾斜杠或带端口的 codex-pets.net 链接仍回 unsupported_provider（历史画廊识别）', () => {
+  throws(() => p.parsePetInput('https://codex-pets.net'), 'unsupported_provider');
+  throws(() => p.parsePetInput('https://codex-pets.net?download=1'), 'unsupported_provider');   // 不带路径：前面的正则（要求尾随斜杠）不命中，靠 URL 分支识别
+});

@@ -236,31 +236,37 @@ function parsePetJson(text) {
   function strValue() {
     pos++;   
     let out = "";
+    let segStart = pos;
     for (;;) {
       if (pos >= text.length) fail();
-      const c = text[pos];
-      if (c === '"') { pos++; return out; }
-      if (c === "\\") {
+      const ch = text.charCodeAt(pos);
+      if (ch === 0x22) { 
+        if (pos > segStart) out += text.slice(segStart, pos);
+        pos++;
+        return out;
+      }
+      if (ch === 0x5c) { 
+        if (pos > segStart) out += text.slice(segStart, pos);
         pos++;
         if (pos >= text.length) fail();
         const e = text[pos];
-        if (e === '"' || e === "\\" || e === "/") { out += e; pos++; continue; }
-        if (e === "b") { out += "\b"; pos++; continue; }
-        if (e === "f") { out += "\f"; pos++; continue; }
-        if (e === "n") { out += "\n"; pos++; continue; }
-        if (e === "r") { out += "\r"; pos++; continue; }
-        if (e === "t") { out += "\t"; pos++; continue; }
+        if (e === '"' || e === "\\" || e === "/") { out += e; pos++; segStart = pos; continue; }
+        if (e === "b") { out += "\b"; pos++; segStart = pos; continue; }
+        if (e === "f") { out += "\f"; pos++; segStart = pos; continue; }
+        if (e === "n") { out += "\n"; pos++; segStart = pos; continue; }
+        if (e === "r") { out += "\r"; pos++; segStart = pos; continue; }
+        if (e === "t") { out += "\t"; pos++; segStart = pos; continue; }
         if (e === "u") {
           const hex = text.slice(pos + 1, pos + 5);
           if (!/^[0-9a-fA-F]{4}$/.test(hex)) fail();
           out += String.fromCharCode(parseInt(hex, 16));
           pos += 5;
+          segStart = pos;
           continue;
         }
         fail();
       }
-      if (text.charCodeAt(pos) < 0x20) fail();
-      out += c;
+      if (ch < 0x20) fail();
       pos++;
     }
   }
@@ -1248,13 +1254,24 @@ function petReadBody(res, limitBytes, onProgress, bumpIdle, signal) {
     const declaredRaw = Number(res.headers && res.headers["content-length"] || 0);
     const declared = Number.isSafeInteger(declaredRaw) && declaredRaw > 0 ? declaredRaw : null;
     const stream = res.stream;
+    let onAbort = null;
     const finish = (err, buf) => {
       if (done) return;
       done = true;
+      if (onAbort && signal && typeof signal.removeEventListener === "function") {
+        try { signal.removeEventListener("abort", onAbort); } catch (e0) {   }
+      }
       try { stream.destroy(); } catch (e) {   }
       if (err) reject(err);
       else resolve(buf);
     };
+    if (signal) {
+      onAbort = () => { finish(petErr("cancelled")); };
+      if (signal.aborted) { onAbort(); return; }
+      if (typeof signal.addEventListener === "function") {
+        try { signal.addEventListener("abort", onAbort); } catch (e1) {   }
+      }
+    }
     stream.on("data", (c) => {
       if (done) return;
       if (signal && signal.aborted) { finish(petErr("cancelled")); return; }
@@ -1521,12 +1538,15 @@ function petStoreAcquireLock(fsMod, lockPath, marker) {
         }
       }
       if (stale) {
+        const tmp = lockPath + ".tmp." + process.pid + "." + Date.now();
         try {
-          const tmp = lockPath + ".tmp." + process.pid;
           fsMod.writeFileSync(tmp, marker);
           fsMod.renameSync(tmp, lockPath);
           if (fsMod.readFileSync(lockPath, "utf8") === marker) return lockPath;
-        } catch (e4) {   }
+        } catch (e4) {
+          try { fsMod.unlinkSync(tmp); } catch (e5) { }
+           
+        }
       }
     }
     petStoreSleepSync(PET_STORE_LOCK_TICK_MS);
@@ -1587,9 +1607,11 @@ function petStoreReadIndex(fsMod, root) {
   }
   for (let i = 0; i < st.packages.length; i++) {
     const p = st.packages[i];
-    if (!p || typeof p !== "object" || !isPetKey(p.key) || typeof p.rev !== "number" || typeof p.gen !== "number" ||
-        !p.manifest || typeof p.manifest.sha256 !== "string" || typeof p.manifest.bytes !== "number" ||
-        !p.atlas || typeof p.atlas.sha256 !== "string" || typeof p.atlas.bytes !== "number") {
+    if (!p || typeof p !== "object" || !isPetKey(p.key) ||
+        !Number.isSafeInteger(p.rev) || p.rev < 0 ||
+        !Number.isSafeInteger(p.gen) || p.gen < 1 ||
+        !p.manifest || typeof p.manifest.sha256 !== "string" || !Number.isSafeInteger(p.manifest.bytes) || p.manifest.bytes < 0 ||
+        !p.atlas || typeof p.atlas.sha256 !== "string" || !Number.isSafeInteger(p.atlas.bytes) || p.atlas.bytes < 0) {
       return { state: "corrupt" };
     }
   }
@@ -1916,7 +1938,7 @@ function createPetStore(opts) {
         try { rootNames = fsMod.readdirSync(root); } catch (e) { }
         if (rootNames) {
           for (let i = 0; i < rootNames.length; i++) {
-            if (rootNames[i].indexOf("index.json.tmp.") !== 0) continue;
+            if (rootNames[i].indexOf("index.json.tmp.") !== 0 && rootNames[i].indexOf("index.json.lock.tmp.") !== 0) continue;
             const full = petStorePath.join(root, rootNames[i]);
             try { if (fsMod.statSync(full).mtimeMs <= cut) petStoreRmPath(fsMod, full); } catch (e) { }
           }
@@ -2096,6 +2118,45 @@ function petCfgSleepSync(ms) {
   try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch (e) { }
 }
 
+let petCfgLockSeq = 0;
+function petCfgMakeMarker(ns, ts) {
+  petCfgLockSeq = (petCfgLockSeq + 1) % 1e9;
+  return JSON.stringify({ pid: process.pid, ts: ts, seq: petCfgLockSeq, ns: ns });
+}
+function petCfgMakeTmp(base, ts) {
+  petCfgLockSeq = (petCfgLockSeq + 1) % 1e9;
+  return base + ".tmp." + process.pid + "." + ts + "." + petCfgLockSeq;
+}
+
+
+
+
+function petCfgSleepAsync(ms) {
+  return new Promise(function (resolve) { setTimeout(resolve, ms); });
+}
+
+ 
+function petCfgReplaceFileAsync(fsMod, from, to) {
+  petStoreSyncFile(fsMod, from);
+  let i = 0;
+  function attempt() {
+    let last = null;
+    try { fsMod.renameSync(from, to); return Promise.resolve(); } catch (e) { last = e; }
+    if (last && last.code !== "EPERM" && last.code !== "EBUSY" && last.code !== "EACCES") {
+      try { fsMod.unlinkSync(from); } catch (e2) { }
+      return Promise.reject(petErr("io_error", (last && last.message) || "replace"));
+    }
+    if (i >= PET_CFG_REPLACE_RETRIES - 1) {
+      try { fsMod.unlinkSync(from); } catch (e3) { }
+      return Promise.reject(petErr("io_error", (last && last.message) || "replace"));
+    }
+    const waitMs = 50 + i * 25;
+    i++;
+    return petCfgSleepAsync(waitMs).then(attempt);
+  }
+  return attempt();
+}
+
  
 function petCfgReplaceFile(fsMod, from, to) {
   petStoreSyncFile(fsMod, from);   
@@ -2138,17 +2199,60 @@ function petCfgAcquireLock(fsMod, lockPath, marker) {
         }
       }
       if (stale) {
+        const tmp = petCfgMakeTmp(lockPath, Date.now());
         try {
-          const tmp = lockPath + ".tmp." + process.pid;
           fsMod.writeFileSync(tmp, marker);
           fsMod.renameSync(tmp, lockPath);
           if (fsMod.readFileSync(lockPath, "utf8") === marker) return lockPath;
-        } catch (e4) { }
+        } catch (e4) {
+          try { fsMod.unlinkSync(tmp); } catch (e5) { }
+        }
       }
     }
     petCfgSleepSync(PET_CFG_LOCK_TICK_MS);
   }
   throw petErr("busy", "pet config lock");
+}
+
+function petCfgAcquireLockAsync(fsMod, lockPath, marker) {
+  let i = 0;
+  function tryOnce() {
+    try {
+      const fd = fsMod.openSync(lockPath, "wx");
+      try { fsMod.writeFileSync(fd, marker); } finally { fsMod.closeSync(fd); }
+      return Promise.resolve(lockPath);
+    } catch (e) {
+      if (!e || e.code !== "EEXIST") return Promise.reject(petErr("io_error", (e && e.message) || "lock"));
+      let stale = false;
+      let age = NaN;
+      try { age = Date.now() - fsMod.statSync(lockPath).mtimeMs; } catch (e3) { }
+      if (Number.isFinite(age)) {
+        let owner = null, parsed = false;
+        try { owner = JSON.parse(fsMod.readFileSync(lockPath, "utf8")); parsed = !!(owner && typeof owner === "object"); } catch (e3) { }
+        if (!parsed) stale = age > PET_CFG_LOCK_STALE_MS;
+        else {
+          let alive = true;
+          if (typeof process.kill === "function" && Number.isFinite(owner.pid)) {
+            try { process.kill(owner.pid, 0); alive = true; } catch (e2) { alive = !!e2 && e2.code === "EPERM"; }
+          }
+          stale = !alive || age > PET_CFG_LOCK_STALE_MS;
+        }
+      }
+      if (stale) {
+        const tmp = petCfgMakeTmp(lockPath, Date.now());
+        try {
+          fsMod.writeFileSync(tmp, marker);
+          fsMod.renameSync(tmp, lockPath);
+          if (fsMod.readFileSync(lockPath, "utf8") === marker) return Promise.resolve(lockPath);
+        } catch (e4) {
+          try { fsMod.unlinkSync(tmp); } catch (e5) { }
+        }
+      }
+    }
+    if (++i >= PET_CFG_LOCK_TRIES) return Promise.reject(petErr("busy", "pet config lock"));
+    return petCfgSleepAsync(PET_CFG_LOCK_TICK_MS).then(tryOnce);
+  }
+  return tryOnce();
 }
 
 function petCfgReleaseLock(fsMod, lockPath, marker) {
@@ -2232,32 +2336,28 @@ function createPetConfig(opts) {
     try {
       valid = petConfigValidatePatch(patch);   
     } catch (e) { return Promise.reject(e); }
-    return new Promise(function (resolve, reject) {
-      const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: PET_CFG_NS });
-      let lockPath;
-      try {
-        lockPath = petCfgAcquireLock(fsMod, petCfgPath.join(root, "config.json.lock"), marker);
-      } catch (e) { reject(e); return; }
-      try {
-        let cur = readState();
-        if (cur === null) cur = { state: "ok", revision: 0, config: petConfigDefaults() };   
-        if (cur.state === "corrupt") throw petErr("corrupt", "config.json");
-        if (cur.state === "unsupported-schema") throw petErr("unsupported_schema", "config.json");
-        const base = cur.config || petConfigDefaults();
-        if (base.revision !== expectedRevision) throw petErr("conflict", "revision");
-        const merged = Object.assign({}, base, valid);
-        merged.schemaVersion = 1;
-        merged.revision = base.revision + 1;
-        const file = petCfgPath.join(root, "config.json");
-        const tmp = file + ".tmp." + process.pid + "." + now();
-        fsMod.writeFileSync(tmp, JSON.stringify(merged, null, 2) + "\n", "utf8");
-        petCfgReplaceFile(fsMod, tmp, file);
-        resolve({ ok: true, revision: merged.revision, config: merged });
-      } catch (e) {
-        reject(e);
-      } finally {
-        petCfgReleaseLock(fsMod, petCfgPath.join(root, "config.json.lock"), marker);
-      }
+    const marker = petCfgMakeMarker(PET_CFG_NS, now());
+    const lockFile = petCfgPath.join(root, "config.json.lock");
+    let acquired = false;
+    return petCfgAcquireLockAsync(fsMod, lockFile, marker).then(function () {
+      acquired = true;
+      let cur = readState();
+      if (cur === null) cur = { state: "ok", revision: 0, config: petConfigDefaults() };
+      if (cur.state === "corrupt") throw petErr("corrupt", "config.json");
+      if (cur.state === "unsupported-schema") throw petErr("unsupported_schema", "config.json");
+      const base = cur.config || petConfigDefaults();
+      if (base.revision !== expectedRevision) throw petErr("conflict", "revision");
+      const merged = Object.assign({}, base, valid);
+      merged.schemaVersion = 1;
+      merged.revision = base.revision + 1;
+      const file = petCfgPath.join(root, "config.json");
+      const tmp = petCfgMakeTmp(file, now());
+      fsMod.writeFileSync(tmp, JSON.stringify(merged, null, 2) + "\n", "utf8");
+      return petCfgReplaceFileAsync(fsMod, tmp, file).then(function () {
+        return { ok: true, revision: merged.revision, config: merged };
+      });
+    }).finally(function () {
+      if (acquired) petCfgReleaseLock(fsMod, lockFile, marker);
     });
   }
 
@@ -3117,15 +3217,16 @@ function createPetLibrary(deps) {
     st.removedKeys = removed;
     try {
       const f = petBuiltinStateFile();
+      const tmp = f + ".tmp." + process.pid + "." + Date.now();
       petFs.mkdirSync(petPath.dirname(f), { recursive: true });
-      petFs.writeFileSync(f + ".tmp", JSON.stringify(st, null, 2) + "\n", "utf8");
-      petStoreSyncFile(petFs, f + ".tmp");   
+      petFs.writeFileSync(tmp, JSON.stringify(st, null, 2) + "\n", "utf8");
+      petStoreSyncFile(petFs, tmp);   
       let done = false, last = null;   
       for (let i = 0; i < 10 && !done; i++) {
-        try { petFs.renameSync(f + ".tmp", f); done = true; }
+        try { petFs.renameSync(tmp, f); done = true; }
         catch (eR) { last = eR; petStoreSleepSync(50 + i * 25); }
       }
-      if (!done) throw last || new Error("rename failed");
+      if (!done) { try { petFs.unlinkSync(tmp); } catch (eU) { } throw last || new Error("rename failed"); }
     } catch (e) { log("pet builtin state write failed:", (e && e.message) || e); }
   }
   function seedBuiltinPackage() {
@@ -3329,7 +3430,6 @@ function petLibRendererDecoder(wc, timeoutMs) {
       if (!wc || typeof wc.executeJavaScript !== "function" || (typeof wc.isDestroyed === "function" && wc.isDestroyed())) return Promise.reject(new Error("no renderer"));
       if (!Buffer.isBuffer(buf)) return Promise.reject(new Error("bad buffer"));
       const b64 = buf.toString("base64");
-      if (!/^[A-Za-z0-9+/=]*$/.test(b64)) return Promise.reject(new Error("bad b64"));
       const m = mime === "image/webp" ? "image/webp" : mime === "image/png" ? "image/png" : null;
       if (!m) return Promise.reject(new Error("bad mime"));
       const js = "(function(){var s=atob(" + JSON.stringify(b64) + ");var u=new Uint8Array(s.length);for(var i=0;i<s.length;i++)u[i]=s.charCodeAt(i);" +
@@ -3536,7 +3636,22 @@ function createPetLibraryDefault(opts) {
     
 
     if (typeof pc4WeatherService !== "undefined" && pc4WeatherService && typeof pc4WeatherService.setPersistCity === "function") {
-      pc4WeatherService.setPersistCity(function (cityOrNull) { return pc4StoreShared.setWeatherCity(cityOrNull); });
+      const storeRef = pc4StoreShared;
+      pc4WeatherService.setPersistCity(function (cityOrNull) {
+        if (!storeRef || pc4StoreShared !== storeRef) return Promise.resolve({ ok: false, error: "disposed" });
+        return storeRef.setWeatherCity(cityOrNull).then(function (out) {
+          if (pc4StoreShared === storeRef && out && out.ok === true && typeof broadcast === "function") {
+            try {
+              broadcast({
+                protocol: PC4_PROTOCOL,
+                kind: "pc4-evt",
+                event: { type: "config.changed", revision: out.revision, changedPaths: ["environment.weather.city"] },
+              });
+            } catch (eB) { }
+          }
+          return out;
+        });
+      });
     }
     return pc4Coord;
   };
@@ -3553,10 +3668,15 @@ function createPetLibraryDefault(opts) {
   };
   const pc4RawDispose = lib.disposeAll;
   lib.disposeAll = function () {
+    if (typeof pc4WeatherService !== "undefined" && pc4WeatherService) {
+      if (typeof pc4WeatherService.setPersistCity === "function") { try { pc4WeatherService.setPersistCity(null); } catch (e) { } }
+      if (typeof pc4WeatherService.dispose === "function") { try { pc4WeatherService.dispose(); } catch (e) { } }
+    }
     if (pc4Coord && typeof pc4Coord.dispose === "function") { try { pc4Coord.dispose(); } catch (e) { } }
     pc4Coord = null;
     if (pc4ChatService && typeof pc4ChatService.dispose === "function") { try { pc4ChatService.dispose(); } catch (e) { } }
     pc4ChatService = null;
+    pc4StoreShared = null;
     return pc4RawDispose();
   };
    
@@ -4112,6 +4232,7 @@ function pc4CreateStore(opts) {
   const markerPath = petCfgPath.join(root, PC4_MARKER_FILE);
   let lastBackupKey = null;   
   let v1BackupDone = false;   
+  let readCache = null;       
 
   function fail(code, detail) { throw petErr(code, detail); }
   function storeErr(e) {
@@ -4129,11 +4250,29 @@ function pc4CreateStore(opts) {
     } catch (e) { log("pet companion sidecar backup failed:", e && e.message); }
   }
 
-   
+  
+
+  function writeTmp(file, text) {
+    if (file === filePath) readCache = null;
+    const tmp = petCfgMakeTmp(file, now());
+    try {
+      fsMod.writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
+    } catch (e) {
+      try { fsMod.unlinkSync(tmp); } catch (e2) { }   
+      throw e;
+    }
+    return tmp;
+  }
+
   function writeAtomic(file, text) {
-    const tmp = file + ".tmp." + process.pid + "." + now();
-    fsMod.writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
-    petCfgReplaceFile(fsMod, tmp, file);
+    petCfgReplaceFile(fsMod, writeTmp(file, text), file);
+    if (file === filePath) readCache = null;
+  }
+
+  function writeAtomicAsync(file, text) {
+    return petCfgReplaceFileAsync(fsMod, writeTmp(file, text), file).then(function () {
+      if (file === filePath) readCache = null;
+    });
   }
 
   
@@ -4147,6 +4286,11 @@ function pc4CreateStore(opts) {
     }
     if (!st.isFile()) fail("corrupt", "not a regular file");
     if (st.size > PC4_STORE_MAX_BYTES) fail("corrupt", "sidecar too large");
+    const modeBad = process.platform !== "win32" && typeof st.mode === "number" && (st.mode & 0o077);
+    const cKey = (st.ino || 0) + ":" + st.size + ":" + (st.mtimeMs || 0) + ":" + (st.ctimeMs || 0) + ":" + ((st.mode || 0) & 0o777);
+    if (!modeBad && readCache && readCache.key === cKey) {
+      return { revision: readCache.revision, doc: JSON.parse(readCache.docJson) };
+    }
     let text;
     try { text = fsMod.readFileSync(filePath, "utf8"); } catch (e) { fail("io_error", (e && e.message) || "read companion sidecar"); }
     if (process.platform !== "win32" && typeof st.mode === "number" && (st.mode & 0o077)) {
@@ -4165,6 +4309,7 @@ function pc4CreateStore(opts) {
         !Object.prototype.hasOwnProperty.call(doc.environment.weather, "enabled")) {
       doc.environment.weather.enabled = false;
     }
+    readCache = { key: cKey, revision: doc.revision, docJson: JSON.stringify(doc) };
     return { revision: doc.revision, doc: doc };
   }
 
@@ -4252,6 +4397,14 @@ function pc4CreateStore(opts) {
 
   function migrateIfNeededLocked() {
     if (markerRead()) return null;
+    try {
+      const v1St = fsMod.statSync(v1Path);
+      if (!v1St.isFile()) return null;
+      if (v1St.size > PC4_STORE_MAX_BYTES) {
+        markerWrite({ ns: PC4_STORE_NS, v: 1, migrated: false, reason: "v1_too_large", ts: now() });
+        return null;
+      }
+    } catch (e) { return null; }
     let text;
     try { text = fsMod.readFileSync(v1Path, "utf8"); } catch (e) { return null; }
     if (text.length > PC4_STORE_MAX_BYTES) {
@@ -4306,45 +4459,46 @@ function pc4CreateStore(opts) {
 
 
   function set(expectedRevision, patch) {
-    return new Promise(function (resolve) {
-      try {
-        if (typeof expectedRevision !== "number" || !Number.isInteger(expectedRevision) || expectedRevision < 0) {
-          resolve({ ok: false, error: "invalid", path: "expectedRevision" });
-          return;
-        }
-        const norm = pc4NormalizePatch(patch);
-        if (!norm.ok) {
-          resolve({ ok: false, error: "invalid", path: norm.path, invalidKeys: norm.invalidKeys, reason: norm.reason });
-          return;
-        }
-        petCfgEnsureRoot(fsMod, root);
-        const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: PC4_STORE_NS });
-        const lockPath = petCfgAcquireLock(fsMod, filePath + ".lock", marker);
-        try {
-          let cur;
-          try { cur = readDoc(); } catch (e) { resolve(storeErr(e)); return; }
-          let base, baseRev;
-          if (cur !== null) {
-            base = cur.doc;
-            baseRev = cur.revision;
-          } else {
-            const migrated = migrateIfNeededLocked();
-            base = migrated || pc4Defaults();
-            baseRev = 0;
-          }
-          if (baseRev !== expectedRevision) {
-            resolve({ ok: false, error: "revision_conflict", revision: baseRev, doc: base });
-            return;
-          }
-          const merged = pc4ApplyPatch(base, norm.patch);
-          merged.schemaVersion = PC4_SCHEMA_VERSION;
-          merged.revision = baseRev + 1;
-          const chk = pc4ValidateDoc(merged);
-          if (!chk.ok) { resolve({ ok: false, error: "invalid", path: chk.path }); return; }
-          writeAtomic(filePath, JSON.stringify(merged, null, 2) + "\n");
-          resolve({ ok: true, revision: merged.revision, doc: merged });
-        } finally { petCfgReleaseLock(fsMod, filePath + ".lock", marker); }
-      } catch (e) { resolve(storeErr(e)); }
+    if (typeof expectedRevision !== "number" || !Number.isInteger(expectedRevision) || expectedRevision < 0) {
+      return Promise.resolve({ ok: false, error: "invalid", path: "expectedRevision" });
+    }
+    let norm;
+    try { norm = pc4NormalizePatch(patch); } catch (eN) { return Promise.resolve({ ok: false, error: "invalid", path: "patch" }); }   
+    if (!norm.ok) {
+      return Promise.resolve({ ok: false, error: "invalid", path: norm.path, invalidKeys: norm.invalidKeys, reason: norm.reason });
+    }
+    try { petCfgEnsureRoot(fsMod, root); } catch (e0) { return Promise.resolve(storeErr(e0)); }
+    const marker = petCfgMakeMarker(PC4_STORE_NS, now());
+    const lockFile = filePath + ".lock";
+    let acquired = false;
+    return petCfgAcquireLockAsync(fsMod, lockFile, marker).then(function () {
+      acquired = true;
+      let cur;
+      cur = readDoc();
+      let base, baseRev;
+      if (cur !== null) {
+        base = cur.doc;
+        baseRev = cur.revision;
+      } else {
+        const migrated = migrateIfNeededLocked();
+        base = migrated || pc4Defaults();
+        baseRev = 0;
+      }
+      if (baseRev !== expectedRevision) {
+        return { ok: false, error: "revision_conflict", revision: baseRev, doc: base };
+      }
+      const merged = pc4ApplyPatch(base, norm.patch);
+      merged.schemaVersion = PC4_SCHEMA_VERSION;
+      merged.revision = baseRev + 1;
+      const chk = pc4ValidateDoc(merged);
+      if (!chk.ok) return { ok: false, error: "invalid", path: chk.path };
+      return writeAtomicAsync(filePath, JSON.stringify(merged, null, 2) + "\n").then(function () {
+        return { ok: true, revision: merged.revision, doc: merged };
+      });
+    }).finally(function () {
+      if (acquired) petCfgReleaseLock(fsMod, lockFile, marker);
+    }).catch(function (e) {
+      return storeErr(e);
     });
   }
 
@@ -4361,41 +4515,41 @@ function pc4CreateStore(opts) {
 
 
   function setWeatherCity(city) {
-    return new Promise(function (resolve) {
-      try {
-        if (city !== null && !pc4CheckValue(PC4_T_WEATHER_CITY, city)) {
-          resolve({ ok: false, error: "invalid", path: "environment.weather.city" });
-          return;
-        }
-        petCfgEnsureRoot(fsMod, root);
-        const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: PC4_STORE_NS });
-        const lockPath = petCfgAcquireLock(fsMod, filePath + ".lock", marker);
-        try {
-          let cur;
-          try { cur = readDoc(); } catch (e) { resolve(storeErr(e)); return; }
-          let base, baseRev;
-          if (cur !== null) {
-            base = cur.doc;
-            baseRev = cur.revision;
-          } else {
-            const migrated = migrateIfNeededLocked();
-            base = migrated || pc4Defaults();
-            baseRev = 0;
-          }
-          if (!pc4IsPlainObject(base.environment) || !pc4IsPlainObject(base.environment.weather)) {
-            resolve({ ok: false, error: "invalid", path: "environment.weather" });
-            return;
-          }
-          const merged = JSON.parse(JSON.stringify(base));
-          merged.environment.weather.city = city === null ? null : JSON.parse(JSON.stringify(city));
-          merged.schemaVersion = PC4_SCHEMA_VERSION;
-          merged.revision = baseRev + 1;
-          const chk = pc4ValidateDoc(merged);
-          if (!chk.ok) { resolve({ ok: false, error: "invalid", path: chk.path }); return; }
-          writeAtomic(filePath, JSON.stringify(merged, null, 2) + "\n");
-          resolve({ ok: true, revision: merged.revision, doc: merged });
-        } finally { petCfgReleaseLock(fsMod, filePath + ".lock", marker); }
-      } catch (e) { resolve(storeErr(e)); }
+    if (city !== null && !pc4CheckValue(PC4_T_WEATHER_CITY, city)) {
+      return Promise.resolve({ ok: false, error: "invalid", path: "environment.weather.city" });
+    }
+    try { petCfgEnsureRoot(fsMod, root); } catch (e0) { return Promise.resolve(storeErr(e0)); }
+    const marker = petCfgMakeMarker(PC4_STORE_NS, now());
+    const lockFile = filePath + ".lock";
+    let acquired = false;
+    return petCfgAcquireLockAsync(fsMod, lockFile, marker).then(function () {
+      acquired = true;
+      const cur = readDoc();
+      let base, baseRev;
+      if (cur !== null) {
+        base = cur.doc;
+        baseRev = cur.revision;
+      } else {
+        const migrated = migrateIfNeededLocked();
+        base = migrated || pc4Defaults();
+        baseRev = 0;
+      }
+      if (!pc4IsPlainObject(base.environment) || !pc4IsPlainObject(base.environment.weather)) {
+        return { ok: false, error: "invalid", path: "environment.weather" };
+      }
+      const merged = JSON.parse(JSON.stringify(base));
+      merged.environment.weather.city = city === null ? null : JSON.parse(JSON.stringify(city));
+      merged.schemaVersion = PC4_SCHEMA_VERSION;
+      merged.revision = baseRev + 1;
+      const chk = pc4ValidateDoc(merged);
+      if (!chk.ok) return { ok: false, error: "invalid", path: chk.path };
+      return writeAtomicAsync(filePath, JSON.stringify(merged, null, 2) + "\n").then(function () {
+        return { ok: true, revision: merged.revision, doc: merged };
+      });
+    }).finally(function () {
+      if (acquired) petCfgReleaseLock(fsMod, lockFile, marker);
+    }).catch(function (e) {
+      return storeErr(e);
     });
   }
 
@@ -4462,6 +4616,7 @@ const PC4_LEASES_MAX = 8;
 const PC4_ACKED_MAX = 64;                 
 const PC4_MIRROR_MAX = 256;               
 const PC4_RECENT_MAX = 1024;              
+const PC4_NIGHT_TOMB_MAX = 16;             
 
 
 const PC4_GRANT_KINDS = ["work", "idle", "greeting", "terminal", "care", "sedentary", "stalled",
@@ -4535,6 +4690,7 @@ function pc4CreateCoordinator(deps) {
   const goalMirror = new Map();    
   const recentKeys = new Map();    
   let nightUsedKey = null;         
+  const nightTomb = new Map();     
   let disposed = false;
 
   for (let i = 0; i < PC4_GRANT_KINDS.length; i++) {
@@ -4568,12 +4724,14 @@ function pc4CreateCoordinator(deps) {
       if (lease.expiresAt < t) {
         const cd = kindCd[PC4_CD_BASE[lease.kind]] || null || null;
         if (cd) cd.lockUntil = t + PC4_GRANT_TTL_MS + kindMinCooldown(lease.kind);
+        if (lease.nightKey) nightTomb.set(gid, lease.nightKey);   
         leases.delete(gid);
         if (typeof log === "function") log("pet pc4 lease lost-ack:", lease.kind);
       }
     });
     mapTrim(acked, PC4_ACKED_MAX);
     mapTrim(recentKeys, PC4_RECENT_MAX);
+    mapTrim(nightTomb, PC4_NIGHT_TOMB_MAX);
     mapTrim(taskPhase, PC4_MIRROR_MAX);
     mapTrim(goalMirror, PC4_MIRROR_MAX);
     mapTrim(sleepIntents, 64);
@@ -4686,11 +4844,12 @@ function pc4CreateCoordinator(deps) {
     
 
     const night = nightAt(t) || frozenNightAt(t);
+    let nightKey = null;
     if (night) {
       const lateOk = kind === "lateNight" && snap && snap.doc && pc4IsPlainObject(snap.doc.care) && snap.doc.care.lateNight === true;
       if (!lateOk) return denyGrant(reply, "dnd");
       if (nightUsedKey === night.key) return denyGrant(reply, "night_used");
-      nightUsedKey = night.key;   
+      nightKey = night.key;   
     }
      
     const cd = kindCd[PC4_CD_BASE[kind]] || null;
@@ -4703,6 +4862,7 @@ function pc4CreateCoordinator(deps) {
       kind: kind, windowKey: req.windowKey, focusGeneration: req.focusGeneration,
       actorKey: req.actorKey, sid: typeof req.sid === "string" ? req.sid : null,
       turnId: typeof req.turnId === "string" ? req.turnId : null,
+      nightKey: nightKey,
       expiresAt: t + PC4_GRANT_TTL_MS,
     };
     leases.set(grantId, lease);
@@ -4723,27 +4883,46 @@ function pc4CreateCoordinator(deps) {
 
   function handleAck(req, wc, reply) {
     const t = now();
-    sweep(t);
     const gid = req.grantId;
     if (typeof gid !== "string" || !gid) { reply(pc4Rep({ ok: false, error: "invalid" })); return; }
-    if (acked.has(gid)) { reply(pc4Rep({ ok: true, duplicate: true })); return; }   
+    if (acked.has(gid)) { sweep(t); reply(pc4Rep({ ok: true, duplicate: true })); return; }   
     const lease = leases.get(gid);
-    if (!lease) { reply(pc4Rep({ ok: false, error: "not_found" })); return; }
+    if (!lease) {
+      
+
+      const tomb = nightTomb.get(gid);
+      if (tomb) {
+        
+        if (req.result === "displayed" || req.result === "dropped") nightTomb.delete(gid);
+        
+        const night = nightAt(t) || frozenNightAt(t);
+        if (req.result === "displayed" && night && night.key === tomb) nightUsedKey = tomb;
+      }
+      sweep(t);
+      reply(pc4Rep({ ok: false, error: "not_found" }));
+      return;
+    }
     if (lease.expiresAt < t) {
        
       bookConservativeLock(lease.kind, t);
+       
+      if (req.result === "displayed" && lease.nightKey) nightUsedKey = lease.nightKey;
       leases.delete(gid);
+      sweep(t);
       reply(pc4Rep({ ok: false, error: "expired" }));
       return;
     }
+    sweep(t);
     if (req.result === "displayed") {
        
       if (req.focusGeneration !== undefined && req.focusGeneration !== lease.focusGeneration) {
         bookConservativeLock(lease.kind, t);
+        if (lease.nightKey) nightUsedKey = lease.nightKey;   
         leases.delete(gid);
         reply(pc4Rep({ ok: false, error: "focus_stale" }));
         return;
       }
+      if (lease.nightKey) nightUsedKey = lease.nightKey;
       bookDisplay(lease.kind, t);
     } else if (req.result === "dropped") {
       bookConservativeLock(lease.kind, t);
@@ -4819,6 +4998,10 @@ function pc4CreateCoordinator(deps) {
         reply(pc4Rep({ ok: false, error: "invalid" }));
         return;
       }
+      if (ev.focusGeneration < lastFocus.focusGeneration && ev.windowKey === lastFocus.windowKey) {
+        reply(pc4Rep({ ok: true, focusGeneration: lastFocus.focusGeneration, ignored: "stale_generation" }));
+        return;
+      }
       lastFocus.windowKey = ev.windowKey;
       lastFocus.focusGeneration = ev.focusGeneration;
       lastFocus.focused = ev.focused === true;
@@ -4831,7 +5014,9 @@ function pc4CreateCoordinator(deps) {
       const keys = Array.isArray(ev.keys) ? ev.keys.filter(function (k) { return pc4PetKeyValid(k) && !pc4DangerKey(k); }) : [];
       if (keys.length > 16) keys.length = 16;
       roster.keys = keys;
-      roster.primaryKey = ev.primaryKey !== undefined && pc4PetKeyValid(ev.primaryKey) ? ev.primaryKey : (keys.length ? keys[0] : null);
+      roster.primaryKey = ev.primaryKey === null
+        ? null
+        : (ev.primaryKey !== undefined && pc4PetKeyValid(ev.primaryKey) ? ev.primaryKey : (keys.length ? keys[0] : null));
       roster.stageGeneration = typeof ev.stageGeneration === "number" && Number.isInteger(ev.stageGeneration) && ev.stageGeneration > 0 ? ev.stageGeneration : roster.stageGeneration + 1;
       roster.at = t;
       reply(pc4Rep({ ok: true, roster: { keys: roster.keys, primaryKey: roster.primaryKey, stageGeneration: roster.stageGeneration } }));
@@ -4864,7 +5049,7 @@ function pc4CreateCoordinator(deps) {
       return;
     }
     if (ev.type === "submitted.meta") {
-      const key = "sub:" + (typeof ev.sid === "string" ? ev.sid : "") + ":" + (typeof ev.turnId === "string" ? ev.turnId : "") + ":" + (typeof ev.messageId === "string" ? ev.messageId : "");
+      const key = "sub:" + (typeof ev.sid === "string" ? ev.sid.slice(0, 120) : "") + ":" + (typeof ev.turnId === "string" ? ev.turnId.slice(0, 120) : "") + ":" + (typeof ev.messageId === "string" ? ev.messageId.slice(0, 120) : "");
       if (recentKeys.has(key)) { reply(pc4Rep({ ok: true, dup: true })); return; }
       recentKeys.set(key, t);
       reply(pc4Rep({ ok: true }));
@@ -4872,7 +5057,7 @@ function pc4CreateCoordinator(deps) {
     }
      
     const tid = typeof ev.terminalKind === "string" ? ev.terminalKind.slice(0, 32) : "";
-    const key = "term:" + (typeof ev.sid === "string" ? ev.sid : "") + ":" + (typeof ev.turnId === "string" ? ev.turnId : "") + ":" + tid + (ev.goalId ? ":" + ev.goalId : "");
+    const key = "term:" + (typeof ev.sid === "string" ? ev.sid.slice(0, 120) : "") + ":" + (typeof ev.turnId === "string" ? ev.turnId.slice(0, 120) : "") + ":" + tid + (ev.goalId ? ":" + String(ev.goalId).slice(0, 120) : "");
     if (recentKeys.has(key)) { reply(pc4Rep({ ok: true, dup: true })); return; }
     recentKeys.set(key, t);
     if (ev.isWholeGoal !== true) {
@@ -4906,7 +5091,7 @@ function pc4CreateCoordinator(deps) {
       const cur = store.get();
       reply(pc4Rep({
         ok: true, revision: cur.revision, appSessionId: appSessionId(),
-        doc: store.rendererView(),   
+        doc: pc4SanitizeForRenderer(cur.doc),   
         caps: pc4Caps({ focusTracked: !!focusWindow }),
       }));
     } catch (e) {
@@ -5031,6 +5216,7 @@ function pc4CreateCoordinator(deps) {
     taskPhase.clear();
     goalMirror.clear();
     recentKeys.clear();
+    nightTomb.clear();
     paused = false;
   }
 
@@ -5042,6 +5228,7 @@ function pc4CreateCoordinator(deps) {
       leases: leases,
       acked: acked,
       kindCd: kindCd,
+      nightTomb: nightTomb,
       state: function () {
         return {
           appSessionId: appSessionId(), paused: paused, lastGlobalDisplayAt: lastGlobalDisplayAt,
@@ -5166,13 +5353,14 @@ function petNotifyQuotaEpoch(src) {
 function petNotifyCreate(ctx) {
   var deps = (ctx && typeof ctx === "object" && ctx.deps && typeof ctx.deps === "object") ? ctx.deps : {};
   var push = ctx && typeof ctx.push === "function" ? ctx.push : null;
+  var broadcastAll = ctx && typeof ctx.broadcast === "function" ? ctx.broadcast : null;
   var log = ctx && typeof ctx.log === "function" ? ctx.log : function () { };
   var st = {
     disposed: false, gen: 0, inFlight: false,
     turnRowid: 0, goalTs: 0,
     focusHintAt: 0,          
     lastQueryAt: 0,
-    goalStatus: {},          
+    goalStatus: Object.create(null),          
     waiting: null,           
     resolvedKeys: [],        
     dedup: petNotifyDedupCreate({
@@ -5269,10 +5457,14 @@ function petNotifyCreate(ctx) {
   }
 
   function broadcast(type, category, reason) {
-    if (!push) return;
+    if (!broadcastAll && !push) return;
     var ev = { type: type, category: category };
     if (reason) ev.reason = reason;
-    try { push(null, { protocol: PET_NOTIFY_PROTOCOL, kind: "notify", event: ev, at: nowMs() }); } catch (e) { }
+    var frame = { protocol: PET_NOTIFY_PROTOCOL, kind: "notify", event: ev, at: nowMs() };
+    try {
+      if (broadcastAll) broadcastAll(frame);
+      else push(null, frame);
+    } catch (e) { }
   }
 
   
@@ -5354,7 +5546,7 @@ function petNotifyCreate(ctx) {
     var cfg = notifCfg();   
     var goals = data && Array.isArray(data.goals) ? data.goals : [];
     var turns = data && Array.isArray(data.turns) ? data.turns : [];
-    var activeGoal = {};
+    var activeGoal = Object.create(null);
     var newGoalTs = st.goalTs;
     for (var g = 0; g < goals.length; g++) {
       var gr = goals[g];
@@ -5395,7 +5587,8 @@ function petNotifyCreate(ctx) {
         : (typeof r.started_at === "number" && isFinite(r.started_at) && r.started_at > 0 ? r.started_at : 0);
       if (finishedAt && finishedAt <= st.focusHintAt) continue;   
       if (status2 === "completed") {
-        if (activeGoal[sid2]) continue;                   
+        var gs = Object.prototype.hasOwnProperty.call(st.goalStatus, sid2) ? st.goalStatus[sid2] : null;
+        if (activeGoal[sid2] || (gs && (gs.status === "active" || gs.status === "verifying"))) continue;   
         emit("completion", sid2 + ":" + tid + ":completion");
       } else if (status2 === "error") {
         emit("error", sid2 + ":" + tid + ":error");
@@ -6252,6 +6445,11 @@ function pc4CreateWeatherService(deps) {
   function actionRefresh(reqId, req) {
     syncAuth(req);
     if (req.mode === "auto") {
+      if (req.consent !== true) {
+        autoOn = false;
+        stopAuto();
+        return Promise.resolve(errResult(reqId, "consent_required", null, null));
+      }
       autoOn = req.auto === true;
       autoVisible = req.visible === true;
       rearm();
@@ -6862,7 +7060,7 @@ function pc4CreateChatService(deps) {
     }
 
      
-    const personaRaw = typeof req.persona === "string" ? req.persona.replace(PC4_CHAT_CONTROL_RE, "") : "";
+    const personaRaw = typeof req.persona === "string" ? req.persona.replace(new RegExp(PC4_CHAT_CONTROL_RE.source, "g"), "") : "";
     const persona = personaRaw ? (pc4ChatCodePoints(personaRaw) > PC4_CHAT_PERSONA_MAX ? Array.from(personaRaw).slice(0, PC4_CHAT_PERSONA_MAX).join("") : personaRaw) : "";
     const rounds = pc4ChatClampInt(req.historyRounds, 0, PC4_CHAT_ROUNDS_STORE_MAX, PC4_CHAT_ROUNDS_DEFAULT);
     const outputLimit = pc4ChatClampInt(req.outputLimit, PC4_CHAT_OUTPUT_MIN, PC4_CHAT_OUTPUT_MAX, PC4_CHAT_OUTPUT_DEFAULT);
@@ -7395,7 +7593,7 @@ const PET_ANIM_EXT_PETKEY = "local-glm-girl";
 
 
 var PC4_CORPUS_DATA = (function () {
-  var RAW = [["chat.cheer.001","chat","cheer","加油的话我只会一句：你最棒！","I only know one cheer: you're the best!",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["chat.cheer.002","chat","cheer","小旗子挥起来，为你打气！","Waving my little flag for you!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.cheer.003","chat","cheer","我懂的不多，但挺你这件事在行。","I don't know much, but backing you is my forte.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.cheer.004","chat","cheer","别慌，慢慢来，我全程陪同。","No panic. Slow pace, full escort from me.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["chat.cheer.005","chat","cheer","你能行的，我的直觉这样说。","You can do it. That's my gut talking.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["chat.cheer.006","chat","cheer","把困难想小一点，它就真的小了。","Think the problem small, and it shrinks a bit.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.cheer.007","chat","cheer","今天也值得一个赞，先赞为敬。","Today deserves a like. Here it comes.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["chat.greeting.001","chat","greeting","你好呀，我一直在呢。","Hello there. I've been right here.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",4],["chat.greeting.002","chat","greeting","嗨！你想找我说说话吗？","Hi! Want to have a little chat?",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["chat.greeting.003","chat","greeting","嗯嗯，我听着呢，你说。","Mm-hm, I'm listening. Go ahead.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["chat.greeting.004","chat","greeting","在的，随时为你待机。","At your service, always on standby.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.greeting.005","chat","greeting","嘿嘿，居然被你发现啦。","Heh. You actually found me.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.greeting.006","chat","greeting","小脑瓜上线，请讲请讲。","Little brain online. Speak up, speak up.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.greeting.007","chat","greeting","碰头成功，来击个掌吧。","Contact made. High five time!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.greeting.008","chat","greeting","哎呀，好巧，正发呆呢。","Oh, what timing. I was spacing out.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.greeting.009","chat","greeting","来啦？先给你挥挥手。","You're here? Waving at you first.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.night.001","chat","night","这么晚还没睡呀，我陪你。","Still up this late? I'll keep you company.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.night.002","chat","night","夜聊模式启动，声音调小。","Night chat mode on. Volume turned down.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.night.003","chat","night","困了就说，我立刻闭嘴保安静。","Tell me when you're sleepy—I'll hush right up.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.night.004","chat","night","月光免费，今晚多送你一点。","Moonlight is free. Extra portion for tonight.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["chat.night.005","chat","night","心里的话，说出来就轻了。","What weighs on the mind feels lighter when said.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.night.006","chat","night","不打字啦？那我守夜。","Done typing? Then I stand night watch.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["chat.night.007","chat","night","晚安预备，等你说我就说。","Goodnight on standby. Your call, then mine.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",2],["chat.question.001","chat","question","这个问题好大，我小小脑袋转不动啦。","Big question. My tiny brain can't spin it.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.question.002","chat","question","唔，我没太听懂，但听得认真。","Hmm, I didn't fully get it, but I listened hard.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.question.003","chat","question","超出我小电量的范围了，抱歉抱歉。","That exceeds my little battery. Sorry, sorry.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.question.004","chat","question","答案我还不会，陪你一起好奇。","No answer yet. Let's stay curious together.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.question.005","chat","question","我的资料库只装了可爱，别的没有。","My library only stocks cuteness. Nothing else.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["chat.question.006","chat","question","听起来好复杂，先给你递颗糖。","Sounds complicated. Have a candy first.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.question.007","chat","question","记下来啦，虽然不太明白。","Noted. Even though I barely get it.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.question.008","chat","question","要不换个我能懂的简单说法？","Could you try simpler words for me?",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["chat.question.009","chat","question","摇头又点头，这就是我的态度。","Head shake, then a nod. That's my stance.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",2],["chat.question.010","chat","question","嗯……让我想想，嗯……还在想。","Um… let me think… still thinking…",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["chat.question.011","chat","question","会的题不多，陪伴是满分。","Few answers known. Full marks for company.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.question.012","chat","question","转了三圈没转出答案，转晕了。","Spun three rounds, no answer. Now I'm dizzy.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3]];
+  var RAW = [["chat.cheer.001","chat","cheer","加油的话我只会一句：你最棒！","I only know one cheer: you're the best!",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["chat.cheer.002","chat","cheer","小旗子挥起来，为你打气！","Waving my little flag for you!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.cheer.003","chat","cheer","我懂的不多，但挺你这件事在行。","I don't know much, but backing you is my forte.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.cheer.004","chat","cheer","别慌，慢慢来，我全程陪同。","No panic. Slow pace, full escort from me.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["chat.cheer.005","chat","cheer","你能行的，我的直觉这样说。","You can do it. That's my gut talking.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["chat.cheer.006","chat","cheer","把困难想小一点，它就真的小了。","Think the problem small, and it shrinks a bit.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.cheer.007","chat","cheer","今天也值得一个赞，先赞为敬。","Today deserves a like. Here it comes.",["general"],["default","worker","tech","gentle","playful","calm"],"encouraging",3],["chat.cheer.008","chat","cheer","别慌，你写过的难关早就比今天多多了。","No panic—you've already cleared harder things than today.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.cheer.009","chat","cheer","小小一步也是推进，我在上面给你挥爪子加油。","Tiny steps still count. Waving a paw from up here for you.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.greeting.001","chat","greeting","你好呀，我一直在呢。","Hello there. I've been right here.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",4],["chat.greeting.002","chat","greeting","嗨！你想找我说说话吗？","Hi! Want to have a little chat?",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["chat.greeting.003","chat","greeting","嗯嗯，我听着呢，你说。","Mm-hm, I'm listening. Go ahead.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["chat.greeting.004","chat","greeting","在的，随时为你待机。","At your service, always on standby.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.greeting.005","chat","greeting","嘿嘿，居然被你发现啦。","Heh. You actually found me.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.greeting.006","chat","greeting","小脑瓜上线，请讲请讲。","Little brain online. Speak up, speak up.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.greeting.007","chat","greeting","碰头成功，来击个掌吧。","Contact made. High five time!",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.greeting.008","chat","greeting","哎呀，好巧，正发呆呢。","Oh, what timing. I was spacing out.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.greeting.009","chat","greeting","来啦？先给你挥挥手。","You're here? Waving at you first.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.night.001","chat","night","这么晚还没睡呀，我陪你。","Still up this late? I'll keep you company.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.night.002","chat","night","夜聊模式启动，声音调小。","Night chat mode on. Volume turned down.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.night.003","chat","night","困了就说，我立刻闭嘴保安静。","Tell me when you're sleepy—I'll hush right up.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.night.004","chat","night","月光免费，今晚多送你一点。","Moonlight is free. Extra portion for tonight.",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["chat.night.005","chat","night","心里的话，说出来就轻了。","What weighs on the mind feels lighter when said.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.night.006","chat","night","不打字啦？那我守夜。","Done typing? Then I stand night watch.",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["chat.night.007","chat","night","晚安预备，等你说我就说。","Goodnight on standby. Your call, then mine.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",2],["chat.question.001","chat","question","这个问题好大，我小小脑袋转不动啦。","Big question. My tiny brain can't spin it.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.question.002","chat","question","唔，我没太听懂，但听得认真。","Hmm, I didn't fully get it, but I listened hard.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.question.003","chat","question","超出我小电量的范围了，抱歉抱歉。","That exceeds my little battery. Sorry, sorry.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.question.004","chat","question","答案我还不会，陪你一起好奇。","No answer yet. Let's stay curious together.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.question.005","chat","question","我的资料库只装了可爱，别的没有。","My library only stocks cuteness. Nothing else.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",3],["chat.question.006","chat","question","听起来好复杂，先给你递颗糖。","Sounds complicated. Have a candy first.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3],["chat.question.007","chat","question","记下来啦，虽然不太明白。","Noted. Even though I barely get it.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.question.008","chat","question","要不换个我能懂的简单说法？","Could you try simpler words for me?",["general"],["default","worker","tech","gentle","playful","calm"],"neutral",3],["chat.question.009","chat","question","摇头又点头，这就是我的态度。","Head shake, then a nod. That's my stance.",["general"],["default","worker","tech","gentle","playful","calm"],"witty",2],["chat.question.010","chat","question","嗯……让我想想，嗯……还在想。","Um… let me think… still thinking…",["general"],["default","worker","tech","gentle","playful","calm"],"calm",3],["chat.question.011","chat","question","会的题不多，陪伴是满分。","Few answers known. Full marks for company.",["general"],["default","worker","tech","gentle","playful","calm"],"soft",3],["chat.question.012","chat","question","转了三圈没转出答案，转晕了。","Spun three rounds, no answer. Now I'm dizzy.",["general"],["default","worker","tech","gentle","playful","calm"],"playful",3]];
   function decode(row) {
     return {
       id: row[0],

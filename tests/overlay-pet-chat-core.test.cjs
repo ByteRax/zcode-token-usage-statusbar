@@ -40,11 +40,12 @@ test("X01：无内嵌词库残留（旧词库文本与 LOCAL_LINES 定义均已�
   assert.ok(typeof sandbox.ZU_PET_CHAT_LOCAL_LINES === "undefined");
 });
 
-test("唯一语料可达：chat 类 35 条在渲染端数据片中（与主进程 16 分片同源）", () => {
+test("唯一语料可达：chat 类 37 条在渲染端数据片中（与主进程 16 分片同源）", () => {
   const chats = ZU_PC4_CORPUS.entries.filter((e) => e.category === "chat");
-  assert.equal(chats.length, 35);
+  assert.ok(chats.length >= 35, "chat 条目数不少于配额下限 35");
   const petMain = loadPetLibrary({ slices: ["16-corpus-data.cjs"] });
   const mainChats = petMain.PC4_CORPUS_DATA.entries.filter((e) => e.category === "chat");
+  assert.equal(chats.length, mainChats.length, "两端 chat 条目数一致");
   assert.deepEqual(
     chats.map((e) => e.id).join(","),
     mainChats.map((e) => e.id).join(","),

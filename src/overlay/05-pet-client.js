@@ -608,6 +608,18 @@ var zuPetClient = (function () {
       notify("pc4-config", { revision: st.pc4Revision });
       return;
     }
+    if (msg.kind === "pc4-evt" && msg.event && msg.event.type === "config.changed") {
+      var rev = typeof msg.event.revision === "number" && isFinite(msg.event.revision) ? msg.event.revision : null;
+      if (rev !== null && rev !== st.pc4Revision && st.pc4InFlightRev !== rev) {
+        st.pc4InFlightRev = rev;
+        try {
+          pc4Get(function (r) {
+            if (st.pc4InFlightRev === rev) st.pc4InFlightRev = null;
+            if (r && r.ok === true) notify("pc4-config", { revision: st.pc4Revision });
+          });
+        } catch (e0) { st.pc4InFlightRev = null; }
+      }
+    }
     if (typeof msg.kind === "string" && msg.kind.indexOf("pc4-") === 0) { notify(msg.kind, msg); return; }
   }
 

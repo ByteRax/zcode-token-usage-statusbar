@@ -109,13 +109,14 @@ function petNotifyQuotaEpoch(src) {
 function petNotifyCreate(ctx) {
   var deps = (ctx && typeof ctx === "object" && ctx.deps && typeof ctx.deps === "object") ? ctx.deps : {};
   var push = ctx && typeof ctx.push === "function" ? ctx.push : null;
+  var broadcastAll = ctx && typeof ctx.broadcast === "function" ? ctx.broadcast : null;
   var log = ctx && typeof ctx.log === "function" ? ctx.log : function () { };
   var st = {
     disposed: false, gen: 0, inFlight: false,
     turnRowid: 0, goalTs: 0,
     focusHintAt: 0,          // 聚焦期发生过 DB 事件的时刻：期间的终态在下次查询按时间丢弃
     lastQueryAt: 0,
-    goalStatus: {},          // sid -> {status, timeUpdated}（上次见到的 goal 状态）
+    goalStatus: Object.create(null),          // sid -> {status, timeUpdated}（上次见到的 goal 状态）
     waiting: null,           // renderer 上报的在途 waiting {key, at}
     resolvedKeys: [],        // resolved 记录（有界；防 resolved 后立刻重复 open 的旧帧）
     dedup: petNotifyDedupCreate({
@@ -212,10 +213,14 @@ function petNotifyCreate(ctx) {
   }
 
   function broadcast(type, category, reason) {
-    if (!push) return;
+    if (!broadcastAll && !push) return;
     var ev = { type: type, category: category };
     if (reason) ev.reason = reason;
-    try { push(null, { protocol: PET_NOTIFY_PROTOCOL, kind: "notify", event: ev, at: nowMs() }); } catch (e) { }
+    var frame = { protocol: PET_NOTIFY_PROTOCOL, kind: "notify", event: ev, at: nowMs() };
+    try {
+      if (broadcastAll) broadcastAll(frame);
+      else push(null, frame);
+    } catch (e) { }
   }
 
   /* 创建并 .show()。返回 true = show() 未抛错（≠ OS 送达）；false = 失败（不重试）。
@@ -297,7 +302,7 @@ function petNotifyCreate(ctx) {
     var cfg = notifCfg();   // 查询期间配置可能变化：以通知时点的开关为准
     var goals = data && Array.isArray(data.goals) ? data.goals : [];
     var turns = data && Array.isArray(data.turns) ? data.turns : [];
-    var activeGoal = {};
+    var activeGoal = Object.create(null);
     var newGoalTs = st.goalTs;
     for (var g = 0; g < goals.length; g++) {
       var gr = goals[g];
@@ -338,7 +343,8 @@ function petNotifyCreate(ctx) {
         : (typeof r.started_at === "number" && isFinite(r.started_at) && r.started_at > 0 ? r.started_at : 0);
       if (finishedAt && finishedAt <= st.focusHintAt) continue;   // 聚焦期终态不补发（清醒后不补旧通知）
       if (status2 === "completed") {
-        if (activeGoal[sid2]) continue;                   // R01：goal 会话中间轮一律不发 completion
+        var gs = Object.prototype.hasOwnProperty.call(st.goalStatus, sid2) ? st.goalStatus[sid2] : null;
+        if (activeGoal[sid2] || (gs && (gs.status === "active" || gs.status === "verifying"))) continue;   // R01：goal 活跃会话中间轮一律不发 completion（含增量未返回的持久活跃态）
         emit("completion", sid2 + ":" + tid + ":completion");
       } else if (status2 === "error") {
         emit("error", sid2 + ":" + tid + ":error");

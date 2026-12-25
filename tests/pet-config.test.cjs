@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 
 const { loadPetLibrary } = require('./helpers/pet_load.cjs');
 const pet = loadPetLibrary({ slices: ['00-parse.cjs', '04-store.cjs', '05-config.cjs'] });
@@ -179,4 +180,95 @@ test('config: patch with inherited/prototype key names is invalid and leaves rev
   assert.equal(await codeOf(config.set(1, patch)), 'invalid');
   assert.equal(config.get().revision, 1, 'revision unchanged');
   assert.equal(config.get().config.radius, 300);
+});
+
+/* ---------- 写路径改异步锁（不再 Atomics.wait）：相对同步版必须保持的性质 ---------- */
+
+test('config: 异步锁——等待中对方释放则重试拿到；死 pid 的锁被接管；探活 EPERM 与新鲜坏锁都不抢；拿不到不写配置', async (t) => {
+  const root = makeTmp(t);
+  const config = pet.createPetConfig({ root });
+  assert.equal(config.get().state, 'ok');
+  const file = path.join(root, 'config.json');
+  const lock = file + '.lock';
+  const onDisk = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  // ① 等待中对方释放 → 重试后拿到（不是只试一次；活 pid 的锁不会被当成陈旧锁抢走）
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, ts: Date.now(), ns: 'other-owner' }));
+  const s0 = Date.now();
+  const pending = config.set(0, { radius: 240 });
+  setTimeout(() => { try { fs.unlinkSync(lock); } catch (e) { } }, 250);
+  const r1 = await pending;
+  assert.deepEqual([r1.ok, r1.revision], [true, 1], '等对方释放后拿到锁并写入');
+  assert.ok(Date.now() - s0 >= 200, '确实等了（锁在 250ms 后才释放），不是立刻接管');
+  assert.equal(fs.existsSync(lock), false, '用完释放');
+  assert.equal(onDisk().radius, 240);
+  // ② 死 pid 的锁 → 接管，不等重试耗尽
+  const deadPid = await new Promise((resolve, reject) => {
+    const c = spawn(process.execPath, ['-e', '0'], { stdio: 'ignore' });
+    c.on('exit', () => resolve(c.pid));
+    c.on('error', reject);
+  });
+  assert.throws(() => process.kill(deadPid, 0), (e) => e.code === 'ESRCH', '夹具前提：该 pid 已不存在');
+  const dead = JSON.stringify({ pid: deadPid, ts: Date.now(), ns: 'other-owner' });
+  fs.writeFileSync(lock, dead);
+  const t0 = Date.now();
+  const r2 = await config.set(1, { radius: 260 });
+  assert.deepEqual([r2.ok, r2.revision], [true, 2], '死 pid 的锁被接管');
+  assert.ok(Date.now() - t0 < 1000, '接管发生在首个 tick');
+  assert.equal(fs.existsSync(lock), false, '接管后用完释放');
+  // ③ 探活报 EPERM（别的用户的活进程）→ 当活着：不抢对方的锁，也不写配置
+  const realKill = process.kill;
+  let probed = 0;
+  process.kill = function () { probed++; const e = new Error('EPERM'); e.code = 'EPERM'; throw e; };
+  try {
+    fs.writeFileSync(lock, dead);   // pid 本身已死，仅探活报 EPERM
+    const blocked = config.set(2, { radius: 280 });
+    await new Promise((r) => setTimeout(r, 60));
+    assert.ok(probed >= 1, '走到了探活');
+    assert.equal(fs.readFileSync(lock, 'utf8'), dead, 'EPERM 当活着：对方的锁原样保留（锁是独占创建的，不会被改写）');
+    assert.equal(onDisk().radius, 260, '没拿到锁不写配置');
+    fs.unlinkSync(lock);
+    const r3 = await blocked;
+    assert.deepEqual([r3.ok, r3.revision], [true, 3], '对方释放后拿到');
+  } finally { process.kill = realKill; }
+  // ④ 坏锁（空/截断，崩溃残留在 open(wx) 与写 marker 之间）：刚建的不抢，超龄才接管
+  fs.writeFileSync(lock, '');
+  const blocked2 = config.set(3, { radius: 300 });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.ok(fs.existsSync(lock), '新鲜坏锁被当作在途持有者，不抢');
+  assert.equal(onDisk().radius, 280, '等待期间不写配置');
+  const old = new Date(Date.now() - 31000);
+  fs.utimesSync(lock, old, old);
+  const r4 = await blocked2;
+  assert.deepEqual([r4.ok, r4.revision], [true, 4], '超龄坏锁被接管');
+  assert.equal(fs.existsSync(lock), false, '用完释放');
+  assert.deepEqual(fs.readdirSync(root).filter((n) => n.indexOf('.tmp.') >= 0), [], '全程不留 tmp');
+});
+
+test('config: 异步锁的等待保活——裸进程里锁被占着时不会提前退出，等到对方释放后落定', async (t) => {
+  const root = makeTmp(t);
+  const lock = path.join(root, 'config.json.lock');
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, ts: Date.now(), ns: 'other-owner' }));
+  const script = [
+    "const { loadPetLibrary } = require(" + JSON.stringify(path.join(__dirname, 'helpers', 'pet_load.cjs')) + ");",
+    "const pet = loadPetLibrary({ slices: ['00-parse.cjs', '04-store.cjs', '05-config.cjs'] });",
+    "const config = pet.createPetConfig({ root: " + JSON.stringify(root) + " });",
+    "config.set(0, { radius: 240 }).then(",
+    "  function (r) { console.log('settled:' + (r.ok ? 'ok' : 'err')); },",
+    "  function (e) { console.log('settled:' + (e && e.code)); },",
+    ");",
+  ].join('\n');
+  const out = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let so = '', se = '';
+    child.stdout.on('data', (d) => { so += d; });
+    child.stderr.on('data', (d) => { se += d; });
+    const killer = setTimeout(() => { child.kill(); }, 20000);
+    child.on('error', (e) => { clearTimeout(killer); reject(e); });
+    child.on('close', (code) => { clearTimeout(killer); resolve({ code, so, se }); });
+    // 等子进程确实已在等锁（过了几个 tick）再由这边释放：把等待定时器 unref 掉的实现在这之前就已退出
+    setTimeout(() => { try { fs.unlinkSync(lock); } catch (e) { } }, 400);
+  });
+  assert.equal(out.code, 0, '子进程正常退出（stderr: ' + out.se.slice(0, 200) + '）');
+  assert.match(out.so, /settled:ok/, '等到锁释放后落定为 ok，而不是提前退出、什么都不打印');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'config.json'), 'utf8')).radius, 240);
 });

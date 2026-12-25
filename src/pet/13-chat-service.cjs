@@ -492,8 +492,8 @@ function pc4CreateChatService(deps) {
       return Promise.resolve(err);
     }
 
-    /* 自由人设（personaText）：剥控制字符、钳 2000 码点，只进 AI system。 */
-    const personaRaw = typeof req.persona === "string" ? req.persona.replace(PC4_CHAT_CONTROL_RE, "") : "";
+    /* 自由人设（personaText）：全局剥控制字符、钳 2000 码点，只进 AI system。 */
+    const personaRaw = typeof req.persona === "string" ? req.persona.replace(new RegExp(PC4_CHAT_CONTROL_RE.source, "g"), "") : "";
     const persona = personaRaw ? (pc4ChatCodePoints(personaRaw) > PC4_CHAT_PERSONA_MAX ? Array.from(personaRaw).slice(0, PC4_CHAT_PERSONA_MAX).join("") : personaRaw) : "";
     const rounds = pc4ChatClampInt(req.historyRounds, 0, PC4_CHAT_ROUNDS_STORE_MAX, PC4_CHAT_ROUNDS_DEFAULT);
     const outputLimit = pc4ChatClampInt(req.outputLimit, PC4_CHAT_OUTPUT_MIN, PC4_CHAT_OUTPUT_MAX, PC4_CHAT_OUTPUT_DEFAULT);

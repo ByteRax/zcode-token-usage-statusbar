@@ -235,7 +235,7 @@ function pc4ValidateDoc(doc) {
   const w = doc.environment.weather;
   if (!pc4IsPlainObject(w)) return pc4DocBad("environment.weather");
   const wKeys = Object.keys(w);
-  /* v764 增量键 enabled（天气总开关）：读取可选——存量 5 键文档按「缺席=true」语义放行，
+  /* v764 增量键 enabled（天气总开关）：读取可选——存量 5 键文档读取归一补 enabled=false（默认关），
    * 新写 6 键文档必含且必为 boolean；其余键集两侧形态都不得增删（fail-closed 不变）。 */
   const hasWxEnabled = wKeys.indexOf("enabled") >= 0;
   if ((hasWxEnabled ? wKeys.length !== 6 : wKeys.length !== 5) ||

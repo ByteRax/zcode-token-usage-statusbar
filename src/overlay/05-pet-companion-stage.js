@@ -160,13 +160,17 @@
       }
 
       // ---- 几何：锚定头顶 6px、舞台内夹紧、视口放不下下翻（复用 mascot 既有锚点几何口径） ----
-      function placeBubble(anchor, el) {
+      function placeBubble(anchor, el, lease) {
         if (!anchor || !el || !anchor.stage || !anchor.element) return false;
         var st = anchor.stage;
         var sr = typeof st.getBoundingClientRect === "function" ? st.getBoundingClientRect() : null;
         if (!sr) return false;
-        var bw = el.offsetWidth || 160, bh = el.offsetHeight || 36;
-        var head = typeof anchor.headTop === "number" && isFinite(anchor.headTop) && anchor.headTop > 0 ? anchor.headTop : 0;
+        var txtKey = lease ? ((lease.labelEl ? lease.labelEl.textContent : "") + "\u0000" + (lease.flavorEl ? lease.flavorEl.textContent : "")) : "";
+        var sig = Math.round(sr.left) + "," + Math.round(sr.top) + "," + Math.round(sr.width) + "|" +
+          Math.round(anchor.x) + "," + Math.round(anchor.y) + "," + Math.round(anchor.bottomY || 0) + "|" + txtKey;
+        if (lease && lease.hadSize && lease.placeSig === sig) return true;
+        var realW = el.offsetWidth || 0, realH = el.offsetHeight || 0;
+        var bw = realW || 160, bh = realH || 36;
         var vy = sr.top + anchor.y - bh - HEAD_GAP;      // 视口 y：头顶尖 − 气泡高 − 6
         var top;
         if (vy < 8) top = anchor.bottomY + HEAD_GAP;     // 视口上沿放不下 → 下翻到角色下方 6px
@@ -174,8 +178,10 @@
         var left = anchor.x - bw / 2;
         if (left < EDGE_PAD) left = EDGE_PAD;
         if (left + bw > sr.width - EDGE_PAD) left = Math.max(EDGE_PAD, sr.width - bw - EDGE_PAD);
-        el.style.left = Math.round(left) + "px";
-        el.style.top = Math.round(top) + "px";
+        var ls = Math.round(left) + "px", ts = Math.round(top) + "px";
+        if (el.style.left !== ls) el.style.left = ls;
+        if (el.style.top !== ts) el.style.top = ts;
+        if (lease) { lease.placeSig = sig; lease.hadSize = (realW > 0 && realH > 0); }
         return true;
       }
 
@@ -248,10 +254,10 @@
           var entry = res && res.entry ? res.entry : null;
           if (!entry) { fail(); return; }   // 无合适语料：宁可不说，不推 ring
 
-          // 同槽租约：更高/同优先级顶替（旧结论若未结算按 dropped 结算；更低优先级的新请求不说）
+          // 同槽租约：更高/同优先级顶替（数字越小越优先；旧结论若未结算按 dropped 结算；更低优先级的新请求不说）
           var old = leases[actorKey];
           if (old) {
-            if (lease.priority < old.priority) { fail(); return; }
+            if (lease.priority > old.priority) { fail(); return; }
             resolveOnce(old, "dropped");
             retireQuiet(old, nowF());
           }
@@ -273,7 +279,7 @@
             flavorEl.style.cssText = FLAVOR_CSS;
             flavorEl.setAttribute("aria-hidden", "true");   // 装饰台词不进屏幕阅读器
             flavorEl.textContent = text;
-            el.title = text;   // 视觉两行截断时悬停可读全文
+            el.title = text;   // 视觉单行截断时悬停可读全文
             el.appendChild(labelEl);
             el.appendChild(flavorEl);
             anchor.stage.appendChild(el);
@@ -288,7 +294,7 @@
           if (lease.requestId) leaseByReq[lease.requestId] = lease;
           if (lease.candidateId && lease.requestId) reqByCandidate[lease.candidateId] = lease.requestId;
           leases[actorKey] = lease;
-          placeBubble(anchor, el);
+          placeBubble(anchor, el, lease);
           // 结论不在此结算：由下一次 pump 观察租约仍活着时结算 "displayed" 并推 recentRing
         });
       }
@@ -349,7 +355,7 @@
             entryId: "", hasFlavor: false, hasLabel: false, expiresAt: null
           };
           leases[actorKey] = l;
-          placeBubble(anchor, el);
+          placeBubble(anchor, el, l);
         }
         l.hasLabel = true;
         l.labelEl.textContent = label;
@@ -417,7 +423,7 @@
           var anchor = mascot.getStageAnchor(l.actorKey);
           if (!anchor || !anchor.stage || !anchor.element) { retireQuiet(l, t); continue; }     // 角色下场：泡随撤
           l.anchor = anchor;
-          if (l.el && l.el.parentNode) placeBubble(anchor, l.el);                              // 舞台位移跟随
+          if (l.el && l.el.parentNode) placeBubble(anchor, l.el, l);                              // 舞台位移跟随
         }
         for (var j = exiting.length - 1; j >= 0; j--) {
           if (t - exiting[j].at < RETIRE_MS) continue;

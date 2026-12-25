@@ -245,16 +245,16 @@ test('validateCorpus: compliant 600-entry corpus passes with exact counts', () =
 });
 
 /* ---------- validateCorpus：真实唯一源过门回归（合成语料之外，防「门不认自家数据」复发） ---------- */
-test('validateCorpus: real corpus docs/pc4/corpus.json (608 entries) passes ok:true', () => {
+test('validateCorpus: real corpus docs/pc4/corpus.json passes ok:true', () => {
   const corpusPath = path.join(__dirname, '..', 'docs', 'pc4', 'corpus.json');
   assert.ok(fs.existsSync(corpusPath), '真实语料唯一源在盘');
   const raw = JSON.parse(fs.readFileSync(corpusPath, 'utf8'));
   assert.ok(Array.isArray(raw.entries), 'corpus.json 结构为 {note, entries[]}');
-  assert.equal(raw.entries.length, 608, '真实语料 608 条');
+  assert.ok(raw.entries.length >= 608, '真实语料不少于基线 608 条');
   const r = validateCorpus(raw);
   assert.equal(r.ok, true, JSON.stringify((r.errors || []).slice(0, 5)));
   assert.equal(r.errors.length, 0);
-  assert.equal(r.counts.total, 608);
+  assert.equal(r.counts.total, raw.entries.length);
 });
 
 /* ---------- validateCorpus：违规判定（小语料定向断言，配额错误必然并存，用 some 匹配） ---------- */

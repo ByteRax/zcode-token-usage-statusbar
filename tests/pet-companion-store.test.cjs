@@ -317,3 +317,60 @@ test('pc4 store: 读侧 0600 自愈；rendererView 永无坐标（权威 doc 坐
   assert.deepEqual(h.store.get().doc.environment.weather.city, seeded.environment.weather.city);
   if (process.platform !== 'win32') assert.equal(fs.statSync(h.file).mode & 0o777, 0o600, '读侧 0600 自愈');
 });
+
+test('pc4 store: 读缓存按文件身份失效——外部原子替换（换 inode）或同 inode 改写（mtime 变）后不返回旧档；每次读出独立副本；外部写坏即 fail-closed', async (t) => {
+  const h = makeStore(t, 'cache');
+  assert.equal((await h.store.set(0, { 'companion.customMin': 17 })).ok, true);
+  const first = h.store.peek().doc;
+  assert.equal(first.companion.customMin, 17);
+  first.companion.customMin = 999;   // 改第一次读出的结果
+  assert.equal(h.store.peek().doc.companion.customMin, 17, '每次读出都是独立副本（缓存不共享可变 doc）');
+  const rewrite = (value) => {
+    const doc = JSON.parse(fs.readFileSync(h.file, 'utf8'));
+    doc.companion.customMin = value;
+    return JSON.stringify(doc, null, 2) + '\n';   // 与存储层同款排版：同尺寸
+  };
+  // ① 另一进程式的原子替换：同尺寸新文件 tmp+rename（inode 变）
+  fs.writeFileSync(h.file + '.tmp.other', rewrite(30), 'utf8');
+  fs.renameSync(h.file + '.tmp.other', h.file);
+  assert.equal(h.store.peek().doc.companion.customMin, 30, '外部原子替换后不返回旧档');
+  // ② 同一 inode 直接改写并把 mtime 拨后
+  fs.writeFileSync(h.file, rewrite(45), 'utf8');
+  const later = new Date(fs.statSync(h.file).mtimeMs + 2000);
+  fs.utimesSync(h.file, later, later);
+  assert.equal(h.store.peek().doc.companion.customMin, 45, '同 inode 改写（mtime 变）后不返回旧档');
+  // ③ 外部写坏：fail-closed，而不是沿用缓存里的好档
+  fs.writeFileSync(h.file, '{broken', 'utf8');
+  assert.throws(() => h.store.peek(), (e) => e && e.code === 'corrupt');
+});
+
+test('pc4 store: set 恒 resolve——补丁带抛错 getter 也不同步抛，且不落盘', async (t) => {
+  const h = makeStore(t, 'evil');
+  h.store.get();
+  const evil = {};
+  Object.defineProperty(evil, 'companion.customMin', { enumerable: true, get() { throw new Error('boom'); } });
+  const out = await Promise.resolve().then(() => h.store.set(0, evil));
+  assert.deepEqual([out.ok, out.error, out.path], [false, 'invalid', 'patch'], '坏输入按 invalid 回，不说成磁盘错误');
+  assert.equal(JSON.parse(fs.readFileSync(h.file, 'utf8')).revision, 0, '不落盘');
+  assert.equal(fs.existsSync(h.file + '.lock'), false, '没拿锁也不留锁');
+});
+
+test('pc4 store: tmp 写一半后失败（写后抛错注入）→ io_error、旧文档保留、残缺 tmp 已清', async (t) => {
+  const h = makeStore(t, 'tmphalf');
+  h.store.get();
+  assert.equal((await h.store.set(0, { 'companion.customMin': 17 })).ok, true);
+  const bytes = fs.readFileSync(h.file, 'utf8');
+  const realWrite = h.probe.writeFileSync;
+  h.probe.writeFileSync = (p, data, opts) => {
+    if (typeof p !== 'number' && String(p).indexOf('.tmp.') >= 0) {
+      realWrite(p, 'half-writ', opts);
+      throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+    }
+    return realWrite(p, data, opts);
+  };
+  const out = await h.store.set(1, { 'companion.customMin': 30 });
+  assert.deepEqual([out.ok, out.error], [false, 'ENOSPC']);
+  assert.equal(fs.readFileSync(h.file, 'utf8'), bytes, '旧完整文档逐字节保留');
+  assert.deepEqual(fs.readdirSync(h.root).filter((n) => n.indexOf('.tmp.') >= 0), [], '写一半的 tmp 已清理');
+  assert.equal(fs.existsSync(h.file + '.lock'), false, '失败路径也释放锁');
+});

@@ -204,17 +204,18 @@ test('no corpus entry → dropped and the recentRing stays clean; displayed push
 });
 
 test('single stage lease: higher/equal priority preempts (old pending → dropped), lower priority stays silent', async () => {
+  // 协议口径（05-pet-companion-core priorityRank）：数字越小越优先（fact:0, manual:1, terminal:2, work:4, idle:6, dream:7）
   const h = createHarness();
   const first = h.inst.showBubble({ actorKey: 'native:g', semanticId: 'work:thinking', priority: 4, requestId: 'r1' });
-  const second = h.inst.showBubble({ actorKey: 'native:g', semanticId: 'idle', priority: 6, requestId: 'r2' });
+  const second = h.inst.showBubble({ actorKey: 'native:g', semanticId: 'idle', priority: 1, requestId: 'r2' });
   assert.equal(await first, 'dropped', 'preempted before its display settles → dropped');
   assert.equal(bubblesIn(h.stageEl).length, 1, 'one bubble per stage');
   h.inst.pump(h.getNow() + 100);
   assert.equal(await second, 'displayed');
   assert.deepEqual(h.ring, ['d.i.1'], 'only the surviving bubble records history');
 
-  const low = await h.inst.showBubble({ actorKey: 'native:g', semanticId: 'work:typing', priority: 3 });
-  assert.equal(low, 'dropped', 'lower priority is silent');
+  const low = await h.inst.showBubble({ actorKey: 'native:g', semanticId: 'work:typing', priority: 7 });
+  assert.equal(low, 'dropped', 'lower priority (larger rank number) is silent');
   assert.equal(bubblesIn(h.stageEl).length, 1);
   assert.deepEqual(h.ring, ['d.i.1']);
 });

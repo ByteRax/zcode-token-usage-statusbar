@@ -700,8 +700,10 @@ function petLibDrawThumbs(card, pkgs) {
       if (!pkg || !pkg.atlas || !pkg.atlas.sha256) return;
       var cv = typeof item.querySelector === "function" ? item.querySelector(".zu-pet-thumb") : null;
       if (!cv) return;
+      var sha = pkg.atlas.sha256;
+      if (typeof cv.getAttribute === "function" && cv.getAttribute("data-drawn-sha") === sha) return;   // 同 sha 已画：打字筛选/重刷零重解码
       try {
-        c.loadAsset(key, pkg.atlas.sha256, function (res) {
+        c.loadAsset(key, sha, function (res) {
           // 05-pet-client 的回执形状：{ok:true, blob, cached} / {ok:false, error}
           var blob = res && typeof res === "object" && typeof res.ok === "boolean" ? (res.ok ? res.blob : null) : res;
           if (!blob || !cv.isConnected) return;
@@ -719,10 +721,18 @@ function petLibDrawThumbs(card, pkgs) {
             var hgt = g && g.h ? g.h : 78;
             try { cv.width = w; cv.height = hgt; } catch (e3) { }
             var ctx2d = typeof cv.getContext === "function" ? cv.getContext("2d") : null;
-            if (ctx2d) { try { if (adp.frameAt) adp.frameAt(0); if (adp.draw) adp.draw(ctx2d, 0, 0); } catch (e4) { } }
+            if (ctx2d) {
+              try {
+                if (adp.frameAt) adp.frameAt(0);
+                if (adp.draw) {
+                  adp.draw(ctx2d, 0, 0);
+                  if (typeof cv.setAttribute === "function") cv.setAttribute("data-drawn-sha", sha);
+                }
+              } catch (e4) { }
+            }
             release(adp);
           }
-          try { ad = zuPetCreateSpriteAdapter({ petKey: key, sha256: pkg.atlas.sha256, asset: blob, version: pkg.format, pixelated: true,
+          try { ad = zuPetCreateSpriteAdapter({ petKey: key, sha256: sha, asset: blob, version: pkg.format, pixelated: true,
             onReady: drawThumb, onError: function (_c, adp) { release(adp || ad); } }); } catch (e) { return; }
           if (!ad) return;
         });

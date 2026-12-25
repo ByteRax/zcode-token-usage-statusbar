@@ -230,7 +230,7 @@ var zuPetCompanion = (function () {
         var dv = val(hub, dep);
         depOff = ready && dv === false;
       }
-      el.disabled = !ready || depOff || (st.busy && el.classList.contains("zu-pc3-preset"));
+      el.disabled = !ready || depOff || st.busy;   // 忙态期间禁用所有配置控件，避免「界面已翻、实际未提交」竞态
       if (!ready) return;
       var v = val(hub, path);
       var spec = typeof pc4CfgFieldSpec === "function" ? pc4CfgFieldSpec(path) : null;
@@ -275,6 +275,16 @@ var zuPetCompanion = (function () {
     if (!rootEl) return;
     var busy = rootEl.querySelector(".zu-pc3-busy");
     if (busy) busy.hidden = !st.busy;
+    var ctls = rootEl.querySelectorAll("[data-cfg]");
+    for (var ci = 0; ci < ctls.length; ci++) {
+      var ce = ctls[ci];
+      if (st.busy) ce.disabled = true;
+      else if (st.hub && st.hub.ready && st.hub.ready()) {
+        var cPath = ce.getAttribute && ce.getAttribute("data-cfg");
+        var dep2 = cPath ? DEPS[cPath] : null;
+        ce.disabled = !!(dep2 && val(st.hub, dep2) === false);
+      }
+    }
     var presets = rootEl.querySelectorAll(".zu-pc3-preset");
     for (var i = 0; i < presets.length; i++) presets[i].disabled = st.busy || !(st.hub && st.hub.ready && st.hub.ready());
   }
