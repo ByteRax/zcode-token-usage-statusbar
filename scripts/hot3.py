@@ -18,7 +18,7 @@
 
 发布协议（specs/hot-update-3.md 是协议的单一真相，冲突时先改规格再改代码）：
   1. 无锁冻结（前后两次枚举摘要一致才认）→ 无锁组合与验证（固定可信 builder 重建、转换验证、语法、闭包、整组）
-  2. 锁内（先目标部署锁，再 runtime 同步锁）重读代次／任务向量／读集／未决事务；过期则解锁重算，退避有界；
+  2. 锁内（先目标部署锁，再 runtime 同步锁）重读代次／任务向量／读集／未决事务；过期则解锁重算，只让一拍就再去抢锁、次数有上限；
      依赖旧状态的操作（撤销、停用、恢复、紧急回退）在这里按不可变的操作意图逐个核对受影响的任务；
      带 requestId 的请求在这里认出「已经提交过」就带着原始结果返回。持久预留事务号与各组 epoch（高水位 +1，
      不依赖时钟），记 PREPARED；请求声明先于事务日志落盘，二者在动盘之前绑定
@@ -27,6 +27,7 @@
 崩溃重入按事务日志与权威指针幂等恢复；所有者进程不在才允许接管（租约只留痕），过期进程的 fence 再也提交不了。
 重放一个请求只认事务日志与权威清单：结果缓存写丢了按日志重建，重试永不把已提交的请求再执行一次。
 """
+import calendar
 import contextlib
 import difflib
 import errno
@@ -99,6 +100,13 @@ _TASK_RE = re.compile(r"[0-9a-f]{32}")
 _REV_RE = re.compile(r"r[0-9a-f]{16}")
 _TX_RE = re.compile(r"tx-[0-9a-f]{24}")
 _REQUEST_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+_DEVICE_NAME_RE = re.compile(r"(?i)^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$")   # Windows 的保留设备名：当文件名会解析到设备
+
+
+def _valid_request_id(value):
+    """--request-id 的合法形状：字母、数字、. _ -，不长于 64；另外不能是 Windows 的保留设备名（NUL、CON 之类）——
+    旧版按请求号给记录文件命名，这个名字在 Windows 上落到设备而不是文件，读出来的是误导人的「不是常规文件」。"""
+    return bool(_REQUEST_RE.fullmatch(value or "")) and not _DEVICE_NAME_RE.fullmatch(value)
 _READY_RE = re.compile(r"[0-9]+-[0-9a-f]{8,64}\.json")
 _NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.(?:cjs|js|py)")
 _UNIT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
@@ -146,7 +154,7 @@ _ADVICE = {
                   "重新拉工作树、只带上还没进上游的那部分。",
     "ORDER_AMBIGUOUS": "同层任务谁先谁后组合出来的内容不同：在后发布的那棵树用 --depends <先发布的任务> 声明先后再发布"
                       "（自己的分叉点里已经带着对方改动的，更要声明）；运行目录保持上一代。",
-    "STORE_FULL": "对象存储超过了保留上限、回收后仍然超限：先 --gc 看计划、满宽限期后 --gc --apply；"
+    "STORE_FULL": "对象存储超过了保留上限、回收后仍然超限：先 --gc 看计划、满宽限期后 --gc --gc-apply；"
                   "或用 --gc --gc-cap-mb 调高上限。这次没有写入任何文件。",
     "PROTECTED": "运行目录里这些文件是符号链接（指向别处的文件）：协议不写穿链接、也不替换链接。要让它们可部署，"
                  "先把链接换成真实文件（或取消部署这些文件）。",
@@ -314,13 +322,17 @@ def write_bytes_atomic(path, data, mode=0o600):
     _fsync_dir(path.parent)
 
 
+FAULT_ENV = "ZU_HOT3_FAULT_HOOKS"   # 故障钩子的总开关：只有测试进程会设它。没设的时候运行目录里就算有钩子文件也不生效
+FAULT_WAIT_MAX_S = 300               # wait 钩子最多停多久（秒）：停住时可能正持有部署锁，不能没有上限
+
+
 def fault(step, when, runtime_dir):
-    """故障钩子（只用于临时测试根）：运行目录里有 hot3-fault-hook.json 且登记了 step:when 时触发。
-    真实运行目录不会有人放这个文件——放了的也只在 <运行目录> 下生效。缺省（crash）直接以给定退出码退出进程；
-    wait 停住直到 <运行目录>/<file> 出现（或超时，缺省 60 秒）——给多进程测试做确定性的先后交错，不靠 sleep 碰运气；
-    其它 kind 抛 OSError（盘满、占用之类的写盘失败）。"""
-    if runtime_dir is None:
-        return   # 不对着运行目录的组合（只读重算、干跑）：没有运行目录可放钩子
+    """故障钩子（只用于临时测试根）：测试进程设了环境变量 FAULT_ENV，且运行目录里有 hot3-fault-hook.json 并登记了
+    step:when 时触发。两道都要：真实运行目录里被人放了同名文件，部署不会因此退出、停住或报盘满。
+    缺省（crash）直接以给定退出码退出进程；wait 停住直到 <运行目录>/<file> 出现（或超时，缺省 60 秒、至多
+    FAULT_WAIT_MAX_S）——给多进程测试做确定性的先后交错，不靠 sleep 碰运气；其它 kind 抛 OSError（盘满、占用之类的写盘失败）。"""
+    if runtime_dir is None or os.environ.get(FAULT_ENV) != "1":
+        return   # 不对着运行目录的组合（只读重算、干跑）：没有运行目录可放钩子；不是测试进程：钩子一律不生效
     marker = Path(runtime_dir) / "hot3-fault-hook.json"
     try:
         if not marker.is_file():
@@ -336,7 +348,7 @@ def fault(step, when, runtime_dir):
         os._exit(int(spec.get("code", 70)) if isinstance(spec, dict) else 70)
     if kind == "wait":
         gate = Path(runtime_dir) / str(spec.get("file") or "hot3-fault-gate")
-        deadline = time.monotonic() + float(spec.get("timeout") or 60)
+        deadline = time.monotonic() + min(float(spec.get("timeout") or 60), FAULT_WAIT_MAX_S)
         while not gate.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         return
@@ -737,8 +749,24 @@ class Store:
                 raise Hot3Error("CORRUPT", "修订名相同而内容不同：" + rev["rev"], {"rev": rev["rev"]})
             if self._mem is None and not _refresh_or_none(path):
                 self.write_json(path, rev)
+            if existing.get("rev") != "r" + revision_identity(existing)[:16]:
+                self._carry_legacy_floor(rev["taskId"])   # 沿用的是旧规则的号：时刻标记跟着走，它下一次仍算「标记之前」的那一批
             return
         self.write_json(path, rev)
+
+    def _carry_legacy_floor(self, task_id):
+        """沿用的旧号修订被重新冻结复用，修改时刻刷新到了此刻。revision_name 只在「时刻标记之前写的文件」里找旧号，
+        标记不跟着走，下一次同一份内容冻结就找不到它、另起一个新号。标记不在就什么都不做（下一次冻结重建的标记晚于刷新过的
+        文件，照样找得到）；带不动就删掉它——留着一个早于刷新时刻的标记，下一次只扫它之前的文件，找不到这一份。"""
+        marker = self.root / "revs" / task_id / LEGACY_FLOOR
+        try:
+            if marker.exists():
+                try:
+                    os.utime(str(marker), None)
+                except OSError:
+                    os.unlink(str(marker))
+        except OSError:
+            pass
 
     # ---- 事务
     def read_tx(self, tx_id):
@@ -943,18 +971,22 @@ def same_session(a, b):
 
 
 _PS_LSTART = "%a %b %d %H:%M:%S %Y"
+START_ZONE = None if os.name == "nt" else "UTC"   # startedAt 按哪个时区取的文本（Windows 是进程创建时间的数字串，没有时区）
 
 
-def _process_started(pid):
+def _process_started(pid, utc=True):
     """进程的启动时刻——PID 复用的判别身份（登记在事务的所有者条目里，接管时比对）；取不到返回 None。
-    POSIX 取 ps 的 lstart，以固定区域设置运行：这段文本随 LC_TIME 本地化，两个语言环境不同的会话对同一个活进程
-    会得到不同的文字，曾把活着的所有者判成「不在」而去接管它的事务。"""
+    POSIX 取 ps 的 lstart，以固定的区域设置与时区运行：这段文本随 LC_TIME 本地化、又按 TZ 换算成当地时间，
+    语言环境或时区不同的两个会话对同一个活进程会得到不同的文字，曾把活着的所有者判成「不在」而去接管它的事务。
+    utc=False 按会话自己的时区取：只用来和升级前登记的记录比（那时各会话写的是自己的当地时间）。"""
     if os.name == "nt":
         return _process_started_nt(pid)
+    fixed = {"LC_ALL": "C", "LANG": "C", "LC_TIME": "C"}
+    if utc:
+        fixed["TZ"] = "UTC0"
     try:
         proc = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, encoding="utf-8",
-                              errors="replace", timeout=5, creationflags=NO_WINDOW,
-                              env=dict(os.environ, LC_ALL="C", LANG="C", LC_TIME="C"))
+                              errors="replace", timeout=5, creationflags=NO_WINDOW, env=dict(os.environ, **fixed))
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return None
     return (proc.stdout.strip() or None) if proc.returncode == 0 else None
@@ -992,32 +1024,44 @@ def _process_started_nt(pid):
         return None
 
 
-def _lstart_epoch(text):
-    """ps lstart 文本 → 本地 epoch 秒；解析不了返回 None（旧版本在别的区域设置下写下的记录）。"""
+def _lstart_epoch(text, utc=False):
+    """ps lstart 文本 → epoch 秒。utc=True 按 UTC 文本解析（现行记录：与读它的会话在哪个时区无关）；否则按会话的
+    本地时间解析（升级前的记录是登记那个会话的当地时间）。解析不了返回 None（旧版本在别的区域设置下写下的记录）。"""
     try:
-        return int(time.mktime(time.strptime(str(text).strip(), _PS_LSTART)))
+        parsed = time.strptime(str(text).strip(), _PS_LSTART)
+        return int(calendar.timegm(parsed) if utc else time.mktime(parsed))
     except (ValueError, TypeError, OverflowError, OSError):
         return None
 
 
 def owner_alive(owner, alive=None):
     """事务所有者是否仍在：进程在，且（取得到时）启动时刻与登记的一致——PID 复用不算在。
-    登记的时刻与此刻取到的文字对不上时按解析出的时刻比；两边有一边解析不了就当它还在——证明不了「不在」
-    就不接管：错接管一个活着的所有者会让两个进程驱动同一个事务，而多等一会儿只是等满等待窗后如实报在途。"""
+    现行记录带时区标记（startedZone）：登记与比对两边都是 UTC 文本，与两个会话各自的 TZ 无关。升级前的记录没有标记、
+    是登记那个会话的当地时间，而无从知道那是哪个时区：差值恰好是某个时区偏移（整刻钟）就证明不了它不在。
+    文字对不上时按解析出的时刻比；两边有一边解析不了就当它还在——证明不了「不在」就不接管：错接管一个活着的所有者
+    会让两个进程驱动同一个事务，而多等一会儿只是等满等待窗后如实报在途。"""
     if not isinstance(owner, dict) or not _is_int(owner.get("pid"), 1):
         return False
     alive_fn = alive or process_alive
     if not alive_fn(owner["pid"]):
         return False
     recorded = owner.get("startedAt")
-    started = _process_started(owner["pid"])
+    utc = owner.get("startedZone") == "UTC"
+    started = _process_started(owner["pid"], utc=utc)
     if started is None or not recorded:
         return True   # 取不到当前进程的启动时刻：证明不了它不在
+    if isinstance(recorded, str) and recorded.isdigit():
+        return started == recorded   # Windows：进程创建时间的数字串——不相等就是 PID 被别的进程复用了
     if started == recorded:
         return True
-    now_epoch, was_epoch = _lstart_epoch(started), _lstart_epoch(recorded)
+    now_epoch, was_epoch = _lstart_epoch(started, utc), _lstart_epoch(recorded, utc)
     if now_epoch is None or was_epoch is None:
         return True
+    if not utc:
+        # 两边都是当地时间、都按本地时间解析：本地偏移相消，差值只剩「登记的会话与本会话的时区差」。
+        # 上界是两个偏移相加（UTC+14 对 UTC−12，26 小时）
+        gap = abs(now_epoch - was_epoch)
+        return gap <= 26 * 3600 + 1 and min(gap % 900, 900 - gap % 900) <= 1
     return abs(now_epoch - was_epoch) <= 1
 
 
@@ -2143,6 +2187,15 @@ def own_start():
     return _OWN_START[pid]
 
 
+def owner_entry():
+    """事务的所有者条目：进程、会话随机数、进程启动时刻，以及这个时刻按哪个时区取的（owner_alive 比对时两边用同一种文字）。
+    登记新事务与接管旧事务两处都从这里取。"""
+    entry = dict(session_id(), startedAt=own_start())
+    if START_ZONE is not None:
+        entry["startedZone"] = START_ZONE
+    return entry
+
+
 def needs_of(revs):
     """任务 → 它（传递）依赖的任务，只算在向量里的。"""
     needs = {}
@@ -2162,10 +2215,12 @@ def ordered_revs(revs, host=None, tool_dir=None):
     没有依赖关系的任务之间，分叉点的包含关系优先于任务号：B 从「已经包含 A 的提交」的主干出发，B 的增量以含 A 改动的
     字节为基，排在 A 之后才三方移植得进去。只按任务号的话，任务号是随机 UUID，一半的组合会把这种发布误报成
     MODIFY_vs_MODIFY（照提示停掉 A 再发，还会得到丢掉 A 贡献的内容）。有依赖关系的任务对不动：依赖方永远在被依赖方之后，
-    哪怕它的分叉点更老。"""
+    哪怕它的分叉点更老。挪动也不越过自己依赖的任务——夹在中间的第三个任务可以和被越过的那个没有直接依赖关系，
+    挪过去之后依赖方就排到了被依赖方前面，三方移植以错误的字节为基，得到假冲突。"""
     rows = [(t, revs[t]) for t in topo_order(revs)]
     bases = {t: ((revs[t].get("fork") or {}).get("base")) for t in revs}
-    linked = {frozenset((t, dep)) for t, deps in needs_of(revs).items() for dep in deps}
+    needs = needs_of(revs)
+    linked = {frozenset((t, dep)) for t, deps in needs.items() for dep in deps}
     if host is not None and tool_dir is not None:
         for _pass in range(len(rows)):   # 冒泡到不动为止；任务数是个位数
             moved = False
@@ -2175,7 +2230,8 @@ def ordered_revs(revs, host=None, tool_dir=None):
                     if later == EXTERNAL_TASK or earlier == EXTERNAL_TASK or frozenset((later, earlier)) in linked \
                             or not bases.get(later) or not bases.get(earlier) or bases[later] == bases[earlier]:
                         continue
-                    if _fork_before(host, tool_dir, bases[later], bases[earlier]):
+                    if _fork_before(host, tool_dir, bases[later], bases[earlier]) \
+                            and not needs[later].intersection(row[0] for row in rows[i:j]):
                         rows.insert(i, rows.pop(j))
                         moved = True
             if not moved:
@@ -2534,11 +2590,12 @@ class Coordinator:
                 raise Hot3Error("PENDING_TX", "事务 %s 仍在途（所有者 PID %s），这次没有写入任何文件"
                                 % (tx_id, (tx.get("owner") or {}).get("pid")), {"tx": tx_id})
             if tx.get("outcome") == "RECOVERY_REQUIRED":
-                self._takeover(store, cur, tx)   # 曾经「对不上号」：盘上现状可能已被人工处理过，按此刻重新判定
+                done = self._takeover(store, cur, tx)   # 曾经「对不上号」：盘上现状可能已被人工处理过，按此刻重新判定
             elif tx.get("outcome"):
-                self._finish_committed(store, cur, tx)   # 终态已落、权威清单还没跟上（提交写到一半）：按事务日志补上
+                done = self._finish_committed(store, cur, tx)   # 终态已落、权威清单还没跟上（提交写到一半）：按事务日志补上
             else:
-                self._takeover(store, cur, tx)
+                done = self._takeover(store, cur, tx)
+            self._settle_recovered(store, done)
             fresh = store.load()   # 接管会改写权威清单（提交或回滚）：拿最新的接着判
             cur.clear()
             cur.update(fresh)
@@ -2575,7 +2632,7 @@ class Coordinator:
               "requestKey": (request or {}).get("requestKey"), "requestFingerprint": (request or {}).get("fingerprint"),
               "reason": meta.get("reason"), "kind": meta["kind"], "subject": meta.get("subject"),
               "freezeSeq": meta.get("freezeSeq"), "resultExtra": meta.get("resultExtra"), "intent": intent,
-              "owner": dict(session_id(), startedAt=own_start()),
+              "owner": owner_entry(),
               "fence": secrets.token_hex(8), "leaseUntil": time.time() + LEASE_S,
               "base": {"generation": cur["generation"], "vectorDigest": cur["composition"]["vectorDigest"],
                        "contentDigest": cur["composition"]["contentDigest"]},
@@ -3009,8 +3066,8 @@ class Coordinator:
         没有 requestId 返回 None。调用方是跑着本工具的工作树：有任务 UUID 用它，没有（从未发布过）退回 gitdir 身份。"""
         if not request_id:
             return None
-        if not _REQUEST_RE.fullmatch(request_id):
-            raise Hot3Error("ABORTED", "--request-id 只能含字母、数字、. _ -，最长 64 个字符")
+        if not _valid_request_id(request_id):
+            raise Hot3Error("ABORTED", "--request-id 只能含字母、数字、. _ -，最长 64 个字符，不能是 Windows 设备名（NUL、CON 之类）")
         caller = ident or task_identity(self.tool_dir) or {}
         caller_id = caller.get("taskId") or ("gitdir:" + caller["gitdirId"] if caller.get("gitdirId") else None)
         record = {"schema": REQUEST_SCHEMA, "requestId": request_id, "operation": operation,
@@ -3026,7 +3083,7 @@ class Coordinator:
         """旧版请求记录（requests/<requestId>.json：只有部署写、不带身份与参数）：证明得了归属才认——结果里的任务、
         事务日志里的任务都得是本次的调用任务兼目标任务。证明不了的留在原地不信任（不跨任务读旧缓存，这个请求按新
         身份另算）；证明得了的按新身份落一份，指纹记为空：旧记录没有参数可比，按它当年的语义只认 requestId。"""
-        if req["operation"] != "deploy" or not _REQUEST_RE.fullmatch(req["requestId"]):
+        if req["operation"] != "deploy" or not _valid_request_id(req["requestId"]):
             return None
         try:
             old = store.read_json(store.request_path(req["requestId"]))
@@ -3068,6 +3125,8 @@ class Coordinator:
         """原始结果（声明里的缓存；缓存没写成就按事务日志重建）加上「此刻是否仍在生效」——曾经成功与此刻仍有效分开说：
         部署／撤销／恢复看目标任务的当前修订，停用看它的状态，紧急回退看其后有没有别的事务。"""
         cached = prior.get("result")
+        # 恢复时按日志补写的缓存（recovered）也是重建的结果：比执行者自己写的少一些对账字段，照实标成重建的
+        rebuilt = not isinstance(cached, dict) or bool(prior.get("recovered"))
         res = dict(cached if isinstance(cached, dict) else self._rebuild_result(tx))
         task = (cur.get("tasks") or {}).get(prior.get("subjectTaskId")) or {}
         if prior.get("operation") == "suspend":
@@ -3078,7 +3137,7 @@ class Coordinator:
             still = task.get("state") == "active" and task.get("rev") == res.get("revision")
         res["replayed"] = True
         res["timings"] = {}   # 重放不冻结、不组合：缓存的耗时是原事务的，原样报出来会让人以为重放也花了那么久
-        res["request"] = self._request_view(prior, task, still, cur, rebuilt=not isinstance(cached, dict))
+        res["request"] = self._request_view(prior, task, still, cur, rebuilt=rebuilt)
         return res
 
     def _resolve_request(self, store, cur, req):
@@ -3101,7 +3160,7 @@ class Coordinator:
             outcome = tx.get("outcome")
             if tx_id in cur["pending"]:
                 owner = tx.get("owner")
-                if owner_alive(owner, self.alive) and not same_session(owner, session_id()):
+                if not same_session(owner, session_id()) and owner_alive(owner, self.alive):
                     return "inprogress", tx      # 所有者还在：不接管活着的所有者，等它
                 return "deferred", tx            # 未决闸按日志接管推进（提交补齐／补偿），之后才谈重放
             if outcome == "COMMITTED":
@@ -3118,7 +3177,7 @@ class Coordinator:
         if prior.get("logged"):
             return "unknown", prior              # 事务日志写过、如今不在（人工删除、盘坏）：无从确认，不重复执行
         owner = prior.get("owner") or {}
-        if owner_alive(owner, self.alive) and not same_session(owner, session_id()):
+        if not same_session(owner, session_id()) and owner_alive(owner, self.alive):
             return "inprogress", prior          # 声明了、事务日志还没落：所有者还在，等它
         return "retry", prior
 
@@ -3163,8 +3222,8 @@ class Coordinator:
             return False, None
         kind, payload = self._resolve_request(store, manifest, req)
         if kind == "replay":
-            if payload[0]["request"]["rebuilt"]:
-                self._cache_request(store, payload[1], payload[0])   # 按日志重建的：补写进记录，之后不必再靠日志
+            if not isinstance(payload[1].get("result"), dict):
+                self._cache_request(store, payload[1], payload[0])   # 记录里没有可用的结果：补写进记录，之后不必再靠日志
             return True, payload[0]
         if not self._resolve_errors(req, kind, payload):
             return False, None
@@ -3184,7 +3243,7 @@ class Coordinator:
         kind, payload = self._resolve_request(store, cur, req)
         if kind == "replay":
             res, prior = payload
-            if res["request"]["rebuilt"]:
+            if not isinstance(prior.get("result"), dict):
                 self._cache_request(store, prior, res)
             return res
         if kind == "deferred":
@@ -3438,7 +3497,7 @@ class Coordinator:
 
     def _records_are_large(self, store):
         """事务日志超过保留量加余量：提交里顺手裁一次的触发点。带请求号的发布一份请求记录对应一份日志，所以也是
-        请求记录压缩的触发点——没人跑 --gc --apply 时 tx/ 与 requests/ 都不该无界增长。"""
+        请求记录压缩的触发点——没人跑 --gc --gc-apply 时 tx/ 与 requests/ 都不该无界增长。"""
         folder = store.root / "tx"
         try:
             return folder.is_dir() and sum(1 for entry in os.scandir(str(folder)) if entry.name.endswith(".json")) > TX_KEEP + TX_PRUNE_SLACK
@@ -3713,7 +3772,7 @@ class Coordinator:
         都完成了（是才按此刻的回执提交）。"""
         was_required = tx.get("outcome") == "RECOVERY_REQUIRED"
         self._phase(tx, "TAKEOVER")
-        tx["owner"] = dict(session_id(), startedAt=own_start())
+        tx["owner"] = owner_entry()
         tx["fence"] = secrets.token_hex(8)
         tx["leaseUntil"] = time.time() + LEASE_S
         store.write_tx(tx)
@@ -3743,6 +3802,41 @@ class Coordinator:
                 self._no_probe = previous
             return self._finalize_locked(store, tx["txId"], tx["fence"], evidence)
         return self._compensate_guarded(store, cur, tx)
+
+    def _settle_recovered(self, store, tx):
+        """恢复把带请求号的事务推进到了「已提交」——接管者按盘上现状与回执提交，或终态已落、只差权威清单补齐：结果缓存在
+        同一把锁内按事务日志重建补上，并标成「恢复时重建的」（recovered）：它比执行者自己写的少一些对账字段，重放时照实报
+        rebuilt。不补的话，没有缓存的请求声明会一直钉着它的事务日志（裁日志时要留着给重放重建结果），要等谁同号重放才解钉；
+        崩溃之后被人接管提交、却再也没人同号重试的请求，日志就永远留着。写不成不影响结局：重放时照旧按日志重建。"""
+        if not tx or tx.get("outcome") != "COMMITTED" or not tx.get("requestKey"):
+            return
+        try:
+            prior = store.read_request(tx["requestKey"])
+            if prior is None or isinstance(prior.get("result"), dict):
+                return
+            self._cache_request(store, dict(prior, recovered=True), self._rebuild_result(tx))
+        except Exception as exc:   # 日志字段残缺时重建会抛别的异常：别人的事务已经提交，不让本次命令以未分类错误失败
+            self.log("恢复提交的事务 %s 的结果缓存没有补上（%s）：重放时按事务日志重建" % (tx.get("txId"), exc))
+
+    @staticmethod
+    def _stale_revisions(gone):
+        """这次组合要用的修订在进锁之前被回收收走：什么都没写，如实报过期。重新执行即可——同一份内容重新冻结还是同一个修订号。"""
+        return Hot3Error("STALE", "修订在进锁之前被回收收走（这个任务之后又冻结了新的候选）：" + "、".join(gone)
+                                + "；这次没有写入任何文件，重新执行即可", {"revisions": gone},
+                         advice="重新执行同一条命令即可：同一份内容重新冻结还是同一个修订号。不用 --recover。")
+
+    @staticmethod
+    def _vanished_candidate(store, manifest, vector_change, meta):
+        """本次发布刚冻结出来的候选修订还在不在盘上。只看「本任务的新候选」——权威清单里的修订受回收保护，不在就是真损坏，
+        照旧由读修订的那一步报 CORRUPT。冻结之后在锁外等了很久（超过宽限期）、还没走到组合的那一段：候选已被并发运行的
+        --gc --gc-apply 收走，不等它到读修订那一步报「修订清单缺失」把人引向数据损坏。返回被收走的修订（空列表＝都在）。"""
+        if store.volatile:   # 干跑：修订只在内存里，盘上本来就没有
+            return []
+        task_id = meta.get("taskId")
+        rev = (vector_change.get(task_id) or {}).get("rev") if meta.get("kind") == "deploy" and task_id else None
+        if not rev or manifest["composition"]["tasks"].get(task_id) == rev:
+            return []
+        return [] if os.path.lexists(str(store.rev_path(task_id, rev))) else ["%s@%s" % (task_id[:8], rev)]
 
     # ---------- 向量事务（发布／撤销／停用／恢复共用）
     def _await_foreign(self, store, manifest, deadline):
@@ -3798,6 +3892,9 @@ class Coordinator:
                     vector.pop(task_id, None)   # 停用、或工作树已还原到分叉点（没有贡献了）
                 else:
                     vector[task_id] = row["rev"]
+            gone = self._vanished_candidate(store, manifest, vector_change, meta)
+            if gone:
+                raise self._stale_revisions(gone)
             revs = {t: store.read_rev(t, r) for t, r in vector.items()}
             ordered = ordered_revs(revs, host, self.tool_dir)
             for task_id, rev in ordered:
@@ -4011,6 +4108,12 @@ class Coordinator:
             owner = host.domain_owner(self._registry())
             groups = sorted({owner[n] for n in comp["files"] if owner.get(n)
                              and cur["composition"]["files"].get(n, {}).get("sha") != comp["files"][n].get("sha")})
+            gone = sorted("%s@%s" % (t[:8], r) for t, r in (comp.get("tasks") or {}).items()
+                          if r and not os.path.lexists(str(store.rev_path(t, r))))
+            if gone:
+                # 冻结与进锁之间隔了一段（等锁）：期间这个任务又冻结出新的候选，上一份不再受保护、过了宽限期，被并发运行的
+                # --gc --gc-apply 收走（回收在部署锁内跑：这里进了锁它就不会再变）。照常提交的话清单会指向一个不在的修订
+                raise self._stale_revisions(gone)
             tx = self._reserve(store, cur, comp, meta, groups, vector_change, request=request, intent=intent)
             try:
                 stack.enter_context(file_lock(self.runtime / "plugin-runtime.lock"))   # 统一先目标部署锁，再 runtime 同步锁
@@ -4148,8 +4251,8 @@ class Coordinator:
         host = self.host
         t_start = time.perf_counter()
         self.timings = {}
-        if request_id and not _REQUEST_RE.fullmatch(request_id):
-            raise Hot3Error("ABORTED", "--request-id 只能含字母、数字、. _ -，最长 64 个字符")   # 先于任务登记：非法参数不留任何文件
+        if request_id and not _valid_request_id(request_id):
+            raise Hot3Error("ABORTED", "--request-id 只能含字母、数字、. _ -，最长 64 个字符，不能是 Windows 设备名（NUL、CON 之类）")   # 先于任务登记：非法参数不留任何文件
         store = self._store(dry_run)
         if store.load() is None:
             if not adopt:
@@ -4729,7 +4832,7 @@ class Coordinator:
         （有记录损坏）就一个都不删。
         宽限期给无锁的写者留时间，按两个时刻里晚的那个算：进计划的时刻、最近一次被复用的时刻（Store.put 命已在库的
         对象会刷新它的修改时刻）。只看计划时刻的话，一个早就进了计划、之后又被某次冻结按内容复用的旧对象，在它写进
-        修订之前就已经「满宽限期」，并发的 --gc --apply 会把正在用的它删掉。删之前再看一眼修改时刻。
+        修订之前就已经「满宽限期」，并发的 --gc --gc-apply 会把正在用的它删掉。删之前再看一眼修改时刻。
         修订不再「全部永久保留」：生效过的修订有激活标记（或仍被权威清单、候选、未决事务引用），永久保留；从未生效的
         修订——发布被挡下、又回滚掉的尝试留下的——过了宽限期连修订文件一起收走。否则每失败一次就永久多一份修订和它的
         对象，谁也回收不了。旧清单第一次在新版下提交时，把盘上已有的修订全部标记成生效过（不追溯、不误删）。
@@ -4785,7 +4888,7 @@ class Coordinator:
                 store.save(manifest)
             if not apply:
                 store.write_json(plan_path, {"schema": SCHEMA, "objects": planned, "at": now, "generation": manifest["generation"]})
-                return result("NO_CHANGE", "回收计划已写：%d 个不可达对象（%d 字节）；满 %d 秒宽限期后 --gc --apply 才删" %
+                return result("NO_CHANGE", "回收计划已写：%d 个不可达对象（%d 字节）；满 %d 秒宽限期后 --gc --gc-apply 才删" %
                               (len(planned), view["garbageBytes"], grace), base=self._base_view(manifest),
                               recovery=dict(view, apply=False, dryRun=False, candidates=sorted(planned)[:64],
                                             limitChanged=cap_mb is not None, records=dict(self._record_counts(store))))
@@ -4912,7 +5015,7 @@ class Coordinator:
     def _compact_requests(store, now):
         """请求记录有界：完整结果只留最近 REQUEST_KEEP 份（按提交时刻），更早的压成索引——身份、事务号、指纹都在，
         重放时认得出「这个请求早就执行过」，只是拿不回完整结果（如实报无从确认，不重复执行）。索引本身留
-        REQUEST_INDEX_KEEP 份、REQUEST_INDEX_KEEP_DAYS 天。提交时事务日志超量顺手裁的同一个触发点上也做，不等 --gc --apply。"""
+        REQUEST_INDEX_KEEP 份、REQUEST_INDEX_KEEP_DAYS 天。提交时事务日志超量顺手裁的同一个触发点上也做，不等 --gc --gc-apply。"""
         rows = []
         try:
             paths = sorted((store.root / "requests").glob("*.json"))
@@ -4959,18 +5062,27 @@ class Coordinator:
         预留的两步（写日志、存清单）之间被杀留下的，从没动过盘——过了宽限期就清。日志只是取证与接管用的历史：
         提交后的回滚走修订链不走它；它引用的 pre／post 对象随之变成不可达，由后续回收计划收走。
         还没有结果缓存的请求记录指着的事务日志：已提交的不裁（重放要靠它重建原始结果）；没有成果的（已回滚、
-        没走完的预留）照裁，裁之前把请求声明里「日志写过」的记号一起摘掉——否则之后重试会被当成无从确认。"""
+        没走完的预留）照裁，裁之前把请求声明里「日志写过」的记号一起摘掉——否则之后重试会被当成无从确认。
+        压成索引的记录不钉（重放只凭它认出「早已执行过」，用不着日志）；旧版请求记录指向的已提交日志一直留着
+        （重放靠那份日志证明这个请求号的归属）。"""
         folder = store.root / "tx"
         if not folder.is_dir():
             return []
-        unsettled = {}   # 事务号 → (请求记录路径, 记录)：还没有结果缓存的请求声明
+        unsettled, legacy = {}, set()   # 事务号 → (请求记录路径, 记录)：还没有结果缓存的请求声明；旧版请求记录指向的事务号
         try:
             for path in (store.root / "requests").glob("*.json"):
                 try:
                     row = store.read_json(path)
                 except Hot3Error:
                     continue
-                if isinstance(row, dict) and row.get("txId") and not isinstance(row.get("result"), dict):
+                if not isinstance(row, dict) or not row.get("txId"):
+                    continue
+                if row.get("schema") != REQUEST_SCHEMA:
+                    # 旧版记录（requests/<requestId>.json，没有身份与参数）：日志被裁掉，这个请求号就会被当成第一次执行。
+                    # 旧记录只有升级前的那一批、不再增长
+                    if isinstance(row.get("result"), dict):
+                        legacy.add(row["txId"])
+                elif not isinstance(row.get("result"), dict) and not row.get("compacted"):
                     unsettled.setdefault(row["txId"], (path, row))
         except OSError:
             unsettled = None   # 请求目录读不出：证明不了哪些日志还有用，只清确定没有成果且超量的那些
@@ -5012,8 +5124,8 @@ class Coordinator:
             rows.append((((row.get("phases") or [{}])[-1].get("at") or 0), tx_id, path, row.get("outcome")))
         rows.sort(key=lambda item: item[:2], reverse=True)
         for _at, tx_id, path, outcome in rows[TX_KEEP:]:
-            if outcome == "COMMITTED" and unsettled is not None and tx_id in unsettled:
-                continue   # 重放要靠它重建原始结果：等这个请求有了结果缓存，或记录被压成索引／过保留期
+            if outcome == "COMMITTED" and ((unsettled is not None and tx_id in unsettled) or tx_id in legacy):
+                continue   # 重放要靠它重建原始结果：等这个请求有了结果缓存，或记录被压成索引／过保留期；旧版记录指向的一直留着
             if not retire(tx_id):
                 continue
             try:
@@ -5137,6 +5249,7 @@ class Coordinator:
             raise Hot3Error("NOT_ADOPTED", "这个运行目录还没有 hot3 活动层")
         self._check_target(manifest)
         rows = []
+        own_start()   # 接管要登记新的所有者：本进程的启动时刻在取锁之前问好（有别的会话的在途事务时，核对它的所有者仍要在锁内起一次 ps）
         with contextlib.ExitStack() as stack:
             if not dry_run:
                 stack.enter_context(self.host.deploy_lock(self.runtime, timeout=30.0))
@@ -5149,7 +5262,7 @@ class Coordinator:
                     continue
                 outcome = tx.get("outcome")   # 推进之前先记下：推进会把结局写进同一份日志
                 terminal = bool(outcome) and outcome != "RECOVERY_REQUIRED"   # 「需恢复」不算到头：按盘上现状重新判定
-                alive = owner_alive(tx.get("owner"), self.alive)
+                alive = not same_session(tx.get("owner"), session_id()) and owner_alive(tx.get("owner"), self.alive)
                 if alive and not same_session(tx.get("owner"), session_id()):
                     rows.append({"tx": tx_id, "action": "none", "why": "所有者仍在（PID %s）" % (tx.get("owner") or {}).get("pid")})
                     continue
@@ -5170,6 +5283,7 @@ class Coordinator:
                     rows.append({"tx": tx_id, "action": "takeover", "plan": plan})
                     continue
                 done = self._finish_committed(store, cur, tx) if terminal else self._takeover(store, cur, tx)
+                self._settle_recovered(store, done)
                 rows.append({"tx": tx_id, "action": "finish" if terminal else "takeover", "outcome": done.get("outcome")})
                 fresh = store.load()   # 接管已改写权威清单：拿最新的继续，绝不拿旧的覆盖回去
                 cur.clear()

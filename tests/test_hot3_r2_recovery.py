@@ -114,6 +114,32 @@ class Hot3RecoveryTests(Hot3Fixture):
         self.assertEqual((self.run / "zusage.py").read_bytes(), _om(11))
         self.assertEqual(self.store()["generation"], 2)
 
+    def test_a_takeover_that_commits_a_request_also_writes_its_result_cache(self):
+        """所有者写完盘、取证之前进程没了；接管者按盘上现状提交了这笔带请求号的事务。结果缓存在同一把锁内补写——
+        没有缓存的请求声明会一直钉着它的事务日志（裁日志时要留着给重放重建结果），要等谁同号重放才解钉。"""
+        self.adopt(self.repo)
+        a = self.wt("wt-a")
+        _write(a, "zusage.py", _om(12))
+        code, out = self.cli(a, "--reason", "c", "--request-id", "rid-take", "--files", "zusage.py",
+                             fault={"evidence:before": {"kind": "crash", "code": 70}})
+        self.assertEqual(code, 70, out)
+        code, report, out = self.run_json(a, ["--recover", "--reason", "re"])
+        self.assertEqual(report["recovery"]["pending"], [], out)
+        self.assertEqual(report["recovery"]["txs"][0]["outcome"], "COMMITTED", out)
+        store = hot3.Store(self.run)
+        tx = store.read_tx(report["recovery"]["txs"][0]["tx"])
+        record = store.read_request(tx["requestKey"])
+        self.assertIsInstance(record["result"], dict, "接管提交之后结果缓存已经写好")
+        self.assertEqual((record["state"], record["txId"]), ("COMMITTED", tx["txId"]))
+        self.assertTrue(record["recovered"], "标成「恢复时重建的」：它比执行者自己写的少一些对账字段")
+        cached = store.request_path(tx["requestKey"]).read_bytes()
+        _write(a, "zusage.py", _om(13))
+        code, report, out = self.run_json(a, ["--reason", "c", "--request-id", "rid-take", "--files", "zusage.py"])
+        self.assertTrue(report["replayed"], out)
+        self.assertTrue(report["request"]["rebuilt"], "这是恢复时按日志重建的结果：重放照实标成重建的")
+        self.assertEqual(store.request_path(tx["requestKey"]).read_bytes(), cached, "重放读的是补写好的缓存，什么都不改")
+        self.assertNotIn(b"OMEGA = 13", (self.run / "zusage.py").read_bytes())
+
     def test_a_takeover_never_commits_a_transaction_that_already_started_compensating(self):
         """所有者在失败补偿开始之后才没的：接管者接着补偿完，不因为「文件都写完了」就当成成功提交。"""
         self._one()
@@ -166,6 +192,7 @@ class Hot3RecoveryTests(Hot3Fixture):
 
 
 class Hot3IdentityTests(Hot3Fixture):
+    @unittest.skipIf(os.name == "nt", "Windows 取的是进程创建时间的数字串，没有 ps lstart")
     def test_owner_liveness_does_not_depend_on_the_locale(self):
         """同一个活进程，登记的启动时刻是另一种区域设置下写的文字：不算「不在」，不去接管。"""
         pid = os.getpid()
@@ -179,6 +206,44 @@ class Hot3IdentityTests(Hot3Fixture):
         self.assertFalse(hot3.owner_alive({"pid": gone.pid, "startedAt": None}, alive=lambda p: False))
         self.assertTrue(hot3._process_started(pid).startswith(("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")),
                         "固定用 C 区域设置取启动时刻")
+
+    @unittest.skipIf(os.name == "nt", "Windows 取的是进程创建时间的数字串，没有 ps lstart 与 tzset")
+    def test_owner_liveness_does_not_depend_on_the_time_zone(self):
+        """ps 的 lstart 按会话的时区换算成当地时间：两个会话时区不同（一个 UTC、一个东八区），同一个活进程的文字差 8 小时。
+        现行记录带时区标记、登记与比对两边都是 UTC 文本，照样认得出；升级前的记录没有标记、是登记那个会话的当地时间，
+        差值恰好是一个时区偏移（整刻钟）就证明不了它不在。启动时刻真的不同（PID 被复用）的照样认得出。"""
+        pid = os.getpid()
+        recorded = hot3.owner_entry()
+        self.assertEqual(recorded["startedZone"], "UTC")
+        epoch = hot3._lstart_epoch(recorded["startedAt"], True)
+        self.assertIsNotNone(epoch)
+        stamp = lambda when: time.strftime(hot3._PS_LSTART, when)
+        reuse = dict(recorded, startedAt=stamp(time.gmtime(epoch + 37 * 60)))            # 差 37 分钟：不是时区偏移
+        legacy = {"pid": pid, "startedAt": stamp(time.localtime(epoch))}                 # 升级前的记录：登记它的会话的当地时间
+        legacy_reuse = dict(legacy, startedAt=stamp(time.localtime(epoch + 37 * 60)))
+        saved = os.environ.get("TZ")
+        try:
+            for zone in ("UTC", "Asia/Shanghai", "America/St_Johns"):   # 整点；东八区；纽芬兰 -3:30（偏移不是整小时）
+                os.environ["TZ"] = zone
+                time.tzset()
+                with self.subTest(zone=zone):
+                    self.assertTrue(hot3.owner_alive(recorded, alive=lambda p: True), "现行记录：与两个会话的时区无关")
+                    self.assertFalse(hot3.owner_alive(reuse, alive=lambda p: True), "启动时刻真的不同：PID 被复用")
+                    self.assertTrue(hot3.owner_alive(legacy, alive=lambda p: True), "旧记录：差的是时区偏移")
+                    self.assertFalse(hot3.owner_alive(legacy_reuse, alive=lambda p: True), "旧记录：差的不是时区偏移")
+        finally:
+            if saved is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = saved
+            time.tzset()
+
+    def test_windows_process_creation_times_compare_as_plain_numbers(self):
+        """Windows 没有 ps：登记的是进程创建时间的数字串，没有时区可换算——不相等就是 PID 被别的进程复用了。"""
+        pid = os.getpid()
+        with mock.patch.object(hot3, "_process_started", lambda pid, utc=True: "133000000000000000"):
+            self.assertTrue(hot3.owner_alive({"pid": pid, "startedAt": "133000000000000000"}, alive=lambda p: True))
+            self.assertFalse(hot3.owner_alive({"pid": pid, "startedAt": "133000000000000001"}, alive=lambda p: True))
 
     def test_the_deploy_lock_and_the_target_follow_the_canonical_directory(self):
         """同一个运行目录的几种拼写（符号链接、大小写）是同一个目标、同一把锁。"""
@@ -203,6 +268,25 @@ class Hot3IdentityTests(Hot3Fixture):
                     pass
         _forget_deploy_lock(self.run)
         Path(deploy_hot._legacy_deploy_lock_path(self.run)).unlink(missing_ok=True)
+
+    def test_a_directory_that_did_not_exist_yet_is_not_remembered_under_its_literal_spelling(self):
+        """常驻进程在运行目录建出来之前问过一次它的规范身份：那时只能按字面拼写回答，不能记进进程内的记忆——
+        之后目录以另一种大小写的真实拼写建出来，同一个进程里就有了两套身份（两把部署锁）。"""
+        from runtime_lock import _canonical_cache, canonical_path
+        base = os.path.realpath(str(self.base))
+        wanted, other = os.path.join(base, "runtime-New"), os.path.join(base, "runtime-new")
+        _canonical_cache.clear()
+        self.addCleanup(_canonical_cache.clear)
+        canonical_path(other)   # 目录还不存在
+        self.assertNotIn(os.path.realpath(other), _canonical_cache, "还不存在的目录不写进进程内的记忆（哪个平台都成立）")
+        os.mkdir(wanted)        # 以真实拼写建出来
+        self.addCleanup(os.rmdir, wanted)
+        probe = os.path.join(base, "Case-Probe")
+        os.mkdir(probe)
+        self.addCleanup(os.rmdir, probe)
+        if not os.path.exists(os.path.join(base, "CASE-PROBE")):
+            self.skipTest("这个卷区分大小写：字面拼写就是真实拼写，下面一段不适用")
+        self.assertEqual(canonical_path(other), os.path.normcase(wanted), "建出来之后按卷上的真实拼写回答")
 
     def test_an_empty_uuid_file_is_repaired_instead_of_poisoning_every_deploy(self):
         """首次注册时创建与写入之间被打断，留下空的 UUID 文件：下一次部署换一个新的，不再每次 CORRUPT。"""
@@ -318,6 +402,10 @@ class Hot3OwnerRecheckTests(Hot3Fixture):
                                     "清单没有切到这一代")
                 if expected == "RECOVERY_REQUIRED":
                     self.assertEqual(len(cur["pending"]), 1)
+                    tx = hot3.Store(self.run).read_tx(cur["pending"][0])
+                    self.assertNotIn("ABORTING", [p["phase"] for p in tx["phases"]],
+                                     "对不上号就停下来：不去启动补偿（补偿不会盖掉这份陌生字节，但会去动别的文件）")
+                    self.assertEqual([p["name"] for p in tx["compensation"]["problems"]], ["domain-git.cjs"])
                     _write(self.run, "domain-git.cjs", versions[62])   # 人工处理：换回上一代
                     code, report, out = self.run_json(a, ["--recover", "--reason", "re"])
                     self.assertEqual(report["recovery"]["pending"], [], out)

@@ -197,9 +197,10 @@ class CrashMatrixBase(Hot3Fixture):
                          where + "：第二次恢复之后 generation／head／运行文件与第一次恢复之后一字不差")
 
     def _assert_replay(self, wt, argv, tx_id, where, settles=False):
-        """同一个 requestId 再提交：只能是重放（返回原事务号）。持久状态里只允许这个请求自己的记录落定——恢复之后的
-        第一次重放按事务日志重建原始结果，并把它补写进自己的记录（之后它的事务日志才按常规保留期走）；settles=False
-        的重放读缓存，什么都不写。自己的记录之外一字不变。"""
+        """同一个 requestId 再提交：只能是重放（返回原事务号）。持久状态里只允许这个请求自己的记录落定——结果缓存没人
+       写过、也没被恢复补过时（清单已切换、执行者在写缓存之前被杀，恢复无事可做），第一次重放按事务日志重建原始结果并
+       补写进自己的记录（之后它的事务日志才按常规保留期走）；settles=False 的重放读缓存，什么都不写（恢复补过的缓存照实
+       报 rebuilt，同样什么都不写）。自己的记录之外一字不变。"""
         before, before_top = self.durable()
         code, report, out = self.cli_json(wt, argv)
         self.assertTrue(report["replayed"], out)
@@ -335,15 +336,20 @@ class DeployMatrix(CrashMatrixBase):
             self.assertTrue(report["replayed"], out)
             self.assertEqual((report["request"]["txId"], report["tx"]["txId"]), (tx_id, tx_id),
                              where + "：重放返回的是第一次的事务号")
-            self.assertEqual(report["request"]["rebuilt"], not point.get("cached", False), out)
-            # 重放只可能改一样东西：这个请求自己的记录（按日志重建的结果补写进去，之后它的日志才按常规保留期走）。
-            # 读缓存的重放连它也不改。除此之外权威清单、事务日志、修订、候选、就绪清单、运行目录文件必须一字不差
+            # 结果缓存写成的读缓存、什么都不写；没写成的按事务日志重建。恢复把事务推进到「已提交」时（接管提交，或终态已落
+            # 只差清单补齐）会按日志把缓存补上并标成「恢复时重建的」：之后的重放照实报 rebuilt，但不再改写任何持久状态。
+            # 都没赶上——清单已切换、执行者在写缓存之前被杀，恢复无事可做——才由第一次重放按日志重建并补写
+            rebuilt = not point.get("cached", False)
+            self.assertEqual(report["request"]["rebuilt"], rebuilt, out)
+            # 只有没人补过缓存的重放会改一样东西：这个请求自己的记录（重建的结果补写进去）。其余重放连它也不改。除此之外
+            # 权威清单、事务日志、修订、候选、就绪清单、运行目录文件必须一字不差
             settled, top = self.durable()
             before, before_top = after_recovery
             changed = sorted(k for k in set(settled) | set(before) if settled.get(k) != before.get(k))
             own = str((self.run / ".main-gen" / "hot3" / "requests").relative_to(self.run)) + "/"
             self.assertTrue(all(k.startswith(own) for k in changed), where + "：原请求重试是重放，除自己的请求记录外没有又提交或改写：" + str(changed))
-            self.assertEqual(len(changed), 0 if point.get("cached", False) else 1, where + "：只有自己的记录落定（读缓存的重放什么都不写）")
+            self.assertEqual(len(changed), 1 if rebuilt and point["recover"] == "none" else 0,
+                             where + "：只有没人补过缓存的重放把自己的记录落定（其余什么都不写）")
             self.assertEqual(top, before_top, where + "：运行目录文件一字不差")
             head = tx_id
         else:
@@ -481,18 +487,20 @@ class Hot3R2CrashMatrixTests(DeployMatrix):
         self._verify_ok("首次恢复之后")
         self._recomposable(manifest)
         self._recover_is_noop(self.durable(), "两条路")
-        for first in (True, False):
-            self._assert_replay(self.a, self._deploy(self.rid), fresh[0]["txId"], "两条路", settles=first)
+        for _ in (1, 2):   # 恢复补齐提交时顺手补上了结果缓存：两次重放都读缓存，什么都不写
+            self._assert_replay(self.a, self._deploy(self.rid), fresh[0]["txId"], "两条路")
         self._follow_up(gen0, trusted0, "两条路")
 
     def test_a_rebuilt_replay_reports_the_revision_that_is_still_in_effect(self):
-        """事务已提交、请求结果还没写就崩溃：重试按事务日志重建原始结果。重建的结果与写成了缓存的结果一致——
-        带这一次生效的修订号，「此刻仍在生效」如实为真。（写作时它是产品缺陷 D-01：revision 为空、stillActive 为假；已修）"""
+        """事务已提交、请求结果还没写：重放按事务日志重建原始结果。重建的结果与写成了缓存的结果一致——
+        带这一次生效的修订号，「此刻仍在生效」如实为真。（写作时它是产品缺陷 D-01：revision 为空、stillActive 为假；已修）
+        清单已切换、恢复无事可做，结果缓存没人补：第一次重放走的就是重建这一条路。"""
         self.rid = "rid-rebuilt"
         for file in WRITE_ORDER:
             _write(self.a, file, NEW[file])
-        code, out = self.cli(self.a, *self._deploy(self.rid), fault={"commit:after": CRASH})
+        code, out = self.cli(self.a, *self._deploy(self.rid), fault={"requestResult:before": CRASH})
         self.assertEqual(code, 70, out)
+        self.assertIsNone(self.request_rows()[0].get("result"), "结果缓存确实没写")
         active = self._whole("崩溃之后")["tasks"][self.task_id(self.a)]["rev"]
         code, report, out = self.cli_json(self.a, self._deploy(self.rid))
         self.assertTrue(report["replayed"] and report["request"]["rebuilt"], out)
@@ -622,9 +630,10 @@ class Hot3R2CrashVectorTests(CrashMatrixBase):
         self._recomposable(manifest)
         # ② 第二次恢复
         self._recover_is_noop(self.durable(), label)
-        # ③ 原请求重试：提交两次都是重放
+        # ③ 原请求重试：提交两次都是重放。清单已切换的那一步恢复无事可做、没人补结果缓存：第一次重放按日志重建并落定；
+        # 其余各步恢复补齐提交时已经补上了缓存，两次都读缓存
         for first in (True, False):
-            self._assert_replay(self.a, argv, tx["txId"], label, settles=first)
+            self._assert_replay(self.a, argv, tx["txId"], label, settles=first and switched)
         manifest = self._whole(label + "：重试之后")
         self.assertEqual((manifest["generation"], manifest["head"], manifest["tasks"][task]["rev"], manifest["tasks"][task]["state"]),
                          (before["generation"] + 1, tx["txId"], rev_after, state_after), label + "：同一个 requestId 重试没有再退一步")

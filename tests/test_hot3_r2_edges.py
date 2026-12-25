@@ -4,8 +4,10 @@
 激活历史截断永远留下最老的一条；移除任务新增文件时崩溃后旧代仍完整；运行文件替换前 fsync；请求结果写不成不改变
 已提交部署的结局；失败补偿重新发布回滚清单后有界地等监督核结论、等不到如实说「待确认」。
 """
+import json
 import os
 import stat
+import subprocess
 import sys
 import time
 import types
@@ -138,6 +140,21 @@ class Hot3RevisionIdentityTests(Hot3Fixture):
         store.write_json(store.rev_path(task, current), dict(fresh, rev=current))
         self.assertEqual(hot3.revision_name(store, task, dict(fresh, fork={"base": "b" * 40, "main": "q" * 40})), current)
 
+    def test_an_adopted_legacy_name_survives_the_refresh_that_reusing_it_causes(self):
+        """沿用的旧号真的按这个号落盘之后（复用已有修订时会刷新文件的修改时刻）：再冻结同一份内容，仍然沿用它，
+        不另起一个同内容的新号。早先只沿用得了一次：刷新过的文件落到了时刻标记之后，下一次就找不到了。"""
+        self.adopt(self.repo)
+        store = hot3.Store(self.run)
+        task = "d" * 32
+        body = {"schema": hot3.SCHEMA, "taskId": task, "fork": {"base": "b" * 40}, "delta": {}, "products": {},
+                "depends": {}, "abi": hot3.ABI, "build": {}, "scope": []}
+        legacy = "r" + hot3.content_digest(dict(body, frozenAt=1, fork={"base": "b" * 40, "main": "m" * 40}))[:16]
+        store.write_json(store.rev_path(task, legacy), dict(body, rev=legacy, frozenAt=1))
+        for seq in (21, 22, 23):
+            name = hot3.revision_name(store, task, dict(body, frozenAt=100 + seq, freezeSeq=seq))
+            self.assertEqual(name, legacy, "第 %d 次冻结同一份内容" % (seq - 20))
+            store.put_rev(dict(body, rev=name, frozenAt=100 + seq, freezeSeq=seq))   # freeze_revision 落盘的那一步
+
 
 class Hot3CompositionOrderTests(Hot3Fixture):
     def test_dependency_order_wins_over_fork_ancestry_in_both_directions(self):
@@ -159,6 +176,19 @@ class Hot3CompositionOrderTests(Hot3Fixture):
         revs["A"]["depends"], revs["B"]["depends"] = {"B": "rb"}, {}        # 反过来 A 依赖 B：A 排在 B 之后
         hot3._FORK_ORDER.clear()
         self.assertEqual(order(), ["B", "A"], "A 依赖 B 且 A 的分叉点更老：拓扑序保住，不被换到 B 前面")
+
+    def test_a_move_never_jumps_over_a_dependency_hiding_behind_an_unrelated_task(self):
+        """三个任务：R 依赖 Q；P 和谁都没有依赖。R 的分叉点比 P 的老，按分叉点它该挪到 P 前面——可是这一挪会越过
+        夹在中间的 Q（它和 P 没有直接依赖关系），依赖方 R 就排到了被依赖方 Q 前面。这种情况不挪。"""
+        revs = {"P": {"depends": {}, "fork": {"base": "c1"}}, "Q": {"depends": {}, "fork": {"base": "c1"}},
+                "R": {"depends": {"Q": "rq"}, "fork": {"base": "c0"}}}
+        host = types.SimpleNamespace(git_is_ancestor=lambda repo, a, b: (a, b) == ("c0", "c1"))
+        order = lambda: [task for task, _ in hot3.ordered_revs(revs, host, "repo")]
+        hot3._FORK_ORDER.clear()
+        self.assertEqual(order(), ["P", "Q", "R"], "R 要挪到 P 前面就得越过自己依赖的 Q：不挪")
+        revs["R"]["depends"] = {}
+        hot3._FORK_ORDER.clear()
+        self.assertEqual(order(), ["R", "P", "Q"], "R 不依赖谁了：分叉点最老的它挪到最前面")
 
 
 class Hot3CrashEdgeTests(Hot3Fixture):
@@ -268,6 +298,84 @@ class Hot3CrashEdgeTests(Hot3Fixture):
         code, report, out = self.run_json(a, ["--reason", "x", "--request-id", "rid-enospc", "--files", "zusage.py"])
         self.assertTrue(report["replayed"], out)
         self.assertEqual(report["revision"], self.store()["tasks"][self.task_id(a)]["rev"])
+
+    def _collect_never_activated(self, task):
+        """模拟并发运行的 --gc --gc-apply：收走这个任务从未生效的那一份修订。"""
+        for path in (hot3.Store(self.run).root / "revs" / task).glob("*.json"):
+            if not path.with_name(path.name[:-5] + ".activated").exists():
+                path.unlink()
+
+    def test_a_revision_collected_while_waiting_for_the_deploy_lock_is_never_committed(self):
+        """冻结之后、进锁之前隔了一段（等锁）：期间这个任务又冻结了新的候选，上一份不再受保护、过了宽限期，被并发运行的
+        回收收走。照常提交的话清单会指向一个不在的修订，之后每次操作都是 CORRUPT。进锁之后、预留之前先核对这次组合用到的
+        修订都还在：不在就什么也不写、如实报过期并给出对得上的建议（重新执行即可——同一份内容重新冻结还是同一个修订号）。
+        在锁外等得更久、还没走到组合就被收走的，同样报过期——不报「修订清单缺失」的损坏。"""
+        self.adopt(self.repo)
+        a = self.wt("wt-a")
+        _write(a, "zusage.py", _om(53))
+        code, _report, out = self.run_json(a, ["--reason", "first", "--files", "zusage.py"])
+        self.assertEqual(code, 3, out)
+        task = self.task_id(a)
+        real_lock, real_wait = deploy_hot.deploy_lock, hot3.Coordinator._await_foreign
+
+        def collect_then_lock(run_dir, timeout=30.0):
+            self._collect_never_activated(task)   # 组合已算完、正要进锁
+            return real_lock(run_dir, timeout=timeout)
+
+        def collect_then_wait(co, *args, **kw):
+            waited = real_wait(co, *args, **kw)
+            self._collect_never_activated(task)   # 在锁外等了很久，还没走到组合
+            return waited
+        for value, where, patch in ((54, "进锁时", mock.patch.object(deploy_hot, "deploy_lock", collect_then_lock)),
+                                    (55, "走到组合之前", mock.patch.object(hot3.Coordinator, "_await_foreign", collect_then_wait))):
+            with self.subTest(收走于=where):
+                generation = self.store()["generation"]
+                _write(a, "zusage.py", _om(value))
+                with patch:
+                    code, report, out = self.run_json(a, ["--reason", "second", "--files", "zusage.py"])
+                self.assertEqual((code, report["outcome"]), (1, "STALE"), out)
+                self.assertIn("被回收收走", report["message"], out)
+                self.assertIn("重新执行", report["advice"], out)
+                self.assertNotIn("--expect-revision", report["advice"], out)
+                self.assertEqual((self.run / "zusage.py").read_bytes(), _om(53), "什么都没写：盘上还是上一代")
+                cur = self.store()
+                self.assertEqual((cur["generation"], cur["pending"]), (generation, []), out)
+                code, report, out = self.run_json(a, ["--verify"])
+                self.assertEqual((report["outcome"], report["recovery"]["problems"]), ("PASS", []), out)
+                code, report, out = self.run_json(a, ["--reason", "retry", "--files", "zusage.py"])
+                self.assertEqual((code, report["outcome"]), (3, "STAGED_OFFLINE"), out)
+                self.assertIn(b"OMEGA = %d" % value, (self.run / "zusage.py").read_bytes())
+                _write(a, "zusage.py", _om(53))   # 回到起点：下一个子用例从同一份盘上字节开始
+                code, _report, out = self.run_json(a, ["--reason", "back", "--files", "zusage.py"])
+                self.assertEqual((code, (self.run / "zusage.py").read_bytes()), (3, _om(53)), out)
+
+
+class Hot3FaultHookScopeTests(Hot3Fixture):
+    """故障钩子只给测试用：测试进程设了环境开关（夹具 setUp 里设、用例结束即清），运行目录里的钩子文件才生效。"""
+
+    def test_the_fault_hook_is_inert_unless_the_process_opted_in(self):
+        """真实运行目录里被人放了同名文件，部署不会因此退出、停住或报盘满。放到子进程里试：开关失效时它会以 70 退出，
+        在测试进程里直接调会把整个测试进程带走。"""
+        self.assertEqual(os.environ.get(hot3.FAULT_ENV), "1", "测试进程自己打开了开关")
+        (self.run / "hot3-fault-hook.json").write_text(json.dumps({"reserve:before": {"kind": "crash", "code": 70}}),
+                                                       encoding="utf-8")
+        code = "import sys; sys.path[:0] = [%r, %r]; import hot3; hot3.fault('reserve', 'before', %r)" % (
+            str(ROOT), str(ROOT / "scripts"), str(self.run))
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        env.pop(hot3.FAULT_ENV, None)
+        proc = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+
+    def test_the_wait_hook_has_an_upper_bound(self):
+        """wait 钩子停住时可能正持有部署锁：登记多久都不能没有上限。用假时钟把等待走完，不真等。"""
+        (self.run / "hot3-fault-hook.json").write_text(
+            json.dumps({"compose:projected": {"kind": "wait", "file": "never-appears", "timeout": 999999}}), encoding="utf-8")
+        clock = [1000.0]
+        with mock.patch.object(hot3, "FAULT_WAIT_MAX_S", 0.2), mock.patch.object(hot3.time, "monotonic", lambda: clock[0]), \
+                mock.patch.object(hot3.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)):
+            hot3.fault("compose", "projected", self.run)
+        waited = clock[0] - 1000.0   # 每 0.02 秒看一次表：停在封顶值与「再看一眼」之间
+        self.assertTrue(0.2 - 1e-6 <= waited <= 0.2 + 0.021, waited)
 
 
 class Hot3CanonicalPathTests(Hot3Fixture):

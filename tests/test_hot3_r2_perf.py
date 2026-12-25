@@ -273,6 +273,27 @@ class Hot3LockHygieneTests(Hot3Fixture):
                 self.assertEqual(code, 3, out)
         self.assertEqual(seen, [], "部署锁持有期间没有读全部修订")
 
+    def test_recover_starts_no_subprocess_inside_the_deploy_lock(self):
+        """--recover 接管时要登记新的所有者（本进程的启动时刻，一次 ps）：取锁之前问好，锁内不起子进程。"""
+        self.adopt(self.repo)
+        a = self.wt("wt-a")
+        _write(a, "zusage.py", _om(16))
+        code, out = self.cli(a, "--reason", "c", "--files", "zusage.py", fault={"write:after": {"kind": "crash", "code": 70}})
+        self.assertEqual(code, 70, out)
+        real_run, seen = subprocess.run, []
+        state, patch = self._lock_recorder()
+
+        def recording(*args, **kw):
+            argv = list(args[0]) if args else list(kw.get("args") or [])
+            if state["held"]:
+                seen.append(Path(str(argv[0])).name if argv else "?")
+            return real_run(*args, **kw)
+        hot3._OWN_START.clear()   # 别的用例可能已经问过本进程的启动时刻：清掉，逼出这一次的 ps
+        with patch, mock.patch("subprocess.run", recording):
+            code, report, out = self.run_json(a, ["--recover", "--reason", "re"])
+        self.assertEqual(report["recovery"]["pending"], [], out)
+        self.assertEqual(seen, [], "部署锁持有期间没有起任何子进程")
+
 
 if __name__ == "__main__":
     unittest.main()

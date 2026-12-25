@@ -187,6 +187,8 @@ class Hot3Fixture(unittest.TestCase):
                         # 恰好是两个文件；真实运行目录没有符号链接，两把键是同一个文件
 
     def setUp(self):
+        os.environ[hot3.FAULT_ENV] = "1"   # 故障钩子的总开关：只有测试进程（和它起的子进程、进程内的协调器）里钩子才生效
+        self.addCleanup(os.environ.pop, hot3.FAULT_ENV, None)   # 用例结束就摘掉：不让同进程里别的测试也带着开关
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.base = Path(self._tmp.name)
@@ -2750,7 +2752,7 @@ class Hot3GcTests(Hot3Fixture):
         code, report, out = self.run_json(a, ["--reason", "cap", "--files", "zusage.py"])
         self.assertEqual(code, 1, out)
         self.assertEqual(report["outcome"], "STORE_FULL", out)
-        self.assertIn("--gc --apply", report["advice"])
+        self.assertIn("--gc --gc-apply", report["advice"])
         self.assertEqual((self.run / "zusage.py").read_bytes(), PY_BASE, "拒绝新写：没有写入")
         self.assertEqual(self.store()["generation"], 0)
         # 过了宽限期：下一次写入自己先把垃圾回收掉，再继续

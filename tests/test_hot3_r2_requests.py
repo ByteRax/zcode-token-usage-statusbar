@@ -403,6 +403,51 @@ class Hot3RequestLogRetentionTests(Hot3Fixture):
             done = hot3.Coordinator._compact_requests(store, time.time() + 400 * 86400)
         self.assertEqual((done["dropped"], list((store.root / "requests").glob("*.json"))), (1, []))
 
+    def test_a_request_record_compacted_to_an_index_stops_pinning_its_tx_log(self):
+        """记录压成索引之后，重放只凭记录认出「这个请求早已执行过」，不再靠事务日志重建结果：它钉着的那份已提交日志
+        按常规保留期裁掉。不裁的话，带请求号的发布每份日志都留到记录过 365 天，tx/ 无界。"""
+        self.adopt(self.repo)
+        a = self.wt("wt-a")
+        _write(a, "zusage.py", _om(7))
+        self.run_json(a, ["--reason", "c", "--request-id", "rid", "--files", "zusage.py"])
+        store = hot3.Store(self.run)
+        tx_id = self._record(store)["txId"]
+        # 压成索引——_compact_requests 超出保留量时写的就是这个形状：身份、事务号、指纹都在，完整结果不再留
+        store.write_request(dict(self._record(store), result=None, compacted=True))
+        self.assertEqual((self._record(store)["result"], self._record(store)["compacted"]), (None, True))
+        self._push_logs_out()
+        self.assertFalse(store.tx_path(tx_id).exists(), "压成索引的记录不再钉住它的事务日志")
+        generation = self.store()["generation"]
+        _write(a, "zusage.py", _om(8))
+        code, report, out = self.run_json(a, ["--reason", "c", "--request-id", "rid", "--files", "zusage.py"])
+        self.assertEqual((code, report["outcome"]), (1, "REQUEST_UNKNOWN"), out)
+        self.assertFalse(report["replayed"], "没有再执行一遍")
+        self.assertEqual(self.store()["generation"], generation)
+        self.assertNotIn(b"OMEGA = 8", (self.run / "zusage.py").read_bytes())
+
+    def test_a_request_record_from_the_earlier_protocol_keeps_its_tx_log(self):
+        """升级前的请求记录（按请求号命名的文件，没有身份与参数）：重放靠它指向的事务日志证明这个请求号的归属。
+        那份日志被常规保留期裁掉的话，同一个请求号会被当成第一次执行、再部署一遍。"""
+        self.adopt(self.repo)
+        a = self.wt("wt-a")
+        _write(a, "zusage.py", _om(7))
+        self.run_json(a, ["--reason", "c", "--request-id", "old", "--files", "zusage.py"])
+        store = hot3.Store(self.run)
+        record = self._record(store)
+        tx_id = record["txId"]
+        store.write_json(store.root / "requests" / "old.json",
+                         {"txId": tx_id, "result": record["result"], "at": record.get("committedAt")})
+        (store.root / "requests" / (record["requestKey"] + ".json")).unlink()   # 只剩旧版那一份
+        self._push_logs_out()
+        self.assertTrue(store.tx_path(tx_id).exists(), "旧版记录指向的已提交日志不裁")
+        generation = self.store()["generation"]
+        _write(a, "zusage.py", _om(8))
+        code, report, out = self.run_json(a, ["--reason", "c", "--request-id", "old", "--files", "zusage.py"])
+        self.assertTrue(report["replayed"], out)
+        self.assertEqual(report["tx"]["txId"], tx_id, out)
+        self.assertEqual(self.store()["generation"], generation, "凭旧记录与事务日志认出它执行过：没有再部署一遍")
+        self.assertNotIn(b"OMEGA = 8", (self.run / "zusage.py").read_bytes())
+
 
 if __name__ == "__main__":
     unittest.main()

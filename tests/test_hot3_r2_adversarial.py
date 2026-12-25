@@ -575,6 +575,12 @@ class Hot3RequestRecordTests(Hot3Fixture):
         self.assertEqual((code, report["outcome"]), (1, "ABORTED"), out)
         self.assertFalse(uuid_file.exists(), "非法参数不留任何文件（先于任务登记）")
         self.assertNotIn(hot3.task_identity(a, transient=True)["taskId"], self.store()["tasks"])
+        for bad in ("NUL", "con", "Aux.txt", "COM1", "lpt9.log"):   # Windows 的保留设备名：按请求号命名的旧记录文件会落到设备上
+            with self.subTest(request_id=bad):
+                code, report, out = self.run_json(a, ["--reason", "x", "--request-id", bad, "--files", "zusage.py"])
+                self.assertEqual((code, report["outcome"]), (1, "ABORTED"), out)
+                self.assertIn("设备名", report["message"], out)
+        self.assertFalse(uuid_file.exists())
         self.run_json(a, ["--reason", "ok", "--files", "zusage.py"])
         for argv in (["--rollback", "--reason", "x", "--request-id", "../../x y"],
                      ["--suspend", "--reason", "x", "--request-id", "a" * 65],

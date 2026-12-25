@@ -970,6 +970,11 @@ def canonical_path(path):
     except OSError:
         insensitive = False
     value = os.path.normcase(_true_case(real) if insensitive else real)
+    try:
+        if not os.path.isdir(real):
+            return value   # 还不存在的目录算不出卷上的真实拼写：不记，等它建出来再问（记下字面拼写，之后换一种拼写建出来就是两套身份）
+    except OSError:
+        return value
     if len(_canonical_cache) > 256:
         _canonical_cache.clear()
     _canonical_cache[real] = value

@@ -131,7 +131,7 @@ class Hot3GcReuseTests(Hot3Fixture):
         def put_with_concurrent_gc(self_, data):
             sha = real_put(self_, data)
             if sha == target and "done" not in fired:
-                # 冻结不持部署锁：对象刚被复用、修订还没写出来，这时别的进程跑了 --gc --apply
+                # 冻结不持部署锁：对象刚被复用、修订还没写出来，这时别的进程跑了 --gc --gc-apply
                 fired["done"] = coordinator(self.run, tool_dir=a).gc(apply=True)
             return sha
         with mock.patch.object(hot3.Store, "put", put_with_concurrent_gc):
@@ -290,7 +290,7 @@ class Hot3GcRecordsTests(Hot3Fixture):
         self.assertEqual(report["outcome"], "PASS", out)
 
     def test_request_results_are_compacted_at_commit_time_without_running_gc(self):
-        """第三轮审查 R3-05：「完整结果留最近 N 份」早先只在 --gc --apply 时执行，没人跑回收就只增不减。
+        """第三轮审查 R3-05：「完整结果留最近 N 份」早先只在 --gc --gc-apply 时执行，没人跑回收就只增不减。
         现在跟着事务日志的裁剪走：提交时日志超过保留量就顺手压一次。"""
         self.adopt(self.repo)
         a = self.wt("wt-a")
@@ -357,7 +357,7 @@ def _alpha(value):
 
 
 class Hot3GcRefreezeRaceTests(Hot3Fixture):
-    """第二轮审查 R2-03：从未生效的旧修订被再次冻结出同一个修订号（同一份内容是同一个修订号）时，并发的 --gc --apply
+    """第二轮审查 R2-03：从未生效的旧修订被再次冻结出同一个修订号（同一份内容是同一个修订号）时，并发的 --gc --gc-apply
     不能把它当死修订收走。冻结者不取部署锁：回收「判它没用」到「删」之间，它可能正被人复用。"""
 
     def _old_dead_revision(self):
