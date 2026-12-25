@@ -1,0 +1,142 @@
+{
+ "what": "SnowFX 5.2 R2 · GPU 主求解档「回报拒收」的原因取证（2026-12-25 17:01–17:04）：隔离实例的 dev-local 指到一份临时诊断副本——主题包源码原样，只在 42-scene 的 onFxLayerRendered 里多记一行（回报的 valid／reason／物理步号／是否收尾中／贡献点数／选中点数／面积／有没有裁剪范围／补丁点数）；仓库与主检出未改。只跑 GPU 主求解一档 45 秒，采完把开关还原成 auto。",
+ "layer": "ZCode 4.2.1 隔离实例（app 副本＋合成 HOME＋回环假模型；CDP 9385）；主题包＝主检出 7068b230＋一行诊断",
+ "window": {
+  "seconds": 45,
+  "delta": {
+   "steps": 2385,
+   "gpuAct": 19,
+   "renderAcc": 1127,
+   "renderRej": 9,
+   "finExact": 19,
+   "finWaits": 19,
+   "finTimeouts": 0,
+   "geomSub": 1127
+  }
+ },
+ "reports_total": 1179,
+ "reports_by_kind": [
+  {
+   "kind": "valid/clip",
+   "count": 633
+  },
+  {
+   "kind": "valid/noclip",
+   "count": 529
+  },
+  {
+   "kind": "invalid:outside-clip/clip",
+   "count": 9
+  },
+  {
+   "kind": "valid@finalizing/clip",
+   "count": 7
+  },
+  {
+   "kind": "valid@finalizing/noclip",
+   "count": 1
+  }
+ ],
+ "invalid_reports": [
+  {
+   "v": false,
+   "r": "outside-clip",
+   "step": 22,
+   "fin": false,
+   "n": 39,
+   "sel": 68,
+   "area": 209.375,
+   "clip": true,
+   "cnt": 68
+  },
+  {
+   "v": false,
+   "r": "outside-clip",
+   "step": 24,
+   "fin": false,
+   "n": 37,
+   "sel": 68,
+   "area": 175,
+   "clip": true,
+   "cnt": 68
+  },
+  {
+   "v": false,
+   "r": "outside-clip",
+   "step": 26,
+   "fin": false,
+   "n": 38,
+   "sel": 68,
+   "area": 178.125,
+   "clip": true,
+   "cnt": 68
+  },
+  {
+   "v": false,
+   "r": "outside-clip",
+   "step": 28,
+   "fin": false,
+   "n": 38,
+   "sel": 68,
+   "area": 165.625,
+   "clip": true,
+   "cnt": 68
+  },
+  {
+   "v": false,
+   "r": "outside-clip",
+   "step": 32,
+   "fin": false,
+   "n": 21,
+   "sel": 68,
+   "area": 106.25,
+   "clip": true,
+   "cnt": 68
+  },
+  {
+   "v": false,
+   "r": "outside-clip",
+   "step": 34,
+   "fin": false,
+   "n": 21,
+   "sel": 68,
+   "area": 106.25,
+   "clip": true,
+   "cnt": 68
+  },
+  {
+   "v": false,
+   "r": "outside-clip",
+   "step": 36,
+   "fin": false,
+   "n": 21,
+   "sel": 68,
+   "area": 103.125,
+   "clip": true,
+   "cnt": 68
+  },
+  {
+   "v": false,
+   "r": "outside-clip",
+   "step": 38,
+   "fin": false,
+   "n": 21,
+   "sel": 68,
+   "area": 93.75,
+   "clip": true,
+   "cnt": 68
+  },
+  {
+   "v": false,
+   "r": "outside-clip",
+   "step": 40,
+   "fin": false,
+   "n": 21,
+   "sel": 68,
+   "area": 78.125,
+   "clip": true,
+   "cnt": 68
+  }
+ ],
+ "reading": "无效回报全部是 outside-clip：几何级判定（48 的 Finish）认为这份几何整体落在裁剪范围之外，管理器按代际级判定拒收、不计有效提交——与 tests/theme-snowfx-52r2-gpu-visible 的「补丁窗口整个落在承载面外——outside-clip 拒收，不计提交」同一条路径。它们出现在补丁刚激活、铲车还在承载面边缘的那几帧；不涉及收尾等待（finalizing 的回报都是 valid）。"
+}

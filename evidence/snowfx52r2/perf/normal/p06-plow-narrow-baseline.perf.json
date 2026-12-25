@@ -15,7 +15,7 @@
  },
  "perf": {
   "seconds": 30,
-  "frames": 1801,
+  "frames": 1800,
   "int": {
    "p50": 16.7,
    "p95": 16.7,
@@ -28,14 +28,14 @@
    "p50": 0.4,
    "p95": 0.5,
    "p99": 0.6,
-   "max": 0.7,
-   "n": 901
+   "max": 0.8,
+   "n": 900
   },
   "longTasks": 0,
   "longMs": 0,
   "ltErr": null,
   "uploads": {
-   "pileBytes": 28196024,
+   "pileBytes": 28194548,
    "pileUploads": 1198,
    "waveBytes": 0,
    "duneBytes": 0,
@@ -46,11 +46,11 @@
   "framesRendered": 1198,
   "debug": {
    "budgetMs": 16.666666666666668,
-   "frameCostMs": 0.2999999523162842,
-   "uploadBytes": 28196024,
+   "frameCostMs": 0.40000009536743164,
+   "uploadBytes": 28194548,
    "uploads": 1198,
    "vertexUploads": 7188,
-   "indexUploads": 40,
+   "indexUploads": 41,
    "gl": {
     "drawCalls": 44,
     "instancedCalls": 2,
@@ -61,7 +61,7 @@
     "instances": 812,
     "layers": 2,
     "uploads": 2396,
-    "bytes": 42378720,
+    "bytes": 42380880,
     "reallocations": 1,
     "glsl": "es300",
     "validation": "ok"
@@ -111,7 +111,7 @@
      "gpu-primary": 0,
      "mirror-validate": 0
     },
-    "cpuSolverTimeP95Now": 0.20000004768371582,
+    "cpuSolverTimeP95Now": 0.2999999523162842,
     "solverMode": "cpu",
     "activePatchCount": 1,
     "activePointCount": 144,
@@ -131,7 +131,7 @@
     "gpuFallbackReason": null,
     "gpuReadbackLatencyP95": 0,
     "gpuSubmissionTimeP95": 0,
-    "cpuSolverTimeP95": 0.20000004768371582,
+    "cpuSolverTimeP95": 0.2999999523162842,
     "patchSubsteps": 8
    },
    "ledger": {
@@ -149,7 +149,7 @@
    "mpmVisible": true,
    "renderBackend": "pixi-webgl2-es300"
   },
-  "heapMB": 37.8,
+  "heapMB": 29.8,
   "gl": {
    "drawCalls": 44,
    "instancedCalls": 2,
@@ -158,7 +158,7 @@
   },
   "flakeBatch": {
    "instances": 812,
-   "bytes": 42378720,
+   "bytes": 42380880,
    "uploads": 2396
   },
   "computeBackend": "cpu-mpm",
@@ -167,12 +167,12 @@
   "vertices": null,
   "cpu": {
    "wall": 30.005,
-   "task": 1.80618,
-   "script": 1.66586,
+   "task": 1.80151,
+   "script": 1.66417,
    "layout": 0,
    "style": 0,
-   "taskPct": 6.02,
-   "taskMsPerFrame": 1.003,
+   "taskPct": 6,
+   "taskMsPerFrame": 1.001,
    "scriptMsPerFrame": 0.925
   }
  }

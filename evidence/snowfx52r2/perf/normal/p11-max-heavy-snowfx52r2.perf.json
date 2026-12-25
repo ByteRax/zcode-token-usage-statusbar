@@ -18,7 +18,7 @@
  },
  "perf": {
   "seconds": 30,
-  "frames": 1800,
+  "frames": 1801,
   "int": {
    "p50": 16.7,
    "p95": 16.7,
@@ -31,29 +31,29 @@
    "p50": 0.5,
    "p95": 0.7,
    "p99": 0.7,
-   "max": 0.9,
+   "max": 1,
    "n": 901
   },
   "longTasks": 0,
   "longMs": 0,
   "ltErr": null,
   "uploads": {
-   "pileBytes": 28204344,
+   "pileBytes": 28200132,
    "pileUploads": 1198,
    "waveBytes": 6328320,
-   "duneBytes": 8529992,
-   "duneUploads": 644
+   "duneBytes": 8498400,
+   "duneUploads": 642
   },
   "qualityTier": 0,
   "visibleFlakes": 806,
   "framesRendered": 1198,
   "debug": {
    "budgetMs": 16.666666666666668,
-   "frameCostMs": 0.5999999046325684,
-   "uploadBytes": 28204344,
+   "frameCostMs": 0.6000001430511475,
+   "uploadBytes": 28200132,
    "uploads": 1198,
    "vertexUploads": 7188,
-   "indexUploads": 34,
+   "indexUploads": 35,
    "gl": {
     "drawCalls": 48,
     "instancedCalls": 2,
@@ -64,7 +64,7 @@
     "instances": 806,
     "layers": 2,
     "uploads": 2396,
-    "bytes": 44000256,
+    "bytes": 44005920,
     "reallocations": 1,
     "glsl": "es300",
     "validation": "ok"
@@ -85,8 +85,8 @@
    "mpmParticleCount": 144,
    "mpmPatchId": 8,
    "mpmMaterial": 1,
-   "duneMassLeft": 12584.675321072797,
-   "duneMassRight": 11469.419747249472,
+   "duneMassLeft": 12584.746880449151,
+   "duneMassRight": 11469.44567118943,
    "bladeLoad": 3245.2788007882705,
    "duneLane": [
     null,
@@ -96,7 +96,7 @@
     }
    ],
    "waveSaturationRatio": 1,
-   "massError": -2.240994945168495e-9,
+   "massError": -2.5320332497358322e-9,
    "fallbackReason": null,
    "gpuState": "ready",
    "gpuError": "{\"reason\":null,\"maxVelDiff\":0.5401928948930166,\"posDiffRms\":0.007766341503040368,\"posDiffMedian\":0.004464664380637378,\"velDiffRms\":0.2063687880203386,\"jpDiff\":5.960464477539063e-8,\"centroidDiff\":0.005963803618000803,\"kineticRatio\":0.966793423841878,\"bladePenetration\":0,\"bladePushPx\":15.358832940459251,\"bladeCentroidDiff\":0.07299139421535066,\"bladePosDiffRms\":0.07299189966018657}",
@@ -113,7 +113,7 @@
      "gpu-primary": 0,
      "mirror-validate": 0
     },
-    "cpuSolverTimeP95Now": 0.2999999523162842,
+    "cpuSolverTimeP95Now": 0.20000004768371582,
     "solverMode": "cpu",
     "activePatchCount": 1,
     "activePointCount": 144,
@@ -183,9 +183,9 @@
         "substepsTier": 1,
         "massTier": 1,
         "cpuN": 16,
-        "cpuP50": 0.20000004768371582,
-        "cpuP90": 0.2999999523162842,
-        "cpuP95": 0.2999999523162842,
+        "cpuP50": 0.19999980926513672,
+        "cpuP90": 0.20000004768371582,
+        "cpuP95": 0.20000004768371582,
         "gpuSubmitN": 0,
         "gpuSubmitP95": 0,
         "gpuReadbackN": 0,
@@ -203,21 +203,21 @@
     "gpuFallbackReason": null,
     "gpuReadbackLatencyP95": 0,
     "gpuSubmissionTimeP95": 0,
-    "cpuSolverTimeP95": 0.2999999523162842,
+    "cpuSolverTimeP95": 0.20000004768371582,
     "patchSubsteps": 8
    },
    "ledger": {
     "input": 2147775.6379157063,
     "active": 81309.24994862941,
-    "pile": 54337.47187224978,
+    "pile": 54337.569355566084,
     "balls": 0,
     "snowmen": 0,
-    "cornice": 92.6806207845818,
+    "cornice": 92.68062078458182,
     "escaped": 871807.5216481251,
-    "capLoss": 962055.7501530822,
-    "retireLoss": 178172.9636728374,
+    "capLoss": 962055.6526937932,
+    "retireLoss": 178172.96364881026,
     "cleared": 0,
-    "error": -2.240994945168495e-9
+    "error": -2.5320332497358322e-9
    },
    "mpmVisible": true,
    "renderBackend": "pixi-webgl2-es300"
@@ -231,7 +231,7 @@
   },
   "flakeBatch": {
    "instances": 806,
-   "bytes": 44000256,
+   "bytes": 44005920,
    "uploads": 2396
   },
   "computeBackend": "cpu-mpm",
@@ -240,13 +240,13 @@
   "vertices": null,
   "cpu": {
    "wall": 30.004,
-   "task": 2.05928,
-   "script": 1.91085,
+   "task": 1.99462,
+   "script": 1.8646,
    "layout": 0,
    "style": 0,
-   "taskPct": 6.86,
-   "taskMsPerFrame": 1.144,
-   "scriptMsPerFrame": 1.062
+   "taskPct": 6.65,
+   "taskMsPerFrame": 1.108,
+   "scriptMsPerFrame": 1.035
   }
  }
 }

@@ -33,10 +33,10 @@
   "longMs": 0,
   "ltErr": null,
   "uploads": {
-   "pileBytes": 53474840,
+   "pileBytes": 53489140,
    "pileUploads": 1198,
    "waveBytes": 0,
-   "duneBytes": 15396996,
+   "duneBytes": 15395856,
    "duneUploads": 644
   },
   "qualityTier": 0,
@@ -44,11 +44,11 @@
   "framesRendered": 1198,
   "debug": {
    "budgetMs": 16.666666666666668,
-   "frameCostMs": 0.7000000476837158,
-   "uploadBytes": 53474840,
+   "frameCostMs": 0.6999998092651367,
+   "uploadBytes": 53489140,
    "uploads": 1198,
    "vertexUploads": 7185,
-   "indexUploads": 73,
+   "indexUploads": 74,
    "gl": {
     "drawCalls": 49,
     "instancedCalls": 2,
@@ -59,7 +59,7 @@
     "instances": 872,
     "layers": 2,
     "uploads": 2396,
-    "bytes": 49293504,
+    "bytes": 49298160,
     "reallocations": 1,
     "glsl": "es300",
     "validation": "ok"
@@ -80,8 +80,8 @@
    "mpmParticleCount": 0,
    "mpmPatchId": 0,
    "mpmMaterial": null,
-   "duneMassLeft": 25428.869524898244,
-   "duneMassRight": 26665.91701549592,
+   "duneMassLeft": 25430.391813459017,
+   "duneMassRight": 26665.949175637135,
    "bladeLoad": 17771.077037930045,
    "duneLane": [
     null,
@@ -91,7 +91,7 @@
     }
    ],
    "waveSaturationRatio": 1,
-   "massError": 3.2014213502407074e-10,
+   "massError": -1.4551915228366852e-10,
    "fallbackReason": null,
    "gpuState": "ready",
    "gpuError": "{\"reason\":null,\"maxVelDiff\":0.5401928948930166,\"posDiffRms\":0.007766341503040368,\"posDiffMedian\":0.004464664380637378,\"velDiffRms\":0.2063687880203386,\"jpDiff\":5.960464477539063e-8,\"centroidDiff\":0.005963803618000803,\"kineticRatio\":0.966793423841878,\"bladePenetration\":0,\"bladePushPx\":15.358832940459251,\"bladeCentroidDiff\":0.07299139421535066,\"bladePosDiffRms\":0.07299189966018657}",
@@ -173,20 +173,20 @@
    "ledger": {
     "input": 1818731.7189576067,
     "active": 102600.60640108117,
-    "pile": 135792.78527815721,
+    "pile": 135794.34010123948,
     "balls": 0,
     "snowmen": 0,
     "cornice": 143.4655693349835,
     "escaped": 635649.8386503991,
-    "capLoss": 785421.8382568088,
+    "capLoss": 785420.2834337271,
     "retireLoss": 159123.1848018249,
     "cleared": 0,
-    "error": 3.2014213502407074e-10
+    "error": -1.4551915228366852e-10
    },
    "mpmVisible": false,
    "renderBackend": "pixi-webgl2-es300"
   },
-  "heapMB": 40.1,
+  "heapMB": 51,
   "gl": {
    "drawCalls": 49,
    "instancedCalls": 2,
@@ -195,7 +195,7 @@
   },
   "flakeBatch": {
    "instances": 872,
-   "bytes": 49293504,
+   "bytes": 49298160,
    "uploads": 2396
   },
   "computeBackend": "cpu-mpm",
@@ -203,14 +203,14 @@
   "nodes": null,
   "vertices": null,
   "cpu": {
-   "wall": 30.005,
-   "task": 2.16052,
-   "script": 2.0159,
+   "wall": 30.004,
+   "task": 1.99819,
+   "script": 1.86982,
    "layout": 0,
    "style": 0,
-   "taskPct": 7.2,
-   "taskMsPerFrame": 1.2,
-   "scriptMsPerFrame": 1.12
+   "taskPct": 6.66,
+   "taskMsPerFrame": 1.11,
+   "scriptMsPerFrame": 1.039
   }
  }
 }

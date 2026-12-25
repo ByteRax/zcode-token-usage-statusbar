@@ -14,7 +14,7 @@
   "frames": 1800,
   "int": {
    "p50": 16.7,
-   "p95": 16.7,
+   "p95": 16.8,
    "p99": 16.8,
    "max": 16.8,
    "over34": 0,
@@ -22,9 +22,9 @@
   },
   "cost": {
    "p50": 0.4,
-   "p95": 0.5,
+   "p95": 0.6,
    "p99": 0.6,
-   "max": 0.8,
+   "max": 0.9,
    "n": 900
   },
   "longTasks": 0,
@@ -42,7 +42,7 @@
   "framesRendered": 1199,
   "debug": {
    "budgetMs": 16.666666666666668,
-   "frameCostMs": 0.40000009536743164,
+   "frameCostMs": 0.5,
    "uploadBytes": 53477132,
    "uploads": 1199,
    "vertexUploads": 7191,
@@ -57,7 +57,7 @@
     "instances": 875,
     "layers": 2,
     "uploads": 2398,
-    "bytes": 49727328,
+    "bytes": 49726848,
     "reallocations": 1,
     "glsl": "es300",
     "validation": "ok"
@@ -145,7 +145,7 @@
    "mpmVisible": false,
    "renderBackend": "pixi-webgl2-es300"
   },
-  "heapMB": 35.6,
+  "heapMB": 31.6,
   "gl": {
    "drawCalls": 46,
    "instancedCalls": 2,
@@ -154,7 +154,7 @@
   },
   "flakeBatch": {
    "instances": 875,
-   "bytes": 49727328,
+   "bytes": 49726848,
    "uploads": 2398
   },
   "computeBackend": "cpu-mpm",
@@ -163,13 +163,13 @@
   "vertices": null,
   "cpu": {
    "wall": 30.005,
-   "task": 1.9202,
-   "script": 1.77596,
+   "task": 1.88726,
+   "script": 1.74908,
    "layout": 0,
    "style": 0,
-   "taskPct": 6.4,
-   "taskMsPerFrame": 1.067,
-   "scriptMsPerFrame": 0.987
+   "taskPct": 6.29,
+   "taskMsPerFrame": 1.048,
+   "scriptMsPerFrame": 0.972
   }
  }
 }

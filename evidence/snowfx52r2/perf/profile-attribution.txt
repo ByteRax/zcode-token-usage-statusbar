@@ -1,58 +1,58 @@
-# SnowFX 5.2 R2 · 主线程增量归因（CDP Profiler，p01 深色宽屏，预热 10 秒后采 20 秒，采样间隔 200µs；被测＝终版冻结快照）
-# 采样窗口内两版各约 1200 帧；带采样器时主线程任务 1.174 → 1.333 ms/帧（不带采样器的同类测量是 1.060 → 1.176）。下表是各函数自耗时的增量（毫秒／20 秒窗口），÷1200＝每帧毫秒。
-# 由 scripts/snowfx52r2_preview.mjs --scene p01-dark-wide --perf 20 --profile 20 产出，/tmp 里的 prof-diff.py 聚合（按 callFrame.functionName＋文件＋行号）。
-total sampled ms: baseline=20112 R2=20125 (ratio 1.00)
+# SnowFX 5.2 R2 · 主线程增量归因（CDP Profiler，p01 深色宽屏，预热 10 秒后采 20 秒，采样间隔 200µs；被测＝合并进主干的 7068b230）
+# 采样窗口内两版各约 1203／1204 帧；带采样器时主线程任务 1.218 → 1.360 ms/帧（不带采样器的同类测量是 1.041 → 1.129）。下表是各函数自耗时的增量（毫秒／20 秒窗口），÷帧数＝每帧毫秒。
+# 由 scripts/snowfx52r2_preview.mjs --scene p01-dark-wide --perf 20 --profile 20 产出（2026-12-25 16:49–16:50 重采，基线 ac7c5c1a 与终版同轮），/tmp 里的 prof-diff.py 聚合（按 callFrame.functionName＋文件＋行号）。
+total sampled ms: baseline=20111 R2=20122 (ratio 1.00)
 == R2 增量最大的函数（ms / 20s 采样窗口）==
-  (program)                            base   195.0  R2   214.9  Δ   +19.9
-  advance                              base    31.7  R2    51.2  Δ   +19.6
-  fixedStep                            base    75.8  R2    93.0  Δ   +17.2
-  update                               base    11.4  R2    27.4  Δ   +16.0
-  syncFlakes                           base    36.5  R2    52.2  Δ   +15.7
-  signedDist                           base     0.0  R2     9.3  Δ    +9.3
-  (anon)                               base    87.2  R2    95.9  Δ    +8.6
-  raxSnowFlakeZ                        base     0.0  R2     6.7  Δ    +6.7
-  break                                base     7.0  R2    12.7  Δ    +5.7
-  snapshot                             base     9.5  R2    15.0  Δ    +5.5
-  bt                                   base     5.8  R2    10.7  Δ    +4.9
+  drawSnapshot                         base    64.6  R2    86.5  Δ   +21.9
+  plain                                base   187.5  R2   208.9  Δ   +21.4
+  (program)                            base   195.4  R2   209.4  Δ   +14.0
+  update                               base    11.8  R2    25.4  Δ   +13.5
+  (anon)                               base    85.6  R2    95.6  Δ   +10.0
+  fixedStep                            base    80.2  R2    89.7  Δ    +9.5
+  advance                              base    34.9  R2    43.7  Δ    +8.8
+  signedDist                           base     0.0  R2     8.4  Δ    +8.4
+  nodeAt                               base     4.3  R2    11.4  Δ    +7.2
+  crossing                             base   167.4  R2   173.5  Δ    +6.1
+  yb                                   base     0.3  R2     6.4  Δ    +6.1
+  processShelf                         base    28.8  R2    34.7  Δ    +5.9
+  (garbage collector)                  base    21.6  R2    27.1  Δ    +5.6
   addRenderable                        base     0.0  R2     4.8  Δ    +4.8
-  plain                                base   187.7  R2   192.2  Δ    +4.5
-  indexAt                              base     0.0  R2     3.6  Δ    +3.6
-  Yp                                   base     5.9  R2     9.4  Δ    +3.6
-  spawn                                base     0.3  R2     3.7  Δ    +3.4
-  stats                                base     1.2  R2     4.5  Δ    +3.3
-  raxSnowEvalPchip                     base     4.8  R2     8.1  Δ    +3.3
-  r2Plain                              base     0.0  R2     3.2  Δ    +3.2
-  cr                                   base     7.9  R2    11.0  Δ    +3.1
-  raxSnowDuneDerived                   base     0.0  R2     3.1  Δ    +3.1
-  raxSnowSmoothDisplayHeights          base     4.8  R2     7.9  Δ    +3.0
-  relax                                base    19.2  R2    22.2  Δ    +3.0
-  drawSnapshot                         base    71.0  R2    73.9  Δ    +3.0
-  bufferSubData                        base    11.2  R2    14.1  Δ    +2.9
-  get shapePath                        base     1.2  R2     3.5  Δ    +2.3
-  _onUpdate                            base     2.4  R2     4.5  Δ    +2.1
-  Vu                                   base     8.4  R2    10.4  Δ    +2.1
+  cr                                   base     6.7  R2    11.1  Δ    +4.4
+  raxSnowSmoothDisplayHeights          base     5.9  R2    10.2  Δ    +4.2
+  _tick                                base    15.0  R2    19.2  Δ    +4.1
+  raxSnowFlakeZ                        base     0.0  R2     3.9  Δ    +3.9
+  bt                                   base     6.1  R2     9.8  Δ    +3.7
+  relax                                base    19.5  R2    22.7  Δ    +3.2
+  triangulate                          base     3.0  R2     6.2  Δ    +3.2
+  raxSnowEvalPchip                     base     7.1  R2    10.1  Δ    +3.0
+  RC                                   base     1.8  R2     4.8  Δ    +3.0
+  stats                                base     1.9  R2     4.7  Δ    +2.9
+  r2Plain                              base     0.0  R2     2.8  Δ    +2.8
+  syncFlakes                           base    46.1  R2    48.9  Δ    +2.7
+  Li                                   base     0.0  R2     2.4  Δ    +2.3
+  regionLoad                           base     3.5  R2     5.8  Δ    +2.3
 == R2 自耗时 Top 24 ==
-  (idle)                                                   :0     18548.5 ms
-  (program)                                                :0       214.9 ms
-  plain                                                    :21      192.2 ms
-  crossing                                                 :2628    153.3 ms
-  fixedStep                                                :7220     93.0 ms
-  drawSnapshot                                             :8280     73.9 ms
-  syncFlakes                                               :21440    52.2 ms
-  advance                                                  :8116     51.2 ms
-  processShelf                                             :18730    31.9 ms
-  relax                                                    :2562     22.2 ms
-  update                                                   :20820    21.1 ms
-  (anon)                                                   :8422     19.0 ms
-  (garbage collector)                                      :0        18.6 ms
-  emit                                                     :5319     18.5 ms
-  (anon)                                                   :22532    18.3 ms
-  _tick                                                    :37       14.7 ms
-  bufferSubData                                            :0        14.1 ms
-  break                                                    :154      12.7 ms
-  crossing                                                 :5436     11.8 ms
-  cr                                                       :375      11.0 ms
-  bt                                                       :375      10.7 ms
+  (idle)                                                   :0     18490.2 ms
+  (program)                                                :0       209.4 ms
+  plain                                                    :21      208.9 ms
+  crossing                                                 :2628    158.8 ms
+  fixedStep                                                :7220     89.7 ms
+  drawSnapshot                                             :8280     86.5 ms
+  syncFlakes                                               :21456    48.9 ms
+  advance                                                  :8116     43.7 ms
+  processShelf                                             :18744    34.7 ms
+  (garbage collector)                                      :0        27.1 ms
+  emit                                                     :5319     26.3 ms
+  relax                                                    :2562     22.7 ms
+  _tick                                                    :37       19.2 ms
+  (anon)                                                   :8422     18.8 ms
+  (anon)                                                   :22548    18.6 ms
+  update                                                   :20836    18.1 ms
+  crossing                                                 :5436     14.7 ms
+  (anon)                                                   :375      13.4 ms
+  render                                                   :22470    12.1 ms
+  nodeAt                                                   :18835    11.4 ms
+  getSprite                                                :21335    11.3 ms
+  cr                                                       :375      11.1 ms
+  break                                                    :154      11.0 ms
   Vu                                                       :375      10.4 ms
-  (anon)                                                   :375      10.3 ms
-  (anon)                                                   :21        9.8 ms

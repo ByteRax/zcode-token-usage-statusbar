@@ -10,7 +10,7 @@
  "theme": "dark",
  "settings": {},
  "perf": {
-  "seconds": 30.01,
+  "seconds": 30,
   "frames": 1801,
   "int": {
    "p50": 16.7,
@@ -24,40 +24,40 @@
    "p50": 0.4,
    "p95": 0.6,
    "p99": 0.6,
-   "max": 0.8,
+   "max": 0.7,
    "n": 901
   },
   "longTasks": 0,
   "longMs": 0,
   "ltErr": null,
   "uploads": {
-   "pileBytes": 53298188,
-   "pileUploads": 1195,
+   "pileBytes": 53387660,
+   "pileUploads": 1197,
    "waveBytes": 0,
    "duneBytes": 0,
    "duneUploads": 0
   },
   "qualityTier": 0,
   "visibleFlakes": 871,
-  "framesRendered": 1195,
+  "framesRendered": 1197,
   "debug": {
    "budgetMs": 16.666666666666668,
-   "frameCostMs": 0.39999985694885254,
-   "uploadBytes": 53298188,
-   "uploads": 1195,
-   "vertexUploads": 7167,
+   "frameCostMs": 0.40000009536743164,
+   "uploadBytes": 53387660,
+   "uploads": 1197,
+   "vertexUploads": 7179,
    "indexUploads": 73,
    "gl": {
     "drawCalls": 46,
     "instancedCalls": 2,
     "bufferDataBytes": 0,
-    "bufferSubDataBytes": 120540
+    "bufferSubDataBytes": 120588
    },
    "flakeBatch": {
     "instances": 871,
     "layers": 2,
-    "uploads": 2390,
-    "bytes": 49559424,
+    "uploads": 2394,
+    "bytes": 49643088,
     "reallocations": 1,
     "glsl": "es300",
     "validation": "ok"
@@ -80,7 +80,7 @@
    "mpmMaterial": null,
    "duneMassLeft": 30206.69992765035,
    "duneMassRight": 28436.74980249223,
-   "bladeLoad": 17609.92605467096,
+   "bladeLoad": 17984.333241856704,
    "duneLane": [
     null,
     {
@@ -89,7 +89,7 @@
     }
    ],
    "waveSaturationRatio": 1,
-   "massError": -37.9000721414792,
+   "massError": -37.900072140984435,
    "fallbackReason": null,
    "gpuState": "ready",
    "gpuError": "{\"reason\":null,\"maxVelDiff\":0.5401928948930166,\"posDiffRms\":0.007766341503040368,\"posDiffMedian\":0.004464664380637378,\"velDiffRms\":0.2063687880203386,\"jpDiff\":5.960464477539063e-8,\"centroidDiff\":0.005963803618000803,\"kineticRatio\":0.966793423841878,\"bladePenetration\":0,\"bladePushPx\":15.358832940459251,\"bladeCentroidDiff\":0.07299139421535066,\"bladePosDiffRms\":0.07299189966018657}",
@@ -131,45 +131,45 @@
     "patchSubsteps": 0
    },
    "ledger": {
-    "input": 1727333.5052530803,
-    "active": 104838.03606694583,
-    "pile": 141206.27602339178,
+    "input": 1730345.122349675,
+    "active": 105325.27250470931,
+    "pile": 140849.17098095902,
     "balls": 0,
     "snowmen": 0,
-    "escaped": 545015.0175396755,
-    "capLoss": 789100.9105077065,
-    "retireLoss": 146309.52809592182,
+    "escaped": 545468.9092778487,
+    "capLoss": 790757.5030875771,
+    "retireLoss": 147080.52947914164,
     "cleared": 901.6370915802705,
-    "error": -37.9000721414792
+    "error": -37.900072140984435
    },
    "mpmVisible": false,
    "renderBackend": "pixi-webgl2-es300"
   },
-  "heapMB": 40.1,
+  "heapMB": 31.6,
   "gl": {
    "drawCalls": 46,
    "instancedCalls": 2,
    "bufferDataBytes": 0,
-   "bufferSubDataBytes": 120540
+   "bufferSubDataBytes": 120588
   },
   "flakeBatch": {
    "instances": 871,
-   "bytes": 49559424,
-   "uploads": 2390
+   "bytes": 49643088,
+   "uploads": 2394
   },
   "computeBackend": "cpu-mpm",
   "gpuAvailable": true,
   "nodes": null,
   "vertices": null,
   "cpu": {
-   "wall": 30.005,
-   "task": 1.90869,
-   "script": 1.7672,
+   "wall": 30.006,
+   "task": 1.87461,
+   "script": 1.73796,
    "layout": 0,
    "style": 0,
-   "taskPct": 6.36,
-   "taskMsPerFrame": 1.06,
-   "scriptMsPerFrame": 0.981
+   "taskPct": 6.25,
+   "taskMsPerFrame": 1.041,
+   "scriptMsPerFrame": 0.965
   }
  }
 }

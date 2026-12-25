@@ -25,13 +25,13 @@
    "p95": 0.5,
    "p99": 0.6,
    "max": 1,
-   "n": 900
+   "n": 901
   },
   "longTasks": 0,
   "longMs": 0,
   "ltErr": null,
   "uploads": {
-   "pileBytes": 53437316,
+   "pileBytes": 53432396,
    "pileUploads": 1198,
    "waveBytes": 0,
    "duneBytes": 0,
@@ -42,11 +42,11 @@
   "framesRendered": 1198,
   "debug": {
    "budgetMs": 16.666666666666668,
-   "frameCostMs": 0.40000009536743164,
-   "uploadBytes": 53437316,
+   "frameCostMs": 0.2999999523162842,
+   "uploadBytes": 53432396,
    "uploads": 1198,
    "vertexUploads": 7185,
-   "indexUploads": 77,
+   "indexUploads": 73,
    "gl": {
     "drawCalls": 46,
     "instancedCalls": 2,
@@ -57,7 +57,7 @@
     "instances": 866,
     "layers": 2,
     "uploads": 2396,
-    "bytes": 49682880,
+    "bytes": 49685184,
     "reallocations": 1,
     "glsl": "es300",
     "validation": "ok"
@@ -154,7 +154,7 @@
   },
   "flakeBatch": {
    "instances": 866,
-   "bytes": 49682880,
+   "bytes": 49685184,
    "uploads": 2396
   },
   "computeBackend": "cpu-mpm",
@@ -162,14 +162,14 @@
   "nodes": null,
   "vertices": null,
   "cpu": {
-   "wall": 30.004,
-   "task": 1.90746,
-   "script": 1.75641,
+   "wall": 30.005,
+   "task": 1.84735,
+   "script": 1.71638,
    "layout": 0,
    "style": 0,
-   "taskPct": 6.36,
-   "taskMsPerFrame": 1.06,
-   "scriptMsPerFrame": 0.976
+   "taskPct": 6.16,
+   "taskMsPerFrame": 1.026,
+   "scriptMsPerFrame": 0.954
   }
  }
 }
