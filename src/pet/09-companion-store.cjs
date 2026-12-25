@@ -65,20 +65,27 @@ function pc4CreateStore(opts) {
     } catch (e) { log("pet companion sidecar backup failed:", e && e.message); }
   }
 
-  /* 同目录 tmp（0600）+ rename 原子替换；读者只见完整新旧之一，断电不留半写目标。 */
-  function writeAtomic(file, text) {
+  /* 同目录 tmp（0600）+ rename 原子替换；读者只见完整新旧之一，断电不留半写目标。
+   * 同步/异步两版共用下面这一段（置空缓存 → 写 tmp），免得两处各写一遍、日后改一漏一。 */
+  function writeTmp(file, text) {
     if (file === filePath) readCache = null;
     const tmp = petCfgMakeTmp(file, now());
-    fsMod.writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
-    petCfgReplaceFile(fsMod, tmp, file);
+    try {
+      fsMod.writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
+    } catch (e) {
+      try { fsMod.unlinkSync(tmp); } catch (e2) { }   // 写一半失败（如 ENOSPC）不留残缺 tmp
+      throw e;
+    }
+    return tmp;
+  }
+
+  function writeAtomic(file, text) {
+    petCfgReplaceFile(fsMod, writeTmp(file, text), file);
     if (file === filePath) readCache = null;
   }
 
   function writeAtomicAsync(file, text) {
-    if (file === filePath) readCache = null;
-    const tmp = petCfgMakeTmp(file, now());
-    fsMod.writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
-    return petCfgReplaceFileAsync(fsMod, tmp, file).then(function () {
+    return petCfgReplaceFileAsync(fsMod, writeTmp(file, text), file).then(function () {
       if (file === filePath) readCache = null;
     });
   }
@@ -270,7 +277,8 @@ function pc4CreateStore(opts) {
     if (typeof expectedRevision !== "number" || !Number.isInteger(expectedRevision) || expectedRevision < 0) {
       return Promise.resolve({ ok: false, error: "invalid", path: "expectedRevision" });
     }
-    const norm = pc4NormalizePatch(patch);
+    let norm;
+    try { norm = pc4NormalizePatch(patch); } catch (eN) { return Promise.resolve({ ok: false, error: "invalid", path: "patch" }); }   // 带抛错 getter 的补丁按 invalid 回，不得让 set 同步抛
     if (!norm.ok) {
       return Promise.resolve({ ok: false, error: "invalid", path: norm.path, invalidKeys: norm.invalidKeys, reason: norm.reason });
     }

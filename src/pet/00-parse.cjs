@@ -540,6 +540,8 @@ function parsePetInput(text) {
         if (!safePetId(m[1])) throw petErr("bad_id");
         return petParseAcpPlan(m[1], "main", false);
       }
+    } else if (u.hostname === "codex-pets.net" || u.hostname === "www.codex-pets.net") {
+      throw petErr("unsupported_provider", u.hostname);
     }
     throw petErr("unsupported_input");
   }

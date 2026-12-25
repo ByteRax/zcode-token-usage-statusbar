@@ -27329,6 +27329,7 @@ var zuPetClient = (function () {
         animSeen: newLru(C.maxima.animationQueue),
         sleepPets: {}, roster: { keys: [], primaryKey: null, generation: null },
         speakerCursor: 0,
+        taskSpeaker: null,    
         dream: { deadline: null, fired: false, awaiting: null }
       };
 
@@ -27397,6 +27398,11 @@ var zuPetClient = (function () {
       }
       
       
+      function actorBlocked(key, awakeOnly, excludeManual) {
+        var rec = s.sleepPets[key];
+        if (excludeManual && isManualAsleep(rec)) return true;
+        return !!(awakeOnly && rec && rec.phase !== "awake");
+      }
       function pickActor(awakeOnly, excludeManual) {
         var keys = petKeysAll();
         if (!keys.length) return null;
@@ -27406,9 +27412,7 @@ var zuPetClient = (function () {
           var ordered = [pref];
           for (var i = 0; i < keys.length; i++) if (keys[i] !== pref) ordered.push(keys[i]);
           for (var j = 0; j < ordered.length; j++) {
-            var rec = s.sleepPets[ordered[j]];
-            if (excludeManual && isManualAsleep(rec)) continue;
-            if (awakeOnly && rec && rec.phase !== "awake") continue;
+            if (actorBlocked(ordered[j], awakeOnly, excludeManual)) continue;
             return ordered[j];
           }
           return null;
@@ -27418,21 +27422,45 @@ var zuPetClient = (function () {
         for (var step = 0; step < n; step++) {
           var idx = (start + step) % n;
           var key = keys[idx];
-          var rec2 = s.sleepPets[key];
-          if (excludeManual && isManualAsleep(rec2)) continue;
-          if (awakeOnly && rec2 && rec2.phase !== "awake") continue;
+          if (actorBlocked(key, awakeOnly, excludeManual)) continue;
           s.speakerCursor = (idx + 1) % n;
           return key;
         }
         return null;
       }
       
+      
+      
+      
+      function taskActor(rec, fx) {
+        if (!rec) return pickActor(false, true);
+        var keys = petKeysAll();
+        var pref = s.roster.primaryKey;
+        var cur = s.taskSpeaker;
+        if (pref && keys.indexOf(pref) >= 0) {
+          
+          var pinned = pickActor(false, true);
+          if (cur && typeof cur.actorKey === "string" && cur.actorKey !== pinned) fx.push({ effect: "status", actorKey: cur.actorKey, phase: "" });
+          s.speakerCursor = (keys.indexOf(pinned) + 1) % keys.length;   
+          s.taskSpeaker = { sid: rec.sid, turnId: rec.turnId, actorKey: pinned };
+          return pinned;
+        }
+        
+        if (cur && cur.sid === rec.sid && (cur.turnId === rec.turnId || cur.turnId === null) && typeof cur.actorKey === "string" &&
+            keys.indexOf(cur.actorKey) >= 0 && !actorBlocked(cur.actorKey, false, true)) {
+          cur.turnId = rec.turnId;
+          return cur.actorKey;
+        }
+        var next = pickActor(false, true);
+        if (cur && typeof cur.actorKey === "string" && cur.actorKey !== next) fx.push({ effect: "status", actorKey: cur.actorKey, phase: "" });
+        s.taskSpeaker = { sid: rec.sid, turnId: rec.turnId, actorKey: next };
+        return next;
+      }
+      
       function hasActor(awakeOnly, excludeManual) {
         var keys = petKeysAll();
         for (var i = 0; i < keys.length; i++) {
-          var rec = s.sleepPets[keys[i]];
-          if (excludeManual && isManualAsleep(rec)) continue;
-          if (awakeOnly && rec && rec.phase !== "awake") continue;
+          if (actorBlocked(keys[i], awakeOnly, excludeManual)) continue;
           return true;
         }
         return false;
@@ -27541,6 +27569,17 @@ var zuPetClient = (function () {
       }
 
       
+      
+      function rememberTurn(rec, oldTurnId) {
+        if (typeof oldTurnId !== "string" || !oldTurnId) return;
+        if (!rec.turnHist) rec.turnHist = [];
+        rec.turnHist.push(oldTurnId);
+        if (rec.turnHist.length > 8) rec.turnHist.shift();
+      }
+      function isStaleTurn(rec, turnId) {
+        return !!(rec && typeof turnId === "string" && turnId && rec.turnId !== turnId && rec.turnHist && rec.turnHist.indexOf(turnId) >= 0);
+      }
+
       function onTaskSnapshot(evt, t, cv, fx) {
         var sid = typeof evt.sid === "string" ? evt.sid : "";
         if (!sid) return;
@@ -27550,7 +27589,7 @@ var zuPetClient = (function () {
         var busyBefore = busyCount() > 0;
         if (!rec) {
           rec = { sid: sid, turnId: null, goalId: null, phase: "unknown", subagentCount: 0,
-            progressSupported: false, progressMarker: undefined, stallSince: null, stallFired: false, stallCandidateId: null, seq: null };
+            progressSupported: false, progressMarker: undefined, stallSince: null, stallFired: false, stallCandidateId: null, seq: null, turnHist: [] };
           s.tasks[sid] = rec;
           s.taskKeys.push(sid);
           while (s.taskKeys.length > C.lru.activeTasks) {
@@ -27561,6 +27600,7 @@ var zuPetClient = (function () {
         s.primarySid = sid;
         if (hasSeq) rec.seq = evt.seq;
         var turnChanged = typeof evt.turnId === "string" && !!evt.turnId && rec.turnId !== null && rec.turnId !== evt.turnId;
+        if (turnChanged) rememberTurn(rec, rec.turnId);
         if (typeof evt.turnId === "string" && evt.turnId) rec.turnId = evt.turnId;
         if (typeof evt.goalId === "string" && evt.goalId) rec.goalId = evt.goalId;
         var prevPhase = rec.phase;
@@ -27581,7 +27621,7 @@ var zuPetClient = (function () {
         
         var mode = cv.companion.workMode;
         if (mode !== "off" && rec.phase !== prevPhase) {
-          var tActor = pickActor(false, true);
+          var tActor = taskActor(rec, fx);
           fx.push({ effect: "status", actorKey: tActor, phase: rec.phase });
           if (mode === "animation") pushAnim(fx, tActor, ZU_PC4_PHASE_ANIM[rec.phase], sid + ":" + rec.turnId + ":" + rec.phase);
         }
@@ -27621,7 +27661,10 @@ var zuPetClient = (function () {
       function onTaskProgress(evt, t, cv, fx) {
         var rec = typeof evt.sid === "string" ? s.tasks[evt.sid] : null;
         if (!rec || evt.sid !== s.primarySid) return;   
+        
+        if (isStaleTurn(rec, evt.turnId)) return;
         if (typeof evt.turnId === "string" && evt.turnId && rec.turnId && evt.turnId !== rec.turnId) {
+          rememberTurn(rec, rec.turnId);
           rec.turnId = evt.turnId;
           rec.stallSince = t;
           rec.stallFired = false;
@@ -27652,8 +27695,13 @@ var zuPetClient = (function () {
 
         if (sid !== s.primarySid) return;
         var mode = cv.companion.workMode;
-        var actor = pickActor(false, true);
-        if (mode !== "off") {
+        var rec = s.tasks[sid];
+        
+        
+        var staleTurn = isStaleTurn(rec, turnId);
+        var actor = null;
+        if (!staleTurn) actor = taskActor(rec, fx);
+        if (mode !== "off" && !staleTurn) {
           
           fx.push({ effect: "status", actorKey: actor, phase: kind });
           if (verified && (kind === "success" || kind === "error")) {
@@ -27662,8 +27710,7 @@ var zuPetClient = (function () {
         }
         if (!verified) return;   
         
-        fx.push({ effect: "bubble", op: "clear", actorKey: actor, lines: { flavor: 1 } });
-        var rec = s.tasks[sid];
+        if (!staleTurn) fx.push({ effect: "bubble", op: "clear", actorKey: actor, lines: { flavor: 1 } });
         if (rec && rec.turnId === turnId) {
           rec.phase = "idle";    
           rec.stallSince = null;
@@ -27672,6 +27719,7 @@ var zuPetClient = (function () {
         }
         
         if (evt.isWholeGoal === true && (kind === "success" || kind === "error") && workChannelFree(t, cv)) {
+          if (actor === null) actor = taskActor(rec, fx);   
           var req = speakReq("terminal", actor, "terminal:" + kind, { terminalKind: kind, sid: sid, turnId: turnId });
           fx.push(req);
           issueLease(req.meta.requestId, "terminal", null, t, req.actorKey);
@@ -27796,7 +27844,18 @@ var zuPetClient = (function () {
           return;
         }
         grantedQueue.push({ grantId: evt.grantId, kind: kind, requestId: rid });
-        var actor = lease.actorKey || (lease.candidate && lease.candidate.actorKey) || pickActor(kind !== "dream", kind !== "dream") || null;
+        var actor = lease.actorKey || (lease.candidate && lease.candidate.actorKey) || null;
+        
+        if (kind !== "dream" && (typeof actor !== "string" || petKeysAll().indexOf(actor) < 0 || actorBlocked(actor, false, true))) {
+          var named = actor;   
+          actor = pickActor(true, true);
+          
+          
+          if ((kind === "work" || kind === "terminal") && s.taskSpeaker && s.taskSpeaker.actorKey === named) {
+            fx.push({ effect: "status", actorKey: named, phase: "" });
+            s.taskSpeaker.actorKey = actor;
+          }
+        }
         if (kind === "dream") actor = pickSleepActor() || actor;
         var cand = lease.candidate;
         var semanticId = cand && cand.semanticId ? cand.semanticId : kind;
@@ -28057,7 +28116,7 @@ var zuPetClient = (function () {
         if (!s.presence.focused || !s.presence.visible) { s.work.nextAt = null; dbg("gate2"); return; }
         var rec = primaryTask();
         if (!rec || ZU_PC4_ACTIVE_PHASES.indexOf(rec.phase) < 0) { s.work.nextAt = null; dbg("phase"); return; }   
-        var actor = pickActor(false, true);
+        var actor = taskActor(rec, fx);
         if (!actor) { s.work.nextAt = null; dbg("actor"); return; }
         if (!autoGapOk(t) || !lockOk("work", t)) return;   
         var req = speakReq("work", actor, "work:" + rec.phase, { phase: rec.phase, workMode: mode });
@@ -38080,7 +38139,7 @@ var zuPetCompanion = (function () {
       if (d > maxDepth) maxDepth = d;
       if (d >= 4 && !a.dragging && !a.flying && rec && !a._tower4Noted) {
         a._tower4Noted = true;
-        zuMascotFunCheck(rec, a, "tower_4", Date.now());
+        zuMascotFunCheck(rec, a, "tower_4", Date.now());   
       }
       if (a.dragging || a.flying) {
         a.el.style.zIndex = "30";
@@ -40235,9 +40294,10 @@ var zuPetCompanion = (function () {
     var bl = host.clientLeft || 0, bt = host.clientTop || 0;
     var left = (hr.left + bl + ZU_MASCOT_STAGE_INSET) + "px";
     var top = (hr.top + bt - raise - ZU_MASCOT_STAGE_H) + "px";
+    var br = host.clientRight || 0;   
     var innerW = (typeof host.clientWidth === "number" && host.clientWidth > 0 && Math.abs((hr.width - bl) - host.clientWidth) <= 8)
       ? host.clientWidth
-      : (hr.width - bl);
+      : (hr.width - bl - br);
     var width = Math.max(0, innerW - ZU_MASCOT_STAGE_INSET * 2) + "px";
     if (st.left !== left) st.left = left;
     if (st.top !== top) st.top = top;
@@ -41120,7 +41180,7 @@ var zuPetCompanion = (function () {
               oa.y = zuMascotGroundY(rec, oa);
               oa.vy = 0;
               if (oa.el && oa.el.style) {
-                oa.el.style.transform = "translate3d(" + Math.round(oa.x) + "px," + oa.y + "px,0)";
+                oa.el.style.transform = "translate3d(" + oa.x + "px," + oa.y + "px,0)";
               }
             }
             if (oa.movable !== false && (oa.vx || oa.vy)) {

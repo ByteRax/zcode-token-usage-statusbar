@@ -1569,9 +1569,10 @@ test('未设 primaryKey 时在清醒在场伙伴间 round-robin 轮流发言；�
   h.evt({ type: 'roster.changed', keys: ['native:g', 'acp-nailong'], primaryKey: null });
   h.focus(true);
   const picks = [];
+  // 取带相位的那条：换人时引擎会先发一条空相位收掉上一只的常驻标签（见下一条用例）
   for (let i = 0; i < 4; i++) {
     const fx = h.task('s' + i, 'thinking', i + 1);
-    const st = fx.find((e) => e.effect === 'status');
+    const st = fx.find((e) => e.effect === 'status' && e.phase);
     assert.ok(st, '第 ' + (i + 1) + ' 次应产出 status 效果');
     picks.push(st.actorKey);
   }
@@ -1580,8 +1581,8 @@ test('未设 primaryKey 时在清醒在场伙伴间 round-robin 轮流发言；�
   const h2 = H({ cfg: { companion: { workMode: 'status', idleMode: 'off' } } });
   h2.evt({ type: 'roster.changed', keys: ['native:g', 'acp-nailong'], primaryKey: 'acp-nailong' });
   h2.focus(true);
-  const p1 = h2.task('s1', 'thinking', 1).find((e) => e.effect === 'status');
-  const p2 = h2.task('s2', 'thinking', 2).find((e) => e.effect === 'status');
+  const p1 = h2.task('s1', 'thinking', 1).find((e) => e.effect === 'status' && e.phase);
+  const p2 = h2.task('s2', 'thinking', 2).find((e) => e.effect === 'status' && e.phase);
   assert.equal(p1.actorKey, 'acp-nailong', '显式主伙伴优先');
   assert.equal(p2.actorKey, 'acp-nailong', '显式主伙伴连续优先');
 
@@ -1592,6 +1593,229 @@ test('未设 primaryKey 时在清醒在场伙伴间 round-robin 轮流发言；�
   h3.snap();
   h3.snap();
   h3.snap();
-  const first = h3.task('s1', 'thinking', 1).find((e) => e.effect === 'status');
+  const first = h3.task('s1', 'thinking', 1).find((e) => e.effect === 'status' && e.phase);
   assert.equal(first.actorKey, 'native:g', '多次 snapshot 后首轮仍从第 0 位开始');
+});
+
+test('未设 primaryKey 时同一轮任务由同一只当值：状态标签、工作台词、终态标签同落一只；换轮才换人并收掉上一只的常驻标签', () => {
+  const h = H();
+  h.evt({ type: 'roster.changed', keys: ['native:g', 'acp-nailong'], primaryKey: null });
+  h.focus(true); h.activity('input');
+  // 第 1 轮：首个相位点名当值（名单第 0 位）
+  assert.deepEqual(statusFx(h.task('s1', 'thinking', 1, { turnId: 'T1' })), [{ effect: 'status', actorKey: 'native:g', phase: 'thinking' }]);
+  // 同轮的工作台词落在当值身上，不是下一只；授予沿用请求点名的当值
+  h.setT(15000);
+  const req = h.reqAt(h.tick(), 'work');
+  assert.equal(req.actorKey, 'native:g', '工作台词与本轮状态标签同一只');
+  const bfx = h.evt({ type: 'grant.granted', grantId: 'g0', candidateId: req.meta.requestId });
+  assert.equal(bubbles(bfx)[0].actorKey, 'native:g', '授予沿用请求点名的当值');
+  h.setT(15001); h.ack('g0', 'displayed');
+  // 同轮换相位：标签仍落在当值身上，不换人、不清标签
+  h.setT(15001);
+  assert.deepEqual(statusFx(h.task('s1', 'typing', 2, { turnId: 'T1' })), [{ effect: 'status', actorKey: 'native:g', phase: 'typing' }]);
+  // 终态：落在本轮当值身上（运行中标签被终态标签替换）
+  h.setT(15002);
+  const term = h.evt({ type: 'task.terminal', sid: 's1', turnId: 'T1', kind: 'success', verified: true, isWholeGoal: false });
+  assert.deepEqual(statusFx(term), [{ effect: 'status', actorKey: 'native:g', phase: 'success' }]);
+  // 第 2 轮：换下一只当值，并给上一只发空相位收掉常驻标签
+  h.setT(20000);
+  assert.deepEqual(statusFx(h.task('s1', 'thinking', 3, { turnId: 'T2' })).map(e => [e.actorKey, e.phase]),
+    [['native:g', ''], ['acp-nailong', 'thinking']], '换轮换人，上一只的标签被收掉');
+  // 回到空闲：清的是本轮当值的标签
+  h.setT(20001);
+  assert.deepEqual(statusFx(h.task('s1', 'idle', 4, { turnId: 'T2' })), [{ effect: 'status', actorKey: 'acp-nailong', phase: 'idle' }]);
+});
+
+test('未设 primaryKey 时当值被手动哄睡则换人：下一相位落到另一只，并清掉睡着的这一只的标签', () => {
+  const h = H({ cfg: { companion: { workMode: 'status', idleMode: 'off' } } });
+  h.evt({ type: 'roster.changed', keys: ['native:g', 'acp-nailong'], primaryKey: null });
+  h.focus(true);
+  assert.deepEqual(statusFx(h.task('s1', 'thinking', 1, { turnId: 'T1' })), [{ effect: 'status', actorKey: 'native:g', phase: 'thinking' }]);
+  h.setT(1000);
+  h.evt({ type: 'sleep.intent', petKey: 'native:g', intent: 'manual', on: true });
+  h.evt({ type: 'sleep.phase', petKey: 'native:g', phase: 'loop' });
+  h.setT(2000);
+  assert.deepEqual(statusFx(h.task('s1', 'typing', 2, { turnId: 'T1' })).map(e => [e.actorKey, e.phase]),
+    [['native:g', ''], ['acp-nailong', 'typing']], '当值手动睡着后换人，并收掉它的标签');
+});
+
+test('点名后到授予之间被手动哄睡：非梦话类改派另一只清醒伙伴，不让手动睡着的伙伴表演', () => {
+  const h = H();
+  h.evt({ type: 'roster.changed', keys: ['native:g', 'acp-nailong'], primaryKey: null });
+  h.focus(true); h.activity('input');
+  h.task('s1', 'thinking', 1, { turnId: 'T1' });
+  h.setT(15000);
+  const req = h.reqAt(h.tick(), 'work');
+  assert.equal(req.actorKey, 'native:g', '请求点名当值');
+  h.setT(15001);
+  h.evt({ type: 'sleep.intent', petKey: 'native:g', intent: 'manual', on: true });
+  h.evt({ type: 'sleep.phase', petKey: 'native:g', phase: 'loop' });
+  h.setT(15002);
+  const bfx = h.evt({ type: 'grant.granted', grantId: 'g0', candidateId: req.meta.requestId });
+  assert.equal(bubbles(bfx)[0].actorKey, 'acp-nailong', '授予时改派清醒可用的伙伴');
+});
+
+test('工作台词当值被哄睡后在授予时改派：本轮余下的状态标签跟着落到新对象上，旧当值的标签收掉', () => {
+  const h = H();
+  h.evt({ type: 'roster.changed', keys: ['native:g', 'acp-nailong', 'acp-x'], primaryKey: null });
+  h.focus(true); h.activity('input');
+  assert.deepEqual(statusFx(h.task('s1', 'thinking', 1, { turnId: 'T1' })), [{ effect: 'status', actorKey: 'native:g', phase: 'thinking' }]);
+  h.setT(15000);
+  const req = h.reqAt(h.tick(), 'work');
+  assert.equal(req.actorKey, 'native:g');
+  h.setT(15001);
+  h.evt({ type: 'sleep.intent', petKey: 'native:g', intent: 'manual', on: true });
+  h.evt({ type: 'sleep.phase', petKey: 'native:g', phase: 'loop' });
+  const bfx = h.evt({ type: 'grant.granted', grantId: 'g0', candidateId: req.meta.requestId });
+  assert.equal(bubbles(bfx)[0].actorKey, 'acp-nailong', '台词改派给另一只');
+  assert.deepEqual(statusFx(bfx), [{ effect: 'status', actorKey: 'native:g', phase: '' }], '改派时收掉睡着的旧当值的标签');
+  h.setT(15002);
+  assert.deepEqual(statusFx(h.task('s1', 'typing', 2, { turnId: 'T1' })), [{ effect: 'status', actorKey: 'acp-nailong', phase: 'typing' }],
+    '本轮余下的标签跟着台词落到同一只身上，不再拆到第三只');
+});
+
+test('快照先不带轮次号：当值已定，等轮次号到了不算换轮', () => {
+  const h = H({ cfg: { companion: { workMode: 'status', idleMode: 'off' } } });
+  h.evt({ type: 'roster.changed', keys: ['native:g', 'acp-nailong'], primaryKey: null });
+  h.focus(true);
+  assert.deepEqual(statusFx(h.evt({ type: 'task.snapshot', sid: 's1', phase: 'thinking', seq: 1 })), [{ effect: 'status', actorKey: 'native:g', phase: 'thinking' }]);
+  assert.deepEqual(statusFx(h.evt({ type: 'task.snapshot', sid: 's1', turnId: 'T1', phase: 'typing', seq: 2 })),
+    [{ effect: 'status', actorKey: 'native:g', phase: 'typing' }], '仍是同一只当值：不清标签、不换人');
+});
+
+test('中途设置或解除主伙伴：主伙伴接管标签并收掉轮值伙伴的常驻标签；解除后本轮沿用主伙伴，下一轮再轮换', () => {
+  const h = H({ cfg: { companion: { workMode: 'status', idleMode: 'off' } } });
+  const roster = (primaryKey) => h.evt({ type: 'roster.changed', keys: ['native:g', 'acp-nailong'], primaryKey });
+  roster(null);
+  h.focus(true);
+  assert.deepEqual(statusFx(h.task('s1', 'thinking', 1, { turnId: 'T1' })), [{ effect: 'status', actorKey: 'native:g', phase: 'thinking' }]);
+  roster('acp-nailong');
+  h.setT(1000);
+  assert.deepEqual(statusFx(h.task('s1', 'typing', 2, { turnId: 'T1' })).map(e => [e.actorKey, e.phase]),
+    [['native:g', ''], ['acp-nailong', 'typing']], '主伙伴接管，轮值伙伴的标签收掉');
+  roster(null);
+  h.setT(2000);
+  assert.deepEqual(statusFx(h.task('s1', 'tool', 3, { turnId: 'T1' })), [{ effect: 'status', actorKey: 'acp-nailong', phase: 'tool' }], '解除后本轮仍由它当值，不残留也不乱跳');
+  h.setT(3000);
+  assert.deepEqual(statusFx(h.task('s1', 'thinking', 4, { turnId: 'T2' })).map(e => [e.actorKey, e.phase]),
+    [['acp-nailong', ''], ['native:g', 'thinking']], '下一轮换回另一只，并收掉上一只的标签');
+});
+
+test('上一轮的终态晚于下一轮快照到达：不把终态标签盖到新一轮当值头上，也不改写新一轮相位', () => {
+  const h = H();
+  h.evt({ type: 'roster.changed', keys: ['native:g', 'acp-nailong'], primaryKey: null });
+  h.focus(true); h.activity('input');
+  h.task('s1', 'thinking', 1, { turnId: 'T1' });
+  h.setT(1000);
+  h.task('s1', 'thinking', 2, { turnId: 'T2' });
+  h.setT(1001);
+  assert.deepEqual(snap(h.evt({ type: 'task.terminal', sid: 's1', turnId: 'T1', kind: 'success', verified: true, isWholeGoal: false })), [],
+    '旧一轮的终态：不投影标签与动画、不清气泡');
+  assert.equal(h.snap().tasks[0].phase, 'thinking', '新一轮的相位不被旧终态改写');
+  h.setT(1002);
+  assert.deepEqual(statusFx(h.evt({ type: 'task.terminal', sid: 's1', turnId: 'T2', kind: 'success', verified: true, isWholeGoal: false })).map(e => [e.actorKey, e.phase]),
+    [['native:g', ''], ['acp-nailong', 'success']], '新一轮自己的终态照常投影：落到新一轮当值上，并收掉上一轮留下的标签');
+});
+
+test('下一轮处于等待相位时收到上一轮的终态：同样不把终态标签盖到下一轮当值头上', () => {
+  const h = H();
+  h.evt({ type: 'roster.changed', keys: ['native:g', 'acp-nailong'], primaryKey: null });
+  h.focus(true); h.activity('input');
+  h.task('s1', 'thinking', 1, { turnId: 'T1' });
+  h.setT(1000);
+  h.task('s1', 'waiting', 2, { turnId: 'T2' });
+  h.setT(1001);
+  assert.deepEqual(snap(h.evt({ type: 'task.terminal', sid: 's1', turnId: 'T1', kind: 'success', verified: true, isWholeGoal: false })), [],
+    '等待相位也算在下一轮里：上一轮的终态不投影');
+  h.setT(1002);
+  assert.deepEqual(statusFx(h.evt({ type: 'task.terminal', sid: 's1', turnId: 'T2', kind: 'success', verified: true, isWholeGoal: false })),
+    [{ effect: 'status', actorKey: 'acp-nailong', phase: 'success' }]);
+});
+
+test('迟到的上一轮进度事件不把轮次号改回去：当前轮的终态照常投影', () => {
+  const h = H();
+  h.evt({ type: 'roster.changed', keys: ['native:g', 'acp-nailong'], primaryKey: null });
+  h.focus(true); h.activity('input');
+  h.task('s1', 'thinking', 1, { turnId: 'T1' });
+  h.setT(1000);
+  h.task('s1', 'typing', 2, { turnId: 'T2' });
+  h.setT(1001);
+  h.evt({ type: 'task.progress', sid: 's1', turnId: 'T1', progressMarker: 'm-late' });   // 上一轮的进度迟到
+  assert.equal(h.snap().tasks[0].turnId, 'T2', '轮次号没有被改回上一轮');
+  h.setT(1002);
+  assert.deepEqual(statusFx(h.evt({ type: 'task.terminal', sid: 's1', turnId: 'T2', kind: 'success', verified: true, isWholeGoal: false })),
+    [{ effect: 'status', actorKey: 'acp-nailong', phase: 'success' }], '当前轮的终态不会被误判成旧终态');
+});
+
+test('终态台词在授予时改派：同样回写当值并收掉旧当值的标签', () => {
+  const h = H();
+  h.evt({ type: 'roster.changed', keys: ['native:g', 'acp-nailong', 'acp-x'], primaryKey: null });
+  h.focus(true); h.activity('input');
+  h.task('s1', 'thinking', 1, { turnId: 'T1' });
+  h.setT(15000);
+  const term = h.evt({ type: 'task.terminal', sid: 's1', turnId: 'T1', kind: 'success', verified: true, isWholeGoal: true });
+  const req = h.reqAt(term, 'terminal');
+  assert.equal(req.actorKey, 'native:g', '终态台词点名的仍是本轮当值');
+  h.setT(15001);
+  h.evt({ type: 'sleep.intent', petKey: 'native:g', intent: 'manual', on: true });
+  h.evt({ type: 'sleep.phase', petKey: 'native:g', phase: 'loop' });
+  const bfx = h.evt({ type: 'grant.granted', grantId: 'g0', candidateId: req.meta.requestId });
+  assert.equal(bubbles(bfx)[0].actorKey, 'acp-nailong', '终态台词改派给另一只');
+  assert.deepEqual(statusFx(bfx), [{ effect: 'status', actorKey: 'native:g', phase: '' }], '旧当值的标签收掉');
+  h.setT(15002);
+  assert.deepEqual(statusFx(h.task('s1', 'thinking', 2, { turnId: 'T2' })).map(e => [e.actorKey, e.phase]),
+    [['acp-nailong', ''], ['acp-x', 'thinking']], '下一轮换人：从改派后的当值往下轮换');
+});
+
+test('终态台词改派时当值已换到别的轮次：不动新当值的标签，也不回写', () => {
+  const h = H();
+  h.evt({ type: 'roster.changed', keys: ['native:g', 'acp-nailong', 'acp-x'], primaryKey: null });
+  h.focus(true); h.activity('input');
+  h.task('s1', 'thinking', 1, { turnId: 'T1' });
+  h.setT(15000);
+  const req = h.reqAt(h.evt({ type: 'task.terminal', sid: 's1', turnId: 'T1', kind: 'success', verified: true, isWholeGoal: true }), 'terminal');
+  assert.equal(req.actorKey, 'native:g');
+  h.setT(15001);
+  assert.deepEqual(statusFx(h.task('s1', 'thinking', 2, { turnId: 'T2' })).map(e => [e.actorKey, e.phase]),
+    [['native:g', ''], ['acp-nailong', 'thinking']], '下一轮先到：当值换人');
+  h.evt({ type: 'sleep.intent', petKey: 'native:g', intent: 'manual', on: true });
+  h.evt({ type: 'sleep.phase', petKey: 'native:g', phase: 'loop' });
+  const bfx = h.evt({ type: 'grant.granted', grantId: 'g0', candidateId: req.meta.requestId });
+  assert.equal(bubbles(bfx)[0].actorKey, 'acp-x', '终态台词改派给清醒的第三只');
+  assert.deepEqual(statusFx(bfx), [], '不清新当值的标签');
+  h.setT(15002);
+  assert.deepEqual(statusFx(h.task('s1', 'typing', 3, { turnId: 'T2' })), [{ effect: 'status', actorKey: 'acp-nailong', phase: 'typing' }], '当值没有被改写');
+});
+
+test('旧轮的进度迟到：整条忽略——不改轮次号，也不重置当前轮的卡住计时', () => {
+  const h = H();
+  h.evt({ type: 'roster.changed', keys: ['native:g', 'acp-nailong'], primaryKey: null });
+  h.focus(true); h.activity('input');
+  h.task('s1', 'typing', 1, { turnId: 'T1', progressMarker: 'm1' });
+  h.setT(1000);
+  h.task('s1', 'typing', 2, { turnId: 'T2', progressMarker: 'm2' });   // 轮次号前进：卡住计时从现在起算
+  h.setT(401000);                                                     // 400 秒，未到 480 秒的卡住阈值
+  assert.equal(h.snap().tasks[0].stallForMs, 400000);
+  h.evt({ type: 'task.progress', sid: 's1', turnId: 'T1', progressMarker: 'm-late' });
+  const after = h.snap().tasks[0];
+  assert.equal(after.turnId, 'T2', '轮次号没被改回上一轮');
+  assert.equal(after.stallForMs, 400000, '卡住计时没有被重置');
+});
+
+test('隔了两轮的旧事件同样被识别：旧轮进度整条忽略，旧轮终态不投影', () => {
+  const h = H();
+  h.evt({ type: 'roster.changed', keys: ['native:g', 'acp-nailong'], primaryKey: null });
+  h.focus(true); h.activity('input');
+  h.task('s1', 'thinking', 1, { turnId: 'T1' });
+  h.setT(1000);
+  h.task('s1', 'typing', 2, { turnId: 'T2' });
+  h.setT(2000);
+  h.task('s1', 'typing', 3, { turnId: 'T3' });
+  h.setT(3000);
+  const cur = h.snap().tasks[0];
+  h.evt({ type: 'task.progress', sid: 's1', turnId: 'T1', progressMarker: 'm-late' });
+  assert.equal(h.snap().tasks[0].turnId, 'T3', '隔两轮的旧进度不改轮次号');
+  assert.equal(h.snap().tasks[0].stallForMs, cur.stallForMs, '卡住计时未动');
+  assert.deepEqual(snap(h.evt({ type: 'task.terminal', sid: 's1', turnId: 'T1', kind: 'success', verified: true, isWholeGoal: false })), [],
+    '隔两轮的旧终态不投影');
 });

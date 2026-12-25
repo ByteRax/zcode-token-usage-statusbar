@@ -1656,6 +1656,193 @@ test('动画与碰撞 review 回归：高塔王冠不盖帽尖、高塔火花画
   assert.equal(extEntered.length, 0, '扩展动作在播时不强行 enter 覆盖');
 });
 
+/* ---------- v900 趣味彩蛋回归：逗笑传染、摇塔、王冠触发、本地成就、精灵动作桥、打招呼冷却、升层宽度回退 ---------- */
+
+/* 真实点击流：glm 上 pointerdown/pointerup 四次。前三下照常；第四下按下后、抬起前可以调整现场——
+ * 逗笑判定在抬起时做，而每次抬起后的整台渲染会把伙伴的 y 归回地面，所以位置类现场要在最后一下才摆。 */
+function tickleFlow(h) {
+  const rec = [...h.ctx.zuMascotStages.values()][0];
+  const [glm, clawd] = rec.actors;
+  const down = glm.el._listeners.find(e => e.type === 'pointerdown').fn;
+  const up = ev => h.winListeners.find(e => e.type === 'pointerup').fn(ev);
+  const point = { button: 0, clientX: 0, clientY: 0, preventDefault() {} };
+  const flow = { rec, glm, clawd, tickle4: null };
+  flow.tickle4 = (adjust) => {
+    for (let i = 0; i < 3; i++) { down(point); up(point); }
+    down(point);
+    if (adjust) adjust(flow);   // 调整现场：拿到 { glm, clawd, rec }
+    up(point);
+  };
+  return flow;
+}
+
+test('逗笑传染：四连击逗笑一只时，96px 内且高差不超过 72px 的清醒伙伴跟着开心；超距、高差过大、睡着的不感染', (t) => {
+  const mk = () => {
+    const h = createHarness({ mascotRoster: { g: 1, k: 1 } });
+    h.ctx.zuMascotBoot(); h.ctx.zuMascotNotify(h.composer);
+    t.after(() => h.ctx.zuMascotDispose());
+    return tickleFlow(h);
+  };
+  const infected = (pet, t0) => pet.happyUntil >= t0 + 900 && pet.bumpUntil >= t0 + 600 && pet.sym === 'heart';
+  const beside = (dx, dy) => (s) => { s.clawd.x = s.glm.x + dx; s.clawd.y = s.glm.y + dy; };
+  let s = mk(), t0 = Date.now();
+  s.tickle4(beside(60, 0));
+  assert.ok(s.glm.tickleUntil > t0, '被逗的进入挠痒态');
+  assert.ok(infected(s.clawd, t0), '同高度带内的邻居被感染：开心、挥手（bump）');
+  s = mk(); t0 = Date.now();
+  s.tickle4(beside(97, 0));
+  assert.ok(s.glm.tickleUntil > t0, '逗笑本身照常');
+  assert.equal(s.clawd.happyUntil, 0, '水平距离超过 96px 不感染');
+  s = mk(); t0 = Date.now();
+  s.tickle4(beside(60, 73));
+  assert.equal(s.clawd.happyUntil, 0, '高差超过 72px 不感染');
+  s = mk(); t0 = Date.now();
+  s.tickle4((x) => { beside(60, 0)(x); x.clawd.asleep = true; });
+  assert.equal(s.clawd.happyUntil, 0, '睡着的邻居不感染');
+  s = mk(); t0 = Date.now();
+  s.tickle4(beside(96, 72));
+  assert.ok(infected(s.clawd, t0), '恰好 96px / 72px 仍在感染范围内');
+});
+
+test('摇塔：拍打或逗笑塔底/塔中时只有它的后代逐层晃动，层数越深晃得越久；塔外的伙伴不受影响', (t) => {
+  const h = liftHarness();
+  t.after(() => h.ctx.zuMascotDispose());
+  const mk = (stackedOn) => ({ kind: 'clawd', x: 40, y: 52, w: 56, stackedOn, dragging: false, flying: false, bumpUntil: 0, el: { style: {} } });
+  const base = mk(null), mid = mk(base), top = mk(mid), stray = mk(null);
+  const rec = { actors: [base, mid, top, stray], isFree: false, sparks: [] };
+  h.ctx.zuMascotShakeTower(rec, mid, 5000);
+  assert.equal(mid.bumpUntil, 0, '被点的这一只自己不算');
+  assert.equal(top.bumpUntil, 5000 + 430, '上一层：320 + 110ms');
+  assert.equal(stray.bumpUntil, 0, '塔外的伙伴不受影响');
+  h.ctx.zuMascotShakeTower(rec, base, 6000);
+  assert.equal(mid.bumpUntil, 6000 + 430, '拍塔底：第一层');
+  assert.ok(top.bumpUntil > 6000 + 430 && top.bumpUntil <= 6000 + 900, '拍塔底：第二层晃得更久（封顶 900ms）');
+});
+
+test('高塔成就：第一次叠出 4 层塔（塔顶不在拖拽/飞行中）触发一次并放火花，之后同一只不再触发', (t) => {
+  const h = liftHarness();
+  t.after(() => h.ctx.zuMascotDispose());
+  const mk = (stackedOn) => ({ kind: 'clawd', x: 40, y: 52, w: 56, stackedOn, dragging: false, flying: false, el: { style: {} } });
+  const b1 = mk(null), b2 = mk(b1), b3 = mk(b2);
+  const rec = { actors: [b1, b2, b3], isFree: false, sparks: [], taskPose: null };
+  h.ctx.zuMascotSyncTowerPositions(rec.actors, 320, false, rec);
+  assert.equal(rec.sparks.length, 0, '3 层塔不触发');
+  const b4 = mk(b3);
+  b4.dragging = true;
+  rec.actors.push(b4);
+  h.ctx.zuMascotSyncTowerPositions(rec.actors, 320, false, rec);
+  assert.equal(rec.sparks.length, 0, '塔顶还在拖拽中不触发');
+  b4.dragging = false;
+  h.ctx.zuMascotSyncTowerPositions(rec.actors, 320, false, rec);
+  assert.equal(rec.sparks.length, 10, '第 4 层落成触发成就并放火花');
+  h.ctx.zuMascotSyncTowerPositions(rec.actors, 320, false, rec);
+  assert.equal(rec.sparks.length, 10, '同一只只触发一次');
+});
+
+test('王冠触发：3 层及以上高塔的塔顶、头上没有别的伙伴、且未被拖拽/飞行时才戴王冠', (t) => {
+  const h = liftHarness();
+  t.after(() => h.ctx.zuMascotDispose());
+  const rec = [...h.ctx.zuMascotStages.values()][0];
+  assert.ok(rec.actors.length >= 4, '夹具：至少 4 只原生伙伴（实际 ' + rec.actors.length + '）');
+  const [a1, a2, a3, a4] = rec.actors;
+  const crownOf = (actor) => {
+    const seen = [];
+    const orig = h.ctx.zuMascotDraw;
+    h.ctx.zuMascotDraw = function (c, kind, pose, tick, opts) { seen.push(!!(opts && opts.crown)); return orig.apply(this, arguments); };
+    try {
+      actor.lastNativeDrawKey = null;
+      h.ctx.zuMascotRenderActor(rec, actor, rec.taskPose, Date.now(), 3, false);
+    } finally { h.ctx.zuMascotDraw = orig; }
+    assert.equal(seen.length, 1, '本轮恰好绘制一次');
+    return seen[0];
+  };
+  a2.stackedOn = a1; a3.stackedOn = a2;
+  assert.equal(crownOf(a3), true, '3 层塔顶戴王冠');
+  assert.equal(crownOf(a2), false, '头上还有伙伴的不戴');
+  assert.equal(crownOf(a1), false, '塔底不戴');
+  a3.dragging = true;
+  assert.equal(crownOf(a3), false, '被拖拽时不戴');
+  a3.dragging = false;
+  a4.stackedOn = a3;
+  assert.equal(crownOf(a3), false, '4 层塔里第 3 层头上还有伙伴：不戴（只有塔顶戴）');
+  assert.equal(crownOf(a4), true, '4 层塔顶戴王冠');
+  a4.stackedOn = null; a3.stackedOn = null;
+  assert.equal(crownOf(a2), false, '只有 2 层时塔顶不戴');
+});
+
+test('本地趣味成就：逗笑第 10 次、首次 4 层塔、打招呼第 10 次各解锁一次并放火花；夜猫子只在 23 点到 6 点之间', (t) => {
+  const h = liftHarness();
+  t.after(() => h.ctx.zuMascotDispose());
+  const rec = { actors: [], sparks: [] };
+  const actor = { kind: 'clawd', x: 40, y: 52, w: 56 };
+  const noon = new Date(2026, 11, 1, 12, 0, 0).getTime();
+  const night = new Date(2026, 11, 1, 23, 30, 0).getTime();
+  const check = (kind, now, times) => { for (let i = 0; i < (times || 1); i++) h.ctx.zuMascotFunCheck(rec, actor, kind, now); return rec.sparks.length; };
+  assert.equal(check('tickle', noon, 9), 0, '逗笑 9 次不解锁');
+  assert.equal(check('tickle', noon), 10, '第 10 次逗笑解锁');
+  assert.equal(check('tickle', noon, 3), 10, '同一天只解锁一次');
+  assert.equal(check('tower_4', noon), 20, '首次 4 层塔解锁');
+  assert.equal(check('tower_4', noon), 20, '只解锁一次');
+  assert.equal(check('late_night', noon), 20, '中午不解锁夜猫子');
+  assert.equal(check('late_night', night), 30, '23:30 解锁夜猫子');
+  assert.equal(check('greet', night, 9), 30, '打招呼 9 次不解锁');
+  assert.equal(check('greet', night), 40, '第 10 次打招呼解锁');
+});
+
+test('第三方精灵趣味动作桥：清醒空闲时进入动作并推迟巡逻；睡着、拖拽中、扩展动作在播时不动；原生伙伴不走这座桥', (t) => {
+  const h = liftHarness();
+  t.after(() => h.ctx.zuMascotDispose());
+  const entered = [];
+  const mk = (over) => Object.assign({
+    entry: { kind: 'sprite', key: 'acp-nailong', sha256: 'a'.repeat(64) },
+    dragging: false, flying: false, asleep: false,
+    patrol: { dir: 1, until: 9000, nextAt: 0 },
+    adapter: { animator: { enter: (name) => entered.push(name) } },
+  }, over || {});
+  const a = mk();
+  assert.equal(h.ctx.zuMascotSpriteCheer(a, 'waving', 1000), true);
+  assert.deepEqual(entered, ['waving']);
+  assert.equal(a.patrol.until, 0, '巡逻暂停');
+  assert.ok(a.patrol.nextAt >= 1000 + 2400, '巡逻至少 2.4s 后再续');
+  assert.equal(h.ctx.zuMascotSpriteCheer(mk({ asleep: true }), 'waving', 1000), false, '睡着不动');
+  assert.equal(h.ctx.zuMascotSpriteCheer(mk({ dragging: true }), 'waving', 1000), false, '拖拽中不动');
+  assert.equal(h.ctx.zuMascotSpriteCheer(mk({ adapter: { animator: { ext: { name: 'ext-think' }, enter: (name) => entered.push(name) } } }), 'waving', 1000), false, '扩展动作在播时不打断');
+  assert.equal(h.ctx.zuMascotSpriteCheer({ entry: null, kind: 'cat' }, 'waving', 1000), false, '原生伙伴不走精灵桥');
+  assert.equal(entered.length, 1, '只有第一只进入了动作');
+});
+
+test('擦肩打招呼有冷却：冷却期内再次迎面走近不重复触发，冷却过后才再打一次', (t) => {
+  const h = liftHarness();
+  t.after(() => h.ctx.zuMascotDispose());
+  const rec = { stage: null, actors: [] };
+  const mk = (kind, x, dir) => ({ kind, x, y: 0, w: 72, dir, walkSteps: 10, bumpUntil: 0, greetCdUntil: 0, happyUntil: 0, el: { style: {} }, stackedOn: null, dragging: false, flying: false, asleep: false });
+  const a1 = mk('clawd', 40, 'right'), a2 = mk('cat', 80, 'left');
+  h.ctx.zuMascotEnforceGroundAndMini([a1, a2], 320, 2000, false, rec);
+  const first = a1.bumpUntil;
+  assert.ok(first > 2000 && a1.greetCdUntil >= 2000 + 4500, '首次迎面打招呼，进入 4.5s 冷却');
+  a1.dir = 'right'; a2.dir = 'left';   // 再次面对面（挥手已结束：bump 只到 +650ms）
+  h.ctx.zuMascotEnforceGroundAndMini([a1, a2], 320, 2700, false, rec);
+  assert.equal(a1.bumpUntil, first, '冷却期内不重复触发');
+  assert.equal(a1.dir, 'right', '冷却期内也不转身');
+  h.ctx.zuMascotEnforceGroundAndMini([a1, a2], 320, 6600, false, rec);
+  assert.ok(a1.bumpUntil > 6600, '冷却过后再次打招呼');
+});
+
+test('升层舞台宽度：clientWidth 与外框宽减左边框相差不超过 8px 时取 clientWidth；否则回退到外框宽减左右边框', (t) => {
+  const h = liftHarness();
+  t.after(() => h.ctx.zuMascotDispose());
+  const inset = h.ctx.ZU_MASCOT_STAGE_INSET;
+  const widthFor = (clientWidth, clientRight, rectW) => {
+    const rec = { stage: { style: {} }, host: { clientLeft: 1, clientTop: 1, clientRight, clientWidth } };
+    h.ctx.zuMascotLiftPlace(rec, { left: 100, top: 600, width: rectW, height: 120 }, 0);
+    return parseInt(rec.stage.style.width, 10);
+  };
+  assert.equal(widthFor(438, 1, 440), 438 - inset * 2, '细边框：以 clientWidth 为准');
+  assert.equal(widthFor(436, 1, 440), 436 - inset * 2, '占布局的细滚动条（4px）：差值在 8px 内，取不含滚动条的 clientWidth');
+  assert.equal(widthFor(431, 2, 450), 450 - 1 - 2 - inset * 2, '相差 17px（经典滚动条）：回退到外框宽减左右边框');
+  assert.equal(widthFor(0, 2, 450), 450 - 1 - 2 - inset * 2, 'clientWidth 为 0（宿主隐藏）也走回退');
+});
+
 test('two-level ground includes plugin display:contents pills and gear button while ignoring sr-only', () => {
   const h = createHarness();
   const prevGcs = h.ctx.getComputedStyle;

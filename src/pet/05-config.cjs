@@ -136,11 +136,11 @@ function petCfgMakeTmp(base, ts) {
   return base + ".tmp." + process.pid + "." + ts + "." + petCfgLockSeq;
 }
 
+/* 有界等待（锁至多 40×100ms，替换重试 50–275ms）。定时器不 unref：要保活到 Promise 落定——
+ * 事件循环没有其它句柄时（裸 node 进程、脚本、测试），unref 会让进程在等待中直接退出，
+ * set() 既不 resolve 也不 reject；同步版靠阻塞天然没有这个问题。 */
 function petCfgSleepAsync(ms) {
-  return new Promise(function (resolve) {
-    const t = setTimeout(resolve, ms);
-    if (t && typeof t.unref === "function") t.unref();
-  });
+  return new Promise(function (resolve) { setTimeout(resolve, ms); });
 }
 
 /* 同目录 tmp + rename 原子替换（异步退避版，不阻塞主进程事件循环）。 */

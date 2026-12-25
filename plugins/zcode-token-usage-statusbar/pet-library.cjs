@@ -540,6 +540,8 @@ function parsePetInput(text) {
         if (!safePetId(m[1])) throw petErr("bad_id");
         return petParseAcpPlan(m[1], "main", false);
       }
+    } else if (u.hostname === "codex-pets.net" || u.hostname === "www.codex-pets.net") {
+      throw petErr("unsupported_provider", u.hostname);
     }
     throw petErr("unsupported_input");
   }
@@ -2126,11 +2128,11 @@ function petCfgMakeTmp(base, ts) {
   return base + ".tmp." + process.pid + "." + ts + "." + petCfgLockSeq;
 }
 
+
+
+
 function petCfgSleepAsync(ms) {
-  return new Promise(function (resolve) {
-    const t = setTimeout(resolve, ms);
-    if (t && typeof t.unref === "function") t.unref();
-  });
+  return new Promise(function (resolve) { setTimeout(resolve, ms); });
 }
 
  
@@ -4248,20 +4250,27 @@ function pc4CreateStore(opts) {
     } catch (e) { log("pet companion sidecar backup failed:", e && e.message); }
   }
 
-   
-  function writeAtomic(file, text) {
+  
+
+  function writeTmp(file, text) {
     if (file === filePath) readCache = null;
     const tmp = petCfgMakeTmp(file, now());
-    fsMod.writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
-    petCfgReplaceFile(fsMod, tmp, file);
+    try {
+      fsMod.writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
+    } catch (e) {
+      try { fsMod.unlinkSync(tmp); } catch (e2) { }   
+      throw e;
+    }
+    return tmp;
+  }
+
+  function writeAtomic(file, text) {
+    petCfgReplaceFile(fsMod, writeTmp(file, text), file);
     if (file === filePath) readCache = null;
   }
 
   function writeAtomicAsync(file, text) {
-    if (file === filePath) readCache = null;
-    const tmp = petCfgMakeTmp(file, now());
-    fsMod.writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
-    return petCfgReplaceFileAsync(fsMod, tmp, file).then(function () {
+    return petCfgReplaceFileAsync(fsMod, writeTmp(file, text), file).then(function () {
       if (file === filePath) readCache = null;
     });
   }
@@ -4453,7 +4462,8 @@ function pc4CreateStore(opts) {
     if (typeof expectedRevision !== "number" || !Number.isInteger(expectedRevision) || expectedRevision < 0) {
       return Promise.resolve({ ok: false, error: "invalid", path: "expectedRevision" });
     }
-    const norm = pc4NormalizePatch(patch);
+    let norm;
+    try { norm = pc4NormalizePatch(patch); } catch (eN) { return Promise.resolve({ ok: false, error: "invalid", path: "patch" }); }   
     if (!norm.ok) {
       return Promise.resolve({ ok: false, error: "invalid", path: norm.path, invalidKeys: norm.invalidKeys, reason: norm.reason });
     }
@@ -4606,6 +4616,7 @@ const PC4_LEASES_MAX = 8;
 const PC4_ACKED_MAX = 64;                 
 const PC4_MIRROR_MAX = 256;               
 const PC4_RECENT_MAX = 1024;              
+const PC4_NIGHT_TOMB_MAX = 16;             
 
 
 const PC4_GRANT_KINDS = ["work", "idle", "greeting", "terminal", "care", "sedentary", "stalled",
@@ -4679,6 +4690,7 @@ function pc4CreateCoordinator(deps) {
   const goalMirror = new Map();    
   const recentKeys = new Map();    
   let nightUsedKey = null;         
+  const nightTomb = new Map();     
   let disposed = false;
 
   for (let i = 0; i < PC4_GRANT_KINDS.length; i++) {
@@ -4712,12 +4724,14 @@ function pc4CreateCoordinator(deps) {
       if (lease.expiresAt < t) {
         const cd = kindCd[PC4_CD_BASE[lease.kind]] || null || null;
         if (cd) cd.lockUntil = t + PC4_GRANT_TTL_MS + kindMinCooldown(lease.kind);
+        if (lease.nightKey) nightTomb.set(gid, lease.nightKey);   
         leases.delete(gid);
         if (typeof log === "function") log("pet pc4 lease lost-ack:", lease.kind);
       }
     });
     mapTrim(acked, PC4_ACKED_MAX);
     mapTrim(recentKeys, PC4_RECENT_MAX);
+    mapTrim(nightTomb, PC4_NIGHT_TOMB_MAX);
     mapTrim(taskPhase, PC4_MIRROR_MAX);
     mapTrim(goalMirror, PC4_MIRROR_MAX);
     mapTrim(sleepIntents, 64);
@@ -4873,10 +4887,26 @@ function pc4CreateCoordinator(deps) {
     if (typeof gid !== "string" || !gid) { reply(pc4Rep({ ok: false, error: "invalid" })); return; }
     if (acked.has(gid)) { sweep(t); reply(pc4Rep({ ok: true, duplicate: true })); return; }   
     const lease = leases.get(gid);
-    if (!lease) { sweep(t); reply(pc4Rep({ ok: false, error: "not_found" })); return; }
+    if (!lease) {
+      
+
+      const tomb = nightTomb.get(gid);
+      if (tomb) {
+        
+        if (req.result === "displayed" || req.result === "dropped") nightTomb.delete(gid);
+        
+        const night = nightAt(t) || frozenNightAt(t);
+        if (req.result === "displayed" && night && night.key === tomb) nightUsedKey = tomb;
+      }
+      sweep(t);
+      reply(pc4Rep({ ok: false, error: "not_found" }));
+      return;
+    }
     if (lease.expiresAt < t) {
        
       bookConservativeLock(lease.kind, t);
+       
+      if (req.result === "displayed" && lease.nightKey) nightUsedKey = lease.nightKey;
       leases.delete(gid);
       sweep(t);
       reply(pc4Rep({ ok: false, error: "expired" }));
@@ -4887,6 +4917,7 @@ function pc4CreateCoordinator(deps) {
        
       if (req.focusGeneration !== undefined && req.focusGeneration !== lease.focusGeneration) {
         bookConservativeLock(lease.kind, t);
+        if (lease.nightKey) nightUsedKey = lease.nightKey;   
         leases.delete(gid);
         reply(pc4Rep({ ok: false, error: "focus_stale" }));
         return;
@@ -5185,6 +5216,7 @@ function pc4CreateCoordinator(deps) {
     taskPhase.clear();
     goalMirror.clear();
     recentKeys.clear();
+    nightTomb.clear();
     paused = false;
   }
 
@@ -5196,6 +5228,7 @@ function pc4CreateCoordinator(deps) {
       leases: leases,
       acked: acked,
       kindCd: kindCd,
+      nightTomb: nightTomb,
       state: function () {
         return {
           appSessionId: appSessionId(), paused: paused, lastGlobalDisplayAt: lastGlobalDisplayAt,

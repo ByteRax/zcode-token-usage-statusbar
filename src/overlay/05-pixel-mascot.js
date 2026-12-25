@@ -1046,7 +1046,7 @@
       if (d > maxDepth) maxDepth = d;
       if (d >= 4 && !a.dragging && !a.flying && rec && !a._tower4Noted) {
         a._tower4Noted = true;
-        zuMascotFunCheck(rec, a, "tower_4", Date.now());
+        zuMascotFunCheck(rec, a, "tower_4", Date.now());   // 本函数没有注入时钟，用墙钟（与 zuMascotCollapseTowerOnDetach 同款）
       }
       if (a.dragging || a.flying) {
         a.el.style.zIndex = "30";
@@ -3201,9 +3201,10 @@
     var bl = host.clientLeft || 0, bt = host.clientTop || 0;
     var left = (hr.left + bl + ZU_MASCOT_STAGE_INSET) + "px";
     var top = (hr.top + bt - raise - ZU_MASCOT_STAGE_H) + "px";
+    var br = host.clientRight || 0;   // clientWidth 不含边框与滚动条；两者相差不超过 8px（细边框）时以它为准，否则回退到外框宽减两侧边框
     var innerW = (typeof host.clientWidth === "number" && host.clientWidth > 0 && Math.abs((hr.width - bl) - host.clientWidth) <= 8)
       ? host.clientWidth
-      : (hr.width - bl);
+      : (hr.width - bl - br);
     var width = Math.max(0, innerW - ZU_MASCOT_STAGE_INSET * 2) + "px";
     if (st.left !== left) st.left = left;
     if (st.top !== top) st.top = top;
@@ -4086,7 +4087,7 @@
               oa.y = zuMascotGroundY(rec, oa);
               oa.vy = 0;
               if (oa.el && oa.el.style) {
-                oa.el.style.transform = "translate3d(" + Math.round(oa.x) + "px," + oa.y + "px,0)";
+                oa.el.style.transform = "translate3d(" + oa.x + "px," + oa.y + "px,0)";
               }
             }
             if (oa.movable !== false && (oa.vx || oa.vy)) {

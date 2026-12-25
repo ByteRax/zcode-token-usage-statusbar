@@ -432,6 +432,167 @@ test('pc4 coord: DND 夜段 [23:00,06:00) 拦截；lateNight 例外每夜 key �
   assert.equal(careDay.ok, true, '白天 care 不受 DND/lateNight 限制');
 });
 
+/* ---------- 夜话钥匙的消费时点（grant 不消费；displayed 才消费） ---------- */
+
+test('pc4 coord: 夜话钥匙只在 displayed 后消费——dropped 不白烧例外；迟到的 displayed（expired）与焦点代际不符的 displayed（focus_stale）照样消费', async () => {
+  const doc = { care: { lateNight: true } };
+  const PAST_LOCK = 2000 + 900000 + 1000;   // 过保守锁（grantTtl 2s + 关怀 900s）；23:30 起仍在同一夜段
+  /* ① 租约内 dropped：取消不白烧本夜唯一一次例外。 */
+  const h1 = makeCoord({ clock: makeClock(NIGHT), doc });
+  await h1.seedGrantEnv();
+  const g1 = await h1.call('pet-lib-pc4-grant', h1.grantReq('lateNight'));
+  assert.equal(g1.ok, true);
+  h1.clock.advance(500);
+  const dropped = await h1.call('pet-lib-pc4-ack', { grantId: g1.grantId, result: 'dropped', focusGeneration: 5, stageGeneration: 3 });
+  assert.equal(dropped.ok, true);
+  h1.clock.advance(PAST_LOCK);
+  const again = await h1.call('pet-lib-pc4-grant', h1.grantReq('lateNight'));
+  assert.equal(again.ok, true, 'dropped 后同夜仍可再放行一次');
+
+  /* ② 迟到的 displayed ack（超 2s 租约）：回执 expired，但渲染端确已展示 → 消费。 */
+  const h2 = makeCoord({ clock: makeClock(NIGHT), doc });
+  await h2.seedGrantEnv();
+  const g2 = await h2.call('pet-lib-pc4-grant', h2.grantReq('lateNight'));
+  assert.equal(g2.ok, true);
+  h2.clock.advance(2001);
+  const late = await h2.call('pet-lib-pc4-ack', { grantId: g2.grantId, result: 'displayed', focusGeneration: 5, stageGeneration: 3 });
+  assert.deepEqual([late.ok, late.error], [false, 'expired']);
+  h2.clock.advance(PAST_LOCK);
+  const re2 = await h2.call('pet-lib-pc4-grant', h2.grantReq('lateNight'));
+  assert.deepEqual([re2.ok, re2.reason], [false, 'night_used'], '迟到 displayed 不得让深夜例外同夜再放行一次');
+
+  /* ③ 焦点代际不符的 displayed ack：回执 focus_stale，同样消费。 */
+  const h3 = makeCoord({ clock: makeClock(NIGHT), doc });
+  await h3.seedGrantEnv();
+  const g3 = await h3.call('pet-lib-pc4-grant', h3.grantReq('lateNight'));
+  assert.equal(g3.ok, true);
+  const stale = await h3.call('pet-lib-pc4-ack', { grantId: g3.grantId, result: 'displayed', focusGeneration: 4, stageGeneration: 3 });
+  assert.deepEqual([stale.ok, stale.error], [false, 'focus_stale']);
+  h3.clock.advance(PAST_LOCK);
+  const re3 = await h3.call('pet-lib-pc4-grant', h3.grantReq('lateNight'));
+  assert.deepEqual([re3.ok, re3.reason], [false, 'night_used'], '焦点代际不符的 displayed 也不放行第二次');
+
+  /* ④ 迟到的 dropped ack：回执 expired，不消费。 */
+  const h4 = makeCoord({ clock: makeClock(NIGHT), doc });
+  await h4.seedGrantEnv();
+  const g4 = await h4.call('pet-lib-pc4-grant', h4.grantReq('lateNight'));
+  assert.equal(g4.ok, true);
+  h4.clock.advance(2001);
+  const lateDrop = await h4.call('pet-lib-pc4-ack', { grantId: g4.grantId, result: 'dropped', focusGeneration: 5, stageGeneration: 3 });
+  assert.deepEqual([lateDrop.ok, lateDrop.error], [false, 'expired']);
+  h4.clock.advance(PAST_LOCK);
+  const re4 = await h4.call('pet-lib-pc4-grant', h4.grantReq('lateNight'));
+  assert.equal(re4.ok, true, '迟到的 dropped 不消费例外');
+});
+
+test('pc4 coord: 迟到 ack（expired）与焦点代际不符的 displayed ack 都记保守锁——锁期内同类 grant 以 cooldown 拒', async () => {
+  /* 白天、meme（最短冷却 30s）：排除夜段与关怀冷却的干扰，只看保守锁。 */
+  const h = makeCoord();
+  await h.seedGrantEnv();
+  const g1 = await h.call('pet-lib-pc4-grant', h.grantReq('meme'));
+  assert.equal(g1.ok, true);
+  h.clock.advance(2001);
+  const late = await h.call('pet-lib-pc4-ack', { grantId: g1.grantId, result: 'displayed', focusGeneration: 5, stageGeneration: 3 });
+  assert.deepEqual([late.ok, late.error], [false, 'expired']);
+  const blocked = await h.call('pet-lib-pc4-grant', h.grantReq('meme'));
+  assert.deepEqual([blocked.ok, blocked.reason], [false, 'cooldown'], '迟到 displayed 按丢 ack 同款记保守锁（2s+30s）');
+
+  const h2 = makeCoord();
+  await h2.seedGrantEnv();
+  const g2 = await h2.call('pet-lib-pc4-grant', h2.grantReq('meme'));
+  assert.equal(g2.ok, true);
+  const stale = await h2.call('pet-lib-pc4-ack', { grantId: g2.grantId, result: 'displayed', focusGeneration: 4, stageGeneration: 3 });
+  assert.deepEqual([stale.ok, stale.error], [false, 'focus_stale']);
+  const blocked2 = await h2.call('pet-lib-pc4-grant', h2.grantReq('meme'));
+  assert.deepEqual([blocked2.ok, blocked2.reason], [false, 'cooldown'], '焦点代际不符的 displayed 按撤下处理，记保守锁');
+  assert.equal(h2.coord._internals.leases.size, 0, '租约随拒绝一并删除');
+});
+
+test('pc4 coord: 租约过期后被别的消息先一步清理——迟到的 displayed 回执（not_found）照样消费夜话钥匙；迟到的 dropped 不消费；墓碑表有界', async () => {
+  const doc = { care: { lateNight: true } };
+  const PAST_LOCK = 2000 + 900000 + 1000;
+  /* ① 事件夹在过期与回执之间：sweep 把租约连钥匙一起收走，之后才到的 displayed 仍要消费。 */
+  const h = makeCoord({ clock: makeClock(NIGHT), doc });
+  await h.seedGrantEnv();
+  const g1 = await h.call('pet-lib-pc4-grant', h.grantReq('lateNight'));
+  assert.equal(g1.ok, true);
+  h.clock.advance(2001);
+  assert.equal((await h.call('pet-lib-pc4-state')).ok, true, '任意消息先到：惰性 sweep');
+  assert.equal(h.coord._internals.leases.size, 0, '租约已被 sweep 收走');
+  const late = await h.call('pet-lib-pc4-ack', { grantId: g1.grantId, result: 'displayed', focusGeneration: 5, stageGeneration: 3 });
+  assert.deepEqual([late.ok, late.error], [false, 'not_found']);
+  assert.equal(h.coord._internals.nightTomb.size, 0, '消费后墓碑即除名');
+  h.clock.advance(PAST_LOCK);
+  const re = await h.call('pet-lib-pc4-grant', h.grantReq('lateNight'));
+  assert.deepEqual([re.ok, re.reason], [false, 'night_used'], '迟到的 displayed 仍算展示过：同夜不再放行');
+
+  /* ② 同样先被清理，但迟到的是 dropped：不消费。 */
+  const h2 = makeCoord({ clock: makeClock(NIGHT), doc });
+  await h2.seedGrantEnv();
+  const g2 = await h2.call('pet-lib-pc4-grant', h2.grantReq('lateNight'));
+  assert.equal(g2.ok, true);
+  h2.clock.advance(2001);
+  await h2.call('pet-lib-pc4-state');
+  const lateDrop = await h2.call('pet-lib-pc4-ack', { grantId: g2.grantId, result: 'dropped', focusGeneration: 5, stageGeneration: 3 });
+  assert.deepEqual([lateDrop.ok, lateDrop.error], [false, 'not_found']);
+  h2.clock.advance(PAST_LOCK);
+  const re2 = await h2.call('pet-lib-pc4-grant', h2.grantReq('lateNight'));
+  assert.equal(re2.ok, true, '迟到的 dropped 不消费例外');
+
+  /* ③ 墓碑表有界（FIFO 16）：白盒塞 20 条带钥匙的过期租约，一次 sweep 后只剩 16。 */
+  const h3 = makeCoord();
+  for (let i = 0; i < 20; i++) {
+    h3.coord._internals._addLease({ grantId: 'g-t' + i, candidateId: 'c' + i, kind: 'lateNight', windowKey: 'w1', focusGeneration: 5, actorKey: 'native:g', sid: null, turnId: null, nightKey: 'k' + i, expiresAt: DAY + 1000 });
+  }
+  h3.clock.advance(2000);
+  await h3.call('pet-lib-pc4-state');
+  assert.equal(h3.coord._internals.nightTomb.size, 16, '墓碑表封顶 16');
+  assert.equal(h3.coord._internals.leases.size, 0, '过期租约全部收走');
+  h3.coord.dispose();
+  assert.equal(h3.coord._internals.nightTomb.size, 0, 'dispose 清空墓碑表');
+});
+
+test('pc4 coord: 跨夜残留的墓碑不冲掉今夜已用的钥匙；非法回执不吃掉墓碑', async () => {
+  const doc = { care: { lateNight: true } };
+  const PAST_LOCK = 2000 + 900000 + 1000;
+  const NEXT_NIGHT = new Date(2026, 5, 16, 23, 30, 0).getTime();
+  /* ① 第一夜的 A 没回执、被清理留下墓碑；第二夜 B 已展示；此时 A 的 displayed 才到。 */
+  const h = makeCoord({ clock: makeClock(NIGHT), doc });
+  await h.seedGrantEnv();
+  const gA = await h.call('pet-lib-pc4-grant', h.grantReq('lateNight'));
+  assert.equal(gA.ok, true);
+  h.clock.advance(2001);
+  await h.call('pet-lib-pc4-state');
+  assert.equal(h.coord._internals.nightTomb.size, 1, '第一夜的租约留下墓碑');
+  h.clock.set(NEXT_NIGHT);
+  await h.seedGrantEnv();
+  const gB = await h.call('pet-lib-pc4-grant', h.grantReq('lateNight'));
+  assert.equal(gB.ok, true, '第二夜照常放行');
+  assert.equal((await h.call('pet-lib-pc4-ack', { grantId: gB.grantId, result: 'displayed', focusGeneration: 5, stageGeneration: 3 })).ok, true);
+  const lateA = await h.call('pet-lib-pc4-ack', { grantId: gA.grantId, result: 'displayed', focusGeneration: 5, stageGeneration: 3 });
+  assert.deepEqual([lateA.ok, lateA.error], [false, 'not_found']);
+  h.clock.advance(PAST_LOCK);
+  const third = await h.call('pet-lib-pc4-grant', h.grantReq('lateNight'));
+  assert.deepEqual([third.ok, third.reason], [false, 'night_used'], '第一夜的墓碑不改写今夜已用的钥匙');
+
+  /* ② 非法 result 不吃掉墓碑：随后的 displayed 仍能消费。 */
+  const h2 = makeCoord({ clock: makeClock(NIGHT), doc });
+  await h2.seedGrantEnv();
+  const g = await h2.call('pet-lib-pc4-grant', h2.grantReq('lateNight'));
+  assert.equal(g.ok, true);
+  h2.clock.advance(2001);
+  await h2.call('pet-lib-pc4-state');
+  const bogus = await h2.call('pet-lib-pc4-ack', { grantId: g.grantId, result: 'bogus', focusGeneration: 5, stageGeneration: 3 });
+  assert.equal(bogus.ok, false, '非法回执被拒');
+  assert.equal(h2.coord._internals.nightTomb.size, 1, '非法回执不吃掉墓碑');
+  const late = await h2.call('pet-lib-pc4-ack', { grantId: g.grantId, result: 'displayed', focusGeneration: 5, stageGeneration: 3 });
+  assert.deepEqual([late.ok, late.error], [false, 'not_found']);
+  assert.equal(h2.coord._internals.nightTomb.size, 0, '合法结论到达后墓碑除名');
+  h2.clock.advance(PAST_LOCK);
+  const re = await h2.call('pet-lib-pc4-grant', h2.grantReq('lateNight'));
+  assert.deepEqual([re.ok, re.reason], [false, 'night_used'], '随后的 displayed 仍算展示过');
+});
+
 /* ---------- goal 终态主进程复核（audit-host-signals 口径） ---------- */
 
 test('pc4 coord: goal 终态 verified 复核——complete→verified、budget_limited→paused、渲染端声称不作数、未知不确认', async () => {
@@ -608,4 +769,25 @@ test('pc4 coord: dispose 后簿记清空、pc4Handle 一律 unavailable（热换
   h.coord.dispose();
   const r = await h.call('pet-lib-pc4-state');
   assert.deepEqual([r.ok, r.error, r.restartRequired], [false, 'unavailable', true], 'dispose 后不再受理（实例级；06 层 disposeAll 后惰性重建新实例）');
+});
+
+test('pc4 coord: roster.changed 的 primaryKey 显式为 null 时保持 null（交给引擎轮流点名）；缺省仍取首位', async () => {
+  const h = makeCoord();
+  const nullPrim = await h.call('pet-lib-pc4-event', { event: { type: 'roster.changed', keys: ['native:g', 'acp-nailong'], primaryKey: null, stageGeneration: 3 } });
+  assert.deepEqual([nullPrim.ok, nullPrim.roster.primaryKey], [true, null], '未显式设置主伙伴：保持 null，不回退成 keys[0]');
+  const omitted = await h.call('pet-lib-pc4-event', { event: { type: 'roster.changed', keys: ['native:g', 'acp-nailong'], stageGeneration: 4 } });
+  assert.deepEqual([omitted.ok, omitted.roster.primaryKey], [true, 'native:g'], '未携带该字段：沿用旧语义取首位');
+  const explicit = await h.call('pet-lib-pc4-event', { event: { type: 'roster.changed', keys: ['native:g', 'acp-nailong'], primaryKey: 'acp-nailong', stageGeneration: 5 } });
+  assert.deepEqual([explicit.ok, explicit.roster.primaryKey], [true, 'acp-nailong'], '显式指定照收');
+});
+
+test('pc4 coord: 同一窗口带着更旧的焦点代际迟到的 focus 事件被忽略，不覆盖已记账的焦点镜像；别的窗口不受代际比较影响', async () => {
+  const h = makeCoord();
+  await h.seedGrantEnv(7, 3);   // w1 @ 代际 7，聚焦
+  const late = await h.call('pet-lib-pc4-event', { event: { type: 'window.focus', windowKey: 'w1', focusGeneration: 6, focused: false, visible: true } });
+  assert.deepEqual([late.ok, late.ignored, late.focusGeneration], [true, 'stale_generation', 7], '旧代际：回执告知被忽略与当前代际');
+  const g = await h.call('pet-lib-pc4-grant', h.grantReq('work', { focusGeneration: 7 }));
+  assert.equal(g.ok, true, '仍是聚焦 @7：迟到的失焦事件没有落地');
+  const other = await h.call('pet-lib-pc4-event', { event: { type: 'window.focus', windowKey: 'w2', focusGeneration: 1, focused: true, visible: true } });
+  assert.deepEqual([other.ok, other.focusGeneration], [true, 1], '别的窗口照常记账');
 });

@@ -49,6 +49,7 @@ const PC4_LEASES_MAX = 8;                 // maxima.pendingCandidates（防御�
 const PC4_ACKED_MAX = 64;                 // ack 幂等记账上限（FIFO 驱逐）
 const PC4_MIRROR_MAX = 256;               // 逐 sid 镜像表（task/goal 相位）上限
 const PC4_RECENT_MAX = 1024;              // 终态/提交去重表上限（CONTRACT_LOCK §1 终态去重 1024）
+const PC4_NIGHT_TOMB_MAX = 16;             // 夜话租约墓碑上限（FIFO 驱逐）：只服务迟到的 displayed 回执
 /* R1-2(c)：kind 词表对齐引擎细粒度（05-pet-companion-core 效果词表）；冷却按基类共享
  * （care 四子类共享 900s；greeting→idle；terminal→work；dream 独立）。 */
 const PC4_GRANT_KINDS = ["work", "idle", "greeting", "terminal", "care", "sedentary", "stalled",
@@ -122,6 +123,7 @@ function pc4CreateCoordinator(deps) {
   const goalMirror = new Map();    // sid → {status, at}（goal.state 镜像）
   const recentKeys = new Map();    // 终态/提交去重 key → at（FIFO ≤1024）
   let nightUsedKey = null;         // care.lateNight 本夜段 key（每夜一次）
+  const nightTomb = new Map();     // grantId → 夜话钥匙：被 sweep 收走的夜话租约，留给迟到的 displayed 回执消费（≤16）
   let disposed = false;
 
   for (let i = 0; i < PC4_GRANT_KINDS.length; i++) {
@@ -155,12 +157,14 @@ function pc4CreateCoordinator(deps) {
       if (lease.expiresAt < t) {
         const cd = kindCd[PC4_CD_BASE[lease.kind]] || null || null;
         if (cd) cd.lockUntil = t + PC4_GRANT_TTL_MS + kindMinCooldown(lease.kind);
+        if (lease.nightKey) nightTomb.set(gid, lease.nightKey);   // 钥匙随租约走会丢：留墓碑给迟到的 displayed
         leases.delete(gid);
         if (typeof log === "function") log("pet pc4 lease lost-ack:", lease.kind);
       }
     });
     mapTrim(acked, PC4_ACKED_MAX);
     mapTrim(recentKeys, PC4_RECENT_MAX);
+    mapTrim(nightTomb, PC4_NIGHT_TOMB_MAX);
     mapTrim(taskPhase, PC4_MIRROR_MAX);
     mapTrim(goalMirror, PC4_MIRROR_MAX);
     mapTrim(sleepIntents, 64);
@@ -316,10 +320,26 @@ function pc4CreateCoordinator(deps) {
     if (typeof gid !== "string" || !gid) { reply(pc4Rep({ ok: false, error: "invalid" })); return; }
     if (acked.has(gid)) { sweep(t); reply(pc4Rep({ ok: true, duplicate: true })); return; }   // 幂等：重复 ack 不二次记账
     const lease = leases.get(gid);
-    if (!lease) { sweep(t); reply(pc4Rep({ ok: false, error: "not_found" })); return; }
+    if (!lease) {
+      /* 租约已被别的消息先一步 sweep 收走：迟到的 displayed 仍算展示过——消费墓碑里的夜话例外
+       *（保守锁 sweep 已记过）；dropped 不消费。 */
+      const tomb = nightTomb.get(gid);
+      if (tomb) {
+        // 只认合法结论：dropped 也到此为止（与租约内口径一致）；其余回执不吃掉墓碑
+        if (req.result === "displayed" || req.result === "dropped") nightTomb.delete(gid);
+        // 钥匙仍属于当前夜段才消费：跨夜残留的墓碑不得冲掉今夜已用的钥匙
+        const night = nightAt(t) || frozenNightAt(t);
+        if (req.result === "displayed" && night && night.key === tomb) nightUsedKey = tomb;
+      }
+      sweep(t);
+      reply(pc4Rep({ ok: false, error: "not_found" }));
+      return;
+    }
     if (lease.expiresAt < t) {
       /* 迟到 ack：先于 sweep 判定，让 expired 分支可达；按丢 ack 同款保守锁后拒绝。 */
       bookConservativeLock(lease.kind, t);
+      /* 迟到的 displayed：渲染端确已展示，夜话例外照常消费——「每夜一次」不因回执迟到被绕过。 */
+      if (req.result === "displayed" && lease.nightKey) nightUsedKey = lease.nightKey;
       leases.delete(gid);
       sweep(t);
       reply(pc4Rep({ ok: false, error: "expired" }));
@@ -330,6 +350,7 @@ function pc4CreateCoordinator(deps) {
       /* 焦点代际不符 = 旧窗 ack 无效（T139）：按撤下处理（保守锁），不记 displayed 冷却。 */
       if (req.focusGeneration !== undefined && req.focusGeneration !== lease.focusGeneration) {
         bookConservativeLock(lease.kind, t);
+        if (lease.nightKey) nightUsedKey = lease.nightKey;   // 同上：displayed 即消费，冷却不记但例外记
         leases.delete(gid);
         reply(pc4Rep({ ok: false, error: "focus_stale" }));
         return;
@@ -628,6 +649,7 @@ function pc4CreateCoordinator(deps) {
     taskPhase.clear();
     goalMirror.clear();
     recentKeys.clear();
+    nightTomb.clear();
     paused = false;
   }
 
@@ -639,6 +661,7 @@ function pc4CreateCoordinator(deps) {
       leases: leases,
       acked: acked,
       kindCd: kindCd,
+      nightTomb: nightTomb,
       state: function () {
         return {
           appSessionId: appSessionId(), paused: paused, lastGlobalDisplayAt: lastGlobalDisplayAt,
