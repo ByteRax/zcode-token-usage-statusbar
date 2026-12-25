@@ -340,9 +340,10 @@ p50 49ms／p95 52ms；剩下的是写配置要起一个 Python 进程（44ms）�
 
 ## 7. 配置
 
-`config.json` 的写入带回**修订号**（写后规范化内容的 sha256 前 16 位）。`update_config_checked(…, expect=<修订号>)` 做乐观并发：
-修订号对不上返回 `revision_conflict`、不写（CLI 非零退出但 stdout 仍是 JSON）。设置域（`domain-settings.cjs`）冲突时重读
-配置、按最新值重算一次，仍冲突如实返回 `revision_conflict`——不覆盖别的窗口刚写的值，也不写回环。
+`config.json` 的写入带回**修订号**（写后规范化内容的 sha256 前 16 位）。`update_config_checked(…, expect={顶层键: 读到的那份值})`
+做乐观并发：锁内逐键核对，任一键已不是读到的值就返回 `revision_conflict`、不写（CLI 非零退出但 stdout 仍是 JSON）。期望值如实
+带读到的原值——键不在带 `null`，`{}` 与「不在」不相等。设置域（`domain-settings.cjs`）冲突时重读配置、按最新值重算一次，仍冲突
+如实返回 `revision_conflict`——不覆盖别的窗口刚写的值，也不写回环。
 
 ## 8. Renderer 状态迁移
 

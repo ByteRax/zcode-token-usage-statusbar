@@ -72,7 +72,8 @@ const AUTO_RESET_CARD_KEYS = {
   cooldown_min: [1, 300], high_water_poll_sec: [30, 600],
 };
 /* 多窗／多写方冲突（全面热更新 3.0）：next 取自配置缓存、整键替换落盘——读缓存到锁内写入之间别的窗口若改过
-   auto_reset_card，就会被这份基于旧值的整键盖掉（此前记为「已知取舍」）。现在把 cur 作为期望值交给锁内核对：
+   auto_reset_card，就会被这份基于旧值的整键盖掉（此前记为「已知取舍」）。现在把读到的原值作为期望值交给锁内核对
+   （键不在如实带 null——锁内拿它与盘上逐键相等核对，{} 与「不在」不相等）：
    冲突就按最新配置重算一次再提交，仍冲突如实回执 revision_conflict，绝不盲写。旧版 runtime_lock.py 不认
    expect、也不会报冲突，行为与从前一致。 */
 function autoResetNext(cur, patch) {
@@ -106,8 +107,13 @@ async function setAutoResetCardPrefs(patch, wc, requestId) {
     const { updateConfig } = pluginUpdaterModule();
     let applied = null;
     for (let attempt = 0; attempt < 2 && !applied; attempt++) {
-      const curCfg = readCfgCached();
-      const cur = curCfg.auto_reset_card && typeof curCfg.auto_reset_card === "object" ? curCfg.auto_reset_card : {};
+      const curCfg = readCfgCached() || {};
+      /* 期望值带「读到的原值」，不是归一化后的 cur：锁内核对的是 current.get(key) != expect[key]，键不在时盘上是
+       * None——拿 {}（cur 的缺省）当期望值，None != {} 永远成立，配置里还没有 auto_reset_card 的用户（新装）
+       * 第一次保存就永远 revision_conflict（每日巡检 2026-12-25 WDA-477）。键不在如实带 null（JSON 里丢不掉）；
+       * 值不是对象（损坏的存量配置）也原样带，保存顺手把它治成对象。 */
+      const raw = Object.prototype.hasOwnProperty.call(curCfg, "auto_reset_card") ? curCfg.auto_reset_card : null;
+      const cur = raw && typeof raw === "object" ? raw : {};
       const next = autoResetNext(cur, patch);
       /* 落盘必须走顶层 changes（auto_reset_card 整键替换），不能走 merge：runtime_lock.update_config 的 merge
        * 是一层合并（磁盘上已有的子键全部保留），上面 delete 掉的旧键经 merge 永远到不了磁盘——存量
@@ -117,7 +123,7 @@ async function setAutoResetCardPrefs(patch, wc, requestId) {
        * pythonArgv()（与其余 updateConfig 调用点同款）：此前只读 config 的 python_path，该值过期或托管
        * 资源轮换后这条保存路径会 ENOENT 一直「保存失败」。 */
       try {
-        await updateConfig(HERE, { auto_reset_card: next }, pythonArgv(), undefined, undefined, { auto_reset_card: cur });
+        await updateConfig(HERE, { auto_reset_card: next }, pythonArgv(), undefined, undefined, { auto_reset_card: raw });
         applied = next;
       } catch (e) {
         if (!e || e.code !== "revision_conflict") throw e;

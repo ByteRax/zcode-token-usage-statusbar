@@ -83,6 +83,12 @@ function writeJson(file, value) {
     try { fs.unlinkSync(tmp); } catch (e) { }
   }
 }
+/* 助手失败时留下的诊断取尾部：traceback 的最后一行才是结论（ValueError: config merge …）。此前取开头
+   1000 个字符——Windows 上安装路径更长、源码行里的中文经区域代码页后也更长，结论行被挤出了窗口，
+   调用方（设置面板、测试）只剩半截栈、认不出是哪一种拒绝（每日巡检 2026-12-25 WDA-478）。 */
+function stderrTail(text, limit) {
+  return text.length > limit ? text.slice(-limit) : text;
+}
 function runFile(command, args, options, input, onSpawn) {
   return new Promise((resolve, reject) => {
     const child = execFile(command, args, options, (error, stdout, stderr) => {
@@ -92,7 +98,7 @@ function runFile(command, args, options, input, onSpawn) {
         const detail = data && data.diagnostics && data.diagnostics.map((d) => d.message).join("; ");
         /* 失败的回执原样挂在错误上（stdout／stderr／退出码）：有的助手以非零退出报告「可处理的结论」
            （runtime_lock --update-config 的修订冲突），调用方要读它的 JSON，而不是只看到「命令失败」。 */
-        const failure = new Error(detail || String(stderr || error.message).trim().slice(0, 1000));
+        const failure = new Error(detail || stderrTail(String(stderr || error.message).trim(), 1000));
         failure.stdout = stdout; failure.stderr = stderr; failure.exitCode = error.code;
         reject(failure);
       } else if (!data) reject(new Error("插件管理器没有返回有效 JSON"));
