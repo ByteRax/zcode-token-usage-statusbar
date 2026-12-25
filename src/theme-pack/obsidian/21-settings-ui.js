@@ -81,10 +81,14 @@ function zuObsidianSettingsHtml(L) {
 function zuObsidianCreateSettingsUi(opts) {
   var slot = opts.slot, post = opts.post, contract = opts.contract, L = opts.L || function (zh) { return zh; };
   var statusOf = typeof opts.status === "function" ? opts.status : function () { return null; };
+  var onPreview = typeof opts.onPreview === "function" ? opts.onPreview : null;
   var opened = false, draft = null, runtime = { quality: "adaptive" }, stats = null;
 
   function copy(v) { return JSON.parse(JSON.stringify(v)); }
   function emitEdit() {
+    if (onPreview && draft && contract.validateSettings(draft)) {
+      try { onPreview(copy(draft), copy(runtime)); } catch (e) { }
+    }
     if (typeof post !== "function" || !draft) return;
     post("edit", { settings: copy(draft), runtime: copy(runtime), valid: contract.validateSettings(draft) === true });
   }
@@ -136,6 +140,15 @@ function zuObsidianCreateSettingsUi(opts) {
     var val = target.type === "checkbox" ? !!target.checked : target.value;
     if (key === "ambientIntensity") val = Number(val);
     draft[key] = val;
+    if (key === "palette" && draft.followHostAppearance) {
+      var info = null;
+      try { info = statusOf(); } catch (e) { }
+      var isLightChoice = val === "crystal" || val === "alabaster";
+      var hostDark = !info || info.appearance !== "light";
+      if ((hostDark && isLightChoice) || (!hostDark && !isLightChoice)) {
+        draft.followHostAppearance = false;
+      }
+    }
     emitEdit();
     sync();
   }

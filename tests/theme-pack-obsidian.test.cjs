@@ -421,7 +421,7 @@ test("obsidian emits rippleCount, rimHovers, and paletteSwitches stats only in l
     return [];
   };
   const api = ctx.__raxExports.pkg.activate({
-    instance: inst, nonce, themeId: "obsidian", version: "1.0.4", lockDigest, lang: "zh",
+    instance: inst, nonce, themeId: "obsidian", version: "1.0.5", lockDigest, lang: "zh",
     tokens: { scene: { "s-bg": "#000" }, color: { "c-text": "#fff" } },
     post: (m) => posted.push(m),
   });
@@ -482,11 +482,13 @@ test("obsidian settings UI renders followHostAppearance hint, emits valid edits,
       return null;
     },
   };
+  let previewed = null;
   const ui = ctx.zuObsidianCreateSettingsUi({
     slot, contract,
     L: (zh) => zh,
     post: (type, payload) => emitted.push({ type, payload }),
-    status: () => ({ palette: "obsidian", horizon: { mode: "webgl2" }, frames: 42 }),
+    status: () => ({ palette: "obsidian", appearance: "dark", horizon: { mode: "webgl2" }, frames: 42 }),
+    onPreview: (nextSettings) => { previewed = nextSettings; },
   });
   ui.open({ settings: contract.defaults(), runtime: { quality: "adaptive" }, stats: { today: { rippleCount: 5, rimHovers: 3, paletteSwitches: 1 }, total: {} } });
   assert.ok(slot.innerHTML.includes("跟随宿主明暗"));
@@ -500,17 +502,21 @@ test("obsidian settings UI renders followHostAppearance hint, emits valid edits,
   ui.setStats({ today: { rippleCount: 9, rimHovers: 4, paletteSwitches: 2 }, total: {} });
   assert.ok(statsNode.textContent.includes("9"));
 
-  // Simulate user editing palette
+  // Simulate user editing palette (warm & light crystal auto-unlocking followHostAppearance)
   const onInput = (slotListeners.get("input") || [])[0];
   onInput({ target: { type: "radio", value: "warm", getAttribute: (a) => (a === "data-theme-field" ? "palette" : null) } });
   assert.equal(emitted[0].type, "edit");
   assert.equal(emitted[0].payload.valid, true);
   assert.equal(emitted[0].payload.settings.palette, "warm");
+  assert.equal(previewed.palette, "warm");
+  onInput({ target: { type: "radio", value: "crystal", getAttribute: (a) => (a === "data-theme-field" ? "palette" : null) } });
+  assert.equal(emitted[1].payload.settings.palette, "crystal");
+  assert.equal(emitted[1].payload.settings.followHostAppearance, false);
 
   // Simulate reset button click
   const onClick = (slotListeners.get("click") || [])[0];
   onClick({ target: { closest: () => ({ getAttribute: (a) => (a === "data-theme-action" ? "reset" : null) }) } });
-  assert.equal(emitted[1].payload.settings.palette, "obsidian");
+  assert.equal(emitted[2].payload.settings.palette, "obsidian");
 
   ui.close();
   assert.equal(slot.innerHTML, "");
@@ -567,7 +573,7 @@ test("obsidian full lifecycle emits firstFrame, toggles palette CSS, and release
     instance: inst,
     nonce,
     themeId: "obsidian",
-    version: "1.0.4",
+    version: "1.0.5",
     lang: "zh",
     lockDigest: digest,
     tokens: { scene: {}, color: {} },
@@ -759,7 +765,7 @@ test("obsidian scene host pauses loop softly on window blur and resumes on focus
   const inst = "e".repeat(32), nonce = "f".repeat(32), digest = "9".repeat(64);
   const host = makeEl("div", { "data-zu-theme-host": inst });
   const api = ctx.__raxExports.pkg.activate({
-    instance: inst, nonce, themeId: "obsidian", version: "1.0.4", lang: "zh", lockDigest: digest,
+    instance: inst, nonce, themeId: "obsidian", version: "1.0.5", lang: "zh", lockDigest: digest,
     tokens: { scene: {}, color: {} }, post: () => {},
   });
   api.receive({ __raxTheme: nonce, dir: "host", instance: inst, type: "mount", generation: 1, mode: "live", host, settings: ctx.zuObsidianSettingsContract().defaults() });

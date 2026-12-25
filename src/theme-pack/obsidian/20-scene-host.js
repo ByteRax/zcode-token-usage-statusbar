@@ -536,6 +536,7 @@ function zuObsidianCreateInstance(boot) {
       suspended: suspended,
       blurPaused: blurPaused,
       palette: activePalette,
+      appearance: lastAppearance,
       isHome: lastIsHome,
       frames: framesDrawn,
       horizon: horizonCtrl ? horizonCtrl.info() : null,
@@ -580,13 +581,13 @@ function zuObsidianCreateInstance(boot) {
     }
   }
 
-  function applySettings(nextSettings, nextRuntime) {
+  function applySettings(nextSettings, nextRuntime, skipRefresh) {
     if (nextSettings && contract.validateSettings(nextSettings)) {
       settings = JSON.parse(JSON.stringify(nextSettings));
     }
     if (nextRuntime) runtime = Object.assign({ quality: "adaptive" }, nextRuntime);
     syncScene(true);
-    if (ui) ui.refresh({ settings: settings, runtime: runtime });
+    if (ui && !skipRefresh) ui.refresh({ settings: settings, runtime: runtime });
   }
 
   function openUi(msg) {
@@ -600,7 +601,8 @@ function zuObsidianCreateInstance(boot) {
         post: function (type, payload) { send(type, payload); },
         contract: contract,
         L: L || function (zh) { return zh; },
-        status: function () { return diag(); }
+        status: function () { return diag(); },
+        onPreview: function (nextSettings, nextRuntime) { applySettings(nextSettings, nextRuntime, true); }
       });
     }
     if (ui) ui.open({ settings: settings, runtime: runtime, stats: msg.stats || null });

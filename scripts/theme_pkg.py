@@ -393,7 +393,7 @@ PACKAGES = [
      "prefix": "src/overlay/05-theme-external.js", "dir": "src/theme-pack/frostrink"},
     {"id": "frostrink.schema", "version": "1.0.3", "hostApi": 1, "deps": [], "kind": "schema",
      "config": "src/theme-pack/frostrink/01-config.js", "specFn": "zuFrostRinkSettingsSpec", "exports": ["schema"]},
-    {"id": "obsidian", "version": "1.0.4", "hostApi": 1,
+    {"id": "obsidian", "version": "1.0.5", "hostApi": 1,
      "deps": ["obsidian.schema@1.0.0"], "kind": "files",
      "prefix": "src/overlay/05-theme-external.js", "dir": "src/theme-pack/obsidian"},
     {"id": "obsidian.schema", "version": "1.0.0", "hostApi": 1, "deps": [], "kind": "schema",
