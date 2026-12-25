@@ -576,7 +576,7 @@ function zuObsidianCreateInstance(boot) {
   }
 
   function openUi(msg) {
-    var slot = byRef(msg.slot, "data-theme-settings-slot");
+    var slot = byRef(msg.slot, "data-zu-theme-slot");
     if (!slot) return;
     if (ui && uiSlot !== slot) { try { ui.close(); } catch (e) { } ui = null; }
     uiSlot = slot;
