@@ -587,10 +587,12 @@ function raxCreateSnowPileMesh(Pixi, parent, appearance, gl, opts) {
           var pt = pts[k], ptBase = Number.isFinite(pt.base) ? pt.base : baseY, topY = ptBase - pt.h;
           var ptFill = Number.isFinite(pt.fb) ? pt.fb : ptBase;   /* 雪堤列：带体一路填到平地面 */
           var depth = Math.min(1, pt.h / depthBase);   /* 归一化深度按用户厚度：满厚度＝1，雪丘顶（1.6 倍）钳到 1 */
-          var densHere = densityAt(pt.x);
+          /* SnowFX（主线程每帧预算）：没有密度场／断面场时两个取值函数恒等于 1／0（densityAt 的 min(2, 1×(1+0))），
+           * 逐点调函数是白花的时间——场不在就直接取常量。 */
+          var densHere = dens ? densityAt(pt.x) : 1;
           /* SnowFX 5.2 R2：曲率（d²h/dx²，CPU 差分）与新鲜断面定点打包进 aSnowData.w——量化步长
            * 曲率 1/64、断面 1/128，远小于着色器阈值（0.02／0.15）；整数 <2²⁴ 在 float32 里精确。 */
-          var curvHere = curvAt(k, pts), cutHere = cutStrengthAt(pt.x), slopeHere = slopeAt(k, pts);
+          var curvHere = curvAt(k, pts), cutHere = cutArr ? cutStrengthAt(pt.x) : 0, slopeHere = slopeAt(k, pts);
           var matP = Math.round((curvHere + 1.5) * 64) * 256 + Math.round(cutHere * 128);
           var p0 = vo * 2, d0 = vo * 4, e0 = vo * 2;
           /* Top vertex (slightly extended upward for analytical AA) */

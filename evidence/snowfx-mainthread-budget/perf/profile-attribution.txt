@@ -1,0 +1,107 @@
+# p01-dark-wide CPU Profile 归因（20 秒窗；基线＝未改主干 f4cf1794，候选＝本分支；同一会话先后各采一份）
+
+## 入口（候选侧）
+总采样 20130.8 ms；入口 17 个
+  18378.7 ms (91.3%)  入口 (idle)  | 自耗时最大: (idle) 18379
+    960.0 ms ( 4.8%)  入口 throttleTick  | 自耗时最大: fixedStep 92, syncFlakes 47, crossing 44, (anon) 43, advance 40, processShelf 30
+    422.6 ms ( 2.1%)  入口 tick  | 自耗时最大: plain 227, drawSnapshot 80, (anon) 69, getGeometry 10, snapshot 9, r2Plain 4
+    256.3 ms ( 1.3%)  入口 (program)  | 自耗时最大: (program) 256
+     47.9 ms ( 0.2%)  入口 tick  | 自耗时最大: getStats 9, ledger 8, (anon) 6, debugStats 5, duneMass 3, total 3
+     35.0 ms ( 0.2%)  入口 _tick  | 自耗时最大: _tick 20, requestAnimationFr 7, _update 5, now 1, _tickerUpdate 1, update 1
+     26.5 ms ( 0.1%)  入口 (garbage collector)  | 自耗时最大: (garbage collector 26
+
+## 按阶段 inclusive（ms／20 秒窗 → ms/帧；基线 → 候选）
+帧数 基线 1205，R2 1204；按阶段 inclusive（ms／20 秒窗 → ms/帧）
+  阶段                    基线 ms      R2 ms       Δ ms       基线/帧     R2/帧      Δ/帧
+  其它                  19285.9    19405.2     +119.3     16.005   16.117   +0.112
+  drawSnapshot          132.3      148.0      +15.7      0.110    0.123   +0.013
+  syncLadders            12.4       16.9       +4.5      0.010    0.014   +0.004
+  syncPlow                3.1        5.4       +2.3      0.003    0.004   +0.002
+  syncFlakes             79.1       79.7       +0.6      0.066    0.066   +0.001
+  syncBuddies             3.9        4.4       +0.4      0.003    0.004   +0.000
+  syncCannons             6.7        6.9       +0.2      0.006    0.006   +0.000
+  flushLights             1.0        1.0       +0.0      0.001    0.001   +0.000
+  syncDecor               5.4        5.4       -0.0      0.005    0.005   -0.000
+  syncSurfaceFx           8.5        8.3       -0.2      0.007    0.007   -0.000
+  relax                  27.8       25.6       -2.3      0.023    0.021   -0.002
+  syncTrees              16.3       12.4       -3.9      0.013    0.010   -0.003
+  syncPiles             123.5      114.6       -8.9      0.102    0.095   -0.007
+  advance               421.4      296.8     -124.5      0.350    0.247   -0.103
+== 其它 里增量最大的函数（ms）==
+     (idle)                       base 18241.0  R2 18378.7  Δ  +137.6
+     plain                        base   213.6  R2   227.5  Δ   +13.9
+
+## 物理步与场景同步入口 throttleTick 的子树自耗时 Top（候选侧）
+入口 throttleTick：子树自耗时合计 960.0 ms（帧数 1204 → 每帧 0.797 ms）
+== 入口下第一阶段函数（inclusive）==
+  render                            628.1 ms   0.522 ms/帧
+  step                              327.6 ms   0.272 ms/帧
+  requestAnimationFrame               1.2 ms   0.001 ms/帧
+  raxCreateSnowTaleScene.now          0.5 ms   0.000 ms/帧
+  get ready                           0.3 ms   0.000 ms/帧
+  get renderer                        0.3 ms   0.000 ms/帧
+  advance                             0.3 ms   0.000 ms/帧
+  beginPools                          0.2 ms   0.000 ms/帧
+  syncDecorItems                      0.2 ms   0.000 ms/帧
+== 子树内自耗时 Top ==
+  fixedStep                          92.2 ms    9.6%   0.077 ms/帧
+  syncFlakes                         46.8 ms    4.9%   0.039 ms/帧
+  crossing                           43.6 ms    4.5%   0.036 ms/帧
+  (anon)                             43.2 ms    4.5%   0.036 ms/帧
+  advance                            40.2 ms    4.2%   0.033 ms/帧
+  processShelf                       30.4 ms    3.2%   0.025 ms/帧
+  drawSnapshot                       28.4 ms    3.0%   0.024 ms/帧
+  emit                               26.7 ms    2.8%   0.022 ms/帧
+  relax                              25.6 ms    2.7%   0.021 ms/帧
+  update                             18.5 ms    1.9%   0.015 ms/帧
+  break                              17.6 ms    1.8%   0.015 ms/帧
+  collectRenderablesSimple           16.5 ms    1.7%   0.014 ms/帧
+  packAttributes                     14.9 ms    1.5%   0.012 ms/帧
+  render                             14.7 ms    1.5%   0.012 ms/帧
+  bt                                 13.2 ms    1.4%   0.011 ms/帧
+  cr                                 13.1 ms    1.4%   0.011 ms/帧
+  bufferSubData                      12.3 ms    1.3%   0.010 ms/帧
+  Yp                                 12.1 ms    1.3%   0.010 ms/帧
+  stepVisualAndBuddies               11.4 ms    1.2%   0.009 ms/帧
+  getSprite                          10.9 ms    1.1%   0.009 ms/帧
+  Vu                                 10.4 ms    1.1%   0.009 ms/帧
+  signedDist                          9.4 ms    1.0%   0.008 ms/帧
+
+## 基线侧同口径（未改主干）
+入口 throttleTick：子树自耗时合计 1102.7 ms（帧数 1205 → 每帧 0.915 ms）
+== 入口下第一阶段函数（inclusive）==
+  render                            640.6 ms   0.532 ms/帧
+  step                              454.9 ms   0.378 ms/帧
+  get renderer                        1.9 ms   0.002 ms/帧
+  requestAnimationFrame               0.8 ms   0.001 ms/帧
+  drawSnapshot                        0.3 ms   0.000 ms/帧
+  syncLadders                         0.3 ms   0.000 ms/帧
+  syncBallsAndSnowmen                 0.3 ms   0.000 ms/帧
+  hideUnusedPools                     0.3 ms   0.000 ms/帧
+  clear                               0.3 ms   0.000 ms/帧
+  get ready                           0.3 ms   0.000 ms/帧
+  wind                                0.3 ms   0.000 ms/帧
+  syncAmbient                         0.3 ms   0.000 ms/帧
+== 子树内自耗时 Top ==
+  crossing                          182.9 ms   16.6%   0.152 ms/帧
+  fixedStep                         100.8 ms    9.1%   0.084 ms/帧
+  syncFlakes                         52.7 ms    4.8%   0.044 ms/帧
+  (anon)                             39.7 ms    3.6%   0.033 ms/帧
+  advance                            35.2 ms    3.2%   0.029 ms/帧
+  emit                               31.4 ms    2.8%   0.026 ms/帧
+  relax                              27.8 ms    2.5%   0.023 ms/帧
+  processShelf                       25.5 ms    2.3%   0.021 ms/帧
+  render                             25.1 ms    2.3%   0.021 ms/帧
+  nodeAt                             18.5 ms    1.7%   0.015 ms/帧
+  collectRenderablesSimple           17.3 ms    1.6%   0.014 ms/帧
+  drawSnapshot                       16.4 ms    1.5%   0.014 ms/帧
+  update                             16.0 ms    1.5%   0.013 ms/帧
+  break                              15.5 ms    1.4%   0.013 ms/帧
+  Vu                                 14.0 ms    1.3%   0.012 ms/帧
+  getSprite                          13.7 ms    1.2%   0.011 ms/帧
+  bufferSubData                      13.7 ms    1.2%   0.011 ms/帧
+  Yp                                 12.1 ms    1.1%   0.010 ms/帧
+  bt                                 11.6 ms    1.1%   0.010 ms/帧
+  packAttributes                     11.0 ms    1.0%   0.009 ms/帧
+  yb                                  9.8 ms    0.9%   0.008 ms/帧
+  cr                                  9.2 ms    0.8%   0.008 ms/帧

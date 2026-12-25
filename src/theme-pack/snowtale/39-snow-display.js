@@ -247,14 +247,18 @@ function raxSnowBuildPileSegments(pile, maxDepth, dpr, maxVerts) {
       var tangents = raxSnowPchipTangents(xs, ys, null, cleanN);
       var pts = [];
       var evalOut = { x: 0, h: 0, slope: 0 };
-      /* Node-aligned base lookup (piecewise-linear over surviving nodes). */
-      var baseNodes = bs.subarray(0, cleanN), fillNodes = fs ? fs.subarray(0, cleanN) : null;
+      /* Node-aligned base lookup (piecewise-linear over surviving nodes).
+       * SnowFX（主线程每帧预算）：采样点的 x 单调不减（每段按 k/sub 递增、段间 x 递增），二分查找换成只向前走的游标——
+       * 停在同一个区间 [cursor, cursor+1]（xs[cursor] ≤ x ＜ xs[cursor+1]，xs 严格递增故区间唯一），插值式逐位不变。
+       * 游标越过了 x（调用顺序不是递增时）就从头上重走，结果不变。 */
+      var baseNodes = bs.subarray(0, cleanN), fillNodes = fs ? fs.subarray(0, cleanN) : null, cursor = 0;
       function nodeAt(nodes, x) {
         if (!nodes) return baseY;
         if (x <= xs[0]) return nodes[0];
         if (x >= xs[cleanN - 1]) return nodes[cleanN - 1];
-        var lo = 0, hi = cleanN - 1;
-        while (lo + 1 < hi) { var mid = (lo + hi) >>> 1; if (xs[mid] <= x) lo = mid; else hi = mid; }
+        if (x < xs[cursor]) cursor = 0;
+        while (cursor + 2 < cleanN && xs[cursor + 1] <= x) cursor++;
+        var lo = cursor, hi = cursor + 1;
         var t = (x - xs[lo]) / Math.max(1e-6, xs[hi] - xs[lo]);
         return nodes[lo] + (nodes[hi] - nodes[lo]) * t;
       }
