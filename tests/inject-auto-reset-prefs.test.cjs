@@ -324,3 +324,71 @@ test("3.0 真 runtime_lock：期望值由锁内核对，冲突不落盘；重算
     assert.deepEqual(JSON.parse(JSON.stringify(h.calls.replies)), [{ ok: true, applied: { enabled: true, min_used_percent: 95, cooldown_min: 7 } }]);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+/* ---------- 每日巡检 2026-12-25 WDA-477：配置里还没有 auto_reset_card 键时的首次保存 ---------- */
+
+test("WDA-477 首次保存（真 runtime_lock）：配置里还没有 auto_reset_card 键 → 一次写入成功，键就此建出来", async (t) => {
+  // 缺陷（全面热更新 3.0 首版）：处理器把归一化后的 cur（键不在时是 {}）当期望值交给锁内，而锁内核对的是
+  // current.get(key) != expect[key]——键不在时是 None，None != {} 永远成立：从没保存过这张卡的用户（新装）
+  // 第一次打开开关就永远 revision_conflict。期望值必须如实带「读到的原值」：键不在就是 null（JSON 里丢不掉）。
+  const PY = process.env.ZUSAGE_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3");
+  const probe = spawnSync(PY, ["-c", "import sys; sys.exit(0)"], { encoding: "utf8", windowsHide: true });
+  if (probe.error || probe.status !== 0) { t.skip("本机没有可用的 " + PY + "，真实落盘用例跳过"); return; }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-arc-first-"));
+  const RL = path.join(__dirname, "..", "runtime_lock.py");
+  const file = path.join(dir, "config.json");
+  const onDisk = () => JSON.parse(fs.readFileSync(file, "utf8"));
+  const writer = async (runtime, changes, py, defaults, merge, expect) => {
+    const p = spawnSync(PY, ["-B", RL, "--update-config", runtime], { input: JSON.stringify({ changes, defaults, merge, expect }), encoding: "utf8",
+      windowsHide: true, env: Object.assign({}, process.env, { PYTHONDONTWRITEBYTECODE: "1" }) });
+    const result = JSON.parse(p.stdout);
+    if (p.status !== 0) throw Object.assign(new Error(result.error + ": " + result.keys.join(",")), { code: result.error, keys: result.keys });
+    return result;
+  };
+  try {
+    fs.writeFileSync(file, JSON.stringify({ other_key: 1 }, null, 1));
+    const h = run({ enabled: true }, undefined, { here: dir, cfg: { python_path: PY }, writer, readCfg: () => onDisk() });
+    await h.done();
+    assert.deepEqual(JSON.parse(JSON.stringify(h.calls.replies)), [{ ok: true, applied: { enabled: true } }],
+      "第一次保存成功：" + JSON.stringify(h.calls.replies) + h.calls.logs.join(";"));
+    assert.equal(h.calls.updates.length, 1, "不是靠重算蒙对的：期望值一次就对");
+    assert.equal(JSON.stringify(h.calls.updates[0].expect), '{"auto_reset_card":null}', "期望值如实带「键不在」（JSON null），不是归一化后的 {}");
+    assert.deepEqual(onDisk(), { other_key: 1, auto_reset_card: { enabled: true } }, "键建出来了，同级的其它配置键不动");
+    // 再保存一次（键已在）：走原有的「期望值＝读到的对象」路径
+    const again = run({ min_used_percent: 95 }, undefined, { here: dir, cfg: { python_path: PY }, writer, readCfg: () => onDisk() });
+    await again.done();
+    assert.deepEqual(JSON.parse(JSON.stringify(again.calls.replies)), [{ ok: true, applied: { enabled: true, min_used_percent: 95 } }]);
+    assert.deepEqual(onDisk().auto_reset_card, { enabled: true, min_used_percent: 95 });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("WDA-477 首次保存的并发面：读到的「键不在」之后别的窗口把键建了出来 → 仍按冲突重算一次，不盖掉对方", async () => {
+  // 键不在＝null 与「此刻键在」仍然核对得出来：期望值没有被简化成「不带期望」（那样这条窗口就又开了）。
+  let disk = { other_key: 1 }, n = 0;
+  const h = run({ enabled: true }, undefined, {
+    readCfg: () => JSON.parse(JSON.stringify(disk)),
+    writer: async (runtime, changes, py, defaults, merge, expect) => {
+      n++;
+      if (n === 1) {
+        assert.equal(JSON.stringify(expect), '{"auto_reset_card":null}', "第一次带的是「键不在」");
+        disk = Object.assign({}, disk, { auto_reset_card: { cooldown_min: 9 } });   // 读缓存之后、锁内写入之前
+        throw Object.assign(new Error("revision_conflict: auto_reset_card"), { code: "revision_conflict", keys: ["auto_reset_card"] });
+      }
+      assert.deepEqual(JSON.parse(JSON.stringify(expect)), { auto_reset_card: { cooldown_min: 9 } }, "重算那次的期望值是最新的对象");
+      disk = Object.assign({}, disk, { auto_reset_card: changes.auto_reset_card });
+      return { ok: true, changed: true };
+    },
+  });
+  await h.done();
+  assert.equal(n, 2, "冲突一次、重算一次");
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls.replies)), [{ ok: true, applied: { enabled: true, cooldown_min: 9 } }],
+    "对方的 cooldown_min 并进了这次保存，没有被整键替换盖掉");
+});
+
+test("WDA-477 期望值带的是读到的原值：值不是对象（损坏的存量配置）时原样带，保存把它治成对象", async () => {
+  const h = run({ enabled: true }, true);
+  await h.done();
+  assert.equal(JSON.stringify(h.calls.updates[0].expect), '{"auto_reset_card":true}', "原值 true 原样带（此前带 {}，与盘上的 true 永不相等）");
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls.updates[0].changes)), { auto_reset_card: { enabled: true } });
+  assert.equal(h.calls.replies[0].ok, true);
+});

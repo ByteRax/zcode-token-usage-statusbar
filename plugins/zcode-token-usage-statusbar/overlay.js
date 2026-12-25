@@ -3329,9 +3329,10 @@ function zuCsSideOf(key, nativeAfter, order) {
           : (sv.windows ? ["plan", "fiveHour", "weekly", "monthly"].map(function (k) {
               return sv.windows[k] && typeof sv.windows[k].percent === "number"
                 ? Math.round(rem ? quotaRemainPct(sv.windows[k].percent) : sv.windows[k].percent) + "%" : null;
-            }).filter(Boolean).join(" ") : "✓");
-         
-        var lbl = (d.srcLabels && (d.srcLabels[sid] || d.srcLabels[String(sid).split(":")[0]])) || sid;
+            }).filter(Boolean).join(" ") : (sv.noReading ? "—" : "✓"));   
+        
+
+        var lbl = (String(sid).indexOf("@") > 0 && sv.label) || (d.srcLabels && (d.srcLabels[sid] || d.srcLabels[String(sid).split(":")[0]])) || sid;
         others.push(esc(lbl) + " " + sum);
       }
       return others.length ? row(L("其他源", "Other sources"), others.join(" · ")) : "";
@@ -49976,6 +49977,11 @@ function zuMuView(d, el, nowArg) {
     mu: mu, d: d, el: el, interactive: interactive, noData: noData, periods: periods, byId: byId,
     selected: selected, key: key, generation: generation, cacheKey: cacheKey,
     srcId: d.sourceId != null ? String(d.sourceId) : "", providerId: d.provider || "",
+    model: typeof d.model === "string" ? d.model : "",
+    
+
+    modelMapped: !!(typeof d.model === "string" && d.model && d.provider && d.all && d.all.byProviderModel &&
+      Object.prototype.hasOwnProperty.call(d.all.byProviderModel, d.provider + "\x1f" + d.model)),
     sid: typeof d.sid === "string" ? d.sid : "", remote: d.remote === true,
     title: title, sub: sub, bal: bal, meta: meta, wins: wins, rem: rem, priceLabel: priceLabel,
     toolResetAt: toolResetAt,
@@ -50532,6 +50538,10 @@ function zuMuAfterShow(el) {
   if (typeof pluginRequest !== "function") return;
   var extra = { providerId: view.providerId, generation: view.generation, remote: false };
   if (view.sid) extra.sid = view.sid;   
+  
+
+
+  if (view.model && view.modelMapped) extra.modelId = view.model;
   var reqKey = view.cacheKey, reqView = view;
   zuMuInflight = { key: reqKey };
   pluginRequest("quota-detail-usage", extra, function (result) {
@@ -67690,7 +67700,9 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v887";   // v886 old → v887 new（新增按需主题包 obsidian@1.0.0：MIT 净室重写 Classic Obsidian 四套配色、超椭圆彩虹光边、WebGL2 地平线流光与对话区波纹；主题页头新增自动更新开关与 6 小时前台周期复查；静态目录与缩略图随动）
+    var VERSION = "v889";   // v888 old → v889 new（新增按需主题包 obsidian@1.0.0：MIT 净室重写 Classic Obsidian 四套配色、超椭圆彩虹光边、WebGL2 地平线流光与对话区波纹；主题页头新增自动更新开关与 6 小时前台周期复查；静态目录与缩略图随动）
+    
+    
     
     
     
@@ -78038,8 +78050,19 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
           if (qprov.indexOf("account:bigmodel-start-plan") === 0 || qprov.indexOf("account:zai-start-plan") === 0) qsid = "zcode-start";
           else qsid = qprov.indexOf("bigmodel") >= 0 ? "bigmodel" : (qprov.indexOf("zai") >= 0 ? "zai" : "");
            
-        } else if (lastQuotaAll.byProvider && lastQuotaAll.byProvider[qprov]) {
-          qsid = lastQuotaAll.byProvider[qprov];   
+        } else {
+          
+
+
+
+
+          var byModel = lastQuotaAll.byProviderModel, mk = qprov + "\x1f" + quotaModel;
+          var spl = lastQuotaAll.modelSplitProviders;
+          var split = !!(Array.isArray(spl) && spl.indexOf(qprov) >= 0);
+          if (byModel && quotaModel && Object.prototype.hasOwnProperty.call(byModel, mk)) qsid = byModel[mk] || "";
+          if (!qsid && !split && lastQuotaAll.byProvider && lastQuotaAll.byProvider[qprov]) {
+            qsid = lastQuotaAll.byProvider[qprov];   
+          }
         }
         quotaSourceId = qsid;
         lastQuota = qsid ? (lastQuotaAll.sources[qsid] || null) : null;
@@ -91645,7 +91668,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         }
         var val = seg.is_peak ? pair[2] : pair[1];
         var txt = zuPeakFormat(val);
-        var promoNote = (seg.flash_promo && name === "glm-5.3-flash") ? "，含 11.24–12.24 限时 5 折" : "";
+        var promoNote = (seg.flash_promo && name === "glm-5.3-flash") ? "，含 11.24–1.31 限时 5 折" : "";
         var tip = "高峰 " + zuPeakFormat(pair[2]) + " · 非高峰 " + zuPeakFormat(pair[1]) +
                   "（" + resolved.label + promoNote + "，高峰：周一至五 14:00–18:00）";
          

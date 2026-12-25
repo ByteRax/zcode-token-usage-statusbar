@@ -1039,10 +1039,33 @@ function quotaDetailPrefs() {
     compare: c.quota_detail_compare !== false, snapshot: c.quota_detail_snapshot === true,
     retentionDays: days === 30 || days === 180 ? days : 90, cacheMinutes: cacheMin === 5 || cacheMin === 30 ? cacheMin : 10 };
 }
+/* 同一供应商被多个 pane 用不同模型选中时各 pane 各看各的额度：全部在用模型都收集（首个仍为主，至多 8 个），调度器按
+ * 适配器是否对模型敏感决定要不要另立源；只记首个会让别的 pane 显示人家的套餐（Magpie 多上游）。值：单个模型为字符串，
+ * 多个模型为去重数组（首个为主）。 */
+function quotaNoteProviderModel(map, pid, model) {
+  const cur = map[pid];
+  if (cur === undefined) { map[pid] = model; return; }
+  if (cur === model) return;
+  const list = Array.isArray(cur) ? cur : [cur];
+  if (list.length < 8 && list.indexOf(model) < 0) list.push(model);
+  map[pid] = list;
+}
+/* 旧渲染器没上报 pane 选择时：按各会话最近完成请求的 provider/model 兼容收集供应商与模型 */
+function quotaProvidersFromSnapshot(good, providers, note) {
+  for (const row of [good.session, ...(good.recent || [])]) {
+    const last = row && row.last;
+    const id = last && last.provider_id;
+    if (!id) continue;
+    providers.add(id);
+    if (last.model) note(id, String(last.model));
+  }
+}
 function syncQuotaProviders() {
   if (shuttingDown || !quotaClient || !quotaDataEnabled()) return;
   const providers = new Set();
   const fixedSources = new Set();
+  const providerModels = Object.create(null);   // providerId → 当前 pane 模型 id（额度适配器按模型选上游卡）；同供应商多 pane 用不同模型时为去重数组（首个为主，至多 8 个）
+  const addProviderModel = (pid, model) => quotaNoteProviderModel(providerModels, pid, model);
   const allowFixedSources = quotaEnabled();
   let hasSelections = false, hasWindow = false;
   for (const wc of webContents.getAllWebContents()) {
@@ -1052,18 +1075,16 @@ function syncQuotaProviders() {
     if (!selection) continue;
     hasSelections = true;
     for (const sel of Object.values(selection.panes)) {
-      if (sel.providerId) providers.add(sel.providerId);
+      if (sel.providerId) {
+        providers.add(sel.providerId);
+        if (sel.modelId) addProviderModel(sel.providerId, sel.modelId);
+      }
     }
     if (allowFixedSources) for (const sid of selection.fixedSourceIds || []) fixedSources.add(sid);   // issue 982：跨窗口按集合取并集（旧形状无该字段时为空）
   }
   const good = pumpSync("lastGoodPayload");   // 最近一次成功快照在常驻查询泵域里
-  if (hasWindow && !hasSelections && good) {   // 旧渲染器未上报时，按各会话最近完成请求兼容
-    for (const row of [good.session, ...(good.recent || [])]) {
-      const id = row && row.last && row.last.provider_id;
-      if (id) providers.add(id);
-    }
-  }
-  quotaClient.setProviders(Array.from(providers), Array.from(fixedSources));
+  if (hasWindow && !hasSelections && good) quotaProvidersFromSnapshot(good, providers, addProviderModel);   // 旧渲染器未上报时，按各会话最近完成请求兼容
+  quotaClient.setProviders(Array.from(providers), Array.from(fixedSources), providerModels);
   if (hasWindow) quotaClient.tick();
 }
 function handleQuotaProviders(wc, req) {

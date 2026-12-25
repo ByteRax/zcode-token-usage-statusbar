@@ -303,6 +303,43 @@ test("usage: shaping — quality tiers, amount merge, coverage, rates, status an
   assert.equal(overflow.metrics.equivalentApiCost.amount, null, "金额和溢出回 null");
 });
 
+test("usage: an optional modelId is handed to the client — a pane on a split provider (magpie per-upstream) gets its own source; the renderer never picks the source", async () => {
+  const seen = [];
+  const EXTRA = "magpie:magpie@0a1b2c3d4e5f";
+  const client = fakeClient({
+    resolveModelUsageSource: (providerId, modelId) => { seen.push([providerId, modelId]); return { sourceId: modelId === "codexapis/b" ? EXTRA : "src-1" }; },
+    modelUsageView: (id) => (id === "src-1" || id === EXTRA ? muView({ periods: [muPeriod()] }) : null),
+  });
+  const env = runHandlers({ quotaClient: client });
+  const delivered = async (req) => {   // 发一条请求并喂回 Python 输出；回执从投递记录里按 requestId 取
+    env.call(Object.assign({}, USAGE_REQ, req));
+    const child = env.spawned[env.spawned.length - 1];
+    child.stdout.emit("data", Buffer.from(JSON.stringify(pyOk())));
+    child.emit("close", 0);
+    await env.settle();
+    const hit = env.deliveries.filter((d) => d.requestId === req.requestId).pop();
+    assert.ok(hit, "有回执：" + req.requestId);
+    return hit.result;
+  };
+  const r = await delivered({ requestId: "s1", providerId: "magpie", modelId: "codexapis/b" });
+  assert.deepEqual(seen, [["magpie", "codexapis/b"]], "模型 id 原样交给额度客户端按映射定源");
+  assert.equal(r.ok, true);
+  assert.equal(r.sourceId, EXTRA, "明细按附属源解析，不再落到主源");
+  const legacy = await delivered({ requestId: "s2", providerId: "magpie", modelId: "模型-1" });
+  assert.deepEqual(seen[seen.length - 1], ["magpie", "模型-1"], "模型 id 原样交给额度客户端（非 ASCII 的模型名也放行）");
+  assert.equal(legacy.sourceId, "src-1", "模型不在映射里：按供应商解析");
+  const bare = await delivered({ requestId: "s2b", providerId: "magpie" });
+  assert.deepEqual(seen[seen.length - 1], ["magpie", undefined], "不带模型 id（旧渲染端、或未分源的供应商）时仍按供应商解析");
+  assert.equal(bare.sourceId, "src-1");
+  const before = env.spawned.length;
+  for (const bad of [{ modelId: "" }, { modelId: 7 }, { modelId: "a\nb" }, { modelId: "a\u0085b" }, { modelId: "a\u2028b" }, { modelId: "a\u202eb" }, { modelId: "a\u200bb" }, { modelId: "   " }, { modelId: "m".repeat(161) }, { modelid: "x" }, { sourceId: EXTRA }, { ranges: [] }]) {
+    await env.call(Object.assign({}, USAGE_REQ, { requestId: "s3", providerId: "magpie" }, bad));
+    const res = env.deliveries.filter((d) => d.requestId === "s3").pop().result;   // 同步回执从投递记录里取
+    assert.deepEqual(plain(res), { ok: false, v: 1, status: "bad_request", reason: "bad_request" }, "坏形状整包拒绝：" + JSON.stringify(bad));
+  }
+  assert.equal(env.spawned.length, before, "坏形状零 spawn");
+});
+
 test("usage: reply carries only metrics and enums — no paths or secrets; argv contract is single JSON with whitelisted keys (SEC-01)", async () => {
   const env = runHandlers({});
   await exchange(env, { requestId: "w1" });

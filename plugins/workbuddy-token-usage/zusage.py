@@ -14824,12 +14824,45 @@ _SERVE_READY_KEEP = 64
 
 
 def _serve_pid_alive(pid):
+    """进程 pid 是否还在（只判存在，不判身份）。Windows 不用 os.kill(pid, 0)，见 _serve_pid_alive_nt。"""
+    if os.name == "nt":
+        return _serve_pid_alive_nt(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except Exception:
         return True   # 没权限探测的进程按活着算：宁可多留一条记录，不删别人的
+    return True
+
+
+def _serve_pid_alive_nt(pid):
+    """Windows：OpenProcess + 退出码查询，只申请查询权限、不发任何信号（同 runtime_lock.process_alive 的 Windows 分支；
+    本文件保持单文件直跑，不 import 它）。不能用 os.kill(pid, 0)：它对已消失的 pid 抛的是 OSError(WinError 87) 而不是
+    ProcessLookupError，落进「没权限的按活着算」的兜底——死记录永不回收；更糟的是在 CREATE_NO_WINDOW 起的进程里
+    （主进程泵正是这样拉起 serve）它对任何别的进程都报 WinError 87，照字面当成「不在」就会把活着的邻居的记录删掉
+    （每日巡检 2026-12-25 WDA-482，两台探针进程对照实测）。
+    打不开且不是拒绝访问＝进程不在；拒绝访问＝在（别的用户的进程）；已退出的进程对象只要还有句柄开着就打得开，
+    所以再看退出码；判不出的按在。"""
+    import ctypes
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+        kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.get_last_error() == 5   # ERROR_ACCESS_DENIED：进程在，只是不归当前用户
+        try:
+            code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return True   # 判不出：宁可信其在
+            return code.value == 259   # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return True
     return True
 
 

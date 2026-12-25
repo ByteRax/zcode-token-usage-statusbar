@@ -20,7 +20,7 @@ function wrap(normalized) { return Object.assign({ status: "ok" }, normalized); 
 function byId(mu, id) { return mu.periods.find((p) => p.id === id) || null; }
 function ids(mu) { return mu.periods.map((p) => p.id); }
 
-/* ---------- 夹具：22 个 adapter id 的归一化条目（形状对回 A01 矩阵 fixture 列） ---------- */
+/* ---------- 夹具：23 个 adapter id 的归一化条目（形状对回 A01 矩阵 fixture 列） ---------- */
 const CAP = {};
 function reg(id, entry) { CAP[id] = entry; }
 
@@ -90,6 +90,12 @@ reg("r4", wrap(Q.normalizeR4({ limit_usd: "20", spent_usd: "5", held_usd: "1", r
     ] }, wallet: { balance_usd: "3" } })));
 reg("ollama", resetsOnly({ fiveHour: { percent: 40, resetsAt: (T0 + 2 * H) / 1000 },
   weekly: { percent: 10, resetsAt: (T0 + 3 * D) / 1000 } }));
+reg("magpie", wrap(Q.normalizeMagpie({ data: [{ provider: "r4coder", name: "R4 Coder", plan: "Code Pro +4",
+  windows: [
+    { name: "5 hours", used: 10, resetsAt: (T0 + 2 * H) / 1000 },
+    { name: "7 days", used: 20, resetsAt: (T0 + 3 * D) / 1000 },
+    { name: "30 days", used: 40, resetsAt: (T0 + 20 * D) / 1000 },
+  ] }] }, "r4coder/deepseek-v4.1-flash")));
 reg("stepfun", wrap({ windows: { monthly: { percent: 30, resetsAt: null } },   // resets_at_ms 缺失不拿到期冒充
   plan: { productName: "Pro", validEnd: "2026-12-20" } }));
 reg("custom", wrap(Q.normalizeSub2api({ isValid: true, mode: "quota", unit: "USD",
@@ -99,11 +105,11 @@ reg("custom", wrap(Q.normalizeSub2api({ isValid: true, mode: "quota", unit: "USD
     { window: "1d", limit: 50, used: 5, remaining: 45, unit: "USD" },
   ] })));
 
-/* ---------- CAP-01：22 个 adapter id 逐个能力/降级，未知/实验性不冒充 confirmed ---------- */
-test("CAP-01: capability table covers 22 adapter ids and engine output matches declared capability", () => {
+/* ---------- CAP-01：23 个 adapter id 逐个能力/降级，未知/实验性不冒充 confirmed ---------- */
+test("CAP-01: capability table covers 23 adapter ids and engine output matches declared capability", () => {
   const table = Q.modelUsageCapabilities();
-  assert.equal(table.length, 22);
-  assert.equal(new Set(table.map((c) => c.id)).size, 22, "adapter id 无重复");
+  assert.equal(table.length, 23);
+  assert.equal(new Set(table.map((c) => c.id)).size, 23, "adapter id 无重复");
   for (const c of table) {
     const entry = CAP[c.id];
     assert.ok(entry, c.id + " 缺夹具");
@@ -390,7 +396,7 @@ test("PER-06: models scope passes through for synthetic rows; tools never produc
     if (c.unavailable) continue;
     for (const p of build(c.id, CAP[c.id]).periods) if (p.models) realScopes.push(c.id + ":" + p.id);
   }
-  assert.deepEqual(realScopes, [], "真实注册表 22 个适配器都不产出带 models 的窗口条目（空集实证）");
+  assert.deepEqual(realScopes, [], "真实注册表 23 个适配器都不产出带 models 的窗口条目（空集实证）");
 });
 
 /* ---------- 默认选中与排序（§2.3） ---------- */
