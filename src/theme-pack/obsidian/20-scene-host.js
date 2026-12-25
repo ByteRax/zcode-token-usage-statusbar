@@ -404,10 +404,14 @@ function zuObsidianCreateInstance(boot) {
   }
 
   function onKeyDown(e) {
-    if (disposed || suspended || !e || e.isComposing) return;
+    if (disposed || suspended || !e || e.isComposing || e.keyCode === 229) return;
     var compEl = e.target && typeof e.target.closest === "function" ? e.target.closest("[data-composer-layout]") : null;
     if (!compEl) return;
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (typeof document !== "undefined" && typeof document.querySelector === "function" &&
+          document.querySelector('[data-radix-popper-content-wrapper] [role="listbox"],[data-radix-popper-content-wrapper] [role="menu"]')) {
+        return;
+      }
       var sendEl = typeof compEl.querySelector === "function" ? compEl.querySelector('[data-testid="v4-composer-send"]') : null;
       if (sendEl && sendEl.disabled) return;
       emitLiftoffBurst(compEl);
@@ -463,9 +467,9 @@ function zuObsidianCreateInstance(boot) {
     if (listenersBound || typeof document === "undefined" || typeof window === "undefined") return;
     listenersBound = true;
     document.addEventListener("pointermove", onPointerMove, { passive: true });
-    document.addEventListener("pointerdown", onPointerDown, { passive: true });
+    document.addEventListener("pointerdown", onPointerDown, { capture: true, passive: true });
     document.addEventListener("pointerleave", onPointerLeave, { passive: true });
-    document.addEventListener("keydown", onKeyDown, { passive: true });
+    document.addEventListener("keydown", onKeyDown, { capture: true, passive: true });
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("resize", onResize, { passive: true });
     window.addEventListener("blur", onWindowBlur);
@@ -492,9 +496,9 @@ function zuObsidianCreateInstance(boot) {
     if (!listenersBound) return;
     listenersBound = false;
     try { document.removeEventListener("pointermove", onPointerMove); } catch (e) { }
-    try { document.removeEventListener("pointerdown", onPointerDown); } catch (e) { }
+    try { document.removeEventListener("pointerdown", onPointerDown, true); } catch (e) { }
     try { document.removeEventListener("pointerleave", onPointerLeave); } catch (e) { }
-    try { document.removeEventListener("keydown", onKeyDown); } catch (e) { }
+    try { document.removeEventListener("keydown", onKeyDown, true); } catch (e) { }
     try { document.removeEventListener("visibilitychange", onVisibilityChange); } catch (e) { }
     try { window.removeEventListener("resize", onResize); } catch (e) { }
     try { window.removeEventListener("blur", onWindowBlur); } catch (e) { }
