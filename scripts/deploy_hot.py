@@ -56,7 +56,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from runtime_lock import (FileLockBusy, _discard_tmp, _replace_retrying, bounded_mkstemp,   # 运行目录内的临时文件统一走受限创建（install-release.md §2）
-                          domain_groups as _domain_groups, file_lock, process_alive,
+                          canonical_path, domain_groups as _domain_groups, file_lock, fsync_dir, process_alive,
                           publish_domain_ready as _publish_domain_ready, read_gen_evidence as _read_gen_evidence)
 from sync_plugin import FILES as _LEDGER_FILES, PLUGIN_ONLY_FILES as _LEDGER_PLUGIN_ONLY, PLUGIN_NAME   # 分发台账单一事实源（install-release.md §1），本工具只做分类不再手抄文件名
 
@@ -215,7 +215,7 @@ def prune_stale_origins(run_dir, dry_run=False, log=print):
     真清理在部署锁内读改写：与并发部署锁内的 record_origin 互斥，不丢对方刚记的条目；锁被占抛 FileLockBusy。"""
     with contextlib.ExitStack() as stack:
         if not dry_run:
-            stack.enter_context(file_lock(deploy_lock_path(run_dir), timeout=30.0))
+            stack.enter_context(deploy_lock(run_dir, timeout=30.0))
         return _prune_stale_origins(run_dir, dry_run, log)
 
 
@@ -287,9 +287,37 @@ def origin_holder(origin, name, run):
 
 def deploy_lock_path(run_dir):
     """跨会话 / 跨 worktree 部署互斥锁（放系统临时目录，不污染运行目录顶层文件集）。
-    normcase：Windows 上盘符大小写不同的同一路径必须落到同一把锁。"""
-    key = hashlib.sha256(os.path.normcase(os.path.abspath(os.fspath(run_dir))).encode("utf-8")).hexdigest()[:16]
+    键取运行目录的规范身份（runtime_lock.canonical_path：符号链接折平、不区分大小写的卷取真实拼写、按平台
+    归一）——与组合协议的 targetId 同源。早先按字面绝对路径取键，同一个目录的 /var 与 /private/var、或大小写
+    不同的拼写会拿到两把不同的「部署锁」：两个进程各拿一把同时过未决闸，后存的清单把先存的未决表盖掉。"""
+    return Path(tempfile.gettempdir()) / f"zusage-deploy-hot-{_lock_key(canonical_path(run_dir))}.lock"
+
+
+def _lock_key(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def _legacy_deploy_lock_path(run_dir):
+    """旧键（字面绝对路径）。只为与还在跑的旧版本工具互斥：新版两把都拿，旧版拿得到的那把新版也占着。"""
+    key = _lock_key(os.path.normcase(os.path.abspath(os.fspath(run_dir))))
     return Path(tempfile.gettempdir()) / f"zusage-deploy-hot-{key}.lock"
+
+
+def deploy_lock_paths(run_dir):
+    """这次部署要占的锁文件：规范键在前、旧字面键在后（顺序固定，不会反向等死）。
+    路径上没有符号链接、拼写也是规范的时候两把键是同一个文件——只列一次：flock 按打开的文件描述计数，
+    同一个进程对同一个文件锁两次是自己等自己（真实运行目录正是这种情况，等满超时报「另一个部署正占着部署锁」）。"""
+    primary, legacy = deploy_lock_path(run_dir), _legacy_deploy_lock_path(run_dir)
+    return (primary,) if primary == legacy else (primary, legacy)
+
+
+@contextlib.contextmanager
+def deploy_lock(run_dir, timeout=30.0):
+    """部署锁：清单里的锁全部拿到才算拿到；拿不到抛 FileLockBusy。"""
+    with contextlib.ExitStack() as stack:
+        for path in deploy_lock_paths(run_dir):
+            stack.enter_context(file_lock(path, timeout=timeout))
+        yield
 
 
 def take_sync_lock(stack, target_dir, already_held):
@@ -609,30 +637,85 @@ def _git_stdout(repo, *args):
     return proc.stdout if proc.returncode == 0 else None
 
 
+_REMOTE_MAIN_REFS = ("refs/remotes/fork/main", "refs/remotes/origin/main", "refs/heads/main")
+
+
 def git_remote_main(repo):
-    for ref in ("refs/remotes/fork/main", "refs/remotes/origin/main", "refs/heads/main"):
-        out = _git_stdout(repo, "rev-parse", "--verify", "-q", ref)
-        if out and out.strip():
-            return out.decode(errors="replace").strip()
-    return None
+    """主干引用（fork/main、origin/main、本地 main 依次找第一个存在的）。
+    一次 for-each-ref 取齐三个候选（早先每个候选起一个 git 进程）。不做进程内记忆化：--watch 是常驻进程，
+    主干在自己活着的时候前进了，缓存会让它用过期的主干顶去算分叉点。"""
+    out = _git_stdout(repo, "for-each-ref", "--format=%(refname) %(objectname)", *_REMOTE_MAIN_REFS)
+    found = {}
+    for line in (out or b"").decode("utf-8", "replace").splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            found[parts[0]] = parts[1]
+    return next((found[ref] for ref in _REMOTE_MAIN_REFS if found.get(ref)), None)
+
+
+def git_is_ancestor(repo, ancestor, descendant):
+    """ancestor 是不是 descendant 的祖先（相等也算）。证明不了一律 False：不是有效提交、不在同一个克隆里、没有 git。
+    组合协议用它给同一层的任务排序——分叉点包含了对方提交的任务排在对方之后。"""
+    if not ancestor or not descendant:
+        return False
+    if ancestor == descendant:
+        return True
+    try:
+        proc = subprocess.run(["git", "-C", os.fspath(repo), "merge-base", "--is-ancestor", ancestor, descendant],
+                              capture_output=True, timeout=30, creationflags=_NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0
 
 
 def git_fork_base(repo):
-    """工作树相对于主干的分叉基线提交（没有主干引用时退回 HEAD）；不是有效 Git 工作树时返回 None。"""
+    """工作树相对于主干的分叉基线提交（没有主干引用时退回 HEAD）；不是有效 Git 工作树时返回 None。
+    有主干引用时直接问 merge-base（git 自己解析 HEAD）：省掉一次 rev-parse。"""
+    main_sha = git_remote_main(repo)
+    if main_sha:
+        merged = _git_stdout(repo, "merge-base", main_sha, "HEAD")
+        if merged and merged.strip():
+            return merged.decode(errors="replace").strip()
     head = _git_stdout(repo, "rev-parse", "--verify", "-q", "HEAD")
     if not head or not head.strip():
         return None
-    head_sha = head.decode(errors="replace").strip()
-    main_sha = git_remote_main(repo)
-    if main_sha:
-        mb = _git_stdout(repo, "merge-base", main_sha, head_sha)
-        if mb and mb.strip():
-            return mb.decode(errors="replace").strip()
-    return head_sha
+    return head.decode(errors="replace").strip()
 
 
 def git_show_blob(repo, rev, rel_path):
     return _git_stdout(repo, "show", f"{rev}:{rel_path}")
+
+
+def git_blobs(repo, rev, rel_paths):
+    """一次子进程读取同一提交里的一批文件：{相对路径: 字节或 None}（提交里没有这个路径就是 None）。
+    git cat-file --batch 的输出是「<对象号> <类型> <大小> LF <内容> LF」，路径不存在时是「<输入> missing LF」。
+    读不出、解析不了的一律按 None：调用方把它当作「基线里没有这个文件」。"""
+    wanted = sorted(set(rel_paths))
+    if not wanted:
+        return {}
+    feed = "".join("%s:%s\n" % (rev, rel) for rel in wanted).encode("utf-8")
+    try:
+        proc = subprocess.run(["git", "-C", os.fspath(repo), "cat-file", "--batch"], input=feed, capture_output=True,
+                              timeout=60, creationflags=_NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired):
+        return {rel: None for rel in wanted}
+    if proc.returncode != 0:
+        return {rel: None for rel in wanted}
+    out, pos, rows = proc.stdout, 0, {}
+    for rel in wanted:
+        end = out.find(b"\n", pos)
+        if end < 0:
+            rows[rel] = None
+            continue
+        parts = out[pos:end].decode("utf-8", "replace").split()
+        pos = end + 1
+        if len(parts) >= 3 and parts[1] in ("blob", "commit", "tag"):
+            size = int(parts[2])
+            rows[rel] = out[pos:pos + size]
+            pos += size + 1
+        else:
+            rows[rel] = None   # missing（或 tree：不是文件内容，按没有处理）
+    return rows
 
 
 def git_tree_parts(repo, rev, src_rel):
@@ -1294,6 +1377,8 @@ def install_file(step, run_dir, reason, stamp, check=syntax_check, created_backu
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(step["work"])
+            handle.flush()
+            os.fsync(handle.fileno())   # 断电后运行文件不能是空的或半截的：那既非前镜像也非后镜像，接管者只能落「需恢复」
         ok, detail = check(tmp, name)
         if not ok:
             return "syntax", detail
@@ -1312,6 +1397,11 @@ def install_file(step, run_dir, reason, stamp, check=syntax_check, created_backu
             backup = target.with_name(f".pre-{reason}-{stamp}-{name}")
             try:
                 shutil.copy2(target, backup)
+                try:
+                    with open(backup, "rb") as held:
+                        os.fsync(held.fileno())   # 备份是人工恢复与归属取证的来源：内容已回读核对，落盘只是加固，失败不算错
+                except OSError:
+                    pass
             except OSError as exc:
                 _discard_tmp(str(backup))
                 return "error", f"备份创建失败（{exc}），没有覆盖"
@@ -1340,6 +1430,7 @@ def install_file(step, run_dir, reason, stamp, check=syntax_check, created_backu
                 except OSError:
                     leftover = f"；备份 {backup.name} 没能删掉，可手动删除"
             return "locked", f"运行文件被占用，替换被拒（{exc}），没有覆盖{leftover}"
+        fsync_dir(run_dir)   # 目录项落盘：这次替换不会被断电退回旧文件名
     finally:
         if tmp.exists():
             _discard_tmp(str(tmp))
@@ -1824,12 +1915,12 @@ def _run_hot3(parser, args, action, run_dir, check, evidence, pids, alive):
         parser.error("--with-dependents 只与 --rollback／--suspend 同传")
     if args.expect_revision and action not in ("deploy", "rollback", "suspend"):
         parser.error("--expect-revision 只与部署／--rollback／--suspend 同传")
-    if args.request_id and action not in ("deploy", "rollback"):
-        parser.error("--request-id 只与部署／--rollback 同传")
+    if args.request_id and action not in ("deploy", "rollback", "suspend", "resume", "undo_last"):
+        parser.error("--request-id 只与部署／--rollback／--suspend／--resume／--undo-last 同传")
     if args.depends and action != "deploy":
         parser.error("--depends 只与部署同传")
     if args.accept_drift and (action != "deploy" or not args.reason or args.dry_run):
-        parser.error("--accept-drift 是写操作：与部署同传并带 --reason（先 --dry-run 看会怎么移植）")
+        parser.error("--accept-drift 是写操作：与部署同传并带 --reason（它不能与 --dry-run 同传；只想看计划就先不带 --accept-drift 干跑）")
     if args.reason and not REASON_RE.fullmatch(args.reason):
         parser.error("--reason 只能含字母、数字、. _ -，最长 40 个字符")
     if args.wait < 0:
@@ -1938,13 +2029,16 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
     parser.add_argument("--to", metavar="REV", help="--rollback 的目标修订（缺省上一个修订）")
     parser.add_argument("--with-dependents", action="store_true", help="撤销／停用时连同依赖它的活动修订一起回退（显式授权的联合事务）")
     parser.add_argument("--expect-revision", metavar="REV", help="只在任务的活动修订仍是这个修订时才写，否则回 STALE")
-    parser.add_argument("--request-id", metavar="ID", help="幂等键：同一 ID 重复提交返回同一结果，不重复写入")
+    parser.add_argument("--request-id", metavar="ID",
+                        help="幂等键：同一 ID 重复提交返回同一结果，不重复写入（部署／--rollback／--suspend／--resume／--undo-last 通用；"
+                             "按目标任务与操作隔离，参数不同即 REQUEST_ID_CONFLICT）")
     parser.add_argument("--depends", action="append", default=[], metavar="TASK",
                         help="本修订依赖的任务（短号／标签，可重复）：对方活动修订不是冻结时的那个即阻断")
     parser.add_argument("--theme-root", metavar="DIR",
                         help="主题存储根（<userData>/raxbox-theme）：给了就只读记录当前主题锁，撤销时对账「用户是否换过／卸载过主题」（从不改写）")
     parser.add_argument("--accept-drift", action="append", default=[], metavar="FILE",
-                        help="把运行目录里该文件的外部字节当作本任务修订的基础（3-way 移植），其余外部字节照旧受保护")
+                        help="把运行目录里该文件的外部字节固化成「外部字节」一方的修订（基＝活动组合里的字节，之后任何重组都三方移植）；"
+                             "本树没有增量时只做这一件事。转换产物、任务新增的文件固化不进去，会明确拒绝")
     parser.add_argument("--gc", action="store_true",
                         help="对象库回收第一步：把不可达对象写进回收计划（宽限期从进计划起算）；加 --dry-run 只看不写计划")
     parser.add_argument("--gc-apply", action="store_true",
@@ -2115,7 +2209,7 @@ def main(argv=None, run_dir=None, baseline_of=None, check=syntax_check, evidence
     # 避免并发 race 报错或互相覆盖。等证据在锁外进行，不长期占锁。
     stack = contextlib.ExitStack()
     try:
-        stack.enter_context(file_lock(deploy_lock_path(target_dir), timeout=30.0))
+        stack.enter_context(deploy_lock(target_dir, timeout=30.0))
     except FileLockBusy:
         stack.close()
         print("另一个部署正占着部署锁（等了 30 秒），这次没有写入任何文件；稍后重试")
