@@ -425,6 +425,72 @@
     };
   }
 
+  /* 裸订阅路径的通知合并预算（与 subscribeStore 同一组规则 12 阈值）：
+   * runNow(merged) 自行读取 store.getState() 的裸订阅回调（如 EventReducerWire / PerfProjectionWire 的
+   * derive）。在经桥 getState() 返回整窗深拷贝快照的大窗会话里，逐 token 帧同步读整窗会把主线程打满。
+   * 实测单次 runNow < MIN_COST（或 options.shouldBudget 返回 false）时原样同步执行、不排任何定时器
+   * （小窗路径行为与确定性完全不变）；>= MIN_COST 时按 cost * GAP_RATIO（上限 MAX_GAP_MS）合并到
+   * 尾部定时器只处理最新状态，并把 merged=true 传给 runNow（告知中间通知已被合并跳过）。
+   * options.shouldBudget 只做 O(1) 本地判断，不得在里头调用 store.getState()（否则白读一份快照）。
+   * 返回 { onNotify, dispose }：dispose 幂等，清除尾部定时器并停止后续调度。 */
+  function createBudgetRunner(runNow, options = {}) {
+    if (typeof runNow !== 'function') return null;
+    const now = options.now || (() =>
+      typeof performance === 'object' && performance && typeof performance.now === 'function' ? performance.now() : Date.now());
+    const arm = options.setTimeout || ((fn, ms) => (typeof setTimeout === 'function' ? setTimeout(fn, ms) : null));
+    const disarm = options.clearTimeout || (t => { if (typeof clearTimeout === 'function') clearTimeout(t); });
+    let closed = false, timer = null, pending = false, lastEnd = 0, lastCost = 0;
+    const run = merged => {
+      const started = now();
+      try { runNow(merged); } catch (e) { /* 单次失败不冒进宿主通知链 */ }
+      lastEnd = now();
+      lastCost = lastEnd - started;
+    };
+    const flush = () => {
+      timer = null;
+      if (closed || !pending) return;
+      pending = false;
+      run(true);
+    };
+    flush.__zuOwnTask = 'turnstats.flush';   // 复用既有自有任务标记：不与 T1 插桩重复归因
+    const update = () => {
+      if (closed) return;
+      const budgetAllowed = typeof options.shouldBudget !== 'function' || !!options.shouldBudget();
+      if (budgetAllowed && lastCost >= BUDGET_MIN_COST_MS) {
+        const wait = Math.min(BUDGET_MAX_GAP_MS, lastCost * BUDGET_GAP_RATIO) - (now() - lastEnd);
+        if (wait > 0) {
+          pending = true;
+          if (timer === null) {
+            let t = null;
+            try { t = arm(flush, wait); } catch (e) { t = null; }
+            if (t !== null && t !== undefined) {
+              timer = t;
+              if (typeof timer.unref === 'function') timer.unref();
+              return;
+            }
+            pending = false;
+          } else {
+            return;
+          }
+        }
+      }
+      const skipped = pending;
+      if (timer !== null) { try { disarm(timer); } catch (e) { } timer = null; }
+      pending = false;
+      run(skipped);
+    };
+    update.__zuOwnListener = true;   // 与 subscribeStore 一致：插件自有订阅不被宿主通知合并补丁二次包装
+    return {
+      onNotify: update,
+      dispose: () => {
+        if (closed) return;
+        closed = true;
+        pending = false;
+        if (timer !== null) { try { disarm(timer); } catch (e) { } timer = null; }
+      },
+    };
+  }
+
   // cn=true 时 token 数量按万/亿显示（≥1 亿用亿、≥1 万用万，至多两位小数去尾零，数字与单位不留空格），
   // 与 overlay.js fmt() / token_rate.py fmt_cn 同规则；不足 1 万沿用千分位。
   function formatTokens(n, cn, forceKmb) {
@@ -710,5 +776,5 @@
     zuArmRegistryProbe();   // 静态桥缺席（表外版本/未部署）才布防；先注入的静态桥直接短路
   }
 
-  return { createTracker, subscribeStore, format, formatTokens, installRuntimeBridge };
+  return { createTracker, subscribeStore, createBudgetRunner, format, formatTokens, installRuntimeBridge };
 });
