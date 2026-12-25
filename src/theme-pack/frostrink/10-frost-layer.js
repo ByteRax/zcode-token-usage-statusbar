@@ -821,6 +821,27 @@ function zuFrostRinkCreateLayer(opts) {
       var aurora = fx && typeof fx.aurora === "number" ? clamp(fx.aurora, 0, 1) : 0;
       var wipeP = fx && typeof fx.wipeP === "number" ? clamp(fx.wipeP, 0, 1) : 0;
       var pStep2 = curPixelScale === 1 ? 1.5 : 2;
+      if (aurora > 0.01 && curFreezeP > 0.5 && curThawP <= 0.01) {
+        ctx.save();
+        roundRectPath(ctx, 0, 0, width, height, borderRadius, curCornerExp);
+        if (typeof ctx.clip === "function") ctx.clip();
+        var stepX = 16, bandH = Math.min(38, Math.max(20, height * 0.38));
+        for (var ax = 0; ax < width; ax += stepX) {
+          var wave = Math.sin(ax * 0.02 + clockSec * 0.85) * 0.5 + 0.5;
+          var wave2 = Math.cos(ax * 0.014 - clockSec * 0.6) * 0.5 + 0.5;
+          var colA = (0.04 + 0.14 * wave * wave2) * aurora * curFreezeP;
+          var rr = Math.round(lerp(56, 148, wave2)), gg = Math.round(lerp(228, 174, wave)), bb = Math.round(lerp(212, 250, wave));
+          var hTop = Math.round((bandH * (0.48 + 0.52 * wave)) / pStep2) * pStep2;
+          var b1 = Math.round(hTop * 0.35), b2 = Math.round(hTop * 0.68);
+          ctx.fillStyle = "rgba(" + rr + "," + gg + "," + bb + "," + (colA * 0.45).toFixed(3) + ")";
+          ctx.fillRect(ax, 0, stepX, b1);
+          ctx.fillStyle = "rgba(" + rr + "," + gg + "," + bb + "," + colA.toFixed(3) + ")";
+          ctx.fillRect(ax, b1, stepX, Math.max(1, b2 - b1));
+          ctx.fillStyle = "rgba(" + rr + "," + gg + "," + bb + "," + (colA * 0.35).toFixed(3) + ")";
+          ctx.fillRect(ax, b2, stepX, Math.max(1, hTop - b2));
+        }
+        ctx.restore();
+      }
       if (curDimmed && curHoverPt && typeof ctx.save === "function") {
         ctx.save();
         roundRectPath(ctx, 0, 0, width, height, borderRadius, curCornerExp);
@@ -858,30 +879,6 @@ function zuFrostRinkCreateLayer(opts) {
           var fx2 = ((fl.x + fl.vx * clockSec + Math.sin(clockSec * 1.9 + fl.ph) * 8) % width + width) % width;
           var fy2 = ((fl.y + fl.vy * clockSec) % height + height) % height;
           ctx.fillRect(Math.round(fx2), Math.round(fy2), fl.sz, fl.sz);
-        }
-        ctx.restore();
-      }
-      if (aurora > 0.01 && curFreezeP > 0.5 && curThawP <= 0.01) {
-        ctx.save();
-        roundRectPath(ctx, 0, 0, width, height, borderRadius, curCornerExp);
-        if (typeof ctx.clip === "function") ctx.clip();
-        var stepX = 8, bandH = Math.min(38, Math.max(20, height * 0.38));
-        for (var ax = 0; ax < width; ax += stepX) {
-          var wave = Math.sin(ax * 0.02 + clockSec * 0.85) * 0.5 + 0.5;
-          var wave2 = Math.cos(ax * 0.014 - clockSec * 0.6) * 0.5 + 0.5;
-          var colA = (0.04 + 0.14 * wave * wave2) * aurora * curFreezeP;
-          var rr = Math.round(lerp(56, 148, wave2)), gg = Math.round(lerp(228, 174, wave)), bb = Math.round(lerp(212, 250, wave));
-          var hTop = Math.round((bandH * (0.48 + 0.52 * wave)) / pStep2) * pStep2;
-          if (typeof ctx.createLinearGradient === "function") {
-            var ag = ctx.createLinearGradient(0, 0, 0, Math.max(1, hTop));
-            ag.addColorStop(0, "rgba(" + rr + "," + gg + "," + bb + "," + (colA * 0.35).toFixed(3) + ")");
-            ag.addColorStop(0.38, "rgba(" + rr + "," + gg + "," + bb + "," + colA.toFixed(3) + ")");
-            ag.addColorStop(1, "rgba(" + rr + "," + gg + "," + bb + ",0)");
-            ctx.fillStyle = ag;
-          } else {
-            ctx.fillStyle = "rgba(" + rr + "," + gg + "," + bb + "," + colA.toFixed(3) + ")";
-          }
-          ctx.fillRect(ax, 0, stepX, hTop);
         }
         ctx.restore();
       }

@@ -59,6 +59,7 @@ function zuFrostRinkCreateCurlingScene(opts) {
   }
 
   function setup(nextW, nextH) {
+    var prevHouseX = houseX, prevMidY = midY, hadStones = stones.length > 0;
     w = Math.max(160, Math.round(nextW));
     h = Math.max(64, Math.round(nextH));
     midY = Math.round(h * 0.62);
@@ -66,7 +67,7 @@ function zuFrostRinkCreateCurlingScene(opts) {
     var margin = Math.max(46, Math.round(w * 0.14));
     if (flip) { houseX = margin + 12; hackX = w - margin; }
     else { hackX = margin; houseX = w - margin - 12; }
-    if (stones.length === 0) {
+    if (!hadStones) {
       /* Pre-place one stone near the house so the very first frame looks alive */
       stones.push({ x: houseX + (flip ? 14 : -14), y: houseY + 5, vx: 0, vy: 0, team: 1, spin: 0, angle: 0 });
       stones.push({ x: houseX + (flip ? 4 : -4), y: houseY - 6, vx: 0, vy: 0, team: 0, spin: 0, angle: 0 });
@@ -74,6 +75,17 @@ function zuFrostRinkCreateCurlingScene(opts) {
       sweeper.x = hackX + (flip ? -38 : 38); sweeper.y = midY - 12;
       thrower.yaw = flip ? Math.PI * 0.5 : -Math.PI * 0.5;
       sweeper.yaw = thrower.yaw;
+    } else if (houseX !== prevHouseX || midY !== prevMidY) {
+      var dx = houseX - prevHouseX, dy = midY - prevMidY;
+      var minY = Math.max(30, Math.round(h * 0.36)), maxY = Math.max(minY + 20, h - 10);
+      for (var i = 0; i < stones.length; i++) {
+        stones[i].x = clamp(stones[i].x + dx, 10, w - 10);
+        stones[i].y = clamp(stones[i].y + dy, minY, maxY);
+      }
+      thrower.x = clamp(thrower.x + dx, 10, w - 10);
+      thrower.y = clamp(thrower.y + dy, minY, maxY);
+      sweeper.x = clamp(sweeper.x + dx, 10, w - 10);
+      sweeper.y = clamp(sweeper.y + dy, minY, maxY);
     }
   }
 
