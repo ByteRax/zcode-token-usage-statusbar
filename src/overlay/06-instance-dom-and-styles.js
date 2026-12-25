@@ -2,7 +2,8 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v898";   // v897 old → v898 new（收窄 Obsidian 边缘流光高度并压低粒子基础亮度，匹配 Antigravity 纯黑高对比，obsidian 1.0.4）
+    var VERSION = "v899";   // v898 old → v899 new（主题设置头部微调（2026-12-25 用户要求）：总开关「自动更新／启用主题」改并排一行（wrap 弹性横排、窄屏自动换行）；删头部 8px 顶距，标题起点与其他分区一致）
+    // 上一版（主线）：v897 old → v898 new（收窄 Obsidian 边缘流光高度并压低粒子基础亮度，匹配 Antigravity 纯黑高对比，obsidian 1.0.4）
     // 上一版（主线）：v896 old → v897 new（修复主题卡片下载/更新中 4 按钮挤压换行与溢出卡片右边界，.zu-theme-row 允许折行且主按钮不折字）
     // 上一版（主线）：v895 old → v896 new（强化 Obsidian 提交回弹与边框光脉冲、5 点起飞粒子冲击波，obsidian 1.0.3）
     // 上一版（主线）：v894 old → v895 new（修复 Obsidian 回车提交捕获监听 capture:true，obsidian 1.0.2 同步目录版本与字节）
@@ -1537,9 +1538,10 @@
        * 条的下内边距留 20px：面板还有更多内容时滚动容器带一道 20px 的底部渐隐遮罩（zu-settings-more），
        * 文字底边必须落在遮罩之上，否则吸底时状态文字下半截发虚（P5 视觉复验 2026-12-17）。
        * 包的设置表单（栅格／伙伴卡／表单底条）样式不在这里：随包分发、打开时注入槽位（规格 §9.2 勘误 #26），不占 ui 桶。
-       * 末尾 @media (max-width:480px)（§9.4.9 窄屏）：卡片纵向单列、操作行换行、菜单拉满整行。 */
+       * 末尾 @media (max-width:480px)（§9.4.9 窄屏）：卡片纵向单列、操作行换行、菜单拉满整行。
+       * 头部行（2026-12-25 用户要求）：删 8px 顶距让标题起点与其他分区一致；两个总开关改横排一行（wrap 弹性横排，窄屏自动换行）。 */
       /* zu-theme-css-begin */
-      ".zu-settings{& .zu-theme-header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:8px;padding:0 4px}& .zu-theme-header .zu-theme-master{display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600}" +
+      ".zu-settings{& .zu-theme-header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 4px}& .zu-theme-header .zu-theme-master-wrap{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px}& .zu-theme-header .zu-theme-master{display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600}" +
       "& .zu-settings-card.zu-theme-editor{--theme-line:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.08)));--theme-accent:var(--zu-ui-c-primary,var(--color-primary,var(--color-brand,#888)));--fs-xs:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));margin-top:16px;overflow:visible;padding:0 16px 20px;box-sizing:border-box}" +
       "& .zu-theme-editor [hidden]{display:none!important}& .zu-theme-editor button{min-height:32px;padding:5px 12px;border:1px solid var(--theme-line);border-radius:8px;cursor:pointer;color:inherit;font:inherit;line-height:1.4}" +
       "& .zu-theme-editor button:disabled{opacity:.55;cursor:default}& .zu-theme-editor button:focus-visible{outline:2px solid var(--theme-accent);outline-offset:2px}" +
