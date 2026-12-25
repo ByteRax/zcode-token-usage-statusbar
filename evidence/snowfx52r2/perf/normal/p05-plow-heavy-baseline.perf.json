@@ -25,10 +25,10 @@
    "over50": 0
   },
   "cost": {
-   "p50": 0.4,
+   "p50": 0.5,
    "p95": 0.6,
    "p99": 0.6,
-   "max": 0.9,
+   "max": 0.8,
    "n": 901
   },
   "longTasks": 0,
@@ -61,7 +61,7 @@
     "instances": 866,
     "layers": 2,
     "uploads": 2396,
-    "bytes": 49684416,
+    "bytes": 49684608,
     "reallocations": 1,
     "glsl": "es300",
     "validation": "ok"
@@ -149,7 +149,7 @@
    "mpmVisible": false,
    "renderBackend": "pixi-webgl2-es300"
   },
-  "heapMB": 45.2,
+  "heapMB": 26.3,
   "gl": {
    "drawCalls": 46,
    "instancedCalls": 2,
@@ -158,7 +158,7 @@
   },
   "flakeBatch": {
    "instances": 866,
-   "bytes": 49684416,
+   "bytes": 49684608,
    "uploads": 2396
   },
   "computeBackend": "cpu-mpm",
@@ -166,14 +166,14 @@
   "nodes": null,
   "vertices": null,
   "cpu": {
-   "wall": 30.002,
-   "task": 1.96329,
-   "script": 1.81087,
+   "wall": 30.005,
+   "task": 1.99035,
+   "script": 1.83736,
    "layout": 0,
    "style": 0,
-   "taskPct": 6.54,
-   "taskMsPerFrame": 1.091,
-   "scriptMsPerFrame": 1.006
+   "taskPct": 6.63,
+   "taskMsPerFrame": 1.106,
+   "scriptMsPerFrame": 1.021
   }
  }
 }

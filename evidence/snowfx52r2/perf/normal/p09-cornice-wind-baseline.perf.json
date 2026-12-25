@@ -26,14 +26,14 @@
    "p50": 0.4,
    "p95": 0.5,
    "p99": 0.6,
-   "max": 0.8,
+   "max": 0.7,
    "n": 901
   },
   "longTasks": 0,
   "longMs": 0,
   "ltErr": null,
   "uploads": {
-   "pileBytes": 53468712,
+   "pileBytes": 53475240,
    "pileUploads": 1198,
    "waveBytes": 0,
    "duneBytes": 0,
@@ -44,11 +44,11 @@
   "framesRendered": 1198,
   "debug": {
    "budgetMs": 16.666666666666668,
-   "frameCostMs": 0.2999999523162842,
-   "uploadBytes": 53468712,
+   "frameCostMs": 0.40000009536743164,
+   "uploadBytes": 53475240,
    "uploads": 1198,
    "vertexUploads": 7185,
-   "indexUploads": 74,
+   "indexUploads": 72,
    "gl": {
     "drawCalls": 46,
     "instancedCalls": 2,
@@ -59,7 +59,7 @@
     "instances": 862,
     "layers": 2,
     "uploads": 2396,
-    "bytes": 49388832,
+    "bytes": 49392192,
     "reallocations": 1,
     "glsl": "es300",
     "validation": "ok"
@@ -147,7 +147,7 @@
    "mpmVisible": false,
    "renderBackend": "pixi-webgl2-es300"
   },
-  "heapMB": 33.5,
+  "heapMB": 42.6,
   "gl": {
    "drawCalls": 46,
    "instancedCalls": 2,
@@ -156,7 +156,7 @@
   },
   "flakeBatch": {
    "instances": 862,
-   "bytes": 49388832,
+   "bytes": 49392192,
    "uploads": 2396
   },
   "computeBackend": "cpu-mpm",
@@ -164,14 +164,14 @@
   "nodes": null,
   "vertices": null,
   "cpu": {
-   "wall": 30.004,
-   "task": 1.9397,
-   "script": 1.7896,
+   "wall": 30.005,
+   "task": 1.84827,
+   "script": 1.71835,
    "layout": 0,
    "style": 0,
-   "taskPct": 6.46,
-   "taskMsPerFrame": 1.078,
-   "scriptMsPerFrame": 0.994
+   "taskPct": 6.16,
+   "taskMsPerFrame": 1.027,
+   "scriptMsPerFrame": 0.955
   }
  }
 }
