@@ -267,7 +267,13 @@ function raxSnowAvalancheCreate(opts) {
           /* 落差取「紧邻接收列」的（流向与坡度可以看 2 列平均，搬运只给紧邻列——用平均落差限量会越过只低一点的紧邻列、堆出鼓包） */
           /* 落差符号：沿流向「下坡」为正（topY＝base−h，下坡列的 topY 更大），与 dropR／dropL 同口径、不乘 dir */
           var immN = dir > 0 ? k + 1 : k - 1, immDrop = immN >= 0 && immN < cnt ? a.topY[immN] - a.topY[k] : 0;
-          var byDrop = (immDrop > 0 ? immDrop : 0) * (dens ? dens[gi] : 1) * binW[gi] * 0.5;
+          /* SnowFX 5.2 R2 终审：半落差换成质量要同时看两侧——给出列掉 Δ/2 至多放出 Δ·ρ给出·w给出/2，接收列涨 Δ/2 至多收进
+           * Δ·ρ接收·w接收/2（10 的 shiftMass 按接收列自己的密度落高度）。取两者较小者：由更「轻」（ρ·列宽 更小）的一侧定上限，
+           * 两侧的高程变化就都不超过落差的一半。旧写法只按给出列密度换算——给出列压实（ρ 3）、接收列是新雪（ρ 1）时，
+           * 接收列一步涨 1.5 倍落差，比给出列还高，下一拍再倒回去。 */
+          var gj = gi + dir, rhoD = dens && dens[gi] > 0 ? dens[gi] : 1, rhoR = dens && dens[gj] > 0 ? dens[gj] : 1;
+          var wR = binW && binW[gj] > 0 ? binW[gj] : dx;
+          var byDrop = (immDrop > 0 ? immDrop : 0) * Math.min(rhoD * dx, rhoR * wR) * 0.5;
           a.fV[k] = Math.min(bySpeed, byDrop);
         }
       }

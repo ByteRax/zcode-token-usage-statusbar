@@ -433,6 +433,10 @@ function zuMpmCreatePatchManager(opts) {
    * 返回 { toBlade: 0, lost: 0, already: true }，无任何副作用（幂等）。 */
   function drain(reason) {
     if (!patch) return { toBlade: 0, lost: 0, already: true };
+    /* 等待态落地：forceDrain／setGpu／设备丢失会在 DRAINING 等待中同步收尾，等待小状态机若留在 waiting，
+     * 下一个补丁的 begin 幂等返回、沿用这次的已等待步数与起始墙钟，第一个物理步就判超时（有界等待名存实亡）。
+     * 只动状态、不动统计；timeout／done 态由下一次 begin 自行重置。 */
+    if (finalizer.state() === "waiting") finalizer.finish();
     var solver = patch.solver;
     var wasGpuPrimary = patch.gpuPrimary;
     /* captureTargetStep。 */
@@ -521,6 +525,7 @@ function zuMpmCreatePatchManager(opts) {
     if (patch) {
       autoMod.notePatchEnd({ patchId: patch.id, mode: patch.mode, outcome: "cancelled" });
       if (patch.runner) { handOver(patch); patch.runner.dispose(); }
+      if (finalizer.state() === "waiting") finalizer.finish();   /* 同 drain：等待态不留给下一个补丁 */
     }
     patch = null;
   }

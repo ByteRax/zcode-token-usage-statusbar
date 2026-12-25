@@ -16,7 +16,7 @@
 |---|---|---|
 | **GPU 可用** | 是：`gpuState: "ready"`、`gpuAvailable: true` | 四档 `final.gpuState` |
 | **自检** | 通过，统计量与无头 Chrome 逐项相同（位置差 RMS 0.0078 px、铲斗段零穿透、推雪 15.36 px） | `final.gpuError`（管理器的 lastError 对象，`reason: null`） |
-| **实际 Dispatch** | AUTO／CPU_ONLY：GPU 物理步 0。MIRROR_VALIDATE 45 秒内 GPU 物理步 **2295**（18 次补丁激活）。GPU_PRIMARY **2279**（19 次激活）。每步是一个 encoder、`4×8＋1` 次 `dispatchWorkgroups`＋一次回读拷贝（19 的 `encodeFrame`） | `Δsteps`、`gpuAct` |
+| **实际 Dispatch** | AUTO／CPU_ONLY：GPU 物理步 0。MIRROR_VALIDATE 45 秒内 GPU 物理步 **2295**（18 次补丁激活）。GPU_PRIMARY **2279**（18 次激活）。每步是一个 encoder、`4×8＋1` 次 `dispatchWorkgroups`＋一次回读拷贝（19 的 `encodeFrame`） | `Δsteps`、`gpuAct` |
 | **实际回读** | MIRROR_VALIDATE：请求 2275、完成 **2266**、跳过 20（上一份还没消费完）、拒收 0。GPU_PRIMARY：请求 2261、完成 **2260**、跳过 18、拒收 0 | `readReq／readDone／readSkip／readRej` |
 | **有效几何** | MIRROR_VALIDATE：几何提交 **1038**、贡献点帧 96,191。GPU_PRIMARY：几何提交 **1054**、贡献点帧 100,925（同一物理代际只计一次） | `geomSub／contribFrames` |
 | **实际画面** | 两档里回报受理 1038／1054、**拒收 0**；由 GPU 结果出的帧 2232／2225。截图 `mirror-validate.jpg`（铲车在输入框左端卸雪）、`gpu-primary.jpg`（铲车在右端爬上雪岸）都是采样结束那一刻的整窗 | `renderAcc／renderRej／gpuFrames` |

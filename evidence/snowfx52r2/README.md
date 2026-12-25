@@ -10,7 +10,7 @@
 
 | 层 | 目录 | 证明什么 | 不证明什么 |
 |---|---|---|---|
-| Node 回归 | `tests/theme-snowfx-52r2-*.test.cjs`（22 个文件 194 条）＋ `review-rounds.md` | 契约、质量守恒、两后端同几何、热更新不漏；合并树全量主题回归 1422 条 1421 过 | 画面好不好看、真机能不能跑 |
+| Node 回归 | `tests/theme-snowfx-52r2-*.test.cjs`（22 个文件 202 条）＋ `review-rounds.md` | 契约、质量守恒、两后端同几何、热更新不漏；合并树全量主题回归 1422 条 1421 过 | 画面好不好看、真机能不能跑 |
 | Chromium 无头预览 | `preview/`（27 场景前后对比、近景、6 段录屏、`scenes.json`） | 真实构建包＋PixiJS WebGL 下各现象确实出现、对基线没有回退 | ZCode 隔离世界；被输入卡片挡住的那段车道 |
 | 真实 WebGPU | `real-gpu/`（无头 Chrome，Apple M4 Pro） | 生产 WGSL 能编译能跑、自检如实、落地前 GPU＝CPU、五档质量守恒 | ZCode 里 WebGPU 可不可用 |
 | ZCode 真机 | `real-host/`（ZCode 4.2.1 隔离实例＋用户正在用的实例） | 隔离世界里 WebGPU 可用、四种计算模式端到端、dev-local 热更新、部署与只读复核 | 别的 GPU／别的机器；用户窗口上的 GPU_PRIMARY（没有在用户窗口上强切） |
@@ -20,8 +20,8 @@
 
 | 项 | 状态 | 依据 |
 |---|---|---|
-| **P1-01** GPU 空几何误计 | PASS | 48 的渲染回报契约（几何级 `Finish`／代际级 `Verdict`，Pixi 两阶段提交）；`-gpu-visible` 14 条、`-render-report` 10 条；真机 GPU_PRIMARY 窗内几何提交 1054、回报拒收 0（`real-host/modes/`） |
-| **P1-02** 最终排水态滞后 | PASS | 23 的统一收尾流水线、有界异步收尾只属 `step()` 路径；`-finalize` 9 条；真机 17 次收尾全部精确到达目标步（重放 0、超时 0） |
+| **P1-01** GPU 空几何误计 | PASS | 48 的渲染回报契约（几何级 `Finish`／代际级 `Verdict`，Pixi 两阶段提交）；`-gpu-visible` 15 条、`-render-report` 10 条；真机 GPU_PRIMARY 窗内几何提交 1054、回报拒收 0（`real-host/modes/`） |
+| **P1-02** 最终排水态滞后 | PASS | 23 的统一收尾流水线、有界异步收尾只属 `step()` 路径（强排后等待态落地）；`-finalize` 10 条；真机 17 次收尾全部精确到达目标步（重放 0、超时 0） |
 | **P1-03** 历史重放 | PASS | 22 的逐步输入历史、GPU 接管与收尾共用 `zuMpmReplaySteps`，缺步如实报 `missing`；`-replay` 6 条 |
 | **P1-04** AUTO 后端 | PASS | 24 的分桶采样＋滞回交棒／交回；`-auto-mode` 13 条；真机 AUTO 落 `cpu-only`（探测 0 次、CPU 步 p95 0.2–0.3 ms，交棒线够不着） |
 | **P1-05** 檐口质量残差 20.36 | PASS | 根因＝`smoothGapRidge` 按面积搬运不看密度 → 改按质量；测试级追踪 `massTrace`；`-host-mass` 10 条；真机维护者设置下 3 分钟 `massError` 相对 4e-15–9e-15 |

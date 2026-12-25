@@ -123,17 +123,21 @@ function fakePile(opt) {
   const bins = Array.from({ length: o.n }, (_, i) => ({ left: o.x0 + i * w, right: o.x0 + (i + 1) * w }));
   const h = Float64Array.from(o.heights), cap = Float64Array.from(o.cap || o.heights.map(() => 160)), base = Float64Array.from(o.base || o.heights.map(() => o.baseY));
   const binW = new Float64Array(o.n).fill(w);
-  const view = { id: "f" + o.x0, role: o.role, count: o.n, bins, binW, heights: h, density: null, cap, base, raised: null, zone: null, x0: o.x0, x1: o.x1, top: o.top, baseY: o.baseY };
+  /* 可选的逐列密度（缺省 ρ＝1）；与 10 的适配层同口径：质量按 ρ·列宽 折算、流入按接收列自己的密度落高度。 */
+  const rho = o.density ? Float64Array.from(o.density) : null;
+  const rhoOf = (i) => (rho && rho[i] > 0 ? rho[i] : 1);
+  const view = { id: "f" + o.x0, role: o.role, count: o.n, bins, binW, heights: h, density: rho, cap, base, raised: null, zone: null, x0: o.x0, x1: o.x1, top: o.top, baseY: o.baseY };
   const col = (x) => Math.max(0, Math.min(o.n - 1, Math.floor((x - o.x0) / w)));
-  const places = [];
-  const pile = { view: () => view, colMass: (i) => h[i] * binW[i],
+  const places = [], log = o.log || null;
+  const pile = { view: () => view, colMass: (i) => h[i] * rhoOf(i) * binW[i],
     takeColumns(i0, i1, mass) { i0 = Math.max(0, i0 | 0); i1 = Math.min(o.n, i1 | 0); let avail = 0; for (let i = i0; i < i1; i++) avail += h[i] * binW[i]; if (!(avail > 0) || !(mass > 0)) return 0;
       const frac = Math.min(1, mass / avail); let taken = 0; for (let i = i0; i < i1; i++) { const b = h[i]; h[i] = b - b * frac; taken += (b - h[i]) * binW[i]; } return taken; },
     takeMass(x, radius, mass) { return pile.takeColumns(col(x - radius), col(x + radius) + 1, mass); },
-    /* 与 10 的适配层同口径（ρ＝1）：列间搬运受接收列剩余容量限制 */
+    /* 与 10 的适配层同口径：列间搬运受给出列现有质量与接收列剩余容量（按接收列密度折）限制 */
     shiftMass(i, j, mass) { if (!(mass > 0) || i === j || i < 0 || j < 0 || i >= o.n || j >= o.n) return 0;
-      const move = Math.min(mass, h[i] * binW[i], Math.max(0, (cap[j] - h[j]) * binW[j])); if (!(move > 0)) return 0;
-      h[i] = Math.max(0, h[i] - move / binW[i]); h[j] = Math.min(cap[j], h[j] + move / binW[j]); return move; },
+      if (log) log.push([i, j, mass]);
+      const move = Math.min(mass, h[i] * rhoOf(i) * binW[i], Math.max(0, (cap[j] - h[j]) * rhoOf(j) * binW[j])); if (!(move > 0)) return 0;
+      h[i] = Math.max(0, h[i] - move / (rhoOf(i) * binW[i])); h[j] = Math.min(cap[j], h[j] + move / (rhoOf(j) * binW[j])); return move; },
     giveMass(x, mass) { return 0; },
     place(x, mass) { places.push([x, mass]); return 0; },
     markCut() {}, stamp() { return false; }, heights: h };
@@ -245,6 +249,82 @@ test("雪崩搬运只抹平不折腾：接管区内相邻列高差的总和每�
   assert.ok(pile.heights[29] < 60 - 1, "坡顶缘列（陡坡第一列的上邻）被削低（" + pile.heights[29].toFixed(1) + "px）：搬运真的发生了");
 });
 
+/* ── ④ 终审补钉：单步通量封顶 35%（此前封顶值没有任何用例钉住，0.35 改 1.0 全绿） ── */
+test("雪崩单步通量封顶 35%：每一次列间搬运请求都 ≤ 给出列快照质量的 35%，且速度闸起作用的那几步恰好顶在封顶上（调大封顶会变红）；两个流向都是", () => {
+  const api = loadPhys(["raxSnowAvalancheCreate"]);
+  const n = 100, dt = 0.08;                 /* 一拍 80ms：滑速 60px/s 时一步越过 1.6 个列宽，封顶是实际生效的那道闸 */
+  for (const mirror of [false, true]) {
+    const tag = mirror ? "镜像 " : "", heights = new Array(n).fill(0), log = [];
+    for (let i = 20; i <= 29; i++) heights[i] = 60;      /* 平台 60px */
+    for (let i = 30; i <= 42; i++) heights[i] = 5;       /* 陡坎下 13 列平地 */
+    const hh = mirror ? heights.slice().reverse() : heights;
+    const { pile } = fakePile({ n, heights: hh, log });
+    const av = api.raxSnowAvalancheCreate({ rng: lcg(8) });
+    const ctx = { time: 0, wind: { x: 0, y: 0 }, tier: 1, piles: [pile], regions: [{ x0: 0, x1: 300 }], spawnPowder() {}, depositBelow: () => 0, avalanche() {}, impact() {} };
+    av.notify("plow-dump", 0, (mirror ? n - 30 : 30) * 3, 1);
+    let atCap = 0, requests = 0;
+    for (let f = 0; f < 12; f++) {
+      const before = Array.from(pile.heights);
+      log.length = 0;
+      ctx.time += dt; av.step(dt, ctx);
+      for (const [i, , mass] of log) {
+        requests++;
+        assert.ok(mass <= before[i] * 3 * 0.35 + 1e-9, tag + "第 " + f + " 步第 " + i + " 列请求搬 " + mass.toFixed(2) + " ≤ 快照质量 " + (before[i] * 3).toFixed(1) + " 的 35%");
+        if (Math.abs(mass - before[i] * 3 * 0.35) < 1e-6) atCap++;
+      }
+    }
+    assert.ok(requests > 0, tag + "前提：坎缘被接管、有搬运请求");
+    assert.ok(atCap >= 1, tag + "有请求恰好顶在 35% 封顶上（" + atCap + " 次）——封顶是实际生效的那道闸，不是永远够不着的摆设");
+  }
+});
+
+/* ── ④ 终审补钉：落差闸按两侧密度较小者换算 ── */
+test("雪崩落差闸看两侧密度：给出列实（ρ 1）、接收列松（ρ 0.3）时接收列一步涨幅不超过落差的一半——坡面只被抹平，接管区里任何一对相邻列都不会翻过去（旧写法只按给出列密度换算，接收列一步涨过给出列）", () => {
+  const api = loadPhys(["raxSnowAvalancheCreate"]);
+  const n = 100;
+  for (const mirror of [false, true]) {
+    const tag = mirror ? "镜像 " : "";
+    /* 左缘起一面 60px 平台，接 tan≈1.67 的均匀陡坡（每列降 5px，12 列），坡脚平地：坡上段 8 列 ρ 1，
+     * 下段 4 列与坡脚是刚卸下的松雪 ρ 0.3。（平台铺到左缘——立起一堵墙的话，唤醒会先被那堵墙抢走。） */
+    const heights = new Array(n).fill(0), density = new Array(n).fill(1), log = [];
+    for (let i = 0; i <= 19; i++) heights[i] = 60;
+    for (let i = 20; i <= 31; i++) heights[i] = 60 - 5 * (i - 20);
+    for (let i = 28; i <= 36; i++) density[i] = 0.3;
+    const hh = mirror ? heights.slice().reverse() : heights, rr = mirror ? density.slice().reverse() : density;
+    const { pile } = fakePile({ n, heights: hh, density: rr, log });
+    const at = (c) => (mirror ? n - 1 - c : c);                       /* 原向列号 → 本向列号 */
+    const av = api.raxSnowAvalancheCreate({ rng: lcg(11) });
+    const ctx = { time: 0, wind: { x: 0, y: 0 }, tier: 1, piles: [pile], regions: [{ x0: 0, x1: 300 }], spawnPowder() {}, depositBelow: () => 0, avalanche() {}, impact() {} };
+    av.notify("plow-dump", 0, at(23) * 3 + 1.5, 1);                    /* 坡中段唤醒 */
+    const lightMass = () => { let m = 0; for (let c = 28; c <= 36; c++) m += pile.heights[at(c)] * (c <= 36 ? 0.3 : 1) * 3; return m; };
+    const light0 = lightMass();
+    let steps = 0, inversions = 0, tvUp = 0;
+    for (let f = 0; f < 90; f++) {
+      const list0 = av.list();
+      const lo = list0.length ? Math.max(0, Math.floor(list0[0].x0 / 3)) : 0, hi = list0.length ? Math.min(n - 2, Math.ceil(list0[0].x1 / 3) - 1) : -1;
+      const before = Array.from(pile.heights);
+      const tv = (h) => { let t = 0; for (let i = lo; i <= hi; i++) t += Math.abs(h[i + 1] - h[i]); return t; };
+      const tvB = tv(before);
+      log.length = 0;
+      ctx.time += 1 / 60; av.step(1 / 60, ctx);
+      if (!list0.length) continue;
+      steps++;
+      if (tv(pile.heights) > tvB + 1e-9) tvUp++;
+      /* 每一次搬运请求（给出列 i → 接收列 j）：搬之前给出列不低于接收列，搬完接收列不能高过给出列。 */
+      for (const [i, j] of log) {
+        if (before[i] >= before[j] && pile.heights[j] > pile.heights[i] + 1e-9) {
+          inversions++;
+          assert.fail(tag + "第 " + f + " 步 " + i + "→" + j + " 翻过去了：" + before[i].toFixed(2) + "≥" + before[j].toFixed(2) + " → " + pile.heights[i].toFixed(2) + "＜" + pile.heights[j].toFixed(2));
+        }
+      }
+    }
+    assert.ok(steps >= 5, tag + "前提：陡坡被接管并推进了若干步（" + steps + " 步）");
+    assert.equal(inversions, 0, tag + "接管期间没有哪一对相邻列翻过去");
+    assert.equal(tvUp, 0, tag + "接管期间每一步总变差都不升（" + steps + " 步里有 " + tvUp + " 步上升）");
+    assert.ok(lightMass() > light0 + 1, tag + "前提：松雪段确实收到了从实雪坡滑下来的雪（" + light0.toFixed(1) + " → " + lightMass().toFixed(1) + "）");
+  }
+});
+
 /* ── ⑤ 雪檐画法：翻卷雪舌＋在途块体 ── */
 test("雪檐画法：挂着的檐是近白檐体＋下缘阴影带＋顶面高光（三笔填充）；断裂下落时改画块体、不再留一枚檐体；两后端同一份几何", () => {
   const api = loadPhys(["raxSnowCorniceDraw", "raxSnowCorniceDrawCanvas"]);
@@ -291,4 +371,65 @@ test("雪崩流入按接收列密度落：接收列密度不变、两侧质量�
   assert.ok(Math.abs(s1.density[j] - s0.density[j]) <= 1e-9, "接收列密度不变（滑动雪成块平移，不在接收列里膨胀）：" + s0.density[j].toFixed(3) + " → " + s1.density[j].toFixed(3));
   const dhJ = s1.heights[j] - s0.heights[j], dhI = s0.heights[i] - s1.heights[i];
   assert.ok(dhJ <= dhI * 1.05 + 1e-9, "接收列的涨幅不超过给出列的降幅（" + dhJ.toFixed(2) + " vs " + dhI.toFixed(2) + "px）——坡面不会被搬运本身挤出鼓包");
+});
+
+/* ── ② 终审补钉：skimMass 在非均匀密度上按同一条轮廓降高 ── */
+test("skimMass 按高度等剖面削：压实列（ρ 2.5）与松列降同一条轮廓——逐列降幅是「全松雪同一调用」的降幅乘同一个系数（与密度无关），取走质量逐列按 ρ·列宽折算、密度不变；同一夹具下按质量分的 takeMass 让压实列掉得比松邻列还少", () => {
+  const api = loadPhys(["zuSnowCreatePile"]);
+  const mk = (stamped) => {
+    const pile = api.zuSnowCreatePile({ id: "G", epoch: 0, x0: 0, x1: 300, top: 0, baseY: 200, legal: true, kind: "floor", role: "ground" }, 120, 60, true);
+    const view = pile.view(), targets = new Float64Array(view.count).fill(40);
+    assert.ok(pile.shapeDune(targets, true) > 0, "前提：播下 40px 平台");
+    const bw = view.binW[0];
+    if (stamped) for (const c of [41, 44, 47]) assert.ok(pile.stamp(c * bw + bw / 2, bw * 0.9, 1, 30), "前提：压实第 " + c + " 列");
+    return { pile, bw };
+  };
+  const R = 12, cx = 44 * 5 + 2.5, MASS = 60;
+  const drops = (env, fn) => { const b = env.pile.snapshot(), got = fn(env.pile), a = env.pile.snapshot();
+    return { got, d: Array.from(b.heights, (h, i) => h - a.heights[i]), rho0: Array.from(b.density), rho1: Array.from(a.density) }; };
+  const ref = drops(mk(false), (p) => p.skimMass(cx, R, MASS));          /* 全松雪的参照：同一次调用的逐列降幅 */
+  const got = drops(mk(true), (p) => p.skimMass(cx, R, MASS));
+  assert.ok(Math.abs(ref.got - MASS) < 1e-9 && Math.abs(got.got - MASS) < 1e-9, "两次都取足了 " + MASS + "（" + ref.got.toFixed(3) + "／" + got.got.toFixed(3) + "）");
+  const inWin = ref.d.map((d, i) => (d > 1e-9 ? i : -1)).filter((i) => i >= 0);
+  assert.ok(inWin.includes(44) && inWin.length >= 5, "前提：取雪窗覆盖压实列 " + 44 + " 与两侧松列（窗内 " + inWin.length + " 列）");
+  assert.ok(got.rho0[44] > got.rho0[43] + 1, "前提：第 44 列比邻列实得多（ρ " + got.rho0[44].toFixed(2) + " vs " + got.rho0[43].toFixed(2) + "）");
+  /* 等高度剖面：降幅与密度无关，所以相对全松雪参照只差一个公共系数（需求质量相同、窗更「重」，系数 <1）。 */
+  const k = got.d[44] / ref.d[44];
+  for (const i of inWin) assert.ok(Math.abs(got.d[i] - ref.d[i] * k) <= 1e-9 * Math.max(1, ref.d[i]), "第 " + i + " 列（ρ " + got.rho0[i].toFixed(1) + "）降幅 " + got.d[i].toFixed(4) + " ＝ 参照 " + ref.d[i].toFixed(4) + " × " + k.toFixed(4));
+  assert.ok(k > 0 && k < 1 - 1e-6, "公共系数在 (0,1)：" + k.toFixed(4));
+  let ledger = 0; for (const i of inWin) ledger += got.d[i] * got.rho0[i] * 5;
+  assert.ok(Math.abs(ledger - got.got) <= 1e-9 * got.got, "取走的质量逐列按 ρ·列宽 折算：" + ledger.toFixed(4) + " vs " + got.got.toFixed(4));
+  assert.deepEqual(got.rho1, got.rho0, "取雪不改密度");
+  /* 对照：同一夹具交给按质量分的 takeMass——实列分到的质量一样多，降幅只有松列的四成（坡面被削出锯齿）。 */
+  const tm = drops(mk(true), (p) => p.takeMass(cx, R, MASS));
+  assert.ok(Math.abs(tm.got - MASS) < 1e-9, "takeMass 也取足 " + MASS);
+  /* 窗内第 44 列的核权重是邻列 43 的 1.59 倍：skimMass 的降幅同比（1.59）；takeMass 实列再除以 ρ 比 2.5（0.64）——比松邻列掉得还少。 */
+  const ratioSkim = got.d[44] / got.d[43], ratioTake = tm.d[44] / tm.d[43];
+  assert.ok(ratioSkim > 1.4 && ratioTake < 0.75, "两种取法的剖面不同：skimMass 实列／松邻列降幅比 " + ratioSkim.toFixed(2) + "（随核权重），takeMass " + ratioTake.toFixed(2) + "（压实列反而掉得少）");
+});
+
+/* ── ④ 终审补钉：shiftMass 的接收列容量钳（此前没有用例钉住，去掉容量钳全绿） ── */
+test("shiftMass 受接收列剩余容量限制：要把给出列的雪整列搬过去时，接收列只收进剩余容量 (cap−h)·ρ·列宽 那么多、恰好停在上限，给出列少掉的与它收进的等量；装满后再搬返回 0", () => {
+  const api = loadPhys(["zuSnowCreatePile"]);
+  const pile = api.zuSnowCreatePile({ id: "G", epoch: 0, x0: 0, x1: 300, top: 0, baseY: 200, legal: true, kind: "floor", role: "ground" }, 30, 60, true);   /* 最大积雪 30px */
+  const view = pile.view(), targets = new Float64Array(view.count).fill(20);
+  targets[30] = 27.5;                                                   /* 接收列起得比邻居高（成丘） */
+  assert.ok(pile.shapeDune(targets, true) > 0, "前提：播下平台");
+  let s = pile.snapshot();
+  const bw = view.binW[0], cap = s.capProfile[30], h0 = s.heights[30];   /* 上限在成丘后读（丘会把自己的上限抬高） */
+  assert.ok(h0 > 20 && cap > h0 + 1, "前提：接收列 " + h0 + "px，上限 " + cap + "px——还有余量、但装不下一整列");
+  const mass = (k) => s.heights[k] * s.density[k] * bw;
+  const bi = mass(29), bj = mass(30), room = (cap - h0) * s.density[30] * bw;
+  assert.ok(bi > room * 1.5, "前提：给出列的雪（" + bi.toFixed(2) + "）远多于接收列的剩余容量（" + room.toFixed(3) + "）");
+  const moved = pile.shiftMass(29, 30, bi);                             /* 请求搬走给出列的全部 */
+  s = pile.snapshot();
+  assert.ok(s.heights[29] > 0, "前提：给出列还有雪（" + s.heights[29].toFixed(2) + "px）——是接收列装不下，不是给出列没雪");
+  assert.ok(Math.abs(moved - room) <= 1e-9, "只搬进剩余容量那么多：" + moved.toFixed(4) + "（请求 " + bi.toFixed(1) + "，容量 " + room.toFixed(4) + "）");
+  assert.ok(Math.abs(s.heights[30] - cap) <= 1e-9, "接收列恰好停在上限：" + s.heights[30].toFixed(4) + "px（cap " + cap + "）");
+  const ai = s.heights[29] * s.density[29] * bw, aj = s.heights[30] * s.density[30] * bw;
+  assert.ok(Math.abs((bi - ai) - (aj - bj)) <= 1e-9 * bi, "两侧质量等量增减：" + (bi - ai).toFixed(4) + " vs " + (aj - bj).toFixed(4));
+  assert.equal(pile.shiftMass(29, 30, 10), 0, "接收列已满：再搬返回 0、不改动任何一侧");
+  const s2 = pile.snapshot();
+  assert.equal(s2.heights[30], s.heights[30], "接收列没有越过上限");
+  assert.equal(s2.heights[29], s.heights[29], "给出列没有白白流失");
 });

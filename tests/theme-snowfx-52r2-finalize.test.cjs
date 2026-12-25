@@ -274,6 +274,43 @@ test("setGpu／discard 在收尾等待中：同步立即收尾；等待中不激
   } finally { env.restore(); }
 });
 
+test("强排落在等待中时等待态要落地：forceDrain／discard／setGpu 之后，下一个补丁的有界等待窗口是完整的（终审 MINOR：旧写法沿用上个补丁的计数，第一个 tick 就超时）", async () => {
+  for (const how of ["forceDrain", "discard", "setGpu"]) {
+    const env = await setup("gpu-primary");
+    try {
+      const { fx, plow } = env;
+      /* 补丁甲：进入 DRAINING 等待并走满一拍（等待态已有 waited／beginMs），随后被强排。 */
+      fx.manager.maybeActivate(plow);
+      for (let i = 0; i < 4; i++) await env.tick(true);
+      await env.tick(false);
+      plow.front = fx.manager.active.x1 + 20;
+      assert.equal(fx.manager.step(DT, plow).finalizing, true, how + "：甲进入收尾等待");
+      assert.equal(fx.manager.step(DT, plow).finalizing, true, how + "：甲在等待中");
+      if (how === "forceDrain") fx.manager.forceDrain();
+      else if (how === "discard") fx.manager.discard();
+      else { fx.manager.setGpu(null); fx.manager.setGpu(env.gpu); }
+      assert.equal(fx.manager.active, null, how + "：同步收尾");
+      /* 补丁乙：同样让目标步回读在途，数它等了几拍才收尾——窗口按步数界（ZU_MPM_FINALIZE_MAX_WAIT_STEPS）走满才是完整的。 */
+      plow.front = 200;
+      assert.equal(fx.manager.maybeActivate(plow), true, how + "：可以激活乙");
+      for (let i = 0; i < 4; i++) await env.tick(true);
+      await env.tick(false);
+      const t0 = fx.manager.gpuDiagnostics().finalizeTimeouts;
+      plow.front = fx.manager.active.x1 + 20;
+      assert.equal(fx.manager.step(DT, plow).finalizing, true, how + "：乙进入收尾等待");
+      let steps = 0, out = null;
+      for (let i = 0; i < 8 && !out; i++) { env.clock.advance(16.7); const v = fx.manager.step(DT, plow); steps++; if (v.drained) out = v; }
+      assert.ok(out, how + "：乙最终收尾");
+      /* 步数界是 3（ZU_MPM_FINALIZE_MAX_WAIT_STEPS，规格 §15.2）：进入等待后再走 3 个物理步才按超时收尾。
+       * 期望值写死，不引被测常量自身。 */
+      assert.equal(steps, 3, how + "：乙等满 3 个物理步才按超时收尾（实际第 " + steps + " 步就收尾）——没有沿用甲的等待计数与起始墙钟");
+      assert.equal(fx.manager.gpuDiagnostics().finalizeTimeouts, t0 + 1, how + "：超时只记一次");
+      assert.equal(fx.manager.totalMass, 0, how + "：乙的 patch 已出册");
+      env.gpu.dispose();
+    } finally { env.restore(); }
+  }
+});
+
 test("最后一个检查点被拒收：等待超时后按旧检查点＋重放精确收尾", async () => {
   const env = await setup("gpu-primary");
   try {

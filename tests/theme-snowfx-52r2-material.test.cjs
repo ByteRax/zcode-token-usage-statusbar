@@ -69,6 +69,22 @@ test("41 内建回退表：46 缺席（旧夹具只装 39＋41）时 RAX_SNOW_MA
   for (const [k] of Object.entries(g)) assert.ok(k in f, "46 的键 " + k + " 在回退表里也存在（两表键集必须相同）");
 });
 
+test("41 占位符的内联兜底值与 46 逐项相同：raxSnowGlslVariant 里每个 mv(\"键\", 值) 的兜底字面量＝46 的同名键（兜底只在两张表都缺键时才生效，字面量落后会误导调参）", () => {
+  const m = load([...CORE, "46-snow-material"], ["RAX_SNOW_MAT"]).RAX_SNOW_MAT;
+  const src = pack.fragmentSource("41-scene-pile-mesh");
+  /* 键名里有数字（form.fade0／glint.r0）：字符类必须含 0-9，否则这几处静默漏掉。 */
+  const re = /mv\("([a-zA-Z0-9.]+)",\s*(-?[0-9.]+)\)/g, seen = [];
+  for (let mm; (mm = re.exec(src));) {
+    const v = mm[1].split(".").reduce((o, k) => (o ? o[k] : undefined), m);
+    assert.notEqual(v, undefined, "46 有键 " + mm[1]);
+    assert.equal(Number(mm[2]), v, "mv(\"" + mm[1] + "\", " + mm[2] + ") 的兜底值＝46 的 " + v + "（谁改一边这条就红）");
+    seen.push(mm[1]);
+  }
+  assert.equal(new Set(seen).size, seen.length, "每个键只解析到一次");
+  for (const must of ["form.fade0", "form.fade1", "glint.r0", "glint.r1", "curvatureAo", "sastrugi.freqX"]) assert.ok(seen.includes(must), "键名带数字或曾被漏掉的 " + must + " 确实进了对账");
+  assert.ok(seen.length >= 23, "解析到了全部占位符替换：" + seen.length + " 处（新增 mv 调用自动进对账）");
+});
+
 test("GLSL 文本：新增 uniforms（uWind/uLightDir/uLayer）与曲率／断面／风纹项在两套版本成文，且既有判据不破（唯一 sin、几何噪声不含 uTime）", () => {
   const api = load([...CORE, "46-snow-material"], ["raxSnowGlslVariant", "RAX_SNOW_MESH_VERT_BODY"]);
   const vert = api.RAX_SNOW_MESH_VERT_BODY;

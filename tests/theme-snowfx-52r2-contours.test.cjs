@@ -356,3 +356,29 @@ test("Canvas 单例与 GPU 实例互不串场：canvas 场吃的是自己那帧�
     if (o[0] === "m" || o[0] === "l") assert.ok(o[1] >= 100 && o[1] <= 196, "canvas 顶点在自己窗口内：" + o[1]);
   }
 });
+
+/* ── 终审补钉：一维回退的贡献点标记逐帧重算（此前只在新分配的标记数组上测过，去掉清零全绿） ── */
+test("一维轮廓的贡献点标记逐帧重算：同一份 out.contrib 连用几帧，上一帧贡献、本帧被铲面剔除或移出窗口的点不带旧标记", () => {
+  const d = load(["39-snow-display"], ["raxSnowWaveOutline"]);
+  const base = { id: 1, epoch: 1, x0: 100, x1: 150, floorY: 200, patchHeight: 50, dir: 1, count: 4,
+    positions: new Float32Array([12, 40, 13, 40, 14, 40, 15, 40]), masses: new Float32Array([9, 9, 9, 9]), bladeX: NaN };
+  /* 与 11／42 同款：输出对象（含标记数组）跨帧复用，不逐帧新建。 */
+  const out = { n: 0, bin: 5, xs: new Float32Array(40), body: new Float32Array(40), crest: new Float32Array(40), loose: new Float32Array(40), contrib: new Uint8Array(4) };
+  const marks = () => Array.from(out.contrib).join("");
+  let w = d.raxSnowWaveOutline(base, out);
+  assert.equal(w.solid, true, "前提：第一帧有实体");
+  assert.equal(marks(), "1111", "第一帧四个点都进入了最终几何");
+  /* 第二帧：铲刃已越过这四颗点（都在铲面背后）——轮廓里没有它们，标记也必须全部清掉。 */
+  w = d.raxSnowWaveOutline(Object.assign({}, base, { bladeX: 20 }), out);
+  assert.equal(w.solid, false, "第二帧没有实体（点都在车后）");
+  assert.equal(marks(), "0000", "上一帧的贡献不带进本帧（旧的回报口径会把它数成 contributingPointCount=4）");
+  /* 第三帧：铲刃只越过前两颗——后两颗照画照标，前两颗保持 0。 */
+  w = d.raxSnowWaveOutline(Object.assign({}, base, { bladeX: 14 }), out);
+  assert.equal(marks(), "0011", "车后两颗 0、铲面前两颗 1");
+  /* 第四帧：点整体移出窗口（窗口里只剩右端的空列）——标记再次全清。 */
+  w = d.raxSnowWaveOutline(Object.assign({}, base, { count: 4, positions: new Float32Array([60, 40, 61, 40, 62, 40, 63, 40]) }), out);
+  assert.equal(marks(), "0000", "移出窗口的点不带旧标记");
+  /* 第五帧：点回来——重新标上（清零不是一次性的）。 */
+  w = d.raxSnowWaveOutline(base, out);
+  assert.equal(marks(), "1111", "回来的点重新计入");
+});

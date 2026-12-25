@@ -187,6 +187,9 @@ function raxSnowWavePaintCanvas(ctx, patch, opts) {
   var light = !!(opts && opts.light);
   var field = st.field, cont = null, drawn = false, solid = false;
   try {
+    /* 画质档固定 1（44 阶梯 0..3 的中档网格）：Canvas2D 后端不跟随阶梯——场景的 setQuality 只下发给 26 的网格实例
+     * （上面的 quality，按帧成本在 0..3 间升降），画布态是模块级的一份、没有帧成本自适应。要让画布也分档，
+     * 得先给 RAX_SNOW_WAVE_CANVAS_STATE 加档位并让调用方传进来，再把这里的 1 换成档位（终审：此前这个 1 没有任何说明）。 */
     if (patch && (patch.count | 0) > 0 && patch.positions && raxSnowDensityBuild(field, patch, 1)) {
       cont = raxSnowDensityContours(field);
     } else { field.ok = false; }

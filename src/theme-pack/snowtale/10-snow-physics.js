@@ -866,8 +866,6 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
     if (flow) flow("skim", mass, taken, mass - taken);
     return taken;
   }
-  /* 列间搬运（雪崩的滑移通量）：i 列 → j 列至多 mass，受 j 列剩余容量限制。流出按 i 列密度折高度（密度不变），
-   * 流入以 ρ=1 落地再混合（与 relax 同式），Σh·ρ·w 不变。返回实际搬运量。 */
   /* SnowFX 5.2 R2：只收能收的（雪檐块体落地、落到下面一个面）：收多少返回多少，拒收部分不入 capLoss——这份质量
    * 还在调用方手里（它可以再试别的落点），全部落点都拒收后才由调用方报 lost、场景账本记 retired。
    * giveMass 不同：它把拒收部分当场记进本面 capLoss（调用方就此放手）。两个入口各管一种口径，不双计。 */
@@ -879,6 +877,8 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
     if (rejected > 0) { spawned -= rejected; capLoss = before; }   /* 撤回：这份质量没离场，还在调用方手里 */
     return mass - rejected;
   }
+  /* 列间搬运（雪崩的滑移通量）：i 列 → j 列至多 mass，受 i 列现有质量与 j 列剩余容量（按 j 列密度折）限制。
+   * 流出按 i 列密度折高度，流入按 j 列自己的密度落（复核二，见下），两侧密度都不变，Σh·ρ·w 不变。返回实际搬运量。 */
   function shiftMass(i, j, mass) {
     if (!(mass > 0) || !Number.isFinite(mass)) return 0;
     i = i | 0; j = j | 0;

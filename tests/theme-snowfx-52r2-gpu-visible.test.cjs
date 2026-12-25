@@ -148,6 +148,50 @@ test("空补丁（count=0）：不出几何、不回报、不计数；上一帧�
   });
 });
 
+/* 一维回退（25／26 不在装载集里：场景建不出雪浪网格）走的是另一条回报路——42 的 syncMpm 自己记几何、数贡献点，
+ * 再经同一个 mpmSubmit 等渲染回调。夹具与 fxs.sceneWith 同款，只少两个分片。 */
+function scene1D(snapshot) {
+  const names = fxs.SCENE_NAMES.filter((n) => n !== "25-snow-density" && n !== "26-wave-mesh");
+  const api = fxs.load(names, ["raxCreateSnowTaleScene"], { window: { devicePixelRatio: 1 }, FX: fxs.loadFxBatch() });
+  const { Pixi, doc } = fxs.miniPixi();
+  let current = snapshot;
+  const host = { appearance: "dark", surfaces: [{ rect: { x: 0, y: 0, width: 400, height: 340 } }], viewport: { width: 400, height: 340 },
+    snowViewport: { x: 0, y: 0, width: 400, height: 340 }, hardZones: [], readingZones: [] };
+  const stage = new Pixi.Container();
+  const scene = api.raxCreateSnowTaleScene({ Pixi, document: doc, simulation: { advance() {}, drawSnapshot: () => current }, host, now: () => 0, flakePath: "instanced" });
+  scene.mount({ app: { renderer: { resolution: 1, gl: null } }, stage });
+  return { scene, stage };
+}
+test("一维回退的迟到回报：几何已记进 Graphics、渲染回调未到，下一帧补丁还在但什么都画不出——迟到的回调不补发回报、不计提交", async () => {
+  await withGpuView((ctx) => {
+    const v = ctx.view, reports = [], orig = v.onRendered, blade0 = v.bladeX;
+    v.onRendered = (vv, r) => { reports.push(r); if (orig) orig(vv, r); };   /* 照常把回报交给管理器记账 */
+    try {
+      const s = scene1D(fxs.emptySnapshot({ patch: v, piles: [groundPile(0, 400, 300, 20)], plow: { region: 0, x: 200, dir: 1 } }));
+      /* 对照：一维路径正常渲染一帧——回报一次、计一次提交（证明这条路真的在走，不是空转）。 */
+      useView(v, solidBlock());
+      fxs.renderFrame(s);
+      assert.equal(reports.length, 1, "对照：一维回退的正常帧回报一次");
+      assert.equal(reports[0].submitted, true, "对照：回调到了才算提交");
+      assert.equal(reports[0].valid, true, "对照：一维回退的几何级判定通过：" + reports[0].reason);
+      assert.equal(ctx.fxm.manager.gpuStats.geometrySubmissions, 1, "对照：计了一次几何提交");
+      /* 甲帧：几何记进 Graphics，渲染回调还没到。 */
+      s.scene.render();
+      const fxLayer = findOnRender(s.stage);
+      assert.ok(fxLayer && typeof fxLayer.onRender === "function", "甲帧：fx 层武装了渲染回调");
+      assert.equal(reports.length, 1, "回调未到：不回报");
+      /* 乙帧：补丁还在，但整块雪都在铲面背后——一维轮廓什么都画不出（drawn=false）。 */
+      v.bladeX = 50; s.scene.render(); v.bladeX = blade0;
+      assert.equal(reports.length, 1, "乙帧：没画出几何，不回报");
+      /* 甲帧的回调这时才到：不得补发甲帧的回报。 */
+      const late = fxLayer.onRender; fxLayer.onRender = null; if (late) late.call(fxLayer);
+      assert.equal(reports.length, 1, "迟到的回调没有补发甲帧的回报（旧写法：report 为空时原样返回，旧 pending 活到下一次图层渲染）");
+      assert.equal(ctx.fxm.manager.gpuStats.geometrySubmissions, 1, "全程只有对照那一帧计了提交");
+      assert.equal(ctx.fxm.manager.gpuStats.rejectedSubmissions, 0, "也没有被拒的提交");
+    } finally { v.onRendered = orig; }
+  });
+});
+
 test("全部粒子在铲斗后方：已转交铲斗的点不投影——场为空、无几何、不回报、不计数", async () => {
   await withGpuView((ctx) => {
     const r = renderOnce(ctx, (v) => { useView(v, solidBlock()); v.bladeX = 50; });   /* 面线在 x∈[37,44]，整块（x≤35）在背后 */

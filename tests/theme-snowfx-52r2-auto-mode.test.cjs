@@ -128,6 +128,12 @@ test("新鲜度不达标：fresh=false 连续 2 个 GPU patch → 回 CPU 并冷
     assert.equal(runPatch(auto, i, { cpuN: 8, cpuMs: 30 }, clock), "cpu-only", "冷却期内第 " + i + " 个 patch 不交棒");
   }
   assert.ok(auto.status().cooldownRemainingMs > 0 || auto.status().preferredMode === "cpu-only", "冷却尚未放开");
+  /* 冷却独自起作用的那一步（终审补钉）：换回 CPU 后已跑满 4 个 patch——最小驻留放开、慢结论也攒够，只差冷却没过期。
+   * 上面循环里的每个 patch 都同时被最小驻留挡着：只删掉冷却判定（decide 里的 cooldown 分支）它们照样全绿；这一步会变红。 */
+  assert.ok(auto.status().cooldownRemainingMs > 0, "仍在冷却期内：" + auto.status().cooldownRemainingMs.toFixed(0) + "ms");
+  assert.equal(runPatch(auto, 10, { cpuN: 8, cpuMs: 30 }, clock), "cpu-only", "最小驻留已满、慢结论够数，只因为还在冷却期就不交棒");
+  assert.equal(auto.status().preferredMode, "cpu-only", "偏好仍是 CPU");
+  assert.ok(auto.status().cooldownRemainingMs > 0, "冷却仍在计时");
   /* 冷却过期后再连吃 2 个慢结论（驻留满足）才重新交棒。 */
   clock.advance(11000);
   assert.equal(runPatch(auto, 10, { gpuN: 8 }, clock), "gpu-primary", "冷却过期＋冷却期攒下的连续慢结论后重新交棒");

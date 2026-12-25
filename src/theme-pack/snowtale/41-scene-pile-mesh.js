@@ -266,7 +266,9 @@ var RAX_SNOW_MESH_FRAG_BODY = [
 function raxSnowGlslVariant(es300, versioned) {
   var header = es300 && versioned ? "#version 300 es\n" : "";
   /* SnowFX 5.2 R2：模板新增项的常量从 46-snow-material（RAX_SNOW_MAT）解析进文本——46 缺席（旧夹具）
-   * 时 raxSnowMatValue 回退内建表。数值以定点文本进 GLSL（toFixed(4)），两套版本同值。 */
+   * 时 raxSnowMatValue 回退内建表。数值以定点文本进 GLSL（toFixed(4)），两套版本同值。
+   * 各 mv("键", 值) 的第二参只在两张表都缺这个键时才生效——它不是「当前取值」；字面量与 46 逐项相同，
+   * 由 theme-snowfx-52r2-material 对账（终审：此前有 7 个兜底字面量落后于 46，读代码会误以为它们在生效）。 */
   function mv(path, dflt) { return String(Number(raxSnowMatValue(path, dflt)).toFixed(4)); }
   var cool = raxSnowMatValue("layer.backCool", RAX_SNOW_MAT_FALLBACK.layer.backCool);
   var coolVec = "vec3(" + Number(cool[0]).toFixed(2) + ", " + Number(cool[1]).toFixed(2) + ", " + Number(cool[2]).toFixed(2) + ")";
@@ -275,13 +277,13 @@ function raxSnowGlslVariant(es300, versioned) {
     .replace(/@AA@/g, es300 ? "max(fwidth(vWorldY) * 0.75, 0.35)" : "max(uParams.x, 0.35)")
     .replace(/@AA_G@/g, es300 ? "max(fwidth(glintD) * 0.75, 0.04)" : "max(uParams.x * 0.5, 0.04)")
     .replace(/@COLOR@/g, es300 ? "finalColor" : "gl_FragColor")
-    .replace(/@M_CURV_AO@/g, mv("curvatureAo", 0.10))
-    .replace(/@M_CURV_LIGHT@/g, mv("curvatureLight", 0.05))
+    .replace(/@M_CURV_AO@/g, mv("curvatureAo", 0.18))
+    .replace(/@M_CURV_LIGHT@/g, mv("curvatureLight", 0.055))
     .replace(/@M_CUT_SHADE@/g, mv("cut.shade", 0.38))
     .replace(/@M_CUT_KILL@/g, mv("cut.grainKill", 0.55))
     .replace(/@M_CUT_FADE@/g, mv("cut.fade", 22.0))
     .replace(/@M_SAS_GAIN@/g, mv("sastrugi.gain", 0.028))
-    .replace(/@M_SAS_FX@/g, mv("sastrugi.freqX", 0.05))
+    .replace(/@M_SAS_FX@/g, mv("sastrugi.freqX", 0.11))
     .replace(/@M_SAS_FY@/g, mv("sastrugi.freqY", 0.45))
     .replace(/@M_SAS_DRIFT@/g, mv("sastrugi.drift", 0.004))
     .replace(/@M_LAYER_MIX@/g, mv("layer.backMix", 0.45))
@@ -292,11 +294,11 @@ function raxSnowGlslVariant(es300, versioned) {
     .replace(/@M_DEPTH_PACK_FAR@/g, mv("depthPackFar", 55))
     .replace(/@M_PACK_DESAT@/g, mv("packDesat", 0.34))
     .replace(/@M_FORM_GAIN@/g, mv("form.gain", 1.1))
-    .replace(/@M_FORM_LIGHT_LO@/g, mv("form.lightLo", 0.90))
-    .replace(/@M_FORM_LIGHT_GAIN@/g, mv("form.lightGain", 0.22))
+    .replace(/@M_FORM_LIGHT_LO@/g, mv("form.lightLo", 0.88))
+    .replace(/@M_FORM_LIGHT_GAIN@/g, mv("form.lightGain", 0.24))
     .replace(/@M_FORM_TINT@/g, mv("form.tint", 0.42))
-    .replace(/@M_FORM_FADE0@/g, mv("form.fade0", 5))
-    .replace(/@M_FORM_FADE1@/g, mv("form.fade1", 22))
+    .replace(/@M_FORM_FADE0@/g, mv("form.fade0", 6))
+    .replace(/@M_FORM_FADE1@/g, mv("form.fade1", 26))
     .replace(/@M_GLINT_R0@/g, mv("glint.r0", 0.16))
     .replace(/@M_GLINT_R1@/g, mv("glint.r1", 0.24))
     .replace(/@M_STRATA_FY@/g, mv("strata.fy", 0.09));
