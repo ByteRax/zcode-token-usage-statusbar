@@ -81,8 +81,8 @@ test("theme-get 快照形状与损坏透传（revision:null，文档保留）", 
   const s = setup();
   const ok = await s.h.request(s.wc, { action: "theme-get", protocol: 1 });
   assert.equal(ok.ok, true);
-  assert.equal(ok.snapshot.schemaVersion, 2, "snapshot 就是 v2 文档本身（渲染端 client 与广播同一校验）");
-  assert.equal(ok.snapshot.activeThemeId, "builtin.native");
+  assert.equal(ok.snapshot.schemaVersion, 3, "snapshot 就是 v3 文档本身（渲染端 client 与广播同一校验）");
+  assert.deepEqual([...ok.snapshot.activeThemeIds], []);
   const broken = setup({ deps: { themeStore: createFakeStore({ fail: { get: "corrupt_config" } }) } });
   const bad = await broken.h.request(broken.wc, { action: "theme-get", protocol: 1 });
   assert.equal(bad.ok, false);
@@ -94,14 +94,14 @@ test("theme-get 快照形状与损坏透传（revision:null，文档保留）", 
 test("theme-apply：成功改写广播恰一次；幂等改写不广播", async () => {
   const s = setup();
   const reply = await s.h.request(s.wc, { action: "theme-apply", protocol: 1, expectedRevision: 1,
-    candidate: { activeThemeId: "builtin.native", runtime: { quality: "eco" }, settings: {} } });
+    candidate: { activeThemeIds: [], runtime: { quality: "eco" }, settings: {} } });
   assert.equal(reply.ok, true);
   assert.equal(reply.changed, true);
   assert.equal(reply.snapshot.runtime.quality, "eco");
   assert.equal(reply.snapshot.revision, 2);
   assert.equal(s.h.broadcasts.length, 1);
   const again = await s.h.request(s.wc, { action: "theme-apply", protocol: 1, expectedRevision: 2,
-    candidate: { activeThemeId: "builtin.native", runtime: { quality: "eco" }, settings: {} } });
+    candidate: { activeThemeIds: [], runtime: { quality: "eco" }, settings: {} } });
   assert.equal(again.ok, true);
   assert.equal(again.changed, false);
   assert.equal(s.h.broadcasts.length, 1, "同一快照不重复广播");
@@ -112,11 +112,11 @@ test("theme-apply 设置按已安装主题的 schema 校验（schemas 由域从�
   await s.install();
   const doc = s.store.get().doc;
   const good = await s.h.request(s.wc, { action: "theme-apply", protocol: 1, expectedRevision: doc.revision,
-    candidate: { activeThemeId: "builtin.native", runtime: { quality: "adaptive" },
+    candidate: { activeThemeIds: [], runtime: { quality: "adaptive" },
       settings: { snowtale: { scope: "window", density: 800, flakeSize: 1.5, buddyPuppy: 0, accumulation: true } } } });
   assert.equal(good.ok, true, JSON.stringify(good));
   const bad = await s.h.request(s.wc, { action: "theme-apply", protocol: 1, expectedRevision: good.snapshot.revision,
-    candidate: { activeThemeId: "builtin.native", runtime: { quality: "adaptive" },
+    candidate: { activeThemeIds: [], runtime: { quality: "adaptive" },
       settings: { snowtale: { scope: "nope", density: 9e5, flakeSize: 9, buddyPuppy: 9, accumulation: true } } } });
   assert.equal(bad.ok, false);
   assert.equal(bad.error, "invalid_config");
@@ -204,14 +204,13 @@ test("结构描述包（§4.4）：包格式只认 iife-factory；主进程按�
   assert.equal((await tampered.h.request(tampered.wc, { action: "theme-ready", protocol: 1, operationId: p2.operationId, token: trial.token })).ok, true, "安装本身不看结构描述");
   const settings = { snowtale: Object.assign({}, SCHEMA_OBJ.defaults, { density: 800 }) };
   const refused = await tampered.h.request(tampered.wc, { action: "theme-apply", protocol: 1, expectedRevision: 2,
-    candidate: { activeThemeId: "builtin.native", runtime: { quality: "adaptive" }, settings } });
+    candidate: { activeThemeIds: [], runtime: { quality: "adaptive" }, settings } });
   assert.equal(refused.error, "invalid_config", "壳形不符＝没有结构描述：设置改动拒绝");
-  /* 同一份设置对合法工厂壳放行（对照） */
   const sane = setup();
   await sane.install();
   const okDoc = sane.store.get().doc;
   const fine = await sane.h.request(sane.wc, { action: "theme-apply", protocol: 1, expectedRevision: okDoc.revision,
-    candidate: { activeThemeId: "builtin.native", runtime: { quality: "adaptive" }, settings: { snowtale: Object.assign({}, SCHEMA_OBJ.defaults, { density: 800 }) } } });
+    candidate: { activeThemeIds: [], runtime: { quality: "adaptive" }, settings: { snowtale: Object.assign({}, SCHEMA_OBJ.defaults, { density: 800 }) } } });
   assert.equal(fine.ok, true, JSON.stringify(fine));
 });
 
@@ -262,7 +261,7 @@ test("theme-rollback 无 previous → no_previous；锁完整性不过 → integ
 test("canonical 锁摘要对键序不敏感：打乱锁文件键序后 theme-load 照常通过", async () => {
   const s = setup();
   await s.install();
-  const lockDigest = s.store.get().doc.lock.digest;
+  const lockDigest = s.store.get().doc.locks.snowtale.digest;
   const lockPath = ASSETS + "/locks/" + lockDigest + ".json";
   const lock = JSON.parse(s.memfs.readFileSync(lockPath).toString("utf8"));
   const scrambled = {};
@@ -293,7 +292,7 @@ test("dev-local 直连：入口包换成工作树源、版本改写为锁版本�
   load = await s.h.request(s.wc, { action: "theme-load", protocol: 1, themeId: "snowtale", lang: "zh", tokens: TOKENS });
   assert.equal(load.ok, true, JSON.stringify(load));
   const boot = scripts.at(-1);
-  const lockVersion = s.store.get().doc.lock.version;
+  const lockVersion = s.store.get().doc.locks.snowtale.version;
   assert.ok(boot.includes('var PKG_VERSION = "' + lockVersion + '";'), "入口版本改写为锁版本：工作树的 9.9.9 不进引导脚本");
   assert.ok(boot.includes('__raxRequire("snowtale.schema@1.0.0")'), "依赖行对齐到锁清单里的已装版本（工作树写的是 9.9.9）");
   assert.ok(boot.includes('__raxRequire("pixi@8.23.0")') && boot.includes('__raxRequire("other.schema@1.0.0")'), "不在清单里的依赖行原样保留");
@@ -356,13 +355,13 @@ test("P5 revision_conflict 回执带权威快照（渲染端先落账再回调�
   conflicting.apply = async () => ({ ok: false, error: "revision_conflict", doc });   // 与真 store 的 conflict(doc) 同形
   const s = setup({ deps: { themeStore: conflicting } });
   const reply = await s.h.request(s.wc, { action: "theme-apply", protocol: 1, expectedRevision: 3,
-    candidate: { activeThemeId: "builtin.native", runtime: { quality: "adaptive" }, settings: {} } });
+    candidate: { activeThemeIds: [], runtime: { quality: "adaptive" }, settings: {} } });
   assert.equal(reply.ok, false);
   assert.equal(reply.error, "revision_conflict");
   assert.deepEqual(JSON.parse(JSON.stringify(reply.snapshot)), doc, "冲突回执携带权威文档");
   const plainFail = setup({ deps: { themeStore: createFakeStore({ fail: { apply: "io_error" } }) } });
   const bad = await plainFail.h.request(plainFail.wc, { action: "theme-apply", protocol: 1, expectedRevision: 1,
-    candidate: { activeThemeId: "builtin.native", runtime: { quality: "adaptive" }, settings: {} } });
+    candidate: { activeThemeIds: [], runtime: { quality: "adaptive" }, settings: {} } });
   assert.equal(bad.error, "io_error");
   assert.equal(bad.snapshot, undefined, "普通失败不带快照");
 });
@@ -390,7 +389,7 @@ test("theme-sync：未装主题零网络；同代重复调用 skipped；已装�
   await c.install();
   const doc = c.store.get().doc;
   const back = await c.h.request(c.wc, { action: "theme-apply", protocol: 1, expectedRevision: doc.revision,
-    candidate: { activeThemeId: "builtin.native", runtime: { quality: "adaptive" }, settings: {} } });
+    candidate: { activeThemeIds: [], runtime: { quality: "adaptive" }, settings: {} } });
   assert.equal(back.ok, true, JSON.stringify(back));
   c.transport.push({ timeout: true });   // 清单响应悬挂（request 本体不落定）：race 的单请求总时长超时才生效（pending 挂在读流上，fCat 读循环无时钟保护）
   const first = c.h.request(c.wc, { action: "theme-sync", protocol: 1 });   // 在途（响应挂起）
@@ -454,7 +453,7 @@ test("theme-sync：装旧版后报新版（活动与非激活同报）；目录�
   await s.install();   // snowtale 1.0.1 激活
   const doc = s.store.get().doc;
   const back = await s.h.request(s.wc, { action: "theme-apply", protocol: 1, expectedRevision: doc.revision,
-    candidate: { activeThemeId: "builtin.native", runtime: { quality: "adaptive" }, settings: {} } });
+    candidate: { activeThemeIds: [], runtime: { quality: "adaptive" }, settings: {} } });
   assert.equal(back.ok, true, JSON.stringify(back));
   const v2 = s.fx.buildCatalog({ versions: { snowtale: "1.2.4", fx: "1.1.0" }, sequence: 8 });
   s.transport.push({ body: v2.bytes });
@@ -500,7 +499,7 @@ test("theme-sync：装旧版后报新版（活动与非激活同报）；目录�
 async function switchBackToNative(s) {   // 装好 snowtale 后切回默认：造「已装非激活」现场，返回切回后的 revision
   const doc = s.store.get().doc;
   const back = await s.h.request(s.wc, { action: "theme-apply", protocol: 1, expectedRevision: doc.revision,
-    candidate: { activeThemeId: "builtin.native", runtime: { quality: "adaptive" }, settings: {} } });
+    candidate: { activeThemeIds: [], runtime: { quality: "adaptive" }, settings: {} } });
   assert.equal(back.ok, true, JSON.stringify(back));
   return back.snapshot.revision;
 }
@@ -539,8 +538,8 @@ test("theme-prefetch：非激活已装主题落新锁与字节即止——不试
   assert.equal(s.store.calls.commit, commitsBefore, "不提交（提交＝应用，绝不静默切换活动主题）");
   const doc = s.store.get().doc;
   assert.equal(doc.revision, rev, "文档零改动");
-  assert.equal(doc.activeThemeId, "builtin.native");
-  assert.equal(doc.lock, null);
+  assert.deepEqual(doc.activeThemeIds, []);
+  assert.deepEqual(doc.locks, {});
   const load = await s.h.request(s.wc, { action: "theme-load", protocol: 1, themeId: "snowtale", lang: "zh", tokens: TOKENS });
   assert.equal(load.ok, true, JSON.stringify(load));
   assert.equal(load.version, "1.2.4", "下次应用取该主题最高序号锁＝预取的新版（试运行照常兜底）");
@@ -595,7 +594,7 @@ test("渲染端 zuThemeAutoSync 编排：按操作终态串行、活动主题发
   /* fake client：受理回执带递增 operationId；事件面（onEvent/fire）驱动链的终态等待；failAction 模拟 busy 拒绝。
    * 沙箱无 window：120 s 兜底分支被 typeof 守卫跳过，链纯靠事件放行。 */
   const mkClient = (themes, skipped, activeId, sink, failAction) => { const box = sink || sent, evtSubs = []; return { sent: box,
-    snapshot: () => ({ revision: 5, lock: { themeId: activeId || "snowtale" } }), lang: () => "zh", tokens: () => ({ scene: {}, color: {} }),
+    snapshot: () => ({ revision: 5, activeThemeIds: [activeId || "snowtale"], locks: { [activeId || "snowtale"]: { themeId: activeId || "snowtale", digest: "d" } } }), lang: () => "zh", tokens: () => ({ scene: {}, color: {} }),
     onEvent(fn) { evtSubs.push(fn); return function () { const i = evtSubs.indexOf(fn); if (i >= 0) evtSubs.splice(i, 1); }; },
     fire(evt) { for (const fn of evtSubs.slice()) fn(evt); },
     request(action, payload, done) { box.push({ action, payload });
@@ -803,7 +802,7 @@ test("渲染端 zuThemeAutoSync（有 window 定时器）：终态早于回执�
   const flush = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r)); };
   const themes = [{ themeId: "snowtale", current: "1.0.1", active: true, latest: { version: "1.2.0", sequence: 8 } }, { themeId: "fixture.rain", current: "1.0.0", active: false, latest: { version: "1.0.1", sequence: 8 } }];
   const mkClient = (opts) => { const sent = [], evtSubs = [], issued = []; let n = 0; return { sent,
-    snapshot: () => ({ revision: 5, lock: { themeId: "snowtale" } }), lang: () => "zh", tokens: () => ({ scene: {}, color: {} }),
+    snapshot: () => ({ revision: 5, activeThemeIds: ["snowtale"], locks: { snowtale: { themeId: "snowtale", digest: "d" } } }), lang: () => "zh", tokens: () => ({ scene: {}, color: {} }),
     onEvent(fn) { evtSubs.push(fn); return function () { const i = evtSubs.indexOf(fn); if (i >= 0) evtSubs.splice(i, 1); }; },
     fire(evt) { for (const fn of evtSubs.slice()) fn(evt); },
     request(action, payload, done) { if (action === "theme-sync") { sent.push({ action, payload }); done({ ok: true, themes }); return; }

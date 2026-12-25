@@ -212,6 +212,8 @@ function zuThemeCreatePackInstance(boot) {
         eventDrops: { stale: eventDrops.stale, seq: eventDrops.seq, shape: eventDrops.shape } };
     };
     diag.__zuInstance = instanceId;
+    window.__raxThemeDiags = window.__raxThemeDiags && typeof window.__raxThemeDiags === "object" ? window.__raxThemeDiags : {};
+    window.__raxThemeDiags.snowtale = diag;
     window.__raxThemeDiag = diag;
   } catch (e) { }
   return {

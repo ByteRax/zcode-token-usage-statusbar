@@ -600,6 +600,8 @@ function zuFrostRinkCreateInstance(boot) {
       };
     };
     diag.__zuInstance = instanceId;
+    window.__raxThemeDiags = window.__raxThemeDiags && typeof window.__raxThemeDiags === "object" ? window.__raxThemeDiags : {};
+    window.__raxThemeDiags.frostrink = diag;
     window.__raxThemeDiag = diag;
   } catch (e) { }
 

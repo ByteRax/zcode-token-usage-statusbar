@@ -92,7 +92,7 @@ test("首次下载走真 TLS：清单 → 四个对象 → 校验 → 安装 →
   assert.equal(s.hits.filter((p) => p === "/releases/stable.json").length, 1, "清单取一次");
   assert.equal(s.store.calls.commit, 1, "首帧成功后只提交一次");
   assert.equal(s.h.broadcasts.length, 1);
-  assert.equal(s.h.broadcasts[0].activeThemeId, "snowtale");
+  assert.deepEqual(s.h.broadcasts[0].activeThemeIds, ["snowtale"]);
 });
 
 test("截断流（声明全长、发一半断开）归网络类：有界重试后 offline，不落半包对象", async (t) => {

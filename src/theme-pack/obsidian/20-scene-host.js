@@ -132,12 +132,14 @@ function zuObsidianCreateInstance(boot) {
       });
     }
     if (rimCtrl) {
+      var frostYield = false;
+      try { frostYield = !!(document.documentElement && typeof document.documentElement.getAttribute === "function" && document.documentElement.getAttribute("data-zu-frostrink-frozen") === "1"); } catch (e) { }
       rimCtrl.configure({
         paletteId: activePalette,
         accent: settings.accent,
         ambient: effAmbient,
         enabled: settings.enableRim,
-        paused: paused
+        paused: paused || frostYield
       });
     }
   }
@@ -285,7 +287,7 @@ function zuObsidianCreateInstance(boot) {
           if (disposed || syncTimer !== null) return;
           syncTimer = window.setTimeout(function () { syncTimer = null; if (!disposed) syncScene(false); }, 180);
         });
-        mo.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+        mo.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-zu-frostrink-frozen"] });
       } catch (e) { mo = null; }
     }
   }
@@ -328,6 +330,9 @@ function zuObsidianCreateInstance(boot) {
   function publishDiag() {
     try {
       if (typeof window !== "undefined") {
+        diag.__zuInstance = instanceId;
+        window.__raxThemeDiags = window.__raxThemeDiags && typeof window.__raxThemeDiags === "object" ? window.__raxThemeDiags : {};
+        window.__raxThemeDiags.obsidian = diag;
         window.__raxThemeDiag = diag;
       }
     } catch (e) { }
@@ -341,7 +346,7 @@ function zuObsidianCreateInstance(boot) {
     if (msg.settings && contract.validateSettings(msg.settings)) settings = JSON.parse(JSON.stringify(msg.settings));
     if (msg.runtime) runtime = Object.assign({ quality: "adaptive" }, msg.runtime);
     if (msg.env) env = Object.assign(env, msg.env);
-    hostLayer = byRef(msg.host, "data-zu-theme-host");
+    hostLayer = byRef(msg.layer, "data-zu-theme-instance") || byRef(msg.host, "data-zu-theme-host");
     if (hostLayer && typeof hostLayer.setAttribute === "function") hostLayer.setAttribute("data-zu-theme-obsidian", "1");
     publishDiag();
     bindListeners();
@@ -400,7 +405,10 @@ function zuObsidianCreateInstance(boot) {
     }
     hostLayer = null;
     try {
-      if (typeof window !== "undefined" && window.__raxThemeDiag === diag) delete window.__raxThemeDiag;
+      if (typeof window !== "undefined") {
+        if (window.__raxThemeDiags && window.__raxThemeDiags.obsidian === diag) delete window.__raxThemeDiags.obsidian;
+        if (window.__raxThemeDiag === diag) delete window.__raxThemeDiag;
+      }
     } catch (e) { }
   }
 
@@ -409,7 +417,7 @@ function zuObsidianCreateInstance(boot) {
     if (msg.instance !== instanceId) return;
     switch (msg.type) {
       case "hello":
-        send("hello", { version: version, themeId: "obsidian" });
+        send("ready", { hostApi: 1, version: version, themeId: "obsidian" });
         break;
       case "mount":
         mount(msg);

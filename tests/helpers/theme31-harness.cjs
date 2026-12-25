@@ -72,7 +72,7 @@ function setup(opts) {
   const prepare = (wc, body) => req(wc, Object.assign({ action: "theme-prepare", lang: "zh", tokens: TOKENS }, body));
   const doc = () => store.get().doc;
   const toNative = (wc) => req(wc, { action: "theme-apply", expectedRevision: doc().revision,
-    candidate: { activeThemeId: "builtin.native", runtime: { quality: "adaptive" }, settings: clone(doc().settings) } });   // 候选随带当前设置（与面板同形）
+    candidate: { activeThemeIds: [], runtime: { quality: "adaptive" }, settings: clone(doc().settings) } });
   /* A 落地并激活：清单＋四个对象＋试用首帧＋提交 */
   const installSnow = async (wc) => {
     programCatalog(built); programObjects(built, SNOW_PKGS);
@@ -82,7 +82,7 @@ function setup(opts) {
     const ready = await req(wc, { action: "theme-ready", operationId: reply.operationId, token: trial.token });
     assert.equal(ready.ok, true, JSON.stringify(ready));
     await waitTerminal(reply.operationId);
-    return { digest: doc().lock.digest, rev: doc().revision, reply };
+    return { digest: doc().locks.snowtale.digest, rev: doc().revision, reply };
   };
   const installRain = async (wc) => {
     /* 清单按盘上已接受的最高序号给（更低序号会被判回放）；三份清单都带夹具雨 */
@@ -94,7 +94,7 @@ function setup(opts) {
     const ready = await req(wc, { action: "theme-ready", operationId: reply.operationId, token: trial.token });
     assert.equal(ready.ok, true, JSON.stringify(ready));
     await waitTerminal(reply.operationId);
-    return { digest: doc().lock.digest };
+    return { digest: doc().locks["fixture.rain"].digest };
   };
   /* 清单 8 进盘（theme-check 拉取并接受），只补 B 的入口包；返回 update 的回执 */
   const stageB = async (wc) => { programCatalog(b8); const chk = await req(wc, { action: "theme-check", themeId: "snowtale" }); assert.equal(chk.ok, true, JSON.stringify(chk)); programObjects(b8, ["snowtale@1.1.0"]); };
