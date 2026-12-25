@@ -5,10 +5,13 @@
 function zuFrostRinkCreateHockeyScene(opts) {
   var V = zuFrVoxel, U = V.U, mu = V.mu, cl = V.cloneModel, lerp = V.lerp, clamp = V.clamp;
   var onGoal = opts && typeof opts.onGoal === "function" ? opts.onGoal : function () { };
-  var w = 640, h = 104, t = 0, seed = 20261215;
+  var getTotalGoals = opts && typeof opts.getTotalGoals === "function" ? opts.getTotalGoals : function () { return 0; };
+  var w = 640, h = 104, t = 0, seed = opts && Number.isFinite(opts.seed) ? (opts.seed >>> 0) : 20261215;
+  var rng = V.AU(V.BU(seed, 101));
   var puck = { x: 320, y: 58, vx: 60, vy: 16, owner: null, cooldown: 0 };
-  var skaters = [], goalies = [], tracks = [], particles = [], shotLines = [];
-  var celebration = 0, celebrationTeam = 0, goalHit = [0, 0], goalieSave = [0, 0];
+  var skaters = [], goalies = [], tracks = [], particles = [], shotLines = [], popups = [];
+  var celebration = 0, celebrationTeam = -1, goalHit = [0, 0], goalieSave = [0, 0];
+  var scores = [0, 0], goalFlash = [0, 0], milestoneFlash = 0, faceoffPending = false, faceoffDir = 1;
 
   /* Exact EFe/tIe 16x8x10 pond hockey goal */
   var tIe = [];
@@ -128,7 +131,7 @@ function zuFrostRinkCreateHockeyScene(opts) {
     if (celebration > 0 && s.team === celebrationTeam) {
       var u = Math.sin((t + idx * 0.9) * 10.5), q = Math.sin((t + idx * 0.9) * 5.25);
       p = poseLerp(p, { Hm: Math.max(0, u) * 0.4, xl: q * 0.22, ih: -0.12, ik: q * 0.12, Ij: -q * 0.12, gj: -0.22, qm: -0.12 * Math.max(0, u), zA: 0.18 + Math.max(0, u) * 0.12, pm: -0.12 * Math.max(0, u), yA: -0.18 - Math.max(0, u) * 0.12, cj: -2.48 - u * 0.2, Cj: 0.44 + u * 0.1, bj: -2.48 + u * 0.16, nj: -0.44 - u * 0.1, UC: { x: -5.6, y: 1.6, z: 11.4 + u * 0.45 }, Kz: 0.58 + q * 0.2, WC: -1.32 - u * 0.14, XC: -0.15 }, Math.min(1, celebration * 1.6));
-      jumpZ = Math.max(0, u) * 1.7 * Math.min(1, celebration);
+      jumpZ = Math.max(0, u) * 4.2 * Math.min(1, celebration);
     }
     var d = 4 + p.Hm;
     return {
@@ -217,20 +220,46 @@ function zuFrostRinkCreateHockeyScene(opts) {
     resetPuck(1); particles = []; goalHit = [0, 0]; goalieSave = [0, 0];
   }
   function resetPuck(dir) {
-    puck.x = w * 0.5; puck.y = h * 0.62 + (Math.random() - 0.5) * 12;
-    puck.vx = (dir >= 0 ? 1 : -1) * (54 + Math.random() * 32);
-    puck.vy = (Math.random() - 0.5) * 30;
+    puck.x = w * 0.5; puck.y = h * 0.62 + (rng() - 0.5) * 12;
+    puck.vx = (dir >= 0 ? 1 : -1) * (54 + rng() * 32);
+    puck.vy = (rng() - 0.5) * 30;
     puck.owner = null; puck.cooldown = 0.24;
+  }
+  function spawnConfetti(x, y, team) {
+    var cols = team === 0 ? ["#bf4a3e", "#f0b05a", "#eef1f2", "#ffe2a6"] : ["#2e5c62", "#79c0e2", "#eef1f2", "#f0b05a"];
+    for (var i = 0; i < 18; i++) {
+      if (particles.length >= 96) break;
+      var ang = rng() * Math.PI * 2, spd = 18 + rng() * 44;
+      particles.push({
+        x: x, y: y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd * 0.65,
+        z: 4 + rng() * 6, vz: 22 + rng() * 24, life: 0.8 + rng() * 0.65, maxLife: 1.45,
+        bt: rng() < 0.45 ? 1.9 : 1.35, color: cols[i % cols.length]
+      });
+    }
+  }
+  function triggerGoal(side, goalX, midY) {
+    var scorer = side === 0 ? 1 : 0;
+    scores[scorer]++;
+    celebration = 1.45; celebrationTeam = scorer;
+    goalHit[side] = 1; goalFlash[side] = 1.45;
+    faceoffPending = true; faceoffDir = side === 0 ? 1 : -1;
+    puck.vx = 0; puck.vy = 0; puck.owner = null; puck.x = goalX + (side === 0 ? -2 : 2); puck.y = midY;
+    onGoal();
+    var tot = getTotalGoals();
+    if (tot > 0 && tot % 5 === 0) milestoneFlash = 1.8;
+    spawnSpray(goalX + (side === 0 ? 8 : -8), midY, side === 0 ? 36 : -36, 0, 12);
+    spawnConfetti(goalX + (side === 0 ? 4 : -4), midY, scorer);
+    popups.push({ x: goalX + (side === 0 ? 12 : -12), y: midY - 14, life: 1.2, maxLife: 1.2, color: scorer === 0 ? "#ff8a73" : "#7ee0e8" });
   }
   function spawnSpray(x, y, vx, vy, count) {
     var d = Math.hypot(vx, vy) || 1, fx = vx / d, fy = vy / d;
     for (var i = 0; i < count; i++) {
-      if (particles.length >= 48) break;
-      var sgn = i % 2 === 0 ? 1 : -1, lat = 0.35 + Math.random() * 0.9;
+      if (particles.length >= 96) break;
+      var sgn = i % 2 === 0 ? 1 : -1, lat = 0.35 + rng() * 0.9;
       particles.push({
-        x: x, y: y, vx: (-fx * 0.25 - fy * sgn * lat) * (20 + Math.random() * 24),
-        vy: (-fy * 0.25 + fx * sgn * lat) * (16 + Math.random() * 20),
-        z: 0.6, vz: 10 + Math.random() * 14, life: 0.42 + Math.random() * 0.22, maxLife: 0.64, bt: 0.9 + Math.random() * 0.9
+        x: x, y: y, vx: (-fx * 0.25 - fy * sgn * lat) * (20 + rng() * 24),
+        vy: (-fy * 0.25 + fx * sgn * lat) * (16 + rng() * 20),
+        z: 0.6, vz: 10 + rng() * 14, life: 0.42 + rng() * 0.22, maxLife: 0.64, bt: 0.9 + rng() * 0.9
       });
     }
   }
@@ -240,17 +269,26 @@ function zuFrostRinkCreateHockeyScene(opts) {
     t += dt;
     var leftGoalX = goalies[0].goalX, rightGoalX = goalies[1].goalX;
     var minY = Math.max(32, Math.round(h * 0.34)), maxY = Math.max(minY + 24, h - 10), midY = h * 0.62;
-    if (celebration > 0) celebration = Math.max(0, celebration - dt);
+    if (celebration > 0) {
+      celebration = Math.max(0, celebration - dt);
+      if (celebration <= 0 && faceoffPending) { faceoffPending = false; celebrationTeam = -1; resetPuck(faceoffDir); }
+    }
+    if (milestoneFlash > 0) milestoneFlash = Math.max(0, milestoneFlash - dt);
     for (var hi = 0; hi < 2; hi++) {
-      if (goalHit[hi] > 0) goalHit[hi] = Math.max(0, goalHit[hi] - dt * 3.0);
+      if (goalHit[hi] > 0) goalHit[hi] = Math.max(0, goalHit[hi] - dt * 2.6);
+      if (goalFlash[hi] > 0) goalFlash[hi] = Math.max(0, goalFlash[hi] - dt);
       if (goalieSave[hi] > 0) goalieSave[hi] = Math.max(0, goalieSave[hi] - dt * 1.4);
+    }
+    for (var pui = popups.length - 1; pui >= 0; pui--) {
+      popups[pui].life -= dt; popups[pui].y -= dt * 14;
+      if (popups[pui].life <= 0) popups.splice(pui, 1);
     }
     if (puck.cooldown > 0) puck.cooldown = Math.max(0, puck.cooldown - dt);
 
     var creaseTop = Math.max(minY, midY - 12), creaseBot = Math.min(maxY, midY + 12);
     for (var g = 0; g < goalies.length; g++) {
       var gl = goalies[g];
-      gl.y += (clamp(puck.y, creaseTop, creaseBot) - gl.y) * Math.min(1, dt * 6.5);
+      if (!faceoffPending) gl.y += (clamp(puck.y, creaseTop, creaseBot) - gl.y) * Math.min(1, dt * 6.5);
       gl.phase += dt * 1.8;
     }
 
@@ -258,10 +296,18 @@ function zuFrostRinkCreateHockeyScene(opts) {
       var s = skaters[i], tx = puck.x, ty = puck.y;
       var atkGoalX = s.team === 0 ? rightGoalX - 20 : leftGoalX + 20;
       if (s.shotTimer > 0) s.shotTimer = Math.max(0, s.shotTimer - dt);
-      if (puck.owner === s) { tx = atkGoalX; ty = midY + Math.sin(t * 2.4 + s.role * 1.9) * Math.min(18, (maxY - minY) * 0.34); }
+      if (faceoffPending) {
+        if (s.team === celebrationTeam) {
+          tx = puck.x + (celebrationTeam === 0 ? -24 : 24);
+          ty = midY + (s.role === 0 ? -12 : 12);
+        } else {
+          tx = w * 0.5 + (s.team === 0 ? -24 : 24);
+          ty = midY + (s.role === 0 ? -14 : 14);
+        }
+      } else if (puck.owner === s) { tx = atkGoalX; ty = midY + Math.sin(t * 2.4 + s.role * 1.9) * Math.min(18, (maxY - minY) * 0.34); }
       else if (s.role === 1) { tx = puck.x + (s.team === 0 ? -36 : 36); ty = puck.y + (puck.y > midY ? -18 : 18); }
       var dx = tx - s.x, dy = ty - s.y, dist = Math.hypot(dx, dy) || 1;
-      var maxSpd = puck.owner === s ? 64 : 76, ax = (dx / dist) * maxSpd, ay = (dy / dist) * maxSpd;
+      var maxSpd = faceoffPending ? 36 : (puck.owner === s ? 64 : 76), ax = (dx / dist) * maxSpd, ay = (dy / dist) * maxSpd;
       for (var j = 0; j < skaters.length; j++) {
         if (i === j) continue;
         var ox = s.x - skaters[j].x, oy = s.y - skaters[j].y, od = Math.hypot(ox, oy);
@@ -286,23 +332,24 @@ function zuFrostRinkCreateHockeyScene(opts) {
           if (s.trailR.length > 22) s.trailR.shift();
         }
       }
-      if (Math.hypot(s.vx - pvx, s.vy - pvy) > 6 && Math.random() < 0.45) spawnSpray(s.x, s.y, s.vx, s.vy, 2);
+      if (Math.hypot(s.vx - pvx, s.vy - pvy) > Math.max(1.8, dt * 130) && rng() < 0.58) spawnSpray(s.x, s.y, s.vx, s.vy, 2);
       for (var tl = s.trailL.length - 1; tl >= 0; tl--) { s.trailL[tl].life -= dt * (1 / 1.5); if (s.trailL[tl].life <= 0) s.trailL.splice(tl, 1); }
       for (var tr = s.trailR.length - 1; tr >= 0; tr--) { s.trailR[tr].life -= dt * (1 / 1.5); if (s.trailR[tr].life <= 0) s.trailR.splice(tr, 1); }
 
-      if (puck.owner === null && puck.cooldown <= 0 && Math.hypot(puck.x - s.x, puck.y - s.y) < 16) puck.owner = s;
-      else if (puck.owner === s) {
-        /* FIX: exact forward offset matches V.UU(s.yaw) = {-sin(yaw), cos(yaw)} */
-        puck.x = s.x - Math.sin(s.yaw) * 10; puck.y = s.y + Math.cos(s.yaw) * 8;
-        if (Math.abs(atkGoalX - s.x) < Math.max(76, (rightGoalX - leftGoalX) * 0.36) && Math.random() < dt * 2.1) {
-          var sdx = atkGoalX - puck.x, sdy = (midY + (Math.random() - 0.5) * 16) - puck.y, sd = Math.hypot(sdx, sdy) || 1;
-          puck.vx = (sdx / sd) * 195; puck.vy = (sdy / sd) * 195; puck.owner = null; puck.cooldown = 0.28; s.shotTimer = 0.65;
-          spawnSpray(puck.x, puck.y, puck.vx, puck.vy, 6);
+      if (!faceoffPending) {
+        if (puck.owner === null && puck.cooldown <= 0 && Math.hypot(puck.x - s.x, puck.y - s.y) < 16) puck.owner = s;
+        else if (puck.owner === s) {
+          puck.x = s.x - Math.sin(s.yaw) * 10; puck.y = s.y + Math.cos(s.yaw) * 8;
+          if (Math.abs(atkGoalX - s.x) < Math.max(76, (rightGoalX - leftGoalX) * 0.36) && rng() < dt * 2.1) {
+            var sdx = atkGoalX - puck.x, sdy = (midY + (rng() - 0.5) * 16) - puck.y, sd = Math.hypot(sdx, sdy) || 1;
+            puck.vx = (sdx / sd) * 195; puck.vy = (sdy / sd) * 195; puck.owner = null; puck.cooldown = 0.28; s.shotTimer = 0.65;
+            spawnSpray(puck.x, puck.y, puck.vx, puck.vy, 6);
+          }
         }
       }
     }
 
-    if (puck.owner === null) {
+    if (!faceoffPending && puck.owner === null) {
       puck.x += puck.vx * dt; puck.y += puck.vy * dt;
       puck.vx *= Math.pow(0.42, dt); puck.vy *= Math.pow(0.42, dt);
       if (puck.y < minY) { puck.y = minY; puck.vy = Math.abs(puck.vy) * 0.8; }
@@ -310,17 +357,17 @@ function zuFrostRinkCreateHockeyScene(opts) {
       for (var k = 0; k < goalies.length; k++) {
         var gk = goalies[k];
         if (Math.hypot(puck.x - gk.x, puck.y - gk.y) < 14) {
-          puck.vx = (gk.team === 0 ? 1 : -1) * (96 + Math.random() * 44);
-          puck.vy = (Math.random() - 0.5) * 84; puck.cooldown = 0.20; goalieSave[k] = 1.0;
+          puck.vx = (gk.team === 0 ? 1 : -1) * (96 + rng() * 44);
+          puck.vy = (rng() - 0.5) * 84; puck.cooldown = 0.20; goalieSave[k] = 1.0;
           spawnSpray(puck.x, puck.y, puck.vx, puck.vy, 6);
         }
       }
       var inMouth = Math.abs(puck.y - midY) <= 12;
       if (puck.x <= leftGoalX + 6) {
-        if (inMouth) { celebration = 1.8; celebrationTeam = 1; goalHit[0] = 1; onGoal(); spawnSpray(leftGoalX + 8, midY, 36, 0, 10); resetPuck(1); }
+        if (inMouth) triggerGoal(0, leftGoalX, midY);
         else { puck.x = leftGoalX + 8; puck.vx = Math.abs(puck.vx) * 0.8; }
       } else if (puck.x >= rightGoalX - 6) {
-        if (inMouth) { celebration = 1.8; celebrationTeam = 0; goalHit[1] = 1; onGoal(); spawnSpray(rightGoalX - 8, midY, -36, 0, 10); resetPuck(-1); }
+        if (inMouth) triggerGoal(1, rightGoalX, midY);
         else { puck.x = rightGoalX - 8; puck.vx = -Math.abs(puck.vx) * 0.8; }
       }
     }
@@ -338,9 +385,16 @@ function zuFrostRinkCreateHockeyScene(opts) {
       for (var i = 1; i < sk.trailL.length; i++) tracks.push({ x0: sk.trailL[i - 1].x, y0: sk.trailL[i - 1].y, x1: sk.trailL[i].x, y1: sk.trailL[i].y, opacity: sk.trailL[i].alpha * Math.ceil(sk.trailL[i].life * 4) / 4 * 0.95, If: 0.85 });
       for (var j = 1; j < sk.trailR.length; j++) tracks.push({ x0: sk.trailR[j - 1].x, y0: sk.trailR[j - 1].y, x1: sk.trailR[j].x, y1: sk.trailR[j].y, opacity: sk.trailR[j].alpha * Math.ceil(sk.trailR[j].life * 4) / 4 * 0.95, If: 0.85 });
     }
-    var entities = [], pParts = [];
+    var entities = [], pParts = [], glows = [];
     if (goalies.length === 2) {
       var lh = goalHit[0], rh = goalHit[1];
+      for (var gf = 0; gf < 2; gf++) {
+        if (goalFlash[gf] > 0) {
+          var pulse = 0.45 + 0.55 * Math.abs(Math.sin(t * 16));
+          glows.push({ pos: { x: goalies[gf].goalX, y: h * 0.62, z: 0 }, Nja: 28 * cg, color: milestoneFlash > 0 ? "rgba(255,212,92,0.72)" : "rgba(255,78,66,0.68)", opacity: clamp(goalFlash[gf], 0, 1) * pulse, space: "ice" });
+          glows.push({ pos: { x: goalies[gf].goalX, y: h * 0.62, z: 14 * cg }, Nja: 15 * cg, color: milestoneFlash > 0 ? "#ffd45c" : "#ff5a4c", opacity: clamp(goalFlash[gf], 0, 1) * pulse * 0.75, space: "air" });
+        }
+      }
       entities.push({
         id: "ice-hockey:net-P", pos: { x: goalies[0].goalX, y: h * 0.62, z: 0 }, sd: Math.PI * 0.5, aK: 1.3, Bh: -1,
         Q2: Math.abs(lh) <= 0.001 ? "rink-goal-L" : undefined,
@@ -361,24 +415,60 @@ function zuFrostRinkCreateHockeyScene(opts) {
       shotLines.push({ from: { x: puck.x - dx * tl2, y: puck.y - dy * tl2, z: 0.4 }, to: { x: puck.x - dx * 1.5, y: puck.y - dy * 1.5, z: 0.4 }, color: pal.kOb, If: 1.3, opacity: clamp((pSpd - 110) / 160, 0.25, 0.75), layer: "ground" });
     }
     /* Breath puffs ($Fe) on skaters */
-    var out = { entities: entities, lines: shotLines, tracks: tracks, particles: pParts };
+    var thawFade = opts2 && opts2.thawP > 0.001 ? clamp(1 - opts2.thawP * 1.4, 0, 1) : 1;
+    function iceUnderlay(uCtx, isDark) {
+      var cx = Math.round(w * 0.5), cy = Math.round(h * 0.62 * V.TV.Cu);
+      var lGx = goalies.length === 2 ? goalies[0].goalX : cx - 120;
+      var rGx = goalies.length === 2 ? goalies[1].goalX : cx + 120;
+      var bOff = Math.round((rGx - lGx) * 0.22);
+      uCtx.fillStyle = isDark ? "rgba(214,82,70,0.20)" : "rgba(198,64,54,0.18)";
+      uCtx.fillRect(cx - 1, 18, 2, h - 24);
+      uCtx.fillStyle = isDark ? "rgba(86,162,226,0.18)" : "rgba(48,122,190,0.18)";
+      uCtx.fillRect(cx - bOff, 18, 2, h - 24);
+      uCtx.fillRect(cx + bOff, 18, 2, h - 24);
+      if (typeof uCtx.ellipse === "function" && typeof uCtx.stroke === "function") {
+        uCtx.strokeStyle = isDark ? "rgba(130,196,236,0.18)" : "rgba(56,126,184,0.18)";
+        uCtx.lineWidth = 1.5;
+        uCtx.beginPath(); uCtx.ellipse(cx, cy, 20, 14, 0, 0, Math.PI * 2); uCtx.stroke();
+        uCtx.strokeStyle = isDark ? "rgba(214,82,70,0.22)" : "rgba(198,64,54,0.2)";
+        uCtx.beginPath(); uCtx.ellipse(lGx + 4, cy, 12, 11, 0, -Math.PI * 0.5, Math.PI * 0.5); uCtx.stroke();
+        uCtx.beginPath(); uCtx.ellipse(rGx - 4, cy, 12, 11, 0, Math.PI * 0.5, Math.PI * 1.5); uCtx.stroke();
+      }
+    }
+    var out = { entities: entities, lines: shotLines, tracks: tracks, particles: pParts, glows: glows, iceUnderlay: iceUnderlay };
     for (var bi = 0; bi < entities.length; bi++) {
       var ent = entities[bi];
       if (ent.id.indexOf("skater-") < 0 && ent.id.indexOf("goalie-") < 0) continue;
       var period = 2.0 + (bi % 3) * 0.3, phase = bi * 0.65, q = Math.floor((t - phase) / period), f0 = q * period + phase;
       if (t - f0 >= 0 && t - f0 < 0.95) {
         var hp = V.queryAttach(ent, "head", BREATH_ANCH, cg);
-        if (hp) V.IU({ Pt: t, JJ: f0, eM: 0.95, count: 2, seed: V.BU(seed, bi * 7919 + q), emit: function (u, age, pr, rng) {
-          var dr = 2.4 + rng() * 1.6;
-          pParts.push({ pos: { x: hp.x + (rng() - 0.3) * 1.6 * cg + age * dr * 0.8, y: hp.y + (rng() - 0.5) * 1.2 * cg, z: hp.z + age * (3.2 + u * 1.1) * cg }, bt: (1.3 + pr * 1.7 + u * 0.3) * cg, color: pal.xUa, opacity: (1 - pr) * (1 - pr) * 0.95, shape: "circle", layer: "actor" });
+        if (hp) V.IU({ Pt: t, JJ: f0, eM: 0.95, count: 2, seed: V.BU(seed, bi * 7919 + q), emit: function (u, age, pr, rng2) {
+          var dr = 2.4 + rng2() * 1.6;
+          pParts.push({ pos: { x: hp.x + (rng2() - 0.3) * 1.6 * cg + age * dr * 0.8, y: hp.y + (rng2() - 0.5) * 1.2 * cg, z: hp.z + age * (3.2 + u * 1.1) * cg }, bt: (1.3 + pr * 1.7 + u * 0.3) * cg, color: pal.xUa, opacity: (1 - pr) * (1 - pr) * 0.95, shape: "circle", layer: "actor" });
         } });
       }
     }
     for (var pi = 0; pi < particles.length; pi++) {
       var pt = particles[pi];
-      pParts.push({ pos: { x: pt.x, y: pt.y, z: pt.z }, bt: pt.bt * Math.max(0.8, cg), color: pal.fF, opacity: clamp(pt.life / pt.maxLife, 0, 1) * 0.95, shape: "pixel", layer: "actor" });
+      pParts.push({ pos: { x: pt.x, y: pt.y, z: pt.z }, bt: pt.bt * Math.max(0.8, cg), color: pt.color || pal.fF, opacity: clamp(pt.life / pt.maxLife, 0, 1) * 0.95, shape: "pixel", layer: "actor" });
     }
     V.drawFrame(ctx, out, w, h, dark, dpr || 2, opts2);
+    if (thawFade > 0.02 && typeof V.drawPixelText === "function") {
+      var sbX = Math.round(w * 0.5), sbY = 6;
+      ctx.save();
+      ctx.globalAlpha = thawFade;
+      ctx.fillStyle = dark ? "rgba(6,18,30,0.62)" : "rgba(255,255,255,0.68)";
+      V.KU(ctx, sbX - 21, sbY - 2, 42, 11, 3, 2);
+      if (typeof ctx.fill === "function") ctx.fill();
+      ctx.restore();
+      V.drawPixelText(ctx, String(Math.min(99, scores[0])), sbX - 10, sbY + 1, 1.35, "#ff7a64", 0.95 * thawFade);
+      V.drawPixelText(ctx, ":", sbX, sbY + 1, 1.35, dark ? "#cde6f5" : "#244763", 0.85 * thawFade);
+      V.drawPixelText(ctx, String(Math.min(99, scores[1])), sbX + 10, sbY + 1, 1.35, "#59c4cb", 0.95 * thawFade);
+      for (var pi2 = 0; pi2 < popups.length; pi2++) {
+        var pop = popups[pi2];
+        V.drawPixelText(ctx, "+1", pop.x, pop.y, 1.5, pop.color, clamp(pop.life / pop.maxLife, 0, 1) * thawFade);
+      }
+    }
   }
 
   return { hiDpi: true, setup: setup, step: step, render: render, actorCount: function () { return skaters.length + goalies.length + 1; } };

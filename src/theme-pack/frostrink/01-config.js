@@ -7,7 +7,7 @@ function zuFrostRinkSettingsSpec() {
     schema: 1,
     key: "frostrink",
     fields: {
-      scene: { type: "enum", values: ["hockey", "fishing", "kite", "skating", "random"] },
+      scene: { type: "enum", values: ["hockey", "fishing", "kite", "skating", "curling", "penguins", "random"] },
       idleSeconds: { type: "enum", values: [10, 30, 60, 180] },
       frostOpacity: { type: "number", min: 0.35, max: 0.95 },
       blurPx: { type: "integer", min: 0, max: 10 },

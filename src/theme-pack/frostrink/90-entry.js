@@ -1,13 +1,13 @@
 /* FrostRink package entry (spec §3.1-§3.3). Pure Canvas2D + CSS frosted glass
  * idle overlay theme with zero Pixi dependency. */
 /* require 即触发依赖装载与冻结导出校验；场景色板当前硬编码，设置结构暂不直接消费。 */
-var FROSTRINK_SCHEMA = __raxRequire("frostrink.schema@1.0.2").schema;
+var FROSTRINK_SCHEMA = __raxRequire("frostrink.schema@1.0.3").schema;
 /* activate 绑定的设计 tokens（boot.tokens 快照）：当前场景色板硬编码未消费，保留绑定形制
  * 与 snowtale 入口同构，供后续渲染层按 tokens 上色。 */
 var ZU_TOKENS = null;
 var L = null;
 /* 包版本只在此处声明，供 scripts/theme_pkg.py build --version 盖戳。 */
-var PKG_VERSION = "1.1.5";
+var PKG_VERSION = "1.2.0";
 
 __raxExports.pkg = {
   hostApi: 1,

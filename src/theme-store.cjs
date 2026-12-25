@@ -25,14 +25,18 @@ function createThemeStore({ root, contract, python = (process.platform === "win3
  var deltaOk = d => objArg(d) && Object.keys(d).length >= 1 && Object.keys(d).length <= 16 && metricsOk(d);
  /* stats 文档形状：快路径与事务内同一口径 */
  var statsOk = doc => !!doc && doc.schemaVersion === 1 && DAY.test(doc.day) && metricsOk(doc.today) && metricsOk(doc.total) && (doc.generation === undefined || Number.isSafeInteger(doc.generation) && doc.generation >= 0) && objArg(doc.sources) && Object.keys(doc.sources).length <= 128 && Object.entries(doc.sources).every(([k, s]) => SRC.test(k) && Number.isSafeInteger(s) && s > 0);
- /* 不可用文档只分两类：旧 schema（unsupported_schema，含 v1，文件原样保留走重置入口，禁止迁移双轨）
-  * 与其余不可解析／不合规内容（corrupt_config）。 */
+ /* 不可用文档只分两类：旧 schema（unsupported_schema，含 v1，文件原样保留走重置入口）
+  * 与其余不可解析／不合规内容（corrupt_config）。合法 v2 文档无损升级为 v3（写事务前备份原文件 .v2-<sha256>）。 */
  function parseDocument(bytes) {
   if (bytes === null) return { ok: true, doc: contract.defaults() };
   let doc;
   try { doc = parseThemeJson(utf8(bytes)); }
   catch (e) { return { ok: false, error: "corrupt_config", corrupt: bytes }; }
-  if (doc && has(doc, "schemaVersion") && doc.schemaVersion !== 2) return bad("unsupported_schema");
+  if (doc && has(doc, "schemaVersion") && doc.schemaVersion === 2 && typeof contract.upgradeV2ToV3 === "function") {
+   const upgraded = contract.upgradeV2ToV3(doc);
+   return upgraded ? { ok: true, doc: upgraded, needsUpgrade: true, rawV2: bytes } : { ok: false, error: "corrupt_config", corrupt: bytes };
+  }
+  if (doc && has(doc, "schemaVersion") && doc.schemaVersion !== 3) return bad("unsupported_schema");
   return contract.validate(doc) ? { ok: true, doc } : { ok: false, error: "corrupt_config", corrupt: bytes };
  }
  /* 安全读（O_NOFOLLOW＋lstat/fstat 身份＋65536 上限＋有界 65537B 读，防追加放大），config/stats 共用 */
@@ -87,33 +91,43 @@ function createThemeStore({ root, contract, python = (process.platform === "win3
   }
   return { changed, failed, incompatible, settings };
  }
+ function backupV2(raw) {
+  if (!Buffer.isBuffer(raw)) return;
+  try { fs.writeFileSync(file + ".v2-" + sha256(raw), raw, { mode: 0o600, flag: "wx" }); }
+  catch (e) { if (!e || e.code !== "EEXIST") throw e; }
+ }
  function get(schemas) {
   const r = read();
   if (r.corrupt !== undefined) { try { backup(r); } catch (e) { /* original stays untouched */ } delete r.corrupt; }
   if (!r.ok) { r.revision = null; return r; }
-  if (!objArg(schemas)) return r;
+  const upgraded = !!r.needsUpgrade;
+  delete r.needsUpgrade; delete r.rawV2;
+  if (!objArg(schemas)) return upgraded ? { ok: true, doc: r.doc, migrated: true } : r;
   const pass = settingsPass(r.doc, schemas);
   if (pass.failed.length) return err("corrupt_config");
   if (pass.incompatible.length) r.incompatible = pass.incompatible;
-  if (!pass.changed) return r;
+  if (!pass.changed) return upgraded ? { ok: true, doc: r.doc, migrated: true } : r;
   const next = Object.assign({}, r.doc, { settings: pass.settings });
-  if (next.revision >= MAXR) return err("invalid_config");
-  next.revision++;   /* 与 migrate() 的落盘文档同 revision：应答出去的快照就是将要写盘的那一份 */
+  if (!upgraded) {
+   if (next.revision >= MAXR) return err("invalid_config");
+   next.revision++;
+  }
   return contract.validate(next) ? { ok: true, doc: next, migrated: true } : err("corrupt_config");
  }
- /* 迁移的原子落盘：config 事务在文件锁内对「当前字节」重算同一迁移（其他窗口已迁移过则 changed:false
-  * 不写；迁移期间有别的写入则按新字节重算），CAS 靠 worker 的逐字节比较。失败保留原存盘并回 {ok:false}。 */
  function migrate(schemas) {
-  if (!objArg(schemas)) return Promise.resolve({ ok: true, changed: false });
   return transaction("config", b => {
    const cur = b === null ? { ok: true, doc: contract.defaults() } : parseDocument(b);
-   if (!cur.ok) return { ok: false, error: cur.error || "corrupt_config" };   /* 解析不了的文档不碰（备份／报错是读路径的事） */
-   const pass = settingsPass(cur.doc, schemas);
+   if (!cur.ok) return { ok: false, error: cur.error || "corrupt_config" };
+   const upgraded = !!cur.needsUpgrade;
+   if (upgraded && cur.rawV2) { try { backupV2(cur.rawV2); } catch (e) { /* keep migrating safely */ } }
+   const pass = objArg(schemas) ? settingsPass(cur.doc, schemas) : { changed: false, failed: [], incompatible: [], settings: cur.doc.settings };
    if (pass.failed.length) return { ok: false, error: "corrupt_config" };
-   if (!pass.changed) return { ok: true, changed: false, doc: cur.doc };
+   if (!pass.changed && !upgraded) return { ok: true, changed: false, doc: cur.doc };
    const next = Object.assign({}, cur.doc, { settings: pass.settings });
-   if (next.revision >= MAXR) return { ok: false, error: "invalid_config" };
-   next.revision++;
+   if (!upgraded && pass.changed) {
+    if (next.revision >= MAXR) return { ok: false, error: "invalid_config" };
+    next.revision++;
+   }
    return contract.validate(next) ? { ok: true, changed: true, doc: next } : { ok: false, error: "corrupt_config" };
   });
  }
@@ -122,7 +136,7 @@ function createThemeStore({ root, contract, python = (process.platform === "win3
   try { request = parseThemeJson(JSON.stringify(request)); } catch (e) { return null; }
   return vfn(request) ? request : null;
  }
- function parsed(c) { if (c.ok) return c; backup(c); return bad(c.error); }
+ function parsed(c) { if (c.ok) { if (c.needsUpgrade && c.rawV2) { try { backupV2(c.rawV2); } catch (e) { /* keep original safe */ } } return c; } backup(c); return bad(c.error); }
  /* 三类写事务同一道门：当前文档不可用原样返回；修订号不符报冲突；过了门才轮到 step(当前文档, 请求) */
  var guarded = step => (cur, request) => cur.ok ? (cur.doc.revision === request.expectedRevision ? step(cur.doc, request) : conflict(cur.doc)) : cur;
  var configTx = (vfn, step, request) => {
@@ -142,14 +156,15 @@ function createThemeStore({ root, contract, python = (process.platform === "win3
  }
  function commit(request) {
   return configTx(q => contract.validateCommit(q), guarded((doc, request) => {
-   if (doc.lock !== null && doc.lock.digest === request.lock.digest) return { ok: true, doc, changed: false };
+   const curLock = doc.locks && has(doc.locks, request.themeId) ? doc.locks[request.themeId] : null;
+   if (curLock && curLock.digest === request.lock.digest) return { ok: true, doc, changed: false };
    const cand = contract.commitDoc(doc, request.themeId, request.lock, request.settings);
    return cand ? okDoc(cand) : bad("invalid_config");
   }), request);
  }
  function rollback(request) {
   return configTx(q => contract.validateRollback(q), guarded((doc, request) => {
-   const cand = contract.rollbackDoc(doc);
+   const cand = contract.rollbackDoc(doc, request.themeId);
    if (!cand) return bad("no_previous");
    if (cand.revision >= MAXR) return bad("invalid_config");
    cand.revision++;

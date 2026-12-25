@@ -21,7 +21,9 @@ test("catalog entry shape matches the frozen spec (§8.5)", () => {
   const catalog = readOverlayCatalog();
   assert.ok(Array.isArray(catalog) && catalog.length >= 1);
   for (const entry of catalog) {
-    assert.equal(Object.keys(entry).sort().join(","), "blurb,bytes,hostApi,id,name,packages,version");
+    assert.equal(Object.keys(entry).sort().join(","), "blurb,bytes,hostApi,id,mode,name,packages,slot,version");
+    assert.ok(entry.mode === "overlay" || entry.mode === "exclusive");
+    assert.ok(entry.slot === null || typeof entry.slot === "string");
     assert.ok(/^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/.test(entry.id));
     assert.ok(!entry.id.startsWith("builtin."));
     assert.match(entry.version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
@@ -48,8 +50,8 @@ test("overlay catalog is the catalog the main process validates against", () => 
   const contract = require(CONTRACT_PATH).zuThemeContract();
   for (const entry of readOverlayCatalog()) {
     const doc = contract.defaults();
-    doc.activeThemeId = entry.id;
+    doc.activeThemeIds = [entry.id];
     assert.equal(contract.validate(doc), false, "non-native themes need a lock (cannot be applied directly)");
   }
-  assert.deepEqual(readOverlayCatalog().map((entry) => entry.id), ["snowtale", "frostrink"]);
+  assert.deepEqual(readOverlayCatalog().map((entry) => entry.id), ["snowtale", "frostrink", "obsidian"]);
 });

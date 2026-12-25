@@ -10,8 +10,10 @@ const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
 const SRC = readOverlayPart('05-resmon-theme.js');
 const INST = 'a'.repeat(32), INST2 = 'b'.repeat(32), T0 = 50000;   /* 隔离世界 performance.now()：与主世界同钟、独立于本夹具的 Date.now */
-const snapOf = (activeThemeId = 'snowtale') => ({ schemaVersion: 2, revision: 3, activeThemeId,
-  lock: activeThemeId === 'builtin.native' ? null : { themeId: activeThemeId, version: '1.3.2', digest: 'd-' + activeThemeId },
+const snapOf = (activeThemeId = 'snowtale') => ({ schemaVersion: 3, revision: 3,
+  activeThemeIds: activeThemeId === 'builtin.native' ? [] : [activeThemeId],
+  locks: activeThemeId === 'builtin.native' ? {} : { [activeThemeId]: { themeId: activeThemeId, version: '1.3.2', digest: 'd-' + activeThemeId } },
+  previousLocks: {},
   runtime: { quality: 'adaptive' }, settings: { snowtale: {} } });
 /* 回执 diag 的形状＝domain-theme.cjs theme-diag 的白名单收敛结果（tests/theme-domain.test.cjs 锁主进程侧） */
 const sample = (over = {}, scene = null, theme = null) => Object.assign({ t: T0, instance: INST,
@@ -279,7 +281,7 @@ test('视图模型分态：配置说有主题但隔离世界里没有包钩子 �
   h.last().done(ok({ t: T0, instance: null, theme: null, scene: null, last: null }));
   let v = h.ctx.zuRcThemeView();
   assert.equal(v.kind, 'idle');
-  assert.equal(v.snap.activeThemeId, 'snowtale');
+  assert.deepEqual([...v.snap.activeThemeIds], ['snowtale']);
   h.round(ok({ t: T0 + 1000, instance: INST, theme: { instances: 1, tickers: 0, listeners: 2, textures: 0, canvases: 1, audioContexts: 0, phase: 'running', scene: 'hockey', sceneReason: 'idle', appearance: 'dark', dropped: 0, generation: 7 }, scene: null, last: null }));
   v = h.ctx.zuRcThemeView();
   assert.equal(v.kind, 'ok', 'frostrink 这类不带 __raxSceneStats 的包：只有资源计数也照常显示');
@@ -314,7 +316,7 @@ test('切换主题拒绝旧回执，长间隔后重新建立差分基线', () =>
   h.ctx.zuRcThemeEnter();
   h.last().done(ok(sample()));
   h.beat();
-  doc.activeThemeId = 'frostrink';
+  doc.activeThemeIds = ['frostrink']; doc.locks = { frostrink: { themeId: 'frostrink', version: '1.3.2', digest: 'd-frostrink' } };
   sess.instances = [{ id: INST2, mode: 'live', themeId: 'frostrink' }];
   h.last().done(ok(sample({ t: T0 + 1000 }, { frames: 660 })));
   assert.equal(h.ctx.zuRcThemeView().kind, 'loading');

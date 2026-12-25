@@ -12,8 +12,10 @@
  const BOOT_MS = 8000, CONN_MS = 30000, TOTAL_MS = 60000, RETRY = [1000, 3000], HOPS = 3, PUSH_MS = 100, KEEP_MS = 60000, STAGE_AGE = 3600e3, UA = "zusage-theme/2", DRAIN_MS = 500;
  const HEX = /^[0-9a-f]{64}$/, ID = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/, TID = /^(?!builtin\.)[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/, VER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/, ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/, MET = /^[a-z][A-Za-z0-9]{0,31}$/, ASSET = /^([0-9a-f]{64})\.(br|gz)$/;
  const ops = new Map(), flights = new Map(), tTok = new Map(), loaded = new Map();
- // theme-sync 每域代至多成功受理一次：浮层启动的自动同步只此一拍，同代重复调用一律 skipped（失败不置位，下次浮层起来再试——受 health.sync 的退避约束）
- let synced = false;
+ // theme-sync 每域代至多成功受理一次：浮层启动的自动同步只此一拍，同代重复调用一律 skipped（失败不置位，下次浮层起来再试——受 health.sync 的退避约束）；
+ // periodic === true 允许在距离上次成功受理超过 6 小时后执行一次低频后台复查。
+ const SYNC_PERIOD_MS = 6 * 3600 * 1000;
+ let synced = false, syncedAt = 0;
  const now = () => Date.now(), clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v))), fail = (error, x) => Object.assign({ ok: false, error }, x || {});
  const err = (c, m) => Object.assign(new Error(m || c), { code: c }), isIo = (e) => !!(e && e.code && e.code !== "ENOENT"), sha = (b) => crypto.createHash("sha256").update(b).digest("hex"), rid = (n) => crypto.randomBytes(n).toString("hex");
  /* 以下四个是域内高频写法的收口（常驻预算紧，§14 按运行副本字节计）：live＝操作已取消即抛；step＝阶段检查点进度；
@@ -181,10 +183,20 @@
  schKey = null;
  return readLock(lock.digest + ".json");
  }
+ const docLocks = (doc) => (doc && plain(doc.locks) ? doc.locks : {});
+ const docPrevLocks = (doc) => (doc && plain(doc.previousLocks) ? doc.previousLocks : {});
+ const lockOf = (doc, tid) => (doc && plain(doc.locks) && Object.prototype.hasOwnProperty.call(doc.locks, tid) ? doc.locks[tid] : null);
+ const prevLockOf = (doc, tid) => (doc && plain(doc.previousLocks) && Object.prototype.hasOwnProperty.call(doc.previousLocks, tid) ? doc.previousLocks[tid] : null);
+ const allDocLocks = (doc) => Object.values(docLocks(doc));
+ const allDocPrevLocks = (doc) => Object.values(docPrevLocks(doc));
+ const activeDigestSet = (doc) => new Set(allDocLocks(doc).map((l) => l && l.digest).filter(Boolean));
+ const eachLoaded = (fn) => { loaded.forEach((m) => { if (m && typeof m.forEach === "function") m.forEach((l) => fn(l)); else if (m && m.digest) fn(m); }); };
+ const loadedSize = () => { let n = 0; loaded.forEach((m) => { n += m && typeof m.forEach === "function" ? m.size : 1; }); return n; };
+ const setLoaded = (wcId, lock) => { let m = loaded.get(wcId); if (!(m instanceof Map)) { m = new Map(); loaded.set(wcId, m); } m.set(lock.themeId, lock); };
  function trustedLocks() {
  const out = [], got = rawDoc();
- if (got.ok) { out.push(got.doc.lock); out.push(got.doc.previous); }
- loaded.forEach((l) => out.push(l));
+ if (got.ok) { for (const l of allDocLocks(got.doc)) out.push(l); for (const l of allDocPrevLocks(got.doc)) out.push(l); }
+ eachLoaded((l) => out.push(l));
  ops.forEach((o) => out.push(o.lock));
  return out;
  }
@@ -428,7 +440,7 @@
  markHeld = (d) => { if (!d) return; healthApply((h) => { if (h.held[d]) return false; h.held[d] = { at: now() }; healthCap(h); }); };
  /* 跑过的先后：有记录取记录的序号；没有记录（3.1 R2 之前装的）但它是配置文档里的活动锁或回滚锚点——文档里的锁都是过了首帧＋提交才写进去的，
   * 同样算跑过（按最早）。其余 null＝没跑过。 */
- const ranAt = (d, doc) => { const g = d ? healthRead().good[d] : null; if (g) return isInt(g.k) ? g.k : g.at; return doc && d && (ident(doc.lock) === d || ident(doc.previous) === d) ? 0 : null; };
+ const ranAt = (d, doc) => { const g = d ? healthRead().good[d] : null; if (g) return isInt(g.k) ? g.k : g.at; return doc && d && (allDocLocks(doc).some((l) => ident(l) === d) || allDocPrevLocks(doc).some((l) => ident(l) === d)) ? 0 : null; };
  /* 「读不出」计时（Theme Engine 3.1 R2，性能审查 R2-01）：一直读不出的锁此前既不像坏锁那样 7 天后清走、卸载也删不到，它引用了什么
  * 又不知道——对象、清单、健康记录的回收从此永久停摆。按文件名记下第一次读到它读不出的时间：连续 7 天读不出、且没人引用
  * （配置文档、已载入、在途操作）才当坏锁清走。文件读得出来了就清掉计时。 */
@@ -441,7 +453,7 @@
  function healthPrune(doc, files, top, names, sure) {
  const h = healthRead(), live = new Set((files || []).map(ident)); if (healthUnreadable) return;   // 读不出来：不清（当没看见真实记录）
  names = names || new Set(files.map((l) => l.digest + ".json"));   // 盘上现有的锁文件名（好锁＋坏锁，取自本轮扫描）
- if (doc) { live.add(ident(doc.lock)); live.add(ident(doc.previous)); }
+ if (doc) { for (const l of allDocLocks(doc)) live.add(ident(l)); for (const l of allDocPrevLocks(doc)) live.add(ident(l)); }
  const published = new Set();
  if (top && top.cat && Array.isArray(top.cat.themes)) { const keys = keyMap(top.cat.packages); for (const th of top.cat.themes) { if (!plain(th)) continue; try { published.add(themeIdent(top.cat, th, keys)); } catch (e) {} } }
  let changed = false;
@@ -476,8 +488,8 @@
  for (const v of bySeq) { v.failed = failedNow(v.ident); v.held = heldNow(v.ident); v.ran = ranAt(v.ident, doc); if (v.ran !== null && (!healthy || v.ran > healthy.ran)) healthy = v; }
  const rank = (v) => v.held ? 0 : !v.failed ? 3 : v.ran !== null ? 2 : 1;
  const versions = bySeq.slice().sort((a, b) => rank(b) - rank(a));   // 稳定排序：同级保持序号降序
- const active = doc && doc.lock && doc.lock.themeId === t ? doc.lock : null;
- return { active, previous: doc && doc.previous && doc.previous.themeId === t ? doc.previous : null, versions, bySeq, newest: bySeq.length ? bySeq[0].top : null,
+ const active = lockOf(doc, t);
+ return { active, previous: prevLockOf(doc, t), versions, bySeq, newest: bySeq.length ? bySeq[0].top : null,
  selected: active || (versions.length ? versions[0].top : null), healthy: healthy ? healthy.top : null };
  }
  const pickLock = (doc, t, files) => classify(t, doc, files || locks()).selected;
@@ -767,7 +779,7 @@
  /* 健康记录读不出（Theme Engine 3.1 R2，审查 R1-F1）：哪个版本失败过、被回滚过、跑过都说不清——不做版本选择。活动主题照常（活动锁
   * 来自配置文档，不靠健康记录）；别的主题回 io_error，稍后重试。 */
  healthRead();
- const activeL = got.doc.lock && got.doc.lock.themeId === op.themeId ? got.doc.lock : null;
+ const activeL = lockOf(got.doc, op.themeId);
  if (healthUnreadable && !activeL) throw err("io_error");
  /* 活动主题的基准就是文档里的活动锁（不靠健康记录）——应用、更新都不必扫锁目录（主题在用时这是最高频的路径）；修复要看这一拍的扫描修好了
   * 哪些锁，别的主题要按盘上的锁分类，这两条才扫。 */
@@ -926,7 +938,8 @@
  if (!landed) {
  /* 回执丢了（超时／io_error）而配置其实已经落盘：按当前文档认账，这次提交仍算成功——否则面板报失败、「跑过」不记、各窗口也没有广播 */
  const cur = getDoc();
- if (cur.ok && cur.doc.lock && op.lock && cur.doc.lock.digest === op.lock.digest) landed = { changed: true };
+ const curL = cur.ok ? lockOf(cur.doc, op.themeId) : null;
+ if (curL && op.lock && curL.digest === op.lock.digest) landed = { changed: true };
  else throw err((res && res.error) || "io_error");
  }
  op.changed = landed.changed !== false;
@@ -936,7 +949,8 @@
  if (!doc) { const got = getDoc(); doc = got.ok ? got.doc : null; }
  /* 回滚锚点与刚提交的是同一个版本（旧序号的那把锁、或按新清单重算前的旧锁）：回滚对它只在同版本的两把锁之间打转、
   * 对重算过的锁更只会 integrity_failed——用事务清掉这个无意义的锚点，旧锁与坏清单随后由 GC 回收（Theme Engine 3.1 R2）。 */
- if (doc && doc.previous && doc.previous.themeId === op.themeId && (op.relock || ident(doc.previous) === ident(op.lock)) && typeof themeStore.prunePrevious === "function") {
+ const prevOp = doc ? prevLockOf(doc, op.themeId) : null;
+ if (prevOp && (op.relock || ident(prevOp) === ident(op.lock)) && typeof themeStore.prunePrevious === "function") {
  try { const pr = await themeStore.prunePrevious({ protocol: 1, expectedRevision: doc.revision, themeId: op.themeId }); if (pr && pr.ok && pr.changed !== false && pr.doc) doc = pr.doc; } catch (e) {}
  }
  try { if (doc) cast(doc); } catch (e) {}   // 配置已落盘＝提交成功；广播失败不能把这次提交报成 io_error（各窗口靠下一份快照对齐）
@@ -1092,9 +1106,9 @@
  const scan = scanLocks();
  if (scan.error) return new Map();   // 锁目录枚举不了（不是「不存在」）：谁引用了哪些对象无从得知，这一轮什么都不删
  const files = scan.ok, anchors = [], add = (l) => { if (l && str(l.digest) && HEX.test(l.digest)) anchors.push(l); };
- add(doc.lock);
- if (!(drop && doc.previous && doc.previous.themeId === drop)) add(doc.previous); // 被显式删除的主题不再当回滚锚点
- loaded.forEach(add);
+ for (const l of allDocLocks(doc)) add(l);
+ for (const l of allDocPrevLocks(doc)) if (!(drop && l && l.themeId === drop)) add(l);
+ eachLoaded(add);
  ops.forEach((o) => { if (!o.finished) add(o.lock); });
  const byTheme = groupBy(files);
  healthSync(true);   // 回收多由定时器触发、不经请求入口：读健康记录之前先与盘上对齐——别的代（换代中途写过记录的那一代）写的记录，不被这一轮清理整份盖掉
@@ -1237,7 +1251,7 @@
   /* 文档换锁（切回默认／更新提交／回滚／重置）即清窗口账本：旧锁的实例由各窗口的会话在快照到达时销毁，
   * 主进程收不到「卸载」消息，不清账的话旧锁会一直当可达锚点——删除主题时承诺可释放的字节并不释放、
   * 还被误报成「与其他主题共用」（2026-12-17 隔离宿主 #19）。 */
- const cast = (doc) => { for (const [k, l] of loaded) if (!doc.lock || l.digest !== doc.lock.digest) loaded.delete(k); broadcastTheme(doc); };
+ const cast = (doc) => { const liveDigests = activeDigestSet(doc); for (const [k, m] of loaded) { if (m instanceof Map) { for (const [tid, l] of m) if (!l || !liveDigests.has(l.digest)) m.delete(tid); if (!m.size) loaded.delete(k); } else if (!m || !liveDigests.has(m.digest)) loaded.delete(k); } broadcastTheme(doc); };
  const wrap = (r, ch) => { if (r.ok && r.changed) { try { cast(r.doc); } catch (e) {} } if (!r.ok) { const bad = fail(r.error || "io_error"); if (r.doc) bad.snapshot = snap(r.doc); return bad; } /* 冲突回执带权威文档 */ const out = { ok: true, snapshot: snap(r.doc) }; if (ch) out.changed = !!r.changed; return out; };
  const invalid = () => fail("invalid_request");
  /* 结构描述包（<theme>.schema）与工具产出同形：可选的首行注释＋固定工厂壳，壳内恰好一处 `__raxExports.schema = <JSON 字面量>;`。
@@ -1276,7 +1290,7 @@
  /* schemas() 刚扫过的结果留给同一拍里紧随其后的 scanLocks（列表、回收、卸载都是「读文档→扫锁」）；微任务一出本段同步代码就作废 */
  const keepScan = (sc) => { schScan = sc; Promise.resolve().then(() => { if (schScan === sc) schScan = null; }); return sc; };
  function schemas() {
- const got = rawDoc(), key = (got.ok ? got.doc.revision + ":" + (got.doc.lock ? got.doc.lock.digest : "-") : "!") + "|" + ls("locks").filter((n) => /^[0-9a-f]{64}\.json$/.test(n)).sort().join(",");
+ const got = rawDoc(), key = (got.ok ? got.doc.revision + ":" + allDocLocks(got.doc).map((l) => l.digest).sort().join(",") : "!") + "|" + ls("locks").filter((n) => /^[0-9a-f]{64}\.json$/.test(n)).sort().join(",");
  if (key === schKey && schCache) return schCache;
  const out = {}, seen = new Set(), take = (lock) => {
  if (!lock || seen.has(lock.themeId)) return;
@@ -1288,13 +1302,13 @@
   if (obj) {
    const devCfg = devLocalCfg();
    if (devCfg && typeof devCfg[lock.themeId] === "string" && lock.themeId === "frostrink" && obj.fields && obj.fields.scene) {
-    obj.fields.scene.values = ["hockey", "fishing", "kite", "skating", "random"];
+    obj.fields.scene.values = ["hockey", "fishing", "kite", "skating", "curling", "penguins", "random"];
    }
    out[lock.themeId] = obj;
   }
  } catch (e) {}
  };
- if (got.ok && got.doc.lock) take(got.doc.lock);
+ if (got.ok) for (const l of allDocLocks(got.doc)) take(l);
  const sc = schScan || scanLocks();
  for (const lock of sc.ok.slice().sort((a, b) => b.catalogSequence - a.catalogSequence)) take(lock);
  schKey = key; schCache = out;
@@ -1315,18 +1329,18 @@
  const listed = new Set(["builtin.native"]);
  /* 引用基线：窗口已载入的锁、进行中操作的目标包、坏锁正文里出现过的摘要（引用关系无法确认，一律不算可释放） */
  const base = new Set(), digests = (set, l) => { if (l && Array.isArray(l.packages)) for (const p of l.packages) set.add(p.rawSha256); };
- loaded.forEach((l) => digests(base, l)); ops.forEach((o) => { if (!o.finished) digests(base, o.lock); });
+ eachLoaded((l) => digests(base, l)); ops.forEach((o) => { if (!o.finished) digests(base, o.lock); });
  for (const b of scan.bad) for (const d of b.keep) base.add(d);
  /* 删除该主题实际可释放的原始字节，以及是否与其他主题／活动锁／上一个锁共用依赖（面板区分展示，共用依赖保留）。 */
  const freed = (themeId, own) => {
  const reach = new Set(base), seen = new Set(); let bytes = 0, shared = false;
- digests(reach, doc && doc.lock);
- if (doc && doc.previous && doc.previous.themeId !== themeId) digests(reach, doc.previous);
+ for (const l of allDocLocks(doc)) digests(reach, l);
+ for (const l of allDocPrevLocks(doc)) if (l && l.themeId !== themeId) digests(reach, l);
  for (const [id, arr] of byTheme) if (id !== themeId) for (const l of arr) digests(reach, l);
  for (const l of own) for (const p of l.packages) { if (reach.has(p.rawSha256)) shared = true; else if (!seen.has(p.rawSha256)) { seen.add(p.rawSha256); bytes += p.rawBytes; } }
  return { reclaimable: bytes, shared };
  };
- const rollOk = !!(doc && doc.previous && readLock(doc.previous.digest + ".json") && hist.some((c) => c.sequence === doc.previous.catalogSequence));   // 上一个锁钉着坏清单／清单不在：回滚对它只会 integrity_failed，不给可执行的回滚
+ const rollOkFor = (id) => { const pv = prevLockOf(doc, id); return !!(pv && readLock(pv.digest + ".json") && hist.some((c) => c.sequence === pv.catalogSequence)); };
  /* 卡片口径（与选锁同一份分类事实，I13）：run＝在用的或普通应用会用的版本（installedVersion）；cand＝盘上序号最高的候选。候选不是 run 时
   * 才报候选的状态——failed（更新失败，继续用 run）／held（已回滚，可手动重试）／prefetched（已下载、未试运行，可应用）；run 自己就判失败
   * （盘上只剩失败版本）时报 run 的失败。damaged＝归属可确认的坏锁数（面板给「校验并修复」）。 */
@@ -1341,26 +1355,26 @@
  const damaged = scan.bad.filter((b) => b.themeId === id).length + new Set([run, cand].filter((l) => l && badSeq.has(l.catalogSequence)).map((l) => l.digest)).size;   // 坏锁＋钉着坏清单的在用版本／最新候选（按摘要去重；等着回收的旧锁不算）
  if (damaged) extra.damaged = damaged;
  return Object.assign({ id, state: active ? "active" : own.length || damaged ? (latest ? "update" : "installed") : "available", installedVersion: run ? run.version : null,
- bytes: bytes || (run ? { raw: run.packages.reduce((n, p) => n + p.rawBytes, 0), compressed: 0 } : { raw: 0, compressed: 0 }), latest, rollback: rollOk }, f ? { failed: f } : null, extra, own.length || damaged ? freed(id, own) : none);
+ bytes: bytes || (run ? { raw: run.packages.reduce((n, p) => n + p.rawBytes, 0), compressed: 0 } : { raw: 0, compressed: 0 }), latest, rollback: rollOkFor(id) }, f ? { failed: f } : null, extra, own.length || damaged ? freed(id, own) : none);
  };
  let catalog = [];
  try { catalog = themeContract && typeof themeContract.catalog === "function" ? themeContract.catalog() || [] : []; } catch (e) {}
  for (const entry of catalog) {
  if (listed.has(entry.id) || !entry || typeof entry.id !== "string") continue;
  listed.add(entry.id);
- themes.push(view(entry.id, !!(doc && doc.lock && doc.lock.themeId === entry.id), byTheme.get(entry.id) || [], entry.bytes || { raw: 0, compressed: 0 }));
+ themes.push(view(entry.id, !!lockOf(doc, entry.id), byTheme.get(entry.id) || [], entry.bytes || { raw: 0, compressed: 0 }));
  }
  const extraIds = new Set(byTheme.keys());
  for (const b of scan.bad) if (b.themeId) extraIds.add(b.themeId);   // 静态目录之外、盘上有它的东西的主题（含只剩坏锁的）
  for (const themeId of extraIds) {
  if (listed.has(themeId)) continue;
  listed.add(themeId);
- themes.push(view(themeId, !!(doc && doc.lock && doc.lock.themeId === themeId), byTheme.get(themeId) || []));
+ themes.push(view(themeId, !!lockOf(doc, themeId), byTheme.get(themeId) || []));
  }
  const operations = [];
  for (const op of ops.values()) operations.push({ operationId: op.id, themeId: op.themeId, intent: op.intent, stage: op.stage, seq: op.seq, received: op.rcv, total: op.tot, cancellable: op.canc && !op.finished && op.wcId === (wc && wc.id), own: op.wcId === (wc && wc.id), error: op.error });   // own＝本窗口发起：面板只采纳本窗的失败记录
  return { ok: true, themes, operations, catalog: top ? { sequence: top.sequence, digest: top.digest, expiresAt: top.cat.expiresAt || null } : null,
- channel: trustOk() ? String(themeTrust.trust.channel || "") : null, diagnostics: { loadedWindows: loaded.size, flights: flights.size, healthError: healthUnreadable ? "unreadable" : null, corruptLocks: scan.bad.length, unreadableLocks: scan.bad.filter((b) => b.unreadable).length, lockRepairs, scanError: scan.error || null,
+ channel: trustOk() ? String(themeTrust.trust.channel || "") : null, diagnostics: { loadedWindows: loaded.size, loadedInstances: loadedSize(), flights: flights.size, healthError: healthUnreadable ? "unreadable" : null, corruptLocks: scan.bad.length, unreadableLocks: scan.bad.filter((b) => b.unreadable).length, lockRepairs, scanError: scan.error || null,
  corrupt: scan.bad.slice(0, 8).map((b) => ({ name: b.name.slice(0, 12), themeId: b.themeId || null, kind: b.unreadable ? "unreadable" : "corrupt", reason: b.reason || null, full: !!b.full })) } };   // 诊断明细（至多 8 条）：文件名前 12 位、可信归属、类别
  }
  async function check(req) {
@@ -1393,19 +1407,20 @@
   * 没装过主题的用户零网络。只报「目录版本比已装新」的已装主题；目录已下架或 hostApi 不符的主题不带 latest，
   * 渲染端不会动它（下架主题照常离线可用）。清单回放／过期不置位，下次浮层起来重试。执行驱动在渲染端：
   * 活动主题的更新要窗口试运行＋提交，非激活主题走 theme-prefetch 只到落锁（见 prefetch）。 */
- async function syncAll() {
- if (synced) return { ok: true, skipped: true };
+ async function syncAll(req) {
+ const periodic = !!(req && req.periodic === true);
+ if (synced && (!periodic || now() - syncedAt < SYNC_PERIOD_MS)) return { ok: true, skipped: true };
  const installed = new Map();
  const pre = getDoc();   // 活动锁的文件此刻读不出或不在：主题仍算已装（扫描只看盘上读得出来的文件）；先读文档再扫锁：同一拍只扫一遍
  const scan = scanLocks(), byTheme = groupBy(scan.ok);
- if (pre.ok && pre.doc.lock && !byTheme.has(pre.doc.lock.themeId)) byTheme.set(pre.doc.lock.themeId, []);
+ if (pre.ok) for (const l of allDocLocks(pre.doc)) if (!byTheme.has(l.themeId)) byTheme.set(l.themeId, []);
  for (const [t, own] of byTheme) installed.set(t, own);
  if (!installed.size) return { ok: true, themes: [] };   // 没装过主题：不占门（同代里后来装了主题，下次调用照常受理）、零网络
  /* 上次自动同步失败后的有界退避：每一次自动调用都受它约束（Theme Engine 3.1 R2——此前只拦本代第一次：失败后门闩回滚，多窗口初始化／
   * 浮层重载立刻再打网络）；手动检查／更新的任何一次成功拉取都清掉退避，网络恢复后用户点一次检查即可续上。 */
  if (syncCooling()) return { ok: true, skipped: true, backoff: true };
  if (healthUnreadable) return { ok: true, skipped: true, healthUnreadable: true };   // 健康记录读不出：说不清哪个候选被回滚过、在退避——这一轮不驱动更新（不占门）
- synced = true;   // 先占门再打网络：并发第二窗口一律 skipped（下方失败路径回滚，允许同代重试）
+ synced = true; syncedAt = now();   // 先占门再打网络：并发第二窗口一律 skipped（下方失败路径回滚，允许同代重试）
  const bail = (error) => { synced = false; if (error !== "channel_unconfigured") syncFailed(); return fail(error); };   // 通道未配置不走网络，不计退避
  let accepted;
  try { accepted = await pullCat(); } catch (e) { return bail(e.code === "ECONNRESET" ? "offline" : e.code || "offline"); }
@@ -1454,7 +1469,7 @@
  async function load(req, wc) {
  if (!tidOk(req.themeId) || !tokensOk(req.tokens) || (req.lang !== undefined && req.lang !== "zh" && req.lang !== "en")) return invalid();
  if (removing.has(req.themeId)) return fail("busy");
- const got = getDoc(), active = got.ok && got.doc.lock && got.doc.lock.themeId === req.themeId ? got.doc.lock : null;
+ const got = getDoc(), active = got.ok ? lockOf(got.doc, req.themeId) : null;
  /* 活动锁直接用（载入核对照做），不必扫锁目录——主题在用时这是最高频的路径；不是活动主题才按盘上的锁分类。
   * 锁目录枚举不了时不是「没装」：如实回文件系统错误（§17.10） */
  const scan = active ? null : scanLocks(), c = active ? { active, selected: active } : classify(req.themeId, got.ok ? got.doc : null, scan.ok), lock = c.selected;
@@ -1462,7 +1477,7 @@
  if (!lock) return fail("not_installed");
  if (!c.active && healthUnreadable) return fail("io_error");   // 健康记录读不出：说不清这把判没判过失败——如实回文件系统错误，不替用户重试
  if (!c.active && failedNow(ident(lock))) return fail("init_failed");   // 不是活动锁、又判失败：自动载入不替用户重试（出手应用才试运行）
- const v = chain(lock, undefined, !!(got.ok && got.doc.lock && got.doc.lock.digest === lock.digest));
+ const v = chain(lock, undefined, !!(got.ok && activeDigestSet(got.doc).has(lock.digest)));
  if (!v.ok) return fail(v.error);
  const instance = rid(16), nonce = rid(16); // 同上：32 位小写十六进制
  const res = await deliver(wc, lock, v, req.lang, req.tokens, instance, nonce, "zusage-theme-" + lock.digest.slice(0, 12));
@@ -1470,7 +1485,7 @@
  /* 等待执行期间主题可能被卸载或换了锁：锁已不在盘上就不记这笔账（幻影账会让别的主题误报共用依赖） */
  if (!wc || (typeof wc.isDestroyed === "function" && wc.isDestroyed())) return fail("unsupported_host");   // 等待执行期间窗口已销毁：不记幻影账
  if (fileState(lP(lock.digest)) === "missing") return Object.assign(fail("not_installed"), { instance, nonce });   // 等待期间主题被别的窗口卸载（文件确实没了）：包已激活，把实例 id 交给窗口由会话销毁；只是读不了就不判卸载
- loaded.set(wc.id, lock);
+ setLoaded(wc.id, lock);
  return { ok: true, instance, nonce, lockDigest: lock.digest, version: lock.version };
  }
  /* 卸载事务（R04）。顺序：复核 revision 与引用（活动主题、本主题在途操作、另一窗口正在删）→ 配置事务：previous 指向该主题
@@ -1486,13 +1501,13 @@
  let doc = getDoc();
  if (!doc.ok) return snapErr(doc.error);
  if (doc.doc.revision !== req.expectedRevision) return Object.assign(fail("revision_conflict"), { snapshot: snap(doc.doc) });
- if (doc.doc.lock && doc.doc.lock.themeId === themeId) return fail("busy");
+ if (lockOf(doc.doc, themeId)) return fail("busy");
  for (const op of ops.values()) if (!op.finished && op.themeId === themeId) return fail("busy");
  if (removing.has(themeId)) return fail("busy");
  const scan = scanLocks();
  if (scan.error) return fail("io_error");   // 锁目录枚举不了：不知道要删哪些，一个都不删
  const victim = locksWith(themeId, scan.ok), trash = scan.bad.filter((b) => b.themeId === themeId);   // trash＝归属经可信来源确认、却重建不了的坏锁
- if (!victim.length && !trash.length && !(doc.doc.previous && doc.doc.previous.themeId === themeId)) return fail("not_installed");
+ if (!victim.length && !trash.length && !prevLockOf(doc.doc, themeId)) return fail("not_installed");
  removing.add(themeId);   // 从这里到结束全程守卫：别的窗口对该主题的 prepare／prefetch／load 一律 busy，资源不会刚删又被装回来
  try {
  /* 事务后的复查（Theme Engine 3.1 R2）：await 期间配置可能被别的写者改了——它已是活动主题、本主题有了新的在途操作、修订号不是
@@ -1501,12 +1516,12 @@
  const recheck = (cur) => {
  if (draining) return fail("unavailable");   // 等事务期间域进了排水（换代中途）：旧代不再动盘——新代可能已在应用同一主题；配置事务已落盘无妨，用户重试即可
  if (!cur.ok) return snapErr(cur.error);
- if (cur.doc.lock && cur.doc.lock.themeId === themeId) return Object.assign(fail("busy"), { snapshot: snap(cur.doc) });
+ if (lockOf(cur.doc, themeId)) return Object.assign(fail("busy"), { snapshot: snap(cur.doc) });
  for (const op of ops.values()) if (!op.finished && op.themeId === themeId) return fail("busy");
  if (cur.doc.revision !== want) return Object.assign(fail("revision_conflict"), { snapshot: snap(cur.doc) });
  return null;
  };
- if (doc.doc.previous && doc.doc.previous.themeId === themeId && typeof themeStore.prunePrevious === "function") {
+ if (prevLockOf(doc.doc, themeId) && typeof themeStore.prunePrevious === "function") {
  let pruned;
  try { pruned = await themeStore.prunePrevious({ protocol: 1, expectedRevision: doc.doc.revision, themeId }); } catch (e) { pruned = fail("io_error"); }
  if (pruned.ok && pruned.changed !== false && pruned.doc) { try { cast(pruned.doc); } catch (e) {} if (isInt(pruned.doc.revision)) want = pruned.doc.revision; }
@@ -1541,13 +1556,22 @@
  function healPrevious() {
  if (typeof themeStore.prunePrevious !== "function") return false;
  const got = rawDoc();
- if (!got.ok || !got.doc.previous || fileState(lP(got.doc.previous.digest)) !== "missing") return false;   // 文件还在（哪怕半截）或说不清：扫描会按可信来源重建，不清
- try {
- return Promise.resolve(themeStore.prunePrevious({ protocol: 1, expectedRevision: got.doc.revision, themeId: got.doc.previous.themeId })).then((r) => {
- if (r && r.ok && r.changed !== false && r.doc) { try { cast(r.doc); } catch (e) {} }
- return true;
- }, () => false);
- } catch (e) { return false; }
+ if (!got.ok) return false;
+ const missing = allDocPrevLocks(got.doc).filter((p) => p && fileState(lP(p.digest)) === "missing");
+ if (!missing.length) return false;
+ let rev = got.doc.revision, any = false;
+ const step = (p) => themeStore.prunePrevious({ protocol: 1, expectedRevision: rev, themeId: p.themeId });
+ const apply = (r) => { if (r && r.ok && r.changed !== false && r.doc) { any = true; rev = r.doc.revision; try { cast(r.doc); } catch (e) {} } };
+ for (let i = 0; i < missing.length; i++) {
+  try {
+   const r = step(missing[i]);
+   if (r && typeof r.then === "function") {
+    return r.then((v) => { apply(v); return missing.slice(i + 1).reduce((ch, p) => ch.then(() => Promise.resolve(step(p)).then(apply, () => {})), Promise.resolve()).then(() => any, () => false); }, () => false);
+   }
+   apply(r);
+  } catch (e) {}
+ }
+ return any;
  }
  /* 资源中心「主题」页签（v852）的只读诊断。主题包自带的只读钩子都挂在隔离世界（world 1010）的 window 上，主世界读不到——
   * 经 themeExec 原地读一次：__raxThemeDiag()（两个包都有：资源计数／阶段／场景状态）、__raxSceneStats（snowtale 的 Pixi 后端：
@@ -1598,7 +1622,7 @@
  "theme-reset-config": async (req) => (req.confirmed !== true ? invalid() : wrap(await themeStore.reset({ confirmed: true }))),
  "theme-list": (req, wc) => list(wc),
  "theme-check": (req) => check(req),
- "theme-sync": () => syncAll(),
+ "theme-sync": (req) => syncAll(req),
  "theme-prefetch": (req, wc) => prefetch(req, wc),
  "theme-prepare": (req, wc) => prepare(req, wc),
  "theme-cancel": (req, wc) => {
@@ -1612,29 +1636,29 @@
  },
  "theme-ready": (req, wc) => ready(req, wc),
  "theme-rollback": async (req) => {
- if (req.protocol !== 1 || !isInt(req.expectedRevision)) return invalid();
+ if (req.protocol !== 1 || !isInt(req.expectedRevision) || (req.themeId !== undefined && !tidOk(req.themeId))) return invalid();
  const doc = getDoc();
  if (!doc.ok) return snapErr(doc.error);
- if (doc.doc.revision !== req.expectedRevision) return Object.assign(fail("revision_conflict"), { snapshot: snap(doc.doc) });   // 冲突回执带权威快照（客户端据此落账，双窗口不必点两次）
- /* 上一个锁的文件读不出：文件还在（半截／被改）就先按文档里的锁重建；文件确实不在（主题被删）才清掉 previous（回滚按钮随之消失），旧 store 下失败关闭、不复活 */
- if (doc.doc.previous && !readLock(doc.doc.previous.digest + ".json")) {
- const prev = doc.doc.previous, st = fileState(lP(prev.digest));
- if (st !== "missing") { if (!restoreLock(prev)) return fail("integrity_failed"); }   // 文件还在（半截／被改）就按文档里的锁重建；说不好（I/O）也按还在处理：失败关闭，不清回滚指针
+ if (doc.doc.revision !== req.expectedRevision) return Object.assign(fail("revision_conflict"), { snapshot: snap(doc.doc) });
+ const pks = Object.keys(docPrevLocks(doc.doc)).sort();
+ const tid = req.themeId !== undefined ? req.themeId : (doc.doc.activeThemeIds && doc.doc.activeThemeIds.length === 1 && prevLockOf(doc.doc, doc.doc.activeThemeIds[0]) ? doc.doc.activeThemeIds[0] : pks[0]);
+ const prev = tid ? prevLockOf(doc.doc, tid) : null;
+ if (!prev) return fail("no_previous");
+ if (!readLock(prev.digest + ".json")) {
+ const st = fileState(lP(prev.digest));
+ if (st !== "missing") { if (!restoreLock(prev)) return fail("integrity_failed"); }
  else {
  if (typeof themeStore.prunePrevious === "function") { const pr = await themeStore.prunePrevious({ protocol: 1, expectedRevision: doc.doc.revision, themeId: prev.themeId }); if (pr && pr.ok && pr.changed !== false && pr.doc) { try { cast(pr.doc); } catch (e) {} } }
  return fail("no_previous");
  }
  }
- /* 上一个锁的资源只是此刻读不出（I/O）时如实回 io_error：不记版本失败、不清回滚指针，面板也不引导去「校验并修复」（修的是当前主题）；
-  * 只有真的缺失或损坏才是 integrity_failed（§17.10） */
- if (doc.doc.previous) { const ch = chain(doc.doc.previous); if (!ch.ok) return fail(ch.error || "integrity_failed"); }
- const res = await themeStore.rollback({ protocol: 1, expectedRevision: req.expectedRevision });
- /* 用户主动回滚：被换下的版本记一笔（markHeld），自动同步不立即把它更回去；手动「更新并应用」照常，成功即解除 */
- if (res && res.ok && res.doc && res.doc.previous) markHeld(ident(res.doc.previous));
- /* 回滚到的版本＝用户此刻的选择：它此前若被回滚过、或留着失败记录，一并解除（Theme Engine 3.1 R2，状态机实测：A、B 之间来回回滚后，
-  * 刚回滚到的 A 一边正常运行、一边还挂着回滚记录，之后普通应用宁可选判过失败的 B）；同时记成最近跑过的版本——规格「用户主动回滚到的
-  * 版本也在（GC 的保护）内」：此前只解除记录、不记先后，盘上有更新的预下载版本时，刚回滚到的版本回收时被当成更早的历史版本清掉 */
- if (res && res.ok && res.doc && res.doc.lock) markGood(ident(res.doc.lock));
+ const ch = chain(prev); if (!ch.ok) return fail(ch.error || "integrity_failed");
+ const rbReq = req.themeId !== undefined ? { protocol: 1, expectedRevision: req.expectedRevision, themeId: tid } : { protocol: 1, expectedRevision: req.expectedRevision };
+ const res = await themeStore.rollback(rbReq);
+ if (res && res.ok && res.doc) {
+  const np = prevLockOf(res.doc, tid); if (np) markHeld(ident(np));
+  const nl = lockOf(res.doc, tid); if (nl) markGood(ident(nl));
+ }
  return wrap(res);
  },
  "theme-load": (req, wc) => load(req, wc),
@@ -1699,7 +1723,7 @@
  /* 配置文档里的锁都过了首帧＋提交才写得进去：没有「跑过」记录的（3.1 R2 之前装的、或记录丢失后的）补记，GC 才知道要保它（已有记录的不动：每次域启动都写一遍）。
   * 回滚锚点先补记、当前锁后补记：「跑过」的先后按序号排，当前在用的版本才是最近跑过的那个——反过来的话记录丢失后的那一代会把刚回滚掉的那版
   * 当成最近跑过的版本去保，刚才还在用的版本回收时被当成更早的版本清掉（收口审查二轮实测） */
- try { const got = getDoc(), hv = got.ok ? healthRead() : null; if (hv) for (const l of [got.doc.previous, got.doc.lock]) { const d = ident(l); if (d && !hv.good[d]) markRan(d); } gc(got.ok ? got.doc : null); } catch (e) {}
+ try { const got = getDoc(), hv = got.ok ? healthRead() : null; if (hv) for (const l of allDocPrevLocks(got.doc).concat(allDocLocks(got.doc))) { const d = ident(l); if (d && !hv.good[d]) markRan(d); } gc(got.ok ? got.doc : null); } catch (e) {}
  try {
  const devCfg = devLocalCfg();
  if (devCfg && typeof scope.watch === "function") {
@@ -1708,7 +1732,7 @@
   const bounce = (tid) => {
    try {
     const got = getDoc();
-    if (!got.ok || !got.doc || got.doc.activeThemeId !== tid) return;
+    if (!got.ok || !got.doc || !lockOf(got.doc, tid)) return;
     broadcastTheme({ __devBounce: 1, themeId: tid });
    } catch (e) {}
   };

@@ -9,8 +9,20 @@ const vm = require("node:vm");
 const ROOT = path.resolve(__dirname, "..");
 
 function docV2(overrides) {
-  return Object.assign({ schemaVersion: 2, revision: 1, activeThemeId: "builtin.native", lock: null, previous: null,
-    runtime: { quality: "adaptive" }, settings: {} }, overrides);
+  const o = Object.assign({}, overrides);
+  if (o.schemaVersion === 3) return Object.assign({ schemaVersion: 3, revision: 1, activeThemeIds: [], locks: {}, previousLocks: {}, runtime: { quality: "adaptive" }, settings: {} }, o);
+  const locks = {}, previousLocks = {};
+  if (o.lock && o.lock.themeId) locks[o.lock.themeId] = o.lock;
+  if (o.previous && o.previous.themeId) previousLocks[o.previous.themeId] = o.previous;
+  return {
+    schemaVersion: 3,
+    revision: o.revision !== undefined ? o.revision : 1,
+    activeThemeIds: Object.keys(locks).sort(),
+    locks,
+    previousLocks,
+    runtime: o.runtime || { quality: "adaptive" },
+    settings: o.settings || {}
+  };
 }
 
 function clientStub(doc) {
@@ -92,7 +104,7 @@ test("native snapshot keeps the page untouched: no requests, no layers, no slot"
   const h = sessionHarness();
   assert.deepEqual(h.client.requests.filter((r) => r.action !== "theme-stats-get"), []);
   assert.equal(h.world.document.body.children.length, 0);
-  assert.deepEqual(h.session.status(), { themeId: "builtin.native", lockDigest: null, state: "idle", instances: [], lastFault: null });
+  assert.deepEqual(h.session.status(), { themeId: "builtin.native", themeIds: [], lockDigest: null, state: "idle", instances: [], lastFault: null, lastFaults: {} });
 });
 
 test("live load: theme-load carries lang and tokens, hidden layer mounts and reveals on first frame", () => {
@@ -594,7 +606,7 @@ test("edit messages land as a pending draft and applySettingsEdit submits theme-
   assert.equal(apply.payload.protocol, 1);
   assert.equal(apply.payload.expectedRevision, 1);
   assert.deepEqual(JSON.parse(JSON.stringify(apply.payload.candidate.settings.snowtale)), { density: 640 });
-  assert.equal(apply.payload.candidate.activeThemeId, "snowtale");
+  assert.deepEqual(apply.payload.candidate.activeThemeIds, ["snowtale"]);
 });
 
 test("applySettingsEdit reports through done; a failed save keeps the draft for the next close", () => {
@@ -730,7 +742,7 @@ test("Theme Engine 3.1：晚到的失败载入回执——快照已换走时不�
   const load = h.client.requests.find((r) => r.action === "theme-load");   // snowtale 的实载在途
   h.client.publish(docV2({ revision: 2, activeThemeId: "builtin.native" }));   // 用户切到默认
   load.done({ ok: false, error: "exec_timeout" });                          // 这时它才失败
-  assert.deepEqual(h.session.status(), { themeId: "builtin.native", lockDigest: null, state: "idle", instances: [], lastFault: null }, "不记 fault");
+  assert.deepEqual(h.session.status(), { themeId: "builtin.native", themeIds: [], lockDigest: null, state: "idle", instances: [], lastFault: null, lastFaults: {} }, "不记 fault");
   /* 对照：快照没换走时照常记 fault（回到默认后的下一份快照清掉） */
   const h2 = sessionHarness({ doc: docV2({ revision: 1, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.0.0", digest: "d1" } }) });
   h2.client.requests.find((r) => r.action === "theme-load").done({ ok: false, error: "exec_timeout" });
@@ -773,7 +785,7 @@ test("Theme Engine 3.1：主题已切走后到达的带实例失败回执——�
   load.done({ ok: false, error: "not_installed", instance: "aaaa0000aaaa0000aaaa0000aaaa0000", nonce: "bbbb1110bbbb1110bbbb1110bbbb1110" });
   const toIt = h.world.posted.filter((m) => m.instance === "aaaa0000aaaa0000aaaa0000aaaa0000");
   assert.deepEqual(JSON.parse(JSON.stringify(toIt.map((m) => m.type))), ["dispose"], "孤儿实例仍被销毁");
-  assert.deepEqual(h.session.status(), { themeId: "builtin.native", lockDigest: null, state: "idle", instances: [], lastFault: null }, "已切走的主题不挂 fault");
+  assert.deepEqual(h.session.status(), { themeId: "builtin.native", themeIds: [], lockDigest: null, state: "idle", instances: [], lastFault: null, lastFaults: {} }, "已切走的主题不挂 fault");
 });
 
 /* Theme Engine 3.1 R2（T55，渲染端会话侧）：连续切换 100 次。主进程侧的 100 次在 tests/theme-engine-31-r2.test.cjs；

@@ -126,8 +126,8 @@ test("真栈首装：数据根不存在→首次应用自建私有目录链，�
   const total = SNOW_PKGS.reduce((n, k) => n + s.built.obj.packages.find((p) => p.id + "@" + p.version === k).compressedBytes, 0);
   assert.equal(op.tr, total, "实际传输字节＝闭包压缩字节");
   const doc = (await s.store.get()).doc;
-  assert.equal(doc.activeThemeId, "snowtale");
-  assert.equal(doc.lock.version, "1.0.1");
+  assert.deepEqual(doc.activeThemeIds, ["snowtale"]);
+  assert.equal(doc.locks.snowtale.version, "1.0.1");
   assert.equal(doc.revision, rev0 + 1, "真存储提交恰一次");
   /* 首次安装：文档里还没有该主题的设置 → 提交时落结构描述的 defaults（包挂载要求设置键齐全；空设置会被包判 invalid mount payload） */
   assert.deepEqual(JSON.parse(JSON.stringify(doc.settings.snowtale)), JSON.parse(JSON.stringify(schemaPackageDefaults)), "首次提交写入 schema defaults");
@@ -138,8 +138,8 @@ test("真栈首装：数据根不存在→首次应用自建私有目录链，�
   const wc2 = makeWindow(1);
   const got = await again.request(wc2, { action: "theme-get", protocol: 1 });
   assert.equal(got.ok, true);
-  assert.equal(got.snapshot.activeThemeId, "snowtale");
-  assert.equal(got.snapshot.lock.version, "1.0.1");
+  assert.deepEqual([...got.snapshot.activeThemeIds], ["snowtale"]);
+  assert.equal(got.snapshot.locks.snowtale.version, "1.0.1");
   const load = await again.request(wc2, { action: "theme-load", protocol: 1, themeId: "snowtale", lang: "zh", tokens: TOKENS });
   assert.equal(load.ok, true, JSON.stringify(load));
   assert.equal(load.version, "1.0.1");
@@ -164,7 +164,7 @@ test("真栈更新试用失败：盘上留下新版锁文件，theme-list／them
   assert.equal(op.stage, "failed", JSON.stringify(op));
   assert.equal(op.error, "init_failed");
   const doc = (await s.store.get()).doc;
-  assert.equal(doc.lock.version, "1.0.1", "原版本保持活动");
+  assert.equal(doc.locks.snowtale.version, "1.0.1", "原版本保持活动");
   assert.equal(doc.revision, rev, "失败的更新不提交");
   assert.equal(listDir(path.join(s.root, "assets", "locks")).length, 2, "新版锁文件随 install 阶段落盘并留存（重试不必重下）");
   const list = await s.h.request(s.wc, { action: "theme-list", protocol: 1 });
@@ -204,14 +204,14 @@ test("真栈热更新：第二版清单写入已存在的目录链、只下变�
   assert.deepEqual(s.origin.hits.slice(hits0 + 1), ["/" + snow(next).assetName], "热更新只下载变更包（pixi／fx／schema 不重下）");
   assert.equal(op.tr, snow(next).compressedBytes);
   const doc = (await s.store.get()).doc;
-  assert.equal(doc.lock.version, "1.0.2");
-  assert.equal(doc.previous && doc.previous.version, "1.0.1", "上一版留作回滚锚点");
+  assert.equal(doc.locks.snowtale.version, "1.0.2");
+  assert.equal(doc.previousLocks.snowtale && doc.previousLocks.snowtale.version, "1.0.1", "上一版留作回滚锚点");
   assert.equal(listDir(path.join(s.root, "assets", "objects")).length, 5, "新旧 snowtale 对象并存，共享对象不重复");
   assert.deepEqual(listDir(path.join(s.root, "assets", "staging")), []);
 
   const hits1 = s.origin.hits.length;
   const back = await s.h.request(s.wc, { action: "theme-rollback", protocol: 1, expectedRevision: doc.revision });
   assert.equal(back.ok, true, JSON.stringify(back));
-  assert.equal(back.snapshot.lock.version, "1.0.1", "回滚到上一版");
+  assert.equal(back.snapshot.locks.snowtale.version, "1.0.1", "回滚到上一版");
   assert.equal(s.origin.hits.length, hits1, "回滚零网络");
 });

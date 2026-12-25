@@ -7,10 +7,11 @@
  *   - Pixel-grid ice fishing hole (sHe) with water depths, ripples & fish shadow
  *   - Sitting angler with rod butt/tip, casting, bobber dips, 3 leaping trout/char
  *     with head tracking, celebration, pack-up (fEe deflate) & exit walk! */
-function zuFrostRinkCreateFishingScene() {
+function zuFrostRinkCreateFishingScene(opts) {
   var V = zuFrVoxel, U = V.U, mu = V.mu, nu = V.nu, pu = V.pu, cl = V.cloneModel;
   var lerp = V.lerp, clamp = V.clamp, WU = V.WU, XU = V.XU, YU = V.YU, VEe = V.VEe, ZU = V.ZU;
-  var w = 640, h = 104, t = 14.8, seed = 20261215, CYCLE = 34;
+  var w = 640, h = 104, t = 14.8, cycleIdx = 0, seed = opts && Number.isFinite(opts.seed) ? (opts.seed >>> 0) : 20261215, CYCLE = 34;
+  var customSeed = !!(opts && Number.isFinite(opts.seed));
   var layout = null;
 
   /* Exact 20x20x20 octagonal pop-up fishing tent PHe */
@@ -74,6 +75,9 @@ function zuFrostRinkCreateFishingScene() {
   var TROUT_T = { id: "pond_trout_tail", Dd: { B: U.Xgc, S: U.qfb, P: U.YGb, F: U.SXa }, gi: { S: "#b4bdc0" }, Le: [mu("FF", "FF", "..", ".."), mu("FF", "FF", "FF", "SS"), mu("..", "FF", "BB", "PP"), mu("FF", "FF", "FF", "BB"), mu("FF", "FF", "..", "..")], ef: { x: 1, y: 4, z: 2.5 } };
   var CHAR_B = cl(TROUT_B, "pond_arctic_char_body", "Char body", { B: U.teal, D: U.ti, S: U.qfb, C: U.uZ, P: U.SXa, F: U.uZ }, { S: "#b4bdc0" });
   var CHAR_T = cl(TROUT_T, "pond_arctic_char_tail", "Char tail", { B: U.teal, S: U.qfb, P: U.SXa, F: U.uZ }, { S: "#b4bdc0" });
+  var GOLD_B = cl(TROUT_B, "pond_golden_fish_body", "Golden fish body", { B: "#f0b05a", D: "#bf8d32", S: "#ffe2a6", C: "#fff6d8", P: "#d2703b", F: "#ffd470" }, { S: "#ffe2a6", C: "#fff6d8" });
+  var GOLD_T = cl(TROUT_T, "pond_golden_fish_tail", "Golden fish tail", { B: "#f0b05a", S: "#ffe2a6", P: "#d2703b", F: "#ffd470" }, { S: "#ffe2a6" });
+  var BOOT_B = { id: "pond_old_boot", Dd: { D: U.WJ, L: U.dI, S: U.Wj }, Le: [mu("SSSS", "SSSS", "SSSS", "SSSS", "SSSS"), mu("DDDD", "DDLD", "DDDD", "DDDD", "...."), mu("DDDD", "DDDD", "....", "....", "...."), mu("DDDD", "DDDD", "....", "....", "...."), mu("LLLL", "LLLL", "....", "....", "....")], ef: { x: 2, y: 2.5, z: 2.5 } };
 
   var LEG = { id: "pond_angler_leg", Dd: { D: U.Wj, B: U.WJ, C: U.Xe, N: U.Wj }, Le: [mu("DDD", "DDD", "DDD", "DDD"), mu("BBB", "BBB", "BCB", "BBB"), mu("CCC", "CCC", "CCC", "..."), mu("NNN", "NNN", "NNN", "...")], ef: { x: 1.5, y: 1.5, z: 4 } };
   var THIGH = { id: "pond_angler_thigh", Dd: { N: U.Wj }, Le: nu(mu("NNN", "NNN", "NNN", "NNN"), 2), ef: { x: 1.5, y: 0.5, z: 1 } };
@@ -86,7 +90,18 @@ function zuFrostRinkCreateFishingScene() {
   var PACK = { id: "pond_angler_backpack", Dd: { S: U.ti, B: U.WJ, K: U.dI, G: U.p9b, C: U.Xe }, Le: [mu(".BBBB.", "BBBBBB", "BBBBBB"), mu(".KSSK.", "SSSSSS", "SSSSSS"), mu(".GSSG.", "SSSSSS", "SSSSSS"), mu(".KSSK.", "KSSSSK", "SSSSSS"), mu(".KKKK.", "KKKKKK", "KKKKKK"), mu(".CKKC.", "CCKKCC", ".CCCC.")], ef: { x: 3, y: 3, z: 0 } };
 
   var RIPPLES_EV = [{ t: 12.6, s: 0.9 }, { t: 14.4, s: 0.8 }, { t: 15.6, s: 0.32 }, { t: 17.2, s: 0.3 }, { t: 18.55, s: 0.55 }, { t: 18.9, s: 0.75 }, { t: 19.23, s: 1 }, { t: 20.5, s: 1 }, { t: 20.83, s: 1 }, { t: 22, s: 1 }, { t: 22.32, s: 0.55 }, { t: 23.1, s: 0.65 }, { t: 25.8, s: 0.38 }];
-  var LEAPS = [{ species: "trout", start: 19.2, end: 20.5, S1: 34, G9a: 1, l6b: 5.5, G9b: 22 }, { species: "char", start: 20.8, end: 22, S1: 36, G9a: -1, l6b: 5.5, G9b: 18 }, { species: "trout", start: 22.3, end: 23.1, S1: 12, G9a: 1, l6b: 2.6, G9b: 6 }];
+  var BASE_LEAPS = [{ species: "trout", start: 19.2, end: 20.5, S1: 34, G9a: 1, l6b: 5.5, G9b: 22 }, { species: "char", start: 20.8, end: 22, S1: 36, G9a: -1, l6b: 5.5, G9b: 18 }, { species: "trout", start: 22.3, end: 23.1, S1: 12, G9a: 1, l6b: 2.6, G9b: 6 }];
+  function rollLeaps(cy) {
+    var leapRng = V.AU(V.BU(seed, 4242 + cy * 97));
+    return BASE_LEAPS.map(function (ev, idx) {
+      if (!customSeed && cy === 0) return ev;
+      var r = leapRng();
+      if (idx === 1 && r < 0.3) return Object.assign({}, ev, { species: "gold", S1: 38 });
+      if (idx === 2 && r < 0.38) return Object.assign({}, ev, { species: "boot", S1: 22 });
+      return ev;
+    });
+  }
+  var LEAPS = rollLeaps(0);
 
   function buildLayout(nextW, nextH, borderRadius) {
     var bounds = V.REe(nextW, nextH, borderRadius, 56), cg = bounds.Cg, f = V.TV.Cu, lQ = V.TV.lQ, n = 1.3 * V.TV.G$ * cg;
@@ -274,7 +289,11 @@ function zuFrostRinkCreateFishingScene() {
     w = Math.max(160, Math.round(nextW)); h = Math.max(64, Math.round(nextH));
     layout = buildLayout(w, h, borderRadius);
   }
-  function step(dt) { dt = Math.min(0.05, Math.max(0.001, dt)); t = (t + dt) % CYCLE; }
+  function step(dt) {
+    dt = Math.min(0.05, Math.max(0.001, dt));
+    t += dt;
+    if (t >= CYCLE) { t = t % CYCLE; cycleIdx++; LEAPS = rollLeaps(cycleIdx); }
+  }
 
   function render(ctx, dark, dpr, opts2) {
     if (!layout) setup(w, h, opts2 && opts2.borderRadius);
@@ -345,12 +364,19 @@ function zuFrostRinkCreateFishingScene() {
     };
     puff(3.98, 7, 3 * cg, 301); puff(4.98, 12, g.eub * 0.75, 302); puff(5.38, 14, g.eub * 0.95, 303); puff(30, 12, g.eub * 0.7, 304);
 
-    /* Warm radial halos (tent & brass camp lantern) */
+    /* Warm radial halos (tent & brass camp lantern) + gentle warm vent steam wisps */
     var glowA = V.smooth(7.2, 7.55, t) * (1 - V.smooth(29.35, 29.5, t));
     if (glowA > 0.01) {
       var tp1 = WU(g.Z5a, g.X5c, g.eub + 4 * cg), tp2 = WU(g.Z5a, g.X5c, g.eub);
       glows.push({ pos: { x: tp1.x, y: tp1.y, z: 0 }, Nja: 27 * cg, color: pal.UNb, opacity: (dark ? 0.95 : 0.7) * glowA * flick, space: "ice" });
       glows.push({ pos: { x: tp2.x, y: tp2.y, z: 5 * Lo }, Nja: 11 * cg, color: pal.hMa, opacity: (dark ? 0.32 : 0.16) * glowA * flick, space: "air" });
+      var qSteam = Math.floor(t / 0.85);
+      for (var sm = qSteam - 2; sm <= qSteam; sm++) {
+        if (sm < 0) continue;
+        V.IU({ Pt: t, JJ: sm * 0.85, eM: 2.2, count: 1, seed: V.BU(seed, 3100 + sm), emit: function (idx, age, u, rng) {
+          particles.push({ pos: { x: g.Z5a.x + Math.sin(age * 2.2 + sm) * 2.4 * cg + age * 2.2, y: g.Z5a.y, z: 22 * g.fub * cg + age * 7.5 * cg }, bt: (1.6 + u * 1.4) * cg, color: pal.xUa, opacity: (1 - u) * glowA * 0.65, shape: "circle", layer: "actor" });
+        } });
+      }
     }
     if (st.u$b !== "none" && handL) {
       entities.push({ id: "fish-lantern", pos: { x: handL.x, y: handL.y, z: Math.max(0, handL.z - 5.4 * Lo) }, sd: run.sd, ig: Math.sin(t * 9) * 0.12, aK: 1.3, scale: 0.9, opacity: angOp, Bh: 0.6, parts: [{ id: "lantern", model: LANTERN_UNLIT }] });
@@ -411,16 +437,24 @@ function zuFrostRinkCreateFishingScene() {
       lines.push({ from: tip3, to: bTop, control: { x: lerp(tip3.x, bTop.x, 0.55), y: lerp(tip3.y, bTop.y, 0.55), z: lerp(tip3.z, bTop.z, 0.55) - (1 - ZU(t, 18.5, 20.8, 0.12)) * 1.8 * cg }, color: pal.kOb, If: 1, gB: Math.max(tip3.y, bTop.y) + 0.5 });
     }
 
-    /* 3 articulated leaping trout / arctic char + entry/exit water splashes */
+    /* 3 articulated leaping trout / arctic char / rare golden fish / old boot + entry/exit water splashes */
     for (var fi = 0; fi < LEAPS.length; fi++) {
       var ev = LEAPS[fi], fSt = bFe(g, ev, t);
       if (fSt) {
+        var fParts = ev.species === "boot"
+          ? [{ id: "fish_boot", model: BOOT_B }]
+          : [{ id: "fish_body", model: ev.species === "gold" ? GOLD_B : ev.species === "trout" ? TROUT_B : CHAR_B, emissive: ev.species === "gold" ? 0.5 : 0, children: [{ id: "fish_tail", model: ev.species === "gold" ? GOLD_T : ev.species === "trout" ? TROUT_T : CHAR_T, offset: { x: 0, y: -2.6, z: 0 }, sd: Math.sin(t * 27 + fi) * 0.5 * (1 - 0.45 * Math.sin(Math.PI * fSt.u)), pitch: -Math.sin(Math.PI * fSt.u) * 0.15 }] }];
         entities.push(Object.assign({
           id: "fish-leap-" + fi, pos: { x: fSt.x, y: fSt.y, z: fSt.z }, sd: fSt.sd, pitch: fSt.pitch, ig: fSt.ig,
-          aK: 1.3, scale: 1.15, layer: "actor", reflect: false, Bh: 1.5,
-          parts: [{ id: "fish_body", model: ev.species === "trout" ? TROUT_B : CHAR_B, children: [{ id: "fish_tail", model: ev.species === "trout" ? TROUT_T : CHAR_T, offset: { x: 0, y: -2.6, z: 0 }, sd: Math.sin(t * 27 + fi) * 0.5 * (1 - 0.45 * Math.sin(Math.PI * fSt.u)), pitch: -Math.sin(Math.PI * fSt.u) * 0.15 }] }]
+          aK: 1.3, scale: ev.species === "gold" ? 1.24 : 1.15, layer: "actor", reflect: false, Bh: 1.5,
+          parts: fParts
         }, fSt.z < 2 * cg ? { sbb: waterLine } : {}));
-        if (fSt.z > 6 * cg) particles.push({ pos: { x: fSt.x, y: fSt.y, z: fSt.z + 2 * cg }, bt: 1.2, color: pal.fF, opacity: 0.55 * Math.sin(Math.PI * fSt.u), shape: "pixel", layer: "actor" });
+        if (ev.species === "gold" && fSt.z > 2 * cg) {
+          glows.push({ pos: { x: fSt.x, y: fSt.y, z: fSt.z }, Nja: 14 * cg, color: "#ffd470", opacity: 0.48 * Math.sin(Math.PI * fSt.u), space: "air" });
+          particles.push({ pos: { x: fSt.x + Math.sin(t * 17) * 5 * cg, y: fSt.y, z: fSt.z + 3 * cg }, bt: 1.6, color: "#ffe2a6", opacity: 0.9 * Math.sin(Math.PI * fSt.u), shape: "pixel", layer: "actor" });
+        } else if (fSt.z > 6 * cg) {
+          particles.push({ pos: { x: fSt.x, y: fSt.y, z: fSt.z + 2 * cg }, bt: 1.2, color: pal.fF, opacity: 0.55 * Math.sin(Math.PI * fSt.u), shape: "pixel", layer: "actor" });
+        }
       }
       var e0 = bFe(g, ev, ev.start), e1 = bFe(g, ev, ev.end), sc = ev.S1 > 12 ? 1 : 0.6;
       if (e0) emitSplash(particles, t, ev.start + 0.03, e0, pal, V.BU(seed, 700 + fi * 2), cg, sc);
@@ -428,6 +462,16 @@ function zuFrostRinkCreateFishingScene() {
     }
 
     V.drawFrame(ctx, { entities: entities, lines: lines, ribbons: ribbons, particles: particles, glows: glows, holes: holes }, w, h, dark, dpr || 2, Object.assign({ timeSec: t }, opts2));
+    /* Crisp pixel alerts fading cleanly with thawP ("!" bite, "?" old boot) */
+    var thawFade = opts2 && opts2.thawP > 0.001 ? clamp(1 - opts2.thawP * 1.4, 0, 1) : 1;
+    if (thawFade > 0.02 && typeof V.drawPixelText === "function" && headA) {
+      var alP = V.SU({ x: headA.x, y: headA.y, z: headA.z + 8 * cg });
+      if (t >= 18.55 && t < 19.35) {
+        V.drawPixelText(ctx, "!", alP.x, alP.y - 6, 1.8, "#ffd470", 0.95 * thawFade);
+      } else if (LEAPS[2] && LEAPS[2].species === "boot" && t >= 22.45 && t < 23.35) {
+        V.drawPixelText(ctx, "?", alP.x, alP.y - 6, 1.8, dark ? "#b8e6ff" : "#3a6b8c", 0.95 * thawFade);
+      }
+    }
   }
 
   return { hiDpi: true, setup: setup, step: step, render: render, actorCount: function () { return 6; } };

@@ -1104,7 +1104,8 @@ var zuFrVoxel = (function () {
    * - Clips actors (with sbb waterline), lines, striped ribbons, particles & air glows to -56px sky overhang */
   function drawFrame(ctx, sceneOut, w, h, dark, dpr, opts) {
     var theme = dark ? "dark" : "light", pal = SV[theme], cg = computeCg(w, h);
-    var rDpr = clamp(dpr || 1, 1, 2), pJ = eHe(cg, rDpr);
+    var rDpr = clamp(dpr || 1, 1, 2), pxScale = opts && opts.pixelScale === 1 ? 1 : 2;
+    var pJ = pxScale === 1 ? Math.max(0.5, Math.round(0.85 * TV.G$ * cg * rDpr) / rDpr) : eHe(cg, rDpr);
     var outlineStep = Math.max(1, Math.round(pJ * rDpr * 0.5)) / rDpr;
     var rad = opts && opts.borderRadius !== undefined ? opts.borderRadius : 24;
     var cExp = opts && opts.cornerExp !== undefined ? opts.cornerExp : 2;
@@ -1161,6 +1162,17 @@ var zuFrVoxel = (function () {
     ctx.save();
     KU(ctx, 0, 0, w, h, rad, cExp);
     if (typeof ctx.clip === "function") ctx.clip();
+
+    /* 1a0. Clipped ice-surface markings underlay (rink lines, curling house, skating ring) */
+    if (typeof sceneOut.iceUnderlay === "function") {
+      var uFade = opts && opts.thawP > 0.001 ? clamp(1 - opts.thawP * 1.35, 0, 1) : 1;
+      if (uFade > 0.01) {
+        ctx.save();
+        ctx.globalAlpha = uFade;
+        sceneOut.iceUnderlay(ctx, dark);
+        ctx.restore();
+      }
+    }
 
     /* 1a. Dynamic fishing ice holes (sHe) */
     for (var hi = 0; hi < holes.length; hi++) {
@@ -1336,6 +1348,44 @@ var zuFrVoxel = (function () {
     ctx.imageSmoothingEnabled = prevSm;
   }
 
+  /* Tiny crisp 3x5 pixel digits helper for compact scene scoreboards / "+1" popups */
+  var PIXEL_DIGITS = {
+    "0": ["111", "101", "101", "101", "111"],
+    "1": ["010", "110", "010", "010", "111"],
+    "2": ["111", "001", "111", "100", "111"],
+    "3": ["111", "001", "111", "001", "111"],
+    "4": ["101", "101", "111", "001", "001"],
+    "5": ["111", "100", "111", "001", "111"],
+    "6": ["111", "100", "111", "101", "111"],
+    "7": ["111", "001", "001", "010", "010"],
+    "8": ["111", "101", "111", "101", "111"],
+    "9": ["111", "101", "111", "001", "111"],
+    "+": ["000", "010", "111", "010", "000"],
+    "!": ["010", "010", "010", "000", "010"],
+    "?": ["111", "001", "011", "000", "010"],
+    "-": ["000", "000", "111", "000", "000"],
+    ":": ["000", "010", "000", "010", "000"]
+  };
+  function drawPixelText(ctx, text, x, y, step, color, alpha) {
+    var s = String(text || ""), u = Math.max(1, Number(step) || 1);
+    var totalW = s.length ? s.length * 4 * u - u : 0;
+    var sx = Math.round(x - totalW * 0.5), sy = Math.round(y);
+    ctx.save();
+    if (alpha !== undefined) ctx.globalAlpha = clamp(alpha, 0, 1);
+    ctx.fillStyle = color;
+    for (var i = 0; i < s.length; i++) {
+      var gl = PIXEL_DIGITS[s.charAt(i)];
+      if (!gl) continue;
+      for (var r = 0; r < gl.length; r++) {
+        var row = gl[r];
+        for (var c = 0; c < row.length; c++) {
+          if (row.charAt(c) === "1") ctx.fillRect(sx + (i * 4 + c) * u, sy + r * u, u, u);
+        }
+      }
+    }
+    ctx.restore();
+  }
+
   function drawScene(ctx, entities, w, h, dark, dpr) {
     drawFrame(ctx, { entities: entities }, w, h, dark, dpr);
   }
@@ -1348,7 +1398,7 @@ var zuFrVoxel = (function () {
     meltMaxRadius: meltMaxRadius, meltWaveRadius: meltWaveRadius, applyThawToScene: applyThawToScene,
     mu: mu, nu: nu, pu: pu, cloneModel: cloneModel, cloneUnlit: cloneUnlit,
     SU: SU, computeCg: computeCg, REe: REe, SEe: SEe, TEe: TEe,
-    queryAttach: queryAttach, drawFrame: drawFrame, drawScene: drawScene,
+    queryAttach: queryAttach, drawFrame: drawFrame, drawScene: drawScene, drawPixelText: drawPixelText,
     NDe: NDe, ODe: ODe, drawIceHole: drawIceHole, clearScratch: clearScratch
   };
 })();

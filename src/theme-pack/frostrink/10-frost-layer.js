@@ -259,9 +259,28 @@ function zuFrostRinkCreateLayer(opts) {
 
   var lastGeomSig = "", lastFrostSig = "";
   var width = 0, height = 0, dpr = 1, borderRadius = 24, curCornerExp = 2;
-  var curBlur = 5, curAlpha = 0.8, curDark = true, curFrozen = false, curDimmed = false, curReduceMotion = false;
-  var curFreezeP = 0, curThawP = 0, curThawOrigin = null;
+  var curBlur = 5, curAlpha = 0.8, curPixelScale = 2, curDark = true, curFrozen = false, curDimmed = false, curReduceMotion = false;
+  var curFreezeP = 0, curThawP = 0, curThawOrigin = null, curHoverPt = null, curSparkles = [];
   var dispReady = false, cachedCracks = [], seed = 20261221;
+  var preludeFlakes = null;
+
+  function ensurePreludeFlakes(w, h, s) {
+    var rng = makeRng(s + 9731), out = [];
+    var cnt = clamp(Math.round(w / 24), 10, 28);
+    for (var i = 0; i < cnt; i++) {
+      out.push({
+        x: rng() * w, y: rng() * h,
+        vx: (rng() - 0.5) * 14, vy: 12 + rng() * 18,
+        sz: rng() < 0.35 ? 2 : 1, ph: rng() * Math.PI * 2
+      });
+    }
+    return out;
+  }
+
+  function stepSizeFor(curDpr) {
+    var base = Math.max(1, Math.round(nHe(curDpr) * curDpr));
+    return curPixelScale === 1 ? Math.max(1, Math.round(base * 0.55)) : base;
+  }
 
   /* Exact nJe / yJe / wJe cached buffers */
   var B = {
@@ -536,7 +555,7 @@ function zuFrostRinkCreateLayer(opts) {
           for (var i = 1; i <= cnt; i++) { var frac = 0.22 + (i / (cnt + 0.6)) * 0.68, nx = lerp(x, ex, frac), ny = lerp(y, ey, frac), cl = len * (1 - frac * 0.55) * (depth === 0 ? 0.44 : 0.48) * (0.75 + rng() * 0.45), sp = 0.96 + (rng() - 0.5) * 0.22; if (rng() < 0.88) fern(nx, ny, ang + bend * frac + sp, cl, lw * 0.68, ja * 0.72, depth + 1); if (rng() < 0.88) fern(nx, ny, ang + bend * frac - sp, cl, lw * 0.68, ja * 0.72, depth + 1); }
         };
         var clusters = [{ x: w - 4, y: 4, ang: Math.PI * 0.74, sc: 1.25, cnt: 6 }, { x: w - 2, y: h * 0.32, ang: Math.PI * 0.92, sc: 0.7, cnt: 2 }, { x: w * 0.9, y: 0, ang: Math.PI * 0.6, sc: 0.75, cnt: 2 }, { x: 3, y: h - 3, ang: -Math.PI * 0.26, sc: 0.8, cnt: 3 }, { x: 0, y: h * 0.7, ang: -Math.PI * 0.05, sc: 0.5, cnt: 1 }, { x: 4, y: 4, ang: Math.PI * 0.26, sc: 0.55, cnt: 2 }];
-        for (var ci2 = 0; ci2 < clusters.length; ci2++) { var cl2 = clusters[ci2]; for (var fi = 0; fi < cl2.cnt; fi++) { var fa = cl2.ang + (fi - (cl2.cnt - 1) * 0.5) * 0.42 + (rng() - 0.5) * 0.18; fern(cl2.x + (rng() - 0.5) * 6, cl2.y + (rng() - 0.5) * 4, fa, (18 + rng() * 20) * cl2.sc, 0.62, k.C4c * (0.68 + rng() * 0.32), 0); } }
+        for (var ci2 = 0; ci2 < clusters.length; ci2++) { var cl2 = clusters[ci2]; for (var fi = 0; fi < cl2.cnt; fi++) { var fa = cl2.ang + (fi - (cl2.cnt - 1) * 0.5) * 0.42 + (rng() - 0.5) * 0.18; fern(cl2.x + (rng() - 0.5) * 6, cl2.y + (rng() - 0.5) * 4, fa, (18 + rng() * 20) * cl2.sc, 0.62, k.C4c * opacityScale * (0.68 + rng() * 0.32), 0); } }
       }
       fc.restore(); sc.restore();
     }
@@ -557,7 +576,7 @@ function zuFrostRinkCreateLayer(opts) {
       var ambCount = clamp(Math.round((w * h) / 9000), 5, 14);
       for (var ab2 = 0; ab2 < ambCount; ab2++) drawBubble(10 + bRng() * (w - 20), 8 + bRng() * (h - 16), 0.4 + bRng() * 0.95, bRng());
 
-      var pStep = Math.max(1, Math.round(nHe(dpr) * dpr)), qSize = pStep / dpr, cols = Math.ceil((w * dpr) / pStep), rows = Math.ceil((h * dpr) / pStep);
+      var pStep = stepSizeFor(dpr), qSize = pStep / dpr, cols = Math.ceil((w * dpr) / pStep), rows = Math.ceil((h * dpr) / pStep);
       var crackBuckets = new Map();
       var cPlot = function (colStr, gx, gy) {
         if (gx < 0 || gy < 0 || gx >= cols || gy >= rows) return;
@@ -577,9 +596,9 @@ function zuFrostRinkCreateLayer(opts) {
           acc += slen;
         }
         var last = pts[pts.length - 1], fades = !ck.isPrimary || (last.x > 4 && last.x < w - 4 && last.y > 4 && last.y < h - 4);
-        var cHi = rgbaStr(k.Ybc, Math.round(clamp(k.Xbc * ck.alpha, 0, 1) * 20) / 20);
-        var cLo = rgbaStr(k.Ybc, Math.round(clamp(k.Xbc * ck.alpha * 0.55, 0, 1) * 20) / 20);
-        var cSh = rgbaStr(k.G2c, Math.round(clamp(k.F2c * ck.alpha, 0, 1) * 20) / 20);
+        var cHi = rgbaStr(k.Ybc, Math.round(clamp(k.Xbc * ck.alpha * opacityScale, 0, 1) * 20) / 20);
+        var cLo = rgbaStr(k.Ybc, Math.round(clamp(k.Xbc * ck.alpha * 0.55 * opacityScale, 0, 1) * 20) / 20);
+        var cSh = rgbaStr(k.G2c, Math.round(clamp(k.F2c * ck.alpha * opacityScale, 0, 1) * 20) / 20);
         for (var ci4 = 0; ci4 < cells.length; ci4 += 3) {
           var cx0 = cells[ci4], cy0 = cells[ci4 + 1], pf = cells[ci4 + 2];
           if (fades && pf > 0.55 && rV(cx0, cy0) < (pf - 0.55) / 0.45) continue;
@@ -603,7 +622,7 @@ function zuFrostRinkCreateLayer(opts) {
       var ew = clamp(Math.round(w * 0.75), 96, 720), eh = clamp(Math.round(h * 0.75), 40, 240), edgeOff = mkOff(ew, eh);
       if (edgeOff) {
         var eImg = edgeOff.ctx.createImageData(ew, eh), eD = eImg.data;
-        var er = dark ? 116 : 86, eg = dark ? 198 : 164, eb = dark ? 242 : 228, eBase = dark ? 0.6 : 0.52;
+        var er = dark ? 116 : 86, eg = dark ? 198 : 164, eb = dark ? 242 : 228, eBase = (dark ? 0.6 : 0.52) * opacityScale;
         for (var ey = 0; ey < eh; ey++) {
           var eyW = (ey + 0.5) / eh * h, topBoost = 1 + 0.35 * smooth(0.5, 0, eyW / h);
           for (var ex = 0; ex < ew; ex++) {
@@ -620,7 +639,7 @@ function zuFrostRinkCreateLayer(opts) {
 
     var bevelL = mkLayer(pw, ph, dpr), bc2 = bevelL.ctx;
     if (bc2) {
-      bc2.save(); roundRectPath(bc2, 0, 0, w, h, rad, exp); if (typeof bc2.clip === "function") bc2.clip();
+      bc2.save(); bc2.globalAlpha = clamp(opacityScale, 0.35, 1); roundRectPath(bc2, 0, 0, w, h, rad, exp); if (typeof bc2.clip === "function") bc2.clip();
       bc2.strokeStyle = k.Oxd; bc2.lineWidth = 2.5; roundRectPath(bc2, 1.25, 1.25, w - 2.5, h - 2.5, Math.max(0, rad - 1.25), exp); bc2.stroke();
       var brd = bc2.createLinearGradient(0, 0, w * 0.25, h); brd.addColorStop(0, k.Pxd); brd.addColorStop(0.45, k.szc); brd.addColorStop(1, k.Nxd);
       bc2.strokeStyle = brd; bc2.lineWidth = 1; roundRectPath(bc2, 0.5, 0.5, w - 1, h - 1, Math.max(0, rad - 0.5), exp); bc2.stroke();
@@ -639,7 +658,7 @@ function zuFrostRinkCreateLayer(opts) {
 
       full.ctx.drawImage(baseBody.canvas, 0, 0, w, h);
       full.ctx.drawImage(shelfL.canvas, 0, 0, w, h);
-      full.ctx.drawImage(detailL.canvas, 0, 0, w, h);
+      full.ctx.save(); full.ctx.globalAlpha = clamp(opacityScale, 0.35, 1); full.ctx.drawImage(detailL.canvas, 0, 0, w, h); full.ctx.restore();
       full.ctx.drawImage(sheenL.canvas, 0, 0, w, h);
       full.ctx.drawImage(fernL.canvas, 0, 0, w, h);
       full.ctx.drawImage(edgeL.canvas, 0, 0, w, h);
@@ -717,23 +736,48 @@ function zuFrostRinkCreateLayer(opts) {
     ctx.restore();
   }
 
+  function setFrozenAttr(on) {
+    try {
+      var el = doc && doc.documentElement;
+      if (!el) return;
+      if (on && typeof el.setAttribute === "function") el.setAttribute("data-zu-frostrink-frozen", "1");
+      else if (!on && typeof el.removeAttribute === "function") el.removeAttribute("data-zu-frostrink-frozen");
+    } catch (e) { }
+  }
+
   /* Update SVG refraction filter + CSS visibility */
   function applyVisualState() {
     var active = curFrozen || curThawP > 0.001;
     var rf = calcRefract(curDark, curBlur, curDimmed, curFreezeP, curThawP);
     if (!active || curThawP >= 0.999) {
+      setFrozenAttr(false);
       box.style.opacity = "0"; box.style.transform = "scale(0.996)";
       refractLayer.style.backdropFilter = "none"; refractLayer.style.webkitBackdropFilter = "none";
+      try { refractLayer.style.removeProperty("mask-image"); refractLayer.style.removeProperty("-webkit-mask-image"); } catch (e) { }
       frostCanvas.style.opacity = "1"; sceneCanvas.style.opacity = "1"; refractLayer.style.opacity = "1";
       return;
     }
+    setFrozenAttr(!curDimmed);
     box.style.opacity = "1"; box.style.transform = "scale(1)";
     if (curDimmed) {
-      refractLayer.style.opacity = "0";
-      refractLayer.style.backdropFilter = "none"; refractLayer.style.webkitBackdropFilter = "none";
-      frostCanvas.style.opacity = "0.22"; sceneCanvas.style.opacity = "0";
+      if (curHoverPt) {
+        var mRad = Math.round(Math.min(82, Math.max(46, Math.min(width, height) * 0.72)));
+        var mCss = "radial-gradient(circle " + mRad + "px at " + Math.round(curHoverPt.x) + "px " + Math.round(curHoverPt.y) + "px, transparent 0%, rgba(0,0,0,0.45) 62%, black 100%)";
+        refractLayer.style.opacity = "0.85";
+        refractLayer.style.backdropFilter = curBlur > 0 ? "blur(" + Math.max(0.6, curBlur * 0.28).toFixed(1) + "px)" : "none";
+        refractLayer.style.webkitBackdropFilter = refractLayer.style.backdropFilter;
+        try { refractLayer.style.setProperty("mask-image", mCss); refractLayer.style.setProperty("-webkit-mask-image", mCss); } catch (e) { }
+        frostCanvas.style.opacity = "0.78";
+        sceneCanvas.style.opacity = "0.45";
+      } else {
+        refractLayer.style.opacity = "0";
+        refractLayer.style.backdropFilter = "none"; refractLayer.style.webkitBackdropFilter = "none";
+        try { refractLayer.style.removeProperty("mask-image"); refractLayer.style.removeProperty("-webkit-mask-image"); } catch (e) { }
+        frostCanvas.style.opacity = "0.22"; sceneCanvas.style.opacity = "0";
+      }
       return;
     }
+    try { refractLayer.style.removeProperty("mask-image"); refractLayer.style.removeProperty("-webkit-mask-image"); } catch (e) { }
     refractLayer.style.opacity = "1";
     var bf = "none";
     if (hasSvgRefract && dispReady && curBlur > 0 && rf.active) {
@@ -751,11 +795,14 @@ function zuFrostRinkCreateLayer(opts) {
     sceneCanvas.style.opacity = "1";
   }
 
-  /* Render exact nJe frame at arbitrary freezeP (0..1) and thawP (0..1) from origin */
-  function renderFrame(freezeP, thawP, origin) {
+  /* Render exact nJe frame at arbitrary freezeP (0..1) and thawP (0..1) from origin,
+   * plus optional ambient fxState: { clockSec, aurora, wipeP, hoverPt } */
+  function renderFrame(freezeP, thawP, origin, fxState) {
     curFreezeP = clamp(freezeP !== undefined ? freezeP : 1, 0, 1);
     curThawP = clamp(thawP !== undefined ? thawP : 0, 0, 1);
     curThawOrigin = origin || { x: width * 0.5, y: height * 0.4 };
+    var fx = fxState && typeof fxState === "object" ? fxState : null;
+    if (fx && fx.hoverPt !== undefined) curHoverPt = fx.hoverPt;
     applyVisualState();
     var ctx = null;
     try { ctx = frostCanvas.getContext("2d"); } catch (e) { }
@@ -769,9 +816,94 @@ function zuFrostRinkCreateLayer(opts) {
       if (typeof ctx.fill === "function") ctx.fill();
       return;
     }
+    function drawAmbientOverlays() {
+      var clockSec = fx && typeof fx.clockSec === "number" ? fx.clockSec : 0;
+      var aurora = fx && typeof fx.aurora === "number" ? clamp(fx.aurora, 0, 1) : 0;
+      var wipeP = fx && typeof fx.wipeP === "number" ? clamp(fx.wipeP, 0, 1) : 0;
+      var pStep2 = curPixelScale === 1 ? 1.5 : 2;
+      if (aurora > 0.01 && curFreezeP > 0.5 && curThawP <= 0.01) {
+        ctx.save();
+        roundRectPath(ctx, 0, 0, width, height, borderRadius, curCornerExp);
+        if (typeof ctx.clip === "function") ctx.clip();
+        var stepX = 16, bandH = Math.min(38, Math.max(20, height * 0.38));
+        for (var ax = 0; ax < width; ax += stepX) {
+          var wave = Math.sin(ax * 0.02 + clockSec * 0.85) * 0.5 + 0.5;
+          var wave2 = Math.cos(ax * 0.014 - clockSec * 0.6) * 0.5 + 0.5;
+          var colA = (0.04 + 0.14 * wave * wave2) * aurora * curFreezeP;
+          var rr = Math.round(lerp(56, 148, wave2)), gg = Math.round(lerp(228, 174, wave)), bb = Math.round(lerp(212, 250, wave));
+          var hTop = Math.round((bandH * (0.48 + 0.52 * wave)) / pStep2) * pStep2;
+          var b1 = Math.round(hTop * 0.35), b2 = Math.round(hTop * 0.68);
+          ctx.fillStyle = "rgba(" + rr + "," + gg + "," + bb + "," + (colA * 0.45).toFixed(3) + ")";
+          ctx.fillRect(ax, 0, stepX, b1);
+          ctx.fillStyle = "rgba(" + rr + "," + gg + "," + bb + "," + colA.toFixed(3) + ")";
+          ctx.fillRect(ax, b1, stepX, Math.max(1, b2 - b1));
+          ctx.fillStyle = "rgba(" + rr + "," + gg + "," + bb + "," + (colA * 0.35).toFixed(3) + ")";
+          ctx.fillRect(ax, b2, stepX, Math.max(1, hTop - b2));
+        }
+        ctx.restore();
+      }
+      if (curDimmed && curHoverPt && typeof ctx.save === "function") {
+        ctx.save();
+        roundRectPath(ctx, 0, 0, width, height, borderRadius, curCornerExp);
+        if (typeof ctx.clip === "function") ctx.clip();
+        if (typeof ctx.createRadialGradient === "function") {
+          var rad = Math.min(82, Math.max(46, Math.min(width, height) * 0.72));
+          var holeG = ctx.createRadialGradient(curHoverPt.x, curHoverPt.y, rad * 0.16, curHoverPt.x, curHoverPt.y, rad);
+          holeG.addColorStop(0, "rgba(0,0,0,0.92)");
+          holeG.addColorStop(0.62, "rgba(0,0,0,0.52)");
+          holeG.addColorStop(1, "rgba(0,0,0,0)");
+          ctx.globalCompositeOperation = "destination-out";
+          ctx.fillStyle = holeG;
+          ctx.fillRect(curHoverPt.x - rad, curHoverPt.y - rad, rad * 2, rad * 2);
+        }
+        ctx.globalCompositeOperation = "source-over";
+        var spDecay = clamp((fx && typeof fx.dt === "number" ? fx.dt : 0.016) * 2.2, 0.005, 0.18);
+        for (var si = curSparkles.length - 1; si >= 0; si--) {
+          var sp = curSparkles[si];
+          sp.life -= spDecay;
+          if (sp.life <= 0) { curSparkles.splice(si, 1); continue; }
+          ctx.fillStyle = curDark ? "rgba(218,246,255," + clamp(sp.life * 0.7, 0, 0.7).toFixed(2) + ")" : "rgba(255,255,255," + clamp(sp.life * 0.85, 0, 0.85).toFixed(2) + ")";
+          ctx.fillRect(Math.round(sp.x), Math.round(sp.y - (1 - sp.life) * 8), sp.sz, sp.sz);
+        }
+        ctx.restore();
+      }
+      if (curFreezeP < 0.99 && !curReduceMotion) {
+        if (!preludeFlakes) preludeFlakes = ensurePreludeFlakes(width, height, seed);
+        ctx.save();
+        roundRectPath(ctx, 0, 0, width, height, borderRadius, curCornerExp);
+        if (typeof ctx.clip === "function") ctx.clip();
+        var fFade = clamp(curFreezeP / 0.15, 0, 1) * (1 - smooth(0.84, 0.99, curFreezeP));
+        ctx.fillStyle = curDark ? "rgba(220,244,255," + (0.65 * fFade).toFixed(2) + ")" : "rgba(255,255,255," + (0.8 * fFade).toFixed(2) + ")";
+        for (var fi = 0; fi < preludeFlakes.length; fi++) {
+          var fl = preludeFlakes[fi];
+          var fx2 = ((fl.x + fl.vx * clockSec + Math.sin(clockSec * 1.9 + fl.ph) * 8) % width + width) % width;
+          var fy2 = ((fl.y + fl.vy * clockSec) % height + height) % height;
+          ctx.fillRect(Math.round(fx2), Math.round(fy2), fl.sz, fl.sz);
+        }
+        ctx.restore();
+      }
+      if (wipeP > 0.005 && wipeP < 0.995) {
+        ctx.save();
+        roundRectPath(ctx, 0, 0, width, height, borderRadius, curCornerExp);
+        if (typeof ctx.clip === "function") ctx.clip();
+        var wX = lerp(-width * 0.24, width * 1.24, wipeP);
+        var rngW = makeRng((seed + Math.floor(wipeP * 97) * 31) >>> 0);
+        var cntW = clamp(Math.round((width * height) / 380), 28, 120);
+        var envW = Math.sin(wipeP * Math.PI);
+        for (var wi = 0; wi < cntW; wi++) {
+          var px = wX + (rngW() - 0.5) * width * 0.28;
+          var py = rngW() * height;
+          var sz = rngW() < 0.4 ? 3 : 2;
+          ctx.fillStyle = curDark ? "rgba(218,244,255," + clamp(envW * (0.35 + rngW() * 0.55), 0, 0.9).toFixed(2) + ")" : "rgba(255,255,255," + clamp(envW * (0.45 + rngW() * 0.5), 0, 0.95).toFixed(2) + ")";
+          ctx.fillRect(Math.round(px), Math.round(py), sz, sz);
+        }
+        ctx.restore();
+      }
+    }
     /* Fast path: fully frozen, not thawing */
     if (curFreezeP >= 0.998 && curThawP <= 0.001) {
       ctx.drawImage(B.full.canvas, 0, 0, width, height);
+      drawAmbientOverlays();
       return;
     }
     var n = B.work.ctx;
@@ -824,7 +956,7 @@ function zuFrostRinkCreateLayer(opts) {
       n.globalCompositeOperation = "source-over"; n.globalAlpha = clamp(curFreezeP / 0.45, 0, 1); n.drawImage(B.edgeGlow.canvas, 0, 0, width, height);
       n.globalAlpha = clamp((curFreezeP - 0.05) / 0.5, 0, 1); n.drawImage(B.bevel.canvas, 0, 0, width, height);
     }
-    var pStep = Math.max(1, Math.round(nHe(dpr) * dpr)), qSize = pStep / dpr;
+    var pStep = stepSizeFor(dpr), qSize = pStep / dpr;
     var cols = Math.ceil((width * dpr) / pStep), rows = Math.ceil((height * dpr) / pStep), mField = null;
     if (curThawP > 0.001) {
       mField = computeMeltField(curThawP, curThawOrigin.x, curThawOrigin.y, cols, rows, qSize);
@@ -847,6 +979,7 @@ function zuFrostRinkCreateLayer(opts) {
     n.restore();
     ctx.drawImage(B.work.canvas, 0, 0, width, height);
     if (mField) drawMeltRim(ctx, mField, curThawP, curFreezeP, cols, rows, pStep, qSize);
+    drawAmbientOverlays();
   }
 
   function update(rect, radii, settings, appearance, reduceMotion) {
@@ -854,8 +987,9 @@ function zuFrostRinkCreateLayer(opts) {
     var r = radii || { tl: 24, tr: 24, br: 24, bl: 24 };
     var dark = appearance === "dark", blur = clamp(Math.round(settings.blurPx), 0, 10);
     var alpha = clamp(Number(settings.frostOpacity) || 0.8, 0.35, 0.95);
+    var pxScale = settings.pixelScale === 1 ? 1 : 2;
     var prevBlur = curBlur;
-    curBlur = blur; curAlpha = alpha; curDark = dark; curReduceMotion = !!reduceMotion;
+    curBlur = blur; curAlpha = alpha; curPixelScale = pxScale; curDark = dark; curReduceMotion = !!reduceMotion;
     borderRadius = Math.max(0, Math.round(r.tl !== undefined && r.tl !== null ? r.tl : 24));
     var cs = typeof r.cornerShape === "string" ? r.cornerShape : "";
     curCornerExp = cornerExp(cs);
@@ -884,7 +1018,7 @@ function zuFrostRinkCreateLayer(opts) {
       buildDisplacementMap(w, h, borderRadius, curCornerExp, cachedCracks);
       lastFrostSig = "";
     }
-    var frostSig = [dark ? "d" : "l", alpha.toFixed(2), settings.frostCracks ? "1" : "0", curReduceMotion ? "rm" : "an", curCornerExp].join("|");
+    var frostSig = [dark ? "d" : "l", alpha.toFixed(2), pxScale, seed, settings.frostCracks ? "1" : "0", curReduceMotion ? "rm" : "an", curCornerExp].join("|");
     if (frostSig !== lastFrostSig) {
       lastFrostSig = frostSig;
       var tr = curReduceMotion ? "none" : "opacity 220ms cubic-bezier(.23,1,.32,1)";
@@ -900,10 +1034,37 @@ function zuFrostRinkCreateLayer(opts) {
     return { width: width, height: height, canvas: sceneCanvas, borderRadius: borderRadius, cornerExp: curCornerExp };
   }
 
-  function setFrozen(frozen) { curFrozen = !!frozen; curThawP = 0; if (!curFrozen) curDimmed = false; applyVisualState(); }
-  function setDimmed(dimmed) { var next = !!dimmed; if (curDimmed === next) return; curDimmed = next; applyVisualState(); }
+  function reseed(nextSeed) {
+    var s = Number(nextSeed);
+    if (!Number.isFinite(s)) return;
+    seed = (Math.floor(Math.abs(s)) || 1) >>> 0;
+    preludeFlakes = null;
+    if (width > 0 && height > 0) {
+      cachedCracks = genCracks(width, height, seed);
+      dispReady = false;
+      buildDisplacementMap(width, height, borderRadius, curCornerExp, cachedCracks);
+      lastFrostSig = "";
+    }
+  }
+  function setFrozen(frozen) { curFrozen = !!frozen; curThawP = 0; if (!curFrozen) { curDimmed = false; curHoverPt = null; curSparkles = []; } applyVisualState(); }
+  function setDimmed(dimmed, pt) {
+    var next = !!dimmed;
+    var nextPt = next && pt && typeof pt.x === "number" && typeof pt.y === "number" ? { x: pt.x, y: pt.y } : null;
+    var sameState = curDimmed === next;
+    curDimmed = next;
+    curHoverPt = nextPt;
+    if (!next) curSparkles = [];
+    if (!sameState || nextPt) applyVisualState();
+  }
+  function pushHoverPoint(pt) {
+    if (!curDimmed || !pt || typeof pt.x !== "number" || typeof pt.y !== "number") return;
+    curHoverPt = { x: pt.x, y: pt.y };
+    if (curSparkles.length < 18 && Math.random() < 0.65) {
+      curSparkles.push({ x: pt.x + (Math.random() - 0.5) * 14, y: pt.y + (Math.random() - 0.5) * 14, sz: Math.random() < 0.4 ? 2 : 1, life: 0.7 + Math.random() * 0.35 });
+    }
+  }
   function isDimmed() { return curDimmed; }
-  function dispose() { try { if (box.parentNode) box.parentNode.removeChild(box); } catch (e) { } if (res) res.add("canvases", -2); }
+  function dispose() { setFrozenAttr(false); try { if (box.parentNode) box.parentNode.removeChild(box); } catch (e) { } if (res) res.add("canvases", -2); }
 
-  return { update: update, renderFrame: renderFrame, setFrozen: setFrozen, setDimmed: setDimmed, isDimmed: isDimmed, dispose: dispose, element: box, canvas: sceneCanvas };
+  return { update: update, reseed: reseed, renderFrame: renderFrame, setFrozen: setFrozen, setDimmed: setDimmed, pushHoverPoint: pushHoverPoint, isDimmed: isDimmed, dispose: dispose, element: box, canvas: sceneCanvas };
 }

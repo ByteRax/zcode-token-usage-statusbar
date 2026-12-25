@@ -153,7 +153,7 @@ test("真桥栈：trial → hello/mount 过桥 → 真包首帧 → theme-ready 
   assert.equal(h.inst.api.debugOps().get(trial.operationId).stage, "done");
   doc = JSON.parse(JSON.stringify(h.deps.themeStore.get().doc));
   assert.deepEqual(doc.settings.snowtale, realSpec.defaults, "首次提交写入 schema defaults");
-  assert.equal(doc.lock.digest, trial.lockDigest);
+  assert.equal(doc.locks.snowtale.digest, trial.lockDigest);
   client.subs.forEach((fn) => fn());
   await pump(dom);
   assert.equal(layer.hasAttribute("hidden"), false, "转正揭示图层");
@@ -186,7 +186,7 @@ test("真桥栈：trial → hello/mount 过桥 → 真包首帧 → theme-ready 
   const save = requests.find((r) => r.action === "theme-apply");
   assert.ok(save, "草稿经 theme-apply 落盘（此前整条链没有任何调用方）");
   assert.equal(save.payload.expectedRevision, revBefore);
-  assert.equal(save.payload.candidate.activeThemeId, "snowtale");
+  assert.deepEqual([...save.payload.candidate.activeThemeIds], ["snowtale"]);
   assert.equal(save.payload.candidate.settings.snowtale.maxPileDepth, 40);
   assert.equal(save.payload.candidate.settings.snowtale.density, realSpec.defaults.density, "其余字段随草稿原样");
   const applied = await h.request(wc, Object.assign({ action: "theme-apply" }, save.payload));

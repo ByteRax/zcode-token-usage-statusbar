@@ -1,27 +1,46 @@
 "use strict";
-/* V2 theme contract (specs/theme-on-demand.md §6/§7/§8.5): pure validation and
- * document assembly; schemas are plain data shipped in signed theme packages. */
+/* V3 theme contract: pure validation, multi-theme coexistence (mode + slot),
+ * lossless v2->v3 upgrade, and document assembly; schemas are plain data shipped in theme packages. */
 const crypto = require("crypto");
 const { parseThemeJson } = require("./theme-json.cjs");
 var MAXR = 9007199254740990;
 var ID = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/, VER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/, HEX = /^[0-9a-f]{64}$/, MET = /^[a-z][A-Za-z0-9]{0,31}$/;
 var QUAL = ["adaptive", "balanced", "eco"];
-var DK = "schemaVersion revision activeThemeId lock previous runtime settings".split(" ");
+var DK2 = "schemaVersion revision activeThemeId lock previous runtime settings".split(" ");
+var DK = "schemaVersion revision activeThemeIds locks previousLocks runtime settings".split(" ");
 var LK = "schema themeId version hostApi catalogSequence catalogDigest packages digest".split(" ");
-var PK = ["id", "version", "rawSha256", "rawBytes"], CK = ["activeThemeId", "runtime", "settings"];
+var PK = ["id", "version", "rawSha256", "rawBytes"], CK = ["activeThemeIds", "runtime", "settings"];
 var SK = ["schema", "key", "fields", "defaults", "stats"], QK = ["quality"], RK = ["protocol", "expectedRevision"];
-/* 规格 §8.5：静态目录 Core 与主进程各一份，测试对账；bytes 由构建工具回填 */
-var CATALOG = [{ id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.5.11", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.5.11", "snowtale.schema@1.1.1"], bytes: { raw: 2072883, compressed: 443799 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.5", packages: ["frostrink@1.1.5", "frostrink.schema@1.0.2"], bytes: { raw: 296571, compressed: 68790 } }];
+/* 规格 §8.5：静态目录 Core 与主进程各一份，测试对账；bytes 由构建工具回填。
+ * mode: "overlay"（可并存）| "exclusive"（独占）；slot: 同槽位互斥（palette/composer/ambient/null）。 */
+var CATALOG = [{ id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, mode: "overlay", slot: null, version: "1.5.11", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.5.11", "snowtale.schema@1.1.1"], bytes: { raw: 2073056, compressed: 443771 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与冰球、冰钓、放风筝、花滑、冰壶、企鹅小动画", en: "Frosted composer idle overlay with pixel hockey, fishing, kites, skating, curling and penguins" }, hostApi: 1, mode: "overlay", slot: "composer", version: "1.2.0", packages: ["frostrink@1.2.0", "frostrink.schema@1.0.3"], bytes: { raw: 346049, compressed: 78266 } }, { id: "obsidian", name: { zh: "Obsidian · 黑曜棱镜", en: "Obsidian" }, blurb: { zh: "经典四套配色、悬停彩虹光边、边缘流光与波纹", en: "Four classic palettes, rainbow input rim, edge glow and chat wave ripples" }, hostApi: 1, mode: "overlay", slot: "palette", version: "1.0.0", packages: ["obsidian@1.0.0", "obsidian.schema@1.0.0"], bytes: { raw: 103303, compressed: 22662 } }];
 var IDS = new Set(CATALOG.map(t => t.id));
+var BY_ID = new Map(CATALOG.map(t => [t.id, t]));
 var obj = v => v !== null && typeof v === "object" && !Array.isArray(v), sv = v => typeof v === "string";
 var has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 var keys = Object.keys, ai = Array.isArray;
 var exact = (v, ks) => obj(v) && keys(v).length === ks.length && ks.every(k => has(v, k));
-var str = (v, re) => sv(v) && re.test(v), arrOk = (a, f) => ai(a) && a.length > 0 && a.every(f), evOk = v => sv(v) || Number.isSafeInteger(v); // 枚举取值：清一色字符串或清一色安全整数（真实设置含数值枚举，如 sleighIntervalMin）
+var str = (v, re) => sv(v) && re.test(v), arrOk = (a, f) => ai(a) && a.length > 0 && a.every(f), evOk = v => sv(v) || Number.isSafeInteger(v);
 var isId = v => str(v, ID) && !v.startsWith("builtin.");
 var revOk = v => Number.isSafeInteger(v) && v >= 0 && v <= MAXR, uniq = a => new Set(a).size === a.length;
 var runtimeOk = r => exact(r, QK) && QUAL.includes(r.quality);
 var settingsOk = s => obj(s) && keys(s).every(k => IDS.has(k) && obj(s[k]));
+function conflicts(a, b) {
+ if (a === b) return false;
+ var ma = BY_ID.get(a) || null, mb = BY_ID.get(b) || null;
+ if (!ma || !mb) return false;
+ if (ma.mode === "exclusive" || mb.mode === "exclusive") return true;
+ return !!(ma.slot && mb.slot && ma.slot === mb.slot);
+}
+function displacedBy(activeIds, themeId) {
+ if (!ai(activeIds) || !isId(themeId)) return [];
+ return activeIds.filter(id => id !== themeId && conflicts(id, themeId));
+}
+function activeSetOk(ids) {
+ if (!ai(ids) || !ids.every(isId) || !uniq(ids)) return false;
+ for (var i = 0; i < ids.length; i++) for (var j = i + 1; j < ids.length; j++) if (conflicts(ids[i], ids[j])) return false;
+ return true;
+}
 /* canonicalJson：键按 UTF-16 码元序、无空白、数组保序、仅安全整数；宽容模式供候选比较（有限小数可过） */
 function ser(v, s) {
  if (sv(v) || typeof v === "boolean" || v === null || typeof v === "number") { if (typeof v === "number" && s && !Number.isSafeInteger(v)) throw new TypeError("n"); return JSON.stringify(v); }
@@ -38,14 +57,36 @@ function validateLock(lock) {
   return ai(lock.packages) && lock.packages.length > 0 && lock.packages.every(p => exact(p, PK) && str(p.id, ID) && str(p.version, VER) && str(p.rawSha256, HEX) && Number.isSafeInteger(p.rawBytes) && p.rawBytes >= 1 && !seen.has(p.id) && seen.add(p.id) !== undefined) && lock.digest === lockDigest(lock);
  } catch (e) { return false; }
 }
-/* 规格 §6.2：精确键集与跨字段约束 */
-function validate(d) {
+/* 兼容读取 v2 文档（严格校验，仅用于 upgradeV2ToV3） */
+function validateV2(d) {
  try {
-  if (!exact(d, DK) || d.schemaVersion !== 2 || !revOk(d.revision) || d.activeThemeId !== "builtin.native" && !isId(d.activeThemeId)) return false;
+  if (!exact(d, DK2) || d.schemaVersion !== 2 || !revOk(d.revision) || d.activeThemeId !== "builtin.native" && !isId(d.activeThemeId)) return false;
   if (d.lock === null ? d.activeThemeId !== "builtin.native" : !validateLock(d.lock) || d.lock.themeId !== d.activeThemeId) return false;
   if (d.previous !== null && !validateLock(d.previous)) return false;
-  if (d.lock !== null && d.previous !== null && d.lock.digest === d.previous.digest) return false; return runtimeOk(d.runtime) && settingsOk(d.settings);
+  if (d.lock !== null && d.previous !== null && d.lock.digest === d.previous.digest) return false;
+  return runtimeOk(d.runtime) && settingsOk(d.settings);
  } catch (e) { return false; }
+}
+function validate(d) {
+ try {
+  if (!exact(d, DK) || d.schemaVersion !== 3 || !revOk(d.revision) || !activeSetOk(d.activeThemeIds)) return false;
+  if (!obj(d.locks) || !obj(d.previousLocks)) return false;
+  var lks = keys(d.locks);
+  if (lks.length !== d.activeThemeIds.length || !d.activeThemeIds.every(id => has(d.locks, id) && validateLock(d.locks[id]) && d.locks[id].themeId === id)) return false;
+  var pks = keys(d.previousLocks);
+  if (!pks.every(id => isId(id) && validateLock(d.previousLocks[id]) && d.previousLocks[id].themeId === id && (!has(d.locks, id) || d.locks[id].digest !== d.previousLocks[id].digest))) return false;
+  return runtimeOk(d.runtime) && settingsOk(d.settings);
+ } catch (e) { return false; }
+}
+function upgradeV2ToV3(v2) {
+ try {
+  if (!validateV2(v2) || v2.revision >= MAXR) return null;
+  var activeThemeIds = v2.lock ? [v2.lock.themeId] : [];
+  var locks = {}; if (v2.lock) locks[v2.lock.themeId] = JSON.parse(JSON.stringify(v2.lock));
+  var previousLocks = {}; if (v2.previous) previousLocks[v2.previous.themeId] = JSON.parse(JSON.stringify(v2.previous));
+  var next = { schemaVersion: 3, revision: v2.revision + 1, activeThemeIds, locks, previousLocks, runtime: JSON.parse(JSON.stringify(v2.runtime)), settings: JSON.parse(JSON.stringify(v2.settings)) };
+  return validate(next) ? next : null;
+ } catch (e) { return null; }
 }
 /* 规格 §7：设置结构描述形状（legacy 只允许出现在 density 上）与数据驱动取值校验 */
 function ruleOk(key, r) {
@@ -73,14 +114,6 @@ function validateSchemaAsset(s) {
  } catch (e) { return false; }
 }
 var validateSettings = (s, v) => { try { return validateSchemaAsset(s) && valsOk(s.fields, v); } catch (e) { return false; } };
-/* 设置结构迁移（SnowFX 4.1，schema 1.0.0→1.1.0）：31 键 → 33 键，仅新增 aiWeatherEnabled／pointerWindEnabled
- * （boolean，默认 false，工作包裁决）。迁移以「当前安装的 schema 包」为唯一权威、按声明的迁移表数据驱动，
- * 不执行下载内容（§11）：
- *  - 正向（schema 比 存盘值 新）：存盘键集必须是「schema 键集 − 声明新增键」的精确旧代键集，未知键或非法值一律
- *    判 corrupt（不静默吞掉、不改写），缺的键只补 schema.defaults 的缺省值，补完再过一次精确校验；
- *  - 逆向（存盘值 比 schema 新，回滚到旧版包）：仅当多出的键全部是声明新增键且取值等于缺省时剥掉（明确逆迁移）；
- *    带非缺省新键的存盘值原样保留（changed:false + incompatible，由旧包挂载显式报错，不静默改写）；
- *  - 与 schema 同代（精确校验通过）原样返回（重复迁移幂等）。 */
 var SETTINGS_MIGRATIONS = { snowtale: { add: { aiWeatherEnabled: false, pointerWindEnabled: false } } };
 function migrateSettings(s, v) {
  try {
@@ -106,64 +139,87 @@ function migrateSettings(s, v) {
  } catch (e) { return { ok: false, error: "corrupt_config" }; }
 }
 var revReq = (q, ks) => exact(q, ks) && q.protocol === 1 && revOk(q.expectedRevision);
-/* 请求结构校验（语义校验在 applyDoc／commitDoc：它们才看得到当前文档） */
 function validateApply(q) {
  try {
   if (!revReq(q, RK.concat(["candidate"]))) return false;
   var c = q.candidate;
-  if (!exact(c, CK) || c.activeThemeId !== "builtin.native" && !isId(c.activeThemeId)) return false; return runtimeOk(c.runtime) && settingsOk(c.settings);
+  if (!exact(c, CK) || !activeSetOk(c.activeThemeIds)) return false;
+  return runtimeOk(c.runtime) && settingsOk(c.settings);
  } catch (e) { return false; }
 }
-/* commit 可带 settings：文档尚无该主题设置时写入（首装落 schema defaults，勘误 2026-12-17） */
 var CK2 = RK.concat(["themeId", "lock", "settings"]);
 var validateCommit = q => { try { return (revReq(q, RK.concat(["themeId", "lock"])) || revReq(q, CK2) && obj(q.settings)) && isId(q.themeId) && validateLock(q.lock); } catch (e) { return false; } };
-var validateRollback = q => { try { return revReq(q, RK); } catch (e) { return false; } };
-/* 卸载事务（Theme Engine 3.1 R04）：previous 指向被删除的主题时清空——回滚对一把锁文件已不在的 previous 只会 integrity_failed */
+var validateRollback = q => { try { return revReq(q, RK) || (revReq(q, RK.concat(["themeId"])) && isId(q.themeId)); } catch (e) { return false; } };
 var validatePrune = q => { try { return revReq(q, RK.concat(["themeId"])) && isId(q.themeId); } catch (e) { return false; } };
-/* 规格 §6.3：apply 只改 runtime／settings 或切回默认；settings 变化的键必须有 schema 并按它校验 */
-var base = (doc, id) => ({ schemaVersion: 2, revision: doc.revision, activeThemeId: id, lock: doc.lock, previous: doc.previous, runtime: doc.runtime, settings: doc.settings });
+var cloneObj = o => Object.assign({}, o);
+var base = doc => ({ schemaVersion: 3, revision: doc.revision, activeThemeIds: keys(doc.locks).sort(), locks: cloneObj(doc.locks), previousLocks: cloneObj(doc.previousLocks), runtime: doc.runtime, settings: doc.settings });
+/* apply 只改 runtime／settings 或保留当前活动集的子集（停用指定主题）；不能无锁新增主题 */
 function applyDoc(doc, q, schemas) {
  try {
   if (!validate(doc) || !validateApply(q)) return null;
   var c = q.candidate;
-  if (c.activeThemeId !== doc.activeThemeId && c.activeThemeId !== "builtin.native") return null;
-  var next = base(doc, c.activeThemeId); next.runtime = c.runtime; next.settings = c.settings;
-  if (c.activeThemeId === "builtin.native" && doc.activeThemeId !== "builtin.native") { next.previous = doc.lock; next.lock = null; }
+  if (!c.activeThemeIds.every(id => has(doc.locks, id))) return null;
+  var keep = new Set(c.activeThemeIds);
+  var next = base(doc); next.runtime = c.runtime; next.settings = c.settings;
+  for (const id of keys(doc.locks)) {
+   if (!keep.has(id)) {
+    next.previousLocks[id] = doc.locks[id];
+    delete next.locks[id];
+   }
+  }
+  next.activeThemeIds = keys(next.locks).sort();
   if (!keys(c.settings).every(k => { var b = has(doc.settings, k) ? doc.settings[k] : undefined; return b !== undefined && ser(b, false) === ser(c.settings[k], false) || validateSettings(obj(schemas) ? schemas[k] : null, c.settings[k]); })) return null;
   return validate(next) ? next : null;
  } catch (e) { return null; }
 }
-/* 规格 §6.3：commit 用当前文档的 runtime／settings 组装；previous＝旧 lock，与新锁同摘要则清空（同摘要无锁可回滚，validate 会拒） */
+/* commit 按 themeId 落锁，并自动停用与该主题冲突（exclusive 或同 slot）的已启用主题；仅更新 themeId 自己的 previousLocks */
 function commitDoc(doc, themeId, lock, settings) {
  try {
-  if (!validate(doc) || !isId(themeId) || !validateLock(lock)) return null;
-  var next = base(doc, themeId); next.lock = lock; next.previous = doc.lock !== null && doc.lock.digest !== lock.digest ? doc.lock : doc.previous;
-  if (next.previous !== null && next.previous.digest === lock.digest) next.previous = null;
+  if (!validate(doc) || !isId(themeId) || !validateLock(lock) || lock.themeId !== themeId) return null;
+  var next = base(doc);
+  var prevCur = has(doc.locks, themeId) ? doc.locks[themeId] : null;
+  for (const d of displacedBy(keys(next.locks), themeId)) delete next.locks[d];
+  next.locks[themeId] = lock;
+  if (prevCur !== null && prevCur.digest !== lock.digest) next.previousLocks[themeId] = prevCur;
+  if (has(next.previousLocks, themeId) && next.previousLocks[themeId].digest === lock.digest) delete next.previousLocks[themeId];
+  next.activeThemeIds = keys(next.locks).sort();
   if (obj(settings) && !has(doc.settings, themeId)) { next.settings = Object.assign({}, doc.settings); next.settings[themeId] = settings; }
   if (!revOk(next.revision) || next.revision >= MAXR) return null;
   next.revision++;
   return validate(next) ? next : null;
  } catch (e) { return null; }
 }
-/* 卸载事务：previous 属于 themeId 才清空（revision 由 store 递增）；不是该主题或没有 previous 返回 null（不改文档） */
 function prunePreviousDoc(doc, themeId) {
  try {
- if (!validate(doc) || !isId(themeId) || doc.previous === null || doc.previous.themeId !== themeId) return null;
- var next = base(doc, doc.activeThemeId); next.previous = null;
- return validate(next) ? next : null;
- } catch (e) { return null; }
-}
-/* 规格 §6.3：previous ↔ lock 互换；无 previous 返回 null（调用方回 no_previous） */
-function rollbackDoc(doc) {
- try {
-  if (!validate(doc) || doc.previous === null) return null;
-  var next = base(doc, doc.previous.themeId); next.lock = doc.previous; next.previous = doc.lock;
+  if (!validate(doc) || !isId(themeId) || !has(doc.previousLocks, themeId)) return null;
+  var next = base(doc); delete next.previousLocks[themeId];
   return validate(next) ? next : null;
  } catch (e) { return null; }
 }
-var defaults = () => ({ schemaVersion: 2, revision: 0, activeThemeId: "builtin.native", lock: null, previous: null, runtime: { quality: "adaptive" }, settings: {} });
+function rollbackDoc(doc, themeId) {
+ try {
+  if (!validate(doc)) return null;
+  var pks = keys(doc.previousLocks).sort();
+  if (!pks.length) return null;
+  var id = themeId;
+  if (id === undefined) {
+   var act = doc.activeThemeIds;
+   id = act.length === 1 && has(doc.previousLocks, act[0]) ? act[0] : (pks.length === 1 ? pks[0] : pks[0]);
+  }
+  if (!isId(id) || !has(doc.previousLocks, id)) return null;
+  var prev = doc.previousLocks[id], cur = has(doc.locks, id) ? doc.locks[id] : null;
+  var next = base(doc);
+  for (const d of displacedBy(keys(next.locks), id)) delete next.locks[d];
+  next.locks[id] = prev;
+  if (cur !== null && cur.digest !== prev.digest) next.previousLocks[id] = cur;
+  else delete next.previousLocks[id];
+  next.activeThemeIds = keys(next.locks).sort();
+  return validate(next) ? next : null;
+ } catch (e) { return null; }
+}
+var defaults = () => ({ schemaVersion: 3, revision: 0, activeThemeIds: [], locks: {}, previousLocks: {}, runtime: { quality: "adaptive" }, settings: {} });
 var catalog = () => JSON.parse(JSON.stringify(CATALOG));
 function zuThemeContract() {
- return { schemaVersion: 2, catalog, defaults, validate, validateLock, validateSchemaAsset, validateSettings, migrateSettings, validateApply, validateCommit, validateRollback, validatePrune, canonicalJson, lockDigest, applyDoc, commitDoc, rollbackDoc, prunePreviousDoc };
+ return { schemaVersion: 3, catalog, defaults, validate, validateV2, upgradeV2ToV3, conflicts, displacedBy, validateLock, validateSchemaAsset, validateSettings, migrateSettings, validateApply, validateCommit, validateRollback, validatePrune, canonicalJson, lockDigest, applyDoc, commitDoc, rollbackDoc, prunePreviousDoc };
 }
 module.exports = { zuThemeContract, parseThemeJson };

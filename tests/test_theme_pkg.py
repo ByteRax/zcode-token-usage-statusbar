@@ -373,12 +373,12 @@ class TestBuildCommand(unittest.TestCase):
         self.assertEqual(code, 0, out + err)
         bmap = json.loads((self.out / "build-map.json").read_text(encoding="utf-8"))
         ids = {p["id"] for p in bmap["packages"]}
-        self.assertEqual(ids, {"pixi", "fx", "snowtale", "snowtale.schema", "frostrink", "frostrink.schema", "fixture.rain"})
+        self.assertEqual(ids, {"pixi", "fx", "snowtale", "snowtale.schema", "frostrink", "frostrink.schema", "obsidian", "obsidian.schema", "fixture.rain"})
         self.assertEqual(bmap["skipped"], [])
-        self.assertEqual([t["id"] for t in bmap["themes"]], ["frostrink", "snowtale"])
+        self.assertEqual([t["id"] for t in bmap["themes"]], ["frostrink", "obsidian", "snowtale"])
         snow = [p for p in bmap["packages"] if p["id"] == "snowtale"][0]
         frost = [p for p in bmap["packages"] if p["id"] == "frostrink"][0]
-        self.assertEqual(frost["deps"], ["frostrink.schema@1.0.2"], "frostrink 纯 Canvas2D，零 pixi/fx 依赖")
+        self.assertEqual(frost["deps"], ["frostrink.schema@1.0.3"], "frostrink 纯 Canvas2D，零 pixi/fx 依赖")
         # 宿主几何网关是包内普通分片：按文件名序就位，不再从 overlay 另行前置（Core 不调用它）
         self.assertEqual(snow["files"][0], "src/overlay/05-theme-external.js", "共享的外部冲突探测前置")
         self.assertEqual(snow["files"][1:], sorted(snow["files"][1:]))
@@ -399,7 +399,7 @@ class TestBuildCommand(unittest.TestCase):
         blob = json.dumps(bmap)
         self.assertNotIn(str(ROOT), blob)
         # 每包体积打印
-        for pid in ("pixi", "fx", "snowtale", "snowtale.schema", "frostrink", "frostrink.schema", "fixture.rain"):
+        for pid in ("pixi", "fx", "snowtale", "snowtale.schema", "frostrink", "frostrink.schema", "obsidian", "obsidian.schema", "fixture.rain"):
             self.assertRegex(out, r"%s@\S+ raw=" % re.escape(pid))
 
     def test_missing_snowtale_sources_are_skipped_with_notice(self):
@@ -411,7 +411,8 @@ class TestBuildCommand(unittest.TestCase):
         self.assertEqual({p["id"] for p in bmap["packages"]}, {"pixi", "fx"})
         self.assertEqual({s["id"] for s in bmap["skipped"]},
                          {"snowtale", "snowtale.schema", "theme:snowtale",
-                          "frostrink", "frostrink.schema", "theme:frostrink", "fixture.rain"})
+                          "frostrink", "frostrink.schema", "theme:frostrink",
+                          "obsidian", "obsidian.schema", "theme:obsidian", "fixture.rain"})
         self.assertEqual(bmap["themes"], [])
         self.assertRegex(out + err, r"SKIP snowtale@\d+\.\d+\.\d+")   # 版本随 PACKAGES 走，钉行为不钉代际
         self.assertEqual(len(list((cer.dist / "objects").iterdir())), 2, "被跳过的包不落对象文件")

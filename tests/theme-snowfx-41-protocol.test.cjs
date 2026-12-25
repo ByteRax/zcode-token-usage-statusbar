@@ -18,8 +18,9 @@ const pack = require("./helpers/theme-pack-load.cjs");
 const CTX_FILES = ["05-theme-client.js", "05-theme-stats.js", "05-theme-session.js"];
 
 function docV2(overrides) {
-  return Object.assign({ schemaVersion: 2, revision: 1, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.3.0", digest: "d1" }, previous: null,
-    runtime: { quality: "adaptive" }, settings: {} }, overrides);
+  const base = { schemaVersion: 3, revision: 1, activeThemeIds: ["snowtale"], locks: { snowtale: { themeId: "snowtale", version: "1.3.0", digest: "d1" } }, previousLocks: {},
+    runtime: { quality: "adaptive" }, settings: {} };
+  return Object.assign(base, overrides);
 }
 
 function clientStub(doc) {
