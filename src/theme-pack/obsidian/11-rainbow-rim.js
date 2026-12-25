@@ -91,7 +91,7 @@ function zuObsidianCreateRimController(opts) {
   var doc = opts.doc, win = opts.win;
   var onHover = typeof opts.onHover === "function" ? opts.onHover : function () { };
   var canvas = null, hostEl = null, targetShell = null, lastRect = null, lastRadii = null;
-  var ptrX = -9999, ptrY = -9999, hoverAlpha = 0, targetAlpha = 0, wasActive = false;
+  var ptrX = -9999, ptrY = -9999, smoothX = -9999, smoothY = -9999, velBoost = 0, hoverAlpha = 0, targetAlpha = 0, wasActive = false;
   var paletteId = "obsidian", accent = "follow", ambient = 0.75, yieldScale = 1.0, enabled = true, paused = false;
   var frames = 0, mounted = false, phase = 0;
 
@@ -137,7 +137,8 @@ function zuObsidianCreateRimController(opts) {
     targetShell = comp.shell;
     lastRect = comp.rect;
     lastRadii = comp.radii;
-    var parentRect = hostEl.getBoundingClientRect ? hostEl.getBoundingClientRect() : comp.rect;
+    var refEl = (cv.offsetParent && typeof cv.offsetParent.getBoundingClientRect === "function") ? cv.offsetParent : hostEl;
+    var parentRect = refEl.getBoundingClientRect ? refEl.getBoundingClientRect() : comp.rect;
     var pad = 4;
     var left = comp.rect.x - parentRect.x - pad;
     var top = comp.rect.y - parentRect.y - pad;
@@ -152,6 +153,8 @@ function zuObsidianCreateRimController(opts) {
       cv.style.display = "";
       cv.style.left = left + "px";
       cv.style.top = top + "px";
+      cv.style.right = "auto";
+      cv.style.bottom = "auto";
       cv.style.width = w + "px";
       cv.style.height = h + "px";
     }
@@ -167,15 +170,20 @@ function zuObsidianCreateRimController(opts) {
   }
 
   function updatePointer(clientX, clientY) {
+    if (ptrX > -5000 && ptrY > -5000) {
+      var spd = Math.hypot(clientX - ptrX, clientY - ptrY);
+      if (spd > 1) velBoost = Math.min(1, velBoost + Math.min(0.45, spd / 95));
+    }
     ptrX = clientX;
     ptrY = clientY;
+    if (smoothX < -5000) { smoothX = clientX; smoothY = clientY; }
     if (!enabled || paused || !lastRect) { targetAlpha = 0; return false; }
     var dx = ptrX < lastRect.x ? lastRect.x - ptrX : (ptrX > lastRect.x + lastRect.width ? ptrX - (lastRect.x + lastRect.width) : 0);
     var dy = ptrY < lastRect.y ? lastRect.y - ptrY : (ptrY > lastRect.y + lastRect.height ? ptrY - (lastRect.y + lastRect.height) : 0);
     var dist = Math.hypot(dx, dy);
     var inside = dist === 0;
-    var range = 160;
-    var nextAlpha = inside ? 1 : (dist < range ? Math.max(0, 1 - dist / range) * 0.78 : 0);
+    var range = 240;
+    var nextAlpha = inside ? 1 : (dist < range ? Math.max(0, 1 - dist / range) * 0.85 : 0);
     targetAlpha = nextAlpha;
     if (inside && !wasActive) { wasActive = true; onHover(); }
     else if (dist > 28) wasActive = false;
@@ -185,6 +193,9 @@ function zuObsidianCreateRimController(opts) {
   function clearPointer() {
     ptrX = -9999;
     ptrY = -9999;
+    smoothX = -9999;
+    smoothY = -9999;
+    velBoost = 0;
     targetAlpha = 0;
     wasActive = false;
   }
@@ -204,6 +215,12 @@ function zuObsidianCreateRimController(opts) {
     var step = Math.min(1, Math.max(0.12, safeDt * 12));
     hoverAlpha += (targetAlpha - hoverAlpha) * step;
     if (Math.abs(targetAlpha - hoverAlpha) < 0.008) hoverAlpha = targetAlpha;
+    if (smoothX > -5000 && ptrX > -5000) {
+      var pStep = Math.min(1, Math.max(0.14, safeDt * 15));
+      smoothX += (ptrX - smoothX) * pStep;
+      smoothY += (ptrY - smoothY) * pStep;
+    }
+    velBoost = Math.max(0, velBoost - safeDt * 2.2);
 
     var ctx = null;
     try { ctx = canvas.getContext("2d"); } catch (e) { }
@@ -243,11 +260,11 @@ function zuObsidianCreateRimController(opts) {
     }
     if (hoverAlpha <= 0.008) return false;
 
-    var lx = ptrX - lastRect.x + pad;
-    var ly = ptrY - lastRect.y + pad;
-    var radius = Math.max(200, Math.min(265, Math.max(rw, rh) * 0.34));
+    var lx = (smoothX > -5000 ? smoothX : ptrX) - lastRect.x + pad;
+    var ly = (smoothY > -5000 ? smoothY : ptrY) - lastRect.y + pad;
+    var radius = Math.max(200, Math.min(265, Math.max(rw, rh) * 0.34)) + velBoost * 34;
     var haloR = radius * 1.18;
-    var activeA = hoverAlpha * effA * (dark ? 0.96 : 0.88);
+    var activeA = Math.min(1, hoverAlpha * effA * ((dark ? 0.96 : 0.88) + velBoost * 0.16));
 
     /* 2) Clipped subtle radial inner glass sheen */
     if (typeof ctx.save === "function" && typeof ctx.clip === "function" && typeof ctx.fillRect === "function") {
@@ -272,7 +289,7 @@ function zuObsidianCreateRimController(opts) {
       ctx.restore();
     }
 
-    /* 3) Tight outer spectral bloom (4.2px @ 0.42 alpha, matching crystal prism softness) */
+    /* 3) Tight outer spectral bloom (4.2px @ 0.40 alpha) */
     ctx.save();
     zuObsidianTraceSuperellipseRect(ctx, pad + 0.5, pad + 0.5, rw - 1, rh - 1, lastRadii);
     var haloGrad = fillSpectralStops(ctx.createRadialGradient(lx, ly, 0, lx, ly, haloR), stops);
@@ -281,13 +298,53 @@ function zuObsidianCreateRimController(opts) {
     ctx.strokeStyle = haloGrad;
     ctx.stroke();
 
-    /* 4) Razor-sharp primary spectral edge (1.35px dark / 1.45px light) */
+    /* 4) Dual-pass crisp spectral edge (1.85px soft underlay + 1.15px razor-sharp core) */
     var sharpGrad = fillSpectralStops(ctx.createRadialGradient(lx, ly, 0, lx, ly, radius), stops);
+    ctx.globalAlpha = activeA * 0.62;
+    ctx.lineWidth = dark ? 1.85 : 1.95;
+    ctx.strokeStyle = sharpGrad;
+    ctx.stroke();
     ctx.globalAlpha = activeA;
-    ctx.lineWidth = dark ? 1.35 : 1.45;
+    ctx.lineWidth = dark ? 1.15 : 1.25;
     ctx.strokeStyle = sharpGrad;
     ctx.stroke();
     ctx.restore();
+
+    /* 5) Masked mirror specular highlight + 3 async prism glints */
+    if (typeof ctx.globalCompositeOperation === "string") {
+      ctx.save();
+      zuObsidianTraceSuperellipseRect(ctx, pad + 1.0, pad + 1.0, rw - 2, rh - 2, lastRadii);
+      var specG = ctx.createRadialGradient(lx, ly, 0, lx, ly, radius * 0.72);
+      specG.addColorStop(0, dark ? "rgba(255,255,255,0.68)" : "rgba(255,255,255,0.82)");
+      specG.addColorStop(0.5, dark ? "rgba(220,234,255,0.22)" : "rgba(219,234,254,0.32)");
+      specG.addColorStop(1, "rgba(255,255,255,0)");
+      ctx.globalAlpha = activeA * (dark ? 0.52 : 0.40);
+      ctx.lineWidth = 0.9;
+      ctx.strokeStyle = specG;
+      ctx.stroke();
+      if (typeof ctx.fillRect === "function") {
+        var glints = [
+          [0.18, 0, 1.35, 0.2],
+          [0.52, rh, 1.72, 1.9],
+          [0.84, 0, 1.18, 3.6]
+        ];
+        for (var gi = 0; gi < glints.length; gi++) {
+          var gp = glints[gi];
+          var tw = Math.sin(phase * gp[2] * 3.1 + gp[3]);
+          if (tw <= 0.15) continue;
+          var ga = Math.pow(tw, 6) * activeA * (dark ? 0.78 : 0.52);
+          var gx = pad + rw * gp[0], gy = pad + gp[1];
+          var gr = 7 + 5 * tw;
+          var gg = ctx.createRadialGradient(gx, gy, 0, gx, gy, gr);
+          gg.addColorStop(0, "rgba(255,255,255," + ga.toFixed(3) + ")");
+          gg.addColorStop(0.45, dark ? "rgba(148,197,255," + (ga * 0.45).toFixed(3) + ")" : "rgba(59,130,246," + (ga * 0.35).toFixed(3) + ")");
+          gg.addColorStop(1, "rgba(255,255,255,0)");
+          ctx.fillStyle = gg;
+          ctx.fillRect(gx - gr, gy - gr, gr * 2, gr * 2);
+        }
+      }
+      ctx.restore();
+    }
     frames++;
     return true;
   }
@@ -323,8 +380,21 @@ function zuObsidianCreateRimController(opts) {
     mounted = false;
   }
 
+  function checkBoundsChanged() {
+    if (!targetShell || !lastRect) return false;
+    if (targetShell.isConnected === false) return true;
+    if (typeof targetShell.getBoundingClientRect !== "function") return false;
+    var b = targetShell.getBoundingClientRect();
+    if (!b || b.width <= 0 || b.height <= 0) return false;
+    return Math.abs(b.width - lastRect.width) > 0.5 ||
+      Math.abs(b.height - lastRect.height) > 0.5 ||
+      Math.abs(b.left - lastRect.x) > 0.5 ||
+      Math.abs(b.top - lastRect.y) > 0.5;
+  }
+
   return {
     syncGeometry: syncGeometry,
+    checkBoundsChanged: checkBoundsChanged,
     updatePointer: updatePointer,
     clearPointer: clearPointer,
     draw: draw,

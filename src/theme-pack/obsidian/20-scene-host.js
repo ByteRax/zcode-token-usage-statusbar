@@ -33,8 +33,9 @@ function zuObsidianCreateInstance(boot) {
   var rimCtrl = null, horizonCtrl = null, rippleCtrl = null;
   var rafId = null, syncTimer = null, lastTs = 0, framesDrawn = 0;
   var activePalette = "obsidian", lastAppearance = "dark", lastIsHome = true, lastReduceMotion = false;
-  var lastFrameEl = null, lastFrameRect = null, listenersBound = false;
-  var ro = null, mo = null;
+  var blurPaused = false, lastHorizonMs = 0, lastRippleMs = 0, lastAiPhase = "idle";
+  var lastFrameEl = null, lastFrameRect = null, lastCompRect = null, observedComp = null, observedFrame = null, listenersBound = false;
+  var ro = null, mo = null, wsMo = null, observedRoot = null, wsSyncTimer = null, submitKickTimer = null;
 
   function nowMs() {
     try { return typeof performance === "object" && performance && typeof performance.now === "function" ? performance.now() : Date.now(); }
@@ -107,8 +108,10 @@ function zuObsidianCreateInstance(boot) {
     return bgLayer;
   }
 
-  function configureControllers(paused) {
+  function configureControllers(paused, softPaused) {
     var effAmbient = lastReduceMotion ? Math.min(0.45, settings.ambientIntensity) : settings.ambientIntensity;
+    var frostYield = false;
+    try { frostYield = !!(document.documentElement && typeof document.documentElement.getAttribute === "function" && document.documentElement.getAttribute("data-zu-frostrink-frozen") === "1"); } catch (e) { }
     if (horizonCtrl) {
       horizonCtrl.configure({
         paletteId: activePalette,
@@ -117,6 +120,8 @@ function zuObsidianCreateInstance(boot) {
         isHome: lastIsHome,
         enabled: settings.enableHorizon,
         paused: paused,
+        softPaused: !!softPaused,
+        frostTint: frostYield,
         ai: env.ai
       });
     }
@@ -128,12 +133,12 @@ function zuObsidianCreateInstance(boot) {
         isHome: lastIsHome,
         density: settings.rippleDensity,
         enabled: settings.enableRipple,
-        paused: paused
+        paused: paused,
+        softPaused: !!softPaused,
+        frostTint: frostYield
       });
     }
     if (rimCtrl) {
-      var frostYield = false;
-      try { frostYield = !!(document.documentElement && typeof document.documentElement.getAttribute === "function" && document.documentElement.getAttribute("data-zu-frostrink-frozen") === "1"); } catch (e) { }
       rimCtrl.configure({
         paletteId: activePalette,
         accent: settings.accent,
@@ -143,6 +148,30 @@ function zuObsidianCreateInstance(boot) {
         yieldScale: frostYield ? 0.55 : 1.0
       });
     }
+  }
+
+  function measureCalmZones(frame, frameRect, compRect) {
+    if (!lastIsHome || !frame || !frameRect || typeof frame.querySelectorAll !== "function") return [];
+    var zones = [];
+    var limitY = compRect ? compRect.y : frameRect.y + frameRect.height * 0.72;
+    try {
+      var nodes = frame.querySelectorAll("h1,h2,h3,p,span,div");
+      for (var i = 0; i < nodes.length && zones.length < 2; i++) {
+        var el = nodes[i];
+        if (!el || el.children && el.children.length > 0) continue;
+        var txt = el.textContent ? String(el.textContent).trim() : "";
+        if (txt.length < 3 || txt.length > 48) continue;
+        if (typeof el.closest === "function" && el.closest("button,[data-composer-layout],.zu-settings,.zu-theme-cfg")) continue;
+        var cs = typeof window.getComputedStyle === "function" ? window.getComputedStyle(el) : null;
+        var fs = cs ? parseFloat(cs.fontSize) : 0;
+        if (!Number.isFinite(fs) || fs < 20) continue;
+        var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+        if (!r || r.width < 80 || r.width > 920 || r.height < 20 || r.height > 120) continue;
+        if (r.bottom > limitY + 12 || r.top < frameRect.y) continue;
+        zones.push({ x: r.left - frameRect.x - 28, y: r.top - frameRect.y - 14, w: r.width + 56, h: r.height + 28 });
+      }
+    } catch (e) { }
+    return zones;
   }
 
   function syncScene(forceDraw) {
@@ -158,6 +187,7 @@ function zuObsidianCreateInstance(boot) {
 
     var ws = zuObsidianFindWorkspaceFrame(document, window);
     var comp = zuObsidianFindComposer(document, window);
+    lastCompRect = comp ? comp.rect : null;
     if (ws) {
       lastFrameRect = ws.rect;
       var layer = ensureBgLayer(ws.frame);
@@ -179,11 +209,50 @@ function zuObsidianCreateInstance(boot) {
         onHover: function () { recordStat("rimHovers"); }
       });
     }
-    configureControllers(paused);
+    configureControllers(paused, blurPaused);
+    if (rippleCtrl && typeof rippleCtrl.setCalmZones === "function") {
+      rippleCtrl.setCalmZones(ws ? measureCalmZones(ws.frame, ws.rect, lastCompRect) : []);
+    }
     rimCtrl.syncGeometry(comp);
+    if (ro && typeof ro.observe === "function") {
+      try {
+        if (ws && ws.frame !== observedFrame) {
+          if (observedFrame && typeof ro.unobserve === "function") ro.unobserve(observedFrame);
+          observedFrame = ws.frame;
+          if (observedFrame) ro.observe(observedFrame);
+        }
+        var nextComp = comp ? comp.shell : null;
+        if (nextComp !== observedComp) {
+          if (observedComp && typeof ro.unobserve === "function") ro.unobserve(observedComp);
+          observedComp = nextComp;
+          if (observedComp) ro.observe(observedComp);
+        }
+      } catch (e) { }
+    }
+    if (ws && ws.root !== observedRoot && typeof window.MutationObserver === "function") {
+      try {
+        if (wsMo) wsMo.disconnect();
+        observedRoot = ws.root;
+        if (observedRoot) {
+          wsMo = new window.MutationObserver(function () {
+            if (disposed || wsSyncTimer !== null) return;
+            var disconnected = (bgLayer && bgLayer.isConnected === false) ||
+              (observedFrame && observedFrame.isConnected === false) ||
+              (observedComp && observedComp.isConnected === false);
+            if (!disconnected) return;
+            wsSyncTimer = window.setTimeout(function () { wsSyncTimer = null; if (!disposed) syncScene(true); }, 180);
+          });
+          wsMo.observe(observedRoot, { childList: true, subtree: true });
+        }
+      } catch (e) { wsMo = null; }
+    }
 
-    var shouldLoop = !paused && !lastReduceMotion && (
-      settings.enableHorizon || settings.enableRipple || (rimCtrl && rimCtrl.needsFrame())
+    var horizonOff = horizonCtrl && typeof horizonCtrl.isOffloaded === "function" && horizonCtrl.isOffloaded();
+    var rippleOff = rippleCtrl && typeof rippleCtrl.isOffloaded === "function" && rippleCtrl.isOffloaded();
+    var shouldLoop = !paused && !blurPaused && !lastReduceMotion && (
+      (settings.enableHorizon && !horizonOff) ||
+      (settings.enableRipple && !rippleOff) ||
+      (rimCtrl && rimCtrl.needsFrame())
     );
     if (forceDraw || (!paused && !firstFrameSent)) {
       var drew = renderFrame(0.016, true);
@@ -201,9 +270,32 @@ function zuObsidianCreateInstance(boot) {
   function renderFrame(dt, force) {
     if (disposed) return false;
     var ok = false;
-    if (horizonCtrl && settings.enableHorizon) ok = horizonCtrl.draw(dt) || ok;
-    if (rippleCtrl && settings.enableRipple) ok = rippleCtrl.draw(dt) || ok;
-    if (rimCtrl && settings.enableRim) ok = rimCtrl.draw(dt, force) || ok;
+    var t = nowMs();
+    var aiPhase = env && env.ai ? env.ai.phase : "idle";
+    var horizonInterval = (aiPhase === "generating" || aiPhase === "tool") ? 42 : 33;
+    var horizonOffloaded = horizonCtrl && typeof horizonCtrl.isOffloaded === "function" && horizonCtrl.isOffloaded();
+    if (horizonCtrl && settings.enableHorizon && !horizonOffloaded && (force || t - lastHorizonMs >= horizonInterval)) {
+      var hDt = force || lastHorizonMs <= 0 ? dt : Math.min(0.08, Math.max(0.004, (t - lastHorizonMs) / 1000));
+      lastHorizonMs = t;
+      ok = horizonCtrl.draw(hDt) || ok;
+    }
+    var rippleOffloaded = rippleCtrl && typeof rippleCtrl.isOffloaded === "function" && rippleCtrl.isOffloaded();
+    if (rippleCtrl && settings.enableRipple && !rippleOffloaded) {
+      var rippleBusy = typeof rippleCtrl.isBusy === "function" && rippleCtrl.isBusy();
+      var rippleInterval = rippleBusy ? 0 : (lastIsHome ? 32 : 66);
+      if (force || t - lastRippleMs >= rippleInterval) {
+        var rDt = force || lastRippleMs <= 0 ? dt : Math.min(0.08, Math.max(0.004, (t - lastRippleMs) / 1000));
+        lastRippleMs = t;
+        ok = rippleCtrl.draw(rDt) || ok;
+      }
+    }
+    if (rimCtrl && settings.enableRim) {
+      if (typeof rimCtrl.checkBoundsChanged === "function" && rimCtrl.checkBoundsChanged()) {
+        var nextComp = zuObsidianFindComposer(document, window);
+        if (nextComp) { lastCompRect = nextComp.rect; rimCtrl.syncGeometry(nextComp); }
+      }
+      ok = rimCtrl.draw(dt, force) || ok;
+    }
     if (settings.enablePalette && !ok) ok = true;
     if (ok) framesDrawn++;
     return ok;
@@ -218,16 +310,18 @@ function zuObsidianCreateInstance(boot) {
   }
 
   function startLoop() {
-    if (disposed || rafId !== null || suspended || lastReduceMotion) return;
+    if (disposed || rafId !== null || suspended || blurPaused || lastReduceMotion) return;
     if (typeof window.requestAnimationFrame !== "function") return;
     lastTs = nowMs();
     res.add("tickers", 1);
     function tick(ts) {
-      if (disposed || suspended) { stopLoop(); return; }
+      if (disposed || suspended || blurPaused) { stopLoop(); return; }
       var dt = Math.min(0.08, Math.max(0.004, ((ts || nowMs()) - lastTs) / 1000));
       lastTs = ts || nowMs();
       renderFrame(dt, false);
-      var keepGoing = settings.enableHorizon || settings.enableRipple || (rimCtrl && rimCtrl.needsFrame());
+      var horizonNeedsMainLoop = settings.enableHorizon && !(horizonCtrl && typeof horizonCtrl.isOffloaded === "function" && horizonCtrl.isOffloaded());
+      var rippleNeedsMainLoop = settings.enableRipple && !(rippleCtrl && typeof rippleCtrl.isOffloaded === "function" && rippleCtrl.isOffloaded());
+      var keepGoing = horizonNeedsMainLoop || rippleNeedsMainLoop || (rimCtrl && rimCtrl.needsFrame());
       if (keepGoing) rafId = window.requestAnimationFrame(tick);
       else stopLoop();
     }
@@ -240,28 +334,124 @@ function zuObsidianCreateInstance(boot) {
       var active = rimCtrl.updatePointer(e.clientX, e.clientY);
       if (active && !lastReduceMotion) startLoop();
     }
-    if (rippleCtrl && settings.enableRipple && lastFrameRect && !zuObsidianIsIgnoredPointerTarget(e.target, false)) {
-      if (rippleCtrl.disturbMove(e.clientX - lastFrameRect.x, e.clientY - lastFrameRect.y, nowMs()) && !lastReduceMotion) {
+    if (lastFrameRect && !zuObsidianIsIgnoredPointerTarget(e.target, false)) {
+      var lx = e.clientX - lastFrameRect.x;
+      var ly = e.clientY - lastFrameRect.y;
+      var nx = lastFrameRect.width > 0 ? lx / lastFrameRect.width : 0.5;
+      var ny = lastFrameRect.height > 0 ? ly / lastFrameRect.height : 0.92;
+      if (horizonCtrl && settings.enableHorizon && typeof horizonCtrl.setPointer === "function") {
+        horizonCtrl.setPointer(nx, ny, true);
+      }
+      if (rippleCtrl && settings.enableRipple && typeof rippleCtrl.setPointer === "function") {
+        rippleCtrl.setPointer(nx, ny, true);
+      }
+      if (rippleCtrl && settings.enableRipple && rippleCtrl.disturbMove(lx, ly, nowMs()) && !lastReduceMotion) {
         startLoop();
       }
     }
   }
 
+  function pulseHorizon(nx, strength) {
+    if (settings.enableHorizon && settings.enableHorizonPulse !== false && horizonCtrl && typeof horizonCtrl.triggerPulse === "function") {
+      horizonCtrl.triggerPulse(nx, strength);
+    }
+  }
+
+  function triggerSubmitKick(compEl) {
+    if (disposed || lastReduceMotion) return;
+    var el = compEl || observedComp;
+    if (!el || typeof el.setAttribute !== "function") return;
+    try { el.removeAttribute("data-zu-obs-submit-kick"); } catch (e) { }
+    try { void el.offsetWidth; } catch (e) { }
+    try { el.setAttribute("data-zu-obs-submit-kick", "1"); } catch (e) { }
+    if (submitKickTimer !== null) { try { window.clearTimeout(submitKickTimer); } catch (e) { } submitKickTimer = null; }
+    submitKickTimer = window.setTimeout(function () {
+      submitKickTimer = null;
+      try { if (el && typeof el.removeAttribute === "function") el.removeAttribute("data-zu-obs-submit-kick"); } catch (e) { }
+    }, 360);
+  }
+
+  function emitLiftoffBurst(compEl) {
+    triggerSubmitKick(compEl);
+    if (horizonCtrl && settings.enableHorizon && typeof horizonCtrl.setSemanticState === "function") {
+      horizonCtrl.setSemanticState("running");
+    }
+    if (!rippleCtrl || !settings.enableRipple || !lastFrameRect || typeof rippleCtrl.triggerLiftoffBurst !== "function") return;
+    var cx = lastCompRect ? (lastCompRect.x + lastCompRect.width * 0.5 - lastFrameRect.x) / Math.max(1, lastFrameRect.width) : 0.5;
+    var cy = lastCompRect ? (lastCompRect.y + lastCompRect.height * 0.45 - lastFrameRect.y) / Math.max(1, lastFrameRect.height) : 0.68;
+    rippleCtrl.triggerLiftoffBurst(cx, cy);
+    pulseHorizon(cx, 1.15);
+    if (!lastReduceMotion) startLoop();
+  }
+
   function onPointerDown(e) {
     if (disposed || suspended || !e) return;
-    if (rippleCtrl && settings.enableRipple && lastFrameRect && !zuObsidianIsIgnoredPointerTarget(e.target, true)) {
-      rippleCtrl.disturb(e.clientX - lastFrameRect.x, e.clientY - lastFrameRect.y, 1.0, true);
+    var t = e.target;
+    if (t && typeof t.closest === "function") {
+      var sendBtn = t.closest('[data-testid="v4-composer-send"]');
+      if (sendBtn && !sendBtn.disabled) {
+        emitLiftoffBurst(sendBtn.closest("[data-composer-layout]"));
+        return;
+      }
+    }
+    if (rippleCtrl && settings.enableRipple && lastFrameRect && !zuObsidianIsIgnoredPointerTarget(t, true)) {
+      var lx = e.clientX - lastFrameRect.x;
+      var ly = e.clientY - lastFrameRect.y;
+      rippleCtrl.disturb(lx, ly, 1.0, true);
+      pulseHorizon(lastFrameRect.width > 0 ? lx / lastFrameRect.width : 0.5, 0.82);
       if (!lastReduceMotion) startLoop();
+    }
+  }
+
+  function onKeyDown(e) {
+    if (disposed || suspended || !e || e.isComposing) return;
+    var compEl = e.target && typeof e.target.closest === "function" ? e.target.closest("[data-composer-layout]") : null;
+    if (!compEl) return;
+    if (e.key === "Enter" && !e.shiftKey) {
+      var sendEl = typeof compEl.querySelector === "function" ? compEl.querySelector('[data-testid="v4-composer-send"]') : null;
+      if (sendEl && sendEl.disabled) return;
+      emitLiftoffBurst(compEl);
+      return;
+    }
+    if (settings.enableTypingRipple !== false && settings.enableRipple && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      var k = String(e.key || "");
+      if (k.length === 1 || k === "Backspace") {
+        if (rippleCtrl && typeof rippleCtrl.triggerKeyRipple === "function" && lastFrameRect) {
+          var baseL = lastCompRect ? (lastCompRect.x - lastFrameRect.x) / Math.max(1, lastFrameRect.width) : 0.25;
+          var spanW = lastCompRect ? lastCompRect.width / Math.max(1, lastFrameRect.width) : 0.5;
+          var nx = baseL + spanW * (0.12 + Math.random() * 0.76);
+          var ny = lastCompRect ? (lastCompRect.y + lastCompRect.height * 0.85 - lastFrameRect.y) / Math.max(1, lastFrameRect.height) : 0.86;
+          rippleCtrl.triggerKeyRipple(nx, ny, nowMs());
+        }
+      }
     }
   }
 
   function onPointerLeave() {
     if (rimCtrl) rimCtrl.clearPointer();
+    if (horizonCtrl && typeof horizonCtrl.setPointer === "function") horizonCtrl.setPointer(0.5, 0.92, false);
+    if (rippleCtrl && typeof rippleCtrl.setPointer === "function") rippleCtrl.setPointer(0.5, 0.92, false);
   }
 
   function onVisibilityChange() {
     if (disposed) return;
     syncScene(false);
+  }
+
+  function onWindowBlur() {
+    if (disposed) return;
+    blurPaused = true;
+    stopLoop();
+    if (rimCtrl) rimCtrl.clearPointer();
+    if (horizonCtrl) horizonCtrl.configure({ softPaused: true });
+    if (rippleCtrl) rippleCtrl.configure({ softPaused: true });
+  }
+
+  function onWindowFocus() {
+    if (disposed) return;
+    blurPaused = false;
+    if (horizonCtrl && typeof horizonCtrl.setSemanticState === "function") horizonCtrl.setSemanticState("focus-fade");
+    syncScene(true);
   }
 
   function onResize() {
@@ -275,9 +465,12 @@ function zuObsidianCreateInstance(boot) {
     document.addEventListener("pointermove", onPointerMove, { passive: true });
     document.addEventListener("pointerdown", onPointerDown, { passive: true });
     document.addEventListener("pointerleave", onPointerLeave, { passive: true });
+    document.addEventListener("keydown", onKeyDown, { passive: true });
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("resize", onResize, { passive: true });
-    res.add("listeners", 5);
+    window.addEventListener("blur", onWindowBlur);
+    window.addEventListener("focus", onWindowFocus);
+    res.add("listeners", 8);
     if (typeof window.ResizeObserver === "function") {
       try {
         ro = new window.ResizeObserver(function () { if (!disposed) syncScene(true); });
@@ -301,12 +494,20 @@ function zuObsidianCreateInstance(boot) {
     try { document.removeEventListener("pointermove", onPointerMove); } catch (e) { }
     try { document.removeEventListener("pointerdown", onPointerDown); } catch (e) { }
     try { document.removeEventListener("pointerleave", onPointerLeave); } catch (e) { }
+    try { document.removeEventListener("keydown", onKeyDown); } catch (e) { }
     try { document.removeEventListener("visibilitychange", onVisibilityChange); } catch (e) { }
     try { window.removeEventListener("resize", onResize); } catch (e) { }
-    res.add("listeners", -5);
+    try { window.removeEventListener("blur", onWindowBlur); } catch (e) { }
+    try { window.removeEventListener("focus", onWindowFocus); } catch (e) { }
+    res.add("listeners", -8);
     if (ro) { try { ro.disconnect(); } catch (e) { } ro = null; }
+    observedComp = null; observedFrame = null;
     if (mo) { try { mo.disconnect(); } catch (e) { } mo = null; }
+    if (wsMo) { try { wsMo.disconnect(); } catch (e) { } wsMo = null; }
+    observedRoot = null;
     if (syncTimer !== null) { try { window.clearTimeout(syncTimer); } catch (e) { } syncTimer = null; }
+    if (wsSyncTimer !== null) { try { window.clearTimeout(wsSyncTimer); } catch (e) { } wsSyncTimer = null; }
+    if (submitKickTimer !== null) { try { window.clearTimeout(submitKickTimer); } catch (e) { } submitKickTimer = null; }
   }
 
   function diag() {
@@ -319,6 +520,7 @@ function zuObsidianCreateInstance(boot) {
       phase: phase,
       disposed: disposed,
       suspended: suspended,
+      blurPaused: blurPaused,
       palette: activePalette,
       isHome: lastIsHome,
       frames: framesDrawn,
@@ -437,7 +639,17 @@ function zuObsidianCreateInstance(boot) {
         mount(msg);
         break;
       case "env":
-        if (msg.env) env = Object.assign(env, msg.env);
+        if (msg.env) {
+          var prevPhase = lastAiPhase;
+          env = Object.assign(env, msg.env);
+          var nextPhase = env.ai && env.ai.phase ? env.ai.phase : "idle";
+          lastAiPhase = nextPhase;
+          if ((prevPhase === "generating" || prevPhase === "tool") && nextPhase === "idle") {
+            if (rippleCtrl && settings.enableRipple && typeof rippleCtrl.triggerTideSwell === "function") rippleCtrl.triggerTideSwell();
+            if (horizonCtrl && typeof horizonCtrl.setSemanticState === "function") horizonCtrl.setSemanticState("long-task-complete");
+            pulseHorizon(0.5, 0.95);
+          }
+        }
         syncScene(false);
         break;
       case "invalidate":

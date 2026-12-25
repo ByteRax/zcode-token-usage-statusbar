@@ -136,9 +136,19 @@ function zuObsidianBuildPaletteCss(paletteId, settings) {
   var translucent = !settings || settings.surfaceMode !== "solid";
   var lines = [];
   var rootSel = 'html[data-zu-obsidian-palette="' + paletteId + '"]';
+  /* Scope host palette overrides strictly to ZCode's workspace and host overlays
+   * so plugin-owned dialogs (.zu-settings / .zu-theme-cfg / .zu-theme-menu) keep
+   * ZCode's native button and accent colors untouched. */
+  var hostScope = [
+    rootSel + " [data-root-workspace-surface]",
+    rootSel + " [data-radix-popper-content-wrapper]",
+    rootSel + ' [role="dialog"]:not(.zu-settings):not(.zu-theme-cfg)',
+    rootSel + ' [role="menu"]:not(.zu-theme-menu)',
+    rootSel + ' [role="listbox"]'
+  ].join(",");
 
   if (settings && settings.enablePalette !== false) {
-    lines.push(rootSel + "{");
+    lines.push(hostScope + "{");
     lines.push("  color-scheme:" + (pal.dark ? "dark" : "light") + ";");
     lines.push("  --color-background:" + (translucent ? zuObsidianAlphaColor(pal.bg, pal.dark ? 0.90 : 0.92) : pal.bg) + ";");
     lines.push("  --color-background-win-alt:" + pal.bgWinAlt + ";");
@@ -180,16 +190,65 @@ function zuObsidianBuildPaletteCss(paletteId, settings) {
     lines.push(rootSel + ' [data-project-sidebar-panel="navigation"] .text-foreground{color:var(--color-foreground) !important;}');
     lines.push(rootSel + " [data-v4-user-input-bubble]{box-shadow:" + (pal.dark
       ? "inset 0 1px 0 rgba(255,255,255,0.07),0 4px 16px -8px rgba(0,0,0,0.55)"
-      : "inset 0 1px 0 rgba(255,255,255,0.9),0 4px 14px -8px rgba(15,23,42,0.12)") + ";border:1px solid " + pal.border + ";}");
-    lines.push(rootSel + ' [role="dialog"],' + rootSel + ' [role="menu"],' + rootSel + ' [role="listbox"],' + rootSel + " .zu-settings," + rootSel + " .zu-theme-cfg{background-color:" + zuObsidianAlphaColor(pal.popover, pal.dark ? 0.98 : 0.99) + ";backdrop-filter:blur(18px) saturate(125%);-webkit-backdrop-filter:blur(18px) saturate(125%);}");
-    lines.push(rootSel + " [data-composer-layout]{backdrop-filter:blur(16px) saturate(135%);-webkit-backdrop-filter:blur(16px) saturate(135%);}");
+      : "inset 0 1px 0 rgba(255,255,255,0.9),0 4px 14px -8px rgba(15,23,42,0.12)") + ";border:1px solid " + pal.border + ";transition:border-color 180ms ease,box-shadow 180ms ease;}");
+    lines.push(rootSel + " [data-v4-user-input-bubble]:hover{border-color:" + pal.borderHover + ";box-shadow:" + (pal.dark
+      ? "inset 0 1px 0 rgba(255,255,255,0.14),0 6px 20px -8px " + zuObsidianAlphaColor(brand, 0.24)
+      : "inset 0 1px 0 rgba(255,255,255,0.96),0 6px 18px -8px " + zuObsidianAlphaColor(brand, 0.16)) + ";}");
+    lines.push(rootSel + ' [role="dialog"]:not(.zu-settings):not(.zu-theme-cfg),' + rootSel + ' [role="menu"]:not(.zu-theme-menu),' + rootSel + ' [role="listbox"]{background-color:' + zuObsidianAlphaColor(pal.popover, pal.dark ? 0.98 : 0.99) + ";backdrop-filter:blur(18px) saturate(125%);-webkit-backdrop-filter:blur(18px) saturate(125%);}");
+    lines.push(rootSel + " [data-composer-layout]{backdrop-filter:blur(16px) saturate(135%);-webkit-backdrop-filter:blur(16px) saturate(135%);transition:box-shadow 200ms ease,border-color 200ms ease;}");
+    lines.push(rootSel + " [data-composer-layout]:focus-within{box-shadow:" + (pal.dark
+      ? "inset 0 1px 0 rgba(255,255,255,0.09),0 0 0 1px " + zuObsidianAlphaColor(brand, 0.34) + ",0 14px 36px -12px " + zuObsidianAlphaColor(brand, 0.26)
+      : "inset 0 1px 0 rgba(255,255,255,0.96),0 0 0 1px " + zuObsidianAlphaColor(brand, 0.28) + ",0 10px 28px -10px " + zuObsidianAlphaColor(brand, 0.18)) + ";}");
+    /* Antigravity-style high-contrast ceramic circular send button */
+    var sendSel = rootSel + ' [data-composer-layout] [data-testid="v4-composer-send"]';
+    var sendBg = pal.dark ? (paletteId === "warm" ? "#f6f1e9" : "#f2f3f7") : (paletteId === "alabaster" ? "#1e1914" : "#111827");
+    var sendFg = pal.dark ? (paletteId === "warm" ? "#1b1815" : "#0e1015") : "#ffffff";
+    var sendGrad = pal.dark
+      ? "linear-gradient(180deg,rgba(255,255,255,0.68) 0%,rgba(255,255,255,0) 58%)"
+      : "linear-gradient(180deg,rgba(255,255,255,0.16) 0%,rgba(255,255,255,0) 58%)";
+    var sendShadow = pal.dark
+      ? "inset 0 1px 0 #ffffff,0 2px 8px rgba(0,0,0,0.42),0 0 0 1px rgba(255,255,255,0.16)"
+      : "inset 0 1px 0 rgba(255,255,255,0.18),0 2px 8px rgba(15,23,42,0.22)";
+    var sendDisBg = pal.dark ? "rgba(255,255,255,0.12)" : (paletteId === "alabaster" ? "rgba(42,32,20,0.11)" : "rgba(15,23,42,0.10)");
+    var sendDisFg = pal.dark ? "rgba(255,255,255,0.40)" : (paletteId === "alabaster" ? "rgba(42,32,20,0.40)" : "rgba(15,23,42,0.38)");
+    lines.push(sendSel + "{width:30px !important;height:30px !important;min-width:30px !important;padding:0 !important;border:none !important;border-radius:9999px !important;transition:transform 140ms cubic-bezier(0.22,1,0.36,1),filter 140ms ease,background-color 180ms ease,color 180ms ease,box-shadow 180ms ease !important;}");
+    lines.push(sendSel + ":not(:disabled){background-color:" + sendBg + " !important;background-image:" + sendGrad + " !important;color:" + sendFg + " !important;box-shadow:" + sendShadow + " !important;opacity:1 !important;}");
+    lines.push(sendSel + ":not(:disabled) svg{color:" + sendFg + " !important;stroke:" + sendFg + " !important;stroke-width:2.15 !important;}");
+    lines.push(sendSel + ":not(:disabled):hover{background-color:" + sendBg + " !important;filter:brightness(" + (pal.dark ? "1.04" : "1.14") + ");transform:scale(1.04);box-shadow:" + (pal.dark
+      ? "inset 0 1px 0 #ffffff,0 4px 12px rgba(0,0,0,0.46),0 0 0 1px rgba(255,255,255,0.28)"
+      : "inset 0 1px 0 rgba(255,255,255,0.22),0 4px 12px rgba(15,23,42,0.28)") + " !important;}");
+    lines.push(sendSel + ":not(:disabled):active{transform:scale(0.94);}");
+    lines.push(sendSel + ":disabled{background-color:" + sendDisBg + " !important;background-image:none !important;color:" + sendDisFg + " !important;box-shadow:inset 0 1px 0 " + (pal.dark ? "rgba(255,255,255,0.08)" : "rgba(15,23,42,0.06)") + " !important;opacity:1 !important;cursor:default !important;}");
+    lines.push(sendSel + ":disabled svg{color:" + sendDisFg + " !important;stroke:" + sendDisFg + " !important;stroke-width:2 !important;}");
+    /* 4-color orbital stop/cancel button matching Antigravity running state */
+    var stopBase = rootSel + " [data-composer-layout] ";
+    var stopTargets = [
+      stopBase + '[data-testid="v4-stop"]',
+      stopBase + '[data-testid="v4-composer-stop"]',
+      stopBase + '[data-testid="v4-composer-cancel"]',
+      stopBase + 'button[aria-label*="停止"]',
+      stopBase + 'button[aria-label*="Stop"]'
+    ];
+    function stopJoin(suffix) {
+      return stopTargets.map(function (s) { return s + suffix; }).join(",");
+    }
+    var stopCore = pal.dark ? "#111318" : "#ffffff";
+    var stopSq = pal.dark ? "#f8fafc" : "#111827";
+    lines.push("@keyframes zuObsOrbitSpin{from{transform:rotate(0deg);}to{transform:rotate(360deg);}}");
+    lines.push(stopJoin("") + "{position:relative !important;width:30px !important;height:30px !important;min-width:30px !important;padding:0 !important;border:none !important;border-radius:9999px !important;background:" + stopCore + " !important;overflow:hidden !important;animation:none !important;box-shadow:" + (pal.dark
+      ? "0 0 12px rgba(66,133,244,0.22),0 2px 8px rgba(0,0,0,0.48)"
+      : "0 0 10px rgba(37,99,235,0.16),0 2px 8px rgba(15,23,42,0.16)") + " !important;}");
+    lines.push(stopJoin("::before") + "{content:'' !important;position:absolute !important;inset:-4px !important;background:conic-gradient(from 0deg,#4285f4,#9b72cb,#ea4335,#fbbc04,#4285f4) !important;animation:zuObsOrbitSpin 1.6s linear infinite !important;z-index:0 !important;pointer-events:none !important;}");
+    lines.push(stopJoin("::after") + "{content:'' !important;position:absolute !important;inset:2px !important;border-radius:9999px !important;background:" + stopCore + " !important;z-index:1 !important;pointer-events:none !important;}");
+    lines.push(stopJoin(" svg") + "{position:relative !important;z-index:2 !important;width:10px !important;height:10px !important;color:" + stopSq + " !important;fill:" + stopSq + " !important;stroke:" + stopSq + " !important;animation:none !important;}");
+    lines.push(stopJoin(" > span") + "," + stopJoin(" > div") + "{position:relative !important;z-index:2 !important;animation:none !important;}");
   }
 
   /* Soften dock bottom gradient fade so background horizon/ripple stays visible under composer */
   if (settings && (settings.enableHorizon !== false || settings.enableRipple !== false)) {
     lines.push(rootSel + ' [data-workspace-conversation-frame="true"]{position:relative;isolation:isolate;}');
     lines.push(rootSel + ' [data-v4-timeline-scroll="true"]{position:relative;z-index:1;}');
-    lines.push(rootSel + ' [data-v4-composer-dock="true"]::after{opacity:0.42;}');
+    lines.push(rootSel + ' [data-v4-composer-dock="true"]::after{opacity:0 !important;display:none !important;}');
   }
 
   var corner = settings && settings.corners ? settings.corners : "native";
@@ -202,7 +261,10 @@ function zuObsidianBuildPaletteCss(paletteId, settings) {
 
   lines.push(".zu-obs-bg-layer{position:absolute;inset:0;width:100%;height:100%;overflow:hidden;pointer-events:none;z-index:0;border-radius:inherit;}");
   lines.push(".zu-obs-bg-canvas{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;}");
-  lines.push(".zu-obs-rim-canvas{position:absolute;inset:-1px;width:calc(100% + 2px);height:calc(100% + 2px);display:block;pointer-events:none;z-index:30;}");
+  lines.push(".zu-obs-rim-canvas{position:absolute;display:block;pointer-events:none;z-index:30;}");
+  lines.push("@keyframes zuObsComposerSubmitKick{0%{transform:translate3d(0,0,0) scale(1);}20%{transform:translate3d(0,1.5px,0) scale(0.986);}48%{transform:translate3d(0,-1px,0) scale(1.009);}74%{transform:translate3d(0,0.4px,0) scale(0.998);}100%{transform:translate3d(0,0,0) scale(1);}}");
+  lines.push(rootSel + ' [data-composer-layout][data-zu-obs-submit-kick="1"],' + rootSel + ' [data-composer-layout][data-zu-obs-submit-kick="1"] ~ .zu-obs-rim-canvas{animation:zuObsComposerSubmitKick 340ms cubic-bezier(0.22,1,0.36,1) both;transform-origin:50% 60%;will-change:transform;}');
+  lines.push('@media (prefers-reduced-motion:reduce){' + rootSel + ' [data-composer-layout][data-zu-obs-submit-kick="1"],' + rootSel + ' [data-composer-layout][data-zu-obs-submit-kick="1"] ~ .zu-obs-rim-canvas{animation:none !important;}}');
   return lines.join("\n");
 }
 

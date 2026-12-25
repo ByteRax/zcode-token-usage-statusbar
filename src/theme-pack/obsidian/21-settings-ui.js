@@ -49,6 +49,8 @@ function zuObsidianSettingsHtml(L) {
     '<label><span>' + L("输入框悬停彩虹光边", "Input hover rainbow rim") + '</span><input type="checkbox" data-theme-field="enableRim" /></label>' +
     '<label><span>' + L("首页边缘流光", "Home edge horizon glow") + '</span><input type="checkbox" data-theme-field="enableHorizon" /></label>' +
     '<label><span>' + L("对话区波纹", "Chat wave ripple") + '</span><input type="checkbox" data-theme-field="enableRipple" /></label>' +
+    '<label><span>' + L("打字共振水波", "Typing key ripples") + '</span><input type="checkbox" data-theme-field="enableTypingRipple" /></label>' +
+    '<label><span>' + L("底光同频冲击", "Horizon ripple pulse") + '</span><input type="checkbox" data-theme-field="enableHorizonPulse" /></label>' +
     "</div>" +
     '<p class="cap zu-theme-section">' + L("外观微调", "Appearance tuning") + "</p>" +
     '<div class="zu-theme-grid">' +
