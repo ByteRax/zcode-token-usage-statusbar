@@ -67763,7 +67763,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v898";   // v897 old → v898 new（收窄 Obsidian 边缘流光高度并压低粒子基础亮度，匹配 Antigravity 纯黑高对比，obsidian 1.0.4）
+    var VERSION = "v899";   // v898 old → v899 new（主题设置头部微调（2026-12-25 用户要求）：总开关「自动更新／启用主题」改并排一行（wrap 弹性横排、窄屏自动换行）；删头部 8px 顶距，标题起点与其他分区一致）
+    
     
     
     
@@ -69299,8 +69300,9 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
 
 
+
        
-      ".zu-settings{& .zu-theme-header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:8px;padding:0 4px}& .zu-theme-header .zu-theme-master{display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600}" +
+      ".zu-settings{& .zu-theme-header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 4px}& .zu-theme-header .zu-theme-master-wrap{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px}& .zu-theme-header .zu-theme-master{display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600}" +
       "& .zu-settings-card.zu-theme-editor{--theme-line:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.08)));--theme-accent:var(--zu-ui-c-primary,var(--color-primary,var(--color-brand,#888)));--fs-xs:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));margin-top:16px;overflow:visible;padding:0 16px 20px;box-sizing:border-box}" +
       "& .zu-theme-editor [hidden]{display:none!important}& .zu-theme-editor button{min-height:32px;padding:5px 12px;border:1px solid var(--theme-line);border-radius:8px;cursor:pointer;color:inherit;font:inherit;line-height:1.4}" +
       "& .zu-theme-editor button:disabled{opacity:.55;cursor:default}& .zu-theme-editor button:focus-visible{outline:2px solid var(--theme-accent);outline-offset:2px}" +
