@@ -5,23 +5,23 @@
  * (#A7BEDB) 铺满整个雪体下半段，在 100px 雪丘上读作「蓝色梯形平台」；新口径深蓝只留在局部
  * 低光（接触带／凹陷），由 41 片元的 ndl 调制把冷色洗染限制在背光处。 */
 var RAX_SNOW_PILE_PALETTES = {
-  /* SnowFX 5.2：拉开层次——顶部新雪近白、松散层微冷、压实层明显偏冷灰蓝、接触层更深。旧版三色亮度差 <0.14，
-     100px 的丘读作一张白幕。深色主题压住顶缘亮度防过曝；浅色主题把压实与接触色再压深一档，白底上轮廓仍可辨。 */
+  /* Luminous soft snow palette: keeps fresh snow bright and airy while shading lower packed
+   * layers with clean sky-ice blue instead of dark muddy gray-blue. */
   light: {
-    top: [0.976, 0.984, 0.996],     /* #F9FBFE 顶部新雪 */
-    mid: [0.878, 0.918, 0.957],     /* #E0EAF4 主体粉雪 */
-    bot: [0.663, 0.741, 0.831],     /* #A9BDD4 压实积雪（白底上靠它读出体积） */
-    contact: [0.400, 0.502, 0.635], /* #6680A2 深层阴影 */
-    contactStrength: 0.70,
-    grainStrength: 0.034
+    top: [0.984, 0.992, 1.000],     /* #FBFCFF 顶部新雪 */
+    mid: [0.918, 0.949, 0.980],     /* #EAF2FA 主体粉雪 */
+    bot: [0.761, 0.824, 0.898],     /* #C2D2E5 浅层雪影 */
+    contact: [0.553, 0.647, 0.765], /* #8DA5C3 柔和接触冷影 */
+    contactStrength: 0.48,
+    grainStrength: 0.022
   },
   dark: {
-    top: [0.961, 0.973, 0.988],     /* #F5F8FC 顶部新雪（深色 UI 上不过曝） */
-    mid: [0.847, 0.890, 0.937],     /* #D8E3EF 主体冷白／雾白 */
-    bot: [0.631, 0.718, 0.812],     /* #A1B7CF 压实积雪——局部凹陷与深层的冷灰蓝 */
-    contact: [0.435, 0.525, 0.647], /* #6F86A5 深层阴影 */
-    contactStrength: 0.46,
-    grainStrength: 0.034
+    top: [0.976, 0.986, 1.000],     /* #F9FBFF 顶部新雪（清亮蓬松） */
+    mid: [0.914, 0.945, 0.980],     /* #E9F1FA 主体粉雪（洁净冷白） */
+    bot: [0.788, 0.847, 0.914],     /* #C9D8E9 浅层雪影（冰蓝通透，告别灰暗） */
+    contact: [0.620, 0.706, 0.812], /* #9EB4CF 柔和贴地冷影 */
+    contactStrength: 0.30,
+    grainStrength: 0.022
   }
 };
 /* Material look per theme (DESIGN): narrow bright top edge (px, strength), thin-snow alpha floor and
@@ -897,8 +897,11 @@ function raxSnowPaintLampPost(c, w, h) {
   c.beginPath(); c.moveTo(-6.5, -58); c.quadraticCurveTo(0, -66, 6.5, -58); c.closePath(); c.fillStyle = "rgba(38,44,54,1)"; c.fill();
   c.beginPath(); c.arc(0, -56.5, 4.6, 0, Math.PI * 2); c.fillStyle = "rgba(255,214,120,1)"; c.fill();
   c.fillStyle = "rgba(255,244,205,1)"; c.beginPath(); c.arc(-1.2, -57.6, 1.8, 0, Math.PI * 2); c.fill();
-  c.strokeStyle = "rgba(240,247,253,0.9)"; c.lineWidth = 2; c.lineCap = "round";
-  c.beginPath(); c.moveTo(-5.5, -59.5); c.quadraticCurveTo(0, -63.5, 5.5, -59.5); c.stroke();
+  /* Fluffy rounded snow cap resting on the lamp hood */
+  c.fillStyle = "rgba(246,250,255,0.96)";
+  c.beginPath(); c.moveTo(-6.2, -59.0); c.quadraticCurveTo(-2.5, -66.0, 1.2, -64.8); c.quadraticCurveTo(4.2, -65.2, 6.2, -59.0);
+  c.quadraticCurveTo(0, -61.2, -6.2, -59.0); c.closePath(); c.fill();
+  c.strokeStyle = "rgba(220,234,248,0.65)"; c.lineWidth = 0.6; c.stroke();
 }
 function raxSnowPaintIcicleStrip(c, w, h) {
   c.translate(24, 0);

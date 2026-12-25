@@ -173,6 +173,7 @@ function zuThemeSnowProvider(opts) {
               isCurrent: function () { return !ctx.signal.aborted && opts.isCurrent(ctx.generation) === true; },
               /* SnowFX 4.1 · 审查 A P1-3：风声接线——GPU 场景每帧回的归一风强驱动 AudioBus 的循环风声（bell 关＝无总线＝不接）。 */
               onWind: bell && typeof bell.setWind === "function" ? function (level) { bell.setWind(level); } : null,
+              onPlow: function () { if (bell && typeof bell.play === "function") { try { bell.play("plow"); } catch (e) { } } },
               onFault: function (reason) {
                 if (reason === "budget_long_frame") ctx.degrade(reason);
                 else ctx.revoke(reason);

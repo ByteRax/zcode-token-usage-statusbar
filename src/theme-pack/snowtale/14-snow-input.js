@@ -117,6 +117,9 @@ function zuSnowCreateInput(opts) {
     if (typeof opts.bell.play === "function") { try { opts.bell.play("snowball"); } catch (e) { } }
     else { try { opts.bell.ring(); } catch (e) { } }
   }
+  function giftSound() {
+    if (opts.bell && typeof opts.bell.play === "function") { try { opts.bell.play("gift"); } catch (e) { } }
+  }
   /* F12 鼠标局部风（opts.pointerWind === true 才启用；schema 1.1.1 起默认开）：不新增监听，只挂在下面两处既有
    * document 级 pointermove 通道上。无任何拖拽的鼠标移动按 ≥80ms 一拍折算位移速度（钳 ±3000px/s，
    * ×0.25 后交给模拟 pointerPulse）。设置里写的是「扫过输入框」，所以输入框等宿主控件上一律照采（只是风，
@@ -322,7 +325,7 @@ function zuSnowCreateInput(opts) {
               if (event.cancelable) event.preventDefault();
               return;
             }
-          } else if (typeof opts.simulation.openGiftAt === "function" && opts.simulation.openGiftAt(x, y)) return;
+          } else if (typeof opts.simulation.openGiftAt === "function" && opts.simulation.openGiftAt(x, y)) { giftSound(); return; }
           /* SnowFX 4.1 · F15-a 可点灭的篝火（收尾轮真机：点燃后伙伴会坐到火边，排在伙伴抓取之后时第二次点击被当成抓伙伴、熄不灭——
            * 命中半径只有 22px，提到伙伴抓取之前）：命中（半径 ≤22px，模拟侧 campfireAt 判定并切换点燃／熄灭）
            * 排在「点树」之前；宿主控件守卫照旧在按下链最前。除 preventDefault 外不做任何事（Esc 不涉及）。 */
@@ -441,7 +444,7 @@ function zuSnowCreateInput(opts) {
             var gdrag = giftDrag; giftDrag = null;
             /* 按住没动就松开＝点击：回放 openGiftAt（打开礼物）；拖过就按落点规则放下。 */
             if (!gdrag.moved && (!event.timeStamp || event.timeStamp - gdrag.t0 < 600) &&
-                typeof opts.simulation.openGiftAt === "function" && opts.simulation.openGiftAt(event.clientX, event.clientY)) return;
+                typeof opts.simulation.openGiftAt === "function" && opts.simulation.openGiftAt(event.clientX, event.clientY)) { giftSound(); return; }
             if (typeof opts.simulation.releaseGift === "function") opts.simulation.releaseGift();
             return;
           }
