@@ -3,9 +3,10 @@
  * $Ge/NDe/ODe/aHe/NEe/THe/UHe/VHe/LIe) running on zuFrVoxel.drawFrame.
  * Kites launch, soar high ABOVE the composer top border via the -56px sky
  * overhang (TEe), sway in figure-8s, brace against gusts, and reel back in! */
-function zuFrostRinkCreateKiteScene() {
+function zuFrostRinkCreateKiteScene(opts) {
   var V = zuFrVoxel, U = V.U, mu = V.mu, cl = V.cloneModel, lerp = V.lerp, clamp = V.clamp;
-  var w = 640, h = 104, t = 8.4, seed = 20261215, CYCLE = 27;
+  var w = 640, h = 104, seed = opts && Number.isFinite(opts.seed) ? (opts.seed >>> 0) : 20261215, CYCLE = 27;
+  var t = opts && Number.isFinite(opts.seed) ? (6.2 + (V.AU(V.BU(seed, 19))() * 11)) : 8.4;
   var layout = null;
 
   var LEG_A = { id: "pond_angler_leg", Dd: { D: U.Wj, B: U.WJ, C: U.Xe, N: U.Wj }, Le: [mu("DDD", "DDD", "DDD", "DDD"), mu("BBB", "BBB", "BCB", "BBB"), mu("CCC", "CCC", "CCC", "..."), mu("NNN", "NNN", "NNN", "...")], ef: { x: 1.5, y: 1.5, z: 4 } };
@@ -80,18 +81,21 @@ function zuFrostRinkCreateKiteScene() {
   function buildLayout(nextW, nextH, borderRadius) {
     var bounds = V.REe(nextW, nextH, borderRadius, 56), f = V.TV.Cu, cg = bounds.Cg;
     var Lo = 1.3 * V.TV.G$ * cg, rng = V.AU(V.BU(seed, 404));
-    var y3 = -1; /* wind blowing right -> left, flyers anchored in right zone matching AI Studio */
+    var y3 = (V.BU(seed, 13) & 1) === 0 ? -1 : 1; /* random wind direction: blowing left or right */
     var zoneLeft = bounds.Szc, zoneRight = bounds.myd, zoneW = Math.max(1, zoneRight - zoneLeft);
     var count = zoneW >= 180 ? 2 : 1;
     var adultVar = (V.BU(seed, 5) & 1) === 0 ? "adult-coral" : "adult-slate";
     var k0 = Math.floor(rng() * 3) % 3, k1 = (k0 + 1 + Math.floor(rng() * 2)) % 3;
     var picks = [UGE[k0], UGE[k1]];
-    var edgeX = bounds.width + 14;
+    var edgeX = y3 < 0 ? bounds.width + 14 : -14;
     var C = Math.max(bounds.Szc + 6, zoneLeft + 8), H = Math.min(bounds.myd - 6, zoneRight - 8);
     var span = Math.min(zoneW * 0.34, 150 * cg + 40), flyers = [];
     for (var i = 0; i < count; i++) {
       var isKid = count === 2 && i === 1, variant = isKid ? "kid-pine" : adultVar;
-      var sx = clamp(zoneRight - (count === 1 ? span * 0.55 : isKid ? span * 0.42 : span * 0.78), C, H);
+      var anchorBase = y3 < 0
+        ? (zoneRight - (count === 1 ? span * 0.55 : isKid ? span * 0.42 : span * 0.78))
+        : (zoneLeft + (count === 1 ? span * 0.55 : isKid ? span * 0.42 : span * 0.78));
+      var sx = clamp(anchorBase, C, H);
       var sy = Math.min(lerp(bounds.SP, bounds.l2, isKid ? 0.82 : 0.62), bounds.height - 46 - (isKid ? 0 : 9 * cg));
       if (sx < bounds.Tqa.right + 10) sy = Math.max(sy, bounds.Tqa.bottom + 6);
       var Uka = { x: sx, y: sy / f }, Pkd = { x: clamp(sx + y3 * 26 * cg, C, H), y: Uka.y + (isKid ? 2 : -2) * cg };
@@ -324,8 +328,48 @@ function zuFrostRinkCreateKiteScene() {
         } });
       }
     }
+    /* Gentle winter snow flurries drifting with wind */
+    var flRng = V.AU(V.BU(seed, 6061));
+    for (var fli = 0; fli < 12; fli++) {
+      var fx0 = flRng() * bounds.width, fy0 = flRng() * bounds.height;
+      var fx = ((fx0 + L.y3 * (18 + fli % 4 * 5) * t) % bounds.width + bounds.width) % bounds.width;
+      var fy = ((fy0 + (11 + fli % 3 * 4) * t) % (bounds.height + 40)) - 28;
+      particles.push({ pos: { x: fx, y: Math.max(bounds.SP * 0.5, fy) / V.TV.Cu, z: Math.max(1, (28 - fy) * 0.45) }, bt: fli % 3 === 0 ? 1.8 : 1.1, color: pal.fF, opacity: 0.55, shape: "pixel", layer: "sky" });
+    }
 
     V.drawFrame(ctx, { entities: entities, lines: lines, ribbons: ribbons, particles: particles }, w, h, dark, dpr || 2, opts2);
+    /* Occasional soaring pixel bird pair & thin sky cloud wisps in -56px overhang */
+    var thawFade = opts2 && opts2.thawP > 0.001 ? clamp(1 - opts2.thawP * 1.4, 0, 1) : 1;
+    if (thawFade > 0.02) {
+      ctx.save();
+      ctx.globalAlpha = thawFade;
+      ctx.fillStyle = dark ? "rgba(200,232,250,0.12)" : "rgba(255,255,255,0.42)";
+      var cRng = V.AU(V.BU(seed, 515));
+      for (var ci = 0; ci < 2; ci++) {
+        var cw = 26 + Math.round(cRng() * 18);
+        var cx = Math.round(((cRng() * w + L.y3 * (6 + ci * 3) * t) % (w + cw) + (w + cw)) % (w + cw) - cw);
+        var cy = -44 + ci * 14;
+        ctx.fillRect(cx, cy, cw, 3);
+        ctx.fillRect(cx + 5, cy - 2, cw - 10, 2);
+      }
+      var bPhase = (t + 5) % 16;
+      if (bPhase < 10) {
+        var bRng = V.AU(V.BU(seed, 717));
+        var bCount = bRng() < 0.45 ? 3 : 2;
+        var bDir = -L.y3, bStart = bDir > 0 ? -18 : w + 18;
+        var bBaseY = -36 + Math.round(bRng() * 14);
+        ctx.fillStyle = dark ? "rgba(218,240,255,0.72)" : "rgba(38,68,94,0.68)";
+        for (var bi = 0; bi < bCount; bi++) {
+          var bx = Math.round(bStart + bDir * ((bPhase / 10) * (w + 36) - bi * 14));
+          var by = Math.round(bBaseY + bi * 6 + Math.sin(t * 2.2 + bi * 1.4) * 3);
+          var flap = Math.sin(t * 9.5 + bi * 1.1) > 0 ? -1 : 1;
+          ctx.fillRect(bx - 2, by + flap, 2, 1);
+          ctx.fillRect(bx, by, 2, 1);
+          ctx.fillRect(bx + 2, by + flap, 2, 1);
+        }
+      }
+      ctx.restore();
+    }
   }
 
   return { hiDpi: true, setup: setup, step: step, render: render, actorCount: function () { return layout ? layout.h$c.length * 2 : 4; } };

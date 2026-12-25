@@ -1302,7 +1302,7 @@
   if (obj) {
    const devCfg = devLocalCfg();
    if (devCfg && typeof devCfg[lock.themeId] === "string" && lock.themeId === "frostrink" && obj.fields && obj.fields.scene) {
-    obj.fields.scene.values = ["hockey", "fishing", "kite", "skating", "random"];
+    obj.fields.scene.values = ["hockey", "fishing", "kite", "skating", "curling", "penguins", "random"];
    }
    out[lock.themeId] = obj;
   }
