@@ -2,10 +2,10 @@
  "what": "SnowFX 5.2 R2 · 证据总戳：被测代码、工具版本、采集时点",
  "tested_code": {
   "worktree": "<仓库>/.worktrees/snowfx52r2（分支 feat/snowfx52-r2，零提交）",
-  "frozen_snapshot": "<临时目录>/snap2（git worktree detached at fork/main ＋ rsync 工作树；预览／性能／真实 GPU／隔离实例都从它出）",
-  "base": "fork/main c30a370c（已含 #1065／#1067／#1068）",
+  "frozen_snapshot": "取证用冻结快照：git worktree detached at c30a370c ＋ rsync 工作树（已清理）；预览／性能／隔离实例都从它出",
+  "base": "取证时 fork/main c30a370c；提交前换基到 fork/main 60ba7183（#1065／#1069／#1070／#1071，均不涉及主题包分片与 overlay 源分片）",
   "baseline_for_comparison": "ac7c5c1a（snowtale 1.5.9，R2 开工时的 fork/main）",
-  "head": "c30a370cc9e8d683c76c1f0a90ab8da644944211",
+  "head": "41ac3a04（feat 提交 9b086b7e＋证据提交；真实 GPU 在其上重采）",
   "dirty": true,
   "status_counts": {
    "tracked_changed": 106
@@ -14,7 +14,8 @@
    "snowtale": "1.5.11（PKG_VERSION／PACKAGES／两份静态目录）",
    "overlay": "v889"
   },
-  "rebased_after_collection": "取证全部完成后换基到 fork/main ed07ccb9（#1070：zusage.py、部署工具与测试；主题包分片与 overlay 源分片字节未变，构建产物 overlay.js 哈希不变 dfb1551b…）；换基后 QUICK PASS、R2 冒烟 221/221、#1065／#1070 定向回归全绿"
+  "rebased_after_collection": "取证全部完成后换基到 fork/main ed07ccb9（#1070：zusage.py、部署工具与测试；主题包分片与 overlay 源分片字节未变，构建产物 overlay.js 哈希不变 dfb1551b…）；换基后 QUICK PASS、R2 冒烟 221/221、#1065／#1070 定向回归全绿",
+  "identity_check": "提交 41ac3a04 上逐个重算：42 个主题包分片、overlay.js、theme-contract.cjs、两份目录源与 05-theme-external.js 的 sha256 与本文件 sha256 一节（取证时的快照）全部相同——预览／性能／隔离实例的证据对提交树同样成立"
  },
  "sha256": {
   "pack_shards": {
@@ -76,7 +77,7 @@
   "gpu": "Apple M4 Pro（ANGLE Metal，metal-3）"
  },
  "collected_at": {
-  "real-gpu": "2026-12-25 07:27 +08:00",
+  "real-gpu": "2026-12-25 13:5x +08:00 在提交 41ac3a04（工作树干净）上重采，结论与 07:27 那次逐项相同，只有计时抖动",
   "perf": "2026-12-25 07:03–07:26 +08:00（常规十场景、重载三场景），p08 重测 09:08 +08:00",
   "isolated-instance": "2026-12-25 07:30–07:53 +08:00（四模式 45 秒×4、五次热更）",
   "real-host": "2026-12-25 07:39 部署、08:51 复核 +08:00",

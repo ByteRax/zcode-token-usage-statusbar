@@ -1,7 +1,10 @@
 # SnowFX 5.2 R2 · 证据总览（Living Snowbanks · Volumetric Snow Waves · Verified Physics）
 
-被测代码：`feat/snowfx52-r2` 工作树（基线 `fork/main c30a370c` ＋ R2 全部未提交改动），snowtale **1.5.11**、overlay **v889**；
-对照基线 `ac7c5c1a`（snowtale 1.5.9）。被测文件的哈希、工具版本、各项采集时点在 `stamp.json`。
+被测代码：`feat/snowfx52-r2`（snowtale **1.5.11**、overlay **v889**）；对照基线 `ac7c5c1a`（snowtale 1.5.9）。
+取证时工作树基于 `fork/main c30a370c`、尚未提交；提交前换基到 `fork/main 60ba7183`（#1065／#1069／#1070／#1071 四笔合并都不涉及
+主题包分片与 overlay 源分片）——42 个主题包分片、`overlay.js`、`theme-contract.cjs` 与两份目录源的 sha256 逐个相同
+（`stamp.json` 的 `identity_check`），所以预览／性能／隔离实例的证据对提交树同样成立；真实 GPU 一层已在提交上重采。
+被测文件的哈希、工具版本、各项采集时点在 `stamp.json`。
 
 ## 四层证据（由内到外，后一层不替代前一层）
 
