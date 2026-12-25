@@ -5670,10 +5670,13 @@ function zuSnowCreateSimulation(opts) {
         if (portion > 1e-9 && plow.bladeLoad > 0) {
           var uLane = plow.routeClass === "ground" ? duneLanes[plow.region] : null;
           var uFoot = uLane ? (plow.dir > 0 ? uLane.innerR : uLane.innerL) : null;
-          /* 落点（SnowFX 5.2 R2）：有同侧丘→从丘脚往丘里的一段（每趟三段分布＋抖动）；无丘→终点外一条带。 */
+          /* 落点（SnowFX 5.2 R2）：有同侧丘→从丘脚往丘里的一段（每趟三段分布＋抖动）；
+           * 非地面悬空面从铲尖起算直接倾出边缘外（防止停点内收后前 0.35s 把雪倒回卡片左缘）；地面无丘→终点外一条带。 */
           var uTgt = plowDynamics.dumpTarget(uT);
           var uRaw = uFoot !== null && uFoot !== undefined ? (uFoot + plow.dir * uTgt.offset)
-            : plow.end + plow.dir * uTgt.offset;
+            : (plow.routeClass !== "ground"
+              ? plow.end + plow.dir * (Math.abs(plow.frontOffset) + 4 + uTgt.offset)
+              : plow.end + plow.dir * uTgt.offset);
           var offSurface = plow.routeClass !== "ground" &&
             (uRaw < ranges[plow.region].x0 + 4 || uRaw > ranges[plow.region].x1 - 4);
           if (offSurface) {

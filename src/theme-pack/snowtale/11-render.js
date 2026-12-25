@@ -462,9 +462,10 @@ function zuThemePaintPlow(ctx, style, dir, waveMass, waveFade, wavePour) {
     }
     fill(color);
   }
+  var baseA = Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
   function circle(cx, cy, r, color, alpha) {
-    ctx.globalAlpha = alpha === undefined ? 1 : alpha;
-    ctx.beginPath(); ctx.arc(X(cx), Y(cy), r, 0, Math.PI * 2); fill(color); ctx.globalAlpha = 1;
+    ctx.globalAlpha = (alpha === undefined ? 1 : alpha) * baseA;
+    ctx.beginPath(); ctx.arc(X(cx), Y(cy), r, 0, Math.PI * 2); fill(color); ctx.globalAlpha = baseA;
   }
   function quad(cx, cy, x, y) { if (ctx.quadraticCurveTo) ctx.quadraticCurveTo(X(cx), Y(cy), X(x), Y(y)); else ctx.lineTo(X(x), Y(y)); }
   ctx.save();
@@ -521,7 +522,7 @@ function zuThemePaintPlow(ctx, style, dir, waveMass, waveFade, wavePour) {
   roundRect(23.5, 13, 1.8, 3.8, 0.8, "#fff4ba");
   /* Soft warm headlight cone */
   ctx.save();
-  ctx.globalAlpha = 0.14;
+  ctx.globalAlpha = 0.14 * baseA;
   ctx.beginPath(); ctx.moveTo(X(24), Y(14)); ctx.lineTo(X(70), Y(24)); ctx.lineTo(X(70), Y(2)); ctx.lineTo(X(24), Y(11.5)); ctx.closePath(); fill("#ffeeb0");
   ctx.restore();
   /* Animated rear exhaust puffs (denser under heavy load) */
@@ -578,12 +579,12 @@ function zuThemePaintPlow(ctx, style, dir, waveMass, waveFade, wavePour) {
       mv: function (u, h) { ctx.moveTo(X(u), Y(h)); }, l: function (u, h) { ctx.lineTo(X(u), Y(h)); },
       q: function (cu, ch, u, h) { quad(cu, ch, u, h); },
       close: function () { ctx.closePath(); },
-      fill: function (k, alpha) { ctx.globalAlpha = alpha; fill(RAX_SNOW_PLOW_WAVE_LOOK[k + "Css"]); },
-      stroke: function (k, alpha, width) { ctx.globalAlpha = alpha; ctx.strokeStyle = RAX_SNOW_PLOW_WAVE_LOOK[k + "Css"]; ctx.lineWidth = width; ctx.lineJoin = "round"; ctx.lineCap = "round"; ctx.stroke(); },
-      dot: function (u, h, r, k, alpha) { ctx.globalAlpha = alpha; ctx.beginPath(); ctx.arc(X(u), Y(h), r, 0, Math.PI * 2); fill(RAX_SNOW_PLOW_WAVE_LOOK[k + "Css"]); }
+      fill: function (k, alpha) { ctx.globalAlpha = alpha * baseA; fill(RAX_SNOW_PLOW_WAVE_LOOK[k + "Css"]); },
+      stroke: function (k, alpha, width) { ctx.globalAlpha = alpha * baseA; ctx.strokeStyle = RAX_SNOW_PLOW_WAVE_LOOK[k + "Css"]; ctx.lineWidth = width; ctx.lineJoin = "round"; ctx.lineCap = "round"; ctx.stroke(); },
+      dot: function (u, h, r, k, alpha) { ctx.globalAlpha = alpha * baseA; ctx.beginPath(); ctx.arc(X(u), Y(h), r, 0, Math.PI * 2); fill(RAX_SNOW_PLOW_WAVE_LOOK[k + "Css"]); }
     };
     raxSnowPlowWaveDraw(waveAdapter, raxSnowPlowWaveShape(wm, wavePour), waveFadeK);
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha = baseA;
   }
   ctx.restore();
 }

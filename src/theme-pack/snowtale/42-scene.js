@@ -338,8 +338,8 @@ function raxCreateSnowTaleScene(opts) {
     var tintNear = appearance === "light" ? 0x6785a8 : 0xffffff;
     var lightAlphaMul = appearance === "light" ? 1.18 : 1.0;
     var visibleFlakes = 0, crystalCount = 0, flocCount = 0, softCount = 0, bokehCount = 0, streakCount = 0;
-    /* Snowplow headlight cone (if active) illuminates falling snowflakes passing in front of the cab. */
-    var beamPlow = snapshot.plow && host.surfaces[snapshot.plow.region] ? snapshot.plow : null;
+    /* Snowplow headlight cone (if active & not diving off a ledge) illuminates snowflakes ahead of the cab. */
+    var beamPlow = snapshot.plow && snapshot.plow.vm !== "exiting" && host.surfaces[snapshot.plow.region] ? snapshot.plow : null;
     var beamDir = beamPlow ? (beamPlow.dir === -1 ? -1 : 1) : 0;
     var beamSz = beamPlow && Number.isFinite(beamPlow.scale) && beamPlow.scale > 0 ? beamPlow.scale : 1;
     var beamX = beamPlow ? beamPlow.x + beamDir * 24 * beamSz : 0;
@@ -1217,11 +1217,13 @@ function raxCreateSnowTaleScene(opts) {
     plowBeacon.alpha = beaconPulse * plowAlpha;
     plowBeacon.tint = plow.style === "ice" ? 0xadfbff : plow.style === "gingerbread" ? 0xff759e : plow.style === "christmas" ? 0xffdb47 : 0xff7314;
     plowBeacon.visible = !isGroundRoute;
-    /* Warm headlight glow cast onto the snow ahead (low priority so sleigh/lamps stay primary). */
+    /* Warm headlight glow & pulsing roof beacon wash on snow (foreground routes only so lights
+     * never bleed through the solid Composer card when groundPlowBox is hidden behind it). */
     var beamKeep = isGroundRoute ? 1 : (1 - diveT * 0.85);
-    requestLight(center + faceForScale * 44 * size, pose.floor - 3 + diveDrop, 76 * size, 20 * size, 0xffdf96, (appearance === "light" ? 0.07 : 0.16) * plowAlpha * beamKeep, 0);
-    /* Pulsing roof beacon wash on the snow around the working plow (low priority). */
-    requestLight(center - faceForScale * 10 * size, pose.floor - 4 + diveDrop, 56 * size, 18 * size, plowBeacon.tint, (appearance === "light" ? 0.05 : 0.14) * beaconPulse * plowAlpha * beamKeep, 0);
+    if (!isGroundRoute) {
+      requestLight(center + faceForScale * 44 * size, pose.floor - 3 + diveDrop, 76 * size, 20 * size, 0xffdf96, (appearance === "light" ? 0.07 : 0.16) * plowAlpha * beamKeep, 0);
+      requestLight(center - faceForScale * 10 * size, pose.floor - 4 + diveDrop, 56 * size, 18 * size, plowBeacon.tint, (appearance === "light" ? 0.05 : 0.14) * beaconPulse * plowAlpha * beamKeep, 0);
+    }
     /* Record fading compacted tyre tracks behind moving wheeled plow */
     if (stats.qualityTier < 2 && !isIce && !isExiting && Math.abs(Number.isFinite(plow.vx) ? plow.vx : 0) > 10) {
       var lastTr = plowTracks.length ? plowTracks[plowTracks.length - 1] : null;
@@ -1895,7 +1897,7 @@ function raxCreateSnowTaleScene(opts) {
       if (nextHost) { host = nextHost; appearance = nextHost.appearance || appearance; }
       var nextViewport = host ? host.viewport : null;
       var viewportChanged = JSON.stringify(prevViewport) !== JSON.stringify(nextViewport);
-      if (viewportChanged || prevAppearance !== appearance) lastPileSigs = [];
+      if (viewportChanged || prevAppearance !== appearance) { lastPileSigs = []; plowTracks = []; }
       /* SnowFX 5.2 R2：外观／视口变了，丘层与雪浪节点同样整体失效（下一帧全量重画）。 */
       if (duneLayers && (viewportChanged || prevAppearance !== appearance) && typeof duneLayers.invalidate === "function") duneLayers.invalidate();
       if (waveMesh && prevAppearance !== appearance && typeof waveMesh.setAppearance === "function") waveMesh.setAppearance(appearance);
@@ -1907,14 +1909,14 @@ function raxCreateSnowTaleScene(opts) {
         renderDpr = Math.min(2, size.dpr);
         limitSnowPixels(size.width, size.height);
       }
-      lastPileSigs = [];
+      lastPileSigs = []; plowTracks = [];
       if (duneLayers && typeof duneLayers.invalidate === "function") duneLayers.invalidate();
       if (waveMesh && typeof waveMesh.setDpr === "function") waveMesh.setDpr(renderDpr);
     },
     onContextRestored: function () {
       /* Every GL buffer of the pile meshes is gone with the context: re-assign their data (a Buffer
        * "change" reallocates) and forget the topology versions so the next sync re-uploads everything. */
-      lastPileSigs = [];
+      lastPileSigs = []; plowTracks = [];
       if (pileMesh && typeof pileMesh.invalidate === "function") pileMesh.invalidate();
       if (flakeBatch && typeof flakeBatch.invalidate === "function") flakeBatch.invalidate();
       if (duneLayers && typeof duneLayers.invalidate === "function") duneLayers.invalidate();
