@@ -66,8 +66,8 @@ function makeEl(tag, attrs = {}) {
     closest: () => null,
     querySelector: () => null,
     querySelectorAll: () => [],
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(type, fn) { winListeners.set(type, fn); },
+    removeEventListener(type) { winListeners.delete(type); },
     getContext(kind) {
       if (kind === "2d") {
         if (!el._ctx) el._ctx = makeCanvasCtx();
@@ -83,6 +83,7 @@ function loadPackSandbox(extra = {}) {
   const styles = new Map();
   const docElAttrs = new Map();
   const listeners = new Map();
+  const winListeners = new Map();
   const docEl = {
     classList: { contains: (c) => c === "dark" && extra.dark !== false },
     getAttribute: (k) => (docElAttrs.has(k) ? docElAttrs.get(k) : null),
@@ -109,8 +110,8 @@ function loadPackSandbox(extra = {}) {
     devicePixelRatio: 2,
     matchMedia: () => ({ matches: false }),
     getComputedStyle: () => ({ borderRadius: "32px", cornerShape: "superellipse(2)" }),
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(type, fn) { winListeners.set(type, fn); },
+    removeEventListener(type) { winListeners.delete(type); },
     setTimeout,
     clearTimeout,
     requestAnimationFrame: null,
@@ -144,7 +145,7 @@ function loadPackSandbox(extra = {}) {
     if (!name.endsWith(".js")) continue;
     vm.runInContext(fs.readFileSync(path.join(PACK_DIR, name), "utf8"), ctx, { filename: name });
   }
-  return { ctx, doc, win, styles, docElAttrs, listeners };
+  return { ctx, doc, win, styles, docElAttrs, listeners, winListeners };
 }
 
 test("obsidian settings contract covers all 4 palettes and 4 independent feature toggles", () => {
@@ -153,7 +154,7 @@ test("obsidian settings contract covers all 4 palettes and 4 independent feature
   const d = c.defaults();
   assert.equal(c.validateSettings(d), true);
   assert.deepEqual(JSON.parse(JSON.stringify(c.spec.fields.palette.values)), ["obsidian", "warm", "crystal", "alabaster"]);
-  for (const key of ["enablePalette", "enableRim", "enableHorizon", "enableRipple"]) {
+  for (const key of ["enablePalette", "enableRim", "enableHorizon", "enableRipple", "enableTypingRipple", "enableHorizonPulse"]) {
     assert.equal(d[key], true);
     assert.equal(c.validateSettings({ ...d, [key]: false }), true);
     assert.equal(c.validateSettings({ ...d, [key]: "yes" }), false);
@@ -236,6 +237,25 @@ test("obsidian palette CSS covers all 4 palettes and respects translucent/solid 
   assert.match(solid, /background-color:#0e0f13/);
   assert.match(solid, /border-radius:10px/);
   assert.match(solid, /--color-brand:#a58af8/);
+  // Antigravity-style ceramic high-contrast send button for dark and light palettes
+  assert.match(solid, /\[data-testid="v4-composer-send"\]:not\(:disabled\)\{background-color:#f2f3f7 !important;/);
+  assert.match(solid, /color:#0e1015 !important;/);
+  const crystal = ctx.zuObsidianBuildPaletteCss("crystal", { palette: "crystal", enablePalette: true });
+  assert.match(crystal, /\[data-testid="v4-composer-send"\]:not\(:disabled\)\{background-color:#111827 !important;/);
+  assert.match(crystal, /color:#ffffff !important;/);
+  // 4-color orbital stop/cancel button: every target must get ::before/::after individually (never spin button itself)
+  assert.match(solid, /@keyframes zuObsOrbitSpin/);
+  assert.match(solid, /\[data-testid="v4-stop"\]::before/);
+  assert.match(solid, /\[data-testid="v4-stop"\]::after/);
+  assert.match(solid, /\[aria-label\*="停止"\]::before/);
+  assert.match(solid, /conic-gradient\(from 0deg,#4285f4,#9b72cb,#ea4335,#fbbc04,#4285f4\)/);
+  assert.match(solid, /\[data-testid="v4-stop"\] svg[^{]*\{[^}]*width:10px !important;height:10px !important;[^}]*animation:none !important;/);
+  // Composer submit recoil scale/shake animation synced with rim canvas
+  assert.match(solid, /@keyframes zuObsComposerSubmitKick/);
+  assert.match(solid, /\[data-zu-obs-submit-kick="1"\][^{]*\{[^}]*zuObsComposerSubmitKick 340ms/);
+  // Composer focus-within halo & user bubble hover sheen
+  assert.match(solid, /\[data-composer-layout\]:focus-within/);
+  assert.match(solid, /\[data-v4-user-input-bubble\]:hover/);
 });
 
 test("obsidian rainbow rim draws superellipse path, yields to highspeed composer, and disposes cleanly", () => {
@@ -252,7 +272,24 @@ test("obsidian rainbow rim draws superellipse path, yields to highspeed composer
   assert.equal(rim.draw(0.05, true), true);
   const cv = parent.children.find((c) => c.getAttribute("data-zu-obsidian-rim") === "1");
   assert.ok(cv);
+  assert.equal(cv.style.right, "auto");
+  assert.equal(cv.style.bottom, "auto");
+  assert.equal(cv.style.width, "608px");
+  assert.equal(cv.style.height, "128px");
   assert.ok(cv._ctx.ops.some((op) => op[0] === "stroke"));
+  // Dynamic composer resize (e.g., pasted image or multiline input) updates rim canvas bounds
+  assert.equal(rim.syncGeometry({ ...comp, rect: { x: 100, y: 420, width: 640, height: 210 } }), true);
+  assert.equal(cv.style.width, "648px");
+  assert.equal(cv.style.height, "218px");
+  // Uses offsetParent when immediate parent is statically positioned
+  cv.offsetParent = { getBoundingClientRect: () => ({ left: 40, top: 300, x: 40, y: 300, width: 800, height: 400 }) };
+  assert.equal(rim.syncGeometry({ ...comp, rect: { x: 100, y: 420, width: 640, height: 210 } }), true);
+  assert.equal(cv.style.left, "56px");
+  assert.equal(cv.style.top, "116px");
+  // Detached targetShell triggers checkBoundsChanged
+  shell.isConnected = false;
+  assert.equal(rim.checkBoundsChanged(), true);
+  shell.isConnected = true;
   // Highspeed composer yields cleanly
   assert.equal(rim.syncGeometry({ ...comp, isHighspeed: true }), false);
   assert.equal(cv.style.display, "none");
@@ -277,6 +314,10 @@ test("obsidian horizon glow falls back to Canvas2D and reacts to env.ai", () => 
   assert.ok(fillRects.some((op) => op[1] === 0 && op[2] === 0 && op[4] === cv.height), "left edge glow");
   assert.ok(fillRects.some((op) => op[1] > 0 && op[2] === 0 && op[4] === cv.height), "right edge glow");
   assert.ok(fillRects.some((op) => op[1] === 0 && op[2] === 0 && op[3] === cv.width && op[4] < cv.height), "top edge glow");
+  glow.setPointer(0.18, 0.85, true);
+  glow.draw(0.05);
+  assert.ok(glow.info().pointer.s > 0.1, "horizon glow tracks active pointer strength");
+  assert.ok(glow.info().pointer.x < 0.45, "horizon glow shifts toward pointer x");
   glow.dispose();
   assert.equal(parent.children.length, 0);
 });
@@ -313,9 +354,20 @@ test("obsidian horizon glow reacts to env.ai phase/risk/speed", () => {
   glow.configure({ paletteId: "obsidian", isHome: true, ambient: 0.8, ai: { phase: "generating", quotaRisk: "critical", speedTps: 180 } });
   glow.draw(0.016);
   const critStops = gradStops.splice(0);
-  // Critical quota risk shifts accent color c to red (~rgb(240,92,87))
+  // Critical quota risk shifts semantic state to error and color c to red (~rgb(240,92,87))
   assert.ok(critStops.some(([, c]) => c.includes("240,92,87")), "critical risk switches glow color to red");
   assert.ok(!idleStops.some(([, c]) => c.includes("240,92,87")), "idle glow has no critical red");
+  assert.equal(glow.info().semantic, "error");
+  glow.configure({ ai: { phase: "idle", quotaRisk: "normal", awaitingDecision: true } });
+  assert.equal(glow.info().semantic, "awaiting-decision");
+  glow.setSemanticState("long-task-complete");
+  assert.equal(glow.info().semantic, "long-task-complete");
+  glow.setSemanticState("focus-fade");
+  assert.equal(glow.info().semantic, "focus-fade");
+  assert.equal(glow.triggerPulse(0.32, 0.9), true);
+  assert.ok(glow.info().pulse.amp >= 0.85);
+  glow.configure({ frostTint: true });
+  assert.equal(glow.info().frostTint, true);
   glow.dispose();
   void parent;
 });
@@ -403,7 +455,7 @@ test("obsidian settings UI renders followHostAppearance hint, emits valid edits,
   const emitted = [];
   const slotListeners = new Map();
   const fieldEls = [
-    "palette", "enablePalette", "enableRim", "enableHorizon", "enableRipple",
+    "palette", "enablePalette", "enableRim", "enableHorizon", "enableRipple", "enableTypingRipple", "enableHorizonPulse",
     "followHostAppearance", "accent", "surfaceMode", "corners", "ambientIntensity", "rippleDensity",
   ].map((k) => {
     const type = k === "palette" ? "radio" : k.startsWith("enable") || k === "followHostAppearance" ? "checkbox" : k === "ambientIntensity" ? "range" : "select";
@@ -438,6 +490,8 @@ test("obsidian settings UI renders followHostAppearance hint, emits valid edits,
   });
   ui.open({ settings: contract.defaults(), runtime: { quality: "adaptive" }, stats: { today: { rippleCount: 5, rimHovers: 3, paletteSwitches: 1 }, total: {} } });
   assert.ok(slot.innerHTML.includes("跟随宿主明暗"));
+  assert.ok(slot.innerHTML.includes("打字共振水波"));
+  assert.ok(slot.innerHTML.includes("底光同频冲击"));
   assert.ok(slot.innerHTML.includes("白昼冷晶或暖白画册"));
   assert.ok(diagNode.textContent.includes("webgl2") && diagNode.textContent.includes("42"));
   assert.ok(statsNode.textContent.includes("5") && statsNode.textContent.includes("3") && statsNode.textContent.includes("1"));
@@ -465,18 +519,41 @@ test("obsidian settings UI renders followHostAppearance hint, emits valid edits,
   assert.equal((slotListeners.get("click") || []).length, 0);
 });
 
-test("obsidian ripple field creates concentric wave impulses and cleans up", () => {
+test("obsidian ripple field simulates 2D damped waves, calmZones, liftoffBurst, and tideSwell", () => {
   const { ctx, doc, win } = loadPackSandbox();
   const parent = makeEl("div");
   let count = 0;
   const ripple = ctx.zuObsidianCreateRippleField({ doc, win, onRipple: () => count++ });
   assert.equal(ripple.mount(parent), true);
   ripple.resize(640, 480);
+  // Calm zones attenuate glyphs behind home greeting
+  ripple.setCalmZones([{ x: 120, y: 80, w: 320, h: 48 }]);
+  assert.equal(ripple.info().calmZones, 1);
+  // Active chat keeps top ~56% transcript clean but allows soft aura wake around composer zone
+  ripple.configure({ isHome: false });
+  assert.equal(ripple.disturbMove(200, 100, 1000), false);
+  assert.equal(ripple.disturbMove(200, 380, 1050), true);
+  assert.equal(ripple.info().waves, 1);
+  const movePeak = ripple.info().peak;
+  assert.ok(movePeak > 0 && movePeak < 0.6, "move wake has gentle amplitude");
+  for (let i = 0; i < 6; i++) assert.equal(ripple.draw(0.03), true);
+  // Click launches a significantly stronger impulse into the 2D wave PDE
+  ripple.configure({ isHome: true });
   assert.equal(ripple.disturb(320, 240, 1.0, true), true);
   assert.equal(count, 1);
+  assert.ok(ripple.info().peak > movePeak, "click wave is stronger than move wake");
+  // Liftoff burst (send) sets prismBurst > 0 and decays smoothly, plus tide swell (task complete)
+  assert.equal(ripple.triggerLiftoffBurst(0.5, 0.72), true);
+  assert.equal(count, 2);
+  assert.ok(ripple.info().burst >= 0.9, "submit triggers prismBurst");
+  assert.equal(ripple.triggerTideSwell(), true);
+  assert.equal(ripple.draw(0.03), true);
+  assert.ok(ripple.info().burst < 1.0 && ripple.info().burst > 0.5, "prismBurst decays smoothly");
   assert.equal(ripple.info().waves, 1);
-  assert.equal(ripple.draw(0.05), true);
-  assert.equal(ripple.info().frames, 1);
+  // Typing key ripple respects 55ms throttle
+  assert.equal(ripple.triggerKeyRipple(0.45, 0.85, 2000), true);
+  assert.equal(ripple.triggerKeyRipple(0.55, 0.85, 2020), false);
+  assert.equal(ripple.triggerKeyRipple(0.55, 0.85, 2070), true);
   ripple.dispose();
   assert.equal(parent.children.length, 0);
 });
@@ -503,8 +580,9 @@ test("obsidian full lifecycle emits firstFrame, toggles palette CSS, and release
   assert.ok(posted.some((m) => m.type === "firstFrame"));
   assert.equal(docElAttrs.get("data-zu-obsidian-palette"), "obsidian");
   assert.ok(styles.has("zu-obsidian-theme-style"));
-  assert.ok(styles.get("zu-obsidian-theme-style").textContent.includes('[role="dialog"]'));
-  assert.ok(styles.get("zu-obsidian-theme-style").textContent.includes(".zu-settings"));
+  assert.ok(styles.get("zu-obsidian-theme-style").textContent.includes("[data-root-workspace-surface]"));
+  assert.ok(styles.get("zu-obsidian-theme-style").textContent.includes('[role="dialog"]:not(.zu-settings):not(.zu-theme-cfg)'));
+  assert.ok(!/\.zu-settings\s*\{/.test(styles.get("zu-obsidian-theme-style").textContent));
   assert.deepEqual(JSON.parse(JSON.stringify(ctx.window.__raxThemeDiags.obsidian())), JSON.parse(JSON.stringify(api.status())));
   assert.equal(ctx.window.__raxThemeDiags.obsidian.__zuInstance, inst);
   // FrostRink soft-yield coordination: while data-zu-frostrink-frozen="1", rainbow rim yields
@@ -531,6 +609,170 @@ test("obsidian full lifecycle emits firstFrame, toggles palette CSS, and release
   assert.equal(styles.has("zu-obsidian-theme-style"), false);
   assert.equal(host.getAttribute("data-zu-theme-released"), "1");
   assert.equal(api.status().resources.tickers, 0);
+  assert.equal(api.status().resources.listeners, 0);
+});
+
+test("obsidian ripple uses texSubImage2D in-place updates and skips idle texture uploads", () => {
+  const { ctx, doc, win } = loadPackSandbox();
+  const uploads = { full: 0, sub: 0, subHeights: [] };
+  const fakeGl = {
+    VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, COMPILE_STATUS: 3, LINK_STATUS: 4,
+    TEXTURE_2D: 5, TEXTURE_MIN_FILTER: 6, TEXTURE_MAG_FILTER: 7,
+    TEXTURE_WRAP_S: 8, TEXTURE_WRAP_T: 9, LINEAR: 10, NEAREST: 11, CLAMP_TO_EDGE: 12,
+    UNPACK_PREMULTIPLY_ALPHA_WEBGL: 13, RGBA: 14, UNSIGNED_BYTE: 15,
+    TEXTURE0: 16, TEXTURE1: 17, COLOR_BUFFER_BIT: 18, TRIANGLES: 19,
+    isContextLost: () => false,
+    createShader: () => ({}),
+    shaderSource() {},
+    compileShader() {},
+    getShaderParameter: () => true,
+    deleteShader() {},
+    createProgram: () => ({}),
+    attachShader() {},
+    linkProgram() {},
+    getProgramParameter: () => true,
+    deleteProgram() {},
+    createTexture: () => ({}),
+    deleteTexture() {},
+    bindTexture() {},
+    texParameteri() {},
+    pixelStorei() {},
+    texImage2D(t, l, ifmt, w) {
+      // Distinguish atlas (6 args) vs cell texture (9 args)
+      if (arguments.length >= 9) uploads.full++;
+      void t; void l; void ifmt; void w;
+    },
+    texSubImage2D(t, l, x, y, w, h) {
+      uploads.sub++;
+      uploads.subHeights.push(h);
+      void t; void l; void x; void y; void w;
+    },
+    getUniformLocation: () => ({}),
+    viewport() {},
+    clearColor() {},
+    clear() {},
+    useProgram() {},
+    activeTexture() {},
+    uniform1i() {},
+    uniform1f() {},
+    uniform2f() {},
+    uniform3f() {},
+    uniform4fv() {},
+    drawArrays() {},
+    getExtension: () => ({ loseContext() {} }),
+  };
+  const origCreateEl = doc.createElement.bind(doc);
+  doc.createElement = (tag) => {
+    const el = origCreateEl(tag);
+    if (String(tag).toLowerCase() === "canvas") {
+      el.getContext = (kind) => {
+        if (kind === "webgl2") return fakeGl;
+        if (kind === "2d") {
+          if (!el._ctx) el._ctx = makeCanvasCtx();
+          return el._ctx;
+        }
+        return null;
+      };
+    }
+    return el;
+  };
+  const parent = makeEl("div");
+  const ripple = ctx.zuObsidianCreateRippleField({ doc, win });
+  assert.equal(ripple.mount(parent), true);
+  ripple.resize(400, 300);
+  assert.equal(ripple.info().mode, "webgl2");
+  // Frame 1: initial full texture upload
+  assert.equal(ripple.draw(0.016), true);
+  assert.equal(uploads.full, 1);
+  assert.equal(uploads.sub, 0);
+  // Idle frame (<500ms): no upload at all
+  assert.equal(ripple.draw(0.05), true);
+  assert.equal(uploads.full, 1);
+  assert.equal(uploads.sub, 0);
+  // Advance past 500ms home flip interval -> in-place texSubImage2D
+  for (let i = 0; i < 10; i++) ripple.draw(0.05);
+  assert.equal(uploads.full, 1, "cell texture must not reallocate with texImage2D on sparse flips");
+  assert.ok(uploads.sub >= 1, "sparse glyph flip must upload via texSubImage2D");
+  assert.equal(ripple.info().uploads.full, 1);
+  assert.equal(ripple.info().uploads.sub, uploads.sub);
+  ripple.dispose();
+});
+
+test("obsidian ripple offloads to OffscreenCanvas Worker and falls back cleanly on init failure", () => {
+  const sent = [];
+  let terminated = 0, revoked = 0, lastWorker = null;
+  class FakeBlob { constructor(parts, opts) { this.parts = parts; this.opts = opts; } }
+  class FakeWorker {
+    constructor(url) { this.url = url; this.onmessage = null; this.onerror = null; lastWorker = this; }
+    postMessage(msg) { sent.push(msg); }
+    terminate() { terminated++; }
+  }
+  const { ctx, doc, win } = loadPackSandbox();
+  win.Blob = FakeBlob;
+  win.Worker = FakeWorker;
+  win.URL = { createObjectURL: () => "blob:fake-ripple-worker", revokeObjectURL: () => { revoked++; } };
+  const origCreateEl = doc.createElement.bind(doc);
+  doc.createElement = (tag) => {
+    const el = origCreateEl(tag);
+    if (String(tag).toLowerCase() === "canvas") {
+      el.transferControlToOffscreen = () => ({ kind: "offscreen" });
+    }
+    return el;
+  };
+  const parent = makeEl("div");
+  const ripple = ctx.zuObsidianCreateRippleField({ doc, win });
+  assert.equal(ripple.mount(parent), true);
+  assert.equal(ripple.info().mode, "worker-webgl2");
+  assert.equal(ripple.isOffloaded(), true);
+  ripple.resize(800, 600);
+  lastWorker.onmessage({ data: { type: "ready", ok: true } });
+  lastWorker.onmessage({ data: { type: "stats", frames: 7, waves: 1, cols: 115, rows: 40, fullUploads: 1, subUploads: 2 } });
+  assert.equal(ripple.info().workerReady, true);
+  assert.equal(ripple.info().frames, 7);
+  assert.equal(ripple.isBusy(), true);
+  assert.equal(ripple.disturb(200, 150, 1.0, false), true);
+  assert.ok(sent.some((m) => m.type === "init"));
+  assert.ok(sent.some((m) => m.type === "resize" && m.width === 800));
+  assert.ok(sent.some((m) => m.type === "impulse"));
+  // Worker reporting ok:false must terminate, revoke URL, replace canvas, and fall back to 2d
+  lastWorker.onmessage({ data: { type: "ready", ok: false } });
+  assert.equal(terminated, 1);
+  assert.equal(revoked, 1);
+  assert.equal(ripple.info().mode, "2d");
+  assert.equal(ripple.info().workerErrors, 1);
+  ripple.dispose();
+  assert.equal(parent.children.length, 0);
+});
+
+test("obsidian scene host pauses loop softly on window blur and resumes on focus", () => {
+  const { ctx, listeners, winListeners } = loadPackSandbox({ dark: true });
+  const inst = "e".repeat(32), nonce = "f".repeat(32), digest = "9".repeat(64);
+  const host = makeEl("div", { "data-zu-theme-host": inst });
+  const api = ctx.__raxExports.pkg.activate({
+    instance: inst, nonce, themeId: "obsidian", version: "1.0.0", lang: "zh", lockDigest: digest,
+    tokens: { scene: {}, color: {} }, post: () => {},
+  });
+  api.receive({ __raxTheme: nonce, dir: "host", instance: inst, type: "mount", generation: 1, mode: "live", host, settings: ctx.zuObsidianSettingsContract().defaults() });
+  const onBlur = winListeners.get("blur");
+  const onFocus = winListeners.get("focus");
+  assert.ok(onBlur && onFocus);
+  onBlur();
+  assert.equal(api.status().blurPaused, true);
+  assert.equal(api.status().resources.tickers, 0);
+  onFocus();
+  assert.equal(api.status().blurPaused, false);
+  // Enter submit kick triggers data-zu-obs-submit-kick="1" on composer when send is enabled
+  const onKeyDown = listeners.get("keydown");
+  assert.ok(onKeyDown);
+  const compShell = makeEl("div", { "data-composer-layout": "true" });
+  const fakeSend = makeEl("button", { "data-testid": "v4-composer-send" });
+  fakeSend.disabled = false;
+  compShell.querySelector = () => fakeSend;
+  const fakeInput = makeEl("textarea");
+  fakeInput.closest = (sel) => (sel.includes("data-composer-layout") ? compShell : null);
+  onKeyDown({ key: "Enter", shiftKey: false, isComposing: false, target: fakeInput });
+  assert.equal(compShell.getAttribute("data-zu-obs-submit-kick"), "1");
+  api.dispose();
   assert.equal(api.status().resources.listeners, 0);
 });
 

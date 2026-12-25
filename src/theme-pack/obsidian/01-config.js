@@ -15,6 +15,8 @@ function zuObsidianSettingsSpec() {
       enableRim: { type: "boolean" },
       enableHorizon: { type: "boolean" },
       enableRipple: { type: "boolean" },
+      enableTypingRipple: { type: "boolean" },
+      enableHorizonPulse: { type: "boolean" },
       ambientIntensity: { type: "number", min: 0, max: 1 },
       rippleDensity: { type: "enum", values: ["subtle", "medium", "full"] }
     },
@@ -28,6 +30,8 @@ function zuObsidianSettingsSpec() {
       enableRim: true,
       enableHorizon: true,
       enableRipple: true,
+      enableTypingRipple: true,
+      enableHorizonPulse: true,
       ambientIntensity: 0.75,
       rippleDensity: "medium"
     },
