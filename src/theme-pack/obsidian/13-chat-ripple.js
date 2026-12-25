@@ -274,7 +274,7 @@ function zuObsidianRippleWorkerMain() {
     gl.uniform2f(uniforms.uAtlasCell, atlasAw, atlasAh);
     gl.uniform1f(uniforms.uGlyphCount, glyphCount);
     gl.uniform1f(uniforms.uTime, timeSec);
-    gl.uniform1f(uniforms.uIdleBase, (dark ? 0.135 : 0.172 * 0.72) * ambient * densityScale);
+    gl.uniform1f(uniforms.uIdleBase, (dark ? 0.088 : 0.135 * 0.72) * ambient * densityScale);
     gl.uniform1f(uniforms.uAmbient, ambient);
     gl.uniform1f(uniforms.uIsHome, isHome ? 1.0 : 0.0);
     gl.uniform1f(uniforms.uDark, dark ? 1.0 : 0.0);
@@ -585,7 +585,7 @@ function zuObsidianCreateRippleField(opts) {
     "  /* Four-edge feathering (edgeFeather = 0.05) */",
     "  float edgeX = smoothstep(0.0, 0.05, nx) * smoothstep(0.0, 0.05, 1.0 - nx);",
     "  float edgeY = smoothstep(0.0, 0.05, ny) * smoothstep(0.0, 0.05, 1.0 - ny);",
-    "  float chatFloor = mix(0.62, 0.24, clamp(uBurst, 0.0, 1.0));",
+    "  float chatFloor = mix(0.76, 0.34, clamp(uBurst, 0.0, 1.0));",
     "  float zoneMask = (uIsHome > 0.5 ? 1.0 : smoothstep(chatFloor, 0.94, ny)) * edgeX * edgeY;",
     "  if (zoneMask <= 0.005) { outColor = vec4(0.0); return; }",
     "  ivec2 ic = ivec2(cell);",
@@ -608,9 +608,8 @@ function zuObsidianCreateRippleField(opts) {
     "    alpha += neb * (uDark > 0.5 ? 0.032 : 0.024) * uAmbient * calm;",
     "    hue = fract(hue + n2 * 0.35);",
     "  } else {",
-    "    float edgeBoost = smoothstep(0.72, 1.0, ny);",
-    "    alpha *= 1.15;",
-    "    prism = edgeBoost * 0.58;",
+    "    float edgeBoost = smoothstep(0.78, 1.0, ny);",
+    "    prism = edgeBoost * 0.52;",
     "  }",
     "  /* Real 2D wave height + adjacent-cell slope prism dispersion */",
     "  float hC = (data.b - 0.5) * 2.0;",
@@ -631,8 +630,8 @@ function zuObsidianCreateRippleField(opts) {
     "  float pD = length(cellCenter - pCss);",
     "  float pGlow = exp(-(pD * pD) / (2.0 * 135.0 * 135.0)) * uPointer.z * zoneMask;",
     "  if (pGlow > 0.01) {",
-    "    alpha += pGlow * (uIsHome > 0.5 ? 0.14 : 0.28) * uAmbient;",
-    "    prism = min(1.0, prism + pGlow * (uIsHome > 0.5 ? 0.45 : 0.78));",
+    "    alpha += pGlow * (uIsHome > 0.5 ? 0.10 : 0.16) * uAmbient;",
+    "    prism = min(1.0, prism + pGlow * (uIsHome > 0.5 ? 0.45 : 0.72));",
     "    hue = fract(hue + (pCss.x - cellCenter.x) * 0.0018 + pD * 0.0014);",
     "  }",
     "  if (uBurst > 0.012) {",
@@ -648,7 +647,7 @@ function zuObsidianCreateRippleField(opts) {
     "  if (waveMag > 0.30 || (uBurst > 0.25 && h2(cell + floor(uTime * 18.0)) > 0.72)) {",
     "    gIdx = floor(h2(cell + floor(uTime * 14.0) * 0.41) * uGlyphCount);",
     "  }",
-    "  alpha = min(0.82, alpha);",
+    "  alpha = min(0.56, alpha);",
     "  if (alpha <= 0.004) { outColor = vec4(0.0); return; }",
     "  vec2 local = pos - cell * uCellPx;",
     "  vec2 uv = vec2((gIdx * uAtlasCell.x + local.x * uAtlasCell.x / uCellPx.x) / (uGlyphCount * uAtlasCell.x), local.y / uCellPx.y);",
@@ -1057,7 +1056,7 @@ function zuObsidianCreateRippleField(opts) {
     ctx.clearRect(0, 0, width, height);
     ctx.font = fontSize + "px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
     ctx.textAlign = "center"; ctx.textBaseline = "middle";
-    var idleBase = (cInfo.dark ? 0.135 : 0.172 * LIGHT_ALPHA_SCALE) * ambient * dp.scale;
+    var idleBase = (cInfo.dark ? 0.088 : 0.135 * LIGHT_ALPHA_SCALE) * ambient * dp.scale;
     var spec = cInfo.spec, step = width > 500 ? 2 : 1;
     var startRow = isHome ? 0 : Math.floor(rows * 0.62);
     for (var r = startRow; r < rows; r += step) {
@@ -1091,7 +1090,7 @@ function zuObsidianCreateRippleField(opts) {
     stepWaveField(safeDt);
     flipSparseGlyphs();
     var dp = densityParams(), cInfo = spectrumColors();
-    var idleBase = (cInfo.dark ? 0.135 : 0.172 * LIGHT_ALPHA_SCALE) * ambient * dp.scale;
+    var idleBase = (cInfo.dark ? 0.088 : 0.135 * LIGHT_ALPHA_SCALE) * ambient * dp.scale;
     if (mode === "webgl2" && gl && prog && !(gl.isContextLost && gl.isContextLost())) {
       buildAtlas(gl, dp);
       gl.viewport(0, 0, canvas.width, canvas.height);

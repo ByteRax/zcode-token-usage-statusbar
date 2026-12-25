@@ -4,7 +4,7 @@ var OBSIDIAN_SCHEMA = __raxRequire("obsidian.schema@1.0.0").schema;
 var ZU_TOKENS = null;
 var L = null;
 /* Package version declared in one place for scripts/theme_pkg.py build --version stamping. */
-var PKG_VERSION = "1.0.3";
+var PKG_VERSION = "1.0.4";
 
 __raxExports.pkg = {
   hostApi: 1,
