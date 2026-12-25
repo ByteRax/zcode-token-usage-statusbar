@@ -1,14 +1,14 @@
 VERIFIED  真实 GPU 适配器：{"vendor":"apple","architecture":"metal-3","device":"","description":"","isFallbackAdapter":false}
 VERIFIED  生产自检：ready {"reason":null,"maxVelDiff":0.5401928948930166,"posDiffRms":0.007766341503040368,"posDiffMedian":0.004464664380637378,"velDiffRms":0.2063687880203386,"jpDiff":5.960464477539063e-8,"centroidDiff":0.005963803618000803,"kineticRatio":0.966793423841878,"bladePenetration":0,"bladePushPx":15.358832940459251,"bladeCentroidDiff":0.07299139421535066,"bladePosDiffRms":0.07299189966018657}
-  基准 n=  64  CPU 步 p50/p95 0.10/0.20 ms  GPU 提交 0.10/0.20 ms  回读延迟 p50/p95 16.5/17.4 ms  位置差 max/p95 0.475/0.463 px
+  基准 n=  64  CPU 步 p50/p95 0.10/0.20 ms  GPU 提交 0.00/0.20 ms  回读延迟 p50/p95 16.2/18.2 ms  位置差 max/p95 0.475/0.463 px
 VERIFIED    n=64 质量守恒且每步都有回读
-  基准 n= 128  CPU 步 p50/p95 0.20/0.30 ms  GPU 提交 0.10/0.10 ms  回读延迟 p50/p95 16.4/16.9 ms  位置差 max/p95 5.765/5.696 px
+  基准 n= 128  CPU 步 p50/p95 0.20/0.30 ms  GPU 提交 0.00/0.10 ms  回读延迟 p50/p95 16.3/18.0 ms  位置差 max/p95 5.765/5.696 px
 VERIFIED    n=128 质量守恒且每步都有回读
-  基准 n= 256  CPU 步 p50/p95 0.30/0.40 ms  GPU 提交 0.00/0.20 ms  回读延迟 p50/p95 16.3/17.1 ms  位置差 max/p95 4.566/4.558 px
+  基准 n= 256  CPU 步 p50/p95 0.30/0.30 ms  GPU 提交 0.00/0.10 ms  回读延迟 p50/p95 16.2/17.9 ms  位置差 max/p95 4.566/4.558 px
 VERIFIED    n=256 质量守恒且每步都有回读
-  基准 n= 512  CPU 步 p50/p95 0.60/0.70 ms  GPU 提交 0.10/0.10 ms  回读延迟 p50/p95 16.0/16.6 ms  位置差 max/p95 8.937/8.826 px
+  基准 n= 512  CPU 步 p50/p95 0.60/0.70 ms  GPU 提交 0.00/0.10 ms  回读延迟 p50/p95 15.7/17.8 ms  位置差 max/p95 8.937/8.826 px
 VERIFIED    n=512 质量守恒且每步都有回读
-  基准 n=1024  CPU 步 p50/p95 1.10/1.30 ms  GPU 提交 0.10/0.20 ms  回读延迟 p50/p95 15.4/16.3 ms  位置差 max/p95 9.891/9.735 px
+  基准 n=1024  CPU 步 p50/p95 1.10/1.20 ms  GPU 提交 0.00/0.10 ms  回读延迟 p50/p95 15.6/17.1 ms  位置差 max/p95 9.891/9.735 px
 VERIFIED    n=1024 质量守恒且每步都有回读
 VERIFIED  扰动验证：{"point":100,"shiftPx":4,"movedPointChangePx":4.000000000055024,"maxOtherPointChangePx":0.00004200499638661431,"responds":true}
 VERIFIED  零设备校验错误
@@ -41,5 +41,5 @@ VERIFIED  铲斗段零设备校验错误
   基线 ac7c5c1a 自己的生产自检：ready {"reason":null,"maxVelDiff":0.5401928948930166,"posDiffRms":0.007766341503040368,"posDiffMedian":0.004464664380637378,"velDiffRms":0.2063687880203386,"jpDiff":5.960464477539063e-8,"centroidDiff":0.005963803618000803,"kineticRatio":0.966793423841878,"bladePenetration":0,"bladePushPx":15.358832940459251,"bladeCentroidDiff":0.07299139421535066,"bladePosDiffRms":0.07299189966018657}
   基线 ac7c5c1a 240 子步：{"posDiff":{"max":2.9125383989901295,"p90":1.811793157023532,"p50":0.0758365312804254,"rms":0.9007816795036141},"velDiff":{"max":18.970411533659885,"p90":10.622266786339257,"p50":0.19633363904648243,"rms":5.841302699336698},"jpDiffAbs":{"max":0.0009906888008117676,"p90":5.960464477539063e-8,"p50":5.960464477539063e-8,"rms":0.00008825759305178332},"centroidDiff":0.08365550002144236,"kineticGpu":9501.029025856602,"kineticCpu":8840.05739496615,"behindAllSubsteps":null}
 （对照组不参与通过判定）
-证据写入 <临时目录>/gpu/final
+证据写入 <证据目录>/real-gpu
 层级：Chromium 无头＋真实 GPU；ZCode Electron 隔离世界未验证。

@@ -6,13 +6,18 @@
 （`stamp.json` 的 `identity_check`），所以预览／性能／隔离实例的证据对提交树同样成立；真实 GPU 一层已在提交上重采。
 被测文件的哈希、工具版本、各项采集时点在 `stamp.json`。
 
+**合并前终审之后**：五路独立审查绑定 `be4dd317`（全部可合并、0 BLOCKER／0 MAJOR）报的 MINOR 修在 `51323765`（两处逻辑修正：
+收尾等待态落地、雪崩落差闸看两侧密度；其余是不生效的兜底字面量与注释）。修正之后**真实 GPU 一层与预览的 R2 侧 27 个场景、4 段录屏在
+`51323765` 上重采**；性能与隔离实例两层没有重采（修正不经过它们的采样路径，性能层的如实说明见 `perf/README.md` 末尾）；用户正在用的
+实例经 dev-local 热更到修正后的包并只读复核（`real-host/realhost-final-fix.json`）。分片逐个对照在 `stamp.json` 的 `final_review_fixes`。
+
 ## 四层证据（由内到外，后一层不替代前一层）
 
 | 层 | 目录 | 证明什么 | 不证明什么 |
 |---|---|---|---|
 | Node 回归 | `tests/theme-snowfx-52r2-*.test.cjs`（22 个文件 202 条）＋ `review-rounds.md` | 契约、质量守恒、两后端同几何、热更新不漏；合并树全量主题回归 1422 条 1421 过 | 画面好不好看、真机能不能跑 |
-| Chromium 无头预览 | `preview/`（27 场景前后对比、近景、6 段录屏、`scenes.json`） | 真实构建包＋PixiJS WebGL 下各现象确实出现、对基线没有回退 | ZCode 隔离世界；被输入卡片挡住的那段车道 |
-| 真实 WebGPU | `real-gpu/`（无头 Chrome，Apple M4 Pro） | 生产 WGSL 能编译能跑、自检如实、落地前 GPU＝CPU、五档质量守恒 | ZCode 里 WebGPU 可不可用 |
+| Chromium 无头预览 | `preview/`（27 场景前后对比、近景、6 段录屏、`scenes.json`；R2 侧在终审修正提交 `51323765` 上重拍） | 真实构建包＋PixiJS WebGL 下各现象确实出现、对基线没有回退 | ZCode 隔离世界；被输入卡片挡住的那段车道 |
+| 真实 WebGPU | `real-gpu/`（无头 Chrome，Apple M4 Pro；在终审修正提交 `51323765` 上重采） | 生产 WGSL 能编译能跑、自检如实、落地前 GPU＝CPU、五档质量守恒 | ZCode 里 WebGPU 可不可用 |
 | ZCode 真机 | `real-host/`（ZCode 4.2.1 隔离实例＋用户正在用的实例） | 隔离世界里 WebGPU 可用、四种计算模式端到端、dev-local 热更新、部署与只读复核 | 别的 GPU／别的机器；用户窗口上的 GPU_PRIMARY（没有在用户窗口上强切） |
 | 性能 | `perf/`（帧间隔、主线程、上传、归因） | 帧节奏与基线相同；主线程每帧多 0.11–0.16 ms 及其来源 | 慢机器；Canvas2D 回退；减少动态效果档 |
 
@@ -36,7 +41,8 @@
 | 性能预算：常驻内存 | PASS | CPU 920 KiB ≤ 2 MiB；GPU 67 KiB ≤ 4 MiB |
 | **性能预算：主线程每帧成本** | **需裁定** | +0.07–0.12 ms/帧（常规）、+0.12–0.16 ms/帧（重载），按整页主线程任务算是 +6%–18%；归因在 `perf/profile-attribution.txt`（增量分散在仿真步进、雪花同步、丘层距离场、渲染快照，没有单一热点）。预算条文写的是帧间隔；按 CPU 时间的相对值读是超 5% 的 |
 | 热更新与多工作树安全 | PASS | `-hot-reload` 9 条（50 次卸载重挂、A→B→A）；隔离实例连续 5 次 dev-local 热更零泄漏；用户实例 bounce 后 ready |
-| 三轮独立对抗审阅 | 完成 | `review-rounds.md` |
+| 三轮独立对抗审阅 | 完成 | `review-rounds.md` 前三节 |
+| 合并前终审（五路，绑定 `be4dd317`） | 完成：五票可合并、0 BLOCKER／0 MAJOR；MINOR 全部修在 `51323765` | `review-rounds.md`「合并前终审」、规格 §15.11、`review/final-common.md` |
 
 ## 部署四态（2026-12-25 12:28 终态，已含完全重启后的复核）
 

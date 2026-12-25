@@ -1,0 +1,87 @@
+{
+ "what": "SnowFX 5.2 R2 · 终审修正（提交 51323765）后，用户正在使用的 ZCode（dev-local 直连本工作树）里实际运行的包：只读取证，没有 bounce、没有操作窗口",
+ "at": "2026-12-25 15:10 +0800",
+ "method": "Runtime.enable 收集执行上下文 → 找带 __raxBoot 的主题隔离世界 → Debugger.enable 收 scriptParsed → 取该世界最大的脚本源码数标记 → Debugger.disable（不暂停、不改状态）；状态经 __raxThemeDiag／__raxDiag 只读求值",
+ "markers": {
+  "final_fix": {
+   "SnowFX 5.2 R2": 202,
+   "等待态落地": 1,
+   "rhoR * wR": 1,
+   "mv(\"form.fade0\", 6)": 1,
+   "mv(\"form.fade0\", 5)": 0,
+   "SnowFX 5.2 R2 终审": 1
+  },
+  "also_in_baseline_52": {
+   "SnowFX 5.2：": 47,
+   "ZU_GPU_MPM_WGSL": 2
+  }
+ },
+ "script": {
+  "chars": 2316848,
+  "lines": 27773
+ },
+ "scripts_in_theme_world": 17,
+ "state": {
+  "diag": {
+   "instances": 1,
+   "tickers": 1,
+   "listeners": 35,
+   "textures": 41,
+   "canvases": 1,
+   "audioContexts": 0,
+   "phase": "running",
+   "scene": "suspended",
+   "sceneReason": "visibility",
+   "appearance": null,
+   "dropped": 0,
+   "generation": 1,
+   "ai": {
+    "version": 1,
+    "phase": "tool",
+    "speedTps": null,
+    "contextRisk": "normal",
+    "quotaRisk": "normal"
+   },
+   "events": {
+    "last": null,
+    "counts": {}
+   },
+   "eventDrops": {
+    "stale": 0,
+    "seq": 0,
+    "shape": 0
+   }
+  },
+  "raxDiag": {
+   "stage": "mounted",
+   "renderer": "pixi",
+   "status": {
+    "state": "ready",
+    "renderer": "pixi",
+    "quality": "high",
+    "paused": false,
+    "hidden": false,
+    "frames": 0,
+    "lastError": null
+   }
+  },
+  "stats": {
+   "pileMode": "mesh-glsl",
+   "backend": "pixi-webgl2-es300",
+   "qualityTier": 0,
+   "frames": 15525,
+   "costMs": 1.0999999046325684,
+   "duneLayers": "mesh-glsl",
+   "wave": "mesh-glsl"
+  },
+  "gpu": null,
+  "massError": null,
+  "input": null,
+  "handles": {
+   "plow": "undefined",
+   "gpuMode": "string",
+   "debug": "boolean",
+   "snap": "object"
+  }
+ }
+}

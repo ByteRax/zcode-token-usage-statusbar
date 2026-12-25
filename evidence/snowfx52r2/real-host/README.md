@@ -75,6 +75,10 @@
   页面 `__zusageGen` 1、版本串 v889、`restartRequired: false`、实例已绑定，`__zusageDigest`＝`dfb1551b…`（运行目录 `overlay.js` 的
   sha256）；console 两次采样计数相同（5 条宿主自身 warning、0 error／exception）；常驻 Python 新 PID 56660／56669；主题新实例
   `ec9a7b5d…` ready、R2 统计在；`--verify` PASS、`--audit` 通过；缓存侧市场引擎 active（PID 56668）。
+- **终审修正之后（15:10，`realhost-final-fix.json`，全程只读）**：dev-local 直连本工作树，修正提交 `51323765` 的分片改动已被热更进去——
+  主题隔离世界里最大的已编译脚本（2,316,848 字符）含三处修正标记各 1 处（`等待态落地`、`rhoR * wR`、`mv("form.fade0", 6)`），旧兜底值 0 处；
+  主世界 `state: ready`、`lastError: null`；`instances 1、tickers 1、listeners 35、canvases 1、dropped 0`。采样时窗口不可见，场景按设计
+  `suspended（visibility）`。没有 bounce、没有操作窗口。
 - **收尾定性**：运行目录与缓存对 `ed07ccb9` 逐文件比，除 `overlay.js`、`theme-contract.cjs` 是本线未提交的 R2 字节外全部相同
   （缓存的 `plugin.json` 是打包期产物）。本线分支基点已放回 `ed07ccb9`（70 个已跟踪改动＋38 个新文件条目不变）。R2 合并进 main
   之前，主检出任务若再发布带版本行改动的 overlay 会与本线这两行同位冲突——合并后相同字节自动去重。

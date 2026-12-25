@@ -1,14 +1,14 @@
 {
   "stamp": {
-    "date": "2026-12-25T06:21:34Z",
+    "date": "2026-12-25T07:05:15Z",
     "node": "v26.9.0",
     "host": "darwin arm64",
-    "head": "41ac3a0409695aea562e5a8e4a5b24097b9473c8",
+    "head": "5132376540ac373c4b3e116899220c70bf7d4738",
     "treeClean": true,
     "baseline": "ac7c5c1a"
   },
   "layer": "chromium-headless-real-webgpu",
-  "elapsedMs": 197,
+  "elapsedMs": 131,
   "consoleLines": [],
   "result": {
     "wgslTag": "snowfx52-current",
