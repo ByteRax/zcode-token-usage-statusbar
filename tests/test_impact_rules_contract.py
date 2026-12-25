@@ -31,9 +31,12 @@ NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
 def _git(repo, *args):
+    """在迷你仓库里跑 git。maintenance.auto=false：提交之后不让 git 拉起后台自动维护——它在十几毫秒后往仓库里写
+    info/refs 之类的文件，用例结束删临时目录时正好撞上（Apple Git 2.54 实测），报 Directory not empty。
+    gc.auto=0 拦不住它（同一夹具实测：6 轮里 6 轮照样写；maintenance.auto=false 是 0 轮）。迷你仓库用完即删，不需要维护。"""
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C")
     proc = subprocess.run(
-        ["git", "-C", str(repo)] + list(args),
+        ["git", "-c", "maintenance.auto=false", "-C", str(repo)] + list(args),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         env=env,
