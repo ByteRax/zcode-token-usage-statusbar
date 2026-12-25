@@ -5,7 +5,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const pack = require("./helpers/theme-pack-load.cjs");
 
-const PHYS = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "43-decor-layout"];
+const PHYS = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "24-mpm-auto-mode", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "43-decor-layout"];
 function load(exported) { return new Function(PHYS.map((n) => pack.fragmentSource(n)).join("\n") + "\nreturn {" + exported.join(",") + "};")(); }
 function lcg(seed) { let s = seed >>> 0; return () => { s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) | 0; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 const W = 1424, H = 900, CARD = { x: 388, y: 658, width: 664, height: 148, radii: { tl: 32, tr: 32, br: 32, bl: 32 } };
@@ -240,7 +240,7 @@ test("着地：伙伴的脚踩在真实雪面顶上（松雪里下陷 ≤2.5px�
 });
 
 test("首次挂载即有雪丘（经 provider.mount）：不用等几何变化，丘与首帧同时落地", () => {
-  const ctx = pack.loadFragments(["01-config", "02-core", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "43-decor-layout",
+  const ctx = pack.loadFragments(["01-config", "02-core", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "31-mouse-snow", "48-render-report", "24-mpm-auto-mode", "43-decor-layout",
     "39-snow-display", "11-render", "12-snow-audio", "13-engine-bridge", "14-snow-input", "15-snow-pack"], { ZU_TOKENS: pack.PACK_TOKENS, ZU_DEBUG: [] });
   const dom = pack.makeThemeDom({ root: { x: 0, y: 0, w: W, h: H }, timeline: { x: 0, y: 0, w: W, h: H }, dock: { x: CARD.x, y: CARD.y, w: CARD.width, h: 260 }, card: { x: CARD.x, y: CARD.y, w: CARD.width, h: CARD.height } },
     { make2dContext: pack.makeCtxStub });

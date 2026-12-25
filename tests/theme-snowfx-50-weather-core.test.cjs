@@ -9,7 +9,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { loadFragments } = require('./helpers/theme-pack-load.cjs');
 
-const ctx = loadFragments(['16-wind-field.js', '17-mpm-solver.js', '18-mpm-patches.js']);
+const ctx = loadFragments(['16-wind-field.js', '17-mpm-solver.js', '18-mpm-patches.js', '22-mpm-history.js', '23-patch-finalize.js', '24-mpm-auto-mode.js', '48-render-report.js']);   // SnowFX 5.2 R2：18 的硬依赖分片（历史重放／统一收尾／AUTO 决策／渲染回报契约）
 
 /* ---------- 16-wind-field ---------- */
 
@@ -242,5 +242,6 @@ test('MPM patch 生命周期：激活→推进→车离排水——提取质量�
   assert.ok(Math.abs(deposited + drained.toBlade + drained.lost - 500) < 1e-6,
     '提取质量全额分流: deposited=' + deposited.toFixed(1) + ' toBlade=' + drained.toBlade.toFixed(1) + ' lost=' + drained.lost.toFixed(1));
   assert.equal(pm.step(1 / 60, plow), null, '排空后不再返回视图');
-  assert.deepEqual(pm.forceDrain(), { toBlade: 0, lost: 0 }, '无 patch 时 forceDrain 返回零对象');
+  /* SnowFX 5.2 R2（P1-02）：释放后再 drain 幂等，返回零对象并带 already 标记（不产生任何副作用）。 */
+  assert.deepEqual(pm.forceDrain(), { toBlade: 0, lost: 0, already: true }, '无 patch 时 forceDrain 返回零对象（幂等 already）');
 });

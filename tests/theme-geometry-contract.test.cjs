@@ -15,6 +15,13 @@ function loadPhysics() {
   vm.runInContext(fs.readFileSync(path.join(PACK_DIR, "18-mpm-patches.js"), "utf8"), ctx, { filename: "18-mpm-patches.js" });
   vm.runInContext(fs.readFileSync(path.join(PACK_DIR, "16-wind-field.js"), "utf8"), ctx, { filename: "16-wind-field.js" });
   vm.runInContext(fs.readFileSync(path.join(PACK_DIR, "17-mpm-solver.js"), "utf8"), ctx, { filename: "17-mpm-solver.js" });
+  vm.runInContext(fs.readFileSync(path.join(PACK_DIR, "22-mpm-history.js"), "utf8"), ctx, { filename: "22-mpm-history.js" });   // SnowFX 5.2 R2：10／18 的新依赖分片
+  vm.runInContext(fs.readFileSync(path.join(PACK_DIR, "23-patch-finalize.js"), "utf8"), ctx, { filename: "23-patch-finalize.js" });   // SnowFX 5.2 R2：10／18 的新依赖分片
+  vm.runInContext(fs.readFileSync(path.join(PACK_DIR, "24-mpm-auto-mode.js"), "utf8"), ctx, { filename: "24-mpm-auto-mode.js" });   // SnowFX 5.2 R2：10／18 的新依赖分片
+  vm.runInContext(fs.readFileSync(path.join(PACK_DIR, "48-render-report.js"), "utf8"), ctx, { filename: "48-render-report.js" });   // SnowFX 5.2 R2：10／18 的新依赖分片
+  vm.runInContext(fs.readFileSync(path.join(PACK_DIR, "28-cornice.js"), "utf8"), ctx, { filename: "28-cornice.js" });   // SnowFX 5.2 R2：10／18 的新依赖分片
+  vm.runInContext(fs.readFileSync(path.join(PACK_DIR, "29-avalanche.js"), "utf8"), ctx, { filename: "29-avalanche.js" });   // SnowFX 5.2 R2：10／18 的新依赖分片
+  vm.runInContext(fs.readFileSync(path.join(PACK_DIR, "30-plow-dynamics.js"), "utf8"), ctx, { filename: "30-plow-dynamics.js" });   // SnowFX 5.2 R2：10／18 的新依赖分片
   vm.runInContext(fs.readFileSync(path.join(PACK_DIR, "18-mpm-patches.js"), "utf8"), ctx, { filename: "18-mpm-patches.js" });
 vm.runInContext(fs.readFileSync(path.join(PACK_DIR, "43-decor-layout.js"), "utf8"), ctx, { filename: "43-decor-layout.js" });   // SnowFX v2：分配器与物理同属一个工厂作用域
   return ctx;
@@ -426,6 +433,9 @@ function loadPhysicsAndDisplay() {
   for (const f of ["16-wind-field.js", "43-decor-layout.js", "39-snow-display.js"]) vm.runInContext(fs.readFileSync(path.join(PACK_DIR, f), "utf8"), ctx, { filename: f });
   for (const f of ["17-mpm-solver.js", "43-decor-layout.js", "39-snow-display.js"]) vm.runInContext(fs.readFileSync(path.join(PACK_DIR, f), "utf8"), ctx, { filename: f });
   for (const f of ["18-mpm-patches.js", "43-decor-layout.js", "39-snow-display.js"]) vm.runInContext(fs.readFileSync(path.join(PACK_DIR, f), "utf8"), ctx, { filename: f });
+  for (const f of ["22-mpm-history.js", "23-patch-finalize.js", "28-cornice.js", "29-avalanche.js", "30-plow-dynamics.js"]) vm.runInContext(fs.readFileSync(path.join(PACK_DIR, f), "utf8"), ctx, { filename: f });   // SnowFX 5.2 R2：10／18 的新依赖分片
+  for (const f of ["22-mpm-history.js", "24-mpm-auto-mode.js", "28-cornice.js", "29-avalanche.js", "30-plow-dynamics.js"]) vm.runInContext(fs.readFileSync(path.join(PACK_DIR, f), "utf8"), ctx, { filename: f });   // SnowFX 5.2 R2：10／18 的新依赖分片
+  for (const f of ["22-mpm-history.js", "48-render-report.js", "28-cornice.js", "29-avalanche.js", "30-plow-dynamics.js"]) vm.runInContext(fs.readFileSync(path.join(PACK_DIR, f), "utf8"), ctx, { filename: f });   // SnowFX 5.2 R2：10／18 的新依赖分片
   return ctx;
 }
 /* 角内下落量：u 是离切点的距离占半径的比例（0＝切点，1＝角的端点）；超椭圆 (1−u)^n + (1−v)^n = 1，n＝2 即圆弧 */

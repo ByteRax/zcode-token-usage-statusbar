@@ -1,0 +1,76 @@
+{
+  "stamp": {
+    "date": "2026-12-25T07:05:15Z",
+    "node": "v26.9.0",
+    "host": "darwin arm64",
+    "head": "5132376540ac373c4b3e116899220c70bf7d4738",
+    "treeClean": true,
+    "baseline": "ac7c5c1a"
+  },
+  "layer": "chromium-headless-real-webgpu",
+  "elapsedMs": 84,
+  "consoleLines": [],
+  "result": {
+    "reports": [
+      {
+        "s": "probing"
+      },
+      {
+        "s": "probed",
+        "d": {
+          "features": [
+            "core-features-and-limits"
+          ],
+          "limits": {
+            "maxComputeWorkgroupSizeX": 256
+          }
+        }
+      },
+      {
+        "s": "selftest"
+      },
+      {
+        "s": "ready",
+        "d": {
+          "reason": null,
+          "maxVelDiff": 0.5401928948930166,
+          "posDiffRms": 0.007766341503040368,
+          "posDiffMedian": 0.004464664380637378,
+          "velDiffRms": 0.2063687880203386,
+          "jpDiff": 5.960464477539063e-8,
+          "centroidDiff": 0.005963803618000803,
+          "kineticRatio": 0.966793423841878,
+          "bladePenetration": 0,
+          "bladePushPx": 15.358832940459251,
+          "bladeCentroidDiff": 0.07299139421535066,
+          "bladePosDiffRms": 0.07299189966018657
+        }
+      },
+      {
+        "s": "idle"
+      }
+    ],
+    "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3",
+      "isFallbackAdapter": false
+    },
+    "probe": "probed",
+    "selfTest": "ready",
+    "selfTestMs": 77.90000009536743,
+    "lastError": {
+      "reason": null,
+      "maxVelDiff": 0.5401928948930166,
+      "posDiffRms": 0.007766341503040368,
+      "posDiffMedian": 0.004464664380637378,
+      "velDiffRms": 0.2063687880203386,
+      "jpDiff": 5.960464477539063e-8,
+      "centroidDiff": 0.005963803618000803,
+      "kineticRatio": 0.966793423841878,
+      "bladePenetration": 0,
+      "bladePushPx": 15.358832940459251,
+      "bladeCentroidDiff": 0.07299139421535066,
+      "bladePosDiffRms": 0.07299189966018657
+    }
+  }
+}

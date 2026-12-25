@@ -70,7 +70,7 @@ test("provider：run 的 dispose 销毁它的 GPU 工厂——设备销毁、探
   const log = { destroyed: 0, buffers: 0, requested: 0 };
   let release = null;
   const navigator = { gpu: { requestAdapter: async () => { log.requested++; return { requestDevice: () => new Promise((r) => { release = r; }) }; } } };
-  const context = pack.loadFragments(["02-core", "01-config", "03-runtime", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "19-gpu-mpm", "11-render", "12-snow-audio", "14-snow-input", "15-snow-pack", "39-snow-display", "43-decor-layout"], {
+  const context = pack.loadFragments(["02-core", "01-config", "03-runtime", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "31-mouse-snow", "48-render-report", "24-mpm-auto-mode", "19-gpu-mpm", "11-render", "12-snow-audio", "14-snow-input", "15-snow-pack", "39-snow-display", "43-decor-layout"], {
     navigator, GPUShaderStage: GPU_STAGES, GPUBufferUsage: GPU_USAGE, GPUMapMode: { READ: 1 }, PIXI: { Application: class { async init() { throw new Error("no webgl in fixture"); } } }, FX: null, ZU_DEBUG: [], ZU_TOKENS: pack.PACK_TOKENS });
   const dom = makeDom();
   const provider = context.zuThemeSnowProvider({ document: dom.doc, window: dom.win, root: dom.root, rng: lcg(963), now: () => 0, isCurrent: () => true,

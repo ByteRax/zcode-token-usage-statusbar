@@ -118,7 +118,7 @@ test('[U04] a provider whose state cannot be captured is remounted without state
 });
 
 /* ---------- 真实 SnowTale provider：迁移的是同一个模拟对象，几何变化照常重采样，进度不归零 ---------- */
-const FRAGMENTS = ['02-core', '01-config', '03-runtime', '10-snow-physics', '16-wind-field', '17-mpm-solver', '18-mpm-patches', '11-render', '12-snow-audio', '13-engine-bridge', '14-snow-input', '15-snow-pack', '39-snow-display', '43-decor-layout'];
+const FRAGMENTS = ['02-core', '01-config', '03-runtime', '10-snow-physics', '16-wind-field', '17-mpm-solver', '18-mpm-patches', '28-cornice', '29-avalanche', '30-plow-dynamics', '22-mpm-history', '23-patch-finalize', '31-mouse-snow', '48-render-report', '24-mpm-auto-mode', '11-render', '12-snow-audio', '13-engine-bridge', '14-snow-input', '15-snow-pack', '39-snow-display', '43-decor-layout'];
 function snowHarness() {
   const dom = pack.makeThemeDom({}, { make2dContext: pack.makeCtxStub });
   const context = pack.loadFragments(FRAGMENTS, { window: dom.win, document: dom.doc, performance: dom.win.performance, ZU_DEBUG: [], ZU_TOKENS: TOKENS, L: (zh) => zh });
@@ -144,12 +144,33 @@ function snowHarness() {
   return { context, runtime, host, defaults, mountCtxs, instances, disposed, dom };
 }
 
+test('[U04] SnowTale: 状态版本不认得（R2 之前的 v1 布局）时从零重建，不拿旧布局硬套（SnowFX 5.2 R2）', async () => {
+  const h = snowHarness();
+  assert.ok((await h.runtime.reconcile({ revision: 1, activeThemeId: 'snowtale', settings: h.defaults() }, h.host(1, 400, 200))).ok);
+  for (let i = 0; i < 600; i++) h.instances[0].geometryState().advance(1 / 60);   /* 鹅毛雪要飞一会儿才落地 */
+  assert.ok(h.instances[0].geometryState().snapshot().landedFlakes > 0, '前提：旧实例已有进度');
+  /* 假装保留下来的是 R2 之前的模拟对象（旧代码的闭包：布局 v1）。 */
+  const stale = { stateVersion: 1, landedFlakes: 999 };
+  h.instances[0].geometryState = () => stale;
+  assert.ok((await h.runtime.reconcile({ revision: 2, activeThemeId: 'snowtale', settings: Object.assign(h.defaults(), { density: 120 }) }, h.host(1, 400, 200))).ok);
+  assert.equal(h.mountCtxs[1].geometryState, stale, '旧状态被交给了新实例');
+  const sim = h.instances[1].geometryState();
+  assert.notEqual(sim, stale, '没拿旧布局硬套');
+  assert.equal(sim.stateVersion, 2, '新实例是新布局');
+  assert.equal(sim.snapshot().landedFlakes, 0, '从零重建（进度不沿用）');
+  /* 同版本（v2）的保留状态照常整只沿用。 */
+  const kept = h.instances[1].geometryState();
+  for (let i = 0; i < 120; i++) kept.advance(1 / 60);
+  assert.ok((await h.runtime.reconcile({ revision: 3, activeThemeId: 'snowtale', settings: Object.assign(h.defaults(), { density: 200 }) }, h.host(1, 400, 200))).ok);
+  assert.equal(h.instances[2].geometryState(), kept, 'v2 → v2：同一只模拟对象');
+});
+
 test('[U04] SnowTale: changing settings keeps the same simulation (snow, buddies, plow progress) and applies the new settings in place', async () => {
   const h = snowHarness();
   const first = h.defaults();
   assert.ok((await h.runtime.reconcile({ revision: 1, activeThemeId: 'snowtale', settings: first }, h.host(1, 400, 200))).ok);
   const sim = h.instances[0].geometryState();
-  assert.equal(sim.stateVersion, 1, '模拟对象带状态版本');
+  assert.equal(sim.stateVersion, 2, '模拟对象带状态版本（SnowFX 5.2 R2：布局 v2）');
   assert.equal(h.mountCtxs[0].geometryState, null);
   /* 下一阵雪：让进度往前走（10 秒，鹅毛雪要飞一会儿才落地） */
   for (let i = 0; i < 600; i++) sim.advance(1 / 60);
@@ -190,11 +211,12 @@ test('[U04] the three where-to-accumulate toggles switch in place without cleari
   assert.ok((await h.runtime.reconcile({ revision: 1, activeThemeId: 'snowtale', settings }, h.host(1, 400, 200))).ok);
   const sim = h.instances[0].geometryState();
   for (let i = 0; i < 600; i++) sim.advance(1 / 60);
-  const landed = sim.snapshot().landedFlakes, ledger = sim.ledger(), pile = ledger.pile;
+  /* SnowFX 5.2 R2：挂在雪檐上的质量单列一桶（ledger().cornice）；几何换代时它会落回雪面——「面上有多少雪」按两桶合起来对账。 */
+  const landed = sim.snapshot().landedFlakes, ledger = sim.ledger(), pile = ledger.pile + ledger.cornice;
   assert.ok(landed > 0 && pile > 0);
   assert.equal(sim.setSnowToggles({ ledgeSnow: false, dockSnow: false, cornerSnow: false }), true);
   assert.equal(sim.snapshot().landedFlakes, landed, '开关不清场：落雪计数不变');
-  assert.equal(sim.ledger().pile, pile, '开关不清场：雪面上的雪原样');
+  assert.equal(sim.ledger().pile + sim.ledger().cornice, pile, '开关不清场：雪面上的雪原样');
   assert.equal(sim.ledger().input, ledger.input);
   assert.equal(sim.setSnowToggles(null), false, '形状不对就拒绝');
   assert.equal(sim.setSnowToggles({}), true, '缺字段按默认开');
@@ -204,7 +226,10 @@ test('[U04] the three where-to-accumulate toggles switch in place without cleari
   assert.equal(h.mountCtxs[1].geometryState, sim);
   assert.equal(sim.snapshot().landedFlakes, landed);
   for (let i = 0; i < 120; i++) sim.advance(1 / 60);
-  assert.ok(Math.abs(sim.ledger().pile - pile) < 1e-6, '两类面都关了：不再往面上积雪（' + pile + ' → ' + sim.ledger().pile + '）');
+  const after = sim.ledger(), snowAfter = after.pile + after.cornice;
+  assert.ok(snowAfter <= pile + 1e-6, '两类面都关了：不再往面上积雪（' + pile + ' → ' + snowAfter + '）');
+  /* SnowFX 5.2 R2：几何换代把挂在雪檐上的质量落回雪面，面已关雪时锚点列接不住——减少的部分必须全部落在已解释的边界损失里。 */
+  assert.ok(pile - snowAfter <= (after.capLoss - ledger.capLoss) + (after.retireLoss - ledger.retireLoss) + 1e-6, '减少的雪全部有去向（capLoss／retired）：' + (pile - snowAfter).toFixed(2));
 });
 
 test('[U04] registry refuses malformed rebuildKeys and freezes a copy', () => {

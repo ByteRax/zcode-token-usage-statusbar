@@ -1,0 +1,7 @@
+{
+ "contextCount": 3,
+ "world": {
+  "probe": null
+ },
+ "value": "{\"gen\":1,\"theme\":{\"client\":true,\"revision\":38,\"loadError\":null,\"status\":{\"themeId\":\"snowtale\",\"lockDigest\":\"3c22e4843114b0b02c48e3a7a1b4d7d5e3449a44fc61d497ecedb6c013df3b08\",\"state\":\"ready\",\"instances\":[{\"id\":\"6cd18128263d2727e0d7343ad22e7324\",\"themeId\":\"snowtale\",\"mode\":\"live\",\"state\":\"ready\"}],\"lastFault\":null}}}"
+}

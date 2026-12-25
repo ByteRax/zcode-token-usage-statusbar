@@ -14,7 +14,7 @@ function load(names, exported, globals) {
   return new Function(...keys, source + "\nreturn {" + exported.join(",") + "};")(...keys.map((k) => globals[k]));
 }
 function lcg(seed) { let s = seed >>> 0; return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; }; }
-const PHYS = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "43-decor-layout"];
+const PHYS = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "24-mpm-auto-mode", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "43-decor-layout"];
 
 function makeSim(opts) {
   const api = load(PHYS, ["zuSnowCreateSimulation"]);
@@ -366,7 +366,7 @@ test("F15-a 对拍：Canvas2D 与 GPU 对同一快照画出的路灯／冰棱／
     const doc = { createElement: () => ({ width: 0, height: 0, getContext: fakeCtx }) };
     return { Pixi: { Container: Node, Sprite, Graphics, CanvasSource, Texture, Rectangle, Geometry, Shader, Mesh }, doc };
   }
-  const gpuApi = load(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "44-snow-ladder", "45-snow-flake-batch"], ["raxCreateSnowTaleScene"],
+  const gpuApi = load(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "48-render-report", "24-mpm-auto-mode", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "44-snow-ladder", "45-snow-flake-batch"], ["raxCreateSnowTaleScene"],
     { window: { devicePixelRatio: 2 }, FX: null });
   const { Pixi, doc: gpuDoc } = miniPixi();
   const gpuHost = { appearance: "dark", surfaces: [{ rect: { x: 0, y: 140, width: 400, height: 60 } }], viewport: { width: 400, height: 200 }, hardZones: [], readingZones: [] };

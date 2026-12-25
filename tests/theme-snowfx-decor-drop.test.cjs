@@ -18,7 +18,7 @@ function load(names, exported, globals) {
   const keys = Object.keys(globals || {});
   return new Function(...keys, source + "\nreturn {" + exported.join(",") + "};")(...keys.map((k) => globals[k]));
 }
-const PHYS = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "43-decor-layout"];
+const PHYS = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "24-mpm-auto-mode", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "43-decor-layout"];
 const ALLOWED = Object.freeze({ snow: true, pet: true, vehicle: true, snowball: true, snowman: true, maxConcurrentActors: 6 });
 const W = 1200, LEDGE_Y = 640;
 const CHIP = { x: 420, width: 110 };
@@ -1566,7 +1566,7 @@ test("D07e 正下方同时有一级台阶和一颗胶囊：先碰到的是台阶
 /* 文档级指针事件的输入层：假的 document／window／root，与 overlay-theme-snow-input 的夹具同款（事件监听按真实 DOM 的语义
  * 可以同名多个——拖拽与悬停卷雪各挂一个文档级 pointermove）；场景用上面真实的三面世界。 */
 function mountInput(sim) {
-  const context = pack.loadFragments(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "14-snow-input", "12-snow-audio", "43-decor-layout"]);
+  const context = pack.loadFragments(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "24-mpm-auto-mode", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "31-mouse-snow", "14-snow-input", "12-snow-audio", "43-decor-layout"]);
   function target() {
     const events = new Map();
     return { events, addEventListener(n, f) { if (!events.has(n)) events.set(n, new Set()); events.get(n).add(f); },

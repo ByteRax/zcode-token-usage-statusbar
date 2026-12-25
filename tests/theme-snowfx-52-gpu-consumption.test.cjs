@@ -12,6 +12,23 @@ const fakeGpu = require("./helpers/snowfx-gpu-fake.cjs");
 
 const MAX_AGE_STEPS = 2, MAX_AGE_MS = 1000;
 async function settle(n) { for (let i = 0; i < (n || 3); i++) await new Promise((r) => setImmediate(r)); }
+/* SnowFX 5.2 R2（P1-01）：回报契约——渲染端画出几何后按 48 的填法交一份回报；这里照「全部点都有贡献、几何非空、已提交」造合法回报。
+ * 没有回报（空几何的帧）或无贡献点的回报不得记有效提交。 */
+function validReport(m, view) {
+  const r = m.raxSnowRenderReportCreate();
+  m.raxSnowRenderReportBegin(r, view, "test");
+  for (let i = 0; i < view.count; i++) m.raxSnowRenderReportContrib(r, i);
+  m.raxSnowRenderReportGeometry(r, 480, 0, 1, 40, view.x0, view.floorY - 20, view.x1, view.floorY);
+  r.submitted = true;
+  return m.raxSnowRenderReportFinish(r, null);
+}
+function emptyReport(m, view) {
+  const r = m.raxSnowRenderReportCreate();
+  m.raxSnowRenderReportBegin(r, view, "test");
+  m.raxSnowRenderReportGeometry(r, 0, 0, 0, 0, 0, 0, 0, 0);
+  r.submitted = true;
+  return m.raxSnowRenderReportFinish(r, null);
+}
 
 test("渲染拿到的每一份 GPU 结果都过十项检查；同一代际重复渲染只计一次有效提交", async () => {
   const m = fakeGpu.loadModules();
@@ -49,13 +66,17 @@ test("渲染拿到的每一份 GPU 结果都过十项检查；同一代际重复
         tenOk(view, patch);
         assert.equal(view.gpuGen, view.stepId, "视图步号＝回读带回的物理步号");
         assert.equal(patch.renderRes !== null, true, "当前视图用的是这份 GPU 结果");
-        const before = fx.manager.gpuStats.uniqueRendered;
-        view.onRendered(view);
-        const after = fx.manager.gpuStats.uniqueRendered;
+        const before = fx.manager.gpuStats.uniqueGeometryGenerations, subsBefore = fx.manager.gpuStats.geometrySubmissions;
+        view.onRendered(view, validReport(m, view));
+        const after = fx.manager.gpuStats.uniqueGeometryGenerations;
         if (!renderedGens.has(view.gpuGen)) { assert.equal(after, before + 1, "新代际首次提交计一次"); renderedGens.add(view.gpuGen); }
-        else assert.equal(after, before, "同一代际再渲染不计");
+        else assert.equal(after, before, "同一代际再渲染不计代际");
+        view.onRendered(view, validReport(m, view));
+        assert.equal(fx.manager.gpuStats.uniqueGeometryGenerations, after, "重复调用 onRendered 不重复计代际");
+        assert.equal(fx.manager.gpuStats.geometrySubmissions, subsBefore + 2, "同一代际重复展示：展示帧数逐帧累计（P1-01）");
         view.onRendered(view);
-        assert.equal(fx.manager.gpuStats.uniqueRendered, after, "重复调用 onRendered 不重复计");
+        view.onRendered(view, emptyReport(m, view));
+        assert.equal(fx.manager.gpuStats.geometrySubmissions, subsBefore + 2, "没有回报／无贡献点的帧不记有效提交（P1-01）");
         lastUnique = after;
       } else {
         cpuFrames++;
@@ -68,7 +89,8 @@ test("渲染拿到的每一份 GPU 结果都过十项检查；同一代际重复
     }
     assert.ok(gpuFrames >= 40 && cpuFrames >= 1, "多数帧是 GPU 结果、首帧等少数是 CPU 回退：" + gpuFrames + "/" + cpuFrames);
     assert.equal(lastUnique, renderedGens.size, "有效几何已提交＝被渲染过的不同代际数：" + renderedGens.size);
-    assert.equal(fx.manager.gpuStats.uniqueRendered <= fx.manager.gpuStats.readbacks, true, "提交数 ≤ 读取数");
+    assert.equal(fx.manager.gpuStats.uniqueGeometryGenerations <= fx.manager.gpuStats.readbacks, true, "提交数 ≤ 读取数");
+    assert.ok(fx.manager.gpuDiagnostics().gpuRenderRejected > 0, "空几何的回报被拒收并计了数");
   } finally { restore(); }
 });
 
@@ -126,7 +148,7 @@ test("诊断分级计数自洽：已读取 ≤ 已请求、有效提交 ≤ 已�
     for (let i = 0; i < 60; i++) {
       plow.front += 1.2; clock.advance(16.7);
       const v = fx.manager.step(1 / 60, plow);
-      if (v && !v.drained && v.source === "gpu") { v.onRendered(v); rendered++; }
+      if (v && !v.drained && v.source === "gpu") { v.onRendered(v, validReport(m, v)); rendered++; }
       await settle(2);
     }
     const d = fx.manager.gpuDiagnostics();

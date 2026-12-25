@@ -121,53 +121,62 @@ function zuSnowCreateInput(opts) {
    * document 级 pointermove 通道上。无任何拖拽的鼠标移动按 ≥80ms 一拍折算位移速度（钳 ±3000px/s，
    * ×0.25 后交给模拟 pointerPulse）。设置里写的是「扫过输入框」，所以输入框等宿主控件上一律照采（只是风，
    * 不拦截拖拽、选区与点击）；blur／隐藏即清采样，回来重新起测，不把陈旧位移当风速。 */
-  var wind = null, menuKeys = null;
+  var menuKeys = null, ptrState = null;
+  /* SnowFX 5.2 R2（31-mouse-snow）：速度改成「最近 80ms 窗内首末采样的位移／时间」（匀速不衰减）＋跳变过滤（单次位移 >400px 或 dt<4ms 不采纳）
+   * ＋档位滞回——125Hz 与 1000Hz 鼠标做同一个手势得到接近的速度；旧写法按 ≥80ms 一拍的位移折算，拍与拍之间的短促快扫
+   * 整段漏掉、回报率不同结果也不同。分级（升档 250／900／2200 px/s）：慢速只扬粉、中速起沟、快速侵蚀雪脊并可能触发
+   * 雪檐断裂与陡坡小雪崩。守卫不变：无拖拽、左键未按、非宿主控件上才侵蚀、不在 hardZones；pointerWind 关着时零行为；
+   * 物理动作（挖沟／断裂通知）仍 80ms 一拍——1000Hz 下不逐事件挖雪。 */
   function windSample(event) {
     if (opts.pointerWind !== true || active || buddyDrag || ballDrag || giftDrag || treeDrag || snowDrag ||
         event.pointerType !== "mouse" || event.buttons !== 0 || !allowed() ||
         !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
+    if (!ptrState) ptrState = raxSnowPointerCreate();
     var t = Number.isFinite(event.timeStamp) ? event.timeStamp : 0;
-    if (!wind || !(t > wind.t)) { wind = { x: event.clientX, y: event.clientY, t: t }; return; }
-    if (t - wind.t < 80) return;
-    var dt = (t - wind.t) / 1000;
-    var vx = Math.max(-3000, Math.min(3000, (event.clientX - wind.x) / dt));
-    var vy = Math.max(-3000, Math.min(3000, (event.clientY - wind.y) / dt));
-    wind = { x: event.clientX, y: event.clientY, t: t };
+    if (ptrState.actX === undefined) { ptrState.actX = event.clientX; ptrState.actT = t; }   /* 起测点：下一拍的线段与 80ms 窗从这里起算 */
+    var s = raxSnowPointerSample(ptrState, t, event.clientX, event.clientY);
+    if (t - ptrState.actT < 80) return;   /* 风脉冲与物理动作同一个 80ms 拍（F12 限频契约不变：窗内不发） */
+    if (!(s.speed > 1)) return;
+    ptrState.actT = t;
     if (typeof opts.simulation.pointerPulse === "function") {
-      try { opts.simulation.pointerPulse(event.clientX, event.clientY, vx * 0.25, vy * 0.25); } catch (e) { }
+      try { opts.simulation.pointerPulse(event.clientX, event.clientY, s.vx * 0.25, s.vy * 0.25); } catch (e) { }
     }
-    /* Living Snow World（goal 8.3 → SnowFX 5.2 第十二节 A）：扫过雪面改变地形——中速起浅沟、快速侵蚀并卷起雪粉，
-     * 带走的雪一部分堆到下风侧（windScour 按速度分档、质量守恒）。带符号的 vx 一并传进去：堆积分清下风侧。
-     * 命中判定用统一采样面；只在雪面上空 ≤30px 掠过时生效。 */
-    var wSpeed = Math.abs(vx), wFrom = wind.x - vx * dt, wTo = wind.x;   /* 这一拍扫过的线段 */
-    /* SnowFX 5.2（第二轮审查）：指针落在宿主控件（消息、按钮、输入框）上时不做扫风「侵蚀」——与挖沟路径同一道守卫；
-     * 风本身照采（设置写的就是「扫过输入框也出风」，F12 契约）。判定只在真要侵蚀的快扫那一拍才做：
-     * closest 要过三十多个选择器，不在每个 pointermove 上扫 DOM。 */
-    if (wSpeed > 600 && typeof opts.simulation.surfaceSample === "function" && typeof opts.simulation.windScour === "function" &&
-        !(typeof zuSnowIsHostControl === "function" && zuSnowIsHostControl(event.target))) {
-      var wHit = false;
-      for (var wi = 0; wi < surfaces.length; wi++) {
-        var ws = surfaces[wi], wr = ws && ws.rect;
-        if (!wr || ws.kind === "capsule" || (ws.allowed && ws.allowed.snow === false)) continue;
-        /* 80ms 一拍之间鼠标可能跨过一两百像素：沿线段每 16px 补一个采样点（最多 12 个），
-         * 快扫留下的沟才是连续的一道，而不是只在终点挖一个坑。 */
-        var wStep = wTo >= wFrom ? 16 : -16, wHits = 0;
-        for (var sx = wTo; wHits < 12 && (wStep > 0 ? sx >= wFrom : sx <= wFrom); sx -= wStep, wHits++) {
-          if (sx < wr.x || sx >= wr.x + wr.width) continue;
-          var wSample = null;
-          try { wSample = opts.simulation.surfaceSample(wi, sx); } catch (e) { }
-          if (!wSample) continue;
-          if (event.clientY >= wSample.top - 30 && event.clientY <= wSample.floor) {
-            try { opts.simulation.windScour(wi, sx, vx, wSpeed); wHit = true; } catch (e) { }
-          }
+    var ef = raxSnowPointerEffect(s.tier, s.speed);
+    /* Living Snow World（goal 8.3 → SnowFX 5.2 第十二节 A）：扫过雪面改变地形——带走的雪一部分堆到下风侧
+     * （windScour 按速度分档、质量守恒，带符号的 vx 分清下风侧）。命中判定用统一采样面；只在雪面上空 ≤30px 掠过时生效。
+     * 模拟侧 windScour 的 600px/s 门槛不变（中速起沟）。
+     * SnowFX 5.2（第二轮审查）：指针落在宿主控件（消息、按钮、输入框）上时不做扫风「侵蚀」——与挖沟路径同一道守卫；
+     * 风本身照采（F12 契约）。判定只在真要侵蚀的那一拍才做：closest 要过三十多个选择器，不在每个 pointermove 上扫 DOM。 */
+    var wFrom = ptrState.actX, wTo = event.clientX;   /* 这一拍扫过的线段：上一拍起点（或起测点）到当前位置 */
+    ptrState.actX = event.clientX;
+    if (s.speed <= 600 || (ef.trench <= 0 && ef.ridge <= 0) ||
+        typeof opts.simulation.surfaceSample !== "function" || typeof opts.simulation.windScour !== "function" ||
+        (typeof zuSnowIsHostControl === "function" && zuSnowIsHostControl(event.target))) return;
+    var wHit = false;
+    for (var wi = 0; wi < surfaces.length; wi++) {
+      var ws = surfaces[wi], wr = ws && ws.rect;
+      if (!wr || ws.kind === "capsule" || (ws.allowed && ws.allowed.snow === false)) continue;
+      /* 一拍之间鼠标可能跨过一两百像素：沿线段每 16px 补一个采样点（最多 12 个），
+       * 快扫留下的沟才是连续的一道，而不是只在终点挖一个坑。 */
+      var wStep = wTo >= wFrom ? 16 : -16, wHits = 0;
+      for (var sx = wTo; wHits < 12 && (wStep > 0 ? sx >= wFrom : sx <= wFrom); sx -= wStep, wHits++) {
+        if (sx < wr.x || sx >= wr.x + wr.width) continue;
+        var wSample = null;
+        try { wSample = opts.simulation.surfaceSample(wi, sx); } catch (e) { }
+        if (!wSample) continue;
+        if (event.clientY >= wSample.top - 30 && event.clientY <= wSample.floor) {
+          try { opts.simulation.windScour(wi, sx, s.vx, s.speed); wHit = true; } catch (e) { }
+          /* SnowFX 5.2 R2：快扫（tier≥2）才可能震裂雪檐、带起陡坡的小雪崩——只入队唤醒，搬不搬质量由 28／29 判断。 */
+          if (ef.avalanche > 0 && typeof opts.simulation.avalancheNotify === "function") { try { opts.simulation.avalancheNotify("mouse-fast", wi, sx, ef.avalanche); } catch (e) { } }
+          if (ef.cornice > 0.25 && typeof opts.simulation.corniceNotify === "function") { try { opts.simulation.corniceNotify("mouse-fast", wi, sx, ef.cornice); } catch (e) { } }
         }
-        /* 多个承载面（输入框檐面＋地面）：这一面确有采样命中才收工，否则接着看下一个面。此前无条件 break，
-         * 只有列表里第一个合格的面会被侵蚀——真实宿主里地面与檐面必有一个面扫不动（收口审查第二轮 R3）。 */
-        if (wHit) break;
       }
+      /* 多个承载面（输入框檐面＋地面）：这一面确有采样命中才收工，否则接着看下一个面。此前无条件 break，
+       * 只有列表里第一个合格的面会被侵蚀——真实宿主里地面与檐面必有一个面扫不动（收口审查第二轮 R3）。 */
+      if (wHit) break;
     }
   }
-  function windReset() { wind = null; }
+  function windReset() { ptrState = null; }
   /* F3：Esc 只在菜单展开期间临时挂在 document 上（收起即拆，不常驻 keydown）。 */
   function disarmMenuKeys() {
     if (!menuKeys) return;

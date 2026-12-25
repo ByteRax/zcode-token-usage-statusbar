@@ -477,9 +477,13 @@ function zuMpmCreateSolver(opts) {
       out[F.Jp] = pJp[i]; out[F.mass] = pMass[i]; out[F.mat] = pMat[i];
       return out;
     },
-    /* 检查点导入（SnowFX 5.2 · GPU_PRIMARY）：把一份 16-float 布局的完整粒子状态（GPU 回读）写回，
-     * CPU 求解器由此成为 GPU 状态的检查点——drain 与接管都从它出发。质量逐点对账：GPU 不改质量，
-     * 任一点对不上、或位置／速度／形变出现非有限值，整份拒绝（保持原状态、返回 false）。 */
+    /* 检查点导入（SnowFX 5.2 · GPU_PRIMARY；SnowFX 5.2 R2 补全）：把一份 16-float 布局的完整粒子状态（GPU 回读或
+     * CPU 参考检查点）写回，CPU 求解器由此成为 GPU 状态的检查点——drain 与接管都从它出发。R2 前只拷 px/py/v/F/C/Jp，
+     * 材料号与逐粒子材料参数完全不导入——接管补步与收尾重放会拿旧材料算新状态。现补齐：材料号随状态导入并按它刷新
+     * 逐粒子 Lame／塑性参数与 CFL 波速集（waveDirty）。质量仍走逐点对账而不覆盖账面：GPU 不改质量，任一点对不上、
+     * 位置／速度／形变出现非有限值、Jp 非正、材料号越界，整份拒绝（保持原状态、返回 false）。不覆盖 pMass 是刻意的——
+     * pMass 是 Float64 提取账本（「提取量＝回铺＋转交」的 1e−6／1e−9 守恒断言），F32 回读覆盖会带入 ~1e−5 量级的
+     * 逐点舍入漂移；1e−6 相对容差内两者表示同一份质量，账面必须保持原位。 */
     importState: function (raw, floatsPerPoint) {
       if (!(raw instanceof Float32Array) || floatsPerPoint !== ZU_MPM_PARTICLE_FLOATS || raw.length !== count * ZU_MPM_PARTICLE_FLOATS) return false;
       var F = ZU_MPM_PARTICLE_F, i, s;
@@ -488,6 +492,8 @@ function zuMpmCreateSolver(opts) {
         for (var f = 0; f < ZU_MPM_PARTICLE_FLOATS - 1; f++) if (!Number.isFinite(raw[s + f])) return false;
         if (Math.abs(raw[s + F.mass] - pMass[i]) > Math.abs(pMass[i]) * 1e-6) return false;
         if (!(raw[s + F.Jp] > 0)) return false;
+        var mi = raw[s + F.mat];
+        if (!(mi >= 0 && mi < ZU_MPM_MATERIAL_ORDER.length)) return false;   /* 材料号越界＝坏回读，整份拒绝 */
       }
       for (i = 0; i < count; i++) {
         var o2 = i * 2, o4 = i * 4;
@@ -496,6 +502,8 @@ function zuMpmCreateSolver(opts) {
         pF[o4] = raw[s + F.F00]; pF[o4 + 1] = raw[s + F.F01]; pF[o4 + 2] = raw[s + F.F10]; pF[o4 + 3] = raw[s + F.F11];
         pC[o4] = raw[s + F.C00]; pC[o4 + 1] = raw[s + F.C01]; pC[o4 + 2] = raw[s + F.C10]; pC[o4 + 3] = raw[s + F.C11];
         pJp[i] = raw[s + F.Jp];
+        var matNew = raw[s + F.mat] | 0;
+        if (matNew !== pMat[i]) { pMat[i] = matNew; refreshParticleLame(i); waveDirty = true; }   /* 材料参数随状态导入 */
       }
       /* GPU 主求解下 CPU 不跑子步，stats.maxSpeed 不会随步更新——suggestDt 的 CFL 会恒按 0 排子步，与 CPU 路径不是
        * 同一条时间步计划。导入时按导入速度刷新它（收口审查第一轮 R2）。 */
@@ -504,6 +512,50 @@ function zuMpmCreateSolver(opts) {
       stats.maxSpeed = Math.sqrt(ms2);
       stats.imports++;
       return true;
+    },
+    /* 检查点导出（SnowFX 5.2 R2）：importState 的精确逆——CPU 参考检查点与重放确定性测试用。布局同表
+     * （ZU_MPM_PARTICLE_F 的 16 floats），写成功返回 true；缓冲类型／长度／布局不符返回 false 不写。 */
+    exportState: function (raw, floatsPerPoint) {
+      if (!(raw instanceof Float32Array) || floatsPerPoint !== ZU_MPM_PARTICLE_FLOATS || raw.length !== count * ZU_MPM_PARTICLE_FLOATS) return false;
+      var F = ZU_MPM_PARTICLE_F;
+      for (var i = 0; i < count; i++) {
+        var o2 = i * 2, o4 = i * 4, s = i * ZU_MPM_PARTICLE_FLOATS;
+        raw[s + F.px] = px[o2]; raw[s + F.py] = px[o2 + 1]; raw[s + F.vx] = pv[o2]; raw[s + F.vy] = pv[o2 + 1];
+        raw[s + F.F00] = pF[o4]; raw[s + F.F01] = pF[o4 + 1]; raw[s + F.F10] = pF[o4 + 2]; raw[s + F.F11] = pF[o4 + 3];
+        raw[s + F.C00] = pC[o4]; raw[s + F.C01] = pC[o4 + 1]; raw[s + F.C10] = pC[o4 + 2]; raw[s + F.C11] = pC[o4 + 3];
+        raw[s + F.Jp] = pJp[i]; raw[s + F.mass] = pMass[i]; raw[s + F.mat] = pMat[i]; raw[s + 15] = 0;
+      }
+      return true;
+    },
+    /* 状态校验（SnowFX 5.2 R2）：收尾分类前逐字段验有限、质量／塑性为正——坏账不回铺、不转交。
+     * 无参＝校验求解器当前内部状态；带 (raw, floatsPerPoint)＝校验一份待导入的检查点（先验后导）。
+     * 返回 { ok, reason, count, mass }。生产链路所有写入口（setParticle／importState／substep 安全岛）都挡坏值，
+     * 内部状态的拒收分支是纵深防御；raw 路径供收尾与测试直接拒收 NaN／负质量。 */
+    validateState: function (raw, floatsPerPoint) {
+      var n = count, massSum = 0, k, F = ZU_MPM_PARTICLE_FLOATS, FL = ZU_MPM_PARTICLE_F;
+      if (raw !== undefined) {
+        if (!Number.isSafeInteger(floatsPerPoint)) floatsPerPoint = F;   /* 单参调用按包内唯一布局验 */
+        if (!(raw instanceof Float32Array) || floatsPerPoint !== F || raw.length !== n * F) return { ok: false, reason: "layout", count: n, mass: 0 };
+        for (k = 0; k < n; k++) {
+          var sr = k * F, fr;
+          for (fr = 0; fr < F - 1; fr++) if (!Number.isFinite(raw[sr + fr])) return { ok: false, reason: "non-finite", count: n, mass: massSum };
+          if (!(raw[sr + FL.mass] > 0)) return { ok: false, reason: "non-positive-mass", count: n, mass: massSum };
+          if (!(raw[sr + FL.Jp] > 0)) return { ok: false, reason: "non-positive-jp", count: n, mass: massSum };
+          massSum += raw[sr + FL.mass];
+        }
+        return { ok: true, reason: "", count: n, mass: massSum };
+      }
+      for (k = 0; k < n; k++) {
+        var o2 = k * 2, o4 = k * 4;
+        if (!Number.isFinite(px[o2]) || !Number.isFinite(px[o2 + 1]) || !Number.isFinite(pv[o2]) || !Number.isFinite(pv[o2 + 1]) ||
+            !Number.isFinite(pF[o4]) || !Number.isFinite(pF[o4 + 1]) || !Number.isFinite(pF[o4 + 2]) || !Number.isFinite(pF[o4 + 3]) ||
+            !Number.isFinite(pC[o4]) || !Number.isFinite(pC[o4 + 1]) || !Number.isFinite(pC[o4 + 2]) || !Number.isFinite(pC[o4 + 3]) ||
+            !Number.isFinite(pJp[k]) || !Number.isFinite(pMass[k])) return { ok: false, reason: "non-finite", count: n, mass: 0 };
+        if (!(pMass[k] > 0)) return { ok: false, reason: "non-positive-mass", count: n, mass: 0 };
+        if (!(pJp[k] > 0)) return { ok: false, reason: "non-positive-jp", count: n, mass: 0 };
+        massSum += pMass[k];
+      }
+      return { ok: true, reason: "", count: n, mass: massSum };
     }
   };
 }

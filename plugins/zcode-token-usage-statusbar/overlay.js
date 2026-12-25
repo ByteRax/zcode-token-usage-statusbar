@@ -63239,7 +63239,7 @@ function zuRcTopMenuKey(e) {
 
 
 
- var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.5.10", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.5.10", "snowtale.schema@1.1.1"], bytes: { raw: 1842289, compressed: 398206 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.5", packages: ["frostrink@1.1.5", "frostrink.schema@1.0.2"], bytes: { raw: 296571, compressed: 68790 } } ];
+ var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, version: "1.5.11", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.5.11", "snowtale.schema@1.1.1"], bytes: { raw: 2072883, compressed: 443799 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与像素冰球、放风筝小动画", en: "Frosted composer idle overlay with pixel ice hockey and kite scenes" }, hostApi: 1, version: "1.1.5", packages: ["frostrink@1.1.5", "frostrink.schema@1.0.2"], bytes: { raw: 296571, compressed: 68790 } } ];
 
 
 
@@ -67696,7 +67696,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v888";   // v887 old → v888 new（额度按本 pane 模型取源：同一供应商被多个 pane 用不同模型选中且额度各不相同时（Magpie 网关多上游），主进程按模型另立额度源并随视图推 byProviderModel 映射（供应商加模型为键），渲染端取源时先查这张表，各 pane 各看各的额度，不再都显示先上报的那个 pane 的套餐；未分源的供应商（旧主进程、适配器不认模型）仍走 byProvider 的供应商级映射，已分源的供应商查不到映射时不出 chip（回退会显示别的 pane 的额度）；额度消耗明细请求在本 pane 的模型命中分源映射时带上模型 id，由主进程按映射定源，明细跟着各自的源走；其他源一行里没有读数的空卡不再显示成有额度；外部贡献 PR 1065 审查修复）
+    var VERSION = "v889";   // v888 old → v889 new（SnowFX 5.2 R2「活雪岸·体积雪浪·物理核验」：主题包 snowtale 1.5.10→1.5.11 的静态目录版本数据随包更新——渲染端这一版只动目录字节，主题包本身是独立包（dev-local 直连或发布时下发），状态条运行链不改行为）
+    
     
     
     

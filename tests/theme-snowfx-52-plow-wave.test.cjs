@@ -11,9 +11,9 @@ const path = require("node:path");
 const pack = require("./helpers/theme-pack-load.cjs");
 const fakeGpu = require("./helpers/snowfx-gpu-fake.cjs");
 
-const PHYS = ["02-core", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "43-decor-layout"];
+const PHYS = ["02-core", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "24-mpm-auto-mode", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "43-decor-layout"];
 const DISPLAY = ["39-snow-display", "40-scene-assets"];
-const SCENE_NAMES = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "44-snow-ladder", "45-snow-flake-batch"];
+const SCENE_NAMES = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "48-render-report", "24-mpm-auto-mode", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "44-snow-ladder", "45-snow-flake-batch"];
 function load(names, exported, extra) {
   const globals = Object.assign({ ZU_TOKENS: pack.PACK_TOKENS }, extra || {});
   const keys = Object.keys(globals);
@@ -184,12 +184,19 @@ function lifted(extra) {
   return patch;
 }
 const mpmGfxOf = (s) => s.graphics.find((g) => typeof g.didDraw !== "undefined");
+/* SnowFX 5.2 R2（P1-01）：PixiJS 的两个阶段——scene.render() 只把几何记进 Graphics；「渲染器本帧确实渲染了这个图层」
+ * 由 Pixi 的 onRender 回调给出（挂在 fx 层上）。夹具没有渲染器：render() 之后由这里替渲染器走一遍 onRender。 */
+function renderFrame(s) {
+  s.scene.render();
+  const walk = (n) => { if (!n) return; if (typeof n.onRender === "function") { const f = n.onRender; n.onRender = null; f.call(n); } for (const c of n.children) walk(c); };
+  walk(s.stage);
+}
 
 test("GPU 场景：补丁活动期 fx 层的 MPM 图元画出实体带＋雪尖带（连续轮廓，不是逐点方块）；补丁消失即清空", () => {
   let rendered = 0;
   const patch = lifted({ floorY: 190, onRendered: () => { rendered++; } });
   const s = sceneWith(emptySnapshot({ patch }));
-  s.scene.render(); s.scene.render();
+  renderFrame(s); renderFrame(s);
   const mpm = mpmGfxOf(s);
   assert.ok(mpm && mpm.didDraw === true, "MPM 图元画了东西");
   assert.equal(rendered, 2, "每次绘制回报一次有效提交");
@@ -240,7 +247,7 @@ test("程序化楔形雪浪让位：MPM 连续雪浪在画面上时 syncPlow 不
  * 审查用仓库构建器同序的严格模式工厂源复现：Canvas2D 路径在包级函数 zuThemePaintSnow 里给渲染器闭包变量赋值，
  * 补丁激活的第一帧抛 ReferenceError、雪景按 render_failed 被拆掉。旧的 Canvas2D 测试都用非严格的 new Function 装载，
  * 所以一直没抓到——下面的渲染用例一律加 "use strict"。 */
-const RENDER_ALL = ["02-core", "10-snow-physics", "11-render", "14-snow-input", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "39-snow-display", "43-decor-layout"];
+const RENDER_ALL = ["02-core", "10-snow-physics", "11-render", "14-snow-input", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "31-mouse-snow", "48-render-report", "24-mpm-auto-mode", "39-snow-display", "43-decor-layout"];
 function loadStrict(exported) {
   return new Function("ZU_TOKENS", '"use strict";\n' + RENDER_ALL.map((n) => pack.fragmentSource(n)).join("\n") + "\nreturn {" + exported.join(",") + "};")(pack.PACK_TOKENS);
 }
@@ -287,7 +294,9 @@ test("严格模式（生产工厂同款）下 Canvas2D 带 patch 绘制不抛错
     renderer.dispose();
     return d;
   };
-  const wedgeOps = (f) => f.path.map((o) => o[0]).join("") === "mqq lz".replace(" ", "") && (Math.max(...f.path.map((o) => o[1] || 0)) - Math.min(...f.path.map((o) => o[1] || 0))) > 15;
+  /* SnowFX 5.2 R2：楔形改成卷浪（39 的 raxSnowPlowWaveDraw）——体的路径是「铲斗→波峰→唇部→前坡脚→回铲斗」：
+     m q q q l z（后坡／唇部／前坡三段二次曲线），宽度仍随负载 >15px。按这个签名认出卷浪本体（阴影／层理是别的路径）。 */
+  const wedgeOps = (f) => f.path.map((o) => o[0]).join("") === "mqqqlz" && (Math.max(...f.path.map((o) => o[1] || 0)) - Math.min(...f.path.map((o) => o[1] || 0))) > 15;
   let d = renderOnce(true, 5);   /* 补丁激活的第一帧：带实体轮廓 */
   assert.deepEqual(faults, [], "带 patch 绘制没有故障（旧实现这里 render_failed）");
   assert.equal(d.frames, 1, "画了一帧");

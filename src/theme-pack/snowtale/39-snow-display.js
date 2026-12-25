@@ -332,6 +332,61 @@ function raxSnowMeasureContourError(pile, segments) {
   return { maxErr: maxErr, worstX: worstX };
 }
 
+/* ---- 铲车前的程序化卷浪（SnowFX 5.2 R2 复核）----
+ * MPM 补丁不在画面上时（卸雪、抬斗、补丁之间的空档）铲斗前的雪浪由程序化几何顶上。旧写法是一块纯白楔形
+ * （后坡一段二次曲线、前坡一段二次曲线），负载满时 93×53px，读作一张白纸。改成「卷浪」：后坡贴铲斗陡升 →
+ * 波峰靠后 → 唇部向前下方卷（悬挑）→ 前坡凹着落地；再叠三层明暗（前坡背光面冷灰、铲斗接触处更暗、波峰亮边）
+ * 与两道层理。卸雪时 pour→1：唇部再往前伸、往下压（雪从斗口往前泻）。
+ * 这里只给控制点与一个后端无关的画法（适配器出 mv／q／l／close／fill／stroke／dot），两条后端（42 的 Pixi、
+ * 11 的 Canvas2D）喂各自的适配器——同一份几何、同一组颜色。坐标：u＝铲刃前方的距离、h＝离地高度（向上为正）。 */
+var RAX_SNOW_PLOW_WAVE_LOOK = { top: 0xfcfcfc, mid: 0xd8e3ef, contact: 0x6f86a5, edge: 0xc7d9f5,
+  topCss: "rgb(252,252,252)", midCss: "rgb(216,227,239)", contactCss: "rgb(111,134,165)", edgeCss: "rgb(199,217,245)" };
+function raxSnowPlowWaveShape(wm, pour) {
+  var w = Math.max(0, Number.isFinite(wm) ? wm : 0), p = Math.max(0, Math.min(1, Number.isFinite(pour) ? pour : 0));
+  var ww = 18 + w * 1.5, wh = (5 + w * 0.72) * (0.8 + 0.5 * Math.min(1, w / 24));   /* 宽高随负载（与 R2 之前同式） */
+  var x0 = 37, reach = ww * (1 + 0.22 * p);
+  return { ww: ww, wh: wh, x0: x0, mass: w, pour: p,
+    cx: x0 + 0.30 * ww,                                   /* 波峰：靠铲斗一侧 */
+    tipX: x0 + reach, tipY: wh * (0.40 - 0.16 * p),       /* 唇部：卸雪时更远更低 */
+    footX: x0 + reach + 0.04 * ww };
+}
+/* 画法：a＝适配器。固定 ≤11 次绘制调用（体 1 填 1 描、前坡阴影 1 填、铲斗接触 1 填、波峰亮边 1 描、层理 2 描、雪雾 ≤3 点）。 */
+function raxSnowPlowWaveDraw(a, s, fade) {
+  var f = Math.max(0, Math.min(1, Number.isFinite(fade) ? fade : 1)), x0 = s.x0, ww = s.ww, wh = s.wh, cx = s.cx, tx = s.tipX, ty = s.tipY, fx = s.footX;
+  function back() { a.begin(); a.mv(x0, 0); a.q(x0 + 0.03 * ww, 0.80 * wh, cx, wh); }          /* 铲斗 → 波峰 */
+  function crest() { a.q(cx + 0.26 * ww, wh * 1.04, tx, ty); }                                    /* 波峰 → 唇部（悬挑） */
+  function under() { a.q(tx - 0.10 * ww, ty * 0.35, fx, 0); }                                    /* 唇部 → 前坡脚（凹） */
+  /* 体 */
+  back(); crest(); under(); a.l(x0, 0); a.close();
+  a.fill("top", 0.97 * f);
+  /* 前坡背光面：从波峰前下方起、沿唇部到底 */
+  a.begin(); a.mv(cx + 0.10 * ww, 0.52 * wh); a.q(cx + 0.34 * ww, 0.70 * wh, tx, ty); under(); a.l(cx + 0.10 * ww, 0); a.close();
+  a.fill("mid", 0.62 * f);
+  /* 铲斗接触处：斗壁前的雪被压实，压一道更深 */
+  a.begin(); a.mv(x0, 0); a.q(x0 + 0.01 * ww, 0.36 * wh, x0 + 0.06 * ww, 0.64 * wh); a.q(x0 + 0.16 * ww, 0.30 * wh, x0 + 0.18 * ww, 0); a.close();
+  a.fill("contact", 0.36 * f);
+  /* 层理：两道极淡的沉积线 */
+  a.begin(); a.mv(x0 + 0.14 * ww, 0.30 * wh); a.q(x0 + 0.45 * ww, 0.36 * wh, x0 + 0.78 * ww, 0.22 * wh); a.stroke("mid", 0.16 * f, 0.6);
+  a.begin(); a.mv(x0 + 0.12 * ww, 0.52 * wh); a.q(x0 + 0.40 * ww, 0.60 * wh, x0 + 0.60 * ww, 0.50 * wh); a.stroke("mid", 0.16 * f, 0.6);
+  /* 波峰亮边＋整体冷色描边 */
+  back(); crest(); a.stroke("top", 0.85 * f, 1.1);
+  back(); crest(); under(); a.l(x0, 0); a.close(); a.stroke("edge", 0.7 * f, 0.6);
+  /* 雪雾：唇外三粒（负载大时才有） */
+  if (s.mass > 14) {
+    a.dot(tx + 0.05 * ww, ty + 0.10 * wh, 1.4, "top", 0.55 * f);
+    a.dot(tx + 0.105 * ww, ty + 0.03 * wh, 1.15, "top", 0.45 * f);
+    a.dot(tx + 0.16 * ww, ty - 0.04 * wh, 0.9, "top", 0.35 * f);
+  }
+}
+/* 卸雪进度 → 卷浪前倾度：卸雪时随 vmT 升到 1，抬斗时随抬升回落。 */
+function raxSnowPlowWavePour(plow) {
+  if (!plow) return 0;
+  var t = Number.isFinite(plow.vmT) ? Math.max(0, Math.min(1, plow.vmT)) : 0;
+  if (plow.vm === "unloading") return Math.min(1, t * 1.6);
+  if (plow.vm === "lifting") return Math.max(0, 1 - t * 2);
+  return 0;
+}
+
 /* ---- 接触阴影（SnowFX v2 · CP2b · S5）----
  * 轮、树根、雪人底球、滚球、伙伴的脚压在它们真实的支撑线上：坐标直接取自快照与 zuSnowPlowPose，
  * 不另做一套着地推算。所有落点共用一张 32×16 的软椭圆小纹理（GPU 侧由 40-scene-assets 烘焙成
@@ -481,6 +536,10 @@ var RAX_SNOW_WAVE = { n: 0, bin: RAX_SNOW_WAVE_BIN, xs: new Float32Array(RAX_SNO
 /* 轮廓里「有实体」的判据：至少一列的实体高过这个值（px）。渲染端只在有实体时才算雪浪在画面上——补丁尾部
  * 所有点都已转交铲斗时轮廓是空的，这时程序化雪浪必须顶上（第二轮审查：每个补丁末尾有 15–24 帧空轮廓）。 */
 var RAX_SNOW_WAVE_SOLID_PX = 0.75;
+/* SnowFX 5.2 R2（P1-01）：调用方在 out.contrib 里给一个 Uint8Array(count) 时，逐点标记「这个材料点进入了最终几何」
+ * ——实体列里的点，以及立起雪尖的那个列内最高点；车后的、越界的、落在空列里的点不标。回报契约（48）据此数
+ * contributingPointCount。不给 contrib 时这段零开销，轮廓逐位同旧实现。 */
+var RAX_SNOW_WAVE_COLOF = new Int16Array(1024), RAX_SNOW_WAVE_TOPIDX = new Int16Array(RAX_SNOW_WAVE_COLS);
 function raxSnowWaveOutline(patch, out) {
   out = out || RAX_SNOW_WAVE;
   out.solid = false;
@@ -492,9 +551,14 @@ function raxSnowWaveOutline(patch, out) {
    * 与 raxSnowPatchToWorld 同一换算，域高只读视图自带的 patchHeight。 */
   var ground = patch.floorY, top = patch.floorY - patch.patchHeight, bladeX = patch.bladeX, bladeTan = patch.bladeTan || 0, bladeH = patch.bladeH || 26;
   var colM = RAX_SNOW_WAVE_COLM, colHi = RAX_SNOW_WAVE_COLHI, i, k, b;
+  var contrib = out.contrib || null, colOf = RAX_SNOW_WAVE_COLOF, topIdx = RAX_SNOW_WAVE_TOPIDX;
   for (k = 0; k < cols; k++) { colM[k] = 0; colHi[k] = Infinity; }
+  if (contrib) for (k = 0; k < cols; k++) topIdx[k] = -1;
   for (i = 0; i < n; i++) {
     var lx = pos[i * 2], ly = pos[i * 2 + 1];
+    /* SnowFX 5.2 R2 对抗审阅（性能轮缺陷 1）：贡献点标记逐帧重算——只置位不清零时，上一帧贡献、本帧被铲面剔除或移出窗口的点
+     * 会把旧标记带进本帧回报（一维回退三条路径的 contributingPointCount 偏高，P1-01「进入最终几何的点数」口径不成立）。 */
+    if (contrib) { colOf[i] = -1; contrib[i] = 0; }
     if (!(lx >= -half && lx < cols * bin + half) || !Number.isFinite(ly)) continue;
     /* 车后（铲面背后）的材料点已转交铲斗，不再画成落在地上的雪——与 18 的记账同一条铲面线：沿斜面爬升的点
      * x 虽然小于铲刃，仍在雪浪里，照画（否则贴着铲斗的那一段雪浪缺一块）。 */
@@ -503,13 +567,14 @@ function raxSnowWaveOutline(patch, out) {
       if (patch.dir * (lx - faceX) < 0) continue;
     }
     var c = Math.min(cols - 1, Math.max(0, (lx / bin) | 0)), wy = top + ly;   /* wy 越小越高 */
+    if (contrib) colOf[i] = c;
     var mi = mass && Number.isFinite(mass[i]) ? mass[i] : 1;
     for (b = c - 1; b <= c + 1; b++) {
       if (b < 0 || b >= cols) continue;
       var overlap = Math.min(lx + half, (b + 1) * bin) - Math.max(lx - half, b * bin);
       if (overlap > 0) colM[b] += mi * overlap / bin;
     }
-    if (wy < colHi[c]) colHi[c] = wy;
+    if (wy < colHi[c]) { colHi[c] = wy; if (contrib) topIdx[c] = i; }
   }
   out.ground = ground; out.n = cols; out.bin = bin;
   for (k = 0; k < cols; k++) {
@@ -527,6 +592,38 @@ function raxSnowWaveOutline(patch, out) {
     out.loose[k] = bodyH > 0.5 ? Math.max(0, Math.min(1, bodyH / Math.max(crestH, 0.5))) : 0;
     if (bodyH > RAX_SNOW_WAVE_SOLID_PX) out.solid = true;
   }
+  if (contrib) {
+    /* SnowFX 5.2 R2（P1-01）：实体列里的点都算；空列里只有立起雪尖的那个最高点算（雪尖取相邻三列的最高点）。 */
+    for (i = 0; i < n; i++) {
+      var ci = colOf[i];
+      if (ci < 0) continue;
+      var bHc = ground - out.body[ci], cHc = ground - out.crest[ci];
+      if (bHc > 0.15) contrib[i] = 1;
+      else if (cHc - bHc > 0.3 && (topIdx[ci] === i || (ci > 0 && topIdx[ci - 1] === i) || (ci + 1 < cols && topIdx[ci + 1] === i))) contrib[i] = 1;
+    }
+  }
+  return out;
+}
+/* SnowFX 5.2 R2（P1-01）：一维轮廓的几何量——实体／雪尖的有效面积、实体段数、外接框。两条后端把这几个数连同
+ * out.contrib 的点标记交给回报契约（48）：没有贡献的点、零面积、坐标不有限的帧不计有效提交。 */
+var RAX_SNOW_WAVE_STATS = { solidArea: 0, crestArea: 0, contours: 0, points: 0, x0: 0, y0: 0, x1: 0, y1: 0 };
+function raxSnowWaveOutlineStats(wave, out) {
+  out = out || RAX_SNOW_WAVE_STATS;
+  var n = wave.n, bin = wave.bin, solidArea = 0, crestArea = 0, contours = 0, inRun = false, k;
+  var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (k = 0; k < n; k++) {
+    var left = wave.xs[k] - bin / 2, bH = Math.max(0, wave.ground - wave.body[k]), cH = Math.max(bH, wave.ground - wave.crest[k]);
+    if (bH > 0.15) { solidArea += bH * bin; if (!inRun) contours++; inRun = true; } else inRun = false;
+    if (cH - bH > 0.3) crestArea += (cH - bH) * bin;
+    if (bH > 0.15 || cH - bH > 0.3) {
+      if (left < x0) x0 = left;
+      if (left + bin > x1) x1 = left + bin;
+      if (wave.ground - cH < y0) y0 = wave.ground - cH;
+      if (wave.ground > y1) y1 = wave.ground;
+    }
+  }
+  out.solidArea = solidArea; out.crestArea = crestArea; out.contours = contours; out.points = n;
+  out.x0 = x0; out.y0 = y0; out.x1 = x1; out.y1 = y1;
   return out;
 }
 /* 轮廓 → 路径。path 是任意带 moveTo／lineTo／quadraticCurveTo／closePath 的对象（Pixi Graphics 与

@@ -1,0 +1,8 @@
+{
+ "contextCount": 3,
+ "world": {
+  "type": "isolated",
+  "probe": "object"
+ },
+ "value": "{\"frames\":10547,\"costMs\":1,\"qualityTier\":0}"
+}

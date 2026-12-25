@@ -731,8 +731,8 @@ function zuGpuMpmCreate(opts) {
    * cfg: { pointCount, gridW?, gridH?, dx?, gravity?, groundY?, hardening?, mu0?, lambda0?, thetaC?, thetaS?,
    *        groundFriction?, now?（时钟，测试注入）, keepRaw?（回读保留完整粒子状态，GPU_PRIMARY 导入检查点用） }
    * 用法：upload(初始布点，经 zuGpuMpmPackParticles) → 每物理步 setBlade(...) + step(dt, substeps, dtSub) →
-   *      requestReadback({ patchId, stepId })（异步、在途 ≤2）→ peek()/takeForRender() 取最新完成回读 →
-   *      渲染端提交几何后 noteRendered(结果) 计唯一代际。
+ *      requestReadback({ patchId, stepId })（异步、在途 ≤2）→ peek()/takeForRender() 取最新完成回读 →
+ *      渲染端提交几何后 noteRendered(结果, report) 计有效提交（48 契约二道校验；逐帧与逐代际两套计数）。
    * SnowFX 5.2（P0-01／P0-02）：回读在边界解包成紧凑 xy（渲染契约与 CPU 路径相同，16-float 数据不出本文件）；
    * 结果带发起回读时的物理步号（stepId 由调用方给，不由回读次数推），消费方按物理步差判新鲜度。 */
   function createRunner(cfg) {
@@ -758,8 +758,17 @@ function zuGpuMpmCreate(opts) {
           xy: new Float32Array(n * ZU_GPU_MPM_XY_FLOATS), mass: new Float32Array(n), raw: rawKeep ? new Float32Array(n * ZU_GPU_MPM_PARTICLE_FLOATS) : null });
       }
       var paramsRing = new ArrayBuffer(16 * 256);   /* 每物理步 ≤16 子步的参数槽，建时一次分配 */
+      /* SnowFX 5.2 R2（P1-01）：消费计数拆开——「GPU 算完／回读完／被选中／有贡献／几何非空／已提交」不再是
+       * 一个数。geometrySubmissions＝有效提交的帧数（同一份回读被重复展示多帧时逐帧累计）；
+       * uniqueGeometryGenerations＝已进入有效提交的回读代际数（一个 physicsStepId 代际只在首帧 +1）；
+       * contributingPointFrames／contributingPointsUnique＝对应两条口径的贡献点累计；
+       * rejectedSubmissions＝没过校验的回报次数（lastRejectReason＝最近原因）。
+       * uniqueRendered／visiblePoints 是兼容别名（前者＝uniqueGeometryGenerations，后者＝最近一帧贡献点数），
+       * 语义已换：不再宣称「屏幕像素已显示」。lastSubmitMs／lastReadbackMs 供 AUTO（24）采样端到端成本。 */
       var stats = { dispatches: 0, submits: 0, physicsSteps: 0, readbackRequested: 0, readbacks: 0, readbackSkipped: 0,
-        readbackRejected: 0, timeouts: 0, uniqueRendered: 0, takes: 0, visiblePoints: 0, fallbackCount: 0, fallbackReason: null, errors: 0 };
+        readbackRejected: 0, timeouts: 0, uniqueRendered: 0, takes: 0, visiblePoints: 0, fallbackCount: 0, fallbackReason: null, errors: 0,
+        geometrySubmissions: 0, uniqueGeometryGenerations: 0, contributingPointFrames: 0, contributingPointsUnique: 0,
+        rejectedSubmissions: 0, lastRejectReason: null, lastSubmitMs: 0, lastReadbackMs: 0 };
       var lat = makeRing(), sub = makeRing();
       var latest = null, latestRb = null, reqSeq = 0, slotClock = 0, dead = false, released = false, massSum = 0;
       function fallback(reason) { stats.fallbackCount++; stats.fallbackReason = reason; }
@@ -800,6 +809,7 @@ function zuGpuMpmCreate(opts) {
             encodeFrame(r, enc, 0, substeps, function () { /* 槽位已写 */ });
             device.queue.submit([enc.finish()]);
             stats.dispatches += substeps * 5; stats.submits++; stats.physicsSteps++;
+            stats.lastSubmitMs = now() - t0;   /* SnowFX 5.2 R2：最近一次 GPU 步的提交耗时（AUTO 采样） */
             ringPush(sub, now() - t0);
             slotClock = (slotClock + 1) % 256;
             return true;
@@ -855,12 +865,14 @@ function zuGpuMpmCreate(opts) {
               if (!ok) { stats.readbackRejected++; fallback("bad-readback"); return; }
               /* 不覆盖更新的已完成结果（乱序回调）。 */
               if (latest && latest.requestId > reqId) { stats.readbackRejected++; return; }
+              var tDone = now();
               latest = { sessionEpoch: epoch, patchId: free.meta.patchId, physicsStepId: free.meta.stepId, requestId: reqId,
-                submittedAt: free.meta.submittedAt, completedAt: now(), pointCount: n, floatsPerPoint: ZU_GPU_MPM_XY_FLOATS,
+                submittedAt: free.meta.submittedAt, completedAt: tDone, pointCount: n, floatsPerPoint: ZU_GPU_MPM_XY_FLOATS,
                 positions: free.xy, masses: free.mass, raw: rawKeep ? free.raw : null, rendered: false };
               latestRb = free;
               stats.readbacks++;
-              ringPush(lat, now() - free.t0);
+              stats.lastReadbackMs = tDone - free.t0;   /* SnowFX 5.2 R2：最近一次完成回读的往返延迟（AUTO 采样） */
+              ringPush(lat, tDone - free.t0);
             }).catch(function () {
               /* 超时换缓冲后旧缓冲的回调、已释放／设备已失之后的 mapAsync 被拒，都是正常收尾，不算故障。 */
               var mine = free.meta.requestId === reqId && free.buffer === buf;
@@ -873,11 +885,36 @@ function zuGpuMpmCreate(opts) {
         },
         /* 新鲜度探查（不计任何消费）：集成方先判代际与新鲜度，决定用才取。 */
         peek: function () { return latest; },
+        /* SnowFX 5.2 R2：最近一次 GPU 步提交耗时／完成回读往返（AUTO 采样；stats() 里同名镜像）。 */
+        get lastSubmitMs() { return stats.lastSubmitMs; },
+        get lastReadbackMs() { return stats.lastReadbackMs; },
         /* 取结果交给渲染（只代表「已选中」）；有效几何已提交由 noteRendered 另计，同一份结果只计一次。 */
         takeForRender: function () { if (latest) stats.takes++; return latest; },
-        noteRendered: function (res) {
-          if (!res || res !== latest || res.rendered) return false;
-          res.rendered = true; stats.uniqueRendered++; stats.visiblePoints = res.pointCount;
+        /* SnowFX 5.2 R2（P1-01）：渲染端提交几何后的回报记账。res 必须仍是当前 latest；report（48 的契约对象）
+         * 再过一次 raxSnowRenderReportVerdict——防御性二道校验（第一道在 18），没有 48 分片的装载域退回最小
+         * 内联校验。通过：geometrySubmissions 逐帧 +1、uniqueGeometryGenerations 按代际一次性 +1（genCounted
+         * 一次性标记在 res 上）；不过：rejectedSubmissions +1 并记原因。返回是否被记为一次有效提交。 */
+        noteRendered: function (res, report) {
+          if (!res || res !== latest) { stats.rejectedSubmissions++; stats.lastRejectReason = "stale-result"; return false; }
+          var ok = false, why = "no-report";
+          if (!report) { ok = false; }
+          else if (typeof raxSnowRenderReportVerdict === "function") {
+            ok = raxSnowRenderReportVerdict(report, res) === true;
+            why = ok ? "" : "verdict:" + (report.reason || "invalid");
+          } else {   /* 无 48 分片：最小内联校验（与 Verdict 的核心条件对齐） */
+            ok = report.submitted === true && report.valid === true && report.source === "gpu" && report.physicsStepId === res.physicsStepId;
+            why = ok ? "" : "inline-check";
+          }
+          if (!ok) { stats.rejectedSubmissions++; stats.lastRejectReason = why; return false; }
+          var contrib = report.contributingPointCount > 0 ? report.contributingPointCount : 0;
+          stats.geometrySubmissions++;
+          stats.contributingPointFrames += contrib;
+          stats.visiblePoints = contrib;   /* 兼容别名，语义已换：最近一帧的贡献点数（不是回读点数） */
+          if (!res.genCounted) {   /* 一个 physicsStepId 代际只在首帧进唯一计数 */
+            res.genCounted = true; res.rendered = true;
+            stats.uniqueGeometryGenerations++; stats.uniqueRendered++;
+            stats.contributingPointsUnique += contrib;
+          }
           return true;
         },
         stats: function () {
@@ -918,11 +955,14 @@ function zuGpuMpmCreate(opts) {
     report("idle");
   }
 
-  /* 聚合诊断（低频读取；统计本体在热路径只做加法与固定容量环写入）。 */
+  /* 聚合诊断（低频读取；统计本体在热路径只做加法与固定容量环写入）。
+   * SnowFX 5.2 R2（P1-01）：带出 19 侧新计数（新名），保留旧名 gpuUniqueRenderedGenCount（口径已换＝唯一代际）。 */
   function stats() {
     var out = { state: state, epoch: epoch, activeRunnerCount: runners.length, allocatedBufferBytes: 0, activeBufferCount: 0,
       gpuDispatchCount: 0, gpuPhysicsStepCount: 0, gpuReadbackRequestedCount: 0, gpuReadbackCompletedCount: 0,
-      gpuReadbackSkippedCount: 0, gpuReadbackRejectedCount: 0, gpuUniqueRenderedGenCount: 0, gpuFallbackCount: 0, gpuFallbackReason: null };
+      gpuReadbackSkippedCount: 0, gpuReadbackRejectedCount: 0, gpuUniqueRenderedGenCount: 0, gpuFallbackCount: 0, gpuFallbackReason: null,
+      gpuGeometrySubmissions: 0, gpuUniqueGeometryGenerations: 0, gpuContributingPointFrames: 0, gpuContributingPointsUnique: 0,
+      gpuRejectedSubmissions: 0, gpuLastSubmitMs: 0, gpuLastReadbackMs: 0 };
     out.gpuFallbackCount = handed.fallbackCount; out.gpuFallbackReason = handed.fallbackReason;
     runners.forEach(function (rn) {
       var s = rn.stats();
@@ -931,6 +971,11 @@ function zuGpuMpmCreate(opts) {
       out.gpuReadbackRequestedCount += s.readbackRequested; out.gpuReadbackCompletedCount += s.readbacks;
       out.gpuReadbackSkippedCount += s.readbackSkipped; out.gpuReadbackRejectedCount += s.readbackRejected + s.timeouts;
       out.gpuUniqueRenderedGenCount += s.uniqueRendered; out.gpuFallbackCount += s.fallbackCount;
+      out.gpuGeometrySubmissions += s.geometrySubmissions; out.gpuUniqueGeometryGenerations += s.uniqueGeometryGenerations;
+      out.gpuContributingPointFrames += s.contributingPointFrames; out.gpuContributingPointsUnique += s.contributingPointsUnique;
+      out.gpuRejectedSubmissions += s.rejectedSubmissions;
+      if (s.lastSubmitMs > out.gpuLastSubmitMs) out.gpuLastSubmitMs = s.lastSubmitMs;         /* 活动runner的最近耗时取最大 */
+      if (s.lastReadbackMs > out.gpuLastReadbackMs) out.gpuLastReadbackMs = s.lastReadbackMs;
       if (s.fallbackReason) out.gpuFallbackReason = s.fallbackReason;
     });
     return out;

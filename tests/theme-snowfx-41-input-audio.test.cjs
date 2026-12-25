@@ -5,7 +5,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const pack = require("./helpers/theme-pack-load.cjs");
-const context = pack.loadFragments(["14-snow-input", "12-snow-audio"]);
+const context = pack.loadFragments(["14-snow-input", "31-mouse-snow", "12-snow-audio"]);
 
 /* ---------- 输入层夹具 ---------- */
 function makeTarget() {

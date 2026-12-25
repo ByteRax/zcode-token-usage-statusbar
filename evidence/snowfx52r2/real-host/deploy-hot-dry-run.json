@@ -1,0 +1,174 @@
+{
+ "what": "SnowFX 5.2 R2 · overlay.js v889 的部署甄别（deploy_hot --dry-run，没有写任何文件）：组合协议判同行冲突，运行目录保持上一代",
+ "runs": {
+  "--files overlay.js": {
+   "outcome": "CONFLICT",
+   "kind": "blocked",
+   "message": "候选修订与运行目录里的其它任务冲突，运行目录保持上一代",
+   "advice": "运行目录保持上一代；先在本树合并对方任务的改动（或在对方树里合并本树改动）再发布。",
+   "detail": {
+    "conflicts": [
+     {
+      "kind": "MODIFY_vs_MODIFY",
+      "file": "overlay.js",
+      "unit": "05-theme-catalog.js",
+      "ours": "1b30cad6c560461892a862f505eb63e4799cd0f0c6d649c06deede1d54e22bfd",
+      "theirs": "6645d4d2ea3b039a3c1fbe5da929dcf3d9859c5d615100ff131f6dd740e5c05d",
+      "detail": "两边改了同一分片的同一处（重叠文本）",
+      "members": [],
+      "task": "1a17c2a9c1ebfc7e5ada1be512a53bab"
+     },
+     {
+      "kind": "MODIFY_vs_MODIFY",
+      "file": "overlay.js",
+      "unit": "06-instance-dom-and-styles.js",
+      "ours": "86f5903a78885c0a3f52268e09f1f04b184f13ae52ad844e52db6e763632cdfb",
+      "theirs": "bfd0e5c23ba617c6e6b4535f9b100f3a5f3fa76cb4f11cfdac84aee0230ec251",
+      "detail": "两边改了同一分片的同一处（重叠文本）",
+      "members": [],
+      "task": "1a17c2a9c1ebfc7e5ada1be512a53bab"
+     }
+    ]
+   },
+   "blocked": [
+    "overlay.js",
+    "overlay.js"
+   ],
+   "dry_run": true,
+   "protocol": "hot3",
+   "tool": "deploy_hot"
+  },
+  "全量": {
+   "outcome": "CONFLICT",
+   "kind": "blocked",
+   "message": "候选修订与运行目录里的其它任务冲突，运行目录保持上一代",
+   "advice": "运行目录保持上一代；先在本树合并对方任务的改动（或在对方树里合并本树改动）再发布。",
+   "detail": {
+    "conflicts": [
+     {
+      "kind": "MODIFY_vs_MODIFY",
+      "file": "overlay.js",
+      "unit": "05-theme-catalog.js",
+      "ours": "1b30cad6c560461892a862f505eb63e4799cd0f0c6d649c06deede1d54e22bfd",
+      "theirs": "6645d4d2ea3b039a3c1fbe5da929dcf3d9859c5d615100ff131f6dd740e5c05d",
+      "detail": "两边改了同一分片的同一处（重叠文本）",
+      "members": [],
+      "task": "1b4d6fe7ffe681701d0af495be2eb214"
+     },
+     {
+      "kind": "MODIFY_vs_MODIFY",
+      "file": "overlay.js",
+      "unit": "06-instance-dom-and-styles.js",
+      "ours": "86f5903a78885c0a3f52268e09f1f04b184f13ae52ad844e52db6e763632cdfb",
+      "theirs": "bfd0e5c23ba617c6e6b4535f9b100f3a5f3fa76cb4f11cfdac84aee0230ec251",
+      "detail": "两边改了同一分片的同一处（重叠文本）",
+      "members": [],
+      "task": "1b4d6fe7ffe681701d0af495be2eb214"
+     }
+    ]
+   },
+   "blocked": [
+    "overlay.js",
+    "overlay.js"
+   ],
+   "dry_run": true,
+   "protocol": "hot3",
+   "tool": "deploy_hot"
+  }
+ },
+ "reading": "ours＝运行目录组合现状里这两个分片的内容（主检出任务部署的 v887，与主检出工作树 overlay.js 逐字节相同）；theirs＝本树候选（v889＝主线 v888＋本线版本字节）。两个分片各有一处同位修改，协议不做同位取舍。",
+ "at": "2026-12-25 08:52 +08:00",
+ "tool": "scripts/deploy_hot.py（hot3 协议）",
+ "after_restart_recheck": {
+  "at": "2026-12-25 10:20 +08:00（用户完全重启 ZCode 之后）",
+  "verify": "deploy_hot.py --verify → PASS（活动组合完整、投影一致、业务域在用代摘要一致）；--audit → 闭包自检通过",
+  "dry_run_overlay": "仍报 CONFLICT（同样两个分片）；加 --depends <主检出任务> 后报 4 条（两种先后各冲突一次）",
+  "root_cause": [
+   "组合里 overlay.js 的归属成员是两个任务：hot3-20261224（40316c4b…，工作树已删、内容已并入 main）与主检出 main（d00e2b4f…，现役修订 v887）。",
+   "组合按任务 id 排序叠加：本线任务 424b86c8… 排在 hot3 之后、主检出之前。轮到本线时，组合里这两个分片还是 hot3 的旧文本，与本线分叉点（c30a370c，v888）的字节不同，同一行两边都改 → MODIFY_vs_MODIFY。",
+   "即使让本线排在主检出之后：目录分片能合上（主检出与 c30a370c 的目录分片逐字节相同），版本分片仍冲突——运行目录现役 v887 比本线分叉点 v888 落后一格（#1068 那一笔合并），同一位上一边 v887、一边 v889。"
+  ],
+  "clean_path": "主检出先快进到 fork/main c30a370c 并从主检出部署（主检出任务修订换成 v888），然后本线带 --depends <主检出任务> 发布 overlay.js——两步都要动主检出的分支状态并把 #1065 的额度改动部署进运行目录，需用户点头；或者等 R2 合并进 main 后随例行部署。"
+ },
+ "final_deployment": {
+  "at": "2026-12-25 10:44:32–10:44:42 +08:00",
+  "authorization": "用户 10:26 回「要」",
+  "preparation": [
+   "git fetch fork/origin --prune（fork/main c30a370c→ed07ccb9，#1070）",
+   "本工作树换基到 ed07ccb9（零冲突）",
+   "定向回归 Node 494/494、Python 113 OK、QUICK PASS、R2 冒烟 221/221",
+   "主检出快进到 ed07ccb9（干净、ff-only）",
+   "主检出 dry-run → FORK_MOVED（零增量）",
+   "本工作树 git reset --mixed 74c0e575（临时）"
+  ],
+  "runtime_dir": {
+   "outcome": "ACTIVE",
+   "tx": "tx-08f9a7b1958965acfb795639",
+   "revision": "r44c69bb037c0aa4f",
+   "depends": "d00e2b4f51c26b0670a9f3f6315a0020（主检出任务）",
+   "files": {
+    "domain-quota-detail.cjs": "81c4c7d8 → 21d03de4",
+    "overlay.js": "288a3417 → dfb1551b",
+    "quota-client.cjs": "115190e9 → 08627492",
+    "zusage.py": "adf2055b → 6167737b"
+   },
+   "evidence": {
+    "renderer": "VERIFIED（摘要等于组合，417ms；hot_evidence.cjs：gen 2、version v889、digest dfb1551b…）",
+    "resident_python": "VERIFIED（511ms，新 PID）",
+    "hot_module": "VERIFIED（quota-client.cjs swapped）",
+    "domain_quota_detail": "HOT_LOADED（第 2 代，同 PID，375ms）"
+   }
+  },
+  "plugin_cache_1_5_41": {
+   "files": [
+    "overlay.js",
+    "zusage.py",
+    "quota-client.cjs",
+    "domain-quota-detail.cjs"
+   ],
+   "backups": ".pre-snowfx52r2-deploy-20261225-104601-*",
+   "note": "缓存不是活体，下次会话启动起用"
+  },
+  "cold_files": {
+   "install_file": [
+    "inject-main.cjs（ed07ccb9）",
+    "theme-contract.cjs（本线）"
+   ],
+   "targets": [
+    "运行目录",
+    "插件缓存"
+   ],
+   "backups": ".pre-snowfx52r2-cold-20261225-105034-*",
+   "state": "已随 12:25 的完全重启生效（复核见 post_restart_recheck）"
+  },
+  "after": [
+   "git reset --mixed ed07ccb9（分支基点放回）",
+   "--verify PASS（代次 4）",
+   "--audit 通过",
+   "组合顺序 hot3 → 主检出 → 本线"
+  ],
+  "post_restart_recheck": {
+   "restart_at": "2026-12-25 12:25:10 +08:00",
+   "main_pid": 56626,
+   "protocol": 2,
+   "domains_active": "15/15",
+   "cold_files_unchanged": true,
+   "session_start_sync_changed": [],
+   "page": {
+    "gen": 1,
+    "version": "v889",
+    "restartRequired": false,
+    "digest": "dfb1551befa9e22a87f99a4ae0caeb33353c33bc8f749f2fd093ed6e212f27a7"
+   },
+   "console": "两次采样相同：5 warning、0 error",
+   "resident_python_pids": [
+    56660,
+    56669
+   ],
+   "theme_instance": "ec9a7b5d ready（R2 统计在）",
+   "verify": "PASS",
+   "audit": "通过",
+   "market_engine": "active（pid 56668）"
+  }
+ }
+}
