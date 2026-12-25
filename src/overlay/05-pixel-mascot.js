@@ -58,7 +58,7 @@
     "pointer-events:none;overflow:visible;z-index:25;transform:translateZ(0);will-change:transform;-webkit-app-region:no-drag;user-select:none;transition:opacity 120ms ease}" +
     "." + ZU_MASCOT_STAGE_CLS + "[data-polite=\"hide\"]{opacity:0;pointer-events:none}" +
     "." + ZU_MASCOT_STAGE_CLS + "[data-polite=\"hide\"] .zu-mascot-actor,." + ZU_MASCOT_STAGE_CLS + "[data-polite=\"hide\"] .zu-mascot-hab-wrap{pointer-events:none}" +
-    ".zu-mascot-hab-wrap{position:absolute;right:2px;bottom:0;width:28px;height:28px;pointer-events:auto;cursor:pointer;-webkit-app-region:no-drag;z-index:12}" +
+    ".zu-mascot-hab-wrap{position:absolute;right:2px;bottom:0;width:28px;height:28px;pointer-events:auto;cursor:pointer;touch-action:none;user-select:none;-webkit-app-region:no-drag;z-index:12}" +
     ".zu-mascot-hab-wrap[data-hab-light]::before{content:\"\";position:absolute;left:50%;top:45%;width:42px;height:42px;transform:translate(-50%,-50%);" +
     "border-radius:50%;pointer-events:none;z-index:-1;opacity:0.28;background:radial-gradient(circle,var(--zu-ui-c-accent,var(--color-brand,#fff)) 0%,transparent 72%);animation:zu-hab-glow 4.6s ease-in-out infinite}" +
     ".zu-mascot-hab-wrap[data-hab-light=\"warm\"]::before{background:radial-gradient(circle,var(--zu-ui-c-warning,var(--color-warning,#ff8a30)) 0%,transparent 72%)}" +
@@ -897,13 +897,14 @@
     return top;
   }
 
-  // v847 单层地面：状态行在（lift＋dock 生效）时宠物全程贴状态行上沿（恒 y=0），不再走出胶囊
-  // 区间就降到输入卡顶——空闲态药丸行常只剩一颗窄胶囊，宠物大半时间站在药丸行下面（用户实报
-  // 「宠物掉到状态栏药丸下面」）；旧式 lift−queueLift 侧地面在排队高盒阶段还会算成负值、把宠物
-  // 悬到药丸上方，一并消灭。行缺席时 0＝舞台底（输入卡顶/队列盒顶），口径不变；跨层 floorJump
-  // 链路随之失活（fromY 恒等 toY 不再起跳），摆件地面 habGroundY 独立公式不受影响（v571）。
-  function zuMascotGroundY() {
-    return 0;
+  // 双层地面：状态行在（lift＋dock 生效）时，有胶囊遮挡的区间站在胶囊上沿（0）；
+  // 两侧无遮挡的空白区间落到输入卡顶缘（lift−queueLift，钳 ≥0 防止排队高盒阶段算出负值把宠物悬到药丸上方）。
+  // 行缺席时 0＝舞台底（输入卡顶/队列盒顶），口径不变。
+  function zuMascotGroundY(rec, actor, x) {
+    if (!rec || !rec.lift || rec.targetLeft == null || rec.targetRight == null) return 0;
+    if (x === undefined) x = actor ? actor.x : 0;
+    var w = (actor && typeof actor.w === "number") ? actor.w : 0;
+    return (x + w > rec.targetLeft && x < rec.targetRight) ? 0 : Math.max(0, rec.lift - (rec.queueLift || 0));
   }
 
   function zuMascotStartFloorJump(rec, actor, nextX, maxX, now) {
@@ -1164,15 +1165,39 @@
       var rowStyle = typeof getComputedStyle === "function" ? getComputedStyle(row) : null;
       var rowVisible = !rowStyle || (rowStyle.visibility !== "hidden" && rowStyle.display !== "none" && rowStyle.opacity !== "0");
       var buttons = row.querySelectorAll('[data-status-capsule]'), visible = false, minLeft = Infinity, maxRight = -Infinity, dockN = 0;
-      for (var j = 0; rowVisible && j < buttons.length; j++) {
-        var b = buttons[j];
-        if (!b.getClientRects || !b.getClientRects().length) continue;
+      var collectPill = function (b) {
+        if (!b || !b.getClientRects || !b.getClientRects().length) return;
+        var cls = b.className ? String(b.className) : "";
+        if (cls.indexOf("zu-sr-only") >= 0) return;
         var bs = typeof getComputedStyle === "function" ? getComputedStyle(b) : null;
-        if (bs && (bs.visibility === "hidden" || bs.display === "none" || bs.opacity === "0")) continue;
+        if (bs && (bs.visibility === "hidden" || bs.display === "none" || bs.opacity === "0" || bs.display === "contents" || bs.position === "absolute" || bs.position === "fixed")) return;
         var br = b.getBoundingClientRect();
-        if (br.width > 0 && br.height > 0 && br.right > hr.left && br.left < hr.right) {
+        if (br.width > 2 && br.height > 2 && br.right > hr.left && br.left < hr.right) {
           visible = true; dockN++;
           minLeft = Math.min(minLeft, Math.max(hr.left, br.left)); maxRight = Math.max(maxRight, Math.min(hr.right, br.right));
+        }
+      };
+      var walkPillContents = function (node, depth) {
+        if (!node || !node.children || depth > 6) return;
+        for (var wk = 0; wk < node.children.length; wk++) {
+          var ch = node.children[wk];
+          var cs = typeof getComputedStyle === "function" ? getComputedStyle(ch) : null;
+          if (cs && cs.display === "contents") walkPillContents(ch, depth + 1);
+          else collectPill(ch);
+        }
+      };
+      if (rowVisible) {
+        for (var j = 0; j < buttons.length; j++) collectPill(buttons[j]);
+        // 一并计入插件并入状态行的胶囊与 ⚙ 按钮（display:contents 壳层下钻），防止双层地面下宠物踩穿插件胶囊。
+        if (row.children && row.children.length) {
+          for (var rj = 0; rj < row.children.length; rj++) {
+            var rch = row.children[rj];
+            if (rch.getAttribute && rch.getAttribute("data-status-capsule") != null) continue;
+            var rcs = typeof getComputedStyle === "function" ? getComputedStyle(rch) : null;
+            if (rcs && rcs.display === "contents") walkPillContents(rch, 1);
+            else if (rch.getAttribute && rch.getAttribute("data-raxbox-composer-status") === "true") walkPillContents(rch, 1);
+            else collectPill(rch);
+          }
         }
       }
       if (visible && rr.height > 0 && rr.top < floorTop && rr.bottom > floorTop - 56) {
@@ -1218,7 +1243,7 @@
       } catch (eSr2) { }
     }
     rec.targetLeft = targetLeft; rec.targetRight = targetRight;
-    if (liftChanged && rec.habSyncGround) rec.habSyncGround();   // v571 摆件随新地面落位（数据就绪后）
+    if (rec.habSyncGround) rec.habSyncGround();   // 摆件随当前地面落位（内部已守卫 drag/spring/drop 与同值早退）
     if (rec.habWrap) habGeomInvalidateFor(rec);   // v748（MINOR-6）：free 舞台同样失效（habGeomInvalidateFor 自带判空）
     /* v705 dock 重映射只认结构性变化（可见胶囊增减 / 行左缘移动 >8px / 新舞台首见自举），且除首见外
      * 单只演员位移 >24px 不搬：ZCode 4.2 会话胶囊宽度随内容抖动（处理中/文件变更计数）、胶囊还会短瞬
@@ -1252,14 +1277,15 @@
     } else {
       rec.dockRight = targetRight; rec.dockN = dockN;   // 内容性抖动只记账
     }
-    /* v847 单层地面落位：地面恒 0 后，站立宠物（含热更/存档遗留 y、旧双层地面的侧位 52）不再有
-     * 跨层 floorJump 帮它们归位，物理环又只在有运动时跑——对账拍直接把非拖拽/飞行/叠塔的站立
-     * 宠物吸附到地面，改写 transform；否则它们会永远停在旧地面的高度（视觉上仍站在药丸下面）。 */
+    /* 站立宠物对账落位：状态行变化（胶囊显隐/增减/热更遗留 y）后，非拖拽/飞行/叠塔的站立宠物
+     * 直接对齐当前地面（胶囊上方=0，两侧无遮挡区间=lift−queueLift 非负）。 */
     for (var si = 0; si < rec.actors.length; si++) {
       var sa = rec.actors[si];
-      if (!sa || !sa.el || !sa.el.style || sa.dragging || sa.flying || sa.stackedOn || sa.y === 0) continue;
-      sa.y = 0;
-      sa.el.style.transform = "translate3d(" + Math.round(sa.x) + "px,0px,0)";
+      if (!sa || !sa.el || !sa.el.style || sa.dragging || sa.flying || sa.stackedOn) continue;
+      var sg = zuMascotGroundY(rec, sa);
+      if (sa.y === sg) continue;
+      sa.y = sg;
+      sa.el.style.transform = "translate3d(" + Math.round(sa.x) + "px," + Math.round(sg) + "px,0)";
     }
     rec.liftHidden = hidden;
     if (g) g.stageW = rec.stage.clientWidth;   // 物理环按此消费舞台宽度，免每帧 clientWidth 强制布局
@@ -2616,18 +2642,20 @@
             irTop = irC && irC.height ? irC.top : null;
           }
         } catch (eH) { }
+        var vw = window.innerWidth || 0, vh = window.innerHeight || 0;
         if (cr && cr.width > w + 8 && cr.height > h + 8) {
           nx = Math.max(Math.min(nx, cr.right - bx - w - 4), cr.left - bx + 4);
           /* v734：y 上限=输入框文字区顶缘——v731 用容器底当边界，与 v563 输入框排斥互相拉扯，
            * 残余重叠会把摆件压进输入框（真机实证拖拽中摆件出现输入框内、松手才回位）。
            * 摆件的竖向活动带=舞台底部到文字区顶缘；落地的 lift 语义（habGroundY）不受钳制。 */
           var yMax = (irTop != null) ? irTop - by - h - 2 : (cr.bottom - by - h - 4);
+          var yMin = (vh > h + 8) ? (4 - by) : -by;
           /* v734b：只封顶不设 cr.top 底限——容器顶在舞台下方，做下限会与文字区上限倒挂
-           * （max 分支把 y 恒抬回 84.5px，钳制形同虚设，真机实证）；上拖自由度由视口兜底管。 */
-          ny = Math.min(ny, yMax);
+           * （max 分支把 y 恒抬回 84.5px，钳制形同虚设，真机实证）；上拖自由度由视口兜底管。
+           * 补视口顶界 yMin：历史坏档（如曾飞到窗口左上角外）重建自救时可拉回视口内。 */
+          ny = (yMax >= yMin) ? Math.max(yMin, Math.min(ny, yMax)) : Math.min(ny, yMax);
           return { x: nx, y: ny };
         }
-        var vw = window.innerWidth || 0, vh = window.innerHeight || 0;
         if (vw < w + 8 || vh < h + 8) return { x: nx, y: ny };
         nx = Math.max(Math.min(nx, vw - bx - w - 4), 4 - bx);
         ny = Math.max(Math.min(ny, vh - by - h - 4), 4 - by);
@@ -2671,11 +2699,11 @@
      * 永远等于「dock 区间外」——地面即 lift − queueLift（贴输入卡顶缘），无 lift 时 0（舞台底=同一位置）。
      * 不依赖 targetLeft：首轮 AdjustStage 时它尚未赋值，走 groundY 会错把合法存档 y 覆盖成 0（v570 回归）。 */
     var habGroundY = function () {
-      return rec.lift ? rec.lift - (rec.queueLift || 0) : 0;
+      return rec.lift ? Math.max(0, rec.lift - (rec.queueLift || 0)) : 0;
     };
-    /* 舞台高度变化（胶囊/队列出现消失）时同步摆件到新地面；拖拽中不动 */
+    /* 舞台高度变化（胶囊/队列出现消失）时同步摆件到新地面；拖拽/弹簧落体中不动 */
     rec.habSyncGround = function () {
-      if (dragSt || !wrap.isConnected) return;
+      if (dragSt || habSpring || habDrop || !wrap.isConnected) return;
       var gy = habGroundY();
       if (gy !== habOff.y) {
         habOff.y = gy;
@@ -2707,10 +2735,14 @@
           try { var rI = inputEl.getBoundingClientRect(); irC = rI && rI.height ? { left: rI.left, right: rI.right, top: rI.top, bottom: rI.bottom, height: rI.height } : null; } catch (eI2) { }
         }
         var originX = null, originY = null;
-        if (cr) {
-          /* P0 修复（复审三）：offsetParent=stage（wrap 的 absolute 祖先）——origin 须经
-           * stage 偏移换算到视口（stage left:14px/bottom:100%+lift），漏加本层=dock 模式
-           * 水平错 ~14px、垂直错 ~56px+lift（CDP 实测 (−14,+56) 误差）。 */
+        var sr = stage.getBoundingClientRect ? stage.getBoundingClientRect() : null;
+        if (sr && (sr.width > 0 || sr.height > 0 || sr.left !== 0 || sr.top !== 0)) {
+          /* 升层舞台（isLifted）挂在 document.body 且 position:fixed，stage.offsetLeft/Top 已是视口坐标；
+           * 再加 cr.left/top 会双倍叠加把合法活动区推成巨大负数。直接以 stage 视口矩形 + wrap 布局偏移为准，
+           * 兼容升层、非升层与 free 舞台。 */
+          originX = sr.left + (stage.clientLeft || 0) + (wrap.offsetLeft || 0);
+          originY = sr.top + (stage.clientTop || 0) + (wrap.offsetTop || 0);
+        } else if (cr) {
           originX = cr.left + (stage.offsetLeft || 0) + (wrap.offsetLeft || 0);
           originY = cr.top + (stage.offsetTop || 0) + (wrap.offsetTop || 0);
         }
@@ -2926,7 +2958,8 @@
         habSpring.vx = 0;   // v741：松手=从松手点竖直下落——甩尾横向初速不带入落体（否则 x 绕落点自由摆动，观感即「左右瞬移」）
         habSpring.svx = 0;
         if (habGeom.dirty) habGeomRefresh();
-        habDrop = { x: habOff.x, y: zuHabGroundY(rec.lift, rec.queueLift, habGeom.bounds), hit: false, impactVy: 0 };
+        var safeLift = rec.lift ? Math.max(rec.queueLift || 0, rec.lift) : 0;
+        habDrop = { x: habOff.x, y: zuHabGroundY(safeLift, rec.queueLift, habGeom.bounds), hit: false, impactVy: 0 };
         rec.habDrop = habDrop;   // v745：落体态桥接到 rec（测试与外部可观测）
         if (!habRaf && typeof requestAnimationFrame === "function") habRaf = requestAnimationFrame(habSpringTick);
         return true;
@@ -3014,7 +3047,10 @@
       rec.actors.push(na);
       if (na.entry) zuMascotAttachSprite(rec, na);
     }
-    if (list.length > 0 && zuMascotHabitatEnabled() && typeof ZU_HAB_PHASE !== "undefined") zuMascotCreateHabitatEl(rec, rec.stage);   // 分片缺席 no-op（同上守卫惯例）
+    if (list.length > 0 && zuMascotHabitatEnabled() && typeof ZU_HAB_PHASE !== "undefined") {
+      zuMascotCreateHabitatEl(rec, rec.stage);   // 分片缺席 no-op（同上守卫惯例）
+      if (rec.habWrap && rec.habSyncGround) rec.habSyncGround();
+    }
     rec.cv = rec.actors[0] ? rec.actors[0].cv : null;
     zuMascotDiagActors();
     zuMascotPetUiSync();

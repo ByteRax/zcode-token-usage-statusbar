@@ -96,7 +96,13 @@ var zuPetEnv = (function () {
     if (s === "failed") return st.lastError || t("天气暂时查不到，请重试。", "Weather unavailable right now; please retry.");
     if (s === "stale") return t("当前是历史天气，已过期。", "This is historical weather and has expired.");
     if (s === "revoked") return t("天气授权已撤销：缓存已清、自动刷新已停。", "Weather consent revoked: cache cleared, auto refresh stopped.");
-    if (s === "ok") return t("天气已就绪。", "Weather is up to date.");
+    if (s === "ok") {
+      if (cfgVal("environment.weather.enabled") === true && cfgVal("environment.weather.effectScope") === "off") {
+        return t("天气已就绪，但「效果范围」当前为关闭；请选择「只这只伙伴附近」或「整个窗口」。",
+          "Weather is up to date, but Effect scope is Off; pick Around this pet or Whole window.");
+      }
+      return t("天气已就绪。", "Weather is up to date.");
+    }
     return "";
   }
   function mapErr(err) {
@@ -781,6 +787,9 @@ var zuPetEnv = (function () {
       else if (el.tagName === "INPUT" && el.type === "range") { value = parseInt(el.value, 10); if (!isFinite(value)) return; }
       else value = String(el.value == null ? "" : el.value);
       st.hub.apply(path, value);
+      if (path === "environment.weather.enabled" && value === true && cfgVal("environment.weather.effectScope") === "off") {
+        st.hub.apply("environment.weather.effectScope", "local");
+      }
       submitField(root);
     });
     root.addEventListener("input", function (ev) {

@@ -287,7 +287,33 @@
         if (!actor) { if (stg.style.marginBottom) stg.style.marginBottom = ""; return; }
         var rr = csRow.getBoundingClientRect();
         if (rr.height <= 0) { if (stg.style.marginBottom) stg.style.marginBottom = ""; return; }   // 行隐藏/未布局：不抬
-        var ar = actor.getBoundingClientRect();
+        /* 仅当存在与可见胶囊水平重叠的宠物时才测抬升：宠物落在两侧无遮挡空白区（双层地面已降到输入卡顶）时
+         * 若误按整行 rr.top 抬舞台，会把整条舞台（含两侧宠物与摆件）双重抬升到半空。 */
+        var pMinL = Infinity, pMaxR = -Infinity;
+        function csWalkPills(node, depth) {
+          if (!node || !node.children || depth > 6) return;
+          for (var pi = 0; pi < node.children.length; pi++) {
+            var ch = node.children[pi];
+            var cs0 = typeof getComputedStyle === "function" ? getComputedStyle(ch) : null;
+            if (cs0 && cs0.display === "contents") { csWalkPills(ch, depth + 1); continue; }
+            if (cs0 && (cs0.visibility === "hidden" || cs0.display === "none" || cs0.opacity === "0" || cs0.position === "absolute" || cs0.position === "fixed")) continue;
+            if (ch.className && String(ch.className).indexOf("zu-sr-only") >= 0) continue;
+            var pr = ch.getBoundingClientRect();
+            if (pr.width > 2 && pr.height > 2) {
+              if (pr.left < pMinL) pMinL = pr.left;
+              if (pr.right > pMaxR) pMaxR = pr.right;
+            }
+          }
+        }
+        csWalkPills(csRow, 0);
+        if (!(pMaxR > pMinL)) { if (stg.style.marginBottom) stg.style.marginBottom = ""; return; }
+        var actors = stg.querySelectorAll(".zu-mascot-actor"), targetActor = null;
+        for (var ai = 0; ai < actors.length; ai++) {
+          var ar0 = actors[ai].getBoundingClientRect();
+          if (ar0.right > pMinL && ar0.left < pMaxR) { targetActor = actors[ai]; break; }
+        }
+        if (!targetActor) { if (stg.style.marginBottom) stg.style.marginBottom = ""; return; }
+        var ar = targetActor.getBoundingClientRect();
         var cur = parseFloat(stg.style.marginBottom) || 0;
         var unliftedBottom = ar.bottom + cur;   // 还原未抬升时的脚底位置（当前 margin 已在 rect 里）
         var lift = Math.max(0, Math.round(unliftedBottom - rr.top + 2));

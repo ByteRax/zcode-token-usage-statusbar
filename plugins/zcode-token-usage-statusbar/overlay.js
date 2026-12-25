@@ -31571,7 +31571,13 @@ var zuPetEnv = (function () {
     if (s === "failed") return st.lastError || t("天气暂时查不到，请重试。", "Weather unavailable right now; please retry.");
     if (s === "stale") return t("当前是历史天气，已过期。", "This is historical weather and has expired.");
     if (s === "revoked") return t("天气授权已撤销：缓存已清、自动刷新已停。", "Weather consent revoked: cache cleared, auto refresh stopped.");
-    if (s === "ok") return t("天气已就绪。", "Weather is up to date.");
+    if (s === "ok") {
+      if (cfgVal("environment.weather.enabled") === true && cfgVal("environment.weather.effectScope") === "off") {
+        return t("天气已就绪，但「效果范围」当前为关闭；请选择「只这只伙伴附近」或「整个窗口」。",
+          "Weather is up to date, but Effect scope is Off; pick Around this pet or Whole window.");
+      }
+      return t("天气已就绪。", "Weather is up to date.");
+    }
     return "";
   }
   function mapErr(err) {
@@ -32256,6 +32262,9 @@ var zuPetEnv = (function () {
       else if (el.tagName === "INPUT" && el.type === "range") { value = parseInt(el.value, 10); if (!isFinite(value)) return; }
       else value = String(el.value == null ? "" : el.value);
       st.hub.apply(path, value);
+      if (path === "environment.weather.enabled" && value === true && cfgVal("environment.weather.effectScope") === "off") {
+        st.hub.apply("environment.weather.effectScope", "local");
+      }
       submitField(root);
     });
     root.addEventListener("input", function (ev) {
@@ -36964,7 +36973,7 @@ var zuPetCompanion = (function () {
     "pointer-events:none;overflow:visible;z-index:25;transform:translateZ(0);will-change:transform;-webkit-app-region:no-drag;user-select:none;transition:opacity 120ms ease}" +
     "." + ZU_MASCOT_STAGE_CLS + "[data-polite=\"hide\"]{opacity:0;pointer-events:none}" +
     "." + ZU_MASCOT_STAGE_CLS + "[data-polite=\"hide\"] .zu-mascot-actor,." + ZU_MASCOT_STAGE_CLS + "[data-polite=\"hide\"] .zu-mascot-hab-wrap{pointer-events:none}" +
-    ".zu-mascot-hab-wrap{position:absolute;right:2px;bottom:0;width:28px;height:28px;pointer-events:auto;cursor:pointer;-webkit-app-region:no-drag;z-index:12}" +
+    ".zu-mascot-hab-wrap{position:absolute;right:2px;bottom:0;width:28px;height:28px;pointer-events:auto;cursor:pointer;touch-action:none;user-select:none;-webkit-app-region:no-drag;z-index:12}" +
     ".zu-mascot-hab-wrap[data-hab-light]::before{content:\"\";position:absolute;left:50%;top:45%;width:42px;height:42px;transform:translate(-50%,-50%);" +
     "border-radius:50%;pointer-events:none;z-index:-1;opacity:0.28;background:radial-gradient(circle,var(--zu-ui-c-accent,var(--color-brand,#fff)) 0%,transparent 72%);animation:zu-hab-glow 4.6s ease-in-out infinite}" +
     ".zu-mascot-hab-wrap[data-hab-light=\"warm\"]::before{background:radial-gradient(circle,var(--zu-ui-c-warning,var(--color-warning,#ff8a30)) 0%,transparent 72%)}" +
@@ -37806,10 +37815,11 @@ var zuPetCompanion = (function () {
   
   
   
-  
-  
-  function zuMascotGroundY() {
-    return 0;
+  function zuMascotGroundY(rec, actor, x) {
+    if (!rec || !rec.lift || rec.targetLeft == null || rec.targetRight == null) return 0;
+    if (x === undefined) x = actor ? actor.x : 0;
+    var w = (actor && typeof actor.w === "number") ? actor.w : 0;
+    return (x + w > rec.targetLeft && x < rec.targetRight) ? 0 : Math.max(0, rec.lift - (rec.queueLift || 0));
   }
 
   function zuMascotStartFloorJump(rec, actor, nextX, maxX, now) {
@@ -38070,15 +38080,39 @@ var zuPetCompanion = (function () {
       var rowStyle = typeof getComputedStyle === "function" ? getComputedStyle(row) : null;
       var rowVisible = !rowStyle || (rowStyle.visibility !== "hidden" && rowStyle.display !== "none" && rowStyle.opacity !== "0");
       var buttons = row.querySelectorAll('[data-status-capsule]'), visible = false, minLeft = Infinity, maxRight = -Infinity, dockN = 0;
-      for (var j = 0; rowVisible && j < buttons.length; j++) {
-        var b = buttons[j];
-        if (!b.getClientRects || !b.getClientRects().length) continue;
+      var collectPill = function (b) {
+        if (!b || !b.getClientRects || !b.getClientRects().length) return;
+        var cls = b.className ? String(b.className) : "";
+        if (cls.indexOf("zu-sr-only") >= 0) return;
         var bs = typeof getComputedStyle === "function" ? getComputedStyle(b) : null;
-        if (bs && (bs.visibility === "hidden" || bs.display === "none" || bs.opacity === "0")) continue;
+        if (bs && (bs.visibility === "hidden" || bs.display === "none" || bs.opacity === "0" || bs.display === "contents" || bs.position === "absolute" || bs.position === "fixed")) return;
         var br = b.getBoundingClientRect();
-        if (br.width > 0 && br.height > 0 && br.right > hr.left && br.left < hr.right) {
+        if (br.width > 2 && br.height > 2 && br.right > hr.left && br.left < hr.right) {
           visible = true; dockN++;
           minLeft = Math.min(minLeft, Math.max(hr.left, br.left)); maxRight = Math.max(maxRight, Math.min(hr.right, br.right));
+        }
+      };
+      var walkPillContents = function (node, depth) {
+        if (!node || !node.children || depth > 6) return;
+        for (var wk = 0; wk < node.children.length; wk++) {
+          var ch = node.children[wk];
+          var cs = typeof getComputedStyle === "function" ? getComputedStyle(ch) : null;
+          if (cs && cs.display === "contents") walkPillContents(ch, depth + 1);
+          else collectPill(ch);
+        }
+      };
+      if (rowVisible) {
+        for (var j = 0; j < buttons.length; j++) collectPill(buttons[j]);
+        
+        if (row.children && row.children.length) {
+          for (var rj = 0; rj < row.children.length; rj++) {
+            var rch = row.children[rj];
+            if (rch.getAttribute && rch.getAttribute("data-status-capsule") != null) continue;
+            var rcs = typeof getComputedStyle === "function" ? getComputedStyle(rch) : null;
+            if (rcs && rcs.display === "contents") walkPillContents(rch, 1);
+            else if (rch.getAttribute && rch.getAttribute("data-raxbox-composer-status") === "true") walkPillContents(rch, 1);
+            else collectPill(rch);
+          }
         }
       }
       if (visible && rr.height > 0 && rr.top < floorTop && rr.bottom > floorTop - 56) {
@@ -38124,7 +38158,7 @@ var zuPetCompanion = (function () {
       } catch (eSr2) { }
     }
     rec.targetLeft = targetLeft; rec.targetRight = targetRight;
-    if (liftChanged && rec.habSyncGround) rec.habSyncGround();   
+    if (rec.habSyncGround) rec.habSyncGround();   
     if (rec.habWrap) habGeomInvalidateFor(rec);   
     
 
@@ -38160,12 +38194,13 @@ var zuPetCompanion = (function () {
     }
     
 
-
     for (var si = 0; si < rec.actors.length; si++) {
       var sa = rec.actors[si];
-      if (!sa || !sa.el || !sa.el.style || sa.dragging || sa.flying || sa.stackedOn || sa.y === 0) continue;
-      sa.y = 0;
-      sa.el.style.transform = "translate3d(" + Math.round(sa.x) + "px,0px,0)";
+      if (!sa || !sa.el || !sa.el.style || sa.dragging || sa.flying || sa.stackedOn) continue;
+      var sg = zuMascotGroundY(rec, sa);
+      if (sa.y === sg) continue;
+      sa.y = sg;
+      sa.el.style.transform = "translate3d(" + Math.round(sa.x) + "px," + Math.round(sg) + "px,0)";
     }
     rec.liftHidden = hidden;
     if (g) g.stageW = rec.stage.clientWidth;   
@@ -39522,18 +39557,20 @@ var zuPetCompanion = (function () {
             irTop = irC && irC.height ? irC.top : null;
           }
         } catch (eH) { }
+        var vw = window.innerWidth || 0, vh = window.innerHeight || 0;
         if (cr && cr.width > w + 8 && cr.height > h + 8) {
           nx = Math.max(Math.min(nx, cr.right - bx - w - 4), cr.left - bx + 4);
           
 
 
           var yMax = (irTop != null) ? irTop - by - h - 2 : (cr.bottom - by - h - 4);
+          var yMin = (vh > h + 8) ? (4 - by) : -by;
           
 
-          ny = Math.min(ny, yMax);
+
+          ny = (yMax >= yMin) ? Math.max(yMin, Math.min(ny, yMax)) : Math.min(ny, yMax);
           return { x: nx, y: ny };
         }
-        var vw = window.innerWidth || 0, vh = window.innerHeight || 0;
         if (vw < w + 8 || vh < h + 8) return { x: nx, y: ny };
         nx = Math.max(Math.min(nx, vw - bx - w - 4), 4 - bx);
         ny = Math.max(Math.min(ny, vh - by - h - 4), 4 - by);
@@ -39577,11 +39614,11 @@ var zuPetCompanion = (function () {
 
 
     var habGroundY = function () {
-      return rec.lift ? rec.lift - (rec.queueLift || 0) : 0;
+      return rec.lift ? Math.max(0, rec.lift - (rec.queueLift || 0)) : 0;
     };
      
     rec.habSyncGround = function () {
-      if (dragSt || !wrap.isConnected) return;
+      if (dragSt || habSpring || habDrop || !wrap.isConnected) return;
       var gy = habGroundY();
       if (gy !== habOff.y) {
         habOff.y = gy;
@@ -39613,10 +39650,14 @@ var zuPetCompanion = (function () {
           try { var rI = inputEl.getBoundingClientRect(); irC = rI && rI.height ? { left: rI.left, right: rI.right, top: rI.top, bottom: rI.bottom, height: rI.height } : null; } catch (eI2) { }
         }
         var originX = null, originY = null;
-        if (cr) {
+        var sr = stage.getBoundingClientRect ? stage.getBoundingClientRect() : null;
+        if (sr && (sr.width > 0 || sr.height > 0 || sr.left !== 0 || sr.top !== 0)) {
           
 
 
+          originX = sr.left + (stage.clientLeft || 0) + (wrap.offsetLeft || 0);
+          originY = sr.top + (stage.clientTop || 0) + (wrap.offsetTop || 0);
+        } else if (cr) {
           originX = cr.left + (stage.offsetLeft || 0) + (wrap.offsetLeft || 0);
           originY = cr.top + (stage.offsetTop || 0) + (wrap.offsetTop || 0);
         }
@@ -39832,7 +39873,8 @@ var zuPetCompanion = (function () {
         habSpring.vx = 0;   
         habSpring.svx = 0;
         if (habGeom.dirty) habGeomRefresh();
-        habDrop = { x: habOff.x, y: zuHabGroundY(rec.lift, rec.queueLift, habGeom.bounds), hit: false, impactVy: 0 };
+        var safeLift = rec.lift ? Math.max(rec.queueLift || 0, rec.lift) : 0;
+        habDrop = { x: habOff.x, y: zuHabGroundY(safeLift, rec.queueLift, habGeom.bounds), hit: false, impactVy: 0 };
         rec.habDrop = habDrop;   
         if (!habRaf && typeof requestAnimationFrame === "function") habRaf = requestAnimationFrame(habSpringTick);
         return true;
@@ -39920,7 +39962,10 @@ var zuPetCompanion = (function () {
       rec.actors.push(na);
       if (na.entry) zuMascotAttachSprite(rec, na);
     }
-    if (list.length > 0 && zuMascotHabitatEnabled() && typeof ZU_HAB_PHASE !== "undefined") zuMascotCreateHabitatEl(rec, rec.stage);   
+    if (list.length > 0 && zuMascotHabitatEnabled() && typeof ZU_HAB_PHASE !== "undefined") {
+      zuMascotCreateHabitatEl(rec, rec.stage);   
+      if (rec.habWrap && rec.habSyncGround) rec.habSyncGround();
+    }
     rec.cv = rec.actors[0] ? rec.actors[0].cv : null;
     zuMascotDiagActors();
     zuMascotPetUiSync();
@@ -67718,7 +67763,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v893";   // v892 old → v893 new（修复 Obsidian 自定义配置槽位属性 data-zu-theme-slot，obsidian 1.0.1 同步目录版本与字节）
+    var VERSION = "v894";   // v893 old → v894 new（修复昼夜像素摆件升层锚点计算与拖拽钳制、天气总开关自动联动效果范围与状态提示、恢复双层地面并纳入插件胶囊与 ⚙ 按钮、修复 csMascotLift 双重抬升舞台）
+    
     
     
     
@@ -92009,7 +92055,33 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         if (!actor) { if (stg.style.marginBottom) stg.style.marginBottom = ""; return; }
         var rr = csRow.getBoundingClientRect();
         if (rr.height <= 0) { if (stg.style.marginBottom) stg.style.marginBottom = ""; return; }   
-        var ar = actor.getBoundingClientRect();
+        
+
+        var pMinL = Infinity, pMaxR = -Infinity;
+        function csWalkPills(node, depth) {
+          if (!node || !node.children || depth > 6) return;
+          for (var pi = 0; pi < node.children.length; pi++) {
+            var ch = node.children[pi];
+            var cs0 = typeof getComputedStyle === "function" ? getComputedStyle(ch) : null;
+            if (cs0 && cs0.display === "contents") { csWalkPills(ch, depth + 1); continue; }
+            if (cs0 && (cs0.visibility === "hidden" || cs0.display === "none" || cs0.opacity === "0" || cs0.position === "absolute" || cs0.position === "fixed")) continue;
+            if (ch.className && String(ch.className).indexOf("zu-sr-only") >= 0) continue;
+            var pr = ch.getBoundingClientRect();
+            if (pr.width > 2 && pr.height > 2) {
+              if (pr.left < pMinL) pMinL = pr.left;
+              if (pr.right > pMaxR) pMaxR = pr.right;
+            }
+          }
+        }
+        csWalkPills(csRow, 0);
+        if (!(pMaxR > pMinL)) { if (stg.style.marginBottom) stg.style.marginBottom = ""; return; }
+        var actors = stg.querySelectorAll(".zu-mascot-actor"), targetActor = null;
+        for (var ai = 0; ai < actors.length; ai++) {
+          var ar0 = actors[ai].getBoundingClientRect();
+          if (ar0.right > pMinL && ar0.left < pMaxR) { targetActor = actors[ai]; break; }
+        }
+        if (!targetActor) { if (stg.style.marginBottom) stg.style.marginBottom = ""; return; }
+        var ar = targetActor.getBoundingClientRect();
         var cur = parseFloat(stg.style.marginBottom) || 0;
         var unliftedBottom = ar.bottom + cur;   
         var lift = Math.max(0, Math.round(unliftedBottom - rr.top + 2));

@@ -405,7 +405,7 @@ test('dock remap follows structural changes only and refuses large jumps', () =>
   assert.equal(rec.dockN, 2, 'dock state follows the re-appeared structure');
 });
 
-test('queue lift is recorded but every floor stays on the status-row top (v847 single-level ground)', () => {
+test('queue lift is recorded and side floor drops to the input rim without going negative', () => {
   const h = createHarness();
   let queueVisible = true, queueTop = 470;
   const button = { getClientRects: () => [{}], getBoundingClientRect: () => ({ left: 600, right: 800, width: 200, height: 32 }) };
@@ -413,25 +413,28 @@ test('queue lift is recorded but every floor stays on the status-row top (v847 s
   const queue = { getClientRects: () => queueVisible ? [{}] : [], getBoundingClientRect: () => ({ top: queueTop, bottom: 540, left: 500, right: 1000, width: 500, height: 540 - queueTop }) };
   const scope = { querySelector: sel => sel.includes('status-row') ? row : queue };
   const host = { closest: () => scope, getBoundingClientRect: () => ({ top: 524, left: 500, right: 1000 }) };
-  const actor = { x: 0, w: 72, y: 52, userPlaced: true, el: { style: {} } };
+  const actor = { x: 0, w: 72, y: 0, userPlaced: true, el: { style: {} } };
   const rec = { host, stage: { style: {}, clientWidth: 500 }, actors: [actor] };
   h.ctx.zuMascotAdjustStage(rec, 1000);
   assert.equal(rec.lift, 108);
   assert.equal(rec.queueLift, 58);
-  assert.equal(actor.y, 0, 'a standing pet left on the old side floor snaps to the row floor (v847)');
-  assert.equal(h.ctx.zuMascotGroundY(rec, actor, 0), 0, 'side pet no longer drops to the composer rim');
+  assert.equal(actor.y, 50, 'a standing pet on the unobstructed side snaps down to lift - queueLift');
+  assert.equal(h.ctx.zuMascotGroundY(rec, actor, 0), 50, 'side pet drops to the composer rim');
   assert.equal(h.ctx.zuMascotGroundY(rec, actor, 100), 0, 'middle pet stands above the status buttons');
   queueTop = 450;
   h.ctx.zuMascotAdjustStage(rec, 2100); // v587：兜底对账间隔 1s
   assert.equal(rec.queueLift, 78, 'queue height is still booked');
-  assert.equal(h.ctx.zuMascotGroundY(rec, actor, 0), 0, 'tall queues never push the side floor negative or lower');
+  assert.equal(h.ctx.zuMascotGroundY(rec, actor, 0), 30, 'side floor tracks lift - queueLift');
+  // 排队高盒覆盖场景：lift < queueLift 时侧地面钳 0，绝不变负悬空
+  rec.lift = 52; rec.queueLift = 80;
+  assert.equal(h.ctx.zuMascotGroundY(rec, actor, 0), 0, 'tall queues never push the side floor negative');
   queueVisible = false;
   h.ctx.zuMascotAdjustStage(rec, 3200);
   assert.equal(rec.queueLift, 0);
   assert.equal(rec.lift, 0, 'a distant status row no longer moves the stage');
 });
 
-test('pets stay on the row floor in the middle and on both sides (v847 single-level ground)', () => {
+test('pets stand on the row floor above pills and drop to the input rim on both empty sides', () => {
   const h = createHarness({ mascotRoster: { g: 1 } });
   h.ctx.window.matchMedia = () => ({ matches: true });
   let buttonLeft = 640, buttonRight = 800;
@@ -462,7 +465,7 @@ test('pets stay on the row floor in the middle and on both sides (v847 single-le
   assert.equal(a.y, 0, 'the initial position uses the row floor');
   drop(400);
   assert.ok(a.x > 286, 'drag reaches the blank area to the right');
-  assert.equal(a.y, 0, 'right-side drop stays on the row floor (v847 single-level ground)');
+  assert.equal(a.y, 52, 'right-side drop lands on the input rim');
   const dropped = a.x;
   buttonLeft -= 20; buttonRight -= 20;
   h.ctx.zuMascotAdjustStage(rec, Date.now() + 2000);
@@ -471,38 +474,41 @@ test('pets stay on the row floor in the middle and on both sides (v847 single-le
 
   drop(-400);
   assert.ok(a.x + a.w <= rec.targetLeft, 'drag reaches the left blank area');
-  assert.equal(a.y, 0, 'left-side drop stays on the row floor too');
+  assert.equal(a.y, 52, 'left-side drop lands on the input rim too');
   drop(140);
-  assert.equal(a.y, 0, 'dragging back over the buttons keeps the row floor');
+  assert.equal(a.y, 0, 'dragging back over the buttons returns to the row floor');
 
   a.x = 320; a.y = -40; a.vx = 0; a.vy = 32; a.flying = true;
   h.ctx.zuMascotStepPhysics(rec.actors, rec.stage.clientWidth, Date.now(), 1, rec);
   assert.equal(a.flying, true, 'a thrown pet keeps falling on the right');
   h.ctx.zuMascotStepPhysics(rec.actors, rec.stage.clientWidth, Date.now(), 1, rec);
+  assert.equal(a.flying, true, 'still falling past y=0 toward the input rim (52)');
+  for (let fi = 0; fi < 10 && a.flying; fi++) h.ctx.zuMascotStepPhysics(rec.actors, rec.stage.clientWidth, Date.now() + fi * 16, 1, rec);
   assert.equal(a.flying, false);
-  assert.equal(a.y, 0, 'a thrown pet lands on the row floor everywhere');
+  assert.equal(a.y, 52, 'a thrown pet lands on the input rim on the empty side');
   h.ctx.zuMascotDispose();
 });
 
-test('walking across either status-row edge keeps the row floor without a jump (v847 single-level ground)', () => {
+test('walking across either status-row edge jumps smoothly between pill floor and side floor', () => {
   const h = createHarness({ mascotRoster: { g: 1 } });
   h.ctx.zuMascotBoot(); h.ctx.zuMascotNotify(h.composer);
   const rec = [...h.ctx.zuMascotStages.values()][0], actor = rec.actors[0];
   rec.stage.clientWidth = 472;
+  if (rec.geo) rec.geo.stageW = 472;
   Object.assign(rec, { lift: 52, targetLeft: 140, targetRight: 240 });
-  for (const [x, dir] of [
-    [67, 'right'], [69, 'left'],
-    [241, 'left'], [239, 'right'],
+  for (const [x, dir, startY, endY] of [
+    [67, 'right', 52, 0], [69, 'left', 0, 52],
+    [241, 'left', 52, 0], [239, 'right', 0, 52],
   ]) {
     const now = Date.now();
-    Object.assign(actor, { x, dir, y: 0, speed: 2, walkSteps: 3, squashUntil: 0, flying: false, floorJump: null });
+    Object.assign(actor, { x, dir, y: startY, speed: 2, walkSteps: 3, squashUntil: 0, flying: false, floorJump: null });
     h.ctx.zuMascotRenderActor(rec, actor, '', now, 1, false);
-    assert.equal(actor.flying, false, 'no floor jump starts on a single-level ground');
-    assert.equal(actor.floorJump, null, 'no floor jump bookkeeping');
-    assert.equal(h.ctx.zuMascotStepPhysics(rec.actors, rec.stage.clientWidth, now + 20, 1, rec), false, 'no jump physics gets armed');
-    assert.equal(actor.y, 0, 'the pet stays on the row floor across the edge');
+    assert.equal(actor.flying, true, 'floor jump starts across status-row edge');
+    assert.ok(actor.floorJump, 'floor jump bookkeeping created');
+    assert.equal(actor.floorJump.fromY, startY);
+    assert.equal(actor.floorJump.toY, endY);
   }
-  Object.assign(actor, { x: 67, dir: 'right', y: 0, speed: 2, walkSteps: 3, squashUntil: 0 });
+  Object.assign(actor, { x: 67, dir: 'right', y: 52, speed: 2, walkSteps: 3, squashUntil: 0, flying: false, floorJump: null });
   const now = Date.now();
   h.ctx.zuMascotRenderActor(rec, actor, '', now, 1, false);
   h.ctx.zuMascotStepPhysics(rec.actors, rec.stage.clientWidth, now + 20, 1, rec);
@@ -510,7 +516,6 @@ test('walking across either status-row edge keeps the row floor without a jump (
   down({ button: 0, preventDefault() {}, clientX: 0, clientY: 0 });
   assert.equal(actor.floorJump, null);
   assert.equal(actor.flying, false);
-  assert.equal(actor.dragBaseY, 0, 'grabbing a walking pet keeps the row floor');
   h.ctx.zuMascotDispose();
 });
 
@@ -681,14 +686,14 @@ test('thinking motion respects platform edges, space, drag pickup; ignores OS re
   Object.assign(actor, { x: 70, y: 0, dir: 'left', thinkingCycle: 0 });
   peer.x = 210;
   ctx.zuMascotStartThinkingMove(rec, actor, 0, now);
-  assert.equal(actor.thinkingMove.dx, -28, 'thinking walk follows the facing direction (v847: no platform edges)');
+  assert.equal(actor.thinkingMove.dx, 28, 'walk away from the platform edge');
   now += 900;
   ctx.zuMascotStepPhysics(rec.actors, rec.stage.clientWidth, now, 1, rec);
-  assert.equal(actor.el.style.translate, '-28px 0px');
+  assert.equal(actor.el.style.translate, '28px 0px');
   const pointer = { button: 0, clientX: 120, clientY: 90, preventDefault() {} };
   actor.el._listeners.find(e => e.type === 'pointerdown').fn(pointer);
-  assert.equal(actor.dragBaseX, 42, 'drag adopts the visible position');
-  assert.equal(actor.el.style.transform, 'translate3d(42px,0px,0)');
+  assert.equal(actor.dragBaseX, 98, 'drag adopts the visible position');
+  assert.equal(actor.el.style.transform, 'translate3d(98px,0px,0)');
   assert.equal(actor.el.style.translate, '');
   h.winListeners.find(e => e.type === 'pointerup').fn(pointer);
   assert.equal(actor.x, 70, 'a tap preserves the original anchor');
@@ -696,7 +701,7 @@ test('thinking motion respects platform edges, space, drag pickup; ignores OS re
   Object.assign(rec, { lift: 52, targetLeft: 140, targetRight: 240 });
   peer.x = 124;
   ctx.zuMascotStartThinkingMove(rec, actor, 0, now);
-  assert.equal(actor.thinkingMove.dx, -28, 'the free side is walkable on a single-level ground (v847)');
+  assert.equal(actor.thinkingMove.dx, 0, 'hop when the only walkable side is occupied');
   ctx.zuMascotStopThinkingMove(actor);
   actor.userPlaced = true;
   peer.x = 210;
@@ -1562,4 +1567,58 @@ test('问询卡候选同一同步拍只查一次（拍外直调实时查）；da
   rec.geo.dirty = true;
   h.ctx.zuMascotRenderStage(rec);
   assert.equal(cardQueries - q1, 2, '拍外直调：避让与贴顶判定各自实时查一次');
+});
+
+test('two-level ground includes plugin display:contents pills and gear button while ignoring sr-only', () => {
+  const h = createHarness();
+  const prevGcs = h.ctx.getComputedStyle;
+  const styles = new WeakMap();
+  h.ctx.getComputedStyle = (el) => styles.get(el) || { display: 'block', visibility: 'visible', opacity: '1', position: 'static' };
+  const mkBox = (disp, left, right, height = 32, cls = '', attr = {}) => {
+    const el = {
+      className: cls,
+      children: [],
+      getAttribute: (k) => (k in attr ? attr[k] : null),
+      getClientRects: () => [{}],
+      getBoundingClientRect: () => ({ left, right, width: right - left, height, top: 476, bottom: 476 + height }),
+    };
+    styles.set(el, { display: disp, visibility: 'visible', opacity: '1', position: 'static' });
+    return el;
+  };
+  const nativeCap = mkBox('grid', 640, 800, 32, '', { 'data-status-capsule': 'git' });
+  const pluginPill = mkBox('flex', 540, 632, 32, 'zu-pill');
+  const srOnly = mkBox('block', 500, 501, 1, 'zu-sr-only');
+  const gearBtn = mkBox('flex', 808, 840, 32, 'btn zu-gear');
+  const zuMain = mkBox('contents', 0, 0, 0, 'zu-main');
+  zuMain.children = [pluginPill];
+  const zuRoot = mkBox('contents', 0, 0, 0, 'zusage-root zu-caps');
+  zuRoot.children = [zuMain, gearBtn, srOnly];
+  const csWrap = mkBox('contents', 0, 0, 0, '', { 'data-raxbox-composer-status': 'true' });
+  csWrap.children = [zuRoot];
+  const row = {
+    getClientRects: () => [{}],
+    getBoundingClientRect: () => ({ top: 476, bottom: 524, height: 48 }),
+    querySelectorAll: (sel) => (sel.includes('data-status-capsule') ? [nativeCap] : []),
+    children: [csWrap, nativeCap],
+  };
+  const scope = { querySelector: (sel) => (sel.includes('status-row') ? row : null) };
+  const host = { closest: () => scope, getBoundingClientRect: () => ({ top: 524, left: 500, right: 1000 }) };
+  const actorLeft = { x: 0, w: 20, y: 0, userPlaced: true, el: { style: {} } };
+  const actorPlugin = { x: 60, w: 20, y: 52, userPlaced: true, el: { style: {} } };
+  const actorGear = { x: 305, w: 20, y: 52, userPlaced: true, el: { style: {} } };
+  const actorRight = { x: 340, w: 20, y: 0, userPlaced: true, el: { style: {} } };
+  const rec = { host, stage: { style: {}, clientWidth: 472 }, actors: [actorLeft, actorPlugin, actorGear, actorRight] };
+  let habSynced = 0;
+  rec.habSyncGround = () => { habSynced++; };
+  h.ctx.zuMascotAdjustStage(rec, 1000);
+  assert.equal(rec.targetLeft, 26);
+  assert.equal(rec.targetRight, 326);
+  assert.equal(actorLeft.y, 52, '左侧无遮挡宠物落到输入卡顶');
+  assert.equal(actorPlugin.y, 0, '插件胶囊上方宠物站在胶囊顶');
+  assert.equal(actorGear.y, 0, '⚙ 按钮上方宠物站在胶囊顶');
+  assert.equal(actorRight.y, 52, '右侧无遮挡宠物落到输入卡顶');
+  assert.equal(habSynced, 1, '首次对账即调用摆件落位');
+  h.ctx.zuMascotAdjustStage(rec, 2100);
+  assert.equal(habSynced, 2, 'lift 不变也允许摆件自愈落位');
+  h.ctx.getComputedStyle = prevGcs;
 });

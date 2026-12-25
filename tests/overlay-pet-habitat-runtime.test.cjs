@@ -373,3 +373,30 @@ test('v745 runtime: 重复 dispose 幂等（无异常）', () => {
   assert.ok(true, 'idempotent dispose does not throw');
   h.ctx.zuMascotDispose();
 });
+
+test('lifted stage: habGeomRefresh 不重复叠加 host.left/top 与 stage.offsetLeft/Top（防拖拽飞到左上角）', () => {
+  const { h, rec, wrap, habDown, grab, pe } = createOrnamentHarness({});
+  // 模拟升层舞台（position:fixed 挂在 body 上）：host 在 (300, 500)，stage 在 (314, 444)
+  h.composer.getBoundingClientRect = () => ({ left: 300, top: 500, right: 900, bottom: 640, width: 600, height: 140 });
+  rec.stage.getBoundingClientRect = () => ({ left: 314, top: 444, right: 886, bottom: 500, width: 572, height: 56 });
+  rec.stage.offsetLeft = 314;
+  rec.stage.offsetTop = 444;
+  wrap.offsetLeft = 542;
+  wrap.offsetTop = 28;
+  wrap.getBoundingClientRect = () => ({ left: 856, top: 472, right: 884, bottom: 500, width: 28, height: 28 });
+
+  habDown(pe('pointerdown', 870, 486));
+  const { habMove, habUp } = grab();
+  // 向左拖动 60px、向上拖动 40px
+  h.setNow(1016);
+  habMove(pe('pointermove', 810, 446));
+  h.pumpPhys(1032);
+  const m = /translate\(([-\d.]+)px,\s*([-\d.]+)px\)/.exec(wrap.style.transform || '');
+  assert.ok(m, 'wrap has translate transform after drag');
+  const tx = Number(m[1]), ty = Number(m[2]);
+  // 旧 bug 会把 originX 算成 300+314+542=1156，导致 tx 被钳到 -280 甚至更小、ty 被钳到 -470+
+  assert.ok(tx > -200 && tx < 0, `tx (${tx}) stays near dragged offset, not teleported to top-left`);
+  assert.ok(ty > -100 && ty <= 0, `ty (${ty}) stays near stage, not teleported to top-left`);
+  habUp(pe('pointerup', 810, 446));
+  h.ctx.zuMascotDispose();
+});

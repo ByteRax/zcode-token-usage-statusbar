@@ -375,11 +375,20 @@ test('env: v761 天气总开关（默认关）——天气卡内唯一 checkbox 
   boxes[0].checked = true;
   boxes[0].fire('change');
   await flush();
-  assert.deepEqual(lastPatch(w), { 'environment.weather.enabled': true });
+  assert.deepEqual(lastPatch(w), { 'environment.weather.enabled': true, 'environment.weather.effectScope': 'local' });
   boxes[0].checked = false;
   boxes[0].fire('change');
   await flush();
   assert.deepEqual(lastPatch(w), { 'environment.weather.enabled': false });
+  /* effectScope 已选 window 时再开总开关不覆盖为 local */
+  const scopeSel = qc(root, 'environment.weather.effectScope');
+  scopeSel.value = 'window';
+  scopeSel.fire('change');
+  await flush();
+  boxes[0].checked = true;
+  boxes[0].fire('change');
+  await flush();
+  assert.deepEqual(lastPatch(w), { 'environment.weather.enabled': true });
   /* 开档权威文档 → 回填为开 */
   const w2doc = clone(DEFAULTS);
   w2doc.environment.weather.enabled = true;
