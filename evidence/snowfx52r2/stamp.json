@@ -1,0 +1,91 @@
+{
+ "what": "SnowFX 5.2 R2 · 证据总戳：被测代码、工具版本、采集时点",
+ "tested_code": {
+  "worktree": "<仓库>/.worktrees/snowfx52r2（分支 feat/snowfx52-r2，零提交）",
+  "frozen_snapshot": "<临时目录>/snap2（git worktree detached at fork/main ＋ rsync 工作树；预览／性能／真实 GPU／隔离实例都从它出）",
+  "base": "fork/main c30a370c（已含 #1065／#1067／#1068）",
+  "baseline_for_comparison": "ac7c5c1a（snowtale 1.5.9，R2 开工时的 fork/main）",
+  "head": "c30a370cc9e8d683c76c1f0a90ab8da644944211",
+  "dirty": true,
+  "status_counts": {
+   "tracked_changed": 106
+  },
+  "versions": {
+   "snowtale": "1.5.11（PKG_VERSION／PACKAGES／两份静态目录）",
+   "overlay": "v889"
+  },
+  "rebased_after_collection": "取证全部完成后换基到 fork/main ed07ccb9（#1070：zusage.py、部署工具与测试；主题包分片与 overlay 源分片字节未变，构建产物 overlay.js 哈希不变 dfb1551b…）；换基后 QUICK PASS、R2 冒烟 221/221、#1065／#1070 定向回归全绿"
+ },
+ "sha256": {
+  "pack_shards": {
+   "00-winter-shapes.js": "1b9be73702e3e4b2e450b8c53acc99e7fcf4cfce0724592e0df22d741580561f",
+   "01-config.js": "791fe2570a583de3319ba029e75061338de946a187458390fc3820837eef0db5",
+   "02-core.js": "90a54b41bc4af3fc6d64d80d4ce6032aee292d636aab81256e1de30d58e898dd",
+   "03-runtime.js": "8577f3ec014d9416dcbf47176aa37ff3fc5276198f6eb0cf3f115f2f4c10d738",
+   "04-coordinator.js": "bf11389f8f52ddc5ea3a31b82b7713a76e8752a83c59b4691658405e53c58088",
+   "05-host.js": "020b971bbd335a2b131161d08decffa0164cd2759589cce260088510b8541869",
+   "05a-host-gate.js": "da9cc7ee96210bf053513e0d61768d7ee66062ab4152db790bc1ff83e724f254",
+   "06-host-watch.js": "1b2acf7f3f1021ffd99c53192b3ed9d1bd2e19c272c666d3b0b479913c018b4d",
+   "07-document.js": "1c581266ed0a6995c23bd40af62753db6dc361819dd124e52621bd5ecf41f419",
+   "10-snow-physics.js": "c8f248f8cf88449306a0956ff6bf6f6707032d9f83518dc2702318e9b3ef880d",
+   "11-render.js": "c6d0dacd96bafec885089f4adb718161a50fa5cd31d4c7df9bb96a64505fab1f",
+   "12-snow-audio.js": "18fc355027a5ab3b630871d6a2c947c6823ce85fe92ecff2f65acbd8c416469e",
+   "13-engine-bridge.js": "f594c8fbb0bd0888fd1fe5164da4fae5173d6e2ec37d265333b23710a64e9942",
+   "14-snow-input.js": "f41a0fea9e0c81de34cff6378522f7450fe8e911ef34e9e5088b1b72cfec71fb",
+   "15-snow-pack.js": "7c5bae14f09dc05aa0e46d14ab65a8b4987779d6ff5a7db1e7736237441f12dd",
+   "16-wind-field.js": "abb8879a10a274b58edbe0eea928072cb0c3d36686ee71519adb51ff7d1ab194",
+   "17-mpm-solver.js": "2331c8fe48f8bdcfbbd99f37fc622c7a3f576005e7441c85129acdccc7ee657b",
+   "18-mpm-patches.js": "d4a584c1851b840394b26cfb7a615a89296adbf47104ad191f520fe784376a51",
+   "19-gpu-mpm.js": "bd85238955997fd61da6c94d10d3484bc84bd3e98d4d7673188e2ad4620d8be4",
+   "20-scene-host.js": "392affef398d1ac7b22de1a32212d3ebd761ae3bf1492dde01d7ef6732f97a46",
+   "21-settings-ui.js": "6deda67cfa054d2bd306a12790b97f866ca914a936bff12d37921f84c9188712",
+   "22-mpm-history.js": "06bb7ffb0c236c835534c56f48bd9a8420e297265638d85a7e2a7b71ec7a2c5e",
+   "23-patch-finalize.js": "cf1031a698d6df35a027572b6559b3c960ebd335f8e0eacba39e0fbf446ab02f",
+   "24-mpm-auto-mode.js": "4fd0f4809dd6e724ab7c738d5a6c79cf41e7a0812ccd2e8bfa48c04c9b590396",
+   "25-snow-density.js": "800fb49b932da93586d617e912066d8dfbaa5ad1547c11323d67632985253b1a",
+   "26-wave-mesh.js": "f92c04dabb55d62e593030cbe46cb7adcfa4e6bdd0a3d1e440fefdcb5f90a1c1",
+   "27-dune-layers.js": "2f83a2af818d6632f13cc3f744a2ffc004bd1b106628afb492895d93c6801db0",
+   "28-cornice.js": "f346e40fa30d17aa077f51179931740ec85ad84800b368da57e61716e0d46cb1",
+   "29-avalanche.js": "1172017a959d24a4d890204eafffa217066b80c2979cadc1f0b786caa7d89efd",
+   "30-plow-dynamics.js": "9328d55c2b3e3c960e459203d805f0e00e1ef1d108fda64f9f0903746652bd70",
+   "31-mouse-snow.js": "ceac6a60645f4c96ec21161edf244ba9341c0ba1d9882ba9dd09d711d6cbef95",
+   "39-snow-display.js": "ace224346b1c2d811b541fee98da62f109d2e65c6829c047975c97d0438fa269",
+   "40-scene-assets.js": "993dcf43e94c5cfc97c7111bf116d2ba0c575880f8bff2496ff3747f1d30815e",
+   "41-scene-pile-mesh.js": "92c4ede5742e88a1878dee7bc0baf7268aa8a16dd48de5c79a7489481662186a",
+   "42-scene.js": "d364a5a4927d45840817de75fe74a3b8f3e2e6b5944223c10a9ad374534f8c26",
+   "43-decor-layout.js": "012b7fb649949d626f50d5108dbf06b67b841bfc7b5616b8fa5a3ec911d8b92c",
+   "44-snow-ladder.js": "a546fbfd34e003c762e055138467f2c5eb1eb7adf6b7cbf4d1c09d57d3420570",
+   "45-snow-flake-batch.js": "12833b52e5c1fd4902fe999fb15df2aa1d21aa6e1b72374bd27413f5291a0fc7",
+   "46-snow-material.js": "435858da80ef1b331a3ba9b194c760860f27ffdb958fc91402cc3328292f65eb",
+   "47-snow-paint-canvas.js": "230dbd018ea8dfe74a8519580dd496081b707d880137c4c6cb5c4be477240b2d",
+   "48-render-report.js": "69579f16d999d16235fdd67d40ab3d62c9553ded918921951b98fdad15c62e4d",
+   "90-entry.js": "0fd6f93a829690e1d08797b6af5f22cbfaaaf690f6a6f492834cb2e1b68550c0"
+  },
+  "overlay.js": "dfb1551befa9e22a87f99a4ae0caeb33353c33bc8f749f2fd093ed6e212f27a7",
+  "theme-contract.cjs": "ff0eea647f98385be98eb8b21de4459c12fa4f9cde460eaf1d5a12b47e2759cf",
+  "src/overlay/05-theme-catalog.js": "6645d4d2ea3b039a3c1fbe5da929dcf3d9859c5d615100ff131f6dd740e5c05d",
+  "src/overlay/05-theme-external.js": "056d3860579003acb671332537a99bae074ae2a774f29b1f6ac60bd8ccc1c7ef"
+ },
+ "environment": {
+  "machine": "Apple M4 Pro",
+  "os": "macOS-27.0.1-arm64-arm-64bit-Mach-O / macOS 27",
+  "node": "v26.9.0",
+  "python": "3.14.7",
+  "chromium": "HeadlessChrome/159.0.0.0（预览与真实 GPU）",
+  "zcode": "ZCode 4.2.1 / Electron 44.7.0 / Chrome 152.0.7977.130（隔离实例与用户真机）",
+  "gpu": "Apple M4 Pro（ANGLE Metal，metal-3）"
+ },
+ "collected_at": {
+  "real-gpu": "2026-12-25 07:27 +08:00",
+  "perf": "2026-12-25 07:03–07:26 +08:00（常规十场景、重载三场景），p08 重测 09:08 +08:00",
+  "isolated-instance": "2026-12-25 07:30–07:53 +08:00（四模式 45 秒×4、五次热更）",
+  "real-host": "2026-12-25 07:39 部署、08:51 复核 +08:00",
+  "preview": "2026-12-25 07:41–08:49 +08:00（27 场景）、录屏 08:49–08:58、雪檐三场景重拍见 preview/README",
+  "deployment": "2026-12-25 10:44–10:51 +08:00（运行目录 ACTIVE、缓存同步、冷文件落盘待重启）"
+ },
+ "regression": {
+  "theme_matrix": "1422 条（tests/theme-*.test.cjs ＋ tests/overlay-theme-*.test.cjs ＋ tests/ignore-reduced-motion.test.cjs）：1421 过，1 红＝主线自带的 tests/ignore-reduced-motion（frostrink 05a-host-gate.js 含 prefers-reduced-motion，本线没碰 frostrink）",
+  "quick_gate": "python3 -B scripts/check_all.py --quick → QUICK PASS（exit 0）",
+  "catalog_guards": "tests/theme-store.test.cjs、tests/theme-catalog.test.cjs、tests/theme-pack-build.test.cjs 33/33；tests/test_theme_pkg.py TestBuildCommand 13/13"
+ }
+}

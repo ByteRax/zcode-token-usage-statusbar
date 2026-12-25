@@ -1,0 +1,26 @@
+{
+ "what": "真实宿主每个执行上下文里的只读探针输出（evctx.cjs，每个上下文一行）：带 __raxBoot 的那个是主题隔离世界",
+ "contexts": [
+  {
+   "ctx": 3,
+   "name": "",
+   "type": "isolated",
+   "origin": "",
+   "value": "{\"rax\":[\"__raxBoot\",\"__raxThemeDiag\",\"__raxDiag\"],\"boot\":\"object\",\"diag\":{\"stage\":\"mounted\",\"renderer\":\"pixi\",\"status\":{\"state\":\"ready\",\"renderer\":\"pixi\",\"quality\":\"high\",\"paused\":false,\"hidden\":false,\"frames\":0,\"lastError\":null,\"gl\":{\"version\":\"WebGL 2.0 (OpenGL ES 3.0 Chromium)\",\"glsl\":\"WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)\",\"webgl2\":true,\"renderer\":\"ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro, Unspecified Version)\",\"vendor\":\"Google Inc. (Apple)\",\"maxTextureSize\":16384,\"maxRenderbufferSize\":16384,\"maxVertexAttribs\":16,\"maxVaryingVectors\":30,\"maxFragmentUniformVectors\":1024,\"maxViewport\":[16384,16384],\"maxSamples\":4,\"extensions\":36,\"attributes\":{\"alpha\":true,\"antialias\":true,\"depth\":true,\"premultipliedAlpha\":true,\"powerPreference\":\"low-power\"},\"readAt\":\"init\"},\"glReads\":1,\"frameCost\":{\"samples\":0,\"lastMs\":0,\"p50Ms\":0,\"p95Ms\":0,\"maxMs\":0},\"degraded\":false,\"contextLost\":0,\"contextLostNow\":false,\"contextRestored\":0,\"lastContextReason\":null,\"activeTracks\":0,\"budget\":340}},\"themeDiag\":{\"scene\":\"disabled\",\"phase\":\"mounting\",\"instances\":1,\"generation\":3},\"vis\":\"hidden\",\"themeLayer\":false,\"layers\":1}"
+  },
+  {
+   "ctx": 2,
+   "name": "Electron Isolated Context",
+   "type": "isolated",
+   "origin": "file://",
+   "value": "{\"rax\":[],\"boot\":\"undefined\",\"diag\":null,\"themeDiag\":\"undefined\",\"vis\":\"hidden\",\"themeLayer\":false,\"layers\":1}"
+  },
+  {
+   "ctx": 1,
+   "name": "",
+   "type": "default",
+   "origin": "file://",
+   "value": "{\"rax\":[\"__zusageGetExistingConversationStore\",\"__zusageAcquireConversationStore\",\"__zusageConversationDiagnostics\",\"__zusageDigest\",\"__zusageTurnStatsDigest\",\"__zusageOverlay\",\"__zusageGen\",\"__zusageDiag\",\"__zusageHeavySticky\",\"__zusageHeavyRef\",\"__zusageSysmon\",\"__zusagePluginRequests\",\"__zuAhRequest\",\"__zusageMktTipBootSeq\",\"__zuAhStore\",\"__zusagePerfDiag\",\"__zusageProjectIcons\",\"__zusageExtraPacksSticky\",\"__zusageUsageDetail\",\"__zusagePluginState\",\"__zusageSysmonWant\",\"__zusageWantSid\",\"__zusageWantSids\",\"__zusageGitPaths\",\"__zusageEnhanceBridges\",\"__zuCsMascotTick\",\"__zusagePetLibUi\",\"__zusageAllProjSticky\",\"__zusageSpdDaysSticky\",\"__zusageSpdSticky\",\"__zusageCmpSticky\",\"__zuMuTest\",\"__zusageQuotaDetail\",\"__zusagePendingState\",\"__zusageUpdate\",\"__zusagePluginResult\",\"__zusageGitState\",\"__zusagePluginUpdate\",\"__zusageRateCleanup\",\"__zusageDeliverTurnText\",\"__zusageDispose\",\"__zuAhOpenSettings\",\"__zuAhFrame\",\"__zuAhSubscribe\",\"__zuAhHelpers\",\"__zuAhDetail\",\"__zuPatchRegistry\",\"__zusageFastfetch\",\"__zusageRotatorDispose\",\"__zusageStatusRotator\",\"__zusageSidWs\",\"__zusagePaneScopes\",\"__zusageQuotaFns\",\"__zusageGitFns\",\"__zuPerfFlush\",\"__zuPerfNotify\",\"__zusageExportState\",\"__zusageUiBusy\",\"__zusageBootedAt\",\"__zusageThemeSnapshot\",\"__zusageThemeEvent\",\"__zusageThemeDevBounce\",\"__zusageThemeDiag\",\"__zusageLocalUpdate\",\"__zuSuggestDiagnostics\",\"__zusagePetLib\"],\"boot\":\"undefined\",\"diag\":null,\"themeDiag\":\"undefined\",\"vis\":\"hidden\",\"themeLayer\":false,\"layers\":1}"
+  }
+ ]
+}

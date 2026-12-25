@@ -1,0 +1,160 @@
+{
+ "what": "SnowFX 5.2 R2 · 真机部署与热重载（用户正在使用的 ZCode 4.2.1，主实例 CDP 9229；全部只读取证，没有重启、没有操作界面）",
+ "deploy": {
+  "time": "2026-12-25 07:39:41 +08:00",
+  "file": "~/Library/Application Support/ZCode/raxbox-theme/dev-local.json",
+  "before": {
+   "snowtale": "<仓库>",
+   "frostrink": "<仓库>"
+  },
+  "after": {
+   "snowtale": "<仓库>/.worktrees/snowfx52r2",
+   "frostrink": "<仓库>"
+  },
+  "changed_entries": [
+   "snowtale"
+  ],
+  "preserved_entries": [
+   "frostrink"
+  ],
+  "backup": "~/Library/Application Support/ZCode/raxbox-theme/dev-local.json.pre-snowfx52r2-20261225-073941",
+  "mode": "0644（与原文件相同）",
+  "write": "临时文件 + os.replace 原子替换；写前断言原内容逐字等于 before",
+  "rollback": "cp \"~/Library/Application Support/ZCode/raxbox-theme/dev-local.json.pre-snowfx52r2-20261225-073941\" \"~/Library/Application Support/ZCode/raxbox-theme/dev-local.json\" 然后在 ⚙ 主题里重新应用一次雪景（或完全重启 ZCode）"
+ },
+ "trigger": {
+  "time": "2026-12-25 07:39:49 +08:00",
+  "how": "主世界调一次 window.__zusageThemeDevBounce()（等价于主题域 dev-local 文件监听的去抖广播，与 SnowFX 5.2 真机取证同款）",
+  "note": "监听是主题域启动时按当时的 dev-local.json 登记的——运行中的域仍监听主检出的 snowtale 目录；本 worktree 里的分片改动不会自动弹回用户窗口，要再热更就再调一次 bounce 或完全重启 ZCode"
+ },
+ "before": {
+  "at": "2026-12-25 07:38 +08:00",
+  "source": "探针输出转录（dev-local → 主检出 74c0e575 的 snowtale 1.5.10）",
+  "main_world": {
+   "gen": 3,
+   "overlay_version": "v887",
+   "theme_client": {
+    "revision": 38,
+    "loadError": null,
+    "state": "ready",
+    "instance": "d55399c0e365e0a6bfb59348ce57d39b",
+    "lastFault": null
+   },
+   "visibility": "hidden",
+   "viewport": [
+    1924,
+    1092
+   ]
+  },
+  "isolated_world": {
+   "phase": "running",
+   "scene": "suspended",
+   "instances": 1,
+   "tickers": 1,
+   "listeners": 35,
+   "textures": 41,
+   "canvases": 1,
+   "generation": 3,
+   "dropped": 0,
+   "pileMode": "mesh-glsl",
+   "frames": 25348,
+   "duneLayers": null,
+   "wave": null,
+   "handles": {
+    "__raxSnowPlow": "absent",
+    "__raxSnowGpuMode": "absent"
+   }
+  }
+ },
+ "after": {
+  "at": "2026-12-25 07:44:13 +08:00",
+  "source": "同款探针的原样输出见 realhost-main-after.json / realhost-isolated-contexts.json / realhost-source-markers.json",
+  "main_world": "{\"gen\":3,\"version\":\"v887\",\"theme\":{\"client\":true,\"revision\":38,\"loadError\":null,\"status\":{\"themeId\":\"snowtale\",\"lockDigest\":\"3c22e4843114b0b02c48e3a7a1b4d7d5e3449a44fc61d497ecedb6c013df3b08\",\"state\":\"loading\",\"instances\":[{\"id\":\"098033ee411d3c03acc812f5b7abf206\",\"themeId\":\"snowtale\",\"mode\":\"live\",\"state\":\"loading\"}],\"lastFault\":null}},\"visibility\":\"hidden\"}",
+  "isolated_world": {
+   "instance": "098033ee…（新实例；旧实例 d55399c0… 已销毁）",
+   "phase": "mounting",
+   "scene": "disabled",
+   "reason": "宿主窗口此刻是隐藏的（document.visibilityState=hidden）：05a 的工作区网关在文档不可见时不校验（zuThemeReadWorkspaceGate 直接返回 verified:false），场景等窗口可见才建——部署前的旧实例同样是 suspended",
+   "engine": "__raxDiag: stage=mounted、renderer=pixi、state=ready、lastError=null、degraded=false、frames=0（隐藏页不出帧）"
+  },
+  "compiled_script": "realhost-source-markers.json：隔离世界里最大的已编译脚本 2,315,648 字符，R2 独有标记 SnowFX 5.2 R2 ×201、raxSnowCorniceDrawCanvas ×3、skimMass ×6、raxSnowRenderReportVerdict ×6、RAX_AVALANCHE_FLUX_MAX ×3、raxSnowPlowWavePour ×3、__raxSnowGpuMode ×2",
+  "not_reinjected": "状态条没有重注入：__zusageGen 3→3，overlay 仍是 v887",
+  "visible_recheck": {
+   "at": "2026-12-25 08:51 +08:00",
+   "visibility": "visible",
+   "viewport": [
+    1924,
+    1092
+   ],
+   "dpr": 2,
+   "main_world": {
+    "state": "ready",
+    "instance": "098033ee411d3c03acc812f5b7abf206",
+    "lastFault": null,
+    "loadError": null,
+    "gen": 3,
+    "overlay_version": "v887"
+   },
+   "isolated_world": {
+    "phase": "running",
+    "scene": "ready",
+    "instances": 1,
+    "tickers": 1,
+    "listeners": 35,
+    "textures": 42,
+    "canvases": 1,
+    "dropped": 0,
+    "pileMode": "mesh-glsl",
+    "duneLayers": "mesh-glsl",
+    "wave": "mesh-glsl",
+    "qualityTier": 0,
+    "frames": "10382 → 10547 in 5 s",
+    "costMs": "0.8–1.0"
+   },
+   "files": [
+    "realhost-main-live.json",
+    "realhost-isolated-live.json",
+    "realhost-frames-5s-later.json"
+   ]
+  }
+ },
+ "hidden_then_visible_repro": {
+  "what": "真机取证时窗口是隐藏的，新实例停在 mounting／scene disabled。为了证明「窗口可见后它会建好场景」，在同一版本的隔离实例里按同一机制复现：把隔离世界里 Document.prototype.visibilityState 临时改读 window.__sfxHidden，置 hidden 后改分片触发 bounce，再置 visible 并派发 visibilitychange（06-host-watch 对 visibilitychange 的 mark → 重读宿主 → 网关校验通过）。只动隔离实例，改完即删。",
+  "at": "2026-12-25 07:55:44 +08:00",
+  "bounce_while_hidden": {
+   "isolated_world": {
+    "phase": "mounting",
+    "scene": "disabled",
+    "tickers": 0,
+    "listeners": 6,
+    "instances": 1,
+    "marker": "hot-6",
+    "engine": "mounted / ready / frames 0"
+   },
+   "main_world": {
+    "state": "loading",
+    "instance": "bfbdb8bcfab3c59d79c3b8a636418d92",
+    "lastFault": null
+   },
+   "note": "与用户真机上读到的状态逐项相同（mounting／disabled／listeners 6／engine mounted、主世界 loading、lastFault null）"
+  },
+  "after_visible": {
+   "within_seconds": 1,
+   "isolated_world": {
+    "phase": "running",
+    "scene": "ready",
+    "tickers": 1,
+    "listeners": 35,
+    "textures": 35,
+    "canvases": 1,
+    "frames": 43
+   },
+   "main_world": {
+    "state": "ready",
+    "instance": "bfbdb8bcfab3c59d79c3b8a636418d92",
+    "lastFault": null
+   }
+  },
+  "code_path": "06-host-watch.js:225 bind(doc, \"visibilitychange\", mark) → reader.read() → 05a zuThemeReadWorkspaceGate 要求 doc.visibilityState === \"visible\""
+ }
+}

@@ -1,0 +1,11 @@
+{
+ "contextCount": 3,
+ "world": {
+  "id": 3,
+  "name": "",
+  "origin": "",
+  "type": "isolated",
+  "probe": "object"
+ },
+ "value": "{\"generation\":1,\"phase\":\"running\",\"scene\":\"ready\",\"sceneReason\":null,\"instances\":1,\"tickers\":1,\"listeners\":35,\"textures\":40,\"canvases\":1,\"audioContexts\":0,\"dropped\":0,\"marker\":\"hot-5\",\"frames\":1686,\"pileMode\":\"mesh-glsl\",\"gpuMode\":\"auto\"}"
+}

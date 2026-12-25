@@ -1,0 +1,59 @@
+{
+ "label": "snowfx52r2",
+ "scene": "p08-model-popup",
+ "seed": 520252,
+ "viewport": [
+  1440,
+  900
+ ],
+ "dpr": 2,
+ "theme": "dark",
+ "settings": {},
+ "perf": {
+  "seconds": 30,
+  "frames": 1801,
+  "int": {
+   "p50": 16.7,
+   "p95": 16.7,
+   "p99": 16.8,
+   "max": 16.8,
+   "over34": 0,
+   "over50": 0
+  },
+  "cost": {
+   "p50": null,
+   "p95": null,
+   "p99": null,
+   "max": null,
+   "n": 0
+  },
+  "longTasks": 0,
+  "longMs": 0,
+  "ltErr": null,
+  "uploads": {
+   "pileBytes": 0,
+   "pileUploads": 0,
+   "waveBytes": 0,
+   "duneBytes": 0,
+   "duneUploads": 0
+  },
+  "debug": null,
+  "heapMB": 16.3,
+  "gl": null,
+  "flakeBatch": null,
+  "computeBackend": null,
+  "gpuAvailable": null,
+  "nodes": null,
+  "vertices": null,
+  "cpu": {
+   "wall": 30.004,
+   "task": 0.11688,
+   "script": 0.02036,
+   "layout": 0,
+   "style": 0,
+   "taskPct": 0.39,
+   "taskMsPerFrame": 0.065,
+   "scriptMsPerFrame": 0.011
+  }
+ }
+}

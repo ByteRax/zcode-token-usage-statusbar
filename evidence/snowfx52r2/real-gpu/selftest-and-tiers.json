@@ -1,0 +1,281 @@
+{
+  "stamp": {
+    "date": "2026-12-24T23:27:07Z",
+    "node": "v26.9.0",
+    "host": "darwin arm64",
+    "head": "c30a370cc9e8d683c76c1f0a90ab8da644944211",
+    "treeClean": false,
+    "baseline": "ac7c5c1a"
+  },
+  "layer": "chromium-headless-real-webgpu",
+  "elapsedMs": 6025,
+  "consoleLines": [],
+  "result": {
+    "layer": "chromium-headless-real-webgpu",
+    "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+    "secure": true,
+    "shaderStageCompute": 4,
+    "gpuErrors": [],
+    "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3",
+      "device": "",
+      "description": "",
+      "isFallbackAdapter": false
+    },
+    "deviceFeatures": [
+      "core-features-and-limits"
+    ],
+    "deviceLimits": {
+      "maxComputeInvocationsPerWorkgroup": 256,
+      "maxStorageBufferBindingSize": 134217728,
+      "maxBufferSize": 268435456
+    },
+    "webgl2Coexists": true,
+    "probe": "probed",
+    "probeMs": 0.5,
+    "selfTest": "ready",
+    "selfTestMs": 75.29999995231628,
+    "lastError": {
+      "reason": null,
+      "maxVelDiff": 0.5401928948930166,
+      "posDiffRms": 0.007766341503040368,
+      "posDiffMedian": 0.004464664380637378,
+      "velDiffRms": 0.2063687880203386,
+      "jpDiff": 5.960464477539063e-8,
+      "centroidDiff": 0.005963803618000803,
+      "kineticRatio": 0.966793423841878,
+      "bladePenetration": 0,
+      "bladePushPx": 15.358832940459251,
+      "bladeCentroidDiff": 0.07299139421535066,
+      "bladePosDiffRms": 0.07299189966018657
+    },
+    "states": [
+      {
+        "s": "probing",
+        "d": null
+      },
+      {
+        "s": "probed",
+        "d": {
+          "features": [
+            "core-features-and-limits"
+          ],
+          "limits": {
+            "maxComputeWorkgroupSizeX": 256
+          }
+        }
+      },
+      {
+        "s": "selftest",
+        "d": null
+      },
+      {
+        "s": "ready",
+        "d": {
+          "reason": null,
+          "maxVelDiff": 0.5401928948930166,
+          "posDiffRms": 0.007766341503040368,
+          "posDiffMedian": 0.004464664380637378,
+          "velDiffRms": 0.2063687880203386,
+          "jpDiff": 5.960464477539063e-8,
+          "centroidDiff": 0.005963803618000803,
+          "kineticRatio": 0.966793423841878,
+          "bladePenetration": 0,
+          "bladePushPx": 15.358832940459251,
+          "bladeCentroidDiff": 0.07299139421535066,
+          "bladePosDiffRms": 0.07299189966018657
+        }
+      },
+      {
+        "s": "idle",
+        "d": null
+      }
+    ],
+    "tiers": [
+      {
+        "n": 64,
+        "blade": true,
+        "substeps": 8,
+        "missingReadbacks": 0,
+        "cpuStepMs": {
+          "p50": 0.10000014305114746,
+          "p95": 0.20000004768371582
+        },
+        "gpuSubmitMs": {
+          "p50": 0,
+          "p95": 0.10000014305114746
+        },
+        "readbackLatencyMs": {
+          "p50": 16.299999952316284,
+          "p95": 18.199999809265137,
+          "max": 18.300000190734863
+        },
+        "maxPosDiffPx": 0.47539520263671875,
+        "p95PosDiffPx": 0.4625091552734375,
+        "massConserved": true,
+        "dispatches": 2795,
+        "readbacks": 70,
+        "rejected": 0,
+        "bufferBytes": 36608
+      },
+      {
+        "n": 128,
+        "blade": true,
+        "substeps": 8,
+        "missingReadbacks": 0,
+        "cpuStepMs": {
+          "p50": 0.20000004768371582,
+          "p95": 0.2999999523162842
+        },
+        "gpuSubmitMs": {
+          "p50": 0,
+          "p95": 0.10000014305114746
+        },
+        "readbackLatencyMs": {
+          "p50": 16.199999809265137,
+          "p95": 18,
+          "max": 18.40000009536743
+        },
+        "maxPosDiffPx": 5.7652130126953125,
+        "p95PosDiffPx": 5.696231842041016,
+        "massConserved": true,
+        "dispatches": 2795,
+        "readbacks": 70,
+        "rejected": 0,
+        "bufferBytes": 52992
+      },
+      {
+        "n": 256,
+        "blade": false,
+        "substeps": 7,
+        "missingReadbacks": 0,
+        "cpuStepMs": {
+          "p50": 0.2999999523162842,
+          "p95": 0.40000009536743164
+        },
+        "gpuSubmitMs": {
+          "p50": 0,
+          "p95": 0.10000014305114746
+        },
+        "readbackLatencyMs": {
+          "p50": 16.100000143051147,
+          "p95": 18,
+          "max": 18.100000143051147
+        },
+        "maxPosDiffPx": 4.565647125244141,
+        "p95PosDiffPx": 4.55755615234375,
+        "massConserved": true,
+        "dispatches": 2605,
+        "readbacks": 70,
+        "rejected": 0,
+        "bufferBytes": 85760
+      },
+      {
+        "n": 512,
+        "blade": true,
+        "substeps": 8,
+        "missingReadbacks": 0,
+        "cpuStepMs": {
+          "p50": 0.6000001430511475,
+          "p95": 0.6999998092651367
+        },
+        "gpuSubmitMs": {
+          "p50": 0,
+          "p95": 0.10000014305114746
+        },
+        "readbackLatencyMs": {
+          "p50": 15.700000047683716,
+          "p95": 17.699999809265137,
+          "max": 17.90000009536743
+        },
+        "maxPosDiffPx": 8.937076568603516,
+        "p95PosDiffPx": 8.82553482055664,
+        "massConserved": true,
+        "dispatches": 2795,
+        "readbacks": 70,
+        "rejected": 0,
+        "bufferBytes": 151296
+      },
+      {
+        "n": 1024,
+        "blade": true,
+        "substeps": 8,
+        "missingReadbacks": 0,
+        "cpuStepMs": {
+          "p50": 1.1000001430511475,
+          "p95": 1.2000000476837158
+        },
+        "gpuSubmitMs": {
+          "p50": 0,
+          "p95": 0.10000014305114746
+        },
+        "readbackLatencyMs": {
+          "p50": 15.400000095367432,
+          "p95": 17.100000143051147,
+          "max": 17.299999952316284
+        },
+        "maxPosDiffPx": 9.891246795654297,
+        "p95PosDiffPx": 9.734615325927734,
+        "massConserved": true,
+        "dispatches": 2795,
+        "readbacks": 70,
+        "rejected": 0,
+        "bufferBytes": 282368
+      }
+    ],
+    "perturbation": {
+      "point": 100,
+      "shiftPx": 4,
+      "movedPointChangePx": 4.000000000055024,
+      "maxOtherPointChangePx": 0.00004200499638661431,
+      "responds": true
+    },
+    "managerStats": {
+      "state": "ready",
+      "epoch": 1,
+      "activeRunnerCount": 0,
+      "allocatedBufferBytes": 0,
+      "activeBufferCount": 0,
+      "gpuDispatchCount": 0,
+      "gpuPhysicsStepCount": 0,
+      "gpuReadbackRequestedCount": 0,
+      "gpuReadbackCompletedCount": 0,
+      "gpuReadbackSkippedCount": 0,
+      "gpuReadbackRejectedCount": 0,
+      "gpuUniqueRenderedGenCount": 0,
+      "gpuFallbackCount": 0,
+      "gpuFallbackReason": null,
+      "gpuGeometrySubmissions": 0,
+      "gpuUniqueGeometryGenerations": 0,
+      "gpuContributingPointFrames": 0,
+      "gpuContributingPointsUnique": 0,
+      "gpuRejectedSubmissions": 0,
+      "gpuLastSubmitMs": 0,
+      "gpuLastReadbackMs": 0
+    },
+    "afterDispose": {
+      "state": "idle",
+      "epoch": 1,
+      "activeRunnerCount": 0,
+      "allocatedBufferBytes": 0,
+      "activeBufferCount": 0,
+      "gpuDispatchCount": 0,
+      "gpuPhysicsStepCount": 0,
+      "gpuReadbackRequestedCount": 0,
+      "gpuReadbackCompletedCount": 0,
+      "gpuReadbackSkippedCount": 0,
+      "gpuReadbackRejectedCount": 0,
+      "gpuUniqueRenderedGenCount": 0,
+      "gpuFallbackCount": 0,
+      "gpuFallbackReason": null,
+      "gpuGeometrySubmissions": 0,
+      "gpuUniqueGeometryGenerations": 0,
+      "gpuContributingPointFrames": 0,
+      "gpuContributingPointsUnique": 0,
+      "gpuRejectedSubmissions": 0,
+      "gpuLastSubmitMs": 0,
+      "gpuLastReadbackMs": 0
+    }
+  }
+}

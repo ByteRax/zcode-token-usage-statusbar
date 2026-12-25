@@ -1,0 +1,21 @@
+{
+ "contextCount": 3,
+ "contexts": [
+  {
+   "id": 3,
+   "name": "",
+   "type": "isolated"
+  },
+  {
+   "id": 2,
+   "name": "Electron Isolated Context",
+   "type": "isolated"
+  },
+  {
+   "id": 1,
+   "name": "",
+   "type": "default"
+  }
+ ],
+ "error": "world not found (probe __raxSceneStats)"
+}
