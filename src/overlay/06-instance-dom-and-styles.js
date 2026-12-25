@@ -2,7 +2,8 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v900";   // v899 old → v900 new（SnowTale 主线程每帧预算：雪花触面快判（最高雪沿缓存）、逐片常量外提、显示轮廓游标查找与顶点取值直取——物理／账本／显示逐位不变，snowtale 1.5.13）
+    var VERSION = "v901";   // v900 old → v901 new（修复 Obsidian 自定义配置点击色板即时预览与自动解锁跟随明暗，obsidian 1.0.5）
+    // 上一版（主线）：v899 old → v900 new（SnowTale 主线程每帧预算：雪花触面快判（最高雪沿缓存）、逐片常量外提、显示轮廓游标查找与顶点取值直取——物理／账本／显示逐位不变，snowtale 1.5.13）
     // 上一版（主线）：v898 old → v899 new（主题设置头部微调（2026-12-25 用户要求）：总开关「自动更新／启用主题」改并排一行（wrap 弹性横排、窄屏自动换行）；删头部 8px 顶距，标题起点与其他分区一致）
     // 上一版（主线）：v897 old → v898 new（收窄 Obsidian 边缘流光高度并压低粒子基础亮度，匹配 Antigravity 纯黑高对比，obsidian 1.0.4）
     // 上一版（主线）：v896 old → v897 new（修复主题卡片下载/更新中 4 按钮挤压换行与溢出卡片右边界，.zu-theme-row 允许折行且主按钮不折字）
