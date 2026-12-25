@@ -2573,6 +2573,10 @@ async function hotReloadMainModulesOnce() {
     prevHot[name] = hotAt;
   }
   loadedHashes._hotLoadedAt = prevHot;
+  /* 3.0：热主模块换新也没有域换代，evidence.json 不会自己重写——补一次，让里面的 loaded.hot／loaded.hotAt 是此刻内存里的这一份。
+   * 不补的话盘上留着动盘之前的旧摘要：部署工具只认「动盘之后才成立的证据」（两个任务对同一个模块 A→B→A 来回切时，
+   * 旧摘要恰好等于这次要部署的字节），真的换新会被报成待验证、白等满整个取证窗。写不成不影响热换。 */
+  try { if (typeof mainRuntime !== "undefined" && mainRuntime && typeof mainRuntime.persistEvidence === "function") mainRuntime.persistEvidence(); } catch (e) { }
   LOG("hot reloaded main modules:", succeeded.join(", ") + (failedReal.length ? "（失败保留待重启: " + failedReal.join(", ") + "）" : "") + deferredNote);
   noteHotReload({ outcome: "swapped", modules: succeeded, failed: failedReal, deferred: deferred });
   if (failed.length) {
@@ -4569,6 +4573,8 @@ try {
      * 将要注入的那份。部署工具按它核对「跑的是不是组合里的那份」；真实 PID 不变只证明宿主没重启。 */
     loadedDigests: () => ({
       hot: HOT_MAIN_MODULES.reduce((out, name) => { if (loadedHashes[name]) out[name] = loadedHashes[name]; return out; }, {}),
+      /* 每个热主模块这一份摘要是什么时刻加载进来的（epoch 毫秒；只记热换过的）：部署工具据此只认动盘之后才成立的证据 */
+      hotAt: HOT_MAIN_MODULES.reduce((out, name) => { if (loadedHashes[name] && loadedHashes._hotLoadedAt && loadedHashes._hotLoadedAt[name]) out[name] = loadedHashes._hotLoadedAt[name]; return out; }, {}),
       renderer: { "overlay.js": overlayDigest || null, "turn-stats.js": turnStatsDigest || null },
     }),
     onCommitted: (groupId, generation) => {   // 销账不早于提交：换代成功后才更新摘要并确认重启标记

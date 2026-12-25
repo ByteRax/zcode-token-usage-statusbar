@@ -13,6 +13,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -48,7 +49,16 @@ def _write(root, name, data):
 
 
 def _forget_deploy_lock(run_dir):
+    """清掉这个运行目录的两把部署锁文件（规范键、旧字面键）：路径带符号链接时它们是两个文件，只清一个会在系统临时目录里越留越多。"""
     Path(deploy_hot.deploy_lock_path(run_dir)).unlink(missing_ok=True)
+    Path(deploy_hot._legacy_deploy_lock_path(run_dir)).unlink(missing_ok=True)
+
+
+def _closed_port():
+    """一个没人监听的本机端口（绑住再放开）。真子进程的渲染端探针连它立刻被拒，不去连真实宿主的调试端口。"""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
 
 
 def _ok_check(path, name, node="node"):
@@ -138,11 +148,15 @@ class FakeSupervisor:
 
 class Hot3Fixture(unittest.TestCase):
     TS = TS_BASE   # 基线里的 turn-stats.js（随机漫游用例换成多行文件，每个任务各占一行）
+    CANONICAL = False   # True：临时目录按规范拼写用。缺省拿到的是带符号链接的 /var/…，部署锁的规范键与旧字面键
+                        # 恰好是两个文件；真实运行目录没有符号链接，两把键是同一个文件
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.base = Path(self._tmp.name)
+        if self.CANONICAL:
+            self.base = self.base.resolve()
         self.repo = self.base / "main-repo"
         self.run = self.base / "runtime"
         self.repo.mkdir()
@@ -179,6 +193,13 @@ class Hot3Fixture(unittest.TestCase):
             _write(self.run, name, data)
         _write(self.run, "inject-main.cjs", BOOTSTRAP)
         self.sup = FakeSupervisor(self, self.run)
+        # 进程内缓存不跨用例：上一个用例验过的字节、查过的祖先关系留到这个用例，数子进程、数验证次数的断言会失真
+        hot3._SYNTAX_CHECKED.clear()
+        hot3._OBJECT_CACHE.clear()
+        hot3._OBJECT_CACHE_BYTES = 0
+        hot3._FORK_ORDER.clear()
+        deploy_hot._verified_candidates.clear()
+        deploy_hot._verified_ready.clear()
         patches = [mock.patch.object(deploy_hot, "_publish_domain_ready", self.sup.publish),
                    mock.patch.object(deploy_hot, "_read_gen_evidence", lambda run_dir: self.sup.evidence(run_dir)),
                    mock.patch.object(deploy_hot, "live_supervisor", lambda run_dir, alive=None: self.sup.evidence(run_dir))]
@@ -209,14 +230,16 @@ class Hot3Fixture(unittest.TestCase):
         return code, out.getvalue()
 
     def cli(self, wt, *argv, fault=None, expect=None):
-        """真子进程跑协议 CLI（真实锁、真实语法检查、真实取证；没有监督核）。fault 是故障钩子表。"""
+        """真子进程跑协议 CLI（真实锁、真实语法检查、真实取证；没有监督核）。fault 是故障钩子表。
+        渲染端探针连一个没人监听的端口：不去读真实宿主正在用的窗口。"""
         hook = self.run / "hot3-fault-hook.json"
         hook.unlink(missing_ok=True)
         if fault:
             hook.write_text(json.dumps(fault), encoding="utf-8")
         try:
             proc = subprocess.run([sys.executable, "-B", str(Path(wt) / "scripts" / "deploy_hot.py"), "--runtime", str(self.run),
-                                   "--wait", "0", *argv], capture_output=True, encoding="utf-8", errors="replace", timeout=120,
+                                   "--wait", "0", "--port", str(_closed_port()), *argv], capture_output=True, encoding="utf-8",
+                                   errors="replace", timeout=120,
                                   env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), creationflags=deploy_hot._NO_WINDOW)
         finally:
             hook.unlink(missing_ok=True)
@@ -1602,8 +1625,9 @@ class Hot3LinkedRecoveryTests(Hot3Fixture):
         self.assertEqual(tx["outcome"], "ROLLED_BACK")
         self.assertEqual(sorted(tx["compensation"]["restored"]), ["overlay.js", "zusage.py"])
         self.assertEqual(tx["compensation"]["problems"], [])
-        self.assertFalse((self.run / ".main-gen" / "hot3" / "requests" / "req-t04.json").exists(),
-                         "回滚掉的尝试不进幂等表")
+        records = [json.loads(p.read_text(encoding="utf-8")) for p in (self.run / ".main-gen" / "hot3" / "requests").glob("*.json")]
+        self.assertFalse(any(isinstance(r, dict) and r.get("requestId") == "req-t04" and r.get("result") for r in records),
+                         "回滚掉的尝试不进幂等表（只留声明：同一个 requestId 重试是一次干净的新事务）")
         # 重试（同一个 requestId）：这次新字节的常驻活下来了 → 干净的新事务，已生效
         self._py_state("resident", "resident")
         ready = self.run / ".main-gen" / "py-ready"
@@ -1618,7 +1642,7 @@ class Hot3LinkedRecoveryTests(Hot3Fixture):
         self.assertFalse(report["replayed"])
         self.assertEqual(self.store()["generation"], before["generation"] + 1, "只前进一代：失败那次不计")
         self.assertIn(b"OMEGA = 44", (self.run / "zusage.py").read_bytes())
-        self.assertEqual(hot3.Store(self.run).read_json(hot3.Store(self.run).request_path("req-t04"))["txId"], report["tx"]["txId"])
+        self.assertEqual(hot3.Store(self.run).read_request(report["request"]["requestKey"])["txId"], report["tx"]["txId"])
 
     def test_t04_a_rejected_domain_recovers_the_renderer_too(self):
         """业务域被监督核拒绝：同一事务里的渲染端文件也回到前镜像，还原后的字节重新发布让监督核回旧代。"""
@@ -1697,10 +1721,13 @@ class Hot3CompensationLockTests(Hot3Fixture):
     「另一个部署占着部署锁、这次没有写入任何文件」收场；文件其实写过又还原了，事务日志停在未决。"""
 
     def _renderer(self, flag=None):
-        """渲染端取证替身：页面里加载的摘要取运行目录此刻的 overlay.js。flag 给了就在第一次被调用时置真
-        （_activate 一进来就探渲染端：从这一刻起模拟「整包可信同步占着 plugin-runtime.lock」）。"""
+        """渲染端取证替身：页面里加载的摘要取运行目录此刻的 overlay.js。flag 给了就在「盘上的 overlay.js 已经换掉之后」
+        第一次被调用时置真——从这一刻起模拟「整包可信同步占着 plugin-runtime.lock」（写入阶段已过、补偿还没来）。
+        按盘上字节判而不按「第一次被调用」判：动盘之前的渲染端快照是在取部署锁之前取的，那次调用时文件还没换。"""
+        before = hot3.disk_digest(self.run / "overlay.js")
+
         def evidence(node, port):
-            if flag is not None:
+            if flag is not None and hot3.disk_digest(self.run / "overlay.js") != before:
                 flag["on"] = True
             return True, [{"url": "http://localhost:51773/index.html", "digest": hot3.disk_digest(self.run / "overlay.js"), "gen": 7}]
         return evidence
