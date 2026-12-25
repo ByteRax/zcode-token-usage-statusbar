@@ -1,7 +1,36 @@
 /* Input box hover rainbow prism rim (clean-room MIT Canvas2D overlay).
- * Draws a superellipse-aware (squircle) rounded border around ZCode's
- * [data-composer-layout] that tracks the pointer with a smooth radial prism glow.
- * Yields automatically when data-highspeed-composer="true" or pointer leaves. */
+ * Draws a razor-sharp 1.35px superellipse-aware (squircle) prism border around
+ * [data-composer-layout] with pointer-tracking 4-color spectral gradient,
+ * subtle inner glass sheen, tight outer halo, and quiet resting edge contour.
+ * Yields automatically when data-highspeed-composer="true", and dims softly
+ * via yieldScale while FrostRink is frozen. */
+var ZU_OBS_RIM_SPECTRUMS = Object.freeze({
+  obsidian: Object.freeze({
+    dark: [[0, "rgba(255,255,255,0.96)"], [0.24, "#4285F4"], [0.50, "#9B72CB"], [0.74, "#EA4335"], [0.92, "#FBBC04"], [1, "rgba(251,188,4,0)"]],
+    light: [[0, "#0EA5E9"], [0.24, "#2563EB"], [0.50, "#7C3AED"], [0.76, "#E11D48"], [0.92, "#D97706"], [1, "rgba(217,119,6,0)"]]
+  }),
+  warm: Object.freeze({
+    dark: [[0, "rgba(255,246,238,0.95)"], [0.26, "#F6BD60"], [0.54, "#F0A37E"], [0.82, "#D97757"], [1, "rgba(217,119,87,0)"]],
+    light: [[0, "#F59E0B"], [0.26, "#D97706"], [0.56, "#EA580C"], [0.84, "#C25934"], [1, "rgba(194,89,52,0)"]]
+  }),
+  cobalt: Object.freeze({
+    dark: [[0, "rgba(240,249,255,0.96)"], [0.26, "#7CE2FF"], [0.56, "#4285F4"], [0.86, "#1B49B2"], [1, "rgba(27,73,178,0)"]],
+    light: [[0, "#0EA5E9"], [0.26, "#0284C7"], [0.56, "#2563EB"], [0.86, "#4F46E5"], [1, "rgba(79,70,229,0)"]]
+  }),
+  iris: Object.freeze({
+    dark: [[0, "rgba(245,243,255,0.95)"], [0.26, "#DDD6FE"], [0.56, "#A58AF8"], [0.86, "#6D28D9"], [1, "rgba(109,40,217,0)"]],
+    light: [[0, "#8B5CF6"], [0.26, "#7C3AED"], [0.56, "#9333EA"], [0.86, "#DB2777"], [1, "rgba(219,39,119,0)"]]
+  }),
+  amber: Object.freeze({
+    dark: [[0, "rgba(255,251,235,0.95)"], [0.26, "#FDE68A"], [0.56, "#F2B84B"], [0.86, "#D97706"], [1, "rgba(217,119,6,0)"]],
+    light: [[0, "#F59E0B"], [0.26, "#D97706"], [0.56, "#EA580C"], [0.86, "#B45309"], [1, "rgba(180,83,9,0)"]]
+  }),
+  mono: Object.freeze({
+    dark: [[0, "rgba(248,250,252,0.92)"], [0.28, "#E2E8F0"], [0.60, "#94A3B8"], [0.88, "#64748B"], [1, "rgba(100,116,139,0)"]],
+    light: [[0, "#334155"], [0.28, "#475569"], [0.60, "#64748B"], [0.88, "#94A3B8"], [1, "rgba(148,163,184,0)"]]
+  })
+});
+
 function zuObsidianTraceSuperellipseRect(ctx, x, y, w, h, radii) {
   var r = radii || { tl: 16, tr: 16, br: 16, bl: 16, cornerExp: 1 };
   var exp = Number(r.cornerExp) > 1.05 ? Number(r.cornerExp) : 1;
@@ -28,9 +57,9 @@ function zuObsidianTraceSuperellipseRect(ctx, x, y, w, h, radii) {
     return;
   }
 
-  /* Parametric superellipse corner: |u|^n + |v|^n = 1 where n = 2 * exp (squircle => exp=2 => n=4). */
+  /* Parametric superellipse corner: |u|^n + |v|^n = 1 where n = 2 * exp. */
   var nPow = 2 / Math.max(1, 2 * exp);
-  var steps = 14;
+  var steps = 16;
   function cornerPts(cx, cy, rx, ry, a0, a1, first) {
     var rrX = Math.max(0, rx), rrY = Math.max(0, ry);
     if (rrX < 0.5 || rrY < 0.5) {
@@ -64,14 +93,15 @@ function zuObsidianCreateRimController(opts) {
   var canvas = null, hostEl = null, targetShell = null, lastRect = null, lastRadii = null;
   var ptrX = -9999, ptrY = -9999, hoverAlpha = 0, targetAlpha = 0, wasActive = false;
   var paletteId = "obsidian", accent = "follow", ambient = 0.75, yieldScale = 1.0, enabled = true, paused = false;
-  var frames = 0, mounted = false;
+  var frames = 0, mounted = false, phase = 0;
 
-  function rimStops() {
+  function pickSpectrum() {
     var pal = ZU_OBSIDIAN_PALETTES[paletteId] || ZU_OBSIDIAN_PALETTES.obsidian;
-    if (accent && accent !== "follow" && ZU_OBSIDIAN_ACCENTS[accent]) {
-      return pal.dark ? ZU_OBSIDIAN_ACCENTS[accent].rimDark : ZU_OBSIDIAN_ACCENTS[accent].rimLight;
-    }
-    return pal.rimStops;
+    var key = accent && accent !== "follow" && ZU_OBS_RIM_SPECTRUMS[accent]
+      ? accent
+      : (paletteId === "warm" || paletteId === "alabaster" ? "warm" : "obsidian");
+    var spec = ZU_OBS_RIM_SPECTRUMS[key] || ZU_OBS_RIM_SPECTRUMS.obsidian;
+    return { dark: pal.dark, stops: pal.dark ? spec.dark : spec.light };
   }
 
   function ensureCanvas(shell) {
@@ -108,9 +138,10 @@ function zuObsidianCreateRimController(opts) {
     lastRect = comp.rect;
     lastRadii = comp.radii;
     var parentRect = hostEl.getBoundingClientRect ? hostEl.getBoundingClientRect() : comp.rect;
-    var left = comp.rect.x - parentRect.x - 1;
-    var top = comp.rect.y - parentRect.y - 1;
-    var w = comp.rect.width + 2, h = comp.rect.height + 2;
+    var pad = 4;
+    var left = comp.rect.x - parentRect.x - pad;
+    var top = comp.rect.y - parentRect.y - pad;
+    var w = comp.rect.width + pad * 2, h = comp.rect.height + pad * 2;
     var dpr = Math.min(2, Math.max(1, Number(win.devicePixelRatio) || 1));
     var pw = Math.max(1, Math.round(w * dpr)), ph = Math.max(1, Math.round(h * dpr));
     if (cv.width !== pw || cv.height !== ph) {
@@ -158,51 +189,103 @@ function zuObsidianCreateRimController(opts) {
     wasActive = false;
   }
 
+  function fillSpectralStops(grad, stops) {
+    for (var i = 0; i < stops.length; i++) grad.addColorStop(stops[i][0], stops[i][1]);
+    return grad;
+  }
+
   function draw(dt, force) {
     if (!canvas || !lastRect || paused || !enabled || ambient <= 0.005) {
       if (hoverAlpha > 0) { hoverAlpha = 0; clearCanvas(); }
       return false;
     }
-    var step = Math.min(1, Math.max(0.08, (dt || 0.016) * 10));
+    var safeDt = Math.min(0.08, Math.max(0.004, dt || 0.016));
+    phase += safeDt * 0.28;
+    var step = Math.min(1, Math.max(0.12, safeDt * 12));
     hoverAlpha += (targetAlpha - hoverAlpha) * step;
     if (Math.abs(targetAlpha - hoverAlpha) < 0.008) hoverAlpha = targetAlpha;
-    if (hoverAlpha <= 0.008 && !force) {
-      clearCanvas();
-      return false;
-    }
+
     var ctx = null;
     try { ctx = canvas.getContext("2d"); } catch (e) { }
     if (!ctx || typeof ctx.createRadialGradient !== "function") return false;
     var dpr = Math.min(2, Math.max(1, Number(win.devicePixelRatio) || 1));
-    var w = lastRect.width + 2, h = lastRect.height + 2;
+    var pad = 4;
+    var rw = lastRect.width, rh = lastRect.height;
+    var w = rw + pad * 2, h = rh + pad * 2;
     if (typeof ctx.setTransform === "function") ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
+
+    var spec = pickSpectrum();
+    var dark = spec.dark;
+    var stops = spec.stops;
+    var effA = yieldScale * Math.min(1, ambient * 1.15);
+
+    /* 1) Crisp resting full-perimeter 1px prism contour so the composer always reads as crystal-edged */
+    if (typeof ctx.createLinearGradient === "function") {
+      var sx = w * (0.5 + 0.42 * Math.sin(phase));
+      var idleG = ctx.createLinearGradient(sx - rw * 0.55, 0, sx + rw * 0.55, h);
+      idleG.addColorStop(0, dark ? "rgba(66,133,244,0.68)" : "rgba(37,99,235,0.52)");
+      idleG.addColorStop(0.45, dark ? "rgba(155,114,203,0.62)" : "rgba(124,58,237,0.48)");
+      idleG.addColorStop(0.8, dark ? "rgba(234,67,53,0.42)" : "rgba(225,29,72,0.36)");
+      idleG.addColorStop(1, dark ? "rgba(251,188,4,0.34)" : "rgba(217,119,6,0.32)");
+      ctx.save();
+      ctx.globalAlpha = effA * (dark ? 0.78 : 0.68);
+      zuObsidianTraceSuperellipseRect(ctx, pad + 0.5, pad + 0.5, rw - 1, rh - 1, lastRadii);
+      ctx.lineWidth = 1.15;
+      ctx.strokeStyle = idleG;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (hoverAlpha <= 0.008 && !force) {
+      frames++;
+      return true;
+    }
     if (hoverAlpha <= 0.008) return false;
 
-    var lx = ptrX - lastRect.x + 1, ly = ptrY - lastRect.y + 1;
-    var radius = Math.max(200, Math.min(360, Math.max(w, h) * 0.44));
-    var stops = rimStops();
-    var pal = ZU_OBSIDIAN_PALETTES[paletteId] || ZU_OBSIDIAN_PALETTES.obsidian;
-    var alpha = hoverAlpha * yieldScale * Math.min(1, ambient * 1.15) * (pal.dark ? 0.98 : 0.86);
+    var lx = ptrX - lastRect.x + pad;
+    var ly = ptrY - lastRect.y + pad;
+    var radius = Math.max(200, Math.min(265, Math.max(rw, rh) * 0.34));
+    var haloR = radius * 1.18;
+    var activeA = hoverAlpha * effA * (dark ? 0.96 : 0.88);
 
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    zuObsidianTraceSuperellipseRect(ctx, 1, 1, lastRect.width, lastRect.height, lastRadii);
-    var grad = ctx.createRadialGradient(lx, ly, 0, lx, ly, radius);
-    grad.addColorStop(0, pal.dark ? "rgba(255,255,255,1.0)" : stops[0]);
-    var seg = stops.length;
-    for (var i = 0; i < seg; i++) {
-      var pos = Math.min(0.96, 0.16 + (i / seg) * 0.76);
-      grad.addColorStop(pos, stops[i]);
+    /* 2) Clipped subtle radial inner glass sheen */
+    if (typeof ctx.save === "function" && typeof ctx.clip === "function" && typeof ctx.fillRect === "function") {
+      ctx.save();
+      zuObsidianTraceSuperellipseRect(ctx, pad + 0.5, pad + 0.5, rw - 1, rh - 1, lastRadii);
+      ctx.clip();
+      var sheenR = dark ? 210 : 200;
+      var sheen = ctx.createRadialGradient(lx, ly, 0, lx, ly, sheenR);
+      if (dark) {
+        sheen.addColorStop(0, "rgba(238,245,255,0.068)");
+        sheen.addColorStop(0.42, "rgba(206,224,250,0.026)");
+        sheen.addColorStop(0.8, "rgba(180,202,238,0.006)");
+        sheen.addColorStop(1, "rgba(180,202,238,0)");
+      } else {
+        sheen.addColorStop(0, "rgba(59,130,246,0.062)");
+        sheen.addColorStop(0.46, "rgba(124,58,237,0.035)");
+        sheen.addColorStop(1, "rgba(59,130,246,0)");
+      }
+      ctx.globalAlpha = activeA;
+      ctx.fillStyle = sheen;
+      ctx.fillRect(pad, pad, rw, rh);
+      ctx.restore();
     }
-    grad.addColorStop(1, "rgba(0,0,0,0)");
-    ctx.lineWidth = 2.4;
-    ctx.strokeStyle = grad;
+
+    /* 3) Tight outer spectral bloom (4.2px @ 0.42 alpha, matching crystal prism softness) */
+    ctx.save();
+    zuObsidianTraceSuperellipseRect(ctx, pad + 0.5, pad + 0.5, rw - 1, rh - 1, lastRadii);
+    var haloGrad = fillSpectralStops(ctx.createRadialGradient(lx, ly, 0, lx, ly, haloR), stops);
+    ctx.globalAlpha = activeA * 0.40;
+    ctx.lineWidth = 4.2;
+    ctx.strokeStyle = haloGrad;
     ctx.stroke();
 
-    /* Subtle outer halo along the same edge */
-    ctx.globalAlpha = alpha * 0.56;
-    ctx.lineWidth = 6.0;
+    /* 4) Razor-sharp primary spectral edge (1.35px dark / 1.45px light) */
+    var sharpGrad = fillSpectralStops(ctx.createRadialGradient(lx, ly, 0, lx, ly, radius), stops);
+    ctx.globalAlpha = activeA;
+    ctx.lineWidth = dark ? 1.35 : 1.45;
+    ctx.strokeStyle = sharpGrad;
     ctx.stroke();
     ctx.restore();
     frames++;
@@ -226,7 +309,7 @@ function zuObsidianCreateRimController(opts) {
   }
 
   function needsFrame() {
-    return enabled && !paused && ambient > 0.005 && (hoverAlpha > 0.008 || targetAlpha > 0.008);
+    return enabled && !paused && ambient > 0.005;
   }
 
   function dispose() {
