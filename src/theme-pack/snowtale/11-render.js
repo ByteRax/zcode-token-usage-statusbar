@@ -462,9 +462,10 @@ function zuThemePaintPlow(ctx, style, dir, waveMass, waveFade, wavePour) {
     }
     fill(color);
   }
+  var baseA = Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
   function circle(cx, cy, r, color, alpha) {
-    ctx.globalAlpha = alpha === undefined ? 1 : alpha;
-    ctx.beginPath(); ctx.arc(X(cx), Y(cy), r, 0, Math.PI * 2); fill(color); ctx.globalAlpha = 1;
+    ctx.globalAlpha = (alpha === undefined ? 1 : alpha) * baseA;
+    ctx.beginPath(); ctx.arc(X(cx), Y(cy), r, 0, Math.PI * 2); fill(color); ctx.globalAlpha = baseA;
   }
   function quad(cx, cy, x, y) { if (ctx.quadraticCurveTo) ctx.quadraticCurveTo(X(cx), Y(cy), X(x), Y(y)); else ctx.lineTo(X(x), Y(y)); }
   ctx.save();
@@ -506,10 +507,32 @@ function zuThemePaintPlow(ctx, style, dir, waveMass, waveFade, wavePour) {
     });
   }
 
+  /* Exhaust stack behind cab (aligns with animated puffs) */
+  roundRect(-4.5, 29, 3, 12, 1, storm);
+  ctx.fillStyle = "rgba(118,128,142,1)"; ctx.fillRect(X(-5.1), Y(34), 1.1, 9);
+
   /* Cab */
   roundRect(11, 19, 24, 22, 4.5, palette.body);
   roundRect(11, 29.2, 23, 3.5, 1.7, palette.trim);
   roundRect(15, 22, 12, 10, 2, glass);
+  ctx.fillStyle = "rgba(255,255,255,0.5)";
+  ctx.beginPath(); ctx.moveTo(X(11), Y(26.5)); ctx.lineTo(X(14.5), Y(26.5)); ctx.lineTo(X(10.5), Y(18.5)); ctx.lineTo(X(9.2), Y(18.5)); ctx.closePath(); ctx.fill();
+  /* Warm front headlight */
+  roundRect(22.5, 13, 3, 5.2, 1.1, storm);
+  roundRect(23.5, 13, 1.8, 3.8, 0.8, "#fff4ba");
+  /* Soft warm headlight cone */
+  ctx.save();
+  ctx.globalAlpha = 0.14 * baseA;
+  ctx.beginPath(); ctx.moveTo(X(24), Y(14)); ctx.lineTo(X(70), Y(24)); ctx.lineTo(X(70), Y(2)); ctx.lineTo(X(24), Y(11.5)); ctx.closePath(); fill("#ffeeb0");
+  ctx.restore();
+  /* Animated rear exhaust puffs (denser under heavy load) */
+  var puffT0 = (now / 620) % 1;
+  var puffN = style === "ice" ? 2 : 3;
+  for (var pf = 0; pf < puffN; pf++) {
+    var pt = (puffT0 + pf / puffN) % 1;
+    var pa = (1 - pt) * (1 - pt) * 0.45;
+    if (pa > 0.02) circle(-7.5 - pt * 14, 36 + pt * 13, 1.6 + pt * 3.2, "#eaf1fa", pa);
+  }
 
   /* Roof beacon */
   var phase = (now % 520) / 520;
@@ -531,13 +554,23 @@ function zuThemePaintPlow(ctx, style, dir, waveMass, waveFade, wavePour) {
     });
   }
 
-  /* Front plow arm & curved blade */
-  roundRect(28, 6, 14, 3.5, 1.5, palette.edge);
-  ctx.beginPath(); ctx.moveTo(X(32), Y(18)); quad(34, 7, 39, 0.5); ctx.lineTo(X(35), Y(0.5));
-  quad(31, 7, 29, 17); ctx.closePath(); fill(palette.blade);
-  ctx.strokeStyle = palette.edge; ctx.lineWidth = 0.8; ctx.stroke();
-  /* SnowTale growing snow ridge wave right ahead of the blade.
-   * SnowFX 5.0（goal 9.5）：与 GPU 同款不对称雪浪——后坡陡、波峰靠后、前坡缓长带雪尖，高度随负载增强。 */
+  /* Front plow arm, hydraulic cylinder & deep concave C-scoop bucket (mirrors GPU 40-scene-assets.js) */
+  roundRect(24.4, 6.6, 8.8, 3.2, 1.2, storm);
+  ctx.strokeStyle = storm; ctx.lineWidth = 2.4;
+  ctx.beginPath(); ctx.moveTo(X(22.5), Y(14.8)); ctx.lineTo(X(26.2), Y(16.2)); ctx.stroke();
+  ctx.strokeStyle = "#dae4f0"; ctx.lineWidth = 1.3;
+  ctx.beginPath(); ctx.moveTo(X(25.6), Y(16.0)); ctx.lineTo(X(29.8), Y(17.5)); ctx.stroke();
+  /* Dark recessed interior cavity for 3D depth */
+  ctx.beginPath(); ctx.moveTo(X(33.4), Y(20.5)); ctx.lineTo(X(38.8), Y(1.6)); ctx.lineTo(X(31.2), Y(3.2)); quad(28.4, 12.0, 31.6, 18.8); ctx.closePath();
+  fill("rgba(38,52,70,0.68)");
+  /* Concave C-scoop steel shell */
+  ctx.beginPath(); ctx.moveTo(X(29.8), Y(21.2)); quad(25.2, 12.2, 28.2, 2.6); ctx.lineTo(X(30.5), Y(0.6)); ctx.lineTo(X(39.4), Y(0.6));
+  ctx.lineTo(X(39.4), Y(2.4)); ctx.lineTo(X(31.2), Y(3.2)); quad(28.4, 12.0, 31.6, 18.8); ctx.lineTo(X(33.8), Y(20.8)); ctx.closePath();
+  fill(palette.blade); ctx.strokeStyle = palette.edge; ctx.lineWidth = 0.85; ctx.stroke();
+  /* Wear bar + top hazard lip */
+  ctx.beginPath(); ctx.moveTo(X(32.8), Y(0.5)); ctx.lineTo(X(39.6), Y(0.5)); ctx.lineTo(X(38.9), Y(2.5)); ctx.lineTo(X(32.2), Y(2.5)); ctx.closePath(); fill("#e2ecf6");
+  ctx.beginPath(); ctx.moveTo(X(29.6), Y(21.2)); ctx.lineTo(X(33.9), Y(20.8)); ctx.lineTo(X(33.2), Y(18.1)); ctx.lineTo(X(28.9), Y(18.5)); ctx.closePath(); fill(palette.trim);
+  /* Packed snow inside the concave C-scoop + compact curling wave (keeps mqqlz core path for handoff tests). */
   var wm = Number.isFinite(waveMass) ? waveMass : 0;
   if (wm > 0.6 && waveFadeK > 0.01) {
     /* SnowFX 5.2 R2 复核：卷浪（39 的 raxSnowPlowWaveShape／raxSnowPlowWaveDraw）——与 GPU（42）同一份几何、同一组颜色。 */
@@ -546,12 +579,12 @@ function zuThemePaintPlow(ctx, style, dir, waveMass, waveFade, wavePour) {
       mv: function (u, h) { ctx.moveTo(X(u), Y(h)); }, l: function (u, h) { ctx.lineTo(X(u), Y(h)); },
       q: function (cu, ch, u, h) { quad(cu, ch, u, h); },
       close: function () { ctx.closePath(); },
-      fill: function (k, alpha) { ctx.globalAlpha = alpha; fill(RAX_SNOW_PLOW_WAVE_LOOK[k + "Css"]); },
-      stroke: function (k, alpha, width) { ctx.globalAlpha = alpha; ctx.strokeStyle = RAX_SNOW_PLOW_WAVE_LOOK[k + "Css"]; ctx.lineWidth = width; ctx.lineJoin = "round"; ctx.lineCap = "round"; ctx.stroke(); },
-      dot: function (u, h, r, k, alpha) { ctx.globalAlpha = alpha; ctx.beginPath(); ctx.arc(X(u), Y(h), r, 0, Math.PI * 2); fill(RAX_SNOW_PLOW_WAVE_LOOK[k + "Css"]); }
+      fill: function (k, alpha) { ctx.globalAlpha = alpha * baseA; fill(RAX_SNOW_PLOW_WAVE_LOOK[k + "Css"]); },
+      stroke: function (k, alpha, width) { ctx.globalAlpha = alpha * baseA; ctx.strokeStyle = RAX_SNOW_PLOW_WAVE_LOOK[k + "Css"]; ctx.lineWidth = width; ctx.lineJoin = "round"; ctx.lineCap = "round"; ctx.stroke(); },
+      dot: function (u, h, r, k, alpha) { ctx.globalAlpha = alpha * baseA; ctx.beginPath(); ctx.arc(X(u), Y(h), r, 0, Math.PI * 2); fill(RAX_SNOW_PLOW_WAVE_LOOK[k + "Css"]); }
     };
     raxSnowPlowWaveDraw(waveAdapter, raxSnowPlowWaveShape(wm, wavePour), waveFadeK);
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha = baseA;
   }
   ctx.restore();
 }
@@ -733,10 +766,26 @@ function zuThemeCreateRenderer(opts) {
       ctx.fillStyle = red;
       ctx.fillRect(-R * 0.14, 0, Math.max(1.2, R * 0.28), Math.max(2, R * 0.72));
       ctx.restore();
-      /* Coal eyes & 5-dot smile */
-      ctx.fillStyle = dark;
-      for (var eye = -1; eye <= 1; eye += 2) {
-        ctx.beginPath(); ctx.arc(man.x + eye * R * 0.3, hy - R * 0.22, Math.max(0.9, R * 0.09), 0, Math.PI * 2); ctx.fill();
+      /* Coal eyes (occasional cute blink) + 5-dot smile + rosy cheeks near warmth */
+      var blinkP = (animationTime + (man.id || 0) * 1.9) % 5.8;
+      if (blinkP > 5.64) {
+        ctx.strokeStyle = dark; ctx.lineWidth = Math.max(1.0, R * 0.08); ctx.lineCap = "round";
+        for (var bEye = -1; bEye <= 1; bEye += 2) {
+          ctx.beginPath(); ctx.moveTo(man.x + bEye * R * 0.42, hy - R * 0.22); ctx.lineTo(man.x + bEye * R * 0.18, hy - R * 0.22); ctx.stroke();
+        }
+      } else {
+        ctx.fillStyle = dark;
+        for (var eye = -1; eye <= 1; eye += 2) {
+          ctx.beginPath(); ctx.arc(man.x + eye * R * 0.3, hy - R * 0.22, Math.max(0.9, R * 0.09), 0, Math.PI * 2); ctx.fill();
+        }
+      }
+      var smWarm = false, smLamps = snapshot.lamps || [];
+      for (var sli = 0; sli < smLamps.length; sli++) if (Math.abs(smLamps[sli].x - man.x) < 48 && Math.abs(smLamps[sli].y - man.bottomY) < 34) { smWarm = true; break; }
+      if (!smWarm && snapshot.campfire && snapshot.campfire.lit && Math.abs(snapshot.campfire.x - man.x) < 58 && Math.abs(snapshot.campfire.y - man.bottomY) < 34) smWarm = true;
+      if (smWarm) {
+        ctx.save(); ctx.globalAlpha = 0.34; ctx.fillStyle = "#ff8b94";
+        ctx.beginPath(); ctx.arc(man.x - R * 0.48, hy + R * 0.04, Math.max(1.0, R * 0.13), 0, Math.PI * 2);
+        ctx.arc(man.x + R * 0.48, hy + R * 0.04, Math.max(1.0, R * 0.13), 0, Math.PI * 2); ctx.fill(); ctx.restore();
       }
       for (var sm = 0; sm < 5; sm++) {
         var sa = Math.PI * (0.2 + 0.15 * sm);
@@ -797,11 +846,30 @@ function zuThemeCreateRenderer(opts) {
     var buddies = snapshot.buddies || [], visitors = 0;
     for (var v = 0; v < buddies.length; v++) if (buddies[v].kind === "fox" || buddies[v].kind === "rabbit") visitors++;   /* 出镜访客计数（与 GPU stats.decor.visitors 同口径） */
     var drawn = { lamps: 0, icicles: 0, campfire: 0, visitors: visitors };
-    var icicles = snapshot.icicles || [];
+    var icicles = snapshot.icicles || [], decorClk = Number.isFinite(snapshot.clock) ? snapshot.clock : animationTime;
     for (var i = 0; i < icicles.length; i++) {
       var ic = icicles[i], needle = RAX_SNOW_ICICLE_NEEDLE_PX[(ic.k || 0) % 3];
       if (!iceCv || !Number.isFinite(ic.x) || !Number.isFinite(ic.y) || !(ic.len > 0)) continue;
-      ctx.drawImage(iceCv, needle - 10, 0, 20, 44, ic.x - 5, ic.y, 10, Math.max(2, ic.len));   /* 单针裁剪窗（逻辑 ±5px） */
+      var iLen = Math.max(2, ic.len);
+      ctx.drawImage(iceCv, needle - 10, 0, 20, 44, ic.x - 5, ic.y, 10, iLen);   /* 单针裁剪窗（逻辑 ±5px） */
+      var gp = ((decorClk * 0.45 + i * 0.37) % 1);
+      if (gp < 0.16) {
+        ctx.globalAlpha = Math.sin((gp / 0.16) * Math.PI) * 0.85; ctx.fillStyle = "#eef8ff";
+        ctx.beginPath(); ctx.arc(ic.x, ic.y + iLen, 1.4, 0, Math.PI * 2); ctx.fill();
+      }
+      if (iLen >= 12) {
+        var dp = ((decorClk * 0.21 + i * 0.43) % 1);
+        if (dp < 0.28) {
+          var gr = dp / 0.28;
+          ctx.globalAlpha = 0.55 + gr * 0.35; ctx.fillStyle = "#dff2ff";
+          ctx.beginPath(); ctx.arc(ic.x, ic.y + iLen + gr * 0.8, 0.7 + gr * 0.9, 0, Math.PI * 2); ctx.fill();
+        } else if (dp < 0.82) {
+          var ft = (dp - 0.28) / 0.54;
+          ctx.globalAlpha = (1 - ft * 0.5) * 0.82; ctx.fillStyle = "#dff2ff";
+          ctx.beginPath(); ctx.arc(ic.x, ic.y + iLen + ft * ft * 34, 1.2, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+      ctx.globalAlpha = 1;
       drawn.icicles++;
     }
     var lamps = snapshot.lamps || [];
@@ -834,6 +902,22 @@ function zuThemeCreateRenderer(opts) {
           ctx.beginPath(); ctx.arc(cf.x, cf.y - 10, 60 * fl, 0, Math.PI * 2); ctx.fill();
           ctx.restore();
         }
+        /* Animated flickering flame tongues & rising warm embers (mirrors GPU syncDecorItems) */
+        var sway = Math.sin(clock * 7.2) * 1.4, fh = 7.5 + 3.2 * (fl - 0.78) / 0.22;
+        ctx.fillStyle = "#ff6a1a"; ctx.globalAlpha = 0.90;
+        ctx.beginPath(); ctx.moveTo(cf.x - 5.2, cf.y - 4.2); ctx.quadraticCurveTo(cf.x - 4.4, cf.y - 4.2 - fh * 0.65, cf.x + sway * 0.6, cf.y - 4.2 - fh);
+        ctx.quadraticCurveTo(cf.x + 4.4, cf.y - 4.2 - fh * 0.65, cf.x + 5.2, cf.y - 4.2); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = "#ffb338"; ctx.globalAlpha = 0.94;
+        ctx.beginPath(); ctx.moveTo(cf.x - 3.3, cf.y - 4.0); ctx.quadraticCurveTo(cf.x - 2.6, cf.y - 4.0 - fh * 0.50, cf.x + sway, cf.y - 4.0 - fh * 0.78);
+        ctx.quadraticCurveTo(cf.x + 2.6, cf.y - 4.0 - fh * 0.50, cf.x + 3.3, cf.y - 4.0); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = "#fff0a0"; ctx.globalAlpha = 0.92;
+        ctx.beginPath(); ctx.arc(cf.x + sway * 0.35, cf.y - 6.6, 2.2, 0, Math.PI * 2); ctx.fill();
+        for (var em = 0; em < 4; em++) {
+          var et = ((clock * 0.85 + em * 0.26) % 1);
+          ctx.fillStyle = em % 2 ? "#ffd166" : "#ff7b2e"; ctx.globalAlpha = (1 - et) * 0.88;
+          ctx.beginPath(); ctx.arc(cf.x + Math.sin(clock * 3.8 + em * 2.1) * (3.5 + et * 4.5), cf.y - 10 - et * 26, 0.95 + (1 - et) * 0.65, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.globalAlpha = 1;
         for (var s = 0; s < 3; s++) {
           var puff = raxSnowCampfireSmoke(cf, clock, s);
           if (!puff || !(puff.alpha > 0.01)) continue;
@@ -1024,6 +1108,10 @@ function zuThemeCreateRenderer(opts) {
       ctx.globalAlpha = fade; ctx.fillStyle = head; ctx.shadowColor = head; ctx.shadowBlur = 8.5;
       ctx.beginPath(); ctx.arc(meteor.x, meteor.y, 4.2, 0, Math.PI * 2); ctx.fill();
       ctx.shadowBlur = 0;
+      var flR = (8.5 + 2.2 * Math.sin(animationTime * 22)) * (0.65 + 0.35 * fade);
+      ctx.strokeStyle = "#fffadb"; ctx.lineWidth = 1.3; ctx.globalAlpha = 0.85 * fade;
+      ctx.beginPath(); ctx.moveTo(meteor.x - flR, meteor.y); ctx.lineTo(meteor.x + flR, meteor.y);
+      ctx.moveTo(meteor.x, meteor.y - flR); ctx.lineTo(meteor.x, meteor.y + flR); ctx.stroke();
     });
     Object.keys(track).forEach(function (key) { if (!seen[key]) delete track[key]; });
     ctx.globalAlpha = 1;
@@ -1085,6 +1173,13 @@ function zuThemeCreateRenderer(opts) {
     ctx.translate(0, 5 * (bob * 2 - 1)); ctx.rotate(0.04 * (bob * 2 - 1));
     if (withSanta) { ctx.save(); ctx.globalAlpha = 0.14; ell(pal.gold, -10, 8, 240, 92); ctx.restore(); }
 
+    if (animate) {
+      for (var st = 0; st < 10; st++) {
+        var sp = ((time * 2.2 + st * 0.1) % 1);
+        var ta = (1 - sp) * (0.45 + 0.45 * Math.sin(time * 14 + st * 2.1));
+        if (ta > 0.04) circle(st % 3 ? "#ffe484" : "#ffffff", -134 - sp * 108, -26 - Math.sin(sp * Math.PI) * 10 + ((st % 3) - 1) * 5 - sp * 6, (1.3 + (st % 2) * 0.9) * (1 - sp * 0.65), ta);
+      }
+    }
     ctx.strokeStyle = pal.gold; ctx.lineCap = "round"; ctx.lineWidth = 1.6; ctx.beginPath();
     rig.forEach(function (d) { ctx.moveTo(-46, 12); ctx.quadraticCurveTo((d[0] - 46) * 0.5, d[1] - 6, d[0] + 28 * d[2], d[1] + 8 * d[2]); });
     ctx.stroke();
@@ -1163,29 +1258,63 @@ function zuThemeCreateRenderer(opts) {
       if (Math.abs(plowFace.dir - wantFace) < 0.02) plowFace.dir = wantFace;
       var lift = Number.isFinite(plow.bladeLift) ? Math.max(0, Math.min(1, plow.bladeLift)) : 0;
       var squat = Number.isFinite(plow.squat) ? Math.max(0, Math.min(1, plow.squat)) : 0;   /* SnowFX 5.2：负载下蹲（GPU syncPlow 同式） */
-      ctx.translate(center, pose.floor + squat * 1.6 * size - lift * 3.2 * size * 0.35);
-      ctx.rotate(pose.tilt - lift * 0.13);
+      var isGroundRoute = plow.routeClass === "ground";
+      var isExiting = plow.vm === "exiting";
+      var enterAlpha = 1;
+      if (plow.vm === "entering" && Number.isFinite(plow.vmT)) {
+        var eu = Math.max(0, Math.min(1, plow.vmT / 0.25));
+        enterAlpha = eu * eu * (3 - 2 * eu);
+      }
+      var distL = center - rect.x, distR = (rect.x + rect.width) - center;
+      var edgeAlpha = 1, diveT = 0, diveDrop = 0, diveTilt = 0, diveScale = 1;
+      if (plow.vm === "entering" || plow.vm === "lowering") {
+        var inDist = dir > 0 ? distL : distR, enterMargin = 18 * size;
+        if (inDist < enterMargin) {
+          var iu = Math.max(0, Math.min(1, (inDist + 10 * size) / (enterMargin + 10 * size)));
+          edgeAlpha = Math.min(edgeAlpha, iu * iu * (3 - 2 * iu));
+        }
+      } else if (isExiting) {
+        var outDist = dir > 0 ? distR : distL;
+        if (!isGroundRoute) {
+          var leaveDist = Math.max(0, 12 * size - outDist);
+          diveT = Math.min(1, leaveDist / (46 * size));
+          diveDrop = diveT * diveT * 34 * size;
+          diveTilt = dir * diveT * 0.56;
+          diveScale = 1 - 0.24 * diveT * diveT;
+          var fadeT = Math.max(0, (diveT - 0.38) / 0.62);
+          edgeAlpha = 1 - fadeT * fadeT * (3 - 2 * fadeT);
+        } else if (outDist < 20 * size) {
+          var ou = Math.max(0, Math.min(1, (outDist + 24 * size) / (44 * size)));
+          edgeAlpha = Math.min(edgeAlpha, ou * ou * (3 - 2 * ou));
+        }
+      }
+      ctx.globalAlpha = Math.max(0, Math.min(1, Math.min(enterAlpha, edgeAlpha)));
+      ctx.translate(center, pose.floor + squat * 1.6 * size - lift * 3.2 * size * 0.35 + diveDrop);
+      ctx.rotate(pose.tilt - lift * 0.13 + diveTilt);
       /* zuThemePaintPlow mirrors internally (dir=-1 => shovel LEFT); flip again for dir=+1 so the
       /* shovel always leads in the travel direction, matching the GPU path. */
-      ctx.scale(-plowFace.dir * size, size);
+      ctx.scale(-plowFace.dir * size * diveScale, size * diveScale);
       /* SnowFX 5.2：MPM 连续雪浪刚画上画面（0.2s 内）时收起程序化楔形雪浪，与 GPU syncPlow 同口径。 */
       /* SnowFX 5.2：MPM 连续雪浪在画面上时程序化楔形让位（两层雪浪叠在一起是一块白幕）；它离开后在 0.05s 内淡入——
        * 补丁尾部轮廓已空时立刻全额顶上，相邻补丁之间的几帧间隔只是淡淡一层（0.2s 的硬保持窗实测让铲车雪浪
        * 每个补丁周期消失 0.25–0.7s）。 */
       var sinceWave = (Number.isFinite(snapshot.clock) ? snapshot.clock : 0) - mpmFreshClock;
       var waveFade = sinceWave > 0 ? Math.min(1, sinceWave / 0.05) : 0;
-      zuThemePaintPlow(ctx, plow.style, -1, plow.waveMass, waveFade, raxSnowPlowWavePour(plow));
+      var effWaveMass = (!isGroundRoute && isExiting) ? 0 : plow.waveMass;
+      zuThemePaintPlow(ctx, plow.style, -1, effWaveMass, waveFade, raxSnowPlowWavePour(plow));
+      ctx.globalAlpha = 1;
     }
-    /* Living Snow World（goal 11.8，P1-03）：残影只剩「被控件盖住」退场的短淡出（life 0.25s）——
-     * 俯冲弧线、旋转、缩放退役（与 GPU syncPlowExit 同语义）。plowExit 在场时活跃 plow 必为 null。 */
+    /* Smooth coasting fade-out on exit (mirrors GPU syncPlowExit). */
     var exit = snapshot.plowExit;
     if (exit) {
       var tExit = Math.max(0, Math.min(1, exit.age / exit.life));
+      var easeExit = tExit * tExit * (3 - 2 * tExit);
       var dirE = exit.dir === -1 ? -1 : 1;
       var sizeE = Number.isFinite(exit.scale) && exit.scale > 0 ? exit.scale : 1;
       ctx.save();
-      ctx.globalAlpha = Math.max(0, 1 - tExit);
-      ctx.translate(exit.x, exit.y);
+      ctx.globalAlpha = Math.max(0, 1 - easeExit);
+      ctx.translate(exit.x + dirE * 10 * sizeE * (1 - (1 - tExit) * (1 - tExit)), exit.y - easeExit * 1.2 * sizeE);
+      ctx.rotate(-easeExit * 0.04);
       ctx.scale(-dirE * sizeE, sizeE);
       zuThemePaintPlow(ctx, exit.style || "classic", -1, exit.waveMass);
       ctx.restore();

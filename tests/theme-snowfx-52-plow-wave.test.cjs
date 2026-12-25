@@ -316,19 +316,19 @@ test("Canvas2D 分层带按「距顶面的深度」放，与 GLSL 同口径；�
   const r = recorder();
   const pile = hillPile(() => 100, 20, 60, 300);   /* 平顶丘：顶面 y＝200 */
   api.zuThemePaintSnow(r.ctx, emptySnapshot({ piles: [pile] }), true, 0);
-  const mid = r.fills.filter((f) => f.style === "rgb(224,234,244)");
+  const mid = r.fills.filter((f) => f.style === "rgb(234,242,250)");
   assert.equal(mid.length, 1, "松散层整段一条带");
   for (const y of ysOf(mid[0].path)) assert.ok(y >= 200 + 5 - 0.01 && y <= 200 + 16 + 0.01, "松散层落在顶下 5–16px：y=" + y);
   /* 压实层：顶下 14px 起四级实色（松散色→压实色的 18%／45%／73%／100%），每级整段一个多边形。 */
-  const mix = (t) => "rgb(" + [224, 234, 244].map((v, i) => Math.round(v + ([169, 189, 212][i] - v) * t)).join(",") + ")";   /* 浅色调色板 mid→bot 的线性混合 */
-  const tiers = [[mix(0.18), 14, 24], [mix(0.45), 24, 34], [mix(0.73), 34, 44], ["rgb(169,189,212)", 44, 100]];
+  const mix = (t) => "rgb(" + [234, 242, 250].map((v, i) => Math.round(v + ([194, 210, 229][i] - v) * t)).join(",") + ")";   /* 浅色调色板 mid→bot 的线性混合 */
+  const tiers = [[mix(0.18), 14, 24], [mix(0.45), 24, 34], [mix(0.73), 34, 44], ["rgb(194,210,229)", 44, 100]];
   for (const [style, d1, d2] of tiers) {
     const f = r.fills.filter((x) => x.style === style);
     assert.ok(f.length >= 1, "压实层 " + style + " 有叠加带：" + f.length);
     for (const fill of f) for (const y of ysOf(fill.path)) assert.ok(y >= 200 + d1 - 0.01 && y <= 200 + Math.min(d2, 100) + 0.01, style + " 落在顶下 " + d1 + "–" + d2 + "px：y=" + y);
   }
   assert.equal(r.fills.filter((f) => f.style && typeof f.style === "object").length, 0, "一帧不建渐变（旧写法每 3 列一个）");
-  const contact = r.fills.filter((f) => f.style === "rgb(102,128,162)");   /* 接触带仍贴底 */
+  const contact = r.fills.filter((f) => f.style === "rgb(141,165,195)");   /* 接触带仍贴底 */
   assert.ok(contact.length === 1 && Math.max(...ysOf(contact[0].path)) === 300 && Math.min(...ysOf(contact[0].path)) >= 300 - 9.01);
 });
 
@@ -360,7 +360,7 @@ test("Canvas2D 坡向明暗与 GLSL 同号：上坡（dh/dx>0，坡面朝左）�
   const half = (i, n) => (i < n / 2 ? 6 + (i / (n / 2)) * 60 : 66 - ((i - n / 2) / (n / 2)) * 60);   /* 左半上坡、右半下坡 */
   const pile = hillPile(half, 40, 120, 300);
   api.zuThemePaintSnow(r.ctx, emptySnapshot({ piles: [pile] }), true, 0);
-  const light = r.fills.filter((f) => f.alpha < 0.2 && f.style === "rgb(255,255,255)"), dark = r.fills.filter((f) => f.alpha < 0.2 && f.style === "rgb(102,128,162)");
+  const light = r.fills.filter((f) => f.alpha < 0.2 && f.style === "rgb(255,255,255)"), dark = r.fills.filter((f) => f.alpha < 0.2 && f.style === "rgb(141,165,195)");
   assert.ok(light.length >= 1 && dark.length >= 1, "两种坡向都画了：" + light.length + "/" + dark.length);
   const xsOf = (f) => f.path.filter((o) => o.length >= 3).map((o) => o[1]);
   for (const f of light) { const xs = xsOf(f); assert.ok(Math.max(...xs) <= 60 + 30, "提亮只落在左半的上坡（多边形右缘 " + Math.max(...xs).toFixed(1) + "）"); }
@@ -383,8 +383,8 @@ test("坏视图的防御：窗口不是有限数时轮廓为空、路径不发�
   const w = d.raxSnowWaveOutline(patchView({ bladeX: 200 }));   /* 所有点都在铲刃后方 */
   assert.equal(w.solid, false, "没有实体的轮廓不算雪浪在画面上");
   const paint = d.raxSnowWavePaint(w, true);
-  assert.equal(paint.bodyCss, "#f9fbfe", "实体带颜色读调色板表层色（浅色）");
-  assert.equal(d.raxSnowWavePaint(d.raxSnowWaveOutline(patchView()), false).bodyCss, "#f5f8fc", "深色");
+  assert.equal(paint.bodyCss, "#fbfdff", "实体带颜色读调色板表层色（浅色）");
+  assert.equal(d.raxSnowWavePaint(d.raxSnowWaveOutline(patchView()), false).bodyCss, "#f9fbff", "深色");
 });
 
 test("铲车雪浪不断档：真实物理逐帧判定——作业态里每一帧都有 MPM 实体雪浪或程序化雪浪之一在画面上", () => {

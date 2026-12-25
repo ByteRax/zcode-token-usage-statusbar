@@ -167,6 +167,20 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
         taper = Math.min(taper, 0.5 - 0.5 * Math.cos(Math.PI * fracR));
       }
       cap = surfaceMaxDepth * taper;
+    } else if (role === "ground" && occluders.length > 0 && width >= 120) {
+      /* Ground outer edges taper gently so windblown snow settles into soft feet instead of
+       * slamming flat at maxDepth into a vertical slab at the left/right viewport edges. */
+      var gEdge = Math.min(Math.max(28, surfaceMaxDepth * 2.1), width * 0.16);
+      var gScale = 1;
+      if (bcx - x0 < gEdge) {
+        var gL = Math.max(0, Math.min(1, (bcx - x0) / gEdge));
+        gScale = Math.min(gScale, 0.5 - 0.5 * Math.cos(Math.PI * gL));
+      }
+      if (x1 - bcx < gEdge) {
+        var gR = Math.max(0, Math.min(1, (x1 - bcx) / gEdge));
+        gScale = Math.min(gScale, 0.5 - 0.5 * Math.cos(Math.PI * gR));
+      }
+      cap = surfaceMaxDepth * gScale;
     } else if (role === "composer") {
       /* Composer snow rests on the input card's rounded top edge. Taper capacity with a cosine
        * across each corner radius, measured from the bin's outer edge so the very first/last
@@ -197,6 +211,27 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
     }
     capProfile[bi] = Math.max(0, cap);
     cornerProfile[bi] = cornerScale;
+  }
+  /* Softly taper ground capacity approaching a low occluder edge (e.g. bottom-docked composer)
+   * so snow slopes down cleanly instead of dropping in a vertical cliff from maxDepth to 0. */
+  if (role === "ground" && occluders.length > 0 && width >= 120) {
+    var occTaper = Math.min(56, Math.max(28, surfaceMaxDepth * 2.1));
+    for (var ot = 0; ot < count; ot++) {
+      if (gapCapped[ot]) continue;
+      var ocx = (bins[ot].left + bins[ot].right) * 0.5;
+      for (var ooi = 0; ooi < occluders.length; ooi++) {
+        var o2 = occluders[ooi], oL2 = o2.x, oR2 = o2.x + o2.width;
+        var edgeDistO = ocx < oL2 ? (oL2 - ocx) : (ocx > oR2 ? (ocx - oR2) : -1);
+        if (edgeDistO < 0 || edgeDistO >= occTaper) continue;
+        var oBot2 = o2.y + o2.height;
+        if (oBot2 > baseProfile[ot] + 1) continue;
+        var oGapCap = Math.max(0, baseProfile[ot] - oBot2 - safetyInset);
+        if (oGapCap >= capProfile[ot]) continue;
+        var ou = Math.max(0, Math.min(1, edgeDistO / occTaper));
+        var otCap = oGapCap + (capProfile[ot] - oGapCap) * (0.5 - 0.5 * Math.cos(Math.PI * ou));
+        if (otCap < capProfile[ot]) capProfile[ot] = otCap;
+      }
+    }
   }
   /* ADAPTED: SnowTale makeCaps uses cap = maxH*sqrt(edgeDist/(maxH*2.2)) on free edges. B0 keeps
    * its own edge model instead: capsule rounded ends use a cosine taper, Composer tapers its
@@ -283,6 +318,12 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
       var headroom = target * 0.25 + Math.min(surfaceMaxDepth * 0.4, 3);
       var cap = Math.min(target + headroom, baseY - top);
       if (cap > capProfile[i]) capProfile[i] = cap;
+      else if (!withMass && target < surfaceMaxDepth) {
+        /* Keep planned dune feet and inner transitions softly contoured under ongoing snowfall
+         * without steepening the outer slope beyond ZU_DUNE_SLOPE_MAX. */
+        var footCap = Math.max(heights[i], target + 2.5);
+        if (footCap < capProfile[i]) capProfile[i] = footCap;
+      }
       if (!withMass) continue;
       var add = Math.max(0, target - heights[i]), w = binW[i];
       if (add <= 0) continue;
@@ -645,7 +686,12 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
     if (!Number.isFinite(x) || !Number.isFinite(mass) || mass <= 0) return 0;
     var idx = indexAt(Math.max(x0, Math.min(x1, x))), w = widthOf(idx);
     if (!gapCapped[idx]) {
-      var ceiling = Math.min(baseY - top, Math.max(capProfile[idx], surfaceMaxDepth) * ZU_SNOW_DUMP_GROW) * cornerProfile[idx];
+      /* On wide occluded ground, cap dump growth at a bounded non-compounding height so repeated
+       * plow cycles cannot blow a side pile up into a viewport-high vertical wall next to the card. */
+      var dumpCapMax = (role === "ground" && occluders.length > 0 && width >= 120)
+        ? Math.min(baseY - top, Math.max(surfaceMaxDepth * 2.8, 96), (baseY - top) * 0.20)
+        : Math.min(baseY - top, Math.max(capProfile[idx], surfaceMaxDepth) * ZU_SNOW_DUMP_GROW);
+      var ceiling = Math.max(capProfile[idx], dumpCapMax) * cornerProfile[idx];
       var want = Math.min(ceiling, heights[idx] + mass / w + 2);
       if (want > capProfile[idx]) {
         capProfile[idx] = want;
@@ -2409,7 +2455,8 @@ function zuSnowCreateSimulation(opts) {
     } else {
       dir = -1;
       startX = range.x0 + Math.max(20 * scale, pileWidth - 18 * scale);
-      endX = range.x0 + 4 * scale;
+      /* Keep both wheels solidly on top of the floating card; only the blade tip overhangs the edge. */
+      endX = range.x0 + Math.min(Math.max(4 * scale, pileWidth - 22 * scale), Math.max(4 * scale, frontMag - 2 * scale));
     }
     var baseDuration = Math.min(7, Math.max(1.8, 7 * pileWidth / Math.max(1, width)));
     if (plowClass === "capsule") baseDuration = Math.min(6, Math.max(2.2, Math.abs(endX - startX) / (46 * scale + 6)));
@@ -2897,6 +2944,11 @@ function zuSnowCreateSimulation(opts) {
             var dcx = (nps.binEdges[dci][0] + nps.binEdges[dci][1]) * 0.5;
             var dv = dProfile(dcx);
             if (dv > dTargets[dci]) dTargets[dci] = dv;
+            else if (dv === 0 && dTargets[dci] === 0 && ((dLeft && dcx >= dEdge && dcx <= dInner) || (!dLeft && dcx <= dEdge && dcx >= dInner))) {
+              /* Keep the apron between a shorter dune and the card as soft lane dust rather than
+               * leaving capProfile at a flat maxDepth brick wall right beside the occluder. */
+              dTargets[dci] = ZU_DUNE_LANE_DUST;
+            }
           }
           /* 生成坡度钳制（≤ tan38°）：双向各扫一遍，相邻列高差不得超坡度上限×列宽——轮廓自身不带垂直边。 */
           for (var dcf = 1; dcf < cols; dcf++) {
@@ -5618,21 +5670,28 @@ function zuSnowCreateSimulation(opts) {
         if (portion > 1e-9 && plow.bladeLoad > 0) {
           var uLane = plow.routeClass === "ground" ? duneLanes[plow.region] : null;
           var uFoot = uLane ? (plow.dir > 0 ? uLane.innerR : uLane.innerL) : null;
-          /* 落点（SnowFX 5.2 R2）：有同侧丘→从丘脚往丘里的一段（每趟三段分布＋抖动）；无丘→终点外一条带。 */
+          /* 落点（SnowFX 5.2 R2）：有同侧丘→从丘脚往丘里的一段（每趟三段分布＋抖动）；
+           * 非地面悬空面从铲尖起算直接倾出边缘外（防止停点内收后前 0.35s 把雪倒回卡片左缘）；地面无丘→终点外一条带。 */
           var uTgt = plowDynamics.dumpTarget(uT);
           var uRaw = uFoot !== null && uFoot !== undefined ? (uFoot + plow.dir * uTgt.offset)
-            : plow.end + plow.dir * uTgt.offset;
+            : (plow.routeClass !== "ground"
+              ? plow.end + plow.dir * (Math.abs(plow.frontOffset) + 4 + uTgt.offset)
+              : plow.end + plow.dir * uTgt.offset);
           var offSurface = plow.routeClass !== "ground" &&
             (uRaw < ranges[plow.region].x0 + 4 || uRaw > ranges[plow.region].x1 - 4);
           if (offSurface) {
             retire(portion, "plow-dump-off-surface");
             plow.bladeLoad = Math.max(0, plow.bladeLoad - portion);
             occupancyDirty = true;
-            if (plow.vmT < PLOW_UNLOAD_T * 0.5) {
-              var exitEdge = Math.max(ranges[plow.region].x0, Math.min(ranges[plow.region].x1, plow.end));
+            if (plow.vmT < PLOW_UNLOAD_T * 0.85) {
+              var exitEdge = plow.dir > 0 ? ranges[plow.region].x1 : ranges[plow.region].x0;
               var ef = piles[plow.region].floorAt(exitEdge);
-              pushClump(exitEdge + plow.dir * rand(2, 8) * pScale, ef - rand(1, 6) * pScale, plow.dir * rand(30, 90) * pScale, -rand(20, 70) * pScale);
+              var burstN = plow.vmT < PLOW_UNLOAD_T * 0.55 ? 2 : 1;
+              for (var bci = 0; bci < burstN; bci++) {
+                pushClump(exitEdge + plow.dir * rand(1, 10) * pScale, ef - rand(2, 12) * pScale, plow.dir * rand(28, 105) * pScale, rand(-55, 25) * pScale);
+              }
             }
+            plow.waveMass = (plow.waveMass || 0) * Math.max(0, 1 - stepSize * 4.2);
           } else {
             var uX = Math.max(ranges[plow.region].x0 + 4, Math.min(ranges[plow.region].x1 - 4, uRaw));   /* 两侧对称钳位（旧版右侧多钳 20px） */
             /* SnowFX 5.2 R2：卸雪接受量留给质量追踪（P1-05）——只在追踪开着时读（ledger 要扫全列）。 */
@@ -5777,7 +5836,10 @@ function zuSnowCreateSimulation(opts) {
       }
       /* 驶离判定（SnowFX 5.2）：车身完全离开承载面的可视跨度才算驶出（或被控件盖住）——旧版地面路线冲过
        * 终点 40px 就消失（可能还在画面里），其余路线倒车满 0.5s 原地消失。 */
-      var exitSpan = piles[plow.region].span(), exitHalf = plow.model.bodyHalf * pScale * 1.05 + 2;
+      var exitSpan = piles[plow.region].span();
+      var exitHalf = plow.routeClass === "ground"
+        ? (plow.model.bodyHalf * pScale * 1.05 + 2)
+        : (34 * pScale);
       var exitGone = plow.x + exitHalf < exitSpan.left || plow.x - exitHalf > exitSpan.right;
       if (plow.vm === "exiting" && (exitGone ||
           coveredAt(plow.region, plow.x, piles[plow.region].floorAt(plow.x)))) {

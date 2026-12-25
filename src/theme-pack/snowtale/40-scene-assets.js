@@ -374,8 +374,11 @@ function raxCreateSnowTaleAssets(Pixi, doc, res) {
       c.beginPath(); c.moveTo(-6.5, -58); c.quadraticCurveTo(0, -66, 6.5, -58); c.closePath(); c.fillStyle = "rgba(38,44,54,1)"; c.fill();
       c.beginPath(); c.arc(0, -56.5, 4.6, 0, Math.PI * 2); c.fillStyle = "rgba(255,214,120,1)"; c.fill();
       c.fillStyle = "rgba(255,244,205,1)"; c.beginPath(); c.arc(-1.2, -57.6, 1.8, 0, Math.PI * 2); c.fill();
-      c.strokeStyle = "rgba(240,247,253,0.9)"; c.lineWidth = 2; c.lineCap = "round";
-      c.beginPath(); c.moveTo(-5.5, -59.5); c.quadraticCurveTo(0, -63.5, 5.5, -59.5); c.stroke();
+      /* Fluffy rounded snow cap resting on the lamp hood */
+      c.fillStyle = "rgba(246,250,255,0.96)";
+      c.beginPath(); c.moveTo(-6.2, -59.0); c.quadraticCurveTo(-2.5, -66.0, 1.2, -64.8); c.quadraticCurveTo(4.2, -65.2, 6.2, -59.0);
+      c.quadraticCurveTo(0, -61.2, -6.2, -59.0); c.closePath(); c.fill();
+      c.strokeStyle = "rgba(220,234,248,0.65)"; c.lineWidth = 0.6; c.stroke();
     }, 2);
     bakeDecor("icicle.edge", 48, 22, function (c) {
       c.translate(24, 0);
@@ -535,10 +538,25 @@ function raxCreateSnowTaleAssets(Pixi, doc, res) {
         c.quadraticCurveTo(-hw * 0.52, -((bY + tY) * 0.5 - 2), 0, -tY);
         c.closePath(); c.fill();
         c.strokeStyle = "rgba(13,56,31,0.55)"; c.lineWidth = 1; c.stroke();
-        c.strokeStyle = "rgba(245,245,245,0.78)"; c.lineWidth = 2; c.lineCap = "round";
+        /* Soft icy-blue shadow underneath each branch snow rim for volume */
+        c.strokeStyle = "rgba(176,204,232,0.52)"; c.lineWidth = 1.6; c.lineCap = "round";
+        c.beginPath(); c.moveTo(-hw * 0.80, -(bY + 0.6)); c.quadraticCurveTo(-hw * 0.45, -(bY - 0.1), -hw * 0.18, -(bY + 4.4));
+        c.moveTo(hw * 0.20, -(bY + 4.2)); c.quadraticCurveTo(hw * 0.50, -(bY - 0.4), hw * 0.78, -(bY + 0.4)); c.stroke();
+        c.strokeStyle = "rgba(248,251,255,0.88)"; c.lineWidth = 2; c.lineCap = "round";
         c.beginPath(); c.moveTo(-hw * 0.82, -(bY + 2.2)); c.quadraticCurveTo(-hw * 0.45, -(bY + 1.5), -hw * 0.18, -(bY + 6));
         c.moveTo(hw * 0.2, -(bY + 5.8)); c.quadraticCurveTo(hw * 0.5, -(bY + 1.2), hw * 0.8, -(bY + 2)); c.stroke();
       });
+      /* Delicate warm golden tinsel garlands draped across the boughs */
+      c.strokeStyle = "rgba(255,214,88,0.78)"; c.lineWidth = 1.25; c.lineCap = "round";
+      c.beginPath();
+      c.moveTo(-13, -53); c.quadraticCurveTo(0, -47, 13, -53);
+      c.moveTo(-20, -35); c.quadraticCurveTo(0, -28, 20, -35);
+      c.stroke();
+      c.strokeStyle = "rgba(255,244,186,0.55)"; c.lineWidth = 0.7;
+      c.beginPath();
+      c.moveTo(-12, -53.8); c.quadraticCurveTo(0, -48.2, 12, -53.8);
+      c.moveTo(-19, -35.8); c.quadraticCurveTo(0, -29.2, 19, -35.8);
+      c.stroke();
       rr(c, -20.5, -9.5, 11, 9.5, 1.5); c.fillStyle = "rgba(219,51,61,1)"; c.fill();
       c.fillStyle = "rgba(250,204,71,1)"; c.fillRect(-16.1, -9.5, 2.2, 9.5);
       rr(c, 9, -8.6, 10, 8.6, 1.5); c.fillStyle = "rgba(36,128,71,1)"; c.fill();
@@ -721,11 +739,24 @@ function raxCreateSnowTaleAssets(Pixi, doc, res) {
         } else {
           [-27, -19, -11].forEach(function (sx) { c.save(); c.translate(sx, -13); c.rotate(0.38); rr(c, -1.75, -4.5, 3.5, 9, 1); c.fillStyle = pal.acc; c.fill(); c.restore(); });
         }
-        /* Cab + roof trim + glass + beacon cap */
+        /* Rear exhaust pipe behind cab (matches rising exhaust puffs) */
+        c.fillStyle = "rgba(72,78,90,1)"; rr(c, -6, -34.5, 3, 12, 1); c.fill();
+        c.fillStyle = "rgba(118,128,142,1)"; c.fillRect(-5.4, -34.5, 1.1, 10);
+        c.fillStyle = "rgba(50,55,66,1)"; c.beginPath(); c.moveTo(-6, -34.5); c.lineTo(-9, -36.5); c.lineTo(-8, -33.8); c.lineTo(-3, -33.8); c.closePath(); c.fill();
+        /* Cab + roof trim + glass reflection + headlight + beacon cap */
         rr(c, -1, -30, 24, 22, 4.5); c.fillStyle = pal.body; c.fill();
+        c.fillStyle = "rgba(255,255,255,0.22)"; rr(c, 0.5, -28.5, 21, 3, 1.4); c.fill();
         rr(c, -0.5, -31, 23, 3.5, 1.7); c.fillStyle = pal.trim; c.fill();
         rr(c, 9, -27, 12, 10, 2); c.fillStyle = pal.glass; c.fill();
-        rr(c, 9.25, -34.6, 5.5, 4.2, 1.5); c.fillStyle = pal.beacon; c.fill();
+        c.fillStyle = "rgba(255,255,255,0.52)"; c.beginPath(); c.moveTo(11, -26.5); c.lineTo(14.5, -26.5); c.lineTo(10.5, -18.5); c.lineTo(9.2, -18.5); c.closePath(); c.fill();
+        c.fillStyle = "rgba(255,255,255,0.32)"; c.beginPath(); c.moveTo(16, -26.5); c.lineTo(17.8, -26.5); c.lineTo(13.8, -18.5); c.lineTo(12.2, -18.5); c.closePath(); c.fill();
+        /* Front warm headlight bezel + lens */
+        rr(c, 21.2, -15.5, 3, 5.2, 1.1); c.fillStyle = "rgba(56,62,74,1)"; c.fill();
+        rr(c, 22.8, -14.8, 1.8, 3.8, 0.8); c.fillStyle = "rgba(255,244,186,1)"; c.fill();
+        /* Beacon base + glowing dome */
+        rr(c, 8.2, -31.8, 7.6, 1.8, 0.7); c.fillStyle = "rgba(48,54,66,1)"; c.fill();
+        rr(c, 9.25, -35.2, 5.5, 4.2, 1.5); c.fillStyle = pal.beacon; c.fill();
+        c.fillStyle = "rgba(255,255,255,0.45)"; rr(c, 10.1, -34.6, 2.0, 1.5, 0.7); c.fill();
         /* Chassis / ice runners */
         if (style === "ice") {
           c.strokeStyle = pal.trim; c.lineWidth = 3.2; c.lineCap = "round";
@@ -734,11 +765,70 @@ function raxCreateSnowTaleAssets(Pixi, doc, res) {
         } else {
           rr(c, -34, -9.5, 60, 5, 2); c.fillStyle = "rgba(41,46,56,1)"; c.fill();
         }
-        /* Front plow arm & curved blade */
-        rr(c, 21, -7.75, 14, 3.5, 1.5); c.fillStyle = pal.edge; c.fill();
-        c.beginPath(); c.moveTo(32, -18); c.quadraticCurveTo(34, -7, 39, -0.5); c.lineTo(35, -0.5);
-        c.quadraticCurveTo(31, -7, 29, -17); c.closePath(); c.fillStyle = pal.blade; c.fill();
-        c.strokeStyle = pal.edge; c.lineWidth = 0.8; c.stroke();
+        /* Sculpted concave C-scoop snowplow bucket: push frame + hydraulic cylinder + deep hollow
+         * steel moldboard facing RIGHT (mirrored to LEFT) + dark inner cavity + wear bar + hazard lip.
+         * Keeps cutting tip at (39.4, -0.5) and clear of cab (23) / headlight (24.6). */
+        rr(c, 20, -8.2, 8.8, 3.2, 1.2); c.fillStyle = "rgba(62,70,84,1)"; c.fill();
+        /* Rear hinge bracket & metallic pivot pin */
+        c.fillStyle = "rgba(66,74,88,1)";
+        c.beginPath(); c.moveTo(23.2, -14.8); c.lineTo(27.8, -16.2); c.lineTo(28.4, -5.5); c.lineTo(23.5, -5.5); c.closePath(); c.fill();
+        c.fillStyle = "rgba(186,198,214,1)"; c.beginPath(); c.arc(26.6, -10.2, 1.2, 0, Math.PI * 2); c.fill();
+        /* Upper hydraulic cylinder & silver piston rod */
+        c.strokeStyle = "rgba(52,58,70,1)"; c.lineWidth = 2.5; c.lineCap = "round";
+        c.beginPath(); c.moveTo(22.5, -14.8); c.lineTo(26.2, -16.2); c.stroke();
+        c.strokeStyle = "rgba(218,228,240,1)"; c.lineWidth = 1.3;
+        c.beginPath(); c.moveTo(25.6, -16.0); c.lineTo(29.8, -17.5); c.stroke();
+        /* Recessed dark interior cheek wall (gives instant 3D hollow bucket depth even when empty) */
+        c.beginPath();
+        c.moveTo(33.4, -20.5);
+        c.lineTo(38.8, -1.6);
+        c.lineTo(31.2, -3.2);
+        c.quadraticCurveTo(28.4, -12.0, 31.6, -18.8);
+        c.closePath();
+        c.fillStyle = "rgba(38,52,70,0.68)"; c.fill();
+        /* Subtle interior horizontal wear ribs */
+        c.strokeStyle = "rgba(210,224,242,0.18)"; c.lineWidth = 0.7;
+        c.beginPath(); c.moveTo(30.4, -13.5); c.lineTo(35.6, -12.4); c.moveTo(30.0, -8.5); c.lineTo(36.8, -7.2); c.stroke();
+        /* Thick concave C-scoop steel shell wrapping back, heel, and flat bottom floor */
+        c.beginPath();
+        c.moveTo(29.8, -21.2);
+        c.quadraticCurveTo(25.2, -12.2, 28.2, -2.6);
+        c.lineTo(30.5, -0.6);
+        c.lineTo(39.4, -0.6);
+        c.lineTo(39.4, -2.4);
+        c.lineTo(31.2, -3.2);
+        c.quadraticCurveTo(28.4, -12.0, 31.6, -18.8);
+        c.lineTo(33.8, -20.8);
+        c.closePath();
+        c.fillStyle = pal.blade; c.fill();
+        /* Specular highlight strip along outer curved back */
+        c.strokeStyle = "rgba(255,255,255,0.58)"; c.lineWidth = 1.05; c.lineCap = "round";
+        c.beginPath(); c.moveTo(29.0, -18.6); c.quadraticCurveTo(26.4, -12.2, 28.6, -4.6); c.stroke();
+        /* Bottom hardened steel cutting edge (wear bar) */
+        c.fillStyle = "rgba(226,236,246,1)";
+        c.beginPath(); c.moveTo(32.8, -0.5); c.lineTo(39.6, -0.5); c.lineTo(38.9, -2.5); c.lineTo(32.2, -2.5); c.closePath(); c.fill();
+        /* Warning/accent rolled top brow lip & hazard stripes */
+        c.fillStyle = style === "classic" ? "rgba(250,194,36,1)" : pal.trim;
+        c.beginPath(); c.moveTo(29.6, -21.2); c.lineTo(33.9, -20.8); c.lineTo(33.2, -18.1); c.lineTo(28.9, -18.5); c.closePath(); c.fill();
+        if (style === "classic") {
+          c.fillStyle = "rgba(41,46,56,0.88)";
+          c.beginPath(); c.moveTo(30.9, -21.1); c.lineTo(32.2, -20.9); c.lineTo(31.6, -18.2); c.lineTo(30.3, -18.4); c.closePath(); c.fill();
+        }
+        /* Rivets along outer curved side spine */
+        c.fillStyle = pal.edge;
+        c.beginPath(); c.arc(28.2, -14.8, 0.7, 0, Math.PI * 2); c.arc(27.5, -10.2, 0.7, 0, Math.PI * 2); c.arc(29.1, -5.2, 0.7, 0, Math.PI * 2); c.fill();
+        /* Crisp shell outline for both dark & light themes */
+        c.beginPath();
+        c.moveTo(29.8, -21.2);
+        c.quadraticCurveTo(25.2, -12.2, 28.2, -2.6);
+        c.lineTo(30.5, -0.6);
+        c.lineTo(39.4, -0.6);
+        c.lineTo(39.4, -2.4);
+        c.lineTo(31.2, -3.2);
+        c.quadraticCurveTo(28.4, -12.0, 31.6, -18.8);
+        c.lineTo(33.8, -20.8);
+        c.closePath();
+        c.strokeStyle = pal.edge; c.lineWidth = 0.85; c.stroke();
       }, 2);
     });
     bakeDecor("plow.wheel", 16, 16, function (c) {

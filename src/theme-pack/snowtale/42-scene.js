@@ -105,12 +105,12 @@ function raxCreateSnowTaleScene(opts) {
   /* Reusable GPU sprite pools (zero per-frame allocations) */
   var pools = { softFlakes: [], crystalFlakes: [], glints: [], clumps: [], sparkles: [], bursts: [], gifts: [], prizes: [], balls: [], parachutes: [], shadows: [], auroraBands: [], lights: [],
     /* F15-a：新装饰——路灯与篝火底座共用 decor 池（同为静态立件贴图），冰棱针与烟各一池。 */
-    decor: [], icicles: [], smoke: [] };
+    decor: [], icicles: [], smoke: [], ambDots: [] };
   var contactBuf = [];   /* 接触阴影落点（raxSnowContactList 复用数组） */
   var treeNodes = Object.create(null), buddyNodes = Object.create(null);
   /* F15-a：冰棱的整条贴图与三枚单针子帧（挂载时从 icicle.edge 的 TextureSource 裁出，零逐帧生成）。 */
   var icicleStripTex = null, icicleNeedleTex = [], visitorDrawn = 0, lastDecorSig = null;
-  var pileMesh = null, snowmanLayer = null, snowmanGfx = null, cannonGfx = null, ladderGfx = null, meteorGfx = null, sleighGfx = null, mpmGfx = null;
+  var pileMesh = null, snowmanLayer = null, snowmanGfx = null, cannonGfx = null, ladderGfx = null, meteorGfx = null, sleighGfx = null, mpmGfx = null, ambientFxGfx = null;
   var plowBox = null, plowSprite = null, plowWaveGfx = null, plowWheels = [], plowBeacon = null;
   /* SnowFX 5.2 R2：多层雪丘（27-dune-layers）、局部二维密度雪浪（25／26）与表面效果层（车辙／雪崩／雪檐）。
    * 对应分片不在（只装部分分片的旧夹具）时保持 null，层级、绘制与计数同 R2 之前。 */
@@ -158,7 +158,7 @@ function raxCreateSnowTaleScene(opts) {
     if (typeof pending.patch.onRendered === "function") pending.patch.onRendered(pending.patch, pending.report);
   }
   /* SnowFX 5.0 铲雪车视觉状态：平滑朝向（禁瞬间 flipX）、按真实行驶距离累积的轮转角、本帧时长。 */
-  var plowFace = { dir: NaN, region: -1 }, plowSpinAccum = 0, renderFrameDt = 1 / 60;
+  var plowFace = { dir: NaN, region: -1 }, plowSpinAccum = 0, renderFrameDt = 1 / 60, plowTracks = [], wasPlowScraping = false;
   /* SnowFX 5.2 R2（性能）：程序化雪浪的绘图适配器只建一份——闭包里的 activeWaveGfx 每帧按铲车路线指到
    * 当下的 Graphics（前景车用 plowWaveGfx、地面车用 groundPlowWaveGfx）。fill／stroke 的样式对象仍是每次
    * 一个字面量：Pixi 会把它存进图元状态直到 reset，复用会被下一笔改写，不能省。 */
@@ -221,6 +221,14 @@ function raxCreateSnowTaleScene(opts) {
   }
   function beginPools() {
     Object.keys(pools).forEach(function (k) { pools[k]._used = 0; });
+  }
+  function emitAmbDot(x, y, rx, ry, color, alpha, blend) {
+    if (!assets || !layers || !layers.fx || !(alpha > 0.01)) return;
+    var tex = assets.get(blend === "add" ? "bulb.glow" : "fx.dot");
+    if (!tex) return;
+    var sp = getSprite(pools.ambDots, layers.fx, tex, 0.5, 0.5, blend || "normal");
+    sp.position.set(x, y); sp.width = rx * 2.2; sp.height = ry * 2.2;
+    sp.tint = color; sp.alpha = alpha;
   }
   function hideUnusedPools() {
     Object.keys(pools).forEach(function (k) {
@@ -325,11 +333,24 @@ function raxCreateSnowTaleScene(opts) {
     var vh = (snapshot.viewport && snapshot.viewport.height) || (host.viewport && host.viewport.height) || 745;
     /* SnowTale textures already carry the warm-white core + warm-gold halo, so the sprite tint is
      * neutral white (light theme keeps a cooler tint for readability on a pale background). */
-    var tintFar = appearance === "light" ? 0x8aa3be : 0xffffff;
-    var tintMid = appearance === "light" ? 0x7692b2 : 0xffffff;
+    var tintFar = appearance === "light" ? 0x8aa3be : 0xcadbf2;
+    var tintMid = appearance === "light" ? 0x7692b2 : 0xeef4ff;
     var tintNear = appearance === "light" ? 0x6785a8 : 0xffffff;
     var lightAlphaMul = appearance === "light" ? 1.18 : 1.0;
     var visibleFlakes = 0, crystalCount = 0, flocCount = 0, softCount = 0, bokehCount = 0, streakCount = 0;
+    /* Snowplow headlight cone (if active & not diving off a ledge) illuminates snowflakes ahead of the cab. */
+    var beamPlow = snapshot.plow && snapshot.plow.vm !== "exiting" && host.surfaces[snapshot.plow.region] ? snapshot.plow : null;
+    var beamDir = beamPlow ? (beamPlow.dir === -1 ? -1 : 1) : 0;
+    var beamSz = beamPlow && Number.isFinite(beamPlow.scale) && beamPlow.scale > 0 ? beamPlow.scale : 1;
+    var beamX = beamPlow ? beamPlow.x + beamDir * 24 * beamSz : 0;
+    var beamY = beamPlow && host.surfaces[beamPlow.region] ? (host.surfaces[beamPlow.region].rect.y + host.surfaces[beamPlow.region].rect.height - 13 * beamSz) : 0;
+    if (beamPlow && snapshot.piles && snapshot.piles[beamPlow.region]) {
+      var bp = zuSnowPlowPose(beamPlow, snapshot.piles[beamPlow.region], host.surfaces[beamPlow.region].rect);
+      if (Number.isFinite(bp.floor)) beamY = bp.floor - 13 * beamSz;
+    }
+    var warmLamps = stats.qualityTier < 2 && snapshot.lamps ? snapshot.lamps : null;
+    var warmFire = stats.qualityTier < 2 && snapshot.campfire && snapshot.campfire.lit ? snapshot.campfire : null;
+    var warmFlakeBudget = 18;
     var surfs = host.surfaces || [];
     var sv = host.snowViewport || null;
     var hardZones = host.hardZones || [];
@@ -466,6 +487,35 @@ function raxCreateSnowTaleScene(opts) {
       var topFade = sv ? smoothstep(sv.y - 2, sv.y + 18, f.y) : 1;
       scaleX *= fade; scaleY *= fade;
       var alpha = Math.max(0, Math.min(1.0, baseA * lightAlphaMul * tumbleLight * twinkle * fade * visWeight * topFade * (0.88 + 0.24 * zNorm)));
+      if (beamPlow && f.layer > 0) {
+        var bx = (f.x - beamX) * beamDir;
+        if (bx > 4 * beamSz && bx < 84 * beamSz) {
+          var halfCone = (8 + bx * 0.26) * beamSz;
+          if (Math.abs(f.y - beamY) < halfCone) {
+            alpha = Math.min(1.0, alpha * 1.28);
+            scaleX *= 1.08; scaleY *= 1.08;
+          }
+        }
+      }
+      /* Warm golden/amber glow on snowflakes drifting past streetlamps or a lit campfire */
+      if (f.layer > 0 && ambientFxGfx && warmFlakeBudget > 0 && (warmLamps || warmFire)) {
+        var warmColor = 0;
+        if (warmLamps) {
+          for (var wl = 0; wl < warmLamps.length; wl++) {
+            var lp = warmLamps[wl], ldx = f.x - lp.x, ldy = f.y - (lp.y - 46);
+            if (ldx * ldx + ldy * ldy < 46 * 46) { warmColor = 0xffe49e; break; }
+          }
+        }
+        if (!warmColor && warmFire) {
+          var fdx = f.x - warmFire.x, fdy = f.y - (warmFire.y - 22);
+          if (fdx * fdx + fdy * fdy < 58 * 58) warmColor = 0xffb36b;
+        }
+        if (warmColor) {
+          alpha = Math.min(1.0, alpha * 1.22);
+          emitAmbDot(f.x, f.y, Math.max(2.2, diam * 0.85), Math.max(2.2, diam * 0.85), warmColor, Math.min(0.65, alpha * 0.58), "add");
+          warmFlakeBudget--;
+        }
+      }
       if (kind === "streak") alpha *= 0.85;   /* 拖影长条压暗一档，避免亮线感 */
       else if (kind === "bokeh") alpha *= 0.95 - 0.18 * bokehAmt;   /* SnowFX 5.0（goal 6.3）：虚焦量越大越压能量——极近景大雪花不形成刺眼白斑 */
       if (alpha <= 0.012) continue;
@@ -556,8 +606,11 @@ function raxCreateSnowTaleScene(opts) {
         node = treeNodes[tree.id] = { box: box, orns: orns, hung: hung, star: star };
       }
       var pose = raxSnowTreePose(tree, surface.rect), sc = pose.sc;
+      var wNow = snowWind(), wx = wNow && Number.isFinite(wNow.x) ? wNow.x : 0;
+      var windBias = Math.max(-0.028, Math.min(0.028, wx * 0.00018));
+      var windSway = windBias + Math.sin(animTime * (1.8 + Math.min(1.5, Math.abs(wx) * 0.005)) + (tree.phase || 0)) * (0.012 + Math.min(0.022, Math.abs(wx) * 0.0001));
       var sway = snapshot.treeDrop && snapshot.treeDrop.id === tree.id ? Math.sin(snapshot.treeDrop.elapsed * 8) * 0.08 :
-        tree.shakeT > 0 ? Math.sin(tree.shakeT * 38) * 0.11 * (tree.shakeT / 0.36) : 0;
+        tree.shakeT > 0 ? Math.sin(tree.shakeT * 38) * 0.11 * (tree.shakeT / 0.36) : windSway;
       var tx = pose.x;
       /* SnowTale clearTreesOneByOne: 0.24s scale->0.05 + rotate 0.55 + fade, 0.18s stagger. */
       var removeK = tree.removingT !== null && tree.removingT !== undefined && tree.removingT > 0
@@ -566,20 +619,42 @@ function raxCreateSnowTaleScene(opts) {
       node.box.scale.set(sc * (1 - 0.95 * removeK), sc * (1 - 0.95 * removeK));
       node.box.rotation = sway + 0.55 * removeK;
       node.box.alpha = 1 - removeK;
+      var sleighBoost = snapshot.sleigh ? 0.16 : 0;
       for (var oi = 0; oi < node.orns.length; oi++) {
         var period = 1.1 + (oi % 3) * 0.36;
-        var oa = 0.25 + 0.70 * (0.5 + 0.5 * Math.sin(animTime * Math.PI * 2 / period + (tree.phase || 0) + oi * 0.9));
+        var oa = Math.min(1, 0.25 + 0.70 * (0.5 + 0.5 * Math.sin(animTime * Math.PI * 2 / period + (tree.phase || 0) + oi * 0.9)) + sleighBoost);
         node.orns[oi].glow.alpha = oa; node.orns[oi].dot.alpha = Math.min(1, 0.5 + oa * 0.5);
       }
       var ss = 1.04 + 0.10 * Math.sin(animTime * Math.PI / 0.9 + (tree.phase || 0));
       node.star.scale.set(ss, ss);
+      node.star.alpha = 0.82 + 0.18 * (0.5 + 0.5 * Math.sin(animTime * 2.4 + (tree.phase || 0)));
+      /* Occasional snow powder drifting off tree boughs during strong gusts or shaking */
+      if (ambientFxGfx && stats.qualityTier < 2 && removeK === 0 && (Math.abs(wx) > 45 || tree.shakeT > 0)) {
+        for (var ts = 0; ts < 2; ts++) {
+          var tst = ((animTime * 1.1 + ts * 0.51 + (tree.phase || 0)) % 1);
+          var tsx = tx + ((ts ? 14 : -12) + wx * 0.08 * tst) * sc;
+          var tsy = tree.baseY - (52 - tst * 44 - ts * 8) * sc;
+          var tsa = Math.sin(tst * Math.PI) * 0.7;
+          if (tsa > 0.05) emitAmbDot(tsx, tsy, 1.3 * sc, 1.3 * sc, 0xf4f9ff, tsa);
+        }
+      }
+      /* Subtle warm under-tree glow on snow (low priority 0) + soft breathing star halo */
+      if (removeK === 0) {
+        requestLight(tx, tree.baseY - 4, 86 * sc, 24 * sc, 0xffd27a, appearance === "light" ? 0.05 : 0.12, 0);
+        if (stats.qualityTier < 2) {
+          var starGlowA = 0.34 + 0.16 * Math.sin(animTime * 2.4 + (tree.phase || 0));
+          emitAmbDot(tx + Math.sin(sway) * 76 * sc, tree.baseY - Math.cos(sway) * 76 * sc, 10.5 * sc, 10.5 * sc, 0xffe484, starGlowA, "add");
+        }
+      }
       var list = tree.hungGifts || [];
       for (var h = 0; h < 9; h++) {
         var hsp = node.hung[h];
         if (h < list.length) {
           var item = list[h], pop = item.popT > 0 ? 1 + (item.popT / 0.24) * 0.33 : 1;
           hsp.texture = assets.get("gift." + (item.style % 4));
-          hsp.scale.set(0.54 * pop, 0.54 * pop); hsp.visible = true;
+          hsp.scale.set(0.54 * pop, 0.54 * pop);
+          hsp.rotation = windSway * 2.4 + Math.sin(animTime * 2.2 + (tree.phase || 0) + h * 1.1) * 0.05;
+          hsp.visible = true;
         } else hsp.visible = false;
       }
     });
@@ -595,7 +670,19 @@ function raxCreateSnowTaleScene(opts) {
       var s = getSprite(pools.balls, snowmanLayer, speckTex);
       s.position.set(x, y); s.width = r * 2; s.height = r * 2; s.rotation = rot || 0; s.alpha = 0.95;
     }
-    (snapshot.balls || []).forEach(function (ball) { draw3DBall(ball.x, ball.y, ball.radius, ball.rotation); });
+    (snapshot.balls || []).forEach(function (ball) {
+      draw3DBall(ball.x, ball.y, ball.radius, ball.rotation);
+      /* Tiny snow spray trailing behind fast-rolling grounded snowballs */
+      if (ambientFxGfx && stats.qualityTier < 2 && ball.grounded && Math.abs(ball.vx || 0) > 25) {
+        var bDir = ball.vx > 0 ? -1 : 1;
+        for (var bs = 0; bs < 2; bs++) {
+          var bt = ((animTime * 5.2 + bs * 0.48 + (ball.id || 0) * 0.23) % 1);
+          var bx = ball.x + bDir * (ball.radius * 0.7 + bt * 10);
+          var by = ball.y + ball.radius * 0.65 - Math.sin(bt * Math.PI) * 5.5;
+          emitAmbDot(bx, by, 1.1 + (1 - bt) * 0.8, 1.1 + (1 - bt) * 0.8, 0xf4f9ff, (1 - bt) * 0.72);
+        }
+      }
+    });
     snowmanGfx.clear();
     (snapshot.snowmen || []).forEach(function (man) {
       var radii = man.masses.map(function (m) { return Math.sqrt(m / (Math.PI * 0.7)); });
@@ -619,20 +706,45 @@ function raxCreateSnowTaleScene(opts) {
       var flutter = raxSnowScarfSwing(snowWind(), snowClock(), man.id);
       snowmanGfx.moveTo(man.x + R * 0.3, hy + R * 0.92).lineTo(man.x + R * 0.58, hy + R * 0.92)
         .lineTo(man.x + R * 0.68 + flutter, hy + R * 1.62).lineTo(man.x + R * 0.40 + flutter, hy + R * 1.62).closePath().fill({ color: 0xd1292e });
-      /* Eyes + 5-dot coal smile */
-      snowmanGfx.circle(man.x - R * 0.3, hy - R * 0.22, Math.max(1, R * 0.09)).fill({ color: 0x141414 });
-      snowmanGfx.circle(man.x + R * 0.3, hy - R * 0.22, Math.max(1, R * 0.09)).fill({ color: 0x141414 });
+      /* Eyes (occasional cute blink) + 5-dot coal smile + rosy cheeks near warmth */
+      var blinkP = (animTime + (man.id || 0) * 1.9) % 5.8;
+      var blinking = blinkP > 5.64;
+      if (blinking) {
+        snowmanGfx.moveTo(man.x - R * 0.42, hy - R * 0.22).lineTo(man.x - R * 0.18, hy - R * 0.22)
+          .moveTo(man.x + R * 0.18, hy - R * 0.22).lineTo(man.x + R * 0.42, hy - R * 0.22)
+          .stroke({ width: Math.max(1.0, R * 0.08), color: 0x141414, cap: "round" });
+      } else {
+        snowmanGfx.circle(man.x - R * 0.3, hy - R * 0.22, Math.max(1, R * 0.09)).fill({ color: 0x141414 });
+        snowmanGfx.circle(man.x + R * 0.3, hy - R * 0.22, Math.max(1, R * 0.09)).fill({ color: 0x141414 });
+      }
+      var smWarm = false;
+      var smLamps = snapshot.lamps || [];
+      for (var sli = 0; sli < smLamps.length; sli++) if (Math.abs(smLamps[sli].x - man.x) < 48 && Math.abs(smLamps[sli].y - man.bottomY) < 34) { smWarm = true; break; }
+      if (!smWarm && snapshot.campfire && snapshot.campfire.lit && Math.abs(snapshot.campfire.x - man.x) < 58 && Math.abs(snapshot.campfire.y - man.bottomY) < 34) smWarm = true;
+      if (smWarm) {
+        snowmanGfx.circle(man.x - R * 0.48, hy + R * 0.04, Math.max(1.0, R * 0.13)).fill({ color: 0xff8b94, alpha: 0.34 });
+        snowmanGfx.circle(man.x + R * 0.48, hy + R * 0.04, Math.max(1.0, R * 0.13)).fill({ color: 0xff8b94, alpha: 0.34 });
+      }
+      if (man.wobbleT > 0 && ambientFxGfx && stats.qualityTier < 2) {
+        var wk = Math.min(1, man.wobbleT / 0.45);
+        for (var spk = 0; spk < 4; spk++) {
+          var sxD = man.x + (spk - 1.5) * R * 0.75 + Math.sin(man.wobbleT * 18 + spk * 1.7) * 3;
+          var syD = hy - R * 0.4 + (1 - wk) * 14 + (spk % 2) * 3;
+          emitAmbDot(sxD, syD, 1.3 + (spk % 2) * 0.5, 1.3 + (spk % 2) * 0.5, 0xf4f9ff, wk * 0.85);
+        }
+      }
       for (var sm = 0; sm < 5; sm++) {
         var sa = Math.PI * (0.2 + 0.15 * sm);
         snowmanGfx.circle(man.x + Math.cos(sa) * R * 0.42, hy + Math.sin(sa) * R * 0.42 + R * 0.05, Math.max(0.7, R * 0.05)).fill({ color: 0x1a1a1a });
       }
       /* Carrot nose */
       snowmanGfx.moveTo(man.x + R * 0.02, hy - R * 0.06).lineTo(man.x + R * 0.78, hy + R * 0.04).lineTo(man.x + R * 0.02, hy + R * 0.12).closePath().fill({ color: 0xf58521 });
-      /* Top hat + red ribbon band */
+      /* Top hat + red ribbon band (subtle idle tilt in the breeze) */
       var brimH = Math.max(2.2, R * 0.22), crownH = R * 0.85, bandH = Math.max(1.6, R * 0.18);
-      snowmanGfx.roundRect(man.x - R * 0.775, hy - R * 0.88 - brimH / 2, R * 1.55, brimH, R * 0.08).fill({ color: 0x242424 });
-      snowmanGfx.roundRect(man.x - R * 0.5, hy - R * 1.32 - crownH / 2, R * 1.0, crownH, R * 0.1).fill({ color: 0x242424 });
-      snowmanGfx.rect(man.x - R * 0.51, hy - R * 1.03 - bandH / 2, R * 1.02, bandH).fill({ color: 0xd1292e });
+      var hatShift = Math.sin(animTime * 1.4 + (man.id || 0) * 1.3) * R * 0.045;
+      snowmanGfx.roundRect(man.x - R * 0.775 + hatShift * 0.6, hy - R * 0.88 - brimH / 2, R * 1.55, brimH, R * 0.08).fill({ color: 0x242424 });
+      snowmanGfx.roundRect(man.x - R * 0.5 + hatShift, hy - R * 1.32 - crownH / 2, R * 1.0, crownH, R * 0.1).fill({ color: 0x242424 });
+      snowmanGfx.rect(man.x - R * 0.51 + hatShift, hy - R * 1.03 - bandH / 2, R * 1.02, bandH).fill({ color: 0xd1292e });
     });
   }
   function syncLadders(snapshot) {
@@ -691,21 +803,55 @@ function raxCreateSnowTaleScene(opts) {
         layers.buddies.addChild(rootBox);
         node = buddyNodes[b.id] = { root: rootBox, body: bodyBox, paw: pawSp, tail: tail, para: para, gift: giftSp };
       }
+      var buddyScale = Number.isFinite(b.scale) && b.scale > 0 ? b.scale : 1;
+      var startled = !b.falling && !b.climbing && snapshot.plow && snapshot.plow.region === b.region && Math.abs(snapshot.plow.x - b.x) < 68 * buddyScale;
+      var startleHop = startled ? Math.abs(Math.sin(animTime * 14 + (b.idx || 0))) * 5 * buddyScale : 0;
+      var breath = !b.falling && !b.climbing && !(b.hopY > 1) ? (1 + 0.028 * Math.sin(animTime * 2.6 + (b.idx || 0) * 1.7)) : 1;
       node.root.position.set(b.x, b.y);
-      node.body.position.set(0, -(b.hopY || 0));
+      node.body.position.set(0, -(b.hopY || 0) - startleHop);
       if (b.wallSide !== 0) {
         node.body.rotation = b.wallSide < 0 ? Math.PI / 2 : -Math.PI / 2;
       } else {
         var spinAngle = b.spinT > 0 && b.spinDur > 0 ? (1 - b.spinT / b.spinDur) * Math.PI * 2 : 0;
         node.body.rotation = (b.tilt || 0) + spinAngle;
       }
-      var buddyScale = Number.isFinite(b.scale) && b.scale > 0 ? b.scale : 1;
       node.root.scale.set(buddyScale, buddyScale);
-      node.body.scale.set((b.dir < 0 ? -1 : 1) * (b.scaleX || 1), b.scaleY || 1);
+      node.body.scale.set((b.dir < 0 ? -1 : 1) * (b.scaleX || 1), (b.scaleY || 1) * breath);
       var pawAngle = -(b.pawSwing || 0);
-      if (b.kind === "penguin" && !b.pawSwing) pawAngle = -(0.04 + 0.18 * Math.sin(animTime * Math.PI / 0.28 + b.idx));
+      if (startled) pawAngle = -(0.55 + 0.45 * Math.sin(animTime * 20));
+      else if (b.kind === "penguin" && !b.pawSwing) pawAngle = -(0.04 + 0.18 * Math.sin(animTime * Math.PI / 0.28 + b.idx));
       node.paw.rotation = pawAngle;
       if (node.tail) node.tail.rotation = -(0.03 + 0.25 * Math.sin(animTime * Math.PI / 0.18));
+      /* Winter breath puffs, startled sparkle, and warm glow beside lamps/campfire (purely visual). */
+      if (ambientFxGfx && stats.qualityTier < 2 && !b.falling && !b.climbing && b.wallSide === 0) {
+        var bDir = b.dir < 0 ? -1 : 1;
+        var brPeriod = 3.2 + ((b.idx || 0) % 3) * 0.65;
+        var brPhase = ((animTime + (b.idx || 0) * 1.13) % brPeriod) / brPeriod;
+        if (brPhase < 0.34) {
+          var bt = brPhase / 0.34;
+          var bx0 = b.x + bDir * (10 + bt * 9) * buddyScale;
+          var by0 = b.y - (28 + bt * 7) * buddyScale - (b.hopY || 0) - startleHop;
+          var ba0 = Math.sin(bt * Math.PI) * 0.42;
+          if (ba0 > 0.04) emitAmbDot(bx0, by0, (1.6 + bt * 2.8) * buddyScale, (1.6 + bt * 2.8) * buddyScale, 0xf4f9ff, ba0);
+        }
+        if (startled) {
+          var ey = b.y - 54 * buddyScale - (b.hopY || 0) - startleHop;
+          emitAmbDot(b.x, ey, 2.6 * buddyScale, 2.6 * buddyScale, 0xffe27a, 0.92, "add");
+        }
+        var nearWarm = false, nearFire = false;
+        var lList = snapshot.lamps || [];
+        for (var li = 0; li < lList.length; li++) if (Math.abs(lList[li].x - b.x) < 42 && Math.abs(lList[li].y - b.y) < 30) { nearWarm = true; break; }
+        if (snapshot.campfire && snapshot.campfire.lit && Math.abs(snapshot.campfire.x - b.x) < 52 && Math.abs(snapshot.campfire.y - b.y) < 30) { nearWarm = true; nearFire = true; }
+        if (nearWarm) emitAmbDot(b.x, b.y - 16 * buddyScale, 16 * buddyScale, 20 * buddyScale, 0xffd27a, appearance === "light" ? 0.14 : 0.24, "add");
+        if (nearFire) {
+          /* Cozy floating warm sparkle while warming up beside the lit campfire */
+          var hP = ((animTime + (b.idx || 0) * 1.37) % 3.4) / 3.4;
+          if (hP < 0.45) {
+            var ht = hP / 0.45;
+            emitAmbDot(b.x + Math.sin(ht * 6.28) * 3.5 * buddyScale, b.y - (38 + ht * 14) * buddyScale - (b.hopY || 0), (1.9 + (1 - ht) * 1.1) * buddyScale, (1.9 + (1 - ht) * 1.1) * buddyScale, ht < 0.5 ? 0xffb36b : 0xff7b89, Math.sin(ht * Math.PI) * 0.92, "add");
+          }
+        }
+      }
       node.para.visible = !!b.hasParachute;
       if (b.hasParachute) node.para.rotation = (b.parachuteSway || 0) * 0.55;
       if (b.carriedGift !== null && b.carriedGift !== undefined) {
@@ -740,13 +886,36 @@ function raxCreateSnowTaleScene(opts) {
       cannonGfx.moveTo(m1[0], m1[1]).lineTo(m2[0], m2[1]).lineTo(m3[0], m3[1]).lineTo(m4[0], m4[1]).closePath().fill({ color: 0xfacc47, alpha: alpha });
       if (!cn.fired) {
         var fu = pt(-3, 7); cannonGfx.circle(fu[0], fu[1], (2.4 + Math.sin(cn.age * 35) * 0.6) * pop).fill({ color: 0xffeb6b, alpha: alpha });
+        /* Sparkling fuse flecks before firing */
+        if (stats.qualityTier < 2) {
+          for (var fsp = 0; fsp < 2; fsp++) {
+            var fst = ((animTime * 6.5 + fsp * 0.5) % 1);
+            cannonGfx.circle(fu[0] - dir * fst * 5 + Math.sin(animTime * 28 + fsp * 3) * 1.6, fu[1] - 2 - fst * 8, (0.9 + (1 - fst) * 0.6) * pop)
+              .fill({ color: fsp ? 0xff9b38 : 0xfff5a8, alpha: (1 - fst) * alpha });
+          }
+        }
       }
-      /* Wooden carriage wheel */
-      cannonGfx.circle(ox - dir * pop, oy - 7.5 * pop, 7.5 * pop).fill({ color: 0x70401f, alpha: alpha }).stroke({ width: 1.8, color: 0xfacc47, alpha: alpha });
-      cannonGfx.circle(ox - dir * pop, oy - 7.5 * pop, 2.5 * pop).fill({ color: 0xfacc47, alpha: alpha });
+      /* Wooden carriage wheel + recoil-rotating cross spokes */
+      var wcx = ox - dir * pop, wcy = oy - 7.5 * pop;
+      cannonGfx.circle(wcx, wcy, 7.5 * pop).fill({ color: 0x70401f, alpha: alpha }).stroke({ width: 1.8, color: 0xfacc47, alpha: alpha });
+      var wRot = -dir * (cn.recoil || 0) * 0.14;
+      for (var wsp = 0; wsp < 4; wsp++) {
+        var wa = wRot + wsp * Math.PI / 4;
+        cannonGfx.moveTo(wcx - Math.cos(wa) * 5.8 * pop, wcy - Math.sin(wa) * 5.8 * pop)
+          .lineTo(wcx + Math.cos(wa) * 5.8 * pop, wcy + Math.sin(wa) * 5.8 * pop)
+          .stroke({ width: 1.1, color: 0xb57c42, alpha: 0.72 * alpha });
+      }
+      cannonGfx.circle(wcx, wcy, 2.5 * pop).fill({ color: 0xfacc47, alpha: alpha });
       if (cn.fired) {
         [0.5, 1.05, 1.7].forEach(function (st) {
           var sa = cn.age - st;
+          if (sa >= 0 && sa < 0.16) {
+            /* Crisp orange-white muzzle flash right on shot */
+            var fk = 1 - sa / 0.16;
+            var mf = pt(23.5, 0);
+            cannonGfx.circle(mf[0], mf[1], (5.5 + (1 - fk) * 6.5) * pop).fill({ color: 0xffa838, alpha: fk * 0.72 * alpha });
+            cannonGfx.circle(mf[0], mf[1], 3.8 * fk * pop).fill({ color: 0xfff8cf, alpha: fk * 0.95 * alpha });
+          }
           if (sa > 0 && sa < 0.75) {
             var t = sa / 0.75;
             cannonGfx.circle(ox + dir * (cos * 22 + t * 14) * pop, oy - (11 + sin * 22 + t * 26) * pop, 3.5 + t * 6).fill({ color: 0xf5f5f5, alpha: alpha * 0.55 * (1 - t) });
@@ -756,9 +925,21 @@ function raxCreateSnowTaleScene(opts) {
     });
   }
   function syncGiftsAndPrizes(snapshot) {
-    (snapshot.gifts || []).forEach(function (g) {
+    (snapshot.gifts || []).forEach(function (g, gi) {
       var sp = getSprite(pools.gifts, layers.gifts, assets.get("gift." + ((g.style || 0) % 4)));
-      sp.position.set(g.x, g.y - 5); sp.rotation = g.rot || 0; sp.scale.set(1, 1); sp.alpha = 1 - (g.fading || 0);
+      var wig = 0;
+      if (!(g.fading > 0) && stats.qualityTier < 2) {
+        var gp = (animTime + (g.id || gi) * 1.73) % 6.8;
+        if (gp < 0.42) wig = Math.sin(gp * 32) * 0.14 * (1 - gp / 0.42);
+        if (ambientFxGfx) {
+          var glP = (animTime * 0.65 + (g.id || gi) * 0.37) % 1;
+          if (glP < 0.22) {
+            var ga = Math.sin((glP / 0.22) * Math.PI) * 0.85;
+            emitAmbDot(g.x + 2, g.y - 11, 2.2 + ga * 1.6, 2.2 + ga * 1.6, 0xffe484, ga, "add");
+          }
+        }
+      }
+      sp.position.set(g.x, g.y - 5); sp.rotation = (g.rot || 0) + wig; sp.scale.set(1, 1); sp.alpha = 1 - (g.fading || 0);
     });
     (snapshot.flyingGifts || []).forEach(function (fg) {
       var u = Math.min(1, fg.age / fg.dur), omt = 1 - u;
@@ -802,6 +983,17 @@ function raxCreateSnowTaleScene(opts) {
     var rig = withSanta ? [[12, -2, 0.82, 0x5c361a, false, 0.10], [34, 9, 0.78, 0x7a4822, false, 0.04],
       [84, 4, 0.76, 0x5c361a, false, 0.12], [128, 15, 0.74, 0x945729, true, 0.00]] :
       [[15, 0, 0.82, 0x5c361a, false, 0.08], [78, 13, 0.72, 0x945729, true, 0]];
+    /* Golden fairy-dust stardust trail streaming behind the sleigh runners */
+    if (stats.qualityTier < 2) {
+      for (var st = 0; st < 10; st++) {
+        var sp = ((animTime * 2.2 + st * 0.1) % 1);
+        var tx = X(-134 - sp * 108);
+        var ty = Y(-26 - Math.sin(sp * Math.PI) * 10 + ((st % 3) - 1) * 5 - sp * 6);
+        var tr = (1.3 + (st % 2) * 0.9) * (1 - sp * 0.65) * Math.max(0.65, sc);
+        var ta = (1 - sp) * (0.45 + 0.45 * Math.sin(animTime * 14 + st * 2.1));
+        if (ta > 0.04) sleighGfx.circle(tx, ty, tr).fill({ color: st % 3 ? 0xffe484 : 0xffffff, alpha: ta });
+      }
+    }
     /* Golden reins */
     rig.forEach(function (d) {
       sleighGfx.moveTo(X(-46), Y(12)).quadraticCurveTo(X((d[0] - 46) * 0.5), Y(d[1] - 6), X(d[0] + 28 * d[2]), Y(d[1] + 8 * d[2]));
@@ -922,6 +1114,7 @@ function raxCreateSnowTaleScene(opts) {
   }
   function syncPlow(snapshot) {
     if (!snapshot.plow || !host.surfaces[snapshot.plow.region]) {
+      wasPlowScraping = false;
       plowBox.visible = false;
       if (groundPlowBox) groundPlowBox.visible = false;
       syncPlowExit(snapshot);
@@ -960,15 +1153,55 @@ function raxCreateSnowTaleScene(opts) {
     var lift = Number.isFinite(plow.bladeLift) ? Math.max(0, Math.min(1, plow.bladeLift)) : 0;
     /* SnowFX 5.2：负载下蹲——斗载越重车身（连同轮胎）压得越低，最多 1.6px·scale（轮胎陷进雪里）；Canvas2D 同式。 */
     var squat = Number.isFinite(plow.squat) ? Math.max(0, Math.min(1, plow.squat)) : 0;
-    box.position.set(center, pose.floor + squat * 1.6 * size - lift * 3.2 * size * 0.35);
-    box.alpha = 1;
+    /* Smooth engine chug & entrance/exit fade so the plow glides in and out naturally instead of popping. */
+    var isHeavy = plow.vm === "heavy", isUnloading = plow.vm === "unloading", isExiting = plow.vm === "exiting";
+    var isScraping = plow.vm === "accel" || plow.vm === "plowing" || plow.vm === "heavy";
+    if (isScraping && !wasPlowScraping && typeof opts.onPlow === "function") opts.onPlow();
+    wasPlowScraping = isScraping;
+    var movingK = Math.min(1, Math.abs(Number.isFinite(plow.vx) ? plow.vx : 0) / Math.max(12, 55 * size));
+    var chugAmp = isHeavy ? 0.85 : 0.45;
+    var chugY = movingK > 0.05 ? Math.sin(animTime * (isHeavy ? 28 : 22)) * chugAmp * size * movingK : 0;
+    var unloadShake = isUnloading && Number.isFinite(plow.vmT) && plow.vmT > 0.35 ? Math.sin(animTime * 42) * 0.055 : 0;
+    var enterAlpha = 1;
+    if (plow.vm === "entering" && Number.isFinite(plow.vmT)) {
+      var eu = Math.max(0, Math.min(1, plow.vmT / 0.25));
+      enterAlpha = eu * eu * (3 - 2 * eu);
+    }
+    var distL = center - rect.x, distR = (rect.x + rect.width) - center;
+    var edgeAlpha = 1, diveT = 0, diveDrop = 0, diveTilt = 0, diveScale = 1;
+    if (plow.vm === "entering" || plow.vm === "lowering") {
+      var inDist = dir > 0 ? distL : distR, enterMargin = 18 * size;
+      if (inDist < enterMargin) {
+        var iu = Math.max(0, Math.min(1, (inDist + 10 * size) / (enterMargin + 10 * size)));
+        edgeAlpha = Math.min(edgeAlpha, iu * iu * (3 - 2 * iu));
+      }
+    } else if (isExiting) {
+      var outDist = dir > 0 ? distR : distL;
+      if (!isGroundRoute) {
+        /* Floating card/capsule: stay crisp & solid on the deck, then pitch nose-down into a
+         * playful gravity arc off the ledge with a subtle tuck and late fade (no mid-air ghost). */
+        var leaveDist = Math.max(0, 12 * size - outDist);
+        diveT = Math.min(1, leaveDist / (46 * size));
+        diveDrop = diveT * diveT * 34 * size;
+        diveTilt = dir * diveT * 0.56;
+        diveScale = 1 - 0.24 * diveT * diveT;
+        var fadeT = Math.max(0, (diveT - 0.38) / 0.62);
+        edgeAlpha = 1 - fadeT * fadeT * (3 - 2 * fadeT);
+      } else if (outDist < 20 * size) {
+        var ou = Math.max(0, Math.min(1, (outDist + 24 * size) / (44 * size)));
+        edgeAlpha = Math.min(edgeAlpha, ou * ou * (3 - 2 * ou));
+      }
+    }
+    var plowAlpha = Math.max(0, Math.min(1, Math.min(enterAlpha, edgeAlpha)));
+    box.position.set(center, pose.floor + squat * 1.6 * size - lift * 3.2 * size * 0.35 + chugY + diveDrop);
+    box.alpha = plowAlpha;
     /* Texture shovel faces LEFT natively, so dir=+1 (travel right) needs a horizontal mirror.
      * 换向插值会穿过 0（审查 MINOR：scale.x 瞬时压扁成线）——穿 0 附近钳 12% 幅度，快速翻面不塌缩。 */
     var faceForScale = plowFace.dir;
     if (Math.abs(faceForScale) < 0.12) faceForScale = faceForScale < 0 ? -0.12 : 0.12;
-    box.scale.set(-faceForScale * size, size);
+    box.scale.set(-faceForScale * size * diveScale, size * diveScale);
     /* 铲斗抬升视觉：车身绕后轴微仰（goal 9.2 LIFTING_BLADE）；tilt 仍来自双轮触地姿态。 */
-    box.rotation = pose.tilt - lift * 0.13;
+    box.rotation = pose.tilt - lift * 0.13 + unloadShake + diveTilt;
     var tex = plowTextureFor(plow.style);
     if (sprite.texture !== tex) sprite.texture = tex;
     var isIce = plow.style === "ice";
@@ -978,11 +1211,89 @@ function raxCreateSnowTaleScene(opts) {
     wheels[0].visible = !isIce; wheels[1].visible = !isIce;
     if (!isIce) { wheels[0].rotation = -spin; wheels[1].rotation = -spin; }
     var phase = (animTime % 0.52) / 0.52;
-    plowBeacon.alpha = 0.16 + 0.79 * (phase < 0.5 ? phase * 2 : 2 - phase * 2);
+    var beaconPulse = isExiting
+      ? ((phase < 0.18 || (phase > 0.34 && phase < 0.52)) ? 1 : 0.18)
+      : (0.20 + 0.75 * (phase < 0.5 ? phase * 2 : 2 - phase * 2));
+    plowBeacon.alpha = beaconPulse * plowAlpha;
     plowBeacon.tint = plow.style === "ice" ? 0xadfbff : plow.style === "gingerbread" ? 0xff759e : plow.style === "christmas" ? 0xffdb47 : 0xff7314;
     plowBeacon.visible = !isGroundRoute;
+    /* Warm headlight glow & pulsing roof beacon wash on snow (foreground routes only so lights
+     * never bleed through the solid Composer card when groundPlowBox is hidden behind it). */
+    var beamKeep = isGroundRoute ? 1 : (1 - diveT * 0.85);
+    if (!isGroundRoute) {
+      requestLight(center + faceForScale * 44 * size, pose.floor - 3 + diveDrop, 76 * size, 20 * size, 0xffdf96, (appearance === "light" ? 0.07 : 0.16) * plowAlpha * beamKeep, 0);
+      requestLight(center - faceForScale * 10 * size, pose.floor - 4 + diveDrop, 56 * size, 18 * size, plowBeacon.tint, (appearance === "light" ? 0.05 : 0.14) * beaconPulse * plowAlpha * beamKeep, 0);
+    }
+    /* Record fading compacted tyre tracks behind moving wheeled plow */
+    if (stats.qualityTier < 2 && !isIce && !isExiting && Math.abs(Number.isFinite(plow.vx) ? plow.vx : 0) > 10) {
+      var lastTr = plowTracks.length ? plowTracks[plowTracks.length - 1] : null;
+      if (!lastTr || lastTr.region !== plow.region || Math.abs(center - lastTr.x) >= 12 * size) {
+        if (plowTracks.length >= 24) plowTracks.shift();
+        plowTracks.push({ region: plow.region, x: center, y: pose.floor, age: 0, life: 5.5, size: size });
+      }
+    }
     waveGfx.clear();
-    var wm = Number.isFinite(plow.waveMass) ? plow.waveMass : 0;
+    /* Soft warm headlight cone ahead of the cab (faces LEFT in sprite space). */
+    var beamAlpha = (appearance === "light" ? 0.08 : 0.18) * (0.4 + 0.6 * plowAlpha) * beamKeep;
+    waveGfx.moveTo(-24, -14).lineTo(-74, -25).lineTo(-74, -1).lineTo(-24, -11.5).closePath()
+      .fill({ color: 0xffeeb0, alpha: beamAlpha * 0.55 });
+    waveGfx.moveTo(-24, -13.6).lineTo(-56, -20).lineTo(-56, -5).lineTo(-24, -12).closePath()
+      .fill({ color: 0xfff5cf, alpha: beamAlpha * 0.7 });
+    /* Cute animated exhaust puffs rising from the rear stack (+x side; heavier & denser under heavy load). */
+    var puffCount = isHeavy ? 4 : 3;
+    var puffRate = (isHeavy ? 2.4 : 1.6) + 1.8 * movingK;
+    for (var pf = 0; pf < puffCount; pf++) {
+      var pt = ((animTime * puffRate + pf / puffCount) % 1);
+      var pxP = 7.5 + pt * (10 + 7 * movingK) + Math.sin(animTime * 4 + pf * 2.1) * 1.4;
+      var pyP = -36 - pt * (isHeavy ? 18 : 14);
+      var prP = (isHeavy ? 2.1 : 1.6) + pt * (isHeavy ? 4.2 : 3.4);
+      var paP = (1 - pt) * (1 - pt) * (appearance === "light" ? 0.34 : (isHeavy ? 0.58 : 0.48));
+      if (paP > 0.02) {
+        waveGfx.circle(pxP, pyP, prP).fill({ color: isHeavy ? 0xd9e3ef : 0xeaf1fa, alpha: paP });
+      }
+    }
+    /* Tiny snow dust kicked up behind spinning tyres while moving. */
+    if (!isIce && movingK > 0.25 && stats.qualityTier < 2) {
+      var wDust = [[-14, 0.13], [20, 0.61]];
+      for (var wi = 0; wi < wDust.length; wi++) {
+        var wdt = ((animTime * 3.8 + wDust[wi][1]) % 1);
+        var wdx = wDust[wi][0] + 4 + wdt * 12;
+        var wdy = -1.5 - Math.sin(wdt * Math.PI) * 4.5;
+        var wda = (1 - wdt) * 0.68 * movingK;
+        if (wda > 0.05) waveGfx.circle(wdx, wdy, 1.0 + wdt * 1.2).fill({ color: 0xf4f9ff, alpha: wda });
+      }
+    }
+    /* Playful snow waterfall pouring off the ledge during non-ground unloading + puff on ledge dive. */
+    if (!isGroundRoute && isUnloading) {
+      var uProg = Number.isFinite(plow.vmT) ? Math.max(0, Math.min(1, plow.vmT / 0.62)) : 0;
+      var uFade = 1 - uProg * 0.65;
+      /* Shrinking snow mound sliding down inside the concave C-scoop toward the cutting lip */
+      var resK = Math.max(0, 1 - uProg * 1.15);
+      if (resK > 0.05) {
+        waveGfx.moveTo(-31.2, -3.2)
+          .quadraticCurveTo(-29.2, -3.2 - 12 * resK, -33.6 - 2 * (1 - resK), -2.4 - 11.5 * resK)
+          .quadraticCurveTo(-37.2, -2.0 - 5 * resK, -39.0, -1.6)
+          .lineTo(-31.2, -3.2).closePath()
+          .fill({ color: 0xf4f8fe, alpha: 0.92 * resK });
+      }
+      for (var wf = 0; wf < 5; wf++) {
+        var wt = ((animTime * 4.0 + wf * 0.21) % 1);
+        var wx = -39 - wt * (10 + wf * 2.2) - (wf % 2) * 1.8;
+        var wy = -2 + wt * wt * (22 + (wf % 3) * 6);
+        var wr = (2.1 + (wf % 3) * 0.9) * (1 - wt * 0.35);
+        waveGfx.circle(wx, wy, wr).fill({ color: wf % 2 ? 0xfcfdff : 0xdbe7f6, alpha: (1 - wt * 0.72) * 0.90 * uFade });
+      }
+    }
+    if (!isGroundRoute && diveT > 0.05 && diveT < 0.88) {
+      var pk = (diveT - 0.05) / 0.83;
+      for (var dp = 0; dp < 3; dp++) {
+        var pxD = 12 + dp * 6 + pk * 8;
+        var pyD = -3 - Math.sin(pk * Math.PI) * (4 + dp * 2);
+        var prD = (1.8 + dp * 0.8) * (0.7 + 0.5 * pk);
+        waveGfx.circle(pxD, pyD, prD).fill({ color: 0xf4f9ff, alpha: (1 - pk) * 0.78 });
+      }
+    }
+    var wm = (!isGroundRoute && isExiting) ? 0 : (Number.isFinite(plow.waveMass) ? plow.waveMass : 0);
     /* SnowFX 5.2：MPM 连续雪浪在画面上时程序化楔形让位（两层雪浪叠在一起是一块白幕）；它离开后在 RAX_SNOW_WAVE_HOLD
      * 秒内淡入——补丁尾部轮廓已空时立刻全额顶上，相邻补丁之间的几帧间隔只是淡淡一层（Canvas2D 同口径）。 */
     var sinceWave = animTime - mpmFreshAt, waveFade = sinceWave > 0 ? Math.min(1, sinceWave / RAX_SNOW_WAVE_HOLD) : 0;
@@ -1002,6 +1313,7 @@ function raxCreateSnowTaleScene(opts) {
     var exit = snapshot.plowExit;
     if (!exit) return;
     var t = Math.max(0, Math.min(1, exit.age / exit.life));
+    var ease = t * t * (3 - 2 * t);
     var isGround = exit.routeClass === "ground";
     var box = isGround && groundPlowBox ? groundPlowBox : plowBox;
     var sprite = isGround && groundPlowSprite ? groundPlowSprite : plowSprite;
@@ -1010,12 +1322,11 @@ function raxCreateSnowTaleScene(opts) {
     var dir = exit.dir === -1 ? -1 : 1, size = exit.scale;
     var tex = plowTextureFor(exit.style);
     if (sprite.texture !== tex) sprite.texture = tex;
-    /* Living Snow World（goal 11.8，P1-03）：残影只剩「被控件盖住」退场的短淡出——
-     * 俯冲弧线、旋转、缩放退役（物理侧 life 已收 0.25s）。 */
-    box.position.set(exit.x, exit.y);
+    /* Smooth coasting fade-out instead of abrupt disappearance. */
+    box.position.set(exit.x + dir * 10 * size * (1 - (1 - t) * (1 - t)), exit.y - ease * 1.2 * size);
     box.scale.set(-dir * size, size);
-    box.rotation = 0;
-    box.alpha = Math.max(0, 1 - t);
+    box.rotation = -ease * 0.04;
+    box.alpha = Math.max(0, 1 - ease);
     if (plowBeacon) plowBeacon.visible = false;
   }
   /* 遮挡区（弹窗、气泡等宿主交互控件）内不出短命粒子：雪花在 syncFlakes 里按带 feather 的 signedDist 完全剔除，
@@ -1095,6 +1406,12 @@ function raxCreateSnowTaleScene(opts) {
       }
       meteorGfx.moveTo(m.x - vx * 0.36, m.y - vy * 0.36).lineTo(m.x, m.y).stroke({ width: 4.6, color: 0x94e0ff, alpha: 0.72 * fade, cap: "round" });
       meteorGfx.moveTo(m.x - vx * 0.36, m.y - vy * 0.36).lineTo(m.x, m.y).stroke({ width: 2.0, color: 0xfffadb, alpha: 0.92 * fade, cap: "round" });
+      /* Soft bloom halo + crisp 4-point star flare at meteor head */
+      meteorGfx.circle(m.x, m.y, 8.2 * (0.7 + 0.3 * fade)).fill({ color: 0x94e0ff, alpha: 0.22 * fade });
+      var flR = (8.5 + 2.2 * Math.sin(animTime * 22)) * (0.65 + 0.35 * fade);
+      meteorGfx.moveTo(m.x - flR, m.y).lineTo(m.x + flR, m.y)
+        .moveTo(m.x, m.y - flR).lineTo(m.x, m.y + flR)
+        .stroke({ width: 1.3, color: 0xfffadb, alpha: 0.85 * fade, cap: "round" });
       meteorGfx.circle(m.x, m.y, 4.2).fill({ color: 0xfff5b8, alpha: fade });
     });
     Object.keys(meteorTrack).forEach(function (k) { if (!meteorSeen[k]) delete meteorTrack[k]; });
@@ -1126,6 +1443,19 @@ function raxCreateSnowTaleScene(opts) {
    * readingZones 压低），每帧只改 alpha／位置／宽高（Sprite 变换，零纹理／顶点上传）；
    * 档位 ≥2 隐藏。getStats().grid 的 3×3 统计保留：tests/theme-snow-realism.test.cjs 的
    * 「middle has natural snowfall」按它累计中心格可见雪量，删除会让既有固定种子回归红。 */
+  function syncFootprints() {
+    if (!ambientFxGfx || stats.qualityTier >= 2) return;
+    /* Footprints themselves are already rendered cleanly via raxSnowFootprintList in syncShadows();
+     * only compacted twin tyre tracks behind the moving snowplow are drawn here (avoids double-draw). */
+    var dtTr = renderFrameDt || (1 / 60);
+    for (var t = plowTracks.length - 1; t >= 0; t--) {
+      var tr = plowTracks[t];
+      tr.age += dtTr;
+      if (tr.age >= tr.life) { plowTracks.splice(t, 1); continue; }
+      var ta = (1 - tr.age / tr.life) * (appearance === "light" ? 0.28 : 0.36);
+      emitAmbDot(tr.x, tr.y - 0.8, 5.5 * tr.size, 1.3 * tr.size, 0x7690b2, ta);
+    }
+  }
   function syncAmbient(snapshot) {
     var fogA = 0;
     if (stats.qualityTier < 2 && assets && host && host.viewport) {
@@ -1145,6 +1475,45 @@ function raxCreateSnowTaleScene(opts) {
       }
     } else if (fogSprite) fogSprite.visible = false;
     stats.fog = fogA;
+    /* Subtle slanted wind streaks sweeping across the viewport during moderate gusts, AI wind, or blizzard */
+    if (ambientFxGfx && stats.qualityTier < 2 && host && host.viewport) {
+      var wNow = snowWind(), wvx = wNow && Number.isFinite(wNow.x) ? wNow.x : 0;
+      if (Math.abs(wvx) > 55) {
+        var gustK = Math.min(1, (Math.abs(wvx) - 55) / 110);
+        var gDir = wvx >= 0 ? 1 : -1;
+        var vwW = host.viewport.width || 1280, vhW = host.viewport.height || 745;
+        for (var ws = 0; ws < 6; ws++) {
+          var wt = ((animTime * (1.25 + ws * 0.16) + ws * 0.19) % 1);
+          var sx = gDir > 0 ? (-140 + wt * (vwW + 280)) : (vwW + 140 - wt * (vwW + 280));
+          var sy = vhW * (0.12 + ws * 0.145) + Math.sin(animTime * 1.9 + ws * 1.5) * 14;
+          var len = 76 + (ws % 3) * 28;
+          var wa = Math.sin(wt * Math.PI) * (appearance === "light" ? 0.14 : 0.22) * gustK;
+          if (wa > 0.01) {
+            ambientFxGfx.moveTo(sx, sy).lineTo(sx + gDir * len, sy + 12)
+              .stroke({ width: 1.35, color: appearance === "light" ? 0x6f8db0 : 0xf2f8ff, alpha: wa, cap: "round" });
+          }
+        }
+        /* Spindrift: tiny blowing snow wisps skimming downwind off thick snowbank crests */
+        var pList = snapshot.piles || [], spun = 0;
+        for (var pi = 0; pi < pList.length && spun < 8; pi++) {
+          var pl = pList[pi];
+          if (!pl || !pl.heights || !pl.baseProfile || !pl.heights.length) continue;
+          var pLen = pl.heights.length, stepB = Math.max(1, Math.floor(pLen / 8));
+          for (var bi = stepB >> 1; bi < pLen && spun < 8; bi += stepB) {
+            var bh = pl.heights[bi] || 0;
+            if (bh < 12) continue;
+            var pt = ((animTime * (1.8 + (spun % 3) * 0.35) + spun * 0.31) % 1);
+            var px0 = pl.x0 + (bi + 0.5) * (pl.binWidth || 4) + gDir * pt * 26;
+            var py0 = (pl.baseProfile[bi] || pl.baseY) - bh - 1.5 - Math.sin(pt * Math.PI) * 5.5;
+            var pa = Math.sin(pt * Math.PI) * (appearance === "light" ? 0.32 : 0.48) * gustK;
+            if (pa > 0.04) {
+              emitAmbDot(px0, py0, 2.2 + pt * 2.8, 0.9 + pt * 0.4, 0xf4f9ff, pa);
+              spun++;
+            }
+          }
+        }
+      }
+    }
   }
   /* SnowFX 4.1 · F15-a：新装饰（冰棱／路灯／可点灭篝火）的 GPU 同步。全部走缓存贴图的 Sprite 池
    * （零逐帧纹理生成；几何不变时只有变换写回）；暖光经统一光源池 requestLight，优先级 1——低于
@@ -1168,6 +1537,7 @@ function raxCreateSnowTaleScene(opts) {
       var sp = getSprite(pools.decor, layers.trees, lampTex, 0.5, 62 / 64);
       if (moved) sp.position.set(lamp.x, lamp.y);
       requestLight(lamp.x, lamp.y - 56, 90, 74, 0xffd27a, 0.16, 1);   /* 路灯暖光（低于雪橇光晕的优先级 2） */
+      requestLight(lamp.x, lamp.y - 2, 118, 28, 0xffd284, appearance === "light" ? 0.07 : 0.18, 0);   /* 雪面暖光倒影（优先级 0 不挤掉主光） */
     }
     for (i = 0; i < icicles.length; i++) {
       var ic = icicles[i], tex = icicleNeedleTex[(ic.k || 0) % 3] || icicleStripTex;
@@ -1176,6 +1546,28 @@ function raxCreateSnowTaleScene(opts) {
       /* 冰棱的宽高每帧都写：getSprite 复位 scale，而宽高在 Pixi 里就是 scale——放进 moved 门控会让没变的帧
        * 弹回贴图原尺寸（18×22），雪高缓变跨整数时整排一闪一闪。池至多几枚，代价可忽略。 */
       isp.position.set(ic.x, ic.y); isp.width = 10; isp.height = Math.max(2, ic.len);
+      /* Occasional cold crystal glint at icicle tip + slow melting water drip on longer icicles */
+      if (ambientFxGfx && stats.qualityTier < 2) {
+        var iLen = Math.max(2, ic.len);
+        var gp = ((animTime * 0.45 + i * 0.37) % 1);
+        if (gp < 0.16) {
+          var ga = Math.sin((gp / 0.16) * Math.PI) * 0.85;
+          emitAmbDot(ic.x, ic.y + iLen, 2.0, 2.0, 0xeef8ff, ga, "add");
+        }
+        if (iLen >= 12) {
+          var dp = ((animTime * 0.21 + i * 0.43) % 1);
+          if (dp < 0.28) {
+            var grow = dp / 0.28;
+            emitAmbDot(ic.x, ic.y + iLen + grow * 0.8, 0.7 + grow * 0.9, 0.7 + grow * 0.9, 0xdff2ff, 0.55 + grow * 0.35);
+          } else if (dp < 0.82) {
+            var ft = (dp - 0.28) / 0.54;
+            emitAmbDot(ic.x, ic.y + iLen + ft * ft * 34, 1.0, 1.8, 0xdff2ff, (1 - ft * 0.5) * 0.82);
+          } else {
+            var spT = (dp - 0.82) / 0.18;
+            emitAmbDot(ic.x, ic.y + iLen + 34, 1.0 + spT * 3.0, 1.0 + spT * 3.0, 0xeef8ff, (1 - spT) * 0.45, "add");
+          }
+        }
+      }
     }
     var campfireCount = 0;
     if (cf && fireTex && Number.isFinite(cf.x) && Number.isFinite(cf.y)) {
@@ -1186,6 +1578,27 @@ function raxCreateSnowTaleScene(opts) {
         var clock = Number.isFinite(snapshot.clock) ? snapshot.clock : 0;
         var fl = raxSnowFireFlicker(clock);
         requestLight(cf.x, cf.y - 10, 120 * fl, 84 * fl, 0xff9a4a, 0.20 + 0.10 * (fl - 0.78) / 0.22, 1);   /* 缓慢明暗的暖光 */
+        requestLight(cf.x, cf.y + 1, 146 * fl, 34 * fl, 0xffa452, (appearance === "light" ? 0.08 : 0.22) * fl, 0);   /* 雪地暖橙反光 */
+        /* Animated flickering flame tongues & drifting warm embers */
+        if (ambientFxGfx && stats.qualityTier < 2) {
+          var sway = Math.sin(animTime * 7.2) * 1.4;
+          var fh = 7.5 + 3.2 * (fl - 0.78) / 0.22;
+          ambientFxGfx.moveTo(cf.x - 5.2, cf.y - 4.2)
+            .quadraticCurveTo(cf.x - 4.4, cf.y - 4.2 - fh * 0.65, cf.x + sway * 0.6, cf.y - 4.2 - fh)
+            .quadraticCurveTo(cf.x + 4.4, cf.y - 4.2 - fh * 0.65, cf.x + 5.2, cf.y - 4.2).closePath()
+            .fill({ color: 0xff6a1a, alpha: 0.90 });
+          ambientFxGfx.moveTo(cf.x - 3.3, cf.y - 4.0)
+            .quadraticCurveTo(cf.x - 2.6, cf.y - 4.0 - fh * 0.50, cf.x + sway, cf.y - 4.0 - fh * 0.78)
+            .quadraticCurveTo(cf.x + 2.6, cf.y - 4.0 - fh * 0.50, cf.x + 3.3, cf.y - 4.0).closePath()
+            .fill({ color: 0xffb338, alpha: 0.94 });
+          ambientFxGfx.ellipse(cf.x + sway * 0.35, cf.y - 6.6, 2.0, 2.9).fill({ color: 0xfff0a0, alpha: 0.92 });
+          for (var em = 0; em < 4; em++) {
+            var et = ((animTime * 0.85 + em * 0.26) % 1);
+            var ex = cf.x + Math.sin(animTime * 3.8 + em * 2.1) * (3.5 + et * 4.5);
+            var ey = cf.y - 10 - et * 26;
+            emitAmbDot(ex, ey, 1.6 + (1 - et) * 1.0, 1.6 + (1 - et) * 1.0, em % 2 ? 0xffd166 : 0xff7b2e, (1 - et) * 0.92, "add");
+          }
+        }
         for (var s = 0; s < 3; s++) {
           var puff = raxSnowCampfireSmoke(cf, clock, s);
           if (!puff || !dotTex || !(puff.alpha > 0.01)) continue;
@@ -1297,6 +1710,7 @@ function raxCreateSnowTaleScene(opts) {
       /* SnowFX 5.2 R2：二维密度场雪浪的绘制节点（预分配网格＋局部密度纹理；着色器预编译不过时退回上面的
        * mpmGfx 画等密度轮廓）。紧跟 mpmGfx 加入——两者不同帧出画，次序无关紧要。 */
       waveMesh = typeof raxSnowCreateWaveMesh === "function" ? raxSnowCreateWaveMesh({ Pixi: Pixi, parent: layers.fx, gfx: mpmGfx, appearance: appearance, gl: liveGl, dpr: renderDpr }) : null;
+      ambientFxGfx = new Pixi.Graphics(); layers.fx.addChild(ambientFxGfx);
       plowBox = new Pixi.Container(); plowBox.visible = false;
       plowSprite = new Pixi.Sprite(assets.get("plow.classic")); plowSprite.anchor.set(44 / 88, 42 / 44); plowBox.addChild(plowSprite);
       plowWheels = [-14, 20].map(function (wx) {
@@ -1352,9 +1766,11 @@ function raxCreateSnowTaleScene(opts) {
       if (pileMesh && typeof pileMesh.setTime === "function") pileMesh.setTime(snowClock());
       /* SnowFX 5.2 R2：丘层材质里的风纹只靠 uTime／uWind 两个 uniform 慢移（静态雪面仍零上传）。 */
       if (duneLayers && typeof duneLayers.setTime === "function") { var wNow = snowWind(); duneLayers.setTime(snowClock(), wNow && Number.isFinite(wNow.x) ? wNow.x : 0); }
+      if (ambientFxGfx) ambientFxGfx.clear();
       syncPiles(snap);
       syncSurfaceFx(snap);
       syncFlakes(snap);
+      syncFootprints(snap);
       syncLadders(snap);
       syncShadows(snap);
       syncTrees(snap);
@@ -1481,7 +1897,7 @@ function raxCreateSnowTaleScene(opts) {
       if (nextHost) { host = nextHost; appearance = nextHost.appearance || appearance; }
       var nextViewport = host ? host.viewport : null;
       var viewportChanged = JSON.stringify(prevViewport) !== JSON.stringify(nextViewport);
-      if (viewportChanged || prevAppearance !== appearance) lastPileSigs = [];
+      if (viewportChanged || prevAppearance !== appearance) { lastPileSigs = []; plowTracks = []; }
       /* SnowFX 5.2 R2：外观／视口变了，丘层与雪浪节点同样整体失效（下一帧全量重画）。 */
       if (duneLayers && (viewportChanged || prevAppearance !== appearance) && typeof duneLayers.invalidate === "function") duneLayers.invalidate();
       if (waveMesh && prevAppearance !== appearance && typeof waveMesh.setAppearance === "function") waveMesh.setAppearance(appearance);
@@ -1493,14 +1909,14 @@ function raxCreateSnowTaleScene(opts) {
         renderDpr = Math.min(2, size.dpr);
         limitSnowPixels(size.width, size.height);
       }
-      lastPileSigs = [];
+      lastPileSigs = []; plowTracks = [];
       if (duneLayers && typeof duneLayers.invalidate === "function") duneLayers.invalidate();
       if (waveMesh && typeof waveMesh.setDpr === "function") waveMesh.setDpr(renderDpr);
     },
     onContextRestored: function () {
       /* Every GL buffer of the pile meshes is gone with the context: re-assign their data (a Buffer
        * "change" reallocates) and forget the topology versions so the next sync re-uploads everything. */
-      lastPileSigs = [];
+      lastPileSigs = []; plowTracks = [];
       if (pileMesh && typeof pileMesh.invalidate === "function") pileMesh.invalidate();
       if (flakeBatch && typeof flakeBatch.invalidate === "function") flakeBatch.invalidate();
       if (duneLayers && typeof duneLayers.invalidate === "function") duneLayers.invalidate();
@@ -1520,7 +1936,7 @@ function raxCreateSnowTaleScene(opts) {
       if (duneLayers) { try { duneLayers.destroy(); } catch (e) { } duneLayers = null; }
       if (waveMesh) { try { waveMesh.destroy(); } catch (e) { } waveMesh = null; }
       duneBack = null; duneFront = null; surfaceFx = null; rutGfx = null; avalancheGfx = null; corniceGfx = null; mpmDrawn = false;
-      mpmGfx = null;
+      mpmGfx = null; ambientFxGfx = null; plowTracks = []; wasPlowScraping = false;
       if (root) { try { root.destroy({ children: true }); } catch (e) { } root = null; }
       if (actorRoot) { try { actorRoot.destroy({ children: true }); } catch (e) { } actorRoot = null; }
       if (assets) { assets.destroy(); assets = null; }

@@ -472,7 +472,8 @@ test("S5/R01 兼容后端：Canvas2D 雪面顶线与 GPU 取同一个显示轮�
        最后一级一直到雪底）。压实层用整段一个多边形的实色分级，不再每几列建一个竖向渐变（第三轮审查：334 列的雪面
        一帧 79 个渐变、365 次填充）；旧版更是从本段最高点拉到最低底的整段渐变，100px 的丘会拉成一张白幕。 */
     const rgb = (c) => "rgb(" + c.map((v) => Math.round(v * 255)).join(",") + ")";
-    const mix = (t) => "rgb(" + pal.mid.map((v, i) => Math.round((v + (pal.bot[i] - v) * t) * 255)).join(",") + ")";
+    const midR = pal.mid.map((v) => Math.round(v * 255)), botR = pal.bot.map((v) => Math.round(v * 255));
+    const mix = (t) => "rgb(" + midR.map((v, i) => Math.round(v + (botR[i] - v) * t)).join(",") + ")";
     assert.equal(rec.grads.length, 0, "分层不再用渐变");
     assert.equal(rec.fills[0].style, rgb(pal.top), "主体带整段填顶部新雪色");
     assert.ok(rec.fills.some((f) => f !== rec.fills[0] && f.style === rgb(pal.mid)), "有松散层的叠加带");
