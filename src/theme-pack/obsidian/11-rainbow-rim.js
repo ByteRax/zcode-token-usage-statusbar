@@ -196,13 +196,13 @@ function zuObsidianCreateRimController(opts) {
       grad.addColorStop(pos, stops[i]);
     }
     grad.addColorStop(1, "rgba(0,0,0,0)");
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = 2.0;
     ctx.strokeStyle = grad;
     ctx.stroke();
 
     /* Subtle outer halo along the same edge */
-    ctx.globalAlpha = alpha * 0.35;
-    ctx.lineWidth = 4.2;
+    ctx.globalAlpha = alpha * 0.45;
+    ctx.lineWidth = 4.8;
     ctx.stroke();
     ctx.restore();
     frames++;

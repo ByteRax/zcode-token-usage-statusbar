@@ -199,8 +199,8 @@ function zuObsidianCreateHorizonGlow(opts) {
     var busyBoost = aiPhase === "generating" || aiPhase === "tool" ? 1.55 : (aiPhase === "thinking" ? 1.28 : 1.0);
     var speedMul = busyBoost + Math.min(0.6, (aiSpeed || 0) / 300);
     timeSec += Math.min(0.08, Math.max(0, dt || 0.016)) * (isHome ? 1.0 : 0.72) * speedMul;
-    var baseStr = (isHome ? 0.64 : 0.26) * ambient * (aiPhase === "idle" ? 1.0 : 1.24);
-    var reach = isHome ? 0.46 : 0.26;
+    var baseStr = (isHome ? 0.78 : 0.38) * ambient * (aiPhase === "idle" ? 1.0 : 1.22);
+    var reach = isHome ? 0.48 : 0.30;
     var cols = paletteColors();
     if (!cols.dark) baseStr *= 0.76;
 
