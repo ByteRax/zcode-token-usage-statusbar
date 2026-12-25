@@ -148,7 +148,7 @@ function zuObsidianBuildPaletteCss(paletteId, settings) {
     lines.push("  --color-panel:" + (translucent ? zuObsidianAlphaColor(pal.panel, pal.dark ? 0.90 : 0.94) : pal.panel) + ";");
     lines.push("  --color-card:" + (translucent ? zuObsidianAlphaColor(pal.card, pal.dark ? 0.88 : 0.95) : pal.card) + ";");
     lines.push("  --color-card-border:" + pal.border + ";");
-    lines.push("  --color-popover:" + zuObsidianAlphaColor(pal.popover, pal.dark ? 0.94 : 0.97) + ";");
+    lines.push("  --color-popover:" + zuObsidianAlphaColor(pal.popover, pal.dark ? 0.98 : 0.99) + ";");
     lines.push("  --color-popover-header:" + pal.header + ";");
     lines.push("  --color-popover-border:" + pal.border + ";");
     lines.push("  --color-input:" + (translucent ? zuObsidianAlphaColor(pal.input, pal.dark ? 0.78 : 0.92) : pal.input) + ";");
@@ -181,6 +181,7 @@ function zuObsidianBuildPaletteCss(paletteId, settings) {
     lines.push(rootSel + " [data-v4-user-input-bubble]{box-shadow:" + (pal.dark
       ? "inset 0 1px 0 rgba(255,255,255,0.07),0 4px 16px -8px rgba(0,0,0,0.55)"
       : "inset 0 1px 0 rgba(255,255,255,0.9),0 4px 14px -8px rgba(15,23,42,0.12)") + ";border:1px solid " + pal.border + ";}");
+    lines.push(rootSel + ' [role="dialog"],' + rootSel + ' [role="menu"],' + rootSel + ' [role="listbox"],' + rootSel + " .zu-settings," + rootSel + " .zu-theme-cfg{background-color:" + zuObsidianAlphaColor(pal.popover, pal.dark ? 0.98 : 0.99) + ";backdrop-filter:blur(18px) saturate(125%);-webkit-backdrop-filter:blur(18px) saturate(125%);}");
     lines.push(rootSel + " [data-composer-layout]{backdrop-filter:blur(16px) saturate(135%);-webkit-backdrop-filter:blur(16px) saturate(135%);}");
   }
 
