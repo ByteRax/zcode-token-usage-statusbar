@@ -375,12 +375,12 @@ function assemblePackage(pkgId, version) {
 }
 
 function loadFrostRinkInVm(dom) {
-  const schemaSrc = assemblePackage("frostrink.schema", "1.0.2");
+  const schemaSrc = assemblePackage("frostrink.schema", "1.0.3");
   const packSrc = assemblePackage("frostrink", "1.1.3");
 
   const schemaSb = {};
   vm.createContext(schemaSb);
-  const schemaFactory = vm.runInNewContext(schemaSrc, schemaSb, { filename: "frostrink.schema@1.0.2.js" });
+  const schemaFactory = vm.runInNewContext(schemaSrc, schemaSb, { filename: "frostrink.schema@1.0.3.js" });
   assert.equal(typeof schemaFactory, "function");
   assert.deepEqual(Object.getOwnPropertyNames(schemaSb), [], "schema package must have zero global leaks");
   const schemaExports = {};
@@ -407,7 +407,7 @@ function loadFrostRinkInVm(dom) {
   assert.equal(typeof packFactory, "function");
   const packExports = {};
   packFactory((dep) => {
-    if (dep === "frostrink.schema@1.0.2") return schemaExports;
+    if (dep === "frostrink.schema@1.0.3") return schemaExports;
     throw new Error("unknown dependency: " + dep);
   }, packExports);
 
@@ -464,7 +464,7 @@ test("frostrink.schema passes theme-contract validateSchemaAsset", () => {
   assert.equal(plain.schema, 1);
   assert.deepEqual(plain.stats.metrics, ["freezeCount", "goalsScored", "thawCount"]);
   assert.equal(plain.fields.scene.type, "enum");
-  assert.deepEqual(plain.fields.scene.values, ["hockey", "fishing", "kite", "skating", "random"]);
+  assert.deepEqual(plain.fields.scene.values, ["hockey", "fishing", "kite", "skating", "curling", "penguins", "random"]);
   assert.equal(plain.fields.onlyWhenEmpty.type, "boolean");
 });
 
@@ -1059,4 +1059,70 @@ test("frostrink composer reader applies the same exemption: tagged ancestors wit
   assert.equal(run({ inert: "" }, true), null, "inert：不豁免");
   assert.equal(run({ inert: "", "aria-hidden": "true", "data-aria-hidden": "true" }, true), null, "inert 即使同时带 hideOthers 标记也不豁免");
   assert.equal(run(TAGGED_BY_HIDE_OTHERS, true, true), null, "被豁免的命中之外还有更远的 inert：仍判隐藏");
+});
+
+test("frostrink fun upgrades: curling/penguins scenes, pixelScale=1/2, hover peephole, random wipe, reseed, and zero-leak dispose", () => {
+  const dom = makeFakeDom();
+  const layerEl = dom.doc.createElement("div");
+  layerEl.setAttribute("data-zu-theme-instance", INSTANCE_ID);
+  dom.doc.body.appendChild(layerEl);
+
+  const { pkg } = loadFrostRinkInVm(dom);
+  const posted = [];
+  const inst = pkg.activate(makeBoot(posted));
+
+  // Mount directly with curling + pixelScale=1
+  assert.equal(inst.handle(msg("hello", { hostApi: 1 })), true);
+  assert.equal(inst.handle(msg("mount", {
+    mode: "live", generation: 1, layer: INSTANCE_ID,
+    settings: { scene: "curling", idleSeconds: 10, frostOpacity: 0.65, blurPx: 5, onlyWhenEmpty: true, pixelScale: 1, frostCracks: true },
+    runtime: { quality: "adaptive" }, env: { busy: false, mobile: false, panelOpen: false }
+  })), true);
+  assert.equal(dom.win.__raxThemeDiag().scene, "curling");
+
+  // Trigger freeze and step through prelude + curling shots + collisions
+  assert.ok(fireIdleTimers(dom, 10) >= 1);
+  for (let i = 0; i < 150; i++) dom.stepRaf(40);
+  assert.equal(dom.win.__raxThemeDiag().animPhase, "frozen");
+  for (let i = 0; i < 80; i++) dom.stepRaf(40);
+
+  // Hover peephole: pointerenter + pointermove + pointerleave must not leak or throw
+  dom.composer.dispatchEvent({ type: "pointerenter", clientX: 220, clientY: 540, target: dom.composer });
+  dom.composer.dispatchEvent({ type: "pointermove", clientX: 260, clientY: 545, target: dom.composer });
+  dom.stepRaf(32);
+  dom.composer.dispatchEvent({ type: "pointerleave", target: dom.composer });
+
+  // Switch to penguins + pixelScale=2
+  assert.equal(inst.handle(msg("settings", {
+    settings: { scene: "penguins", idleSeconds: 10, frostOpacity: 0.8, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true },
+    runtime: { quality: "adaptive" }
+  })), true);
+  assert.equal(dom.win.__raxThemeDiag().scene, "penguins");
+  for (let i = 0; i < 60; i++) dom.stepRaf(40);
+
+  // Switch to random and verify statsView seeds totalGoals cleanly
+  assert.equal(inst.handle(msg("statsView", { stats: { today: { freezeCount: 1, goalsScored: 4, thawCount: 0 }, total: { freezeCount: 3, goalsScored: 9, thawCount: 1 } } })), true);
+  assert.equal(inst.handle(msg("settings", {
+    settings: { scene: "random", idleSeconds: 10, frostOpacity: 0.8, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true },
+    runtime: { quality: "adaptive" }
+  })), true);
+  for (let i = 0; i < 20; i++) dom.stepRaf(40);
+
+  // Verify settings UI renders curling, penguins, and pixelScale control
+  const slot = dom.doc.createElement("div");
+  slot.setAttribute("data-zu-theme-slot", INSTANCE_ID);
+  dom.doc.body.appendChild(slot);
+  assert.equal(inst.handle(msg("ui", {
+    open: true, slot: INSTANCE_ID,
+    settings: { scene: "curling", idleSeconds: 10, frostOpacity: 0.8, blurPx: 4, onlyWhenEmpty: true, pixelScale: 1, frostCracks: true },
+    runtime: { quality: "adaptive" },
+    stats: { today: { freezeCount: 1, goalsScored: 0, thawCount: 0 }, total: { freezeCount: 1, goalsScored: 0, thawCount: 0 } }
+  })), true);
+  assert.ok(slot.innerHTML.includes('value="curling"'), "UI includes curling radio");
+  assert.ok(slot.innerHTML.includes('value="penguins"'), "UI includes penguins radio");
+  assert.ok(slot.innerHTML.includes('data-theme-field="pixelScale"'), "UI exposes pixelScale selector");
+
+  inst.dispose();
+  const after = dom.win.__raxThemeDiag();
+  assert.equal(after.tickers + after.listeners + after.canvases, 0, "zero leaks after dispose with pointermove");
 });

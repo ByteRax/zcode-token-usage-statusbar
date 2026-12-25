@@ -6,9 +6,10 @@
  *   - Exact pair lift/bow & hand-in-hand orbit + circler wave + circle finale
  *   - Exact two-tone striped knit scarves (iJe r4) + breath puffs ($Fe)
  *   - Exact quantized twin-blade pixel-grid skate tracks (Sna)! */
-function zuFrostRinkCreateSkatingScene() {
+function zuFrostRinkCreateSkatingScene(opts) {
   var V = zuFrVoxel, U = V.U, mu = V.mu, nu = V.nu, lerp = V.lerp, clamp = V.clamp, dV = V.dV;
-  var w = 640, h = 104, t = 4.2, seed = 20261215, CYCLE = 26.5, hV = Math.PI * 2;
+  var w = 640, h = 104, seed = opts && Number.isFinite(opts.seed) ? (opts.seed >>> 0) : 20261215, CYCLE = 26.5, hV = Math.PI * 2;
+  var t = opts && Number.isFinite(opts.seed) ? (3.2 + V.AU(V.BU(seed, 77))() * 10) : 4.2;
   var layout = null;
 
   var eFe = [mu(".S.", ".B.", ".B.", ".S."), mu(".K.", "KKK", "KLK", ".K."), mu(".P.", "PPP", "PPP", "...")];
@@ -158,7 +159,7 @@ function zuFrostRinkCreateSkatingScene() {
   function render(ctx, dark, dpr, opts2) {
     if (!layout) setup(w, h, opts2 && opts2.borderRadius);
     var L = layout, bounds = L.bounds, cg = bounds.Cg, Lo = L.Lo, pal = V.SV[dark ? "dark" : "light"];
-    var entities = [], ribbons = [], particles = [], tracks = [];
+    var entities = [], ribbons = [], particles = [], tracks = [], glows = [];
 
     for (var i = 0; i < L.PNb.length; i++) {
       var sk = L.PNb[i], kin = sampleKin(L, sk, t), lean = clamp(-kin.Kkd * 0.003 / Lo, -0.36, 0.36);
@@ -236,8 +237,16 @@ function zuFrostRinkCreateSkatingScene() {
         }
       }
 
-      /* Twirler jump snow burst & spin spray */
+      /* Twirler jump snow burst & sparkling spin aura */
       if (sk.role === "twirler") {
+        if (t >= 11.2 && t <= 14.3) {
+          var auraR = 11 * cg;
+          glows.push({ pos: { x: kin.x, y: kin.y, z: 0 }, Nja: 18 * cg, color: dark ? "rgba(150,226,255,0.48)" : "rgba(255,255,255,0.58)", opacity: 0.72, space: "ice" });
+          for (var spk = 0; spk < 4; spk++) {
+            var sa = t * 6.5 + spk * (Math.PI * 0.5);
+            particles.push({ pos: { x: kin.x + Math.cos(sa) * auraR, y: kin.y + Math.sin(sa) * auraR * 0.5, z: (3 + spk * 3 + Math.sin(t * 9 + spk) * 2) * cg }, bt: spk % 2 === 0 ? 1.8 : 1.2, color: spk % 2 === 0 ? "#ffe2a6" : "#b8e6ff", opacity: 0.85, shape: "pixel", layer: "actor" });
+          }
+        }
         V.IU({ Pt: t, JJ: 13.45, eM: 0.85, count: 16, seed: V.BU(seed, 71), emit: function (idx, age, u, rng) {
           var ang = (idx / 16) * hV + rng() * 0.2, rr = (3 + 13 * V.easeOut(u)) * Lo;
           particles.push({ pos: { x: kin.x + Math.cos(ang) * rr, y: kin.y + Math.sin(ang) * rr, z: (0.6 + Math.sin(u * Math.PI) * 2.4) * Lo }, bt: (idx % 3 === 0 ? 1.6 : 1.1) * Math.max(0.8, Lo / 1.4), color: idx % 2 === 0 ? pal.fF : pal.hKb, opacity: (1 - u) * (idx % 3 === 0 ? 1 : 0.85), shape: "pixel", layer: "actor" });
@@ -245,7 +254,22 @@ function zuFrostRinkCreateSkatingScene() {
       }
     }
 
-    V.drawFrame(ctx, { entities: entities, ribbons: ribbons, particles: particles, tracks: tracks }, w, h, dark, dpr || 2, opts2);
+    /* Subtle center stage medallion ring + gentle drifting snowflakes */
+    function iceUnderlay(uCtx, isDark) {
+      if (typeof uCtx.ellipse !== "function" || typeof uCtx.stroke !== "function") return;
+      var sc = V.SU({ x: L.cx, y: L.cy, z: 0 });
+      uCtx.strokeStyle = isDark ? "rgba(176,226,252,0.16)" : "rgba(62,130,184,0.16)";
+      uCtx.lineWidth = 1.25;
+      uCtx.beginPath(); uCtx.ellipse(Math.round(sc.x), Math.round(sc.y), 24, 15, 0, 0, Math.PI * 2); uCtx.stroke();
+      uCtx.beginPath(); uCtx.ellipse(Math.round(sc.x), Math.round(sc.y), 8, 5, 0, 0, Math.PI * 2); uCtx.stroke();
+    }
+    var sfRng = V.AU(V.BU(seed, 412));
+    for (var sf = 0; sf < 10; sf++) {
+      var sfx = ((sfRng() * w + (sf % 2 === 0 ? 1 : -1) * (8 + sf % 3 * 4) * t) % w + w) % w;
+      var sfy = ((sfRng() * h + (10 + sf % 3 * 3) * t) % (h + 24)) - 12;
+      particles.push({ pos: { x: sfx, y: Math.max(12, sfy) / V.TV.Cu, z: Math.max(1, 10 - sf % 4 * 2) }, bt: sf % 3 === 0 ? 1.6 : 1.1, color: pal.fF, opacity: 0.48, shape: "pixel", layer: "sky" });
+    }
+    V.drawFrame(ctx, { entities: entities, ribbons: ribbons, particles: particles, tracks: tracks, glows: glows, iceUnderlay: iceUnderlay }, w, h, dark, dpr || 2, opts2);
   }
 
   return { hiDpi: true, setup: setup, step: step, render: render, actorCount: function () { return layout ? layout.PNb.length : 4; } };

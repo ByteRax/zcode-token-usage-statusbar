@@ -27,12 +27,24 @@ function zuFrostRinkCreateInstance(boot) {
   /* 3.0 场景状态连续性（U04）：场景引擎每建一次记一笔、场景进度按秒累计，都进诊断——设置变化时「状态可恢复」
      （同场景不重建、进度不归零）靠这两项对账，换场景才重建并从头计时。 */
   var sceneBuilds = 0;
-  var rafId = null, idleTimer = null, pollTimer = null, lastTs = 0, framesDrawn = 0, sceneElapsed = 0;
+  var rafId = null, idleTimer = null, pollTimer = null, lastTs = 0, framesDrawn = 0, sceneElapsed = 0, ambientClock = 0;
   var frozen = false, thawing = false, freezeProgress = 0, thawProgress = 0, thawOrigin = null;
+  var wipeActive = false, wipeProgress = 0, wipeSwapped = false;
+  var currentSeed = 20261221, totalGoals = 0, hoverPt = null, freezeCycles = 0;
   var lastActivityAt = 0, lastReason = null, lastAppearance = "dark", lastReduceMotion = false;
   var boundDock = null, lastBlurredTarget = null, docVisBound = false, winBlurBound = false;
   var lastCompRect = null, lastBorderRadius = 24, lastCornerExp = 2, ro = null, mo = null;
-  var FREEZE_MS = 5500, THAW_MS = 800;
+  var FREEZE_MS = 5500, THAW_MS = 800, WIPE_MS = 700;
+
+  function freshSeed() { return (Math.floor(Math.random() * 2147483000) + 1) >>> 0; }
+  function nightAuroraLevel() {
+    if (lastReduceMotion) return 0;
+    try {
+      var hr = new Date().getHours();
+      if (hr >= 22 || hr < 5) return lastAppearance === "dark" ? 1 : 0.35;
+    } catch (e) { }
+    return 0;
+  }
 
   function nowMs() {
     try { return typeof performance === "object" && performance && typeof performance.now === "function" ? performance.now() : Date.now(); }
@@ -69,7 +81,7 @@ function zuFrostRinkCreateInstance(boot) {
     return /^[0-9a-f]{32}$/.test(String(ref)) ? document.querySelector("[" + attr + '="' + ref + '"]') : null;
   }
 
-  var RANDOM_SCENES = ["hockey", "fishing", "kite", "skating"];
+  var RANDOM_SCENES = ["hockey", "fishing", "kite", "skating", "curling", "penguins"];
 
   function pickSceneKey(avoid) {
     if (RANDOM_SCENES.indexOf(settings.scene) >= 0) return settings.scene;
@@ -78,10 +90,18 @@ function zuFrostRinkCreateInstance(boot) {
   }
 
   function createSceneByKey(key) {
-    if (key === "kite") return zuFrostRinkCreateKiteScene();
-    if (key === "fishing" && typeof zuFrostRinkCreateFishingScene === "function") return zuFrostRinkCreateFishingScene();
-    if (key === "skating" && typeof zuFrostRinkCreateSkatingScene === "function") return zuFrostRinkCreateSkatingScene();
-    return zuFrostRinkCreateHockeyScene({ onGoal: function () { recordStat("goalsScored"); } });
+    var sOpts = { seed: currentSeed, isNight: nightAuroraLevel() > 0 };
+    if (key === "kite") return zuFrostRinkCreateKiteScene(sOpts);
+    if (key === "fishing" && typeof zuFrostRinkCreateFishingScene === "function") return zuFrostRinkCreateFishingScene(sOpts);
+    if (key === "skating" && typeof zuFrostRinkCreateSkatingScene === "function") return zuFrostRinkCreateSkatingScene(sOpts);
+    if (key === "curling" && typeof zuFrostRinkCreateCurlingScene === "function") return zuFrostRinkCreateCurlingScene(sOpts);
+    if (key === "penguins" && typeof zuFrostRinkCreatePenguinsScene === "function") return zuFrostRinkCreatePenguinsScene(sOpts);
+    return zuFrostRinkCreateHockeyScene({
+      seed: currentSeed,
+      isNight: nightAuroraLevel() > 0,
+      getTotalGoals: function () { return totalGoals; },
+      onGoal: function () { totalGoals++; recordStat("goalsScored"); }
+    });
   }
 
   function ensureSceneEngine(w, h) {
@@ -129,7 +149,16 @@ function zuFrostRinkCreateInstance(boot) {
     if (!frostLayer || !sceneEngine) return false;
     var lw = lastCompRect ? lastCompRect.width : 640, lh = lastCompRect ? lastCompRect.height : 104;
     var ox = thawOrigin || { x: lw * 0.5, y: lh * 0.4 };
-    if (typeof frostLayer.renderFrame === "function") frostLayer.renderFrame(freezeProgress, thawing ? thawProgress : 0, ox);
+    var dimmed = !thawing && frostLayer && typeof frostLayer.isDimmed === "function" && frostLayer.isDimmed();
+    if (typeof frostLayer.renderFrame === "function") {
+      frostLayer.renderFrame(freezeProgress, thawing ? thawProgress : 0, ox, {
+        clockSec: ambientClock,
+        dt: dt,
+        aurora: nightAuroraLevel(),
+        wipeP: wipeActive ? wipeProgress : 0,
+        hoverPt: dimmed ? hoverPt : null
+      });
+    }
     var ctx = null;
     try { ctx = frostLayer.canvas.getContext("2d"); } catch (e) { }
     if (!ctx) return false;
@@ -140,10 +169,11 @@ function zuFrostRinkCreateInstance(boot) {
     /* Match ZgM5id MJe: actors appear once freezeProgress >= 0.99 (or keep rendering while thawing via LJe) */
     var showActors = freezeProgress >= 0.99 || thawing;
     if (!showActors) { framesDrawn++; return true; }
-    if (!thawing && frostLayer && typeof frostLayer.isDimmed === "function" && frostLayer.isDimmed()) return true;
-    if (dt > 0 && !lastReduceMotion) sceneEngine.step(dt);
+    if (dimmed && !hoverPt) return true;
+    if (dt > 0 && !lastReduceMotion && !dimmed) sceneEngine.step(dt);
     sceneEngine.render(ctx, lastAppearance === "dark", dpr, {
       borderRadius: lastBorderRadius, cornerExp: lastCornerExp, hH: 56,
+      pixelScale: settings.pixelScale === 1 ? 1 : 2,
       thawP: thawing ? thawProgress : 0, thawOrigin: ox
     });
     framesDrawn++;
@@ -163,10 +193,12 @@ function zuFrostRinkCreateInstance(boot) {
       lastTs = ts;
       var dt = Math.min(0.05, Math.max(0, elapsed / 1000));
       var animMs = Math.min(100, Math.max(0, elapsed));
+      ambientClock += dt;
       if (thawing) {
         thawProgress = Math.min(1, thawProgress + animMs / THAW_MS);
         if (thawProgress >= 1) {
           thawing = false; thawProgress = 0; thawOrigin = null;
+          wipeActive = false; wipeProgress = 0; wipeSwapped = false;
           if (frostLayer) {
             if (typeof frostLayer.renderFrame === "function") frostLayer.renderFrame(0, 1, null);
             frostLayer.setFrozen(false);
@@ -180,14 +212,29 @@ function zuFrostRinkCreateInstance(boot) {
         }
       } else if (frozen) {
         if (freezeProgress < 1) freezeProgress = Math.min(1, freezeProgress + animMs / FREEZE_MS);
-        if (settings.scene === "random" && freezeProgress >= 1) {
-          sceneElapsed += dt;
-          var rotSec = activeSceneKey === "fishing" ? 34 : 28;
-          if (sceneElapsed >= rotSec && frostLayer) {
-            sceneElapsed = 0;
+        if (wipeActive) {
+          wipeProgress = Math.min(1, wipeProgress + animMs / WIPE_MS);
+          if (!wipeSwapped && wipeProgress >= 0.5 && frostLayer) {
+            wipeSwapped = true;
+            currentSeed = freshSeed();
             activeSceneKey = pickSceneKey(activeSceneKey);
             sceneEngine = null;
             ensureSceneEngine(lastCompRect ? lastCompRect.width : 640, lastCompRect ? lastCompRect.height : 104);
+          }
+          if (wipeProgress >= 1) { wipeActive = false; wipeProgress = 0; wipeSwapped = false; }
+        } else if (settings.scene === "random" && freezeProgress >= 1) {
+          sceneElapsed += dt;
+          var rotSec = activeSceneKey === "fishing" ? 34 : activeSceneKey === "curling" ? 32 : 28;
+          if (sceneElapsed >= rotSec && frostLayer) {
+            sceneElapsed = 0;
+            if (lastReduceMotion) {
+              currentSeed = freshSeed();
+              activeSceneKey = pickSceneKey(activeSceneKey);
+              sceneEngine = null;
+              ensureSceneEngine(lastCompRect ? lastCompRect.width : 640, lastCompRect ? lastCompRect.height : 104);
+            } else {
+              wipeActive = true; wipeProgress = 0; wipeSwapped = false;
+            }
           }
         }
       }
@@ -198,6 +245,7 @@ function zuFrostRinkCreateInstance(boot) {
 
   function thaw(reason, origin) {
     lastActivityAt = nowMs();
+    wipeActive = false; wipeProgress = 0; wipeSwapped = false; hoverPt = null;
     var instant = lastReduceMotion || reason === "suspend" || reason === "gate" || reason === "covered";
     if (frozen) {
       frozen = false;
@@ -262,12 +310,22 @@ function zuFrostRinkCreateInstance(boot) {
     syncScene(false);
   }
 
-  function onDockEnter() {
+  function onDockEnter(ev) {
     if (disposed || !frozen || !frostLayer || typeof frostLayer.setDimmed !== "function") return;
-    frostLayer.setDimmed(true);
+    hoverPt = (ev && lastCompRect && typeof ev.clientX === "number" && typeof ev.clientY === "number")
+      ? { x: ev.clientX - lastCompRect.x, y: ev.clientY - lastCompRect.y }
+      : null;
+    frostLayer.setDimmed(true, hoverPt);
+  }
+
+  function onDockMove(ev) {
+    if (disposed || !frozen || !frostLayer || !lastCompRect || typeof ev.clientX !== "number" || typeof ev.clientY !== "number") return;
+    hoverPt = { x: ev.clientX - lastCompRect.x, y: ev.clientY - lastCompRect.y };
+    if (typeof frostLayer.pushHoverPoint === "function") frostLayer.pushHoverPoint(hoverPt);
   }
 
   function onDockLeave() {
+    hoverPt = null;
     if (disposed || !frostLayer || typeof frostLayer.setDimmed !== "function") return;
     frostLayer.setDimmed(false);
   }
@@ -279,6 +337,7 @@ function zuFrostRinkCreateInstance(boot) {
       try { boundDock.removeEventListener(events[i], onUserActivity, true); res.add("listeners", -1); } catch (e) { }
     }
     try { boundDock.removeEventListener("pointerenter", onDockEnter, false); res.add("listeners", -1); } catch (e) { }
+    try { boundDock.removeEventListener("pointermove", onDockMove, false); res.add("listeners", -1); } catch (e) { }
     try { boundDock.removeEventListener("pointerleave", onDockLeave, false); res.add("listeners", -1); } catch (e) { }
     boundDock = null;
   }
@@ -294,6 +353,7 @@ function zuFrostRinkCreateInstance(boot) {
       try { dock.addEventListener(events[i], onUserActivity, { capture: true, passive: true }); res.add("listeners", 1); } catch (e) { }
     }
     try { dock.addEventListener("pointerenter", onDockEnter, { passive: true }); res.add("listeners", 1); } catch (e) { }
+    try { dock.addEventListener("pointermove", onDockMove, { passive: true }); res.add("listeners", 1); } catch (e) { }
     try { dock.addEventListener("pointerleave", onDockLeave, { passive: true }); res.add("listeners", 1); } catch (e) { }
   }
 
@@ -368,9 +428,17 @@ function zuFrostRinkCreateInstance(boot) {
     if (elapsed >= idleMs) {
       lastReason = null;
       if (!frozen) {
+        if (freezeCycles > 0) {
+          currentSeed = freshSeed();
+          if (frostLayer && typeof frostLayer.reseed === "function") frostLayer.reseed(currentSeed);
+          sceneEngine = null;
+        }
+        freezeCycles++;
         if (settings.scene === "random") activeSceneKey = pickSceneKey();
         ensureSceneEngine(geom.width, geom.height);
         thawing = false; thawProgress = 0; thawOrigin = null;
+        wipeActive = false; wipeProgress = 0; wipeSwapped = false;
+        hoverPt = null;
         freezeProgress = lastReduceMotion ? 1 : 0;
         frozen = true;
         if (typeof frostLayer.renderFrame === "function") frostLayer.renderFrame(freezeProgress, 0, null);
@@ -473,6 +541,8 @@ function zuFrostRinkCreateInstance(boot) {
     hostLayer.setAttribute("data-zu-theme-layer", String(generation));
     sendStatus("mounting");
     frostLayer = zuFrostRinkCreateLayer({ document: document, window: window, layer: hostLayer, res: res });
+    currentSeed = freshSeed();
+    if (typeof frostLayer.reseed === "function") frostLayer.reseed(currentSeed);
     activeSceneKey = pickSceneKey();
     lastActivityAt = nowMs();
     startObservers();
@@ -537,6 +607,7 @@ function zuFrostRinkCreateInstance(boot) {
       case "resume": suspended = false; sendStatus("running"); syncScene(false); return true;
       case "ui": return onUi(data);
       case "statsView":
+        if (data.stats && data.stats.total && typeof data.stats.total.goalsScored === "number") totalGoals = data.stats.total.goalsScored;
         if (ui && data.stats && typeof data.stats === "object" && typeof ui.stats === "function") ui.stats(data.stats);
         return true;
       case "dispose": dispose("host"); return true;
@@ -558,6 +629,7 @@ function zuFrostRinkCreateInstance(boot) {
     disposed = true;
     phase = "disposed";
     frozen = false; thawing = false; freezeProgress = 0; thawProgress = 0; thawOrigin = null;
+    wipeActive = false; wipeProgress = 0; wipeSwapped = false; hoverPt = null;
     stopLoop();
     clearIdleTimer();
     stopObservers();
