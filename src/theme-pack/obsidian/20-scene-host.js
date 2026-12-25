@@ -404,12 +404,23 @@ function zuObsidianCreateInstance(boot) {
       hostLayer.setAttribute("data-zu-theme-released", "1");
     }
     hostLayer = null;
+    if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+      try { window.removeEventListener("message", onMessage); res.add("listeners", -1); } catch (e) { }
+    }
     try {
       if (typeof window !== "undefined") {
         if (window.__raxThemeDiags && window.__raxThemeDiags.obsidian === diag) delete window.__raxThemeDiags.obsidian;
         if (window.__raxThemeDiag === diag) delete window.__raxThemeDiag;
       }
     } catch (e) { }
+  }
+
+  function onMessage(ev) {
+    if (!ev || typeof ev !== "object") return;
+    receive(ev.data);
+  }
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    try { window.addEventListener("message", onMessage); res.add("listeners", 1); } catch (e) { }
   }
 
   function receive(msg) {
@@ -466,6 +477,7 @@ function zuObsidianCreateInstance(boot) {
   }
 
   return {
+    handle: receive,
     receive: receive,
     dispose: dispose,
     status: diag

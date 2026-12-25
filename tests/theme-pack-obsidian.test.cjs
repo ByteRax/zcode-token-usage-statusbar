@@ -307,10 +307,13 @@ test("obsidian full lifecycle emits firstFrame, toggles palette CSS, and release
   });
   api.receive({ __raxTheme: nonce, dir: "host", instance: inst, type: "hello" });
   api.receive({ __raxTheme: nonce, dir: "host", instance: inst, type: "mount", generation: 1, mode: "trial", host, settings: ctx.zuObsidianSettingsContract().defaults() });
+  assert.equal(typeof api.handle, "function");
   assert.ok(posted.some((m) => m.type === "ready" && m.themeId === "obsidian"));
   assert.ok(posted.some((m) => m.type === "firstFrame"));
   assert.equal(docElAttrs.get("data-zu-obsidian-palette"), "obsidian");
   assert.ok(styles.has("zu-obsidian-theme-style"));
+  assert.ok(styles.get("zu-obsidian-theme-style").textContent.includes('[role="dialog"]'));
+  assert.ok(styles.get("zu-obsidian-theme-style").textContent.includes(".zu-settings"));
   assert.deepEqual(JSON.parse(JSON.stringify(ctx.window.__raxThemeDiags.obsidian())), JSON.parse(JSON.stringify(api.status())));
   assert.equal(ctx.window.__raxThemeDiags.obsidian.__zuInstance, inst);
   // FrostRink soft-yield coordination: while data-zu-frostrink-frozen="1", rainbow rim yields
