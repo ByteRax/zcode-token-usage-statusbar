@@ -61,20 +61,20 @@ const out = (obj, code) => { process.stdout.write(JSON.stringify(obj) + "\n"); p
     if (op.stage !== "done" || !ready.ok) out({ ok: false, step: "install", stage: op.stage, error: op.error, ready, events: wc.themeEvents.map((e) => e.error || e.type) }, 1);
     /* 设置校验取的是域从结构描述包切出的 schema：桩这边只按同一壳形读字面量来构造合法／越界两份设置 */
     const doc = (await store.get()).doc;
-    const entry = doc.lock.packages.find((p) => p.id === "snowtale.schema");
+    const entry = doc.locks.snowtale.packages.find((p) => p.id === "snowtale.schema");
     const raw = fs.readFileSync(path.join(root, "assets", "objects", entry.rawSha256), "utf8");
     const spec = JSON.parse(raw.slice(raw.indexOf("__raxExports.schema = ") + 22, raw.lastIndexOf(";")));
     const density = spec.fields.density;
     const apply = (settings) => h.request(wc, { action: "theme-apply", protocol: 1, expectedRevision: doc.revision,
-      candidate: { activeThemeId: "builtin.native", runtime: { quality: "adaptive" }, settings } });
+      candidate: { activeThemeIds: [], runtime: { quality: "adaptive" }, settings } });
     const good = await apply({ snowtale: Object.assign({}, spec.defaults, { density: density.min }) });
     const bad = await h.request(wc, { action: "theme-apply", protocol: 1, expectedRevision: good.ok ? good.snapshot.revision : doc.revision,
-      candidate: { activeThemeId: "builtin.native", runtime: { quality: "adaptive" }, settings: { snowtale: Object.assign({}, spec.defaults, { density: density.max + 1 }) } } });
+      candidate: { activeThemeIds: [], runtime: { quality: "adaptive" }, settings: { snowtale: Object.assign({}, spec.defaults, { density: density.max + 1 }) } } });
     const objects = fs.readdirSync(path.join(root, "assets", "objects")).length;
     if (!good.ok || bad.error !== "invalid_config") {
       out({ ok: false, step: "theme-apply", good, bad, specKeys: Object.keys(spec) }, 1);
     }
-    out({ ok: true, latest: check.latest, version: doc.lock.version, transferred: op.tr, objects, schemaFields: Object.keys(spec.fields).length, hits: transport.calls }, 0);
+    out({ ok: true, latest: check.latest, version: doc.locks.snowtale.version, transferred: op.tr, objects, schemaFields: Object.keys(spec.fields).length, hits: transport.calls }, 0);
   } catch (e) {
     out({ ok: false, step: "exception", error: String(e && e.stack || e) }, 1);
   }

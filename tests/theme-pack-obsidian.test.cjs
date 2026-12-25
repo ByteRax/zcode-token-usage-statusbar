@@ -307,10 +307,23 @@ test("obsidian full lifecycle emits firstFrame, toggles palette CSS, and release
   });
   api.receive({ __raxTheme: nonce, dir: "host", instance: inst, type: "hello" });
   api.receive({ __raxTheme: nonce, dir: "host", instance: inst, type: "mount", generation: 1, mode: "trial", host, settings: ctx.zuObsidianSettingsContract().defaults() });
-  assert.ok(posted.some((m) => m.type === "hello" && m.themeId === "obsidian"));
+  assert.ok(posted.some((m) => m.type === "ready" && m.themeId === "obsidian"));
   assert.ok(posted.some((m) => m.type === "firstFrame"));
   assert.equal(docElAttrs.get("data-zu-obsidian-palette"), "obsidian");
   assert.ok(styles.has("zu-obsidian-theme-style"));
+  assert.deepEqual(JSON.parse(JSON.stringify(ctx.window.__raxThemeDiags.obsidian())), JSON.parse(JSON.stringify(api.status())));
+  assert.equal(ctx.window.__raxThemeDiags.obsidian.__zuInstance, inst);
+  // FrostRink soft-yield coordination: while data-zu-frostrink-frozen="1", rainbow rim yields
+  const rimParent = makeEl("div");
+  const rimShell = makeEl("div");
+  rimParent.appendChild(rimShell);
+  const rim = ctx.zuObsidianCreateRimController({ doc: ctx.document, win: ctx.window });
+  rim.syncGeometry({ shell: rimShell, rect: { x: 100, y: 500, width: 600, height: 120 }, radii: { tl: 24, tr: 24, br: 24, bl: 24, cornerExp: 2 }, isHighspeed: false });
+  rim.configure({ paused: true });
+  assert.equal(rim.updatePointer(200, 540), false);
+  rim.configure({ paused: false });
+  assert.equal(rim.updatePointer(200, 540), true);
+  rim.dispose();
 
   api.receive({ __raxTheme: nonce, dir: "host", instance: inst, type: "promote" });
   assert.equal(api.status().mode, "live");

@@ -2449,8 +2449,10 @@ test('v728 审查回归：展开的合并行仍在渲染集里时展开键不动
 
 /* ---------- v852 主题页签：数据面分片随 load() 装入；主题域客户端／会话按接口写桩，回执由用例手动给 ---------- */
 const THEME_INST = 'a'.repeat(32), THEME_T0 = 50000;
-const themeDoc = (activeThemeId = 'snowtale') => ({ schemaVersion: 2, revision: 3, activeThemeId,
-  lock: activeThemeId === 'builtin.native' ? null : { themeId: activeThemeId, version: '1.3.2', digest: 'd-' + activeThemeId },
+const themeDoc = (activeThemeId = 'snowtale') => ({ schemaVersion: 3, revision: 3,
+  activeThemeIds: activeThemeId === 'builtin.native' ? [] : [activeThemeId],
+  locks: activeThemeId === 'builtin.native' ? {} : { [activeThemeId]: { themeId: activeThemeId, version: '1.3.2', digest: 'd-' + activeThemeId } },
+  previousLocks: {},
   runtime: { quality: 'adaptive' }, settings: { snowtale: {} } });
 const themeSample = (over = {}, scene = undefined) => Object.assign({ t: THEME_T0, instance: THEME_INST,
   theme: { instances: 1, tickers: 1, listeners: 4, textures: 18, canvases: 2, audioContexts: 1, phase: 'running', scene: 'ready', sceneReason: null, appearance: 'dark', dropped: 0, generation: 7 },
@@ -2658,7 +2660,7 @@ test('主题页签：不带场景统计的包（frostrink）只画渲染／资�
   assert.equal(h.kv('丢弃的未知消息').children[1].innerHTML, '2', '丢过消息才占一行');
   assert.equal(h.kv('丢弃的未知消息').children[1].className, 'zu-rc-yellow');
   ctx.zuRcTipDispose();
-  const evil = themeCtx({ doc: Object.assign(themeDoc('<img onerror=1>'), { lock: { themeId: '<img onerror=1>', version: '<script>', digest: 'd' } }) });
+  const evil = themeCtx({ doc: Object.assign(themeDoc('<img onerror=1>'), { activeThemeIds: ['<img onerror=1>'], locks: { '<img onerror=1>': { themeId: '<img onerror=1>', version: '<script>', digest: 'd' } } }) });
   open(evil.ctx, 'theme');
   evil.reply({ ok: true, diag: themeSample() });
   const e = body(evil.ctx).innerHTML;

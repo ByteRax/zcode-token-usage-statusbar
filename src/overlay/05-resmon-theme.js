@@ -35,17 +35,28 @@
     s.diag = s.fps = s.cost = s.upRate = s.upBytes = s.err = null;
     s.fails = 0;
   }
+  function zuRcThemeIds(snap) {
+    if (typeof zuThemeActiveIds === "function") return zuThemeActiveIds(snap);
+    return snap && Array.isArray(snap.activeThemeIds) ? snap.activeThemeIds : [];
+  }
+  function zuRcThemeLock(snap, id) {
+    if (typeof zuThemeLockOf === "function") return zuThemeLockOf(snap, id);
+    return snap && snap.locks && Object.prototype.hasOwnProperty.call(snap.locks, id) ? snap.locks[id] : null;
+  }
   function zuRcThemeIdentity(snap, sess) {
-    return JSON.stringify([snap && snap.activeThemeId, snap && snap.lock && snap.lock.digest, zuRcThemeLiveId(sess)]);
+    var ids = zuRcThemeIds(snap).slice().sort();
+    var locks = ids.map(function (id) { var l = zuRcThemeLock(snap, id); return [id, l && l.digest]; });
+    return JSON.stringify([ids, locks, zuRcThemeLiveId(sess)]);
   }
   function zuRcThemeSessionStatus() {
     return typeof zuThemeSession !== "undefined" && zuThemeSession ? zuThemeSession.status() : null;
   }
   function zuRcThemeSampleInstance(sess, diag, snap) {
     var list = sess && sess.instances;
+    var activeSet = zuRcThemeIds(snap);
     return list && list.find(function (r) {
       return r && r.id === diag.instance && (r.mode === "trial" ||
-        (r.mode === "live" && (!r.themeId || r.themeId === snap.activeThemeId)));
+        (r.mode === "live" && (!r.themeId || activeSet.indexOf(r.themeId) >= 0)));
     });
   }
   /* 心跳拍（Tooltip 的 1 秒年龄心跳在文档可见时调用）：单飞、按节拍、不满足前提就空过。 */
@@ -58,7 +69,7 @@
     if (s.lastAt && Date.now() - s.lastAt < (s.fails >= 2 ? ZU_RC_THEME_FAIL_MS : ZU_RC_THEME_POLL_MS)) return;
     try { snap = zuThemeClient.snapshot(); sess = zuRcThemeSessionStatus(); } catch (e) { return; }
     /* 原生主题与已失败的会话：隔离世界里没有在跑的包，不发请求（原生用户全程零读取） */
-    if (!snap || snap.activeThemeId === "builtin.native" || (sess && sess.state === "failed")) { s.lastAt = Date.now(); return; }
+    if (!snap || !zuRcThemeIds(snap).length || (sess && sess.state === "failed")) { s.lastAt = Date.now(); return; }
     s.lastAt = Date.now();
     var identity = zuRcThemeIdentity(snap, sess);
     if (identity !== s.identity || (s.diag && s.diag.instance && !zuRcThemeSampleInstance(sess, s.diag, snap))) zuRcThemeResetSample(s);
@@ -136,7 +147,7 @@
     try { out.snap = zuThemeClient.snapshot(); } catch (e) { out.snap = null; }
     if (typeof zuThemeSession !== "undefined" && zuThemeSession) { try { out.sess = zuThemeSession.status(); } catch (e) { } }
     if (!out.snap) { out.kind = "loading"; return out; }
-    if (out.snap.activeThemeId === "builtin.native") { out.kind = "native"; return out; }
+    if (!zuRcThemeIds(out.snap).length) { out.kind = "native"; return out; }
     if (out.sess && out.sess.state === "failed") { out.kind = "failed"; return out; }
     if (!ZU_RC_THEME_S || ZU_RC_THEME_S.identity !== zuRcThemeIdentity(out.snap, out.sess)) { out.kind = "loading"; return out; }
     out.s = ZU_RC_THEME_S;

@@ -103,13 +103,15 @@ class Model {
   /* 规则原文的「普通应用会用哪版」：盘上该主题的锁按序号降序——①没判失败也没被回滚的最新版本；②跑过但判失败的；③没跑过、判失败的；
    * ④被回滚的（主动回滚最强：只要还有别的版本就不选它）。同级取序号高的 */
   expectInstalled(t, doc, kept) {   // kept＝离开过盘面的版本按「记录还在」算（缺省按「已清」）
-    if (doc.lock && doc.lock.themeId === t) return doc.lock.version;
+    const activeLock = doc.locks && doc.locks[t];
+    if (activeLock) return activeLock.version;
+    const prevLock = doc.previousLocks && doc.previousLocks[t];
     const locks = this.themeLocks(t).sort((a, b) => b.catalogSequence - a.catalogSequence);
     if (!locks.length) return null;
     const seen = new Set(), versions = locks.filter((l) => !seen.has(l.version) && seen.add(l.version)).map((l) => l.version);
     const awayKnow = (v, what) => kept && this.away.has(t + "@" + v) && !!(this.awayInfo[t + "@" + v] && this.awayInfo[t + "@" + v][what]);
     const isFailed = (v) => this.isFailed(t, v), isHeld = (v) => this.isHeld(t, v) || awayKnow(v, "held");
-    const isRan = (v) => this.ranOk.has(t + "@" + v) || awayKnow(v, "ran") || (!!doc.lock && doc.lock.themeId === t && doc.lock.version === v) || (!!doc.previous && doc.previous.themeId === t && doc.previous.version === v);
+    const isRan = (v) => this.ranOk.has(t + "@" + v) || awayKnow(v, "ran") || (!!activeLock && activeLock.version === v) || (!!prevLock && prevLock.version === v);
     const rank = (v) => (isHeld(v) ? 0 : !isFailed(v) ? 3 : isRan(v) ? 2 : 1);
     return versions.slice().sort((a, b) => rank(b) - rank(a))[0];
   }
@@ -186,7 +188,8 @@ class Model {
     /* I20／I21／I22：主进程的三张表＝模型记的失败、回滚、跑过（按版本身份比对；失败记录只看仍在有效期内的）。只比「还在场」的版本——
      * 盘上有它完好的锁、或是当前锁／上一个锁；失败记录另比最新清单上仍在发布的版本。不在场的记录主进程要到下一轮回收才清，不比 */
     const liveL = this.lockFiles();
-    const liveIs = (t, v) => [doc.lock, doc.previous].some((l) => l && l.themeId === t && l.version === v) || liveL.some((x) => x.lock && x.lock.themeId === t && x.lock.version === v);
+    const docLocks = [...Object.values(doc.locks || {}), ...Object.values(doc.previousLocks || {})];
+    const liveIs = (t, v) => docLocks.some((l) => l && l.themeId === t && l.version === v) || liveL.some((x) => x.lock && x.lock.themeId === t && x.lock.version === v);
     /* 「离开过盘面」在下面列表（锁扫描）之后判：用例刚改坏的锁在同一次扫描里就重建好，记录没机会被清，不算离开 */
     if (health && !health.unreadable) {
       const versionsOf = (c) => new Set(c.built.obj.themes.map((x) => x.id + "@" + x.version)), topCat = this.wholeCats();
@@ -212,13 +215,13 @@ class Model {
     const listing = await this.listing();   // 顺带触发一次锁扫描（坏锁重建）
     /* 主进程回收时清掉「盘上与文档里都不再有的身份」的记录（§17.2）：这些身份之后再回到盘上（重新下载），主进程那边可能已经没有它的记录——
      * 模型跟着去掉、记进 away（按这一步收尾时的盘面判：重建好的坏锁算在场） */
-    const liveNow = this.lockFiles(), onDiskIs = (t, v) => [doc.lock, doc.previous].some((l) => l && l.themeId === t && l.version === v) || liveNow.some((x) => x.lock && x.lock.themeId === t && x.lock.version === v);
+    const liveNow = this.lockFiles(), onDiskIs = (t, v) => docLocks.some((l) => l && l.themeId === t && l.version === v) || liveNow.some((x) => x.lock && x.lock.themeId === t && x.lock.version === v);
     for (const k of [...this.ranOk]) if (!onDiskIs(...k.split("@"))) { this.ranOk.delete(k); this.away.add(k); (this.awayInfo[k] = this.awayInfo[k] || {}).ran = true; }
     for (const [t, set] of Object.entries(this.held)) for (const v of [...set]) if (!onDiskIs(t, v)) { set.delete(v); this.away.add(t + "@" + v); (this.awayInfo[t + "@" + v] = this.awayInfo[t + "@" + v] || {}).held = true; }
     const rows = Object.fromEntries(listing.themes.map((r) => [r.id, r]));
-    assert.equal(listing.themes.filter((r) => r.state === "active").length, doc.lock ? 1 : 0, where + "：活动主题恰一个");
-    if (doc.lock) this.runnable(doc.lock, where + " I01 活动主题必有合法可运行资源");
-    if (doc.previous) assert.ok(s.memfs.existsSync(lockPath(doc.previous.digest)), where + " I02：previous 不引用已删除的锁");
+    assert.equal(listing.themes.filter((r) => r.state === "active").length, doc.activeThemeIds.length, where + "：活动主题数量与 activeThemeIds 一致");
+    for (const l of Object.values(doc.locks || {})) this.runnable(l, where + " I01 活动主题必有合法可运行资源");
+    for (const l of Object.values(doc.previousLocks || {})) assert.ok(s.memfs.existsSync(lockPath(l.digest)), where + " I02：previousLocks 不引用已删除的锁");
     const live = this.lockFiles();   // { name, lock }：lock 为 null＝被本用例改坏、或域还没重建的坏锁
     for (const n of this.brokenLocks) if (live.some((x) => x.name === n && x.lock)) this.brokenLocks.delete(n);   // 主进程已经把它重建好了
     for (const t of Object.keys(this.ran)) {
@@ -282,7 +285,7 @@ class Model {
   /* ---------- 操作 ---------- */
   installedStates(t) { return this.row(t).then((r) => !!(r && ["installed", "update", "active"].includes(r.state))); }
   async install(t) {
-    const doc = this.doc(), active = doc.lock && doc.lock.themeId === t;
+    const doc = this.doc(), active = !!(doc.locks && doc.locks[t]);
     const versionsBefore = this.themeLocks(t).map((l) => l.version);
     const usable = versionsBefore.filter((v) => !this.isFailed(t, v) && !this.isHeld(t, v));   // 试用之前算：本次试用判了失败，不能反过来把试用的那版排除
     const out = await this.drive(t, "apply", this.rand() < 0.75, false);
@@ -326,29 +329,32 @@ class Model {
   }
   async rollback() {
     const doc = this.doc();
-    if (!doc.previous || !this.s.memfs.existsSync(lockPath(doc.previous.digest))) return null;
-    const old = doc.lock;
-    const r = await this.s.req(this.s.wcA, { action: "theme-rollback", expectedRevision: doc.revision });
+    const prevIds = Object.keys(doc.previousLocks || {}).filter((id) => this.s.memfs.existsSync(lockPath(doc.previousLocks[id].digest)));
+    if (!prevIds.length) return null;
+    const target = prevIds.find((id) => doc.locks && doc.locks[id]) || prevIds[0];
+    const old = doc.locks && doc.locks[target];
+    const r = await this.s.req(this.s.wcA, { action: "theme-rollback", themeId: target, expectedRevision: doc.revision });
     if (r.ok) {
       if (old) { this.hold(old.themeId, old.version); this.away.delete(old.themeId + "@" + old.version); }   // 被换下的版本记回滚
       const now = this.doc();
-      if (now.lock) {   // 回滚到的版本＝用户此刻的选择：解除它此前的回滚／失败记录
-        this.ran[now.lock.themeId] = { digest: now.lock.digest, lock: lockOk(this.s.memfs.readFileSync(lockPath(now.lock.digest)).toString("utf8")) };
-        this.unfail(now.lock.themeId, now.lock.version);
-        this.ranOk.add(now.lock.themeId + "@" + now.lock.version); this.away.delete(now.lock.themeId + "@" + now.lock.version); delete this.syncFail[now.lock.themeId];
-        this.unhold(now.lock.themeId, now.lock.version);
+      const restored = now.locks && now.locks[target];
+      if (restored) {   // 回滚到的版本＝用户此刻的选择：解除它此前的回滚／失败记录
+        this.ran[restored.themeId] = { digest: restored.digest, lock: lockOk(this.s.memfs.readFileSync(lockPath(restored.digest)).toString("utf8")) };
+        this.unfail(restored.themeId, restored.version);
+        this.ranOk.add(restored.themeId + "@" + restored.version); this.away.delete(restored.themeId + "@" + restored.version); delete this.syncFail[restored.themeId];
+        this.unhold(restored.themeId, restored.version);
       }
     }
     return r;
   }
   async native() {
     const doc = this.doc();
-    if (doc.activeThemeId === NATIVE) return null;
-    return this.s.req(this.s.wcA, { action: "theme-apply", expectedRevision: doc.revision, candidate: { activeThemeId: NATIVE, runtime: doc.runtime, settings: doc.settings } });
+    if (!doc.activeThemeIds.length) return null;
+    return this.s.req(this.s.wcA, { action: "theme-apply", expectedRevision: doc.revision, candidate: { activeThemeIds: [], runtime: doc.runtime, settings: doc.settings } });
   }
   async remove(t) {
     const doc = this.doc();
-    if (doc.lock && doc.lock.themeId === t) return null;
+    if (doc.locks && doc.locks[t]) return null;
     const before = new Set(this.s.files("locks"));
     const r = await this.s.req(this.s.wcA, { action: "theme-remove", protocol: 1, themeId: t, expectedRevision: doc.revision });
     if (r.ok) {
@@ -395,7 +401,7 @@ class Model {
   async cancel() {
     const doc = this.doc();
     let t = null, installed = false;
-    for (const x of THEMES) { if (doc.lock && doc.lock.themeId === x) continue; if (await this.missingFor(x)) { t = x; installed = await this.installedStates(x); break; } }
+    for (const x of THEMES) { if (doc.locks && doc.locks[x]) continue; if (await this.missingFor(x)) { t = x; installed = await this.installedStates(x); break; } }
     if (!t) return null;
     const rev = doc.revision;
     this.net.park = 1;
@@ -428,7 +434,7 @@ class Model {
   }
   async revBump() {   // 别的窗口改了设置（修订号前进，不动主题）
     const doc = this.doc();
-    const r = await this.s.store.apply({ protocol: 1, expectedRevision: doc.revision, candidate: { activeThemeId: doc.activeThemeId, runtime: { quality: doc.runtime.quality === "eco" ? "adaptive" : "eco" }, settings: doc.settings } });
+    const r = await this.s.store.apply({ protocol: 1, expectedRevision: doc.revision, candidate: { activeThemeIds: doc.activeThemeIds, runtime: { quality: doc.runtime.quality === "eco" ? "adaptive" : "eco" }, settings: doc.settings } });
     assert.equal(r.ok, true, JSON.stringify(r));
     return r;
   }
@@ -444,7 +450,7 @@ class Model {
   }
   afterGen() {
     const doc = this.doc(), fresh = [];
-    for (const l of [doc.previous, doc.lock]) if (l && this.s.memfs.existsSync(lockPath(l.digest))) {   // 启动维护补记「跑过」：回滚锚点先、当前锁后（当前在用的版本才是最近跑过的——规格 §17.11）
+    for (const l of [...Object.values(doc.previousLocks || {}), ...Object.values(doc.locks || {})]) if (l && this.s.memfs.existsSync(lockPath(l.digest))) {   // 启动维护补记「跑过」：回滚锚点先、当前锁后（当前在用的版本才是最近跑过的——规格 §17.11）
       const lock = lockOk(this.s.memfs.readFileSync(lockPath(l.digest)).toString("utf8"));
       if (!lock) continue;
       if (!this.ranOk.has(l.themeId + "@" + l.version)) fresh.push(lock);   // 先前没有记录、这一轮才补记的
@@ -472,7 +478,7 @@ class Model {
   refsNow() {
     const refs = new Set(), doc = this.doc();
     for (const { lock } of this.lockFiles()) if (lock) for (const p of lock.packages) refs.add(p.rawSha256);
-    for (const l of [doc.lock, doc.previous]) if (l) for (const p of l.packages) refs.add(p.rawSha256);
+    for (const l of [...Object.values(doc.locks || {}), ...Object.values(doc.previousLocks || {})]) if (l) for (const p of l.packages) refs.add(p.rawSha256);
     for (const op of this.inst().api.debugOps().values()) if (!op.finished && op.lock) for (const p of op.lock.packages) refs.add(p.rawSha256);
     return refs;
   }
@@ -530,7 +536,7 @@ class Model {
   async gcDuringDownload() {   // 下载停在中途时别的窗口销毁触发 GC：在途操作的目标受保护，随后取消不留半截文件
     const doc = this.doc();
     let t = null, installed = false;
-    for (const x of THEMES) { if (doc.lock && doc.lock.themeId === x) continue; if (await this.missingFor(x)) { t = x; installed = await this.installedStates(x); break; } }
+    for (const x of THEMES) { if (doc.locks && doc.locks[x]) continue; if (await this.missingFor(x)) { t = x; installed = await this.installedStates(x); break; } }
     if (!t) return null;
     const rev = doc.revision;
     this.net.park = 1;
@@ -586,7 +592,7 @@ async function heal(m, where) {
     for (const t of THEMES) {
       const row = await m.row(t);
       if (!row || row.state === "available") continue;
-      const doc = m.doc(), active = doc.lock && doc.lock.themeId === t;
+      const doc = m.doc(), active = !!(doc.locks && doc.locks[t]);
       let load = active ? await m.s.req(m.s.wcA, { action: "theme-load", themeId: t, lang: "zh", tokens: TOKENS }) : { ok: true };
       if (!load.ok || row.damaged || row.failed || !row.installedVersion) await m.drive(t, "redownload", true, false);
       let r2 = await m.row(t);
@@ -596,14 +602,14 @@ async function heal(m, where) {
       if (r2.installedVersion && m.lockFiles().some((x) => x.lock && x.lock.themeId === t && m.brokenCats.has(x.lock.catalogSequence))) await m.drive(t, r2.latest ? "update" : "apply", true, false);
       r2 = await m.row(t);
       if (r2.failed || r2.damaged) {   // 修不好：删掉重装
-        if (m.doc().lock && m.doc().lock.themeId === t) await m.native();
+        if (m.doc().locks && m.doc().locks[t]) await m.native();
         await m.remove(t);
         await m.drive(t, "apply", true, false);
       }
     }
   }
   m.touchObjects();   // 修复段里卸载再重装会把对象删了又下，中间没有逐步核对：刷新 I14 的基线，再往下查
-  { const d = m.doc(); if (d.previous && m.brokenCats.has(d.previous.catalogSequence)) await m.native(); }   // 回滚锚点钉着被改坏的清单：回滚对它只会失败——照用户的路子换个主题，锚点换掉后旧锁才不再是受保护的锚点
+  { const d = m.doc(); if (Object.values(d.previousLocks || {}).some((p) => m.brokenCats.has(p.catalogSequence))) await m.native(); }   // 回滚锚点钉着被改坏的清单：回滚对它只会失败——照用户的路子换个主题，锚点换掉后旧锁才不再是受保护的锚点
   if (m.genKeep) await m.restart();   // 这一代读到过坏的健康文件：那一刻盘上的锁这一代都留着（§17.10）——干净地换一代，下一代按重写后的记录回收
   for (const sub of ["locks", "catalog"]) for (const n of m.s.files(sub)) m.s.memfs.setMtime(ASSETS + "/" + sub + "/" + n, m.s.clock.t - 8 * 86400e3);   // 过了保留期
   m.brokenCats.clear();   // 从这里起不允许再有「修不好的」清单
@@ -614,7 +620,7 @@ async function heal(m, where) {
   assert.equal(listing.diagnostics.corruptLocks, 0, where + " 恢复段：坏锁清零");
   for (const r of listing.themes) assert.ok(!r.damaged && !r.failed, where + " 恢复段：主题 " + r.id + " 不再带损坏／失败：" + JSON.stringify([r.failed, r.damaged]));
   const doc = m.doc();
-  if (doc.lock) m.runnable(doc.lock, where + " 恢复段：活动主题可载入");
+  for (const l of Object.values(doc.locks || {})) m.runnable(l, where + " 恢复段：活动主题可载入");
   for (const n of m.s.files("catalog").filter((x) => /^\d+\.json$/.test(x))) assert.equal(JSON.parse(m.s.memfs.readFileSync(ASSETS + "/catalog/" + n).toString("utf8")).sequence, Number(n.slice(0, -5)), where + " 恢复段：盘上清单都完好（" + n + "）");
 }
 
@@ -631,7 +637,7 @@ test("状态机：" + SEEDS + " 个固定种子 × 80 步，不变量逐步成�
     } catch (e) {
       const dump = "seed=" + seed + "\n操作序列： " + m.log.map((x, i) => (i + 1) + "." + x).join(" ") +
         "\n资源状态： locks=" + JSON.stringify(m.s.files("locks")) + " catalog=" + JSON.stringify(m.s.files("catalog")) +
-        " doc=" + JSON.stringify({ active: m.doc().activeThemeId, lock: m.doc().lock && m.doc().lock.version, prev: m.doc().previous && m.doc().previous.version }) +
+        " doc=" + JSON.stringify({ active: m.doc().activeThemeIds, locks: Object.fromEntries(Object.entries(m.doc().locks || {}).map(([k, v]) => [k, v.version])), prevs: Object.fromEntries(Object.entries(m.doc().previousLocks || {}).map(([k, v]) => [k, v.version])) }) +
         " health=" + JSON.stringify(healthOrNull(m.s)) + " model=" + JSON.stringify({ ran: Object.fromEntries(Object.entries(m.ran).map(([k, v]) => [k, v.lock && v.lock.version])), held: Object.fromEntries(Object.entries(m.held).map(([k, v]) => [k, [...v]])), failed: Object.fromEntries(Object.entries(m.failed).map(([k, v]) => [k, [...v]])) }) +
         "\n原错误：" + (e && e.message || e);
       throw new Error(dump, { cause: e });   // 失败现场随错误一起带出：种子、完整操作序列、资源状态

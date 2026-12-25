@@ -38,7 +38,7 @@ function makeLock(themeId, version, seq = 1) {
   return lock;
 }
 function docWith(settings, revision = 5) {
-  return { schemaVersion: 2, revision, activeThemeId: "snowtale", lock: makeLock("snowtale", "1.2.3", 3), previous: null,
+  return { schemaVersion: 3, revision, activeThemeIds: ["snowtale"], locks: { snowtale: makeLock("snowtale", "1.2.3", 3) }, previousLocks: {},
     runtime: { quality: "adaptive" }, settings };
 }
 const configFile = (root) => path.join(root, "theme-config.json");

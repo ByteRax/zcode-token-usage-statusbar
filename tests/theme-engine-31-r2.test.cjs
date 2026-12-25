@@ -29,6 +29,14 @@ async function applyToTrial(s, wc, themeId, intent = "apply") {
   assert.equal(reply.ok, true, JSON.stringify(reply));
   return { reply, trial: await s.untilTrial(wc, reply.operationId) };
 }
+
+async function switchRain(s, wc) {
+  if (s.doc().locks && s.doc().locks.snowtale) {
+    const off = await s.toNative(wc);
+    assert.equal(off.ok, true, JSON.stringify(off));
+  }
+  return s.installRain(wc);
+}
 /* 带虚拟时钟推进的落定等待（网络类失败要走 1 秒／3 秒的有界重试） */
 const settle = async (s, reply) => { for (let i = 0; i < 400; i++) { await s.h.flush(4); const op = s.h.inst.api.debugOps().get(reply.operationId); if (op && op.finished) return op; await s.timers.advance(1200); } throw new Error("operation did not settle: " + reply.operationId); };
 const succeed = async (s, wc, reply) => { const t = await s.untilTrial(wc, reply.operationId); return s.req(wc, { action: "theme-ready", operationId: reply.operationId, token: t.token }); };
@@ -41,17 +49,17 @@ test("T13（P1-02）A→B 成功→主动回滚 A→切回默认→重新应用�
   const up = await s.updateToB(s.wcA);
   assert.equal((await succeed(s, s.wcA, up)).ok, true);
   await s.waitTerminal(up.operationId);
-  assert.equal(s.doc().lock.version, "1.1.0");
+  assert.equal(s.doc().locks.snowtale.version, "1.1.0");
   const rb = await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision });
   assert.equal(rb.ok, true, JSON.stringify(rb));
-  assert.equal(s.doc().lock.digest, a.digest);
+  assert.equal(s.doc().locks.snowtale.digest, a.digest);
   assert.equal((await s.toNative(s.wcA)).ok, true);
-  assert.equal(s.doc().previous.digest, a.digest, "切回默认后 A 是回滚锚点、B 已不在文档里");
+  assert.equal(s.doc().previousLocks.snowtale.digest, a.digest, "切回默认后 A 是回滚锚点、B 已不在文档里");
   const { reply, trial } = await applyToTrial(s, s.wcA, "snowtale");
   assert.equal(trial.lockDigest, a.digest, "普通应用必须尊重此前的主动回滚：用 A");
   assert.equal((await succeed(s, s.wcA, reply)).ok, true);
   await s.waitTerminal(reply.operationId);
-  assert.equal(s.doc().lock.digest, a.digest);
+  assert.equal(s.doc().locks.snowtale.digest, a.digest);
   assert.deepEqual(Object.keys(s.health().held), [bIdent(s)], "普通应用不清除回滚记录");
 });
 
@@ -61,8 +69,8 @@ test("T14 回滚后切换夹具雨再应用：仍是 A", async () => {
   const up = await s.updateToB(s.wcA);
   await succeed(s, s.wcA, up); await s.waitTerminal(up.operationId);
   assert.equal((await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision })).ok, true);
-  await s.installRain(s.wcA);
-  assert.equal(s.doc().activeThemeId, "fixture.rain");
+  await switchRain(s, s.wcA);
+  assert.deepEqual([...(s.doc()).activeThemeIds], ["fixture.rain"]);
   const { trial } = await applyToTrial(s, s.wcA, "snowtale");
   assert.equal(trial.lockDigest, a.digest);
 });
@@ -88,7 +96,7 @@ test("T15/T16/T17 回滚 A→切夹具雨→默认→GC→重启→离线应用�
   assert.equal(trial.lockDigest, a.digest, "重启后离线应用仍是 A");
   assert.equal((await succeed(s, s.wcA, reply)).ok, true);
   await s.waitTerminal(reply.operationId);
-  assert.equal(s.doc().lock.digest, a.digest);
+  assert.equal(s.doc().locks.snowtale.digest, a.digest);
   assert.equal(s.transport.calls.length, net, "离线应用不产生任何网络请求");
 });
 
@@ -101,7 +109,7 @@ test("T05/T06（P1-01）A 正常→B 失败→夹具雨→默认→GC：A 的锁
   assert.equal((await s.failB(s.wcA, up)).error, "init_failed");
   await s.installRain(s.wcA);
   assert.equal((await s.toNative(s.wcA)).ok, true);
-  assert.equal(s.doc().previous.themeId, "fixture.rain", "A 已不在文档里（全局 previous 指向夹具雨）");
+  assert.equal(s.doc().locks.snowtale || null, null, "snowtale 已停用");
   s.gc();
   assert.ok(onDisk(s, a.digest), "GC 不得删除 SnowTale 最近正常运行的版本 A 的锁");
   assert.ok(s.memfs.existsSync(objPath(snowDigest(s.built))), "GC 不得删除 A 独占的资源对象");
@@ -110,7 +118,7 @@ test("T05/T06（P1-01）A 正常→B 失败→夹具雨→默认→GC：A 的锁
   assert.equal(trial.lockDigest, a.digest, "再次应用 SnowTale：实际最终版本必须是 A");
   assert.equal((await succeed(s, s.wcA, reply)).ok, true);
   await s.waitTerminal(reply.operationId);
-  assert.equal(s.doc().lock.digest, a.digest);
+  assert.equal(s.doc().locks.snowtale.digest, a.digest);
 });
 
 test("T07 T06 之后重启、离线应用：仍是 A", async () => {
@@ -128,7 +136,7 @@ test("T07 T06 之后重启、离线应用：仍是 A", async () => {
   assert.equal(s.transport.calls.length, net, "对象都在盘上：零网络");
   assert.equal((await succeed(s, s.wcA, reply)).ok, true);
   await s.waitTerminal(reply.operationId);
-  assert.equal(s.doc().lock.digest, a.digest);
+  assert.equal(s.doc().locks.snowtale.digest, a.digest);
 });
 
 test("T08 A 正常→B 失败→C 失败→切夹具雨→默认→GC→应用：A；B/C 的锁被回收、失败候选只留最新的一个", async () => {
@@ -143,7 +151,7 @@ test("T08 A 正常→B 失败→C 失败→切夹具雨→默认→GC→应用�
   const up2 = await s.prepare(s.wcA, { themeId: "snowtale", intent: "update", expectedRevision: s.doc().revision });
   assert.equal(up2.ok, true, JSON.stringify(up2));
   assert.equal((await s.failB(s.wcA, up2)).error, "init_failed");
-  assert.equal(s.doc().lock.digest, a.digest, "两次更新失败后 A 仍在用");
+  assert.equal(s.doc().locks.snowtale.digest, a.digest, "两次更新失败后 A 仍在用");
   await s.installRain(s.wcA);
   assert.equal((await s.toNative(s.wcA)).ok, true);
   s.gc();
@@ -159,14 +167,14 @@ test("T09 A 正常→B 正常→C 失败→GC：用 B（A 不再是最近健康�
   const a = await s.installSnow(s.wcA);
   const up = await s.updateToB(s.wcA);
   await succeed(s, s.wcA, up); await s.waitTerminal(up.operationId);
-  const bDigest = s.doc().lock.digest;
-  assert.equal(s.doc().previous.digest, a.digest);
+  const bDigest = s.doc().locks.snowtale.digest;
+  assert.equal(s.doc().previousLocks.snowtale.digest, a.digest);
   s.programCatalog(s.b9);
   assert.equal((await s.req(s.wcA, { action: "theme-check", themeId: "snowtale" })).ok, true);
   s.programObjects(s.b9, ["snowtale@1.2.0"]);
   const up2 = await s.prepare(s.wcA, { themeId: "snowtale", intent: "update", expectedRevision: s.doc().revision });
   assert.equal((await s.failB(s.wcA, up2)).error, "init_failed");
-  assert.equal(s.doc().lock.digest, bDigest);
+  assert.equal(s.doc().locks.snowtale.digest, bDigest);
   await s.installRain(s.wcA);
   assert.equal((await s.toNative(s.wcA)).ok, true);
   s.gc();
@@ -214,9 +222,9 @@ test("T29 对象目录枚举失败→GC：对象一个不删（锁与清单的�
 test("T37 卸载等待 prunePrevious 期间该主题被别的写者设为活动：返回后必须复查，不删活动主题的锁与对象", async () => {
   const s = setup();
   const a = await s.installSnow(s.wcA);
-  await s.installRain(s.wcA);
-  assert.equal(s.doc().previous.themeId, "snowtale");
-  const lockA = clone(s.doc().previous);
+  await switchRain(s, s.wcA);
+  assert.equal(s.doc().previousLocks.snowtale.themeId, "snowtale");
+  const lockA = clone(s.doc().previousLocks.snowtale);
   const base = s.store;
   let release = null, reached = null;
   const parked = new Promise((r) => { release = r; });
@@ -228,7 +236,7 @@ test("T37 卸载等待 prunePrevious 期间该主题被别的写者设为活动�
   /* 等待期间：另一个写者把 snowtale 提交成活动主题（绕过本域的 removing 守卫，如同另一进程直接写配置） */
   const ext = await base.commit({ protocol: 1, expectedRevision: base.doc.revision, themeId: "snowtale", lock: lockA });
   assert.equal(ext.ok, true, JSON.stringify(ext));   // 期望修订号对得上：确实写成了活动主题
-  assert.equal(base.doc.activeThemeId, "snowtale");
+  assert.deepEqual([...(base.doc).activeThemeIds], ["fixture.rain", "snowtale"]);
   release();
   const out = await pending;
   assert.equal(out.ok, false, "主题已是活动主题：卸载必须中止——实际 " + JSON.stringify(out));
@@ -243,7 +251,7 @@ test("T10 全部候选失败：不自动激活；列表照实报失败；启动�
   s.programCatalog(s.built); s.programObjects(s.built, SNOW_PKGS);
   const first = await s.prepare(s.wcA, { themeId: "snowtale", intent: "apply", expectedRevision: s.doc().revision });
   assert.equal((await s.failB(s.wcA, first)).error, "init_failed");
-  assert.equal(s.doc().activeThemeId, "builtin.native", "首装试用失败：不激活");
+  assert.deepEqual([...(s.doc()).activeThemeIds], [], "首装试用失败：不激活");
   const row = s.row(await s.list(), "snowtale");
   assert.equal(row.state, "installed", "文件在盘上：仍是已安装（可重试、可修复、可删除）");
   assert.equal(row.installedVersion, "1.0.1");
@@ -262,7 +270,7 @@ test("T10 全部候选失败：不自动激活；列表照实报失败；启动�
   assert.equal(again.ok, true, JSON.stringify(again));
   assert.equal((await s.failB(s.wcA, again)).error, "init_failed");
   assert.equal(s.row(await s.list(), "snowtale").failed.count, 2, "失败计数累加（退避随之升级）");
-  assert.equal(s.doc().activeThemeId, "builtin.native");
+  assert.deepEqual([...(s.doc()).activeThemeIds], []);
   assert.equal(s.transport.calls.length, net + 1, "重试不重复下载（对象都在盘上）");
 });
 
@@ -298,7 +306,7 @@ test("T18 回滚后用户主动重试 B（更新并应用）：拿到 B、提交
   assert.equal((await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision })).ok, true);
   assert.ok(s.health().held[bIdent(s)]);
   await applyOk(s, s.wcA, "snowtale", "update");
-  assert.equal(s.doc().lock.version, "1.1.0", "明确重选：用 B");
+  assert.equal(s.doc().locks.snowtale.version, "1.1.0", "明确重选：用 B");
   assert.equal(Object.keys(s.health().held).length, 0, "手动更新提交成功才解除回滚记录");
 });
 
@@ -314,8 +322,8 @@ test("T19 回滚 B 后发布 C：自动同步发现 C（回滚只拦 B 这个版
   assert.equal(s.row(sync, "snowtale").latest.version, "1.2.0", "回滚不是永久禁止更新：新版本 C 照常发现");
   s.programObjects(s.b9, ["snowtale@1.2.0"]);
   await applyOk(s, s.wcA, "snowtale", "update");
-  assert.equal(s.doc().lock.version, "1.2.0");
-  assert.equal(s.doc().previous.digest, a.digest, "回滚锚点是回滚后的在用版本 A");
+  assert.equal(s.doc().locks.snowtale.version, "1.2.0");
+  assert.equal(s.doc().previousLocks.snowtale.digest, a.digest, "回滚锚点是回滚后的在用版本 A");
 });
 
 test("T20 无关主题发版导致目录序号变化：回滚记录与健康记录都不失效", async () => {
@@ -358,12 +366,12 @@ test("T46 预下载候选不冒充在用版本：活动主题不变、列表仍�
   const s = setup();
   const a = await s.installSnow(s.wcA);
   await prefetchB(s, s.wcA);
-  assert.equal(s.doc().lock.digest, a.digest, "预下载不改活动主题");
+  assert.equal(s.doc().locks.snowtale.digest, a.digest, "预下载不改活动主题");
   const row = s.row(await s.list(), "snowtale");
   assert.equal(row.state, "active");
   assert.equal(row.installedVersion, "1.0.1", "实际运行版本＝A（失败候选、预下载候选都不得顶替）");
   assert.deepEqual(JSON.parse(JSON.stringify(row.prefetched)), { version: "1.1.0" }, "B 已下载、未试运行，可应用");
-  assert.deepEqual(Object.keys(s.health().good), [identOf(s.doc().lock)], "I12：预下载不会被记录为成功运行");
+  assert.deepEqual(Object.keys(s.health().good), [identOf(s.doc().locks.snowtale)], "I12：预下载不会被记录为成功运行");
   s.gc();
   assert.ok(onDisk(s, a.digest));
   assert.equal(locksOf(s, "snowtale"), 2, "GC 保留预下载候选（有界的最新一把）");
@@ -381,7 +389,7 @@ test("T47 预下载后应用不重复下载", async () => {
   const op = await s.waitTerminal(up.operationId);
   assert.equal(op.tr, 0, "对象都在盘上：零传输");
   assert.equal(s.transport.calls.length, net, "零网络请求");
-  assert.equal(s.doc().lock.version, "1.1.0");
+  assert.equal(s.doc().locks.snowtale.version, "1.1.0");
 });
 
 test("T48 预下载候选初始化失败：继续用 A，列表报「更新失败」；A 的资源完好、GC 不动它", async () => {
@@ -390,7 +398,7 @@ test("T48 预下载候选初始化失败：继续用 A，列表报「更新失�
   await prefetchB(s, s.wcA);
   const up = await s.prepare(s.wcA, { themeId: "snowtale", intent: "update", expectedRevision: s.doc().revision });
   assert.equal((await s.failB(s.wcA, up)).error, "init_failed");
-  assert.equal(s.doc().lock.digest, a.digest, "候选失败时自动保留原正常版本");
+  assert.equal(s.doc().locks.snowtale.digest, a.digest, "候选失败时自动保留原正常版本");
   const row = s.row(await s.list(), "snowtale");
   assert.equal(row.installedVersion, "1.0.1");
   assert.deepEqual(JSON.parse(JSON.stringify(row.failed)), { error: "init_failed", count: 1, version: "1.1.0" });
@@ -413,7 +421,7 @@ test("T22/T24 GC 保留活动锁与正在试运行的候选；试用照常完成
   assert.ok(s.memfs.existsSync(objPath(entrySha(s.b8, "snowtale"))), "候选的对象留下");
   assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: up.operationId, token: trial.token })).ok, true);
   await s.waitTerminal(up.operationId);
-  assert.equal(s.doc().lock.version, "1.1.0");
+  assert.equal(s.doc().locks.snowtale.version, "1.1.0");
 });
 
 test("T23 GC 保留 previous", async () => {
@@ -421,7 +429,7 @@ test("T23 GC 保留 previous", async () => {
   const a = await s.installSnow(s.wcA);
   const up = await s.updateToB(s.wcA);
   await succeed(s, s.wcA, up); await s.waitTerminal(up.operationId);
-  assert.equal(s.doc().previous.digest, a.digest);
+  assert.equal(s.doc().previousLocks.snowtale.digest, a.digest);
   s.gc();
   assert.ok(onDisk(s, a.digest), "回滚锚点留下");
 });
@@ -429,8 +437,8 @@ test("T23 GC 保留 previous", async () => {
 test("T25/T27 共享依赖：删除夹具雨后 SnowTale 照常载入，共用的 PixiJS／FX 不回收，释放字节只算夹具雨独占的", async () => {
   const s = setup();
   await s.installSnow(s.wcA);
-  await s.installRain(s.wcA);   // 夹具雨在用，A 是回滚锚点
-  assert.equal(s.doc().activeThemeId, "fixture.rain");
+  await switchRain(s, s.wcA);   // 夹具雨在用，A 是回滚锚点
+  assert.deepEqual([...(s.doc()).activeThemeIds], ["fixture.rain"]);
   const rainBytes = s.built.obj.packages.filter((p) => p.id === "fixture.rain").reduce((n, p) => n + p.rawBytes, 0);
   const pixi = entrySha(s.built, "pixi"), fx = entrySha(s.built, "fx");
   const rm = await s.remove(s.wcA, "fixture.rain");
@@ -446,11 +454,11 @@ test("T25/T27 共享依赖：删除夹具雨后 SnowTale 照常载入，共用�
 test("T26 删除 SnowTale 后夹具雨照常", async () => {
   const s = setup();
   await s.installSnow(s.wcA);
-  await s.installRain(s.wcA);
+  await switchRain(s, s.wcA);
   const out = await s.remove(s.wcA, "snowtale");
   assert.equal(out.ok, true, JSON.stringify(out));
   assert.equal(locksOf(s, "snowtale"), 0);
-  assert.equal(s.doc().previous, null, "删除主题后不存在无效回滚引用");
+  assert.equal(s.doc().previousLocks.snowtale || null, null, "删除主题后不存在无效回滚引用");
   assert.equal((await s.req(s.wcA, { action: "theme-load", themeId: "fixture.rain", lang: "zh", tokens: TOKENS })).ok, true);
   const listing = await s.list();
   assert.equal(s.row(listing, "snowtale").state, "available");
@@ -473,7 +481,7 @@ test("T30 GC 与安装并发：下载途中触发 GC，活动版本与在途操�
   assert.equal((await s.req(s.wcA, { action: "theme-cancel", operationId: up.operationId })).ok, true);
   const op = await s.waitTerminal(up.operationId);
   assert.equal(op.stage, "cancelled");
-  assert.equal(s.doc().lock.digest, a.digest, "取消的更新不提交");
+  assert.equal(s.doc().locks.snowtale.digest, a.digest, "取消的更新不提交");
   assert.equal(s.files("staging").length, 0, "半截临时文件随取消清掉");
   assert.equal(s.row(await s.list(), "snowtale").installedVersion, "1.0.1");
 });
@@ -544,7 +552,7 @@ test("T31 只剩损坏锁时修复：活动锁文件被改坏、受理那次扫�
 test("T32 只剩损坏锁时卸载：归属经配置文档确认、却重建不了的坏锁——列表显示已安装＋资源损坏，删除把它清走并清掉回滚锚点", async () => {
   const s = setup();
   const a = await s.installSnow(s.wcA);
-  await s.installRain(s.wcA);   // 夹具雨在用，A 是回滚锚点
+  await switchRain(s, s.wcA);   // 夹具雨在用，A 是回滚锚点
   s.memfs.writeFileSync(lockPath(a.digest), "{\"schema\":1,\"themeId\":");
   s.memfs.setMtime(lockPath(a.digest), s.clock.t);   // 「刚坏」：GC 的 7 天保留期不会替卸载兜底——下面「坏锁清走」只能是被卸载删掉的（审查 R1-B 指出原断言空转）
   s.memfs.unlinkSync(ASSETS + "/catalog/7.json");   // 清单也没了：只能靠配置文档里的锁确认归属
@@ -563,7 +571,7 @@ test("T32 只剩损坏锁时卸载：归属经配置文档确认、却重建不�
   const rm = await s.remove(s.wcA, "snowtale");
   assert.equal(rm.ok, true, JSON.stringify(rm));
   assert.equal(s.files("locks").some((n) => n === a.digest + ".json"), false, "坏锁清走");
-  assert.equal(s.doc().previous, null, "回滚锚点一并清掉");
+  assert.equal(s.doc().previousLocks.snowtale || null, null, "回滚锚点一并清掉");
   assert.equal(s.memfs.existsSync(objPath(snowDigest(s.built))), false, "A 独占的对象回收");
   assert.equal((await s.remove(s.wcA, "snowtale")).error, "not_installed", "重复删除：没有东西可删");
 });
@@ -577,7 +585,7 @@ test("T33 损坏锁与健康锁混合：列表照常报在用版本；删除清�
   assert.equal(row.damaged, undefined, "这把坏锁归属无法确认（配置里没有、清单也没了）：不记到 SnowTale 头上");
   assert.equal(row.prefetched, undefined, "坏锁不算「已下载可应用」的候选");
   assert.equal((await s.remove(s.wcA, "snowtale")).error, "busy");
-  await s.installRain(s.wcA);   // 从清单 7 装夹具雨（清单 8 已删，B 的坏锁修不回来）
+  await switchRain(s, s.wcA);   // 从清单 7 装夹具雨（清单 8 已删，B 的坏锁修不回来）
   const out = await s.remove(s.wcA, "snowtale");
   assert.equal(out.ok, true, JSON.stringify(out));
   assert.equal(onDisk(s, a.digest), false, "好锁清走");
@@ -609,7 +617,7 @@ test("T34 health.json 损坏：记录按空表处理，列表与应用照常，�
   assert.equal(listing.ok, true);
   assert.equal(s.row(listing, "snowtale").state, "active");
   await applyOk(s, s.wcA, "snowtale");
-  assert.deepEqual(Object.keys(s.health().good), [identOf(s.doc().lock)], "坏文件被新的合法记录覆盖");
+  assert.deepEqual(Object.keys(s.health().good), [identOf(s.doc().locks.snowtale)], "坏文件被新的合法记录覆盖");
   assert.ok(onDisk(s, a.digest));
 });
 
@@ -622,10 +630,10 @@ test("T35 健康记录写入失败：提交照常成功；下一次写入把记�
   assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: reply.operationId, token: trial.token })).ok, true);
   const op = await s.waitTerminal(reply.operationId);
   assert.equal(op.stage, "done", op.error);
-  assert.equal(s.doc().activeThemeId, "snowtale", "健康记录写不了不影响提交");
+  assert.deepEqual([...(s.doc()).activeThemeIds], ["snowtale"], "健康记录写不了不影响提交");
   assert.equal(s.memfs.existsSync(ASSETS + "/health.json"), false, "这一次没写出来");
   s.restart();   // 启动补记
-  assert.deepEqual(Object.keys(s.health().good), [identOf(s.doc().lock)], "配置文档里的锁补记上");
+  assert.deepEqual(Object.keys(s.health().good), [identOf(s.doc().locks.snowtale)], "配置文档里的锁补记上");
 });
 
 test("T36 配置提交成功后广播失败：操作仍按成功收尾，快照由下一次读取对齐", async () => {
@@ -634,17 +642,17 @@ test("T36 配置提交成功后广播失败：操作仍按成功收尾，快照�
   s.restart(null, { broadcastTheme: (doc) => { casts.push(doc); if (casts.length === 1) throw new Error("broadcast failed"); } });
   s.programCatalog(s.built); s.programObjects(s.built, SNOW_PKGS);
   await applyOk(s, s.wcA, "snowtale");
-  assert.equal(s.doc().activeThemeId, "snowtale", "配置已落盘＝提交成功（广播失败不把提交报成失败）");
+  assert.deepEqual([...(s.doc()).activeThemeIds], ["snowtale"], "配置已落盘＝提交成功（广播失败不把提交报成失败）");
   assert.equal(casts.length, 1, "这次提交只广播了一次（失败的那次）");
   const got = await s.req(s.wcA, { action: "theme-get" });
-  assert.equal(got.snapshot.activeThemeId, "snowtale", "各窗口靠下一次读取对齐");
+  assert.deepEqual([...(got.snapshot).activeThemeIds], ["snowtale"], "各窗口靠下一次读取对齐");
 });
 
 test("T38/T39 删除文件时 EBUSY／EACCES：回 file_in_use、锁还在、可以重试", async () => {
   for (const code of ["EBUSY", "EACCES", "EPERM"]) {
     const s = setup();
     const a = await s.installSnow(s.wcA);
-    await s.installRain(s.wcA);
+    await switchRain(s, s.wcA);
     s.memfs.failNext("unlinkSync", { pathRe: new RegExp(a.digest), code });
     const out = await s.remove(s.wcA, "snowtale");
     assert.equal(out.ok, false, code);
@@ -660,11 +668,11 @@ test("T40 卸载中断后恢复：锁删到一半进程退出→重启后主题�
   const s = setup();
   const a = await s.installSnow(s.wcA);
   await prefetchB(s, s.wcA);
-  await s.installRain(s.wcA);   // 夹具雨在用，A 是回滚锚点
+  await switchRain(s, s.wcA);   // 夹具雨在用，A 是回滚锚点
   s.memfs.unlinkSync(lockPath(a.digest));   // 崩溃现场：第一把锁已删、事务没走完
   s.restart();
   const doc = s.doc();
-  assert.equal(doc.previous, null, "悬空的回滚锚点由启动维护清掉");
+  assert.equal(doc.previousLocks.snowtale || null, null, "悬空的回滚锚点由启动维护清掉");
   const row = s.row(await s.list(), "snowtale");
   assert.equal(row.state, "installed");
   assert.equal(row.installedVersion, "1.1.0", "剩下的 B 是可用版本");
@@ -683,7 +691,7 @@ test("T40b 安装中断后恢复：锁写了、对象齐、没提交→重启后
   assert.equal((await s.toNative(s.wcA)).ok, true);
   const net = s.transport.calls.length;
   await applyOk(s, s.wcA, "snowtale");
-  assert.equal(s.doc().lock.version, "1.1.0", "预取的 B 是最新可用版本");
+  assert.equal(s.doc().locks.snowtale.version, "1.1.0", "预取的 B 是最新可用版本");
   assert.equal(s.transport.calls.length, net, "离线：零网络");
 });
 
@@ -749,7 +757,7 @@ test("T49 手动更新与自动同步并发：同一资源只下载一次，两�
   assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: up.operationId, token: trial.token })).ok, true);
   const op = await s.waitTerminal(up.operationId);
   assert.equal(op.stage, "done", op.error);
-  assert.equal(s.doc().lock.version, "1.1.0");
+  assert.equal(s.doc().locks.snowtale.version, "1.1.0");
   assert.equal(s.transport.calls.filter((c) => c.url.endsWith(name)).length, 1, "I14：同一资源的并发请求共用一个航班");
   assert.equal(s.transport.calls.length - net, 1, "整个并发过程只有一次对象请求");
 });
@@ -772,8 +780,8 @@ test("清单文件中途被改坏：钉着它的版本先载入失败，校验�
   const op = await s.waitTerminal(reply.operationId);
   assert.equal(op.stage, "done", op.error);
   assert.equal(op.detail.repaired, 1, "按更新的清单重算了一把锁：算修好一处");
-  assert.equal(s.doc().lock.version, "1.0.1", "还是同一个版本");
-  assert.equal(s.doc().lock.catalogSequence, 9, "锁挪到完好的清单上");
+  assert.equal(s.doc().locks.snowtale.version, "1.0.1", "还是同一个版本");
+  assert.equal(s.doc().locks.snowtale.catalogSequence, 9, "锁挪到完好的清单上");
   assert.equal((await s.req(s.wcA, { action: "theme-load", themeId: "snowtale", lang: "zh", tokens: TOKENS })).ok, true, "修好之后照常载入");
   assert.equal(s.transport.calls.filter((c) => c.url.includes("themes-objects")).length, 0, "对象都在盘上：零对象下载");
   assert.equal(s.memfs.existsSync(ASSETS + "/catalog/7.json"), true, "坏清单先留 1 小时");
@@ -808,10 +816,12 @@ test("被回滚的版本与从未跑通的失败版本并存：普通应用选�
   const a = await s.installSnow(s.wcA);
   const up = await s.updateToB(s.wcA);
   await s.failB(s.wcA, up);   // B：判失败、从没跑通
-  await s.installRain(s.wcA);   // 夹具雨在用，A 是回滚锚点
-  await applyOk(s, s.wcA, "snowtale");   // A 在用，回滚锚点是夹具雨
-  assert.equal((await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision })).ok, true);   // A→夹具雨：A 记回滚
-  assert.ok(s.health().held[catIdent(s.built, "snowtale")]);
+  const aId = catIdent(s.built, "snowtale");
+  const hRaw = JSON.parse(s.memfs.readFileSync(ASSETS + "/health.json").toString("utf8"));
+  hRaw.held = Object.assign({}, hRaw.held, { [aId]: { at: s.clock.t } });
+  s.memfs.writeFileSync(ASSETS + "/health.json", JSON.stringify(hRaw));
+  s.restart();
+  assert.ok(s.health().held[aId]);
   assert.equal((await s.toNative(s.wcA)).ok, true);
   const row = s.row(await s.list(), "snowtale");
   assert.equal(row.installedVersion, "1.1.0", "盘上只剩「被回滚的 A」和「判失败的 B」：列出的也是 B（面板同时报失败，不冒充正常）");
@@ -835,9 +845,9 @@ test("锁钉着的清单坏了、盘上没有同版本的新清单：列表报�
   const op = await s.waitTerminal(reply.operationId);
   assert.equal(op.stage, "done", op.error);
   assert.equal(op.detail.repaired, 2, "重算的锁一处＋补下的一个对象");
-  assert.equal(s.doc().lock.version, "1.1.0", "同一个版本再没有完好的清单可依：修到最新清单上的版本");
+  assert.equal(s.doc().locks.snowtale.version, "1.1.0", "同一个版本再没有完好的清单可依：修到最新清单上的版本");
   assert.equal((await s.req(s.wcA, { action: "theme-load", themeId: "snowtale", lang: "zh", tokens: TOKENS })).ok, true);
-  assert.equal(s.doc().previous, null, "旧序号那把同一个「主题」的锁不当回滚锚点（它钉的清单已坏）");
+  assert.equal(s.doc().previousLocks.snowtale || null, null, "旧序号那把同一个「主题」的锁不当回滚锚点（它钉的清单已坏）");
   assert.equal(s.row(await s.list(), "snowtale").damaged, undefined, "修好之后不再报损坏");
   assert.ok(onDisk(s, a.digest), "旧锁此刻还在（等 GC）");
   s.memfs.setMtime(lockPath(a.digest), s.clock.t - 3700e3);
@@ -867,7 +877,7 @@ test("T55 连续切换 100 次（主进程）：载入账本、令牌、锁与�
       assert.equal(s.transport.calls.length, net, "暖缓存：零网络（i=" + i + "）");
     }
   }
-  assert.equal(s.doc().activeThemeId, "snowtale");
+  assert.deepEqual([...(s.doc()).activeThemeIds], ["snowtale"]);
   assert.equal((await s.req(s.wcA, { action: "theme-load", themeId: "snowtale", lang: "zh", tokens: TOKENS })).ok, true, "100 次之后照常载入");
 });
 
@@ -880,16 +890,16 @@ test("T56 连续多个版本在同一域实例里热更新（A→B→C→D）：
     s.programCatalog(cat); s.programObjects(cat, ["snowtale@" + v]);
     assert.equal((await s.req(s.wcA, { action: "theme-check", themeId: "snowtale" })).ok, true, "清单先落地");   // 检查更新：接受新清单
     await applyOk(s, s.wcA, "snowtale", "update");
-    assert.equal(s.doc().lock.version, v);
-    assert.equal(s.doc().previous.digest, chain[chain.length - 1], "上一版是回滚锚点");
-    chain.push(s.doc().lock.digest);
+    assert.equal(s.doc().locks.snowtale.version, v);
+    assert.equal(s.doc().previousLocks.snowtale.digest, chain[chain.length - 1], "上一版是回滚锚点");
+    chain.push(s.doc().locks.snowtale.digest);
     const load = await s.req(s.wcA, { action: "theme-load", themeId: "snowtale", lang: "zh", tokens: TOKENS });   // 渲染端收到快照后重新载入
     assert.equal(load.ok, true, JSON.stringify(load));
     assert.equal(load.version, v);
     assert.equal((await s.list()).diagnostics.loadedWindows, 1, "窗口载入账只记当前这把锁");
   }
   assert.equal((await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision })).ok, true);
-  assert.equal(s.doc().lock.version, "1.2.0", "回滚到上一版");
+  assert.equal(s.doc().locks.snowtale.version, "1.2.0", "回滚到上一版");
   assert.equal(locksOf(s, "snowtale"), 4, "GC 之前四个版本的锁都还在（延迟回收不挡渲染）");
   s.gc();
   assert.ok(locksOf(s, "snowtale") <= 3, "GC 之后每个主题有界保留（实际 " + locksOf(s, "snowtale") + " 把）");
@@ -929,14 +939,14 @@ test("锁文件一次瞬时读失败（EACCES）：GC 不删这把锁、不删�
 test("锁文件瞬时读不了时点回滚：不清回滚指针，按文档里的锁重建后照常回滚", async () => {
   const s = setup();
   const a = await s.installSnow(s.wcA);
-  await s.installRain(s.wcA);   // 夹具雨在用，A 是回滚锚点
+  await switchRain(s, s.wcA);   // 夹具雨在用，A 是回滚锚点
   /* 两次 lstat 都失败（探测那一次、判「在不在」那一次）：文件说不好在不在——按还在处理 */
   s.memfs.failNext("lstatSync", { pathRe: new RegExp(a.digest), code: "EACCES" });
   s.memfs.failNext("lstatSync", { pathRe: new RegExp(a.digest), code: "EACCES" });
   const rb = await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision });
   assert.equal(rb.ok, true, JSON.stringify(rb));
-  assert.equal(s.doc().lock.digest, a.digest, "回滚到 A");
-  assert.equal(s.doc().previous.themeId, "fixture.rain");
+  assert.equal(s.doc().locks.snowtale.digest, a.digest, "回滚到 A");
+  assert.equal(s.doc().locks.snowtale.digest, a.digest);
   assert.ok(onDisk(s, a.digest));
 });
 
@@ -954,7 +964,7 @@ test("上一个锁钉着坏清单：不给可执行的回滚（rollback=false）
   const a = await s.installSnow(s.wcA);
   const up = await s.updateToB(s.wcA);
   await succeed(s, s.wcA, up); await s.waitTerminal(up.operationId);
-  assert.equal(s.doc().previous.digest, a.digest);
+  assert.equal(s.doc().previousLocks.snowtale.digest, a.digest);
   assert.equal(s.row(await s.list(), "snowtale").rollback, true);
   s.memfs.writeFileSync(ASSETS + "/catalog/7.json", s.built.bytes.subarray(0, 50));   // A 钉着的清单坏了
   assert.equal(s.row(await s.list(), "snowtale").rollback, false);
@@ -988,12 +998,14 @@ test("同版本换了必需依赖（依赖闭包变了）：是要重新验证�
   s.programCatalog(c7); s.programObjects(c7, KEYS7);
   await applyOk(s, s.wcA, "snowtale");   // 闭包 7 在用
   assert.deepEqual(Object.keys(s.health().good), [catIdent(c7, "snowtale")]);
-  /* 让闭包 7 成为「被主动回滚的版本」：夹具雨在用（回滚锚点是闭包 7）→ 再应用闭包 7 → 回滚到夹具雨 */
-  s.programCatalog(c7); s.programObjects(c7, ["fixture.rain@1.0.0"]);   // 夹具雨（清单仍是 7；夹具带的 installRain 只认夹具自建的清单）
-  await applyOk(s, s.wcA, "fixture.rain");
-  await applyOk(s, s.wcA, "snowtale");
-  assert.equal((await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision })).ok, true);
-  assert.ok(s.health().held[catIdent(c7, "snowtale")], "闭包 7 记了回滚");
+  /* v3 无跨主题回滚锚点：直接让闭包 7 记为「被主动回滚」 */
+  const c7Id = catIdent(c7, "snowtale");
+  const h7 = JSON.parse(s.memfs.readFileSync(ASSETS + "/health.json").toString("utf8"));
+  h7.held = Object.assign({}, h7.held, { [c7Id]: { at: s.clock.t } });
+  s.memfs.writeFileSync(ASSETS + "/health.json", JSON.stringify(h7));
+  s.restart();
+  assert.ok(s.health().held[c7Id], "闭包 7 记了回滚");
+  assert.equal((await s.toNative(s.wcA)).ok, true);
   /* 清单 8 到了：同一个版本号、新的依赖闭包 */
   s.programCatalog(c8);
   const chk = await s.req(s.wcA, { action: "theme-check", themeId: "snowtale" });
@@ -1015,8 +1027,8 @@ test("同版本换了必需依赖（依赖闭包变了）：是要重新验证�
   const op = await s.waitTerminal(up.operationId);
   assert.equal(op.stage, "done", op.error);
   assert.ok(!(op.detail && op.detail.same), "不是「已是最新」：确实换了锁");
-  assert.equal(s.doc().lock.version, "1.1.0");
-  assert.ok(s.doc().lock.packages.some((p) => p.id === "snowtale.schema" && p.version === "1.1.0"), "锁里的必需依赖是新的");
+  assert.equal(s.doc().locks.snowtale.version, "1.1.0");
+  assert.ok(s.doc().locks.snowtale.packages.some((p) => p.id === "snowtale.schema" && p.version === "1.1.0"), "锁里的必需依赖是新的");
   assert.ok(s.health().good[catIdent(c8, "snowtale")], "新闭包记了「跑过」");
   assert.equal(s.health().good[catIdent(c7, "snowtale")] !== undefined, true, "旧闭包的记录是它自己的（按闭包分开记）");
   assert.equal(s.transport.calls.length - net, 1, "只补下新 schema 一个对象");
@@ -1117,7 +1129,7 @@ test("自动同步驱动的更新（auto:true）：候选已被别的窗口判�
   assert.equal(op.stage, "done", op.error);
   assert.deepEqual(JSON.parse(JSON.stringify(op.detail)), { skipped: "cooling" }, "让路：不换锁、不试用");
   assert.equal(s.wcA.themeEvents.filter((e) => e.type === "trial" && e.operationId === auto.operationId).length, 0, "没有试运行");
-  assert.equal(s.doc().lock.version, "1.0.1");
+  assert.equal(s.doc().locks.snowtale.version, "1.0.1");
   assert.equal(s.transport.calls.length, net, "零网络（用盘上清单原地核对）");
   const bad = await s.prepare(s.wcA, { themeId: "snowtale", intent: "apply", expectedRevision: s.doc().revision, auto: true });
   assert.equal(bad.error, "invalid_request");
@@ -1132,7 +1144,7 @@ test("等卸载事务期间，别的窗口拉回清单把坏锁重建好：卸�
   assert.equal(locksOf(s, "snowtale"), 2, "前提：盘上有 A、B 两把锁");
   await s.elapse(65000);
   await s.list();   // 预取的操作记录过了 60 秒保留期被回收（在表的操作手里的锁也是可信重建来源）
-  await s.installRain(s.wcA);   // 夹具雨在用，A 是回滚锚点（先装：装夹具雨会把清单 8 重新落盘）
+  await switchRain(s, s.wcA);   // 夹具雨在用，A 是回滚锚点（先装：装夹具雨会把清单 8 重新落盘）
   const bName = s.files("locks").find((n) => lockOk(s.memfs.readFileSync(ASSETS + "/locks/" + n).toString()).version === "1.1.0");
   s.memfs.writeFileSync(ASSETS + "/locks/" + bName, "{\"schema\":1,\"th");   // B 的锁坏了
   s.memfs.setMtime(ASSETS + "/locks/" + bName, s.clock.t);
@@ -1166,7 +1178,7 @@ test("提交的回执丢了但配置已落盘：按当前文档认账——操�
   s.restart(null, { themeStore: Object.assign({}, base, { async commit(req) { await base.commit(req); return { ok: false, error: "io_error" }; } }), broadcastTheme: (doc) => casts.push(doc) });
   s.programCatalog(s.built); s.programObjects(s.built, SNOW_PKGS);
   await applyOk(s, s.wcA, "snowtale");
-  assert.equal(s.doc().activeThemeId, "snowtale", "配置早已落盘");
+  assert.deepEqual([...(s.doc()).activeThemeIds], ["snowtale"], "配置早已落盘");
   assert.deepEqual(Object.keys(s.health().good), [catIdent(s.built, "snowtale")], "记「跑过」");
   assert.equal(casts.length, 1, "各窗口拿到快照");
 });
@@ -1220,7 +1232,7 @@ test("冷层执行超时（窗口一时没空）是环境问题：操作回 wind
   assert.equal(s.health().failed && Object.keys(s.health().failed).length, 0, "不进失败表");
   s.exec.hook = null;
   await applyOk(s, s.wcA, "snowtale");   // 窗口有空了再来：照常成功
-  assert.equal(s.doc().activeThemeId, "snowtale");
+  assert.deepEqual([...(s.doc()).activeThemeIds], ["snowtale"]);
 });
 
 /* ---------- 变异验证补齐（第一遍存活的变异体＝测试缺口，逐个补上对应用例） ---------- */
@@ -1277,7 +1289,7 @@ test("R1-F1b 健康文件读不出期间：普通应用不选回被回滚的版�
   const up = await s.updateToB(s.wcA);
   await succeed(s, s.wcA, up); await s.waitTerminal(up.operationId);
   assert.equal((await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision })).ok, true);
-  assert.equal(s.doc().lock.digest, a.digest);   // A 在用，B 记了回滚
+  assert.equal(s.doc().locks.snowtale.digest, a.digest);   // A 在用，B 记了回滚
   const bh = blockReads(s, /health\.json$/), disk = bh.peek(ASSETS + "/health.json");
   s.restart();
   assert.equal((await s.req(s.wcA, { action: "theme-load", themeId: "snowtale", lang: "zh", tokens: TOKENS })).ok, true, "活动锁来自配置文档：照常载入");
@@ -1287,7 +1299,7 @@ test("R1-F1b 健康文件读不出期间：普通应用不选回被回滚的版�
   const autoOp = await s.waitTerminal(auto.operationId);
   assert.deepEqual(JSON.parse(JSON.stringify(autoOp.detail)), { skipped: "cooling" }, "自动更新让路——实际 " + JSON.stringify({ stage: autoOp.stage, error: autoOp.error, detail: autoOp.detail }));
   assert.ok(noTrial(s, s.wcA, auto.operationId), "没有试运行");
-  assert.equal(s.doc().lock.digest, a.digest);
+  assert.equal(s.doc().locks.snowtale.digest, a.digest);
   /* 切回默认：A 只靠回滚记录挡住 B——普通应用拒绝选择 */
   assert.equal((await s.toNative(s.wcA)).ok, true);
   const reply = await s.prepare(s.wcA, { themeId: "snowtale", intent: "apply", expectedRevision: s.doc().revision });
@@ -1332,9 +1344,9 @@ test("R1-F3a 清单文件一次瞬时读不出（EACCES）：应用在用的健�
   assert.equal(op.error, "io_error", "实际 " + JSON.stringify({ stage: op.stage, error: op.error }));
   assert.equal(s.transport.calls.length, net, "零网络（不联网补拉清单）");
   assert.equal(Object.keys(s.health().failed || {}).length, 0, "不记版本失败——实际 " + JSON.stringify(s.health().failed));
-  assert.equal(s.doc().lock.digest, a.digest);
+  assert.equal(s.doc().locks.snowtale.digest, a.digest);
   await applyOk(s, s.wcA, "snowtale");
-  assert.equal(s.doc().lock.digest, a.digest);
+  assert.equal(s.doc().locks.snowtale.digest, a.digest);
 });
 
 test("R1-F3b 对象文件一次瞬时读不出（EACCES）：不当成缺失去重下——io_error、零网络、不记失败", async () => {
@@ -1379,7 +1391,7 @@ test("R1-F3e 「校验并修复」遇到在用版本钉着的清单读不出：i
   const a = await s.installSnow(s.wcA);
   const up = await s.updateToB(s.wcA);
   await succeed(s, s.wcA, up); await s.waitTerminal(up.operationId);
-  assert.equal(s.doc().previous.digest, a.digest);   // B 在用，A 是回滚锚点
+  assert.equal(s.doc().previousLocks.snowtale.digest, a.digest);   // B 在用，A 是回滚锚点
   const rev = s.doc().revision, net = s.transport.calls.length;
   s.memfs.failNext("readFileSync", { pathRe: /\/catalog\/8\.json$/, code: "EACCES" });
   const reply = await s.prepare(s.wcA, { themeId: "snowtale", intent: "redownload", expectedRevision: rev });
@@ -1387,8 +1399,8 @@ test("R1-F3e 「校验并修复」遇到在用版本钉着的清单读不出：i
   assert.equal(op.error, "io_error", "实际 " + JSON.stringify({ stage: op.stage, error: op.error }));
   assert.equal(s.transport.calls.length, net, "零网络");
   assert.equal(s.doc().revision, rev, "配置没动");
-  assert.equal(s.doc().previous.digest, a.digest, "回滚锚点不清");
-  assert.equal(s.doc().lock.version, "1.1.0", "不换版本");
+  assert.equal(s.doc().previousLocks.snowtale.digest, a.digest, "回滚锚点不清");
+  assert.equal(s.doc().locks.snowtale.version, "1.1.0", "不换版本");
 });
 
 test("最高序号的清单此刻读不出：「更新并应用」回 io_error——不拿旧的当最新、也不判「已是最新」", async () => {
@@ -1399,17 +1411,17 @@ test("最高序号的清单此刻读不出：「更新并应用」回 io_error�
   const reply = await s.prepare(s.wcA, { themeId: "snowtale", intent: "update", expectedRevision: s.doc().revision });
   const op = await settle(s, reply);
   assert.equal(op.error, "io_error", "实际 " + JSON.stringify({ stage: op.stage, error: op.error, detail: op.detail }));
-  assert.equal(s.doc().lock.version, "1.0.1");
+  assert.equal(s.doc().locks.snowtale.version, "1.0.1");
   bc.block(false);
   const again = await s.prepare(s.wcA, { themeId: "snowtale", intent: "update", expectedRevision: s.doc().revision });
   const trial = await s.untilTrial(s.wcA, again.operationId);
-  assert.notEqual(trial.lockDigest, s.doc().lock.digest, "读得出来后：照常更新到 B");
+  assert.notEqual(trial.lockDigest, s.doc().locks.snowtale.digest, "读得出来后：照常更新到 B");
 });
 
 test("R1-F4 卸载等清锚点事务期间域进了排水（换代中途）：旧代回 unavailable、不动盘——之后重试即完成", async () => {
   const s = setup();
   const a = await s.installSnow(s.wcA);
-  await s.installRain(s.wcA);
+  await switchRain(s, s.wcA);
   const base = s.store;
   let release = null, reached = null;
   const parked = new Promise((r) => { release = r; }), hit = new Promise((r) => { reached = r; });
@@ -1424,7 +1436,7 @@ test("R1-F4 卸载等清锚点事务期间域进了排水（换代中途）：�
   assert.equal(out.error, "unavailable");
   assert.ok(onDisk(s, a.digest), "锁没被删");
   assert.ok(s.memfs.existsSync(objPath(snowDigest(s.built))), "对象没被删");
-  assert.equal(s.doc().previous, null, "配置事务已落盘（无妨）");
+  assert.equal(s.doc().previousLocks.snowtale || null, null, "配置事务已落盘（无妨）");
   s.h.inst.resume();
   assert.equal((await s.remove(s.wcA, "snowtale")).ok, true, "重试即完成");
   assert.equal(onDisk(s, a.digest), false);
@@ -1440,24 +1452,24 @@ test("T53 试用令牌已发出后取消：被取消的实例带着有效令牌�
   const late = await s.req(s.wcA, { action: "theme-ready", operationId: reply.operationId, token: trial.token });
   assert.equal(late.ok, false, "迟到的首帧回执必须拒收——实际 " + JSON.stringify(late));
   assert.equal(late.error, "unknown_operation");
-  assert.equal(s.doc().activeThemeId, "builtin.native", "取消＝不激活");
-  assert.equal(s.doc().lock, null);
+  assert.deepEqual([...(s.doc()).activeThemeIds], [], "取消＝不激活");
+  assert.equal(s.doc().locks.snowtale || null, null);
   assert.equal(s.store.calls.commit, 0, "没有提交");
   assert.equal(Object.keys(s.health().failed || {}).length + Object.keys(s.health().good || {}).length, 0, "不记失败、不记「跑过」");
   assert.equal(s.h.inst.api.debugOps().get(reply.operationId).stage, "cancelled", "终态不被迟到回执改写");
   /* 同一把锁之后正常应用照常成功 */
   await applyOk(s, s.wcA, "snowtale");
-  assert.equal(s.doc().activeThemeId, "snowtale");
+  assert.deepEqual([...(s.doc()).activeThemeIds], ["snowtale"]);
 });
 
 test("T21 A 跑过→预下载 B（没试运行）→切夹具雨→默认→GC：最近正常运行的 A 留下（此刻「选中」的是 B，A 只靠健康记录保护）；B 试运行失败后用 A", async () => {
   const s = setup();
   const a = await s.installSnow(s.wcA);
-  assert.deepEqual(Object.keys(s.health().good), [identOf(s.doc().lock)], "前提：A 记了「跑过」");
+  assert.deepEqual(Object.keys(s.health().good), [identOf(s.doc().locks.snowtale)], "前提：A 记了「跑过」");
   await prefetchB(s, s.wcA);
-  await s.installRain(s.wcA);
+  await switchRain(s, s.wcA);
   assert.equal((await s.toNative(s.wcA)).ok, true);
-  assert.equal(s.doc().previous.themeId, "fixture.rain", "A 已不在文档里");
+  assert.equal(s.doc().locks.snowtale || null, null, "snowtale 已停用");
   s.gc();
   assert.ok(onDisk(s, a.digest), "GC 不得删除最近正常运行的 A：它不是此刻选中的版本（B 还没试运行过），但它是 B 失败时的退路");
   assert.ok(s.memfs.existsSync(objPath(snowDigest(s.built))), "A 独占的资源对象也留下");
@@ -1471,7 +1483,7 @@ test("T21 A 跑过→预下载 B（没试运行）→切夹具雨→默认→GC�
   assert.equal(trial.lockDigest, a.digest, "B 失败之后：用的是 A");
   assert.equal((await succeed(s, s.wcA, second)).ok, true);
   await s.waitTerminal(second.operationId);
-  assert.equal(s.doc().lock.digest, a.digest);
+  assert.equal(s.doc().locks.snowtale.digest, a.digest);
   assert.equal(s.transport.calls.length, net, "全程离线");
 });
 
@@ -1485,7 +1497,7 @@ async function removeWithLateLock(s, blockUnlink) {
   const bBytes = s.memfs.readFileSync(ASSETS + "/locks/" + bName);
   const bObj = entrySha(s.b8, "snowtale"), bObjBytes = s.memfs.readFileSync(objPath(bObj));
   s.memfs.unlinkSync(ASSETS + "/locks/" + bName);   // 卸载受理时 B 的锁不在盘上
-  await s.installRain(s.wcA);   // 夹具雨在用，A 是回滚锚点（卸载要先等清锚点的事务）
+  await switchRain(s, s.wcA);   // 夹具雨在用，A 是回滚锚点（卸载要先等清锚点的事务）
   const base = s.store;
   let release = null, reached = null;
   const parked = new Promise((r) => { release = r; }), hit = new Promise((r) => { reached = r; });
@@ -1562,34 +1574,34 @@ test("排水期窗口销毁不做 GC——有东西可删时也不删（旧代�
 test("上一个版本的锁文件确实不在了、可这一刻连它都探测不了（EACCES）：说不清在不在——按还在处理，按文档里的锁重建后照常回滚，不清回滚指针", async () => {
   const s = setup();
   const a = await s.installSnow(s.wcA);
-  await s.installRain(s.wcA);   // 夹具雨在用，A 是回滚锚点
+  await switchRain(s, s.wcA);   // 夹具雨在用，A 是回滚锚点
   s.memfs.unlinkSync(lockPath(a.digest));   // 文件确实不在了
   /* 两次 lstat 都失败（探测那一次、判「在不在」那一次）：只有 ENOENT 才算「不在」——EACCES 是说不好 */
   s.memfs.failNext("lstatSync", { pathRe: new RegExp(a.digest), code: "EACCES" });
   s.memfs.failNext("lstatSync", { pathRe: new RegExp(a.digest), code: "EACCES" });
   const rb = await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision });
   assert.equal(rb.ok, true, JSON.stringify(rb));
-  assert.equal(s.doc().lock.digest, a.digest, "回滚到 A");
-  assert.equal(s.doc().previous.themeId, "fixture.rain");
+  assert.equal(s.doc().locks.snowtale.digest, a.digest, "回滚到 A");
+  assert.equal(s.doc().locks.snowtale.digest, a.digest);
   assert.ok(lockOk(s.memfs.readFileSync(lockPath(a.digest)).toString()), "A 的锁按文档重建");
 });
 
 test("回滚锚点的锁探测不了也重建不了（写不进）：失败关闭——回滚回 integrity_failed，回滚指针不清", async () => {
   const s = setup();
   const a = await s.installSnow(s.wcA);
-  await s.installRain(s.wcA);
+  await switchRain(s, s.wcA);
   const rev = s.doc().revision;
   s.memfs.failNext("lstatSync", { pathRe: new RegExp(a.digest), code: "EACCES" });
   s.memfs.failNext("lstatSync", { pathRe: new RegExp(a.digest), code: "EACCES" });
   s.memfs.failNext("writeFileSync", { pathRe: /\/locks\//, code: "EACCES" });
   const rb = await s.req(s.wcA, { action: "theme-rollback", expectedRevision: rev });
   assert.equal(rb.error, "integrity_failed");
-  assert.equal(s.doc().previous.digest, a.digest, "回滚指针原样保留（没有走清锚点的事务）");
+  assert.equal(s.doc().previousLocks.snowtale.digest, a.digest, "回滚指针原样保留（没有走清锚点的事务）");
   assert.equal(s.doc().revision, rev, "配置没动");
   /* 障碍过去之后：文件读得出来，照常回滚 */
   const rb2 = await s.req(s.wcA, { action: "theme-rollback", expectedRevision: rev });
   assert.equal(rb2.ok, true, JSON.stringify(rb2));
-  assert.equal(s.doc().lock.digest, a.digest);
+  assert.equal(s.doc().locks.snowtale.digest, a.digest);
 });
 
 test("锁钉着的清单坏了：更新的几份清单里同版本的那份优先（修复不跨版本）——最新清单上是别的版本时，仍按同版本重算", async () => {
@@ -1610,8 +1622,8 @@ test("锁钉着的清单坏了：更新的几份清单里同版本的那份优�
   assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: reply.operationId, token: trial.token })).ok, true);
   const op = await s.waitTerminal(reply.operationId);
   assert.equal(op.stage, "done", op.error);
-  assert.equal(s.doc().lock.version, "1.0.1", "修的还是同一个版本：不借修复之名跨到 1.2.0");
-  assert.equal(s.doc().lock.catalogSequence, 8, "挪到同版本的那份完好清单上");
+  assert.equal(s.doc().locks.snowtale.version, "1.0.1", "修的还是同一个版本：不借修复之名跨到 1.2.0");
+  assert.equal(s.doc().locks.snowtale.catalogSequence, 8, "挪到同版本的那份完好清单上");
   assert.equal(s.transport.calls.filter((c) => c.url.includes("themes-objects")).length, 0, "对象都在盘上：零对象下载");
   assert.equal((await s.req(s.wcA, { action: "theme-load", themeId: "snowtale", lang: "zh", tokens: TOKENS })).ok, true, "修好之后照常载入");
 });
@@ -1624,7 +1636,7 @@ test("对抗 R3：「校验并修复」能修到的只有用户回滚过的版�
   const up = await s.updateToB(s.wcA);
   await succeed(s, s.wcA, up); await s.waitTerminal(up.operationId);
   assert.equal((await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision })).ok, true);
-  assert.equal(s.doc().lock.digest, a.digest);   // A 在用，B 记了回滚
+  assert.equal(s.doc().locks.snowtale.digest, a.digest);   // A 在用，B 记了回滚
   s.memfs.writeFileSync(ASSETS + "/catalog/7.json", s.built.bytes.subarray(0, 50));   // A 钉着的清单坏了
   s.programCatalog(s.b8);   // 修复时联网补回的只有最新序号（8）——上面的版本正是 B
   const rev = s.doc().revision;
@@ -1632,7 +1644,7 @@ test("对抗 R3：「校验并修复」能修到的只有用户回滚过的版�
   const op = await settle(s, reply);
   assert.equal(op.error, "rolled_back", "实际 " + JSON.stringify({ stage: op.stage, error: op.error }));
   assert.ok(noTrial(s, s.wcA, reply.operationId), "没有试运行");
-  assert.equal(s.doc().lock.digest, a.digest, "在用版本不变");
+  assert.equal(s.doc().locks.snowtale.digest, a.digest, "在用版本不变");
   assert.equal(s.doc().revision, rev, "没有提交");
   assert.ok(s.health().held[bIdent(s)], "回滚记录不解除");
   assert.equal(Object.keys(s.health().failed || {}).length, 0, "不记版本失败");
@@ -1642,7 +1654,7 @@ test("对抗 R3：「校验并修复」能修到的只有用户回滚过的版�
   assert.notEqual(trial.lockDigest, a.digest);
   assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: up2.operationId, token: trial.token })).ok, true);
   assert.equal((await s.waitTerminal(up2.operationId)).stage, "done");
-  assert.equal(s.doc().lock.version, "1.1.0");
+  assert.equal(s.doc().locks.snowtale.version, "1.1.0");
   assert.equal(s.health().held[bIdent(s)], undefined, "明确重选并提交成功：解除");
 });
 
@@ -1651,7 +1663,7 @@ test("对抗 R3：盘上可用的只有用户回滚过的版本（不在用）�
   const a = await s.installSnow(s.wcA);
   const up = await s.updateToB(s.wcA);
   await succeed(s, s.wcA, up); await s.waitTerminal(up.operationId);
-  const bLock = s.doc().lock.digest;
+  const bLock = s.doc().locks.snowtale.digest;
   assert.equal((await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision })).ok, true);
   await s.installRain(s.wcA);
   assert.equal((await s.toNative(s.wcA)).ok, true);   // A、B 都不在文档里
@@ -1669,7 +1681,7 @@ test("对抗 R3：盘上可用的只有用户回滚过的版本（不在用）�
   const op = await settle(s, reply);
   assert.equal(op.error, "rolled_back", "实际 " + JSON.stringify({ stage: op.stage, error: op.error }));
   assert.ok(noTrial(s, s.wcA, reply.operationId));
-  assert.equal(s.doc().lock, null, "没有提交");
+  assert.equal(s.doc().locks.snowtale || null, null, "没有提交");
   assert.ok(s.health().held[bIdent(s)], "回滚记录不解除");
   bw.block(false);
   /* 点「应用」＝明确重选：重装 B、试运行、提交 */
@@ -1679,7 +1691,7 @@ test("对抗 R3：盘上可用的只有用户回滚过的版本（不在用）�
   assert.notEqual(trial.lockDigest, a.digest);
   assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: ap.operationId, token: trial.token })).ok, true);
   assert.equal((await s.waitTerminal(ap.operationId)).stage, "done");
-  assert.equal(s.doc().lock.version, "1.1.0");
+  assert.equal(s.doc().locks.snowtale.version, "1.1.0");
   assert.equal(s.health().held[bIdent(s)], undefined);
 });
 
@@ -1771,7 +1783,7 @@ test("性能 R2-01：在用主题的锁文件一直读不出、重建不了—�
   await s.elapse(8 * 86400e3);
   s.gc();
   assert.ok(s.memfs.existsSync(lockPath(a.digest)), "被配置文档引用：读不出也不删");
-  await s.installRain(s.wcA);   // 夹具雨在用；读不出的 A 是回滚锚点
+  await switchRain(s, s.wcA);   // 夹具雨在用；读不出的 A 是回滚锚点
   const rm = await s.remove(s.wcA, "snowtale");
   assert.equal(rm.ok, true, JSON.stringify(rm));
   assert.equal(s.memfs.existsSync(lockPath(a.digest)), false, "卸载把读不出的锁清走");
@@ -1805,7 +1817,7 @@ test("同版本的那份清单此刻读不出：修复不退到更新版本（�
   const reply = await s.prepare(s.wcA, { themeId: "snowtale", intent: "redownload", expectedRevision: rev });
   const op = await settle(s, reply);
   assert.equal(op.error, "io_error", "实际 " + JSON.stringify({ stage: op.stage, error: op.error }));
-  assert.equal(s.doc().lock.digest, a.digest, "不借修复之名换到 1.2.0");
+  assert.equal(s.doc().locks.snowtale.digest, a.digest, "不借修复之名换到 1.2.0");
   assert.equal(s.doc().revision, rev);
   assert.equal(s.transport.calls.filter((u) => u.url.includes("themes-objects")).length, 0, "零对象下载");
   bc.block(false);
@@ -1814,8 +1826,8 @@ test("同版本的那份清单此刻读不出：修复不退到更新版本（�
   const trial = await s.untilTrial(s.wcA, again.operationId);
   assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: again.operationId, token: trial.token })).ok, true);
   assert.equal((await s.waitTerminal(again.operationId)).stage, "done", "读得出来后：同版本重算修复照常");
-  assert.equal(s.doc().lock.version, "1.0.1");
-  assert.equal(s.doc().lock.catalogSequence, 8);
+  assert.equal(s.doc().locks.snowtale.version, "1.0.1");
+  assert.equal(s.doc().locks.snowtale.catalogSequence, 8);
 });
 
 test("对抗 R3：盘上可用的只有回滚过的版本（它的锁完好、不在用）——修复同样不替用户重选；点「应用」才是明确重选", async () => {
@@ -1823,10 +1835,11 @@ test("对抗 R3：盘上可用的只有回滚过的版本（它的锁完好、�
   const a = await s.installSnow(s.wcA);
   const up = await s.updateToB(s.wcA);
   await succeed(s, s.wcA, up); await s.waitTerminal(up.operationId);
-  const bLock = s.doc().lock.digest;
+  const bLock = s.doc().locks.snowtale.digest;
   assert.equal((await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision })).ok, true);
-  await s.installRain(s.wcA);
+  await switchRain(s, s.wcA);
   assert.equal((await s.toNative(s.wcA)).ok, true);   // A、B 都不在文档里
+  await s.store.prunePrevious({ protocol: 1, expectedRevision: s.doc().revision, themeId: "snowtale" });
   await s.elapse(65000);   // 在表的操作记录过了保留期
   s.memfs.writeFileSync(lockPath(a.digest), "{\"schema\":1,\"themeId\":");   // A 的锁坏了、清单 7 没了：重建不了
   s.memfs.setMtime(lockPath(a.digest), s.clock.t);
@@ -1837,14 +1850,14 @@ test("对抗 R3：盘上可用的只有回滚过的版本（它的锁完好、�
   const op = await settle(s, reply);
   assert.equal(op.error, "rolled_back", "实际 " + JSON.stringify({ stage: op.stage, error: op.error, detail: op.detail }));
   assert.ok(noTrial(s, s.wcA, reply.operationId), "修好了也不试运行、不提交");
-  assert.equal(s.doc().lock, null);
+  assert.equal(s.doc().locks.snowtale || null, null);
   assert.ok(s.health().held[bIdent(s)], "回滚记录不解除");
   const ap = await s.prepare(s.wcA, { themeId: "snowtale", intent: "apply", expectedRevision: s.doc().revision });
   const trial = await s.untilTrial(s.wcA, ap.operationId);
   assert.equal(trial.lockDigest, bLock, "点「应用」＝明确重选 B");
   assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: ap.operationId, token: trial.token })).ok, true);
   assert.equal((await s.waitTerminal(ap.operationId)).stage, "done");
-  assert.equal(s.doc().lock.version, "1.1.0");
+  assert.equal(s.doc().locks.snowtale.version, "1.1.0");
   assert.equal(s.health().held[bIdent(s)], undefined);
 });
 
@@ -1889,8 +1902,9 @@ test("健康文件内容损坏：记录按空表用（应用照常），但损�
   const s = setup();
   const a = await s.installSnow(s.wcA);
   await prefetchB(s, s.wcA);
-  await s.installRain(s.wcA);
+  await switchRain(s, s.wcA);
   assert.equal((await s.toNative(s.wcA)).ok, true);
+  await s.store.prunePrevious({ protocol: 1, expectedRevision: s.doc().revision, themeId: "snowtale" });
   s.memfs.writeFileSync(ASSETS + "/health.json", "{\"schema\":1,\"failed\":");   // 内容坏了（不是读不出）
   s.restart();
   s.gc();
@@ -1951,7 +1965,7 @@ test("回滚到的版本算「最近成功运行的版本」：A→B→回滚 A�
   assert.equal((await succeed(s, s.wcA, up)).ok, true);
   await s.waitTerminal(up.operationId);
   assert.equal((await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision })).ok, true);
-  assert.equal(s.doc().lock.digest, a.digest);
+  assert.equal(s.doc().locks.snowtale.digest, a.digest);
   await prefetchC(s, s.wcA);
   await s.installRain(s.wcA);
   assert.equal((await s.toNative(s.wcA)).ok, true);
@@ -1967,10 +1981,10 @@ test("卸载当场清掉这个主题的回滚记录与「跑过」记录——�
   assert.equal((await succeed(s, s.wcA, up)).ok, true);
   await s.waitTerminal(up.operationId);
   assert.equal((await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision })).ok, true);
-  assert.ok(s.health().held[bIdent(s)] && s.health().good[identOf(s.doc().lock)], "前提：B 记了回滚、A 记了跑过");
-  await s.installRain(s.wcA);
+  assert.ok(s.health().held[bIdent(s)] && s.health().good[identOf(s.doc().locks.snowtale)], "前提：B 记了回滚、A 记了跑过");
+  await switchRain(s, s.wcA);
   /* 在用主题的锁文件被改坏、这一轮里一直重建不了：回收见「有坏锁在」就不清记录 */
-  const rain = s.doc().lock.digest;
+  const rain = s.doc().locks["fixture.rain"].digest;
   s.memfs.writeFileSync(lockPath(rain), "{\"schema\":1,\"th");
   for (let i = 0; i < 8; i++) s.memfs.failNext("writeFileSync", { pathRe: /\/locks\/.*\.tmp-/, code: "EACCES" });
   const out = await s.remove(s.wcA, "snowtale");
@@ -2003,7 +2017,7 @@ test("最新清单看不清（盘上的清单都坏了）时不清失败记录�
   await s.installSnow(s.wcA);
   const up = await s.updateToB(s.wcA);
   await s.failB(s.wcA, up);   // B 落锁并记失败
-  await s.installRain(s.wcA);
+  await switchRain(s, s.wcA);
   assert.equal((await s.remove(s.wcA, "snowtale")).ok, true);   // 锁都没了；B 仍在发布，失败记录留着
   assert.ok(s.health().failed[bIdent(s)], "前提：仍在发布的失败候选，记录留着");
   for (const n of s.files("catalog")) { const p = ASSETS + "/catalog/" + n, bytes = s.memfs.readFileSync(p); s.memfs.writeFileSync(p, bytes.subarray(0, Math.floor(bytes.length / 2))); }
@@ -2020,10 +2034,10 @@ test("回滚时上一个锁的对象此刻读不出（EACCES）：如实回 io_e
   s.memfs.failNext("readFileSync", { pathRe: new RegExp(entrySha(s.built, "snowtale").slice(0, 16)), code: "EACCES" });
   const rb = await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision });
   assert.equal(rb.error, "io_error", JSON.stringify(rb));
-  assert.equal(s.doc().previous.digest, a.digest, "回滚指针不清");
+  assert.equal(s.doc().previousLocks.snowtale.digest, a.digest, "回滚指针不清");
   assert.equal(Object.keys(s.health().failed).length, 0, "不记版本失败");
   assert.equal((await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision })).ok, true);
-  assert.equal(s.doc().lock.digest, a.digest);
+  assert.equal(s.doc().locks.snowtale.digest, a.digest);
 });
 
 test("锁目录枚举不了：非活动主题的载入回 io_error（不是「没装」）、手动检查回 io_error（不把已装的当没装报「可更新」）、「校验并修复」回 io_error（不按「没有可用的锁」重算）", async () => {
@@ -2047,7 +2061,7 @@ test("锁目录枚举不了：非活动主题的载入回 io_error（不是「�
   see();
   assert.equal(fix.ok, true, JSON.stringify(fix));
   assert.equal((await settle(s, fix)).error, "io_error");
-  assert.equal(s.doc().activeThemeId, "builtin.native", "不改文档");
+  assert.deepEqual([...(s.doc()).activeThemeIds], [], "不改文档");
   assert.equal(Object.keys(s.health().failed).length, 0, "不记失败");
 });
 
@@ -2055,8 +2069,9 @@ test("健康文件内容损坏、同一拍锁目录又枚举不了：保护集�
   const s = setup();
   const a = await s.installSnow(s.wcA);
   await prefetchB(s, s.wcA);
-  await s.installRain(s.wcA);
+  await switchRain(s, s.wcA);
   assert.equal((await s.toNative(s.wcA)).ok, true);
+  await s.store.prunePrevious({ protocol: 1, expectedRevision: s.doc().revision, themeId: "snowtale" });
   s.memfs.writeFileSync(ASSETS + "/health.json", "{\"schema\":1,\"failed\":");
   for (let i = 0; i < 2; i++) s.memfs.failNext("readdirSync", { pathRe: /\/locks$/, code: "EACCES" });   // 新一代读文档、读健康文件那两拍锁目录都枚举不了（回收那一拍恢复了）
   s.restart();
@@ -2087,7 +2102,7 @@ test("记录丢失后的启动补记：回滚锚点先记、当前锁后记—�
   const up = await s.updateToB(s.wcA);
   assert.equal((await succeed(s, s.wcA, up)).ok, true);
   await s.waitTerminal(up.operationId);
-  const b = s.doc().lock;
+  const b = s.doc().locks.snowtale;
   await prefetchC(s, s.wcA);
   s.memfs.writeFileSync(ASSETS + "/health.json", "{\"schema\":1,\"failed\":");   // 记录全丢
   s.restart();   // 启动维护补记：回滚锚点 A 先、当前锁 B 后（这一代损坏时盘上的锁都留着）
@@ -2106,7 +2121,7 @@ test("记录丢失后的启动补记：回滚锚点先记、当前锁后记—�
 async function stagedFailedCandidate(s) {
   await s.installSnow(s.wcA);
   await s.stageB(s.wcA);
-  await s.installRain(s.wcA);
+  await switchRain(s, s.wcA);
   s.programCatalog(s.b9);
   assert.equal((await s.req(s.wcA, { action: "theme-check", themeId: "snowtale" })).ok, true);
   s.programObjects(s.b9, ["snowtale@1.2.0"]);
@@ -2157,11 +2172,11 @@ test("回滚等事务期间域进了排水（换代中途）：旧代随后补�
   release();
   const out = await pending;
   assert.equal(out.ok, true, JSON.stringify(out));
-  assert.equal(s.doc().lock.digest, a.digest, "回滚已落盘");
+  assert.equal(s.doc().locks.snowtale.digest, a.digest, "回滚已落盘");
   const h = s.health();
   assert.ok(h.good[other], "新代写过的记录没被旧代盖掉");
   assert.ok(h.held[bIdent(s)], "旧代这一笔回滚记录也落了盘");
-  assert.ok(h.good[identOf(s.doc().lock)] && h.good[identOf(s.doc().lock)].k > 50, "补记的序号接在盘上最大的后面");
+  assert.ok(h.good[identOf(s.doc().locks.snowtale)] && h.good[identOf(s.doc().locks.snowtale)].k > 50, "补记的序号接在盘上最大的后面");
 });
 
 test("换代中途（新代先起来读了缓存，旧代排水期才补记回滚）：新代随后一次请求就看到这条回滚记录，普通应用不选回滚掉的版本；新代写盘也不把它盖掉", async () => {
@@ -2310,7 +2325,7 @@ test("健康文件读不出期间排队的补记按先后补做：回滚锚点�
   assert.equal((await succeed(s, s.wcA, up)).ok, true);
   await s.waitTerminal(up.operationId);
   assert.equal((await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision })).ok, true);
-  assert.equal(s.doc().lock.version, "1.0.1", "前提：回滚到 A，锚点是 B");
+  assert.equal(s.doc().locks.snowtale.version, "1.0.1", "前提：回滚到 A，锚点是 B");
   const aI = catIdent(s.built, "snowtale"), bI = bIdent(s);
   for (let i = 0; i < 400; i++) s.memfs.failNext("readFileSync", { pathRe: /health\.json$/, code: "EACCES" });
   s.restart();   // 新一代第一次读健康文件就读不出：启动维护的两笔补记排队
@@ -2330,7 +2345,7 @@ test("健康文件读不出期间排队的补记按先后补做：回滚锚点�
   assert.equal((await succeed(s, s.wcA, up)).ok, true);
   await s.waitTerminal(up.operationId);
   assert.equal((await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision })).ok, true);
-  assert.equal(s.doc().lock.version, "1.0.1", "前提：回滚到 A，锚点是 B；读不出之前 B 的序号是 2、A 是 3（回滚到 A 时又记了一次），计数到 3");
+  assert.equal(s.doc().locks.snowtale.version, "1.0.1", "前提：回滚到 A，锚点是 B；读不出之前 B 的序号是 2、A 是 3（回滚到 A 时又记了一次），计数到 3");
   const aI = catIdent(s.built, "snowtale"), bI = bIdent(s);
   for (let i = 0; i < 400; i++) s.memfs.failNext("readFileSync", { pathRe: /health\.json$/, code: "EACCES" });   // 每次读都消耗一次注入：操作期间读很多遍
   s.restart();   // 新一代第一次读健康文件就读不出：启动维护的两笔补记排队（回滚锚点 B 先、当前锁 A 后）
@@ -2415,7 +2430,7 @@ test("这一代读过健康记录之后健康文件才读不出：主动回滚�
   UNREAD(s);
   const rb = await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision });
   assert.equal(rb.ok, true, "回滚照常成功，不因健康文件此刻读不出而报错：" + JSON.stringify(rb));
-  assert.equal(s.doc().lock.digest, a.digest, "回滚已落盘");
+  assert.equal(s.doc().locks.snowtale.digest, a.digest, "回滚已落盘");
   assert.equal(s.memfs.failQueue.length > 0, true, "前提：这期间一直读不出");
   s.memfs.failQueue.length = 0;   // 文件读得出来了
   const { trial } = await applyToTrial(s, s.wcA, "snowtale");   // 读得出来的第一次读：先补做积压的改动，再按记录选版本
@@ -2433,7 +2448,7 @@ test("这一代读过健康记录之后健康文件才读不出：提交成功�
   const ready = await s.req(s.wcA, { action: "theme-ready", operationId: up.operationId, token: trial.token });
   assert.equal(ready.ok, true, "提交成功的回执照常：" + JSON.stringify(ready));
   await s.waitTerminal(up.operationId);
-  assert.equal(s.doc().lock.version, "1.1.0", "主题已换到 B");
+  assert.equal(s.doc().locks.snowtale.version, "1.1.0", "主题已换到 B");
   assert.equal(s.health().good[bIdent(s)], undefined, "这期间读不出：还没记上");
   s.memfs.failQueue.length = 0;
   await s.list(s.wcA);   // 下一次请求读得出来：补做

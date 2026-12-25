@@ -717,16 +717,27 @@ function zuFrostRinkCreateLayer(opts) {
     ctx.restore();
   }
 
+  function setFrozenAttr(on) {
+    try {
+      var el = doc && doc.documentElement;
+      if (!el) return;
+      if (on && typeof el.setAttribute === "function") el.setAttribute("data-zu-frostrink-frozen", "1");
+      else if (!on && typeof el.removeAttribute === "function") el.removeAttribute("data-zu-frostrink-frozen");
+    } catch (e) { }
+  }
+
   /* Update SVG refraction filter + CSS visibility */
   function applyVisualState() {
     var active = curFrozen || curThawP > 0.001;
     var rf = calcRefract(curDark, curBlur, curDimmed, curFreezeP, curThawP);
     if (!active || curThawP >= 0.999) {
+      setFrozenAttr(false);
       box.style.opacity = "0"; box.style.transform = "scale(0.996)";
       refractLayer.style.backdropFilter = "none"; refractLayer.style.webkitBackdropFilter = "none";
       frostCanvas.style.opacity = "1"; sceneCanvas.style.opacity = "1"; refractLayer.style.opacity = "1";
       return;
     }
+    setFrozenAttr(!curDimmed);
     box.style.opacity = "1"; box.style.transform = "scale(1)";
     if (curDimmed) {
       refractLayer.style.opacity = "0";
@@ -903,7 +914,7 @@ function zuFrostRinkCreateLayer(opts) {
   function setFrozen(frozen) { curFrozen = !!frozen; curThawP = 0; if (!curFrozen) curDimmed = false; applyVisualState(); }
   function setDimmed(dimmed) { var next = !!dimmed; if (curDimmed === next) return; curDimmed = next; applyVisualState(); }
   function isDimmed() { return curDimmed; }
-  function dispose() { try { if (box.parentNode) box.parentNode.removeChild(box); } catch (e) { } if (res) res.add("canvases", -2); }
+  function dispose() { setFrozenAttr(false); try { if (box.parentNode) box.parentNode.removeChild(box); } catch (e) { } if (res) res.add("canvases", -2); }
 
   return { update: update, renderFrame: renderFrame, setFrozen: setFrozen, setDimmed: setDimmed, isDimmed: isDimmed, dispose: dispose, element: box, canvas: sceneCanvas };
 }

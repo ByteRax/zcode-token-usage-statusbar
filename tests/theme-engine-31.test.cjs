@@ -18,8 +18,8 @@ test("T04 A→B 更新：B 首帧失败 → init_failed，A 继续运行、配�
   assert.equal(reply.ok, true, JSON.stringify(reply));
   const op = await s.failB(s.wcA, reply);
   assert.equal(op.error, "init_failed");
-  assert.equal(s.doc().activeThemeId, "snowtale");
-  assert.equal(s.doc().lock.digest, a.digest, "活动锁不变");
+  assert.deepEqual([...(s.doc()).activeThemeIds], ["snowtale"]);
+  assert.equal(s.doc().locks.snowtale.digest, a.digest, "活动锁不变");
 });
 
 test("T05 B 失败后切回默认、再次应用：选 A（不重新试用已确认失败的 B）", async () => {
@@ -28,14 +28,14 @@ test("T05 B 失败后切回默认、再次应用：选 A（不重新试用已确
   const reply = await s.updateToB(s.wcA);
   await s.failB(s.wcA, reply);
   assert.equal((await s.toNative(s.wcA)).ok, true);
-  assert.equal(s.doc().previous.digest, a.digest);
+  assert.equal(s.doc().previousLocks.snowtale.digest, a.digest);
   const again = await s.prepare(s.wcA, { themeId: "snowtale", intent: "apply", expectedRevision: s.doc().revision });
   const trial = await s.untilTrial(s.wcA, again.operationId);
   assert.equal(trial.lockDigest, a.digest, "再次应用必须用 A 的锁");
   const ready = await s.req(s.wcA, { action: "theme-ready", operationId: again.operationId, token: trial.token });
   assert.equal(ready.ok, true, JSON.stringify(ready));
   await s.waitTerminal(again.operationId);
-  assert.equal(s.doc().lock.digest, a.digest);
+  assert.equal(s.doc().locks.snowtale.digest, a.digest);
 });
 
 test("T06 B 失败后重启（新域实例）：仍选 A；自动同步不在退避期内重推 B", async () => {
@@ -68,12 +68,12 @@ test("T07 主动重试 B：update 意图照样拿到 B，首帧成功即提交�
   const retry = await s.prepare(s.wcA, { themeId: "snowtale", intent: "update", expectedRevision: s.doc().revision });
   assert.equal(retry.ok, true, JSON.stringify(retry));
   const trial = await s.untilTrial(s.wcA, retry.operationId);
-  assert.notEqual(trial.lockDigest, s.doc().lock.digest, "主动重试拿到的确实是新候选 B");
+  assert.notEqual(trial.lockDigest, s.doc().locks.snowtale.digest, "主动重试拿到的确实是新候选 B");
   const ready = await s.req(s.wcA, { action: "theme-ready", operationId: retry.operationId, token: trial.token });
   assert.equal(ready.ok, true, JSON.stringify(ready));
   await s.waitTerminal(retry.operationId);
-  assert.equal(s.doc().lock.version, "1.1.0");
-  assert.equal(s.doc().previous.version, "1.0.1");
+  assert.equal(s.doc().locks.snowtale.version, "1.1.0");
+  assert.equal(s.doc().previousLocks.snowtale.version, "1.0.1");
   assert.equal(Object.keys(s.health().held).length, 0, "提交成功解除回滚保留");   // 健康文件另有「跑过」记录，只看回滚表空不空
   s.restart();
   const listing = await s.list();
@@ -88,11 +88,11 @@ test("T08 主动回滚 B→A 后：重启＋自动同步不得立即把 B 更回
   const trial = await s.untilTrial(s.wcA, up.operationId);
   assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: up.operationId, token: trial.token })).ok, true);
   await s.waitTerminal(up.operationId);
-  assert.equal(s.doc().lock.version, "1.1.0");
+  assert.equal(s.doc().locks.snowtale.version, "1.1.0");
   const rb = await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision });
   assert.equal(rb.ok, true, JSON.stringify(rb));
-  assert.equal(s.doc().lock.digest, a.digest);
-  assert.equal(s.doc().previous.version, "1.1.0");
+  assert.equal(s.doc().locks.snowtale.digest, a.digest);
+  assert.equal(s.doc().previousLocks.snowtale.version, "1.1.0");
   s.restart();
   s.programCatalog(s.b8);
   const sync = await s.req(s.wcA, { action: "theme-sync" });
@@ -106,7 +106,7 @@ test("T08 主动回滚 B→A 后：重启＋自动同步不得立即把 B 更回
   const t2 = await s.untilTrial(s.wcA, manual.operationId);
   assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: manual.operationId, token: t2.token })).ok, true);
   await s.waitTerminal(manual.operationId);
-  assert.equal(s.doc().lock.version, "1.1.0");
+  assert.equal(s.doc().locks.snowtale.version, "1.1.0");
   s.restart();
   s.programCatalog(s.b8);
   const sync2 = await s.req(s.wcA, { action: "theme-sync" });
@@ -259,7 +259,7 @@ test("T26 修复途中磁盘空间不足：no_space、原状不变；空间恢�
   const reply = await s.prepare(s.wcA, { themeId: "snowtale", intent: "redownload", expectedRevision: s.doc().revision });
   const op = await s.waitTerminal(reply.operationId);
   assert.equal(op.error, "no_space");
-  assert.equal(s.doc().lock.digest, a.digest);
+  assert.equal(s.doc().locks.snowtale.digest, a.digest);
   s.memfs.state.freeBytes = 1 << 30;
   s.programObjects(s.built, ["pixi@8.23.0"]);
   const again = await s.prepare(s.wcA, { themeId: "snowtale", intent: "redownload", expectedRevision: s.doc().revision });
@@ -272,11 +272,11 @@ test("chain 闭包：活动锁少一个依赖包（与清单闭包不等）→ �
   const s = setup();
   await s.installSnow(s.wcA);
   const doc = s.store.get().doc;
-  const tampered = clone(doc.lock);
+  const tampered = clone(doc.locks.snowtale);
   tampered.packages = tampered.packages.filter((p) => p.id !== "fx");   // 摘要自洽、文件同名，只是少一项依赖
   tampered.digest = TC.lockDigest(tampered);
   s.memfs.writeFileSync(lockPath(tampered.digest), JSON.stringify(tampered));
-  s.restart(createFakeStore({ doc: Object.assign({}, doc, { lock: tampered }) }));
+  s.restart(createFakeStore({ doc: Object.assign({}, doc, { locks: { snowtale: tampered } }) }));
   const iso = s.wcA.isoCalls.length;
   const res = await s.req(s.wcA, { action: "theme-load", themeId: "snowtale", lang: "zh", tokens: TOKENS });
   assert.equal(res.ok, false);
@@ -299,7 +299,7 @@ test("update 过 hostApi 闸门：目录里主题 hostApi 不支持 → unsuppor
   assert.equal(op.error, "unsupported_host_api");
   assert.equal(s.transport.calls.length, net, "零下载");
   assert.equal(s.files("locks").length, 1, "不落死锁");
-  assert.equal(s.doc().lock.version, "1.0.1");
+  assert.equal(s.doc().locks.snowtale.version, "1.0.1");
 });
 
 test("落对象遇权限错误：回 io_error 而不是裸 errno；不外传路径", async () => {
@@ -319,11 +319,11 @@ test("T19 默认主题下删除 previous 指向的主题：previous 清空、回
   const s = setup();
   const a = await s.installSnow(s.wcA);
   assert.equal((await s.toNative(s.wcA)).ok, true);
-  assert.equal(s.doc().previous.digest, a.digest);
+  assert.equal(s.doc().previousLocks.snowtale.digest, a.digest);
   const expect = SNOW_PKGS.reduce((n, k) => n + s.built.obj.packages.find((p) => p.id + "@" + p.version === k).rawBytes, 0);
   const rm = await s.remove(s.wcA, "snowtale");
   assert.equal(rm.ok, true, JSON.stringify(rm));
-  assert.equal(s.doc().previous, null, "不再悬空引用已删主题");
+  assert.equal(s.doc().previousLocks.snowtale || null, null, "不再悬空引用已删主题");
   assert.equal(s.files("locks").length, 0);
   assert.equal(s.files("objects").length, 0);
   assert.equal(rm.freed, expect, "实际释放＝删除该主题可释放的原始字节");
@@ -333,15 +333,19 @@ test("T19 默认主题下删除 previous 指向的主题：previous 清空、回
   assert.equal(s.doc().settings.snowtale && typeof s.doc().settings.snowtale, "object", "主题偏好保留");
 });
 
-test("场景 B：SnowTale → FrostRink（夹具雨）后删 SnowTale：活动主题不受影响、无效 previous 清除", async () => {
+test("场景 B：SnowTale + 夹具雨并存时先停用 SnowTale 再删除：活动主题（夹具雨）不受影响、共享依赖保留", async () => {
   const s = setup();
-  const a = await s.installSnow(s.wcA);
+  await s.installSnow(s.wcA);
   const rain = await s.installRain(s.wcA);
-  assert.equal(s.doc().previous.digest, a.digest);
+  assert.equal(s.doc().locks.snowtale != null, true);
+  assert.equal(s.doc().locks["fixture.rain"].digest, rain.digest);
+  assert.equal((await s.remove(s.wcB, "snowtale")).error, "busy", "仍在活动集合里不能直接删");
+  assert.equal((await s.req(s.wcA, { action: "theme-apply", expectedRevision: s.doc().revision, candidate: { activeThemeIds: ["fixture.rain"], runtime: s.doc().runtime, settings: s.doc().settings } })).ok, true);
   const rm = await s.remove(s.wcB, "snowtale");
   assert.equal(rm.ok, true, JSON.stringify(rm));
-  assert.equal(s.doc().lock.digest, rain.digest, "活动主题照常");
-  assert.equal(s.doc().previous, null);
+  assert.equal(s.doc().locks["fixture.rain"].digest, rain.digest, "活动主题照常");
+  assert.equal(s.doc().locks.snowtale || null, null);
+  assert.equal(s.doc().previousLocks.snowtale || null, null);
   assert.equal(s.memfs.existsSync(objPath(digestOf(s.built, "snowtale@1.0.1"))), false);
   for (const key of RAIN_PKGS) assert.equal(s.memfs.existsSync(objPath(digestOf(s.built, key))), true, "共享依赖保留：" + key);
   assert.equal(s.h.broadcasts.length > 0, true, "配置变化已广播");
@@ -381,7 +385,7 @@ test("T23/T24 GC 保留活动版本与可回滚版本：删除别的主题后回
   assert.equal(s.memfs.existsSync(objPath(snowDigest(s.built))), true, "上一个锁的独占对象保留");
   const rb = await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision });
   assert.equal(rb.ok, true, JSON.stringify(rb));
-  assert.equal(s.doc().lock.digest, a.digest);
+  assert.equal(s.doc().locks.snowtale.digest, a.digest);
 });
 
 test("T25 GC 保留进行中任务的引用：试运行期间别的窗口关闭触发回收，在途操作的锁与对象不动、照常提交", async () => {
@@ -396,7 +400,7 @@ test("T25 GC 保留进行中任务的引用：试运行期间别的窗口关闭�
   assert.equal(s.memfs.existsSync(objPath(digestOf(s.built, "fixture.rain@1.0.0"))), true, "在途操作的目标对象不回收");
   assert.equal((await s.req(s.wcB, { action: "theme-ready", operationId: reply.operationId, token: trial.token })).ok, true);
   assert.equal((await s.waitTerminal(reply.operationId)).stage, "done");
-  assert.equal(s.doc().activeThemeId, "fixture.rain");
+  assert.deepEqual([...(s.doc()).activeThemeIds], ["fixture.rain", "snowtale"]);
   assert.equal((await s.req(s.wcB, { action: "theme-load", themeId: "fixture.rain", lang: "zh", tokens: TOKENS })).ok, true);
 });
 
@@ -412,7 +416,7 @@ test("T27 文件占用（Windows）：删锁遇 EBUSY 回 file_in_use、可重�
   s.restart();
   const again = await s.remove(s.wcA, "snowtale");
   assert.equal(again.ok, true, JSON.stringify(again));
-  assert.equal(s.doc().previous, null);
+  assert.equal(s.doc().previousLocks.snowtale || null, null);
 });
 
 test("T28 卸载中断（配置已落盘但回执丢失）：重启后状态一致，再点一次删除即完成", async () => {
@@ -423,7 +427,7 @@ test("T28 卸载中断（配置已落盘但回执丢失）：重启后状态一�
   s.restart(flaky);
   const rm = await s.remove(s.wcA, "snowtale");
   assert.equal(rm.ok, false);
-  assert.equal(s.doc().previous, null, "配置事务已生效");
+  assert.equal(s.doc().previousLocks.snowtale || null, null, "配置事务已生效");
   assert.equal(s.memfs.existsSync(lockPath(a.digest)), true, "锁未动");
   s.restart();
   const listing = await s.list();
@@ -511,14 +515,14 @@ test("启动维护不把「半截」的回滚锚点当「缺失」清掉：文�
   const trial = await s.untilTrial(s.wcA, up.operationId);
   assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: up.operationId, token: trial.token })).ok, true);
   await s.waitTerminal(up.operationId);
-  const b = s.doc().lock.digest;
+  const b = s.doc().locks.snowtale.digest;
   s.memfs.writeFileSync(lockPath(a.digest), "{\"schema\":1,\"themeId\":");   // previous 的锁文件半截
   s.restart();
   await s.h.flush(8);
-  assert.equal(s.doc().previous.digest, a.digest, "previous 没被清掉");
+  assert.equal(s.doc().previousLocks.snowtale.digest, a.digest, "previous 没被清掉");
   assert.ok(lockOk(s.memfs.readFileSync(lockPath(a.digest)).toString()), "半截文件已重建");
   assert.equal((await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision })).ok, true, "回滚仍可用");
-  assert.equal(s.doc().lock.digest, a.digest);
+  assert.equal(s.doc().locks.snowtale.digest, a.digest);
   void b;
 });
 
@@ -537,7 +541,7 @@ test("卸载等事务期间别的窗口的 GC 删掉了锁：卸载照常成功�
   const rm = await p;
   assert.equal(rm.ok, true, JSON.stringify(rm));
   assert.equal(s.files("objects").length, 0, "对象照常回收");
-  assert.equal(s.doc().previous, null);
+  assert.equal(s.doc().previousLocks.snowtale || null, null);
 });
 
 /* ---------- D. 并发与取消 ---------- */
@@ -565,8 +569,8 @@ test("T31 等待 themeExec 期间取消：不注册令牌、不起 8 s 定时器
     assert.ok(evts.indexOf(trial) < evts.indexOf(last), "trial 先于终态");
     assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: reply.operationId, token: trial.token })).error, "unknown_operation", "T33 迟到回执不提交");
   }
-  assert.equal(s.doc().activeThemeId, "builtin.native");
-  assert.equal(s.doc().lock, null, "取消＝不激活（锁文件已随 install 落盘属既有顺序，留给 GC）");
+  assert.deepEqual([...(s.doc()).activeThemeIds], []);
+  assert.equal(s.doc().locks.snowtale || null, null, "取消＝不激活（锁文件已随 install 落盘属既有顺序，留给 GC）");
   assert.equal(s.h.inst.api.debugOps().get(reply.operationId).error, null, "取消不是失败终态");
   assert.ok(!s.row(await s.list(), "snowtale").failed, "取消不记版本失败：面板不挂「更新失败」");
   assert.equal(s.memfs.existsSync(ASSETS + "/health.json"), false, "取消不写健康记录");
@@ -602,7 +606,7 @@ test("T30 下载末尾取消：不落锁、不提交、不留 .part", async () =
   assert.equal(s.files("locks").length, 0, "不落锁");
   assert.equal(s.memfs.existsSync(objPath(digestOf(s.built, "pixi@8.23.0"))), false, "中途取消的对象不落盘");
   assert.equal(s.memfs.snapshot().filter((p) => /\.part$/.test(p)).length, 0, "不留临时文件");
-  assert.equal(s.doc().activeThemeId, "builtin.native");
+  assert.deepEqual([...(s.doc()).activeThemeIds], []);
 });
 
 test("T34/T35 双窗口共享下载：清单在途合并、同摘要只下一次，字节各记各的，一个取消不影响另一个", async () => {
@@ -645,7 +649,7 @@ test("T38 域热换（排水）时有操作在途：未进提交段的操作被�
   assert.equal(op.stage, "cancelled", "排水期在途操作取消收尾，不变僵尸");
   assert.equal(await Promise.race([quiesced, new Promise((r) => setImmediate(() => r("stuck")))]), "idle", "排水可结算");
   assert.equal(s.store.calls.commit, 0);
-  assert.equal(s.doc().activeThemeId, "builtin.native");
+  assert.deepEqual([...(s.doc()).activeThemeIds], []);
 });
 
 test("T38 排水被延后（旧代继续服务）：resume() 后退避恢复，重试不再零间隔；栅栏丢掉的清理定时器不影响操作表回收", async () => {
@@ -777,7 +781,7 @@ test("T41 自动同步失败后仍可手动更新", async () => {
   const trial = await s.untilTrial(s.wcA, up.operationId);
   assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: up.operationId, token: trial.token })).ok, true);
   await s.waitTerminal(up.operationId);
-  assert.equal(s.doc().lock.version, "1.1.0");
+  assert.equal(s.doc().locks.snowtale.version, "1.1.0");
 });
 
 test("T42 离线后的自动同步有界退避：浮层重载不立刻重试，退避到期或手动检查后恢复", async () => {
@@ -814,7 +818,7 @@ test("T43 一个主题的失败不阻断其他主题：同步逐主题裁决", a
   const rainUp = await s.prepare(s.wcB, { themeId: "fixture.rain", intent: "update", expectedRevision: s.doc().revision });
   const op = await s.waitTerminal(rainUp.operationId);
   assert.equal(op.stage, "done");
-  assert.equal(s.doc().activeThemeId, "fixture.rain");
+  assert.deepEqual([...(s.doc()).activeThemeIds], ["fixture.rain", "snowtale"]);
 });
 
 test("T44 连续切换 100 次：盘上文件不增长、无在途航班、无临时文件残留", async () => {
@@ -828,7 +832,7 @@ test("T44 连续切换 100 次：盘上文件不增长、无在途航班、无�
     assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: reply.operationId, token: trial.token })).ok, true);
     assert.equal((await s.waitTerminal(reply.operationId)).stage, "done");
   }
-  assert.equal(s.doc().activeThemeId, "snowtale");
+  assert.deepEqual([...(s.doc()).activeThemeIds], ["snowtale"]);
   assert.equal(s.memfs.snapshot().length, before, "锁／对象／清单不增长");
   assert.equal(s.memfs.snapshot().filter((p) => /\.tmp-|\.part$/.test(p)).length, 0);
   const listing = await s.list();
@@ -849,8 +853,8 @@ test("T45 连续热更新 A→B→C：旧锁在延迟清理后回收，活动与
   trial = await s.untilTrial(s.wcA, up2.operationId);
   assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: up2.operationId, token: trial.token })).ok, true);
   await s.waitTerminal(up2.operationId);
-  assert.equal(s.doc().lock.version, "1.2.0");
-  assert.equal(s.doc().previous.version, "1.1.0");
+  assert.equal(s.doc().locks.snowtale.version, "1.2.0");
+  assert.equal(s.doc().previousLocks.snowtale.version, "1.1.0");
   assert.equal(s.memfs.existsSync(lockPath(a.digest)), true, "延迟清理前旧锁仍在");
   await s.elapse(61e3);
   assert.equal(s.memfs.existsSync(lockPath(a.digest)), false, "无引用的旧锁回收");
@@ -896,7 +900,7 @@ test("回滚遇上一个锁文件损坏：先按配置文档重建再回滚，�
   s.memfs.writeFileSync(lockPath(a.digest), "{\"schema\":1,\"themeId\":");   // previous 的锁文件半截
   const rb = await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision });
   assert.equal(rb.ok, true, JSON.stringify(rb));
-  assert.equal(s.doc().lock.digest, a.digest, "回到上一个版本");
+  assert.equal(s.doc().locks.snowtale.digest, a.digest, "回到上一个版本");
   assert.ok(lockOk(s.memfs.readFileSync(lockPath(a.digest)).toString()), "半截文件已重建");
 });
 
@@ -907,7 +911,7 @@ test("回滚遇上锁文件损坏且重建失败（锁目录写不进）：integ
   const trial = await s.untilTrial(s.wcA, up.operationId);
   assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: up.operationId, token: trial.token })).ok, true);
   await s.waitTerminal(up.operationId);
-  const bDigest = s.doc().lock.digest;
+  const bDigest = s.doc().locks.snowtale.digest;
   s.memfs.writeFileSync(lockPath(a.digest), "{\"schema\":1,\"themeId\":");   // previous 的锁文件半截
   const pr = s.store.calls.prunePrevious;
   s.memfs.failNext("renameSync", { pathRe: /\/locks\//, code: "EACCES" });   // 重建走临时文件＋原子替换：替换这一步失败
@@ -915,12 +919,12 @@ test("回滚遇上锁文件损坏且重建失败（锁目录写不进）：integ
   assert.equal(rb.ok, false);
   assert.equal(rb.error, "integrity_failed", JSON.stringify(rb));
   assert.equal(s.store.calls.prunePrevious, pr, "不清回滚指针");
-  assert.equal(s.doc().previous.digest, a.digest, "previous 仍在");
-  assert.equal(s.doc().lock.digest, bDigest, "活动主题不变");
+  assert.equal(s.doc().previousLocks.snowtale.digest, a.digest, "previous 仍在");
+  assert.equal(s.doc().locks.snowtale.digest, bDigest, "活动主题不变");
   assert.equal(s.files("locks").some((n) => n.includes(".tmp-")), false, "失败的临时文件已清");
   const rb2 = await s.req(s.wcA, { action: "theme-rollback", expectedRevision: s.doc().revision });
   assert.equal(rb2.ok, true, JSON.stringify(rb2));
-  assert.equal(s.doc().lock.digest, a.digest, "恢复后回滚成功");
+  assert.equal(s.doc().locks.snowtale.digest, a.digest, "恢复后回滚成功");
   assert.ok(lockOk(s.memfs.readFileSync(lockPath(a.digest)).toString()), "半截文件已重建");
 });
 
@@ -1058,7 +1062,7 @@ test("排水撤掉的延迟回收在 resume() 后补排：无引用旧锁仍被�
   assert.ok(s.timers.pending("idle").some((t) => t.at - s.timers.now === 30000), "resume 补排了 30 s 回收");
   await s.elapse(31000);
   assert.equal(s.memfs.existsSync(lockPath(a.digest)), false, "旧锁回收");
-  assert.equal(s.memfs.existsSync(lockPath(s.doc().lock.digest)), true, "活动锁保留");
+  assert.equal(s.memfs.existsSync(lockPath(s.doc().locks.snowtale.digest)), true, "活动锁保留");
 });
 
 test("修不好的坏锁本代只试一次重建：读路径不再反复读配置与清单", async () => {
@@ -1212,7 +1216,7 @@ async function finishRepair(s, reply) {
   assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: reply.operationId, token: trial.token })).ok, true);
   const op = await s.waitTerminal(reply.operationId);
   assert.equal(op.stage, "done", op.error);
-  assert.ok(lockOk(s.memfs.readFileSync(lockPath(s.doc().lock.digest)).toString()), "锁文件完好");
+  assert.ok(lockOk(s.memfs.readFileSync(lockPath(s.doc().locks.snowtale.digest)).toString()), "锁文件完好");
   return op.detail && op.detail.repaired;
 }
 
@@ -1304,7 +1308,7 @@ test("配置一度读不出：其间试过一次重建的坏锁，配置恢复�
   const trial = await s.untilTrial(s.wcA, up.operationId);
   assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: up.operationId, token: trial.token })).ok, true);
   await s.waitTerminal(up.operationId);
-  const bName = s.doc().lock.digest + ".json";
+  const bName = s.doc().locks.snowtale.digest + ".json";
   s.memfs.unlinkSync(ASSETS + "/catalog/8.json");   // 本地清单没了：配置文档里的锁是唯一剩下的可信来源
   s.memfs.writeFileSync(ASSETS + "/locks/" + bName, "{\"schema\":1,\"themeId\":");
   s.memfs.setMtime(ASSETS + "/locks/" + bName, s.clock.t);
@@ -1327,7 +1331,7 @@ test("先读到过配置、之后读不出时坏锁才试失败：配置恢复�
   const trial = await s.untilTrial(s.wcA, up.operationId);
   assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: up.operationId, token: trial.token })).ok, true);
   await s.waitTerminal(up.operationId);
-  const bName = s.doc().lock.digest + ".json";
+  const bName = s.doc().locks.snowtale.digest + ".json";
   let down = false;
   s.restart(Object.assign({}, s.store, { get() { return down ? { ok: false, error: "io_error" } : s.store.get(); } }));
   await s.list();   // 本代先正常读到配置
@@ -1350,7 +1354,7 @@ test("上次读到过配置、之后读不出：首个扫描走「接受清单�
   const trial = await s.untilTrial(s.wcA, up.operationId);
   assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: up.operationId, token: trial.token })).ok, true);
   await s.waitTerminal(up.operationId);
-  const bName = s.doc().lock.digest + ".json";
+  const bName = s.doc().locks.snowtale.digest + ".json";
   let down = false;
   s.restart(Object.assign({}, s.store, { get() { return down ? { ok: false, error: "io_error" } : s.store.get(); } }));
   await s.list();   // 本代读到的配置是可读的
@@ -1413,7 +1417,7 @@ test("提交成功解除回滚保留：回滚 B→A 后手动更新回 B 并提�
   trial = await s.untilTrial(s.wcA, again.operationId);
   assert.equal((await s.req(s.wcA, { action: "theme-ready", operationId: again.operationId, token: trial.token })).ok, true);
   await s.waitTerminal(again.operationId);
-  assert.equal(s.doc().lock.version, "1.1.0");
+  assert.equal(s.doc().locks.snowtale.version, "1.1.0");
   assert.equal(Object.keys(s.health().held).length, 0, "提交成功即解除保留");
   void a;
 });
