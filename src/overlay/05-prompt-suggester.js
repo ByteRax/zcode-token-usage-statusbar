@@ -932,7 +932,7 @@
     return "";
   }
 
-  function zuSuggestObserve(inst, st, fromShared) {
+  function zuSuggestObserve(inst, st, fromShared, skipped) {
     if (stale() || !zuSuggestIsEnabled() || !inst || !st) return;
     var pane = zuSuggestPaneOf(inst);
     if (!pane) return;
@@ -963,7 +963,7 @@
     if (next.phase === "running" || next.phase === "prewarming") { zuSuggestSupersedePane(pane, "turn_started"); return; }
     /* 完成边沿判定与宿主 SessionPane 同款：live→live、同会话、同日志代际、running→completedSuccess。
      * 首次挂载（prev 为空）、重连、换代只更新基线，不冒充新完成。 */
-    var completed = !!prev && prev.status === "live" && next.status === "live" &&
+    var completed = !skipped && !!prev && prev.status === "live" && next.status === "live" &&
       prev.sessionId === sid && next.sessionId === sid &&
       prev.logEpoch === next.logEpoch &&
       prev.phase === "running" && next.phase === "completedSuccess";
@@ -1331,22 +1331,36 @@
       } else store = zuTryBindStore(sid);
     } catch (e) { store = null; }
     if (!store || typeof store.subscribe !== "function" || typeof store.getState !== "function") { pane.bindRetryAt = Date.now(); return; }
-    var off = null;
-    try {
-      off = store.subscribe(function () {
-        var st = null;
-        try { st = store.getState(); } catch (e) { st = null; }
-        if (st) zuSuggestObserve(inst, st, false);
-      });
-    } catch (e) { off = null; }
-    if (typeof off !== "function") { try { if (typeof store.off === "function") store.off(); } catch (e) { } pane.bindRetryAt = Date.now(); return; }
+    var off = null, lastWindowRows = 0, notifications = 0;
+    function readLatest() {
+      var skipped = notifications > 1;
+      notifications = 0;
+      var st = null;
+      try { st = store.getState(); } catch (e) { st = null; }
+      var rows = st && st.snapshot && st.snapshot.rows;
+      lastWindowRows = rows && Array.isArray(rows.window) ? rows.window.length : 0;
+      if (st) zuSuggestObserve(inst, st, false, skipped);
+    }
+    var budget = typeof TURN_STATS !== "undefined" && TURN_STATS && typeof TURN_STATS.createBudgetRunner === "function"
+      ? TURN_STATS.createBudgetRunner(readLatest, { shouldBudget: function () { return lastWindowRows > 400; } }) : null;
+    function notify() {
+      notifications++;
+      if (budget) budget.onNotify();
+      else readLatest();
+    }
+    notify.__zuOwnListener = true;
+    try { off = store.subscribe(notify); } catch (e) { off = null; }
+    if (typeof off !== "function") {
+      if (budget) budget.dispose();
+      try { if (typeof store.off === "function") store.off(); } catch (e) { }
+      pane.bindRetryAt = Date.now();
+      return;
+    }
     pane.store = store;
-    pane.off = off;
+    pane.off = function () { if (budget) budget.dispose(); off(); };
     pane.storeSid = sid;
     pane.storeCheckAt = Date.now();
-    var st0 = null;
-    try { st0 = store.getState(); } catch (e) { st0 = null; }
-    if (st0) zuSuggestObserve(inst, st0, false);   /* 只建立基线，不触发 */
+    notify();
   }
 
   /* 实例销毁时必须显式摘除：dispose 后再没有心跳来清理，残留的自绑订阅会每条宿主通知

@@ -2,8 +2,9 @@
  * 从真实会话 store 快照流派生性能事件喂给 ZUsagePerfProjection（05-perf-projection-core，
  * 姊妹归约器的同构 wire——状态不共用、代码不 import）。生命周期按需挂载：bind 只登记
  * （WeakSet，不持强引用、零订阅，无消费者可被 GC；unbind 撤回登记——实例桥解除租约句柄时调用，
- * 桥每次重绑都是新句柄，不撤回计数只增不减，WDA-192）；acquire 引用计数 0→1 才对 store 裸
- * 订阅（不经 subscribeStore 的合并批定时器——派生是同步轻量差分）并建投影与旁路 tap
+ * 桥每次重绑都是新句柄，不撤回计数只增不减，WDA-192）；acquire 引用计数 0→1 才对 store
+ * 订阅（经 TS.createBudgetRunner 成本预算：廉价小窗仍同步逐帧，昂贵大窗按规则 12 合并尾部
+ * 通知并以 merged=true 入库）并建投影与旁路 tap
  * tracker；release 归 0 即退订并 dispose。store 的 state 为 null（wrap 层 inactive 信号）
  * 时自回收。P2 无界面消费者时全程零订阅零成本（HUD 曲线仍走自己的采样环；第一个消费者
  * 是 P3 固定面板）。wire 只产生 store 里有证据的 10 种事件：请求级（request.*）与
@@ -75,6 +76,7 @@
     var pendSeq = Object.create(null);      // turn key → { rowId: 转移序号 }
     var compactSeen = Object.create(null);  // turn key → 已发 context.compacted
     var nextSeq = Object.create(null);      // turn key → 分支内单调 seq（信封要求，core 去重兜重复派生）
+    var lastWindowRows = 0;
     var off = null;
     var dead = false;
 
@@ -208,7 +210,7 @@
       }
     }
 
-    var derive = function () {
+    var derive = function (merged) {
       var st;
       try { st = store.getState(); } catch (e) { return; }
       if (st == null) { unmount(); return; }   // wrap 层 inactive 信号（null state）→ 生产自回收
@@ -224,7 +226,8 @@
       }
       var rows = snap.rows && snap.rows.window && typeof snap.rows.window.length === "number" ? snap.rows.window : null;
       if (!rows) return;
-      try { tapTracker.ingest(snap, false); } catch (e) { return; }   // 裸订阅无合并批，逐帧入库
+      lastWindowRows = rows.length;
+      try { tapTracker.ingest(snap, merged === true); } catch (e) { return; }
       var sid = typeof snap.sessionId === "string" ? snap.sessionId : "";
       /* 每 turn 每帧只 get 一次；同一帧的原始行按 key 归组（工具/审批差分要逐行证据）。 */
       var seen = Object.create(null);
@@ -242,9 +245,13 @@
       }
     };
 
+    var budget = typeof TS.createBudgetRunner === "function"
+      ? TS.createBudgetRunner(function (merged) { derive(merged); }, { shouldBudget: function () { return lastWindowRows > 400; } }) : null;
+    var onNotify = budget ? budget.onNotify : derive;
     function unmount() {
       if (dead) return;
       dead = true;
+      if (budget) budget.dispose();
       try { if (off) off(); } catch (e) { }
       try { tapTracker.dispose(); } catch (e) { }
       try { projection.dispose(); } catch (e) { }
@@ -252,15 +259,16 @@
       if (i >= 0) records.splice(i, 1);
       if (refCounts) refCounts.delete(store);
     }
-    off = store.subscribe(derive);
+    off = store.subscribe(onNotify);
     if (typeof off !== "function") {
+      if (budget) budget.dispose();
       try { tapTracker.dispose(); } catch (e) { }
       try { projection.dispose(); } catch (e) { }
       return null;
     }
     var record = { store: store, projection: projection, off: off, unmount: unmount };
     records.push(record);
-    derive();   // 首次同步派生（同 subscribeStore 的首调语义：挂载即消化当前快照）
+    (budget ? budget.onNotify : function () { derive(false); })();
     if (dead) return null;   // 首次派生即自回收（state 已为 null）：不留死记录
     return record;
   }
