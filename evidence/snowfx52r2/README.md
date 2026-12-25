@@ -15,7 +15,7 @@
 
 | 层 | 目录 | 证明什么 | 不证明什么 |
 |---|---|---|---|
-| Node 回归 | `tests/theme-snowfx-52r2-*.test.cjs`（22 个文件 202 条）＋ `review-rounds.md` | 契约、质量守恒、两后端同几何、热更新不漏；合并树全量主题回归 1422 条 1421 过 | 画面好不好看、真机能不能跑 |
+| Node 回归 | `tests/theme-snowfx-52r2-*.test.cjs`（22 个文件 202 条）＋ `review-rounds.md` | 契约、质量守恒、两后端同几何、热更新不漏；合并树全量主题回归 1430 条 1429 过（终审修正提交 `51323765` 上；唯一一条红是主线自带的 `ignore-reduced-motion`） | 画面好不好看、真机能不能跑 |
 | Chromium 无头预览 | `preview/`（27 场景前后对比、近景、6 段录屏、`scenes.json`；R2 侧在终审修正提交 `51323765` 上重拍） | 真实构建包＋PixiJS WebGL 下各现象确实出现、对基线没有回退 | ZCode 隔离世界；被输入卡片挡住的那段车道 |
 | 真实 WebGPU | `real-gpu/`（无头 Chrome，Apple M4 Pro；在终审修正提交 `51323765` 上重采） | 生产 WGSL 能编译能跑、自检如实、落地前 GPU＝CPU、五档质量守恒 | ZCode 里 WebGPU 可不可用 |
 | ZCode 真机 | `real-host/`（ZCode 4.2.1 隔离实例＋用户正在用的实例） | 隔离世界里 WebGPU 可用、四种计算模式端到端、dev-local 热更新、部署与只读复核 | 别的 GPU／别的机器；用户窗口上的 GPU_PRIMARY（没有在用户窗口上强切） |
