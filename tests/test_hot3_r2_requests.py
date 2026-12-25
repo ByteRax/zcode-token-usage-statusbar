@@ -7,6 +7,8 @@
 夹具沿用 tests/test_hot3.py（真实 Git 仓库与工作树、临时运行目录、监督核替身）。
 """
 import json
+import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -15,7 +17,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from tests.test_hot3 import PY_BASE, TS_BASE, Hot3Fixture, _write, hot3  # noqa: E402
+from tests.test_hot3 import PY_BASE, TS_BASE, Hot3Fixture, _closed_port, _write, coordinator, deploy_hot, hot3, node_args  # noqa: E402
 
 
 def _om(value):
@@ -296,6 +298,68 @@ class Hot3RequestReplayTests(Hot3Fixture):
         self.assertNotEqual(fingerprint({"withDependents": True}), fingerprint({"withDependents": False}))
         self.assertEqual(fingerprint({}), fingerprint({}), "空参数也是确定的指纹")
 
+    def test_a_replay_that_waited_for_a_live_owner_caches_the_result_it_rebuilt(self):
+        """同号重试带等待窗，撞上一个所有者还活着的在途请求：锁外等到它到终态，再按事务日志重建结果重放，并把结果补写进记录。
+        所有者在提交之后、写缓存之前被杀——没有这一步补写，下一次重放还要再重建一遍。"""
+        self.adopt(self.repo)
+        a = self.wt("wt-a")
+        _write(a, "zusage.py", _om(7))
+        hook, gate = self.run / "hot3-fault-hook.json", self.run / "gate-owner"
+        hook.write_text(json.dumps({"evidence:before": {"kind": "wait", "file": gate.name, "timeout": 60},
+                                    "requestResult:before": {"kind": "crash", "code": 70}}), encoding="utf-8")
+        argv = [sys.executable, "-B", str(Path(a) / "scripts" / "deploy_hot.py"), "--runtime", str(self.run), "--wait", "0",
+                *node_args(), "--port", str(_closed_port()), "--reason", "c", "--request-id", "rid-live", "--files", "zusage.py"]
+        owner = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
+                                 env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1"), creationflags=deploy_hot._NO_WINDOW)
+        try:
+            deadline = time.time() + 30
+            while time.time() < deadline and not self.store().get("pending"):
+                time.sleep(0.02)
+            pending = self.store()["pending"]
+            self.assertEqual(len(pending), 1, "所有者的事务在未决表里（它停在取证之前）")
+            real_wait = hot3.Coordinator._await_foreign
+            seen = []
+
+            def release_then_wait(co, store_, manifest, until):
+                seen.append(sorted(manifest["pending"]))
+                gate.write_text("go", encoding="utf-8")   # 放它走：提交，然后在写缓存之前被杀
+                waited = real_wait(co, store_, manifest, until)
+                owner.wait(timeout=30)
+                return waited
+            with mock.patch.object(hot3.Coordinator, "_await_foreign", release_then_wait):
+                code, report, out = self.run_json(a, ["--wait", "20", "--reason", "c", "--request-id", "rid-live",
+                                                      "--files", "zusage.py"])
+            self.assertEqual(seen, [sorted(pending)], "重试确实等到过这笔在途事务")
+            self.assertEqual(owner.returncode, 70, owner.stdout.read() if owner.stdout else "")
+            self.assertTrue(report["replayed"], out)
+            self.assertTrue(report["request"]["rebuilt"], out)
+            record = hot3.Store(self.run).read_request(report["request"]["requestKey"])
+            self.assertEqual((record["state"], record["recovered"]), ("COMMITTED", True))
+            self.assertIsInstance(record["result"], dict, "等待窗之后的重放把重建的结果补写进了记录")
+            self.assertIs(record["result"]["replayed"], False, "写的是重建的原始结果，不带重放附加的字段")
+        finally:
+            if owner.poll() is None:
+                owner.kill()
+                owner.wait(timeout=10)
+            if owner.stdout is not None:
+                owner.stdout.close()
+            hook.unlink(missing_ok=True)
+
+    def test_a_rebuilt_cache_never_overwrites_the_result_the_executor_wrote(self):
+        """按日志重建的补写发生在锁外，可能和执行者锁内写缓存撞上：记录里已经有执行者写的结果（字段更全）就不盖。"""
+        self.adopt(self.repo)
+        a = self.wt("wt-a")
+        _write(a, "zusage.py", _om(7))
+        code, report, out = self.run_json(a, ["--reason", "c", "--request-id", "rid-own", "--files", "zusage.py"])
+        self.assertEqual(code, 3, out)
+        store = hot3.Store(self.run)
+        key = report["request"]["requestKey"]
+        before = store.request_path(key).read_bytes()
+        self.assertFalse(store.read_request(key).get("recovered"), "执行者自己写的那份不标重建")
+        co = coordinator(self.run, tool_dir=a, wait=0, evidence=lambda n, p: (False, "x"), pids=lambda: None)
+        co._cache_rebuilt(store, dict(store.read_request(key), result=None), store.read_tx(report["tx"]["txId"]))
+        self.assertEqual(store.request_path(key).read_bytes(), before, "执行者自己写的那份还在，没被重建的结果盖掉")
+
 
 class Hot3RequestLogRetentionTests(Hot3Fixture):
     """第二轮审查 R2-02：提交之后、写结果缓存之前进程没了，请求记录停在「已声明」。
@@ -347,7 +411,7 @@ class Hot3RequestLogRetentionTests(Hot3Fixture):
         self._push_logs_out(start=300)
         code, report, out = self.run_json(a, ["--reason", "c", "--request-id", "rid", "--files", "zusage.py"])
         self.assertTrue(report["replayed"], out)
-        self.assertFalse(report["request"]["rebuilt"], "按记录里的原始结果重放，不再需要事务日志")
+        self.assertTrue(report["request"]["rebuilt"], "记录里是按日志重建的结果：照实标成重建的；事务日志已经裁了，照样重放")
 
     def test_a_rollback_request_does_not_step_back_twice_after_its_tx_log_would_have_been_pruned(self):
         self.adopt(self.repo)

@@ -3223,7 +3223,7 @@ class Coordinator:
         kind, payload = self._resolve_request(store, manifest, req)
         if kind == "replay":
             if not isinstance(payload[1].get("result"), dict):
-                self._cache_request(store, payload[1], payload[0])   # 记录里没有可用的结果：补写进记录，之后不必再靠日志
+                self._cache_missing(store, payload[1])   # 记录里没有可用的结果：按日志重建并补写，之后不必再靠日志
             return True, payload[0]
         if not self._resolve_errors(req, kind, payload):
             return False, None
@@ -3234,7 +3234,7 @@ class Coordinator:
             kind, payload = self._resolve_request(store, fresh, req)
             if kind == "replay":
                 if not isinstance(payload[1].get("result"), dict):
-                    self._cache_request(store, payload[1], payload[0])
+                    self._cache_missing(store, payload[1])
                 return True, payload[0]
             if not self._resolve_errors(req, kind, payload):
                 return False, None       # 等完了它也还没提交成功：照常走，锁内再判一次
@@ -3246,7 +3246,7 @@ class Coordinator:
         if kind == "replay":
             res, prior = payload
             if not isinstance(prior.get("result"), dict):
-                self._cache_request(store, prior, res)
+                self._cache_missing(store, prior)
             return res
         if kind == "deferred":
             # 未决闸走完它还在未决表里：日志与磁盘现状对不上，不重复执行
@@ -3807,19 +3807,36 @@ class Coordinator:
 
     def _settle_recovered(self, store, tx):
         """恢复把带请求号的事务推进到了「已提交」——接管者按盘上现状与回执提交，或终态已落、只差权威清单补齐：结果缓存在
-        同一把锁内按事务日志重建补上，并标成「恢复时重建的」（recovered）：它比执行者自己写的少一些对账字段，重放时照实报
-        rebuilt。不补的话，没有缓存的请求声明会一直钉着它的事务日志（裁日志时要留着给重放重建结果），要等谁同号重放才解钉；
-        崩溃之后被人接管提交、却再也没人同号重试的请求，日志就永远留着。写不成不影响结局：重放时照旧按日志重建。"""
+        同一把锁内按事务日志补写（见 _cache_rebuilt）。不补的话，没有缓存的请求声明会一直钉着它的事务日志（裁日志时要留着
+        给重放重建结果），要等谁同号重放才解钉；崩溃之后被人接管提交、却再也没人同号重试的请求，日志就永远留着。"""
         if not tx or tx.get("outcome") != "COMMITTED" or not tx.get("requestKey"):
             return
+        self._cache_rebuilt(store, {"requestKey": tx["requestKey"], "requestId": tx.get("requestId")}, tx)
+
+    def _cache_rebuilt(self, store, prior, tx):
+        """结果缓存没写成的请求，按事务日志重建结果、补写进记录——恢复把事务推进到「已提交」之后，或重放时发现记录里没有
+        可用的结果。写的是重建的原始结果并标成「重建的」（recovered）：它比执行者自己写的少几个对账字段，之后的重放照实报
+        rebuilt；不写重放附加的字段，提交时刻取事务日志里的。执行者自己写的那份（字段更全）已经在就不盖——补写多半发生在
+        锁外，可能和执行者锁内写缓存撞上。写不成不影响结局：下一次重放照旧按日志重建。"""
         try:
-            prior = store.read_request(tx["requestKey"])
-            if prior is None or isinstance(prior.get("result"), dict):
+            latest = store.read_request(prior["requestKey"])
+            if isinstance((latest or {}).get("result"), dict):
                 return
-            self._cache_request(store, dict(prior, recovered=True), self._rebuild_result(tx))
+            committed = ((tx.get("phases") or [{}])[-1].get("at")) or time.time()
+            store.write_request(dict(latest or prior, state="COMMITTED", recovered=True, result=self._rebuild_result(tx),
+                                     committedAt=committed))
         except Exception as exc:   # 日志字段残缺时重建会抛别的异常：别人的事务已经提交，不让本次命令以未分类错误失败
-            self.log("恢复提交的事务 %s 的结果缓存没有补上（%s: %s）：重放时按事务日志重建"
-                     % (tx.get("txId"), type(exc).__name__, exc))
+            self.log("请求 %s 的结果缓存没有按事务日志补上（%s: %s）：重放时按事务日志重建"
+                     % (prior.get("requestId"), type(exc).__name__, exc))
+
+    def _cache_missing(self, store, prior):
+        """重放时发现记录里没有可用的结果（执行者在写缓存之前被杀）：事务日志还在就按它重建并补写，下一次重放不必再重建。"""
+        try:
+            tx = store.read_tx(prior["txId"]) if _TX_RE.fullmatch(str(prior.get("txId") or "")) else None
+        except Hot3Error:
+            return
+        if tx is not None:
+            self._cache_rebuilt(store, prior, tx)
 
     @staticmethod
     def _stale_revisions(gone):
