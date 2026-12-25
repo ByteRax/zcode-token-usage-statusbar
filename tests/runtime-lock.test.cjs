@@ -273,8 +273,15 @@ test("updateConfig bridge keeps the decisive last line of a long helper tracebac
   const noise = "x".repeat(1500);
   const verdict = "ValueError: config merge must map safe string keys to JSON objects";
   const pre = ["-c", `import sys; sys.stderr.write(${JSON.stringify(noise)} + "\\n${verdict}\\n"); sys.exit(1)`];
-  await assert.rejects(updateConfig(f.runtime, {}, { exe: python, pre }), (e) =>
-    e.message.endsWith(verdict) && e.message.length <= 1000, "错误消息是 stderr 的尾部：结论行在场、总长不超过上限");
+  let failure = null;
+  await assert.rejects(updateConfig(f.runtime, {}, { exe: python, pre }), (e) => {
+    failure = e;
+    return e.message.endsWith(verdict) && e.message.length <= 1000;
+  }, "错误消息是 stderr 的尾部：结论行在场、总长不超过上限");
+  // 截短的只有 message：挂在错误上的 stderr 仍是完整原文（调用方要看全栈时靠它）。审查第 1 轮变异实测：把
+  // failure.stderr 也截成尾部时，本文件其余用例全绿——没有这条断言就没人拦。换行按 LF 比（Windows 文本模式是 CRLF）。
+  assert.equal(String(failure.stderr).replace(/\r\n/g, "\n"), noise + "\n" + verdict + "\n",
+    "只有 message 被截短：挂在错误上的 stderr 是完整原文");
   assert.equal(fs.existsSync(path.join(f.runtime, "config.json")), false, "助手失败：没有写盘");
 });
 

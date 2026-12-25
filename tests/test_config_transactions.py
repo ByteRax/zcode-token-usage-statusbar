@@ -452,12 +452,14 @@ class ConfigWriteFastPathTests(unittest.TestCase):
     def test_failure_diagnostics_on_stderr_are_utf8_even_under_a_legacy_code_page(self):
         """出站 stderr 钉 UTF-8：区域代码页下（spawn 方不注入 PYTHONUTF8）traceback 里的中文源码行曾按 GBK 落 stderr，
         按 UTF-8 读 stderr 的调用方解不出来——主进程桥拿到乱码，严格解码的读者整段拿不到（每日巡检 2026-12-25
-        WDA-478，中文 Windows 实测）。这里把子进程强制回区域代码页：宿主注入 PYTHONUTF8=1 的开发机上同样咬得到。"""
+        WDA-478，中文 Windows 实测）。这里把子进程的管道钉成 cp1252（PYTHONIOENCODING，任何平台都生效，同
+        tests/test_cli_stdio_utf8.py 的做法）：只关 UTF-8 模式不够，macOS／Linux 的区域编码本来就是 UTF-8。"""
         with tempfile.TemporaryDirectory() as directory:
             runtime = Path(directory)
             (runtime / "config.json").write_text(json.dumps({"answer_rate_line": False}), encoding="utf-8")
             env = {name: value for name, value in os.environ.items() if name != "PYTHONIOENCODING"}
             env["PYTHONUTF8"] = "0"
+            env["PYTHONIOENCODING"] = "cp1252"   # 关 UTF-8 模式后 macOS／Linux 仍是 UTF-8：管道必须显式钉成代码页
             proc = subprocess.run([sys.executable, "-B", str(ROOT / "runtime_lock.py"), "--update-config", str(runtime)],
                                   input=json.dumps({"nope": 1}).encode("utf-8"), capture_output=True, timeout=60, env=env)
             self.assertNotEqual(proc.returncode, 0)

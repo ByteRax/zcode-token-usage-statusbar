@@ -357,7 +357,8 @@ def update_config_checked(runtime, changes, defaults=None, merge=None, expect=No
 
     expect 是乐观并发：{顶层键: 调用方读到的那份值}。锁内核对当前配置，任一键已不是调用方读到的那份就
     不写、回 revision_conflict——调用方据最新配置重算后再提交，别的窗口刚写进去的值不会被整键替换盖掉。
-    没给 expect 时行为与 update_config 完全一致。
+    期望值如实带读到的原值：键不在带 None（JSON null）；{} 与「不在」不相等，拿 {} 当「键不在」的期望值
+    永远冲突（每日巡检 2026-12-25 WDA-477）。没给 expect 时行为与 update_config 完全一致。
     """
     if expect is not None:
         if not isinstance(expect, dict) or any(not isinstance(key, str) or key in _UNSAFE_KEYS for key in expect):

@@ -82,7 +82,7 @@
 - 悬停卡/浮层内可点击控件必须在 pointerdown 响应（配合 mousedown stopPropagation+preventDefault），禁止仅绑 click 被宿主失焦或 100ms 流式重绘吞掉点击。
 - 所有 Promise.race / AbortController 的超时兜底 setTimeout 必须在 .finally() 中 clearTimeout 并调用 timer.unref?.()。
 ## 7. 输出编码与只读连接
-- `zusage.py`（CLI 与 `serve`）、`token_rate.py`、`patch_install.py`、`overlay_install.py` 与两个 MCP 的 stdout 与 stderr 都钉成 UTF-8；只钉 stdout 时中文 Windows 的 stderr 诊断是 GBK 字节——主桥按 UTF-8 收只会落乱码，严格解码的测试直接 `UnicodeDecodeError`（契约锁 `tests/test_cli_stdio_utf8.py`）。
+- `zusage.py`（CLI 与 `serve`）、`token_rate.py`、`patch_install.py`、`overlay_install.py`、`runtime_lock.py` 与两个 MCP 的 stdout 与 stderr 都钉成 UTF-8；只钉 stdout 时中文 Windows 的 stderr 诊断是 GBK 字节——主桥按 UTF-8 收只会落乱码，严格解码的测试直接 `UnicodeDecodeError`（契约锁 `tests/test_cli_stdio_utf8.py`）。
 - SQLite 只读连接的 URI 一律经 `zusage._ro_db_uri(path)`（`token_rate.py` 内联同款），禁止手拼 `"file:" + as_posix()`——路径里的 `#` 会截断 URI 并丢掉只读模式（打开或新建另一个库并在父目录留下 0 字节文件）；静态守护与逐入口矩阵在 `tests/test_ro_db_uri.py`。
 
 ## 8. 会话资源中心契约索引
