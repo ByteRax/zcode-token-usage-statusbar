@@ -211,19 +211,18 @@ function zuObsidianCreateHorizonGlow(opts) {
     "  float breath = 0.86 + 0.14 * sin(uTime * 0.92);",
     "  vec2 pUv = vec2(uPointer.x, 1.0 - uPointer.y);",
     "  float pDist = length((uv - pUv) * vec2(1.0, 1.35));",
-    "  float pBand = smoothstep(0.66, 0.0, y);",
+    "  float pBand = smoothstep(0.42, 0.0, y);",
     "  float pHalo = exp(-(pDist * pDist) / 0.11) * uPointer.z * (0.35 + 0.65 * pBand);",
     "  vec3 pCol = mix(uColA, mix(uColB, uColC, clamp(uv.x + sin(uTime * 0.4) * 0.2, 0.0, 1.0)), clamp(pDist * 1.8, 0.0, 1.0));",
     "  col = mix(col, pCol, clamp(pHalo * 0.72, 0.0, 0.78));",
-    "  float edgeL = exp(-uv.x / 0.11);",
-    "  float edgeR = exp(-(1.0 - uv.x) / 0.11);",
-    "  float edgeT = exp(-(1.0 - y) / 0.08);",
-    "  float sideBoost = 1.0 + uPointer.z * (0.65 * exp(-pow(uv.x - pUv.x, 2.0) / 0.16));",
-    "  float sideGlow = (edgeL + edgeR) * (0.34 + 0.22 * sin(y * 5.0 - uTime * 0.65)) * sideBoost + edgeT * 0.24;",
-    "  float cornerBand = smoothstep(0.52, 0.0, y) * (exp(-uv.x / 0.20) + exp(-(1.0 - uv.x) / 0.20));",
-    "  float pulseWave = exp(-pow((uv.x - uPulse.x) / 0.22, 2.0)) * exp(-y / 0.36) * uPulse.y;",
+    "  float edgeL = exp(-uv.x / 0.10);",
+    "  float edgeR = exp(-(1.0 - uv.x) / 0.10);",
+    "  float sideBoost = 1.0 + uPointer.z * (0.55 * exp(-pow(uv.x - pUv.x, 2.0) / 0.16));",
+    "  float sideGlow = (edgeL + edgeR) * (0.22 + 0.14 * sin(y * 5.0 - uTime * 0.65)) * sideBoost * smoothstep(0.55, 0.0, y);",
+    "  float cornerBand = smoothstep(0.32, 0.0, y) * (exp(-uv.x / 0.18) + exp(-(1.0 - uv.x) / 0.18));",
+    "  float pulseWave = exp(-pow((uv.x - uPulse.x) / 0.22, 2.0)) * exp(-y / 0.34) * uPulse.y;",
     "  col = mix(col, mix(uColB, vec3(0.95, 0.97, 1.0), 0.35), clamp(pulseWave * 0.55, 0.0, 0.65));",
-    "  float alpha = clamp((fall * 0.56 + rim * 0.52 + sideGlow * 0.48 + cornerBand * 0.34 + pHalo * 0.44 + pulseWave * 0.58) * uStrength * breath, 0.0, 1.0);",
+    "  float alpha = clamp((fall * 0.42 + rim * 0.44 + sideGlow * 0.14 + cornerBand * 0.16 + pHalo * 0.26 + pulseWave * 0.56) * uStrength * breath, 0.0, 1.0);",
     "  if (uDark < 0.5) alpha *= 0.62;",
     "  col += dither(gl_FragCoord.xy) / 255.0;",
     "  outColor = vec4(col * alpha, alpha);",
@@ -288,9 +287,9 @@ function zuObsidianCreateHorizonGlow(opts) {
     var busyBoost = aiPhase === "generating" || aiPhase === "tool" ? 1.55 : (aiPhase === "thinking" ? 1.28 : 1.0);
     var speed = Math.max(busyBoost, sem.speedBoost) + Math.min(0.6, (aiSpeed || 0) / 300);
     var cols = paletteColors(sem.name);
-    var str = (isHome ? 0.96 : 0.78) * ambient * sem.strBoost * (aiPhase === "idle" ? 1.0 : 1.18);
+    var str = (isHome ? 0.66 : 0.46) * ambient * sem.strBoost * (aiPhase === "idle" ? 1.0 : 1.08);
     if (!cols.dark) str *= 0.76;
-    var reach = (isHome ? 0.58 : 0.44) + sem.reachBoost;
+    var reach = (isHome ? 0.40 : 0.24) + sem.reachBoost * 0.7;
     return { str: str, reach: reach, dark: cols.dark, speed: speed, colA: cols.a, colB: cols.b, colC: cols.c, isHome: isHome, ambient: ambient };
   }
 
