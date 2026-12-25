@@ -65,7 +65,7 @@ test("清单字节损坏（截断致 JSON 非法）→ catalog_invalid：不安�
   assert.equal(reply.ok, false);
   assert.equal(reply.error, "catalog_invalid");
   assert.equal(objectCalls(s.transport), 0, "零对象下载");
-  assert.equal(s.store.get().doc.activeThemeId, "builtin.native", "活动配置不变");
+  assert.deepEqual(s.store.get().doc.activeThemeIds, [], "活动配置不变");
   assert.equal(s.memfs.existsSync(LOCKS_DIR), false, "无锁文件");
 });
 
@@ -75,7 +75,7 @@ test("过期清单 → expired_catalog：新安装被拦、活动锁不变（T14
   assert.equal(reply.ok, true, "prepare 受理，网络解析阶段判过期");
   const op = await s.waitTerminal(reply.operationId);
   assert.equal(op.error, "expired_catalog");
-  assert.equal(s.store.get().doc.activeThemeId, "builtin.native", "活动锁不变（T14）");
+  assert.deepEqual(s.store.get().doc.activeThemeIds, [], "活动锁不变（T14）");
   assert.equal(s.memfs.existsSync(LOCKS_DIR), false, "不安装");
 });
 
@@ -119,7 +119,7 @@ test("过期清单落盘后不再被采信：更新意图 → expired_catalog，
   assert.equal(ready.ok, true, JSON.stringify(ready));
   await s.waitTerminal(apply.operationId);
   const installed = s.store.get().doc;
-  assert.equal(installed.activeThemeId, "snowtale");
+  assert.deepEqual(installed.activeThemeIds, ["snowtale"]);
   /* 更高序号、带新版本、但已过期的清单经 theme-check 取回：expired_catalog；清单落盘成为缓存顶层 */
   const stale = s.fx.buildCatalog({ sequence: 8, versions: { snowtale: "1.0.2" }, expiresAt: "2020-01-01T00:00:00Z", issuedAt: "2019-12-01T00:00:00Z" });
   s.transport.push({ body: stale.bytes });
@@ -138,7 +138,7 @@ test("过期清单落盘后不再被采信：更新意图 → expired_catalog，
   assert.equal(up.ok, true, JSON.stringify(up));
   assert.equal((await s.waitTerminal(up.operationId)).error, "expired_catalog");
   assert.equal(objectCalls(s.transport), before, "不从过期清单下载");
-  assert.equal(s.store.get().doc.lock.version, "1.0.1", "活动锁不变");
+  assert.equal(s.store.get().doc.locks.snowtale.version, "1.0.1", "活动锁不变");
   const load = await s.h.request(s.wc, { action: "theme-load", protocol: 1, themeId: "snowtale", lang: "zh", tokens: shape });
   assert.equal(load.ok, true, JSON.stringify(load), "已验证锁离线运行不受影响");
 });
@@ -161,7 +161,7 @@ test("回放：同序号同内容幂等；同序号不同内容、更低序号 �
   assert.equal(r3.ok, false);
   assert.equal(r3.error, "replayed_catalog");
   assert.deepEqual(s.memfs.readdirSync("/fixture/home/raxbox-theme/assets/catalog"), ["7.json"], "不重复落盘");
-  assert.equal(s.store.get().doc.activeThemeId, "builtin.native", "活动锁不变");
+  assert.deepEqual(s.store.get().doc.activeThemeIds, [], "活动锁不变");
 });
 
 test("依赖环 → catalog_invalid（T14）", async () => {
@@ -209,7 +209,7 @@ test("同版本不同内容 → version_conflict 整份拒绝（T14）", async (
   assert.equal(reply.ok, false);
   assert.equal(reply.error, "version_conflict");
   assert.deepEqual(s.memfs.readdirSync("/fixture/home/raxbox-theme/assets/catalog"), ["7.json"], "冲突清单不落盘");
-  assert.equal(s.store.get().doc.activeThemeId, "builtin.native", "活动锁不变");
+  assert.deepEqual(s.store.get().doc.activeThemeIds, [], "活动锁不变");
 });
 
 test("hostApi 不匹配只拦该主题（unsupported_host_api），另一主题照常可装（T11/T14）", async () => {
@@ -219,7 +219,7 @@ test("hostApi 不匹配只拦该主题（unsupported_host_api），另一主题�
   const badOp = await s.waitTerminal(bad.operationId);
   assert.equal(badOp.error, "unsupported_host_api");
   assert.equal(objectCalls(s.transport), 0, "坏主题零下载");
-  assert.equal(s.store.get().doc.activeThemeId, "builtin.native");
+  assert.deepEqual(s.store.get().doc.activeThemeIds, []);
   s.transport.push({ body: s.built.bytes });   // 未安装主题的 apply 重新取清单（同序号同摘要幂等）
   for (const key of ["pixi@8.23.0", "fx@1.0.1", "fixture.rain@1.0.0"]) s.transport.push({ body: s.built.compressed.get(key) });
   const good = await s.h.request(s.wc, { action: "theme-prepare", protocol: 1, themeId: "fixture.rain", intent: "apply", expectedRevision: 1, lang: "zh", tokens: { scene: {}, color: {} } });
@@ -233,7 +233,7 @@ test("格式不支持 → 该主题 unsupported_format（T14）", async () => {
   const reply = await s.h.request(s.wc, { action: "theme-check", protocol: 1, themeId: "snowtale" });
   assert.equal(reply.ok, false);
   assert.equal(reply.error, "unsupported_format");
-  assert.equal(s.store.get().doc.activeThemeId, "builtin.native", "活动锁不变");
+  assert.deepEqual(s.store.get().doc.activeThemeIds, [], "活动锁不变");
   assert.equal(s.memfs.existsSync(LOCKS_DIR), false);
 });
 

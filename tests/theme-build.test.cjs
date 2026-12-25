@@ -14,7 +14,7 @@ test("generated main-process artifacts perform a configuration transaction", asy
   const python = process.env.ZUSAGE_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3");
   const store = createThemeStore({ root, contract, python: () => ({ exe: python, pre: ["-I"] }) });
   const result = await store.apply({ protocol: 1, expectedRevision: 0,
-    candidate: { activeThemeId: "builtin.native", runtime: { quality: "balanced" }, settings: doc.settings } });
+    candidate: { activeThemeIds: [], runtime: { quality: "balanced" }, settings: doc.settings } });
   assert.equal(result.ok, true);
   assert.equal(store.get().doc.revision, 1, "运行目录生成件：v2 文档一次事务落盘");
   assert.deepEqual(store.get().doc.runtime, { quality: "balanced" });
@@ -29,7 +29,7 @@ test("plugin copy can load all theme dependencies and write in an isolated direc
   const python = process.env.ZUSAGE_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3");
   const doc = contract.defaults();
   const result = await storeFactory({ root, contract, python }).apply({ protocol: 1, expectedRevision: 0,
-    candidate: { activeThemeId: "builtin.native", runtime: { quality: "eco" }, settings: doc.settings } });
+    candidate: { activeThemeIds: [], runtime: { quality: "eco" }, settings: doc.settings } });
   assert.equal(result.ok, true);
   assert.equal(result.doc.revision, 1);
   assert.deepEqual(storeFactory({ root, contract, python }).get().doc.runtime, { quality: "eco" }, "插件副本可独立读回自己写入的 v2 文档");

@@ -53,7 +53,7 @@ async function setup(t) {
     assert.equal(rd.ok && done.stage === "done", true, "首帧回执 " + JSON.stringify(rd).slice(0, 300) + "；终态 " + done.stage + "／" + done.error + "；文档 " + JSON.stringify(await doc()).slice(0, 400) + "；操作锁 " + JSON.stringify(done.lock).slice(0, 200) + "；试用设置 " + JSON.stringify(trial.settings));
     return { op: done, trial };
   };
-  const toNative = async () => { const d = await doc(); return req({ action: "theme-apply", expectedRevision: d.revision, candidate: { activeThemeId: "builtin.native", runtime: d.runtime, settings: d.settings } }); };   // 候选随带当前设置（与面板同形）
+  const toNative = async () => { const d = await doc(); return req({ action: "theme-apply", expectedRevision: d.revision, candidate: { activeThemeIds: [], runtime: d.runtime, settings: d.settings } }); };
   const gc = () => { for (const cb of h.goneCallbacks) cb(wcB); };
   const restart = () => { for (const d of h.scope.disposers.splice(0)) { try { d(); } catch (e) {} } h = mk(); };
   const onDisk = (dg) => fs.existsSync(path.join(assets, "locks", dg + ".json"));
@@ -72,17 +72,17 @@ test("真栈：A 正常→B 首帧失败→重置主题配置（A 离开文档�
   s.program(b8); await s.req({ action: "theme-check", themeId: "snowtale" }); s.program(b8, ["snowtale@1.1.0"]);
   const up = await s.apply("snowtale", "update", false);
   assert.equal(up.op.error, "init_failed");
-  assert.equal((await s.doc()).lock.digest, a);
+  assert.equal((await s.doc()).locks.snowtale.digest, a);
   const reset = await s.req({ action: "theme-reset-config", confirmed: true });
   assert.equal(reset.ok, true, JSON.stringify(reset));
-  assert.equal((await s.doc()).lock, null, "A 已不在文档里");
+  assert.equal((await s.doc()).locks.snowtale || null, null, "A 已不在文档里");
   const objectsBefore = s.objects().length;
   s.gc();
   assert.ok(s.onDisk(a), "GC 后 A 的锁还在（health=" + JSON.stringify(s.health()).slice(0, 200) + "）");
   assert.equal(s.objects().length, objectsBefore, "对象一个不少");
   const again = await s.apply("snowtale", "apply");
   assert.equal(again.trial.lockDigest, a, "再应用用的是 A");
-  assert.equal((await s.doc()).lock.digest, a);
+  assert.equal((await s.doc()).locks.snowtale.digest, a);
   assert.equal(s.transport.calls.filter((u) => u.url.includes("themes-objects")).length, 0, "全程零重复下载");
 });
 
@@ -93,10 +93,10 @@ test("真栈：A→B 成功→主动回滚 A→默认→再应用仍是 A；GC�
   const a = (await s.apply("snowtale", "apply")).trial.lockDigest;
   s.program(b8); await s.req({ action: "theme-check", themeId: "snowtale" }); s.program(b8, ["snowtale@1.1.0"]);
   await s.apply("snowtale", "update");
-  assert.equal((await s.doc()).lock.version, "1.1.0");
+  assert.equal((await s.doc()).locks.snowtale.version, "1.1.0");
   const rb = await s.req({ action: "theme-rollback", expectedRevision: (await s.doc()).revision });
   assert.equal(rb.ok, true, JSON.stringify(rb));
-  assert.equal((await s.doc()).lock.digest, a);
+  assert.equal((await s.doc()).locks.snowtale.digest, a);
   assert.ok(s.health().held[catIdent(b8, "snowtale")], "回滚记录落盘（" + JSON.stringify(s.health()).slice(0, 200) + "）");
   assert.equal((await s.toNative()).ok, true);
   const again = await s.apply("snowtale", "apply");
@@ -121,18 +121,18 @@ test("真栈：删除作为回滚锚点的版本（同主题的上一版）—�
   s.program(b8); await s.req({ action: "theme-check", themeId: "snowtale" }); s.program(b8, ["snowtale@1.1.0"]);
   const up = await s.apply("snowtale", "update");
   const b = up.trial.lockDigest;
-  assert.equal((await s.doc()).previous.digest, a, "回滚锚点是 A");
-  assert.equal((await s.req({ action: "theme-rollback", expectedRevision: (await s.doc()).revision })).ok, true);   // 回到 A：锚点变成 B
-  assert.equal((await s.doc()).previous.digest, b);
+  assert.equal((await s.doc()).previousLocks.snowtale.digest, a, "回滚锚点是 A");
+  assert.equal((await s.req({ action: "theme-rollback", expectedRevision: (await s.doc()).revision })).ok, true);
+  assert.equal((await s.doc()).previousLocks.snowtale.digest, b);
   const rm = await s.req({ action: "theme-remove", protocol: 1, themeId: "snowtale", expectedRevision: (await s.doc()).revision });
   assert.equal(rm.error, "busy", "在用主题不能删");
   assert.equal((await s.toNative()).ok, true);
   const rm2 = await s.req({ action: "theme-remove", protocol: 1, themeId: "snowtale", expectedRevision: (await s.doc()).revision });
   assert.equal(rm2.ok, true, JSON.stringify(rm2));
-  assert.equal((await s.doc()).previous, null, "回滚锚点由事务清掉");
+  assert.equal((await s.doc()).previousLocks.snowtale || null, null, "回滚锚点由事务清掉");
   assert.equal(s.onDisk(a) || s.onDisk(b), false, "两把锁都删了");
   s.restart();
   const listing = await s.req({ action: "theme-list" });
   assert.equal(listing.themes.find((x) => x.id === "snowtale").state, "available");
-  assert.equal((await s.doc()).previous, null);
+  assert.equal((await s.doc()).previousLocks.snowtale || null, null);
 });

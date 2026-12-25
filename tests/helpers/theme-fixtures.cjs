@@ -220,10 +220,19 @@ function createTransport(timers) {
   return { request, calls, push(behavior) { queue.push(behavior); } };
 }
 
-/* ---------- v2 假 store（冻结接口；语义按规格 §6.3） ---------- */
+/* ---------- v3 假 store（支持多主题并存；兼容传入旧 v2 doc 自动升级） ---------- */
 function fakeDefaultDoc() {
-  return { schemaVersion: 2, revision: 1, activeThemeId: "builtin.native", lock: null, previous: null,
+  return { schemaVersion: 3, revision: 1, activeThemeIds: [], locks: {}, previousLocks: {},
     runtime: { quality: "adaptive" }, settings: {} };
+}
+function fakeNormalizeDoc(d) {
+  if (!d || typeof d !== "object") return fakeDefaultDoc();
+  if (d.schemaVersion === 3) return clone(d);
+  const locks = {}, previousLocks = {};
+  if (d.lock && d.lock.themeId) locks[d.lock.themeId] = clone(d.lock);
+  if (d.previous && d.previous.themeId) previousLocks[d.previous.themeId] = clone(d.previous);
+  return { schemaVersion: 3, revision: d.revision || 1, activeThemeIds: Object.keys(locks).sort(), locks, previousLocks,
+    runtime: clone(d.runtime || { quality: "adaptive" }), settings: clone(d.settings || {}) };
 }
 function fakeValidateSettings(schema, value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -240,7 +249,7 @@ function fakeValidateSettings(schema, value) {
   });
 }
 function createFakeStore({ doc, fail: failSpec } = {}) {
-  let state = doc ? clone(doc) : fakeDefaultDoc();
+  let state = doc ? fakeNormalizeDoc(doc) : fakeDefaultDoc();
   const calls = { get: 0, apply: 0, commit: 0, rollback: 0, reset: 0, stats: 0, prunePrevious: 0 };
   const empty = () => ({ landedFlakes: 0, snowmenBuilt: 0, cleansCompleted: 0 });
   const totals = empty();
@@ -256,23 +265,29 @@ function createFakeStore({ doc, fail: failSpec } = {}) {
       if (!req || req.protocol !== 1) return { ok: false, error: "protocol_mismatch" };
       if (req.expectedRevision !== state.revision) return { ok: false, error: "revision_conflict" };
       const c = req.candidate || {};
-      if (!c || typeof c !== "object" || ["activeThemeId", "runtime", "settings"].some((k) => !Object.prototype.hasOwnProperty.call(c, k)) ||
+      if (!c || typeof c !== "object" || !Array.isArray(c.activeThemeIds) ||
+          ["activeThemeIds", "runtime", "settings"].some((k) => !Object.prototype.hasOwnProperty.call(c, k)) ||
           Object.keys(c).length !== 3) return { ok: false, error: "invalid_config" };
-      if (c.activeThemeId !== state.activeThemeId && c.activeThemeId !== "builtin.native") return { ok: false, error: "invalid_config" };
+      if (!c.activeThemeIds.every((id) => Object.prototype.hasOwnProperty.call(state.locks, id))) return { ok: false, error: "invalid_config" };
       const settings = c.settings && typeof c.settings === "object" && !Array.isArray(c.settings) ? c.settings : null;
       if (!settings) return { ok: false, error: "invalid_config" };
       for (const key of Object.keys(settings)) {
-        /* 与真契约 applyDoc 同语义：与当前文档逐字节相同的设置原样放行（没有 schema 的主题——如夹具雨——改别的字段不受牵连） */
         const cur = state.settings[key];
         if (cur !== undefined && JSON.stringify(cur) === JSON.stringify(settings[key])) continue;
         const schema = opts.schemas && opts.schemas[key];
         if (!schema || !fakeValidateSettings(schema, settings[key])) return { ok: false, error: "invalid_config" };
       }
       const next = clone(state);
-      next.activeThemeId = c.activeThemeId;
+      const keep = new Set(c.activeThemeIds);
+      for (const id of Object.keys(next.locks)) {
+        if (!keep.has(id)) {
+          next.previousLocks[id] = clone(next.locks[id]);
+          delete next.locks[id];
+        }
+      }
+      next.activeThemeIds = Object.keys(next.locks).sort();
       next.runtime = clone(c.runtime);
       next.settings = clone(settings);
-      if (next.activeThemeId === "builtin.native" && next.lock) { next.previous = next.lock; next.lock = null; }
       if (JSON.stringify(next) === JSON.stringify(Object.assign(clone(state), { revision: next.revision }))) return { ok: true, changed: false, doc: clone(state) };
       next.revision = state.revision + 1;
       state = next;
@@ -283,16 +298,16 @@ function createFakeStore({ doc, fail: failSpec } = {}) {
       if (!req || req.protocol !== 1) return { ok: false, error: "protocol_mismatch" };
       if (req.expectedRevision !== state.revision) return { ok: false, error: "revision_conflict" };
       if (!req.lock || typeof req.lock.digest !== "string") return { ok: false, error: "invalid_config" };
-      if (state.lock && state.lock.digest === req.lock.digest) return { ok: true, changed: false, doc: clone(state) };
+      const tid = String(req.themeId);
+      if (state.locks[tid] && state.locks[tid].digest === req.lock.digest) return { ok: true, changed: false, doc: clone(state) };
       const next = clone(state);
-      next.previous = next.lock ? clone(next.lock) : null;
-      next.lock = clone(req.lock);
-      next.activeThemeId = String(req.themeId);
-      /* 与真契约 commitDoc 同语义（锁校验在真 store 里做，这里对用例手写的简锁保持宽容）：带 settings 且文档里
-       * 还没有该主题的设置时写入——首次安装落 schema defaults（真 store 的同款断言在 tests/theme-stack.test.cjs） */
-      if (req.settings && typeof req.settings === "object" && !Object.prototype.hasOwnProperty.call(next.settings, String(req.themeId))) {
+      if (next.locks[tid]) next.previousLocks[tid] = clone(next.locks[tid]);
+      if (next.previousLocks[tid] && next.previousLocks[tid].digest === req.lock.digest) delete next.previousLocks[tid];
+      next.locks[tid] = clone(req.lock);
+      next.activeThemeIds = Object.keys(next.locks).sort();
+      if (req.settings && typeof req.settings === "object" && !Object.prototype.hasOwnProperty.call(next.settings, tid)) {
         next.settings = Object.assign({}, next.settings);
-        next.settings[String(req.themeId)] = clone(req.settings);
+        next.settings[tid] = clone(req.settings);
       }
       next.revision = state.revision + 1;
       state = next;
@@ -302,21 +317,27 @@ function createFakeStore({ doc, fail: failSpec } = {}) {
       calls.rollback++; const f = failing("rollback"); if (f) return f;
       if (!req || req.protocol !== 1) return { ok: false, error: "protocol_mismatch" };
       if (req.expectedRevision !== state.revision) return { ok: false, error: "revision_conflict" };
-      if (!state.previous) return { ok: false, error: "no_previous" };
-      const lock = clone(state.lock);
-      const prev = clone(state.previous);
-      state = Object.assign(clone(state), { lock: prev, previous: lock, activeThemeId: prev.themeId, revision: state.revision + 1 });
+      const pks = Object.keys(state.previousLocks).sort();
+      const tid = req.themeId || (state.activeThemeIds.length === 1 && state.previousLocks[state.activeThemeIds[0]] ? state.activeThemeIds[0] : pks[0]);
+      if (!tid || !state.previousLocks[tid]) return { ok: false, error: "no_previous" };
+      const next = clone(state);
+      const prev = clone(next.previousLocks[tid]), cur = next.locks[tid] ? clone(next.locks[tid]) : null;
+      next.locks[tid] = prev;
+      if (cur && cur.digest !== prev.digest) next.previousLocks[tid] = cur;
+      else delete next.previousLocks[tid];
+      next.activeThemeIds = Object.keys(next.locks).sort();
+      next.revision = state.revision + 1;
+      state = next;
       return { ok: true, changed: true, doc: clone(state) };
     },
-    /* 卸载事务（Theme Engine 3.1／§6.3 prunePrevious）：previous 指向被删主题时在文件锁内清空；与真 store 同语义——
-     * 不是该主题＝不改（changed:false），revision 不等＝revision_conflict。 */
     async prunePrevious(req) {
       calls.prunePrevious++; const f = failing("prunePrevious"); if (f) return f;
       if (!req || req.protocol !== 1 || !Number.isSafeInteger(req.expectedRevision)) return { ok: false, error: "invalid_request" };
       if (req.expectedRevision !== state.revision) return { ok: false, error: "revision_conflict", doc: clone(state) };
-      if (!state.previous || state.previous.themeId !== String(req.themeId)) return { ok: true, changed: false, doc: clone(state) };
+      const tid = String(req.themeId);
+      if (!state.previousLocks[tid]) return { ok: true, changed: false, doc: clone(state) };
       const next = clone(state);
-      next.previous = null;
+      delete next.previousLocks[tid];
       next.revision = state.revision + 1;
       state = next;
       return { ok: true, changed: true, doc: clone(state) };
