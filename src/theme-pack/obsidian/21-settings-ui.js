@@ -53,6 +53,7 @@ function zuObsidianSettingsHtml(L) {
     '<p class="cap zu-theme-section">' + L("外观微调", "Appearance tuning") + "</p>" +
     '<div class="zu-theme-grid">' +
     '<label><span>' + L("跟随宿主明暗", "Follow host light/dark") + '</span><input type="checkbox" data-theme-field="followHostAppearance" /></label>' +
+    '<p class="pnote" style="grid-column:1/-1;margin:0 0 4px">' + L("开启时深浅色板会随宿主明暗自动切换；想固定使用白昼冷晶或暖白画册，请先取消勾选。", "When enabled, dark/light palettes follow the host appearance automatically. Uncheck to lock Crystal or Alabaster.") + "</p>" +
     '<label><span>' + L("强调色", "Accent tone") + '</span><select data-theme-field="accent">' +
     '<option value="follow">' + L("跟随色板", "Follow palette") + '</option><option value="cobalt">' + L("钴蓝", "Cobalt") + "</option>" +
     '<option value="iris">' + L("鸢尾紫", "Iris") + '</option><option value="amber">' + L("琥珀金", "Amber") + "</option>" +
