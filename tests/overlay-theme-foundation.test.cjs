@@ -1106,3 +1106,67 @@ test("Z09 SnowTale never rewrites host Dock ::after or the plugin pill clip-path
     assert.equal(/clipPath\s*=\s*""/.test(src), false, file + " must not clear the host clip-path");
   }
 });
+
+/* ---------- 2026-12-24 真机：打开模型列表（Radix Popover modal:true）雪堆立马清空 ----------
+ * hideOthers 给工作区各分支挂 aria-hidden="true" 并给自己的标记 data-aria-hidden="true"（时间线根本身不被标，
+ * 网关看不到），reader 的 visible() 把输入壳与芯片判成不可见 → hasCard=false → 雪檐、芯片帽、地面整块承载面
+ * 换成 4 条 dock 边条。豁免只认「带标记的 aria-hidden＋弹层壳在文档里」；不带标记的 aria-hidden 与 inert 照旧隐藏。
+ * opts：{ tagged, untagged, inert, farInert, poppers }。命中节点带 parentElement 链，模拟「被豁免的命中之外还有更远的命中」。 */
+function hiddenByPopupWorld(opts) {
+  opts = opts || {};
+  function hit(kind, above) {
+    const h = {
+      hasAttribute: (n) => (n === "inert" ? kind === "inert" || kind === "inertTagged" : n === "data-aria-hidden" ? kind === "tagged" || kind === "inertTagged" : n === "aria-hidden" ? kind !== "inert" : false),
+      getAttribute: (n) => (n === "data-aria-hidden" && (kind === "tagged" || kind === "inertTagged") ? "true" : n === "aria-hidden" && kind !== "inert" ? "true" : (kind === "inert" || kind === "inertTagged") && n === "inert" ? "" : null),
+      parentElement: above || null,
+    };
+    h.closest = (sel) => (sel.indexOf("inert") < 0 ? null : h);   // 自身即命中；再往上由调用方经 parentElement 续查
+    return h;
+  }
+  const far = opts.farInert ? hit("inert", null) : null;
+  const near = hit(opts.inertTagged ? "inertTagged" : opts.inert ? "inert" : opts.tagged ? "tagged" : opts.untagged ? "untagged" : "none", far);
+  function element(left, top, width, height, hiddenKind) {
+    const el = { isConnected: true, getBoundingClientRect: () => ({ left, top, width, height }) };
+    el.closest = (sel) => {
+      if (!hiddenKind || sel.indexOf("inert") < 0) return null;
+      return near;
+    };
+    return el;
+  }
+  const kind = (opts.inert || opts.inertTagged) ? "inert" : (opts.tagged || opts.untagged) ? "ah" : null;
+  const root = element(0, 0, 1200, 800, null), timeline = element(240, 48, 960, 752, null), dock = element(400, 300, 500, 200, null);   // dock 本身可见（真机被标的是输入壳与芯片的祖先）
+  const card = element(412, 304, 476, 160, kind), chip = element(420, 268, 90, 32, kind), git = element(560, 268, 90, 32, kind);
+  const caps = [chip, git]; chip.getAttribute = (n) => (n === "data-zu-key" ? "speed" : null); chip.classList = { contains: () => false };
+  git.getAttribute = (n) => (n === "data-zu-key" ? "git" : null); git.classList = { contains: () => false };
+  root.querySelectorAll = () => [timeline]; timeline.querySelector = () => dock; timeline.querySelectorAll = () => [];
+  dock.querySelector = () => card; dock.querySelectorAll = () => caps;
+  const document = { visibilityState: "visible", hasFocus: () => true, querySelector: () => root, elementFromPoint: () => null,
+    querySelectorAll: (sel) => (sel === "[data-radix-popper-content-wrapper]" ? (opts.poppers || []) : []) };
+  const window = { innerWidth: 1200, innerHeight: 800, getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1", borderRadius: "16px" }) };
+  const gate = { verified: true, mobile: false, covered: false, modal: false, viewKind: "workspace", appearance: "dark", capabilities: [], channels: [], scope: "workspace" };
+  return core.zuThemeCreateHostReader({ document, window, readGate: () => gate });
+}
+const shell = [{}];
+const rolesOf = (r) => r.snapshot.surfaces.map((s) => s.role);
+
+test("打开 Radix 锚定弹层：带 hideOthers 标记的祖先不再让输入壳与芯片不可见，雪檐/芯片帽/地面保留（2026-12-24 真机）", () => {
+  const open = hiddenByPopupWorld({ tagged: true, poppers: shell }).read();
+  assert.equal(open.ok, true);
+  const roles = rolesOf(open);
+  assert.ok(roles.includes("composer"), "输入壳雪檐保留");
+  assert.equal(roles.filter((r) => r === "capsule").length, 2, "两颗芯片的雪帽微表面保留");
+  assert.ok(open.snapshot.surfaces.some((s) => s.id === "timeline.1.ground" && s.kind === "floor"), "地面保留");
+  assert.equal(open.snapshot.surfaces.some((s) => /dock-(top|left|bottom|right)/.test(s.id)), false, "不再退化成 dock 边条");
+});
+
+test("豁免只认带标记的祖先：不带标记的 aria-hidden、弹层壳不在场、inert（含更远的 inert）仍判不可见", () => {
+  const lost = (r) => { assert.equal(r.ok, true); assert.equal(rolesOf(r).includes("composer"), false, "雪檐不在"); assert.equal(rolesOf(r).some((x) => x === "capsule"), false, "芯片帽不在"); };
+  /* Tooltip／DropdownMenu 也用同一个弹层壳但不跑 hideOthers：宿主自己藏起来的视图（aria-hidden 不带标记）不能被顺带放行 */
+  lost(hiddenByPopupWorld({ untagged: true, poppers: shell }).read());
+  lost(hiddenByPopupWorld({ tagged: true, poppers: [] }).read(), "弹层已关：标记随之撤销，维持原保护");
+  lost(hiddenByPopupWorld({ inert: true, poppers: shell }).read());
+  /* inert 先判：节点同时带 inert 与 hideOthers 标记时，不能因为「带标记」被放行 */
+  lost(hiddenByPopupWorld({ inertTagged: true, poppers: shell }).read());
+  /* closest 只给最近一个命中：被豁免的 aria-hidden 之外还有更远的 inert，逐层往上仍要判隐藏 */
+  lost(hiddenByPopupWorld({ tagged: true, poppers: shell, farInert: true }).read());
+});

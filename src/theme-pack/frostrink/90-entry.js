@@ -7,7 +7,7 @@ var FROSTRINK_SCHEMA = __raxRequire("frostrink.schema@1.0.2").schema;
 var ZU_TOKENS = null;
 var L = null;
 /* 包版本只在此处声明，供 scripts/theme_pkg.py build --version 盖戳。 */
-var PKG_VERSION = "1.1.3";
+var PKG_VERSION = "1.1.5";
 
 __raxExports.pkg = {
   hostApi: 1,

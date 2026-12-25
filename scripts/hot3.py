@@ -945,36 +945,12 @@ def same_session(a, b):
 _PS_LSTART = "%a %b %d %H:%M:%S %Y"
 
 
-def _process_started_windows(pid):
-    """Windows：进程创建时刻（FILETIME，100 纳秒计）。PID 在 Windows 上频繁复用，只看「PID 还在」会把早就退出的
-    所有者当成还在、未决事务永久报在途。取不到返回 None。"""
-    try:
-        import ctypes
-        from ctypes import wintypes
-        kernel32 = ctypes.windll.kernel32
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        handle = kernel32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
-        if not handle:
-            return None
-        try:
-            creation, exit_time, kernel, user = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
-            if not kernel32.GetProcessTimes(handle, ctypes.byref(creation), ctypes.byref(exit_time), ctypes.byref(kernel),
-                                            ctypes.byref(user)):
-                return None
-            return (creation.dwHighDateTime << 32) | creation.dwLowDateTime
-        finally:
-            kernel32.CloseHandle(handle)
-    except Exception:
-        return None
-
-
 def _process_started(pid):
-    """进程启动时刻——所有者身份的一部分（PID 复用不算还在）。POSIX 取 ps 的 lstart，以固定区域设置运行：这段文本
-    随 LC_TIME 本地化，两个语言环境不同的会话对同一个活进程会得到不同的文字，曾把活着的所有者判成「不在」而去
-    接管它的事务。取不到返回 None。"""
+    """进程的启动时刻——PID 复用的判别身份（登记在事务的所有者条目里，接管时比对）；取不到返回 None。
+    POSIX 取 ps 的 lstart，以固定区域设置运行：这段文本随 LC_TIME 本地化，两个语言环境不同的会话对同一个活进程
+    会得到不同的文字，曾把活着的所有者判成「不在」而去接管它的事务。"""
     if os.name == "nt":
-        return _process_started_windows(pid)
+        return _process_started_nt(pid)
     try:
         proc = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, encoding="utf-8",
                               errors="replace", timeout=5, creationflags=NO_WINDOW,
@@ -982,6 +958,38 @@ def _process_started(pid):
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return None
     return (proc.stdout.strip() or None) if proc.returncode == 0 else None
+
+
+def _process_started_nt(pid):
+    """Windows 没有 ps：取进程创建时间（FILETIME，100 纳秒单位）——PID 被别的进程复用时它必然不同。
+    只申请查询权限、不发任何信号；进程不在、已退出、不归当前用户或查询失败都返回 None（调用方按「取不到」处理：
+    此前 Windows 上恒返回 None，等于这条防线下线——每日巡检 2026-12-25 WDA-481）。"""
+    import ctypes
+
+    class _FileTime(ctypes.Structure):
+        _fields_ = [("low", ctypes.c_ulong), ("high", ctypes.c_ulong)]
+
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+        kernel32.GetProcessTimes.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(_FileTime)] * 4
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return None
+        try:
+            created, exited, kernel, user = (_FileTime() for _ in range(4))
+            if not kernel32.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(exited),
+                                            ctypes.byref(kernel), ctypes.byref(user)):
+                return None
+            if exited.low or exited.high:
+                return None   # 已经退出（进程对象只是还被别的句柄留着）
+            return str((created.high << 32) | created.low)
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return None
 
 
 def _lstart_epoch(text):

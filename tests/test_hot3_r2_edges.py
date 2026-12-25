@@ -16,7 +16,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from tests.test_hot3 import DOMAIN_GIT, PY_BASE, Hot3Fixture, _write, deploy_hot, hot3  # noqa: E402
+from tests.test_hot3 import DOMAIN_GIT, PY_BASE, Hot3Fixture, _write, coordinator, deploy_hot, hot3  # noqa: E402
 
 
 def _om(value):
@@ -29,7 +29,7 @@ class Hot3HistoryEdgeTests(Hot3Fixture):
         点名回到被截掉的中段修订时，能证明比它更老的只有留下来的最老那条。"""
         self.adopt(self.repo)
         a = self.wt("wt-a")
-        co = hot3.Coordinator(deploy_hot, self.run, tool_dir=a, wait=0, evidence=lambda n, p: (False, "x"), pids=lambda: None)
+        co = coordinator(self.run, tool_dir=a, wait=0, evidence=lambda n, p: (False, "x"), pids=lambda: None)
         cur = self.store()
         task = "f" * 32
         revs = ["r%016x" % index for index in range(70)]

@@ -420,9 +420,10 @@
           : (sv.windows ? ["plan", "fiveHour", "weekly", "monthly"].map(function (k) {
               return sv.windows[k] && typeof sv.windows[k].percent === "number"
                 ? Math.round(rem ? quotaRemainPct(sv.windows[k].percent) : sv.windows[k].percent) + "%" : null;
-            }).filter(Boolean).join(" ") : "✓");
-        /* 复合源 id（vendor:providerId）在 srcLabels 里只有裸厂商键，回退拆分查找 */
-        var lbl = (d.srcLabels && (d.srcLabels[sid] || d.srcLabels[String(sid).split(":")[0]])) || sid;
+            }).filter(Boolean).join(" ") : (sv.noReading ? "—" : "✓"));   // 空卡（如 Magpie 窗口都在等重读）没有读数，不算「有额度」
+        /* 按模型另立的附属源（id 带 @）显示卡自己的名字（同一供应商下几张卡都叫厂商名，分不清是哪家上游）；
+         * 复合源 id（vendor:providerId）在 srcLabels 里只有裸厂商键，回退拆分查找 */
+        var lbl = (String(sid).indexOf("@") > 0 && sv.label) || (d.srcLabels && (d.srcLabels[sid] || d.srcLabels[String(sid).split(":")[0]])) || sid;
         others.push(esc(lbl) + " " + sum);
       }
       return others.length ? row(L("其他源", "Other sources"), others.join(" · ")) : "";

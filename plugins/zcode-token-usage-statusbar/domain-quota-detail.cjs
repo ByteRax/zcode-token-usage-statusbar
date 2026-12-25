@@ -288,9 +288,10 @@ function kernelDir(file) {
  * models 超限（v1.3 更正）：请求体超 4KB 整包 bad_request（零 spawn、不建作业）——这是 §3.1 上限组合的
  * 固有上限，选组规则下不存在可降级空间，用例钉住现状。
  * 零常驻定时器、零常驻进程：20s 看门狗之外没有任何轮询。 */
-const QUOTA_DETAIL_USAGE_KEYS = ["sid", "providerId", "generation", "remote"];   // 请求白名单（action/requestId 由路由信封自带，另算）
+const QUOTA_DETAIL_USAGE_KEYS = ["sid", "providerId", "generation", "remote", "modelId"];   // 请求白名单（action/requestId 由路由信封自带，另算）
 const QUOTA_DETAIL_USAGE_SID_RE = /^(?:sess|session)_[A-Za-z0-9._-]{1,120}$|^draft$/;   // 可选键：新会话/草稿可整键缺席，给了才校验形状
 const QUOTA_DETAIL_USAGE_PROVIDER_RE = /^[A-Za-z0-9:._-]{1,120}$/;   // 与 Python 侧 _QU_PROVIDER_RE 同形
+const QUOTA_DETAIL_USAGE_MODEL_RE = /^(?=[\s\S]*\S)[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]{1,160}$/u;   // 可选键：渲染端自己的模型 id（非空、无控制符／格式符／行段分隔符，按码点计长 ≤160）；渲染端不挑源，源由主进程按映射定
 const QUOTA_DETAIL_USAGE_GENERATION_RE = /^[A-Za-z0-9_-]{1,32}$/;    // 不透明代际令牌（g<N>），不含身份内容
 const QUOTA_DETAIL_USAGE_RANGE_ID_RE = /^[a-z][A-Za-z0-9]{0,23}$/;   // 与 Python 侧 _QU_RANGE_ID_RE 同形
 const QUOTA_DETAIL_USAGE_FRESH_MS = 15000;
@@ -437,6 +438,7 @@ async function quotaDetailUsage(req, wc) {
   const shapeBad = { ok: false, v: 1, status: "bad_request", reason: "bad_request" };
   for (const k of Object.keys(req)) if (k !== "action" && k !== "requestId" && QUOTA_DETAIL_USAGE_KEYS.indexOf(k) < 0) return reply(shapeBad);
   if (req.sid !== undefined && (typeof req.sid !== "string" || !QUOTA_DETAIL_USAGE_SID_RE.test(req.sid))) return reply(shapeBad);
+  if (req.modelId !== undefined && (typeof req.modelId !== "string" || !QUOTA_DETAIL_USAGE_MODEL_RE.test(req.modelId))) return reply(shapeBad);
   if (typeof req.providerId !== "string" || !QUOTA_DETAIL_USAGE_PROVIDER_RE.test(req.providerId)) return reply(shapeBad);
   if (typeof req.generation !== "string" || !QUOTA_DETAIL_USAGE_GENERATION_RE.test(req.generation)) return reply(shapeBad);
   if (typeof req.remote !== "boolean") return reply(shapeBad);
@@ -445,7 +447,8 @@ async function quotaDetailUsage(req, wc) {
     return reply({ ok: false, v: 1, status: "unavailable", reason: "restart_required" });
   }
   let sourceId = "";
-  try { const resolved = client.resolveModelUsageSource(req.providerId); sourceId = resolved && typeof resolved.sourceId === "string" ? resolved.sourceId : ""; }
+  /* 渲染端带上自己的模型 id 时（同一供应商按模型分了源，各 pane 的明细跟着各自的附属源走），由额度客户端按映射定源；范围与源都不由渲染端给 */
+  try { const resolved = client.resolveModelUsageSource(req.providerId, req.modelId); sourceId = resolved && typeof resolved.sourceId === "string" ? resolved.sourceId : ""; }
   catch (e) { sourceId = ""; }
   if (!sourceId) return reply({ ok: false, v: 1, status: "unavailable", reason: "unknown_provider" });
   let view = null;
@@ -575,6 +578,7 @@ module.exports = { id: "quota-detail", abi: 1, dependencies: [], stateVersion: 1
           if (!QUOTA_DETAIL_USAGE_KEYS.length || QUOTA_DETAIL_USAGE_KEYS.some((k) => !/^[a-z][A-Za-z]{0,15}$/.test(k)) || QUOTA_DETAIL_USAGE_FRESH_MS < 1 || QUOTA_DETAIL_USAGE_CACHE_MAX < 1) return { ok: false, detail: "usage request whitelist out of order" };
           if (!QUOTA_DETAIL_USAGE_SID_RE.test("sess_abc-123") || !QUOTA_DETAIL_USAGE_SID_RE.test("session_a.b-c_d1") || !QUOTA_DETAIL_USAGE_SID_RE.test("draft") || QUOTA_DETAIL_USAGE_SID_RE.test("") || QUOTA_DETAIL_USAGE_SID_RE.test("bad_id") || QUOTA_DETAIL_USAGE_SID_RE.test("../sess_abc") || QUOTA_DETAIL_USAGE_SID_RE.test("sess_" + "a".repeat(121))) return { ok: false, detail: "usage session id shape out of order" };
           if (!QUOTA_DETAIL_USAGE_PROVIDER_RE.test("bigmodel:main") || QUOTA_DETAIL_USAGE_PROVIDER_RE.test("") || QUOTA_DETAIL_USAGE_PROVIDER_RE.test("bad id") || QUOTA_DETAIL_USAGE_PROVIDER_RE.test("p".repeat(121))) return { ok: false, detail: "usage provider id shape out of order" };
+          if (!QUOTA_DETAIL_USAGE_MODEL_RE.test("r4coder/gpt-x") || !QUOTA_DETAIL_USAGE_MODEL_RE.test("MiniMax M4") || !QUOTA_DETAIL_USAGE_MODEL_RE.test("模型-1") || QUOTA_DETAIL_USAGE_MODEL_RE.test("") || QUOTA_DETAIL_USAGE_MODEL_RE.test("   ") || QUOTA_DETAIL_USAGE_MODEL_RE.test("a\nb") || QUOTA_DETAIL_USAGE_MODEL_RE.test("a\x00b") || QUOTA_DETAIL_USAGE_MODEL_RE.test("a\x1fb") || QUOTA_DETAIL_USAGE_MODEL_RE.test("a\x7fb") || QUOTA_DETAIL_USAGE_MODEL_RE.test("a\u0085b") || QUOTA_DETAIL_USAGE_MODEL_RE.test("a\u2028b") || QUOTA_DETAIL_USAGE_MODEL_RE.test("a\u202eb") || QUOTA_DETAIL_USAGE_MODEL_RE.test("a\u200bb") || QUOTA_DETAIL_USAGE_MODEL_RE.test("m".repeat(161))) return { ok: false, detail: "usage model id shape out of order" };
           if (!QUOTA_DETAIL_USAGE_GENERATION_RE.test("g12") || QUOTA_DETAIL_USAGE_GENERATION_RE.test("") || QUOTA_DETAIL_USAGE_GENERATION_RE.test("g/1") || QUOTA_DETAIL_USAGE_GENERATION_RE.test("g".repeat(33))) return { ok: false, detail: "usage generation shape out of order" };
           if (!QUOTA_DETAIL_USAGE_RANGE_ID_RE.test("fiveHour") || !QUOTA_DETAIL_USAGE_RANGE_ID_RE.test("all") || QUOTA_DETAIL_USAGE_RANGE_ID_RE.test("FiveHour") || QUOTA_DETAIL_USAGE_RANGE_ID_RE.test("-x")) return { ok: false, detail: "usage range id shape out of order" };
           if (quotaDetailUsageHash(["a:1-2", "b:3"]) !== quotaDetailUsageHash(["b:3", "a:1-2"])) return { ok: false, detail: "usage instances hash out of order" };

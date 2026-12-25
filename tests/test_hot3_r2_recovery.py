@@ -18,7 +18,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from tests.test_hot3 import DOMAIN_GIT, PY_BASE, Hot3Fixture, _forget_deploy_lock, _write, deploy_hot, hot3  # noqa: E402
+from tests.test_hot3 import DOMAIN_GIT, PY_BASE, Hot3Fixture, _forget_deploy_lock, _write, coordinator, deploy_hot, hot3  # noqa: E402
 
 
 def _om(value):
@@ -137,8 +137,8 @@ class Hot3RecoveryTests(Hot3Fixture):
         tx = self._crash_after_activation("zusage.py")
         store = hot3.Store(self.run)
         before = json.dumps(store.read_tx(tx["txId"]), sort_keys=True)
-        co = hot3.Coordinator(deploy_hot, self.run, tool_dir=self.a, evidence=lambda n, p: (False, "x"), pids=lambda: None,
-                              alive=lambda pid: False, wait=0)
+        co = coordinator(self.run, tool_dir=self.a, evidence=lambda n, p: (False, "x"), pids=lambda: None,
+                         alive=lambda pid: False, wait=0)
         with deploy_hot.deploy_lock(self.run):
             done = co._finalize_locked(store, tx["txId"], "fence-that-is-not-mine", None)
         self.assertEqual(json.dumps(done, sort_keys=True), before, "事务日志没有被改写成「需恢复」")

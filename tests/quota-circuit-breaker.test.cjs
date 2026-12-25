@@ -74,7 +74,7 @@ test("every adapter carries a tier; the verified set and the defaultOn flips mat
   const byId = new Map(client._adapters.map((a) => [a.id, a]));
   for (const a of client._adapters) assert.ok(a.tier === "verified" || a.tier === "experimental", a.id + " tier 取值");
   const ids = (tier) => client._adapters.filter((a) => a.tier === tier).map((a) => a.id).sort();
-  assert.deepEqual(ids("verified"), ["bigmodel", "custom", "opencode", "r4", "stepfun", "zcode-start"]);
+  assert.deepEqual(ids("verified"), ["bigmodel", "custom", "magpie", "opencode", "r4", "stepfun", "zcode-start"]);
   assert.deepEqual(ids("experimental"), ["anthropic", "bigmodel-team", "cline", "commandcode", "deepseek", "kimi", "mimo",
     "minimax", "ollama", "openrouter", "qianwen", "scnet", "siliconflow", "volcano", "zai", "zai-team"]);
   for (const id of ["minimax", "kimi", "commandcode", "qianwen", "ollama"]) {

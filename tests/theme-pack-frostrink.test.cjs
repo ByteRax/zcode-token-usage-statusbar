@@ -957,3 +957,106 @@ test("frostrink 3.0 状态迁移（U04）：非场景设置变化原位生效、
   inst.dispose();
   assert.equal(dom.win.__raxThemeDiag().instances, 0, "释放后零实例");
 });
+/* ---------- 2026-12-24 真机（在 SnowTale 上定位；FrostRink 同逻辑、未单独真机验证）：锚定弹层豁免 ----------
+ * 宿主「选择模型」＝Radix Popover modal:true：内容默认 role=dialog 会命中 covers 清单（covered→挂起藏画布）；
+ * 打开期间 aria-hidden 包的 hideOthers 给弹层以外的节点挂 aria-hidden="true" 并加自己的标记 data-aria-hidden="true"。
+ * 豁免判据与 SnowTale 的网关／reader 是同一条（改一处必改全部，tests/overlay-theme-gate.test.cjs 静态看守）：
+ * 只豁免「带标记的 aria-hidden 祖先＋弹层壳在文档里」；不带标记的 aria-hidden 与 inert 照旧。
+ * 本包有两层要走这条判据：网关 zuThemeReadWorkspaceGate，以及输入壳读取 zuFrostRinkFindComposer——
+ * 后者漏了的话，20-scene-host 拿不到 comp 会 thaw("gate") 瞬时解冻，或把霜层贴到整个 dock 上。 */
+function frostNode(tag, attrs, rect, parent) {
+  const self = {
+    tagName: tag, attrs: Object.assign({}, attrs || {}), children: [], className: "", isConnected: true,
+    rect: Object.assign({ left: 0, top: 0, width: 400, height: 80 }, rect || {}),
+  };
+  self.parentElement = parent || null;
+  if (parent) parent.children.push(self);
+  self.checkVisibility = () => true;
+  self.getBoundingClientRect = () => ({ left: self.rect.left, top: self.rect.top, width: self.rect.width, height: self.rect.height,
+    right: self.rect.left + self.rect.width, bottom: self.rect.top + self.rect.height });
+  self.getAttribute = (k) => (Object.hasOwn(self.attrs, k) ? self.attrs[k] : null);
+  self.hasAttribute = (k) => Object.hasOwn(self.attrs, k);
+  self.classList = { contains: (name) => self.className.split(/\s+/).includes(name) };
+  const matchesOne = (part) => {
+    if (part.startsWith(".")) return self.classList.contains(part.slice(1));
+    const m = /^([a-zA-Z]*)((?:\[[^\]]+\])*)$/.exec(part);
+    if (!m) return false;
+    if (m[1] && m[1].toUpperCase() !== tag.toUpperCase()) return false;
+    const re = /\[([^\]=]+)(?:="([^"]*)")?\]/g;
+    let a;
+    while ((a = re.exec(m[2]))) { if (!self.hasAttribute(a[1]) || (a[2] !== undefined && self.attrs[a[1]] !== a[2])) return false; }
+    return true;
+  };
+  self.matches = (sel) => sel.split(",").map((s) => s.trim()).some(matchesOne);
+  self.closest = (sel) => { for (let cur = self; cur; cur = cur.parentElement) if (cur.matches(sel)) return cur; return null; };
+  self.querySelectorAll = (sel) => { const out = []; const walk = (n) => { for (const c of n.children) { if (c.matches(sel)) out.push(c); walk(c); } }; walk(self); return out; };
+  self.querySelector = (sel) => self.querySelectorAll(sel)[0] || null;
+  return self;
+}
+/* on="root"：标记打在工作区根上（网关看的那一层）；on="wrap"：打在输入区的包装层上（输入壳读取看的那一层）。
+ * farInert：在被标记的节点外面再套一层 inert——被豁免的命中之外还有更远的命中。 */
+function frostPopupWorld(marks, withShell, farInert, on) {
+  const html = frostNode("html"), body = frostNode("body", null, null, html), app = frostNode("div", null, null, body);
+  if (withShell) frostNode("div", { "data-radix-popper-content-wrapper": "" }, null, body);
+  const rootOuter = frostNode("div", farInert && on === "root" ? { inert: "" } : {}, null, app);
+  const root = frostNode("div", Object.assign({ "data-root-workspace-surface": "interactive" }, on === "root" ? (marks || {}) : {}), { width: 1200, height: 800 }, rootOuter);
+  const wsShell = frostNode("div", { "data-workspace-shell": "true" }, null, root);
+  const frame = frostNode("div", { "data-workspace-conversation-frame": "true" }, null, wsShell);
+  const timeline = frostNode("div", { "data-v4-timeline-scroll": "true" }, { left: 240, top: 48, width: 960, height: 752 }, frame);
+  const wrapOuter = frostNode("div", farInert && on === "wrap" ? { inert: "" } : {}, null, timeline);
+  const wrap = frostNode("div", on === "wrap" ? (marks || {}) : {}, null, wrapOuter);   // 真机上被 hideOthers 标的输入区包装层
+  const dock = frostNode("div", { "data-v4-composer-dock-content": "true" }, { left: 400, top: 300, width: 500, height: 200 }, wrap);
+  const surface = frostNode("div", { "data-highspeed-composer": "true" }, { left: 412, top: 304, width: 476, height: 160 }, dock);
+  surface.className = "chat-composer-input-surface";
+  frostNode("div", { "data-composer-layout": "true" }, { left: 412, top: 304, width: 476, height: 160 }, surface);
+  const style = { borderRadius: "16px", borderTopLeftRadius: "16px", borderTopRightRadius: "16px", borderBottomLeftRadius: "16px", borderBottomRightRadius: "16px",
+    backgroundColor: "rgba(0, 0, 0, 0)", getPropertyValue: () => "" };
+  const doc = { visibilityState: "visible", documentElement: html, activeElement: null, getElementById: () => null, elementFromPoint: () => null,
+    querySelector: (sel) => html.querySelector(sel), querySelectorAll: (sel) => html.querySelectorAll(sel) };
+  const win = { innerWidth: 1600, innerHeight: 1000, matchMedia: () => ({ matches: false }), getComputedStyle: () => style };
+  return { doc, win, body };
+}
+function loadFrostGate() {
+  const ctx = vm.createContext({});
+  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/overlay/05-theme-external.js"), "utf8"), ctx, { filename: "05-theme-external.js" });
+  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/frostrink/05a-host-gate.js"), "utf8"), ctx, { filename: "05a-host-gate.js" });
+  return ctx;
+}
+const TAGGED_BY_HIDE_OTHERS = { "aria-hidden": "true", "data-aria-hidden": "true" };
+
+test("frostrink gate: ancestor aria-hidden is exempt only when hideOthers tagged it and a Radix popper shell is in the document", () => {
+  const gate = loadFrostGate().zuThemeReadWorkspaceGate;
+  const run = (marks, withShell, farInert) => { const w = frostPopupWorld(marks, withShell, farInert, "root"); return gate(w.doc, w.win, false, false); };
+  assert.equal(run(TAGGED_BY_HIDE_OTHERS, true).verified, true, "带标记＋壳在场：放行");
+  assert.equal(run(TAGGED_BY_HIDE_OTHERS, false).verified, false, "壳不在场：维持原保护");
+  assert.equal(run({ "aria-hidden": "true" }, true).verified, false, "不带标记的 aria-hidden（宿主自己藏的视图）：不豁免");
+  assert.equal(run({ inert: "" }, true).verified, false, "inert：不豁免");
+  assert.equal(run({ inert: "", "aria-hidden": "true", "data-aria-hidden": "true" }, true).verified, false, "inert 即使同时带 hideOthers 标记也不豁免");
+  assert.equal(run(TAGGED_BY_HIDE_OTHERS, true, true).verified, false, "被豁免的命中之外还有更远的 inert：仍判败");
+});
+
+test("frostrink gate: a dialog inside a Radix popper shell is an anchored popup, not a cover", () => {
+  const gate = loadFrostGate().zuThemeReadWorkspaceGate;
+  const w = frostPopupWorld({}, true, false, "root");
+  const wrapper = w.body.children.find((c) => c.hasAttribute("data-radix-popper-content-wrapper"));
+  frostNode("div", { role: "dialog" }, null, wrapper);
+  const r = gate(w.doc, w.win, false, false);
+  assert.equal(r.verified, true);
+  assert.equal(r.covered, false, "壳内 dialog 不是遮挡：主题继续画");
+  const bare = frostPopupWorld({}, false, false, "root");
+  frostNode("div", { role: "dialog" }, null, bare.body);
+  assert.equal(gate(bare.doc, bare.win, false, false).covered, true, "真对话框直挂 body：照常算遮挡");
+});
+
+test("frostrink composer reader applies the same exemption: tagged ancestors with a shell in the document still yield the input shell", () => {
+  const find = loadFrostGate().zuFrostRinkFindComposer;
+  const run = (marks, withShell, farInert) => { const w = frostPopupWorld(marks, withShell, farInert, "wrap"); return find(w.doc, w.win); };
+  const shellOf = (c) => (c && c.shell ? c.shell.className : null);
+  assert.equal(shellOf(run({}, false)), "chat-composer-input-surface", "基线：读到输入壳");
+  assert.equal(shellOf(run(TAGGED_BY_HIDE_OTHERS, true)), "chat-composer-input-surface", "带标记＋壳在场：照常读到输入壳（漏了会瞬时解冻或霜层贴整个 dock）");
+  assert.equal(run({ "aria-hidden": "true" }, true), null, "不带标记的 aria-hidden：输入区仍判隐藏");
+  assert.equal(run(TAGGED_BY_HIDE_OTHERS, false), null, "壳不在场：维持原保护");
+  assert.equal(run({ inert: "" }, true), null, "inert：不豁免");
+  assert.equal(run({ inert: "", "aria-hidden": "true", "data-aria-hidden": "true" }, true), null, "inert 即使同时带 hideOthers 标记也不豁免");
+  assert.equal(run(TAGGED_BY_HIDE_OTHERS, true, true), null, "被豁免的命中之外还有更远的 inert：仍判隐藏");
+});

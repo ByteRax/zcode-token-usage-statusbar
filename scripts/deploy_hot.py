@@ -1858,8 +1858,10 @@ def _host_module():
 
 def _run_hot3(parser, args, action, run_dir, check, evidence, pids, alive):
     """协议动作的参数互斥与出口：退出码 0 已生效／等效、3 待验证（离线／待验证／已替代）、1 阻断或失败。"""
+    # 参数校验就要读协议模块的常量（--gc-grace 的下限）：先装载。此前它在校验之后才赋值，
+    # `--gc --gc-grace N` 一到这里就 UnboundLocalError（每日巡检 2026-12-25 WDA-480）。
+    hot3 = _hot3_module()
     writes = bool(args.reason or args.files)
-    hot3 = _hot3_module()   # 参数校验（--gc-grace 的下限）就要读协议模块的常量：先加载。只有走到协议动作才加载，旧路径照旧不导入
     if action in _HOT3_READONLY and (writes or args.dry_run or args.audit or args.prune_backups or args.drop_stale_origins):
         parser.error("--%s 是纯只读诊断，不能与 --reason/--files/--dry-run/--audit/--prune-backups/--drop-stale-origins 同传"
                      % action.replace("_", "-"))

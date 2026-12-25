@@ -132,6 +132,29 @@ test('issue #261: info-mode tooltip still lists other ok sources; composite sour
   assert.doesNotMatch(html, /account:deepseek/, '非 ok 源不进「其他源」（失败源标 ✓ 曾误导）');
 });
 
+test('v888 magpie split sources in the other-sources row: an extra source shows its own card name; an empty card shows — instead of ✓', () => {
+  const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
+  h.inject(); h.boot(); h.tick();
+  h.window.__zusagePluginUpdate({ quotaEnabled: true, quotaSources: [
+    { id: 'magpie', label: 'Magpie', kind: 'plan', enabled: false, tier: 'verified', credentialFields: ['apiKey'], keyConfigured: true, status: 'ok' },
+  ] });
+  const quota = { active: 'magpie:magpie', byProvider: { magpie: 'magpie:magpie' },
+    byProviderModel: { 'magpie\x1fr4coder/a': 'magpie:magpie', 'magpie\x1fcodexapis/b': 'magpie:magpie@k2' }, modelSplitProviders: ['magpie'],
+    sources: {
+      'magpie:magpie': { status: 'ok', label: 'R4 Coder', kind: 'plan', fetchedAt: NOW, stale: false, error: '', windows: { monthly: { percent: 60.9, resetsAt: null } } },
+      'magpie:magpie@k2': { status: 'ok', label: 'CodexApis', kind: 'balance', fetchedAt: NOW, stale: false, error: '', balance: { amount: 0.08, currency: 'USD' } },
+    } };
+  const hover = () => { const chip = h.chipOf(ui.wrap); assert.ok(chip, '有 chip'); chip.listeners.get('mouseenter')[0].call(chip); return h.tipEl().innerHTML; };
+  h.window.__zusageUpdate(h.payload({ provider: 'magpie', model: 'r4coder/a', quota }));
+  const html = hover();
+  assert.match(html, /其他源<\/b><span>CodexApis \$0\.08<\/span>/, '附属源显示卡自己的名字（同一供应商下几张卡都叫厂商名，分不清是哪家上游）');
+  assert.doesNotMatch(html, /magpie:magpie@/, '内部源 id 不进 tooltip');
+  /* 空卡：没有可展示的读数（窗口都在等重读）→「—」，不显示成有额度的 ✓ */
+  quota.sources['magpie:magpie@k2'] = { status: 'ok', label: 'CodexApis', kind: 'plan', noReading: true, fetchedAt: NOW, stale: false, error: '' };
+  h.window.__zusageUpdate(h.payload({ provider: 'magpie', model: 'r4coder/a', quota }));
+  assert.match(hover(), /其他源<\/b><span>CodexApis —<\/span>/, '空卡不算有额度');
+});
+
 test('issue #261: value-mode tooltip keeps the other-sources row intact after helper extraction', () => {
   const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
   h.inject(); h.boot(); h.tick();
@@ -829,6 +852,42 @@ test('custom-provider session shows ITS source via byProvider mapping (multi-win
     recent: [{ sid: 'sid_main', workspace_identity: '', ctx: 63400, context_window: 200000, last_at: 1, ctx_exc: 0,
       last: { provider_id: 'new-provider-unknown', model: 'x' } }] });
   assert.equal(h.chipOf(ui.wrap), undefined, '未映射自定义 provider 不显示（不能证明数据归属）');
+});
+
+test('v888 magpie multi-upstream: a pane picks its source by (provider, model); a split provider never falls back to another pane’s card', () => {
+  const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
+  h.inject(); h.boot(); h.tick();
+  const row = (model) => ({ sid: 'sid_main', workspace_identity: '', ctx: 63400, context_window: 200000, last_at: 1, ctx_exc: 0,
+    last: { provider_id: 'magpie', model } });
+  const src = (pct) => ({ status: 'ok', fetchedAt: NOW, stale: false, error: '', windows: { fiveHour: { percent: pct, resetsAt: null }, weekly: null } });
+  const sources = { 'magpie:magpie': src(42), 'magpie:magpie@k2': src(77) };
+  const byProvider = { magpie: 'magpie:magpie' };
+  const byModel = { 'magpie\x1fr4coder/a': 'magpie:magpie', 'magpie\x1fcodexapis/b': 'magpie:magpie@k2' };
+  const push = (q, model) => h.window.__zusageUpdate({ remote_evidence: false, today: {}, not_local: [], quota: q, recent: [row(model)] });
+  const text = () => { const c = h.chipOf(ui.wrap); return c ? c.innerHTML : ''; };
+  const split = { active: 'magpie:magpie', byProvider, byProviderModel: byModel, modelSplitProviders: ['magpie'], sources };   // 主进程：这个供应商已按模型分源
+  const legacy = { active: 'magpie:magpie', byProvider, sources };                                                     // 旧主进程：只有供应商级映射
+  const mapped = { active: 'magpie:magpie', byProvider, byProviderModel: byModel, sources };                           // 有映射但没分源（适配器不认模型时映射都指主源）
+  const P77 = /5时<\/span> 77%/, P42 = /5时<\/span> 42%/;
+  /* 每一步之前先把画面拨到与期望不同的值（77% 或不出 chip），这样只弄坏其中一个分支的变异也会红 */
+  push(split, 'codexapis/b');
+  assert.match(text(), P77, '已分源：本 pane 的模型在映射里，取附属源的卡');
+  push(split, 'other/z');
+  assert.equal(text(), '', '已分源：本 pane 的模型不在映射里（没上报 / 超出上限）就不出 chip，不回退到主源');
+  push(legacy, 'codexapis/b');
+  assert.match(text(), P42, '旧主进程（没有 byProviderModel）：按供应商级映射，升版前的行为');
+  push(split, 'codexapis/b');
+  assert.match(text(), P77, '回到映射命中的状态');
+  push(mapped, 'r4coder/a');
+  assert.match(text(), P42, '映射命中主源');
+  push(split, 'codexapis/b');
+  assert.match(text(), P77, '回到映射命中的状态');
+  push(mapped, 'other/z');
+  assert.match(text(), P42, '没分源的供应商：映射查不到时照旧走供应商级映射');
+  push(split, 'codexapis/b');
+  assert.match(text(), P77, '回到映射命中的状态');
+  push(split, 'r4coder/a');
+  assert.match(text(), P42, '已分源：主模型归主源');
 });
 
 

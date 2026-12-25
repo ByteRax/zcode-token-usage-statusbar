@@ -16,7 +16,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from tests.test_hot3 import PART_B, PY_BASE, TS_BASE, Hot3Fixture, _forget_deploy_lock, _write, deploy_hot, hot3  # noqa: E402
+from tests.test_hot3 import PART_B, PY_BASE, TS_BASE, Hot3Fixture, _forget_deploy_lock, _write, coordinator, deploy_hot, hot3  # noqa: E402
 
 
 def _om(value):
@@ -132,7 +132,7 @@ class Hot3GcReuseTests(Hot3Fixture):
             sha = real_put(self_, data)
             if sha == target and "done" not in fired:
                 # 冻结不持部署锁：对象刚被复用、修订还没写出来，这时别的进程跑了 --gc --apply
-                fired["done"] = hot3.Coordinator(deploy_hot, self.run, tool_dir=a).gc(apply=True)
+                fired["done"] = coordinator(self.run, tool_dir=a).gc(apply=True)
             return sha
         with mock.patch.object(hot3.Store, "put", put_with_concurrent_gc):
             code, report, out = self.run_json(a, ["--reason", "again", "--files", "turn-stats.js"])

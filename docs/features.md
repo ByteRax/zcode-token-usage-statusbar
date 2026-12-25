@@ -102,7 +102,7 @@
 
 ## 套餐额度、多源凭据、重置卡与峰谷倍率
 
-在上下文按钮左侧显示当前账号套餐的已用比例（可在 ⚙ 切换为剩余比例）、重置时间或账户余额，支持 GLM Coding Plan、ZCode Start Plan、千问 Coding Plan、DeepSeek、OpenCode Go、R4 Coder、StepFun、MiniMax、Kimi、Cline、Anthropic、MiMo、火山方舟、SCNet、Ollama Cloud 等多种数据源（详见 [额度支持矩阵](quota-support-audit.md)）。未经真实账号实测的源带「实验性」徽标；MiniMax / Kimi / CommandCode / 千问 / Ollama Cloud 仅填 key 不自动激活，需在 ⚙ 面板打开该源；某源连续查询失败会暂停它的自动查询并可「立即重试」：
+在上下文按钮左侧显示当前账号套餐的已用比例（可在 ⚙ 切换为剩余比例）、重置时间或账户余额，支持 GLM Coding Plan、ZCode Start Plan、千问 Coding Plan、DeepSeek、OpenCode Go、R4 Coder、Magpie、StepFun、MiniMax、Kimi、Cline、Anthropic、MiMo、火山方舟、SCNet、Ollama Cloud 等多种数据源（详见 [额度支持矩阵](quota-support-audit.md)）。未经真实账号实测的源带「实验性」徽标；MiniMax / Kimi / CommandCode / 千问 / Ollama Cloud / Magpie 仅填 key 不自动激活，需在 ⚙ 面板打开该源（Magpie 配了宿主供应商时不用打开，随当前会话查询）；某源连续查询失败会暂停它的自动查询并可「立即重试」：
 
 [<img src="promo/features/live/quota.webp" width="520" alt="套餐额度">](promo/features/live/quota.webp)
 

@@ -13,7 +13,7 @@ const mainRuntime = require('./helpers/main-runtime-fixture.cjs');   // 主进�
 
 function boot() {
   const source = fs.readFileSync(path.join(__dirname, "..", "inject-main.cjs"), "utf8");
-  const intervals = [], providerSets = [], pinnedSets = [], windows = [], scripts = [];
+  const intervals = [], providerSets = [], pinnedSets = [], modelSets = [], windows = [], scripts = [];
   const queues = [[], [], []];
   const resources = path.resolve('/fixture/resources');
   const makeWindow = (id, url, queue) => ({
@@ -47,7 +47,7 @@ function boot() {
       if (id === 'child_process') return { spawn() { throw Error('isolated'); }, execFile(c, a, o, cb) { cb(null); } };
       if (id === './plugin-updater.cjs') return { createUpdater: () => ({ status: () => ({}), tick: async () => {} }) };
       if (id === './quota-client.cjs') return { resolveQuotaPaths: () => ({ credsPath: '/fixture/home/credentials.json', credsDir: '/fixture/home', customCfgPath: '/fixture/home/provider.json', customCfgDir: '/fixture/home', builtinCfgPath: '/fixture/home/builtin.json', builtinCfgDir: '/fixture/home' }), createQuotaClient: () => ({
-        setProviders(ids, pins) { providerSets.push(Array.from(ids).sort()); pinnedSets.push(Array.from(pins || [])); },
+        setProviders(ids, pins, models) { providerSets.push(Array.from(ids).sort()); pinnedSets.push(Array.from(pins || [])); modelSets.push(Object.assign({}, models || {})); },
         tick() {}, view: () => ({ sources: {}, byProvider: {} }),
         sourcesConfig: () => [], noteSnapshotExtras() {}, dispose() {},
       }) };
@@ -57,7 +57,7 @@ function boot() {
     },
   };
   vm.runInNewContext(source, sandbox);
-  return { poll: () => intervals.find(t => t.delay === 1000).fn(), queues, windows, providerSets, pinnedSets, scripts, request, pane };
+  return { poll: () => intervals.find(t => t.delay === 1000).fn(), queues, windows, providerSets, pinnedSets, modelSets, scripts, request, pane, sandbox, intervals };
 }
 
 test('issue 982: fixedSourceIds is authoritative including [] and merges across windows; the legacy single value still works', async () => {
@@ -152,4 +152,63 @@ test('issue 982: the plugin state advertises the quotaPinnedArray capability nex
   const push = f.scripts.find(entry => entry.script.includes('__zusagePluginUpdate'));
   assert.ok(push, 'plugin state is pushed after a report');
   assert.match(push.script, /"quotaPinnedArray":true/, 'renderer reads this marker to tell a restarted loader from an old one');
+});
+
+test('magpie: every model in use on a provider is forwarded as a model hint (array, first is primary) — not just the first pane', async () => {
+  const f = boot();
+  f.queues[0].push(f.request({ a: { sid: 'session_fixture', providerId: 'magpie', modelId: 'r4coder/deepseek-v4.1-flash' },
+    b: { sid: 'session_fixture', providerId: 'magpie', modelId: 'codexapis/gpt-6-astra' } }, { fixedSourceIds: [] }));
+  f.queues[1].push(f.request({ c: { sid: 'session_fixture', providerId: 'magpie', modelId: 'r4coder/deepseek-v4.1-flash' } },
+    { fixedSourceIds: [] }));
+  await f.poll();
+  // 沙箱里建的数组与测试进程的 Array 原型不同：按 JSON 往返后的纯数据比较
+  assert.deepEqual(JSON.parse(JSON.stringify(f.modelSets.at(-1))), { magpie: ['r4coder/deepseek-v4.1-flash', 'codexapis/gpt-6-astra'] },
+    '同一窗口两个 pane 用不同上游：两个模型都收集（重复上报的去重），首个为主');
+  assert.deepEqual(f.providerSets.at(-1), ['magpie']);
+});
+
+test('magpie: one model on a provider stays a single string hint (old two-shape contract kept)', async () => {
+  const f = boot();
+  f.queues[0].push(f.request({ a: { sid: 'session_fixture', providerId: 'magpie', modelId: 'r4coder/deepseek-v4.1-flash' } }, { fixedSourceIds: [] }));
+  f.queues[1].push(f.request({ b: { sid: 'session_fixture', providerId: 'magpie', modelId: 'r4coder/deepseek-v4.1-flash' } },
+    { fixedSourceIds: [] }));
+  await f.poll();
+  assert.deepEqual(f.modelSets.at(-1), { magpie: 'r4coder/deepseek-v4.1-flash' }, '两个窗口同一模型：仍是字符串，不升级成数组');
+});
+
+test('magpie: legacy renderer (no pane reports) falls back to each session’s last completed request and still collects every model', () => {
+  const f = boot();
+  const map = Object.create(null), providers = new Set();
+  const plain = (x) => JSON.parse(JSON.stringify(x));   // 沙箱 realm 里建的数组／集合：按 JSON 往返后的纯数据比较
+  f.sandbox.quotaProvidersFromSnapshot({
+    session: { last: { provider_id: 'magpie', model: 'r4coder/a' } },
+    recent: [{ last: { provider_id: 'magpie', model: 'codexapis/b' } }, { last: { provider_id: 'other', model: 42 } }, { last: {} }, null],
+  }, providers, (pid, m) => f.sandbox.quotaNoteProviderModel(map, pid, m));
+  assert.deepEqual(plain(map), { magpie: ['r4coder/a', 'codexapis/b'], other: '42' }, '同一供应商的两个会话用了不同上游：两个模型都收集，模型 id 统一成字符串');
+  assert.deepEqual([...providers].sort(), ['magpie', 'other'], '没有 last 的行跳过');
+});
+
+test('magpie: the sync itself wires the legacy snapshot path — with no pane reports the models come from the last good payload', async () => {
+  const f = boot();
+  /* 泵域里的「最近一次成功快照」由 pumpSync 取：这里换成打桩，驱动真实的 syncQuotaProviders 接线 */
+  f.sandbox.pumpSync = (method) => (method === 'lastGoodPayload'
+    ? { session: { last: { provider_id: 'magpie', model: 'r4coder/a' } }, recent: [{ last: { provider_id: 'magpie', model: 'codexapis/b' } }, { last: {} }] }
+    : undefined);
+  /* 驱动「兜底每分钟重判 provider 绑定」那个定时器本身（空请求队列时 poll 不会走到同步）：三个主窗口都在、没有任何 pane 上报 → 走快照兼容路径 */
+  const syncTick = f.intervals.find(t => t.delay === 60000 && /syncQuotaProviders/.test(String(t.fn)));
+  assert.ok(syncTick, '找到兜底重判 provider 绑定的定时器');
+  syncTick.fn();
+  assert.deepEqual(JSON.parse(JSON.stringify(f.modelSets.at(-1))), { magpie: ['r4coder/a', 'codexapis/b'] }, '同一供应商的两个会话用了不同上游：模型数组（首个为主）送达额度客户端');
+  assert.deepEqual(f.providerSets.at(-1), ['magpie']);
+});
+
+test('magpie: at most 8 models per provider are noted, duplicates collapse, order keeps the first as primary', () => {
+  const f = boot();
+  const map = Object.create(null);
+  const models = Array.from({ length: 10 }, (_, i) => 'u' + i + '/m');
+  for (const m of [...models, 'u1/m', 'u3/m']) f.sandbox.quotaNoteProviderModel(map, 'magpie', m);
+  assert.deepEqual(JSON.parse(JSON.stringify(map.magpie)), models.slice(0, 8), '超过 8 个的不同模型截到 8 个；重复的不占位');
+  f.sandbox.quotaNoteProviderModel(map, 'single', 'x');
+  f.sandbox.quotaNoteProviderModel(map, 'single', 'x');
+  assert.equal(map.single, 'x', '重复的同一个模型不升级成数组');
 });
