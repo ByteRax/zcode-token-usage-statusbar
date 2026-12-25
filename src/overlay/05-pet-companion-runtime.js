@@ -344,7 +344,10 @@
       if (!ready() || !evt || typeof evt !== "object") return;
       var t = evt.type;
       if (t === "task.terminal" || t === "task.progress" || t === "goal.state" || t === "pause") engineEvent(evt);
-      else if (t === "config.changed") onConfigChanged();   // 协调器 patch 成功经 pc4-evt 下发（N1 腿 C）；revision/changedPaths 引擎不消费
+      else if (t === "config.changed") {
+        // 等 client 拉回最新 pc4View 后经 pc4-config 更新 rt.configRevision，避免新 rev 配旧视图
+        onConfigChanged();
+      }
     }
     function onConfigChanged() { engineEvent({ type: "config.changed" }); }   // pc4-config 推送/patch 成功后刷新：引擎按新窗重排
 

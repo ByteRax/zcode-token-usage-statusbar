@@ -117,15 +117,15 @@ const tick = function () { return new Promise(function (r) { setImmediate(r); })
 
 /* ---------- 唯一语料源与本地路径（T091：本地聊天可用且不调用模型） ---------- */
 
-test("唯一语料源：vm 加载真实 16 分片，chat 类 35 条、字段齐全", () => {
+test("唯一语料源：vm 加载真实 16 分片，chat 类齐全且无重复", () => {
   assert.ok(REAL_CORPUS && Array.isArray(REAL_CORPUS.entries), "PC4_CORPUS_DATA 可由 16 分片独立加载");
-  assert.equal(CHAT_ENTRIES.length, 35, "chat 类恰 35 条");
+  assert.ok(CHAT_ENTRIES.length >= 35, "chat 类不少于配额下限 35 条");
   const ids = new Set();
   for (const e of CHAT_ENTRIES) {
     assert.ok(e.id && e.category === "chat" && e.zh && e.en && Array.isArray(e.personas) && e.personas.length, e.id);
     ids.add(e.id);
   }
-  assert.equal(ids.size, 35, "chat id 无重复");
+  assert.equal(ids.size, CHAT_ENTRIES.length, "chat id 无重复");
 });
 
 test("本地发送零模型调用：无 puller 也可用、不建预算文件、零写盘（T091）", async () => {
@@ -190,16 +190,17 @@ test("本地 persona 过滤：有命中只在命中内选；无命中放宽人�
   assert.equal(res2.ok, true, "人格无命中放宽到全池");
 });
 
-test("选句不重复直到池尽：真实 35 条连发 35 次全不同，第 36 次重开一轮", async () => {
+test("选句不重复直到池尽：真实 chat 池连发全不同，池尽后重开一轮", async () => {
   const h = makeSvc({ corpus: REAL_CORPUS });
+  const total = CHAT_ENTRIES.length;
   const seen = new Set();
-  for (let i = 0; i < 35; i++) {
+  for (let i = 0; i < total; i++) {
     const res = await call(h.svc, "chat-send", { petKey: KEY, text: "你好", mode: "local" });
     assert.equal(res.ok, true, "第 " + (i + 1) + " 次");
     assert.ok(!seen.has(res.line.id), "第 " + (i + 1) + " 次不重复：" + res.line.id);
     seen.add(res.line.id);
   }
-  assert.equal(seen.size, 35, "整轮池尽");
+  assert.equal(seen.size, total, "整轮池尽");
   const again = await call(h.svc, "chat-send", { petKey: KEY, text: "你好", mode: "local" });
   assert.equal(again.ok, true, "池尽后重开展示环继续可用");
   assert.ok(seen.has(again.line.id));

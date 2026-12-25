@@ -1569,6 +1569,93 @@ test('问询卡候选同一同步拍只查一次（拍外直调实时查）；da
   assert.equal(cardQueries - q1, 2, '拍外直调：避让与贴顶判定各自实时查一次');
 });
 
+test('动画与碰撞 review 回归：高塔王冠不盖帽尖、高塔火花画布动态扩高、擦肩打招呼尊重 V2 睡眠', () => {
+  const h = liftHarness();
+  const rectLog = [];
+  const ctx2d = {
+    fillStyle: '',
+    clearRect() {},
+    fillRect(x, y, w, hh) { rectLog.push({ x, y, w, h: hh, c: this.fillStyle }); },
+  };
+  // 1) 普通大伙伴（有充足头顶空间）佩戴小王冠，返回更小的 top
+  const topNoCrown = h.ctx.zuMascotDraw(ctx2d, 'clawd', 'idle', 0, {});
+  const lenNoCrown = rectLog.length;
+  const topWithCrown = h.ctx.zuMascotDraw(ctx2d, 'clawd', 'idle', 0, { crown: true });
+  assert.ok(topNoCrown >= 15, 'clawd 头顶留白充足');
+  assert.ok(topWithCrown < topNoCrown, '王冠画在原头顶上方');
+  assert.ok(rectLog.length > lenNoCrown, '王冠绘制了额外像素');
+  // 2) 迷你巫师帽（顶贴近 0）不强行钳在 y=0 盖住帽尖
+  const lenBeforeWiz = rectLog.length;
+  const wizNo = h.ctx.zuMascotDraw(ctx2d, 'wizard', 'idle', 0, {});
+  const lenAfterWizNo = rectLog.length;
+  const wizWith = h.ctx.zuMascotDraw(ctx2d, 'wizard', 'idle', 0, { crown: true });
+  assert.equal(wizWith, wizNo, '巫师帽无留白时不改 top');
+  assert.equal(rectLog.length - lenAfterWizNo, lenAfterWizNo - lenBeforeWiz, '巫师帽不盖额外王冠像素');
+
+  // 3) 高塔火花画布在 y < 0（第 3/4 层）时动态扩高，不裁掉火花
+  const stage = h.ctx.document.createElement('div');
+  const rec = { stage, actors: [], sparks: [{ x: 40, y: -34, vy: -1, hue: 40, life: 5 }], fx: null, fxCtx: null };
+  h.ctx.zuMascotStepChromaFx(rec, [], 320, 1000, false);
+  assert.ok(rec.fx, '挂载火花画布');
+  assert.ok(rec.fx.height > 72, 'y=-34 时动态扩高超过 72px');
+
+  // 4) 擦肩打招呼：清醒大伙伴迎面走近触发 bumpUntil；V2 手动睡眠态不触发
+  const mkActor = (kind, x, dir) => ({
+    kind, x, y: 0, w: 72, dir, walkSteps: 10, bumpUntil: 0, greetCdUntil: 0, happyUntil: 0,
+    el: { style: {} }, stackedOn: null, dragging: false, flying: false, asleep: false,
+  });
+  const a1 = mkActor('clawd', 40, 'right');
+  const a2 = mkActor('cat', 80, 'left');
+  h.ctx.zuMascotEnforceGroundAndMini([a1, a2], 320, 2000, false, rec);
+  assert.ok(a1.bumpUntil > 2000 && a2.bumpUntil > 2000, '清醒大伙伴迎面打招呼');
+  assert.equal(a1.dir, 'left');
+  assert.equal(a2.dir, 'right');
+  // 睡着（asleep:true）不触发打招呼
+  const s1 = mkActor('clawd', 40, 'right');
+  const s2 = mkActor('cat', 80, 'left');
+  s2.asleep = true;
+  h.ctx.zuMascotEnforceGroundAndMini([s1, s2], 320, 3000, false, rec);
+  assert.equal(s1.bumpUntil, 0, '对方睡着不打招呼');
+  assert.equal(s2.bumpUntil, 0, '睡着方不被打招呼转身');
+
+  // 5) 第三方精灵（模拟奶龙）与原生伙伴迎面走近：双向翻转 + 精灵触发 waving/jumping
+  const entered = [];
+  const sp = {
+    kind: 'sprite', x: 80, y: 0, w: 72, dir: 'left', walkSteps: 0, bumpUntil: 0, greetCdUntil: 0, happyUntil: 0,
+    entry: { kind: 'sprite', key: 'acp-nailong', sha256: 'a'.repeat(64) },
+    patrol: { dir: -1, until: 6000, nextAt: 0 },
+    adapter: { animator: { enter: (name) => entered.push(name) } },
+    el: { style: {} }, stackedOn: null, dragging: false, flying: false, asleep: false,
+  };
+  const n1 = mkActor('clawd', 40, 'right');
+  h.ctx.zuMascotEnforceGroundAndMini([n1, sp], 320, 4000, false, rec);
+  assert.equal(n1.dir, 'left', '原生伙伴转身');
+  assert.equal(sp.patrol.dir, 1, '第三方精灵巡逻方向翻转');
+  assert.ok(entered.length === 1 && (entered[0] === 'waving' || entered[0] === 'jumping'), '第三方精灵触发打招呼动作');
+
+  // 6) 背向走开（左向左、右向右）不触发互相回头
+  const b1 = mkActor('clawd', 40, 'left');
+  const b2 = mkActor('cat', 80, 'right');
+  h.ctx.zuMascotEnforceGroundAndMini([b1, b2], 320, 5000, false, rec);
+  assert.equal(b1.bumpUntil, 0, '背向走开不触发打招呼');
+  assert.equal(b2.bumpUntil, 0, '背向走开不触发打招呼');
+  assert.equal(b1.dir, 'left', '方向保持远离');
+  assert.equal(b2.dir, 'right', '方向保持远离');
+
+  // 7) 第三方精灵正在播放扩展动作（an.ext 真值）时不强切打断
+  const extEntered = [];
+  const spExt = {
+    kind: 'sprite', x: 80, y: 0, w: 72, dir: 'left', walkSteps: 0, bumpUntil: 0, greetCdUntil: 0, happyUntil: 0,
+    entry: { kind: 'sprite', key: 'local-glm-girl', sha256: 'b'.repeat(64) },
+    patrol: { dir: -1, until: 8000, nextAt: 0 },
+    adapter: { animator: { ext: { name: 'ext-think' }, enter: (name) => extEntered.push(name) } },
+    el: { style: {} }, stackedOn: null, dragging: false, flying: false, asleep: false,
+  };
+  const n2 = mkActor('clawd', 40, 'right');
+  h.ctx.zuMascotEnforceGroundAndMini([n2, spExt], 320, 6000, false, rec);
+  assert.equal(extEntered.length, 0, '扩展动作在播时不强行 enter 覆盖');
+});
+
 test('two-level ground includes plugin display:contents pills and gear button while ignoring sr-only', () => {
   const h = createHarness();
   const prevGcs = h.ctx.getComputedStyle;
@@ -1611,6 +1698,7 @@ test('two-level ground includes plugin display:contents pills and gear button wh
   let habSynced = 0;
   rec.habSyncGround = () => { habSynced++; };
   h.ctx.zuMascotAdjustStage(rec, 1000);
+  // targetLeft = 540 - 500 - 14 = 26（不含 1px sr-only），targetRight = 840 - 500 - 14 = 326（含 ⚙ 按钮）
   assert.equal(rec.targetLeft, 26);
   assert.equal(rec.targetRight, 326);
   assert.equal(actorLeft.y, 52, '左侧无遮挡宠物落到输入卡顶');
@@ -1618,6 +1706,7 @@ test('two-level ground includes plugin display:contents pills and gear button wh
   assert.equal(actorGear.y, 0, '⚙ 按钮上方宠物站在胶囊顶');
   assert.equal(actorRight.y, 52, '右侧无遮挡宠物落到输入卡顶');
   assert.equal(habSynced, 1, '首次对账即调用摆件落位');
+  // lift 未变时再对账仍调用 habSyncGround（自愈陈旧 habOff.y）
   h.ctx.zuMascotAdjustStage(rec, 2100);
   assert.equal(habSynced, 2, 'lift 不变也允许摆件自愈落位');
   h.ctx.getComputedStyle = prevGcs;

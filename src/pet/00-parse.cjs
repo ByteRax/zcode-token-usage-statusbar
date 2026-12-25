@@ -236,31 +236,37 @@ function parsePetJson(text) {
   function strValue() {
     pos++;   // opening quote
     let out = "";
+    let segStart = pos;
     for (;;) {
       if (pos >= text.length) fail();
-      const c = text[pos];
-      if (c === '"') { pos++; return out; }
-      if (c === "\\") {
+      const ch = text.charCodeAt(pos);
+      if (ch === 0x22) { // "
+        if (pos > segStart) out += text.slice(segStart, pos);
+        pos++;
+        return out;
+      }
+      if (ch === 0x5c) { // \
+        if (pos > segStart) out += text.slice(segStart, pos);
         pos++;
         if (pos >= text.length) fail();
         const e = text[pos];
-        if (e === '"' || e === "\\" || e === "/") { out += e; pos++; continue; }
-        if (e === "b") { out += "\b"; pos++; continue; }
-        if (e === "f") { out += "\f"; pos++; continue; }
-        if (e === "n") { out += "\n"; pos++; continue; }
-        if (e === "r") { out += "\r"; pos++; continue; }
-        if (e === "t") { out += "\t"; pos++; continue; }
+        if (e === '"' || e === "\\" || e === "/") { out += e; pos++; segStart = pos; continue; }
+        if (e === "b") { out += "\b"; pos++; segStart = pos; continue; }
+        if (e === "f") { out += "\f"; pos++; segStart = pos; continue; }
+        if (e === "n") { out += "\n"; pos++; segStart = pos; continue; }
+        if (e === "r") { out += "\r"; pos++; segStart = pos; continue; }
+        if (e === "t") { out += "\t"; pos++; segStart = pos; continue; }
         if (e === "u") {
           const hex = text.slice(pos + 1, pos + 5);
           if (!/^[0-9a-fA-F]{4}$/.test(hex)) fail();
           out += String.fromCharCode(parseInt(hex, 16));
           pos += 5;
+          segStart = pos;
           continue;
         }
         fail();
       }
-      if (text.charCodeAt(pos) < 0x20) fail();
-      out += c;
+      if (ch < 0x20) fail();
       pos++;
     }
   }
@@ -534,8 +540,6 @@ function parsePetInput(text) {
         if (!safePetId(m[1])) throw petErr("bad_id");
         return petParseAcpPlan(m[1], "main", false);
       }
-    } else if (u.hostname === "codex-pets.net" || u.hostname === "www.codex-pets.net") {
-      throw petErr("unsupported_provider", u.hostname);
     }
     throw petErr("unsupported_input");
   }

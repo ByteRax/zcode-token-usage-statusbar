@@ -70,7 +70,11 @@ function makeWorld(opts) {
       w.authoritative = next;
       done({ ok: true, doc: clone(next) });
     },
-    pc4State: () => { w.stateCalls++; return o.state || { protocol: 2, appSessionId: 's1', configRevision: w.authoritative.revision, roster: ['native:g', 'acp-demo1'], primaryKey: 'native:g' }; },
+    pc4State: (payload, done) => {
+      w.stateCalls++;
+      const res = o.state || { ok: true, protocol: 2, appSessionId: 's1', configRevision: w.authoritative.revision, roster: ['native:g', 'acp-demo1'], primaryKey: 'native:g' };
+      if (typeof done === 'function') done(res);
+    },
     pc4ChatModels: o.hasModels === false ? undefined : (done) => {
       w.modelsCalls++;
       done({ ok: true, models: clone(o.models || MODELS) });

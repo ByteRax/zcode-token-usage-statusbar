@@ -852,15 +852,16 @@ function createPetLibrary(deps) {
     st.removedKeys = removed;
     try {
       const f = petBuiltinStateFile();
+      const tmp = f + ".tmp." + process.pid + "." + Date.now();
       petFs.mkdirSync(petPath.dirname(f), { recursive: true });
-      petFs.writeFileSync(f + ".tmp", JSON.stringify(st, null, 2) + "\n", "utf8");
-      petStoreSyncFile(petFs, f + ".tmp");   // rename 前 fsync：掉电窗口防半截 state（尽力而为）
+      petFs.writeFileSync(tmp, JSON.stringify(st, null, 2) + "\n", "utf8");
+      petStoreSyncFile(petFs, tmp);   // rename 前 fsync：掉电窗口防半截 state（尽力而为）
       let done = false, last = null;   // Windows 上目标被瞬时占用：与 04-store 的有界重试同款
       for (let i = 0; i < 10 && !done; i++) {
-        try { petFs.renameSync(f + ".tmp", f); done = true; }
+        try { petFs.renameSync(tmp, f); done = true; }
         catch (eR) { last = eR; petStoreSleepSync(50 + i * 25); }
       }
-      if (!done) throw last || new Error("rename failed");
+      if (!done) { try { petFs.unlinkSync(tmp); } catch (eU) { } throw last || new Error("rename failed"); }
     } catch (e) { log("pet builtin state write failed:", (e && e.message) || e); }
   }
   function seedBuiltinPackage() {
@@ -1064,7 +1065,6 @@ function petLibRendererDecoder(wc, timeoutMs) {
       if (!wc || typeof wc.executeJavaScript !== "function" || (typeof wc.isDestroyed === "function" && wc.isDestroyed())) return Promise.reject(new Error("no renderer"));
       if (!Buffer.isBuffer(buf)) return Promise.reject(new Error("bad buffer"));
       const b64 = buf.toString("base64");
-      if (!/^[A-Za-z0-9+/=]*$/.test(b64)) return Promise.reject(new Error("bad b64"));
       const m = mime === "image/webp" ? "image/webp" : mime === "image/png" ? "image/png" : null;
       if (!m) return Promise.reject(new Error("bad mime"));
       const js = "(function(){var s=atob(" + JSON.stringify(b64) + ");var u=new Uint8Array(s.length);for(var i=0;i<s.length;i++)u[i]=s.charCodeAt(i);" +
@@ -1271,7 +1271,22 @@ function createPetLibraryDefault(opts) {
     /* 天气城市落盘（PC4 Beta D4）：候选坐标只有 env 服务持有，经 store 特权写通道进 V2 doc
      * （渲染端 patch 白名单不含 city，rendererView 永无坐标）。12 分片单例后置，分发期探测。 */
     if (typeof pc4WeatherService !== "undefined" && pc4WeatherService && typeof pc4WeatherService.setPersistCity === "function") {
-      pc4WeatherService.setPersistCity(function (cityOrNull) { return pc4StoreShared.setWeatherCity(cityOrNull); });
+      const storeRef = pc4StoreShared;
+      pc4WeatherService.setPersistCity(function (cityOrNull) {
+        if (!storeRef || pc4StoreShared !== storeRef) return Promise.resolve({ ok: false, error: "disposed" });
+        return storeRef.setWeatherCity(cityOrNull).then(function (out) {
+          if (pc4StoreShared === storeRef && out && out.ok === true && typeof broadcast === "function") {
+            try {
+              broadcast({
+                protocol: PC4_PROTOCOL,
+                kind: "pc4-evt",
+                event: { type: "config.changed", revision: out.revision, changedPaths: ["environment.weather.city"] },
+              });
+            } catch (eB) { }
+          }
+          return out;
+        });
+      });
     }
     return pc4Coord;
   };
@@ -1288,10 +1303,15 @@ function createPetLibraryDefault(opts) {
   };
   const pc4RawDispose = lib.disposeAll;
   lib.disposeAll = function () {
+    if (typeof pc4WeatherService !== "undefined" && pc4WeatherService) {
+      if (typeof pc4WeatherService.setPersistCity === "function") { try { pc4WeatherService.setPersistCity(null); } catch (e) { } }
+      if (typeof pc4WeatherService.dispose === "function") { try { pc4WeatherService.dispose(); } catch (e) { } }
+    }
     if (pc4Coord && typeof pc4Coord.dispose === "function") { try { pc4Coord.dispose(); } catch (e) { } }
     pc4Coord = null;
     if (pc4ChatService && typeof pc4ChatService.dispose === "function") { try { pc4ChatService.dispose(); } catch (e) { } }
     pc4ChatService = null;
+    pc4StoreShared = null;
     return pc4RawDispose();
   };
   /* 窗口销毁/主帧导航：pc4 聊天在途按窗取消（V1 extCancelByWc 链的 V2 对应面）。 */

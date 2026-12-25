@@ -187,6 +187,7 @@
         termSeen: newLru(C.lru.terminalDedup),
         animSeen: newLru(C.maxima.animationQueue),
         sleepPets: {}, roster: { keys: [], primaryKey: null, generation: null },
+        speakerCursor: 0,
         dream: { deadline: null, fired: false, awaiting: null }
       };
 
@@ -253,21 +254,47 @@
         }
         return keys;
       }
-      // 发言目标选择：primaryKey 优先、roster 顺序兜底；可要求清醒（awake）并排除手动睡眠者
-      //（睡宠只接受 dream/显式唤醒表现，绝不把醒宠气泡归到睡宠）。
+      // 发言目标选择：显式设置了 primaryKey 且在场则优先它（睡着/不可用自动兜底）；
+      // 未设 primaryKey（或不在场）时在所有在场清醒伙伴间 round-robin 轮流发言/做动作。
       function pickActor(awakeOnly, excludeManual) {
         var keys = petKeysAll();
-        var ordered = [];
+        if (!keys.length) return null;
         var pref = s.roster.primaryKey;
-        if (pref && keys.indexOf(pref) >= 0) ordered.push(pref);
-        for (var i = 0; i < keys.length; i++) if (keys[i] !== pref) ordered.push(keys[i]);
-        for (var j = 0; j < ordered.length; j++) {
-          var rec = s.sleepPets[ordered[j]];
-          if (excludeManual && isManualAsleep(rec)) continue;
-          if (awakeOnly && rec && rec.phase !== "awake") continue;
-          return ordered[j];
+        var hasPref = !!(pref && keys.indexOf(pref) >= 0);
+        if (hasPref) {
+          var ordered = [pref];
+          for (var i = 0; i < keys.length; i++) if (keys[i] !== pref) ordered.push(keys[i]);
+          for (var j = 0; j < ordered.length; j++) {
+            var rec = s.sleepPets[ordered[j]];
+            if (excludeManual && isManualAsleep(rec)) continue;
+            if (awakeOnly && rec && rec.phase !== "awake") continue;
+            return ordered[j];
+          }
+          return null;
+        }
+        var n = keys.length;
+        var start = ((s.speakerCursor || 0) % n + n) % n;
+        for (var step = 0; step < n; step++) {
+          var idx = (start + step) % n;
+          var key = keys[idx];
+          var rec2 = s.sleepPets[key];
+          if (excludeManual && isManualAsleep(rec2)) continue;
+          if (awakeOnly && rec2 && rec2.phase !== "awake") continue;
+          s.speakerCursor = (idx + 1) % n;
+          return key;
         }
         return null;
+      }
+      // 无副作用的可用演员存在性判定（供 idleEligible / snapshot 只读查询用，不推进 speakerCursor）
+      function hasActor(awakeOnly, excludeManual) {
+        var keys = petKeysAll();
+        for (var i = 0; i < keys.length; i++) {
+          var rec = s.sleepPets[keys[i]];
+          if (excludeManual && isManualAsleep(rec)) continue;
+          if (awakeOnly && rec && rec.phase !== "awake") continue;
+          return true;
+        }
+        return false;
       }
       function pickSleepActor() {
         var loop = [];
@@ -298,8 +325,8 @@
         for (var k in meta) if (Object.prototype.hasOwnProperty.call(meta, k)) m[k] = meta[k];
         return { effect: "speak-request", kind: kind, actorKey: actorKey || null, semanticId: semanticId || kind, meta: m };
       }
-      function issueLease(rid, kind, candidate, t) {
-        s.leases[rid] = { kind: kind, candidate: candidate || null, expiresAt: t + C.grantTtlMs, done: false };
+      function issueLease(rid, kind, candidate, t, actorKey) {
+        s.leases[rid] = { kind: kind, candidate: candidate || null, actorKey: actorKey || null, expiresAt: t + C.grantTtlMs, done: false };
         if (candidate) candidate.lease = rid;
       }
       function clearAwaiting(rid) {
@@ -413,8 +440,9 @@
         // 真实标签投影：off 档关掉整个工作气泡；status/animation/chatty/quiet 都投影且不受装饰冷却限制
         var mode = cv.companion.workMode;
         if (mode !== "off" && rec.phase !== prevPhase) {
-          fx.push({ effect: "status", actorKey: pickActor(false, true), phase: rec.phase });
-          if (mode === "animation") pushAnim(fx, pickActor(false, true), ZU_PC4_PHASE_ANIM[rec.phase], sid + ":" + rec.turnId + ":" + rec.phase);
+          var tActor = pickActor(false, true);
+          fx.push({ effect: "status", actorKey: tActor, phase: rec.phase });
+          if (mode === "animation") pushAnim(fx, tActor, ZU_PC4_PHASE_ANIM[rec.phase], sid + ":" + rec.turnId + ":" + rec.phase);
         }
         // 离开可判相位（waiting/终态间/空闲）即取消该任务的卡住 episode
         if (ZU_PC4_ACTIVE_PHASES.indexOf(rec.phase) < 0) {
@@ -505,7 +533,7 @@
         if (evt.isWholeGoal === true && (kind === "success" || kind === "error") && workChannelFree(t, cv)) {
           var req = speakReq("terminal", actor, "terminal:" + kind, { terminalKind: kind, sid: sid, turnId: turnId });
           fx.push(req);
-          issueLease(req.meta.requestId, "terminal", null, t);
+          issueLease(req.meta.requestId, "terminal", null, t, req.actorKey);
           s.work.awaiting = req.meta.requestId;
           s.work.nextAt = null;
         }
@@ -627,7 +655,7 @@
           return;
         }
         grantedQueue.push({ grantId: evt.grantId, kind: kind, requestId: rid });
-        var actor = (lease.candidate && lease.candidate.actorKey) || pickActor(kind === "dream", kind !== "dream") || null;
+        var actor = lease.actorKey || (lease.candidate && lease.candidate.actorKey) || pickActor(kind !== "dream", kind !== "dream") || null;
         if (kind === "dream") actor = pickSleepActor() || actor;
         var cand = lease.candidate;
         var semanticId = cand && cand.semanticId ? cand.semanticId : kind;
@@ -831,7 +859,7 @@
           var actor = pickSleepActor();
           var req = speakReq("dream", actor, "dream", {});
           fx.push(req);
-          issueLease(req.meta.requestId, "dream", null, t);
+          issueLease(req.meta.requestId, "dream", null, t, req.actorKey);
           s.dream.awaiting = req.meta.requestId;
           s.dream.deadline = null;
         }
@@ -861,7 +889,7 @@
             var req = speakReq(c.kind, pickActor(false, true), "care:" + c.kind,
               { attach: !!busyActive, attachTtlMs: C.careTtlMs.attach, sid: c.meta.sid || null, turnId: c.meta.turnId || null });
             fx.push(req);
-            issueLease(req.meta.requestId, c.kind, c, t);
+            issueLease(req.meta.requestId, c.kind, c, t, req.actorKey);
           } else if (c.kind === "meme") {
             if (dnd || inNightNow()) continue;   // R1-3：冻结夜窗
             if (cv.companion.memeMode !== "enabled") continue;     // config.changed 后关闭：候选到期即清
@@ -875,7 +903,7 @@
             var req2 = speakReq("meme", memeActor, "meme:" + c.meta.memeId,
               { memeId: c.meta.memeId, topicId: c.meta.topicId || null, attach: !!busy2 });
             fx.push(req2);
-            issueLease(req2.meta.requestId, "meme", c, t);
+            issueLease(req2.meta.requestId, "meme", c, t, req2.actorKey);
           }
         }
       }
@@ -893,7 +921,7 @@
         if (!autoGapOk(t) || !lockOk("work", t)) return;   // 等 gap/锁过（deadline 保留，延后不重采样）
         var req = speakReq("work", actor, "work:" + rec.phase, { phase: rec.phase, workMode: mode });
         fx.push(req);
-        issueLease(req.meta.requestId, "work", null, t);
+        issueLease(req.meta.requestId, "work", null, t, req.actorKey);
         s.work.awaiting = req.meta.requestId;
         s.work.nextAt = null;
       }
@@ -903,7 +931,7 @@
         if (s.presence.composing || s.presence.modal) return false;
         if (s.paused || isDndNow(cv) || inNightNow()) return false;   // R1-3：冻结夜窗（idle/greeting 不入夜）
         if (!zuPc4IdleWindow(cv.companion.idleMode, cv.companion.customMin)) return false;   // off 不排
-        if (!pickActor(true, true)) return false;   // 需要一只清醒且非手动睡眠的目标
+        if (!hasActor(true, true)) return false;   // 无副作用判定：需要一只清醒且非手动睡眠的目标
         return true;
       }
       function evalIdle(t, cv, fx) {
@@ -922,7 +950,7 @@
           var req = speakReq(kind, pickActor(true, true), kind === "greeting" ? "greeting" : "idle", { idleMode: cv.companion.idleMode });
           fx.push(req);
           if (kind === "greeting") s.bootGreetPending = false;      // 同 engine 生命周期一次
-          issueLease(req.meta.requestId, kind, null, t);
+          issueLease(req.meta.requestId, kind, null, t, req.actorKey);
           s.idle.awaiting = req.meta.requestId;
           s.idle.deadline = null;
         }

@@ -193,6 +193,7 @@ var zuPetChat = (function () {
   function autoGrow() {
     var i = st.els && st.els.input;
     if (!i) return;
+    i.style.height = "auto";   // 先还原以允许删字/发送后缩回
     var sh = typeof i.scrollHeight === "number" ? i.scrollHeight : 0;
     i.style.height = sh > 0 ? Math.min(sh, 140) + "px" : "";
   }
@@ -295,10 +296,12 @@ var zuPetChat = (function () {
     }
     if (st.sending) return done && done({ ok: false, error: "busy" });
     st.sending = true;
+    var sendSeq = st.openSeq || 0;
     st.optimistic = appendMsg("user", text);
     setStatus(t("正在回答…", "Thinking…"));
     updateButtons();
     client().request("pet-lib-pc4-chat-send", built.payload, function (res) {
+      if (sendSeq !== (st.openSeq || 0)) { done && done({ ok: false, error: "cancelled" }); return; }   // 切宠/关窗后丢弃迟到回包，防串台
       st.sending = false;
       updateButtons();
       if (res && res.ok === true) {
@@ -329,7 +332,9 @@ var zuPetChat = (function () {
   function loadHistory(petKey, done) {
     var c = client();
     if (!c) return done && done({ ok: false, error: "unavailable" });
+    var reqSeq = st.openSeq || 0;
     c.request("pet-lib-pc4-chat-history", { petKey: petKey }, function (res) {
+      if (reqSeq !== (st.openSeq || 0)) { done && done({ ok: false, error: "cancelled" }); return; }   // 切宠/关窗后丢弃旧历史回包，防串台
       if (res && res.ok === true) {
         st.history = Array.isArray(res.messages) ? res.messages : [];
         st.lastBudget = res.budget && typeof res.budget === "object" ? res.budget : st.lastBudget;
@@ -565,11 +570,14 @@ var zuPetChat = (function () {
     }
     if (c2 && typeof c2.subscribe === "function") {
       st.unsubCfg = c2.subscribe(function (m) {
-        if (!(m && m.kind === "pc4-config")) return;   // 只认 V2 配置推送；视图以 pc4View 缓存为准
+        var isCfg = m && (m.kind === "pc4-config" || (m.kind === "pc4-evt" && m.event && m.event.type === "config.changed"));
+        if (!isCfg) return;   // 只认 V2 配置推送（含 pc4-evt config.changed）
         try { st.cfg = (typeof c2.pc4View === "function") ? (c2.pc4View() || st.cfg) : st.cfg; } catch (e) { }
         if (st.els) st.els.modelEl.textContent = modelLine();
       });
     }
+    st.openSeq = (st.openSeq || 0) + 1;
+    st.sending = false;
     ensureStyle();
     st.petKey = petKey;
     try { st.lastFocus = document.activeElement; } catch (e) { st.lastFocus = null; }
@@ -587,6 +595,8 @@ var zuPetChat = (function () {
   }
 
   function close() {
+    st.openSeq = (st.openSeq || 0) + 1;
+    st.sending = false;
     watchResize(false);
     cancel();
     closeMenu();

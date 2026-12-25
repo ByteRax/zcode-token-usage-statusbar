@@ -557,6 +557,30 @@
         }
       }
     }
+    // 趣味彩蛋：≥3 层高塔的塔顶伙伴头戴像素小王冠（金底＋红宝石，仅头顶留白充足时绘制，避免盖住巫师帽尖）
+    if (opts && opts.crown && top >= 0) {
+      var cw = 7 * px, ch = 4 * px;
+      if (top >= ch + px) {
+        var cx = Math.round(((isMini ? 20 : 36) - cw / 2) / px) * px;
+        var cy = top - ch - px;
+        var crownRows = ["G..G..G", "GG.G.GG", "GGRGRGG", "BBBBBBB"];
+        var crownCols = {
+          G: zuMascotHslRgb(44, 91, 62),
+          R: zuMascotHslRgb(352, 98, 67),
+          B: zuMascotHslRgb(38, 80, 40)
+        };
+        for (var cry = 0; cry < crownRows.length; cry++) {
+          var cr = crownRows[cry];
+          for (var crx = 0; crx < cr.length; crx++) {
+            var cc = crownCols[cr[crx]];
+            if (!cc) continue;
+            if (cc !== lf) { ctx.fillStyle = cc; lf = cc; }
+            ctx.fillRect(cx + crx * px, cy + cry * px, px, px);
+          }
+        }
+        top = cy;
+      }
+    }
     return top;
   }
 
@@ -1020,6 +1044,10 @@
       var a = byDepth[i];
       var d = zuMascotStackDepth(a);
       if (d > maxDepth) maxDepth = d;
+      if (d >= 4 && !a.dragging && !a.flying && rec && !a._tower4Noted) {
+        a._tower4Noted = true;
+        zuMascotFunCheck(rec, a, "tower_4", Date.now());
+      }
       if (a.dragging || a.flying) {
         a.el.style.zIndex = "30";
         continue;
@@ -1360,7 +1388,7 @@
     var isSprite = zuMascotIsSpriteEntry(actor.entry);
     var el = actor.el, stage = actor.stage;
     if (!actor.dragMoved) {
-      if (!cancelled && !isSprite) {
+      if (!cancelled) {
         el.style.transition = "";
         actor.clicks = actor.clicks.filter(function (t) { return now - t <= 450; });
         actor.clicks.push(now);
@@ -1369,10 +1397,38 @@
           actor.pokeStreak = 0;
           actor.tickleUntil = now + 1280;
           actor.happyUntil = now + 1600;
-          actor.sym = "heart";
-          if (actor.kind === "cat") actor.chromaUntil = now + 12000;
-          if (actor.kind === "glm") actor.glmCodeUntil = now + 12000;
-        } else {
+          if (isSprite) {
+            zuMascotSpriteCheer(actor, "jumping", now);
+          } else {
+            actor.sym = "heart";
+            if (actor.kind === "cat") actor.chromaUntil = now + 12000;
+            if (actor.kind === "glm") actor.glmCodeUntil = now + 12000;
+          }
+          // 趣味彩蛋：逗笑一只时，旁边 96px 内（同高度带 ≤72px）清醒且空闲的同台伙伴会被感染一起起哄开心
+          if (rec && Array.isArray(rec.actors)) {
+            for (var pi = 0; pi < rec.actors.length; pi++) {
+              var pr = rec.actors[pi];
+              if (!pr || pr === actor || pr.dragging || pr.flying || pr.asleep || zuMascotPhysManualAsleep(pr)) continue;
+              if (Math.abs((pr.x || 0) - (actor.x || 0)) > 96) continue;
+              if (Math.abs((pr.y || 0) - (actor.y || 0)) > 72) continue;
+              if (zuMascotIsSpriteEntry(pr.entry)) {
+                var pAn = pr.adapter && pr.adapter.animator;
+                if (pAn && pAn.base === "idle" && !pAn.ext) {
+                  pr.happyUntil = Math.max(pr.happyUntil || 0, now + 1000);
+                  pr.bumpUntil = Math.max(pr.bumpUntil || 0, now + 700);
+                  zuMascotSpriteCheer(pr, "waving", now);
+                }
+              } else if (!rec.taskPose && now >= (pr.angryUntil || 0)) {
+                pr.happyUntil = Math.max(pr.happyUntil || 0, now + 1000);
+                pr.bumpUntil = Math.max(pr.bumpUntil || 0, now + 700);
+                pr.sym = "heart";
+              }
+            }
+          }
+          zuMascotShakeTower(rec, actor, now);
+          zuMascotFunCheck(rec, actor, "tickle", now);
+          zuMascotFunCheck(rec, actor, "late_night", now);
+        } else if (!isSprite) {
           actor.pokeStreak = (now - (actor.lastPokeAt || 0) < 3000) ? (actor.pokeStreak + 1) : 1;
           actor.lastPokeAt = now;
           if (actor.pokeStreak >= 6) {
@@ -1386,7 +1442,14 @@
             actor.pokeUntil = now + 800;
             actor.happyUntil = now + 1400;
             actor.sym = "heart";
+            zuMascotShakeTower(rec, actor, now);
+            zuMascotFunCheck(rec, actor, "late_night", now);
           }
+        } else {
+          // 第三方精灵单点轻拍：短挥手互动 + 夜间成就检测
+          zuMascotSpriteCheer(actor, "waving", now);
+          zuMascotShakeTower(rec, actor, now);
+          zuMascotFunCheck(rec, actor, "late_night", now);
         }
       }
       if (actor.grabbedThinkingMove) el.style.transform = "translate3d(" + actor.x + "px," + actor.y + "px,0)";
@@ -1744,7 +1807,7 @@
         try { an.enter("idle", now); } catch (eP1) { }
         return;
       }
-      var pw = Math.max(60, (rec.stage ? rec.stage.clientWidth : 320) - 36);
+      var pw = Math.max(60, zuMascotStageW(rec) - 36);
       if (an.name === "idle") { try { an.enter(pd.dir > 0 ? "running-right" : "running-left", now); } catch (eP2) { } }
       actor.x += pd.dir * 0.8;
       if (actor.x < 0) {
@@ -1784,7 +1847,7 @@
     }
     var fr = null;
     try { fr = actor.adapter.frameAt(now); } catch (e3) { }
-    var key = fr ? (fr.row + ":" + fr.col) : "";
+    var key = fr ? ((fr.ext ? "e:" : "b:") + fr.row + ":" + fr.col) : "";
     // 帧或位置变化才重绘（合同 §10.3）：position 变化由 transform 承担，这里只看帧与脏标记
     if (actor.spriteDirty || key !== actor.lastDrawKey) {
       actor.ctx.clearRect(0, 0, actor.cv.width, actor.cv.height);
@@ -3037,6 +3100,7 @@
     if (zuMascotEnvFx && zuMascotEnvFxHost === rec.stage) zuMascotEnvFxDispose();   // X09：innerHTML 重铺会带走本舞台的环境层画布；只清本舞台拥有的层（P1 复用 owner：不殃及挂在他舞台的层，下一拍 EnvFxSync reattach 补挂）
     if (rec.habitatCleanup) { rec.habitatCleanup(); rec.habitatCleanup = null; }   // v743：重铺前清摆件弹簧态（重建走下方 CreateHabitatEl）
     rec.habWrap = rec.habitat = rec.habitatCtx = null;
+    rec.fx = null; rec.fxCtx = null; rec.sparks = [];   // 重铺前清离屏火花画布引用，防游离画布空转清屏
     rec.stage.innerHTML = "";
     // placement:"free" 时全部启用键迁往窗口级舞台，composer 舞台保持空壳（切回即恢复，§9.5）
     var list = rec.isFree ? [] : (zuMascotPlacement() === "free" ? [] : zuMascotActiveList());
@@ -3134,10 +3198,13 @@
   function zuMascotLiftPlace(rec, hr, raise) {
     var st = rec.stage.style, host = rec.host;
     rec.liftRaise = raise;
-    var bl = host.clientLeft || 0, bt = host.clientTop || 0, br = host.clientRight || 0;
+    var bl = host.clientLeft || 0, bt = host.clientTop || 0;
     var left = (hr.left + bl + ZU_MASCOT_STAGE_INSET) + "px";
     var top = (hr.top + bt - raise - ZU_MASCOT_STAGE_H) + "px";
-    var width = Math.max(0, hr.width - bl - br - ZU_MASCOT_STAGE_INSET * 2) + "px";
+    var innerW = (typeof host.clientWidth === "number" && host.clientWidth > 0 && Math.abs((hr.width - bl) - host.clientWidth) <= 8)
+      ? host.clientWidth
+      : (hr.width - bl);
+    var width = Math.max(0, innerW - ZU_MASCOT_STAGE_INSET * 2) + "px";
     if (st.left !== left) st.left = left;
     if (st.top !== top) st.top = top;
     if (st.width !== width) st.width = width;
@@ -3446,6 +3513,7 @@
     try {
       el = document.createElement("div");
       el.className = "zu-pc4-bubble";
+      el.setAttribute("role", "status");
       el.style.cssText = ZU_MASCOT_FACT_CSS;
       var flavor = document.createElement("div");
       flavor.className = "zu-pc4-bubble-flavor";
@@ -3481,6 +3549,9 @@
       if (gone) {
         if (f && f.el && f.el.parentNode) { try { f.el.parentNode.removeChild(f.el); } catch (e2) { } }
         delete zuMascotFact[keys[i]];
+      } else {
+        var fa = zuMascotPc4StageAnchorOf(keys[i]);
+        if (fa && fa.stage === f.stage) zuMascotFactPlace(fa, f.el);
       }
     }
   }
@@ -4010,6 +4081,14 @@
             oa.vx = outB[ri].movable ? outB[ri].vx * 16.6 / 1000 : 0;
             oa.vy = outB[ri].movable ? outB[ri].vy * 16.6 / 1000 : 0;
             if (Math.abs(oa.vx) + Math.abs(oa.vy) < 0.05) { oa.vx = 0; oa.vy = 0; }   // 低于 3px/s 归零防常转
+            if (!oa.flying && !oa.stackedOn && oa.movable !== false && !(rec && rec.isFree)) {
+              oa.x = Math.max(0, Math.min(Math.max(0, maxStage - oa.w), oa.x));
+              oa.y = zuMascotGroundY(rec, oa);
+              oa.vy = 0;
+              if (oa.el && oa.el.style) {
+                oa.el.style.transform = "translate3d(" + Math.round(oa.x) + "px," + oa.y + "px,0)";
+              }
+            }
             if (oa.movable !== false && (oa.vx || oa.vy)) {
               oa.physBusyUntil = now + 600;
               keep = true;
@@ -4024,6 +4103,7 @@
             }
             if (fbA && fbA.asleep !== true && !zuMascotPhysManualAsleep(fbA)) {
               zuMascotSquashStart(fbA, imp.speed, preset, now);
+              keep = true;
             }
           }
         }
@@ -4116,7 +4196,48 @@
     zuMascotPhysRaf = requestAnimationFrame(zuMascotPhysTick);
   }
 
-  function zuMascotEnforceGroundAndMini(actors, stageW, now, reduced) {
+  // 第三方精灵趣味动作桥：兼容原生/精灵双路径（睡着/拖拽/缺方法自动 no-op，绝不抛错）
+  function zuMascotSpriteCheer(actor, animName, now) {
+    if (!actor || !actor.entry || !zuMascotIsSpriteEntry(actor.entry)) return false;
+    if (actor.dragging || actor.flying || actor.asleep || zuMascotPhysManualAsleep(actor)) return false;
+    var an = actor.adapter && actor.adapter.animator;
+    if (!an || typeof an.enter !== "function" || an.ext) return false;   // 不强清正在播放的扩展动作
+    var target = (typeof ZU_PET_ROWS === "object" && ZU_PET_ROWS && ZU_PET_ROWS[animName]) ? animName : "waving";
+    if (typeof ZU_PET_ROWS === "object" && ZU_PET_ROWS && !ZU_PET_ROWS[target]) return false;
+    try {
+      if (actor.patrol && actor.patrol.until) {
+        actor.patrol.until = 0;
+        actor.patrol.nextAt = Math.max(actor.patrol.nextAt || 0, now + 2400);
+      }
+      an.enter(target, now, true);
+      return true;
+    } catch (eC) { return false; }
+  }
+  function zuMascotActorDir(a) {
+    if (a && a.entry && zuMascotIsSpriteEntry(a.entry)) {
+      if (a.patrol && a.patrol.dir) return a.patrol.dir > 0 ? "right" : "left";
+      return a.dir || "right";
+    }
+    return (a && a.dir) || "right";
+  }
+  function zuMascotActorFlipDir(a) {
+    if (!a) return;
+    if (a.entry && zuMascotIsSpriteEntry(a.entry)) {
+      if (a.patrol) a.patrol.dir = a.patrol.dir > 0 ? -1 : 1;
+      a.dir = zuMascotActorDir(a);
+    } else {
+      a.dir = a.dir === "right" ? "left" : "right";
+    }
+  }
+  function zuMascotActorWalking(a, now) {
+    if (!a) return false;
+    if (a.entry && zuMascotIsSpriteEntry(a.entry)) {
+      return !!(a.patrol && a.patrol.until && a.patrol.until > now);
+    }
+    return (a.walkSteps || 0) > 0;
+  }
+
+  function zuMascotEnforceGroundAndMini(actors, stageW, now, reduced, rec) {
     var maxStage = Math.max(60, (stageW || 320) - 36);
     var groundMains = [], freeMinis = [], i, j;
     for (i = 0; i < actors.length; i++) {
@@ -4132,6 +4253,37 @@
     }
     groundMains.sort(function (u, v) { return u.x - v.x; });
     var minGap = groundMains.length > 1 ? Math.min(48, Math.max(26, Math.floor((maxStage - 40) / groundMains.length))) : 48;
+    // 趣味互动：大伙伴迎面走近（兼容原生＋第三方精灵，防重叠推开前用中心距判定，清醒才打招呼）
+    var greetDist = Math.max(48, minGap + 14);
+    if (groundMains.length > 1) {
+      for (i = 0; i < groundMains.length; i++) {
+        var ga = groundMains[i];
+        if (!ga || ga.asleep || zuMascotPhysManualAsleep(ga) || !zuMascotActorWalking(ga, now)) continue;
+        var gaDir = zuMascotActorDir(ga);
+        for (j = i + 1; j < groundMains.length; j++) {
+          var gb = groundMains[j];
+          if (!gb || gb.asleep || zuMascotPhysManualAsleep(gb) || !zuMascotActorWalking(gb, now)) continue;
+          var gbDir = zuMascotActorDir(gb);
+          var centerGap = Math.abs((gb.x + gb.w / 2) - (ga.x + ga.w / 2));
+          if (centerGap < greetDist && gaDir === "right" && gbDir === "left" && now > (ga.bumpUntil || 0) && now > (gb.bumpUntil || 0) && now > (ga.greetCdUntil || 0) && now > (gb.greetCdUntil || 0)) {
+            zuMascotActorFlipDir(ga);
+            zuMascotActorFlipDir(gb);
+            ga.bumpUntil = now + 650;
+            gb.bumpUntil = now + 650;
+            ga.greetCdUntil = now + 4500;
+            gb.greetCdUntil = now + 4500;
+            var greetJoy = ((zuMascotTickIdx + i + j) % 3 === 0);
+            if (greetJoy) {
+              ga.happyUntil = Math.max(ga.happyUntil || 0, now + 900);
+              gb.happyUntil = Math.max(gb.happyUntil || 0, now + 900);
+            }
+            if (ga.entry && zuMascotIsSpriteEntry(ga.entry)) zuMascotSpriteCheer(ga, greetJoy ? "jumping" : "waving", now);
+            if (gb.entry && zuMascotIsSpriteEntry(gb.entry)) zuMascotSpriteCheer(gb, greetJoy ? "jumping" : "waving", now);
+            zuMascotFunCheck(rec || null, ga, "greet", now);
+          }
+        }
+      }
+    }
     for (i = 1; i < groundMains.length; i++) {
       var left = groundMains[i - 1], right = groundMains[i];
       var gap = (right.x + right.w / 2) - (left.x + left.w / 2);
@@ -4177,6 +4329,14 @@
     if (actor.kind === "glm" && now < actor.glmCodeUntil) opts.glmCode = true;
     if (actor.kind === "cat" && (maxTowerDepth >= 3 || now < actor.chromaUntil)) {
       opts.chroma = true;
+    }
+    // 趣味彩蛋：≥3 层高塔塔顶佩戴小王冠（未被拖拽/飞行、头上无其他未拖拽伙伴）
+    if (!actor.dragging && !actor.flying && zuMascotStackDepth(actor) >= 3 && rec && Array.isArray(rec.actors)) {
+      var hasRider = false;
+      for (var ri = 0; ri < rec.actors.length; ri++) {
+        if (rec.actors[ri] && rec.actors[ri].stackedOn === actor && !rec.actors[ri].dragging) { hasRider = true; break; }
+      }
+      if (!hasRider) opts.crown = true;
     }
     /* Pet 3.0 姿态级联（PC4）：手动睡眠夹在拖拽/飞行之下、peek 之上；睡姿三套三段走
      * zuPetAnim.sleepPose（缺门面回落 sleeping/waking）；睡眠门在读数层，不写 actor 状态。
@@ -4259,7 +4419,7 @@
     } else if (actor.walkSteps > 0 && !actor.stackedOn && !reduced && !actor.placement) {
       pose = "walk";
       opts.dir = actor.dir;
-      var maxX = Math.max(40, (actor.stage.clientWidth || 240) - actor.w - 36);
+      var maxX = Math.max(40, zuMascotStageW(rec) - actor.w - 36);
       var step = actor.speed || 2;
       var nextX = Math.max(0, Math.min(maxX, actor.x + (actor.dir === "right" ? step : -step)));
       if (zuMascotStartFloorJump(rec, actor, nextX, maxX, now)) {
@@ -4316,7 +4476,7 @@
               zuMascotArmPhys();
             }
           } else if (!actor.placement && ((isMini && roll <= 4) || (!isMini && roll <= 1))) {
-            if ((actor.stage.clientWidth || 320) > 120) {
+            if (zuMascotStageW(rec) > 120) {
               actor.walkSteps = isMini ? (26 + Math.floor(Math.random() * 30)) : (14 + Math.floor(Math.random() * 18));
               actor.dir = isMini ? (Math.random() < 0.5 ? "right" : "left") : (actor.x > 120 ? "left" : "right");
             }
@@ -4329,45 +4489,217 @@
       }
     }
 
-    actor.ctx.clearRect(0, 0, actor.cv.width, actor.cv.height);
-    actor.drawnTop = zuMascotDraw(actor.ctx, actor.kind, pose, reduced && pose === workPose ? 0 : zuMascotTickIdx + actor.idx, opts);
+    var drawTick = reduced && pose === workPose ? 0 : zuMascotTickIdx + actor.idx;
+    var isChromaDraw = actor.kind === "cat" && (pose === "chroma" || (opts && opts.chroma));
+    var isMiniKind = zuMascotIsMiniKind(actor.kind);
+    var isFelineKind = actor.kind === "cat" || actor.kind === "glm" || actor.kind === "dragon" || actor.kind === "whale";
+    var drawTickSig;
+    if (isChromaDraw) drawTickSig = "c" + drawTick;
+    else if (pose === "sleep" || pose === "sleeping" || pose.indexOf("sleepCrouch") === 0 || pose.indexOf("sleepProne") === 0) drawTickSig = "s" + (Math.floor(drawTick / 5) % 2);
+    else if (pose === "idle" && !isMiniKind && !isFelineKind) drawTickSig = "i0";
+    else if (pose === "scared" || pose === "leap") drawTickSig = "x0";
+    else drawTickSig = "t" + (drawTick % 24);   // lcm(2,3,4,6,8)=24，兼容迷你蟹 8 拍走路循环不跳帧
+    var drawKey = actor.kind + "|" + pose + "|" + drawTickSig + "|" + (opts.blink ? 1 : 0) + (opts.glance || 0) + (opts.breath ? 1 : 0) + (opts.dir || "") + (opts.sym || "") + (opts.chroma ? 1 : 0) + (opts.glmCode ? 1 : 0) + (opts.crown ? 1 : 0) + (opts.miniMood || "");
+    if (actor.lastNativeDrawKey !== drawKey || actor.drawnTop == null) {
+      actor.ctx.clearRect(0, 0, actor.cv.width, actor.cv.height);
+      actor.drawnTop = zuMascotDraw(actor.ctx, actor.kind, pose, drawTick, opts);
+      actor.lastNativeDrawKey = drawKey;
+    }
+  }
+
+  // 趣味彩蛋：轻戳/逗笑塔底或塔中时，整座塔自下而上依次真 Q 弹晃动＋挥手（零新增定时器）
+  function zuMascotShakeTower(rec, base, now) {
+    if (!rec || !Array.isArray(rec.actors) || !base) return;
+    var depthBase = zuMascotStackDepth(base);
+    var cfgS = zuMascotPhysCfg();
+    var presetS = zuPetPhysPreset(cfgS.preset);
+    var anySquash = false;
+    for (var i = 0; i < rec.actors.length; i++) {
+      var a = rec.actors[i];
+      if (!a || a === base || a.dragging || a.flying) continue;
+      if (!zuMascotIsDescendant(a, base)) continue;
+      var delta = Math.max(1, zuMascotStackDepth(a) - depthBase);
+      var dur = Math.min(900, 320 + delta * 110);
+      a.bumpUntil = Math.max(a.bumpUntil || 0, now + dur);   // 保留挥手可见（不被静态 squash 帧盖掉）
+      if (zuMascotPhysOn(rec) && typeof zuMascotSquashStart === "function") {
+        zuMascotSquashStart(a, Math.min(480, 200 + delta * 55), presetS, now);
+        anySquash = true;
+      }
+    }
+    if (anySquash) zuMascotArmPhys();
+  }
+
+  // 纯本地陪伴成就（zusage3.petFun；零 IPC、零定时器、全 try/catch 容错）
+  var zuMascotFunMem = null;
+  function zuMascotFunDayKey(now) {
+    var d = new Date(now);
+    var m = d.getMonth() + 1, day = d.getDate();
+    return d.getFullYear() + "-" + (m < 10 ? "0" : "") + m + "-" + (day < 10 ? "0" : "") + day;
+  }
+  function zuMascotFunLoad(now) {
+    var day = zuMascotFunDayKey(now);
+    var st = null;
+    try {
+      if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.getItem === "function") {
+        var raw = localStorage.getItem("zusage3.petFun");
+        if (raw) st = JSON.parse(raw);
+      }
+    } catch (e) { st = null; }
+    if (!st || typeof st !== "object") st = zuMascotFunMem || { date: day, tickle: 0, greet: 0, done: {} };
+    if (!st.done || typeof st.done !== "object") st.done = {};
+    if (st.date !== day) { st.date = day; st.tickle = 0; }
+    if (typeof st.tickle !== "number" || !isFinite(st.tickle)) st.tickle = 0;
+    if (typeof st.greet !== "number" || !isFinite(st.greet)) st.greet = 0;
+    zuMascotFunMem = st;
+    return st;
+  }
+  function zuMascotFunSave(st) {
+    zuMascotFunMem = st;
+    try {
+      if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.setItem === "function") {
+        localStorage.setItem("zusage3.petFun", JSON.stringify(st));
+      }
+    } catch (e) { }
+  }
+  function zuMascotFunBurst(rec, actor) {
+    if (!rec || !actor) return;
+    if (!rec.sparks) rec.sparks = [];
+    for (var i = 0; i < 10 && rec.sparks.length < 40; i++) {
+      rec.sparks.push({
+        x: (actor.x || 0) + Math.round((actor.w || 56) / 2) + Math.round((Math.random() - 0.5) * 34),
+        y: 36 + (actor.y || 0) + Math.round((Math.random() - 0.5) * 18),
+        vy: -0.9 - Math.random() * 1.1,
+        hue: (i * 36 + Math.floor(Math.random() * 25)) % 360,
+        life: 8
+      });
+    }
+    rec.fxClean = false;
+  }
+  function zuMascotFunCheck(rec, actor, kind, now) {
+    if (!actor || typeof now !== "number") return;
+    var st = zuMascotFunLoad(now);
+    var unlocked = null;
+    if (kind === "tickle") {
+      st.tickle++;
+      if (st.tickle >= 10 && !st.done.tickle_10) {
+        st.done.tickle_10 = 1;
+        unlocked = { zh: "成就：开心搭档！今天逗笑伙伴 10 次啦～", en: "Badge: Joy Buddy! Made pets laugh 10 times today!" };
+      }
+    } else if (kind === "tower_4") {
+      if (!st.done.tower_4) {
+        st.done.tower_4 = 1;
+        unlocked = { zh: "成就：杂技大师！首次叠出 4 层高塔！", en: "Badge: Acrobat! Built a 4-tier pet tower!" };
+      }
+    } else if (kind === "greet") {
+      st.greet++;
+      if (st.greet >= 10 && !st.done.greet_10) {
+        st.done.greet_10 = 1;
+        unlocked = { zh: "成就：社牛小分队！伙伴互打招呼 10 次！", en: "Badge: Social Squad! 10 friendly greetings!" };
+      }
+    } else if (kind === "late_night") {
+      var hr = new Date(now).getHours();
+      if ((hr >= 23 || hr < 6) && !st.done.late_night) {
+        st.done.late_night = 1;
+        unlocked = { zh: "成就：夜猫子战友！这么晚还陪着你。", en: "Badge: Night Owl! Still keeping you company." };
+      }
+    }
+    zuMascotFunSave(st);
+    if (!unlocked) return;
+    if (rec) zuMascotFunBurst(rec, actor);
+    try {
+      var pk = typeof zuMascotActorPetKey === "function" ? zuMascotActorPetKey(actor) : "";
+      if (pk && typeof zuMascotPc4FactSay === "function") {
+        var isEn = typeof curLang !== "undefined" && curLang === "en";
+        zuMascotPc4FactSay(pk, isEn ? unlocked.en : unlocked.zh, 5500);
+      }
+    } catch (e) { }
   }
 
   function zuMascotStepChromaFx(rec, actors, sw, now, reduced) {
     if (!rec || !rec.stage) return;
     if (reduced) { if (rec.sparks) rec.sparks = []; return; }
     if (!rec.sparks) rec.sparks = [];
+    var baseHues = { clawd: 18, glm: 235, dragon: 200, whale: 210, cowboy: 42, minicrab: 32 };
     for (var i = 0; i < actors.length; i++) {
       var a = actors[i];
-      if (a && a.kind === "cat" && (a.dragging || a.flying || a.walkSteps > 0 || now < a.happyUntil || now < a.chromaUntil)) {
-        if (now < a.chromaUntil || zuMascotStackDepth(a) >= 3) {
-          if (rec.sparks.length < 36) {
-            rec.sparks.push({
-              x: a.x + 28 + Math.round((Math.random() - 0.5) * 26),
-              y: 44 + a.y + Math.round((Math.random() - 0.5) * 14),
-              vy: -0.6 - Math.random() * 0.8,
-              hue: (zuMascotTickIdx * 24 + i * 60 + Math.floor(Math.random() * 90)) % 360,
-              life: 6
-            });
-          }
+      if (!a) continue;
+      var catGlow = a.kind === "cat" && (a.dragging || a.flying || a.walkSteps > 0 || now < a.happyUntil || now < a.chromaUntil) && (now < a.chromaUntil || zuMascotStackDepth(a) >= 3);
+      var allSpark = (now < (a.tickleUntil || 0)) || (zuMascotStackDepth(a) >= 3 && (a.dragging || a.flying || now < (a.happyUntil || 0)));
+      if ((catGlow || allSpark) && rec.sparks.length < 36) {
+        var hue = a.kind === "cat"
+          ? ((zuMascotTickIdx * 24 + i * 60 + Math.floor(Math.random() * 90)) % 360)
+          : (((baseHues[a.kind] != null ? baseHues[a.kind] : (i * 65 + 160)) + Math.floor((Math.random() - 0.5) * 32) + 360) % 360);
+        rec.sparks.push({
+          x: a.x + Math.round((a.w || 56) / 2) + Math.round((Math.random() - 0.5) * 26),
+          y: 44 + a.y + Math.round((Math.random() - 0.5) * 14),
+          vy: -0.6 - Math.random() * 0.8,
+          hue: hue,
+          life: 6
+        });
+      }
+    }
+    if (!rec.sparks.length && (!rec.fx || rec.fxClean)) return;
+    var isFreeStage = !!rec.isFree;
+    var minY = 0, maxY = 56, minX = 0, maxX = Math.max(240, sw || 320);
+    if (rec.sparks.length) {
+      if (isFreeStage) {
+        minX = rec.sparks[0].x; maxX = minX;
+        minY = rec.sparks[0].y; maxY = minY;
+        for (var bi = 1; bi < rec.sparks.length; bi++) {
+          var sb = rec.sparks[bi];
+          if (sb.x < minX) minX = sb.x;
+          if (sb.x > maxX) maxX = sb.x;
+          if (sb.y < minY) minY = sb.y;
+          if (sb.y > maxY) maxY = sb.y;
+        }
+        minX = Math.floor(minX - 8); maxX = Math.ceil(maxX + 12);
+        minY = Math.floor(minY - 12); maxY = Math.ceil(maxY + 8);
+      } else {
+        for (var bi2 = 0; bi2 < rec.sparks.length; bi2++) {
+          if (rec.sparks[bi2].y < minY) minY = rec.sparks[bi2].y;
         }
       }
     }
-    if (!rec.sparks.length && !rec.fx) return;
+    var fxW = isFreeStage ? Math.max(64, Math.ceil((maxX - minX) / 64) * 64) : Math.max(240, sw || 320);
+    var fxH = isFreeStage ? Math.max(64, Math.ceil((maxY - minY) / 64) * 64) : Math.min(400, 72 + Math.max(0, Math.ceil(-minY + 12)));
+    var offX = isFreeStage ? -minX : 0;
+    var offY = isFreeStage ? -minY : (fxH - 72);
     if (!rec.fx) {
       var fx = document.createElement("canvas");
       fx.className = "zu-mascot-fx";
-      fx.width = Math.max(240, sw || 320);
-      fx.height = 72;
+      fx.width = fxW;
+      fx.height = fxH;
       rec.stage.appendChild(fx);
       rec.fx = fx;
       rec.fxCtx = fx.getContext ? fx.getContext("2d") : null;
-    } else if (rec.fx.width !== Math.max(240, sw || 320)) {
-      rec.fx.width = Math.max(240, sw || 320);
+    } else if (isFreeStage) {
+      // 自由舞台按 64px 量化且只扩不缩，避免每 100ms 重建 backing store
+      if (rec.fx.width < fxW) rec.fx.width = fxW;
+      if (rec.fx.height < fxH) rec.fx.height = fxH;
+      fxW = rec.fx.width;
+      fxH = rec.fx.height;
+    } else {
+      if (rec.fx.width !== fxW) rec.fx.width = fxW;
+      if (rec.fx.height !== fxH) rec.fx.height = fxH;
+    }
+    if (rec.fx.style) {
+      rec.fx.style.width = fxW + "px";
+      rec.fx.style.height = fxH + "px";
+      if (isFreeStage) {
+        rec.fx.style.left = minX + "px";
+        rec.fx.style.top = minY + "px";
+        rec.fx.style.bottom = "auto";
+      } else {
+        rec.fx.style.left = "0px";
+        rec.fx.style.bottom = "0px";
+        rec.fx.style.top = "auto";
+      }
     }
     var ctx = rec.fxCtx;
     if (!ctx) return;
     ctx.clearRect(0, 0, rec.fx.width, rec.fx.height);
+    if (!rec.sparks.length) { rec.fxClean = true; return; }
+    rec.fxClean = false;
     var next = [];
     for (var j = 0; j < rec.sparks.length; j++) {
       var sp = rec.sparks[j];
@@ -4375,7 +4707,7 @@
       sp.life--;
       if (sp.life <= 0) continue;
       ctx.fillStyle = zuMascotHslRgb(sp.hue, 92, 68);
-      ctx.fillRect(Math.round(sp.x), Math.round(sp.y), 3, 3);
+      ctx.fillRect(Math.round(sp.x + offX), Math.round(sp.y + offY), 3, 3);
       next.push(sp);
     }
     rec.sparks = next;
@@ -4817,7 +5149,7 @@
     zuMascotCheckPolite(rec.host, rec.stage, liftHidden);   // 几何隐藏时终值 hide 一次成型
     /* D+ F03：环境不再由单舞台渲染拍喂入——统一场景收集器在总拍/Notify 于布局·物理·叠塔
      * 完成后对全窗口 reconcile 一次（RenderStage 无创建/销毁/迁挂环境层的权限）。 */
-    var sw = rec.stage.clientWidth || 320;
+    var sw = zuMascotStageW(rec);
     if (rec.isFree) {
       // 自由停放（v670 起支持叠塔）：先按支撑对账塔身（塔基保持停放位，无队列地面），再逐演员渲染；
       // 其余钳位已在 FreeTick/拖拽路径完成
@@ -4826,10 +5158,11 @@
       for (var f2 = 0; f2 < rec.actors.length; f2++) {
         zuMascotRenderActor(rec, rec.actors[f2], freePose2, now, freeMaxDepth, reduced);
       }
+      zuMascotStepChromaFx(rec, rec.actors, sw, now, reduced);
       return;
     }
     if (typeof requestAnimationFrame !== "function") zuMascotStepPhysics(rec.actors, sw, now, 1, rec);
-    zuMascotEnforceGroundAndMini(rec.actors, sw, now, reduced);
+    zuMascotEnforceGroundAndMini(rec.actors, sw, now, reduced, rec);
     var maxDepth = zuMascotSyncTowerPositions(rec.actors, sw, reduced, rec);
     var workPose = rec.taskPose !== "success" && rec.taskPose !== "error" ? rec.taskPose : "";
     for (var i = 0; i < rec.actors.length; i++) {
@@ -5056,6 +5389,13 @@
       if (a.kind === "glm" && (pose === "glmCode" || now < a.glmCodeUntil)) opts.glmCode = true;
       if (pose === "glmCode" && a.kind !== "glm") pose = "idle";
       if (a.kind === "cat" && (pose === "chroma" || maxDepth >= 3 || now < a.chromaUntil)) opts.chroma = true;
+      if (!a.dragging && !a.flying && zuMascotStackDepth(a) >= 3) {
+        var pHasRider = false;
+        for (var pri = 0; pri < p.actors.length; pri++) {
+          if (p.actors[pri] && p.actors[pri].stackedOn === a && !p.actors[pri].dragging) { pHasRider = true; break; }
+        }
+        if (!pHasRider) opts.crown = true;
+      }
       if (a.dragging || a.flying) pose = "drag";
       else if (now < a.angryUntil) pose = "angry";
       else if (now < a.tickleUntil) { pose = "tickle"; opts.sym = "heart"; }

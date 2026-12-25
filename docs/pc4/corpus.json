@@ -12085,6 +12085,331 @@
       ],
       "tone": "soft",
       "weight": 2
+    },
+    {
+      "id": "work.success.018",
+      "category": "work",
+      "subtype": "success",
+      "zh": "全绿收工，连像素点都松了口气。",
+      "en": "All green—even the pixels exhaled.",
+      "topics": [
+        "test",
+        "debug"
+      ],
+      "personas": [
+        "default",
+        "worker",
+        "tech",
+        "gentle",
+        "playful",
+        "calm"
+      ],
+      "tone": "playful",
+      "weight": 3
+    },
+    {
+      "id": "work.success.019",
+      "category": "work",
+      "subtype": "success",
+      "zh": "这个 Bug 总算投降，记得给它写进提交记录。",
+      "en": "That bug waved the white flag. Memorialize it in git.",
+      "topics": [
+        "debug",
+        "git"
+      ],
+      "personas": [
+        "default",
+        "worker",
+        "tech",
+        "gentle",
+        "playful",
+        "calm"
+      ],
+      "tone": "playful",
+      "weight": 3
+    },
+    {
+      "id": "work.success.020",
+      "category": "work",
+      "subtype": "success",
+      "zh": "稳稳落地！今天的手感很适合多喝一口水。",
+      "en": "Clean landing! Good momentum for a sip of water.",
+      "topics": [
+        "general"
+      ],
+      "personas": [
+        "default",
+        "worker",
+        "tech",
+        "gentle",
+        "playful",
+        "calm"
+      ],
+      "tone": "soft",
+      "weight": 2
+    },
+    {
+      "id": "work.error.018",
+      "category": "work",
+      "subtype": "error",
+      "zh": "红灯不是判死刑，只是指了个排查方向。",
+      "en": "A red build just drew an arrow to look closer.",
+      "topics": [
+        "debug",
+        "test"
+      ],
+      "personas": [
+        "default",
+        "worker",
+        "tech",
+        "gentle",
+        "playful",
+        "calm"
+      ],
+      "tone": "soft",
+      "weight": 3
+    },
+    {
+      "id": "work.error.019",
+      "category": "work",
+      "subtype": "error",
+      "zh": "报错说得挺大声，我们拆成小块慢慢看。",
+      "en": "Loud error message. Let's take it one small slice at a time.",
+      "topics": [
+        "debug"
+      ],
+      "personas": [
+        "default",
+        "worker",
+        "tech",
+        "gentle",
+        "playful",
+        "calm"
+      ],
+      "tone": "neutral",
+      "weight": 3
+    },
+    {
+      "id": "work.thinking.019",
+      "category": "work",
+      "subtype": "thinking",
+      "zh": "别急，正在把乱成毛线的逻辑捋直。",
+      "en": "Hang on, untangling the logic yarn right now.",
+      "topics": [
+        "code",
+        "design"
+      ],
+      "personas": [
+        "default",
+        "worker",
+        "tech",
+        "gentle",
+        "playful",
+        "calm"
+      ],
+      "tone": "playful",
+      "weight": 3
+    },
+    {
+      "id": "work.thinking.020",
+      "category": "work",
+      "subtype": "thinking",
+      "zh": "我把角落里的边界条件再翻一遍。",
+      "en": "Flipping over the corner cases one more time.",
+      "topics": [
+        "code",
+        "review"
+      ],
+      "personas": [
+        "default",
+        "worker",
+        "tech",
+        "gentle",
+        "playful",
+        "calm"
+      ],
+      "tone": "neutral",
+      "weight": 3
+    },
+    {
+      "id": "care.sedentary.013",
+      "category": "care",
+      "subtype": "sedentary",
+      "zh": "代码跑得动，你的腰也要动一动。",
+      "en": "The code runs fine—your back deserves a turn too.",
+      "topics": [
+        "general"
+      ],
+      "personas": [
+        "default",
+        "worker",
+        "tech",
+        "gentle",
+        "playful",
+        "calm"
+      ],
+      "tone": "playful",
+      "weight": 3
+    },
+    {
+      "id": "care.sedentary.014",
+      "category": "care",
+      "subtype": "sedentary",
+      "zh": "先眨眨眼、耸耸肩，屏幕上不会长腿跑掉。",
+      "en": "Blink and roll your shoulders. The screen isn't going anywhere.",
+      "topics": [
+        "general"
+      ],
+      "personas": [
+        "default",
+        "worker",
+        "tech",
+        "gentle",
+        "playful",
+        "calm"
+      ],
+      "tone": "soft",
+      "weight": 3
+    },
+    {
+      "id": "care.latenight.011",
+      "category": "care",
+      "subtype": "latenight",
+      "zh": "月亮都上岗很久了，这轮收尾完就歇会儿吧。",
+      "en": "The moon's been on shift a while. Wrap this round and rest.",
+      "topics": [
+        "general"
+      ],
+      "personas": [
+        "default",
+        "worker",
+        "tech",
+        "gentle",
+        "playful",
+        "calm"
+      ],
+      "tone": "soft",
+      "weight": 3
+    },
+    {
+      "id": "care.latenight.012",
+      "category": "care",
+      "subtype": "latenight",
+      "zh": "深夜的灵感挺亮，但明早的你更需要清醒。",
+      "en": "Late sparks shine bright, yet tomorrow's you needs sleep more.",
+      "topics": [
+        "general"
+      ],
+      "personas": [
+        "default",
+        "worker",
+        "tech",
+        "gentle",
+        "playful",
+        "calm"
+      ],
+      "tone": "soft",
+      "weight": 3
+    },
+    {
+      "id": "daily.idle.009",
+      "category": "daily",
+      "subtype": "idle",
+      "zh": "听说叠到三层就能领一顶小王冠，要不要试试？",
+      "en": "Rumor says the top of a three-pet stack gets a tiny crown.",
+      "topics": [
+        "general"
+      ],
+      "personas": [
+        "default",
+        "worker",
+        "tech",
+        "gentle",
+        "playful",
+        "calm"
+      ],
+      "tone": "playful",
+      "weight": 3
+    },
+    {
+      "id": "daily.idle.010",
+      "category": "daily",
+      "subtype": "idle",
+      "zh": "刚才隔壁伙伴跟我挥手了，我觉得它挺懂礼貌。",
+      "en": "A neighbor waved just now. Very polite crowd up here.",
+      "topics": [
+        "general"
+      ],
+      "personas": [
+        "default",
+        "worker",
+        "tech",
+        "gentle",
+        "playful",
+        "calm"
+      ],
+      "tone": "playful",
+      "weight": 3
+    },
+    {
+      "id": "daily.idle.011",
+      "category": "daily",
+      "subtype": "idle",
+      "zh": "在输入框房顶巡逻中，暂时没有发现野生 Bug。",
+      "en": "Patrolling the composer roof. No wild bugs spotted yet.",
+      "topics": [
+        "debug"
+      ],
+      "personas": [
+        "default",
+        "worker",
+        "tech",
+        "gentle",
+        "playful",
+        "calm"
+      ],
+      "tone": "playful",
+      "weight": 3
+    },
+    {
+      "id": "chat.cheer.008",
+      "category": "chat",
+      "subtype": "cheer",
+      "zh": "别慌，你写过的难关早就比今天多多了。",
+      "en": "No panic—you've already cleared harder things than today.",
+      "topics": [
+        "general"
+      ],
+      "personas": [
+        "default",
+        "worker",
+        "tech",
+        "gentle",
+        "playful",
+        "calm"
+      ],
+      "tone": "soft",
+      "weight": 3
+    },
+    {
+      "id": "chat.cheer.009",
+      "category": "chat",
+      "subtype": "cheer",
+      "zh": "小小一步也是推进，我在上面给你挥爪子加油。",
+      "en": "Tiny steps still count. Waving a paw from up here for you.",
+      "topics": [
+        "general"
+      ],
+      "personas": [
+        "default",
+        "worker",
+        "tech",
+        "gentle",
+        "playful",
+        "calm"
+      ],
+      "tone": "playful",
+      "weight": 3
     }
   ]
 }

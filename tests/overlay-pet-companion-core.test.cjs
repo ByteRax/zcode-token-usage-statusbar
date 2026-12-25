@@ -1562,3 +1562,36 @@ test('S08 同类 epoch 守卫（天气城市 epoch 的 D2 同构）：stale seq 
   assert.equal(h.snap().tasks[0].phase, 'tool');
   // 「cancel_A」/「accept_if_authorized」的同构断言分别在 S12（迟到 grant 忽略）与 navigation（旧投影清理）用例中锁定
 });
+
+/* ==================== 未设主伙伴轮流发言（避免奶龙等非首位宠物永远沉默） ==================== */
+test('未设 primaryKey 时在清醒在场伙伴间 round-robin 轮流发言；显式 primaryKey 仍优先', () => {
+  const h = H({ cfg: { companion: { workMode: 'status', idleMode: 'off' } } });
+  h.evt({ type: 'roster.changed', keys: ['native:g', 'acp-nailong'], primaryKey: null });
+  h.focus(true);
+  const picks = [];
+  for (let i = 0; i < 4; i++) {
+    const fx = h.task('s' + i, 'thinking', i + 1);
+    const st = fx.find((e) => e.effect === 'status');
+    assert.ok(st, '第 ' + (i + 1) + ' 次应产出 status 效果');
+    picks.push(st.actorKey);
+  }
+  assert.deepEqual(picks, ['native:g', 'acp-nailong', 'native:g', 'acp-nailong'], '未设主伙伴应轮流点名');
+
+  const h2 = H({ cfg: { companion: { workMode: 'status', idleMode: 'off' } } });
+  h2.evt({ type: 'roster.changed', keys: ['native:g', 'acp-nailong'], primaryKey: 'acp-nailong' });
+  h2.focus(true);
+  const p1 = h2.task('s1', 'thinking', 1).find((e) => e.effect === 'status');
+  const p2 = h2.task('s2', 'thinking', 2).find((e) => e.effect === 'status');
+  assert.equal(p1.actorKey, 'acp-nailong', '显式主伙伴优先');
+  assert.equal(p2.actorKey, 'acp-nailong', '显式主伙伴连续优先');
+
+  // 只读 snapshot() / idleEligible() 不得推进 speakerCursor
+  const h3 = H({ cfg: { companion: { workMode: 'status', idleMode: 'normal' } } });
+  h3.evt({ type: 'roster.changed', keys: ['native:g', 'acp-nailong'], primaryKey: null });
+  h3.focus(true);
+  h3.snap();
+  h3.snap();
+  h3.snap();
+  const first = h3.task('s1', 'thinking', 1).find((e) => e.effect === 'status');
+  assert.equal(first.actorKey, 'native:g', '多次 snapshot 后首轮仍从第 0 位开始');
+});

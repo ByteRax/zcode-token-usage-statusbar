@@ -273,11 +273,12 @@ function pc4CreateCoordinator(deps) {
     /* DND 夜段（R1-3）：冻结夜窗 23:00-06:00 恒生效（D2 §4「深夜只允许显式 lateNight」，
      * 与用户 quietHours 配置窗取并集）；care.lateNight 显式例外每夜 key 一次（pause 优先已拦截）。 */
     const night = nightAt(t) || frozenNightAt(t);
+    let nightKey = null;
     if (night) {
       const lateOk = kind === "lateNight" && snap && snap.doc && pc4IsPlainObject(snap.doc.care) && snap.doc.care.lateNight === true;
       if (!lateOk) return denyGrant(reply, "dnd");
       if (nightUsedKey === night.key) return denyGrant(reply, "night_used");
-      nightUsedKey = night.key;   // 例外消费记账：本夜段（起点日期）只此一次
+      nightKey = night.key;   // 仅在有效 displayed ack 后真正消费（防止冷却/取消白烧整晚唯一一次例外）
     }
     /* 冷却（displayed 起算）与保守锁取较大者；再过应用级 globalAutoGap。 */
     const cd = kindCd[PC4_CD_BASE[kind]] || null;
@@ -290,6 +291,7 @@ function pc4CreateCoordinator(deps) {
       kind: kind, windowKey: req.windowKey, focusGeneration: req.focusGeneration,
       actorKey: req.actorKey, sid: typeof req.sid === "string" ? req.sid : null,
       turnId: typeof req.turnId === "string" ? req.turnId : null,
+      nightKey: nightKey,
       expiresAt: t + PC4_GRANT_TTL_MS,
     };
     leases.set(grantId, lease);
@@ -310,19 +312,20 @@ function pc4CreateCoordinator(deps) {
 
   function handleAck(req, wc, reply) {
     const t = now();
-    sweep(t);
     const gid = req.grantId;
     if (typeof gid !== "string" || !gid) { reply(pc4Rep({ ok: false, error: "invalid" })); return; }
-    if (acked.has(gid)) { reply(pc4Rep({ ok: true, duplicate: true })); return; }   // 幂等：重复 ack 不二次记账
+    if (acked.has(gid)) { sweep(t); reply(pc4Rep({ ok: true, duplicate: true })); return; }   // 幂等：重复 ack 不二次记账
     const lease = leases.get(gid);
-    if (!lease) { reply(pc4Rep({ ok: false, error: "not_found" })); return; }
+    if (!lease) { sweep(t); reply(pc4Rep({ ok: false, error: "not_found" })); return; }
     if (lease.expiresAt < t) {
-      /* 迟到 ack：按丢 ack 同款保守锁后拒绝（渲染端以 expiresAt 判定重试无效）。 */
+      /* 迟到 ack：先于 sweep 判定，让 expired 分支可达；按丢 ack 同款保守锁后拒绝。 */
       bookConservativeLock(lease.kind, t);
       leases.delete(gid);
+      sweep(t);
       reply(pc4Rep({ ok: false, error: "expired" }));
       return;
     }
+    sweep(t);
     if (req.result === "displayed") {
       /* 焦点代际不符 = 旧窗 ack 无效（T139）：按撤下处理（保守锁），不记 displayed 冷却。 */
       if (req.focusGeneration !== undefined && req.focusGeneration !== lease.focusGeneration) {
@@ -331,6 +334,7 @@ function pc4CreateCoordinator(deps) {
         reply(pc4Rep({ ok: false, error: "focus_stale" }));
         return;
       }
+      if (lease.nightKey) nightUsedKey = lease.nightKey;
       bookDisplay(lease.kind, t);
     } else if (req.result === "dropped") {
       bookConservativeLock(lease.kind, t);
@@ -406,6 +410,10 @@ function pc4CreateCoordinator(deps) {
         reply(pc4Rep({ ok: false, error: "invalid" }));
         return;
       }
+      if (ev.focusGeneration < lastFocus.focusGeneration && ev.windowKey === lastFocus.windowKey) {
+        reply(pc4Rep({ ok: true, focusGeneration: lastFocus.focusGeneration, ignored: "stale_generation" }));
+        return;
+      }
       lastFocus.windowKey = ev.windowKey;
       lastFocus.focusGeneration = ev.focusGeneration;
       lastFocus.focused = ev.focused === true;
@@ -418,7 +426,9 @@ function pc4CreateCoordinator(deps) {
       const keys = Array.isArray(ev.keys) ? ev.keys.filter(function (k) { return pc4PetKeyValid(k) && !pc4DangerKey(k); }) : [];
       if (keys.length > 16) keys.length = 16;
       roster.keys = keys;
-      roster.primaryKey = ev.primaryKey !== undefined && pc4PetKeyValid(ev.primaryKey) ? ev.primaryKey : (keys.length ? keys[0] : null);
+      roster.primaryKey = ev.primaryKey === null
+        ? null
+        : (ev.primaryKey !== undefined && pc4PetKeyValid(ev.primaryKey) ? ev.primaryKey : (keys.length ? keys[0] : null));
       roster.stageGeneration = typeof ev.stageGeneration === "number" && Number.isInteger(ev.stageGeneration) && ev.stageGeneration > 0 ? ev.stageGeneration : roster.stageGeneration + 1;
       roster.at = t;
       reply(pc4Rep({ ok: true, roster: { keys: roster.keys, primaryKey: roster.primaryKey, stageGeneration: roster.stageGeneration } }));
@@ -451,7 +461,7 @@ function pc4CreateCoordinator(deps) {
       return;
     }
     if (ev.type === "submitted.meta") {
-      const key = "sub:" + (typeof ev.sid === "string" ? ev.sid : "") + ":" + (typeof ev.turnId === "string" ? ev.turnId : "") + ":" + (typeof ev.messageId === "string" ? ev.messageId : "");
+      const key = "sub:" + (typeof ev.sid === "string" ? ev.sid.slice(0, 120) : "") + ":" + (typeof ev.turnId === "string" ? ev.turnId.slice(0, 120) : "") + ":" + (typeof ev.messageId === "string" ? ev.messageId.slice(0, 120) : "");
       if (recentKeys.has(key)) { reply(pc4Rep({ ok: true, dup: true })); return; }
       recentKeys.set(key, t);
       reply(pc4Rep({ ok: true }));
@@ -459,7 +469,7 @@ function pc4CreateCoordinator(deps) {
     }
     /* task.terminal：goal 范围走主进程复核（notifySource DB 管道），turn 范围只记账去重。 */
     const tid = typeof ev.terminalKind === "string" ? ev.terminalKind.slice(0, 32) : "";
-    const key = "term:" + (typeof ev.sid === "string" ? ev.sid : "") + ":" + (typeof ev.turnId === "string" ? ev.turnId : "") + ":" + tid + (ev.goalId ? ":" + ev.goalId : "");
+    const key = "term:" + (typeof ev.sid === "string" ? ev.sid.slice(0, 120) : "") + ":" + (typeof ev.turnId === "string" ? ev.turnId.slice(0, 120) : "") + ":" + tid + (ev.goalId ? ":" + String(ev.goalId).slice(0, 120) : "");
     if (recentKeys.has(key)) { reply(pc4Rep({ ok: true, dup: true })); return; }
     recentKeys.set(key, t);
     if (ev.isWholeGoal !== true) {
@@ -493,7 +503,7 @@ function pc4CreateCoordinator(deps) {
       const cur = store.get();
       reply(pc4Rep({
         ok: true, revision: cur.revision, appSessionId: appSessionId(),
-        doc: store.rendererView(),   // 坐标只留主进程（渲染端视图）
+        doc: pc4SanitizeForRenderer(cur.doc),   // 复用已读 cur，免二次同步读盘（坐标只留主进程）
         caps: pc4Caps({ focusTracked: !!focusWindow }),
       }));
     } catch (e) {
