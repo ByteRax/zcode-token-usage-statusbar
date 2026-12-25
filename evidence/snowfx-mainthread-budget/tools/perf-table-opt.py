@@ -6,7 +6,8 @@ d = sys.argv[1]; rows = {}
 for f in sorted(glob.glob(os.path.join(d, "*.perf.json"))):
     j = json.load(open(f, encoding="utf-8")); rows.setdefault(j["scene"], {})[j["label"]] = j["perf"]
 def pc(a, b): return "%+.0f%%" % ((b - a) / a * 100)
-print("| 场景 | 帧数 主干/优化 | 帧间隔 p50 主干→优化 | p95 | p99 | >34ms 帧 主干→优化 | 主线程任务 ms/帧 主干→优化 | 脚本 ms/帧 主干→优化 | 主线程占用 | 场景耗时 p50 主干→优化 | 上传 MB/s |")
+def up(p): return (p["uploads"]["pileBytes"] + p["uploads"]["duneBytes"] + p["uploads"].get("waveBytes", 0) + p["flakeBatch"]["bytes"]) / p["seconds"] / 1e6   # 全部上传：雪面＋丘层＋雪浪＋雪花实例批
+print("| 场景 | 帧数 主干/优化 | 帧间隔 p50 主干→优化 | p95 | p99 | >34ms 帧 主干→优化 | 主线程任务 ms/帧 主干→优化 | 脚本 ms/帧 主干→优化 | 主线程占用 | 场景耗时 p50 主干→优化 | 上传 MB/s（雪面＋丘层＋雪浪＋雪花批） |")
 print("|---|---|---|---|---|---|---|---|---|---|---|---|")
 deltas = []
 for s in sorted(rows):
@@ -17,5 +18,5 @@ for s in sorted(rows):
         b["cpu"]["taskMsPerFrame"], o["cpu"]["taskMsPerFrame"], pc(b["cpu"]["taskMsPerFrame"], o["cpu"]["taskMsPerFrame"]),
         b["cpu"]["scriptMsPerFrame"], o["cpu"]["scriptMsPerFrame"], pc(b["cpu"]["scriptMsPerFrame"], o["cpu"]["scriptMsPerFrame"]),
         b["cpu"]["taskPct"], o["cpu"]["taskPct"], b["cost"]["p50"], o["cost"]["p50"],
-        (b["uploads"]["pileBytes"] + b["uploads"]["duneBytes"] + b["flakeBatch"]["bytes"]) / b["seconds"] / 1e6, (o["uploads"]["pileBytes"] + o["uploads"]["duneBytes"] + o["flakeBatch"]["bytes"]) / o["seconds"] / 1e6))
+        up(b), up(o)))
 print("\n主线程任务 ms/帧 的变化：中位数 %+.1f%%，范围 %+.1f%% … %+.1f%%（%d 个场景）" % (statistics.median(deltas), min(deltas), max(deltas), len(deltas)))

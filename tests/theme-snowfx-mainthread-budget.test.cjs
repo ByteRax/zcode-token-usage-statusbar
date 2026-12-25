@@ -6,12 +6,13 @@
  * 不进 pile.crossing。同一批还外提了逐片循环里的常量系数（kY）、把显示轮廓采样里的二分查找换成只向前走的游标、
  * 把「场不在时恒为常量」的两个逐点取值改成直接取常量。
  *
- * 以上每一处都声明「逐位等价」——物理结果、账本、显示采样点一个比特都不变，只是少做了无用功。本文件钉四件事：
+ * 以上每一处都声明「逐位等价」——物理结果、账本、显示采样点一个比特都不变，只是少做了无用功。本文件钉：
  *   1. 快判与 pile.crossing 的命中判据等价：被判「够不着」的扫掠段逐例无命中（性质测试，真实雪堆上几十万探针）；
- *   2. 最高雪沿缓存的维护：有效时落雪把限值压到与整面重算逐位相同，搬运后作废，没搬不动它；
+ *   2. 最高雪沿缓存的维护：有效时落雪把限值压到与整面重算逐位相同；搬运后作废（搬运量小到算浮尘也作废）；不走 deposit 的
+ *      抬雪路径自己作废；按物理步换代，而且仿真层确实把当前步号交给了快判；没搬不动它；
  *   3. 固定种子的金值：账本、落雪计数与显示轮廓摘要取自改动之前的代码（改动之后必须一字不差）；
  *      同时数内层 pile.crossing 的调用量——快判要把雪花侧的调用量压到雪花步数的一成以下；
- *   4. 顶点取值：没有密度场／断面场时逐点恒为 1／0，有场时与取值函数一致。 */
+ *   4. 宽列的显示轮廓金值（节点间插值真的被用到）与顶点取值（没有密度场／断面场时逐点恒为 1／0）。 */
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const pack = require("./helpers/theme-pack-load.cjs");
@@ -30,12 +31,14 @@ function lcg(seed) {
 }
 
 /* 装载物理分片；`wrapPile` 为真时把 zuSnowCreatePile 包一层，数每个雪堆的内层 crossing 被调了多少次
- * （雪花侧 radius＝0、雪球侧 radius＞0）。包装只转发，不改结果——下面有账本逐位相同的对照。 */
+ * （雪花侧 radius＝0、雪球侧 radius＞0），并记下 topCache.step 被写进去过的最大步号（看仿真层是不是真把当前物理步号
+ * 交给了快判）。包装只转发，不改结果——下面有账本逐位相同的对照。 */
 function loadPhysics(wrapPile) {
   const source = PHYS.map((n) => pack.fragmentSource(n)).join("\n");
   const tail = wrapPile
-    ? "\nvar __inner = { flake: 0, ball: 0 }, __origCreate = zuSnowCreatePile;\n" +
-      "zuSnowCreatePile = function () { var p = __origCreate.apply(this, arguments), inner = p.crossing;\n" +
+    ? "\nvar __inner = { flake: 0, ball: 0, maxStep: -2 }, __origCreate = zuSnowCreatePile;\n" +
+      "zuSnowCreatePile = function () { var p = __origCreate.apply(this, arguments), inner = p.crossing, tc = p.topCache, held = tc.step;\n" +
+      "  Object.defineProperty(tc, \"step\", { enumerable: true, configurable: true, get: function () { return held; }, set: function (v) { held = v; if (v > __inner.maxStep) __inner.maxStep = v; } });\n" +
       "  p.crossing = function (x, y, nx, ny, radius) { if (radius) __inner.ball++; else __inner.flake++; return inner.call(p, x, y, nx, ny, radius); };\n" +
       "  return p; };\nreturn { zuSnowCreateSimulation: zuSnowCreateSimulation, raxSnowBuildPileSegments: raxSnowBuildPileSegments, __inner: __inner };"
     : "\nreturn { zuSnowCreateSimulation: zuSnowCreateSimulation, raxSnowBuildPileSegments: raxSnowBuildPileSegments };";
@@ -98,18 +101,63 @@ test("最高雪沿缓存按物理步换代：两步之间被别处抬高的雪�
   assert.ok(first < 100 && first > 90, "第一步的最高雪沿在左边那撮雪上：" + first);
   assert.equal(ctx.zuSnowCrossingSkips(pile, 1, 150, first - 10, 150, first - 9), true, "第一步：x=150 上方这片雪花够不着（右半面没雪）");
   assert.equal(pile.topCache.step, 1);
-  /* 步与步之间：雪崩的滑移通量把左边的雪整列搬到 x=150 那一列——这一列现在比左边任何雪都高。
-   * shiftMass 不走 deposit，缓存不会自己跟上；靠的是「下一步第一次快判先整面重算」。 */
+  /* 雪崩的滑移通量把左边的雪整列搬到 x=150 那一列——这一列现在比左边任何雪都高。shiftMass 不走 deposit：
+   * 它自己把缓存作废（不依赖「下一步会重算」的调用时序），于是哪怕是同一个步号再问，快判也是按重算后的雪沿判的。 */
   const snap = pile.snapshot();
   const j = snap.binEdges.findIndex((e) => 150 >= e[0] && 150 < e[1]);
   for (let i = 0; i < snap.heights.length; i++) if (snap.heights[i] > 0) pile.shiftMass(i, j, snap.heights[i] * (snap.binEdges[i][1] - snap.binEdges[i][0]));
   const raised = pile.highestTop();
   assert.ok(raised < first - 3, "x=150 那一列成了全面最高的雪沿：" + raised + " ＜ " + first);
+  assert.equal(pile.topCache.step, -1, "列间搬运自己作废了缓存");
   const y = raised + 1.5;                     /* 雪花已经在这一列雪沿之下 1.5px（判据 y ≤ top＋2 之内） */
   assert.notEqual(pile.crossing(150, y, 150, y + 1.5), null, "完整判据：这一步就落在这列上");
-  assert.equal(ctx.zuSnowCrossingSkips(pile, 2, 150, y, 150, y + 1.5), false, "第二步：快判没有把它挡掉（换步时缓存已整面重算）");
-  assert.equal(pile.topCache.step, 2);
+  assert.equal(ctx.zuSnowCrossingSkips(pile, 1, 150, y, 150, y + 1.5), false, "同一个步号再问：缓存已作废，先重算，没有把它挡掉");
+  assert.equal(pile.topCache.step, 1);
   assert.ok(Object.is(pile.topCache.limit, raised), "限值已是重算后的最高雪沿");
+  /* 步与步之间抬高同理：换了步号，第一次快判先整面重算 */
+  pile.topCache.step = -1;                    /* 回到「搬运之后、还没人问过」的状态 */
+  assert.equal(ctx.zuSnowCrossingSkips(pile, 2, 150, y, 150, y + 1.5), false, "第二步：快判没有把它挡掉");
+  assert.equal(pile.topCache.step, 2);
+  /* 另外两条不走 deposit 的抬雪路径（几何迁移、丘区落种）同样自己作废 */
+  pile.topCache.step = 3;
+  const before3 = pile.snapshot().heights.reduce((a, b) => a + b, 0);
+  pile.importSegment(10, 40, 25);
+  assert.ok(pile.snapshot().heights.reduce((a, b) => a + b, 0) > before3, "迁入的雪落下了");
+  assert.equal(pile.topCache.step, -1, "importSegment 作废了缓存");
+  const dune = ctx.zuSnowCreatePile({ id: "G", epoch: 1, x0: 0, x1: 300, top: 0, baseY: 100, legal: true, kind: "floor", role: "ground" }, 24, 60);
+  dune.topCache.step = 4;
+  assert.ok(dune.shapeDune(new Array(dune.snapshot().heights.length).fill(4), true) > 0, "丘区落种落下了雪");
+  assert.equal(dune.topCache.step, -1, "shapeDune 作废了缓存");
+});
+
+test("缓存的作废不看 relax 自己的「有没有搬」闸值：搬运量小到算浮尘（≤1e-12）时高度照样变了一点，缓存照作废", () => {
+  const ctx = pack.loadFragments(["10-snow-physics"]);
+  const pile = ctx.zuSnowCreatePile({ id: "dust", epoch: 1, x0: 0, x1: 300, top: 0, baseY: 100, legal: true }, 24, 60);   /* 5px 列，relax 阈值 1px */
+  pile.deposit(150, 300);
+  let calls = 0;
+  while (!pile.isSettled() && calls < 3000) { pile.relax(); calls++; }
+  assert.equal(pile.isSettled(), true, "雪摊到休眠（" + calls + " 次 relax）");
+  /* 休眠只说明上一次没有超过 1e-12 的搬运：相邻列的落差还在阈值上方一点点。休眠的雪堆 relax 会直接返回，
+   * 所以每轮先在远处落一粒极小的雪把它叫醒（不碰雪堆那几列）。落差的多出部分每松一轮缩到约六成，尾巴上总有一轮
+   * 每一对的搬运量都不超过 1e-12——relax 判「没搬」并重新休眠——可高度确实挪了（约 1e-13px，比高度的 ULP 大两个
+   * 数量级）。缓存的作废必须跟这次挪动走。 */
+  const heights = () => pile.snapshot().heights;
+  let found = -1;
+  for (let round = 0; round < 80 && found < 0; round++) {
+    pile.deposit(30, 1e-9);
+    assert.equal(pile.isSettled(), false, "远处的一粒雪把松弛叫醒了");
+    const before = heights();
+    pile.topCache.step = 7; pile.topCache.limit = pile.highestTop();
+    pile.relax();
+    let changed = 0;
+    const after = heights();
+    for (let i = 0; i < after.length; i++) if (!Object.is(before[i], after[i])) changed++;
+    if (pile.isSettled() && changed > 0) {
+      found = round;
+      assert.equal(pile.topCache.step, -1, "relax 判「没搬」、高度却变了 " + changed + " 列：缓存照作废");
+    }
+  }
+  assert.ok(found >= 0, "衰减的尾巴上出现过「relax 判没搬、高度却变了」的一轮");
 });
 
 test("最高雪沿缓存：初值作废；有效时落雪把限值压到与整面重算逐位相同；搬运后作废、没搬不动它", () => {
@@ -191,7 +239,8 @@ function runGolden(api) {
     if (f === 299 || f === 599) contours[String((f + 1) / 60)] = contourDigest(api, sim.drawSnapshot(0).piles);
   }
   const snap = sim.snapshot();
-  return { ledger: sim.ledger(), landed: snap.landedFlakes, maxHeights: snap.piles.map((p) => Math.max(...p.heights)), contours, flakeSteps, inner: api.__inner || null };
+  return { ledger: sim.ledger(), landed: snap.landedFlakes, maxHeights: snap.piles.map((p) => Math.max(...p.heights)), contours, flakeSteps, inner: api.__inner || null,
+    steps: Math.round(snap.clock * 60) };
 }
 
 /* 显示轮廓摘要：每个面的每段采样点（x／h／slope／base／fb）逐个混进 128 位摘要——游标查找与二分查找只要有一个采样点差一个比特就会变。 */
@@ -254,6 +303,8 @@ test("触面快判的预算：雪花侧内层 pile.crossing 的调用量不到�
   assert.ok(wrapped.inner.flake > 0, "雪花侧确有内层调用（落地前那几步）");
   assert.ok(wrapped.inner.flake < wrapped.flakeSteps * 0.1,
     "雪花侧内层调用 " + wrapped.inner.flake + " 次／雪花步数 " + wrapped.flakeSteps + "（改动前每个雪花步对每个面各调一次，同一场景是 1032531 次）");
+  assert.ok(wrapped.steps >= 599, "600 次 advance 推进了 " + wrapped.steps + " 个物理步");
+  assert.equal(wrapped.inner.maxStep, wrapped.steps, "仿真层把当前物理步号交给了快判：topCache.step 被写进去过的最大值＝总步数（接线不是常量步号）");
   assert.deepEqual(wrapped.ledger, plain.ledger, "包装只转发：账本与不包装时逐位相同");
   assert.deepEqual(wrapped.contours, plain.contours, "显示轮廓同样不受包装影响");
 });
