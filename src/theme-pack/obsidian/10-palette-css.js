@@ -15,7 +15,8 @@ var ZU_OBSIDIAN_PALETTES = Object.freeze({
     input: "#14151c",
     inputFocused: "#181a22",
     fg: "#f1f3f8",
-    fgSubtle: "#8e93a2",
+    fgSubtle: "#9aa0b0",
+    fgSubtlest: "rgba(210, 216, 232, 0.56)",
     border: "rgba(218, 228, 255, 0.11)",
     borderHover: "rgba(218, 228, 255, 0.22)",
     hover: "rgba(255, 255, 255, 0.06)",
@@ -41,7 +42,8 @@ var ZU_OBSIDIAN_PALETTES = Object.freeze({
     input: "#1d1b18",
     inputFocused: "#23201c",
     fg: "#f4efe6",
-    fgSubtle: "#a69b8d",
+    fgSubtle: "#b2a799",
+    fgSubtlest: "rgba(228, 218, 202, 0.56)",
     border: "rgba(245, 235, 218, 0.12)",
     borderHover: "rgba(245, 235, 218, 0.24)",
     hover: "rgba(245, 235, 218, 0.065)",
@@ -67,7 +69,8 @@ var ZU_OBSIDIAN_PALETTES = Object.freeze({
     input: "#ffffff",
     inputFocused: "#ffffff",
     fg: "#0f172a",
-    fgSubtle: "#55647c",
+    fgSubtle: "#475569",
+    fgSubtlest: "rgba(51, 65, 85, 0.72)",
     border: "rgba(15, 23, 42, 0.12)",
     borderHover: "rgba(15, 23, 42, 0.24)",
     hover: "rgba(15, 23, 42, 0.045)",
@@ -93,7 +96,8 @@ var ZU_OBSIDIAN_PALETTES = Object.freeze({
     input: "#fffdf9",
     inputFocused: "#ffffff",
     fg: "#1e1914",
-    fgSubtle: "#6a5f52",
+    fgSubtle: "#5a4f42",
+    fgSubtlest: "rgba(74, 62, 50, 0.74)",
     border: "rgba(42, 32, 20, 0.13)",
     borderHover: "rgba(42, 32, 20, 0.26)",
     hover: "rgba(42, 32, 20, 0.05)",
@@ -135,13 +139,14 @@ function zuObsidianBuildPaletteCss(paletteId, settings) {
 
   if (settings && settings.enablePalette !== false) {
     lines.push(rootSel + "{");
-    lines.push("  --color-background:" + (translucent ? zuObsidianAlphaColor(pal.bg, pal.dark ? 0.84 : 0.86) : pal.bg) + ";");
+    lines.push("  color-scheme:" + (pal.dark ? "dark" : "light") + ";");
+    lines.push("  --color-background:" + (translucent ? zuObsidianAlphaColor(pal.bg, pal.dark ? 0.90 : 0.92) : pal.bg) + ";");
     lines.push("  --color-background-win-alt:" + pal.bgWinAlt + ";");
-    lines.push("  --color-background-alt:" + zuObsidianAlphaColor(pal.bgWinAlt, pal.dark ? 0.62 : 0.72) + ";");
-    lines.push("  --color-sidebar:" + (translucent ? zuObsidianAlphaColor(pal.sidebar, pal.dark ? 0.78 : 0.82) : pal.sidebar) + ";");
-    lines.push("  --color-header:" + (translucent ? zuObsidianAlphaColor(pal.header, pal.dark ? 0.80 : 0.88) : pal.header) + ";");
-    lines.push("  --color-panel:" + (translucent ? zuObsidianAlphaColor(pal.panel, pal.dark ? 0.86 : 0.90) : pal.panel) + ";");
-    lines.push("  --color-card:" + (translucent ? zuObsidianAlphaColor(pal.card, pal.dark ? 0.82 : 0.92) : pal.card) + ";");
+    lines.push("  --color-background-alt:" + zuObsidianAlphaColor(pal.bgWinAlt, pal.dark ? 0.72 : 0.78) + ";");
+    lines.push("  --color-sidebar:" + (translucent ? zuObsidianAlphaColor(pal.sidebar, pal.dark ? 0.88 : 0.90) : pal.sidebar) + ";");
+    lines.push("  --color-header:" + (translucent ? zuObsidianAlphaColor(pal.header, pal.dark ? 0.88 : 0.92) : pal.header) + ";");
+    lines.push("  --color-panel:" + (translucent ? zuObsidianAlphaColor(pal.panel, pal.dark ? 0.90 : 0.94) : pal.panel) + ";");
+    lines.push("  --color-card:" + (translucent ? zuObsidianAlphaColor(pal.card, pal.dark ? 0.88 : 0.95) : pal.card) + ";");
     lines.push("  --color-card-border:" + pal.border + ";");
     lines.push("  --color-popover:" + zuObsidianAlphaColor(pal.popover, pal.dark ? 0.94 : 0.97) + ";");
     lines.push("  --color-popover-header:" + pal.header + ";");
@@ -158,6 +163,7 @@ function zuObsidianBuildPaletteCss(paletteId, settings) {
     lines.push("  --color-user-message-bubble:" + pal.bubble + ";");
     lines.push("  --color-foreground:" + pal.fg + ";");
     lines.push("  --color-foreground-subtle:" + pal.fgSubtle + ";");
+    lines.push("  --color-foreground-subtlest:" + pal.fgSubtlest + ";");
     lines.push("  --color-brand:" + brand + ";");
     lines.push("  --color-accent:" + accentSoft + ";");
     lines.push("  --shadow-composer-soft:" + (pal.dark
@@ -168,6 +174,10 @@ function zuObsidianBuildPaletteCss(paletteId, settings) {
     if (!translucent) {
       lines.push(rootSel + " [data-workspace-shell]{background-color:" + pal.bg + ";}");
     }
+    lines.push(rootSel + ' [data-project-sidebar-panel="navigation"]{background-color:var(--color-sidebar);color:var(--color-foreground);}');
+    lines.push(rootSel + ' [data-project-sidebar-panel="navigation"] .text-foreground-subtle{color:var(--color-foreground-subtle) !important;}');
+    lines.push(rootSel + ' [data-project-sidebar-panel="navigation"] .text-foreground-subtlest{color:var(--color-foreground-subtlest) !important;}');
+    lines.push(rootSel + ' [data-project-sidebar-panel="navigation"] .text-foreground{color:var(--color-foreground) !important;}');
     lines.push(rootSel + " [data-v4-user-input-bubble]{box-shadow:" + (pal.dark
       ? "inset 0 1px 0 rgba(255,255,255,0.07),0 4px 16px -8px rgba(0,0,0,0.55)"
       : "inset 0 1px 0 rgba(255,255,255,0.9),0 4px 14px -8px rgba(15,23,42,0.12)") + ";border:1px solid " + pal.border + ";}");
