@@ -1,0 +1,45 @@
+VERIFIED  真实 GPU 适配器：{"vendor":"apple","architecture":"metal-3","device":"","description":"","isFallbackAdapter":false}
+VERIFIED  生产自检：ready {"reason":null,"maxVelDiff":0.5401928948930166,"posDiffRms":0.007766341503040368,"posDiffMedian":0.004464664380637378,"velDiffRms":0.2063687880203386,"jpDiff":5.960464477539063e-8,"centroidDiff":0.005963803618000803,"kineticRatio":0.966793423841878,"bladePenetration":0,"bladePushPx":15.358832940459251,"bladeCentroidDiff":0.07299139421535066,"bladePosDiffRms":0.07299189966018657}
+  基准 n=  64  CPU 步 p50/p95 0.10/0.20 ms  GPU 提交 0.00/0.20 ms  回读延迟 p50/p95 16.2/18.2 ms  位置差 max/p95 0.475/0.463 px
+VERIFIED    n=64 质量守恒且每步都有回读
+  基准 n= 128  CPU 步 p50/p95 0.20/0.30 ms  GPU 提交 0.00/0.10 ms  回读延迟 p50/p95 16.3/18.0 ms  位置差 max/p95 5.765/5.696 px
+VERIFIED    n=128 质量守恒且每步都有回读
+  基准 n= 256  CPU 步 p50/p95 0.30/0.30 ms  GPU 提交 0.00/0.10 ms  回读延迟 p50/p95 16.2/17.9 ms  位置差 max/p95 4.566/4.558 px
+VERIFIED    n=256 质量守恒且每步都有回读
+  基准 n= 512  CPU 步 p50/p95 0.60/0.70 ms  GPU 提交 0.00/0.10 ms  回读延迟 p50/p95 15.7/17.8 ms  位置差 max/p95 8.937/8.826 px
+VERIFIED    n=512 质量守恒且每步都有回读
+  基准 n=1024  CPU 步 p50/p95 1.10/1.20 ms  GPU 提交 0.00/0.10 ms  回读延迟 p50/p95 15.6/17.1 ms  位置差 max/p95 9.891/9.735 px
+VERIFIED    n=1024 质量守恒且每步都有回读
+VERIFIED  扰动验证：{"point":100,"shiftPx":4,"movedPointChangePx":4.000000000055024,"maxOtherPointChangePx":0.00004200499638661431,"responds":true}
+VERIFIED  零设备校验错误
+VERIFIED  生产 WGSL 编译零错误
+VERIFIED  落地前（第 30 子步）与 CPU 逐点一致：maxPos 0.01976 px
+  240 子步：{"posDiff":{"max":2.9125383989901295,"p90":1.811793157023532,"p50":0.0758365312804254,"rms":0.9007816795036141},"velDiff":{"max":18.970411533659885,"p90":10.622266786339257,"p50":0.19633363904648243,"rms":5.841302699336698},"jpDiffAbs":{"max":0.0009906888008117676,"p90":5.960464477539063e-8,"p50":5.960464477539063e-8,"rms":0.00008825759305178332},"centroidDiff":0.08365550002144236,"kineticGpu":9501.029025856602,"kineticCpu":8840.05739496615,"behindAllSubsteps":null}
+VERIFIED  铲斗段 WGSL 编译零错误
+VERIFIED  铲斗段全程每一子步都没有材料点落到铲面后侧（{"gpu":0,"cpu":0,"substeps":240}）
+  子步   1  铲刃 x 10.0  maxPos 0.0000  铲面后侧点 GPU/CPU 0/0  质心 GPU 36.5,36.317  CPU 36.5,36.317
+  子步   2  铲刃 x 10.2  maxPos 0.0000  铲面后侧点 GPU/CPU 0/0  质心 GPU 36.5,36.325  CPU 36.5,36.325
+  子步   3  铲刃 x 10.4  maxPos 0.0001  铲面后侧点 GPU/CPU 0/0  质心 GPU 36.5,36.337  CPU 36.5,36.337
+  子步   4  铲刃 x 10.6  maxPos 0.0001  铲面后侧点 GPU/CPU 0/0  质心 GPU 36.5,36.353  CPU 36.5,36.353
+  子步   5  铲刃 x 10.8  maxPos 0.0001  铲面后侧点 GPU/CPU 0/0  质心 GPU 36.5,36.374  CPU 36.5,36.374
+  子步   6  铲刃 x 10.9  maxPos 0.0002  铲面后侧点 GPU/CPU 0/0  质心 GPU 36.5,36.398  CPU 36.5,36.398
+  子步   7  铲刃 x 11.1  maxPos 0.0002  铲面后侧点 GPU/CPU 0/0  质心 GPU 36.5,36.426  CPU 36.5,36.426
+  子步   8  铲刃 x 11.3  maxPos 0.0002  铲面后侧点 GPU/CPU 0/0  质心 GPU 36.5,36.458  CPU 36.5,36.458
+  子步  20  铲刃 x 13.6  maxPos 0.0010  铲面后侧点 GPU/CPU 0/0  质心 GPU 36.5,37.128  CPU 36.5,37.128
+  子步  40  铲刃 x 17.3  maxPos 0.0032  铲面后侧点 GPU/CPU 0/0  质心 GPU 36.5,39.198  CPU 36.5,39.195
+  子步  60  铲刃 x 21.1  maxPos 0.0107  铲面后侧点 GPU/CPU 0/0  质心 GPU 36.501,42.107  CPU 36.501,42.1
+  子步  80  铲刃 x 24.8  maxPos 0.0264  铲面后侧点 GPU/CPU 0/0  质心 GPU 36.5,45.429  CPU 36.5,45.415
+  子步 100  铲刃 x 28.6  maxPos 0.0543  铲面后侧点 GPU/CPU 0/0  质心 GPU 36.58,48.516  CPU 36.579,48.497
+  子步 120  铲刃 x 32.3  maxPos 0.0997  铲面后侧点 GPU/CPU 0/0  质心 GPU 37.049,50.441  CPU 37.048,50.425
+  子步 140  铲刃 x 36.1  maxPos 0.0494  铲面后侧点 GPU/CPU 0/0  质心 GPU 37.372,51.523  CPU 37.375,51.511
+  子步 160  铲刃 x 39.8  maxPos 1.7772  铲面后侧点 GPU/CPU 0/0  质心 GPU 38.107,52.015  CPU 38.106,52.007
+  子步 180  铲刃 x 43.6  maxPos 0.2763  铲面后侧点 GPU/CPU 0/0  质心 GPU 40.537,49.747  CPU 40.544,49.757
+  子步 200  铲刃 x 47.3  maxPos 0.0599  铲面后侧点 GPU/CPU 0/0  质心 GPU 43.569,48.512  CPU 43.585,48.537
+  子步 220  铲刃 x 51.1  maxPos 0.0700  铲面后侧点 GPU/CPU 0/0  质心 GPU 47.342,48.543  CPU 47.364,48.596
+  子步 240  铲刃 x 54.8  maxPos 0.0738  铲面后侧点 GPU/CPU 0/0  质心 GPU 51.859,49.83  CPU 51.877,49.901
+VERIFIED  铲斗段零设备校验错误
+  基线 ac7c5c1a 自己的生产自检：ready {"reason":null,"maxVelDiff":0.5401928948930166,"posDiffRms":0.007766341503040368,"posDiffMedian":0.004464664380637378,"velDiffRms":0.2063687880203386,"jpDiff":5.960464477539063e-8,"centroidDiff":0.005963803618000803,"kineticRatio":0.966793423841878,"bladePenetration":0,"bladePushPx":15.358832940459251,"bladeCentroidDiff":0.07299139421535066,"bladePosDiffRms":0.07299189966018657}
+  基线 ac7c5c1a 240 子步：{"posDiff":{"max":2.9125383989901295,"p90":1.811793157023532,"p50":0.0758365312804254,"rms":0.9007816795036141},"velDiff":{"max":18.970411533659885,"p90":10.622266786339257,"p50":0.19633363904648243,"rms":5.841302699336698},"jpDiffAbs":{"max":0.0009906888008117676,"p90":5.960464477539063e-8,"p50":5.960464477539063e-8,"rms":0.00008825759305178332},"centroidDiff":0.08365550002144236,"kineticGpu":9501.029025856602,"kineticCpu":8840.05739496615,"behindAllSubsteps":null}
+（对照组不参与通过判定）
+证据写入 <证据目录>/real-gpu
+层级：Chromium 无头＋真实 GPU；ZCode Electron 隔离世界未验证。

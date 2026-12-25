@@ -905,6 +905,84 @@ def process_alive(pid):
     return True
 
 
+def fsync_dir(path):
+    """目录项落盘（POSIX；Windows 上不可用，静默跳过）。失败不抛：目录 fsync 是加固，不是正确性的前提。"""
+    if os.name == "nt":
+        return
+    try:
+        fd = os.open(os.fspath(path), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _true_case(path):
+    """一个已存在的目录在卷上的真实拼写。macOS 上直接问内核（F_GETPATH：打开目录取它的真实路径，一次系统调用）；
+    取不到或别的系统退回逐级在父目录的目录项里找。都失败返回原样。"""
+    path = os.path.abspath(path)
+    getter = None
+    if os.name != "nt":
+        import fcntl
+        getter = getattr(fcntl, "F_GETPATH", None)   # 只有 macOS 有；Windows 没有 fcntl 模块
+    if getter is not None:
+        try:
+            fd = os.open(path, os.O_RDONLY)
+        except OSError:
+            return path
+        try:
+            raw = fcntl.fcntl(fd, getter, b"\x00" * 1024)
+        except OSError:
+            return path
+        finally:
+            os.close(fd)
+        found = raw.split(b"\x00", 1)[0].decode("utf-8", "surrogateescape")
+        if found:
+            return found
+    parent, rest = os.path.dirname(path), os.path.basename(path)
+    if not rest or parent == path:
+        return path
+    parent = _true_case(parent)
+    try:
+        names = os.listdir(parent)
+    except OSError:
+        return os.path.join(parent, rest)
+    return os.path.join(parent, next((name for name in names if name.lower() == rest.lower()), rest))
+
+
+_canonical_cache = {}   # 规范路径 → 规范身份：一个进程里同一个运行目录要问好几次（锁键、目标身份、请求身份）
+
+
+def canonical_path(path):
+    """路径的规范身份——只用于身份与锁键，不用于显示或写入：符号链接折平；取卷上的真实拼写（不区分大小写的卷上，
+    同一个目录的全大写拼写不是另一个目录；区分大小写的卷上真实拼写就是它自己）；最后按平台归一（Windows 折大小写
+    与斜杠）。按规范路径在进程内记忆化。"""
+    real = os.path.realpath(os.path.abspath(os.fspath(path)))
+    hit = _canonical_cache.get(real)
+    if hit is not None:
+        return hit
+    swapped = real.swapcase()
+    try:
+        insensitive = swapped != real and os.path.exists(swapped) and os.path.samefile(real, swapped)
+    except OSError:
+        insensitive = False
+    value = os.path.normcase(_true_case(real) if insensitive else real)
+    try:
+        if not os.path.isdir(real):
+            return value   # 还不存在的目录算不出卷上的真实拼写：不记，等它建出来再问（记下字面拼写，之后换一种拼写建出来就是两套身份）
+    except OSError:
+        return value
+    if len(_canonical_cache) > 256:
+        _canonical_cache.clear()
+    _canonical_cache[real] = value
+    return value
+
+
+
 def domain_groups(runtime):
     """运行目录引导层（inject-main.cjs 的 MAIN_DOMAINS）登记的主进程业务域：{组: [文件, …]}。
     引导层没有主进程监督核（H1 之前的版本，或读不到源码）返回 None：此时域文件只是惰性文件。"""

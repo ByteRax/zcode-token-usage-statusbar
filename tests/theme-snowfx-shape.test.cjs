@@ -25,7 +25,7 @@ function lcg(seed) {
   let s = seed >>> 0;
   return () => { s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 }
-const PHYS = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "43-decor-layout"];
+const PHYS = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "24-mpm-auto-mode", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "43-decor-layout"];
 
 /* ---- S1 雪形 ---- */
 function moundProfile(api, feedWidth, deposits) {
@@ -390,7 +390,7 @@ test("S4/R01 材质：ES 300 与 ES 100 两套 GLSL 各自独立成文可预编�
 
 /* ---- S5 接触阴影 ---- */
 test("S5/R01 接触阴影落点：轮／树根／雪人／滚球／伙伴的脚取自同一份清单，压在真实支撑线上", () => {
-  const api = load(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "39-snow-display"], ["raxSnowContactList", "raxSnowTreePose", "zuSnowPlowPose"]);
+  const api = load(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "24-mpm-auto-mode", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "39-snow-display"], ["raxSnowContactList", "raxSnowTreePose", "zuSnowPlowPose"]);
   const rect = { x: 0, y: 100, width: 400, height: 40 };
   const host = { surfaces: [{ rect }, { rect: { x: 0, y: 600, width: 400, height: 40 } }] };
   const pile = pileWith(400, even);   /* 8px 均匀积雪：支撑线在 baseY − 8 */
@@ -442,7 +442,7 @@ function recordingCtx() {
 }
 
 test("S5/R01 兼容后端：Canvas2D 雪面顶线与 GPU 取同一个显示轮廓（节点同源、偏离 ≤1 CSS px）；薄雪半透明、冷底、窄亮边在雪内", () => {
-  const c2d = load(["02-core", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "39-snow-display", "11-render"], ["zuThemePaintSnow"], { ZU_TOKENS: pack.PACK_TOKENS, ZU_DEBUG: [] });
+  const c2d = load(["02-core", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "48-render-report", "24-mpm-auto-mode", "39-snow-display", "11-render"], ["zuThemePaintSnow"], { ZU_TOKENS: pack.PACK_TOKENS, ZU_DEBUG: [] });
   const shared = load(["39-snow-display"], ["raxSnowBuildPileSegments", "RAX_SNOW_MESH_LOOK", "RAX_SNOW_PILE_PALETTES"]);
   /* 真实雪丘（物理夹具）＋圆角基线：两后端共用 pileSnapshot */
   const phys = load(PHYS, ["zuSnowCreatePile"]);
@@ -572,7 +572,7 @@ function miniPixi() {
 }
 
 test("S5b/H04 遮挡区：飞溅、迸发、星光、灯闪这些短命粒子不画进宿主交互控件区（弹窗／气泡），区外照常", () => {
-  const names = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "44-snow-ladder", "45-snow-flake-batch"];
+  const names = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "48-render-report", "24-mpm-auto-mode", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "44-snow-ladder", "45-snow-flake-batch"];
   const api = load(names, ["raxCreateSnowTaleScene"], { window: { devicePixelRatio: 2 } });
   const { Pixi, doc } = miniPixi();
   const rect = { x: 0, y: 100, width: 400, height: 40 };
@@ -601,7 +601,7 @@ test("S5b/H04 遮挡区：飞溅、迸发、星光、灯闪这些短命粒子不
 });
 
 test("S5/R01 GPU 场景：接触阴影共用一张 shadow.soft 纹理、落在角色层之下；Canvas2D 渲染器同样共用一张小画布", () => {
-  const names = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "44-snow-ladder", "45-snow-flake-batch"];
+  const names = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "48-render-report", "24-mpm-auto-mode", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "44-snow-ladder", "45-snow-flake-batch"];
   const api = load(names, ["raxCreateSnowTaleScene", "raxSnowContactList"], { window: { devicePixelRatio: 2 } });
   const { Pixi, doc, canvases } = miniPixi();
   const rect = { x: 0, y: 100, width: 400, height: 40 };
@@ -635,7 +635,7 @@ test("S5/R01 GPU 场景：接触阴影共用一张 shadow.soft 纹理、落在�
   assert.equal(stage.children.length, 0, "dispose 后舞台不残留");
 
   /* Canvas2D 渲染器：同一份清单、整帧共用一张小画布（同一文档同一主题只建一次） */
-  const c2d = load(["02-core", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "11-render", "39-snow-display"], ["zuThemeCreateRenderer", "zuThemeResourceScope", "raxSnowContactList"], { ZU_TOKENS: pack.PACK_TOKENS, ZU_DEBUG: [] });
+  const c2d = load(["02-core", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "48-render-report", "24-mpm-auto-mode", "11-render", "39-snow-display"], ["zuThemeCreateRenderer", "zuThemeResourceScope", "raxSnowContactList"], { ZU_TOKENS: pack.PACK_TOKENS, ZU_DEBUG: [] });
   const draws = [];
   const ctx = { setTransform() {}, clearRect() {}, save() {}, restore() {}, scale() {}, translate() {}, beginPath() {}, rect() {}, clip() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {}, closePath() {},
     fill() {}, stroke() {}, arc() {}, globalAlpha: 1, fillStyle: "", strokeStyle: "", lineWidth: 1,
@@ -684,7 +684,7 @@ function el(tag, attrs, parent) {
 
 
 test("S7/I01 输入守卫：宿主控件（输入法编辑器、附件、发送停止、弹窗、ARIA 控件、可拖元素）上的按下不被场景抓取；空白区域照常", () => {
-  const api = load(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "14-snow-input", "43-decor-layout"], ["zuSnowIsHostControl", "zuSnowCreateInput"]);
+  const api = load(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "24-mpm-auto-mode", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "31-mouse-snow", "14-snow-input", "43-decor-layout"], ["zuSnowIsHostControl", "zuSnowCreateInput"]);
   const editor = el("div", { contenteditable: "true", "data-lexical-editor": "true" });
   const guarded = [
     el("span", {}, editor),                                                        /* 选区／复制：编辑器内文本 */
@@ -732,7 +732,7 @@ test("S7/I01 输入守卫：宿主控件（输入法编辑器、附件、发送�
 /* 雪景 1.2.5（用户要求清点「哪些不能拖拽或者放置到输入框外」）：礼物可拖——按住即抓起、拖着走、松手放下；按住没动就松手＝打开。
  * 抓取顺序：球 → 礼物 → 伙伴 → 树 → 雪人 → 点树；拖礼物期间别的按下不受理；取消、失焦、页面隐藏、卸载都把礼物从手里放下。 */
 test("S7/I02 礼物拖动的输入链路：抓取顺序球→礼物→伙伴→树→雪人；按住没动就松手＝打开；别的指针不受理；取消／失焦／隐藏／卸载都放下", () => {
-  const api = load(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "14-snow-input", "43-decor-layout"], ["zuSnowIsHostControl", "zuSnowCreateInput"]);
+  const api = load(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "24-mpm-auto-mode", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "31-mouse-snow", "14-snow-input", "43-decor-layout"], ["zuSnowIsHostControl", "zuSnowCreateInput"]);
   const calls = [], docEvents = new Map(), winEvents = new Map();
   const doc = { visibilityState: "visible", addEventListener(n, f) { docEvents.set(n, f); }, removeEventListener(n) { docEvents.delete(n); }, createElement() { throw new Error("no handles expected"); } };
   const win = { addEventListener(n, f) { winEvents.set(n, f); }, removeEventListener(n) { winEvents.delete(n); } };
@@ -999,7 +999,7 @@ test("S6/DESIGN§5 质量策略映射：balanced 固定在「飞屑关」且不�
 });
 
 test("S6 场景接入：阶梯按帧驱动模拟档位与雪面材质，外观切换重置统计，帧时明细仅调试模式可见；模拟档位真的关掉飞屑与近雪", () => {
-  const names = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "44-snow-ladder", "45-snow-flake-batch"];
+  const names = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "48-render-report", "24-mpm-auto-mode", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "44-snow-ladder", "45-snow-flake-batch"];
   const api = load(names, ["raxCreateSnowTaleScene"], { window: { devicePixelRatio: 2 } });
   const { Pixi, doc } = miniPixi();
   const origFill = Pixi.Graphics.prototype.fill;
@@ -1059,7 +1059,7 @@ test("S6 场景接入：阶梯按帧驱动模拟档位与雪面材质，外观�
 
   /* 模拟侧：档位 ≥1 不再出生飞屑，≥2 不再出生近层大雪；档位 0 的物理与随机序列不变 */
   const sim = load(PHYS, ["zuSnowCreatePile"]);
-  const simApi = load(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "43-decor-layout"], ["zuSnowCreateSimulation"]);
+  const simApi = load(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "24-mpm-auto-mode", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "43-decor-layout"], ["zuSnowCreateSimulation"]);
   const mk = () => { const s = simApi.zuSnowCreateSimulation({ width: 400, height: 200, maxDepth: 24, rng: lcg(963), surfaces: [{ id: "c", epoch: 1, kind: "ledge", role: "composer", x0: 0, x1: 400, top: 150, baseY: 174, legal: true }] });
     s.configure({ density: 340, flakeSize: 1, wind: 0, busy: false }); return s; };
   const a = mk(), b = mk();
@@ -1130,7 +1130,7 @@ function flakeItems(n, x0) {
   return a;
 }
 const layerCount = (scene, name) => { const hit = scene.getTree().layers.find((l) => l.startsWith(name + ":")); return hit ? Number(hit.split(":")[1]) : -1; };
-const SCENE_NAMES = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "44-snow-ladder", "45-snow-flake-batch"];
+const SCENE_NAMES = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "48-render-report", "24-mpm-auto-mode", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "44-snow-ladder", "45-snow-flake-batch"];
 
 test("S8/R02 SnowTale 适配：fx 无接口／无 gl／非 WebGL2／GLSL 预编译不过时给出原因并保留 Sprite 池；可用时三层染色接到实例槽位", () => {
   const FXB = loadFxBatch();

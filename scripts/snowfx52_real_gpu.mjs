@@ -30,7 +30,9 @@ const BASELINE = arg('--baseline', null);
 const HOST = join(ROOT, 'src', 'theme-pack', 'snowtale');
 if (!existsSync(CHROME)) { process.stdout.write('UNVERIFIED: 找不到 Chrome（用 --chrome 指定）: ' + CHROME + '\n'); process.exit(2); }
 mkdirSync(OUT, { recursive: true });
-const production = ['17-mpm-solver.js', '18-mpm-patches.js', '19-gpu-mpm.js'].map((f) => readFileSync(join(HOST, f), 'utf8')).join('\n');
+/* SnowFX 5.2 R2：18 的硬依赖分片（历史重放／统一收尾／AUTO 决策／渲染回报契约）随当前树一并注入；基线对照仍是它自己的三片。 */
+const production = ['17-mpm-solver.js', '18-mpm-patches.js', '19-gpu-mpm.js', '22-mpm-history.js', '23-patch-finalize.js', '24-mpm-auto-mode.js', '48-render-report.js']
+  .filter((f) => existsSync(join(HOST, f))).map((f) => readFileSync(join(HOST, f), 'utf8')).join('\n');
 const fill = (page, extra) => readFileSync(join(here, 'snowfx52_pages', page), 'utf8')
   .split('__SRC__').join(JSON.stringify(production)).split('__WGSL_OVERRIDE__').join(extra && extra.wgsl ? JSON.stringify(extra.wgsl) : 'null')
   .split('__WGSL_TAG__').join(JSON.stringify(extra && extra.tag ? extra.tag : 'snowfx52-current'))   /* join(undefined) 的分隔符是逗号——标签缺省必须给字符串 */
@@ -158,11 +160,19 @@ if (BASELINE) {
   })()`, join(OUT, 'selftest-baseline-' + BASELINE.slice(0, 8) + '.json'));
   if (baseSelf.error || !baseSelf.result) process.stdout.write('  基线自检没有返回：' + (baseSelf.error || 'no value') + '\n');
   else process.stdout.write('  基线 ' + BASELINE.slice(0, 8) + ' 自己的生产自检：' + baseSelf.result.selfTest + ' ' + JSON.stringify(baseSelf.result.lastError) + '\n');
-  const oldSource = oldFiles('19-gpu-mpm.js');
-  const wgsl = new Function(oldSource + '\nreturn ZU_GPU_MPM_WGSL;')();   // 按模板字符串原义求值基线提交的 WGSL
-  const base = await runOnce('baseline', fill('substep-page.js', { wgsl, tag: 'baseline-' + BASELINE.slice(0, 8) }), join(OUT, 'substep-baseline-' + BASELINE.slice(0, 8) + '.json'));
-  if (base.error || !base.result) report(false, '基线对照没有返回：' + (base.error || 'no value'));
-  else process.stdout.write('  基线 ' + BASELINE.slice(0, 8) + ' 240 子步：' + JSON.stringify(base.result.final) + '\n（对照组不参与通过判定）\n');
+  /* SnowFX 5.2 R2：对照组（不参与通过判定）。基线的 19 在顶层引用 17 的常量（ZU_MPM_PARTICLE_FLOATS 等），求值它的 WGSL
+   * 模板要把同一提交的 17 一并放进作用域；取不到 WGSL（更老的提交结构不同）时如实记一句、不让整轮以崩溃收场。 */
+  let wgsl = null;
+  try {
+    wgsl = new Function(oldFiles('17-mpm-solver.js') + '\n' + oldFiles('19-gpu-mpm.js') + '\nreturn ZU_GPU_MPM_WGSL;')();   // 按模板字符串原义求值基线提交的 WGSL
+  } catch (e) {
+    process.stdout.write('  基线 ' + BASELINE.slice(0, 8) + ' 的 WGSL 取不到（对照组跳过，不参与通过判定）：' + String(e && e.message || e) + '\n');
+  }
+  if (wgsl) {
+    const base = await runOnce('baseline', fill('substep-page.js', { wgsl, tag: 'baseline-' + BASELINE.slice(0, 8) }), join(OUT, 'substep-baseline-' + BASELINE.slice(0, 8) + '.json'));
+    if (base.error || !base.result) process.stdout.write('  基线对照没有返回（不参与通过判定）：' + (base.error || 'no value') + '\n');
+    else process.stdout.write('  基线 ' + BASELINE.slice(0, 8) + ' 240 子步：' + JSON.stringify(base.result.final) + '\n（对照组不参与通过判定）\n');
+  }
 }
 process.stdout.write('证据写入 ' + OUT + '\n层级：Chromium 无头＋真实 GPU；ZCode Electron 隔离世界未验证。\n');
 process.exit(failed ? 1 : 0);

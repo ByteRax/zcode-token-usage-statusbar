@@ -116,8 +116,17 @@ test("P0-01 端到端：GPU 回读里的速度／形变／塑性字段全是哨�
     assert.ok(Math.abs(sum - gpu.mass) < 1e-4, "视图质量＝材料点质量和（GPU 质量是 Float32，容差按单精度累加误差）：" + (sum - gpu.mass));
     /* 有效几何已提交：同一份结果只计一次。 */
     assert.equal(fx.manager.gpuDiagnostics().gpuUniqueRenderedGenCount, 0);
-    gpu.onRendered(gpu); gpu.onRendered(gpu);
+    /* SnowFX 5.2 R2（P1-01）：带合法回报才算提交；没有回报的调用不计数。 */
+    const rep = m.raxSnowRenderReportCreate();
+    m.raxSnowRenderReportBegin(rep, gpu, "test");
+    for (let i = 0; i < gpu.count; i++) m.raxSnowRenderReportContrib(rep, i);
+    m.raxSnowRenderReportGeometry(rep, 480, 0, 1, 40, gpu.x0, gpu.floorY - 20, gpu.x1, gpu.floorY);
+    rep.submitted = true; m.raxSnowRenderReportFinish(rep, null);
+    gpu.onRendered(gpu);
+    assert.equal(fx.manager.gpuDiagnostics().gpuUniqueRenderedGenCount, 0, "没有回报不计数");
+    gpu.onRendered(gpu, rep); gpu.onRendered(gpu, rep);
     assert.equal(fx.manager.gpuDiagnostics().gpuUniqueRenderedGenCount, 1, "重复回报不重复计");
+    assert.equal(fx.manager.gpuDiagnostics().gpuGeometrySubmissions, 2, "展示帧逐帧累计");
     manager.dispose();
   } finally { restore(); }
 });
@@ -257,7 +266,7 @@ test("P0-01 布局事实源：WGSL Particle 成员序＝JS 字段偏移表；渲
 test("P0-01 Canvas2D 渲染消费：材料点经共享几何画成连续雪浪轮廓，顶点落在 patchHeight 换算的世界坐标上，并回报一次有效提交", () => {
   const globals = { ZU_TOKENS: pack.PACK_TOKENS, ZU_DEBUG: [] };
   const load = (names, exported) => new Function(...Object.keys(globals), names.map((n) => pack.fragmentSource(n)).join("\n") + "\nreturn {" + exported.join(",") + "};")(...Object.values(globals));
-  const c2d = load(["02-core", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "43-decor-layout", "11-render", "39-snow-display"],
+  const c2d = load(["02-core", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "48-render-report", "24-mpm-auto-mode", "43-decor-layout", "11-render", "39-snow-display"],
     ["zuThemeCreateRenderer", "zuThemeResourceScope", "raxSnowPatchToWorld", "raxSnowWaveOutline", "raxSnowWavePaint", "zuSnowCreateSimulation"]);
   /* 记录每一次 fill() 的路径顶点（moveTo／lineTo／二次贝塞尔控制点都留），带不带 patch 各画一帧做差集。 */
   const fills = [];

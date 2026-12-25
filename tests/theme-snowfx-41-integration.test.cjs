@@ -9,7 +9,7 @@ function load(names, exported, globals) {
   return new Function(...keys, source + "\nreturn {" + exported.join(",") + "};")(...keys.map((k) => globals[k]));
 }
 function lcg(seed) { let s = seed >>> 0; return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; }; }
-const PHYS = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "43-decor-layout"];
+const PHYS = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "24-mpm-auto-mode", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "43-decor-layout"];
 function makeSim(opts) {
   const api = load(PHYS, ["zuSnowCreateSimulation"]);
   return api.zuSnowCreateSimulation(Object.assign({ width: 600, height: 400, maxDepth: 24, rng: lcg(963), snowBody: true,
@@ -161,11 +161,12 @@ test("F11 几何迁移按质量搬雪：压实过的面 resize 后账本误差�
   const sim = api.zuSnowCreateSimulation({ width: 200, height: 100, maxDepth: 24, rng: lcg(963), surfaces: surf(200, 100), snowBody: true });
   sim.configure({ density: 340, flakeSize: 1, wind: 0, busy: false });
   for (let i = 0; i < 240; i++) sim.advance(1 / 60);
-  const before = sim.ledger().pile;
+  /* SnowFX 5.2 R2：雪檐上的质量单列一桶（ledger().cornice），几何换代时落回雪面——「迁移前的雪」按两桶合起来算。 */
+  const before = sim.ledger().pile + sim.ledger().cornice;
   assert.ok(Math.abs(sim.ledger().error) < 1e-8);
   sim.setGeometry(surf(300, 110), { width: 300, height: 110 }, null);
   assert.ok(Math.abs(sim.ledger().error) < 1e-8, "迁移后账本守恒：" + sim.ledger().error);
-  assert.ok(sim.ledger().pile <= before + 1e-8, "迁移不凭空造雪");
+  assert.ok(sim.ledger().pile + sim.ledger().cornice <= before + 1e-8, "迁移不凭空造雪");
 });
 
 /* ── SnowFX 4.1 · 对抗审查 A 修复的回归（P0、P1、P2） ── */

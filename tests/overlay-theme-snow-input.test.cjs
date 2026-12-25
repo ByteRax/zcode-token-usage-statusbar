@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const pack = require("./helpers/theme-pack-load.cjs");
-const context = pack.loadFragments(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "14-snow-input", "12-snow-audio", "43-decor-layout"]);
+const context = pack.loadFragments(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "24-mpm-auto-mode", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "31-mouse-snow", "14-snow-input", "12-snow-audio", "43-decor-layout"]);
 function fixture(raised) {
   function target() {
     const events = new Map();

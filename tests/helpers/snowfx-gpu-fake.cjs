@@ -25,8 +25,12 @@ const isF32 = (v) => ArrayBuffer.isView(v) && v.BYTES_PER_ELEMENT === 4 && !(v i
 function loadModules() {
   const names = ['zuMpmCreateSolver', 'zuMpmCreatePatchManager', 'zuGpuMpmCreate', 'zuGpuMpmUnpackPositions', 'zuGpuMpmPackParticles',
     'ZU_MPM_PATCH_W', 'ZU_MPM_PATCH_H', 'ZU_MPM_PATCH_MAX_POINTS', 'ZU_MPM_GPU_MAX_AGE_STEPS', 'ZU_MPM_GPU_MAX_AGE_MS',
-    'ZU_GPU_MPM_PARTICLE_FLOATS', 'ZU_GPU_MPM_PARTICLE_STRIDE', 'ZU_GPU_MPM_XY_FLOATS', 'ZU_GPU_MPM_READBACK_TIMEOUT_MS'];
-  const source = ['17-mpm-solver', '18-mpm-patches', '19-gpu-mpm'].map((name) => pack.fragmentSource(name)).join('\n');
+    'ZU_GPU_MPM_PARTICLE_FLOATS', 'ZU_GPU_MPM_PARTICLE_STRIDE', 'ZU_GPU_MPM_XY_FLOATS', 'ZU_GPU_MPM_READBACK_TIMEOUT_MS',
+    /* SnowFX 5.2 R2：渲染回报契约（48）——18 记账前按它做代际级判定；用例照渲染端的填法造合法回报。 */
+    'raxSnowRenderReportCreate', 'raxSnowRenderReportBegin', 'raxSnowRenderReportContrib', 'raxSnowRenderReportGeometry', 'raxSnowRenderReportFinish', 'raxSnowRenderReportVerdict'];
+  /* SnowFX 5.2 R2：22／23／48 一并装载——生产包按名序全量拼装，测试也走同一条精确路径（历史重放／统一收尾／回报判定），
+   * 不再落在「分片不在」的兼容分支上。 */
+  const source = ['17-mpm-solver', '18-mpm-patches', '19-gpu-mpm', '22-mpm-history', '23-patch-finalize', '24-mpm-auto-mode', '48-render-report'].map((name) => pack.fragmentSource(name)).join('\n');
   const factory = new Function('GPUShaderStage', 'GPUBufferUsage', 'GPUMapMode', source + '\nvar __o = {};\n[' + names.map((n) => JSON.stringify(n)).join(',') +
     '].forEach(function (k) { try { __o[k] = eval(k); } catch (e) { __o[k] = undefined; } });\nreturn __o;');
   return factory(GPU_STAGES, GPU_USAGE, { READ: 1 });

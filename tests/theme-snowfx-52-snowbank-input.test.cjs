@@ -6,7 +6,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const pack = require("./helpers/theme-pack-load.cjs");
 
-const context = pack.loadFragments(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "43-decor-layout", "14-snow-input", "12-snow-audio"]);
+const context = pack.loadFragments(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "24-mpm-auto-mode", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "31-mouse-snow", "43-decor-layout", "14-snow-input", "12-snow-audio"]);
 function lcg(seed) { let s = seed >>> 0; return () => { s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) | 0; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 const W = 1000, H = 600, CARD = { x: 400, y: 380, width: 300, height: 160, radii: { tl: 16, tr: 16, br: 16, bl: 16 } };
 const SURF = [{ id: "g", epoch: 1, kind: "floor", role: "ground", x0: 0, x1: W, top: 0, baseY: H, legal: true,

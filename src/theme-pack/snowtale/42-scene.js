@@ -98,6 +98,9 @@ function raxCreateSnowTaleScene(opts) {
     if (simulation && typeof simulation.setRenderTier === "function") { try { simulation.setRenderTier(level); } catch (e) { } }
     if (pileMesh && typeof pileMesh.setSimple === "function") { try { meshChanged = pileMesh.setSimple(level >= 3); } catch (e) { } }
     if (meshChanged) { lastPileSigs = []; stats.pileMode = pileMesh.stats().mode; }   /* 换绘制路径：下一帧全量重画 */
+    /* SnowFX 5.2 R2：多层雪丘与二维雪浪按同一档位降级（降级次序见各分片；分片不在时零开销）。 */
+    if (duneLayers && typeof duneLayers.setSimple === "function") duneLayers.setSimple(level);
+    if (waveMesh && typeof waveMesh.setQuality === "function") waveMesh.setQuality(level);
   }
   /* Reusable GPU sprite pools (zero per-frame allocations) */
   var pools = { softFlakes: [], crystalFlakes: [], glints: [], clumps: [], sparkles: [], bursts: [], gifts: [], prizes: [], balls: [], parachutes: [], shadows: [], auroraBands: [], lights: [],
@@ -109,8 +112,74 @@ function raxCreateSnowTaleScene(opts) {
   var icicleStripTex = null, icicleNeedleTex = [], visitorDrawn = 0, lastDecorSig = null;
   var pileMesh = null, snowmanLayer = null, snowmanGfx = null, cannonGfx = null, ladderGfx = null, meteorGfx = null, sleighGfx = null, mpmGfx = null;
   var plowBox = null, plowSprite = null, plowWaveGfx = null, plowWheels = [], plowBeacon = null;
+  /* SnowFX 5.2 R2：多层雪丘（27-dune-layers）、局部二维密度雪浪（25／26）与表面效果层（车辙／雪崩／雪檐）。
+   * 对应分片不在（只装部分分片的旧夹具）时保持 null，层级、绘制与计数同 R2 之前。 */
+  var duneLayers = null, waveMesh = null, duneBack = null, duneFront = null, surfaceFx = null, rutGfx = null, avalancheGfx = null, corniceGfx = null;
+  var mpmDrawn = false;   /* 本帧 MPM 雪浪是否真画出了东西（一维轮廓或二维密度场任一） */
+  /* SnowFX 5.2 R2（P1-01）：渲染回报分两个阶段。syncMpm 只是把几何命令记进 Graphics／Mesh；渲染器是否真的在本帧
+   * 渲染了这个图层，由 Pixi 的 onRender 回调给出（挂在 fx 层上：渲染组每渲染一次回调一次，回调里没有可见性判断，
+   * 所以这里自己再看一眼图层可见）。回调到了才把 submitted 置真、做几何级判定（48-render-report）并发给补丁；
+   * 图层没被渲染（挂起、隐藏、零几何）就不回报——「命令已记录」与「渲染器已提交」是两个数，都不等于「像素已显示」。
+   * 回调按「先清后设」武装：图层刚挂进舞台时还没有渲染组（Pixi 8.23 的 onRender 设早了不登记），下一帧重来。 */
+  var mpmReport = null, mpmPending = null;
+  var mpmWaveOpts = { appearance: "", light: false, dpr: 1, clock: 0 };   /* SnowFX 5.2 R2（性能）：syncMpm 每帧给 26 的选项，逐帧复用 */
+  function mpmReportFor(patch) {
+    if (typeof raxSnowRenderReportCreate !== "function") return null;
+    if (!mpmReport) mpmReport = raxSnowRenderReportCreate();
+    return raxSnowRenderReportBegin(mpmReport, patch, "pixi");
+  }
+  /* 后端可知的裁剪范围：雪浪画在铲车所在的承载面上（42 不挂遮罩、逐次绘制钳到自己的面），面的范围就是它。
+   * SnowFX 5.2 R2（性能）：补丁激活期每帧都调，改用复用缓冲——消费方（Finish）当帧同步读字段，不持有引用。 */
+  var mpmClipBuf = { x0: 0, y0: 0, x1: 0, y1: 0 };
+  function mpmClipFor(snapshot) {
+    var pr = snapshot && snapshot.plow && snapshot.piles ? snapshot.piles[snapshot.plow.region] : null;
+    if (!(pr && Number.isFinite(pr.x0) && Number.isFinite(pr.x1))) return null;
+    mpmClipBuf.x0 = pr.x0; mpmClipBuf.y0 = pr.top; mpmClipBuf.x1 = pr.x1; mpmClipBuf.y1 = pr.baseY;
+    return mpmClipBuf;
+  }
+  function mpmSubmit(patch, report, clip) {
+    /* SnowFX 5.2 R2（P1-01）：report 为空＝这一帧没画出几何，不该有任何等待中的回报——上一帧还没等到渲染回调的
+     * 回报在此作废（此前 report 为空时原样返回，旧 pending 会活到下一次图层渲染，把已清掉的旧几何当成当帧提交）。
+     * SnowFX 5.2 R2（性能）：pending 对象复用（补丁激活期每帧重建一个小对象是纯 GC 抖动）。 */
+    if (!report || !layers || !layers.fx) { mpmPending = null; return; }
+    if (!mpmPending) mpmPending = {};
+    mpmPending.patch = patch; mpmPending.report = report; mpmPending.clip = clip || null;
+    layers.fx.onRender = null;
+    layers.fx.onRender = onFxLayerRendered;
+  }
+  function onFxLayerRendered() {
+    layers.fx.onRender = null;
+    var pending = mpmPending;
+    mpmPending = null;
+    if (!pending || disposed) return;
+    if (layers.fx.visible === false || layers.fx.renderable === false || layers.fx.worldAlpha <= 0) return;
+    pending.report.submitted = true;
+    raxSnowRenderReportFinish(pending.report, pending.clip);
+    if (typeof pending.patch.onRendered === "function") pending.patch.onRendered(pending.patch, pending.report);
+  }
   /* SnowFX 5.0 铲雪车视觉状态：平滑朝向（禁瞬间 flipX）、按真实行驶距离累积的轮转角、本帧时长。 */
   var plowFace = { dir: NaN, region: -1 }, plowSpinAccum = 0, renderFrameDt = 1 / 60;
+  /* SnowFX 5.2 R2（性能）：程序化雪浪的绘图适配器只建一份——闭包里的 activeWaveGfx 每帧按铲车路线指到
+   * 当下的 Graphics（前景车用 plowWaveGfx、地面车用 groundPlowWaveGfx）。fill／stroke 的样式对象仍是每次
+   * 一个字面量：Pixi 会把它存进图元状态直到 reset，复用会被下一笔改写，不能省。 */
+  var activeWaveGfx = null;
+  var plowWaveAdapter = {
+    begin: function () { if (activeWaveGfx && activeWaveGfx.beginPath) activeWaveGfx.beginPath(); },
+    mv: function (u, h) { activeWaveGfx.moveTo(-u, -h); }, l: function (u, h) { activeWaveGfx.lineTo(-u, -h); },
+    q: function (cu, ch, u, h) { activeWaveGfx.quadraticCurveTo(-cu, -ch, -u, -h); },
+    close: function () { activeWaveGfx.closePath(); },
+    fill: function (k, alpha) { activeWaveGfx.fill({ color: RAX_SNOW_PLOW_WAVE_LOOK[k], alpha: alpha }); },
+    stroke: function (k, alpha, width) { activeWaveGfx.stroke({ color: RAX_SNOW_PLOW_WAVE_LOOK[k], alpha: alpha, width: width, cap: "round", join: "round" }); },
+    dot: function (u, h, r, k, alpha) { activeWaveGfx.circle(-u, -h, r); activeWaveGfx.fill({ color: RAX_SNOW_PLOW_WAVE_LOOK[k], alpha: alpha }); }
+  };
+  /* SnowFX 5.2 R2（性能）：铲车贴图按样式缓存（样式是设置校验过的小闭集）——旧写法每帧拼一次 "plow."+style
+   * 字符串再查两次 assets。assets 随挂载重建，mount／dispose 各清一次，不留旧实例的纹理引用。 */
+  var plowTexByKey = {};
+  function plowTextureFor(style) {
+    var key = style || "classic";
+    if (!plowTexByKey[key]) plowTexByKey[key] = assets.get("plow." + key) || assets.get("plow.classic");
+    return plowTexByKey[key];
+  }
   var groundPlowBox = null, groundPlowSprite = null, groundPlowWaveGfx = null, groundPlowWheels = [];
   var fogSprite = null;   /* F13：单张预烘焙雾条 Sprite，每帧只改 alpha／位置（无纹理上传） */
   var lightBuf = [];      /* 统一光照：本帧的光源请求，flushLights 按优先级取前 12 */
@@ -181,6 +250,7 @@ function raxCreateSnowTaleScene(opts) {
     pileSamples(nums, pl.baseProfile, 16, 10);
     pileSamples(nums, pl.density, 8, 100, h.length);
     pileSamples(nums, pl.compaction, 8, 100, h.length);
+    pileSamples(nums, pl.freshCut, 8, 100, h.length);   /* SnowFX 5.2 R2：新鲜断面变了他要重传顶点（材质的切面通道） */
     var prev = pileSigPrev[pi];
     if (prev && prev.look === look && prev.nums.length === nums.length) {
       var same = true;
@@ -212,6 +282,43 @@ function raxCreateSnowTaleScene(opts) {
     var ms = pileMesh.stats();
     stats.pileMode = ms.mode; stats.pileUploads = ms.uploads; stats.pileVertices = ms.vertices; stats.pileTriangles = ms.triangles;
     stats.pileIndexUploads = ms.indexUploads; stats.pileVertexUploads = ms.vertexUploads; stats.pileUploadBytes = ms.uploadBytes; stats.pileGlsl = ms.glsl;
+    /* SnowFX 5.2 R2：背景／前景丘层与主体同一份内容签名（dirty）——主体没变的面两层都不重建、不上传。 */
+    if (duneLayers && typeof duneLayers.update === "function") duneLayers.update(snapshot.piles, appearance, renderDpr, dirty);
+  }
+  /* SnowFX 5.2 R2：渲染列表项 → 纯数据（数值／字符串／布尔原样，嵌套数组递归，类型化数组转普通数组；函数不带出）。 */
+  function r2Plain(item) {
+    var out = {}, k, v;
+    if (!item || typeof item !== "object") return item;
+    for (k in item) {
+      v = item[k];
+      if (typeof v === "number" || typeof v === "string" || typeof v === "boolean" || v === null) out[k] = v;
+      else if (Array.isArray(v)) out[k] = v.map(r2Plain);
+      else if (ArrayBuffer.isView(v)) out[k] = Array.prototype.slice.call(v, 0, Math.min(v.length, 64));
+    }
+    return out;
+  }
+  /* SnowFX 5.2 R2 · 表面效果层：车辙（30）→ 雪崩（29）→ 雪檐（28）。三个 Graphics 常驻在雪面网格之上的
+   * surfaceFx 容器里（材质档降级画法找的是雪堆层里的 Graphics，不混进去）；各自的分片不在时整段跳过。
+   * 没画过的那一帧不 clear——空 Graphics 的 clear 虽不上传，但也没必要每帧走一遍。 */
+  var surfaceFxOpts = { appearance: "", light: false, dpr: 1, clock: 0 };   /* SnowFX 5.2 R2（性能）：逐帧复用 */
+  function syncSurfaceFx(snapshot) {
+    if (!surfaceFx) return;
+    /* SnowFX 5.2 R2（性能）：opts 每帧都要传给 30／29／28 的画法（它们只读字段、不持有引用），逐帧复用。 */
+    var opts = surfaceFxOpts;
+    opts.appearance = appearance; opts.light = appearance === "light"; opts.dpr = renderDpr; opts.clock = animTime;
+    /* 「画过没有」记在 fxDrawn 上（不用 mpmGfx 的 didDraw——那个名字被夹具当成 MPM 图元的探针，别撞名）。 */
+    if (rutGfx) {
+      var rutDrawn = typeof raxSnowRutsDraw === "function" && snapshot.ruts && snapshot.ruts.length ? raxSnowRutsDraw(rutGfx, snapshot.ruts, opts) === true : false;
+      if (!rutDrawn && rutGfx.fxDrawn) { rutGfx.clear(); rutGfx.fxDrawn = false; } else rutGfx.fxDrawn = rutDrawn;
+    }
+    if (avalancheGfx) {
+      var avDrawn = typeof raxSnowAvalancheDraw === "function" && snapshot.avalanches && snapshot.avalanches.length ? raxSnowAvalancheDraw(avalancheGfx, snapshot.avalanches, opts) === true : false;
+      if (!avDrawn && avalancheGfx.fxDrawn) { avalancheGfx.clear(); avalancheGfx.fxDrawn = false; } else avalancheGfx.fxDrawn = avDrawn;
+    }
+    if (corniceGfx) {
+      var coDrawn = typeof raxSnowCorniceDraw === "function" && snapshot.cornices && snapshot.cornices.length ? raxSnowCorniceDraw(corniceGfx, snapshot.cornices, opts) === true : false;
+      if (!coDrawn && corniceGfx.fxDrawn) { corniceGfx.clear(); corniceGfx.fxDrawn = false; } else corniceGfx.fxDrawn = coDrawn;
+    }
   }
   function syncFlakes(snapshot) {
     var vw = (snapshot.viewport && snapshot.viewport.width) || (host.viewport && host.viewport.width) || 1280;
@@ -755,9 +862,28 @@ function raxCreateSnowTaleScene(opts) {
     var patch = snapshot && snapshot.patch;
     if (!patch || !(patch.count > 0) || !patch.positions) {
       if (mpmGfx.didDraw) { mpmGfx.clear(); mpmGfx.didDraw = false; }
+      if (waveMesh && typeof waveMesh.hide === "function") waveMesh.hide();
+      mpmDrawn = false;
+      mpmPending = null;   /* 没画东西：上一帧还没等到渲染回调的回报作废 */
+      return;
+    }
+    if (waveMesh && typeof raxSnowWaveRender === "function") {
+      /* SnowFX 5.2 R2 · 局部二维密度场雪浪（25／26）：同一批材料点投影成局部密度场，等密度轮廓表达同一 x 下的
+       * 多段雪体（向前翻卷、悬空雪块、内部空隙、破碎雪舌）——一维逐列轮廓表达不了这些。回退到 Graphics 时由
+       * 26 自己经创建时拿到的 gfx 画；这里只做「在画面上」的记账与回报（P1-01：画出了才回报）。
+       * SnowFX 5.2 R2（性能）：26 只读 opts 字段不持有引用，选项对象逐帧复用。 */
+      mpmWaveOpts.appearance = appearance; mpmWaveOpts.light = appearance === "light"; mpmWaveOpts.dpr = renderDpr; mpmWaveOpts.clock = animTime;
+      var dense = raxSnowWaveRender(waveMesh, patch, mpmWaveOpts);
+      mpmDrawn = !!(dense && dense.drawn);
+      mpmFreshAt = dense && dense.solid ? animTime : -1e9;
+      /* 26 已把回报的身份／贡献点／几何填好；「渲染器已提交」由下面的两阶段回调补上。 */
+      if (mpmDrawn) mpmSubmit(patch, dense && dense.report ? dense.report : null, mpmClipFor(snapshot));
+      else mpmPending = null;   /* SnowFX 5.2 R2（P1-01）：这帧没画出几何，上一帧未送达的回报作废（与补丁不在的分支同口径） */
       return;
     }
     mpmGfx.clear();
+    /* SnowFX 5.2 R2（P1-01）：一维轮廓也逐点标「进入了最终几何」（39 的 contrib 标记），回报按它数贡献点。 */
+    if (!RAX_SNOW_WAVE.contrib) RAX_SNOW_WAVE.contrib = new Uint8Array(1024);
     /* SnowFX 5.1（goal 10.5，P0-07）：MPM 结果进入可见画面。SnowFX 5.2 · 连续雪浪：材料点投影成逐列连续轮廓
      * （39 的 raxSnowWaveOutline／raxSnowWavePath，与 Canvas2D 路径同一份几何、同一组配色）——实体带＋松散雪尖带，
      * 不再逐点画小方块。几何来自视图的 positions／masses（CPU 与 GPU 回读同格式）。 */
@@ -778,9 +904,21 @@ function raxCreateSnowTaleScene(opts) {
       }
     }
     mpmGfx.didDraw = drawn;
+    mpmDrawn = drawn;
     /* 补丁在、轮廓里却没有实体（尾部所有点都已转交铲斗）：不算雪浪在画面上，程序化雪浪立刻全额顶上。 */
     if (!wave.solid) mpmFreshAt = -1e9;
-    if (typeof patch.onRendered === "function") patch.onRendered(patch);
+    /* SnowFX 5.2 R2（P1-01）：只有真画出了几何才回报——旧写法 drawn 为 false 时照发，空轮廓的帧被记成有效提交。
+     * 回报里带贡献点数、有效面积与外接框（48 的几何级判定据此拒收零面积／无贡献的帧），提交与否等渲染回调。 */
+    var repW = null;
+    if (drawn) {
+      repW = mpmReportFor(patch);
+      if (repW) {
+        var stW = raxSnowWaveOutlineStats(wave), ciW = wave.contrib, nW = Math.min(patch.count | 0, 1024), iW;
+        if (ciW) for (iW = 0; iW < nW; iW++) if (ciW[iW]) raxSnowRenderReportContrib(repW, iW);
+        raxSnowRenderReportGeometry(repW, stW.solidArea, stW.crestArea, stW.contours, stW.points, stW.x0, stW.y0, stW.x1, stW.y1);
+      }
+    }
+    mpmSubmit(patch, repW, mpmClipFor(snapshot));
   }
   function syncPlow(snapshot) {
     if (!snapshot.plow || !host.surfaces[snapshot.plow.region]) {
@@ -831,7 +969,7 @@ function raxCreateSnowTaleScene(opts) {
     box.scale.set(-faceForScale * size, size);
     /* 铲斗抬升视觉：车身绕后轴微仰（goal 9.2 LIFTING_BLADE）；tilt 仍来自双轮触地姿态。 */
     box.rotation = pose.tilt - lift * 0.13;
-    var tex = assets.get("plow." + (plow.style || "classic")) || assets.get("plow.classic");
+    var tex = plowTextureFor(plow.style);
     if (sprite.texture !== tex) sprite.texture = tex;
     var isIce = plow.style === "ice";
     /* 车轮按真实行驶距离滚动（goal 9.3）：|vx|·dt 累积弧长，半径≈7px·scale。 */
@@ -849,15 +987,13 @@ function raxCreateSnowTaleScene(opts) {
      * 秒内淡入——补丁尾部轮廓已空时立刻全额顶上，相邻补丁之间的几帧间隔只是淡淡一层（Canvas2D 同口径）。 */
     var sinceWave = animTime - mpmFreshAt, waveFade = sinceWave > 0 ? Math.min(1, sinceWave / RAX_SNOW_WAVE_HOLD) : 0;
     if (wm > 0.6 && waveFade > 0.01) {
-      /* SnowFX 5.0（goal 9.5）不对称雪浪：后坡陡（贴铲斗挤压面）、波峰靠后、前坡缓长带雪尖——
-       * 高度随负载增强；不再是固定白色三角。 */
-      var ww = 18 + wm * 1.5, wh = (5 + wm * 0.72) * (0.8 + 0.5 * Math.min(1, wm / 24));
-      var peak = -(37 + 0.36 * ww);
-      waveGfx.moveTo(-37, 0)
-        .quadraticCurveTo(-(37 + 0.05 * ww), -0.78 * wh, peak, -wh)
-        .quadraticCurveTo(peak - 0.36 * ww, -0.5 * wh, -(37 + ww), -0.08 * wh)   /* 审查渲染路：+0.36ww 展开后 =−37 落在波峰右侧，前坡回卷穿铲斗；改减后控制点在峰与坡脚之间 */
-        .lineTo(-(37 + ww), 0).closePath()
-        .fill({ color: 0xfcfcfc, alpha: 0.97 * waveFade }).stroke({ width: 0.6, color: 0xc7d9f5, alpha: 0.7 * waveFade });
+      /* SnowFX 5.0（goal 9.5）不对称雪浪：后坡陡（贴铲斗挤压面）、波峰靠后、前坡缓长带雪尖——高度随负载增强。
+       * SnowFX 5.2 R2 复核：改卷浪（39 的 raxSnowPlowWaveShape／raxSnowPlowWaveDraw）——唇部前卷、前坡背光面冷灰、
+       * 铲斗接触处压暗、波峰亮边、两道层理、唇外三粒雪雾；卸雪时前倾（pour）。Canvas2D（11）走同一份几何与颜色。
+       * SnowFX 5.2 R2（性能）：适配器只建一份（闭包读 activeWaveGfx）——铲车载雪的每一帧都走这里，旧写法
+       * 每帧新建 1 个对象＋8 个闭包。 */
+      activeWaveGfx = waveGfx;
+      raxSnowPlowWaveDraw(plowWaveAdapter, raxSnowPlowWaveShape(wm, raxSnowPlowWavePour(plow)), waveFade);
     }
   }
   /* SnowTale Festive:1113-1141 edge-exit dive: 0.72s quadratic arc (rotate 0.96, scale 0.55) with a
@@ -872,7 +1008,7 @@ function raxCreateSnowTaleScene(opts) {
     if (isGround) { plowBox.visible = false; if (groundPlowBox) groundPlowBox.visible = true; }
     else { if (groundPlowBox) groundPlowBox.visible = false; plowBox.visible = true; }
     var dir = exit.dir === -1 ? -1 : 1, size = exit.scale;
-    var tex = assets.get("plow." + (exit.style || "classic")) || assets.get("plow.classic");
+    var tex = plowTextureFor(exit.style);
     if (sprite.texture !== tex) sprite.texture = tex;
     /* Living Snow World（goal 11.8，P1-03）：残影只剩「被控件盖住」退场的短淡出——
      * 俯冲弧线、旋转、缩放退役（物理侧 life 已收 0.25s）。 */
@@ -1091,6 +1227,9 @@ function raxCreateSnowTaleScene(opts) {
         applyTier(ladder.level);
       }
       assets = raxCreateSnowTaleAssets(Pixi, doc, opts.res || null);
+      plowTexByKey = {};   /* SnowFX 5.2 R2：assets 每次挂载重建，贴图缓存一并作废（不留旧实例的纹理引用） */
+      /* SnowFX 5.2 R2：R2 的各绘制节点随每次挂载重建（同 assets／pileMesh 的生命周期）。 */
+      duneLayers = null; waveMesh = null; duneBack = null; duneFront = null; surfaceFx = null; rutGfx = null; avalancheGfx = null; corniceGfx = null; mpmDrawn = false;
       renderDpr = (pixiRenderer && pixiRenderer.app && pixiRenderer.app.renderer && pixiRenderer.app.renderer.resolution) ||
         (typeof window !== "undefined" && window.devicePixelRatio ? Math.min(2, window.devicePixelRatio) : 1);
       snowRenderer = pixiRenderer;
@@ -1127,6 +1266,21 @@ function raxCreateSnowTaleScene(opts) {
       var liveGl = pixiRenderer && pixiRenderer.app && pixiRenderer.app.renderer && pixiRenderer.app.renderer.gl ? pixiRenderer.app.renderer.gl : null;
       glLive = liveGl;
       pileMesh = typeof raxCreateSnowPileMesh === "function" ? raxCreateSnowPileMesh(Pixi, layers.piles, appearance, liveGl) : null;
+      /* SnowFX 5.2 R2 · 纵深容器：雪堆层内的次序＝背景丘层 → 地面铲车 → 主体雪面网格 → 表面效果（车辙／雪崩／雪檐）→
+       * 前景丘层。只在对应分片在场时才建——旧夹具的层级与子节点计数同 R2 之前。 */
+      duneBack = null; duneFront = null; surfaceFx = null;
+      if (typeof raxSnowDuneLayersCreate === "function") {
+        duneBack = new Pixi.Container(); duneBack.label = "snowtale-dune-back"; layers.piles.addChildAt(duneBack, 0);
+        duneFront = new Pixi.Container(); duneFront.label = "snowtale-dune-front";
+      }
+      if (typeof raxSnowRutsDraw === "function" || typeof raxSnowAvalancheDraw === "function" || typeof raxSnowCorniceDraw === "function") {
+        surfaceFx = new Pixi.Container(); surfaceFx.label = "snowtale-surface-fx"; layers.piles.addChild(surfaceFx);
+        if (typeof raxSnowRutsDraw === "function") { rutGfx = new Pixi.Graphics(); surfaceFx.addChild(rutGfx); }
+        if (typeof raxSnowAvalancheDraw === "function") { avalancheGfx = new Pixi.Graphics(); surfaceFx.addChild(avalancheGfx); }
+        if (typeof raxSnowCorniceDraw === "function") { corniceGfx = new Pixi.Graphics(); surfaceFx.addChild(corniceGfx); }
+      }
+      if (duneFront) layers.piles.addChild(duneFront);
+      if (duneBack && duneFront) duneLayers = raxSnowDuneLayersCreate({ Pixi: Pixi, backParent: duneBack, frontParent: duneFront, appearance: appearance, gl: liveGl, dpr: renderDpr });
       /* 雪花图集：所有子帧共用一个 TextureSource（实例化批按 source 绑定、按子帧 UV 取样）。
        * 只取 source——instanced 路径不建任何子帧 Texture（sprite 路径按需惰性创建）。 */
       flakeAtlasSource = assets.flakeAtlasSource ? assets.flakeAtlasSource() : null;
@@ -1140,6 +1294,9 @@ function raxCreateSnowTaleScene(opts) {
       /* SnowFX 5.1（goal 10.5）：MPM 材料点层——短期效果层（fx），patch 活动期才画；
        * 不进雪体层（那层的 Graphics 语义＝材质档降级画法，混入会破坏「找材质档画笔」的测试探针）。 */
       mpmGfx = new Pixi.Graphics(); layers.fx.addChild(mpmGfx);
+      /* SnowFX 5.2 R2：二维密度场雪浪的绘制节点（预分配网格＋局部密度纹理；着色器预编译不过时退回上面的
+       * mpmGfx 画等密度轮廓）。紧跟 mpmGfx 加入——两者不同帧出画，次序无关紧要。 */
+      waveMesh = typeof raxSnowCreateWaveMesh === "function" ? raxSnowCreateWaveMesh({ Pixi: Pixi, parent: layers.fx, gfx: mpmGfx, appearance: appearance, gl: liveGl, dpr: renderDpr }) : null;
       plowBox = new Pixi.Container(); plowBox.visible = false;
       plowSprite = new Pixi.Sprite(assets.get("plow.classic")); plowSprite.anchor.set(44 / 88, 42 / 44); plowBox.addChild(plowSprite);
       plowWheels = [-14, 20].map(function (wx) {
@@ -1193,7 +1350,10 @@ function raxCreateSnowTaleScene(opts) {
       beginPools();
       /* F3：微晶闪烁的极慢相位——每帧只写 uTime uniform，静态雪面的顶点／索引／纹理上传保持为零。 */
       if (pileMesh && typeof pileMesh.setTime === "function") pileMesh.setTime(snowClock());
+      /* SnowFX 5.2 R2：丘层材质里的风纹只靠 uTime／uWind 两个 uniform 慢移（静态雪面仍零上传）。 */
+      if (duneLayers && typeof duneLayers.setTime === "function") { var wNow = snowWind(); duneLayers.setTime(snowClock(), wNow && Number.isFinite(wNow.x) ? wNow.x : 0); }
       syncPiles(snap);
+      syncSurfaceFx(snap);
       syncFlakes(snap);
       syncLadders(snap);
       syncShadows(snap);
@@ -1207,7 +1367,7 @@ function raxCreateSnowTaleScene(opts) {
        * （反过来的话补丁激活的第一帧两层雪浪会叠在一起）。 */
       syncMpm(snap);
       syncPlow(snap);
-      stats.mpmVisible = !!(mpmGfx && mpmGfx.didDraw);   /* goal 16：MPM 结果确实参与可见画面 */
+      stats.mpmVisible = mpmDrawn;   /* goal 16：MPM 结果确实参与可见画面（一维轮廓或二维密度场） */
       syncDecorItems(snap);
       syncFx(snap);
       syncAmbient(snap);
@@ -1219,6 +1379,9 @@ function raxCreateSnowTaleScene(opts) {
     },
     getStats: function () {
       var out = Object.assign({}, stats, { grid: gridAcc.slice() });
+      /* SnowFX 5.2 R2：丘层与二维雪浪的绘制统计（分片不在时为 null，不外露空对象）。 */
+      out.duneLayers = duneLayers && typeof duneLayers.stats === "function" ? duneLayers.stats() : null;
+      out.wave = waveMesh && typeof waveMesh.stats === "function" ? waveMesh.stats() : null;
       /* 帧时明细只在调试模式暴露（window.__raxSnowDebug＝true）：平时不外露、不上传。 */
       out.debug = debugOn && ladder ? Object.assign({ budgetMs: ladder.budgetMs, frameCostMs: stats.costMs, uploadBytes: stats.pileUploadBytes,
         uploads: stats.pileUploads, vertexUploads: stats.pileVertexUploads, indexUploads: stats.pileIndexUploads, gl: glFrame,
@@ -1287,7 +1450,12 @@ function raxCreateSnowTaleScene(opts) {
         snowmen: (snap.snowmen || []).map(function (m) { return { id: m.id, region: m.region, x: m.x, bottomY: m.bottomY, masses: m.masses.length, user: m.user === true }; }),
         /* 雪球同样导出（1.2.5：摞着的球能拖、不限两个、扔球能打倒）：真机验收时读得到位置、大小与托在谁上面。 */
         balls: (snap.balls || []).map(function (b) { return { id: b.id, region: b.region, x: b.x, y: b.y, radius: b.radius, supportId: b.supportId, grounded: b.grounded === true, vx: b.vx, vy: b.vy }; }),
-        pileMesh: pileMesh ? pileMesh.stats() : null
+        pileMesh: pileMesh ? pileMesh.stats() : null,
+        /* SnowFX 5.2 R2：雪檐／雪崩／车辙的渲染列表（28／29／30 的复用对象）随几何 inspector 一起导出——真机验收与
+         * 预览脚本据此定位特写、核对阶段；只拷纯数据字段（类型化数组转普通数组，函数与对象引用不带出）。 */
+        cornices: snap.cornices ? snap.cornices.map(r2Plain) : [],
+        avalanches: snap.avalanches ? snap.avalanches.map(r2Plain) : [],
+        ruts: snap.ruts ? snap.ruts.map(r2Plain) : []
       };
     },
     setInspector: function (on) {
@@ -1314,6 +1482,9 @@ function raxCreateSnowTaleScene(opts) {
       var nextViewport = host ? host.viewport : null;
       var viewportChanged = JSON.stringify(prevViewport) !== JSON.stringify(nextViewport);
       if (viewportChanged || prevAppearance !== appearance) lastPileSigs = [];
+      /* SnowFX 5.2 R2：外观／视口变了，丘层与雪浪节点同样整体失效（下一帧全量重画）。 */
+      if (duneLayers && (viewportChanged || prevAppearance !== appearance) && typeof duneLayers.invalidate === "function") duneLayers.invalidate();
+      if (waveMesh && prevAppearance !== appearance && typeof waveMesh.setAppearance === "function") waveMesh.setAppearance(appearance);
       /* 切换主题（外观）重置阶梯统计：换一套绘制成本后重新观测。 */
       if (prevAppearance !== appearance && ladder) resetLadder();
     },
@@ -1323,6 +1494,8 @@ function raxCreateSnowTaleScene(opts) {
         limitSnowPixels(size.width, size.height);
       }
       lastPileSigs = [];
+      if (duneLayers && typeof duneLayers.invalidate === "function") duneLayers.invalidate();
+      if (waveMesh && typeof waveMesh.setDpr === "function") waveMesh.setDpr(renderDpr);
     },
     onContextRestored: function () {
       /* Every GL buffer of the pile meshes is gone with the context: re-assign their data (a Buffer
@@ -1330,16 +1503,23 @@ function raxCreateSnowTaleScene(opts) {
       lastPileSigs = [];
       if (pileMesh && typeof pileMesh.invalidate === "function") pileMesh.invalidate();
       if (flakeBatch && typeof flakeBatch.invalidate === "function") flakeBatch.invalidate();
+      if (duneLayers && typeof duneLayers.invalidate === "function") duneLayers.invalidate();
+      if (waveMesh && typeof waveMesh.invalidate === "function") waveMesh.invalidate();
     },
     dispose: function () {
       snowRenderer = null;
       if (disposed) return;
       disposed = true;
       treeNodes = Object.create(null); buddyNodes = Object.create(null);
-      flakeMetaCache = Object.create(null); lastDecorSig = null; pileSigPrev = [];
+      flakeMetaCache = Object.create(null); lastDecorSig = null; pileSigPrev = []; plowTexByKey = {};
       Object.keys(pools).forEach(function (k) { pools[k] = []; });
       if (flakeBatch) { try { flakeBatch.destroy(); } catch (e) { } flakeBatch = null; flakeInst = null; }
+      if (mpmPending && layers && layers.fx) layers.fx.onRender = null;
+      mpmPending = null; mpmReport = null;
       if (pileMesh) { try { pileMesh.destroy(); } catch (e) { } pileMesh = null; }
+      if (duneLayers) { try { duneLayers.destroy(); } catch (e) { } duneLayers = null; }
+      if (waveMesh) { try { waveMesh.destroy(); } catch (e) { } waveMesh = null; }
+      duneBack = null; duneFront = null; surfaceFx = null; rutGfx = null; avalancheGfx = null; corniceGfx = null; mpmDrawn = false;
       mpmGfx = null;
       if (root) { try { root.destroy({ children: true }); } catch (e) { } root = null; }
       if (actorRoot) { try { actorRoot.destroy({ children: true }); } catch (e) { } actorRoot = null; }

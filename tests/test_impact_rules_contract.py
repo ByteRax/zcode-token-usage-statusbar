@@ -31,9 +31,12 @@ NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
 def _git(repo, *args):
+    """在迷你仓库里跑 git。maintenance.auto=false：提交之后不让 git 拉起后台自动维护——它在十几毫秒后往仓库里写
+    info/refs 之类的文件，用例结束删临时目录时正好撞上（Apple Git 2.54 实测），报 Directory not empty。
+    gc.auto=0 拦不住它（同一夹具实测：6 轮里 6 轮照样写；maintenance.auto=false 是 0 轮）。迷你仓库用完即删，不需要维护。"""
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C")
     proc = subprocess.run(
-        ["git", "-C", str(repo)] + list(args),
+        ["git", "-c", "maintenance.auto=false", "-C", str(repo)] + list(args),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         env=env,
@@ -93,6 +96,18 @@ def _init_mini_repo(base_dir):
         "tests/test_statusbar_rate.py": "# t\n",
         "tests/test_deploy_hot.py": "# t\n",
         "tests/test_hot3.py": "# t\n",   # 组合协议（scripts/hot3.py）的消费者：fam_single_script_deploy_hot
+        # Hot Update 3.0 R2 的回归（幂等请求、回滚一致性、恢复与身份、回收、对抗审查场景）：同一族的消费者
+        "tests/test_hot3_r2_requests.py": "# t\n",
+        "tests/test_hot3_r2_rollback.py": "# t\n",
+        "tests/test_hot3_r2_recovery.py": "# t\n",
+        "tests/test_hot3_r2_gc.py": "# t\n",
+        "tests/test_hot3_r2_adversarial.py": "# t\n",
+        "tests/test_hot3_r2_perf.py": "# t\n",
+        "tests/test_hot3_r2_edges.py": "# t\n",
+        "tests/test_hot3_r2_crash_matrix.py": "# t\n",
+        "tests/test_hot3_r2_soak.py": "# t\n",
+        "tests/test_hot3_r2_stateful.py": "# t\n",
+        "tests/test_hot3_r2_multiprocess.py": "# t\n",
         # fam_skill（docs/SKILL-INSTALL.md）与 fam_docs_ui（docs/ui/ui-lab.html）的消费者桩：
         # 这两个文档在 denylist，规则展开在这些迷你仓库用例里必须非空
         "tests/test_skill_asset.py": "# t\n",
@@ -744,6 +759,17 @@ def _init_overlay_repo(base_dir):
         "tests/test_mobile_userscript_build.py": "# t\n",
         "tests/test_check_all.py": "# t\n",
         "tests/test_deploy_hot.py": "# t\n",
+        "tests/test_hot3_r2_requests.py": "# t\n",
+        "tests/test_hot3_r2_rollback.py": "# t\n",
+        "tests/test_hot3_r2_recovery.py": "# t\n",
+        "tests/test_hot3_r2_gc.py": "# t\n",
+        "tests/test_hot3_r2_adversarial.py": "# t\n",
+        "tests/test_hot3_r2_perf.py": "# t\n",
+        "tests/test_hot3_r2_edges.py": "# t\n",
+        "tests/test_hot3_r2_crash_matrix.py": "# t\n",
+        "tests/test_hot3_r2_soak.py": "# t\n",
+        "tests/test_hot3_r2_stateful.py": "# t\n",
+        "tests/test_hot3_r2_multiprocess.py": "# t\n",
         "tests/test_restart_notice.py": "# t\n",
         "tests/test_runtime_sync_guard.py": "# t\n",
         "tests/test_plugin_contract.py": "# t\n",

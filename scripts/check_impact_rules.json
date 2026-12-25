@@ -1087,7 +1087,18 @@
       "node_patterns": [],
       "python_patterns": [
         "tests/test_deploy_hot.py",
-        "tests/test_hot3.py"
+        "tests/test_hot3.py",
+        "tests/test_hot3_r2_requests.py",
+        "tests/test_hot3_r2_rollback.py",
+        "tests/test_hot3_r2_recovery.py",
+        "tests/test_hot3_r2_gc.py",
+        "tests/test_hot3_r2_adversarial.py",
+        "tests/test_hot3_r2_perf.py",
+        "tests/test_hot3_r2_edges.py",
+        "tests/test_hot3_r2_crash_matrix.py",
+        "tests/test_hot3_r2_soak.py",
+        "tests/test_hot3_r2_stateful.py",
+        "tests/test_hot3_r2_multiprocess.py"
       ],
       "allow_empty_patterns": [],
       "reason": "选择性热部署工具、组合协议（hot3）及证据探针"

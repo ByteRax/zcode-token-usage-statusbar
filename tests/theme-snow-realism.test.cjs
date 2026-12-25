@@ -21,6 +21,13 @@ function loadPhysics() {
   vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/10-snow-physics.js"), "utf8"), ctx, { filename: "10-snow-physics.js" });
   vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/17-mpm-solver.js"), "utf8"), ctx, { filename: "17-mpm-solver.js" });
   vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/18-mpm-patches.js"), "utf8"), ctx, { filename: "18-mpm-patches.js" });
+  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/22-mpm-history.js"), "utf8"), ctx, { filename: "22-mpm-history.js" });
+  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/23-patch-finalize.js"), "utf8"), ctx, { filename: "23-patch-finalize.js" });
+  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/24-mpm-auto-mode.js"), "utf8"), ctx, { filename: "24-mpm-auto-mode.js" });
+  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/48-render-report.js"), "utf8"), ctx, { filename: "48-render-report.js" });
+  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/28-cornice.js"), "utf8"), ctx, { filename: "28-cornice.js" });
+  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/29-avalanche.js"), "utf8"), ctx, { filename: "29-avalanche.js" });
+  vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/30-plow-dynamics.js"), "utf8"), ctx, { filename: "30-plow-dynamics.js" });
   vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/16-wind-field.js"), "utf8"), ctx, { filename: "16-wind-field.js" });
   vm.runInContext(fs.readFileSync(path.join(ROOT, "src/theme-pack/snowtale/43-decor-layout.js"), "utf8"), ctx, { filename: "43-decor-layout.js" });   // SnowFX v2：分配器与物理同属一个工厂作用域
   return ctx;
@@ -33,6 +40,13 @@ function loadSceneBundle() {
     "src/theme-pack/snowtale/10-snow-physics.js",
     "src/theme-pack/snowtale/16-wind-field.js",
     "src/theme-pack/snowtale/18-mpm-patches.js",
+    "src/theme-pack/snowtale/22-mpm-history.js",
+    "src/theme-pack/snowtale/23-patch-finalize.js",
+    "src/theme-pack/snowtale/24-mpm-auto-mode.js",
+    "src/theme-pack/snowtale/48-render-report.js",
+    "src/theme-pack/snowtale/28-cornice.js",
+    "src/theme-pack/snowtale/29-avalanche.js",
+    "src/theme-pack/snowtale/30-plow-dynamics.js",
     "src/theme-pack/snowtale/39-snow-display.js",
     "src/theme-pack/snowtale/40-scene-assets.js",
     "src/theme-pack/snowtale/41-scene-pile-mesh.js",

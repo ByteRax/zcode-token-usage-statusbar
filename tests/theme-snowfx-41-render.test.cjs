@@ -16,7 +16,7 @@ function lcg(seed) {
   return () => { s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 }
 const DISPLAY = ["39-snow-display", "40-scene-assets"];
-const SCENE_NAMES = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "44-snow-ladder", "45-snow-flake-batch"];
+const SCENE_NAMES = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "48-render-report", "24-mpm-auto-mode", "39-snow-display", "40-scene-assets", "41-scene-pile-mesh", "42-scene", "44-snow-ladder", "45-snow-flake-batch"];
 
 /* ---- 迷你 Pixi＋文档桩（同 theme-snowfx-shape.miniPixi：足以跑真实资产工厂、GLSL 网格与场景挂载） ---- */
 function miniPixi() {
@@ -419,14 +419,14 @@ test("统一光照：雪橇暖光走光源池（additive Sprite、lights 计数�
 
 /* ---------- 双后端一致性：同一固定种子快照下顶线同源、流星尘埃数与围巾摆幅相等 ---------- */
 test("双后端一致性：Canvas2D 雪面顶线＝raxSnowBuildPileSegments 同源节点（偏差 0）；流星尘埃在世颗数与围巾摆幅两后端同一数值", () => {
-  const phys = load(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "43-decor-layout"], ["zuSnowCreatePile"]);
+  const phys = load(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "24-mpm-auto-mode", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "43-decor-layout"], ["zuSnowCreatePile"]);
   const pile = phys.zuSnowCreatePile({ id: "c", epoch: 1, kind: "capsule", role: "capsule", x0: 0, x1: 360, top: 300, baseY: 400, legal: true,
     radii: { tl: 16, tr: 16, br: 16, bl: 16 }, supportSpan: { left: 9, right: 351 } }, 24, 120);
   const rng = lcg(963);
   for (let i = 0; i < 2500; i++) { pile.deposit(120 + (rng() - 0.5) * 120, 30); pile.relax(); }
   const snap = pile.snapshot();
   const shared = load(["39-snow-display"], ["raxSnowBuildPileSegments", "raxSnowMeteorDustAt", "raxSnowScarfSwing"]);
-  const c2d = load(["02-core", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "39-snow-display", "11-render"], ["zuThemePaintSnow"], { ZU_TOKENS: pack.PACK_TOKENS, ZU_DEBUG: [] });
+  const c2d = load(["02-core", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "48-render-report", "24-mpm-auto-mode", "39-snow-display", "11-render"], ["zuThemePaintSnow"], { ZU_TOKENS: pack.PACK_TOKENS, ZU_DEBUG: [] });
   const rec = recordingCtx();
   const before = JSON.stringify(snap.heights);
   c2d.zuThemePaintSnow(rec.ctx, { piles: [snap], flakes: [], viewport: { height: 400 } }, false);

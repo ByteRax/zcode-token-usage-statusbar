@@ -84,7 +84,10 @@ async function inChrome(expressions, stopAfterFirst) {
   }
 }
 
-const production = ['17-mpm-solver.js', '18-mpm-patches.js', '19-gpu-mpm.js'].map((f) => pack.fragmentSource(f.replace('.js', ''))).join('\n');
+/* SnowFX 5.2 R2：18 的硬依赖分片（历史重放／统一收尾／AUTO／渲染回报契约）一并注入——拿回归测试去跑修复前的旧树时这些文件不存在，按存在与否过滤。 */
+const fs0 = require('node:fs'), path0 = require('node:path');
+const production = ['17-mpm-solver.js', '18-mpm-patches.js', '19-gpu-mpm.js', '22-mpm-history.js', '23-patch-finalize.js', '24-mpm-auto-mode.js', '48-render-report.js']
+  .filter((f) => fs0.existsSync(path0.join(pack.PACK_DIR, f))).map((f) => pack.fragmentSource(f.replace('.js', ''))).join('\n');
 /* 自检页：生产源码原样注入；管理器 probe→selfTest，onState 回调带回鲁棒统计。 */
 const selfTestExpression = `(async () => {
   const m = new Function(${JSON.stringify(production)} + '\\nreturn { zuGpuMpmCreate, zuMpmCreateSolver };')();

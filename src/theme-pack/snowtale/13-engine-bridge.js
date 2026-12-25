@@ -233,6 +233,17 @@ function zuThemeCreatePixiRenderer(opts) {
           expose("__raxSnowDebug", { configurable: true, get: function () {
             return !!(scene && typeof scene.getStats === "function" && scene.getStats().debug);
           }, set: function (v) { if (scene && typeof scene.setDebug === "function") scene.setDebug(v === true); } });
+          /* SnowFX 5.2 R2（P1-06，仅调试、只在本隔离世界可达、不占设置键不持久化）：__raxSnowGpuMode 读当前生效的计算模式、
+           * 写 "auto" | "cpu-only" | "mirror-validate" | "gpu-primary" 从下一个补丁生效——真实宿主上 AUTO 在快 CPU 机器落 cpu-only，
+           * 没有这个开关就无法在真机上拿到 GPU_PRIMARY／MIRROR_VALIDATE 的端到端证据。非法值拒收并保持原值。 */
+          expose("__raxSnowGpuMode", { configurable: true,
+            get: function () { return opts.simulation && typeof opts.simulation.gpuDiagnostics === "function" ? opts.simulation.gpuDiagnostics().requestedMode : null; },
+            set: function (v) { if (opts.simulation && typeof opts.simulation.setGpuMode === "function") opts.simulation.setGpuMode(v); } });
+          /* SnowFX 5.2 R2 复核二（仅调试、只在本隔离世界可达、不占设置键不持久化）：__raxSnowPlow = <面的序号> 立刻对那个面手动出车
+           * （等价于场景菜单里对这块面点「铲雪」）。自动清扫在持续降雪下总是先轮到输入框（Composer 的 65% 门最后裁决），
+           * 地面英雄路线在预览里等不到——铲车各阶段的验收场景靠它点名地面。 */
+          expose("__raxSnowPlow", { configurable: true,
+            set: function (v) { if (opts.simulation && typeof opts.simulation.requestPlow === "function" && Number.isInteger(v) && v >= 0) opts.simulation.requestPlow("manual", v); } });
           /* A/B 开关（仅调试）：__raxSnowFlakePath = "sprite" | "instanced" 现场切换雪花绘制路径。 */
           expose("__raxSnowFlakePath", { configurable: true, get: function () {
             return scene && typeof scene.getStats === "function" && scene.getStats() ? scene.getStats().flakePath : null;

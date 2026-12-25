@@ -973,6 +973,13 @@ test("composer restricts snow to the dock perimeter and window adds only an empt
   vm.runInContext(fs.readFileSync(path.join(pack.PACK_DIR, "16-wind-field.js"), "utf8"), physics);
   vm.runInContext(fs.readFileSync(path.join(pack.PACK_DIR, "17-mpm-solver.js"), "utf8"), physics);
   vm.runInContext(fs.readFileSync(path.join(pack.PACK_DIR, "18-mpm-patches.js"), "utf8"), physics);
+  vm.runInContext(fs.readFileSync(path.join(pack.PACK_DIR, "22-mpm-history.js"), "utf8"), physics);
+  vm.runInContext(fs.readFileSync(path.join(pack.PACK_DIR, "23-patch-finalize.js"), "utf8"), physics);
+  vm.runInContext(fs.readFileSync(path.join(pack.PACK_DIR, "24-mpm-auto-mode.js"), "utf8"), physics);
+  vm.runInContext(fs.readFileSync(path.join(pack.PACK_DIR, "48-render-report.js"), "utf8"), physics);
+  vm.runInContext(fs.readFileSync(path.join(pack.PACK_DIR, "28-cornice.js"), "utf8"), physics);
+  vm.runInContext(fs.readFileSync(path.join(pack.PACK_DIR, "29-avalanche.js"), "utf8"), physics);
+  vm.runInContext(fs.readFileSync(path.join(pack.PACK_DIR, "30-plow-dynamics.js"), "utf8"), physics);
   vm.runInContext(fs.readFileSync(path.join(pack.PACK_DIR, "43-decor-layout.js"), "utf8"), physics);   // SnowFX v2：分配器与物理同属一个工厂作用域
   for (const ledgeSnow of [true, false]) {
     const surfaces = resized.surfaces.map(({ id, epoch, kind, rect }) => ({ id, epoch, kind, legal: true,

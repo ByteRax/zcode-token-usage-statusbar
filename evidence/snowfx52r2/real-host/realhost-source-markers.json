@@ -1,0 +1,165 @@
+{
+ "world": {
+  "id": 3,
+  "type": "isolated"
+ },
+ "scriptsInWorld": 3,
+ "biggest": [
+  {
+   "scriptId": "197256",
+   "chars": 2315648,
+   "startLine": 0,
+   "endLine": 27756,
+   "url": "zusage-theme://pkg",
+   "r2": [
+    [
+     "SnowFX 5.2 R2",
+     201
+    ],
+    [
+     "raxSnowCorniceDrawCanvas",
+     3
+    ],
+    [
+     "skimMass",
+     6
+    ],
+    [
+     "raxSnowRenderReportVerdict",
+     6
+    ],
+    [
+     "RAX_AVALANCHE_FLUX_MAX",
+     3
+    ],
+    [
+     "raxSnowPlowWavePour",
+     3
+    ],
+    [
+     "ZU_MPM_AUTO",
+     0
+    ],
+    [
+     "__raxSnowGpuMode",
+     2
+    ]
+   ],
+   "old": [
+    [
+     "SnowFX 5.2：",
+     47
+    ],
+    [
+     "ZU_GPU_MPM_WGSL",
+     2
+    ]
+   ],
+   "head": "if (typeof location === \"undefined\" || String(location.protocol) !== \"file:\" || String(loc"
+  },
+  {
+   "scriptId": "197255",
+   "chars": 2285,
+   "startLine": 0,
+   "endLine": 1,
+   "url": "zusage-theme://pkg",
+   "r2": [
+    [
+     "SnowFX 5.2 R2",
+     0
+    ],
+    [
+     "raxSnowCorniceDrawCanvas",
+     0
+    ],
+    [
+     "skimMass",
+     0
+    ],
+    [
+     "raxSnowRenderReportVerdict",
+     0
+    ],
+    [
+     "RAX_AVALANCHE_FLUX_MAX",
+     0
+    ],
+    [
+     "raxSnowPlowWavePour",
+     0
+    ],
+    [
+     "ZU_MPM_AUTO",
+     0
+    ],
+    [
+     "__raxSnowGpuMode",
+     0
+    ]
+   ],
+   "old": [
+    [
+     "SnowFX 5.2：",
+     0
+    ],
+    [
+     "ZU_GPU_MPM_WGSL",
+     0
+    ]
+   ],
+   "head": "if (typeof location === \"undefined\" || String(location.protocol) !== \"file:\" || String(loc"
+  },
+  {
+   "scriptId": "197522",
+   "chars": 23,
+   "startLine": 0,
+   "endLine": 0,
+   "url": null,
+   "r2": [
+    [
+     "SnowFX 5.2 R2",
+     0
+    ],
+    [
+     "raxSnowCorniceDrawCanvas",
+     0
+    ],
+    [
+     "skimMass",
+     0
+    ],
+    [
+     "raxSnowRenderReportVerdict",
+     0
+    ],
+    [
+     "RAX_AVALANCHE_FLUX_MAX",
+     0
+    ],
+    [
+     "raxSnowPlowWavePour",
+     0
+    ],
+    [
+     "ZU_MPM_AUTO",
+     0
+    ],
+    [
+     "__raxSnowGpuMode",
+     0
+    ]
+   ],
+   "old": [
+    [
+     "SnowFX 5.2：",
+     0
+    ],
+    [
+     "ZU_GPU_MPM_WGSL",
+     0
+    ]
+   ],
+   "head": "typeof window.__raxBoot"
+  }
+ ]
+}

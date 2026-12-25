@@ -448,7 +448,7 @@ test("换 GPU 管理器：GPU 主求解的活动 patch 按「停摆接管」同�
 /* provider 层接线：带几何挂载的新 provider 把自己的管理器交给保留下来的模拟；探测失败后的「重试」靠下一次重挂
  * （新 provider、新管理器、新探测）——同一 provider 内只探测一次，不会反复申请设备。 */
 function snowProviderCtx(fake) {
-  const ctx = pack.loadFragments(["01-config", "02-core", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "19-gpu-mpm", "43-decor-layout",
+  const ctx = pack.loadFragments(["01-config", "02-core", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "31-mouse-snow", "48-render-report", "24-mpm-auto-mode", "19-gpu-mpm", "43-decor-layout",
     "39-snow-display", "11-render", "12-snow-audio", "13-engine-bridge", "14-snow-input", "15-snow-pack"],
     Object.assign({ ZU_TOKENS: pack.PACK_TOKENS, ZU_DEBUG: [] }, fakeGpu.webgpuGlobals(fake)));
   const W = 900, H = 300;
