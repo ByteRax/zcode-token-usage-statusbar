@@ -2,8 +2,9 @@
  * 从真实会话 store 快照流派生性能事件喂给 ZUsagePerfProjection（05-perf-projection-core，
  * 姊妹归约器的同构 wire——状态不共用、代码不 import）。生命周期按需挂载：bind 只登记
  * （WeakSet，不持强引用、零订阅，无消费者可被 GC；unbind 撤回登记——实例桥解除租约句柄时调用，
- * 桥每次重绑都是新句柄，不撤回计数只增不减，WDA-192）；acquire 引用计数 0→1 才对 store 裸
- * 订阅（不经 subscribeStore 的合并批定时器——派生是同步轻量差分）并建投影与旁路 tap
+ * 桥每次重绑都是新句柄，不撤回计数只增不减，WDA-192）；acquire 引用计数 0→1 才对 store
+ * 订阅（经 TS.createBudgetRunner 成本预算：廉价小窗仍同步逐帧，昂贵大窗按规则 12 合并尾部
+ * 通知并以 merged=true 入库）并建投影与旁路 tap
  * tracker；release 归 0 即退订并 dispose。store 的 state 为 null（wrap 层 inactive 信号）
  * 时自回收。P2 无界面消费者时全程零订阅零成本（HUD 曲线仍走自己的采样环；第一个消费者
  * 是 P3 固定面板）。wire 只产生 store 里有证据的 10 种事件：请求级（request.*）与
@@ -47,6 +48,9 @@
       (typeof row.turnId === "string" ? row.turnId : null);
   }
   var TOOL_RUNNING = { inputStreaming: 1, pendingApproval: 1, running: 1 };
+  /* 宿主 toolCall 行的终态（zcode-protocol-v4 rows.ts 的 status 枚举）。合并帧补齐只认它：
+   * 状态缺失或将来新增的中间态不当成已结束。 */
+  var TOOL_DONE = { success: 1, error: 1, cancelled: 1 };
   var OUTCOMES = { completedSuccess: "complete", completedInterrupted: "cancel", failed: "fail" };
 
   function usableStore(store) {
@@ -75,26 +79,42 @@
     var pendSeq = Object.create(null);      // turn key → { rowId: 转移序号 }
     var compactSeen = Object.create(null);  // turn key → 已发 context.compacted
     var nextSeq = Object.create(null);      // turn key → 分支内单调 seq（信封要求，core 去重兜重复派生）
+    var maxRowSeen = Object.create(null);   // turn key → 上次观测帧里的最大行号（预算合并帧补齐工具边沿的判据）
+    var obsAt = Object.create(null);        // turn key → 上次观测该轮的时刻
+    var toolSpanAt = Object.create(null);   // turn key → 最近一段工具跨度的起点（合并帧补齐防同起点重复用）
+    var toolOpen = Object.create(null);     // turn key → core 里这一轮还开着一条工具跨度（最近一条工具事件是 started）
+    var lastWindowRows = 0;
     var off = null;
     var dead = false;
 
-    function emit(view, key, sid, epoch, kind, payload, stableId, accuracy) {
+    /* at：事件发生时刻（缺省取当前时刻）。只有合并帧补齐的工具边沿会传——它发生在被跳过的帧里。 */
+    function emit(view, key, sid, epoch, kind, payload, stableId, accuracy, at) {
       var now = Date.now();
       projection.ingest({
         schema_version: 1, source_key: "overlay:" + sid, stream_id: key,
         epoch: epoch, seq: nextSeq[key] = (typeof nextSeq[key] === "number" ? nextSeq[key] : -1) + 1,
-        event_id: stableId, kind: kind, ts_ms: now, observed_at_ms: now,
+        event_id: stableId, kind: kind, ts_ms: typeof at === "number" ? at : now, observed_at_ms: now,
         accuracy: accuracy, replay: view.observedLive === false,
         scope: { session_id: sid, turn_id: key, request_id: null },
         payload: payload,
       });
     }
 
-    function turnFacts(key, sid, epoch, rows) {
+    function turnFacts(key, sid, epoch, rows, merged) {
       var view = null;
       try { view = tapTracker.get(key); } catch (e) { return; }
       if (!view) return;
       if (completed[key]) return;   // 终态粘滞从源头做起：终态轮不再派生任何事件（seq 计数与水位保持对齐）
+      var prevHigh = maxRowSeen[key], prevAt = obsAt[key];
+      var obsNow = Date.now(), high = -1;
+      for (var hi = 0; hi < rows.length; hi++) {
+        if (rows[hi] && typeof rows[hi].rowId === "number" && rows[hi].rowId > high) high = rows[hi].rowId;
+      }
+      /* 高水位只增不减：行滑出窗口或分组残缺都不把它拉低，否则下一帧会把见过的行当成新出现的。 */
+      if (high >= 0) {
+        maxRowSeen[key] = typeof prevHigh === "number" && prevHigh > high ? prevHigh : high;
+        obsAt[key] = obsNow;
+      }
       var replay = view.observedLive === false;
       if (view.complete !== true && !started[key]) {
         started[key] = 1;
@@ -130,6 +150,49 @@
           if (!Object.prototype.hasOwnProperty.call(run, rowId)) {
             emit(view, key, sid, epoch, "tool.finished", { toolClass: prevRun[rowId].cls },
                  "w:" + key + ":" + rowId + ":" + prevRun[rowId].n + ":end", "reported");
+            toolOpen[key] = false;   // core 的 finished 关掉的是那一条共享的工具跨度
+          }
+        }
+      }
+      /* 预算合并帧补齐（只有 merged 才进）：被跳过的中间帧里，一把工具可以从开始到结束都不曾被观测到——
+       * 上次观测之后才出现的行（行号大于上次的最大行号）、这次读到已是终态（TOOL_DONE），就是整段落在
+       * 缺口里的运行，逐帧差分永远补不回来。这里按行级证据补发一对 started/finished：起点取行自带的
+       * startedAt（宿主毫秒时间戳，只认落在上次观测时刻与本次观测时刻之间的值；缺失、非法、过早或来自
+       * 未来都按拿不到处理，退回上次观测时刻——那会把起点推后，时长可能低估），终点取下一把补齐工具的
+       * 起点或本次观测时刻（上界）；accuracy 记 estimated。同一起点的多把并成一段，只记行号最小那把的
+       * 类别（同类跨度同时只开一条，面板行 id 含起点）；与最近一段工具跨度同起点的不另发——那段从上次
+       * 观测起一直画到本次观测，已经盖住了它，再发只是让面板多出一条 id 相同的重复行。本轮还有工具跨度
+       * 开着时整帧不补：补出来的 started 会被 core 并进那条开着的跨度，紧跟的 finished 把它关掉——仍在
+       * 运行的工具被提前截断、之后没有实时行；开着的跨度本来就盖住了缺口里并行的那些运行。只认终态、
+       * 不认「非运行态」。同步路径不进这里：小窗行为与此前逐字节一致。 */
+      if (merged && typeof prevHigh === "number" && !toolOpen[key]) {
+        var fresh = [];
+        for (var ti = 0; ti < rows.length; ti++) {
+          var tr = rows[ti];
+          if (!tr || tr.kind !== "toolCall" || !(tr.rowId > prevHigh) || !TOOL_DONE[tr.status]) continue;
+          var raw = typeof tr.startedAt === "number" && isFinite(tr.startedAt) ? Math.floor(tr.startedAt) : NaN;
+          fresh.push({ rowId: tr.rowId, cls: toolClassOf(tr.toolName),
+                       start: raw >= prevAt && raw <= obsNow ? raw : prevAt });
+        }
+        if (fresh.length) {
+          fresh.sort(function (a, b) { return a.start - b.start || a.rowId - b.rowId; });
+          if (!toolSeq[key]) toolSeq[key] = {};
+          for (var fj = 0; fj < fresh.length; fj++) {
+            var ft = fresh[fj];
+            /* 与最近一段工具跨度同起点的不另发（上一把刚补出来的也算最近一段：同一起点的多把自然并成一段） */
+            if (toolSpanAt[key] === ft.start) continue;
+            var fk = fj + 1;
+            while (fk < fresh.length && fresh[fk].start === ft.start) fk++;
+            toolSeq[key][ft.rowId] = (toolSeq[key][ft.rowId] || 0) + 1;
+            emit(view, key, sid, epoch, "tool.started", { toolClass: ft.cls },
+                 "w:" + key + ":" + ft.rowId + ":" + toolSeq[key][ft.rowId], "estimated", ft.start);
+            emit(view, key, sid, epoch, "tool.finished", { toolClass: ft.cls },
+                 "w:" + key + ":" + ft.rowId + ":" + toolSeq[key][ft.rowId] + ":end", "estimated",
+                 fk < fresh.length ? fresh[fk].start : obsNow);
+            toolSpanAt[key] = ft.start;   // 补出来的跨度也是「最近一段」：起点恰为本次观测时刻时就是下一帧的回退值。
+            /* 取舍：这样补出来的是零长跨度，只盖住一个时刻；下一帧若有工具回退到同一时刻，会被判成同起点
+             * 而不另发——那把工具因此不单独成段。条件极苛刻（startedAt 与观测时刻同毫秒，且下一把拿不到
+             * startedAt），换来的是面板行 id 不重复。 */
           }
         }
       }
@@ -140,6 +203,10 @@
           run[rowId] = { cls: run[rowId], n: toolSeq[key][rowId] };
           emit(view, key, sid, epoch, "tool.started", { toolClass: run[rowId].cls },
                "w:" + key + ":" + rowId + ":" + run[rowId].n, "reported");
+          /* 记 obsNow 而不是 emit 里现取的时刻：回退值 prevAt 取自同一处的 obsAt，两边同源才比得准
+           * （真实时钟下两次 Date.now() 可以差 1ms）。 */
+          toolSpanAt[key] = obsNow;
+          toolOpen[key] = true;
         } else {
           run[rowId] = prevRun[rowId];
         }
@@ -208,7 +275,7 @@
       }
     }
 
-    var derive = function () {
+    var derive = function (merged) {
       var st;
       try { st = store.getState(); } catch (e) { return; }
       if (st == null) { unmount(); return; }   // wrap 层 inactive 信号（null state）→ 生产自回收
@@ -221,12 +288,18 @@
         toolRun = Object.create(null); agentRun = Object.create(null); approvalPend = Object.create(null);
         toolSeq = Object.create(null); agentSeq = Object.create(null); pendSeq = Object.create(null);
         compactSeen = Object.create(null); nextSeq = Object.create(null);
+        maxRowSeen = Object.create(null); obsAt = Object.create(null);
+        toolSpanAt = Object.create(null); toolOpen = Object.create(null);
       }
       var rows = snap.rows && snap.rows.window && typeof snap.rows.window.length === "number" ? snap.rows.window : null;
       if (!rows) return;
-      try { tapTracker.ingest(snap, false); } catch (e) { return; }   // 裸订阅无合并批，逐帧入库
+      lastWindowRows = rows.length;
+      try { tapTracker.ingest(snap, merged === true); } catch (e) { return; }
       var sid = typeof snap.sessionId === "string" ? snap.sessionId : "";
-      /* 每 turn 每帧只 get 一次；同一帧的原始行按 key 归组（工具/审批差分要逐行证据）。 */
+      /* 每 turn 每帧只 get 一次；同一帧的原始行按 key 归组（工具/审批差分要逐行证据）。
+       * 归组下标要按「有没有这个键」判，不能写成 `!seen[key]`：下标 0 是假值，落在首组的轮会被再拆一组
+       * （第一行一组、其余一组），同一帧对它跑两遍差分——首组的轮里一直在跑的工具每帧先结束后再开，
+       * 攒出一串零长跨度；合并帧补齐也会被第二遍的残缺高水位误导。 */
       var seen = Object.create(null);
       var grouped = [];
       for (var i = 0; i < rows.length; i++) {
@@ -234,17 +307,21 @@
         if (!row || typeof row.turnId !== "string") continue;
         var key = turnKeyOf(row);
         if (!key) continue;
-        if (!seen[key]) { seen[key] = grouped.length; grouped.push({ key: key, rows: [] }); }
+        if (!Object.prototype.hasOwnProperty.call(seen, key)) { seen[key] = grouped.length; grouped.push({ key: key, rows: [] }); }
         grouped[seen[key]].rows.push(row);
       }
       for (var g = 0; g < grouped.length; g++) {
-        try { turnFacts(grouped[g].key, sid, epochSeq, grouped[g].rows); } catch (e) { /* 单轮失败不阻断其余轮 */ }
+        try { turnFacts(grouped[g].key, sid, epochSeq, grouped[g].rows, merged === true); } catch (e) { /* 单轮失败不阻断其余轮 */ }
       }
     };
 
+    var budget = typeof TS.createBudgetRunner === "function"
+      ? TS.createBudgetRunner(function (merged) { derive(merged); }, { shouldBudget: function () { return lastWindowRows > 400; } }) : null;
+    var onNotify = budget ? budget.onNotify : derive;
     function unmount() {
       if (dead) return;
       dead = true;
+      if (budget) budget.dispose();
       try { if (off) off(); } catch (e) { }
       try { tapTracker.dispose(); } catch (e) { }
       try { projection.dispose(); } catch (e) { }
@@ -252,15 +329,16 @@
       if (i >= 0) records.splice(i, 1);
       if (refCounts) refCounts.delete(store);
     }
-    off = store.subscribe(derive);
+    off = store.subscribe(onNotify);
     if (typeof off !== "function") {
+      if (budget) budget.dispose();
       try { tapTracker.dispose(); } catch (e) { }
       try { projection.dispose(); } catch (e) { }
       return null;
     }
     var record = { store: store, projection: projection, off: off, unmount: unmount };
     records.push(record);
-    derive();   // 首次同步派生（同 subscribeStore 的首调语义：挂载即消化当前快照）
+    (budget ? budget.onNotify : function () { derive(false); })();
     if (dead) return null;   // 首次派生即自回收（state 已为 null）：不留死记录
     return record;
   }

@@ -12418,6 +12418,7 @@ var __perfDiag = (function () {
 
 
 
+
   function attachStore(store) {
     if (!store || typeof store.getState !== "function" ||
         typeof store.subscribe !== "function") return null;
@@ -12431,6 +12432,7 @@ var __perfDiag = (function () {
     var lastEpoch = null;
     var lastChars = Object.create(null);   
     var lastComplete = Object.create(null);
+    var lastWindowRows = 0;
     var derive = function () {
       var st = store.getState();
       if (st == null) { detach(); return; }   
@@ -12449,6 +12451,7 @@ var __perfDiag = (function () {
       if (epoch == null) return;
       try { tapTracker.ingest(snap, true); } catch (e) { return; }
       var rows = snap.rows && Array.isArray(snap.rows.window) ? snap.rows.window : [];
+      lastWindowRows = rows.length;
       
       
       var seen = Object.create(null);
@@ -12483,7 +12486,11 @@ var __perfDiag = (function () {
         lastComplete[key] = completeNow;
       }
     };
+    var budget = typeof TS.createBudgetRunner === "function"
+      ? TS.createBudgetRunner(function () { derive(); }, { shouldBudget: function () { return lastWindowRows > 400; } }) : null;
+    var onNotify = budget ? budget.onNotify : derive;
     function detach() {
+      if (budget) budget.dispose();
       try { off(); } catch (e) { }
       try { tapTracker.dispose(); } catch (e) { }
       try { reducer.dispose(); } catch (e) { }
@@ -12491,8 +12498,8 @@ var __perfDiag = (function () {
       if (idx >= 0) allWires.splice(idx, 1);
       if (wired) wired.delete(store);
     }
-    var off = store.subscribe(derive);
-    if (typeof off !== "function") return null;
+    var off = store.subscribe(onNotify);
+    if (typeof off !== "function") { if (budget) budget.dispose(); return null; }
     var record = { store: store, reducer: reducer, off: off,
                    detach: detach,
                    tapTracker: tapTracker,
@@ -22649,6 +22656,7 @@ function zuPatchTeardownDispose() {
 
 
 
+
 (function () {
   var coreApi = null;      
   var bound = typeof WeakSet === "function" ? new WeakSet() : null;
@@ -22684,6 +22692,9 @@ function zuPatchTeardownDispose() {
       (typeof row.turnId === "string" ? row.turnId : null);
   }
   var TOOL_RUNNING = { inputStreaming: 1, pendingApproval: 1, running: 1 };
+  
+
+  var TOOL_DONE = { success: 1, error: 1, cancelled: 1 };
   var OUTCOMES = { completedSuccess: "complete", completedInterrupted: "cancel", failed: "fail" };
 
   function usableStore(store) {
@@ -22712,26 +22723,42 @@ function zuPatchTeardownDispose() {
     var pendSeq = Object.create(null);      
     var compactSeen = Object.create(null);  
     var nextSeq = Object.create(null);      
+    var maxRowSeen = Object.create(null);   
+    var obsAt = Object.create(null);        
+    var toolSpanAt = Object.create(null);   
+    var toolOpen = Object.create(null);     
+    var lastWindowRows = 0;
     var off = null;
     var dead = false;
 
-    function emit(view, key, sid, epoch, kind, payload, stableId, accuracy) {
+     
+    function emit(view, key, sid, epoch, kind, payload, stableId, accuracy, at) {
       var now = Date.now();
       projection.ingest({
         schema_version: 1, source_key: "overlay:" + sid, stream_id: key,
         epoch: epoch, seq: nextSeq[key] = (typeof nextSeq[key] === "number" ? nextSeq[key] : -1) + 1,
-        event_id: stableId, kind: kind, ts_ms: now, observed_at_ms: now,
+        event_id: stableId, kind: kind, ts_ms: typeof at === "number" ? at : now, observed_at_ms: now,
         accuracy: accuracy, replay: view.observedLive === false,
         scope: { session_id: sid, turn_id: key, request_id: null },
         payload: payload,
       });
     }
 
-    function turnFacts(key, sid, epoch, rows) {
+    function turnFacts(key, sid, epoch, rows, merged) {
       var view = null;
       try { view = tapTracker.get(key); } catch (e) { return; }
       if (!view) return;
       if (completed[key]) return;   
+      var prevHigh = maxRowSeen[key], prevAt = obsAt[key];
+      var obsNow = Date.now(), high = -1;
+      for (var hi = 0; hi < rows.length; hi++) {
+        if (rows[hi] && typeof rows[hi].rowId === "number" && rows[hi].rowId > high) high = rows[hi].rowId;
+      }
+       
+      if (high >= 0) {
+        maxRowSeen[key] = typeof prevHigh === "number" && prevHigh > high ? prevHigh : high;
+        obsAt[key] = obsNow;
+      }
       var replay = view.observedLive === false;
       if (view.complete !== true && !started[key]) {
         started[key] = 1;
@@ -22767,6 +22794,49 @@ function zuPatchTeardownDispose() {
           if (!Object.prototype.hasOwnProperty.call(run, rowId)) {
             emit(view, key, sid, epoch, "tool.finished", { toolClass: prevRun[rowId].cls },
                  "w:" + key + ":" + rowId + ":" + prevRun[rowId].n + ":end", "reported");
+            toolOpen[key] = false;   
+          }
+        }
+      }
+      
+
+
+
+
+
+
+
+
+
+
+      if (merged && typeof prevHigh === "number" && !toolOpen[key]) {
+        var fresh = [];
+        for (var ti = 0; ti < rows.length; ti++) {
+          var tr = rows[ti];
+          if (!tr || tr.kind !== "toolCall" || !(tr.rowId > prevHigh) || !TOOL_DONE[tr.status]) continue;
+          var raw = typeof tr.startedAt === "number" && isFinite(tr.startedAt) ? Math.floor(tr.startedAt) : NaN;
+          fresh.push({ rowId: tr.rowId, cls: toolClassOf(tr.toolName),
+                       start: raw >= prevAt && raw <= obsNow ? raw : prevAt });
+        }
+        if (fresh.length) {
+          fresh.sort(function (a, b) { return a.start - b.start || a.rowId - b.rowId; });
+          if (!toolSeq[key]) toolSeq[key] = {};
+          for (var fj = 0; fj < fresh.length; fj++) {
+            var ft = fresh[fj];
+             
+            if (toolSpanAt[key] === ft.start) continue;
+            var fk = fj + 1;
+            while (fk < fresh.length && fresh[fk].start === ft.start) fk++;
+            toolSeq[key][ft.rowId] = (toolSeq[key][ft.rowId] || 0) + 1;
+            emit(view, key, sid, epoch, "tool.started", { toolClass: ft.cls },
+                 "w:" + key + ":" + ft.rowId + ":" + toolSeq[key][ft.rowId], "estimated", ft.start);
+            emit(view, key, sid, epoch, "tool.finished", { toolClass: ft.cls },
+                 "w:" + key + ":" + ft.rowId + ":" + toolSeq[key][ft.rowId] + ":end", "estimated",
+                 fk < fresh.length ? fresh[fk].start : obsNow);
+            toolSpanAt[key] = ft.start;   
+            
+
+
           }
         }
       }
@@ -22777,6 +22847,10 @@ function zuPatchTeardownDispose() {
           run[rowId] = { cls: run[rowId], n: toolSeq[key][rowId] };
           emit(view, key, sid, epoch, "tool.started", { toolClass: run[rowId].cls },
                "w:" + key + ":" + rowId + ":" + run[rowId].n, "reported");
+          
+
+          toolSpanAt[key] = obsNow;
+          toolOpen[key] = true;
         } else {
           run[rowId] = prevRun[rowId];
         }
@@ -22845,7 +22919,7 @@ function zuPatchTeardownDispose() {
       }
     }
 
-    var derive = function () {
+    var derive = function (merged) {
       var st;
       try { st = store.getState(); } catch (e) { return; }
       if (st == null) { unmount(); return; }   
@@ -22858,12 +22932,18 @@ function zuPatchTeardownDispose() {
         toolRun = Object.create(null); agentRun = Object.create(null); approvalPend = Object.create(null);
         toolSeq = Object.create(null); agentSeq = Object.create(null); pendSeq = Object.create(null);
         compactSeen = Object.create(null); nextSeq = Object.create(null);
+        maxRowSeen = Object.create(null); obsAt = Object.create(null);
+        toolSpanAt = Object.create(null); toolOpen = Object.create(null);
       }
       var rows = snap.rows && snap.rows.window && typeof snap.rows.window.length === "number" ? snap.rows.window : null;
       if (!rows) return;
-      try { tapTracker.ingest(snap, false); } catch (e) { return; }   
+      lastWindowRows = rows.length;
+      try { tapTracker.ingest(snap, merged === true); } catch (e) { return; }
       var sid = typeof snap.sessionId === "string" ? snap.sessionId : "";
-       
+      
+
+
+
       var seen = Object.create(null);
       var grouped = [];
       for (var i = 0; i < rows.length; i++) {
@@ -22871,17 +22951,21 @@ function zuPatchTeardownDispose() {
         if (!row || typeof row.turnId !== "string") continue;
         var key = turnKeyOf(row);
         if (!key) continue;
-        if (!seen[key]) { seen[key] = grouped.length; grouped.push({ key: key, rows: [] }); }
+        if (!Object.prototype.hasOwnProperty.call(seen, key)) { seen[key] = grouped.length; grouped.push({ key: key, rows: [] }); }
         grouped[seen[key]].rows.push(row);
       }
       for (var g = 0; g < grouped.length; g++) {
-        try { turnFacts(grouped[g].key, sid, epochSeq, grouped[g].rows); } catch (e) {   }
+        try { turnFacts(grouped[g].key, sid, epochSeq, grouped[g].rows, merged === true); } catch (e) {   }
       }
     };
 
+    var budget = typeof TS.createBudgetRunner === "function"
+      ? TS.createBudgetRunner(function (merged) { derive(merged); }, { shouldBudget: function () { return lastWindowRows > 400; } }) : null;
+    var onNotify = budget ? budget.onNotify : derive;
     function unmount() {
       if (dead) return;
       dead = true;
+      if (budget) budget.dispose();
       try { if (off) off(); } catch (e) { }
       try { tapTracker.dispose(); } catch (e) { }
       try { projection.dispose(); } catch (e) { }
@@ -22889,15 +22973,16 @@ function zuPatchTeardownDispose() {
       if (i >= 0) records.splice(i, 1);
       if (refCounts) refCounts.delete(store);
     }
-    off = store.subscribe(derive);
+    off = store.subscribe(onNotify);
     if (typeof off !== "function") {
+      if (budget) budget.dispose();
       try { tapTracker.dispose(); } catch (e) { }
       try { projection.dispose(); } catch (e) { }
       return null;
     }
     var record = { store: store, projection: projection, off: off, unmount: unmount };
     records.push(record);
-    derive();   
+    (budget ? budget.onNotify : function () { derive(false); })();
     if (dead) return null;   
     return record;
   }
@@ -45412,6 +45497,9 @@ scripts/js_strip_comments.py so the license ships with every distributed copy.
     if (next.phase === "running" || next.phase === "prewarming") { zuSuggestSupersedePane(pane, "turn_started"); return; }
     
 
+
+
+
     var completed = !!prev && prev.status === "live" && next.status === "live" &&
       prev.sessionId === sid && next.sessionId === sid &&
       prev.logEpoch === next.logEpoch &&
@@ -45780,22 +45868,33 @@ scripts/js_strip_comments.py so the license ships with every distributed copy.
       } else store = zuTryBindStore(sid);
     } catch (e) { store = null; }
     if (!store || typeof store.subscribe !== "function" || typeof store.getState !== "function") { pane.bindRetryAt = Date.now(); return; }
-    var off = null;
-    try {
-      off = store.subscribe(function () {
-        var st = null;
-        try { st = store.getState(); } catch (e) { st = null; }
-        if (st) zuSuggestObserve(inst, st, false);
-      });
-    } catch (e) { off = null; }
-    if (typeof off !== "function") { try { if (typeof store.off === "function") store.off(); } catch (e) { } pane.bindRetryAt = Date.now(); return; }
+    var off = null, lastWindowRows = 0;
+    function readLatest() {
+      var st = null;
+      try { st = store.getState(); } catch (e) { st = null; }
+      var rows = st && st.snapshot && st.snapshot.rows;
+      lastWindowRows = rows && Array.isArray(rows.window) ? rows.window.length : 0;
+      if (st) zuSuggestObserve(inst, st, false);
+    }
+    var budget = typeof TURN_STATS !== "undefined" && TURN_STATS && typeof TURN_STATS.createBudgetRunner === "function"
+      ? TURN_STATS.createBudgetRunner(readLatest, { shouldBudget: function () { return lastWindowRows > 400; } }) : null;
+    function notify() {
+      if (budget) budget.onNotify();
+      else readLatest();
+    }
+    notify.__zuOwnListener = true;
+    try { off = store.subscribe(notify); } catch (e) { off = null; }
+    if (typeof off !== "function") {
+      if (budget) budget.dispose();
+      try { if (typeof store.off === "function") store.off(); } catch (e) { }
+      pane.bindRetryAt = Date.now();
+      return;
+    }
     pane.store = store;
-    pane.off = off;
+    pane.off = function () { if (budget) budget.dispose(); off(); };
     pane.storeSid = sid;
     pane.storeCheckAt = Date.now();
-    var st0 = null;
-    try { st0 = store.getState(); } catch (e) { st0 = null; }
-    if (st0) zuSuggestObserve(inst, st0, false);    
+    notify();
   }
 
   
@@ -68282,7 +68381,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v902";   // v901 old → v902 new（修复 Obsidian 自定义配置点击色板即时预览与自动解锁跟随明暗，obsidian 1.0.5）
+    var VERSION = "v903";   // v902 old → v903 new（大窗会话不再卡死：事件归约、性能投影与提示词自绑订阅接入成本预算合并，不再逐条通知整窗深拷贝；合并帧按行内开始时间补回短工具跨度）
+    
     
     
     

@@ -212,7 +212,10 @@ test('固定任务面板：真点 pin 入口 → 打桩回执 → 树/瀑布/KPI
 
   /* 滚动即暂停跟随（零 scroll 监听）：设 scrollTop 后到来的下一帧在重画拍里对比 scrollTop
    * → 暂停且本帧不消费（实时条冻结在暂停前那一拍）；之后的帧因 follow=false 不再排。 */
-  await b.evaluate(`(() => { const s = document.querySelector('.zu-trace-panel [data-zu-trace-f=scroll]'); s.scrollTop = 40; return true; })()`);
+  /* 夹具前提：滚动容器要真的能滚。实时跨度只有工具与生成两条时内容装得下（scrollHeight＝clientHeight），
+   * scrollTop 设不进去——把它的最大高度压到两行以内，并断言设进去了，别靠多出来的行凑滚动条。 */
+  assert.equal(await b.evaluate(`(() => { const s = document.querySelector('.zu-trace-panel [data-zu-trace-f=scroll]'); s.style.maxHeight = '48px'; s.scrollTop = 40; return s.scrollTop; })()`),
+    40, '夹具前提：滚动容器可滚，scrollTop 设得进去');
   await push(4, [H('running'), T('abcdefghijklmnopqrstuvwx'), TOOL('running')]);
   await delay(250);
   p = await b.evaluate(PANEL_READ);

@@ -36,10 +36,11 @@
       (typeof row.turnId === "string" ? row.turnId : null);
   }
 
-  /* 单 store 的 wire：旁路 tracker（仅派生事件用）+ reducer。裸订阅（不经
-   * subscribeStore 的合并批定时器——派生是同步轻量差分；显示路径的批处理归
-   * legacy tracker 自有管线，互不影响）。仅未显式关闭时挂载（v754 默认开：
-   * 挂载成本=旁路 tap 的同步轻量差分，关闭用户零额外成本），开关变更在
+  /* 单 store 的 wire：旁路 tracker（仅派生事件用）+ reducer。裸订阅但接
+   * TS.createBudgetRunner（与 subscribeStore 同一规则 12 成本预算）：廉价小窗（<8ms）
+   * 仍逐次同步派生；经桥深拷贝快照的大窗会话单次派生很贵时，按 cost×9 合并到尾部
+   * 定时器只读最新状态，避免逐 token 帧同步 zuSnapshot 整窗深冻结打满主线程。
+   * 仅未显式关闭时挂载（v754 默认开；关闭用户零额外成本），开关变更在
    * 下一次 store 绑定（切会话/重绑）时生效。 */
   function attachStore(store) {
     if (!store || typeof store.getState !== "function" ||
@@ -54,6 +55,7 @@
     var lastEpoch = null;
     var lastChars = Object.create(null);   // streamId → 上帧 totalCharacters
     var lastComplete = Object.create(null);
+    var lastWindowRows = 0;
     var derive = function () {
       var st = store.getState();
       if (st == null) { detach(); return; }   // wrap 层 inactive 信号（null state）→ 生产自回收
@@ -72,6 +74,7 @@
       if (epoch == null) return;
       try { tapTracker.ingest(snap, true); } catch (e) { return; }
       var rows = snap.rows && Array.isArray(snap.rows.window) ? snap.rows.window : [];
+      lastWindowRows = rows.length;
       // 每 turn 每帧只 get 一次（同 turn 多行先按键折叠——大窗下逐行 get 是
       // 数百倍浪费，R1 审查实测 1212 行窗 ~2.85ms/通知）
       var seen = Object.create(null);
@@ -106,7 +109,11 @@
         lastComplete[key] = completeNow;
       }
     };
+    var budget = typeof TS.createBudgetRunner === "function"
+      ? TS.createBudgetRunner(function () { derive(); }, { shouldBudget: function () { return lastWindowRows > 400; } }) : null;
+    var onNotify = budget ? budget.onNotify : derive;
     function detach() {
+      if (budget) budget.dispose();
       try { off(); } catch (e) { }
       try { tapTracker.dispose(); } catch (e) { }
       try { reducer.dispose(); } catch (e) { }
@@ -114,8 +121,8 @@
       if (idx >= 0) allWires.splice(idx, 1);
       if (wired) wired.delete(store);
     }
-    var off = store.subscribe(derive);
-    if (typeof off !== "function") return null;
+    var off = store.subscribe(onNotify);
+    if (typeof off !== "function") { if (budget) budget.dispose(); return null; }
     var record = { store: store, reducer: reducer, off: off,
                    detach: detach,
                    tapTracker: tapTracker,

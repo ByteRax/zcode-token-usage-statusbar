@@ -335,6 +335,69 @@ test('L04: works with answer statistics off (self-bound store, no shared feed)',
   assert.equal(h.suggestRequests().length, 1);
 });
 
+function budgetHarness() {
+  const h = createHarness({ rateLine: false });
+  const ts = require('../turn-stats.js');
+  let now = 0, reads = 0, tail = null;
+  const read = h.store.getState;
+  h.store.getState = () => { reads++; now += 10; return read(); };
+  h.ctx.TURN_STATS = { createBudgetRunner: (run, opts) => ts.createBudgetRunner(run, {
+    ...opts, now: () => now, setTimeout(fn) { tail = fn; return 1; }, clearTimeout() { tail = null; },
+  }) };
+  const push = (phase, status) => {
+    const snap = snapshot({ sid: h.paneA.sid, phase });
+    snap.rows.window.unshift(...Array(400).fill({ kind: 'other' }));
+    h.store.push(st(snap, status));
+  };
+  push('running');
+  h.ctx.zuSuggestBoot();
+  h.ctx.zuSuggestTick(h.paneA.inst);
+  return { h, push, reads: () => reads, pending: () => !!tail,
+    flush() { const fn = tail; tail = null; now += 90; fn(); } };
+}
+
+test('自绑建议：昂贵大窗突发只补读最新状态，单次完成仍触发，摘除取消尾读', async () => {
+  const b = budgetHarness();
+  for (let i = 0; i < 10; i++) b.push('running');
+  assert.equal(b.reads(), 1);
+  b.flush();
+  assert.equal(b.reads(), 2);
+  b.push('completedSuccess');
+  b.flush();
+  await b.h.settle();
+  assert.equal(b.h.suggestRequests().length, 1);
+  b.push('running');
+  assert.ok(b.pending());
+  b.h.ctx.zuSuggestDetachPane(b.h.paneA.inst);
+  assert.equal(b.pending(), false);
+  assert.equal(b.h.store.subCount(), 0);
+});
+
+/* 合并窗口里的完成边沿与共享路径（08 分片经 subscribeStore 喂数）同口径：照常认，不因合并抑制。
+ * 一轮结束时末帧、完成与后续通知几乎总挨在一起，按合并抑制等于大窗会话里吞掉几乎每一轮的建议。 */
+test('自绑建议：末帧与完成同落一个合并窗口，照常触发且只触发一次', async () => {
+  const b = budgetHarness();
+  b.push('running');            /* 本轮最后一个流式帧：排尾部，不读 */
+  b.push('completedSuccess');   /* 完成：与末帧合并 */
+  assert.equal(b.reads(), 1);
+  b.flush();
+  await b.h.settle();
+  assert.equal(b.h.suggestRequests().length, 1, '合并窗口里的完成边沿不得被抑制');
+  b.push('completedSuccess');   /* 完成后的后续通知：同一轮不重复请求 */
+  b.flush();
+  await b.h.settle();
+  assert.equal(b.h.suggestRequests().length, 1);
+});
+
+test('自绑建议：完成通知先到、合并窗口内又来后续通知，也照常触发', async () => {
+  const b = budgetHarness();
+  b.push('completedSuccess');   /* 窗口内第一条：排尾部 */
+  b.push('completedSuccess');   /* 后续通知（用量回写等）：被合并 */
+  b.flush();
+  await b.h.settle();
+  assert.equal(b.h.suggestRequests().length, 1);
+});
+
 test('L05/L06: first mount and reconnect never fake a completion', async () => {
   const h = createHarness();
   h.ctx.zuSuggestBoot();
