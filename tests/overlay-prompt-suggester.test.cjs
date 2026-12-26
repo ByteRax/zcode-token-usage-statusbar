@@ -373,14 +373,29 @@ test('自绑建议：昂贵大窗突发只补读最新状态，单次完成仍�
   assert.equal(b.h.store.subCount(), 0);
 });
 
-test('自绑建议：合并窗口内重连不能拼出付费完成边沿', async () => {
+/* 合并窗口里的完成边沿与共享路径（08 分片经 subscribeStore 喂数）同口径：照常认，不因合并抑制。
+ * 一轮结束时末帧、完成与后续通知几乎总挨在一起，按合并抑制等于大窗会话里吞掉几乎每一轮的建议。 */
+test('自绑建议：末帧与完成同落一个合并窗口，照常触发且只触发一次', async () => {
   const b = budgetHarness();
-  b.push('running', 'connecting');
-  b.push('completedSuccess');
+  b.push('running');            /* 本轮最后一个流式帧：排尾部，不读 */
+  b.push('completedSuccess');   /* 完成：与末帧合并 */
   assert.equal(b.reads(), 1);
   b.flush();
   await b.h.settle();
-  assert.equal(b.h.suggestRequests().length, 0);
+  assert.equal(b.h.suggestRequests().length, 1, '合并窗口里的完成边沿不得被抑制');
+  b.push('completedSuccess');   /* 完成后的后续通知：同一轮不重复请求 */
+  b.flush();
+  await b.h.settle();
+  assert.equal(b.h.suggestRequests().length, 1);
+});
+
+test('自绑建议：完成通知先到、合并窗口内又来后续通知，也照常触发', async () => {
+  const b = budgetHarness();
+  b.push('completedSuccess');   /* 窗口内第一条：排尾部 */
+  b.push('completedSuccess');   /* 后续通知（用量回写等）：被合并 */
+  b.flush();
+  await b.h.settle();
+  assert.equal(b.h.suggestRequests().length, 1);
 });
 
 test('L05/L06: first mount and reconnect never fake a completion', async () => {

@@ -932,7 +932,7 @@
     return "";
   }
 
-  function zuSuggestObserve(inst, st, fromShared, skipped) {
+  function zuSuggestObserve(inst, st, fromShared) {
     if (stale() || !zuSuggestIsEnabled() || !inst || !st) return;
     var pane = zuSuggestPaneOf(inst);
     if (!pane) return;
@@ -962,8 +962,11 @@
     if (prev && prev.logEpoch && next.logEpoch && prev.logEpoch !== next.logEpoch) { zuSuggestInvalidatePane(pane, "configuration_changed"); return; }
     if (next.phase === "running" || next.phase === "prewarming") { zuSuggestSupersedePane(pane, "turn_started"); return; }
     /* 完成边沿判定与宿主 SessionPane 同款：live→live、同会话、同日志代际、running→completedSuccess。
-     * 首次挂载（prev 为空）、重连、换代只更新基线，不冒充新完成。 */
-    var completed = !skipped && !!prev && prev.status === "live" && next.status === "live" &&
+     * 首次挂载（prev 为空）、重连、换代只更新基线，不冒充新完成。订阅带成本预算时中间帧会被合并，
+     * 藏在缺口里的一次重连这里看不出来——自绑与共享（08 分片经 subscribeStore 喂数）两条路径同口径，
+     * 都照常认这条完成边沿，不因合并额外抑制：一轮结束时末帧、完成与后续通知几乎总挨在一起，
+     * 按合并抑制等于大窗会话里吞掉几乎每一轮的建议。 */
+    var completed = !!prev && prev.status === "live" && next.status === "live" &&
       prev.sessionId === sid && next.sessionId === sid &&
       prev.logEpoch === next.logEpoch &&
       prev.phase === "running" && next.phase === "completedSuccess";
@@ -1331,20 +1334,17 @@
       } else store = zuTryBindStore(sid);
     } catch (e) { store = null; }
     if (!store || typeof store.subscribe !== "function" || typeof store.getState !== "function") { pane.bindRetryAt = Date.now(); return; }
-    var off = null, lastWindowRows = 0, notifications = 0;
+    var off = null, lastWindowRows = 0;
     function readLatest() {
-      var skipped = notifications > 1;
-      notifications = 0;
       var st = null;
       try { st = store.getState(); } catch (e) { st = null; }
       var rows = st && st.snapshot && st.snapshot.rows;
       lastWindowRows = rows && Array.isArray(rows.window) ? rows.window.length : 0;
-      if (st) zuSuggestObserve(inst, st, false, skipped);
+      if (st) zuSuggestObserve(inst, st, false);
     }
     var budget = typeof TURN_STATS !== "undefined" && TURN_STATS && typeof TURN_STATS.createBudgetRunner === "function"
       ? TURN_STATS.createBudgetRunner(readLatest, { shouldBudget: function () { return lastWindowRows > 400; } }) : null;
     function notify() {
-      notifications++;
       if (budget) budget.onNotify();
       else readLatest();
     }

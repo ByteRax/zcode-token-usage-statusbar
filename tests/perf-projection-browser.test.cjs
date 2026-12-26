@@ -83,10 +83,12 @@ test('实时投影真实接线：08 bind → acquire 挂载 → 帧序列派生 
   assert.equal(br.ring.length, 1, '500ms 内样本替换末点不追加');
   assert.equal(typeof br.ring[0].value, 'number');
   assert.ok(isFinite(br.ring[0].value) && br.ring[0].value >= 0, '环值是有限估算速率');
-  // 跨度：生成/工具/子代理/审批四类全部记账（工具行三段运行＝三条跨度），终态后全部收口
+  // 跨度：生成/工具/子代理/审批四类全部记账（工具行两段运行＝两条跨度：pendingApproval 与 running 同属
+  // 运行态，不另起一段），终态后全部收口。窗口里只有这一轮、它排在最前——归组若把它拆成两组，
+  // 工具从 pendingApproval 回到 running 那一帧会被多记一次结束与开始，这里就会数出 3 段。
   const acts = [...new Set(br.spans.map(s => s.activity))].sort();
   assert.deepEqual(acts, ['agent', 'approval', 'generation', 'tool'], '四类活动跨度都有');
-  assert.equal(br.spans.length, 6, '生成 1＋工具 3＋子代理 1＋审批 1');
+  assert.equal(br.spans.length, 5, '生成 1＋工具 2＋子代理 1＋审批 1');
   assert.equal(br.spans.every(s => s.end != null), true, '终态收拢全部开着的跨度');
   for (const s of br.spans) assert.ok(s.end >= s.start, s.activity + ' 跨度不倒挂');
   // 计数器：wire 产出的信封全部合法、无越权、无终态后事件
