@@ -2,7 +2,8 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v904";   // v903 old → v904 new（FrostRink／Obsidian 不再按系统「减少动态效果」降级：两包的门恒不降级、各自的降级分支删除，frostrink 1.2.2、obsidian 1.0.6；状态条布局与交互不变）
+    var VERSION = "v905";   // v904 old → v905 new（SnowTale 1.5.14 纯净新雪：材质去灰斑与竖纹、地形消针柱与平顶、输入卡顶的雪按积雪厚度封顶并在状态胶囊两端渐变过渡、窄塔柱摊成雪裙；状态条布局与交互不变）
+    // 上一版（主线）：v903 old → v904 new（FrostRink／Obsidian 不再按系统「减少动态效果」降级：两包的门恒不降级、各自的降级分支删除，frostrink 1.2.2、obsidian 1.0.6；状态条布局与交互不变）
     // 上一版（主线）：v902 old → v903 new（大窗会话不再卡死：事件归约、性能投影与提示词自绑订阅接入成本预算合并，不再逐条通知整窗深拷贝；合并帧按行内开始时间补回短工具跨度）
     // 上一版（主线）：v901 old → v902 new（修复 Obsidian 自定义配置点击色板即时预览与自动解锁跟随明暗，obsidian 1.0.5）
     // 上一版（主线）：v900 old → v901 new（宠物趣味彩蛋与主进程异步化：3 层以上高塔塔顶戴像素王冠、逗笑传染身边伙伴、第三方精灵轻拍挥手，逗笑与拍打会摇塔；未指定主伙伴时任务按轮点名、闲聊关怀轮流发言；配置写入与陪伴档案读写改异步，不再阻塞主进程事件循环；语料新增工作、日常、久坐与深夜台词）

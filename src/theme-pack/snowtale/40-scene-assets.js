@@ -216,7 +216,9 @@ function raxCreateSnowTaleAssets(Pixi, doc, res) {
         (function (idx) {
           var rnd = mkRng(6311 + idx * 127);
           /* 真机复看（第二轮）：盘缘太实、亮环太亮会读成「灰色棉垫」。边缘拉长渐隐、环减半。 */
-          var ring = 0.08 + (3 - idx) * 0.03, body = 0.34 + (3 - idx) * 0.05, r = 22 + (3 - idx) * 1.2;
+          /* SnowFX 5.2 R3：盘心 alpha 抬一档（0.34–0.49 → 0.44–0.59）——低 alpha 的均匀圆盘在暗底上就是一块灰垫；
+           * 环（ring）不动，仍不形成亮圈。 */
+          var ring = 0.08 + (3 - idx) * 0.03, body = 0.44 + (3 - idx) * 0.05, r = 22 + (3 - idx) * 1.2;
           drawCell(idx, 4, function () {
             var g = c.createRadialGradient(0, 0, 0, 0, 0, r);
             g.addColorStop(0, "rgba(250,251,253," + (body * 0.80).toFixed(3) + ")");

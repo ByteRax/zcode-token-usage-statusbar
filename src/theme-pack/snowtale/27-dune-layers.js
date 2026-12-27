@@ -218,7 +218,9 @@ function raxSnowDunePseudo(pile, which) {
     x0: pile.x0, x1: pile.x1, top: pile.top, baseY: pile.baseY, raised: pile.raised || null, radii: pile.radii,
     supportSpan: pile.supportSpan, occluders: pile.occluders, allowed: pile.allowed, maxDepth: pile.maxDepth,
     binWidth: pile.binWidth, binEdges: pile.binEdges, baseProfile: pile.baseProfile, capProfile: pile.capProfile,
-    displayCap: 0, bankFill: null, heights: hs,
+    /* SnowFX 5.2 R3：显示封顶跟主体走（主体 displayCap ≥ 实际峰高）。此前恒 0 → 分段器按 maxDepth×1.6＋1 兜底（48 厚度时 77.8px），
+     * 背景层＝k×窗口主高（130px 的丘 → ≈90px）被削成一条 77.8 的平顶，从主体外侧探出来就是一条尺子般的台地。 */
+    displayCap: pile.displayCap || 0, bankFill: null, heights: hs,
     density: which === "front" ? d.densF : d.densB, compaction: which === "front" ? d.compF : d.compB,
     freshCut: null, duneZone: null
   };

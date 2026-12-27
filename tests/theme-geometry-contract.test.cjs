@@ -96,14 +96,15 @@ test("S06 Composer height field stays continuous and is not split by the capsule
   const rightCurveStart = snap.binEdges.findIndex(e => e[1] > 968);
   assert.ok(snap.capProfile[leftCurveEnd] > 23, "left corner radius restores full depth just after the curve: " + snap.capProfile[leftCurveEnd]);
   assert.ok(snap.capProfile[Math.max(0, rightCurveStart - 1)] > 23, "right corner radius restores full depth just after the curve: " + snap.capProfile[Math.max(0, rightCurveStart - 1)]);
-  /* Outer corners stay capped at zero even when a mid-span mound grows over 1.6x maxDepth. */
+  /* Outer corners stay capped at zero even when the mid-span pile is full. SnowFX 5.2 R3：檐面不再长雪丘
+   * （ZU_SNOW_LEDGE_MOUND_GROW＝1.0）——正中的列落满后停在基础厚度容量上，不再越过去。 */
   const mound = ctx.zuSnowCreatePile({ id: "mound", epoch: 1, x0: 200, x1: 1000, top: 560, baseY: 660, legal: true,
     role: "composer", radii: { tl: 32, tr: 32, br: 32, bl: 32 } }, 24, 300);
   for (let i = 0; i < 120; i++) mound.deposit(600, 200);
   const grown = mound.snapshot();
-  assert.ok(grown.capProfile[Math.floor(grown.capProfile.length / 2)] > 24, "mid-span mound grows past the base depth cap");
-  assert.equal(grown.capProfile[0], 0, "left corner stays zero under a grown mound: " + grown.capProfile[0]);
-  assert.equal(grown.capProfile[grown.capProfile.length - 1], 0, "right corner stays zero under a grown mound: " + grown.capProfile[grown.capProfile.length - 1]);
+  assert.ok(Math.abs(grown.capProfile[Math.floor(grown.capProfile.length / 2)] - 24) < 1e-9, "mid-span column fills to the base depth cap and stops there: " + grown.capProfile[Math.floor(grown.capProfile.length / 2)]);
+  assert.equal(grown.capProfile[0], 0, "left corner stays zero under a full mid-span pile: " + grown.capProfile[0]);
+  assert.equal(grown.capProfile[grown.capProfile.length - 1], 0, "right corner stays zero under a full mid-span pile: " + grown.capProfile[grown.capProfile.length - 1]);
   /* Geometry migration must not restore a grown mound cap past the target corner's taper. */
   let seed = 1;
   const rng = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
@@ -115,13 +116,16 @@ test("S06 Composer height field stays continuous and is not split by the capsule
     for (let k = 0; k < 5; k++) migrateSim.spawn({ x: 231.5, y: 400, vx: 0, vy: 600, mass: 40, layer: 1, region: 0 });
     migrateSim.advance(1 / 60);
   }
-  assert.ok(migrateSim.snapshot().piles[0].capProfile.slice(0, 14).some(c => c > 24), "pre-migration mound grew beyond base depth");
+  /* 前置：雪确实落进了圆角渐缩带里（此前这里断言「迁移前长出超过基础厚度的雪丘」——檐面不再长雪丘，改为断言雪落地且容量 ≤ 厚度）。 */
+  const preMigrate = migrateSim.snapshot().piles[0];
+  const cornerIdx = preMigrate.binEdges.findIndex(e => 231.5 >= e[0] && 231.5 < e[1]);
+  assert.ok(preMigrate.heights[cornerIdx] > 1 && preMigrate.capProfile.slice(0, cornerIdx + 1).every(c => c <= 24 + 1e-9), "pre-migration: snow landed inside the old corner taper, caps at or below base depth");
   assert.equal(migrateSim.setGeometry([surfaceAt(230)], { width: 1200, height: 800 }), true);
   const migrated = migrateSim.snapshot().piles[0];
   assert.ok(migrated.capProfile[0] < 1, "new left corner cap stays near zero after migration: " + migrated.capProfile[0]);
   assert.ok(migrated.heights[0] < 1, "new left corner height stays near zero after migration: " + migrated.heights[0]);
-  /* A grown mound inside the non-zero corner taper is capped by the target corner ceiling,
-   * not rescaled twice. */
+  /* A full-depth cap (24, outside the old corner taper) landing inside the target corner taper is capped by
+   * the target corner ceiling（厚度×目标圆角比例，檐面上限＝厚度）, not rescaled twice. */
   const taperSim = ctx.zuSnowCreateSimulation({ width: 1200, height: 800, maxDepth: 24, rng, buddies: false, surfaces: [surfaceAt(200)] });
   taperSim.configure({ density: "medium", flakeSize: 1, wind: 0, busy: false });
   for (let i = 0; i < 200; i++) {
@@ -131,9 +135,9 @@ test("S06 Composer height field stays continuous and is not split by the capsule
   assert.equal(taperSim.setGeometry([surfaceAt(220)], { width: 1200, height: 800 }), true);
   const tapered = taperSim.snapshot().piles[0];
   const taperIdx = tapered.binEdges.findIndex(e => 240 >= e[0] && 240 < e[1]);
-  const taperCeiling = 24 * 1.6 * (0.5 - 0.5 * Math.cos(Math.PI * (tapered.binEdges[taperIdx][0] - 220) / 32));
+  const taperCeiling = 24 * (0.5 - 0.5 * Math.cos(Math.PI * (tapered.binEdges[taperIdx][0] - 220) / 32));   /* 檐面上限＝厚度（不再乘 1.6） */
   assert.ok(Math.abs(tapered.capProfile[taperIdx] - taperCeiling) < 1e-6,
-    "migrated mound cap equals target corner ceiling (no double scale): " + tapered.capProfile[taperIdx] + " vs " + taperCeiling);
+    "migrated cap equals target corner ceiling (no double scale): " + tapered.capProfile[taperIdx] + " vs " + taperCeiling);
   /* Tiny radii share the same curve threshold as topCurveY (0.01). */
   const tiny = ctx.zuSnowCreatePile({ id: "tiny", epoch: 1, x0: 0, x1: 300, top: 560, baseY: 660, legal: true,
     role: "composer", radii: { tl: 1, tr: 1, br: 0, bl: 0 } }, 24, 200).snapshot();
@@ -546,9 +550,14 @@ test("雪面底线跟随 squircle 角：雪帽不再压进卡片可见边角（�
   const gs = ctx.zuSnowCreatePiles([ground], 24)[0].snapshot();
   const gi = gs.binEdges.findIndex((e) => e[0] <= 204.5 && e[1] > 204.5);
   const gap = 664 - (660 - superDrop(32, 1 - (centre(gs.binEdges, gi) - 200) / 32, 4));
-  assert.ok(Math.abs(gs.capProfile[gi] - Math.max(0, gap - 2.5)) < 1e-6, "遮挡物下沿按 squircle：" + gs.capProfile[gi]);
-  const gri = gs.binEdges.findIndex((e) => e[0] <= 995.5 && e[1] > 995.5), gapR = 664 - (660 - superDrop(32, 1 - (1000 - centre(gs.binEdges, gri)) / 32, 2));
-  assert.ok(Math.abs(gs.capProfile[gri] - Math.max(0, gapR - 2.5)) < 1e-6, "遮挡物右下沿仍是圆弧：" + gs.capProfile[gri]);
+  /* SnowFX 5.2 R3：宽遮挡物（输入卡片）底下的地面积雪容量再减去一条按 x 的低频起伏（0–3px，面 id 派生）——几何本身的
+   * 口径不变：容量＝间隙−2.5−起伏。起伏值直接取产品函数，断言仍只验证「间隙按 squircle 角算」。 */
+  const sway = (surface, snap, i) => ctx.zuSnowUnderSway(surface.id, centre(snap.binEdges, i));
+  const swayL = sway(ground, gs, gi);
+  assert.ok(swayL >= 0 && swayL <= 3 + 1e-9, "卡片底下的容量起伏在 0–3px：" + swayL);
+  assert.ok(Math.abs(gs.capProfile[gi] - Math.max(0, gap - 2.5 - swayL)) < 1e-6, "遮挡物下沿按 squircle（减去容量起伏 " + swayL.toFixed(3) + "）：" + gs.capProfile[gi]);
+  const gri = gs.binEdges.findIndex((e) => e[0] <= 995.5 && e[1] > 995.5), gapR = 664 - (660 - superDrop(32, 1 - (1000 - centre(gs.binEdges, gri)) / 32, 2)), swayR = sway(ground, gs, gri);
+  assert.ok(Math.abs(gs.capProfile[gri] - Math.max(0, gapR - 2.5 - swayR)) < 1e-6, "遮挡物右下沿仍是圆弧（减去容量起伏 " + swayR.toFixed(3) + "）：" + gs.capProfile[gri]);
   /* 越界的指数不随行（与 05-host 的区间一致）；drop 对越界的 u 夹取 */
   const bad = ctx.zuSnowCreatePiles([Object.assign({}, surface, { id: "bad", radii: { tl: R, tr: R, br: 0, bl: 0, etl: 1e300, etr: 0.5 } })], 24)[0].snapshot();
   assert.deepEqual(plain(bad.radii), { tl: R, tr: R, br: 0, bl: 0 });

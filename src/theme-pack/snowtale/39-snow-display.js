@@ -5,21 +5,22 @@
  * (#A7BEDB) 铺满整个雪体下半段，在 100px 雪丘上读作「蓝色梯形平台」；新口径深蓝只留在局部
  * 低光（接触带／凹陷），由 41 片元的 ndl 调制把冷色洗染限制在背光处。 */
 var RAX_SNOW_PILE_PALETTES = {
-  /* Luminous soft snow palette: keeps fresh snow bright and airy while shading lower packed
-   * layers with clean sky-ice blue instead of dark muddy gray-blue. */
+  /* SnowFX 5.2 R3 · 纯净新雪调色板（2026-12-27）：bot 从灰蓝 (#C2D2E5／#C9D8E9) 提到冰蓝 (#D0E1F4／#D1E1F3)、contact 提亮——
+   * 旧 bot 配随机 AO 与 packDesat 在厚雪下半段读作灰色霉斑／水泥；四层色（顶部新雪／主体粉雪／内部压实／贴地接触）
+   * 全部保持「冷白→冰蓝」的单一色相，饱和度不随深度上升。两条后端（41 GLSL、47 Canvas2D、41 Graphics 回退）同读。 */
   light: {
-    top: [0.984, 0.992, 1.000],     /* #FBFCFF 顶部新雪 */
-    mid: [0.918, 0.949, 0.980],     /* #EAF2FA 主体粉雪 */
-    bot: [0.761, 0.824, 0.898],     /* #C2D2E5 浅层雪影 */
-    contact: [0.553, 0.647, 0.765], /* #8DA5C3 柔和接触冷影 */
+    top: [0.996, 0.999, 1.000],     /* #FEFFFF 顶部新雪 */
+    mid: [0.902, 0.937, 0.984],     /* #E6EFFB 主体粉雪 */
+    bot: [0.816, 0.882, 0.957],     /* #D0E1F4 内部压实雪（略偏冰蓝） */
+    contact: [0.624, 0.725, 0.843], /* #9FB9D7 柔和接触冷影 */
     contactStrength: 0.48,
     grainStrength: 0.022
   },
   dark: {
-    top: [0.976, 0.986, 1.000],     /* #F9FBFF 顶部新雪（清亮蓬松） */
-    mid: [0.914, 0.945, 0.980],     /* #E9F1FA 主体粉雪（洁净冷白） */
-    bot: [0.788, 0.847, 0.914],     /* #C9D8E9 浅层雪影（冰蓝通透，告别灰暗） */
-    contact: [0.620, 0.706, 0.812], /* #9EB4CF 柔和贴地冷影 */
+    top: [0.988, 0.992, 1.000],     /* #FCFDFF 顶部新雪（清亮蓬松） */
+    mid: [0.902, 0.937, 0.984],     /* #E6EFFB 主体粉雪（洁净冷白） */
+    bot: [0.820, 0.882, 0.953],     /* #D1E1F3 内部压实雪（冰蓝通透） */
+    contact: [0.686, 0.773, 0.875], /* #AFC5DF 柔和贴地冷影 */
     contactStrength: 0.30,
     grainStrength: 0.022
   }
@@ -480,7 +481,9 @@ function raxSnowShadowCanvas(doc, appearance) {
 
 /* SnowFX 4.1 · 照片级降雪配色（真机复看后的修正）：粉雪是冷白，不是 SnowTale 参考实现的「暖白芯＋金色光晕」——
  * 后者在深色主题上就是一片发黄的光点（用户基线截图里的样子）。两个后端同取这组值。 */
-var RAX_SNOW_POWDER = { core: [252, 253, 255], mid: [240, 247, 255], halo: [205, 226, 250], edge: [214, 234, 252] };
+/* SnowFX 5.2 R3：外圈 halo／edge 从蓝灰 (205,226,250)／(214,234,252) 提到近白 (224,237,252)／(234,243,254)——雪片贴图 0.85R 处
+ * 只剩三成 alpha 的那一圈是蓝灰，与远层灰 tint 相乘后在暗底上就是灰絮的边。两个后端同取这组值。 */
+var RAX_SNOW_POWDER = { core: [252, 253, 255], mid: [240, 247, 255], halo: [224, 237, 252], edge: [234, 243, 254] };
 function raxSnowPowderRgba(key, alpha) { var c = RAX_SNOW_POWDER[key]; return "rgba(" + c[0] + "," + c[1] + "," + c[2] + "," + Math.max(0, Math.min(1, alpha)).toFixed(3) + ")"; }
 
 /* SnowFX 4.1 · F11：脚印清单——与接触阴影同形 [x, y, rx, ry, alpha]，两个后端追加进同一张阴影缓冲后画

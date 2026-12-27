@@ -332,9 +332,12 @@ function raxCreateSnowTaleScene(opts) {
     var vw = (snapshot.viewport && snapshot.viewport.width) || (host.viewport && host.viewport.width) || 1280;
     var vh = (snapshot.viewport && snapshot.viewport.height) || (host.viewport && host.viewport.height) || 745;
     /* SnowTale textures already carry the warm-white core + warm-gold halo, so the sprite tint is
-     * neutral white (light theme keeps a cooler tint for readability on a pale background). */
-    var tintFar = appearance === "light" ? 0x8aa3be : 0xcadbf2;
-    var tintMid = appearance === "light" ? 0x7692b2 : 0xeef4ff;
+     * neutral white (light theme keeps a cooler tint for readability on a pale background).
+     * SnowFX 5.2 R3：深色主题的远／中景 tint 从蓝灰（0xcadbf2／0xeef4ff）提到近白（0xf3f7ff／0xf9fcff）——远层 tint × 纹理
+     * 外圈蓝灰 halo × 低 alpha 三重相乘，在暗底上读作「灰色碎屑／灰棉絮」；距离感交给尺寸、alpha 与景深，不再靠灰色调。
+     * 浅色主题不动（白底上的雪花要靠冷灰才看得见）。 */
+    var tintFar = appearance === "light" ? 0x8aa3be : 0xf3f7ff;
+    var tintMid = appearance === "light" ? 0x7692b2 : 0xf9fcff;
     var tintNear = appearance === "light" ? 0x6785a8 : 0xffffff;
     var lightAlphaMul = appearance === "light" ? 1.18 : 1.0;
     var visibleFlakes = 0, crystalCount = 0, flocCount = 0, softCount = 0, bokehCount = 0, streakCount = 0;
@@ -486,7 +489,8 @@ function raxCreateSnowTaleScene(opts) {
       var twinkle = kind === "crys" ? 0.80 + 0.20 * Math.sin(animTime * 3.1 + (f.phase || 0) * 3) : 1;
       var topFade = sv ? smoothstep(sv.y - 2, sv.y + 18, f.y) : 1;
       scaleX *= fade; scaleY *= fade;
-      var alpha = Math.max(0, Math.min(1.0, baseA * lightAlphaMul * tumbleLight * twinkle * fade * visWeight * topFade * (0.88 + 0.24 * zNorm)));
+      /* SnowFX 5.2 R3：深度亮度项 (0.88＋0.24·z) → (0.94＋0.18·z)：远层最低 alpha 从 ≈0.14 抬到 ≈0.15 以上且不再叠灰，近远差仍由 z 表达。 */
+      var alpha = Math.max(0, Math.min(1.0, baseA * lightAlphaMul * tumbleLight * twinkle * fade * visWeight * topFade * (0.94 + 0.18 * zNorm)));
       if (beamPlow && f.layer > 0) {
         var bx = (f.x - beamX) * beamDir;
         if (bx > 4 * beamSz && bx < 84 * beamSz) {

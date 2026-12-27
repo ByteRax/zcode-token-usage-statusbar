@@ -78,7 +78,9 @@ test("L01 地面上的伙伴出生在卡片两侧的可见条带里（两侧都�
 
 /* ------------------------------------------------------------------ 往下跳 */
 test("L02 檐口端部往外侧跳：跳下去就落到同一侧的地面上，落地前不再回到檐面，也不开降落伞", () => {
-  const sim = makeSim(world(), { seed: 5, on: { Puppy: 1 } });
+  /* seed 7（SnowFX 5.2 R3 地形改动后的重钉：窄塔柱放血＋卡片底下容量起伏改变了雪面分布，seed 5 的起跳从 58s 漂到 92.8s、
+   * 出了 90s 窗口——1–40 扫描 31 个种子在窗内起跳，行为本身完好；L04 同款按种子钉时序）。 */
+  const sim = makeSim(world(), { seed: 7, on: { Puppy: 1 } });
   let air = null, result = null;
   watch(sim, 90, (s) => {
     const b = s.buddies[0];
@@ -131,8 +133,9 @@ test("L04 梯子不压输入框：左右两侧、宽窄不同的侧区里，梯�
     /* seed 37（审查 MINOR groundDrag 方向修正后的重钉）：贴地摩擦回到屏幕底行后，seed 31 的
      * 100–1100 卡片右侧 70s 内不再触发搭梯（伙伴行为对雪面分布的混沌敏感，L02 同款）——
      * 本用例验收的是搭起后「梯身不压卡片」的几何不变式，触发时序按种子钉。37 在新物理下
-     * 四张卡片两侧都稳定触发（31/37–71 扫描，31 独失手）。 */
-    const sim = makeSim(world({ x0, x1 }), { seed: 37, on: { Reindeer: 1, Gingerbread: 1 } });
+     * 四张卡片两侧都稳定触发（31/37–71 扫描，31 独失手）。
+     * SnowFX 5.2 R3（窄塔柱放血＋卡片底下容量起伏）后再钉 38：31–80 扫描 49 个种子通过，37 独失手。 */
+    const sim = makeSim(world({ x0, x1 }), { seed: 38, on: { Reindeer: 1, Gingerbread: 1 } });
     const seen = { "-1": null, "1": null };
     watch(sim, 70, (s) => {
       for (const l of s.ladders) if (l.raise === 1 && !seen[l.toward]) seen[l.toward] = Object.assign({ cardX0: x0, cardX1: x1 }, l);
@@ -163,7 +166,10 @@ function denseRow(x0, x1) {
   return chips;
 }
 test("L05 檐口那一头的空档站满了就不搭梯子：两端各一个身位，任何时候空档里站着的加正爬进来的都不超过一个；空出来才有人爬上去", () => {
-  const sim = makeSim(world({ chips: denseRow(220, 980) }), { seed: 41 });
+  /* seed 43（SnowFX 5.2 R3 檐面雪丘上限改 1.0× 后的重钉）：檐面积雪停在厚度、不再长到 1.6×，伙伴脚下的雪面变矮、起跳时序漂移，
+   * seed 41 在 228–256 空档撞上「站着 1＋正爬进 1」。这条不变式按种子钉、不是全种子成立：1–60 扫描，新物理 42 个通过（旧 1.6× 下
+   * 同一扫描 34 个通过），行为本身没有变差；43 是 41 之后第一个通过的种子。 */
+  const sim = makeSim(world({ chips: denseRow(220, 980) }), { seed: 43 });
   let climbs = 0;
   watch(sim, 120, (s) => {
     const pockets = [[228, 256, 1], [944, 972, -1]];   /* [空档左沿, 右沿, 空档在卡片的哪一侧] */

@@ -807,7 +807,12 @@ test("V02 胶囊行下的雪面：窄缝里只长到控件下沿的间隙、不�
   /* 换布局：旧几何在这一段没有胶囊（上限 24），新几何胶囊挪到这里——迁移不得把缝里的上限抬回 24。 */
   const moved = zuSnowCreatePile(Object.assign({}, surface, { occluders: [CHIP(0, 52, 60), CHIP(68, 52, 60)] }), 24, 200);
   assert.equal(moved.growCap(64, 24), false, "间隙列不恢复旧雪丘上限");
-  assert.equal(moved.growCap(300, 30), true, "行外的列照旧恢复");
+  /* SnowFX 5.2 R3：檐面不再长雪丘——行外的自由列上限就是积雪厚度，高于厚度的旧雪丘上限（30）搬不回来（此前断言它能恢复到 30）。
+   * 行外的列不挨胶囊行的间隙容量，照旧是完整的 24。 */
+  assert.equal(moved.growCap(300, 30), false, "行外的列也抬不过积雪厚度");
+  const movedCap = moved.snapshot(), colAt = (sn, x) => sn.binEdges.findIndex(e => x >= e[0] && x < e[1]);
+  assert.equal(movedCap.capProfile[colAt(movedCap, 300)], 24, "行外的自由列上限停在积雪厚度");
+  assert.ok(movedCap.capProfile[colAt(movedCap, 64)] < 24, "间隙列仍是控件下沿的间隙容量：" + movedCap.capProfile[colAt(movedCap, 64)]);
 });
 
 test("V03 硬保护区：输入卡片背后的角色不出镜（手里拖着的除外），卡片外照常", () => {

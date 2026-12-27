@@ -220,11 +220,17 @@ const GOLDEN_SURFACES = (() => {
       supportSpan: { left: 516, right: 684 }, maxDepth: 8.96 }];
 })();
 const GOLDEN_VIEWPORT = { x: 0, y: 0, width: 1200, height: 772 };
-const GOLDEN_LEDGER = { input: 155861.09083405123, active: 38171.64744512977, pile: 49185.966836520245, balls: 0, snowmen: 0, cornice: 182.22097678991548,
-  escaped: 29650.62496479436, capLoss: 38525.86462109143, retireLoss: 144.76598972533705, cleared: 0, error: 1.5549517229374032e-10 };
-const GOLDEN_LANDED = 502;
-const GOLDEN_MAX_HEIGHTS = [83.34874896513082, 48.26058280162178, 8.96];
-const GOLDEN_CONTOUR = { "5": "eb73272832a800dc", "10": "1a9eb79c8e5b9d29" };
+/* SnowFX 5.2 R3 重新钉（2026-12-27）：卡片底下容量低频起伏（ZU_SNOW_UNDER_SWAY）让地面上被遮挡的列容量少 0–3px——落雪更早
+ * 进 capLoss（capLoss 38525.86→38835.03）、两片原本落在满列边缘的雪花改落别处（landed 502→504、雪花步数 343007→343005），
+ * 账本随之整体平移；丘峰高逐位不变（起伏不碰丘区列）。旧金值取自 f4cf1794。
+ * SnowFX 5.2 R3 檐面雪丘上限再钉（2026-12-27，用户拍板「76.8 这个上限可以改」）：檐面倍率 1.6→1.0（ZU_SNOW_LEDGE_MOUND_GROW），
+ * 卡片顶落满后停在厚度 36 不再长丘（檐面峰高 48.26→35.82），落满的列更早进 capLoss（38835.03→39355.01）、一片落在满列上的雪花
+ * 改落别处（landed 504→503、雪花步数 343005→343008），账本随之平移；地面峰高与 5 秒轮廓（那时檐面还没落满）逐位不变。 */
+const GOLDEN_LEDGER = { input: 155825.7876050008, active: 38137.47155412752, pile: 48561.09397483338, balls: 0, snowmen: 0, cornice: 182.39024023798325,
+  escaped: 29445.05258483874, capLoss: 39355.01326123767, retireLoss: 144.76598972533705, cleared: 0, error: 1.7004708752210718e-10 };
+const GOLDEN_LANDED = 503;
+const GOLDEN_MAX_HEIGHTS = [83.34874896513082, 35.815728189678005, 8.96];
+const GOLDEN_CONTOUR = { "5": "517aee0f8a5de6be", "10": "44b20e800e89cfb0" };
 
 function runGolden(api) {
   const W = 1200, H = 800;
@@ -265,7 +271,7 @@ test("固定种子金值：账本、落雪计数、各面峰高与显示轮廓�
   assert.equal(r.landed, GOLDEN_LANDED, "落雪计数相同");
   assert.deepEqual(r.maxHeights, GOLDEN_MAX_HEIGHTS, "各面峰高逐位相同");
   assert.deepEqual(r.contours, GOLDEN_CONTOUR, "第 5 秒与第 10 秒的显示轮廓摘要相同（采样点的 x／h／slope／base／fb）");
-  assert.equal(r.flakeSteps, 343007, "雪花步数相同（雪花出生、落地、逃逸的时刻一个不差）");
+  assert.equal(r.flakeSteps, 343008, "雪花步数相同（雪花出生、落地、逃逸的时刻一个不差）");
 });
 
 test("显示轮廓（宽列）：基线隆起、台阶、堤体、多段与抬升檐口下，采样点的 x／h／slope／base／fb 与二分查找时一字不差", () => {
