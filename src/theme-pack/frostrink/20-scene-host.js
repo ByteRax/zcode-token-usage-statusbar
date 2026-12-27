@@ -31,14 +31,13 @@ function zuFrostRinkCreateInstance(boot) {
   var frozen = false, thawing = false, freezeProgress = 0, thawProgress = 0, thawOrigin = null;
   var wipeActive = false, wipeProgress = 0, wipeSwapped = false;
   var currentSeed = 20261221, totalGoals = 0, hoverPt = null, freezeCycles = 0;
-  var lastActivityAt = 0, lastReason = null, lastAppearance = "dark", lastReduceMotion = false;
+  var lastActivityAt = 0, lastReason = null, lastAppearance = "dark";
   var boundDock = null, lastBlurredTarget = null, docVisBound = false, winBlurBound = false;
   var lastCompRect = null, lastBorderRadius = 24, lastCornerExp = 2, ro = null, mo = null;
   var FREEZE_MS = 5500, THAW_MS = 800, WIPE_MS = 700;
 
   function freshSeed() { return (Math.floor(Math.random() * 2147483000) + 1) >>> 0; }
   function nightAuroraLevel() {
-    if (lastReduceMotion) return 0;
     try {
       var hr = new Date().getHours();
       if (hr >= 22 || hr < 5) return lastAppearance === "dark" ? 1 : 0.35;
@@ -170,7 +169,7 @@ function zuFrostRinkCreateInstance(boot) {
     var showActors = freezeProgress >= 0.99 || thawing;
     if (!showActors) { framesDrawn++; return true; }
     if (dimmed && !hoverPt) return true;
-    if (dt > 0 && !lastReduceMotion && !dimmed) sceneEngine.step(dt);
+    if (dt > 0 && !dimmed) sceneEngine.step(dt);
     sceneEngine.render(ctx, lastAppearance === "dark", dpr, {
       borderRadius: lastBorderRadius, cornerExp: lastCornerExp, hH: 56,
       pixelScale: settings.pixelScale === 1 ? 1 : 2,
@@ -181,7 +180,7 @@ function zuFrostRinkCreateInstance(boot) {
   }
 
   function startLoop() {
-    if (disposed || rafId !== null || (!frozen && !thawing) || lastReduceMotion) return;
+    if (disposed || rafId !== null || (!frozen && !thawing)) return;
     lastTs = nowMs();
     res.add("tickers", 1);
     var fpsInterval = 16; /* forced high-performance 60fps */
@@ -227,14 +226,7 @@ function zuFrostRinkCreateInstance(boot) {
           var rotSec = activeSceneKey === "fishing" ? 34 : activeSceneKey === "curling" ? 32 : 28;
           if (sceneElapsed >= rotSec && frostLayer) {
             sceneElapsed = 0;
-            if (lastReduceMotion) {
-              currentSeed = freshSeed();
-              activeSceneKey = pickSceneKey(activeSceneKey);
-              sceneEngine = null;
-              ensureSceneEngine(lastCompRect ? lastCompRect.width : 640, lastCompRect ? lastCompRect.height : 104);
-            } else {
-              wipeActive = true; wipeProgress = 0; wipeSwapped = false;
-            }
+            wipeActive = true; wipeProgress = 0; wipeSwapped = false;
           }
         }
       }
@@ -246,7 +238,7 @@ function zuFrostRinkCreateInstance(boot) {
   function thaw(reason, origin) {
     lastActivityAt = nowMs();
     wipeActive = false; wipeProgress = 0; wipeSwapped = false; hoverPt = null;
-    var instant = lastReduceMotion || reason === "suspend" || reason === "gate" || reason === "covered";
+    var instant = reason === "suspend" || reason === "gate" || reason === "covered";
     if (frozen) {
       frozen = false;
       if (reason === "input") recordStat("thawCount");
@@ -380,8 +372,6 @@ function zuFrostRinkCreateInstance(boot) {
     }
     if (gate.external === "possible_conflict" || gate.external === "unknown") { lastReason = "external_owner"; thaw("gate"); return; }
     lastAppearance = gate.appearance;
-    lastReduceMotion = gate.reduceMotion === true;
-    if (lastReduceMotion && thawing) { thaw("gate"); return; }
 
     var comp = zuFrostRinkFindComposer(document, window);
     if (!comp) { lastReason = "no_surface"; lastCompRect = null; thaw("gate"); return; }
@@ -393,18 +383,16 @@ function zuFrostRinkCreateInstance(boot) {
       try { comp.root.parentElement.appendChild(hostLayer); } catch (e) { }
     }
 
-    var geom = frostLayer.update(comp.rect, comp.radii, settings, lastAppearance, lastReduceMotion);
+    var geom = frostLayer.update(comp.rect, comp.radii, settings, lastAppearance);
     if (geom.borderRadius !== undefined) lastBorderRadius = geom.borderRadius;
     if (geom.cornerExp !== undefined) lastCornerExp = geom.cornerExp;
-    var canvasRebuilt = ensureSceneEngine(geom.width, geom.height);
+    ensureSceneEngine(geom.width, geom.height);
 
     /* Trial or pre-firstFrame: render one frame immediately so 8s trial always passes (#30) */
     if (!firstFrameSent || forceFrame) {
       if (!firstFrameSent || trial) freezeProgress = 1;
       if (drawOneFrame(0.016)) emitFirstFrame();   /* 首帧只认真正画出来的一帧（拿不到 2d 上下文就不报首帧） */
       if (trial) { frostLayer.setFrozen(true); return; }
-    } else if (lastReduceMotion && (frozen || thawing) && canvasRebuilt) {
-      drawOneFrame(0);
     }
 
     if (suspended || gate.covered || gate.modal) {
@@ -419,7 +407,7 @@ function zuFrostRinkCreateInstance(boot) {
     }
 
     /* Resume interrupted thaw/freeze loop right after returning from background hidden */
-    if (thawing && rafId === null && !lastReduceMotion) {
+    if (thawing && rafId === null) {
       startLoop();
       return;
     }
@@ -439,18 +427,18 @@ function zuFrostRinkCreateInstance(boot) {
         thawing = false; thawProgress = 0; thawOrigin = null;
         wipeActive = false; wipeProgress = 0; wipeSwapped = false;
         hoverPt = null;
-        freezeProgress = lastReduceMotion ? 1 : 0;
+        freezeProgress = 0;
         frozen = true;
         if (typeof frostLayer.renderFrame === "function") frostLayer.renderFrame(freezeProgress, 0, null);
         frostLayer.setFrozen(true);
         drawOneFrame(0);
         recordStat("freezeCount");
         startLoop();
-      } else if (rafId === null && !lastReduceMotion) {
+      } else if (rafId === null) {
         startLoop();
       }
     } else {
-      if (frozen && rafId === null && !lastReduceMotion) startLoop();
+      if (frozen && rafId === null) startLoop();
       lastReason = frozen ? null : "waiting_idle";
       if (!frozen) scheduleIdleCheck(idleMs - elapsed);
     }
@@ -508,7 +496,7 @@ function zuFrostRinkCreateInstance(boot) {
       status: disposed ? "disposed" : (frozen ? "ready" : "idle"),
       reason: lastReason,
       appearance: lastAppearance,
-      reduceMotion: lastReduceMotion,
+      reduceMotion: false,
       external: typeof zuThemeExternalState === "function" ? zuThemeExternalState(document, window) : "none",
       scene: activeSceneKey,
       generation: generation,

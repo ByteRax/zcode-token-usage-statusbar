@@ -264,7 +264,6 @@ function zuObsidianBuildPaletteCss(paletteId, settings) {
   lines.push(".zu-obs-rim-canvas{position:absolute;display:block;pointer-events:none;z-index:30;}");
   lines.push("@keyframes zuObsComposerSubmitKick{0%{transform:translate3d(0,0,0) scale(1);filter:brightness(1);box-shadow:0 0 0 0 rgba(102,157,246,0);}18%{transform:translate3d(0,3px,0) scale(0.974);filter:brightness(1.08);box-shadow:0 0 28px 2px rgba(102,157,246,0.42),0 0 12px 0 rgba(155,114,203,0.34);}46%{transform:translate3d(0,-2.5px,0) scale(1.015);filter:brightness(1.12);box-shadow:0 0 36px 4px rgba(155,114,203,0.28),0 0 16px 0 rgba(234,67,53,0.22);}74%{transform:translate3d(0,0.8px,0) scale(0.996);filter:brightness(1.03);box-shadow:0 0 14px 0 rgba(102,157,246,0.12);}100%{transform:translate3d(0,0,0) scale(1);filter:brightness(1);box-shadow:0 0 0 0 rgba(102,157,246,0);}}");
   lines.push(rootSel + ' [data-composer-layout][data-zu-obs-submit-kick="1"],' + rootSel + ' [data-composer-layout][data-zu-obs-submit-kick="1"] ~ .zu-obs-rim-canvas{animation:zuObsComposerSubmitKick 420ms cubic-bezier(0.22,1,0.36,1) both;transform-origin:50% 60%;will-change:transform,box-shadow;}');
-  lines.push('@media (prefers-reduced-motion:reduce){' + rootSel + ' [data-composer-layout][data-zu-obs-submit-kick="1"],' + rootSel + ' [data-composer-layout][data-zu-obs-submit-kick="1"] ~ .zu-obs-rim-canvas{animation:none !important;}}');
   return lines.join("\n");
 }
 

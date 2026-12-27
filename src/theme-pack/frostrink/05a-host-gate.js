@@ -50,12 +50,10 @@ function zuThemeReadWorkspaceGate(doc, win, mobile, busy) {
     var covered = false;
     for (var i = 0; i < covers.length; i++) { if (parked(covers[i]) || anchoredCover(covers[i]) || !visible(covers[i])) continue; covered = true; break; }
     var external = typeof zuThemeExternalState === "function" ? zuThemeExternalState(doc, win) : "none";
-    var reduceMotion = false;
-    try { reduceMotion = !!(typeof win.matchMedia === "function" && win.matchMedia("(prefers-reduced-motion: reduce)").matches); } catch (e) { }
     return {
       verified: true, hidden: hidden, mobile: false, covered: covered, modal: covered, viewKind: "workspace", external: external,
       appearance: doc.documentElement && doc.documentElement.classList && doc.documentElement.classList.contains("dark") ? "dark" : "light",
-      reduceMotion: reduceMotion, busy: busy !== false,
+      reduceMotion: false, busy: busy !== false,   /* 全局规则（站长 2026-12-18 裁定）：所有动画忽略系统「减少动态效果」 */
       capabilities: ["dom", "canvas2d"], channels: ["foreground", "interaction"]
     };
   } catch (error) { return { verified: false }; }

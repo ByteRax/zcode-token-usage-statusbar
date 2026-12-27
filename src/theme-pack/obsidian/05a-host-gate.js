@@ -40,8 +40,6 @@ function zuThemeReadWorkspaceGate(doc, win, mobile, busy) {
       break;
     }
     var external = typeof zuThemeExternalState === "function" ? zuThemeExternalState(doc, win) : "none";
-    var reduceMotion = false;
-    try { reduceMotion = !!(typeof win.matchMedia === "function" && win.matchMedia("(prefers-reduced-motion: reduce)").matches); } catch (e) { }
     var isHome = zuObsidianIsHomeTimeline(scroll);
     return {
       verified: true,
@@ -52,7 +50,7 @@ function zuThemeReadWorkspaceGate(doc, win, mobile, busy) {
       viewKind: isHome ? "home" : "workspace",
       external: external,
       appearance: doc.documentElement && doc.documentElement.classList && doc.documentElement.classList.contains("dark") ? "dark" : "light",
-      reduceMotion: reduceMotion,
+      reduceMotion: false,   /* 全局规则（站长 2026-12-18 裁定）：所有动画忽略系统「减少动态效果」 */
       busy: busy !== false,
       capabilities: ["dom", "canvas2d"].concat(zuObsidianSupportsWebGL2(doc) ? ["webgl2"] : []),
       channels: ["foreground", "interaction"]
