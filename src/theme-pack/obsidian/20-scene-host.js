@@ -32,7 +32,7 @@ function zuObsidianCreateInstance(boot) {
   var hostLayer = null, bgLayer = null, ui = null, uiSlot = null;
   var rimCtrl = null, horizonCtrl = null, rippleCtrl = null;
   var rafId = null, syncTimer = null, lastTs = 0, framesDrawn = 0;
-  var activePalette = "obsidian", lastAppearance = "dark", lastIsHome = true, lastReduceMotion = false;
+  var activePalette = "obsidian", lastAppearance = "dark", lastIsHome = true;
   var blurPaused = false, lastHorizonMs = 0, lastRippleMs = 0, lastAiPhase = "idle";
   var lastFrameEl = null, lastFrameRect = null, lastCompRect = null, observedComp = null, observedFrame = null, listenersBound = false;
   var ro = null, mo = null, wsMo = null, observedRoot = null, wsSyncTimer = null, submitKickTimer = null, pendingKickUntil = 0;
@@ -109,7 +109,7 @@ function zuObsidianCreateInstance(boot) {
   }
 
   function configureControllers(paused, softPaused) {
-    var effAmbient = lastReduceMotion ? Math.min(0.45, settings.ambientIntensity) : settings.ambientIntensity;
+    var effAmbient = settings.ambientIntensity;
     var frostYield = false;
     try { frostYield = !!(document.documentElement && typeof document.documentElement.getAttribute === "function" && document.documentElement.getAttribute("data-zu-frostrink-frozen") === "1"); } catch (e) { }
     if (horizonCtrl) {
@@ -179,7 +179,6 @@ function zuObsidianCreateInstance(boot) {
     var gate = zuThemeReadWorkspaceGate(document, window, env.mobile, env.busy);
     if (!gate.verified) return false;
     lastAppearance = gate.appearance || "dark";
-    lastReduceMotion = gate.reduceMotion === true;
     lastIsHome = gate.viewKind === "home";
     var paused = suspended || gate.hidden || gate.covered;
 
@@ -252,7 +251,7 @@ function zuObsidianCreateInstance(boot) {
 
     var horizonOff = horizonCtrl && typeof horizonCtrl.isOffloaded === "function" && horizonCtrl.isOffloaded();
     var rippleOff = rippleCtrl && typeof rippleCtrl.isOffloaded === "function" && rippleCtrl.isOffloaded();
-    var shouldLoop = !paused && !blurPaused && !lastReduceMotion && (
+    var shouldLoop = !paused && !blurPaused && (
       (settings.enableHorizon && !horizonOff) ||
       (settings.enableRipple && !rippleOff) ||
       (rimCtrl && rimCtrl.needsFrame())
@@ -313,7 +312,7 @@ function zuObsidianCreateInstance(boot) {
   }
 
   function startLoop() {
-    if (disposed || rafId !== null || suspended || blurPaused || lastReduceMotion) return;
+    if (disposed || rafId !== null || suspended || blurPaused) return;
     if (typeof window.requestAnimationFrame !== "function") return;
     lastTs = nowMs();
     res.add("tickers", 1);
@@ -335,7 +334,7 @@ function zuObsidianCreateInstance(boot) {
     if (disposed || suspended || !e) return;
     if (rimCtrl && settings.enableRim) {
       var active = rimCtrl.updatePointer(e.clientX, e.clientY);
-      if (active && !lastReduceMotion) startLoop();
+      if (active) startLoop();
     }
     if (lastFrameRect && !zuObsidianIsIgnoredPointerTarget(e.target, false)) {
       var lx = e.clientX - lastFrameRect.x;
@@ -348,7 +347,7 @@ function zuObsidianCreateInstance(boot) {
       if (rippleCtrl && settings.enableRipple && typeof rippleCtrl.setPointer === "function") {
         rippleCtrl.setPointer(nx, ny, true);
       }
-      if (rippleCtrl && settings.enableRipple && rippleCtrl.disturbMove(lx, ly, nowMs()) && !lastReduceMotion) {
+      if (rippleCtrl && settings.enableRipple && rippleCtrl.disturbMove(lx, ly, nowMs())) {
         startLoop();
       }
     }
@@ -361,7 +360,7 @@ function zuObsidianCreateInstance(boot) {
   }
 
   function triggerSubmitKick(compEl) {
-    if (disposed || lastReduceMotion) return;
+    if (disposed) return;
     var el = compEl || observedComp;
     if (!el || typeof el.setAttribute !== "function") return;
     try { el.removeAttribute("data-zu-obs-submit-kick"); } catch (e) { }
@@ -384,14 +383,14 @@ function zuObsidianCreateInstance(boot) {
       horizonCtrl.setSemanticState("running");
     }
     if (!rippleCtrl || !settings.enableRipple || !lastFrameRect || typeof rippleCtrl.triggerLiftoffBurst !== "function") {
-      if (!lastReduceMotion) startLoop();
+      startLoop();
       return;
     }
     var cx = lastCompRect ? (lastCompRect.x + lastCompRect.width * 0.5 - lastFrameRect.x) / Math.max(1, lastFrameRect.width) : 0.5;
     var cy = lastCompRect ? (lastCompRect.y + lastCompRect.height * 0.45 - lastFrameRect.y) / Math.max(1, lastFrameRect.height) : 0.68;
     rippleCtrl.triggerLiftoffBurst(cx, cy);
     pulseHorizon(cx, 1.35);
-    if (!lastReduceMotion) startLoop();
+    startLoop();
   }
 
   function onPointerDown(e) {
@@ -409,7 +408,7 @@ function zuObsidianCreateInstance(boot) {
       var ly = e.clientY - lastFrameRect.y;
       rippleCtrl.disturb(lx, ly, 1.0, true);
       pulseHorizon(lastFrameRect.width > 0 ? lx / lastFrameRect.width : 0.5, 0.82);
-      if (!lastReduceMotion) startLoop();
+      startLoop();
     }
   }
 

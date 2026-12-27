@@ -218,6 +218,8 @@ test("obsidian host gate detects home vs chat, superellipse radii, and anchored 
   const chatGate = ctx.zuThemeReadWorkspaceGate(makeGateDoc({ count: 3, hasMsgLayer: true }), win, false, false);
   assert.equal(chatGate.verified, true);
   assert.equal(chatGate.viewKind, "workspace");
+  // 全局规则（站长 2026-12-18 裁定）：动画忽略系统「减少动态效果」——matchMedia 报 reduce 时门也不降级
+  assert.equal(ctx.zuThemeReadWorkspaceGate(makeGateDoc({ count: 3, hasMsgLayer: true }), { innerWidth: 1440, innerHeight: 900, matchMedia: () => ({ matches: true }) }, false, false).reduceMotion, false);
 
   // Tagged aria-hidden exempt only while Radix popper shell is mounted
   assert.equal(ctx.zuThemeReadWorkspaceGate(makeGateDoc({ count: 0, hasMsgLayer: false, taggedHidden: true, popperOpen: true }), win, false, false).verified, true);
@@ -253,6 +255,8 @@ test("obsidian palette CSS covers all 4 palettes and respects translucent/solid 
   // Composer submit recoil scale/shake animation synced with rim canvas
   assert.match(solid, /@keyframes zuObsComposerSubmitKick/);
   assert.match(solid, /\[data-zu-obs-submit-kick="1"\][^{]*\{[^}]*zuObsComposerSubmitKick 420ms/);
+  // 该动画不按系统「减少动态效果」降级（全局规则，站长 2026-12-18 裁定）：样式表里不得有针对它的媒体查询块
+  assert.equal(/@media\s*\(\s*prefers-reduced-motion/.test(solid), false);
   // Composer focus-within halo & user bubble hover sheen
   assert.match(solid, /\[data-composer-layout\]:focus-within/);
   assert.match(solid, /\[data-v4-user-input-bubble\]:hover/);
@@ -421,7 +425,7 @@ test("obsidian emits rippleCount, rimHovers, and paletteSwitches stats only in l
     return [];
   };
   const api = ctx.__raxExports.pkg.activate({
-    instance: inst, nonce, themeId: "obsidian", version: "1.0.5", lockDigest, lang: "zh",
+    instance: inst, nonce, themeId: "obsidian", version: "1.0.6", lockDigest, lang: "zh",
     tokens: { scene: { "s-bg": "#000" }, color: { "c-text": "#fff" } },
     post: (m) => posted.push(m),
   });
@@ -573,7 +577,7 @@ test("obsidian full lifecycle emits firstFrame, toggles palette CSS, and release
     instance: inst,
     nonce,
     themeId: "obsidian",
-    version: "1.0.5",
+    version: "1.0.6",
     lang: "zh",
     lockDigest: digest,
     tokens: { scene: {}, color: {} },
@@ -765,7 +769,7 @@ test("obsidian scene host pauses loop softly on window blur and resumes on focus
   const inst = "e".repeat(32), nonce = "f".repeat(32), digest = "9".repeat(64);
   const host = makeEl("div", { "data-zu-theme-host": inst });
   const api = ctx.__raxExports.pkg.activate({
-    instance: inst, nonce, themeId: "obsidian", version: "1.0.5", lang: "zh", lockDigest: digest,
+    instance: inst, nonce, themeId: "obsidian", version: "1.0.6", lang: "zh", lockDigest: digest,
     tokens: { scene: {}, color: {} }, post: () => {},
   });
   api.receive({ __raxTheme: nonce, dir: "host", instance: inst, type: "mount", generation: 1, mode: "live", host, settings: ctx.zuObsidianSettingsContract().defaults() });
@@ -788,6 +792,31 @@ test("obsidian scene host pauses loop softly on window blur and resumes on focus
   fakeInput.closest = (sel) => (sel.includes("data-composer-layout") ? compShell : null);
   onKeyDown({ key: "Enter", shiftKey: false, isComposing: false, target: fakeInput });
   assert.equal(compShell.getAttribute("data-zu-obs-submit-kick"), "1");
+  api.dispose();
+  assert.equal(api.status().resources.listeners, 0);
+});
+
+test("obsidian ignores the system reduce-motion preference: submit kick still fires when the OS asks to reduce motion", () => {
+  const { ctx, win, listeners } = loadPackSandbox({ dark: true });
+  win.matchMedia = () => ({ matches: true });   // 系统报「减少动态效果」
+  const inst = "e".repeat(32), nonce = "f".repeat(32), digest = "9".repeat(64);
+  const host = makeEl("div", { "data-zu-theme-host": inst });
+  const api = ctx.__raxExports.pkg.activate({
+    instance: inst, nonce, themeId: "obsidian", version: "1.0.6", lang: "zh", lockDigest: digest,
+    tokens: { scene: {}, color: {} }, post: () => {},
+  });
+  api.receive({ __raxTheme: nonce, dir: "host", instance: inst, type: "mount", generation: 1, mode: "live", host, settings: ctx.zuObsidianSettingsContract().defaults() });
+  // 站长 2026-12-18 裁定：所有动画忽略系统减少动态效果——此前 triggerSubmitKick 在 reduce 下直接返回、样式表里还有一条媒体查询关掉这段动画
+  const onKeyDown = listeners.get("keydown");
+  assert.ok(onKeyDown);
+  const compShell = makeEl("div", { "data-composer-layout": "true" });
+  const fakeSend = makeEl("button", { "data-testid": "v4-composer-send" });
+  fakeSend.disabled = false;
+  compShell.querySelector = () => fakeSend;
+  const fakeInput = makeEl("textarea");
+  fakeInput.closest = (sel) => (sel.includes("data-composer-layout") ? compShell : null);
+  onKeyDown({ key: "Enter", shiftKey: false, isComposing: false, target: fakeInput });
+  assert.equal(compShell.getAttribute("data-zu-obs-submit-kick"), "1", "submit kick animation is not suppressed");
   api.dispose();
   assert.equal(api.status().resources.listeners, 0);
 });

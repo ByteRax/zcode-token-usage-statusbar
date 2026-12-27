@@ -749,7 +749,8 @@ test("frostrink review regressions: fishing/skating scenes, freeze/thaw phases, 
   dom.stepRaf(2000);
   assert.equal(dom.win.__raxThemeDiag().animPhase, "freezing", "clamped animMs must prevent 1-frame teleport");
 
-  // finish freeze cleanly, start thaw, then enable reduceMotion -> must finish thaw immediately instead of sticking
+  // finish freeze cleanly, start thaw. 全局规则（站长 2026-12-18 裁定）：动画忽略系统「减少动态效果」——系统报 reduce 时融冰照常走完
+  // （此前这里断言「中途开启 reduceMotion 立刻清掉 thawing」，该降级已随裁定删除）。
   for (let i = 0; i < 145; i++) dom.stepRaf(40);
   assert.equal(dom.win.__raxThemeDiag().animPhase, "frozen");
   dom.composer.dispatchEvent({ type: "keydown", target: dom.textarea });
@@ -757,7 +758,7 @@ test("frostrink review regressions: fishing/skating scenes, freeze/thaw phases, 
   const origMatchMedia = dom.win.matchMedia;
   dom.win.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
   assert.equal(inst.handle(msg("invalidate")), true);
-  assert.equal(dom.win.__raxThemeDiag().animPhase, "waiting", "enabling reduceMotion mid-thaw must clear thawing immediately");
+  assert.equal(dom.win.__raxThemeDiag().animPhase, "thawing", "system reduce-motion is ignored: thaw keeps animating");
   dom.win.matchMedia = origMatchMedia;
 
   inst.dispose();
@@ -1033,6 +1034,15 @@ test("frostrink gate: ancestor aria-hidden is exempt only when hideOthers tagged
   assert.equal(run({ inert: "" }, true).verified, false, "inert：不豁免");
   assert.equal(run({ inert: "", "aria-hidden": "true", "data-aria-hidden": "true" }, true).verified, false, "inert 即使同时带 hideOthers 标记也不豁免");
   assert.equal(run(TAGGED_BY_HIDE_OTHERS, true, true).verified, false, "被豁免的命中之外还有更远的 inert：仍判败");
+});
+
+test("frostrink gate: system reduce-motion preference is ignored (站长 2026-12-18 裁定：所有动画忽略系统减少动态效果)", () => {
+  const gate = loadFrostGate().zuThemeReadWorkspaceGate;
+  const w = frostPopupWorld({}, true, false, "root");
+  w.win.matchMedia = () => ({ matches: true });   // 系统报「减少动态效果」
+  const r = gate(w.doc, w.win, false, false);
+  assert.equal(r.verified, true);
+  assert.equal(r.reduceMotion, false);
 });
 
 test("frostrink gate: a dialog inside a Radix popper shell is an anchored popup, not a cover", () => {

@@ -194,11 +194,11 @@ resident 四桶、release-inputs/dev-trust 拒绝项、真实 pixi 体积记录�
 - **渐冻/融冰状态机与性能**：
   - `setFrozen(true)` 不要强改 `curFreezeP = 1`，并在调用前先同步 `renderFrame(freezeProgress, 0, null)`，防止渐冻第 0 帧闪满强度毛玻璃。
   - 推进动画进度用夹紧后的 `animMs = Math.min(100, Math.max(0, elapsed))`，防 GC 停顿或短时节流让动画一帧跳完。
-  - `reduceMotion` 在 `thawing` 途中开启时须立刻收尾清零；`reduceMotion` 下画布尺寸变化重建后须主动补画一帧。
+  - **不按系统「减少动态效果」降级**（站长 2026-12-18 裁定，守卫＝`tests/ignore-reduced-motion.test.cjs`）：门里的 `reduceMotion` 恒为 `false`，`src/` 里不得出现 `prefers-reduced-motion` 的判定或样式表媒体查询（注释里也别写这个媒体查询文本）；FrostRink 1.2.2／Obsidian 1.0.6 起各自的降级分支已删除（融冰照常走完、提交回弹照常触发）。
   - 静态纹理不用 `blur` 时，不要把 `blur` 放进重建离屏画布的 `frostSig`（只改 `blur` 走 `applyVisualState()`）。
   - 鼠标悬停让人物透明时跳过 `step` / `render`，且未结霜未融冰时跳过 `renderFrame`。
 - **JS 假值与体素坐标**：层级表 `{ ground: 0, actor: 1, sky: 2 }` 查表严禁写 `WIE[k] || 1`（会把 `ground: 0` 升成 `1`），应写 `!== undefined`；局部 `+y` 为正面的等距体素朝向统一使用 `TU(dx, dy) = atan2(-dx, dy)` 与 `UU(a) = {-sin(a), cos(a)}`；`drawIceHole` 的纵向偏移随 `hH` 参数走，禁止写死 `56`；`dispose()` 调用 `clearScratch()` 释放模块级工作缓冲。
 - **AI 忙碌态（`env.busy`）**：`FrostRink` 与 Google AI Studio 保持一致，不因 `env.busy === true` 阻断闲置结霜或强制融冰；用户点击输入框或打字仍立即 0.8s 融开。
 - **主题自定义配置弹框样式与交互**：`.zu-theme-cfg-card` 不在 `.zu-theme-editor` 内，按钮样式必须随包写在 `.zu-theme-form` 下；显式覆盖外层 `.zu-settings .cap`（`15px` 白）与 `.zu-settings .zu-theme-card`（`10px` 粗体），`<select>` 对齐 `.zu-ac-mode`；隐藏空的 `[data-theme-reason]:empty` 避免挤偏下拉框；`open()` / `refresh()` 与 `reset` 须同步清 `pendingConfirm = false` 并隐藏确认按钮；`onUi` 检测 `slot` 节点变化防止绑定旧节点。
 - **跨场景模型与缓存**：多场景共享 `parsedMap` / `atlasMap` 时，同 ID 体素模型必须保持完全一致（或抽公共定义），防止先渲染的场景污染缓存；单场景 `setup()` 缩放时尽量夹紧坐标保留对局，避免变 1px 就整场重置。
-- **回归测试最小集**：每次大改主题包至少覆盖全部场景、完整 `freezing → frozen` 与 `thawing → waiting` 阶段、融冰中途切后台再回前台恢复、渐冻中改设置不跳满、`reduceMotion` 动态开启收尾、`ground` 层级排序、`0px` 直角与 `dpr` 变更、模糊度变更零重建离屏画布、以及表单 `refresh()` / `reset` 确认态同步。
+- **回归测试最小集**：每次大改主题包至少覆盖全部场景、完整 `freezing → frozen` 与 `thawing → waiting` 阶段、融冰中途切后台再回前台恢复、渐冻中改设置不跳满、系统减少动态效果被忽略（门恒报 `reduceMotion:false`、动画照常）、`ground` 层级排序、`0px` 直角与 `dpr` 变更、模糊度变更零重建离屏画布、以及表单 `refresh()` / `reset` 确认态同步。

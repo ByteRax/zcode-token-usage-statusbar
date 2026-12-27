@@ -259,7 +259,7 @@ function zuFrostRinkCreateLayer(opts) {
 
   var lastGeomSig = "", lastFrostSig = "";
   var width = 0, height = 0, dpr = 1, borderRadius = 24, curCornerExp = 2;
-  var curBlur = 5, curAlpha = 0.8, curPixelScale = 2, curDark = true, curFrozen = false, curDimmed = false, curReduceMotion = false;
+  var curBlur = 5, curAlpha = 0.8, curPixelScale = 2, curDark = true, curFrozen = false, curDimmed = false;
   var curFreezeP = 0, curThawP = 0, curThawOrigin = null, curHoverPt = null, curSparkles = [];
   var dispReady = false, cachedCracks = [], seed = 20261221;
   var preludeFlakes = null;
@@ -867,7 +867,7 @@ function zuFrostRinkCreateLayer(opts) {
         }
         ctx.restore();
       }
-      if (curFreezeP < 0.99 && !curReduceMotion) {
+      if (curFreezeP < 0.99) {
         if (!preludeFlakes) preludeFlakes = ensurePreludeFlakes(width, height, seed);
         ctx.save();
         roundRectPath(ctx, 0, 0, width, height, borderRadius, curCornerExp);
@@ -982,14 +982,14 @@ function zuFrostRinkCreateLayer(opts) {
     drawAmbientOverlays();
   }
 
-  function update(rect, radii, settings, appearance, reduceMotion) {
+  function update(rect, radii, settings, appearance) {
     var w = Math.max(1, Math.round(rect.width)), h = Math.max(1, Math.round(rect.height));
     var r = radii || { tl: 24, tr: 24, br: 24, bl: 24 };
     var dark = appearance === "dark", blur = clamp(Math.round(settings.blurPx), 0, 10);
     var alpha = clamp(Number(settings.frostOpacity) || 0.8, 0.35, 0.95);
     var pxScale = settings.pixelScale === 1 ? 1 : 2;
     var prevBlur = curBlur;
-    curBlur = blur; curAlpha = alpha; curPixelScale = pxScale; curDark = dark; curReduceMotion = !!reduceMotion;
+    curBlur = blur; curAlpha = alpha; curPixelScale = pxScale; curDark = dark;
     borderRadius = Math.max(0, Math.round(r.tl !== undefined && r.tl !== null ? r.tl : 24));
     var cs = typeof r.cornerShape === "string" ? r.cornerShape : "";
     curCornerExp = cornerExp(cs);
@@ -1018,12 +1018,12 @@ function zuFrostRinkCreateLayer(opts) {
       buildDisplacementMap(w, h, borderRadius, curCornerExp, cachedCracks);
       lastFrostSig = "";
     }
-    var frostSig = [dark ? "d" : "l", alpha.toFixed(2), pxScale, seed, settings.frostCracks ? "1" : "0", curReduceMotion ? "rm" : "an", curCornerExp].join("|");
+    var frostSig = [dark ? "d" : "l", alpha.toFixed(2), pxScale, seed, settings.frostCracks ? "1" : "0", curCornerExp].join("|");
     if (frostSig !== lastFrostSig) {
       lastFrostSig = frostSig;
-      var tr = curReduceMotion ? "none" : "opacity 220ms cubic-bezier(.23,1,.32,1)";
-      box.style.transition = curReduceMotion ? "none" : "opacity 180ms cubic-bezier(.23,1,.32,1),transform 180ms cubic-bezier(.23,1,.32,1)";
-      refractLayer.style.transition = curReduceMotion ? "none" : "backdrop-filter 180ms cubic-bezier(.23,1,.32,1),opacity 180ms cubic-bezier(.23,1,.32,1)";
+      var tr = "opacity 220ms cubic-bezier(.23,1,.32,1)";
+      box.style.transition = "opacity 180ms cubic-bezier(.23,1,.32,1),transform 180ms cubic-bezier(.23,1,.32,1)";
+      refractLayer.style.transition = "backdrop-filter 180ms cubic-bezier(.23,1,.32,1),opacity 180ms cubic-bezier(.23,1,.32,1)";
       frostCanvas.style.transition = tr; sceneCanvas.style.transition = tr;
       box.style.background = "transparent"; box.style.border = "none"; box.style.boxShadow = "none";
       buildStaticLayers(w, h, borderRadius, curCornerExp, dark, settings.frostCracks !== false, alpha);
