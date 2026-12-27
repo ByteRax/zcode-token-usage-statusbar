@@ -349,3 +349,35 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## yetone/magpie（套餐额度适配参考，MIT）
+
+套餐额度链 `src/quota/03-adapters-plan.cjs` 有三处适配按 [yetone/magpie](https://github.com/yetone/magpie) 的对应实现转写了端点、字段形状与判定规则；代码为本项目独立编写的 JavaScript，不分发其源码或二进制：
+
+- GLM Coding Plan 团队套餐的鉴权与配额配方（团队套餐适配器，对应上游 `internal/provider/zcode_team.go`）；
+- Kimi Code 订阅 `/usages` 的窗口解析（Kimi 适配器，对应上游 `internal/provider/planquota.go` 的 `readKimiCode`）：`limits[]` 计数窗按跨度分类、`usages` 占比窗、`usage` 全周 allowance 三来源；2026-12-27 对照上游提交 `06a40ee562fad692e856d39d107be828ebb66c12` 移植「`usages` 有可读占比窗却未点名 `limit_7d` 的套餐不出周窗」，2026-12-28 续移植同一提交里的「占比恒为 0 且与同键计数窗重置时刻一致时改取计数」；
+- 千问 AI 平台 Token Plan 的设备码登录与用量读法（千问适配器，对应上游 `internal/provider/qianwen_plan.go`、`alibaba_usage.go`）。
+
+上游许可文本（MIT）：
+
+```
+Copyright (c) 2026 yetone
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
