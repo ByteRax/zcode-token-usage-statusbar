@@ -196,7 +196,7 @@ const MODEL_USAGE_CAPABILITIES = [
   { id: "minimax", runtimeKind: "plan", ids: ["recent5h", "recent7d"], confirmed: [],
     note: "窗长不在响应", fixture: "tests/quota-client.test.cjs:788 形状" },
   { id: "kimi", runtimeKind: "plan（PAYG 回落 balance）", ids: ["fiveHour", "weekly", "recent30d", "recent5h", "recent7d", "today", "thisMonth", "all"], confirmed: ["fiveHour", "weekly"],
-    note: "limits 链 duration+timeUnit 协议确认窗长 → resetAt−durationMs confirmed；usages 占比窗/月窗与 PAYG 回退近似", fixture: "tests/quota-client.test.cjs:874 形状" },
+    note: "limits 链 duration+timeUnit 协议确认窗长 → resetAt−durationMs confirmed；usages 占比窗/月窗与 PAYG 回退近似；恒 0 占比改取同键计数后沿用计数窗的窗长", fixture: "tests/quota-client.test.cjs「kimi: subscription shape (remaining 制)…」形状" },
   { id: "commandcode", runtimeKind: "plan", ids: ["recent5h", "recent7d", "recent30d", "monthly"], confirmed: ["monthly"],
     note: "月窗 currentPeriodStart 可解析时透传 startsAt 走 A.1（v1.2）；格式未验证的值不给键", fixture: "tests/quota-client.test.cjs:926 形状" },
   { id: "cline", runtimeKind: "plan", ids: ["recent5h", "recent7d", "recent30d"], confirmed: [],

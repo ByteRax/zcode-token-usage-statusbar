@@ -385,6 +385,8 @@ ADAPTERS.push({
  *   limit_5h / limit_7d / limit_month_total / limit_month_code（含 camelCase 变体），
  *   used_ratio（或 usedRatio）即已用占比；占比覆盖同键计数窗，limit_month_code 只在
  *   无 limit_month_total 时充当月窗（有 total 时是 code 分项，不覆盖）。
+ * ④ 占比恒为 0 的改取同键计数（magpie 06a40ee56 后半）：与同键计数窗的重置时刻相差 ≤1 分钟
+ *   （或任一方没给）时取计数，重置时刻不同＝刚开的新窗、0 是对的；占比大于 0 一律以占比为准。
  * 重置时间 resetTime/resetAt/reset_at/reset_time 四写法，RFC3339 串或秒/毫秒数均收。 */
 function kimiResetOf(d) {
   if (!d || typeof d !== "object") return null;
@@ -413,6 +415,17 @@ function kimiLimitKey(e) {
   if (minutes === 300) return "fiveHour";
   if (minutes === 10080) return "weekly";
   return "";
+}
+function kimiResetsAgree(a, b) {   // 两个重置时刻是同一刻（相差 ≤1 分钟），或任一方没给／认不出（与 muTimeMs 同规则）
+  const ms = (v) => {
+    if (typeof v === "number") return isFinite(v) && v > 0 ? v : null;   // resetOf 给出的数字已是毫秒
+    const s = typeof v === "string" ? v.trim() : "";
+    if (/^\d+$/.test(s)) { const n = Number(s); return n > 0 ? (n < 1e12 ? n * 1000 : n) : null; }   // 数字串被 resetOf 原样透传：按秒／毫秒解释
+    if (s && !/^\d{4}-\d{2}-\d{2}$/.test(s)) { const t = Date.parse(s); return isFinite(t) ? t : null; }
+    return null;
+  };
+  const x = ms(a), y = ms(b);
+  return x == null || y == null || Math.abs(x - y) <= 60000;
 }
 ADAPTERS.push({
   id: "kimi", label: "Kimi", kind: "plan", defaultOn: false, tier: "experimental", unverified: true,
@@ -459,11 +472,12 @@ ADAPTERS.push({
     }
     if (body && !authish) {
       const windows = {};
+      const counted = [];   // 计数窗快照 [键, 窗]（limits 行、usage 周窗）：恒为 0 的占比窗据此改取同键计数
       const limits = Array.isArray(body.limits) ? body.limits : [];
       for (const e of limits) {   // 兼容 cc-switch（detail 直挂）与 dsh（window+detail）两形状
         if (!e || typeof e !== "object") continue;
         const key = kimiLimitKey(e);
-        if (!key || windows[key]) continue;   // 同窗多行取首条有效
+        if (!key) continue;
         const d = (e.detail && typeof e.detail === "object" ? e.detail : null)
           || (e.window && typeof e.window === "object" ? e.window : null) || e;
         const limit = num(d.limit), remaining = num(d.remaining), used = num(d.used);
@@ -472,15 +486,17 @@ ADAPTERS.push({
         if (used != null) pct = clampPct((used / limit) * 100);
         else if (remaining != null) pct = clampPct(((limit - remaining) / limit) * 100);
         if (pct == null) continue;
-        windows[key] = { percent: Math.round(pct * 10) / 10, resetsAt: kimiResetOf(d) };
+        const win = { percent: Math.round(pct * 10) / 10, resetsAt: kimiResetOf(d) };
         /* 周期引擎（A03 additive）：协议确认的窗长（duration+timeUnit）毫秒透出，
          * resetAt−durationMs 可证起点；usage/usages 行无 window 字段不给键。 */
         const minutes = kimiWindowMinutes(e.window);
-        if (minutes > 0) windows[key].durationMs = minutes * 60000;
+        if (minutes > 0) win.durationMs = minutes * 60000;
+        if (!windows[key]) windows[key] = win;   // 同窗多行取首条有效
+        counted.push([key, win]);   // 其余同键行只作恒 0 占比改取的候选，顺序同 limits 行序
       }
       const usages = body.usages && typeof body.usages === "object" && !Array.isArray(body.usages) ? body.usages : null;
-      let shares = 0;          // usages 里读出占比的窗口个数
-      let weekNamed = false;   // usages 点名了 limit_7d（值非缺席/null；占比读不出也算点名）
+      const shares = [];        // usages 里读出占比的窗口：{ key, ratio, win }
+      let weekNamed = false;    // usages 点名了 limit_7d（值非缺席/null；占比读不出也算点名）
       if (usages) {
         let monthSeen = false;
         for (const pair of [["limit_5h", "fiveHour"], ["limit_7d", "weekly"], ["limit_month_total", "monthly"], ["limit_month_code", "monthly"]]) {
@@ -492,24 +508,37 @@ ADAPTERS.push({
           if (!d) continue;
           const ratio = num(d.used_ratio != null ? d.used_ratio : d.usedRatio);
           if (ratio == null) continue;
-          windows[pair[1]] = { percent: Math.round(clampPct(ratio * 100) * 10) / 10, resetsAt: kimiResetOf(d) };
-          shares++;
+          shares.push({ key: pair[1], ratio, win: { percent: Math.round(clampPct(ratio * 100) * 10) / 10, resetsAt: kimiResetOf(d) } });
           if (pair[1] === "monthly") monthSeen = true;
         }
       }
       const u = body.usage && typeof body.usage === "object" ? body.usage : null;
-      /* usage 是全周 allowance；limits 周行或 limit_7d 占比已给出周窗时以计数行为准。部分套餐已取消 7 天
-       * 限额而 usage 仍报旧的全周数字：usages 有可读占比窗却未点名 limit_7d（缺席或 null）时不出周窗；
-       * 无任何可读占比窗、或 limit_7d 点名了但读不出占比时保留 usage 计数周窗（magpie 06a40ee56 同款）。 */
-      if (u && !windows.weekly && (!shares || weekNamed)) {
+      let usageWeek = null;   // usage 周窗候选：进计数快照；没有别的周窗时才落为周窗
+      /* usage 是全周 allowance。部分套餐已取消 7 天限额而 usage 仍报旧的全周数字：usages 有可读占比窗却未点名
+       * limit_7d（缺席或 null）时不取；无任何可读占比窗、或 limit_7d 点名了但读不出占比时保留 usage 计数周窗
+       * （magpie 06a40ee56 前半）。 */
+      if (u && (!shares.length || weekNamed)) {
         const limit = num(u.limit), remaining = num(u.remaining), used = num(u.used);
         if (limit != null && limit > 0) {
           let pct = null;
           if (used != null) pct = clampPct((used / limit) * 100);
           else if (remaining != null) pct = clampPct(((limit - remaining) / limit) * 100);
-          if (pct != null) windows.weekly = { percent: Math.round(pct * 10) / 10, resetsAt: kimiResetOf(u) };
+          if (pct != null) {
+            usageWeek = { percent: Math.round(pct * 10) / 10, resetsAt: kimiResetOf(u) };
+            counted.push(["weekly", usageWeek]);
+          }
         }
       }
+      /* 占比恒为 0（magpie 06a40ee56 后半，kimi-code#3951／#3908）：Kimi 对部分账号的占比恒报 0、连已用尽的
+       * 窗也是，同应答里的计数却是对的。恒 0 的占比窗与同键计数窗的重置时刻是同一刻时改取计数（连同计数
+       * 的重置时刻与协议窗长）；重置时刻不同＝刚开的新窗，0 是对的。占比大于 0 的照旧以占比为准。 */
+      for (const s of shares) {
+        if (s.ratio > 0) continue;
+        const hit = counted.find((c) => c[0] === s.key && kimiResetsAgree(s.win.resetsAt, c[1].resetsAt));
+        if (hit) s.win = hit[1];
+      }
+      for (const s of shares) windows[s.key] = s.win;   // 占比覆盖同键计数窗
+      if (usageWeek && !windows.weekly) windows.weekly = usageWeek;   // limits 周行或 limit_7d 占比已给出周窗时以它们为准
       if (Object.keys(windows).length) return { windows };
     }
     /* PAYG 回落：moonshot 余额（人民币分）。仅订阅端点明确 401（authish）或已解析出订阅
