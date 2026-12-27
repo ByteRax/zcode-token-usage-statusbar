@@ -1055,6 +1055,74 @@ test("kimi: usages 占比覆盖计数窗；month_code 让位 month_total", async
   assert.equal(v.windows.monthly.percent, 30, "month_total 优先于 code 分项");
 });
 
+/* ---------- Kimi 无周限额套餐（对照 magpie 06a40ee56 TestReadKimiCodeNoWeek，issue #1091）：
+ * usages 有可读占比窗却未点名 limit_7d（缺席或 null）→ 不出周窗，usage 的全周 allowance 残留不作数；
+ * 无任何可读占比窗、或 limit_7d 点名了但读不出占比 → 保留 usage 计数周窗。
+ * 「可读占比窗」＝读得出 used_ratio 的窗（占比 0 也算、哪一窗都算、读不出 ratio 的对象不算）；
+ * 点名先看 snake 键，缺席或 null 时回退 camelCase 键。 ---------- */
+/* 喂一份 /usages 应答并返回 client.view()：订阅应答解析不出任何窗口时适配器会回落查 moonshot 余额，
+ * 这里顺手用固定余额应答，让回落路径也走到终态。 */
+async function kimiViewOf(body) {
+  const { client, calls } = adapterClient({ cfgEntries: [["kiminw", "https://api.kimi.com", "sk-kimi-nw"]] });
+  client.noteProvider("kiminw");
+  client.tick();
+  calls[0].d.resolve(fakeRes(200, JSON.stringify(body)));
+  await flush();
+  let fellBack = false;
+  for (const c of calls) {
+    if (c.url.indexOf("moonshot") < 0 || c.settled) continue;
+    c.settled = true;
+    c.d.resolve(fakeRes(200, JSON.stringify({ available_balance: 12345 })));
+    fellBack = true;
+  }
+  if (fellBack) await flush();
+  return client.view();
+}
+const NW_WEEK = { limit: 100, used: 30, resetTime: "2026-12-28T05:24:18.44Z" };
+const NW_FIVE = { window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: 100, used: 44, resetTime: "2026-12-25T06:47:09.122865Z" } };
+const NW_MONTH = { used_ratio: 0.1 };
+const NW_CASES = [   // [名称, 应答, 期望窗口 → 已用比例, 期望窗口 → 重置时刻（可选）, 期望回落余额（可选）]
+  // 对照上游 TestReadKimiCodeNoWeek 的 5 个场景
+  ["usage 残留", { usage: NW_WEEK, limits: [NW_FIVE], usages: {
+    limit_5h: { used_ratio: 0.4372, reset_time: "2026-12-25T06:47:08Z" },
+    limit_month_total: { used_ratio: 0.7877, reset_time: "2027-01-17T00:00:00Z" }, limit_month_code: { used_ratio: 0.7877 } } },
+    { fiveHour: 43.7, monthly: 78.8 }],
+  ["limit_7d 为 null", { usage: NW_WEEK, usages: { limit_7d: null, limit_month_total: NW_MONTH } }, { monthly: 10 }],
+  ["limit_7d 点名但读不出占比", { usage: NW_WEEK, usages: { limit_7d: { reset_time: "2026-12-28T05:24:18Z" }, limit_month_total: NW_MONTH } },
+    { weekly: 30, monthly: 10 }],
+  ["camelCase 点名", { usage: NW_WEEK, usages: { limit7d: {}, limit_month_total: NW_MONTH } }, { weekly: 30, monthly: 10 }],
+  ["无任何可读占比窗", { usage: NW_WEEK, limits: [NW_FIVE], usages: {} }, { fiveHour: 44, weekly: 30 }, { weekly: "2026-12-28T05:24:18.44Z" }],
+  // 门的口径
+  ["snake 与 camelCase 双 null 同样不算点名", { usage: NW_WEEK, usages: { limit_7d: null, limit7d: null, limit_month_total: NW_MONTH } }, { monthly: 10 }],
+  ["snake 键优先于 camelCase 键", { usage: NW_WEEK, usages: { limit_7d: { used_ratio: 0.1 }, limit7d: { used_ratio: 0.9 } } }, { weekly: 10 }],
+  ["只有五时占比窗也不出周窗", { usage: NW_WEEK, usages: { limit_5h: { used_ratio: 0.5 } } }, { fiveHour: 50 }],
+  ["占比为 0 的窗也算可读", { usage: NW_WEEK, usages: { limit_5h: { used_ratio: 0 } } }, { fiveHour: 0 }],
+  ["占比对象读不出 ratio 不计数", { usage: NW_WEEK, usages: { limit_5h: { reset_time: "2026-12-25T06:47:08Z" } } },
+    { weekly: 30 }, { weekly: "2026-12-28T05:24:18.44Z" }],
+  // 被挪位的 usage 块自身的口径，及其后的回落路径
+  ["usage 只给 remaining", { usage: { limit: 1000, remaining: 400, resetTime: 1793262510 }, usages: {} }, { weekly: 60 }, { weekly: 1793262510000 }],
+  ["usage 的 used 与 remaining 并存时以 used 为准", { usage: { limit: 100, used: 30, remaining: 90 }, limits: [NW_FIVE], usages: {} },
+    { fiveHour: 44, weekly: 30 }],
+  ["usage 的 used 为 0 时不改取 remaining", { usage: { limit: 100, used: 0, remaining: 90 }, limits: [NW_FIVE], usages: {} }, { fiveHour: 44, weekly: 0 }],
+  ["usage 比例按一位小数", { usage: { limit: 300, used: 100, resetTime: 1793262510 }, usages: {} }, { weekly: 33.3 }, { weekly: 1793262510000 }],
+  ["usage 已用超限按 100 封顶", { usage: { limit: 100, used: 150 }, usages: {} }, { weekly: 100 }],
+  ["usage 剩余超限按 0 封顶", { usage: { limit: 100, remaining: 150 }, usages: {} }, { weekly: 0 }],
+  ["usage 的 limit 为 0 不出周窗", { usage: { limit: 0, used: 0 }, limits: [NW_FIVE], usages: {} }, { fiveHour: 44 }],
+  ["usage 缺 used 与 remaining 不出周窗", { usage: { limit: 100 }, limits: [NW_FIVE], usages: {} }, { fiveHour: 44 }],
+  ["无 usage 也无可读占比窗时回落 PAYG 余额", { usages: {} }, {}, undefined, 123.45],
+];
+for (const [name, body, want, resetsAt, payg] of NW_CASES) {
+  test("kimi: usages 未点名 limit_7d 的套餐不出周窗 · " + name, async () => {
+    const v = await kimiViewOf(body);
+    assert.equal(v.status, "ok", "状态");
+    const w = v.windows || {};
+    assert.deepEqual(Object.keys(w).sort(), Object.keys(want).sort(), "窗口集合");
+    for (const k of Object.keys(want)) assert.equal(w[k].percent, want[k], k + " 已用比例");
+    for (const k of Object.keys(resetsAt || {})) assert.equal(w[k].resetsAt, resetsAt[k], k + " 重置时刻");
+    if (payg !== undefined) assert.equal(v.balance && v.balance.amount, payg, "回落 PAYG 余额");
+  });
+}
+
 test("kimi: api.kimi.ai 供应商的订阅链跟随其 host", async () => {
   const { client, calls } = adapterClient({ cfgEntries: [["kimiai", "https://api.kimi.ai/coding", "sk-kimi-ai"]] });
   client.noteProvider("kimiai");

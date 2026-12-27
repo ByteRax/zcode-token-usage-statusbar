@@ -1247,6 +1247,7 @@ ADAPTERS.push({
 
 
 
+
 function kimiResetOf(d) {
   if (!d || typeof d !== "object") return null;
   for (const k of ["resetTime", "resetAt", "reset_at", "reset_time"]) {
@@ -1339,29 +1340,36 @@ ADAPTERS.push({
         const minutes = kimiWindowMinutes(e.window);
         if (minutes > 0) windows[key].durationMs = minutes * 60000;
       }
-      const u = body.usage && typeof body.usage === "object" ? body.usage : null;
-      if (u && !windows.weekly) {   
-        const limit = num(u.limit), remaining = num(u.remaining), used = num(u.used);
-        if (limit != null && limit > 0) {
-          let pct = null;
-          if (used != null) pct = clampPct((used / limit) * 100);
-          else if (remaining != null) pct = clampPct(((limit - remaining) / limit) * 100);
-          if (pct != null) windows.weekly = { percent: Math.round(pct * 10) / 10, resetsAt: kimiResetOf(u) };
-        }
-      }
       const usages = body.usages && typeof body.usages === "object" && !Array.isArray(body.usages) ? body.usages : null;
+      let shares = 0;          
+      let weekNamed = false;   
       if (usages) {
         let monthSeen = false;
         for (const pair of [["limit_5h", "fiveHour"], ["limit_7d", "weekly"], ["limit_month_total", "monthly"], ["limit_month_code", "monthly"]]) {
           if (pair[1] === "monthly" && monthSeen) continue;
           const camel = pair[0].replace(/_([a-z0-9])/g, (m, c) => c.toUpperCase());
           const raw = usages[pair[0]] != null ? usages[pair[0]] : usages[camel];
+          if (pair[1] === "weekly" && raw != null) weekNamed = true;
           const d = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : null;
           if (!d) continue;
           const ratio = num(d.used_ratio != null ? d.used_ratio : d.usedRatio);
           if (ratio == null) continue;
           windows[pair[1]] = { percent: Math.round(clampPct(ratio * 100) * 10) / 10, resetsAt: kimiResetOf(d) };
+          shares++;
           if (pair[1] === "monthly") monthSeen = true;
+        }
+      }
+      const u = body.usage && typeof body.usage === "object" ? body.usage : null;
+      
+
+
+      if (u && !windows.weekly && (!shares || weekNamed)) {
+        const limit = num(u.limit), remaining = num(u.remaining), used = num(u.used);
+        if (limit != null && limit > 0) {
+          let pct = null;
+          if (used != null) pct = clampPct((used / limit) * 100);
+          else if (remaining != null) pct = clampPct(((limit - remaining) / limit) * 100);
+          if (pct != null) windows.weekly = { percent: Math.round(pct * 10) / 10, resetsAt: kimiResetOf(u) };
         }
       }
       if (Object.keys(windows).length) return { windows };
