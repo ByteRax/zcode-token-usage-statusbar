@@ -1248,6 +1248,8 @@ ADAPTERS.push({
 
 
 
+
+
 function kimiResetOf(d) {
   if (!d || typeof d !== "object") return null;
   for (const k of ["resetTime", "resetAt", "reset_at", "reset_time"]) {
@@ -1275,6 +1277,17 @@ function kimiLimitKey(e) {
   if (minutes === 300) return "fiveHour";
   if (minutes === 10080) return "weekly";
   return "";
+}
+function kimiResetsAgree(a, b) {   
+  const ms = (v) => {
+    if (typeof v === "number") return isFinite(v) && v > 0 ? v : null;   
+    const s = typeof v === "string" ? v.trim() : "";
+    if (/^\d+$/.test(s)) { const n = Number(s); return n > 0 ? (n < 1e12 ? n * 1000 : n) : null; }   
+    if (s && !/^\d{4}-\d{2}-\d{2}$/.test(s)) { const t = Date.parse(s); return isFinite(t) ? t : null; }
+    return null;
+  };
+  const x = ms(a), y = ms(b);
+  return x == null || y == null || Math.abs(x - y) <= 60000;
 }
 ADAPTERS.push({
   id: "kimi", label: "Kimi", kind: "plan", defaultOn: false, tier: "experimental", unverified: true,
@@ -1321,11 +1334,12 @@ ADAPTERS.push({
     }
     if (body && !authish) {
       const windows = {};
+      const counted = [];   
       const limits = Array.isArray(body.limits) ? body.limits : [];
       for (const e of limits) {   
         if (!e || typeof e !== "object") continue;
         const key = kimiLimitKey(e);
-        if (!key || windows[key]) continue;   
+        if (!key) continue;
         const d = (e.detail && typeof e.detail === "object" ? e.detail : null)
           || (e.window && typeof e.window === "object" ? e.window : null) || e;
         const limit = num(d.limit), remaining = num(d.remaining), used = num(d.used);
@@ -1334,15 +1348,17 @@ ADAPTERS.push({
         if (used != null) pct = clampPct((used / limit) * 100);
         else if (remaining != null) pct = clampPct(((limit - remaining) / limit) * 100);
         if (pct == null) continue;
-        windows[key] = { percent: Math.round(pct * 10) / 10, resetsAt: kimiResetOf(d) };
+        const win = { percent: Math.round(pct * 10) / 10, resetsAt: kimiResetOf(d) };
         
 
         const minutes = kimiWindowMinutes(e.window);
-        if (minutes > 0) windows[key].durationMs = minutes * 60000;
+        if (minutes > 0) win.durationMs = minutes * 60000;
+        if (!windows[key]) windows[key] = win;   
+        counted.push([key, win]);   
       }
       const usages = body.usages && typeof body.usages === "object" && !Array.isArray(body.usages) ? body.usages : null;
-      let shares = 0;          
-      let weekNamed = false;   
+      const shares = [];        
+      let weekNamed = false;    
       if (usages) {
         let monthSeen = false;
         for (const pair of [["limit_5h", "fiveHour"], ["limit_7d", "weekly"], ["limit_month_total", "monthly"], ["limit_month_code", "monthly"]]) {
@@ -1354,24 +1370,37 @@ ADAPTERS.push({
           if (!d) continue;
           const ratio = num(d.used_ratio != null ? d.used_ratio : d.usedRatio);
           if (ratio == null) continue;
-          windows[pair[1]] = { percent: Math.round(clampPct(ratio * 100) * 10) / 10, resetsAt: kimiResetOf(d) };
-          shares++;
+          shares.push({ key: pair[1], ratio, win: { percent: Math.round(clampPct(ratio * 100) * 10) / 10, resetsAt: kimiResetOf(d) } });
           if (pair[1] === "monthly") monthSeen = true;
         }
       }
       const u = body.usage && typeof body.usage === "object" ? body.usage : null;
+      let usageWeek = null;   
       
 
 
-      if (u && !windows.weekly && (!shares || weekNamed)) {
+      if (u && (!shares.length || weekNamed)) {
         const limit = num(u.limit), remaining = num(u.remaining), used = num(u.used);
         if (limit != null && limit > 0) {
           let pct = null;
           if (used != null) pct = clampPct((used / limit) * 100);
           else if (remaining != null) pct = clampPct(((limit - remaining) / limit) * 100);
-          if (pct != null) windows.weekly = { percent: Math.round(pct * 10) / 10, resetsAt: kimiResetOf(u) };
+          if (pct != null) {
+            usageWeek = { percent: Math.round(pct * 10) / 10, resetsAt: kimiResetOf(u) };
+            counted.push(["weekly", usageWeek]);
+          }
         }
       }
+      
+
+
+      for (const s of shares) {
+        if (s.ratio > 0) continue;
+        const hit = counted.find((c) => c[0] === s.key && kimiResetsAgree(s.win.resetsAt, c[1].resetsAt));
+        if (hit) s.win = hit[1];
+      }
+      for (const s of shares) windows[s.key] = s.win;   
+      if (usageWeek && !windows.weekly) windows.weekly = usageWeek;   
       if (Object.keys(windows).length) return { windows };
     }
     
@@ -3372,7 +3401,7 @@ const MODEL_USAGE_CAPABILITIES = [
   { id: "minimax", runtimeKind: "plan", ids: ["recent5h", "recent7d"], confirmed: [],
     note: "窗长不在响应", fixture: "tests/quota-client.test.cjs:788 形状" },
   { id: "kimi", runtimeKind: "plan（PAYG 回落 balance）", ids: ["fiveHour", "weekly", "recent30d", "recent5h", "recent7d", "today", "thisMonth", "all"], confirmed: ["fiveHour", "weekly"],
-    note: "limits 链 duration+timeUnit 协议确认窗长 → resetAt−durationMs confirmed；usages 占比窗/月窗与 PAYG 回退近似", fixture: "tests/quota-client.test.cjs:874 形状" },
+    note: "limits 链 duration+timeUnit 协议确认窗长 → resetAt−durationMs confirmed；usages 占比窗/月窗与 PAYG 回退近似；恒 0 占比改取同键计数后沿用计数窗的窗长", fixture: "tests/quota-client.test.cjs「kimi: subscription shape (remaining 制)…」形状" },
   { id: "commandcode", runtimeKind: "plan", ids: ["recent5h", "recent7d", "recent30d", "monthly"], confirmed: ["monthly"],
     note: "月窗 currentPeriodStart 可解析时透传 startsAt 走 A.1（v1.2）；格式未验证的值不给键", fixture: "tests/quota-client.test.cjs:926 形状" },
   { id: "cline", runtimeKind: "plan", ids: ["recent5h", "recent7d", "recent30d"], confirmed: [],

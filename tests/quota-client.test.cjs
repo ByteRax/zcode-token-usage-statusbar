@@ -1123,6 +1123,122 @@ for (const [name, body, want, resetsAt, payg] of NW_CASES) {
   });
 }
 
+/* ---------- Kimi 占比恒为 0 的窗改取同键计数（对照 magpie 06a40ee56 TestReadKimiCodeStuckShares；
+ * 应答取自 kimi-code#3951／#3908、openchamber#8808）：Kimi 对部分账号的占比恒报 0、连已用尽的窗也是，
+ * 同应答里的计数（limits 行、usage 周窗）却是对的。恒 0 的占比窗与同键计数窗的重置时刻是同一刻
+ * （相差 ≤1 分钟，或任一方没给／认不出）时改取计数（连同计数的重置时刻与协议窗长）；
+ * 重置时刻不同＝刚开的新窗，0 是对的；占比大于 0（哪怕四舍五入成 0.0）一律以占比为准。 ---------- */
+const SW_CASES = [   // [名称, 应答, 期望窗口 → 已用比例, 期望窗口 → 重置时刻（可选）]
+  // 对照上游 TestReadKimiCodeStuckShares 的 10 个应答
+  ["已用尽的周（#3951）", { usage: { limit: "100", used: "100", resetTime: "2026-09-24T02:09:07.465Z" },
+    usages: { limit_7d: { used_ratio: 0, reset_time: "2026-09-24T02:09:06Z" } } }, { weekly: 100 }, { weekly: "2026-09-24T02:09:07.465Z" }],
+  ["无周窗的已用尽五时窗（#3908）", { limits: [{ window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" },
+      detail: { limit: "100", used: "100", resetTime: "2026-09-18T18:33:41.100062Z" } }],
+    usages: { limit_5h: { used_ratio: 0, reset_time: "2026-09-18T18:33:40Z" }, limit_month_total: { used_ratio: 0.0306, reset_time: "2026-10-19T00:00:00Z" } } },
+    { fiveHour: 100, monthly: 3.1 }, { fiveHour: "2026-09-18T18:33:41.100062Z" }],
+  ["五时与周两个窗口（#3908）", { usage: { limit: "100", used: "29", remaining: "71", resetTime: "2026-10-02T12:58:51.471957Z" },
+      limits: [{ window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: "100", used: "88", remaining: "12", resetTime: "2026-10-01T01:58:51.471957Z" } }],
+      usages: { limit_5h: { used_ratio: 0, reset_time: "2026-10-01T01:58:50Z" }, limit_7d: { used_ratio: 0, reset_time: "2026-10-02T12:58:50Z" } } },
+    { fiveHour: 88, weekly: 29 }],
+  ["占比窗没给重置时刻（#8808）", { limits: [{ window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" },
+      detail: { limit: "100", used: "34", remaining: "66", resetTime: "2026-12-15T21:36:22.494915Z" } }], usages: { limit_5h: { used_ratio: 0 } } },
+    { fiveHour: 34 }, { fiveHour: "2026-12-15T21:36:22.494915Z" }],
+  ["计数窗没给重置时刻", { usage: { limit: "100", used: "60" }, usages: { limit_7d: { used_ratio: 0, reset_time: "2026-10-02T12:58:50Z" } } },
+    { weekly: 60 }, { weekly: null }],
+  ["周窗旁边是没用过的五时窗", { usage: { limit: "100", used: "30" }, limits: [{ window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: "100", used: "0" } }],
+      usages: { limit_5h: { used_ratio: 0 }, limit_7d: { used_ratio: 0 } } }, { fiveHour: 0, weekly: 30 }],
+  ["确实没用过", { usage: { limit: "100", used: "0", resetTime: "2026-10-02T12:58:51Z" }, usages: { limit_7d: { used_ratio: 0, reset_time: "2026-10-02T12:58:50Z" } } },
+    { weekly: 0 }],
+  ["刚开的新窗", { usage: { limit: "100", used: "90", resetTime: "2026-10-02T12:58:51Z" }, usages: { limit_7d: { used_ratio: 0, reset_time: "2026-10-09T12:58:50Z" } } },
+    { weekly: 0 }, { weekly: "2026-10-09T12:58:50Z" }],
+  ["会动的占比以占比为准", { usage: { limit: "100", used: "90", resetTime: "2026-10-02T12:58:51Z" }, usages: { limit_7d: { used_ratio: 0.8951, reset_time: "2026-10-02T12:58:50Z" } } },
+    { weekly: 89.5 }],
+  ["有计数的月窗", { limits: [{ window: { duration: 1, timeUnit: "TIME_UNIT_MONTH" }, detail: { limit: "100", used: "50" } }],
+      usages: { limit_month_total: { used_ratio: 0 }, limit_month_code: { used_ratio: 0.2 } } }, { monthly: 50 }],
+  // 本移植的边界
+  ["重置时刻相差刚好 60 秒算同一窗", { usage: { limit: 100, used: 70, resetTime: "2026-10-02T12:58:50Z" }, usages: { limit_7d: { used_ratio: 0, reset_time: "2026-10-02T12:59:50Z" } } },
+    { weekly: 70 }, { weekly: "2026-10-02T12:58:50Z" }],
+  ["相差 61 秒算新窗", { usage: { limit: 100, used: 70, resetTime: "2026-10-02T12:58:50Z" }, usages: { limit_7d: { used_ratio: 0, reset_time: "2026-10-02T12:59:51Z" } } },
+    { weekly: 0 }, { weekly: "2026-10-02T12:59:51Z" }],
+  ["认不出的重置时刻当没给", { usage: { limit: 100, used: 40, resetTime: 1793262510 }, usages: { limit_7d: { used_ratio: 0, reset_time: "soon" } } },
+    { weekly: 40 }, { weekly: 1793262510000 }],
+  ["只有日期没有时刻的重置当没给", { usage: { limit: 100, used: 70, resetTime: 1793262510 }, usages: { limit_7d: { used_ratio: 0, reset_time: "2026-10-02" } } },
+    { weekly: 70 }, { weekly: 1793262510000 }],
+  ["极小但大于 0 的占比仍以占比为准", { usage: { limit: 100, used: 70, resetTime: 1793262510 }, usages: { limit_7d: { used_ratio: 0.00001 } } }, { weekly: 0 }],
+  ["恒 0 的五时占比不拿周计数顶替", { usage: { limit: 100, used: 30, resetTime: "2026-10-02T12:58:51Z" }, usages: { limit_5h: { used_ratio: 0 }, limit_7d: { used_ratio: 0.5 } } },
+    { fiveHour: 0, weekly: 50 }],
+  ["恒 0 的周占比不拿五时计数顶替", { limits: [{ window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: 100, used: 88, resetTime: 1793176110 } }],
+      usages: { limit_7d: { used_ratio: 0, reset_time: 1793176110 } } }, { fiveHour: 88, weekly: 0 }, { weekly: 1793176110000 }],
+  ["直挂形计数窗同归五时档，可被恒 0 占比改取", { limits: [{ detail: { limit: 100, used: 60, resetTime: 1793176110 } }],
+      usages: { limit_5h: { used_ratio: 0, reset_time: 1793176110000 } } }, { fiveHour: 60 }],
+  ["limits 周行与 usage 周窗都在时先取 limits 周行", { limits: [{ window: { duration: 7, timeUnit: "TIME_UNIT_DAY" }, detail: { limit: 700, remaining: 350, resetTime: 1793000000 } }],
+      usage: { limit: 100, used: 90, resetTime: 1793000000 }, usages: { limit_7d: { used_ratio: 0, reset_time: 1793000000 } } }, { weekly: 50 }],
+  ["limits 周行重置对不上时退而取 usage 周窗", { limits: [{ window: { duration: 7, timeUnit: "TIME_UNIT_DAY" }, detail: { limit: 700, remaining: 350, resetTime: 1793000000 } }],
+      usage: { limit: 100, used: 90, resetTime: 1793100000 }, usages: { limit_7d: { used_ratio: 0, reset_time: 1793100000 } } }, { weekly: 90 }, { weekly: 1793100000000 }],
+  ["同键第二条 limits 行重置时刻对得上时也能被改取", { limits: [
+      { window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: 100, used: 10, resetTime: 1793000000 } },
+      { window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: 100, used: 90, resetTime: 1793100000 } }],
+      usages: { limit_5h: { used_ratio: 0, reset_time: 1793100000 } } }, { fiveHour: 90 }, { fiveHour: 1793100000000 }],
+  ["占比重置早于计数超 61 秒算新窗", { usage: { limit: 100, used: 90, resetTime: "2026-10-05T12:58:51Z" }, usages: { limit_7d: { used_ratio: 0, reset_time: "2026-10-02T12:58:50Z" } } },
+    { weekly: 0 }, { weekly: "2026-10-02T12:58:50Z" }],
+  ["占比重置早于计数刚好 60 秒算同一窗", { usage: { limit: 100, used: 70, resetTime: "2026-10-02T12:58:51Z" }, usages: { limit_7d: { used_ratio: 0, reset_time: "2026-10-02T12:57:51Z" } } },
+    { weekly: 70 }, { weekly: "2026-10-02T12:58:51Z" }],
+  ["数字串的重置时刻按秒数比较：相同则改取", { usage: { limit: 100, used: 70, resetTime: 1793262510 }, usages: { limit_7d: { used_ratio: 0, reset_time: "1793262510" } } },
+    { weekly: 70 }, { weekly: 1793262510000 }],
+  ["数字串的重置时刻按秒数比较：不同则不改取", { usage: { limit: 100, used: 70, resetTime: 1793176110 }, usages: { limit_7d: { used_ratio: 0, reset_time: "1793262510" } } },
+    { weekly: 0 }, { weekly: "1793262510" }],
+  ["带空白的数字串重置时刻先去空白再按秒比较", { usage: { limit: 100, used: 70, resetTime: 1793176110 }, usages: { limit_7d: { used_ratio: 0, reset_time: " 1793262510 " } } },
+    { weekly: 0 }, { weekly: " 1793262510 " }],
+  ["计数窗 resetTime 为 0 当没给", { usage: { limit: 100, used: 70, resetTime: 0 }, usages: { limit_7d: { used_ratio: 0, reset_time: "2026-10-02T12:58:50Z" } } },
+    { weekly: 70 }, { weekly: null }],
+  ["计数窗 resetTime 为数字串 0 也当没给", { usage: { limit: 100, used: 70, resetTime: "0" }, usages: { limit_7d: { used_ratio: 0, reset_time: "2026-10-02T12:58:50Z" } } },
+    { weekly: 70 }, { weekly: "0" }],
+  ["数字串按秒解释的阈值与 resetOf 一致", { usage: { limit: 100, used: 60, resetTime: 500000000000 }, usages: { limit_7d: { used_ratio: 0, reset_time: "500000000000" } } },
+    { weekly: 60 }, { weekly: 500000000000000 }],
+  ["负占比同样当恒 0 改取计数", { usage: { limit: 100, used: 60, resetTime: 1793262510 }, usages: { limit_7d: { used_ratio: -0.2, reset_time: 1793262510 } } },
+    { weekly: 60 }, { weekly: 1793262510000 }],
+  ["负占比没有同键计数可取时按 0 封顶", { usages: { limit_5h: { used_ratio: -0.2 } } }, { fiveHour: 0 }],
+  ["占比超过 1 按 100 封顶且不改取", { usage: { limit: 100, used: 50, resetTime: 1793262510 }, usages: { limit_7d: { used_ratio: 1.2, reset_time: 1793262510 } } },
+    { weekly: 100 }],
+  ["非整除的计数比例按一位小数，改取后照原样透出", { limits: [{ window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: 300, used: 100 } }],
+      usages: { limit_5h: { used_ratio: 0 } } }, { fiveHour: 33.3 }],
+];
+for (const [name, body, want, resetsAt] of SW_CASES) {
+  test("kimi: 占比恒为 0 的窗改取同键计数 · " + name, async () => {
+    const v = await kimiViewOf(body);
+    assert.equal(v.status, "ok", "状态");
+    const w = v.windows || {};
+    assert.deepEqual(Object.keys(w).sort(), Object.keys(want).sort(), "窗口集合");
+    for (const k of Object.keys(want)) assert.equal(w[k].percent, want[k], k + " 已用比例");
+    for (const k of Object.keys(resetsAt || {})) assert.equal(w[k].resetsAt, resetsAt[k], k + " 重置时刻");
+  });
+}
+
+test("kimi: 恒 0 占比改取计数后带上计数窗的协议窗长，占比自己有效时照旧不带", async () => {
+  const limits = [{ window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: 100, used: 88, resetTime: 1793176110 } }];
+  const taken = await kimiViewOf({ limits, usages: { limit_5h: { used_ratio: 0 } } });
+  assert.equal(taken.windows.fiveHour.percent, 88);
+  assert.equal(taken.windows.fiveHour.durationMs, 300 * 60000, "改取计数＝连同计数窗的协议窗长");
+  const own = await kimiViewOf({ limits, usages: { limit_5h: { used_ratio: 0.1 } } });
+  assert.equal(own.windows.fiveHour.percent, 10);
+  assert.equal(own.windows.fiveHour.durationMs, undefined, "占比自己有效时不带协议窗长（既有口径）");
+});
+
+test("kimi: 无 window 字段的计数窗不带协议窗长，改取后也不带", async () => {
+  const v = await kimiViewOf({ limits: [{ detail: { limit: 100, used: 60 } }], usages: { limit_5h: { used_ratio: 0 } } });
+  assert.equal(v.windows.fiveHour.percent, 60);
+  assert.equal(v.windows.fiveHour.durationMs, undefined, "认不出跨度就不透出 durationMs（不是 0）");
+  assert.deepEqual(Object.keys(v.windows.fiveHour).sort(), ["percent", "resetsAt"], "窗对象只有比例与重置时刻两个键");
+});
+
+test("kimi: 同键多条 limits 行仍取首条有效，其余行只作恒 0 占比改取的候选", async () => {
+  const row = (used) => ({ window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: 100, used } });
+  const v = await kimiViewOf({ limits: [row(10), row(90)], usage: { limit: 100, used: 30 }, usages: { limit_month_total: { used_ratio: 0.5 } } });
+  assert.equal(v.windows.fiveHour.percent, 10, "首条有效的 limits 行落窗，第二条不顶替");
+  assert.equal(v.windows.weekly, undefined, "有占比窗却未点名 limit_7d：usage 周窗照旧不出");
+  assert.equal(v.windows.monthly.percent, 50);
+});
+
 test("kimi: api.kimi.ai 供应商的订阅链跟随其 host", async () => {
   const { client, calls } = adapterClient({ cfgEntries: [["kimiai", "https://api.kimi.ai/coding", "sk-kimi-ai"]] });
   client.noteProvider("kimiai");
