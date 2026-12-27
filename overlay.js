@@ -68381,7 +68381,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v903";   // v902 old → v903 new（大窗会话不再卡死：事件归约、性能投影与提示词自绑订阅接入成本预算合并，不再逐条通知整窗深拷贝；合并帧按行内开始时间补回短工具跨度）
+    var VERSION = "v904";   // v903 old → v904 new（FrostRink／Obsidian 不再按系统「减少动态效果」降级：两包的门恒不降级、各自的降级分支删除，frostrink 1.2.2、obsidian 1.0.6；状态条布局与交互不变）
+    
     
     
     
