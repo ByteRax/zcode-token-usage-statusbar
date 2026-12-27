@@ -32,7 +32,10 @@ test("坡向明暗只贴雪面：GLSL 两套文本里 form 项乘 formW（随距
     "\nreturn { MAT: RAX_SNOW_MAT, FALLBACK: RAX_SNOW_MAT_FALLBACK, variant: raxSnowGlslVariant };")(pack.PACK_TOKENS);
   const body = core.RAX_SNOW_MESH_FRAG_BODY;
   assert.ok(/float formW = faceW \* \(1\.0 - smoothstep\(@M_FORM_FADE0@, @M_FORM_FADE1@, distTop\)\);/.test(body), "formW＝厚度门 × 距顶深度的衰减");
-  assert.ok(/light \*= 1\.0 \+ \(@M_FORM_LIGHT_LO@ \+ @M_FORM_LIGHT_GAIN@ \* facing - 1\.0\) \* formW;/.test(body), "受光／背光只按 formW 乘在 light 上（不再全高）");
+  assert.ok(/light \*= @M_FORM_LIGHT_LO@ \+ @M_FORM_LIGHT_GAIN@ \* facing;/.test(body), "受光／背光先按 facing 乘在 light 上");
+  /* SnowFX 5.2 R3：坡向明暗整体经 formW 深度门混回漫射光（深处归 1）——仍是「只贴雪面、不再全高」，且混合比取自 46 的 form.depthMix */
+  assert.ok(/light = mix\(1\.0, light \+ @M_CURV_LIGHT@ \* convex, @M_FORM_DEPTH_MIX@ \* formW\);/.test(body), "受光项整体按 formW 深度门混回漫射光（不再全高）");
+  assert.ok(body.indexOf("float convex = smoothstep(0.04, 0.5, -vCurv);") < body.indexOf("light = mix(1.0, light + @M_CURV_LIGHT@ * convex,"), "convex 先声明后使用（ES100／ES300 都能编译）");
   assert.ok(/\(1\.0 - facing\) \* @M_FORM_TINT@ \* formW\);/.test(body) && !/\* faceW\);/.test(body), "背光冷灰同样只贴雪面");
   for (const es300 of [true, false]) {
     const v = core.raxSnowGlslVariant(es300, true);

@@ -96,6 +96,9 @@ test("GLSL 文本：新增 uniforms（uWind/uLightDir/uLayer）与曲率／断�
     assert.ok(v.fragment.includes("uniform float uWind;"), "带 uWind uniform");
     assert.ok(v.fragment.includes("uniform vec3 uLightDir;"), "带 uLightDir uniform");
     assert.ok(v.fragment.includes("uniform vec4 uLayer;"), "带 uLayer uniform");
+    assert.doesNotMatch(v.fragment, /macroRaw/, "不再使用低频随机斑块遮蔽整片雪面");
+    assert.match(v.fragment, /float ao = [^;]*vCurv[^;]*formW/, "遮蔽来自几何凹陷并沿深度衰减");
+    assert.match(v.fragment, /light = mix\(1\.0,[^;]*formW\)/, "深层雪体不继承坡向明暗柱");
     assert.ok(v.fragment.includes("vCurv") && v.fragment.includes("vCut"), "片元消费曲率与断面");
     assert.ok(v.fragment.includes("sasDrift"), "风纹漂移项在");
     const code = v.fragment.replace(/\/\*[\s\S]*?\*\//g, "");

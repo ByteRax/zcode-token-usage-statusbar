@@ -139,7 +139,25 @@ const SCENES = {
   'u01-user-settings': Object.assign({}, WIDE, { theme: 'dark', settings: USER, steps: [{ wait: 60 }], clip: [0, 300, 1440, 600] }),
   'u02-user-settings-ground-plow': Object.assign({}, WIDE, { theme: 'dark', settings: USER, steps: [{ wait: 40 }, { plow: GROUND },
     { until: "G().plow && G().plow.routeClass === 'ground' && (G().plow.vm === 'heavy' || (G().plow.bladeLoad || 0) > 300) && !!(S().wave && S().wave.contours > 0)", timeout: 60 }],
-    focus: plowFocus(260, 150, 190), clipScale: 2 })
+    focus: plowFocus(260, 150, 190), clipScale: 2 }),
+  /* ── SnowFX 5.2 R3 · 纯净新雪的补充取景（基线与改动后用同一份脚本渲染：同种子、同几何、同取景）──
+   * 05 中央长条（输入卡片底下那条）、06 输入框顶沿近景、07 状态胶囊薄雪（caps＝页面里带一组插件自己的状态胶囊）、
+   * 08 雪人体积与接触阴影、13 高密度降雪、14 长时间积雪到最大容量、15 完整窗口＋模型列表。 */
+  'r3-05-center-strip': Object.assign({}, WIDE, { theme: 'dark', settings: USER, steps: [{ wait: 60 }], clip: [360, 790, 720, 110], clipScale: 2 }),
+  'r3-06-composer-top': Object.assign({}, WIDE, { theme: 'dark', settings: USER, steps: [{ wait: 60 }], clip: [380, 606, 680, 150], clipScale: 2 }),
+  'r3-07-capsule-thin': Object.assign({}, WIDE, { theme: 'dark', settings: USER, caps: true, steps: [{ wait: 60 }], clip: [372, 640, 700, 120], clipScale: 2 }),   /* 六枚状态胶囊悬在卡片顶沿上方 6px：每枚是一顶薄雪帽 */
+  'r3-08-snowman-contact': Object.assign({}, WIDE, { theme: 'dark', settings: USER, steps: [{ until: "el > 30 && (G().snowmen || []).some(m => { const g = (G().surfaces || []).find(q => q.role === 'ground'); return g && m.region === g.index; })", timeout: 150 }],
+    focus: "(() => { const g = (G().surfaces || []).find(q => q.role === 'ground'); const m = (G().snowmen || []).find(x => g && x.region === g.index) || (G().snowmen || [])[0]; return m ? { x: m.x - 70, y: m.bottomY - 96, w: 140, h: 116 } : null; })()", clipScale: 3 }),   /* 地面上的雪人：取景含脚下的接触阴影 */
+  'r3-13-heavy-snowfall': Object.assign({}, WIDE, { theme: 'dark', settings: { density: 950, flakeSize: 1.5, wind: 0.7 }, steps: [{ wait: 40 }], clip: [0, 560, 1440, 340] }),
+  'r3-14-max-capacity': Object.assign({}, WIDE, { theme: 'dark', settings: USER, steps: [{ wait: 240 }], clip: [0, 560, 1440, 340] }),
+  'r3-15-model-popup-wide': Object.assign({}, WIDE, { theme: 'dark', settings: {}, steps: [{ wait: 40 }, { popup: true }, { wait: 3 }] }),
+  /* 16／17 GLSL ES 100（WebGL1 回退）的真实渲染：与 ES 300 同种子同取景并排看轮廓与亮度是否一致 */
+  'r3-16-es100-left-dune': Object.assign({}, WIDE, { theme: 'dark', settings: {}, gl1: true, steps: [{ wait: 40 }], clip: [0, 690, 560, 210], clipScale: 2 }),
+  'r3-17-es100-capsule': Object.assign({}, WIDE, { theme: 'dark', settings: USER, gl1: true, caps: true, steps: [{ wait: 60 }], clip: [372, 640, 700, 120], clipScale: 2 }),
+  /* 檐面雪丘上限（2026-12-27）：落满后的稳定形态——卡片顶几分钟就落满，等到落满后截（旧上限 1.6× 时胶囊行两端的自由带会一路长到 60–77px）。 */
+  'r3-18-composer-steady': Object.assign({}, WIDE, { theme: 'dark', settings: USER, caps: true, steps: [{ wait: 300 }], clip: [372, 600, 700, 160], clipScale: 2 }),
+  /* 浅色主题下远景雪片可见度（2026-12-27「全做」）：维护者真实设置、浅色，与基线雪花着色做同物理对照。 */
+  'r3-19-light-user': Object.assign({}, WIDE, { theme: 'light', settings: USER, steps: [{ wait: 40 }] })
 };
 
 /* ── 性能采样场景（规范：十个负载场景；5.2 与 R2 同种子同尺寸同设置同输入）── */
@@ -214,18 +232,23 @@ const PAGE = (scene) => `<!doctype html><html class="${scene.theme}"><head><meta
     <div data-v4-timeline-scroll="true" id="timeline">
       <div class="msg">帮我看看这段轮询逻辑为什么在高并发下会丢消息？</div>
       <div class="msg">先看队列的进入与取出是不是同一条线程在消费，再看满载时的背压。</div>
-      <div data-v4-composer-dock-content="true" id="dock"><div class="chat-composer-input-surface" id="card" data-composer-layout="standard" style="height:${scene.cardHeight || 148}px;${scene.cardWidth ? 'width:' + scene.cardWidth + 'px' : ''}"></div></div>
+      <div data-v4-composer-dock-content="true" id="dock"><div class="chat-composer-input-surface" id="card" data-composer-layout="standard" style="height:${scene.cardHeight || 148}px;${scene.cardWidth ? 'width:' + scene.cardWidth + 'px' : ''}${scene.caps ? ';position:relative' : ''}">${scene.caps
+      /* 状态胶囊行（插件自己的状态条）必须是卡片元素的后代：宿主用 composer.querySelectorAll('.zu-caps [data-zu-key]') 找它们，
+         每枚胶囊是一个独立承雪面（薄雪 4.5–9.5px），檐面的承载带也被它压到胶囊顶以下（ledgeSky ≤ minCapTop − 28）——胶囊不会被卡片顶沿的厚雪埋掉。 */
+      ? '<div class="zu-caps" data-testid="composer-status-row" style="position:absolute;left:28px;bottom:calc(100% + 6px);display:flex;gap:8px">' + [['zu.speed', '速度 9.0/s'], ['zu.turn', '本轮 468 万'], ['zu.win', '5h 21%'], ['zu.files', '17 个文件变更'], ['zu.state', '活跃中 3 · 1'], ['zu.gear', '⚙']].map(([k, t]) => '<span data-zu-key="' + k + '"' + (k === 'zu.gear' ? ' class="zu-gear"' : '') + ' style="display:inline-block;height:22px;line-height:22px;padding:0 12px;border-radius:11px;background:var(--color-card);border:1px solid var(--color-border);color:var(--color-foreground);font-size:12px;white-space:nowrap">' + t + '</span>').join('') + '</div>' : ''}</div></div>
     </div></div></div></div>
 <div data-radix-popper-content-wrapper id="popper" role="dialog"><div class="model">GLM-5.4</div><div class="model">GLM-5.4-Air</div><div class="model">加载更多模型…</div></div>
 <div id="theme-layer" data-zu-theme-instance="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"></div></body></html>`;
 
 /* 3. 页面控制器：装包、激活、挂载；常驻循环记录每 0.5s 的状态；waitUntil 按条件等；remount／popup 驱动。 */
-function pageScript(built, settings, seed, runtime) {
+function pageScript(built, settings, seed, runtime, gl1) {
   const ids = { pixi: 'pixi@' + built.pixi.match(/raxbox-theme-pkg pixi@([\d.]+)/)[1], fx: 'fx@' + built.fx.match(/raxbox-theme-pkg fx@([\d.]+)/)[1],
     schema: 'snowtale.schema@' + built.schema.match(/raxbox-theme-pkg snowtale\.schema@([\d.]+)/)[1] };
   return `(() => {
   let s = ${seed} >>> 0;
   Math.random = () => { s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) | 0; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  /* gl1：让 webgl2 上下文拿不到，主题退到 WebGL1——雪堆着色器走 GLSL ES 100 那套文本（真实渲染对照用，不是关 WebGL）。 */
+  if (${gl1 ? 'true' : 'false'}) { const origGetContext = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (type) { if (type === 'webgl2') return null; return origGetContext.apply(this, arguments); }; }
   const evalPkg = (text) => new Function('return (' + text + ');')();
   const PIXI = {}; evalPkg(${JSON.stringify(built.pixi)})(() => { throw new Error('pixi has no deps'); }, PIXI);
   /* 主题包每次挂载都重新求值（新包对象、新闭包）——与宿主热更新「重新注入一段包脚本」同路；共用同一个包对象起第二个实例
@@ -419,7 +442,7 @@ for (const t of targets) {
         await cdp.send('Emulation.setDeviceMetricsOverride', { width: scene.w, height: scene.h, deviceScaleFactor: scene.dpr, mobile: false });
         await cdp.send('Page.navigate', { url: 'file://' + html });
         await sleep(400);
-        await evaluate(cdp, pageScript(built, scene.settings, SEED, scene.runtime));
+        await evaluate(cdp, pageScript(built, scene.settings, SEED, scene.runtime, scene.gl1));
         if (PERF > 0) {
           /* 性能采样：先走场景自带的步骤（弹窗等），预热后采样 N 秒。 */
           for (const st of scene.steps || []) { if (st.popup) { await evaluate(cdp, 'window.__r2.popup(true)'); } }

@@ -28,9 +28,11 @@ function lcg(seed) {
 const PHYS = ["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "24-mpm-auto-mode", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "43-decor-layout"];
 
 /* ---- S1 雪形 ---- */
-function moundProfile(api, feedWidth, deposits) {
-  const pile = api.zuSnowCreatePile({ id: "c", epoch: 1, kind: "ledge", role: "composer", x0: 0, x1: 400, top: 300, baseY: 400, legal: true,
-    radii: { tl: 16, tr: 16, br: 16, bl: 16 }, supportSpan: { left: 9, right: 391 } }, 24, 134);
+/* role 缺省＝檐面（输入卡顶，带圆角与支撑跨度）；"ground"＝同一几何当作地面（真机左右雪丘的抬顶锥走的就是这条路径）。 */
+function moundProfile(api, feedWidth, deposits, role) {
+  const ledge = role !== "ground";
+  const pile = api.zuSnowCreatePile(Object.assign({ id: "c", epoch: 1, kind: ledge ? "ledge" : "floor", role: ledge ? "composer" : "ground", x0: 0, x1: 400, top: 300, baseY: 400, legal: true },
+    ledge ? { radii: { tl: 16, tr: 16, br: 16, bl: 16 }, supportSpan: { left: 9, right: 391 } } : {}), 24, 134);
   const rng = lcg(963);
   for (let i = 0; i < deposits; i++) { pile.deposit(200 + (rng() - 0.5) * feedWidth, 30); pile.relax(); }
   const snap = pile.snapshot(), h = snap.heights, edges = snap.binEdges;
@@ -50,16 +52,23 @@ function moundProfile(api, feedWidth, deposits) {
   return { peak, halfWidth: edges[r][0] - edges[l][1], maxJump, endJump, endBound: Math.max(...endBound), snap, ledger: pile.ledger() };
 }
 
-test("S1/R01 雪形：雪丘是坡度受限的宽顶穹顶——相邻列无台阶（≤1.5px），半高宽 ≥40px，丘顶仍能长到 1.6×厚度", () => {
+test("S1/R01 雪形：雪丘是坡度受限的宽顶穹顶——相邻列无台阶（≤1.5px），半高宽 ≥40px；地面丘顶仍能长到 1.6×厚度，檐面（SnowFX 5.2 R3 起不长雪丘）峰顶停在厚度且同样无台阶", () => {
   const api = load(PHYS, ["zuSnowCreatePile"]);
   for (const [feedWidth, deposits] of [[60, 1500], [400, 6000]]) {
+    const detail = (m) => JSON.stringify({ feedWidth, peak: +m.peak.toFixed(2), halfWidth: +m.halfWidth.toFixed(1), maxJump: +m.maxJump.toFixed(2), endJump: +m.endJump.toFixed(2), endBound: +m.endBound.toFixed(2) });
+    const g = moundProfile(api, feedWidth, deposits, "ground");
+    assert.ok(g.peak >= 24 * 1.5, "地面丘顶长到约 1.6×积雪厚度：" + detail(g));
+    assert.ok(g.maxJump <= 1.5, "地面相邻列没有垂直侧壁／尖峰（台阶 ≤1.5px）：" + detail(g));
+    assert.ok(g.halfWidth >= 40, "地面雪丘是宽顶（半高宽 ≥40px），不是窄刺：" + detail(g));
+    assert.ok(Math.abs(g.ledger.error) < 1e-6, "地面质量账本守恒：" + JSON.stringify(g.ledger));
+    /* 檐面：2026-12-27 用户拍板「76.8 这个上限可以改」——卡片顶落满后停在积雪厚度，不再沿抬顶锥长到 1.6×；
+     * 落满的形状仍是宽顶、无台阶，端部照旧只按卡片圆角的 cosine 收束。 */
     const m = moundProfile(api, feedWidth, deposits);
-    const detail = JSON.stringify({ feedWidth, peak: +m.peak.toFixed(2), halfWidth: +m.halfWidth.toFixed(1), maxJump: +m.maxJump.toFixed(2), endJump: +m.endJump.toFixed(2), endBound: +m.endBound.toFixed(2) });
-    assert.ok(m.peak >= 24 * 1.5, "丘顶长到约 1.6×积雪厚度：" + detail);
-    assert.ok(m.maxJump <= 1.5, "相邻列没有垂直侧壁／尖峰（台阶 ≤1.5px）：" + detail);
-    assert.ok(m.halfWidth >= 40, "丘是宽顶（半高宽 ≥40px），不是窄刺：" + detail);
-    assert.ok(m.endJump <= m.endBound * 1.15 + 0.05, "端部只按卡片圆角的 cosine 收束（最陡处 ≤ (π/2)×厚度/半径×列宽），不长出新的侧壁：" + detail);
-    assert.ok(Math.abs(m.ledger.error) < 1e-6, "质量账本守恒：" + JSON.stringify(m.ledger));
+    assert.ok(m.peak >= 24 * 0.999 && m.peak <= 24 + 1e-6, "檐面峰顶落在积雪厚度上（不再长雪丘）：" + detail(m));
+    assert.ok(m.maxJump <= 1.5, "檐面相邻列没有垂直侧壁／尖峰（台阶 ≤1.5px）：" + detail(m));
+    assert.ok(m.halfWidth >= 40, "檐面积雪是宽顶（半高宽 ≥40px），不是窄刺：" + detail(m));
+    assert.ok(m.endJump <= m.endBound * 1.15 + 0.05, "檐面端部只按卡片圆角的 cosine 收束（最陡处 ≤ (π/2)×厚度/半径×列宽），不长出新的侧壁：" + detail(m));
+    assert.ok(Math.abs(m.ledger.error) < 1e-6, "檐面质量账本守恒：" + JSON.stringify(m.ledger));
   }
 });
 
@@ -1061,15 +1070,25 @@ test("S6 场景接入：阶梯按帧驱动模拟档位与雪面材质，外观�
   /* 模拟侧：档位 ≥1 不再出生飞屑，≥2 不再出生近层大雪；档位 0 的物理与随机序列不变 */
   const sim = load(PHYS, ["zuSnowCreatePile"]);
   const simApi = load(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "24-mpm-auto-mode", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "43-decor-layout"], ["zuSnowCreateSimulation"]);
-  const mk = () => { const s = simApi.zuSnowCreateSimulation({ width: 400, height: 200, maxDepth: 24, rng: lcg(963), surfaces: [{ id: "c", epoch: 1, kind: "ledge", role: "composer", x0: 0, x1: 400, top: 150, baseY: 174, legal: true }] });
+  /* 天空 74px（top 100→baseY 174）：SnowFX 5.2 R3 起檐面不再长雪丘，雪面落满（24px）后停在生成区里——天空必须比厚度高，
+   * 落满之后才有在飞的雪花可观测「近层出生／停出生」。此前天空恰好等于厚度（150→174），靠雪丘长出天空才留得住雪花。 */
+  const mk = () => { const s = simApi.zuSnowCreateSimulation({ width: 400, height: 200, maxDepth: 24, rng: lcg(963), surfaces: [{ id: "c", epoch: 1, kind: "ledge", role: "composer", x0: 0, x1: 400, top: 100, baseY: 174, legal: true }] });
     s.configure({ density: 340, flakeSize: 1, wind: 0, busy: false }); return s; };
   const a = mk(), b = mk();
   assert.equal(b.setRenderTier(2), true); assert.equal(b.setRenderTier(2), false, "重复设置返回未变");
   assert.equal(b.setRenderTier(9), true); /* 钳到 3 */
-  for (let i = 0; i < 600; i++) { a.advance(1 / 60); b.advance(1 / 60); }
+  let aNear = false, bNear = false;
+  for (let i = 0; i < 600; i++) {
+    a.advance(1 / 60); b.advance(1 / 60);
+    aNear = aNear || a.snapshot().flakes.some((f) => f.layer === 2);
+    bNear = bNear || b.snapshot().flakes.some((f) => f.layer === 2);
+  }
   const sa = a.snapshot(), sb = b.snapshot();
-  assert.ok(sa.flakes.some((f) => f.layer === 2), "对照：档位 0 有近层大雪");
-  assert.ok(sb.flakes.every((f) => f.layer <= 1), "档位 ≥2：近层不再出生");
+  /* 对照改成 600 步逐步累计（与下面「回 0 后近层恢复出生」同一写法）：SnowFX 5.2 R3 起檐面不再长雪丘，这个 24px 天空的檐口夹具
+   * 落满后雪面与生成区顶齐平，新雪花一出生就落地，任何单一时刻的在飞列表都是空的——此前靠雪丘高出天空、
+   * 出生在雪面之下的雪花一直飘到出画面，才恰好在第 600 步那一刻有近层在飞。 */
+  assert.ok(aNear, "对照：档位 0 有近层大雪");
+  assert.ok(!bNear, "档位 ≥2：近层不再出生（600 步里一次都没出现）");
   assert.ok(Math.abs(b.ledger().error) < 1e-6, "档位下质量账本仍守恒：" + JSON.stringify(b.ledger()));
   const c = mk();
   /* SnowFX 5.0：统一风场移动落雪分布后，「600 步预热+400 步对比」依赖的满态收敛时序不再成立。

@@ -33,16 +33,18 @@ var RAX_SNOW_MAT_FALLBACK = {
   curvatureAo: 0.18,
   curvatureLight: 0.055,
   cut: { shade: 0.38, grainKill: 0.55, fade: 22.0 },
-  sastrugi: { gain: 0.028, freqX: 0.11, freqY: 0.45, drift: 0.004 },
+  sastrugi: { gain: 0.018, freqX: 0.035, freqY: 0.45, drift: 0.004 },
   layer: { backAlpha: 0.92, backMix: 0.45, frontGrain: 1.12, backCool: [0.94, 0.97, 1.05] },
   dune: { k: 0.7, windowPx: 75, lift: 2.5 },
   frontCap: { maxPx: 14, minMain: 2.5, gap: 1.5 },
   /* SnowFX 5.2 R2 复核新增：坡向明暗走全高（gain＝斜率→受光度的放大；lightLo＋lightGain·受光度；tint＝背光侧冷灰权重）、
-   * 压实层收饱和（packDesat）、微晶软圆点半径（r0＋r1·哈希，CSS px）。 */
-  form: { gain: 1.1, lightLo: 0.88, lightGain: 0.24, tint: 0.42, fade0: 6, fade1: 26, slopePx: 14 },
-  packDesat: 0.34,
+   * 压实层收饱和（packDesat）、微晶软圆点半径（r0＋r1·哈希，CSS px）。
+   * SnowFX 5.2 R3：depthMix＝坡向明暗在雪面保留的比例（mix(1.0, 受光, depthMix·formW)，深处归 1）；packDesat 收到 0.16
+   * （压实层保持「略偏冰蓝」，不再往中性灰收成水泥色）。 */
+  form: { gain: 1.1, lightLo: 0.88, lightGain: 0.24, tint: 0.42, fade0: 6, fade1: 26, slopePx: 14, depthMix: 0.55 },
+  packDesat: 0.16,
   glint: { r0: 0.16, r1: 0.24 },
-  strata: { fy: 0.09 }
+  strata: { fx: 0.035, fy: 0.09 }
 };
 function raxSnowMatValue(path, dflt) {
   var m = typeof RAX_SNOW_MAT === "object" && RAX_SNOW_MAT ? RAX_SNOW_MAT : RAX_SNOW_MAT_FALLBACK;
@@ -156,47 +158,42 @@ var RAX_SNOW_MESH_FRAG_BODY = [
   "  /* Surface coordinates are anchored to the snow body (world x along the pile, height above base):",
   "     every noise term below is static in this frame — uTime never enters the geometry noise. */",
   "  vec2 surfUV = vec2(vLocalX, vWorldY - vBaseY);",
-  "  /* 光照（第十一节 D）：近似法线＝显示高度场的解析梯度（vSlope＝PCHIP 一阶导）＋微观颗粒＋宏观起伏（大尺度雪包的",
-  "     遮挡近似）；方向光自左上、带 z 分量（平面也受光），冷色环境光托底。宏观项同时给环境光遮蔽：低洼处变暗。 */",
+  "  /* 雪面法线由实际坡度与细颗粒决定，遮蔽只来自几何凹陷。 */",
   "  float microNX = (vnoise(surfUV * 0.9 + vec2(3.1, 7.7)) - 0.5) * 2.0;",
-  "  float macroN = (vnoise(surfUV * 0.055 + vec2(0.43, 0.17)) - 0.5) * 2.0;",
-  "  float macroN2 = (vnoise(surfUV * 0.055 + vec2(0.47, 0.17)) - 0.5) * 2.0;",
-  "  float macroRaw = (vnoise(surfUV * 0.055 + vec2(31.0, 5.0)) - 0.5) * 2.0;",
-  "  vec2 n2 = vec2(-vSlope * 0.9 - microNX * 0.16 - (macroN2 - macroN) * 0.6, -1.0);",
+  "  vec2 n2 = vec2(-clamp(vSlope, -1.0, 1.0) * 0.75 - microNX * 0.075, -1.0);",
   "  vec3 N = normalize(vec3(n2.x, n2.y, 0.72));",
   "  vec3 L = normalize(uLightDir);",
   "  float ndl = clamp(dot(N, L), 0.0, 1.0);",
   "  float light = 0.70 + 0.46 * ndl;",
-  "  /* SnowFX 5.2 R2 复核：坡向明暗走全高——受光坡（坡面朝左上，vSlope＝dh/dx>0）提亮、背光坡压暗，随厚度渐入、不随噪声抖：",
-  "     丘作为整体有了受光面与背光面，不再是「上白下蓝的竖向渐变色块」。 */",
   "  float facing = clamp(0.5 + vSlope * @M_FORM_GAIN@, 0.0, 1.0);",
   "  float faceW = smoothstep(1.5, 7.0, thick);",
   /* SnowFX 5.2 R2 复核二（预览对照实证）：坡向明暗只贴雪面、随距顶深度衰减——「走全高」时每个坡段在立面上是一根
      竖向色柱（宽约一个坡段），丘肩／鞍部一多就读作一排竖褶（幕帘）；真实雪坡的受光差只在近表层最强，往里由天空环境光接手。
      formW＝1（顶下 fade0 内）→ 0（fade1 处）；丘顶拐角另有宽窗坡度（CPU 的 slopeAt）把受光→背光的过渡铺开。 */
   "  float formW = faceW * (1.0 - smoothstep(@M_FORM_FADE0@, @M_FORM_FADE1@, distTop));",
-  "  light *= 1.0 + (@M_FORM_LIGHT_LO@ + @M_FORM_LIGHT_GAIN@ * facing - 1.0) * formW;",
-  "  float ao = 1.0 - 0.18 * (1.0 - smoothstep(-0.55, 0.45, macroRaw));",
+  /* SnowFX 5.2 R3 · 纯净新雪：坡向明暗整体经 formW 深度门混回漫射光（mix(1.0, 受光, depthMix·formW)）——顶下 fade0 内保留
+     受光面／背光面的体积关系，往里逐级归 1（柔和环境光），深处的 d²h/dx²、坡向、背光冷色都不再逐列贯穿厚雪（竖向色柱的来源）。 */
+  "  light *= @M_FORM_LIGHT_LO@ + @M_FORM_LIGHT_GAIN@ * facing;",
+  "  float ao = 1.0 - @M_CURV_AO@ * smoothstep(0.02, 0.35, vCurv) * formW * 0.55;",
   "  /* SnowFX 5.2 R2 · 曲率项（ES100 没有导数，d²h/dx² 在 CPU 按 PCHIP 斜率差分算好随顶点下传）：",
   "     凹（坡脚、坑、凹陷）局部遮蔽，凸（丘顶、脊）微微提亮——凹陷处沉下去、脊线浮出来。 */",
-  "  float concave = smoothstep(0.02, 0.35, vCurv);",
   "  float convex = smoothstep(0.04, 0.5, -vCurv);",
-  "  ao *= 1.0 - @M_CURV_AO@ * concave;",
-  "  light += @M_CURV_LIGHT@ * convex;",
-  "  light = mix(light, mix(light, 0.86, 0.55), isBack);   /* 背景层受光对比更低（大气透视） */",
+  /* 雪体内部由漫射光主导。坡向、曲率和背光只影响近表层，避免逐列明暗贯穿厚雪。 */
+  "  light = mix(1.0, light + @M_CURV_LIGHT@ * convex, @M_FORM_DEPTH_MIX@ * formW);",
+  "  light = mix(light, mix(light, 0.96, 0.55), isBack);   /* 背景层受光对比更低（大气透视） */",
   "  /* 背光边缘：背向光源的坡面（法线朝右）给一道冷色天光边，坡面转角逐像素可见。 */",
-  "  float leeward = clamp(n2.x * 0.9, 0.0, 1.0) * smoothstep(1.5, 6.0, thick);",
+  "  float leeward = clamp(n2.x * 0.9, 0.0, 1.0) * formW;",
   "  /* 背光面偏冷（天光）：受光面暖白、背光面冷灰，坡向逐像素可读。 */",
-  "  snow = mix(snow, snow * vec3(0.90, 0.94, 1.06), (1.0 - ndl) * 0.55 * smoothstep(1.5, 6.0, thick));",
+  "  snow = mix(snow, snow * vec3(0.90, 0.94, 1.06), (1.0 - ndl) * 0.55 * formW);",
   "  snow = mix(snow, snow * vec3(0.93, 0.955, 1.03), (1.0 - facing) * @M_FORM_TINT@ * formW);",
   "  snow = snow * (light * ao) + vec3(0.035, 0.05, 0.08) * leeward;",
   "  /* 次表面散射近似：薄雪透光偏暖，受光面更强。 */",
   "  float sss = (1.0 - smoothstep(0.0, 4.0, thick)) * (0.35 + 0.65 * ndl);",
   "  snow += vec3(0.085, 0.055, 0.02) * sss * (0.6 + 0.4 * uLook.w);",
   "  /* 压实雪的微弱光泽：压实度高、厚度大处沿深度有柔和的层理反光（沉积纹理，世界坐标、不含 uTime）。 */",
-  "  /* SnowFX 5.2 R2 复核：层理是水平沉积层——x 方向细、深度方向粗（旧写法反过来，读作一排竖向条纹）。 */",
-  "  float strata = (vnoise(vec2(surfUV.x * 0.55 + 7.0, distTop * @M_STRATA_FY@)) - 0.5) * 2.0;",
-  "  snow += vec3(0.02, 0.024, 0.03) * strata * smoothstep(12.0, 30.0, distTop) * (0.4 + 0.6 * pack);",
+  "  /* SnowFX 5.2 R2 复核：层理是水平沉积层——沿水平方向拉宽，使用相对地面的高度，避免跟随陡坡拉出竖纹。 */",
+  "  float strata = (vnoise(vec2(surfUV.x * @M_STRATA_FX@ + 7.0, surfUV.y * @M_STRATA_FY@)) - 0.5) * 2.0;",
+  "  snow += vec3(0.005, 0.006, 0.007) * strata * smoothstep(12.0, 30.0, distTop) * (0.4 + 0.6 * pack);",
   "  float gloss = (0.25 + 0.75 * smoothstep(1.5, 6.0, thick)) * (0.55 + 0.45 * pack);",
   "  /* SnowFX 5.2 R2 · 新鲜断面（freshCut 随顶点下传，物理层随落雪衰减、脏面重传一起走）：稍深的内部阴影",
   "     贴在顶下、向下渐弱；颗粒在断面处被抑制（细切面比松散雪更实）。静态雪面不重传，零上传不破。 */",
@@ -218,16 +215,15 @@ var RAX_SNOW_MESH_FRAG_BODY = [
   "     小雪包的体积读得出来；主体层与背景层不受这两句影响（isFront＝0）。 */",
   "  float frontCrest = isFront * (1.0 - smoothstep(0.0, 1.3, distTop)) * smoothstep(0.6, 1.6, thick) * thinFade;",
   "  snow = mix(snow, min(vec3(1.0), uTopColor + vec3(0.05)), frontCrest * 0.6);",
-  "  snow = mix(snow, snow * vec3(0.90, 0.935, 1.02), isFront * (1.0 - facing) * 0.55 * smoothstep(0.8, 3.0, thick));",
+  "  snow = mix(snow, snow * vec3(0.90, 0.935, 1.02), isFront * (1.0 - facing) * 0.55 * formW);",
   "  vec3 col = snow;",
   "  /* Light-UI top silhouette separation: ultra-thin cool skylight rim so white snow reads on white */",
   "  float lightRim = uParams.w * (1.0 - smoothstep(0.0, 1.35, distTop)) * thinFade;",
   "  col = mix(col, uContactColor, lightRim * 0.52);",
-  "  /* Stable surface-bound fine snow grain + gentle macro mottling (zero frame jitter) */",
+  "  /* Stable surface-bound fine snow grain (zero frame jitter) */",
   "  float fine = (vnoise(surfUV * 0.42) - 0.5) * 2.0;",
-  "  float macro = (vnoise(surfUV * 0.075 + vec2(17.3, 9.1)) - 0.5) * 2.0;",
-  "  float dust = (vnoise(surfUV * 1.7 + vec2(3.7, 1.9)) - 0.5) * 2.0;",   /* SnowFX 5.2 R2 复核：0.6px 细粉一档；大块云斑（13px）权重减半——读作雪粉不是抹痕 */
-  "  float grain = (fine * 0.5 + dust * 0.28 + macro * 0.22) * uParams.z * thinFade * (0.35 + 0.65 * v) * (1.0 - @M_CUT_KILL@ * cutF) * (1.0 + (@M_LAYER_GRAIN@ - 1.0) * isFront);",
+  "  float dust = (vnoise(surfUV * 1.7 + vec2(3.7, 1.9)) - 0.5) * 2.0;",
+  "  float grain = (fine * 0.5 + dust * 0.28) * uParams.z * thinFade * (0.35 + 0.65 * v) * (1.0 - @M_CUT_KILL@ * cutF) * (1.0 + (@M_LAYER_GRAIN@ - 1.0) * isFront);",
   "  col = clamp(col + vec3(grain * 0.85, grain * 0.92, grain), 0.0, 1.0);",
   "  /* SnowFX 5.2 R2 · 风纹（sastrugi）：沿风向各向异性拉长的低对比细纹（x 频率低＝沿风拉长），世界锚定；",
   "     漂移＝uTime·uWind·drift 单独成句——几何噪声本身不含 uTime（F3 判据），uWind≈0 时纹停住在原地。",
@@ -236,7 +232,8 @@ var RAX_SNOW_MESH_FRAG_BODY = [
   "  /* SnowFX 5.2 R2 复核：风纹是雪面沿风向的细纹——只沿 x 变化、只贴着雪面（顶下 2–9px 渐隐）；旧写法在深度方向也拉高频，",
   "     立面上读作一排竖向条纹。漂移项照旧只经 uTime·uWind。 */",
   "  float sas = (vnoise(vec2(surfUV.x * @M_SAS_FX@ + sasDrift, 3.7)) - 0.5) * 2.0;",
-  "  float sasMask = smoothstep(1.5, 8.0, thick) * (0.35 + 0.65 * (1.0 - v)) * (1.0 - smoothstep(2.0, 9.0, distTop)) * thinFade * uLayer.w * (1.0 - 0.6 * isBack) * (1.0 - 0.8 * cutF);",
+  /* SnowFX 5.2 R3：风纹波长从 46 的 freqX 取（≈28px，沿风向拉长），只贴顶下 1.5–7px 的表皮——旧 9px 波长在丘坡上读作一排短竖痕。 */
+  "  float sasMask = smoothstep(1.5, 8.0, thick) * (0.35 + 0.65 * (1.0 - v)) * (1.0 - smoothstep(1.5, 7.0, distTop)) * thinFade * uLayer.w * (1.0 - 0.6 * isBack) * (1.0 - 0.8 * cutF);",
   "  col += vec3(sas * @M_SAS_GAIN@ * sasMask * (0.7 + 0.6 * gloss));",
   "  /* Powdery top-crust micro-roughness + cool moonlit edge lift (static, zero uTime, no sin) */",
   "  float crustBand = (1.0 - smoothstep(0.0, 2.8, distTop)) * thinFade;",
@@ -288,8 +285,8 @@ function raxSnowGlslVariant(es300, versioned) {
     .replace(/@M_CUT_SHADE@/g, mv("cut.shade", 0.38))
     .replace(/@M_CUT_KILL@/g, mv("cut.grainKill", 0.55))
     .replace(/@M_CUT_FADE@/g, mv("cut.fade", 22.0))
-    .replace(/@M_SAS_GAIN@/g, mv("sastrugi.gain", 0.028))
-    .replace(/@M_SAS_FX@/g, mv("sastrugi.freqX", 0.11))
+    .replace(/@M_SAS_GAIN@/g, mv("sastrugi.gain", 0.018))
+    .replace(/@M_SAS_FX@/g, mv("sastrugi.freqX", 0.035))
     .replace(/@M_SAS_FY@/g, mv("sastrugi.freqY", 0.45))
     .replace(/@M_SAS_DRIFT@/g, mv("sastrugi.drift", 0.004))
     .replace(/@M_LAYER_MIX@/g, mv("layer.backMix", 0.45))
@@ -298,15 +295,18 @@ function raxSnowGlslVariant(es300, versioned) {
     /* SnowFX 5.2 R2 复核新增项（坡向明暗走全高、压实层收饱和、微晶软圆点）：同样从 46 解析进文本。 */
     .replace(/@M_DEPTH_PACK@/g, mv("depthPack", 14))
     .replace(/@M_DEPTH_PACK_FAR@/g, mv("depthPackFar", 55))
-    .replace(/@M_PACK_DESAT@/g, mv("packDesat", 0.34))
+    .replace(/@M_PACK_DESAT@/g, mv("packDesat", 0.16))
     .replace(/@M_FORM_GAIN@/g, mv("form.gain", 1.1))
     .replace(/@M_FORM_LIGHT_LO@/g, mv("form.lightLo", 0.88))
     .replace(/@M_FORM_LIGHT_GAIN@/g, mv("form.lightGain", 0.24))
     .replace(/@M_FORM_TINT@/g, mv("form.tint", 0.42))
     .replace(/@M_FORM_FADE0@/g, mv("form.fade0", 6))
     .replace(/@M_FORM_FADE1@/g, mv("form.fade1", 26))
+    /* SnowFX 5.2 R3：坡向明暗的深度混合比、层理的横向频率——同样取自 46。 */
+    .replace(/@M_FORM_DEPTH_MIX@/g, mv("form.depthMix", 0.55))
     .replace(/@M_GLINT_R0@/g, mv("glint.r0", 0.16))
     .replace(/@M_GLINT_R1@/g, mv("glint.r1", 0.24))
+    .replace(/@M_STRATA_FX@/g, mv("strata.fx", 0.035))
     .replace(/@M_STRATA_FY@/g, mv("strata.fy", 0.09));
   return { vertex: header + vert, fragment: header + frag };
 }

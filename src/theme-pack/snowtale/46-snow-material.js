@@ -33,8 +33,9 @@ var RAX_SNOW_MAT = {
   /* 新鲜断面（aSnowMat.y 下传 0..1）：稍深的内部阴影权重、颗粒抑制。 */
   cut: { shade: 0.38, grainKill: 0.55, fade: 22.0 },
   /* 风纹／雪波纹（sastrugi）：沿风向各向异性拉长的低对比细纹（x 频率低＝沿风向拉长），
-   * 世界锚定，随 uTime·uWind·drift 极慢漂移（只动 uniform，静态雪面零上传）。 */
-  sastrugi: { gain: 0.028, freqX: 0.11, freqY: 0.45, drift: 0.004 },
+   * 世界锚定，随 uTime·uWind·drift 极慢漂移（只动 uniform，静态雪面零上传）。
+   * SnowFX 5.2 R3：freqX 0.11→0.035（波长 9px→≈28px，真的沿风拉长）、gain 0.028→0.018——旧 9px 波长在丘坡上读作一排短竖痕。 */
+  sastrugi: { gain: 0.018, freqX: 0.035, freqY: 0.45, drift: 0.004 },
   /* 丘层（27 派生的背景／前景纯视觉层）材质：backMix＝背景色向中调靠拢的比例（远、低对比）、
    * backAlpha＝整体透明度乘子、frontGrain＝前景颗粒放大。 */
   layer: { backAlpha: 0.92, backMix: 0.45, frontGrain: 1.12, backCool: [0.94, 0.97, 1.05] },
@@ -46,12 +47,16 @@ var RAX_SNOW_MAT = {
    * >0 坡面朝左上受光）；lightLo＋lightGain·受光度乘在 light 上；tint＝背光侧冷灰权重。丘作为整体有了受光面
    * 与背光面，不再是「上白下蓝的竖向渐变色块」。 */
   /* 复核二（2026-12-25 预览对照）：坡向明暗只贴雪面、随距顶深度衰减（fade0 内全强、fade1 处归零）——走全高时每个坡段在
-   * 立面上是一根竖向色柱；着色坡度取 ±slopePx 宽窗的中心差分（丘顶拐角的受光→背光过渡铺开，不再是一条竖向接缝）。 */
-  form: { gain: 1.1, lightLo: 0.88, lightGain: 0.24, tint: 0.42, fade0: 6, fade1: 26, slopePx: 14 },
-  /* 压实层收饱和：冷灰蓝按这个比例向同亮度的近灰收（压实读作「更实、更冷」，不是「更蓝」）。 */
-  packDesat: 0.34,
+   * 立面上是一根竖向色柱；着色坡度取 ±slopePx 宽窗的中心差分（丘顶拐角的受光→背光过渡铺开，不再是一条竖向接缝）。
+   * SnowFX 5.2 R3 · 纯净新雪：depthMix＝坡向明暗在雪面保留的比例——GLSL 写成 mix(1.0, 受光项, depthMix·formW)，
+   * 顶下 fade0 内保留受光面／背光面的体积关系，深处整体归 1（漫射环境光），坡向、曲率 AO、背光冷色都不再逐列贯穿厚雪。 */
+  form: { gain: 1.1, lightLo: 0.88, lightGain: 0.24, tint: 0.42, fade0: 6, fade1: 26, slopePx: 14, depthMix: 0.55 },
+  /* 压实层收饱和：冷灰蓝按这个比例向同亮度的近灰收（压实读作「更实、更冷」，不是「更蓝」）。
+   * SnowFX 5.2 R3：0.34→0.16——配更亮的 bot 色（39），压实层保持「略偏冰蓝」，不再收成水泥灰。 */
+  packDesat: 0.16,
   /* 微晶软圆点：半径 r0＋r1·哈希（CSS px）；旧写法整格点亮，2px 方块读作像素噪点。 */
   glint: { r0: 0.16, r1: 0.24 },
-  /* 层理：水平沉积层，x 方向细（0.55）、深度方向粗（fy＝0.09 → ≈11px 一层）。 */
-  strata: { fy: 0.09 }
+  /* 层理：水平沉积层。SnowFX 5.2 R3：fx＝沿水平方向的频率（0.035 → ≈28px 一层，横向拉长）、fy＝离地高度方向的频率
+   * （0.09 → ≈11px 一层）；GLSL 采样 (surfUV.x·fx, surfUV.y·fy)——y 取离地高度而不是距顶深度，层理不跟随陡坡轮廓拉出竖纹。 */
+  strata: { fx: 0.035, fy: 0.09 }
 };
