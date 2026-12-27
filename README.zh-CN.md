@@ -241,6 +241,7 @@ python zusage.py --host workbuddy now # 临时查一次 WorkBuddy 用量
 - 宠物素材库帧表、参数与画廊解析参考 [bfjnbvf/kimi-code-monitor](https://github.com/bfjnbvf/kimi-code-monitor)（MIT，Copyright (c) 2026 十叶）与 [legeling/awesome-codex-pet](https://github.com/legeling/awesome-codex-pet)（MIT，Copyright (c) 2026 Lingxiaotian）；独立重写，不含任何第三方美术素材。
 - 智能伙伴（PC4）物理、行为与同意门思路参考 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（MIT，Copyright (c) 2026 PC2005-cloud）；独立实现，未复制素材。
 - 「市场行情中心」移植自 [eacape/zcode-jin10-plugins](https://github.com/eacape/zcode-jin10-plugins)（MIT，Copyright (c) 2026 yong）；零 npm 依赖重写，不含也不再分发其行情数据。
+- 套餐额度链的 GLM 团队套餐、Kimi Code 订阅与千问 Token Plan 适配参考 [yetone/magpie](https://github.com/yetone/magpie)（MIT，Copyright (c) 2026 yetone）；独立编写。
 
 ### 免责声明
 

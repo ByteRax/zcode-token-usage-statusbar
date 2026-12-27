@@ -236,6 +236,7 @@ Full upstream license texts and notices are in [THIRD_PARTY_NOTICES.md](THIRD_PA
 - **Pet Library** frame tables, parameters and gallery parsing reference [bfjnbvf/kimi-code-monitor](https://github.com/bfjnbvf/kimi-code-monitor) (MIT, Copyright (c) 2026 十叶) and [legeling/awesome-codex-pet](https://github.com/legeling/awesome-codex-pet) (MIT, Copyright (c) 2026 Lingxiaotian); independently rewritten, no third-party artwork bundled.
 - **Smart Companion (PC4)** physics, state machine and consent/budget design reference [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet) (MIT, Copyright (c) 2026 PC2005-cloud); independent implementation, no assets shipped.
 - **Market Quotes Center** is ported from [eacape/zcode-jin10-plugins](https://github.com/eacape/zcode-jin10-plugins) (MIT, Copyright (c) 2026 yong); rewritten with zero npm dependencies, no market data bundled or redistributed.
+- **Plan quota** adapters for GLM team plans, Kimi Code subscriptions and the Qwen Token Plan reference [yetone/magpie](https://github.com/yetone/magpie) (MIT, Copyright (c) 2026 yetone); independent implementation.
 
 ### Disclaimer
 
