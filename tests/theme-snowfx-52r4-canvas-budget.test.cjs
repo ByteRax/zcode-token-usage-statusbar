@@ -3,7 +3,7 @@
  *
  * 历史缺陷：预算（22 连段／110 出笔）按从左到右的遍历顺序消耗——坡段一多，左边的坡段带齐 5 带、右边整片没有坡向明暗；
  * 预算将尽时 raxSnowPaintFormBands 从深带到浅带画，被截掉的是最后画的浅带（权重最强的顶带）。
- * 这里钉住 16 个固定场景（15 个固定雪形＋1 个预算紧张场景）下的规划明细（39 的 raxSnowFormPlanStats：候选数、进规划数、出笔数、各空间分区覆盖率、贡献总量与保留量、
+ * 这里钉住 17 个固定场景（15 个固定雪形＋预算紧张、厚薄细碎交替两个场景）下的规划明细（39 的 raxSnowFormPlanStats：候选数、进规划数、出笔数、各空间分区覆盖率、贡献总量与保留量、
  * 顶部光照保留率、丢弃面积、CPU 耗时——每个场景写进诊断行），并要求：
  *   · 出笔数 ≤110（坡向）且整段 ≤161，规划的出笔数＝实际出笔数（预算不会被半路截断）；
  *   · 进规划的每个连段都有顶带（第 1 档起），预算不紧时都是第 5 档（与 R4 画法逐笔相同）；
@@ -27,7 +27,7 @@ const g = (x, c, s) => Math.exp(-0.5 * ((x - c) / s) ** 2);
 const tri = (x, period) => { const p = ((x % period) + period) % period; return p < period / 2 ? p / (period / 2) : 2 - p / (period / 2); };
 const smooth = (e0, e1, x) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
 const mirror = (fn, w) => (x) => fn(w - x);
-/* 16 个固定场景：n 列、列宽 3px。fn 是 x（列中心）→ 厚度。 */
+/* 17 个固定场景：n 列、列宽 3px。fn 是 x（列中心）→ 厚度。 */
 const W600 = 1800, W1200 = 3600;
 const dense = (x) => 50 + 8 * Math.sin(x / 7) + 6 * Math.sin(x / 23) + 4 * Math.sin(x / 3.1);
 const bigDune = (x) => 20 + 80 * g(x, 1350, 150);
@@ -39,6 +39,9 @@ const trench = (x) => 50 - 40 * smooth(760, 775, x) * (1 - smooth(825, 840, x));
  * （边际贡献低）。没有保底时贪心把预算全花在左半，右半后两个分区一个候选都进不了规划（R4.1 收口审查的变异存活：把保底关掉，
  * 15 个固定场景的规划逐项不变——它们都撑不爆预算）。 */
 const tightBudget = (x) => (x < W600 / 2 ? 40 + 50 * tri(x, 30) : 40 + 6 * tri(x, 30));
+/* 17 厚薄细碎交替：12px 周期、3–11px 的细碎起伏跨过 7px 的厚薄分界。顶带出笔数按「厚／薄子段」计，这种雪面把单个候选的成本推到最高——
+ * 用它钉住「单个候选的顶带成本只有几笔（≤8）」：保底阶段的可负担闸门因此是防御性的（半预算 55 远大于任何候选的成本）。 */
+const rippled = (x) => 6.5 + 4 * Math.cos(2 * Math.PI * x / 12);
 const SCENARIOS = [
   { name: "01 完全平坦雪面", n: 600, fn: () => 40 },
   { name: "02 单个大型雪丘", n: 200, fn: (x) => 20 + 70 * g(x, 300, 110) },
@@ -56,6 +59,7 @@ const SCENARIOS = [
   { name: "14 铲雪车形成的沟槽", n: 600, fn: trench },
   { name: "15 大型主峰与大量小型雪脊共存", n: 600, fn: peakRidges },
   { name: "16 预算紧张：左半陡锯齿、右半缓波", n: 600, fn: tightBudget },
+  { name: "17 厚薄细碎交替（跨 7px 分界）", n: 600, fn: rippled },
 ];
 function pileOf(fn, n, baseY, extra) {
   const heights = [], edges = [];
@@ -98,7 +102,12 @@ for (const s of SCENARIOS) {
     if (s.name === "16 预算紧张：左半陡锯齿、右半缓波") {
       assert.equal(m.painted, FILLS, "预算用满（饱和）");
       for (let p = 0; p < 8; p++) assert.ok(m.partitions[p].seen > 0, "夹具成立：8 个分区都有候选：" + fmt(m));
-      for (let p = 4; p < 8; p++) assert.ok(m.partitions[p].kept >= Math.min(GUARANTEE, m.partitions[p].seen), "右半低贡献分区 " + p + " 仍保底进了前 3 个候选（没有被左半的高贡献饿死）：" + fmt(m));
+      /* 右半低贡献：贪心一个都不会多给——恰好是保底数。左右贡献差被夹具调平（比如右半幅度也调到 60）时贪心会多给，这里跟着红。 */
+      for (let p = 4; p < 8; p++) assert.equal(m.partitions[p].kept, Math.min(GUARANTEE, m.partitions[p].seen), "右半低贡献分区 " + p + " 恰好保底 3 个（没有被左半的高贡献饿死、贪心也没多给）：" + fmt(m));
+    }
+    assert.ok(m.runs.every((r) => r.cost >= 1 && r.cost <= 8), s.name + "：单个候选的顶带成本只有几笔（≤8）——保底的可负担闸门是防御性的：" + fmt(m));
+    if (s.name === "17 厚薄细碎交替（跨 7px 分界）") {
+      assert.ok(m.candidates >= 4 && Math.max(...m.runs.map((r) => r.cost)) >= 3, "夹具成立：细碎交替把单个候选的顶带成本推到 ≥3 笔：" + fmt(m));
     }
     if (s.name === "02 单个大型雪丘" || s.name === "12 高度变化超过 80px 的雪丘") {
       assert.deepEqual(m.levels.slice(1), [0, 0, 0, 0, m.kept], s.name + "：预算不紧，所有连段都是第 5 档（与 R4 画法逐笔相同）：" + fmt(m));
@@ -171,6 +180,8 @@ test("Canvas2D 坡向预算：两条路径同源——11 内联路径在每个�
     for (const r of b.runs) assert.ok(r.level >= 1, s.name + "：内联路径进规划的连段都有顶带");
     assert.ok(everyPartitionCovered(b), s.name + "：内联路径有候选的分区都有坡向明暗：" + fmt(b));
     if (a.painted === FILLS) assert.equal(b.painted, FILLS, s.name + "：饱和场景两条路径都用满预算：" + fmt(a) + " ⇄ " + fmt(b));
+    else if (s.name === "17 厚薄细碎交替（跨 7px 分界）") { /* 12px 周期的细碎起伏在两条路径的坡度定义下连段划分本就不同（47 取宽窗中心差分、
+      11 取节点原始坡度，见 47 头注释）；这里只要求各自守预算与保底，不要求连段数相同 */ }
     else {   // 预算不紧：两边都满档；出笔数只差在连段边界移动带来的厚／薄子段切分上
       assert.equal(b.kept, a.kept, s.name + "：预算不紧时两条路径进规划的连段数相同：" + fmt(a) + " ⇄ " + fmt(b));
       assert.deepEqual(b.levels, a.levels, s.name + "：两边都满档：" + fmt(a) + " ⇄ " + fmt(b));

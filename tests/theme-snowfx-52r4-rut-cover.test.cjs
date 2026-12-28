@@ -147,3 +147,26 @@ test("整平之后最高雪沿缓存不作废、也不越过真实最高雪沿�
   assert.ok(Math.abs(pile.topCache.limit - pile.highestTop()) <= 1e-9, "窗口里抬上去的列被压进了 limit（＝整面重算值）");
   /* 列间搬运（relax 一类）仍然按老规矩作废缓存——那是既有契约（mainthread-budget 用例钉着），这里没动。 */
 });
+
+test("整平之后的缓存维护是「只降不升」：全 pile 的最高雪沿在整平窗口之外（没被削过的厚雪）时，窗口里较低的雪沿不得把 limit 抬高（R4.1 收口审查的变异存活：改成无条件赋值会越过安全上界）", () => {
+  const api = load(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "22-mpm-history", "23-patch-finalize", "24-mpm-auto-mode", "48-render-report"], ["zuSnowCreatePile"]);
+  /* 整面落满 → 只把右半（x≥300）削平到 0（右半进入回盖期；左半没被削过、不进任何整平窗口，仍是全 pile 的最高雪沿）。 */
+  const pile = api.zuSnowCreatePile({ id: "G", epoch: 1, kind: "floor", role: "ground", x0: 0, x1: 600, top: 0, baseY: 100, legal: true, radii: { tl: 0, tr: 0, br: 0, bl: 0 } }, 200, 600, true);
+  for (let k = 0; k < 10000; k++) pile.deposit((k % 200) * 3 + 1.5, 30);
+  pile.extract(300, 600, 1.0, undefined, true);
+  const h0 = Array.from(pile.view().heights);   // 拷贝：view().heights 是活引用
+  let gmax = 0; for (let i = 1; i < 100; i++) if (h0[i] > h0[gmax]) gmax = i;
+  assert.ok(h0[gmax] > 10 && h0[150] === 0 && h0[99] > 5, "夹具成立：左半厚（" + h0[gmax].toFixed(2) + "）、右半削平：" + [h0[gmax], h0[99], h0[100], h0[150]].map((x) => +x.toFixed(2)).join("/"));
+  pile.topCache.step = 7; pile.topCache.limit = pile.highestTop();
+  const before = pile.highestTop();
+  /* 一小片雪落在右半（x=451.5）：右半的列都在回盖期，整平把雪摊到邻列——窗口里的雪沿远低于左半厚雪。 */
+  assert.equal(pile.deposit(451.5, 24), true);
+  const after = pile.view().heights;
+  let spread = 0; for (let i = 100; i < 200; i++) if (i !== 150 && after[i] > h0[i] + 1e-9) spread++;
+  assert.ok(spread >= 3, "夹具成立：整平把雪摊到了落点之外的邻列（" + spread + " 列升高）");
+  assert.equal(after[gmax], h0[gmax], "窗口外的最高列没被碰到");
+  assert.equal(pile.topCache.step, 7, "整平不作废缓存");
+  assert.equal(pile.highestTop(), before, "全 pile 的最高雪沿没变（在左半）");
+  assert.ok(pile.topCache.limit <= pile.highestTop() + 1e-12, "limit ≤ 真实最高雪沿（无条件赋值会把 limit 抬到窗口里较低的雪沿之上，快判会错杀雪花）：" + pile.topCache.limit + " vs " + pile.highestTop());
+  assert.equal(pile.topCache.limit, before, "窗口里较低的雪沿不改 limit（只降不升）");
+});

@@ -429,7 +429,7 @@ function zuThemePaintPlow(ctx, style, dir, waveMass, waveFade, wavePour, waveClo
   var tire = storm, hub = moon;
   var now = Date.now();
   /* SnowFX 5.2 R4.1：程序化卷浪的慢变起伏走模拟钟（waveClock＝snapshot.clock，秒）——与 GPU（42 用 animTime）同源，模拟暂停时两条后端
-   * 的浪都停在同一相；预览等没有模拟钟的调用方缺省回退墙钟。车身的振动与轮转仍用墙钟（既有行为）。 */
+   * 的浪都停在同一相；铲车在场与驶离残影两处都传，只有设置预览这种没有模拟钟的调用方才回退墙钟。车身的振动与轮转仍用墙钟（既有行为）。 */
   var waveT = Number.isFinite(waveClock) ? waveClock : now / 1000;
   /* engine vibration y +0.8 / -0.8, 0.09s each; wheel turn 0.45s per revolution */
   var bounce = Math.floor(now / 90) % 2 ? 0.8 : -0.8, spin = (now % 450) / 450 * Math.PI * 2;
@@ -1304,7 +1304,7 @@ function zuThemeCreateRenderer(opts) {
       ctx.translate(exit.x + dirE * 10 * sizeE * (1 - (1 - tExit) * (1 - tExit)), exit.y - easeExit * 1.2 * sizeE);
       ctx.rotate(-easeExit * 0.04);
       ctx.scale(-dirE * sizeE, sizeE);
-      zuThemePaintPlow(ctx, exit.style || "classic", -1, exit.waveMass);
+      zuThemePaintPlow(ctx, exit.style || "classic", -1, exit.waveMass, undefined, undefined, snapshot.clock);   /* 残影的卷浪与主铲车同一口模拟钟 */
       ctx.restore();
     }
   }

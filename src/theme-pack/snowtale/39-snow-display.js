@@ -325,6 +325,8 @@ function raxSnowFormPlanEnd() {
       if (left <= P.budget * 0.5) break;
       if (rank >= P.slotN[p]) continue;
       r = P.slot[p * S + rank];
+      /* 可负担闸门是防御性的：顶带出笔数按「厚／薄子段」计，同向连段里跨 7px 厚薄分界的子段只有几个（探针里最多 3），
+       * 远小于保底阶段的半预算（55）——它保证的是「保底永不超支」这条不变式，不是靠它做取舍。 */
       if (P.cost[r * 6 + 1] <= left) { P.level[r] = 1; left -= P.cost[r * 6 + 1]; }
     }
   }
@@ -368,7 +370,7 @@ function raxSnowFormPlanStats() {
   for (i = 0; i < P.n; i++) {
     r = P.order[i];
     out.impKept += P.imp[r]; keptImp[P.part[r]] += P.imp[r]; keptN[P.part[r]]++; out.levels[P.level[r]]++;
-    out.runs.push({ k0: P.k0[r], k1: P.k1[r], x0: P.pts ? P.pts[P.k0[r]].x : 0, x1: P.pts ? P.pts[P.k1[r]].x : 0, part: P.part[r], sign: P.sign[r], level: P.level[r], imp: P.imp[r], slope: P.slope[r] });
+    out.runs.push({ k0: P.k0[r], k1: P.k1[r], x0: P.pts ? P.pts[P.k0[r]].x : 0, x1: P.pts ? P.pts[P.k1[r]].x : 0, part: P.part[r], sign: P.sign[r], level: P.level[r], imp: P.imp[r], slope: P.slope[r], cost: P.cost[r * 6 + 1] });
   }
   for (p = 0; p < RAX_SNOW_FORM_PARTS; p++) out.partitions.push({ seen: P.seen[p], kept: keptN[p], coverage: P.seenImp[p] > 0 ? keptImp[p] / P.seenImp[p] : 1 });
   out.topLightRate = out.impTotal > 0 ? out.impKept / out.impTotal : 1;
