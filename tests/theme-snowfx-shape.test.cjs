@@ -53,7 +53,7 @@ function moundProfile(api, feedWidth, deposits, role) {
 }
 
 test("S1/R01 雪形：雪丘是坡度受限的宽顶穹顶——相邻列无台阶（≤1.5px），半高宽 ≥40px；地面丘顶仍能长到 1.6×厚度，檐面（SnowFX 5.2 R3 起不长雪丘）峰顶停在厚度且同样无台阶", () => {
-  const api = load(PHYS, ["zuSnowCreatePile"]);
+  const api = load(PHYS, ["zuSnowCreatePile", "zuSnowLedgeAmp"]);
   for (const [feedWidth, deposits] of [[60, 1500], [400, 6000]]) {
     const detail = (m) => JSON.stringify({ feedWidth, peak: +m.peak.toFixed(2), halfWidth: +m.halfWidth.toFixed(1), maxJump: +m.maxJump.toFixed(2), endJump: +m.endJump.toFixed(2), endBound: +m.endBound.toFixed(2) });
     const g = moundProfile(api, feedWidth, deposits, "ground");
@@ -64,7 +64,9 @@ test("S1/R01 雪形：雪丘是坡度受限的宽顶穹顶——相邻列无台�
     /* 檐面：2026-12-27 用户拍板「76.8 这个上限可以改」——卡片顶落满后停在积雪厚度，不再沿抬顶锥长到 1.6×；
      * 落满的形状仍是宽顶、无台阶，端部照旧只按卡片圆角的 cosine 收束。 */
     const m = moundProfile(api, feedWidth, deposits);
-    assert.ok(m.peak >= 24 * 0.999 && m.peak <= 24 + 1e-6, "檐面峰顶落在积雪厚度上（不再长雪丘）：" + detail(m));
+    /* SnowFX 5.2 R4.1：檐面自由列容量＝厚度−起伏（只往下走，幅度 zuSnowLedgeAmp）——峰顶落在 [厚度−幅度, 厚度]，不超过厚度。 */
+    const ledgeAmp = api.zuSnowLedgeAmp(24);
+    assert.ok(m.peak >= 24 - ledgeAmp - 1e-6 && m.peak <= 24 + 1e-6, "檐面峰顶落在厚度以下一个起伏幅度之内（不再长雪丘、也不再是整条平台）：" + detail(m) + " 幅度 " + ledgeAmp.toFixed(2));
     assert.ok(m.maxJump <= 1.5, "檐面相邻列没有垂直侧壁／尖峰（台阶 ≤1.5px）：" + detail(m));
     assert.ok(m.halfWidth >= 40, "檐面积雪是宽顶（半高宽 ≥40px），不是窄刺：" + detail(m));
     assert.ok(m.endJump <= m.endBound * 1.15 + 0.05, "檐面端部只按卡片圆角的 cosine 收束（最陡处 ≤ (π/2)×厚度/半径×列宽），不长出新的侧壁：" + detail(m));

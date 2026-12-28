@@ -29,12 +29,15 @@ const read = (rel) => fs.readFileSync(path.join(__dirname, rel), "utf8");
 /* 去掉块注释与整行注释（只为准确找代码里的记号；注释里提到它不算违规）。 */
 const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^[ \t]*\/\/.*$/gm, "");
 /* 模块级 test.skip( 的记号：前面不是标识符字符、也不是 `.`（t.skip 是上下文方法，不算）。拼出来，免得守卫自己带着它。 */
-const MODULE_SKIP = new RegExp("(^|[^\\w$.])" + "test" + "\\.skip\\(");
+const MODULE_SKIP = new RegExp("(^|[^\\w$.])" + "test" + "\\s*\\??\\.\\s*(?:\\[[\"']skip[\"']\\]|skip\\b)");   // test.skip(／test?.skip(／test["skip"]( 都算
 
-/* ① 模块级 test.skip( 不得出现在测试体里（只扫 SnowFX 用例与测试助手；别的套件不在本轮范围）。 */
+/* ① 模块级 test.skip( 不得出现在测试体里：扫 SnowFX 用例、测试助手，以及所有引用无头浏览器助手的用例（真机才跑的用例不止 SnowFX 一族——
+ * R4.1 对抗审查 P2：overlay-theme-render 等同样走 headless-chrome-eval 的文件以前不在扫描面里）。 */
 test("SnowFX 浏览器用例的测试体里没有模块级 test.skip()：运行时跳过一律走 t.skip()，不会被记成通过", () => {
+  const usesHeadless = (rel) => /headless-chrome-eval/.test(fs.readFileSync(path.join(__dirname, "..", rel), "utf8"));
   const files = fs.readdirSync(__dirname).filter((f) => /^theme-snowfx-.*\.test\.cjs$/.test(f)).map((f) => path.join("tests", f))
-    .concat(fs.readdirSync(path.join(__dirname, "helpers")).filter((f) => /\.cjs$/.test(f)).map((f) => path.join("tests", "helpers", f)));
+    .concat(fs.readdirSync(__dirname).filter((f) => /\.test\.cjs$/.test(f) && !/^theme-snowfx-/.test(f)).map((f) => path.join("tests", f)).filter(usesHeadless))
+    .concat(fs.readdirSync(path.join(__dirname, "helpers")).filter((f) => /\.cjs$/.test(f)).map((f) => path.join("tests", "helpers", f)).filter(usesHeadless));
   const offenders = [];
   for (const rel of files) {
     const src = fs.readFileSync(path.join(__dirname, "..", rel), "utf8");
@@ -54,15 +57,19 @@ test("真实材质输出用例带 t 参数：页面里没有 WebGL2 时 t.skip�
   assert.doesNotMatch(code, MODULE_SKIP, "不再调用模块级的 test 点 skip");
 });
 
-/* ③ GLSL 真编译守卫：页面里一套 WebGL 上下文都没有＝环境不可用 → 显式 SKIP；编译／链接失败照旧是断言失败。 */
-test("三个 GLSL 真编译守卫在页面里没有任何 WebGL 上下文时显式 t.skip，并共用 headless-chrome-eval 的探测", () => {
+/* ③ GLSL 真编译守卫：判定只有一份（helpers/webgl-validation-result.cjs）——只有上下文建不出来才是环境缺失，编译／链接失败、
+ * 缺结果、坏结构一律断言失败；测试体不再自己写「没有 ok 就跳过」。判定矩阵与真 GPU 故障注入见 theme-snowfx-52r4-glsl-result。 */
+test("三个 GLSL 真编译守卫的判定走共享 assertWebGLValidationResults，并共用 headless-chrome-eval 的探测", () => {
   for (const rel of ["theme-snowfx-52-glsl-compile.test.cjs", "theme-snowfx-52r2-material-glsl.test.cjs", "theme-snowfx-52r2-wave-glsl.test.cjs"]) {
-    const src = read(rel);
+    const src = read(rel), code = stripComments(src);
     assert.match(src, /require\(["']\.\/helpers\/headless-chrome-eval\.cjs["']\)/, rel + " 用共享 helper，不再内联 Chrome 探测");
     assert.doesNotMatch(src, /fs\.accessSync\([^)]*X_OK/, rel + " 不再凭可执行位认定 Chrome 可用");
-    assert.match(src, /async \(t\) => \{/, rel + " 测试回调带 TestContext 参数");
-    assert.match(src, /t\.skip\(/, rel + " 没有 WebGL 上下文时显式 t.skip");
-    assert.match(src, /assert\.equal\((?:result|r)\.ok, true/, rel + " 编译／链接失败仍是断言失败（FAIL）");
+    assert.match(code, /async \(t\) => \{/, rel + " 测试回调带 TestContext 参数");
+    assert.match(code, /require\(["']\.\/helpers\/webgl-validation-result\.cjs["']\)/, rel + " 引入共享判定");
+    assert.match(code, /return assertWebGLValidationResults\(t, out, VARIANTS,/, rel + " 判定交给共享函数");
+    assert.match(code, /out\.contexts\.webgl2 = !!gl2;\s*out\.contexts\.webgl = !!gl1;/, rel + " 上下文事实在拿到上下文后如实回写");
+    assert.doesNotMatch(code, /\.ok\s*(?:===?|!==)\s*(?:true|false)/, rel + " 不再按「有没有成功结果」推断 WebGL 在不在（P1-01 的历史缺陷）");
+    assert.doesNotMatch(code, /t\s*\??\.\s*\[?["']?skip\b/, rel + " 跳过只由共享判定在全部变体都缺上下文时给出");
   }
 });
 
@@ -124,10 +131,165 @@ test("真实启动失败是执行失败（CHROME_START_FAILED），不混成环�
   assert.equal(r.code, "CHROME_START_FAILED", "错误码是 CHROME_START_FAILED：" + JSON.stringify(r));
 });
 
-test("共享 helper 的契约：导出 skipReason／chrome／chromeVersion／evalInChrome；有 Chrome 时 skipReason 为 false 且 chromeVersion 带版本串", () => {
+/* ── SnowFX 5.2 R4.1：隔离实例求值器的故障路径（假进程＋假 /json＋假套接字，目录是真的）。
+ * 原则：Chrome 已被探测选中之后，启动／CDP／页面执行的任何异常都是带错误码的「执行失败」，绝不等同于环境不可用；
+ * 进程一退出、套接字一关立即收场，不等满时限；临时 profile 在所有出口都清。 */
+const { createHeadlessEvaluator, parseDevToolsPort } = require(HELPER);
+function fakeRuntime(script) {
+  script = script || {};
+  const state = { listeners: new Map(), sockets: [], fetches: 0, killed: 0 };
+  const proc = {
+    once(ev, fn) { state.listeners.set(ev, (state.listeners.get(ev) || []).concat(fn)); return proc; },
+    removeListener(ev, fn) { state.listeners.set(ev, (state.listeners.get(ev) || []).filter((f) => f !== fn)); return proc; },
+    kill() { state.killed++; setImmediate(() => emit("exit", null, "SIGKILL")); return true; },
+  };
+  function emit(ev) { const fns = state.listeners.get(ev) || []; state.listeners.set(ev, []); for (const fn of fns) fn(...Array.prototype.slice.call(arguments, 1)); }
+  class FakeSocket {
+    constructor(url) { this.url = url; this.sent = []; state.sockets.push(this); setImmediate(() => { if (this.onopen) this.onopen(); }); }   /* 真套接字异步打开；求值器在这之前已挂好 onopen */
+    send(text) { this.sent.push(JSON.parse(text)); if (script.onSend) setImmediate(() => script.onSend(this)); }
+    close() { this.closed = true; }
+  }
+  const deps = {
+    chrome: "/fake/chrome", chromeVersion: "Fake Chrome 1.0", skipReason: false,
+    spawn() { if (script.onSpawn) setImmediate(() => script.onSpawn(emit, state)); return proc; },
+    fetch: async (url) => { state.fetches++; return script.onFetch ? script.onFetch(url) : { json: async () => [{ type: "page", webSocketDebuggerUrl: "ws://fake/devtools/page/1" }] }; },
+    WebSocket: FakeSocket,
+    mkdtempSync(prefix) { state.temp = fs.mkdtempSync(path.join(os.tmpdir(), "snowfx-fake-eval-")); fakeDirs.push(state.temp); return state.temp; },
+    pathToFileURL: (p) => "file:///fake/fixture.html",
+  };
+  state.deps = deps;
+  return state;
+}
+const QUICK = { timeoutMs: 250, startTimeoutMs: 400 };
+const portFile = (state) => path.join(state.temp, "profile", "DevToolsActivePort");
+const writePort = (state, text) => { fs.mkdirSync(path.join(state.temp, "profile"), { recursive: true }); fs.writeFileSync(portFile(state), text); };
+const openPort = (state) => { fs.mkdirSync(path.join(state.temp, "profile"), { recursive: true }); fs.writeFileSync(portFile(state), "9333\n/devtools/browser/abc\n"); };
+const expectCode = async (state, expression, code, opts) => {
+  const t0 = Date.now();
+  await assert.rejects(createHeadlessEvaluator(state.deps)(expression, opts || QUICK), (e) => { assert.equal(e.code, code, "错误码：" + e.message); return true; });
+  return Date.now() - t0;
+};
+const cleanedUp = (evaluator, state) => { assert.ok(state.temp && !fs.existsSync(state.temp), "临时 profile 已清：" + state.temp); assert.deepEqual(evaluator.leftoverProfiles, [], "没有清不掉的残留"); };
+
+test("求值器：浏览器被选中后开不出调试端口 → CHROME_START_FAILED（执行失败，不是环境不可用），有界且清掉临时 profile", async () => {
+  const state = fakeRuntime();
+  const evaluator = createHeadlessEvaluator(state.deps);
+  const ms = await expectCode(state, "1", "CHROME_START_FAILED");
+  assert.ok(ms < 4000, "按 startTimeoutMs 收场（实测 " + ms + "ms）");
+  cleanedUp(evaluator, state);
+});
+
+test("求值器：DevToolsActivePort 内容不完整时不被当成端口——先写半截再写完整，求值照常成功；端口首行必须是十进制端口号", async () => {
+  const state = fakeRuntime({ onSpawn(emit) { writePort(state, "93"); setTimeout(() => fs.writeFileSync(portFile(state), "\n"), 60); setTimeout(() => writePort(state, "9333\n/devtools/browser/abc\n"), 120); },
+    onSend(ws) { ws.onmessage({ data: JSON.stringify({ id: 1, result: { result: { value: 42 } } }) }); } });
+  const evaluator = createHeadlessEvaluator(state.deps);
+  assert.equal(await evaluator("life", QUICK), 42);
+  assert.equal(state.killed, 1, "用完杀掉自己起的那个实例");
+  assert.equal(state.sockets[0].url, "ws://fake/devtools/page/1", "连的是 /json 给出的页面套接字");
+  cleanedUp(evaluator, state);
+  assert.equal(parseDevToolsPort("9333\n/devtools/browser/abc\n"), "9333");
+  for (const bad of ["", "\n", "por", "93", "0", "65536", " 9333x", "localhost:9333", "65536\n/devtools/browser/abc\n", "99999\n/x\n"]) assert.equal(parseDevToolsPort(bad), null, "残缺内容或越界不是端口：" + JSON.stringify(bad));
+  assert.equal(parseDevToolsPort("65535\n/devtools/browser/abc\n"), "65535", "端口上界 65535 可接受");
+});
+
+test("求值器：浏览器进程在开出调试端口之前就退出（崩溃）→ 立即 CHROME_EXITED，不等满时限", async () => {
+  const state = fakeRuntime({ onSpawn(emit) { setTimeout(() => emit("exit", 1, null), 50); } });
+  const evaluator = createHeadlessEvaluator(state.deps);
+  const ms = await expectCode(state, "1", "CHROME_EXITED", { timeoutMs: 250, startTimeoutMs: 5000 });
+  assert.ok(ms < 2500, "进程一退出就收场，不等满 5 秒的启动时限（实测 " + ms + "ms）");
+  cleanedUp(evaluator, state);
+});
+
+test("求值器：spawn 自己报错（比如二进制突然不可执行）→ CHROME_START_FAILED，不抛未捕获的 error 事件", async () => {
+  const state = fakeRuntime({ onSpawn(emit) { setTimeout(() => emit("error", Object.assign(new Error("spawn EACCES"), { code: "EACCES" })), 20); } });
+  const evaluator = createHeadlessEvaluator(state.deps);
+  await assert.rejects(evaluator("1", QUICK), (e) => e.code === "CHROME_START_FAILED" && /could not be spawned: spawn EACCES/.test(e.message));
+  cleanedUp(evaluator, state);
+});
+
+test("求值器：调试端口开了但 /json 里一直没有页面目标（页面启动失败）→ CHROME_START_FAILED，原因带上最后一次的故障", async () => {
+  const state = fakeRuntime({ onSpawn() { openPort(state); }, onFetch: async () => ({ json: async () => [{ type: "browser", webSocketDebuggerUrl: "ws://fake/devtools/browser/1" }] }) });
+  const evaluator = createHeadlessEvaluator(state.deps);
+  const ms = await expectCode(state, "1", "CHROME_START_FAILED");
+  assert.ok(ms < 4000, "有时限（实测 " + ms + "ms）");
+  assert.ok(state.fetches >= 2, "在时限内重试过取页面目标：" + state.fetches);
+  cleanedUp(evaluator, state);
+});
+
+test("求值器：调试套接字打开之前就关闭／一直打不开 → CHROME_START_FAILED，都是启动阶段的有界失败", async () => {
+  const closedEarly = fakeRuntime({ onSpawn() { openPort(closedEarly); } });
+  closedEarly.deps.WebSocket = class { constructor() { setImmediate(() => this.onclose({ code: 1006 })); } send() { assert.fail("没打开就 send"); } close() { } };
+  const a = createHeadlessEvaluator(closedEarly.deps);
+  await assert.rejects(a("1", QUICK), (e) => e.code === "CHROME_START_FAILED" && /closed before opening \(code 1006\)/.test(e.message));
+  cleanedUp(a, closedEarly);
+  const never = fakeRuntime({ onSpawn() { openPort(never); } });
+  never.deps.WebSocket = class { send() { assert.fail("没打开就 send"); } close() { } };
+  const b = createHeadlessEvaluator(never.deps);
+  const ms = await expectCode(never, "1", "CHROME_START_FAILED");
+  assert.ok(ms < 4000, "套接字打不开也按启动时限收场（实测 " + ms + "ms）");
+  cleanedUp(b, never);
+});
+
+test("求值器：应答到达前调试套接字关闭（CDP 连接中断）→ 立即 CDP_CLOSED，不等满求值时限", async () => {
+  const state = fakeRuntime({ onSpawn() { openPort(state); }, onSend(ws) { ws.onclose({ code: 1006, reason: "gone" }); } });
+  const evaluator = createHeadlessEvaluator(state.deps);
+  const ms = await expectCode(state, "1", "CDP_CLOSED", { timeoutMs: 5000, startTimeoutMs: 1000 });
+  assert.ok(ms < 2500, "套接字一关就收场（实测 " + ms + "ms）");
+  assert.match(String(state.sockets[0].sent[0].method), /Runtime\.evaluate/);
+  cleanedUp(evaluator, state);
+});
+
+test("求值器：页面永不应答 → CDP_TIMEOUT（执行失败，带求值时限）；应答前浏览器进程退出 → 立即 CHROME_EXITED", async () => {
+  const hang = fakeRuntime({ onSpawn() { openPort(hang); } });
+  const a = createHeadlessEvaluator(hang.deps);
+  const ms = await expectCode(hang, "new Promise(() => {})", "CDP_TIMEOUT", { timeoutMs: 300, startTimeoutMs: 1000 });
+  assert.ok(ms < 2500, "按求值时限收场（实测 " + ms + "ms）");
+  cleanedUp(a, hang);
+  const crash = fakeRuntime({ onSpawn(emit) { openPort(crash); setTimeout(() => emit("exit", 7, null), 80); } });
+  const b = createHeadlessEvaluator(crash.deps);
+  const ms2 = await expectCode(crash, "1", "CHROME_EXITED", { timeoutMs: 5000, startTimeoutMs: 1000 });
+  assert.ok(ms2 < 2500, "进程一退出就收场（实测 " + ms2 + "ms）");
+  cleanedUp(b, crash);
+});
+
+test("求值器：页面 JavaScript 异常 → PAGE_EXCEPTION（带异常原文）；CDP 回 error → CDP_ERROR；回话不是 JSON／没有 result → CDP_PROTOCOL", async () => {
+  const cases = [
+    [(ws) => ws.onmessage({ data: JSON.stringify({ id: 1, result: { exceptionDetails: { exception: { description: "Error: boom" } } } }) }), "PAGE_EXCEPTION", /Error: boom/],
+    [(ws) => ws.onmessage({ data: JSON.stringify({ id: 1, error: { code: -32000, message: "Execution context was destroyed" } }) }), "CDP_ERROR", /-32000.*Execution context was destroyed/],
+    [(ws) => ws.onmessage({ data: "not json" }), "CDP_PROTOCOL", /not JSON/],
+    [(ws) => ws.onmessage({ data: JSON.stringify({ id: 1, result: {} }) }), "CDP_PROTOCOL", /no (evaluation )?result/],
+  ];
+  for (const [reply, code, re] of cases) {
+    const state = fakeRuntime({ onSpawn() { openPort(state); }, onSend: reply });
+    const evaluator = createHeadlessEvaluator(state.deps);
+    await assert.rejects(evaluator("1", QUICK), (e) => e.code === code && re.test(e.message), code + "：" + "应匹配 " + re);
+    cleanedUp(evaluator, state);
+  }
+});
+
+test("求值器：没有可用浏览器 → CHROME_UNAVAILABLE；Node 缺 fetch／WebSocket → CDP_UNAVAILABLE（都不建临时目录）", async () => {
+  const none = fakeRuntime();
+  none.deps.chrome = null; none.deps.skipReason = "Chromium/Chrome not available (fake)";
+  await assert.rejects(createHeadlessEvaluator(none.deps)("1", QUICK), (e) => e.code === "CHROME_UNAVAILABLE" && /not available \(fake\)/.test(e.message));
+  assert.equal(none.temp, undefined, "没有浏览器时不建临时 profile");
+  const noWs = fakeRuntime();
+  noWs.deps.WebSocket = null;
+  await assert.rejects(createHeadlessEvaluator(noWs.deps)("1", QUICK), (e) => e.code === "CDP_UNAVAILABLE");
+  const noFetch = fakeRuntime();
+  noFetch.deps.fetch = null;
+  await assert.rejects(createHeadlessEvaluator(noFetch.deps)("1", QUICK), (e) => e.code === "CDP_UNAVAILABLE");
+});
+
+test("共享 helper 的契约：导出 skipReason／chrome／chromeVersion／browserNote／evalInChrome／createHeadlessEvaluator；有 Chrome 时 skipReason 为 false 且 chromeVersion 带版本串", () => {
   const h = require(HELPER);
   assert.equal(typeof h.evalInChrome, "function");
-  assert.ok(Object.prototype.hasOwnProperty.call(h, "skipReason") && Object.prototype.hasOwnProperty.call(h, "chrome") && Object.prototype.hasOwnProperty.call(h, "chromeVersion"));
-  if (h.chrome) { assert.equal(h.skipReason, false, "有可用 Chrome 就不跳过"); assert.match(String(h.chromeVersion), /\d+\.\d+/, "版本串：" + h.chromeVersion); }
-  else assert.ok(typeof h.skipReason === "string" && h.skipReason.length > 0, "没有可用 Chrome 时 skipReason 是非空原因：" + String(h.skipReason));
+  assert.equal(typeof h.createHeadlessEvaluator, "function");
+  for (const key of ["skipReason", "chrome", "chromeVersion", "browserNote"]) assert.ok(Object.prototype.hasOwnProperty.call(h, key), "导出 " + key);
+  if (h.chrome) {
+    assert.equal(h.skipReason, false, "有可用 Chrome 就不跳过");
+    assert.match(String(h.chromeVersion), /\d+\.\d+/, "版本串：" + h.chromeVersion);
+    assert.ok(String(h.browserNote).startsWith(h.chrome), "browserNote 写明实际选中的浏览器：" + h.browserNote);
+    /* 显式指定的路径不可用、落到别的候选时，browserNote 必须把落选的候选与原因写出来（回退不再无声）。 */
+    if (h.chromeCandidates[0] !== h.chrome) assert.match(String(h.browserNote), /落选：/, "回退到后面的候选时要报告落选原因：" + h.browserNote);
+  } else assert.ok(typeof h.skipReason === "string" && h.skipReason.length > 0, "没有可用 Chrome 时 skipReason 是非空原因：" + String(h.skipReason));
 });

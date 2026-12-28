@@ -776,3 +776,103 @@ schema 不加键——新装饰由等义现有开关管（映射表随实现报�
 | `theme-snowfx-52r4-material-parity` | 17.1 的双后端等价口径（真实 WebGL2 ＋ 真实 2D 上下文，同一高度场） |
 | `theme-snowfx-52r4-longrun` | 模拟 T+1／5／10／30／60 分钟（维护者真实设置）：账本闭合、丘不无限长高也不被铲平、无孤立雪柱与断崖（最大相邻落差 ≤12px）、车道没被侵占、树不悬空也没被没顶、堆增长 <300MB；10 趟手动铲车每趟收场后无竖直雪壁 |
 | `theme-snowfx-52r4-browser-probe` | 17.5 |
+
+## 18. SnowFX 5.2 R4.1 渲染可靠性与收尾（1.5.16，2026-12-28）
+
+目标：把「没验证却被记成通过」的路堵死（GLSL 真实验证失败曾被当成环境缺失跳过）；Canvas2D 回退的坡向明暗在出笔预算里对左右
+两侧公平；用户点名的三处形态（卡片顶的雪是平台、铲后回盖是一排小雪块、铲车前的卷浪是平顶整块）按根因修。不新增设置、不改
+schema、不动 Core 与安装器、不新增依赖。本节只写跨分片的契约，实现细节见各文件头注释与 `tests/theme-snowfx-52r4-*.test.cjs`。
+
+### 18.1 GLSL 真实验证的结果语义（`tests/helpers/webgl-validation-result.cjs`）
+
+- 生产校验器（41 `raxSnowValidateSnowGlsl`、26 `raxSnowWaveValidateGlsl`）只返回 `{ok:true}` 或 `{ok:false, error:"compile: …"／"link: …"}`；
+  页面先报 `out.contexts = {webgl2, webgl}`，再逐变体报结果；只有真的拿不到上下文时才报 `{skipped:'…'}`。
+- 统一判定 `classifyWebGLValidation(out, expectedVariants)`，三态：`pass`（每个期望变体 `ok === true` 且不带 `skipped`／`error`）；
+  `fail`（任一变体 `ok === false`——错误原文进失败信息；`ok` 不是布尔；结果不是对象；既没有 `ok` 也没有 `skipped`；
+  `ok === true` 却带 `skipped`／`error`；声称没有某上下文而 `out.contexts` 说有；变体级 `skipped` 而页面没报 `out.contexts`——没有上下文
+  事实可对账时「没上下文」与「失败被吞成跳过」分不开）；`skip`（期望变体全部是环境缺失——只有这一种情况调用 `t.skip`）。旧式顶层
+  `results.skipped` 是老页面的整轮标记，只用来补缺失变体的原因，不能把已报的失败盖成跳过。
+- 三份真机用例（`theme-snowfx-52-glsl-compile`、`52r2-material-glsl`、`52r2-wave-glsl`）一律走 `assertWebGLValidationResults`，
+  失败信息带用例名、渲染器与浏览器身份（`browserNote`：选中的候选与落选原因）。页面脚本里不得再写 `if (x.ok === true)` 这种
+  只在成功时才返回的分支，也不得在测试体里写 `t.skip(`；源码契约同时钉住「拿到上下文后如实回写 `out.contexts`」的语句——否则
+  上下文事实恒为「没有」，与变体级 `skipped` 自洽成全跳过。
+- 先红后绿：`theme-snowfx-52r4-glsl-result` 的矩阵（34 种结果形态）、源码契约、真 GPU 故障注入（`Proxy` 拦 `shaderSource` 注入语法错、
+  未声明变量、接口改名——必须分别报 `compile:`／`link:`，未改动的着色器必须通过）；旧判定在同一种全失败注入下的行为见交付证据
+  `p1-01/red-on-old.md`（基线记 3 条跳过，本轮记 3 条失败）。
+
+### 18.2 无头浏览器求值器（`tests/helpers/headless-chrome-eval.cjs`）
+
+- 启动循环按截止时间重读端口文件（首行 1–5 位十进制端口且 1024–65535、第二行非空才算读到）并重试 `/json` 取页面目标；Chrome 提前
+  退出 → `CHROME_EXITED`，spawn 失败 → `CHROME_START_FAILED`，到截止时间仍没就绪 → `CHROME_UNAVAILABLE`，拿不到页面目标／
+  WebSocket 打不开 → `CDP_UNAVAILABLE`。
+- 每次求值：打开超时、等回包期间 socket 关闭 → `CDP_CLOSED`、超时 → `CDP_TIMEOUT`、进程先退 → `CHROME_EXITED`；`reply.error`
+  → `CDP_ERROR`；`exceptionDetails` → `PAGE_EXCEPTION`；回包没有 `result.result` → `CDP_PROTOCOL`。收尾只杀自己起的进程、清自己的
+  临时 profile（建夹具、拼参数也在 `try` 里，写盘失败同样走到清理）。`theme-snowfx-52r4-browser-probe` 用可注入的
+  `createHeadlessEvaluator(deps)` 逐条钉住；「测试体里不得写模块级 `test.skip(`」的扫描面＝SnowFX 用例＋测试助手＋所有引用
+  `headless-chrome-eval` 的用例。
+
+### 18.3 Canvas2D 坡向明暗的空间公平（39 `raxSnowFormPlanSegment`；47／11 共用）
+
+- 候选＝坡向同号的连段（厚度 >1.5px），每段的出笔成本按带表精确计（首列 ≥7px 厚才算进高档，薄列需要 >1.5px）。段按中点落进
+  8 个空间分区（`RAX_SNOW_FORM_PARTS`），每区最多留 12 个候选（`RAX_SNOW_FORM_SLOTS`，按贡献排序）。
+- 档位 1–5（`raxSnowFormLevelTable`，每个带表各一份）：1＝顶带 `[0,6]`；2＝再加 `[6,16]`；3＝再加 `[16,26]`；4＝`[16,26]` 再劈开；
+  5＝全带。合并带的权重取带内能量均值。顶带的价值 `0.55 + 0.45 × min(1, 本段能量／其余段能量) + 0.02 × 组数`——顶带本身占大头，
+  深处只是加档，深雪段不会凭厚度把浅雪段的顶带挤掉。
+- 分配（`raxSnowFormPlanEnd`）：保底阶段**按名次轮转**——每个有候选的分区先各拿贡献第 1 名的顶带，再各拿第 2 名、第 3 名
+  （`RAX_SNOW_FORM_MIN_PER_PART`＝3），这一阶段最多花掉预算的一半，并带一道可负担闸门（顶带出笔数 ≤ 剩余预算）——它是防御性的：
+  顶带出笔数按「厚／薄子段」计，同向连段里跨 7px 厚薄分界的子段只有几个（用例钉住单个候选 ≤8），远小于半预算。按分区顺序逐区
+  保底会让前几个区把这一半花光、后面的区一个都拿不到（预算紧张场景：左半陡锯齿、右半缓波时右半后两个分区为 0）。之后再按
+  「贡献 × 档位增量价值／增量出笔」贪心（零成本升档先做，并列按列序）。出笔硬上限 `RAX_SNOW_FORM_FILLS`＝110，按连续雪段计；按列序从左到右出笔。
+  分区槽位满了以后，更优的候选**复用被逐者的下标**（工作区的记录数 ≤ 分区数×槽数，不会出现指向越界下标的死槽位）。
+  17.1 的每段 ≤161 次填充不变。
+- 11 的内联路径（只有夹具会走）也调同一个规划器，坡度取节点原始 `slope`。`theme-snowfx-52r4-canvas-budget` 用 16 个固定场景
+  （15 个雪形＋预算紧张、厚薄细碎交替两个场景）钉住：有候选的分区至少保底 3 个（保底数在用例里写死，不引生产常量；预算紧张时
+  右半低贡献分区恰好 3 个）、单个候选的顶带成本 ≤8、左右两侧都有顶带、分区覆盖率、镜像雪形的规划镜像对称、同一输入规划确定。
+
+### 18.4 卡片顶不再是平台（10 檐面自由列的容量起伏）
+
+- 檐面（`role === "composer"`）自由列的容量＝`基准容量 − zuSnowLedgeSway(id, x0, width, x, 基准容量)`，只往下走；幅度
+  `zuSnowLedgeAmp(thick) = min(thick × 0.5, max(1, min(9, thick × 0.18)) + max(0, thick − 48) × 0.06)`（48px 厚 8.6px、24px 厚 4.3px；
+  48px 以上每厚 1px 再加 0.06px——96px 厚 11.9px、160px 厚 15.7px，最大容量设置下卡片顶不再只剩 ±9px 的缓波；圆角锥形列里同步收小、
+  容量不会到 0 以下）；场与 17.2 的卡片底下长条同一套（`zuSnowUnderField(id + "|ledge", x0, width)`，按面 id／起点／宽度缓存）。
+- 檐面不再做落雪雪丘的容量增长（`moundCeiling` 那一支跳过 composer——它只会在两端各立一个平顶）；`growCap` 可以把被起伏
+  压低的列抬回到厚度（不会超过）；carry 只带走旧值大于厚度的列——檐面封顶就是厚度，所以几何迁移（`zuSnowCarryCaps`）从不
+  碰檐面列，起伏在换代后原样保留（`theme-snowfx-52r4-natural-cap` 钉住；把迁移改成搬全部容量时该用例变红）。`theme-geometry-contract` S06、`52r3-clean-terrain`、
+  `theme-snowfx-shape`、`theme-snowfx-buddy-ladder` 按新公式重钉。
+
+### 18.5 铲后回盖不再是一排小雪块（10 `levelFreshCut`）
+
+- 旧成因：单片雪花的质量相当于一块 7px 半径、1px 厚的雪饼（落雪的余弦核半径 7px），落在厚雪上叠成整体，落在刚铲过的薄残底
+  （10% 残雪）上就是一排 50px 一个的小包。
+- 每次削过（`markCut`）记下断面基准 `cutBase` 与时刻 `cutAge`；雪落在回盖期列上（残底之上不足 `ZU_SNOW_CUT_COVER`＝28px、削后
+  不到 `ZU_SNOW_CUT_COVER_S`＝60s）时，把两侧各 `ZU_SNOW_CUT_LEVEL_RUN`＝40px 内回盖期连段朝「本列基准＋平均回盖厚度」拉
+  `ZU_SNOW_CUT_LEVEL_LAMBDA`＝0.5：升高的列不超过容量、降下去的列按自身密度给质量、升上来的列按 ρ=1 混入（与 relax 同式），
+  Σh·ρ·w 严格不变。回盖超过 28px（窗口按 1.6 倍算）或超时后照旧。整平之后最高雪沿缓存按「只降不升」维护（与 deposit 同式），
+  不作废——快判只要求 limit ≤ 真实最高雪沿，连段里的列逐个压进去就够；逐片作废会让同一物理步里后面每片雪花的快判整面重算。
+  几何迁移（`setGeometry` 重建雪堆）不搬回盖队列：新地基新账。
+- 断面强度 `freshCut` 的比值在容量为 0 的列上曾是 0/0（NaN），`bodyStep` 里 NaN 归零后队列能正常衰减清空。
+- `theme-snowfx-52r4-rut-cover`：真实仿真（取证台几何、固定种子 520252）前三趟铲后 3s／6s 孤包 ≤8 个、平均间距 ≥80px
+  （基线 9–10 个、52–71px），账本闭合；单元钉整平窗口、守恒、容量、回盖期外不整平。
+
+### 18.6 铲车前的程序化卷浪（39 `raxSnowPlowWaveShape`／`raxSnowPlowWaveDraw`；42／11）
+
+- 轮廓由两段二次曲线改为「铲斗→背肩→波峰→前鼓包→唇部→前坡脚」五段（路径签名 `m q q q q q l z`），叠三个慢变起伏（波峰高度
+  与位置、唇部伸缩、背肩鼓包），幅度 `0.01 + 0.07 × heavy`（`heavy = min(1, 负载/30)`：轻载几乎不摆、重载 8%）。形状只依赖
+  `t`（同一 `t` 唯一），1/60 秒内控制点移动 ≤2px。42 传 `animTime`、11 的铲车在场与驶离残影两处都传 `snapshot.clock`——都是
+  模拟钟，模拟暂停时两条后端的浪停在同一相；11 里只有设置预览这种没有模拟钟的调用方才回退墙钟。
+
+### 18.7 金值与用例对照
+
+`tests/theme-snowfx-mainthread-budget.test.cjs` 的固定种子金值按 18.4 重新钉（檐面容量变了，落点随之变化），注释逐项写明来由；
+`theme-snowfx-52r4-natural-cap` 钉住 `zuSnowLedgeAmp` 的金值（24／36／48px 厚 4.32／6.48／8.64，96px 厚 11.88，160px 厚 15.72，
+任何厚度都不超过一半）。
+
+| 用例 | 钉住 |
+|---|---|
+| `theme-snowfx-52r4-glsl-result` | 18.1（矩阵、源码契约、真 GPU 故障注入） |
+| `theme-snowfx-52r4-browser-probe` | 18.2（求值器故障路径）＋ 17.5 ＋ 模块级 `test.skip(` 的扫描面 |
+| `theme-snowfx-52r4-canvas-budget` | 18.3（17 个固定场景含预算紧张与厚薄细碎交替、镜像对称、确定性；极端锯齿雪面下工作区下标不越界、无死槽位） |
+| `theme-snowfx-52r4-material-parity` | 四后端分区像素一致性：WebGL2（ES300）／WebGL1（ES100）／Canvas2D 正式／内联；低频 ≤0.004、竖纹 ≤0.0035、灰斑 ≤0.03、内部 ≤0.02；饱和场景左右两侧都有坡向明暗 |
+| `theme-snowfx-52r4-rut-cover` | 18.5（含整平后最高雪沿缓存不作废且只降不升：残底有台阶时整平抬高的列成为新的最高雪沿要被压进 limit；最高雪沿在窗口之外时 limit 不得被抬高） |
+| `theme-snowfx-52r4-plow-wave-shape`、`theme-snowfx-52-plow-wave` | 18.6 |
+| `theme-snowfx-52r4-hot-cycle` | 热更新：50 次挂载／卸载与 Canvas2D↔WebGL 交替、A→B→A、DOM 增删、设备丢失／恢复与迟到回调；监听器、observer、RAF 回到基线，规划器与断面队列的缓冲上限 |
