@@ -60,6 +60,9 @@ function raxSnowSmoothMean(e0, e1, a, b) {
   return ((tb * tb * tb - tb * tb * tb * tb / 2) - (ta * ta * ta - ta * ta * ta * ta / 2)) / (tb - ta);
 }
 var RAX_SNOW_FORM_TINTS = [[0.90, 0.94, 1.06], [0.93, 0.955, 1.03]];   /* 41 片元里的两组背光冷色字面量 */
+/* 下面这组等价式只管主体雪面（41 的 uLayer.x＝0）。片元里还有两处只对丘层生效：背景层的受光对比压低与冷色（isBack）、前景丘层的
+ * 第三道背光冷色 snow×vec3(0.90, 0.935, 1.02)×(1−facing)×0.55×formW 与更亮的顶缘（isFront）——主体层 isFront＝0，不在这条曲线上；
+ * 前景丘层在 Canvas2D 由 47 的丘层画法自己表达。 */
 function raxSnowFormLight(mat, slope) {
   var s = slope < -1 ? -1 : slope > 1 ? 1 : slope;
   var nx = -s * 0.75, ny = -1, nz = 0.72, nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
@@ -135,7 +138,7 @@ function raxSnowTierRgbAt(light, tiers, depth) {
 var RAX_SNOW_FORM_TARGETS = {};
 function raxSnowFormTargets(light, mat, slope, bands) {
   var q = Math.round(slope * 20) / 20, key = (light ? "l" : "d") + "|" + q, hit = RAX_SNOW_FORM_TARGETS[key];
-  if (hit && hit.bands === bands) return hit.rgb;
+  if (hit && hit.bands === bands && hit.mat === mat) return hit.rgb;   /* 缓存按 bands 与 mat 的对象身份失效：同一进程里换一张材质表（夹具先装 46、再装回退表）不会命中对方的目标色 */
   var tiers = raxSnowDepthTiers(mat), fl = raxSnowFormLight(mat, q), out = [], c, i;
   for (i = 0; i < bands.length; i += 3) {
     var base = raxSnowTierRgbAt(light, tiers, (bands[i] + bands[i + 1]) / 2), css = "rgb(";
@@ -144,7 +147,7 @@ function raxSnowFormTargets(light, mat, slope, bands) {
   }
   var keys = Object.keys(RAX_SNOW_FORM_TARGETS);
   if (keys.length >= 64) RAX_SNOW_FORM_TARGETS = {};
-  RAX_SNOW_FORM_TARGETS[key] = { bands: bands, rgb: out };
+  RAX_SNOW_FORM_TARGETS[key] = { bands: bands, mat: mat, rgb: out };
   return out;
 }
 function raxSnowPaintFormBands(ctx, pts, r0, r1, targets, alphaPeak, bands, budget) {
