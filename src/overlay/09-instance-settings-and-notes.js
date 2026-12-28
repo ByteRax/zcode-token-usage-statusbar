@@ -3701,104 +3701,6 @@
         arcFeedback(unknownArc ? L("请完全重启 ZCode 后重试。", "Fully restart ZCode and retry.") : L("保存失败，请重试", "Save failed; try again"), true);
       });
     }
-    /* v907 ZCode 增强·Agent 堆上限提升：真值=主进程动作 agent-heap-status（config＋boot 结论＋实测 heapLimit），
-     * 写入走 agent-heap（键白名单＋范围校验 [4192, 内存 80%]，回执直接带最新 status 免二次往返）。
-     * 生效在 boot（冷件 agent-heap.cjs 写宿主官方 env 三键），改后需完全重启 ZCode；旧主进程动作
-     * unknown 时整卡置灰降级（autoResetActionStale 先例），stale 后不再反复探测。dirty 输入不回填。 */
-    function heapFeedback(msg, isErr) {
-      var node = panel.querySelector(".zu-heap-feedback");
-      if (!node) return;
-      node.textContent = msg ? (isErr ? "" : "· ") + msg : "";
-      node.classList.toggle("zu-feedback-error", !!isErr);   // 与 arc 反馈位同款错误色挂钩（06 CSS :not(.zu-feedback-error)）
-    }
-    function heapReasonText(reason) {
-      return reason === "node-not-found" ? L("没找到合适的独立 Node（需 ≥ v24）", "no suitable standalone Node (≥ v24) found")
-        : reason === "engine-missing" ? L("引擎文件缺失", "engine file missing")
-        : reason === "bad-config" ? L("配置数值越界", "config value out of range")
-        : reason === "error" ? L("应用时出错", "error while applying")
-        : String(reason == null ? L("未知原因", "unknown") : reason);
-    }
-    function heapHeadText(d) {
-      if (!d) return L("状态读取中…", "Loading status…");
-      if (d.stale) return L("需完全重启 ZCode 后可用", "Needs a full ZCode restart");
-      if (!d.config || d.config.enabled !== true) return L("已关闭", "Off");
-      var b = d.boot;
-      if (b && b.applied === true) return L("已生效", "Applied") + (b.nodeVersion ? " · Node " + b.nodeVersion : "") + (b.heapMiB ? " · " + b.heapMiB + " MiB" : "");
-      if (b && b.reason && b.reason !== "off") return L("未生效：", "Not applied: ") + heapReasonText(b.reason);
-      return L("完全重启 ZCode 后生效", "Takes effect after ZCode fully restarts");
-    }
-    function heapLiveText(live) {
-      if (!live || !live.newest) return L("当前没有运行中的 agent，暂无实测堆上限。", "No running agent; no measured heap limit yet.");
-      var n = live.newest;
-      return L("当前实测堆上限：", "Measured agent heap limit: ") + n.heapMiB + " MiB" +
-        (live.agents > 1 ? L("（" + live.agents + " 个 agent）", " (" + live.agents + " agents)") : "") +
-        (n.node ? " · Node " + n.node : "");
-    }
-    function syncAgentHeapBlock() {
-      var box = panel.querySelector(".zu-heap-enable");
-      var params = panel.querySelector(".zu-heap-params");
-      if (!box || !params) return;
-      var d = state.agentHeap;
-      var stale = !!(d && d.stale);
-      box.disabled = stale;
-      if (d && d.config) box.checked = d.config.enabled === true;
-      params.classList.toggle("zu-heap-off", stale || !d || !d.config || d.config.enabled !== true);
-      var num = panel.querySelector(".zu-heap-num");
-      if (num) {
-        if (d && Number.isFinite(d.maxMiB)) num.max = d.maxMiB;   // 上限随机器内存（80%）动态钉
-        if (d && d.config && Number.isFinite(d.config.heapMiB) && document.activeElement !== num && !state.heapDirty) num.value = d.config.heapMiB;
-      }
-      var head = panel.querySelector(".zu-heap-status-head");
-      if (head) head.textContent = d ? "· " + heapHeadText(d) : "";
-      var live = panel.querySelector(".zu-heap-live");
-      if (live) live.textContent = d ? heapLiveText(d.live) : "";
-    }
-    function fetchAgentHeapStatus() {
-      if (state.agentHeapStale) { syncAgentHeapBlock(); return; }   // 已知旧主进程：不再反复探测
-      pluginRequest("agent-heap-status", {}, function (result) {
-        if (inactive()) return;
-        if (result && result.ok === true) {
-          state.agentHeap = result;
-          state.agentHeapStale = false;
-        } else {
-          var unknownHeap = !!(result && result.error && String(result.error).indexOf("unknown action") === 0);
-          if (!unknownHeap && !state.agentHeap) return;   // 其它失败且无基线：保持现状不闪灰
-          if (unknownHeap) { state.agentHeapStale = true; state.agentHeap = { stale: true, config: state.agentHeap && state.agentHeap.config }; }
-        }
-        syncAgentHeapBlock();
-      });
-    }
-    function heapSubmit(patch, onOk) {
-      heapFeedback(L("操作已发出，等待确认…", "Sent; awaiting confirmation…"));
-      pluginRequest("agent-heap", { patch: patch }, function (result) {
-        if (inactive()) return;
-        if (result && result.ok === true) {
-          state.heapDirty = false;
-          if (result.status) state.agentHeap = result.status;   // 写回执带最新状态，一跳到位
-          heapFeedback(L("已保存，完全重启 ZCode 后生效", "Saved; takes effect after ZCode fully restarts"));
-          syncAgentHeapBlock();
-          if (onOk) onOk();
-          return;
-        }
-        var unknownHeap = !!(result && result.error && String(result.error).indexOf("unknown action") === 0);
-        if (unknownHeap) { state.agentHeapStale = true; syncAgentHeapBlock(); }   // 冷文件未重启：整卡置灰，无可重试之处
-        heapFeedback(unknownHeap ? L("请完全重启 ZCode 后重试。", "Fully restart ZCode and retry.") : L("保存失败，请重试", "Save failed; try again"), true);
-      });
-    }
-    function saveAgentHeapNum() {
-      var num = panel.querySelector(".zu-heap-num");
-      if (!num) return;
-      var d = state.agentHeap;
-      var min = d && Number.isFinite(d.minMiB) ? d.minMiB : 4192;
-      var max = d && Number.isFinite(d.maxMiB) ? d.maxMiB : null;
-      var v = Number(num.value);
-      if (num.value === "" || !Number.isFinite(v) || Math.round(v) !== v || v < min || (max !== null && v > max)) {
-        /* 与 arc 保存同一口径：失败提示带字段与合法范围（主进程白名单同值，越界整包拒绝） */
-        heapFeedback(L("堆上限需为 ", "Heap limit must be a whole number from ") + min + (max !== null ? "~" + max : "+") + L(" 的整数（MiB）", " (MiB)"), true);
-        return;
-      }
-      heapSubmit({ heapMiB: v });
-    }
     function syncPanel() {
       /* v535：夹具切片（syncPanel 起始的区间）不含 zuDensityEnsure——typeof 守卫保持切片可载；
        * 生产分片恒已定义，注入不受影响 */
@@ -3893,7 +3795,6 @@
       var qAutorunBox = panel.querySelector(".zu-q-autorun");
       if (qAutorunBox) qAutorunBox.checked = !!state.qAutorun;   // v582：ZCode 增强·队列卡住自动执行
       if (typeof syncAutoResetBlock === "function") syncAutoResetBlock();   // v613：ZCode 增强·自动使用 5 小时重置卡（跨切片 typeof 守卫，真值源=额度视图 quota.autoReset）
-      if (typeof fetchAgentHeapStatus === "function") fetchAgentHeapStatus();   // v907：ZCode 增强·Agent 堆上限提升（动作真值＋实测 heapLimit，面板每次同步刷新）
       var errRetryBox = panel.querySelector(".zu-err-retry");   // v628：ZCode 增强·聊天报错自动重试（真值源=分片偏好，跨切片 typeof 守卫）
       if (errRetryBox) errRetryBox.checked = typeof zuCerEnabled === "function" ? zuCerEnabled() : false;
       var evSpeedBox = panel.querySelector(".zu-ev-speed");   // S07：通用·事件归约器实时速度（v754 自 ZCode 增强分区迁入；真值源=localStorage zusage3.evSpeed，与 wire 的 optIn 同一解析——v754 起缺省开，仅形状合法偏好的显式 false 才关）
@@ -4142,7 +4043,6 @@
       if (typeof zuMktSettingsClick === "function" && e.target && e.target.closest && e.target.closest(".zu-mkt") && zuMktSettingsClick(e.target)) return;   // v635：行情设置分区
       var arcSave = e.target.closest && e.target.closest(".zu-arc-save");
       if (arcSave) { saveAutoResetPrefs(); return; }   // v613：自动核销卡参数保存（整包提交）
-      if (e.target.closest && e.target.closest(".zu-heap-save")) { saveAgentHeapNum(); return; }   // v907：Agent 堆上限数值保存
       if (e.target.closest && e.target.closest(".zu-arc-logbtn")) {
         var dlg2 = arcLogDlgEl();
         if (dlg2) { dlg2.hidden = false; syncArcLogDlg(); arcLogDlgEsc(dlg2, true); }
@@ -5393,17 +5293,6 @@
          * zuQueueAutorunTick，关掉即停 */
         state.qAutorun = t2.checked ? 1 : 0;
         persist();
-        return;
-      }
-      if (t2.classList.contains("zu-heap-enable")) {
-        /* v907：乐观翻转，真值以主进程写 config.json 后回执的 status 为准；
-         * 置灰态（冷文件未重启/动作 unknown）不会进这里——disabled 控件不发 change */
-        heapSubmit({ enabled: t2.checked });
-        return;
-      }
-      if (t2.classList.contains("zu-heap-num")) {
-        state.heapDirty = true;   // 编辑中不回填（syncAgentHeapBlock 跳过），与 arc 同款
-        heapFeedback("");
         return;
       }
       if (t2.classList.contains("zu-auto-reset-card")) {

@@ -68381,8 +68381,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v907";   // v906 old → v907 new（ZCode 增强新增「Agent 堆上限提升」：开关＋堆档数值（MiB，下限 4192、上限=系统内存 80%），状态行展示实测 heapLimit 与 boot 结论；开启后 boot 期经宿主官方 env 三键把 agent 换独立 Node 运行（需 ≥v24，找不到即沿原生方式），改后需完全重启 ZCode；主进程新增冷件 agent-heap.cjs 与 settings 域两动作；状态条布局与交互不变）
-    
+    var VERSION = "v906";   // v905 old → v906 new（SnowTale 1.5.15 自然雪感：Canvas2D 深度色带与坡向明暗按 GLSL 同一条曲线画、卡片底下的长条随厚度自适应起伏并在两端收成坡脚、卡片下角不再立尖角、卸雪贴卡片那面收成坡面、雪浪着色去横纹；无头浏览器探针真实可执行才跑真机用例；状态条布局与交互不变）
     
     
     
@@ -69986,24 +69985,6 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
 
       ".zu-settings .zu-arc-status-head,.zu-settings .zu-arc-feedback:not(.zu-feedback-error){color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
-      
-
-
-      ".zu-settings .zu-heap-params{padding:2px 14px 12px;display:flex;flex-direction:column;gap:8px}" +
-      ".zu-settings .zu-heap-params.zu-heap-off{opacity:.45;pointer-events:none}" +
-      ".zu-settings .zu-heap-grid{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center}" +
-      ".zu-settings label.zu-heap-cell{display:flex;align-items:center;gap:6px;margin:0;padding:0;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) * .857));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));white-space:nowrap}" +
-      ".zu-settings .zu-heap-thc{display:inline-flex;align-items:center;gap:4px}" +
-      ".zu-settings .zu-heap-num{width:72px;padding:2px 6px;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) * .857));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface,var(--color-card,#13161e));border:1px solid var(--zu-ui-c-border,var(--color-border,#555));border-radius:6px;appearance:textfield;-moz-appearance:textfield}" +
-      ".zu-settings .zu-heap-num::-webkit-inner-spin-button,.zu-settings .zu-heap-num::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}" +
-      ".zu-settings .zu-heap-unit{font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) * .786));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
-      ".zu-settings .zu-heap-actions{display:flex;gap:8px;align-items:center;margin-left:auto}" +
-      ".zu-settings .zu-heap-save{padding:3px 10px;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) * .857));border-radius:6px;border:1px solid var(--zu-ui-c-border,var(--color-border,#555));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface,var(--color-card,#13161e));cursor:pointer}" +
-      ".zu-settings .zu-heap-save:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)))}" +
-      ".zu-settings .zu-heap-status-head,.zu-settings .zu-heap-feedback{font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) * .786));font-weight:400}" +
-      ".zu-settings .zu-heap-status-head{margin-left:8px}" +
-      ".zu-settings .zu-heap-status-head,.zu-settings .zu-heap-feedback:not(.zu-feedback-error){color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
-      ".zu-settings .zu-heap-live{margin:2px 0 0}" +
       
 
 
@@ -71887,17 +71868,6 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
         settingRow('<input type="checkbox" class="zu-sess-run-spin">', L("会话行运行转圈", "Session running spinner"), L("会话正在生成时，行首显示宿主原生旋转圈（项目侧栏与任务侧栏）。默认开启。", "Shows the native spinner at the start of generating session rows in the project and task sidebars. On by default."))) +
       (typeof mobileMode !== "undefined" && mobileMode ? "" :
         settingRow('<input type="checkbox" class="zu-smooth-caret-cfg">', L("平滑打字光标", "Smooth typing caret"), L("在输入框中使用 GPU 平滑跟随的打字光标替代原生硬跳光标；关闭即立即还原原生光标。默认开启。", "Replaces the native jumping caret in the composer with a GPU-smoothed typing caret; off immediately restores the native caret. On by default."))) +
-      
-
-
-      (typeof mobileMode !== "undefined" && mobileMode ? "" :
-        settingRow('<input type="checkbox" class="zu-heap-enable">', L("Agent 堆上限提升", "Raise agent heap limit") + '<span class="zu-heap-status-head" role="status"></span><span class="zu-heap-feedback" role="status"></span>', '<span class="zu-heap-desc">' + L("开启后，新启动的 agent 会话改用独立 Node.js 运行，堆上限提到下方数值（Electron 自带运行时把它焊在 4192 MiB）。需要本机装有 Node.js ≥ v24；找不到或启动条件不满足时自动沿用原生方式，不影响会话。开关与数值的更改都要完全退出并重启 ZCode 生效。每个 agent 进程各占一份堆内存。", "When on, newly started agent sessions run on a standalone Node.js with the heap limit below (the bundled Electron runtime pins it at 4192 MiB). Requires a local Node.js ≥ v24; without one the native runtime is used and sessions are unaffected. Toggling or changing the value needs a full quit and restart of ZCode. Each agent process gets its own heap.") + '</span>') +
-        '<div class="zu-heap-params zu-heap-off"><div class="zu-heap-grid">' +
-          '<label class="zu-heap-cell"><span class="zu-heap-lbl">' + L("堆上限", "Heap limit") + '</span><span class="zu-heap-thc"><input type="number" class="zu-heap-num" min="4192" step="512" aria-label="' + L("Agent 堆上限（MiB）", "Agent heap limit (MiB)") + '"><span class="zu-heap-unit">MiB</span></span></label>' +
-          '<div class="zu-heap-actions"><button type="button" class="zu-heap-save">' + L("保存", "Save") + '</button></div>' +
-        '</div>' +
-        '<div class="pnote zu-heap-live" role="status" aria-live="polite"></div>' +
-        '</div>') +
       (typeof mobileMode !== "undefined" && mobileMode ? "" :
         settingRow('<input type="checkbox" class="zu-pico-enable">', L("自定义项目图标", "Custom project icons"), L("为本机项目设置 Emoji 或内置图标（侧栏、编辑项目、Composer 与项目管理同步显示）；关闭不会删除已保存设置，重开即恢复。需要完全退出并重启 ZCode 后首次生效（主进程为冷文件）。", "Set Emoji or built-in icons for local projects (shown in the sidebar, project editor, Composer and project management); turning it off keeps saved settings. A full quit and restart of ZCode is needed once for the first activation (the main-process file is cold).")) +
         '<div class="pnote zu-pico-status-line" role="status" aria-live="polite"></div>') +
@@ -84183,104 +84153,6 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         arcFeedback(unknownArc ? L("请完全重启 ZCode 后重试。", "Fully restart ZCode and retry.") : L("保存失败，请重试", "Save failed; try again"), true);
       });
     }
-    
-
-
-
-    function heapFeedback(msg, isErr) {
-      var node = panel.querySelector(".zu-heap-feedback");
-      if (!node) return;
-      node.textContent = msg ? (isErr ? "" : "· ") + msg : "";
-      node.classList.toggle("zu-feedback-error", !!isErr);   
-    }
-    function heapReasonText(reason) {
-      return reason === "node-not-found" ? L("没找到合适的独立 Node（需 ≥ v24）", "no suitable standalone Node (≥ v24) found")
-        : reason === "engine-missing" ? L("引擎文件缺失", "engine file missing")
-        : reason === "bad-config" ? L("配置数值越界", "config value out of range")
-        : reason === "error" ? L("应用时出错", "error while applying")
-        : String(reason == null ? L("未知原因", "unknown") : reason);
-    }
-    function heapHeadText(d) {
-      if (!d) return L("状态读取中…", "Loading status…");
-      if (d.stale) return L("需完全重启 ZCode 后可用", "Needs a full ZCode restart");
-      if (!d.config || d.config.enabled !== true) return L("已关闭", "Off");
-      var b = d.boot;
-      if (b && b.applied === true) return L("已生效", "Applied") + (b.nodeVersion ? " · Node " + b.nodeVersion : "") + (b.heapMiB ? " · " + b.heapMiB + " MiB" : "");
-      if (b && b.reason && b.reason !== "off") return L("未生效：", "Not applied: ") + heapReasonText(b.reason);
-      return L("完全重启 ZCode 后生效", "Takes effect after ZCode fully restarts");
-    }
-    function heapLiveText(live) {
-      if (!live || !live.newest) return L("当前没有运行中的 agent，暂无实测堆上限。", "No running agent; no measured heap limit yet.");
-      var n = live.newest;
-      return L("当前实测堆上限：", "Measured agent heap limit: ") + n.heapMiB + " MiB" +
-        (live.agents > 1 ? L("（" + live.agents + " 个 agent）", " (" + live.agents + " agents)") : "") +
-        (n.node ? " · Node " + n.node : "");
-    }
-    function syncAgentHeapBlock() {
-      var box = panel.querySelector(".zu-heap-enable");
-      var params = panel.querySelector(".zu-heap-params");
-      if (!box || !params) return;
-      var d = state.agentHeap;
-      var stale = !!(d && d.stale);
-      box.disabled = stale;
-      if (d && d.config) box.checked = d.config.enabled === true;
-      params.classList.toggle("zu-heap-off", stale || !d || !d.config || d.config.enabled !== true);
-      var num = panel.querySelector(".zu-heap-num");
-      if (num) {
-        if (d && Number.isFinite(d.maxMiB)) num.max = d.maxMiB;   
-        if (d && d.config && Number.isFinite(d.config.heapMiB) && document.activeElement !== num && !state.heapDirty) num.value = d.config.heapMiB;
-      }
-      var head = panel.querySelector(".zu-heap-status-head");
-      if (head) head.textContent = d ? "· " + heapHeadText(d) : "";
-      var live = panel.querySelector(".zu-heap-live");
-      if (live) live.textContent = d ? heapLiveText(d.live) : "";
-    }
-    function fetchAgentHeapStatus() {
-      if (state.agentHeapStale) { syncAgentHeapBlock(); return; }   
-      pluginRequest("agent-heap-status", {}, function (result) {
-        if (inactive()) return;
-        if (result && result.ok === true) {
-          state.agentHeap = result;
-          state.agentHeapStale = false;
-        } else {
-          var unknownHeap = !!(result && result.error && String(result.error).indexOf("unknown action") === 0);
-          if (!unknownHeap && !state.agentHeap) return;   
-          if (unknownHeap) { state.agentHeapStale = true; state.agentHeap = { stale: true, config: state.agentHeap && state.agentHeap.config }; }
-        }
-        syncAgentHeapBlock();
-      });
-    }
-    function heapSubmit(patch, onOk) {
-      heapFeedback(L("操作已发出，等待确认…", "Sent; awaiting confirmation…"));
-      pluginRequest("agent-heap", { patch: patch }, function (result) {
-        if (inactive()) return;
-        if (result && result.ok === true) {
-          state.heapDirty = false;
-          if (result.status) state.agentHeap = result.status;   
-          heapFeedback(L("已保存，完全重启 ZCode 后生效", "Saved; takes effect after ZCode fully restarts"));
-          syncAgentHeapBlock();
-          if (onOk) onOk();
-          return;
-        }
-        var unknownHeap = !!(result && result.error && String(result.error).indexOf("unknown action") === 0);
-        if (unknownHeap) { state.agentHeapStale = true; syncAgentHeapBlock(); }   
-        heapFeedback(unknownHeap ? L("请完全重启 ZCode 后重试。", "Fully restart ZCode and retry.") : L("保存失败，请重试", "Save failed; try again"), true);
-      });
-    }
-    function saveAgentHeapNum() {
-      var num = panel.querySelector(".zu-heap-num");
-      if (!num) return;
-      var d = state.agentHeap;
-      var min = d && Number.isFinite(d.minMiB) ? d.minMiB : 4192;
-      var max = d && Number.isFinite(d.maxMiB) ? d.maxMiB : null;
-      var v = Number(num.value);
-      if (num.value === "" || !Number.isFinite(v) || Math.round(v) !== v || v < min || (max !== null && v > max)) {
-         
-        heapFeedback(L("堆上限需为 ", "Heap limit must be a whole number from ") + min + (max !== null ? "~" + max : "+") + L(" 的整数（MiB）", " (MiB)"), true);
-        return;
-      }
-      heapSubmit({ heapMiB: v });
-    }
     function syncPanel() {
       
 
@@ -84375,7 +84247,6 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var qAutorunBox = panel.querySelector(".zu-q-autorun");
       if (qAutorunBox) qAutorunBox.checked = !!state.qAutorun;   
       if (typeof syncAutoResetBlock === "function") syncAutoResetBlock();   
-      if (typeof fetchAgentHeapStatus === "function") fetchAgentHeapStatus();   
       var errRetryBox = panel.querySelector(".zu-err-retry");   
       if (errRetryBox) errRetryBox.checked = typeof zuCerEnabled === "function" ? zuCerEnabled() : false;
       var evSpeedBox = panel.querySelector(".zu-ev-speed");   
@@ -84624,7 +84495,6 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       if (typeof zuMktSettingsClick === "function" && e.target && e.target.closest && e.target.closest(".zu-mkt") && zuMktSettingsClick(e.target)) return;   
       var arcSave = e.target.closest && e.target.closest(".zu-arc-save");
       if (arcSave) { saveAutoResetPrefs(); return; }   
-      if (e.target.closest && e.target.closest(".zu-heap-save")) { saveAgentHeapNum(); return; }   
       if (e.target.closest && e.target.closest(".zu-arc-logbtn")) {
         var dlg2 = arcLogDlgEl();
         if (dlg2) { dlg2.hidden = false; syncArcLogDlg(); arcLogDlgEsc(dlg2, true); }
@@ -85875,17 +85745,6 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
 
         state.qAutorun = t2.checked ? 1 : 0;
         persist();
-        return;
-      }
-      if (t2.classList.contains("zu-heap-enable")) {
-        
-
-        heapSubmit({ enabled: t2.checked });
-        return;
-      }
-      if (t2.classList.contains("zu-heap-num")) {
-        state.heapDirty = true;   
-        heapFeedback("");
         return;
       }
       if (t2.classList.contains("zu-auto-reset-card")) {

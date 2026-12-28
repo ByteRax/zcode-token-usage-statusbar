@@ -30,7 +30,6 @@ FILES = [
     "patch_install.py",
     "install_monitor.py",
     "inject-main.cjs",
-    "agent-heap.cjs",   # v907 Agent 堆上限提升（boot 期写宿主官方 env 三键的冷件，inject-main.cjs 求值期 require；变更需完全重启）
     "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-supporters.cjs", "domain-stats-pump.cjs", "domain-performance.cjs", "domain-theme.cjs", "theme-contract.cjs", "theme-json.cjs", "theme-store.cjs", "theme-store-worker.py",   # 主进程监督核（冷文件）与业务域文件（Git 状态、富文本查询、更新日志、统计详情、项目图标、行情设置、常驻查询泵、资源中心诊断、增强提示词、额度消耗明细、设置开关、系统状态采样、鸣谢名单、性能快照）
     "account-core.cjs", "account-quota.cjs",   # 账号管家引擎（vendored，冷文件：变更需重启客户端）
     "account-remote.cjs",   # 远控身份桥（移动端远程控制，冷文件：变更需重启客户端）
@@ -98,7 +97,6 @@ PLUGIN_RUNTIME_FILES = tuple(f for f in FILES if f != "usage_mcp.py")
 # - 主进程冷文件（变更后需完全退出并重启客户端；热主模块也在内：旧 loader 上与 hot_reload:false 时都只能重启生效）
 COLD_FILES = (
     "inject-main.cjs",
-    "agent-heap.cjs",   # v907：boot 期冷件，inject-main.cjs 求值期 require
     "account-core.cjs", "account-quota.cjs",
     "account-remote.cjs",
     "plugin-updater.cjs",
