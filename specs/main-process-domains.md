@@ -97,7 +97,7 @@
   由切片测试守，健康检查验不到。
 
 ⚙ 面板的纯配置开关（`settings`：`rate-line`、`restart-notice`、`quota-reset`、`auto-reset-card`、`session-assets`、
-`insights-entry`）只迁「写配置 → 失效配置缓存 → 广播 →（可选）让额度客户端立即重评 → 回执」这一类：
+`insights-entry`、v907 起 `agent-heap` 写配置与 `agent-heap-status` 读状态）只迁「写配置 → 失效配置缓存 → 广播 →（可选）让额度客户端立即重评 → 回执」这一类：
 
 - **留在引导层的**：请求入口的同名路由（两处，`pollPluginRequests` 的分支不变；域不可用时回
   `settings unavailable; fully restart ZCode to load them`）、偏好真值的读取（内核的 `readCfgCached`）、额度客户端的归属

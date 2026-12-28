@@ -48,7 +48,7 @@ VERIFICATION_SOURCES = ("scripts/verify_js_transform.py", "scripts/verify_js_tra
                         "scripts/build_pet.py", "scripts/build_market.py")
 SYNC_FILES = ("usage_mcp.py", "zusage.py", "patch_install.py", "install_monitor.py",
               "inject-main.cjs", "main-supervisor.cjs", "domain-git.cjs", "domain-turn-text.cjs", "domain-release-notes.cjs", "domain-usage-detail.cjs", "domain-project-icons.cjs", "domain-market-settings.cjs", "domain-resmon.cjs", "domain-enhance.cjs", "domain-quota-detail.cjs", "domain-settings.cjs", "domain-sysmon.cjs", "domain-stats-pump.cjs", "domain-supporters.cjs", "domain-performance.cjs", "domain-theme.cjs", "theme-contract.cjs", "theme-json.cjs", "theme-store.cjs", "theme-store-worker.py", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "plugin-updater.cjs", "runtime_lock.py", "usage_stats.py", "turn-stats.js", "overlay.js", "theme-trust.cjs",
-              "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "release_unpack.py", "token_rate.py", "renderer_bridge.py", "token_pricing.py",
+              "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "agent-heap.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "release_unpack.py", "token_rate.py", "renderer_bridge.py", "token_pricing.py",
 
               "pending_zip_patch.py", "resmon_tool.py")
 # Enumerated source paths, never a recursive glob that could collect local usage data.

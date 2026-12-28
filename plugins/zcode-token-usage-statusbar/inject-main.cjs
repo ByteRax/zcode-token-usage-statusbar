@@ -18,6 +18,7 @@
 "use strict";
 const path = require("path");
 const fs = require("fs");
+const os = require("os");
 const { spawn, execFile } = require("child_process");
 const { createHash, randomBytes } = require("crypto");
 /* 主题按需交付域的内核服务（specs/theme-on-demand.md §8）：验签（crypto）、解压（zlib）、
@@ -169,6 +170,15 @@ function readCfgDefaults() {
   c.python_path = process.platform === "win32" ? "python" : "python3";
   return c;
 }
+
+/* ---------- v907 Agent 堆上限提升：boot 期应用（实现与事实链见冷件 agent-heap.cjs 头注）----------
+ * Host spawn agent 时按最高优先级读 ZCODE_AGENT_SERVER_COMMAND／_ARGS_JSON 三键（宿主官方开关），
+ * Main 经 buildHostProcessEnv 全量透传 process.env。这里在入口求值期（早于 app ready 与 Host fork）
+ * 按配置写入；探针或校验不过不设键（fail-open 沿宿主原生方式），结论落 agent-heap-state.json 供
+ * ⚙ ZCode 增强·Agent 堆上限提升 状态行展示。改配置后需完全重启 ZCode。 */
+try {
+  require("./agent-heap.cjs").applyAgentHeapEnv({ runtimeDir: HERE, resourcesPath: process.resourcesPath, env: process.env, readCfg, log: LOG });
+} catch (e) { LOG("agent heap boot apply failed:", e.message); }
 
 /* config.json 内容缓存：热更新定时器按 hotTickMs 周期触发，改为 stat mtime 判变化后才读文件 */
 let cfgMtime = 0;
@@ -2695,8 +2705,9 @@ function deliverPluginRequest(wc, requestId, result) {
   return wc.executeJavaScript(js, true).then(() => true).catch(() => false);
 }
 /* ---------- ⚙ 设置开关：稳定路由（实现在 domain-settings.cjs，规格 specs/main-process-domains.md §2）----------
- * rate-line / restart-notice / quota-reset / auto-reset-card / session-assets / insights-entry 六个纯配置开关在域里；
- * 这里只留同名路由，域不可用时按原处理器的失败形状回执。牵动凭据、引擎补丁、手机中继与账号管家的开关不在此列。 */
+ * rate-line / restart-notice / quota-reset / auto-reset-card / session-assets / insights-entry 六个纯配置开关在域里
+ * （v907 起 agent-heap 写配置与 agent-heap-status 读状态也在域里）；这里只留同名路由，域不可用时按原处理器的
+ * 失败形状回执。牵动凭据、引擎补丁、手机中继与账号管家的开关不在此列。 */
 function settingsRoute(method, args, wc, requestId) {
   return domainInvoke("settings", method, args).catch(() => deliverPluginRequest(wc, requestId, { ok: false, error: "settings unavailable; fully restart ZCode to load them" }));
 }
@@ -3387,6 +3398,8 @@ function setAutoResetCardPrefs(patch, wc, requestId) { return settingsRoute("set
 function setSessionAssetsEnabled(enabled, wc, requestId) { return settingsRoute("setSessionAssetsEnabled", [enabled, wc, requestId], wc, requestId); }
 function setInsightsEntryEnabled(enabled, wc, requestId) { return settingsRoute("setInsightsEntryEnabled", [enabled, wc, requestId], wc, requestId); }
 function setHealSecondJumpEnabled(enabled, wc, requestId) { return settingsRoute("setHealSecondJumpEnabled", [enabled, wc, requestId], wc, requestId); }
+function setAgentHeapPrefs(patch, wc, requestId) { return settingsRoute("setAgentHeapPrefs", [patch, wc, requestId], wc, requestId); }
+function getAgentHeapStatus(wc, requestId) { return settingsRoute("getAgentHeapStatus", [wc, requestId], wc, requestId); }
 /* ---------- 请求路由登记：action 前缀 → 域（表驱动，实现在各 domain-<组>.cjs 的 handleRequest）----------
  * 每项 [前缀, 域组, 域不可用形状, 处理器抛错形状]。pollPluginRequests 在白名单分支末尾按表转发，
  * 域内加子动作不改内核；新上一个带固定前缀的域 = MAIN_DOMAINS 一行 + 这里一行。前缀互不重叠、
@@ -4254,6 +4267,10 @@ async function pollPluginRequests() {
           setHealSecondJumpEnabled(req.enabled, wc, req.requestId);
         } else if (req && req.action === "auto-reset-card" && req.patch && typeof req.patch === "object") {
           setAutoResetCardPrefs(req.patch, wc, req.requestId);   // v613：⚙ 自动使用重置卡参数写入
+        } else if (req && req.action === "agent-heap" && req.patch && typeof req.patch === "object") {
+          setAgentHeapPrefs(req.patch, wc, req.requestId);   // v907：⚙ Agent 堆上限提升（开关＋数值，生效在下次完全重启）
+        } else if (req && req.action === "agent-heap-status") {
+          getAgentHeapStatus(wc, req.requestId);   // v907：状态行（config 真值＋boot 结论＋实测 heapLimit）
         } else if (req && req.action === "mobile-relay") {
           if (typeof req.enabled === "boolean") await setMobileRelayEnabled(req.enabled, wc, req.requestId);
           else deliverPluginRequest(wc, req.requestId, { ok: false, error: "invalid enabled" });
@@ -4534,7 +4551,7 @@ const MAIN_DOMAINS = [
   { id: "quota-detail", files: ["domain-quota-detail.cjs"], services: ["LOG", "fs", "path", "spawn"], drainMs: 3000, drainTimeout: "defer",   // 额度消耗明细：排水等已受理的本机查询、扩展握手与配置写走完；超时推迟换代，不杀在途查询
     deps: { HERE, ZUSAGE, pythonArgv, deliverPluginRequest, broadcastPluginState, quotaDetailPrefs, quotaClientNow: () => quotaClient,
       pluginUpdaterModule: () => require("./plugin-updater.cjs"), invalidateCfgCache: () => { cfgCache = null; } } },
-  { id: "settings", files: ["domain-settings.cjs"], services: ["LOG"], drainMs: 3000, drainTimeout: "defer",   // ⚙ 纯配置开关：排水等已受理的写走完；超时推迟换代，不在写盘中途切换
+  { id: "settings", files: ["domain-settings.cjs"], services: ["LOG", "fs", "path", "os"], drainMs: 3000, drainTimeout: "defer",   // ⚙ 纯配置开关：排水等已受理的写走完；超时推迟换代，不在写盘中途切换（v907 起 fs/path/os 供 Agent 堆状态读数）
     deps: { HERE, readCfgCached, pythonArgv, broadcastPluginState, deliverPluginRequest, quotaClientNow: () => quotaClient,
       pluginUpdaterModule: () => require("./plugin-updater.cjs"), invalidateCfgCache: () => { cfgCache = null; } } },
   { id: "supporters", files: ["domain-supporters.cjs"], services: ["LOG", "fs", "path"], drainMs: 6000, drainTimeout: "defer",   // 只读公开名单：排水等在途 GET+缓存写走完（网络 ≤5s）；超时推迟换代，不在写盘中途切换
@@ -4578,7 +4595,7 @@ function syncDomainHashes(ev) {   // 重启契约只认各域在用代真正持�
 try {
   mainRuntime = require("./main-supervisor.cjs").createMainRuntime({
     here: HERE, fs, log: LOG, compile: compileDomainSource,
-    services: { LOG, fs, path, execFile, spawn, app, BrowserWindow, originalFs, createHash, dialog, zlib: themeKernelLibs.zlib, crypto: themeKernelLibs.crypto, https: themeKernelLibs.https, vm: themeKernelLibs.vm },
+    services: { LOG, fs, path, os, execFile, spawn, app, BrowserWindow, originalFs, createHash, dialog, zlib: themeKernelLibs.zlib, crypto: themeKernelLibs.crypto, https: themeKernelLibs.https, vm: themeKernelLibs.vm },
     timers: { setTimeout, clearTimeout, setInterval, clearInterval },
     identity: () => ({ pid: process.pid, startedAt: loadedHashes._loadedAt }),
     /* 忙态：安装/更新、Fastfetch 事务、已武装的账号切换、退出流程——任一在途就不换代（会写运行目录或有

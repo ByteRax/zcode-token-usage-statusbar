@@ -11,7 +11,7 @@
  * 换代：排水等经路由受理的写走完（配置事务；超时由监督核推迟换代，不在写盘中途切换）；没有定时器、子进程与监听。
  * 下方实现逐字节取自内核，差异只有：updateConfig 经 pluginUpdaterModule() 取当前模块（plugin-updater.cjs 是热模块）、
  * 配置缓存失效经 invalidateCfgCache()、额度客户端经 quotaClientNow() 现读、文末补模块导出。 */
-const { LOG, scope, deps: { HERE, readCfgCached, pythonArgv, broadcastPluginState, deliverPluginRequest, quotaClientNow, pluginUpdaterModule, invalidateCfgCache } } = __zusageBind(module);
+const { LOG, fs, path, os, scope, deps: { HERE, readCfgCached, pythonArgv, broadcastPluginState, deliverPluginRequest, quotaClientNow, pluginUpdaterModule, invalidateCfgCache } } = __zusageBind(module);
 
 async function setAnswerRateLine(enabled, wc, requestId) {
   try {
@@ -183,6 +183,130 @@ async function setHealSecondJumpEnabled(enabled, wc, requestId) {
   }
 }
 
+/* ---------- v907 Agent 堆上限提升（⚙ ZCode 增强·自定义项目图标上一行）----------
+ * 写路径 agent-heap：自有键 enabled + heapMiB 两个，范围 [4192, 系统内存 80%]（与冷件 agent-heap.cjs 的
+ * HEAP_MIN_MIB / HEAP_SHARE 同值——域不得 require，两处注释互指；4192 = Electron 指针压缩现行焊死值，
+ * 本机诊断 heapLimit=4395630592 字节实测）。真正的生效在 boot：冷件在入口求值期把 env 三键写进本进程
+ * （Host fork 前的唯一同步点），本域只落 config.json——改完必须完全重启 ZCode。
+ * 读路径 agent-heap-status：config 真值 + boot 结论（agent-heap-state.json）+ 实测 heapLimit
+ * （~/.zcode/cli/memory-diagnostics/*.jsonl 按mtime 取最近 3 份、各自末行的 samples 末样本，pid 去重计数）。
+ * 两个回执都带整份 status 快照，渲染端一跳到位不用二次往返。 */
+const AGENT_HEAP_KEYS = { enabled: "bool", heapMiB: "range" };
+const AGENT_HEAP_MIN_MIB = 4192;
+function agentHeapMaxMiB() { return Math.floor((os.totalmem() * 0.8) / 1048576); }
+function agentHeapNext(cur, patch) {
+  const next = Object.assign({}, cur);
+  let touched = 0;
+  for (const k of Object.keys(patch)) {
+    if (!Object.prototype.hasOwnProperty.call(AGENT_HEAP_KEYS, k)) continue;   // 未知键静默丢弃（与 autoResetNext 同向，防渲染端先行加键被旧主进程卡死）
+    const v = patch[k];
+    if (k === "enabled") { if (typeof v !== "boolean") throw new Error("bad enabled"); }
+    else {
+      if (typeof v !== "number" || !Number.isFinite(v) || Math.round(v) !== v) throw new Error("bad heapMiB");
+      const max = agentHeapMaxMiB();
+      if (v < AGENT_HEAP_MIN_MIB || v > max) throw new Error("heapMiB out of range " + AGENT_HEAP_MIN_MIB + "-" + max);
+    }
+    next[k] = v;
+    touched++;
+  }
+  if (!touched) throw new Error("no valid keys");
+  return next;
+}
+/* 状态快照（写回执与 agent-heap-status 共用）：config 真值 + boot 结论 + 实测 heapLimit */
+function agentHeapSnapshot() {
+  const cfg = readCfgCached() || {};
+  const raw = cfg.agent_heap && typeof cfg.agent_heap === "object" && !Array.isArray(cfg.agent_heap) ? cfg.agent_heap : {};
+  return {
+    config: { enabled: raw.enabled === true, heapMiB: typeof raw.heapMiB === "number" && Number.isFinite(raw.heapMiB) ? raw.heapMiB : null },
+    minMiB: AGENT_HEAP_MIN_MIB,
+    maxMiB: agentHeapMaxMiB(),
+    memTotalMiB: Math.floor(os.totalmem() / 1048576),
+    boot: agentHeapReadBootState(),
+    live: agentHeapReadLive(),
+  };
+}
+function agentHeapReadBootState() {
+  try { return JSON.parse(fs.readFileSync(path.join(HERE, "agent-heap-state.json"), "utf8")); } catch (e) { return null; }
+}
+function agentHeapLastLine(p) {
+  let fd;
+  try {
+    const size = fs.statSync(p).size;
+    fd = fs.openSync(p, "r");
+    const len = Math.min(size, 8192);
+    const buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, size - len);   // 只读末 8KB：文件是追加式 jsonl，末行可能被截断，解析失败往前行
+    const lines = String(buf).split("\n");
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!lines[i].trim()) continue;
+      try { return JSON.parse(lines[i]); } catch (e) { }
+    }
+  } catch (e) { } finally { if (fd !== undefined) { try { fs.closeSync(fd); } catch (e2) { } } }
+  return null;
+}
+function agentHeapReadLive() {
+  const dir = path.join(os.homedir(), ".zcode", "cli", "memory-diagnostics");
+  let names;
+  try { names = fs.readdirSync(dir); } catch (e) { return null; }
+  const files = [];
+  for (const n of names) {
+    if (!/\.jsonl$/.test(n)) continue;
+    const p = path.join(dir, n);
+    try { files.push({ p, m: fs.statSync(p).mtimeMs }); } catch (e) { }
+  }
+  files.sort((a, b) => b.m - a.m);
+  const pids = {};
+  let newest = null;
+  for (const f of files.slice(0, 3)) {
+    const rec = agentHeapLastLine(f.p);
+    if (!rec || typeof rec !== "object") continue;
+    if (typeof rec.pid === "number") pids[rec.pid] = true;
+    if (newest) continue;
+    const s = rec.samples && rec.samples.length && typeof rec.samples[rec.samples.length - 1] === "object" ? rec.samples[rec.samples.length - 1] : null;
+    const limit = s && Number.isFinite(s.heapLimit) ? s.heapLimit : (Number.isFinite(rec.heapLimit) ? rec.heapLimit : null);
+    if (limit === null) continue;
+    newest = { heapMiB: Math.round(limit / 1048576), pid: typeof rec.pid === "number" ? rec.pid : null,
+      node: typeof rec.node === "string" ? rec.node.slice(0, 48) : null, at: Number.isFinite(rec.timestamp) ? rec.timestamp : Math.round(f.m) };
+  }
+  return newest ? { newest, agents: Object.keys(pids).length } : null;
+}
+async function setAgentHeapPrefs(patch, wc, requestId) {
+  try {
+    if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("bad payload");
+    const { updateConfig } = pluginUpdaterModule();
+    let applied = null;
+    for (let attempt = 0; attempt < 2 && !applied; attempt++) {
+      const curCfg = readCfgCached() || {};
+      /* 期望值带「读到的原值」交锁内核对（WDA-477 先例：键不在如实带 null，防新装用户首存永冲突） */
+      const raw = Object.prototype.hasOwnProperty.call(curCfg, "agent_heap") ? curCfg.agent_heap : null;
+      const cur = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+      const next = agentHeapNext(cur, patch);
+      try {
+        await updateConfig(HERE, { agent_heap: next }, pythonArgv(), undefined, undefined, { agent_heap: raw });
+        applied = next;
+      } catch (e) {
+        if (!e || e.code !== "revision_conflict") throw e;
+        invalidateCfgCache();   // 别的窗口刚写过：丢缓存下一轮按最新配置重算
+        if (attempt === 1) throw new Error("revision_conflict");
+      }
+    }
+    invalidateCfgCache();
+    broadcastPluginState();
+    deliverPluginRequest(wc, requestId, { ok: true, applied, status: agentHeapSnapshot() });
+  } catch (e) {
+    LOG("agent-heap prefs failed:", e.message);
+    deliverPluginRequest(wc, requestId, { ok: false, error: e.message });
+  }
+}
+function getAgentHeapStatus(wc, requestId) {
+  try {
+    deliverPluginRequest(wc, requestId, Object.assign({ ok: true }, agentHeapSnapshot()));
+  } catch (e) {
+    LOG("agent-heap-status failed:", e.message);
+    deliverPluginRequest(wc, requestId, { ok: false, error: e.message });
+  }
+}
+
 module.exports = { id: "settings", abi: 1, dependencies: [], stateVersion: 1,
   create() {
     return {
@@ -193,11 +317,15 @@ module.exports = { id: "settings", abi: 1, dependencies: [], stateVersion: 1,
           const own = Object.keys(AUTO_RESET_CARD_KEYS);
           if (own.length !== expected.length || expected.some((k) => !Object.prototype.hasOwnProperty.call(AUTO_RESET_CARD_KEYS, k))) return { ok: false, detail: "auto-reset whitelist out of order" };
           if (AUTO_RESET_CARD_KEYS.enabled !== "bool" || AUTO_RESET_CARD_KEYS.min_used_percent[0] !== 50 || AUTO_RESET_CARD_KEYS.min_used_percent[1] !== 100) return { ok: false, detail: "auto-reset thresholds out of order" };
+          /* v907：Agent 堆上限的两个自有键与下限同值锁（上限动态取内存 80%，这里锁下限与键序） */
+          const heapKeys = Object.keys(AGENT_HEAP_KEYS);
+          if (heapKeys.length !== 2 || heapKeys[0] !== "enabled" || heapKeys[1] !== "heapMiB") return { ok: false, detail: "agent-heap whitelist out of order" };
+          if (AGENT_HEAP_MIN_MIB !== 4192 || AGENT_HEAP_KEYS.enabled !== "bool") return { ok: false, detail: "agent-heap thresholds out of order" };
           return typeof pythonArgv === "function" && typeof pluginUpdaterModule === "function" ? { ok: true } : { ok: false, detail: "settings wiring missing" };
         } catch (e) { return { ok: false, detail: "settings wiring missing" }; }
       },
       quiesce() { return scope.idle(); },   // 排水：经路由受理的配置写；时限与超时策略由监督核按组登记——超时推迟换代，不在写盘中途切换
-      api: { setAnswerRateLine, setRestartNotice, setResetBadgeEnabled, setAutoResetCardPrefs, setSessionAssetsEnabled, setInsightsEntryEnabled, setHealSecondJumpEnabled },
+      api: { setAnswerRateLine, setRestartNotice, setResetBadgeEnabled, setAutoResetCardPrefs, setSessionAssetsEnabled, setInsightsEntryEnabled, setHealSecondJumpEnabled, setAgentHeapPrefs, getAgentHeapStatus },
     };
   },
 };

@@ -2,7 +2,8 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v906";   // v905 old → v906 new（SnowTale 1.5.15 自然雪感：Canvas2D 深度色带与坡向明暗按 GLSL 同一条曲线画、卡片底下的长条随厚度自适应起伏并在两端收成坡脚、卡片下角不再立尖角、卸雪贴卡片那面收成坡面、雪浪着色去横纹；无头浏览器探针真实可执行才跑真机用例；状态条布局与交互不变）
+    var VERSION = "v907";   // v906 old → v907 new（ZCode 增强新增「Agent 堆上限提升」：开关＋堆档数值（MiB，下限 4192、上限=系统内存 80%），状态行展示实测 heapLimit 与 boot 结论；开启后 boot 期经宿主官方 env 三键把 agent 换独立 Node 运行（需 ≥v24，找不到即沿原生方式），改后需完全重启 ZCode；主进程新增冷件 agent-heap.cjs 与 settings 域两动作；状态条布局与交互不变）
+    // 上一版（主线）：v905 old → v906 new（SnowTale 1.5.15 自然雪感：Canvas2D 深度色带与坡向明暗按 GLSL 同一条曲线画、卡片底下的长条随厚度自适应起伏并在两端收成坡脚、卡片下角不再立尖角、卸雪贴卡片那面收成坡面、雪浪着色去横纹；无头浏览器探针真实可执行才跑真机用例；状态条布局与交互不变）
     // 上一版（主线）：v904 old → v905 new（SnowTale 1.5.14 纯净新雪：材质去灰斑与竖纹、地形消针柱与平顶、输入卡顶的雪按积雪厚度封顶并在状态胶囊两端渐变过渡、窄塔柱摊成雪裙；状态条布局与交互不变）
     // 上一版（主线）：v903 old → v904 new（FrostRink／Obsidian 不再按系统「减少动态效果」降级：两包的门恒不降级、各自的降级分支删除，frostrink 1.2.2、obsidian 1.0.6；状态条布局与交互不变）
     // 上一版（主线）：v902 old → v903 new（大窗会话不再卡死：事件归约、性能投影与提示词自绑订阅接入成本预算合并，不再逐条通知整窗深拷贝；合并帧按行内开始时间补回短工具跨度）
@@ -1606,6 +1607,24 @@
          （真机实测：不带 :not 时失败态挂上了错误类却仍是灰的，颜色要让位给红色规则）。反馈位不带 margin-left：
          它的文案自带「 · 」前缀，与状态头内部的分隔同宽（真机截图：带 8px 间距时比「待命中 · 判定」宽一截，不齐） */
       ".zu-settings .zu-arc-status-head,.zu-settings .zu-arc-feedback:not(.zu-feedback-error){color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
+      /* v907 Agent 堆上限提升参数卡：布局与自动重置卡同款（zu-arc-* 规则的 zu-heap-* 复制），独立类名——
+         JS 钩子与 arc 的选择器互不牵连（.zu-arc-num 的委托分支靠 data-arc-key 区分，这里干脆不同类）；
+         数值上限随机器内存（80%）动态写 max，输入框宽度放宽到 72px 容 5 位数 */
+      ".zu-settings .zu-heap-params{padding:2px 14px 12px;display:flex;flex-direction:column;gap:8px}" +
+      ".zu-settings .zu-heap-params.zu-heap-off{opacity:.45;pointer-events:none}" +
+      ".zu-settings .zu-heap-grid{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center}" +
+      ".zu-settings label.zu-heap-cell{display:flex;align-items:center;gap:6px;margin:0;padding:0;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) * .857));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));white-space:nowrap}" +
+      ".zu-settings .zu-heap-thc{display:inline-flex;align-items:center;gap:4px}" +
+      ".zu-settings .zu-heap-num{width:72px;padding:2px 6px;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) * .857));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface,var(--color-card,#13161e));border:1px solid var(--zu-ui-c-border,var(--color-border,#555));border-radius:6px;appearance:textfield;-moz-appearance:textfield}" +
+      ".zu-settings .zu-heap-num::-webkit-inner-spin-button,.zu-settings .zu-heap-num::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}" +
+      ".zu-settings .zu-heap-unit{font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) * .786));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
+      ".zu-settings .zu-heap-actions{display:flex;gap:8px;align-items:center;margin-left:auto}" +
+      ".zu-settings .zu-heap-save{padding:3px 10px;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) * .857));border-radius:6px;border:1px solid var(--zu-ui-c-border,var(--color-border,#555));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface,var(--color-card,#13161e));cursor:pointer}" +
+      ".zu-settings .zu-heap-save:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)))}" +
+      ".zu-settings .zu-heap-status-head,.zu-settings .zu-heap-feedback{font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) * .786));font-weight:400}" +
+      ".zu-settings .zu-heap-status-head{margin-left:8px}" +
+      ".zu-settings .zu-heap-status-head,.zu-settings .zu-heap-feedback:not(.zu-feedback-error){color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
+      ".zu-settings .zu-heap-live{margin:2px 0 0}" +
       /* v618 记录弹框重做为统计详情同款模态卡：背板 fixed 居中、图标+标题头、粘性表头表格、口径脚注。
          节点由 09 挂 body——设置面板容器带 transform（fixed 的 containing block）且 overflow:hidden，
          留在面板内会被困在面板盒并被裁掉（2026-12-05 用户实拍左半被导航遮住）；故容器规则双前缀、
@@ -3489,6 +3508,17 @@
         settingRow('<input type="checkbox" class="zu-sess-run-spin">', L("会话行运行转圈", "Session running spinner"), L("会话正在生成时，行首显示宿主原生旋转圈（项目侧栏与任务侧栏）。默认开启。", "Shows the native spinner at the start of generating session rows in the project and task sidebars. On by default."))) +
       (typeof mobileMode !== "undefined" && mobileMode ? "" :
         settingRow('<input type="checkbox" class="zu-smooth-caret-cfg">', L("平滑打字光标", "Smooth typing caret"), L("在输入框中使用 GPU 平滑跟随的打字光标替代原生硬跳光标；关闭即立即还原原生光标。默认开启。", "Replaces the native jumping caret in the composer with a GPU-smoothed typing caret; off immediately restores the native caret. On by default."))) +
+      /* v907 Agent 堆上限提升：真值=主进程动作 agent-heap-status（config＋boot 结论＋实测 heapLimit），
+         写入走 agent-heap（键白名单＋范围校验），boot 生效（冷件 agent-heap.cjs 写宿主官方 env 三键），
+         改后需完全重启 ZCode；旧主进程动作 unknown 时整卡置灰降级（autoResetActionStale 先例）。 */
+      (typeof mobileMode !== "undefined" && mobileMode ? "" :
+        settingRow('<input type="checkbox" class="zu-heap-enable">', L("Agent 堆上限提升", "Raise agent heap limit") + '<span class="zu-heap-status-head" role="status"></span><span class="zu-heap-feedback" role="status"></span>', '<span class="zu-heap-desc">' + L("开启后，新启动的 agent 会话改用独立 Node.js 运行，堆上限提到下方数值（Electron 自带运行时把它焊在 4192 MiB）。需要本机装有 Node.js ≥ v24；找不到或启动条件不满足时自动沿用原生方式，不影响会话。开关与数值的更改都要完全退出并重启 ZCode 生效。每个 agent 进程各占一份堆内存。", "When on, newly started agent sessions run on a standalone Node.js with the heap limit below (the bundled Electron runtime pins it at 4192 MiB). Requires a local Node.js ≥ v24; without one the native runtime is used and sessions are unaffected. Toggling or changing the value needs a full quit and restart of ZCode. Each agent process gets its own heap.") + '</span>') +
+        '<div class="zu-heap-params zu-heap-off"><div class="zu-heap-grid">' +
+          '<label class="zu-heap-cell"><span class="zu-heap-lbl">' + L("堆上限", "Heap limit") + '</span><span class="zu-heap-thc"><input type="number" class="zu-heap-num" min="4192" step="512" aria-label="' + L("Agent 堆上限（MiB）", "Agent heap limit (MiB)") + '"><span class="zu-heap-unit">MiB</span></span></label>' +
+          '<div class="zu-heap-actions"><button type="button" class="zu-heap-save">' + L("保存", "Save") + '</button></div>' +
+        '</div>' +
+        '<div class="pnote zu-heap-live" role="status" aria-live="polite"></div>' +
+        '</div>') +
       (typeof mobileMode !== "undefined" && mobileMode ? "" :
         settingRow('<input type="checkbox" class="zu-pico-enable">', L("自定义项目图标", "Custom project icons"), L("为本机项目设置 Emoji 或内置图标（侧栏、编辑项目、Composer 与项目管理同步显示）；关闭不会删除已保存设置，重开即恢复。需要完全退出并重启 ZCode 后首次生效（主进程为冷文件）。", "Set Emoji or built-in icons for local projects (shown in the sidebar, project editor, Composer and project management); turning it off keeps saved settings. A full quit and restart of ZCode is needed once for the first activation (the main-process file is cold).")) +
         '<div class="pnote zu-pico-status-line" role="status" aria-live="polite"></div>') +
