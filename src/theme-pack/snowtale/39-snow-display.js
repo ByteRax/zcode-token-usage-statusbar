@@ -32,6 +32,149 @@ var RAX_SNOW_MESH_LOOK = {
   light: { edgePx: 1.1, edgeStrength: 0.35, thinAlpha: 0.5, glow: 1.0 }
 };
 
+/* ── SnowFX 5.2 R4 · 两条后端共用的材质数学（纯函数）与 Canvas2D 的分带画法 ──
+ * 为什么在 39：Canvas2D 的坡向明暗与深度色带要和 41 的 GLSL 走同一条曲线。46 是材质常量的单一来源，但只装 11 的旧夹具不一定装 46，
+ * 而 11 画雪必装 39——三个函数都把材质表当入参（46 在场传 46，否则传 41 的回退表），缺键取 GLSL 模板里的兜底字面量
+ * （与 46 逐项相同，由 theme-snowfx-52r4-material-parity 对账）。
+ *   raxSnowFormLight(mat, slope)：41 片元「坡向明暗」几句的 JS 等价（facing／ndl／light／背光冷色／天光边加色；不含微噪声与曲率项），
+ *     返回顶面处（formW＝1）的 { light, tint: [r,g,b], add: [r,g,b] }：雪色 × light × tint ＋ add。
+ *   raxSnowFormBands(mat)：formW＝1−smoothstep(fade0, fade1, 距顶深度) 的分带等价 [d0, d1, w, …]——首带 [0, fade0] 权重 1，
+ *     其后每 5px 一带、权重取带内均值（各带权重×带宽之和＝连续衰减的积分）。按 (fade0, fade1) 缓存同一份扁平数组。
+ *   raxSnowDepthTiers(mat)：深度色带（顶→中 depthTop–depthMid、中→底 depthPack–depthPackFar 两段 smoothstep 的叠加）的分带等价
+ *     [d0, d1, s1, s2, …]：带的颜色＝mix(mix(top, mid, s1), bot, s2×packMix)，s1／s2 是两段 smoothstep 在带内的均值；
+ *     顶下 depthTop–depthMid 每 2px 一带（这一段单位深度的色差最大，台阶要密），其后每 5px 一带。
+ *   raxSnowFormTargets(light, mat, slope, bands)：各深度带的目标色（该带中点深度上的基色 × light × tint ＋ add；按主题＋坡度缓存）。
+ *   raxSnowPaintFormBands(ctx, pts, r0, r1, targets, alphaPeak, bands)：一个连段的坡向明暗——沿真实雪面按深度带各填一次，
+ *     下缘不超过承载线（薄列的带自然收成零面积）；不足 7px 的薄列按 GLSL 的 faceW（smoothstep(1.5, 7, 厚度)）压低，
+ *     1.5px 以下不出笔，不破坏薄雪的透明度。 */
+function raxSnowMatPick(mat, path, dflt) {
+  var v = mat, parts = String(path).split(".");
+  for (var i = 0; v !== null && v !== undefined && i < parts.length; i++) v = v[parts[i]];
+  return v === undefined || v === null || (typeof v === "number" && !Number.isFinite(v)) ? dflt : v;
+}
+/* smoothstep(e0, e1, ·) 在 [a, b] 上的均值：以归一化 t 表示，∫ t²(3−2t) dt ＝ t³ − t⁴/2。 */
+function raxSnowSmoothMean(e0, e1, a, b) {
+  if (!(e1 > e0) || !(b > a)) return 0;
+  var ta = Math.max(0, Math.min(1, (a - e0) / (e1 - e0))), tb = Math.max(0, Math.min(1, (b - e0) / (e1 - e0)));
+  if (tb - ta < 1e-12) return tb >= 1 ? 1 : 0;   /* 整段落在区间之外：过了 e1 取 1，没到 e0 取 0 */
+  return ((tb * tb * tb - tb * tb * tb * tb / 2) - (ta * ta * ta - ta * ta * ta * ta / 2)) / (tb - ta);
+}
+var RAX_SNOW_FORM_TINTS = [[0.90, 0.94, 1.06], [0.93, 0.955, 1.03]];   /* 41 片元里的两组背光冷色字面量 */
+function raxSnowFormLight(mat, slope) {
+  var s = slope < -1 ? -1 : slope > 1 ? 1 : slope;
+  var nx = -s * 0.75, ny = -1, nz = 0.72, nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
+  var d = raxSnowMatPick(mat, "lightDir", [-0.52, -0.62, 0.58]), dl = Math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+  var ndl = (nx * d[0] + ny * d[1] + nz * d[2]) / (nl * dl); ndl = ndl < 0 ? 0 : ndl > 1 ? 1 : ndl;
+  var facing = 0.5 + s * raxSnowMatPick(mat, "form.gain", 1.1); facing = facing < 0 ? 0 : facing > 1 ? 1 : facing;
+  var light = (raxSnowMatPick(mat, "lightAmbient", 0.70) + raxSnowMatPick(mat, "lightDiffuse", 0.46) * ndl) *
+    (raxSnowMatPick(mat, "form.lightLo", 0.88) + raxSnowMatPick(mat, "form.lightGain", 0.24) * facing);
+  var w1 = (1 - ndl) * 0.55, w2 = (1 - facing) * raxSnowMatPick(mat, "form.tint", 0.42), t1 = RAX_SNOW_FORM_TINTS[0], t2 = RAX_SNOW_FORM_TINTS[1];
+  var lee = nx * 0.9; lee = lee < 0 ? 0 : lee > 1 ? 1 : lee;
+  var depthMix = raxSnowMatPick(mat, "form.depthMix", 0.55);
+  return { light: 1 + depthMix * (light - 1),
+    tint: [(1 + w1 * (t1[0] - 1)) * (1 + w2 * (t2[0] - 1)), (1 + w1 * (t1[1] - 1)) * (1 + w2 * (t2[1] - 1)), (1 + w1 * (t1[2] - 1)) * (1 + w2 * (t2[2] - 1))],
+    add: [0.035 * lee, 0.05 * lee, 0.08 * lee] };
+}
+var RAX_SNOW_FORM_BAND_PX = 5, RAX_SNOW_FORM_BANDS = null;
+function raxSnowFormBands(mat) {
+  var f0 = raxSnowMatPick(mat, "form.fade0", 6), f1 = raxSnowMatPick(mat, "form.fade1", 26);
+  var c = RAX_SNOW_FORM_BANDS;
+  if (c && c.f0 === f0 && c.f1 === f1) return c.bands;
+  var n = Math.max(1, Math.ceil((f1 - f0) / RAX_SNOW_FORM_BAND_PX)), step = (f1 - f0) / n, out = [0, f0, 1], k;
+  for (k = 0; k < n; k++) out.push(f0 + k * step, f0 + (k + 1) * step, 1 - raxSnowSmoothMean(f0, f1, f0 + k * step, f0 + (k + 1) * step));
+  RAX_SNOW_FORM_BANDS = { f0: f0, f1: f1, bands: out };
+  return out;
+}
+var RAX_SNOW_TIER_FINE_PX = 2, RAX_SNOW_TIER_COARSE_PX = 5, RAX_SNOW_PACK_MIX = 0.875, RAX_SNOW_DEPTH_TIERS = null;
+function raxSnowDepthTiers(mat) {
+  var dT = raxSnowMatPick(mat, "depthTop", 5), dM = raxSnowMatPick(mat, "depthMid", 16), dP = raxSnowMatPick(mat, "depthPack", 14), dF = raxSnowMatPick(mat, "depthPackFar", 55);
+  var c = RAX_SNOW_DEPTH_TIERS;
+  if (c && c.k === dT + "|" + dM + "|" + dP + "|" + dF) return c.tiers;
+  var n1 = Math.max(1, Math.ceil((dM - dT) / RAX_SNOW_TIER_FINE_PX)), n2 = Math.max(1, Math.ceil((dF - dM) / RAX_SNOW_TIER_COARSE_PX)), out = [], k;
+  for (k = 0; k < n1 + n2; k++) {   /* 两段各自等分（5–16px 六带、16–55px 八带），带界落在两段的交接处 */
+    var a = k < n1 ? dT + (dM - dT) * k / n1 : dM + (dF - dM) * (k - n1) / n2, b = k < n1 ? dT + (dM - dT) * (k + 1) / n1 : dM + (dF - dM) * (k + 1 - n1) / n2;
+    out.push(a, b, raxSnowSmoothMean(dT, dM, a, b), raxSnowSmoothMean(dP, dF, a, b));
+  }
+  RAX_SNOW_DEPTH_TIERS = { k: dT + "|" + dM + "|" + dP + "|" + dF, tiers: out };
+  return out;
+}
+/* 深度色带的颜色串（按主题与带的序号缓存，不逐帧拼串）：序号＝带的个数时是「depthPackFar 以深」的那一档（s1＝s2＝1）。
+ * 主题调色板是常量，缓存随进程存活；带的序号对不上（材质表换了深度键）就重算。 */
+var RAX_SNOW_TIER_COLORS = { dark: null, light: null };
+function raxSnowTierColor(light, tiers, index) {
+  var key = light ? "light" : "dark", cache = RAX_SNOW_TIER_COLORS[key], pal = RAX_SNOW_PILE_PALETTES[key];
+  if (!cache || cache.tiers !== tiers) cache = RAX_SNOW_TIER_COLORS[key] = { tiers: tiers, rgb: [] };
+  if (cache.rgb[index]) return cache.rgb[index];
+  var last = index * 4 >= tiers.length, s1 = last ? 1 : tiers[index * 4 + 2], s2 = last ? 1 : tiers[index * 4 + 3], k = s2 * RAX_SNOW_PACK_MIX, out = "rgb(", c;
+  for (c = 0; c < 3; c++) { var v = pal.top[c] + (pal.mid[c] - pal.top[c]) * s1; v += (pal.bot[c] - v) * k; out += (c ? "," : "") + Math.round(v * 255); }
+  return (cache.rgb[index] = out + ")");
+}
+/* 贴地接触带（GLSL：宽度 clamp(厚度×scale, min, max)×smoothstep(edge0, edge1, 厚度)，遮蔽 1−smoothstep(0, 宽度, 距底距离)）的 Canvas2D 等价：
+ * raxSnowContactHeight(mat) 返回「厚度→带宽」；raxSnowPaintContactBands 把带宽三等分、各段按这段遮蔽的均值压低 alpha——
+ * 旧写法整带一个 alpha，厚雪底部是一条 9px 宽、硬边的深色横线，WebGL 那边是渐隐。paint(上缘高度函数, 下缘高度函数, 颜色, alpha) 由两条路径各自的带原语提供。
+ * 三段的权重＝1−smoothstep 在该段的均值（闭式 t³−t⁴/2），自底向上 0.9074／0.5／0.0926；下标 0＝贴底那段。 */
+var RAX_SNOW_CONTACT_WEIGHTS = [0, 1, 2].map(function (k) { return 1 - raxSnowSmoothMean(0, 1, k / 3, (k + 1) / 3); });
+function raxSnowContactHeight(mat) {
+  var ct = raxSnowMatPick(mat, "contact", null), scale = ct ? ct.scale : 0.14, min = ct ? ct.min : 2.0, max = ct ? ct.max : 9.0, e0 = ct ? ct.edge0 : 0.8, e1 = ct ? ct.edge1 : 3.0;
+  return function (h) { var t = (h - e0) / (e1 - e0); t = t < 0 ? 0 : t > 1 ? 1 : t; return Math.min(h, Math.min(Math.max(min, h * scale), max)) * t * t * (3 - 2 * t); };
+}
+function raxSnowPaintContactBands(paint, contactH, colorCss, alpha) {
+  for (var k = 2; k >= 0; k--) paint(function (h) { return contactH(h) * (k + 1) / 3; }, function (h) { return contactH(h) * k / 3; }, colorCss, alpha * RAX_SNOW_CONTACT_WEIGHTS[k]);
+}
+/* 某一深度上深度色带的基色（浮点 rgb）：落在哪一带就取哪一带（raxSnowDepthTiers），以深取最深一档。 */
+function raxSnowTierRgbAt(light, tiers, depth) {
+  var pal = RAX_SNOW_PILE_PALETTES[light ? "light" : "dark"], n = tiers.length / 4, k = n, i;
+  for (i = 0; i < n; i++) if (depth < tiers[i * 4 + 1]) { k = i; break; }
+  var s1 = k === n ? 1 : tiers[k * 4 + 2], s2 = k === n ? 1 : tiers[k * 4 + 3], mixK = s2 * RAX_SNOW_PACK_MIX, out = [0, 0, 0];
+  for (i = 0; i < 3; i++) { var v = pal.top[i] + (pal.mid[i] - pal.top[i]) * s1; out[i] = v + (pal.bot[i] - v) * mixK; }
+  return out;
+}
+/* 坡向明暗各深度带的目标色（与 raxSnowFormBands 等长的 css 串数组）：GLSL 是把光照系数乘在「该深度上的雪色」上——顶下 8–14px
+ * 的基色已经在往中色走，背光坡在那里比顶部更暗；Canvas2D 的目标色也按各带中点深度上的基色 × light × tint ＋ add 来算，
+ * 带 alpha＝formW 的带权重叠上去，等效于 GLSL 的 mix(1, 受光项, formW)。按主题＋坡度（0.05 一档）缓存，不逐帧拼串。 */
+var RAX_SNOW_FORM_TARGETS = {};
+function raxSnowFormTargets(light, mat, slope, bands) {
+  var q = Math.round(slope * 20) / 20, key = (light ? "l" : "d") + "|" + q, hit = RAX_SNOW_FORM_TARGETS[key];
+  if (hit && hit.bands === bands) return hit.rgb;
+  var tiers = raxSnowDepthTiers(mat), fl = raxSnowFormLight(mat, q), out = [], c, i;
+  for (i = 0; i < bands.length; i += 3) {
+    var base = raxSnowTierRgbAt(light, tiers, (bands[i] + bands[i + 1]) / 2), css = "rgb(";
+    for (c = 0; c < 3; c++) { var v = base[c] * fl.light * fl.tint[c] + fl.add[c]; v = v < 0 ? 0 : v > 1 ? 1 : v; css += (c ? "," : "") + Math.round(v * 255); }
+    out.push(css + ")");
+  }
+  var keys = Object.keys(RAX_SNOW_FORM_TARGETS);
+  if (keys.length >= 64) RAX_SNOW_FORM_TARGETS = {};
+  RAX_SNOW_FORM_TARGETS[key] = { bands: bands, rgb: out };
+  return out;
+}
+function raxSnowPaintFormBands(ctx, pts, r0, r1, targets, alphaPeak, bands, budget) {
+  if (!(alphaPeak > 0) || !(r1 > r0)) return;
+  /* 从深带到浅带画，每带的上缘多画 1px 压进上一带：相邻两个多边形共用一条抗锯齿边时各盖一半，会漏出一线底色（亮缝）；
+   * 后画的浅带把深带多画的那 1px 整个盖回去，交界行就只是两带颜色的混合。targets[b/3] 是这一带的目标色。 */
+  for (var b = bands.length - 3; b >= 0; b -= 3) {
+    ctx.fillStyle = targets[(b / 3) | 0];
+    var d0 = bands[b], d1 = bands[b + 1], w = bands[b + 2], q = r0;
+    while (q <= r1) {
+      /* 按「厚度 ≥ 7px」把连段再切成厚／薄两种子段：厚段全额，薄段按 GLSL 的 faceW（smoothstep(1.5, 7, 子段最大厚度)）压低。 */
+      var thick = pts[q].h >= 7, q1 = q, hMax = pts[q].h, p;
+      while (q1 + 1 <= r1 && (pts[q1 + 1].h >= 7) === thick) { q1++; if (pts[q1].h > hMax) hMax = pts[q1].h; }
+      var gate = thick ? 1 : Math.max(0, Math.min(1, (hMax - 1.5) / 5.5));
+      gate = gate * gate * (3 - 2 * gate);
+      if (gate > 0 && hMax > d0) {
+        var qs = q > r0 ? q - 1 : q;   /* 后画的子段从上一子段的最后一列起笔：共用一条竖向抗锯齿边同样会漏出亮缝 */
+        ctx.globalAlpha = alphaPeak * w * gate;
+        ctx.beginPath();
+        for (p = qs; p <= q1; p++) { var yTop = pts[p].base - pts[p].h + Math.min(d0 > 0 ? d0 - 1 : 0, pts[p].h); if (p === qs) ctx.moveTo(pts[p].x, yTop); else ctx.lineTo(pts[p].x, yTop); }
+        for (p = q1; p >= qs; p--) ctx.lineTo(pts[p].x, pts[p].base - Math.max(0, pts[p].h - d1));
+        ctx.closePath(); ctx.fill();
+        if (budget) { budget.left--; if (budget.left <= 0) return; }   /* 出笔预算（R4，按连续雪段计）：带是从深到浅画的，预算用尽时停下的是最后画的浅带（权重最强）与后面的连段——
+        只在极端锯齿雪面发生；真实丘形一段只有几个坡段，用不到预算。连段数上限（47／11 的 22）才是常规情形下起作用的那道闸。 */
+      }
+      q = q1 + 1;
+    }
+  }
+}
+
 /* Mild low-pass filter [1,4,6,4,1]/16 truncated and normalized at segment edges,
  * blended with raw physical heights at `blend` (default 0.35), and error-clamped
  * so display contour stays within < 1 CSS px of the physical collision surface. */

@@ -40,6 +40,15 @@ var ZU_SNOW_DUMP_GROW = 1.6;   /* SnowFX 5.2：铲车卸雪能把雪丘长到规
  * 容量顶到 76.8、雪高 71px）。檐面按用户设置的「积雪厚度」封顶、不再长雪丘（1.0× 时抬顶锥的峰不超过普通容量，这段自然不生效）；
  * 地面照旧 1.6×（规划丘与卸雪另算）。落雪抬顶（deposit）与容量迁移（growCap）两条路径都认它。 */
 var ZU_SNOW_LEDGE_MOUND_GROW = 1.0;
+/* SnowFX 5.2 R4 · 长条收脚：宽遮挡物（输入卡片）底下的长条积雪在两端收向车道薄雪层的坡长＝高差×本倍率。
+ * 轮廓与丘脚同一条 (1−s)² 过渡（贴车道一侧陡、贴长条一侧缓）：对 d 求导得 12t(1−t)(1−S(t))，峰值 ≈1.98，
+ * 最大坡度＝1.98／本倍率 px/px（1.5 时 ≈1.32 px/px、约 53°，列宽 3 时相邻列落差 ≤3.96px）。
+ * 此前长条一直满到卡片侧沿、下一列就是车道薄雪层——卡片两侧各立着一面 20px 高的雪壁（自动铲车把雪推到卡片边时更高：
+ * 2026-12-28 固定种子 T+1 分钟最大相邻落差 14.3px，原版 7.9px 靠的是三列 7.6px 的放血台阶）。 */
+var ZU_SNOW_FOOT_RUN = 1.5;
+/* SnowFX 5.2 R4 · 卸雪内坡面（px/px）：卸雪抬起的容量在朝向「上限被控件钉死的列」（卡片底下的长条）那一面，
+ * 不得超过那一列的容量＋本坡度×距离。1.0＝45°：堆着的雪能站住的陡坡，但不是墙。 */
+var ZU_SNOW_DUMP_FACE_SLOPE = 1.0;
 /* 一棵树最多长到基准的 2.26 倍（挂满 9 件礼物）。自动树落位时按这个成熟宽度占预算（或占满该 pane 剩余预算），
  * 成长就不会把 pane 顶过 35%（SnowFX v2.1 R2 · D）。 */
 var ZU_SNOW_TREE_MAX_GROWTH = 2.26;
@@ -220,10 +229,16 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
         var oBot = occBottomY(bcx, occ);
         if (oBot <= by + 1) {
           var gap = Math.max(0, by - oBot);
-          /* SnowFX 5.2 R3 · 地面上方宽遮挡物底下的长条积雪（输入卡片与窗口底之间）：容量再随一条稳定的低频起伏略降
-           * 0–ZU_SNOW_UNDER_SWAY px。降雪把整条填到同一个上限时顶线是一条尺子般的直线（用户：「顶部像矩形平台」）；
-           * 起伏按宿主 x 取值，同一个 x 永远同一个值（布局抖动／重挂不跳变），仍严格 ≤ 间隙−safetyInset。 */
-          cap = Math.min(cap, Math.max(0, gap - safetyInset - (role === "ground" && occ.width >= 120 ? zuSnowUnderSway(id, bcx) : 0)));
+          /* SnowFX 5.2 R3 · 地面上方宽遮挡物底下的长条积雪（输入卡片与窗口底之间）：容量随一条稳定的地形起伏下降。
+           * SnowFX 5.2 R4：顶面基准＝min(间隙−safetyInset, 现有容量)，起伏（幅度随基准自适应）只从基准往下走——
+           * 旧写法把起伏减在间隙上，厚间隙场景里容量被厚度封顶、起伏根本不起作用。仍严格 ≤ 间隙−safetyInset，同一个 x 永远同一个值。 */
+          if (role === "ground" && occ.width >= 120) {
+            /* 基准按卡片平底处的间隙算，不按圆角处上翘后的间隙：圆角（半径 32px、超椭圆）最后十来 px 里间隙从 16px 陡升到 48px，
+             * 按间隙填会在卡片两个下角各立起一根 30px 高的尖角（外面车道在同一处被边缘渐变压到长条的高度，尖角孤立）。
+             * 长条从一边到另一边连续，圆角缺口留空；仍严格 ≤ 真实间隙−safetyInset。 */
+            var underBase = Math.min(cap, Math.max(0, Math.min(gap, by - (occ.y + occ.height)) - safetyInset));
+            cap = Math.min(cap, Math.max(0, Math.min(underBase, underBase - zuSnowUnderSway(id, occ.x, occ.width, bcx, underBase))));
+          } else cap = Math.min(cap, Math.max(0, gap - safetyInset));
           gapCapped[bi] = 1;   /* 这一列的容量被上方控件的真实间隙钉死：雪丘不得把它抬高 */
         }
       }
@@ -377,9 +392,49 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
       } else heights[i] += add;
       mass += add * w;
     }
+    if (!withMass) taperUnderFeet();   /* SnowFX 5.2 R4：车道容量定下来之后，长条两端才收得成坡脚（见 taperUnderFeet） */
     capDirty = true;
     if (mass > 0) { spawned += mass; relaxActive = true; topCache.step = -1; }   /* 落种的雪可能成为新的最高雪沿：缓存作废 */
     return mass;
+  }
+  /* SnowFX 5.2 R4 · 长条收脚：地面上方宽遮挡物（输入卡片）底下的长条积雪，在贴着车道的那一端按车道容量收成坡脚。
+   * 长条的容量由卡片与地面的真实间隙钉死（gapCapped），规划把两侧车道压到薄雪层（shapeDune 的 footCap）之后，长条与车道之间
+   * 就是一面竖直雪壁：满雪时 20px（间隙 28、厚度 48），厚间隙场景 40px 以上；丘脚与车道的过渡本来就是平滑的，长条却直角收边。
+   * 做法：对每段 ≥120px 的 gapCapped 连段，从靠车道的那一列起、按「车道容量＋(本列容量−车道容量)×(1−s)²」只降不升地改容量，
+   * s 由 1（贴车道）平滑降到 0（坡长 ZU_SNOW_FOOT_RUN×高差 处）。最大坡度 1.98／ZU_SNOW_FOOT_RUN px/px（1.5 时 ≈1.32 px/px、约 53°），
+   * 相邻列落差 ≤ 3.96px（列宽 3），叠上长条自身的起伏 ≤ 4.7px；长条的起伏按比例保留（各列按自己的容量收）。只在容量模式（规划）里跑、每次换几何跑一次；不改 heights、不碰账本；
+   * 车道不比长条矮（没有规划的裸地面）、窄遮挡物（胶囊）、坡长不足时原样不动。返回改动的列数。 */
+  function taperUnderFeet() {
+    if (role !== "ground" || !occluders.length || x1 - x0 < 120) return 0;
+    var changed = 0, i = 0;
+    while (i < count) {
+      if (!gapCapped[i]) { i++; continue; }
+      var a = i;
+      while (i < count && gapCapped[i]) i++;
+      var b = i - 1;
+      if (bins[b].right - bins[a].left < 120) continue;
+      changed += taperFoot(a, b, -1) + taperFoot(a, b, 1);
+    }
+    if (changed) capDirty = true;
+    return changed;
+  }
+  function taperFoot(a, b, dir) {
+    var edge = dir < 0 ? a : b, out = edge + dir;   /* out＝车道侧紧邻的自由列 */
+    if (out < 0 || out >= count || gapCapped[out]) return 0;
+    var laneCap = capProfile[out], base = 0, k;
+    for (k = a; k <= b; k++) if (capProfile[k] > base) base = capProfile[k];
+    var span = base - laneCap;
+    if (!(span > 0.5)) return 0;   /* 车道不比长条矮：没有断崖可收 */
+    var run = Math.max(18, span * ZU_SNOW_FOOT_RUN);
+    var outX = (bins[out].left + bins[out].right) * 0.5, n = 0;
+    for (k = edge; k >= a && k <= b; k -= dir) {   /* 从贴车道的一列往长条里走 */
+      var s = 1 - Math.abs((bins[k].left + bins[k].right) * 0.5 - outX) / run;
+      if (s <= 0) break;
+      s = s * s * (3 - 2 * s);
+      var target = laneCap + (capProfile[k] - laneCap) * (1 - s) * (1 - s);
+      if (target < capProfile[k]) { capProfile[k] = target; n++; }
+    }
+    return n;
   }
   /* 丘区质量（可按左右半面拆分——调试面 duneMassLeft/Right 的数据源；只读、无分配）。 */
   function duneMass(side) {
@@ -777,7 +832,11 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
   /* 铲车卸雪（SnowFX 5.2）：把斗里的雪倒到 x 附近的坡脚并允许雪丘靠卸雪长高。先按落雪量抬容量
    * （硬顶＝max(规划容量, 厚度)×ZU_SNOW_DUMP_GROW 且不出面顶；上方有控件的列不抬；沿安息角坡形向两侧
    * 放低，与抬顶锥同法），再经 deposit 落地——此前卸雪只往现有容量里倒，丘满了就进 capLoss。
-   * 返回实际落地的质量。 */
+   * 返回实际落地的质量。
+   * SnowFX 5.2 R4 · 卸雪内坡面：卸雪点两侧若有上限被控件钉死的列（输入卡片底下的长条），朝它那一面的容量不得高于
+   * 「那一列的容量＋ZU_SNOW_DUMP_FACE_SLOPE×距离」——卸雪带落在丘脚（＝卡片侧沿）起 2–60px，旧写法在紧贴卡片的头几列
+   * 就把容量顶到硬顶 134.4，锥形只往外放低 0.25px/px：厚雪车道连铲几趟后卡片两侧各立起一个平顶方块，贴卡片那面是竖直雪壁
+   * （2026-12-28 固定种子 10 趟：最大相邻落差 128–130px；原版 84–111px）。现在贴卡片那面按 45° 收，方块成楔形雪堆。 */
   function receiveDump(x, mass) {
     if (!Number.isFinite(x) || !Number.isFinite(mass) || mass <= 0) return 0;
     var idx = indexAt(Math.max(x0, Math.min(x1, x))), w = widthOf(idx);
@@ -789,16 +848,21 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
         : Math.min(baseY - top, Math.max(capProfile[idx], surfaceMaxDepth) * ZU_SNOW_DUMP_GROW);
       var ceiling = Math.max(capProfile[idx], dumpCapMax) * cornerProfile[idx];
       var want = Math.min(ceiling, heights[idx] + mass / w + 2);
+      var faceL = dumpFace(idx, -1), faceR = dumpFace(idx, 1);
+      if (faceL.on && faceL.cap + ZU_SNOW_DUMP_FACE_SLOPE * faceL.dist < want) want = faceL.cap + ZU_SNOW_DUMP_FACE_SLOPE * faceL.dist;
+      if (faceR.on && faceR.cap + ZU_SNOW_DUMP_FACE_SLOPE * faceR.dist < want) want = faceR.cap + ZU_SNOW_DUMP_FACE_SLOPE * faceR.dist;
       if (want > capProfile[idx]) {
         capProfile[idx] = want;
         capDirty = true;
         var cxD = (bins[idx].left + bins[idx].right) * 0.5;
         for (var side = -1; side <= 1; side += 2) {
+          var face = side < 0 ? faceL : faceR;
           for (var j = idx + side; j >= 0 && j < count; j += side) {
             if (gapCapped[j]) break;
             var cxJ = (bins[j].left + bins[j].right) * 0.5;
             if (!sameShelf(cxJ, cxD)) break;
             var cone = (want - ZU_SNOW_MOUND_SLOPE * Math.abs(cxJ - cxD)) * cornerProfile[j];
+            if (face.on) { var faceJ = face.cap + ZU_SNOW_DUMP_FACE_SLOPE * Math.abs(cxJ - face.cx); if (faceJ < cone) cone = faceJ; }
             if (cone <= capProfile[j]) break;
             capProfile[j] = cone;
           }
@@ -810,6 +874,22 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
     var gotD = okD === false || okD === null ? 0 : Math.max(0, mass - (capLoss - before));
     if (flow) flow("dump", mass, gotD, mass - gotD);
     return gotD;
+  }
+  /* SnowFX 5.2 R4 · 卸雪内坡面的量尺：从卸雪列往 dir 方向找第一列上限被控件钉死的列（最多 40 列），记它的列中心与容量。
+   * 结果写进预分配的 dumpFaceScratch[dir]（卸雪期每步都调，不建对象）；on＝找到与否。 */
+  var dumpFaceScratch = [{ on: false, cx: 0, cap: 0, dist: 0 }, { on: false, cx: 0, cap: 0, dist: 0 }];
+  function dumpFace(idx, dir) {
+    var out = dumpFaceScratch[dir < 0 ? 0 : 1];
+    out.on = false;
+    var cxF = (bins[idx].left + bins[idx].right) * 0.5;
+    for (var j = idx + dir, n = 0, cxJ; j >= 0 && j < count && n < 40; j += dir, n++) {
+      cxJ = (bins[j].left + bins[j].right) * 0.5;
+      if (!sameShelf(cxJ, cxF)) break;   /* 与锥形同口径：不跨承载线／抬升檐口找钉死列 */
+      if (!gapCapped[j]) continue;
+      out.on = true; out.cx = cxJ; out.cap = capProfile[j]; out.dist = Math.abs(cxF - out.cx);
+      break;
+    }
+    return out;
   }
   function snapshot() {
     /* F11：density／compaction 恒有（渲染侧不判空）：snowBody 关闭时 density 全 1、compaction 全 0（脚印记录与 snowBody 无关，由 stampFoot 调用方决定）。
@@ -1161,7 +1241,7 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
   /* isSettled()：松弛是否在休眠（测试观测点，不进逐帧日志）；span()：支撑区间的零分配读法（热路径不再为读一个
    * 冻结对象去复制整份快照——SnowFX v2.1 R2 资源审计发现胶囊伙伴每个定步复制一次雪面数组）。 */
   return { deposit: deposit, extract: extract, view: view, colMass: colMass, takeColumns: takeColumns, takeMass: takeMass, skimMass: skimMass, shiftMass: shiftMass, place: place,
-    giveMass: giveMass, markCut: markCut, copyZone: copyZone, copyCut: copyCut, copyCaps: copyCaps, relax: relax, smoothGapRidge: smoothGapRidge, crossing: crossing, topAt: topAt, capAt: capAt, growCap: growCap, receiveDump: receiveDump, floorAt: floorAt, densityAt: densityAt, shapeDune: shapeDune, duneInnerX: duneInnerX, duneAt: duneAt, duneMass: duneMass, sameShelf: sameShelf, importSegment: importSegment, capTotal: capTotal, openFill: openFill, snapshot: snapshot, copyHeights: copyHeights, copyBody: copyBody, ledger: ledger, stamp: stamp, bodyStep: bodyStep,
+    giveMass: giveMass, markCut: markCut, copyZone: copyZone, copyCut: copyCut, copyCaps: copyCaps, relax: relax, smoothGapRidge: smoothGapRidge, crossing: crossing, topAt: topAt, capAt: capAt, growCap: growCap, receiveDump: receiveDump, floorAt: floorAt, densityAt: densityAt, shapeDune: shapeDune, taperUnderFeet: taperUnderFeet, duneInnerX: duneInnerX, duneAt: duneAt, duneMass: duneMass, sameShelf: sameShelf, importSegment: importSegment, capTotal: capTotal, openFill: openFill, snapshot: snapshot, copyHeights: copyHeights, copyBody: copyBody, ledger: ledger, stamp: stamp, bodyStep: bodyStep,
     isSettled: function () { return !relaxActive; }, span: function () { return supportSpan; },
     highestTop: highestTop, topCache: topCache,   /* 雪花触面快判（仿真层 crossing）用 */
     allow: function (next) { allowed = next || { snow: true, pet: true, vehicle: true, snowball: role !== "capsule", snowman: role !== "capsule", maxConcurrentActors: role === "capsule" ? 1 : 6 }; } };
@@ -1287,11 +1367,58 @@ var ZU_DUNE_SLOPE_MAX = 0.78;   /* 生成钳制角 tan 38°（压实雪上限）
  * 1 列针柱 → 5 列宽的小雪包，2 列 → 6 列宽、台阶 ≤8px 的圆包。丘坡是单调的、整座丘远宽于此；鼠标推出来的脊（指针半径
  * 10–16px ≈ 5 列以上）、铲车卸雪堆（余弦核）也宽于跑程，都不受影响（跑程 5 开始伤 5 列的脊，实测定的 4）。 */
 var ZU_SNOW_TOWER_RUN = 4, ZU_SNOW_TOWER_DROP = 8;
-/* SnowFX 5.2 R3 · 宽遮挡物底下长条积雪的容量起伏（px）：0 … ZU_SNOW_UNDER_SWAY，按面 id 派生相位、按宿主 x 取值。 */
-var ZU_SNOW_UNDER_SWAY = 3;
-function zuSnowUnderSway(id, x) {
+/* SnowFX 5.2 R3 · 宽遮挡物底下长条积雪的容量起伏：落雪把整条填到同一个上限时顶线是一条尺子般的直线（用户：「顶部像矩形平台」）。
+ * SnowFX 5.2 R4 · 自适应多尺度地形（取代 R3 的「0–3px 固定起伏、137px／61px 两条正弦」）：
+ *   · 厚间隙场景里间隙容量远高于用户厚度，容量被厚度封顶——R3 的起伏减在间隙上，根本不起作用，长条落满后是一条钉在厚度上的直线
+ *     （实测间隙 96／160px、厚度 48：卡片底下 222 列容量全部恰为 48）。现在顶面基准＝min(间隙−安全留量, 厚度)，起伏从基准往下走，
+ *     永远不向上突破输入框底部与控件安全范围；长条的最高处与两侧车道齐平，低处是风积的浅洼。
+ *   · 幅度随这一列的积雪厚度（基准）连续自适应（zuSnowUnderAmp）：0–10px 厚 0.5–1.5、10–25px 厚 1–3、25–50px 厚 2–5、更厚 3–8。
+ *   · 形状是三个尺度的值噪声叠加（主尺度 140–360px 的平缓雪包与洼地、中尺度 40–110px 的次级雪脊、小尺度 10–30px 的有限细起伏），
+ *     尺度随遮挡物宽度自适应、坐标再做一次低频域扭曲——不是固定周期的正弦、不左右镜像、不随时间变；
+ *   · 按 (面 id, 遮挡物宽度, 宿主 x) 取值：同一个 x 永远同一个值（布局抖动／重挂不跳变）；容量只在建高度场／换几何时算一次，
+ *     不写 heights、不碰账本——它是上限，铲车与鼠标挖出的沟槽照旧由落雪回填、不被重置。 */
+var ZU_SNOW_UNDER_SWAY_MAX = 8;   /* 起伏幅度上限（px） */
+var ZU_SNOW_UNDER_AMP = [[0, 0.5], [10, 1.5], [25, 3], [50, 5], [80, ZU_SNOW_UNDER_SWAY_MAX]];   /* 厚度（px）→ 幅度（px），折线插值 */
+function zuSnowUnderAmp(thick) {
+  var t = Number.isFinite(thick) && thick > 0 ? thick : 0, pts = ZU_SNOW_UNDER_AMP;
+  if (t >= pts[pts.length - 1][0]) return pts[pts.length - 1][1];
+  for (var i = 1; i < pts.length; i++) {
+    if (t <= pts[i][0]) { var a = pts[i - 1], b = pts[i]; return a[1] + (b[1] - a[1]) * (t - a[0]) / (b[0] - a[0]); }
+  }
+  return ZU_SNOW_UNDER_SWAY_MAX;
+}
+/* 一维值噪声：格点值取自确定性哈希（zuSnowDuneRand），格间 smoothstep 插值。 */
+function zuSnowValueNoise(seed, t) {
+  var i = Math.floor(t), f = t - i, u = f * f * (3 - 2 * f);
+  return zuSnowDuneRand(seed, i) * (1 - u) + zuSnowDuneRand(seed, i + 1) * u;
+}
+/* 遮挡物底下 [x0, x0＋width] 这一段的地形场（0…1）：主／中／小三个尺度叠加的原始场按这一段的极小／极大归一——
+ * 无论面 id 的随机相位落在哪里，一段长条里一定既有最高的雪包（0）也有最深的洼地（1）；不归一的话原始场在两三个主尺度格里
+ * 常常只在中间值附近徘徊，起伏只剩幅度的一半。主尺度按 40px 取整——宽度抖几像素不换形。按 (面 id, 起点, 宽度) 缓存取值函数。 */
+var ZU_SNOW_UNDER_FIELDS = {};
+function zuSnowUnderField(id, x0, width) {
+  var key = String(id) + "|" + x0 + "|" + width, cached = ZU_SNOW_UNDER_FIELDS[key];
+  if (cached) return cached;
   var seed = zuSnowDuneSeed(String(id) + "|under");
-  return ZU_SNOW_UNDER_SWAY * (0.5 + 0.5 * Math.sin(x / 137 * 6.283 + zuSnowDuneRand(seed, 1) * 6.283)) * (0.6 + 0.4 * Math.sin(x / 61 * 6.283 + zuSnowDuneRand(seed, 2) * 6.283));
+  var main = Math.round(Math.max(140, Math.min(360, width * 0.36)) / 40) * 40;
+  var mid = Math.max(40, Math.min(110, main * 0.27)), fine = Math.max(10, Math.min(30, mid * 0.27));
+  function raw(x) {
+    var warp = (zuSnowValueNoise(seed + 11, x / (main * 0.5)) - 0.5) * mid * 1.2;   /* 域扭曲：同一尺度的波长随位置伸缩 */
+    var xx = x + warp;
+    return zuSnowValueNoise(seed + 1, xx / main) + 0.55 * zuSnowValueNoise(seed + 2, xx / mid) + 0.18 * zuSnowValueNoise(seed + 3, x / fine);   /* 主 1 ：中 0.55 ：小 0.18 */
+  }
+  var lo = Infinity, hi = -Infinity, s, v;
+  for (s = 0; s <= 64; s++) { v = raw(x0 + width * s / 64); if (v < lo) lo = v; if (v > hi) hi = v; }
+  var span = hi - lo > 1e-9 ? hi - lo : 1;
+  var field = function (x) { var n = (raw(x) - lo) / span; return n < 0 ? 0 : n > 1.05 ? 1.05 : n; };   /* 采样点之间可能略过极值：留 5% 余量，调用方按基准封顶 */
+  var keys = Object.keys(ZU_SNOW_UNDER_FIELDS);
+  if (keys.length >= 32) ZU_SNOW_UNDER_FIELDS = {};
+  ZU_SNOW_UNDER_FIELDS[key] = field;
+  return field;
+}
+function zuSnowUnderRelief(id, width, x) { return zuSnowUnderField(id, 0, width)(x); }   /* 相对遮挡物左沿量起伏：测试与诊断用的只读探针（生产建容量走 zuSnowUnderSway） */
+function zuSnowUnderSway(id, x0, width, x, thick) {
+  return zuSnowUnderAmp(thick) * zuSnowUnderField(id, x0, width)(x);
 }
 function zuSnowDuneSeed(str) {
   var h = 2166136261;

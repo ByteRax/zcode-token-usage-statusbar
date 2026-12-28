@@ -29,7 +29,7 @@ var RAX_SNOW_MAT_FALLBACK = {
   lightDiffuse: 0.46,
   thin: 1.8,
   contact: { scale: 0.14, min: 2.0, max: 9.0, edge0: 0.8, edge1: 3.0 },
-  slopeShade: 0.11,
+  slopeShade: 1.0,
   curvatureAo: 0.18,
   curvatureLight: 0.055,
   cut: { shade: 0.38, grainKill: 0.55, fade: 22.0 },

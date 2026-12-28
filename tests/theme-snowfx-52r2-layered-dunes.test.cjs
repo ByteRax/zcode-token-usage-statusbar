@@ -341,7 +341,8 @@ test("Canvas2D 主体画法：0 个逐列渐变、填充次数有界；坡向明
   const rc = recordingCtx();
   api.raxSnowPaintPilesCanvas(rc.ctx, piles, false, { edgePx: 1.25, edgeStrength: 0.55, thinAlpha: 0.55, glow: 0.7 });
   assert.equal(rc.grads.length, 0, "一帧 0 个渐变");
-  assert.ok(rc.fills.length >= 10 && rc.fills.length < 100, "填充次数有界（旧版十来次，允许到几十）：" + rc.fills.length);
+  /* SnowFX 5.2 R4：深度色带 15 档＋坡向明暗每连段 5 带＋接触带 3 段——厚雪段 ≈30 次，三片雪面百来次；仍是一帧 0 个渐变、按连段合并。 */
+  assert.ok(rc.fills.length >= 10 && rc.fills.length < 200, "填充次数有界（三片雪面，厚雪段 ≈30 次）：" + rc.fills.length);
   assert.ok(rc.strokes.length >= 1, "顶缘亮边描边在");
   const styles = rc.fills.map((f) => f.style).join("|");
   assert.ok(rc.fills.some((f) => f.alpha > 0 && f.alpha <= 1), "填充带透明度");
