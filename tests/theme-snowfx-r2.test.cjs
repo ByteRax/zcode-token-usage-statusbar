@@ -149,11 +149,13 @@ test("Q04 同一请求多次失败后成功：waveId／seed 随意图保留，�
   const before = queue(sim);
   assert.ok(before.retried >= 6, "每件都失败重试过至少一轮：" + JSON.stringify(before));
   assert.equal(sim.setGeometry([WIDE], { width: 400, height: 300 }, null), true);
-  step(sim, 60 * 1.5);
+  /* 逐拍记「场上带 qid 的礼物数」与「累计生成数」：SnowFX 5.2 R4.1 起伙伴的随机序列消耗随檐面雪形变了，这一窗里可能已有一件
+   * 被伙伴捡走——「只生成一件」按任一时刻 场上件数 ≤ 累计生成数、且 qid 不重复 来钉，不依赖有没有被捡走。 */
+  let maxLive = 0;
+  step(sim, 90, () => { const live = sim.snapshot().gifts.filter((g) => g.qid > 0); maxLive = Math.max(maxLive, live.length); assert.ok(live.length <= queue(sim).spawned, "任一时刻场上带 qid 的礼物数（" + live.length + "）不超过累计生成数（" + queue(sim).spawned + "）"); });
   const fromQueue = sim.snapshot().gifts.filter((g) => g.qid > 0);
   const q = queue(sim);
-  assert.ok(fromQueue.length >= 2, "重试成功");
-  assert.equal(fromQueue.length, q.spawned, "一份成功意图对应恰好一件礼物（计数不重复）");
+  assert.ok(maxLive >= 2, "重试成功（窗内场上最多同时 " + maxLive + " 件，累计生成 " + q.spawned + " 件）");
   assert.ok(fromQueue.every((g) => g.waveId === 1), "waveId 沿用入队时的那一波（圣诞老人首飞）：" + JSON.stringify(fromQueue.map((g) => g.waveId)));
   assert.ok(fromQueue.every((g) => Number.isInteger(g.seed) && g.seed >= 0), "seed 随意图保留");
   assert.equal(new Set(fromQueue.map((g) => g.qid)).size, fromQueue.length, "没有重复生成的意图");
@@ -808,10 +810,13 @@ test("V02 胶囊行下的雪面：窄缝里只长到控件下沿的间隙、不�
   const moved = zuSnowCreatePile(Object.assign({}, surface, { occluders: [CHIP(0, 52, 60), CHIP(68, 52, 60)] }), 24, 200);
   assert.equal(moved.growCap(64, 24), false, "间隙列不恢复旧雪丘上限");
   /* SnowFX 5.2 R3：檐面不再长雪丘——行外的自由列上限就是积雪厚度，高于厚度的旧雪丘上限（30）搬不回来（此前断言它能恢复到 30）。
-   * 行外的列不挨胶囊行的间隙容量，照旧是完整的 24。 */
-  assert.equal(moved.growCap(300, 30), false, "行外的列也抬不过积雪厚度");
-  const movedCap = moved.snapshot(), colAt = (sn, x) => sn.binEdges.findIndex(e => x >= e[0] && x < e[1]);
-  assert.equal(movedCap.capProfile[colAt(movedCap, 300)], 24, "行外的自由列上限停在积雪厚度");
+   * 行外的列不挨胶囊行的间隙容量，照旧不超过完整的 24。
+   * SnowFX 5.2 R4.1：行外的自由列容量＝厚度−起伏（建面时低于 24）；growCap 最多把它抬回厚度、绝不越过。 */
+  const movedCap0 = moved.snapshot(), colAt = (sn, x) => sn.binEdges.findIndex(e => x >= e[0] && x < e[1]);
+  assert.ok(movedCap0.capProfile[colAt(movedCap0, 300)] < 24 && movedCap0.capProfile[colAt(movedCap0, 300)] >= 24 - 9, "行外的自由列容量＝厚度−起伏（R4.1）：" + movedCap0.capProfile[colAt(movedCap0, 300)]);
+  moved.growCap(300, 30);
+  const movedCap = moved.snapshot();
+  assert.ok(movedCap.capProfile[colAt(movedCap, 300)] <= 24 + 1e-9, "行外的列也抬不过积雪厚度：" + movedCap.capProfile[colAt(movedCap, 300)]);
   assert.ok(movedCap.capProfile[colAt(movedCap, 64)] < 24, "间隙列仍是控件下沿的间隙容量：" + movedCap.capProfile[colAt(movedCap, 64)]);
 });
 
@@ -1065,10 +1070,17 @@ test("V02 伙伴跟着面走：胶囊出现在面序里时地面上的伙伴不�
   assert.equal(sim.setGeometry([withChip, capsule, ground], { width: 1000, height: 140 }, null), true);   /* 胶囊插在檐口与地面之间 */
   step(sim, 30);
   const after = sim.snapshot().buddies;
+  /* SnowFX 5.2 R4.1：檐面雪形有了起伏之后伙伴的随机序列消耗变了（seed 963）——这半秒里可能有地面伙伴自己从檐口端头的梯子爬上檐面，
+   * 那是它自己的行为、不是「被摆到胶囊顶上」。钉住的是：没有一个被挪到胶囊上；留在地面的仍贴着地面雪面；至少有一个留在地面。 */
+  let stayed = 0;
   for (const old of before.filter((b) => b.region === 1)) {
     const now = after.find((b) => b.id === old.id);
-    assert.ok(now && now.region === 2 && onSnowFace(sim, now, 140), `地面上的 ${old.kind} 还在地面（新下标 2）的雪面上，没有被摆到胶囊顶上：` + JSON.stringify(now));
+    assert.ok(now, `地面上的 ${old.kind} 还在：` + JSON.stringify(now));
+    assert.ok(now.region !== 1, `地面上的 ${old.kind} 没有被摆到胶囊顶上：` + JSON.stringify(now));
+    if (now.region === 2) { stayed++; assert.ok(onSnowFace(sim, now, 140), `地面上的 ${old.kind} 还在地面的雪面上：` + JSON.stringify(now)); }
+    else assert.ok(now.region === 0 && onSnowFace(sim, now, 100), `地面上的 ${old.kind} 若上了檐面，是站在檐面的雪面上（自己爬上去的）：` + JSON.stringify(now));
   }
+  assert.ok(stayed >= 1, "至少有一个地面伙伴留在地面上（上一条断言不是空过）");
   for (const old of before.filter((b) => b.region === 0)) {
     const now = after.find((b) => b.id === old.id);
     assert.ok(now && now.region === 0, `檐面上的 ${old.kind} 还在檐面：` + JSON.stringify(now));

@@ -132,12 +132,13 @@ function raxSnowTierRgbAt(light, tiers, depth) {
   for (i = 0; i < 3; i++) { var v = pal.top[i] + (pal.mid[i] - pal.top[i]) * s1; out[i] = v + (pal.bot[i] - v) * mixK; }
   return out;
 }
-/* 坡向明暗各深度带的目标色（与 raxSnowFormBands 等长的 css 串数组）：GLSL 是把光照系数乘在「该深度上的雪色」上——顶下 8–14px
+/* 坡向明暗各深度带的目标色（与 bands 等长的 css 串数组）：GLSL 是把光照系数乘在「该深度上的雪色」上——顶下 8–14px
  * 的基色已经在往中色走，背光坡在那里比顶部更暗；Canvas2D 的目标色也按各带中点深度上的基色 × light × tint ＋ add 来算，
- * 带 alpha＝formW 的带权重叠上去，等效于 GLSL 的 mix(1, 受光项, formW)。按主题＋坡度（0.05 一档）缓存，不逐帧拼串。 */
+ * 带 alpha＝formW 的带权重叠上去，等效于 GLSL 的 mix(1, 受光项, formW)。按主题＋坡度（0.05 一档）＋档表缓存，不逐帧拼串
+ * （R4.1 起同一坡度有 5 张档表，键里带档号；条目上限随之放到 512）。 */
 var RAX_SNOW_FORM_TARGETS = {};
 function raxSnowFormTargets(light, mat, slope, bands) {
-  var q = Math.round(slope * 20) / 20, key = (light ? "l" : "d") + "|" + q, hit = RAX_SNOW_FORM_TARGETS[key];
+  var q = Math.round(slope * 20) / 20, key = (light ? "l" : "d") + "|" + q + "|" + (bands.lv || 5), hit = RAX_SNOW_FORM_TARGETS[key];
   if (hit && hit.bands === bands && hit.mat === mat) return hit.rgb;   /* 缓存按 bands 与 mat 的对象身份失效：同一进程里换一张材质表（夹具先装 46、再装回退表）不会命中对方的目标色 */
   var tiers = raxSnowDepthTiers(mat), fl = raxSnowFormLight(mat, q), out = [], c, i;
   for (i = 0; i < bands.length; i += 3) {
@@ -146,7 +147,7 @@ function raxSnowFormTargets(light, mat, slope, bands) {
     out.push(css + ")");
   }
   var keys = Object.keys(RAX_SNOW_FORM_TARGETS);
-  if (keys.length >= 64) RAX_SNOW_FORM_TARGETS = {};
+  if (keys.length >= 512) RAX_SNOW_FORM_TARGETS = {};
   RAX_SNOW_FORM_TARGETS[key] = { bands: bands, mat: mat, rgb: out };
   return out;
 }
@@ -170,12 +171,204 @@ function raxSnowPaintFormBands(ctx, pts, r0, r1, targets, alphaPeak, bands, budg
         for (p = qs; p <= q1; p++) { var yTop = pts[p].base - pts[p].h + Math.min(d0 > 0 ? d0 - 1 : 0, pts[p].h); if (p === qs) ctx.moveTo(pts[p].x, yTop); else ctx.lineTo(pts[p].x, yTop); }
         for (p = q1; p >= qs; p--) ctx.lineTo(pts[p].x, pts[p].base - Math.max(0, pts[p].h - d1));
         ctx.closePath(); ctx.fill();
-        if (budget) { budget.left--; if (budget.left <= 0) return; }   /* 出笔预算（R4，按连续雪段计）：带是从深到浅画的，预算用尽时停下的是最后画的浅带（权重最强）与后面的连段——
-        只在极端锯齿雪面发生；真实丘形一段只有几个坡段，用不到预算。连段数上限（47／11 的 22）才是常规情形下起作用的那道闸。 */
+        if (budget) { budget.left--; if (budget.left <= 0) return; }   /* 出笔硬上限（按连续雪段计）兜底：预算怎么分由 raxSnowFormPlanSegment 事先规划好（各连段的出笔数是按同一条子段切法精确数出来的），
+        正常不会在这里被截断；万一估算与实际有出入，被截掉的只是排在后面的连段的深带，顶带永远最先保住（SnowFX 5.2 R4.1）。 */
       }
       q = q1 + 1;
     }
   }
+}
+/* ── SnowFX 5.2 R4.1（P2-01）· 坡向明暗的预算规划：47（正式路径）与 11（内联路径）共用这一份 ──
+ * 旧写法按从左到右的遍历顺序消耗预算（22 连段／110 出笔）：坡段一多，左边的坡段带齐 5 带、右边整片没有坡向明暗；预算将尽时
+ * raxSnowPaintFormBands 是从深带到浅带画的，被截掉的是最后画的浅带——权重最强的顶带。现在分三步：
+ *   收集（与连段遍历同一次扫描，扁平 TypedArray 工作区、零分配）：每个同向连段是一个候选，记列区间、符号、坡度峰值、
+ *     有效面积（宽×min(平均厚度, fade1)）、连段最高厚度，以及按出笔器同一条厚／薄子段切法数出的各深度带出笔数——成本的精确来源；
+ *   选档（A＋B＋C）：连续雪段等分 RAX_SNOW_FORM_PARTS 个空间分区，每个有候选的分区先给贡献最大的候选保底第 1 档（顶带，权重 1）；
+ *     余下预算按「边际贡献／边际出笔」贪心加档。档（B）＝顶带 → ＋6–16px → ＋16–26px → 细分 16–26 → 细分 6–16（第 5 档＝完整带表）；
+ *     合并带的权重＝原始 smoothstep 在合并段上的均值（能量守恒，总体明暗不变）。每个分区只留贡献最大的 RAX_SNOW_FORM_SLOTS 个候选
+ *     （C：更细碎的坡段不进规划，候选总数有界 P×S＝96，保底成本 ≤96＜110）。贡献＝有效面积×坡度^0.7×(1＋0.5×连段最高厚度／雪段最高厚度)：
+ *     大丘、明显的迎风／背风坡、卸雪坡面与雪峰附近优先，近水平与极短碎坡靠后——不按单一坡度排序，也没有哪个分区会整片失去层次；
+ *   出笔：仍从左到右（接缝盖法不变、帧间稳定），按各自的档出笔；110 的硬上限留在出笔器里兜底。
+ * 确定性：只依赖几何，并列按列序。预算不紧时所有候选都是第 5 档——与 R4 的画法逐笔相同。 */
+var RAX_SNOW_FORM_PARTS = 8, RAX_SNOW_FORM_SLOTS = 12, RAX_SNOW_FORM_MAX = RAX_SNOW_FORM_PARTS * RAX_SNOW_FORM_SLOTS;
+var RAX_SNOW_FORM_LEVELS = null;
+/* 档表：levels[1..5]＝各档的 [d0, d1, w, …]（第 5 档就是 raxSnowFormBands 的同一份数组）；starts[档]＝各带在完整带表里的起始下标（成本的索引）；
+ * value[档]＝这一档保留的明暗能量占比＋细分加成（贪心的边际价值）。按 (fade0, fade1) 缓存。 */
+function raxSnowFormLevelTable(mat) {
+  var f0 = raxSnowMatPick(mat, "form.fade0", 6), f1 = raxSnowMatPick(mat, "form.fade1", 26), c = RAX_SNOW_FORM_LEVELS;
+  if (c && c.f0 === f0 && c.f1 === f1) return c;
+  var full = raxSnowFormBands(mat), n = full.length / 3, half = Math.ceil((n - 1) / 2), groups = [null], starts = [null], levels = [null], value = [0], lv, g, k;
+  function span(a, b) { return a >= 1 && b <= n - 1 && b >= a ? [[a, b]] : []; }
+  groups[1] = [[0, 0]];
+  groups[2] = [[0, 0]].concat(span(1, half));
+  groups[3] = [[0, 0]].concat(span(1, half), span(half + 1, n - 1));
+  groups[4] = [[0, 0]].concat(span(1, half), span(half + 1, n - 2), span(n - 1, n - 1));
+  groups[5] = [];
+  for (k = 0; k < n; k++) groups[5].push([k, k]);
+  var eTotal = 0, eTop = full[2] * (full[1] - full[0]), d0 = [];
+  for (k = 0; k < n; k++) { eTotal += full[k * 3 + 2] * (full[k * 3 + 1] - full[k * 3]); d0.push(full[k * 3]); }
+  var eRest = Math.max(1e-9, eTotal - eTop);
+  /* 价值（贪心的边际价值）：顶带单独占 0.55——它贴着雪面、对比最显眼，且决定「这一坡有没有坡向明暗」；其余带按能量分剩下的 0.45；
+   * 每多一个带再加 0.02 的细分加成。这样单位贡献下「给一个还没有明暗的坡段补顶带」稳赢「给已有顶带的坡段加深处带」，
+   * 大丘（贡献大）照样先拿到全套深度带。按能量均分会让 6–16px 那一大带（占能量一半）压过新坡段的顶带，空间覆盖又回到偏置。 */
+  for (lv = 1; lv <= 5; lv++) {
+    var out = [], st = [], e = 0;
+    for (g = 0; g < groups[lv].length; g++) {
+      var ga = groups[lv][g][0], gb = groups[lv][g][1], gd1 = full[gb * 3 + 1], w = 0;
+      for (k = ga; k <= gb; k++) w += full[k * 3 + 2] * (full[k * 3 + 1] - full[k * 3]);
+      w /= gd1 - full[ga * 3];
+      out.push(full[ga * 3], gd1, w); st.push(ga); e += w * (gd1 - full[ga * 3]);
+    }
+    levels[lv] = out; starts[lv] = st;
+    value[lv] = 0.55 + 0.45 * Math.min(1, (e - eTop) / eRest) + 0.02 * (st.length - 1);
+  }
+  levels[5] = full;
+  for (lv = 1; lv <= 5; lv++) levels[lv].lv = lv;
+  c = RAX_SNOW_FORM_LEVELS = { f0: f0, f1: f1, n: n, d0: d0, levels: levels, starts: starts, value: value };
+  return c;
+}
+var RAX_SNOW_FORM_PLAN = {
+  pts: null, a: 0, b: 0, x0: 0, partW: 1, segH: 1, budget: 0, table: null, stored: 0, n: 0, painted: 0, planned: 0, t0: 0, ms: 0,
+  k0: new Int32Array(RAX_SNOW_FORM_MAX), k1: new Int32Array(RAX_SNOW_FORM_MAX), sign: new Int8Array(RAX_SNOW_FORM_MAX), slope: new Float64Array(RAX_SNOW_FORM_MAX),
+  imp: new Float64Array(RAX_SNOW_FORM_MAX), width: new Float64Array(RAX_SNOW_FORM_MAX), part: new Int16Array(RAX_SNOW_FORM_MAX), cost: new Int32Array(RAX_SNOW_FORM_MAX * 6),
+  level: new Int8Array(RAX_SNOW_FORM_MAX), slot: new Int32Array(RAX_SNOW_FORM_MAX), slotN: new Int32Array(RAX_SNOW_FORM_PARTS), seen: new Int32Array(RAX_SNOW_FORM_PARTS),
+  seenImp: new Float64Array(RAX_SNOW_FORM_PARTS), cnt: new Int32Array(16), order: new Int32Array(RAX_SNOW_FORM_MAX),
+  stat: { candidates: 0, invisible: 0, dropped: 0, droppedWidth: 0, impTotal: 0 }
+};
+/* 一个连续雪段的坡向明暗：收集 → 选档 → 出笔。slopeAt(k) 给第 k 列的坡度（47 用 ±slopePx 宽窗中心差分，11 用节点原始 slope）；
+ * maxH＝这段的最高厚度。出笔硬上限 RAX_SNOW_FORM_FILLS（按连续雪段计，复用一个计数对象）。 */
+var RAX_SNOW_FORM_FILLS = 110, RAX_SNOW_FORM_BUDGET = { left: 0 };
+function raxSnowFormPlanSegment(ctx, pts, a, b, slopeAt, alphaPeak, light, mat, maxH) {
+  var P = RAX_SNOW_FORM_PLAN, k, runK = a, runSign = 0, runSlope = 0, budget = RAX_SNOW_FORM_BUDGET;
+  P.stat.candidates = 0; P.stat.invisible = 0; P.stat.dropped = 0; P.stat.droppedWidth = 0; P.stat.impTotal = 0;
+  P.stored = 0; P.n = 0; P.painted = 0; P.planned = 0; P.ms = 0; budget.left = RAX_SNOW_FORM_FILLS;
+  if (!(alphaPeak > 0) || !(b > a)) return;
+  P.pts = pts; P.a = a; P.b = b; P.segH = maxH > 1e-6 ? maxH : 1e-6; P.budget = budget.left;
+  P.x0 = pts[a].x; P.partW = Math.max(1e-6, (pts[b].x - pts[a].x) / RAX_SNOW_FORM_PARTS);
+  P.table = raxSnowFormLevelTable(mat);
+  P.slotN.fill(0); P.seen.fill(0); P.seenImp.fill(0);
+  P.t0 = typeof performance === "object" && performance && typeof performance.now === "function" ? performance.now() : 0;
+  for (k = a; k < b; k++) {
+    var sl = Math.max(-1.2, Math.min(1.2, slopeAt(k)));
+    var lit = Math.abs(sl) > 1e-4 && pts[k].h > 1.5 && pts[k + 1].h > 0.02 ? (sl > 0 ? 1 : -1) : 0;   /* 平雪没有坡向：不画 */
+    if (lit !== runSign) { if (runSign) raxSnowFormPlanAdd(runK, k - 1 < runK ? runK : k - 1, runSign, runSlope); runSign = lit; runK = k; runSlope = Math.abs(sl); }
+    else runSlope = Math.max(runSlope, Math.abs(sl));
+  }
+  if (runSign) raxSnowFormPlanAdd(runK, b - 1 < runK ? runK : b - 1, runSign, runSlope);
+  raxSnowFormPlanEnd();
+  var i, r;
+  for (i = 0; i < P.n; i++) P.planned += P.cost[P.order[i] * 6 + P.level[P.order[i]]];
+  var before = budget.left;
+  for (i = 0; i < P.n && budget.left > 0; i++) {
+    r = P.order[i];
+    var bands = P.table.levels[P.level[r]], r0 = P.k0[r];
+    raxSnowPaintFormBands(ctx, pts, r0 > a ? r0 - 1 : r0, P.k1[r], raxSnowFormTargets(light, mat, P.sign[r] * (P.slope[r] < 1 ? P.slope[r] : 1), bands), alphaPeak, bands, budget);
+  }
+  P.painted = before - budget.left;
+  if (P.t0) P.ms = performance.now() - P.t0;
+}
+/* 候选入表：先按出笔器的切法数出各深度带的出笔数（厚／薄子段：首列 ≥7px 定类，薄段要 >1.5px 才有笔），整段一笔都出不了的（全是薄雪）不算候选。 */
+function raxSnowFormPlanAdd(k0, k1, sign, slopeMax) {
+  var P = RAX_SNOW_FORM_PLAN, pts = P.pts;
+  P.stat.candidates++;
+  if (!(k1 > k0) || !(slopeMax > 1e-4)) return;
+  var s = k0 > P.a ? k0 - 1 : k0, q = s, nb = P.table.n + 1, cnt = P.cnt, i, hMax;
+  for (i = 0; i < nb; i++) cnt[i] = 0;
+  while (q <= k1) {
+    var thick = pts[q].h >= 7, q1 = q;
+    hMax = pts[q].h;
+    while (q1 + 1 <= k1 && (pts[q1 + 1].h >= 7) === thick) { q1++; if (pts[q1].h > hMax) hMax = pts[q1].h; }
+    if (hMax > 1.5) for (i = 0; i < nb; i++) if (hMax > P.table.d0[i]) cnt[i]++;
+    q = q1 + 1;
+  }
+  if (!cnt[0]) { P.stat.invisible++; return; }
+  var hRun = 0, hSum = 0;
+  for (q = k0; q <= k1; q++) { hSum += pts[q].h; if (pts[q].h > hRun) hRun = pts[q].h; }
+  var width = pts[k1].x - pts[k0].x, sc = slopeMax < 1 ? slopeMax : 1, rel = hRun / P.segH;
+  var imp = width * Math.min(hSum / (k1 - k0 + 1), P.table.f1) * Math.pow(sc, 0.7) * (1 + 0.5 * (rel < 1 ? rel : 1));
+  var part = Math.floor(((pts[k0].x + pts[k1].x) * 0.5 - P.x0) / P.partW);
+  part = part < 0 ? 0 : part >= RAX_SNOW_FORM_PARTS ? RAX_SNOW_FORM_PARTS - 1 : part;
+  P.seen[part]++; P.seenImp[part] += imp; P.stat.impTotal += imp;
+  /* 分区内按贡献降序插位（并列按列序）；满了且新来的贡献最小就不进规划（细碎坡段的合并上限） */
+  var base = part * RAX_SNOW_FORM_SLOTS, m = P.slotN[part], pos = m;
+  for (i = 0; i < m; i++) {
+    var o = P.slot[base + i], oi = P.imp[o];
+    if (imp > oi * (1 + 1e-9) || (imp >= oi * (1 - 1e-9) && k0 < P.k0[o])) { pos = i; break; }
+  }
+  if (pos >= RAX_SNOW_FORM_SLOTS) { P.stat.dropped++; P.stat.droppedWidth += width; return; }
+  /* 分区已满时挤掉末位：新候选**复用被逐者的下标**（不新开）——否则极端锯齿雪面上 stored 会越过槽位总数，越界下标的写入被定型数组静默丢弃、
+   * 槽位却指向它（R4.1 对抗审查 P2）。复用后 stored ≤ 进过规划的候选数 ≤ 分区数×槽数。 */
+  var reuse = -1;
+  if (m < RAX_SNOW_FORM_SLOTS) P.slotN[part] = m + 1;
+  else { reuse = P.slot[base + RAX_SNOW_FORM_SLOTS - 1]; P.stat.dropped++; P.stat.droppedWidth += P.width[reuse]; }
+  for (i = m < RAX_SNOW_FORM_SLOTS ? m : RAX_SNOW_FORM_SLOTS - 1; i > pos; i--) P.slot[base + i] = P.slot[base + i - 1];
+  var idx = reuse >= 0 ? reuse : P.stored++;
+  P.cost[idx * 6] = 0;
+  P.slot[base + pos] = idx; P.k0[idx] = k0; P.k1[idx] = k1; P.sign[idx] = sign; P.slope[idx] = slopeMax; P.imp[idx] = imp; P.part[idx] = part; P.width[idx] = width;
+  for (i = 1; i <= 5; i++) {
+    var c = 0, st = P.table.starts[i];
+    for (var g = 0; g < st.length; g++) c += cnt[st[g]];
+    P.cost[idx * 6 + i] = c;
+  }
+}
+/* 选档：先清上一段留下的档位；每个有候选的分区按贡献顺序保底前 RAX_SNOW_FORM_MIN_PER_PART 个候选的顶带（保底阶段用掉的钱不超过
+ * 预算的一半），再按边际贡献／边际出笔贪心加档（没进规划的候选从第 1 档起算、零成本的升档先做），并列按列序；最后按列序排好出笔顺序。 */
+var RAX_SNOW_FORM_MIN_PER_PART = 3;
+function raxSnowFormPlanEnd() {
+  var P = RAX_SNOW_FORM_PLAN, V = P.table.value, S = RAX_SNOW_FORM_SLOTS, PARTS = RAX_SNOW_FORM_PARTS, p, i, r, L, left = P.budget;
+  for (i = 0; i < P.stored; i++) P.level[i] = 0;
+  for (p = 0; p < PARTS; p++) {
+    var added = 0;
+    for (i = 0; i < P.slotN[p] && added < RAX_SNOW_FORM_MIN_PER_PART && left > P.budget * 0.5; i++) {
+      r = P.slot[p * S + i];
+      if (P.cost[r * 6 + 1] <= left) { P.level[r] = 1; left -= P.cost[r * 6 + 1]; added++; }
+    }
+  }
+  for (;;) {
+    var any = false;
+    for (p = 0; p < PARTS; p++) for (i = 0; i < P.slotN[p]; i++) {
+      r = P.slot[p * S + i]; L = P.level[r];
+      if (L >= 1 && L < 5 && P.cost[r * 6 + L + 1] === P.cost[r * 6 + L]) { P.level[r] = L + 1; any = true; }
+    }
+    if (!any) break;
+  }
+  for (;;) {
+    var pick = -1, ratio = 0, dc = 0;
+    for (p = 0; p < PARTS; p++) for (i = 0; i < P.slotN[p]; i++) {
+      r = P.slot[p * S + i]; L = P.level[r];
+      if (L >= 5) continue;
+      var d = P.cost[r * 6 + L + 1] - P.cost[r * 6 + L];
+      if (d > left) continue;
+      var v = P.imp[r] * (V[L + 1] - V[L]) / d;
+      if (v > ratio * (1 + 1e-9) || (pick >= 0 && v >= ratio * (1 - 1e-9) && P.k0[r] < P.k0[pick])) { pick = r; ratio = v; dc = d; }
+    }
+    if (pick < 0) break;
+    P.level[pick]++; left -= dc;
+  }
+  var n = 0;
+  for (p = 0; p < PARTS; p++) for (i = 0; i < P.slotN[p]; i++) {
+    r = P.slot[p * S + i];
+    if (P.level[r] > 0) { var j = n++; while (j > 0 && P.k0[P.order[j - 1]] > P.k0[r]) { P.order[j] = P.order[j - 1]; j--; } P.order[j] = r; }
+  }
+  P.n = n;
+}
+/* 最近一个连续雪段的规划明细（测试与诊断读；每次调用新建小对象，生产路径不调）：
+ * candidates＝遍历到的同向连段数（含一笔都出不了的与被合并掉的）、kept＝进了规划的、invisible（全是 <1.5px 的薄雪）、dropped／droppedWidth（分区槽位满而未进规划）、
+ * impTotal／impKept（贡献总量／保留的贡献）、topLightRate（拿到顶带的候选的贡献占比）、planned／painted（规划出笔数／实际出笔数）、
+ * partitions（每个空间分区的候选数、进规划数、覆盖率＝保留贡献／候选贡献）、levels（各档连段数）、runs（进规划的连段：列区间、x 范围、分区、档、贡献）。 */
+function raxSnowFormPlanStats() {
+  var P = RAX_SNOW_FORM_PLAN, p, i, r, keptN = new Int32Array(RAX_SNOW_FORM_PARTS), keptImp = new Float64Array(RAX_SNOW_FORM_PARTS);
+  var out = { candidates: P.stat.candidates, kept: P.n, invisible: P.stat.invisible, dropped: P.stat.dropped,
+    droppedWidth: P.stat.droppedWidth, impTotal: P.stat.impTotal, impKept: 0, topLightRate: 0, planned: P.planned, painted: P.painted, ms: P.ms,
+    partitions: [], levels: [0, 0, 0, 0, 0, 0], runs: [], budget: P.budget };
+  for (i = 0; i < P.n; i++) {
+    r = P.order[i];
+    out.impKept += P.imp[r]; keptImp[P.part[r]] += P.imp[r]; keptN[P.part[r]]++; out.levels[P.level[r]]++;
+    out.runs.push({ k0: P.k0[r], k1: P.k1[r], x0: P.pts ? P.pts[P.k0[r]].x : 0, x1: P.pts ? P.pts[P.k1[r]].x : 0, part: P.part[r], sign: P.sign[r], level: P.level[r], imp: P.imp[r], slope: P.slope[r] });
+  }
+  for (p = 0; p < RAX_SNOW_FORM_PARTS; p++) out.partitions.push({ seen: P.seen[p], kept: keptN[p], coverage: P.seenImp[p] > 0 ? keptImp[p] / P.seenImp[p] : 1 });
+  out.topLightRate = out.impTotal > 0 ? out.impKept / out.impTotal : 1;
+  return out;
 }
 
 /* Mild low-pass filter [1,4,6,4,1]/16 truncated and normalized at segment edges,
@@ -492,21 +685,31 @@ function raxSnowMeasureContourError(pile, segments) {
  * 11 的 Canvas2D）喂各自的适配器——同一份几何、同一组颜色。坐标：u＝铲刃前方的距离、h＝离地高度（向上为正）。 */
 var RAX_SNOW_PLOW_WAVE_LOOK = { top: 0xfcfcfc, mid: 0xd8e3ef, contact: 0x6f86a5, edge: 0xc7d9f5,
   topCss: "rgb(252,252,252)", midCss: "rgb(216,227,239)", contactCss: "rgb(111,134,165)", edgeCss: "rgb(199,217,245)" };
-function raxSnowPlowWaveShape(wm, pour) {
-  var w = Math.max(0, Number.isFinite(wm) ? wm : 0), p = Math.max(0, Math.min(1, Number.isFinite(pour) ? pour : 0));
+function raxSnowPlowWaveShape(wm, pour, t) {
+  var w = Math.max(0, Number.isFinite(wm) ? wm : 0), p = Math.max(0, Math.min(1, Number.isFinite(pour) ? pour : 0)), tt = Number.isFinite(t) ? t : 0;
   var ww = 18 + w * 1.5, wh = (5 + w * 0.72) * (0.8 + 0.5 * Math.min(1, w / 24));   /* 宽高随负载（与 R2 之前同式） */
   var x0 = 37, reach = ww * (1 + 0.22 * p);
-  return { ww: ww, wh: wh, x0: x0, mass: w, pour: p,
-    cx: x0 + 0.30 * ww,                                   /* 波峰：靠铲斗一侧 */
-    tipX: x0 + reach, tipY: wh * (0.40 - 0.16 * p),       /* 唇部：卸雪时更远更低 */
+  /* SnowFX 5.2 R4.1 · 自然雪峰：R2 的卷浪是一段光滑的穹顶——波峰之后控制点几乎水平，重载时（93×53px）顶上是一段平台、贴铲斗一面
+   * 是直壁，读作「平顶整块」。现在轮廓是「铲斗 → 背肩鼓包 → 波峰 → 前鼓包 → 唇部（悬挑）→ 前坡脚」，并叠三个慢变频的起伏
+   * （互质频率、固定相位，只依赖 t）：波峰高度与位置、唇部伸缩、背肩鼓包各自摆动，幅度随负载从 1% 升到 8%（轻载时几乎不动）。
+   * 同一 t 形状唯一（确定）；相邻两帧连续（没有跳变）。t 缺省 0＝不带起伏的静态轮廓。 */
+  var heavy = Math.min(1, w / 30), amp = 0.01 + 0.07 * heavy;
+  var k1 = 0.6 * Math.sin(tt * 2.1) + 0.4 * Math.sin(tt * 3.7 + 1.3), k2 = Math.sin(tt * 2.9 + 0.7), k3 = Math.sin(tt * 1.7 + 2.1);
+  return { ww: ww, wh: wh, x0: x0, mass: w, pour: p, t: tt, amp: amp,
+    sx: x0 + (0.09 + k3 * amp * 0.5) * ww, sy: wh * (0.70 + k3 * amp),               /* 背肩：贴铲斗陡升之后的第一个鼓包（低于波峰，顶不成平台） */
+    cx: x0 + (0.32 + k1 * amp * 0.6) * ww, cy: wh * (1 + k1 * amp * 0.8),            /* 波峰：靠铲斗一侧，前后摆、高低起伏 */
+    lx: x0 + (0.60 + k2 * amp * 0.5) * ww, ly: wh * (0.74 + k2 * amp * 0.9) * (1 - 0.10 * p),   /* 前鼓包 */
+    tipX: x0 + reach * (1 + k2 * amp * 0.8), tipY: wh * (0.40 - 0.16 * p) * (1 + k2 * amp * 1.5), /* 唇部：卸雪时更远更低 */
     footX: x0 + reach + 0.04 * ww };
 }
-/* 画法：a＝适配器。固定 ≤11 次绘制调用（体 1 填 1 描、前坡阴影 1 填、铲斗接触 1 填、波峰亮边 1 描、层理 2 描、雪雾 ≤3 点）。 */
+/* 画法：a＝适配器。固定 ≤11 次绘制调用（体 1 填 1 描、前坡阴影 1 填、铲斗接触 1 填、波峰亮边 1 描、层理 2 描、雪雾 ≤3 点）。
+ * 体的路径签名 m q q q q q l z（铲斗→背肩→波峰→前鼓包→唇部→前坡脚→回铲斗）。 */
 function raxSnowPlowWaveDraw(a, s, fade) {
-  var f = Math.max(0, Math.min(1, Number.isFinite(fade) ? fade : 1)), x0 = s.x0, ww = s.ww, wh = s.wh, cx = s.cx, tx = s.tipX, ty = s.tipY, fx = s.footX;
-  function back() { a.begin(); a.mv(x0, 0); a.q(x0 + 0.03 * ww, 0.80 * wh, cx, wh); }          /* 铲斗 → 波峰 */
-  function crest() { a.q(cx + 0.26 * ww, wh * 1.04, tx, ty); }                                    /* 波峰 → 唇部（悬挑） */
-  function under() { a.q(tx - 0.10 * ww, ty * 0.35, fx, 0); }                                    /* 唇部 → 前坡脚（凹） */
+  var f = Math.max(0, Math.min(1, Number.isFinite(fade) ? fade : 1)), x0 = s.x0, ww = s.ww, wh = s.wh;
+  var cx = s.cx, cy = s.cy, sx = s.sx, sy = s.sy, lx = s.lx, ly = s.ly, tx = s.tipX, ty = s.tipY, fx = s.footX;
+  function back() { a.begin(); a.mv(x0, 0); a.q(x0 + 0.01 * ww, 0.45 * wh, sx, sy); a.q(sx + 0.06 * ww, sy + 0.20 * wh, cx, cy); }   /* 铲斗 → 背肩 → 波峰 */
+  function crest() { a.q(cx + 0.15 * ww, (cy + ly) * 0.5 - 0.10 * wh, lx, ly); a.q(lx + 0.12 * ww, ly - 0.02 * wh, tx, ty); }   /* 波峰 → 鞍部 → 前鼓包 → 唇部（悬挑）：两个峰、中间凹下去，不成平台 */
+  function under() { a.q(tx - 0.10 * ww, ty * 0.35, fx, 0); }                                                                        /* 唇部 → 前坡脚（凹） */
   /* 体 */
   back(); crest(); under(); a.l(x0, 0); a.close();
   a.fill("top", 0.97 * f);

@@ -5,38 +5,37 @@
  * Graphics 纯色带的（pileMode＝graphics-fallback），截图看着「像一张白幕」却不报任何错，Node 侧的文本守卫
  * （theme-snowfx-shape／41-render 的正则）全部绿。这里用生产自己的预编译函数 raxSnowValidateSnowGlsl
  * 在真实 WebGL2／WebGL1 里把两套 GLSL 真编译、真链接；回退路径从此不可能被当成成功交付。
- * 起的是独立临时 profile 的无头 Chrome，不碰用户正在运行的 Chrome／ZCode。 */
+ * 起的是独立临时 profile 的无头 Chrome，不碰用户正在运行的 Chrome／ZCode。
+ *
+ * SnowFX 5.2 R4.1（P1-01）：PASS／FAIL／SKIP 的判定不再写在这里——R4 那份「没有任何一个 ok === true 就 t.skip」会把
+ * 「两套着色器全都编译失败」也记成 SKIP。现在页面如实报上下文事实（out.contexts）与逐变体结果，判定走
+ * helpers/webgl-validation-result.cjs（只有上下文建不出来才是环境缺失；真跑过的编译／链接失败一律 FAIL）。 */
 const test = require('node:test');
-const assert = require('node:assert/strict');
 const pack = require('./helpers/theme-pack-load.cjs');
-/* SnowFX 5.2 R4（P2-02）：Chrome 探测与起法收归 tests/helpers/headless-chrome-eval.cjs——候选凭真跑一次 `--version` 入选，
- * 不再凭可执行位；主程序不在／卡死的候选落到下一个。这里只留本用例更短的求值时限。 */
-const { evalInChrome, skipReason } = require('./helpers/headless-chrome-eval.cjs');
+const { evalInChrome, skipReason, browserNote } = require('./helpers/headless-chrome-eval.cjs');
+const { assertWebGLValidationResults } = require('./helpers/webgl-validation-result.cjs');
+
+const VARIANTS = ['es300', 'es100'];
 
 test('雪堆 GLSL 真实编译：ES 300 与 ES 100 两套都在真实 WebGL 里编译并链接通过（否则生产会静默回退成纯色带）',
   { skip: skipReason }, async (t) => {
     const source = pack.fragmentSource('39-snow-display') + pack.fragmentSource('41-scene-pile-mesh');
     const expression = `(() => {
       ${source}
-      const out = { renderer: null, results: {} };
+      const out = { contexts: { webgl2: false, webgl: false }, results: {} };
       const c2 = document.createElement('canvas'); const gl2 = c2.getContext('webgl2');
-      if (!gl2) { out.results.es300 = { skipped: 'no webgl2 in this headless Chrome' }; }
-      else {
-        out.renderer = String(gl2.getParameter(gl2.RENDERER));
-        const ext = gl2.getExtension('WEBGL_debug_renderer_info');
-        if (ext) out.unmasked = String(gl2.getParameter(ext.UNMASKED_RENDERER_WEBGL));
-        out.results.es300 = raxSnowValidateSnowGlsl(gl2, true);
-      }
       const c1 = document.createElement('canvas'); const gl1 = c1.getContext('webgl');
-      if (!gl1) out.results.es100 = { skipped: 'no webgl1 in this headless Chrome' };
-      else out.results.es100 = raxSnowValidateSnowGlsl(gl1, false);
+      out.contexts.webgl2 = !!gl2; out.contexts.webgl = !!gl1;
+      const gl = gl2 || gl1;
+      if (gl) {
+        out.renderer = String(gl.getParameter(gl.RENDERER));
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        if (ext) out.unmasked = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL));
+      }
+      out.results.es300 = gl2 ? raxSnowValidateSnowGlsl(gl2, true) : { skipped: 'no webgl2 context in this headless Chrome' };
+      out.results.es100 = gl1 ? raxSnowValidateSnowGlsl(gl1, false) : { skipped: 'no webgl1 context in this headless Chrome' };
       return out;
     })()`;
     const out = await evalInChrome(expression, { timeoutMs: 30000 });
-    /* 页面里一套 WebGL 上下文都没有＝环境不可用：显式 SKIP（SnowFX 5.2 R4，此前是断言失败）。编译／链接失败照旧 FAIL。 */
-    if (!Object.values(out.results).some((r) => r && r.ok === true)) return t.skip('没有可用的 WebGL 上下文，两套 GLSL 都没验到：' + JSON.stringify(out.results));
-    for (const [name, result] of Object.entries(out.results)) {
-      if (result.skipped) { t.diagnostic(name + ' 这套没验到（' + result.skipped + '）'); continue; }
-      assert.equal(result.ok, true, name + ' 编译／链接必须通过（renderer=' + out.unmasked + '）：' + (result.error || ''));
-    }
+    return assertWebGLValidationResults(t, out, VARIANTS, { label: '雪堆 GLSL', renderer: out && out.unmasked, browser: browserNote });
   });

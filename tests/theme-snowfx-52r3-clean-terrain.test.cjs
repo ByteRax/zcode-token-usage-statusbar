@@ -199,16 +199,21 @@ test("输入卡片底下的长条积雪：容量随稳定的地形起伏只往�
 });
 
 /* ── 檐面雪丘上限（2026-12-27 用户：76.8 这个上限可以改） ── */
-test("檐面不长雪丘：卡片顶的自由列落满后容量停在积雪厚度，容量迁移也带不回旧几何的 1.6×；同一夹具下地面照旧长到 1.6×", () => {
-  const api = load(PILE, ["zuSnowCreatePile", "zuSnowCarryCaps", "ZU_SNOW_LEDGE_MOUND_GROW"]);
+test("檐面不长雪丘：卡片顶的自由列落满后容量停在积雪厚度以下（R4.1 起带起伏、最高处仍可到厚度），容量迁移也带不回旧几何的 1.6×；同一夹具下地面照旧长到 1.6×", () => {
+  const api = load(PILE, ["zuSnowCreatePile", "zuSnowCarryCaps", "ZU_SNOW_LEDGE_MOUND_GROW", "zuSnowLedgeAmp"]);
   const depth = 48, geometry = { id: "C", epoch: 1, x0: 0, x1: 1152, top: 0, baseY: 76, legal: true };
   /* 真机 2026-12-27：76px 高的卡片（圆角 32）、厚度 48；在卡片正中反复落雪——旧写法里 ≥94% 满的自由列把容量沿抬顶锥抬到 48×1.6 */
   const ledge = api.zuSnowCreatePile(Object.assign({ kind: "ledge", role: "composer", radii: { tl: 32, tr: 32, br: 32, bl: 32 } }, geometry), depth, 320, true);
   for (let i = 0; i < 400; i++) ledge.deposit(576, 60);
   const v = ledge.view(), mid = v.count >> 1;
-  assert.ok(v.heights[mid] >= depth * 0.999, "夹具成立：卡片正中的列已经落满（" + v.heights[mid].toFixed(2) + "px）");
+  assert.ok(v.heights[mid] >= v.cap[mid] * 0.999, "夹具成立：卡片正中的列已经落满到自己的容量（" + v.heights[mid].toFixed(2) + "px／容量 " + v.cap[mid].toFixed(2) + "）");
   let ledgeCapMax = 0; for (let i = 0; i < v.count; i++) ledgeCapMax = Math.max(ledgeCapMax, v.cap[i]);
   assert.ok(ledgeCapMax <= depth + 1e-9, "檐面容量不超过积雪厚度：" + ledgeCapMax.toFixed(2) + "px（此前 76.8）");
+  /* SnowFX 5.2 R4.1：自由列容量＝厚度−起伏（只往下走）——落满后不再是钉在厚度上的一整条平台；落雪也不会把满列抬回厚度 */
+  const amp = api.zuSnowLedgeAmp(depth);
+  assert.ok(Math.abs(amp - Math.min(depth * 0.5, Math.max(1, Math.min(9, depth * 0.18)))) < 1e-9 && amp > 8, "48px 厚的起伏幅度＝厚度的 18%（钳 1–9）：" + amp.toFixed(2));
+  let lo = Infinity; for (let i = 0; i < v.count; i++) { const x = (v.bins[i].left + v.bins[i].right) * 0.5; if (x >= 400 && x < 752) lo = Math.min(lo, v.cap[i]); }
+  assert.ok(lo >= depth - amp * 1.05 - 1e-9 && ledgeCapMax - lo >= amp * 0.6, "自由列的容量有起伏（极差 ≥ 幅度的 60%：" + (ledgeCapMax - lo).toFixed(2) + "px），最低处不低于厚度−幅度：" + lo.toFixed(2));
   assert.equal(ledge.snapshot().displayCap, 0, "檐面没有超过厚度的容量，显示封顶回落到缺省（0）");
   /* 对照：同一几何当作地面（真机地面的左右雪丘就是这条路径长的）——容量必须长过厚度，否则上面的断言什么也没证明 */
   const ground = api.zuSnowCreatePile(Object.assign({ kind: "floor", role: "ground" }, geometry, { baseY: 200 }), depth, 320, true);
@@ -221,27 +226,36 @@ test("檐面不长雪丘：卡片顶的自由列落满后容量停在积雪厚�
   const fresh = api.zuSnowCreatePile(Object.assign({ kind: "ledge", role: "composer" }, geometry), depth, 288, true), next = fresh.snapshot();
   const carried = api.zuSnowCarryCaps({ x0: 0, x1: 1152, maxDepth: depth, capProfile: oldCaps, binEdges: oldEdges, binWidth: 3 }, next, fresh, depth);
   const f = fresh.view();
-  assert.equal(carried, 0, "旧檐面雪丘一列也搬不进来");
-  assert.ok(f.cap.every((c) => c <= depth + 1e-9), "迁移后檐面容量仍 ≤ 厚度");
-  assert.equal(fresh.growCap(576, 76.8), false, "不走迁移入口的 growCap 也抬不过厚度");
-  assert.equal(fresh.growCap(576, 76.8, true), false, "迁移入口（unbounded）在檐面上同样被厚度封顶");
-  /* 文本契约：落雪抬顶与容量迁移两处都按面类型取倍率；倍率常量只有一处定义 */
+  assert.ok(f.cap.every((c) => c <= depth + 1e-9), "迁移后檐面容量仍 ≤ 厚度（旧几何的 1.6× 带不回来；R4.1 起 76.8 最多把列抬回厚度）：" + carried + " 列被抬");
+  /* R4.1：旧几何里不超过厚度的容量一列也不搬——换几何／热更新后檐面按新的起伏封顶，已有的雪不被削（只是满列暂时不再接新雪） */
+  const flatOld = new Float64Array(384).fill(depth), again = api.zuSnowCreatePile(Object.assign({ kind: "ledge", role: "composer" }, geometry), depth, 288, true);
+  const carriedFlat = api.zuSnowCarryCaps({ x0: 0, x1: 1152, maxDepth: depth, capProfile: flatOld, binEdges: oldEdges, binWidth: 3 }, again.snapshot(), again, depth);
+  assert.equal(carriedFlat, 0, "旧几何里 ≤ 厚度的容量一列也不搬");
+  const plain = api.zuSnowCreatePile(Object.assign({ kind: "ledge", role: "composer" }, geometry), depth, 288, true);
+  assert.deepEqual(Array.from(again.view().cap), Array.from(plain.snapshot().capProfile), "搬过（旧值 ≤ 厚度）与没搬过的檐面容量逐位相同（起伏不会被迁移抹平）");
+  fresh.growCap(576, 76.8);
+  assert.ok(f.cap[fresh.view().count >> 1] <= depth + 1e-9, "不走迁移入口的 growCap 也抬不过厚度");
+  fresh.growCap(576, 76.8, true);
+  assert.ok(f.cap.every((c) => c <= depth + 1e-9), "迁移入口（unbounded）在檐面上同样被厚度封顶");
+  /* 文本契约：deposit 的雪丘生长显式跳过檐面；容量迁移（growCap）按檐面倍率封顶；倍率常量只有一处定义 */
   const source = pack.fragmentSource("10-snow-physics.js");
-  assert.equal((source.match(/role === "composer" \? ZU_SNOW_LEDGE_MOUND_GROW : 1\.6/g) || []).length, 2, "deposit 与 growCap 两处都认檐面倍率");
+  assert.equal((source.match(/role === "composer" \? ZU_SNOW_LEDGE_MOUND_GROW : 1\.6/g) || []).length, 1, "growCap 认檐面倍率");
+  assert.match(source, /if \(role !== "capsule" && role !== "composer" && \(/, "deposit 的雪丘生长显式跳过檐面（R4.1：檐面容量有起伏后不能再靠数值相等来挡）");
   assert.equal((source.match(/var ZU_SNOW_LEDGE_MOUND_GROW = /g) || []).length, 1, "倍率常量唯一定义");
   assert.equal(api.ZU_SNOW_LEDGE_MOUND_GROW, 1, "檐面雪丘倍率＝1.0（按积雪厚度封顶）");
 });
 
 /* ── 檐面遮挡物边缘渐变（2026-12-27「全做」：消掉胶囊行两端的竖直雪壁） ── */
-test("檐面遮挡物边缘渐变：胶囊两端自由列的容量从该胶囊的间隙容量按 cosine 升到厚度，落雪抬顶与容量迁移都抬不回去；地面同款逐位不变", () => {
-  const api = load(PILE, ["zuSnowCreatePile", "zuSnowCarryCaps"]);
+test("檐面遮挡物边缘渐变：胶囊两端自由列的容量从该胶囊的间隙容量按 cosine 升到自由列容量（R4.1 起＝厚度−起伏），落雪抬顶与容量迁移都抬不回去；地面同款逐位不变", () => {
+  const api = load(PILE, ["zuSnowCreatePile", "zuSnowCarryCaps", "zuSnowLedgeSway", "zuSnowLedgeAmp"]);
   const depth = 24, chip = (x) => ({ role: "capsule", x, y: 52, width: 80, height: 32, radii: { tl: 16, tr: 16, br: 16, bl: 16 } });
   const surface = { id: "l", epoch: 1, kind: "ledge", role: "composer", x0: 0, x1: 400, top: 0, baseY: 100, legal: true, occluders: [chip(100), chip(188), chip(276)] };
   const pile = api.zuSnowCreatePile(surface, depth, 200, true), v = pile.view(), snap = pile.snapshot();
   const col = (x) => snap.binEdges.findIndex((e) => x >= e[0] && x < e[1]);
   const cx = (i) => (snap.binEdges[i][0] + snap.binEdges[i][1]) * 0.5;
   const gapCap = 100 - 84 - 2.5, taper = Math.min(56, Math.max(28, depth * 2.1));            /* 胶囊下沿 84、留 2.5 */
-  const expectAt = (d) => d >= taper ? depth : gapCap + (depth - gapCap) * (0.5 - 0.5 * Math.cos(Math.PI * d / taper));   /* d＝离胶囊边缘的距离 */
+  const freeCap = (x) => depth - api.zuSnowLedgeSway("l", 0, 400, x, depth);   /* R4.1：自由列容量＝厚度−起伏 */
+  const expectAt = (d, x) => d >= taper ? freeCap(x) : gapCap + (freeCap(x) - gapCap) * (0.5 - 0.5 * Math.cos(Math.PI * d / taper));   /* d＝离胶囊边缘的距离 */
   for (const x of [140, 184, 228, 272, 316]) assert.ok(Math.abs(v.cap[col(x)] - gapCap) < 1e-9, "胶囊底下与窄缝里仍是间隙容量：x=" + x + " " + v.cap[col(x)].toFixed(3));   /* 圆头下沿两端上翘处的容量本来就更高，只钉平底段与缝 */
   assert.ok(v.cap.every((c, i) => cx(i) < 100 || cx(i) > 356 || c <= depth + 1e-9), "胶囊底下任何一列不超过厚度");
   /* 第一枚胶囊左缘（x=100）：紧贴处＝间隙容量，往左按 cosine 升到厚度；胶囊行右端（356→400 不足一个渐变长度）：升起来但到不了厚度 */
@@ -251,12 +265,14 @@ test("檐面遮挡物边缘渐变：胶囊两端自由列的容量从该胶囊�
     const x = cx(i);
     if (x >= 100 && x <= 356) continue;
     const d = x < 100 ? 100 - x : x - 356;
-    assert.ok(Math.abs(v.cap[i] - expectAt(d)) < 1e-9, "渐变带 x=" + x.toFixed(1) + "：" + v.cap[i].toFixed(3) + "（公式 " + expectAt(d).toFixed(3) + "）");
+    assert.ok(Math.abs(v.cap[i] - expectAt(d, x)) < 1e-9, "渐变带 x=" + x.toFixed(1) + "：" + v.cap[i].toFixed(3) + "（公式 " + expectAt(d, x).toFixed(3) + "）");
     if (d < taper) tapered++;
   }
   assert.ok(tapered >= 30, "渐变带覆盖了 " + tapered + " 列");
-  for (let i = 1; i < snap.binEdges.length; i++) if (cx(i) < 100 && cx(i - 1) < 100) assert.ok(v.cap[i - 1] >= v.cap[i] - 1e-12, "行左端的渐变单调：第 " + i + " 列");
-  assert.equal(v.cap[col(20)], depth, "远离胶囊边缘的自由列仍是完整厚度");
+  /* 渐变分量（扣掉各列自己的起伏之后）朝胶囊单调上升 */
+  const comp = (i) => (v.cap[i] - gapCap) / (freeCap(cx(i)) - gapCap);
+  for (let i = 1; i < snap.binEdges.length; i++) if (cx(i) < 100 && cx(i - 1) < 100) assert.ok(comp(i) <= comp(i - 1) + 1e-9, "行左端的渐变分量朝胶囊单调收小：第 " + i + " 列");
+  assert.ok(Math.abs(v.cap[col(20)] - freeCap(cx(col(20)))) < 1e-9 && v.cap[col(20)] <= depth && v.cap[col(20)] >= depth - api.zuSnowLedgeAmp(depth) * 1.05 - 1e-9, "远离胶囊边缘的自由列＝厚度−起伏（按列中心取值）：" + v.cap[col(20)].toFixed(3));
   const last = v.count - 1;
   assert.ok(v.cap[last] > gapCap && v.cap[last] < depth - 0.1, "行右端不足一个渐变长度：升到 " + v.cap[last].toFixed(2) + "，到不了厚度");
   /* 在渐变带里猛下：落满后容量不被抬顶锥抬回厚度（渐变列同 gapCapped：不参与抬顶） */

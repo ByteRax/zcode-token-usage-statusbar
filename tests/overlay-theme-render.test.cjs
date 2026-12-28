@@ -255,13 +255,15 @@ test("sleigh draws 2 reindeer, or 4 reindeer plus Santa, inside the existing can
   assert.ok(arcCounts[1] > arcCounts[0], "Santa 场景部件更多");
 });
 
-test("meteor draws glow tail, bright core, head and fading dust on the clipped canvas without an extra loop", () => {
+test("meteor draws glow tail, bright core, head star flare and fading dust on the clipped canvas without an extra loop", () => {
   const simulation = { snapshot: () => ({ piles: [], flakes: [], balls: [], snowmen: [], meteors: [{ region: 0, x: 100, y: 50, age: 0.75 }] }), park() {} };
   const f = fixture({ simulation }); f.host.reduceMotion = true; f.host.surfaces = [{ rect: { x: 20, y: 30, width: 400, height: 200 } }];
   assert.equal(f.renderer.mount(f.host), true);
-  /* SnowTale：外层辉光尾 α0.72、内层核尾 α0.92；age 0.75 已进入 0.45s→1.05s 淡出，系数 0.5。 */
-  assert.equal(f.strokes.length, 2);
-  assert.ok(Math.abs(f.strokes[0][1] - 0.36) < 1e-9 && Math.abs(f.strokes[1][1] - 0.46) < 1e-9);
+  /* SnowTale：外层辉光尾 α0.72、内层核尾 α0.92、流星头四角星芒 α0.85（e1e688a1 起 GPU 与 Canvas2D 都画，此前本用例没跟上一直红）；
+   * age 0.75 已进入 0.45s→1.05s 淡出，系数 0.5。 */
+  assert.equal(f.strokes.length, 3);
+  assert.ok(Math.abs(f.strokes[0][1] - 0.36) < 1e-9 && Math.abs(f.strokes[1][1] - 0.46) < 1e-9 && Math.abs(f.strokes[2][1] - 0.425) < 1e-9);
+  assert.equal(f.strokes[2][0], "#fffadb", "星芒颜色与 GPU 的 0xfffadb 同值");
   assert.equal(f.arcs.filter(a => a[4] === 4.2).length, 1); // 流星头 r4.2
   assert.equal(f.arcs.filter(a => a[1] < 0.95 && a[4] < 2.8).length, 8); // 0.75s 时仍存活的尘埃：k=4…11
   assert.deepEqual(f.clips[0], [20, 30, 400, 200]);

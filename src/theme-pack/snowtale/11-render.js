@@ -127,27 +127,13 @@ function zuThemePaintSnow(ctx, snapshot, light, motion, counts) {
             band(pts, a, b, depthToHeight(tierArr[tier * 4] - 1), depthToHeight(tierArr[tier * 4 + 1]));
           }
           /* 坡向明暗（GLSL 坡向明暗在 Canvas2D 上的等价）：光从左上来，上坡（slope＝dh/dx>0，坡面朝左）受光提到纯白、
-             下坡背光压成冰蓝。连续同向的列并成一个连段（第三轮审查：旧写法逐列一次填充）。第二轮审查：此前符号写反（下坡提亮），与 GLSL 相反。
-             SnowFX 5.2 R4（P1-01）：坡向明暗只贴雪面、随距顶深度衰减——目标色取 39 的 raxSnowFormTargets（GLSL 同式、按各带深度的基色算），沿真实雪面按
-             46 的 form.fade0／fade1 分带（raxSnowPaintFormBands：顶下 6px 内全强、26px 处收没）。旧写法把多边形一路画到 pts[].base，
-             每个坡段在立面上是一根贯穿厚雪的竖向色柱（降级到 Canvas2D 后读作一排竖褶）。 */
-          var topOf = function (pt) { return pt.base - pt.h; };
-          var SHADE = inlineMat ? inlineMat.slopeShade : 1, formBands = raxSnowFormBands(inlineMat), runs = 0, shadeBudget = { left: 110 }, k;
-          var flushRun = function () {
-            var r0 = runK, r1 = k - 1 < runK ? runK : k - 1;
-            if (!(runSign && runs < 22 && shadeBudget.left > 0 && runSlope > 1e-4 && r1 > r0)) { runSign = 0; return; }   /* 连段数（22）与出笔预算（110＝22×5 带）封顶只防极端锯齿雪面，与 47 同口径 */
-            runs++;
-            raxSnowPaintFormBands(ctx, pts, r0 > a ? r0 - 1 : r0, r1, raxSnowFormTargets(light, inlineMat, runSign * (runSlope < 1 ? runSlope : 1), formBands), 0.985 * cov * SHADE, formBands, shadeBudget);   /* 后画的连段从上一连段的最后一列起笔，盖住竖向接缝 */
-            runSign = 0;
-          };
-          var runK = a, runSign = 0, runSlope = 0;
-          for (k = a; k < b; k++) {
-            var sl = Math.max(-1.2, Math.min(1.2, pts[k].slope || 0));
-            var lit = Math.abs(sl) > 1e-4 && pts[k].h > 1.5 && pts[k + 1].h > 0.02 ? (sl > 0 ? 1 : -1) : 0;   /* 平雪没有坡向：不画 */
-            if (lit !== runSign) { flushRun(); runSign = lit; runK = k; runSlope = Math.abs(sl); }
-            else runSlope = Math.max(runSlope, Math.abs(sl));
-          }
-          k = b; flushRun();
+             下坡背光压成冰蓝。连续同向的列并成一个连段。SnowFX 5.2 R4（P1-01）：坡向明暗只贴雪面、随距顶深度衰减——目标色取 39 的
+             raxSnowFormTargets（GLSL 同式、按各带深度的基色算），沿真实雪面按 46 的 form.fade0／fade1 分带（顶下 6px 内全强、26px 处收没）。
+             旧写法把多边形一路画到 pts[].base，每个坡段在立面上是一根贯穿厚雪的竖向色柱（降级到 Canvas2D 后读作一排竖褶）。
+             SnowFX 5.2 R4.1（P2-01）：预算规则与 47 共用 39 的 raxSnowFormPlanSegment（空间分区保底顶带、余量按贡献加档、出笔硬上限 110）；
+             这里只换坡度来源——节点的原始 slope（47 用 ±slopePx 宽窗中心差分）。 */
+          var SHADE = inlineMat ? inlineMat.slopeShade : 1;
+          raxSnowFormPlanSegment(ctx, pts, a, b, function (k) { return pts[k].slope || 0; }, 0.985 * cov * SHADE, light, inlineMat, maxH);
         }
         /* 薄层：半透明。SnowFX 5.2 R4：厚雪上这条带落在贴地 1.8–9px 之间，旧写法仍填顶部新雪色（接触带上方一条亮横线）；
            厚雪改填最深处那一档的颜色，与雪体连成一片（与 47 同口径）。 */
@@ -571,7 +557,8 @@ function zuThemePaintPlow(ctx, style, dir, waveMass, waveFade, wavePour) {
   /* Packed snow inside the concave C-scoop + compact curling wave (keeps mqqlz core path for handoff tests). */
   var wm = Number.isFinite(waveMass) ? waveMass : 0;
   if (wm > 0.6 && waveFadeK > 0.01) {
-    /* SnowFX 5.2 R2 复核：卷浪（39 的 raxSnowPlowWaveShape／raxSnowPlowWaveDraw）——与 GPU（42）同一份几何、同一组颜色。 */
+    /* SnowFX 5.2 R2 复核：卷浪（39 的 raxSnowPlowWaveShape／raxSnowPlowWaveDraw）——与 GPU（42）同一份几何、同一组颜色。
+     * SnowFX 5.2 R4.1：第三参是动画钟（秒）——轮廓随时间慢摆，与 GPU 同口径。 */
     var waveAdapter = {
       begin: function () { ctx.beginPath(); },
       mv: function (u, h) { ctx.moveTo(X(u), Y(h)); }, l: function (u, h) { ctx.lineTo(X(u), Y(h)); },
@@ -581,7 +568,7 @@ function zuThemePaintPlow(ctx, style, dir, waveMass, waveFade, wavePour) {
       stroke: function (k, alpha, width) { ctx.globalAlpha = alpha * baseA; ctx.strokeStyle = RAX_SNOW_PLOW_WAVE_LOOK[k + "Css"]; ctx.lineWidth = width; ctx.lineJoin = "round"; ctx.lineCap = "round"; ctx.stroke(); },
       dot: function (u, h, r, k, alpha) { ctx.globalAlpha = alpha * baseA; ctx.beginPath(); ctx.arc(X(u), Y(h), r, 0, Math.PI * 2); fill(RAX_SNOW_PLOW_WAVE_LOOK[k + "Css"]); }
     };
-    raxSnowPlowWaveDraw(waveAdapter, raxSnowPlowWaveShape(wm, wavePour), waveFadeK);
+    raxSnowPlowWaveDraw(waveAdapter, raxSnowPlowWaveShape(wm, wavePour, now / 1000), waveFadeK);
     ctx.globalAlpha = baseA;
   }
   ctx.restore();

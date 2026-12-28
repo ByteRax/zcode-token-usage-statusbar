@@ -294,9 +294,9 @@ test("严格模式（生产工厂同款）下 Canvas2D 带 patch 绘制不抛错
     renderer.dispose();
     return d;
   };
-  /* SnowFX 5.2 R2：楔形改成卷浪（39 的 raxSnowPlowWaveDraw）——体的路径是「铲斗→波峰→唇部→前坡脚→回铲斗」：
-     m q q q l z（后坡／唇部／前坡三段二次曲线），宽度仍随负载 >15px。按这个签名认出卷浪本体（阴影／层理是别的路径）。 */
-  const wedgeOps = (f) => f.path.map((o) => o[0]).join("") === "mqqqlz" && (Math.max(...f.path.map((o) => o[1] || 0)) - Math.min(...f.path.map((o) => o[1] || 0))) > 15;
+  /* SnowFX 5.2 R2：楔形改成卷浪（39 的 raxSnowPlowWaveDraw）；SnowFX 5.2 R4.1 轮廓改「铲斗→背肩→波峰→前鼓包→唇部→前坡脚→回铲斗」：
+     m q q q q q l z（五段二次曲线；签名串 mqqqqqlz），宽度仍随负载 >15px。按这个签名认出卷浪本体（阴影／层理是别的路径）。 */
+  const wedgeOps = (f) => f.path.map((o) => o[0]).join("") === "mqqqqqlz" && (Math.max(...f.path.map((o) => o[1] || 0)) - Math.min(...f.path.map((o) => o[1] || 0))) > 15;
   let d = renderOnce(true, 5);   /* 补丁激活的第一帧：带实体轮廓 */
   assert.deepEqual(faults, [], "带 patch 绘制没有故障（旧实现这里 render_failed）");
   assert.equal(d.frames, 1, "画了一帧");
