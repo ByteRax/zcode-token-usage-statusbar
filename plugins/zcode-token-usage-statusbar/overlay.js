@@ -1838,8 +1838,6 @@
   if (mobileMode) lastWorktrees = null;
   
 
-
-
   var lastCompactions = (typeof window !== "undefined" && window.__zusageCmpSticky) || null;
   if (mobileMode) lastCompactions = null;
   function renderAll(rebuildPanels) {
@@ -5171,7 +5169,7 @@ function zuCsSideOf(key, nativeAfter, order) {
         var f = null;
         try { f = document.activeElement; } catch (e2) { }
         if (f && dlg.contains && !dlg.contains(f)) return;   
-        e.preventDefault(); e.stopPropagation(); ok.click();
+        e.preventDefault(); e.stopPropagation(); (f === cancel ? cancel : ok).click();
       }
     }
     cancel.addEventListener("click", close);
@@ -68578,7 +68576,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v913";   // v912 old → v913 new（支持者名单滚动上限 3 行→6 行、行高 78→96px：金额展示让卡片月份行折两行后，2 行名单不再出现滚动条，超过 6 行才滚；状态条布局与交互不变）
+    var VERSION = "v914";   // v913 old → v914 new（独立压缩模型与思考强度：通用设置「自动压缩阈值」「独立压缩模型」分卡配置，手动、自动与超上下文压缩可用指定模型与思考强度，模型不可用或摘要生成失败回退会话模型；修复压缩分隔线统计在滚动长会话错位、桌面压缩成功后漏显统计；状态条布局与交互不变）
+    
     
     
     
@@ -69799,7 +69798,12 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
       ".zu-settings .zu-ep-field select{appearance:none;-webkit-appearance:none;padding-right:40px;background-image:linear-gradient(45deg,transparent 50%,var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999)) 50%),linear-gradient(135deg,var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999)) 50%,transparent 50%);background-size:5px 5px,5px 5px;background-position:calc(100% - 23px) 50%,calc(100% - 18px) 50%;background-repeat:no-repeat}" +
       ".zu-settings .zu-ep-box,.zu-settings .zu-ep-host-panel,.zu-settings .zu-ep-manual-panel{padding:14px;border:1px solid var(--zu-ui-c-border,var(--color-border,#666));border-radius:9px;background:var(--zu-ui-c-surface,var(--color-card,transparent))}" +
       ".zu-settings .zu-ep-row,.zu-settings .zu-ep-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.zu-settings .zu-ep-footer{position:sticky;bottom:-20px;z-index:2;border-top:1px solid var(--zu-ui-c-border,var(--color-border,#666));padding:12px clamp(16px,2vw,28px) 14px;margin:8px calc(clamp(16px,2vw,28px) * -1) -20px;background:var(--zu-ui-c-surface,var(--color-card,#13161e));box-shadow:0 -10px 14px -12px rgba(0,0,0,.45)}.zu-settings .zu-ep-footer .zu-ep-status{flex:1;min-width:120px;overflow-wrap:anywhere}" +
-      ".zu-settings .zu-ep button{font:inherit;font-size:calc(var(--ui-font-size,14px) - 1px);cursor:pointer;border-radius:7px;min-height:36px;padding:6px 12px;white-space:nowrap}.zu-settings .zu-ep-secondary{border:1px solid var(--zu-ui-c-border,var(--color-border,#666));background:transparent;color:inherit}.zu-settings .zu-ep-primary{border:1px solid var(--zu-ui-c-primary,var(--color-primary,var(--color-brand,#888)));background:var(--zu-ui-c-primary,var(--color-primary,var(--color-brand,#888)));color:var(--zu-ui-c-on-primary,var(--color-primary-foreground,#111))}" +
+      ".zu-settings .zu-ac-card,.zu-settings .zu-cm-wrap{margin:12px 0;container:zu-compact-settings / inline-size;overflow-wrap:anywhere}" +
+      ".zu-settings .zu-cm-head{padding:12px 14px 0}.zu-settings .zu-cm-wrap>.pnote{padding:2px 14px 8px;font-size:calc(var(--ui-font-size,14px) - 2px)}" +
+      ".zu-settings .zu-cm-wrap .zu-cm-fetch{margin-left:auto;max-width:100%;white-space:normal;overflow-wrap:anywhere}.zu-settings .zu-cm-fetch:disabled{opacity:.5;cursor:default}" +
+      ".zu-settings .zu-cm-wrap>label{align-items:center}.zu-settings .zu-cm-wrap>label>select{order:2;width:56%;max-width:420px}" +
+      "@container zu-compact-settings (max-width:460px){.zu-settings .zu-cm-wrap>label,.zu-settings .zu-ac-card>label:has(>.zu-ac-pair){flex-direction:column;align-items:stretch;gap:6px}.zu-settings .zu-cm-wrap>label>select,.zu-settings .zu-ac-card .zu-ac-pair{width:100%;max-width:none}.zu-settings .zu-ac-pair .zu-ac-value{flex:1}}" +
+      ".zu-settings .zu-ep button,.zu-settings .zu-cm-fetch{font:inherit;font-size:calc(var(--ui-font-size,14px) - 1px);cursor:pointer;border-radius:7px;min-height:36px;padding:6px 12px;white-space:nowrap}.zu-settings .zu-ep-secondary{border:1px solid var(--zu-ui-c-border,var(--color-border,#666));background:transparent;color:inherit}.zu-settings .zu-ep-primary{border:1px solid var(--zu-ui-c-primary,var(--color-primary,var(--color-brand,#888)));background:var(--zu-ui-c-primary,var(--color-primary,var(--color-brand,#888)));color:var(--zu-ui-c-on-primary,var(--color-primary-foreground,#111))}" +
       ".zu-settings .zu-ep button:hover:not(:disabled){filter:brightness(1.08)}.zu-settings .zu-ep button:disabled{opacity:.5;cursor:default}.zu-settings .zu-ep-host-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:8px;max-height:260px;overflow:auto}.zu-settings .zu-ep-host-grid button{text-align:left;min-width:0;border:1px solid var(--zu-ui-c-border,var(--color-border,#666));background:transparent;color:inherit;white-space:normal;overflow-wrap:anywhere;padding:10px 12px;display:grid;gap:4px}.zu-settings .zu-ep-host-grid button[aria-pressed=true]{border-color:var(--zu-ui-c-focus,var(--color-input-border-focused,var(--color-border,#888)));background:var(--color-secondary,var(--color-card,transparent))}" +
       ".zu-settings .zu-ep-model-row{position:relative;display:flex;align-items:stretch;gap:8px;min-width:0}.zu-settings .zu-ep-model-inputwrap{position:relative;flex:1;min-width:0}.zu-settings .zu-ep-model-inputwrap input{display:block;width:100%;min-width:0}.zu-settings .zu-ep-model-row button{flex:0 0 auto}.zu-settings .zu-ep-host-status:empty,.zu-settings .zu-ep-model-status:empty{display:none}.zu-settings .zu-ep-model-status{font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));overflow-wrap:anywhere}.zu-settings .zu-ep-test-status.zu-ep-test-err{color:var(--color-error,#e5534b)}.zu-settings .zu-ep-model-list{position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:3;display:flex;flex-direction:column;gap:2px;max-height:246px;overflow-y:auto;overscroll-behavior:contain;padding:4px;border:1px solid var(--zu-ui-c-border,var(--color-border,#666));border-radius:8px;background:var(--zu-ui-c-surface,var(--color-card,#1d1d1d));box-shadow:var(--zu-ui-sh-panel,0 10px 30px rgba(0,0,0,.35));scrollbar-width:thin}.zu-settings .zu-ep-model-list[hidden]{display:none}.zu-settings .zu-ep-model-list::-webkit-scrollbar{width:8px}.zu-settings .zu-ep-model-list::-webkit-scrollbar-thumb{background:var(--zu-ui-c-text-faint,var(--color-foreground-subtlest,#6b7484));border-radius:999px}.zu-settings .zu-ep-model-row .zu-ep-model-item{display:block;width:100%;min-height:0;flex:0 0 auto;margin:0;padding:6px 9px;border:0;border-radius:6px;background:none;color:var(--zu-ui-c-text,var(--color-foreground,#fff));font:inherit;font-size:var(--ui-font-size,14px);text-align:left;white-space:normal;overflow-wrap:anywhere;cursor:pointer;filter:none}.zu-settings .zu-ep-model-row .zu-ep-model-item[hidden]{display:none}.zu-settings .zu-ep-model-row .zu-ep-model-item:hover,.zu-settings .zu-ep-model-row .zu-ep-model-item.zu-ep-model-cur{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)))}" +
        
@@ -70248,7 +70252,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
       ".zu-settings .zu-err-pair{order:2;display:flex;align-items:center;gap:6px;min-width:0;flex:0 0 auto;margin-left:auto}" +
        
       ".zu-settings .zu-err-pair>input[type=checkbox]{align-self:flex-start}" +
-      ".zu-settings .zu-ac-mode,.zu-settings .zu-err-mins{box-sizing:border-box;flex:0 0 auto;padding:4px 26px 4px 10px;background:var(--zu-ui-c-input,var(--color-input,transparent)) url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239aa3b2' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E\") no-repeat right 10px center;border:1px solid var(--zu-ui-c-border,var(--color-border,#666));border-radius:6px;color:var(--zu-ui-c-text,var(--color-foreground,inherit));font:inherit;font-size:calc(var(--ui-font-size,14px) - 1px);cursor:pointer;appearance:none;-webkit-appearance:none}.zu-settings .zu-ac-mode:focus,.zu-settings .zu-err-mins:focus{outline:none;border-color:var(--zu-ui-c-primary,var(--color-primary,var(--color-brand,#888)))}" +
+      ".zu-settings .zu-ac-mode,.zu-settings .zu-err-mins,.zu-settings .zu-cm-model,.zu-settings .zu-cm-level{box-sizing:border-box;flex:0 0 auto;padding:4px 26px 4px 10px;background:var(--zu-ui-c-input,var(--color-input,transparent)) url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239aa3b2' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E\") no-repeat right 10px center;border:1px solid var(--zu-ui-c-border,var(--color-border,#666));border-radius:6px;color:var(--zu-ui-c-text,var(--color-foreground,inherit));font:inherit;font-size:calc(var(--ui-font-size,14px) - 1px);cursor:pointer;appearance:none;-webkit-appearance:none;min-width:0;max-width:min(56%,250px);overflow:hidden;text-overflow:ellipsis}.zu-settings .zu-ac-mode:focus,.zu-settings .zu-err-mins:focus,.zu-settings .zu-cm-model:focus-visible,.zu-settings .zu-cm-level:focus-visible{outline:none;border-color:var(--zu-ui-c-primary,var(--color-primary,var(--color-brand,#888)))}" +
+      ".zu-settings label[hidden]:has(> .zu-ac-pair){display:none}" +
       ".zu-settings .zu-ac-value{box-sizing:border-box;width:120px;min-width:0;padding:5px 7px}" +
       ".zu-settings .zu-ac-status{font-size:12px;line-height:1.5;opacity:.75;white-space:pre-wrap;word-break:break-word;padding:2px 14px 8px}" +
       ".zu-settings .zu-ac-status.zu-ac-warn{opacity:1;color:#d97706}" +
@@ -71844,11 +71849,18 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
       settingRow('<input type="checkbox" class="zu-tip-click">', L("点击激活悬浮窗口", "Click to open popups"), L("开启后状态条统计卡与子代理面板改为点击才打开（再点同一格、按 Escape、点击空白处或移出条面收起）；关闭时按下方「悬停显示延迟」悬停显示。键盘 Tab 聚焦两种模式下都即时打开。默认关闭。", "On: bar stat cards and the sub-agent panel open on click only (click the same cell again, press Escape, click blank space or move off the bar to close); off: they show on hover after the delay set below. Keyboard Tab focus opens immediately in both modes. Off by default.")) +
       settingRow('<select class="zu-tip-hover-ms" aria-label="' + L("悬停显示延迟", "Hover popup delay") + '"><option value="100">' + L("100 毫秒", "100 ms") + '</option><option value="500">' + L("500 毫秒（默认）", "500 ms (default)") + '</option><option value="1000">' + L("1000 毫秒", "1000 ms") + '</option><option value="1500">' + L("1500 毫秒", "1500 ms") + '</option><option value="2000">' + L("2000 毫秒", "2000 ms") + '</option></select>', L("悬停显示延迟", "Hover popup delay"), L("鼠标停在格子上满该时长才弹出悬停明细，快速划过不再误触发。默认 500 毫秒，可选 100/500/1000/1500/2000。条面统计格与子代理预览、工具行的 Git/额度/重置卡/增强记录/系统状态/速率 chip、消息流内的子代理速率、工作流卡与状态面板行提示同受此门槛；键盘 Tab 聚焦不受影响。", "The tooltip opens only after the pointer rests this long, so sweeping past no longer triggers it. Default 500 ms; options are 100/500/1000/1500/2000. Covers the bar stat cells and sub-agent preview, the toolbar Git/quota/reset/enhance/system/speed chips, and the in-flow sub-agent rate, workflow-card and status-panel-row hints; keyboard Tab focus is unaffected.")) +
       
-
       (zuFeatOn("autoCompactThreshold") ?
-      settingRow('<input type="checkbox" class="zu-ac-enable">', L("自动压缩上下文阈值注入", "Auto-compact context threshold injection"), L("给客户端引擎打补丁，把「到达阈值自动压缩上下文」的触发点改为可配置（引擎内置约在窗口 83% 处）。默认开启；补丁按引擎版本白名单注入，不支持的版本自动跳过并提示，关闭开关即还原引擎。开关对新会话生效；下方数值改完即生效（留空=跟随引擎默认）。只影响桌面客户端内置引擎，终端 CLI 不受影响。", "Patches the client engine so the auto-compact trigger point becomes configurable (the built-in engine fires around 83% of the window). On by default; patching is allow-listed per engine build, unsupported builds are skipped with a notice, and turning the switch off restores the engine. New sessions pick up the patch; the value below applies immediately (leave empty to follow the engine default). Only the desktop client's built-in engine is affected; the terminal CLI is not.")) +
-      settingRow('<span class="zu-ac-pair"><select class="zu-ac-mode" aria-label="' + L("阈值模式", "Threshold mode") + '"><option value="percent">' + L("百分比（%）", "Percent (%)") + '</option><option value="tokens">' + L("Token 数", "Tokens") + '</option></select><input type="text" class="zu-ac-value" inputmode="numeric" aria-label="' + L("压缩上下文阈值数值", "Context compaction threshold value") + '" placeholder="' + L("留空=跟随引擎默认", "Empty = engine default") + '"></span>', L("压缩上下文阈值", "Context compaction threshold"), L("百分比取 30-99（占总窗口）；Token 数取 ≥100k，支持 k/M 后缀（如 300k=300,000 token，窗口更小的模型不会提前压缩）；留空=跟随引擎默认。任何形式都会被钳到不早于有效窗口的 1%，避免连环压缩。切换模式按当前会话窗口自动换算（未知按 100 万）。", "Percent: 30-99 of the full window. Tokens: at least 100k, k/M suffix allowed (e.g. 300k = 300,000 tokens; models with smaller windows won't compact early). Empty = engine default. Any form is clamped to no earlier than 1% of the effective window to prevent compaction loops. Switching modes converts the value using the current session window (1,000,000 if unknown).")) +
-      '<div class="zu-ac-status" role="status"></div>' : "") +
+      '</div><div class="zu-settings-card zu-ac-card" role="group" aria-label="' + L("自动压缩上下文阈值注入", "Auto-compact context threshold injection") + '">' +
+      settingRow('<input type="checkbox" class="zu-ac-enable">', L("自动压缩上下文阈值注入", "Auto-compact context threshold injection"), L("自定义自动压缩的触发点，默认为上下文窗口的约 83%。开关对新会话生效，数值修改即时生效。仅支持桌面客户端内置引擎。", "Customize when automatic compaction starts (about 83% of the context window by default). The switch applies to new sessions; value changes take effect immediately. Desktop engine only.")) +
+      settingRow('<span class="zu-ac-pair"><select class="zu-ac-mode" aria-label="' + L("阈值模式", "Threshold mode") + '"><option value="percent">' + L("百分比（%）", "Percent (%)") + '</option><option value="tokens">' + L("Token 数", "Tokens") + '</option></select><input type="text" class="zu-ac-value" inputmode="numeric" aria-label="' + L("压缩上下文阈值数值", "Context compaction threshold value") + '" placeholder="' + L("留空=跟随引擎默认", "Empty = engine default") + '"></span>', L("压缩上下文阈值", "Context compaction threshold"), L("百分比填 30–99，Token 数至少 100k（支持 k/M）。留空跟随引擎默认值。", "Enter 30–99 for percent or at least 100k tokens (k/M supported). Leave blank for the engine default.")) +
+      '<div class="zu-ac-status" role="status"></div></div>' +
+      '<div class="zu-settings-card zu-cm-wrap" role="group" aria-label="' + L("独立压缩模型", "Separate compaction model") + '" hidden>' +
+        '<div class="zu-ep-row zu-cm-head"><strong>' + L("独立压缩模型", "Separate compaction model") + '</strong>' +
+        '<button type="button" class="zu-cm-fetch zu-ep-secondary" aria-live="polite">' + L("获取模型列表", "Fetch models") + '</button></div>' +
+        '<div class="pnote">' + L("手动、自动和超窗压缩都用所选模型生成摘要，不改变会话主模型。跨服务商需确认，不可用时回退到会话模型。首次安装补丁后，新会话生效。", "Use this model for manual, automatic and overflow summaries without changing the chat model. Switching providers requires confirmation. Falls back to the session model if unavailable. A newly installed patch applies to new sessions.") + '</div>' +
+        settingRow('<select class="zu-cm-model" aria-label="' + L("压缩模型", "Compaction model") + '"></select>', L("压缩模型", "Compaction model"), "") +
+        settingRow('<select class="zu-cm-level" aria-label="' + L("压缩思考强度", "Compaction reasoning effort") + '"></select>', L("压缩思考强度", "Compaction reasoning effort"), L("留在默认档位时，由所选模型决定思考强度。", "Uses the model’s default unless overridden.")) +
+      '</div><div class="zu-settings-card">' : "") +
        
       (state.lang === "en" ? "" : settingRow('<input type="checkbox" class="zu-cn-num">', "中文单位（万/亿）", "token 数量以万/亿显示，默认开启")) +
       settingRow('<input type="checkbox" class="zu-force-kmb">', L("强制 K/M/B 单位", "Force K/M/B units"), L("token 数量使用 K/M/B，默认关闭；不影响请求数和 Git 计数。", "Use K/M/B for token amounts; off by default. Request and Git counts are unaffected.")) +
@@ -72083,7 +72095,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
       '</div></section>' +
       '<section class="zu-settings-section" data-sec="stats"' + secOpen("stats") + '><div class="cap">' + L("回答统计", "Reply statistics") + '</div><div class="zu-settings-card">' +
       ((typeof supportsFeature !== "function" || supportsFeature("turnStatsLine")) ? settingRow('<input type="checkbox" class="zu-rate-line">', L("回答末尾追加统计行", "Append stats to each reply"), L("切换后立即重扫：关闭会撤下插件生成的统计行，开启会补回可用记录。下一次提问沿用该设置；历史正文和已缓存统计行不重算。", "Rescans immediately: off removes plugin-generated lines; on restores available records. Applies to the next prompt; historical text and cached statistics are not recalculated.")) : "") +
-      settingRow('<input type="checkbox" class="zu-cmp-ann">', L("压缩分隔线统计", "Compaction divider stats"), L("切换后立即生效：关闭会摘除时间线「上下文已压缩」分隔线上的统计标注，开启会按本地记录补回。下一次提问沿用该设置；历史分隔线与本地库不重算。", "Takes effect immediately: off removes the stats appended to the timeline's compaction dividers; on restores them from local records. Applies to the next prompt; historical dividers and the local database are not recalculated.")) +
+      settingRow('<input type="checkbox" class="zu-cmp-ann">', L("压缩分隔线统计", "Compaction divider stats"), L("在「上下文已压缩」下显示压缩前后水位和耗时。仅在能唯一匹配成功请求时显示模型和输出 Token。开关立即生效。", "Show context usage before and after compaction and elapsed time under each divider. Model and output tokens appear only when a single successful request can be matched. Takes effect immediately.")) +
       '</div></section>' +
       (zuFeatOn("planQuota") ? '<section class="zu-settings-section" data-sec="quota"' + secOpen("quota") + '><div class="cap">' + L("套餐额度", "Plan quota") + '</div><div class="zu-settings-card">' +
       settingRow('<input type="checkbox" class="zu-quota-enable">', L("显示套餐额度", "Show plan quota"), L("显示账号级套餐用量与重置时间。默认开启，关闭即停止查询。点击额度可立即刷新。", "Show account-level plan usage and reset times. On by default. Turning it off stops quota queries. Click the quota display to refresh.")) +
@@ -81768,6 +81780,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var acRow = input && input.closest ? input.closest("label") : null;
       if (acRow) acRow.hidden = !!(state.enginePatch && state.enginePatch.enabled === false) || state.enginePatch == null;
       acRefreshStatusLine();
+      try { syncCompactModelControls(); } catch (eCm) { if (typeof window !== "undefined" && window.__zusageDiag) window.__zusageDiag.cmPanelErr = String((eCm && eCm.stack) || eCm); }
     }
     
 
@@ -81779,7 +81792,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var ep = state.enginePatch;
       var text = "";
       if (!ep) text = L("主进程补丁模块未加载；完全重启 ZCode 后可用。", "Engine patch module not loaded; fully restart ZCode first.");
-      else if (!ep.enabled) text = L("开关关闭：引擎保持原生行为。", "Off: the engine keeps its built-in behavior.");
+      else if (!ep.enabled && ep.state === "off") text = L("阈值开关关闭：新会话使用引擎默认阈值。", "Threshold switch off: new sessions use the built-in threshold.");
       else {
         var m = {
           applied: L("已注入", "Injected"),
@@ -81872,6 +81885,185 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         rate_limited: L("限流中", "rate limited"), network_error: L("查询失败", "failed"),
         parse_error: L("响应异常", "bad response"), unsupported: L("不支持", "unsupported") };
       return m[sv.status] || sv.status || "";
+    }
+
+    var cmEditSerial = 0, cmBusy = false;
+    var cmCatalogSnapshot = [], cmFetchState = "idle", cmRenderedSupported = null, cmRenderedModel = null;
+    function cmPanelOpen() {
+      return !!(panel.classList && typeof panel.classList.contains === "function" && panel.classList.contains("open"));
+    }
+    function cmSupported() { return !!(state.enginePatch && state.enginePatch.summaryModelSupported); }
+
+    function cmRequest(payload, done) {
+      var settled = false, id = "", timer = setTimeout(finish, 20000);
+      timer.unref?.();
+      function finish(result) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        forgetPluginRequest(id);
+        if (!inactive()) done(result);
+      }
+      id = pluginRequest("autocompact-config", payload, finish);
+      if (!id) finish();
+    }
+    function fetchCompactModelCatalog() {
+      if (!cmSupported() || cmFetchState === "loading" || inactive() || !cmPanelOpen()) return;
+      cmFetchState = "loading";
+      syncCompactFetchButton();
+      cmRequest({ mode: "summary-list" }, function (res) {
+        if (res && res.ok && res.config && Array.isArray(res.config.models)) {
+          cmCatalogSnapshot = res.config.models.filter(function (m) { return m && m.providerId && m.modelId; });
+          cmFetchState = "loaded";
+        } else cmFetchState = "failed";
+        if (cmPanelOpen()) syncCompactModelControls(true);
+      });
+    }
+    function syncCompactFetchButton() {
+      var btn = panel.querySelector(".zu-cm-fetch");
+      if (!btn) return;
+      var count = cmCatalogSnapshot.length, label = L("获取模型列表", "Fetch models");
+      if (cmFetchState === "loading") label = L("获取中…", "Fetching…");
+      else if (cmFetchState === "failed") label = L("获取失败，重试", "Fetch failed. Retry");
+      else if (cmFetchState === "loaded") label = count
+        ? L("刷新模型列表（" + count + "）", "Refresh models (" + count + ")")
+        : L("未获取到模型，重新获取", "No models found. Retry");
+      btn.disabled = !cmSupported() || cmFetchState === "loading";
+      btn.setAttribute("aria-busy", String(cmFetchState === "loading"));
+      if (btn.textContent !== label) btn.textContent = label;
+    }
+    function cmSaved() {
+      var sm = state.enginePatch && state.enginePatch.summaryModel;
+      return sm && sm.providerId && sm.modelId ? sm : null;
+    }
+    function cmKey(m) { return m ? JSON.stringify([m.providerId, m.modelId]) : ""; }
+    function cmCatalog() { return cmSupported() ? cmCatalogSnapshot : []; }
+    function cmFind(key) {
+      var catalog = cmCatalog();
+      for (var i = 0; i < catalog.length; i++) if (cmKey(catalog[i]) === key) return catalog[i];
+      return null;
+    }
+    function cmFillSelect(sel, items, current, labelFor) {
+      sel.textContent = "";
+      for (var i = 0; i < items.length; i++) {
+        var opt = document.createElement("option");
+        opt.value = items[i].value;
+        opt.textContent = labelFor(items[i]);
+        sel.appendChild(opt);
+      }
+      sel.value = current;
+      if (sel.value !== current && items.length) sel.value = items[0].value;
+    }
+    function syncCompactModelControls(force) {
+      var wrap = panel.querySelector(".zu-cm-wrap");
+      if (!wrap) return;
+      var supported = cmSupported(), saved = cmSaved();
+      wrap.hidden = !supported && !saved;
+      if (wrap.hidden || !cmPanelOpen()) return;
+      syncCompactFetchButton();
+      var mSel = panel.querySelector(".zu-cm-model"), lSel = panel.querySelector(".zu-cm-level");
+      if (!mSel || !lSel || cmBusy) return;
+      if (!force && supported === cmRenderedSupported && (document.activeElement === mSel || document.activeElement === lSel)) return;
+      cmRenderedSupported = supported;
+      cmRenderedModel = saved;
+      var catalog = cmCatalog(), currentVal = cmKey(saved);
+      var savedInCatalog = saved && cmFind(currentVal);
+      var items = [{ value: "", key: "", model: null }];
+      for (var i = 0; i < catalog.length; i++) items.push({ value: cmKey(catalog[i]), key: cmKey(catalog[i]), model: catalog[i] });
+      if (saved && !savedInCatalog) items.splice(1, 0, { value: currentVal, key: currentVal, model: { providerId: saved.providerId, modelId: saved.modelId, providerName: saved.providerId, levels: [] } });
+      cmFillSelect(mSel, items, currentVal, function (it) {
+        if (!it.model) return L("跟随会话模型", "Follow session model");
+        return String(it.model.providerName || it.model.providerId) + " · " + it.model.modelId;
+      });
+      mSel.title = saved ? mSel.selectedOptions[0].textContent : "";
+      mSel.disabled = cmBusy;
+      syncCompactLevelOptions();
+    }
+    function syncCompactLevelOptions(forceDefault) {
+      var lSel = panel.querySelector(".zu-cm-level"), mSel = panel.querySelector(".zu-cm-model");
+      if (!lSel || !mSel) return;
+      var key = mSel.value || "", found = cmFind(key);
+      var saved = cmSaved();
+      var levels = found && Array.isArray(found.levels) ? found.levels : [];
+      var defLevel = found && found.defaultLevel ? found.defaultLevel : (levels.length ? levels[levels.length - 1] : "");
+      var curLevel = "";
+      if (!forceDefault && saved && key === cmKey(saved) && saved.reasoningLevel) curLevel = saved.reasoningLevel;
+      var items = [{ value: "", text: defLevel ? L("默认（" + defLevel + "）", "Default (" + defLevel + ")") : L("默认档位", "Default level") }];
+      for (var j = 0; j < levels.length; j++) items.push({ value: levels[j], text: levels[j] });
+      if (curLevel && levels.indexOf(curLevel) < 0) items.push({ value: curLevel, text: curLevel + (found ? L("（已移除）", " (removed)") : "") });
+      cmFillSelect(lSel, items, curLevel, function (it) { return it.text; });
+      lSel.disabled = cmBusy || !found || (!levels.length && !curLevel);
+    }
+    function cmMatchesSaved(model) {
+      var saved = cmSaved();
+      return cmKey(saved) === cmKey(model) && (saved && saved.reasoningLevel) === (model && model.reasoningLevel);
+    }
+    function sendCompactModelConfig(next, serial, prevSaved) {
+      if (cmBusy || !cmMatchesSaved(prevSaved)) { syncCompactModelControls(true); return; }
+      if (next && !cmSupported()) { showSettingsFeedback(true, false, L("当前引擎不支持独立压缩模型", "This engine does not support a separate compaction model")); syncCompactModelControls(true); return; }
+      cmBusy = true;
+      var mSel = panel.querySelector(".zu-cm-model"), lSel = panel.querySelector(".zu-cm-level");
+      if (mSel) mSel.disabled = true;
+      if (lSel) lSel.disabled = true;
+      showSettingsFeedback(false, true);
+      cmRequest({ mode: "summary-model", value: { expected: prevSaved, next: next } }, function (result) {
+        if (serial !== cmEditSerial) return;
+        cmBusy = false;
+        var ep = state.enginePatch, ok = !!(result && result.ok && result.config);
+
+        if (ok && ep && cmMatchesSaved(prevSaved)) {
+          ep.config = result.config;
+          ep.summaryModel = result.config.summaryModel || null;
+        }
+        var err = !ok && result ? String(result.error || "") : "";
+
+        showSettingsFeedback(!ok, false,
+          err === "summary reasoning level not supported" ? L("该档位已下线，请另选档位", "This level is no longer offered; pick another")
+            : /^(refresh model catalog|summary model not in host catalog)$/.test(err) ? L("请刷新模型列表后重试", "Refresh the model list and retry") : "");
+        syncCompactModelControls(true);
+      });
+    }
+    function onCompactModelChanged() {
+      if (cmBusy || !cmMatchesSaved(cmRenderedModel)) { syncCompactModelControls(true); return; }
+      var mSel = panel.querySelector(".zu-cm-model");
+      if (!mSel) return;
+      var key = mSel.value || "", found = cmFind(key);
+      var prev = cmSaved();
+      var issuedAt = ++cmEditSerial;
+      syncCompactModelControls(  true);
+      if (!key && prev) { sendCompactModelConfig(null, issuedAt, prev); return; }
+      if (!found) return;
+      var sm = { providerId: found.providerId, modelId: found.modelId };
+      var crossProvider = !prev || prev.providerId !== found.providerId;
+      function commit() {
+        if (issuedAt !== cmEditSerial) { syncCompactModelControls(true); return; }
+        sendCompactModelConfig(sm, issuedAt, prev);
+      }
+      if (crossProvider) {
+        if (typeof zuConfirm !== "function") return;
+        var provLabel = String(found.providerName || found.providerId);
+        zuConfirm(
+          L("使用独立模型压缩上下文？", "Use a separate model for compaction?"),
+          L("手动、自动和超窗压缩的摘要都将改由「" + provLabel + " · " + found.modelId + "」生成（含会话历史与代码内容），会话主模型不变；该设置对所有桌面会话生效。所选模型不可用时会自动回退会话模型。仅对新加载补丁引擎的会话生效。",
+            "Summaries for manual, auto and overflow compaction will be generated by \"" + provLabel + " · " + found.modelId + "\" (including chat history and code). Your chat model stays unchanged, and this applies to all desktop sessions. Falls back to the session model on failure. Applies to sessions running the patched engine."),
+          L("确认使用", "Use this model"),
+          commit
+        );
+      } else commit();
+    }
+    function onCompactLevelChanged() {
+      if (cmBusy) { syncCompactLevelOptions(); return; }
+      var mSel = panel.querySelector(".zu-cm-model"), lSel = panel.querySelector(".zu-cm-level");
+      if (!mSel || !lSel || !mSel.value) return;
+
+      var found = cmFind(mSel.value);
+      if (!found || lSel.disabled || !cmMatchesSaved(cmRenderedModel) || !cmRenderedModel ||
+          found.providerId !== cmRenderedModel.providerId || found.modelId !== cmRenderedModel.modelId) { syncCompactModelControls(true); return; }
+      var sm = { providerId: found.providerId, modelId: found.modelId };
+      var lv = String(lSel.value || "").trim();
+      if (lv) sm.reasoningLevel = lv;
+      var serial = ++cmEditSerial;
+      sendCompactModelConfig(sm, serial, cmSaved());
     }
     function showSettingsFeedback(error, pending, detail) {
       var node = panel.querySelector(".zu-settings-feedback-status");
@@ -84973,6 +85165,10 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           (e.target.closest("[data-update]") || e.target.closest('.zu-settings-section[data-sec="update"]'))) return;
       if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("planQuota") && e.target.closest &&
           e.target.closest(".zu-src-preset,.zu-src-refresh,.zu-src-signin,.zu-src-keyurl,.zu-qd-grant")) return;
+      if (e.target.closest && e.target.closest(".zu-cm-fetch")) {
+        fetchCompactModelCatalog();
+        return;
+      }
        
       var pinBtn = e.target.closest && e.target.closest("[data-zu-pin-move]");
       if (pinBtn && !pinBtn.disabled) {
@@ -85690,6 +85886,8 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
            t2.classList.contains("zu-rst-cdh") || t2.classList.contains("zu-layout-quota"))) return;
       if (t2.classList && t2.classList.contains("zu-ep-test-draft")) return;
        
+      if (t2.classList && t2.classList.contains("zu-cm-model")) { onCompactModelChanged(); return; }
+      if (t2.classList && t2.classList.contains("zu-cm-level")) { onCompactLevelChanged(); return; }
       if (t2.classList && t2.classList.contains("zu-ec-toggle")) { ecToggleChanged(t2); return; }
       if (t2.classList && (t2.classList.contains("zu-ec-turns") || t2.classList.contains("zu-ec-chars") || t2.classList.contains("zu-ec-fallback"))) { ecValueChanged(); return; }
       if (t2.closest && t2.closest(".zu-ep")) {
@@ -91577,8 +91775,6 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
 
 
 
-
-
     function cmpNum(n) {
       return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
     }
@@ -91612,7 +91808,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       }
       return d.getFullYear() + " 年 " + (d.getMonth() + 1) + " 月 " + d.getDate() + " 日 " + hm;
     }
-    function compSuffixHtml(r, idx, list) {
+    function compSuffixHtml(r) {
       
 
 
@@ -91621,15 +91817,12 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var meta = [];
       var date = cmpDate(r.ts);
       if (date) meta.push(date);
-      if (list && idx >= 0) {
-        meta.push(L("第 " + (idx + 1) + " 次", "#" + (idx + 1)));
-        var prev = idx > 0 && list[idx - 1];
-        if (prev && prev.ts && r.ts > prev.ts) {
-          meta.push(L("距上次 " + cmpDur(r.ts - prev.ts), cmpDur(r.ts - prev.ts) + " since last"));
-        }
+      if (Number.isSafeInteger(r.no) && r.no > 0) meta.push(L("第 " + r.no + " 次", "#" + r.no));
+      if (r.prev > 0 && r.ts > r.prev) {
+        meta.push(L("距上次 " + cmpDur(r.ts - r.prev), cmpDur(r.ts - r.prev) + " since last"));
       }
       if (meta.length) lines.push(meta.join(" · "));
-      if (r.b > 0 && r.a > 0) {
+      if (r.b > 0 && Number.isSafeInteger(r.a) && r.a >= 0) {
         var drop = Math.max(0, r.b - r.a);
         var pct = (drop / r.b * 100).toFixed(2);
         var win = parseInt(state.ctxOv, 10) || nativeCtxVal || (state.data && state.data.context_window) || 0;
@@ -91644,47 +91837,103 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         lines.push(L(chg + " · 减少：" + cmpNum(drop) + " Token（" + pct + "%）",
           chgEn + " · Reduced: " + cmpNum(drop) + " tokens (" + pct + "%)"));
       }
-      
-
       var op = [];
-      if (r.out > 0) op.push(L("压缩消耗 " + cmpNum(r.out) + " Token", "Compaction cost " + cmpNum(r.out) + " tokens"));   
+      if (Number.isSafeInteger(r.out) && r.out >= 0) op.push(L("压缩输出 " + cmpNum(r.out) + " Token", "Compaction output " + cmpNum(r.out) + " tokens"));
       if (r.dur > 0) op.push(L("耗时 " + cmpDur(r.dur), "Took " + cmpDur(r.dur)));
       if (r.alt) op.push(L("由 " + gitEsc(r.alt) + " 执行", "by " + gitEsc(r.alt)));   
       if (op.length) lines.push(op.join(" · "));
       return lines.join("<br>");
     }
-    function syncCompactionRows() {
-      if (inactive()) return;
-      if (typeof mobileMode !== "undefined" && mobileMode) return;
-      try {
-        var recs = null;
-        var sid = pickedSid || instSid || "";
-        if (lastCompactions && typeof lastCompactions === "object") recs = lastCompactions[sid];
-        var rows = document.querySelectorAll('[data-row-kind="timelineMarker"][data-marker-type="compact"][data-status="success"]');
-        
-
-        var pane = null;
-        var anchor = wantedEl && wantedEl.isConnected ? wantedEl : composer;
-        for (var anc = anchor; anc && anc !== document.body; anc = anc.parentElement) {
-          var tid = anc.getAttribute && anc.getAttribute("data-testid");
-          if (tid && tid.indexOf("v4-session-pane-") === 0) { pane = anc; break; }
+    function cmpCommitted(f) {
+      var path = [], budget = 2048;
+      while (f && f.return) {
+        if (--budget <= 0) return null;
+        path.push(f);
+        f = f.return;
+      }
+      var node = f && !f.return && f.stateNode && f.stateNode.current;
+      while (node && path.length) {
+        var next = path.pop(), child = node.child;
+        while (child && child !== next && child !== next.alternate) {
+          if (--budget <= 0) return null;
+          child = child.sibling;
         }
-        var k = 0;   
+        node = child;
+      }
+      return node;
+    }
+    function cmpFiberRow(el) {
+      try {
+        var key = Object.keys(el).find(function (k) { return /^__react(Fiber|InternalInstance)\$/.test(k); });
+        var f = key && el[key];
+        for (var i = 0; f && i < 16; i++, f = f.return) {
+          var r = f.memoizedProps && f.memoizedProps.row;
+          if (!r) continue;
+          var alt = f.alternate, other = alt && alt.memoizedProps && alt.memoizedProps.row;
+          if (!alt || r === other) return r;
+          var current = cmpCommitted(f);
+          return current === f ? r : current === alt ? other : null;
+        }
+      } catch (_) { }
+      return null;
+    }
+    function cmpRowLookup(pane) {
+      var sid = instSid || pickedSid, recs = lastCompactions && lastCompactions[sid];
+      if (!sid || (pickedSid && pickedSid !== sid) || !Array.isArray(recs) || !recs.length) return null;
+      var scope = readPaneScope(pane, sid, pid);
+      if (!scope || scope.sid !== sid || scope.identity !== "" || scope.remoteSessionId !== "") return null;
+      var byOp = new Map(), byRef = new Map();
+      recs.forEach(function (r) {
+        if (!r || typeof r.op !== "string" || !r.op.trim() || typeof r.ref !== "string" || !r.ref.trim()) return;
+        byOp.set(r.op, byOp.has(r.op) ? null : r);
+        byRef.set(r.ref, byRef.has(r.ref) ? null : r);
+      });
+      return function (el) {
+        var id = el.getAttribute("data-row-id");
+        if (!id || el.getAttribute("data-status") !== "success") return null;
+        var row = cmpFiberRow(el);
+        if (!row || row.kind !== "timelineMarker" || !Number.isSafeInteger(row.rowId) || String(row.rowId) !== id) return null;
+        var marker = row.marker, rec = byOp.get(row.entityId);
+        return marker && marker.type === "compact" && marker.status === "success" && rec &&
+          byRef.get(marker.summaryRef) === rec ? rec : null;
+      };
+    }
+    var cmpSpans;
+    function cmpRemove(span) {
+      cmpSpans.delete(span);
+      if (!span.parentNode) return;
+      span.parentNode.style.flexWrap = "";
+      span.parentNode.removeChild(span);
+    }
+    function syncCompactionRows(clear) {
+      if (!clear && (inactive() || (typeof mobileMode !== "undefined" && mobileMode))) return;
+      try {
+        var pane = !clear && subRowPaneRoot();
+        if (!cmpSpans) cmpSpans = new Set();
+        cmpSpans.forEach(function (span) {
+          if (span.__zuCmpOwner !== cmpSpans) cmpSpans.delete(span);
+          else if (!pane || !pane.contains(span)) cmpRemove(span);
+        });
+        if (!pane) return;
+        var rows = pane.querySelectorAll('[data-row-kind="timelineMarker"][data-marker-type="compact"]');
+        if (!rows.length) return;
+        var lookup = state.cmpAnn && cmpRowLookup(pane);
         for (var i = 0; i < rows.length; i++) {
-          if (pane && !pane.contains(rows[i])) continue;
-           
-          var row = rows[i], rec = (state.cmpAnn ? recs : null) && recs[k++];
+          var row = rows[i];
+          if (row.closest && row.closest("[data-session-id]") !== pane) continue;
+          var rec = lookup && lookup(row);
           var old = row.querySelector("span[data-zusage-cmp]");
           if (!rec || !rec.ts) {
-            if (old && old.parentNode) {
-              old.parentNode.style.flexWrap = "";   
-              old.parentNode.removeChild(old);
-            }
+            if (old) cmpRemove(old);
             continue;
           }
-          var html = compSuffixHtml(rec, k - 1, recs);
-          if (old && old.__zuSig === html) continue;
-          if (old && old.parentNode) old.parentNode.removeChild(old);
+          var html = compSuffixHtml(rec);
+          if (old && old.__zuSig === html) {
+            old.__zuCmpOwner = cmpSpans;
+            cmpSpans.add(old);
+            continue;
+          }
+          if (old) cmpRemove(old);
            
           var pill = null;
           for (var c = 0; c < row.children.length; c++) {
@@ -91698,6 +91947,8 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           span.style.cssText = "flex:0 0 100%;font-size:12px;opacity:.78;text-align:center;line-height:1.5;white-space:nowrap;";
           pill.style.flexWrap = "wrap";   
           pill.appendChild(span);
+          span.__zuCmpOwner = cmpSpans;
+          cmpSpans.add(span);
         }
       } catch (e) { FATAL.cmpErr = String((e && e.stack) || e); }
     }
@@ -95398,6 +95649,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       }
       if (typeof epTestStop === "function") epTestStop();
       if (typeof __perfDiag !== "undefined" && __perfDiag && __perfDiag.cancelIfOwner) { try { __perfDiag.cancelIfOwner(typeof __perfDiagOwner !== "undefined" ? __perfDiagOwner : undefined); } catch (e) { } }    
+      syncCompactionRows(true);
       instanceDisposed = true;
        
       if (typeof zuSuggestDetachPane === "function") { try { zuSuggestDetachPane(typeof api !== "undefined" ? api : null); } catch (eSug) { } }

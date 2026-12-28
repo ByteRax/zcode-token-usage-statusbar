@@ -1408,16 +1408,18 @@ function initPluginUpdater() {
 }
 initPluginUpdater();
 
-/* ---------- v179 自动压缩阈值引擎补丁：默认关。开启后启动时按 ENGINE_TARGETS 的
+/* ---------- v179 自动压缩阈值引擎补丁：默认开。开启后启动时按 ENGINE_TARGETS 的
  * SHA256 白名单给 <resources>/glm/zcode.cjs 打阈值改道补丁（fail-open/fail-closed
  * 语义详见 engine-patch.cjs 头注）。补丁冷生效（引擎子进程下次 spawn 起用，已运行
  * 会话保持旧阈值）；阈值数值走 autocompact.json 热生效（引擎每轮决策读该文件）。
- * 关闭开关=还原引擎字节。加载失败只少该功能，不拖垮主链。 */
+ * 关闭开关只还原阈值；指定压缩模型时保留摘要补丁。加载失败只少该功能，不拖垮主链。 */
 function initEnginePatcher() {
   try {
     const { createEnginePatcher } = require("./engine-patch.cjs");
     enginePatcher = createEnginePatcher({
       runtime: HERE,
+      // --dev 的 HERE 是源码目录，引擎钩子始终读取用户目录中的同一份配置。
+      configDir: path.join(require("os").homedir(), ".zcode", "zcode-token-usage-statusbar"),
       resourcesPath: process.resourcesPath,
       appVersion: app.getVersion(),   // issue #191：引擎 sha 漂移时按桌面 build 判"引擎被单独热更"
       isEnabled: () => readCfgCached().auto_compact_patch !== false,   // v188：缺省开（验收反馈），显式 false 关闭
@@ -4151,7 +4153,7 @@ async function setMobileRelayEnabled(enabled, wc, requestId) {
   }
 }
 /* v179 自动压缩阈值开关（⚙ 面板）：写 config.json 的 auto_compact_patch（v188 起缺省开，显式 false 关闭），
- * 并即时打补丁/还原引擎——引擎子进程下次 spawn 起用，无需改 asar。 */
+ * 并即时应用或还原阈值补丁——引擎子进程下次 spawn 起用，无需改 asar。 */
 async function setAutoCompactPatch(enabled, wc, requestId) {
   try {
     const { updateConfig } = require("./plugin-updater.cjs");
@@ -4171,8 +4173,9 @@ function handleAutoCompactConfig(req, wc) {
   const respond = (result) => deliverPluginRequest(wc, req.requestId, result);
   if (!enginePatcher) { respond({ ok: false, error: "engine patcher unavailable; fully restart ZCode to load it" }); return; }
   try {
-    const config = enginePatcher.writeConfig(String(req.mode || ""), req.value);
-    broadcastPluginState();
+    const mode = String(req.mode || "");
+    const config = enginePatcher.writeConfig(mode, req.value);
+    if (mode !== "summary-list") broadcastPluginState();
     respond({ ok: true, config });
   } catch (e) {
     respond({ ok: false, error: e.message });

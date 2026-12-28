@@ -7,7 +7,7 @@ const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 
-const { getInjectSlice } = require("./helpers/overlay-extract.cjs");
+const { getInjectSlice, sliceInject } = require("./helpers/overlay-extract.cjs");
 
 function pollSlice() {
   return getInjectSlice("pollPluginRequests");
@@ -50,6 +50,47 @@ test("autocompact-config dispatches mode/value passthrough", async () => {
   const calls = runPoll([{ action: "autocompact-config", mode: "percent", value: 70, requestId: "r3" }]);
   await settle();
   assert.deepEqual(calls.config, [{ mode: "percent", value: 70, requestId: "r3" }]);
+});
+
+test("summary-list 只回请求窗口；配置写入成功才广播", () => {
+  const handler = sliceInject("function handleAutoCompactConfig(req, wc) {", "/* ---------- market settings");
+  const windows = [{ id: 1 }, { id: 2 }], replies = [], pushes = [];
+  const model = { providerId: "p", modelId: "m" };
+  const handle = vm.runInNewContext(handler + "\nhandleAutoCompactConfig", {
+    enginePatcher: { writeConfig(mode, value) {
+      if (mode === "summary-list") return { models: [model] };
+      if (mode === "invalid") throw new Error("invalid mode");
+      return { mode, value };
+    } },
+    broadcastPluginState: () => pushes.push("broadcast"),
+    deliverPluginRequest: (wc, id, result) => replies.push({ wc, id, ...result }),
+  });
+  handle({ mode: "summary-list", requestId: "list" }, windows[1]);
+  assert.deepEqual(replies, [{ wc: windows[1], id: "list", ok: true, config: { models: [model] } }]);
+  assert.equal(pushes.length, 0);
+  for (const [mode, value] of [["summary-model", model], ["summary-model", { ...model, reasoningLevel: "low" }], ["summary-model", null], ["percent", 70]]) {
+    const before = pushes.length;
+    handle({ mode, value, requestId: "save" }, windows[0]);
+    assert.equal(pushes.length, before + 1);
+    assert.deepEqual(replies.pop(), { wc: windows[0], id: "save", ok: true, config: { mode, value } });
+  }
+  const before = pushes.length;
+  handle({ mode: "invalid", requestId: "bad" }, windows[1]);
+  assert.equal(pushes.length, before);
+  assert.deepEqual(replies.pop(), { wc: windows[1], id: "bad", ok: false, error: "invalid mode" });
+});
+
+test("开发安装主桥将压缩配置定位到引擎读取的固定目录", () => {
+  const init = sliceInject("function initEnginePatcher() {", "\ninitEnginePatcher();");
+  let options;
+  vm.runInNewContext(init + "\ninitEnginePatcher();", {
+    HERE: "checkout", path, process: {}, app: { getVersion: () => "fixture" }, enginePatcher: null,
+    require: name => name === "os" ? { homedir: () => "home" } : {
+      createEnginePatcher(o) { options = o; return { syncStartup() {} }; },
+    }, LOG: () => {},
+  });
+  assert.equal(options.runtime, "checkout");
+  assert.equal(options.configDir, path.join("home", ".zcode", "zcode-token-usage-statusbar"));
 });
 
 function pushStateSlice() {

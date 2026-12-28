@@ -2174,7 +2174,7 @@
         var f = null;
         try { f = document.activeElement; } catch (e2) { }
         if (f && dlg.contains && !dlg.contains(f)) return;   // 焦点已逸出弹框：不劫持宿主 Enter（同压缩弹框协议）
-        e.preventDefault(); e.stopPropagation(); ok.click();
+        e.preventDefault(); e.stopPropagation(); (f === cancel ? cancel : ok).click();
       }
     }
     cancel.addEventListener("click", close);

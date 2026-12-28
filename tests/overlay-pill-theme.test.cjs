@@ -40,6 +40,48 @@ test.after(() => pool.closeAll());
  * 真挂死仍然会红，只是等得久一点。 */
 test.describe('dual theme browser behaviour (isolated fixture)', { skip: skipReason, concurrency: CONCURRENCY }, () => {
 
+  test('通用设置：阈值和独立压缩模型分卡，关阈值不隐藏模型，窄窗不裁控件', async t => {
+    const b = await startBrowser(t);
+    for (const [width, stored, lang, size] of [[1200, 'default', 'zh', 14], [390, 'pill', 'en', 20], [360, 'default', 'zh', 17]]) {
+      await reset(b, { width, stored, narrow: width < 500, ls: { 'zusage3.sec': 'general', 'zusage3.lang': lang } });
+      await b.evaluate(`window.__zusagePluginUpdate({enginePatch: {enabled:false, state:'off', summaryModelSupported:true,
+        summaryModel:{providerId:'demo', modelId:'long-model-'.repeat(12)}}})`);
+      await withSettings(b, 0, async () => {
+        if (width === 360) await b.evaluate(`document.querySelector('.zu-theme-choice[value="compact"]').click()`);
+        const result = await b.evaluate(`(() => {
+          const panel = document.querySelector('.zu-settings.open');
+          panel.style.setProperty('--ui-font-size', '${size}px');
+          panel.classList.toggle('zu-light', ${width !== 390});
+          const q = s => panel.querySelector(s), model = q('.zu-cm-model'), fetch = q('.zu-cm-fetch');
+          const ac = q('.zu-ac-enable').closest('.zu-settings-card'), cm = model.closest('.zu-settings-card');
+          const fits = el => el.offsetWidth > 0 && el.scrollWidth <= el.clientWidth + 1;
+          const bounds = cm.getBoundingClientRect(), btn = fetch.getBoundingClientRect();
+          const heading = fetch.parentElement.querySelector('strong')?.getBoundingClientRect();
+          const inside = el => {
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && r.left >= bounds.left && r.right <= bounds.right &&
+              r.top >= bounds.top && r.bottom <= bounds.bottom && getComputedStyle(el).visibility === 'visible';
+          };
+          return {
+            siblings: ac !== cm && ac.nextElementSibling === cm && cm.parentElement.dataset.sec === 'general',
+            status: ac.contains(q('.zu-ac-status')) && !q('.zu-ac-value').offsetWidth,
+            controls: cm.contains(fetch) && cm.contains(q('.zu-cm-level')) && !fetch.disabled && !model.disabled,
+            fits: fits(ac) && fits(cm) && fits(fetch) && [fetch, model, q('.zu-cm-level')].every(inside),
+            heading: !!heading && (innerWidth < 500 || (heading.right <= btn.left && heading.bottom > btn.top && heading.top < btn.bottom)),
+            fullName: model.title.includes('long-model-'.repeat(12))
+          };
+        })()`);
+        assert.deepEqual(result, { siblings: true, status: true, controls: true, fits: true, heading: true, fullName: true }, `${width}px ${lang}`);
+        await b.evaluate(`window.__zusagePluginUpdate({enginePatch: {enabled:true, state:'applied', summaryModelSupported:false}})`);
+        await b.waitFor(`document.querySelector('.zu-ac-value').offsetWidth && !document.querySelector('.zu-cm-wrap').offsetWidth`, 'threshold only');
+        assert.equal(await b.evaluate(`(() => {
+          const pair = document.querySelector('.zu-ac-pair'), card = pair.closest('.zu-settings-card');
+          return pair.scrollWidth <= pair.clientWidth + 1 && card.scrollWidth <= card.clientWidth + 1;
+        })()`), true, `threshold layout ${width}px`);
+      });
+    }
+  });
+
   test('theme change resets the main scroll offset (scrolled pill → default)', { timeout: 60000 }, async t => {
     const b = await startBrowser(t);
     /* 速度格稳定占位后默认条的横向滚动不再可达：折叠回展触发器改按

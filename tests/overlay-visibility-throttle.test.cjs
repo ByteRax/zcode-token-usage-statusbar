@@ -22,7 +22,7 @@ const { sliceOverlay } = require('./helpers/overlay-extract.cjs');
  * 数「一实例一条 track 循环」的用例用 RC_OFF 把它关掉；它自己的门控见「rule 21/22 + resource center」用例（RC_ON）。 */
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8');
-const COMP_SEL = '[data-row-kind="timelineMarker"][data-marker-type="compact"][data-status="success"]';
+const COMP_SEL = '[data-row-kind="timelineMarker"][data-marker-type="compact"]';
 
 class Element {
   constructor(tag = 'div') {
@@ -526,7 +526,14 @@ test('rule 24: hcObserver watches only the direct children of document.body; 200
 test('rule 24: compaction annotations follow snapshot frames and visibility resume, not subtree mutations; unchanged data writes no DOM', () => {
   const h = harness(), [card] = h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot(); h.runFrame();
   const ts = new Date(2026, 10, 21, 23, 13, 46).getTime();
-  const rec = { ts, b: 94787, a: 40747, cr: 0, cw: 0 };
+  const rec = { ts, b: 94787, a: 40747, op: 'op1', ref: 'sum1', no: 1 };
+  const input = card.children.find(c => c.sid === 'sid_a');
+  card.sid = input.sid; card.pid = input.pid; input.sid = '';
+  card.setAttribute('data-zusage-scope-version', '1');
+  card.setAttribute('data-zusage-pane-id', 'a');
+  card.setAttribute('data-zusage-workspace-path', '/fixture');
+  card.setAttribute('data-zusage-workspace-identity', '');
+  card.setAttribute('data-zusage-remote-session-id', '');
   // 宿主分隔线：线 div + 中央 pill + 线 div；querySelector 从 pill 的真实子节点里找标注
   const mk = tag => ({ tagName: tag, children: [], style: {}, parentNode: null, attrs: null,
     setAttribute(k, v) { (this.attrs = this.attrs || {})[k] = v; },
@@ -535,6 +542,11 @@ test('rule 24: compaction annotations follow snapshot frames and visibility resu
   const isAnn = c => !!(c.dataset ? c.dataset['data-zusage-cmp'] : c.attrs && c.attrs['data-zusage-cmp']);   // 产品侧 createElement 产物把属性落在 dataset
   const pill = mk('SPAN'), row = mk('DIV');
   row.children = [mk('DIV'), pill, mk('DIV')];
+  row.getAttribute = k => ({ 'data-row-id': '12', 'data-status': 'success' })[k];
+  row.__reactFiber$fixture = { memoizedProps: { row: { rowId: 12, kind: 'timelineMarker', entityId: rec.op,
+    marker: { type: 'compact', status: 'success', summaryRef: rec.ref } } } };
+  row.contains = el => el === row || pill.children.includes(el);
+  card.appendChild(row);
   const appended = [];
   const realAppend = pill.appendChild;
   pill.appendChild = function (c) { appended.push(c); return realAppend.call(this, c); };
@@ -543,6 +555,7 @@ test('rule 24: compaction annotations follow snapshot frames and visibility resu
     return pill.children.find(isAnn) || null;
   };
   h.compRows = [row];
+  card.querySelectorAll = sel => sel === COMP_SEL ? h.document.querySelectorAll(sel) : [];
   const push = () => h.window.__zusageUpdate({ session: {}, last_turn: {}, today: {}, context_window: 128000, compactions: { sid_a: [rec] } });
   const before = h.compQueries;
   push();   // 快照帧到达
@@ -565,6 +578,27 @@ test('rule 24: compaction annotations follow snapshot frames and visibility resu
   h.runTimeouts(0);
   assert.equal(h.compQueries, before + 3, '切回可见 → 对账一次');
   assert.equal(appended.length, 1, '无变化不写 DOM');
+  // 历史行滚出再滚回：没有新数据帧，只有对账定时器。宿主复用行时 DOM 指针仍可指向 running 分支。
+  h.compRows = [];
+  card.children = card.children.filter(c => c !== row);
+  h.runIntervals(600, 1);
+  assert.equal(spans().length, 0, '卸载后清掉旧标注');
+  const root = {};
+  root.stateNode = { current: root };
+  let parent = root;
+  for (let i = 0; i < 160; i++) parent = parent.child = { return: parent };
+  const current = parent.child = row.__reactFiber$fixture;
+  current.return = parent;
+  const running = { ...current.memoizedProps.row, marker: { type: 'compact', status: 'running' } };
+  current.alternate = { alternate: current, return: parent, memoizedProps: { row: running } };
+  row.__reactFiber$fixture = { return: { return: current.alternate } };
+  row.closest = sel => sel === '[data-session-id]' ? card : null;
+  card.appendChild(row);
+  h.compRows = [row];
+  h.runIntervals(600, 1);
+  assert.equal(spans().length, 1, '重新挂载后无需新快照即可补回');
+  assert.match(spans()[0].innerHTML, /74%\(94,787\)→32%\(40,747\)/);
+  assert.equal(h.window.__zusageDiag.cmpErr, undefined);
   h.window.__zusageDispose();
 });
 
