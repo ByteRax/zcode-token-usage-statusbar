@@ -180,16 +180,18 @@ test("真实仿真里借阅快照的显示封顶始终 ≥ 实高（铲车卸雪
 });
 
 /* ── ④ 宽遮挡物底下的容量起伏 ── */
-test("输入卡片底下的长条积雪：容量随稳定的低频起伏略降（0–3px），同一 x 永远同一个值，仍 ≤ 间隙−2.5；窄遮挡物（胶囊）照旧", () => {
-  const api = load(PILE, ["zuSnowCreatePile", "ZU_SNOW_UNDER_SWAY"]);
+test("输入卡片底下的长条积雪：容量随稳定的地形起伏只往下走（幅度随厚度自适应）、同一 x 永远同一个值、仍 ≤ 间隙−2.5；窄遮挡物（胶囊）照旧", () => {
+  /* SnowFX 5.2 R3：0–3px 固定正弦。SnowFX 5.2 R4（P2-01）：改成基准 min(间隙−2.5, 厚度) 往下、幅度随基准自适应的多尺度值噪声——
+   * 幅度／尺度／非周期的断言在 theme-snowfx-52r4-natural-cap，这里钉这一夹具下的边界：不越过间隙留量、有起伏、逐位稳定、窄遮挡物不受影响。 */
+  const api = load(PILE, ["zuSnowCreatePile", "zuSnowUnderAmp"]);
   const wide = { role: "composer", x: 60, y: 984, width: 240, height: 200 };                 /* 卡片底沿离地面 16px */
   const mk = (occluders) => flatPile(api, { surface: { x0: 0, x1: 360, baseY: 1200, occluders }, h: 0, keepCap: true, wake: false });
   const a = mk([wide]), b = mk([wide]);
-  const under = (v) => Array.from(v.cap.slice(20, 100));
-  const ua = under(a.v);
+  const under = (v) => Array.from(v.cap.slice(28, 92));                                        /* 卡片正下方、避开两端圆角（x≈84–276） */
+  const ua = under(a.v), base = 13.5, amp = api.zuSnowUnderAmp(base);
   assert.deepEqual(ua, under(b.v), "同 id 同几何：起伏逐位相同（重挂／布局抖动不跳变）");
-  assert.ok(Math.max(...ua) <= 13.5 + 1e-9 && Math.min(...ua) >= 13.5 - 3 - 1e-9, "起伏落在 [10.5, 13.5]：实际 " + Math.min(...ua).toFixed(2) + "–" + Math.max(...ua).toFixed(2));
-  assert.ok(Math.max(...ua) - Math.min(...ua) >= 1.5, "确实有起伏（极差 " + (Math.max(...ua) - Math.min(...ua)).toFixed(2) + "px），不是一条直线");
+  assert.ok(Math.max(...ua) <= base + 1e-9 && Math.min(...ua) >= base - amp * 1.05 - 1e-9, "起伏落在 [" + (base - amp * 1.05).toFixed(2) + ", " + base + "]：实际 " + Math.min(...ua).toFixed(2) + "–" + Math.max(...ua).toFixed(2));
+  assert.ok(Math.max(...ua) - Math.min(...ua) >= amp * 0.5, "确实有起伏（极差 " + (Math.max(...ua) - Math.min(...ua)).toFixed(2) + "px ≥ 幅度 " + amp.toFixed(2) + " 的一半），不是一条直线");
   const narrow = mk([{ role: "capsule", x: 60, y: 1168, width: 40, height: 16 }]);   /* 底沿离地面同样 16px */
   assert.ok(narrow.v.cap.slice(21, 33).every((c) => Math.abs(c - 13.5) < 1e-9), "窄遮挡物底下容量照旧恒为 gap−2.5");   /* x 63–99 在胶囊正下方 */
   const bare = mk([]);

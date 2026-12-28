@@ -311,28 +311,38 @@ test("严格模式（生产工厂同款）下 Canvas2D 带 patch 绘制不抛错
   void d;
 });
 
-test("Canvas2D 分层带按「距顶面的深度」放，与 GLSL 同口径；压实层四级实色、一帧不建渐变", () => {
-  const api = loadStrict(["zuThemePaintSnow"]);
+test("Canvas2D 分层带按「距顶面的深度」放，与 GLSL 同一条曲线：两段 smoothstep 的分带等价、从深到浅每带上缘多画 1px 盖缝；一帧不建渐变；接触带三段渐隐", () => {
+  const api = loadStrict(["zuThemePaintSnow", "raxSnowDepthTiers", "raxSnowTierColor"]);
   const r = recorder();
   const pile = hillPile(() => 100, 20, 60, 300);   /* 平顶丘：顶面 y＝200 */
   api.zuThemePaintSnow(r.ctx, emptySnapshot({ piles: [pile] }), true, 0);
-  /* SnowFX 5.2 R3 纯净新雪调色板（39 浅色）：mid #E6EFFB、bot #D0E1F4、contact #9FB9D7——带色仍逐字取自调色板 */
-  const MID = [230, 239, 251], BOT = [208, 225, 244], CONTACT = "rgb(159,185,215)";
-  const midCss = "rgb(" + MID.join(",") + ")";
-  const mid = r.fills.filter((f) => f.style === midCss);
-  assert.equal(mid.length, 1, "松散层整段一条带");
-  for (const y of ysOf(mid[0].path)) assert.ok(y >= 200 + 5 - 0.01 && y <= 200 + 16 + 0.01, "松散层落在顶下 5–16px：y=" + y);
-  /* 压实层：顶下 14px 起四级实色（松散色→压实色的 18%／45%／73%／100%），每级整段一个多边形。 */
-  const mix = (t) => "rgb(" + MID.map((v, i) => Math.round(v + (BOT[i] - v) * t)).join(",") + ")";   /* 浅色调色板 mid→bot 的线性混合 */
-  const tiers = [[mix(0.18), 14, 24], [mix(0.45), 24, 34], [mix(0.73), 34, 44], ["rgb(" + BOT.join(",") + ")", 44, 100]];
-  for (const [style, d1, d2] of tiers) {
-    const f = r.fills.filter((x) => x.style === style);
-    assert.ok(f.length >= 1, "压实层 " + style + " 有叠加带：" + f.length);
-    for (const fill of f) for (const y of ysOf(fill.path)) assert.ok(y >= 200 + d1 - 0.01 && y <= 200 + Math.min(d2, 100) + 0.01, style + " 落在顶下 " + d1 + "–" + d2 + "px：y=" + y);
+  /* SnowFX 5.2 R4：色带不再是手写的「松散层一条＋压实层四级」，而是 39 的 raxSnowDepthTiers——GLSL 顶→中（5–16px）、中→底（14–55px）
+   * 两段 smoothstep 的分带等价（带内取均值）：5–16px 六带、16–55px 八带、55px 以深一档；相邻两带亮度差 ≤2.5%，丘坡上不再读出等高线。
+   * 每带整段一个多边形、从最深往浅画，上缘比带界高 1px（共用抗锯齿边会漏出一线亮底色）。 */
+  const tiers = api.raxSnowDepthTiers(null), n = tiers.length / 4;
+  assert.equal(n, 14, "5–16px 六带＋16–55px 八带");
+  const tierFills = r.fills.filter((x) => [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].map((k) => api.raxSnowTierColor(true, tiers, k)).includes(x.style));
+  assert.equal(tierFills.length, n + 2, "每一带整段一个多边形（" + (n + 1) + " 次）＋贴地底带按最深一档的颜色再填一次：" + tierFills.length);
+  const depthOf = (k) => (k === n ? [55, 100] : [tiers[k * 4], tiers[k * 4 + 1]]);
+  const css = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].map((k) => api.raxSnowTierColor(true, tiers, k));
+  for (let k = 0; k <= n; k++) {
+    const same = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].filter((j) => css[j] === css[k]);   /* 最深两档 8 位取整后同色：按并集核深度范围 */
+    const f = r.fills.filter((x) => x.style === css[k]);
+    assert.ok(f.length >= 1, "第 " + k + " 带出了笔：" + css[k]);
+    const d0 = Math.min(...same.map((j) => depthOf(j)[0])), d1 = Math.max(...same.map((j) => depthOf(j)[1]));
+    for (const fill of f) for (const y of ysOf(fill.path)) assert.ok(y >= 200 + d0 - 1 - 0.01 && y <= 200 + Math.min(d1, 100) + 0.01, "第 " + k + " 带落在顶下 " + d0.toFixed(2) + "–" + d1.toFixed(2) + "px（上缘多画 1px 盖缝）：y=" + y);
   }
+  /* 带色随深度单调变深、相邻两带 ≤2.5% 亮度（SnowFX 5.2 R3 调色板：mid #E6EFFB、bot #D0E1F4） */
+  const lum = (css) => { const m = css.match(/\d+/g).map(Number); return (0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2]) / 255; };
+  const lums = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].map((k) => lum(api.raxSnowTierColor(true, tiers, k)));
+  for (let k = 1; k < lums.length; k++) assert.ok(lums[k] <= lums[k - 1] + 1e-9 && lums[k - 1] - lums[k] <= 0.025, "第 " + k + " 带比上一带深、且 ≤2.5%：" + lums[k - 1].toFixed(4) + " → " + lums[k].toFixed(4));
   assert.equal(r.fills.filter((f) => f.style && typeof f.style === "object").length, 0, "一帧不建渐变（旧写法每 3 列一个）");
-  const contact = r.fills.filter((f) => f.style === CONTACT);   /* 接触带仍贴底 */
-  assert.ok(contact.length === 1 && Math.max(...ysOf(contact[0].path)) === 300 && Math.min(...ysOf(contact[0].path)) >= 300 - 9.01);
+  /* 贴地接触带（SnowFX 5.2 R3 调色板 contact #9FB9D7）：三段渐隐（GLSL 遮蔽 1−smoothstep(0, 宽度, 距底) 的分带均值 0.9074／0.5／0.0926），都贴底、最宽 9px */
+  const contact = r.fills.filter((f) => f.style === "rgb(159,185,215)").sort((x, y) => y.alpha - x.alpha);
+  assert.equal(contact.length, 3, "接触带三段");
+  assert.deepEqual(contact.map((f) => +f.alpha.toFixed(3)), [0.436, 0.24, 0.044], "三段的 alpha＝contactStrength(0.48)×[0.9074, 0.50, 0.0926]（自底向上；各段＝1−smoothstep 的带内均值）");
+  for (const f of contact) assert.ok(Math.max(...ysOf(f.path)) <= 300 + 1e-9 && Math.min(...ysOf(f.path)) >= 300 - 9.01, "接触带不超过 9px：y " + Math.min(...ysOf(f.path)).toFixed(2) + "–" + Math.max(...ysOf(f.path)).toFixed(2));
+  assert.equal(Math.max(...contact[0].path.filter((o) => o.length >= 3).map((o) => o[2])), 300, "最深一段贴到承载线 y＝300");
 });
 
 test("Canvas2D 一帧的绘制调用：平雪个位数、起伏的丘几十次填充，坡向明暗按连续同向的列合并", () => {
@@ -343,9 +353,10 @@ test("Canvas2D 一帧的绘制调用：平雪个位数、起伏的丘几十次�
   assert.ok(flat.fills.length <= 10 && flat.fills.filter((f) => f.style && typeof f.style === "object").length === 0, "平雪一帧 ≤10 次填充、0 个渐变：" + flat.fills.length);
   const hill = recorder();
   api.zuThemePaintSnow(hill.ctx, emptySnapshot({ piles: [hillPile((i) => { const u = i / n, L = Math.max(0, 1 - Math.abs(u - 0.12) / 0.12), R = Math.max(0, 1 - Math.abs(u - 0.88) / 0.12); return 6 + 90 * L * L + 70 * R * R; }, n, 1440, 900)] }), true, 0);
-  /* 旧写法：79 个渐变＋365 次填充（每 3 列一块、坡向逐列一条）。 */
+  /* 旧写法：79 个渐变＋365 次填充（每 3 列一块、坡向逐列一条）。SnowFX 5.2 R4：深度色带 15 档＋坡向明暗每个连段 5 带（随深度衰减）＋接触带 3 段，
+   * 一段厚雪 ≈30 次——仍是一帧 0 个渐变、按连段合并，不逐列出笔。 */
   assert.ok(hill.fills.filter((f) => f.style && typeof f.style === "object").length === 0, "0 个渐变");
-  assert.ok(hill.fills.length <= 40, "两侧丘一帧 ≤40 次填充：" + hill.fills.length);
+  assert.ok(hill.fills.length <= 64, "两侧丘一帧 ≤64 次填充（色带 15＋坡向明暗 ≤3 连段×5＋其余）：" + hill.fills.length);
 });
 
 test("Canvas2D 薄雪不被画厚：雪只有 1px 时没有任何填充高过雪面（旧写法按 2px 接触带画到雪面之上）", () => {
@@ -357,18 +368,30 @@ test("Canvas2D 薄雪不被画厚：雪只有 1px 时没有任何填充高过雪
   }
 });
 
-test("Canvas2D 坡向明暗与 GLSL 同号：上坡（dh/dx>0，坡面朝左）受光提亮、下坡压冷灰；连续同向的列并成一个多边形", () => {
-  const api = loadStrict(["zuThemePaintSnow"]);
+test("Canvas2D 坡向明暗与 GLSL 同号：上坡（dh/dx>0，坡面朝左）受光提到纯白、下坡压成冰蓝；连续同向的列并成一个连段、每个连段按深度分带", () => {
+  const api = loadStrict(["zuThemePaintSnow", "raxSnowDepthTiers", "raxSnowTierColor"]);
   const r = recorder();
   const half = (i, n) => (i < n / 2 ? 6 + (i / (n / 2)) * 60 : 66 - ((i - n / 2) / (n / 2)) * 60);   /* 左半上坡、右半下坡 */
   const pile = hillPile(half, 40, 120, 300);
   api.zuThemePaintSnow(r.ctx, emptySnapshot({ piles: [pile] }), true, 0);
-  const light = r.fills.filter((f) => f.alpha < 0.2 && f.style === "rgb(255,255,255)"), dark = r.fills.filter((f) => f.alpha < 0.2 && f.style === "rgb(159,185,215)");   /* 冷灰＝浅色 contact #9FB9D7（SnowFX 5.2 R3 调色板） */
+  /* SnowFX 5.2 R4：坡向明暗的填充＝颜色不属于深度色带、也不是主体／接触带的那些（受光＝纯白，背光＝39 的 raxSnowFormLight 算出的冰蓝，
+   * 不再是贴地的冷灰）；每个连段按 46 的 form.fade0／fade1 分 5 带（alpha＝0.985×[1, 0.945, 0.68, 0.32, 0.055]）。 */
+  const tiers = api.raxSnowDepthTiers(null), known = new Set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].map((k) => api.raxSnowTierColor(true, tiers, k)));
+  known.add("rgb(254,255,255)"); known.add("rgb(159,185,215)");   /* 浅色 top #FEFFFF、contact #9FB9D7 */
+  const shade = r.fills.filter((f) => typeof f.style === "string" && !known.has(f.style));
+  const light = shade.filter((f) => f.style === "rgb(255,255,255)"), dark = shade.filter((f) => f.style !== "rgb(255,255,255)");
   assert.ok(light.length >= 1 && dark.length >= 1, "两种坡向都画了：" + light.length + "/" + dark.length);
   const xsOf = (f) => f.path.filter((o) => o.length >= 3).map((o) => o[1]);
   for (const f of light) { const xs = xsOf(f); assert.ok(Math.max(...xs) <= 60 + 30, "提亮只落在左半的上坡（多边形右缘 " + Math.max(...xs).toFixed(1) + "）"); }
-  for (const f of dark) { const xs = xsOf(f); assert.ok(Math.min(...xs) >= 60 - 30, "冷灰只落在右半的下坡（多边形左缘 " + Math.min(...xs).toFixed(1) + "）"); }
-  assert.ok(light.length + dark.length <= 4, "左坡一条、右坡一条（不是逐列一条）：" + (light.length + dark.length));
+  for (const f of dark) { const xs = xsOf(f); assert.ok(Math.min(...xs) >= 60 - 30, "冰蓝只落在右半的下坡（多边形左缘 " + Math.min(...xs).toFixed(1) + "）"); }
+  assert.equal(new Set(dark.map((f) => f.style)).size, 5, "背光每个深度带一种目标色（按该带深度的基色 × GLSL 同式的光照系数）：" + [...new Set(dark.map((f) => f.style))].join(" "));
+  assert.equal(dark.length, 5, "右坡一个连段、5 个深度带（不是逐列一条）：" + dark.length);
+  assert.ok(light.length >= 5 && light.length <= 7, "左坡一个连段、5 个深度带（丘脚不足 7px 的薄列按 faceW 另成子段，至多再多 2 条）：" + light.length);
+  const want = [1, 0.9453, 0.6797, 0.3203, 0.0547].map((w) => 0.985 * w);   /* smoothstep 在各带内的均值（首带全强） */
+  for (const group of [light, dark]) {
+    const got = group.map((f) => f.alpha);
+    for (const w of want) assert.ok(got.some((a) => Math.abs(a - w) < 1e-3), "五个深度带的 alpha＝0.985×[1, 0.9453, 0.6797, 0.3203, 0.0547]，缺 " + w.toFixed(4) + "：" + got.map((a) => a.toFixed(4)).join(","));
+  }
 });
 
 test("坏视图的防御：窗口不是有限数时轮廓为空、路径不发任何指令（旧写法列循环永远到不了终点）", () => {

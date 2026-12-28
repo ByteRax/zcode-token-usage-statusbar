@@ -65,15 +65,19 @@ var RAX_WAVE_MESH_FRAG_BODY = [
   "  float rL = @TEX@(uDensity, vUv - vec2(uTexel.x, 0.0)).r * 2.0;",
   "  float rU = @TEX@(uDensity, vUv + vec2(0.0, uTexel.y)).r * 2.0;",
   "  float rD = @TEX@(uDensity, vUv - vec2(0.0, uTexel.y)).r * 2.0;",
-  "  vec3 N = normalize(vec3(-(rR - rL) * 3.0, -(rU - rD) * 3.0, 1.0));",
+  /* SnowFX 5.2 R4 · 洁净材料：密度场逐行有起伏，旧写法把梯度放大 3 倍再配 0.45 的漫反射对比，重载雪浪内部读成一排排深色横纹
+   * （层理线比地面雪的任何着色都重）。法线增益降到 1.4、漫反射对比收到 0.26、环境光抬到 0.80——保留体积明暗，横纹退成浅浅的层理。 */
+  "  vec3 N = normalize(vec3(-(rR - rL) * 1.4, -(rU - rD) * 1.4, 1.0));",
   "  vec3 L = normalize(vec3(-0.5, -0.62, 0.6));",
   "  float ndl = clamp(dot(N, L), 0.0, 1.0);",
-  "  float light = 0.66 + 0.45 * ndl;",
+  "  float light = 0.80 + 0.26 * ndl;",
   /* 层色：实体内部按「密度超出 hi 的深度」从顶部新雪走到压实雪（世界尺度，不随浪高拉伸） */
   "  float dn = clamp((rho - uLevels.x) * 1.5, 0.0, 1.0);",
   "  vec3 col = uTopColor;",
-  "  col = mix(col, uMidColor, smoothstep(0.08, 0.55, dn));",
-  "  col = mix(col, uBotColor, smoothstep(0.5, 1.0, dn));",
+  /* SnowFX 5.2 R4：密度→层色的两段 smoothstep 往高密度挪（0.08–0.55／0.5–1.0 → 0.22–0.72／0.68–1.0）——密度场逐行起伏，
+     旧区间把每一行起伏都映射成一条偏冷的中色带；现在只有最致密的核心走到中色／底色，层理仍在，但不再是一排排色带。 */
+  "  col = mix(col, uMidColor, smoothstep(0.22, 0.72, dn));",
+  "  col = mix(col, uBotColor, smoothstep(0.68, 1.0, dn));",
   /* 翻卷／松散带（mid..hi）提亮成雪尖色——同一密度场的更松部分，不是描边套娃 */
   "  float crestBand = (1.0 - covH) * covM;",
   "  col = mix(col, min(vec3(1.0), uTopColor + vec3(0.05)), crestBand * 0.65);",
@@ -81,7 +85,7 @@ var RAX_WAVE_MESH_FRAG_BODY = [
   "  float speed = length(vec2(velX, velY));",
   "  float fly = clamp((speed - 180.0) / 500.0, 0.0, 1.0) * (1.0 - covH);",
   "  col = mix(col, min(vec3(1.0), uTopColor + vec3(0.09)), fly * covL * 0.8);",
-  "  col = mix(col, col * vec3(0.90, 0.94, 1.06), (1.0 - ndl) * 0.5);",
+  "  col = mix(col, col * vec3(0.90, 0.94, 1.06), (1.0 - ndl) * 0.35);",
   "  col *= light;",
   /* 接触带：贴近承载面压暗（视觉重量）；宽度固定 9px（世界尺度） */
   "  float distG = uGroundY - vWorld.y;",
@@ -410,7 +414,11 @@ function raxSnowCreateWaveMesh(opts) {
     for (r = 0; r < rows; r++) {
       var off = r * cols, texRow = r * maxC * 4;
       for (c = 0; c < cols; c++) {
-        var z2 = texRow + c * 4, rho = field2.density[off + c];
+        /* SnowFX 5.2 R4：打包 3×3 [1 2 1]² 平滑后的密度场（25 的 field.smooth）——Canvas2D 的等值轮廓本来就取自这份平滑场
+         * （规格 §15.5「轮廓先经 3×3 平滑再取」），GPU 纹理却一直拿原始场：材料点格距（列 5px、层 3px）在原始场里留下逐行起伏，
+         * 阈值把它们切成一摞水平叠板（板间露出底色缝、每板一道亮边），Canvas2D 同一帧却是一整块——两条后端的雪浪形状对不上。
+         * 两边同吃平滑场后叠板并成整块、层理留给着色表达。动量通道不变。 */
+        var z2 = texRow + c * 4, rho = field2.smooth[off + c];
         var v = rho * 127.5; if (v > 255) v = 255;
         var mx = field2.momX[off + c], my = field2.momY[off + c];
         data[z2] = v;

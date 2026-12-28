@@ -100,9 +100,11 @@ const expression = `(() => {
 })()`;
 
 test("纯净新雪的真实输出：厚雪内部低频亮度波动 ≤ 0.004、无竖向暗纹、无局部灰斑、保持冷色与顶亮底暗（基线 c888b384 三项都超）",
-  { skip: skipReason }, async () => {
+  { skip: skipReason }, async (t) => {
     const m = await evalInChrome(expression);
-    if (m && m.skipped) { test.skip(m.skipped); return; }
+    /* SnowFX 5.2 R4（P2-02）：页面里没有 WebGL2 是「环境不可用」——用 t.skip 把本用例本身标成 SKIP。此前写的模块级
+     * test.skip() 只登记一条被跳过的合成子测试，提前 return 后父用例被 node:test 记成 pass（一个断言没跑却变绿）。 */
+    if (m && m.skipped) { t.skip(m.skipped); return; }
     const show = JSON.stringify(m, (k, v) => typeof v === "number" ? +v.toFixed(5) : v);
     assert.ok(m.samples > 10000, "量到了足够的内部样本：" + show);
     assert.ok(m.lowFreqStd <= 0.004, "低频亮度波动（8px 滤波后标准差）≤ 0.004：" + show);

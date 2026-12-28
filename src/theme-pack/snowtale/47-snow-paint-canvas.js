@@ -5,8 +5,13 @@
  *   raxSnowPaintPilesCanvas：主体雪面的完整画法（11 的 zuThemePaintSnow 内联段的接替者，主代理换线）：
  *     旧画法正确的几何（terrain 列、堤列 fb、薄层、贴地接触带、顶缘亮边）之上加坡向＋曲率明暗、
  *     风纹（有界的路径填充，不做逐像素循环）、坡脚接触／投影带、新鲜断面色。
- * 约束：一帧 0 个逐列渐变；每段填充有界（≈20 次，全场景几十次、不过百）；一帧内世界坐标确定性
- * （风纹／断面位置由种子哈希决定，不逐帧抖动）。物理 Float64Array 只读。 */
+ * 约束：一帧 0 个逐列渐变；每个连续雪段的填充有界（SnowFX 5.2 R4 钉死结构性上界 161：坡脚 2＋主体 1＋最深档 1＋深度色带 14＋薄层 1＋
+ * 接触带 3＋坡向明暗 ≤110（22 连段×5 带，另有出笔预算）＋曲率 ≤24 连段＋风纹 3＋断面 2；真实丘形一段只有几个坡段，厚雪段实际
+ * ≈25–40 次）；一帧内世界坐标
+ * 确定性（风纹／断面位置由种子哈希决定，不逐帧抖动）。物理 Float64Array 只读。坡度取 ±form.slopePx 宽窗中心差分（11 的内联画法
+ * 取节点原始 slope，丘顶拐角的过渡因此更硬）。
+ * SnowFX 5.2 R4 · 与 WebGL 同一条材质曲线：深度色带与坡向明暗都按 39 的 raxSnowDepthTiers／raxSnowFormBands／raxSnowFormLight 画
+ * （GLSL 两段 smoothstep 与 formW 衰减的分带等价，带内取均值），不再各写一套阶梯色与常数 alpha。 */
 
 /* 颜色小工具：通道数组 → css rgb；按 t 混两色；背景层的大气冷却乘子。 */
 function raxSnowPaintRgb(c) { return "rgb(" + Math.round(c[0] * 255) + "," + Math.round(c[1] * 255) + "," + Math.round(c[2] * 255) + ")"; }
@@ -110,17 +115,15 @@ function raxSnowPaintPilesCanvas(ctx, piles, light, look) {
   if (!piles || !piles.length) return;
   var mat = raxSnowPaintMat(), pal = RAX_SNOW_PILE_PALETTES[light ? "light" : "dark"];
   look = look || RAX_SNOW_MESH_LOOK[light ? "light" : "dark"];
-  var DT = mat ? mat.depthTop : 5, DM = mat ? mat.depthMid : 16, DP = mat ? mat.depthPack : 14, DPF = mat ? mat.depthPackFar : 55;
-  var THIN = mat ? mat.thin : 1.8, SHADE = mat ? mat.slopeShade : 0.11;
-  var ct = mat ? mat.contact : { scale: 0.14, min: 2.0, max: 9.0, edge0: 0.8, edge1: 3.0 };
-  var palTop = raxSnowPaintRgb(pal.top), palMid = raxSnowPaintRgb(pal.mid), palBot = raxSnowPaintRgb(pal.bot);
+  var DPF = mat ? mat.depthPackFar : 55;
+  var THIN = mat ? mat.thin : 1.8, SHADE = mat ? mat.slopeShade : 1;   /* SHADE：坡向明暗相对 GLSL 等式的强度（46，1＝与 WebGL 同强） */
+  var palTop = raxSnowPaintRgb(pal.top);
   var contactColor = raxSnowPaintRgb(pal.contact), shadeLight = "rgb(255,255,255)";
   var shadeDark = contactColor, pureWhite = raxSnowPaintRgb(raxSnowPaintMix(pal.top, [1, 1, 1], 0.92));
-  /* 压实层的分档深度从 DPF 折算（单一来源：调 DPF 两后端一起动）。 */
-  var PACK_TIERS = [[DP, Math.round(DPF * 0.44), 0.18], [Math.round(DPF * 0.44), Math.round(DPF * 0.62), 0.45], [Math.round(DPF * 0.62), 44, 0.73]];
+  var tiers = raxSnowDepthTiers(mat), tierCount = tiers.length / 4;   /* 深度色带（39：GLSL 两段 smoothstep 的分带等价）＋最深一档 */
   function depthToHeight(cap) { return function (h) { return Math.max(0, h - cap); }; }
   function thick(h) { return Math.max(THIN, h); }
-  function contactH(h) { return Math.min(h, Math.min(Math.max(ct.min, h * ct.scale), ct.max)) * raxSnowPaintSmooth(ct.edge0, ct.edge1, h); }
+  var contactH = raxSnowContactHeight(mat);
   for (var pi = 0; pi < piles.length; pi++) {
     var pile = piles[pi];
     if (!pile || !pile.heights || !pile.heights.length) continue;
@@ -158,23 +161,27 @@ function raxSnowPaintPilesCanvas(ctx, piles, light, look) {
           }
         }
         if (maxH > THIN) {
-          /* 厚雪主体与分层色带（与 GLSL 同口径：按「距顶面的绝对深度」）。 */
+          /* 厚雪主体与分层色带（与 GLSL 同口径：按「距顶面的绝对深度」）。SnowFX 5.2 R4：色带颜色＝两段 smoothstep 的带内均值
+           * （39 的 raxSnowDepthTiers／raxSnowTierColor），顶下 5–16px 每 2px 一带、其后每 5px 一带——旧写法四级阶梯每级跳 10% 亮度，
+           * 沿丘坡读成一圈圈等高线；现在相邻两带 ≤2%，与 WebGL 的连续渐变看不出分界。整段够不着的带不出笔。 */
           ctx.fillStyle = palTop; ctx.globalAlpha = 0.985 * cov;
           raxSnowPaintBand(ctx, pts, a, b, thick, function () { return THIN; });
-          ctx.fillStyle = palMid; ctx.globalAlpha = 0.985 * cov * 0.85;
-          raxSnowPaintBand(ctx, pts, a, b, depthToHeight(DT), depthToHeight(DM));
-          for (var tier = 0; tier < PACK_TIERS.length; tier++) {
-            var mixT = raxSnowPaintMix(pal.mid, pal.bot, PACK_TIERS[tier][2]);
-            ctx.fillStyle = raxSnowPaintRgb(mixT); ctx.globalAlpha = 0.985 * cov;
-            raxSnowPaintBand(ctx, pts, a, b, depthToHeight(PACK_TIERS[tier][0]), depthToHeight(PACK_TIERS[tier][1]));
+          /* 从最深的一档往浅画，每档上缘多画 1px 压进上一档（共用抗锯齿边会漏出一线亮底色，见 39 的 raxSnowPaintFormBands）。 */
+          var deepStyle = palTop, tier;
+          if (maxH > DPF) {
+            deepStyle = raxSnowTierColor(light, tiers, tierCount);
+            ctx.fillStyle = deepStyle; ctx.globalAlpha = 0.985 * cov;
+            raxSnowPaintBand(ctx, pts, a, b, depthToHeight(DPF - 1), function () { return 0; });
           }
-          ctx.fillStyle = palBot; ctx.globalAlpha = 0.985 * cov;
-          raxSnowPaintBand(ctx, pts, a, b, depthToHeight(44), function () { return 0; });
-          /* 坡向明暗＋曲率明暗：连续同向并成一个多边形（≤4 次）。
-           * SnowFX 5.2 R2 复核二：与 GLSL 的 formW／宽窗坡度同口径——坡向明暗只贴雪面（顶下 fade0 内全强、fade1 处收没），
-           * 不再一路刷到承载线（全高色柱读作竖褶）；坡度取 ±slopePx 宽窗中心差分，丘顶拐角的受光→背光过渡是渐变。 */
-          var F0 = mat && mat.form && Number.isFinite(mat.form.fade0) ? mat.form.fade0 : 6;
-          var F1 = mat && mat.form && Number.isFinite(mat.form.fade1) ? mat.form.fade1 : 26;
+          for (tier = tierCount - 1; tier >= 0; tier--) {
+            if (tiers[tier * 4] >= maxH) continue;   /* 整段都不到这一带的深度 */
+            if (deepStyle === palTop) deepStyle = raxSnowTierColor(light, tiers, tier);
+            ctx.fillStyle = raxSnowTierColor(light, tiers, tier); ctx.globalAlpha = 0.985 * cov;
+            raxSnowPaintBand(ctx, pts, a, b, depthToHeight(tiers[tier * 4] - 1), depthToHeight(tiers[tier * 4 + 1]));
+          }
+          /* 坡向明暗：连续同向并成一个连段（每段 ≤24 个连段）。SnowFX 5.2 R4：目标色＝GLSL 坡向明暗的 JS 等价（39 的 raxSnowFormLight：受光坡提到
+           * 纯白、背光坡压成冰蓝），沿真实雪面按 46 的 form.fade0／fade1 分带衰减（raxSnowPaintFormBands：顶下 6px 内全强、26px 处收没），
+           * 与 WebGL 同式同强；坡度取 ±slopePx 宽窗中心差分，丘顶拐角的受光→背光过渡是渐变。深处不再带任何坡向明暗。 */
           var SR = mat && mat.form && Number.isFinite(mat.form.slopePx) ? mat.form.slopePx : 14;
           var broadSlope = function (k) {
             var ka = k, kb = k;
@@ -183,31 +190,29 @@ function raxSnowPaintPilesCanvas(ctx, piles, light, look) {
             var dxx = pts[kb].x - pts[ka].x;
             return dxx > 1e-4 ? (pts[kb].h - pts[ka].h) / dxx : (pts[k].slope || 0);
           };
-          var runs = 0;
-          var flushShade = function (r0, r1, sign, wMax) {
-            if (runs >= 4 || !(r1 > r0)) return;
+          /* 连段数（22）与出笔预算（110＝22×5 带）封顶只防极端锯齿雪面：真实丘形一段里只有几个坡段。带从深到浅画，预算用尽时停下的
+           * 是浅带与后面的连段（见 39）。一个连续雪段的填充数由此有界：坡脚 2＋主体 1＋最深档 1＋深度层 14＋薄层 1＋接触带 3＋坡向 110
+           * ＋曲率 24＋风纹 3＋断面 2＝161。 */
+          var formBands = raxSnowFormBands(mat), runs = 0, shadeBudget = { left: 110 };
+          var flushShade = function (r0, r1, sign, slopeMax) {
+            if (runs >= 22 || shadeBudget.left <= 0 || !(r1 > r0) || !(slopeMax > 1e-4)) return;
             runs++;
-            ctx.fillStyle = sign > 0 ? shadeLight : shadeDark;
-            ctx.globalAlpha = 0.985 * cov * wMax * (1 + F0 / F1);
-            ctx.beginPath(); ctx.moveTo(pts[r0].x, topOf(pts[r0]));
-            for (var q = r0 + 1; q <= r1; q++) ctx.lineTo(pts[q].x, topOf(pts[q]));
-            for (var q2 = r1; q2 >= r0; q2--) ctx.lineTo(pts[q2].x, topOf(pts[q2]) + Math.min(pts[q2].h, F1));
-            ctx.closePath(); ctx.fill();
+            raxSnowPaintFormBands(ctx, pts, r0 > a ? r0 - 1 : r0, r1, raxSnowFormTargets(light, mat, sign * (slopeMax < 1 ? slopeMax : 1), formBands), 0.985 * cov * SHADE, formBands, shadeBudget);   /* 后画的连段从上一连段的最后一列起笔，盖住竖向接缝 */
           };
-          var runK = a, runSign = 0, runW = 0;
+          var runK = a, runSign = 0, runSlope = 0;
           for (k = a; k < b; k++) {
             var sl = Math.max(-1.2, Math.min(1.2, broadSlope(k)));
             var lit = Math.abs(sl) > 1e-4 && pts[k].h > 1.5 && pts[k + 1].h > 0.02 ? (sl > 0 ? 1 : -1) : 0;
-            var wNow = lit ? Math.min(1.2, Math.abs(sl)) * raxSnowPaintSmooth(1.5, 6, pts[k].h) * SHADE : 0;
-            if (lit !== runSign) { flushShade(runK, k - 1 < runK ? runK : k - 1, runSign, runW); runSign = lit; runK = k; runW = wNow; }
-            else runW = Math.max(runW, wNow);
+            if (lit !== runSign) { flushShade(runK, k - 1 < runK ? runK : k - 1, runSign, runSlope); runSign = lit; runK = k; runSlope = Math.abs(sl); }
+            else runSlope = Math.max(runSlope, Math.abs(sl));
           }
-          flushShade(runK, b - 1 < runK ? runK : b - 1, runSign, runW);
+          flushShade(runK, b - 1 < runK ? runK : b - 1, runSign, runSlope);
           /* 曲率：凸脊微亮／凹脚微暗（顶点曲率在 GPU 由 aSnowMat 下传，这里从斜率差分现算）。 */
           if (isDuneGround) {
-            var cRun = a, cSign = 0, cW = 0;
+            var cRun = a, cSign = 0, cW = 0, cRuns = 0;
             var flushCurv = function (r0, r1, sign, wMax) {
-              if (!(r1 > r0) || !(wMax > 0)) return;
+              if (cRuns >= 24 || !(r1 > r0) || !(wMax > 0)) return;   /* 曲率连段数封顶（同坡向明暗，只防极端锯齿雪面） */
+              cRuns++;
               ctx.fillStyle = sign > 0 ? shadeLight : shadeDark;
               ctx.globalAlpha = 0.985 * cov * wMax;
               ctx.beginPath(); ctx.moveTo(pts[r0].x, topOf(pts[r0]));
@@ -268,13 +273,14 @@ function raxSnowPaintPilesCanvas(ctx, piles, light, look) {
             }
           }
         }
-        /* 薄层：半透明（旧画法几何不动）。 */
+        /* 薄层：半透明（旧画法几何不动）。SnowFX 5.2 R4：厚雪（maxH > THIN）上这条带落在贴地 1.8–9px 之间——旧写法仍填顶部新雪色，
+         * 在接触带上方留出一条比雪体亮的横线（WebGL 没有）；厚雪改填最深处那一档的颜色，与雪体连成一片。 */
         ctx.globalAlpha = (look.thinAlpha + (0.985 - look.thinAlpha) * raxSnowPaintSmooth(0, 2.5, maxH)) * cov;
-        ctx.fillStyle = palTop;
+        ctx.fillStyle = maxH > THIN ? deepStyle : palTop;
         raxSnowPaintBand(ctx, pts, a, b, function (h) { return Math.min(h, THIN); }, contactH);
-        /* 贴地接触带。 */
-        ctx.fillStyle = contactColor; ctx.globalAlpha = pal.contactStrength * fade * cov;
-        raxSnowPaintBand(ctx, pts, a, b, contactH, function () { return 0; });
+        /* 贴地接触带：三段渐隐（39 的 raxSnowPaintContactBands，GLSL 同式的遮蔽）。 */
+        raxSnowPaintContactBands(function (topH, botH, style, alpha) { ctx.fillStyle = style; ctx.globalAlpha = alpha; raxSnowPaintBand(ctx, pts, a, b, topH, botH); },
+          contactH, contactColor, pal.contactStrength * fade * cov);
         /* 顶缘窄亮边：描边中心压在顶线下方 inset 处，整条落在雪内。 */
         var inset = Math.min(0.8, look.edgePx * 0.5);
         ctx.globalAlpha = Math.min(1, look.edgeStrength * look.glow + 0.3) * fade;

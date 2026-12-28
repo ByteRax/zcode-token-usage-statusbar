@@ -28,7 +28,7 @@ test("46-snow-material：材质常量单一来源——色带深度、光照方�
   assert.equal(m.lightDiffuse, 0.46, "漫反射系数");
   assert.equal(m.thin, 1.8, "薄雪阈值（THIN）");
   assert.deepEqual(m.contact, { scale: 0.14, min: 2.0, max: 9.0, edge0: 0.8, edge1: 3.0 }, "接触带宽度随厚度的既有参数");
-  assert.equal(m.slopeShade, 0.11, "Canvas2D 坡向明暗强度（SHADE）");
+  assert.equal(m.slopeShade, 1.0, "Canvas2D 坡向明暗相对 GLSL 等式的强度（SnowFX 5.2 R4：1＝与 WebGL 同强；旧 0.11 是独立的 alpha 权重）");
   assert.ok(m.curvatureAo > 0 && m.curvatureAo < 0.3, "曲率 AO 强度在保守区间");
   assert.ok(m.sastrugi && m.sastrugi.gain > 0 && m.sastrugi.gain < 0.08, "风纹对比度低（不喧宾夺主）");
   assert.ok(m.sastrugi.drift > 0 && m.sastrugi.drift < 0.02, "风纹漂移极慢");

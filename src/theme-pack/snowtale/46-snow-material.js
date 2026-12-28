@@ -24,8 +24,10 @@ var RAX_SNOW_MAT = {
   thin: 1.8,
   /* 接触带：宽度＝clamp(厚度×scale, min, max)，smoothstep(edge0, edge1, 厚度) 起效（GLSL 与 Canvas 同式）。 */
   contact: { scale: 0.14, min: 2.0, max: 9.0, edge0: 0.8, edge1: 3.0 },
-  /* 坡向明暗（Canvas2D）：受光坡提亮／背光坡压冷的 alpha 权重（旧 11 的 SHADE）。 */
-  slopeShade: 0.11,
+  /* 坡向明暗（Canvas2D）：SnowFX 5.2 R4 起是「相对 GLSL 等式的强度」——1＝与 WebGL 同式同强：受光／背光的目标色由 39 的
+   * raxSnowFormLight 按本表的 form／light* 算出，随深度的衰减按 form.fade0／fade1 分带（旧 11 内联画法的 SHADE 也读本项）。
+   * 旧值 0.11 是一档独立的 alpha 权重：Canvas2D 的坡向明暗只有 WebGL 的几分之一，整座丘读作平涂。 */
+  slopeShade: 1.0,
   /* 曲率（d²h/dx²，顶点属性 aSnowMat.x 下传）：凹（坡脚、坑）做局部遮蔽，凸（丘顶、脊）微微提亮。
    * 量级：PCHIP 解析斜率在 ≤3.5px 采样下的二阶差分，典型 0.02–0.3 ／px。 */
   curvatureAo: 0.18,

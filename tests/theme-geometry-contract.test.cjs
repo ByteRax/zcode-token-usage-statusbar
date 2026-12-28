@@ -550,14 +550,25 @@ test("雪面底线跟随 squircle 角：雪帽不再压进卡片可见边角（�
   const gs = ctx.zuSnowCreatePiles([ground], 24)[0].snapshot();
   const gi = gs.binEdges.findIndex((e) => e[0] <= 204.5 && e[1] > 204.5);
   const gap = 664 - (660 - superDrop(32, 1 - (centre(gs.binEdges, gi) - 200) / 32, 4));
-  /* SnowFX 5.2 R3：宽遮挡物（输入卡片）底下的地面积雪容量再减去一条按 x 的低频起伏（0–3px，面 id 派生）——几何本身的
-   * 口径不变：容量＝间隙−2.5−起伏。起伏值直接取产品函数，断言仍只验证「间隙按 squircle 角算」。 */
-  const sway = (surface, snap, i) => ctx.zuSnowUnderSway(surface.id, centre(snap.binEdges, i));
-  const swayL = sway(ground, gs, gi);
-  assert.ok(swayL >= 0 && swayL <= 3 + 1e-9, "卡片底下的容量起伏在 0–3px：" + swayL);
-  assert.ok(Math.abs(gs.capProfile[gi] - Math.max(0, gap - 2.5 - swayL)) < 1e-6, "遮挡物下沿按 squircle（减去容量起伏 " + swayL.toFixed(3) + "）：" + gs.capProfile[gi]);
-  const gri = gs.binEdges.findIndex((e) => e[0] <= 995.5 && e[1] > 995.5), gapR = 664 - (660 - superDrop(32, 1 - (1000 - centre(gs.binEdges, gri)) / 32, 2)), swayR = sway(ground, gs, gri);
-  assert.ok(Math.abs(gs.capProfile[gri] - Math.max(0, gapR - 2.5 - swayR)) < 1e-6, "遮挡物右下沿仍是圆弧（减去容量起伏 " + swayR.toFixed(3) + "）：" + gs.capProfile[gri]);
+  /* SnowFX 5.2 R4：宽遮挡物（输入卡片）底下的地面积雪容量＝基准−起伏——基准＝min(该列真实间隙, 卡片平底间隙)−2.5（再与厚度取小），
+   * 起伏＝zuSnowUnderSway(面 id, 卡片 x, 卡片宽, 列中心, 基准)（幅度随基准自适应，只往下走）。卡片下角（squircle／圆弧）的真实间隙
+   * 比平底大，基准取平底——圆角缺口留空，不再在两个下角各立一根尖角（R3 写法按上撬后的间隙填，真机形态下是 30px 的孤立尖角）。
+   * 本夹具平底间隙 4px → 基准 1.5；左右两个下角同一口径，squircle 与圆弧在这里不再有差别。 */
+  const flatGap = 664 - (600 + 60);
+  const underCap = (snap, i, gapI) => { const base = Math.min(24, Math.max(0, Math.min(gapI, flatGap) - 2.5)); return Math.max(0, Math.min(base, base - ctx.zuSnowUnderSway(ground.id, 200, 800, centre(snap.binEdges, i), base))); };
+  const swayL = ctx.zuSnowUnderSway(ground.id, 200, 800, centre(gs.binEdges, gi), 1.5);
+  assert.ok(swayL >= 0 && swayL <= 1.5, "卡片底下的容量起伏在 0–1.5px（基准 1.5 的 0.5–1.5 幅度×场）：" + swayL);
+  assert.ok(Math.abs(gs.capProfile[gi] - underCap(gs, gi, gap)) < 1e-6, "卡片左下角按平底间隙的基准减起伏（squircle 上撬的缺口留空）：" + gs.capProfile[gi]);
+  const gri = gs.binEdges.findIndex((e) => e[0] <= 995.5 && e[1] > 995.5), gapR = 664 - (660 - superDrop(32, 1 - (1000 - centre(gs.binEdges, gri)) / 32, 2));
+  assert.ok(Math.abs(gs.capProfile[gri] - underCap(gs, gri, gapR)) < 1e-6, "卡片右下角同一口径（圆弧缺口同样留空）：" + gs.capProfile[gri]);
+  /* 遮挡物下沿的 squircle 本身仍生效：窄遮挡物（<120px，不走长条起伏）底下的容量＝真实间隙−2.5——左下 squircle 与左下圆弧
+   * 在同一 x 上给出不同的间隙，容量随之不同。 */
+  const narrowAt = (x0, n) => ctx.zuSnowCreatePiles([Object.assign({}, ground, { id: "gn" + x0 + n, occluders: [{ role: "composer", x: x0, y: 600, width: 80, height: 60, radii: { tl: 0, tr: 0, br: 32, bl: 32, ebl: n } }] })], 24)[0].snapshot();   /* n：左下角的超椭圆指数（4＝squircle，2＝圆弧） */
+  const sq = narrowAt(460, 4), ar = narrowAt(460, 2), ni = (snap) => snap.binEdges.findIndex((e) => e[0] <= 464.5 && e[1] > 464.5);
+  const gapSq = 664 - (660 - superDrop(32, 1 - (centre(sq.binEdges, ni(sq)) - 460) / 32, 4)), gapAr = 664 - (660 - superDrop(32, 1 - (centre(ar.binEdges, ni(ar)) - 460) / 32, 2));
+  assert.ok(Math.abs(sq.capProfile[ni(sq)] - Math.max(0, gapSq - 2.5)) < 1e-6, "窄遮挡物左下 squircle：容量＝间隙−2.5：" + sq.capProfile[ni(sq)]);
+  assert.ok(Math.abs(ar.capProfile[ni(ar)] - Math.max(0, gapAr - 2.5)) < 1e-6, "窄遮挡物左下圆弧：容量＝间隙−2.5：" + ar.capProfile[ni(ar)]);
+  assert.ok(Math.abs(sq.capProfile[ni(sq)] - ar.capProfile[ni(ar)]) > 0.5, "squircle 与圆弧在同一列给出不同容量（" + sq.capProfile[ni(sq)].toFixed(2) + " vs " + ar.capProfile[ni(ar)].toFixed(2) + "）");
   /* 越界的指数不随行（与 05-host 的区间一致）；drop 对越界的 u 夹取 */
   const bad = ctx.zuSnowCreatePiles([Object.assign({}, surface, { id: "bad", radii: { tl: R, tr: R, br: 0, bl: 0, etl: 1e300, etr: 0.5 } })], 24)[0].snapshot();
   assert.deepEqual(plain(bad.radii), { tl: R, tr: R, br: 0, bl: 0 });

@@ -452,7 +452,7 @@ function recordingCtx() {
 
 test("S5/R01 兼容后端：Canvas2D 雪面顶线与 GPU 取同一个显示轮廓（节点同源、偏离 ≤1 CSS px）；薄雪半透明、冷底、窄亮边在雪内", () => {
   const c2d = load(["02-core", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "48-render-report", "24-mpm-auto-mode", "39-snow-display", "11-render"], ["zuThemePaintSnow"], { ZU_TOKENS: pack.PACK_TOKENS, ZU_DEBUG: [] });
-  const shared = load(["39-snow-display"], ["raxSnowBuildPileSegments", "RAX_SNOW_MESH_LOOK", "RAX_SNOW_PILE_PALETTES"]);
+  const shared = load(["39-snow-display"], ["raxSnowBuildPileSegments", "RAX_SNOW_MESH_LOOK", "RAX_SNOW_PILE_PALETTES", "raxSnowDepthTiers", "raxSnowTierColor"]);
   /* 真实雪丘（物理夹具）＋圆角基线：两后端共用 pileSnapshot */
   const phys = load(PHYS, ["zuSnowCreatePile"]);
   const pile = phys.zuSnowCreatePile({ id: "c", epoch: 1, kind: "capsule", role: "capsule", x0: 0, x1: 360, top: 300, baseY: 400, legal: true,
@@ -476,22 +476,21 @@ test("S5/R01 兼容后端：Canvas2D 雪面顶线与 GPU 取同一个显示轮�
     let maxDev = 0;
     for (let i = 0; i < top.length; i++) maxDev = Math.max(maxDev, Math.abs(top[i][0] - nodes[i][0]), Math.abs(top[i][1] - nodes[i][1]));
     assert.equal(maxDev, 0, "两后端顶线逐点相同（偏差 " + maxDev + "px ≤1 CSS px）");
-    /* SnowFX 5.2：Canvas2D 与 GLSL 同口径按「距顶面的绝对深度」分层——主体带是整段纯顶部新雪色（pal.top），
-       叠加带给松散层（pal.mid，顶下 5–16px）与压实层（顶下 14px 起，四级实色：松散色→压实色的 18%／45%／73%／100%，
-       最后一级一直到雪底）。压实层用整段一个多边形的实色分级，不再每几列建一个竖向渐变（第三轮审查：334 列的雪面
-       一帧 79 个渐变、365 次填充）；旧版更是从本段最高点拉到最低底的整段渐变，100px 的丘会拉成一张白幕。 */
+    /* SnowFX 5.2：Canvas2D 与 GLSL 同口径按「距顶面的绝对深度」分层——主体带是整段纯顶部新雪色（pal.top），叠加带给松散层与压实层。
+     * SnowFX 5.2 R4：叠加带不再手写「松散层一条＋压实层四级实色」，而是 39 的 raxSnowDepthTiers／raxSnowTierColor——GLSL 顶→中（5–16px）、
+       中→底（14–55px）两段 smoothstep 的分带等价（带内取均值），5–16px 六带、16–55px 八带、以深一档；相邻两带亮度差 ≤2.5%。
+       仍是整段一个多边形一种颜色，不再每几列建一个竖向渐变（第三轮审查：334 列的雪面一帧 79 个渐变、365 次填充）。 */
     const rgb = (c) => "rgb(" + c.map((v) => Math.round(v * 255)).join(",") + ")";
-    const midR = pal.mid.map((v) => Math.round(v * 255)), botR = pal.bot.map((v) => Math.round(v * 255));
-    const mix = (t) => "rgb(" + midR.map((v, i) => Math.round(v + (botR[i] - v) * t)).join(",") + ")";
+    const tiers = shared.raxSnowDepthTiers(null), tierN = tiers.length / 4, tierCss = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].map((k) => shared.raxSnowTierColor(light, tiers, k));
     assert.equal(rec.grads.length, 0, "分层不再用渐变");
     assert.equal(rec.fills[0].style, rgb(pal.top), "主体带整段填顶部新雪色");
-    assert.ok(rec.fills.some((f) => f !== rec.fills[0] && f.style === rgb(pal.mid)), "有松散层的叠加带");
-    for (const [t, style] of [[0.18, mix(0.18)], [0.45, mix(0.45)], [0.73, mix(0.73)], [1, rgb(pal.bot)]]) {
-      assert.ok(rec.fills.some((f) => f !== rec.fills[0] && f.style === style), "压实层有 " + (t * 100) + "% 档的叠加带：" + style);
-    }
-    /* 这片雪最厚 24px：压实层最深的一档（顶下 44px 起）在这里没有面积——它的路径上缘与下缘重合在雪底。 */
-    const deep = rec.fills.filter((f) => f.style === rgb(pal.bot));
-    assert.ok(deep.length >= 1 && deep.every((f) => f.path.every((c) => c.length < 3 || c[2] >= 400 - 24 - 1e-9)), "厚雪不足 44px 时最深一档贴在雪底（零面积）");
+    assert.ok(rec.fills.some((f) => f !== rec.fills[0] && tierCss.includes(f.style)), "有深度色带的叠加带：" + rec.fills.filter((f) => tierCss.includes(f.style)).length);
+    /* 这片雪最厚 24px：够得着的带落在顶下 24px 以内（16–55px 段的头两带 16–21／21–26，后者到雪底为止）；55px 以深那一档在这里没有面积。 */
+    const reached = rec.fills.filter((f) => f !== rec.fills[0] && tierCss.includes(f.style));
+    assert.ok(reached.length >= 7 && reached.length <= 9, "24px 厚的雪出了 5–16px 六带＋16–21／21–26 两带：" + reached.length);
+    for (const f of reached) assert.ok(f.style !== tierCss[tierN], "厚雪不足 55px 时最深一档不出笔");
+    const baseMax = Math.max(...snap.baseProfile);   /* 胶囊圆头的承载线本身低于 baseY */
+    for (const f of reached) for (const c of f.path) if (c.length >= 3) assert.ok(c[2] <= baseMax + 1e-9, "带的路径不越过雪底（承载线最低 y＝" + baseMax.toFixed(2) + "）");
     const flat = recordingCtx(); delete flat.ctx.createLinearGradient;
     c2d.zuThemePaintSnow(flat.ctx, { piles: [snap], flakes: [], viewport: { height: 400 } }, light);
     assert.deepEqual(flat.fills.map((f) => f.style), rec.fills.map((f) => f.style), "有没有 createLinearGradient 结果相同（不再依赖它）");

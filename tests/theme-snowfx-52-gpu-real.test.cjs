@@ -23,13 +23,9 @@ const { spawn } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 const pack = require('./helpers/theme-pack-load.cjs');
 
-const chromeCandidates = [process.env.ZUSAGE_TEST_CHROME, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium', '/usr/bin/chromium', '/usr/bin/google-chrome',
-  /* Windows（与 tests/helpers/pill-theme-fixture.cjs 同一份候选）：此前只列 macOS／Linux，Windows 上本用例恒 SKIP，
-   * 真实 GPU 路径在该平台从未被自动执行过（每日巡检 2026-12-24）。无 GPU 的机器仍由下面的软件回退适配器判定显式跳过。 */
-  process.env.PROGRAMFILES && path.join(process.env.PROGRAMFILES, 'Google/Chrome/Application/chrome.exe'),
-  process.env['PROGRAMFILES(X86)'] && path.join(process.env['PROGRAMFILES(X86)'], 'Google/Chrome/Application/chrome.exe')].filter(Boolean);
-const chrome = chromeCandidates.find((file) => { try { fs.accessSync(file, fs.constants.X_OK); return true; } catch (e) { return false; } });
+/* SnowFX 5.2 R4（P2-02）：Chrome 候选凭真跑一次 `--version` 入选（tests/helpers/headless-chrome-eval.cjs，Windows 候选也在那张表里）；
+ * 起法仍留在本文件——WebGPU 用例要多带 --enable-unsafe-webgpu。无 GPU 的机器仍由下面的软件回退适配器判定显式跳过。 */
+const { chrome } = require('./helpers/headless-chrome-eval.cjs');
 const skipReason = process.env.ZUSAGE_SKIP_GPU_REAL ? 'ZUSAGE_SKIP_GPU_REAL is set' : !chrome ? 'Chromium/Chrome not available' : typeof WebSocket !== 'function' ? 'Node WebSocket not available' : false;
 
 async function inChrome(expressions, stopAfterFirst) {
