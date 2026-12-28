@@ -1308,7 +1308,8 @@ function raxCreateSnowTaleScene(opts) {
        * SnowFX 5.2 R2（性能）：适配器只建一份（闭包读 activeWaveGfx）——铲车载雪的每一帧都走这里，旧写法
        * 每帧新建 1 个对象＋8 个闭包。 */
       activeWaveGfx = waveGfx;
-      raxSnowPlowWaveDraw(plowWaveAdapter, raxSnowPlowWaveShape(wm, raxSnowPlowWavePour(plow)), waveFade);
+      /* SnowFX 5.2 R4.1：第三参是动画钟——卷浪的背肩／波峰／前鼓包／唇部随时间慢摆（39 的 raxSnowPlowWaveShape），重载时不再是一块定型的平台。 */
+      raxSnowPlowWaveDraw(plowWaveAdapter, raxSnowPlowWaveShape(wm, raxSnowPlowWavePour(plow), animTime), waveFade);
     }
   }
   /* SnowTale Festive:1113-1141 edge-exit dive: 0.72s quadratic arc (rotate 0.96, scale 0.55) with a

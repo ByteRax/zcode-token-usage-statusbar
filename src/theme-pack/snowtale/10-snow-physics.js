@@ -125,6 +125,12 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
   /* SnowFX 5.2 R3 · 放血形成的雪裙列：容量曾被塔柱放血抬高（bleedRaised），bleedBase 记抬高之前的容量——现高仍超出它 ≥ DROP 时
    * 这一列继续向外摊（relax 的塔柱判定认它）。质量守恒放血只抬紧邻接收列的容量，3–4 列宽的塔放平后会在雪裙边缘留下台阶。 */
   var bleedRaised = new Uint8Array(count), bleedBase = new Float64Array(count);
+  /* SnowFX 5.2 R4.1 · 铲后回盖整平（levelFreshCut）：cutBase＝这一列最近一次被削（markCut）之后的残底厚度，NaN＝不在回盖期；
+   * cutAge＝削后经过的秒数（bodyStep 累加，超时出队）；cutLive＝在队列的列数（为 0 时 bodyStep 不扫）；
+   * cutLevel＝整平的质量缓冲（写、读完即清零）。只在落到回盖期列上的沉积里用。 */
+  /* 几何迁移（setGeometry 重建雪堆）不搬这三张表：新地基新账——迁移后的列从「未削」起算，回盖期最多中断一代（≤60s）。 */
+  var cutBase = new Float64Array(count).fill(NaN), cutAge = new Float32Array(count), cutLevel = new Float64Array(count), cutLive = 0;
+  var ZU_SNOW_CUT_LEVEL_LAMBDA = 0.5, ZU_SNOW_CUT_LEVEL_RUN = 40, ZU_SNOW_CUT_COVER = 28, ZU_SNOW_CUT_COVER_S = 60;   /* 每次落雪拉向平均厚度的比例；向两侧各扩至多 px；回盖期＝残底之上不足 28px 且削后不到 60s */
   /* SnowFX v2 hot-loop cache (bit-exact): per-bin width / shelf line as typed arrays so relax() and
    * crossing() touch no object properties and run no binary search; relaxActive lets a pile that is
   * not receiving snow skip relaxation entirely (no transfer last pass ⇒ none next pass). */
@@ -220,6 +226,11 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
       }
       cap = Math.min(cap, surfaceMaxDepth * cornerScale);
       silhouette = cornerScale < 1 ? 1 : 0;
+      /* SnowFX 5.2 R4.1 · 檐面自由列的容量起伏：无控件遮挡时檐面自由列的容量恒等于积雪厚度，落满后顶线是一条钉在厚度上的水平长条
+       * （三轮／十轮铲后照样回到这条平台）。与卡片底下长条同法：容量＝基准−起伏，起伏只往下走、幅度随这一列的基准厚度自适应
+       * （zuSnowLedgeAmp），场沿用 R4 的归一化三尺度值噪声（zuSnowUnderField，按「面 id｜ledge」缓存）。最高处仍可到厚度——
+       * 檐面不长雪丘的 R3 契约不变（capMax ≤ 厚度），只是不再是一整条平台。圆角锥形列按锥形后的基准算，圆角里起伏同步收小。 */
+      cap = Math.max(0, Math.min(cap, cap - zuSnowLedgeSway(id, x0, width, bcx, cap)));
     }
     /* Local available-height cap beneath solid occluders above this surface (e.g. Composer above
      * Ground bottom gap, or Git Capsule above Composer). Keeps surface continuous without cutting columns. */
@@ -504,9 +515,11 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
      * above this surface) keep their fixed gap cap so snow never pushes into the host control,
      * (3) capsule thin snow is excluded, (4) the growth is written to capProfile so the same
      * ledger/relax/import path stays conservative, (5) SnowFX 5.2 R3: ledges (the composer card
-     * top) multiply by ZU_SNOW_LEDGE_MOUND_GROW instead of 1.6x. */
-    if (role !== "capsule" && (!(occluders.length && role === "ground") || duneZone)) {
-      var moundCeiling = surfaceMaxDepth * (role === "composer" ? ZU_SNOW_LEDGE_MOUND_GROW : 1.6);
+     * top) do not grow mounds (ZU_SNOW_LEDGE_MOUND_GROW = 1 caps them at the thickness in growCap).
+     * SnowFX 5.2 R4.1：檐面整段跳过——R3 时靠「抬顶＝厚度×圆角 ≥ 现有容量」在数值上恰好不成立来挡，檐面容量有了起伏（≤ 厚度）之后
+     * 这一道会满 94% 的列抬回厚度、把起伏抹平，所以在这里显式跳过。 */
+    if (role !== "capsule" && role !== "composer" && (!(occluders.length && role === "ground") || duneZone)) {
+      var moundCeiling = surfaceMaxDepth * 1.6;
       for (var mi = 0; mi < targets.length; mi++) {
         var mIdx = targets[mi].index;
         if (capProfile[mIdx] <= 0 || heights[mIdx] < capProfile[mIdx] * 0.94 || gapCapped[mIdx] || occEdgeTaper[mIdx]) continue;   /* 渐变列（occEdgeTaper）同 gapCapped：不抬 */
@@ -558,7 +571,7 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
           /* SnowFX 5.2 R3：按容量填满时高度精确落到容量上（见 importSegment 的同款注释：回推差 1ulp 会让满列留下浮点余量）。 */
           heights[bin.index] = amount === capacity && capacity > 0 ? capProfile[bin.index] : heights[bin.index] + amount / wNew;
           /* SnowFX 5.2 R2：新雪落在断面上——盖住多少褪多少（按厚度比例）。 */
-          if (freshCut && freshCut[bin.index] > 0) { freshCut[bin.index] *= (heights[bin.index] - amount / wNew) / heights[bin.index]; cutVersion++; }
+          if (freshCut && freshCut[bin.index] > 0) { if (heights[bin.index] > 1e-12) freshCut[bin.index] *= (heights[bin.index] - amount / wNew) / heights[bin.index]; cutVersion++; }
           if (heights[bin.index] > 1e-12) density[bin.index] = Math.min(ZU_SNOW_DENSITY_MAX, (oldMass + amount) / (heights[bin.index] * wNew));
         } else heights[bin.index] = amount === capacity && capacity > 0 ? capProfile[bin.index] : heights[bin.index] + amount / widthOf(bin.index);
         used += amount;
@@ -578,12 +591,71 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
     }
     capLoss += remaining;
     if (flow) flow("deposit", mass, landed, remaining);   /* SnowFX 5.2 R2：质量追踪（P1-05），见 pileFlow */
+    /* SnowFX 5.2 R4.1：落在回盖期列上的雪把整段断面拉平（见 levelFreshCut）——铲后回盖不再是一个个互不相连的小雪块。 */
+    if (landed > 0 && cutBase[center] === cutBase[center] && heights[center] - cutBase[center] < ZU_SNOW_CUT_COVER) levelFreshCut(center);
     /* SnowFX v2.1 R2 · S01：只有真实落下的雪才唤醒松弛。列已满（全部进 capLoss）时以前也会置位，
      * 于是每一片落在满列上的雪花都让下一次 relax 白扫一遍。 */
     if (landed > 0) relaxActive = true;
     if (requireTransfer && remaining === mass) return null;
     return true;
   }
+  /* SnowFX 5.2 R4.1 · 铲后回盖整平：单片雪花的质量相当于一块 7px 半径、1px 厚的雪饼——落在厚雪上互相叠成整体，落在刚铲过的薄残底上
+   * 就是一个个互不相连的小雪块（车辙回盖读作「一排小雪块」）。雪落在「回盖期」的列上时（最近被削过、削后残底之上不足
+   * ZU_SNOW_CUT_COVER px、削后不到 ZU_SNOW_CUT_COVER_S 秒），以落点为中心、向两侧扩到回盖期连段的边界（各至多 ZU_SNOW_CUT_LEVEL_RUN px，
+   * 不跨承载线），把这一段「残底之上的回盖」朝平均回盖拉 ZU_SNOW_CUT_LEVEL_LAMBDA：高于目标的列按比例给、低于目标的列按比例收，升高的列
+   * 不超过自己的容量；两边总量相等，Σh·ρ·w 严格不变。残底（cutBase＝削后的厚度）本身不动——铲车残道、鼠标扫出的沟都原样保留。
+   * 回盖超过 28px 或超时后不再整平，之后的落雪照旧（厚底上的自然起伏）。
+   * 不借 freshCut 做判据：它是材质的断面强度，落一片雪就按厚度比例衰减（残底 0.3px 的列落一片就掉到 0.03），撑不过回盖期。
+   * 只在落到回盖期列上的沉积里跑（回盖期里每片落雪都会进来，高密度时每帧几次；窗口两侧各 ≤40px、三趟短循环），不是每帧全量扫描。 */
+  function levelFreshCut(center) {
+    var cxC = (bins[center].left + bins[center].right) * 0.5, lo = center, hi = center, i;
+    while (lo > 0 && inCutWindow(lo - 1) && cxC - (bins[lo - 1].left + bins[lo - 1].right) * 0.5 <= ZU_SNOW_CUT_LEVEL_RUN && sameShelf(cxC, (bins[lo - 1].left + bins[lo - 1].right) * 0.5)) lo--;
+    while (hi < count - 1 && inCutWindow(hi + 1) && (bins[hi + 1].left + bins[hi + 1].right) * 0.5 - cxC <= ZU_SNOW_CUT_LEVEL_RUN && sameShelf(cxC, (bins[hi + 1].left + bins[hi + 1].right) * 0.5)) hi++;
+    if (hi - lo < 2) return 0;
+    /* 整平的是「削后回盖」这一层的几何，不是质量、也不是整列厚度：目标厚度_i＝残底_i（cutBase）＋连段的平均回盖。只拉平回盖层，
+     * 削出来的地形（铲车残道、鼠标扫出的沟、沟底的起伏）原样保留；高于目标的列按本列密度折质量给出（密度不变），低于目标的列以 ρ＝1
+     * 收下再混合回推平均密度（与 relax 同口径）；升高的列不超过自己的容量。两边总量取小后按比例缩，Σh·ρ·w 严格不变。
+     * （按质量平均会把压实核心的质量搬给松散的邻列——等厚的雪面被搅出高低；按整列厚度平均会把扫沟里的雪搬到沟外。） */
+    var coverSum = 0, widthSum = 0;
+    for (i = lo; i <= hi; i++) { coverSum += (heights[i] - cutBase[i]) * binW[i]; widthSum += binW[i]; cutLevel[i] = 0; }
+    var meanCover = coverSum / widthSum, give = 0, take = 0;
+    for (i = lo; i <= hi; i++) {
+      var dh = (cutBase[i] + meanCover - heights[i]) * ZU_SNOW_CUT_LEVEL_LAMBDA;
+      if (dh > 0) { var room = Math.max(0, capProfile[i] - heights[i]); dh = dh < room ? dh : room; give += dh * binW[i]; }
+      else take -= dh * (density ? density[i] : 1) * binW[i];
+      cutLevel[i] = dh;
+    }
+    if (!(give > 0) || !(take > 0)) return 0;
+    var kGive = give > take ? take / give : 1, kTake = take > give ? give / take : 1, moved = 0;
+    for (i = lo; i <= hi; i++) {
+      var d2 = cutLevel[i];
+      cutLevel[i] = 0;
+      if (!d2) continue;
+      if (d2 > 0) {
+        d2 *= kGive;
+        if (!(d2 > 0)) continue;
+        var w2 = binW[i], m2 = colMass(i);
+        heights[i] += d2;
+        if (density) density[i] = Math.min(ZU_SNOW_DENSITY_MAX, (m2 + d2 * w2) / (heights[i] * w2));
+        moved += d2 * w2;
+      } else {
+        d2 *= kTake;
+        moved -= d2 * (density ? density[i] : 1) * binW[i];
+        heights[i] += d2;
+      }
+    }
+    /* 断面连段内多列改了高度：最高雪沿缓存按「只降不升」维护（与 deposit 同式），不作废——作废会让同一物理步里后面每片雪花的触面快判
+     * 都整面重算（回盖期里每帧都有几次整平，对抗审查实测物理步 +0.5%～4%）。只降不升是安全的：快判要求 limit ≤ 真实最高雪沿，
+     * 连段外没动、连段里的列逐个压进去，升高的列一定被看到；窗口里整体变矮时 limit 偏保守到本物理步结束。 */
+    if (topCache.step >= 0) {
+      var tcTop2 = Infinity;
+      for (i = lo; i <= hi; i++) { var ty2 = binFloor[i] - heights[i]; if (ty2 < tcTop2) tcTop2 = ty2; }
+      if (tcTop2 < topCache.limit) topCache.limit = tcTop2;
+    }
+    return moved * 0.5;
+  }
+  /* 整平窗口里的邻列：回盖不到 1.6 倍回盖期厚度都在——大雪块刚把一列顶过回盖线时它自己不再触发整平，但邻列落雪时仍把它一起拉平。 */
+  function inCutWindow(i) { return cutBase[i] === cutBase[i] && heights[i] - cutBase[i] < ZU_SNOW_CUT_COVER * 1.6; }
   function extract(left, right, fraction, limit, wholeBins) {
     if (!Number.isFinite(left) || !Number.isFinite(right) || right < left || !Number.isFinite(fraction) || fraction < 0 || fraction > 1 ||
         (limit !== undefined && (!Number.isFinite(limit) || limit < 0))) return null;
@@ -1015,6 +1087,9 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
     if (!freshCut) freshCut = new Float64Array(count);
     if (strength > 1) strength = 1;
     if (freshCut[i] < strength) { freshCut[i] = strength; cutVersion++; }
+    /* SnowFX 5.2 R4.1：记下削后的残底厚度、进回盖队列（调用方都在改完 heights 之后才调这里）。 */
+    if (!(cutBase[i] === cutBase[i])) cutLive++;
+    cutBase[i] = heights[i]; cutAge[i] = 0;
   }
   /* 列区间 [i0,i1) 按各列现有质量成比例取走至多 mass（密度不变）。返回实际取走的质量。 */
   function takeColumns(i0, i1, mass) {
@@ -1207,12 +1282,22 @@ function zuSnowCreatePile(surface, maxDepth, binLimit, body, flow) {
       for (var fc = 0; fc < count; fc++) {
         var cv = freshCut[fc];
         if (cv <= 0) continue;
-        cv = cv < 0.02 ? 0 : cv * keep;
+        /* SnowFX 5.2 R4.1：NaN 归零——容量为 0 的列上落雪时 deposit 里 (0−0)/0 会把断面强度算成 NaN，NaN 永远比不过 0.02、
+         * 这一段就每拍都扫、cutVersion 每拍都变（借阅缓冲每帧重拷）。 */
+        cv = cv !== cv || cv < 0.02 ? 0 : cv * keep;
         freshCut[fc] = cv;
         if (cv > 0) cutAny = true;
       }
       cutVersion++;
       if (!cutAny) freshCut = null;   /* 全部归零：借阅缓冲下一拍清零，之后不再进这个循环 */
+    }
+    /* SnowFX 5.2 R4.1：回盖队列老化——削后超过 ZU_SNOW_CUT_COVER_S 秒的列出队（列数清零后这一段不再扫）。 */
+    if (cutLive > 0) {
+      for (var cb = 0; cb < count; cb++) {
+        if (!(cutBase[cb] === cutBase[cb])) continue;
+        cutAge[cb] += dt;
+        if (cutAge[cb] >= ZU_SNOW_CUT_COVER_S) { cutBase[cb] = NaN; cutLive--; }
+      }
     }
     if (!density) return 0;
     var melted = 0, creep = 0.02 * dt, depthRef = Math.max(6, surfaceMaxDepth * 1.2);
@@ -1419,6 +1504,18 @@ function zuSnowUnderField(id, x0, width) {
 function zuSnowUnderRelief(id, width, x) { return zuSnowUnderField(id, 0, width)(x); }   /* 相对遮挡物左沿量起伏：测试与诊断用的只读探针（生产建容量走 zuSnowUnderSway） */
 function zuSnowUnderSway(id, x0, width, x, thick) {
   return zuSnowUnderAmp(thick) * zuSnowUnderField(id, x0, width)(x);
+}
+/* SnowFX 5.2 R4.1 · 檐面（输入卡片顶）自由列的容量起伏幅度：厚度的 18%（钳 1–9px——48px 厚 8.6px、24px 厚 4.3px；48px 以上每厚 1px
+ * 再加 0.06px：96px 厚 11.9px、160px 厚 15.7px），且不超过这一列基准容量的一半（圆角锥形列里起伏同步收小，容量不会起伏到 0 以下）。
+ * 场与卡片底下长条同一套（zuSnowUnderField）。 */
+function zuSnowLedgeAmp(thick) {
+  var t = Number.isFinite(thick) && thick > 0 ? thick : 0;
+  /* 48px 以上继续缓涨：最大容量设置（160px）下卡片顶如果只有 ±9px 的缓波，仍读作平台（R4.1 对抗审查 P2）；
+   * 36／24／48px 厚的幅度与首版逐位相同（金值与几何契约不受影响）。 */
+  return Math.min(t * 0.5, Math.max(1, Math.min(9, t * 0.18)) + Math.max(0, t - 48) * 0.06);
+}
+function zuSnowLedgeSway(id, x0, width, x, thick) {
+  return zuSnowLedgeAmp(thick) * zuSnowUnderField(String(id) + "|ledge", x0, width)(x);
 }
 function zuSnowDuneSeed(str) {
   var h = 2166136261;

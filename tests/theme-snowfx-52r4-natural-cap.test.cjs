@@ -281,3 +281,57 @@ test("卸雪内坡面：卸雪抬起的容量在朝向卡片底下长条的那�
   free.receiveDump(1150, 20000);
   assert.ok(frv.cap[iFree] >= 100, "远离卡片（170px）的卸雪照旧抬到硬顶一带（" + frv.cap[iFree].toFixed(1) + "）");
 });
+
+test("檐面容量起伏在几何迁移（setGeometry 换代）后保留：迁移只搬「超过用户厚度」的容量，檐面封顶＝厚度，被起伏压低的列不会被抬回厚度（R4.1 对抗审查 P3 的证明）", () => {
+  const api = load(PHYS, ["zuSnowCreateSimulation", "zuSnowLedgeSway", "zuSnowLedgeAmp"]);
+  const W = 1440, H = 900, TOP = 724, ROUND = { tl: 32, tr: 32, br: 32, bl: 32, etl: 4, etr: 4, ebr: 4, ebl: 4 }, FLAT = { tl: 0, tr: 0, br: 0, bl: 0 };
+  const ALLOWED = { snow: true, pet: true, vehicle: true, snowball: true, snowman: true, maxConcurrentActors: 6 };
+  const mk = (cx0, cx1, w) => [
+    { id: "card", epoch: 3, paneKey: "P", kind: "ledge", role: "composer", layerKey: "composer", x0: cx0, x1: cx1, top: TOP - 64, baseY: TOP, legal: true, radii: ROUND, supportSpan: { left: cx0 + 14, right: cx1 - 14 }, occluders: [], allowed: ALLOWED },
+    { id: "G", epoch: 3, paneKey: "P", kind: "floor", role: "ground", layerKey: "ground", x0: 0, x1: w, top: 0, baseY: H, legal: true, radii: FLAT, supportSpan: { left: 6, right: w - 6 },
+      occluders: [{ role: "composer", x: cx0, y: TOP, width: cx1 - cx0, height: H - TOP - 28, radii: ROUND }], allowed: ALLOWED }];
+  const THICK = 48;
+  const sim = api.zuSnowCreateSimulation({ width: W, height: H, maxDepth: THICK, rng: lcg(77), snowBody: true, surfaces: [], snowViewport: { x: 0, y: 0, width: W, height: H - 28 } });
+  sim.configure({ density: 900, flakeSize: 1.6, wind: 0.2, busy: false });
+  sim.configurePlow({ autoClear: false, intervalMin: 3, speed: 1.2, style: "classic" });
+  assert.equal(sim.setGeometry(mk(388, 1052, W), { width: W, height: H }, { x: 0, y: 0, width: W, height: H - 28 }), true);
+  for (let i = 0; i < 150 * 60; i++) sim.advance(1 / 60);
+  const card = () => sim.drawSnapshot(0).piles.find((q) => q.role === "composer");
+  /* 自由列＝离两端 ≥48px（避开圆角锥形列）；每列容量应恰为 厚度 − zuSnowLedgeSway(id, x0, 宽度, 列中心, 厚度) */
+  const free = (pl) => { const out = [], x0 = pl.x0, w = pl.x1 - pl.x0; for (let i = 0; i < pl.heights.length; i++) { const cx = (pl.binEdges[i][0] + pl.binEdges[i][1]) / 2; if (cx >= x0 + 48 && cx <= x1of(pl) - 48) out.push({ cx, cap: pl.capProfile[i], h: pl.heights[i], want: THICK - api.zuSnowLedgeSway(pl.id, x0, w, cx, THICK) }); } return out; };
+  const x1of = (pl) => pl.x1;
+  let cols = free(card()), amp = api.zuSnowLedgeAmp(THICK);
+  const rel = Math.max(...cols.map((c) => c.cap)) - Math.min(...cols.map((c) => c.cap));
+  assert.ok(rel >= amp * 0.6 && Math.max(...cols.map((c) => c.cap)) <= THICK + 1e-9, "迁移前：檐面自由列容量有起伏（幅 " + rel.toFixed(2) + "px／幅度 " + amp.toFixed(2) + "）且不超过厚度");
+  for (const c of cols) assert.ok(Math.abs(c.cap - c.want) <= 1e-9, "迁移前容量＝厚度−起伏：" + c.cx.toFixed(1) + " " + c.cap + " vs " + c.want);
+  assert.ok(Math.min(...cols.map((c) => c.h)) >= THICK - amp - 2, "夹具成立：卡片顶已落满（最低 " + Math.min(...cols.map((c) => c.h)).toFixed(1) + "px）");
+  /* 换代：卡片整体右移 60px、窗口加宽到 1500——旧容量剖面按新列中心重采样后交给新面 */
+  const W2 = 1500, SV2 = { x: 0, y: 0, width: W2, height: H - 28 };
+  assert.equal(sim.setGeometry(mk(448, 1112, W2), { width: W2, height: H }, SV2), true);
+  cols = free(card());
+  let lifted = 0;
+  for (const c of cols) {
+    if (c.cap > c.want + 1e-9) lifted++;
+    assert.ok(Math.abs(c.cap - c.want) <= 1e-9, "迁移后容量仍是厚度−起伏（没有被旧容量抬回厚度）：" + c.cx.toFixed(1) + " " + c.cap.toFixed(4) + " vs " + c.want.toFixed(4));
+    assert.ok(c.h <= c.cap + 1e-6, "迁移后雪高不超过新容量：" + c.cx.toFixed(1) + " h " + c.h.toFixed(3) + " cap " + c.cap.toFixed(3));
+  }
+  assert.equal(lifted, 0, "没有被抬容量的列");
+  /* 再降 60 秒：落满后的顶面跟随新几何的起伏（不是平台） */
+  for (let i = 0; i < 60 * 60; i++) sim.advance(1 / 60);
+  cols = free(card());
+  const hi = Math.max(...cols.map((c) => c.h)), lo = Math.min(...cols.map((c) => c.h));
+  assert.ok(hi - lo >= amp * 0.5 && hi <= THICK + 1e-9, "迁移后再落满：顶面仍有起伏（" + lo.toFixed(1) + "–" + hi.toFixed(1) + "px）");
+  const l = sim.ledger();
+  assert.ok(Math.abs(l.error) / Math.max(1, l.input) <= 1e-9, "账本闭合（" + (l.error / Math.max(1, l.input)).toExponential(2) + "）");
+});
+
+test("檐面起伏幅度金值：厚度的 18%（钳 1–9px），48px 以上每厚 1px 再加 0.06px（96px 厚 11.88、160px 厚 15.72），且不超过厚度的一半；非正厚度为 0", () => {
+  /* R4.1 收口审查的变异存活：去掉 min(9, …) 的钳制没有任何用例会红。 */
+  const amp = load(PILE, ["zuSnowLedgeAmp"]).zuSnowLedgeAmp;
+  const near = (a, b) => Math.abs(a - b) <= 1e-9;
+  assert.ok(near(amp(24), 4.32) && near(amp(36), 6.48) && near(amp(48), 8.64), "常规厚度＝厚度的 18%：" + [amp(24), amp(36), amp(48)].map((v) => v.toFixed(3)).join("/"));
+  assert.ok(near(amp(64), 9.96) && near(amp(96), 11.88) && near(amp(160), 15.72), "48px 以上缓涨（钳制 9px 不再封顶）：" + [amp(64), amp(96), amp(160)].map((v) => v.toFixed(3)).join("/"));
+  assert.ok(near(amp(5), 1) && near(amp(1), 0.5) && near(amp(2), 1), "薄雪钳在 1px 且不超过厚度的一半：" + [amp(5), amp(1), amp(2)].map((v) => v.toFixed(3)).join("/"));
+  for (let t = 1; t <= 200; t += 0.5) assert.ok(amp(t) <= t * 0.5 + 1e-12 && amp(t) >= Math.min(1, t * 0.5) - 1e-12, "任何厚度都不超过一半、也不低于 min(1px, 一半)：t=" + t);
+  assert.equal(amp(0), 0); assert.equal(amp(-3), 0); assert.equal(amp(NaN), 0);
+});

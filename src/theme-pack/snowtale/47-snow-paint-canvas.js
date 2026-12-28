@@ -6,7 +6,8 @@
  *     旧画法正确的几何（terrain 列、堤列 fb、薄层、贴地接触带、顶缘亮边）之上加坡向＋曲率明暗、
  *     风纹（有界的路径填充，不做逐像素循环）、坡脚接触／投影带、新鲜断面色。
  * 约束：一帧 0 个逐列渐变；每个连续雪段的填充有界（SnowFX 5.2 R4 钉死结构性上界 161：坡脚 2＋主体 1＋最深档 1＋深度色带 14＋薄层 1＋
- * 接触带 3＋坡向明暗 ≤110（22 连段×5 带，另有出笔预算）＋曲率 ≤24 连段＋风纹 3＋断面 2；真实丘形一段只有几个坡段，厚雪段实际
+ * 接触带 3＋坡向明暗 ≤110（SnowFX 5.2 R4.1：由 39 的预算规划分配——空间分区保底顶带、余量按贡献加档，47 与 11 共用）＋曲率 ≤24 连段
+ * ＋风纹 3＋断面 2；真实丘形一段只有几个坡段，厚雪段实际
  * ≈25–40 次）；一帧内世界坐标
  * 确定性（风纹／断面位置由种子哈希决定，不逐帧抖动）。物理 Float64Array 只读。坡度取 ±form.slopePx 宽窗中心差分（11 的内联画法
  * 取节点原始 slope，丘顶拐角的过渡因此更硬）。
@@ -179,9 +180,12 @@ function raxSnowPaintPilesCanvas(ctx, piles, light, look) {
             ctx.fillStyle = raxSnowTierColor(light, tiers, tier); ctx.globalAlpha = 0.985 * cov;
             raxSnowPaintBand(ctx, pts, a, b, depthToHeight(tiers[tier * 4] - 1), depthToHeight(tiers[tier * 4 + 1]));
           }
-          /* 坡向明暗：连续同向并成一个连段（每段 ≤24 个连段）。SnowFX 5.2 R4：目标色＝GLSL 坡向明暗的 JS 等价（39 的 raxSnowFormLight：受光坡提到
-           * 纯白、背光坡压成冰蓝），沿真实雪面按 46 的 form.fade0／fade1 分带衰减（raxSnowPaintFormBands：顶下 6px 内全强、26px 处收没），
-           * 与 WebGL 同式同强；坡度取 ±slopePx 宽窗中心差分，丘顶拐角的受光→背光过渡是渐变。深处不再带任何坡向明暗。 */
+          /* 坡向明暗：连续同向并成一个连段。SnowFX 5.2 R4：目标色＝GLSL 坡向明暗的 JS 等价（39 的 raxSnowFormLight：受光坡提到
+           * 纯白、背光坡压成冰蓝），沿真实雪面按 46 的 form.fade0／fade1 分带衰减（顶下 6px 内全强、26px 处收没），与 WebGL 同式同强；
+           * 坡度取 ±slopePx 宽窗中心差分，丘顶拐角的受光→背光过渡是渐变。深处不再带任何坡向明暗。
+           * SnowFX 5.2 R4.1（P2-01）：哪些连段出笔、各出几档深度带，由 39 的 raxSnowFormPlanSegment 统一规划（空间分区保底顶带、余量按贡献
+           * 加档；出笔硬上限 110），与 11 的内联路径同一套规则——不再按从左到右的遍历顺序把预算用完。一个连续雪段的填充数由此有界：
+           * 坡脚 2＋主体 1＋最深档 1＋深度层 14＋薄层 1＋接触带 3＋坡向 110＋曲率 24＋风纹 3＋断面 2＝161。 */
           var SR = mat && mat.form && Number.isFinite(mat.form.slopePx) ? mat.form.slopePx : 14;
           var broadSlope = function (k) {
             var ka = k, kb = k;
@@ -190,23 +194,7 @@ function raxSnowPaintPilesCanvas(ctx, piles, light, look) {
             var dxx = pts[kb].x - pts[ka].x;
             return dxx > 1e-4 ? (pts[kb].h - pts[ka].h) / dxx : (pts[k].slope || 0);
           };
-          /* 连段数（22）与出笔预算（110＝22×5 带）封顶只防极端锯齿雪面：真实丘形一段里只有几个坡段。带从深到浅画，预算用尽时停下的
-           * 是浅带与后面的连段（见 39）。一个连续雪段的填充数由此有界：坡脚 2＋主体 1＋最深档 1＋深度层 14＋薄层 1＋接触带 3＋坡向 110
-           * ＋曲率 24＋风纹 3＋断面 2＝161。 */
-          var formBands = raxSnowFormBands(mat), runs = 0, shadeBudget = { left: 110 };
-          var flushShade = function (r0, r1, sign, slopeMax) {
-            if (runs >= 22 || shadeBudget.left <= 0 || !(r1 > r0) || !(slopeMax > 1e-4)) return;
-            runs++;
-            raxSnowPaintFormBands(ctx, pts, r0 > a ? r0 - 1 : r0, r1, raxSnowFormTargets(light, mat, sign * (slopeMax < 1 ? slopeMax : 1), formBands), 0.985 * cov * SHADE, formBands, shadeBudget);   /* 后画的连段从上一连段的最后一列起笔，盖住竖向接缝 */
-          };
-          var runK = a, runSign = 0, runSlope = 0;
-          for (k = a; k < b; k++) {
-            var sl = Math.max(-1.2, Math.min(1.2, broadSlope(k)));
-            var lit = Math.abs(sl) > 1e-4 && pts[k].h > 1.5 && pts[k + 1].h > 0.02 ? (sl > 0 ? 1 : -1) : 0;
-            if (lit !== runSign) { flushShade(runK, k - 1 < runK ? runK : k - 1, runSign, runSlope); runSign = lit; runK = k; runSlope = Math.abs(sl); }
-            else runSlope = Math.max(runSlope, Math.abs(sl));
-          }
-          flushShade(runK, b - 1 < runK ? runK : b - 1, runSign, runSlope);
+          raxSnowFormPlanSegment(ctx, pts, a, b, broadSlope, 0.985 * cov * SHADE, light, mat, maxH);
           /* 曲率：凸脊微亮／凹脚微暗（顶点曲率在 GPU 由 aSnowMat 下传，这里从斜率差分现算）。 */
           if (isDuneGround) {
             var cRun = a, cSign = 0, cW = 0, cRuns = 0;

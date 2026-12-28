@@ -85,7 +85,10 @@ test("S06 Composer height field stays continuous and is not split by the capsule
     const lo = snap.binEdges.findIndex(e => x >= e[0] && x < e[1]);
     return snap.capProfile[Math.max(0, lo)];
   };
-  assert.ok(capAt(350) > 20, "free composer span keeps full depth cap");
+  /* SnowFX 5.2 R4.1：檐面自由列的容量＝厚度−起伏（只往下走，幅度 zuSnowLedgeAmp）——不再恒等于厚度，但最高处仍可到厚度。 */
+  const ledgeAmp = ctx.zuSnowLedgeAmp(24), freeCap = (x) => 24 - ctx.zuSnowLedgeSway("p.composer", 200, 800, x, 24);   /* 起伏按列中心取值 */
+  const freeColCap = (x) => freeCap((snap.binEdges[snap.binEdges.findIndex(e => x >= e[0] && x < e[1])][0] + snap.binEdges[snap.binEdges.findIndex(e => x >= e[0] && x < e[1])][1]) * 0.5);
+  assert.ok(Math.abs(freeColCap(350) - capAt(350)) < 1e-9 && capAt(350) > 24 - ledgeAmp - 1e-9 && capAt(350) <= 24 + 1e-9, "free composer span keeps full depth cap minus relief: " + capAt(350));
   assert.ok(capAt(600) >= 0 && capAt(600) < capAt(350), "capsule shadow only limits local cap");
   assert.equal(snap.binEdges.length, snap.capProfile.length);
   /* Composer snow capacity tapers to zero at the rounded card edges so the pile contour
@@ -94,15 +97,17 @@ test("S06 Composer height field stays continuous and is not split by the capsule
   assert.equal(snap.capProfile[snap.capProfile.length - 1], 0, "right edge cap tapers to zero: " + snap.capProfile[snap.capProfile.length - 1]);
   const leftCurveEnd = snap.binEdges.findIndex(e => e[0] >= 232);
   const rightCurveStart = snap.binEdges.findIndex(e => e[1] > 968);
-  assert.ok(snap.capProfile[leftCurveEnd] > 23, "left corner radius restores full depth just after the curve: " + snap.capProfile[leftCurveEnd]);
-  assert.ok(snap.capProfile[Math.max(0, rightCurveStart - 1)] > 23, "right corner radius restores full depth just after the curve: " + snap.capProfile[Math.max(0, rightCurveStart - 1)]);
+  const cxOf = (edges, i) => (edges[i][0] + edges[i][1]) * 0.5;
+  assert.ok(snap.capProfile[leftCurveEnd] > 24 - ledgeAmp && snap.capProfile[leftCurveEnd] <= 24 + 1e-9 && Math.abs(snap.capProfile[leftCurveEnd] - freeCap(cxOf(snap.binEdges, leftCurveEnd))) < 1e-9, "left corner radius restores depth-minus-relief just after the curve: " + snap.capProfile[leftCurveEnd]);
+  assert.ok(snap.capProfile[Math.max(0, rightCurveStart - 1)] > 24 - ledgeAmp && Math.abs(snap.capProfile[Math.max(0, rightCurveStart - 1)] - freeCap(cxOf(snap.binEdges, Math.max(0, rightCurveStart - 1)))) < 1e-9, "right corner radius restores depth-minus-relief just after the curve: " + snap.capProfile[Math.max(0, rightCurveStart - 1)]);
   /* Outer corners stay capped at zero even when the mid-span pile is full. SnowFX 5.2 R3：檐面不再长雪丘
    * （ZU_SNOW_LEDGE_MOUND_GROW＝1.0）——正中的列落满后停在基础厚度容量上，不再越过去。 */
   const mound = ctx.zuSnowCreatePile({ id: "mound", epoch: 1, x0: 200, x1: 1000, top: 560, baseY: 660, legal: true,
     role: "composer", radii: { tl: 32, tr: 32, br: 32, bl: 32 } }, 24, 300);
   for (let i = 0; i < 120; i++) mound.deposit(600, 200);
   const grown = mound.snapshot();
-  assert.ok(Math.abs(grown.capProfile[Math.floor(grown.capProfile.length / 2)] - 24) < 1e-9, "mid-span column fills to the base depth cap and stops there: " + grown.capProfile[Math.floor(grown.capProfile.length / 2)]);
+  const midIdx = Math.floor(grown.capProfile.length / 2), midCap = 24 - ctx.zuSnowLedgeSway("mound", 200, 800, cxOf(grown.binEdges, midIdx), 24);
+  assert.ok(Math.abs(grown.capProfile[midIdx] - midCap) < 1e-9 && midCap <= 24, "mid-span column fills to its own cap (depth minus relief) and stops there—deposit's mound growth is skipped on ledges (R4.1): " + grown.capProfile[midIdx] + " vs " + midCap);
   assert.equal(grown.capProfile[0], 0, "left corner stays zero under a full mid-span pile: " + grown.capProfile[0]);
   assert.equal(grown.capProfile[grown.capProfile.length - 1], 0, "right corner stays zero under a full mid-span pile: " + grown.capProfile[grown.capProfile.length - 1]);
   /* Geometry migration must not restore a grown mound cap past the target corner's taper. */
@@ -136,8 +141,10 @@ test("S06 Composer height field stays continuous and is not split by the capsule
   const tapered = taperSim.snapshot().piles[0];
   const taperIdx = tapered.binEdges.findIndex(e => 240 >= e[0] && 240 < e[1]);
   const taperCeiling = 24 * (0.5 - 0.5 * Math.cos(Math.PI * (tapered.binEdges[taperIdx][0] - 220) / 32));   /* 檐面上限＝厚度（不再乘 1.6） */
-  assert.ok(Math.abs(tapered.capProfile[taperIdx] - taperCeiling) < 1e-6,
-    "migrated cap equals target corner ceiling (no double scale): " + tapered.capProfile[taperIdx] + " vs " + taperCeiling);
+  /* R4.1：新几何上这一列的容量＝圆角天花板−起伏；旧几何里 ≤ 厚度的容量不搬（否则换几何会把起伏抹平） */
+  const taperCap = taperCeiling - ctx.zuSnowLedgeSway("p.composer", 220, 800, cxOf(tapered.binEdges, taperIdx), taperCeiling);
+  assert.ok(Math.abs(tapered.capProfile[taperIdx] - taperCap) < 1e-6,
+    "migrated cap equals target corner ceiling minus relief (no double scale): " + tapered.capProfile[taperIdx] + " vs " + taperCap + " (ceiling " + taperCeiling + ")");
   /* Tiny radii share the same curve threshold as topCurveY (0.01). */
   const tiny = ctx.zuSnowCreatePile({ id: "tiny", epoch: 1, x0: 0, x1: 300, top: 560, baseY: 660, legal: true,
     role: "composer", radii: { tl: 1, tr: 1, br: 0, bl: 0 } }, 24, 200).snapshot();
