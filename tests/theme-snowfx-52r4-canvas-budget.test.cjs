@@ -3,7 +3,7 @@
  *
  * 历史缺陷：预算（22 连段／110 出笔）按从左到右的遍历顺序消耗——坡段一多，左边的坡段带齐 5 带、右边整片没有坡向明暗；
  * 预算将尽时 raxSnowPaintFormBands 从深带到浅带画，被截掉的是最后画的浅带（权重最强的顶带）。
- * 这里钉住 15 个固定场景下的规划明细（39 的 raxSnowFormPlanStats：候选数、进规划数、出笔数、各空间分区覆盖率、贡献总量与保留量、
+ * 这里钉住 16 个固定场景（15 个固定雪形＋1 个预算紧张场景）下的规划明细（39 的 raxSnowFormPlanStats：候选数、进规划数、出笔数、各空间分区覆盖率、贡献总量与保留量、
  * 顶部光照保留率、丢弃面积、CPU 耗时——每个场景写进诊断行），并要求：
  *   · 出笔数 ≤110（坡向）且整段 ≤161，规划的出笔数＝实际出笔数（预算不会被半路截断）；
  *   · 进规划的每个连段都有顶带（第 1 档起），预算不紧时都是第 5 档（与 R4 画法逐笔相同）；
@@ -27,7 +27,7 @@ const g = (x, c, s) => Math.exp(-0.5 * ((x - c) / s) ** 2);
 const tri = (x, period) => { const p = ((x % period) + period) % period; return p < period / 2 ? p / (period / 2) : 2 - p / (period / 2); };
 const smooth = (e0, e1, x) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
 const mirror = (fn, w) => (x) => fn(w - x);
-/* 15 个固定场景：n 列、列宽 3px。fn 是 x（列中心）→ 厚度。 */
+/* 16 个固定场景：n 列、列宽 3px。fn 是 x（列中心）→ 厚度。 */
 const W600 = 1800, W1200 = 3600;
 const dense = (x) => 50 + 8 * Math.sin(x / 7) + 6 * Math.sin(x / 23) + 4 * Math.sin(x / 3.1);
 const bigDune = (x) => 20 + 80 * g(x, 1350, 150);
@@ -35,6 +35,10 @@ const denseLeft = (x) => (x < 900 ? dense(x) : bigDune(x));
 const ridgeField = (x) => 30 + 8 * Math.abs(Math.sin(x / 11)) + 5 * Math.sin(x / 29);
 const peakRidges = (x) => Math.max(ridgeField(x), 30 + 95 * g(x, 900, 120));
 const trench = (x) => 50 - 40 * smooth(760, 775, x) * (1 - smooth(825, 840, x));
+/* 16 预算紧张：左半 30px 周期、幅度 50 的陡锯齿（每段 15 列、坡陡→边际贡献高，4 个分区的顶带就远超预算），右半同周期、幅度 6 的缓波
+ * （边际贡献低）。没有保底时贪心把预算全花在左半，右半后两个分区一个候选都进不了规划（R4.1 收口审查的变异存活：把保底关掉，
+ * 15 个固定场景的规划逐项不变——它们都撑不爆预算）。 */
+const tightBudget = (x) => (x < W600 / 2 ? 40 + 50 * tri(x, 30) : 40 + 6 * tri(x, 30));
 const SCENARIOS = [
   { name: "01 完全平坦雪面", n: 600, fn: () => 40 },
   { name: "02 单个大型雪丘", n: 200, fn: (x) => 20 + 70 * g(x, 300, 110) },
@@ -51,6 +55,7 @@ const SCENARIOS = [
   { name: "13 薄雪与厚雪混合", n: 600, fn: (x) => (x < 600 ? 1.2 + 0.3 * Math.sin(x / 30) : x < 1200 ? 40 + 10 * Math.sin(x / 40) : 45) },
   { name: "14 铲雪车形成的沟槽", n: 600, fn: trench },
   { name: "15 大型主峰与大量小型雪脊共存", n: 600, fn: peakRidges },
+  { name: "16 预算紧张：左半陡锯齿、右半缓波", n: 600, fn: tightBudget },
 ];
 function pileOf(fn, n, baseY, extra) {
   const heights = [], edges = [];
@@ -75,7 +80,10 @@ function paintInline(s, fn) {
 const fmt = (m) => `候选 ${m.candidates}（薄雪不出笔 ${m.invisible}、合并掉 ${m.dropped}）→ 进规划 ${m.kept}；坡向出笔 ${m.painted}（规划 ${m.planned}）／整段填充 ${m.totalFills}；` +
   `分区（进规划/候选）${m.partitions.map((p) => p.seen ? p.kept + "/" + p.seen : "-").join(" ")}；分区覆盖率 ${m.partitions.map((p) => p.seen ? p.coverage.toFixed(2) : "-").join(" ")}；贡献保留 ${m.impTotal > 0 ? (m.impKept / m.impTotal).toFixed(3) : "-"}；` +
   `档位 L1..L5=${m.levels.slice(1).join("/")}；丢弃宽 ${m.droppedWidth.toFixed(0)}px；规划+出笔 ${m.ms.toFixed(3)}ms`;
-const everyPartitionCovered = (m) => m.partitions.every((p) => p.seen === 0 || p.kept >= Math.min(prod.RAX_SNOW_FORM_MIN_PER_PART, p.seen) || p.coverage >= 0.5);
+/* 保底数写死 3（规格 §18.3），不引生产常量：常量被改小（或改成 0）时断言必须跟着红，而不是跟着恒真（R4.1 收口审查的变异存活）。 */
+const GUARANTEE = 3;
+assert.equal(prod.RAX_SNOW_FORM_MIN_PER_PART, GUARANTEE, "生产常量＝规格的保底数 3");
+const everyPartitionCovered = (m) => m.partitions.every((p) => p.seen === 0 || p.kept >= Math.min(GUARANTEE, p.seen));   // 没有逃生门：有候选的分区至少保底 min(3, 候选数) 个
 
 for (const s of SCENARIOS) {
   test("Canvas2D 坡向预算（47 生产路径）：" + s.name, (t) => {
@@ -85,8 +93,13 @@ for (const s of SCENARIOS) {
     assert.equal(m.painted, m.planned, s.name + "：规划的出笔数＝实际出笔数（预算不会被半路截断，截掉的会是浅带）：" + fmt(m));
     assert.ok(m.totalFills <= 161, s.name + "：整段 ≤161 次填充：" + m.totalFills);
     for (const r of m.runs) assert.ok(r.level >= 1 && r.level <= 5, s.name + "：进规划的连段至少带顶带：" + JSON.stringify(r));
-    assert.ok(everyPartitionCovered(m), s.name + "：有候选的分区都保底进了前 3 个候选（或贡献覆盖过半），没有哪片整区失去层次：" + fmt(m));
+    assert.ok(everyPartitionCovered(m), s.name + "：有候选的分区都保底进了前 3 个候选，没有哪片整区失去层次：" + fmt(m));
     if (s.name === "01 完全平坦雪面") { assert.equal(m.candidates, 0, "平雪没有坡向候选"); assert.equal(m.painted, 0); }
+    if (s.name === "16 预算紧张：左半陡锯齿、右半缓波") {
+      assert.equal(m.painted, FILLS, "预算用满（饱和）");
+      for (let p = 0; p < 8; p++) assert.ok(m.partitions[p].seen > 0, "夹具成立：8 个分区都有候选：" + fmt(m));
+      for (let p = 4; p < 8; p++) assert.ok(m.partitions[p].kept >= Math.min(GUARANTEE, m.partitions[p].seen), "右半低贡献分区 " + p + " 仍保底进了前 3 个候选（没有被左半的高贡献饿死）：" + fmt(m));
+    }
     if (s.name === "02 单个大型雪丘" || s.name === "12 高度变化超过 80px 的雪丘") {
       assert.deepEqual(m.levels.slice(1), [0, 0, 0, 0, m.kept], s.name + "：预算不紧，所有连段都是第 5 档（与 R4 画法逐笔相同）：" + fmt(m));
       assert.equal(m.kept, 2, s.name + "：受光坡、背光坡各一个连段");

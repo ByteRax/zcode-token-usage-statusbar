@@ -412,7 +412,7 @@ function zuThemePaintSnow(ctx, snapshot, light, motion, counts) {
   return mpmClock;
 }
 
-function zuThemePaintPlow(ctx, style, dir, waveMass, waveFade, wavePour) {
+function zuThemePaintPlow(ctx, style, dir, waveMass, waveFade, wavePour, waveClock) {
   /* SnowFX 5.2：waveFade＝程序化雪浪的不透明度系数（0–1，缺省 1）。MPM 连续雪浪离开画面后它在 0.05s 内淡入——
    * 补丁尾部轮廓变空、或相邻补丁之间的几帧间隔里，既不空帧也不闪一整块楔形。GPU（42）同口径。 */
   var waveFadeK = Number.isFinite(waveFade) ? Math.max(0, Math.min(1, waveFade)) : 1;
@@ -428,6 +428,9 @@ function zuThemePaintPlow(ctx, style, dir, waveMass, waveFade, wavePour) {
     { body: scene["env-sun"], trim: scene["env-sun-dusk"], accent: storm, beacon: colors["c-warning"].fallback, blade: moon, edge: storm };
   var tire = storm, hub = moon;
   var now = Date.now();
+  /* SnowFX 5.2 R4.1：程序化卷浪的慢变起伏走模拟钟（waveClock＝snapshot.clock，秒）——与 GPU（42 用 animTime）同源，模拟暂停时两条后端
+   * 的浪都停在同一相；预览等没有模拟钟的调用方缺省回退墙钟。车身的振动与轮转仍用墙钟（既有行为）。 */
+  var waveT = Number.isFinite(waveClock) ? waveClock : now / 1000;
   /* engine vibration y +0.8 / -0.8, 0.09s each; wheel turn 0.45s per revolution */
   var bounce = Math.floor(now / 90) % 2 ? 0.8 : -0.8, spin = (now % 450) / 450 * Math.PI * 2;
   var mirror = dir === -1 ? -1 : 1;
@@ -568,7 +571,7 @@ function zuThemePaintPlow(ctx, style, dir, waveMass, waveFade, wavePour) {
       stroke: function (k, alpha, width) { ctx.globalAlpha = alpha * baseA; ctx.strokeStyle = RAX_SNOW_PLOW_WAVE_LOOK[k + "Css"]; ctx.lineWidth = width; ctx.lineJoin = "round"; ctx.lineCap = "round"; ctx.stroke(); },
       dot: function (u, h, r, k, alpha) { ctx.globalAlpha = alpha * baseA; ctx.beginPath(); ctx.arc(X(u), Y(h), r, 0, Math.PI * 2); fill(RAX_SNOW_PLOW_WAVE_LOOK[k + "Css"]); }
     };
-    raxSnowPlowWaveDraw(waveAdapter, raxSnowPlowWaveShape(wm, wavePour, now / 1000), waveFadeK);
+    raxSnowPlowWaveDraw(waveAdapter, raxSnowPlowWaveShape(wm, wavePour, waveT), waveFadeK);
     ctx.globalAlpha = baseA;
   }
   ctx.restore();
@@ -1286,7 +1289,7 @@ function zuThemeCreateRenderer(opts) {
       var sinceWave = (Number.isFinite(snapshot.clock) ? snapshot.clock : 0) - mpmFreshClock;
       var waveFade = sinceWave > 0 ? Math.min(1, sinceWave / 0.05) : 0;
       var effWaveMass = (!isGroundRoute && isExiting) ? 0 : plow.waveMass;
-      zuThemePaintPlow(ctx, plow.style, -1, effWaveMass, waveFade, raxSnowPlowWavePour(plow));
+      zuThemePaintPlow(ctx, plow.style, -1, effWaveMass, waveFade, raxSnowPlowWavePour(plow), snapshot.clock);
       ctx.globalAlpha = 1;
     }
     /* Smooth coasting fade-out on exit (mirrors GPU syncPlowExit). */

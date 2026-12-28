@@ -116,16 +116,34 @@ test("铲后回盖（单元）：大雪块落在刚削过的面上被整平—�
   assert.equal(corner.snapshot().freshCut, null, "断面强度衰减归零后清空（NaN 曾让它永远比不过 0.02、每拍都扫）");
 });
 
-test("整平之后最高雪沿缓存不作废、也不越过真实最高雪沿（R4.1 对抗审查：逐片作废让同一物理步里后面的雪花快判整面重算）", () => {
+test("整平之后最高雪沿缓存不作废、也不越过真实最高雪沿：残底不平时整平抬高的「没被这片雪碰到」的列会成为全 pile 的最高雪沿，只靠落雪自己压限值不够（R4.1 对抗审查）", () => {
   const api = load(["10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "22-mpm-history", "23-patch-finalize", "24-mpm-auto-mode", "48-render-report"], ["zuSnowCreatePile"]);
-  const pile = api.zuSnowCreatePile({ id: "L", epoch: 1, kind: "ledge", role: "composer", x0: 0, x1: 600, top: 0, baseY: 100, legal: true, radii: { tl: 0, tr: 0, br: 0, bl: 0 } }, 48, 200, true);
-  for (let k = 0; k < 2000; k++) pile.deposit((k % 200) * 3 + 1.5, 30);
+  /* 地面面整面落满 → 整体削掉 90%（全部列进入回盖期）→ 找到残底最高的那一列，在它右侧 4 列处把余下的部分削平到 0（残底 0）：
+   * 一道干净的台阶，台阶左边紧挨着全 pile 的最高残底。 */
+  const pile = api.zuSnowCreatePile({ id: "G", epoch: 1, kind: "floor", role: "ground", x0: 0, x1: 600, top: 0, baseY: 100, legal: true, radii: { tl: 0, tr: 0, br: 0, bl: 0 } }, 200, 600, true);
+  for (let k = 0; k < 10000; k++) pile.deposit((k % 200) * 3 + 1.5, 30);
   pile.extract(0, 600, 0.9, undefined, true);
-  /* 把缓存置成有效态：limit＝整面重算的最高雪沿，步号 7 */
+  const v = pile.view(), h0 = v.heights;
+  let argmax = 0; for (let i = 1; i < 200; i++) if (h0[i] > h0[argmax]) argmax = i;
+  assert.ok(argmax >= 20 && argmax <= 160 && h0[argmax] > 5, "夹具成立：最高残底在面内且够厚：" + argmax + " " + h0[argmax].toFixed(2));
+  const stepCol = argmax + 4, stepX = stepCol * 3;
+  pile.extract(stepX, 600, 1.0, undefined, true);
+  const residueL = h0[argmax];
+  assert.ok(h0[stepCol] === 0 && h0[199] === 0 && Math.abs(h0[argmax] - residueL) < 1e-12, "夹具成立：台阶右侧为 0、左侧不动：" + [h0[argmax], h0[stepCol], h0[199]].map((x) => +x.toFixed(2)).join("/"));
+  /* 缓存置成有效态：limit＝整面重算的最高雪沿（＝最高残底的顶），步号 7 */
   pile.topCache.step = 7; pile.topCache.limit = pile.highestTop();
-  assert.equal(pile.deposit(300, 140), true);   // 落在回盖期列上 → 整平搬动多列
-  assert.equal(pile.topCache.step, 7, "整平不再作废缓存");
-  assert.ok(pile.topCache.limit <= pile.highestTop() + 1e-12, "limit ≤ 真实最高雪沿（快判要求的安全上界）：" + pile.topCache.limit + " vs " + pile.highestTop());
-  assert.ok(pile.highestTop() - pile.topCache.limit < 60, "limit 没有陈旧到离谱（连段窗口里的变化量级之内）：" + (pile.highestTop() - pile.topCache.limit).toFixed(2));
+  const top0 = pile.highestTop();
+  /* 一小片雪落在台阶右侧 7 列的低残底列上（质量 24）：落雪只碰到自己周围几列（峰 ≈ 1.5px，远低于左半残底），整平窗口（±40px）里的
+   * 左半列（含最高残底那一列，回盖 0）不在落雪碰到的列里，却被朝「残底＋平均回盖」抬了一点——最高残底那一列成为全 pile 新的最高雪沿。
+   * 落雪自己压进缓存的只有它碰到的列（顶比左半残底低得多），压不到它：不维护的话 limit 停在旧最高处（高于真实最高雪沿），快判会错杀雪花。 */
+  const cx = (stepCol + 7) * 3 + 1.5;
+  assert.equal(pile.deposit(cx, 24), true);
+  const peak = Math.max(...Array.from(h0).slice(stepCol, stepCol + 14)), raised = h0[argmax];
+  assert.ok(peak < residueL, "夹具成立：落雪碰到的列的峰（" + peak.toFixed(2) + "）远低于最高残底（" + residueL.toFixed(2) + "）");
+  assert.ok(raised > residueL + 1e-6, "夹具成立：整平把没被碰到的最高残底列抬过了原来的最高雪沿（" + residueL.toFixed(3) + " → " + raised.toFixed(3) + "）");
+  assert.ok(pile.highestTop() < top0 - 1e-6, "整平后全 pile 的最高雪沿变高了");
+  assert.equal(pile.topCache.step, 7, "整平不作废缓存");
+  assert.ok(pile.topCache.limit <= pile.highestTop() + 1e-12, "limit ≤ 真实最高雪沿（快判要求的安全上界；不维护的话 limit 停在旧最高处）：" + pile.topCache.limit + " vs " + pile.highestTop());
+  assert.ok(Math.abs(pile.topCache.limit - pile.highestTop()) <= 1e-9, "窗口里抬上去的列被压进了 limit（＝整面重算值）");
   /* 列间搬运（relax 一类）仍然按老规矩作废缓存——那是既有契约（mainthread-budget 用例钉着），这里没动。 */
 });

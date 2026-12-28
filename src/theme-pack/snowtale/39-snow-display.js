@@ -311,17 +311,21 @@ function raxSnowFormPlanAdd(k0, k1, sign, slopeMax) {
     P.cost[idx * 6 + i] = c;
   }
 }
-/* 选档：先清上一段留下的档位；每个有候选的分区按贡献顺序保底前 RAX_SNOW_FORM_MIN_PER_PART 个候选的顶带（保底阶段用掉的钱不超过
- * 预算的一半），再按边际贡献／边际出笔贪心加档（没进规划的候选从第 1 档起算、零成本的升档先做），并列按列序；最后按列序排好出笔顺序。 */
+/* 选档：先清上一段留下的档位；保底阶段**按名次轮转**——每个有候选的分区先各拿第 1 名的顶带，再各拿第 2 名、第 3 名
+ * （RAX_SNOW_FORM_MIN_PER_PART），保底阶段用掉的钱不超过预算的一半；这样保底不会因为分区次序把一半预算花在前几个区上、让后面的区
+ * 一个都拿不到（R4.1 收口审查的变异存活：按分区顺序保底时，前区候选贵就把后区饿死）。再按边际贡献／边际出笔贪心加档（没进规划的
+ * 候选从第 1 档起算、零成本的升档先做），并列按列序；最后按列序排好出笔顺序。 */
 var RAX_SNOW_FORM_MIN_PER_PART = 3;
 function raxSnowFormPlanEnd() {
-  var P = RAX_SNOW_FORM_PLAN, V = P.table.value, S = RAX_SNOW_FORM_SLOTS, PARTS = RAX_SNOW_FORM_PARTS, p, i, r, L, left = P.budget;
+  var P = RAX_SNOW_FORM_PLAN, V = P.table.value, S = RAX_SNOW_FORM_SLOTS, PARTS = RAX_SNOW_FORM_PARTS, p, i, r, L, rank, left = P.budget;
   for (i = 0; i < P.stored; i++) P.level[i] = 0;
-  for (p = 0; p < PARTS; p++) {
-    var added = 0;
-    for (i = 0; i < P.slotN[p] && added < RAX_SNOW_FORM_MIN_PER_PART && left > P.budget * 0.5; i++) {
-      r = P.slot[p * S + i];
-      if (P.cost[r * 6 + 1] <= left) { P.level[r] = 1; left -= P.cost[r * 6 + 1]; added++; }
+  for (rank = 0; rank < RAX_SNOW_FORM_MIN_PER_PART; rank++) {
+    if (left <= P.budget * 0.5) break;
+    for (p = 0; p < PARTS; p++) {
+      if (left <= P.budget * 0.5) break;
+      if (rank >= P.slotN[p]) continue;
+      r = P.slot[p * S + rank];
+      if (P.cost[r * 6 + 1] <= left) { P.level[r] = 1; left -= P.cost[r * 6 + 1]; }
     }
   }
   for (;;) {

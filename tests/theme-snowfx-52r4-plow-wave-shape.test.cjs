@@ -7,7 +7,8 @@
  *   ① 体的路径签名 m q q q q q l z、轮廓闭合、横坐标单调向前、全在 x0…footX 与 0…1.1×wh 之内；
  *   ② 顶部不是一段平台：波峰之后到唇部之间 steepness 先增后减再增（两个肩：波峰、前鼓包）；
  *   ③ 起伏只依赖 t（同一 t 形状唯一）、相邻帧连续（1/60 秒内控制点移动 ≤2px）、t 缺省 0；
- *   ④ 重载起伏幅度大于轻载；两条后端都把动画钟传进来（42 用 animTime，11 用 Date.now()/1000）。 */
+ *   ④ 重载起伏幅度大于轻载；两条后端都把动画钟传进来、且同源（42 用 animTime，11 用 snapshot.clock——都是模拟钟；没有模拟钟的
+ *      调用方才回退墙钟）。 */
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -96,9 +97,11 @@ test("程序化卷浪绘制调用有界（体 1 填 1 描、前坡阴影 1 填�
   assert.equal(light.dots || 0, 0, "轻载没有雪雾");
   assert.equal(light.filled, 3);
 });
-test("两条后端都把动画钟传给卷浪：42 用 animTime、11 用 Date.now()/1000", () => {
+test("两条后端都把动画钟传给卷浪且同源：42 用 animTime、11 用 snapshot.clock（模拟钟；缺省才回退墙钟）", () => {
   const dir = path.join(__dirname, "..", "src", "theme-pack", "snowtale");
   const src42 = fs.readFileSync(path.join(dir, "42-scene.js"), "utf8"), src11 = fs.readFileSync(path.join(dir, "11-render.js"), "utf8");
   assert.match(src42, /raxSnowPlowWaveShape\(wm, raxSnowPlowWavePour\(plow\), animTime\)/, "42：第三参 animTime");
-  assert.match(src11, /raxSnowPlowWaveShape\(wm, wavePour, now \/ 1000\)/, "11：第三参 Date.now()/1000");
+  assert.match(src11, /zuThemePaintPlow\(ctx, plow\.style, -1, effWaveMass, waveFade, raxSnowPlowWavePour\(plow\), snapshot\.clock\)/, "11：铲车在场时把 snapshot.clock（模拟钟）传给画法");
+  assert.match(src11, /raxSnowPlowWaveShape\(wm, wavePour, waveT\)/, "11：卷浪的第三参是传入的钟");
+  assert.match(src11, /var waveT = Number\.isFinite\(waveClock\) \? waveClock : now \/ 1000;/, "11：没有模拟钟才回退墙钟");
 });

@@ -150,9 +150,16 @@ test("Q04 同一请求多次失败后成功：waveId／seed 随意图保留，�
   assert.ok(before.retried >= 6, "每件都失败重试过至少一轮：" + JSON.stringify(before));
   assert.equal(sim.setGeometry([WIDE], { width: 400, height: 300 }, null), true);
   /* 逐拍记「场上带 qid 的礼物数」与「累计生成数」：SnowFX 5.2 R4.1 起伙伴的随机序列消耗随檐面雪形变了，这一窗里可能已有一件
-   * 被伙伴捡走——「只生成一件」按任一时刻 场上件数 ≤ 累计生成数、且 qid 不重复 来钉，不依赖有没有被捡走。 */
-  let maxLive = 0;
-  step(sim, 90, () => { const live = sim.snapshot().gifts.filter((g) => g.qid > 0); maxLive = Math.max(maxLive, live.length); assert.ok(live.length <= queue(sim).spawned, "任一时刻场上带 qid 的礼物数（" + live.length + "）不超过累计生成数（" + queue(sim).spawned + "）"); });
+   * 被伙伴捡走——「只生成一件」按**增量**对账来钉：每拍新增的场上件数 ≤ 新增生成数（一份成功意图最多生成一件；被捡走只会让
+   * 左边更小），存量上场上件数 ≤ 累计生成数，且 qid 不重复；不依赖有没有被捡走（R4.1 收口审查：只比存量漏检「同一拍生成两件、
+   * 捡走一件」）。 */
+  let maxLive = 0, prevLive = 0, prevSpawned = queue(sim).spawned;
+  step(sim, 90, () => {
+    const live = sim.snapshot().gifts.filter((g) => g.qid > 0), q = queue(sim);
+    assert.ok(live.length - prevLive <= q.spawned - prevSpawned, "每拍新增的场上礼物数（" + (live.length - prevLive) + "）不超过新增生成数（" + (q.spawned - prevSpawned) + "）");
+    assert.ok(live.length <= q.spawned, "任一时刻场上带 qid 的礼物数（" + live.length + "）不超过累计生成数（" + q.spawned + "）");
+    maxLive = Math.max(maxLive, live.length); prevLive = live.length; prevSpawned = q.spawned;
+  });
   const fromQueue = sim.snapshot().gifts.filter((g) => g.qid > 0);
   const q = queue(sim);
   assert.ok(maxLive >= 2, "重试成功（窗内场上最多同时 " + maxLive + " 件，累计生成 " + q.spawned + " 件）");

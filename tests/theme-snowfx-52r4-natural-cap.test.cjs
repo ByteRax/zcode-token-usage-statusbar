@@ -324,3 +324,14 @@ test("檐面容量起伏在几何迁移（setGeometry 换代）后保留：迁�
   const l = sim.ledger();
   assert.ok(Math.abs(l.error) / Math.max(1, l.input) <= 1e-9, "账本闭合（" + (l.error / Math.max(1, l.input)).toExponential(2) + "）");
 });
+
+test("檐面起伏幅度金值：厚度的 18%（钳 1–9px），48px 以上每厚 1px 再加 0.06px（96px 厚 11.88、160px 厚 15.72），且不超过厚度的一半；非正厚度为 0", () => {
+  /* R4.1 收口审查的变异存活：去掉 min(9, …) 的钳制没有任何用例会红。 */
+  const amp = load(PILE, ["zuSnowLedgeAmp"]).zuSnowLedgeAmp;
+  const near = (a, b) => Math.abs(a - b) <= 1e-9;
+  assert.ok(near(amp(24), 4.32) && near(amp(36), 6.48) && near(amp(48), 8.64), "常规厚度＝厚度的 18%：" + [amp(24), amp(36), amp(48)].map((v) => v.toFixed(3)).join("/"));
+  assert.ok(near(amp(64), 9.96) && near(amp(96), 11.88) && near(amp(160), 15.72), "48px 以上缓涨（钳制 9px 不再封顶）：" + [amp(64), amp(96), amp(160)].map((v) => v.toFixed(3)).join("/"));
+  assert.ok(near(amp(5), 1) && near(amp(1), 0.5) && near(amp(2), 1), "薄雪钳在 1px 且不超过厚度的一半：" + [amp(5), amp(1), amp(2)].map((v) => v.toFixed(3)).join("/"));
+  for (let t = 1; t <= 200; t += 0.5) assert.ok(amp(t) <= t * 0.5 + 1e-12 && amp(t) >= Math.min(1, t * 0.5) - 1e-12, "任何厚度都不超过一半、也不低于 min(1px, 一半)：t=" + t);
+  assert.equal(amp(0), 0); assert.equal(amp(-3), 0); assert.equal(amp(NaN), 0);
+});
