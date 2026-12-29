@@ -1656,7 +1656,7 @@
      * 生命周期令牌 = requestSeq（请求代际：清理/重发递增、回执先经回调表摘除）× ov.isConnected，
      * 迟到 IPC 一律丢弃；本地 12s 兜底超时（unref）。
      * v701 方案 A+ 紧凑改版（2026-12-08 设计定稿）：名单即主体——头部压缩为「标题行+一行次级感谢
-     * 文案」，五列自适应网格最多完整三行、超出仅名单区独立滚动（@container 按名单实际宽度降列，
+     * 文案」，五列自适应网格最多完整六行（v912 起，原三行）、超出仅名单区独立滚动（@container 按名单实际宽度降列，
      * 样式见 06 分片）；旧「折叠 9 条/展开/31+ 搜索筛选分页」机制随滚动视图整体移除（长名单滚动即
      * 达），链路查询态 supChainState 随之删除，⇄ 二维码弹窗保持单层互切（重开零查询态）。语言切换
      * 随面板重建、无持久化；主题切换保持重渲、零新请求。 */
@@ -1692,7 +1692,7 @@
         '<div class="zu-sup-listhead"><strong>' + L("支持者名单", "Supporters list") + '</strong><span class="zu-sup-metarow"><span class="zu-sup-count" hidden></span>' +
         '<button type="button" class="zu-sup-refresh" aria-label="' + L("刷新支持者名单", "Refresh supporters") + '" title="' + L("刷新支持者名单", "Refresh supporters") + '">' + zuIcon("refresh", 14) + '</button></span></div>' +
         '<p class="zu-sup-status" role="status" aria-live="polite" hidden></p>' +
-        /* v701：Grid 与滚动容器拆分——外层 .zu-sup-scroll 只在超过三行时滚（overscroll 不外传后方页面），
+        /* v701：Grid 与滚动容器拆分——外层 .zu-sup-scroll 只在超过行高上限时滚（v912 起六行，overscroll 不外传后方页面），
          * 内层 .zu-sup-grid 五列自适应，列数按名单实际宽度 @container 降列（CSS 见 06 分片） */
         '<div class="zu-sup-scroll"><div class="zu-sup-grid" hidden></div></div>' +
         '<div class="zu-sup-statebox" role="status" aria-live="polite" hidden></div>' +
@@ -1838,7 +1838,7 @@
           countEl.hidden = true;
           countEl.textContent = "";
         }
-        /* 主区：网格 or 状态盒（互斥）。v701：全量渲染进独立滚动区，最多完整三行、超出仅名单区滚 */
+        /* 主区：网格 or 状态盒（互斥）。v701：全量渲染进独立滚动区，最多完整六行（v912）、超出仅名单区滚 */
         var gridOn = supView.kind === "ready" && n > 0;
         stateEl.hidden = gridOn;
         gridEl.hidden = !gridOn;

@@ -8,7 +8,7 @@ const { readOverlayPart, sliceOverlay } = require('./helpers/overlay-extract.cjs
  * 真 openMpShell/cleanupMpModal/openSupportersModal/openContactSupportModal 切片直跑，DOM 桩带
  * 轻量 HTML 解析与逗号复合选择器。pluginRequest 桩受控回执，能力帧
  * window.__zusagePluginState.supporters 可切换。重点打击面：八态渲染、紧凑骨架（无 Hero/无搜索/
- * 无分页）、全量渲染与三行滚动结构、五列网格 CSS 契约、sup⇄contact 单层互切、
+ * 无分页）、全量渲染与六行滚动结构、五列网格 CSS 契约、sup⇄contact 单层互切、
  * gen×requestSeq×isConnected 迟到回包作废、textContent 纪律（名单内容绝不喂 innerHTML）。
  * v701 退役用例（折叠 9/10、30/31+ 搜索/筛选/分页、no_match、链路查询态）：机制随 A+ 移除，
  * 对应行为由「全量渲染 + 滚动」用例与源码契约钉接管。 */
@@ -351,8 +351,8 @@ test('open with capability: exactly one non-force supporters-get, shell class, f
   const s06 = readOverlayPart('06-instance-dom-and-styles.js');
   assert.match(s06, /\.zu-sup-grid\{display:grid;grid-template-columns:repeat\(var\(--sup-cols\),minmax\(0,1fr\)\);grid-auto-rows:var\(--sup-row\)/,
     '五列 Grid（v701：repeat(var(--sup-cols)) + 固定行高）');
-  assert.match(s06, /\.zu-sup-scroll\{[^}]*max-height:calc\(var\(--sup-row\)\*3 \+ var\(--sup-rowgap\)\*2\)/,
-    '滚动区最多三行整高（3×78+2×14）');
+  assert.match(s06, /\.zu-sup-scroll\{[^}]*max-height:calc\(var\(--sup-row\)\*6 \+ var\(--sup-rowgap\)\*5\)/,
+    '滚动区最多六行整高（6×96+5×14，v912：金额折行后 2 行名单不得再滚）');
   assert.match(s06, /\.zu-sup-scroll\{[^}]*overscroll-behavior:contain/, '滚动不外传后方页面');
   assert.match(s06, /\.zu-sup-ov \.zu-mp-modal\{box-sizing:border-box;[^}]*max-height:calc\(100vh - 32px\);max-height:calc\(100dvh - 32px\)/,
     '壳钉 border-box + 帽=视口-32（UI-R P1-1：两种宿主 box-sizing 口径行为归一）');
