@@ -73,9 +73,10 @@ var PLAN_SOURCES = {
      * credentials.json 的 OAuth access_token 直连 messages 端点被网关以 500「网络错误 code 1234」
      * 拒绝（stream 真/假、有无 UA 均复现）——bigmodel 增强鉴权用宿主同款 key，不再以 OAuth
      * access_token 作直连兜底（GLr 时代经 location 换发短时 token）。范围之外照旧走 OAuth：
-     * zai 家族增强（planKeyOf：v2 key 优先、OAuth 兜底）与套餐模型列表（planTokenOf）仍用
-     * OAuth access_token 直连；确认流探测的 bigmodel 家族已与增强链同序取运行时凭据
-     * （planProbeKeyOf）。 */
+     * zai 家族增强（planKeyOf：v2 key 优先、OAuth 兜底）仍用 OAuth access_token 直连；确认流探测
+     * 与模型列表的 bigmodel 个人源同序取运行时凭据（planProbeKeyOf / planListTokenOf：条目 key →
+     * GLr → OAuth），与增强链同源但多一档 OAuth 兜底（增强链已移除）；列表链的团队源与 zai 家族
+     * 仍用 OAuth（planTokenOf）。 */
     v2ConfigKey: "builtin:bigmodel-coding-plan",
   },
   /* issue #336（v345）：接入宿主其余 5 个套餐 id——增强链此前只认 bigmodel individual，

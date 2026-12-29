@@ -347,30 +347,42 @@ test("plan source: fetches the coding-plan models endpoint with oauth bearer and
  * {"code":401,"msg":"登录状态已过期","success":false}；旧实现单端点且只看 res.ok，把信封当
  * 空列表报「no models in response」。同令牌打 OpenAI 形态 Coding Plan 列表正常出列表。 */
 
-/* 候选链夹具：按 URL 分派响应（status=非 2xx、throws=读体抛错、timeout=超时异常），记录请求序 */
+/* 候选链夹具：按 URL 分派响应（status=非 2xx、throws=读体抛错、timeout=超时异常、text=文本体、
+ * byAuth=再按 Authorization 头分派），记录请求序。可选项：o.cfg 覆盖 provider_config；o.catalog 打开
+ * 目录请求（MODELS_DEV_TEST_URL，不带凭据）。 */
 function planListPuller(t, byUrl, opts) {
   const o = opts || {};
   const file = tmpCfgPath();
-  writeCfg(file, PLAN_CFG);
+  writeCfg(file, o.cfg || PLAN_CFG);
+  /* o.entryKey / o.entryId：与 provider_config.json 并置的 v2 config.json 宿主 builtin 条目明文 key（宿主对话同款） */
+  let configPath = "";
+  if (o.entryKey !== undefined) {
+    const entry = { enabled: o.entryDisabled ? false : true, options: { apiKey: o.entryKey } };
+    configPath = path.join(path.dirname(file), "config.json");
+    fs.writeFileSync(configPath, JSON.stringify({ provider: { [o.entryId || "builtin:bigmodel-coding-plan"]: entry } }));
+  }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-mp-planlist-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const credentialsPath = path.join(dir, "credentials.json");
   fs.writeFileSync(credentialsPath, JSON.stringify(o.creds || { "oauth:bigmodel:access_token": "enc:xxx" }));
   const requests = [], cancels = [];   // cancels：非 2xx 响应体被显式取消的 URL（undici 连接卫生）
   const mp = M.createModelPuller({
-    customCfgPath: file, modelsDevUrl: "", modelsDevApiUrl: "", credentialsPath,
-    decryptValue: () => "plan-oauth-token",
+    customCfgPath: file, modelsDevUrl: o.catalog ? MODELS_DEV_TEST_URL : "", modelsDevApiUrl: "", credentialsPath,
+    decryptValue: o.decryptValue || (() => "plan-oauth-token"),
     fetchImpl: async (url, init) => {
-      requests.push({ url, auth: init.headers.Authorization, redirect: init.redirect });
-      const hit = byUrl[url];
+      const auth = init.headers.Authorization;
+      requests.push({ url, auth, redirect: init.redirect });
+      const route = byUrl[url];
+      const hit = route && route.byAuth ? route.byAuth[auth] : route;
       if (!hit) throw new Error("unexpected url " + url);
       if (hit.timeout) throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
       if (hit.status && hit.status !== 200) return { ok: false, status: hit.status, body: { cancel() { cancels.push(url); } } };
+      if (hit.text !== undefined) return { ok: true, status: 200, text: async () => hit.text, body: null };   // 文本体（GLr 换发响应）
       return { ok: true, status: 200, json: async () => { if (hit.throws) throw new SyntaxError("Unexpected token <"); return hit.body; }, body: null };
     },
   });
   t.after(() => mp.dispose());
-  return { mp, requests, cancels };
+  return { mp, requests, cancels, file, configPath };
 }
 const urls = (requests) => requests.map((q) => q.url);
 
@@ -470,13 +482,223 @@ test("plan list: ids that differ only by case collapse to one canonical entry", 
   assert.deepEqual((await mp.fetchModels(PLAN_ID)).models, ["GLM-5.3", "GLM-5.4"]);
 });
 
-test("plan list: a disposed instance does not send the next candidate", async (t) => {
-  const { mp, requests } = planListPuller(t, { [PLAN_CODING_LIST_URL]: { body: EXPIRED_ENVELOPE }, [PLAN_ANTHROPIC_LIST_URL]: { body: { data: [{ id: "glm-5.3" }] } } });
+/* 2026-12-29 起取凭据多一拍 await（条目 key → GLr → OAuth）：dispose 落在首候选发出之前，
+ * 连首候选也不带凭据出门。此前锁的是「首候选已发出、次候选不发」，现在防线更收紧为零请求；
+ * 取凭据之后的 disposed 复检还挡住不带凭据的目录请求（夹具打开目录，修复前它会出门一次）。 */
+test("plan list: a disposed instance sends no candidate and no catalog request at all", async (t) => {
+  const { mp, requests } = planListPuller(t, { [PLAN_CODING_LIST_URL]: { body: EXPIRED_ENVELOPE }, [PLAN_ANTHROPIC_LIST_URL]: { body: { data: [{ id: "glm-5.3" }] } } }, { catalog: true });
   const pending = mp.fetchModels(PLAN_ID);
   mp.dispose();
   assert.equal((await pending).ok, false);
   await new Promise((r) => setTimeout(r, 20));
-  assert.deepEqual(urls(requests), [PLAN_CODING_LIST_URL]);
+  assert.deepEqual(urls(requests), []);
+});
+
+/* ---------- 套餐列表凭据序（2026-12-29 现场）----------
+ * 宿主 4.x 把刷新后的登录态写新式键、旧平铺键停更；旧 OAuth 令牌被列表端点判「登录状态已过期」
+ * → 拉列表恒 HTTP 401（两端点实测：假令牌回业务码 1000「身份验证失败」，过期令牌回 401）。
+ * 同机 v2 config.json 的 builtin 条目 key（宿主对话同款）打同两端点实测 200。
+ * 列表链此前只认 OAuth；现在 bigmodel 个人源与探测链同序：条目 key → GLr 换发 → OAuth。
+ * 可拉取门控不变（仍由 OAuth 登录态判定），团队源与 zai 家族照旧 OAuth。
+ * 首选凭据被整条端点链以鉴权拒绝时回到 OAuth 再跑一轮：凡基线（仅 OAuth）能拉到的场景都能拉到；
+ * 超时/网络/空列表不换凭据。 */
+const LIST_ENTRY_KEY = "id.entrykey0123456789abcdef.secret01";   // 项目 key 形状 id.secret
+const PLAN_TEAM_ID = "account:bigmodel-team-coding-plan";
+const PLAN_START_ID = "account:bigmodel-start-plan";
+const GLR_LIST_LOC_KEY = "project-key-location:v2:" + encodeURIComponent(JSON.stringify(["https://bigmodel.cn", "bigmodel", "74117772185376524", null, 1, "non-team"]));
+const GLR_LIST_LOC_JSON = JSON.stringify({ organizationId: "org-9", projectId: "proj-8", apiKeyId: "key-7" });
+const GLR_LIST_EXCHANGE_URL = "https://bigmodel.cn/api/biz/v1/organization/org-9/projects/proj-8/api_keys/key-7/access_tokens";
+const glrLocDecrypt = (enc) => (enc === "enc:loc-1" ? GLR_LIST_LOC_JSON : "plan-oauth-token");   // 只带 location 的凭据文件：其余信封都解成旧键 OAuth
+const GLR_ALT_CREDS = { "oauth:bigmodel:access_token": "enc:old", "oauth:linked_bigmodel": "enc:linked", [GLR_LIST_LOC_KEY]: "enc:loc-1" };   // 宿主 4.x：旧平铺键在场但已判死，新式键才是活令牌
+const glrAltDecrypt = (enc) => (enc === "enc:loc-1" ? GLR_LIST_LOC_JSON : enc === "enc:linked" ? JSON.stringify({ userId: "u-1", customerId: "c-1", accessToken: "alt-oauth-token" }) : "plan-oauth-token");
+
+test("plan list: bigmodel individual rides the v2 entry key first — an expired OAuth token no longer decides the outcome", async (t) => {
+  const { mp, requests } = planListPuller(t, {
+    [PLAN_CODING_LIST_URL]: { body: { object: "list", data: [{ id: "glm-5.3" }, { id: "glm-5.4" }] } },
+    [PLAN_ANTHROPIC_LIST_URL]: { body: EXPIRED_ENVELOPE },
+  }, { entryKey: LIST_ENTRY_KEY });
+  const r = await mp.fetchModels(PLAN_ID);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.models, ["GLM-5.3", "GLM-5.4"]);
+  /* 一次、带条目 key、不跟随重定向：OAuth 令牌不出场，也不先吃一次 401 再换 */
+  assert.deepEqual(requests, [{ url: PLAN_CODING_LIST_URL, auth: "Bearer " + LIST_ENTRY_KEY, redirect: "error" }]);
+});
+
+test("plan list: an enc: ciphertext or disabled v2 entry is not a credential — the list still falls back to OAuth", async (t) => {
+  const cases = [["enc: ciphertext entry key", { entryKey: "enc:v2:env:k:c" }], ["explicitly disabled entry", { entryKey: LIST_ENTRY_KEY, entryDisabled: true }]];
+  for (const [what, opts] of cases) {
+    const { mp, requests } = planListPuller(t, { [PLAN_CODING_LIST_URL]: { body: { data: [{ id: "glm-5.3" }] } } }, opts);
+    assert.equal((await mp.fetchModels(PLAN_ID)).ok, true, what);
+    assert.deepEqual(requests.map((q) => q.auth), ["Bearer plan-oauth-token"], what + "：密文/禁用条目绝不外发");
+  }
+});
+
+test("plan list: the team plan never rides the personal entry key or GLr location (issue #442) — it keeps the OAuth token", async (t) => {
+  const { mp, requests } = planListPuller(t, { [PLAN_CODING_LIST_URL]: { body: { data: [{ id: "glm-5.3" }] } } },
+    { entryKey: LIST_ENTRY_KEY, creds: { "oauth:bigmodel:access_token": "enc:xxx", [GLR_LIST_LOC_KEY]: "enc:loc-1" }, decryptValue: glrLocDecrypt });
+  assert.equal((await mp.fetchModels(PLAN_TEAM_ID)).ok, true);
+  assert.deepEqual(requests, [{ url: PLAN_CODING_LIST_URL, auth: "Bearer plan-oauth-token", redirect: "error" }]);   // 零换发、零条目 key
+});
+
+test("plan list: the zai family keeps the OAuth token even when its own v2 entry key is on disk (its other credentials are unverified)", async (t) => {
+  const { mp, requests, configPath } = planListPuller(t, { [ZAI_CODING_LIST_URL]: { body: { data: [{ id: "glm-5.3" }] } } },
+    { entryKey: LIST_ENTRY_KEY, entryId: "builtin:zai-coding-plan", creds: { "oauth:zai:access_token": "enc:xxx" } });
+  /* 负向用例自检夹具前提：条目确实写在 zai 键下，否则「不吃条目 key」是空转 */
+  assert.ok(fs.existsSync(configPath), "夹具前提：config.json 已落盘");
+  assert.ok(JSON.parse(fs.readFileSync(configPath, "utf8")).provider["builtin:zai-coding-plan"].options.apiKey === LIST_ENTRY_KEY, "夹具前提：zai 条目 key 已落盘");
+  assert.equal((await mp.fetchModels("account:zai-individual-coding-plan")).ok, true);
+  assert.deepEqual(requests, [{ url: ZAI_CODING_LIST_URL, auth: "Bearer plan-oauth-token", redirect: "error" }]);   // 新序只属 bigmodel 个人源
+});
+
+test("plan list: without a v2 entry key the bigmodel individual list rides the GLr-exchanged token", async (t) => {
+  const { mp, requests } = planListPuller(t, {
+    [GLR_LIST_EXCHANGE_URL]: { text: JSON.stringify({ code: 200, data: { enabled: true, accessToken: "glr-tok-1" } }) },
+    [PLAN_CODING_LIST_URL]: { body: { data: [{ id: "glm-5.3-flashx" }] } },
+  }, { creds: { "oauth:bigmodel:access_token": "enc:xxx", [GLR_LIST_LOC_KEY]: "enc:loc-1" }, decryptValue: glrLocDecrypt });
+  const r = await mp.fetchModels(PLAN_ID);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.models, ["GLM-5.3-FlashX"]);
+  assert.deepEqual(requests, [
+    { url: GLR_LIST_EXCHANGE_URL, auth: "Bearer plan-oauth-token", redirect: "error" },   // 换发：OAuth 只发 bigmodel.cn 本域
+    { url: PLAN_CODING_LIST_URL, auth: "Bearer glr-tok-1", redirect: "error" },           // 列表：换发 token，10 分钟 memo
+  ]);
+});
+
+test("plan list: the entry key outranks the GLr location — start-plan (same family, non-team) rides the same order with zero exchange", async (t) => {
+  const { mp, requests } = planListPuller(t, { [PLAN_CODING_LIST_URL]: { body: { data: [{ id: "glm-5.3" }] } } },
+    { entryKey: LIST_ENTRY_KEY, creds: { "oauth:bigmodel:access_token": "enc:xxx", [GLR_LIST_LOC_KEY]: "enc:loc-1" }, decryptValue: glrLocDecrypt });
+  const r = await mp.fetchModels(PLAN_START_ID);
+  assert.equal(r.ok, true);
+  /* 条目 key 在就不换发（location 同时在盘）：个人两档同序，与探测链一致 */
+  assert.deepEqual(requests, [{ url: PLAN_CODING_LIST_URL, auth: "Bearer " + LIST_ENTRY_KEY, redirect: "error" }]);
+});
+
+test("plan list: both candidates of one attempt carry the same credential, and a non-auth failure never triggers the OAuth retry", async (t) => {
+  const fallsThrough = planListPuller(t, { [PLAN_CODING_LIST_URL]: { status: 500 }, [PLAN_ANTHROPIC_LIST_URL]: { body: { data: [{ id: "glm-5.3-flashx" }] } } }, { entryKey: LIST_ENTRY_KEY });
+  const r = await fallsThrough.mp.fetchModels(PLAN_ID);
+  assert.deepEqual([r.ok, r.via], [true, PLAN_ANTHROPIC_LIST_URL]);
+  assert.deepEqual(fallsThrough.requests.map((q) => q.auth), ["Bearer " + LIST_ENTRY_KEY, "Bearer " + LIST_ENTRY_KEY]);   // 次候选仍是条目 key：整条端点链同一凭据
+
+  const allDown = planListPuller(t, { [PLAN_CODING_LIST_URL]: { status: 500 }, [PLAN_ANTHROPIC_LIST_URL]: { status: 500 } }, { entryKey: LIST_ENTRY_KEY });
+  const r2 = await allDown.mp.fetchModels(PLAN_ID);
+  assert.deepEqual([r2.ok, r2.error], [false, "HTTP 500"]);
+  assert.deepEqual(allDown.requests.map((q) => q.auth), ["Bearer " + LIST_ENTRY_KEY, "Bearer " + LIST_ENTRY_KEY]);   // 500 不是鉴权拒绝：不换 OAuth 再试
+
+  const badRequest = planListPuller(t, { [PLAN_CODING_LIST_URL]: { status: 400 }, [PLAN_ANTHROPIC_LIST_URL]: { status: 400 } }, { entryKey: LIST_ENTRY_KEY });
+  const r3 = await badRequest.mp.fetchModels(PLAN_ID);
+  assert.deepEqual([r3.ok, r3.error], [false, "HTTP 400"]);
+  assert.deepEqual(badRequest.requests.map((q) => q.auth), ["Bearer " + LIST_ENTRY_KEY, "Bearer " + LIST_ENTRY_KEY]);   // 400 同样不是：鉴权信号只有 401/403
+});
+
+test("plan list: an entry key rejected with auth errors falls back to the OAuth token — any list the baseline could reach stays reachable", async (t) => {
+  const E = "Bearer " + LIST_ENTRY_KEY, O = "Bearer plan-oauth-token", C = PLAN_CODING_LIST_URL, A = PLAN_ANTHROPIC_LIST_URL;
+  const list = { body: { data: [{ id: "glm-5.3" }] } };
+  const http = (status) => ({ status }), env = (code) => ({ body: { code, msg: "x", success: false } });
+  /* 每个鉴权信号一行、两端点只用该信号：任一成员被改坏都能单独变红 */
+  const signals = [
+    ["HTTP 401", http(401)], ["HTTP 403", http(403)],
+    ["HTTP 200 + 信封 401（线上记录的真实形状）", env(401)], ["HTTP 200 + 信封 403", env(403)],
+    ["HTTP 200 + 信封 1000（身份验证失败）", env(1000)], ["HTTP 200 + 信封 1001（未收到 Authorization）", env(1001)],
+    ["HTTP 200 + 信封数字串 \"401\"（与 planEnvelopeError 同口径）", env("401")],
+    ["HTTP 200 + 六位数字串 \"000401\"（解析上界，仍是 401）", env("000401")],
+  ];
+  for (const [what, signal] of signals) {
+    const { mp, requests } = planListPuller(t, { [C]: { byAuth: { [E]: signal, [O]: list } }, [A]: { byAuth: { [E]: signal } } }, { entryKey: LIST_ENTRY_KEY });
+    const r = await mp.fetchModels(PLAN_ID);
+    assert.deepEqual({ ok: r.ok, via: r.via, error: r.error }, { ok: true, via: C, error: undefined }, what);
+    assert.deepEqual(requests.map((q) => [q.url, q.auth]), [[C, E], [A, E], [C, O]], what);   // 条目 key 跑完整条端点链被拒 → OAuth 从首选端点重跑
+  }
+  /* 标志在一轮内粘滞：另一端点的非鉴权失败不影响「换凭据」的判断 */
+  const sticky = [
+    ["HTTP 401 后次候选 500", http(401), { [A]: { byAuth: { [E]: http(500) } } }],
+    ["信封 401 后次候选超时", env(401), { [A]: { byAuth: { [E]: { timeout: true } } } }],
+  ];
+  for (const [what, head, tail] of sticky) {
+    const { mp, requests } = planListPuller(t, Object.assign({ [C]: { byAuth: { [E]: head, [O]: list } } }, tail), { entryKey: LIST_ENTRY_KEY });
+    const r = await mp.fetchModels(PLAN_ID);
+    assert.deepEqual({ ok: r.ok, via: r.via, error: r.error }, { ok: true, via: C, error: undefined }, what);
+    assert.deepEqual(requests.map((q) => [q.url, q.auth]), [[C, E], [A, E], [C, O]], what);
+  }
+  /* 首选被拒但次候选认了同一凭据：就此止步，不再换凭据 */
+  const kept = planListPuller(t, { [C]: { byAuth: { [E]: http(401) } }, [A]: { byAuth: { [E]: list } } }, { entryKey: LIST_ENTRY_KEY });
+  const keptR = await kept.mp.fetchModels(PLAN_ID);
+  assert.deepEqual({ ok: keptR.ok, via: keptR.via, error: keptR.error }, { ok: true, via: A, error: undefined });
+  assert.deepEqual(kept.requests.map((q) => [q.url, q.auth]), [[C, E], [A, E]]);
+  /* OAuth 也被拒：报 OAuth 那一轮的最后一错（基线口径） */
+  const both = planListPuller(t, { [C]: { byAuth: { [E]: http(401), [O]: http(401) } }, [A]: { byAuth: { [E]: env(401), [O]: env(401) } } }, { entryKey: LIST_ENTRY_KEY });
+  const bothR = await both.mp.fetchModels(PLAN_ID);
+  assert.deepEqual({ ok: bothR.ok, via: bothR.via, error: bothR.error }, { ok: false, via: undefined, error: "HTTP 401" });
+  assert.deepEqual(both.requests.map((q) => [q.url, q.auth]), [[C, E], [A, E], [C, O], [A, O]]);
+});
+
+test("plan list: only a well-formed auth code triggers the OAuth retry — odd code shapes and other business codes are just candidate failures", async (t) => {
+  const E = "Bearer " + LIST_ENTRY_KEY, C = PLAN_CODING_LIST_URL, A = PLAN_ANTHROPIC_LIST_URL;
+  for (const code of [" 401", "401.0", "4.01e2", "0x191", "+1001", "1e3", "0000401", 401.5, [401], [1000], null, 1113]) {
+    const shape = { body: { code, msg: "x", success: false } };
+    const { mp, requests } = planListPuller(t, { [C]: { byAuth: { [E]: shape } }, [A]: { byAuth: { [E]: shape } } }, { entryKey: LIST_ENTRY_KEY });
+    const r = await mp.fetchModels(PLAN_ID);
+    assert.equal(r.ok, false, String(code) + "：不是鉴权信号，不该拉到");
+    assert.deepEqual(requests.map((q) => q.auth), [E, E], JSON.stringify(code) + "：怪形状或其它业务码不换凭据");
+  }
+});
+
+test("plan list: when the exchange had to switch to the alt key, the retry rides that live OAuth token — not the legacy one the exchange just rejected", async (t) => {
+  const G = "Bearer glr-tok-alt", ALT = "Bearer alt-oauth-token", OLD = "Bearer plan-oauth-token", C = PLAN_CODING_LIST_URL, A = PLAN_ANTHROPIC_LIST_URL;
+  const { mp, requests } = planListPuller(t, {
+    [GLR_LIST_EXCHANGE_URL]: { byAuth: {
+      [OLD]: { text: JSON.stringify({ code: 401, msg: "令牌已过期或验证不正确", success: false }) },
+      [ALT]: { text: JSON.stringify({ code: 200, data: { enabled: true, accessToken: "glr-tok-alt" } }) },
+    } },
+    [C]: { byAuth: { [G]: { status: 401 }, [OLD]: { status: 401 }, [ALT]: { body: { data: [{ id: "glm-5.3" }] } } } },
+    [A]: { byAuth: { [G]: { body: EXPIRED_ENVELOPE } } },
+  }, { creds: GLR_ALT_CREDS, decryptValue: glrAltDecrypt });
+  const r = await mp.fetchModels(PLAN_ID);
+  assert.deepEqual({ ok: r.ok, via: r.via, error: r.error }, { ok: true, via: C, error: undefined });
+  /* 旧键换发被拒 → 新式键换发成功 → 换发 token 两端点被拒 → 回退到 await 之后重取的 OAuth（新式键，活的；旧键已被判死） */
+  assert.deepEqual(requests.map((q) => q.auth), [OLD, ALT, G, G, ALT]);
+});
+
+test("plan list: the retry re-reads OAuth by the instance's key preference — a live legacy key is used even when a linked key exists", async (t) => {
+  const E = "Bearer " + LIST_ENTRY_KEY, OLD = "Bearer plan-oauth-token", ALT = "Bearer alt-oauth-token", C = PLAN_CODING_LIST_URL, A = PLAN_ANTHROPIC_LIST_URL;
+  const { mp, requests } = planListPuller(t, { [C]: { byAuth: { [E]: { status: 401 }, [OLD]: { body: { data: [{ id: "glm-5.3" }] } }, [ALT]: { status: 401 } } }, [A]: { byAuth: { [E]: { body: EXPIRED_ENVELOPE } } } },
+    { entryKey: LIST_ENTRY_KEY, creds: GLR_ALT_CREDS, decryptValue: glrAltDecrypt });   // 条目 key 在：不换发，键偏好不翻转，旧键仍优先
+  const r = await mp.fetchModels(PLAN_ID);
+  assert.deepEqual({ ok: r.ok, via: r.via, error: r.error }, { ok: true, via: C, error: undefined });
+  assert.deepEqual(requests.map((q) => [q.url, q.auth]), [[C, E], [A, E], [C, OLD]]);   // 按偏好取到旧键；不强制新式键优先（那把在这里是死的）
+});
+
+test("plan list: when the re-read OAuth comes back empty the retry is skipped — the pre-await snapshot is never put back", async (t) => {
+  const E = "Bearer " + LIST_ENTRY_KEY, O = "Bearer plan-oauth-token", C = PLAN_CODING_LIST_URL, A = PLAN_ANTHROPIC_LIST_URL;
+  let reads = 0;
+  const { mp, requests } = planListPuller(t, { [C]: { byAuth: { [E]: { status: 401 }, [O]: { body: { data: [{ id: "glm-5.3" }] } } } }, [A]: { byAuth: { [E]: { body: EXPIRED_ENVELOPE } } } },
+    { entryKey: LIST_ENTRY_KEY, decryptValue: () => (++reads >= 2 ? "" : "plan-oauth-token") });   // 第 1 次是可拉取门控；第 2 次是回退凭据的重取
+  const r = await mp.fetchModels(PLAN_ID);
+  assert.deepEqual({ ok: r.ok, via: r.via, error: r.error }, { ok: false, via: undefined, error: "HTTP 401" });
+  assert.ok(reads >= 2, "夹具前提：重取确实发生过");
+  assert.deepEqual(requests.map((q) => q.auth), [E, E]);   // 重取为空：不回退，也不把 await 之前的旧键放回
+});
+
+test("plan list: when the GLr exchange rejects the legacy token and mints on the alt key, the pulled meta still lands on apply (fingerprint taken after the await)", async (t) => {
+  const cfg = { config: Object.assign({}, PLAN_CFG.config, { modelConfigRules: { manualProviderModelRules: [], providerModelRules: [] } }) };   // 空的模型规则表：新模型走「无兄弟模板」最小骨架 + 拉取缓存的元数据
+  const { mp, requests, file } = planListPuller(t, {
+    [GLR_LIST_EXCHANGE_URL]: { byAuth: {
+      "Bearer plan-oauth-token": { text: JSON.stringify({ code: 401, msg: "令牌已过期或验证不正确", success: false }) },
+      "Bearer alt-oauth-token": { text: JSON.stringify({ code: 200, data: { enabled: true, accessToken: "glr-tok-alt" } }) },
+    } },
+    [PLAN_CODING_LIST_URL]: { body: { data: [{ id: "glm-4.7" }] } },
+    [MODELS_DEV_TEST_URL]: { body: { "glm/glm-4.7": { id: "glm-4.7", modalities: { input: ["text", "image"], output: ["text"] }, tool_call: true } } },
+  }, { cfg, catalog: true, creds: GLR_ALT_CREDS, decryptValue: glrAltDecrypt });
+  const r = await mp.fetchModels(PLAN_ID);
+  assert.equal(r.ok, true);
+  /* 旧键换发被拒 → 新式键换发成功（键偏好随之翻转）→ 目录不带凭据 → 列表用换发 token */
+  assert.deepEqual(requests.map((q) => q.auth), ["Bearer plan-oauth-token", "Bearer alt-oauth-token", undefined, "Bearer glr-tok-alt"]);
+  const applied = await mp.applyModels(PLAN_ID, ["GLM-4.7"]);
+  assert.deepEqual([applied.ok, applied.added], [true, 1]);
+  const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+  const rule = saved.config.modelConfigRules.providerModelRules.find((x) => x.modelId === "GLM-4.7" && x.providerId === PLAN_ID);
+  assert.ok(rule, "新模型规则应已写入");   // 先断言存在，回归才以断言失败而非 TypeError 落地
+  /* 拉取缓存指纹必须在取凭据之后算：偏好翻转后仍命中，目录元数据才写得上 */
+  assert.ok(rule.config.properties.inputFormat.supportsImage === true, "元数据应随拉取缓存写入新模型规则");
 });
 
 test("plan list: zai family rides the same candidate chain on api.z.ai", async (t) => {

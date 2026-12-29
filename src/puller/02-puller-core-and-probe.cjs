@@ -667,6 +667,17 @@ function createModelPuller(opts) {
     if (src.teamPat) return (await planTeamPatOf(providerId, null)).pat || null;   // 团队源无 OAuth 兜底：与 issue #442 同门，否则探测会把个人池令牌打到团队源
     return planEntryKeyOf(providerId) || (await planGLrTokenOf(providerId, null)) || planTokenOf(providerId);
   }
+  /* 套餐模型列表的凭据序（2026-12-29 现场）：bigmodel 个人源与探测链同序——v2 条目明文 key →
+   * GLr 换发 token → 已解出的 OAuth。此前列表链只认 OAuth access_token（旧键优先），宿主 4.x
+   * 旧键停更被服务端判「登录状态已过期」后拉列表恒 HTTP 401，而同机条目 key 打同两端点实测
+   * 200。团队源维持 OAuth（issue #442：条目 key 与 GLr 都属个人项目）；zai 家族未实测其它凭据。
+   * 门控仍在调用方（可拉取性照旧由 OAuth 登录态判定），这里只决定放行后发哪把凭据：只取第一把
+   * 可用的，被端点以鉴权拒绝时由调用方回到 OAuth 再试（fetchModels），不在这里轮换。 */
+  async function planListTokenOf(providerId, oauth) {
+    const src = PLAN_SOURCES[String(providerId || "")];
+    if (!src || src.fam !== "bigmodel" || src.teamPat) return oauth;
+    return planEntryKeyOf(providerId) || (await planGLrTokenOf(providerId, null)) || oauth;
+  }
   /* 拉模型列表门控（issue #336 附加发现 2）：PLAN_SOURCES 从 1 条扩到 6 条后，共享凭据的
    * team/start 条目若照单全列会出现 3 行近似重复——规则：宿主 v2 config 显式 enabled:false
    * 不列；同 v2 条目（宿主对 individual/team 共用同一 builtin key）或同 credKey 家族
@@ -852,15 +863,24 @@ function createModelPuller(opts) {
   async function fetchModels(providerId) {
     providerId = planAliasId(providerId);   // issue #336：builtin: 旧形套餐 id 归一
     const data = readProviderCfg();
-    const source = providerSource(data, providerId);
     const rule = data ? findRule(data, providerId) : null;
     const planSrc = PLAN_SOURCES[String(providerId || "")];
     if (disposed || (!planSrc && (!rule || !isPullable(rule)))) return { ok: false, error: "provider not found" };
-    let planToken = null;
+    let planToken = null, planFallback = null;
     if (planSrc) {
-      planToken = planTokenOf(providerId);
-      if (!planToken) return { ok: false, error: "provider not found" };
+      const oauth = planTokenOf(providerId);
+      if (!oauth) return { ok: false, error: "provider not found" };
+      planToken = await planListTokenOf(providerId, oauth);
+      /* 首选凭据被列表端点以鉴权拒绝时回到 OAuth 再跑一轮端点链（见下方 authRejected）：盘上残留
+       * 已吊销的旧条目 key 时，凡基线（仅 OAuth）能拉到的场景这里也能拉到，不新增失败路径。回退凭据
+       * 在 await 之后按实例当前的键偏好重取：换发链若走「旧键判死→新式键重解」，await 之前解出的那把
+       * OAuth 已被判死；重取为空就不回退——宁可不试，也不把可能已判死的旧键放回 */
+      planFallback = planToken !== oauth ? planTokenOf(providerId) : null;
     }
+    if (disposed) return { ok: false, error: "model puller disposed" };   // 取凭据让出过：热换/关窗后不再发目录与候选请求
+    /* 拉取缓存指纹在取凭据之后算：GLr 换发走「旧键判死→新式键重解」成功会翻转键偏好
+     * （rememberAltToken），早算的指纹随之失效，本次拉到的元数据到 applyModels 就对不上 */
+    const source = providerSource(data, providerId);
     if (!fetchImpl) return { ok: false, error: "no network stack" };
     /* 目录与供应商请求并行（#236 起套餐源也接目录）；目录只在供应商完成后最多宽限
      * CATALOG_GRACE_MS——它是行内小字的锦上添花，绝不拖慢弹窗（cc-switch 拉列表不等目录，同款取舍）。
@@ -877,28 +897,34 @@ function createModelPuller(opts) {
       ]).finally(() => clearTimeout(graceTimer));
     };
     if (planSrc) {
-      /* 套餐源：候选端点按序尝试（PLAN_SOURCES.listUrls），Bearer 套餐 token。两候选是同域的
+      /* 套餐源：候选端点按序尝试（PLAN_SOURCES.listUrls），同一凭据跑完整条端点链。两候选是同域的
        * 不同网关家族——同一凭据可能被其一拒而被另一认，所以任一候选的非 ok / HTTP 200 错误
        * 信封 / 无列表 / 空列表都换下一个，全败报最后一错（与下方自定义供应商循环同形）。
        * 2026-11-24 实测：Anthropic 形态端点对 OAuth 回 200 + {"code":401,"success":false}，
-       * 只看 res.ok 会把它当空列表。 */
+       * 只看 res.ok 会把它当空列表。本轮任一端点以鉴权拒绝（HTTP 401/403，或信封同码及智谱网关的
+       * 1000/1001）且整条端点链没拉到列表、又带了回退凭据时换 OAuth 再跑一轮；标志在一轮内粘滞，
+       * 另一端点超时/网络/空列表不影响判断，换凭据对它们本身无益、不会单独触发重试。 */
       let lastError = "no models in response";   // 全部条目被 sanitize 滤空时沿用旧口径
       let list = null, via = "";
-      for (const url of planSrc.listUrls) {
-        if (disposed) break;   // 热换/关窗后不再带凭据发下一候选
-        try {
-          const res = await fetchImpl(url, { headers: { "Accept": "application/json", "Authorization": "Bearer " + planToken, "User-Agent": "ZCode" }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS), redirect: "error" });
-          if (!res.ok) { lastError = "HTTP " + res.status; dropBody(res); continue; }
-          const body = await readJsonBounded(res, RESPONSE_MAX_BYTES);
-          const envelopeError = planEnvelopeError(body);
-          if (envelopeError) { lastError = envelopeError; continue; }
-          list = parseModelsPayload(body);
-          if (!list.length) { lastError = "no models in response"; list = null; continue; }   // list 复位是防御：返回处只看 lastError
-          via = url;
-          break;
-        } catch (e) {
-          lastError = (e && e.name === "TimeoutError") ? "timeout" : "request failed";
+      for (const token of planFallback ? [planToken, planFallback] : [planToken]) {
+        let authRejected = false;
+        for (const url of planSrc.listUrls) {
+          if (disposed) break;   // 热换/关窗后不再带凭据发下一候选
+          try {
+            const res = await fetchImpl(url, { headers: { "Accept": "application/json", "Authorization": "Bearer " + token, "User-Agent": "ZCode" }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS), redirect: "error" });
+            if (!res.ok) { lastError = "HTTP " + res.status; if (res.status === 401 || res.status === 403) authRejected = true; dropBody(res); continue; }
+            const body = await readJsonBounded(res, RESPONSE_MAX_BYTES);
+            const envelopeError = planEnvelopeError(body);
+            if (envelopeError) { lastError = envelopeError; if (planAuthEnvelope(body)) authRejected = true; continue; }
+            list = parseModelsPayload(body);
+            if (!list.length) { lastError = "no models in response"; list = null; continue; }   // list 复位是防御：返回处只看 lastError
+            via = url;
+            break;
+          } catch (e) {
+            lastError = (e && e.name === "TimeoutError") ? "timeout" : "request failed";
+          }
         }
+        if (list || disposed || !authRejected) break;
       }
       const ids = list
         ? sanitizeModelIds(list.map((item) => (typeof item === "string" ? item : asObject(item).id || asObject(item).slug || "")).filter(Boolean))

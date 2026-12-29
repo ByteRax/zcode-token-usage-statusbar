@@ -76,6 +76,7 @@ var PLAN_SOURCES = {
 
 
 
+
     v2ConfigKey: "builtin:bigmodel-coding-plan",
   },
   
@@ -1668,6 +1669,17 @@ function createModelPuller(opts) {
 
 
 
+  async function planListTokenOf(providerId, oauth) {
+    const src = PLAN_SOURCES[String(providerId || "")];
+    if (!src || src.fam !== "bigmodel" || src.teamPat) return oauth;
+    return planEntryKeyOf(providerId) || (await planGLrTokenOf(providerId, null)) || oauth;
+  }
+  
+
+
+
+
+
   function planListable(planId) {
     const src = PLAN_SOURCES[String(planId || "")];
     if (!src || !planTokenOf(planId)) return false;
@@ -1847,15 +1859,24 @@ function createModelPuller(opts) {
   async function fetchModels(providerId) {
     providerId = planAliasId(providerId);   
     const data = readProviderCfg();
-    const source = providerSource(data, providerId);
     const rule = data ? findRule(data, providerId) : null;
     const planSrc = PLAN_SOURCES[String(providerId || "")];
     if (disposed || (!planSrc && (!rule || !isPullable(rule)))) return { ok: false, error: "provider not found" };
-    let planToken = null;
+    let planToken = null, planFallback = null;
     if (planSrc) {
-      planToken = planTokenOf(providerId);
-      if (!planToken) return { ok: false, error: "provider not found" };
+      const oauth = planTokenOf(providerId);
+      if (!oauth) return { ok: false, error: "provider not found" };
+      planToken = await planListTokenOf(providerId, oauth);
+      
+
+
+
+      planFallback = planToken !== oauth ? planTokenOf(providerId) : null;
     }
+    if (disposed) return { ok: false, error: "model puller disposed" };   
+    
+
+    const source = providerSource(data, providerId);
     if (!fetchImpl) return { ok: false, error: "no network stack" };
     
 
@@ -1877,23 +1898,29 @@ function createModelPuller(opts) {
 
 
 
+
+
       let lastError = "no models in response";   
       let list = null, via = "";
-      for (const url of planSrc.listUrls) {
-        if (disposed) break;   
-        try {
-          const res = await fetchImpl(url, { headers: { "Accept": "application/json", "Authorization": "Bearer " + planToken, "User-Agent": "ZCode" }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS), redirect: "error" });
-          if (!res.ok) { lastError = "HTTP " + res.status; dropBody(res); continue; }
-          const body = await readJsonBounded(res, RESPONSE_MAX_BYTES);
-          const envelopeError = planEnvelopeError(body);
-          if (envelopeError) { lastError = envelopeError; continue; }
-          list = parseModelsPayload(body);
-          if (!list.length) { lastError = "no models in response"; list = null; continue; }   
-          via = url;
-          break;
-        } catch (e) {
-          lastError = (e && e.name === "TimeoutError") ? "timeout" : "request failed";
+      for (const token of planFallback ? [planToken, planFallback] : [planToken]) {
+        let authRejected = false;
+        for (const url of planSrc.listUrls) {
+          if (disposed) break;   
+          try {
+            const res = await fetchImpl(url, { headers: { "Accept": "application/json", "Authorization": "Bearer " + token, "User-Agent": "ZCode" }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS), redirect: "error" });
+            if (!res.ok) { lastError = "HTTP " + res.status; if (res.status === 401 || res.status === 403) authRejected = true; dropBody(res); continue; }
+            const body = await readJsonBounded(res, RESPONSE_MAX_BYTES);
+            const envelopeError = planEnvelopeError(body);
+            if (envelopeError) { lastError = envelopeError; if (planAuthEnvelope(body)) authRejected = true; continue; }
+            list = parseModelsPayload(body);
+            if (!list.length) { lastError = "no models in response"; list = null; continue; }   
+            via = url;
+            break;
+          } catch (e) {
+            lastError = (e && e.name === "TimeoutError") ? "timeout" : "request failed";
+          }
         }
+        if (list || disposed || !authRejected) break;
       }
       const ids = list
         ? sanitizeModelIds(list.map((item) => (typeof item === "string" ? item : asObject(item).id || asObject(item).slug || "")).filter(Boolean))
@@ -3303,6 +3330,17 @@ function planEnvelopeError(body) {
   const code = typeof raw === "number" || (typeof raw === "string" && /^\d{1,6}$/.test(raw)) ? Number(raw) : NaN;
   if (!Number.isInteger(code)) return "upstream error";
   return code >= 100 && code <= 599 && !(code >= 200 && code <= 299) ? "HTTP " + code : "upstream error " + code;
+}
+
+
+
+
+function planAuthEnvelope(body) {
+  if (!planEnvelopeError(body)) return false;
+  const raw = body.code;
+  if (typeof raw !== "number" && !(typeof raw === "string" && /^\d{1,6}$/.test(raw))) return false;   
+  const code = Number(raw);
+  return code === 401 || code === 403 || code === 1000 || code === 1001;
 }
 
 const SUGGEST_SYCOPHANTIC_RE = /^(?:(?:太厉害了|太棒了|太好了|太强了|非常好|非常棒|很棒|好棒|真棒|牛啊|完美|好的|明白|收到|谢谢(?:你)?|非常感谢|辛苦了|Awesome|Great(?:\s+job|\s+work)?|Nice(?:\s+work)?|Looks\s+good|Perfect|Amazing|Got\s+it|Okay|Thanks(?:\s+a\s+lot)?|Thank\s+you)[!！,，。.\s]+)+/i;
