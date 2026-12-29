@@ -768,6 +768,17 @@ function planEnvelopeError(body) {
   return code >= 100 && code <= 599 && !(code >= 200 && code <= 299) ? "HTTP " + code : "upstream error " + code;
 }
 
+/* 鉴权类错误信封：code 为 401/403，或智谱网关的 1000「身份验证失败」/1001「未收到 Authorization」
+ * （2026-12-29 实测：假令牌回 1000，过期令牌回 401）。fetchModels 只在整条端点链没拉到列表、且其中任一
+ * 端点败在这类信封或 HTTP 401/403 上时才换凭据再试——超时、网络、空列表与其它业务码换凭据无益。 */
+function planAuthEnvelope(body) {
+  if (!planEnvelopeError(body)) return false;
+  const raw = body.code;
+  if (typeof raw !== "number" && !(typeof raw === "string" && /^\d{1,6}$/.test(raw))) return false;   // 与 planEnvelopeError 同口径：其它形状只是候选失败，不触发换凭据
+  const code = Number(raw);
+  return code === 401 || code === 403 || code === 1000 || code === 1001;
+}
+
 const SUGGEST_SYCOPHANTIC_RE = /^(?:(?:太厉害了|太棒了|太好了|太强了|非常好|非常棒|很棒|好棒|真棒|牛啊|完美|好的|明白|收到|谢谢(?:你)?|非常感谢|辛苦了|Awesome|Great(?:\s+job|\s+work)?|Nice(?:\s+work)?|Looks\s+good|Perfect|Amazing|Got\s+it|Okay|Thanks(?:\s+a\s+lot)?|Thank\s+you)[!！,，。.\s]+)+/i;
 const SUGGEST_PLACEHOLDER_RE = /\[[^\]\n]{1,24}(?:数据|结果|输出|日志|内容|路径|代码|data|result|output|log|path|here)[^\]\n]*\]/i;
 const SUGGEST_SELF_NARRATION_RE = /^(?:我(?:先|去|先去|现在去|去打开|去看看|去看下|去试下|去试试|自己去)|让我(?:先)?(?:去|自己去)|(?:let\s+me|i\s+will|i'll)\s+go\s+(?:check|look|test|try|open)\b)/i;
