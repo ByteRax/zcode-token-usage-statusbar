@@ -61,6 +61,28 @@ const SUMMARY_LEGACY_REPLACEMENTS_V1 = [
   "l=__zsl0;let gt=dyi(this,ie,Y),Ve=gt,",
   "catch(X){if(l!==__zsl0&&!Rg(X,o.abortSignal)){__zsmFb=1;continue}if(i===hd.Auto",
 ];
+/* 4.2.3 实测锚点（原版 sha b04eb522…，2026-12-29 逐字节核对，四锚各唯一）：
+ * SEe/zpe/xvi/LEe 自 4.2.1 轮换，hd/Rg/zk/模型实例形状未变，SELECT_EXPR 原样复用；
+ * continuation tools（j）自 4.2.3 起在循环外求值，替换体保持 4.2.1 起「每轮按当前
+ * 模型重取」的语义，独立模型不沿用主模型工具集。 */
+const SUMMARY_ANCHORS_423 = [
+  /* 1. 原 let 链末尾追加主模型快照 __zsl0、初始输入预算 __zoriginW、回退标志 __zsmFb */
+  "q=this.getToolRegistry(),W=SEe(zpe(this,l));",
+  /* 2. 外层尝试循环 try 块的 let 声明链首项（纯表达式求值，不增删任何块括号、不改变循环归属） */
+  "for(;;)try{let Y=this.latestConversationMessageId",
+  /* 3. 提取最终摘要前：恢复主模型 l，后续上下文/system/工具恢复全走原生主模型路径 */
+  "let at=xvi(this,ie,X),qe=at,",
+  /* 4. 外层 catch：独立模型失败且非用户取消时置回退标志并 continue 外层循环用主模型重试 */
+  "catch(Y){if(i===hd.Auto",
+];
+const SUMMARY_REPLACEMENTS_423 = [
+  "q=this.getToolRegistry(),W=SEe(zpe(this,l)),__zsl0=l,__zoriginW=W,__zsmFb=0,__zsmUsed=0;",
+  "for(;;)try{let __z0=(__zsmUsed=0,l=(__zsmFb?__zsl0:" + SUMMARY_SELECT_EXPR + "),W=(__zsmUsed?SEe(zpe(this,l)):__zoriginW),j=(o.getContinuationTools?.()??this.getTools(l)),0),Y=this.latestConversationMessageId",
+  // 摘要提取失败仍可回退；提取成功后，恢复和持久化错误只走宿主原生处理。
+  "l=__zsl0;let at=xvi(this,ie,X),qe=(__zsmUsed=0,at),",
+  // 与原生外层重试相同，撤销独立模型超窗重选或裁剪的分段。
+  "catch(Y){if(__zsmUsed&&!Rg(Y,o.abortSignal)){__zsmFb=1;v=_,b=v.preservedEntries,x=k,T=LEe(x);continue}if(i===hd.Auto",
+];
 /* 独立压缩模型配置读取 hook：与阈值 hook 分离注入，互不改变对方的 prologue 字符串与历史还原表。
  * 读取同一份 autocompact.json 的 summaryModel 字段，mtime 缓存，异常回 null → 走会话主模型。 */
 const SUMMARY_HOOK_START =
@@ -272,6 +294,11 @@ const ENGINE_TARGETS = [
     anchor: anchorFor("upe", "_si"),
     replacement: replacementFor("upe", "_si"),
     prologue: PROLOGUE,
+    summary: {
+      anchors: SUMMARY_ANCHORS_423,
+      replacements: SUMMARY_REPLACEMENTS_423,
+      prologue: SUMMARY_HOOK_PROLOGUE,
+    },
   },
   {
     build: "4.2.1",

@@ -65,6 +65,22 @@ function loadCleanBundle() {
   if (!cur || sha256hex(cur) !== target421.engineSha256) return null;
   return cur;
 }
+
+/* 4.2.3 原版：macOS 安装备份（.pre-acthreshold-* 即装钩子前的原版）或未装钩子的当前引擎。 */
+function loadClean423Bundle() {
+  const target423 = ep.ENGINE_TARGETS.find((x) => x.build === "4.2.3");
+  const macResources = "/Applications/ZCode.app/Contents/Resources/glm";
+  const candidates = [path.join(process.env.LOCALAPPDATA || "", "Programs", "ZCode", "resources", "glm", "zcode.cjs"),
+    path.join(macResources, "zcode.cjs"),
+    ...(() => { try { return fs.readdirSync(macResources).filter((f) => f.startsWith(".pre-acthreshold-")).map((f) => path.join(macResources, f)); } catch { return []; } })()];
+  for (const p of candidates) {
+    try {
+      const cur = fs.readFileSync(p, "utf8");
+      if (sha256hex(cur) === target423.engineSha256) return cur;
+    } catch { /* 换下一候选 */ }
+  }
+  return null;
+}
 function loadCleanFn() {
   const cur = loadCleanBundle();
   if (!cur) return null;
@@ -123,6 +139,7 @@ function makeRunner(fnSrc, summaryCfg, bundle) {
     "function lWe(o){ return { shouldPreserveRecent: o.trigger !== 'manual', groups: [o.entries.slice(0, -2), o.entries.slice(-2)] }; }",
     "function YRc(o){ var src = o.activeEntries || o.entries || []; var keep = o.trigger === 'manual' ? [] : src.slice(-2); return { entriesForSummary: keep.length ? src.slice(0, -2) : src, preservedEntries: keep, groupsPreserved: keep.length ? 1 : 0 }; }",
     "function EEe(x){ return x; }",
+    "function LEe(x){ return EEe(x); }",
     "function AEe(){ return 237000; }",
     "var __seq = 0;",
     "function Fl(){ return 'msg' + (++__seq); }",
@@ -131,8 +148,10 @@ function makeRunner(fnSrc, summaryCfg, bundle) {
     "function mee(){ return true; }",
     "function kVe(self, type, payload){ self.timeline.push({ type: type, status: payload && payload.status }); }",
     "function Mpe(self, l){ return { contextWindow: l.properties.contextWindow, maxOutputTokens: l.optionSpecs.maxOutputTokens.max }; }",
+    "function zpe(self, l){ return Mpe(self, l); }",
     "function mEe(c){ return Math.min(c.maxOutputTokens, Math.max(21000, Math.floor(c.contextWindow * 0.08))); }",
     "function fEe(c){ return c.contextWindow - mEe(c); }",
+    "function SEe(c){ return fEe(c); }",
     "function XRc(self, l){ return mEe(Mpe(self, l)); }",
     "function FS(t, x){ return t || {}; }",
     "function nMt(){ return 'SUMMARIZE'; }",
@@ -148,6 +167,7 @@ function makeRunner(fnSrc, summaryCfg, bundle) {
     "function XAt(){ return false; } function t2(err){ return !!err.tooLong; }",
     "function BWn(o){ var e = new Error((o.cause && o.cause.message) || 'too long'); e.retryable = true; return e; }",
     "function lyi(){ return null; } function uyi(){} function dyi(self, r){ return r.text; }",
+    "function xvi(self, r){ return dyi(self, r); }",
     "async function IYo(){ return null; } async function T7n(){ return { entries: [], readFileStateEntries: [] }; } async function cpi(){ return null; }",
     "function lpi(){ return null; } function V3o(){ return []; } function NCt(){ return { boundaryId: 'b1' }; } function dMt(){ return 'b1'; }",
     "function H3o(){ return false; } function NEe(){ return null; } function QWe(){ return null; } function YWe(){ return null; } function Ppi(){ return []; }",
@@ -233,6 +253,41 @@ test("严格工厂：按提供商和模型取默认档，显式档优先，同�
     await r.run({ trigger: "manual", sessionModel: { ...SESSION_MODEL, options: { reasoningLevel: "low" } } });
     assert.deepEqual(r.calls.map((c) => [c.modelId, c.level]), [[modelId, level]]);
   }
+});
+
+test("4.2.3 替换体：同一组选模/档位语义在轮换符号下成立", async () => {
+  // 与上方 4.2.1 兜底同表复跑 4.2.3 替换体；CI 没有本机 4.2.3 原版也覆盖选模。
+  const s423 = ep.ENGINE_TARGETS.find((x) => x.build === "4.2.3").summary;
+  const [init, loop, , onError] = s423.replacements;
+  const compact = `async function JRc(e,t,n,o){
+    let i=o.trigger,l=zk(this,{selection:this.getSessionModelSelection()}),j,${init}
+    ${loop};return await myi({model:l,request:{}})}${onError})throw X;throw X}
+  }`;
+  for (const [cfg, modelId, level] of [
+    [{ providerId: "zai", modelId: "glm-5.4" }, "glm-5.4", "medium"],
+    [{ providerId: "zai", modelId: "glm-5.4", reasoningLevel: "low" }, "glm-5.4", "low"],
+    [{ providerId: "zai", modelId: "plain" }, "plain", "disabled"],
+    [{ providerId: "magpie", modelId: SESSION_MODEL.modelId }, SESSION_MODEL.modelId, "high"],
+    [{ providerId: "missing", modelId: "glm-5.4" }, SESSION_MODEL.modelId, "low"],
+  ]) {
+    const r = makeRunner(compact, Object.freeze(cfg));
+    await r.run({ trigger: "manual", sessionModel: { ...SESSION_MODEL, options: { reasoningLevel: "low" } } });
+    assert.deepEqual(r.calls.map((c) => [c.modelId, c.level]), [[modelId, level]]);
+  }
+});
+
+test("4.2.3 原版摘要补丁：往返字节级一致（本机安装备份即干净原版）", (t) => {
+  const bundle = loadClean423Bundle();
+  if (!bundle) { t.skip("本机未找到干净 4.2.3 引擎原版"); return; }
+  const s423 = ep.ENGINE_TARGETS.find((x) => x.build === "4.2.3").summary;
+  const built = ep.applySummaryPatchToText(bundle, s423);
+  assert.equal(built.error, undefined);
+  assert.ok(s423.replacements.every((rep) => built.output.split(rep).length === 2));
+  assert.ok(built.output.includes(s423.prologue), "独立配置 hook 已注入引擎文件头");
+  assert.equal(ep.stripSummaryPatchFromText(built.output, s423).output, bundle, "逆还原逐字节等于原版");
+  assert.equal(ep.applySummaryPatchToText(built.output, s423).error, "summary_already_patched");
+  const broken = bundle.replace(s423.anchors[3], "");
+  assert.ok(ep.applySummaryPatchToText(broken, s423).error);
 });
 
 test("手动/自动/超窗压缩统一用指定模型和档位，原生恢复段使用会话主模型", async (t) => {
@@ -563,7 +618,7 @@ test("模型目录严格合并宿主规则，不输出凭据，含思考档位�
 
 
 test("出厂摘要配方仅登记已验证版本，旧代替换体只用于还原", () => {
-  assert.deepEqual(ep.ENGINE_TARGETS.filter((x) => x.summary).map((x) => x.build), ["4.2.1"]);
+  assert.deepEqual(ep.ENGINE_TARGETS.filter((x) => x.summary).map((x) => x.build), ["4.2.3", "4.2.1"]);
   assert.equal(summary.anchors.length, 4);
   assert.equal(summary.replacements.length, summary.anchors.length);
   assert.deepEqual(summary.legacy[0], PREV_SUMMARY_REPLACEMENTS);
