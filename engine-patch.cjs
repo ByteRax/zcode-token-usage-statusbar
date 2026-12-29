@@ -28,8 +28,8 @@ const anchorFor = (fn, dflt) => "n=" + fn + "(e.bufferTokens)??" + dflt + ";retu
 const replacementFor = (fn, dflt) => "n=" + fn + "(e.bufferTokens)??" + dflt +
   ";return (globalThis." + MARK + "&&globalThis." + MARK + "(t,n))??Math.max(0,t-n)";
 /* 最新登记版本的锚点对；旧版本符号轮换见 ENGINE_TARGETS 各条目。 */
-const ANCHOR = anchorFor("rpe", "sii");
-const REPLACEMENT = replacementFor("rpe", "sii");
+const ANCHOR = anchorFor("upe", "_si");
+const REPLACEMENT = replacementFor("upe", "_si");
 
 /* 阈值 hook 本体（PROLOGUE_BASE）：插入引擎文件头。优先级 enabled:false > thresholdPercent(30-99，
  * v194 起总窗口口径：引擎判定只认扣除输出预留后的有效窗口 eff，按 eff+21K 近似
@@ -198,10 +198,17 @@ const PROLOGUE_V2 = (() => {
  * 不在/多处仍拒绝并明示，等登记跟上。 */
 const ENGINE_TARGETS = [
   {
+    build: "4.2.3",
+    engineSha256: "b04eb5222ba56c2819f5753852b7c0c622f78e093d5ddc6f9cb9b0950d72a097",
+    anchor: anchorFor("upe", "_si"),
+    replacement: replacementFor("upe", "_si"),
+    prologue: PROLOGUE,
+  },
+  {
     build: "4.2.1",
     engineSha256: "9241ffb15cec3daeea518936fe6ce9d64fb9963b51b9c6c9f006a3773eeb0f31",
-    anchor: ANCHOR,
-    replacement: REPLACEMENT,
+    anchor: anchorFor("rpe", "sii"),
+    replacement: replacementFor("rpe", "sii"),
     prologue: PROLOGUE,
   },
   {

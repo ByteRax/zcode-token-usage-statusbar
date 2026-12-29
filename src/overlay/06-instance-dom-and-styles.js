@@ -2,7 +2,8 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v910";   // v909 old → v910 new（社区讨论入口：⚙ 设置面板「反馈问题」右侧新增「社区讨论」按钮、可在面板里打开的左侧导航入口、经 domain-market-settings 的专有收件箱桥打开社区视图；社区页本体是扩展视图 extension-view-community.js；状态条布局与交互不变）
+    var VERSION = "v911";   // v910 old → v911 new（ZCode 4.2.3 适配：性能补丁登记表新增 4.2.3 行——macOS 隔离第二实例真机验收（P-observe／P-patches 装卸链／A-B 帧 3×20s）同七项；状态条布局与交互不变）
+    // 上一版（主线）：v909 old → v910 new（社区讨论入口：⚙ 设置面板「反馈问题」右侧新增「社区讨论」按钮、可在面板里打开的左侧导航入口、经 domain-market-settings 的专有收件箱桥打开社区视图；社区页本体是扩展视图 extension-view-community.js；状态条布局与交互不变）
     // 上一版（主线）：v908 old → v909 new（Obsidian 1.0.7「提交回弹」开关与 schema 1.0.1：主题设置模块开关区新增独立开关，可关闭回车时输入框的缩放动效；旧设置档缺键按缺省补齐；静态目录随包表前移；状态条布局与交互不变）
     // 上一版（主线）：v907 old → v908 new（SnowTale 1.5.17 生命周期稳定性与确定性验证：慢帧降级后的恢复不再一次 latch、GPU 受控回退与同一份几何的重挂不再把雪从头再来；静态目录随包表前移；状态条布局与交互不变）
     // 上一版（主线）：v906 old → v907 new（SnowTale 1.5.16 渲染可靠性与收尾：GLSL 真实验证失败不再被当「环境缺失」跳过；Canvas2D 坡面明暗按分区保底＋预算分配、不再挤掉左右两侧；卡片顶的雪不再是平台、铲后回盖不再是一排小雪块；铲车前的卷浪是起伏的自然峰；状态条布局与交互不变）
