@@ -448,8 +448,9 @@ class CheckDepsRealRepoSmokeTests(unittest.TestCase):
         # 上限 172→176（2026-12-24，RaxBox 全面热更新 3.0）：inject-main-hot3（整份 inject-main＋监督核）、
         # overlay-ui-state-migration（整份生产 overlay.js 走 VM）两条新用例直读产物；共用内核夹具为渲染端资产加了
         # 可换点（按运行目录路径点名 overlay.js），换代压力与主题下发两条既有用例随夹具由 unknown 转 whole（都恒保留，只换类别）。
+        # 上限 176→177（2026-12-29，独立压缩模型）：overlay-compact-model 一条新用例直读产物字面量，按保守原则归 whole。
         self.assertGreaterEqual(counts.get("whole", 0), 60)
-        self.assertLessEqual(counts.get("whole", 0), 176)
+        self.assertLessEqual(counts.get("whole", 0), 177)
         self.assertGreater(counts.get("parts", 0), 20)
         print("\n[check_deps 真实仓库冒烟] fam_overlay={} 分布: {}".format(len(fam_files), counts))
         kept, out = check_deps.refine_overlay_tests(
