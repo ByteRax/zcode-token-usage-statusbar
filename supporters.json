@@ -1,63 +1,71 @@
 {
   "schemaVersion": 1,
-  "revision": 21,
-  "updatedAt": "2026-12-29T06:32:54Z",
+  "revision": 29,
+  "updatedAt": "2026-12-29T06:33:54Z",
   "supporters": [
     {
       "id": "0eb07805-4146-4b5c-ac28-aa66ea8c0ca5",
       "anonymous": false,
       "name": "GrowlR",
       "month": "2026-12-08",
-      "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/growlr.webp"
+      "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/growlr.webp",
+      "amount": 5
     },
     {
       "id": "99e16fff-c125-4edd-81f1-840fc1087d34",
       "anonymous": false,
       "name": "梁舜尧",
       "month": "2026-12-08",
-      "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/liangshunyao.webp"
+      "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/liangshunyao.webp",
+      "amount": 0.01
     },
     {
       "id": "d41f98cf-d761-4e95-a8be-5aa3b32231ca",
       "anonymous": false,
       "name": "云轻轻飘过",
       "month": "2026-12-08",
-      "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/yunqq.webp"
+      "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/yunqq.webp",
+      "amount": 1
     },
     {
       "id": "f6ae51ca-971f-48b3-a8b4-71a4ed6e4fc6",
       "anonymous": false,
       "name": "阳",
       "month": "2026-12-08",
-      "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/yang.webp"
+      "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/yang.webp",
+      "amount": 20
     },
     {
       "id": "d08ff6ee-26e3-424d-9e92-5ee1c5ba4cc6",
       "anonymous": false,
       "name": "L",
       "month": "2026-12-08",
-      "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/l-real.webp"
+      "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/l-real.webp",
+      "amount": 9.99
     },
     {
       "id": "854563a0-3701-490c-9e3b-7f18876def3f",
       "anonymous": false,
       "name": "郁coder",
       "month": "2026-12-08",
-      "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/yucoder.webp"
+      "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/yucoder.webp",
+      "amount": 6.66
     },
     {
       "id": "4215d5f4-6973-4393-b2c3-9e866920fbff",
       "anonymous": false,
       "name": "山里人",
       "month": "2026-12-08",
-      "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/shanliren.webp"
+      "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/shanliren.webp",
+      "amount": 8.88
     },
     {
       "id": "d503a173-58db-41bb-a218-ff3afc2dc7e9",
       "anonymous": false,
       "name": "eclipse",
       "month": "2026-12-08",
-      "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/eclipse.webp"
+      "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/eclipse.webp",
+      "amount": 1
     },
     {
       "id": "9e4965b2-71d3-4465-98ed-5be8c17af472",
