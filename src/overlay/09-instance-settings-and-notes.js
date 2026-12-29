@@ -626,23 +626,52 @@
     function notesSafeLinkUrl(u) {
       return typeof u === "string" && u.length <= 600 && /^https:\/\/\S+$/.test(u) ? u : "";   // 与点击侧同款大小写敏感：HTTPS:// 渲染为文本，不产出死链按钮
     }
+    /* ---------- T073 更新日志关联：本仓编号解析与社区话题入口（specs/community.md §5）----------
+     * 更新日志卡片就是本插件自己的更新记录：正文里的裸 #<n> 确定指本仓（GitHub 同仓自动链接语义）；
+     * 完整链接只有精确指向本仓 issues|pull/<n> 才算本仓帖，跨仓链接（含其它仓库的同形链接）保持
+     * 原外链行为；非法编号（0、前导零、非数字、超上限）不识别。上限与扩展侧 ISSUE_MAX 同值（31 位有符号
+     * 正整数），社区工具链同样只收这个域。 */
+    var ZU_NOTES_REPO_WEB = "https://github.com/ByteRax/zcode-token-usage-statusbar";
+    var ZU_NOTES_ISSUE_MAX = 2147483647;
+    /* 本仓帖链接 → 帖号：只认 https＋仓库段＋issues|pull＋非零开头的纯数字（可带尾斜杠）；带查询、锚点、
+     * 评论锚、多余路径或前导零的一律不认（保持原外链）。非本仓/非帖链接返回 0。 */
+    function zuNotesRepoIssueOf(u) {
+      var m = /^https:\/\/github\.com\/ByteRax\/zcode-token-usage-statusbar\/(?:issues|pull)\/([1-9]\d{0,9})\/?$/.exec(String(u || ""));
+      var n = m ? Number(m[1]) : 0;
+      return n >= 1 && n <= ZU_NOTES_ISSUE_MAX ? n : 0;
+    }
+    /* 社区话题入口按钮：复用 .zu-notes-lnk 的样式与键盘可达性，另带 .zu-notes-topic＋data-issue 供
+     * 点击分派走 openCommunity({issue})；data-href 是旧宿主退回原帖的外跳地址（双校验后才外跳）。
+     * 裸 #n 用 issues 规范页（GitHub 对 PR 号自动重定向到 /pull/<n>），有来源链接时原样保留。 */
+    function zuNotesTopicBtn(n, href, label) {
+      var back = zuNotesRepoIssueOf(href) ? href : ZU_NOTES_REPO_WEB + "/issues/" + n;
+      return '<button type="button" class="zu-notes-lnk zu-notes-topic" data-issue="' + n + '" data-href="' + mEsc(back) + '">' +
+        (label ? mEsc(label) : "#" + n) + "</button>";
+    }
     function notesInline(text) {
       var out = "", last = 0, m;
-      var re = /(`+)([\s\S]*?)\1|!\[([^\]]*)\]\(([^)\s]{1,600})\)|\[([^\]]{0,200})\]\(([^)\s]{1,600})\)|\*\*((?:[^*\n]|\*(?!\*)){1,300}?)\*\*|\*([^*\s][^*\n]{0,300}?)\*|~~([^~\n]{1,300}?)~~|(https:\/\/[^\s<>()\[\]{}"“”‘’]{4,400})/g;
+      var re = /(`+)([\s\S]*?)\1|!\[([^\]]*)\]\(([^)\s]{1,600})\)|\[([^\]]{0,200})\]\(([^)\s]{1,600})\)|\*\*((?:[^*\n]|\*(?!\*)){1,300}?)\*\*|\*([^*\s][^*\n]{0,300}?)\*|~~([^~\n]{1,300}?)~~|(https:\/\/[^\s<>()\[\]{}"“”‘’]{4,400})|#([1-9]\d{0,9})\b/g;
       while ((m = re.exec(text))) {
         out += mEsc(text.slice(last, m.index));
         if (m[1] !== undefined) out += "<code>" + mEsc(m[2]) + "</code>";
         else if (m[3] !== undefined) out += mEsc(m[3] || L("图片", "image"));   // 图片禁用：仅 alt 文本
         else if (m[5] !== undefined) {
           var href = notesSafeLinkUrl(m[6]);
-          out += href ? '<button type="button" class="zu-notes-lnk" data-href="' + mEsc(href) + '">' + (mEsc(m[5]) || mEsc(href)) + "</button>"
+          var repoIssue = href ? zuNotesRepoIssueOf(href) : 0;   // T073：本仓帖链接 → 社区话题入口；跨仓原样外链
+          out += repoIssue ? zuNotesTopicBtn(repoIssue, href, m[5])
+            : href ? '<button type="button" class="zu-notes-lnk" data-href="' + mEsc(href) + '">' + (mEsc(m[5]) || mEsc(href)) + "</button>"
             : mEsc(m[5]) + "（" + mEsc(m[6]) + "）";
         } else if (m[7] !== undefined) out += "<strong>" + notesInline(m[7]) + "</strong>";
         else if (m[8] !== undefined) out += "<em>" + notesInline(m[8]) + "</em>";
         else if (m[9] !== undefined) out += "<del>" + notesInline(m[9]) + "</del>";
-        else {
+        else if (m[11] !== undefined) {   // T073：裸 #<n>（更新日志卡片=本插件更新记录，确定指本仓）
+          var refIssue = Number(m[11]);
+          out += refIssue >= 1 && refIssue <= ZU_NOTES_ISSUE_MAX ? zuNotesTopicBtn(refIssue, "", "") : mEsc(m[0]);
+        } else {
           var bare = notesSafeLinkUrl(m[10]);
-          out += bare ? '<button type="button" class="zu-notes-lnk" data-href="' + mEsc(bare) + '">' + mEsc(bare) + "</button>" : mEsc(m[10]);
+          var bareIssue = bare ? zuNotesRepoIssueOf(bare) : 0;
+          out += bareIssue ? zuNotesTopicBtn(bareIssue, bare, "")
+            : bare ? '<button type="button" class="zu-notes-lnk" data-href="' + mEsc(bare) + '">' + mEsc(bare) + "</button>" : mEsc(m[10]);
         }
         last = re.lastIndex;
       }
@@ -2230,6 +2259,257 @@
         mpProbeThenApply(picked, checking);
       });
     }
+    /* ==================== T017 社区讨论打开入口（specs/community.md §3.1、community-bridge-contract.md §3.1/3.4/3.5） ====================
+     * 底栏「社区讨论」统一入口：先 closeSettings(false)（不还焦点：页面即将被社区视图接管），再经
+     * nativeContext 请求宿主打开独立社区视图。关闭面板只有这一个动作，不触碰输入框内容与任何未保存
+     * 草稿（含核销参数以外的存储一律不读不写）；桥缺席（旧闭包无 requestHostAction）按 unsupported 处理。
+     * done 结构化处理（T021 按契约 §3.4 升级为按 requestId 的在途记录）：accepted=文件落地仅受理在途；
+     * opened（或旧主进程无 phase 的单次 ok:true）=终态，静默收起等待 UI；ok:false=终态，superseded
+     * 静默（被同窗新请求归并，不是用户可见错误），其余按 communityOpenHint 映射提示，可重试类
+     * （timeout/open_failed/host-unavailable/internal/busy）带「重试」按钮；任一终态之后的回执只进实例
+     * 计数器，不驱动 UI、不抢焦点、不误报。
+     * T021 在途状态机（§3.6 超时全表；全部一次性定时器、unref、零周期）：
+     *   第一次点击起 500ms 合并窗——窗内再点复用在途不重发；窗外再点发新请求并把旧记录作废
+     *   （forgetPluginRequest 主动注销旧回调，旧请求后续回执含 superseded 由 00 分片 seam 静默丢弃）；
+     *   1.5s 无终态→等待提示「正在打开社区讨论…」（非错误样式、无按钮、不自动隐藏，终态即收）；
+     *   18s 无终态→结束等待 UI，提示「未确认」＋手动重试，并把该 id 的回调换成迟到汇（原 done 即刻
+     *   失效＝记录注销；不走 forgetPluginRequest 是为让迟到回执仍能进实例计数器——seam 找不到回调会
+     *   整条丢弃、计数读不到；汇条目由 seam 在迟到终态投递后自删，dispose 兜底清理）。
+     * 全程无自动重发：任何失败后只有用户再点设置按钮或点提示条「重试」才发新请求（同 openCommunity
+     * 路径，含 closeSettings 幂等）。提示承载：body 直挂瞬态提示条——面板已随 closeSettings 整树脱离
+     * 文档，不能用面板内状态行；照本分片 arcLogDlg「弹层挂 body」先例（面板容器带 transform，固定定位
+     * 后代会被困在面板盒）。错误／未确认提示 6s 自动隐藏，定时器 unref；清理入口 zuCommunityHintDispose
+     * （重开面板即清；实例 dispose 由 12 分片 zuCommunityOpenDispose 接线，含在途记录与全部定时器）。
+     * 落点注：原拟置于 openSupportersModal 前，但既有 overlay-settings／overlay-contact-support 测试以
+     * 「openContactSupportModal→模型选择弹窗」零网络 URL 切片覆盖该区间，为不改既有测试移至本空档
+     * （openMpModal 与 cleanupMpModal 之间，无既有切片跨越；同一实例闭包，作用域要求不变）。 */
+    var ZU_CMTY_ISSUES_URL = "https://github.com/ByteRax/zcode-token-usage-statusbar/issues";
+    var ZU_CMTY_ISSUE_MAX = 2147483647;   /* T073：issue 定位上限（与 notes 区 ZU_NOTES_ISSUE_MAX、扩展侧 ISSUE_MAX 同值） */
+    var ZU_CMTY_HINT_MS = 6000;   /* 错误／未确认提示条驻留：带「访问原帖」「重试」按钮，比纯文案略长 */
+    var ZU_CMTY_MERGE_MS = 500;   /* 合并窗（§3.6）：自第一次点击起算，窗内再点复用在途不重发 */
+    var ZU_CMTY_WAIT_MS = 1500;   /* 等待提示（§3.6）：自第一次点击起 1.5s 无终态即出现 */
+    var ZU_CMTY_CAP_MS = 18000;   /* 等待上限（§3.6）：自第一次点击起 18s 无终态即结束等待并提示未确认 */
+    var zuCmtyHintNode = null;
+    var zuCmtyHintTimer = 0;
+    var zuCmtyInFlight = null;   /* 按 requestId 的在途记录 { id, t0, hintTimer, capTimer }（§3.4：同时至多一条） */
+    var zuCmtyEverReq = false;   /* 本实例是否发起过社区请求：无 id 回执在从未发起时按旧单回执语义直呈（直调兼容） */
+    var zuCmtyIssuing = false;   /* 正在发请求：壳门控会在 requestHostAction 内同步回调 done（此时在途记录尚未建立，按当次终态直呈，不算迟到） */
+    var zuCmtyClickIssue = 0;    /* T073：本次点击携带的 issue（同步回执发生在在途记录建立前，终态直呈路径据此退回该帖） */
+    var zuCmtyLateCount = 0;     /* 迟到／无主回执计数（实例内日志，测试可读；不刷 console） */
+    var zuCmtySinkIds = null;    /* 已换迟到汇的 requestId 集（seam 自删后的残留由 dispose 兜底清理） */
+    function communityOpenHint(res) {
+      /* 错误回执 → 提示文案（纯函数便于测试）：18s 上限的 unconfirmed 带重试；unsupported 家族给解释
+       * （重试无益，不给重试）；§3.5 可重试枚举带「重试」，其余错误只带错误码。 */
+      if (!res || typeof res !== "object" || res.ok !== false) return null;
+      var err = typeof res.error === "string" ? res.error : "";
+      if (err === "unconfirmed") {
+        return { text: L("打开社区的请求未确认完成（等待超时），可重试。", "Opening the community wasn't confirmed in time (wait timeout); try again."), gated: false, retry: true };
+      }
+      var gated = res.kind === "unsupported" || err.indexOf("unknown action") >= 0 ||
+        err.indexOf("invalid viewId") >= 0 || err.indexOf("market settings action failed") >= 0;
+      if (gated) {
+        return { text: L("当前宿主或主进程暂不支持在此打开社区，可前往 GitHub 查看。", "This host or main process can't open the community here yet — you can view it on GitHub."), gated: true };
+      }
+      var retryable = err === "timeout" || err === "open_failed" || err === "host-unavailable" ||
+        err === "internal" || err === "busy";
+      return { text: L("打开社区未成功（" + err + "），可重试。", "Couldn't open the community (" + err + "); try again."), gated: false, retry: retryable };
+    }
+    function zuCmtyIssueUrl(n) {
+      /* T073：帖号 → 本仓原帖页（退回外跳的固定目标；只认已过校验的正整数，防御式再验一次） */
+      return Number.isSafeInteger(n) && n >= 1 && n <= ZU_CMTY_ISSUE_MAX ? ZU_CMTY_ISSUES_URL + "/" + n : "";
+    }
+    function zuCommunityHintDispose() {
+      if (zuCmtyHintTimer) { try { clearTimeout(zuCmtyHintTimer); } catch (eHintT) { } }
+      zuCmtyHintTimer = 0;
+      try { if (zuCmtyHintNode && zuCmtyHintNode.parentNode) zuCmtyHintNode.parentNode.removeChild(zuCmtyHintNode); } catch (eHintR) { }
+      zuCmtyHintNode = null;
+    }
+    function zuCommunityHintShow(hint) {
+      if (!hint) return;
+      var doc = typeof document !== "undefined" ? document : null;
+      if (!doc || typeof doc.createElement !== "function" || !doc.body || typeof doc.body.appendChild !== "function") return;   // VM 切片桩缺件静默跳过
+      zuCommunityHintDispose();
+      var bar = doc.createElement("div");
+      bar.className = "zu-cmty-hint";
+      /* 样式四项全走 Token 消费（字面量只在 var() 回退位）：层级 z-modal、字号同分片 2849 行
+       * calc(--ui-font-size−1px) 写法（原 13px=14−1）、底色 surface-alt/popover 浮层通知面
+       * （已登记内层写法，同 06 分片设置系 data-tip）、阴影 sh-popover（原几何留回退位）。 */
+      if (bar.style) bar.style.cssText = "position:fixed;left:50%;bottom:44px;transform:translateX(-50%);z-index:var(--zu-ui-z-modal,2147483647);display:flex;align-items:center;gap:10px;max-width:min(92vw,560px);padding:8px 12px;border-radius:10px;font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);font-size:calc(var(--ui-font-size,14px) - 1px);line-height:1.4;white-space:nowrap;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-alt,var(--color-popover,#20242e));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.07)));box-shadow:var(--zu-ui-sh-popover,0 6px 18px rgba(0,0,0,.35))";
+      var txt = doc.createElement("span");
+      txt.className = "zu-cmty-hint-text";
+      txt.textContent = hint.text;   /* 错误码等动态内容只走 textContent，绝不喂字符串拼接的富文本 */
+      bar.appendChild(txt);
+      if (!hint.wait) {   /* 等待提示非错误样式：纯文案、无按钮、不自动隐藏（终态或上限即收） */
+        var btn = doc.createElement("button");
+        btn.type = "button";
+        btn.className = "zu-cmty-hint-open";
+        if (btn.style) btn.style.cssText = "flex:0 0 auto;padding:3px 10px;border-radius:6px;font:inherit;cursor:pointer;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.07)));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.07)))";
+        btn.textContent = L("访问原帖", "View on GitHub");
+        /* T073：hint.href（issue 入口的退回目标，构造侧已验）优先；协议与目标双校验后才外跳，不自动浏览 */
+        var fallback = typeof hint.href === "string" && /^https:\/\//.test(hint.href) && hint.href.length <= 600
+          ? hint.href : ZU_CMTY_ISSUES_URL;
+        btn.addEventListener("pointerdown", function (ev) {   /* tests.md §6：浮层内可点击控件 pointerdown 即响应（宿主失焦不吞点击） */
+          if (ev && ev.stopPropagation) ev.stopPropagation();
+          if (ev && ev.preventDefault) ev.preventDefault();
+          openHelpUrl(fallback);
+        });
+        btn.addEventListener("keydown", function (ev) {   /* 键盘等价路径 */
+          if (ev && (ev.key === "Enter" || ev.key === " ")) {
+            if (ev.preventDefault) ev.preventDefault();
+            openHelpUrl(fallback);
+          }
+        });
+        bar.appendChild(btn);
+        if (hint.retry) {
+          var rb = doc.createElement("button");
+          rb.type = "button";
+          rb.className = "zu-cmty-hint-retry";
+          if (rb.style) rb.style.cssText = "flex:0 0 auto;padding:3px 10px;border-radius:6px;font:inherit;cursor:pointer;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.07)));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.07)))";
+          rb.textContent = L("重试", "Retry");
+          rb.addEventListener("pointerdown", function (ev) {   /* 手动重试同 openCommunity 一条路径（无自动重发） */
+            if (ev && ev.stopPropagation) ev.stopPropagation();
+            if (ev && ev.preventDefault) ev.preventDefault();
+            openCommunity();
+          });
+          rb.addEventListener("keydown", function (ev) {   /* 键盘等价路径 */
+            if (ev && (ev.key === "Enter" || ev.key === " ")) {
+              if (ev.preventDefault) ev.preventDefault();
+              openCommunity();
+            }
+          });
+          bar.appendChild(rb);
+        }
+      }
+      doc.body.appendChild(bar);
+      zuCmtyHintNode = bar;
+      if (!hint.wait && typeof setTimeout === "function") {
+        zuCmtyHintTimer = setTimeout(function () {
+          zuCmtyHintTimer = 0;
+          zuCommunityHintDispose();
+        }, ZU_CMTY_HINT_MS);
+        if (zuCmtyHintTimer && typeof zuCmtyHintTimer.unref === "function") zuCmtyHintTimer.unref();   /* 遮挡节流拖长也不挡进程退出 */
+      }
+    }
+    function zuCmtyRecordClear(rec) {
+      /* 清一只在途记录的两只一次性定时器（1.5s 等待提示＋18s 上限）；幂等，不动提示条 */
+      if (rec && rec.hintTimer) { try { clearTimeout(rec.hintTimer); } catch (eCmtyH) { } rec.hintTimer = 0; }
+      if (rec && rec.capTimer) { try { clearTimeout(rec.capTimer); } catch (eCmtyC) { } rec.capTimer = 0; }
+    }
+    function zuCmtyArmLateSink(id) {
+      /* 18s 上限注销：把该 id 的原 done 换成迟到汇（原回调即刻失效＝记录注销）。不直接 forgetPluginRequest
+       * ——那样迟到回执会被 00 分片 seam 整条丢弃、实例计数器读不到；seam 投递前会删表项，故汇被调用时
+       * 自续回表，让后续迟到回执持续只计数（不驱动 UI、不抢焦点）；条目由 dispose 兜底摘除。 */
+      if (!id || typeof pluginRequestCallbacks !== "object" || !pluginRequestCallbacks) return;
+      var sink = function () {
+        zuCmtyLateCount++;
+        if (typeof pluginRequestCallbacks === "object" && pluginRequestCallbacks) pluginRequestCallbacks[id] = sink;
+      };
+      pluginRequestCallbacks[id] = sink;
+      zuCmtySinkIds = zuCmtySinkIds || {};
+      zuCmtySinkIds[id] = true;
+    }
+    function zuCommunityOpenDispose() {
+      /* 实例 dispose（12 分片接线）：在途记录与两只定时器、上限迟到汇、提示条全部随实例销毁 */
+      if (zuCmtyInFlight) {
+        var rec = zuCmtyInFlight;
+        zuCmtyInFlight = null;
+        zuCmtyRecordClear(rec);
+        if (typeof forgetPluginRequest === "function") forgetPluginRequest(rec.id);   /* 在途回调随实例注销 */
+      }
+      if (zuCmtySinkIds) {
+        for (var sid in zuCmtySinkIds) {
+          if (typeof forgetPluginRequest === "function") forgetPluginRequest(sid);
+        }
+        zuCmtySinkIds = null;
+      }
+      zuCommunityHintDispose();
+    }
+    function zuCmtyTerminal(rec, res) {
+      /* 终态统一出口：清在途与两只定时器、收起等待提示；终态成功静默（T073 例外：issue 定位被旧
+       * 主进程丢弃时明示「无法定位」并退原帖选项）；superseded 静默（被同窗新请求归并，不是用户
+       * 可见错误，§3.5）；其余错误按 communityOpenHint 映射提示——issue 入口的「访问原帖」退回该帖
+       * 原帖页（协议与目标双校验后才外跳），不自动浏览。 */
+      if (rec) {
+        if (zuCmtyInFlight === rec) zuCmtyInFlight = null;
+        zuCmtyRecordClear(rec);
+      }
+      zuCommunityHintDispose();   /* 收起等待提示（若在）；无提示时幂等 */
+      if (!res || typeof res !== "object") return;
+      if (res.ok === true) {
+        if (rec && rec.issue && rec.noEcho) {
+          zuCommunityHintShow({ text: L("已打开社区讨论；当前主进程暂不支持定位到指定帖，可前往 GitHub 查看。", "Community opened; this main process can't jump to a specific topic yet — you can view it on GitHub."), href: zuCmtyIssueUrl(rec.issue) });
+        }
+        return;
+      }
+      if (res.error === "superseded") return;
+      var hint = communityOpenHint(res);
+      if (hint && rec && rec.issue) hint.href = zuCmtyIssueUrl(rec.issue);   /* T073：退回该帖原帖而非 issues 列表 */
+      zuCommunityHintShow(hint);
+    }
+    function zuCommunityOpenResult(res) {
+      /* done 的结构化处理入口（§3.1/3.2/3.4/3.5）：按 res.id 匹配在途记录；不匹配（他窗、已终态、
+       * 已注销、被新请求作废）只进实例计数器，不驱动 UI、不抢焦点、不误报；无 id 的回执（旧主进程
+       * 单回执或直调）按当前在途归属，从未发起过时保持旧单回执语义直呈。 */
+      if (!res || typeof res !== "object") return;
+      var rec;
+      if (typeof res.id === "string") {
+        if (!zuCmtyInFlight || zuCmtyInFlight.id !== res.id) { zuCmtyLateCount++; return; }
+        rec = zuCmtyInFlight;
+      } else {
+        rec = zuCmtyInFlight;
+        if (!rec && zuCmtyEverReq && !zuCmtyIssuing) { zuCmtyLateCount++; return; }
+        if (!rec && zuCmtyClickIssue) rec = { issue: zuCmtyClickIssue };   /* T073：同步直呈路径保留本次点击的 issue 上下文（退回该帖） */
+      }
+      if (res.ok === true && res.phase === "accepted") {
+        if (!rec) zuCmtyLateCount++;
+        else if (rec.issue && res.issue !== rec.issue) rec.noEcho = true;   /* T073：accepted 无 issue 回显＝主进程不认该字段（旧主进程按旧形状受理），opened 后明示 */
+        return;   /* 仅受理在途（文件落地）：继续等终态，不显示成功 */
+      }
+      zuCmtyTerminal(rec, res);
+    }
+    function openCommunity(opts) {
+      /* opts 兼容三种调用面：无参（提示条「重试」）、DOM event（设置底栏/导航入口 T022/T026，无 issue
+       * 字段不受影响）、{issue:n}（T073 更新日志话题入口）。issue 只认 1..2147483647 的安全整数，非法
+       * 值一律按普通打开处理（负载不带字段，旧形状逐字不变）。preventDefault 由调用分支负责（面板委托已做）。 */
+      var issue = opts && typeof opts === "object" && Number.isSafeInteger(opts.issue) &&
+        opts.issue >= 1 && opts.issue <= ZU_CMTY_ISSUE_MAX ? opts.issue : 0;
+      zuCmtyClickIssue = issue;   /* T073：同步回执路径（壳门控/桥缺席）发生在在途记录建立前，据此保留退回目标 */
+      closeSettings(false);   /* 不还焦点给齿轮（restoreFocus=false）：页面即将被社区视图接管 */
+      var now = Date.now();
+      if (zuCmtyInFlight) {
+        if (now - zuCmtyInFlight.t0 < ZU_CMTY_MERGE_MS) return;   /* 合并窗内：复用在途不重发（§3.6；issue 点击同规，在途语义不变） */
+        /* 窗外再点：旧记录作废——主动注销旧回调（其后续回执含 superseded 由 seam 静默丢弃）并清旧定时器 */
+        var old = zuCmtyInFlight;
+        zuCmtyInFlight = null;
+        zuCmtyRecordClear(old);
+        if (typeof forgetPluginRequest === "function") forgetPluginRequest(old.id);
+      }
+      zuCommunityHintDispose();   /* 重发即清旧提示条（等待／错误一视同仁） */
+      if (typeof requestHostAction !== "function") { zuCmtyTerminal(issue ? { issue: issue } : null, { ok: false, kind: "unsupported" }); return; }   // 桥缺席按 unsupported（typeof 守卫兼容 VM 切片与旧闭包）
+      zuCmtyIssuing = true;
+      var rid = requestHostAction("nativeContext", "open-ext-view", issue ? { viewId: "community", issue: issue } : { viewId: "community" }, zuCommunityOpenResult);
+      zuCmtyIssuing = false;
+      zuCmtyEverReq = true;
+      if (!rid) return;   /* 门控拒绝（回执已同步送达）或入队失败：无回执通道，不挂等待定时器 */
+      var rec = { id: rid, t0: now, hintTimer: 0, capTimer: 0, issue: issue };
+      if (typeof setTimeout === "function") {
+        rec.hintTimer = setTimeout(function () {
+          rec.hintTimer = 0;
+          if (zuCmtyInFlight === rec) zuCommunityHintShow({ text: L("正在打开社区讨论…", "Opening community discussion…"), wait: true });
+        }, ZU_CMTY_WAIT_MS);
+        if (rec.hintTimer && typeof rec.hintTimer.unref === "function") rec.hintTimer.unref();
+        rec.capTimer = setTimeout(function () {
+          rec.capTimer = 0;
+          if (zuCmtyInFlight !== rec) return;
+          zuCmtyInFlight = null;
+          zuCmtyArmLateSink(rec.id);   /* 18s 上限：原回调注销（换迟到汇），此后到达的回执只计数（§3.6） */
+          zuCmtyTerminal(rec, { ok: false, error: "unconfirmed" });
+        }, ZU_CMTY_CAP_MS);
+        if (rec.capTimer && typeof rec.capTimer.unref === "function") rec.capTimer.unref();
+      }
+      zuCmtyInFlight = rec;
+    }
+
     function cleanupMpModal() {
       if (!mpModal) return;
       var pending = mpWaiters.slice();
@@ -4362,7 +4642,29 @@
         openHelpUrl(issuesUrl);
         return;
       }
+      /* T017（specs/community.md §3.1）：「社区讨论」统一入口——先关面板（不还焦点）再经
+       * nativeContext 请求打开独立社区视图；不支持时只提示＋用户主动访问原帖，不自动外跳。 */
+      if (e.target.closest && e.target.closest(".zu-settings-community")) {
+        e.preventDefault();
+        openCommunity(e);
+        return;
+      }
       /* ---------- v202 更新日志卡片交互 ---------- */
+      /* T073（specs/community.md §5）：更新日志里的本仓编号入口——点击经社区打开链打开页面并定位到
+       * 该帖（openCommunity({issue})，合并窗与回执语义与普通入口同规）；门控不支持／主进程不认字段时
+       * 由回执链明确提示并提供该帖「访问原帖」选项，不自动外跳。data-issue/data-href 渲染侧已过滤，
+       * 这里双校验后才携带。 */
+      var notesTopicBtn = e.target.closest && e.target.closest(".zu-notes-topic");
+      if (notesTopicBtn) {
+        e.preventDefault();
+        var topicIssue = Number(notesTopicBtn.getAttribute("data-issue"));
+        var topicHref = notesTopicBtn.getAttribute("data-href") || "";
+        if (Number.isSafeInteger(topicIssue) && topicIssue >= 1 && topicIssue <= ZU_NOTES_ISSUE_MAX &&
+            /^https:\/\//.test(topicHref) && topicHref.length <= 600) {
+          openCommunity({ issue: topicIssue });
+        }
+        return;
+      }
       var notesLnk = e.target.closest && e.target.closest(".zu-notes-lnk");
       if (notesLnk) {
         var notesUrl = notesLnk.getAttribute("data-href") || "";
@@ -4540,6 +4842,7 @@
      * 焦点初始化，以及移动模式非模态兼容。 */
     function openSettings(opts) {
       if (inactive()) return false;
+      if (typeof zuCommunityHintDispose === "function") zuCommunityHintDispose();   /* T017：重开面板即收走上一条社区打开提示（陈旧错误不滞留） */
       opts = opts && typeof opts === "object" ? opts : {};
       var alreadyOpen = panel.classList.contains("open");
       if (opts.toggle && alreadyOpen) { closeSettings(true); return false; }

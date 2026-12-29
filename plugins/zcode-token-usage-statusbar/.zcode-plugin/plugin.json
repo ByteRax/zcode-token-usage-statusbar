@@ -114,6 +114,15 @@
           },
           "icon": "bar-chart-2",
           "scope": "app"
+        },
+        {
+          "id": "community",
+          "title": {
+            "zh-CN": "社区讨论",
+            "en-US": "Community"
+          },
+          "icon": "message-square",
+          "scope": "app"
         }
       ]
     }
@@ -200,6 +209,15 @@
       "plugins/zcode-token-usage-statusbar/commands/uninstall-overlay.md",
       "plugins/zcode-token-usage-statusbar/commands/usage.md",
       "plugins/zcode-token-usage-statusbar/commands/zusage-doctor.md",
+      "plugins/zcode-token-usage-statusbar/community-auth.cjs",
+      "plugins/zcode-token-usage-statusbar/community-cache.cjs",
+      "plugins/zcode-token-usage-statusbar/community-github.cjs",
+      "plugins/zcode-token-usage-statusbar/community-local.cjs",
+      "plugins/zcode-token-usage-statusbar/community-oauth.cjs",
+      "plugins/zcode-token-usage-statusbar/community-participation.cjs",
+      "plugins/zcode-token-usage-statusbar/community-preferences.cjs",
+      "plugins/zcode-token-usage-statusbar/community-upload.cjs",
+      "plugins/zcode-token-usage-statusbar/community-write.cjs",
       "plugins/zcode-token-usage-statusbar/domain-enhance.cjs",
       "plugins/zcode-token-usage-statusbar/domain-git.cjs",
       "plugins/zcode-token-usage-statusbar/domain-market-settings.cjs",
@@ -217,9 +235,11 @@
       "plugins/zcode-token-usage-statusbar/domain-usage-detail.cjs",
       "plugins/zcode-token-usage-statusbar/engine-patch.cjs",
       "plugins/zcode-token-usage-statusbar/extension-assets.cjs",
+      "plugins/zcode-token-usage-statusbar/extension-community.cjs",
       "plugins/zcode-token-usage-statusbar/extension-main.cjs",
       "plugins/zcode-token-usage-statusbar/extension-market.cjs",
       "plugins/zcode-token-usage-statusbar/extension-view-assets.js",
+      "plugins/zcode-token-usage-statusbar/extension-view-community.js",
       "plugins/zcode-token-usage-statusbar/extension-view-context.js",
       "plugins/zcode-token-usage-statusbar/extension-view-insights.js",
       "plugins/zcode-token-usage-statusbar/extension-view-market.js",

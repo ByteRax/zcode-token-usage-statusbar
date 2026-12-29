@@ -151,7 +151,8 @@ test("Zero-Patch: activate() succeeds with no runtime directory at all; views, t
     assert.deepEqual(uncaught.seen, [], "无未捕获异常 / 未处理的 Promise 拒绝");
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.warnings, [], "没有请求文件可读，也不该报 warn");
-    assert.deepEqual(Object.keys(state.views).sort(), ["context", "insights", "market", "performance", "performance-models", "performance-overview"]);
+    // 社区讨论视图（specs/community.md §4）自 T013 起随挂载模块无条件注册，与既有六页同批
+    assert.deepEqual(Object.keys(state.views).sort(), ["community", "context", "insights", "market", "performance", "performance-models", "performance-overview"]);
     assert.deepEqual(Object.keys(state.views.market.tools).sort(), ["market_action", "market_snapshot"]);
     assert.deepEqual(Object.keys(state.views.insights.tools).sort(), ["insights_open_session", "insights_snapshot"]);
     assert.deepEqual(Object.keys(state.views.context.tools).sort(),

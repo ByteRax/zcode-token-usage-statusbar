@@ -2,7 +2,8 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v909";   // v908 old → v909 new（Obsidian 1.0.7「提交回弹」开关与 schema 1.0.1：主题设置模块开关区新增独立开关，可关闭回车时输入框的缩放动效；旧设置档缺键按缺省补齐；静态目录随包表前移；状态条布局与交互不变）
+    var VERSION = "v910";   // v909 old → v910 new（社区讨论入口：⚙ 设置面板「反馈问题」右侧新增「社区讨论」按钮、可在面板里打开的左侧导航入口、经 domain-market-settings 的专有收件箱桥打开社区视图；社区页本体是扩展视图 extension-view-community.js；状态条布局与交互不变）
+    // 上一版（主线）：v908 old → v909 new（Obsidian 1.0.7「提交回弹」开关与 schema 1.0.1：主题设置模块开关区新增独立开关，可关闭回车时输入框的缩放动效；旧设置档缺键按缺省补齐；静态目录随包表前移；状态条布局与交互不变）
     // 上一版（主线）：v907 old → v908 new（SnowTale 1.5.17 生命周期稳定性与确定性验证：慢帧降级后的恢复不再一次 latch、GPU 受控回退与同一份几何的重挂不再把雪从头再来；静态目录随包表前移；状态条布局与交互不变）
     // 上一版（主线）：v906 old → v907 new（SnowTale 1.5.16 渲染可靠性与收尾：GLSL 真实验证失败不再被当「环境缺失」跳过；Canvas2D 坡面明暗按分区保底＋预算分配、不再挤掉左右两侧；卡片顶的雪不再是平台、铲后回盖不再是一排小雪块；铲车前的卷浪是起伏的自然峰；状态条布局与交互不变）
     // 上一版（主线）：v905 old → v906 new（SnowTale 1.5.15 自然雪感：Canvas2D 深度色带与坡向明暗按 GLSL 同一条曲线画、卡片底下的长条随厚度自适应起伏并在两端收成坡脚、卡片下角不再立尖角、卸雪贴卡片那面收成坡面、雪浪着色去横纹；无头浏览器探针真实可执行才跑真机用例；状态条布局与交互不变）
@@ -1697,7 +1698,7 @@
       ".zu-settings .zu-settings-foot-spacer{flex:1 1 auto;min-width:0}" +
       /* 反馈按钮（v70）：常驻底栏右缘，点击经 window.open 交由系统默认浏览器打开 issues */
       ".zu-settings .zu-settings-feedback-status{flex:0 1 auto;min-width:0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font-size:calc(var(--ui-font-size,14px) - 2px);overflow-wrap:anywhere}" +
-      ".zu-settings .zu-settings-feedback,.zu-settings .zu-settings-contact,.zu-settings .zu-settings-relaunch,.zu-settings .zu-settings-supporters{flex:0 0 auto;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);" +
+      ".zu-settings .zu-settings-feedback,.zu-settings .zu-settings-contact,.zu-settings .zu-settings-relaunch,.zu-settings .zu-settings-supporters,.zu-settings .zu-settings-community{flex:0 0 auto;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);" +
       "color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.07)));" +
       "border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:6px;padding:3px 10px;cursor:pointer}" +
       /* v685 鸣谢与支持底栏入口：心形暖金点缀（warning 同族强调色），文字色随上组共享规则 */
@@ -3603,7 +3604,9 @@
        * 桌面旧主进程仍渲染入口、点开走 UNAVAILABLE 视图）。行级 mobileMode 门与 v583 分区隐藏同款。 */
       /* 底栏入口纯文本（2026-12-08 用户指定：去掉心形图标） */
       ((typeof mobileMode !== "undefined" && mobileMode) ? "" : '<button type="button" class="zu-settings-supporters">' + L("鸣谢与支持", "Supporters") + '</button>') +
-      '<button type="button" class="zu-settings-feedback">' + L("反馈问题", "Report an issue") + '</button></div>';
+      '<button type="button" class="zu-settings-feedback">' + L("反馈问题", "Report an issue") + '</button>' +
+      /* 社区讨论（specs/community.md §2#2）：纯文字入口，紧跟反馈按钮同组；本分片只出 HTML，点击委托在 09 分片（T017） */
+      '<button type="button" class="zu-settings-community">' + L("社区讨论", "Community") + '</button></div>';
       panel.querySelectorAll('input[name=zu-lang]').forEach(function (r) {
         r.checked = state.lang === r.value;
       });

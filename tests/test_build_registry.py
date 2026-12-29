@@ -43,6 +43,7 @@ def _test_impl_bundle_builders_registered_in_sync_plugin():
     for _label, builder_rel, _mode, _src in verify.PRODUCT_SPECS:
         assert Path(builder_rel).name in builders, builder_rel
     assert "build_assets_view.py" in builders
+    assert "build_community_view.py" in builders
 
 
 def _test_impl_release_tool_covers_all_transform_gear():
@@ -95,10 +96,11 @@ def _test_impl_f01_all_shard_families_closure_includes_verifier():
 
 
 def _test_impl_bundle_specs_plus_extension_view_whitelist():
-    # 2.3-A9 M8：_BUNDLE_SPECS − 转换验证集 的差集必须恰为 assets-view 页面（新增产物必须显式登记）
+    # 2.3-A9 M8：_BUNDLE_SPECS − 转换验证集 的差集必须恰为两个不去注释的视图页
+    # （assets-view、community-view；新增产物必须显式登记）
     product_names = {label.rsplit("/", 1)[-1] for label, _b, _m, _s in verify.PRODUCT_SPECS}
     extra = set(deploy_hot._BUNDLE_SPECS) - product_names
-    assert extra == {"extension-view-assets.js"}, extra
+    assert extra == {"extension-view-assets.js", "extension-view-community.js"}, extra
 
 
 def _test_impl_full_fallback_globs_cover_transform_gear():

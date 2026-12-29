@@ -262,6 +262,10 @@ var ZU_ICONS = {
   pet: '<circle cx="7" cy="9" r="1.6"/><circle cx="12" cy="6.5" r="1.6"/><circle cx="17" cy="9" r="1.6"/><circle cx="4.5" cy="14" r="1.4"/><circle cx="19.5" cy="14" r="1.4"/><path d="M12 11c-2.8 0-5.5 2.6-5.5 5.4 0 1.5 1.2 2.6 2.7 2.6 1 0 1.8-.4 2.8-.4s1.8.4 2.8.4c1.5 0 2.7-1.1 2.7-2.6C17.5 13.6 14.8 11 12 11z"/>',
   /* v652：联系与支持弹窗（specs/contact-support.md）——对话气泡 / 咖啡杯，取自设计原型线性稿 */
   chat: '<path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H5l1.7-3.4A8.5 8.5 0 1 1 21 11.5Z"/><path d="M9 12h.01M15 12h.01" stroke-width="2.5"/>',
+  /* 社区讨论侧栏入口（specs/community.md §3.2）：清单里社区视图的 icon 写作 message-square，路径取自
+   * 05-project-icons-registry 的 Lucide 同名条目；登记键只许字母数字（zuUiLocalShape 的形状检查，
+   * 带连字符会让随包图标就地更新整包被拒）故写作 messageSquare（T059 登记；此前借用 chat 气泡） */
+  messageSquare: '<path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/>',
   coffee: '<path d="M4 8h13v7a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zM17 9h2a3 3 0 0 1 0 6h-2M3 23h17M8 4c-2-2 2-2 0-4M13 4c-2-2 2-2 0-4"/>',
   /* 领红包卡：红包线性图标（封口弧线让位给中心印章圆）——几何与 scripts/build_contact_qr.py::logo_svg_inner
    * 逐字相同，二维码中心图标与本图标同源（tests/test_contact_qr_assets.py 核对） */

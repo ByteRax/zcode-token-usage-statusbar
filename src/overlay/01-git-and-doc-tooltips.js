@@ -67,8 +67,21 @@
       state.marketSettings = s.marketSettings;
       if (typeof zuMktOnPush === "function") { try { zuMktOnPush(); } catch (eMktPush) { } }
     }
+    /* T025 偏好分帧（§5.3）：业务域在 ext-status.json 的 community 投影变化时推 {marketSettings[, community]}，
+     * community 按严格形状并入持久槽（只认更高 revision；行情文件事件照旧推、不带该键＝无信息不动槽）。
+     * 与 marketSettings 同样放在整帧去重早退之前：槽变化经下方回填改变 projectedState.community，
+     * 让整帧 diff 判定变化 → 末尾 instances syncUpdate 通知实例（T027 在 syncUpdate 挂导航）。 */
+    if (s && s.community && typeof s.community === "object" && typeof zuCommunityPrefMerge === "function") {
+      try { zuCommunityPrefMerge(s.community); } catch (eCmtyPref) { }
+    }
     var projectedState = typeof zuStripHiddenPluginState === "function" ? zuStripHiddenPluginState(s)
       : (typeof zuStripQuotaProjection === "function" ? zuStripQuotaProjection(s) : s);
+    /* T025 持久槽回填：整帧（主进程构建，从不带 community 键）是整帧替换语义——window.__zusagePluginState
+     * = state.pluginUpdate = projectedState 会把 community 冲掉（T026 导航门控直接读它）。槽非空时把槽值
+     * 回填进替换帧，保证投影恒等于持久槽；来帧带更高 community 时槽已先并入，回填的即新槽值。 */
+    if (state.communityPref && projectedState && typeof projectedState === "object" && !Array.isArray(projectedState)) {
+      projectedState.community = { sidebarVisible: state.communityPref.sidebarVisible, revision: state.communityPref.revision };
+    }
     if (JSON.stringify(state.pluginUpdate) === JSON.stringify(projectedState)) {
       if (mobileChanged) instances.forEach(function (inst) { inst.syncUpdate(); });
       return;

@@ -74,6 +74,15 @@ PLUGIN_ONLY_FILES = (
     "commands/uninstall-overlay.md",
     "commands/zusage-doctor.md",
     "commands/resource-monitor.md",
+    "community-preferences.cjs",
+    "community-github.cjs",
+    "community-participation.cjs",
+    "community-upload.cjs",
+    "community-local.cjs",
+    "community-oauth.cjs",
+    "community-auth.cjs",
+    "community-cache.cjs",
+    "community-write.cjs",
     "extension-main.cjs",
     "extension-view-context.js",
     "extension-view-insights.js",
@@ -85,7 +94,9 @@ PLUGIN_ONLY_FILES = (
     "market-engine.cjs",
     "assets_query.py",
     "extension-assets.cjs",
+    "extension-community.cjs",
     "extension-view-assets.js",
+    "extension-view-community.js",
     "skills/zcode-token-usage/SKILL.md",
 )
 
@@ -226,6 +237,7 @@ _BUNDLE_BUILDERS = (
     ("theme_pkg.py", "sync_theme_pkg"),   # 主题包构建器（specs/theme-on-demand.md §13.1）：--check 只做一致性，不产出主包文件
     ("build_assets_view.py", "sync_build_assets_view"),   # 会话资源中心视图页：产物在插件目录，页面源码分片拼接
     ("build_market_view.py", "sync_build_market_view"),   # 市场行情中心视图页：产物在插件目录，页面源码分片拼接
+    ("build_community_view.py", "sync_build_community_view"),   # 社区讨论视图页：产物在插件目录，页面源码分片拼接
 )
 
 

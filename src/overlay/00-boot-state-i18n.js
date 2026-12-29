@@ -1106,6 +1106,14 @@
     show: { win: 1, turn: 1, today: 1, sub: 1, tools: 1, git: 1, proj: 1, subRate: 1, wfChip: 1, sysmon: 0 },   // git：工具行 Git 状态 chip（v96，默认开）；proj：项目累计格（v159，默认开；与 zusage3.projPath 弹窗路径开关无关）；subRate：Agent 行内子代理速率 chip（v178，默认开；只门控行内展示，槽位估算与主 chip 合计不受影响）；wfChip：工作流 run 卡汇总 chip（v332，默认开；workflow-support.md（git 历史））；sysmon：系统状态格（v356，issue #338，默认关——保持状态栏精简，排序卡里打开）
     ctxOv: "", data: null,
     lang: "zh", theme: "default", pluginUpdate: window.__zusagePluginState || null,
+    /* T025 社区偏好持久槽（§5.3 最小布尔投影 {sidebarVisible,revision}）：模块级持有、不进
+     * __zusagePluginState 的整帧替换流；三路来源与「只认更高 revision」合并规则见文件尾 T025 块
+     * （zuCommunityPrefMerge／zuCommunityPrefBootOnce）。
+     * T066 未读伴生位（communityUnread）：分帧 community.unread===true 才真（其余一律假）。
+     * 只在槽侧维护、不进整帧回填——整帧投影保持 {sidebarVisible,revision} 形状（T025 不变式与
+     * 既有帧 diff 不受影响），未读位只随「同 revision 未读刷新」经本模块直达实例通知。 */
+    communityPref: null,
+    communityUnread: false,
     /* v226 默认样式水平对齐：between|start|end（均分/居左/居右），仅默认档生效；药丸恒 flex-start */
     barJust: "between",
     barOrder: ZU_BAR_KEYS.slice(),
@@ -2194,7 +2202,83 @@
     if (!result || typeof result.id !== "string") return;
     var done = pluginRequestCallbacks[result.id] || accountHubCallbacks[result.id];
     if (!done) return;
-    delete pluginRequestCallbacks[result.id];
-    delete accountHubCallbacks[result.id];
+    /* T021（契约 §3.4）：同一 requestId 的 done 可能被多次调用——先 accepted（受理在途，仅文件落地），
+     * 后 opened／错误终态。仅「受理在途」保留回调等终态；其余一律删除后调用。不带 phase 的既有动作
+     * （单回执即终态）与本表改前的「删除后调用」逐字同行为。 */
+    if (!(result.ok === true && result.phase === "accepted")) {
+      delete pluginRequestCallbacks[result.id];
+      delete accountHubCallbacks[result.id];
+    }
     try { done(result); } catch (e) { FATAL.pluginResultErr = "result handler failed"; }
   };
+  /* ==================== T025 社区偏好投影（specs/community-bridge-contract.md §5.3/§5.4） ====================
+   * 持久槽 state.communityPref（模块级，不进 __zusagePluginState 的整帧替换流）：{sidebarVisible:boolean,
+   * revision:非负安全整数}。三路来源统一按「只接受严格更高 revision」合并（低/同 revision＝过期通知，
+   * 一律忽略；CAS 冲突由扩展侧裁决，Overlay 只认 revision）：
+   * ① 业务域分帧 s.community（01 分片 __zusagePluginUpdate 消费，与 marketSettings 同一推送面）；
+   * ② 实例首次就绪时槽空则只读一次 market-config-get（12 分片接线；旧主进程回包无该键 → 保持隐藏，
+   *    不重试、不轮询——「晚启动窗口」由分帧与既有节拍跟进）；
+   * ③ 热更换代：从上一代留在 window.__zusagePluginState 的投影按形状收敛种子（块尾启动段），导航不闪隐。
+   * 整帧（主进程构建，从不带 community 键）是整帧替换语义，任何一次整帧推送都会把
+   * window.__zusagePluginState.community 冲掉——01 分片在替换前把槽值回填进替换帧，保证投影恒等于
+   * 持久槽（T026 门控 zuCommunityNavEnabled、T027 挂载照常读）。槽真实变化经 01 分片的整帧 diff
+   * 触发 instances syncUpdate（T027 在那里挂导航）。零新增定时器、零监听、不读磁盘。 */
+  function zuCommunityPrefMerge(pref) {
+    if (!pref || typeof pref !== "object" || Array.isArray(pref) || typeof pref.sidebarVisible !== "boolean") return false;
+    var rev = pref.revision;
+    if (typeof rev !== "number" || !isFinite(rev) || rev !== Math.floor(rev) || rev < 0 || rev > Number.MAX_SAFE_INTEGER) return false;
+    /* T066 未读位：帧里 unread===true 才真（缺省／false／非布尔一律假——键省略＝无未读或功能关）。 */
+    var unread = pref.unread === true;
+    if (state.communityPref) {
+      if (rev < state.communityPref.revision) return false;   /* 低 revision：整帧过期，未读位一并忽略 */
+      if (rev === state.communityPref.revision) {
+        /* 同 revision：偏好布尔不可能变（CAS 保证变更必递增 revision），唯一合法差异是未读位——
+         * 未读变化不递增 revision（revision 只属偏好文件），扩展重写 ext-status 后同 revision 再推；
+         * 整帧回填两键不变会让帧 diff 判等早退，所以这里直接通知实例（sync 幂等，重复通知无害）。 */
+        if (unread === (state.communityUnread === true)) return false;   /* 同 revision 且未读无变化：过期通知 */
+        state.communityUnread = unread;
+        zuCmtyUnreadNotifyInstances();
+        return true;
+      }
+    }
+    state.communityPref = { sidebarVisible: pref.sidebarVisible, revision: rev };
+    var unreadChanged = unread !== (state.communityUnread === true);
+    state.communityUnread = unread;
+    if (unreadChanged) zuCmtyUnreadNotifyInstances();   /* 更高 revision 且未读位翻转：帧 diff 可能判等（回填两键不变），直达通知补一拍 */
+    return true;
+  }
+  /* T066：未读位变化直达实例通知（回填不含未读键，帧 diff 看不见它；sync 幂等）。 */
+  function zuCmtyUnreadNotifyInstances() {
+    if (typeof instances === "undefined" || !instances) return;
+    for (var i = 0; i < instances.length; i++) { try { if (instances[i] && typeof instances[i].syncUpdate === "function") instances[i].syncUpdate(); } catch (eCmtyUnreadSync) { } }
+  }
+  var zuCmtyPrefBooted = false;
+  function zuCommunityPrefBootOnce() {
+    /* 每代至多一次：槽已被分帧/种子填充时直接跳过（§5.4「若槽为空」）；发出后无论回包好坏不再重发。 */
+    if (zuCmtyPrefBooted || state.communityPref) return;
+    zuCmtyPrefBooted = true;
+    if (typeof pluginRequest !== "function") return;
+    pluginRequest("market-config-get", {}, function (res) {
+      if (stale()) return;
+      if (!res || res.ok !== true || !res.community || typeof res.community !== "object" || Array.isArray(res.community)) return;
+      /* R1（T066 修复轮）：启动只读在途窗口里可能有分帧先并入槽（含同 revision 的未读翻转）。同 revision
+       * 下偏好布尔不可能变（CAS 保证变更必递增 revision），回包只是发出时刻的旧快照——槽已同 revision
+       * 就跳过合并，不让迟到回包把已并入的未读位打回假（假阴性、下一次未读变化自愈的窗口）；
+       * 更高 revision 照常并入（回包可能是更新的偏好写，未读位随帧），低 revision 由合并规则整帧丢弃。 */
+      if (state.communityPref && state.communityPref.revision === res.community.revision) return;
+      if (!zuCommunityPrefMerge(res.community)) return;
+      /* 启动只读不经过帧通道：槽进投影与实例通知都就地补一步，导航立即可见（不变式同回填：投影=槽）。 */
+      if (typeof window !== "undefined" && window.__zusagePluginState && typeof window.__zusagePluginState === "object" && !Array.isArray(window.__zusagePluginState)) {
+        window.__zusagePluginState.community = { sidebarVisible: state.communityPref.sidebarVisible, revision: state.communityPref.revision };
+      }
+      if (typeof instances !== "undefined" && instances) {
+        for (var i = 0; i < instances.length; i++) { try { if (instances[i] && typeof instances[i].syncUpdate === "function") instances[i].syncUpdate(); } catch (eCmtyBootSync) { } }
+      }
+    });
+  }
+  /* 热更换代种子：上一代投影里的 community 按形状严格收敛进槽（同窗同源；低 revision 帧照常被合并规则
+   * 淘汰），换代后槽非空则 12 分片的启动只读自然跳过，导航入口不闪隐到回包到达。 */
+  if (typeof state !== "undefined" && state.communityPref === null && typeof window !== "undefined" && window.__zusagePluginState &&
+      window.__zusagePluginState.community && typeof window.__zusagePluginState.community === "object") {
+    try { zuCommunityPrefMerge(window.__zusagePluginState.community); } catch (eCmtySeed) { }
+  }   /* T025 块尾（00 分片终） */

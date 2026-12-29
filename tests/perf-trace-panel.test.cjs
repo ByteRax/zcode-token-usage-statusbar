@@ -323,7 +323,7 @@ test('登记点：.zu-trace-panel 进 Token 根／启动自清／no-drag 自有�
   assert.ok(built.includes('body>.zu-trace-panel') || built.includes('.zu-trace-panel{-webkit-app-region:no-drag}'), '构建产物含 no-drag 规则');
 });
 
-test('接线：pin 入口开面板（08 click／11 chip），解除固定三处收面板；插件分片计数随 105 走', () => {
+test('接线：pin 入口开面板（08 click／11 chip），解除固定三处收面板；插件分片计数随 106 走', () => {
   const s08 = rd('08-instance-bridge-and-subrate.js');
   assert.ok(s08.includes('zuTracePanelOpenForHud(tip)'), '08：pin 点开面板');
   assert.ok(s08.includes('zuTracePanelHideForHud(tip, cause, hudCellForPanel)'), '08：hideTip 解除固定即收面板（带 cause 与还焦锚）');
@@ -335,7 +335,7 @@ test('接线：pin 入口开面板（08 click／11 chip），解除固定三处�
   assert.ok(s11.includes('ZUsagePerfTracePanel.open({ owner: tpsTip'), '11：chip 固定开面板');
   assert.ok(s11.includes('ZUsagePerfTracePanel.closeFrom(tpsTip, "unpin")'), '11：chip 解除固定收面板');
   const pp = fs.readFileSync(path.join(ROOT, 'tests', 'test_plugin_package.py'), 'utf8');
-  assert.ok(pp.includes('05-perf-trace-panel-core.js') && pp.includes('len(parts), 105'), '分片计数钉在场（92＋重落线合并带入 main 地线新增分片＋composer-status 分片＋1 周期消费联动浮层＋9 主题常驻分片（按需下载架构）＋1 05-resmon-theme 分片（#1029），与 plugin_package 同源）');
+  assert.ok(pp.includes('05-perf-trace-panel-core.js') && pp.includes('len(parts), 106'), '分片计数钉在场（92＋重落线合并带入 main 地线新增分片＋composer-status 分片＋1 周期消费联动浮层＋9 主题常驻分片（按需下载架构）＋1 05-resmon-theme 分片（#1029）＋1 05-sidebar-community-button 分片（社区讨论导航入口），与 plugin_package 同源）');
 
   const scope = fs.readFileSync(path.join(ROOT, 'tests', 'overlay-resmon-scope.test.cjs'), 'utf8');
   assert.ok(scope.includes('NEW_SHARDS.length, 19'), 'NEW_SHARDS 表述已更新（#1029 后 10 个 05-perf-*＋9 个 05-resmon-*）');

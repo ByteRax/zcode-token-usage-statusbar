@@ -530,7 +530,10 @@ async function handleMarketSettingsRequest(req, wc) {
   if (a === "market-config-get") {
     const cfg = zuMarketReadConfig(HERE);
     const st = zuMarketReadStatus(HERE);
-    reply({ ok: true, config: cfg.config, exists: cfg.exists, corrupt: cfg.corrupt, status: st.status, statusAt: st.statusAt, statusAlive: st.statusAlive, mountError: zuMarketReadMountError() });
+    /* T025：回包附带社区偏好投影——浮层启动只读偏好走这条既有请求通道（契约 §5.4 的晚启动窗口）；投影缺席时不带键 */
+    const communityProjection = zuCommunityReadProjection(HERE);
+    reply(Object.assign({ ok: true, config: cfg.config, exists: cfg.exists, corrupt: cfg.corrupt, status: st.status, statusAt: st.statusAt, statusAlive: st.statusAlive, mountError: zuMarketReadMountError() },
+      communityProjection ? { community: communityProjection } : {}));
     return;
   }
   if (a === "market-config-set") {
@@ -587,11 +590,38 @@ async function handleMarketSettingsRequest(req, wc) {
 let zuMarketWatcher = null;
 let zuMarketWatchTimer = null;
 let zuMarketWatchRetryTimer = null;
+/* 社区偏好投影读取（T025）：ext-status.json 的 community 键，形状严格（布尔＋非负安全整数）才透出，否则 null。
+ * 只读布尔与 revision，不透出其它键；文件缺失／坏 JSON 一律 null、不抛。 */
+function zuCommunityReadProjection(dir) {
+  try {
+    const es = JSON.parse(fs.readFileSync(path.join(dir, "ext-status.json"), "utf8").replace(/^\uFEFF/, ""));
+    const c = es && es.community;
+    if (!c || typeof c !== "object" || Array.isArray(c)) return null;
+    if (typeof c.sidebarVisible !== "boolean" || !Number.isSafeInteger(c.revision) || c.revision < 0) return null;
+    /* T066（specs/community-bridge-contract.md §5.3.1）：可选未读键只放行字面量 true，其余一律
+     * 不透出（含多余键——帧形状与 T066 前逐字节相同）；文件缺失／坏 JSON 照旧 null 不抛。 */
+    if (c.unread === true) return { sidebarVisible: c.sidebarVisible, revision: c.revision, unread: true };
+    return { sidebarVisible: c.sidebarVisible, revision: c.revision };
+  } catch (e) { return null; }
+}
+let zuCommunityPushed = null;   // 上次随帧推出的社区投影（只在变化时推；换代后从 null 重新推一次）
+let zuMarketWatchReason = "";   // 去抖窗口里出现过的事件来源："market"（必须推）／"ext"（投影变了才推）／""（写路径等直调：必须推）
 function zuMarketPushFrame() {
   if (zuMarketWatchTimer) { clearTimeout(zuMarketWatchTimer); zuMarketWatchTimer = null; }   // 主动推送取代在途去抖
   const cfg = zuMarketReadConfig(HERE);
   const st = zuMarketReadStatus(HERE);
+  /* T025：这一拍若只是 ext-status.json 变了而社区投影没变，就不推（零足迹）；投影在场才带键（既有帧形状不变）。 */
+  const communityProjection = zuCommunityReadProjection(HERE);
+  /* T066：未读位翻转（同 revision，未读变化不递增 revision）也算变化——扩展同 revision 重写
+   * ext-status 后帧必须照推，Overlay 槽侧按「同 revision 只刷未读位」消费（§5.3.1）。 */
+  const communityChanged = !!communityProjection && (!zuCommunityPushed ||
+    zuCommunityPushed.revision !== communityProjection.revision || zuCommunityPushed.sidebarVisible !== communityProjection.sidebarVisible ||
+    !!zuCommunityPushed.unread !== !!communityProjection.unread);
+  if (communityChanged) zuCommunityPushed = communityProjection;
+  if (zuMarketWatchReason === "ext" && !communityChanged) { zuMarketWatchReason = ""; return; }
+  zuMarketWatchReason = "";
   const frame = { marketSettings: { config: cfg.config, status: st.status, statusAt: st.statusAt, mountError: zuMarketReadMountError(), at: Date.now() } };
+  if (communityProjection) frame.community = communityProjection;
   /* 走插件状态通道（__zusagePluginUpdate，浮层 01 分片消费 s.marketSettings，与 quotaDetail / enginePatch 同款）；
    * 不用 pushOnce——那是用量快照通道（__zusageUpdate），浮层不在那里消费本键。 */
   for (const wc of webContents.getAllWebContents()) pushPluginState(wc, frame);
@@ -601,7 +631,13 @@ function zuMarketWatchStart() {
   try {
     zuMarketWatcher = scope.watch(HERE, undefined, (_ev, name) => {
       /* 原子替换的 rename 事件在有的平台只报临时文件名，一并放行（那正是配置写入本身） */
-      if (name && name !== MARKET_CFG_NAME && name !== MARKET_STATUS_NAME && String(name).indexOf(".market-v4-config.tmp.") !== 0) return;
+      /* 社区偏好投影（specs/community-bridge-contract.md §5.3，T025）：扩展把 {sidebarVisible, revision} 并进 ext-status.json，
+       * 同一监听面放行该文件（零新监听）；原子替换的临时文件名一并放行。去抖仍用既有节拍（零新定时器）。 */
+      const isMarketFile = name === MARKET_CFG_NAME || name === MARKET_STATUS_NAME || String(name).indexOf(".market-v4-config.tmp.") === 0;
+      const isExtStatus = name === "ext-status.json" || String(name).indexOf(".ext-status.json.tmp.") === 0;
+      if (name && !isMarketFile && !isExtStatus) return;
+      if (isMarketFile) zuMarketWatchReason = "market";   // 去抖窗口里出现过行情文件事件：这一拍必须推帧
+      else if (isExtStatus && !zuMarketWatchReason) zuMarketWatchReason = "ext";   // 只有扩展状态文件变了：投影变了才推
       if (zuMarketWatchTimer) return;   // 去抖窗口内的后续事件合并成一帧
       zuMarketWatchTimer = setTimeout(zuMarketPushFrame, MARKET_WATCH_MS);
       if (zuMarketWatchTimer && typeof zuMarketWatchTimer.unref === "function") zuMarketWatchTimer.unref();
@@ -623,9 +659,13 @@ function zuMarketWatchStop() {
   if (zuMarketWatcher) { scope.releaseWatchers(); zuMarketWatcher = null; }   // 关掉并出册（只关一次；换代时由新代或 resume 重建）
 }
 function handleOpenExtViewRequest(req, wc) {
-  const viewId = req.viewId === "insights" ? "insights" : req.viewId === "context" ? "context" : req.viewId === "market" ? "market" : req.viewId === "performance" ? "performance" : req.viewId === "performance-overview" ? "performance-overview" : req.viewId === "performance-models" ? "performance-models" : "";
+  const viewId = req.viewId === "insights" ? "insights" : req.viewId === "context" ? "context" : req.viewId === "market" ? "market" : req.viewId === "performance" ? "performance" : req.viewId === "performance-overview" ? "performance-overview" : req.viewId === "performance-models" ? "performance-models" : req.viewId === "community" ? "community" : "";
   if (!viewId) {
     deliverPluginRequest(wc, req.requestId, { ok: false, error: "invalid viewId" });
+    return;
+  }
+  if (viewId === "community") {   // 社区讨论走专有收件箱（specs/community-bridge-contract.md §2）：不碰单槽 ext-open-request.json
+    handleCommunityOpenRequest(req, wc);
     return;
   }
   try {
@@ -644,6 +684,184 @@ function handleOpenExtViewRequest(req, wc) {
   }
 }
 
+/* ---------- 社区讨论打开链（specs/community-bridge-contract.md §2–§3）：community 专有收件箱 ----------
+ * 与单槽 ext-open-request.json 完全分离：请求 community-req-<seq 12 位>-<requestId 32 位十六进制>.json、
+ * 应答 community-ack-<requestId>.json（照会话资源中心 assets 家族先例，文件名前缀与单槽零交集）。
+ * 主进程只做受理与等待：窗口可识别才受理（已销毁／非主窗口态／非宿主本地页 → 不落盘、不回执）→ 顺带清扫
+ * 过期应答（60 秒，不新增定时器）→ 同窗在途归并（旧的立即回 superseded 并停掉它的等待）→ 容量（满 32 先逐出
+ * 已过期或已有应答的，仍满回 busy 不落盘）→ 原子落盘（带 Overlay 的 requestId 与窗口键）→ 立即回 accepted
+ * → 有界等待扩展写回的应答（12 秒 ≥ 扩展 10 秒轮询兜底的最坏时延，100 毫秒节拍）→ 读到即删并二次回执
+ * opened（含 ready 位）或错误枚举；到期回 timeout。accepted 只表示文件落地，不代表页面已打开。
+ * 等待用操作定时器 opTimeout（已受理请求自己的等待，排水期照常触发），不登记为在途操作——不让一笔打开请求
+ * 推迟业务域换代；换代释放时定时器被清，渲染端按自己的等待上限收尾。日志只记 requestId 与状态码。
+ * 四张表用 var 声明：一致性用例经切片沙箱直读。 */
+var COMMUNITY_REQ_TTL_MS = 15000;        // 请求有效期（与扩展 STALE_OPEN_REQ_MS 同值，各自声明不改全局常量）
+var COMMUNITY_ACK_TTL_MS = 60000;        // 应答有效期：未读走的由本域处理下一笔请求时顺带清理
+var COMMUNITY_REQ_MAX = 32;              // 运行目录里请求文件容量
+var COMMUNITY_ACK_WAIT_MS = 12000;       // 有界等待应答上限
+var COMMUNITY_ACK_POLL_MS = 100;         // 应答短轮询节拍
+var COMMUNITY_REQ_FILE_RE = /^community-req-(\d{12})-([0-9a-f]{32})\.json$/;
+var COMMUNITY_ACK_FILE_RE = /^community-ack-([0-9a-f]{32})\.json$/;
+var COMMUNITY_OPEN_ERRORS = ["not-declared", "invalid-input", "disposed", "host-unavailable", "internal", "busy",
+  "unsupported", "timeout", "superseded", "open_failed"];
+var communitySeqCounter = 0;             // 主进程内存单调序号（从 1 起，生命周期内不回绕）
+var communityInflightByWindow = new Map();   // wc.id → 在途登记 { requestId, deliveryId, cancelled, timer }
+/* 启动／激活清理（由 activate() 调用；业务域顶层零副作用，监督核静态守卫会拒绝顶层语句）：本代接手时清掉
+ * 已过期的请求与应答——按各自 TTL 判定，不按「早于本次激活」一刀切：换代时上一代仍在途的有效请求与应答必须
+ * 保留，否则那笔打开会在旧代里等成 timeout。读不出的请求文件也清（没人能再消费它）；正则白名单内才删，其它文件不碰。 */
+function communityStartupSweep() {
+  const now = Date.now();
+  try {
+    for (const name of fs.readdirSync(HERE)) {
+      let stale = false;
+      if (COMMUNITY_REQ_FILE_RE.test(name)) {
+        try {
+          const body = JSON.parse(fs.readFileSync(path.join(HERE, name), "utf8").replace(/^\uFEFF/, ""));
+          stale = !body || typeof body.createdAt !== "number" || typeof body.ttlMs !== "number" || body.createdAt + body.ttlMs < now;
+        } catch (e) { stale = true; }
+      } else if (COMMUNITY_ACK_FILE_RE.test(name)) {
+        let mtime = 0;
+        try { mtime = fs.statSync(path.join(HERE, name)).mtimeMs; } catch (e) { continue; }
+        stale = now - mtime > COMMUNITY_ACK_TTL_MS;
+      } else continue;
+      if (stale) { try { fs.unlinkSync(path.join(HERE, name)); } catch (e2) { } }
+    }
+  } catch (e) { }
+}
+/* 处理 community 请求时顺带清理已过期的应答（按 mtime），不新增定时器。 */
+function communitySweepStaleAcks() {
+  try {
+    const now = Date.now();
+    for (const name of fs.readdirSync(HERE)) {
+      if (!COMMUNITY_ACK_FILE_RE.test(name)) continue;
+      let mtime = 0;
+      try { mtime = fs.statSync(path.join(HERE, name)).mtimeMs; } catch (e) { continue; }
+      if (now - mtime > COMMUNITY_ACK_TTL_MS) { try { fs.unlinkSync(path.join(HERE, name)); } catch (e2) { } }
+    }
+  } catch (e) { }
+}
+/* 容量：请求文件已达上限 → 只逐出已过期（createdAt+ttlMs）或已有应答的；仍满则调用方回 busy。返回逐出后的剩余个数。 */
+function communityPruneRequestFiles() {
+  let names;
+  try { names = fs.readdirSync(HERE).filter((n) => COMMUNITY_REQ_FILE_RE.test(n)); } catch (e) { return 0; }
+  if (names.length < COMMUNITY_REQ_MAX) return names.length;
+  const now = Date.now();
+  let kept = 0;
+  for (const name of names) {
+    let evict = false;
+    const m = COMMUNITY_REQ_FILE_RE.exec(name);
+    if (m) {
+      try {
+        const body = JSON.parse(fs.readFileSync(path.join(HERE, name), "utf8").replace(/^\uFEFF/, ""));
+        if (body && typeof body.createdAt === "number" && typeof body.ttlMs === "number" && body.createdAt + body.ttlMs < now) evict = true;
+      } catch (e) { }
+      if (!evict) {   // 已有应答 = 该请求已有结果，请求文件可逐出
+        try { fs.statSync(path.join(HERE, "community-ack-" + m[2] + ".json")); evict = true; } catch (e2) { }
+      }
+    }
+    if (evict) { try { fs.unlinkSync(path.join(HERE, name)); continue; } catch (e3) { } }
+    kept += 1;
+  }
+  return kept;
+}
+/* 应答校验：v===1、requestId 与自己逐字相等、ok 为布尔；失败时 error 必须在枚举内。不合规按没有应答处理。 */
+function communityAckNormalize(ack, requestId) {
+  if (!ack || typeof ack !== "object" || Array.isArray(ack)) return null;
+  if (ack.v !== 1 || ack.requestId !== requestId) return null;
+  if (ack.ok === true) return { ok: true, ready: ack.ready === true };
+  if (ack.ok === false && typeof ack.error === "string" && COMMUNITY_OPEN_ERRORS.indexOf(ack.error) >= 0) return { ok: false, error: ack.error };
+  return null;
+}
+/* 原子写请求文件：同目录临时文件以 "." 开头（不匹配请求文件名正则），独占创建（撞名换名重试 ≤3 次），再改名。 */
+function communityWriteRequestFile(body) {
+  fs.mkdirSync(HERE, { recursive: true });
+  const reqPath = path.join(HERE, "community-req-" + body.seq + "-" + body.requestId + ".json");
+  let tmpPath = "";
+  try {
+    for (let attempt = 0; ; attempt++) {
+      tmpPath = path.join(HERE, ".community-req.tmp." + process.pid + "." + Date.now() + "." + attempt);
+      try {
+        fs.writeFileSync(tmpPath, JSON.stringify(body), { encoding: "utf8", flag: "wx" });
+        break;
+      } catch (e) {
+        if (e && e.code === "EEXIST" && attempt < 3) continue;
+        throw e;
+      }
+    }
+    fs.renameSync(tmpPath, reqPath);
+    tmpPath = "";   // rename 成功：tmp 已不存在
+  } finally {
+    if (tmpPath) { try { fs.unlinkSync(tmpPath); } catch (e) { /* 已不在则忽略 */ } }
+  }
+}
+function communityFinishInflight(wcId, reg) {
+  if (reg.timer) { clearTimeout(reg.timer); reg.timer = 0; }
+  if (communityInflightByWindow.get(wcId) === reg) communityInflightByWindow.delete(wcId);
+}
+/* 有界等待应答：reg.cancelled（同窗被新请求归并）时静默结束，回执由归并方发出；读到合规应答即删并回执
+ * opened／错误枚举；到期回 timeout。每拍先做一次同步读取。 */
+function communityWaitForAck(reg, wc, wcId) {
+  const ackPath = path.join(HERE, "community-ack-" + reg.requestId + ".json");
+  const deadline = Date.now() + COMMUNITY_ACK_WAIT_MS;
+  const check = () => {
+    reg.timer = 0;
+    if (reg.cancelled) return;
+    let ack = null;
+    try { ack = communityAckNormalize(JSON.parse(fs.readFileSync(ackPath, "utf8").replace(/^\uFEFF/, "")), reg.requestId); } catch (e) { }
+    if (ack) {
+      try { fs.unlinkSync(ackPath); } catch (e2) { }
+      communityFinishInflight(wcId, reg);
+      deliverPluginRequest(wc, reg.deliveryId, ack.ok ? { ok: true, phase: "opened", ready: ack.ready } : { ok: false, error: ack.error });
+      return;
+    }
+    if (Date.now() >= deadline) {
+      communityFinishInflight(wcId, reg);
+      deliverPluginRequest(wc, reg.deliveryId, { ok: false, error: "timeout" });
+      return;
+    }
+    reg.timer = opTimeout(check, COMMUNITY_ACK_POLL_MS);
+  };
+  reg.timer = opTimeout(check, COMMUNITY_ACK_POLL_MS);
+}
+function handleCommunityOpenRequest(req, wc) {
+  const deliveryId = typeof req.requestId === "string" ? req.requestId : "";
+  if (!wc || wc.isDestroyed() || !isMainWindowState(wc) || !isLocalHostPage(wc) || !deliveryId) return;   // 无法识别窗口：不落盘、不回执（回执无目标时任何写盘都是孤儿）
+  const wcId = String(wc.id);
+  communitySweepStaleAcks();
+  /* 同窗在途归并：旧的立即回 superseded 并停掉等待；回执用登记里保存的渲染端 requestId。 */
+  const prior = communityInflightByWindow.get(wcId);
+  if (prior) {
+    prior.cancelled = true;
+    communityFinishInflight(wcId, prior);
+    deliverPluginRequest(wc, prior.deliveryId, { ok: false, error: "superseded" });
+  }
+  if (communityPruneRequestFiles() >= COMMUNITY_REQ_MAX) {
+    deliverPluginRequest(wc, deliveryId, { ok: false, error: "busy" });
+    return;
+  }
+  const requestId = randomBytes(16).toString("hex");
+  communitySeqCounter += 1;
+  const reg = { requestId, deliveryId, cancelled: false, timer: 0 };
+  /* T073（specs/community-bridge-contract.md §2.2 增补）：可选 issue 定位——Overlay 从更新日志卡片携带本仓帖号，
+   * 只放行 1..2147483647 的整数并原样写入请求文件（31 位有符号正整数，与扩展侧 ISSUE_MAX 同域）；其余任何键
+   * 一律不转发（文件形状固定）。缺省／不合法的 issue 不进文件：请求体与 T073 前逐字节相同。 */
+  const communityIssue = Number.isInteger(req.issue) && req.issue >= 1 && req.issue <= 2147483647 ? req.issue : 0;
+  const communityFileBody = { v: 1, requestId, seq: String(communitySeqCounter).padStart(12, "0"), createdAt: Date.now(),
+    ttlMs: COMMUNITY_REQ_TTL_MS, windowKey: wcId, overlayRequestId: deliveryId, viewId: "community" };
+  if (communityIssue) communityFileBody.issue = communityIssue;
+  try {
+    communityWriteRequestFile(communityFileBody);
+  } catch (e) {
+    deliverPluginRequest(wc, deliveryId, { ok: false, error: "internal" });
+    return;
+  }
+  communityInflightByWindow.set(wcId, reg);
+  // accepted：仅表示文件落地；带 issue 时回显该字段——Overlay 据此识别「主进程不认 issue 字段」的旧主进程并明示退回原帖
+  deliverPluginRequest(wc, deliveryId, communityIssue
+    ? { ok: true, phase: "accepted", requestId, issue: communityIssue }
+    : { ok: true, phase: "accepted", requestId });
+  communityWaitForAck(reg, wc, wcId);
+}
 async function zuMarketCredentialWrite(dir, cred) {
   fs.mkdirSync(dir, { recursive: true });
   const id = Date.now() + "-" + randomBytes(6).toString("hex");
@@ -686,7 +904,7 @@ async function zuMarketCredentialWrite(dir, cred) {
 module.exports = { id: "market-settings", abi: 1, dependencies: [], stateVersion: 1,
   create() {
     return {
-      activate() { zuMarketWatchStart(); },   // 原内核顶层的启动调用：随主进程启动建一次监听
+      activate() { communityStartupSweep(); zuMarketWatchStart(); },   // 启动清理过期收件箱文件（按 TTL 判定，保留上一代在途）   // 原内核顶层的启动调用：随主进程启动建一次监听
       health() { return typeof MARKET_CFG_NAME === "string" && typeof fs.readFileSync === "function" ? { ok: true } : { ok: false, detail: "market settings wiring missing" }; },
       quiesce() { zuMarketWatchStop(); return scope.idle(); },   // 排水：先收监听面，再等已受理的写走完
       resume() { zuMarketWatchStart(); zuMarketPushFrame(); },   // 换代推迟/回退：旧代继续工作，监听面重建并补推一帧
