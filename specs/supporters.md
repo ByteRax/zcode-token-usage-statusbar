@@ -1,12 +1,12 @@
 # 鸣谢与支持（Supporters 名单）
 
-设置底栏新增「鸣谢与支持 / Supporters」按钮（在「联系与支持」之后、「反馈问题」之前），点开独立 520px 弹窗按需拉取公开支持者名单。真实感谢每一位愿意公开署名的支持者，同时把边界钉死：P0 不显示金额、等级、支付身份、头像远链、留言、排行榜、独占功能，不做支付系统与后台服务；所有人数均指公开条目数，不代表全部打赏者。产品原型与工作包见 `/Users/hmey/Downloads/RaxBox-Supporters-Goal`（不入库），本文件是仓库内唯一现行口径。
+设置底栏新增「鸣谢与支持 / Supporters」按钮（在「联系与支持」之后、「反馈问题」之前），点开独立 520px 弹窗按需拉取公开支持者名单。真实感谢每一位愿意公开署名的支持者，同时把边界钉死：P0 不显示等级、支付身份、头像远链、留言、排行榜、独占功能，不做支付系统与后台服务；金额为 v912 起的逐人授权可选字段（§2/§4），其余支付信息仍不入库；所有人数均指公开条目数，不代表全部打赏者。产品原型与工作包见 `/Users/hmey/Downloads/RaxBox-Supporters-Goal`（不入库），本文件是仓库内唯一现行口径。
 
 ## 1. 入口与交互
 
 - 底栏沿用 `.zu-settings-foot` 现有 flex-wrap 与间距，新增普通按钮与相邻同层级，不做醒目主按钮；320–460px 允许自然换行，原 feedback live status 与重启按钮（能力控制）零改动。
 - 弹窗复用 `openMpShell` 通用壳（`.zu-mp-ov` + `.zu-mp-modal` + `.zu-sup-ov` 专属样式），目标 520px（含边框）、`max-width: calc(100vw - 32px)`、`max-height: 76vh` 内部纵滚，与 v652 contact 弹窗同壳同协议。标题行为纯文本「鸣谢与支持 / Supporters」+ 关闭钮；正文先感谢一句，再「支持者名单 · 共 N 位」（仅有效名单时显示 N）与刷新控件（明确 aria-label）。
-- 名单行：32px 文字首字头像（稳定色映射、低饱和语义双主题色，首字按 grapheme 切分，`Intl.Segmenter` 不可用回退 `Array.from`）+ 名称（≤2 行折行，title 保全名）+ 可选月份 YYYY.MM；匿名行统一心形图标 + 「匿名支持者」，不暴露 id。默认按公开 month 降序、无月靠后、同月按 id 稳定排序；1–9 全显，10–30 原地展开/收起（恢复焦点），31+ 同弹窗内完整视图搜索/月份筛选/每页 24 项，默认仍 9 条；首屏节点预算 9 行，1000 条时每页 24 行封顶。
+- 名单行：32px 文字首字头像（稳定色映射、低饱和语义双主题色，首字按 grapheme 切分，`Intl.Segmenter` 不可用回退 `Array.from`）+ 名称（≤2 行折行，title 保全名）+ 可选月份 YYYY.MM；v912 起授权金额与月份同行显示为「2026.12.29 · ¥20.00」（无月份则单独成行，title 同步追加，不增卡片行高），非正数/非数值渲染端兜底不显；匿名行统一心形图标 + 「匿名支持者」，不暴露 id。默认按公开 month 降序、无月靠后、同月按 id 稳定排序；名单区最多完整六行（行高 96px）、超出仅名单区独立滚动（v913 起，原三行 78px）；1–9 全显，10–30 原地展开/收起（恢复焦点），31+ 同弹窗内完整视图搜索/月份筛选/每页 24 项，默认仍 9 条；首屏节点预算 9 行，1000 条时每页 24 行封顶。
 - 九态视图（优先级从新到旧回退）：LOADING / READY / EMPTY / REFRESHING / STALE / ERROR / OFFLINE_DISABLED / UNAVAILABLE / NO_MATCH。空名单是有效状态（「暂无公开支持者名单」，不是 0 人占位）；查询无命中是 NO_MATCH（不误报无人支持）；老主进程无 `supporters-get` action 时 UNAVAILABLE（「当前版本暂不支持」，二维码等原功能不受影响）；非桌面宿主按 capability 不显示入口。
 - 单层互切与链路状态：Settings → Supporters、Settings → Contact（弹窗底部新增静态导航「查看支持者名单 ›」）、Supporters ⇄ Contact 双向单层切换，任何时刻只有一个遮罩；切换先清理旧 view 的 `mpWaiters`/焦点 trap/主题同步，再原子挂新视图；Esc/✕/遮罩始终关闭当前弹窗并还焦最初底栏触发器，不自动回开上一弹窗。链路（来源入口、展开/分页状态）仅存活于本次弹窗代际，关闭/换装/换代即清，不持久化。焦点协议沿用壳现有捕获相 Tab 循环（含 input/select）与重复打开 no-op 聚焦现值。
 
@@ -15,7 +15,8 @@
 JSON Schema 2020-12 版本见工作包 `contracts/supporters.schema.json`；语义以本节与 `scripts/manage_supporters.py` 的 `validate()` 为准。
 
 - 根键恰好 `{schemaVersion, revision, updatedAt, supporters}`；`schemaVersion===1`；`revision` 为 0..9007199254740991 的安全整数，0 专属空名单种子（非空名单必须 ≥1）；`updatedAt` 匹配 `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$` 且 ≤ 主进程当前 UTC+5min；`supporters` 数组 ≤1000 行。
-- 行键：`{id, anonymous, name, month}` 为基，具名行可另带可选 `avatar`（v690，URL 白名单见 §3）；id 为 UUIDv4 小写规范形且全局唯一；`anonymous=true` ⇒ name/month/avatar 皆 null；具名行 name 非空、trim 自等、≤48 码点、NFC、禁 Cc/Cf/Cs/Zl/Zp（豁免 U+200D ZWJ）、禁 `<` `>`；month 可 null，有则为 `YYYY-MM` 或 `YYYY-MM-DD`（v691 起可到日，须真实日历），且不晚于 updatedAt＋24h 时区宽容窗（v692：UTC 基准否则东八维护者当天录不进本地当天；月形态同用窗的年月）。
+- 行键：`{id, anonymous, name, month}` 为基，具名行可另带可选 `avatar`（v690，URL 白名单见 §3）与可选 `amount`（v912）；id 为 UUIDv4 小写规范形且全局唯一；`anonymous=true` ⇒ name/month/avatar/amount 皆 null（金额键缺席或 null 均视为未公开）；具名行 name 非空、trim 自等、≤48 码点、NFC、禁 Cc/Cf/Cs/Zl/Zp（豁免 U+200D ZWJ）、禁 `<` `>`；month 可 null，有则为 `YYYY-MM` 或 `YYYY-MM-DD`（v691 起可到日，须真实日历），且不晚于 updatedAt＋24h 时区宽容窗（v692：UTC 基准否则东八维护者当天录不进本地当天；月形态同用窗的年月）。
+- `amount`（v912，可选键）：公开打赏金额，人民币元，JSON 数值——正数、≤1000000、至多 2 位小数（CLI 入口整数值归一存 int 保证写盘字节稳定；`1e400` 解析成 inf 由有限性检查拒绝）；仅具名行可带（与 avatar 同款互斥）；只作展示，不做金额聚合与排行。旧数据无此键＝未公开金额，完全兼容。
 - `avatar`（v690，可选键）：授权肖像头像，仅接受本数据分支 `assets/` 同域同径的 `.webp`（http/异域/穿越/查询串/匿名带头像一律整份拒绝）；缺失＝未授权头像（旧数据与旧版本完全兼容）。转码：`manage_supporters.py add/edit --avatar` 自动居中裁方→128×128→webp q65（Squoosh 同款 libwebp 编码器）。
 - 解析层拒绝：非法 JSON/UTF-8、重复键（`object_pairs_hook` 逐层查重）、NaN/Infinity 常量、超 256KiB。未知根键/行键（含 `__proto__` 这类原型键）按键集合精确相等拒绝。
 - 版本链：新 revision 必须 > 旧 revision；同 revision 内容必须语义相同（解析后逐键相等）；revision 递增时 updatedAt 不得早于旧值；每次发布是完整快照替换——删除条目即撤回，回滚=用上次合法内容（排除已撤回数据）发布更高 revision，禁止降 revision 或 force push 冒充擦除。
@@ -30,12 +31,14 @@ JSON Schema 2020-12 版本见工作包 `contracts/supporters.schema.json`；语�
 
 ## 4. 隐私与授权
 
-- 公开名单只含明确授权记录：每次收到打赏后私下逐人确认（是否署名、展示名、是否公开月份），无授权不添加；不允许依据支付账单昵称自动公开，不索要微信号或支付截图；同一人多次支持人工合并到同一已确认 id，不按昵称猜身份。金额、账号、次数、留言永不入库。
+- 公开名单只含明确授权记录：每次收到打赏后私下逐人确认（是否署名、展示名、是否公开月份与金额），无授权不添加；不允许依据支付账单昵称自动公开，不索要微信号或支付截图；同一人多次支持人工合并到同一已确认 id，不按昵称猜身份。账号、支付记录、次数、留言永不入库；金额自 v912 起经逐人确认后可入库展示（2026-12-29 维护者明令，此前口径为永不入库）。
 - 匿名条目 name/month 全 null，仅表示「有一位不愿署名的支持者」；头像、id 均不推断任何真实身份；同名不同 id 允许共存。
 - 撤回：从最新快照移除该 id（或经同意替换为匿名条目），发布更高 revision；用户刷新后整表替换、不合并旧数据。技术上限龄（24h/7d）减少长期展示，但公开 Git 历史、CDN 与第三方缓存、截图无法强制清除，紧急撤回须按维护者单独审批的历史处理政策走，不做降 revision 假擦除。
 - 授权话术全文（维护者逐人发送，本节为唯一收录处）：
 
 > 感谢你对开源项目的支持！我想在插件的公开鸣谢名单中感谢你。你可以选择不展示、匿名展示，或仅公开你指定的昵称；支持月份也可不公开。名单会由公开仓库分发，历史和离线副本可能保留。金额、微信账号及支付记录不会公开。你之后也可以联系我撤下当前名单。
+
+（v912 起话术补句：如果你愿意，也可以选择公开打赏金额；不确认就一律不展示。）
 
 ## 5. 维护者运营
 
@@ -43,9 +46,9 @@ JSON Schema 2020-12 版本见工作包 `contracts/supporters.schema.json`；语�
 
 ```sh
 python3 -B scripts/manage_supporters.py init --out work.json          # 空种子（revision 0）
-python3 -B scripts/manage_supporters.py add --file work.json --name "昵称" --month 2026-12
+python3 -B scripts/manage_supporters.py add --file work.json --name "昵称" --month 2026-12 [--amount 20.00]
 python3 -B scripts/manage_supporters.py add --file work.json --anonymous
-python3 -B scripts/manage_supporters.py edit --file work.json --id <uuid> --name "新名" [--month 2026-12|--month-clear|--anonymous]
+python3 -B scripts/manage_supporters.py edit --file work.json --id <uuid> --name "新名" [--month 2026-12|--month-clear|--anonymous] [--amount 20.00|--amount-clear]
 python3 -B scripts/manage_supporters.py remove --file work.json --id <uuid>   # 撤回语义
 python3 -B scripts/manage_supporters.py validate work.json [--previous published.json]
 python3 -B scripts/manage_supporters.py prepare --file work.json --out candidate.json
@@ -70,7 +73,7 @@ python3 -B scripts/manage_supporters.py prepare --file work.json --out candidate
 
 | 矩阵 | 本仓落地 |
 |---|---|
-| DAT01/DAT02（schema 边界、revision 链） | `tests/test_supporters_data.py`：28 份 `tests/fixtures/supporters/` 向量（valid 5 全过 / invalid 18 全拒 / pair 5 链对拍：回滚、同 revision 不同内容、updatedAt 回退拒，同 revision 同内容与更高 revision 接受） |
+| DAT01/DAT02（schema 边界、revision 链） | `tests/test_supporters_data.py`：50 份 `tests/fixtures/supporters/` 向量（valid 13 全过 / invalid 32 全拒 / pair 5 链对拍：回滚、同 revision 不同内容、updatedAt 回退拒，同 revision 同内容与更高 revision 接受）；Python 与 `tests/domain-supporters.test.cjs` 共用同一夹具目录全量对拍 |
 | DAT03（空种子/demo 隔离） | `tests/test_supporters_data.py`（SupportersDemoIsolationTests：demo 文档可作校验输入；运行时分发面零演示人名/ID；仓库无 demo 文件名）+ `init` 空种子断言 |
 | OPS01（名单维护 CLI） | `tests/test_supporters_data.py`：init→add→edit→remove→prepare 一条龙、revision 单调、匿名互斥、原子写（rename 抛错旧文件不动、无 tmp 残留）、同名不同 id、NFC/码点/ZWJ 边界、固定时钟（`now` 注入） |
 | UI01–UI11 / PERF / A11Y（底栏入口、九态、单层互切、几何、主题、焦点） | `tests/overlay-supporters.test.cjs` + `tests/overlay-settings.test.cjs`（overlay 侧并行角色落地，名称按仓库 `overlay-*` 惯例） |

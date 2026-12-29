@@ -68578,7 +68578,9 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v911";   // v910 old → v911 new（ZCode 4.2.3 适配：性能补丁登记表新增 4.2.3 行——macOS 隔离第二实例真机验收（P-observe／P-patches 装卸链／A-B 帧 3×20s）同七项；状态条布局与交互不变）
+    var VERSION = "v913";   // v912 old → v913 new（支持者名单滚动上限 3 行→6 行、行高 78→96px：金额展示让卡片月份行折两行后，2 行名单不再出现滚动条，超过 6 行才滚；状态条布局与交互不变）
+    
+    
     
     
     
@@ -70436,7 +70438,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
 
 
-      ".zu-sup-scroll{--sup-cols:5;--sup-row:78px;--sup-rowgap:14px;min-height:0;flex:0 1 auto;max-height:calc(var(--sup-row)*3 + var(--sup-rowgap)*2);overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;margin:0}" +
+      ".zu-sup-scroll{--sup-cols:5;--sup-row:96px;--sup-rowgap:14px;min-height:0;flex:0 1 auto;max-height:calc(var(--sup-row)*6 + var(--sup-rowgap)*5);overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;margin:0}" +
       ".zu-sup-scroll::-webkit-scrollbar{width:8px}" +
       ".zu-sup-scroll::-webkit-scrollbar-thumb{background:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:999px}" +
       ".zu-sup-grid{display:grid;grid-template-columns:repeat(var(--sup-cols),minmax(0,1fr));grid-auto-rows:var(--sup-row);column-gap:12px;row-gap:var(--sup-rowgap);min-width:0}" +
@@ -82437,12 +82439,15 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         nm.className = "zu-sup-name";
         var dn = supDisplayName(r);
         nm.textContent = dn;
-        nm.title = dn + (r.month ? " · " + String(r.month).replace(/-/g, ".") : "");    
+        var sub = [];
+        if (r.month) sub.push(String(r.month).replace(/-/g, "."));    
+        if (typeof r.amount === "number" && isFinite(r.amount) && r.amount > 0) sub.push("¥" + r.amount.toFixed(2));    
+        nm.title = dn + (sub.length ? " · " + sub.join(" · ") : "");    
         tx.appendChild(nm);
-        if (r.month) {
+        if (sub.length) {
           var mo = document.createElement("span");
           mo.className = "zu-sup-month";
-          mo.textContent = String(r.month).replace(/-/g, ".");    
+          mo.textContent = sub.join(" · ");    
           tx.appendChild(mo);
         }
         p.appendChild(av);
@@ -82527,7 +82532,11 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
            
           var av = (typeof r.avatar === "string" &&
             /^https:\/\/raw\.githubusercontent\.com\/ByteRax\/zcode-token-usage-statusbar\/supporters-data\/assets\/[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.webp$/.test(r.avatar)) ? r.avatar : null;
-          rows.push({ id: r.id, anonymous: r.anonymous === true, name: r.name, month: r.month, avatar: av });
+           
+          var am = r.anonymous === true ? null
+            : (typeof r.amount === "number" && isFinite(r.amount) && r.amount > 0
+              && Math.round(r.amount * 100) / 100 === r.amount) ? r.amount : null;
+          rows.push({ id: r.id, anonymous: r.anonymous === true, name: r.name, month: r.month, avatar: av, amount: am });
         }
         return { schemaVersion: d.schemaVersion, revision: d.revision, updatedAt: d.updatedAt, supporters: rows };
       }

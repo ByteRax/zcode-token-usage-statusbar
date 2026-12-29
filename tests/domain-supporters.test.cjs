@@ -169,6 +169,34 @@ test("pair comparisons against the cached snapshot: rollback, same-revision-diff
   throwsSnap(() => validateSnapshot(strictParse(fixture("pair-rev3-a-newer.json")), { now: FIXED_NOW, previous: rev3a }), "revision 更高但 updatedAt 更早");
 });
 
+/* ---------- amount 可选键（v912）：键集、数值边界、匿名互斥、透传 ---------- */
+test("amount: int and 2-decimal float accepted, 3-decimal/negative/zero/string/over-max rejected, anonymous amount rejected", () => {
+  const env = makeEnv();
+  const { validateSnapshot } = env.sandbox;
+  const base = JSON.parse(fixture("valid-three.json"));
+  const ok = plain(base);
+  ok.supporters[0].amount = 19.99;
+  assert.doesNotThrow(() => validateSnapshot(ok, { now: FIXED_NOW }), "两位小数浮点须接受（19.99*100 的浮点噪声须被抵消而非误拒）");
+  for (const amount of [66.666, -20, 0, "20.00", 1000000.01]) {
+    const doc = plain(base);
+    doc.supporters[0].amount = amount;
+    throwsSnap(() => validateSnapshot(doc, { now: FIXED_NOW }), "坏金额形态必须拒绝: " + amount);
+  }
+  const anon = JSON.parse(fixture("valid-with-avatar.json"));
+  anon.supporters[1].amount = 20;
+  throwsSnap(() => validateSnapshot(anon, { now: FIXED_NOW }), "匿名行带金额必须拒绝");
+});
+
+test("amount flows through network → IPC shape → disk cache untouched (v912)", async () => {
+  const env = makeEnv();
+  const doc = JSON.parse(fixture("valid-amount.json"));
+  const { done, req } = env.wire({ requestId: "amt1" });
+  req.deliver(200, { etag: '"amt-etag"' }, fixture("valid-amount.json"));
+  await done;
+  assert.deepEqual(env.deliveries[0].shape.data, doc, "快照整包透传，amount 原样到达渲染端");
+  assert.deepEqual(plain(JSON.parse(env.files.get(CACHE_FILE)).data), doc, "缓存存原文（读后重校验口径）");
+});
+
 /* ---------- IPC 形状 ---------- */
 const INVALID = { ok: false, status: "error", data: null, reason: "invalid_request" };
 
