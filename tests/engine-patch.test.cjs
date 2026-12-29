@@ -23,6 +23,7 @@ const FACTORY_TARGETS = ENGINE_TARGETS.map((t) => ({ build: t.build, engineSha25
  * 登记新版本时在此追加一行。 */
 test("出厂登记表逐版本锁定判定符号：滚动 ANCHOR/REPLACEMENT 不得改写旧条目", () => {
   const symbols = {
+    "4.2.3": ["upe", "_si", "b04eb5222ba56c2819f5753852b7c0c622f78e093d5ddc6f9cb9b0950d72a097"],
     "4.2.1": ["rpe", "sii", "9241ffb15cec3daeea518936fe6ce9d64fb9963b51b9c6c9f006a3773eeb0f31"],
     "4.2.0": ["Mde", "zni", "cef22d5b7c8fd5dcc068a6638fe1c588b07c65a1e84b75565d5b221569357c9b"],
     "4.1.2": ["Xue", "XYo", "4d21a0e0fce9d961c80de5f11045cf56d7ccc890aae76f513f3437901e284b1d"],
