@@ -352,7 +352,7 @@ test('open with capability: exactly one non-force supporters-get, shell class, f
   assert.match(s06, /\.zu-sup-grid\{display:grid;grid-template-columns:repeat\(var\(--sup-cols\),minmax\(0,1fr\)\);grid-auto-rows:var\(--sup-row\)/,
     '五列 Grid（v701：repeat(var(--sup-cols)) + 固定行高）');
   assert.match(s06, /\.zu-sup-scroll\{[^}]*max-height:calc\(var\(--sup-row\)\*6 \+ var\(--sup-rowgap\)\*5\)/,
-    '滚动区最多六行整高（6×96+5×14，v912：金额折行后 2 行名单不得再滚）');
+    '滚动区最多六行整高（6×96+5×14，v913：金额折行后 2 行名单不得再滚）');
   assert.match(s06, /\.zu-sup-scroll\{[^}]*overscroll-behavior:contain/, '滚动不外传后方页面');
   assert.match(s06, /\.zu-sup-ov \.zu-mp-modal\{box-sizing:border-box;[^}]*max-height:calc\(100vh - 32px\);max-height:calc\(100dvh - 32px\)/,
     '壳钉 border-box + 帽=视口-32（UI-R P1-1：两种宿主 box-sizing 口径行为归一）');
@@ -841,7 +841,7 @@ test('month with day renders YYYY.MM.DD (v691 user request)', () => {
   assert.deepEqual(months, ['2025.12.08', '2025.01'], '带日显示 YYYY.MM.DD、只月保持 YYYY.MM');
 });
 
-test('amount renders "2026.12.29 · ¥20.00" on the month line; absent/anonymous rows unchanged; title carries amount (v910)', () => {
+test('amount renders "2026.12.29 · ¥20.00" on the month line; absent/anonymous rows unchanged; title carries amount (v912)', () => {
   const ctx = mkEnv();
   const ov = ctx.open();
   deliver(ctx, { ok: true, status: 'ready', stale: false, checkedAt: '2025-12-01T00:00:00Z', data: { schemaVersion: 1, revision: 8, updatedAt: '2025-12-01T00:00:00Z', supporters: [
@@ -849,7 +849,8 @@ test('amount renders "2026.12.29 · ¥20.00" on the month line; absent/anonymous
     { id: 'am2', anonymous: false, name: '只金额', month: null, amount: 19.99 },
     { id: 'am3', anonymous: false, name: '无金额', month: '2025-01' },
     { id: 'am4', anonymous: false, name: '坏金额', month: null, amount: '穿插字符串' },
-    { id: 'am5', anonymous: true, name: null, month: null, amount: null }
+    { id: 'am5', anonymous: true, name: null, month: null, amount: 50 },
+    { id: 'am6', anonymous: false, name: '三位小数', month: null, amount: 66.666 }
   ] } });
   const people = ov.querySelectorAll('.zu-sup-person');
   /* 排序契约：month 降序、null 最后、同月 id 升序 → am1, am3, am2, am4, am5 */
@@ -862,7 +863,10 @@ test('amount renders "2026.12.29 · ¥20.00" on the month line; absent/anonymous
   assert.ok(noAmt.querySelector('.zu-sup-name').title === '无金额 · 2025.01', '无金额 title 不变');
   assert.ok(badAmt.querySelector('.zu-sup-month') === null, '非数值金额渲染端兜底不显（只金额无月份）');
   assert.ok(badAmt.querySelector('.zu-sup-name').title === '坏金额', '坏金额不进 title');
-  assert.ok(anon.querySelector('.zu-sup-month') === null, '匿名行不显金额（契约无可选键）');
+  assert.ok(anon.querySelector('.zu-sup-month') === null, '匿名行带金额也被投影置 null 不显（渲染端兜底钉）');
+  const badAmt3dec = people[5];
+  assert.ok(badAmt3dec.querySelector('.zu-sup-month') === null, '三位小数被两位小数守卫置 null 不显（渲染端兜底钉）');
+  assert.match(supSource, /r\.amount > 0\) sub\.push/, '渲染端 >0 守卫源码钉（非正数不显）');
 });
 
 

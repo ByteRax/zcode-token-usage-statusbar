@@ -275,7 +275,7 @@ class SupportersCliLifecycleTests(unittest.TestCase):
         self.assertIn("not found", err)
 
     def test_amount_add_edit_guards_and_chain(self):
-        """v910：金额可选键。>0、≤1000000、≤2 位小数；整数归一存 int；匿名拒；clear 置 null。"""
+        """v912：金额可选键。>0、≤1000000、≤2 位小数；整数归一存 int；匿名拒；clear 置 null。"""
         path = init_file(self.dir)
         code, _, err = run_cli("add", "--file", str(path), "--name", "甲方",
                                "--month", "2026-12", "--amount", "20.00")

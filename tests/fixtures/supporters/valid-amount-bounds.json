@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "revision": 3,
+  "updatedAt": "2026-12-08T10:00:00Z",
+  "supporters": [
+    {
+      "id": "00000000-0000-4000-8000-0000000000b9",
+      "anonymous": false,
+      "name": "下界一分",
+      "month": null,
+      "amount": 0.01
+    },
+    {
+      "id": "00000000-0000-4000-8000-0000000000ba",
+      "anonymous": false,
+      "name": "上界百万",
+      "month": null,
+      "amount": 1000000
+    },
+    {
+      "id": "00000000-0000-4000-8000-0000000000bb",
+      "anonymous": false,
+      "name": "显式空金额",
+      "month": "2026-12",
+      "amount": null
+    }
+  ]
+}

@@ -4,7 +4,7 @@
 仅维护者本机工具，不随插件分发、不联网、不 push（快照字段白名单：基 4 键
 id/anonymous/name/month＋可选 avatar/amount，多余输入一律报错）。真实名单
 必须逐人获得公开授权后才可加入：先私下确认展示名、是否匿名、是否公开支持
-月份与金额（v910 起金额经逐人确认后可入库展示）；未授权不入名单，匿名条目
+月份与金额（v912 起金额经逐人确认后可入库展示）；未授权不入名单，匿名条目
 name/month 全 null 且不带 avatar/amount；授权话术全文见
 specs/supporters.md「隐私与授权」一节。schema 与版本链规则同见该规格「数据
 契约」；发布流程（prepare 产出候选 → 人工复核 → 手动提交 supporters-data
@@ -47,7 +47,7 @@ ROW_KEYS = {"id", "anonymous", "name", "month"}
 AVATAR_URL_RE = re.compile(
     r"https://raw\.githubusercontent\.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/"
     r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.webp")
-ROW_KEY_ORDER = ("id", "anonymous", "name", "month", "avatar", "amount")   # avatar（v690）/amount（v910）可选：无则该键不写出
+ROW_KEY_ORDER = ("id", "anonymous", "name", "month", "avatar", "amount")   # avatar（v690）/amount（v912）可选：无则该键不写出
 AMOUNT_MAX = 1000000   # 金额上界（元）：展示字段不做账本，防手滑多敲零
 # 名字禁 Cc/Cf/Cs/Zl/Zp，豁免 U+200D ZWJ（emoji 合成序列合法）。
 FORBIDDEN_CATEGORIES = ("Cc", "Cf", "Cs", "Zl", "Zp")

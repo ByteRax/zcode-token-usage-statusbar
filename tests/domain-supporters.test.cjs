@@ -169,7 +169,7 @@ test("pair comparisons against the cached snapshot: rollback, same-revision-diff
   throwsSnap(() => validateSnapshot(strictParse(fixture("pair-rev3-a-newer.json")), { now: FIXED_NOW, previous: rev3a }), "revision 更高但 updatedAt 更早");
 });
 
-/* ---------- amount 可选键（v910）：键集、数值边界、匿名互斥、透传 ---------- */
+/* ---------- amount 可选键（v912）：键集、数值边界、匿名互斥、透传 ---------- */
 test("amount: int and 2-decimal float accepted, 3-decimal/negative/zero/string/over-max rejected, anonymous amount rejected", () => {
   const env = makeEnv();
   const { validateSnapshot } = env.sandbox;
@@ -187,7 +187,7 @@ test("amount: int and 2-decimal float accepted, 3-decimal/negative/zero/string/o
   throwsSnap(() => validateSnapshot(anon, { now: FIXED_NOW }), "匿名行带金额必须拒绝");
 });
 
-test("amount flows through network → IPC shape → disk cache untouched (v910)", async () => {
+test("amount flows through network → IPC shape → disk cache untouched (v912)", async () => {
   const env = makeEnv();
   const doc = JSON.parse(fixture("valid-amount.json"));
   const { done, req } = env.wire({ requestId: "amt1" });

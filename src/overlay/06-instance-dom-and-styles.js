@@ -4,6 +4,8 @@
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
     var VERSION = "v913";   // v912 old → v913 new（支持者名单滚动上限 3 行→6 行、行高 78→96px：金额展示让卡片月份行折两行后，2 行名单不再出现滚动条，超过 6 行才滚；状态条布局与交互不变）
     // 上一版（主线）：v911 old → v912 new（支持者名单金额展示：快照行新增可选 amount 键（域/CLI 白名单同步），卡片月份行显示「2026.12.29 · ¥20.00」，无金额行与匿名行不变；状态条布局与交互不变）
+    // 上一版（主线）：v910 old → v911 new（ZCode 4.2.3 适配：性能补丁登记表新增 4.2.3 行——macOS 隔离第二实例真机验收（P-observe／P-patches 装卸链／A-B 帧 3×20s）同七项；状态条布局与交互不变）
+    // 上一版（主线）：v909 old → v910 new（社区讨论入口：⚙ 设置面板「反馈问题」右侧新增「社区讨论」按钮、可在面板里打开的左侧导航入口、经 domain-market-settings 的专有收件箱桥打开社区视图；社区页本体是扩展视图 extension-view-community.js；状态条布局与交互不变）
     // 上一版（主线）：v908 old → v909 new（Obsidian 1.0.7「提交回弹」开关与 schema 1.0.1：主题设置模块开关区新增独立开关，可关闭回车时输入框的缩放动效；旧设置档缺键按缺省补齐；静态目录随包表前移；状态条布局与交互不变）
     // 上一版（主线）：v907 old → v908 new（SnowTale 1.5.17 生命周期稳定性与确定性验证：慢帧降级后的恢复不再一次 latch、GPU 受控回退与同一份几何的重挂不再把雪从头再来；静态目录随包表前移；状态条布局与交互不变）
     // 上一版（主线）：v906 old → v907 new（SnowTale 1.5.16 渲染可靠性与收尾：GLSL 真实验证失败不再被当「环境缺失」跳过；Canvas2D 坡面明暗按分区保底＋预算分配、不再挤掉左右两侧；卡片顶的雪不再是平台、铲后回盖不再是一排小雪块；铲车前的卷浪是起伏的自然峰；状态条布局与交互不变）
@@ -1823,7 +1825,7 @@
       /* v685 鸣谢与支持名单弹窗：复用 .zu-mp-ov/.zu-mp-modal 外壳（specs/supporters.md）——
        * 颜色全走语义 Token、头像四色低饱和双主题对（--zu-sup-av-bg/fg 内联变量由 09 分片提供）。
        * v701 方案 A+ 紧凑改版（2026-12-08 设计定稿）：名单即主体——头部压缩为标题行+一行感谢文案，
-       * 五列网格固定行高、最多完整六行（v912 用户指定），超出仅名单区独立滚动；body 整体不再纵滚，头/工具栏/底栏常驻。
+       * 五列网格固定行高、最多完整六行（v913 用户指定），超出仅名单区独立滚动；body 整体不再纵滚，头/工具栏/底栏常驻。
        * 壳基座 520px 宽/弹性列布局是 .zu-mp-modal 默认值，不重写。 */
       ".zu-sup-ov .zu-mp-modal{box-sizing:border-box;width:min(520px,calc(100vw - 32px));padding:16px 20px 12px;gap:0;max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);container-type:inline-size}" +
       /* box-sizing 钉 border-box：宽「520 含边框」（specs §1）与高度帽在两种宿主 reset 口径下行为
@@ -1858,13 +1860,13 @@
         * <180→1，取上沿写 max-width），命中的容器=壳 .zu-sup-ov .zu-mp-modal（inline-size 容器，
         * 其内容盒宽=名单可用宽；容器查询不命中自身，滚动容器上的 container-type 是死声明故不写）；
         * 名单滚动条 8px 占内容宽（478-8=470≥468 仍 5 列）。滚动区 max-height=六行整高
-        * （6×96+5×14，v912 用户指定：金额行让卡片长高后 2 行名单不得再滚），不足六行时随内容收缩、
+        * （6×96+5×14，v913 用户指定：金额行让卡片长高后 2 行名单不得再滚），不足六行时随内容收缩、
         * 弹窗高度自适应；overscroll-behavior:contain 防滚动传递到后方设置页。 */
       ".zu-sup-scroll{--sup-cols:5;--sup-row:96px;--sup-rowgap:14px;min-height:0;flex:0 1 auto;max-height:calc(var(--sup-row)*6 + var(--sup-rowgap)*5);overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;margin:0}" +
       ".zu-sup-scroll::-webkit-scrollbar{width:8px}" +
       ".zu-sup-scroll::-webkit-scrollbar-thumb{background:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:999px}" +
       ".zu-sup-grid{display:grid;grid-template-columns:repeat(var(--sup-cols),minmax(0,1fr));grid-auto-rows:var(--sup-row);column-gap:12px;row-gap:var(--sup-rowgap);min-width:0}" +
-      /* 单元=无边框轻量网格：40 头像 +6 名 16 +2 日期·金额（v911 起可折两行 28）= 92，行高取 96px；最后一行不居中 */
+      /* 单元=无边框轻量网格：40 头像 +6 名 16 +2 日期·金额（v912 起可折两行 28）= 92，行高取 96px；最后一行不居中 */
       ".zu-sup-person{display:flex;flex-direction:column;align-items:center;min-width:0;text-align:center}" +
       ".zu-sup-avatar{position:relative;width:40px;height:40px;border-radius:50%;display:grid;place-items:center;flex:0 0 auto;font-size:calc(var(--ui-font-size,14px) + 4px);font-weight:600;background:var(--zu-sup-av-bg);color:var(--zu-sup-av-fg);transition:transform .15s}" +
       ".zu-sup-person:hover .zu-sup-avatar{transform:scale(1.05)}" +   /* 悬停轻放大：纯 transform 不重排；单元不可点击，不加 pointer 光标 */

@@ -238,7 +238,7 @@ function validateSnapshot(data, opts) {
   for (const row of supporters) {
     const keys = Object.keys(row);
     const keySig = keys.sort().join(",");
-    /* avatar/amount 可选键（v690/v910）：四键=旧形态，五键=带头像或金额，六键=两者；其余键集一律拒绝 */
+    /* avatar/amount 可选键（v690/v912）：四键=旧形态，五键=带头像或金额，六键=两者；其余键集一律拒绝 */
     if (!row || typeof row !== "object" || Array.isArray(row) ||
       (keySig !== "anonymous,id,month,name" && keySig !== "anonymous,avatar,id,month,name"
         && keySig !== "amount,anonymous,id,month,name" && keySig !== "amount,anonymous,avatar,id,month,name")) bad("invalid supporter fields");
@@ -253,7 +253,7 @@ function validateSnapshot(data, opts) {
       continue;
     }
     if (avatar !== null && !validAvatarUrl(avatar)) bad("invalid avatar url");
-    /* 金额（v910）：正数、≤1e6、至多 2 位小数（Math.round 抵消浮点噪声：19.99*100=1999.00…2 → /100 回 19.99；66.666 → 66.67 ≠ 原 value 拒） */
+    /* 金额（v912）：正数、≤1e6、至多 2 位小数（Math.round 抵消浮点噪声：19.99*100=1999.00…2 → /100 回 19.99；66.666 → 66.67 ≠ 原 value 拒） */
     if (amount !== null && (typeof amount !== "number" || !Number.isFinite(amount) || amount <= 0 || amount > 1e6
       || Math.round(amount * 100) / 100 !== amount)) bad("invalid amount");
     if (typeof name !== "string" || name !== name.trim() || !name.trim()) bad("invalid name length/whitespace");
