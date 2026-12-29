@@ -51,21 +51,20 @@ function assertReleased(h, label) {
 const BUSY = { autoClear: true, sweepIntervalMin: 1, plowSpeed: 1.6, wind: 0.9 };
 
 test("整实例 50 次激活／挂载／销毁：每次都出首帧、场景 ready、无 fault；销毁后资源全零且 dispose 幂等", async () => {
-  let ready = 0;
   for (let i = 0; i < 50; i++) {
     const h = makeHarness();
     assert.equal(h.instance.handle(mountMsg(h)), true);
     await h.pump(10);
     assert.equal(faults(h).length, 0, "第 " + i + " 轮无 fault：" + JSON.stringify(faults(h).map((m) => [m.code, m.phase]).slice(0, 3)));
     assert.equal(h.sent.filter((m) => m.type === "firstFrame").length, 1, "第 " + i + " 轮：首帧恰好一次");
-    /* 夹具的 performance.now 是真墙钟：整机被别的测试进程占满时会有连着三帧 >50ms、场景按设计降级（budget_long_frame）——
-       那是负载不是缺陷；这里要求绝大多数轮次 ready，且 degraded 只允许这一个原因。 */
+    /* SnowFX 5.2 R4.2：夹具默认是帧锁时钟（performance.now()＝最近一次派发的 rAF 时间戳，帧内恒定），渲染器量到的帧耗时恒为 0——
+       整机被别的测试进程占满也不会再把场景推进 budget_long_frame。此前这里写的是真墙钟：2026-12-27 全家族连跑 5 次红 3 次，
+       只能「容忍」负载降级（ready 或 degraded）；现在每一轮都必须 ready，降到 degraded 即为缺陷（慢帧路径由 theme-snowfx-52r42-recovery
+       用成本注入确定性地验）。 */
     const d = diag(h);
-    if (d.scene === "ready") ready++;
-    else assert.ok(d.scene === "degraded" && d.sceneReason === "budget_long_frame", "第 " + i + " 轮：场景状态只能是 ready 或负载降级：" + d.scene + "/" + d.sceneReason);
-    /* 降级（budget_long_frame）时场景按设计停车（11-render：park()，没有 rAF 循环）——只在 ready 时要求循环在跑。
-       此前无条件断言循环在跑：整机被别的测试进程占满时场景降级为合法状态，这一条却按 ready 判，满载必红（2026-12-27 全家族连跑 5 次红 3 次）。 */
-    if (d.scene === "ready") assert.equal(h.dom.win.rafFrames.size > 0, true, "第 " + i + " 轮：渲染循环在跑");
+    assert.equal(d.scene, "ready", "第 " + i + " 轮：场景 ready：" + JSON.stringify(d));
+    assert.equal(d.sceneReason, null, "第 " + i + " 轮：没有被降级");
+    assert.equal(h.dom.win.rafFrames.size > 0, true, "第 " + i + " 轮：渲染循环在跑");
     /* RV-PERF（主控预览线索）：这套路 loader 是 FAILING_PIXI → Canvas2D 回退——回退后端不暴露 __raxSceneStats
      * （句柄只属于 Pixi 场景，13-engine-bridge 挂载成功才装）。预览脚本在回退后端上读它的 pileMode 得到的是
      * undefined／报错，不是雪堆没走网格的证据；真机 WebGL 下句柄在、pileMode 是字符串（见下方桥级用例）。 */
@@ -79,11 +78,10 @@ test("整实例 50 次激活／挂载／销毁：每次都出首帧、场景 rea
     assert.equal(h.sent.length, after, "第 " + i + " 轮：重复 dispose 不再收发任何消息");
     assertReleased(h, "第 " + i + " 轮（重复 dispose 后）");
   }
-  assert.ok(ready >= 40, "50 轮里至少 40 轮场景 ready（负载降级是少数）：" + ready);
 });
 
 test("连续长帧降级：场景按设计停车（没有渲染循环），状态 degraded／budget_long_frame，不抛；销毁后资源归零", async () => {
-  /* 夹具的 performance.now 是真墙钟，上一条用例只能「容忍」负载降级；这里确定性地造出来：每次取时前进 60ms，
+  /* 夹具默认是帧锁时钟（上一条用例不会被负载降级）；这里确定性地造出来：把 performance.now 换成每次取时前进 60ms 的时钟，
      每帧「耗时」都超过 50ms 预算，连续 3 帧即 fault("budget_long_frame") → 11-render 的 park()。 */
   const h = makeHarness();
   let clock = 1700000000000;

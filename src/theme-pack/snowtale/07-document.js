@@ -1,5 +1,6 @@
 function zuThemeRecovery(win, eligible, retry) {
-  var limited = false, attempted = false, timer = null, epoch = 0, stableSince = null;
+  var limited = false, attempted = false, timer = null, epoch = 0, stableSince = null, recoveredAt = null;
+  var STABLE_MS = 30000;   /* 恢复探测要的「宿主安静」时长；也是恢复后再次降级仍肯再试一次所需的稳定动画时长 */
   function park() {
     epoch++; stableSince = null;
     if (timer !== null) win.clearTimeout(timer);
@@ -13,14 +14,21 @@ function zuThemeRecovery(win, eligible, retry) {
       if (ticket !== epoch) return;
       timer = null;
       if (!eligible()) { park(); return; }
-      var remaining = 30000 - (win.performance.now() - stableSince);
+      var remaining = STABLE_MS - (win.performance.now() - stableSince);
       if (remaining > 0) { timer = win.setTimeout(probe, remaining); return; }
-      attempted = true; limited = false; retry();
+      attempted = true; limited = false; recoveredAt = win.performance.now(); retry();
     }
-    timer = win.setTimeout(probe, 30000);
+    timer = win.setTimeout(probe, STABLE_MS);
   }
-  function degrade() { limited = true; park(); resume(); }
-  function reset() { park(); limited = false; attempted = false; }
+  function degrade() {
+    /* SnowFX 5.2 R4.2（P1-02）：恢复过一次之后再降级——恢复出来的动画态如果已经稳定跑满一个稳定窗，说明上一次恢复是成功的、
+       这次慢帧是新的一次事件，再给一次恢复机会；恢复后不到一个稳定窗又降级＝这台机器现在就是画不动，保持静态（防震荡）。
+       旧写法 attempted 一旦置位就 latch 到监看重建，第二次慢帧之后整个会话静态到底。每个周期至少「稳定窗静态＋稳定窗动画」，
+       重建频率有界（与第一次恢复同一个界）。 */
+    if (attempted && recoveredAt !== null && win.performance.now() - recoveredAt >= STABLE_MS) attempted = false;
+    limited = true; park(); resume();
+  }
+  function reset() { park(); limited = false; attempted = false; recoveredAt = null; }
   return { park: park, resume: resume, degrade: degrade, reset: reset, limited: function () { return limited; } };
 }
 

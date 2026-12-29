@@ -2,7 +2,8 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v907";   // v906 old → v907 new（SnowTale 1.5.16 渲染可靠性与收尾：GLSL 真实验证失败不再被当「环境缺失」跳过；Canvas2D 坡面明暗按分区保底＋预算分配、不再挤掉左右两侧；卡片顶的雪不再是平台、铲后回盖不再是一排小雪块；铲车前的卷浪是起伏的自然峰；状态条布局与交互不变）
+    var VERSION = "v908";   // v907 old → v908 new（SnowTale 1.5.17 生命周期稳定性与确定性验证：慢帧降级后的恢复不再一次 latch、GPU 受控回退与同一份几何的重挂不再把雪从头再来；静态目录随包表前移；状态条布局与交互不变）
+    // 上一版（主线）：v906 old → v907 new（SnowTale 1.5.16 渲染可靠性与收尾：GLSL 真实验证失败不再被当「环境缺失」跳过；Canvas2D 坡面明暗按分区保底＋预算分配、不再挤掉左右两侧；卡片顶的雪不再是平台、铲后回盖不再是一排小雪块；铲车前的卷浪是起伏的自然峰；状态条布局与交互不变）
     // 上一版（主线）：v905 old → v906 new（SnowTale 1.5.15 自然雪感：Canvas2D 深度色带与坡向明暗按 GLSL 同一条曲线画、卡片底下的长条随厚度自适应起伏并在两端收成坡脚、卡片下角不再立尖角、卸雪贴卡片那面收成坡面、雪浪着色去横纹；无头浏览器探针真实可执行才跑真机用例；状态条布局与交互不变）
     // 上一版（主线）：v904 old → v905 new（SnowTale 1.5.14 纯净新雪：材质去灰斑与竖纹、地形消针柱与平顶、输入卡顶的雪按积雪厚度封顶并在状态胶囊两端渐变过渡、窄塔柱摊成雪裙；状态条布局与交互不变）
     // 上一版（主线）：v903 old → v904 new（FrostRink／Obsidian 不再按系统「减少动态效果」降级：两包的门恒不降级、各自的降级分支删除，frostrink 1.2.2、obsidian 1.0.6；状态条布局与交互不变）

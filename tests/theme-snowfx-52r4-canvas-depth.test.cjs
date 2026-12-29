@@ -15,7 +15,8 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const pack = require("./helpers/theme-pack-load.cjs");
 const fxs = require("./helpers/snowfx-scene-fixture.cjs");
-const { evalInChrome, skipReason } = require("./helpers/headless-chrome-eval.cjs");
+const { evalInChrome, skipReason, browserNote } = require("./helpers/headless-chrome-eval.cjs");
+const { assertPixelMeasurement } = require("./helpers/pixel-validation-result.cjs");
 
 const TOKENS = pack.PACK_TOKENS;
 function load(names, exported, extra) {
@@ -193,7 +194,8 @@ function pixelExpression(names) {
   ${source}
   const W = 600, H = 150, N = 200, BASE = 150, shapes = ${JSON.stringify(SHAPES)}, out = {};
   const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const ctx = cv.getContext('2d');
-  if (!ctx) return { skipped: 'no 2d context in this headless Chrome' };
+  /* SnowFX 5.2 R4.2（P2-01）：上下文事实如实报给判定——拿不到 2D 上下文是 { contexts: { canvas2d: false }, results: {} }，不是一句 skipped */
+  if (!ctx) return { contexts: { canvas2d: false }, results: {}, usesPilesCanvas: typeof raxSnowPaintPilesCanvas === 'function' };
   const look = RAX_SNOW_MESH_LOOK.dark, F0 = (typeof RAX_SNOW_MAT === 'object' && RAX_SNOW_MAT) ? RAX_SNOW_MAT.form.fade0 : 6, F1 = (typeof RAX_SNOW_MAT === 'object' && RAX_SNOW_MAT) ? RAX_SNOW_MAT.form.fade1 : 26;
   for (const light of [false, true]) for (const name of Object.keys(shapes)) {
     const f = new Function('x', 'return ' + shapes[name]);
@@ -217,22 +219,24 @@ function pixelExpression(names) {
     if (name === 'flatThick') { let prev = null; for (let y = BASE - 90 + 8; y < BASE - 12; y++) {   /* 内部：避开顶缘亮边与贴地接触带 */ const vals = []; for (let x = 6; x < W - 6; x += 2) { const l = lum(x, y); if (l === l) vals.push(l); } const m = vals.reduce((a, b) => a + b, 0) / vals.length; if (prev !== null) rowStep = Math.max(rowStep, Math.abs(m - prev)); prev = m; } }
     out[(light ? 'light:' : 'dark:') + name] = { top: range(band(1, Math.min(5, F0 - 1))), upper: range(band(7, 14)), mid: range(band(16, 24)), deep: range(band(F1 + 2, Math.min(F1 + 20, 46))), rowStep: +rowStep.toFixed(4), F0, F1 };
   }
-  return { usesPilesCanvas: typeof raxSnowPaintPilesCanvas === 'function', out };
+  return { contexts: { canvas2d: true }, usesPilesCanvas: typeof raxSnowPaintPilesCanvas === 'function', results: out };
 })()`;
 }
 test("真像素：坡向明暗只在雪面附近（顶下 1–5px 有、16–24px 衰减过半、28px 以下没有），厚雪内部逐行无台阶，薄雪不被着色——47 生产路径",
   { skip: skipReason }, async (t) => {
     const r = await evalInChrome(pixelExpression([...PROD, "02-core", "10-snow-physics", "11-render"]));
-    if (!r || r.skipped || !r.out) { t.skip("页面里拿不到 2D 上下文：" + JSON.stringify(r).slice(0, 200)); return; }
+    /* SnowFX 5.2 R4.2（P2-01）：旧写法 `if (!r || r.skipped || !r.out) t.skip(...)` 把「页面没返回结果」「有结果但没有 out」也记成跳过；
+       现在只有页面明确报 2D 上下文无法创建才跳过，其余一律 FAIL（测量字段缺失／NaN 同样 FAIL）。 */
+    assertPixelMeasurement(t, r, { everyEntry: true, context: "canvas2d", fields: ["top", "upper", "mid", "deep", "rowStep", "F0", "F1"], counts: [], minSamples: 0 }, { label: "真像素（47 生产路径）", browser: browserNote });
     assert.equal(r.usesPilesCanvas, true, "走的是 47 的生产画法");
-    checkPixels(r.out);
+    checkPixels(r.results);
   });
 test("真像素：同上——11 内联路径（47 不在装载集；旧写法在这里把坡向明暗刷满整根雪柱）",
   { skip: skipReason }, async (t) => {
     const r = await evalInChrome(pixelExpression(INLINE));
-    if (!r || r.skipped || !r.out) { t.skip("页面里拿不到 2D 上下文：" + JSON.stringify(r).slice(0, 200)); return; }
+    assertPixelMeasurement(t, r, { everyEntry: true, context: "canvas2d", fields: ["top", "upper", "mid", "deep", "rowStep", "F0", "F1"], counts: [], minSamples: 0 }, { label: "真像素（11 内联路径）", browser: browserNote });
     assert.equal(r.usesPilesCanvas, false, "走的是 11 的内联画法");
-    checkPixels(r.out);
+    checkPixels(r.results);
   });
 function checkPixels(out) {
   const show = JSON.stringify(out, (k, v) => typeof v === "number" ? +v.toFixed(4) : v);

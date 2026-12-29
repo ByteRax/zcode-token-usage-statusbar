@@ -13,10 +13,13 @@
  *   ZU_TOKENS/L 以沙箱全局注入（90-entry 不在内，不与其包内绑定冲突）。
  * - makeThemeDom(overrides)：迷你 ZCode 工作区 DOM（root>shell>frame>timeline>composer>card）＋
  *   window 桩（rAF/observer/timer/AudioContext 缺省无），供 scene-host／settings-ui 全链路用例。
+ *   SnowFX 5.2 R4.2：options.clock 注入 snowfx-test-clock（帧时间戳／performance／定时器同一时间轴）；监听／observer／画布
+ *   一律经 snowfx-resource-ledger 记账（浏览器语义），doc.emit／win.emit 派发给全部监听；loadPack({ hooks }) 装生命周期探针。
  */
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { createResourceLedger } = require('./snowfx-resource-ledger.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const PACK_DIR = path.join(ROOT, 'src', 'theme-pack', 'snowtale');
@@ -47,10 +50,17 @@ function entryVersion() {
   return sv[1];
 }
 
-function buildPackFactorySource() {
-  const body = ['external', ...packFileNames()].map((name) => fragmentSource(name)).join('');
+/* SnowFX 5.2 R4.2 · 生命周期探针的注入点（测试侧，生产零改动）：hooks 是可选的安装函数。给了就在工厂体末尾追加一行，
+ * 把工厂作用域里的构造器以可读写的访问器交给它——探针包一层记账后写回同一个绑定，生产分片一个字节不动。
+ * 生产构建（scripts/theme_pkg.py 的 assemble_package_bytes）没有这一行；不给 hooks 时字节与之前完全相同。 */
+const HOOK_SITES = ['zuThemeConnectDocument', 'zuThemeCreateCoordinator', 'zuThemeRuntime', 'zuThemeCreateHostWatch', 'zuThemeRecovery',
+  'zuThemeSnowProvider', 'zuThemeCreateRenderer', 'zuThemeCreatePixiRenderer', 'zuThemeCreateEngineRenderer', 'zuSnowCreateSimulation', 'zuSnowCreateInput'];
+function buildPackFactorySource(hooks) {
+  var body = ['external', ...packFileNames()].map((name) => fragmentSource(name)).join('');
+  var tail = hooks ? '\n;if (__raxRequire.hooks) __raxRequire.hooks({' + HOOK_SITES.map((name) =>
+    name + ':{get:function(){return ' + name + ';},set:function(v){' + name + '=v;}}').join(',') + '});' : '';
   return '/* raxbox-theme-pkg snowtale@' + entryVersion() + ' */\n(function (__raxRequire, __raxExports) {\n"use strict";\n' +
-    body + '\n})\n';
+    body + tail + '\n})\n';
 }
 
 /* 真包声明的版本（入口里各只有一处）：snowtale＝PKG_VERSION，fx／snowtale.schema＝入口 require 的键。
@@ -82,16 +92,18 @@ function makeRequireMap({ pixi, fx, schema } = {}) {
   };
 }
 
-function loadPack({ pixi, fx, schema, globals } = {}) {
+function loadPack({ pixi, fx, schema, globals, hooks } = {}) {
   const exports = {};
   const sandbox = Object.assign({ window: undefined }, globals || {});
   vm.createContext(sandbox);
-  const source = buildPackFactorySource();
+  const source = buildPackFactorySource(hooks);
   /* 规格里包文件本体就是工厂表达式：装载＝求值出函数，再以 __raxRequire／__raxExports 调用
    * （主进程引导头同型）。求值阶段不得有任何副作用。 */
   const factory = vm.runInContext('(' + source + ')', sandbox, { filename: 'snowtale@' + entryVersion(), timeout: 10000 });
   if (typeof factory !== 'function') throw new Error('pack factory did not evaluate to a function');
-  factory(makeRequireMap({ pixi, fx, schema }), exports);
+  const requireMap = makeRequireMap({ pixi, fx, schema });
+  if (hooks) requireMap.hooks = hooks;
+  factory(requireMap, exports);
   return { exports, sandbox, source };
 }
 
@@ -137,8 +149,10 @@ function makeThemeDom(rects = {}, options = {}) {
     card: { x: 160, y: 600, w: 880, h: 180 }
   }, rects);
   function box(r) { return { left: r.x, top: r.y, width: r.w, height: r.h, right: r.x + r.w, bottom: r.y + r.h }; }
+  /* SnowFX 5.2 R4.2：监听、observer、画布走资源台账（snowfx-resource-ledger，浏览器语义：身份＝目标＋类型＋回调＋捕获）。
+     docEvents／winEvents 保留为「每个 (类型, 捕获) 键最后一个监听」的只读视图，老用例照旧能 size／get。 */
+  const ledger = createResourceLedger();
   function element(tag, r, attrs = {}) {
-    const listeners = new Map();
     const el = {
       tagName: String(tag).toLowerCase(), isConnected: true, _attrs: attrs, children: [], childNodes: [],
       getBoundingClientRect: () => box(r),
@@ -148,9 +162,9 @@ function makeThemeDom(rects = {}, options = {}) {
     querySelectorAll: () => [],
     getAttribute: (k) => (k in attrs ? attrs[k] : null),
       setAttribute() {},
-      addEventListener: (type, fn) => listeners.set(type, fn),
-      removeEventListener: (type) => listeners.delete(type),
-      emit(type, event = {}) { const fn = listeners.get(type); if (fn) fn(event); },
+      addEventListener: (type, fn, opts) => ledger.listen(el, type, fn, opts),
+      removeEventListener: (type, fn, opts) => ledger.unlisten(el, type, fn, opts),
+      emit(type, event = {}) { return ledger.dispatch(el, type, event); },
       style: { cssText: '', visibility: '' },
       hidden: false,
       appendChild(node) { node.parent = this; this.children.push(node); this.childNodes.push(node); return node; },
@@ -182,8 +196,14 @@ function makeThemeDom(rects = {}, options = {}) {
   shell.parentElement = root; frame.parentElement = shell; timeline.parentElement = frame; composer.parentElement = timeline; card.parentElement = composer;
   const docEvents = new Map();
   const winEvents = new Map();
+  function syncView(map, target, type, capture) {
+    const cap = capture === true || !!capture && capture.capture === true, key = type + (cap ? ':cap' : ''), remaining = ledger.listenersFor(target, type, cap);
+    if (remaining.length) map.set(key, remaining[remaining.length - 1].fn); else map.delete(key);
+  }
   const doc = Object.assign({
     visibilityState: 'visible',
+    /* 与真实 DOM 一致：document.defaultView 就是 window（06-host-watch 的 nowMs 走它取 performance）。 */
+    defaultView: null,
     documentElement: { classList: { contains: () => true }, getAttribute: () => 'winter' },
     getElementById: () => null,
     body: element('body', R.root),
@@ -191,49 +211,73 @@ function makeThemeDom(rects = {}, options = {}) {
     elementFromPoint: () => timeline,
     createElement(tag) {
       const created = element(tag, { x: 0, y: 0, w: 0, h: 0 });
-      created.getContext = () => (tag.toLowerCase() === 'canvas' && typeof options.make2dContext === 'function' ? options.make2dContext() : null);
+      if (String(tag).toLowerCase() === 'canvas') ledger.canvasCreated(created);
+      created.getContext = () => (String(tag).toLowerCase() === 'canvas' && typeof options.make2dContext === 'function' ? options.make2dContext() : null);
       return created;
     }
   });
-  doc.addEventListener = (type, fn, capture) => docEvents.set(type + (capture ? ':cap' : ''), fn);
-  doc.removeEventListener = (type, fn, capture) => { if (docEvents.get(type + (capture ? ':cap' : '')) === fn) docEvents.delete(type + (capture ? ':cap' : '')); };
+  doc.addEventListener = (type, fn, capture) => { ledger.listen(doc, type, fn, capture); syncView(docEvents, doc, type, capture); };
+  doc.removeEventListener = (type, fn, capture) => { ledger.unlisten(doc, type, fn, capture); syncView(docEvents, doc, type, capture); };
+  /* 派发给该类型的全部监听（宿主监看、Canvas2D 渲染器、输入层都监听 document 的 visibilitychange）。 */
+  doc.emit = (type, event = {}) => ledger.dispatch(doc, type, event);
   let cover = options.cover ? makeCover() : null;   // 可见的模态遮挡（设置面板／对话框）；网关据此报 covered
   function makeCover() { return element('div', R.root, { role: 'dialog' }); }
   doc.querySelector = (sel) => (sel === '[data-root-workspace-surface="interactive"]' ? root : null);
   doc.querySelectorAll = (sel) => (sel === '[data-root-workspace-surface="interactive"]' ? [root] :
     sel.includes('[role="dialog"]') && cover ? [cover] : []);
   const styleDefaults = { display: 'block', visibility: 'visible', opacity: '1', borderRadius: '16px' };
+  /* options.clock（snowfx-test-clock）：给了就让 performance／rAF／定时器都走测试时钟（帧时间戳与 performance.now() 同基准、
+     定时器在时间轴上到期）；options.wallClock:true 用 Date.now() 墙钟（真实耗时测量）；两者都不给＝帧锁时钟（见下）。
+     doc.defaultView＝win 与真实 DOM 一致：06-host-watch 的节流窗口取 doc.defaultView.performance。 */
+  const clock = options.clock || null;
+  /* SnowFX 5.2 R4.2（P1-01 根因的夹具侧收口）：默认夹具的 performance.now()＝最近一次派发的 rAF 时间戳（帧内恒定；没派发过帧时为 0）。
+     旧写法是 Date.now() 墙钟：Canvas2D 渲染器用它量每帧耗时（连续 3 帧 >50ms 即 budget_long_frame 降级），整机被并行测试占满时
+     同一份生命周期用例会走进不同状态（历史失败「开合 30 次新增 2 个监听」）。帧内恒定之后渲染器量到的耗时恒为 0、06 的节流窗
+     按帧时间走，用例结果与机器负载无关。真要量真实耗时的用例传 wallClock:true（墙钟），或 clock（snowfx-test-clock，可注入成本）。 */
+  let frameNow = 0;
   const win = {
     innerWidth: R.root.w, innerHeight: R.root.h, devicePixelRatio: 2,
     matchMedia: () => ({ matches: false }),
     getComputedStyle: () => ({ ...styleDefaults }),
     AbortController,
-    performance: { now: () => Date.now() },
+    performance: clock ? clock.performance : options.wallClock ? { now: () => Date.now() } : { now: () => frameNow, timeOrigin: 0 },
   };
-  const frames = new Map();
+  const frames = clock ? clock.frames : new Map();
   let nextFrame = 0;
-  win.requestAnimationFrame = (fn) => { frames.set(++nextFrame, fn); return nextFrame; };
-  win.cancelAnimationFrame = (id) => frames.delete(id);
-  const timers = new Map();
+  win.requestAnimationFrame = clock ? clock.requestAnimationFrame : (fn) => {
+    const id = ++nextFrame;
+    /* 记下最近一次派发的帧时间戳（测试直接调 rafFrames 里的回调也走这里），performance.now() 才与帧时间戳同基准 */
+    frames.set(id, options.wallClock || typeof fn !== 'function' ? fn : function (time) { if (Number.isFinite(time)) frameNow = Math.max(frameNow, time); return fn.apply(this, arguments); });
+    return id;
+  };
+  win.cancelAnimationFrame = clock ? clock.cancelAnimationFrame : (id) => frames.delete(id);
+  const timers = clock ? clock.timers : new Map();
   let nextTimer = 0;
-  win.setTimeout = (fn, ms) => { timers.set(++nextTimer, { fn, ms }); return nextTimer; };
-  win.clearTimeout = (id) => timers.delete(id);
-  win.fireTimer = (id) => { const t = timers.get(id); timers.delete(id); if (t) t.fn(); };
+  win.setTimeout = clock ? clock.setTimeout : (fn, ms) => { timers.set(++nextTimer, { fn, ms }); return nextTimer; };
+  win.clearTimeout = clock ? clock.clearTimeout : (id) => timers.delete(id);
+  win.fireTimer = clock ? clock.fireTimer : (id) => { const t = timers.get(id); timers.delete(id); if (t) t.fn(); };
   Object.defineProperty(win, 'pendingTimers', { get: () => timers.size });
-  class Observer { constructor(fn) { this.fn = fn; this.observed = []; this.closed = false; } observe(node, options) { this.observed.push([node, options]); } disconnect() { this.closed = true; } }
-  win.MutationObserver = class extends Observer { };
-  win.ResizeObserver = class extends Observer { };
-  win.addEventListener = (type, fn, capture) => winEvents.set(type + (capture ? ':cap' : ''), fn);
-  win.removeEventListener = (type, fn, capture) => { if (winEvents.get(type + (capture ? ':cap' : '')) === fn) winEvents.delete(type + (capture ? ':cap' : '')); };
-  win.emit = (type, event = {}) => { const fn = winEvents.get(type + ':cap') || winEvents.get(type); if (fn) fn(event); };
+  class Observer {
+    constructor(fn, kind) { this.fn = fn; this.kind = kind; this.observed = []; this.closed = false; ledger.observerCreated(); ledger.observerConnected(this); }
+    observe(node, options) { this.observed.push([node, options]); ledger.stats.observers.observe++; }
+    unobserve(node) { this.observed = this.observed.filter((entry) => entry[0] !== node); ledger.stats.observers.unobserve++; }
+    disconnect() { if (this.closed) { ledger.stats.observers.repeatedDisconnect++; return; } this.closed = true; ledger.observerDisconnected(this); }
+  }
+  win.MutationObserver = class extends Observer { constructor(fn) { super(fn, 'mutation'); } };
+  win.ResizeObserver = class extends Observer { constructor(fn) { super(fn, 'resize'); } };
+  win.addEventListener = (type, fn, capture) => { ledger.listen(win, type, fn, capture); syncView(winEvents, win, type, capture); };
+  win.removeEventListener = (type, fn, capture) => { ledger.unlisten(win, type, fn, capture); syncView(winEvents, win, type, capture); };
+  /* 派发给该类型的全部监听（捕获与非捕获，登记先后）；返回调用数。 */
+  win.emit = (type, event = {}) => ledger.dispatch(win, type, event);
   Object.defineProperty(win, 'events', { value: winEvents });
   Object.defineProperty(win, 'rafFrames', { value: frames });
+  doc.defaultView = win;
   function makeLayer() {
     const layer = element('div', R.root, {});
     layer.setAttribute('data-zu-theme-layer', '');
     return layer;
   }
-  return { doc, win, root, shell, frame, timeline, composer, card, makeLayer, makeCover, box, docEvents, winEvents,
+  return { doc, win, root, shell, frame, timeline, composer, card, makeLayer, makeCover, box, docEvents, winEvents, ledger, clock,
     setCover(node) { cover = node || null; }, hasCover: () => !!cover };
 }
 
@@ -273,4 +317,4 @@ function packMount(instance, n, extra = {}) {
     env: { busy: false, mobile: false, panelOpen: false } }, extra));
 }
 
-module.exports = { ROOT, PACK_DIR, GATE_PATH, EXTERNAL_PATH, gateSource, packFileNames, fragmentSource, entryVersion, packVersions, buildPackFactorySource, makeRequireMap, loadPack, loadFragments, makeThemeDom, makeCtxStub, PACK_TOKENS, packDefaults, activatePack, packMount };
+module.exports = { ROOT, PACK_DIR, GATE_PATH, EXTERNAL_PATH, HOOK_SITES, gateSource, packFileNames, fragmentSource, entryVersion, packVersions, buildPackFactorySource, makeRequireMap, loadPack, loadFragments, makeThemeDom, makeCtxStub, PACK_TOKENS, packDefaults, activatePack, packMount };

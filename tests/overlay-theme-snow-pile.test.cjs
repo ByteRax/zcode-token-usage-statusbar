@@ -98,13 +98,16 @@ test("disabled ledges pass snow to the floor; preview and saturated bins do not 
     for (let step = 0; step < 2; step++) {
       scene.spawn({ x: 50, y: 0, vx: 0, vy: 6000, mass: 10, layer: 1, region: 0 }); scene.advance(1 / 60);
     }
-    assert.equal(scene.snapshot().piles[ledgeSnow ? 0 : 1].heights[0], 1);
-    assert.equal(scene.snapshot().landedFlakes, preview ? 0 : 1);
-    /* Narrow 2px ledge with maxDepth=1 holds 1 height unit per column (2 columns = 2 area units).
-     * ledgeSnow=true: each 10-mass flake keeps 8.5 on the ledge and sends 1.5 to the floor gap
-     * (SnowTale f.size*0.15); the floor accepts 1 and caps 0.5, so capLoss = 15 + 1 = 16.
-     * ledgeSnow=false: both flakes fall to the floor, which accepts 1 and caps 9 each -> 18. */
-    assert.equal(scene.ledger().capLoss, ledgeSnow ? 16 : 18); assert.equal(scene.ledger().error, 0);
+    const snap = scene.snapshot(), target = snap.piles[ledgeSnow ? 0 : 1], ledger = scene.ledger();
+    /* SnowFX 5.2 R4.1（规格 18.4）起檐面自由列的容量带起伏（zuSnowLedgeSway，只往下走、幅度不超过厚度的一半）：这条 2px 宽、厚 1 的
+     * 测试檐口量到的列容量是 0.7689 而不是 1。本用例量的是「落雪计数与守恒」，按容量走：落在上面的雪把该列填到自己的容量。 */
+    assert.ok(target.capProfile[0] > 0.5 && target.capProfile[0] <= 1, "檐口列容量在厚度的一半到厚度之间：" + target.capProfile[0]);
+    assert.equal(target.heights[0], ledgeSnow ? target.capProfile[0] : 1);
+    assert.equal(snap.piles[ledgeSnow ? 1 : 0].heights[0], ledgeSnow ? 1 : 0);
+    assert.equal(snap.landedFlakes, preview ? 0 : 1);
+    /* 两片 10 质量的雪花全部有了去处：留在雪堆里的质量 ＋ 被容量拒收的（capLoss）＝ 20，账本闭合。
+     * ledgeSnow=false：两片都落到地面，地面每片只收 1、拒 9 → capLoss 18；ledgeSnow=true：檐口按起伏后的容量收，余量下地再被地面拒收。 */
+    assert.equal(ledger.capLoss, ledgeSnow ? 20 - ledger.pile : 18); assert.equal(ledger.error, 0);
   }
 });
 
