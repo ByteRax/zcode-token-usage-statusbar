@@ -124,24 +124,33 @@ function zuThemeSnowProvider(opts) {
            * 但 GPU 管理器归 provider 所有——旧 provider 卸载时已把它连同设备释放，保留的模拟还攥着那个死管理器，
            * 此后整个会话静默退回 CPU。这里把本 provider 的新管理器交给保留下来的模拟（新模拟在下面建时自带）。 */
           if (simulation && typeof simulation.setGpu === "function") simulation.setGpu(ensureGpuMpm());
-          if (simulation && !simulation.setGeometry(surfaces, host.viewport, host.snowViewport || null)) throw new Error("invalid geometry");
+          /* SnowFX 5.2 R4.2（P1-02 · 8.3「尽量保留符合契约的几何与积雪状态」）：主题重挂（慢帧降级的静态重挂与恢复、pagehide、GPU
+             受控回退、改设置）都带着同一份几何进来——保留的模拟已经在这份几何上就不再走 setGeometry 的迁移（同几何迁移不是空操作：
+             在途雪花、雪檐、铲斗内实持质量会被结算离场，重排后的容量还会削掉几列，实测一次重挂损失约 1% 质量、单列最多 7.8px），
+             在途的雪、雪檐、铲车、伙伴、车辙原样保留；几何真的变了（以及没有 hasGeometry 的旧模拟）照常迁移。 */
+          if (simulation && !(typeof simulation.hasGeometry === "function" && simulation.hasGeometry(surfaces, host.viewport, host.snowViewport || null)) &&
+              !simulation.setGeometry(surfaces, host.viewport, host.snowViewport || null)) throw new Error("invalid geometry");
           if (simulation && !simulation.setSnowToggles({ ledgeSnow: settings.dockSnow !== false, dockSnow: settings.windowSnow !== false, cornerSnow: settings.cornerSnow !== false })) throw new Error("snow toggles unavailable");
-          if (!simulation) simulation = zuSnowCreateSimulation({ width: host.viewport.width, height: host.viewport.height,
-            onMetric: opts.statistics ? opts.statistics.record : null,
-            /* SnowFX v2（I03「先核实窗口与 Dock 在插件中的语义」）：模拟里的 ledge＝ZCode 的 Dock（输入卡片顶沿），
-             * 非 ledge 的地面面＝本窗口安全区域。所以设置面板的「Dock 积雪」管输入卡片顶沿、「窗口积雪」
-             * 管窗口地面——V1 把两项接反了（关「Dock 积雪」停的是窗口地面）。 */
-            maxDepth: settings.maxPileDepth, scope: settings.scope, ledgeSnow: settings.dockSnow !== false,
-            dockSnow: settings.windowSnow !== false, cornerSnow: settings.cornerSnow !== false,
-            snowViewport: host.snowViewport || null,
-            surfaces: surfaces, rng: opts.rng, buddies: true,
-            gpu: ensureGpuMpm(),
-            /* SnowFX 4.1 · F11：雪体按质量-密度建模（压实不丢雪、脚印、风蚀再沉积）。物理与渲染解耦——画质档位不影响同一模拟输入下的积雪速率。 */
-            snowBody: true });
+          if (!simulation) {
+            simulation = zuSnowCreateSimulation({ width: host.viewport.width, height: host.viewport.height,
+              onMetric: opts.statistics ? opts.statistics.record : null,
+              /* SnowFX v2（I03「先核实窗口与 Dock 在插件中的语义」）：模拟里的 ledge＝ZCode 的 Dock（输入卡片顶沿），
+               * 非 ledge 的地面面＝本窗口安全区域。所以设置面板的「Dock 积雪」管输入卡片顶沿、「窗口积雪」
+               * 管窗口地面——V1 把两项接反了（关「Dock 积雪」停的是窗口地面）。 */
+              maxDepth: settings.maxPileDepth, scope: settings.scope, ledgeSnow: settings.dockSnow !== false,
+              dockSnow: settings.windowSnow !== false, cornerSnow: settings.cornerSnow !== false,
+              snowViewport: host.snowViewport || null,
+              surfaces: surfaces, rng: opts.rng, buddies: true,
+              gpu: ensureGpuMpm(),
+              /* SnowFX 4.1 · F11：雪体按质量-密度建模（压实不丢雪、脚印、风蚀再沉积）。物理与渲染解耦——画质档位不影响同一模拟输入下的积雪速率。 */
+              snowBody: true });
             /* SnowFX 5.2（首次挂载不规划雪丘）：两侧雪丘的空间规划与赠种只在 setGeometry 里做，而新建模拟走的是
              * 「构造＋首份快照」这条路、从不调它——丘要等到第一次几何变化（窗口尺寸／布局）才出现，布局稳定时永远没有。
-             * 新建后立即按同一份几何走一遍 setGeometry（空搬运），丘与首帧同时落地。 */
+             * 新建后立即按同一份几何走一遍 setGeometry（空搬运），丘与首帧同时落地。
+             * SnowFX 5.2 R4.2：这一句只属于新建模拟——旧写法没有花括号、缩进骗人，保留的模拟每次重挂也会再走一遍这里
+             * （连同上面的那次，一次重挂迁移两遍，在途质量被结算两次）。 */
             if (!simulation.setGeometry(surfaces, host.viewport, host.snowViewport || null)) throw new Error("invalid geometry");
+          }
           if (opts.statistics) ctx.scope.defer(function () { opts.statistics.flush(); });
           if (!simulation.configure({ density: settings.density, flakeSize: settings.flakeSize, wind: settings.wind, busy: host.busy !== false })) throw new Error("simulation unavailable");
           lastPhysicalSig = physicalSignature(host);

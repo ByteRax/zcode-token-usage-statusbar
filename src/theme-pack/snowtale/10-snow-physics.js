@@ -1616,6 +1616,18 @@ function zuSnowCrossingSkips(pile, step, x, y, nx, ny) {
   var dy = ny - y;
   return !(dy > 0) || (tc.limit - y) / dy > 1 || (x < tc.x0 && nx < tc.x0) || (x > tc.x1 && nx > tc.x1);
 }
+/* 几何签名（SnowFX 5.2 R4.2）：hasGeometry 判「模拟已在这份几何上」用——承载面的身份／位置／能力与两套视口逐字段入键，任何一项变了键就变。
+   数组顺序与顶层字段的入键顺序固定；嵌套对象（radii／allowed／occluders 等）按宿主读取器给的字面量键序序列化——同一宿主内恒定，
+   键序失配的方向是多迁移一次（保守）。只在几何换代（宿主重读、挂载）时算，不进逐帧路径。 */
+function zuSnowGeometryKey(surfaces, viewport, snowViewport) {
+  if (!Array.isArray(surfaces) || !viewport) return null;
+  return JSON.stringify([viewport.width, viewport.height,
+    snowViewport ? [snowViewport.x, snowViewport.y, snowViewport.width, snowViewport.height] : null,
+    surfaces.map(function (surface) {
+      return [surface.id, surface.epoch, surface.x0, surface.x1, surface.top, surface.baseY, surface.kind, surface.role, surface.paneKey, surface.subtype,
+        surface.layerKey, surface.raised, surface.radii, surface.occluders, surface.supportSpan, surface.allowed, surface.maxDepth, surface.degradeReason];
+    })]);
+}
 /* Fixed-step scene kernel; the caller controls scheduling and supplies randomness. */
 function zuSnowCreateSimulation(opts) {
   if (!opts || !Number.isFinite(opts.width) || !Number.isFinite(opts.height) || opts.width <= 0 || opts.height <= 0 ||
@@ -1686,6 +1698,7 @@ function zuSnowCreateSimulation(opts) {
     regionBounds: function (region) { return ranges[region] ? { x0: ranges[region].x0, x1: ranges[region].x1 } : null; }
   });
   var patchView = null;   /* 最近一次 step 的 patch 视图（drawSnapshot 借阅给渲染） */
+  var geometryKey = null;   /* 最近一次成功换代的几何签名（zuSnowGeometryKey）：hasGeometry 据此判断「保留的模拟是否已在这份几何上」 */
   /* Living Snow World：丘区车道的内缘（每 region 一份，setGeometry 重建）——铲车地面路线在车道内行驶，
    * 不穿越雪丘主体（goal 11.5 清雪保丘）；null 内缘＝该侧无丘。duneSeeded＝已赠种地面身份（初始雪量
    * 每个面身份只播一次：重排不重复生成、挖空不重播）。 */
@@ -3277,6 +3290,10 @@ function zuSnowCreateSimulation(opts) {
   }
   function setGeometry(surfaces, viewport, nextSnowViewport) {
     var next;
+    /* SnowFX 5.2 R4.2（P1-02）：记下这次换代的几何签名——保留的模拟带着同一份几何再挂载时（hasGeometry）就不必再走一遍迁移：
+       同几何迁移不是空操作，在途雪花、雪檐、铲斗内实持质量都会被结算离场，按新面重排的容量还会削掉几列（实测一次同几何重挂
+       损失约 1% 质量、单列最多 7.8px）。显式调用 setGeometry 一律照常迁移（补丁排水等结算语义不变）。 */
+    var nextKey = zuSnowGeometryKey(surfaces, viewport, nextSnowViewport);
     try { next = zuSnowCreatePiles(surfaces, maxDepth, bodyOn, pileFlow); } catch (e) { return false; }
     /* SnowFX 5.0（审查 B1/B2）：几何换代前结算全部在途质量，且必须在迁移快照（previous/next snapshot）
      * 之前落账——快照后 deposit 进旧 pile 的质量不进搬运、随旧 pile 丢弃。
@@ -3662,6 +3679,7 @@ function zuSnowCreateSimulation(opts) {
      * 恢复的礼物可能把 pane 顶满、复核又可能逐出路灯／篝火——没有这次重放就整轮换代后再也不回来
      * （真机复验 4.1：多次视口切换后 decor.campfire／lamps 恒 0）。 */
     syncGroundDecor();
+    geometryKey = nextKey;
     return true;
   }
   /* 只换能力不换几何（SnowFX v2.1 R2 · V08）：面的 id／epoch／矩形与当前一一相同时就地刷新权限，不重建雪面、
@@ -6981,6 +6999,9 @@ function zuSnowCreateSimulation(opts) {
     snapshot: function () { return snapshot(); }, ledger: ledger,
     decorStats: function () { return decor.stats(); }, decorItem: function (id) { return decor.get(id); }, setSurfaceAllowed: setSurfaceAllowed,
     setSnowToggles: setSnowToggles,   /* 3.0：设置变化时原位切换檐口／地面／墙角积雪开关 */
+    /* SnowFX 5.2 R4.2：模拟当前是否就在这份几何上（与最近一次成功换代的签名逐字段相同）。给保留的模拟再挂载时省掉一次同几何迁移；
+       老代码建的模拟没有这个方法，调用方回退到 setGeometry。 */
+    hasGeometry: function (surfaces, viewport, nextSnowViewport) { return geometryKey !== null && zuSnowGeometryKey(surfaces, viewport, nextSnowViewport) === geometryKey; },
     /* 3.0 状态版本：这份模拟对象（高度场、伙伴、铲雪车、进度）的布局版本。运行时只迁移它认得的版本，
        以后改了状态布局就在这里升版并补迁移函数。
        SnowFX 5.2 R2：升到 2——模拟里新增了雪檐／雪崩／卸雪整形／车辙模块与账本的 cornice 桶。旧代码建的模拟对象是旧闭包，

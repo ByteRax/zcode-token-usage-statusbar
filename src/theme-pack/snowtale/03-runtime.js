@@ -168,8 +168,10 @@ function zuThemeRuntime(opts) {
     function revoke(reason) {
       if (run.closed) return;
       /* 2.1 R1a-02：engine_hot_swap 的重建同样必须捕获几何——revoke 后 geometryState 已被
-       * 下一轮 reconcile 清空的时序下，不捕获＝积雪/铲车/雪橇从零重播（AD-1 契约）。 */
-      if ((reason === "host_changed" || reason === "engine_hot_swap") && active === run && typeof run.provider.geometryState === "function") {
+         下一轮 reconcile 清空的时序下，不捕获＝积雪/铲车/雪橇从零重播（AD-1 契约）。
+         SnowFX 5.2 R4.2（P1-02）：GPU 上下文持续丢失的受控回退（context_lost_timeout → Canvas2D）同属后端更换，
+         旧写法不在名单里，回退一次雪景就从零重长；宿主没变、模拟与后端无关，照 AD-1 捕获。 */
+      if ((reason === "host_changed" || reason === "engine_hot_swap" || reason === "context_lost_timeout") && active === run && typeof run.provider.geometryState === "function") {
         try { geometryState = { version: STATE_VERSION, themeId: run.themeId, config: run.config, settings: run.settings, value: run.provider.geometryState() }; }
         catch (e) { geometryState = null; }
       }

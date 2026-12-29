@@ -48,13 +48,32 @@ test("SnowFX 浏览器用例的测试体里没有模块级 test.skip()：运行�
   assert.ok(files.length > 40, "扫描覆盖到了 SnowFX 用例文件：" + files.length);
 });
 
-/* ② 52r3 真实材质输出：页面内缺 WebGL2 → t.skip（父用例本身被记成 SKIP，断言不执行）。 */
-test("真实材质输出用例带 t 参数：页面里没有 WebGL2 时 t.skip，而不是模块级 test.skip 后 return 被记成通过", () => {
+/* ② 52r3 真实材质输出：页面内缺 WebGL2 是环境缺失——SnowFX 5.2 R4.2 起页面如实报 contexts、判定走共享 assertPixelMeasurement
+ *    （只有 contexts.webgl2 为 false 才 t.skip；空结果／缺字段／NaN 一律 FAIL，见 theme-snowfx-52r42-pixel-result）。 */
+test("真实材质输出用例带 t 参数：页面里没有 WebGL2 时由共享判定 t.skip，而不是模块级 test.skip 后 return 被记成通过", () => {
   const src = read("theme-snowfx-52r3-material-output.test.cjs");
   assert.match(src, /async \(t\) => \{/, "测试回调带 TestContext 参数");
   const code = stripComments(src);
-  assert.match(code, /if \(m && m\.skipped\) \{\s*t\.skip\(m\.skipped\);/, "页面内 skipped → t.skip(m.skipped)");
+  assert.match(code, /if \(!gl\) return \{ contexts: \{ webgl2: false \}, results: \{\} \};/, "页面拿不到 WebGL2 时如实报上下文事实（不是一句 skipped）");
+  assert.match(code, /assertPixelMeasurement\(t, out, \{ backends: \{ gl2: "webgl2" \}/, "判定交给共享函数");
   assert.doesNotMatch(code, MODULE_SKIP, "不再调用模块级的 test 点 skip");
+  assert.doesNotMatch(code, /t\.skip\(/, "测试体里不再自己写 t.skip（跳过只由共享判定给出）");
+});
+
+/* ⑤ SnowFX 5.2 R4.2（P2-01）：三份真实像素用例的结果语义都走共享判定（helpers/pixel-validation-result.cjs）——测试体里不得再写
+ *    「没有结果就跳过」「有结果但没有 out 就跳过」这类分支（旧写法把 {}／null／缺字段都记成 SKIP）。 */
+test("三份真实像素用例的判定走共享 assertPixelMeasurement，测试体里没有「没结果就跳过」的分支", () => {
+  const USES = { "theme-snowfx-52r4-material-parity.test.cjs": /assertTwoBackendParity\(t, m|assertFourBackendParity\(t, m/,   /* 判定在页面助手里 */
+    "theme-snowfx-52r3-material-output.test.cjs": /assertPixelMeasurement\(/, "theme-snowfx-52r4-canvas-depth.test.cjs": /assertPixelMeasurement\(/, "helpers/snowfx-material-parity-page.cjs": /assertPixelMeasurement\(/ };
+  for (const [rel, uses] of Object.entries(USES)) {
+    const src = read(rel), code = stripComments(src);
+    assert.match(code, uses, rel + " 引入并使用共享判定");
+    assert.match(code, /require\(["']\.\/(?:helpers\/)?(?:pixel-validation-result|snowfx-material-parity-page)\.cjs["']\)/, rel + " 经共享模块判定（助手之间用 ./ 相对路径）");
+    assert.doesNotMatch(code, /if \([^)]*!m \|\| !m\.results[^)]*\) \{\s*t\.skip/, rel + " 不再「没有结果就跳过」");
+    assert.doesNotMatch(code, /if \([^)]*!r \|\| r\.skipped \|\| !r\.out[^)]*\) \{\s*t\.skip/, rel + " 不再「有结果但没有 out 就跳过」");
+    assert.doesNotMatch(code, /t\.skip\(/, rel + " 测试体／页面助手里不自己写 t.skip（跳过只由共享判定给出）");
+    assert.doesNotMatch(code, /\.skipped\)\s*\{\s*t\.skip/, rel + " 不再见到页面里的 skipped 就跳过");
+  }
 });
 
 /* ③ GLSL 真编译守卫：判定只有一份（helpers/webgl-validation-result.cjs）——只有上下文建不出来才是环境缺失，编译／链接失败、

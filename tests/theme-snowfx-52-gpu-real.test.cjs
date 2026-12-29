@@ -41,7 +41,11 @@ async function inChrome(expressions, stopAfterFirst) {
   const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   try {
     let port = null;
-    for (let i = 0; i < 200 && !port; i++) { try { port = fs.readFileSync(path.join(temp, 'profile', 'DevToolsActivePort'), 'utf8').split('\n')[0]; } catch (e) { await delay(100); } }
+    /* SnowFX 5.2 R4.2（P2-02，与共享求值器同一口径）：端口文件可能只写了一半——首行不是 1024–65535 的端口号就不算读到，继续等。 */
+    for (let i = 0; i < 200 && !port; i++) {
+      try { const first = fs.readFileSync(path.join(temp, 'profile', 'DevToolsActivePort'), 'utf8').split('\n')[0]; if (/^\d{2,5}$/.test(first) && Number(first) >= 1024 && Number(first) <= 65535) port = first; } catch (e) { /* 还没写出来 */ }
+      if (!port) await delay(100);
+    }
     if (!port) throw new Error('isolated Chrome did not start');
     const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
     const page = targets.find((t) => t.type === 'page');
@@ -122,6 +126,8 @@ test('真实 WebGPU：生产自检 ready，主段与铲斗段和 CPU 参考解�
   { skip: skipReason, timeout: 120000 }, async (t) => {
     const [self, blade, degenerate] = await inChrome([selfTestExpression, bladeExpression(), degenerateExpression()],
       (first) => !!(first && (first.unsupported || first.fallback)));   // 无真实 GPU：后两个页面脚本不求值，直接走下面的显式跳过
+    /* SnowFX 5.2 R4.2（P2-02）：只有页面明确报「没有 WebGPU／适配器被拒」才跳过；页面没返回判定（self 不是对象）是失败。 */
+    assert.ok(self && typeof self === 'object', '环境判定页返回了结果：' + JSON.stringify(self));
     if (self.unsupported) return t.skip('页面里没有 WebGPU：' + self.unsupported);
     if (self.fallback) return t.skip('软件回退适配器，不算真实 GPU：' + JSON.stringify(self.info));
     assert.ok(self.info && self.info.isFallbackAdapter === false, '真实 GPU 适配器：' + JSON.stringify(self.info));
