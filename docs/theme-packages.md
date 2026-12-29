@@ -38,7 +38,7 @@
 ```
 python3 -B scripts/theme_pkg.py build --root . --out dist/theme [--compression br|gzip] [--version id=v]... [--no-backfill]
 python3 -B scripts/theme_pkg.py catalog --root . --build-dir dist/theme --sequence N [--channel stable] --out catalog.json [--now <iso>]
-python3 -B scripts/theme_pkg.py dry-run --release-dir <dir> --trust theme-trust.cjs [--state <dir>] [--now <iso>] [--catalog stable.json]
+python3 -B scripts/theme_pkg.py dry-run --release-dir <dir> --trust theme-trust.cjs [--state <dir>] [--now <iso>] [--catalog stable.json] [--live]
 python3 -B scripts/theme_pkg.py resident --root . --out dist/theme/resident.json
 python3 -B scripts/theme_pkg.py check --root . [--build-dir dist/theme]
 python3 -B scripts/theme_pkg.py release-inputs --root .          # release_tool.py preflight 调用
@@ -114,11 +114,15 @@ python3 -B "$T" dry-run --release-dir "$WORK/release" --trust "$WORK/dev-trust.c
 
 ### 4.2 发布顺序
 
-1. `build --root .` → `catalog --sequence <N>`（高于客户端已接受的最高序号，产出即 `stable.json`）；
+1. `build --root .` → `catalog --sequence <N>`（N 必须高于客户端已接受的最高序号：先拉线上 `stable.json` 读现值再定，产出即 `stable.json`）；
 2. 先发 `themes-objects`：上传全部 `<rawSha256>.<br|gz>`，逐个回读核对摘要（资产名内容寻址，重复上传无害）；
-3. `dry-run --release-dir <dir> --trust theme-trust.cjs` 在本地按客户端口径过一遍，它打印的 `gh release …` 命令就是发布清单；
+3. `dry-run --release-dir <dir> --trust theme-trust.cjs --state <dir> --live` 在本地按客户端口径过一遍：`--live` 把线上现役清单拉回并入模拟接受状态，新清单序号不高于线上现值（或同序号字节不同）即 `replayed_catalog` 拒绝、拉取失败一律 fail closed（exit 1）；它打印的 `gh release …` 命令就是发布清单；
 4. 对象回读校验通过后再发 `themes-catalog`：`stable.json` 是同名覆盖（`--clobber`）；
 5. 最后才发主插件。顺序反了会出现「插件已到、清单 404」的窗口：面板拉清单得到 `not_found`（网络类错误，可重试），已安装主题不受影响。
+
+> 2026-12-25 事故：`stable.json` 被同名覆盖为低于客户端已接受高水位（1173）的序号 517，所有已接受客户端按回放拒收，
+> 未安装主题全部无法启用；已安装主题凭验证锁离线运行不受影响。`--live` 门即为此加：跳过它时 dry-run 会在发布清单
+> 尾部常驻提醒。
 
 ## 5. resident 体积口径（§14）
 

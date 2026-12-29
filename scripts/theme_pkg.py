@@ -5,7 +5,8 @@
 子命令（§13.1）：
   build           产出 objects/<rawSha256>.<br|gz> 与 build-map.json，回填静态目录 bytes
   catalog         由 build 产物生成清单原始字节（即发布资产 stable.json）
-  dry-run         模拟客户端：清单校验＋逐对象核对摘要与解压＋依赖闭包；打印 gh 命令但不执行
+  dry-run         模拟客户端：清单校验＋逐对象核对摘要与解压＋依赖闭包；打印 gh 命令但不执行。
+                  发布前加 --live：先拉线上现役清单并入模拟接受状态，新清单序号不高于线上现值即拒（2026-12-25 序号回退事故的门）
   resident        生成 §14 四桶 resident.json
   release-inputs  check ＋信任根严格性（release_tool.py preflight 调用）
   dev-trust       生成 test:true 开发信任文件（仅仓库外）
@@ -16,7 +17,7 @@
 自带的 ZCode.exe）。缺省先找 PATH 上的 node，其次环境变量 ZUSAGE_TEST_NODE——与 scripts/verify_js_transform.py 同一条。
 
 纪律：Python 3.8+ 标准库；压缩/解压/语法与 vm 校验经子进程调 node（zlib/vm）；
-默认全部离线，rebuild-pixi-iife 除外。
+默认全部离线，rebuild-pixi-iife 与 dry-run --live（发布门，拉线上现役清单）除外。
 """
 import hashlib
 import importlib.util
@@ -1168,6 +1169,31 @@ def state_digest_for(sequence, state_dir):
         return None
 
 
+def fetch_live_catalog(trust):
+    """发布门（§4.2）：拉线上现役清单原始字节，返回 (raw, url)。URL 取信任根第一个目录源的 catalog 模板并
+    替换 <channel>。本文件唯一联网点（仅 dry-run --live 调用）；任何失败（网络、非 https、超长、坏 JSON）
+    都抛 ThemePkgError——调用方 fail closed，不带病发布。"""
+    import urllib.request   # noqa: 唯一联网点，就地导入使其可 grep
+    template = None
+    for s in trust.get("sources") or []:
+        if isinstance(s, dict) and isinstance(s.get("catalog"), str) and s["catalog"]:
+            template = s["catalog"]
+            break
+    if not template:
+        raise ThemePkgError("channel_unconfigured", "信任根没有目录源 URL")
+    url = template.replace("<channel>", str(trust.get("channel") or "stable"))
+    if not url.startswith("https://"):
+        raise ThemePkgError("unsafe_redirect", "目录源非 https：%s" % url)
+    try:
+        with urllib.request.urlopen(url, timeout=15) as resp:
+            raw = resp.read(CATALOG_MAX_BYTES + 1)
+    except Exception as exc:   # noqa: 网络/HTTP/重定向一律归并为发布门失败
+        raise ThemePkgError("offline", "拉取失败：%s" % exc)
+    if len(raw) > CATALOG_MAX_BYTES:
+        raise ThemePkgError("too_large", "线上清单 %d B > 上限 %d B" % (len(raw), CATALOG_MAX_BYTES))
+    return raw, url
+
+
 def _parse_now(text):
     if text is None:
         return datetime.now(timezone.utc)
@@ -1229,6 +1255,20 @@ def cmd_dry_run(args):
         print("theme_pkg dry-run: [%s] %s" % (exc.code, exc), file=sys.stderr)
         return 2
     state_dir = args.get("--state")
+    if args.get("--live"):
+        if not state_dir:
+            print("theme_pkg dry-run: --live 需要 --state（把线上现役清单并入模拟接受状态）", file=sys.stderr)
+            return 2
+        try:
+            live_raw, live_url = fetch_live_catalog(trust)
+            live_cat = parse_catalog_strict(live_raw.decode("utf-8"))
+        except (ThemePkgError, UnicodeDecodeError) as exc:
+            code_live = exc.code if isinstance(exc, ThemePkgError) else "catalog_invalid"
+            print("REJECT %s: 线上现役清单读不了（发布门 fail closed，不发布）：%s" % (code_live, exc))
+            return 1
+        atomic_write_bytes(Path(state_dir) / "catalog" / ("%d.json" % live_cat["sequence"]), live_raw)
+        print("live OK：线上现役清单序号 %d（%s）已并入模拟接受状态；新清单序号必须更高，同序号必须同字节"
+              % (live_cat["sequence"], live_url))
     catalog_bytes = catalog_path.read_bytes()
     code, lines = verify_catalog(catalog_bytes, trust, now_dt, state_dir=state_dir,
                                  write_state=True, label="dry-run")
@@ -1286,6 +1326,9 @@ def cmd_dry_run(args):
     print("  %s" % catalog_path)
     print("gh release upload themes-catalog %s --clobber" % catalog_path)
     print("# 标签 themes-catalog / themes-objects 为滚动发布，不匹配插件更新器的 vX.Y.Z 模式，不会被误选。")
+    if not args.get("--live"):
+        print("# 提醒：本次未对照线上现役清单（--live）。stable.json 是同名覆盖：新序号一旦不高于客户端已接受的"
+              "最高序号，整份清单按回放拒收（2026-12-25 事故）。")
     print("dry-run OK：清单、全部对象与依赖闭包核对通过（未执行任何发布命令）。")
     return 0
 
@@ -1790,7 +1833,7 @@ _COMMAND_SPEC = {
     "build": {"--root": 1, "--out": 1, "--compression": 1, "--version": "*", "--no-backfill": 0},
     "catalog": {"--root": 1, "--build-dir": 1, "--sequence": 1, "--channel": 1, "--out": 1,
                 "--now": 1, "--include-fixtures": 0},
-    "dry-run": {"--release-dir": 1, "--trust": 1, "--now": 1, "--state": 1, "--catalog": 1},
+    "dry-run": {"--release-dir": 1, "--trust": 1, "--now": 1, "--state": 1, "--catalog": 1, "--live": 0},
     "resident": {"--root": 1, "--out": 1},
     "release-inputs": {"--root": 1},
     "dev-trust": {"--out": 1, "--catalog-url": 1, "--objects-url": 1},
