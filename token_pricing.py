@@ -43,12 +43,15 @@ OFFICIAL_PROVIDERS = frozenset((
     "alibaba", "alibaba-cn", "moonshotai", "moonshotai-cn",
     "minimax", "minimax-cn", "zai", "zhipuai", "xiaomi",
     "stepfun", "mistral", "meta", "volcengine", "cohere",
+    "tencent-tokenhub",
 ))
-# 各 provider 只收自家模型家族（剔除云中转代售：volcengine 卖 deepseek、alibaba 卖 glm 等）
+# 各 provider 只收自家模型家族（剔除云中转代售：volcengine 卖 deepseek、alibaba 卖 glm、
+# tencent TokenHub 代售 glm/kimi/deepseek 等）
 PROVIDER_FAMILIES = {
     "volcengine": ("doubao", "seed"),
     "alibaba": ("qwen", "qwq", "wan"),
     "alibaba-cn": ("qwen", "qwq", "wan"),
+    "tencent-tokenhub": ("hy",),
 }
 EXCLUDE_ID_RE = re.compile(
     r"embed|rerank|transcri|audio|video|image|imagen|tts|speech|realtime|"
@@ -114,7 +117,7 @@ PRICING = {
  "alibaba-cn/qwen-mt-turbo": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.101, "output": 0.28},
  "alibaba-cn/qwen-omni-turbo": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.058, "output": 0.23},
  "alibaba-cn/qwen-plus": {"cache_read": 0.023, "cache_write": 0.144, "input": 0.115, "output": 0.287},
- "alibaba-cn/qwen-plus-character": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.115, "output": 0.287},
+ "alibaba-cn/qwen-plus-character": {"cache_read": 0.023, "cache_write": 0.144, "input": 0.115, "output": 0.287},
  "alibaba-cn/qwen-turbo": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.044, "output": 0.087},
  "alibaba-cn/qwen-vl-max": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.23, "output": 0.574},
  "alibaba-cn/qwen-vl-ocr": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.043, "output": 0.072},
@@ -135,26 +138,39 @@ PRICING = {
  "alibaba-cn/qwen3-vl-235b-a22b": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.286705, "output": 1.14682},
  "alibaba-cn/qwen3-vl-30b-a3b": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.108, "output": 0.431},
  "alibaba-cn/qwen3-vl-plus": {"cache_read": 0.028671, "cache_write": 0.179191, "input": 0.143353, "output": 1.433525},
+ "alibaba-cn/qwen3.5-122b-a10b": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.119773, "output": 0.958184},
+ "alibaba-cn/qwen3.5-27b": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.08983, "output": 0.718638},
+ "alibaba-cn/qwen3.5-35b-a3b": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.059887, "output": 0.479092},
  "alibaba-cn/qwen3.5-397b-a17b": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.172, "output": 1.032},
  "alibaba-cn/qwen3.5-flash": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.029, "output": 0.287},
+ "alibaba-cn/qwen3.5-omni-flash": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.32931, "output": 1.99083},
+ "alibaba-cn/qwen3.5-omni-plus": {"cache_read": 0.0, "cache_write": 0.0, "input": 1.047805, "output": 5.987459},
  "alibaba-cn/qwen3.5-plus": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.115, "output": 0.688},
+ "alibaba-cn/qwen3.6-27b": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.449149, "output": 2.694894},
+ "alibaba-cn/qwen3.6-35b-a3b": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.269489, "output": 1.616936},
  "alibaba-cn/qwen3.6-flash": {"cache_read": 0.0165, "cache_write": 0.20625, "input": 0.165, "output": 0.99},
  "alibaba-cn/qwen3.6-max-preview": {"cache_read": 0.132, "cache_write": 0.0, "input": 1.32, "output": 7.9},
  "alibaba-cn/qwen3.6-plus": {"cache_read": 0.0276, "cache_write": 0.345, "input": 0.276, "output": 1.651},
  "alibaba-cn/qwen3.7-flash": {"cache_read": 0.005924, "cache_write": 0.03703, "input": 0.02962, "output": 0.1185},
  "alibaba-cn/qwen3.7-max": {"cache_read": 0.33, "cache_write": 2.0625, "input": 1.65, "output": 4.951},
- "alibaba-cn/qwen3.7-plus": {"cache_read": 0.0552, "cache_write": 0.345, "input": 0.276, "output": 1.101},
+ "alibaba-cn/qwen3.7-plus": {"cache_read": 0.04416, "cache_write": 0.276, "input": 0.2208, "output": 0.8808},
  "alibaba-cn/qwen3.8-flash": {"cache_read": 0.014844, "cache_write": 0.185547, "input": 0.11875, "output": 0.40073},
  "alibaba-cn/qwen3.8-max": {"cache_read": 0.22218, "cache_write": 2.22179, "input": 1.77744, "output": 5.33231},
  "alibaba-cn/qwen3.8-omni-flash": {"cache_read": 0.014, "cache_write": 0.0, "input": 0.113, "output": 0.382},
+ "alibaba-cn/qwen4-35b-a3b": {"cache_read": 0.002997, "cache_write": 0.074923, "input": 0.059939, "output": 0.359633},
+ "alibaba-cn/qwen4-max": {"cache_read": 0.074858, "cache_write": 1.871454, "input": 1.497163, "output": 4.491489},
  "alibaba-cn/qwq-plus": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.23, "output": 0.574},
  "alibaba/qwen-flash": {"cache_read": 0.01, "cache_write": 0.0625, "input": 0.05, "output": 0.4},
- "alibaba/qwen-max": {"cache_read": 0.0, "cache_write": 0.0, "input": 1.6, "output": 6.4},
+ "alibaba/qwen-flash-character": {"cache_read": 0.01, "cache_write": 0.0, "input": 0.05, "output": 0.4},
+ "alibaba/qwen-max": {"cache_read": 0.32, "cache_write": 0.0, "input": 1.6, "output": 6.4},
+ "alibaba/qwen-mt-flash": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.16, "output": 0.49},
+ "alibaba/qwen-mt-lite": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.12, "output": 0.36},
  "alibaba/qwen-mt-plus": {"cache_read": 0.0, "cache_write": 0.0, "input": 2.46, "output": 7.37},
  "alibaba/qwen-mt-turbo": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.16, "output": 0.49},
  "alibaba/qwen-omni-turbo": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.07, "output": 0.27},
  "alibaba/qwen-plus": {"cache_read": 0.08, "cache_write": 0.5, "input": 0.4, "output": 1.2},
- "alibaba/qwen-plus-character-ja": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.5, "output": 1.4},
+ "alibaba/qwen-plus-character": {"cache_read": 0.1, "cache_write": 0.0, "input": 0.5, "output": 1.4},
+ "alibaba/qwen-plus-character-ja": {"cache_read": 0.1, "cache_write": 0.0, "input": 0.5, "output": 1.4},
  "alibaba/qwen-turbo": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.05, "output": 0.2},
  "alibaba/qwen-vl-max": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.8, "output": 3.2},
  "alibaba/qwen-vl-ocr": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.07, "output": 0.16},
@@ -180,7 +196,9 @@ PRICING = {
  "alibaba/qwen3.5-35b-a3b": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.25, "output": 2.0},
  "alibaba/qwen3.5-397b-a17b": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.6, "output": 3.6},
  "alibaba/qwen3.5-flash": {"cache_read": 0.01, "cache_write": 0.125, "input": 0.1, "output": 0.4},
- "alibaba/qwen3.5-plus": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.4, "output": 2.4},
+ "alibaba/qwen3.5-omni-flash": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.4, "output": 2.2},
+ "alibaba/qwen3.5-omni-plus": {"cache_read": 0.0, "cache_write": 0.0, "input": 1.4, "output": 8.3},
+ "alibaba/qwen3.5-plus": {"cache_read": 0.0, "cache_write": 0.5, "input": 0.4, "output": 2.4},
  "alibaba/qwen3.6-27b": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.6, "output": 3.6},
  "alibaba/qwen3.6-35b-a3b": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.375, "output": 2.25},
  "alibaba/qwen3.6-flash": {"cache_read": 0.025, "cache_write": 0.3125, "input": 0.25, "output": 1.5},
@@ -188,13 +206,16 @@ PRICING = {
  "alibaba/qwen3.6-plus": {"cache_read": 0.05, "cache_write": 0.625, "input": 0.5, "output": 3.0},
  "alibaba/qwen3.7-flash": {"cache_read": 0.006, "cache_write": 0.0375, "input": 0.03, "output": 0.13},
  "alibaba/qwen3.7-max": {"cache_read": 0.5, "cache_write": 3.125, "input": 2.5, "output": 7.5},
- "alibaba/qwen3.7-plus": {"cache_read": 0.08, "cache_write": 0.5, "input": 0.4, "output": 1.6},
- "alibaba/qwen3.8-flash": {"cache_read": 0.016, "cache_write": 0.2, "input": 0.15, "output": 0.47},
+ "alibaba/qwen3.7-plus": {"cache_read": 0.056, "cache_write": 0.344, "input": 0.276, "output": 1.101},
+ "alibaba/qwen3.8-flash": {"cache_read": 0.014, "cache_write": 0.177, "input": 0.113, "output": 0.382},
  "alibaba/qwen3.8-max": {"cache_read": 0.25, "cache_write": 2.5, "input": 2.0, "output": 6.0},
  "alibaba/qwen3.8-omni-flash": {"cache_read": 0.016, "cache_write": 0.0, "input": 0.15, "output": 0.47},
+ "alibaba/qwen4-35b-a3b": {"cache_read": 0.003, "cache_write": 0.075, "input": 0.06, "output": 0.36},
+ "alibaba/qwen4-max": {"cache_read": 0.071, "cache_write": 1.767, "input": 1.413, "output": 4.24},
  "alibaba/qwq-plus": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.8, "output": 2.4},
  "anthropic/claude-fable-5": {"cache_read": 1.0, "cache_write": 12.5, "input": 10.0, "output": 50.0},
  "anthropic/claude-fable-5-1": {"cache_read": 0.25, "cache_write": 12.5, "input": 10.0, "output": 50.0},
+ "anthropic/claude-fable-5-2": {"cache_read": 0.2, "cache_write": 10.0, "input": 8.0, "output": 40.0},
  "anthropic/claude-haiku-4-5": {"cache_read": 0.1, "cache_write": 1.25, "input": 1.0, "output": 5.0},
  "anthropic/claude-haiku-4-5-20251001": {"cache_read": 0.1, "cache_write": 1.25, "input": 1.0, "output": 5.0},
  "anthropic/claude-haiku-5-5": {"cache_read": 0.01, "cache_write": 0.125, "input": 0.1, "output": 0.5},
@@ -205,11 +226,13 @@ PRICING = {
  "anthropic/claude-opus-4-8": {"cache_read": 0.5, "cache_write": 6.25, "input": 5.0, "output": 25.0},
  "anthropic/claude-opus-5": {"cache_read": 0.5, "cache_write": 6.25, "input": 5.0, "output": 25.0},
  "anthropic/claude-opus-5-5": {"cache_read": 0.2, "cache_write": 5.0, "input": 4.0, "output": 20.0},
+ "anthropic/claude-opus-5-6": {"cache_read": 0.2, "cache_write": 5.0, "input": 4.0, "output": 20.0},
  "anthropic/claude-sonnet-4-5": {"cache_read": 0.3, "cache_write": 3.75, "input": 3.0, "output": 15.0},
  "anthropic/claude-sonnet-4-5-20250929": {"cache_read": 0.3, "cache_write": 3.75, "input": 3.0, "output": 15.0},
  "anthropic/claude-sonnet-4-6": {"cache_read": 0.3, "cache_write": 3.75, "input": 3.0, "output": 15.0},
  "anthropic/claude-sonnet-5": {"cache_read": 0.2, "cache_write": 2.5, "input": 2.0, "output": 10.0},
  "anthropic/claude-sonnet-5-5": {"cache_read": 0.1, "cache_write": 2.5, "input": 2.0, "output": 10.0},
+ "anthropic/claude-sonnet-5-6": {"cache_read": 0.1, "cache_write": 2.5, "input": 2.0, "output": 10.0},
  "cohere/c4ai-aya-expanse-32b": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.5, "output": 1.5},
  "cohere/command-a-03-2025": {"cache_read": 0.0, "cache_write": 0.0, "input": 2.5, "output": 10.0},
  "cohere/command-a-plus-05-2026": {"cache_read": 0.0, "cache_write": 0.0, "input": 2.5, "output": 10.0},
@@ -221,7 +244,9 @@ PRICING = {
  "cohere/command-r7b-12-2024": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.0375, "output": 0.15},
  "cohere/command-r7b-arabic-02-2025": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.0375, "output": 0.15},
  "cohere/north-mini-code-1-0": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.0, "output": 0.0},
+ "cohere/north-mini-code-1.0": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.0, "output": 0.0},
  "cohere/north-small-translate-09-2026": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.0, "output": 0.0},
+ "cohere/north-small-translate-1.0": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.0, "output": 0.0},
  "deepseek/deepseek-flash": {"cache_read": 0.003, "cache_write": 0.0, "input": 0.15, "output": 0.6},
  "deepseek/deepseek-v4-flash": {"cache_read": 0.003, "cache_write": 0.0, "input": 0.15, "output": 0.6},
  "deepseek/deepseek-v4-flash-vision-exp": {"cache_read": 0.003, "cache_write": 0.0, "input": 0.15, "output": 0.6},
@@ -231,31 +256,40 @@ PRICING = {
  "google/gemini-2.5-computer-use-preview-10-2025": {"cache_read": 0.0, "cache_write": 0.0, "input": 1.25, "output": 10.0},
  "google/gemini-2.5-flash": {"cache_read": 0.03, "cache_write": 0.0, "input": 0.3, "output": 2.5},
  "google/gemini-2.5-flash-lite": {"cache_read": 0.01, "cache_write": 0.0, "input": 0.1, "output": 0.4},
- "google/gemini-2.5-pro": {"cache_read": 0.125, "cache_write": 0.0, "input": 1.25, "output": 10.0},
+ "google/gemini-2.5-pro": {"cache_read": 0.15, "cache_write": 0.0, "input": 1.5, "output": 7.5},
  "google/gemini-3-flash-preview": {"cache_read": 0.05, "cache_write": 0.0, "input": 0.5, "output": 3.0},
  "google/gemini-3.1-flash-lite": {"cache_read": 0.025, "cache_write": 0.0, "input": 0.25, "output": 1.5},
  "google/gemini-3.1-flash-lite-preview": {"cache_read": 0.025, "cache_write": 0.0, "input": 0.25, "output": 1.5},
  "google/gemini-3.1-flash-live-preview": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.75, "output": 4.5},
  "google/gemini-3.1-pro-preview": {"cache_read": 0.2, "cache_write": 0.0, "input": 2.0, "output": 12.0},
  "google/gemini-3.1-pro-preview-customtools": {"cache_read": 0.2, "cache_write": 0.0, "input": 2.0, "output": 12.0},
- "google/gemini-3.5-flash": {"cache_read": 0.15, "cache_write": 0.0, "input": 1.5, "output": 9.0},
+ "google/gemini-3.5-flash": {"cache_read": 0.15, "cache_write": 0.0, "input": 1.5, "output": 7.5},
  "google/gemini-3.5-flash-lite": {"cache_read": 0.03, "cache_write": 0.0, "input": 0.3, "output": 2.5},
- "google/gemini-3.6-flash": {"cache_read": 0.075, "cache_write": 0.0, "input": 0.75, "output": 3.75},
- "google/gemini-3.7-flash": {"cache_read": 0.075, "cache_write": 0.0, "input": 0.75, "output": 3.75},
- "google/gemini-3.8-flash": {"cache_read": 0.075, "cache_write": 0.0, "input": 0.75, "output": 3.75},
- "google/gemini-4-argon": {"cache_read": 0.1, "cache_write": 0.0, "input": 2.0, "output": 10.0},
- "google/gemini-flash-latest": {"cache_read": 0.075, "cache_write": 0.0, "input": 0.75, "output": 3.75},
+ "google/gemini-3.6-flash": {"cache_read": 0.15, "cache_write": 0.0, "input": 1.5, "output": 7.5},
+ "google/gemini-3.7-flash": {"cache_read": 0.15, "cache_write": 0.0, "input": 1.5, "output": 7.5},
+ "google/gemini-3.8-flash": {"cache_read": 0.15, "cache_write": 0.0, "input": 1.5, "output": 7.5},
+ "google/gemini-4-argon": {"cache_read": 0.2, "cache_write": 0.0, "input": 4.0, "output": 20.0},
+ "google/gemini-4-carbon": {"cache_read": 0.2, "cache_write": 0.0, "input": 4.0, "output": 20.0},
+ "google/gemini-4-hydrogen": {"cache_read": 0.075, "cache_write": 0.0, "input": 1.5, "output": 7.5},
+ "google/gemini-4-neon": {"cache_read": 0.15, "cache_write": 0.0, "input": 3.0, "output": 15.0},
+ "google/gemini-flash-latest": {"cache_read": 0.15, "cache_write": 0.0, "input": 1.5, "output": 7.5},
  "google/gemini-flash-lite-latest": {"cache_read": 0.03, "cache_write": 0.0, "input": 0.3, "output": 2.5},
+ "google/gemini-helium": {"cache_read": 0.075, "cache_write": 0.0, "input": 1.5, "output": 7.5},
  "google/gemini-omni-flash-preview": {"cache_read": 0.0, "cache_write": 0.0, "input": 1.5, "output": 17.5},
  "google/gemini-pro-latest": {"cache_read": 0.2, "cache_write": 0.0, "input": 2.0, "output": 12.0},
+ "google/gemma-4-26b-a4b-it": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.0, "output": 0.0},
+ "google/gemma-4-31b-it": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.0, "output": 0.0},
  "google/lyria-3-clip-preview": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.0, "output": 0.0},
  "google/lyria-3-pro-preview": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.0, "output": 0.0},
+ "meta/muse-ember-1.0": {"cache_read": 0.004, "cache_write": 0.0, "input": 0.1, "output": 0.5},
+ "meta/muse-ember-1.1": {"cache_read": 0.002, "cache_write": 0.0, "input": 0.07, "output": 0.35},
  "meta/muse-spark-1.1": {"cache_read": 0.15, "cache_write": 0.0, "input": 1.25, "output": 4.25},
  "meta/muse-spark-1.2": {"cache_read": 0.15, "cache_write": 0.0, "input": 1.25, "output": 4.25},
  "meta/muse-spark-1.2-contributor": {"cache_read": 0.002, "cache_write": 0.0, "input": 0.1, "output": 0.2},
  "meta/muse-spark-1.3": {"cache_read": 0.15, "cache_write": 0.0, "input": 1.25, "output": 4.25},
  "meta/muse-spark-1.3-contributor": {"cache_read": 0.002, "cache_write": 0.0, "input": 0.1, "output": 0.2},
  "meta/muse-wonder-1.0": {"cache_read": 0.2, "cache_write": 0.0, "input": 4.0, "output": 20.0},
+ "minimax-cn/deepseek-flash": {"cache_read": 0.003, "cache_write": 0.0, "input": 0.1498, "output": 0.5993},
  "minimax-cn/minimax-m2": {"cache_read": 0.0314, "cache_write": 0.3922, "input": 0.3137, "output": 1.2549},
  "minimax-cn/minimax-m2.1": {"cache_read": 0.0314, "cache_write": 0.3922, "input": 0.3137, "output": 1.2549},
  "minimax-cn/minimax-m2.5": {"cache_read": 0.0314, "cache_write": 0.3922, "input": 0.3137, "output": 1.2549},
@@ -264,6 +298,9 @@ PRICING = {
  "minimax-cn/minimax-m2.7-highspeed": {"cache_read": 0.0627, "cache_write": 0.3922, "input": 0.6275, "output": 2.5098},
  "minimax-cn/minimax-m3": {"cache_read": 0.0627, "cache_write": 0.0, "input": 0.3137, "output": 1.2549},
  "minimax-cn/minimax-m3.1-flash": {"cache_read": 0.0149, "cache_write": 0.0, "input": 0.1494, "output": 0.5976},
+ "minimax-cn/minimax-m4": {"cache_read": 0.0449, "cache_write": 0.0, "input": 0.7491, "output": 2.9963},
+ "minimax-cn/minimax-m4-highspeed": {"cache_read": 0.0899, "cache_write": 0.0, "input": 1.4981, "output": 5.9925},
+ "minimax/deepseek-flash": {"cache_read": 0.003, "cache_write": 0.0, "input": 0.15, "output": 0.6},
  "minimax/minimax-m2": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.3, "output": 1.2},
  "minimax/minimax-m2.1": {"cache_read": 0.03, "cache_write": 0.375, "input": 0.3, "output": 1.2},
  "minimax/minimax-m2.5": {"cache_read": 0.03, "cache_write": 0.375, "input": 0.3, "output": 1.2},
@@ -272,6 +309,8 @@ PRICING = {
  "minimax/minimax-m2.7-highspeed": {"cache_read": 0.06, "cache_write": 0.375, "input": 0.6, "output": 2.4},
  "minimax/minimax-m3": {"cache_read": 0.06, "cache_write": 0.0, "input": 0.3, "output": 1.2},
  "minimax/minimax-m3.1-flash": {"cache_read": 0.015, "cache_write": 0.0, "input": 0.15, "output": 0.6},
+ "minimax/minimax-m4": {"cache_read": 0.05, "cache_write": 0.0, "input": 0.8, "output": 3.1},
+ "minimax/minimax-m4-highspeed": {"cache_read": 0.1, "cache_write": 0.0, "input": 1.6, "output": 6.2},
  "mistral/codestral-2508": {"cache_read": 0.03, "cache_write": 0.0, "input": 0.3, "output": 0.9},
  "mistral/codestral-latest": {"cache_read": 0.03, "cache_write": 0.0, "input": 0.3, "output": 0.9},
  "mistral/deepseek-v4-1-flash-1017": {"cache_read": 0.007, "cache_write": 0.0, "input": 0.3, "output": 1.2},
@@ -281,16 +320,19 @@ PRICING = {
  "mistral/glm-5-2": {"cache_read": 0.14, "cache_write": 0.0, "input": 1.4, "output": 4.4},
  "mistral/labs-devstral-small-2512": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.0, "output": 0.0},
  "mistral/labs-leanstral-1-5-1": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.0, "output": 0.0},
- "mistral/magistral-medium-latest": {"cache_read": 0.0, "cache_write": 0.0, "input": 2.0, "output": 5.0},
+ "mistral/magistral-medium-latest": {"cache_read": 0.15, "cache_write": 0.0, "input": 1.5, "output": 7.5},
  "mistral/ministral-14b-2512": {"cache_read": 0.02, "cache_write": 0.0, "input": 0.2, "output": 0.2},
+ "mistral/ministral-14b-latest": {"cache_read": 0.02, "cache_write": 0.0, "input": 0.2, "output": 0.2},
  "mistral/ministral-3b-2512": {"cache_read": 0.01, "cache_write": 0.0, "input": 0.1, "output": 0.1},
  "mistral/ministral-3b-latest": {"cache_read": 0.01, "cache_write": 0.0, "input": 0.1, "output": 0.1},
  "mistral/ministral-8b-2512": {"cache_read": 0.015, "cache_write": 0.0, "input": 0.15, "output": 0.15},
  "mistral/ministral-8b-latest": {"cache_read": 0.015, "cache_write": 0.0, "input": 0.15, "output": 0.15},
+ "mistral/mistral-5-flash": {"cache_read": 0.025, "cache_write": 0.0, "input": 0.21, "output": 0.6},
+ "mistral/mistral-5-nano": {"cache_read": 0.0125, "cache_write": 0.0, "input": 0.105, "output": 0.3},
  "mistral/mistral-large-2512": {"cache_read": 0.05, "cache_write": 0.0, "input": 0.5, "output": 1.5},
  "mistral/mistral-large-4": {"cache_read": 0.07, "cache_write": 0.0, "input": 0.7, "output": 2.1},
  "mistral/mistral-large-4-0-8": {"cache_read": 0.07, "cache_write": 0.0, "input": 0.7, "output": 2.1},
- "mistral/mistral-large-latest": {"cache_read": 0.05, "cache_write": 0.0, "input": 0.5, "output": 1.5},
+ "mistral/mistral-large-latest": {"cache_read": 0.07, "cache_write": 0.0, "input": 0.7, "output": 2.1},
  "mistral/mistral-medium-2505": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.4, "output": 2.0},
  "mistral/mistral-medium-2508": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.4, "output": 2.0},
  "mistral/mistral-medium-2604": {"cache_read": 0.15, "cache_write": 0.0, "input": 1.5, "output": 7.5},
@@ -300,23 +342,27 @@ PRICING = {
  "mistral/mistral-small-latest": {"cache_read": 0.015, "cache_write": 0.0, "input": 0.15, "output": 0.6},
  "mistral/open-mistral-nemo": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.15, "output": 0.15},
  "mistral/pixtral-12b": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.15, "output": 0.15},
- "mistral/voxtral-small-2507": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.1, "output": 0.4},
- "mistral/voxtral-small-latest": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.1, "output": 0.4},
+ "mistral/voxtral-small-2507": {"cache_read": 0.01, "cache_write": 0.0, "input": 0.1, "output": 0.3},
+ "mistral/voxtral-small-latest": {"cache_read": 0.01, "cache_write": 0.0, "input": 0.1, "output": 0.3},
  "mistral/zai-glm-5-2": {"cache_read": 0.14, "cache_write": 0.0, "input": 1.4, "output": 4.4},
  "mistral/zai-glm-5-3": {"cache_read": 0.14, "cache_write": 0.0, "input": 1.4, "output": 4.4},
  "mistral/zai-glm-5-3-flash": {"cache_read": 0.03, "cache_write": 0.0, "input": 0.15, "output": 0.5},
+ "mistral/zai-glm-5-4": {"cache_read": 0.18, "cache_write": 0.0, "input": 1.4, "output": 4.4},
  "moonshotai-cn/kimi-k2.6": {"cache_read": 0.1643, "cache_write": 0.0, "input": 0.9711, "output": 4.0337},
  "moonshotai-cn/kimi-k2.7-code": {"cache_read": 0.1942, "cache_write": 0.0, "input": 0.9711, "output": 4.0337},
  "moonshotai-cn/kimi-k2.7-code-highspeed": {"cache_read": 0.3884, "cache_write": 0.0, "input": 1.9421, "output": 8.0673},
  "moonshotai-cn/kimi-k3": {"cache_read": 0.2988, "cache_write": 2.9879, "input": 2.9879, "output": 14.9395},
  "moonshotai-cn/kimi-k3.1-pro": {"cache_read": 0.1944, "cache_write": 1.9437, "input": 1.9437, "output": 10.1671},
  "moonshotai-cn/kimi-k3.1-pro-highspeed": {"cache_read": 0.1944, "cache_write": 3.8874, "input": 3.8874, "output": 20.3342},
+ "moonshotai-cn/kimi-k3.2-flash": {"cache_read": 0.006, "cache_write": 0.2991, "input": 0.2991, "output": 1.1966},
+ "moonshotai/kimi-for-coding": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.0, "output": 0.0},
  "moonshotai/kimi-k2.6": {"cache_read": 0.16, "cache_write": 0.0, "input": 0.95, "output": 4.0},
  "moonshotai/kimi-k2.7-code": {"cache_read": 0.19, "cache_write": 0.0, "input": 0.95, "output": 4.0},
  "moonshotai/kimi-k2.7-code-highspeed": {"cache_read": 0.38, "cache_write": 0.0, "input": 1.9, "output": 8.0},
  "moonshotai/kimi-k3": {"cache_read": 0.3, "cache_write": 3.0, "input": 3.0, "output": 15.0},
  "moonshotai/kimi-k3.1-pro": {"cache_read": 0.2, "cache_write": 2.0, "input": 2.0, "output": 10.0},
  "moonshotai/kimi-k3.1-pro-highspeed": {"cache_read": 0.2, "cache_write": 4.0, "input": 4.0, "output": 20.0},
+ "moonshotai/kimi-k3.2-flash": {"cache_read": 0.006, "cache_write": 0.3, "input": 0.3, "output": 1.2},
  "openai/gpt-3.5-turbo": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.5, "output": 1.5},
  "openai/gpt-4": {"cache_read": 0.0, "cache_write": 0.0, "input": 30.0, "output": 60.0},
  "openai/gpt-4-turbo": {"cache_read": 0.0, "cache_write": 0.0, "input": 10.0, "output": 30.0},
@@ -343,16 +389,26 @@ PRICING = {
  "openai/gpt-5.4-pro": {"cache_read": 0.0, "cache_write": 0.0, "input": 30.0, "output": 180.0},
  "openai/gpt-5.5": {"cache_read": 0.5, "cache_write": 0.0, "input": 5.0, "output": 30.0},
  "openai/gpt-5.5-pro": {"cache_read": 0.0, "cache_write": 0.0, "input": 30.0, "output": 180.0},
- "openai/gpt-5.6": {"cache_read": 0.4, "cache_write": 5.0, "input": 4.0, "output": 20.0},
+ "openai/gpt-5.6": {"cache_read": 0.5, "cache_write": 6.25, "input": 5.0, "output": 30.0},
  "openai/gpt-5.6-luna": {"cache_read": 0.02, "cache_write": 0.25, "input": 0.2, "output": 1.2},
- "openai/gpt-5.6-sol": {"cache_read": 0.4, "cache_write": 5.0, "input": 4.0, "output": 20.0},
+ "openai/gpt-5.6-sol": {"cache_read": 0.5, "cache_write": 6.25, "input": 5.0, "output": 30.0},
  "openai/gpt-5.6-terra": {"cache_read": 0.2, "cache_write": 2.5, "input": 2.0, "output": 12.0},
  "openai/gpt-6-astra": {"cache_read": 1.0, "cache_write": 12.5, "input": 10.0, "output": 50.0},
+ "openai/gpt-6-astra-healthcare": {"cache_read": 1.0, "cache_write": 0.0, "input": 10.0, "output": 50.0},
  "openai/gpt-6-luna": {"cache_read": 0.01, "cache_write": 0.125, "input": 0.1, "output": 0.5},
+ "openai/gpt-6-luna-healthcare": {"cache_read": 0.01, "cache_write": 0.125, "input": 0.1, "output": 0.5},
  "openai/gpt-6-sol": {"cache_read": 0.2, "cache_write": 2.5, "input": 2.0, "output": 10.0},
  "openai/gpt-6.1-sol": {"cache_read": 0.1, "cache_write": 2.5, "input": 2.0, "output": 10.0},
+ "openai/gpt-6.1-sol-healthcare": {"cache_read": 0.1, "cache_write": 0.0, "input": 2.0, "output": 10.0},
  "openai/gpt-6.1-terra": {"cache_read": 0.05, "cache_write": 1.25, "input": 1.0, "output": 5.0},
- "openai/gpt-daybreak-blue-latest": {"cache_read": 0.4, "cache_write": 5.0, "input": 4.0, "output": 20.0},
+ "openai/gpt-6.1-terra-healthcare": {"cache_read": 0.05, "cache_write": 1.25, "input": 1.0, "output": 5.0},
+ "openai/gpt-6.2-astra": {"cache_read": 0.4, "cache_write": 10.0, "input": 8.0, "output": 40.0},
+ "openai/gpt-6.2-astra-healthcare": {"cache_read": 0.4, "cache_write": 10.0, "input": 8.0, "output": 40.0},
+ "openai/gpt-6.2-sol": {"cache_read": 0.1, "cache_write": 2.5, "input": 2.0, "output": 10.0},
+ "openai/gpt-6.2-sol-healthcare": {"cache_read": 0.1, "cache_write": 2.5, "input": 2.0, "output": 10.0},
+ "openai/gpt-6.3-astra": {"cache_read": 0.4, "cache_write": 10.0, "input": 8.0, "output": 40.0},
+ "openai/gpt-6.3-astra-healthcare": {"cache_read": 0.4, "cache_write": 10.0, "input": 8.0, "output": 40.0},
+ "openai/gpt-daybreak-blue-latest": {"cache_read": 0.5, "cache_write": 6.25, "input": 5.0, "output": 30.0},
  "openai/gpt-daybreak-red-latest": {"cache_read": 1.25, "cache_write": 15.625, "input": 12.5, "output": 75.0},
  "openai/o1": {"cache_read": 7.5, "cache_write": 0.0, "input": 15.0, "output": 60.0},
  "openai/o1-pro": {"cache_read": 0.0, "cache_write": 0.0, "input": 150.0, "output": 600.0},
@@ -363,10 +419,23 @@ PRICING = {
  "r4/deepseek-v4.1-flash": {"cache_read": 0.003, "cache_write": 0.0, "input": 0.15, "output": 0.6},
  "r4/deepseek-v4.1-flash-fast": {"cache_read": 0.06, "cache_write": 0.0, "input": 1.2, "output": 6.0},
  "r4/deepseek-v4.1-flash-ultrafast": {"cache_read": 0.072, "cache_write": 0.0, "input": 3.6, "output": 14.4},
+ "stepfun/deepseek-v4.1-flash": {"cache_read": 0.00298, "cache_write": 0.0, "input": 0.14898, "output": 0.59591},
+ "stepfun/step-1o-turbo-vision": {"cache_read": 0.074858, "cache_write": 0.0, "input": 0.37429, "output": 1.1977},
  "stepfun/step-3.5-flash": {"cache_read": 0.02092, "cache_write": 0.0, "input": 0.10461, "output": 0.31384},
  "stepfun/step-3.5-flash-2603": {"cache_read": 0.02092, "cache_write": 0.0, "input": 0.10461, "output": 0.31384},
  "stepfun/step-3.7-flash": {"cache_read": 0.04035, "cache_write": 0.0, "input": 0.20175, "output": 1.21052},
+ "stepfun/step-5": {"cache_read": 0.10504, "cache_write": 0.0, "input": 1.05043, "output": 3.00124},
  "stepfun/step-5-preview": {"cache_read": 0.10461, "cache_write": 0.0, "input": 1.04613, "output": 2.98895},
+ "tencent-tokenhub/hy-mt3-lite": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.044, "output": 0.177},
+ "tencent-tokenhub/hy-mt3-plus": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.074, "output": 0.295},
+ "tencent-tokenhub/hy-mt3-pro": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.074, "output": 0.295},
+ "tencent-tokenhub/hy3": {"cache_read": 0.033, "cache_write": 0.0, "input": 0.132, "output": 0.528},
+ "tencent-tokenhub/hy4": {"cache_read": 0.042, "cache_write": 0.0, "input": 0.834, "output": 2.501},
+ "tencent-tokenhub/hy4-flash": {"cache_read": 0.003, "cache_write": 0.0, "input": 0.07, "output": 0.281},
+ "tencent/hy-mt2-lite": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.044, "output": 0.177},
+ "tencent/hy-mt2-plus": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.074, "output": 0.295},
+ "tencent/hy-mt2-pro": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.074, "output": 0.295},
+ "tencent/hy4.1-flash": {"cache_read": 0.003, "cache_write": 0.0, "input": 0.07, "output": 0.281},
  "volcengine/doubao-seed-1-6-251015": {"cache_read": 0.02375, "cache_write": 0.0, "input": 0.11875, "output": 1.18747},
  "volcengine/doubao-seed-1-6-flash-250828": {"cache_read": 0.00445, "cache_write": 0.0, "input": 0.02227, "output": 0.22265},
  "volcengine/doubao-seed-1-6-vision-250815": {"cache_read": 0.02375, "cache_write": 0.0, "input": 0.11875, "output": 1.18747},
@@ -375,13 +444,23 @@ PRICING = {
  "volcengine/doubao-seed-2-0-lite-260428": {"cache_read": 0.01781, "cache_write": 0.0, "input": 0.08906, "output": 0.53436},
  "volcengine/doubao-seed-2-0-mini-260428": {"cache_read": 0.00594, "cache_write": 0.0, "input": 0.02969, "output": 0.29687},
  "volcengine/doubao-seed-2-0-pro-260215": {"cache_read": 0.095, "cache_write": 0.0, "input": 0.47499, "output": 2.37494},
+ "volcengine/doubao-seed-2-1-lite-260915": {"cache_read": 0.02395, "cache_write": 0.0, "input": 0.11977, "output": 0.40423},
  "volcengine/doubao-seed-2-1-pro-260628": {"cache_read": 0.17812, "cache_write": 0.0, "input": 0.8906, "output": 4.45301},
+ "volcengine/doubao-seed-2-1-pro-260915": {"cache_read": 0.17966, "cache_write": 0.0, "input": 0.8983, "output": 4.49149},
  "volcengine/doubao-seed-2-1-turbo-260628": {"cache_read": 0.08906, "cache_write": 0.0, "input": 0.4453, "output": 2.22651},
+ "volcengine/doubao-seed-2-2-turbo-261215": {"cache_read": 0.02238, "cache_write": 0.0, "input": 0.44765, "output": 2.23823},
+ "volcengine/doubao-seed-character-251128": {"cache_read": 0.02383, "cache_write": 0.0, "input": 0.11917, "output": 0.29793},
  "volcengine/doubao-seed-character-260628": {"cache_read": 0.02375, "cache_write": 0.0, "input": 0.11875, "output": 0.29687},
- "volcengine/doubao-seed-evolving": {"cache_read": 0.17812, "cache_write": 0.0, "input": 0.8906, "output": 4.45301},
+ "volcengine/doubao-seed-evolving": {"cache_read": 0.02238, "cache_write": 0.0, "input": 0.44765, "output": 2.23823},
+ "volcengine/doubao-seed-translation-250915": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.17989, "output": 0.53966},
+ "xai/grok-4-fast-non-reasoning": {"cache_read": 0.05, "cache_write": 0.0, "input": 0.2, "output": 0.5},
+ "xai/grok-4-fast-reasoning": {"cache_read": 0.05, "cache_write": 0.0, "input": 0.2, "output": 0.5},
  "xai/grok-4.20-0309-non-reasoning": {"cache_read": 0.2, "cache_write": 0.0, "input": 1.25, "output": 2.5},
  "xai/grok-4.20-0309-reasoning": {"cache_read": 0.2, "cache_write": 0.0, "input": 1.25, "output": 2.5},
+ "xai/grok-4.20-multi-agent": {"cache_read": 0.2, "cache_write": 0.0, "input": 1.25, "output": 2.5},
  "xai/grok-4.20-multi-agent-0309": {"cache_read": 0.2, "cache_write": 0.0, "input": 1.25, "output": 2.5},
+ "xai/grok-4.20-non-reasoning": {"cache_read": 0.2, "cache_write": 0.0, "input": 1.25, "output": 2.5},
+ "xai/grok-4.20-reasoning": {"cache_read": 0.2, "cache_write": 0.0, "input": 1.25, "output": 2.5},
  "xai/grok-4.3": {"cache_read": 0.2, "cache_write": 0.0, "input": 1.25, "output": 2.5},
  "xai/grok-4.5": {"cache_read": 0.3, "cache_write": 0.0, "input": 2.0, "output": 6.0},
  "xai/grok-4.6": {"cache_read": 0.5, "cache_write": 0.0, "input": 2.0, "output": 6.0},
@@ -393,6 +472,7 @@ PRICING = {
  "xiaomi/mimo-v2.6-flash": {"cache_read": 0.0028, "cache_write": 0.0, "input": 0.14, "output": 0.28},
  "xiaomi/mimo-v2.6-pro": {"cache_read": 0.0036, "cache_write": 0.0, "input": 0.435, "output": 0.87},
  "xiaomi/mimo-v2.6-pro-ultraspeed": {"cache_read": 0.036, "cache_write": 0.0, "input": 4.35, "output": 8.7},
+ "zai/glm-4-32b-0414-128k": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.1, "output": 0.1},
  "zai/glm-4.5": {"cache_read": 0.11, "cache_write": 0.0, "input": 0.6, "output": 2.2},
  "zai/glm-4.5-air": {"cache_read": 0.03, "cache_write": 0.0, "input": 0.2, "output": 1.1},
  "zai/glm-4.5-flash": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.0, "output": 0.0},
@@ -411,7 +491,9 @@ PRICING = {
  "zai/glm-5.3": {"cache_read": 0.26, "cache_write": 0.0, "input": 1.4, "output": 4.4},
  "zai/glm-5.3-flash": {"cache_read": 0.03, "cache_write": 0.0, "input": 0.15, "output": 0.5},
  "zai/glm-5.3-flashx": {"cache_read": 0.075, "cache_write": 0.0, "input": 0.37, "output": 1.25},
+ "zai/glm-5.3-flashx-legal": {"cache_read": 0.075, "cache_write": 0.0, "input": 0.37, "output": 1.25},
  "zai/glm-5.3-highspeed": {"cache_read": 0.26, "cache_write": 0.0, "input": 1.4, "output": 4.4},
+ "zai/glm-5.4": {"cache_read": 0.26, "cache_write": 0.0, "input": 1.4, "output": 4.4},
  "zai/glm-5v-turbo": {"cache_read": 0.24, "cache_write": 0.0, "input": 1.2, "output": 4.0},
  "zhipuai/glm-4.5": {"cache_read": 0.11, "cache_write": 0.0, "input": 0.6, "output": 2.2},
  "zhipuai/glm-4.5-air": {"cache_read": 0.0239, "cache_write": 0.0, "input": 0.11952, "output": 0.89637},
@@ -430,17 +512,28 @@ PRICING = {
  "zhipuai/glm-5.3": {"cache_read": 0.29879, "cache_write": 0.0, "input": 1.19516, "output": 4.18306},
  "zhipuai/glm-5.3-flash": {"cache_read": 0.03436, "cache_write": 0.0, "input": 0.11952, "output": 0.41831},
  "zhipuai/glm-5.3-flashx": {"cache_read": 0.08516, "cache_write": 0.0, "input": 0.29879, "output": 1.04577},
+ "zhipuai/glm-5.3-flashx-legal": {"cache_read": 0.08534, "cache_write": 0.0, "input": 0.29943, "output": 1.04801},
  "zhipuai/glm-5.3-highspeed": {"cache_read": 0.29879, "cache_write": 0.0, "input": 1.19516, "output": 4.18306},
+ "zhipuai/glm-5.4": {"cache_read": 0.29879, "cache_write": 0.0, "input": 1.19516, "output": 4.18306},
  "zhipuai/glm-5v-turbo": {"cache_read": 0.17927, "cache_write": 0.0, "input": 0.74698, "output": 3.28669},
 }
-PRICING_META = {"count": 329, "note": "models.dev 官方渠道增量同步；人工纠错走脚本 OVERRIDES；*-highspeed 按同厂基础模型派生牌价；R4 Coder 中转价按 GET /v1/models 补充（2026-11-17）", "source": "https://models.dev/api.json", "synced_at": "2026-11-02"}
+PRICING_META = {"count": 410, "note": "models.dev 官方渠道增量同步；人工纠错与非 models.dev 来源（腾讯官方价目、xAI 跨渠道、kimi-for-coding 免费档）走脚本 OVERRIDES；上游渠道清零不覆盖非零旧值（merge_zero_guard）；*-highspeed 按同厂基础模型派生牌价；R4 Coder 中转价按 GET /v1/models 补充（2026-11-17）", "source": "https://models.dev/api.json", "synced_at": "2026-12-29"}
 # END PRICING DATA
 # ---------------------------------------------------------------------------
 
 
 # ---- 匹配：模型名(裸名，大小写不敏感) → 四价 ----
+# 命中层级只用消费方既有词表 exact/fuzzy/default（zusage 按 !=exact 挂 cost_fuzzy、
+# 按 in(exact,fuzzy) 入计价覆盖；wb 按 default 判不可得），免费档记 exact（$0 即
+# 牌价），-fast 乘数档记 fuzzy（有效估算）。匹配前两侧（查询名与表键）都做
+# _canonical 拼写折叠：厂商路径取末段、截断首个冒号变体（glm-5.3:free）、[_\s]→-、
+# 版本点/字母 p 折叠为 -（hy4.1/hy4p1≈hy4-1）、剥末段 6/8 位快照日期（Ark 260910、
+# claude -20251001；4 位 -2507 与破折号日期 -2024-08-06 是自家模型不剥，与 magpie
+# SameModel 同口径）。归一解决的中转改名类：fireworks hy4p1-flash、Ark
+# deepseek-v4-1-flash-261214、doubao 新日期快照、点划互拼（grok-4-7）、下划线拼法、
+# @cf/ 多段路径等。
 _IDX_LOCK = threading.Lock()
-_IDX = None      # {"qual": 全限定键→价, "bare": 裸名→[(provider, 价)]}，随表代际重建
+_IDX = None      # {"qual": 归一全限定键→(原键,价), "bare": 归一裸名→[(provider, 原裸名, 价)]}，随表代际重建
 _IDX_GEN = -1
 _GEN = 0         # 合并表代际（覆盖层变化时递增）
 
@@ -474,14 +567,84 @@ def _hint_providers(provider_id):
     return ()
 
 
+def _valid_ymd(y, m, d):
+    return 1 <= m <= 12 and 1 <= d <= calendar.monthrange(y, m)[1]
+
+
+def _is_snapshot_date(seg):
+    """末段是否快照日期：8 位 20YYMMDD 或 6 位 YYMMDD（YY 23–39，与 magpie
+    snapshotDate 同口径）；4 位（qwen -2507）与破折号日期（gpt-4o-2024-08-06）
+    是自家模型，不在此列。"""
+    if not (seg.isascii() and seg.isdigit()):
+        return False
+    if len(seg) == 8 and seg.startswith("20"):
+        return _valid_ymd(int(seg[:4]), int(seg[4:6]), int(seg[6:]))
+    if len(seg) == 6 and 23 <= int(seg[:2]) <= 39:
+        return _valid_ymd(2000 + int(seg[:2]), int(seg[2:4]), int(seg[4:]))
+    return False
+
+
+def _canonical(s):
+    """表键/查询名共用的拼写折叠（小写入）→ 归一键：厂商路径取末段、截断首个
+    冒号变体、[_\\s]→-、digit.数字/digit p digit 折叠为 -、剥末段快照日期。"""
+    s = s.rsplit("/", 1)[-1]
+    i = s.find(":")
+    if i > 0:
+        s = s[:i]
+    if "_" in s or " " in s:
+        s = re.sub(r"[\s_]+", "-", s)
+    if "." in s or "p" in s:
+        out = []
+        for i, c in enumerate(s):
+            if c in ".p" and 0 < i < len(s) - 1 and s[i - 1].isdigit() and s[i + 1].isdigit():
+                c = "-"
+            out.append(c)
+        s = "".join(out)
+    parts = s.split("-")
+    if len(parts) > 1 and _is_snapshot_date(parts[-1]):
+        parts.pop()
+        s = "-".join(parts)
+    return s
+
+
+def _hy_free(raw):
+    """腾讯 hy<版本>-free 免费档（opencode zen 的 hy4-flash-free 等按 $0 服务）：
+    去路径后 hy+数字且以 -free 结尾（与 magpie hyFree 同口径）。"""
+    if not raw.endswith("-free"):
+        return False
+    last = raw.rsplit("/", 1)[-1][: -len("-free")]
+    return len(last) > 2 and last.startswith("hy") and last[2].isdigit()
+
+
+# 整名别名（归一后裸名 → 归一键）：magpie 有同名特例的少数 id
+_ALIASES = {
+    "codex-auto-review": "gpt-5-6-luna",   # OpenAI rate card：按 gpt-5.6-luna 计
+    "k3": "kimi-k3",                       # Kimi Code 会话裸短 id
+    "k3-256k": "kimi-k3",
+}
+
+# 官方高速档倍数（-fast 且基础键精确命中时放大；键为归一形）。来源：各厂官方
+# fast-mode 牌价（claude opus 系 2x、gpt-5.5 2.5x、gpt-5.4 系 2x）与 azure/kilo
+# 渠道实挂牌核对（claude-fable-5-2-fast 16/80＝基础 8/40 的 2x，2026-12-29 快照）。
+_FAST_TIMES = {
+    "claude-opus-5-5": 2.0, "claude-opus-5": 2.0, "claude-opus-4-8": 2.0,
+    "gpt-5-5": 2.5, "gpt-5-4": 2.0, "gpt-5-4-mini": 2.0, "gpt-5-3-codex": 2.0,
+    "claude-fable-5-2": 2.0,
+}
+
+_FREE_RATES = {"input": 0.0, "output": 0.0, "cache_read": 0.0, "cache_write": 0.0}
+
+
 def _build_index(table):
     qual, bare = {}, {}
     for key, rates in table.items():
         p, _, m = key.lower().partition("/")
         if not m:
             p, m = "", key
-        qual[p + "/" + m] = rates
-        bare.setdefault(m, []).append((p, rates))
+        ck = _canonical(p) + "/" + _canonical(m)
+        if ck not in qual:
+            qual[ck] = (key, rates)
+        bare.setdefault(_canonical(m), []).append((p, m, rates))
     for lst in bare.values():
         lst.sort(key=lambda e: e[0])   # 同名多厂按 provider 字典序，保底确定性
     return {"qual": qual, "bare": bare}
@@ -497,35 +660,78 @@ def _index():
 
 
 def _pick(lst, provider_id):
+    """同名多厂选一（_PROVIDER_HINTS 同厂优先，否则字典序首个）→ (价, 原裸名)。"""
     if len(lst) == 1:
-        return lst[0][1]
-    for prov in _hint_providers(provider_id):
-        for p, rates in lst:
-            if p == prov:
-                return rates
-    return lst[0][1]
+        e = lst[0]
+    else:
+        e = None
+        for prov in _hint_providers(provider_id):
+            for ent in lst:
+                if ent[0] == prov:
+                    e = ent
+                    break
+            if e is not None:
+                break
+        if e is None:
+            e = lst[0]
+    return e[2], e[1]
 
 
 def lookup_full(model_id, provider_id=""):
-    """模型名 → (四价, 命中键, 命中层级)。层级 exact→fuzzy→default，
-    永不返回 None（未命中按 DEFAULT_RATES 兜底均价）。全部精确/子串，无正则。
-    覆盖层的全限定键经 _build_index 同样拆出裸名，无需独立后缀层。"""
+    """模型名 → (四价, 命中键, 命中层级)。层级只取 exact/fuzzy/default（消费方
+    词表，见匹配段注释），永不返回 None（未命中按 DEFAULT_RATES 兜底均价）。
+
+    查询名与表键两侧先做 _canonical 拼写折叠（见匹配段注释）；claude-mythos-*
+    按同版本 fable 计价（magpie mythosFable 同口径）；codex-auto-review/k3/k3-256k
+    走 _ALIASES；:free 与腾讯 hy<版本>-free 免费档记 0（层级 exact，$0 即牌价）；
+    -fast 在基础键精确命中时按 _FAST_TIMES 放大（层级 fuzzy，有效估算；r4 等
+    自挂牌 -fast 键 exact 优先不受影响）。
+    """
     idx = _index()
-    name = (model_id or "").strip().lower()
-    if not name:
+    raw = (model_id or "").strip().lower()
+    if not raw:
         return dict(DEFAULT_RATES), "", "default"
-    if "/" in name:   # 模型名自带 provider 前缀：先按全限定精确匹配
-        rates = idx["qual"].get(name)
-        if rates is not None:
-            return rates, name, "exact"
-        name = name.split("/", 1)[1]
-    lst = idx["bare"].get(name)
+    if raw.endswith(":free"):   # openrouter 的 :free 变体确按 $0 服务
+        return dict(_FREE_RATES), raw, "exact"
+    if _hy_free(raw):
+        return dict(_FREE_RATES), raw, "exact"
+    if "/" in raw:   # 模型名自带 provider 前缀：先按归一全限定精确匹配
+        p, _, m = raw.partition("/")
+        hit = idx["qual"].get(_canonical(p) + "/" + _canonical(m))
+        if hit is not None:
+            return dict(hit[1]), hit[0], "exact"
+        raw = m
+    b = _ALIASES.get(_canonical(raw), _canonical(raw))
+    lst = idx["bare"].get(b)
     if lst:
-        return dict(_pick(lst, provider_id)), name, "exact"
-    fuzzy = sorted((m for m in idx["bare"] if len(m) >= 5 and (m in name or name in m)),
-                   key=lambda m: (-len(m), m))
+        rates, key = _pick(lst, provider_id)
+        return dict(rates), key, "exact"
+    if b.startswith("claude-mythos-"):   # mythos 按同版本 fable（表无 mythos 键）
+        lst = idx["bare"].get("claude-fable-" + b[len("claude-mythos-"):])
+        if lst:
+            rates, key = _pick(lst, provider_id)
+            return dict(rates), key, "exact"
+    if b.endswith("-fast"):
+        core, mult = b[:-5], None
+        if core.endswith("-build") and core.startswith("grok-") and any(c.isdigit() for c in core):
+            core, mult = core[:-6], 2.0   # xAI 官方「Fast variant. 2x the price」
+        if mult is None:
+            mult = _FAST_TIMES.get(core)
+        if mult:
+            base = idx["bare"].get(core)
+            if base:
+                rates, base_key = _pick(base, provider_id)
+                # 命中键回基础表键（tier=fuzzy 已标注估算属性，meta「按哪条牌价」可读）
+                return {k: round(v * mult, 6) for k, v in rates.items()}, base_key, "fuzzy"
+    fuzzy = [m for m in idx["bare"] if len(m) >= 5 and m in b]
+    # 方向 B（查询名是键前缀）须词边界接续且查询名含版本数字，防 "gpt"/"kimi"
+    # 这类短前缀随机挂到最长的含牌子串键（价差 2～8 倍）
+    if len(b) >= 5 and any(c.isdigit() for c in b):
+        fuzzy += [m for m in idx["bare"] if len(m) > len(b) and m.startswith(b) and m[len(b)] == "-"]
     if fuzzy:
-        return dict(_pick(idx["bare"][fuzzy[0]], provider_id)), fuzzy[0], "fuzzy"
+        best = sorted(fuzzy, key=lambda m: (-len(m), m))[0]
+        rates, key = _pick(idx["bare"][best], provider_id)
+        return dict(rates), key, "fuzzy"
     return dict(DEFAULT_RATES), "", "default"
 
 

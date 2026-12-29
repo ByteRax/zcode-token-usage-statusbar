@@ -32,6 +32,29 @@ OVERRIDES = {
     "r4/deepseek-v4.1-flash": {"cache_read": 0.003, "cache_write": 0.0, "input": 0.15, "output": 0.6},
     "r4/deepseek-v4.1-flash-fast": {"cache_read": 0.06, "cache_write": 0.0, "input": 1.2, "output": 6.0},
     "r4/deepseek-v4.1-flash-ultrafast": {"cache_read": 0.072, "cache_write": 0.0, "input": 3.6, "output": 14.4},
+    # 腾讯混元 Hy4.1 flash：models.dev 腾讯渠道只挂 hy4-flash 未单列 4.1；官方公告
+    # 与 hy4-flash 同价（¥0.5/¥2、缓存命中 ¥0.02 每百万，2026-12-29 官方页与
+    # tencentcloud.com 价目表）。键用中转目录通行的 "tencent/" 厂商前缀，
+    # 裸名 hy4.1-flash 精确命中；未收录时落 DEFAULT_RATES（$1/$5），对 flash 档
+    # 高估 14～18 倍（issue #1102）。
+    "tencent/hy4.1-flash": {"cache_read": 0.003, "cache_write": 0.0, "input": 0.07, "output": 0.281},
+    # 腾讯 hy-mt2 翻译系：models.dev 腾讯渠道未收录（tokenhub 只挂 hy-mt3），价按官方
+    # 价目表（tencentcloud.com，2026-12-29 实读：Lite 0.044/0.177，Plus=Pro 0.074/0.295，
+    # 无缓存计费列）；中转目录（openrouter/kilo/vercel 等 8 渠道）与官方一致。
+    "tencent/hy-mt2-lite": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.044, "output": 0.177},
+    "tencent/hy-mt2-plus": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.074, "output": 0.295},
+    "tencent/hy-mt2-pro": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.074, "output": 0.295},
+    # xAI 无日期拼写（官方渠道只挂 -0309 日期版，点划/日期变体由 lookup 归一层兜）：
+    # grok-4-fast-* 与 grok-4.20-* 系在 302ai/helicone/poe/edenai、kilo/vercel/oci/
+    # google-vertex 等 ≥4 渠道价完全一致（2026-12-29 快照实读）。
+    "xai/grok-4-fast-reasoning": {"cache_read": 0.05, "cache_write": 0.0, "input": 0.2, "output": 0.5},
+    "xai/grok-4-fast-non-reasoning": {"cache_read": 0.05, "cache_write": 0.0, "input": 0.2, "output": 0.5},
+    "xai/grok-4.20-reasoning": {"cache_read": 0.2, "cache_write": 0.0, "input": 1.25, "output": 2.5},
+    "xai/grok-4.20-non-reasoning": {"cache_read": 0.2, "cache_write": 0.0, "input": 1.25, "output": 2.5},
+    "xai/grok-4.20-multi-agent": {"cache_read": 0.2, "cache_write": 0.0, "input": 1.25, "output": 2.5},
+    # Kimi Code 会员内含模型（≈K2.8 Preview，API 不零售、会员内边际价 0；magpie 侧
+    # 有意不定价，本表按免费档记 0，与 glm-*-flash 免费条目同口径）
+    "moonshotai/kimi-for-coding": {"cache_read": 0.0, "cache_write": 0.0, "input": 0.0, "output": 0.0},
 }
 
 BEGIN_MARK = "# BEGIN PRICING DATA"
@@ -80,8 +103,10 @@ def emit_segment(table):
     lines.append("}")
     meta = {
         "count": len(table),
-        "note": "models.dev 官方渠道增量同步；人工纠错走脚本 OVERRIDES；"
-                "*-highspeed 按同厂基础模型派生牌价；R4 Coder 中转价按 GET /v1/models 补充（2026-11-17）",
+        "note": "models.dev 官方渠道增量同步；人工纠错与非 models.dev 来源（腾讯官方价目、"
+                "xAI 跨渠道、kimi-for-coding 免费档）走脚本 OVERRIDES；上游渠道清零不覆盖非零旧值"
+                "（merge_zero_guard）；*-highspeed 按同厂基础模型派生牌价；R4 Coder 中转价按"
+                " GET /v1/models 补充（2026-11-17）",
         "source": tp.PRICING_URL,
         "synced_at": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
     }
@@ -105,6 +130,42 @@ def rewrite_file(table):
     TARGET.write_text("\n".join(out) + ("\n" if text.endswith("\n") else ""), encoding="utf-8")
 
 
+def merge_zero_guard(old, fresh):
+    """零价保护：旧值非零而新值全零的键不覆盖（models.dev 渠道侧偶发整渠道清零，
+    如 2026-12 的 cohere；静默覆盖会把估价错成 ¥0）。返回 (合并表, 保留旧值的键表)。"""
+    table = dict(old)
+    zero_kept = []
+    for k, v in fresh.items():
+        was = old.get(k)
+        if was is not None and (was["input"] or was["output"]) and not (v["input"] or v["output"]):
+            zero_kept.append(k)
+            continue
+        table[k] = v
+    return table, zero_kept
+
+
+def warn_canonical_collisions(table):
+    """归一碰撞告警：同渠道键经拼写归一（剥日期/点划折叠）后同键且价差 >10%
+    时打印出来（exact 级会静默取表序首个，如 doubao 相邻日期快照），供人工
+    核对后转 OVERRIDES。跨渠道同名不同价属 _pick 分管语义，不在本告警面。"""
+    seen = {}
+    warned = set()
+    for k in sorted(table):
+        p, _, m = k.partition("/")
+        ck = p + "/" + tp._canonical(m)
+        group = seen.setdefault(ck, [])
+        for other in group:   # 两两比对：锚定首键会漏链式漂移（1.00/0.92/1.10）
+            a, b = table[other], table[k]
+            for dim in ("input", "output"):
+                hi = max(a[dim], b[dim])
+                if hi and abs(a[dim] - b[dim]) / hi > 0.10:
+                    if ck not in warned:
+                        warned.add(ck)
+                        print("  !", ck, "归一碰撞价差>10%:", other, "->", k, a[dim], b[dim])
+                    break
+        group.append(k)
+
+
 def main():
     argv = sys.argv[1:]
     if argv and argv[0] == "--from":
@@ -118,10 +179,10 @@ def main():
 
     fresh = tp.convert_models_dev(data)
     old = dict(tp.PRICING)
-    table = dict(old)
-    table.update(fresh)
+    table, zero_kept = merge_zero_guard(old, fresh)
     table.update(derive_highspeed(fresh, data))
     table.update(OVERRIDES)
+    warn_canonical_collisions(table)
 
     added = sorted(set(table) - set(old))
     changed = sorted(k for k in set(table) & set(old) if table[k] != old[k])
@@ -132,7 +193,9 @@ def main():
         print("  +", k, table[k])
     for k in changed:
         print("  ~", k, old[k], "->", table[k])
-    if added or changed:
+    for k in zero_kept:
+        print("  !", k, "上游清零，保留旧值", table[k])
+    if added or changed or zero_kept:
         print("请复查上方明细后提交。")
 
     # 生成段语法自检：子进程重导入并抽查

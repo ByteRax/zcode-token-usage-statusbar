@@ -111,6 +111,96 @@ class MatchingTests(unittest.TestCase):
                                      3_492_858, 20_271, 3_323_816, 0)
         self.assertAlmostEqual(cost, 0.04749035, places=8)
 
+    def test_tencent_hy_family_is_priced_instead_of_default_fallback(self):
+        """腾讯混元整族（issue #1102）：Hy4.1-Flash 官方价与 hy4-flash 同价
+        （¥0.5/¥2 每百万，官方页 2026-12-29），未收录前落 DEFAULT_RATES
+        （$1/$5）高估 14～18 倍；TokenHub 代售他家不进表。"""
+        for model, (inp, out) in (("Hy4.1-Flash", (0.07, 0.281)), ("hy4.1-flash", (0.07, 0.281)),
+                                  ("hy4-flash", (0.07, 0.281)), ("hy4", (0.834, 2.501)),
+                                  ("hy3", (0.132, 0.528)), ("hy-mt3-pro", (0.074, 0.295))):
+            rates, key, level = tp.lookup_full(model)
+            self.assertEqual(level, "exact", model)
+            self.assertEqual((rates["input"], rates["output"]), (inp, out), model)
+            self.assertNotEqual(rates, tp.DEFAULT_RATES, model)
+        for key in ("tencent-tokenhub/glm-5.3", "tencent-tokenhub/kimi-k3",
+                    "tencent-tokenhub/deepseek-v4.1-flash"):
+            self.assertNotIn(key, tp.PRICING, key)
+        self.assertEqual(tp.lookup("GLM-5.3", "account:bigmodel-x")["input"],
+                         tp.PRICING["zhipuai/glm-5.3"]["input"])
+
+    def test_canonical_folding_matches_relay_spellings(self):
+        """归一层（issue #1102 审计 A 类）：点划/字母 p/下划线互拼、多段路径、
+        末段 6/8 位快照日期，查询名与表键同侧折叠后精确命中。"""
+        self.assertEqual(tp._canonical("qwen3_5_max"), "qwen3-5-max")   # 小写入
+        self.assertEqual(tp._canonical("doubao-seed-2-1-pro-260915"), "doubao-seed-2-1-pro")
+        self.assertEqual(tp._canonical("gpt-4o-2024-08-06"), "gpt-4o-2024-08-06")   # 破折号日期是自家模型
+        self.assertEqual(tp._canonical("qwen3-coder-2507"), "qwen3-coder-2507")     # 4 位不剥
+        self.assertEqual(tp._canonical("hy3-202608"), "hy3-202608")                 # 非法月不剥
+        self.assertEqual(tp._canonical("x-²³⁰¹⁰¹"), "x-²³⁰¹⁰¹")                   # 非 ASCII 数字不剥不炸
+        self.assertEqual(tp._canonical("x-260229"), "x-260229")                     # 2026-02-29 不存在不剥
+        for model, (inp, out) in (("hy4p1-flash", (0.07, 0.281)),           # fireworks 拼法
+                                  ("hy4-1-flash", (0.07, 0.281)),           # kenari 拼法
+                                  ("grok-4-7", (2.0, 6.0)),                 # 横线拼法
+                                  ("deepseek-v4-1-flash-261214", (0.15, 0.6)),  # Ark 快照
+                                  ("doubao-seed-2-1-pro-260915", (0.8906, 4.45301)),
+                                  ("claude-opus-5-5-20260801", (4.0, 20.0)),
+                                  ("accounts/fireworks/models/qwen3p8-max", (2.0, 6.0))):
+            rates, key, level = tp.lookup_full(model)
+            self.assertEqual(level, "exact", model)
+            self.assertEqual((rates["input"], rates["output"]), (inp, out), model)
+            self.assertNotEqual(rates, tp.DEFAULT_RATES, model)
+
+    def test_free_variants_cost_zero(self):
+        """:free 变体与腾讯 hy<版本>-free 免费档记 0（审计 B 类：免费模型被收费）。"""
+        for model in ("z-ai/glm-5.3:free", "tencent/hy4.1-flash:free", "hy4-flash-free", "hy3-free"):
+            rates, key, level = tp.lookup_full(model)
+            self.assertEqual(level, "exact", model)   # 免费档记 exact（$0 即牌价）
+            self.assertEqual(rates["input"], 0.0, model)
+            self.assertEqual(rates["output"], 0.0, model)
+
+    def test_fuzzy_direction_b_requires_digit_and_boundary(self):
+        """方向 B 守卫：无数字短前缀（gpt/kimi/glm）不再随机挂最长含牌键，落兜底。"""
+        for model in ("gpt", "kimi", "glm", "deepseek", "minimax"):
+            rates, key, level = tp.lookup_full(model)
+            self.assertEqual((level, key), ("default", ""), model)
+            self.assertEqual(rates, tp.DEFAULT_RATES, model)
+
+    def test_fast_suffix_uses_official_multiplier(self):
+        """-fast 官方倍数层（审计 B 类：一律按基础 1x 低估 1.5~2.5 倍）；
+        自挂牌的 -fast 键（r4）exact 优先不受倍数影响。"""
+        for model, (inp, out) in (("claude-opus-5-5-fast", (8.0, 40.0)),
+                                  ("gpt-5.5-fast", (12.5, 75.0)),
+                                  ("gpt-5-4-mini-fast", (1.5, 9.0)),
+                                  ("grok-4.7-build-fast", (4.0, 12.0)),   # xAI 官方全维 2x
+                                  ("claude-fable-5-2-fast", (16.0, 80.0))):   # 渠道实挂牌＝基础 2x
+            rates, key, level = tp.lookup_full(model)
+            self.assertEqual(level, "fuzzy", model)   # -fast 记 fuzzy（有效估算）
+            self.assertEqual((rates["input"], rates["output"]), (inp, out), model)
+        rates, key, level = tp.lookup_full("DeepSeek-V4.1-Flash-Fast")
+        self.assertEqual((level, rates["input"], rates["output"]), ("exact", 1.2, 6.0))
+
+    def test_special_aliases_and_renames(self):
+        """特例（审计 A/B 类）：mythos 按同版本 fable、codex-auto-review、
+        Kimi Code 裸短 id、kimi-for-coding 套餐内含记 0。"""
+        for model, (inp, out) in (("claude-mythos-5-1", (10.0, 50.0)),
+                                  ("claude-mythos-5.1", (10.0, 50.0)),   # 点拼写同归一
+                                  ("codex-auto-review", (0.2, 1.2)),
+                                  ("k3", (3.0, 15.0)),
+                                  ("k3-256k", (3.0, 15.0)),
+                                  ("grok-4-fast-reasoning", (0.2, 0.5)),
+                                  ("grok-4.20-reasoning", (1.25, 2.5)),
+                                  ("hy-mt2-pro", (0.074, 0.295))):
+            rates, key, level = tp.lookup_full(model)
+            self.assertEqual(level, "exact", model)
+            self.assertEqual((rates["input"], rates["output"]), (inp, out), model)
+        rates, key, level = tp.lookup_full("kimi-for-coding")
+        self.assertEqual((level, rates["input"], rates["output"]), ("exact", 0.0, 0.0))
+        # 同步补进的新键直接 exact（审计 C 类）
+        for model, inp in (("gemini-4-carbon", 4.0), ("kimi-k3.2-flash", 0.3), ("minimax-m4-highspeed", 1.6)):
+            rates, key, level = tp.lookup_full(model)
+            self.assertEqual(level, "exact", model)
+            self.assertEqual(rates["input"], inp, model)
+
 
 class ComputeTests(unittest.TestCase):
     def setUp(self):
@@ -174,6 +264,9 @@ class ConvertTests(unittest.TestCase):
         }}, "volcengine": {"models": {
             "deepseek-v4": {"cost": {"input": 1, "output": 2}},   # 云中转代售：家族不符剔除
             "doubao-pro": {"cost": {"input": 0.1, "output": 0.5}},
+        }}, "tencent-tokenhub": {"models": {
+            "hy4-flash": {"cost": {"input": 0.07, "output": 0.281}},
+            "glm-5.3": {"cost": {"input": 9.9, "output": 9.9}},   # TokenHub 代售：家族不符剔除
         }}, "random-gateway": {"models": {
             "gpt-x": {"cost": {"input": 1, "output": 2}},
         }}, "anthropic": {"models": {
@@ -186,6 +279,8 @@ class ConvertTests(unittest.TestCase):
         self.assertNotIn("zai-coding-plan/glm-5.3", out)     # coding-plan 通道整族排除
         self.assertNotIn("volcengine/deepseek-v4", out)      # 家族不符
         self.assertIn("volcengine/doubao-pro", out)
+        self.assertIn("tencent-tokenhub/hy4-flash", out)
+        self.assertNotIn("tencent-tokenhub/glm-5.3", out)    # TokenHub 代售：家族不符
         self.assertNotIn("random-gateway/gpt-x", out)        # 非白名单
         self.assertNotIn("anthropic/claude-embed", out)
         self.assertIn("anthropic/claude-ok", out)
@@ -652,6 +747,45 @@ class LazyUrllibImportTests(unittest.TestCase):
             "except OSError:\n    print('blocked')\n"
             "print(int('urllib.request' in sys.modules))\n")
         self.assertEqual(out, ["0", "blocked", "1"])
+
+
+class SyncZeroGuardTests(unittest.TestCase):
+    """同步脚本零价保护：旧值非零而新值全零的键不覆盖（models.dev 渠道侧偶发
+    整渠道清零如 2026-12 cohere，静默同步会把估价错成 ¥0）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        import sys as _sys
+        scripts_dir = str(REPO / "scripts")
+        if scripts_dir not in _sys.path:
+            _sys.path.insert(0, scripts_dir)
+        import sync_token_pricing as _sp
+        cls.sp = _sp
+
+    def test_upstream_zeroed_keeps_old_nonzero(self):
+        old = {"a/m": {"input": 2.5, "output": 10.0, "cache_read": 0.0, "cache_write": 0.0},
+               "b/n": {"input": 0.0, "output": 0.0, "cache_read": 0.0, "cache_write": 0.0}}
+        fresh = {"a/m": {"input": 0.0, "output": 0.0, "cache_read": 0.0, "cache_write": 0.0},
+                 "b/n": {"input": 0.0, "output": 0.0, "cache_read": 0.0, "cache_write": 0.0},
+                 "c/new": {"input": 1.0, "output": 2.0, "cache_read": 0.0, "cache_write": 0.0}}
+        table, kept = self.sp.merge_zero_guard(old, fresh)
+        self.assertEqual(kept, ["a/m"])
+        self.assertEqual(table["a/m"]["input"], 2.5)   # 保留旧值不覆盖
+        self.assertEqual(table["c/new"]["input"], 1.0)   # 新键照常收
+
+    def test_normal_updates_pass_through(self):
+        old = {"a/m": {"input": 1.0, "output": 2.0, "cache_read": 0.0, "cache_write": 0.0}}
+        fresh = {"a/m": {"input": 3.0, "output": 4.0, "cache_read": 0.0, "cache_write": 0.0}}
+        table, kept = self.sp.merge_zero_guard(old, fresh)
+        self.assertEqual(kept, [])
+        self.assertEqual(table["a/m"]["input"], 3.0)
+
+    def test_genuinely_free_new_keys_still_added(self):
+        old = {}
+        fresh = {"zai/glm-4.5-flash": {"input": 0.0, "output": 0.0, "cache_read": 0.0, "cache_write": 0.0}}
+        table, kept = self.sp.merge_zero_guard(old, fresh)
+        self.assertEqual(kept, [])
+        self.assertIn("zai/glm-4.5-flash", table)   # 新收录的真免费条目不受保护拦截
 
 
 if __name__ == "__main__":
