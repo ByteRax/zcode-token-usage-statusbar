@@ -843,7 +843,7 @@ test('接线源码锁：06 分区行在 zu-qresume 之后、09 认领与回填�
   for (const v of ['1', '3', '5', '10', '15', '30']) assert.ok(dom.indexOf('value="' + v + '"') > 0, '下拉含 ' + v + ' 分钟档');
   assert.match(dom, /\.zu-settings \.zu-err-pair\{order:2;display:flex;align-items:center;gap:6px;min-width:0;flex:0 0 auto;margin-left:auto\}/, 'pair 贴行右缘（无 order 规则时控件组停在标题左侧，v628 用户截图实报）');
   assert.match(dom, /\.zu-settings \.zu-err-pair>input\[type=checkbox\]\{align-self:flex-start\}/, '开关与标题首行对齐（pair 内 center 会让矮开关下沉，其它开关行 offsetTop≈12px）');
-  assert.ok(dom.indexOf('.zu-settings .zu-ac-mode,.zu-settings .zu-err-mins{') > 0, '下拉并入 .zu-ac-mode 选择器组（自绘箭头同款外观，零新增字面量）');
+  assert.ok(dom.indexOf('.zu-settings .zu-ac-mode,.zu-settings .zu-err-mins,.zu-settings .zu-cm-model,.zu-settings .zu-cm-level{') > 0, '下拉并入 .zu-ac-mode 选择器组（自绘箭头同款外观，零新增字面量；独立压缩模型 v914 起同组并入 .zu-cm-model／.zu-cm-level）');
   const set = readOverlayPart('09-instance-settings-and-notes.js');
   const changeAt = set.indexOf('classList.contains("zu-err-retry")');
   assert.ok(changeAt > 0 && set.indexOf('zuCerSetPref', changeAt) - changeAt < 200, '09 change 认领开关');
