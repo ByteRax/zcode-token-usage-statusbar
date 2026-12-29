@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "revision": 20,
-  "updatedAt": "2026-12-29T05:57:08Z",
+  "revision": 21,
+  "updatedAt": "2026-12-29T06:32:54Z",
   "supporters": [
     {
       "id": "0eb07805-4146-4b5c-ac28-aa66ea8c0ca5",
@@ -64,7 +64,8 @@
       "anonymous": false,
       "name": "存在",
       "month": "2026-12-29",
-      "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/cunzai.webp"
+      "avatar": "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/cunzai.webp",
+      "amount": 20
     }
   ]
 }
