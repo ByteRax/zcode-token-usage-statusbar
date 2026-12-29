@@ -12,7 +12,8 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const pack = require("./helpers/theme-pack-load.cjs");
-const { evalInChrome, skipReason } = require("./helpers/headless-chrome-eval.cjs");
+const { evalInChrome, skipReason, browserNote } = require("./helpers/headless-chrome-eval.cjs");
+const { assertPixelMeasurement } = require("./helpers/pixel-validation-result.cjs");
 
 const source = ["39-snow-display", "46-snow-material", "41-scene-pile-mesh"].map((n) => pack.fragmentSource(n)).join("\n");
 const expression = `(() => {
@@ -20,7 +21,8 @@ const expression = `(() => {
   const W = 600, H = 160, DX = 3, N = 200, BASE = 150;
   const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H;
   const gl = canvas.getContext('webgl2', { antialias: false, premultipliedAlpha: false, preserveDrawingBuffer: true, alpha: true });
-  if (!gl) return { skipped: 'no webgl2 in this headless Chrome' };
+  /* SnowFX 5.2 R4.2（P2-01）：上下文事实如实报给判定——拿不到 WebGL2 是 { contexts: { webgl2: false }, results: {} }，不是一句 skipped */
+  if (!gl) return { contexts: { webgl2: false }, results: {} };
   const v = raxSnowGlslVariant(true, true);
   function sh(type, text) { const s = gl.createShader(type); gl.shaderSource(s, text); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(String(gl.getShaderInfoLog(s))); return s; }
   const prog = gl.createProgram(); gl.attachShader(prog, sh(gl.VERTEX_SHADER, v.vertex)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, v.fragment)); gl.linkProgram(prog);
@@ -95,16 +97,19 @@ const expression = `(() => {
     for (let k = 0; k < K; k++) { const b = chan(x, top + 30 + k, 2), r = chan(x, top + 30 + k, 0); if (b === b) { coolS += b - r; coolN++; } }
     for (let y = top; y < BASE; y++) { const o = ((H - 1 - y) * W + x) * 4; if (px[o + 3] > 128) { snowN++; if (px[o] >= 254 && px[o + 1] >= 254 && px[o + 2] >= 254) white++; } }
   }
-  return { interiorMean: inner.mean, interiorStd: inner.std, lowFreqStd: smooth.std, blotch, streak, topMean: topS / topN, topMinusInner: topS / topN - inner.mean,
-    cool: coolS / coolN, whiteFrac: white / snowN, samples: inner.n, renderer: String(gl.getParameter(gl.RENDERER)) };
+  return { contexts: { webgl2: true }, results: { gl2: { interiorMean: inner.mean, interiorStd: inner.std, lowFreqStd: smooth.std, blotch, streak, topMean: topS / topN, topMinusInner: topS / topN - inner.mean,
+    cool: coolS / coolN, whiteFrac: white / snowN, samples: inner.n, renderer: String(gl.getParameter(gl.RENDERER)) } } };
 })()`;
 
 test("纯净新雪的真实输出：厚雪内部低频亮度波动 ≤ 0.004、无竖向暗纹、无局部灰斑、保持冷色与顶亮底暗（基线 c888b384 三项都超）",
   { skip: skipReason }, async (t) => {
-    const m = await evalInChrome(expression);
-    /* SnowFX 5.2 R4（P2-02）：页面里没有 WebGL2 是「环境不可用」——用 t.skip 把本用例本身标成 SKIP。此前写的模块级
-     * test.skip() 只登记一条被跳过的合成子测试，提前 return 后父用例被 node:test 记成 pass（一个断言没跑却变绿）。 */
-    if (m && m.skipped) { t.skip(m.skipped); return; }
+    const out = await evalInChrome(expression);
+    /* SnowFX 5.2 R4（P2-02）：页面里没有 WebGL2 是「环境不可用」——用 t.skip 把本用例本身标成 SKIP（此前模块级 test.skip() 只登记一条
+     * 被跳过的合成子测试，父用例被记成 pass）。SnowFX 5.2 R4.2（P2-01）：结果语义走 pixel-validation-result——页面没返回结果、
+     * 没报上下文事实、测量字段 NaN／缺失都是 FAIL，只有页面明确报 webgl2:false 才跳过。 */
+    assertPixelMeasurement(t, out, { backends: { gl2: "webgl2" }, fields: ["interiorMean", "interiorStd", "lowFreqStd", "blotch", "streak", "topMean", "topMinusInner", "cool", "whiteFrac"], counts: ["samples"], minSamples: 10000 }, { label: "纯净新雪的真实输出", browser: browserNote });
+    if (!out.results.gl2) return;   /* 跳过路径（判定已 t.skip） */
+    const m = out.results.gl2;
     const show = JSON.stringify(m, (k, v) => typeof v === "number" ? +v.toFixed(5) : v);
     assert.ok(m.samples > 10000, "量到了足够的内部样本：" + show);
     assert.ok(m.lowFreqStd <= 0.004, "低频亮度波动（8px 滤波后标准差）≤ 0.004：" + show);

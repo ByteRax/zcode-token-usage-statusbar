@@ -1,6 +1,6 @@
 # SnowTale 场景 v2（SnowFX）规格
 
-适用范围：按需下载的 `snowtale` 包（`src/theme-pack/snowtale/`，1.5.15；1.5.15＝SnowFX 5.2 R4 自然雪感（§17），1.5.13＝主线程每帧预算（§16），1.5.11＝SnowFX 5.2 R2（§15）；
+适用范围：按需下载的 `snowtale` 包（`src/theme-pack/snowtale/`，1.5.17；1.5.17＝SnowFX 5.2 R4.2 生命周期稳定性与确定性验证（§19），1.5.16＝SnowFX 5.2 R4.1 渲染可靠性与收尾（§18），1.5.15＝SnowFX 5.2 R4 自然雪感（§17），1.5.13＝主线程每帧预算（§16），1.5.11＝SnowFX 5.2 R2（§15）；
 1.3.2＝冰棱闪烁修复＋AI 联动相位基线与推风＋鼠标扫风扩到输入框与中层＋两开关默认开、1.3.1＝用户雪人不丢与在途雪球炮修复、1.3.0＝SnowFX 4.1，1.2.1＝全局规则批次、1.2.2＝宿主重读风暴回压、1.2.3＝输入框卡片角的形状，1.2.4＝SnowFX v2.1 R2，见 §10；
 1.2.5＝雪球直接拖拽与甩出砸散（§11）、伙伴下地面散心、搭梯子回檐口（§12）与摆件拖出输入框（§13）；同版还带材质档雪堆消失的修复与
 质量阶梯降档门槛放宽（§4））。
@@ -876,3 +876,71 @@ schema、不动 Core 与安装器、不新增依赖。本节只写跨分片的�
 | `theme-snowfx-52r4-rut-cover` | 18.5（含整平后最高雪沿缓存不作废且只降不升：残底有台阶时整平抬高的列成为新的最高雪沿要被压进 limit；最高雪沿在窗口之外时 limit 不得被抬高） |
 | `theme-snowfx-52r4-plow-wave-shape`、`theme-snowfx-52-plow-wave` | 18.6 |
 | `theme-snowfx-52r4-hot-cycle` | 热更新：50 次挂载／卸载与 Canvas2D↔WebGL 交替、A→B→A、DOM 增删、设备丢失／恢复与迟到回调；监听器、observer、RAF 回到基线，规划器与断面队列的缓冲上限 |
+
+## 19. SnowFX 5.2 R4.2 生命周期稳定性与确定性验证（2026-12-29）
+
+目标：把「同一份生命周期用例在机器负载不同时走进不同状态」这条根因堵死（测试时间系统），审计慢帧降级／暂停／恢复／重挂链上的状态丢失与
+重复初始化，并把「真实像素测量没返回结果却被记成跳过」的判定改对。不新增设置、不改 schema、不动 Core 与安装器、不新增依赖。本节只写跨分片
+的契约，实现细节见各文件头注释与 `tests/theme-snowfx-52r42-*.test.cjs`；根因裁决与逐帧证据见交付证据 `p1-01/ROOT-CAUSE.md`。
+
+### 19.1 慢帧降级与恢复（11 `budget_long_frame`／03 `degrade`／07 `recovery`）
+
+- 真实链路：Canvas2D 渲染器每帧用 `performance.now()` 量「推进＋绘制」，**连续 3 帧 >50ms**（50 不算、50.5 算；两次慢帧后一帧正常即清零）→
+  `fault("budget_long_frame")`：渲染器停车（画布保留最后一帧、停 rAF、模拟 `park`），运行时 `degrade`（释放输入层与交互租约），07 的 recovery
+  进入 limited 并排一个 30s 的恢复探测。之后第一份宿主快照带 `budgetLimited:true` → 运行时整组重挂成静态一帧（新 provider／新渲染器，
+  模拟对象经 `geometryState` 原样保留，不占交互通道）；之后的快照签名相同，不再重挂。
+- 恢复：只在宿主安静满 30s（没有任何 structure／scroll／resize／external／visibility 标记打断）后 `retry` → 重读 → 重挂回动画态；
+  菜单事件、窗口 Resize、Core 的 resume 都不绕过冷却，恢复探测始终只有一个；恢复后动画态从停车处接着走（渲染器 `lastTime` 为空，首帧不推进），不追帧。
+- **R4.2 修复（防震荡不再一次 latch）**：旧写法 `attempted` 一旦置位要等监看重建才复位，恢复过一次之后再降级就静态到底。现在恢复出来的动画态若已
+  稳定跑满一个稳定窗（30s）再降级，仍再给一次恢复机会；恢复后不到一个稳定窗又降级＝这台机器现在就是画不动，保持静态。每个周期至少
+  「30s 静态＋30s 动画」，重建频率与第一次恢复同一个界（`theme-snowfx-52r42-recovery`：10 分钟里每 40s 一次慢帧风暴，重建次数 ≤ 周期数）。
+- **R4.2 修复（GPU 受控回退丢雪）**：`revoke("context_lost_timeout")` 与 `host_changed`／`engine_hot_swap` 一样捕获几何——上下文持续丢失
+  20s 回退到 Canvas2D 时雪景不再从零重长（AD-1 契约）。
+- 有界边界（审查记档，不改）：「稳定动画时长」从 `retry()` 那一刻的墙钟起算——恢复重挂若被面板遮挡／页面隐藏推迟，推迟的时段也计入稳定窗，
+  极端序列下会多给一次恢复机会；每个周期仍至少「30s 静态＋30s 动画」，重建频率的上界不变。另一条既有口径：`15` 的两个热迁移签名都不含
+  `degradeReason`（它只进快照供诊断、不参与物理，且与 `allowed` 同源变化），仅它变化时热迁移是空操作。
+
+### 19.2 保留的模拟再挂载不走同几何迁移（15 `mount`／10 `hasGeometry`）
+
+- 同一份几何再走一遍 `setGeometry` 不是空操作：在途雪花、雪檐、铲斗内实持质量都会被结算离场，按新面重排的容量还会削掉几列（实测一次同几何
+  重挂损失约 1% 质量、单列最多 7.8px）。主题重挂（慢帧降级的静态重挂与恢复、pagehide、GPU 受控回退、改设置）都带着同一份几何进来。
+- 10 给模拟记下最近一次成功换代的几何签名 `zuSnowGeometryKey(surfaces, viewport, snowViewport)`（承载面身份／位置／能力与两套视口逐字段入键），
+  暴露 `hasGeometry(...)`；15 的 mount 在保留的模拟上先问它：已在这份几何上就不再 `setGeometry`，在途的雪、雪檐、铲车、伙伴、车辙原样保留。
+  几何真的变了（以及没有 `hasGeometry` 的旧模拟）照常迁移；显式调用 `setGeometry`（补丁排水等结算语义）不变。
+- 顺带修掉 15 的 mount 里「新建后立即走一遍 setGeometry」那句的花括号缺失：旧写法保留的模拟每次重挂也走这一句（连同前面那次，一次重挂迁移两遍）。
+
+### 19.3 测试时间系统（`tests/helpers/`）
+
+- `makeThemeDom` 默认**帧锁时钟**：`performance.now()`＝最近一次派发的 rAF 时间戳（帧内恒定），渲染器量到的帧耗时恒为 0，整机负载不会再把
+  生命周期用例推进 `budget_long_frame`；`wallClock:true` 用墙钟（真实耗时测量），`clock` 注入 `snowfx-test-clock`。
+- `snowfx-test-clock`：单调时间轴，帧时间戳与 `performance.now()` 同基准，同一帧全部回调同一时间戳，帧内新登记的 rAF 进下一帧，已取消的不执行，
+  定时器按到期先后执行；成本只经计划注入（`setFrameCost`／`setCostSequence`），在模拟边界记账——`simulation.advance` 消耗 simulation、
+  `simulation.drawSnapshot` 消耗 draw（两条后端每帧都走这两处），帧间隔与渲染耗时是两回事。
+- `snowfx-lifecycle-probe`：经 `loadPack({ hooks })` 在工厂体末尾追加一行访问器（生产分片零改动；不给 hooks 时工厂源码字节不变），记每个
+  provider／渲染器／模拟／输入层实例的创建、挂载、更新、暂停、恢复、释放，运行时每次 reconcile 的进入与结局（宿主签名、变化字段）、
+  degrade／revoke 与 recovery 的每一次调用（含排上未触发的恢复探测数）。探针持有模拟对象的强引用，量 GC 的用例不要装。
+- `snowfx-resource-ledger`：监听身份＝(target, type, callback, capture)——重复登记、无效移除、capture、once、AbortSignal、对象监听各按浏览器语义
+  计数，不用 `Math.max(0, active−1)` 掩盖错误释放；observer 建立即活跃、断开即释放、重复断开另计；画布建立／摘除成对。`doc.emit／win.emit`
+  派发给该类型的全部监听（旧夹具每个类型只留最后一个）。
+- 分离纪律：生命周期断言跑确定性时钟并带前置状态断言（scene ready、渲染器已挂载、模拟存在、没有降级）；慢帧路径用成本注入主动验证降级与恢复；
+  真实墙钟只断言与快慢无关的不变量（监听成对、重挂有界、模拟不重建），逐帧耗时只作诊断。
+
+### 19.4 真实像素测量的结果语义（`tests/helpers/pixel-validation-result.cjs`）
+
+- 一条测量：每个字段必须是有限数（缺字段、NaN、Infinity、字符串、负样本数都是 FAIL），计数字段是非负整数，样本数有下限；不给缺失数据配默认值。
+- 一页结果 `{ contexts: { webgl2, webgl, canvas2d }, results }`：某后端缺失或报 skipped 时只认「页面明确报对应上下文为 false」这一种环境缺失；
+  上下文可用却没结果、页面没报上下文事实、报了 skipped 而上下文事实为 true、别的协议混进来（`{ ok: true }`），一律 FAIL。
+- 四态：PASS／PARTIAL（可选后端明确缺失、其余量到——涉及缺失后端的联合比较由调用方明确记为未覆盖，其余绝对门槛照常断言）／SKIP（一个都没量到、
+  且全是明确的环境缺失）／FAIL。`52r4-material-parity`、`52r3-material-output`、`52r4-canvas-depth` 都走它；页面如实报 `out.contexts`。
+- 先红后绿：把求值器换成 `async () => ({})`，基线 ea51e64e 的 parity 用例记 2 条跳过（tests 3／pass 1／fail 0／skipped 2），现在记 2 条失败。
+
+### 19.5 用例对照
+
+| 用例 | 钉住 |
+|---|---|
+| `theme-snowfx-52r42-clock` | 19.3（时钟契约、台账语义、帧锁默认夹具、探针注入点的源码契约） |
+| `theme-snowfx-52r4-hot-cycle` | 50 轮挂卸、A→B→A、菜单开合（确定性时钟＋前置状态断言＋真实墙钟不变量）、设备丢失、缓冲上限 |
+| `theme-snowfx-52r42-menu-continuity` | 19.1 的实验矩阵 C–N：没有降级时任何宿主事件集合都不重挂、不登记；E／F 精确复现历史的 15／8／7 与 17／10／7 |
+| `theme-snowfx-52r42-recovery` | 19.1／19.2：阈值边界 49／50／50.5／51、两次慢帧清零、降级形态、降级期间开合／Resize／改设置、恢复时机、防震荡、重建频率有界、旧回调不覆盖新状态、隐藏恢复、GPU 受控回退 |
+| `theme-snowfx-52r42-resource-accounting` | Resize ×100、输入框高度 ×50、铲车作业中布局变化、卸雪期间开合、pagehide 重挂 |
+| `theme-snowfx-52r42-pixel-result` | 19.4（矩阵、三份用例的真实断言注入故障、部分覆盖分路） |
