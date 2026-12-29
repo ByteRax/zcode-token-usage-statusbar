@@ -154,7 +154,7 @@ test("obsidian settings contract covers all 4 palettes and 4 independent feature
   const d = c.defaults();
   assert.equal(c.validateSettings(d), true);
   assert.deepEqual(JSON.parse(JSON.stringify(c.spec.fields.palette.values)), ["obsidian", "warm", "crystal", "alabaster"]);
-  for (const key of ["enablePalette", "enableRim", "enableHorizon", "enableRipple", "enableTypingRipple", "enableHorizonPulse"]) {
+  for (const key of ["enablePalette", "enableRim", "enableHorizon", "enableRipple", "enableTypingRipple", "enableHorizonPulse", "enableSubmitKick"]) {
     assert.equal(d[key], true);
     assert.equal(c.validateSettings({ ...d, [key]: false }), true);
     assert.equal(c.validateSettings({ ...d, [key]: "yes" }), false);
@@ -459,7 +459,7 @@ test("obsidian settings UI renders followHostAppearance hint, emits valid edits,
   const emitted = [];
   const slotListeners = new Map();
   const fieldEls = [
-    "palette", "enablePalette", "enableRim", "enableHorizon", "enableRipple", "enableTypingRipple", "enableHorizonPulse",
+    "palette", "enablePalette", "enableRim", "enableHorizon", "enableRipple", "enableTypingRipple", "enableHorizonPulse", "enableSubmitKick",
     "followHostAppearance", "accent", "surfaceMode", "corners", "ambientIntensity", "rippleDensity",
   ].map((k) => {
     const type = k === "palette" ? "radio" : k.startsWith("enable") || k === "followHostAppearance" ? "checkbox" : k === "ambientIntensity" ? "range" : "select";
@@ -846,4 +846,51 @@ test("theme auto-update preference gates zuThemeAutoSync and passes periodic fla
   assert.equal(ctx.zuThemeAutoUpdateEnabled(), false);
   ctx.zuThemeAutoSync(client);
   assert.equal(calls.length, 0);
+});
+
+test("obsidian legacy settings without enableSubmitKick are repaired: missing key from defaults, stored values kept, junk rejected", () => {
+  const { ctx } = loadPackSandbox();
+  const c = ctx.zuObsidianSettingsContract();
+  const legacy = c.defaults();
+  delete legacy.enableSubmitKick;
+  legacy.rippleDensity = "full";
+  const repaired = c.repair(legacy);
+  assert.notEqual(repaired, null);
+  assert.equal(repaired.enableSubmitKick, true, "missing key filled from defaults");
+  assert.equal(repaired.rippleDensity, "full", "stored value kept");
+  assert.equal(c.validateSettings(repaired), true);
+  assert.equal(c.repair({ ...c.defaults(), junk: 1 }), null, "unknown keys still rejected");
+  assert.equal(c.repair("junk"), null, "non-object rejected");
+
+  const TC = require(path.join(ROOT, "src", "theme-contract.cjs")).zuThemeContract();
+  const migrated = TC.migrateSettings(ctx.zuObsidianSettingsSpec(), legacy);
+  assert.deepEqual(
+    { ok: migrated.ok, changed: migrated.changed, kick: migrated.value && migrated.value.enableSubmitKick, density: migrated.value && migrated.value.rippleDensity },
+    { ok: true, changed: true, kick: true, density: "full" },
+    "main-process migration fills enableSubmitKick for the obsidian pack",
+  );
+});
+
+test("obsidian submit kick can be disabled: Enter no longer kicks the composer", () => {
+  const { ctx, listeners } = loadPackSandbox({ dark: true });
+  const inst = "e".repeat(32), nonce = "f".repeat(32), digest = "9".repeat(64);
+  const host = makeEl("div", { "data-zu-theme-host": inst });
+  const api = ctx.__raxExports.pkg.activate({
+    instance: inst, nonce, themeId: "obsidian", version: "1.0.6", lang: "zh", lockDigest: digest,
+    tokens: { scene: {}, color: {} }, post: () => {},
+  });
+  const off = Object.assign(ctx.zuObsidianSettingsContract().defaults(), { enableSubmitKick: false });
+  api.receive({ __raxTheme: nonce, dir: "host", instance: inst, type: "mount", generation: 1, mode: "live", host, settings: off });
+  const onKeyDown = listeners.get("keydown");
+  assert.ok(onKeyDown);
+  const compShell = makeEl("div", { "data-composer-layout": "true" });
+  const fakeSend = makeEl("button", { "data-testid": "v4-composer-send" });
+  fakeSend.disabled = false;
+  compShell.querySelector = () => fakeSend;
+  const fakeInput = makeEl("textarea");
+  fakeInput.closest = (sel) => (sel.includes("data-composer-layout") ? compShell : null);
+  onKeyDown({ key: "Enter", shiftKey: false, isComposing: false, target: fakeInput });
+  assert.equal(compShell.getAttribute("data-zu-obs-submit-kick"), null, "submit kick stays off");
+  api.dispose();
+  assert.equal(api.status().resources.listeners, 0);
 });

@@ -51,6 +51,7 @@ function zuObsidianSettingsHtml(L) {
     '<label><span>' + L("对话区波纹", "Chat wave ripple") + '</span><input type="checkbox" data-theme-field="enableRipple" /></label>' +
     '<label><span>' + L("打字共振水波", "Typing key ripples") + '</span><input type="checkbox" data-theme-field="enableTypingRipple" /></label>' +
     '<label><span>' + L("底光同频冲击", "Horizon ripple pulse") + '</span><input type="checkbox" data-theme-field="enableHorizonPulse" /></label>' +
+    '<label><span>' + L("提交回弹", "Submit kick") + '</span><input type="checkbox" data-theme-field="enableSubmitKick" /></label>' +
     "</div>" +
     '<p class="cap zu-theme-section">' + L("外观微调", "Appearance tuning") + "</p>" +
     '<div class="zu-theme-grid">' +
@@ -162,7 +163,7 @@ function zuObsidianCreateSettingsUi(opts) {
     }
   }
   function open(payload) {
-    draft = payload && payload.settings && contract.validateSettings(payload.settings) ? copy(payload.settings) : contract.defaults();
+    draft = (payload && payload.settings ? contract.repair(payload.settings) : null) || contract.defaults();
     runtime = payload && payload.runtime ? copy(payload.runtime) : { quality: "adaptive" };
     stats = payload && payload.stats ? payload.stats : null;
     if (!opened) {
@@ -175,7 +176,8 @@ function zuObsidianCreateSettingsUi(opts) {
     sync();
   }
   function refresh(payload) {
-    if (payload && payload.settings && contract.validateSettings(payload.settings)) draft = copy(payload.settings);
+    var repaired = payload && payload.settings ? contract.repair(payload.settings) : null;
+    if (repaired) draft = repaired;
     if (payload && payload.runtime) runtime = copy(payload.runtime);
     sync();
   }

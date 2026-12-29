@@ -114,7 +114,7 @@ function validateSchemaAsset(s) {
  } catch (e) { return false; }
 }
 var validateSettings = (s, v) => { try { return validateSchemaAsset(s) && valsOk(s.fields, v); } catch (e) { return false; } };
-var SETTINGS_MIGRATIONS = { snowtale: { add: { aiWeatherEnabled: false, pointerWindEnabled: false } } };
+var SETTINGS_MIGRATIONS = { snowtale: { add: { aiWeatherEnabled: false, pointerWindEnabled: false } }, obsidian: { add: { enableSubmitKick: true } } };
 function migrateSettings(s, v) {
  try {
   if (!validateSchemaAsset(s)) return { ok: false, error: "corrupt_config" };

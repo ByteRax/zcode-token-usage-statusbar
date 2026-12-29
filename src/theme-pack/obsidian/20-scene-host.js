@@ -374,8 +374,10 @@ function zuObsidianCreateInstance(boot) {
   }
 
   function emitLiftoffBurst(compEl) {
-    pendingKickUntil = nowMs() + 420;
-    triggerSubmitKick(compEl);
+    if (settings.enableSubmitKick !== false) {
+      pendingKickUntil = nowMs() + 420;
+      triggerSubmitKick(compEl);
+    }
     if (rimCtrl && settings.enableRim && typeof rimCtrl.triggerSubmitFlash === "function") {
       rimCtrl.triggerSubmitFlash();
     }
@@ -562,7 +564,8 @@ function zuObsidianCreateInstance(boot) {
     generation = Number(msg.generation) || generation;
     mode = msg.mode === "trial" ? "trial" : "live";
     trial = mode === "trial";
-    if (msg.settings && contract.validateSettings(msg.settings)) settings = JSON.parse(JSON.stringify(msg.settings));
+    var booted = msg.settings ? contract.repair(msg.settings) : null;
+    if (booted) settings = JSON.parse(JSON.stringify(booted));
     if (msg.runtime) runtime = Object.assign({ quality: "adaptive" }, msg.runtime);
     if (msg.env) env = Object.assign(env, msg.env);
     hostLayer = byRef(msg.layer, "data-zu-theme-instance") || byRef(msg.host, "data-zu-theme-host");
@@ -581,8 +584,9 @@ function zuObsidianCreateInstance(boot) {
   }
 
   function applySettings(nextSettings, nextRuntime, skipRefresh) {
-    if (nextSettings && contract.validateSettings(nextSettings)) {
-      settings = JSON.parse(JSON.stringify(nextSettings));
+    var repaired = nextSettings ? contract.repair(nextSettings) : null;
+    if (repaired) {
+      settings = JSON.parse(JSON.stringify(repaired));
     }
     if (nextRuntime) runtime = Object.assign({ quality: "adaptive" }, nextRuntime);
     syncScene(true);
