@@ -2473,6 +2473,7 @@
     csNativeHideApply();   // v779：启动即应用原生胶囊显隐（与并入形态无关的用户偏好）
     if (state.data) render(state.data);   // 已有共享数据（后 spawn 的实例）直接渲染，不用零值覆盖
     else render({ session: {}, last_turn: {}, today: {}, context_window: 0 });
+    if (typeof zuCommunityPrefBootOnce === "function") zuCommunityPrefBootOnce();   // T025：实例首次就绪，槽空则只读一次 market-config-get（§5.4 启动只读，坏回包不重试零轮询；00 分片 T025 块）
 
     function dispose() {
       if (instanceDisposed) return;
@@ -2487,6 +2488,8 @@
       if (typeof zuSuggestDetachPane === "function") { try { zuSuggestDetachPane(typeof api !== "undefined" ? api : null); } catch (eSug) { } }
       if (typeof cancelSubLiveUpdate === "function") cancelSubLiveUpdate();   // pane dispose cancels a queued child-store display projection
       if (typeof zuAhSettingsDispose === "function") zuAhSettingsDispose();
+      if (typeof zuCommunityOpenDispose === "function") zuCommunityOpenDispose();   /* T021：社区打开提示条、在途记录与上限定时器随实例销毁（09 分片 T021 块） */
+      if (typeof zuCommunityNavDispose === "function") zuCommunityNavDispose();   /* T028：侧栏社区导航入口随实例销毁释放持有，末持有者摘本代节点（引用计数，specs/community.md §3.2） */
       if (typeof zuPetLibClose === "function") { try { zuPetLibClose(true); } catch (e) { } }   // v554：宠物库弹窗随实例销毁收起（文档级单例，05-pet-library-ui）
       try { if (zuQdIoObj && typeof ZuQuotaDetail !== "undefined" && ZuQuotaDetail) ZuQuotaDetail.release(zuQdIoObj); } catch (eQd) { }   // 套餐额度详情：实例销毁即撤销其弹框绑定
       clearInterval(heavyTimer);
@@ -2579,6 +2582,270 @@
       if (typeof statChartClose === "function") statChartClose();
       tip.remove();
       excBubble.remove();
+    }
+    /* ==================== T027 社区讨论导航挂载（specs/community.md §3.2、bridge-contract §5.3/§5.4） ====================
+     * 门控为真（05 分片 zuCommunityNavEnabled 读 window.__zusagePluginState.community 最小布尔投影）且锚点
+     * （本插件 insights 条目，zuCommunityNavFindAnchor 属性严格全等定位）在位时，在锚点之后插入一枚独立
+     * <button type="button">（不嵌进锚点内部、不克隆不替换宿主节点，nav.primary 既有条目零增删零换序）。
+     * 类名整串借宿主条目（同一文档命中宿主编译产物：悬停态/焦点环/深浅主题/reduced-motion 全随宿主 Token，
+     * 零自有颜色、字号与层级字面量）；图标 zuIcon("messageSquare")（清单里社区视图的 icon 写作
+     * message-square；ZU_ICONS 的键只许字母数字——zuUiLocalShape 的登记形状检查，带连字符会让
+     * 「随包图标就地更新」整包被拒——故登记名去掉连字符；T059 起登记进 00-ui-a，此前借用 chat 气泡；工厂带 typeof 守卫，错名静默落 dot 占位，
+     * 故有静态用例钉住注册表里有这个键）；可访问名走 L() 双语（title/aria-label＋可见文字节点）。
+     * 点击复用 openCommunity（同一函数对象，09 分片 T017/T021 打开链：500ms 合并窗/在途记录/提示条全共用，
+     * 不另起请求通道）；preventDefault＋stopPropagation 不冒泡成宿主点击；pointerdown 只 stopPropagation
+     * （宿主导航容器按 pointerdown 收焦点/选中态，不误认；不 preventDefault——会连带取消后续 click）；
+     * keydown Enter/Space 等价点击且 preventDefault 抑制按钮原生二次 click。监听只挂自有节点（节点摘除即
+     * 监听消失），零 document/window 级监听、零定时器、零观察器——React 重绘的局部观察与合并
+     * 刷新归 T029，本函数幂等可被任意节拍重复调用。
+     * 节点带 data-zusage-community-nav（05 分片常量，对账识别）＋代际属性（热重载旧代残留由新一代摘除自愈；
+     * 同代多实例只认领不重建，恰一个节点）。门控翻假（更高 revision 的 sidebarVisible:false 经 T025 槽→
+     * syncUpdate 必达）与锚点缺席（§3.2「找不到锚点则不挂」，fail-closed）都只经实例缓存摘自有节点——
+     * 门控为假的整条路径零 DOM 查询零建监听。缓存指向的节点被外层抛弃（React 重建容器）即视为无节点重建。
+     * 调度：api.syncUpdate 包装（T025 槽变化→实例通知必经）＋spawn 尾首拍；本实例 dispose 的完整卸载
+     * （摘节点）归 T028 接线，偏好仅关闭时不调 zuCommunityOpenDispose（在途打开存活到终态，T021 接口）。
+     * T028 卸载口径（specs/community.md §3.2「关闭、销毁、热更新时移除自有节点与监听」）：三条卸载
+     * 路径全走实例缓存与 05 分片的文档级持有计数（zuCommunityNavHold/Release）——①关开关＝门控翻假，
+     * sync 内 Unmount（缓存空即零开销，末持有者先到先摘）；②销毁＝dispose 接线 zuCommunityNavDispose
+     * （引用计数归 0 才摘本代节点，其余实例先销毁时节点存活、恰一个仍可点）；③热更新＝旧代 stale/
+     * instanceDisposed 双守卫不再对账（迟到的 sync 挂不回去），新代首拍 sweep 本代标记的旧残留重建，
+     * 旧代计数随旧代 dispose 收敛归 0 且摘除核对代际、不误伤新代节点。卸载零残留：只 remove 自有
+     * 节点本身，宿主 nav.primary 既有条目（含 insights）零增删零换序零属性写入。
+     * T029 React 重绘（specs/community.md §3.2）：主路径仍是 syncUpdate（幂等自愈：锚点换了就搬、
+     * 重复恰一个、四类重绘最迟一拍收敛）；观察器只做条件性补充——仅门控真且节点已挂时建立，观察
+     * 锚点容器的父层＋容器本身（局部，绝不 document／body），rAF 合并回调（一拍 N 次变更一次
+     * sync），回调只调幂等 sync；门控翻假／锚点缺席 unmount／实例 dispose 立即 disconnect，未启用
+     * 社区导航时全文档零观察器。监听归属（A01 建议）：处理器数组随节点存，认领即重绑到认领实例
+     * 闭包——先挂实例 dispose 后点击仍走存活实例的 openCommunity。无周期定时器、无 Fiber、无
+     * 中文文本匹配。 */
+    var ZU_CMTY_NAV_GEN_ATTR = "data-zusage-community-nav-gen";
+    var ZU_CMTY_NAV_DOT_ATTR = "data-zusage-community-nav-dot";
+    var zuCmtyNavNode = null;   /* 本实例认领的自有导航按钮（实例缓存：摘除走缓存、门控假零查询；多实例共享同一 DOM 节点） */
+    /* ---------- T066 未读小圆点（specs/community.md §6「仅社区入口」）----------
+     * 圆点是导航按钮的子节点（随按钮节点同生共死：unmount／dispose／门控翻假摘按钮即摘圆点，
+     * 无独立清理路径）；显示条件＝05 分片 zuCommunityNavUnread()（持久槽未读位）为真。
+     * 上色用宿主语义色变量（零裸色：色值全部来自 var，宿主缺失时回落插件 Token 同源变量）；
+     * 尺寸是自有几何常量（非颜色/字号/层级）。幂等：状态不变零写（含位置对账的值守卫）。 */
+    function zuCommunityNavDotOf(n) {
+      try {
+        for (var c = n.firstChild; c; c = c.nextSibling) {
+          if (c.nodeType === 1 && c.getAttribute && c.getAttribute(ZU_CMTY_NAV_DOT_ATTR) === "1") return c;
+        }
+      } catch (eScan) { }
+      return null;
+    }
+    function zuCommunityNavDotSync(n, doc, want) {
+      var dot = zuCommunityNavDotOf(n);
+      if (want && !dot) {
+        try {
+          dot = doc.createElement("span");
+          dot.setAttribute(ZU_CMTY_NAV_DOT_ATTR, "1");
+          dot.setAttribute("aria-hidden", "true");
+          dot.style.backgroundColor = "var(--zu-ui-c-danger,var(--color-destructive))";   /* 无回退：T027 块零裸色；内层写法登记在 tests/overlay-ui-token-wraps 的 GOLD_FORMS */
+          dot.style.width = "7px";
+          dot.style.height = "7px";
+          dot.style.borderRadius = "9999px";
+          dot.style.marginLeft = "6px";
+          dot.style.marginRight = "2px";
+          dot.style.display = "inline-block";
+          dot.style.flex = "0 0 auto";
+          n.appendChild(dot);
+        } catch (eDot) { }
+      } else if (!want && dot && dot.parentNode) {
+        try { dot.parentNode.removeChild(dot); } catch (eDotRm) { }
+      }
+      try {
+        /* 位置对账：标签刷新重排后圆点恒在末子节点（值守卫，就位零写）。末子节点读取兼容两套夹具桩：
+         * assets-view-dom 有 lastChild；mini-dom 没有（退化到 lastElementChild——文字节点不算元素，语义相同）。 */
+        var last = (n.lastChild !== undefined) ? n.lastChild : n.lastElementChild;
+        if (dot && dot.parentNode === n && last !== dot) n.appendChild(dot);
+      } catch (ePos) { }
+    }
+    function zuCommunityNavUnmount() {
+      zuCmtyNavObsStop();   /* T029：卸载即断开局部观察器（观察器空时是零成本空转；先于缓存早退，防「缓存空但观察器仍在」的残留） */
+      var n = zuCmtyNavNode;
+      zuCmtyNavNode = null;
+      if (!n) return;
+      try { if (typeof zuCommunityNavRelease === "function") zuCommunityNavRelease(); } catch (eNavRel) { }   /* T028：缓存非空即持有一次，摘除即释放（引用计数平衡；缓存空不释放别人的计数） */
+      try {
+        if (n.parentNode && typeof n.removeChild === "function") n.parentNode.removeChild(n);
+        else if (typeof n.remove === "function") n.remove();
+      } catch (eNavRm) { }
+    }
+    /* 监听绑定/重绑（T029，A01 复核建议）：处理器数组随节点存（zuCmtyNavHandlers），认领路径按它
+     * 摘旧绑新——监听归属转移到认领（存活）实例闭包，先挂实例 dispose 后点击仍走活实例的
+     * openCommunity。绑定只发生在 Build 与认领两处，普通 sync 只做引用比对不动监听（无翻烙饼）。 */
+    function zuCommunityNavBind(b) {
+      var handlers = [
+        ["click", function (ev) {   /* 与设置底栏入口同一条打开链（T021：合并窗按窗口语义跨入口生效） */
+          try { if (ev && ev.stopPropagation) ev.stopPropagation(); } catch (eStop) { }
+          try { if (ev && ev.preventDefault) ev.preventDefault(); } catch (ePre) { }
+          openCommunity(ev);
+        }],
+        ["pointerdown", function (ev) {   /* 按下不冒泡：宿主导航容器不误认；不 preventDefault（会取消后续 click） */
+          try { if (ev && ev.stopPropagation) ev.stopPropagation(); } catch (ePd) { }
+        }],
+        ["keydown", function (ev) {   /* 键盘等价路径（09 分片提示条同款判定）；preventDefault 抑制原生二次 click */
+          if (ev && (ev.key === "Enter" || ev.key === " ")) {
+            try { if (ev.stopPropagation) ev.stopPropagation(); } catch (eKs) { }
+            try { if (ev.preventDefault) ev.preventDefault(); } catch (eKp) { }
+            openCommunity(ev);
+          }
+        }]
+      ];
+      for (var i = 0; i < handlers.length; i++) {
+        try { b.addEventListener(handlers[i][0], handlers[i][1]); } catch (eBind) { }
+      }
+      try { b.zuCmtyNavHandlers = handlers; } catch (eStore) { }
+      return handlers;
+    }
+    function zuCommunityNavRebind(n) {
+      var old = null;
+      try { old = n && n.zuCmtyNavHandlers ? n.zuCmtyNavHandlers : null; } catch (eOldH) { old = null; }
+      if (old) {
+        for (var i = 0; i < old.length; i++) {
+          try { n.removeEventListener(old[i][0], old[i][1]); } catch (eUn) { }
+        }
+      }
+      return zuCommunityNavBind(n);
+    }
+    function zuCommunityNavBuild(anchor, label) {
+      var doc = typeof document !== "undefined" ? document : null;
+      if (!anchor || !doc || typeof doc.createElement !== "function") return null;
+      var b;
+      try { b = doc.createElement("button"); } catch (eCreate) { return null; }
+      if (!b || typeof b.setAttribute !== "function") return null;
+      try {
+        b.setAttribute("type", "button");   /* 独立 button[type=button]，可聚焦、原生键盘语义 */
+        var cls = anchor.getAttribute("class");   /* 借宿主条目类名：悬停/焦点环/主题全随宿主，不写自有颜色字号 */
+        if (cls) b.setAttribute("class", cls);
+        b.setAttribute(ZU_COMMUNITY_NAV_ATTR, "1");   /* 05 分片常量：本模块自有导航按钮标记 */
+        b.setAttribute(ZU_CMTY_NAV_GEN_ATTR, String(MY_GEN));   /* 代际随节点：换代残留可识别摘除 */
+        if (label) { b.setAttribute("title", label); b.setAttribute("aria-label", label); }   /* 可访问名走 L() 双语 */
+      } catch (eAttr) { return null; }
+      try {
+        if (typeof zuIcon === "function" && typeof doc.createElement === "function") {
+          var holder = doc.createElement("span");
+          holder.innerHTML = zuIcon("messageSquare", 16, "size-4");   /* 固定工厂产物（ZU_ICONS 的 messageSquare），无用户输入 */
+          if (holder.firstChild) b.appendChild(holder.firstChild);
+        }
+        if (label && typeof doc.createTextNode === "function") b.appendChild(doc.createTextNode(label));
+      } catch (eBody) { }
+      try { zuCommunityNavBind(b); } catch (eListen) { }
+      return b;
+    }
+    function zuCommunityNavSync(scope) {
+      if (typeof instanceDisposed !== "undefined" && instanceDisposed) return;   /* T028：已销毁实例的迟到 sync（instances 数组不摘除，帧推送仍会调到）不再做任何导航对账——含门控真时的锚点查询，卸载后 syncUpdate 路径零本模块 DOM 开销 */
+      if (typeof stale === "function" && stale()) return;   /* 换代旧实例不再动 DOM（新一代 sync 接管/清理） */
+      if (typeof mobileMode !== "undefined" && mobileMode) { zuCommunityNavUnmount(); return; }   /* 远控页无宿主导航 */
+      var enabled = false;
+      try { enabled = typeof zuCommunityNavEnabled === "function" ? !!zuCommunityNavEnabled() : false; } catch (eGate) { enabled = false; }
+      if (!enabled) { zuCommunityNavUnmount(); return; }   /* 门控为假（含翻假）：只走缓存摘除，零 DOM 查询零建监听 */
+      var anchor = null;
+      try { anchor = typeof zuCommunityNavFindAnchor === "function" ? zuCommunityNavFindAnchor(scope) : null; } catch (eFind) { anchor = null; }
+      var doc = typeof document !== "undefined" ? document : null;
+      var bar = anchor && anchor.parentNode ? anchor.parentNode : null;
+      if (!anchor || !bar || !doc) { zuCommunityNavUnmount(); return; }   /* 锚点缺席 fail-closed（§3.2「找不到锚点则不挂」） */
+      if (zuCmtyNavNode && (!zuCmtyNavNode.parentNode || typeof zuCmtyNavNode.parentNode.nodeType !== "number")) {
+        zuCmtyNavNode = null;   /* 自有节点被外层抛弃（React 重建导航容器等）：按无节点重建 */
+        try { if (typeof zuCommunityNavRelease === "function") zuCommunityNavRelease(); } catch (eOrphRel) { }   /* T028：抛弃即释放持有，重建时再 Hold（计数不涨） */
+      }
+      var unread = false;
+      try { unread = typeof zuCommunityNavUnread === "function" ? zuCommunityNavUnread() === true : false; } catch (eUnread) { unread = false; }   /* T066：未读位（持久槽），缺函数按无圆点 */
+      var label = L("社区讨论", "Community") + (unread ? L("（有未读动态）", " (unread)") : "");   /* T066：可访问名带未读态 */
+      if (!zuCmtyNavNode) {
+        var existing = null;
+        try { existing = typeof zuCommunityNavOwn === "function" ? zuCommunityNavOwn(scope) : null; } catch (eOwn) { existing = null; }
+        if (existing && typeof existing.getAttribute === "function" &&
+            existing.getAttribute(ZU_CMTY_NAV_GEN_ATTR) === String(MY_GEN)) {
+          zuCmtyNavNode = existing;   /* 同窗同代兄弟实例先挂的：认领不重建（多实例/多拍恰一个节点） */
+          try { if (typeof zuCommunityNavHold === "function") zuCommunityNavHold(); } catch (eAdoptHold) { }   /* T028：认领也是持有（引用计数），否则先挂实例先销毁会把仍存活的节点摘走 */
+          try { zuCommunityNavRebind(existing); } catch (eAdoptRe) { }   /* T029（A01 建议）：认领即重绑——监听归属转移到认领实例闭包，先挂实例 dispose 后点击走活实例的 openCommunity */
+        } else {
+          if (existing) { try { existing.parentNode.removeChild(existing); } catch (eOld) { } existing = null; }   /* 上一代残留：摘除自愈（旧代的持有由旧代实例自己的 dispose 收敛） */
+          var built = null;
+          try { built = zuCommunityNavBuild(anchor, label); } catch (eBuild) { built = null; }
+          if (!built) return;   /* 造不出（缺 document/属性不可写）：fail-closed 不挂、不报错 */
+          try { bar.insertBefore(built, anchor.nextSibling); } catch (eIns) { return; }
+          zuCmtyNavNode = built;
+          try { if (typeof zuCommunityNavHold === "function") zuCommunityNavHold(); } catch (eBuildHold) { }   /* T028：新建持有 */
+        }
+      }
+      var n = zuCmtyNavNode;
+      try {
+        if (n.parentNode !== bar || anchor.nextSibling !== n) bar.insertBefore(n, anchor.nextSibling);   /* 位置对账：锚点被 React 重建/条目重排后搬回锚点之后（insertBefore 移动保留监听） */
+      } catch (ePos) { }
+      try { zuCommunityNavDotSync(n, doc, unread); } catch (eDotSync) { }   /* T066：圆点增删与就位（幂等，状态不变零写）；随按钮节点同生共死 */
+      try {
+        if (n.getAttribute("title") !== label) {   /* 可访问名跟随语言与未读态（title/aria-label＋可见文字节点；文字节点摘旧插新不动圆点——它不是文字节点） */
+          n.setAttribute("title", label);
+          n.setAttribute("aria-label", label);
+          for (var c = n.firstChild; c; ) {
+            var nxt = c.nextSibling;
+            if (c.nodeType === 3) { try { n.removeChild(c); } catch (eTxt) { } }
+            c = nxt;
+          }
+          if (typeof doc.createTextNode === "function") n.appendChild(doc.createTextNode(label));
+          try { var d2 = zuCommunityNavDotOf(n); var last2 = (n.lastChild !== undefined) ? n.lastChild : n.lastElementChild; if (d2 && last2 !== d2) n.appendChild(d2); } catch (eDotPos) { }   /* T066：标签重插后圆点归位末子节点 */
+        }
+      } catch (eLbl) { }
+      try { zuCmtyNavObsEnsure(bar); } catch (eEns) { }   /* T029：门控真且节点已挂才持有局部观察器（随容器换位重挂）；门控假/unmount/dispose 路径不经过这里 */
+    }
+    /* ---------- T029 React 重绘（specs/community.md §3.2「重绘：优先复用 Overlay 更新节拍，必要时
+     * 只观察导航局部容器并合并刷新」）---------- 主路径仍是实例 syncUpdate（幂等：锚点换了就搬、
+     * 重复恰一个），观察器只补「容器被换/条目重建后等不到下一次帧推送」的空窗：仅门控为真且自有
+     * 节点已挂时建立，观察对象＝锚点容器的父层（容器整段被换也能收到）＋容器本身（条目级增删），
+     * 绝不观察 document／body；回调经 rAF 合并（一拍 N 次变更一次 sync；无 rAF 的切片沙箱直接
+     * 同步调幂等 sync）；门控翻假／锚点缺席 unmount／实例 dispose 立即 disconnect——未启用社区
+     * 导航时全文档零观察器。回调里只调幂等的 zuCommunityNavSync（缺省 document scope，
+     * 健康态恰一次锚点查询、零 DOM 写入，观察器自身写入引发的下一拍天然终止）。 */
+    var zuCmtyNavObserver = null, zuCmtyNavObsBar = null, zuCmtyNavObsQueued = 0;
+    function zuCmtyNavObsStop() {
+      try { if (zuCmtyNavObserver && typeof zuCmtyNavObserver.disconnect === "function") zuCmtyNavObserver.disconnect(); } catch (eStop) { }
+      zuCmtyNavObserver = null; zuCmtyNavObsBar = null;
+    }
+    function zuCmtyNavObsFire() {
+      if (zuCmtyNavObsQueued) return;
+      zuCmtyNavObsQueued = 1;
+      if (typeof requestAnimationFrame !== "function") { zuCmtyNavObsQueued = 0; try { zuCommunityNavSync(); } catch (eFire) { } return; }
+      requestAnimationFrame(function () {
+        zuCmtyNavObsQueued = 0;
+        try { zuCommunityNavSync(); } catch (eRaf) { }
+      });
+    }
+    function zuCmtyNavObsEnsure(bar) {
+      if (typeof MutationObserver !== "function" || !bar) return;   /* 沙箱/老内核无观察器：退化为 sync 节拍自愈 */
+      var parent = bar.parentElement || bar;   /* 局部：导航容器的父层（容器整段被换也能收到）；父层缺席退化为容器本身 */
+      if (zuCmtyNavObserver) {
+        if (zuCmtyNavObsBar === bar) return;
+        try { if (typeof zuCmtyNavObserver.disconnect === "function") zuCmtyNavObserver.disconnect(); } catch (eRe) { }
+      }
+      try {
+        if (!zuCmtyNavObserver) zuCmtyNavObserver = new MutationObserver(zuCmtyNavObsFire);
+        zuCmtyNavObserver.observe(parent, { childList: true });
+        if (parent !== bar) zuCmtyNavObserver.observe(bar, { childList: true });
+        zuCmtyNavObsBar = bar;
+      } catch (eObs) { zuCmtyNavObsStop(); }
+    }
+    /* T028 实例销毁路径（dispose 接线）：释放本实例持有；计数归 0 的最后一个持有者把本代节点从
+     * DOM 摘掉（零残留：不留占位/属性/监听——监听随节点消失），其余实例先销毁时节点存活、缓存与
+     * 监听原样（点开链同代内仍通：seam 是进程级，pane 级 dispose 只清该实例的在途与提示条）。
+     * 摘除前核对节点代际：热更换代时本代节点可能已被新一代 sweep 换新（parentNode 已空或 gen 已
+     * 是新代）——只摘本代的，绝不误伤新一代重建的节点；旧代实例此后 instanceDisposed/stale 双守卫
+     * 不再做任何对账，旧代迟到的 sync 挂不回去。偏好仅关闭走门控翻假路径（sync 内 Unmount，引用
+     * 计数随之归 0），不经这里；这里也不调 zuCommunityOpenDispose（在途打开存活到终态，T021 接口）。 */
+    function zuCommunityNavDispose() {
+      zuCmtyNavObsStop();   /* T029：实例销毁即断开本实例的局部观察器（其余实例的观察器与节点不受影响，其下一拍 sync 会重新 Ensure） */
+      var n = zuCmtyNavNode;
+      zuCmtyNavNode = null;
+      var left = 1;
+      try { left = typeof zuCommunityNavRelease === "function" ? zuCommunityNavRelease() : 1; } catch (eRel) { left = 1; }
+      if (left > 0 || !n) return;   /* 还有别的实例持有：节点留着（其余实例仍恰一个且可点） */
+      try {
+        var mine = !n.getAttribute || n.getAttribute(ZU_CMTY_NAV_GEN_ATTR) === String(MY_GEN);   /* 只摘本代：换代后缓存指向的可能是新一代节点 */
+        if (mine && n.parentNode && typeof n.removeChild === "function") n.parentNode.removeChild(n);
+        else if (mine && typeof n.remove === "function") n.remove();
+      } catch (eDispRm) { }
     }
     /* 3.0 渲染端热更新状态迁移（U01）：元素在设置面板内的稳定定位——data 属性优先，其次面板内的 tag.class 链。
      * 热更新是整条重注入（分片共享同一闭包，无法局部替换），上一代在卸载前导出、新代首个实例认领。 */
@@ -2719,7 +2986,7 @@
       },
       render: render,
       applyBarTheme: applyBarTheme,
-      syncUpdate: syncUpdate,
+      syncUpdate: function () { syncUpdate(); try { if (typeof zuCommunityNavSync === "function") zuCommunityNavSync(); } catch (eCmtyNavSync) { } },   /* T027：社区导航入口挂实例 sync 节拍（T025 槽变化→实例通知必经；门控假零 DOM 查询；分片缺席的切片沙箱直接跳过） */
       themeBusy: function () { return zuThemePaneBusy; },
       themeCapabilityChanged: function () {
         /* The client may have been replaced (hot reload / theme domain coming online after boot).
@@ -2883,6 +3150,9 @@
     try { if (typeof zuArchBoot === "function") zuArchBoot(); } catch (e) { }
     /* 左栏「市场行情」入口是进程级分片，顶层零副作用——随首个实例创建在此幂等启动；分片缺席的切片沙箱直接跳过 */
     try { if (typeof zuMktNavBoot === "function") zuMktNavBoot(); } catch (e) { }
+    /* T027：社区讨论左侧导航入口——实例级挂载（复用 09 分片 openCommunity），spawn 首拍幂等 sync：
+     * 门控为假零 DOM 查询零监听（specs/community.md §3.2）；React 重绘的局部观察与合并刷新归 T029 */
+    try { if (typeof zuCommunityNavSync === "function") zuCommunityNavSync(); } catch (e) { }
     /* v603：套餐限额恢复自动续跑是进程级分片，顶层零副作用——随首个实例创建在此幂等启动；
      * 默认关（zusage3.autoResume 仅显式 "1" 开），关闭时零足迹；分片缺席的切片沙箱直接跳过 */
     try { if (typeof zuQarBoot === "function") zuQarBoot(); } catch (e) { }

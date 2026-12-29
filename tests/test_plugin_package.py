@@ -141,6 +141,43 @@ class PluginPackageTests(unittest.TestCase):
         sync_spec.loader.exec_module(sync_mod)
         self.assertEqual(sync_mod.check_manifests(ROOT), [])
 
+    def test_community_files_are_in_every_distribution_manifest(self):
+        """T059：社区讨论的每个文件都要进全部分发清单——源码树（sync_plugin.FILES）、发行包
+        （release_tool／release_unpack）与两份插件清单的 packageLayout；少一处就会出现「仓库有、发行没有」。"""
+        community = ["community-preferences.cjs", "community-github.cjs", "community-participation.cjs", "community-upload.cjs", "community-local.cjs", "community-oauth.cjs", "community-auth.cjs",
+                     "community-cache.cjs", "community-write.cjs", "extension-community.cjs",
+                     "extension-view-community.js"]
+        sync_spec = importlib.util.spec_from_file_location("sync_plugin_community_manifest_test", ROOT / "sync_plugin.py")
+        sync_mod = importlib.util.module_from_spec(sync_spec)
+        sync_spec.loader.exec_module(sync_mod)
+        rt_spec = importlib.util.spec_from_file_location("release_tool_community_manifest_test", ROOT / "release_tool.py")
+        rt = importlib.util.module_from_spec(rt_spec)
+        rt_spec.loader.exec_module(rt)
+        ru_spec = importlib.util.spec_from_file_location("release_unpack_community_manifest_test", ROOT / "release_unpack.py")
+        ru = importlib.util.module_from_spec(ru_spec)
+        ru_spec.loader.exec_module(ru)
+        # 插件目录独有文件（仓库根没有副本）：裸名在发行源清单里，带 plugins/ 前缀的名在发行包清单里
+        for name in community:
+            with self.subTest(name=name):
+                self.assertIn(name, sync_mod.RELEASE_PLUGIN_FILES)
+                self.assertIn(name, rt.SOURCES)
+                self.assertIn(name, ru.PLUGIN_FILES)
+                zipped = "plugins/zcode-token-usage-statusbar/" + name
+                self.assertIn(zipped, sync_mod.RELEASE_ZIP_FILES)
+                self.assertIn(zipped, rt.NAMES)
+                self.assertIn(zipped, ru.ALLOWED_FILES)
+                for rel in (".zcode-plugin/plugin.json", ".claude-plugin/plugin.json"):
+                    manifest = json.loads((PLUGIN / rel).read_text(encoding="utf-8"))
+                    self.assertIn(zipped, (manifest.get("packageLayout") or {}).get("files"), rel)
+        # 两个插件清单逐字节相同（镜像）
+        self.assertEqual((PLUGIN / ".zcode-plugin/plugin.json").read_bytes(),
+                         (PLUGIN / ".claude-plugin/plugin.json").read_bytes())
+        # 源码与发行产物一致：发行包里的视图产物必须等于当前分片拼接结果
+        build_spec = importlib.util.spec_from_file_location("build_community_view_manifest_test", ROOT / "scripts" / "build_community_view.py")
+        build_mod = importlib.util.module_from_spec(build_spec)
+        build_spec.loader.exec_module(build_mod)
+        self.assertEqual(build_mod.assemble_bytes(ROOT)[0], (PLUGIN / "extension-view-community.js").read_bytes())
+
     def test_modular_overlay_sources_assemble_byte_identically(self):
         build_spec = importlib.util.spec_from_file_location("build_overlay_test", ROOT / "scripts" / "build_overlay.py")
         build_mod = importlib.util.module_from_spec(build_spec)
@@ -202,7 +239,7 @@ class PluginPackageTests(unittest.TestCase):
         #      catalog、thumbnail、external、client、session、draft、stats、center、env-lease
         # 105 = 104 + 05-resmon-theme.js（v852 资源中心「主题」页签的数据面：页签打开期间经主进程
         #      theme-diag 只读主题包隔离世界的诊断钩子，派生帧率／场景耗时）
-        self.assertEqual(len(parts), 105)   # 92（V4.4 §23 经典速度卡五分片退役）+1（重落线合并带入 main 地线新增分片）+1（00-ui-d-composer-status.js）+1（周期消费联动浮层）+9（主题常驻分片，按需下载架构）+1（05-resmon-theme.js）
+        self.assertEqual(len(parts), 106)   # 92（V4.4 §23 经典速度卡五分片退役）+1（重落线合并带入 main 地线新增分片）+1（00-ui-d-composer-status.js）+1（周期消费联动浮层）+9（主题常驻分片，按需下载架构）+1（05-resmon-theme.js）+1（05-sidebar-community-button.js）
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
@@ -300,6 +337,20 @@ class PluginPackageTests(unittest.TestCase):
         self.assertTrue(assembled.startswith(b"<!doctype html>"), "视图页是完整的 HTML 文档")
         self.assertEqual(assembled, (PLUGIN / "extension-view-assets.js").read_bytes())
         self.assertFalse((ROOT / "extension-view-assets.js").exists(), "视图页产物只进插件目录，不在仓库根")
+        self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
+
+    def test_modular_community_view_sources_assemble_byte_identically(self):
+        # 社区讨论视图页：extension-view-community.js 分片化（src/community-view/ → scripts/build_community_view.py），
+        # 产物只在插件目录；与 assets-view 同款逐字节比较，分片个数不钉。
+        build_spec = importlib.util.spec_from_file_location("build_community_view_test", ROOT / "scripts" / "build_community_view.py")
+        build_mod = importlib.util.module_from_spec(build_spec)
+        build_spec.loader.exec_module(build_mod)
+        assembled, parts = build_mod.assemble_bytes(ROOT)
+        self.assertEqual([p.name for p in parts][:1], ["00-head.js"])
+        self.assertEqual([p.name for p in parts][-1:], ["99-tail.js"])
+        self.assertTrue(assembled.startswith(b"<!doctype html>"), "视图页是完整的 HTML 文档")
+        self.assertEqual(assembled, (PLUGIN / "extension-view-community.js").read_bytes())
+        self.assertFalse((ROOT / "extension-view-community.js").exists(), "视图页产物只进插件目录，不在仓库根")
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
 
     def test_release_skill_requires_post_release_pr_merge_and_verification(self):
@@ -549,6 +600,7 @@ class AntiReworkContractTests(unittest.TestCase):
                 ("theme_pkg.py", ["--check"]),
                 ("build_assets_view.py", ["--check"]),
                 ("build_market_view.py", ["--check"]),   # 市场行情中心视图页（#964 接线时漏更新本清单，每日巡检 2026-12-17）
+                ("build_community_view.py", ["--check"]),   # 社区讨论视图页
             ],
         )
 

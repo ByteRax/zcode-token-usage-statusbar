@@ -1221,11 +1221,41 @@ async function activate(ctx, deps = {}) {
     try { ctx.log.error("assets mount disabled:", e && e.message ? e.message : String(e)); } catch { /* ignore */ }
     assetsMount = null;
   }
+  /* 社区讨论挂载模块（specs/community.md §4）：与上面两个挂载同款——同一激活事务内惰性 require 并激活，
+   * 失败吞掉只记原因，不影响 insights / context / 行情 / 会话资源中心的注册与停用。
+   * 视图 community 全插件只在该模块里注册一次；GitHub 服务由模块在首次取数时才惰性创建，这里不触碰。
+   * 打开分派（specs/community-bridge-contract.md §1 通道②、LOCK.md）：community／app 两个字面量的 views.open 直写在
+   * 本文件并经 deps.openView 注入挂载模块——app 作用域，绝不落入单槽分派的 context／session／grant 分支；
+   * 模块订阅既有的运行目录事件流与轮询拍（不新建 fs.watch／周期定时器）消费 community-req-* 请求文件。 */
+  const openCommunityView = async () => {
+    await ctx.views.open("community", "app");
+  };
+  /* 偏好变化 → 重写 ext-status.json 的投影位（specs/community-bridge-contract.md §5.3，T025）：
+   * 主进程域盯着这个文件的变化把 {sidebarVisible, revision} 推给浮层；只传布尔与 revision。
+   * writeExtStatus 自己在零补丁模式拒绝落盘；模块回调里的异常不得外溢（与 assetsStatusChanged 同款纪律）。 */
+  function communityPreferencesChanged() {
+    try { writeExtStatus(); } catch { /* ignore */ }
+  }
+  let communityMount = null;
+  try {
+    const { createCommunityMount } = require("./extension-community.cjs");
+    communityMount = createCommunityMount(ctx, { ...deps, onRuntimeDirEvent, runtimeDir: RUNTIME_DIR, openView: openCommunityView, onPreferencesChanged: communityPreferencesChanged });
+    await communityMount.activate();
+  } catch (e) {
+    try { ctx.log.error("community mount disabled:", e && e.message ? e.message : String(e)); } catch { /* ignore */ }
+    communityMount = null;
+  }
   function assetsMountReady() {
     try {
       const status = assetsMount && typeof assetsMount.status === "function" ? assetsMount.status() : null;
       return !!(status && status.state === "active");
     } catch { return false; }
+  }
+  /* 社区偏好投影（契约 §5.3，T025）：挂载模块缺席或读失败给 null（浮层按键缺失处理＝隐藏，不覆盖更高 revision 的帧） */
+  function communityProjection() {
+    try {
+      return communityMount && typeof communityMount.preferencesProjection === "function" ? communityMount.preferencesProjection() : null;
+    } catch { return null; }
   }
 
   function writeRuntimeJsonAtomic(fileName, data) {
@@ -1258,6 +1288,8 @@ async function activate(ctx, deps = {}) {
       /* 行情挂载失败原因（v661 三态自诊断）：挂载成功为 null；missing=依赖文件缺失（部署不完整），
        * 否则为启动失败。旧主桥不认识该键会忽略，向后兼容。 */
       marketMountError: marketMountError,
+      /* 社区讨论侧栏偏好投影（T025）：{sidebarVisible:boolean, revision:int}；旧主桥不认识该键会忽略 */
+      community: communityProjection(),
       ts: Date.now(),
     });
   }
@@ -1418,8 +1450,12 @@ async function activate(ctx, deps = {}) {
 
   return {
     dispose() {
-      /* 停用路径先收会话资源中心挂载模块（终止它的 worker、退订运行目录事件），再收市场挂载模块
-       *（同步、≤300ms、自身吞错），再走原有清理。两个模块都自身吞错。 */
+      /* 停用路径先收社区讨论挂载模块（注销视图注册），再收会话资源中心挂载模块（终止它的 worker、退订运行目录事件），
+       * 再收市场挂载模块（同步、≤300ms、自身吞错），再走原有清理。三个模块都自身吞错。 */
+      if (communityMount) {
+        try { communityMount.deactivate(); } catch { /* ignore */ }
+        communityMount = null;
+      }
       if (assetsMount) {
         try { assetsMount.deactivate(); } catch { /* ignore */ }
         assetsMount = null;

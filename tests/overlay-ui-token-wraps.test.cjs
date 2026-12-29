@@ -173,6 +173,8 @@ const GOLD_FORMS = {
     'var(--color-border-hover,rgba(255,255,255,.24))',
   ],
   'c-danger': [
+    /* 社区讨论「左侧导航」入口的未读圆点（12 分片 T066）：T027 块要求零裸色，故不带回退 */
+    'var(--color-destructive)',
     'var(--color-destructive,#d8482f)',
     'var(--color-destructive,#ef4444)',
     'var(--color-destructive,#f87171)',

@@ -57,10 +57,11 @@ SOURCES = (*SYNC_FILES, "overlay_install.py", "plugin_auto_update.py",
            ".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/session-start.py",
            "hooks/prompt-submit.py", "commands/context.md", "commands/usage.md", "commands/install-overlay.md",
            "commands/uninstall-overlay.md", "commands/zusage-doctor.md", "commands/resource-monitor.md",
-           "extension-main.cjs", "extension-view-context.js", "extension-view-insights.js",
+           "community-preferences.cjs", "community-github.cjs", "community-participation.cjs", "community-upload.cjs", "community-local.cjs", "community-oauth.cjs", "community-auth.cjs", "community-cache.cjs", "community-write.cjs", "extension-main.cjs", "extension-view-context.js", "extension-view-insights.js",
            "extension-market.cjs", "extension-view-market.js", "extension-view-perf.js",
            "extension-view-perf-overview.js", "extension-view-perf-models.js", "market-engine.cjs",
-           "assets_query.py", "extension-assets.cjs", "extension-view-assets.js",
+           "assets_query.py", "extension-assets.cjs", "extension-community.cjs", "extension-view-assets.js",
+           "extension-view-community.js",
            "skills/zcode-token-usage/SKILL.md")
 NAMES = tuple(sorted(("LICENSE", "marketplace.json", *(PREFIX + p for p in SOURCES))))
 RELEVANT = ("LICENSE", "marketplace.json", "plugins", "release_tool.py", "sync_plugin.py", *SYNC_FILES,

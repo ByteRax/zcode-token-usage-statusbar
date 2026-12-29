@@ -905,6 +905,32 @@ class DeployHotUniverseTests(DeployHotMainTests):
         self.assertEqual(intentional_nondeploy_code - plugin_only_code, set(),
                          "「有意不部署」名单里有文件已不在台账，从名单删掉它")
 
+    def test_community_files_are_classified_for_deploy(self):
+        """T059（specs/community.md）：社区讨论的扩展侧文件与视图产物必须落插件面类别——
+        扩展侧是插件冷文件（扩展宿主激活期加载，完全重启后生效），视图页是纯文本页面（不走 node --check）；
+       两者都绝不能进热文件／业务域／可信同步，但必须能用 --files 点名。"""
+        plugin_cold = ("extension-community.cjs", "community-preferences.cjs", "community-github.cjs",
+                       "community-participation.cjs",
+                       "community-upload.cjs",
+                       "community-local.cjs",
+                       "community-oauth.cjs",
+                       "community-auth.cjs", "community-cache.cjs", "community-write.cjs")
+        for name in plugin_cold:
+            self.assertIn(name, deploy_hot.PLUGIN_COLD_FILES, name)
+            self.assertIn(name, deploy_hot.DEPLOYABLE_FILES, name)
+            self.assertNotIn(name, deploy_hot.HOT_FILES, name)
+            self.assertNotIn(name, deploy_hot.DOMAIN_FILES, name)
+            self.assertNotIn(name, deploy_hot.SYNC_ONLY_FILES, name)
+        self.assertIn("extension-view-community.js", deploy_hot.PLUGIN_VIEW_FILES)
+        self.assertIn("extension-view-community.js", deploy_hot.DEPLOYABLE_FILES)
+        self.assertNotIn("extension-view-community.js", deploy_hot.PLUGIN_COLD_FILES, "视图页不按代码做语法检查")
+        self.assertNotIn("extension-view-community.js", deploy_hot.HOT_FILES)
+        # 视图产物由分片拼接：deploy_hot 的重建规格必须指向真实构建器与源目录
+        self.assertEqual(deploy_hot._BUNDLE_SPECS.get("extension-view-community.js"),
+                         ("scripts/build_community_view.py", "src/community-view", "root"))
+        for name in plugin_cold + ("extension-view-community.js",):
+            self.assertNotIn(name, deploy_hot.NONDEPLOY_FILES, "社区文件参与部署，不能落 NONDEPLOY 余集: " + name)
+
     def test_source_rel_maps_plugin_only_names(self):
         self.assertEqual(deploy_hot.source_rel("overlay.js"), "overlay.js")
         self.assertEqual(deploy_hot.source_rel("extension-market.cjs"),

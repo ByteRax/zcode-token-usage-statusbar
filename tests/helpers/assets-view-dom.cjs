@@ -14,10 +14,15 @@ const FOCUSABLE_TAGS = new Set(['button', 'input', 'select', 'textarea', 'a']);
 class SNode {
   constructor(tag, doc) {
     this.tag = String(tag).toLowerCase();
-    this.doc = doc || null;
+    /* 回链字段（doc／children／parentNode）必须不可枚举（2026-11-28 与 2026-12-29 两次事故定案）：
+     * 断言失败时 Node 的 inspect／差分会沿回链把整棵树反复展开，原生堆指数膨胀（~15GB/秒）直至系统内存耗尽；
+     * 不可枚举后 inspect 只看得到叶子字段。可写（appendChild／removeChild 会改写），可配置（子类可覆盖）。 */
+    Object.defineProperties(this, {
+      doc: { value: doc || null, writable: true, enumerable: false, configurable: true },
+      children: { value: [], writable: true, enumerable: false, configurable: true },
+      parentNode: { value: null, writable: true, enumerable: false, configurable: true },
+    });
     this.attrs = {};
-    this.children = [];
-    this.parentNode = null;
     this.listeners = {};
     this._text = '';
     this.scrollTop = 0;
@@ -116,6 +121,17 @@ class SNode {
     if (this.doc) this.doc.loseFocus(child);
     child.parentNode = null;
     return child;
+  }
+  replaceChild(next, prev) {
+    /* 等价 replaceChild（语义同 market-view-harness）：prev 不在本节点下时退化为 appendChild */
+    const at = this.children.indexOf(prev);
+    if (at < 0) return this.appendChild(next);
+    if (next.parentNode) next.parentNode.removeChild(next);
+    this.children.splice(at, 1, next);
+    next.parentNode = this;
+    prev.parentNode = null;
+    if (this.doc) this.doc.loseFocus(prev);   /* 被换下的节点（或其后代）正聚焦：焦点落回 body 并派发 focusout */
+    return prev;
   }
   remove() { if (this.parentNode) this.parentNode.removeChild(this); }
   contains(node) { for (let n = node; n; n = n.parentNode) { if (n === this) return true; } return false; }

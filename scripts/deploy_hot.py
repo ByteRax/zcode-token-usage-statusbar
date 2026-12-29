@@ -78,13 +78,14 @@ SYNC_ONLY_FILES = tuple(n for n in _LEDGER_FILES if n not in HOT_FILES and n not
                         and n not in DOMAIN_FILES)
 # 插件缓存面（extension host 从插件目录加载）：激活期 require / 惰性 require / Python worker，
 # 部署后需完全重启（扩展宿主重新激活）才生效
-PLUGIN_COLD_FILES = ("extension-main.cjs", "extension-assets.cjs", "extension-market.cjs", "market-engine.cjs",
+PLUGIN_COLD_FILES = ("extension-main.cjs", "extension-assets.cjs", "extension-community.cjs", "community-preferences.cjs", "community-github.cjs", "community-participation.cjs", "community-upload.cjs", "community-local.cjs", "community-oauth.cjs", "community-auth.cjs", "community-cache.cjs", "community-write.cjs", "extension-market.cjs", "market-engine.cjs",
                      "assets_query.py")
 # 插件沙箱视图页：宿主按纯文本读取本文件作为页面内容，node --check 不适用
 PLUGIN_VIEW_FILES = ("extension-view-assets.js", "extension-view-context.js", "extension-view-insights.js",
                      "extension-view-market.js", "extension-view-perf.js",
                      "extension-view-perf-overview.js",
-                     "extension-view-perf-models.js")
+                     "extension-view-perf-models.js",
+                     "extension-view-community.js")
 # 台账里明确不参与任何运行目录部署的分发件（打包说明、hooks、commands、skills、插件清单等）
 NONDEPLOY_FILES = tuple(sorted((set(_LEDGER_FILES) | set(_LEDGER_PLUGIN_ONLY))
                                - set(HOT_FILES) - set(COLD_FILES) - set(DOMAIN_FILES) - set(SYNC_ONLY_FILES)
@@ -337,6 +338,7 @@ _BUNDLE_SPECS = {
     "pet-library.cjs": ("scripts/build_pet.py", "src/pet", "src_dir"),
     "market-engine.cjs": ("scripts/build_market.py", "src/market", "root"),
     "extension-view-assets.js": ("scripts/build_assets_view.py", "src/assets-view", "root"),
+    "extension-view-community.js": ("scripts/build_community_view.py", "src/community-view", "root"),
 }
 _BUILDER_CACHE = {}
 

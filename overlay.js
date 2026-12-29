@@ -1106,6 +1106,14 @@
     show: { win: 1, turn: 1, today: 1, sub: 1, tools: 1, git: 1, proj: 1, subRate: 1, wfChip: 1, sysmon: 0 },   
     ctxOv: "", data: null,
     lang: "zh", theme: "default", pluginUpdate: window.__zusagePluginState || null,
+    
+
+
+
+
+
+    communityPref: null,
+    communityUnread: false,
      
     barJust: "between",
     barOrder: ZU_BAR_KEYS.slice(),
@@ -2194,10 +2202,86 @@
     if (!result || typeof result.id !== "string") return;
     var done = pluginRequestCallbacks[result.id] || accountHubCallbacks[result.id];
     if (!done) return;
-    delete pluginRequestCallbacks[result.id];
-    delete accountHubCallbacks[result.id];
+    
+
+
+    if (!(result.ok === true && result.phase === "accepted")) {
+      delete pluginRequestCallbacks[result.id];
+      delete accountHubCallbacks[result.id];
+    }
     try { done(result); } catch (e) { FATAL.pluginResultErr = "result handler failed"; }
   };
+  
+
+
+
+
+
+
+
+
+
+
+
+  function zuCommunityPrefMerge(pref) {
+    if (!pref || typeof pref !== "object" || Array.isArray(pref) || typeof pref.sidebarVisible !== "boolean") return false;
+    var rev = pref.revision;
+    if (typeof rev !== "number" || !isFinite(rev) || rev !== Math.floor(rev) || rev < 0 || rev > Number.MAX_SAFE_INTEGER) return false;
+     
+    var unread = pref.unread === true;
+    if (state.communityPref) {
+      if (rev < state.communityPref.revision) return false;    
+      if (rev === state.communityPref.revision) {
+        
+
+
+        if (unread === (state.communityUnread === true)) return false;    
+        state.communityUnread = unread;
+        zuCmtyUnreadNotifyInstances();
+        return true;
+      }
+    }
+    state.communityPref = { sidebarVisible: pref.sidebarVisible, revision: rev };
+    var unreadChanged = unread !== (state.communityUnread === true);
+    state.communityUnread = unread;
+    if (unreadChanged) zuCmtyUnreadNotifyInstances();    
+    return true;
+  }
+   
+  function zuCmtyUnreadNotifyInstances() {
+    if (typeof instances === "undefined" || !instances) return;
+    for (var i = 0; i < instances.length; i++) { try { if (instances[i] && typeof instances[i].syncUpdate === "function") instances[i].syncUpdate(); } catch (eCmtyUnreadSync) { } }
+  }
+  var zuCmtyPrefBooted = false;
+  function zuCommunityPrefBootOnce() {
+     
+    if (zuCmtyPrefBooted || state.communityPref) return;
+    zuCmtyPrefBooted = true;
+    if (typeof pluginRequest !== "function") return;
+    pluginRequest("market-config-get", {}, function (res) {
+      if (stale()) return;
+      if (!res || res.ok !== true || !res.community || typeof res.community !== "object" || Array.isArray(res.community)) return;
+      
+
+
+
+      if (state.communityPref && state.communityPref.revision === res.community.revision) return;
+      if (!zuCommunityPrefMerge(res.community)) return;
+       
+      if (typeof window !== "undefined" && window.__zusagePluginState && typeof window.__zusagePluginState === "object" && !Array.isArray(window.__zusagePluginState)) {
+        window.__zusagePluginState.community = { sidebarVisible: state.communityPref.sidebarVisible, revision: state.communityPref.revision };
+      }
+      if (typeof instances !== "undefined" && instances) {
+        for (var i = 0; i < instances.length; i++) { try { if (instances[i] && typeof instances[i].syncUpdate === "function") instances[i].syncUpdate(); } catch (eCmtyBootSync) { } }
+      }
+    });
+  }
+  
+
+  if (typeof state !== "undefined" && state.communityPref === null && typeof window !== "undefined" && window.__zusagePluginState &&
+      window.__zusagePluginState.community && typeof window.__zusagePluginState.community === "object") {
+    try { zuCommunityPrefMerge(window.__zusagePluginState.community); } catch (eCmtySeed) { }
+  }    
 
 
 
@@ -2462,6 +2546,10 @@ var ZU_ICONS = {
   pet: '<circle cx="7" cy="9" r="1.6"/><circle cx="12" cy="6.5" r="1.6"/><circle cx="17" cy="9" r="1.6"/><circle cx="4.5" cy="14" r="1.4"/><circle cx="19.5" cy="14" r="1.4"/><path d="M12 11c-2.8 0-5.5 2.6-5.5 5.4 0 1.5 1.2 2.6 2.7 2.6 1 0 1.8-.4 2.8-.4s1.8.4 2.8.4c1.5 0 2.7-1.1 2.7-2.6C17.5 13.6 14.8 11 12 11z"/>',
    
   chat: '<path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H5l1.7-3.4A8.5 8.5 0 1 1 21 11.5Z"/><path d="M9 12h.01M15 12h.01" stroke-width="2.5"/>',
+  
+
+
+  messageSquare: '<path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/>',
   coffee: '<path d="M4 8h13v7a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zM17 9h2a3 3 0 0 1 0 6h-2M3 23h17M8 4c-2-2 2-2 0-4M13 4c-2-2 2-2 0-4"/>',
   
 
@@ -2976,8 +3064,21 @@ function zuCsSideOf(key, nativeAfter, order) {
       state.marketSettings = s.marketSettings;
       if (typeof zuMktOnPush === "function") { try { zuMktOnPush(); } catch (eMktPush) { } }
     }
+    
+
+
+
+    if (s && s.community && typeof s.community === "object" && typeof zuCommunityPrefMerge === "function") {
+      try { zuCommunityPrefMerge(s.community); } catch (eCmtyPref) { }
+    }
     var projectedState = typeof zuStripHiddenPluginState === "function" ? zuStripHiddenPluginState(s)
       : (typeof zuStripQuotaProjection === "function" ? zuStripQuotaProjection(s) : s);
+    
+
+
+    if (state.communityPref && projectedState && typeof projectedState === "object" && !Array.isArray(projectedState)) {
+      projectedState.community = { sidebarVisible: state.communityPref.sidebarVisible, revision: state.communityPref.revision };
+    }
     if (JSON.stringify(state.pluginUpdate) === JSON.stringify(projectedState)) {
       if (mobileChanged) instances.forEach(function (inst) { inst.syncUpdate(); });
       return;
@@ -61232,6 +61333,91 @@ function zuRcTopMenuKey(e) {
     zuArchSync();   
     zuArchArm();
   }
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  var ZU_COMMUNITY_NAV_ATTR = "data-zusage-community-nav";
+
+   
+  function zuCommunityNavTarget() {
+    return "zcode-token-usage-statusbar/insights";
+  }
+
+   
+  function zuCommunityNavEnabled(state) {
+    var s = state === undefined
+      ? (typeof window !== "undefined" ? window.__zusagePluginState : null)
+      : state;
+    return !!(s && s.community
+      && s.community.sidebarVisible === true
+      && Number.isSafeInteger(s.community.revision)
+      && s.community.revision >= 0);
+  }
+
+  
+
+
+
+
+
+  function zuCommunityNavUnread() {
+    if (typeof state !== "undefined" && state && state.communityUnread === true) return true;
+    return false;
+  }
+
+  
+
+  function zuCommunityNavFindAnchor(scope) {
+    var root = scope || (typeof document !== "undefined" ? document : null);
+    if (!root || typeof root.querySelectorAll !== "function") return null;
+    try {
+      var items = root.querySelectorAll("[data-extension-item]");
+      var target = zuCommunityNavTarget();
+      for (var i = 0; i < items.length; i++) {
+         
+        if (items[i].getAttribute("data-extension-item") === target) return items[i];
+      }
+    } catch (e) { }
+    return null;
+  }
+
+   
+  function zuCommunityNavOwn(scope) {
+    var root = scope || (typeof document !== "undefined" ? document : null);
+    if (!root || typeof root.querySelector !== "function") return null;
+    try { return root.querySelector("[" + ZU_COMMUNITY_NAV_ATTR + "]"); } catch (e) { return null; }
+  }
+
+  
+
+
+
+
+
+
+
+  var zuCmtyNavHolders = 0;
+  function zuCommunityNavHold() {
+    zuCmtyNavHolders++;
+    return zuCmtyNavHolders;
+  }
+  function zuCommunityNavRelease() {
+    if (zuCmtyNavHolders > 0) zuCmtyNavHolders--;    
+    return zuCmtyNavHolders;
+  }
    
   function defaultRotatorConfig() {
     return {
@@ -68381,7 +68567,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v909";   // v908 old → v909 new（Obsidian 1.0.7「提交回弹」开关与 schema 1.0.1：主题设置模块开关区新增独立开关，可关闭回车时输入框的缩放动效；旧设置档缺键按缺省补齐；静态目录随包表前移；状态条布局与交互不变）
+    var VERSION = "v910";   // v909 old → v910 new（社区讨论入口：⚙ 设置面板「反馈问题」右侧新增「社区讨论」按钮、可在面板里打开的左侧导航入口、经 domain-market-settings 的专有收件箱桥打开社区视图；社区页本体是扩展视图 extension-view-community.js；状态条布局与交互不变）
+    
     
     
     
@@ -70076,7 +70263,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
       ".zu-settings .zu-settings-foot-spacer{flex:1 1 auto;min-width:0}" +
        
       ".zu-settings .zu-settings-feedback-status{flex:0 1 auto;min-width:0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font-size:calc(var(--ui-font-size,14px) - 2px);overflow-wrap:anywhere}" +
-      ".zu-settings .zu-settings-feedback,.zu-settings .zu-settings-contact,.zu-settings .zu-settings-relaunch,.zu-settings .zu-settings-supporters{flex:0 0 auto;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);" +
+      ".zu-settings .zu-settings-feedback,.zu-settings .zu-settings-contact,.zu-settings .zu-settings-relaunch,.zu-settings .zu-settings-supporters,.zu-settings .zu-settings-community{flex:0 0 auto;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);" +
       "color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.07)));" +
       "border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:6px;padding:3px 10px;cursor:pointer}" +
        
@@ -71982,7 +72169,9 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
        
       ((typeof mobileMode !== "undefined" && mobileMode) ? "" : '<button type="button" class="zu-settings-supporters">' + L("鸣谢与支持", "Supporters") + '</button>') +
-      '<button type="button" class="zu-settings-feedback">' + L("反馈问题", "Report an issue") + '</button></div>';
+      '<button type="button" class="zu-settings-feedback">' + L("反馈问题", "Report an issue") + '</button>' +
+       
+      '<button type="button" class="zu-settings-community">' + L("社区讨论", "Community") + '</button></div>';
       panel.querySelectorAll('input[name=zu-lang]').forEach(function (r) {
         r.checked = state.lang === r.value;
       });
@@ -81081,23 +81270,52 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
     function notesSafeLinkUrl(u) {
       return typeof u === "string" && u.length <= 600 && /^https:\/\/\S+$/.test(u) ? u : "";   
     }
+    
+
+
+
+
+    var ZU_NOTES_REPO_WEB = "https://github.com/ByteRax/zcode-token-usage-statusbar";
+    var ZU_NOTES_ISSUE_MAX = 2147483647;
+    
+
+    function zuNotesRepoIssueOf(u) {
+      var m = /^https:\/\/github\.com\/ByteRax\/zcode-token-usage-statusbar\/(?:issues|pull)\/([1-9]\d{0,9})\/?$/.exec(String(u || ""));
+      var n = m ? Number(m[1]) : 0;
+      return n >= 1 && n <= ZU_NOTES_ISSUE_MAX ? n : 0;
+    }
+    
+
+
+    function zuNotesTopicBtn(n, href, label) {
+      var back = zuNotesRepoIssueOf(href) ? href : ZU_NOTES_REPO_WEB + "/issues/" + n;
+      return '<button type="button" class="zu-notes-lnk zu-notes-topic" data-issue="' + n + '" data-href="' + mEsc(back) + '">' +
+        (label ? mEsc(label) : "#" + n) + "</button>";
+    }
     function notesInline(text) {
       var out = "", last = 0, m;
-      var re = /(`+)([\s\S]*?)\1|!\[([^\]]*)\]\(([^)\s]{1,600})\)|\[([^\]]{0,200})\]\(([^)\s]{1,600})\)|\*\*((?:[^*\n]|\*(?!\*)){1,300}?)\*\*|\*([^*\s][^*\n]{0,300}?)\*|~~([^~\n]{1,300}?)~~|(https:\/\/[^\s<>()\[\]{}"“”‘’]{4,400})/g;
+      var re = /(`+)([\s\S]*?)\1|!\[([^\]]*)\]\(([^)\s]{1,600})\)|\[([^\]]{0,200})\]\(([^)\s]{1,600})\)|\*\*((?:[^*\n]|\*(?!\*)){1,300}?)\*\*|\*([^*\s][^*\n]{0,300}?)\*|~~([^~\n]{1,300}?)~~|(https:\/\/[^\s<>()\[\]{}"“”‘’]{4,400})|#([1-9]\d{0,9})\b/g;
       while ((m = re.exec(text))) {
         out += mEsc(text.slice(last, m.index));
         if (m[1] !== undefined) out += "<code>" + mEsc(m[2]) + "</code>";
         else if (m[3] !== undefined) out += mEsc(m[3] || L("图片", "image"));   
         else if (m[5] !== undefined) {
           var href = notesSafeLinkUrl(m[6]);
-          out += href ? '<button type="button" class="zu-notes-lnk" data-href="' + mEsc(href) + '">' + (mEsc(m[5]) || mEsc(href)) + "</button>"
+          var repoIssue = href ? zuNotesRepoIssueOf(href) : 0;   
+          out += repoIssue ? zuNotesTopicBtn(repoIssue, href, m[5])
+            : href ? '<button type="button" class="zu-notes-lnk" data-href="' + mEsc(href) + '">' + (mEsc(m[5]) || mEsc(href)) + "</button>"
             : mEsc(m[5]) + "（" + mEsc(m[6]) + "）";
         } else if (m[7] !== undefined) out += "<strong>" + notesInline(m[7]) + "</strong>";
         else if (m[8] !== undefined) out += "<em>" + notesInline(m[8]) + "</em>";
         else if (m[9] !== undefined) out += "<del>" + notesInline(m[9]) + "</del>";
-        else {
+        else if (m[11] !== undefined) {   
+          var refIssue = Number(m[11]);
+          out += refIssue >= 1 && refIssue <= ZU_NOTES_ISSUE_MAX ? zuNotesTopicBtn(refIssue, "", "") : mEsc(m[0]);
+        } else {
           var bare = notesSafeLinkUrl(m[10]);
-          out += bare ? '<button type="button" class="zu-notes-lnk" data-href="' + mEsc(bare) + '">' + mEsc(bare) + "</button>" : mEsc(m[10]);
+          var bareIssue = bare ? zuNotesRepoIssueOf(bare) : 0;
+          out += bareIssue ? zuNotesTopicBtn(bareIssue, bare, "")
+            : bare ? '<button type="button" class="zu-notes-lnk" data-href="' + mEsc(bare) + '">' + mEsc(bare) + "</button>" : mEsc(m[10]);
         }
         last = re.lastIndex;
       }
@@ -82685,6 +82903,257 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         mpProbeThenApply(picked, checking);
       });
     }
+    
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    var ZU_CMTY_ISSUES_URL = "https://github.com/ByteRax/zcode-token-usage-statusbar/issues";
+    var ZU_CMTY_ISSUE_MAX = 2147483647;    
+    var ZU_CMTY_HINT_MS = 6000;    
+    var ZU_CMTY_MERGE_MS = 500;    
+    var ZU_CMTY_WAIT_MS = 1500;    
+    var ZU_CMTY_CAP_MS = 18000;    
+    var zuCmtyHintNode = null;
+    var zuCmtyHintTimer = 0;
+    var zuCmtyInFlight = null;    
+    var zuCmtyEverReq = false;    
+    var zuCmtyIssuing = false;    
+    var zuCmtyClickIssue = 0;     
+    var zuCmtyLateCount = 0;      
+    var zuCmtySinkIds = null;     
+    function communityOpenHint(res) {
+      
+
+      if (!res || typeof res !== "object" || res.ok !== false) return null;
+      var err = typeof res.error === "string" ? res.error : "";
+      if (err === "unconfirmed") {
+        return { text: L("打开社区的请求未确认完成（等待超时），可重试。", "Opening the community wasn't confirmed in time (wait timeout); try again."), gated: false, retry: true };
+      }
+      var gated = res.kind === "unsupported" || err.indexOf("unknown action") >= 0 ||
+        err.indexOf("invalid viewId") >= 0 || err.indexOf("market settings action failed") >= 0;
+      if (gated) {
+        return { text: L("当前宿主或主进程暂不支持在此打开社区，可前往 GitHub 查看。", "This host or main process can't open the community here yet — you can view it on GitHub."), gated: true };
+      }
+      var retryable = err === "timeout" || err === "open_failed" || err === "host-unavailable" ||
+        err === "internal" || err === "busy";
+      return { text: L("打开社区未成功（" + err + "），可重试。", "Couldn't open the community (" + err + "); try again."), gated: false, retry: retryable };
+    }
+    function zuCmtyIssueUrl(n) {
+       
+      return Number.isSafeInteger(n) && n >= 1 && n <= ZU_CMTY_ISSUE_MAX ? ZU_CMTY_ISSUES_URL + "/" + n : "";
+    }
+    function zuCommunityHintDispose() {
+      if (zuCmtyHintTimer) { try { clearTimeout(zuCmtyHintTimer); } catch (eHintT) { } }
+      zuCmtyHintTimer = 0;
+      try { if (zuCmtyHintNode && zuCmtyHintNode.parentNode) zuCmtyHintNode.parentNode.removeChild(zuCmtyHintNode); } catch (eHintR) { }
+      zuCmtyHintNode = null;
+    }
+    function zuCommunityHintShow(hint) {
+      if (!hint) return;
+      var doc = typeof document !== "undefined" ? document : null;
+      if (!doc || typeof doc.createElement !== "function" || !doc.body || typeof doc.body.appendChild !== "function") return;   
+      zuCommunityHintDispose();
+      var bar = doc.createElement("div");
+      bar.className = "zu-cmty-hint";
+      
+
+
+      if (bar.style) bar.style.cssText = "position:fixed;left:50%;bottom:44px;transform:translateX(-50%);z-index:var(--zu-ui-z-modal,2147483647);display:flex;align-items:center;gap:10px;max-width:min(92vw,560px);padding:8px 12px;border-radius:10px;font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);font-size:calc(var(--ui-font-size,14px) - 1px);line-height:1.4;white-space:nowrap;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-alt,var(--color-popover,#20242e));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.07)));box-shadow:var(--zu-ui-sh-popover,0 6px 18px rgba(0,0,0,.35))";
+      var txt = doc.createElement("span");
+      txt.className = "zu-cmty-hint-text";
+      txt.textContent = hint.text;    
+      bar.appendChild(txt);
+      if (!hint.wait) {    
+        var btn = doc.createElement("button");
+        btn.type = "button";
+        btn.className = "zu-cmty-hint-open";
+        if (btn.style) btn.style.cssText = "flex:0 0 auto;padding:3px 10px;border-radius:6px;font:inherit;cursor:pointer;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.07)));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.07)))";
+        btn.textContent = L("访问原帖", "View on GitHub");
+         
+        var fallback = typeof hint.href === "string" && /^https:\/\//.test(hint.href) && hint.href.length <= 600
+          ? hint.href : ZU_CMTY_ISSUES_URL;
+        btn.addEventListener("pointerdown", function (ev) {    
+          if (ev && ev.stopPropagation) ev.stopPropagation();
+          if (ev && ev.preventDefault) ev.preventDefault();
+          openHelpUrl(fallback);
+        });
+        btn.addEventListener("keydown", function (ev) {    
+          if (ev && (ev.key === "Enter" || ev.key === " ")) {
+            if (ev.preventDefault) ev.preventDefault();
+            openHelpUrl(fallback);
+          }
+        });
+        bar.appendChild(btn);
+        if (hint.retry) {
+          var rb = doc.createElement("button");
+          rb.type = "button";
+          rb.className = "zu-cmty-hint-retry";
+          if (rb.style) rb.style.cssText = "flex:0 0 auto;padding:3px 10px;border-radius:6px;font:inherit;cursor:pointer;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.07)));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.07)))";
+          rb.textContent = L("重试", "Retry");
+          rb.addEventListener("pointerdown", function (ev) {    
+            if (ev && ev.stopPropagation) ev.stopPropagation();
+            if (ev && ev.preventDefault) ev.preventDefault();
+            openCommunity();
+          });
+          rb.addEventListener("keydown", function (ev) {    
+            if (ev && (ev.key === "Enter" || ev.key === " ")) {
+              if (ev.preventDefault) ev.preventDefault();
+              openCommunity();
+            }
+          });
+          bar.appendChild(rb);
+        }
+      }
+      doc.body.appendChild(bar);
+      zuCmtyHintNode = bar;
+      if (!hint.wait && typeof setTimeout === "function") {
+        zuCmtyHintTimer = setTimeout(function () {
+          zuCmtyHintTimer = 0;
+          zuCommunityHintDispose();
+        }, ZU_CMTY_HINT_MS);
+        if (zuCmtyHintTimer && typeof zuCmtyHintTimer.unref === "function") zuCmtyHintTimer.unref();    
+      }
+    }
+    function zuCmtyRecordClear(rec) {
+       
+      if (rec && rec.hintTimer) { try { clearTimeout(rec.hintTimer); } catch (eCmtyH) { } rec.hintTimer = 0; }
+      if (rec && rec.capTimer) { try { clearTimeout(rec.capTimer); } catch (eCmtyC) { } rec.capTimer = 0; }
+    }
+    function zuCmtyArmLateSink(id) {
+      
+
+
+      if (!id || typeof pluginRequestCallbacks !== "object" || !pluginRequestCallbacks) return;
+      var sink = function () {
+        zuCmtyLateCount++;
+        if (typeof pluginRequestCallbacks === "object" && pluginRequestCallbacks) pluginRequestCallbacks[id] = sink;
+      };
+      pluginRequestCallbacks[id] = sink;
+      zuCmtySinkIds = zuCmtySinkIds || {};
+      zuCmtySinkIds[id] = true;
+    }
+    function zuCommunityOpenDispose() {
+       
+      if (zuCmtyInFlight) {
+        var rec = zuCmtyInFlight;
+        zuCmtyInFlight = null;
+        zuCmtyRecordClear(rec);
+        if (typeof forgetPluginRequest === "function") forgetPluginRequest(rec.id);    
+      }
+      if (zuCmtySinkIds) {
+        for (var sid in zuCmtySinkIds) {
+          if (typeof forgetPluginRequest === "function") forgetPluginRequest(sid);
+        }
+        zuCmtySinkIds = null;
+      }
+      zuCommunityHintDispose();
+    }
+    function zuCmtyTerminal(rec, res) {
+      
+
+
+
+      if (rec) {
+        if (zuCmtyInFlight === rec) zuCmtyInFlight = null;
+        zuCmtyRecordClear(rec);
+      }
+      zuCommunityHintDispose();    
+      if (!res || typeof res !== "object") return;
+      if (res.ok === true) {
+        if (rec && rec.issue && rec.noEcho) {
+          zuCommunityHintShow({ text: L("已打开社区讨论；当前主进程暂不支持定位到指定帖，可前往 GitHub 查看。", "Community opened; this main process can't jump to a specific topic yet — you can view it on GitHub."), href: zuCmtyIssueUrl(rec.issue) });
+        }
+        return;
+      }
+      if (res.error === "superseded") return;
+      var hint = communityOpenHint(res);
+      if (hint && rec && rec.issue) hint.href = zuCmtyIssueUrl(rec.issue);    
+      zuCommunityHintShow(hint);
+    }
+    function zuCommunityOpenResult(res) {
+      
+
+
+      if (!res || typeof res !== "object") return;
+      var rec;
+      if (typeof res.id === "string") {
+        if (!zuCmtyInFlight || zuCmtyInFlight.id !== res.id) { zuCmtyLateCount++; return; }
+        rec = zuCmtyInFlight;
+      } else {
+        rec = zuCmtyInFlight;
+        if (!rec && zuCmtyEverReq && !zuCmtyIssuing) { zuCmtyLateCount++; return; }
+        if (!rec && zuCmtyClickIssue) rec = { issue: zuCmtyClickIssue };    
+      }
+      if (res.ok === true && res.phase === "accepted") {
+        if (!rec) zuCmtyLateCount++;
+        else if (rec.issue && res.issue !== rec.issue) rec.noEcho = true;    
+        return;    
+      }
+      zuCmtyTerminal(rec, res);
+    }
+    function openCommunity(opts) {
+      
+
+
+      var issue = opts && typeof opts === "object" && Number.isSafeInteger(opts.issue) &&
+        opts.issue >= 1 && opts.issue <= ZU_CMTY_ISSUE_MAX ? opts.issue : 0;
+      zuCmtyClickIssue = issue;    
+      closeSettings(false);    
+      var now = Date.now();
+      if (zuCmtyInFlight) {
+        if (now - zuCmtyInFlight.t0 < ZU_CMTY_MERGE_MS) return;    
+         
+        var old = zuCmtyInFlight;
+        zuCmtyInFlight = null;
+        zuCmtyRecordClear(old);
+        if (typeof forgetPluginRequest === "function") forgetPluginRequest(old.id);
+      }
+      zuCommunityHintDispose();    
+      if (typeof requestHostAction !== "function") { zuCmtyTerminal(issue ? { issue: issue } : null, { ok: false, kind: "unsupported" }); return; }   
+      zuCmtyIssuing = true;
+      var rid = requestHostAction("nativeContext", "open-ext-view", issue ? { viewId: "community", issue: issue } : { viewId: "community" }, zuCommunityOpenResult);
+      zuCmtyIssuing = false;
+      zuCmtyEverReq = true;
+      if (!rid) return;    
+      var rec = { id: rid, t0: now, hintTimer: 0, capTimer: 0, issue: issue };
+      if (typeof setTimeout === "function") {
+        rec.hintTimer = setTimeout(function () {
+          rec.hintTimer = 0;
+          if (zuCmtyInFlight === rec) zuCommunityHintShow({ text: L("正在打开社区讨论…", "Opening community discussion…"), wait: true });
+        }, ZU_CMTY_WAIT_MS);
+        if (rec.hintTimer && typeof rec.hintTimer.unref === "function") rec.hintTimer.unref();
+        rec.capTimer = setTimeout(function () {
+          rec.capTimer = 0;
+          if (zuCmtyInFlight !== rec) return;
+          zuCmtyInFlight = null;
+          zuCmtyArmLateSink(rec.id);    
+          zuCmtyTerminal(rec, { ok: false, error: "unconfirmed" });
+        }, ZU_CMTY_CAP_MS);
+        if (rec.capTimer && typeof rec.capTimer.unref === "function") rec.capTimer.unref();
+      }
+      zuCmtyInFlight = rec;
+    }
+
     function cleanupMpModal() {
       if (!mpModal) return;
       var pending = mpWaiters.slice();
@@ -84817,7 +85286,29 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         openHelpUrl(issuesUrl);
         return;
       }
+      
+
+      if (e.target.closest && e.target.closest(".zu-settings-community")) {
+        e.preventDefault();
+        openCommunity(e);
+        return;
+      }
        
+      
+
+
+
+      var notesTopicBtn = e.target.closest && e.target.closest(".zu-notes-topic");
+      if (notesTopicBtn) {
+        e.preventDefault();
+        var topicIssue = Number(notesTopicBtn.getAttribute("data-issue"));
+        var topicHref = notesTopicBtn.getAttribute("data-href") || "";
+        if (Number.isSafeInteger(topicIssue) && topicIssue >= 1 && topicIssue <= ZU_NOTES_ISSUE_MAX &&
+            /^https:\/\//.test(topicHref) && topicHref.length <= 600) {
+          openCommunity({ issue: topicIssue });
+        }
+        return;
+      }
       var notesLnk = e.target.closest && e.target.closest(".zu-notes-lnk");
       if (notesLnk) {
         var notesUrl = notesLnk.getAttribute("data-href") || "";
@@ -84995,6 +85486,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
 
     function openSettings(opts) {
       if (inactive()) return false;
+      if (typeof zuCommunityHintDispose === "function") zuCommunityHintDispose();    
       opts = opts && typeof opts === "object" ? opts : {};
       var alreadyOpen = panel.classList.contains("open");
       if (opts.toggle && alreadyOpen) { closeSettings(true); return false; }
@@ -94875,6 +95367,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
     csNativeHideApply();   
     if (state.data) render(state.data);   
     else render({ session: {}, last_turn: {}, today: {}, context_window: 0 });
+    if (typeof zuCommunityPrefBootOnce === "function") zuCommunityPrefBootOnce();   
 
     function dispose() {
       if (instanceDisposed) return;
@@ -94889,6 +95382,8 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       if (typeof zuSuggestDetachPane === "function") { try { zuSuggestDetachPane(typeof api !== "undefined" ? api : null); } catch (eSug) { } }
       if (typeof cancelSubLiveUpdate === "function") cancelSubLiveUpdate();   
       if (typeof zuAhSettingsDispose === "function") zuAhSettingsDispose();
+      if (typeof zuCommunityOpenDispose === "function") zuCommunityOpenDispose();    
+      if (typeof zuCommunityNavDispose === "function") zuCommunityNavDispose();    
       if (typeof zuPetLibClose === "function") { try { zuPetLibClose(true); } catch (e) { } }   
       try { if (zuQdIoObj && typeof ZuQuotaDetail !== "undefined" && ZuQuotaDetail) ZuQuotaDetail.release(zuQdIoObj); } catch (eQd) { }   
       clearInterval(heavyTimer);
@@ -94981,6 +95476,270 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       if (typeof statChartClose === "function") statChartClose();
       tip.remove();
       excBubble.remove();
+    }
+    
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    var ZU_CMTY_NAV_GEN_ATTR = "data-zusage-community-nav-gen";
+    var ZU_CMTY_NAV_DOT_ATTR = "data-zusage-community-nav-dot";
+    var zuCmtyNavNode = null;    
+    
+
+
+
+
+    function zuCommunityNavDotOf(n) {
+      try {
+        for (var c = n.firstChild; c; c = c.nextSibling) {
+          if (c.nodeType === 1 && c.getAttribute && c.getAttribute(ZU_CMTY_NAV_DOT_ATTR) === "1") return c;
+        }
+      } catch (eScan) { }
+      return null;
+    }
+    function zuCommunityNavDotSync(n, doc, want) {
+      var dot = zuCommunityNavDotOf(n);
+      if (want && !dot) {
+        try {
+          dot = doc.createElement("span");
+          dot.setAttribute(ZU_CMTY_NAV_DOT_ATTR, "1");
+          dot.setAttribute("aria-hidden", "true");
+          dot.style.backgroundColor = "var(--zu-ui-c-danger,var(--color-destructive))";    
+          dot.style.width = "7px";
+          dot.style.height = "7px";
+          dot.style.borderRadius = "9999px";
+          dot.style.marginLeft = "6px";
+          dot.style.marginRight = "2px";
+          dot.style.display = "inline-block";
+          dot.style.flex = "0 0 auto";
+          n.appendChild(dot);
+        } catch (eDot) { }
+      } else if (!want && dot && dot.parentNode) {
+        try { dot.parentNode.removeChild(dot); } catch (eDotRm) { }
+      }
+      try {
+        
+
+        var last = (n.lastChild !== undefined) ? n.lastChild : n.lastElementChild;
+        if (dot && dot.parentNode === n && last !== dot) n.appendChild(dot);
+      } catch (ePos) { }
+    }
+    function zuCommunityNavUnmount() {
+      zuCmtyNavObsStop();    
+      var n = zuCmtyNavNode;
+      zuCmtyNavNode = null;
+      if (!n) return;
+      try { if (typeof zuCommunityNavRelease === "function") zuCommunityNavRelease(); } catch (eNavRel) { }    
+      try {
+        if (n.parentNode && typeof n.removeChild === "function") n.parentNode.removeChild(n);
+        else if (typeof n.remove === "function") n.remove();
+      } catch (eNavRm) { }
+    }
+    
+
+
+    function zuCommunityNavBind(b) {
+      var handlers = [
+        ["click", function (ev) {    
+          try { if (ev && ev.stopPropagation) ev.stopPropagation(); } catch (eStop) { }
+          try { if (ev && ev.preventDefault) ev.preventDefault(); } catch (ePre) { }
+          openCommunity(ev);
+        }],
+        ["pointerdown", function (ev) {    
+          try { if (ev && ev.stopPropagation) ev.stopPropagation(); } catch (ePd) { }
+        }],
+        ["keydown", function (ev) {    
+          if (ev && (ev.key === "Enter" || ev.key === " ")) {
+            try { if (ev.stopPropagation) ev.stopPropagation(); } catch (eKs) { }
+            try { if (ev.preventDefault) ev.preventDefault(); } catch (eKp) { }
+            openCommunity(ev);
+          }
+        }]
+      ];
+      for (var i = 0; i < handlers.length; i++) {
+        try { b.addEventListener(handlers[i][0], handlers[i][1]); } catch (eBind) { }
+      }
+      try { b.zuCmtyNavHandlers = handlers; } catch (eStore) { }
+      return handlers;
+    }
+    function zuCommunityNavRebind(n) {
+      var old = null;
+      try { old = n && n.zuCmtyNavHandlers ? n.zuCmtyNavHandlers : null; } catch (eOldH) { old = null; }
+      if (old) {
+        for (var i = 0; i < old.length; i++) {
+          try { n.removeEventListener(old[i][0], old[i][1]); } catch (eUn) { }
+        }
+      }
+      return zuCommunityNavBind(n);
+    }
+    function zuCommunityNavBuild(anchor, label) {
+      var doc = typeof document !== "undefined" ? document : null;
+      if (!anchor || !doc || typeof doc.createElement !== "function") return null;
+      var b;
+      try { b = doc.createElement("button"); } catch (eCreate) { return null; }
+      if (!b || typeof b.setAttribute !== "function") return null;
+      try {
+        b.setAttribute("type", "button");    
+        var cls = anchor.getAttribute("class");    
+        if (cls) b.setAttribute("class", cls);
+        b.setAttribute(ZU_COMMUNITY_NAV_ATTR, "1");    
+        b.setAttribute(ZU_CMTY_NAV_GEN_ATTR, String(MY_GEN));    
+        if (label) { b.setAttribute("title", label); b.setAttribute("aria-label", label); }    
+      } catch (eAttr) { return null; }
+      try {
+        if (typeof zuIcon === "function" && typeof doc.createElement === "function") {
+          var holder = doc.createElement("span");
+          holder.innerHTML = zuIcon("messageSquare", 16, "size-4");    
+          if (holder.firstChild) b.appendChild(holder.firstChild);
+        }
+        if (label && typeof doc.createTextNode === "function") b.appendChild(doc.createTextNode(label));
+      } catch (eBody) { }
+      try { zuCommunityNavBind(b); } catch (eListen) { }
+      return b;
+    }
+    function zuCommunityNavSync(scope) {
+      if (typeof instanceDisposed !== "undefined" && instanceDisposed) return;    
+      if (typeof stale === "function" && stale()) return;    
+      if (typeof mobileMode !== "undefined" && mobileMode) { zuCommunityNavUnmount(); return; }    
+      var enabled = false;
+      try { enabled = typeof zuCommunityNavEnabled === "function" ? !!zuCommunityNavEnabled() : false; } catch (eGate) { enabled = false; }
+      if (!enabled) { zuCommunityNavUnmount(); return; }    
+      var anchor = null;
+      try { anchor = typeof zuCommunityNavFindAnchor === "function" ? zuCommunityNavFindAnchor(scope) : null; } catch (eFind) { anchor = null; }
+      var doc = typeof document !== "undefined" ? document : null;
+      var bar = anchor && anchor.parentNode ? anchor.parentNode : null;
+      if (!anchor || !bar || !doc) { zuCommunityNavUnmount(); return; }    
+      if (zuCmtyNavNode && (!zuCmtyNavNode.parentNode || typeof zuCmtyNavNode.parentNode.nodeType !== "number")) {
+        zuCmtyNavNode = null;    
+        try { if (typeof zuCommunityNavRelease === "function") zuCommunityNavRelease(); } catch (eOrphRel) { }    
+      }
+      var unread = false;
+      try { unread = typeof zuCommunityNavUnread === "function" ? zuCommunityNavUnread() === true : false; } catch (eUnread) { unread = false; }    
+      var label = L("社区讨论", "Community") + (unread ? L("（有未读动态）", " (unread)") : "");    
+      if (!zuCmtyNavNode) {
+        var existing = null;
+        try { existing = typeof zuCommunityNavOwn === "function" ? zuCommunityNavOwn(scope) : null; } catch (eOwn) { existing = null; }
+        if (existing && typeof existing.getAttribute === "function" &&
+            existing.getAttribute(ZU_CMTY_NAV_GEN_ATTR) === String(MY_GEN)) {
+          zuCmtyNavNode = existing;    
+          try { if (typeof zuCommunityNavHold === "function") zuCommunityNavHold(); } catch (eAdoptHold) { }    
+          try { zuCommunityNavRebind(existing); } catch (eAdoptRe) { }    
+        } else {
+          if (existing) { try { existing.parentNode.removeChild(existing); } catch (eOld) { } existing = null; }    
+          var built = null;
+          try { built = zuCommunityNavBuild(anchor, label); } catch (eBuild) { built = null; }
+          if (!built) return;    
+          try { bar.insertBefore(built, anchor.nextSibling); } catch (eIns) { return; }
+          zuCmtyNavNode = built;
+          try { if (typeof zuCommunityNavHold === "function") zuCommunityNavHold(); } catch (eBuildHold) { }    
+        }
+      }
+      var n = zuCmtyNavNode;
+      try {
+        if (n.parentNode !== bar || anchor.nextSibling !== n) bar.insertBefore(n, anchor.nextSibling);    
+      } catch (ePos) { }
+      try { zuCommunityNavDotSync(n, doc, unread); } catch (eDotSync) { }    
+      try {
+        if (n.getAttribute("title") !== label) {    
+          n.setAttribute("title", label);
+          n.setAttribute("aria-label", label);
+          for (var c = n.firstChild; c; ) {
+            var nxt = c.nextSibling;
+            if (c.nodeType === 3) { try { n.removeChild(c); } catch (eTxt) { } }
+            c = nxt;
+          }
+          if (typeof doc.createTextNode === "function") n.appendChild(doc.createTextNode(label));
+          try { var d2 = zuCommunityNavDotOf(n); var last2 = (n.lastChild !== undefined) ? n.lastChild : n.lastElementChild; if (d2 && last2 !== d2) n.appendChild(d2); } catch (eDotPos) { }    
+        }
+      } catch (eLbl) { }
+      try { zuCmtyNavObsEnsure(bar); } catch (eEns) { }    
+    }
+    
+
+
+
+
+
+
+
+    var zuCmtyNavObserver = null, zuCmtyNavObsBar = null, zuCmtyNavObsQueued = 0;
+    function zuCmtyNavObsStop() {
+      try { if (zuCmtyNavObserver && typeof zuCmtyNavObserver.disconnect === "function") zuCmtyNavObserver.disconnect(); } catch (eStop) { }
+      zuCmtyNavObserver = null; zuCmtyNavObsBar = null;
+    }
+    function zuCmtyNavObsFire() {
+      if (zuCmtyNavObsQueued) return;
+      zuCmtyNavObsQueued = 1;
+      if (typeof requestAnimationFrame !== "function") { zuCmtyNavObsQueued = 0; try { zuCommunityNavSync(); } catch (eFire) { } return; }
+      requestAnimationFrame(function () {
+        zuCmtyNavObsQueued = 0;
+        try { zuCommunityNavSync(); } catch (eRaf) { }
+      });
+    }
+    function zuCmtyNavObsEnsure(bar) {
+      if (typeof MutationObserver !== "function" || !bar) return;    
+      var parent = bar.parentElement || bar;    
+      if (zuCmtyNavObserver) {
+        if (zuCmtyNavObsBar === bar) return;
+        try { if (typeof zuCmtyNavObserver.disconnect === "function") zuCmtyNavObserver.disconnect(); } catch (eRe) { }
+      }
+      try {
+        if (!zuCmtyNavObserver) zuCmtyNavObserver = new MutationObserver(zuCmtyNavObsFire);
+        zuCmtyNavObserver.observe(parent, { childList: true });
+        if (parent !== bar) zuCmtyNavObserver.observe(bar, { childList: true });
+        zuCmtyNavObsBar = bar;
+      } catch (eObs) { zuCmtyNavObsStop(); }
+    }
+    
+
+
+
+
+
+
+    function zuCommunityNavDispose() {
+      zuCmtyNavObsStop();    
+      var n = zuCmtyNavNode;
+      zuCmtyNavNode = null;
+      var left = 1;
+      try { left = typeof zuCommunityNavRelease === "function" ? zuCommunityNavRelease() : 1; } catch (eRel) { left = 1; }
+      if (left > 0 || !n) return;    
+      try {
+        var mine = !n.getAttribute || n.getAttribute(ZU_CMTY_NAV_GEN_ATTR) === String(MY_GEN);    
+        if (mine && n.parentNode && typeof n.removeChild === "function") n.parentNode.removeChild(n);
+        else if (mine && typeof n.remove === "function") n.remove();
+      } catch (eDispRm) { }
     }
     
 
@@ -95121,7 +95880,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       },
       render: render,
       applyBarTheme: applyBarTheme,
-      syncUpdate: syncUpdate,
+      syncUpdate: function () { syncUpdate(); try { if (typeof zuCommunityNavSync === "function") zuCommunityNavSync(); } catch (eCmtyNavSync) { } },    
       themeBusy: function () { return zuThemePaneBusy; },
       themeCapabilityChanged: function () {
         
@@ -95285,6 +96044,9 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
     try { if (typeof zuArchBoot === "function") zuArchBoot(); } catch (e) { }
      
     try { if (typeof zuMktNavBoot === "function") zuMktNavBoot(); } catch (e) { }
+    
+
+    try { if (typeof zuCommunityNavSync === "function") zuCommunityNavSync(); } catch (e) { }
     
 
     try { if (typeof zuQarBoot === "function") zuQarBoot(); } catch (e) { }

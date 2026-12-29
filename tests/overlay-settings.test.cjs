@@ -3872,3 +3872,66 @@ test('v685 supporters click delegate: branch order contact → supporters → fe
   assert.equal(contactOpens, 1, 'contact 分支不受影响');
   assert.equal(supOpens, 1);
 });
+
+/* ==================== T066 R1：启动只读在途窗口 vs 分帧推送 ====================
+ * 场景（A02 复核记录的假阴性窗口）：启动只读（market-config-get）在途期间，未读翻转的分帧先并入槽；
+ * 迟到的启动回包是发出时刻的旧快照（同 revision、无 unread 键）——修复前经 zuCommunityPrefMerge 的
+ * 「同 revision 未读位刷新」分支把已并入的未读位打回假（假阴性、下一次未读变化才自愈）。
+ * 修复：回包与槽同 revision 时整帧跳过（同 revision 偏好布尔 CAS 恒等，回包无新信息）；
+ * 槽空／更高 revision 回包照常走原合并规则。手法与 tests/community-pref-overlay.test.cjs 同族：
+ * VM 切片＋桩，零真实 IPC、零定时器。 */
+const T025_BLOCK = sliceOverlay('  /* ==================== T025 社区偏好投影', 'catch (eCmtySeed) { }\n  }', { file: 'src/overlay/00-boot-state-i18n.js', includeEnd: true });
+
+function makeT025World(opts) {
+  opts = opts || {};
+  const syncs = { a: 0, b: 0 };
+  const instances = [
+    { syncUpdate: function () { syncs.a++; } },
+    { syncUpdate: function () { syncs.b++; } },
+  ];
+  const state = { communityPref: null, pluginUpdate: null };
+  const win = {};
+  if (opts.initialProject) win.__zusagePluginState = opts.initialProject;
+  const bootRequests = [];
+  const context = {
+    state: state,
+    instances: instances,
+    window: win,
+    stale: function () { return false; },
+    zuFeatureEnabled: function () { return true; },
+    scanRateLines: function () { },
+    pluginRequest: function (action, extra, done) { bootRequests.push({ action: action, done: done }); return 'cfg-' + bootRequests.length; },
+  };
+  vm.runInNewContext(T025_BLOCK, context);
+  return {
+    state: state, win: win, syncs: syncs, bootRequests: bootRequests,
+    merge: function (pref) { return context.zuCommunityPrefMerge(pref); },
+    update: function (s) { context.window.__zusagePluginUpdate(s); },
+    bootOnce: function () { context.zuCommunityPrefBootOnce(); },
+  };
+}
+
+test('T066 R1: 迟到的同 revision 启动回包不回打已并入的未读位；槽空回包照常并入；更高 revision 回包仍接受', () => {
+  const w = makeT025World();
+  w.bootOnce();
+  assert.equal(w.bootRequests.length, 1, '前置：槽空发出一次启动只读');
+  assert.equal(w.merge({ sidebarVisible: true, revision: 4, unread: true }), true, '前置：在途窗口里同 revision 未读翻转分帧先入槽');
+  assert.ok(w.state.communityUnread === true, '前置：未读位已并入槽');
+  w.bootRequests[0].done({ ok: true, config: {}, status: null, community: { sidebarVisible: true, revision: 4 } });
+  assert.ok(w.state.communityPref.revision === 4 && w.state.communityPref.sidebarVisible === true, '槽不被迟到回包改写');
+  assert.ok(w.state.communityUnread === true, 'R1 修复点：未读位不被迟到的同 revision 回包打回假');
+  assert.ok(w.syncs.a === 1 && w.syncs.b === 1, '迟到回包零额外实例通知（帧并入时的通知不重复）');
+
+  const w2 = makeT025World();
+  w2.bootOnce();
+  w2.bootRequests[0].done({ ok: true, community: { sidebarVisible: true, revision: 2, unread: true } });
+  assert.ok(w2.state.communityPref.revision === 2 && w2.state.communityPref.sidebarVisible === true, '槽空回包照常入槽（启动只读本职）');
+  assert.ok(w2.state.communityUnread === true, '槽空回包的未读位照常采纳');
+
+  const w3 = makeT025World();
+  w3.bootOnce();
+  assert.equal(w3.merge({ sidebarVisible: false, revision: 3, unread: true }), true, '前置：分帧先入槽 r3');
+  w3.bootRequests[0].done({ ok: true, community: { sidebarVisible: true, revision: 5 } });
+  assert.ok(w3.state.communityPref.revision === 5 && w3.state.communityPref.sidebarVisible === true, '更高 revision 迟到回包照常入槽（可能是更新的偏好写）');
+  assert.ok(w3.state.communityUnread === false, '更高 revision 回包无未读位＝按无未读采纳（后续帧纠正）');
+});
