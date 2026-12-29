@@ -19970,6 +19970,17 @@ var ZU_PATCH_VERIFIED_HOSTS = {
 
 
   "4.2.1": ["throttle", "adaptive", "switchGuard", "hidden", "paneSwitch", "paneHold", "refocus"],
+  
+
+
+
+
+
+
+
+
+
+  "4.2.3": ["throttle", "adaptive", "switchGuard", "hidden", "paneSwitch", "paneHold", "refocus"],
 };
 
 var ZU_PATCH_MARKER_KEY = "__zuPatch_";          
@@ -68567,7 +68578,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v910";   // v909 old → v910 new（社区讨论入口：⚙ 设置面板「反馈问题」右侧新增「社区讨论」按钮、可在面板里打开的左侧导航入口、经 domain-market-settings 的专有收件箱桥打开社区视图；社区页本体是扩展视图 extension-view-community.js；状态条布局与交互不变）
+    var VERSION = "v911";   // v910 old → v911 new（ZCode 4.2.3 适配：性能补丁登记表新增 4.2.3 行——macOS 隔离第二实例真机验收（P-observe／P-patches 装卸链／A-B 帧 3×20s）同七项；状态条布局与交互不变）
+    
     
     
     

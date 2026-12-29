@@ -44,6 +44,17 @@ var ZU_PATCH_VERIFIED_HOSTS = {
    * applied）。mask 不登记：
    * 真实会话消息层 computed mask-image 为 none（4.1.2/4.2.0 同判，v0.4.6 自检同口径，补丁自动停用）。 */
   "4.2.1": ["throttle", "adaptive", "switchGuard", "hidden", "paneSwitch", "paneHold", "refocus"],
+  /* 2026-12-29 真机验收通过（ZCode 4.2.3.14219 / Electron 44.7.0 / macOS arm64，隔离第二实例主窗口活体验收；
+   * 证据 ~/.zcode/goal-runs/adapt423-perf-accept-20261229T1430Z/：out1/out2 为 resmon_live_accept 落盘、
+   * iso/session-console-evidence.md 为同开链与 A/B 分组的会话控制台留痕）。
+   * 同七项：P-observe PASS（12s 帧 n=1122、P50 16.7ms、P95 17.6ms、长任务 0）；P-patches 旁路逐项装/卸链
+   * PASS（有会话 store：throttle/bigSession/pace/backfill/paneSwitch/paneHold/refocus 单项 applied、
+   * mask=unverified(selector-missing)；七项同开 6/7 applied——adaptive 因隔离实例帧观测无喂给
+   * deferred(frame-obs-unavailable)，闸门按设计 fail-closed；卸得净：基线与收尾全 off、无残留 applied、
+   * 零控制台错误、配置恢复）；A/B 交替 3×20s（空会话空闲态）帧 P95 开侧逐轮不劣于关侧
+   * （on 17.60/17.60/17.50 vs off 17.60/17.60/17.60）、P50 恒 16.7ms、长任务数同量级。
+   * mask 不登记：4.1.2/4.2.0/4.2.1 同判（v0.4.6 自检同口径，补丁自动停用）。 */
+  "4.2.3": ["throttle", "adaptive", "switchGuard", "hidden", "paneSwitch", "paneHold", "refocus"],
 };
 
 var ZU_PATCH_MARKER_KEY = "__zuPatch_";          // 目标上的标记前缀：__zuPatch_<patchId>
