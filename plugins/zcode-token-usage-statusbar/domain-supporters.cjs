@@ -238,19 +238,24 @@ function validateSnapshot(data, opts) {
   for (const row of supporters) {
     const keys = Object.keys(row);
     const keySig = keys.sort().join(",");
-    /* avatar 可选键（v690）：四键=旧形态（无头像），五键=带头像；其余键集一律拒绝 */
+    /* avatar/amount 可选键（v690/v910）：四键=旧形态，五键=带头像或金额，六键=两者；其余键集一律拒绝 */
     if (!row || typeof row !== "object" || Array.isArray(row) ||
-      (keySig !== "anonymous,id,month,name" && keySig !== "anonymous,avatar,id,month,name")) bad("invalid supporter fields");
+      (keySig !== "anonymous,id,month,name" && keySig !== "anonymous,avatar,id,month,name"
+        && keySig !== "amount,anonymous,id,month,name" && keySig !== "amount,anonymous,avatar,id,month,name")) bad("invalid supporter fields");
     const { id, anonymous, name, month } = row;
     const avatar = row.avatar === undefined ? null : row.avatar;
+    const amount = row.amount === undefined ? null : row.amount;
     if (typeof id !== "string" || !UUID_RE.test(id) || seen.has(id)) bad("invalid supporter ID");
     seen.add(id);
     if (typeof anonymous !== "boolean") bad("invalid anonymous flag");
     if (anonymous) {
-      if (name !== null || month !== null || avatar !== null) bad("anonymous record exposes fields");
+      if (name !== null || month !== null || avatar !== null || amount !== null) bad("anonymous record exposes fields");
       continue;
     }
     if (avatar !== null && !validAvatarUrl(avatar)) bad("invalid avatar url");
+    /* 金额（v910）：正数、≤1e6、至多 2 位小数（Math.round 抵消浮点噪声：19.99*100=1999.00…2 → /100 回 19.99；66.666 → 66.67 ≠ 原 value 拒） */
+    if (amount !== null && (typeof amount !== "number" || !Number.isFinite(amount) || amount <= 0 || amount > 1e6
+      || Math.round(amount * 100) / 100 !== amount)) bad("invalid amount");
     if (typeof name !== "string" || name !== name.trim() || !name.trim()) bad("invalid name length/whitespace");
     const cps = [...name];
     if (cps.length < 1 || cps.length > 48) bad("invalid name length/whitespace");

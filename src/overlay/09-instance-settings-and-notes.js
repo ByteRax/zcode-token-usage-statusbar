@@ -1781,12 +1781,15 @@
         nm.className = "zu-sup-name";
         var dn = supDisplayName(r);
         nm.textContent = dn;
-        nm.title = dn + (r.month ? " · " + String(r.month).replace(/-/g, ".") : "");   /* v701：悬停 Tooltip=完整昵称+支持日期（设计 §6.5） */
+        var sub = [];
+        if (r.month) sub.push(String(r.month).replace(/-/g, "."));   /* v691：YYYY-MM-DD → 2026.12.08 */
+        if (typeof r.amount === "number" && isFinite(r.amount) && r.amount > 0) sub.push("¥" + r.amount.toFixed(2));   /* v910：授权金额（域已白名单，渲染端兜底非正数不显） */
+        nm.title = dn + (sub.length ? " · " + sub.join(" · ") : "");   /* v701：悬停 Tooltip=完整昵称+支持日期/金额（设计 §6.5） */
         tx.appendChild(nm);
-        if (r.month) {
+        if (sub.length) {
           var mo = document.createElement("span");
           mo.className = "zu-sup-month";
-          mo.textContent = String(r.month).replace(/-/g, ".");   /* v691：YYYY-MM-DD → 2026.12.08 */
+          mo.textContent = sub.join(" · ");   /* v910：日期与金额同行「2026.12.29 · ¥20.00」，不增卡片行高 */
           tx.appendChild(mo);
         }
         p.appendChild(av);
@@ -1871,7 +1874,11 @@
           /* 头像 URL（v690）：只认数据分支 assets/ 的 .webp（与域同前缀规则，渲染端兜底）；其余一律按无头像 */
           var av = (typeof r.avatar === "string" &&
             /^https:\/\/raw\.githubusercontent\.com\/ByteRax\/zcode-token-usage-statusbar\/supporters-data\/assets\/[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.webp$/.test(r.avatar)) ? r.avatar : null;
-          rows.push({ id: r.id, anonymous: r.anonymous === true, name: r.name, month: r.month, avatar: av });
+          /* 金额（v910）：具名行只认正数、≤2 位小数（与域同式抵消浮点噪声），其余形态按未公开丢弃；匿名行一律 null */
+          var am = r.anonymous === true ? null
+            : (typeof r.amount === "number" && isFinite(r.amount) && r.amount > 0
+              && Math.round(r.amount * 100) / 100 === r.amount) ? r.amount : null;
+          rows.push({ id: r.id, anonymous: r.anonymous === true, name: r.name, month: r.month, avatar: av, amount: am });
         }
         return { schemaVersion: d.schemaVersion, revision: d.revision, updatedAt: d.updatedAt, supporters: rows };
       }

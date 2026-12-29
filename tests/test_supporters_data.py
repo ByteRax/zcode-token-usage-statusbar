@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """scripts/manage_supporters.py（维护者鸣谢名单 CLI）的数据层测试。
 
-- 用 tests/fixtures/supporters/ 的 28 份向量对校验核心做对拍：valid-* 全过、
+- 用 tests/fixtures/supporters/ 的固定向量对校验核心做对拍：valid-* 全过、
   invalid-* 全拒、pair-* 版本链组按语义拒绝或接受。
 - CLI 生命周期 init→add→edit→remove→prepare：revision 单调、匿名互斥、
   原子写（rename 抛错时旧文件不动、无 tmp 残留）。
@@ -76,6 +76,22 @@ class SupportersFixtureVectorTests(unittest.TestCase):
                 self.assertTrue(out.startswith("VALID: "), out)
                 self.assertEqual(err, "")
 
+    @staticmethod
+    def _flat_values(value):
+        """递归收集夹具里的字符串与小数值（名字、id、月份、URL、金额），断言报错不回显。"""
+        out = []
+        if isinstance(value, str):
+            out.append(value)
+        elif isinstance(value, float):
+            out.append(repr(value))
+        elif isinstance(value, dict):
+            for item in value.values():
+                out.extend(SupportersFixtureVectorTests._flat_values(item))
+        elif isinstance(value, list):
+            for item in value:
+                out.extend(SupportersFixtureVectorTests._flat_values(item))
+        return out
+
     def test_invalid_fixtures_rejected_without_leaking_content(self):
         for path in sorted(FIXTURES.glob("invalid-*.json")):
             with self.subTest(fixture=path.name):
@@ -83,10 +99,16 @@ class SupportersFixtureVectorTests(unittest.TestCase):
                 self.assertEqual(code, 1, f"{path.name} 应拒绝：{out}")
                 self.assertEqual(out, "")
                 self.assertTrue(err.startswith("INVALID: "), err)
-                # 只给原因类别，不回显输入内容（尖括号载荷、泄露名、正文片段）。
+                # 只给原因类别，不回显输入内容（尖括号载荷、泄露名、正文片段、字段值）。
                 self.assertNotIn("<script>", err)
                 self.assertNotIn("泄露", err)
-                self.assertNotIn("amount", err)
+                try:
+                    values = self._flat_values(json.loads(path.read_text(encoding="utf-8")))
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    values = []   # 截断/坏编码夹具本身解析不了，值断言无从提取
+                for needle in values:
+                    if len(needle) >= 4:   # 单字符值会撞上英文类别词（"a" in "invalid"），不作泄露判据
+                        self.assertNotIn(needle, err)
 
     def test_pair_chains_accept_and_reject(self):
         rev3a = FIXTURES / "pair-rev3-a.json"
@@ -251,6 +273,60 @@ class SupportersCliLifecycleTests(unittest.TestCase):
         code, _, err = run_cli("remove", "--file", str(path), "--id", named_id)
         self.assertEqual(code, 1)
         self.assertIn("not found", err)
+
+    def test_amount_add_edit_guards_and_chain(self):
+        """v910：金额可选键。>0、≤1000000、≤2 位小数；整数归一存 int；匿名拒；clear 置 null。"""
+        path = init_file(self.dir)
+        code, _, err = run_cli("add", "--file", str(path), "--name", "甲方",
+                               "--month", "2026-12", "--amount", "20.00")
+        self.assertEqual(code, 0, err)
+        doc = read(path)
+        self.assertEqual(doc["supporters"][0]["amount"], 20, "整数值归一为 int")
+        self.assertEqual(list(doc["supporters"][0]),
+                         ["id", "anonymous", "name", "month", "amount"], "canonical 键序")
+        target = doc["supporters"][0]["id"]
+        # 两位小数保留；与「无金额行」共存合法。
+        code, _, err = run_cli("add", "--file", str(path), "--name", "乙方", "--amount", "19.99")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(read(path)["supporters"][1]["amount"], 19.99)
+        # 匿名行拒金额。
+        code, _, err = run_cli("add", "--file", str(path), "--anonymous", "--amount", "20")
+        self.assertEqual(code, 1)
+        self.assertIn("anonymous", err)
+        # 坏值拒且不落盘：三位小数、零、负数、超上界、非数。
+        before = path.read_bytes()
+        for bad in ("66.666", "0", "-20", "1000000.01", "abc"):
+            code, _, err = run_cli("add", "--file", str(path), "--name", "坏金额", "--amount", bad)
+            self.assertEqual(code, 1, bad)
+            self.assertIn("amount", err)
+        self.assertEqual(path.read_bytes(), before, "坏金额不得落盘")
+        # 同值 no-op；clear 置 null 落盘。
+        code, _, err = run_cli("edit", "--file", str(path), "--id", target, "--amount", "20")
+        self.assertEqual(code, 1, "同额 no-op")
+        self.assertIn("nothing to change", err)
+        code, _, err = run_cli("edit", "--file", str(path), "--id", target, "--amount-clear")
+        self.assertEqual(code, 0, err)
+        self.assertIsNone(read(path)["supporters"][0]["amount"])
+        # 带金额行转匿名须先 clear（与 avatar 两步同款），直接转拒。
+        doc = read(path)
+        rich_id = doc["supporters"][1]["id"]
+        code, _, err = run_cli("edit", "--file", str(path), "--id", rich_id, "--anonymous")
+        self.assertEqual(code, 1)
+        code, _, err = run_cli("edit", "--file", str(path), "--id", rich_id, "--amount-clear")
+        self.assertEqual(code, 0, err)
+        code, _, err = run_cli("edit", "--file", str(path), "--id", rich_id, "--anonymous")
+        self.assertEqual(code, 0, err)
+        # 链上对拍：上一版无金额、新版带金额，换代合法。
+        code, _, err = run_cli("add", "--file", str(path), "--name", "丙方", "--amount", "88.8")
+        self.assertEqual(code, 0, err)
+        prev = self.dir / "prev.json"
+        prev.write_text(json.dumps({"schemaVersion": 1, "revision": 1,
+                                    "updatedAt": "2026-12-08T10:00:00Z",
+                                    "supporters": [{"id": "12345678-1234-4abc-9def-123456789abc",
+                                                    "anonymous": False, "name": "旧基线", "month": None}]},
+                                   ensure_ascii=False), encoding="utf-8")
+        code, out, err = run_cli("validate", str(path), "--previous", str(prev))
+        self.assertEqual(code, 0, err)
 
     def test_same_name_different_ids_coexist(self):
         path = init_file(self.dir)

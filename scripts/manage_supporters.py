@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """维护者鸣谢名单 CLI：本地编辑与校验公开支持者快照（supporters.json）。
 
-仅维护者本机工具，不随插件分发、不联网、不 push、不保存任何支付相关字段
-（快照字段白名单就 4 个：id/anonymous/name/month，多余输入一律报错）。真实
-名单必须逐人获得公开授权后才可加入：先私下确认展示名、是否匿名、是否公开
-支持月份；未授权不入名单，匿名条目 name/month 全 null；授权话术全文见
+仅维护者本机工具，不随插件分发、不联网、不 push（快照字段白名单：基 4 键
+id/anonymous/name/month＋可选 avatar/amount，多余输入一律报错）。真实名单
+必须逐人获得公开授权后才可加入：先私下确认展示名、是否匿名、是否公开支持
+月份与金额（v910 起金额经逐人确认后可入库展示）；未授权不入名单，匿名条目
+name/month 全 null 且不带 avatar/amount；授权话术全文见
 specs/supporters.md「隐私与授权」一节。schema 与版本链规则同见该规格「数据
 契约」；发布流程（prepare 产出候选 → 人工复核 → 手动提交 supporters-data
 分支）见同文件「维护者运营」。
@@ -16,6 +17,7 @@ now），测试固定时钟防午夜/时区翻转假红。
 import argparse
 import datetime as dt
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -45,7 +47,8 @@ ROW_KEYS = {"id", "anonymous", "name", "month"}
 AVATAR_URL_RE = re.compile(
     r"https://raw\.githubusercontent\.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/"
     r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.webp")
-ROW_KEY_ORDER = ("id", "anonymous", "name", "month", "avatar")   # avatar 可选（v690）：无则该键不写出
+ROW_KEY_ORDER = ("id", "anonymous", "name", "month", "avatar", "amount")   # avatar（v690）/amount（v910）可选：无则该键不写出
+AMOUNT_MAX = 1000000   # 金额上界（元）：展示字段不做账本，防手滑多敲零
 # 名字禁 Cc/Cf/Cs/Zl/Zp，豁免 U+200D ZWJ（emoji 合成序列合法）。
 FORBIDDEN_CATEGORIES = ("Cc", "Cf", "Cs", "Zl", "Zp")
 ZWJ = "\u200d"
@@ -113,6 +116,23 @@ def clean_name(value):
     return name
 
 
+def check_amount(amount):
+    """入库形态：正数、≤AMOUNT_MAX、至多 2 位小数；bool 不是数（JSON true/false 拒）。"""
+    require(type(amount) in (int, float) and math.isfinite(amount), "invalid amount")
+    require(0 < amount <= AMOUNT_MAX, "invalid amount")
+    require(round(amount, 2) == amount, "invalid amount")
+
+
+def parse_amount(value):
+    """CLI 入口金额归一：十进制串转数，整数值存 int（写盘字节稳定）。"""
+    try:
+        amount = float(value)
+    except (TypeError, ValueError):
+        raise SupportersError("invalid amount") from None
+    check_amount(amount)
+    return int(amount) if amount == int(amount) else amount
+
+
 def canonical_uuid(value=None):
     """缺省自动 uuid4；传入值必须 UUIDv4，返回小写规范形。"""
     if value is None:
@@ -152,7 +172,8 @@ def validate(data, previous=None, now=None):
     require(revision != 0 or not rows, "revision zero is reserved for the empty seed")
     seen = set()
     for row in rows:
-        require(isinstance(row, dict) and set(row) in (ROW_KEYS, ROW_KEYS | {"avatar"}),
+        require(isinstance(row, dict) and set(row) in (ROW_KEYS, ROW_KEYS | {"avatar"},
+                ROW_KEYS | {"amount"}, ROW_KEYS | {"avatar", "amount"}),
                 "invalid supporter fields")
         entry_id = row["id"]
         require(isinstance(entry_id, str) and UUID_RE.fullmatch(entry_id),
@@ -163,10 +184,14 @@ def validate(data, previous=None, now=None):
         avatar = row.get("avatar")
         require(avatar is None or (isinstance(avatar, str) and AVATAR_URL_RE.fullmatch(avatar)),
                 "invalid avatar url")
+        amount = row.get("amount")
+        if amount is not None:
+            check_amount(amount)
         if row["anonymous"]:
             require(row["name"] is None and row["month"] is None,
                     "anonymous record must have null name and month")
             require(avatar is None, "anonymous record must have no avatar")
+            require(amount is None, "anonymous record must have no amount")
         else:
             check_name(row["name"])
             month = row["month"]
@@ -270,12 +295,15 @@ def cmd_add(args, now):
     require(all(row["id"] != row_id for row in data["supporters"]), "duplicate supporter id")
     if args.anonymous:
         require(args.month is None, "anonymous record takes no month")
+        require(args.amount is None, "anonymous record takes no amount")
         row = {"id": row_id, "anonymous": True, "name": None, "month": None}
     else:
         require(args.name is not None, "add requires --name or --anonymous")
         require(args.month is None or MONTH_RE.fullmatch(args.month), "invalid month format")
         row = {"id": row_id, "anonymous": False, "name": clean_name(args.name),
                "month": args.month}
+        if args.amount is not None:
+            row["amount"] = parse_amount(args.amount)
         if args.avatar is not None:
             assets_dir = args.file.parent / AVATAR_ASSETS_DIRNAME
             asset = make_avatar_asset(args.avatar, assets_dir)
@@ -302,6 +330,8 @@ def cmd_edit(args, now):
         require(args.name is None, "anonymous record takes no name")
         require(args.month is None and not args.month_clear,
                 "anonymous record takes no month")
+        require(args.amount is None and not args.amount_clear,
+                "anonymous record takes no amount")
         candidate.update(anonymous=True, name=None, month=None)
     else:
         candidate["anonymous"] = False
@@ -312,6 +342,10 @@ def cmd_edit(args, now):
             candidate["month"] = args.month
         elif args.month_clear:
             candidate["month"] = None
+        if args.amount is not None:
+            candidate["amount"] = parse_amount(args.amount)
+        elif args.amount_clear:
+            candidate["amount"] = None
         if args.avatar is not None:
             assets_dir = args.file.parent / AVATAR_ASSETS_DIRNAME
             asset = make_avatar_asset(args.avatar, assets_dir)
@@ -379,6 +413,7 @@ def main(argv=None, now=None):
     p.add_argument("--name", help="display name (NFC-normalized, trimmed, <=48 code points)")
     p.add_argument("--anonymous", action="store_true", help="force name/month to null")
     p.add_argument("--month", help="public support month YYYY-MM (optional)")
+    p.add_argument("--amount", help="public amount in CNY (optional; >0, <=2 decimals)")
     p.add_argument("--id", help="UUIDv4; defaults to a fresh uuid4")
     p.add_argument("--avatar", help="portrait image (center-cropped to 128x128 webp q65; stored in data-branch assets/)")
     p = sub.add_parser("edit", help="change one row by id")
@@ -388,6 +423,8 @@ def main(argv=None, now=None):
     p.add_argument("--anonymous", action="store_true", help="force name/month to null")
     p.add_argument("--month", help="public support month YYYY-MM (optional)")
     p.add_argument("--month-clear", action="store_true", help="set month back to null")
+    p.add_argument("--amount", help="public amount in CNY (optional; >0, <=2 decimals)")
+    p.add_argument("--amount-clear", action="store_true", help="set amount back to null")
     p.add_argument("--avatar", help="portrait image (center-cropped to 128x128 webp q65; stored in data-branch assets/)")
     p.add_argument("--avatar-clear", action="store_true", help="remove the portrait (back to initial-letter avatar)")
     p = sub.add_parser("remove", help="retract one row by id (full-snapshot replace)")

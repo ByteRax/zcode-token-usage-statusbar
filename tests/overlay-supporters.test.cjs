@@ -841,6 +841,30 @@ test('month with day renders YYYY.MM.DD (v691 user request)', () => {
   assert.deepEqual(months, ['2025.12.08', '2025.01'], '带日显示 YYYY.MM.DD、只月保持 YYYY.MM');
 });
 
+test('amount renders "2026.12.29 · ¥20.00" on the month line; absent/anonymous rows unchanged; title carries amount (v910)', () => {
+  const ctx = mkEnv();
+  const ov = ctx.open();
+  deliver(ctx, { ok: true, status: 'ready', stale: false, checkedAt: '2025-12-01T00:00:00Z', data: { schemaVersion: 1, revision: 8, updatedAt: '2025-12-01T00:00:00Z', supporters: [
+    { id: 'am1', anonymous: false, name: '带全', month: '2026-12-29', amount: 20 },
+    { id: 'am2', anonymous: false, name: '只金额', month: null, amount: 19.99 },
+    { id: 'am3', anonymous: false, name: '无金额', month: '2025-01' },
+    { id: 'am4', anonymous: false, name: '坏金额', month: null, amount: '穿插字符串' },
+    { id: 'am5', anonymous: true, name: null, month: null, amount: null }
+  ] } });
+  const people = ov.querySelectorAll('.zu-sup-person');
+  /* 排序契约：month 降序、null 最后、同月 id 升序 → am1, am3, am2, am4, am5 */
+  const full = people[0], noAmt = people[1], onlyAmt = people[2], badAmt = people[3], anon = people[4];
+  assert.ok(full.querySelector('.zu-sup-month').textContent === '2026.12.29 · ¥20.00', '日期与金额同行（不增卡片行高）');
+  assert.ok(full.querySelector('.zu-sup-name').title === '带全 · 2026.12.29 · ¥20.00', 'title 追加金额');
+  assert.ok(onlyAmt.querySelector('.zu-sup-month').textContent === '¥19.99', '无月份时金额单独成行、两位小数');
+  assert.ok(onlyAmt.querySelector('.zu-sup-name').title === '只金额 · ¥19.99', '无月份 title 只追金额');
+  assert.ok(noAmt.querySelector('.zu-sup-month').textContent === '2025.01', '无金额行保持纯日期');
+  assert.ok(noAmt.querySelector('.zu-sup-name').title === '无金额 · 2025.01', '无金额 title 不变');
+  assert.ok(badAmt.querySelector('.zu-sup-month') === null, '非数值金额渲染端兜底不显（只金额无月份）');
+  assert.ok(badAmt.querySelector('.zu-sup-name').title === '坏金额', '坏金额不进 title');
+  assert.ok(anon.querySelector('.zu-sup-month') === null, '匿名行不显金额（契约无可选键）');
+});
+
 
 test('v698: reopening renders the last good list instantly with a refreshing hint, then updates in place', () => {
   const ctx = mkEnv();
