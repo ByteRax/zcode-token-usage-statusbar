@@ -500,8 +500,8 @@ test("plan list: a disposed instance sends no candidate and no catalog request a
  * 同机 v2 config.json 的 builtin 条目 key（宿主对话同款）打同两端点实测 200。
  * 列表链此前只认 OAuth；现在 bigmodel 个人源与探测链同序：条目 key → GLr 换发 → OAuth。
  * 可拉取门控不变（仍由 OAuth 登录态判定），团队源与 zai 家族照旧 OAuth。
- * 首选凭据被整条端点链以鉴权拒绝时回到 OAuth 再跑一轮：凡基线（仅 OAuth）能拉到的场景都能拉到；
- * 超时/网络/空列表不换凭据。 */
+ * 一轮里任一端点以鉴权拒绝、且整条端点链没拉到列表时回到 OAuth 再跑一轮：凡基线（仅 OAuth）能拉到的
+ * 场景都能拉到；超时/网络/空列表自己不触发换凭据。 */
 const LIST_ENTRY_KEY = "id.entrykey0123456789abcdef.secret01";   // 项目 key 形状 id.secret
 const PLAN_TEAM_ID = "account:bigmodel-team-coding-plan";
 const PLAN_START_ID = "account:bigmodel-start-plan";
@@ -608,10 +608,12 @@ test("plan list: an entry key rejected with auth errors falls back to the OAuth 
     assert.deepEqual({ ok: r.ok, via: r.via, error: r.error }, { ok: true, via: C, error: undefined }, what);
     assert.deepEqual(requests.map((q) => [q.url, q.auth]), [[C, E], [A, E], [C, O]], what);   // 条目 key 跑完整条端点链被拒 → OAuth 从首选端点重跑
   }
-  /* 标志在一轮内粘滞：另一端点的非鉴权失败不影响「换凭据」的判断 */
+  /* 标志在一轮内粘滞：另一端点的非鉴权失败（HTTP 错误、超时、其它业务码信封、空列表）都不影响「换凭据」的判断 */
   const sticky = [
     ["HTTP 401 后次候选 500", http(401), { [A]: { byAuth: { [E]: http(500) } } }],
     ["信封 401 后次候选超时", env(401), { [A]: { byAuth: { [E]: { timeout: true } } } }],
+    ["信封 401 后次候选其它业务码信封（1113 余额不足）", env(401), { [A]: { byAuth: { [E]: env(1113) } } }],
+    ["HTTP 403 后次候选空列表", http(403), { [A]: { byAuth: { [E]: { body: { data: [] } } } } }],
   ];
   for (const [what, head, tail] of sticky) {
     const { mp, requests } = planListPuller(t, Object.assign({ [C]: { byAuth: { [E]: head, [O]: list } } }, tail), { entryKey: LIST_ENTRY_KEY });
@@ -671,10 +673,10 @@ test("plan list: when the re-read OAuth comes back empty the retry is skipped �
   const E = "Bearer " + LIST_ENTRY_KEY, O = "Bearer plan-oauth-token", C = PLAN_CODING_LIST_URL, A = PLAN_ANTHROPIC_LIST_URL;
   let reads = 0;
   const { mp, requests } = planListPuller(t, { [C]: { byAuth: { [E]: { status: 401 }, [O]: { body: { data: [{ id: "glm-5.3" }] } } } }, [A]: { byAuth: { [E]: { body: EXPIRED_ENVELOPE } } } },
-    { entryKey: LIST_ENTRY_KEY, decryptValue: () => (++reads >= 2 ? "" : "plan-oauth-token") });   // 第 1 次是可拉取门控；第 2 次是回退凭据的重取
+    { entryKey: LIST_ENTRY_KEY, decryptValue: () => (++reads >= 2 ? "" : "plan-oauth-token") });   // 第 1 次是可拉取门控；第 2 次是回退凭据的重取，从这次起返回空
   const r = await mp.fetchModels(PLAN_ID);
   assert.deepEqual({ ok: r.ok, via: r.via, error: r.error }, { ok: false, via: undefined, error: "HTTP 401" });
-  assert.ok(reads >= 2, "夹具前提：重取确实发生过");
+  assert.ok(reads >= 3, "夹具前提：重取确实发生过（门控、重取、指纹各读一次；不重取只有两次）");
   assert.deepEqual(requests.map((q) => q.auth), [E, E]);   // 重取为空：不回退，也不把 await 之前的旧键放回
 });
 

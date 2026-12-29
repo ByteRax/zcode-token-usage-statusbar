@@ -769,8 +769,8 @@ function planEnvelopeError(body) {
 }
 
 /* 鉴权类错误信封：code 为 401/403，或智谱网关的 1000「身份验证失败」/1001「未收到 Authorization」
- * （2026-12-29 实测：假令牌回 1000，过期令牌回 401）。只有整条端点链都败在这类信封或 HTTP 401/403
- * 上，fetchModels 才换凭据再试——超时、网络、空列表与其它业务码（如 1113 余额不足）换凭据无益。 */
+ * （2026-12-29 实测：假令牌回 1000，过期令牌回 401）。fetchModels 只在整条端点链没拉到列表、且其中任一
+ * 端点败在这类信封或 HTTP 401/403 上时才换凭据再试——超时、网络、空列表与其它业务码换凭据无益。 */
 function planAuthEnvelope(body) {
   if (!planEnvelopeError(body)) return false;
   const raw = body.code;
