@@ -160,10 +160,10 @@ class _Ceremony:
         shutil.copytree(self.dist / "objects", objects)
         return self.release
 
-    def dry_run(self, now=NOW_V1, catalog_name="stable.json"):
+    def dry_run(self, now=NOW_V1, catalog_name="stable.json", extra=()):
         return _cli(self.mod, "dry-run", "--release-dir", str(self.release),
                     "--trust", str(self.trust), "--state", str(self.state), "--now", now,
-                    "--catalog", catalog_name)
+                    "--catalog", catalog_name, *extra)
 
 
 class TestStrictCatalogJson(unittest.TestCase):
@@ -906,6 +906,83 @@ class TestDryRun(unittest.TestCase):
         truncated = br[: len(br) // 2]
         with self.assertRaises(self.mod.ThemePkgError):
             self.mod.decompress_bytes(truncated, "br", max_output=1 << 20)
+
+
+class TestLiveGate(unittest.TestCase):
+    """--live 发布门：线上现役清单并入模拟接受状态再走同一套回放判定；拉取／解析失败 fail closed。
+    背景：2026-12-25 stable.json 被同名覆盖为低于客户端已接受高水位的序号，整份清单被所有已接受客户端拒收。"""
+
+    def setUp(self):
+        self.mod = _load_mod()
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+        self.cer = _Ceremony(self.mod, self.td.name)
+        self.cer.write_trust()
+        self.cer.build()
+        self.cat1 = self.cer.catalog(1, now=NOW_V1)
+        self.cat2 = self.cer.catalog(2, now=NOW_V2)
+        self.cat3 = self.cer.catalog(3, now=NOW_V2)
+        self.cat2_alt = self.cer.catalog(2, now=NOW_V1, name="catalog-2-alt.json")
+        self.release = self.cer.assemble_release(self.cat2)
+
+    def _live(self, raw):
+        return unittest.mock.patch.object(self.mod, "fetch_live_catalog",
+                                          return_value=(raw, "https://themes.example/stable.json"))
+
+    def test_higher_sequence_passes_and_seeds_state(self):
+        with self._live(self.cat1.read_bytes()):
+            code, out, err = self.cer.dry_run(now=NOW_V2, extra=("--live",))
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("live OK", out)
+        self.assertIn("序号 1", out)
+        self.assertTrue((self.cer.state / "catalog" / "1.json").is_file(), "线上清单应按已接受并入状态")
+        self.assertTrue((self.cer.state / "catalog" / "2.json").is_file())
+        self.assertNotIn("提醒", out)
+
+    def test_lower_sequence_rejected_as_replayed(self):
+        with self._live(self.cat3.read_bytes()):
+            code, out, err = self.cer.dry_run(now=NOW_V2, extra=("--live",))
+        self.assertEqual(code, 1)
+        self.assertIn("live OK", out)
+        self.assertIn("replayed_catalog", out + err)
+        self.assertFalse((self.cer.state / "catalog" / "2.json").exists(), "被拒清单不得落盘")
+
+    def test_same_sequence_same_bytes_is_idempotent(self):
+        with self._live(self.cat2.read_bytes()):
+            code, out, err = self.cer.dry_run(now=NOW_V2, extra=("--live",))
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("已是最新", out)
+
+    def test_same_sequence_different_bytes_rejected(self):
+        with self._live(self.cat2_alt.read_bytes()):
+            code, out, err = self.cer.dry_run(now=NOW_V2, extra=("--live",))
+        self.assertEqual(code, 1)
+        self.assertIn("replayed_catalog", out + err)
+
+    def test_fetch_failure_fails_closed(self):
+        with unittest.mock.patch.object(self.mod, "fetch_live_catalog",
+                                        side_effect=self.mod.ThemePkgError("offline", "网络不可达")):
+            code, out, err = self.cer.dry_run(now=NOW_V2, extra=("--live",))
+        self.assertEqual(code, 1)
+        self.assertIn("fail closed", out + err)
+
+    def test_unparsable_live_bytes_fail_closed(self):
+        with self._live(b"<html>not a catalog</html>"):
+            code, out, err = self.cer.dry_run(now=NOW_V2, extra=("--live",))
+        self.assertEqual(code, 1)
+        self.assertIn("fail closed", out + err)
+
+    def test_live_requires_state(self):
+        code, out, err = _cli(self.mod, "dry-run", "--release-dir", str(self.release),
+                              "--trust", str(self.cer.trust), "--now", NOW_V2, "--live")
+        self.assertEqual(code, 2)
+        self.assertIn("--live", err)
+
+    def test_plain_dry_run_prints_live_reminder(self):
+        code, out, err = self.cer.dry_run(now=NOW_V2)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("提醒", out)
+        self.assertIn("--live", out)
 
 
 class TestTwoVersionDrill(unittest.TestCase):
