@@ -17,6 +17,7 @@ function zuObsidianSettingsSpec() {
       enableRipple: { type: "boolean" },
       enableTypingRipple: { type: "boolean" },
       enableHorizonPulse: { type: "boolean" },
+      enableSubmitKick: { type: "boolean" },
       ambientIntensity: { type: "number", min: 0, max: 1 },
       rippleDensity: { type: "enum", values: ["subtle", "medium", "full"] }
     },
@@ -32,6 +33,7 @@ function zuObsidianSettingsSpec() {
       enableRipple: true,
       enableTypingRipple: true,
       enableHorizonPulse: true,
+      enableSubmitKick: true,
       ambientIntensity: 0.75,
       rippleDensity: "medium"
     },
@@ -61,5 +63,16 @@ function zuObsidianSettingsContract() {
     } catch (e) { return false; }
   }
   function defaults() { return copy(spec.defaults); }
-  return { spec: spec, validateSettings: validateSettings, defaults: defaults };
+  /* 旧代键集兼容：缺键按缺省补齐（新字段发布前旧档照常可用），未知键／坏值整拒（与 validateSettings 同口径）。 */
+  function repair(value) {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+    var vk = Object.keys(value), merged = defaults(), i;
+    if (vk.length > Object.keys(fields).length) return null;
+    for (i = 0; i < vk.length; i++) {
+      if (!Object.prototype.hasOwnProperty.call(fields, vk[i])) return null;
+      merged[vk[i]] = value[vk[i]];
+    }
+    return validateSettings(merged) ? merged : null;
+  }
+  return { spec: spec, validateSettings: validateSettings, defaults: defaults, repair: repair };
 }

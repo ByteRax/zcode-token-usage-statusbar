@@ -63914,7 +63914,7 @@ function zuRcTopMenuKey(e) {
 
 
 
- var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, mode: "overlay", slot: null, version: "1.5.17", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.5.17", "snowtale.schema@1.1.1"], bytes: { raw: 2142901, compressed: 458675 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与冰球、冰钓、放风筝、花滑、冰壶、企鹅小动画", en: "Frosted composer idle overlay with pixel hockey, fishing, kites, skating, curling and penguins" }, hostApi: 1, mode: "overlay", slot: "composer", version: "1.2.2", packages: ["frostrink@1.2.2", "frostrink.schema@1.0.3"], bytes: { raw: 344871, compressed: 78055 } }, { id: "obsidian", name: { zh: "Obsidian · 黑曜棱镜", en: "Obsidian" }, blurb: { zh: "经典四套配色、悬停彩虹光边、边缘流光与波纹", en: "Four classic palettes, rainbow input rim, edge glow and chat wave ripples" }, hostApi: 1, mode: "overlay", slot: "palette", version: "1.0.6", packages: ["obsidian@1.0.6", "obsidian.schema@1.0.0"], bytes: { raw: 182151, compressed: 34559 } } ];
+ var ZU_THEME_CATALOG = [ { id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, mode: "overlay", slot: null, version: "1.5.17", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.5.17", "snowtale.schema@1.1.1"], bytes: { raw: 2142901, compressed: 458675 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与冰球、冰钓、放风筝、花滑、冰壶、企鹅小动画", en: "Frosted composer idle overlay with pixel hockey, fishing, kites, skating, curling and penguins" }, hostApi: 1, mode: "overlay", slot: "composer", version: "1.2.2", packages: ["frostrink@1.2.2", "frostrink.schema@1.0.3"], bytes: { raw: 344871, compressed: 78055 } }, { id: "obsidian", name: { zh: "Obsidian · 黑曜棱镜", en: "Obsidian" }, blurb: { zh: "经典四套配色、悬停彩虹光边、边缘流光与波纹", en: "Four classic palettes, rainbow input rim, edge glow and chat wave ripples" }, hostApi: 1, mode: "overlay", slot: "palette", version: "1.0.7", packages: ["obsidian@1.0.7", "obsidian.schema@1.0.1"], bytes: { raw: 182973, compressed: 34661 } } ];
 
 
 
@@ -68381,7 +68381,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v908";   // v907 old → v908 new（SnowTale 1.5.17 生命周期稳定性与确定性验证：慢帧降级后的恢复不再一次 latch、GPU 受控回退与同一份几何的重挂不再把雪从头再来；静态目录随包表前移；状态条布局与交互不变）
+    var VERSION = "v909";   // v908 old → v909 new（Obsidian 1.0.7「提交回弹」开关与 schema 1.0.1：主题设置模块开关区新增独立开关，可关闭回车时输入框的缩放动效；旧设置档缺键按缺省补齐；静态目录随包表前移；状态条布局与交互不变）
+    
     
     
     

@@ -1,10 +1,10 @@
 /* Obsidian package entry (spec §3.1-§3.3, clean-room MIT).
  * Pure CSS + Canvas2D + WebGL2 (with 2D fallback); zero Pixi dependency. */
-var OBSIDIAN_SCHEMA = __raxRequire("obsidian.schema@1.0.0").schema;
+var OBSIDIAN_SCHEMA = __raxRequire("obsidian.schema@1.0.1").schema;
 var ZU_TOKENS = null;
 var L = null;
 /* Package version declared in one place for scripts/theme_pkg.py build --version stamping. */
-var PKG_VERSION = "1.0.6";
+var PKG_VERSION = "1.0.7";
 
 __raxExports.pkg = {
   hostApi: 1,
