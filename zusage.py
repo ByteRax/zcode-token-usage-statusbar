@@ -26,6 +26,7 @@ import time
 import contextvars
 import copy
 from bisect import bisect_right
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, localcontext
@@ -8947,11 +8948,9 @@ def _worktree_facts_safe(con, sids):
 
 
 def _session_compactions_uncached(con, sids):
-    """v421：会话压缩边界表（快照顶层 compactions，{sid: [{ts,b,a,cr,cw,out,dur,alt}]}）——
-    宿主时间线「上下文已压缩」分隔线统计标注的数据源。model_usage 的 query_source='compact'
-    行=宿主压缩总结请求，成功一次即时间线上一条 success 分隔线，按 started_at 序与 DOM 里
-    第 k 条分隔线一一对应（数组序即压缩序号，消费端「第 N 次」由此直读）。ts=compact 行
-    完成时刻（分隔线变 success 的秒级近似）；b/a=压缩前末条 / 压缩后首条已完成 main_turn
+    """仅供无可核验 part 的旧库保留 v421 请求表（没有 op/ref，不能绑定时间线）。
+    compact 请求可能只是重试，不代表成功事件。ts=compact 行完成时刻；
+    b/a=压缩前末条 / 压缩后首条已完成 main_turn
     的 input（input>0 守卫剔除零值空行，2026-11-21 实测压缩点紧邻存在 input=0 的 completed
     行）。与宿主 marker 载荷的 tokensBefore/tokensAfter 同义但口径为插件 ctx 口径（a 含
     system+工具模式），渲染端不冒充宿主数字。cr/cw=压缩后首请求的缓存读取/创建——压缩冲掉
@@ -9010,9 +9009,159 @@ def _session_compactions_uncached(con, sids):
 
 
 _COMPACT_CACHE = {}
+_COMPACT_PARTS = {}   # 独立的 #905 行号索引，不缓存 part 正文
+
+
+def _compact_id(value):
+    # 宿主生成的 ID；不 trim、不截断，尤其不能改写原始 turnId 后再关联请求。
+    return value if isinstance(value, str) and _PERF_TURN_ID_RE.fullmatch(value) else None
+
+
+def _compact_count(value):
+    return type(value) is int and 0 <= value <= 9007199254740991
+
+
+def _compact_event_rows(con, sid):
+    """只认 compact-persistence.ts 的两条 type=compaction 记录，不数展示镜像或模型请求。
+    timelineStatus=completed 与持久化摘要必须按 op、ref 双向唯一；缺口不臆测全局序号。"""
+    timelines, boundaries = [], {}
+    ops, refs, boundary_ops, boundary_refs = Counter(), Counter(), Counter(), Counter()
+    for _, mid, raw in _indexed_part_rows(con, sid, compact=True):
+        try:
+            part = json.loads(raw)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if not isinstance(part, dict) or part.get("type") != "compaction":
+            continue
+        op = _compact_id(part.get("operationId"))
+        if part.get("timelineStatus") == "completed":
+            ref = _compact_id(part.get("summaryMessageId"))
+            ops[op] += 1
+            refs[ref] += 1
+            timelines.append((op, ref, part))
+        elif isinstance(part.get("compactBoundary"), dict):
+            boundary_ops[op] += 1
+            boundary_refs[mid] += 1
+            boundaries[op] = (mid, part["compactBoundary"])
+
+    records, windows = [], {}
+    for op, ref, tl in timelines:
+        if not op or not ref or not (ops[op] == refs[ref] == boundary_ops[op] == boundary_refs[ref] == 1):
+            continue
+        mid, b = boundaries[op]
+        if mid != ref or b.get("summaryMessageIds") != [ref]:
+            continue
+        boundary_id = b.get("boundaryId")
+        if (boundary_id is not None and not _compact_id(boundary_id)) or tl.get("boundaryId", boundary_id) != boundary_id:
+            continue
+        span = tl.get("time")
+        if not isinstance(span, dict):
+            continue
+        start, end = span.get("start"), span.get("end")
+        if not (_ud_is_valid_ms(start) and _ud_is_valid_ms(end) and start <= end):
+            continue
+        rec = {"op": op, "ref": ref, "ts": end, "dur": end - start, "no": 0}
+        for field, names in (("b", ("preCompactTokenCount",)),
+                             ("a", ("truePostCompactTokenCount", "postCompactTokenCount"))):
+            for name in names:
+                values = {p[name] for p in (b, tl) if _compact_count(p.get(name))}
+                if values:
+                    if len(values) == 1:
+                        rec[field] = values.pop()
+                    break   # 同一原生指标冲突不改用另一口径
+        records.append(rec)
+        turn, trace = _compact_id(b.get("turnId")), _compact_id(b.get("traceId"))
+        if (turn and trace and b.get("summarySource", "model") == "model"
+                and tl.get("turnId", turn) == turn and tl.get("traceId", trace) == trace):
+            windows.setdefault((turn, trace), []).append((start, end, rec))
+
+    records.sort(key=lambda r: (r["ts"], r["op"]))
+    if len(records) == len(timelines) == len({r["ts"] for r in records}):
+        for i, rec in enumerate(records):
+            rec["no"] = i + 1
+            if i:
+                rec["prev"] = records[i - 1]["ts"]
+    if windows:
+        _compact_request_facts(con, sid, windows)
+    return records
+
+
+def _compact_request_facts(con, sid, windows):
+    """操作只认窗口内完整的一条 completed 请求；请求也必须只落入一个操作窗口。
+    同一轮会多次压缩，甚至一次操作能记下多条 completed（重试/回退），不可选首尾。
+    窗口键含 trace_id：重试沿用原 trace_id 时多请求已消隐；换 trace_id 的重试不参与认领，本判定不覆盖。"""
+    # 按原始轮次分批走 model_usage_session_turn_idx，不随其他会话写入重扫全库或会话。
+    turns = list(dict.fromkeys(turn for turn, trace in windows))
+    # 宿主缺 usage 时也会写 0，发生网络失败时还可能沿用失败事件的 usage。
+    # 只屏蔽可疑的输出值，不过滤整行，否则多条 completed 反而可能变成唯一请求。
+    cols = _perf_columns(con, "model_usage")
+    checks = ["m.output_tokens > 0"]
+    if "raw_usage_json" in cols:
+        checks.append("m.raw_usage_json is not null")
+    if "error_type" in cols:
+        checks.append("m.error_type is null")
+    if "retry_count" in cols:
+        checks.append("m.retry_count = 0")
+    usable = " and ".join(checks)
+    rows = []
+    try:
+        for i in range(0, len(turns), _SUB_COST_BATCH):
+            batch = turns[i:i + _SUB_COST_BATCH]
+            marks = ",".join("?" * len(batch))
+            rows.extend(con.execute(
+                f"""select m.turn_id, m.trace_id, m.started_at, m.completed_at, m.model_id,
+                           case when {usable} then m.output_tokens end
+                    from model_usage m where m.session_id=? and m.turn_id in ({marks})
+                      and +m.query_source='compact' and m.status='completed'""", (sid, *batch)))
+    except sqlite3.Error:
+        return   # 无 usage 或缺 trace 列时仍展示原生边界
+    candidates = {}
+    for turn, trace, started, done, model, output in rows:
+        if not (_ud_is_valid_ms(started) and _ud_is_valid_ms(done) and started <= done):
+            continue
+        owners = [rec for start, end, rec in windows.get((turn, trace), ())
+                  if start <= started and done <= end]
+        for rec in owners:
+            op = rec["op"]
+            if len(owners) != 1 or op in candidates:
+                candidates[op] = None
+            else:
+                candidates[op] = (rec, model, output)
+    for candidate in candidates.values():
+        if candidate is None:
+            continue
+        rec, model, output = candidate
+        if isinstance(model, str) and model.strip():
+            rec["alt"] = model
+            if _compact_count(output):
+                rec["out"] = output
+
+
+def _session_compact_events(con, sids):
+    """只写 part 也必须刷新（请求先落库，timeline 原地完结）。同连接变化戳未变才复用；
+    流式写入时复查已知压缩行、尾窗和新增行，不重复扫描整会话正文。空数组明确撤销旧标注。"""
+    dbkey = _db_cache_key(con)
+    stamp = _db_change_stamp(con) if dbkey is not None else None
+    now = int(time.time() * 1000)
+    out = {}
+    for sid in sids:
+        key = (dbkey, sid)
+        hit = _COMPACT_CACHE.get(key) if stamp is not None else None
+        if hit and hit[0] == (con, stamp) and now - hit[1] < _WM_MAX_AGE_MS:
+            rows = hit[2]
+        else:
+            rows = _compact_event_rows(con, sid)
+            if stamp is not None and stamp == _db_change_stamp(con):
+                if len(_COMPACT_CACHE) >= 64:
+                    _COMPACT_CACHE.clear()
+                _COMPACT_CACHE[key] = ((con, stamp), now, rows)
+        out[sid] = [dict(r) for r in rows]
+    return out or None
 
 
 def _session_compactions(con, sids):
+    if {"session_id", "message_id", "data"} <= _perf_columns(con, "part"):
+        return _session_compact_events(con, sids)
     out = {}
     missing = []
     revisions = {}
@@ -9567,13 +9716,15 @@ _AGENT_PARTS_MAX_BYTES = 8 * 1024 * 1024   # 单会话命中行正文上限（�
 _AGENT_PARTS = {}                  # (dbkey, sid) -> [命中 rowid 列表, 行数, rowid 和, 水位, 上次全量时刻]
 
 
-def _agent_part_fetch(con, sid, low, high=None, ids=None):
-    """命中 LIKE 的 part 行 [(rowid, time_created, data)]，rowid 升序，取当前内容。
-    范围是 (low, high]（high 为 None 不设上界），或者给定的 rowid 列表 ids。
-    LIKE 留在 SQL 里：SQLite 的 LIKE 对 ASCII 不分大小写，与消费方原先的写法同口径。
-    sqlite3.Error 原样上抛，调用方的失败语义不变。"""
-    sql = ("select rowid, time_created, data from part where session_id=?"
-           " and data like '%%%s%%'" % _AGENT_PART_LIKE)
+def _part_index_fetch(con, sid, low, high=None, ids=None, *, compact=False):
+    """候选行 [(rowid, message_id 或 time_created, data)]，按行号区间或命中列表取当前内容。
+    压缩值预滤不依赖 JSON 空格，后续严格判 type；Agent 保持 SQLite LIKE 原口径。"""
+    if compact:
+        sql = ("select rowid, message_id, data from part where session_id=?"
+               " and instr(data, '\"compaction\"')>0")
+    else:
+        sql = ("select rowid, time_created, data from part where session_id=?"
+               " and data like '%%%s%%'" % _AGENT_PART_LIKE)
     args = [sid]
     if ids is not None:
         sql += " and rowid in (%s)" % ",".join("?" * len(ids))
@@ -9594,24 +9745,24 @@ def _agent_part_head(con, sid, low, high):
     return row[0], row[1]
 
 
-def _agent_part_register(key, rows, head, watermark, at):
-    """写入索引状态；命中行正文超过 _AGENT_PARTS_MAX_BYTES 时不留（之后每次全量）。"""
-    if len(_AGENT_PARTS) > _AGENT_PARTS_MAX_SESSIONS:
-        _AGENT_PARTS.clear()
+def _part_index_register(cache, key, rows, head, watermark, at):
+    """Agent 和压缩各自只存命中行号；命中行正文超限时不留索引。"""
+    if len(cache) > _AGENT_PARTS_MAX_SESSIONS:
+        cache.clear()
     if sum(len(r[2]) for r in rows) > _AGENT_PARTS_MAX_BYTES:
-        _AGENT_PARTS.pop(key, None)
+        cache.pop(key, None)
     else:
-        _AGENT_PARTS[key] = [[r[0] for r in rows], head[0], head[1], watermark, at]
+        cache[key] = [[r[0] for r in rows], head[0], head[1], watermark, at]
 
 
 def _agent_part_rescan(con, sid, key, high, now):
-    """全量扫描 rowid<=high 的命中行并登记状态。"""
-    rows = _agent_part_fetch(con, sid, 0, high)
-    _agent_part_register(key, rows, _agent_part_head(con, sid, 0, high), high, now)
+    """全量扫描 rowid<=high 的 Agent 命中行并登记状态。"""
+    rows = _part_index_fetch(con, sid, 0, high)
+    _part_index_register(_AGENT_PARTS, key, rows, _agent_part_head(con, sid, 0, high), high, now)
     return rows
 
 
-def _agent_part_delta(con, sid, key, state, high):
+def _part_index_delta(con, sid, key, state, high, cache, *, compact=False):
     """增量：已知命中行 + 水位之上新增的行 + 尾部窗口。水位之内的行数或 rowid 和对不上
     （有行被删、整批换行）返回 None，调用方退回全量。"""
     ids, count, rowid_sum, watermark, at = state
@@ -9620,42 +9771,50 @@ def _agent_part_delta(con, sid, key, state, high):
         return None
     found = {}
     for i in range(0, len(ids), _SUB_COST_BATCH):
-        for rid, created, data in _agent_part_fetch(con, sid, 0, ids=ids[i:i + _SUB_COST_BATCH]):
-            found[rid] = (created, data)
-    for rid, created, data in _agent_part_fetch(con, sid, watermark, high):
-        found[rid] = (created, data)
+        for rid, meta, data in _part_index_fetch(con, sid, 0, ids=ids[i:i + _SUB_COST_BATCH], compact=compact):
+            found[rid] = (meta, data)
+    for rid, meta, data in _part_index_fetch(con, sid, watermark, high, compact=compact):
+        found[rid] = (meta, data)
     edge = con.execute("select rowid from part where session_id=? and rowid<=?"
                        " order by rowid desc limit 1 offset ?",
                        (sid, watermark, _AGENT_PARTS_TAIL - 1)).fetchone()
     tail_low = edge[0] - 1 if edge is not None else 0   # 不足一个窗口：整个水位以下都算尾部
     if watermark > tail_low:
-        for rid, created, data in _agent_part_fetch(con, sid, tail_low, watermark):
-            found[rid] = (created, data)
+        for rid, meta, data in _part_index_fetch(con, sid, tail_low, watermark, compact=compact):
+            found[rid] = (meta, data)
     rows = [(rid, found[rid][0], found[rid][1]) for rid in sorted(found)]
     if high > watermark:   # 新增的那一段单独聚合，水位之内不重复扫
         grown = _agent_part_head(con, sid, watermark, high)
         head = (head[0] + grown[0], head[1] + grown[1])
-    _agent_part_register(key, rows, head, high, at)
+    _part_index_register(cache, key, rows, head, high, at)
+    return rows
+
+
+def _indexed_part_rows(con, sid, *, compact=False):
+    dbkey = _db_cache_key(con)
+    if dbkey is None:
+        return _part_index_fetch(con, sid, 0, compact=compact)
+    key = (dbkey, sid)
+    cache = _COMPACT_PARTS if compact else _AGENT_PARTS
+    state = cache.get(key)
+    now = int(time.time() * 1000)
+    high = con.execute("select coalesce(max(rowid),0) from part where session_id=?",
+                       (sid,)).fetchone()[0]
+    if state is not None and now - state[4] < _AGENT_PARTS_FORCE_MS:
+        rows = _part_index_delta(con, sid, key, state, high, cache, compact=compact)
+        if rows is not None:
+            return rows
+    if not compact:
+        return _agent_part_rescan(con, sid, key, high, now)
+    rows = _part_index_fetch(con, sid, 0, high, compact=True)
+    _part_index_register(cache, key, rows, _agent_part_head(con, sid, 0, high), high, now)
     return rows
 
 
 def _agent_part_rows(con, sid):
     """会话 sid 里 data 含 Agent 工具调用的 part 行：[(data, time_created)]，rowid 升序。
     _sub_agent_tasks 与 _agent_turn_links 共用这一份：一次全量两边受益。"""
-    dbkey = _db_cache_key(con)
-    if dbkey is None:
-        return [(data, created) for _rid, created, data in _agent_part_fetch(con, sid, 0)]
-    key = (dbkey, sid)
-    state = _AGENT_PARTS.get(key)
-    now = int(time.time() * 1000)
-    high = con.execute("select coalesce(max(rowid),0) from part where session_id=?",
-                       (sid,)).fetchone()[0]
-    rows = None
-    if state is not None and now - state[4] < _AGENT_PARTS_FORCE_MS:
-        rows = _agent_part_delta(con, sid, key, state, high)
-    if rows is None:
-        rows = _agent_part_rescan(con, sid, key, high, now)
-    return [(data, created) for _rid, created, data in rows]
+    return [(data, created) for _rid, created, data in _indexed_part_rows(con, sid)]
 
 
 def _agent_part_created_key(row):
@@ -13508,7 +13667,8 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
     include_worktree：同门控产出 force_sid 中受管 worktree 会话的
     路径与创建记录（挂顶层 worktrees，~百字节级）；分支名不在此读，主进程 git 轮询按覆写路径实时给出。
     include_compactions（v421）：同门控产出最新会话与 force_sid 各会话的压缩边界表
-    （挂顶层 compactions，{sid: [{ts,b,a,cr,cw}]}，~百字节级，无 compact 行的会话省略）；
+    （顶层 compactions，{sid: [{op,ref,ts,dur,no,prev?,b?,a?,alt?,out?}]}，现代库无成功事件传 []；
+    无可核验 part 的旧库保留无身份的 v421 请求表）；
     宿主「上下文已压缩」分隔线统计标注的数据源，语义见 _session_compactions。
     include_peak（v480）：同门控产出峰谷时段段
     （挂顶层 peak，{glm_plan: {is_peak,next_change_at,factors}}，纯函数现算）；价表模块
@@ -13950,8 +14110,7 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
             # 受管 worktree 会话路径与创建记录：桌面链顶层可选
             # 字段；无命中/降级省略（不是 null），渲染端判空回退现状
             **({"worktrees": wt_facts} if wt_facts is not None else {}),
-            # v421 压缩边界表（历史 specs，无独立规格，语义注释见 _session_compactions）：
-            # 桌面快照链顶层可选字段；无命中/降级省略（不是 null），渲染端判空不标注
+            # 压缩事件：查询不可用时省略；已查询但无成功事件的现代会话保留 sid: [] 清旧标注。
             **({"compactions": cmp_map} if cmp_map else {}),
             "remote_enabled": bool(setup),        # 是否存在可用远端目标（区分"没配"与"配了没查到"）
             "known_sids": known_sids,

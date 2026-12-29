@@ -185,6 +185,8 @@
 - **Token 统计（洞察页与 Stats 分段）**：主环是**实测五分** `tokenSplit`（缓存读取 / 缓存写入 / 未命中输入 / 模型思考 / 模型回复；缓存读写是 input 的子集，扣除后不重复计，五项之和恒等于总用量）。洞察页主/子切换时五分按来源桶现算（`split[mode]` 的 inp/out/cr/cw/reas）。原 8 分类（`tokenBreakdown`）降级为**默认折叠**的「8 分类构成（估算）」，数值带 `≈`，并用 `tokenBreakdownBasis` 标注依据：`ratio`=按固定比例；`capture`=system 与工具 schema 按抓包内容估算（见 §10.4）。
 - **耗时统计**：只保留**实测三段**——首字等待 `ttftMs`、模型生成 `genMs`、工具执行 `toolRunsMs`。每行 `dur = ttft + gen`（无首字的行 gen=dur），三段之和恒等于总活跃时长（`tests/test_context_queries.py` 锁定）。按 token 比例推算的「思考/回复毫秒」与写死的「其他开销 2%」已移除，`timing.breakdown` 字段不再下发。
 - **压缩事件**：改读真实 `type=compaction` part（带 `compactBoundary`）。会话级 `kpi.contextEvents.compact = max(真实 part 数, timeline 压缩事件数)`（后者是旧宿主没写 compaction part 时的兜底）。`compactions[]` 每行：时间、触发方式、是否自动、压缩前/后 token（`truePostCompactTokenCount` 优先）、摘要/保留消息数、`willRetrigger`。洞察页 `compactionHealth`：次数、下轮再压缩次数、平均缩减比例、最近一次。
+  - **桌面时间线分隔线**使用独立的快照字段 `compactions[sid]`，不取上述洞察列表。只读同会话已完成的 timeline 和摘要边界，以 `operationId`、`summaryMessageId` 配对。原生行 `rowId` 对上 DOM 后，`entityId`、`marker.summaryRef` 须同时匹配 `op`、`ref`。虚拟滚动、同轮多次压缩或关闭回答统计行不改变归属；旧记录缺身份、远端或有冲突时不标注。显式空列表撤销旧标注。
+  - `ts`、`dur` 为事件完成时间和耗时（毫秒），`no`、`prev` 为会话内成功序号及上次完成时间，未知序号 `0` 不展示。`b`、`a` 来自原生边界，压缩后优先 `truePostCompactTokenCount`。仅当原始轮次、Trace、完整操作时间窗内的 `compact` 成功请求与事件双向唯一时，展示 `alt`（实际模型）。`out` 仅指该请求的输出 Token；用量缺失、输出非正或请求带错误、重试标记时省略，不从候选集中剔除该请求。只在内存建索引，不写宿主数据库、不新增持久化或请求抓包。
 - **浏览器消息头**：有用量行的 assistant 消息显示实测 `in X (cache Y%) · out Z`（来自 `model_usage`，经 `assistant_message_id` 关联）；分项 token 仍按字符估算，标注改为 `≈`。
 
 ### 10.2 质量与可靠性

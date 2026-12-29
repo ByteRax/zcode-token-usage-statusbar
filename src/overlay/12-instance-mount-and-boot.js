@@ -2483,6 +2483,7 @@
       }
       if (typeof epTestStop === "function") epTestStop();
       if (typeof __perfDiag !== "undefined" && __perfDiag && __perfDiag.cancelIfOwner) { try { __perfDiag.cancelIfOwner(typeof __perfDiagOwner !== "undefined" ? __perfDiagOwner : undefined); } catch (e) { } }   /* v670：只取消本实例武装的采样，不掐别人 */
+      syncCompactionRows(true);
       instanceDisposed = true;
       /* 建议下一条提示词：实例销毁后不再有心跳来清理，必须显式摘除该 pane 的订阅、定时器与浮层 */
       if (typeof zuSuggestDetachPane === "function") { try { zuSuggestDetachPane(typeof api !== "undefined" ? api : null); } catch (eSug) { } }

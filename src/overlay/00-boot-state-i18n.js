@@ -1836,10 +1836,8 @@
    * 缺帧沿用自己的上一份；publishGitPaths/gitChipView 用 cwd 覆写 Git chip 的查询与显示路径。 */
   var lastWorktrees = (typeof window !== "undefined" && window.__zusageWorktrees) || null;
   if (mobileMode) lastWorktrees = null;
-  /* v421 会话压缩边界表（zusage 快照顶层 compactions，sid → [{ts,b,a,cr,cw}]）：宿主时间线
-   * 「上下文已压缩」分隔线统计标注的数据源。压缩记录只增不改（历史事实），粘性回填与
-   * 轮表同款——常驻 serve 回退一次性 json 的缺字段帧沿用上一份，标注不闪失；
-   * 换会话由消费端按 sid 取键，键缺失即不标注（诚实降级）。 */
+  /* v909 会话压缩边界表：{sid:[{op,ref,no,ts,...}]}。桌面快照给出最新及各窗口要求的会话，
+   * 整表替换（含 sid:[] 撤销旧记录）；只有整帧缺字段时才沿用上一份。旧代无身份记录不展示。 */
   var lastCompactions = (typeof window !== "undefined" && window.__zusageCmpSticky) || null;
   if (mobileMode) lastCompactions = null;
   function renderAll(rebuildPanels) {

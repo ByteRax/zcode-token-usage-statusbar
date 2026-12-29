@@ -48,6 +48,7 @@ function harness(runtimeCfg) {
       if (id === "./account-core.cjs" || id === "./account-quota.cjs") return require(path.join(__dirname, "..", id));   // 账号管家引擎（真实模块，只读）
       if (id === "./main-supervisor.cjs") return mainRuntime.supervisor();   // 主进程代际监督核（真实模块）：更新日志等域照常装配
       if (id === "path") return path;
+      if (id === "os") return { homedir: () => "/fixture/home" };
       if (id === "fs") return {
         statSync: (file) => {
           const base = path.basename(String(file));
@@ -84,7 +85,8 @@ function harness(runtimeCfg) {
         capturedUpdaterOpts = opts; updaterInstances += 1; opts.notify({});
         return { request: async () => {}, tick: async () => {}, status: () => ({ busy: updaterBusy, phase: "updated", latestVersion: "1.9.0" }), noteRuntimeAcked: () => {} };
       } };
-      if (id === "./engine-patch.cjs") return { createEnginePatcher: () => {
+      if (id === "./engine-patch.cjs") return { createEnginePatcher: (opts) => {
+        assert.equal(opts.configDir, path.join("/fixture/home", ".zcode", "zcode-token-usage-statusbar"));
         if (fails.engine) throw new Error("engine assembly failed");
         return {
           syncStartup: () => { engineSyncs += 1; }, status: () => ({}), ensure: () => {}, restore: () => {},

@@ -1110,6 +1110,7 @@
       var acRow = input && input.closest ? input.closest("label") : null;
       if (acRow) acRow.hidden = !!(state.enginePatch && state.enginePatch.enabled === false) || state.enginePatch == null;
       acRefreshStatusLine();
+      try { syncCompactModelControls(); } catch (eCm) { if (typeof window !== "undefined" && window.__zusageDiag) window.__zusageDiag.cmPanelErr = String((eCm && eCm.stack) || eCm); }
     }
     /* v445：状态行（引擎状态 + 数值行按当前模式的实时校验提示）单独成函数——切模式
      * 换算后只重算它，不回写输入框（整段 sync 会把换算结果抹回已保存值；而换算前的
@@ -1121,7 +1122,7 @@
       var ep = state.enginePatch;
       var text = "";
       if (!ep) text = L("主进程补丁模块未加载；完全重启 ZCode 后可用。", "Engine patch module not loaded; fully restart ZCode first.");
-      else if (!ep.enabled) text = L("开关关闭：引擎保持原生行为。", "Off: the engine keeps its built-in behavior.");
+      else if (!ep.enabled && ep.state === "off") text = L("阈值开关关闭：新会话使用引擎默认阈值。", "Threshold switch off: new sessions use the built-in threshold.");
       else {
         var m = {
           applied: L("已注入", "Injected"),
@@ -1214,6 +1215,185 @@
         rate_limited: L("限流中", "rate limited"), network_error: L("查询失败", "failed"),
         parse_error: L("响应异常", "bad response"), unsupported: L("不支持", "unsupported") };
       return m[sv.status] || sv.status || "";
+    }
+
+    var cmEditSerial = 0, cmBusy = false;
+    var cmCatalogSnapshot = [], cmFetchState = "idle", cmRenderedSupported = null, cmRenderedModel = null;
+    function cmPanelOpen() {
+      return !!(panel.classList && typeof panel.classList.contains === "function" && panel.classList.contains("open"));
+    }
+    function cmSupported() { return !!(state.enginePatch && state.enginePatch.summaryModelSupported); }
+// 目录、保存可并行；每个请求只结算一次，未入队或回调被淘汰时也要解锁。
+    function cmRequest(payload, done) {
+      var settled = false, id = "", timer = setTimeout(finish, 20000);
+      timer.unref?.();
+      function finish(result) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        forgetPluginRequest(id);
+        if (!inactive()) done(result);
+      }
+      id = pluginRequest("autocompact-config", payload, finish);
+      if (!id) finish();
+    }
+    function fetchCompactModelCatalog() {
+      if (!cmSupported() || cmFetchState === "loading" || inactive() || !cmPanelOpen()) return;
+      cmFetchState = "loading";
+      syncCompactFetchButton();
+      cmRequest({ mode: "summary-list" }, function (res) {
+        if (res && res.ok && res.config && Array.isArray(res.config.models)) {
+          cmCatalogSnapshot = res.config.models.filter(function (m) { return m && m.providerId && m.modelId; });
+          cmFetchState = "loaded";
+        } else cmFetchState = "failed";
+        if (cmPanelOpen()) syncCompactModelControls(true);
+      });
+    }
+    function syncCompactFetchButton() {
+      var btn = panel.querySelector(".zu-cm-fetch");
+      if (!btn) return;
+      var count = cmCatalogSnapshot.length, label = L("获取模型列表", "Fetch models");
+      if (cmFetchState === "loading") label = L("获取中…", "Fetching…");
+      else if (cmFetchState === "failed") label = L("获取失败，重试", "Fetch failed. Retry");
+      else if (cmFetchState === "loaded") label = count
+        ? L("刷新模型列表（" + count + "）", "Refresh models (" + count + ")")
+        : L("未获取到模型，重新获取", "No models found. Retry");
+      btn.disabled = !cmSupported() || cmFetchState === "loading";
+      btn.setAttribute("aria-busy", String(cmFetchState === "loading"));
+      if (btn.textContent !== label) btn.textContent = label;
+    }
+    function cmSaved() {
+      var sm = state.enginePatch && state.enginePatch.summaryModel;
+      return sm && sm.providerId && sm.modelId ? sm : null;
+    }
+    function cmKey(m) { return m ? JSON.stringify([m.providerId, m.modelId]) : ""; }
+    function cmCatalog() { return cmSupported() ? cmCatalogSnapshot : []; }
+    function cmFind(key) {
+      var catalog = cmCatalog();
+      for (var i = 0; i < catalog.length; i++) if (cmKey(catalog[i]) === key) return catalog[i];
+      return null;
+    }
+    function cmFillSelect(sel, items, current, labelFor) {
+      sel.textContent = "";
+      for (var i = 0; i < items.length; i++) {
+        var opt = document.createElement("option");
+        opt.value = items[i].value;
+        opt.textContent = labelFor(items[i]);
+        sel.appendChild(opt);
+      }
+      sel.value = current;
+      if (sel.value !== current && items.length) sel.value = items[0].value;
+    }
+    function syncCompactModelControls(force) {
+      var wrap = panel.querySelector(".zu-cm-wrap");
+      if (!wrap) return;
+      var supported = cmSupported(), saved = cmSaved();
+      wrap.hidden = !supported && !saved;
+      if (wrap.hidden || !cmPanelOpen()) return;
+      syncCompactFetchButton();
+      var mSel = panel.querySelector(".zu-cm-model"), lSel = panel.querySelector(".zu-cm-level");
+      if (!mSel || !lSel || cmBusy) return;
+      if (!force && supported === cmRenderedSupported && (document.activeElement === mSel || document.activeElement === lSel)) return;
+      cmRenderedSupported = supported;
+      cmRenderedModel = saved;
+      var catalog = cmCatalog(), currentVal = cmKey(saved);
+      var savedInCatalog = saved && cmFind(currentVal);
+      var items = [{ value: "", key: "", model: null }];
+      for (var i = 0; i < catalog.length; i++) items.push({ value: cmKey(catalog[i]), key: cmKey(catalog[i]), model: catalog[i] });
+      if (saved && !savedInCatalog) items.splice(1, 0, { value: currentVal, key: currentVal, model: { providerId: saved.providerId, modelId: saved.modelId, providerName: saved.providerId, levels: [] } });
+      cmFillSelect(mSel, items, currentVal, function (it) {
+        if (!it.model) return L("跟随会话模型", "Follow session model");
+        return String(it.model.providerName || it.model.providerId) + " · " + it.model.modelId;
+      });
+      mSel.title = saved ? mSel.selectedOptions[0].textContent : "";
+      mSel.disabled = cmBusy;
+      syncCompactLevelOptions();
+    }
+    function syncCompactLevelOptions(forceDefault) {
+      var lSel = panel.querySelector(".zu-cm-level"), mSel = panel.querySelector(".zu-cm-model");
+      if (!lSel || !mSel) return;
+      var key = mSel.value || "", found = cmFind(key);
+      var saved = cmSaved();
+      var levels = found && Array.isArray(found.levels) ? found.levels : [];
+      var defLevel = found && found.defaultLevel ? found.defaultLevel : (levels.length ? levels[levels.length - 1] : "");
+      var curLevel = "";
+      if (!forceDefault && saved && key === cmKey(saved) && saved.reasoningLevel) curLevel = saved.reasoningLevel;
+      var items = [{ value: "", text: defLevel ? L("默认（" + defLevel + "）", "Default (" + defLevel + ")") : L("默认档位", "Default level") }];
+      for (var j = 0; j < levels.length; j++) items.push({ value: levels[j], text: levels[j] });
+      if (curLevel && levels.indexOf(curLevel) < 0) items.push({ value: curLevel, text: curLevel + (found ? L("（已移除）", " (removed)") : "") });
+      cmFillSelect(lSel, items, curLevel, function (it) { return it.text; });
+      lSel.disabled = cmBusy || !found || (!levels.length && !curLevel);
+    }
+    function cmMatchesSaved(model) {
+      var saved = cmSaved();
+      return cmKey(saved) === cmKey(model) && (saved && saved.reasoningLevel) === (model && model.reasoningLevel);
+    }
+    function sendCompactModelConfig(next, serial, prevSaved) {
+      if (cmBusy || !cmMatchesSaved(prevSaved)) { syncCompactModelControls(true); return; }
+      if (next && !cmSupported()) { showSettingsFeedback(true, false, L("当前引擎不支持独立压缩模型", "This engine does not support a separate compaction model")); syncCompactModelControls(true); return; }
+      cmBusy = true;
+      var mSel = panel.querySelector(".zu-cm-model"), lSel = panel.querySelector(".zu-cm-level");
+      if (mSel) mSel.disabled = true;
+      if (lSel) lSel.disabled = true;
+      showSettingsFeedback(false, true);
+      cmRequest({ mode: "summary-model", value: { expected: prevSaved, next: next } }, function (result) {
+        if (serial !== cmEditSerial) return;
+        cmBusy = false;
+        var ep = state.enginePatch, ok = !!(result && result.ok && result.config);
+// 主进程先广播再回执；已收到新模型或档位时以广播为准。
+        if (ok && ep && cmMatchesSaved(prevSaved)) {
+          ep.config = result.config;
+          ep.summaryModel = result.config.summaryModel || null;
+        }
+        var err = !ok && result ? String(result.error || "") : "";
+// 「reasoning level not supported」含档位已下线的场景——刷新列表救不回，提示要指明另选档位。
+        showSettingsFeedback(!ok, false,
+          err === "summary reasoning level not supported" ? L("该档位已下线，请另选档位", "This level is no longer offered; pick another")
+            : /^(refresh model catalog|summary model not in host catalog)$/.test(err) ? L("请刷新模型列表后重试", "Refresh the model list and retry") : "");
+        syncCompactModelControls(true);
+      });
+    }
+    function onCompactModelChanged() {
+      if (cmBusy || !cmMatchesSaved(cmRenderedModel)) { syncCompactModelControls(true); return; }
+      var mSel = panel.querySelector(".zu-cm-model");
+      if (!mSel) return;
+      var key = mSel.value || "", found = cmFind(key);
+      var prev = cmSaved();
+      var issuedAt = ++cmEditSerial;
+      syncCompactModelControls(/* 确认或写入前仍显示已保存的选择 */ true);
+      if (!key && prev) { sendCompactModelConfig(null, issuedAt, prev); return; }
+      if (!found) return;
+      var sm = { providerId: found.providerId, modelId: found.modelId };
+      var crossProvider = !prev || prev.providerId !== found.providerId;
+      function commit() {
+        if (issuedAt !== cmEditSerial) { syncCompactModelControls(true); return; }
+        sendCompactModelConfig(sm, issuedAt, prev);
+      }
+      if (crossProvider) {
+        if (typeof zuConfirm !== "function") return;
+        var provLabel = String(found.providerName || found.providerId);
+        zuConfirm(
+          L("使用独立模型压缩上下文？", "Use a separate model for compaction?"),
+          L("手动、自动和超窗压缩的摘要都将改由「" + provLabel + " · " + found.modelId + "」生成（含会话历史与代码内容），会话主模型不变；该设置对所有桌面会话生效。所选模型不可用时会自动回退会话模型。仅对新加载补丁引擎的会话生效。",
+            "Summaries for manual, auto and overflow compaction will be generated by \"" + provLabel + " · " + found.modelId + "\" (including chat history and code). Your chat model stays unchanged, and this applies to all desktop sessions. Falls back to the session model on failure. Applies to sessions running the patched engine."),
+          L("确认使用", "Use this model"),
+          commit
+        );
+      } else commit();
+    }
+    function onCompactLevelChanged() {
+      if (cmBusy) { syncCompactLevelOptions(); return; }
+      var mSel = panel.querySelector(".zu-cm-model"), lSel = panel.querySelector(".zu-cm-level");
+      if (!mSel || !lSel || !mSel.value) return;
+// 聚焦时广播不重建下拉，旧档位不能连带写回另一窗口已换掉的模型。
+      var found = cmFind(mSel.value);
+      if (!found || lSel.disabled || !cmMatchesSaved(cmRenderedModel) || !cmRenderedModel ||
+          found.providerId !== cmRenderedModel.providerId || found.modelId !== cmRenderedModel.modelId) { syncCompactModelControls(true); return; }
+      var sm = { providerId: found.providerId, modelId: found.modelId };
+      var lv = String(lSel.value || "").trim();
+      if (lv) sm.reasoningLevel = lv;
+      var serial = ++cmEditSerial;
+      sendCompactModelConfig(sm, serial, cmSaved());
     }
     function showSettingsFeedback(error, pending, detail) {
       var node = panel.querySelector(".zu-settings-feedback-status");
@@ -4315,6 +4495,10 @@
           (e.target.closest("[data-update]") || e.target.closest('.zu-settings-section[data-sec="update"]'))) return;
       if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("planQuota") && e.target.closest &&
           e.target.closest(".zu-src-preset,.zu-src-refresh,.zu-src-signin,.zu-src-keyurl,.zu-qd-grant")) return;
+      if (e.target.closest && e.target.closest(".zu-cm-fetch")) {
+        fetchCompactModelCatalog();
+        return;
+      }
       /* issue 982：供应商列表行的上下移动（键盘可达；重绘后焦点回到同一行） */
       var pinBtn = e.target.closest && e.target.closest("[data-zu-pin-move]");
       if (pinBtn && !pinBtn.disabled) {
@@ -5032,6 +5216,8 @@
            t2.classList.contains("zu-rst-cdh") || t2.classList.contains("zu-layout-quota"))) return;
       if (t2.classList && t2.classList.contains("zu-ep-test-draft")) return;
       /* v521 会话上下文卡：控件变更即时保存（pending → 确认/回滚，主开关同款） */
+      if (t2.classList && t2.classList.contains("zu-cm-model")) { onCompactModelChanged(); return; }
+      if (t2.classList && t2.classList.contains("zu-cm-level")) { onCompactLevelChanged(); return; }
       if (t2.classList && t2.classList.contains("zu-ec-toggle")) { ecToggleChanged(t2); return; }
       if (t2.classList && (t2.classList.contains("zu-ec-turns") || t2.classList.contains("zu-ec-chars") || t2.classList.contains("zu-ec-fallback"))) { ecValueChanged(); return; }
       if (t2.closest && t2.closest(".zu-ep")) {

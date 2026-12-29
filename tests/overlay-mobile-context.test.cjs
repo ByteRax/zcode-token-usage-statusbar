@@ -468,6 +468,7 @@ test('mobile frames never write or sticky-restore desktop speed history', () => 
   h.ctx.mobileMode = false;
   const desktop = frame({ row: numbers(70) });
   desktop.speed_history = { turns: ['desktop-new'] };
+  desktop.compactions = { s: [{ op: 'op1', ref: 'sum1', no: 1, ts: 1 }] };
   desktop.worktrees = { s: { cwd: '/d', root: '/d', bucket: 'b', name: 'n', ref: 'r', sha: '1' } };
   h.update(desktop);
   assert.equal(h.ctx.lastSpeedHistory, desktop.speed_history, 'desktop frame still writes sticky history');
@@ -477,4 +478,9 @@ test('mobile frames never write or sticky-restore desktop speed history', () => 
   delete desktopGap.speed_history;
   h.update(desktopGap);
   assert.equal(desktopGap.speed_history, desktop.speed_history, 'desktop frame sticky-restores on gap');
+  assert.equal(h.ctx.lastCompactions, desktop.compactions, 'missing field keeps the previous desktop snapshot');
+  const cleared = { ...desktopGap, compactions: { s: [] } };
+  h.update(cleared);
+  assert.equal(h.ctx.lastCompactions, cleared.compactions, 'explicit empty session revokes prior events');
+  assert.equal(h.ctx.window.__zusageCmpSticky, cleared.compactions, 'revocation survives reinjection');
 });

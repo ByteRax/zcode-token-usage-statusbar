@@ -4142,24 +4142,22 @@
     }
 
     /* ---------- v421 压缩分隔线统计标注（宿主「上下文已压缩」分隔线下方多行标注块） ----------
-     * 宿主 v4 协议的 compact marker 载荷本就带 tokensBefore/tokensAfter 与行级 createdAt
-     * （zcode-protocol-v4/rows.ts），但分隔线只渲染文案、数字与时间不进 DOM。数据源改走
-     * 插件本地库：zusage.py 把 query_source='compact' 行（成功一次=时间线一条 success
-     * 分隔线，按 started_at 序与 DOM 第 k 条一一对应）及压缩前后 main_turn 输入、压缩后
-     * 首请求缓存三列推入快照顶层 compactions（{sid:[{ts,b,a,cr,cw}]}，粘性回填见 00 分片；
-     * 数字为插件 ctx 口径，a 含 system+工具模式，不冒充宿主 marker 载荷值）。
-     * DOM 锚=[data-row-kind="timelineMarker"][data-marker-type="compact"][data-status="success"]，
+     * v909 虚拟列表可只挂载中间几条，同轮也能多次压缩。仅在本地 pane 内按 rowId 取原生行，
+     * 再以 entityId + summaryRef 核对同会话的原生压缩边界；不以轮次、时间或可见顺序猜测。
      * 标注块独立成行：宿主中央 pill 是 inline-flex 行向（icon+label 一行），行尾平拼会让
      * min-w-0 收缩把 label 和数字任意折断——只给 pill 补 flex-wrap:wrap（React 无 style
      * 属性不回收该内联样式，摘除时还原），标注 span flex-basis:100% 独占一行换到 label
-     * 下方居中多行（v437 三行：日期+序数与间隔／变化水位%+减少／压缩消耗+耗时+
+     * 下方居中多行（v437 三行：日期+序数与间隔／变化水位%+减少／压缩输出+耗时+
      * 执行模型，<br> 分行，缺样本整行省略，整块 nowrap 防窄窗折断句中）；
+     * out 只代表唯一匹配的成功请求的输出，不是整次压缩的计费总量。
+     * rowId 仅在本次投影中唯一。只取实际挂载组件，不拿可能滞后的 Store 窗口覆盖它。
+     * React 的 DOM 指针可能仍指向初次挂载分支；memo 共享子树时 return 也可能滞后。
+     * 两份 row 不同时，return 只用来取路径，从根的 current 沿实际 child/sibling 反查。
+     * 桌面分隔线到根实测已超过 160 层，向上寻根和横向查找共用遍历预算。
+     * 08 的 startLiveSpeed 可在本分片初始化前同步触发 render，cmpSpans 在首次对账时建立，
+     * 仅持有当前挂载的自有标注，输入栏先消失时仍能恢复宿主布局。
      * 带 data-zusage-cmp 标记 + __zuSig 签名幂等；
-     * render 数据点 + heavy 对账点 + body MutationObserver（与弹层压缩按钮同款 rAF 去抖）
-     * 三路兜回。作用域=本实例 pane（composer 祖先链 v4-session-pane-*，分栏各标各的，
-     * 找不到 pane 退化全文档查、按 pane 过滤兜底）；记录缺条目的分隔线不标并摘除多余
-     * 标注（诚实降级）。数字格式按用户规格固定千分位逗号（不走 fmt 的万/亿·K/M 档），
-     * 日期随 zusage3.lang。 */
+     * render、heavy 与恢复可见时对账，不另订阅 Store 或监听聊天区变更。 */
     function cmpNum(n) {
       return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
     }
@@ -4193,24 +4191,21 @@
       }
       return d.getFullYear() + " 年 " + (d.getMonth() + 1) + " 月 " + d.getDate() + " 日 " + hm;
     }
-    function compSuffixHtml(r, idx, list) {
+    function compSuffixHtml(r) {
       /* v437 三行版式（v428 曾四行，缓存四项行经爸爸点名去除）：日期+序数与间隔／
-       * 变化(水位%)+减少／压缩消耗+耗时+执行模型，缺样本的段整体省行（诚实降级）；
+       * 变化(水位%)+减少／压缩输出+耗时+执行模型，缺样本的段整体省行（诚实降级）；
        * 整块 nowrap 防窄窗折断句中。水位窗口与上下文按钮同优先级（ctxOv 手动覆盖 >
        * nativeCtxVal 原生 aria 总量 > 快照 context_window），窗口未知退回纯数字。 */
       var lines = [];
       var meta = [];
       var date = cmpDate(r.ts);
       if (date) meta.push(date);
-      if (list && idx >= 0) {
-        meta.push(L("第 " + (idx + 1) + " 次", "#" + (idx + 1)));
-        var prev = idx > 0 && list[idx - 1];
-        if (prev && prev.ts && r.ts > prev.ts) {
-          meta.push(L("距上次 " + cmpDur(r.ts - prev.ts), cmpDur(r.ts - prev.ts) + " since last"));
-        }
+      if (Number.isSafeInteger(r.no) && r.no > 0) meta.push(L("第 " + r.no + " 次", "#" + r.no));
+      if (r.prev > 0 && r.ts > r.prev) {
+        meta.push(L("距上次 " + cmpDur(r.ts - r.prev), cmpDur(r.ts - r.prev) + " since last"));
       }
       if (meta.length) lines.push(meta.join(" · "));
-      if (r.b > 0 && r.a > 0) {
+      if (r.b > 0 && Number.isSafeInteger(r.a) && r.a >= 0) {
         var drop = Math.max(0, r.b - r.a);
         var pct = (drop / r.b * 100).toFixed(2);
         var win = parseInt(state.ctxOv, 10) || nativeCtxVal || (state.data && state.data.context_window) || 0;
@@ -4221,51 +4216,107 @@
           ? Math.round(r.b / win * 100) + "% (" + cmpNum(r.b) + ")→" + Math.round(r.a / win * 100) + "% (" + cmpNum(r.a) + ")"
           : cmpNum(r.b) + "→" + cmpNum(r.a);
         /* v448：去「上下文变化：/Context: 」开头（用户规格）——宿主分隔线本身已表达压缩语义，
-         * 数值行直接以水位变化起句；减少/压缩消耗/耗时措辞不变。 */
+         * 数值行直接以水位变化起句；减少/耗时措辞不变。 */
         lines.push(L(chg + " · 减少：" + cmpNum(drop) + " Token（" + pct + "%）",
           chgEn + " · Reduced: " + cmpNum(drop) + " tokens (" + pct + "%)"));
       }
-      /* v437：缓存四项行（未缓存输入/读取/创建/命中率）整行去除——快照 cr/cw 字段保留
-       * （zusage 侧不删，未来费用/首答估算仍需未缓存口径），仅前端不渲染。 */
       var op = [];
-      if (r.out > 0) op.push(L("压缩消耗 " + cmpNum(r.out) + " Token", "Compaction cost " + cmpNum(r.out) + " tokens"));   // v434：措辞（用户规格）——out 是压缩请求自身的消耗，旧词「摘要」易误读为摘要正文长度
+      if (Number.isSafeInteger(r.out) && r.out >= 0) op.push(L("压缩输出 " + cmpNum(r.out) + " Token", "Compaction output " + cmpNum(r.out) + " tokens"));
       if (r.dur > 0) op.push(L("耗时 " + cmpDur(r.dur), "Took " + cmpDur(r.dur)));
       if (r.alt) op.push(L("由 " + gitEsc(r.alt) + " 执行", "by " + gitEsc(r.alt)));   // v433：model_id 来自 DB（自定义名可含 HTML），与其余转义链同规；走外层 IIFE 的 gitEsc——本工厂作用域没有 esc（v445：此前裸引 esc 抛 ReferenceError，自带 alt 的记录起标注全缺）
       if (op.length) lines.push(op.join(" · "));
       return lines.join("<br>");
     }
-    function syncCompactionRows() {
-      if (inactive()) return;
-      if (typeof mobileMode !== "undefined" && mobileMode) return;
-      try {
-        var recs = null;
-        var sid = pickedSid || instSid || "";
-        if (lastCompactions && typeof lastCompactions === "object") recs = lastCompactions[sid];
-        var rows = document.querySelectorAll('[data-row-kind="timelineMarker"][data-marker-type="compact"][data-status="success"]');
-        /* pane 作用域：与 readQuotaSelection 同款祖先链爬升；锚缺失（composer 未绑定）
-         * 时退化为全文档查询（单会话窗口无歧义），多分栏下各实例按各自 pane 过滤。 */
-        var pane = null;
-        var anchor = wantedEl && wantedEl.isConnected ? wantedEl : composer;
-        for (var anc = anchor; anc && anc !== document.body; anc = anc.parentElement) {
-          var tid = anc.getAttribute && anc.getAttribute("data-testid");
-          if (tid && tid.indexOf("v4-session-pane-") === 0) { pane = anc; break; }
+    function cmpCommitted(f) {
+      var path = [], budget = 2048;
+      while (f && f.return) {
+        if (--budget <= 0) return null;
+        path.push(f);
+        f = f.return;
+      }
+      var node = f && !f.return && f.stateNode && f.stateNode.current;
+      while (node && path.length) {
+        var next = path.pop(), child = node.child;
+        while (child && child !== next && child !== next.alternate) {
+          if (--budget <= 0) return null;
+          child = child.sibling;
         }
-        var k = 0;   // 只累计 pane 内分隔线，分栏并存时序号不串
+        node = child;
+      }
+      return node;
+    }
+    function cmpFiberRow(el) {
+      try {
+        var key = Object.keys(el).find(function (k) { return /^__react(Fiber|InternalInstance)\$/.test(k); });
+        var f = key && el[key];
+        for (var i = 0; f && i < 16; i++, f = f.return) {
+          var r = f.memoizedProps && f.memoizedProps.row;
+          if (!r) continue;
+          var alt = f.alternate, other = alt && alt.memoizedProps && alt.memoizedProps.row;
+          if (!alt || r === other) return r;
+          var current = cmpCommitted(f);
+          return current === f ? r : current === alt ? other : null;
+        }
+      } catch (_) { }
+      return null;
+    }
+    function cmpRowLookup(pane) {
+      var sid = instSid || pickedSid, recs = lastCompactions && lastCompactions[sid];
+      if (!sid || (pickedSid && pickedSid !== sid) || !Array.isArray(recs) || !recs.length) return null;
+      var scope = readPaneScope(pane, sid, pid);
+      if (!scope || scope.sid !== sid || scope.identity !== "" || scope.remoteSessionId !== "") return null;
+      var byOp = new Map(), byRef = new Map();
+      recs.forEach(function (r) {
+        if (!r || typeof r.op !== "string" || !r.op.trim() || typeof r.ref !== "string" || !r.ref.trim()) return;
+        byOp.set(r.op, byOp.has(r.op) ? null : r);
+        byRef.set(r.ref, byRef.has(r.ref) ? null : r);
+      });
+      return function (el) {
+        var id = el.getAttribute("data-row-id");
+        if (!id || el.getAttribute("data-status") !== "success") return null;
+        var row = cmpFiberRow(el);
+        if (!row || row.kind !== "timelineMarker" || !Number.isSafeInteger(row.rowId) || String(row.rowId) !== id) return null;
+        var marker = row.marker, rec = byOp.get(row.entityId);
+        return marker && marker.type === "compact" && marker.status === "success" && rec &&
+          byRef.get(marker.summaryRef) === rec ? rec : null;
+      };
+    }
+    var cmpSpans;
+    function cmpRemove(span) {
+      cmpSpans.delete(span);
+      if (!span.parentNode) return;
+      span.parentNode.style.flexWrap = "";
+      span.parentNode.removeChild(span);
+    }
+    function syncCompactionRows(clear) {
+      if (!clear && (inactive() || (typeof mobileMode !== "undefined" && mobileMode))) return;
+      try {
+        var pane = !clear && subRowPaneRoot();
+        if (!cmpSpans) cmpSpans = new Set();
+        cmpSpans.forEach(function (span) {
+          if (span.__zuCmpOwner !== cmpSpans) cmpSpans.delete(span);
+          else if (!pane || !pane.contains(span)) cmpRemove(span);
+        });
+        if (!pane) return;
+        var rows = pane.querySelectorAll('[data-row-kind="timelineMarker"][data-marker-type="compact"]');
+        if (!rows.length) return;
+        var lookup = state.cmpAnn && cmpRowLookup(pane);
         for (var i = 0; i < rows.length; i++) {
-          if (pane && !pane.contains(rows[i])) continue;
-          /* v421 开关门控：state.cmpAnn 关=rec 恒空 → 走下方摘除分支（标注撤下即时生效） */
-          var row = rows[i], rec = (state.cmpAnn ? recs : null) && recs[k++];
+          var row = rows[i];
+          if (row.closest && row.closest("[data-session-id]") !== pane) continue;
+          var rec = lookup && lookup(row);
           var old = row.querySelector("span[data-zusage-cmp]");
           if (!rec || !rec.ts) {
-            if (old && old.parentNode) {
-              old.parentNode.style.flexWrap = "";   // 还原宿主 pill 单行布局
-              old.parentNode.removeChild(old);
-            }
+            if (old) cmpRemove(old);
             continue;
           }
-          var html = compSuffixHtml(rec, k - 1, recs);
-          if (old && old.__zuSig === html) continue;
-          if (old && old.parentNode) old.parentNode.removeChild(old);
+          var html = compSuffixHtml(rec);
+          if (old && old.__zuSig === html) {
+            old.__zuCmpOwner = cmpSpans;
+            cmpSpans.add(old);
+            continue;
+          }
+          if (old) cmpRemove(old);
           /* 中央 pill=行内唯一 <span> 直接子级（两侧是装饰细线 div），label 之后追加 */
           var pill = null;
           for (var c = 0; c < row.children.length; c++) {
@@ -4279,6 +4330,8 @@
           span.style.cssText = "flex:0 0 100%;font-size:12px;opacity:.78;text-align:center;line-height:1.5;white-space:nowrap;";
           pill.style.flexWrap = "wrap";   // 行向 pill 放行换行：标注块落到 label 下（先设再挂避免闪帧）
           pill.appendChild(span);
+          span.__zuCmpOwner = cmpSpans;
+          cmpSpans.add(span);
         }
       } catch (e) { FATAL.cmpErr = String((e && e.stack) || e); }
     }

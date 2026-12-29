@@ -60,6 +60,14 @@ test("状态行覆盖补丁全生命周期文案", () => {
   const off = runHelpers({ state: { enginePatch: { enabled: false, state: "off" } } });
   off.sandbox.syncAutoCompactInputs();
   assert.match(off.node(".zu-ac-status").textContent, /开关关闭/);
+  const only = runHelpers({ state: { enginePatch: { enabled: false, state: "off", summaryModelSupported: true, summaryModel: { providerId: "p", modelId: "m" } } } });
+  only.sandbox.syncAutoCompactInputs();
+  assert.match(only.node(".zu-ac-status").textContent, /新会话使用引擎默认阈值/);
+  assert.doesNotMatch(only.node(".zu-ac-status").textContent, /压缩模型/);
+  assert.equal(only.node(".zu-ac-value").__row.hidden, true);
+  only.sandbox.state.enginePatch.state = "busy";
+  only.sandbox.syncAutoCompactInputs();
+  assert.match(only.node(".zu-ac-status").textContent, /占用/);
   const none = runHelpers({});
   none.sandbox.syncAutoCompactInputs();
   assert.match(none.node(".zu-ac-status").textContent, /未加载/);
@@ -388,6 +396,10 @@ test("v190：注入开关关闭（或主进程未加载）时数值行整行隐�
   const on = runHelpers({ state: { enginePatch: { enabled: true, state: "applied", config: { enabled: true, thresholdPercent: 70 } } } });
   on.sandbox.syncAutoCompactInputs();
   assert.equal(on.fields.get(".zu-ac-value").__row.hidden, false, "开启 → 显示");
+});
+
+test("阈值行的 hidden 必须覆盖面板 label 的 flex 布局", () => {
+  assert.ok(source.includes(".zu-settings label[hidden]:has(> .zu-ac-pair){display:none}"));
 });
 
 test("源码契约：设置控件、动作路由与状态种子齐备", () => {

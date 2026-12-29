@@ -7,8 +7,8 @@
  *   1) prologue：在文件头 "use strict"; 之后插入阈值改道 hook——每次决策读
  *      <runtime>/autocompact.json（mtime 缓存），任何异常回退引擎默认 → fail-open；
  *   2) 判定点：默认阈值表达式改道 globalThis hook（hook 缺席/返回空 → 原式兜回）。
- * 红线：fail-closed——引擎 SHA 不在登记表、锚点不唯一、"use strict"; 前缀缺失
- * 均拒绝写盘并在 status() 明示；restore 按当前内容反向还原，不动客户端其它字节。
+ * 仅阈值可按同 build 唯一锚点兜底；独立摘要模型还须登记 summary 且原版 SHA 精确命中。
+ * 已装补丁在内存中逆还原后判定版本；restore 同样按当前内容还原，不动客户端其它字节。
  * 阈值数值热生效（hook 每轮决策读文件，无需重启）；补丁本身冷生效（引擎子进程
  * 下次 spawn 起用）。作用范围仅桌面客户端引擎，终端 CLI 不受影响。 */
 "use strict";
@@ -17,7 +17,76 @@ const path = require("path");
 const { createHash } = require("crypto");
 
 const MARK = "__zusageAutoCompactThreshold";
+const SUMMARY_MARK = "__zusageCompactSummaryModel";
+const SUMMARY_MARK_LIT = "globalThis." + SUMMARY_MARK;
 const PROLOGUE_PREFIX = "/* zcode-token-usage-statusbar v179 auto-compact threshold hook */";
+/* 摘要补丁取函数体内完整语句作锚点，不依赖 JRc 混淆函数名。仅在实测版本条目登记。 */
+const SUMMARY_ANCHORS = [
+  /* 1. 原 let 链末尾追加主模型快照 __zsl0、初始输入预算 __zoriginW、回退标志 __zsmFb */
+  "$=this.getToolRegistry(),W=fEe(Mpe(this,l));",
+  /* 2. 外层尝试循环 try 块的 let 声明链首项（纯表达式求值，不增删任何块括号、不改变循环归属） */
+  "for(;;)try{let X=this.latestConversationMessageId",
+  /* 3. 提取最终摘要前：恢复主模型 l，后续上下文/system/工具恢复全走原生主模型路径 */
+  "let gt=dyi(this,ie,Y),Ve=gt,",
+  /* 4. 外层 catch：独立模型失败且非用户取消时置回退标志并 continue 外层循环用主模型重试 */
+  "catch(X){if(i===hd.Auto",
+];
+/* 4.2.1 的工厂要求必填档位。仅缺省时从宿主内存目录取目标模型默认档，不回写配置。 */
+const SUMMARY_SELECT_EXPR =
+  "function(){try{var c=" + SUMMARY_MARK_LIT + "&&" + SUMMARY_MARK_LIT + "();if(!c)return __zsl0;" +
+  "var same=x=>x.providerId===c.providerId&&x.modelId===c.modelId," +
+  "v=c.reasoningLevel||this.modelCatalogPort?.listModels().find(same)?.defaultReasoningLevel;" +
+  "if(!v||same(__zsl0)&&v===__zsl0.options.reasoningLevel)return __zsl0;" +
+  "var s={providerId:c.providerId,modelId:c.modelId,options:{reasoningLevel:v}};" +
+  "var m=zk(this,{selection:s});if(m){__zsmUsed=1;return m}}catch(e){}return __zsl0}.call(this)";
+const SUMMARY_REPLACEMENTS = [
+  "$=this.getToolRegistry(),W=fEe(Mpe(this,l)),__zsl0=l,__zoriginW=W,__zsmFb=0,__zsmUsed=0;",
+  "for(;;)try{let __z0=(__zsmUsed=0,l=(__zsmFb?__zsl0:" + SUMMARY_SELECT_EXPR + "),W=(__zsmUsed?fEe(Mpe(this,l)):__zoriginW),j=(o.getContinuationTools?.()??this.getTools(l)),0),X=this.latestConversationMessageId",
+  // 摘要提取失败仍可回退；提取成功后，恢复和持久化错误只走宿主原生处理。
+  "l=__zsl0;let gt=dyi(this,ie,Y),Ve=(__zsmUsed=0,gt),",
+  // 与原生外层重试相同，撤销独立模型超窗重选或裁剪的分段。
+  "catch(X){if(__zsmUsed&&!Rg(X,o.abortSignal)){__zsmFb=1;v=_,b=v.preservedEntries,x=k,T=EEe(x);continue}if(i===hd.Auto",
+];
+
+/* 旧代仅用于剥除已安装的补丁，按完整一套匹配。 */
+const SUMMARY_LEGACY_REPLACEMENTS_V2 = [
+  SUMMARY_REPLACEMENTS[0],
+  "for(;;)try{let __z0=(__zsmUsed=0,l=(__zsmFb?__zsl0:function(){try{var c=globalThis.__zusageCompactSummaryModel&&globalThis.__zusageCompactSummaryModel(),s=c&&c.providerId&&c.modelId?{providerId:String(c.providerId),modelId:String(c.modelId)}:null,v=c&&(c.reasoningLevel||c.defaultLevel);if(!s)return __zsl0;if(s.providerId===__zsl0.providerId&&s.modelId===__zsl0.modelId&&(!v||v===__zsl0.options.reasoningLevel))return __zsl0;if(v)s.options={reasoningLevel:String(v)};var m=zk(this,{selection:s});if(m){__zsmUsed=1;return m}}catch(e){}return __zsl0}.call(this)),W=(__zsmUsed?fEe(Mpe(this,l)):__zoriginW),j=(o.getContinuationTools?.()??this.getTools(l)),0),X=this.latestConversationMessageId",
+  "l=__zsl0;let gt=dyi(this,ie,Y),Ve=gt,",
+  "catch(X){if(__zsmUsed&&!Rg(X,o.abortSignal)){__zsmFb=1;continue}if(i===hd.Auto",
+];
+const SUMMARY_LEGACY_REPLACEMENTS_V1 = [
+  "$=this.getToolRegistry(),W=fEe(Mpe(this,l)),__zsl0=l,__zoriginW=W,__zsmFb=0;",
+  "for(;;)try{let __z0=(l=(__zsmFb?__zsl0:function(){try{var c=globalThis.__zusageCompactSummaryModel&&globalThis.__zusageCompactSummaryModel(),s=c&&c.providerId&&c.modelId?{providerId:String(c.providerId),modelId:String(c.modelId)}:null,v=c&&(c.reasoningLevel||c.defaultLevel);if(!s)return __zsl0;if(v)s.options={reasoningLevel:String(v)};var m=zk(this,{selection:s});return m||__zsl0}catch(e){return __zsl0}}.call(this)),W=(l===__zsl0?__zoriginW:fEe(Mpe(this,l))),j=(o.getContinuationTools?.()??this.getTools(l)),0),X=this.latestConversationMessageId",
+  "l=__zsl0;let gt=dyi(this,ie,Y),Ve=gt,",
+  "catch(X){if(l!==__zsl0&&!Rg(X,o.abortSignal)){__zsmFb=1;continue}if(i===hd.Auto",
+];
+/* 独立压缩模型配置读取 hook：与阈值 hook 分离注入，互不改变对方的 prologue 字符串与历史还原表。
+ * 读取同一份 autocompact.json 的 summaryModel 字段，mtime 缓存，异常回 null → 走会话主模型。 */
+const SUMMARY_HOOK_START =
+  "/* zcode-token-usage-statusbar compact model hook */\n" +
+  ";(function(){try{var _mf=require('fs'),_mp=require('path'),_mh=require('os').homedir();";
+const SUMMARY_HOOK_END =
+  "var sm=_mc.v&&_mc.v.summaryModel;" +
+  "if(!sm||typeof sm.providerId!=='string'||!sm.providerId||typeof sm.modelId!=='string'||!sm.modelId)return null;" +
+  "var o={providerId:sm.providerId,modelId:sm.modelId};" +
+  "if(typeof sm.reasoningLevel==='string'&&sm.reasoningLevel)o.reasoningLevel=sm.reasoningLevel;" +
+  "return o;}catch(e2){return null}};}catch(e){}})();\n";
+const SUMMARY_HOOK_READ = SUMMARY_HOOK_START +
+  "var _md=_mp.join(_mh,'.zcode','zcode-token-usage-statusbar'),_mfile=_mp.join(_md,'autocompact.json')," +
+  "_moff=_mp.join(_md,'.plugin-overlay-optout'),_mc={m:null,v:null};" +
+  "globalThis." + SUMMARY_MARK + "=function(){try{if(_mf.existsSync(_moff))return null;var st=_mf.statSync(_mfile);";
+// 原子替换可能沿用相同 mtime，还需核对文件身份和变更时间。
+const SUMMARY_HOOK_PROLOGUE = SUMMARY_HOOK_READ +
+  "var key=[st.mtimeMs,st.ctimeMs,st.ino,st.size].join(':');" +
+  "if(key!==_mc.m){_mc.v=JSON.parse(_mf.readFileSync(_mfile,'utf8'));_mc.m=key;}" + SUMMARY_HOOK_END;
+const SUMMARY_HOOK_PROLOGUE_V2 = SUMMARY_HOOK_READ +
+  "if(st.mtimeMs!==_mc.m){_mc.v=JSON.parse(_mf.readFileSync(_mfile,'utf8'));_mc.m=st.mtimeMs;}" + SUMMARY_HOOK_END;
+// 已装机旧串只供逆剥，首次读取失败时会错误缓存 mtime。
+const SUMMARY_HOOK_PROLOGUE_V1 = SUMMARY_HOOK_START +
+  "var _mfile=_mp.join(_mh,'.zcode','zcode-token-usage-statusbar','autocompact.json'),_mc={m:0,v:null};" +
+  "globalThis." + SUMMARY_MARK + "=function(){try{var st=_mf.statSync(_mfile);" +
+  "if(st.mtimeMs!==_mc.m){_mc.m=st.mtimeMs;try{_mc.v=JSON.parse(_mf.readFileSync(_mfile,'utf8'));}catch(e1){_mc.v=null;}}" + SUMMARY_HOOK_END;
 const BACKUP_PREFIX = ".pre-acthreshold-";
 const SENTINEL = "engine-patch.json";
 /* 锚点/replacement 与已装 bundle 逐字节核对（完整锚点串全文件唯一，逐代实测；
@@ -210,6 +279,13 @@ const ENGINE_TARGETS = [
     anchor: anchorFor("rpe", "sii"),
     replacement: replacementFor("rpe", "sii"),
     prologue: PROLOGUE,
+    summary: {
+      anchors: SUMMARY_ANCHORS,
+      replacements: SUMMARY_REPLACEMENTS,
+      prologue: SUMMARY_HOOK_PROLOGUE,
+      legacyPrologues: [SUMMARY_HOOK_PROLOGUE_V1, SUMMARY_HOOK_PROLOGUE_V2],
+      legacy: [SUMMARY_LEGACY_REPLACEMENTS_V1, SUMMARY_LEGACY_REPLACEMENTS_V2],
+    },
   },
   {
     build: "4.2.0",
@@ -311,9 +387,10 @@ function atomicWrite(file, content) {
   }
 }
 
+const STRICT_PREFIX = /^(#![^\n]*\n)?[ \t]*"use strict";/;
 function insertPrologue(text, prologue) {
   // 指令序言必须在最前：插到 shebang 与 "use strict"; 之后，保持引擎严格模式不退化
-  const m = text.match(/^(#![^\n]*\n)?[ \t]*"use strict";/);
+  const m = text.match(STRICT_PREFIX);
   if (!m) return null;
   return text.slice(0, m[0].length) + "\n" + prologue + text.slice(m[0].length);
 }
@@ -328,9 +405,236 @@ function buildPatchedSource(text, target) {
   return { output };
 }
 
+function hasSummaryMarkers(text) {
+  return text.includes("zcode-token-usage-statusbar compact model hook") || text.includes(SUMMARY_MARK) ||
+    text.includes("__zsmFb") || text.includes("__zsl0") || text.includes("__zsmUsed") || text.includes("__zoriginW");
+}
+function matchSummaryGeneration(text, reps) {
+  return reps.every((rep) => text.split(rep).length === 2);
+}
+/* 正向：只使用目标条目的当前代，全部锚点必须各命中一次。 */
+function applySummaryPatchToText(text, summary) {
+  if (hasSummaryMarkers(text)) return { error: "summary_already_patched" };
+  let out = insertPrologue(text, summary.prologue);
+  if (out == null) return { error: "summary_prologue_insert_failed" };
+  for (const [i, anchor] of summary.anchors.entries()) {
+    if (out.split(anchor).length !== 2) return { error: "summary_anchor_" + i + "_count" };
+    out = out.replace(anchor, () => summary.replacements[i]);
+  }
+  return { output: out };
+}
+/* 反向：仅接受原插入位置的 hook 和完整同代替换体。 */
+function stripSummaryPatchFromText(text, summary) {
+  if (!hasSummaryMarkers(text)) return { output: text, stripped: false };
+  const prefix = text.match(STRICT_PREFIX);
+  const prologue = summary && prefix && [summary.prologue, ...(summary.legacyPrologues || [])]
+    .find((p) => text.startsWith("\n" + p, prefix[0].length));
+  if (!prologue) return { error: "summary_reverse_incomplete" };
+  const gen = [summary.replacements, ...(summary.legacy || [])].find((reps) => matchSummaryGeneration(text, reps));
+  if (!gen) return { error: "summary_reverse_incomplete" };
+  let out = text.replace("\n" + prologue, "");
+  for (const [i, anchor] of summary.anchors.entries()) out = out.replace(gen[i], () => anchor);
+  if (hasSummaryMarkers(out)) return { error: "summary_reverse_residual" };
+  return { output: out, stripped: true };
+}
+
+function hasCaptureMarkers(text) {
+  return text.includes("zcode-token-usage-statusbar request capture hook") || text.includes("function _cen(){var n=Date.now();if(n-_cs.t");
+}
+
+/* 升级与卸载共用同一逆操作。阈值替换体只标识补丁格式，不证明原版 SHA。 */
+function stripEnginePatches(text) {
+  if (!text.includes(MARK) && !text.includes(PROLOGUE_PREFIX)) {
+    if (hasCaptureMarkers(text)) return { error: "restore_incomplete" };
+    if (!hasSummaryMarkers(text)) return null;
+    // 只剩摘要补丁：没有阈值替换体可定位版本，剥离后须重新按原版指纹选条目。
+    for (const { summary } of ENGINE_TARGETS) {
+      if (!summary) continue;
+      const restored = stripSummaryPatchFromText(text, summary);
+      if (!restored.error) return restored;
+    }
+    return { error: "summary_reverse_incomplete" };
+  }
+  const target = ENGINE_TARGETS.find((t) => text.includes(t.replacement));
+  if (!target) return { error: "restore_pattern_missing" };
+  const stripped = stripSummaryPatchFromText(text, target.summary);
+  if (stripped.error) return stripped;
+  const src = stripped.output;
+  // CAP_V2 和当前版本都包含 BASE，长串优先。
+  const prefix = src.match(STRICT_PREFIX);
+  const pro = prefix && [target.prologue, PROLOGUE_CAP_V2, PROLOGUE_BASE, PROLOGUE_V1, PROLOGUE_V2]
+    .find((p) => src.startsWith("\n" + p, prefix[0].length));
+  if (!pro) return { error: "restore_pattern_missing" };
+  const output = src.replace("\n" + pro, "").replace(target.replacement, () => target.anchor);
+  // 完整阈值头以 BASE 开头，后半段损坏时不能误判为只有 BASE 的旧代。
+  if (output.includes(MARK) || output.includes(PROLOGUE_PREFIX) || hasCaptureMarkers(output)) {
+    return { error: "restore_incomplete" };
+  }
+  return { output, target };
+}
+
+// 目录和保存按相同原值匹配，去空白可能把用户确认的服务商变成另一家。
+function validModelId(id, provider = false) {
+  return typeof id === "string" && id.length > 0 && id.length <= 200 && !/\s/.test(id) && (provider || !id.includes('"'));
+}
+
+/* 思考档位可省略：缺省由宿主按模型默认处理；有档位配置时仅校验显式档位，绝不回填默认档。 */
+function normalizeSummaryModel(value, catalog) {
+  if (value == null || value === "") return null;
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("summary model must be an object or null");
+  const { providerId, modelId } = value;
+  if (!validModelId(providerId, true) || !validModelId(modelId)) throw new Error("invalid summary model identity");
+  let reasoningLevel = typeof value.reasoningLevel === "string" ? value.reasoningLevel.trim() : "";
+  if (reasoningLevel.length > 60 || /[\s"\\]/.test(reasoningLevel)) reasoningLevel = "";
+  if (catalog != null) {
+    const found = catalog.find((m) => m.providerId === providerId && m.modelId === modelId);
+    if (!found) throw new Error("summary model not in host catalog");
+    if (reasoningLevel && !found.levels?.includes(reasoningLevel)) {
+      throw new Error("summary reasoning level not supported");
+    }
+  }
+  const out = { providerId, modelId };
+  if (reasoningLevel) out.reasoningLevel = reasoningLevel;
+  return out;
+}
+
+function mergePlain(base, over) {
+  if (base == null || typeof base !== "object" || Array.isArray(base)) base = {};
+  if (over == null || typeof over !== "object" || Array.isArray(over)) return base;
+  const out = Object.assign({}, base);
+  for (const k of Object.keys(over)) {
+    const v = over[k];
+    if (v !== null && typeof v === "object" && !Array.isArray(v)) out[k] = mergePlain(out[k], v);
+    else if (v === undefined) { /* 未提供的叶子保留基线 */ }
+    else out[k] = v;
+  }
+  return out;
+}
+function normBaseUrl(u) {
+  try {
+    const s = new URL(String(u || ""));
+    return (s.protocol.toLowerCase() + "//" + s.host.toLowerCase() + s.pathname.replace(/\/+$/, "")).toLowerCase();
+  } catch (e) { return String(u || "").replace(/\/+$/, "").toLowerCase(); }
+}
+function ruleMatch(pattern, value, ignoreCase) {
+  try { return new RegExp("^(?:" + pattern + ")$", ignoreCase ? "i" : "").test(String(value == null ? "" : value)); }
+  catch (e) { return false; }
+}
+/* 严格复刻宿主 packages/provider ModelConfigRules.resolve 的合并顺序，只读本地元数据（不碰凭据）。 */
+function readCompactModelCatalog(opts) {
+  const o = opts || {};
+  const fsMod = o.fs || fs, pathMod = o.path || path;
+  const env = o.env || process.env;
+  const home = o.home || env.ZCODE_DESKTOP_HOME_DIR || require("os").homedir();
+  function readCatalogJson(file) {
+    try {
+      const data = JSON.parse(fsMod.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+      if (data && typeof data === "object" && !Array.isArray(data)) return data;
+    } catch (e) {
+      if (e && e.code === "ENOENT") return {};
+    }
+    // 不透传路径或 JSON 片段；抛出后调用方不会用残缺目录覆盖上次快照。
+    throw new Error("unable to read host model catalog");
+  }
+  // 与 resolveHostQuotaPaths 一致：setting 固定在桌面 home，不跟随数据目录迁移。
+  const setting = readCatalogJson(o.settingPath || pathMod.join(home, ".zcode", "v2", "setting.json"));
+  const dir = typeof setting.dataBaseDir === "string" ? setting.dataBaseDir.trim() : "";
+  const { resolveQuotaPaths } = require("./quota-client.cjs");
+  const { customCfgPath, builtinCfgPath } = resolveQuotaPaths({
+    env, defaultHome: home, desktopHome: home, pathImpl: o.path,
+    dataBaseDir: o.dataBaseDir || (/^(?:[a-z]:[\\/]|\\\\|\/)/i.test(dir) ? dir : undefined),
+    customCfgPath: o.personalCfgPath || (o.v2Dir && pathMod.join(o.v2Dir, "provider_config.json")),
+    builtinCfgPath: o.builtinCfgPath,
+  });
+  const personal = readCatalogJson(customCfgPath);
+  const builtin = readCatalogJson(builtinCfgPath || pathMod.join(o.resourcesPath || process.resourcesPath || "", "config", "provider", "zcode-builtin.json"));
+  const pc = personal.config || {}, bc = builtin.config || {};
+  const bmc = bc.modelConfigRules || {}, pmc = pc.modelConfigRules || {};
+  const rules = [];
+  for (const [key, type] of [["modelRules", "model"], ["modelApiRules", "model-api"], ["providerSiteRules", "provider-site"], ["templateModelRules", "template-model"], ["builtinProviderModelRules", "provider-model"]]) {
+    for (const r of (Array.isArray(bmc[key]) ? bmc[key] : [])) rules.push({ type, r });
+  }
+  for (const [key, type] of [["providerModelRules", "provider-model"], ["manualProviderModelRules", "manual-provider-model"]]) {
+    for (const r of (Array.isArray(pmc[key]) ? pmc[key] : [])) rules.push({ type, r });
+  }
+  const bProvRules = ((bc.providerConfigRules || {}).providerRules) || [];
+  const pProvRules = ((pc.providerConfigRules || {}).providerRules) || [];
+  const bById = new Map(), pById = new Map();
+  for (const r of bProvRules) if (r && r.providerId) bById.set(r.providerId, r);
+  for (const r of pProvRules) if (r && r.providerId) pById.set(r.providerId, r);
+  const connSel = setting.providerFamilyConnectionSelections || {};
+  const order = [];
+  for (const id of (Array.isArray(pc.providerOrder) ? pc.providerOrder : [])) if (!order.includes(id)) order.push(id);
+  for (const r of pProvRules.concat(bProvRules)) if (r && r.providerId && !order.includes(r.providerId)) order.push(r.providerId);
+  function accountAllowed(pid) {
+    const m = /^account:(bigmodel|zai)-(.+)$/.exec(pid);
+    if (!m) return true;
+    // 与宿主团队选择口径一致：新式团队缺组织或项目时走个人链，不回读过期团队。
+    const family = m[1], choice = connSel[family] || {}, kind = m[2];
+    if (choice.kind === "team-coding-plan") {
+      if (String(choice.organizationId || "").trim() && String(choice.projectId || "").trim()) return kind === choice.kind;
+    } else {
+      const legacy = String(setting.modelProviderFamilySelectedKeys?.[family] || "").trim();
+      const prefix = "team-plan:builtin:" + family + "-coding-plan:";
+      if (legacy.startsWith(prefix)) {
+        const parts = legacy.slice(prefix.length).split(":");
+        try {
+          if (parts.length === 3 && decodeURIComponent(parts[1]) && decodeURIComponent(parts[2])) return kind === "team-coding-plan";
+        } catch (e) { /* 无效旧键按未选团队处理 */ }
+      }
+    }
+    const sel = choice.kind === "team-coding-plan" ? "individual-coding-plan" : choice.kind || "individual-coding-plan";
+    return kind === sel || (kind === "offpeak-idle-plan" || kind === "highspeed-card") && sel === "individual-coding-plan";
+  }
+  const out = [];
+  for (const pid of order) {
+    if (!validModelId(pid, true) || !accountAllowed(pid)) continue;
+    const pr = pById.get(pid), br = bById.get(pid);
+    if (!pr && !(br && /^account:(bigmodel|zai)-/.test(pid))) continue;
+    const cfg = mergePlain((br && br.config) || {}, (pr && pr.config) || {});
+    const tid = (pr && pr.templateId) || (br && br.templateId);
+    const enabled = pr ? pr.enabled !== false : true;
+    if (!enabled) continue;
+    const pname = (pr && pr.providerName) || (br && br.providerName) || pid;
+    const apiType = cfg.api && cfg.api.type, baseUrl = cfg.api && cfg.api.baseUrl;
+    const builtinIds = Array.isArray(cfg.builtinModelIds) ? cfg.builtinModelIds : [];
+    const personalIds = (Array.isArray(cfg.personalModelIds) ? cfg.personalModelIds : []).filter((m) => !builtinIds.includes(m));
+    const ids = Array.from(new Set(builtinIds.concat(personalIds).concat(Array.isArray(cfg.modelOrder) ? cfg.modelOrder : [])))
+      .filter((m) => validModelId(m));
+    for (const mid of ids) {
+      let mc = {};
+      for (const { type, r } of rules) {
+        if (type === "provider-model" || type === "manual-provider-model") {
+          if (r.providerId !== pid || r.modelId !== mid) continue;
+        } else if (type === "template-model") {
+          if (!tid || r.templateId !== tid || r.modelId !== mid) continue;
+        } else {
+          if (!ruleMatch(r.modelMatch, mid, true)) continue;
+          if ((type === "model-api" || type === "provider-site") && r.apiTypeMatch !== undefined && !ruleMatch(r.apiTypeMatch, apiType, false)) continue;
+          if (type === "provider-site" && !ruleMatch(r.baseUrlMatch, normBaseUrl(baseUrl), false)) continue;
+        }
+        mc = mergePlain(mc, r.config);
+      }
+      if (mc.enabled !== true) continue;
+      const spec = mc.optionSpecs && mc.optionSpecs.reasoningLevel;
+      const levels = spec && Array.isArray(spec.values) ? spec.values.filter((v) => typeof v === "string" && v) : [];
+      /* 无思考档位配置的模型同样可选；levels 为空只表示界面不提供档位选择。 */
+      out.push({
+        providerId: pid, modelId: mid, providerName: String(pname || pid),
+        levels, defaultLevel: levels.length ? levels[levels.length - 1] : "",
+        contextWindow: mc.properties && Number(mc.properties.contextWindow) || 0,
+      });
+    }
+  }
+  return out;
+}
+
 function createEnginePatcher(opts) {
   const log = opts.log || (() => { });
-  const configPath = path.join(opts.runtime, "autocompact.json");
+  // 旧桥热换时未传 configDir；从插件目录加载时与引擎共用用户配置，外部独立实例仍使用指定运行目录。
+  const configDir = opts.configDir || (opts.runtime === __dirname
+    ? path.join(require("os").homedir(), ".zcode", "zcode-token-usage-statusbar") : opts.runtime);
+  const configPath = path.join(configDir, "autocompact.json");
   const sentinelPath = path.join(opts.runtime, SENTINEL);
   // st 缓存最近一次真实执行结果，status() 只读它——pushPluginState 高频调用零读盘
   const st = { enabled: false, state: "off", build: null, engineSha256: null, drifted: null, lastError: null };
@@ -346,11 +650,15 @@ function createEnginePatcher(opts) {
     return state;
   };
 
-  function readJson(file) {
+  function readJson(file, strict = false) {
     try {
       const d = JSON.parse(fs.readFileSync(file, "utf8"));
-      return d && typeof d === "object" && !Array.isArray(d) ? d : null;
-    } catch (e) { return null; }
+      if (d && typeof d === "object" && !Array.isArray(d)) return d;
+      if (strict) throw new Error("invalid autocompact config");
+    } catch (e) {
+      if (strict && e.code !== "ENOENT") throw e;
+    }
+    return null;
   }
   function readSentinel() { return readJson(sentinelPath); }
   function writeSentinel(d) {
@@ -358,46 +666,56 @@ function createEnginePatcher(opts) {
     catch (e) { log("sentinel write failed: " + e.message); }
   }
 
-  function ensure() {
-    st.enabled = true;
+  function writeRestored(enginePath, original) {
+    try { atomicWrite(enginePath, Buffer.from(original, "utf8")); } catch (e) {
+      const busy = e && (e.code === "EBUSY" || e.code === "EPERM" || e.code === "EACCES");
+      return set(busy ? "busy" : "error", e.message);
+    }
+    writeSentinel({ patched: false });
+    log("patch restored");
+    return null;
+  }
+
+  // enabled / state 只描述阈值；摘要能力、实际落盘和用户选模是三件事。
+  function reconcile(threshold, wantSummary) {
+    st.enabled = threshold;
+    st.summaryModelInstalled = false;
+    st.summaryModelSupported = false;
+    st.summaryModelError = null;
     const enginePath = resolveEnginePath(opts.resourcesPath);
     if (!enginePath) return set("engine_missing", "glm/zcode.cjs not found under resources");
     let content;
     try { content = fs.readFileSync(enginePath); } catch (e) { return set("engine_missing", e.message); }
-    const sha = sha256hex(content);
-    st.engineSha256 = sha;
     const text = content.toString("utf8");
-    // 幂等检查必须先于登记表查询：补丁写盘后文件字节已变，SHA 只匹配未打补丁原版；
-    // 已含 prologue 的文件按替换体内容识别（字节级精确，外来补丁不会误配）。
-    if (text.includes(PROLOGUE_PREFIX)) {
-      const t2 = ENGINE_TARGETS.find((t) => text.includes(t.replacement));
-      if (!t2) return set("error", "patched_inconsistent");
-      if (text.includes(t2.prologue)) return set("applied", null, { build: t2.build });
-      /* 旧版 hook 本体在位（BASE=只有阈值 hook、V1=v194 前 eff×pct 口径、V2=v194 起
-       * tokens 地板 1000）：原位换装新 prologue——锚点替换体各代相同无需重打；旧串逐字节
-       * 匹配，匹配不到=外来/半截补丁不接手。CAP_V2 与 BASE 是新版的前缀，排在最前；
-       * 四段互斥，命中唯一。 */
-      const legacy = [PROLOGUE_CAP_V2, PROLOGUE_BASE, PROLOGUE_V2, PROLOGUE_V1].find((p) => text.includes(p));
-      if (!legacy) return set("error", "patched_inconsistent");
-      try { atomicWrite(enginePath, Buffer.from(text.replace(legacy, () => t2.prologue), "utf8")); } catch (e) {
-        const busy = e && (e.code === "EBUSY" || e.code === "EPERM" || e.code === "EACCES");
-        return set(busy ? "busy" : "error", e.message);
-      }
-      try {
-        const after = fs.readFileSync(enginePath, "utf8");
-        /* BASE 是新版 prologue 的前缀，「旧串不残留」对它恒假——改用前缀标记恰好一次
-         * （抓包 hook 不叠加）+ 完整本体在位；CAP_V2 与 V1/V2 跟新版有差异段，仍按旧串不残留判。 */
-        const marks = after.split(PROLOGUE_PREFIX).length - 1;
-        if (!after.includes(t2.prologue) || marks !== 1 || (legacy !== PROLOGUE_BASE && after.includes(legacy))) {
-          return set("error", "verify_failed");
+    // 已装阈值可能来自同 build 锚点兜底。只在内存中还原，和首次安装共用原版指纹门槛。
+    const installed = stripEnginePatches(text);
+    if (installed && installed.error) return set("error", threshold ? "patched_inconsistent" : installed.error);
+    const original = installed ? installed.output : text;
+    const sha = sha256hex(installed ? original : content);
+    st.engineSha256 = sha;
+    const exact = ENGINE_TARGETS.find((t) => t.engineSha256 === sha);
+    let target = exact || (installed && installed.target);
+    if (exact && exact.summary) {
+      // 已完整逆剥且原版指纹通过。写引擎若失败，仍允许清空已有模型。
+      st.summaryModelSupported = true;
+      st.summaryModelInstalled = !!installed && hasSummaryMarkers(text);
+      if (!threshold && wantSummary === undefined) {
+        try { wantSummary = !!normalizeSummaryModel(readJson(configPath, true)?.summaryModel, null); }
+        catch (e) {
+          // 配置暂不可读不等于已切回跟随会话：保留原有摘要钩子，但不新增。
+          log("summary config unavailable; keeping installed selection hook");
+          wantSummary = st.summaryModelInstalled;
         }
-      } catch (e) { return set("error", e.message); }
-      writeSentinel({ patched: true, build: t2.build });
-      log("patch prologue migrated: " + t2.build);
-      return set("applied", null, { build: t2.build });
+      }
     }
-    let target = ENGINE_TARGETS.find((t) => t.engineSha256 === sha);
-    let anchorFallback = false;
+    if (!threshold && !(wantSummary && exact && exact.summary)) {
+      // 不选模型时也要允许首次选择，但不写入任何 hook。漂移版本仅剥除已识别的补丁。
+      if (installed) {
+        const failure = writeRestored(enginePath, original);
+        if (failure) return failure;
+      } else if (readSentinel()?.patched) writeSentinel({ patched: false });
+      return set("off", null, { summaryModelInstalled: false });
+    }
     if (!target) {
       /* issue #191：桌面 build 仍在登记表（如 3.17.2.9661 匹配 3.17.2）而引擎 sha 脱钩，
        * =引擎文件被供应商/CLI 侧单独热更，与"全新桌面版本"区分开供 ⚙ 面板明示。
@@ -407,115 +725,176 @@ function createEnginePatcher(opts) {
        * （锚点不在/多处）仍 fail-closed 明示，等待登记。 */
       const dv = typeof opts.appVersion === "string" ? opts.appVersion : "";
       const drift = ENGINE_TARGETS.find((t) => t.build && (dv === t.build || dv.startsWith(t.build + ".")));
-      if (drift && text.split(drift.anchor).length - 1 === 1) {
+      if (drift && original.split(drift.anchor).length - 1 === 1) {
         target = drift;
-        anchorFallback = true;
       } else {
+        // 只剩完整摘要且无法安装阈值：仅卸载已识别的摘要，不给未知版本打补丁。
+        if (installed && installed.stripped) {
+          const failure = writeRestored(enginePath, original);
+          if (failure) return failure;
+        }
         return set("unsupported_build", "engine sha " + sha.slice(0, 12) + " not in ENGINE_TARGETS",
           { drifted: drift ? drift.build : null });
       }
     }
-    if (text.includes(PROLOGUE_PREFIX)) {
-      // 幂等：本补丁两处编辑同一次写盘，prologue 在而替换体不在=外来/半打补丁，不接手
-      if (text.includes(target.replacement)) return set("applied", null, { build: target.build });
-      return set("error", "patched_inconsistent");
-    }
-    const built = buildPatchedSource(text, target);
-    if (built.error) return set("error", built.error);
-    try {
-      // 首次打补丁留一份未打补丁原字节备份（已有备份不叠加，避免堆文件）
-      const hasBackup = fs.readdirSync(path.dirname(enginePath)).some((f) => f.startsWith(BACKUP_PREFIX));
-      if (!hasBackup) {
-        let mode = 0o644;
-        try { mode = fs.statSync(enginePath).mode & 0o777; } catch (e) { /* 已读成功，stat 失败极罕见 */ }
-        fs.writeFileSync(path.join(path.dirname(enginePath), BACKUP_PREFIX + new Date().toISOString().replace(/[:.]/g, "-")), content, { mode });
+    const built = threshold ? buildPatchedSource(original, target) : { output: original };
+    if (built.error) {
+      // 原版漂移时不能因阈值重建失败而留下已能完整逆剥的旧摘要钩子。
+      if (!exact && installed && hasSummaryMarkers(text)) {
+        const failure = writeRestored(enginePath, original);
+        if (failure) return failure;
       }
-      atomicWrite(enginePath, Buffer.from(built.output, "utf8"));
-    } catch (e) {
-      const busy = e && (e.code === "EBUSY" || e.code === "EPERM" || e.code === "EACCES");
-      return set(busy ? "busy" : "error", e.message);
+      return set("error", built.error);
     }
-    try {
-      const after = fs.readFileSync(enginePath, "utf8");
-      if (!after.includes(PROLOGUE_PREFIX) || !after.includes(target.replacement)) return set("error", "verify_failed");
-    } catch (e) { return set("error", e.message); }
-    writeSentinel({ patched: true, build: target.build, engineSha256: sha });
-    log((anchorFallback ? "patch applied via anchor fallback: " : "patch applied: ") +
-      target.build + " (" + sha.slice(0, 12) + ")");
-    return set("applied", null, { build: target.build });
+    let finalOutput = built.output, summaryModelInstalled = false, summaryModelError = null;
+    if (exact && exact.summary) {
+      const sumBuilt = applySummaryPatchToText(finalOutput, exact.summary);
+      if (sumBuilt.error) {
+        if (!threshold) return set("error", sumBuilt.error);
+        summaryModelError = sumBuilt.error;
+      } else { finalOutput = sumBuilt.output; summaryModelInstalled = true; }
+    } else summaryModelError = "engine_sha_unverified_for_summary";
+    if (finalOutput !== text) {
+      try {
+        // 仅首次安装备份原字节；升级和重复启动不能用已打补丁的内容做备份。
+        if (!installed && !fs.readdirSync(path.dirname(enginePath)).some((f) => f.startsWith(BACKUP_PREFIX))) {
+          let mode = 0o644;
+          try { mode = fs.statSync(enginePath).mode & 0o777; } catch (e) { /* 已读成功，stat 失败极罕见 */ }
+          fs.writeFileSync(path.join(path.dirname(enginePath), BACKUP_PREFIX + new Date().toISOString().replace(/[:.]/g, "-")), content, { mode });
+        }
+        atomicWrite(enginePath, Buffer.from(finalOutput, "utf8"));
+        if (fs.readFileSync(enginePath, "utf8") !== finalOutput) return set("error", "verify_failed");
+      } catch (e) {
+        const busy = e && (e.code === "EBUSY" || e.code === "EPERM" || e.code === "EACCES");
+        return set(busy ? "busy" : "error", e.message);
+      }
+      log((installed ? "patch upgraded: " : !exact ? "patch applied via anchor fallback: " : "patch applied: ") +
+        target.build + " (" + sha.slice(0, 12) + ")");
+    }
+    writeSentinel({ patched: true, build: target.build, engineSha256: sha, summaryModel: summaryModelInstalled });
+    return set(threshold ? "applied" : "off", null, { build: target.build, summaryModelInstalled,
+      summaryModelSupported: summaryModelInstalled, summaryModelError });
   }
 
-  function restore() {
-    st.enabled = false;
-    const enginePath = resolveEnginePath(opts.resourcesPath);
-    if (!enginePath) return set("engine_missing", "glm/zcode.cjs not found under resources");
-    let text;
-    try { text = fs.readFileSync(enginePath, "utf8"); } catch (e) { return set("engine_missing", e.message); }
-    st.engineSha256 = sha256hex(Buffer.from(text, "utf8"));
-    if (!text.includes(MARK)) {
-      writeSentinel({ patched: false });
-      return set("off");   // 引擎本就干净（可能被客户端更新整体替换）
-    }
-    const target = ENGINE_TARGETS.find((t) => t.engineSha256 === st.engineSha256)
-      || ENGINE_TARGETS.find((t) => text.includes(t.replacement) && (text.includes(t.prologue) || text.includes(PROLOGUE_BASE) || text.includes(PROLOGUE_V1) || text.includes(PROLOGUE_V2)));
-    if (!target) return set("error", "restore_pattern_missing");
-    // CAP_V2 含 BASE，必须排在 BASE 前面
-    const pro = [target.prologue, PROLOGUE_CAP_V2, PROLOGUE_BASE, PROLOGUE_V1, PROLOGUE_V2].find((p) => text.includes(p));
-    // 完整版 / 上一版抓包 / 只有阈值 hook / v194 前 / v194+（tokens 1000 代）装机的本体都能还原
-    let out = text.replace("\n" + pro, "").replace(target.replacement, () => target.anchor);
-    if (out.includes(MARK)) return set("error", "restore_incomplete");
-    try { atomicWrite(enginePath, Buffer.from(out, "utf8")); } catch (e) {
-      const busy = e && (e.code === "EBUSY" || e.code === "EPERM" || e.code === "EACCES");
-      return set(busy ? "busy" : "error", e.message);
-    }
-    writeSentinel({ patched: false });
-    log("patch restored");
-    return set("off");
-  }
-
-  /* 主进程启动时调用一次：开→补丁；关→仅在哨兵记录已打补丁时才读引擎还原
-   *（多数用户从未开启，避免每次启动都读 15MB 引擎）。 */
-  function syncStartup() {
-    if (opts.isEnabled()) return ensure();
-    const s = readSentinel();
-    if (s && s.patched) return restore();
-    st.enabled = false;
-    return set("off");
-  }
+  // 兼容已加载的主桥：ensure / restore 对应阈值开 / 关。阈值开启时预装摘要钩子，保持首次选模热生效。
+  function ensure() { return reconcile(true, true); }
+  function restore() { return reconcile(false); }
+  function syncStartup() { return opts.isEnabled() ? ensure() : restore(); }
 
   /* ⚙ 写阈值配置：mode+value 归一为白名单 JSON（hook 侧按固定优先级消费），
    * 非法输入直接拒绝，不落盘。 */
-  function writeConfig(mode, value) {
-    let out;
-    if (mode === "default") out = { enabled: true };
-    else if (mode === "disabled") out = { enabled: false };
-    else if (mode === "percent" || mode === "tokens" || mode === "buffer") {
-      const n = Math.round(Number(value));
-      const ok = isFinite(n) && (mode === "percent" ? n >= 30 && n <= 99 : mode === "tokens" ? n >= 100000 : n >= 0);   // v194：30-99；v420：tokens 下限 100k（UI 协议同限）
-      if (!ok) throw new Error("invalid value for " + mode);
-      out = mode === "percent" ? { enabled: true, thresholdPercent: n }
-        : mode === "tokens" ? { enabled: true, thresholdTokens: n }
-          : { enabled: true, bufferTokens: n };
-    } else throw new Error("invalid mode");
-    atomicWrite(configPath, Buffer.from(JSON.stringify(out) + "\n", "utf8"));
+  let catalogSnapshot = null; // 只在手动获取时更新，保存不探测宿主目录。
+  // 与引擎钩子一样按原值回显旧选择，即便它已不能新选，也能精确比对、清空或更换。
+  function savedSelection(sm) {
+    if (!sm || typeof sm.providerId !== "string" || !sm.providerId || typeof sm.modelId !== "string" || !sm.modelId) return null;
+    const out = { providerId: sm.providerId, modelId: sm.modelId };
+    if (typeof sm.reasoningLevel === "string" && sm.reasoningLevel) out.reasoningLevel = sm.reasoningLevel;
     return out;
+  }
+  function sanitizeCfgJson(parsed) {
+    const src = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    const out = {};
+    if (src.enabled === false || src.enabled === true) out.enabled = src.enabled;
+    for (const k of ["thresholdPercent", "thresholdTokens", "bufferTokens"]) {
+      if (src[k] !== undefined && src[k] !== null && src[k] !== "" && isFinite(Number(src[k]))) out[k] = Number(src[k]);
+    }
+    const sm = savedSelection(src.summaryModel);
+    if (sm) out.summaryModel = sm;
+    return out;
+  }
+  function writeConfig(mode, value) {
+    if (mode === "summary-list") {
+      catalogSnapshot = readCompactModelCatalog({ resourcesPath: opts.resourcesPath });
+      return { models: catalogSnapshot, summaryModel: readSummaryModel() };
+    }
+    const cur = readJson(configPath, true);
+    const next = sanitizeCfgJson(cur);
+    let installing = false;
+    if (mode === "summary-model") {
+      // 两个窗口的请求可能先后到达、广播尚未送达。按磁盘当前选择比对，不把前置条件写入配置。
+      // 仍接受旧浮层透传的 model/null，热换期间不依赖冷桥升级。
+      if (value && Object.prototype.hasOwnProperty.call(value, "expected")) {
+        if (!Object.prototype.hasOwnProperty.call(value, "next")) throw new Error("invalid summary model update");
+        const expected = savedSelection(value.expected);
+        if (value.expected != null && !expected) throw new Error("invalid summary model update");
+        const current = next.summaryModel;
+        if (current?.providerId !== expected?.providerId || current?.modelId !== expected?.modelId ||
+            current?.reasoningLevel !== expected?.reasoningLevel) throw new Error("summary model selection changed");
+        value = value.next;
+      }
+      const sm = normalizeSummaryModel(value, catalogSnapshot);
+      if (sm) {
+        // 热换会丢失目录，新旧浮层都须重新手动获取，清空无需目录。
+        if (catalogSnapshot == null) throw new Error("refresh model catalog");
+        // 主桥启动对账后若缺少钩子，先核验并安装，失败时保持原配置。
+        if (st.summaryModelInstalled === false) {
+          installing = !st.enabled;
+          reconcile(st.enabled, true);
+          if (!st.summaryModelInstalled) throw new Error(st.lastError || "summary model unsupported");
+        }
+        next.summaryModel = sm;
+      } else delete next.summaryModel;
+    } else if (mode === "default") {
+      next.enabled = true; delete next.thresholdPercent; delete next.thresholdTokens; delete next.bufferTokens;
+    } else if (mode === "disabled") {
+      next.enabled = false;
+    } else if (mode === "percent" || mode === "tokens" || mode === "buffer") {
+      const n = Math.round(Number(value));
+      const ok = isFinite(n) && (mode === "percent" ? n >= 30 && n <= 99 : mode === "tokens" ? n >= 100000 : n >= 0);
+      if (!ok) throw new Error("invalid value for " + mode);
+      next.enabled = true;
+      delete next.thresholdPercent; delete next.thresholdTokens; delete next.bufferTokens;
+      if (mode === "percent") next.thresholdPercent = n;
+      else if (mode === "tokens") next.thresholdTokens = n;
+      else next.bufferTokens = n;
+    } else throw new Error("invalid mode");
+    try {
+      if (configDir !== opts.runtime) fs.mkdirSync(configDir, { recursive: true });
+      atomicWrite(configPath, Buffer.from(JSON.stringify(next) + "\n", "utf8"));
+    } catch (e) {
+      if (installing && !cur?.summaryModel) reconcile(false, false);
+      throw e;
+    }
+    cfgCache.known = false;
+    // 先清配置使已有引擎立即停用；若文件占用，空钩子也只走会话模型，启动时再还原。
+    if (mode === "summary-model" && !next.summaryModel && !st.enabled && st.summaryModelInstalled) {
+      reconcile(false, false);
+    }
+    return next;
+  }
+  function readSummaryModel() {
+    return savedSelection(readConfigCached()?.summaryModel);
   }
   function readConfig() { return readJson(configPath); }
   /* status() 附带当前阈值配置：⚙ 面板据此反推模式/数值；mtime 缓存，广播高频调用零读盘 */
   const cfgCache = { m: 0, v: null, known: false };
   function readConfigCached() {
     try {
-      const m = fs.statSync(configPath).mtimeMs;
-      if (!cfgCache.known || m !== cfgCache.m) { cfgCache.m = m; cfgCache.v = readJson(configPath); cfgCache.known = true; }
-    } catch (e) { cfgCache.v = null; cfgCache.known = true; }
+      const stat = fs.statSync(configPath);
+      const m = [stat.mtimeMs, stat.ctimeMs, stat.ino, stat.size].join(":");
+      if (!cfgCache.known || m !== cfgCache.m) {
+        cfgCache.m = m;
+        cfgCache.v = readJson(configPath);
+        cfgCache.known = cfgCache.v !== null; // 短暂读取失败后即使 mtime 不变也可恢复
+      }
+    } catch (e) { cfgCache.v = null; cfgCache.known = false; }
     return cfgCache.v;
   }
 
   function status() {
-    return { enabled: st.enabled, state: st.state, build: st.build, engineSha256: st.engineSha256, drifted: st.drifted, config: readConfigCached(), configPath, lastError: st.lastError };
+    return {
+      enabled: st.enabled, state: st.state, build: st.build, engineSha256: st.engineSha256, drifted: st.drifted,
+      config: readConfigCached(), configPath, lastError: st.lastError,
+      summaryModelSupported: !!st.summaryModelSupported, summaryModelError: st.summaryModelError || null,
+      summaryModel: readSummaryModel(),
+    };
   }
 
-  return { ensure, restore, syncStartup, writeConfig, readConfig, status, configPath };
+  return { ensure, restore, syncStartup, writeConfig, readConfig, readSummaryModel, status, configPath };
 }
 
-module.exports = { createEnginePatcher, ENGINE_TARGETS, PROLOGUE, PROLOGUE_BASE, CAPTURE_PROLOGUE, CAPTURE_PROLOGUE_V2, PROLOGUE_CAP_V2, PROLOGUE_V1, PROLOGUE_V2, PROLOGUE_PREFIX, ANCHOR, REPLACEMENT, MARK, resolveEnginePath, insertPrologue, buildPatchedSource };
+module.exports = {
+  createEnginePatcher, ENGINE_TARGETS, PROLOGUE, PROLOGUE_BASE, CAPTURE_PROLOGUE, CAPTURE_PROLOGUE_V2, PROLOGUE_CAP_V2, PROLOGUE_V1, PROLOGUE_V2, PROLOGUE_PREFIX,
+  ANCHOR, REPLACEMENT, MARK, SUMMARY_MARK, resolveEnginePath, insertPrologue, buildPatchedSource,
+  applySummaryPatchToText, stripSummaryPatchFromText, normalizeSummaryModel, readCompactModelCatalog,
+};
