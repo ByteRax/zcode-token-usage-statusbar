@@ -147,6 +147,8 @@ test("台账：监听身份＝(target, type, callback, capture)——重复登�
   assert.equal(ledger.stats.listeners.requests, 2);
   assert.equal(ledger.stats.listeners.duplicateRequests, 1, "同一身份重复登记：请求计一次、不新增活跃资源");
   assert.equal(ledger.listeners.size, 1);
+  assert.equal(ledger.stats.listeners.adds, 1, "重复登记不计入成功登记数");
+  assert.equal(ledger.stats.listeners.byType.a, 1, "重复登记不虚增按类型计数");
   ledger.listen(doc, "a", fn, true);
   ledger.listen(win, "a", fn);
   ledger.listen(doc, "b", fn);
