@@ -1332,9 +1332,12 @@
     if (v.kind === "error") return zuRcTipInfo(zuRcEsc(L("读取主题诊断失败：", "Could not read theme diagnostics: ") + zuRcTipThemeErrText(v.s.err)), true);
     if (v.kind === "idle") return zuRcTipInfo(L("主题包还没有在这个窗口里跑起来，暂无可读的诊断。", "The theme pack is not running in this window yet; nothing to read."), true);
     var snap = v.snap, s = v.s, d = s.diag, th = d.theme || {}, sc = d.scene || null, i, c, list, px = 0;
-    var trial = v.instance.mode === "trial";
+    /* A10 F7 回退：会话状态不可用时数据面按旧单入口放行（kind=ok）但没有实例记录（instance=null）——此前裸读
+     * v.instance.mode 抛 TypeError，页签停在「正在读取主题诊断…」。实例对不上：主题取 activeIds[0]、不打试用标、不读画布。 */
+    var inst = v.instance || null;
+    var trial = !!(inst && inst.mode === "trial");
     var activeIds = typeof zuRcThemeIds === "function" ? zuRcThemeIds(snap) : (snap && Array.isArray(snap.activeThemeIds) ? snap.activeThemeIds : []);
-    var themeId = v.instance.themeId || activeIds[0] || "builtin.native";
+    var themeId = (inst && inst.themeId) || activeIds[0] || "builtin.native";
     var lock = !trial && snap && snap.locks && Object.prototype.hasOwnProperty.call(snap.locks, themeId) ? snap.locks[themeId] : null;
     var paused = s.fps !== null ? s.fps < 0.5 : s.paused === true;   /* 已暂停：有效两拍帧数不动（fps 归未知但页签仍显示「已暂停」） */
     /* 头行：主题 · 版本（＋试用实例标记）；上一次读取失败时样本照留，挂一条提示 */
@@ -1387,9 +1390,9 @@
         zuRcTipKv(zuRcEsc(L("累计帧", "Frames drawn")), zuRcEsc(num(sc.frames)));
     }
     /* 画布背板像素从共享 DOM 现读（两个世界同一份 DOM）：背板像素是显存占用的主项，包的计数器只给个数 */
-    if (/^[0-9a-f]{32}$/.test(v.instance.id)) {
+    if (inst && /^[0-9a-f]{32}$/.test(inst.id)) {
       try {
-        list = document.querySelectorAll('.zu-theme-layer[data-zu-theme-instance="' + v.instance.id + '"] canvas');
+        list = document.querySelectorAll('.zu-theme-layer[data-zu-theme-instance="' + inst.id + '"] canvas');
         for (i = 0; i < list.length; i++) { c = list[i]; px += (Number(c.width) || 0) * (Number(c.height) || 0); }
       } catch (e) { px = 0; }
     }

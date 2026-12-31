@@ -370,6 +370,10 @@ function zuThemeConfigHtml(L, name) { return '<div class="zu-theme-cfg-card zu-s
   return !!pb; }
  function cfgRestore() {
   if (!cfg || !session || typeof session.openSettings !== "function") return;
+  /* 还原前先作废会话侧的在途草稿：openSettings 对同主题重开有意保留草稿（会话层既有口径），而包侧只在用户
+   * 输入时发 edit 帧、重发 ui 不会把草稿刷回权威值——不丢的话此后点 ✕（dropSlot → applySettingsEdit）会把
+   * 还原前的改动落盘，与下面「未保存的改动已丢弃」的说明相反。旧会话没有 discardEdit 时照旧只重发表单。 */
+  try { if (typeof session.discardEdit === "function") session.discardEdit(cfgThemeId); } catch (e) { }
   try { session.openSettings(cfg.querySelector("[data-theme-settings-slot]"), cfgThemeId); } catch (e) { }
   cfgPreviewSet(false);
   cfgNote(L("已还原为打开弹框时的设置；未保存的改动已丢弃。", "Restored to the settings from when this dialog was opened; unsaved changes were discarded."));

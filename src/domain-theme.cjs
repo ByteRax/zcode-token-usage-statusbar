@@ -956,7 +956,12 @@
   * migrateSettings 报 incompatible（降级：新键无法在目标 schema 表示、原值透传）或 ok:false（存量设置损坏）时
   * 绝不下发未验证的值：操作以 invalid_config 收尾（面板可展示、不记版本失败），现用实例与设置原样保留、
   * 不清空、不静默退回 cur。校验放在引导（deliver）之前：失败的试用不往隔离世界引导候选实例。 */
- const doc = getDoc(), ts = trialSettings(op, doc);
+ /* 配置文档这一拍读不出（store io_error——Windows 上杀软／索引器对刚换名的 theme-config.json 的瞬时共享冲突就会落到这里）：
+  * 现用设置说不清，trialSettings 会把 cur 折成 null、拿缺省值当有效设置带进 mount 与提交（实测：用户设置被覆盖成缺省、
+  * 快照被当孤儿清掉）。与 resolve() 同口径失败关闭：io_error 提示重试，不引导候选实例、不推 trial；已取消的操作照旧按取消收尾。 */
+ const doc = getDoc();
+ if (!doc.ok) throw err(cfgErr(doc.error));
+ const ts = trialSettings(op, doc);
  if (!ts.ok && !op.cx) {
  const e2 = err(ts.code || "invalid_config", "trial settings: " + ts.reason);
  if (ts.keys && ts.keys.length) e2.detail = { keys: ts.keys.slice(0, 32) };
@@ -2022,7 +2027,9 @@
   * 回滚锚点先补记、当前锁后补记：「跑过」的先后按序号排，当前在用的版本才是最近跑过的那个——反过来的话记录丢失后的那一代会把刚回滚掉的那版
   * 当成最近跑过的版本去保，刚才还在用的版本回收时被当成更早的版本清掉（收口审查二轮实测） */
  try { const got = getDoc(), hv = got.ok ? healthRead() : null; if (hv) for (const l of allDocPrevLocks(got.doc).concat(allDocLocks(got.doc))) { const d = ident(l); if (d && !hv.good[d]) markRan(d); } gc(got.ok ? got.doc : null); } catch (e) {}
- try { const got2 = getDoc(); for (const tid of ls("settings-snapshots")) if (tidOk(tid)) touchSnapshots(tid, got2.ok && plain(got2.doc.settings) ? got2.doc.settings[tid] || null : null); } catch (e) {}   // IF-v2 §H：启动自愈——中断于快照写／投影／提交任一步留下的孤儿按规则回收（恢复中的快照保留）
+ /* IF-v2 §H：启动自愈——中断于快照写／投影／提交任一步留下的孤儿按规则回收（恢复中的快照保留）。
+  * 配置文档读不出时现用设置说不清：整目录不动（失败关闭）——此前折成 cur=null 会把每份完好的快照都当「状态已前进」删掉。 */
+ try { const got2 = getDoc(); if (got2.ok && plain(got2.doc.settings)) for (const tid of ls("settings-snapshots")) if (tidOk(tid)) touchSnapshots(tid, got2.doc.settings[tid] || null); } catch (e) {}
  try {
  const devCfg = devLocalCfg();
  if (devCfg && typeof scope.watch === "function") {

@@ -58421,9 +58421,12 @@ function zuRcSetSync(panelEl) {
     if (v.kind === "error") return zuRcTipInfo(zuRcEsc(L("读取主题诊断失败：", "Could not read theme diagnostics: ") + zuRcTipThemeErrText(v.s.err)), true);
     if (v.kind === "idle") return zuRcTipInfo(L("主题包还没有在这个窗口里跑起来，暂无可读的诊断。", "The theme pack is not running in this window yet; nothing to read."), true);
     var snap = v.snap, s = v.s, d = s.diag, th = d.theme || {}, sc = d.scene || null, i, c, list, px = 0;
-    var trial = v.instance.mode === "trial";
+    
+
+    var inst = v.instance || null;
+    var trial = !!(inst && inst.mode === "trial");
     var activeIds = typeof zuRcThemeIds === "function" ? zuRcThemeIds(snap) : (snap && Array.isArray(snap.activeThemeIds) ? snap.activeThemeIds : []);
-    var themeId = v.instance.themeId || activeIds[0] || "builtin.native";
+    var themeId = (inst && inst.themeId) || activeIds[0] || "builtin.native";
     var lock = !trial && snap && snap.locks && Object.prototype.hasOwnProperty.call(snap.locks, themeId) ? snap.locks[themeId] : null;
     var paused = s.fps !== null ? s.fps < 0.5 : s.paused === true;    
      
@@ -58476,9 +58479,9 @@ function zuRcSetSync(panelEl) {
         zuRcTipKv(zuRcEsc(L("累计帧", "Frames drawn")), zuRcEsc(num(sc.frames)));
     }
      
-    if (/^[0-9a-f]{32}$/.test(v.instance.id)) {
+    if (inst && /^[0-9a-f]{32}$/.test(inst.id)) {
       try {
-        list = document.querySelectorAll('.zu-theme-layer[data-zu-theme-instance="' + v.instance.id + '"] canvas');
+        list = document.querySelectorAll('.zu-theme-layer[data-zu-theme-instance="' + inst.id + '"] canvas');
         for (i = 0; i < list.length; i++) { c = list[i]; px += (Number(c.width) || 0) * (Number(c.height) || 0); }
       } catch (e) { px = 0; }
     }
@@ -64746,6 +64749,10 @@ function zuThemeConfigHtml(L, name) { return '<div class="zu-theme-cfg-card zu-s
   return !!pb; }
  function cfgRestore() {
   if (!cfg || !session || typeof session.openSettings !== "function") return;
+  
+
+
+  try { if (typeof session.discardEdit === "function") session.discardEdit(cfgThemeId); } catch (e) { }
   try { session.openSettings(cfg.querySelector("[data-theme-settings-slot]"), cfgThemeId); } catch (e) { }
   cfgPreviewSet(false);
   cfgNote(L("已还原为打开弹框时的设置；未保存的改动已丢弃。", "Restored to the settings from when this dialog was opened; unsaved changes were discarded."));
@@ -69641,7 +69648,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v920";   // v919 old → v920 new（RaxBox Theme Engine 2.0＋2.1：主题包三线——SnowTale 自然天气/伙伴自治/雪面细节/静态门，FrostRink 新 9 场景+加权播放列表+冬日联动交接，Obsidian obsidian21 十配色+十光效+语义状态光；渲染端 Core 能力协商六键/五档策略仲裁(低电量·隐藏·失焦)/热重载 dispose；⚙ 主题面板八预设+组合导入导出(深嵌套早停校验)+列数迟滞+实际降级文案；主题设置与面板交互不变，旧配置无损迁移）
+    var VERSION = "v921";   // v920 old → v921 new（资源中心「主题」页签的回退路径修复：会话状态不可用时（会话分片缺席或 status() 抛错）旧单入口样本照常渲染——此前裸读实例记录抛 TypeError，页签停在「正在读取主题诊断…」；实例对不上时主题取 activeIds 首项、不打试用标、不读画布；状态条布局与交互不变）
+    
     
     
     
