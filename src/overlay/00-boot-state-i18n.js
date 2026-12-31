@@ -342,7 +342,7 @@
    * （展示层标「不可用」，不回退别的账号）。 */
   var ZU_QUOTA_SOURCE_RE = /^[a-z0-9-]+(?::[\s\S]{1,160})?$/;
   var ZU_QUOTA_SOURCE_MAX = 16;   // 固定来源条数上限（渲染端偏好与主进程请求体同一上限）
-  function zuQuotaDisplayNormalize(v) { return v === "floating" ? v : "inline"; }   // 「状态栏」档已退役：状态条上的额度格归排序卡开关
+  function zuQuotaDisplayNormalize(v) { return v === "floating" || v === "none" ? v : "inline"; }   // 「状态栏」档已退役：状态条上的额度格归排序卡开关；none＝「不显示」（issue 1112）：输入框内不出额度
   function zuQuotaLabelStyleNormalize(v) { return v === "name" || v === "hidden" ? v : "auto"; }
   function zuQuotaMaxVisibleNormalize(v) { return v === "1" || v === "2" || v === "3" || v === "all" ? v : "auto"; }
   function zuQuotaSourceIdValid(id) {   // 合法来源 id：非空、≤256、无控制字符、主进程同款格式
@@ -1274,11 +1274,11 @@
   }
   function readQuotaFloatPrefs() {
     var disp = ls(LS.quotaDisplay, "inline");
-    if (disp === "statusbar") {   // v829 一晚的「开关＝状态栏档」耦合迁移：独立开关置开、显示位置回输入框工具栏
+    if (disp === "statusbar") {   // v829「开关＝状态栏档」耦合迁移：独立开关置开；显示位置落「不显示」——旧档本意就是输入框内不出（issue 1112 起，此前回输入框工具栏）
       state.quotaBarOn = true;
       lsSet(LS.quotaBarOn, "1");
-      disp = "inline";
-      lsSet(LS.quotaDisplay, "inline");
+      disp = "none";
+      lsSet(LS.quotaDisplay, "none");
     }
     state.quotaDisplay = zuQuotaDisplayNormalize(disp);
     var barRaw = ls(LS.quotaBarOn, "");

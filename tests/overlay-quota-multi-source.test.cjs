@@ -942,14 +942,15 @@ test('review B1: the switch derives the mode — barOn with a non-empty pinned l
   assert.deepEqual(Array.from(F.zuQuotaResolveIds('pinned-only', 'vendor:cur', ['vendor:a', 'vendor:cur', 'vendor:b'])), ['vendor:a', 'vendor:cur', 'vendor:b'], 'pinned-only keeps the checked order and drops duplicates; the current plan is not auto-added');
 });
 
-test('review B2: the legacy statusbar placement migrates once into switch-on + inline, persisted and re-read idempotently', () => {
+test('review B2: the legacy statusbar placement migrates once into switch-on + hidden (issue #1112), persisted and re-read idempotently', () => {
   const h = boot({ 'zusage3.quotaDisplay': 'statusbar', 'zusage3.quotaPinnedSources': '["deepseek:ds-a"]' });
-  assert.equal(h.state().quotaDisplay, 'inline', 'placement lands on inline');
+  assert.equal(h.state().quotaDisplay, 'none', 'placement lands on hidden: that legacy placement meant nothing in the composer');
   assert.equal(h.state().quotaBarOn, true, 'the migration turns the ordering-card switch on');
   assert.equal(h.lsStore.get('zusage3.quotaBarOn'), '1', 'the switch is persisted');
-  assert.equal(h.lsStore.get('zusage3.quotaDisplay'), 'inline', 'the placement rewrite is persisted');
-  const h2 = boot({ 'zusage3.quotaDisplay': 'inline', 'zusage3.quotaBarOn': '1', 'zusage3.quotaPinnedSources': '["deepseek:ds-a"]' });
+  assert.equal(h.lsStore.get('zusage3.quotaDisplay'), 'none', 'the placement rewrite is persisted');
+  const h2 = boot({ 'zusage3.quotaDisplay': 'none', 'zusage3.quotaBarOn': '1', 'zusage3.quotaPinnedSources': '["deepseek:ds-a"]' });
   assert.equal(h2.state().quotaBarOn, true, 'a later boot reads the persisted switch directly');
+  assert.equal(h2.chip(), undefined, 'and still nothing in the composer toolbar');
 });
 
 test('review B3: the plain face keeps names out, renders values, and symbolizes non-numeric states (no prose, no overflow risk)', () => {

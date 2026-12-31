@@ -1137,3 +1137,135 @@ test('Q2 续：zuQuotaAliasOf 同样按字符取前两个非空白字符（代�
   assert.equal(f.zuQuotaAliasOf('x', ' A B ', false), 'AB', 'plain ASCII names unchanged');
   assert.equal(f.zuQuotaAliasOf('x', '   ', false), '•', 'blank name falls back to the bullet');
 });
+
+/* ---------- issue #1112：「不显示」档——输入框内不出额度，状态条额度格仍归排序卡开关 ---------- */
+test('#1112 none placement: nothing in the composer (no chip, no floating card) while the status-bar cell stays with the ordering-card switch', () => {
+  const h = boot({ ...BAR, 'zusage3.quotaDisplay': 'none', 'zusage3.quotaPinnedSources': '["custom:relay-a"]' });
+  assert.equal(h.state().quotaDisplay, 'none', 'the placement survives normalization');
+  assert.equal(h.chip(), undefined, 'no quota chip in the composer toolbar');
+  assert.equal(h.float(), undefined, 'and no floating card');
+  assert.match(h.main().innerHTML, /data-zu-key="quota"/, 'the status-bar cell is rendered: the switch is on');
+  assert.match(h.main().innerHTML, /data-zusage-src="custom:relay-a"/, 'and shows the checked provider');
+  /* 开关关：输入框与状态条都不出额度（「不显示」下额度唯一的落点就是这一格） */
+  h.state().quotaBarOn = false;
+  h.inst().render(h.update());
+  assert.doesNotMatch(h.main().innerHTML, /data-zu-key="quota"/, 'switch off removes the cell');
+  assert.equal(h.chip(), undefined, 'and the composer stays clean');
+});
+
+test('#1112 switching placements: inline → none removes the chip, floating → none detaches the floating card, none → inline brings the chip back', () => {
+  const h = boot();
+  assert.ok(h.chip(), 'inline: the chip is mounted');
+  h.state().quotaDisplay = 'none';
+  h.inst().render(h.update());
+  assert.equal(h.chip(), undefined, 'none: the chip is removed');
+  h.state().quotaDisplay = 'floating';
+  h.inst().render(h.update());
+  const el = h.float();
+  assert.ok(el && (el.listeners.get('mouseenter') || []).length > 0, 'floating: the card is mounted with its listeners');
+  h.state().quotaDisplay = 'none';
+  h.inst().render(h.update());
+  assert.equal(h.float(), undefined, 'none: the card is removed');
+  assert.equal(el.isConnected, false);
+  assert.equal((el.listeners.get('mouseenter') || []).length, 0, 'with its listeners detached');
+  assert.equal(h.chip(), undefined, 'and nothing takes its place in the toolbar');
+  h.state().quotaDisplay = 'inline';
+  h.inst().render(h.update());
+  assert.ok(h.chip(), 'inline: the chip is back');
+});
+
+test('#1112 none placement never falls back to the composer toolbar in the compact style', () => {
+  /* 精简样式藏起状态条、格无处安放：输入框工具栏档照旧把额度组临时放回工具栏；「不显示」是用户明确不要输入框内的额度——不回退 */
+  const h = boot({ ...GROUP, 'zusage3.quotaDisplay': 'none', 'zusage3.quotaPinnedSources': '["custom:relay-a"]' });
+  assert.equal(h.chip(), undefined, 'the quota group does not return to the toolbar');
+  assert.doesNotMatch(h.main().innerHTML, /data-zu-key="quota"/, 'and the status bar is hidden');
+  const g = boot({ ...GROUP, 'zusage3.quotaDisplay': 'inline', 'zusage3.quotaPinnedSources': '["custom:relay-a"]' });
+  assert.ok(g.chip(), 'control: the inline placement still falls back to the toolbar group');
+});
+
+test('#1112 settings: the Placement dropdown offers "none", persists it and keeps the ordering-card switch untouched', () => {
+  const h = boot({ 'zusage3.sec': 'quota' });
+  const panel = openSettings(h);
+  /* 只认额度分区的「显示位置」下拉：面板里别的下拉（如状态轮播）也有 value="none" 的选项，裸匹配 option 会被它们喂饱 */
+  const markup = /<select class="zu-quota-select zu-quota-display">([\s\S]*?)<\/select>/.exec(panel.innerHTML)[1];
+  assert.deepEqual([...markup.matchAll(/<option value="([^"]+)">([^<]*)<\/option>/g)].map(m => [m[1], m[2]]),
+    [['inline', '输入框工具栏'], ['floating', '浮窗'], ['none', '不显示']], 'the Placement dropdown offers exactly these three placements, in this order');
+  toggle(panel, true);
+  select(panel, 'zu-quota-display', 'none');
+  assert.equal(h.state().quotaDisplay, 'none');
+  assert.equal(h.lsStore.get('zusage3.quotaDisplay'), 'none', 'persisted');
+  assert.equal(h.state().quotaBarOn, true, 'the ordering-card switch is untouched');
+  assert.equal(panel.querySelector('.zu-quota-display').value, 'none', 'the dropdown shows the new placement');
+  assert.equal(panel.querySelector('.zu-layout-quota').checked, true);
+  assert.equal(panel.querySelector('.zu-quota-float-style').disabled, true, 'the floating style does not apply');
+  assert.equal(panel.querySelector('.zu-quota-remain').disabled, false, 'remaining-quota still applies to the status-bar cell');
+  assert.equal(panel.querySelector('.zu-quota-inline-only').hidden, false, 'source names / max shown still apply to the status-bar cell');
+  h.inst().render(h.update());
+  assert.equal(h.chip(), undefined, 'the chip leaves the toolbar');
+  /* 精简样式：状态条隐藏，但没有「回到工具栏」这回事——不出那条提示 */
+  h.state().theme = 'compact';
+  h.inst().render(h.update()); h.tick();
+  assert.equal(panel.querySelector('.zu-quota-compact-note').hidden, true, 'no toolbar-fallback notice under the hidden placement');
+  assert.equal(h.chip(), undefined, 'and still nothing in the composer');
+});
+
+test('#1112 cross-window: another window switching to "none" reaches this window without writing back', () => {
+  const h = boot();
+  assert.ok(h.chip(), 'inline: the chip is mounted');
+  let writes = 0;
+  const rawSet = h.sandbox.localStorage.setItem;
+  h.sandbox.localStorage.setItem = (k, v) => { writes++; rawSet(k, v); };
+  h.lsStore.set('zusage3.quotaDisplay', 'none');
+  for (const fn of h.window.listeners.get('storage')) fn({ key: 'zusage3.quotaDisplay' });
+  assert.equal(h.state().quotaDisplay, 'none', 'the placement follows the other window');
+  h.inst().render(h.update());
+  assert.equal(h.chip(), undefined, 'the chip leaves the toolbar');
+  assert.equal(writes, 0, 'the sync path never writes back');
+});
+
+test('#1112 switching inline → none with the switch on removes only the chip: the status-bar group panel, its in-place expansion and the level cache all stay', () => {
+  const h = boot({ ...BAR, 'zusage3.quotaPinnedSources': '["deepseek:ds-a","zai"]' });
+  const inst = h.inst();
+  assert.ok(h.chip(), 'inline: the chip is mounted beside the status-bar cell');
+  const main = h.main();
+  main.clientWidth = 5000;
+  const cell = new Element('div');
+  cell.setAttribute('data-zu-key', 'quota');
+  cell.getBoundingClientRect = () => ({ width: 100, height: 20, left: 0, right: 100, top: 0, bottom: 20 });
+  main.querySelectorAll = sel => (sel === '.it' ? [cell] : []);
+  inst.render(h.update());
+  /* 状态条格上打开组面板并原地展开一个来源（驱动方式同 overlay-quota-multi-source 的 review A11） */
+  cell.listeners.get('click')[0].call(cell, { target: cell, preventDefault() {}, stopPropagation() {} });
+  assert.match(h.tip().innerHTML, /zu-qt-group/, 'group panel opens from the bar cell');
+  const det = { getAttribute: () => 'zai' };
+  for (const fn of h.tip().listeners.get('click') || []) {
+    fn({ target: { closest: sel => (sel === '[data-zusage-detail]' ? det : null) }, preventDefault() {}, stopPropagation() {} });
+  }
+  assert.match(h.tip().innerHTML, /data-zusage-gdetail="zai"/, 'source details expand in place');
+  const d0 = h.window.__zusageQuotaFns.quotaBarDebug();
+  assert.ok(d0 && d0.level && d0.measureCalls >= 1, 'the cell has been measured and leveled');
+  /* 切到「不显示」：格活着时只摘 chip（keepBarPanel）——面板不收、展开态不丢、格的选级与测量缓存不清、不重测 */
+  h.state().quotaDisplay = 'none';
+  inst.render(h.update()); inst.render(h.update());
+  assert.equal(h.chip(), undefined, 'the chip is gone');
+  assert.notEqual(h.tip().style.display, 'none', 'the panel anchored on the bar cell stays open');
+  assert.match(h.tip().innerHTML, /data-zusage-gdetail="zai"/, 'the in-place expansion survives the placement change');
+  assert.match(h.tip().innerHTML, /aria-expanded="true"/, 'and the expanded marker stays');
+  const d1 = h.window.__zusageQuotaFns.quotaBarDebug();
+  assert.equal(d1.level, d0.level, 'the chosen level is retained');
+  assert.equal(d1.measureCalls, d0.measureCalls, 'nothing is re-measured');
+  assert.equal(d1.cacheItems, d0.cacheItems, 'the fragment-measure cache is kept');
+});
+
+test('#1112 a tip anchored on the toolbar chip is closed when the placement becomes "none" — the chip goes through restore, not a bare remove', () => {
+  const h = boot();
+  const chip = h.chip();
+  assert.ok(chip, 'inline: the chip is mounted');
+  chip.listeners.get('mouseenter')[0].call(chip);
+  h.pumpTimers(500);
+  assert.equal(h.tip().style.display, 'block', 'the quota tip opens from the chip');
+  h.state().quotaDisplay = 'none';
+  h.inst().render(h.update());
+  assert.equal(h.chip(), undefined, 'the chip is gone');
+  assert.equal(h.tip().style.display, 'none', 'and the tip anchored on it is closed: no orphan panel');
+});

@@ -2141,8 +2141,8 @@
       /* issue 982 分流（两条新路径的函数定义在本分片后段；本函数会被测试单独切片进隔离 VM——typeof 守卫，
        * 沙箱里没有它们时按旧行为继续：跟随当前、输入框工具栏）。
        * 排序卡「套餐额度」开关＝状态条上的额度格（07 分片 render，整组只占一个格），独立于「显示位置」、可与之并存：
-       * 开关开着时格照常对账，工具栏 chip 另按显示位置走。精简主题条整条隐藏、格无处安放——额度组回退成工具栏
-       * chip（多来源），退出精简回到格。 */
+       * 开关开着时格照常对账，工具栏 chip 另按显示位置走。精简主题条整条隐藏、格无处安放——输入框工具栏档的额度组回退成
+       * 工具栏 chip（多来源），退出精简回到格；「不显示」档（issue 1112）不回退。 */
       /* 状态栏格的选级状态（quotaBarLevel / 签名）必须在每拍重对账之间保留——迟滞靠它当 prev，且本函数每帧都会被
        * 调用，不能整块复位（否则退化成逐拍重测、临界宽度来回跳）。只有关掉开关 / 销毁实例（restoreQuotaChip）时才
        * 清空；这里不动状态栏缓存。 */
@@ -2150,7 +2150,12 @@
       if (barOn) {
         if (typeof quotaBarSync === "function") quotaBarSync();
       } else if (typeof quotaBarLevelReset === "function") quotaBarLevelReset();
-      if (state.quotaDisplay !== "inline") return;   // 浮窗位置已在上方处理；这里只管工具栏（statusbar 档已退役）
+      if (state.quotaDisplay !== "inline") {
+        /* 「不显示」（issue 1112）：输入框内不出额度——只摘工具栏 chip 即返回（状态条格已在上方对账；精简样式下也不回退
+         * 工具栏）。格活着时只摘 chip、不清状态栏缓存，同下方两处出口。 */
+        if (quotaChipCache) { if (barOn) restoreInlineQuotaChip(true); else restoreInlineQuotaChip(false); }
+        return;
+      }
       if (state.quotaBarOn && state.quotaEnabled && !barOn) {
         /* 精简回退：状态条被藏，额度组临时回到工具栏（多来源）；跟随当前（开关关 / 未选供应商）仍走单源路径。 */
         if (typeof quotaDisplayList === "function" && typeof enhanceQuotaGroup === "function" &&
