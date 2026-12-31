@@ -1307,4 +1307,18 @@ test('issue 1117：倒计时 tick 同一拍重算配速线位置与说明（视�
   r2.T.setNow(NOW + 30 * 3600e3);
   r2.T.cdArm();
   assert.equal(r2.T.cur().paces.weekly, '61.9%', '剩余口径下 tick 推进到 100−38.1');
+  /* 容差边界：(2,3] 区间必须判快／慢（容差常量被改大即红） */
+  assert.equal(r.T.paceTitle({ pct: 65, dayIdx: 0 }, 67.6, false), '竖线＝当前时间位置：第 1/7 天，窗口已过 65% · 已用 68%，比匀速快', '差 2.6pp → 比匀速快');
+  assert.equal(r.T.paceTitle({ pct: 65, dayIdx: 0 }, 62.5, false), '竖线＝当前时间位置：第 1/7 天，窗口已过 65% · 已用 63%，比匀速慢', '差 −2.5pp → 比匀速慢');
+  /* 倒计时文本不变、只有线位置跨 0.1% 周界的拍：视图模型照样推进（DOM 侧 changed 由配速写回驱动，见真浏览器用例）。
+   * 窗口取 [−33h20m, +134h40m]：已过 2000/10080＝19.8%，推进 20 分钟后 2020/10080＝20.0%，剩余 134h20m 仍显「5天14小时」 */
+  const w7bEnd = NOW + (134 * 60 + 40) * 60000;
+  const r3 = open1117(quotaWithWins(muOf([period('fiveHour'), weekly7({ startAtMs: w7bEnd - 7 * 86400e3, endAtMs: w7bEnd, resetAtMs: w7bEnd })]),
+    { fiveHour: WINS_7.fiveHour, weekly: win(42, w7bEnd) }));
+  assert.equal(r3.v.paces.weekly, '19.8%', '前提：初始线位');
+  assert.equal(r3.v.fields['wcd-weekly'], '5天14小时', '前提：初始倒计时');
+  r3.T.setNow(NOW + 20 * 60000);
+  r3.T.cdArm();
+  assert.equal(r3.T.cur().fields['wcd-weekly'], '5天14小时', '前提：这一拍倒计时文本未变');
+  assert.equal(r3.T.cur().paces.weekly, '20%', '文本未变的一拍，线位置仍推进（Math.round(200.4)/10＝20，串作 "20%"）');
 });

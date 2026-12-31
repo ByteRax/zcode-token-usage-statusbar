@@ -615,6 +615,35 @@ test('issue 1117 真浏览器：周窗配速线——刻度槽放开 overflow、
   assert.match(tick.title, /^竖线＝当前时间位置：第 7\/7 天，窗口已过 87% · 已用 42%，比匀速慢$/, 'tick 同步 title');
   g = await b.evaluate(read);
   near(g.lineX, g.trackL + 275 / 315 * g.trackW, 0.5, 'tick 后线中心 x');
+  /* 倒计时文本不变、只有线位置跨 0.1% 周界的拍：changed 必须由配速写回驱动，否则 DOM 不刷。
+   * 推一帧换成 7 天周窗 [−33h20m, +134h40m]：已过 19.8%，剩 134h40m 显「5天14小时」；推进 20 分钟 → 20%，文本仍是「5天14小时」。
+   * 夹具页 Date.now() 是虚拟时钟（不随真实时间走）：页内不许用 Date 判超时；重画是同步的，无须等待 */
+  const fine = await b.evaluate(`(() => {
+    const now = Date.now(), end = now + (134 * 60 + 40) * 60000, start = end - 7 * 86400e3;
+    const f = framePayload(SCENARIOS.glm), src = f.quota.sources.bigmodel;
+    src.windows.weekly = { percent: 42, resetsAt: end, details: [] };
+    src.windows.fiveHour = { percent: 73, resetsAt: now + (29 * 60 + 40) * 60000, details: [] };   // 5 小时行倒计时也拨到 >1 天（小时粒度），这一拍任何倒计时文本都不变
+    const wk = src.modelUsage.periods.find((p) => p.id === 'weekly');
+    Object.assign(wk, { startAtMs: start, endAtMs: end, resetAtMs: end, instanceId: 'weekly:' + start + '-' + end });
+    const T = window.__zuMuTest;
+    T.setNow(now);   // 先把渲染端时钟钉回「此刻」（上一步冻结在 +120min），首帧线位才是确定值
+    window.__zusageUpdate(f);
+    const tip = document.getElementById('card');
+    const line = tip.querySelector('.qt-mu-pace');
+    line.__probe = 'keep2';
+    const cdBefore = tip.querySelector('[data-qi-f="wcd-weekly"]').textContent;
+    const leftBefore = line.style.left;
+    T.setNow(now + 20 * 60000);
+    T.cdArm();
+    const l2 = tip.querySelector('.qt-mu-pace');
+    return { probe: l2.__probe, leftBefore, left: l2.style.left, cdBefore, cdAfter: tip.querySelector('[data-qi-f="wcd-weekly"]').textContent, expect: T.cur().paces.weekly };
+  })()`);
+  assert.equal(fine.leftBefore, '19.8%', '前提：7 天周窗首帧线位（时钟钉在此刻）');
+  assert.equal(fine.cdBefore, '5天14小时', '前提：初始倒计时');
+  assert.equal(fine.cdAfter, '5天14小时', '前提：推进 20 分钟后倒计时文本未变');
+  assert.equal(fine.expect, '20%', '视图模型在这一拍推进');
+  assert.equal(fine.left, '20%', '文本未变的一拍，新位置仍写进 DOM（changed 由配速写回驱动）');
+  assert.equal(fine.probe, 'keep2', '不重建线节点');
   /* 近似周窗：推一帧把周周期换成 recent7d 回退 → 结构变 → 重建后无线、槽回到 overflow:hidden */
   const approx = await b.evaluate(`(() => {
     const f = framePayload(SCENARIOS.glm), mu = f.quota.sources.bigmodel.modelUsage;
