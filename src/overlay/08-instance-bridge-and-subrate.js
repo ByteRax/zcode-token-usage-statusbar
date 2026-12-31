@@ -1166,7 +1166,8 @@
       var key = view.kind + "|" + (view.phase || "") + "|" + String(view.toolName || view.groupKind || view.nameText || "");
       var d = spdDisp, shown = d && d.view;
       var final = view.kind === "avg" || view.kind === "real";
-      var timed = view.kind === "tool" || view.kind === "toolgroup" || view.kind === "skill" || view.kind === "thinking";
+      var timed = view.kind === "tool" || view.kind === "toolgroup" || view.kind === "skill" || view.kind === "thinking" ||
+        view.kind === "approval" || view.kind === "question";   // v919：等待审批/等待回答也是计时面，同态内计时按 time 节流
       if (shown && key === d.key && ident === d.ident && !final) {
         var throttled = view.kind === "estimate" || view.kind === "subagent";
         d.candKey = key;   // 真实状态回到已展示态：候选作废（A→B→A 抖动时 B 不得累积防抖时长）

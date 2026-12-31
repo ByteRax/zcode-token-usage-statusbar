@@ -278,6 +278,9 @@
     if (live) {
       if (input.errCount > 0) return "retry";                       // 本轮见过报错、现在又在跑
       if ((sv && sv.kind === "subagent") || (input.runningSubagents | 0) > 0) return "agent";
+      /* v919：工具等用户确认（approval）或 AskUserQuestion 等回答（question）——速度格里已是独立的等待面，
+         HUD 归到「等待」而不是落到「工具执行中」之外的兜底：是在等人，不是在出活 */
+      if (sv && (sv.kind === "approval" || sv.kind === "question")) return "wait";
       if (sv && (sv.kind === "tool" || sv.kind === "toolgroup" || sv.kind === "skill")) return sv.kind;
       /* 思考只认宿主的推理行：实例侧已判定时用它的结论，否则看 tracker 的行种类集合里有没有 reasoning */
       var reasoning = typeof input.hasReasoning === "boolean" ? input.hasReasoning
