@@ -2375,13 +2375,30 @@ test('§7.3 工具报错（或结束）：工具一出错就不算运行中，�
   }
 });
 
-test('§7.3 整轮失败（turnHeader.state=failed）：最终速度当拍上屏，不受估算态最短显示约束', () => {
+test('§7.3 整轮成功：最终速度当拍上屏，不受估算态最短显示约束（硬边界）', () => {
+  const h = harness(true, {}, true);
+  const store = driveStreaming(h);
+  showEstimate(h);
+  h.clock.now = 1600;
+  store.set(snap(3, [header('completedSuccess', { outputTokens: 1000, modelDurationMs: 4000, activeMs: 5000 }), text('abcdef')]));
+  assert.equal(liveText(h), '250.0t/s', '订阅回调内同步更新：立即最终速度');
+});
+
+/* v919 起亲历的失败轮不再回退成速度值而是亮「出错」（02 分片 zuBarSpeedView：state=failed 且 observedLive →
+ * kind=error）；出错态不是硬边界（硬边界只有 avg/real 进出），照运行态规则过 180ms 防抖上屏。 */
+test('§7.3 整轮失败（turnHeader.state=failed）：亲历的失败轮不当拍换成最终速度——过防抖后亮「出错」', () => {
   const h = harness(true, {}, true);
   const store = driveStreaming(h);
   showEstimate(h);
   h.clock.now = 1600;
   store.set(snap(3, [header('failed', { outputTokens: 1000, modelDurationMs: 4000, activeMs: 5000 }), text('abcdef')]));
-  assert.equal(liveText(h), '250.0t/s', '订阅回调内同步更新：立即最终速度');
+  assert.equal(liveText(h), '1.5t/s', '订阅回调当拍：出错态过防抖，估算态仍在屏');
+  h.advanceDate(100); h.runTimers(100);
+  assert.equal(liveText(h), '1.5t/s', '100ms：不足防抖');
+  h.advanceDate(400); h.runTimers(100);
+  assert.equal(liveText(h), '出错', '满防抖：出错上屏 ' + liveText(h));
+  h.advanceDate(2000); h.runHeartbeat();
+  assert.equal(liveText(h), '出错', '出错保持到下一轮开始，不回退成更早一段的速度');
 });
 
 test('§7.3 数据库回退不被当成实时生成数据：面与完成态同款（无状态词）、无流光、全称写明「最近一段」', () => {
