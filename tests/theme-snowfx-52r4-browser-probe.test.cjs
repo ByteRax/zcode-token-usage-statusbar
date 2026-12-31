@@ -24,7 +24,7 @@ const { spawnSync } = require("node:child_process");
 
 const HELPER = path.join(__dirname, "helpers", "headless-chrome-eval.cjs");
 const WIN = process.platform === "win32";
-const SELF = "tests/theme-snowfx-52r4-browser-probe.test.cjs";   /* 本文件：守卫自己不得不写出这个记号，扫自己没有意义 */
+const SELF = path.join("tests", "theme-snowfx-52r4-browser-probe.test.cjs");   /* 与下面 path.join("tests", f) 同一种分隔符：Windows 上是反斜杠 */   /* 本文件：守卫自己不得不写出这个记号，扫自己没有意义 */
 const read = (rel) => fs.readFileSync(path.join(__dirname, rel), "utf8");
 /* 去掉块注释与整行注释（只为准确找代码里的记号；注释里提到它不算违规）。 */
 const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^[ \t]*\/\/.*$/gm, "");
