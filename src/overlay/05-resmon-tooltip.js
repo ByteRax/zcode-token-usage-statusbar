@@ -1336,15 +1336,29 @@
     var activeIds = typeof zuRcThemeIds === "function" ? zuRcThemeIds(snap) : (snap && Array.isArray(snap.activeThemeIds) ? snap.activeThemeIds : []);
     var themeId = v.instance.themeId || activeIds[0] || "builtin.native";
     var lock = !trial && snap && snap.locks && Object.prototype.hasOwnProperty.call(snap.locks, themeId) ? snap.locks[themeId] : null;
-    var paused = s.fps !== null && s.fps < 0.5;
+    var paused = s.fps !== null ? s.fps < 0.5 : s.paused === true;   /* 已暂停：有效两拍帧数不动（fps 归未知但页签仍显示「已暂停」） */
     /* 头行：主题 · 版本（＋试用实例标记）；上一次读取失败时样本照留，挂一条提示 */
     var h = '<div class="zu-rc-kv"><span>' + zuRcEsc(L("主题", "Theme")) + '</span><b>' + zuRcEsc(themeId + (lock && lock.version ? " · " + lock.version : "")) +
       (trial ? ' <span class="zu-rc-tag">' + zuRcEsc(L("试用实例", "trial instance")) + "</span>" : "") + "</b></div>";
     if (s.err) h += zuRcTipInfo(zuRcEsc(L("最近一次读取失败（", "The last read failed (") + zuRcTipThemeErrText(s.err) + L("）；下面是上一次读到的样本。", "); showing the previous sample.")), true);
+    /* IF-v1 §3.3（Theme Engine 2.1）：按实例一行——三包并存时各自的帧率／耗时／读取错误互不串行；只有一个实例时
+     * 沿用下方详卡，不重复。实例的版本号取会话状态（按实例 id 对上），试用实例打标。 */
+    if (v.rows && v.rows.length > 1) {
+      var il = v.sess && v.sess.instances || [], k, rw, inst, name, val;
+      h += zuRcTipSec(zuRcEsc(L("实例", "Instances")));
+      for (k = 0; k < v.rows.length; k++) {
+        rw = v.rows[k]; inst = null;
+        for (i = 0; i < il.length; i++) if (il[i] && il[i].id === rw.instance) inst = il[i];
+        name = zuRcEsc(rw.themeId + (inst && inst.version ? " · " + inst.version : "")) +
+          (rw.mode === "trial" ? ' <span class="zu-rc-tag">' + zuRcEsc(L("试用实例", "trial instance")) + "</span>" : "");
+        val = rw.err ? zuRcEsc(zuRcTipThemeErrText(rw.err)) : zuRcEsc((rw.fps === null ? (rw.paused ? L("已暂停", "paused") : "—") : Math.round(rw.fps) + " fps") + (rw.cost === null ? "" : " · " + zuRcFmtMs(rw.cost)));
+        h += zuRcTipKv(name, val, rw.err ? "zu-rc-yellow" : "");
+      }
+    }
     /* 三卡：帧率（包内帧计数在相邻两次采样间的差分）/ 场景耗时（最近一帧的抽样滑动平均；配色预算＝阶梯的目标刷新周期，
      * 黄线取阶梯自己的「场景占一帧四分之一」口径）/ 质量档位（自动降档才染黄，平衡策略的起点不染） */
     var budget = 1000 / 60;
-    var fpsTxt = s.fps === null ? "—" : paused ? L("已暂停", "paused") : Math.round(s.fps) + " fps";
+    var fpsTxt = paused ? L("已暂停", "paused") : s.fps === null ? "—" : Math.round(s.fps) + " fps";
     var fpsCls = s.fps === null || paused ? "zu-rc-dim" : s.fps >= 50 ? "zu-rc-green" : s.fps >= 25 ? "zu-rc-yellow" : "zu-rc-red";
     var costCls = s.cost === null ? "zu-rc-dim" : s.cost >= budget ? "zu-rc-red" : s.cost >= budget * 0.25 ? "zu-rc-yellow" : "zu-rc-green";
     var tierKey = sc && typeof sc.qualityTier === "number" ? ZU_RC_TIP_THEME_TIERS[sc.qualityTier] || null : null;

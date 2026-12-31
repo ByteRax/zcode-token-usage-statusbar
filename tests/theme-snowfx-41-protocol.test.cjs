@@ -69,7 +69,8 @@ function coreHarness(opts = {}) {
     const req = client.requests.find((r) => r.action === "theme-load");
     const instance = "a".repeat(32), nonce = "b".repeat(32);
     req.done({ ok: true, instance, nonce, lockDigest: "digest-0", version: "1.3.0" });
-    world.receive({ __raxTheme: nonce, dir: "pkg", instance, type: "ready", version });
+    /* Theme 2.1（IF §2）：Core 精确校验 ready——hostApi 必须 ===1，缺了整帧按坏载荷丢弃、不协商。 */
+    world.receive({ __raxTheme: nonce, dir: "pkg", instance, type: "ready", hostApi: 1, version });
     return { instance, nonce };
   }
   const envFrames = () => world.posted.filter((m) => m.type === "env");
@@ -88,7 +89,7 @@ test("mount 载荷保持旧契约三键；ready 版本 <1.3.0（旧包）永远�
   req.done({ ok: true, instance, nonce, lockDigest: "digest-0", version: "1.3.0" });
   const mount = h.world.posted.find((m) => m.type === "mount");
   assert.deepEqual(JSON.parse(JSON.stringify(mount.env)), { busy: false, mobile: false, panelOpen: false }, "mount 的 env 是旧契约三键（包版本在 ready 才可知，ai 缺失即中性）");
-  h.world.receive({ __raxTheme: nonce, dir: "pkg", instance, type: "ready", version: "1.2.9" });
+  h.world.receive({ __raxTheme: nonce, dir: "pkg", instance, type: "ready", hostApi: 1, version: "1.2.9" });
   assert.equal(h.envFrames().length, 0, "旧包 ready 不触发带 ai 的补发");
   h.session.aiUpdate({ tps: 120, phase: "generating", contextPct: 95, quotaPct: 30 });
   settle(h);

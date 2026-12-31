@@ -241,7 +241,7 @@
   } catch (e) { }
 
   /* ---------- 共享状态（多实例一致）：显示项/语言/上下文覆盖/最近一次数据 ---------- */
-  var LS = { show: "zusage3.show", devKeepTip: "zusage3.devKeepTip", ctxOv: "zusage3.ctxOv", lang: "zusage3.lang", cnNum: "zusage3.cnNum", sec: "zusage3.sec", rstCdh: "zusage3.rstCdh", projPath: "zusage3.projPath", hudMode: "zusage3.hudMode", hudLive: "zusage3.hudLive", theme: "zusage3.theme", ctxEnh: "zusage3.ctxEnh", ctxBkd: "zusage3.ctxBkd", cmdkW: "zusage3.cmdkW", cmpAnn: "zusage3.cmpAnn", updSeen: "zusage3.updSeen", forceKmb: "zusage3.forceKmb", ctxCpt: "zusage3.ctxCpt", cost: "zusage3.cost", density: "zusage3.density", barJust: "zusage3.barJust", barOrder: "zusage3.barOrder", barPriority: "zusage3.barPriority", autoCompact: "zusage3.autoCompact", tipClick: "zusage3.tipClick", tipHoverMs: "zusage3.tipHoverMs", quotaRemain: "zusage3.quotaRemain", sysmonCfg: "zusage3.sysmonCfg",
+  var LS = { show: "zusage3.show", devKeepTip: "zusage3.devKeepTip", ctxOv: "zusage3.ctxOv", lang: "zusage3.lang", cnNum: "zusage3.cnNum", sec: "zusage3.sec", rstCdh: "zusage3.rstCdh", projPath: "zusage3.projPath", hudMode: "zusage3.hudMode", hudLive: "zusage3.hudLive", theme: "zusage3.theme", ctxEnh: "zusage3.ctxEnh", ctxBkd: "zusage3.ctxBkd", cmdkW: "zusage3.cmdkW", cmpAnn: "zusage3.cmpAnn", updSeen: "zusage3.updSeen", forceKmb: "zusage3.forceKmb", ctxCpt: "zusage3.ctxCpt", cost: "zusage3.cost", density: "zusage3.density", barJust: "zusage3.barJust", barOrder: "zusage3.barOrder", barPriority: "zusage3.barPriority", autoCompact: "zusage3.autoCompact", tipClick: "zusage3.tipClick", tipHoverMs: "zusage3.tipHoverMs", quotaRemain: "zusage3.quotaRemain", sysmonCfg: "zusage3.sysmonCfg", themePolicy: "zusage3.themePolicy", themeLink: "zusage3.themeLink",
     quotaDisplay: "zusage3.quotaDisplay", quotaFloatStyle: "zusage3.quotaFloatStyle", quotaFloatSource: "zusage3.quotaFloatSource", quotaFloatOffset: "zusage3.quotaFloatOffset", quotaBarOn: "zusage3.quotaBarOn", quotaPinnedSources: "zusage3.quotaPinnedSources", quotaLabelStyle: "zusage3.quotaLabelStyle", quotaMaxVisible: "zusage3.quotaMaxVisible", taskBgBadge: "zusage3.taskBgBadge", projRunSpin: "zusage3.projRunSpin", sessRunSpin: "zusage3.sessRunSpin", smoothCaret: "zusage3.smoothCaret", mascotEnabled: "zusage3.mascotEnabled", mascotMode: "zusage3.mascotMode", mascotRoster: "zusage3.mascotRoster", mascotHabitat: "zusage3.mascotHabitat", mascotHabIdx: "zusage3.mascotHabIdx", mascotHabDrag: "zusage3.mascotHabDrag", qAutorun: "zusage3.qAutorun", featureEnabled: "zusage3.featureEnabled",
     /* v779（issue 903）：输入框药丸布局三键（归一函数在 00-ui-d 分片，读取失败回缺省 auto）。
      * 纯渲染端偏好不进主进程 config.json；与既有 theme/barJust 等键并存，迁移零写入。 */
@@ -1163,6 +1163,10 @@
     /* v421 压缩分隔线统计标注开关（⚙ 回答统计分区）：缺省开启，仅显式 "0" 关闭；纯渲染端
        展示偏好存 localStorage——关闭只摘除时间线分隔线上的标注，不停止 compactions 查询链 */
     cmpAnn: 1,
+    /* Theme Engine 2.1（IF-v1.1 §C／§E）：主题策略偏好——五档 auto/quality/eco/focus/static，缺省 auto；
+       跨包联动开关缺省开。纯渲染端偏好存 localStorage，不写进主题文档 runtime（旧 Core 严格键集） */
+    themePolicy: "auto",
+    themeLink: 1,
     /* v173 强制 K/M/B 单位：缺省关闭，仅显式 "1" 开启；开启后 token 数量（条面/tooltip/
        回答末尾统计行）一律 K/M/B，不受界面语言与「中文单位」开关影响；独立持久化 */
     forceKmb: 0,
@@ -1476,6 +1480,9 @@
     if (ls(LS.cost, "") === "0") state.cost = 0;
     if (ls(LS.cmdkW, "") === "0") state.cmdkW = 0;
     if (ls(LS.cmpAnn, "") === "0") state.cmpAnn = 0;
+    var tp0 = ls(LS.themePolicy, "");
+    if (["auto", "quality", "eco", "focus", "static"].indexOf(tp0) >= 0) state.themePolicy = tp0;
+    if (ls(LS.themeLink, "") === "0") state.themeLink = 0;
     if (ls(LS.forceKmb, "") === "1") state.forceKmb = 1;
     if (ls(LS.tipClick, "") === "1") state.tipClick = 1;
     var thm0 = parseInt(ls(LS.tipHoverMs, ""), 10);
@@ -1520,6 +1527,8 @@
     lsSet(LS.cost, state.cost ? "1" : "0");
     lsSet(LS.cmdkW, state.cmdkW ? "1" : "0");
     lsSet(LS.cmpAnn, state.cmpAnn ? "1" : "0");
+    lsSet(LS.themePolicy, state.themePolicy);
+    lsSet(LS.themeLink, state.themeLink ? "1" : "0");
     lsSet(LS.tipClick, state.tipClick ? "1" : "0");
     lsSet(LS.tipHoverMs, String(parseInt(state.tipHoverMs, 10) || 0));
     lsSet(LS.quotaRemain, state.quotaRemain ? "1" : "0");

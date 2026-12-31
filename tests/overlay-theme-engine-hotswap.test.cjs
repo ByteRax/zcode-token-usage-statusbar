@@ -45,7 +45,9 @@ function makeInstanceReplacementHarness() {
   const { exports } = pack.loadPack({ pixi: FAILING_PIXI, fx: fx.stub,
     globals: { window: dom.win, document: dom.doc, performance: dom.win.performance, ZU_DEBUG: [], ZU_TOKENS: TOKENS, L: (zh) => zh } });
   const sent = [];
-  const defaults = { scope: 'workspace', density: 950, flakeSize: 1.65, wind: 0.7, maxPileDepth: 44, accumulation: true, windowSnow: true, dockSnow: true, cornerSnow: true, blizzard: true, snowballs: true, snowmen: true, autoClear: true, sweepIntervalMin: 1, plowStyle: 'ice', plowSpeed: 1.8, trees: true, treePlacement: 'both', sleigh: true, santa: true, sleighIntervalMin: 5, sleighRelease: true, bell: false, gifts: true, meteors: true, aiWeatherEnabled: true, pointerWindEnabled: true, buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 1, buddyGingerbread: 1, buddyPolarBear: 1, buddyElf: 1 };
+  /* W4-A09：内联 33 键字面量改为共享夹具 packDefaults()（36 键；W4 起包侧 validateSettings 精确键集，
+   * 缺 3 个新键的 mount 会 init_failed、firstFrame 永不到）。 */
+  const defaults = pack.packDefaults();
   function boot(n) {
     return { instance: String(n).repeat(32), nonce: String(n + 1).repeat(32), themeId: 'snowtale', version: pack.entryVersion(),
       lockDigest: 'c'.repeat(64), lang: 'zh', tokens: TOKENS, post: (m) => sent.push({ n, ...m }) };
@@ -373,8 +375,11 @@ test('A02-03 init 超时：挂起的 runtime.mount 15s 后被裁决失败并 dis
 test('A02-04 C4 裁决消费：updateHost/resume/suspend 拒绝如实上浮', async () => {
   const dom = pack.makeThemeDom({}, { make2dContext: pack.makeCtxStub });
   const fx = makeFakeFx();
-  const context = pack.loadFragments(['02-core', '01-config', '03-runtime', '10-snow-physics', '16-wind-field', '17-mpm-solver', '18-mpm-patches', '28-cornice', '29-avalanche', '30-plow-dynamics', '22-mpm-history', '23-patch-finalize', '31-mouse-snow', '48-render-report', '24-mpm-auto-mode', '11-render', '12-snow-audio', '13-engine-bridge', '14-snow-input', '15-snow-pack', '39-snow-display', '43-decor-layout'],
+  const context = pack.loadFragments(['02-core', '01-config', '03-runtime', '10-snow-physics', '16-wind-field', '17-mpm-solver', '18-mpm-patches', '28-cornice', '29-avalanche', '30-plow-dynamics', '22-mpm-history', '23-patch-finalize', '31-mouse-snow', '48-render-report', '24-mpm-auto-mode', '11-render', '12-snow-audio', '13-engine-bridge', '14-snow-input', '15-snow-pack', '39-snow-display', '42-scene', '43-decor-layout'],
     { window: dom.win, document: dom.doc, performance: dom.win.performance, ZU_DEBUG: [], ZU_TOKENS: TOKENS, L: (zh) => zh, PIXI: FAILING_PIXI, FX: fx.stub });
+  /* 42-scene 在清单内：W4 起 11-render 的帧路径（drawSurfaceAccents→snowClock）无守卫引用 42-scene 的
+   * raxSnowSimClock——缺它时重挂新实例首帧 render_failed 被拆、active closed，park 走 skip 路径回 true，
+   * C4 的「suspend 拒绝如实上浮」断言失去对象。 */
   context.zuThemeCreateEngineRenderer = () => null;   // Canvas2D 在场（真实口径：eco/无 WebGL2）
   function target() { const events = new Map(); return { events, addEventListener(name, fn) { events.set(name, fn); }, removeEventListener(name) { events.delete(name); } }; }
   const root = { children: [], appendChild(node) { this.children.push(node); node.parent = this; }, querySelectorAll: () => [] };

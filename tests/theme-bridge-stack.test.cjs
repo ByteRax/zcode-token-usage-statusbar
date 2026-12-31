@@ -141,7 +141,8 @@ test("真桥栈：trial → hello/mount 过桥 → 真包首帧 → theme-ready 
   assert.ok(ready, "真包首帧后会话发 theme-ready：" + JSON.stringify(status()) + JSON.stringify(session.drops()) + " 包诊断 " + packDiag() + "\n" + traffic.join("\n"));
   assert.deepEqual(ready.payload, { operationId: trial.operationId, token: trial.token });
   assert.equal(layer.hasAttribute("hidden"), true, "试用首帧不揭示图层");
-  assert.deepEqual(JSON.parse(JSON.stringify(session.drops())), { badEnvelope: 0, unknownType: 0, badPayload: 0, postFailed: 0 }, "桥上零丢弃、零投递失败");
+  const dropsMid = JSON.parse(JSON.stringify(session.drops()));
+  assert.equal(Object.values(dropsMid).every((v) => v === 0), true, "桥上零丢弃、零投递失败：" + JSON.stringify(dropsMid));   // drops 键集随协议演进（Theme 2.1 增 unknownCap），钉值为零不钉键集
 
   /* 5) 提交成功：快照切到试用锁 → 转正：揭开展示、promote 过桥 */
   const promoted = [];
@@ -209,5 +210,6 @@ test("真桥栈：trial → hello/mount 过桥 → 真包首帧 → theme-ready 
   await pump(dom);
   assert.equal(session.applySettingsEdit(), false, "包自判无效的草稿（NaN）不提交");
   assert.equal(requests.filter((r) => r.action === "theme-apply").length, 1);
-  assert.deepEqual(JSON.parse(JSON.stringify(session.drops())), { badEnvelope: 0, unknownType: 0, badPayload: 0, postFailed: 0 });
+  const dropsEnd = JSON.parse(JSON.stringify(session.drops()));
+  assert.equal(Object.values(dropsEnd).every((v) => v === 0), true, JSON.stringify(dropsEnd));
 });

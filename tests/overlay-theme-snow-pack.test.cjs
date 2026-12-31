@@ -5,7 +5,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const pack = require("./helpers/theme-pack-load.cjs");
-const context = pack.loadFragments(["02-core", "01-config", "03-runtime", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "48-render-report", "24-mpm-auto-mode", "11-render", "15-snow-pack", "39-snow-display", "43-decor-layout"], {
+/* 42-scene 一并装载：W4 起 11-render 的 rAF 帧路径（drawSurfaceAccents→snowClock）无守卫引用
+ * 42-scene 的 raxSnowSimClock；旧清单在动画帧上 ReferenceError→render_failed→不重排帧。 */
+const context = pack.loadFragments(["02-core", "01-config", "03-runtime", "10-snow-physics", "16-wind-field", "17-mpm-solver", "18-mpm-patches", "28-cornice", "29-avalanche", "30-plow-dynamics", "22-mpm-history", "23-patch-finalize", "48-render-report", "24-mpm-auto-mode", "11-render", "15-snow-pack", "39-snow-display", "42-scene", "43-decor-layout"], {
   ZU_DEBUG: [], PIXI: { Application: class { async init() { throw new Error("no webgl in fixture"); } } }, FX: null,
   ZU_TOKENS: { color: { "c-danger": { fallback: "#ff5c5c" }, "c-success": { fallback: "#46bf72" } },
     scene: { "env-frost": "#bcd8e8", "env-snow-crystal": "#e9f5f9", "env-sun": "#f6b73c", "env-sun-dawn": "#f6d5aa",
@@ -31,7 +33,11 @@ function setup(options = {}) {
   const host = { hostId: "zcode", visible: true, focused: true, busy: false, reduceMotion: false, appearance: "dark",
     viewport: { width: 200, height: 100 }, surfaces: [{ id: "a", epoch: 1, rect: { x: 0, y: 0, width: 200, height: 100 } }],
     capabilities: provider.manifest.capabilities.slice(), channels: ["foreground", "interaction"] };
-  const settings = context.zuSnowSettingsContract().defaults();
+  /* 本套件是 03-runtime＋15-snow-pack 的切片级遗留夹具（不经 20-scene-host 的 onMount 起天气状态机）：
+   * W4 新装默认 weatherScene "natural" 要由宿主挂载链点火、snowDetail "rich" 的四层表现要经 13-engine-bridge 透传（本夹具未装载），这里显式回到 legacy 哨兵＝现行表现，
+   * 用例原意（长帧降级释放交互、相同更新不报 ready）与天气情景无关。真包路径下 natural 出帧见
+   * tests/theme-three-pack-configs.test.cjs（配置 D）。 */
+  const settings = Object.assign(context.zuSnowSettingsContract().defaults(), { weatherScene: "legacy", snowDetail: "legacy" });
   return { root, doc, win, frames, runtime, broker, host, settings, get arcs() { return arcs; } };
 }
 

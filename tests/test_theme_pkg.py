@@ -378,7 +378,9 @@ class TestBuildCommand(unittest.TestCase):
         self.assertEqual([t["id"] for t in bmap["themes"]], ["frostrink", "obsidian", "snowtale"])
         snow = [p for p in bmap["packages"] if p["id"] == "snowtale"][0]
         frost = [p for p in bmap["packages"] if p["id"] == "frostrink"][0]
-        self.assertEqual(frost["deps"], ["frostrink.schema@1.0.3"], "frostrink 纯 Canvas2D，零 pixi/fx 依赖")
+        # schema 依赖键从单一真源（PACKAGES）取：升版只改 PACKAGES／入口，测试不各存一份会过期的版本串
+        frost_schema_key = "frostrink.schema@" + [p["version"] for p in self.mod.PACKAGES if p["id"] == "frostrink.schema"][0]
+        self.assertEqual(frost["deps"], [frost_schema_key], "frostrink 纯 Canvas2D，零 pixi/fx 依赖")
         # 宿主几何网关是包内普通分片：按文件名序就位，不再从 overlay 另行前置（Core 不调用它）
         self.assertEqual(snow["files"][0], "src/overlay/05-theme-external.js", "共享的外部冲突探测前置")
         self.assertEqual(snow["files"][1:], sorted(snow["files"][1:]))
