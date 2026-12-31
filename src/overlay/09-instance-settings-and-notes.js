@@ -2935,12 +2935,13 @@
       if (remain) remain.disabled = floating;
       /* Quota Monitor 1.1 R2（作用域）：「来源名称」「最多直接显示」只作用于工具栏 / 状态栏的组内折叠；浮窗恒为单来源、
        * 始终带完整名称——两个控件在浮窗位置不显示（偏好原值保留，切回即恢复）。精简样式下状态条隐藏、额度回
-       * 工具栏：给出提示，退出精简即回到原位置（渲染门在 07 分片，不在此改状态）。 */
+       * 工具栏：给出提示，退出精简即回到原位置（渲染门在 07 分片，不在此改状态）。「不显示」档（issue 1112）不回退
+       * 工具栏，这条提示只属于输入框工具栏档。 */
       var scope = panel.querySelector(".zu-quota-inline-only");
       if (scope && scope.hidden !== floating) scope.hidden = floating;
       var compact = panel.querySelector(".zu-quota-compact-note");
       if (compact) {
-        var compactOn = !!state.quotaBarOn && state.quotaDisplay !== "floating" && state.theme === "compact";
+        var compactOn = !!state.quotaBarOn && state.quotaDisplay === "inline" && state.theme === "compact";
         if (compact.hidden !== !compactOn) compact.hidden = !compactOn;
       }
       if (typeof syncQuotaBarToggle === "function") syncQuotaBarToggle();
@@ -5899,7 +5900,7 @@
         return;
       }
       if (t2.classList.contains("zu-quota-select")) {
-        /* issue 982：显示位置两选（读写两侧同一归一函数）、来源名称 / 最多直接显示各按白名单归一；全部即时生效并
+        /* issue 982：显示位置三选（读写两侧同一归一函数）、来源名称 / 最多直接显示各按白名单归一；全部即时生效并
          * 落盘。显示位置与排序卡「套餐额度」开关相互独立，这里不动开关；签名不变则不重报订阅。 */
         if (t2.classList.contains("zu-quota-display")) {
           state.quotaDisplay = zuQuotaDisplayNormalize(t2.value);

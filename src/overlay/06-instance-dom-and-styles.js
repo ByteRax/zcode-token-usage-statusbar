@@ -2,7 +2,8 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v914";   // v913 old → v914 new（独立压缩模型与思考强度：通用设置「自动压缩阈值」「独立压缩模型」分卡配置，手动、自动与超上下文压缩可用指定模型与思考强度，模型不可用或摘要生成失败回退会话模型；修复压缩分隔线统计在滚动长会话错位、桌面压缩成功后漏显统计；状态条布局与交互不变）
+    var VERSION = "v915";   // v914 old → v915 new（套餐额度「显示位置」新增「不显示」档（issue 1112）：输入框工具栏与浮窗都不出额度，状态条额度格仍归排序卡「套餐额度」开关——选「不显示」并打开开关即只在状态条显示、保持输入框简洁；旧「状态栏」档的迁移落点随之改为「不显示」；精简样式下该档不回退工具栏；状态条布局与交互不变）
+    // 上一版（主线）：v913 old → v914 new（独立压缩模型与思考强度：通用设置「自动压缩阈值」「独立压缩模型」分卡配置，手动、自动与超上下文压缩可用指定模型与思考强度，模型不可用或摘要生成失败回退会话模型；修复压缩分隔线统计在滚动长会话错位、桌面压缩成功后漏显统计；状态条布局与交互不变）
     // 上一版（主线）：v912 old → v913 new（支持者名单滚动上限 3 行→6 行、行高 78→96px：金额展示让卡片月份行折两行后，2 行名单不再出现滚动条，超过 6 行才滚；状态条布局与交互不变）
     // 上一版（主线）：v911 old → v912 new（支持者名单金额展示：快照行新增可选 amount 键（域/CLI 白名单同步），卡片月份行显示「2026.12.29 · ¥20.00」，无金额行与匿名行不变；状态条布局与交互不变）
     // 上一版（主线）：v910 old → v911 new（ZCode 4.2.3 适配：性能补丁登记表新增 4.2.3 行——macOS 隔离第二实例真机验收（P-observe／P-patches 装卸链／A-B 帧 3×20s）同七项；状态条布局与交互不变）
@@ -3525,11 +3526,11 @@
       '</div></section>' +
       (zuFeatOn("planQuota") ? '<section class="zu-settings-section" data-sec="quota"' + secOpen("quota") + '><div class="cap">' + L("套餐额度", "Plan quota") + '</div><div class="zu-settings-card">' +
       settingRow('<input type="checkbox" class="zu-quota-enable">', L("显示套餐额度", "Show plan quota"), L("显示账号级套餐用量与重置时间。默认开启，关闭即停止查询。点击额度可立即刷新。", "Show account-level plan usage and reset times. On by default. Turning it off stops quota queries. Click the quota display to refresh.")) +
-      /* issue 982 多来源额度监控：显示位置两选（输入框工具栏 / 浮窗），与排序卡「套餐额度」行的开关相互独立、
-       * 可并存——开关开时状态条出额度格（要一起显示的供应商列表挂在那一行下方），工具栏 / 浮窗照常按位置显示。
-       * 旧的单选「浮窗额度来源」下拉与「额度来源」三选都已退役（前者启动时迁移进供应商列表，见 00 分片
-       * readQuotaFloatPrefs；后者的存量「状态栏」档迁移成开关置开）。 */
-      settingRow('<select class="zu-quota-select zu-quota-display"><option value="inline">' + L("输入框工具栏", "Composer toolbar") + '</option><option value="floating">' + L("浮窗", "Floating panel") + '</option></select>', L("显示位置", "Placement"), L("输入框工具栏：贴在上下文按钮左侧，跟随当前模型所属的套餐。浮窗：默认在输入框右上方，可拖动，同样跟随当前。要在状态条上显示额度（可勾选多个供应商），用「状态栏项目排序与优先级」里「套餐额度」行的开关——它与本设置相互独立、可并存。", "Composer toolbar: sits left of the context button and follows the current model's plan. Floating panel: starts above the top-right corner of the composer, can be dragged, and also follows the current plan. To show quota on the status bar (with extra providers), use the Plan quota switch under Item order & priority — independent of this setting, they coexist.")) +
+      /* issue 982 多来源额度监控＋issue 1112：显示位置三选（输入框工具栏 / 浮窗 / 不显示），与排序卡「套餐额度」行的开关
+       * 相互独立、可并存——开关开时状态条出额度格（要一起显示的供应商列表挂在那一行下方），工具栏 / 浮窗照常按位置显示，
+       * 「不显示」则输入框内不出额度（与开关并开即只在状态条显示）。旧的单选「浮窗额度来源」下拉与「额度来源」三选都已退役
+       * （前者启动时迁移进供应商列表，见 00 分片 readQuotaFloatPrefs；后者的存量「状态栏」档迁移成开关置开＋「不显示」）。 */
+      settingRow('<select class="zu-quota-select zu-quota-display"><option value="inline">' + L("输入框工具栏", "Composer toolbar") + '</option><option value="floating">' + L("浮窗", "Floating panel") + '</option><option value="none">' + L("不显示", "Hidden") + '</option></select>', L("显示位置", "Placement"), L("输入框工具栏：贴在上下文按钮左侧，跟随当前模型所属的套餐。浮窗：默认在输入框右上方，可拖动，同样跟随当前。不显示：输入框内不显示额度。要在状态条上显示额度（可勾选多个供应商），用「状态栏项目排序与优先级」里「套餐额度」行的开关——它与本设置相互独立、可并存；选「不显示」并打开该开关，就只在状态条上显示。", "Composer toolbar: sits left of the context button and follows the current model's plan. Floating panel: starts above the top-right corner of the composer, can be dragged, and also follows the current plan. Hidden: no quota in the composer. To show quota on the status bar (with extra providers), use the Plan quota switch under Item order & priority — independent of this setting, they coexist; choose Hidden and turn the switch on to show quota on the status bar only.")) +
       '<div class="pnote zu-quota-compact-note" role="status" hidden>' + L("精简样式下状态条隐藏，状态条上的额度格临时回到输入框工具栏；退出精简样式后回到状态条。", "With the compact style the status bar is hidden and its quota item temporarily shows in the composer toolbar; it returns to the status bar after you leave compact.") + '</div>' +
       /* R2 作用域：名称与直显数量只作用于工具栏 / 状态栏；浮窗位置整组隐藏（偏好原值保留） */
       '<div class="zu-quota-inline-only">' +

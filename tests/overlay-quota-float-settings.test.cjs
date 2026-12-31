@@ -144,6 +144,16 @@ test('a source mode stored by the old three-way dropdown is ignored: only the sw
   assert.deepEqual(Array.from(h.lastProviders().fixedSourceIds), ['deepseek:ds-a']);
 });
 
+test('a legacy "statusbar" placement migrates to the hidden placement with the ordering-card switch on (#1112)', () => {
+  /* 旧「状态栏」档的本意就是「输入框内不出、只在状态条」：开关接管状态条格，显示位置落到「不显示」而不是回输入框工具栏 */
+  const h = openQuotaSettings({ 'zusage3.quotaDisplay': 'statusbar' });
+  assert.equal(h.state.quotaBarOn, true, 'the switch takes over the status-bar cell');
+  assert.equal(h.state.quotaDisplay, 'none', 'nothing is left in the composer, as that placement meant');
+  assert.equal(h.lsStore.get('zusage3.quotaDisplay'), 'none');
+  assert.equal(h.lsStore.get('zusage3.quotaBarOn'), '1');
+  assert.equal(h.panel.querySelector('.zu-quota-display').value, 'none');
+});
+
 test('pinned source list keeps exact source identity, escapes names, and reports the set', () => {
   const h = openQuotaSettings({ 'zusage3.quotaDisplay': 'statusbar' });
   const list = h.pinList();

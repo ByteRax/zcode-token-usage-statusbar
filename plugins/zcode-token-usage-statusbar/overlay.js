@@ -342,7 +342,7 @@
 
   var ZU_QUOTA_SOURCE_RE = /^[a-z0-9-]+(?::[\s\S]{1,160})?$/;
   var ZU_QUOTA_SOURCE_MAX = 16;   
-  function zuQuotaDisplayNormalize(v) { return v === "floating" ? v : "inline"; }   
+  function zuQuotaDisplayNormalize(v) { return v === "floating" || v === "none" ? v : "inline"; }   
   function zuQuotaLabelStyleNormalize(v) { return v === "name" || v === "hidden" ? v : "auto"; }
   function zuQuotaMaxVisibleNormalize(v) { return v === "1" || v === "2" || v === "3" || v === "all" ? v : "auto"; }
   function zuQuotaSourceIdValid(id) {   
@@ -1277,8 +1277,8 @@
     if (disp === "statusbar") {   
       state.quotaBarOn = true;
       lsSet(LS.quotaBarOn, "1");
-      disp = "inline";
-      lsSet(LS.quotaDisplay, "inline");
+      disp = "none";
+      lsSet(LS.quotaDisplay, "none");
     }
     state.quotaDisplay = zuQuotaDisplayNormalize(disp);
     var barRaw = ls(LS.quotaBarOn, "");
@@ -68576,7 +68576,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v914";   // v913 old → v914 new（独立压缩模型与思考强度：通用设置「自动压缩阈值」「独立压缩模型」分卡配置，手动、自动与超上下文压缩可用指定模型与思考强度，模型不可用或摘要生成失败回退会话模型；修复压缩分隔线统计在滚动长会话错位、桌面压缩成功后漏显统计；状态条布局与交互不变）
+    var VERSION = "v915";   // v914 old → v915 new（套餐额度「显示位置」新增「不显示」档（issue 1112）：输入框工具栏与浮窗都不出额度，状态条额度格仍归排序卡「套餐额度」开关——选「不显示」并打开开关即只在状态条显示、保持输入框简洁；旧「状态栏」档的迁移落点随之改为「不显示」；精简样式下该档不回退工具栏；状态条布局与交互不变）
+    
     
     
     
@@ -72103,7 +72104,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
 
 
-      settingRow('<select class="zu-quota-select zu-quota-display"><option value="inline">' + L("输入框工具栏", "Composer toolbar") + '</option><option value="floating">' + L("浮窗", "Floating panel") + '</option></select>', L("显示位置", "Placement"), L("输入框工具栏：贴在上下文按钮左侧，跟随当前模型所属的套餐。浮窗：默认在输入框右上方，可拖动，同样跟随当前。要在状态条上显示额度（可勾选多个供应商），用「状态栏项目排序与优先级」里「套餐额度」行的开关——它与本设置相互独立、可并存。", "Composer toolbar: sits left of the context button and follows the current model's plan. Floating panel: starts above the top-right corner of the composer, can be dragged, and also follows the current plan. To show quota on the status bar (with extra providers), use the Plan quota switch under Item order & priority — independent of this setting, they coexist.")) +
+      settingRow('<select class="zu-quota-select zu-quota-display"><option value="inline">' + L("输入框工具栏", "Composer toolbar") + '</option><option value="floating">' + L("浮窗", "Floating panel") + '</option><option value="none">' + L("不显示", "Hidden") + '</option></select>', L("显示位置", "Placement"), L("输入框工具栏：贴在上下文按钮左侧，跟随当前模型所属的套餐。浮窗：默认在输入框右上方，可拖动，同样跟随当前。不显示：输入框内不显示额度。要在状态条上显示额度（可勾选多个供应商），用「状态栏项目排序与优先级」里「套餐额度」行的开关——它与本设置相互独立、可并存；选「不显示」并打开该开关，就只在状态条上显示。", "Composer toolbar: sits left of the context button and follows the current model's plan. Floating panel: starts above the top-right corner of the composer, can be dragged, and also follows the current plan. Hidden: no quota in the composer. To show quota on the status bar (with extra providers), use the Plan quota switch under Item order & priority — independent of this setting, they coexist; choose Hidden and turn the switch on to show quota on the status bar only.")) +
       '<div class="pnote zu-quota-compact-note" role="status" hidden>' + L("精简样式下状态条隐藏，状态条上的额度格临时回到输入框工具栏；退出精简样式后回到状态条。", "With the compact style the status bar is hidden and its quota item temporarily shows in the composer toolbar; it returns to the status bar after you leave compact.") + '</div>' +
        
       '<div class="zu-quota-inline-only">' +
@@ -83606,11 +83607,12 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       
 
 
+
       var scope = panel.querySelector(".zu-quota-inline-only");
       if (scope && scope.hidden !== floating) scope.hidden = floating;
       var compact = panel.querySelector(".zu-quota-compact-note");
       if (compact) {
-        var compactOn = !!state.quotaBarOn && state.quotaDisplay !== "floating" && state.theme === "compact";
+        var compactOn = !!state.quotaBarOn && state.quotaDisplay === "inline" && state.theme === "compact";
         if (compact.hidden !== !compactOn) compact.hidden = !compactOn;
       }
       if (typeof syncQuotaBarToggle === "function") syncQuotaBarToggle();
@@ -89767,7 +89769,12 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       if (barOn) {
         if (typeof quotaBarSync === "function") quotaBarSync();
       } else if (typeof quotaBarLevelReset === "function") quotaBarLevelReset();
-      if (state.quotaDisplay !== "inline") return;   
+      if (state.quotaDisplay !== "inline") {
+        
+
+        if (quotaChipCache) { if (barOn) restoreInlineQuotaChip(true); else restoreInlineQuotaChip(false); }
+        return;
+      }
       if (state.quotaBarOn && state.quotaEnabled && !barOn) {
          
         if (typeof quotaDisplayList === "function" && typeof enhanceQuotaGroup === "function" &&
