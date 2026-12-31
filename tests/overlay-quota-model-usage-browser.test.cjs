@@ -640,6 +640,16 @@ test('issue 1117 真浏览器：周窗配速线——刻度槽放开 overflow、
   near(g.lineX, g.trackL + 100 / 315 * g.trackW, 0.5, '线中心 x＝槽左＋(100−215)/315×槽宽');
   assert.equal(g.fillW, '58%', '剩余口径：填充宽＝剩余 58%');
   assert.match(g.title, /已用 42%，比匀速慢$/, '快慢仍按原始已用判');
+  /* 剩余口径下 tick 同样推进：已过 275/315＝87.3% → 线在 100−87.3＝12.7% */
+  const tick2 = await b.evaluate(`(() => {
+    const T = window.__zuMuTest;
+    T.setNow(T.cur().winByKey.weekly.link.endAtMs - 160 * 60000 + 120 * 60000);
+    T.cdArm();
+    const line = document.getElementById('card').querySelector('.qt-mu-pace');
+    return { left: line.style.left, expect: T.cur().paces.weekly };
+  })()`);
+  assert.equal(tick2.expect, '12.7%', '剩余口径：tick 重算为 100−87.3');
+  assert.equal(tick2.left, '12.7%', '剩余口径：tick 写入 left');
 });
 
 });

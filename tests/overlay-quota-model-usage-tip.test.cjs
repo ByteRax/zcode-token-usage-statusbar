@@ -1303,4 +1303,8 @@ test('issue 1117：倒计时 tick 同一拍重算配速线位置与说明（视�
   assert.equal(v.struct, r.v.struct, '推进不改结构签名');
   assert.equal(r.T.paceTitle({ pct: 67.6, dayIdx: 4 }, 42, false), '竖线＝当前时间位置：第 5/7 天，窗口已过 68% · 已用 42%，比匀速慢', '已过百分比四舍五入：67.6→68');
   assert.equal(r.T.paceTitle({ pct: 67.4, dayIdx: 4 }, 42, false), '竖线＝当前时间位置：第 5/7 天，窗口已过 67% · 已用 42%，比匀速慢', '67.4→67');
+  const r2 = open1117(quotaWithWins(muOf([period('fiveHour'), weekly7()]), WINS_7), { 'zusage3.quotaRemain': '1' });   // 剩余口径：tick 同样按 100−已过 推进（已过 64h＝38.1% → 线在 61.9%）
+  r2.T.setNow(NOW + 30 * 3600e3);
+  r2.T.cdArm();
+  assert.equal(r2.T.cur().paces.weekly, '61.9%', '剩余口径下 tick 推进到 100−38.1');
 });
