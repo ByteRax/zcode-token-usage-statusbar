@@ -25,6 +25,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from tests.test_hot3 import (DOMAIN_GIT, HARNESS, PY_BASE, Hot3Fixture, _write, deploy_hot, hot3,  # noqa: E402
                              real_node)
+from tests.helpers.py_test_support import node_env  # noqa: E402
 
 try:
     import resource
@@ -60,12 +61,14 @@ BOOT_FILE = "inject" + "-main.cjs"     # 引导层文件（冷文件）
 RACER = r"""
 import importlib.util, pathlib, sys, time
 run, tree, files, reason, wait = sys.argv[1:6]
+node = sys.argv[6] if len(sys.argv) > 6 else None   # PATH 上没有 node 的机器：经 --node 指过去（每日巡检 2026-12-31）
 path = pathlib.Path(tree) / "scripts" / "deploy_hot.py"
 spec = importlib.util.spec_from_file_location("soak_racer", str(path))
 tool = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tool)
 t0 = time.time()
-code = tool.main(["--runtime", run, "--wait", wait, "--reason", reason, "--files", files], run_dir=pathlib.Path(run),
+code = tool.main(["--runtime", run, "--wait", wait, "--reason", reason, "--files", files, *(["--node", node] if node else [])],
+                 run_dir=pathlib.Path(run),
                  check=lambda p, n, node="node": (True, ""),
                  evidence=lambda n, p: (False, "soak: no renderer channel"), pids=lambda: None)
 print("SOAK_SPAN %.3f %.3f" % (t0, time.time()), flush=True)
@@ -588,7 +591,8 @@ class Hot3SoakConcurrentTests(SoakCase):
             for k, tree in enumerate(trees):
                 _write(tree, "turn-stats.js", b"".join(b"var T%d = %d;\n" % (j, r * 100 + k + 1 if j == k else 0) for j in range(self.LINES)))
             generation = self.store()["generation"]
-            procs = [self._spawn([sys.executable, "-B", str(script), str(self.run), str(tree), "turn-stats.js", "soak-r%d" % r, "30"],
+            procs = [self._spawn([sys.executable, "-B", str(script), str(self.run), str(tree), "turn-stats.js", "soak-r%d" % r, "30",
+                                  *([real_node()] if real_node() else [])],
                                  cwd=str(tree), env=env) for tree in trees]
             outs = self._gather(procs)
             spans = [[float(v) for v in line.split()[1:]] for out in outs for line in out.splitlines() if line.startswith("SOAK_SPAN ")]
@@ -719,8 +723,9 @@ class Hot3SoakDomainSwapTests(SoakCase):
     def setUp(self):
         super().setUp()
         script = _write(self.base, "supervisor-harness.cjs", HARNESS.encode("utf-8"))
-        self.supervisor = self._spawn(["node", str(script), str(ROOT / "main-supervisor.cjs"), str(self.run)],
-                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        # 用解析到的 node（这台机器上可能只有宿主自带的 ZCode.exe：PATH 上没有字面量 node，带 ELECTRON_RUN_AS_NODE=1 才是 node）
+        self.supervisor = self._spawn([real_node(), str(script), str(ROOT / "main-supervisor.cjs"), str(self.run)],
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=node_env())
         self.addCleanup(self._stop_supervisor)
         self.evidence_path = self.run / ".main-gen" / "evidence.json"
         deadline = time.time() + 20

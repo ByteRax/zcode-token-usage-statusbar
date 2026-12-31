@@ -30,7 +30,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from tests.test_hot3 import DOMAIN_GIT, DOMAIN_SETTINGS, PART_A, PART_B, PY_BASE, Hot3Fixture, _write, deploy_hot, hot3  # noqa: E402
+from tests.test_hot3 import (DOMAIN_GIT, DOMAIN_SETTINGS, PART_A, PART_B, PY_BASE, Hot3Fixture, _write, deploy_hot,  # noqa: E402
+                             hot3, node_args)
 
 STRESS = os.environ.get("ZU_HOT3_R2_STRESS") == "1"
 ROWS = 16
@@ -193,7 +194,10 @@ class Hot3MultiprocessFixture(Hot3Fixture):
         if wait is None:
             wait = self.WAIT
         report = self.reports / ("r%03d.json" % len(self.kids))
-        tail = ["--wait", str(wait), "--port", str(self.port), *argv, "--report-json", str(report)]
+        # --node：PATH 上没有 node 的机器（Windows 开发机常常只有宿主自带的 ZCode.exe）不指过去，每个子进程都以
+        # VERIFICATION_FAILED「node --check 没跑成」收场（同 tests/test_hot3.py 的 node_args，每日巡检 2026-12-31）。
+        # 放进 tail：直接起 deploy_hot.py 与经 barrier-runner.py 转手的两条路径都要带上。
+        tail = ["--wait", str(wait), "--port", str(self.port), *argv, "--report-json", str(report), *node_args()]
         if runner:
             script = self.base / "barrier-runner.py"
             if not script.exists():
@@ -201,8 +205,10 @@ class Hot3MultiprocessFixture(Hot3Fixture):
             command = [sys.executable, "-B", str(script), str(wt), str(self.run), str(self.base / "barrier.json"), *tail]
         else:
             command = [sys.executable, "-B", str(Path(wt) / "scripts" / "deploy_hot.py"), "--runtime", str(self.run), *tail]
-        kid = Proc(subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
-                                    env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), creationflags=deploy_hot._NO_WINDOW),
+        # 子进程钉 UTF-8 且宽松解码：按区域代码页写出的中文结局一旦解不出，stdout 变 None、本函数自己的报错拼接先炸，
+        # 真实结局被 TypeError 掩盖（同 tests/test_hot3_r2_requests.py 的做法）。
+        kid = Proc(subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
+                                    env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1"), creationflags=deploy_hot._NO_WINDOW),
                    report, argv)
         self.kids.append(kid)
         return kid

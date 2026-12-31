@@ -915,7 +915,10 @@ class Hot3CrashTests(Hot3Fixture):
         tx = store.read_tx(manifest["pending"][0])
         self.assertIn(b"OMEGA = 7", (self.run / "zusage.py").read_bytes())
         # 所有者的 PID 被别的进程复用：启动时刻对不上 → 仍按不在处理
-        tx["owner"] = dict(tx["owner"], pid=os.getpid(), nonce="ghost", startedAt="Thu Jan  1 00:00:00 1970")
+        # 伪造的启动时刻要随平台的登记形态：POSIX 是 ps lstart 文本，Windows 是进程创建时间的数字串
+        # （数字记录才走相等比对；文本记录在 Windows 上解析不出时刻，按「证明不了它不在」当作还活着，每日巡检 2026-12-31）
+        tx["owner"] = dict(tx["owner"], pid=os.getpid(), nonce="ghost",
+                            startedAt="1" if os.name == "nt" else "Thu Jan  1 00:00:00 1970")
         store.write_tx(tx)
         _write(self.b, "turn-stats.js", b"var TS = 8;\n")
         code, report, out = self.run_json(self.b, ["--reason", "after-crash", "--files", "turn-stats.js"])

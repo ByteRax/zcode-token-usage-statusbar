@@ -557,11 +557,13 @@ class Hot3OrphanFileTests(Hot3Fixture):
         data = b"var LINKED = 1;\n"
         sha = store.put(data)
         path = store.object_path(sha)
-        path.chmod(0o644)
+        # 不改回可写：发布出去的对象是只读的（put 里 chmod 0o444），临时链接共享这个只读位——崩溃写者留下的
+        # 就是这样的链接，Windows 上不清只读位删不掉（每日巡检 2026-12-31）
         tmp = path.parent / (sha[:16] + ".abcd.tmp")
         os.link(str(path), str(tmp))   # 发布对象时进程没了：临时链接还挂着（同一个 inode、同一份字节）
         self.assertEqual(store.get(sha), data, "多出来的那个链接是崩溃写者的临时文件：摘掉它，照常读")
         self.assertFalse(tmp.exists())
+        self.assertEqual(os.stat(path).st_mode & 0o200, 0, "摘掉临时链接后对象仍是只读（只读位是 inode 级的，清掉后要补回）")
         self.assertEqual(store.put(data), sha)
         outside = self.base / "outside.link"
         os.link(str(path), str(outside))
