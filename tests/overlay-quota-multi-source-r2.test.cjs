@@ -1256,3 +1256,16 @@ test('#1112 switching inline → none with the switch on removes only the chip: 
   assert.equal(d1.measureCalls, d0.measureCalls, 'nothing is re-measured');
   assert.equal(d1.cacheItems, d0.cacheItems, 'the fragment-measure cache is kept');
 });
+
+test('#1112 a tip anchored on the toolbar chip is closed when the placement becomes "none" — the chip goes through restore, not a bare remove', () => {
+  const h = boot();
+  const chip = h.chip();
+  assert.ok(chip, 'inline: the chip is mounted');
+  chip.listeners.get('mouseenter')[0].call(chip);
+  h.pumpTimers(500);
+  assert.equal(h.tip().style.display, 'block', 'the quota tip opens from the chip');
+  h.state().quotaDisplay = 'none';
+  h.inst().render(h.update());
+  assert.equal(h.chip(), undefined, 'the chip is gone');
+  assert.equal(h.tip().style.display, 'none', 'and the tip anchored on it is closed: no orphan panel');
+});
