@@ -593,9 +593,14 @@ function createMainRuntime(env) {
       snapshot: canPersist() ? "disk" : "memory-only",
       groups: Object.fromEntries(recs.map((rec) => [rec.id, groupEvidence(rec)])) };
   }
+  /* 证据没写成（Windows 上 rename 撞上正读着它的句柄会 EPERM：部署 CLI、体检、测试的轮询都是读者）：记下来，
+   * 下一拍 scan 开头补写。此前失败被静默丢弃、要等下一次状态变化才会再写——部署侧等不到新代次的证据就报
+   * NO_EVIDENCE／STAGED_OFFLINE，盘上的证据停在旧的一代（每日巡检 2026-12-31 WDA-548）。 */
+  let evidenceStale = false;
   function writeEvidence() {
     if (!canPersist()) return false;
-    try { writeAtomic(evidencePath, JSON.stringify(evidence())); return true; } catch (e) { return false; }
+    try { writeAtomic(evidencePath, JSON.stringify(evidence())); evidenceStale = false; return true; }
+    catch (e) { evidenceStale = true; return false; }
   }
   /* 装配候选：静态守卫 → 编译求值 → 形状校验 → create → prepare。失败由调用方释放作用域。 */
   function assemble(rec, cand, prepared) {
@@ -848,6 +853,7 @@ function createMainRuntime(env) {
   function scan() {
     if (!booted || rtState === TERMINAL) return;
     if (env.hotReloadAllowed && !env.hotReloadAllowed()) return;
+    if (evidenceStale) writeEvidence();   // 上一拍没写成的证据先补上，不等下一次状态变化
     let dirty = false;
     for (const rec of recs) {
       if (rec.tx) continue;   // 在途事务：single-flight，后到的清单等下一拍
