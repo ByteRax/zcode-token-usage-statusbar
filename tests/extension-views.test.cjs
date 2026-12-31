@@ -61,7 +61,7 @@ function loadView(file, tools, opts = {}) {
     if (t && t.textContent) noted.said = t.textContent;
     if (opts.onToast && noted.said) opts.onToast(noted.said);
   };
-  return { calls, hooks, get, tabs, pills, plain, scroller, fireResource: () => noted.resUpdated && noted.resUpdated(), toast: () => noted.said, html: () => get("content").innerHTML, flush };
+  return { calls, hooks, get, tabs, pills, plain, scroller, sandbox, fireResource: () => noted.resUpdated && noted.resUpdated(), toast: () => noted.said, html: () => get("content").innerHTML, flush };
 }
 
 /* ---------- 样本快照（字段形状与 zusage.py 对齐）---------- */
@@ -466,4 +466,155 @@ test("credit footer: the label follows the snapshot locale on both views", async
   const ctx = loadView("extension-view-context.js", contextTools());
   await ctx.flush();
   assert.equal(ctx.get("creditLabel").textContent, "界面移植自开源项目", "上下文组成视图同样标注");
+});
+
+/* ---------- 缓存骤降诊断 / 命中率档 / 构成差分（思路借鉴官方 z-devtools） ---------- */
+const HIT_STEPS = [
+  { step: 1, inputTokens: 10000, cacheReadTokens: 9000, outputTokens: 200, durationMs: 2000, ttftMs: 500, tps: 100, modelId: "m" },
+  { step: 2, inputTokens: 10000, cacheReadTokens: 9500, outputTokens: 200, durationMs: 2000, ttftMs: 500, tps: 100, modelId: "m" },
+  { step: 3, inputTokens: 0, cacheReadTokens: 0, outputTokens: 10, durationMs: 200, ttftMs: 100, tps: 50, modelId: "m" },
+  { step: 4, inputTokens: 10000, cacheReadTokens: 5000, outputTokens: 200, durationMs: 2000, ttftMs: 500, tps: 100, modelId: "m" },
+];
+const DIAG = [   // 后端按时间升序产出；视图最新在前
+  { step: 1, turnId: "turn_0", startedAt: T0, prevRate: 90, rate: 5, idleMs: 0, reasons: [{ kind: "unknown" }] },
+  { step: 2, turnId: "turn_1", startedAt: T0 + 20000, prevRate: 95, rate: 10, idleMs: 0, reasons: [{ kind: "noCapture" }] },
+  { step: 4, turnId: "turn_2", startedAt: T0 + 400000, prevRate: 95, rate: 50, idleMs: 379000,
+    reasons: [{ kind: "compaction" }, { kind: "idle", minutes: 6 }, { kind: "provider", before: "p", after: "q" }, { kind: "definitions", changed: ["tools"] }] },
+];
+
+test("context stats tab: cache drop diagnosis is labelled inferred with its rule; a row click opens the hit-rate timeline on that step", async () => {
+  const tools = contextTools();
+  const base = tools.context_snapshot;
+  tools.context_snapshot = () => ({ ...base(), stats: { ...stats(), steps: HIT_STEPS, cacheDiagnosis: DIAG } });
+  const v = loadView("extension-view-context.js", tools);
+  await v.flush();
+  let html = v.html();
+  for (const s of ["缓存骤降诊断", ">推断<", "判定：上一步命中率 ≥ 50%、这一步低了 30 个百分点以上且缓存读量确实下降", "95.0% →", ">50.0%<",
+                   "压缩之后", "距上一步结束 6 分钟", "换了供应商 p → q", "工具定义变了",
+                   "原因不明（未开抓包，工具定义与提示词是否变化判断不了）",   // noCapture：长文案，说明为什么判断不了
+                   '<span class="mini-pill">原因不明</span>',                 // unknown：有抓包记录仍查不到，短文案
+                   'data-cd-step="4"', 'data-cd-step="2"', 'data-cd-step="1"']) {
+    assert.ok(html.includes(s), "诊断卡：" + s);
+  }
+  assert.deepEqual([...html.matchAll(/<div class="qrow cd-row" data-cd-step="(\d+)"/g)].map((m) => Number(m[1])), [4, 2, 1], "最新在前");
+  // 文案按行绑定：noCapture 的长文案只在第 2 步那一行，unknown 的短文案只在第 1 步那一行（两种兜底对调会红）
+  const rowOf = (step, nextStep) => html.slice(html.indexOf(`data-cd-step="${step}"`), nextStep ? html.indexOf(`data-cd-step="${nextStep}"`) : html.indexOf("模型明细"));
+  assert.ok(rowOf(2, 1).includes("原因不明（未开抓包，工具定义与提示词是否变化判断不了）") && !rowOf(2, 1).includes('<span class="mini-pill">原因不明</span>'), "第 2 步：noCapture 长文案");
+  assert.ok(rowOf(1).includes('<span class="mini-pill">原因不明</span>') && !rowOf(1).includes("未开抓包"), "第 1 步：unknown 短文案");
+  assert.ok(html.indexOf("缓存骤降诊断") < html.indexOf("模型明细"), "诊断卡紧跟 Token Stats（命中率所在）");
+  assert.ok(html.indexOf("Token Stats（实测）") < html.indexOf("缓存骤降诊断"));
+  /* 命中率档的两处真实布局几何（假 DOM 里用桩模拟容器度量）：50% 参考线按实测滚动条高度校正
+     （92 − 76 = 下边框 1 + 滚动条 15，再加内边距 2、半高 40、减自身 1px 上边框 → 57）；选中的骤降步滚到正中，且只在首次选中时滚 */
+  const refEl = { style: {} };
+  const wrapEl = { offsetHeight: 92, clientHeight: 76, clientWidth: 708, scrollLeft: 0,
+    querySelector: (sel) => (sel === '[data-step="4"]' ? { offsetLeft: 9000, offsetWidth: 13 } : null) };
+  v.get("content").querySelector = (sel) => (sel === ".tl-ref" ? refEl : sel === ".timeline-wrap" ? wrapEl : null);
+  v.sandbox.getComputedStyle = () => ({ paddingBottom: "2px", borderBottomWidth: "1px" });
+  const row = mkEl("cd-row");
+  row.getAttribute = (n) => (n === "data-cd-step" ? "4" : null);
+  v.hooks["[data-cd-step]"] = () => [row];
+  v.tabs[0].handlers.click();
+  assert.equal(typeof row.onclick, "function", "诊断行已绑定点击");
+  row.onclick();
+  await v.flush();
+  html = v.html();
+  assert.equal(refEl.style.bottom, "57px", "参考线：下边框 1 + 滚动条 15 + 内边距 2 + 半高 40 − 自身上边框 1");
+  assert.equal(wrapEl.scrollLeft, 9000 - (708 - 13) / 2, "选中步滚到正中");
+  wrapEl.scrollLeft = 100;   // 用户手动滚走
+  v.fireResource();          // 同一选中步的流式刷新
+  await v.flush();
+  assert.equal(wrapEl.scrollLeft, 100, "同一选中步不再拽回");
+  // 取消选中（再点一次柱子）后重新点同一条诊断行：照旧滚到正中
+  const bar = mkEl("tbar");
+  bar.getAttribute = (n) => (n === "data-step" ? "4" : null);
+  v.hooks["[data-step]"] = () => [bar];
+  v.tabs[1].handlers.click();
+  assert.equal(typeof bar.onclick, "function", "柱子已绑定点击");
+  bar.onclick();
+  await v.flush();
+  assert.ok(!/tbar drop sel/.test(v.html()), "再点一次取消选中");
+  v.tabs[0].handlers.click();
+  row.onclick();
+  await v.flush();
+  assert.equal(wrapEl.scrollLeft, 9000 - (708 - 13) / 2, "再次选中同一步：重新居中");
+  html = v.html();
+  assert.ok(html.includes('class="chip on" data-tmode="hit"'), "切到命中率档");
+  assert.ok(html.includes('<i class="tl-ref"><span class="donut-k">50%</span></i>'), "50% 参考线（字号沿用 .donut-k，不新写字号字面量）");
+  assert.ok(/class="tbar drop sel" style="height:40px" data-step="4"/.test(html), "骤降步标红并选中（50% → 40px）");
+  assert.ok(/class="tbar drop" style="height:72px" data-step="1"/.test(html), "骤降步标红（90% → 72px）");
+  assert.ok(/class="tbar drop" style="height:76px" data-step="2"/.test(html), "95% → 76px");
+  assert.ok(/class="tbar" style="height:4px" data-step="3"/.test(html), "没有输入的步画最矮柱，不标红");
+  assert.equal((html.match(/class="tbar drop/g) || []).length, 3, "红柱数＝诊断条数");
+  assert.ok(html.includes("命中 50.0%") && html.includes("工具定义变了"), "选中步的详情带命中率与原因");
+
+  const old = loadView("extension-view-context.js", contextTools());
+  await old.flush();
+  assert.ok(!old.html().includes("缓存骤降诊断"), "旧后端（无 cacheDiagnosis 字段）：整卡不渲染");
+});
+
+test("context stats tab: composition diff shows the step delta, per-category deltas, item tags and removed items; no diff yet gives a hint", async () => {
+  const composition = { model: { modelId: "GLM-5.4" }, providerContextTokens: 1400, estimatedTokens: 999, categories: [
+    { id: "messages", tokens: 800, items: [{ name: "u", tokens: 100 }, { name: "tool", tokens: 400 }, { name: "new", tokens: 300 }] },
+    { id: "mcp_tool_schemas", tokens: 600, items: [{ name: "srv/x", tokens: 400 }, { name: "srv/y", tokens: 200 }] },
+    { id: "reminders", tokens: 100, items: [] },            // 仍在、只是变少：走正常行，不补「→ 0」行
+    { id: "agent_transcripts", tokens: 50, items: [] },     // 颜色表里没有的分类：兜底灰色
+  ] };
+  const diff = { totalBefore: 1100, totalAfter: 1400, total: 300, beforeAt: T0, afterAt: T0 + 1000, model: null,
+    categories: [{ id: "messages", before: 600, after: 800, delta: 200 }, { id: "mcp_tool_schemas", before: 300, after: 600, delta: 300 },
+                 { id: "skills", before: 100, after: 0, delta: -100 },   // 整类消失：当前构成里没有这一行
+                 { id: "reminders", before: 300, after: 100, delta: -200 }],
+    items: {
+      messages: { added: [{ name: "new", tokens: 300 }], removed: [{ name: "gone", tokens: 20 }], changed: [{ name: "tool", before: 500, after: 400 }] },
+      mcp_tool_schemas: { added: [{ name: "srv/y", tokens: 200 }], removed: [], changed: [] },
+      skills: { added: [], removed: [{ name: "zcode-github-release", tokens: 100 }], changed: [] },
+    },
+    definitions: ["mcp_tool_schemas", "skills"] };
+  const tools = contextTools();
+  const base = tools.context_snapshot;
+  tools.context_snapshot = () => ({ ...base(), composition, contextDiff: diff });
+  const v = loadView("extension-view-context.js", tools);
+  await v.flush();
+  const html = v.html();
+  for (const s of ["较上一步", "<b>+300</b> tok", "提示词前缀变了：MCP 工具定义、技能注入（缓存可能失效）",
+                   '<span class="cd-delta warn">+300</span>', '<span class="cd-delta">+200</span>',
+                   '<span class="mini-pill cd-tag warn">新</span>', '<span class="mini-pill cd-tag">变 -100</span>', "已移除 −20", "sub-item cd-rem"]) {
+    assert.ok(html.includes(s), "差分：" + s);
+  }
+  // 整类消失的类目补在末尾、默认展开：能看到它的减少量与被移除的条目
+  const gone = html.slice(html.indexOf('<details data-cat="skills" open>'));
+  assert.ok(gone.length > 0 && gone.indexOf("技能注入") < 200 && gone.includes("100 → 0") && gone.includes('<span class="cd-delta warn">-100</span>') && gone.includes("已移除 −100"), "消失的类目有行、有减量、有被移除条目");
+  assert.ok(html.indexOf('<details data-cat="skills" open>') > html.indexOf('<details data-cat="mcp_tool_schemas"'), "排在现存类目之后");
+  assert.equal((html.match(/data-cat="reminders"/g) || []).length, 1, "仍在、只是变少的类目只有正常行，不重复补「→ 0」行");
+  assert.ok(!/data-cat="reminders"[\s\S]{0,400}→ 0/.test(html), "reminders 行不写「→ 0」");
+  assert.ok(/data-cat="agent_transcripts"[\s\S]{0,160}background:#64748b/.test(html), "颜色表里没有的分类用兜底灰色");
+  // 用户折叠消失类目后，刷新不再强行展开（与现存类目同一套 openCats）
+  const det = mkEl("det");
+  det.open = false;
+  det.getAttribute = (n) => (n === "data-cat" ? "skills" : null);
+  v.hooks["details[data-cat]"] = () => [det];
+  v.fireResource();
+  await v.flush();
+  assert.equal(typeof det.handlers.toggle, "function", "折叠监听已绑定");
+  det.handlers.toggle();
+  v.fireResource();
+  await v.flush();
+  assert.ok(v.html().includes('<details data-cat="skills">') && !v.html().includes('<details data-cat="skills" open>'), "折叠后保持折叠");
+  // 新样式复用既有类（.cap-note / .donut-k / .mini-pill），视图里不新增裸字号字面量（UI 一致性棘轮）
+  const src = fs.readFileSync(path.join(DIR, "extension-view-context.js"), "utf8");
+  for (const rule of [".cd-sum {", ".cd-tag {", ".tl-ref > span {"]) assert.ok(!/font-size:\s*[\d.]+px/.test(src.slice(src.indexOf(rule), src.indexOf("}", src.indexOf(rule)))), rule + " 不写字号");
+  // 还没有第二份：只给一句提示，不伪造 0
+  const toolsNone = contextTools();
+  const baseNone = toolsNone.context_snapshot;
+  toolsNone.context_snapshot = () => ({ ...baseNone(), composition, contextDiff: null });
+  const none = loadView("extension-view-context.js", toolsNone);
+  await none.flush();
+  assert.ok(none.html().includes("下一步后这里显示与上一步相比的变化"));
+  assert.ok(!none.html().includes("较上一步"));
+  // 英文界面
+  const toolsEn = contextTools();
+  const baseEn = toolsEn.context_snapshot;
+  toolsEn.context_snapshot = () => ({ ...baseEn(), locale: "en", composition, contextDiff: diff });
+  const en = loadView("extension-view-context.js", toolsEn);
+  await en.flush();
+  assert.ok(en.html().includes("vs previous step") && en.html().includes("prompt prefix changed: MCP tools"));
 });

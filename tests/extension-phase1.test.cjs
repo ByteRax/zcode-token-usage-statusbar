@@ -14,7 +14,7 @@ const requirePlugin = createRequire(__filename);
 const RUNTIME_TMP = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-ext-runtime-"));
 process.env.ZUSAGE_PLUGIN_RUNTIME = RUNTIME_TMP;
 process.on("exit", () => { try { fs.rmSync(RUNTIME_TMP, { recursive: true, force: true }); } catch { /* ignore */ } });
-const { activate, enrichContextPaths, revealOrOpenFolder } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-main.cjs");
+const { activate, enrichContextPaths, revealOrOpenFolder, contextDiff } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-main.cjs");
 
 test("extension.mjs phase 1: dot badge, views, context_snapshot and commands", async () => {
   const dataPath = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-ext-data-"));
@@ -941,6 +941,259 @@ test("session locate bridge: writes ext-status.json when inject-main.cjs is pres
     for (const f of ["inject-main.cjs", "ext-status.json", "ext-open-request.json", "ext-open-ack.json"]) {
       try { fs.unlinkSync(path.join(dir, f)); } catch {}
     }
+    fs.rmSync(dataPath, { recursive: true, force: true });
+  }
+});
+
+/* ---------- 上下文构成「和上一份比」（思路借鉴官方 z-devtools 的 contextDiff）：纯函数 + 扩展进程的快照历史 ---------- */
+test("contextDiff: total / per-category / per-item added, changed, removed; definition categories flagged; model switch", () => {
+  const before = { estimatedTokens: 1000, model: { modelId: "m1" }, categories: [
+    { id: "messages", tokens: 600, items: [{ name: "u", tokens: 100 }, { name: "tool", tokens: 500 }] },
+    { id: "mcp_tool_schemas", tokens: 300, items: [{ name: "srv/x", tokens: 300 }] },
+    { id: "skills", tokens: 100, items: [] },
+  ] };
+  const after = { providerContextTokens: 1400, estimatedTokens: 9999, model: { modelId: "m1" }, categories: [
+    { id: "messages", tokens: 800, items: [{ name: "u", tokens: 100 }, { name: "tool", tokens: 400 }, { name: "new", tokens: 300 }] },
+    { id: "mcp_tool_schemas", tokens: 500, items: [{ name: "srv/x", tokens: 300 }, { name: "srv/y", tokens: 200 }] },
+  ] };
+  const d = contextDiff(before, after);
+  assert.equal(d.totalBefore, 1000);
+  assert.equal(d.totalAfter, 1400, "用量优先取 providerContextTokens（与视图同一优先级）");
+  assert.equal(d.total, 400);
+  assert.deepEqual(d.categories, [
+    { id: "messages", before: 600, after: 800, delta: 200 },
+    { id: "mcp_tool_schemas", before: 300, after: 500, delta: 200 },
+    { id: "skills", before: 100, after: 0, delta: -100 },
+  ]);
+  assert.deepEqual(d.items.messages, { added: [{ name: "new", tokens: 300 }], removed: [], changed: [{ name: "tool", before: 500, after: 400 }] });
+  assert.deepEqual(d.items.mcp_tool_schemas, { added: [{ name: "srv/y", tokens: 200 }], removed: [], changed: [] });
+  assert.deepEqual(d.definitions, ["mcp_tool_schemas", "skills"], "定义类变化单列；消息增长不算（每步都长）");
+  assert.equal(d.model, null);
+  // 条目换血但总量不变：类别 delta=0，条目一增一减仍要报出来
+  const swap = contextDiff(
+    { categories: [{ id: "system_tool_schemas", tokens: 300, items: [{ name: "A", tokens: 300 }] }] },
+    { categories: [{ id: "system_tool_schemas", tokens: 300, items: [{ name: "B", tokens: 300 }] }] });
+  assert.deepEqual(swap.categories, []);
+  assert.deepEqual(swap.items.system_tool_schemas, { added: [{ name: "B", tokens: 300 }], removed: [{ name: "A", tokens: 300 }], changed: [] });
+  assert.deepEqual(swap.definitions, ["system_tool_schemas"]);
+  assert.equal(swap.total, null, "两边都没有用量：total 为 null，不伪造 0");
+  assert.deepEqual(contextDiff({ model: { modelId: "a" } }, { model: { modelId: "b" } }).model, { before: "a", after: "b" }, "换模型单列");
+  assert.deepEqual(contextDiff({ categories: [{ id: "messages", tokens: 5, items: [{ name: "x", tokens: 5 }] }] },
+    { categories: [{ id: "messages", tokens: 5, items: [{ name: "x", tokens: 5 }] }] }).items, {}, "token 没变的条目不算变化");
+  assert.equal(contextDiff(null, {}), null, "缺一边返回 null");
+  assert.doesNotThrow(() => contextDiff({ categories: "nope" }, { categories: [{ id: 7, items: null }] }), "畸形输入不抛");
+});
+
+test("context_snapshot: 和上一份比——每步一帧留快照、同指纹不推进、只给可见会话取分项", async () => {
+  const dataPath = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-ext-data-"));
+  const registeredViews = {};
+  let comp = { estimatedTokens: 1000, model: { modelId: "m" }, categories: [
+    { id: "messages", tokens: 600, items: [{ name: "u", tokens: 100 }] },
+    { id: "mcp_tool_schemas", tokens: 400, items: [{ name: "srv/x", tokens: 400 }] } ] };
+  const getCalls = [];
+  let ctxChanged = null;
+  const ctx = {
+    extension: { id: "zcode-token-usage-statusbar", version: "0", path: path.resolve("plugins/zcode-token-usage-statusbar"), dataPath },
+    log: { info() {}, warn() {}, error() {} },
+    slots: { update() {} },
+    views: { register(id, def) { registeredViews[id] = def; return { dispose() {} }; }, async open() {} },
+    commands: { register() { return { dispose() {} }; } },
+    env: { async get() { return { locale: "zh-CN" }; }, onDidChange() { return { dispose() {} }; } },
+    workbench: { async visibleSessions() { return [{ sessionId: "sess_1", isDraft: false, focused: true }]; }, onDidChange() { return { dispose() {} }; } },
+    context: {
+      async get({ sessionId }) { getCalls.push(sessionId); return sessionId === "sess_1" ? comp : null; },
+      onDidChange(cb) { ctxChanged = cb; return { dispose() {} }; },
+    },
+  };
+  const handle = await activate(ctx);
+  try {
+    const run = () => registeredViews.context.tools.context_snapshot.run({}, { view: { id: "v-ctx-1", sessionId: "sess_1" } });
+    const settle = () => new Promise((r) => setImmediate(r));
+    let snap = await run();
+    assert.equal(snap.contextDiff, null, "第一份没有可比的上一份");
+    snap = await run();
+    assert.equal(snap.contextDiff, null, "同一份重读：不推进历史，仍只有一份");
+    comp = { estimatedTokens: 1400, model: { modelId: "m" }, categories: [
+      { id: "messages", tokens: 800, items: [{ name: "u", tokens: 100 }, { name: "n", tokens: 700 }] },
+      { id: "mcp_tool_schemas", tokens: 600, items: [{ name: "srv/x", tokens: 400 }, { name: "srv/y", tokens: 200 }] } ] };
+    ctxChanged({ sessionId: "sess_1" });   // 宿主推来新的一帧
+    await settle();
+    snap = await run();
+    assert.equal(snap.contextDiff.total, 400);
+    assert.deepEqual(snap.contextDiff.definitions, ["mcp_tool_schemas"]);
+    assert.deepEqual(snap.contextDiff.items.mcp_tool_schemas.added, [{ name: "srv/y", tokens: 200 }]);
+    assert.ok(Number.isFinite(snap.contextDiff.beforeAt) && Number.isFinite(snap.contextDiff.afterAt), "两份快照的时刻一并下发");
+    snap = await run();
+    assert.equal(snap.contextDiff.total, 400, "视图刷新读到的还是这一步：差分不因重读而清空");
+    // 同一帧连推两次（宿主一帧可多次通知）：单在途、做完再问，结果不会多出一份空差分
+    ctxChanged({ sessionId: "sess_1" });
+    ctxChanged({ sessionId: "sess_1" });
+    await settle();
+    await settle();
+    snap = await run();
+    assert.equal(snap.contextDiff.total, 400, "重复帧不改变差分");
+    // 不在工作台可见列表里、也没有视图打开的会话：不取分项
+    const seen = getCalls.length;
+    ctxChanged({ sessionId: "sess_other" });
+    await settle();
+    assert.equal(getCalls.length, seen, "非可见会话零查询");
+  } finally {
+    handle.dispose();
+    fs.rmSync(dataPath, { recursive: true, force: true });
+  }
+});
+
+/* ---------- 审查第 1 轮：乱序回放（MAJOR）与历史推进/在途/淘汰的守卫（变异存活的补锁） ---------- */
+const PROBE_CTX = "plugins/zcode-token-usage-statusbar";
+const compOfProbe = (over = {}) => ({ estimatedTokens: 1000, model: { modelId: "m" }, categories: [
+  { id: "messages", tokens: 600, items: [{ name: "a", tokens: 100 }, { name: "b", tokens: 500 }] },
+  { id: "skills", tokens: 400, items: [] }], ...over });
+
+test("context_snapshot 历史：迟到的旧帧不记到新帧之后；只换条目或只换模型也推进；单在途补问；取分项失败回 null；同步抛错不卡采样", async () => {
+  const dataPath = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-ext-data-"));
+  const registeredViews = {};
+  const pending = [];        // ctx.context.get 的挂起请求 { sessionId, resolve, reject }，按发出顺序
+  const getCalls = [];
+  let ctxChanged = null, throwNext = false;
+  const ctx = {
+    extension: { id: "zcode-token-usage-statusbar", version: "0", path: path.resolve(PROBE_CTX), dataPath },
+    log: { info() {}, warn() {}, error() {} },
+    slots: { update() {} },
+    views: { register(id, def) { registeredViews[id] = def; return { dispose() {} }; }, async open() {} },
+    commands: { register() { return { dispose() {} }; } },
+    env: { async get() { return { locale: "zh-CN" }; }, onDidChange() { return { dispose() {} }; } },
+    workbench: { async visibleSessions() { return [{ sessionId: "sess_1", isDraft: false, focused: true }]; }, onDidChange() { return { dispose() {} }; } },
+    context: {
+      get({ sessionId }) {
+        getCalls.push(sessionId);
+        if (throwNext) { throwNext = false; throw new Error("sync boom"); }
+        return new Promise((resolve, reject) => pending.push({ sessionId, resolve, reject }));
+      },
+      onDidChange(cb) { ctxChanged = cb; return { dispose() {} }; },
+    },
+  };
+  const handle = await activate(ctx);
+  const settle = async () => { await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r)); };
+  const run = (sessionId = "sess_1") => registeredViews.context.tools.context_snapshot.run({}, { view: { id: "v-ctx-1", sessionId } });
+  const snapWith = (comp) => { const p = run(); pending[pending.length - 1].resolve(comp); return p; };
+  try {
+    const compA = compOfProbe();
+    const compB = compOfProbe({ estimatedTokens: 1400, categories: [{ id: "messages", tokens: 1000, items: [{ name: "a", tokens: 100 }, { name: "b", tokens: 900 }] }, { id: "skills", tokens: 400, items: [] }] });
+    const compC = compOfProbe({ estimatedTokens: 1800, categories: [{ id: "messages", tokens: 1400, items: [{ name: "a", tokens: 500 }, { name: "b", tokens: 900 }] }, { id: "skills", tokens: 400, items: [] }] });
+    // 1) 乱序：视图刷新先发出（未返回），一步完成触发采样先返回，再让先发出的旧帧迟返
+    const first = run();
+    ctxChanged({ sessionId: "sess_1" });
+    assert.equal(getCalls.length, 2, "两条通道各发出一次取分项");
+    pending[1].resolve(compB);
+    await settle();
+    pending[0].resolve(compA);
+    assert.equal((await first).contextDiff, null, "旧帧迟返被丢弃：历史里只有 B，没有可比的上一份");
+    assert.equal((await snapWith(compB)).contextDiff, null, "同一份重读仍只有一份");
+    assert.equal((await snapWith(compC)).contextDiff.total, 400, "再进一步才有差分，方向＝新 − 旧（B → C）");
+    // 2) 只换条目（类总量不变）也要推进
+    const d1 = compOfProbe({ categories: [{ id: "messages", tokens: 600, items: [{ name: "a", tokens: 500 }, { name: "b", tokens: 100 }] }, { id: "skills", tokens: 400, items: [] }] });
+    const d2 = compOfProbe({ categories: [{ id: "messages", tokens: 600, items: [{ name: "a", tokens: 100 }, { name: "b", tokens: 500 }] }, { id: "skills", tokens: 400, items: [] }] });
+    await snapWith(d1);
+    const s12 = await snapWith(d2);
+    assert.equal(s12.contextDiff.total, 0, "d1 → d2 总量不变");
+    assert.deepEqual(s12.contextDiff.items.messages.changed.map((x) => x.name), ["a", "b"], "指纹含条目：总量不变、条目此消彼长照样推进");
+    // 3) 只换模型（token 全同）也推进
+    const sm = await snapWith(compOfProbe({ model: { modelId: "m2" } }));
+    assert.deepEqual(sm.contextDiff.model, { before: "m", after: "m2" }, "指纹含模型");
+    assert.equal(sm.contextDiff.total, 0);
+    // 4) 单在途：在途期间连来两帧，做完只补问一次；补问期间没新帧就不再问
+    const n0 = getCalls.length;
+    ctxChanged({ sessionId: "sess_1" });
+    ctxChanged({ sessionId: "sess_1" });
+    ctxChanged({ sessionId: "sess_1" });
+    assert.equal(getCalls.length, n0 + 1, "在途时只发出一个请求");
+    pending[n0].resolve(compOfProbe());
+    await settle();
+    assert.equal(getCalls.length, n0 + 2, "在途期间的帧合并成一次补问");
+    pending[n0 + 1].resolve(compOfProbe());
+    await settle();
+    assert.equal(getCalls.length, n0 + 2, "补问期间没有新帧：不再问");
+    // 5) 取分项失败：快照照常返回，差分回 null（不拿旧历史冒充）
+    const fp = run();
+    pending[pending.length - 1].reject(new Error("boom"));
+    const sf = await fp;
+    assert.equal(sf.composition, null);
+    assert.equal(sf.contextDiff, null, "这一份没取到分项：没有差分可显示");
+    // 6) 同步抛错：采样状态清掉，下一帧照常取
+    const n1 = getCalls.length;
+    throwNext = true;
+    ctxChanged({ sessionId: "sess_1" });
+    assert.equal(getCalls.length, n1 + 1);
+    ctxChanged({ sessionId: "sess_1" });
+    assert.equal(getCalls.length, n1 + 2, "同步抛错后没有卡在在途");
+    pending[pending.length - 1].resolve(compOfProbe());
+    await settle();
+  } finally {
+    handle.dispose();
+    fs.rmSync(dataPath, { recursive: true, force: true });
+  }
+});
+
+test("context_snapshot 历史：会话封顶淘汰最久没更新的其它会话（时钟回拨也不自逐）；被淘汰会话的在途帧不冻结后续帧", async () => {
+  const dataPath = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-ext-data-"));
+  const registeredViews = {};
+  const pending = [];        // ctx.context.get 的挂起请求 { sessionId, resolve }，按发出顺序
+  let ctxChanged = null, nowMs = 1000;
+  const sessions = Array.from({ length: 10 }, (_, i) => ({ sessionId: "sess_" + (i + 1), isDraft: false, focused: i === 0 }));
+  const ctx = {
+    extension: { id: "zcode-token-usage-statusbar", version: "0", path: path.resolve(PROBE_CTX), dataPath },
+    log: { info() {}, warn() {}, error() {} },
+    slots: { update() {} },
+    views: { register(id, def) { registeredViews[id] = def; return { dispose() {} }; }, async open() {} },
+    commands: { register() { return { dispose() {} }; } },
+    env: { async get() { return { locale: "zh-CN" }; }, onDidChange() { return { dispose() {} }; } },
+    workbench: { async visibleSessions() { return sessions; }, onDidChange() { return { dispose() {} }; } },
+    context: {
+      get({ sessionId }) { return new Promise((resolve) => pending.push({ sessionId, resolve })); },
+      onDidChange(cb) { ctxChanged = cb; return { dispose() {} }; },
+    },
+  };
+  const realNow = Date.now;
+  Date.now = () => nowMs;   // 时刻由用例设定：能造出「时钟回拨」与「谁最久没更新」
+  let handle;
+  try {
+    handle = await activate(ctx);
+    const settle = async () => { await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r)); };
+    const comp = (est) => compOfProbe({ estimatedTokens: est });
+    const fire = async (sid, est) => { ctxChanged({ sessionId: sid }); pending[pending.length - 1].resolve(comp(est)); await settle(); };
+    const snapWith = (sid, est) => { const p = registeredViews.context.tools.context_snapshot.run({}, { view: { id: "v", sessionId: sid } }); pending[pending.length - 1].resolve(comp(est)); return p; };
+
+    // A. 被淘汰的会话恰有在途取分：那一帧带着旧的大序号回来重记入史，之后取号计数若被清零，
+    //    后续若干帧会被当成「迟到旧帧」误丢——差分卡冻结（审查第 2 轮 MAJOR）
+    nowMs = 100;
+    await fire("sess_1", 1001);
+    for (let k = 2; k <= 5; k++) { nowMs = 100 + k * 10; await fire("sess_1", 1000 + k); }   // sess_1 已取号 5 次
+    for (let i = 2; i <= 8; i++) { nowMs = 200 + i; await fire("sess_" + i, 2000 + i); }        // 共 8 个会话，sess_1 最久没更新
+    ctxChanged({ sessionId: "sess_1" });                                     // 第 6 帧（seq 6）在途
+    nowMs = 400;
+    await fire("sess_9", 3009);                                              // 第 9 个会话：淘汰最久没更新的 sess_1
+    pending[pending.length - 2].resolve(comp(1006));                         // 在途帧迟返，重记入史
+    await settle();
+    nowMs = 410; await fire("sess_1", 1007);
+    nowMs = 420; await fire("sess_1", 1008);
+    nowMs = 430; await fire("sess_1", 1009);
+    const sA = await snapWith("sess_1", 1009);                               // 同一份重读：不新增，只读历史
+    assert.equal(sA.contextDiff && sA.contextDiff.total, 1, "淘汰后在途帧迟返不冻结：后续帧照常入史（1008 → 1009）");
+
+    // B. 淘汰确实落在最久没更新的其它会话：sess_2（A 段里已被淘汰过）重新建起来、两份、时刻（150/151）早于其余会话，
+    //    再来一个新会话把会话数顶到 9 —— 被淘汰的是 sess_2（先有差分、后只剩重读的一份），不是别的
+    nowMs = 150; await fire("sess_2", 6000);
+    nowMs = 151; await fire("sess_2", 6001);
+    assert.equal((await snapWith("sess_2", 6001)).contextDiff.total, 1, "前置：sess_2 有差分");
+    nowMs = 500; await fire("sess_3", 8000);
+    assert.equal((await snapWith("sess_2", 6001)).contextDiff, null, "sess_2 被淘汰：只剩这次重读的一份");
+    // C. 时钟回拨：新写入的会话时刻最早（50），也不自逐——淘汰的是别的会话里时刻最早的
+    nowMs = 50; await fire("sess_10", 7000);
+    nowMs = 60; await fire("sess_10", 7001);
+    assert.equal((await snapWith("sess_10", 7001)).contextDiff.total, 1, "当前会话的历史还在（7000 → 7001）");
+  } finally {
+    Date.now = realNow;
+    if (handle) handle.dispose();
     fs.rmSync(dataPath, { recursive: true, force: true });
   }
 });

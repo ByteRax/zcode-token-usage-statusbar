@@ -542,6 +542,70 @@ function runZusageCli(pluginPath, args, hooks) {
   });
 }
 
+/* 上下文构成的「和上一份比」（思路借鉴官方 z-devtools 的 contextDiff）：总量差、每一类 before→after、
+ * 每一条目的多了／少了／token 变了。会改变提示词前缀的定义类（系统提示词、工具定义、技能、元上下文…）
+ * 单独列进 definitions——这类变化才可能让缓存失效；对话消息与结果每步都长，是正常增长。
+ * 分类以 id、条目以 name 作键；tokens 相同的条目不算变化。纯函数，扩展进程与测试共用。 */
+const CONTEXT_DEFINITION_CATS = new Set([
+  "system_prompt", "meta_user_context", "skills", "tool_prompt", "system_tool_schemas",
+  "mcp_tool_schemas", "app_tool_schemas", "deferred_tool_schemas",
+]);
+const CONTEXT_HISTORY_MAX = 8;         // 每个会话留最近几份构成快照（只在内存，扩展重启从零起）
+const CONTEXT_HISTORY_SESSIONS = 8;    // 最多给几个会话留快照
+function contextUsedTokens(c) {
+  if (!c || typeof c !== "object") return null;
+  for (const k of ["providerContextTokens", "providerInputTokens", "estimatedTokens"]) {
+    if (typeof c[k] === "number" && Number.isFinite(c[k])) return c[k];
+  }
+  return null;
+}
+function contextDiff(before, after) {
+  if (!before || !after || typeof before !== "object" || typeof after !== "object") return null;
+  const catsOf = (c) => new Map((Array.isArray(c.categories) ? c.categories : [])
+    .filter((x) => x && typeof x === "object" && typeof x.id === "string").map((x) => [x.id, x]));
+  const itemsOf = (cat) => new Map((cat && Array.isArray(cat.items) ? cat.items : []).filter(Boolean)
+    .map((it) => [String(it.name), contextTok(it)]));
+  const bc = catsOf(before), ac = catsOf(after);
+  const ids = new Set([...bc.keys(), ...ac.keys()]);
+  const categories = [];
+  const items = {};
+  for (const id of ids) {
+    const b = bc.get(id), a = ac.get(id);
+    const delta = contextTok(a) - contextTok(b);
+    if (delta !== 0) categories.push({ id, before: contextTok(b), after: contextTok(a), delta });
+    const bm = itemsOf(b), am = itemsOf(a);
+    const added = [], removed = [], changed = [];
+    for (const [name, t] of am) {
+      if (!bm.has(name)) added.push({ name, tokens: t });
+      else if (bm.get(name) !== t) changed.push({ name, before: bm.get(name), after: t });
+    }
+    for (const [name, t] of bm) if (!am.has(name)) removed.push({ name, tokens: t });
+    if (added.length + removed.length + changed.length) items[id] = { added, removed, changed };
+  }
+  const totalBefore = contextUsedTokens(before), totalAfter = contextUsedTokens(after);
+  const modelOf = (c) => (c.model && typeof c.model.modelId === "string" ? c.model.modelId : "");
+  return {
+    totalBefore, totalAfter,
+    total: totalBefore !== null && totalAfter !== null ? totalAfter - totalBefore : null,
+    categories, items,
+    definitions: [...ids].filter((id) => CONTEXT_DEFINITION_CATS.has(id) &&
+      (categories.some((c) => c.id === id) || items[id])),
+    model: modelOf(before) !== modelOf(after) ? { before: modelOf(before), after: modelOf(after) } : null,
+  };
+}
+function contextTok(x) {
+  return x && typeof x.tokens === "number" && Number.isFinite(x.tokens) ? x.tokens : 0;
+}
+/* 一份构成的指纹：只取差分会用到的字段（用量、模型、各类与条目的 token），同指纹不推进快照历史 */
+function contextSig(c) {
+  if (!c || typeof c !== "object") return "";
+  const cats = (Array.isArray(c.categories) ? c.categories : []).filter(Boolean).map((x) => [
+    String(x.id), contextTok(x),
+    (Array.isArray(x.items) ? x.items : []).filter(Boolean).map((it) => [String(it.name), contextTok(it)]),
+  ]);
+  return JSON.stringify([contextUsedTokens(c), c.model && c.model.modelId, cats]);
+}
+
 /* deps 是可选的测试注入面（如 { marketEngine }），透传给市场挂载模块；生产路径不传。 */
 async function activate(ctx, deps = {}) {
   const disposables = [];
@@ -563,6 +627,11 @@ async function activate(ctx, deps = {}) {
   let disposed = false;
   const pollMs = OPEN_REQ_POLL_MS;   // 轮询周期：激活时读一次
   const warmTimers = new Set();   // 视图打开后的洞察预热定时器：停用时统一清掉，且不拖住进程
+  /* 上下文构成的快照历史：sessionId → [{ sig, at, composition }]（每会话最近 CONTEXT_HISTORY_MAX 份，只在内存）。
+   * 每来一帧（ctx.context.onDidChange）给有视图打开或仍在工作台可见的会话留一份，供「和上一份比」；
+   * 同指纹不推进，所以刷新、重读都不会把同一步算成两份。 */
+  const contextHistory = new Map();
+  const contextSampling = new Map();
 
   const uiStatePath = path.join(ctx.extension.dataPath, STATE_FILE);
   const captureConfigPath = path.join(OPEN_REQ_DIR, CAPTURE_FILE);
@@ -646,6 +715,66 @@ async function activate(ctx, deps = {}) {
     };
   }
 
+  /* 取分项按「发出时刻」编号（每个会话一列）：视图刷新与每步采样两条通道都会写快照历史，返回可能乱序——
+   * 先发出、后返回的旧帧不能记到新帧之后（否则差分符号颠倒，且会被当成真实回落）。写入时序号小于已记的
+   * 最新序号就是迟到的旧帧，丢弃（审查第 1 轮 MAJOR）。取号计数只增不删：会话被淘汰时若恰有在途取分，
+   * 那一帧带着旧的大序号回来重记入史，计数一旦清零，其后若干帧都会被当成迟到旧帧误丢（审查第 2 轮 MAJOR）；
+   * 每会话只是一个数字，留着不占地方。 */
+  const compositionSeq = new Map();
+  function nextCompositionSeq(sessionId) {
+    const n = (compositionSeq.get(sessionId) || 0) + 1;
+    compositionSeq.set(sessionId, n);
+    return n;
+  }
+  function rememberComposition(sessionId, composition, seq) {
+    if (!sessionId || !composition || typeof composition !== "object") return;
+    const known = contextHistory.get(sessionId);
+    const last = known && known[known.length - 1];
+    if (last && typeof seq === "number" && typeof last.seq === "number" && seq < last.seq) return;   // 迟到的旧帧
+    const sig = contextSig(composition);
+    let hist = known;
+    if (hist && hist.length && hist[hist.length - 1].sig === sig) return;
+    if (!hist) { hist = []; contextHistory.set(sessionId, hist); }
+    hist.push({ sig, seq: typeof seq === "number" ? seq : null, at: Date.now(), composition });
+    if (hist.length > CONTEXT_HISTORY_MAX) hist.splice(0, hist.length - CONTEXT_HISTORY_MAX);
+    if (contextHistory.size > CONTEXT_HISTORY_SESSIONS) {   // 会话数封顶：最久没更新的先丢（当前会话永不自逐，时钟回拨时也是）
+      let oldest = null;
+      for (const [k, h] of contextHistory) {
+        if (k !== sessionId && (!oldest || h[h.length - 1].at < oldest.at)) oldest = { id: k, at: h[h.length - 1].at };
+      }
+      if (oldest) contextHistory.delete(oldest.id);   // 只丢历史，不动取号计数
+    }
+  }
+  function latestCompositionDiff(sessionId) {
+    const hist = contextHistory.get(sessionId);
+    if (!hist || hist.length < 2) return null;
+    const before = hist[hist.length - 2], after = hist[hist.length - 1];
+    return { ...contextDiff(before.composition, after.composition), beforeAt: before.at, afterAt: after.at };
+  }
+  /* 每步一帧：只给「有 context 视图打开」或「仍在工作台可见」的会话取分项，其余会话不取（有界）；
+   * 同一会话一次只问一个，途中又来一帧就做完再问一次（z-devtools 同款单在途）。 */
+  function sampleComposition(sessionId) {
+    if (!sessionId) return;
+    let wanted = currentSessions.some((s) => s && s.sessionId === sessionId);
+    if (!wanted) {
+      for (const view of contextViews.values()) {
+        if (pickTargetSession(view).sessionId === sessionId) { wanted = true; break; }
+      }
+    }
+    if (!wanted) return;
+    const st = contextSampling.get(sessionId) || { inflight: false, again: false };
+    if (st.inflight) { st.again = true; contextSampling.set(sessionId, st); return; }
+    st.inflight = true;
+    contextSampling.set(sessionId, st);
+    const seq = nextCompositionSeq(sessionId);
+    let got;
+    try { got = ctx.context.get({ sessionId }); } catch { st.inflight = false; contextSampling.delete(sessionId); return; }
+    Promise.resolve(got).then((c) => rememberComposition(sessionId, c, seq), () => {}).then(() => {
+      if (st.again) { st.again = false; st.inflight = false; sampleComposition(sessionId); }
+      else { st.inflight = false; contextSampling.delete(sessionId); }
+    });
+  }
+
   async function buildContextSnapshot(view) {
     const target = pickTargetSession(view);
     if (!target.sessionId) {
@@ -655,16 +784,19 @@ async function activate(ctx, deps = {}) {
         isDraft: false,
         locale: currentLocale,
         composition: null,
+        contextDiff: null,
         stats: null,
         contextPaths: null,
         capture: readCaptureConfig(captureConfigPath),
       };
     }
+    const seq = nextCompositionSeq(target.sessionId);   // 先取号再发请求：号序＝发出顺序
     const [compRes, statsRes] = await Promise.allSettled([
       ctx.context.get({ sessionId: target.sessionId }),
       runZusageCli(ctx.extension.path, ["session-stats", target.sessionId]),
     ]);
     const composition = compRes.status === "fulfilled" ? compRes.value : null;
+    if (composition) rememberComposition(target.sessionId, composition, seq);   // 视图打开或刷新时也留一份：没开视图期间的第一步才有「上一份」可比
     const stats = statsRes.status === "fulfilled" && statsRes.value && statsRes.value.ok ? statsRes.value : null;
     const workspaceDir = (stats && stats.session && stats.session.directory) || target.workspaceDir || "";
     const contextPaths = composition ? enrichContextPaths(composition, { workspaceDir }) : null;
@@ -675,6 +807,7 @@ async function activate(ctx, deps = {}) {
       isDraft: target.isDraft,
       locale: currentLocale,
       composition,
+      contextDiff: composition ? latestCompositionDiff(target.sessionId) : null,
       stats,
       contextPaths,
       capture: readCaptureConfig(captureConfigPath),
@@ -1159,6 +1292,7 @@ async function activate(ctx, deps = {}) {
   disposables.push(
     ctx.context.onDidChange((e) => {
       if (!e || !e.sessionId) return;
+      sampleComposition(e.sessionId);   // 先留一份分项：随后的视图刷新要拿它算「和上一份比」
       for (const view of contextViews.values()) {
         const target = pickTargetSession(view);
         if (target.sessionId === e.sessionId) {
@@ -1499,4 +1633,4 @@ function deactivate() {
 }
 
 module.exports = { activate, deactivate, enrichContextPaths, revealOrOpenFolder, readCaptureConfig, writeCaptureConfig, browserOptions, perfTraceOptions,
-  pythonCandidates, interpreterUnusable, runZusageCli, renameWithRetry, readJsonSafe, runtimeDir: RUNTIME_DIR };
+  contextDiff, pythonCandidates, interpreterUnusable, runZusageCli, renameWithRetry, readJsonSafe, runtimeDir: RUNTIME_DIR };
