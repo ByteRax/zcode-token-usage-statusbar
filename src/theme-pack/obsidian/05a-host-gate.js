@@ -67,9 +67,11 @@ function zuObsidianIsHomeTimeline(scroll) {
 }
 
 function zuObsidianSupportsWebGL2(doc) {
+  /* 探针画布自生自灭：能力探测后立即 remove（门控每次读取都会走到这里，不释放＝每轮泄漏一张） */
+  var c = null;
   try {
     if (!doc || typeof doc.createElement !== "function") return false;
-    var c = doc.createElement("canvas");
+    c = doc.createElement("canvas");
     if (!c || typeof c.getContext !== "function") return false;
     var gl = c.getContext("webgl2", { alpha: true, antialias: false, depth: false, stencil: false });
     if (!gl) return false;
@@ -77,6 +79,9 @@ function zuObsidianSupportsWebGL2(doc) {
     if (ext && typeof ext.loseContext === "function") ext.loseContext();
     return true;
   } catch (e) { return false; }
+  finally {
+    if (c && typeof c.remove === "function") { try { c.remove(); } catch (e) { } }
+  }
 }
 
 function zuObsidianParseCornerExp(cornerShape) {
@@ -189,14 +194,26 @@ function zuObsidianFindComposer(doc, win) {
 }
 
 function zuObsidianResolvePalette(settings, hostAppearance) {
-  var chosen = settings && settings.palette ? settings.palette : "obsidian";
   var follow = !settings || settings.followHostAppearance !== false;
   var dark = hostAppearance !== "light";
+  /* IF-v2 §G：palette2 为 2.1 十款预设的独立键（legacy＝继续用旧 palette 字段）；跟随宿主
+   * 只在深浅两个变体里选一个（限定 id "<base>-dark|light"），不跟随保持设计侧（原设基色）。 */
+  var p2 = settings && settings.palette2 ? settings.palette2 : "legacy";
+  if (p2 !== "legacy" && typeof ZU_OBSIDIAN_PALETTE_BASES === "object" && ZU_OBSIDIAN_PALETTE_BASES[p2]) {
+    var wantDark = follow ? dark : ZU_OBSIDIAN_PALETTE_BASES[p2].darkSide;
+    return p2 + (wantDark ? "-dark" : "-light");
+  }
+  var chosen = settings && settings.palette ? settings.palette : "obsidian";
   if (!follow) return chosen;
   if (dark) return chosen === "alabaster" ? "warm" : (chosen === "crystal" ? "obsidian" : chosen);
   return chosen === "warm" ? "alabaster" : (chosen === "obsidian" ? "crystal" : chosen);
 }
 
 function zuObsidianPaletteIsDark(paletteId) {
+  /* 2.1 限定 id 后缀优先；经典四套维持原映射。 */
+  if (typeof zuObsidianPaletteIsDarkId === "function") {
+    var variantDark = zuObsidianPaletteIsDarkId(paletteId);
+    if (variantDark !== null) return variantDark;
+  }
   return paletteId === "obsidian" || paletteId === "warm";
 }

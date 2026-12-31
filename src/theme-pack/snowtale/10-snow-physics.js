@@ -2366,6 +2366,8 @@ function zuSnowCreateSimulation(opts) {
       quotas[best]++;
     }
     automatic = { density: densityValue, flakeSize: settings.flakeSize, wind: settings.wind, busy: settings.busy, fallSpeed: nextFallSpeed };
+    /* W4：手动值快照（情景模式作为用户偏移的零点锚；legacy 恢复时它们就是目标——值不被情景改写）。 */
+    manualSettings = { density: densityValue, flakeSize: settings.flakeSize, wind: settings.wind, busy: settings.busy };
     if (settings.busy) {
       sleighClock = 0;
       if (sleigh && sleigh.kind === "auto") sleigh = null;
@@ -2407,6 +2409,46 @@ function zuSnowCreateSimulation(opts) {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) | 0;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   }
+  /* ── RaxBox 2.1 · W4（04-WORLD；IF §7）：天气与伙伴的独立随机流 ──
+   * 随机流按用途隔离：主流 random（opts.rng）、视觉 visRand、雪形 r2Random 序列一点不移，固定种子回归
+   * 逐位不变；天气（情景轮换／过渡时长）与伙伴（物种脚本选择／打盹错峰）各自吃自己的 xorshift 流，
+   * 种子由 opts.weatherSeed／opts.buddySeed 注入（缺省 20261229，与固定常数异或分桶），同种子可复现。 */
+  var wxSeed = (Math.imul((opts.weatherSeed >>> 0) || 20261229, 0x9E3779B1) ^ 0x57EA7C0D) | 0;
+  function wxRandom() {
+    wxSeed = (wxSeed + 0x6D2B79F5) | 0;
+    var t = Math.imul(wxSeed ^ (wxSeed >>> 15), 1 | wxSeed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) | 0;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+  var bdSeed = (Math.imul((opts.buddySeed >>> 0) || 20261229, 0x85EBCA6B) ^ 0x0B0DD1E5) | 0;
+  function bdRandom() {
+    bdSeed = (bdSeed + 0x6D2B79F5) | 0;
+    var t = Math.imul(bdSeed ^ (bdSeed >>> 15), 1 | bdSeed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) | 0;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+  /* 天气情景控制层（34 分片）：legacy＝完全手动（目标全零、 emission/wind 管线走既有路径）；
+   * 其它情景只改运行时目标，手动值保留在 manualSettings 里可恢复（setScene("legacy") 即回）。
+   * summaryGate 是 weatherSummary（IF-v2 §I）的迟滞门；linkBus 未挂发送器时 report 是零操作。 */
+  var wxCtl = typeof zuWeatherSceneController === "function" ? zuWeatherSceneController({ rand: wxRandom }) : null;
+  var wxGate = typeof zuWeatherSummaryGate === "function" ? zuWeatherSummaryGate() : null;
+  var WX_OFF = { active: false, mode: "legacy", scene: "legacy", settled: true, fx: 1, flakes: 0, wind: 0,
+    aurora: false, holiday: false, melt: false, bursts: false };
+  var wxTargets = WX_OFF, wxSceneKey = "legacy", buddyAutonomy = "legacy", snowDetail = "legacy";
+  var sceneQuotaScale = 1;   /* emit() 每步读取：情景模式下按目标/配额比例缩放分区配额（legacy 恒 1） */
+  /* 手动值快照（configure 写入）：情景模式下作为「用户偏移」叠加（相对缺省值零点），legacy 时它们就是目标。 */
+  var manualSettings = { density: 950, flakeSize: 1.65, wind: 0.7, busy: false };
+  function applyWeatherKeys(wx) {
+    if (!wxCtl || !wx) return;
+    if (wxSceneKey !== wx.scene) { wxSceneKey = wx.scene; wxCtl.setScene(wx.scene); }
+    buddyAutonomy = wx.autonomy || "legacy";
+    snowDetail = wx.detail || "legacy";
+  }
+  /* 意图引擎（35 分片）＋物种脚本（36 分片）：两片齐备才启用；autonomy=legacy 时物理层一行守卫跳过。
+   * onDrop：引擎每次放弃意图时回调——物理层在这里归还被携带的目标（小精灵掉落礼物还原）。 */
+  var bdEng = typeof zuBuddyIntentEngine === "function" ? zuBuddyIntentEngine({ rand: bdRandom,
+    onDrop: function (b) { if (b.intentCarry) { b.intentCarry.carried = false; b.intentCarry = null; } } }) : null;
+  var bdActive = function () { return bdEng !== null && buddyAutonomy !== "legacy" && typeof zuSpeciesPropose === "function"; };
   function random() {
     try { var value = opts.rng(); return Number.isFinite(value) && value >= 0 && value < 1 ? value : null; }
     catch (e) { return null; }
@@ -3705,7 +3747,9 @@ function zuSnowCreateSimulation(opts) {
     var counts = emitCounts, total = 0;   /* 复用的分区计数（≤16 面），不再每次 map＋forEach 分配 */
     counts.fill(0);
     for (var ci = 0; ci < flakes.length; ci++) counts[flakes[ci].region]++;
-    var quotaScale = blizzardT > 0 ? 1.6 : 1;
+    /* W4：情景模式下分区配额按「目标／手动配额和」比例缩放（sceneQuotaScale 每步在 fixedStep 里更新，
+     * legacy 恒 1——乘积与旧值逐位相同）；blizzard 临时 ×1.6 的既有节拍保持在其后。 */
+    var quotaScale = (blizzardT > 0 ? 1.6 : 1) * sceneQuotaScale;
     var region = -1, fill = Infinity;
     for (var i = 0; i < quotas.length; i++) {
       var q = Math.min(regionLimit, Math.ceil(quotas[i] * quotaScale));
@@ -4202,12 +4246,13 @@ function zuSnowCreateSimulation(opts) {
     if (!counts) return false;
     var nextCounts = { puppy: 0, penguin: 0, reindeer: 0, gingerbread: 0, polarBear: 0, elf: 0, fox: 0, rabbit: 0 };   /* 访客不进 buddy* 计数（schema 33 键不含它们），恒 0 */
     var changed = false;
-    /* SnowTale adjustBuddyCount (Buddies.swift:74-107): each kind 0..3, total capped at 14. */
+    /* SnowTale adjustBuddyCount (Buddies.swift:74-107): each kind 0..3. RaxBox 2.1（04-WORLD）：并发压测
+     * 上限抬到 18（六种 ×3）；溢出裁剪顺序沿 KINDS（先到先得），访客上限随之 18＋2。 */
     var total = BUDDY_KINDS.reduce(function (sum, kind) {
       var n = counts["buddy" + kind[0].toUpperCase() + kind.slice(1)];
       return sum + (Number.isInteger(n) && n >= 0 && n <= 3 ? n : 0);
     }, 0);
-    var overflow = Math.max(0, total - 14);
+    var overflow = Math.max(0, total - 18);
     BUDDY_KINDS.forEach(function (kind) {
       var n = counts["buddy" + kind[0].toUpperCase() + kind.slice(1)];
       var accepted = Number.isInteger(n) && n >= 0 && n <= 3 ? n : 0;
@@ -4216,6 +4261,8 @@ function zuSnowCreateSimulation(opts) {
       if (nextCounts[kind] !== buddyCounts[kind]) changed = true;
     });
     buddyCounts = nextCounts;
+    /* 在途交接遇设置改数：先按源方中止恢复（企鹅归零＝no_buddy，其余＝scene_changed），再重建。 */
+    if (linkBus && zuTransfer) transferSourceAbort((nextCounts.penguin || 0) > 0 ? "scene_changed" : "no_buddy");
     if (buddiesEnabled && (changed || !buddies.length)) spawnBuddies();
     return true;
   }
@@ -4226,7 +4273,7 @@ function zuSnowCreateSimulation(opts) {
    * 90–150s——礼物意图的胶囊优先决定抽的是 visRand，访客时钟若提前抽签会移位既有固定种子回归。
    * 访客是地面客人：不搭梯子、不跳上檐口、不爬墙（tripTimer／ladderCooldown／wallCooldown 在出生后钉住），
    * 檐口容量与胶囊行的既有回归因此与访客互不干扰。 */
-  var VISITOR_KINDS = ["fox", "rabbit"], VISITOR_TOTAL_MAX = 14 + VISITOR_KINDS.length;
+  var VISITOR_KINDS = ["fox", "rabbit"], VISITOR_TOTAL_MAX = 18 + VISITOR_KINDS.length;   /* RaxBox 2.1：伙伴上限 18（见 setBuddyCounts）＋2 访客 */
   var visitorClocks = { fox: 0, rabbit: 0 }, visitorVisits = { fox: 0, rabbit: 0 };
   function visitorInterval(kind) {
     var h = Math.imul((kind === "fox" ? 0x1F123BB5 : 0x27D4EB2F) ^ Math.imul(visitorVisits[kind] + 1, 0x9E3779B1), 1664525) >>> 0;
@@ -4237,6 +4284,7 @@ function zuSnowCreateSimulation(opts) {
     var want = false, wi;
     for (wi = 0; wi < BUDDY_KINDS.length; wi++) if ((buddyCounts[BUDDY_KINDS[wi]] || 0) > 0) { want = true; break; }
     for (var r = buddies.length - 1; r >= 0; r--) { var rb = buddies[r]; if (rb.leaving && (rb.x < -48 || rb.x > width + 48)) buddies.splice(r, 1); }   /* 离场的走出视口即删 */
+    if (!policy.gates.autoVisitors) return;   /* 策略受限：离场清扫照常，新访客不再到访（环境装饰先减） */
     for (var vi = 0; vi < VISITOR_KINDS.length; vi++) {
       var kind = VISITOR_KINDS[vi];
       var here = false;
@@ -4290,8 +4338,9 @@ function zuSnowCreateSimulation(opts) {
     var wasQuiet = aiPhase === "idle" || aiPhase === "unknown" || aiPhase === "thinking";
     aiPhase = phases.indexOf(ai.phase) >= 0 ? ai.phase : "unknown";
     /* 开场爆发（1.3.2 后段）：从安静态踏入生成／工具的一刻来一阵暴雪（12s 冷却）——发送消息的瞬间
-     * 天气立刻迎头一变，是整条联动里最可感的一下；只点火 blizzardT，不动粒子预算。 */
-    if (wasQuiet && (aiPhase === "generating" || aiPhase === "tool") && activeClock - aiBurstAt >= AI_BURST_COOLDOWN) {
+     * 天气立刻迎头一变，是整条联动里最可感的一下；只点火 blizzardT，不动粒子预算。
+     * IF-v1.1 §C「不因天气强制开启动画」：策略受限（L≥1 或 static）时不再点火。 */
+    if (wasQuiet && (aiPhase === "generating" || aiPhase === "tool") && activeClock - aiBurstAt >= AI_BURST_COOLDOWN && policy.gates.aiBurst) {
       aiBurstAt = activeClock; blizzardT = Math.max(blizzardT, 2.2);
     }
     var tps = typeof ai.speedTps === "number" && isFinite(ai.speedTps) ? Math.max(0, Math.min(2000, ai.speedTps)) : null;
@@ -4323,9 +4372,11 @@ function zuSnowCreateSimulation(opts) {
   function aiTick(dt) {
     if (!aiOn) return;
     if (aiSpeedTps !== null && activeClock - aiSeenAt > AI_SPEED_TTL) { aiSpeedTps = null; aiTarget = aiPhase === "generating" || aiPhase === "tool" ? Math.max(aiTarget, AI_ACTIVE_BASE) : aiPhase === "thinking" ? Math.min(aiTarget, AI_THINK_CAP) : 0; }
-    var tau = aiTarget > aiLevel ? 1.2 : 2.0, k = 1 - Math.exp(-dt / tau);
-    aiLevel += (aiTarget - aiLevel) * k;
-    if (Math.abs(aiLevel) < 1e-4 && aiTarget === 0) aiLevel = 0;
+    /* IF-v1.1 §C：策略 L≥2（或 static）时 AI 不再额外加风——目标按 0 收敛，档位恢复后自然回升。 */
+    var target = policy.gates.aiWind ? aiTarget : 0;
+    var tau = target > aiLevel ? 1.2 : 2.0, k = 1 - Math.exp(-dt / tau);
+    aiLevel += (target - aiLevel) * k;
+    if (Math.abs(aiLevel) < 1e-4 && target === 0) aiLevel = 0;
   }
   function onSceneEvent(kind) {
     if (!aiOn || typeof kind !== "string") return false;
@@ -4941,9 +4992,14 @@ function zuSnowCreateSimulation(opts) {
     if (!buddiesEnabled) return null;
     for (var i = buddies.length - 1; i >= 0; i--) {
       var b = buddies[i];
+      if (b.transferHidden) continue;   /* 交接隐藏中：不参与物理与抓取 */
       var hx = b.wallSide !== 0 ? b.x - b.wallSide * 22 : b.x;
       var hy = b.wallSide !== 0 ? b.y : b.y - 24;
       if (Math.hypot(x - hx, y - hy) <= 34) {
+        /* 用户拖动已锁定的企鹅：源方主动中止本次交接（IF-v1.1 §B v1.1.1，reason "dragging"）后再正常抓起。
+         * W4：拖动立即取消 AI——意图与目标占用释放一次（04-WORLD：拖动立即取消 AI，占用释放一次）。 */
+        if (b.transferLock) transferSourceAbort("dragging");
+        if (b.intent || b.intentCarry) bdDrop(b);
         if (b.ladderProgress >= 0 || b.ladderId !== null) releaseLadder(b);
         b.ladderArriving = false;
         if (b.action === "toLadder") b.action = "stroll";
@@ -5080,27 +5136,295 @@ function zuSnowCreateSimulation(opts) {
     stampFoot(b.region, b.x, 6 + (b.idx % 4), 0.25,
       { dx: side * 2.0 * bs, dy: side * 1.3 * bs, rx: fw / 5.2, ry: fw / 5.2 * 0.45, maxDrop: 2.5 * bs });
   }
+  /* ── RaxBox 2.1 · W4（04-WORLD「自主伙伴」）：意图执行层（物理层独占坐标与接触） ──
+   * 引擎（35）与物种脚本（36）只提意图；移动／接触／脚印／特效全在这里按原物理步推进。
+   * 目标查找只读「每区域可达目标索引」（bdReach，至多每 30 物理步重建一次＝2Hz），决策拍由引擎按
+   * (step + id) % 15 分片——任何一步都不做逐帧全局搜索（18 只并发：每步期望 1.2 次决策）。
+   * 优先序（04-WORLD）由调用点顺序实现：销毁／安全暂停、拖动、掉落/降落伞、铲车避险、攀爬、冰场交接
+   * 停摆门全部在本块之前的 continue 分支里；意图只在漫步／发呆接单（zuBuddyIntentFree）；
+   * 铲车 0.6s 预测扫掠区里立即放弃意图优先让道；目标超时／消失／占用被夺 → 放弃回可达状态。 */
+  var bdReachCache = null, bdReachStamp = -1;
+  function bdReach(region) {
+    if (!bdReachCache || bdReachStamp !== physStep - (physStep % 30)) {
+      bdReachCache = new Array(piles.length);
+      bdReachStamp = physStep - (physStep % 30);
+    }
+    var idx = bdReachCache[region];
+    if (idx) return idx;
+    idx = { balls: [], trees: [], gifts: [], fire: null };
+    for (var i = 0; i < balls.length; i++) if (balls[i].region === region && !balls[i].held) idx.balls.push({ id: balls[i].id, key: "ball:" + balls[i].id, x: balls[i].x, radius: Math.sqrt(balls[i].mass / (Math.PI * 0.7)) });
+    for (var t = 0; t < trees.length; t++) if (trees[t].region === region && trees[t].removingT === undefined && !trees[t].falling) idx.trees.push({ id: trees[t].id, key: "tree:" + trees[t].id, x: trees[t].x });
+    for (var g = 0; g < gifts.length; g++) if (gifts[g].region === region && gifts[g].resting && !gifts[g].carried) idx.gifts.push({ id: gifts[g].id, key: "gift:" + gifts[g].id, x: gifts[g].x, style: gifts[g].style });
+    if (campfire && campfire.region === region) idx.fire = { key: "fire", x: campfire.x, lit: campfire.lit === true };
+    bdReachCache[region] = idx;
+    return idx;
+  }
+  function bdResolveTarget(key) {
+    if (typeof key !== "string") return null;
+    var sep = key.indexOf(":"), kind = sep < 0 ? key : key.slice(0, sep), id = sep < 0 ? "" : key.slice(sep + 1), i;
+    if (kind === "fire") return campfire && campfire.lit === true ? key : null;
+    if (kind === "ball") { for (i = 0; i < balls.length; i++) if (String(balls[i].id) === id) return key; return null; }
+    if (kind === "tree") { for (i = 0; i < trees.length; i++) if (String(trees[i].id) === id && trees[i].removingT === undefined) return key; return null; }
+    if (kind === "gift") { for (i = 0; i < gifts.length; i++) if (String(gifts[i].id) === id) return key; return null; }
+    return null;
+  }
+  /* 意图接单资格描述符（35 的 zuBuddyIntentFree 真值表输入）；plowRisk＝0.6s 预测扫掠区（04-WORLD）。 */
+  function bdDescriptor(b) {
+    return { leaving: b.leaving === true, dragging: !!(draggedBuddy && draggedBuddy.buddy === b),
+      falling: b.falling === true, parachute: b.hasParachute === true,
+      plowRisk: !!(plow && plow.region === b.region && Math.abs(plow.x + (plow.vx || 0) * 0.6 - b.x) < 62 * (plow.scale || 1) + 18),
+      climbing: b.ladderProgress >= 0, toLadder: b.action === "toLadder", wall: b.wallSide !== 0,
+      transferLock: b.transferLock === true, cannon: activeClock < b.cannonActiveUntil,
+      carrying: b.carriedGift !== null || b.intentCarry != null, cheering: b.cheerT > 0,
+      hidden: b.transferHidden === true, action: b.action };
+  }
+  /* 每区域可达目标索引喂给 36 的 want()；全部只读、区域范围（18 只并发也不做全局扫描）。 */
+  function bdSpeciesCtx(zn) {
+    var ledge = -1;
+    for (var li = 0; li < piles.length; li++) if (ledges[li]) { ledge = li; break; }
+    function hangableTreeOf(region, x) {
+      var list = bdReach(region).trees, best = null, bd = 420;
+      for (var i = 0; i < list.length; i++) { var d = Math.abs(list[i].x - x); if (d < bd) { bd = d; best = list[i]; } }
+      return best;
+    }
+    return {
+      t: activeClock, aiPhase: aiPhase, windNorm: windNow.x / 150,
+      stormy: blizzardT > 0 || (wxTargets.active && wxTargets.scene === "storm"),
+      rinkFrozen: rinkPhaseNow === "frozen",
+      snowmenEnabled: snowmenEnabled, giftsEnabled: treeConfig.gifts === true,
+      composerX: ledge >= 0 ? (ranges[ledge].x0 + ranges[ledge].x1) / 2 : width / 2,
+      cooldownMul: buddyAutonomy === "active" ? 0.6 : 1,
+      reach: bdReach,
+      nearestBall: function (region, x, maxDist, maxRadius) {
+        var list = bdReach(region).balls, best = null, bd = maxDist || 300;
+        for (var i = 0; i < list.length; i++) {
+          var d = Math.abs(list[i].x - x);
+          if (d < bd && (!maxRadius || list[i].radius <= maxRadius)) { bd = d; best = list[i]; }
+        }
+        return best;
+      },
+      nearestTree: function (region, x, maxDist) {
+        var list = bdReach(region).trees, best = null, bd = maxDist || 320;
+        for (var i = 0; i < list.length; i++) { var d = Math.abs(list[i].x - x); if (d < bd) { bd = d; best = list[i]; } }
+        return best;
+      },
+      nearestGift: function (region, x, maxDist) {
+        var list = bdReach(region).gifts, best = null, bd = maxDist || 360;
+        for (var i = 0; i < list.length; i++) { var d = Math.abs(list[i].x - x); if (d < bd) { bd = d; best = list[i]; } }
+        return best;
+      },
+      fireIn: function (region) { return bdReach(region).fire; },
+      snowmanCount: function (region) { var n = 0; for (var i = 0; i < snowmen.length; i++) if (snowmen[i].region === region) n++; return n; },
+      softSpot: function (region, x) {   /* 软雪＝本面雪量足以堆雪人的区域中心近似：取面内离伙伴 ≥60px 的宽开放带中点 */
+        if (region < 0 || region >= piles.length || !ranges[region] || ranges[region].x1 - ranges[region].x0 < 120) return null;
+        var r = ranges[region], mid = (r.x0 + r.x1) / 2;
+        return Math.abs(mid - x) > 40 ? mid : (x < mid ? Math.min(r.x1 - 40, mid + 60) : Math.max(r.x0 + 40, mid - 60));
+      },
+      shelterX: function (region, x, windNorm) {   /* 背风处：风往正方向吹就去左端，反之右端 */
+        var r = ranges[region];
+        if (!r || r.x1 - r.x0 < 80) return null;
+        return windNorm >= 0 ? r.x0 + 24 : r.x1 - 24;
+      },
+      anchorOf: function (region, x) {   /* 出发区近似：区域中心（小狗叼回方向） */
+        var r = ranges[region];
+        return r ? (r.x0 + r.x1) / 2 : x;
+      },
+      hangableTree: hangableTreeOf,
+      giftWithTree: function (region, x) {   /* 小精灵：挑「旁边有树可挂」的最近 resting 礼物（同一区域） */
+        var glist = bdReach(region).gifts, best = null, bd = 360;
+        for (var i = 0; i < glist.length; i++) {
+          var d = Math.abs(glist[i].x - x);
+          if (d < bd && hangableTreeOf(region, glist[i].x)) { bd = d; best = glist[i]; }
+        }
+        return best ? { gift: best, tree: hangableTreeOf(region, best.x) } : null;
+      }
+    };
+  }
+  function buddyIntentTick(zn) {
+    if (!bdActive() || !buddies.length) return;
+    bdEng.sync(buddies);
+    var ctx = bdSpeciesCtx(zn);
+    bdEng.tick({ t: activeClock, step: physStep, autonomy: buddyAutonomy, buddies: buddies,
+      describe: bdDescriptor,
+      propose: function (b, engCtx, m) { return zuSpeciesPropose(b, ctx, m, bdEng); },
+      resolve: bdResolveTarget });
+  }
+  /* 放弃意图（物理入口统一走这里）：被携带的礼物就地归还原平台（不再标记 carried， resting 保持 false
+   * ——失效目标不再被重复认领），占用由引擎释放一次。 */
+  function bdDrop(b) {
+    if (b.intentCarry) { b.intentCarry.carried = false; b.intentCarry = null; }
+    if (bdEng) bdEng.dropIntent(b);
+    else b.intent = null;
+  }
+  function bdBallById(id) { for (var i = 0; i < balls.length; i++) if (balls[i].id === id) return balls[i]; return null; }
+  function bdTreeById(id) { for (var i = 0; i < trees.length; i++) if (trees[i].id === id && trees[i].removingT === undefined && !trees[i].falling) return trees[i]; return null; }
+  function bdGiftById(id) { for (var i = 0; i < gifts.length; i++) if (gifts[i].id === id) return gifts[i]; return null; }
+  /* 特效分发：全部走既有物理入口（球物理／树抖落／雪人生成／礼物通道），不发明新坐标写入。 */
+  function bdApplyEffect(b, it) {
+    if (!it || !it.effect) return;
+    if (it.effect === "ball-push" && it.effectArg) {
+      var ball = bdBallById(it.effectArg.ballId);
+      if (ball && ball.grounded && ball.supportId === null) {
+        var dir = it.effectArg.deliver ? (it.effectArg.deliverX >= ball.x ? 1 : -1) : (ball.x >= b.x ? 1 : -1);
+        ball.rollVx = dir * 130; ball.stableSteps = Math.max(ball.stableSteps, 6);
+      }
+      return;
+    }
+    if (it.effect === "tree-shake" && it.effectArg) {
+      var tree = bdTreeById(it.effectArg.treeId);
+      if (tree) triggerTreeShake(tree, false);
+      return;
+    }
+    if (it.effect === "roll-build") {
+      var bid = createBall(b.region, Math.max(ranges[b.region].x0 + 6, Math.min(ranges[b.region].x1 - 6, b.x + b.dir * 20)));
+      if (bid !== null) { var nb = bdBallById(bid); if (nb) nb.rollVx = -b.dir * 80; }
+      if (snowmenEnabled && snowmen.length < 4) spawnBuddySnowman(b);
+      pushBurst(b.x, b.y - 30, true, 8);
+      return;
+    }
+    if (it.effect === "gift-take" && it.effectArg) {
+      var gift = bdGiftById(it.effectArg.giftId);
+      if (gift && !gift.carried) { gift.carried = true; b.intentCarry = gift; }
+      return;
+    }
+    if (it.effect === "gift-hang" && it.effectArg) {
+      var tr2 = bdTreeById(it.effectArg.treeId);
+      if (tr2 && b.intentCarry) {
+        hangGiftOnTree(tr2, b.intentCarry.style, b.intentCarry.waveId || 0);
+        for (var gi = gifts.length - 1; gi >= 0; gi--) if (gifts[gi] === b.intentCarry) gifts.splice(gi, 1);
+        pushGlint(tr2.x, tr2.baseY - 40 * (tr2.scale || 0.84));
+        b.intentCarry = null;
+      }
+      return;
+    }
+  }
+  /* 动作相姿态：只写既有 pose 通道（hopY/tilt/pawSwing/scaleX/scaleY）——A04 渲染层按 renderSnapshot 的
+   * intentPose 选帧做原创补帧，物理层不发明新骨骼。 */
+  function bdPose(b, it) {
+    var prog = it.actDur > 0 ? 1 - it.phaseT / it.actDur : 1, w = activeClock;
+    switch (it.pose) {
+      case "sleep": b.hopY = 0; b.tilt = 0; b.pawSwing = 0; b.scaleY = 0.9 + Math.sin(w * 1.8 + b.idx) * 0.03; b.scaleX = 1.06; return;
+      case "push": case "roll": b.hopY = Math.abs(Math.sin(w * 9 + b.idx)) * 2; b.tilt = b.dir * 0.12; b.pawSwing = Math.sin(w * 9) * 0.6; return;
+      case "sniff": b.hopY = Math.abs(Math.sin(w * 4 + b.idx)) * 1; b.tilt = 0.22; b.pawSwing = 0; return;
+      case "reach": b.hopY = 0; b.tilt = b.dir * 0.18; b.pawSwing = 0.85; return;
+      case "curl": b.hopY = 0; b.tilt = 0; b.pawSwing = 0; b.scaleX = 0.86; b.scaleY = 0.8; return;
+      case "paws": b.hopY = 0; b.tilt = 0; b.pawSwing = Math.sin(w * 12) * 0.5; b.scaleX = 1; b.scaleY = 1; return;
+      case "stretch": b.hopY = 0; b.tilt = 0; b.pawSwing = 0.4; b.scaleY = 1 + Math.sin(prog * Math.PI) * 0.12; b.scaleX = 0.94; return;
+      case "wave": b.hopY = 0; b.tilt = 0; b.pawSwing = Math.sin(w * 10) > 0 ? 0.95 : -0.25; b.scaleX = 1; b.scaleY = 1; return;
+      case "skate": b.hopY = Math.abs(Math.sin(w * 7 + b.idx)) * 1.5; b.tilt = Math.sin(w * 7) * 0.08; b.pawSwing = Math.sin(w * 7) * 0.3; b.scaleX = 1; b.scaleY = 1; return;
+      case "tidy": b.hopY = Math.abs(Math.sin(w * 6 + b.idx)) * 1.2; b.tilt = 0; b.pawSwing = Math.sin(w * 6) * 0.35; b.scaleX = 1; b.scaleY = 1; return;
+      case "glance": b.hopY = 0; b.tilt = 0; b.pawSwing = 0; b.scaleX = 1; b.scaleY = 1; return;
+      case "take": case "hang": b.hopY = Math.abs(Math.sin(w * 10 + b.idx)) * 2; b.tilt = 0; b.pawSwing = 0.7; b.scaleX = 1; b.scaleY = 1; return;
+      default: b.hopY = Math.abs(Math.sin(w * 13 + b.idx)) * 4; b.tilt = 0; b.pawSwing = Math.sin(w * 13) * 0.5; b.scaleX = 1; b.scaleY = 1;
+    }
+  }
+  /* 意图执行（每物理步、每个有意图的伙伴一次）：approach → act → [deliver → act2] → feedback → recover。
+   * 移动＝既有漫步机制（檐面硬区让位、脚印、bounds）；接触／特效在 act 中点一次；any abort → bdDrop。
+   * 返回 true＝本步已被意图消费（外层 continue，跳过既有玩法分支）。 */
+  function intentStep(b, zn) {
+    var it = b.intent;
+    if (!it) return false;
+    /* 铲车 0.6s 预测扫掠区里优先让道：立即放弃意图（安全 ＞ 一切目标动作）。 */
+    if (bdDescriptor(b).plowRisk) { bdDrop(b); return false; }
+    if (it.phase === "approach") {
+      var stop = it.stopAt || 10;
+      if (it.targetRegion !== b.region || it.targetKey === null) { it.phase = "act"; it.phaseT = it.actDur || 1; }
+      else if (Math.abs(b.x - it.targetX) <= stop) { it.phase = "act"; it.phaseT = it.actDur || 1; }
+      else {
+        var spd = b.speed * (it.approachSpeed || 1) * (b.scale || 1), fromX = b.x;
+        b.dir = it.targetX >= b.x ? 1 : -1;
+        b.x += b.dir * spd * stepSize;
+        if (b.dir > 0 ? b.x >= it.targetX - stop * 0.5 : b.x <= it.targetX + stop * 0.5) b.x = it.targetX - b.dir * stop * 0.5;
+        var shel = ledgeShelterX(b.region, b.x, fromX, buddyPad(b));
+        if (shel !== null) b.x = shel;
+        if (zn && (b.x < zn.zone.lo || b.x > zn.zone.hi)) { bdDrop(b); return false; }   /* 目标在侧区外：放弃不跨区 */
+        b.y = buddyFloorY(b.region, b.x);
+        buddyStepFoot(b, stepSize);
+        b.hopY = Math.abs(Math.sin(activeClock * 12 + b.idx * 1.4)) * 3.2;
+        b.tilt = Math.sin(activeClock * 12 + b.idx * 1.4) * 0.05;
+        b.pawSwing = Math.sin(activeClock * 12 + b.idx * 1.4) * 0.3;
+        return true;
+      }
+    }
+    if (it.phase === "act") {
+      var prevT = it.phaseT;
+      it.phaseT = Math.max(0, (it.phaseT || it.actDur || 1) - stepSize);
+      bdPose(b, it);
+      var mid = (it.actDur || 1) * 0.5;
+      if (prevT >= mid && it.phaseT < mid) bdApplyEffect(b, it);
+      if (b.intentCarry) { b.intentCarry.x = b.x; b.intentCarry.y = b.y - 30 * (b.scale || 1); }
+      if (it.phaseT <= 0) {
+        if (it.action === "nap") bdEng.napWake(b, activeClock);
+        if (it.effect === "gift-take" && !b.intentCarry) { bdDrop(b); return false; }   /* 礼物没了：放弃 */
+        if (it.deliver) {
+          /* 小精灵搬运：切换到树旁的子目标（同区域内）。树占用在这里补建（接单时只占礼物）；
+           * 树被别人占用＝放弃并归还礼物（占用不抢占）。 */
+          var epoch2 = bdEng ? bdEng.claims.claim(it.deliver.targetKey, b.id, activeClock, (it.ttl || 12) + 6) : 1;
+          if (!epoch2) { bdDrop(b); return false; }
+          b.intent = { action: it.action + "-deliver", species: it.species, priority: it.priority,
+            pose: "hang", feedbackPose: it.feedbackPose, feedbackDur: it.feedbackDur, actDur: 0.8,
+            phase: "approach", phaseT: 0, targetKey: it.deliver.targetKey, targetX: it.deliver.targetX,
+            targetRegion: it.targetRegion, effect: it.deliver.effect, effectArg: it.deliver.effectArg,
+            stopAt: it.deliver.stopAt || 12, approachSpeed: 1.2, ttl: it.ttl + 6, expiresAt: it.expiresAt + 6,
+            claimEpoch: epoch2, startT: it.startT };
+          return true;
+        }
+        it.phase = "feedback"; it.phaseT = it.feedbackDur || 0.6;
+        if (it.feedbackPose) it.pose = it.feedbackPose === "hopBack" ? "cheer" : it.feedbackPose;
+      }
+      return true;
+    }
+    if (it.phase === "feedback") {
+      it.phaseT -= stepSize;
+      if (it.pose) bdPose(b, it); else { b.hopY = 0; b.tilt = 0; b.pawSwing = 0; }
+      if (it.phaseT <= 0) { it.phase = "recover"; it.phaseT = 0.5; }
+      return true;
+    }
+    /* 恢复：小跳退开（反馈后有 recoverVx 方向就用它），落回可达状态；冰场冻结在檐面的恢复路径
+     * 与既有 frozen 让出门共用（下一拍的 frozen 分支接管）。 */
+    if (it.phase === "recover") {
+      it.phaseT -= stepSize;
+      b.hopY = Math.abs(Math.sin(activeClock * 8 + b.idx)) * 2;
+      b.tilt = 0; b.pawSwing = 0;
+      if (it.phaseT <= 0) {
+        var away = it.pose === "reach" ? -b.dir : b.dir;   /* 小跳退开（麋鹿触枝后离开树） */
+        b.intent = null;   /* 目标占用由引擎下拍 sweep／dropIntent 统一收（act 完成即视为履约） */
+        if (bdEng && it.targetKey && bdEng.claims.held(it.targetKey, b.id, activeClock)) bdEng.claims.releaseOwner(b.id);
+        b.vx = away * 90; b.vy = -150; b.falling = true; b.noParachute = true;
+        b.action = "stroll"; b.timer = rand(2.5, 4.5);
+        return true;
+      }
+      return true;
+    }
+    bdDrop(b);
+    return false;
+  }
   function stepVisualAndBuddies() {
-    for (var ci = clumps.length - 1; ci >= 0; ci--) {
-      var cl = clumps[ci]; cl.age += stepSize;
-      cl.vy += 900 * (cl.gravity === undefined ? 1 : cl.gravity) * stepSize; cl.vx *= Math.max(0, 1 - 1.2 * stepSize);
-      cl.x += cl.vx * stepSize; cl.y += cl.vy * stepSize;
-      if (cl.age >= cl.life || cl.y > height + 20) clumps.splice(ci, 1);
-    }
-    for (var gli = glints.length - 1; gli >= 0; gli--) { glints[gli].age += stepSize; if (glints[gli].age >= glints[gli].life) glints.splice(gli, 1); }
-    for (var spi = sparkles.length - 1; spi >= 0; spi--) {
-      var sp = sparkles[spi]; sp.age += stepSize; sp.x += sp.vx * stepSize; sp.y += sp.vy * stepSize;
-      if (sp.age >= sp.life) sparkles.splice(spi, 1);
-    }
-    for (var bui = bursts.length - 1; bui >= 0; bui--) {
-      var bu = bursts[bui]; bu.age += stepSize; bu.vy += 180 * stepSize; bu.x += bu.vx * stepSize; bu.y += bu.vy * stepSize;
-      if (bu.age >= bu.life) bursts.splice(bui, 1);
-    }
-    for (var pri = prizes.length - 1; pri >= 0; pri--) { prizes[pri].age += stepSize; if (prizes[pri].age >= prizes[pri].life) prizes.splice(pri, 1); }
-    for (var aui = auroras.length - 1; aui >= 0; aui--) { auroras[aui].age += stepSize; if (auroras[aui].age >= auroras[aui].life) auroras.splice(aui, 1); }
-    for (var pi = parachutes.length - 1; pi >= 0; pi--) {
-      var pa = parachutes[pi]; pa.age += stepSize; pa.x += pa.vx * stepSize; pa.y += pa.vy * stepSize;
-      if (pa.age >= pa.life) parachutes.splice(pi, 1);
+    /* A10 r2 N6：static＝只按失效重绘——环境视觉粒子（雪屑／晶闪／星火／奖品／极光／降落伞）整场冻结；
+     * 伙伴物理与几何安全照常（见 fixedStep 的 staticHold 注）。 */
+    var ambientHold = policy.static;
+    if (!ambientHold) {
+      for (var ci = clumps.length - 1; ci >= 0; ci--) {
+        var cl = clumps[ci]; cl.age += stepSize;
+        cl.vy += 900 * (cl.gravity === undefined ? 1 : cl.gravity) * stepSize; cl.vx *= Math.max(0, 1 - 1.2 * stepSize);
+        cl.x += cl.vx * stepSize; cl.y += cl.vy * stepSize;
+        if (cl.age >= cl.life || cl.y > height + 20) clumps.splice(ci, 1);
+      }
+      for (var gli = glints.length - 1; gli >= 0; gli--) { glints[gli].age += stepSize; if (glints[gli].age >= glints[gli].life) glints.splice(gli, 1); }
+      for (var spi = sparkles.length - 1; spi >= 0; spi--) {
+        var sp = sparkles[spi]; sp.age += stepSize; sp.x += sp.vx * stepSize; sp.y += sp.vy * stepSize;
+        if (sp.age >= sp.life) sparkles.splice(spi, 1);
+      }
+      for (var bui = bursts.length - 1; bui >= 0; bui--) {
+        var bu = bursts[bui]; bu.age += stepSize; bu.vy += 180 * stepSize; bu.x += bu.vx * stepSize; bu.y += bu.vy * stepSize;
+        if (bu.age >= bu.life) bursts.splice(bui, 1);
+      }
+      for (var pri = prizes.length - 1; pri >= 0; pri--) { prizes[pri].age += stepSize; if (prizes[pri].age >= prizes[pri].life) prizes.splice(pri, 1); }
+      for (var aui = auroras.length - 1; aui >= 0; aui--) { auroras[aui].age += stepSize; if (auroras[aui].age >= auroras[aui].life) auroras.splice(aui, 1); }
+      for (var pi = parachutes.length - 1; pi >= 0; pi--) {
+        var pa = parachutes[pi]; pa.age += stepSize; pa.x += pa.vx * stepSize; pa.y += pa.vy * stepSize;
+        if (pa.age >= pa.life) parachutes.splice(pi, 1);
+      }
     }
     for (var tri = 0; tri < trees.length; tri++) {
       var tr = trees[tri];
@@ -5174,11 +5498,11 @@ function zuSnowCreateSimulation(opts) {
       else { lse.raise -= stepSize / LADDER_FOLD_S; if (lse.raise <= 0) ladders.splice(lsi, 1); }
     }
     buddyWelcomeClock += stepSize;
-    if (!welcomeSnowmanDone && buddyWelcomeClock >= 3.2 && buddies.length && snowmenEnabled && !snowmen.length) {
+    if (!welcomeSnowmanDone && buddyWelcomeClock >= 3.2 && buddies.length && snowmenEnabled && !snowmen.length && policy.gates.buddyGames) {
       welcomeSnowmanDone = true;
       spawnBuddySnowman(buddies[0]);
     }
-    if (!welcomeSleighDone && buddyWelcomeClock >= 5.5 && sleighConfig.enabled && sleighConfig.autoRelease !== false && !(automatic && automatic.busy) && !sleigh && !plow) {
+    if (!welcomeSleighDone && buddyWelcomeClock >= 5.5 && sleighConfig.enabled && sleighConfig.autoRelease !== false && !(automatic && automatic.busy) && policy.gates.autoSleigh && !sleigh && !plow) {
       welcomeSleighDone = true;
       var lr = findLedgeRegion();
       if (lr >= 0) requestSleigh("auto", lr);
@@ -5186,6 +5510,9 @@ function zuSnowCreateSimulation(opts) {
     var ledgeIdx = findLedgeRegion(), floors = floorRegions();
     visitStep();   /* F15-a：fox／rabbit 访客的到访节拍（行为机同款，见 visitStep） */
     clusterMemo = null;
+    /* W4：意图层决策拍（引擎内部按 (step+id)%15 分片到 4Hz；legacy／分片未装载＝一行守卫跳过）。
+     * autonomy 缺省 legacy：既有固定种子回归（不装载 35／36 的夹具、legacy 设置）逐位不变。 */
+    if (bdActive()) buddyIntentTick(null);
     for (var bi = 0; bi < buddies.length; bi++) {
       var b = buddies[bi];
       b.stepFrame++;
@@ -5402,6 +5729,26 @@ function zuSnowCreateSimulation(opts) {
           b.vy = -280; b.vx = (b.x < plow.x ? -1 : 1) * 90; b.falling = true; continue;
         }
       }
+      /* IF-v1.1 §C／§B：铲车避险（上方，安全优先）之后才是 static 停摆与交接锁定——两者都不派新目标、
+       * 停自主位移；姿态数字归零，落地扫描与几何安全（胶囊投影让位）照常。 */
+      if ((!policy.gates.buddyMotion || b.transferLock) && !b.falling && b.ladderProgress < 0 && b.wallSide === 0) {
+        b.hopY = 0; b.tilt = 0; b.pawSwing = 0;
+        continue;
+      }
+      /* 冰场冻结（rinkPhase=frozen）：檐面＝输入框承载面，站上面的伙伴让出（主动跳到卡片旁侧区；
+       * 没有侧区就原地收脚下落）。每只限每 2 秒试一次，主随机流只在真正起跳时消耗。 */
+      if (rinkPhaseNow === "frozen" && !isCapsuleRegion(b.region) && ledges[b.region]) {
+        if (activeClock - (b.rinkLeaveAt || -1e9) > 2) {
+          b.rinkLeaveAt = activeClock;
+          var rinkAtLeft = b.x < (ranges[b.region].x0 + ranges[b.region].x1) / 2;
+          if (!leapBuddyToZone(b, b.region, rinkAtLeft)) { b.vy = -210; b.vx = (rinkAtLeft ? -1 : 1) * 130; b.falling = true; b.noParachute = true; }
+        }
+        continue;
+      }
+      /* W4：意图执行（approach→act→deliver→feedback→recover）。排在这个位置＝销毁／安全暂停、用户拖动、
+       * 掉落与降落伞、铲车避险（0.6s 预测让道）、攀爬落地、冰场交接（transferLock 停摆门）全部优先于
+       * 目标动作（04-WORLD 优先序）；legacy／无意图＝false，照旧走既有玩法分支。 */
+      if (intentStep(b, zn)) continue;
       if (b.treeCooldown <= 0) {
         for (var ti2 = 0; ti2 < trees.length; ti2++) {
           var tr2 = trees[ti2];
@@ -5432,6 +5779,9 @@ function zuSnowCreateSimulation(opts) {
         var nearestGift = null, nearestDist = 360;
         for (var gi2 = 0; gi2 < gifts.length; gi2++) {
           var gg = gifts[gi2];
+          /* W4（X06 同一礼物竞争）：意图层占用表已认领的礼物（owner≠自己）不抢——legacy／引擎不在场
+           * 时 bdEng 为空，这条检查整段不存在，行为与 2.0 逐位相同。 */
+          if (bdEng && bdEng.claims.ownerOf("gift:" + gg.id) !== 0 && bdEng.claims.ownerOf("gift:" + gg.id) !== b.id) continue;
           if (gg.resting && gg.region === b.region && Math.abs(gg.x - b.x) < nearestDist && !(zn && (gg.x < zn.zone.lo - 4 || gg.x > zn.zone.hi + 4))) { nearestDist = Math.abs(gg.x - b.x); nearestGift = gi2; }   /* 地面上的礼物只认同一侧区里的（§12） */
         }
         if (nearestGift !== null) {
@@ -5487,8 +5837,8 @@ function zuSnowCreateSimulation(opts) {
       }
       b.timer -= stepSize;
       if (b.action === "stroll") {
-        /* 散心时间到了：去梯脚搭梯子回檐口（§12）。 */
-        if (zn && zn.zone.edge !== null && b.tripTimer <= 0 && !b.rushingToGift) {
+        /* 散心时间到了：去梯脚搭梯子回檐口（§12）。冰场冻结时不再去檐面（输入框让空）。 */
+        if (zn && zn.zone.edge !== null && b.tripTimer <= 0 && !b.rushingToGift && rinkPhaseNow !== "frozen") {
           var heading = zoneLedge(b.region, zn.zone);
           if (heading < 0) b.tripTimer = Infinity;
           else { b.action = "toLadder"; b.ladderAim = ladderSpot(b.region, heading, zn.zone).x0; b.ladderWait = 0; continue; }
@@ -5513,8 +5863,9 @@ function zuSnowCreateSimulation(opts) {
           var atLeft = b.x <= minX;
           b.x = atLeft ? minX : maxX;
           if (isCapsuleRegion(b.region)) {
-            /* Composer <-> Capsule legal hop: only when the target span really can catch the feet. */
-            if (b.ladderCooldown <= 0 && ledgeIdx >= 0 && ledgeIdx !== b.region) {
+            /* Composer <-> Capsule legal hop: only when the target span really can catch the feet.
+             * 冰场冻结时不跳向输入框檐面。 */
+            if (b.ladderCooldown <= 0 && ledgeIdx >= 0 && ledgeIdx !== b.region && rinkPhaseNow !== "frozen") {
               var lr = ranges[ledgeIdx], lx = Math.max(lr.x0 + 22, Math.min(lr.x1 - 22, b.x));
               var ly = buddyFloorY(ledgeIdx, lx);
               if (ly >= b.y + 8 && ly - b.y < 160 && Math.abs(lx - b.x) < 120 && ledgeRoomLeft(ledgeIdx, lx) > 0) {
@@ -5532,7 +5883,8 @@ function zuSnowCreateSimulation(opts) {
               /* 檐口端部：往外侧跳到卡片旁的侧区去散心（§12）；这一侧没有能落脚的侧区就照旧回头。
                * 以前是朝地面的另一头跳：目标点算反了方向，伙伴跳完还落回檐面，从没真的下过地面。 */
               if (leapBuddyToZone(b, ledgeIdx, atLeft)) continue;
-            } else if (b.region !== ledgeIdx && ledgeIdx >= 0 && !(zn && zn.zone.edge !== null && zoneLedge(b.region, zn.zone) >= 0)) {
+            } else if (b.region !== ledgeIdx && ledgeIdx >= 0 && rinkPhaseNow !== "frozen" &&
+                !(zn && zn.zone.edge !== null && zoneLedge(b.region, zn.zone) >= 0)) {
               /* 没有卡片可搭梯子的地面（旧回退面）：照旧朝檐口跳；有卡片的地面上来走梯子（§12）。 */
               var lr2 = ranges[ledgeIdx], lex = b.x < lr2.x0 ? lr2.x0 + 22 : lr2.x1 - 22;
               if (ledgeRoomLeft(ledgeIdx, lex) <= 0) { b.dir = atLeft ? 1 : -1; continue; }   /* 落点那头没有空位（胶囊行占满）就不往上跳：跳上来也会被请下去 */
@@ -5570,7 +5922,8 @@ function zuSnowCreateSimulation(opts) {
         } else {
           var climbLedge = zn ? zoneLedge(b.region, zn.zone) : -1;
           b.dir = zn ? zn.zone.toward : b.dir;
-          if (climbLedge < 0) { b.action = "stroll"; b.timer = rand(2.5, 4.5); }
+          if (rinkPhaseNow === "frozen") { b.action = "stroll"; b.timer = 3; }   /* 冻结收边：走到一半的不再爬上檐面 */
+          else if (climbLedge < 0) { b.action = "stroll"; b.timer = rand(2.5, 4.5); }
           else if (!startClimb(b, b.region, climbLedge, zn.zone) && b.action === "toLadder") b.ladderWait = 0.35;
         }
       } else if (b.action === "idle") {
@@ -5603,18 +5956,252 @@ function zuSnowCreateSimulation(opts) {
       }
     }
   }
+  /* ── RaxBox 2.1 · W2（IF-v1.1 §B／§C）：冬日联动消费侧 ──
+   * rinkPhase：frozen 只收敛与输入框（composer 檐面）冲突的雪与角色，其它承载面照常；thawing/waiting
+   * 恢复自然雪况——不清雪堆、不重置实体（门控全部读当前相位，恢复即生效）。
+   * policy：包内实到档 = min(用户上限, 策略上限, 本地安全上限 3)，一次只改一级（每模拟秒至多一步），
+   * 先减环境装饰（门控表 L1）再减闲置负载（L2），static 只按失效重绘（自主动画全停）；天气／联动不
+   * 强制开启动画——所有「点火」入口都先看门控表。
+   * buddyTransfer（源方）：接单资格走 33-link-protocol 的纯资格表；同一 token 幂等、同一时刻只锁一只；
+   * 用户拖动／承载面全消／企鹅归零／包停用走源方主动中止（v1.1.1），dispose/fault/suspend 本地按 abort
+   * 处理（不发消息）。随机纪律：门控与交接路径不耗主随机流（恢复散步定时用常量），未启用联动时
+   * 每固定步只多一次布尔判断，既有固定种子回归逐位不变。 */
+  var POLICY_GATES_FULL = { autoBurst: true, autoMeteors: true, autoVisitors: true, autoSleigh: true, aiBurst: true,
+    autoPlow: true, aiWind: true, buddyGames: true, buddyMotion: true, emissionScale: 1 };
+  var linkBus = typeof zuSnowLinkBus === "function" ? zuSnowLinkBus() : null;
+  var rinkPhaseNow = "waiting";
+  var policy = { mode: "auto", reason: null, level: 0, target: 0, static: false, settleAt: 0,
+    gates: typeof zuLinkPolicyGates === "function" ? zuLinkPolicyGates(0, false) : POLICY_GATES_FULL };
+  var zuTransfer = null;   /* 在途交接：{ token, buddyId, state: "locked"|"hidden"|"done" } */
+  /* W5-A04 真机回修：static 的 wants-frames 门回调表（11-render／13-engine-bridge 渲染层注册）。
+   * 翻转经 linkTick（固定步）与 policyChanged 指令（fixedStep 停摆时的唯一活信号）两个路径通知；
+   * 回调异常互不拖累，注销函数交渲染层在 dispose 时调用。 */
+  var staticGates = [];
+  function notifyStaticGates() {
+    for (var gi = 0; gi < staticGates.length; gi++) { try { staticGates[gi](policy.static); } catch (e) { } }
+  }
+  function refreshPolicyGates() {
+    if (typeof zuLinkPolicyGates === "function") policy.gates = zuLinkPolicyGates(policy.level, policy.static);
+    if (linkBus) linkBus.setSimInfo({ policyLevel: policy.level, transfer: zuTransfer ? zuTransfer.state : "idle" });
+  }
+  function linkTick(now) {
+    rinkPhaseNow = now.phase;
+    /* W4（IF-v2 §G）：天气三键随同一拍到达（20-scene-host 在 mount/settings 写入总线）。 */
+    if (now.wx) applyWeatherKeys(now.wx);
+    var target = Math.min(3, Math.max(now.policy ? now.policy.level : 0, now.userLevel || 0));
+    var still = !!(now.policy && now.policy.mode === "static");
+    policy.mode = now.policy ? now.policy.mode : "auto";
+    policy.reason = now.policy ? now.policy.reason : null;
+    policy.target = target;
+    if (still !== policy.static) { policy.static = still; refreshPolicyGates(); notifyStaticGates(); }
+    if (policy.level !== policy.target && activeClock >= policy.settleAt) {
+      policy.level += policy.level < policy.target ? 1 : -1;   /* 一次只改一级 */
+      policy.settleAt = activeClock + 1;
+      refreshPolicyGates();
+    }
+  }
+  function buddyById(id) {
+    for (var i = 0; i < buddies.length; i++) if (buddies[i].id === id) return buddies[i];
+    return null;
+  }
+  function transferDescriptor(b) {
+    return { species: b.kind, leaving: b.leaving === true, falling: b.falling === true, parachute: b.hasParachute === true,
+      climbing: b.ladderProgress >= 0, toLadder: b.action === "toLadder", wall: b.wallSide !== 0,
+      dragging: !!(draggedBuddy && draggedBuddy.buddy === b), cannon: activeClock < b.cannonActiveUntil,
+      carrying: b.carriedGift !== null, cheering: b.cheerT > 0, hidden: b.transferHidden === true, action: b.action };
+  }
+  function syncTransferInfo() {
+    if (linkBus) linkBus.setSimInfo({ policyLevel: policy.level, transfer: zuTransfer ? zuTransfer.state : "idle" });
+  }
+  /* 接单（IF §B.2 步骤 2–3）：没有合适伙伴／正在拖候选 → 拒绝；自主扩展关闭 → disabled；同一 token 幂等。 */
+  function transferOffer(token, scene) {
+    if (!linkBus || typeof token !== "string" || !token.length) return false;
+    if (zuTransfer && zuTransfer.token === token) { linkBus.report("transferAccepted", { token: token, species: "penguin" }); return true; }
+    if (!buddiesEnabled) { linkBus.report("transferRejected", { token: token, reason: "disabled" }); return false; }
+    if (zuTransfer || scene !== "penguins") { linkBus.report("transferRejected", { token: token, reason: "no_idle" }); return false; }
+    if (draggedBuddy && draggedBuddy.buddy.kind === "penguin") { linkBus.report("transferRejected", { token: token, reason: "dragging" }); return false; }
+    var pick = null;
+    for (var i = 0; i < buddies.length; i++) {
+      var b = buddies[i];
+      if (b.kind === "penguin" && !b.transferHidden && zuLinkBuddyTransferable(transferDescriptor(b))) { pick = b; break; }
+    }
+    if (!pick) { linkBus.report("transferRejected", { token: token, reason: "no_idle" }); return false; }
+    pick.transferLock = true;
+    zuTransfer = { token: token, buddyId: pick.id, state: "locked" };
+    syncTransferInfo();
+    linkBus.report("transferAccepted", { token: token, species: "penguin" });
+    return true;
+  }
+  /* 隐藏（步骤 5）：不参与物理、不进渲染快照；重复 hide 幂等回执。 */
+  function transferHide(token) {
+    if (!linkBus || !zuTransfer || zuTransfer.token !== token) return false;
+    var b = buddyById(zuTransfer.buddyId);
+    if (b && zuTransfer.state === "locked") { b.transferHidden = true; zuTransfer.state = "hidden"; syncTransferInfo(); }
+    linkBus.report("transferHidden", { token: token });
+    return true;
+  }
+  /* 完成（步骤 6）：保持隐藏（替身在场），不回消息；重复 done 幂等忽略。 */
+  function transferDone(token) {
+    if (!zuTransfer || zuTransfer.token !== token) return false;
+    if (zuTransfer.state === "hidden") { zuTransfer.state = "done"; syncTransferInfo(); }
+    return true;
+  }
+  /* 回到当前有效平台：原位置仍有承载面就落回；承载面消失则落到正下方最近可达面（落地扫描接管，
+   * 不跨空隙瞬移）；隐藏中先恢复可见再落回。定时用常量，不耗主随机流。 */
+  function restoreTransfer() {
+    var b = buddyById(zuTransfer.buddyId);
+    zuTransfer = null;
+    syncTransferInfo();
+    if (!b) return;
+    b.transferLock = false;
+    b.transferHidden = false;
+    var region = -1;
+    if (b.region >= 0 && b.region < ranges.length && ranges[b.region].x1 > ranges[b.region].x0 &&
+        b.x >= ranges[b.region].x0 - 10 && b.x <= ranges[b.region].x1 + 10 && piles[b.region].topAt(b.x) !== null) region = b.region;
+    var i;
+    if (region < 0) {
+      for (i = 0; i < ranges.length; i++) {
+        if (ranges[i].x1 <= ranges[i].x0 || piles[i].topAt(b.x) === null) continue;
+        if (b.x >= ranges[i].x0 - 10 && b.x <= ranges[i].x1 + 10) { region = i; break; }
+      }
+    }
+    if (region < 0) {
+      /* 正下方没有任何面（安全兜底）：夹到中心最近的面边上起落，绝不让伙伴凭空消失。 */
+      var bestD = Infinity;
+      for (i = 0; i < ranges.length; i++) {
+        if (ranges[i].x1 <= ranges[i].x0) continue;
+        var d = Math.abs((ranges[i].x0 + ranges[i].x1) / 2 - b.x);
+        if (d < bestD) { bestD = d; region = i; }
+      }
+    }
+    if (region < 0) {
+      /* 一个承载面都没有（unsafe 的现场）：让伙伴走出视口（访客同款离场），不在空场景里悬空。 */
+      b.leaving = true; b.falling = true; b.noParachute = true;
+      b.vy = -140; b.vx = (b.x < width / 2 ? -1 : 1) * 320; b.dir = b.vx > 0 ? 1 : -1;
+      return;
+    }
+    b.region = region;
+    b.x = Math.max(ranges[region].x0 + 14, Math.min(ranges[region].x1 - 14, b.x));
+    var top = piles[region].topAt(b.x);
+    if (top !== null && b.y > top - 8) b.y = top - 8;   /* hidden 期间 y 可能已过期：从雪面上方起落 */
+    b.scale = buddyScaleFor(region);
+    b.surfaceRole = surfaceRoles[region] || "ground";
+    b.vx = 0; b.vy = 40; b.falling = true; b.hasParachute = false; b.ladderArriving = false;
+    b.wallSide = 0; b.action = "stroll"; b.timer = 3; b.fallTargetRegion = -1;
+  }
+  /* 源方主动中止（v1.1.1）：恢复现场后回报；本地中止（dispose/fault/suspend）不发消息。 */
+  function transferSourceAbort(reason) {
+    if (!zuTransfer || !linkBus) return;
+    var token = zuTransfer.token;
+    restoreTransfer();
+    linkBus.report("transferAbort", { token: token, reason: reason });
+  }
+  function linkCommand(frame) {
+    if (!frame || typeof frame.kind !== "string") return;
+    if (frame.kind === "transferOffer") transferOffer(frame.token, frame.scene);
+    else if (frame.kind === "transferHide") transferHide(frame.token);
+    else if (frame.kind === "transferDone") transferDone(frame.token);
+    else if (frame.kind === "transferAbort") transferAbort(frame.token);
+    else if (frame.kind === "transferAbortLocal" && zuTransfer) restoreTransfer();
+    /* W5-A04 真机回修：20-scene-host 的 policy 接线在 setPolicy 后同步发本指令——static 门一旦停了
+     * 渲染循环，fixedStep 不再跑、linkTick 没人调，档位回升（static→auto/eco）就永远无人读总线。
+     * 这里立即 flush 一次：翻转照常走上面的 notifyStaticGates 唤醒渲染层（恢复循环或停帧）。 */
+    else if (frame.kind === "policyChanged" && linkBus) linkTick(linkBus.simState());
+  }
+  function transferAbort(token) {
+    if (!zuTransfer || zuTransfer.token !== token) return false;   /* 未知 token：幂等忽略 */
+    restoreTransfer();
+    return true;
+  }
+  /* IF §7 渲染快照最小出口（A03 发布）：物理层独占坐标——这里只投影只读值；渲染层与测试只消费本快照，
+   * 不读内部对象。隐藏（交接在途）的伙伴不进快照；hidden 键按规范保留、恒 false。weather 是现有运行时
+   * 目标值（automatic／风／暴雪／AI 档／冰场相位），不含坐标与对象引用。 */
+  function renderSnapshot() {
+    return {
+      entities: buddies.filter(function (b) { return !b.transferHidden; }).map(function (b) {
+        var state = draggedBuddy && draggedBuddy.buddy === b ? "dragged" :
+          b.falling && b.hasParachute ? "parachute" : b.falling ? "falling" :
+          b.ladderProgress >= 0 || b.wallSide !== 0 ? "climbing" :
+          activeClock < b.cannonActiveUntil ? "cannon" : b.carriedGift !== null || b.intentCarry ? "carry" :
+          b.cheerT > 0 ? "cheer" : b.transferLock ? "transfer" :
+          b.intent ? "intent" :
+          b.action === "stroll" || b.action === "toLadder" ? "walking" :
+          b.action === "buildSnowman" ? "building" : b.action === "throwBall" ? "throwing" : "idle";
+        return { id: b.id, species: b.kind, x: b.x, y: b.y, vx: b.vx, vy: b.vy, facing: b.dir,
+          pose: { hopY: b.hopY, tilt: b.tilt, pawSwing: b.pawSwing, scaleX: b.scaleX, scaleY: b.scaleY },
+          state: state, hidden: false,
+          /* W4（A04 渲染接线点）：intent.action／intentPose／intentPhase 供物种动作选帧与相位过渡
+           * （缺额外骨骼由渲染原创补帧）；intentCarry 布尔供小精灵搬礼的挂件画法。无意图时全 null，键恒在。 */
+          intent: b.intent ? b.intent.action : null, intentPose: b.intent ? b.intent.pose || null : null,
+          intentPhase: b.intent ? b.intent.phase : null,
+          intentCarry: b.intentCarry ? true : false };
+      }),
+      weather: { density: automatic ? automatic.density : null, flakeSize: automatic ? automatic.flakeSize : null,
+        wind: windNow.x, fallSpeed: automatic ? automatic.fallSpeed : null, blizzard: blizzardT > 0,
+        aiLevel: aiLevel, rinkPhase: rinkPhaseNow, flakeCount: flakes.length,
+        /* W4（A04 渲染接线点）：scene＝当前情景（含 natural 的段内情景）；sceneFx＝过渡进度 0..1（极光／
+         * 圣诞灯串按它淡入，白天浅色可读性由渲染层保证）；aurora／holiday＝本地视觉意图（只读标记，
+         * 不得反向开启声音／宿主深浅色／已关动画）；melt＝雪后初晴融雪窗；sceneWind＝归一风向 −1..1；
+         * snowDetail 透传设置键（rich/simple 材质分级由 A04 的 45–47 消费）。 */
+        scene: wxTargets.active ? wxTargets.scene : "legacy", sceneFx: wxTargets.active ? wxTargets.fx : 0,
+        aurora: wxTargets.active && wxTargets.aurora, holiday: wxTargets.active && wxTargets.holiday,
+        melt: wxTargets.active && wxTargets.melt, sceneWind: wxTargets.active ? Math.max(-1, Math.min(1, wxTargets.wind)) : null,
+        snowDetail: snowDetail,
+        /* A10 r2 N6（A04 渲染接线点）：static＝零自主动画帧——11-render／13-engine-bridge 的 wants-frames
+         * 门按它（与 linkPolicy().static 同源）停排 rAF；环境内容已由 staticHold 冻结，无需出帧。 */
+        static: policy.static }
+    };
+  }
+  var linkHandlers = linkBus ? { command: linkCommand } : null;
+  if (linkBus && linkHandlers) linkBus.bindSim(linkHandlers);
   function fixedStep() {
     if (traceOn) traceStep++;   /* SnowFX 5.2 R2：质量追踪行的物理步号 */
     physStep++;                 /* SnowFX（主线程每帧预算）：最高雪沿缓存按物理步换代 */
     activeClock += stepSize;
+    /* IF-v1.1：每固定步轮询一次包内总线的冰场相位与策略目标（未启用联动＝一次布尔判断，零开销）；
+     * 在途交接遇「承载面全部消失」按 unsafe 主动中止。 */
+    if (linkBus) {
+      linkTick(linkBus.simState());
+      if (zuTransfer && !ranges.length) transferSourceAbort("unsafe");
+    }
+    /* ── RaxBox 2.1 · W4（04-WORLD「天气控制」）：情景时钟只随固定步推进——隐藏／暂停＝fixedStep 不跑＝
+     * 冻结（「隐藏、试用取消、暂停不推进时钟」由结构保证）。每次 tick 重算运行时目标：
+     * 补发配额按目标缩放（sceneQuotaScale）；雪后初晴过渡结束才缓慢融雪（不被暴风雪爆发重新播种——
+     * 情景模式下补发由目标闸门管着，burst 只改风不改量）。weatherSummary（IF-v2 §I）只在变化时发
+     * （迟滞 0.08）、≤2Hz；legacy／未挂发送器（trial/ui/未 mount）不发。 */
+    if (wxCtl) {
+      wxCtl.tick(stepSize);
+      wxTargets = wxCtl.targets();
+      var wxQuotaSum = 0;
+      for (var wq = 0; wq < quotas.length; wq++) wxQuotaSum += quotas[wq];
+      /* 配额比例不设上限：storm 950 也要够得着（手动密度只决定分区形状，不裁情景目标）；单区上限
+       * 与全局预算仍由 emit() 的 regionLimit／windowLimit 与发射 deficit 裁剪（W07 预算裁剪）。 */
+      sceneQuotaScale = wxTargets.active && wxQuotaSum > 0 ? Math.max(0, wxTargets.flakes / wxQuotaSum) : 1;
+      if (wxGate && linkBus) {
+        var wxSample = wxCtl.summarySample();
+        var wxOut = null;
+        if (wxSample) wxOut = wxGate.feed(wxSample, activeClock);
+        else wxGate.reset();
+        if (wxOut) linkBus.report("weatherSummary", wxOut);
+      }
+    }
+    var meltNow = meltOn || (wxTargets.active && wxTargets.melt);
+    /* A10 r2 N6：static＝「只按失效重绘」——环境慢动画整场冻结：雪花停在空中（不积分、不落地、账本零
+     * 进出）、微融／脚印老化／雾衰减／指针尾流老化全部暂停；恢复即自然续播。几何安全与在途交互
+     * （落地扫描、铲车在途一趟、爬梯/掉落的物理收尾）照常——W2 契约「不可中断段允许安全落地」不变。
+     * 渲染层的零 rAF（wants-frames 门）由 A04 的 11-render／13-engine-bridge 消费 linkPolicy().static
+     * 与 renderSnapshot().weather.static 实现——画面内容冻结后，渲染层没有需要出帧的任何变化。
+     * W5-A04 真机回修：门经 addStaticGate 注册、linkTick 翻转时通知；fixedStep 停摆后（循环已停）
+     * 的档位回升由 20-scene-host 的 policy 接线发 policyChanged 指令唤醒（见 linkCommand）。 */
+    var staticHold = policy.static;
     /* F11／F13 子步：雪体压实（含可选微融）与雾通量衰减都每 3 个物理步一次（≈20Hz，建议区间 15–30Hz）
      * ——不逐物理步扫列、不消耗随机数。 */
     bodyTick++;
     if (bodyTick >= 3) {
       bodyTick = 0;
-      if (bodyOn) {
+      if (bodyOn && !staticHold) {
         for (var sb = 0; sb < piles.length; sb++) {
-          var meltedMass = piles[sb].bodyStep(3 * stepSize, meltOn);
+          var meltedMass = piles[sb].bodyStep(3 * stepSize, meltNow);
           if (meltedMass > 0) { retire(meltedMass, "melt"); occupancyDirty = true; }   /* 微融质量进 retireLoss：融化水离开场景，单独记账 */
         }
         if (footprints.length) {
@@ -5623,19 +6210,23 @@ function zuSnowCreateSimulation(opts) {
           footprints = keepFp;
         }
       }
-      var fogDecay = Math.exp(-3 * stepSize / ZU_SNOW_FOG_TAU);
-      for (var fb = 0; fb < fogFlux.length; fb++) fogFlux[fb] *= fogDecay;
+      if (!staticHold) {
+        var fogDecay = Math.exp(-3 * stepSize / ZU_SNOW_FOG_TAU);
+        for (var fb = 0; fb < fogFlux.length; fb++) fogFlux[fb] *= fogDecay;
+      }
     }
     if (cannonClock > 0) cannonClock = Math.max(0, cannonClock - stepSize);
-    if (pulses.length) {
+    if (pulses.length && !staticHold) {
       for (var pa = pulses.length - 1; pa >= 0; pa--) {
         pulses[pa].age += stepSize;
         if (pulses[pa].age >= pulses[pa].life) pulses.splice(pa, 1);
       }
     }
-    /* 暴雪爆发：4 秒内阵风与 emission 翻倍，结束后自然回落。 */
+    /* 暴雪爆发：4 秒内阵风与 emission 翻倍，结束后自然回落。static 只按失效重绘：把在途爆发直接归零。 */
+    if (policy.static && blizzardT > 0) blizzardT = 0;
     if (blizzardT > 0) blizzardT = Math.max(0, blizzardT - stepSize);
-    else if (blizzardEnabled && !(automatic && automatic.busy)) {
+    /* 情景模式下的自动爆发只属于暴风雪段（wx.bursts）：雪后初晴绝不自动重新播种，其余段不受 45s 节拍打扰。 */
+    else if (blizzardEnabled && !(automatic && automatic.busy) && policy.gates.autoBurst && !(wxTargets.active && !wxTargets.bursts)) {
       blizzardClock += stepSize;
       if (blizzardClock >= 45) { blizzardT = 4.0; blizzardClock = 0; }
     }
@@ -5646,9 +6237,13 @@ function zuSnowCreateSimulation(opts) {
      * 混乱，0.4 基线＋±70 摆动淹没在噪声里——把可感通道换成「平均风＋落速＋开场爆发」，幅度全面加大。）
      * 不改粒子预算、不进账本；关闭或 level=0 时乘数恰为 1、推风恰为 0、落速恰为原值。 */
     aiTick(stepSize);
-    var blizzardBoost = (blizzardT > 0 ? 2.2 : 1) * (1 + 2.4 * aiLevel);
-    var aiDrift = aiLevel * 150 * Math.sin(activeClock * 0.5);
-    if (meteorsEnabled && !(automatic && automatic.busy) && !meteors.length) {
+    /* W4 控制顺序（04-WORLD）：基础目标 → 用户偏移 → 限幅 AI 阵风 → 局部鼠标／铲车尾流（windAt 快场，
+     * 不变）→ 预算裁剪（发射端 deficit ＋ ±300px/s 限幅）。
+     * 情景模式 AI 只调制一次：aiLevel 只以限幅 aiGust（±160px/s）进 windBase 一次；legacy 的四个消费点
+     * （aiDrift／+130／boost 系数／逐片落速）完全保留——固定种子回归逐位不变。TTL 维持 2.0 回落（aiTick）。 */
+    var blizzardBoost = (blizzardT > 0 ? 2.2 : 1) * (1 + (wxTargets.active ? 0 : 2.4 * aiLevel));
+    var aiDrift = wxTargets.active ? 0 : aiLevel * 150 * Math.sin(activeClock * 0.5);
+    if (meteorsEnabled && !(automatic && automatic.busy) && !meteors.length && policy.gates.autoMeteors) {
       meteorClock += stepSize;
       if (meteorClock >= 20 + (random() || 0) * 16) {
         for (var mi = 0; mi < ranges.length; mi++) if (requestMeteor(mi, true)) break;
@@ -5677,18 +6272,29 @@ function zuSnowCreateSimulation(opts) {
      * per frame. The old 0.1s-per-flake emitter took 34s to refill 340 and could never keep up
      * once fallSpeed made flakes land faster. */
     if (automatic) {
-      var deficit = windowLimit - flakes.length - meteors.length;
+      /* W4：情景模式下补发目标＝情景混合 flakes（只停发／补发，存量自然落地——「粒子自然出场不清屏」）；
+       * legacy 目标＝windowLimit（原行为，逐位不变）。雪后初晴目标 0＝生成率为零。 */
+      var wxEmitTarget = wxTargets.active ? Math.round(wxTargets.flakes) : windowLimit;
+      var deficit = wxEmitTarget - flakes.length - meteors.length;
       /* Top up at the reference rate (<=14 flakes per 60Hz frame) without spinning 14 emit()
-       * calls every step once the scene is full: scale the burst by the actual deficit ratio. */
-      var burst = Math.min(14, Math.max(0, deficit));
+       * calls every step once the scene is full: scale the burst by the actual deficit ratio.
+       * 策略档裁发射配额（1 → 0.5 → 0）：scale 为 1 时 burst 是同一整数，随机流调用数不变。 */
+      var burst = Math.floor(Math.min(14, Math.max(0, deficit)) * policy.gates.emissionScale);
       for (var ei = 0; ei < burst; ei++) { if (!emit()) break; }
     }
     /* Shared coherent wind field + gentle spatial eddy + per-flake lag tau.
      * SnowTale SnowScene.swift:1768-1769: gust = (14 sin(0.11t) + 9 sin(0.37t+1.3) + 6 sin(0.9t+0.4)) * gustScale,
      * wind = windBias*150 + gust, gustScale = 0.75 + intensityFraction*1.10. */
-    var intensity = automatic ? Math.max(0, Math.min(1, (automatic.density - 40) / 910)) : 0;
+    var intensity = automatic ? Math.max(0, Math.min(1, ((wxTargets.active ? wxTargets.flakes : automatic.density) - 40) / 910)) : 0;
     var gust = (14 * Math.sin(activeClock * 0.11) + 9 * Math.sin(activeClock * 0.37 + 1.3) + 6 * Math.sin(activeClock * 0.9 + 0.4)) * (0.75 + intensity * 1.10) * blizzardBoost;
-    var windBase = automatic ? automatic.wind * 150 + gust + aiDrift + aiLevel * 130 : 0;
+    var windBase;
+    if (wxTargets.active) {
+      /* 基础目标（catalog wind ×150）＋ 用户偏移（手动风相对缺省 0.7 的偏移，半幅 ±75）→ 限幅 AI 阵风；
+       * 手动值本身不动（legacy 恢复即原样）。 */
+      var wxWindPx = wxTargets.wind * 150 + (manualSettings.wind - 0.7) * 75;
+      var aiGust = Math.max(-160, Math.min(160, aiLevel * 130));
+      windBase = Math.max(-300, Math.min(300, wxWindPx)) + gust + aiGust;
+    } else windBase = automatic ? automatic.wind * 150 + gust + aiDrift + aiLevel * 130 : 0;
     /* SnowFX 4.1 · F5：风场是物理层的单一来源，两个绘制后端经 wind() 读同一组数（围巾摆动相位、
      * 雪尘、鼠标局部风都在它上面合成）；不进 snapshot——快照形状与既有固定种子回归逐位不变。 */
     windNow.x = windBase; windNow.t = activeClock;
@@ -5696,15 +6302,18 @@ function zuSnowCreateSimulation(opts) {
      * 背景＋阵风＋湍流＋尾流＋AI 一次写满；两次重建之间脉冲按自身 fade 老化，采样侧不重复积分。 */
     windTick++;
     if (windTick % ZU_WIND_REBUILD_STEPS === 0) {
-      /* SnowFX 5.0（goal 7.1 vehicleWake）：铲车行进的持续尾流写入网格（复用对象零分配）。 */
+      /* SnowFX 5.0（goal 7.1 vehicleWake）：铲车行进的持续尾流写入网格（复用对象零分配）。
+       * W4：情景模式给网格传 aiLevel=0——AI 已在 windBase 单点限幅调制，网格里不再二次相乘。 */
+      var wxGridAi = wxTargets.active ? 0 : aiLevel;
       if (plow && piles[plow.region] && Math.abs(plow.vx || 0) > 5) {
         plowWake.x = plow.x; plowWake.y = piles[plow.region].floorAt(plow.x) - 10 * plow.scale;
         plowWake.vx = plow.vx; plowWake.vy = 0; plowWake.radius = 30 * plow.scale;
-        windField.rebuild(activeClock, windBase, aiLevel, blizzardT, pulses, true, plowWake);
-      } else windField.rebuild(activeClock, windBase, aiLevel, blizzardT, pulses, true);
+        windField.rebuild(activeClock, windBase, wxGridAi, blizzardT, pulses, true, plowWake);
+      } else windField.rebuild(activeClock, windBase, wxGridAi, blizzardT, pulses, true);
     }
     var kYStep = 1 - Math.exp(-stepSize / 0.65);   /* SnowFX（主线程每帧预算）：落速阻力系数只看步长、与片无关——提出逐片循环（值逐位不变） */
     for (var i = flakes.length - 1; i >= 0; i--) {
+      if (staticHold) break;   /* A10 r2 N6：static 冻结慢动画——雪花停在空中（不积分、不落地、账本零进出），恢复即续播 */
       var flake = flakes[i];
       if (flake.automatic) {
         var wf = flake.windFactor || 1;
@@ -5722,8 +6331,8 @@ function zuSnowCreateSimulation(opts) {
         var lift = Math.sin(activeClock * 0.85 + (flake.phase || 0) + flake.x * 0.005) * (flake.layer === 0 ? 1.8 : 3.6)
           + windTmp.y * 0.22 * wf;   /* 垂直气流吃网格 y 分量（升降气流的空间变化） */
         flake.vx += (targetVx - flake.vx) * kX;
-        /* F7 落速增益：AI 活跃时雪整体加速下落（×(1+0.45·level)），屏上最直观的运动学变化；level=0 恰为原值。 */
-        flake.vy += (Math.max(10, (flake.targetVy || flake.vy) * (1 + 0.45 * aiLevel) + lift) - flake.vy) * kY;
+        /* F7 落速增益：AI 活跃时雪整体加速下落（×(1+0.45·level)）；W4 情景模式不再逐片乘 AI（已单点调制）。 */
+        flake.vy += (Math.max(10, (flake.targetVy || flake.vy) * (1 + (wxTargets.active ? 0 : 0.45 * aiLevel)) + lift) - flake.vy) * kY;
         if (flake.rotSpeed) flake.rotation = ((flake.rotation || 0) + stepSize * flake.rotSpeed) % 6.283185;
         if (flake.tumbleSpeed) flake.tumblePhase = ((flake.tumblePhase || 0) + stepSize * flake.tumbleSpeed) % 6.283185;
       }
@@ -5741,16 +6350,17 @@ function zuSnowCreateSimulation(opts) {
         /* ADAPTED: the reference discards every landing flake while cleanupActive; ZCode keeps
          * the user-requested "fresh snow behind the blade survives" behaviour, so only columns
          * the blade has not passed yet are suppressed. The 1.2s post-cleanup grace stays global. */
-        var clearingHere = plow && plow.region === piles.indexOf(hit.pile) &&
+        var hitRegion = piles.indexOf(hit.pile);
+        var clearingHere = plow && plow.region === hitRegion &&
           (plow.dir > 0 ? hit.x >= plow.front : hit.x <= plow.front);
         if (!accumulationEnabled || clearingHere || activeClock < cleanupGraceUntil) retire(flake.mass, "flake-cleared");
+        else if (rinkPhaseNow === "frozen" && ledges[hitRegion]) retire(flake.mass, "flake-rink-frozen");   /* 冰场冻结：输入框承载面上的雪停止落入（其它承载面照常） */
         else {
           /* SnowTale: a Dock/Composer landing splits the flake's mass — 85% stays on the ledge,
            * 15% feeds the ground gap column below (SnowScene.swift:1804-1808 f.size*0.15). The
            * ground share is deposited first and only deducted from the ledge if it was accepted. */
           var gapShare = 0;
-          var gapProbe = piles.indexOf(hit.pile);
-          if (gapProbe >= 0 && ledges[gapProbe]) gapShare = depositGapShare(gapProbe, hit.x, flake.mass);
+          if (hitRegion >= 0 && ledges[hitRegion]) gapShare = depositGapShare(hitRegion, hit.x, flake.mass);
           var deposited = hit.pile.deposit(hit.x, flake.mass - gapShare, true);
           if (deposited === false) escape(flake.mass - gapShare, "flake-deposit-rejected");
           else if (deposited) {
@@ -6006,7 +6616,7 @@ function zuSnowCreateSimulation(opts) {
         if (fullestRegion < 0) { for (var q2 = 0; q2 < ranges.length; q2++) if (ranges[q2].x1 > ranges[q2].x0) { fullestRegion = q2; break; } }
         occupancyDirty = false;
       }
-      if (fullestRegion >= 0 && (fullestRatio >= 0.8 || plowClock >= plowConfig.intervalMin * 60 / stepSize)) requestPlow("auto", fullestRegion);
+      if (fullestRegion >= 0 && policy.gates.autoPlow && (fullestRatio >= 0.8 || plowClock >= plowConfig.intervalMin * 60 / stepSize)) requestPlow("auto", fullestRegion);
       lastPlowWasCapsule = plow && isCapsuleRegion(plow.region);
       lastPlowWasGround = plow && surfaceRoles[plow.region] === "ground";
     }
@@ -6286,7 +6896,7 @@ function zuSnowCreateSimulation(opts) {
       plowExit.age += stepSize;
       if (plowExit.age >= plowExit.life) plowExit = null;
     }
-    if (sleighConfig.enabled && sleighConfig.autoRelease !== false && !sleigh) {
+    if (sleighConfig.enabled && sleighConfig.autoRelease !== false && !sleigh && policy.gates.autoSleigh) {
       if (automatic && automatic.busy) sleighClock = 0;
       else {
         sleighClock++;
@@ -6846,7 +7456,7 @@ function zuSnowCreateSimulation(opts) {
      * 顶层键集只增不改（footprints 排在 ladders 之后），snowBody=false 时不被任何既有路径写入、恒为空数组。 */
     footprints: footprints.map(function (fp) { return { region: fp.region, x: fp.x, t0: fp.t0, life: fp.life,
       dx: fp.dx || 0, dy: fp.dy || 0, rx: fp.rx || 0, ry: fp.ry || 0 }; }),
-    buddies: buddies.filter(function (b) { return b.falling || !coveredAt(b.region, b.x, b.y); }).map(function (b) { return { id: b.id, kind: b.kind, idx: b.idx, region: b.region, x: b.x, y: b.y, dir: b.dir,
+    buddies: buddies.filter(function (b) { return !b.transferHidden && (b.falling || !coveredAt(b.region, b.x, b.y)); }).map(function (b) { return { id: b.id, kind: b.kind, idx: b.idx, region: b.region, x: b.x, y: b.y, dir: b.dir,
       scale: b.scale || 1, surfaceRole: b.surfaceRole || "ground",
       hopY: b.hopY, tilt: b.tilt, pawSwing: b.pawSwing, scaleX: b.scaleX, scaleY: b.scaleY, wallSide: b.wallSide,
       hasParachute: b.hasParachute, parachuteSway: b.parachuteSway, spinT: b.spinT, spinDur: b.spinDur,
@@ -6962,6 +7572,43 @@ function zuSnowCreateSimulation(opts) {
       var top = piles[region].topAt(x);
       return top === null ? null : { top: top, floor: piles[region].floorAt(x), cap: piles[region].capAt(x) };
     },
+    /* RaxBox 2.1 W2（IF-v1.1 §B／§C／§7）：联动消费侧的只读观测面——冰场相位、策略实到档与门控表、
+     * 交接状态机、渲染快照最小出口（规范见 renderSnapshot 头注释）。测试与渲染层只读，不持内部引用。 */
+    rinkPhase: function () { return rinkPhaseNow; },
+    linkPolicy: function () { return { mode: policy.mode, reason: policy.reason, level: policy.level, target: policy.target,
+      static: policy.static, gates: Object.assign({}, policy.gates) }; },
+    /* W5-A04 真机回修：渲染层（13-engine-bridge／11-render）的 wants-frames 门注册口与挂载期惰性同步。
+     * policy 状态原本只在 fixedStep 的 linkTick 刷新——门停了循环就再也读不到新档位（死锁）；挂载期
+     * （GPU 接管完成的时刻）fixedStep 也未必跑过一拍。flushLinkPolicy 立即轮询一次总线（幂等：静态量
+     * 直接赋值，level 阶梯仍受 activeClock≥settleAt 门限，getter 期最多推一级）再返回同 linkPolicy 形状。 */
+    addStaticGate: function (fn) {
+      if (typeof fn !== "function") return function () { };
+      staticGates.push(fn);
+      return function () { var gi = staticGates.indexOf(fn); if (gi >= 0) staticGates.splice(gi, 1); };
+    },
+    flushLinkPolicy: function () {
+      if (linkBus) linkTick(linkBus.simState());
+      return { mode: policy.mode, reason: policy.reason, level: policy.level, target: policy.target,
+        static: policy.static, gates: Object.assign({}, policy.gates) };
+    },
+    linkTransfer: function () { return zuTransfer ? { token: zuTransfer.token, buddyId: zuTransfer.buddyId, state: zuTransfer.state } : { idle: true }; },
+    renderSnapshot: function () { return renderSnapshot(); },
+    /* W4：天气三键的直设入口（20-scene-host 走总线转发；这里供直载夹具与诊断）；weatherState／
+     * buddyIntentStats 是只读观测面（测试与诊断用，不持内部引用）。 */
+    setWeatherScene: function (scene) {
+      if (!wxCtl) return false;
+      var ok = wxCtl.setScene(scene);
+      if (ok) wxSceneKey = scene;
+      return ok;
+    },
+    setBuddyAutonomy: function (mode) { if (["legacy", "quiet", "natural", "active"].indexOf(mode) < 0) return false; buddyAutonomy = mode; return true; },
+    setSnowDetail: function (level) { if (["legacy", "rich", "simple"].indexOf(level) < 0) return false; snowDetail = level; return true; },
+    weatherState: function () {
+      return { targets: Object.assign({}, wxTargets), controller: wxCtl ? wxCtl.state() : null,
+        autonomy: buddyAutonomy, detail: snowDetail, sceneKey: wxSceneKey, summary: wxGate ? wxGate.peek() : null };
+    },
+    buddyIntentStats: function () { return bdEng ? bdEng.stats() : null; },
+    createBall: createBall,   /* W4 测试／诊断入口：固定种子的物种动作链需要确定性的球（20 球池与账本同既有路径） */
     digSnow: digSnow, erodeSnow: erodeSnow, windScour: windScour, pokeSnow: pokeSnow,
     activeTime: function () { return activeClock; },
     /* F5／F12：wind() 返回全局基风 {x,t}；wind(x, y) 返回该点的合成风（基风＋指针脉冲高斯核），形状不变。 */

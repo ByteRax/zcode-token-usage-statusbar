@@ -397,7 +397,11 @@ var zuFrVoxel = (function () {
     var c = mkCanvas(w, h);
     if (!c) return null;
     var ctx = c.getContext && c.getContext("2d");
-    if (!ctx || typeof ctx.drawImage !== "function") return null;
+    if (!ctx || typeof ctx.drawImage !== "function") {
+      /* 上下文不可用（无 2d／缺 drawImage 的假 DOM）：画布已领走，先 remove 再放弃，不留台账残活 */
+      try { if (typeof c.remove === "function") c.remove(); } catch (e) { }
+      return null;
+    }
     return { canvas: c, Ea: ctx };
   }
   function fHe(buf, w, h) {
@@ -429,9 +433,24 @@ var zuFrVoxel = (function () {
     }
     return pool[idx];
   }
+  /* 缓存画布释放（08 硬门「销毁后残留活动资源为零」）：remove 幂等（离屏画布本就不在文档里，
+   * remove 只记账＋置空引用）；并发复用安全——持有方自持引用，画布脱离文档后仍可绘制，只是
+   * 缓存条目失效、下次按需重建。 */
+  function releaseBuf(buf) {
+    if (!buf || !buf.canvas) return;
+    try { if (typeof buf.canvas.remove === "function") buf.canvas.remove(); } catch (e) { }
+    buf.canvas = null; buf.Ea = null;
+  }
   function clearScratch() {
+    if (scratchPools) {
+      releaseBuf(scratchPools.ea); releaseBuf(scratchPools.na);
+      if (scratchPools.la) for (var i = 0; i < scratchPools.la.length; i++) releaseBuf(scratchPools.la[i]);
+    }
     scratchPools = null;
+    spriteCache.forEach(releaseBuf);
     spriteCache.clear();
+    atlasMap.forEach(function (entry) { releaseBuf(entry.fOd); releaseBuf(entry.S0b); releaseBuf(entry.P0b); });
+    atlasMap.clear();
   }
 
   /* Exact aJe integer pixel-grid rasterizer (lines, quadratics, ellipses, pixels) */

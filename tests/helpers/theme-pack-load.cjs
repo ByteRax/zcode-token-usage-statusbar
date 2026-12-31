@@ -300,7 +300,9 @@ function packDefaults() {
     trees: true, treePlacement: 'both', sleigh: true, santa: true, sleighIntervalMin: 5, sleighRelease: true, bell: false,
     gifts: true, meteors: true,
     aiWeatherEnabled: true, pointerWindEnabled: true,
-    buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 1, buddyGingerbread: 1, buddyPolarBear: 1, buddyElf: 1 };
+    buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 1, buddyGingerbread: 1, buddyPolarBear: 1, buddyElf: 1,
+    /* Theme Engine 2.1（IF-v2 §G）新键：legacy 哨兵＝旧行为，既有用例语义不变 */
+    weatherScene: 'legacy', buddyAutonomy: 'legacy', snowDetail: 'legacy' };
 }
 
 /* 激活一个实例并返回句柄；boot/post 形态与主进程引导头一致。 */
@@ -317,4 +319,91 @@ function packMount(instance, n, extra = {}) {
     env: { busy: false, mobile: false, panelOpen: false } }, extra));
 }
 
-module.exports = { ROOT, PACK_DIR, GATE_PATH, EXTERNAL_PATH, HOOK_SITES, gateSource, packFileNames, fragmentSource, entryVersion, packVersions, buildPackFactorySource, makeRequireMap, loadPack, loadFragments, makeThemeDom, makeCtxStub, PACK_TOKENS, packDefaults, activatePack, packMount };
+/* ---- RaxBox 2.1（W1-A09）加法扩展：参数化的三包装载面。只加不改——既有导出与行为不变；
+ * frostrink／obsidian 与 snowtale 同一拼法（external 前缀＋包目录名序＋单文件工厂外包，与
+ * assemble_package_bytes 同序，frostrink/obsidian 套件的 assemblePackage 已验证该形态）；
+ * 版本与 schema require 键从各包 90-entry 单点解析，与 packVersions 同源。 */
+
+const PACK_SPEC_FNS = { snowtale: 'zuSnowSettingsSpec', frostrink: 'zuFrostRinkSettingsSpec', obsidian: 'zuObsidianSettingsSpec' };
+
+function packDirOf(packId) {
+  return path.join(ROOT, 'src', 'theme-pack', packId);
+}
+
+/* 目录化变体：OBS_PACK_DIR 类基线快照装载（先红后绿取证）用——版本与 schema 键从「被装载目录自己」的
+ * 90-entry 解析，基线快照的入口声明它自己的依赖，包版本对账也随目录走。标准变体即 packDirOf 本尊。 */
+function packEntryVersionOfDir(packId, dir) {
+  const src = fs.readFileSync(path.join(dir, '90-entry.js'), 'utf8');
+  const m = /var PKG_VERSION = "([^"]+)";/.exec(src);
+  if (!m) throw new Error(packId + ' entry (dir=' + dir + ') lost its PKG_VERSION declaration');
+  return m[1];
+}
+
+function packSchemaKeyOfDir(packId, dir) {
+  const src = fs.readFileSync(path.join(dir, '90-entry.js'), 'utf8');
+  const m = new RegExp('__raxRequire\\("' + packId + '\\.schema@([^"]+)"\\)').exec(src);
+  if (!m) throw new Error(packId + ' entry (dir=' + dir + ') lost its schema require');
+  return packId + '.schema@' + m[1];
+}
+
+function packEntryVersionOf(packId) {
+  return packEntryVersionOfDir(packId, packDirOf(packId));
+}
+
+function packSchemaKeyOf(packId) {
+  return packSchemaKeyOfDir(packId, packDirOf(packId));
+}
+
+function packFileNamesOf(packId) {
+  if (packId === 'snowtale') return packFileNames();
+  return fs.readdirSync(packDirOf(packId)).filter((name) => name.endsWith('.js')).sort();
+}
+
+function packFragmentSourceOf(packId, name) {
+  if (packId === 'snowtale') return fragmentSource(name);
+  if (name === 'external') return fs.readFileSync(EXTERNAL_PATH, 'utf8');
+  return fs.readFileSync(path.join(packDirOf(packId), name.endsWith('.js') ? name : name + '.js'), 'utf8');
+}
+
+/* 单文件工厂原文（依赖桩由调用方的 require 面供给；hooks 探针仅在 snowtale 有登记点，其余包忽略）。 */
+function buildPackFactorySourceFor(packId, hooks) {
+  if (packId === 'snowtale') return buildPackFactorySource(hooks);
+  const body = ['external', ...packFileNamesOf(packId)].map((name) => packFragmentSourceOf(packId, name)).join('');
+  return '/* raxbox-theme-pkg ' + packId + '@' + packEntryVersionOf(packId) + ' */\n(function (__raxRequire, __raxExports) {\n"use strict";\n' + body + '\n})\n';
+}
+
+/* 各包 01-config.js 的设置规格（bare vm 求值，零 DOM 依赖），桥测试用它充当 schema 包内容。 */
+function packSettingsSpecOf(packId) {
+  const fn = PACK_SPEC_FNS[packId];
+  if (!fn) throw new Error('unknown pack: ' + packId);
+  const sb = {};
+  vm.createContext(sb);
+  vm.runInContext(packFragmentSourceOf(packId, '01-config.js'), sb, { filename: packId + '/01-config.js' });
+  const spec = vm.runInContext('typeof ' + fn + '==="function" ? ' + fn + '() : null', sb);
+  if (!spec) throw new Error(packId + ' config lost its settings spec');
+  return JSON.parse(JSON.stringify(spec));
+}
+
+/* FrostRink 50 键全量设置（W4-A05-r2：IF-v2 §G 严格键集）。从 zuFrostRinkSettingsSpec 的
+ * defaults（真 01-config，bare vm）派生，overrides 浅覆盖——用例「故意改某键」在 overrides
+ * 里写，原意保留。特殊键 __legacySlots:true＝旧用户形态（playlistMode:legacy ＋ 14 槽清成
+ * -1/3/"1" 哨兵），适合钉旧行为的用例；不传则保持新用户默认全选。packDefaults 行为不动。 */
+function frostRinkDefaults(overrides) {
+  const base = JSON.parse(JSON.stringify(packSettingsSpecOf('frostrink').defaults));
+  const o = Object.assign({}, overrides || {});
+  const legacySlots = o.__legacySlots === true;
+  delete o.__legacySlots;
+  if (legacySlots) {
+    o.playlistMode = o.playlistMode || 'legacy';
+    for (let i = 0; i < 14; i++) {
+      const nn = (i < 10 ? '0' : '') + i;
+      base['pl' + nn + 'Scene'] = -1;
+      base['pl' + nn + 'W'] = 3;
+      base['pl' + nn + 'D'] = '1';
+    }
+  }
+  return Object.assign(base, o);
+}
+
+module.exports = { ROOT, PACK_DIR, GATE_PATH, EXTERNAL_PATH, HOOK_SITES, gateSource, packFileNames, fragmentSource, entryVersion, packVersions, buildPackFactorySource, makeRequireMap, loadPack, loadFragments, makeThemeDom, makeCtxStub, PACK_TOKENS, packDefaults, activatePack, packMount, frostRinkDefaults,
+  packDirOf, packEntryVersionOf, packSchemaKeyOf, packEntryVersionOfDir, packSchemaKeyOfDir, packFileNamesOf, packFragmentSourceOf, buildPackFactorySourceFor, packSettingsSpecOf };

@@ -1342,3 +1342,234 @@ var RAX_SNOW_BUDDY_SHAPES_EXTRA = {
       ["p", "C", ["m", -6.5, 6.5], ["q", -4, 9.5, -2.5, 6.8]], ["p", "C", ["m", 8.5, 6.5], ["q", 6.5, 9.5, 5, 6.8]]] }
   }
 };
+
+/* W2·A04（02-S2「削减不可见飞屑」）：承载面完全遮挡判定。返回与 surfaces 对齐的布尔数组——该面的矩形被
+ * 它自带的 occluders 完全盖住（区域削减后无剩余）→ true：落在这种面上的飞屑不可见，不进绘制批次
+ * （物理计数保留，遮挡撤掉即自动回来）。削减遍历与 05-host 的 subtract 同型；片数超 128 视为无法判定，
+ * 一律 false（宁可多画，不用遮挡猜错去减可见性）。纯函数：只读输入，每帧每后端各算一次。 */
+function raxSnowSurfaceOcclusion(surfaces) {
+  var flags = [], list = surfaces || [];
+  for (var i = 0; i < list.length; i++) {
+    var s = list[i], r = s && s.rect, occ = s && s.occluders;
+    if (!r || !occ || !occ.length) { flags.push(false); continue; }
+    var pieces = [{ x: r.x, y: r.y, right: r.x + r.width, bottom: r.y + r.height }], bail = false;
+    for (var k = 0; k < occ.length && pieces.length && !bail; k++) {
+      var o = occ[k], next = [];
+      for (var n = 0; n < pieces.length; n++) {
+        var box = pieces[n];
+        var left = Math.max(box.x, o.x), top = Math.max(box.y, o.y);
+        var right = Math.min(box.right, o.x + o.width), bottom = Math.min(box.bottom, o.y + o.height);
+        if (!(right > left && bottom > top)) { next.push(box); continue; }
+        if (top > box.y) next.push({ x: box.x, y: box.y, right: box.right, bottom: top });
+        if (bottom < box.bottom) next.push({ x: box.x, y: bottom, right: box.right, bottom: box.bottom });
+        if (left > box.x) next.push({ x: box.x, y: top, right: left, bottom: bottom });
+        if (right < box.right) next.push({ x: right, y: top, right: box.right, bottom: bottom });
+        if (next.length > 128) { bail = true; break; }
+      }
+      pieces = next;
+    }
+    flags.push(!bail && pieces.length === 0);
+  }
+  return flags;
+}
+
+/* W2·A04（IF §7 渲染快照；A03 发布、本侧消费）：实体意图快照 → 绘制清单。entities 缺席＝返回 null
+ * （两个后端都走既有路径，行为一个字节不变）。在场时：hidden 的实体不进清单（渲染层只消费快照）；
+ * 其余实体的 species／x／y／facing 覆盖物理快照同 id 项，其余姿态字段沿物理值；A03 未列出的物理伙伴
+ * 照旧画（快照允许不完整，不丢实体）；物理缺席的实体按缺省姿态入列（交接替身也能画）。纯函数、每帧一次。
+ * W4·A04：pose（{hopY,tilt,pawSwing,scaleX,scaleY}，A03 快照规范）有限值时逐字段覆盖物理姿态；
+ * state（意图态枚举）原样带出——两个后端用它做「接近→动作→反馈→恢复」的可见姿态（原创补帧在渲染层）。 */
+function raxSnowEntityDrawList(snapshot) {
+  var entities = snapshot && Array.isArray(snapshot.entities) ? snapshot.entities : null;
+  if (!entities || !entities.length) return null;
+  var phys = snapshot.buddies || [], overlay = Object.create(null), hidden = Object.create(null), i;
+  for (i = 0; i < entities.length; i++) {
+    var en = entities[i];
+    if (!en || (typeof en.id !== "string" && typeof en.id !== "number")) continue;
+    if (en.hidden === true) hidden[en.id] = true; else overlay[en.id] = en;
+  }
+  var list = [], claimed = Object.create(null);
+  for (i = 0; i < phys.length; i++) {
+    var b = phys[i], en2 = overlay[b.id];
+    claimed[b.id] = true;
+    if (hidden[b.id] === true) continue;   /* hidden 优先：物理还在也不画 */
+    if (en2) {
+      var pose = en2.pose && typeof en2.pose === "object" ? en2.pose : null;
+      list.push({
+        id: b.id, kind: typeof en2.species === "string" ? en2.species : b.kind,
+        x: Number.isFinite(en2.x) ? en2.x : b.x, y: Number.isFinite(en2.y) ? en2.y : b.y,
+        dir: Number.isFinite(en2.facing) ? (en2.facing < 0 ? -1 : 1) : b.dir,
+        idx: b.idx, region: b.region, scale: b.scale,
+        hopY: pose && Number.isFinite(pose.hopY) ? pose.hopY : b.hopY,
+        tilt: pose && Number.isFinite(pose.tilt) ? pose.tilt : b.tilt,
+        pawSwing: pose && Number.isFinite(pose.pawSwing) ? pose.pawSwing : b.pawSwing,
+        scaleX: pose && Number.isFinite(pose.scaleX) ? pose.scaleX : b.scaleX,
+        scaleY: pose && Number.isFinite(pose.scaleY) ? pose.scaleY : b.scaleY,
+        wallSide: b.wallSide, hasParachute: b.hasParachute,
+        spinT: b.spinT, spinDur: b.spinDur, falling: b.falling, climbing: b.climbing, walking: b.walking, carriedGift: b.carriedGift,
+        state: typeof en2.state === "string" ? en2.state : null
+      });
+    } else list.push(b);
+  }
+  for (i = 0; i < entities.length; i++) {
+    var en3 = entities[i];
+    if (!en3 || en3.hidden === true || claimed[en3.id] === true) continue;
+    if (typeof en3.id !== "string" && typeof en3.id !== "number") continue;
+    var pose3 = en3.pose && typeof en3.pose === "object" ? en3.pose : null;
+    list.push({ id: en3.id, kind: typeof en3.species === "string" ? en3.species : null,
+      x: Number.isFinite(en3.x) ? en3.x : 0, y: Number.isFinite(en3.y) ? en3.y : 0,
+      dir: Number.isFinite(en3.facing) ? (en3.facing < 0 ? -1 : 1) : 1,
+      idx: 0, region: -1, scale: 1,
+      hopY: pose3 && Number.isFinite(pose3.hopY) ? pose3.hopY : 0,
+      tilt: pose3 && Number.isFinite(pose3.tilt) ? pose3.tilt : 0,
+      pawSwing: pose3 && Number.isFinite(pose3.pawSwing) ? pose3.pawSwing : 0,
+      scaleX: pose3 && Number.isFinite(pose3.scaleX) ? pose3.scaleX : 1,
+      scaleY: pose3 && Number.isFinite(pose3.scaleY) ? pose3.scaleY : 1,
+      wallSide: 0, hasParachute: false, spinT: 0, spinDur: 0, falling: false, climbing: false, walking: false, carriedGift: null,
+      state: typeof en3.state === "string" ? en3.state : null });
+  }
+  return { list: list, hidden: hidden };
+}
+
+/* ── 2.1 W4·A04「雪景细节与交互」表现层共享件（IF-v2 §G 的 snowDetail；A03 加键、本侧消费） ──
+ * 全部是加法件：legacy（缺键／未知值）一个字节都不改变既有表现；rich 叠加本波细节；
+ * simple 只保留远／中两层与基础材质。纯函数＋调用方持有状态，无模块态、无副作用。 */
+
+/* snowDetail 设置键的渲染侧解析：只有 "rich"／"simple" 识别为自身，其余（缺键、legacy、旧包未迁移）
+ * 一律回 legacy＝现行材质与表现。两条后端与 15 的接线同一份判定。 */
+function raxSnowDetailLevel(value) {
+  return value === "rich" || value === "simple" ? value : "legacy";
+}
+
+/* ── 前景层（第四层）：偶发大虚焦雪片，限制在视口边缘、同时最多 2 片 ──
+ * 纯表现层：不进物理、不进质量账本、不写快照；风取模拟 wind()，落地只出几粒碎雪点。
+ * 状态机确定性（LCG 种子固定），两条后端同一份推进，测试可用假时钟逐步喂。 */
+var RAX_SNOW_FG_MAX = 2;
+var RAX_SNOW_FG_MARGIN = 0.15;        /* 只在左右 15% 边缘带出片 */
+var RAX_SNOW_FG_DIAM = [24, 34];      /* 完全虚焦带（≥22px），再大超出 RAX_FLAKE_Z 归一范围 */
+var RAX_SNOW_FG_ALPHA = 0.30;         /* 大虚焦的能量上限（bokeh 压制后仍要淡） */
+var RAX_SNOW_FG_CRUMBS = 3;
+/* 前景层状态：调用方每后端持有一份（42 的场景闭包／11 的渲染器闭包）。 */
+function raxSnowForegroundCreate() {
+  return { flakes: [], crumbs: [], seed: 0x51ed270b, nextAt: 2.2, clock: 0 };
+}
+function raxSnowFgRand(st) {
+  st.seed = (Math.imul(st.seed, 1664525) + 1013904223) >>> 0;
+  return st.seed / 4294967296;
+}
+/* 区域淡出权重：与既有飞屑的 hardZones 剔除／readingZones 羽化同一套几何口径——
+ * 只消费矩形数组（host.hardZones／host.readingZones），绝不读文本内容。 */
+function raxSnowFgZoneFade(zones, x, y, feather) {
+  if (!zones || !zones.length) return 1;
+  var minD = Infinity;
+  for (var i = 0; i < zones.length; i++) {
+    var q = zones[i];
+    if (!q || !Number.isFinite(q.x)) continue;
+    var dx = Math.max(q.x - x, x - (q.x + (q.width || 0)));
+    var dy = Math.max(q.y - y, y - (q.y + (q.height || 0)));
+    minD = Math.min(minD, dx > 0 && dy > 0 ? Math.hypot(dx, dy) : Math.max(dx, dy));
+  }
+  var t = Math.max(0, Math.min(1, minD / feather));
+  return t * t * (3 - 2 * t);
+}
+/* 推进一步（dt 秒）。env：{ width, height, wind, tops: [{x0, x1, topAt(x)}], hard, reading, lights: [{x, y, r}] }。
+ * 返回复用数组 st.flakes（每片 {x, y, diam, alpha, warm}）；落地写出 st.crumbs（寿命内点列），调用方画完即弃。 */
+function raxSnowForegroundStep(st, dt, env) {
+  st.clock += dt;
+  var w = env && Number.isFinite(env.width) ? env.width : 1280, h = env && Number.isFinite(env.height) ? env.height : 745;
+  var wind = env && Number.isFinite(env.wind) ? env.wind : 0;
+  var i, f;
+  /* 生成：最多 2 片；冷却 5.5–9.5s；只在左右边缘带顶部入画，直径、横速、相位各自独立。 */
+  if (st.flakes.length < RAX_SNOW_FG_MAX && st.clock >= st.nextAt) {
+    var side = raxSnowFgRand(st) < 0.5 ? 0 : 1;
+    st.flakes.push({
+      x: side === 0 ? w * RAX_SNOW_FG_MARGIN * (0.25 + raxSnowFgRand(st) * 0.75) : w - w * RAX_SNOW_FG_MARGIN * (0.25 + raxSnowFgRand(st) * 0.75),
+      y: -RAX_SNOW_FG_DIAM[1],
+      diam: RAX_SNOW_FG_DIAM[0] + raxSnowFgRand(st) * (RAX_SNOW_FG_DIAM[1] - RAX_SNOW_FG_DIAM[0]),
+      vy: Math.max(18, h * (0.055 + raxSnowFgRand(st) * 0.035)),   /* 视口高度成比例的慢雪（高视口也能在寿命内落地） */
+      drift: (raxSnowFgRand(st) - 0.5) * 16,
+      phase: raxSnowFgRand(st) * 6.2832,
+      born: st.clock
+    });
+    st.nextAt = st.clock + 5.5 + raxSnowFgRand(st) * 4;
+  }
+  var crumbs = st.crumbs; crumbs.length = 0;
+  /* 边缘带：片只能在左右 15%（含 20% 余量的淡出带）内存活——被风带进画面中部就在 0.6s 内淡出离场
+   * （「前景限制在边缘」是硬约束，不靠运气）；26s 寿命上限兜底。 */
+  var band = w * RAX_SNOW_FG_MARGIN * 1.7, bandL = band, bandR = w - band;   /* 淡出带内缘 ≈25%W：给风漂留出可感寿命 */
+  for (i = st.flakes.length - 1; i >= 0; i--) {
+    f = st.flakes[i];
+    f.y += f.vy * dt;
+    f.x += (wind * 0.14 + f.drift + Math.sin(st.clock * 0.9 + f.phase) * 7) * dt;
+    var age = st.clock - f.born, fadeIn = Math.min(1, age / 1.1);
+    if (!(f.x <= bandL || f.x >= bandR)) { if (f.leaving === undefined) f.leaving = st.clock; }
+    else if (f.leaving !== undefined && (f.x <= bandL || f.x >= bandR)) f.leaving = undefined;   /* 风把它送回带内：撤销离场 */
+    if (age > 26) { st.flakes.splice(i, 1); continue; }
+    /* 落地：撞到任一承载面的雪面（topAt）就碎成雪屑并离场；出视口下沿同弃。 */
+    var ground = Infinity;
+    if (env && env.tops) for (var tp = 0; tp < env.tops.length; tp++) {
+      var t0 = env.tops[tp];
+      if (t0 && f.x >= t0.x0 && f.x <= t0.x1 && typeof t0.topAt === "function") {
+        var ty = t0.topAt(f.x);
+        if (Number.isFinite(ty)) ground = Math.min(ground, ty);
+      }
+    }
+    var landed = f.y >= ground - f.diam * 0.18;
+    var alpha = RAX_SNOW_FG_ALPHA * fadeIn;
+    if (f.leaving !== undefined) alpha *= Math.max(0, 1 - (st.clock - f.leaving) / 0.6);
+    alpha *= raxSnowFgZoneFade(env && env.reading, f.x, f.y, 16);
+    if (env && env.hard && env.hard.length && raxSnowFgZoneFade(env.hard, f.x, f.y, 10) <= 0) alpha = 0;
+    var warm = 0;
+    if (env && env.lights) for (var li = 0; li < env.lights.length; li++) {
+      var L = env.lights[li], ddx = f.x - L.x, ddy = f.y - L.y;
+      var d2 = ddx * ddx + ddy * ddy, r = (L.r || 46) * (L.r || 46);
+      if (d2 < r) warm = Math.max(warm, 1 - d2 / r);
+    }
+    f.alpha = alpha; f.warm = warm;
+    if (landed) {
+      if (alpha > 0.02 && env && env.tops) for (var c = 0; c < RAX_SNOW_FG_CRUMBS; c++) {
+        crumbs.push({ x: f.x + (c - (RAX_SNOW_FG_CRUMBS - 1) / 2) * (f.diam * 0.16), y: ground - 2 - (c % 2) * 2.5, r: 1.1 + (c % 2) * 0.7 });
+      }
+      st.flakes.splice(i, 1);
+      if (st.flakes.length === 0) st.nextAt = Math.min(st.nextAt, st.clock + 3.5 + raxSnowFgRand(st) * 3);
+      continue;
+    }
+    if (f.y > h + f.diam || f.x < -f.diam * 2 || f.x > w + f.diam * 2) { st.flakes.splice(i, 1); continue; }
+  }
+  return st.flakes;
+}
+/* 雪面顶层细节点缀（rich 档）：稀疏晶闪＋顶部蓬松微起伏的高光点。世界锚定确定性哈希——
+ * 同一雪面同一 x 的点不逐帧跳动（禁贴图漂移）；只读快照 heights（渲染借阅数组），不写。 */
+var RAX_SNOW_ACCENT_SPACING = 96;   /* 每约 96px 一枚候选点，先 hash 再按高度门槛保留（稀疏） */
+function raxSnowAccentRand(id, i, k) {   /* 世界锚定确定性哈希（本分片自有，不依赖 27 的种子族） */
+  return raxSnowHash(id * 3.217 + i * 7.31 + k * 13.77);
+}
+function raxSnowSurfaceAccents(pile, out) {
+  out.length = 0;
+  if (!pile || !pile.heights || !pile.heights.length || !Number.isFinite(pile.x0) || !(pile.binWidth > 0)) return out;
+  var n = pile.heights.length, id = pile.id !== undefined ? Math.abs(pile.id | 0) : Math.round(pile.x0);
+  for (var i = 0; i < n; i++) {
+    var h = pile.heights[i];
+    if (!(h >= 7)) continue;
+    var r1 = raxSnowAccentRand(id, i, 1);
+    if (r1 > 0.22) continue;                       /* 约 22% 列保留：稀疏 */
+    var x = pile.x0 + (i + r1) * pile.binWidth;
+    var topY = (pile.baseProfile && Number.isFinite(pile.baseProfile[i]) ? pile.baseProfile[i] : pile.baseY) - h;
+    var r2 = raxSnowAccentRand(id, i, 2);
+    out.push({ x: x, y: topY + 1.2 + r2 * 2.4, kind: r2 < 0.34 ? "glint" : "fluff", ph: r1 * 6.2832, a: 0.16 + r2 * 0.22 });
+  }
+  return out;
+}
+/* ── 雪人闲置小动作（rich 档）：挥手／整理围巾／眨眼的有界相位（两条后端同一份数值） ──
+ * 全部是「周期短窗」：窗口外严格回零（legacy 静止基线不受影响），窗口内幅度有界——测试可逐样本断言。 */
+var RAX_SNOW_MAN_WAVE_PERIOD = 9.5, RAX_SNOW_MAN_WAVE_LEN = 1.6;
+var RAX_SNOW_MAN_SCARF_PERIOD = 13.7, RAX_SNOW_MAN_SCARF_LEN = 1.25;
+var RAX_SNOW_MAN_WAVE_AMP = 0.9;      /* 挥手臂的最大摆角（rad） */
+var RAX_SNOW_MAN_SCARF_LIFT = 0.14;   /* 整理围巾时围巾尾的抬升（×R） */
+function raxSnowManIdle(clock, id) {
+  var wp = (clock + (id || 0) * 3.7) % RAX_SNOW_MAN_WAVE_PERIOD;
+  var wave = wp < RAX_SNOW_MAN_WAVE_LEN ? Math.sin(wp / RAX_SNOW_MAN_WAVE_LEN * Math.PI) : 0;
+  var sp = (clock + (id || 0) * 5.3) % RAX_SNOW_MAN_SCARF_PERIOD;
+  var scarf = sp < RAX_SNOW_MAN_SCARF_LEN ? Math.sin(sp / RAX_SNOW_MAN_SCARF_LEN * Math.PI) : 0;
+  return { wave: wave, waveSwing: wave * Math.sin(wp * 17), scarf: scarf };
+}

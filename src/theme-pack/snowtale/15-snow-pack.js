@@ -20,15 +20,36 @@ function zuThemeSnowProvider(opts) {
        * geometry only. Reading zones / hard zones / busy / appearance move through updateHost()
        * without rebuilding piles or resetting plow/sleigh/meteor state; only a real physical
        * change reaches simulation.setGeometry(). */
-      var lastPhysicalSig = null, lastCapSig = null, lastBusy = null, currentHost = null, suspended = false, busyTimer = null;
+      var lastPhysicalFields = null, lastCapSig = null, lastBusy = null, currentHost = null, suspended = false, busyTimer = null;
       /* SnowFX v2（I03）：系统「减少动态效果」下 GPU 场景出首帧后冻结（同一套画面、不再动）；
        * eco 与预算受限仍走 Canvas2D 静态一帧（既有路径）。 */
       var frozenMotion = false;
-      function physicalSignature(host) {
-        return JSON.stringify([host.viewport, host.snowViewport || null, (host.surfaces || []).map(function (surface) {
-          return [surface.id, surface.epoch, surface.rect, surface.role || null, surface.paneKey || null, surface.raised || null,
-            surface.radii || null, surface.occluders || null, surface.supportSpan || null, surface.maxDepth || null];
-        })]);
+      /* W2·A04（02-S2「禁止因几何抖动清空雪堆」）：物理变化的判定带 2px 迟滞。宿主几何重读（06-host-watch 的
+       * 滚动／缩放／结构重读）带来的亚像素或 <2px 抖动（DPR 舍入、滚动条回弹、流式重排的亚像素布局）不构成
+       * 物理变化：不走 setGeometry 迁移、不重排雪丘、不清铲车与积雪；基线也不移动——±1.5px 的往复抖动永远
+       * 吸收，单侧缓移累计到 ≥2px 才照常换代并以新几何为基线。身份／角色字段（id／epoch／role／paneKey）
+       * 仍然精确比对；capabilitySignature（allowed 等）不受迟滞影响。真正传给 setGeometry 的仍是宿主原值。 */
+      function physicalFields(host) {
+        return [host.viewport.width, host.viewport.height,
+          host.snowViewport ? [host.snowViewport.x, host.snowViewport.y, host.snowViewport.width, host.snowViewport.height] : null,
+          (host.surfaces || []).map(function (surface) {
+            return [surface.id, surface.epoch, surface.role || null, surface.paneKey || null, surface.maxDepth || null,
+              surface.rect.x, surface.rect.y, surface.rect.width, surface.rect.height,
+              surface.raised ? surface.raised.left : null, surface.raised ? surface.raised.right : null, surface.raised ? surface.raised.y : null,
+              surface.supportSpan ? surface.supportSpan.left : null, surface.supportSpan ? surface.supportSpan.right : null,
+              surface.radii ? surface.radii.tl : null, surface.radii ? surface.radii.tr : null, surface.radii ? surface.radii.br : null, surface.radii ? surface.radii.bl : null,
+              (surface.occluders || []).map(function (o) { return [typeof o.role === "string" ? o.role : "solid", o.x, o.y, o.width, o.height]; })];
+          })];
+      }
+      function fieldsWithinTolerance(a, b) {
+        if (a === b) return true;
+        if (typeof a === "number" && typeof b === "number") return Math.abs(a - b) < 2;
+        if (Array.isArray(a) && Array.isArray(b)) {
+          if (a.length !== b.length) return false;
+          for (var i = 0; i < a.length; i++) if (!fieldsWithinTolerance(a[i], b[i])) return false;
+          return true;
+        }
+        return false;   /* null↔数字、字符串↔数字等类型变化一律视为物理变化 */
       }
       /* Capability signature (SnowFX v2.1 R2 · V08): the physical signature above deliberately leaves out what the
        * simulation also consumes — `allowed` plus kind / sourceId / subtype / layerKey. A snapshot whose rects are
@@ -116,6 +137,9 @@ function zuThemeSnowProvider(opts) {
            * 其余两种走 Canvas2D 静态一帧（既有路径）。 */
           var still = host.budgetLimited === true || ctx.runtime.quality === "eco" || host.reduceMotion === true;
           frozenMotion = host.reduceMotion === true && ctx.runtime.quality !== "eco";
+          /* W4·A04（IF-v2 §G）：snowDetail 渲染档随挂载下发（A03 加键；缺键＝legacy＝现行表现）。
+           * 渲染档只影响表现层；设置变更本就整组重挂，无需热切换通道。 */
+          var snowDetail = settings && (settings.snowDetail === "rich" || settings.snowDetail === "simple") ? settings.snowDetail : "legacy";
           var themeHost = Object.assign({}, host, { reduceMotion: still });
           var surfaces = mapSurfaces(host);
           /* 3.0：迁移过来的模拟只认它认得的状态版本；不认得（未来布局）就当没有、从零建，绝不拿错版状态硬套。 */
@@ -153,7 +177,7 @@ function zuThemeSnowProvider(opts) {
           }
           if (opts.statistics) ctx.scope.defer(function () { opts.statistics.flush(); });
           if (!simulation.configure({ density: settings.density, flakeSize: settings.flakeSize, wind: settings.wind, busy: host.busy !== false })) throw new Error("simulation unavailable");
-          lastPhysicalSig = physicalSignature(host);
+          lastPhysicalFields = physicalFields(host);
           lastCapSig = capabilitySignature(host);
           lastBusy = host.busy !== false;
           currentHost = themeHost;
@@ -178,6 +202,7 @@ function zuThemeSnowProvider(opts) {
           var engineRendererArgs = function () {
             return { document: opts.document, window: opts.window, root: opts.root, scope: ctx.scope,
               quality: ctx.runtime.quality, simulation: simulation, res: opts.res || null,
+              snowDetail: snowDetail,
               onFirstFrame: signalFirstFrame,
               isCurrent: function () { return !ctx.signal.aborted && opts.isCurrent(ctx.generation) === true; },
               /* SnowFX 4.1 · 审查 A P1-3：风声接线——GPU 场景每帧回的归一风强驱动 AudioBus 的循环风声（bell 关＝无总线＝不接）。 */
@@ -228,6 +253,7 @@ function zuThemeSnowProvider(opts) {
           if (!renderer) {
           renderer = zuThemeCreateRenderer({ document: opts.document, window: opts.window, root: opts.root, scope: ctx.scope,
             simulation: simulation, quality: ctx.runtime.quality, now: opts.now, res: opts.res || null,
+            snowDetail: snowDetail,
             onFirstFrame: signalFirstFrame,
             isCurrent: function () { return !ctx.signal.aborted && opts.isCurrent(ctx.generation) === true; },
             onFault: function (reason) {
@@ -279,10 +305,13 @@ function zuThemeSnowProvider(opts) {
          * false so the runtime tears down and remounts (never publishes a half-updated state). */
         updateHost: function (nextHost) {
           if (!nextHost || !simulation || !renderer) return false;
-          var sig = physicalSignature(nextHost), cap = capabilitySignature(nextHost);
-          if (sig !== lastPhysicalSig) {
+          var cap = capabilitySignature(nextHost);
+          /* W2·A04：物理变化判定带 2px 迟滞（physicalFields／fieldsWithinTolerance，见上）——
+             抖动吸收时基线保持不动；真实换代才把新几何记为基线。 */
+          var fields = physicalFields(nextHost);
+          if (!(lastPhysicalFields !== null && fieldsWithinTolerance(fields, lastPhysicalFields))) {
             if (!simulation.setGeometry(mapSurfaces(nextHost), nextHost.viewport, nextHost.snowViewport || null)) return false;
-            lastPhysicalSig = sig; lastCapSig = cap;
+            lastPhysicalFields = fields; lastCapSig = cap;
           } else if (cap !== lastCapSig) {
             /* Same rects, new capability: refresh the permissions in place (no pile rebuild, plow / sleigh untouched).
              * Anything the in-place path cannot express falls through to a real geometry migration. */

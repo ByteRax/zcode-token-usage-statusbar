@@ -32,7 +32,7 @@ function zuObsidianRippleWorkerMain() {
   var WAVE_STEP = 1 / 600, MAX_SUBSTEPS = 18;
   var dirtyMinRow = -1, dirtyMaxRow = -1, forceFullUpload = true;
   var lastFlipAt = 0, lastDrawMs = 0, lastReportMs = 0;
-  var rafId = null, paused = false, slowBreath = false, enabled = true, isHome = true;
+  var rafId = null, wakeTimer = null, paused = false, slowBreath = false, enabled = true, isHome = true;
   var ambient = 0.75, dark = true, ink = [196, 208, 224];
   var spec = [[66, 133, 244], [155, 114, 203], [234, 67, 53], [251, 188, 4]];
   var ptrX = 0.5, ptrY = 0.92, ptrTX = 0.5, ptrTY = 0.92, ptrS = 0, ptrTS = 0;
@@ -244,7 +244,8 @@ function zuObsidianRippleWorkerMain() {
     var t = now();
     if (!force && t - lastReportMs < 480) return;
     lastReportMs = t;
-    self.postMessage({ type: "stats", frames: frames, waves: fieldActive ? 1 : 0, peak: peakWave, cols: cols, rows: rows, fullUploads: fullUploads, subUploads: subUploads });
+    /* W2：t＝Worker 累计相位随 stats 下发，主线程回退时采纳，回退／暂停／恢复相位不跳变 */
+    self.postMessage({ type: "stats", frames: frames, waves: fieldActive ? 1 : 0, peak: peakWave, cols: cols, rows: rows, fullUploads: fullUploads, subUploads: subUploads, t: timeSec });
   }
   function drawFrame(dt) {
     if (disposed || !gl || !prog || !canvas || !cellData || width <= 0 || height <= 0) return;
@@ -293,16 +294,31 @@ function zuObsidianRippleWorkerMain() {
   }
   function stopLoop() {
     if (rafId !== null && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(rafId); rafId = null; }
+    if (wakeTimer !== null && typeof clearTimeout === "function") { clearTimeout(wakeTimer); wakeTimer = null; }
   }
+  /* W2（S2 / P1）：slowBreath（软暂停）不再用 rAF 空转等待——停 rAF，改单个定时器 140ms 低频
+   * 唤醒画一帧环境呼吸；恢复后回 rAF。禁用／暂停／零预算仍完全停止。 */
   function scheduleTick() {
-    if (disposed || rafId !== null || !enabled || paused || ambient <= 0.005 || !gl) return;
+    if (disposed || rafId !== null || wakeTimer !== null || !enabled || paused || ambient <= 0.005 || !gl) return;
+    if (slowBreath && typeof setTimeout === "function") {
+      wakeTimer = setTimeout(function () {
+        wakeTimer = null;
+        if (disposed || !enabled || paused || ambient <= 0.005) { clearGL(); return; }
+        var t = now();
+        var elapsed = Math.max(100, t - lastDrawMs);
+        lastDrawMs = t;
+        drawFrame(Math.min(0.05, Math.max(0.004, elapsed / 1000)));
+        scheduleTick();
+      }, 140);
+      return;
+    }
     if (typeof requestAnimationFrame !== "function") return;
     lastDrawMs = now();
     function tick(ts) {
       rafId = null;
       if (disposed || !enabled || paused || ambient <= 0.005) { clearGL(); return; }
       var t = typeof ts === "number" ? ts : now();
-      var minInterval = slowBreath ? 140 : ((fieldActive || prismBurst > 0.02 || ptrS > 0.04) ? 0 : (isHome ? 28 : 66));
+      var minInterval = (fieldActive || prismBurst > 0.02 || ptrS > 0.04) ? 0 : (isHome ? 28 : 66);
       var elapsed = t - lastDrawMs;
       if (elapsed >= minInterval) {
         lastDrawMs = t;
@@ -321,7 +337,7 @@ function zuObsidianRippleWorkerMain() {
     if (c.spec) spec = c.spec;
     if (typeof c.enabled === "boolean") { enabled = c.enabled; if (!enabled) { fieldActive = false; clearGL(); stopLoop(); report(true); return; } }
     if (typeof c.paused === "boolean") { paused = c.paused; if (paused) { clearGL(); stopLoop(); report(true); return; } }
-    if (typeof c.softPaused === "boolean") { slowBreath = c.softPaused; }
+    if (typeof c.softPaused === "boolean" && c.softPaused !== slowBreath) { slowBreath = c.softPaused; stopLoop(); }
     if (c.dp && (c.dp.cw !== cellW || c.dp.ch !== cellH || c.dp.fs !== fontSize)) {
       cellW = c.dp.cw; cellH = c.dp.ch; fontSize = c.dp.fs; densityScale = c.dp.scale;
       if (width > 0 && height > 0) applyResize(width, height, dpr);
@@ -417,7 +433,7 @@ function zuObsidianRippleWorkerMain() {
           if (ext && typeof ext.loseContext === "function") ext.loseContext();
         } catch (e) { }
       }
-      gl = null; prog = null; atlasTex = null; cellTex = null;
+      gl = null; prog = null; atlasTex = null; cellTex = null; canvas = null;
       cellData = null; baseNoise = null; waveCur = null; wavePrev = null; waveNext = null;
     }
   };
@@ -454,7 +470,8 @@ function zuObsidianCreateRippleField(opts) {
 
   /* Worker state */
   var worker = null, workerUrl = null, workerReady = false, workerErrors = 0;
-  var workerFrames = 0, workerWaves = 0, workerFullUploads = 0, workerSubUploads = 0, lastPtrPostAt = 0;
+  var workerFrames = 0, workerWaves = 0, workerFullUploads = 0, workerSubUploads = 0, workerTimeSec = 0, lastPtrPostAt = 0;
+  var onWake = typeof opts.onWake === "function" ? opts.onWake : function () { };
 
   /* Main-thread state */
   var mode = "none", gl = null, prog = null, atlasTex = null, cellTex = null;
@@ -672,7 +689,7 @@ function zuObsidianCreateRippleField(opts) {
     atl.width = aw * GLYPH_COUNT; atl.height = ah;
     var c = null;
     try { c = atl.getContext("2d"); } catch (e) { }
-    if (!c || typeof c.fillText !== "function") return false;
+    if (!c || typeof c.fillText !== "function") { if (typeof atl.remove === "function") atl.remove(); return false; }
     c.clearRect(0, 0, atl.width, atl.height);
     c.fillStyle = "#ffffff";
     c.font = "500 " + (dp.fs * 2) + "px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
@@ -686,6 +703,7 @@ function zuObsidianCreateRippleField(opts) {
     g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE);
     g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, atl);
+    if (typeof atl.remove === "function") atl.remove(); /* 纹理已上传，临时图集画布立即释放 */
     atlasAw = aw; atlasAh = ah; atlasKey = key;
     return true;
   }
@@ -723,10 +741,15 @@ function zuObsidianCreateRippleField(opts) {
   function fallbackFromWorker() {
     if (!host) return;
     disposeWorker();
+    /* 统一时钟（W2）：采纳 Worker 累计相位再重建后端，回退瞬间波场相位不跳回起点 */
+    timeSec = workerTimeSec;
     if (canvas && typeof canvas.remove === "function") canvas.remove();
     canvas = createCanvasElement(); host.appendChild(canvas);
     if (!initGL(canvas)) mode = "2d";
     if (width > 0 && height > 0) resize(width, height);
+    /* Worker 死亡后主循环不会自己醒（W0 缺口）：通知宿主按需恢复帧；旧 Worker 已 terminate、
+     * 旧画布已移除，画布后端只剩新建的一个（无孤儿 Worker／无双后端） */
+    onWake();
   }
   function tryInitWorker(cv) {
     if (!win || typeof win.Worker !== "function" || typeof win.Blob !== "function") return false;
@@ -751,11 +774,13 @@ function zuObsidianCreateRippleField(opts) {
           if (typeof m.peak === "number") peakWave = m.peak;
           if (typeof m.cols === "number") cols = m.cols;
           if (typeof m.rows === "number") rows = m.rows;
+          if (typeof m.t === "number" && isFinite(m.t)) workerTimeSec = m.t;
           workerFullUploads = m.fullUploads || workerFullUploads;
           workerSubUploads = m.subUploads || workerSubUploads;
         }
       };
       w.onerror = function () { if (worker !== w) return; workerErrors++; fallbackFromWorker(); };
+      w.onmessageerror = function () { if (worker !== w) return; workerErrors++; fallbackFromWorker(); };
       w.postMessage({ type: "init", canvas: off, vs: VS, fs: FS, glyphs: GLYPHS, digitsLen: DIGITS.length, width: width, height: height, dpr: dpr, cfg: buildWorkerCfg() }, [off]);
       return true;
     } catch (e) {
@@ -829,6 +854,8 @@ function zuObsidianCreateRippleField(opts) {
     forceFullUpload = true; dirtyMinRow = 0; dirtyMaxRow = rows - 1; lastFlipAt = timeSec;
   }
   function injectImpulse(cssX, cssY, amp, radCells, burstVal) {
+    /* W2（S2）：主线程注入与 Worker 同一守卫——禁用／暂停／零预算时迟到的延迟脉冲不得再注入 */
+    if (!enabled || paused || ambient <= 0.005) return;
     if (mode === "worker-webgl2" && worker) {
       try { worker.postMessage({ type: "impulse", x: cssX, y: cssY, amp: amp, rad: radCells, burst: burstVal || 0 }); } catch (e) { }
       return;
@@ -1138,9 +1165,10 @@ function zuObsidianCreateRippleField(opts) {
     if (typeof cfg.enabled === "boolean") {
       enabled = cfg.enabled;
       if (canvas && canvas.style) canvas.style.display = enabled ? "" : "none";
-      if (!enabled) { fieldActive = false; clear(); }
+      /* W2（S2）：禁用即清延迟脉冲账——liftoff/tide 的迟到定时器不得在禁用后仍注入脉冲 */
+      if (!enabled) { fieldActive = false; clearTimers(); clear(); }
     }
-    if (typeof cfg.paused === "boolean") { paused = cfg.paused; if (paused) clear(); }
+    if (typeof cfg.paused === "boolean") { paused = cfg.paused; if (paused) { clearTimers(); clear(); } }
     if (typeof cfg.softPaused === "boolean") softPaused = cfg.softPaused;
     if (typeof cfg.frostTint === "boolean") frostTint = cfg.frostTint;
     if (mode === "worker-webgl2" && worker) {
@@ -1159,6 +1187,8 @@ function zuObsidianCreateRippleField(opts) {
   }
   function isOffloaded() { return mode === "worker-webgl2" && !!worker; }
   function isBusy() { return isOffloaded() ? workerWaves > 0 : fieldActive; }
+  /* W2：主线程 rAF 休眠判据——启用且有预算才需要帧（Worker 代跑时由 Worker 自己的循环负责） */
+  function needsFrame() { return enabled && !paused && ambient > 0.005; }
   return {
     mount: mount,
     resize: resize,
@@ -1175,6 +1205,7 @@ function zuObsidianCreateRippleField(opts) {
     dispose: dispose,
     isOffloaded: isOffloaded,
     isBusy: isBusy,
+    needsFrame: needsFrame,
     info: function () {
       var off = isOffloaded();
       return {
@@ -1185,10 +1216,11 @@ function zuObsidianCreateRippleField(opts) {
         waves: off ? workerWaves : (fieldActive ? 1 : 0),
         burst: prismBurst,
         peak: peakWave,
-        calmZones: calmCount,
-        cols: cols,
-        rows: rows,
-        uploads: { full: off ? workerFullUploads : fullUploads, sub: off ? workerSubUploads : subUploads }
+      calmZones: calmCount,
+      cols: cols,
+      rows: rows,
+      t: off ? workerTimeSec : timeSec,
+      uploads: { full: off ? workerFullUploads : fullUploads, sub: off ? workerSubUploads : subUploads }
       };
     }
   };

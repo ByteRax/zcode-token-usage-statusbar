@@ -18,6 +18,35 @@ function zuThemeCreatePixiRenderer(opts) {
   /* 失焦降频（可见但窗口不在前台）：暂停 fx 60fps 时钟，改用本桥 30fps rAF 门控（物理 dt 照实推进，渲染与 GPU 减半）。 */
   var BLUR_FRAME_INTERVAL_MS = 1000 / 30 - 2;   /* 留 2ms 容差，防 60Hz vsync 抖动跌到 20fps */
   var blurred = false, throttling = false, throttleRaf = null, throttleLastAt = null, contextLostPaused = false;
+  /* W5-A04 真机回修：static 档（policy mode=static，level 3）的 wants-frames 门——零自主动画帧＝
+   * 停排 fx 时钟与失焦 rAF，只在失效（宿主几何／外观／可见性／上下文／策略档位变化）时重绘一次。
+   * 档位来源是模拟的 linkPolicy()（与 staticHold 冻结同源）；policy 帧到达经 20-scene-host 接线的
+   * policyChanged 指令唤醒门回调（fixedStep 停摆后唯一活信号）。挂载期已 static 则先 renderOnce 出
+   * 真实首帧（ready/firstFrame 照发）再 pause——静态只按失效重绘，首帧不伪造。 */
+  var policyStatic = false, staticGateOff = null, staticResizeBound = false;
+  function applyPolicyStatic(next) {
+    if (disposed || policyStatic === (next === true)) return;
+    policyStatic = next === true;
+    if (!policyStatic) { resumeActiveClock("policy_static_off"); return; }
+    stopThrottleLoop();
+    if (runtime && !contextLostPaused) { try { runtime.pause("policy_static"); } catch (e) { } }
+    bindStaticResize();
+  }
+  /* 冻结态已有的背板保护同款：fx 自己的 ResizeObserver 在窗口 resize 时重设画布背板（内容清空），
+   * static 没有逐帧渲染兜底——失效后补画一帧。监听进 bindings（dispose 统一拆），80ms 防抖共用了
+   * frozen 的 resizeTimer；守卫判 frozen 与 policyStatic 两者，恢复 auto 后空转返回，不注销（无害）。 */
+  function bindStaticResize() {
+    if (staticResizeBound || typeof win.addEventListener !== "function") return;
+    staticResizeBound = true;
+    var onFrozenResize = function () {
+      if (disposed || (!frozen && !policyStatic)) return;
+      if (typeof opts.window.setTimeout !== "function") { api.renderOnce(); return; }
+      if (resizeTimer !== null) { try { opts.window.clearTimeout(resizeTimer); } catch (e) { } }
+      resizeTimer = opts.window.setTimeout(function () { resizeTimer = null; if (!disposed && (frozen || policyStatic)) api.renderOnce(); }, 80);
+    };
+    win.addEventListener("resize", onFrozenResize); bindings.push([win, "resize", onFrozenResize]);
+    if (res) res.add("listeners", 1);
+  }
   function stopThrottleLoop() {
     throttling = false;
     throttleLastAt = null;
@@ -29,7 +58,7 @@ function zuThemeCreatePixiRenderer(opts) {
   }
   function throttleTick(time) {
     throttleRaf = null;
-    if (!throttling || disposed || covered || frozen || contextLostPaused || (doc && doc.visibilityState !== "visible")) {
+    if (!throttling || disposed || covered || frozen || policyStatic || contextLostPaused || (doc && doc.visibilityState !== "visible")) {
       stopThrottleLoop();
       return;
     }
@@ -57,7 +86,7 @@ function zuThemeCreatePixiRenderer(opts) {
     }
   }
   function enterBlurThrottle() {
-    if (!runtime || disposed || covered || frozen || contextLostPaused || (doc && doc.visibilityState !== "visible")) return false;
+    if (!runtime || disposed || covered || frozen || policyStatic || contextLostPaused || (doc && doc.visibilityState !== "visible")) return false;
     if (typeof win.requestAnimationFrame !== "function") return false;
     if (throttling) return true;
     throttling = true;
@@ -70,6 +99,17 @@ function zuThemeCreatePixiRenderer(opts) {
   }
   function resumeActiveClock(reason) {
     if (!runtime || disposed || covered || frozen || contextLostPaused || (doc && doc.visibilityState !== "visible")) return;
+    /* W2·A04：恢复路径先清旧账（static 停帧路径也在内——阶梯只随逐帧 render 累积，清窗不影响门）：
+     * 一段没有帧的空窗结束后，阶梯的降档／恢复连续计数清零（档位不动），从新块记证据不凑数。 */
+    if (scene && typeof scene.resetLadderWindows === "function") { try { scene.resetLadderWindows(); } catch (e) { } }
+    /* W5-A04 真机回修：static 档下任何「恢复时钟」事件（可见性恢复／聚焦／盖板揭开／上下文恢复）都只是
+     * 一次失效——补画一帧，时钟不重启。fx runtime 内部的 visibility 直连可能已把 clock 拉起（它不经过
+     * 本桥），这里显式停回去，否则 static 门被事件顶开（真机上逐帧绘制复燃的入口之一）。 */
+    if (policyStatic) {
+      try { runtime.pause("policy_static"); } catch (e) { }
+      api.renderOnce();
+      return;
+    }
     if (blurred) { enterBlurThrottle(); return; }
     stopThrottleLoop();
     try { runtime.resume(reason); } catch (e) { }
@@ -127,7 +167,7 @@ function zuThemeCreatePixiRenderer(opts) {
           onFault: function (reason) { fault(reason); }
         });
         scene = raxCreateSnowTaleScene({ Pixi: pixi, document: doc, simulation: opts.simulation, host: host,
-          onFirstFrame: onFirstFrameOnce, res: res, quality: opts.quality,
+          onFirstFrame: onFirstFrameOnce, res: res, quality: opts.quality, snowDetail: opts.snowDetail,
           /* SnowFX 4.1 · F6：阶梯预算显式＝目标刷新周期 60Hz（不学观测帧间隔）；F14：每帧把风强回给 provider 驱动风声。 */
           budgetMs: RAX_SNOW_TARGET_BUDGET_MS, onWind: typeof opts.onWind === "function" ? opts.onWind : null,
           /* 阶梯计时用的单调毫秒：测试可注入，真实宿主取 performance.now。 */
@@ -214,7 +254,18 @@ function zuThemeCreatePixiRenderer(opts) {
         if (res) { res.add("canvases", 1); res.add("tickers", 1); counted = true; }
         try { win.__raxDiag = { stage: "mounted", renderer: "pixi", status: runtime.getStatus() }; } catch (err) { }
         mounted = true;
-        if (blurred && !covered && !frozen && !contextLostPaused && doc.visibilityState === "visible") enterBlurThrottle();
+        /* W5-A04 真机回修：注册 static 门并做挂载期惰性检查——挂载期间（异步接管）policy 帧可能已到
+         * （整组重挂发生在 static 期间、或 policy 先于门注册到达），此刻 fixedStep 未必跑过一拍，
+         * flushLinkPolicy 立即轮询总线拿真实档位。已 static：先 renderOnce 出真实首帧（onFirstFrame 在
+         * 这一次 scene.render 里发出，ready/firstFrame 不伪造），再停 fx 时钟——之后零帧，直到失效。 */
+        if (opts.simulation && typeof opts.simulation.addStaticGate === "function") {
+          staticGateOff = opts.simulation.addStaticGate(function (isStatic) { applyPolicyStatic(isStatic === true); });
+        }
+        if (opts.simulation && typeof opts.simulation.flushLinkPolicy === "function") {
+          try { applyPolicyStatic(opts.simulation.flushLinkPolicy().static === true); } catch (e) { }
+        }
+        if (policyStatic && !covered) api.renderOnce();
+        if (blurred && !covered && !frozen && !policyStatic && !contextLostPaused && doc.visibilityState === "visible") enterBlurThrottle();
         /* Expose live scene stats for external verification (read-only). */
         try {
           expose("__raxSceneStats", { configurable: true, get: function () {
@@ -266,7 +317,7 @@ function zuThemeCreatePixiRenderer(opts) {
       if (scene && typeof scene.updateHost === "function" && hostSnap) {
         hostSnap.appearance = value === "light" ? "light" : "dark";
         scene.updateHost(hostSnap, null);
-        if (frozen) this.renderOnce();
+        if (frozen || policyStatic) this.renderOnce();   /* W5-A04：static 下外观变化＝一次失效，重绘一帧 */
       }
       return true;
     },
@@ -277,7 +328,7 @@ function zuThemeCreatePixiRenderer(opts) {
       if (!nextHost || !scene || typeof scene.updateHost !== "function") return false;
       hostSnap = nextHost;
       scene.updateHost(nextHost, null);
-      if (frozen) this.renderOnce();
+      if (frozen || policyStatic) this.renderOnce();   /* W5-A04：static 下宿主几何变化＝一次失效，重绘一帧 */
       return true;
     },
     /* 冻结：停时钟、留画面。重复调用无副作用；返回是否发生了状态变化。 */
@@ -356,11 +407,15 @@ function zuThemeCreatePixiRenderer(opts) {
         contextLost: lostNow || lostCount > 0, contextLostNow: lostNow,
         contextLostCount: lostCount, contextRestoredCount: st.contextRestored || 0,
         lastContextReason: st.lastContextReason || null, frozen: frozen,
+        /* W5-A04 真机回修：wants-frames 门当前是否被 static 档关着（诊断可见，与模拟 linkPolicy().static 同源）。 */
+        policyStatic: policyStatic,
         status: ZU_THEME_ENGINE.status, failures: ZU_THEME_ENGINE.failures };
     },
     dispose: function () {
       if (disposed) return;
       disposed = true; mounted = false;
+      if (staticGateOff !== null) { try { staticGateOff(); } catch (e) { } staticGateOff = null; }
+      policyStatic = false;
       stopThrottleLoop();
       if (lostTimer !== null) { try { opts.window.clearTimeout(lostTimer); } catch (e) { } lostTimer = null; }
       if (resizeTimer !== null) { try { opts.window.clearTimeout(resizeTimer); } catch (e) { } resizeTimer = null; }

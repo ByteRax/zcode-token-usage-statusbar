@@ -8,9 +8,51 @@
  *   - Exact quantized twin-blade pixel-grid skate tracks (Sna)! */
 function zuFrostRinkCreateSkatingScene(opts) {
   var V = zuFrVoxel, U = V.U, mu = V.mu, nu = V.nu, lerp = V.lerp, clamp = V.clamp, dV = V.dV;
-  var w = 640, h = 104, seed = opts && Number.isFinite(opts.seed) ? (opts.seed >>> 0) : 20261215, CYCLE = 26.5, hV = Math.PI * 2;
-  var t = opts && Number.isFinite(opts.seed) ? (3.2 + V.AU(V.BU(seed, 77))() * 10) : 4.2;
+  /* W2 场景合同（IF-v1.1 §8）：场景内自建小 PRNG，seed = hash(sessionSeed, sceneId, round)；
+   * proof 修复（W0-C2）：跳跃腾空期间不再采样冰痕（离冰不留轨迹），落冰后恢复；render 纯读。 */
+  var SCENE_ID = 14, SCENE_TAG = "skating", CYCLE = 26.5, hV = Math.PI * 2;
+  function frHash3(a, b, c) {
+    var h = 2166136261 >>> 0;
+    h = Math.imul(h ^ (a | 0), 16777619) >>> 0;
+    h = Math.imul(h ^ (b | 0), 16777619) >>> 0;
+    h = Math.imul(h ^ (c | 0), 16777619) >>> 0;
+    return (h ^ (h >>> 13)) >>> 0;
+  }
+  function frRng(s) {
+    var b = s >>> 0;
+    return function () {
+      b = (b + 0x6D2B79F5) >>> 0;
+      var c = Math.imul(b ^ (b >>> 15), 1 | b);
+      c ^= c + Math.imul(c ^ (c >>> 7), 61 | c);
+      return ((c ^ (c >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  var onEvent = opts && typeof opts.onEvent === "function" ? opts.onEvent : function () { };
+  var sessionSeed = opts && Number.isFinite(opts.seed) ? (opts.seed >>> 0) : 20261215;
+  var round = opts && Number.isFinite(opts.round) ? (opts.round >>> 0) : 0;
+  var seed = frHash3(sessionSeed, SCENE_ID, round);
+  var w = 640, h = 104;
+  var t = opts && Number.isFinite(opts.seed) ? (3.2 + frRng(frHash3(seed, 77, 0))() * 10) : 4.2;
   var layout = null;
+  var disposed = false, eventSeq = 0, tPrev = t, cycles = 0, lastRadius;
+  function emitEvent(kind, extra) {
+    if (disposed) return;
+    eventSeq++;
+    var ev = { kind: kind, id: SCENE_TAG + ":r" + round + "#" + eventSeq, round: round, t: t };
+    if (extra) for (var k in extra) ev[k] = extra[k];
+    onEvent(ev);
+  }
+  function crossed(mark) { /* 周期内阈值越过判定（含回绕） */
+    if (t >= tPrev) return tPrev < mark && t >= mark;
+    return mark > tPrev || mark <= t;
+  }
+  /* 旋转跳腾空曲线（与 RFe/jump 窗口一致）：13.5 起跳，13.644–14.14 离冰 */
+  function airAt(sk, ts) {
+    if (!sk || sk.role !== "twirler") return 0;
+    var ju = (ts - 13.5) / 0.8;
+    if (ju <= 0.18 || ju >= 0.8) return 0;
+    return Math.sin(((ju - 0.18) / 0.62) * Math.PI);
+  }
 
   var eFe = [mu(".S.", ".B.", ".B.", ".S."), mu(".K.", "KKK", "KLK", ".K."), mu(".P.", "PPP", "PPP", "...")];
   var vIe = [mu(".HHHHHH.", "HHHHHHHH", "HHHHHHHH", "HHHHHHHH", "HHHHHHHH", ".HHHHHH."), mu(".CCCCCC.", "CCCCCCCC", "CCCCCCCC", "CCCCCCCC", "CCCCCCCC", ".CCBBCC."), mu("..CCCC..", ".CCCCCC.", ".CCCCCC.", ".CCCCCC.", ".CCCCCC.", "..CBBC.."), mu(".CFFFFC.", "CCCCCCCC", "CCCCCCCC", "CCCCCCCC", "CCCCCCCC", ".CCBBCC."), mu("..FFFF..", ".CCCCCC.", ".CCCCCC.", ".CCCCCC.", ".CCCCCC.", "..CCCC..")];
@@ -40,7 +82,7 @@ function zuFrostRinkCreateSkatingScene(opts) {
   ];
 
   function buildLayout(nextW, nextH, borderRadius) {
-    var bounds = V.REe(nextW, nextH, borderRadius, 56), f = V.TV.Cu, rng = V.AU(V.BU(seed, 20903));
+    var bounds = V.REe(nextW, nextH, borderRadius, 56), f = V.TV.Cu, rng = frRng(frHash3(seed, 20903, 0));
     var Lo = 1.3 * V.TV.G$ * bounds.Cg, zoneW = Math.max(1, bounds.myd - bounds.Szc), count = zoneW >= 300 ? 4 : 3;
     var r = (bounds.Szc + bounds.myd) * 0.5, u = Math.max(40, zoneW * 0.5 - 7 * Lo);
     var aTop = Math.min(bounds.l2 - 24, bounds.Tqa.bottom + Math.max(18.2 * bounds.Cg * V.TV.aV + 2 * bounds.Cg, 11 * bounds.Cg));
@@ -151,12 +193,42 @@ function zuFrostRinkCreateSkatingScene(opts) {
   }
 
   function setup(nextW, nextH, borderRadius) {
-    w = Math.max(160, Math.round(nextW)); h = Math.max(64, Math.round(nextH));
+    w = Math.max(96, Math.round(nextW)); h = Math.max(36, Math.round(nextH));
+    lastRadius = borderRadius;
     layout = buildLayout(w, h, borderRadius);
   }
-  function step(dt) { dt = Math.min(0.05, Math.max(0.001, dt)); t = (t + dt) % CYCLE; }
+  /* resize：只重投影（layout 重建），t／round 不动 */
+  function resize(nextW, nextH, borderRadius) {
+    if (disposed) return;
+    var nw = Math.max(96, Math.round(nextW)), nh = Math.max(36, Math.round(nextH));
+    if (nw === w && nh === h && layout) return;
+    w = nw; h = nh;
+    if (borderRadius !== undefined) lastRadius = borderRadius;
+    layout = buildLayout(w, h, lastRadius);
+  }
+  function step(dt) {
+    if (disposed) return;
+    dt = Math.min(0.05, Math.max(0.001, dt));
+    tPrev = t;
+    t = (t + dt) % CYCLE;
+    if (t < tPrev) {
+      cycles++; round++;
+      seed = frHash3(sessionSeed, SCENE_ID, round);
+      layout = buildLayout(w, h, lastRadius);
+    }
+    if (crossed(11.2)) emitEvent("spin");
+    if (crossed(13.5)) emitEvent("jump");
+    if (crossed(14.14)) emitEvent("land");
+    if (crossed(18.8)) emitEvent("finale");
+  }
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    layout = null;
+  }
 
   function render(ctx, dark, dpr, opts2) {
+    if (disposed) return;
     if (!layout) setup(w, h, opts2 && opts2.borderRadius);
     var L = layout, bounds = L.bounds, cg = bounds.Cg, Lo = L.Lo, pal = V.SV[dark ? "dark" : "light"];
     var entities = [], ribbons = [], particles = [], tracks = [], glows = [];
@@ -218,13 +290,13 @@ function zuFrostRinkCreateSkatingScene(opts) {
         }
       }
 
-      /* Exact ZFe twin-blade pixel-grid skate tracks */
+      /* Exact ZFe twin-blade pixel-grid skate tracks（腾空期间不采样：离冰不留轨迹，落冰恢复） */
       var t0 = Math.max(0, t - 1.5), steps = Math.max(1, Math.round((t - t0) / 0.1));
       for (var foot = 0; foot < 2; foot++) {
         var prev = null;
         for (var st = 0; st <= steps; st++) {
           var ts = t0 + (t - t0) * (st / steps), k2 = sampleKin(L, sk, ts), spd2 = V.smooth(2 * Lo, 30 * Lo, k2.speed);
-          if (spd2 < 0.05) { prev = null; continue; }
+          if (spd2 < 0.05 || airAt(sk, ts) > 0) { prev = null; continue; }
           var yd = V.TU(k2.vx, k2.vy), ph = Math.sin(ts * hV * 1.1 + sk.wIb), fm = foot === 0 ? Math.max(0, ph) : Math.max(0, -ph);
           var off = (1.6 + 1.1 * fm) * Lo * sk.spec.scale * (foot === 0 ? -1 : 1);
           var cur = { x: k2.x + Math.cos(yd) * off, y: k2.y + Math.sin(yd) * off, a: spd2 * (0.6 + 0.4 * fm) };
@@ -251,6 +323,11 @@ function zuFrostRinkCreateSkatingScene(opts) {
           var ang = (idx / 16) * hV + rng() * 0.2, rr = (3 + 13 * V.easeOut(u)) * Lo;
           particles.push({ pos: { x: kin.x + Math.cos(ang) * rr, y: kin.y + Math.sin(ang) * rr, z: (0.6 + Math.sin(u * Math.PI) * 2.4) * Lo }, bt: (idx % 3 === 0 ? 1.6 : 1.1) * Math.max(0.8, Lo / 1.4), color: idx % 2 === 0 ? pal.fF : pal.hKb, opacity: (1 - u) * (idx % 3 === 0 ? 1 : 0.85), shape: "pixel", layer: "actor" });
         } });
+        /* 落冰雪雾（14.14 触地瞬间），收尾干净不残留 */
+        V.IU({ Pt: t, JJ: 14.14, eM: 0.55, count: 8, seed: V.BU(seed, 7100), emit: function (idx, age, u, rng) {
+          var ang = rng() * hV, rr = (2 + 8 * V.easeOut(u)) * Lo;
+          particles.push({ pos: { x: kin.x + Math.cos(ang) * rr, y: kin.y + Math.sin(ang) * rr * 0.5, z: Math.max(0, (5 * age - 16 * age * age)) * Lo }, bt: (idx % 2 === 0 ? 1.5 : 1.1) * Math.max(0.8, Lo / 1.4), color: pal.fF, opacity: (1 - u) * 0.9, shape: "pixel", layer: "actor" });
+        } });
       }
     }
 
@@ -272,5 +349,9 @@ function zuFrostRinkCreateSkatingScene(opts) {
     V.drawFrame(ctx, { entities: entities, ribbons: ribbons, particles: particles, tracks: tracks, glows: glows, iceUnderlay: iceUnderlay }, w, h, dark, dpr || 2, opts2);
   }
 
-  return { hiDpi: true, setup: setup, step: step, render: render, actorCount: function () { return layout ? layout.PNb.length : 4; } };
+  return {
+    hiDpi: true, setup: setup, step: step, render: render,
+    resize: resize, dispose: dispose,
+    actorCount: function () { return disposed || !layout ? 0 : layout.PNb.length; }
+  };
 }

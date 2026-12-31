@@ -4,14 +4,57 @@
  * and unified pixel-grid compositor (zuFrVoxel.drawFrame). */
 function zuFrostRinkCreateHockeyScene(opts) {
   var V = zuFrVoxel, U = V.U, mu = V.mu, cl = V.cloneModel, lerp = V.lerp, clamp = V.clamp;
+  /* W2 场景合同（IF-v1.1 §8）：场景内自建小 PRNG，seed = hash(sessionSeed, sceneId, round)；
+   * round／event 标识唯一；onEvent 为可选只读观测回调（宿主可接边沿上报，不传则零行为）。
+   * render 纯读：比分、事件只发生在 step。 */
+  var SCENE_ID = 11, SCENE_TAG = "hockey";
+  function frHash3(a, b, c) {
+    var h = 2166136261 >>> 0;
+    h = Math.imul(h ^ (a | 0), 16777619) >>> 0;
+    h = Math.imul(h ^ (b | 0), 16777619) >>> 0;
+    h = Math.imul(h ^ (c | 0), 16777619) >>> 0;
+    return (h ^ (h >>> 13)) >>> 0;
+  }
+  function frRng(s) {
+    var b = s >>> 0;
+    return function () {
+      b = (b + 0x6D2B79F5) >>> 0;
+      var c = Math.imul(b ^ (b >>> 15), 1 | b);
+      c ^= c + Math.imul(c ^ (c >>> 7), 61 | c);
+      return ((c ^ (c >>> 14)) >>> 0) / 4294967296;
+    };
+  }
   var onGoal = opts && typeof opts.onGoal === "function" ? opts.onGoal : function () { };
   var getTotalGoals = opts && typeof opts.getTotalGoals === "function" ? opts.getTotalGoals : function () { return 0; };
-  var w = 640, h = 104, t = 0, seed = opts && Number.isFinite(opts.seed) ? (opts.seed >>> 0) : 20261215;
-  var rng = V.AU(V.BU(seed, 101));
+  var onEvent = opts && typeof opts.onEvent === "function" ? opts.onEvent : function () { };
+  var sessionSeed = opts && Number.isFinite(opts.seed) ? (opts.seed >>> 0) : 20261215;
+  var round = opts && Number.isFinite(opts.round) ? (opts.round >>> 0) : 0;
+  var w = 640, h = 104, t = 0, seed = frHash3(sessionSeed, SCENE_ID, round);
+  var rng = frRng(seed);
+  var disposed = false, eventSeq = 0;
+  function emitEvent(kind, extra) {
+    if (disposed) return;
+    eventSeq++;
+    var ev = { kind: kind, id: SCENE_TAG + ":r" + round + "#" + eventSeq, round: round, t: t };
+    if (extra) for (var k in extra) ev[k] = extra[k];
+    onEvent(ev);
+  }
   var puck = { x: 320, y: 58, vx: 60, vy: 16, owner: null, cooldown: 0 };
   var skaters = [], goalies = [], tracks = [], particles = [], shotLines = [], popups = [];
   var celebration = 0, celebrationTeam = -1, goalHit = [0, 0], goalieSave = [0, 0];
   var scores = [0, 0], goalFlash = [0, 0], milestoneFlash = 0, faceoffPending = false, faceoffDir = 1;
+  /* 平局加时：有效比赛 14s 后若平局进入加时（金球制），加时最长 6s 有截止——绝不卡住下一场 */
+  var SERIES_LEN = 14, OT_LEN = 6;
+  var seriesClock = 0, overtime = 0, otClock = 0, pendingSeriesEnd = null; /* null 无；否则胜队 0/1，-1 平局截止 */
+  var geo = { leftGoalX: 192, rightGoalX: 448, midY: 64, minY: 35, maxY: 96 };
+  function computeGeometry() {
+    var rinkSpan = Math.max(64, Math.min(w - 48, Math.round(w * 0.40)));
+    geo.leftGoalX = Math.round((w - rinkSpan) * 0.5);
+    geo.rightGoalX = Math.round((w + rinkSpan) * 0.5);
+    geo.midY = Math.round(h * 0.62);
+    geo.minY = Math.max(14, Math.round(h * 0.34));
+    geo.maxY = Math.max(geo.minY + 12, h - 8);
+  }
 
   /* Exact EFe/tIe 16x8x10 pond hockey goal */
   var tIe = [];
@@ -183,30 +226,30 @@ function zuFrostRinkCreateHockeyScene(opts) {
     };
   }
 
+  function reproject() {
+    var minY = geo.minY, maxY = geo.maxY;
+    goalies[0].goalX = geo.leftGoalX; goalies[0].x = geo.leftGoalX + 20; goalies[0].y = clamp(goalies[0].y, minY, maxY);
+    goalies[1].goalX = geo.rightGoalX; goalies[1].x = geo.rightGoalX - 20; goalies[1].y = clamp(goalies[1].y, minY, maxY);
+    for (var si = 0; si < skaters.length; si++) {
+      skaters[si].x = clamp(skaters[si].x, geo.leftGoalX + 26, geo.rightGoalX - 26);
+      skaters[si].y = clamp(skaters[si].y, minY, maxY);
+    }
+    puck.x = clamp(puck.x, geo.leftGoalX + 10, geo.rightGoalX - 10);
+    puck.y = clamp(puck.y, minY, maxY);
+  }
   function setup(nextW, nextH) {
-    w = Math.max(160, Math.round(nextW));
-    h = Math.max(64, Math.round(nextH));
-    var rinkSpan = Math.min(w - 96, Math.max(220, Math.round(w * 0.40)));
-    var leftGoalX = Math.round((w - rinkSpan) * 0.5);
-    var rightGoalX = Math.round((w + rinkSpan) * 0.5);
-    var midY = Math.round(h * 0.62);
-    var minY = Math.max(32, Math.round(h * 0.34)), maxY = Math.max(minY + 24, h - 10);
-    var compact = w < 380, wantSkaters = compact ? 2 : 4;
+    w = Math.max(96, Math.round(nextW));
+    h = Math.max(36, Math.round(nextH));
+    computeGeometry();
+    var midY = geo.midY, compact = w < 380, wantSkaters = compact ? 2 : 4;
     if (goalies.length === 2 && skaters.length === wantSkaters) {
-      goalies[0].goalX = leftGoalX; goalies[0].x = leftGoalX + 18; goalies[0].y = clamp(goalies[0].y, minY, maxY);
-      goalies[1].goalX = rightGoalX; goalies[1].x = rightGoalX - 18; goalies[1].y = clamp(goalies[1].y, minY, maxY);
-      for (var si = 0; si < skaters.length; si++) {
-        skaters[si].x = clamp(skaters[si].x, leftGoalX + 26, rightGoalX - 26);
-        skaters[si].y = clamp(skaters[si].y, minY, maxY);
-      }
-      puck.x = clamp(puck.x, leftGoalX + 10, rightGoalX - 10);
-      puck.y = clamp(puck.y, minY, maxY);
+      reproject();
       return;
     }
     /* FIX: local +y is FRONT -> facing RIGHT (+x) is -PI/2, facing LEFT (-x) is +PI/2! */
     goalies = [
-      { x: leftGoalX + 18, y: midY, team: 0, yaw: -Math.PI * 0.5, goalX: leftGoalX, phase: 0 },
-      { x: rightGoalX - 18, y: midY, team: 1, yaw: Math.PI * 0.5, goalX: rightGoalX, phase: 1.4 }
+      { x: geo.leftGoalX + 20, y: midY, team: 0, yaw: -Math.PI * 0.5, goalX: geo.leftGoalX, phase: 0, commitT: 0, commitY: midY },
+      { x: geo.rightGoalX - 20, y: midY, team: 1, yaw: Math.PI * 0.5, goalX: geo.rightGoalX, phase: 1.4, commitT: 0, commitY: midY }
     ];
     skaters = compact ? [
       { x: w * 0.43, y: midY - 12, vx: 0, vy: 0, turn: 0, team: 0, role: 0, yaw: -Math.PI * 0.5, phase: 0, kit: "a-helmet", trailL: [], trailR: [], shotTimer: 0 },
@@ -218,6 +261,28 @@ function zuFrostRinkCreateHockeyScene(opts) {
       { x: w * 0.57, y: midY + 12, vx: 0, vy: 0, turn: 0, team: 1, role: 1, yaw: Math.PI * 0.6, phase: 3.4, kit: "b-beanie", trailL: [], trailR: [], shotTimer: 0 }
     ];
     resetPuck(1); particles = []; goalHit = [0, 0]; goalieSave = [0, 0];
+  }
+  /* resize：只重投影坐标、更新内部尺寸；不重置计时／比分／round。宽度跨档只增删配角。 */
+  function resize(nextW, nextH) {
+    if (disposed) return;
+    var nw = Math.max(96, Math.round(nextW)), nh = Math.max(36, Math.round(nextH));
+    if (nw === w && nh === h) return;
+    w = nw; h = nh;
+    computeGeometry();
+    if (goalies.length !== 2) return; /* setup 之前 resize 只更新尺寸 */
+    reproject();
+    var want = w < 380 ? 2 : 4, midY = geo.midY;
+    while (skaters.length > want) skaters.pop();
+    while (skaters.length < want) {
+      var idx = skaters.length, team = idx % 2, role = idx >= 2 ? 1 : 0;
+      skaters.push({
+        x: clamp(w * (0.43 + 0.06 * (idx & 1)), geo.leftGoalX + 26, geo.rightGoalX - 26),
+        y: clamp(midY + (idx % 2 === 0 ? -14 : 12), geo.minY, geo.maxY),
+        vx: 0, vy: 0, turn: 0, team: team, role: role, yaw: team === 0 ? -Math.PI * 0.5 : Math.PI * 0.5,
+        phase: idx * 1.3, kit: team === 0 ? (role === 0 ? "a-helmet" : "a-beanie") : (role === 0 ? "b-helmet" : "b-beanie"),
+        trailL: [], trailR: [], shotTimer: 0
+      });
+    }
   }
   function resetPuck(dir) {
     puck.x = w * 0.5; puck.y = h * 0.62 + (rng() - 0.5) * 12;
@@ -237,9 +302,23 @@ function zuFrostRinkCreateHockeyScene(opts) {
       });
     }
   }
+  function endSeries(winner) {
+    pendingSeriesEnd = null;
+    emitEvent("seriesEnd", { winner: winner, score: [scores[0], scores[1]], overtime: overtime === 1 });
+    round++;
+    seed = frHash3(sessionSeed, SCENE_ID, round);
+    rng = frRng(seed);
+    scores = [0, 0]; seriesClock = 0; overtime = 0; otClock = 0;
+    celebration = 0; celebrationTeam = -1; milestoneFlash = 0;
+    goalHit = [0, 0]; goalFlash = [0, 0]; faceoffPending = false;
+    resetPuck(1);
+    emitEvent("roundStart", { round: round });
+  }
   function triggerGoal(side, goalX, midY) {
     var scorer = side === 0 ? 1 : 0;
     scores[scorer]++;
+    emitEvent("goal", { scorer: scorer, score: [scores[0], scores[1]], overtime: overtime === 1 });
+    if (overtime && pendingSeriesEnd === null) pendingSeriesEnd = scorer; /* 加时金球：庆祝完直接结束本轮 */
     celebration = 1.45; celebrationTeam = scorer;
     goalHit[side] = 1; goalFlash[side] = 1.45;
     faceoffPending = true; faceoffDir = side === 0 ? 1 : -1;
@@ -265,13 +344,33 @@ function zuFrostRinkCreateHockeyScene(opts) {
   }
 
   function step(dt) {
+    if (disposed) return;
     dt = Math.min(0.05, Math.max(0.001, dt));
     t += dt;
     var leftGoalX = goalies[0].goalX, rightGoalX = goalies[1].goalX;
-    var minY = Math.max(32, Math.round(h * 0.34)), maxY = Math.max(minY + 24, h - 10), midY = h * 0.62;
+    var minY = geo.minY, maxY = geo.maxY, midY = h * 0.62;
     if (celebration > 0) {
       celebration = Math.max(0, celebration - dt);
-      if (celebration <= 0 && faceoffPending) { faceoffPending = false; celebrationTeam = -1; resetPuck(faceoffDir); }
+      if (celebration <= 0) {
+        if (pendingSeriesEnd !== null) endSeries(pendingSeriesEnd);
+        else if (faceoffPending) { faceoffPending = false; celebrationTeam = -1; emitEvent("faceoff", { dir: faceoffDir }); resetPuck(faceoffDir); }
+      }
+    }
+    /* 平局加时（越过阈值判，不按时间相等）：有效比赛 SERIES_LEN 秒后平局进加时，加时 OT_LEN 秒有截止；
+     * 比赛钟只在庆祝／争球时暂停（射门冷却不打断比赛计时）。 */
+    var inPlay = !faceoffPending && celebration <= 0;
+    if (inPlay) {
+      seriesClock += dt;
+      if (overtime) {
+        otClock += dt;
+        if (otClock >= OT_LEN && pendingSeriesEnd === null) { emitEvent("overtimeTimeout"); pendingSeriesEnd = -1; }
+      } else if (seriesClock >= SERIES_LEN && scores[0] === scores[1]) {
+        overtime = 1; otClock = 0;
+        emitEvent("overtimeBegin");
+      } else if (seriesClock >= SERIES_LEN && pendingSeriesEnd === null && celebration <= 0 && !faceoffPending) {
+        pendingSeriesEnd = scores[0] > scores[1] ? 0 : 1;
+      }
+      if (pendingSeriesEnd !== null && celebration <= 0 && !faceoffPending) endSeries(pendingSeriesEnd);
     }
     if (milestoneFlash > 0) milestoneFlash = Math.max(0, milestoneFlash - dt);
     for (var hi = 0; hi < 2; hi++) {
@@ -288,7 +387,10 @@ function zuFrostRinkCreateHockeyScene(opts) {
     var creaseTop = Math.max(minY, midY - 12), creaseBot = Math.min(maxY, midY + 12);
     for (var g = 0; g < goalies.length; g++) {
       var gl = goalies[g];
-      if (!faceoffPending) gl.y += (clamp(puck.y, creaseTop, creaseBot) - gl.y) * Math.min(1, dt * 6.5);
+      /* 门将反应延迟：跟踪 ~0.22s 前的冰球 y（采样保持），横传死角可以被打进 */
+      gl.memoT = (gl.memoT || 0) + dt;
+      if (gl.memoT >= 0.3) { gl.memoT = 0; gl.memoY = puck.y; }
+      if (!faceoffPending) gl.y += (clamp(gl.memoY === undefined ? puck.y : gl.memoY, creaseTop, creaseBot) - gl.y) * Math.min(1, dt * 3.2);
       gl.phase += dt * 1.8;
     }
 
@@ -340,9 +442,11 @@ function zuFrostRinkCreateHockeyScene(opts) {
         if (puck.owner === null && puck.cooldown <= 0 && Math.hypot(puck.x - s.x, puck.y - s.y) < 16) puck.owner = s;
         else if (puck.owner === s) {
           puck.x = s.x - Math.sin(s.yaw) * 10; puck.y = s.y + Math.cos(s.yaw) * 8;
-          if (Math.abs(atkGoalX - s.x) < Math.max(76, (rightGoalX - leftGoalX) * 0.36) && rng() < dt * 2.1) {
-            var sdx = atkGoalX - puck.x, sdy = (midY + (rng() - 0.5) * 16) - puck.y, sd = Math.hypot(sdx, sdy) || 1;
-            puck.vx = (sdx / sd) * 195; puck.vy = (sdy / sd) * 195; puck.owner = null; puck.cooldown = 0.28; s.shotTimer = 0.65;
+          if (Math.abs(atkGoalX - s.x) < Math.max(76, (rightGoalX - leftGoalX) * 0.36) && rng() < dt * (overtime ? 2.6 : 2.1)) {
+            /* 射门瞄准门内 ±20（门嘴 ±12），配合门将 dt*3.6 的跟踪延迟，死角球可破门 */
+            var sdx = atkGoalX - puck.x, sdy = (midY + (rng() - 0.5) * 48) - puck.y, sd = Math.hypot(sdx, sdy) || 1;
+            puck.vx = (sdx / sd) * 195; puck.vy = (sdy / sd) * 195; puck.owner = null; puck.cooldown = 0.6; s.shotTimer = 0.65; /* 射门热球 0.6s 内不可被中途抢断，由门将决定扑救或进球 */
+            emitEvent("shot", { team: s.team, overtime: overtime === 1 });
             spawnSpray(puck.x, puck.y, puck.vx, puck.vy, 6);
           }
         }
@@ -350,25 +454,30 @@ function zuFrostRinkCreateHockeyScene(opts) {
     }
 
     if (!faceoffPending && puck.owner === null) {
-      puck.x += puck.vx * dt; puck.y += puck.vy * dt;
       puck.vx *= Math.pow(0.42, dt); puck.vy *= Math.pow(0.42, dt);
-      if (puck.y < minY) { puck.y = minY; puck.vy = Math.abs(puck.vy) * 0.8; }
-      if (puck.y > maxY) { puck.y = maxY; puck.vy = -Math.abs(puck.vy) * 0.8; }
-      for (var k = 0; k < goalies.length; k++) {
-        var gk = goalies[k];
-        if (Math.hypot(puck.x - gk.x, puck.y - gk.y) < 14) {
-          puck.vx = (gk.team === 0 ? 1 : -1) * (96 + rng() * 44);
-          puck.vy = (rng() - 0.5) * 84; puck.cooldown = 0.20; goalieSave[k] = 1.0;
-          spawnSpray(puck.x, puck.y, puck.vx, puck.vy, 6);
+      /* 快物体分步：每子步 ≤4px，慢帧不穿门柱／不穿守门员 */
+      var sp0 = Math.hypot(puck.vx, puck.vy), nSub = Math.max(1, Math.min(6, Math.ceil((sp0 * dt) / 4))), sdt = dt / nSub;
+      for (var sub = 0; sub < nSub && !faceoffPending; sub++) {
+        puck.x += puck.vx * sdt; puck.y += puck.vy * sdt;
+        if (puck.y < minY) { puck.y = minY; puck.vy = Math.abs(puck.vy) * 0.8; }
+        if (puck.y > maxY) { puck.y = maxY; puck.vy = -Math.abs(puck.vy) * 0.8; }
+        for (var k = 0; k < goalies.length; k++) {
+          var gk = goalies[k];
+          if (Math.hypot(puck.x - gk.x, puck.y - gk.y) < 8) {
+            puck.vx = (gk.team === 0 ? 1 : -1) * (96 + rng() * 44);
+            puck.vy = (rng() - 0.5) * 84; puck.cooldown = 0.20; goalieSave[k] = 1.0;
+            emitEvent("save", { team: gk.team });
+            spawnSpray(puck.x, puck.y, puck.vx, puck.vy, 6);
+          }
         }
-      }
-      var inMouth = Math.abs(puck.y - midY) <= 12;
-      if (puck.x <= leftGoalX + 6) {
-        if (inMouth) triggerGoal(0, leftGoalX, midY);
-        else { puck.x = leftGoalX + 8; puck.vx = Math.abs(puck.vx) * 0.8; }
-      } else if (puck.x >= rightGoalX - 6) {
-        if (inMouth) triggerGoal(1, rightGoalX, midY);
-        else { puck.x = rightGoalX - 8; puck.vx = -Math.abs(puck.vx) * 0.8; }
+        var inMouth = Math.abs(puck.y - midY) <= 14;
+        if (puck.x <= leftGoalX + 6) {
+          if (inMouth) triggerGoal(0, leftGoalX, midY);
+          else { puck.x = leftGoalX + 8; puck.vx = Math.abs(puck.vx) * 0.8; }
+        } else if (puck.x >= rightGoalX - 6) {
+          if (inMouth) triggerGoal(1, rightGoalX, midY);
+          else { puck.x = rightGoalX - 8; puck.vx = -Math.abs(puck.vx) * 0.8; }
+        }
       }
     }
     for (var pi = particles.length - 1; pi >= 0; pi--) {
@@ -378,6 +487,7 @@ function zuFrostRinkCreateHockeyScene(opts) {
   }
 
   function render(ctx, dark, dpr, opts2) {
+    if (disposed) return;
     var pal = V.SV[dark ? "dark" : "light"], cg = V.computeCg(w, h);
     tracks.length = 0; shotLines.length = 0;
     for (var s = 0; s < skaters.length; s++) {
@@ -471,5 +581,17 @@ function zuFrostRinkCreateHockeyScene(opts) {
     }
   }
 
-  return { hiDpi: true, setup: setup, step: step, render: render, actorCount: function () { return skaters.length + goalies.length + 1; } };
+  /* dispose：释放尾迹／粒子／弹幕等数组与对 ctx 的引用；场景内无全局计时器，直接清账即可 */
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    skaters = []; goalies = []; particles = []; popups = []; shotLines = []; tracks = [];
+    puck.owner = null; puck.vx = 0; puck.vy = 0;
+  }
+
+  return {
+    hiDpi: true, setup: setup, step: step, render: render,
+    resize: resize, dispose: dispose,
+    actorCount: function () { return disposed ? 0 : skaters.length + goalies.length + 1; }
+  };
 }

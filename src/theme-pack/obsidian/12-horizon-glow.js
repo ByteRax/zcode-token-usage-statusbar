@@ -9,7 +9,7 @@ function zuObsidianHorizonWorkerMain() {
   "use strict";
   var gl = null, prog = null, uniforms = {}, canvas = null;
   var vsSrc = "", fsSrc = "", width = 0, height = 0, dpr = 1;
-  var timeSec = 0, frames = 0, rafId = null, lastDrawMs = 0, lastReportMs = 0;
+  var timeSec = 0, frames = 0, rafId = null, wakeTimer = null, lastDrawMs = 0, lastReportMs = 0;
   var disposed = false, paused = false, slowBreath = false, enabled = true;
   var state = { str: 0.72, reach: 0.58, dark: true, speed: 1, colA: [0.4, 0.6, 0.96], colB: [0.65, 0.54, 0.98], colC: [0.96, 0.66, 0.46], isHome: true, ambient: 0.75 };
   var ptrX = 0.5, ptrY = 0.92, ptrTX = 0.5, ptrTY = 0.92, ptrS = 0, ptrTS = 0;
@@ -29,7 +29,8 @@ function zuObsidianHorizonWorkerMain() {
     var t = now();
     if (!force && t - lastReportMs < 480) return;
     lastReportMs = t;
-    self.postMessage({ type: "stats", frames: frames });
+    /* W2：t＝Worker 累计相位随 stats 下发——主线程回退时采纳同一相位，回退／暂停／恢复不跳变 */
+    self.postMessage({ type: "stats", frames: frames, t: timeSec });
   }
   function drawFrame(dt) {
     if (disposed || !gl || !prog || !canvas || width <= 0 || height <= 0) return;
@@ -65,16 +66,31 @@ function zuObsidianHorizonWorkerMain() {
       cancelAnimationFrame(rafId);
       rafId = null;
     }
+    if (wakeTimer !== null && typeof clearTimeout === "function") { clearTimeout(wakeTimer); wakeTimer = null; }
   }
+  /* W2（S2 / P1）：slowBreath（软暂停）不再用 rAF 空转等待——停掉 rAF，改单个定时器低频唤醒，
+   * 每 140ms 画一帧环境呼吸；恢复后回到 rAF 路径。静态收敛（禁用／暂停／零预算）仍然完全停止。 */
   function scheduleTick() {
-    if (disposed || rafId !== null || !enabled || paused || state.ambient <= 0.005 || !gl) return;
+    if (disposed || rafId !== null || wakeTimer !== null || !enabled || paused || state.ambient <= 0.005 || !gl) return;
+    if (slowBreath && typeof setTimeout === "function") {
+      wakeTimer = setTimeout(function () {
+        wakeTimer = null;
+        if (disposed || !enabled || paused || state.ambient <= 0.005) { clearGL(); return; }
+        var t = now();
+        var elapsed = Math.max(100, t - lastDrawMs);
+        lastDrawMs = t;
+        drawFrame(Math.min(0.08, Math.max(0.004, elapsed / 1000)));
+        scheduleTick();
+      }, 140);
+      return;
+    }
     if (typeof requestAnimationFrame !== "function") return;
     lastDrawMs = now();
     function tick(ts) {
       rafId = null;
       if (disposed || !enabled || paused || state.ambient <= 0.005) { clearGL(); return; }
       var t = typeof ts === "number" ? ts : now();
-      var minMs = slowBreath ? 140 : (pulseAmp > 0.05 ? 0 : (state.speed > 1.2 ? 32 : 40));
+      var minMs = pulseAmp > 0.05 ? 0 : (state.speed > 1.2 ? 32 : 40);
       var elapsed = t - lastDrawMs;
       if (elapsed >= minMs) {
         lastDrawMs = t;
@@ -135,7 +151,7 @@ function zuObsidianHorizonWorkerMain() {
       if (m.state) state = m.state;
       if (typeof m.enabled === "boolean") enabled = m.enabled;
       if (typeof m.paused === "boolean") paused = m.paused;
-      if (typeof m.softPaused === "boolean") slowBreath = m.softPaused;
+      if (typeof m.softPaused === "boolean" && m.softPaused !== slowBreath) { slowBreath = m.softPaused; stopLoop(); }
       if (!enabled || paused || state.ambient <= 0.005) { clearGL(); stopLoop(); report(true); }
       else { drawFrame(0.016); scheduleTick(); }
     } else if (m.type === "pulse") {
@@ -158,7 +174,7 @@ function zuObsidianHorizonWorkerMain() {
           if (ext && typeof ext.loseContext === "function") ext.loseContext();
         } catch (e) { }
       }
-      gl = null; prog = null;
+      gl = null; prog = null; canvas = null;
     }
   };
 }
@@ -172,7 +188,8 @@ function zuObsidianCreateHorizonGlow(opts) {
   var semantic = "idle", semanticAt = 0, lastSemantic = "idle";
   var ptrX = 0.5, ptrY = 0.92, ptrTargetX = 0.5, ptrTargetY = 0.92, ptrStr = 0, ptrTargetStr = 0;
   var pulseX = 0.5, pulseAmp = 0;
-  var worker = null, workerUrl = null, workerReady = false, workerErrors = 0, workerFrames = 0, lastPtrPostAt = 0;
+  var worker = null, workerUrl = null, workerReady = false, workerErrors = 0, workerFrames = 0, workerTimeSec = 0, lastPtrPostAt = 0;
+  var onWake = typeof opts.onWake === "function" ? opts.onWake : function () { };
 
   var VS_SRC = [
     "#version 300 es",
@@ -246,6 +263,7 @@ function zuObsidianCreateHorizonGlow(opts) {
     if (cur === "long-task-complete" && age > 1400) { cur = semantic = "idle"; }
     else if (cur === "error" && age > 1500) { cur = semantic = "idle"; }
     else if (cur === "focus-fade" && age > 900) { cur = semantic = (aiPhase === "generating" || aiPhase === "tool" ? "running" : "idle"); }
+    else if (cur === "input-flash" && age > 420) { cur = semantic = (aiPhase === "generating" || aiPhase === "tool" ? "running" : "idle"); }
     var strBoost = 1.0, reachBoost = 0.0, speedBoost = 1.0;
     if (cur === "running") { strBoost = 1.24; reachBoost = 0.06; speedBoost = 1.48; }
     else if (cur === "awaiting-decision") { strBoost = 1.22 + 0.16 * Math.sin(age * 0.004); reachBoost = 0.05; speedBoost = 1.15; }
@@ -258,12 +276,15 @@ function zuObsidianCreateHorizonGlow(opts) {
     } else if (cur === "focus-fade") {
       var f = 1 - Math.min(1, age / 900);
       strBoost = 1.0 + 0.22 * f; speedBoost = 1.15;
+    } else if (cur === "input-flash") {
+      /* 输入局部亮（IF-v1.1 D）：短促轻度增亮，不动色相与扩散，不抢风险提示 */
+      strBoost = 1.0 + 0.14 * (1 - Math.min(1, age / 420));
     }
     return { name: cur, strBoost: strBoost, reachBoost: reachBoost, speedBoost: speedBoost };
   }
 
   function paletteColors(semName) {
-    var pal = ZU_OBSIDIAN_PALETTES[paletteId] || ZU_OBSIDIAN_PALETTES.obsidian;
+    var pal = (typeof zuObsidianGetPalette === "function" && zuObsidianGetPalette(paletteId)) || ZU_OBSIDIAN_PALETTES.obsidian;
     var a = colorTriplet(pal.glowRgb), b = colorTriplet(pal.glowAltRgb);
     var c = pal.dark ? [0.96, 0.66, 0.46] : [0.06, 0.65, 0.91];
     if (accent && accent !== "follow" && ZU_OBSIDIAN_ACCENTS[accent]) {
@@ -274,6 +295,10 @@ function zuObsidianCreateHorizonGlow(opts) {
     else if (semName === "awaiting-decision") { b = [0.96, 0.74, 0.29]; c = [0.95, 0.62, 0.32]; }
     else if (semName === "error" || aiRisk === "critical") { c = [0.94, 0.36, 0.34]; }
     else if (aiRisk === "warn") { c = [0.95, 0.72, 0.29]; }
+    /* 语义状态光相位色（W2 S3／06-ART）：思考紫、生成蓝、工具青；风险色优先级更高（上面已覆盖） */
+    else if (aiPhase === "thinking") { b = [0.60, 0.46, 0.95]; c = [0.72, 0.58, 0.99]; }
+    else if (aiPhase === "generating") { b = [0.22, 0.49, 0.98]; c = [0.36, 0.62, 1.0]; }
+    else if (aiPhase === "tool") { b = [0.12, 0.68, 0.80]; c = [0.28, 0.83, 0.90]; }
     /* Ice-crystal tint coordination when FrostRink is frozen */
     if (frostTint && semName !== "error" && aiRisk !== "critical") {
       a = [a[0] * 0.62 + 0.48 * 0.38, a[1] * 0.62 + 0.80 * 0.38, a[2] * 0.62 + 1.0 * 0.38];
@@ -287,7 +312,8 @@ function zuObsidianCreateHorizonGlow(opts) {
     var busyBoost = aiPhase === "generating" || aiPhase === "tool" ? 1.55 : (aiPhase === "thinking" ? 1.28 : 1.0);
     var speed = Math.max(busyBoost, sem.speedBoost) + Math.min(0.6, (aiSpeed || 0) / 300);
     var cols = paletteColors(sem.name);
-    var str = (isHome ? 0.66 : 0.46) * ambient * sem.strBoost * (aiPhase === "idle" ? 1.0 : 1.08);
+    /* 空闲低亮（06-ART）：无任务时整体亮度压低，忙时抬升 */
+    var str = (isHome ? 0.66 : 0.46) * ambient * sem.strBoost * (aiPhase === "idle" ? 0.9 : 1.08);
     if (!cols.dark) str *= 0.76;
     var reach = (isHome ? 0.40 : 0.24) + sem.reachBoost * 0.7;
     return { str: str, reach: reach, dark: cols.dark, speed: speed, colA: cols.a, colB: cols.b, colC: cols.c, isHome: isHome, ambient: ambient };
@@ -334,11 +360,16 @@ function zuObsidianCreateHorizonGlow(opts) {
   function fallbackFromWorker() {
     if (!host) return;
     disposeWorker();
+    /* 统一时钟（W2）：采纳 Worker 累计相位再重建后端，回退瞬间画面相位不跳回起点 */
+    timeSec = workerTimeSec;
     if (canvas && typeof canvas.remove === "function") canvas.remove();
     canvas = createCanvasEl();
     host.appendChild(canvas);
     if (!initGL(canvas)) mode = "2d";
     if (width > 0 && height > 0) resize(width, height);
+    /* Worker 死亡后主循环不会自己醒（W0 缺口）：通知宿主按需恢复帧（无孤儿 Worker／双后端——旧 Worker
+     * 已 terminate，旧 canvas 已移除，画布后端只剩新建的一个） */
+    onWake();
   }
   function tryInitWorker(cv) {
     if (!win || typeof win.Worker !== "function" || typeof win.Blob !== "function") return false;
@@ -359,9 +390,11 @@ function zuObsidianCreateHorizonGlow(opts) {
           else { workerErrors++; fallbackFromWorker(); }
         } else if (m.type === "stats") {
           workerFrames = m.frames || workerFrames;
+          if (typeof m.t === "number" && isFinite(m.t)) workerTimeSec = m.t;
         }
       };
       w.onerror = function () { if (worker !== w) return; workerErrors++; fallbackFromWorker(); };
+      w.onmessageerror = function () { if (worker !== w) return; workerErrors++; fallbackFromWorker(); };
       w.postMessage({ type: "init", canvas: off, vs: VS_SRC, fs: FS_SRC, width: width, height: height, dpr: dpr, state: buildRenderState() }, [off]);
       return true;
     } catch (e) {
@@ -552,7 +585,6 @@ function zuObsidianCreateHorizonGlow(opts) {
     if (typeof cfg.frostTint === "boolean") frostTint = cfg.frostTint;
     if (cfg.semantic) setSemanticState(cfg.semantic);
     if (cfg.ai) {
-      var prevPhase = aiPhase;
       aiPhase = cfg.ai.phase || "idle";
       aiRisk = cfg.ai.quotaRisk === "critical" || cfg.ai.contextRisk === "critical" ? "critical"
         : (cfg.ai.quotaRisk === "warn" || cfg.ai.contextRisk === "warn" ? "warn" : "normal");
@@ -560,7 +592,8 @@ function zuObsidianCreateHorizonGlow(opts) {
       if (cfg.ai.awaitingDecision) setSemanticState("awaiting-decision");
       else if (aiRisk === "critical") setSemanticState("error");
       else if (aiPhase === "generating" || aiPhase === "tool") setSemanticState("running");
-      else if ((prevPhase === "generating" || prevPhase === "tool") && aiPhase === "idle") setSemanticState("long-task-complete");
+      /* 相位回 idle 不再触发庆祝（W2 S3：取消不庆祝——completedInterrupted 不产 success；
+       * 绿色完成光改由 Core 离散 success 事件驱动，失败后 10s 内的 success 被包侧抑制） */
       else if (aiPhase === "idle" && semantic === "running") setSemanticState("idle");
       lastSemantic = semantic;
     }
@@ -596,6 +629,9 @@ function zuObsidianCreateHorizonGlow(opts) {
 
   function isOffloaded() { return mode === "worker-webgl2" && !!worker; }
 
+  /* W2：主线程 rAF 休眠判据——启用且有预算才需要帧（Worker 代跑时由 Worker 自己的循环负责） */
+  function needsFrame() { return enabled && !paused && ambient > 0.005; }
+
   function dispose() {
     if (mode === "worker-webgl2") disposeWorker();
     else { clear(); disposeGL(); }
@@ -613,6 +649,7 @@ function zuObsidianCreateHorizonGlow(opts) {
     clear: clear,
     configure: configure,
     isOffloaded: isOffloaded,
+    needsFrame: needsFrame,
     dispose: dispose,
     info: function () {
       var off = isOffloaded();
@@ -622,6 +659,7 @@ function zuObsidianCreateHorizonGlow(opts) {
         workerErrors: workerErrors,
         semantic: semantic || lastSemantic,
         frames: off ? workerFrames : frames,
+        t: off ? workerTimeSec : timeSec,
         width: width,
         height: height,
         frostTint: frostTint,

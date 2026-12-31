@@ -45,6 +45,30 @@ function raxCreateSnowTaleScene(opts) {
    * sprite＝既有 Sprite 池（Pixi 批处理）。当前上下文用不了实例化时回退 Sprite 池并记下原因（flakePathFallback），
    * 调试开关 __raxSnowFlakePath 可现场切换。 */
   var flakePath = opts.flakePath === "sprite" ? "sprite" : "instanced", flakeBatch = null, flakeInst = null, flakeAtlasSource = null, glLive = null;
+  /* W4·A04（IF-v2 §G）：snowDetail 渲染档——legacy＝现行表现（缺键/未知值同），rich＝本波细节全开，
+   * simple＝只留远／中两层＋基础材质。A03 在 01-config 加键；本侧只消费，解析集中在 39。 */
+  var detailLevel = typeof raxSnowDetailLevel === "function" ? raxSnowDetailLevel(opts.snowDetail) : "legacy";
+  var detailRich = detailLevel === "rich", detailSimple = detailLevel === "simple";
+  /* W4·A04：前景层（第四层）状态机与雪面点缀的复用缓冲（每场景一份，零逐帧分配）。 */
+  var fgState = null, fgAccents = [], fgTopBuf = [];
+  function fgTopList(snapshot) {
+    fgTopBuf.length = 0;
+    var piles = snapshot && snapshot.piles;
+    if (piles) for (var i = 0; i < piles.length; i++) {
+      var pl = piles[i];
+      if (pl && Number.isFinite(pl.x0) && Number.isFinite(pl.x1) && pl.heights && pl.heights.length) {
+        fgTopBuf.push({ x0: pl.x0, x1: pl.x1, topAt: pileTopAt(pl) });
+      }
+    }
+    return fgTopBuf;
+  }
+  /* 逐列高度 → 雪面 y（与 27／39 的 baseProfile−heights 同一口径；越界夹到端点列）。 */
+  function pileTopAt(pl) {
+    return function (x) {
+      var n = pl.heights.length, t = (x - pl.x0) / (pl.binWidth || 4), i = Math.max(0, Math.min(n - 1, Math.floor(t)));
+      return (pl.baseProfile && Number.isFinite(pl.baseProfile[i]) ? pl.baseProfile[i] : pl.baseY) - pl.heights[i];
+    };
+  }
   var flakeMetaCache = Object.create(null);   /* 按 kind→variant 缓存图集子帧元数据：热循环里不拼键字符串 */
   var glCounters = { drawCalls: 0, instancedCalls: 0, bufferDataBytes: 0, bufferSubDataBytes: 0 }, glFrame = null;
   function ensureFlakeBatch() {
@@ -96,14 +120,15 @@ function raxCreateSnowTaleScene(opts) {
   function applyTier(level) {
     var meshChanged = false;
     if (simulation && typeof simulation.setRenderTier === "function") { try { simulation.setRenderTier(level); } catch (e) { } }
-    if (pileMesh && typeof pileMesh.setSimple === "function") { try { meshChanged = pileMesh.setSimple(level >= 3); } catch (e) { } }
+    /* W4·A04：simple 档钉在基础材质（雪面网格的最简画法），与阶梯档位取高者。 */
+    if (pileMesh && typeof pileMesh.setSimple === "function") { try { meshChanged = pileMesh.setSimple(level >= 3 || detailSimple); } catch (e) { } }
     if (meshChanged) { lastPileSigs = []; stats.pileMode = pileMesh.stats().mode; }   /* 换绘制路径：下一帧全量重画 */
     /* SnowFX 5.2 R2：多层雪丘与二维雪浪按同一档位降级（降级次序见各分片；分片不在时零开销）。 */
-    if (duneLayers && typeof duneLayers.setSimple === "function") duneLayers.setSimple(level);
+    if (duneLayers && typeof duneLayers.setSimple === "function") duneLayers.setSimple(detailSimple ? 3 : level);
     if (waveMesh && typeof waveMesh.setQuality === "function") waveMesh.setQuality(level);
   }
   /* Reusable GPU sprite pools (zero per-frame allocations) */
-  var pools = { softFlakes: [], crystalFlakes: [], glints: [], clumps: [], sparkles: [], bursts: [], gifts: [], prizes: [], balls: [], parachutes: [], shadows: [], auroraBands: [], lights: [],
+  var pools = { softFlakes: [], crystalFlakes: [], glints: [], clumps: [], sparkles: [], bursts: [], gifts: [], prizes: [], balls: [], parachutes: [], shadows: [], auroraBands: [], lights: [], fgFlakes: [],
     /* F15-a：新装饰——路灯与篝火底座共用 decor 池（同为静态立件贴图），冰棱针与烟各一池。 */
     decor: [], icicles: [], smoke: [], ambDots: [] };
   var contactBuf = [];   /* 接触阴影落点（raxSnowContactList 复用数组） */
@@ -191,7 +216,8 @@ function raxCreateSnowTaleScene(opts) {
   var stats = { visibleFlakes: 0, crystalCount: 0, flocCount: 0, softCount: 0, bokehCount: 0, streakCount: 0, totalFlakes: 0, frames: 0,
     pileMode: "none", pileUploads: 0, pileVertices: 0, pileTriangles: 0, pileIndexUploads: 0, pileVertexUploads: 0, pileUploadBytes: 0, pileGlsl: null,
     qualityTier: 0, qualityReason: null, backend: "none", flakePath: flakePath, flakePathFallback: null, flakeInstances: 0, grid: gridAcc,
-    lights: 0, fog: 0, decor: { lamps: 0, icicles: 0, campfire: 0, visitors: 0 } };
+    lights: 0, fog: 0, decor: { lamps: 0, icicles: 0, campfire: 0, visitors: 0 },
+    farCount: 0, midCount: 0, nearCount: 0, foregroundFlakes: 0, snowDetail: detailLevel };
 
   var ORNAMENTS = [
     [-12, 20, 0xff3b30], [6, 23, 0xffd63d], [16, 17, 0xff9e33],
@@ -358,6 +384,27 @@ function raxCreateSnowTaleScene(opts) {
     var sv = host.snowViewport || null;
     var hardZones = host.hardZones || [];
     var readingZones = host.readingZones || [];
+    /* W2·A04（02-S2「削减不可见飞屑」）：被完全遮挡承载面上的飞屑不进绘制批次——39 的区域削减判定，
+     * 每帧一次；没有任何全遮挡面时主循环零额外开销。物理计数保留（stats.totalFlakes 仍是快照全长），
+     * 遮挡撤掉下一帧自动回批。 */
+    var occlFlags = typeof raxSnowSurfaceOcclusion === "function" ? raxSnowSurfaceOcclusion(surfs) : null;
+    var anyOccluded = false;
+    if (occlFlags) for (var oc = 0; oc < occlFlags.length; oc++) if (occlFlags[oc]) { anyOccluded = true; break; }
+    function insideOccludedSurface(x, y) {
+      if (!anyOccluded) return false;
+      for (var r = 0; r < surfs.length; r++) {
+        if (!occlFlags[r]) continue;
+        var s = surfs[r], q = s.rect;
+        if (x < q.x || x > q.x + q.width) continue;
+        if (s.raised && x >= s.raised.left && x <= s.raised.right) {
+          var rTop = Math.min(q.y, s.raised.y - 48);
+          if (y >= rTop && y <= s.raised.y) return true;
+          continue;
+        }
+        if (y >= q.y && y <= q.y + q.height) return true;
+      }
+      return false;
+    }
     function smoothstep(e0, e1, x) {
       if (e1 <= e0) return x >= e1 ? 1 : 0;
       var t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
@@ -387,14 +434,19 @@ function raxCreateSnowTaleScene(opts) {
     if (instanced) { flakeInst.farN = 0; flakeInst.nearN = 0; }
     /* F2：实际速度（相邻帧位移估计，39 的共享函数）——先于一切裁剪更新，保持下标对齐。 */
     var motion = raxSnowFlakeMotion(flakeTrack, snapshot.flakes, frameDt);
+    var farCount = 0, midCount = 0, nearCount = 0;
     for (var i = 0; i < snapshot.flakes.length; i++) {
       var f = snapshot.flakes[i];
+      /* W4·A04：simple 档只保留远景＋中景两层——近层片不进批次（物理与计数口径不动）。 */
+      if (detailSimple && f.layer === 2) continue;
       var vx2 = motion[i * 2] || 0, vy2 = motion[i * 2 + 1] || 0;
       var speed2 = Math.sqrt(vx2 * vx2 + vy2 * vy2);
       if (sv) {
         if (f.x < sv.x || f.x > sv.x + sv.width || f.y < sv.y || f.y > sv.y + sv.height) continue;
+        if (insideOccludedSurface(f.x, f.y)) continue;
       } else {
         if (!insideAnySurface(f.x, f.y)) continue;
+        if (insideOccludedSurface(f.x, f.y)) continue;
       }
       var diam = Number.isFinite(f.diameter) && f.diameter > 0 ? f.diameter : (f.layer === 0 ? 1.2 : f.layer === 1 ? 2.6 : 4.8);
       if (f.layer === 2) diam = Math.min(26, diam * RAX_FLAKE_NEAR_VIS_BOOST);   /* 渲染口径极近景（见常量注释） */
@@ -551,6 +603,7 @@ function raxCreateSnowTaleScene(opts) {
         sp.alpha = alpha;
       }
       visibleFlakes++;
+      if (f.layer === 0) farCount++; else if (f.layer === 1) midCount++; else nearCount++;
       if (kind === "crys") crystalCount++;
       else if (kind === "floc") flocCount++;
       else if (kind === "bokeh") bokehCount++;
@@ -561,6 +614,7 @@ function raxCreateSnowTaleScene(opts) {
       gridAcc[gy * 3 + gx] += visWeight;
     }
     stats.visibleFlakes = visibleFlakes; stats.crystalCount = crystalCount; stats.flocCount = flocCount; stats.softCount = softCount;
+    stats.farCount = farCount; stats.midCount = midCount; stats.nearCount = nearCount;
     stats.bokehCount = bokehCount; stats.streakCount = streakCount;
     stats.totalFlakes = snapshot.flakes.length;
     stats.flakePath = instanced ? "instanced" : "sprite";
@@ -569,6 +623,59 @@ function raxCreateSnowTaleScene(opts) {
       flakeBatch.setTints(tintFar, tintMid, tintNear);
       stats.flakeInstances = flakeBatch.update({ far: flakeInst.far.subarray(0, flakeInst.farN * st), near: flakeInst.near.subarray(0, flakeInst.nearN * st) });
     } else stats.flakeInstances = 0;
+  }
+  /* ── W4·A04：前景层（第四层）＋雪面点缀（都只在 rich 档、档位 <2 时出画） ──
+   * 前景层：纯表现的状态机（39 共享件），偶发大虚焦片，边缘带、≤2 片、随风、过灯轻反射、落地碎雪；
+   * 字区／硬区按几何降透明（不读任何文本）。物理计数与账本完全不涉及。 */
+  function syncForeground(snapshot) {
+    stats.foregroundFlakes = 0;
+    if (!detailRich || !layers || !assets || stats.qualityTier >= 2) return;
+    if (!fgState) fgState = typeof raxSnowForegroundCreate === "function" ? raxSnowForegroundCreate() : null;
+    if (!fgState) return;
+    var vw = (snapshot.viewport && snapshot.viewport.width) || (host.viewport && host.viewport.width) || 1280;
+    var vh = (snapshot.viewport && snapshot.viewport.height) || (host.viewport && host.viewport.height) || 745;
+    var wNow = snowWind(), lights = [];
+    if (stats.qualityTier < 2 && snapshot.lamps) for (var li = 0; li < snapshot.lamps.length; li++) lights.push({ x: snapshot.lamps[li].x, y: snapshot.lamps[li].y - 46, r: 46 });
+    if (stats.qualityTier < 2 && snapshot.campfire && snapshot.campfire.lit) lights.push({ x: snapshot.campfire.x, y: snapshot.campfire.y - 22, r: 58 });
+    var env = { width: vw, height: vh, wind: wNow && Number.isFinite(wNow.x) ? wNow.x : 0,
+      tops: fgTopList(snapshot), hard: host.hardZones || [], reading: host.readingZones || [], lights: lights };
+    var flakes = raxSnowForegroundStep(fgState, frameDt, env);
+    var fgTex = assets.get("flake.bokeh.0");
+    for (var i = 0; i < flakes.length; i++) {
+      var f = flakes[i];
+      if (!(f.alpha > 0.012) || !fgTex) continue;
+      var sp = getSprite(pools.fgFlakes, layers.snowFar, fgTex);
+      sp.position.set(f.x, f.y);
+      sp.width = f.diam * 2.1; sp.height = f.diam * 2.1;
+      sp.tint = appearance === "light" ? 0x8aa3be : 0xffffff;
+      sp.alpha = f.alpha;
+      if (f.warm > 0.05) emitAmbDot(f.x, f.y, f.diam * 0.5, f.diam * 0.5, 0xffd9a0, Math.min(0.4, f.alpha * 0.8 * f.warm), "add");
+    }
+    for (var c = 0; c < fgState.crumbs.length; c++) {
+      var cr = fgState.crumbs[c];
+      if (!inHardZone(cr.x, cr.y)) emitAmbDot(cr.x, cr.y, cr.r, cr.r, 0xf4f9ff, 0.62);
+    }
+    stats.foregroundFlakes = flakes.length;
+  }
+  /* 雪面顶层点缀（rich）：稀疏晶闪＋顶部蓬松高光。世界锚定哈希定位（同雪面不逐帧跳动），
+   * 只读渲染借阅的 heights，不触发任何网格重传（脏区口径不变）。 */
+  function syncSurfaceAccents(snapshot) {
+    if (!detailRich || !ambientFxGfx || stats.qualityTier >= 2 || !snapshot || !snapshot.piles) return;
+    var clock = snowClock();
+    for (var p = 0; p < snapshot.piles.length; p++) {
+      var list = typeof raxSnowSurfaceAccents === "function" ? raxSnowSurfaceAccents(snapshot.piles[p], fgAccents) : null;
+      if (!list) continue;
+      for (var i = 0; i < list.length; i++) {
+        var a = list[i];
+        if (inHardZone(a.x, a.y)) continue;
+        if (a.kind === "glint") {
+          var tw = Math.max(0, Math.sin(clock * 0.9 + a.ph));
+          if (tw > 0.25) emitAmbDot(a.x, a.y, 1.5 + tw * 0.9, 1.5 + tw * 0.9, 0xd1f0ff, a.a * tw, "add");
+        } else {
+          emitAmbDot(a.x, a.y, 2.6, 1.7, 0xf6fafe, a.a * (0.7 + 0.3 * Math.sin(clock * 0.5 + a.ph)));
+        }
+      }
+    }
   }
   /* 接触阴影（SnowFX v2 · S5）：落点清单与 Canvas2D 共用（39-snow-display），所有落点共用一张 shadow.soft 纹理。 */
   var meteorTrack = Object.create(null);
@@ -694,11 +801,24 @@ function raxCreateSnowTaleScene(opts) {
       var bounce = man.wobbleT > 0 ? Math.abs(Math.sin(man.wobbleT * 24)) * 4 * (man.wobbleT / 0.45) : 0;
       radii.forEach(function (r, idx) { if (idx) y -= prev + r * 0.82; ys.push(y - bounce); prev = r; });
       radii.forEach(function (r, idx) { draw3DBall(man.x, ys[idx], r, idx * 1.1); });
+      /* W4·A04（rich）：雪人闲置小动作的相位（39 共享件）——挥手抬右臂、整理围巾抬围巾尾；窗口外恒回零，
+       * 幅度有界；wobble（刚堆好／被打中）期间不叠加。 */
+      var manIdle = detailRich && man.wobbleT <= 0 && typeof raxSnowManIdle === "function" ? raxSnowManIdle(snowClock(), man.id) : null;
       if (radii.length >= 2) {
         var B = radii[1], by = ys[1];
         [-1, 1].forEach(function (sx) {
-          snowmanGfx.moveTo(man.x + sx * B * 0.85, by - B * 0.15).lineTo(man.x + sx * B * 1.75, by - B * 0.65);
-          snowmanGfx.moveTo(man.x + sx * B * 1.4, by - B * 0.45).lineTo(man.x + sx * B * 1.55, by - B * 0.85);
+          var shX = man.x + sx * B * 0.85, shY = by - B * 0.15, tipX = man.x + sx * B * 1.75, tipY = by - B * 0.65;
+          var fkX = man.x + sx * B * 1.4, fkY = by - B * 0.45, fk2X = man.x + sx * B * 1.55, fk2Y = by - B * 0.85;
+          if (manIdle && sx === 1) {
+            /* 波峰相位 → 绕肩的相对转角（振幅即上限；wave=0 时恒等） */
+            var ang = -RAX_SNOW_MAN_WAVE_AMP * (0.6 * manIdle.wave + 0.4 * manIdle.waveSwing);
+            var ca = Math.cos(ang), sa = Math.sin(ang);
+            var rt = function (px, py) { var dx = px - shX, dy = py - shY; return [shX + dx * ca - dy * sa, shY + dx * sa + dy * ca]; };
+            var t2 = rt(tipX, tipY), f2 = rt(fkX, fkY), f3 = rt(fk2X, fk2Y);
+            tipX = t2[0]; tipY = t2[1]; fkX = f2[0]; fkY = f2[1]; fk2X = f3[0]; fk2Y = f3[1];
+          }
+          snowmanGfx.moveTo(shX, shY).lineTo(tipX, tipY);
+          snowmanGfx.moveTo(fkX, fkY).lineTo(fk2X, fk2Y);
         });
         snowmanGfx.stroke({ width: Math.max(1.2, B * 0.09), color: 0x6b4729, cap: "round" });
         for (var btn = 0; btn < 3; btn++) snowmanGfx.circle(man.x, by - B * (0.35 - 0.33 * btn), Math.max(0.8, B * 0.07)).fill({ color: 0x141414 });
@@ -708,8 +828,10 @@ function raxCreateSnowTaleScene(opts) {
       snowmanGfx.roundRect(man.x - R * 0.85, hy + R * 0.68, R * 1.7, Math.max(1.5, R * 0.3), R * 0.12).fill({ color: 0xd1292e });
       /* SnowFX 4.1 · F5：围巾尾随共享风场摆动——时间取模拟钟、风取模拟 wind()，与 Canvas2D 同式同相位。 */
       var flutter = raxSnowScarfSwing(snowWind(), snowClock(), man.id);
+      var scarfLift = manIdle ? manIdle.scarf * RAX_SNOW_MAN_SCARF_LIFT : 0;
       snowmanGfx.moveTo(man.x + R * 0.3, hy + R * 0.92).lineTo(man.x + R * 0.58, hy + R * 0.92)
-        .lineTo(man.x + R * 0.68 + flutter, hy + R * 1.62).lineTo(man.x + R * 0.40 + flutter, hy + R * 1.62).closePath().fill({ color: 0xd1292e });
+        .lineTo(man.x + R * (0.68 - scarfLift * 0.4) + flutter, hy + R * (1.62 - scarfLift))
+        .lineTo(man.x + R * (0.40 - scarfLift * 0.4) + flutter, hy + R * (1.62 - scarfLift)).closePath().fill({ color: 0xd1292e });
       /* Eyes (occasional cute blink) + 5-dot coal smile + rosy cheeks near warmth */
       var blinkP = (animTime + (man.id || 0) * 1.9) % 5.8;
       var blinking = blinkP > 5.64;
@@ -781,7 +903,12 @@ function raxCreateSnowTaleScene(opts) {
   function syncBuddies(snapshot) {
     var seen = Object.create(null);
     visitorDrawn = 0;   /* F15-a：本帧出镜的 fox／rabbit 计数（syncDecorItems 写进 stats.decor） */
-    (snapshot.buddies || []).forEach(function (b) {
+    /* W2·A04（IF §7 渲染快照）：A03 的 entities 快照一到就按它画（39 的 raxSnowEntityDrawList 合并）；
+     * hidden 实体本帧不画但节点保留（交接回来零重建），物理缺席或已撤才销毁。快照不在＝既有路径。 */
+    var entityDraw = typeof raxSnowEntityDrawList === "function" ? raxSnowEntityDrawList(snapshot) : null;
+    var buddyList = entityDraw ? entityDraw.list : (snapshot.buddies || []);
+    var hiddenIds = entityDraw ? entityDraw.hidden : null;
+    buddyList.forEach(function (b) {
       var def = assets.buddyDefs[b.kind];
       if (!def) return;
       seen[b.id] = true;
@@ -812,6 +939,7 @@ function raxCreateSnowTaleScene(opts) {
       var startleHop = startled ? Math.abs(Math.sin(animTime * 14 + (b.idx || 0))) * 5 * buddyScale : 0;
       var breath = !b.falling && !b.climbing && !(b.hopY > 1) ? (1 + 0.028 * Math.sin(animTime * 2.6 + (b.idx || 0) * 1.7)) : 1;
       node.root.position.set(b.x, b.y);
+      node.root.visible = true;   /* W2·A04：hidden 后回来的实体在同一节点上恢复显示 */
       node.body.position.set(0, -(b.hopY || 0) - startleHop);
       if (b.wallSide !== 0) {
         node.body.rotation = b.wallSide < 0 ? Math.PI / 2 : -Math.PI / 2;
@@ -824,6 +952,19 @@ function raxCreateSnowTaleScene(opts) {
       var pawAngle = -(b.pawSwing || 0);
       if (startled) pawAngle = -(0.55 + 0.45 * Math.sin(animTime * 20));
       else if (b.kind === "penguin" && !b.pawSwing) pawAngle = -(0.04 + 0.18 * Math.sin(animTime * Math.PI / 0.28 + b.idx));
+      /* W4·A04（rich）：A03 快照 state → 可见姿态（接近→动作→反馈→恢复的原创补帧，全部用既有
+       * head／body／paw 分层表达，幅度有界；hidden／物理姿态字段不受影响）。 */
+      else if (detailRich && b.wallSide === 0 && b.state === "building") {
+        pawAngle = -(0.5 + 0.35 * Math.sin(animTime * 9 + (b.idx || 0)));
+        node.body.rotation += Math.sin(animTime * 6 + (b.idx || 0)) * 0.05;
+      } else if (detailRich && b.wallSide === 0 && b.state === "throwing") {
+        pawAngle = -(0.85 + 0.25 * Math.sin(animTime * 16));
+      } else if (detailRich && b.wallSide === 0 && b.state === "cannon") {
+        pawAngle = -(0.2 + 0.1 * Math.sin(animTime * 12));
+        node.body.scale.y *= 0.95;
+      }
+      if (detailRich && b.wallSide === 0 && b.state === "cheer") node.body.position.y -= Math.abs(Math.sin(animTime * 7 + (b.idx || 0))) * 4;
+      if (node.gift) node.gift.rotation = detailRich && b.state === "carry" && node.gift.visible ? Math.sin(animTime * 3) * 0.08 : 0;
       node.paw.rotation = pawAngle;
       if (node.tail) node.tail.rotation = -(0.03 + 0.25 * Math.sin(animTime * Math.PI / 0.18));
       /* Winter breath puffs, startled sparkle, and warm glow beside lamps/campfire (purely visual). */
@@ -861,6 +1002,15 @@ function raxCreateSnowTaleScene(opts) {
       if (b.carriedGift !== null && b.carriedGift !== undefined) {
         node.gift.texture = assets.get("gift." + (b.carriedGift % 4)); node.gift.visible = true;
       } else node.gift.visible = false;
+    });
+    /* W2·A04：hidden 实体的节点本帧藏起但保留——物理还在（交接暂时隐藏）就等它回来，零重建；
+     * 物理已撤的不保（走下面的销毁分支，不留鬼影）。必须在销毁扫之前标记。 */
+    if (hiddenIds) Object.keys(hiddenIds).forEach(function (id) {
+      var node = buddyNodes[id];
+      if (node && !seen[id]) {
+        var phys = (snapshot.buddies || []).some(function (pb) { return pb.id === id; });
+        if (phys) { node.root.visible = false; seen[id] = true; }
+      }
     });
     Object.keys(buddyNodes).forEach(function (id) {
       if (!seen[id]) { buddyNodes[id].root.destroy({ children: true }); delete buddyNodes[id]; }
@@ -1625,6 +1775,13 @@ function raxCreateSnowTaleScene(opts) {
     ladder.reset(opts.quality === "balanced" ? "balanced" : "adaptive");
     applyTier(ladder.level); stats.qualityTier = ladder.level; stats.qualityReason = ladder.reason; lastFrameAt = null;
   }
+  /* W2·A04（02-S2「背景恢复重置计时窗口」）：后台／隐藏恢复、揭开、焦点回来、上下文恢复时清空阶梯的
+   * 降档／恢复连续计数——恢复后的证据从零开始，档位本身不动（画质适配不随一次后台往返翻转）。
+   * 雪量、实体与随机序列在模拟层，这里一个字节都不碰（不清雪、不重播种）。 */
+  function resetLadderWindows() {
+    if (ladder && typeof ladder.resetWindows === "function") ladder.resetWindows();
+    lastFrameAt = null;
+  }
   function observeFrame() {
     if (!ladder) return;
     if (throttled) { lastFrameAt = null; return; }
@@ -1774,7 +1931,10 @@ function raxCreateSnowTaleScene(opts) {
       if (ambientFxGfx) ambientFxGfx.clear();
       syncPiles(snap);
       syncSurfaceFx(snap);
+      /* W4·A04：rich 档的雪面点缀与前景层（legacy/simple 零开销短路在各自函数头部）。 */
+      syncSurfaceAccents(snap);
       syncFlakes(snap);
+      syncForeground(snap);
       syncFootprints(snap);
       syncLadders(snap);
       syncShadows(snap);
@@ -1799,7 +1959,7 @@ function raxCreateSnowTaleScene(opts) {
       if (stats.frames === 1 && typeof opts.onFirstFrame === "function") { try { opts.onFirstFrame(); } catch (e) { } }
     },
     getStats: function () {
-      var out = Object.assign({}, stats, { grid: gridAcc.slice() });
+      var out = Object.assign({}, stats, { grid: gridAcc.slice(), flakeLayers: [stats.farCount, stats.midCount, stats.nearCount] });
       /* SnowFX 5.2 R2：丘层与二维雪浪的绘制统计（分片不在时为 null，不外露空对象）。 */
       out.duneLayers = duneLayers && typeof duneLayers.stats === "function" ? duneLayers.stats() : null;
       out.wave = waveMesh && typeof waveMesh.stats === "function" ? waveMesh.stats() : null;
@@ -1827,6 +1987,7 @@ function raxCreateSnowTaleScene(opts) {
     },
     get flakePath() { return flakePath; },
     resetLadder: resetLadder,
+    resetLadderWindows: resetLadderWindows,
     setThrottled: function (on) { throttled = on === true; lastFrameAt = null; },
     /* Phase 7 · Geometry Inspector: read-only structured export. Off by default = zero steady cost
      * (only an on-demand getter + an optional DOM overlay toggled by window.__raxGeometryInspector). */
