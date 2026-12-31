@@ -492,5 +492,65 @@ class Hot3CompensationEvidenceTests(Hot3Fixture):
         self.assertNotIn("尚未确认", report["message"])
 
 
+class Hot3ConcurrentReadEdgeTests(Hot3Fixture):
+    """WDA-544（每日巡检 2026-12-31，#1123 落点回归实测）：另一个进程正在 os.replace 协议文件时，Windows 上的读者会撞上
+    瞬时的共享冲突——lstat／open 报 PermissionError（目标被任何句柄打开时替换被拒，读侧同理）。写侧早有
+    _replace_retrying，读侧 _read_regular 是它的孪生：Windows 上稍等重试，POSIX 只试一次、语义不变。"""
+
+    def _store_with_probe_file(self):
+        self.adopt(self.repo)
+        store = hot3.Store(self.run)
+        path = store.root / "tx" / "tx-read-probe.json"
+        store.write_json(path, {"ok": 1})
+        return store, path
+
+    def test_a_read_colliding_with_a_concurrent_replace_is_retried_on_windows(self):
+        store, path = self._store_with_probe_file()
+        real = Path.read_bytes
+        hits = []
+
+        def flaky(target):
+            # 只模拟 Windows 的瞬时共享冲突；POSIX 上不抛（rename 不影响并发读者）
+            if os.name == "nt" and target == path and len(hits) < 3:
+                hits.append(1)
+                raise PermissionError(13, "Permission denied (simulated concurrent os.replace)")
+            return real(target)
+
+        with mock.patch.object(Path, "read_bytes", flaky):
+            self.assertEqual(store.read_json(path), {"ok": 1})
+        self.assertEqual(len(hits), 3 if os.name == "nt" else 0)
+
+    def test_a_vanished_file_is_retried_then_reported_as_before(self):
+        """读完 lstat 后文件被收走：重试等满仍不在，按原样上抛（与修复前一致），不吞成 None。"""
+        store, path = self._store_with_probe_file()
+        real = Path.read_bytes
+        calls = []
+
+        def vanished(target):
+            if target == path:
+                calls.append(1)
+                raise FileNotFoundError(2, "No such file or directory (simulated retire)")
+            return real(target)
+
+        with mock.patch.object(Path, "read_bytes", vanished):
+            with self.assertRaises(FileNotFoundError):
+                store._read_regular(path)
+        self.assertEqual(len(calls), hot3._REPLACE_ATTEMPTS if os.name == "nt" else 1)
+
+    def test_a_permanently_unreadable_file_still_raises(self):
+        """永久性拒绝（ACL 一类）：重试等满后原样上抛，不被静默成「读不到」。"""
+        store, path = self._store_with_probe_file()
+        real = Path.read_bytes
+
+        def denied(target):
+            if target == path:
+                raise PermissionError(13, "Permission denied (simulated permanent)")
+            return real(target)
+
+        with mock.patch.object(Path, "read_bytes", denied):
+            with self.assertRaises(PermissionError):
+                store._read_regular(path)
+
+
 if __name__ == "__main__":
     unittest.main()
