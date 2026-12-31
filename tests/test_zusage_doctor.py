@@ -726,6 +726,59 @@ class DoctorTests(unittest.TestCase):
         self.assertFalse(any("后台自愈监听不可用" in text for text in self.actions(report)),
                          "属预期的 OK 行不配建议动作")
 
+    def test_register_denied_with_live_exit_watcher_explains_the_fallback(self):
+        # issue #1116：计划任务被系统拒绝的机器上，会话期退出守望兜底在值守时，建议动作要说明「升级后重启一次即恢复」，
+        # 而不是只留「需完全退出 ZCode 再打开」——后者是兜底没拉起来时的口径。
+        make_asar(self.asar, files={"out/main/index.js": self.injected_entry})
+        self.write_register_record(error="schtasks /Create rc=1: 错误: 拒绝访问。", count=56)
+        now = time.time()
+        (self.runtime / "asar-watch-exit.json").write_text(json.dumps(
+            {"pid": 4242, "startedAt": now - 3600, "heartbeatAt": now - 30, "asarKey": ["x", 1, 1], "result": None}), encoding="utf-8")
+        with contextlib.ExitStack() as stack:
+            self.watcher_probes(stack, registered=False)
+            stack.enter_context(mock.patch.object(INSTALLER.sys, "platform", "win32"))
+            report, _ = self.run_doctor()
+        line = self.assertLine(report, "WARN", "自愈监听", "已连续失败 56 次")
+        self.assertEqual(self.watcher_lines(report), ["WARN"], "兜底在值守也不把计划任务缺席说成 OK")
+        advice = "\n".join(self.actions(report))
+        self.assertIn("会话期守望兜底（在值守", advice)
+        self.assertIn("pid 4242", advice)
+        self.assertIn("升级后重启一次即恢复", advice)
+        self.assertNotIn("需完全退出 ZCode 再打开", advice)
+        self.assertIn("管理员", advice, "注册计划任务的提权选项照旧给出")
+
+    def test_register_denied_without_a_live_exit_watcher_keeps_the_restart_twice_advice(self):
+        make_asar(self.asar, files={"out/main/index.js": self.injected_entry})
+        self.write_register_record(error="schtasks /Create rc=1: 错误: 拒绝访问。", count=2)
+        # 没有心跳记录：兜底没拉起来（缺 pythonw／WMI 被禁）
+        note = {"reason": "create_failed", "error": "x", "count": 2, "at": 1760000000.0}
+        _level, _detail, action = INSTALLER._watch_register_failure(note, platform="win32", exit_watcher=None)
+        self.assertIn("需完全退出 ZCode 再打开", action)
+        self.assertNotIn("会话期守望", action)
+        # 心跳过期＋上次退场原因：如实转述，仍保留「多退一次」的口径
+        stale = {"pid": 7, "startedAt": 1000.0, "heartbeatAt": 2000.0, "asarKey": [], "result": "healed"}
+        _level, _detail, action = INSTALLER._watch_register_failure(note, platform="win32", exit_watcher=stale, now=2000.0 + 9999)
+        self.assertIn("会话期守望未在值守（上次 healed @", action)
+        self.assertIn("已补回一次注入后退场", action)
+        self.assertIn("需完全退出 ZCode 再打开", action)
+        # 在值守：一句话说清兜底，去掉「多退一次」
+        fresh = dict(stale, result=None)
+        _level, _detail, action = INSTALLER._watch_register_failure(note, platform="win32", exit_watcher=fresh, now=2000.0 + 30)
+        self.assertIn("在值守", action)
+        self.assertNotIn("需完全退出 ZCode 再打开", action)
+        # 兜底是 Windows 专属：launchd／systemd 的建议里不出现
+        _level, _detail, posix = INSTALLER._watch_register_failure(note, platform="darwin", exit_watcher=fresh, now=2000.0 + 30)
+        self.assertNotIn("会话期守望", posix)
+
+    def test_watch_exit_summary_tolerates_bad_records(self):
+        for bad in (None, {}, {"result": None}, {"heartbeatAt": "abc", "result": None}, {"heartbeatAt": None, "result": ""}):
+            self.assertEqual(INSTALLER._watch_exit_summary(bad, now=1.0e12), (None, False), bad)
+        garbage_pid = {"pid": "not-a-number", "startedAt": 1.0e12, "heartbeatAt": 1.0e12, "result": None}
+        text, alive = INSTALLER._watch_exit_summary(garbage_pid, now=1.0e12 + 1)
+        self.assertTrue(alive)
+        self.assertIn("在值守", text)
+        self.assertNotIn("pid", text)
+
     def test_watch_register_failure_action_follows_the_platform(self):
         note = {"reason": "create_failed", "error": "launchctl load rc=1: x", "count": 1, "at": 1760000000.0}
         win_level, windows_detail, windows_action = INSTALLER._watch_register_failure(note, platform="win32")

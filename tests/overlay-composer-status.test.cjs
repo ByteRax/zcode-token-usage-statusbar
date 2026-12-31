@@ -356,6 +356,19 @@ test('自建同位行契约（v805）：行缺席自建、升格即撤、离场�
   assert.ok(overlay.includes('[data-raxbox-composer-row-synth]{display:flex;align-items:center;justify-content:center;gap:8px;min-width:0;max-width:100%;width:100%;padding:0 12px 16px}'), '自建行 CSS（居中＋px-3/pb-4/gap-2 对齐原生行活体基准）');
 });
 
+/* ---------- v915（ZCode 4.2.4 适配）：宿主把状态胶囊行装进折叠容器（h-0 overflow-y-clip，仅有未 inert 的原生胶囊才 h-12）。
+ * 修复是一条 CSS 规则，层叠与真实命中由 tests/overlay-composer-row-collapse-browser 在隔离浏览器里量；这里锁规则本体的整串
+ * （子串包含是单向锁：条件被删后仍是子串）与它的层叠前提。 */
+test('折叠容器契约（v915，ZCode 4.2.4）：行里有可见的插件行态盒时行的直接父层撑到宿主同款高度，三种收起态回落', () => {
+  const rule = "[data-testid='v4-composer'] :has(> [data-testid='composer-status-row'] [data-raxbox-composer-status][data-zu-kind='row']:not([data-zu-off='1']) .zusage-root:not([style*='display: none'])){height:auto}";
+  assert.equal(overlay.split(rule).length - 1, 1, '规则整串在产物里且只有一条');
+  assert.ok(rule.startsWith("[data-testid='v4-composer'] :has(> [data-testid='composer-status-row'] "), '锚在 v4-composer 根下、只认行的直接父层（无主语的 :has() 会全文档匹配）');
+  assert.ok(rule.includes("[data-zu-kind='row']:not([data-zu-off='1'])"), '只管行并入形态；极窄整组让位时回落宿主的 0');
+  assert.ok(rule.includes(" .zusage-root:not([style*='display: none'])"), '条被内联 display:none 收起（模态弹窗／让位／迟滞隐藏）时回落，不留空带');
+  assert.ok(rule.endsWith("{height:auto}") && !rule.includes('!important'), '交还内容自然高（旧宿主的自适应容器／换行变体不被定值压住）；未分层压过 utilities 的 h-0，不需要 !important');
+  assert.ok(!/@layer\s/.test(readOverlayProduct()), '层叠前提：插件样式表不分层（产物整体不带 @layer；分层后就与宿主 utilities 同层比特异性，h-0 可能赢）');
+});
+
 /* ---------- v809（每日巡检 2026-12-17 WDA-303）：自建行在位的稳态节奏 ----------
  * csTrackReconcile 是实例闭包里的函数：自由变量（csBox/bar/csGroup/csRow/csSynth/csTryAt/csMount）从上下文注入，
  * 只走「csMode 且引用都在、csRow === csSynth」这一支——其余分支的桩一律抛错，走到即红。时钟可控。 */

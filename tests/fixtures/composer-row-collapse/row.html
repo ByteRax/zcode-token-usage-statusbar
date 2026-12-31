@@ -1,0 +1,207 @@
+<!doctype html>
+<!-- ZCode 4.2.4 折叠容器回归夹具（v915）：真实 turn-stats.js + overlay.js 走生产挂载路径。
+     只用于测试/验收，不进分发清单、不进插件副本；场景数据全部虚构。
+     复刻 ZCode 4.2.4 安装版的 composer 结构（2026-12-31 只读 CDP 取证）：
+       [data-testid="v4-session-pane-a"] > #stage[data-testid="v4-composer"]
+         > input.hidden
+         > #fold 折叠容器（@container h-0 min-w-0 max-w-full overflow-y-clip px-3 [overflow-clip-margin:8px]
+                     has-[[data-status-capsule]:not([inert])]:h-12 motion-safe:transition-[height] motion-safe:duration-[220ms] motion-safe:ease-out）
+             > [data-testid="composer-status-row"]（relative flex min-w-0 max-w-full items-center justify-center gap-2 pb-4 empty:hidden）
+         > .chat-composer-input-surface（输入卡：textarea + 工具行 leading / trailing）
+     4.2.4 把状态胶囊行装进了这个折叠容器：只有行里存在「未 inert 的原生胶囊」才展开到 h-12；新会话没有原生胶囊＝高度 0
+     ＋ overflow-y-clip 裁切，挂进该行的插件胶囊整行被裁（v915 修：插件规则把容器撑到同款高度）。
+     这里要验的是层叠本身，所以宿主工具类按真 @layer utilities 复刻、类名用宿主原文，不写成等价 CSS——
+     「未分层规则压过 h-0」正是修复成立的依据。Tailwind 工具类与 preflight 的计算值取自 2026-12-31 活体 computed
+     （插件格 32px、行自然高 48px＝32＋pb-4 16）。
+     URL：?fixture=1&theme=<dark|light>&lang=<zh|en>&ov=<overlay.js 的 file URL>&caps=<0|1>（caps=1 行里带一枚未 inert 的原生胶囊） -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<style>
+/* ---- 宿主层序与工具类（Tailwind v4：theme → base → components → utilities）---- */
+@layer theme, base, utilities;
+@layer theme { :root { --spacing: .25rem; } }
+/* preflight 要紧的两条：全局 border-box＋零边框——插件格 height:32px 带 0.5px 边框，活体实量 32px（内容盒会量成 33px、行高 50） */
+@layer base {
+  *, ::after, ::before, ::backdrop, ::file-selector-button { box-sizing: border-box; border: 0 solid; margin: 0; padding: 0; }
+  html, :host { line-height: 1.5; }
+  body { line-height: inherit; }
+}
+@layer utilities {
+  .hidden { display: none; }
+  .w-full { width: 100%; }
+  .shrink-0 { flex-shrink: 0; }
+  .relative { position: relative; }
+  .flex { display: flex; }
+  .min-w-0 { min-width: 0; }
+  .max-w-full { max-width: 100%; }
+  .items-center { align-items: center; }
+  .justify-center { justify-content: center; }
+  .gap-2 { gap: calc(var(--spacing) * 2); }
+  .pb-4 { padding-bottom: calc(var(--spacing) * 4); }
+  .px-3 { padding-left: calc(var(--spacing) * 3); padding-right: calc(var(--spacing) * 3); }
+  .h-0 { height: 0; }
+  .overflow-y-clip { overflow-y: clip; }
+  .\@container { container-type: inline-size; }
+  .\[overflow-clip-margin\:8px\] { overflow-clip-margin: 8px; }
+  .empty\:hidden:empty { display: none; }
+  .has-\[\[data-status-capsule\]\:not\(\[inert\]\)\]\:h-12:has([data-status-capsule]:not([inert])) { height: calc(var(--spacing) * 12); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  @layer utilities {
+    .motion-safe\:transition-\[height\] { transition-property: height; transition-timing-function: ease-out; transition-duration: 220ms; }
+  }
+}
+/* ---- 宿主主题变量：与 tests/fixtures/quota-multi-source-r2/r2.html 同一份（防漂移） ---- */
+:root {
+  --neutral-50:#fafafa; --neutral-100:#f5f5f5; --neutral-200:#e5e5e5; --neutral-300:#d4d4d4;
+  --neutral-700:#404040; --neutral-800:#262626; --neutral-900:#171717; --neutral-950:#0a0a0a;
+}
+html.theme-zai-light {
+  --color-background: #f8f8f8; --color-foreground: var(--neutral-800);
+  --color-foreground-subtle: color-mix(in oklab, var(--neutral-800) 60%, transparent);
+  --color-foreground-subtlest: color-mix(in oklab, var(--neutral-800) 40%, transparent);
+  --color-foreground-inverse: #ffffff;
+  --color-border: rgba(13, 13, 13, 0.1); --color-border-hover: rgba(13, 13, 13, 0.15);
+  --color-hover: rgba(13, 13, 13, 0.05); --color-selected: rgba(13, 13, 13, 0.05);
+  --color-surface: rgba(13, 13, 13, 0.03); --color-surface-hover: rgba(13, 13, 13, 0.05);
+  --color-popover: #ffffff; --color-popover-border: var(--color-border); --color-popover-header: #f8f8f8;
+  --color-tooltip: #f0f0f0; --color-tooltip-foreground: #0d0d0d;
+  --color-tooltip-tag: #e6e6e6; --color-tooltip-tag-foreground: #5c5c5c;
+  --color-input: #ffffff; --color-input-focused: var(--color-input);
+  --color-input-border: var(--color-border); --color-input-border-hover: var(--color-border-hover);
+  --color-input-border-focused: var(--color-border-hover);
+  --color-brand: #000000; --color-accent: #ebf4ff;
+  --color-card: #ffffff; --color-card-border: var(--color-border);
+  --color-secondary: #e6e6e6; --color-primary: #000000; --color-primary-foreground: #ffffff;
+  --color-warning: #e07b00; --color-destructive: #e03131; --color-success: #1e8a3e;
+  --color-icon-blue: #0b7fff;
+  --color-tag: #e6e6e6; --color-header: #ffffff; --color-panel: #ffffff;
+  --color-sidebar: #f0f0f0; --color-menu: #ffffff; --color-menu-hover: #f0f0f0;
+}
+html.dark.theme-zai-dark {
+  --color-background: #161616; --color-foreground: var(--neutral-300);
+  --color-foreground-subtle: color-mix(in oklab, var(--neutral-300) 60%, transparent);
+  --color-foreground-subtlest: color-mix(in oklab, var(--neutral-300) 30%, transparent);
+  --color-foreground-inverse: #000000;
+  --color-border: rgba(255, 255, 255, 0.1); --color-border-hover: rgba(255, 255, 255, 0.15);
+  --color-hover: rgba(255, 255, 255, 0.05); --color-selected: rgba(255, 255, 255, 0.1);
+  --color-surface: rgba(255, 255, 255, 0.05); --color-surface-hover: rgba(255, 255, 255, 0.1);
+  --color-popover: #2b2b2b; --color-popover-border: var(--color-border); --color-popover-header: #202020;
+  --color-tooltip: #2b2b2b; --color-tooltip-foreground: #f8f8f8;
+  --color-tooltip-tag: #363636; --color-tooltip-tag-foreground: #adadad;
+  --color-input: #2b2b2b; --color-input-focused: var(--color-input);
+  --color-input-border: var(--color-border); --color-input-border-hover: var(--color-border-hover);
+  --color-input-border-focused: var(--color-border-hover);
+  --color-brand: #ffffff; --color-accent: #001d3d;
+  --color-card: #2b2b2b; --color-card-border: var(--color-border);
+  --color-secondary: #363636; --color-primary: #ffffff; --color-primary-foreground: #000000;
+  --color-warning: #ff8a30; --color-destructive: #ff5c5c; --color-success: #46bf72;
+  --color-icon-blue: #80beff;
+  --color-tag: #363636; --color-header: #202020; --color-panel: #202020;
+  --color-sidebar: #161616; --color-menu: #2b2b2b; --color-menu-hover: #363636;
+}
+html, body { margin: 0; min-height: 100%; }
+body { background: var(--color-background); color: var(--color-foreground);
+  font-family: ui-sans-serif, system-ui, sans-serif; font-size: var(--ui-font-size, 14px); }
+button { font: inherit; color: inherit; }
+svg { display: block; }
+
+/* ---- composer 复刻：宽度由驱动器写 #stage 的 style.width（缺省 1100，与活体取证窗口同量级） ---- */
+#stage { box-sizing: border-box; margin: 520px auto 0; }
+.zc-cap { display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: center; justify-content: center; gap: 6px; white-space: nowrap; height: 32px; box-sizing: border-box;
+  padding: 0 8px; border-radius: 9999px; border: 1px solid var(--color-border); background: transparent; font-size: 14px; flex: 0 0 auto; }
+.zc-cap-ico { display: flex; align-items: center; justify-content: center; width: 16px; height: 16px; flex-shrink: 0; color: var(--color-foreground-subtle); }
+.zc-surface { box-sizing: border-box; border: 1px solid var(--color-card-border); border-radius: 16px; background: var(--color-card);
+  display: flex; flex-direction: column; padding: 8px; }
+textarea { box-sizing: border-box; width: 100%; height: 58px; resize: none; background: transparent; color: inherit; border: 0; outline: none; font: inherit; }
+.zc-toolbar { display: flex; align-items: flex-end; gap: 12px; height: 30px; }
+.zc-leading { display: flex; flex: 1 1 0; min-width: 0; align-items: center; }
+.zc-leading-content { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; }
+.zc-trailing { margin-left: auto; display: flex; flex: 0 0 auto; align-items: center; justify-content: flex-end; gap: 6px; }
+.zc-wrap { display: inline-flex; flex: 0 0 auto; align-items: center; white-space: nowrap; }
+.zc-btn { display: inline-flex; align-items: center; justify-content: center; height: 28px; min-width: 28px; padding: 0 8px;
+  border-radius: 8px; border: 1px solid var(--color-border); background: var(--color-secondary); }
+#zcSend { background: var(--color-primary); color: var(--color-primary-foreground); }
+/* 测试专用：折叠类断言要同步读数，宿主的 220ms 高度过渡会让「刚改完」读到过渡态；只在需要同步读数的用例里由驱动器加到 <html> */
+html.zc-no-anim #fold { transition: none !important; }
+</style>
+<script>
+/* 不冻结时钟：挂载对账与 250ms 冷却靠真实时间推进 */
+</script>
+</head>
+<body>
+<div id="pane" data-testid="v4-session-pane-a" data-pane-id="a" data-session-id="sid_a">
+  <div id="stage" data-testid="v4-composer" style="width:1100px">
+    <input class="hidden" type="file" tabindex="-1" aria-hidden="true">
+    <div id="fold" class="@container h-0 min-w-0 max-w-full overflow-y-clip px-3 [overflow-clip-margin:8px] has-[[data-status-capsule]:not([inert])]:h-12 motion-safe:transition-[height] motion-safe:duration-[220ms] motion-safe:ease-out">
+      <div id="hostRow" data-testid="composer-status-row" class="relative flex min-w-0 max-w-full items-center justify-center gap-2 pb-4 empty:hidden">
+      </div>
+    </div>
+    <div class="zc-surface chat-composer-input-surface">
+      <textarea id="zcEditor" aria-label="Composer" data-testid="v4-composer-input"></textarea>
+      <span id="zcMarker" data-testid="v4-model-config" data-provider="" data-model="GLM-test" style="display:none"></span>
+      <div class="zc-toolbar group/toolbar">
+        <div class="zc-leading" data-composer-leading-actions=""><span class="zc-leading-content" data-composer-leading-content=""><button type="button" class="zc-btn">＋</button><button type="button" class="zc-btn">模式</button></span></div>
+        <div class="zc-trailing" data-composer-trailing-actions="">
+          <span class="zc-wrap"><button type="button" class="zc-btn" data-testid="chat-context-usage-trigger" aria-label="上下文已用 63,400 / 总量 200,000"><svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor"/></svg></button></span>
+          <button type="button" class="zc-btn" data-testid="chat-model-select-trigger">GLM-5.3-Flash</button>
+          <button type="button" id="zcSend" class="zc-btn" data-testid="chat-send-button">发送</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<!-- 原生胶囊（未 inert）：新会话里宿主不渲染它（行内没有这个节点，不是 display 藏着——宿主的 :has() 不看 display）；
+     caps=1 时在浮层注入前放进行里，驱动器也可经 window.__zcCap(bool) 随时增删 -->
+<template id="zcCapTpl"><button type="button" id="zcCap" class="zc-cap" data-status-capsule="git"><span class="zc-cap-ico"><svg width="16" height="16" viewBox="0 0 16 16"><circle cx="5" cy="4" r="2" fill="none" stroke="currentColor"/><circle cx="5" cy="12" r="2" fill="none" stroke="currentColor"/><circle cx="11" cy="8" r="2" fill="none" stroke="currentColor"/></svg></span><span>3 个文件</span></button></template>
+<script>
+'use strict';
+var QP = new URLSearchParams(location.search);
+var THEME = QP.get('theme') === 'light' ? 'light' : 'dark';
+if (QP.get('fixture') === '1') document.documentElement.setAttribute('data-mu-fixture', '1');
+if (THEME === 'light') document.documentElement.classList.add('theme-zai-light');
+else document.documentElement.classList.add('dark', 'theme-zai-dark');
+window.__zcCap = function (on) {
+  var row = document.getElementById('hostRow'), cap = document.getElementById('zcCap');
+  if (!on) { if (cap) cap.remove(); return false; }
+  if (!cap) row.appendChild(document.getElementById('zcCapTpl').content.cloneNode(true));
+  return true;
+};
+if (QP.get('caps') === '1') window.__zcCap(true);   // 浮层注入前就在行里＝带着原生胶囊的会话
+/* 网络桩：file:// 下不发真实请求 */
+window.__zcNet = [];
+window.fetch = function (u) { window.__zcNet.push('fetch ' + String(u)); return Promise.resolve({ ok: true, status: 0, json: function () { return Promise.resolve({}); }, text: function () { return Promise.resolve(''); }, blob: function () { return Promise.resolve(new Blob()); }, arrayBuffer: function () { return Promise.resolve(new ArrayBuffer(0)); } }); };
+window.XMLHttpRequest = function () { this.open = function (m, u) { window.__zcNet.push('xhr ' + String(u)); }; this.send = function () { }; this.setRequestHeader = function () { }; this.abort = function () { }; this.addEventListener = function () { }; };
+if (navigator.sendBeacon) navigator.sendBeacon = function (u) { window.__zcNet.push('beacon ' + String(u)); return true; };
+window.__zcConsoleErr = 0;
+(function () { var oe = console.error.bind(console); console.error = function () { window.__zcConsoleErr++; return oe.apply(null, arguments); }; })();
+try { localStorage.removeItem('zusage3.mascotEnabled'); localStorage.setItem('zusage3.mascotMode', 'off'); } catch (e) { }
+/* 摆件舞台会盖住命中点：夹具卫生（页面只用于测试） */
+setInterval(function () { document.querySelectorAll('.zu-mascot-stage').forEach(function (n) { n.style.visibility = 'hidden'; n.style.pointerEvents = 'none'; }); }, 250);
+</script>
+<!-- 生产产物注入（缺省工作树根；?ov= 覆盖）：先统计内核后 overlay，线上同序 -->
+<script id="zc-turn-stats"></script><script id="zc-overlay"></script>
+<script>
+(function () {
+  var ov = new URLSearchParams(location.search).get('ov');
+  var root = ov ? ov.replace(/\/[^\/]*$/, '') : new URL('../../../', location.href).href;
+  if (root.slice(-1) !== '/') root += '/';
+  document.getElementById('zc-turn-stats').src = root + 'turn-stats.js';
+  document.getElementById('zc-overlay').src = ov || root + 'overlay.js';
+})();
+</script>
+<script>
+/* 等浮层就绪即报 */
+(function readyLoop() {
+  var tries = 0;
+  var timer = setInterval(function () {
+    tries++;
+    if (typeof window.__zusageUpdate !== 'function') { if (tries > 600) clearInterval(timer); return; }
+    clearInterval(timer); document.title = 'row-ready';
+  }, 30);
+})();
+</script>
+</body>
+</html>

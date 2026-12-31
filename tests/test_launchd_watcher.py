@@ -1507,6 +1507,120 @@ class LaunchdWatcherTests(unittest.TestCase):
         self.assertTrue(real_log.read_bytes().endswith(b"TAIL\n"))
 
 
+    # ---------- 会话期退出守望（issue #1116：计划任务注册被系统拒绝时的免提权自愈兜底） ----------
+
+    class _FakeClock:
+        """守望循环的可控时钟：sleep 直接拨表，不真等。"""
+        def __init__(self, start=1_000_000.0):
+            self.now = start
+            self.sleeps = []
+        def clock(self):
+            return self.now
+        def sleep(self, sec):
+            self.sleeps.append(sec)
+            self.now += sec
+
+    def _run_watch_exit(self, running, stamps, heal=None):
+        """running：client_running 的逐次返回；stamps：_archive_snapshot 的逐次身份戳（用尽后沿用最后一个）。
+        返回 (退场原因, heal Mock, 状态文件内容, 时钟)。"""
+        clock = LaunchdWatcherTests._FakeClock()
+        seq_running = list(running)
+        seq_stamps = list(stamps)
+        def next_running():
+            return seq_running.pop(0) if len(seq_running) > 1 else seq_running[0]
+        def next_stamp(_path, **_kw):
+            return (dict(seq_stamps[0] if len(seq_stamps) == 1 else seq_stamps.pop(0)), b"", None)
+        heal = heal or mock.Mock(return_value=True)
+        # sleep／clock 显式注入：它们是 watch_exit 的缺省参数（def 时已绑定 time.sleep／time.time），patch 模块属性够不着
+        with mock.patch.object(self.pi, "client_running", side_effect=next_running), \
+             mock.patch.object(self.pi, "_archive_snapshot", side_effect=next_stamp):
+            result = self.pi.watch_exit(sleep=clock.sleep, clock=clock.clock, heal=heal)
+        return result, heal, self.pi.read_watch_exit_state(self.runtime), clock
+
+    def test_watch_exit_heals_once_when_asar_changes_after_client_exits(self):
+        # 客户端在跑时只等（10s 一探）；退出后进窗口（5s 一探），身份戳一变就走 watch_heal，然后退场
+        a = {"size": 100, "mtime_ns": 1}
+        b = {"size": 200, "mtime_ns": 2}
+        result, heal, state, clock = self._run_watch_exit([True, True, True, False], [a, a, b])
+        self.assertEqual(result, "healed")
+        self.assertEqual(heal.call_count, 1, "asar 变了恰好补回一次")
+        self.assertEqual(state["result"], "healed", "退场原因落盘，体检转述")
+        self.assertEqual(state["pid"], os.getpid())
+        self.assertEqual(clock.sleeps, [10.0, 10.0, 10.0, 5.0], "在跑 3 拍 10s、窗口 1 拍 5s 后发现换包")
+        self.assertTrue(self.pi.watch_exit_lock_path(self.asar).is_file(), "去重锁文件与 asar 同目录")
+
+    def test_watch_exit_gives_up_after_grace_when_asar_is_unchanged(self):
+        a = {"size": 100, "mtime_ns": 1}
+        with mock.patch.dict(os.environ, {"ZUSAGE_WATCH_EXIT_GRACE_SEC": "100"}):
+            result, heal, state, clock = self._run_watch_exit([True, False], [a])
+        self.assertEqual(result, "grace")
+        self.assertEqual(heal.call_count, 0, "没换包绝不写 asar")
+        self.assertEqual(state["result"], "grace")
+        window = [x for x in clock.sleeps if x == 5.0]
+        self.assertGreaterEqual(len(window), 19, "宽限期 100s 内按 5s 一探直到放弃")
+
+    def test_watch_exit_keeps_waiting_when_client_relaunches_without_upgrade(self):
+        # 退出又重开（没升级）：窗口作废、回到等退出；下一次退出重新计满宽限期，期间换了包才补回。
+        # 宽限期设短（30s）：若重开时没作废旧窗口，第二次退出的第 4 拍就会按旧起点判「宽限到期」提前退场。
+        a = {"size": 100, "mtime_ns": 1}
+        b = {"size": 200, "mtime_ns": 2}
+        with mock.patch.dict(os.environ, {"ZUSAGE_WATCH_EXIT_GRACE_SEC": "30"}):
+            result, heal, state, clock = self._run_watch_exit([True, False, True, False], [a, a, a, a, a, a, b])
+        self.assertEqual(result, "healed")
+        self.assertEqual(heal.call_count, 1)
+        self.assertEqual(state["result"], "healed")
+
+    def test_watch_exit_second_instance_exits_without_touching_anything(self):
+        with self.pi.monitor_instance_lock(path=self.pi.watch_exit_lock_path(self.asar)):
+            with mock.patch.object(self.pi, "_archive_snapshot", side_effect=AssertionError("后到的守望不该读 asar")):
+                self.assertEqual(self.pi.watch_exit(), "already-watching")
+
+    def test_watch_exit_exits_on_optout_marker_and_on_lifetime_cap(self):
+        (self.runtime / self.pi.OPTOUT_MARKER_NAME).write_text("", encoding="utf-8")
+        result, heal, state, _clock = self._run_watch_exit([True], [{"size": 1, "mtime_ns": 1}])
+        self.assertEqual((result, heal.call_count, state["result"]), ("optout", 0, "optout"))
+        (self.runtime / self.pi.OPTOUT_MARKER_NAME).unlink()
+        with mock.patch.dict(os.environ, {"ZUSAGE_WATCH_EXIT_LIFETIME_SEC": "50"}):
+            result, heal, state, clock = self._run_watch_exit([True], [{"size": 1, "mtime_ns": 1}])
+        self.assertEqual(result, "lifetime")
+        self.assertEqual(heal.call_count, 0)
+        self.assertLessEqual(len(clock.sleeps), 6, "寿命 50s、10s 一探：至多五拍就放手")
+
+    def test_spawn_exit_watcher_only_after_denied_registration(self):
+        console_py = self._win_pyw("PywExit")
+        pythonw = str(console_py.with_name("pythonw.exe"))
+        denied = mock.Mock(return_value=mock.Mock(returncode=1, stdout=b"", stderr="错误: 拒绝访问。".encode("gbk")))
+        granted = mock.Mock(return_value=mock.Mock(returncode=0, stdout=b"", stderr=b""))
+        expected_cmd = [pythonw, str(self.runtime / "patch_install.py"), "watch-exit",
+                        "--asar", str(self.asar), "--runtime", str(self.runtime)]
+        with self._win_schtasks(denied), mock.patch.object(self.pi, "_spawn_via_wmi", return_value=4242) as spawn:
+            self.assertFalse(self.pi.ensure_schtasks_watcher(self.asar, self.runtime, python_exe=console_py, quiet=True))
+            self.assertEqual(spawn.call_args_list, [mock.call(expected_cmd)], "注册被拒：经 WMI 拉起静默守望，命令与计划任务定义同源")
+            self.assertFalse(self.pi._watch_register_path(self.runtime).exists() is False, "留痕仍在：体检据此告警")
+            # 同目标已有守望在跑：不重复拉
+            spawn.reset_mock()
+            with self.pi.monitor_instance_lock(path=self.pi.watch_exit_lock_path(self.asar)):
+                self.assertIsNone(self.pi.spawn_exit_watcher(self.asar, self.runtime, python_exe=console_py))
+            spawn.reset_mock()
+            with mock.patch.dict(os.environ, {"ZUSAGE_NO_MONITOR": "1"}):
+                self.assertIsNone(self.pi.spawn_exit_watcher(self.asar, self.runtime, python_exe=console_py))
+            with mock.patch.dict(os.environ, {"ZUSAGE_MONITOR_NO_WMI": "1"}):
+                self.assertIsNone(self.pi.spawn_exit_watcher(self.asar, self.runtime, python_exe=console_py))
+            self.assertEqual(spawn.call_count, 0, "开关关闭／已有守望：都不拉")
+            # 留痕原因不是 create_failed（缺无窗口解释器）就不拉；注册成功更不拉
+            self.pi._record_watch_register(self.runtime, "no_pythonw")
+            self.assertIsNone(self.pi.spawn_exit_watcher(self.asar, self.runtime, python_exe=console_py))
+        with self._win_schtasks(granted), mock.patch.object(self.pi, "_spawn_via_wmi", return_value=4242) as spawn:
+            self.assertTrue(self.pi.ensure_schtasks_watcher(self.asar, self.runtime, python_exe=console_py, quiet=True))
+            self.assertEqual(spawn.call_count, 0, "计划任务注册成功：走任务，不拉守望")
+
+    def test_watch_exit_cli_exits_zero(self):
+        with mock.patch.object(self.pi, "watch_exit", return_value="grace") as run:
+            res = self.pi.main(["watch-exit", "--asar", str(self.asar), "--runtime", str(self.runtime)])
+        self.assertTrue(res)
+        self.assertEqual(run.call_count, 1)
+
+
 class SecondJumpTests(unittest.TestCase):
     """v684 更新后自动第二跳：标记门 / 等待器判据 / 温和退出与拉起（全 mock，无真实进程操作）。"""
 

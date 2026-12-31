@@ -40,6 +40,9 @@ function zuCsPick(root, sel) {
  * 等系统胶囊渲染在 [data-testid="composer-status-row"]（flex justify-center gap-2，empty:hidden——
  * 空时隐藏、有子节点即显，常驻 DOM）。插件胶囊行并入它即与系统胶囊肩并肩，row 是可收缩的
  * 正常 flex 容器（min-w-0 max-w-full），插件组 min-width:0 自然让位（自动避让），无需自测宽帽。
+ * v915：ZCode 4.2.4 起行装在折叠容器里（h-0 overflow-y-clip，仅有未 inert 的原生胶囊才 h-12）——
+ * 无原生胶囊的会话里行仍在 DOM、只是被容器裁掉；仍按行并入（不走自建行：原生胶囊时有时无，走自建行
+ * 会在胶囊消失时又塌回去），容器高度由 06 分片的 v915 规则随「可见的插件行态盒」撑开。
  * 注意搜索根必须是 [data-testid="v4-composer"] 整根：行在 chat-composer-region（输入 surface
  * 的兄弟区），从 cardCache（surface）里 query 永远查不到（2026-12-13 真机实证）。
  * 插入点=行首子节点之前（插件簇在左、分界线隔开原生簇）。找不到返回 null。 */

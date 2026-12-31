@@ -2,7 +2,9 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v915";   // v914 old → v915 new（套餐额度「显示位置」新增「不显示」档（issue 1112）：输入框工具栏与浮窗都不出额度，状态条额度格仍归排序卡「套餐额度」开关——选「不显示」并打开开关即只在状态条显示、保持输入框简洁；旧「状态栏」档的迁移落点随之改为「不显示」；精简样式下该档不回退工具栏；状态条布局与交互不变）
+    var VERSION = "v917";   // v916 old → v917 new（ZCode 4.2.4 适配：性能补丁登记表新增 4.2.4 行——用户主窗口活体验收（P-observe／P-patches 逐项装卸链／A/B 交替 3×20s）同七项，升级后停用的节流／自适应等优化恢复可用；同批的引擎补丁 4.2.4 登记（阈值锚点同 4.2.3，独立压缩模型取消谓词 Rg→Pg）与渲染桥 4.2.4 pinned 条目在主进程／安装链文件里，不随浮层；状态条布局与交互不变）
+    // 上一版：v915 old → v916 new（ZCode 4.2.4 适配：宿主把状态胶囊行装进了折叠容器，只有行里存在未 inert 的原生胶囊才展开——新会话没有原生胶囊时「并入状态胶囊行」的插件胶囊整行被裁掉（元素在、肉眼不见）；行里有可见的插件行态盒时由插件规则把容器撑到宿主同款高度，条收起或盒摘走即回落；状态条布局与交互不变）
+    // 上一版（主线）：v914 old → v915 new（套餐额度「显示位置」新增「不显示」档（issue 1112）：输入框工具栏与浮窗都不出额度，状态条额度格仍归排序卡「套餐额度」开关——选「不显示」并打开开关即只在状态条显示、保持输入框简洁；旧「状态栏」档的迁移落点随之改为「不显示」；精简样式下该档不回退工具栏；状态条布局与交互不变）
     // 上一版（主线）：v913 old → v914 new（独立压缩模型与思考强度：通用设置「自动压缩阈值」「独立压缩模型」分卡配置，手动、自动与超上下文压缩可用指定模型与思考强度，模型不可用或摘要生成失败回退会话模型；修复压缩分隔线统计在滚动长会话错位、桌面压缩成功后漏显统计；状态条布局与交互不变）
     // 上一版（主线）：v912 old → v913 new（支持者名单滚动上限 3 行→6 行、行高 78→96px：金额展示让卡片月份行折两行后，2 行名单不再出现滚动条，超过 6 行才滚；状态条布局与交互不变）
     // 上一版（主线）：v911 old → v912 new（支持者名单金额展示：快照行新增可选 amount 键（域/CLI 白名单同步），卡片月份行显示「2026.12.29 · ¥20.00」，无金额行与匿名行不变；状态条布局与交互不变）
@@ -239,6 +241,17 @@
       ".zu-caps-div{display:none;width:1px;height:16px;margin:0 2px;flex:0 0 auto;background:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));opacity:.7}" +
       ".zu-caps-div[data-zu-on='1']{display:block}" +
       "[data-raxbox-composer-status][data-zu-off='1']{display:none!important}" +
+      /* v916 ZCode 4.2.4 适配：宿主把 composer-status-row 装进了折叠容器（@container h-0 min-w-0 max-w-full overflow-y-clip px-3，
+         仅 has-[[data-status-capsule]:not([inert])]:h-12 才展开到 calc(var(--spacing)*12)＝48px）。新会话没有原生胶囊＝容器高 0
+         且裁切，挂进该行的插件胶囊整行被裁（元素在 DOM、getBoundingClientRect 有值、elementFromPoint 打到下方输入框）。
+         宿主这条规则在 @layer utilities，本样式表未分层——未分层规则压过 h-0，不需要 !important。行的直接父层即容器：容器里
+         有「可见的插件行态盒」就交还内容自然高（32px 胶囊＋pb-4 留白＝48px，与原生展开的 h-12 同高）；三种收起态随之回落
+         宿主自己的 0／48px 逻辑——盒被摘（切形态／精简档）、极窄整组 data-zu-off、条被内联 display:none 收起（模态弹窗／让位／
+         迟滞隐藏；行态隐藏只有这一个写点形态，[style*] 判的是 Chromium 序列化的内联串）。写 auto 而不是 h-12 的定值：4.2.3 及
+         更早宿主的这个容器本就是自适应高、状态行还带「保留标签即换行」变体，定值会让换行后的第二行压到输入卡上；auto 在旧宿主
+         等于没写（代价仅是「仅插件」态不触发宿主的 220ms 高度过渡）。锚在 v4-composer 根下（与 zuCsFindRowAnchor 的搜索根同款），
+         不写无主语的 :has()。回归：tests/overlay-composer-row-collapse-browser */
+      "[data-testid='v4-composer'] :has(> [data-testid='composer-status-row'] [data-raxbox-composer-status][data-zu-kind='row']:not([data-zu-off='1']) .zusage-root:not([style*='display: none'])){height:auto}" +
       ".zu-main{overflow-x:auto;overflow-y:hidden;scrollbar-width:none;min-width:0;flex:1 1 auto;display:flex;align-items:center;gap:1px;justify-content:space-between}" +
       ".zusage-root .zu-main::-webkit-scrollbar{display:none}" +
       ".zusage-root.zu-tight .zu-main>.it{font-size:min(var(--ui-font-size,14px),max(11px,calc(var(--ui-font-size,14px) - 2px)));padding-left:4px;padding-right:4px;gap:3px}" +

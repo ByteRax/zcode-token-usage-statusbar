@@ -2902,6 +2902,9 @@ function zuCsPick(root, sel) {
 
 
 
+
+
+
 function zuCsFindRowAnchor(root) {
   try {
     if (!root || !root.querySelector || zuCsHidden(root)) return null;
@@ -19979,6 +19982,15 @@ var ZU_PATCH_VERIFIED_HOSTS = {
 
 
   "4.2.3": ["throttle", "adaptive", "switchGuard", "hidden", "paneSwitch", "paneHold", "refocus"],
+  
+
+
+
+
+
+
+
+  "4.2.4": ["throttle", "adaptive", "switchGuard", "hidden", "paneSwitch", "paneHold", "refocus"],
 };
 
 var ZU_PATCH_MARKER_KEY = "__zuPatch_";          
@@ -68576,7 +68588,9 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v915";   // v914 old → v915 new（套餐额度「显示位置」新增「不显示」档（issue 1112）：输入框工具栏与浮窗都不出额度，状态条额度格仍归排序卡「套餐额度」开关——选「不显示」并打开开关即只在状态条显示、保持输入框简洁；旧「状态栏」档的迁移落点随之改为「不显示」；精简样式下该档不回退工具栏；状态条布局与交互不变）
+    var VERSION = "v917";   // v916 old → v917 new（ZCode 4.2.4 适配：性能补丁登记表新增 4.2.4 行——用户主窗口活体验收（P-observe／P-patches 逐项装卸链／A/B 交替 3×20s）同七项，升级后停用的节流／自适应等优化恢复可用；同批的引擎补丁 4.2.4 登记（阈值锚点同 4.2.3，独立压缩模型取消谓词 Rg→Pg）与渲染桥 4.2.4 pinned 条目在主进程／安装链文件里，不随浮层；状态条布局与交互不变）
+    
+    
     
     
     
@@ -68813,6 +68827,17 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
       ".zu-caps-div{display:none;width:1px;height:16px;margin:0 2px;flex:0 0 auto;background:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));opacity:.7}" +
       ".zu-caps-div[data-zu-on='1']{display:block}" +
       "[data-raxbox-composer-status][data-zu-off='1']{display:none!important}" +
+      
+
+
+
+
+
+
+
+
+
+      "[data-testid='v4-composer'] :has(> [data-testid='composer-status-row'] [data-raxbox-composer-status][data-zu-kind='row']:not([data-zu-off='1']) .zusage-root:not([style*='display: none'])){height:auto}" +
       ".zu-main{overflow-x:auto;overflow-y:hidden;scrollbar-width:none;min-width:0;flex:1 1 auto;display:flex;align-items:center;gap:1px;justify-content:space-between}" +
       ".zusage-root .zu-main::-webkit-scrollbar{display:none}" +
       ".zusage-root.zu-tight .zu-main>.it{font-size:min(var(--ui-font-size,14px),max(11px,calc(var(--ui-font-size,14px) - 2px)));padding-left:4px;padding-right:4px;gap:3px}" +
