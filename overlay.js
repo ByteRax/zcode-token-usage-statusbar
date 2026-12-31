@@ -50497,6 +50497,41 @@ function zuMuLinkMap(mu) {
   }
   return map;
 }
+
+
+
+
+var ZU_MU_PACE_SEGS = 7;    
+var ZU_MU_PACE_TOL = 2;     
+function zuMuPace(link, nowMs) {   
+  if (!link || link.link !== "confirmed" || link.available === false) return null;
+  var s = link.startAtMs, e = link.endAtMs;
+  if (typeof s !== "number" || typeof e !== "number" || !isFinite(s) || !isFinite(e) || !(e > s)) return null;
+  var now = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now();
+  var frac = (now - s) / (e - s);
+  return { pct: Math.max(0, Math.min(100, frac * 100)), dayIdx: Math.min(ZU_MU_PACE_SEGS - 1, Math.max(0, Math.floor(frac * ZU_MU_PACE_SEGS))) };
+}
+function zuMuPacePos(pace, rem) {   
+  return Math.round((rem ? 100 - pace.pct : pace.pct) * 10) / 10 + "%";
+}
+function zuMuPaceTitle(pace, usedPct, en) {   
+  var day = pace.dayIdx + 1, elapsed = Math.round(pace.pct) + "%";
+  var head = en ? "Line = now: day " + day + "/" + ZU_MU_PACE_SEGS + ", " + elapsed + " of the window elapsed"
+    : "竖线＝当前时间位置：第 " + day + "/" + ZU_MU_PACE_SEGS + " 天，窗口已过 " + elapsed;
+  if (typeof usedPct !== "number" || !isFinite(usedPct)) return head;
+  var diff = usedPct - pace.pct;
+  var verdict = diff > ZU_MU_PACE_TOL ? (en ? "ahead of even pace" : "比匀速快")
+    : diff < -ZU_MU_PACE_TOL ? (en ? "behind even pace" : "比匀速慢") : (en ? "on even pace" : "与匀速持平");
+  return head + (en ? " · " + Math.round(usedPct) + "% used, " + verdict : " · 已用 " + Math.round(usedPct) + "%，" + verdict);
+}
+function zuMuPaceTicksCss() {   
+  var c = "var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))", stops = [], k, p;
+  for (k = 1; k < ZU_MU_PACE_SEGS; k++) {
+    p = (k * 100 / ZU_MU_PACE_SEGS).toFixed(4) + "%";
+    stops.push("transparent calc(" + p + " - .5px)", c + " calc(" + p + " - .5px)", c + " calc(" + p + " + .5px)", "transparent calc(" + p + " + .5px)");
+  }
+  return "linear-gradient(90deg," + stops.join(",") + ")";
+}
 function zuMuOtherSourcesRow(d, rem) {   
   if (!d.all || !d.all.sources || typeof d.all.sources !== "object") return "";
   var others = [];
@@ -50592,8 +50627,10 @@ function zuMuView(d, el, nowArg) {
     } else if (cdStatus === "stale") {
       cdLabel = en ? "Last query" : "上次查询";   
     }
+    var link = links[wk] || null;
+    var pace = wk === "weekly" && pct != null ? zuMuPace(link, nowMs) : null;   
     wins.push({
-      key: wk, label: zuMuWinLabel(wk), link: links[wk] || null, pct: pct, shown: shown, amount: amt,
+      key: wk, label: zuMuWinLabel(wk), link: link, pct: pct, shown: shown, amount: amt, pace: pace,
       high: shown != null && shown >= 70,
       resetAtMs: resetAtMs, resetKind: resetKind, countdownStatus: cdStatus,
       cdLabel: cdLabel, cdText: cdText,
@@ -50721,7 +50758,7 @@ function zuMuView(d, el, nowArg) {
   for (var mi = 0; mi < meta.length; mi++) if (meta[mi][2] !== "tools") fields["meta-" + mi] = meta[mi][1];   
   if (toolCallsTxt) fields.tcalls = toolCallsTxt;
   if (toolResetAt != null) { fields.treset = toolResetTxt; titles.treset = toolResetFull; }
-  var fills = {}, winAttrs = {}, winByPeriod = {}, tabAttrs = {};
+  var fills = {}, paces = {}, winAttrs = {}, winByPeriod = {}, tabAttrs = {};
   for (i = 0; i < wins.length; i++) {
     var x = wins[i];
     fields["wlabel-" + x.key] = x.label;
@@ -50736,6 +50773,10 @@ function zuMuView(d, el, nowArg) {
       titles["wrt-" + x.key] = x.resetFull;
     }
     if (x.pct != null) fills[x.key] = Math.max(0, Math.min(100, x.shown)) + "%";
+    if (x.pace) {   
+      paces[x.key] = zuMuPacePos(x.pace, rem);
+      titles["pace-" + x.key] = zuMuPaceTitle(x.pace, x.pct, en);
+    }
     if (x.link) {
       var yes = x.link.id === selected, approx = x.link.link === "approximate";
       winAttrs[x.key] = { pressed: yes ? "true" : "false", selected: yes && !approx, linked: yes && approx ? "approximate" : "", high: x.high };
@@ -50754,7 +50795,7 @@ function zuMuView(d, el, nowArg) {
     meta.map(function (mrow) { return [mrow[0], mrow[2] || "", mrow[2] === "tools" && toolResetAt != null ? 1 : 0]; }),
     noData || "",
     periods.map(function (p) { return [p.id, p.instanceId, p.link || "", p.quotaWindowKey || ""]; }),
-    wins.map(function (x2) { return [x2.key, x2.label, x2.link ? x2.link.id : "", x2.amount ? 1 : 0, x2.pct != null ? 1 : 0, x2.resetAtMs != null ? 1 : 0, x2.resetKind]; }),
+    wins.map(function (x2) { return [x2.key, x2.label, x2.link ? x2.link.id : "", x2.amount ? 1 : 0, x2.pct != null ? 1 : 0, x2.resetAtMs != null ? 1 : 0, x2.resetKind, x2.pace ? 1 : 0]; }),
     interactive ? 1 : 0, priceLabel, qrLine ? 1 : 0
   ]);
 
@@ -50771,7 +50812,7 @@ function zuMuView(d, el, nowArg) {
     title: title, sub: sub, bal: bal, meta: meta, wins: wins, rem: rem, priceLabel: priceLabel,
     toolResetAt: toolResetAt,
     winByKey: wins.reduce(function (acc, w2) { acc[w2.key] = w2; return acc; }, {}),
-    fields: fields, titles: titles, fills: fills, winAttrs: winAttrs, winByPeriod: winByPeriod, tabAttrs: tabAttrs,
+    fields: fields, titles: titles, fills: fills, paces: paces, winAttrs: winAttrs, winByPeriod: winByPeriod, tabAttrs: tabAttrs,
     single: periods.length === 1, struct: struct
   };
 }
@@ -50823,6 +50864,12 @@ function zuMuCss() {
     t + " .qt-mu-track{display:block;height:4px;border-radius:5px;background:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.08)));margin-top:5px;overflow:hidden}" +
     t + " .qt-mu-fill{display:block;height:100%;border-radius:5px;background:var(--zu-ui-c-success,var(--color-success,#46bf72))}" +
     t + " .qt-mu-fill.qt-mu-high{background:var(--zu-ui-c-warning,var(--color-warning,#ff8a30))}" +
+    
+
+
+    t + " .qt-mu-track.qt-mu-track-pace{position:relative;overflow:visible}" +
+    t + " .qt-mu-track-pace::before{content:\"\";position:absolute;left:0;right:0;top:-3px;bottom:-3px;pointer-events:none;background:" + zuMuPaceTicksCss() + "}" +
+    t + " .qt-mu-pace{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;border-radius:1px;background:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));pointer-events:none}" +
      
     t + " .qt-mu-meta{padding:5px 7px;min-height:24px}" +
     t + " .qt-mu-mrow{display:flex;gap:8px;margin:3px 0;align-items:flex-start}" +
@@ -50917,8 +50964,13 @@ function zuMuWinHtml(x, view) {
   var f = view.fields;
   var right = (x.amount ? '<span class="qt-mu-val" data-qi-f="wamt-' + x.key + '">' + zuMuEsc(x.amount) + "</span>" : "") +
     '<span class="qt-mu-val ' + (x.high ? "qt-mu-warn" : "qt-mu-used") + '" data-qi-f="wpct-' + x.key + '">' + zuMuEsc(f["wpct-" + x.key]) + "</span>";
+   
   var track = x.pct != null
-    ? '<span class="qt-mu-track"><span class="qt-mu-fill' + (x.high ? " qt-mu-high" : "") + '" data-qi-fill="' + x.key + '" style="width:' + (view.fills[x.key] || "0%") + '"></span></span>'
+    ? '<span class="qt-mu-track' + (x.pace ? " qt-mu-track-pace" : "") + '"' +
+        (x.pace ? ' data-qi-ttl="pace-' + x.key + '" title="' + zuMuEsc(view.titles["pace-" + x.key] || "") + '"' : "") + ">" +
+      '<span class="qt-mu-fill' + (x.high ? " qt-mu-high" : "") + '" data-qi-fill="' + x.key + '" style="width:' + (view.fills[x.key] || "0%") + '"></span>' +
+      (x.pace ? '<span class="qt-mu-pace" data-qi-pace="' + x.key + '" aria-hidden="true" style="left:' + (view.paces[x.key] || "0%") + '"></span>' : "") +
+      "</span>"
     : "";
   var resetRow = x.resetAtMs != null ? zuMuResetRowHtml(x, f) : "";   
   var inner = '<span class="qt-mu-row"><span class="qt-mu-label" data-qi-f="wlabel-' + x.key + '">' + zuMuEsc(x.label) + "</span>" +
@@ -51051,6 +51103,12 @@ function zuMuPatch(view) {
       var target = wv != null ? wv : "0%";
       if (node.style.width !== target) node.style.width = target;
       node.classList.toggle("qt-mu-high", !!(view.winAttrs[fillKey] && view.winAttrs[fillKey].high));
+      return;
+    }
+    var paceKey = node.getAttribute("data-qi-pace");
+    if (paceKey) {   
+      var pTarget = view.paces[paceKey];
+      if (pTarget != null && node.style.left !== pTarget) node.style.left = pTarget;
       return;
     }
     var per = node.getAttribute("data-qi-period");
@@ -51229,6 +51287,13 @@ function zuMuCdStatusChanged(prev, next) {
 function zuMuCdSyncDom(v) {   
   zuMuWalk(quotaTip, function (node) {
     if (!node.getAttribute) return;
+    var paceKey = node.getAttribute("data-qi-pace");   
+    if (paceKey) {
+      if (v.paces[paceKey] != null && node.style.left !== v.paces[paceKey]) node.style.left = v.paces[paceKey];
+      return;
+    }
+    var pt = node.getAttribute("data-qi-ttl");   
+    if (pt && pt.indexOf("pace-") === 0 && v.titles[pt] != null && node.title !== v.titles[pt]) node.title = v.titles[pt];
     var f = node.getAttribute("data-qi-f");
     if (!f) return;
     if (f.indexOf("wcd") !== 0 && f.indexOf("wrt") !== 0) return;
@@ -51258,6 +51323,16 @@ function zuMuCdApply(v, nowMs) {
     if (v.fields["wrtt-" + x.key] !== tiers.today) { v.fields["wrtt-" + x.key] = tiers.today; changed = true; }
     if (v.fields["wrts-" + x.key] !== tiers.short) { v.fields["wrts-" + x.key] = tiers.short; changed = true; }
     if (cd.kind === "ok" && cd.nextMs > 0) next = next === 0 ? cd.nextMs : Math.min(next, cd.nextMs);
+  }
+  for (i = 0; i < v.wins.length; i++) {   
+    var xw = v.wins[i];
+    if (!xw.pace || !xw.link) continue;
+    var np = zuMuPace(xw.link, nowMs);
+    if (!np) continue;
+    var pos = zuMuPacePos(np, v.rem), pt2 = zuMuPaceTitle(np, xw.pct, en);
+    if (v.paces[xw.key] !== pos) { v.paces[xw.key] = pos; changed = true; }
+    if (v.titles["pace-" + xw.key] !== pt2) { v.titles["pace-" + xw.key] = pt2; changed = true; }
+    xw.pace = np;
   }
   if (changed) zuMuCdSyncDom(v);
   if (flipped && typeof zuTipPlace === "function" && v.el) {   
@@ -51407,7 +51482,8 @@ function zuMuEnsureWiring() {
       onResult: zuMuOnResult, periodLabel: zuMuPeriodLabel, tps: zuMuTpsText, scopeText: zuMuScopeText,
       onHide: zuMuOnHide, leave: zuMuLeave, syncShell: zuMuSyncShell,
       countdown: zuMuCountdown, timeTiers: zuMuTimeTiers, parseTime: zuMuParseTime, setNow: function (ms) { zuMuNowOverride = ms; },
-      cdArm: zuMuCdArm, cdStop: zuMuCdStop, cdTimer: function () { return zuMuCdTimer; }
+      cdArm: zuMuCdArm, cdStop: zuMuCdStop, cdTimer: function () { return zuMuCdTimer; },
+      pace: zuMuPace, pacePos: zuMuPacePos, paceTitle: zuMuPaceTitle
     };
   }
 }
@@ -68588,7 +68664,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v917";   // v916 old → v917 new（ZCode 4.2.4 适配：性能补丁登记表新增 4.2.4 行——用户主窗口活体验收（P-observe／P-patches 逐项装卸链／A/B 交替 3×20s）同七项，升级后停用的节流／自适应等优化恢复可用；同批的引擎补丁 4.2.4 登记（阈值锚点同 4.2.3，独立压缩模型取消谓词 Rg→Pg）与渲染桥 4.2.4 pinned 条目在主进程／安装链文件里，不随浮层；状态条布局与交互不变）
+    var VERSION = "v918";   // v917 old → v918 new（周额度配速线：套餐额度浮层的周条按窗口时间等分 7 段刻度，竖线标当前时间位置，填充边越过线＝比匀速快，悬停给段位与快慢说明；仅 confirmed 固定周窗绘制、近似周窗照旧一长条，显示剩余口径下线标匀速应有的剩余；5 小时条不变；状态条布局与交互不变）
+    
     
     
     
