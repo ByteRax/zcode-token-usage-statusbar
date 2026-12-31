@@ -1096,9 +1096,16 @@ function zuMuCdStatusChanged(prev, next) {   // 补丁路径的翻转检测：�
   }
   return false;
 }
-function zuMuCdSyncDom(v) {   // 只改倒计时与绝对时间三档文本（不重建 DOM、不测量布局、不发请求）
+function zuMuCdSyncDom(v) {   // 只改倒计时与绝对时间三档文本、配速线的位置与说明（不重建 DOM、不测量布局、不发请求）
   zuMuWalk(quotaTip, function (node) {
     if (!node.getAttribute) return;
+    var paceKey = node.getAttribute("data-qi-pace");   // issue 1117：配速线位置随倒计时同一拍推进
+    if (paceKey) {
+      if (v.paces[paceKey] != null && node.style.left !== v.paces[paceKey]) node.style.left = v.paces[paceKey];
+      return;
+    }
+    var pt = node.getAttribute("data-qi-ttl");   // issue 1117：配速槽的悬停说明同一拍对账（其余 title 键归 zuMuPatch）
+    if (pt && pt.indexOf("pace-") === 0 && v.titles[pt] != null && node.title !== v.titles[pt]) node.title = v.titles[pt];
     var f = node.getAttribute("data-qi-f");
     if (!f) return;
     if (f.indexOf("wcd") !== 0 && f.indexOf("wrt") !== 0) return;
@@ -1108,7 +1115,7 @@ function zuMuCdSyncDom(v) {   // 只改倒计时与绝对时间三档文本（�
     }
   });
 }
-function zuMuCdApply(v, nowMs) {   // 按真实当前时间重算各窗口倒计时；返回到下一次文本变化的毫秒（0=无需再排）
+function zuMuCdApply(v, nowMs) {   // 按真实当前时间重算各窗口倒计时与配速线位置；返回到下一次文本变化的毫秒（0=无需再排）
   if (!v || !v.wins || !v.wins.length) return 0;
   var en = zuMuLangEn(), next = 0, changed = false, flipped = false;
   for (var i = 0; i < v.wins.length; i++) {
@@ -1128,6 +1135,16 @@ function zuMuCdApply(v, nowMs) {   // 按真实当前时间重算各窗口倒计
     if (v.fields["wrtt-" + x.key] !== tiers.today) { v.fields["wrtt-" + x.key] = tiers.today; changed = true; }
     if (v.fields["wrts-" + x.key] !== tiers.short) { v.fields["wrts-" + x.key] = tiers.short; changed = true; }
     if (cd.kind === "ok" && cd.nextMs > 0) next = next === 0 ? cd.nextMs : Math.min(next, cd.nextMs);
+  }
+  for (i = 0; i < v.wins.length; i++) {   // issue 1117：带配速线的窗口，位置与说明随倒计时同一拍按当前时钟重算（无线的窗口不算）
+    var xw = v.wins[i];
+    if (!xw.pace || !xw.link) continue;
+    var np = zuMuPace(xw.link, nowMs);
+    if (!np) continue;
+    var pos = zuMuPacePos(np, v.rem), pt2 = zuMuPaceTitle(np, xw.pct, en);
+    if (v.paces[xw.key] !== pos) { v.paces[xw.key] = pos; changed = true; }
+    if (v.titles["pace-" + xw.key] !== pt2) { v.titles["pace-" + xw.key] = pt2; changed = true; }
+    xw.pace = np;
   }
   if (changed) zuMuCdSyncDom(v);
   if (flipped && typeof zuTipPlace === "function" && v.el) {   // v793-R1：翻转改行高（到点字号回次级/英文窄屏换行），按锚点重摆防盖住 chip

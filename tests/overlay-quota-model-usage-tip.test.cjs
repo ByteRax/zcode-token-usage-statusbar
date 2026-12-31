@@ -1288,3 +1288,19 @@ test('issue 1117：线在不在进结构签名——描述符同实例仅边界�
   assert.notEqual(v.struct, s0, '「有无线」翻转 → 签名变');
   assert.ok(!/data-qi-pace=|class="qt-mu-track qt-mu-track-pace"/.test(r.tip.innerHTML), '线元素随重建消失');
 });
+
+test('issue 1117：倒计时 tick 同一拍重算配速线位置与说明（视图模型侧；DOM 侧 left／title 同步由真浏览器用例锁）；已过百分比四舍五入', () => {
+  const r = open1117(quotaWithWins(muOf([period('fiveHour'), weekly7(), period('subscription', { kind: 'subscription' })]), WINS_7));
+  assert.ok(r.T.cdTimer(), '前提：倒计时已排程');
+  assert.equal(r.v.paces.weekly, '20.2%');
+  r.T.setNow(NOW + 50 * 3600e3);   // 已过 84h＝50%，落在第 4 段；周窗剩 84h
+  r.T.cdArm();
+  const v = r.T.cur();
+  assert.equal(v.fields['wcd-weekly'], '3天12小时', '前提：倒计时同一拍在走');
+  assert.equal(v.paces.weekly, '50%', 'tick 后线位置随时钟推进');
+  assert.equal(v.titles['pace-weekly'], '竖线＝当前时间位置：第 4/7 天，窗口已过 50% · 已用 42%，比匀速慢', 'tick 后说明同步');
+  assert.equal(v.winByKey.weekly.pace.dayIdx, 3, '视图行的 pace 对象同步刷新');
+  assert.equal(v.struct, r.v.struct, '推进不改结构签名');
+  assert.equal(r.T.paceTitle({ pct: 67.6, dayIdx: 4 }, 42, false), '竖线＝当前时间位置：第 5/7 天，窗口已过 68% · 已用 42%，比匀速慢', '已过百分比四舍五入：67.6→68');
+  assert.equal(r.T.paceTitle({ pct: 67.4, dayIdx: 4 }, 42, false), '竖线＝当前时间位置：第 5/7 天，窗口已过 67% · 已用 42%，比匀速慢', '67.4→67');
+});

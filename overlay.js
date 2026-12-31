@@ -51287,6 +51287,13 @@ function zuMuCdStatusChanged(prev, next) {
 function zuMuCdSyncDom(v) {   
   zuMuWalk(quotaTip, function (node) {
     if (!node.getAttribute) return;
+    var paceKey = node.getAttribute("data-qi-pace");   
+    if (paceKey) {
+      if (v.paces[paceKey] != null && node.style.left !== v.paces[paceKey]) node.style.left = v.paces[paceKey];
+      return;
+    }
+    var pt = node.getAttribute("data-qi-ttl");   
+    if (pt && pt.indexOf("pace-") === 0 && v.titles[pt] != null && node.title !== v.titles[pt]) node.title = v.titles[pt];
     var f = node.getAttribute("data-qi-f");
     if (!f) return;
     if (f.indexOf("wcd") !== 0 && f.indexOf("wrt") !== 0) return;
@@ -51316,6 +51323,16 @@ function zuMuCdApply(v, nowMs) {
     if (v.fields["wrtt-" + x.key] !== tiers.today) { v.fields["wrtt-" + x.key] = tiers.today; changed = true; }
     if (v.fields["wrts-" + x.key] !== tiers.short) { v.fields["wrts-" + x.key] = tiers.short; changed = true; }
     if (cd.kind === "ok" && cd.nextMs > 0) next = next === 0 ? cd.nextMs : Math.min(next, cd.nextMs);
+  }
+  for (i = 0; i < v.wins.length; i++) {   
+    var xw = v.wins[i];
+    if (!xw.pace || !xw.link) continue;
+    var np = zuMuPace(xw.link, nowMs);
+    if (!np) continue;
+    var pos = zuMuPacePos(np, v.rem), pt2 = zuMuPaceTitle(np, xw.pct, en);
+    if (v.paces[xw.key] !== pos) { v.paces[xw.key] = pos; changed = true; }
+    if (v.titles["pace-" + xw.key] !== pt2) { v.titles["pace-" + xw.key] = pt2; changed = true; }
+    xw.pace = np;
   }
   if (changed) zuMuCdSyncDom(v);
   if (flipped && typeof zuTipPlace === "function" && v.el) {   
