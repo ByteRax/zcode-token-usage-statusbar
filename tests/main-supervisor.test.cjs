@@ -62,6 +62,21 @@ function readOnlyFs() {
   }
   return out;
 }
+/* rename 撞上读者的文件系统（Windows：目标被别的句柄打开时 renameSync 报 EPERM）：只对 evidence.json，读者由用例拿放 */
+function readerCollisionFs() {
+  const out = Object.create(null);
+  for (const key of Object.keys(fs)) if (typeof fs[key] === "function") out[key] = fs[key];
+  let holding = false;   // 读者是否正拿着 evidence.json
+  out.renameSync = (from, to) => {
+    if (holding && String(to).endsWith("evidence.json")) {
+      throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" });
+    }
+    return fs.renameSync(from, to);
+  };
+  out.hold = () => { holding = true; };
+  out.release = () => { holding = false; };
+  return out;
+}
 /* 假域模块：顶层只有声明；各生命周期钩子由用例注入片段（都用 LOG 留痕） */
 function demoSource(o = {}) {
   const version = JSON.stringify(o.version || "v1");
@@ -1491,3 +1506,25 @@ test("[B03] 100 consecutive swaps in one process: each old generation's resource
   assert.ok(receipts.length <= 64, "按事务的回执有界保留：" + receipts.length);
 });
 
+
+/* Windows：另一个进程正读着 evidence.json（Python 的 open 不带 FILE_SHARE_DELETE）时 rename 被拒 EPERM。
+   写侧要收敛：证据没写成就在下一拍补写，而不是等到下一次状态变化（每日巡检 2026-12-31 WDA-548）。 */
+test("evidence whose write collided with a reader is rewritten on the next tick instead of waiting for the next state change", async (t) => {
+  const blocked = readerCollisionFs();
+  const f = fixture(t, { fs: blocked });
+  f.rt.boot();
+  const disk = () => JSON.parse(fs.readFileSync(path.join(f.dir, ".main-gen", "evidence.json"), "utf8"));
+  assert.equal(disk().groups.demo.generation, 1, "启动证据已落盘");
+  const v2 = demoSource({ version: "v2" });
+  f.write(v2); f.ready(v2);
+  blocked.hold();   // 换代收尾那几笔写证据都撞上读者
+  f.rt.tick();
+  assert.equal((await settle(f.rt)).generation, 2, "内存里已是第 2 代（换代本身成功）");
+  assert.equal(f.rt.status("demo").generation, 2);
+  assert.equal(disk().groups.demo.generation, 1, "写证据撞上读者：盘上还是旧的一代");
+  f.rt.tick();
+  assert.equal(disk().groups.demo.generation, 1, "读者还没松手：这一拍仍写不成，继续等");
+  blocked.release();
+  f.rt.tick();
+  assert.equal(disk().groups.demo.generation, 2, "读者松手后的第一拍就补上，不用等下一次状态变化");
+});
