@@ -1978,8 +1978,46 @@ def _watch_oneline(text):
     return _WATCH_TEXT_NOISE.sub(" ", str(text or "")).strip()
 
 
-def _watch_register_failure(note, platform=None):
+WATCH_EXIT_ALIVE_SEC = 180.0   # 心跳每分钟一落，3 分钟内算在值守（与 patch_install.WATCH_EXIT_HEARTBEAT_SEC 同量级）
+
+
+def _watch_exit_summary(state, now=None):
+    """会话期退出守望（issue #1116 兜底）的一句现状 → (文案, 是否在值守)；没记录返回 (None, False)。"""
+    if not isinstance(state, dict) or not state:
+        return None, False
+    now = time.time() if now is None else now
+
+    def _when(value):
+        try:
+            return time.strftime("%H:%M", time.localtime(float(value)))
+        except (TypeError, ValueError, OSError, OverflowError):
+            return ""
+    try:
+        fresh = now - float(state.get("heartbeatAt")) <= WATCH_EXIT_ALIVE_SEC
+    except (TypeError, ValueError):
+        fresh = False
+    if fresh:
+        since = _when(state.get("startedAt"))
+        pid = state.get("pid")
+        try:
+            pid_text = f"，pid {int(pid)}" if isinstance(pid, (int, float)) and 0 < int(pid) < 10 ** 9 else ""
+        except (TypeError, ValueError, OverflowError):
+            pid_text = ""
+        return f"已改用会话期守望兜底（在值守自 {since}{pid_text}）：ZCode 退出后若检测到升级换包会自动补回注入，升级后重启一次即恢复", True
+    result = state.get("result")
+    if result:
+        why = {"healed": "已补回一次注入后退场", "grace": "退出后未检测到换包，按时退场", "lifetime": "寿命到顶退场",
+               "optout": "检测到豁免标记退场"}.get(result) if isinstance(result, str) else None
+        return f"会话期守望未在值守（上次 {result} @ {_when(state.get('heartbeatAt'))}{'：' + why if why else ''}）", False
+    return None, False
+
+
+def _watch_register_failure(note, platform=None, exit_watcher=None, now=None):
     """注册失败留痕 → (级别, 说明, 建议动作)；没有留痕、或原因不认识（未来版本的新原因按未注册的常规文案走）返回 None。
+
+    exit_watcher：patch_install.read_watch_exit_state 的心跳（issue #1116 会话期退出守望；None＝没有／旧版模块）。
+    只在 Windows 的 create_failed 建议里转述它：兜底在值守、上次怎么退场、还是没拉起来——计划任务注册被系统
+    拒绝的机器上，这是用户能看懂「升级后到底要不要多退一次」的唯一依据。
 
     级别看用户能不能处理：报错、缺文件、没权限是 WARN；环境本身没有 systemd（no_systemd）是 OK——它不是
     故障，但同样不再承诺「下次会话会自动补注册」。说明只转述留痕里的报错（压成单行的引用数据），与平台
@@ -2004,15 +2042,18 @@ def _watch_register_failure(note, platform=None):
     stamp = f"（{when}）" if when else ""
     if reason == "create_failed":
         windows = ""
+        tail = "期间 ZCode 升级后由会话启动钩子补排定替换包，需完全退出 ZCode 再打开"
         if platform == "win32":
             windows = "若持续「拒绝访问」：检查安全软件是否拦截计划任务创建，或以管理员身份运行一次 /install-overlay；"
+            summary, alive = _watch_exit_summary(exit_watcher, now=now)
+            # 兜底在值守＝升级后重启一次即恢复，「多退一次」的口径不再成立；没在值守才两条都给
+            tail = summary if alive else "；".join(filter(None, [summary, tail]))
         fallback = "schtasks /Create 失败" if platform == "win32" else "注册命令失败"
         return (
             "WARN",
             f"未注册：{'已连续失败 %d 次' % count if count > 1 else '上次注册失败'}{stamp}——{error or fallback}",
             "后台自愈监听不可用：每次会话启动会自动重试；运行 /install-overlay 可看到完整报错。"
-            + windows
-            + "期间 ZCode 升级后由会话启动钩子补排定替换包，需完全退出 ZCode 再打开",
+            + windows + tail,
         )
     if reason == "no_systemd":
         return ("OK", "未注册（当前 Linux 环境没有可用的 systemd，属预期，不影响主功能）", None)
@@ -2656,7 +2697,8 @@ def doctor(runtime, pi):
             # issue #955：安装链静默调注册，没注册成只留痕在 asar-watcher-register.json。读到留痕就如实给出
             # 结论与处理动作——在注册总被拒的机器上，「下次会话启动会自动补注册」不成立。
             note, note_err = _doctor_json(runtime / WATCH_REGISTER_NAME)
-            register_failure = _watch_register_failure(note)
+            exit_state = pi.read_watch_exit_state(runtime) if hasattr(pi, "read_watch_exit_state") else None
+            register_failure = _watch_register_failure(note, exit_watcher=exit_state)
             if register_failure is None and note_err:
                 # 留痕读不懂同样说明没注册成：一行 WARN 说清，不再另落一行同名的「OK＋自动补注册」
                 register_failure = ("WARN", f"未注册；注册失败留痕 {WATCH_REGISTER_NAME} {note_err}",

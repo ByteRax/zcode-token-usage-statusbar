@@ -1201,15 +1201,16 @@ def monitor_lock_path():
 
 
 @contextmanager
-def monitor_instance_lock():
+def monitor_instance_lock(path=None):
     """监控实例去重锁（issue #120，非阻塞独占）：yield True=持有；False=同目标已有
     监控在跑。锁文件与目标锁同目录、不同名，永久保留不删。不用 file_lock：去重锁
     是纯 try-lock，没有等待与超时语义，还共用它的计时器会干扰既有测试对轮询节奏
     的断言。锁文件无法创建或本体不可写（满盘等）时都按持有处理：去重是锦上添花，
     不能挡住收尾主职责，更不能把去重失败变成安装失败。区域锁/flock 在句柄关闭
-    （含进程退出、被杀）时由 OS 释放，无陈锁残留。"""
+    （含进程退出、被杀）时由 OS 释放，无陈锁残留。path 缺省是收尾监控的锁；
+    会话期退出守望（issue #1116）传自己的锁文件，两类进程互不排斥。"""
     try:
-        fd = os.open(os.fspath(monitor_lock_path()), os.O_RDWR | os.O_CREAT, 0o600)
+        fd = os.open(os.fspath(path or monitor_lock_path()), os.O_RDWR | os.O_CREAT, 0o600)
     except OSError:
         fd = None
     if fd is None:
@@ -4177,9 +4178,13 @@ def ensure_schtasks_watcher(asar_path=None, runtime_path=None, python_exe=None,
             # v670 审查修复：sig 在但任务被手动删除 → 掉到下面的重装，防自愈静默失效
     except OSError:
         pass
-    return install_schtasks_watcher(
+    ok = install_schtasks_watcher(
         asar_path=asar_path, runtime_path=target_runtime, python_exe=python_exe,
         task_name=task_name, quiet=quiet)
+    if not ok:
+        # issue #1116：系统拒绝注册计划任务的机器上兜底拉起会话期退出守望（只在留痕为 create_failed 时真拉）
+        spawn_exit_watcher(asar_path=asar_path, runtime_path=target_runtime, python_exe=python_exe, quiet=quiet)
+    return ok
 
 
 def remove_schtasks_watcher(runtime_path=None, task_name=SCHTASKS_TASK_NAME, quiet=False):
@@ -4255,6 +4260,159 @@ def schtasks_watcher_status(task_name=SCHTASKS_TASK_NAME):
     return False
 
 
+# ---------- 会话期退出守望（issue #1116：计划任务注册被系统拒绝时的免提权自愈） ----------
+# 有的 Windows 机器对非提权令牌连最小化的 schtasks /Create 都回「拒绝访问」（安全软件或账户策略），计划任务
+# 永远注册不上：客户端升级覆盖 app.asar 后只能等下一次 SessionStart 排定待替换包、再完全退出一次才恢复。
+# 兜底＝注册被拒时（ensure_schtasks_watcher）每次 SessionStart 经 WMI 脱离式拉起一个静默守望（pythonw）：
+# 等 ZCode 全部退出后盯 app.asar 的身份戳，一变（升级器换包）就走现成的 watch_heal 补回注入，然后自己退出
+# ——升级后重启一次即恢复。不注册任何系统对象；退场兜底：补回成功／宽限期内 asar 未变／寿命到顶／豁免标记。
+# 单实例：同目标锁，后到的直接退出（SessionStart 每会话都会走到拉起点，守望还活着就不重复拉）。
+# 代价：守望存活期间每 WATCH_EXIT_POLL_SEC 跑一次 tasklist（与收尾监控同节奏），寿命上限一周。
+WATCH_EXIT_STATE_NAME = "asar-watch-exit.json"   # 心跳与退场原因：体检据此区分「兜底在值守」与「兜底没拉起来」
+WATCH_EXIT_POLL_SEC = 10.0          # ZCode 在跑时的探测间隔：要能抓住「退出→升级器换包→重启」之间的空档
+WATCH_EXIT_WINDOW_POLL_SEC = 5.0    # 退出后盯 asar 的间隔：换包通常几十秒内完成
+WATCH_EXIT_GRACE_SEC = 30 * 60.0    # 退出后 asar 迟迟不变＝这次不是升级：退场，不留常驻进程
+WATCH_EXIT_LIFETIME_SEC = 7 * 24 * 3600.0   # 寿命上限：ZCode 连跑一周不退也放手，下次 SessionStart 再拉起
+WATCH_EXIT_HEARTBEAT_SEC = 60.0     # 心跳落盘间隔（体检以心跳新鲜度判在值守）
+
+
+def watch_exit_lock_path(asar_path=None):
+    """守望实例去重锁：与收尾监控的锁同目录、不同名，永久保留不删。"""
+    target = Path(asar_path) if asar_path else ASAR
+    return target.with_name(target.name + ".zusage.watch-exit.lock")
+
+
+def _watch_exit_state_path(runtime_path=None):
+    return (Path(runtime_path) if runtime_path else RUNTIME) / WATCH_EXIT_STATE_NAME
+
+
+def read_watch_exit_state(runtime_path=None):
+    """体检读守望心跳：返回 dict（缺文件／读不懂返回 {}）。只读。"""
+    try:
+        data = json.loads(_watch_exit_state_path(runtime_path).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, RecursionError):
+        return {}
+
+
+def _write_watch_exit_state(state, runtime_path=None):
+    """心跳／退场原因原子落盘；写不进去不影响守望主职责（返回 False）。"""
+    target_dir = Path(runtime_path) if runtime_path else RUNTIME
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        payload = (json.dumps(state, ensure_ascii=False) + "\n").encode("utf-8")
+        fd, tmp = bounded_mkstemp(prefix=".asar-watch-exit-", suffix=".tmp", dir=target_dir)
+        try:
+            os.write(fd, payload)
+        finally:
+            os.close(fd)
+        _replace_retrying(tmp, _watch_exit_state_path(target_dir))
+        return True
+    except OSError:
+        return False
+
+
+def _watch_exit_env_seconds(name, default):
+    try:
+        value = float(os.environ.get(name, ""))
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def watch_exit(sleep=time.sleep, clock=time.time, heal=None, runtime_path=None):
+    """会话期退出守望本体（CLI：watch-exit --asar … --runtime …）。
+
+    返回退场原因：already-watching（同目标已有守望）／asar-unreadable／optout／healed／grace／lifetime。
+    全程只读 app.asar：唯一会写盘的是 heal（缺省 watch_heal，自带冷却与退避状态机、桌面通知）。
+    ZCode 重新启动（没升级）→ 回到等退出；asar 身份戳只比路径／大小／mtime_ns，与 watch_heal 同口径。
+    sleep／clock／heal／runtime_path 由测试注入。"""
+    with monitor_instance_lock(path=watch_exit_lock_path()) as acquired:
+        if not acquired:
+            return "already-watching"
+        poll = _watch_exit_env_seconds("ZUSAGE_WATCH_EXIT_POLL_SEC", WATCH_EXIT_POLL_SEC)
+        window_poll = _watch_exit_env_seconds("ZUSAGE_WATCH_EXIT_WINDOW_POLL_SEC", WATCH_EXIT_WINDOW_POLL_SEC)
+        grace = _watch_exit_env_seconds("ZUSAGE_WATCH_EXIT_GRACE_SEC", WATCH_EXIT_GRACE_SEC)
+        lifetime = _watch_exit_env_seconds("ZUSAGE_WATCH_EXIT_LIFETIME_SEC", WATCH_EXIT_LIFETIME_SEC)
+        heartbeat = _watch_exit_env_seconds("ZUSAGE_WATCH_EXIT_HEARTBEAT_SEC", WATCH_EXIT_HEARTBEAT_SEC)
+        heal = heal or watch_heal
+        started = clock()
+        unreadable = (OSError, ValueError, AssertionError, KeyError, TypeError, OverflowError, struct.error)
+        try:
+            stamp, _entry, _ = _archive_snapshot(ASAR)
+        except unreadable:
+            return "asar-unreadable"
+        key0 = [str(ASAR), int(stamp.get("size", 0)), int(stamp.get("mtime_ns", 0))]
+        state = {"pid": os.getpid(), "startedAt": started, "heartbeatAt": started, "asarKey": key0, "result": None}
+
+        def beat(result=None):
+            if result is not None:
+                state["result"] = result
+            state["heartbeatAt"] = clock()
+            _write_watch_exit_state(state, runtime_path=runtime_path)
+            return result
+        beat()
+        idle_since = None
+        while True:
+            now = clock()
+            if (RUNTIME / OPTOUT_MARKER_NAME).exists():
+                return beat("optout")
+            if now - started >= lifetime:
+                return beat("lifetime")
+            if now - state["heartbeatAt"] >= heartbeat:
+                beat()   # 等退出与盯 asar 两个分支都按节奏落心跳：体检以心跳新鲜度判「兜底在值守」
+            if client_running():
+                idle_since = None
+                sleep(poll)
+                continue
+            if idle_since is None:
+                idle_since = now
+            try:
+                stamp, _entry, _ = _archive_snapshot(ASAR)
+            except unreadable:
+                sleep(window_poll)
+                continue
+            if [str(ASAR), int(stamp.get("size", 0)), int(stamp.get("mtime_ns", 0))] != key0:
+                heal()
+                return beat("healed")
+            if now - idle_since >= grace:
+                return beat("grace")
+            sleep(window_poll)
+
+
+def spawn_exit_watcher(asar_path=None, runtime_path=None, python_exe=None, quiet=True):
+    """注册被系统拒绝后的兜底拉起（ensure_schtasks_watcher 在 install 失败后调用）。
+
+    门：Windows 或测试 HOME；ZUSAGE_NO_MONITOR／ZUSAGE_MONITOR_NO_WMI 关闭；留痕原因须是 create_failed
+    （no_pythonw 时本来就没有无窗口解释器可拉）；同目标已有守望在跑不重复拉。解释器与脚本取法与
+    计划任务定义同源（_find_win_pythonw／_resolve_watch_script）。返回新进程 PID，任何不满足返回 None。"""
+    is_test_home = bool(os.environ.get("RAXBOX_LAUNCHD_HOME"))
+    if not (IS_WIN or is_test_home):
+        return None
+    if os.environ.get("ZUSAGE_NO_MONITOR") or os.environ.get("ZUSAGE_MONITOR_NO_WMI"):
+        return None
+    target_runtime = Path(runtime_path) if runtime_path else RUNTIME
+    target_asar = Path(asar_path) if asar_path else ASAR
+    try:
+        record = json.loads(_watch_register_path(target_runtime).read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        record = None
+    if not (isinstance(record, dict) and record.get("reason") == "create_failed"):
+        return None
+    pythonw = _find_win_pythonw(python_exe)
+    if not pythonw:
+        return None
+    with monitor_instance_lock(path=watch_exit_lock_path(target_asar)) as acquired:
+        if not acquired:
+            return None   # 已有守望在值守同一目标：复用即可，不叠加进程
+    script = _resolve_watch_script(target_runtime)
+    pid = _spawn_via_wmi([pythonw, str(script), "watch-exit", "--asar", str(target_asar), "--runtime", str(target_runtime)])
+    if pid and not quiet:
+        print(L(f"[watch] Windows 计划任务注册被拒：已改为会话期守望（pid {pid}），客户端退出后若检测到升级换包会自动补回注入。",
+                f"[watch] Scheduled task registration denied; a session exit watcher (pid {pid}) will auto-heal after an upgrade once ZCode quits."))
+    return pid
+
+
 # ---------- Cross-Platform Unified Watcher Dispatch ----------
 
 def install_asar_watcher(asar_path=None, runtime_path=None, home_dir=None, quiet=False):
@@ -4315,6 +4473,9 @@ def main(argv=None):
     if cmd == "watch-heal":
         watch_heal()
         return True   # v670 审查后保留既有契约：watch-heal CLI 恒退出 0（tests/test_launchd_watcher 锁定），失败经状态文件与 /zusage-doctor 呈现
+    if cmd == "watch-exit":
+        watch_exit()   # 恒退出 0：退场原因写进 asar-watch-exit.json，体检转述
+        return True
     if cmd == "second-jump":
         return second_jump()   # 恒退出 0：等待器的每一步结果都经 _sj_log 与通知呈现，退出码不承载语义
     if cmd == "watch-install":

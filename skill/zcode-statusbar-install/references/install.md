@@ -69,7 +69,7 @@ try {
 "$PY" "$INSTALL_PATH/overlay_install.py" install
 ```
 
-   可写目标上，安装当场成功或进入待收尾（pending：安装已排定、等客户端退出）时，安装器都会同步注册系统级零驻留 `app.asar` 更新自愈监听（macOS `~/Library/LaunchAgents/com.raxbox.asar-watcher.plist`、Linux `systemd` `raxbox-asar-watcher`、Windows 计划任务 `RaxBoxAsarWatcher`），在客户端升级覆盖 `app.asar` 后自动补回注入；体检的「自愈监听」一行按行内说明原样转述：`[OK]` 且行内写明会自动补注册时不需要为此重装（安装已排定或已注入的话下次会话启动就补，还没装状态条的是装上后补）；`[OK]` 但带「属预期」（卸载待收尾、已豁免自动安装、Linux 没有可用的 systemd）照说明转述即可，不会自行补注册；`[WARN]` 则是上次没注册成（附失败原因与建议动作）：转述建议动作，由用户决定是否运行。
+   可写目标上，安装当场成功或进入待收尾（pending：安装已排定、等客户端退出）时，安装器都会同步注册系统级零驻留 `app.asar` 更新自愈监听（macOS `~/Library/LaunchAgents/com.raxbox.asar-watcher.plist`、Linux `systemd` `raxbox-asar-watcher`、Windows 计划任务 `RaxBoxAsarWatcher`），在客户端升级覆盖 `app.asar` 后自动补回注入；体检的「自愈监听」一行按行内说明原样转述：`[OK]` 且行内写明会自动补注册时不需要为此重装（安装已排定或已注入的话下次会话启动就补，还没装状态条的是装上后补）；`[OK]` 但带「属预期」（卸载待收尾、已豁免自动安装、Linux 没有可用的 systemd）照说明转述即可，不会自行补注册；`[WARN]` 则是上次没注册成（附失败原因与建议动作）：转述建议动作，由用户决定是否运行。Windows 上计划任务注册被系统拒绝（体检 `[WARN] 自愈监听 … 拒绝访问`）时，安装链会改为每次会话启动拉起会话期守望（免注册）：客户端退出后若检测到升级换包会自动补回，升级后重启一次即恢复，建议动作里会写明它是否在值守；仍想要计划任务的，以管理员身份运行一次 `/install-overlay` 注册。
 
 3. **异常边界**：
    - 禁止直接改写 `app.asar`、禁止手改或手删系统监听单元/计划任务绕过安装器、禁止自动 `sudo`/提权、禁止运行从网络下载的任意脚本。
