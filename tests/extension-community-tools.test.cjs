@@ -102,6 +102,7 @@ function makeEnv(opts) {
     /* gh 可执行文件解析器（community-auth 的 createGhResolver）的确定性注入：空 PATH＋stat 恒落空
      * → 解析不到，子进程首参保持字面量 gh（既有断言不变）；解析命中场景见专项用例。 */
     env: { PATH: "" },
+    platform: "darwin",   /* 夹具的假 fs 登记的是 POSIX 路径（/usr/local/bin/gh）：解析器按 darwin 求值，Windows 上不去找 gh.exe */
     fs: { statSync() { const e = new Error("fixture: fs 探针恒落空"); e.code = "ENOENT"; throw e; } },
     oauthTransport: oauthNet,
     onPreferencesChanged(projection) { state.changed.push(projection); },
@@ -983,10 +984,14 @@ test("登录：check 不改连接态；connect 置 connected 并给身份键；n
 });
 
 test("gh 路径解析（挂载层）：PATH 命中目录时探测以解析出的绝对路径启动；全落空回字面量 gh", async () => {
-  /* 命中场景：空 PATH＋假 fs 里 /usr/local/bin/gh 是普通文件 → 常见安装位置兜底命中（Dock 启动
-   * 宿主 PATH 缺 /opt/homebrew/bin 的真机问题），探测首参为该绝对路径、参数仍是字面量。 */
-  const mountFs = { statSync(p) { if (p === "/usr/local/bin/gh") return { isFile: () => true }; const e = new Error("fixture: fs 探针落空"); e.code = "ENOENT"; throw e; } };
-  const env = makeEnv({ ghFs: mountFs });
+  /* 命中场景：空 PATH＋假 fs 里常见安装位置的 gh 是普通文件 → 兜底命中（Dock 启动宿主 PATH 缺
+   * /opt/homebrew/bin 的真机问题），探测首参为该绝对路径、参数仍是字面量。常见安装位置随平台
+   * 而变（Windows：ProgramFiles\GitHub CLI\gh.exe，可执行名与分隔符都不同）——夹具按真实平台登记，
+   * 挂载层不转交 platform，Windows 上走的是解析器真实的 Windows 分支。 */
+  const WIN = process.platform === "win32";
+  const GH_HIT = WIN ? path.win32.join("C:\\Program Files", "GitHub CLI", "gh.exe") : "/usr/local/bin/gh";
+  const mountFs = { statSync(p) { if (p === GH_HIT) return { isFile: () => true }; const e = new Error("fixture: fs 探针落空"); e.code = "ENOENT"; throw e; } };
+  const env = makeEnv(WIN ? { ghFs: mountFs, ghEnv: { PATH: "", ProgramFiles: "C:\\Program Files" } } : { ghFs: mountFs });
   env.gh.setResponder((call) => {
     if (call.args.join(" ") !== "api user") return {};
     return { stdout: JSON.stringify({ login: "alice", id: 7, avatar_url: null }) };
@@ -994,7 +999,7 @@ test("gh 路径解析（挂载层）：PATH 命中目录时探测以解析出的
   const connect = await env.tools.community_login.run({ action: "connect", confirmed: true }, env.call(env.view()));
   assert.equal(connect.ok, true);
   assert.equal(env.gh.calls.length, 1);
-  assert.equal(env.gh.calls[0].cmd, "/usr/local/bin/gh", "探测以解析出的绝对路径启动");
+  assert.equal(env.gh.calls[0].cmd, GH_HIT, "探测以解析出的绝对路径启动");
   assert.deepEqual(env.gh.calls[0].args, ["api", "user"], "参数数组不变");
 
   /* 落空场景（makeEnv 缺省注入）：解析不到 → 首参保持字面量 gh，ENOENT 照旧 gh_not_installed。 */
@@ -1125,7 +1130,8 @@ test("偏好 CAS：成功回新 revision 并通知投影；冲突回 current；c
   assert.equal(env.state.changed.length, 1, "冲突不通知投影");
   const file = path.join(env.dataPath, "community", "preferences.json");
   assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { sidebarVisible: true, revision: 1, leftCollapsed: false });
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  /* win32：node 的 chmod 只影响写位，可写文件的 st.mode 恒为 0o666，0600 位断言只在 POSIX 成立（同 tests/theme-store.test.cjs 的惯例） */
+  if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   assert.deepEqual(await env.tools.community_preferences.run({}), { ok: true, preferences: { sidebarVisible: true, revision: 1, leftCollapsed: false } });
   /* T071：leftCollapsed 可选——显式写入、缺省保持原值、非布尔拒绝。 */
   const collapsed = await env.tools.community_settings.run({ expectedRevision: 1, sidebarVisible: false, leftCollapsed: true, confirmed: true });
@@ -1239,7 +1245,7 @@ test("弹幕偏好：读回缺省 {folded:false, paused:false, speed:1}；写为
   assert.deepEqual(await env.tools.community_preferences.run({}), { ok: true, preferences: { sidebarVisible: false, revision: 2, leftCollapsed: false } }, "ticker 更新不动侧栏 revision");
   const file = path.join(env.dataPath, "community", "preferences.json");
   assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { sidebarVisible: false, revision: 2, leftCollapsed: false, ticker: { folded: true, paused: true, speed: 0.5, draft: "" } }, "落盘形态：顶层 ticker 键（带 draft）");
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600);
 });
 
 test("弹幕偏好：非法动作／空补丁／未知键／非档位速度／get 带 ticker → invalid_input 零写；无 dataPath → read_failed／write_failed", async () => {
@@ -1354,7 +1360,7 @@ test("图片目标与上传：目标缺省禁用；set/clear 需 confirmed 且�
   const saved = await target.run({ action: "set", owner: "alice", repo: "shots", path: "img", branch: "main", confirmed: true });
   assert.deepEqual(saved, { ok: true, target: { kind: "github-repo", owner: "alice", repo: "shots", path: "img", branch: "main" }, publicUrl: "https://github.com/alice/shots", enabled: true });
   const targetFile = path.join(env.dataPath, "community", "upload-target.json");
-  assert.equal(fs.statSync(targetFile).mode & 0o777, 0o600, "0600 落盘");
+  if (process.platform !== "win32") assert.equal(fs.statSync(targetFile).mode & 0o777, 0o600, "0600 落盘");
   assert.deepEqual({ v: JSON.parse(fs.readFileSync(targetFile, "utf8")).v, target: JSON.parse(fs.readFileSync(targetFile, "utf8")).target }, { v: 1, target: saved.target });
 
   const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 7)]).toString("base64");
@@ -1464,7 +1470,7 @@ test("本地收藏与历史：非法矩阵零写；get/收藏/已读/最近访�
   assert.deepEqual(await tool.run({ action: "favorite", issue: 7 }), { ok: true, favorites: [7], read: {}, recent: [], unreadRemind: false, identityKey: "guest" });
   assert.deepEqual(await tool.run({ action: "get" }), { ok: true, favorites: [7], read: {}, recent: [], unreadRemind: false, identityKey: "guest", unread: false });
   const file = path.join(env.dataPath, "community", "local", "guest.json");
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600, "0600 落盘");
+  if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600, "0600 落盘");
   const raw = JSON.parse(fs.readFileSync(file, "utf8"));
   assert.deepEqual(Object.keys(raw).sort(), ["favorites", "read", "recent", "unreadRemind", "version"], "内容只有帖号、时间戳与本地布尔开关");
   /* 身份切换自然隔离：alice 读不到 guest 的收藏；本地读写零 gh 调用 */
@@ -1555,7 +1561,7 @@ test("评论管理（T072）：非法矩阵零 gh；编辑＝前置 GET＋PATCH 
   assert.deepEqual(env.gh.calls[1].args, ["api", "repos/ByteRax/zcode-token-usage-statusbar/issues/comments/9001"], "前置核对是单条 GET");
   assert.deepEqual(env.gh.calls[2].args.slice(0, 5), ["api", "repos/ByteRax/zcode-token-usage-statusbar/issues/comments/9001", "-X", "PATCH", "--input"], "PATCH argv 逐字");
   const tmpPath = env.gh.calls[2].args[5];
-  assert.equal(tmpMode, 0o600, "正文文件 0600");
+  if (process.platform !== "win32") assert.equal(tmpMode, 0o600, "正文文件 0600");
   assert.deepEqual(tmpBody, { body: "新正文" }, "请求体恰 {body}");
   assert.ok(!env.gh.calls[2].args.join("\u0000").includes("新正文"), "正文不进 argv");
   /* 并发冲突：提交前读到的内容与快照不一致 → conflict 且零 PATCH */

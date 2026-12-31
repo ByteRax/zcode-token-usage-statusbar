@@ -329,7 +329,8 @@ test("评论正文／标题绝不进 argv 与环境变量：参数逐字、请�
       assert.ok(!joined.includes(hostileTitle), "标题不进 argv");
       assert.ok(!joined.includes(hostileBody) && !joined.includes("rm -rf") && !joined.includes(secretFragment), "正文与其片段不进 argv");
       assert.deepEqual(Object.keys(c.opts).sort(), ["encoding", "maxBuffer", "timeout", "windowsHide"], "选项恰四键——无 shell 无 env");
-      assert.equal(c.fileMode, 0o600, "请求体文件 0600");
+      /* win32：node 的 chmod 只影响写位，可写文件的 st.mode 恒为 0o666，0600 位断言只在 POSIX 成立（同 tests/theme-store.test.cjs 的惯例） */
+      if (process.platform !== "win32") assert.equal(c.fileMode, 0o600, "请求体文件 0600");
     }
     assert.deepEqual(gh.calls[1].bodyJson, { title: "[Feedback] " + hostileTitle.trim(), body: hostileBody }, "话题请求体恰 {title, body}（标题带 T070 分类前缀）");
     assert.deepEqual(gh.calls[2].bodyJson, { body: hostileBody.trim() }, "评论请求体恰 {body}");

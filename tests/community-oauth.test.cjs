@@ -138,7 +138,8 @@ test("① 成功链：start 请求形状与回包、pending 原样退避、slow_
 
     /* 落盘：恰一个专用文件、0600、字段最小化、绝不含 device_code */
     assert.equal(fs.existsSync(env.storePath), true);
-    assert.equal(fileMode(env.storePath), 0o600, "凭据文件 0600");
+    /* win32：node 的 chmod 只影响写位，可写文件的 st.mode 恒为 0o666，0600 位断言只在 POSIX 成立（同 tests/theme-store.test.cjs 的惯例） */
+    if (process.platform !== "win32") assert.equal(fileMode(env.storePath), 0o600, "凭据文件 0600");
     const stored = JSON.parse(fs.readFileSync(env.storePath, "utf8"));
     assert.equal(stored.token, FAKE_TOKEN);
     assert.equal(stored.login, "octocat");
@@ -329,7 +330,7 @@ test("④ 坏文件自愈：坏 JSON／形状不对按无记录收口；下次�
     assert.deepEqual(bad, { ok: false, error: "invalid_input" });
     const good = env.instance.write({ token: FAKE_TOKEN, login: "octocat", id: 583231, avatarUrl: "https://github.com/avatars/1.png", updatedAt: 42 });
     assert.equal(good.ok, true);
-    assert.equal(fileMode(env.storePath), 0o600, "write 落盘 0600");
+    if (process.platform !== "win32") assert.equal(fileMode(env.storePath), 0o600, "write 落盘 0600");
     assert.equal(env.instance.status().state, "connected");
     assert.equal(env.instance.read().updatedAt, 42);
     /* 头像白名单外置 null（身份仍成立） */

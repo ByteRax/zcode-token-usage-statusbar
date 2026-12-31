@@ -247,7 +247,8 @@ test("T12 原子写：wx 临时文件 + rename、无残留、0600、快照形状
   assert.equal(cfs.calls.renameSync, 1);
   const communityDir = path.join(dir, "community");
   assert.deepEqual(fs.readdirSync(communityDir), ["cache.json"]);
-  assert.equal(fs.statSync(c.cachePath).mode & 0o777, 0o600);
+  /* win32：node 的 chmod 只影响写位，可写文件的 st.mode 恒为 0o666，0600 位断言只在 POSIX 成立（同 tests/theme-store.test.cjs 的惯例） */
+  if (process.platform !== "win32") assert.equal(fs.statSync(c.cachePath).mode & 0o777, 0o600);
   const raw = JSON.parse(fs.readFileSync(c.cachePath, "utf8"));
   assert.equal(raw.v, CONSTANTS.schemaVersion);
   assert.equal(raw.ns[ID]["topic:7"].etag, '"v1"');

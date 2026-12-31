@@ -310,6 +310,10 @@ test("写失败保留旧值：writeFileSync 抛错 → write_failed、旧文件�
 });
 
 test("目录不可写：write_failed 且旧文件原样（root 环境跳过，权限位模拟不生效）", (t) => {
+  if (process.platform === "win32") {
+    t.skip("Windows 上 chmod 目录只影响只读位、不改变可写性，无法用权限位模拟写失败");
+    return;
+  }
   if (process.getuid && process.getuid() === 0) {
     t.skip("root 不受目录权限位限制，此平台无法用只读目录模拟写失败");
     return;

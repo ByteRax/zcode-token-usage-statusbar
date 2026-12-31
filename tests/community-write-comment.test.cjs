@@ -163,7 +163,8 @@ test("⑤ 成功：调用形态逐字（gh api 本仓库 issues/<n>/comments ＋
     assert.ok(opts.maxBuffer > 0);
     // 请求体只含 body（目标帖号只在路径里，与用户手势绑定），且为去首尾空白后的提交形态；权限 0600。
     assert.deepEqual(call.bodyJson, { body: "正文内容X" });
-    assert.equal(call.fileMode, 0o600);
+    /* win32：node 的 chmod 只影响写位，可写文件的 st.mode 恒为 0o666，0600 位断言只在 POSIX 成立（同 tests/theme-store.test.cjs 的惯例） */
+    if (process.platform !== "win32") assert.equal(call.fileMode, 0o600);
     assert.equal(path.basename(call.args[5]), "comment.json");
     assert.ok(path.basename(path.dirname(call.args[5])).startsWith("zusage-community-"), "临时目录前缀");
     assert.equal(path.dirname(path.dirname(call.args[5])), testBase, "临时目录建在注入基址下");
