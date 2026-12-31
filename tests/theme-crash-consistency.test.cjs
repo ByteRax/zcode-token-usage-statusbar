@@ -21,6 +21,10 @@ const contract = zuThemeContract();
 const pythonExe = () => process.env.ZUSAGE_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3");
 const TOKENS = { scene: { "s-bg": "#fff" }, color: { "c-text": "#111" } };
 const SNOW_PKGS = ["pixi@8.23.0", "fx@1.0.1", "snowtale@1.0.1", "snowtale.schema@1.0.0"];
+/* memfs.snapshot() 的键一律是 POSIX 形态（helper 的 canon 把 path.sep 归一成 "/"），而 ASSETS_ROOT 由 path.join 拼出——
+ * win32 上以反斜杠开头，拿它当前缀比对在 Windows 上恒 false（每日巡检 2027-01-01 WDA-555）。前缀比对一律用 POSIX 形态；
+ * 喂给 memfs 读写的路径经 canon 归一，不受影响。 */
+const ASSETS_POSIX = ASSETS_ROOT.split(path.sep).join("/");
 
 function makeRoot(t, prefix) {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -227,14 +231,14 @@ test("J04 域层：install（写锁）与 commit（写配置）之间中断—�
   const lockRaw = JSON.parse(s.memfs.readFileSync(s.lockPath(digest), "utf8"));
   assert.equal(contract.validateLock(lockRaw), true, "盘上锁文件完整自洽");
   assert.equal(lockRaw.digest, digest);
-  assert.ok(s.memfs.snapshot().some((p) => p.startsWith(ASSETS_ROOT + "/objects/")), "对象完整在盘");
-  assert.equal(s.memfs.snapshot().filter((p) => p.startsWith(ASSETS_ROOT + "/locks/")).length, 1);
+  assert.ok(s.memfs.snapshot().some((p) => p.startsWith(ASSETS_POSIX + "/objects/")), "对象完整在盘");
+  assert.equal(s.memfs.snapshot().filter((p) => p.startsWith(ASSETS_POSIX + "/locks/")).length, 1);
 
   /* 重启域＝同一内存 fs／store 上新装载一份域；第一个域的窗口销毁触发 GC */
   const h2 = s.mk();
   for (const cb of h1.goneCallbacks) cb(s.wc);
-  assert.equal(s.memfs.snapshot().filter((p) => p.startsWith(ASSETS_ROOT + "/locks/")).length, 1, "GC 不删「已安装未激活」的锁");
-  assert.ok(s.memfs.snapshot().some((p) => p.startsWith(ASSETS_ROOT + "/objects/")), "GC 不删仍被引用的对象");
+  assert.equal(s.memfs.snapshot().filter((p) => p.startsWith(ASSETS_POSIX + "/locks/")).length, 1, "GC 不删「已安装未激活」的锁");
+  assert.ok(s.memfs.snapshot().some((p) => p.startsWith(ASSETS_POSIX + "/objects/")), "GC 不删仍被引用的对象");
 
   /* 下一次 apply 能用上新锁：零下载（对象与目录都在盘）、零重写锁，试用后提交落地 */
   const wc2 = makeWindow(2);
@@ -262,12 +266,12 @@ test("J04 域层：写锁中途失败（原子写保护）——盘上无锁无�
   assert.equal(reply.ok, true, JSON.stringify(reply));
   const op = await s.waitTerminal(h1, reply.operationId);
   assert.equal(op.error, "io_error", "写锁失败＝安装段 io_error");
-  assert.equal(s.memfs.snapshot().filter((p) => p.startsWith(ASSETS_ROOT + "/locks/")).length, 0, "锁文件没有半写落盘");
+  assert.equal(s.memfs.snapshot().filter((p) => p.startsWith(ASSETS_POSIX + "/locks/")).length, 0, "锁文件没有半写落盘");
   assert.deepEqual([s.store.get().doc.revision, s.store.get().doc.activeThemeIds.length], [1, 0], "配置原样");
-  assert.equal(s.memfs.snapshot().filter((p) => p.startsWith(ASSETS_ROOT + "/objects/")).length, SNOW_PKGS.length, "对象已落盘（下载段完成）");
+  assert.equal(s.memfs.snapshot().filter((p) => p.startsWith(ASSETS_POSIX + "/objects/")).length, SNOW_PKGS.length, "对象已落盘（下载段完成）");
   /* 重启域：锁没写成＝对象无人引用，启动维护把它们收走（GC 只保「仍被引用」，不保孤儿） */
   const h2 = s.mk();
-  assert.equal(s.memfs.snapshot().filter((p) => p.startsWith(ASSETS_ROOT + "/objects/")).length, 0, "无引用对象被重启维护收走");
+  assert.equal(s.memfs.snapshot().filter((p) => p.startsWith(ASSETS_POSIX + "/objects/")).length, 0, "无引用对象被重启维护收走");
   const wc2 = makeWindow(2);
   const out2 = await install(s, h2, wc2, { rev: 1 });
   assert.equal(out2.ready.ok, true, JSON.stringify(out2.ready));

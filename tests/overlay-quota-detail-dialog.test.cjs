@@ -302,7 +302,9 @@ const REC_ROW = {
   sessionTitle: '演示会话', sessionDeleted: false, sessionKind: 'main', draft: false,
   projectKey: 'proj_x', projectTitle: 'demo', turnId: 'turn_1', turnNumber: 3,
   categoryId: 'web-reader', rawToolName: 'webReader', official: 'verified', transport: 'http',
-  timestampMs: new Date(2026, 10, 15, 9, 5).getTime(), durationMs: 1500, status: 'completed',
+  /* 时间取「今年的 11-15 09:05」而不是写死年份：fmtDTShort 按是否跨年决定带不带年份，
+   * 写死 2026 的话跨年当天（2027-01-01 起）这条记录就变成跨年记录、格内改出 16 字符的全格式（WDA-551）。 */
+  timestampMs: new Date(new Date().getFullYear(), 10, 15, 9, 5).getTime(), durationMs: 1500, status: 'completed',
   agentKind: 'main', billing: 'unverified', canLocate: false, locateReason: 'no_verified_navigation'
 };
 function mkReplies(state) {
@@ -1365,8 +1367,23 @@ test('记录页时间格：title 带完整时间（跨年记录在窄列里会�
   openRoot(h).querySelector('[data-zusage-qd-tab="records"]').dispatch('click');
   await tick();
   const td = openRoot(h).querySelector('.zu-qd-rtable tbody tr td');
-  assert.ok(/^2026-11-15 09:05$/.test(td.title), 'title = 完整时间：' + td.title);
-  assert.ok(td.textContent.length <= 11, '格内是短格式：' + td.textContent);
+  const year = new Date().getFullYear();
+  assert.equal(td.title, year + '-11-15 09:05', 'title = 完整时间（带年份）');
+  assert.equal(td.textContent, '11-15 09:05', '今年的记录：格内是省略年份的短格式');
+  h.ctx.ZuQuotaDetail.close();
+});
+
+test('记录页时间格：跨年记录格内带年份的全格式（窄列会截断，靠 title 看完整时间）', async () => {
+  const h = defaultLoad();
+  const lastYear = new Date().getFullYear() - 1;
+  h.state.rows = [Object.assign({}, REC_ROW, { timestampMs: new Date(lastYear, 10, 15, 9, 5).getTime() })];
+  h.ctx.ZuQuotaDetail.open('tool', h.ioWrap.io);
+  await tick();
+  openRoot(h).querySelector('[data-zusage-qd-tab="records"]').dispatch('click');
+  await tick();
+  const td = openRoot(h).querySelector('.zu-qd-rtable tbody tr td');
+  assert.equal(td.textContent, lastYear + '-11-15 09:05', '跨年：格内带年份，与 title 同文');
+  assert.equal(td.title, lastYear + '-11-15 09:05', 'title = 完整时间');
   h.ctx.ZuQuotaDetail.close();
 });
 
