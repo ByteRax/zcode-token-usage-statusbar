@@ -136,6 +136,9 @@ test('v919 等待态优先于子代理合计速率：Agent 行自己待审批时
   const thinking = { complete: false, phase: 'thinking', kinds: ['reasoning'] };
   assert.equal(hud.zuHudDecide({ speedView: { kind: 'approval' }, stats: thinking, live: true, hasData: true }), 'wait');
   assert.equal(hud.zuHudDecide({ speedView: { kind: 'question' }, stats: thinking, live: true, hasData: true }), 'wait');
+  // 对照：没有工具在跑、tracker 的推理行排在种类集合首位 → 思考（indexOf 命中首位即算存在；工具态各自先于思考判定）
+  assert.equal(hud.zuHudDecide({ speedView: null, stats: thinking, live: true, hasData: true }), 'think');
+  assert.equal(hud.zuHudDecide({ speedView: { kind: 'tool' }, stats: thinking, live: true, hasData: true }), 'tool', '工具在跑时仍归工具态');
   // 对照：并行子代理仍在跑时 HUD 先归子代理态（与速度格「等待优先于子代理速率」方向相反，规格已写明）
   assert.equal(hud.zuHudDecide({ speedView: { kind: 'approval' }, stats: thinking, live: true, hasData: true, runningSubagents: 2 }), 'agent');
   const tool = m.zuBarSpeedView(running({ name: 'Bash', status: 'running', startedAt: NOW - 1500 }));

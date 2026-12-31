@@ -554,6 +554,21 @@ class ContextQueriesRichTests(unittest.TestCase):
         self.assertEqual(res["steps"][0]["step"], 3, "下发的是第 3～1002 步")
         self.assertEqual([f["step"] for f in res["cacheDiagnosis"]], [1002], "第 2 步的骤降不在下发窗口里：不下发，免得视图点行找不到柱子")
 
+        # 骤降步恰好是下发窗口的第一步（第 3 步）：窗口过滤含等号，必须保留（`>=` 写成 `>` 会把它悄悄丢掉）
+        self.con.execute("INSERT INTO session VALUES ('sess_v',NULL,'V','/tmp/proj',?,?,0,0,0)", (now - 5000, now))
+        rows = []
+        for i in range(1002):   # 第 3 步与第 1002 步骤降，其余 90%
+            drop = i in (2, 1001)
+            rows.append(("v%d" % i, now - 200000 + i, 1000 if drop else 9000))
+        self.con.executemany(
+            "INSERT INTO model_usage (id, session_id, turn_id, query_source, provider_id, model_id, status, started_at, completed_at, "
+            "duration_ms, input_tokens, output_tokens, cache_read_input_tokens) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            [(r[0], "sess_v", "t1", "main_turn", "p", "m", "completed", r[1], r[1], 100, 10000, 1, r[2]) for r in rows])
+        self.con.commit()
+        res = zusage.session_stats_json(self.con, "sess_v")
+        self.assertEqual(res["steps"][0]["step"], 3)
+        self.assertEqual([f["step"] for f in res["cacheDiagnosis"]], [3, 1002], "窗口首步的骤降要保留")
+
     def test_empty_exit_code_is_not_an_error_and_split_all_counts_sessions(self):
         """审查第 1 轮 MINOR：exit_code=''（TEXT）与 0 比较恒真被误计错误；split.all.sessions 恒 0。"""
         now = int(time.time() * 1000)

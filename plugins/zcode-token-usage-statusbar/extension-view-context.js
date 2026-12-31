@@ -487,9 +487,9 @@
             ? "判定：上一步命中率 ≥ 50%、这一步低了 30 个百分点以上且缓存读量确实下降（只看主线程的请求）。原因按压缩、缓存有效期与配置变化推断，不是定论。"
             : "Rule: previous step hit rate ≥ 50%, this step fell by 30+ points and cache reads actually dropped (main-thread requests only). Causes are inferred from compaction, cache lifetime and config changes, not confirmed.") + '</span></div>' +
           (rows.length ? rows.map(function (f) {
-            var prev = Number(f.prevRate), cur = Number(f.rate);
-            return '<div class="qrow cd-row" data-cd-step="' + Number(f.step) + '" title="' + esc(zh ? "点击在时间线里查看这一步" : "Open this step in the timeline") + '">' +
-              '<span><b>#' + f.step + '</b> <span class="num">' + esc(fmtDateTime(f.startedAt)) + '</span></span>' +
+            var prev = Number(f.prevRate), cur = Number(f.rate), stepNo = String(Number(f.step));   // 步号只经 Number 归一：文本与 data 属性同源
+            return '<div class="qrow cd-row" data-cd-step="' + stepNo + '" title="' + esc(zh ? "点击在时间线里查看这一步" : "Open this step in the timeline") + '">' +
+              '<span><b>#' + esc(stepNo) + '</b> <span class="num">' + esc(fmtDateTime(f.startedAt)) + '</span></span>' +
               '<span class="num">' + (isFinite(prev) ? prev.toFixed(1) : "—") + '% → <b style="color:var(--err)">' + (isFinite(cur) ? cur.toFixed(1) : "—") + '%</b></span></div>' +
               '<div class="pills-inline" style="margin-bottom:4px">' + (f.reasons || []).map(function (r) {
                 var strong = r && (r.kind === "definitions" || r.kind === "compaction");
