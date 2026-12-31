@@ -9,7 +9,9 @@ const pack = require("./helpers/theme-pack-load.cjs");
 
 /* 基线对账夹具：逐键取自迁移前 theme-contract.cjs / 05-theme-config.js 的 snow 表与 defaults
  * （规格 §7 勘误为 31 键；SnowFX 4.1 起新增 aiWeatherEnabled／pointerWindEnabled 两个 boolean；schema 1.1.1 起默认 true，
- * 精确键集升为 33——键名/取值域/默认值必须与基线一致，这里复制基线原文做差分）。 */
+ * 精确键集升为 33；W4（IF-v2 §G）再增 weatherScene／buddyAutonomy／snowDetail 三个新用户默认枚举键（defaults
+ * 是新装首提交值 natural／natural／rich；旧用户缺键由主进程迁移表按 legacy 哨兵补，不在此表）——
+ * 键名/取值域/默认值必须与基线一致，这里复制基线原文做差分。W4-A09 重锚：33→36。 */
 const BASELINE_SNOW = {
   scope: ["composer", "workspace", "window"], density: { min: 40, max: 950, legacy: ["low", "medium", "high"] },
   flakeSize: [0.55, 1.65], wind: [-1, 1], maxPileDepth: [10, 48],
@@ -19,16 +21,20 @@ const BASELINE_SNOW = {
   trees: "boolean", treePlacement: ["edges", "floor", "both"], sleigh: "boolean", santa: "boolean",
   sleighIntervalMin: [1, 5, 10, 30], sleighRelease: "boolean", bell: "boolean",
   gifts: "boolean", meteors: "boolean", aiWeatherEnabled: "boolean", pointerWindEnabled: "boolean",
-  buddyPuppy: [0, 3], buddyPenguin: [0, 3], buddyReindeer: [0, 3], buddyGingerbread: [0, 3], buddyPolarBear: [0, 3], buddyElf: [0, 3]
+  buddyPuppy: [0, 3], buddyPenguin: [0, 3], buddyReindeer: [0, 3], buddyGingerbread: [0, 3], buddyPolarBear: [0, 3], buddyElf: [0, 3],
+  weatherScene: ["legacy", "first", "light", "heavy", "storm", "clear", "aurora", "holiday", "natural"],
+  buddyAutonomy: ["legacy", "quiet", "natural", "active"], snowDetail: ["legacy", "rich", "simple"]
 };
 /* 基线表里以数组书写的枚举键（其余数组键是数值区间）。 */
-const BASELINE_ENUM_KEYS = ["scope", "sweepIntervalMin", "plowStyle", "treePlacement", "sleighIntervalMin"];
+const BASELINE_ENUM_KEYS = ["scope", "sweepIntervalMin", "plowStyle", "treePlacement", "sleighIntervalMin", "weatherScene", "buddyAutonomy", "snowDetail"];
 const BASELINE_DEFAULTS = { scope: "workspace", density: 950, flakeSize: 1.65, wind: 0.7, maxPileDepth: 44,
   accumulation: true, windowSnow: true, dockSnow: true, cornerSnow: true,
   blizzard: true, snowballs: true, snowmen: true, autoClear: true, sweepIntervalMin: 1,
   plowStyle: "ice", plowSpeed: 1.8,
   trees: true, treePlacement: "both", sleigh: true, santa: true, sleighIntervalMin: 5, sleighRelease: true, bell: false,
   gifts: true, meteors: true, aiWeatherEnabled: true, pointerWindEnabled: true,
+  /* 键序＝01-config spec.defaults 的书写序（defaults 对账用 JSON.stringify 逐字比，序也钉）。 */
+  weatherScene: "natural", buddyAutonomy: "natural", snowDetail: "rich",
   buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 1, buddyGingerbread: 1, buddyPolarBear: 1, buddyElf: 1 };
 
 const core = pack.loadFragments(["external", "gate", "01-config", "02-core", "03-runtime", "04-coordinator", "05-host", "06-host-watch", "07-document"], { L: zh => zh });
@@ -45,7 +51,7 @@ function manifest(id, host = "fixture") {
     settingsKey: id, assets: [] };
 }
 
-test("settings schema keeps every baseline key, range and default (37→31 勘误对账；SnowFX 4.1 起 31→33)", () => {
+test("settings schema keeps every baseline key, range and default (37→31→33；W4 IF-v2 §G 起 33→36)", () => {
   const contract = core.zuSnowSettingsContract(), spec = contract.spec;
   assert.equal(spec.schema, 1);
   assert.equal(spec.key, "snowtale");
@@ -54,8 +60,9 @@ test("settings schema keeps every baseline key, range and default (37→31 勘�
     const field = spec.fields[key];
     if (key === "density") { assert.equal(field.type, "number"); assert.equal(field.min, baseline.min); assert.equal(field.max, baseline.max); assert.equal(JSON.stringify(field.legacy), JSON.stringify(baseline.legacy)); continue; }
     if (baseline === "boolean") { assert.equal(field.type, "boolean"); continue; }
-    if (key.startsWith("buddy")) { assert.equal(field.type, "integer"); assert.equal(field.min, baseline[0]); assert.equal(field.max, baseline[1]); continue; }
+    /* W4 枚举键先判（buddyAutonomy 以 buddy 开头但它是 enum，不是伙伴数量 integer）。 */
     if (BASELINE_ENUM_KEYS.includes(key)) { assert.equal(field.type, "enum"); assert.equal(JSON.stringify(field.values), JSON.stringify(baseline)); continue; }
+    if (key.startsWith("buddy")) { assert.equal(field.type, "integer"); assert.equal(field.min, baseline[0]); assert.equal(field.max, baseline[1]); continue; }
     assert.equal(field.type, "number");
     assert.equal(field.min, baseline[0]);
     assert.equal(field.max, baseline[1]);

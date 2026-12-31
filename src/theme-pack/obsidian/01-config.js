@@ -19,7 +19,17 @@ function zuObsidianSettingsSpec() {
       enableHorizonPulse: { type: "boolean" },
       enableSubmitKick: { type: "boolean" },
       ambientIntensity: { type: "number", min: 0, max: 1 },
-      rippleDensity: { type: "enum", values: ["subtle", "medium", "full"] }
+      rippleDensity: { type: "enum", values: ["subtle", "medium", "full"] },
+      /* IF-v2 §G（W4）：十款 2.1 配色与十种光效走独立键＋legacy 哨兵——旧 `palette` 枚举只保留
+       * 经典四套，新枚举值绝不写入旧字段（旧 Core validateSettings 白名单整拒＝丢全部设置）。
+       * 旧用户缺键＝legacy（继续旧行为）；五参数为光效全局标量，作用域见 14-light-fx.js。 */
+      palette2: { type: "enum", values: ["legacy", "obsidian21", "arctic", "aurora", "sakura", "sunset", "graphite", "cyberpunk", "paper", "forest", "midnight"] },
+      lightFx: { type: "enum", values: ["legacy", "rainbow", "aurora", "breath", "duet", "pointer", "spark", "glass", "progress", "halo", "solid"] },
+      lightIntensity: { type: "number", min: 0, max: 100 },
+      lightWidth: { type: "number", min: 1, max: 4 },
+      lightSpeed: { type: "number", min: 0.25, max: 2 },
+      lightSpread: { type: "number", min: 0, max: 24 },
+      lightSaturation: { type: "number", min: 0, max: 150 }
     },
     defaults: {
       palette: "obsidian",
@@ -35,7 +45,14 @@ function zuObsidianSettingsSpec() {
       enableHorizonPulse: true,
       enableSubmitKick: true,
       ambientIntensity: 0.75,
-      rippleDensity: "medium"
+      rippleDensity: "medium",
+      palette2: "legacy",
+      lightFx: "legacy",
+      lightIntensity: 60,
+      lightWidth: 1.5,
+      lightSpeed: 1,
+      lightSpread: 12,
+      lightSaturation: 100
     },
     stats: { metrics: ["rippleCount", "rimHovers", "paletteSwitches"] }
   };

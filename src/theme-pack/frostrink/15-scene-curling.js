@@ -7,14 +7,45 @@
  *   - Compact pixel scoreboard showing Red vs Teal end score! */
 function zuFrostRinkCreateCurlingScene(opts) {
   var V = zuFrVoxel, U = V.U, mu = V.mu, lerp = V.lerp, clamp = V.clamp;
-  var seed = opts && Number.isFinite(opts.seed) ? (opts.seed >>> 0) : 20261225;
-  var rng = V.AU(V.BU(seed, 505));
+  /* W2 场景合同（IF-v1.1 §8）：场景内自建小 PRNG，seed = hash(sessionSeed, sceneId, round)；
+   * 投壶／碰撞／结算事件有唯一 id；endScored 事件携带静止时长与最小石距，钉住
+   * 「静止后才结算且不重叠」；render 纯读。 */
+  var SCENE_ID = 15, SCENE_TAG = "curling";
+  function frHash3(a, b, c) {
+    var h = 2166136261 >>> 0;
+    h = Math.imul(h ^ (a | 0), 16777619) >>> 0;
+    h = Math.imul(h ^ (b | 0), 16777619) >>> 0;
+    h = Math.imul(h ^ (c | 0), 16777619) >>> 0;
+    return (h ^ (h >>> 13)) >>> 0;
+  }
+  function frRng(s) {
+    var b = s >>> 0;
+    return function () {
+      b = (b + 0x6D2B79F5) >>> 0;
+      var c = Math.imul(b ^ (b >>> 15), 1 | b);
+      c ^= c + Math.imul(c ^ (c >>> 7), 61 | c);
+      return ((c ^ (c >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  var onEvent = opts && typeof opts.onEvent === "function" ? opts.onEvent : function () { };
+  var sessionSeed = opts && Number.isFinite(opts.seed) ? (opts.seed >>> 0) : 20261225;
+  var round = opts && Number.isFinite(opts.round) ? (opts.round >>> 0) : 0;
+  var seed = frHash3(sessionSeed, SCENE_ID, round);
+  var rng = frRng(seed);
+  var disposed = false, eventSeq = 0;
+  function emitEvent(kind, extra) {
+    if (disposed) return;
+    eventSeq++;
+    var ev = { kind: kind, id: SCENE_TAG + ":r" + round + "#" + eventSeq, round: round, t: t };
+    if (extra) for (var k in extra) ev[k] = extra[k];
+    onEvent(ev);
+  }
   var w = 640, h = 104, t = 0;
-  var flip = (V.BU(seed, 29) & 1) === 1;
+  var flip = rng() < 0.5;
   var houseX = 480, houseY = 64, hackX = 120, midY = 64;
   var stones = [], particles = [], glows = [], tracks = [], popups = [];
   var scores = [0, 0], turn = 0, shotsInEnd = 0, phase = "windup", phaseT = 0;
-  var activeStone = null, endFlash = 0, winTeam = -1;
+  var activeStone = null, endFlash = 0, winTeam = -1, settledStillMs = 0;
 
   var STONE_R = {
     id: "curl_stone_red", aK: 1.0,
@@ -60,8 +91,8 @@ function zuFrostRinkCreateCurlingScene(opts) {
 
   function setup(nextW, nextH) {
     var prevHouseX = houseX, prevMidY = midY, hadStones = stones.length > 0;
-    w = Math.max(160, Math.round(nextW));
-    h = Math.max(64, Math.round(nextH));
+    w = Math.max(96, Math.round(nextW));
+    h = Math.max(36, Math.round(nextH));
     midY = Math.round(h * 0.62);
     houseY = midY;
     var margin = Math.max(46, Math.round(w * 0.14));
@@ -89,6 +120,14 @@ function zuFrostRinkCreateCurlingScene(opts) {
     }
   }
 
+  /* resize：只重投影坐标（setup 对已有石子/演员本就只平移），不重置计时／比分／round */
+  function resize(nextW, nextH) {
+    if (disposed) return;
+    var nw = Math.max(96, Math.round(nextW)), nh = Math.max(36, Math.round(nextH));
+    if (nw === w && nh === h) return;
+    setup(nw, nh);
+  }
+
   function spawnPuff(x, y, col, count, zV) {
     for (var i = 0; i < count; i++) {
       if (particles.length >= 64) break;
@@ -102,8 +141,12 @@ function zuFrostRinkCreateCurlingScene(opts) {
   }
 
   function scoreEnd() {
-    var best = null;
+    var best = null, minPair = Infinity;
     for (var i = 0; i < stones.length; i++) {
+      for (var j = i + 1; j < stones.length; j++) {
+        var dd = Math.hypot(stones[i].x - stones[j].x, stones[i].y - stones[j].y);
+        if (dd < minPair) minPair = dd;
+      }
       var d = Math.hypot(stones[i].x - houseX, stones[i].y - houseY);
       if (d <= 28 && (!best || d < best.d)) best = { d: d, team: stones[i].team };
     }
@@ -117,9 +160,15 @@ function zuFrostRinkCreateCurlingScene(opts) {
       winTeam = -1;
       endFlash = 0.6;
     }
+    emitEvent("endScored", {
+      team: best ? best.team : -1, score: [scores[0], scores[1]], end: round,
+      minPairDist: stones.length > 1 ? minPair : -1, settledStill: settledStillMs
+    });
+    round++;
   }
 
   function step(dt) {
+    if (disposed) return;
     dt = Math.min(0.05, Math.max(0.001, dt));
     t += dt;
     phaseT += dt;
@@ -144,8 +193,9 @@ function zuFrostRinkCreateCurlingScene(opts) {
         var aimY = (rng() - 0.5) * 18;
         activeStone = { x: hackX + dir * 10, y: midY + (rng() - 0.5) * 4, vx: targetVx, vy: aimY, team: turn, spin: (rng() < 0.5 ? -1 : 1) * 3.8, angle: 0 };
         stones.push(activeStone);
+        emitEvent("throw", { team: turn, shot: shotsInEnd + 1, end: round });
         spawnPuff(activeStone.x, activeStone.y, "#e6f2fa", 5, 7);
-        phase = "sliding"; phaseT = 0;
+        phase = "sliding"; phaseT = 0; settledStillMs = 0;
       }
     } else if (phase === "sliding") {
       thrower.crouch = Math.max(0, thrower.crouch - dt * 1.15);
@@ -153,29 +203,37 @@ function zuFrostRinkCreateCurlingScene(opts) {
       if (phaseT < 0.8) thrower.x = hackX + dir * (V.easeOut(phaseT / 0.8) * 18);
       else thrower.x = lerp(thrower.x, hackX, Math.min(1, dt * 3));
       var allStill = true;
-      for (var i = 0; i < stones.length; i++) {
-        var st = stones[i], spd = Math.hypot(st.vx, st.vy);
-        if (spd > 1.5) {
-          allStill = false;
-          var friction = (st === activeStone && Math.abs(st.x - houseX) > 40) ? 28 : 42;
-          var dec = Math.min(spd, friction * dt);
-          /* Real curling lateral curl (stronger as stone slows near house) */
-          var curlK = st.spin * (1.2 + (1 - clamp(spd / 140, 0, 1)) * 2.2) * dt;
-          var nxDir = -st.vy / spd, nyDir = st.vx / spd;
-          st.vx -= (st.vx / spd) * dec; st.vy -= (st.vy / spd) * dec;
-          st.vx += nxDir * curlK; st.vy += nyDir * curlK;
-          st.x += st.vx * dt; st.y += st.vy * dt;
-          st.angle += st.spin * dt;
-          st.spin *= Math.pow(0.85, dt);
-          if (st.y < minY) { st.y = minY; st.vy = Math.abs(st.vy) * 0.6; }
-          if (st.y > maxY) { st.y = maxY; st.vy = -Math.abs(st.vy) * 0.6; }
-          if (st.x < 10) { st.x = 10; st.vx = Math.abs(st.vx) * 0.4; }
-          if (st.x > w - 10) { st.x = w - 10; st.vx = -Math.abs(st.vx) * 0.4; }
-          tracks.push({ x0: st.x - st.vx * dt, y0: st.y - st.vy * dt, x1: st.x, y1: st.y, opacity: 0.45, If: 0.9 });
-          if (tracks.length > 48) tracks.shift();
-        } else { st.vx = 0; st.vy = 0; }
-      }
-      /* 2D elastic stone-to-stone collisions */
+      /* 快石分步：每子步 ≤5px（960 宽投掷初速可 >230px/s），慢帧不穿透 */
+      var maxSpd = 0;
+      for (var i0 = 0; i0 < stones.length; i0++) maxSpd = Math.max(maxSpd, Math.hypot(stones[i0].vx, stones[i0].vy));
+      var nSub = Math.max(1, Math.min(4, Math.ceil((maxSpd * dt) / 5))), sdt = dt / nSub;
+      for (var sub = 0; sub < nSub; sub++) {
+        for (var i = 0; i < stones.length; i++) {
+          var st = stones[i], spd = Math.hypot(st.vx, st.vy);
+          if (spd > 1.5) {
+            allStill = false;
+            var friction = (st === activeStone && Math.abs(st.x - houseX) > 40) ? 28 : 42;
+            var dec = Math.min(spd, friction * sdt);
+            /* Real curling lateral curl (stronger as stone slows near house) */
+            var curlK = st.spin * (1.2 + (1 - clamp(spd / 140, 0, 1)) * 2.2) * sdt;
+            var nxDir = -st.vy / spd, nyDir = st.vx / spd;
+            st.vx -= (st.vx / spd) * dec; st.vy -= (st.vy / spd) * dec;
+            st.vx += nxDir * curlK; st.vy += nyDir * curlK;
+            st.x += st.vx * sdt; st.y += st.vy * sdt;
+            st.angle += st.spin * sdt;
+            st.spin *= Math.pow(0.85, sdt);
+            if (st.y < minY) { st.y = minY; st.vy = Math.abs(st.vy) * 0.6; }
+            if (st.y > maxY) { st.y = maxY; st.vy = -Math.abs(st.vy) * 0.6; }
+            if (st.x < 10) { st.x = 10; st.vx = Math.abs(st.vx) * 0.4; }
+            if (st.x > w - 10) { st.x = w - 10; st.vx = -Math.abs(st.vx) * 0.4; }
+            if (sub === nSub - 1) {
+              tracks.push({ x0: st.x - st.vx * dt, y0: st.y - st.vy * dt, x1: st.x, y1: st.y, opacity: 0.45, If: 0.9 });
+              if (tracks.length > 48) tracks.shift();
+            }
+          } else { st.vx = 0; st.vy = 0; }
+        }
+      /* 2D elastic stone-to-stone collisions（越 Near 判近不按时间相等；分离量保证不重叠） */
+      var clacks = 0;
       for (var a = 0; a < stones.length; a++) {
         for (var b = a + 1; b < stones.length; b++) {
           var s1 = stones[a], s2 = stones[b];
@@ -188,11 +246,14 @@ function zuFrostRinkCreateCurlingScene(opts) {
               var imp = -0.92 * vn;
               s1.vx -= imp * nx; s1.vy -= imp * ny;
               s2.vx += imp * nx; s2.vy += imp * ny;
+              clacks++;
               spawnPuff((s1.x + s2.x) * 0.5, (s1.y + s2.y) * 0.5, "#ffe2a6", 6, 12);
             }
           }
         }
       }
+      }
+      if (clacks > 0) emitEvent("clack", { pairs: clacks, end: round });
       if (activeStone && Math.hypot(activeStone.vx, activeStone.vy) > 12) {
         sweeper.sweepPhase += dt * 18;
         var sxT = activeStone.x + dir * 16;
@@ -200,14 +261,16 @@ function zuFrostRinkCreateCurlingScene(opts) {
         sweeper.y += ((activeStone.y - 9) - sweeper.y) * Math.min(1, dt * 8);
         if (rng() < dt * 12) spawnPuff(activeStone.x + dir * 10, activeStone.y, "#e6f2fa", 1, 5);
       }
+      if (allStill) settledStillMs += dt * 1000; else settledStillMs = 0;
       if (allStill || phaseT > 6.5) {
         shotsInEnd++; activeStone = null;
-        if (shotsInEnd >= 4) { scoreEnd(); phase = "endPause"; phaseT = 0; }
+        if (shotsInEnd >= 4) { scoreEnd(); settledStillMs = 0; phase = "endPause"; phaseT = 0; }
         else { turn = turn === 0 ? 1 : 0; phase = "windup"; phaseT = 0; }
       }
     } else if (phase === "endPause") {
       if (phaseT >= 2.2) {
         stones = []; shotsInEnd = 0; turn = 0; tracks = [];
+        emitEvent("endClear", { end: round });
         phase = "windup"; phaseT = 0;
       }
     }
@@ -220,6 +283,7 @@ function zuFrostRinkCreateCurlingScene(opts) {
   }
 
   function render(ctx, dark, dpr, opts2) {
+    if (disposed) return;
     var cg = V.computeCg(w, h);
     var thawFade = opts2 && opts2.thawP > 0.001 ? clamp(1 - opts2.thawP * 1.4, 0, 1) : 1;
     var stoneEndFade = phase === "endPause" ? clamp(1 - Math.max(0, phaseT - 1.3) / 0.9, 0, 1) : 1;
@@ -275,5 +339,17 @@ function zuFrostRinkCreateCurlingScene(opts) {
     }
   }
 
-  return { hiDpi: true, setup: setup, step: step, render: render, actorCount: function () { return 2 + stones.length; } };
+  /* dispose：清空石子／轨迹／粒子／弹幕数组与引用；场景内无全局计时器 */
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    stones = []; particles = []; tracks = []; popups = [];
+    activeStone = null; winTeam = -1;
+  }
+
+  return {
+    hiDpi: true, setup: setup, step: step, render: render,
+    resize: resize, dispose: dispose,
+    actorCount: function () { return disposed ? 0 : 2 + stones.length; }
+  };
 }

@@ -1080,7 +1080,11 @@ test("修不好的坏锁本代只试一次重建：读路径不再反复读配�
   const g1 = s.store.calls.get, c1 = s.memfs.calls.filter((c) => c.op === "read" && /\/catalog\//.test(c.p)).length;
   await s.list();
   const dg = s.store.calls.get - g1, dc = s.memfs.calls.filter((c) => c.op === "read" && /\/catalog\//.test(c.p)).length - c1;
-  assert.equal(dg, 1, "第二次列表只读一次配置（不再为坏锁读配置试重建）");
+  /* W4-A09 重锚：1→2。第二次列表的两次配置读都有界且确定——list 自身 1 次＋IF-v2 §J/G「设置 schema
+   * 随列表下发」的 schemas() 为算缓存键读 1 次（domain-theme schemas() 的 rawDoc 无按拍缓存）；
+   * 坏锁不再触发「读配置试重建」的循环（本用例原意图）。若 schemas() 改为复用 list 已读文档，
+   * 此钉应回收到 1。 */
+  assert.equal(dg, 2, "第二次列表恰两次配置读（list 自身＋§J/G schema 下发），不为坏锁试重建");
   assert.ok(dc <= 1, "不再为坏锁重读清单：" + dc);
 });
 

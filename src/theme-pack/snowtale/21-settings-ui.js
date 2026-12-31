@@ -159,7 +159,34 @@ function zuThemeSettingsHtml(L) {
     Object.keys(presets).map(function (id) {
       return '<button type="button" data-theme-preset="' + id + '">' + L(presets[id].label[0], presets[id].label[1]) + '</button>';
     }).join("") + '</div>';
+  /* RaxBox 2.1（IF-v2 §G／§J）：三个新分区——天气情景（八情景卡片＋手动）、伙伴自主（安静/自然/活跃）、
+   * 雪面互动（材质分级）。全部走既有草稿语义：只改 draft，取消恢复；应用随面板关闭走 edit。
+   * 情景＝「预设＋手动修正」：选择情景只改运行时目标，下方密度／风向滑杆作为手动修正叠加（legacy 完全手动）。 */
+  var sceneCards = [["legacy", "手动（现行）", "Manual (current)"], ["first", "初雪", "First snow"], ["light", "小雪", "Light snow"],
+    ["heavy", "大雪", "Heavy snow"], ["storm", "暴风雪", "Blizzard"], ["clear", "雪后初晴", "After snow, clear"],
+    ["aurora", "极光之夜", "Aurora night"], ["holiday", "圣诞夜", "Holiday"], ["natural", "自然天气", "Natural"]];
+  var weatherSection = '<p class="cap zu-theme-section">' + L("天气情景", "Weather scene") + '</p>' +
+    '<fieldset class="zu-theme-plows"><legend>' + L("选择一个情景（手动＝现行密度／风／AI 阵风，完全不变）", "Pick a scene (Manual = current density / wind / AI gust, unchanged)") + '</legend>' +
+    sceneCards.map(function (card) {
+      return '<label><input type="radio" name="zu-theme-scene" data-theme-field="weatherScene" value="' + card[0] + '" />' +
+        L(card[1], card[2]) + '</label>';
+    }).join("") + '</fieldset>' +
+    '<p class="pnote zu-pnote" data-theme-weather-note>' + L("预设＋手动修正：情景只改运行时目标，下方「密度／风向」滑杆作为手动修正在其上叠加；显式关闭的积雪／树／礼物／彩灯保持关闭，预设不开声音、不改宿主深浅色。自然天气会每 60–180 秒在相邻情景间平滑轮换（起于小雪），手选立即 3–8 秒过渡接管。", "Preset plus manual trim: a scene only changes runtime targets; the density / wind sliders below still apply as manual corrections on top. Features you turned off (accumulation, trees, gifts, lights) stay off — scenes never enable sound, change the host theme, or force animations. Natural weather drifts between neighbouring scenes every 60–180 s (starting with light snow); picking a scene takes over with a 3–8 s blend.") + '</p>';
+  var buddySection = '<p class="cap zu-theme-section">' + L("伙伴", "Companions") + '</p><div class="zu-theme-grid zu-grid-advanced">' +
+    '<label class="zu-settings-row zu-row-select"><span>' + L("自主行为", "Autonomy") + '</span><select data-theme-field="buddyAutonomy">' +
+    '<option value="legacy">' + L("关闭（保留旧行为）", "Off (legacy behaviour)") + '</option>' +
+    '<option value="quiet">' + L("安静", "Quiet") + '</option>' +
+    '<option value="natural">' + L("自然", "Natural") + '</option>' +
+    '<option value="active">' + L("活跃", "Active") + '</option></select>' +
+    '<span class="pnote zu-pnote">' + L("自主行为让伙伴在漫步之余做物种专属的小动作（滑行、嗅球、触树、堆雪人、取暖、搬礼物）；关闭即保留旧行为，数目为 0 的物种不会出现。", "Autonomy lets companions add species-specific asides (sliding, sniffing balls, touching trees, building snowmen, warming up, carrying gifts). Off keeps the legacy behaviour; species with count 0 never appear.") + '</span></label></div>';
+  var detailSection = '<p class="cap zu-theme-section">' + L("雪面互动", "Snow surface") + '</p><div class="zu-theme-grid zu-grid-advanced">' +
+    '<label class="zu-settings-row zu-row-select"><span>' + L("材质细节", "Material detail") + '</span><select data-theme-field="snowDetail">' +
+    '<option value="legacy">' + L("现行", "Current") + '</option>' +
+    '<option value="rich">' + L("丰富", "Rich") + '</option>' +
+    '<option value="simple">' + L("简洁", "Simple") + '</option></select>' +
+    '<span class="pnote zu-pnote">' + L("雪面材质的细节分级（分层新旧雪、晶闪、接触阴影的取舍）；「现行」＝升级前的材质。", "Detail level for the snow surface material (layered old/new snow, glints, contact shadows). “Current” keeps the pre-upgrade material.") + '</span></label></div>';
   return zuThemeSettingsCss() + '<div class="zu-theme-form">' + presetsHtml + groupRows(fields) +
+    weatherSection + buddySection + detailSection +
     '<p class="cap zu-theme-section">' + L("高级", "Advanced") + '</p><div class="zu-theme-grid zu-grid-advanced">' +
     '<label class="zu-settings-row zu-row-select"><span>' + L("作用范围", "Scope") + '</span><select data-theme-field="scope">' +
     '<option value="composer">' + L("输入框周围", "Composer") + '</option><option value="workspace">' + L("工作区", "Workspace") + '</option><option value="window">' + L("本窗口安全区域", "Safe window areas") + '</option></select></label>' +
@@ -317,6 +344,9 @@ function zuThemeCreateSettingsUi(opts) {
       input.disabled = !!dependency;
       if (reason) reason.textContent = dependency;
     });
+    /* RaxBox 2.1：手动修正说明只在情景（非 legacy）时显示——legacy＝滑杆完全生效，无需说明。 */
+    var wxNote = slot.querySelector("[data-theme-weather-note]");
+    if (wxNote) wxNote.hidden = !draft || draft.weatherScene === "legacy";
     renderStats();
     renderDiagnostics();
     var status = slot.querySelector("[data-theme-form-status]");

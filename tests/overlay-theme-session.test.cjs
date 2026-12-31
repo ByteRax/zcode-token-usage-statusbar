@@ -658,7 +658,73 @@ test("hot reload (generation change): dispose unbinds the message listener and l
   h.world.messageHandler = handler;
   h.world.receive({ __raxTheme: "bbbb1110bbbb1110bbbb1110bbbb1110", dir: "pkg", instance: "aaaa0000aaaa0000aaaa0000aaaa0000", type: "stats", delta: { landedFlakes: 7 } });
   assert.deepEqual(JSON.parse(JSON.stringify(h.stats.recorded)), [], "disposed session never records stats");
-  assert.equal(h.world.posted.length, postedBeforeDispose, "disposed session never answers on the bridge");
+  /* P1 修正后 dispose 补发一帧收尾 dispose（唯一实例恰一条），此后旧代零应答（post 守卫未放宽） */
+  const outbound = h.world.posted.slice(postedBeforeDispose);
+  assert.deepEqual(outbound.map((m) => m.type), ["dispose"], "dispose 补发恰好一帧收尾 dispose");
+  assert.equal(outbound[0].reason, "dispose");
+  assert.equal(h.world.posted.length, postedBeforeDispose + 1, "disposed session never answers on the bridge");
+});
+
+test("hot reload P1（真机 s11）：dispose 先向 live×2＋trial×1 各发恰好一条 dispose 帧（信封＋reason 正确、先于 message 监听拆除），再置 dead 零出站、清理面不回归", () => {
+  /* 真机复现（隔离 ZCode 三次热换）：dispose() 先置 dead、末尾 destroy(r,"dispose",false) 既被
+   * post 的 dead 守卫拦死又显式跳过通知——上一代实例在包世界永不销毁、逐次累积（FrostRink/Obsidian 幽灵）。 */
+  const doc3 = docV2({
+    schemaVersion: 3, revision: 1,
+    activeThemeIds: ["snowtale", "frostrink"],
+    locks: {
+      snowtale: { themeId: "snowtale", version: "1.0.0", digest: "d1" },
+      frostrink: { themeId: "frostrink", version: "1.0.0", digest: "d2" },
+    },
+  });
+  const h = sessionHarness({ doc: doc3 });
+  const mounted = mountReplies(h.client, h.world);
+  assert.equal(mounted.length, 2, "两把锁各挂一个 live 实例");
+  for (const m of mounted) h.world.receive({ __raxTheme: m.nonce, dir: "pkg", instance: m.instance, type: "firstFrame", t: 1 });
+  h.client.emit({ type: "trial", operationId: "op-hx", themeId: "snowtale", lockDigest: "d9", instance: "cccc2222cccc2222cccc2222cccc2222", nonce: "dddd3333dddd3333dddd3333dddd3333", token: "tok-x", settings: {}, runtime: { quality: "adaptive" } });
+  assert.equal(h.session.status().instances.length, 3, "live×2＋trial×1 就位");
+
+  /* 顺序桩：出站帧与 message 监听拆除都记进同一条时间线 */
+  const order = [];
+  const realPost = h.world.window.postMessage, realRemove = h.world.window.removeEventListener;
+  h.world.window.postMessage = (msg) => { order.push("post:" + msg.type + ":" + msg.instance); realPost.call(h.world.window, msg); };
+  h.world.window.removeEventListener = (name) => { if (name === "message") order.push("remove:message"); realRemove.call(h.world.window, name); };
+
+  const postedBefore = h.world.posted.length;
+  const handler = h.world.messageHandler;
+  h.session.dispose();
+
+  /* 每个实例恰好一条 dispose 帧：信封（nonce/instance）与 destroy 的 reason 口径一致 */
+  const outbound = h.world.posted.slice(postedBefore);
+  const byInstance = {};
+  for (const m of outbound) { if (m.type === "dispose") byInstance[m.instance] = (byInstance[m.instance] || 0) + 1; }
+  assert.deepEqual(byInstance, {
+    [mounted[0].instance]: 1, [mounted[1].instance]: 1, cccc2222cccc2222cccc2222cccc2222: 1,
+  }, "三个实例各收到恰好一条 dispose");
+  for (const m of outbound.filter((m) => m.type === "dispose")) {
+    assert.equal(m.dir, "host");
+    assert.ok(mounted.some((x) => x.instance === m.instance && x.nonce === m.__raxTheme) || (m.instance === "cccc2222cccc2222cccc2222cccc2222" && m.__raxTheme === "dddd3333dddd3333dddd3333dddd3333"), "dispose 信封带正确 nonce");
+    assert.equal(m.reason, "dispose", "沿用 destroy 的 reason 口径");
+  }
+  /* 帧全部发出后才拆 message 监听 */
+  const firstRemove = order.indexOf("remove:message");
+  assert.ok(firstRemove >= 0, "message 监听确实被拆除");
+  assert.equal(order.slice(0, firstRemove).filter((t) => t.indexOf(":dispose:") > 0).length, 3, "三条 dispose 帧都先于监听拆除");
+
+  /* 清理面与 T08 既有断言一致：监听、订阅、图层、槽位 */
+  assert.equal(h.world.messageHandler, null, "message listener unbound");
+  assert.equal(h.world.listeners.size, 0, "window 监听全部拆除");
+  assert.equal(h.world.document.body.children.length, 0, "layers removed");
+  assert.equal(h.client.subs.length, 0, "快照订阅拆除");
+  assert.equal(h.client.evtSubs.length, 0, "事件订阅拆除");
+  assert.deepEqual(JSON.parse(JSON.stringify(h.envStub.released)), [{ owner: "theme" }], "槽位恰好释放一次");
+  /* trial 收尾走既有 done 集合语义（destroy 内 done.delete(operationId)），无新消息类型 */
+  assert.deepEqual(h.world.posted.filter((m) => m.instance === "cccc2222cccc2222cccc2222cccc2222").map((m) => m.type), ["hello", "mount", "dispose"], "trial 实例生命周期完整收尾");
+
+  /* dead 之后旧代零出站（post 守卫未放宽）：迟到帧不再应答 */
+  h.world.messageHandler = handler;
+  h.world.receive({ __raxTheme: "dddd3333dddd3333dddd3333dddd3333", dir: "pkg", instance: "cccc2222cccc2222cccc2222cccc2222", type: "stats", delta: { landedFlakes: 1 } });
+  assert.equal(h.world.posted.length, postedBefore + 3, "dispose 之后不再发任何帧");
+  assert.deepEqual(h.world.postErrors, [], "出站帧全部可结构化克隆");
 });
 
 test("boot gates on plugin-update protocol 2 and wires client plus session", () => {
@@ -820,7 +886,9 @@ test("Theme Engine 3.1 R2：连续切换 100 次——同一时刻至多一个�
     const st = h.session.status();
     assert.ok(st.instances.length <= 1, "i=" + i + "：实载实例至多一个（" + st.instances.length + "）");
     assert.ok(h.world.document.body.children.length <= 1, "i=" + i + "：图层至多一个（" + h.world.document.body.children.length + "）");
-    assert.equal(h.world.listeners.size, 1, "i=" + i + "：窗口消息监听只有一个");
+    /* W2（IF-v1.1 §E）：会话另挂一个 window storage 监听做多窗口偏好同步——消息监听仍只能有一个，且两类监听都不随切换累积 */
+    assert.equal((h.world.listeners.get("message") || []).length, 1, "i=" + i + "：窗口消息监听只有一个");
+    assert.ok(h.world.listeners.size <= 2, "i=" + i + "：窗口监听类型只有 message（＋storage），不累积：" + h.world.listeners.size);
     if ((i + 1) % 10 === 0) samples.push([i + 1, st.instances.length, h.world.document.body.children.length, h.world.listeners.size, mounts.length, disposes.length].join("/"));
   }
   const mounts = h.world.posted.filter((m) => m.type === "mount").length, disposes = h.world.posted.filter((m) => m.type === "dispose").length;
@@ -846,4 +914,33 @@ test("Theme Engine 3.1 R2：retry()——实载失败后重新走一遍快照仲
   assert.equal(h.session.status().state, "loading");
   assert.equal(h.raw.retry(), false, "已有实载实例：什么都不做");
   assert.equal(h.client.requests.filter((r) => r.action === "theme-load").length, 2, "不重复载入（两个 live＝两份引擎）");
+});
+
+/* ---------- W5-A02-07：status().instances[].caps 暴露协商出的全部能力键（面板据此显示「实际降级」） ----------
+ * 面板（05-theme-center runText）按全局 status().policy 写「已降级」，但拿不到每实例 caps.policy 就分不清
+ * 「真降级」与「无 policy 能力根本不参与降级」（如 FrostRink 只有 diag/link/weather）。caps 键集合与键序
+ * 固定为 ZU_THEME_CAPS 声明序 ai/events/diag/link/policy/weather，每键布尔。既有「无 policy 能力的实例
+ * 不收 policy 帧」由 tests/theme-policy.test.cjs「零能力实例不收 policy；后协商实例只拿当前值（不重放历史）」
+ * 与同文件 frostrink 用例（「frostrink 不声明 caps.policy 不收 policy 帧」）覆盖，此处不重复。 */
+test("W5-A02-07 (a)：ready 带 caps:{diag:1,link:1,weather:1}（无 policy）——status 实例行 caps 恰为 {ai:false,events:false,diag:true,link:true,policy:false,weather:true}", () => {
+  const h = sessionHarness({ doc: docV2({ activeThemeId: "frostrink", lock: { themeId: "frostrink", version: "1.2.2", digest: "d1" } }) });
+  const m = mountReplies(h.client, h.world)[0];
+  h.world.receive({ __raxTheme: m.nonce, dir: "pkg", instance: m.instance, type: "ready", hostApi: 1, version: "1.2.2", caps: { diag: 1, link: 1, weather: 1 } });
+  const st = h.session.status().instances[0];
+  assert.deepEqual(st.caps, { ai: false, events: false, diag: true, link: true, policy: false, weather: true });
+  assert.deepEqual(Object.keys(st.caps), ["ai", "events", "diag", "link", "policy", "weather"], "键集合与键序固定为 ZU_THEME_CAPS 声明序");
+});
+
+test("W5-A02-07 (b)：ready 带 caps:{policy:1}——status 实例行 caps.policy === true", () => {
+  const h = sessionHarness({ doc: docV2({ activeThemeId: "obsidian", lock: { themeId: "obsidian", version: "1.2.0", digest: "d1" } }) });
+  const m = mountReplies(h.client, h.world)[0];
+  h.world.receive({ __raxTheme: m.nonce, dir: "pkg", instance: m.instance, type: "ready", hostApi: 1, version: "1.2.0", caps: { policy: 1 } });
+  assert.equal(h.session.status().instances[0].caps.policy, true);
+});
+
+test("W5-A02-07 (c)：旧包 ready 不带 caps——status 实例行六键全 false（legacy 仅 snowtale ≥1.3.0 授 {ai,events}）", () => {
+  const h = sessionHarness({ doc: docV2({ activeThemeId: "obsidian", lock: { themeId: "obsidian", version: "1.0.7", digest: "d1" } }) });
+  const m = mountReplies(h.client, h.world)[0];
+  h.world.receive({ __raxTheme: m.nonce, dir: "pkg", instance: m.instance, type: "ready", hostApi: 1, version: "1.0.7" });
+  assert.deepEqual(h.session.status().instances[0].caps, { ai: false, events: false, diag: false, link: false, policy: false, weather: false });
 });

@@ -5,9 +5,45 @@
  * overhang (TEe), sway in figure-8s, brace against gusts, and reel back in! */
 function zuFrostRinkCreateKiteScene(opts) {
   var V = zuFrVoxel, U = V.U, mu = V.mu, cl = V.cloneModel, lerp = V.lerp, clamp = V.clamp;
-  var w = 640, h = 104, seed = opts && Number.isFinite(opts.seed) ? (opts.seed >>> 0) : 20261215, CYCLE = 27;
-  var t = opts && Number.isFinite(opts.seed) ? (6.2 + (V.AU(V.BU(seed, 19))() * 11)) : 8.4;
+  /* W2 场景合同（IF-v1.1 §8）：场景内自建小 PRNG，seed = hash(sessionSeed, sceneId, round)；
+   * story 补口：风向变化（越过阈值翻转风向）＋缠绕解线（线松垂打结→解开后回收）；render 纯读。 */
+  var SCENE_ID = 12, SCENE_TAG = "kite", CYCLE = 27;
+  function frHash3(a, b, c) {
+    var h = 2166136261 >>> 0;
+    h = Math.imul(h ^ (a | 0), 16777619) >>> 0;
+    h = Math.imul(h ^ (b | 0), 16777619) >>> 0;
+    h = Math.imul(h ^ (c | 0), 16777619) >>> 0;
+    return (h ^ (h >>> 13)) >>> 0;
+  }
+  function frRng(s) {
+    var b = s >>> 0;
+    return function () {
+      b = (b + 0x6D2B79F5) >>> 0;
+      var c = Math.imul(b ^ (b >>> 15), 1 | b);
+      c ^= c + Math.imul(c ^ (c >>> 7), 61 | c);
+      return ((c ^ (c >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  var onEvent = opts && typeof opts.onEvent === "function" ? opts.onEvent : function () { };
+  var sessionSeed = opts && Number.isFinite(opts.seed) ? (opts.seed >>> 0) : 20261215;
+  var round = opts && Number.isFinite(opts.round) ? (opts.round >>> 0) : 0;
+  var seed = frHash3(sessionSeed, SCENE_ID, round);
+  var w = 640, h = 104;
+  var t = opts && Number.isFinite(opts.seed) ? (6.2 + (frRng(frHash3(seed, 19, 0))() * 11)) : 8.4;
   var layout = null;
+  var disposed = false, eventSeq = 0, tPrev = t, cycles = 0, lastRadius;
+  var windFlip = 0, tangled = false;
+  function emitEvent(kind, extra) {
+    if (disposed) return;
+    eventSeq++;
+    var ev = { kind: kind, id: SCENE_TAG + ":r" + round + "#" + eventSeq, round: round, t: t };
+    if (extra) for (var k in extra) ev[k] = extra[k];
+    onEvent(ev);
+  }
+  function crossed(mark) { /* 周期内的阈值越过判定（含回绕） */
+    if (t >= tPrev) return tPrev < mark && t >= mark;
+    return mark > tPrev || mark <= t;
+  }
 
   var LEG_A = { id: "pond_angler_leg", Dd: { D: U.Wj, B: U.WJ, C: U.Xe, N: U.Wj }, Le: [mu("DDD", "DDD", "DDD", "DDD"), mu("BBB", "BBB", "BCB", "BBB"), mu("CCC", "CCC", "CCC", "..."), mu("NNN", "NNN", "NNN", "...")], ef: { x: 1.5, y: 1.5, z: 4 } };
   var LEG_SLATE = cl(LEG_A, "pond_flyer_slate_leg", "Slate flyer leg", { N: U.ti, B: U.WJ });
@@ -80,7 +116,7 @@ function zuFrostRinkCreateKiteScene(opts) {
 
   function buildLayout(nextW, nextH, borderRadius) {
     var bounds = V.REe(nextW, nextH, borderRadius, 56), f = V.TV.Cu, cg = bounds.Cg;
-    var Lo = 1.3 * V.TV.G$ * cg, rng = V.AU(V.BU(seed, 404));
+    var Lo = 1.3 * V.TV.G$ * cg, rng = frRng(frHash3(seed, 404, 0));
     var y3 = (V.BU(seed, 13) & 1) === 0 ? -1 : 1; /* random wind direction: blowing left or right */
     var zoneLeft = bounds.Szc, zoneRight = bounds.myd, zoneW = Math.max(1, zoneRight - zoneLeft);
     var count = zoneW >= 180 ? 2 : 1;
@@ -225,20 +261,55 @@ function zuFrostRinkCreateKiteScene(opts) {
   }
 
   function setup(nextW, nextH, borderRadius) {
-    w = Math.max(160, Math.round(nextW)); h = Math.max(64, Math.round(nextH));
+    w = Math.max(96, Math.round(nextW)); h = Math.max(36, Math.round(nextH));
+    lastRadius = borderRadius;
     layout = buildLayout(w, h, borderRadius);
   }
-  function step(dt) { dt = Math.min(0.05, Math.max(0.001, dt)); t = (t + dt) % CYCLE; }
+  /* resize：只重投影（layout 按新尺寸重建），t／round／风向／缠绕状态不动 */
+  function resize(nextW, nextH, borderRadius) {
+    if (disposed) return;
+    var nw = Math.max(96, Math.round(nextW)), nh = Math.max(36, Math.round(nextH));
+    if (nw === w && nh === h && layout) return;
+    w = nw; h = nh;
+    if (borderRadius !== undefined) lastRadius = borderRadius;
+    layout = buildLayout(w, h, lastRadius);
+  }
+  function step(dt) {
+    if (disposed) return;
+    dt = Math.min(0.05, Math.max(0.001, dt));
+    tPrev = t;
+    t = (t + dt) % CYCLE;
+    if (t < tPrev) {
+      /* 回环＝新一轮：round／seed 前进，风向复位，缠绕状态不跨轮残留 */
+      cycles++; round++;
+      seed = frHash3(sessionSeed, SCENE_ID, round);
+      windFlip = 0; tangled = false;
+      layout = buildLayout(w, h, lastRadius);
+    }
+    if (crossed(10.5)) { windFlip ^= 1; emitEvent("windShift", { dir: (layout && layout.y3 || 1) * (windFlip ? -1 : 1) }); }
+    if (!tangled && crossed(13.2)) { tangled = true; emitEvent("tangle"); }
+    if (tangled && crossed(15.4)) { tangled = false; emitEvent("untangle"); }
+    if (crossed(23.5)) emitEvent("retract");
+  }
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    layout = null;
+  }
 
   function render(ctx, dark, dpr, opts2) {
+    if (disposed) return;
     if (!layout) setup(w, h, opts2 && opts2.borderRadius);
     var L = layout, bounds = L.bounds, cg = L.hSa, pal = V.SV[dark ? "dark" : "light"];
     var gust = SGe(t, 15, 20, 0.6);
+    var wDir = (L.y3 || 1) * (windFlip ? -1 : 1); /* 风向变化：越过阈值后全程效果层翻转 */
+    var slack = tangled ? SGe(t, 13.2, 15.4, 0.5) : 0; /* 缠绕解线：线松垂打结，风筝被拖低 */
     var entities = [], lines = [], ribbons = [], particles = [];
 
     for (var i = 0; i < L.h$c.length; i++) {
       var b = L.h$c[i], run = TGe(WGe(L, b), t);
       var kState = ZGe(L, b, run.pos, run.Pn ? run.dir : { x: -L.y3, y: 0 }, t), kw = kState.pos;
+      if (slack > 0.001) kw = { x: kw.x, y: kw.y, z: Math.max(9 * cg, kw.z - slack * 14 * cg) };
       var toKite = V.TU(kw.x - run.pos.x, kw.y - run.pos.y);
       var yaw = V.EU(toKite, V.TU(L.y3, 0.4), 0.5);
       if (run.Pn && !(b.Oya && t >= 16 && t < 17.3)) yaw = V.TU(run.dir.x, run.dir.y);
@@ -267,14 +338,14 @@ function zuFrostRinkCreateKiteScene(opts) {
         var sx = bridle3.x - spool3.x, sy = bridle3.y - spool3.y, sz = bridle3.z - spool3.z, sLen = Math.hypot(sx, sy, sz);
         lines.push({
           from: spool3, to: bridle3,
-          control: { x: spool3.x + sx * 0.5 + L.y3 * sLen * 0.035, y: spool3.y + sy * 0.5, z: Math.max(1, spool3.z + sz * 0.5 - sLen * (0.12 - 0.08 * clamp(0.35 + kState.xJa * 0.6, 0, 1))) },
+          control: { x: spool3.x + sx * 0.5 + wDir * sLen * (0.035 + 0.16 * slack), y: spool3.y + sy * 0.5, z: Math.max(1, spool3.z + sz * 0.5 - sLen * ((0.12 - 0.08 * clamp(0.35 + kState.xJa * 0.6, 0, 1)) + 0.10 * slack)) },
           color: pal.kOb, If: 1, opacity: fOp, layer: isSky ? "sky" : "actor", gB: run.pos.y + 0.3
         });
       }
 
       /* Exact NDe flowing multicolor striped kite ribbon tails! */
       var tDir = V.XU(kw.x - run.pos.x, kw.y - run.pos.y);
-      var windVec = { x: tDir.x * 0.4 + L.y3 * 0.3, y: tDir.y * 0.25, z: -0.9 };
+      var windVec = { x: tDir.x * 0.4 + wDir * 0.3, y: tDir.y * 0.25, z: -0.9 };
       var tailCols = dark ? spec.LFc : spec.MFc;
       for (var ti = 0; ti < spec.zYb.length; ti++) {
         var ta = V.queryAttach(kiteEnt, "kite_body", spec.zYb[ti], cg);
@@ -323,8 +394,8 @@ function zuFrostRinkCreateKiteScene(opts) {
       for (var gn = nMin; gn <= nMax; gn++) {
         V.IU({ Pt: t, JJ: 15 + gn * 0.32, eM: 1.15, count: 2, seed: V.BU(seed, 3000 + gn), emit: function (idx, age, u, rng) {
           var sy = lerp(bounds.SP + 4, bounds.l2 - 4, rng());
-          var sx = lerp(bounds.Szc - 20, bounds.myd + 20, rng()) + L.y3 * 70 * cg * age;
-          if (sx >= 2 && sx <= bounds.width - 2) particles.push({ pos: { x: sx, y: sy / V.TV.Cu, z: (1 + idx) * cg }, bt: 1.2, color: pal.uNd, opacity: Math.sin(u * Math.PI) * 0.9, shape: "streak", Zsf: L.y3 * (7 + rng() * 6) * cg, atf: 0, layer: "actor" });
+          var sx = lerp(bounds.Szc - 20, bounds.myd + 20, rng()) + wDir * 70 * cg * age;
+          if (sx >= 2 && sx <= bounds.width - 2) particles.push({ pos: { x: sx, y: sy / V.TV.Cu, z: (1 + idx) * cg }, bt: 1.2, color: pal.uNd, opacity: Math.sin(u * Math.PI) * 0.9, shape: "streak", Zsf: wDir * (7 + rng() * 6) * cg, atf: 0, layer: "actor" });
         } });
       }
     }
@@ -332,7 +403,7 @@ function zuFrostRinkCreateKiteScene(opts) {
     var flRng = V.AU(V.BU(seed, 6061));
     for (var fli = 0; fli < 12; fli++) {
       var fx0 = flRng() * bounds.width, fy0 = flRng() * bounds.height;
-      var fx = ((fx0 + L.y3 * (18 + fli % 4 * 5) * t) % bounds.width + bounds.width) % bounds.width;
+      var fx = ((fx0 + wDir * (18 + fli % 4 * 5) * t) % bounds.width + bounds.width) % bounds.width;
       var fy = ((fy0 + (11 + fli % 3 * 4) * t) % (bounds.height + 40)) - 28;
       particles.push({ pos: { x: fx, y: Math.max(bounds.SP * 0.5, fy) / V.TV.Cu, z: Math.max(1, (28 - fy) * 0.45) }, bt: fli % 3 === 0 ? 1.8 : 1.1, color: pal.fF, opacity: 0.55, shape: "pixel", layer: "sky" });
     }
@@ -347,7 +418,7 @@ function zuFrostRinkCreateKiteScene(opts) {
       var cRng = V.AU(V.BU(seed, 515));
       for (var ci = 0; ci < 2; ci++) {
         var cw = 26 + Math.round(cRng() * 18);
-        var cx = Math.round(((cRng() * w + L.y3 * (6 + ci * 3) * t) % (w + cw) + (w + cw)) % (w + cw) - cw);
+        var cx = Math.round(((cRng() * w + wDir * (6 + ci * 3) * t) % (w + cw) + (w + cw)) % (w + cw) - cw);
         var cy = -44 + ci * 14;
         ctx.fillRect(cx, cy, cw, 3);
         ctx.fillRect(cx + 5, cy - 2, cw - 10, 2);
@@ -356,7 +427,7 @@ function zuFrostRinkCreateKiteScene(opts) {
       if (bPhase < 10) {
         var bRng = V.AU(V.BU(seed, 717));
         var bCount = bRng() < 0.45 ? 3 : 2;
-        var bDir = -L.y3, bStart = bDir > 0 ? -18 : w + 18;
+        var bDir = -wDir, bStart = bDir > 0 ? -18 : w + 18;
         var bBaseY = -36 + Math.round(bRng() * 14);
         ctx.fillStyle = dark ? "rgba(218,240,255,0.72)" : "rgba(38,68,94,0.68)";
         for (var bi = 0; bi < bCount; bi++) {
@@ -372,5 +443,9 @@ function zuFrostRinkCreateKiteScene(opts) {
     }
   }
 
-  return { hiDpi: true, setup: setup, step: step, render: render, actorCount: function () { return layout ? layout.h$c.length * 2 : 4; } };
+  return {
+    hiDpi: true, setup: setup, step: step, render: render,
+    resize: resize, dispose: dispose,
+    actorCount: function () { return disposed || !layout ? 0 : layout.h$c.length * 2; }
+  };
 }

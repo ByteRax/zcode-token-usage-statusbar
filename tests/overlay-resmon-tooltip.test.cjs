@@ -2785,7 +2785,9 @@ test('主题页签试用实例标记：钩子属于试用实例才标、属于�
   assert.ok(h.tip().innerHTML.indexOf('<span class="zu-rc-tag">试用实例</span>') >= 0, '读到的是试用实例的数：标出来');
   h.beat();
   h.reply({ ok: true, diag: themeSample({ instance: THEME_INST, t: THEME_T0 + 1000 }) });
-  assert.equal(h.tip().innerHTML.indexOf('试用实例'), -1, '钩子是实载实例：不标');
+  /* IF-v1 §3.3：按实例各行后，试用实例那一行仍各自带标；主行（「主题」头行）跟样本归属——钩子是实载实例就不标 */
+  assert.equal(h.kv('主题').innerHTML.indexOf('试用实例'), -1, '钩子是实载实例：主行不标');
+  assert.ok(h.tip().innerHTML.indexOf('实例') >= 0, '多实例时渲染按实例分区');
   h.ctx.zuRcTipDispose();
 });
 

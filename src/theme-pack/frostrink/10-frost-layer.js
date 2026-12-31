@@ -12,6 +12,22 @@ function zuFrostRinkCreateLayer(opts) {
   var doc = opts.document, win = opts.window, hostLayer = opts.layer, res = opts.res || null;
   var uid = "zu-fr-refract-" + Math.floor(Math.random() * 1e9);
 
+  /* 实例级画布登记（08 硬门「销毁后残留活动资源为零」）：本实例创建的每块画布（含冰面缓存／
+   * 位移图／融雪掩码等离屏画布）入册，dispose 逐块 remove() 并置空缓存引用；重复登记与重复
+   * remove 均幂等，正在复用的画布（场景/wipe 共用的 sceneCanvas）也只在 dispose 这一条路径释放。 */
+  var ownedCanvases = [];
+  function trackCanvas(c) {
+    if (c && ownedCanvases.indexOf(c) < 0) ownedCanvases.push(c);
+    return c;
+  }
+  function releaseOwnedCanvases() {
+    for (var i = 0; i < ownedCanvases.length; i++) {
+      var c = ownedCanvases[i];
+      try { if (c && typeof c.remove === "function") c.remove(); } catch (e) { }
+    }
+    ownedCanvases.length = 0;
+  }
+
   /* Exact hHe / gHe palettes from ZgM5id */
   var HHE = {
     Abd: [6, 26, 42], uic: [14, 48, 72], tic: [30, 82, 114], ybd: 0.48, zbd: 0.16,
@@ -239,13 +255,13 @@ function zuFrostRinkCreateLayer(opts) {
     "position:absolute;inset:0;border-radius:inherit;overflow:hidden;pointer-events:none;" +
     "transition:backdrop-filter 180ms cubic-bezier(.23,1,.32,1),opacity 180ms cubic-bezier(.23,1,.32,1);";
 
-  var frostCanvas = doc.createElement("canvas");
+  var frostCanvas = trackCanvas(doc.createElement("canvas"));
   frostCanvas.setAttribute("aria-hidden", "true");
   frostCanvas.style.cssText =
     "position:absolute;inset:0;width:100%;height:100%;border-radius:inherit;pointer-events:none;display:block;" +
     "transition:opacity 220ms cubic-bezier(.23,1,.32,1);";
 
-  var sceneCanvas = doc.createElement("canvas");
+  var sceneCanvas = trackCanvas(doc.createElement("canvas"));
   sceneCanvas.setAttribute("aria-hidden", "true");
   sceneCanvas.style.cssText =
     "position:absolute;left:0;top:-56px;width:100%;height:calc(100% + 56px);pointer-events:none;display:block;" +
@@ -263,6 +279,48 @@ function zuFrostRinkCreateLayer(opts) {
   var curFreezeP = 0, curThawP = 0, curThawOrigin = null, curHoverPt = null, curSparkles = [];
   var dispReady = false, cachedCracks = [], seed = 20261221;
   var preludeFlakes = null;
+  /* W4 点击短裂纹（05-RINK 冰霜）：点击附近长出 2–3 条短裂线＋碎冰屑，碎冰消散再整组淡出
+   * （寿命 0.9s；并发 ≤3 组、每组 ≤3 线 ×5 点＋8 屑＝数量上限）；减少动态偏好下不播动效
+   * （即刻恢复）。occlLifted＝输入首事件当下撤除遮挡（毛玻璃/折射即刻退出，融冰动画继续）。 */
+  var impacts = [], occlLifted = false, reduceMotionCached = null;
+
+  function reducedMotion() {
+    if (reduceMotionCached !== null) return reduceMotionCached;
+    try { reduceMotionCached = !!(win && typeof win.matchMedia === "function" && win.matchMedia("(prefers-reduced-motion: reduce)").matches); }
+    catch (e) { reduceMotionCached = false; }
+    return reduceMotionCached;
+  }
+  function pushImpact(x, y) {
+    if (reducedMotion()) return false;  /* 减少动态走即刻恢复：不产生裂纹动效 */
+    if (!(typeof x === "number" && Number.isFinite(x) && typeof y === "number" && Number.isFinite(y))) return false;
+    if (impacts.length >= 3) impacts.shift();
+    var rng = makeRng((seed ^ (Math.round(x * 7) * 31 + Math.round(y * 13) * 17) ^ 9029) >>> 0);
+    var lines = [], count = 2 + Math.floor(rng() * 2);
+    for (var i = 0; i < count; i++) {
+      var ang = (i / count) * Math.PI * 2 + rng() * 0.9, px = x, py = y;
+      var pts = [{ x: px, y: py }], len = 7 + rng() * 15, segs = 2 + Math.floor(rng() * 2);
+      for (var s2 = 0; s2 < segs; s2++) {
+        ang += (rng() - 0.5) * 0.9;
+        var step = (len / segs) * (0.7 + rng() * 0.6);
+        px += Math.cos(ang) * step; py += Math.sin(ang) * step;
+        pts.push({ x: px, y: py });
+      }
+      lines.push(pts);
+    }
+    var shards = [], sc = 4 + Math.floor(rng() * 4);
+    for (var s3 = 0; s3 < sc; s3++) {
+      var a3 = rng() * Math.PI * 2, v3 = 12 + rng() * 30;
+      shards.push({ x: x + (rng() - 0.5) * 4, y: y + (rng() - 0.5) * 4, vx: Math.cos(a3) * v3, vy: Math.sin(a3) * v3 - 6, sz: rng() < 0.4 ? 2 : 1 });
+    }
+    impacts.push({ x: x, y: y, age: 0, lines: lines, shards: shards });
+    return true;
+  }
+  function clearImpacts() { impacts = []; }
+  function liftOcclusion() {
+    if (occlLifted) return;
+    occlLifted = true;
+    applyVisualState();
+  }
 
   function ensurePreludeFlakes(w, h, s) {
     var rng = makeRng(s + 9731), out = [];
@@ -293,14 +351,14 @@ function zuFrostRinkCreateLayer(opts) {
   };
 
   function mkLayer(cw, ch, scaleDpr) {
-    var c = doc.createElement("canvas");
+    var c = trackCanvas(doc.createElement("canvas"));
     c.width = Math.max(1, Math.round(cw)); c.height = Math.max(1, Math.round(ch));
     var ctx = c.getContext && c.getContext("2d");
     if (ctx && scaleDpr) ctx.setTransform(scaleDpr, 0, 0, scaleDpr, 0, 0);
     return { canvas: c, ctx: ctx };
   }
   function mkOff(cw, ch) {
-    var c = doc.createElement("canvas");
+    var c = trackCanvas(doc.createElement("canvas"));
     c.width = Math.max(1, Math.round(cw)); c.height = Math.max(1, Math.round(ch));
     var o = c.getContext && c.getContext("2d");
     return (o && typeof o.createImageData === "function") ? { canvas: c, ctx: o } : null;
@@ -748,7 +806,11 @@ function zuFrostRinkCreateLayer(opts) {
   /* Update SVG refraction filter + CSS visibility */
   function applyVisualState() {
     var active = curFrozen || curThawP > 0.001;
-    var rf = calcRefract(curDark, curBlur, curDimmed, curFreezeP, curThawP);
+    /* 输入首事件当下撤除遮挡：occlLifted 期间折射/毛玻璃一律退出（backdropFilter→none），
+     * 融冰画布动画继续走完（不阻塞命中，pointer-events 恒 none） */
+    var rf = occlLifted
+      ? { active: false, erb: 0, arb: 0, Zqb: 0, hfa: 0, Wzc: 1, Z0c: "1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 1 0" }
+      : calcRefract(curDark, curBlur, curDimmed, curFreezeP, curThawP);
     if (!active || curThawP >= 0.999) {
       setFrozenAttr(false);
       box.style.opacity = "0"; box.style.transform = "scale(0.996)";
@@ -879,6 +941,33 @@ function zuFrostRinkCreateLayer(opts) {
           var fx2 = ((fl.x + fl.vx * clockSec + Math.sin(clockSec * 1.9 + fl.ph) * 8) % width + width) % width;
           var fy2 = ((fl.y + fl.vy * clockSec) % height + height) % height;
           ctx.fillRect(Math.round(fx2), Math.round(fy2), fl.sz, fl.sz);
+        }
+        ctx.restore();
+      }
+      if (impacts.length) {
+        ctx.save();
+        roundRectPath(ctx, 0, 0, width, height, borderRadius, curCornerExp);
+        if (typeof ctx.clip === "function") ctx.clip();
+        var dtI = fx && typeof fx.dt === "number" ? clamp(fx.dt, 0, 0.05) : 0.016;
+        for (var ii = impacts.length - 1; ii >= 0; ii--) {
+          var im = impacts[ii];
+          im.age += dtI;
+          if (im.age >= 0.9) { impacts.splice(ii, 1); continue; }  /* 寿命截止：整组消散完毕 */
+          var fade = im.age < 0.5 ? 1 : 1 - (im.age - 0.5) / 0.4;  /* 前半程常亮，后半程淡出 */
+          ctx.strokeStyle = rgbaStr(curDark ? [206, 236, 252] : [255, 255, 255], clamp(0.5 * fade, 0, 1));
+          ctx.lineWidth = 1;
+          for (var li = 0; li < im.lines.length; li++) {
+            var ptsI = im.lines[li];
+            ctx.beginPath(); ctx.moveTo(ptsI[0].x, ptsI[0].y);
+            for (var pi2 = 1; pi2 < ptsI.length; pi2++) ctx.lineTo(ptsI[pi2].x, ptsI[pi2].y);
+            ctx.stroke();
+          }
+          for (var si3 = 0; si3 < im.shards.length; si3++) {
+            var sh3 = im.shards[si3];
+            sh3.x += sh3.vx * dtI; sh3.y += sh3.vy * dtI; sh3.vy += 26 * dtI;  /* 碎冰外抛坠落消散 */
+            ctx.fillStyle = rgbaStr(curDark ? [218, 244, 255] : [255, 255, 255], clamp(0.75 * fade, 0, 1));
+            ctx.fillRect(Math.round(sh3.x), Math.round(sh3.y), sh3.sz, sh3.sz);
+          }
         }
         ctx.restore();
       }
@@ -1014,6 +1103,7 @@ function zuFrostRinkCreateLayer(opts) {
       } catch (e) { }
       frostCanvas.width = Math.round(w * dpr); frostCanvas.height = Math.round(h * dpr);
       cachedCracks = genCracks(w, h, seed);
+      clearImpacts();  /* 冰面重建：点击裂纹随旧冰面失效（缓存按尺寸/DPR/圆角失效） */
       dispReady = false;
       buildDisplacementMap(w, h, borderRadius, curCornerExp, cachedCracks);
       lastFrostSig = "";
@@ -1039,6 +1129,7 @@ function zuFrostRinkCreateLayer(opts) {
     if (!Number.isFinite(s)) return;
     seed = (Math.floor(Math.abs(s)) || 1) >>> 0;
     preludeFlakes = null;
+    clearImpacts();  /* 种子失效：冰面纹理与点击裂纹全部换血（缓存按种子失效） */
     if (width > 0 && height > 0) {
       cachedCracks = genCracks(width, height, seed);
       dispReady = false;
@@ -1046,7 +1137,12 @@ function zuFrostRinkCreateLayer(opts) {
       lastFrostSig = "";
     }
   }
-  function setFrozen(frozen) { curFrozen = !!frozen; curThawP = 0; if (!curFrozen) { curDimmed = false; curHoverPt = null; curSparkles = []; } applyVisualState(); }
+  function setFrozen(frozen) {
+    curFrozen = !!frozen; curThawP = 0;
+    if (curFrozen) occlLifted = false;  /* 重新冻结：遮挡恢复（上一轮输入撤除只管一轮） */
+    if (!curFrozen) { curDimmed = false; curHoverPt = null; curSparkles = []; clearImpacts(); }
+    applyVisualState();
+  }
   function setDimmed(dimmed, pt) {
     var next = !!dimmed;
     var nextPt = next && pt && typeof pt.x === "number" && typeof pt.y === "number" ? { x: pt.x, y: pt.y } : null;
@@ -1064,7 +1160,29 @@ function zuFrostRinkCreateLayer(opts) {
     }
   }
   function isDimmed() { return curDimmed; }
-  function dispose() { setFrozenAttr(false); try { if (box.parentNode) box.parentNode.removeChild(box); } catch (e) { } if (res) res.add("canvases", -2); }
+  /* 释放冰面缓存引用：B 里所有持画布／像素缓冲的字段置空（画布本体由 releaseOwnedCanvases 统一 remove），
+   * 重建判别用的 sig/尺寸/惰性标记一并复位，dispose 后不留任何指向已释放画布的引用。 */
+  function releaseBuffers() {
+    B.full = null; B.base = null; B.detail = null; B.fern = null; B.edgeGlow = null; B.bevel = null;
+    B.work = null; B.fernWork = null; B.meltMask = null;
+    B.fw = 0; B.fh = 0; B.ub = null; B.Id = null; B.ee = null; B.re = null; B.Tc = null;
+    B.Hb = null; B.Pb = null; B.zd = null; B.Za = null; B.kb = null; B.Ac = null; B.eg = -1;
+    B.Me = null; B.yb = null; B.Fb = null; B.kd = null; B.ff = -1;
+    B.meltField = null; B.meltSig = ""; B.meltC = null; B.meltCtx = null; B.meltImg = null;
+  }
+  function dispose() {
+    clearImpacts(); setFrozenAttr(false);
+    try { if (box.parentNode) box.parentNode.removeChild(box); } catch (e) { }
+    releaseOwnedCanvases();
+    frostCanvas = null; sceneCanvas = null;
+    releaseBuffers();
+    if (res) res.add("canvases", -2);
+  }
 
-  return { update: update, reseed: reseed, renderFrame: renderFrame, setFrozen: setFrozen, setDimmed: setDimmed, pushHoverPoint: pushHoverPoint, isDimmed: isDimmed, dispose: dispose, element: box, canvas: sceneCanvas };
+  return {
+    update: update, reseed: reseed, renderFrame: renderFrame, setFrozen: setFrozen, setDimmed: setDimmed,
+    pushHoverPoint: pushHoverPoint, isDimmed: isDimmed,
+    pushImpact: pushImpact, impactCount: function () { return impacts.length; }, liftOcclusion: liftOcclusion,
+    dispose: dispose, element: box, canvas: sceneCanvas
+  };
 }

@@ -36,7 +36,13 @@ function zuThemeBrighten(hex, whiteFraction) {
  * 计数（虚焦／拖影／普通），供双后端一致性对拍；省略时不做任何额外工作。 */
 /* SnowFX 5.2 R2：Canvas2D 侧复用的渲染回报对象（48-render-report 契约）——逐帧 Begin 清标记，不逐帧分配。 */
 var ZU_SNOW_MPM_REPORT = null;
-function zuThemePaintSnow(ctx, snapshot, light, motion, counts) {
+/* ctx/snapshot/light/motion/counts 之外，第 6 参 cull（W2·A04）＝
+ * { snowViewport, occluded: [bool per surface], surfaces }——视口外与被完全遮挡承载面上的飞屑不进绘制批次
+ * （GPU 路径 42 的 syncFlakes 同一规则）。不传（缩略图／旧夹具）＝与之前逐位相同，一片不多裁。 */
+function zuThemePaintSnow(ctx, snapshot, light, motion, counts, cull, detail) {
+  /* W4·A04：第 7 参 snowDetail（缺省 legacy）——simple 档近层片不进绘制（与 GPU 同规则）；
+   * 既有调用（3–6 参）行为一个字节不变。 */
+  var detailSkipNear = detail === "simple";
   /* 堆雪（Canvas2D 兼容后端）：顶线就是与 GPU 同一个显示轮廓构造器（39-snow-display）输出的 ≤3.5px
    * 采样折线本身，两条后端的雪面剪影逐点相同（R01「兼容后端顶线差 ≤1 CSS px」以构造保证，偏差为 0；
    * PCHIP 采样已足够平滑，不再另过一遍二次曲线）。材质与 GLSL 版同规则：薄雪半透明（厚度不足 1.8px
@@ -243,7 +249,47 @@ function zuThemePaintSnow(ctx, snapshot, light, motion, counts) {
   var crystalWhite = zuThemeMix(snow, pureWhite, 0.82);
   var clock = Number.isFinite(snapshot.clock) ? snapshot.clock : 0;
   ctx.lineCap = "round"; ctx.lineJoin = "round";
+  /* W2·A04：绘制批次裁剪（与 GPU 同规则）。闭包里先取好判据，逐片只做两次比较。 */
+  var cullSv = cull && cull.snowViewport ? cull.snowViewport : null;
+  var cullFlags = cull && cull.occluded ? cull.occluded : null, cullSurfs = cull && cull.surfaces ? cull.surfaces : null;
+  var cullAny = false;
+  if (cullFlags) for (var cf = 0; cf < cullFlags.length; cf++) if (cullFlags[cf]) { cullAny = true; break; }
+  function insideOccluded(x, y) {
+    if (!cullAny) return false;
+    for (var r = 0; r < cullSurfs.length; r++) {
+      if (!cullFlags[r]) continue;
+      var s = cullSurfs[r], q = s.rect;
+      if (x < q.x || x > q.x + q.width) continue;
+      if (s.raised && x >= s.raised.left && x <= s.raised.right) {
+        var rTop = Math.min(q.y, s.raised.y - 48);
+        if (y >= rTop && y <= s.raised.y) return true;
+        continue;
+      }
+      if (y >= q.y && y <= q.y + q.height) return true;
+    }
+    return false;
+  }
   snapshot.flakes.forEach(function (flake, fi) {
+    if (detailSkipNear && flake.layer === 2) return;
+    if (cullSv) {
+      if (flake.x < cullSv.x || flake.x > cullSv.x + cullSv.width || flake.y < cullSv.y || flake.y > cullSv.y + cullSv.height) return;
+      if (insideOccluded(flake.x, flake.y)) return;
+    } else if (cullFlags) {
+      if (!insideOccluded(flake.x, flake.y)) {
+        var contained = false;
+        for (var cs = 0; cs < cullSurfs.length; cs++) {
+          var cqs = cullSurfs[cs], cr = cqs.rect;
+          if (flake.x < cr.x || flake.x > cr.x + cr.width) continue;
+          if (cqs.raised && flake.x >= cqs.raised.left && flake.x <= cqs.raised.right) {
+            var crTop = Math.min(cr.y, cqs.raised.y - 48);
+            if (flake.y >= crTop && flake.y <= cqs.raised.y) { contained = true; break; }
+            continue;
+          }
+          if (flake.y >= cr.y && flake.y <= cr.y + cr.height) { contained = true; break; }
+        }
+        if (!contained) return;
+      }
+    }
     var viewportHeight = snapshot.viewport && Number.isFinite(snapshot.viewport.height) ? snapshot.viewport.height : 745;
     var hNorm = Math.max(0, Math.min(1, 1 - flake.y / viewportHeight));
     var fade = 0.45 + 0.55 * Math.min(1, hNorm / 0.75);
@@ -271,7 +317,12 @@ function zuThemePaintSnow(ctx, snapshot, light, motion, counts) {
     alpha = Math.min(1, alpha * (0.88 + 0.24 * raxSnowFlakeZ(diam)));
     if (isStreak) alpha *= 0.85;
     else if (isBokeh) alpha *= 0.95 - 0.18 * bokehAmt;   /* 虚焦量越大越压能量（goal 6.3，与 GPU 同式） */
-    if (counts) { if (isBokeh) counts.bokeh++; else if (isStreak) counts.streak++; else counts.normal++; }
+    if (counts) {
+      if (isBokeh) counts.bokeh++; else if (isStreak) counts.streak++; else counts.normal++;
+      /* W4·A04：逐层出画计数（与 GPU 的 stats.far/mid/nearCount 同口径；既有 bokeh/streak/normal 不动）。 */
+      var lcKey = flake.layer === 0 ? "far" : flake.layer === 1 ? "mid" : "near";
+      counts[lcKey] = (counts[lcKey] || 0) + 1;
+    }
     /* 翻滚投影（与 GPU proj/projY 同式）：普通片与虚焦盘共用（审查渲染路：bokeh 分支此前漏投影）；
      * 亮度随受光面积的微调只在普通片分支做——bokeh 的能量已由 bokehAmt 单源压制，不再叠乘。 */
     var rollX = 1, rollY = 1;
@@ -579,9 +630,16 @@ function zuThemePaintPlow(ctx, style, dir, waveMass, waveFade, wavePour, waveClo
 
 /* One owned, clipped Canvas2D surface; no work is scheduled before mount. */
 function zuThemeCreateRenderer(opts) {
-  /* SnowFX 4.1 · F5：共享风场与模拟钟（围巾摆动相位与 GPU 一致）；没有接口的旧夹具回退到本地时钟。 */
-  function snowWind() { return raxSnowSimWind(opts.simulation); }
-  function snowClock() { return raxSnowSimClock(opts.simulation, animationTime); }
+  /* SnowFX 4.1 · F5：共享风场与模拟钟（围巾摆动相位与 GPU 一致）；没有接口的旧夹具回退到本地时钟。
+   * W4·A04 r3：守卫落到实现——42-scene 的共享件缺席时（分片式夹具不载 42-scene）绝不能裸引用抛
+   * ReferenceError（rich 档 drawSurfaceAccents/drawForeground 每帧都取钟，抛出会被 fault 升级成
+   * render_failed 整组拆挂）。回退值与 42 的缺接口分支同形：wind→null（消费端已容忍），钟→animationTime。 */
+  function snowWind() { return typeof raxSnowSimWind === "function" ? raxSnowSimWind(opts.simulation) : null; }
+  function snowClock() { return typeof raxSnowSimClock === "function" ? raxSnowSimClock(opts.simulation, animationTime) : animationTime; }
+  /* W4·A04（IF-v2 §G）：snowDetail 渲染档（解析集中在 39；legacy＝现行表现）。 */
+  var detailLevel = typeof raxSnowDetailLevel === "function" ? raxSnowDetailLevel(opts.snowDetail) : "legacy";
+  var detailRich = detailLevel === "rich", detailSimple = detailLevel === "simple";
+  var fgState = null, fgAccents = [];
   var res = opts.res || null;
   var canvas = null, ctx = null, host = null, frame = null, epoch = 0, lastTime = null, lastDraw = null;
   var disposed = false, active = false, longFrames = 0, bindings = [], animationTime = 0, contactBuf = [];
@@ -589,6 +647,11 @@ function zuThemeCreateRenderer(opts) {
   var plowFace = { dir: NaN, region: -1 };   /* SnowFX 5.0：铲车视觉朝向的跨帧平滑（GPU 同款） */
   var mpmFreshClock = -1e9;   /* SnowFX 5.2：最近一次把 MPM 连续雪浪画上画面的模拟钟（drawPlow 据此收起程序化楔形） */
   var drawnFrames = 0, particles = 0, objects = 0, backingPixels = 0, regions = 0;
+  /* W5-A04 真机回修：static 档（policy mode=static）的 Canvas2D 同款 wants-frames 门——零自主动画帧。
+   * 复用「不活动＝只在失效时 draw() 一帧」的既有形态（reduceMotion/eco 同路径）：进入 static 停排循环
+   * （画面保持最后一帧），恢复时重置时间基线再排（不追帧）；失效重绘（updateHost／redraw／
+   * setAppearance 的 !active→draw）由既有代码天然生效，不新增绘制路径、不新增常驻定时器。 */
+  var policyStatic = false, staticGateOff = null;
   var failedModules = Object.create(null);
   function paintModule(name, paint, snapshot, light) {
     if (failedModules[name]) return;
@@ -629,9 +692,28 @@ function zuThemeCreateRenderer(opts) {
     clearFrame();
     try { opts.simulation.park(); } catch (e) { }
   }
+  /* W5-A04 真机回修：门回调（模拟 linkTick 翻转 / policyChanged 唤醒时通知）。进入 static 停排；
+   * 恢复 auto/eco 档在可见且仍在役时重启循环——lastTime/lastDraw 清空＝时间基线重置，无补帧。
+   * 不调 simulation.park（那是 covered 语义，会把模拟挂起；static 只是渲染停帧，模拟侧由
+   * staticHold 自己冻结）。 */
+  function applyPolicyStatic(next) {
+    if (disposed || policyStatic === (next === true)) return;
+    policyStatic = next === true;
+    if (policyStatic) {
+      if (active) { active = false; epoch++; clearFrame(); }
+      return;
+    }
+    if (disposed || !canvas || !host || active) return;
+    if (!visible() || typeof opts.isCurrent !== "function" || opts.isCurrent() !== true) return;
+    lastTime = null; lastDraw = null;
+    active = true; var ticket = ++epoch; schedule(ticket);
+  }
   function dispose() {
     if (disposed) return;
-    disposed = true; park();
+    disposed = true;
+    if (staticGateOff !== null) { try { staticGateOff(); } catch (e) { } staticGateOff = null; }
+    policyStatic = false;
+    park();
     while (bindings.length) {
       var binding = bindings.pop();
       try { binding[0].removeEventListener(binding[1], binding[2]); } catch (e) { }
@@ -688,9 +770,19 @@ function zuThemeCreateRenderer(opts) {
       ctx.rect(right, r.y, r.x + r.width - right, r.height);
     });
     ctx.clip();
-    var paintedMpm = zuThemePaintSnow(ctx, snapshot, light, motion);   /* 画了连续雪浪＝那一刻的模拟钟；空轮廓＝−Infinity；无补丁＝NaN（保持） */
+    /* W2·A04：绘制批次裁剪上下文（GPU 的 syncFlakes 同一规则——视口外与被完全遮挡承载面上的飞屑不进批次，
+     * 计数保留）。39 不在装载集（旧夹具）时 occluded 为 null：sv 边界照裁，遮挡与包含判定自动跳过。 */
+    var cullCtx = null;
+    if (host.surfaces && host.surfaces.length) {
+      cullCtx = { snowViewport: host.snowViewport || null, surfaces: host.surfaces,
+        occluded: typeof raxSnowSurfaceOcclusion === "function" ? raxSnowSurfaceOcclusion(host.surfaces) : null };
+    }
+    drawCounts = { bokeh: 0, streak: 0, normal: 0, far: 0, mid: 0, near: 0 };
+    var paintedMpm = zuThemePaintSnow(ctx, snapshot, light, motion, drawCounts, cullCtx, detailLevel);   /* 画了连续雪浪＝那一刻的模拟钟；空轮廓＝−Infinity；无补丁＝NaN（保持） */
     if (!Number.isNaN(paintedMpm)) mpmFreshClock = paintedMpm;
+    drawSurfaceAccents(snapshot, light);   /* W4·A04（rich）：雪面顶层点缀（legacy/simple 短路零开销） */
     if (snapshot.glints && snapshot.glints.length) paintModule("glints", drawGlints, snapshot, light);
+    drawForeground(snapshot, dtF);   /* W4·A04（rich）：前景层（第四层）——落点仍在表面裁剪内 */
     ctx.restore();   /* 解除表面裁剪：以下所有前景角色允许完整伸出表面（雪人礼帽、伙伴头顶、鹿角、树尖、雪橇），不被齐头截断或胶囊挖洞 */
     drawContacts(snapshot, light);
     snapshot.balls.forEach(function (ball) { paintSnowball(ball.x, ball.y, ball.radius, ball.rotation); });
@@ -711,6 +803,8 @@ function zuThemeCreateRenderer(opts) {
     if (snapshot.plow || snapshot.plowExit) paintModule("plow", drawPlow, snapshot, light);
     snapshot.snowmen.forEach(function (man) {
       ctx.save();
+      /* W4·A04（rich）：与 GPU 同一份闲置小动作相位（39 共享件）；wobble 期间不叠加。 */
+      var manIdle = detailRich && man.wobbleT <= 0 && typeof raxSnowManIdle === "function" ? raxSnowManIdle(snowClock(), man.id) : null;
       var radii = man.masses.map(function (mass) { return Math.sqrt(mass / (Math.PI * 0.7)); });
       if (man.wobbleT > 0) {
         ctx.translate(man.x, man.bottomY + radii[0]);
@@ -729,11 +823,21 @@ function zuThemeCreateRenderer(opts) {
       var red = ZU_TOKENS.color["c-danger"].fallback;
       if (radii.length >= 2) {
         var B = radii[1], by = ys[1];
-        /* Forked wooden stick arms */
+        /* Forked wooden stick arms（W4·A04：挥手窗内右臂绕肩旋转，与 GPU 同式同相位） */
         ctx.strokeStyle = wood; ctx.lineWidth = Math.max(1.2, B * 0.09); ctx.lineCap = "round";
         [-1, 1].forEach(function (sx) {
-          ctx.beginPath(); ctx.moveTo(man.x + sx * B * 0.85, by - B * 0.15); ctx.lineTo(man.x + sx * B * 1.75, by - B * 0.65);
-          ctx.moveTo(man.x + sx * B * 1.4, by - B * 0.45); ctx.lineTo(man.x + sx * B * 1.55, by - B * 0.85); ctx.stroke();
+          var shX = man.x + sx * B * 0.85, shY = by - B * 0.15, tipX = man.x + sx * B * 1.75, tipY = by - B * 0.65;
+          var fkX = man.x + sx * B * 1.4, fkY = by - B * 0.45, fk2X = man.x + sx * B * 1.55, fk2Y = by - B * 0.85;
+          if (manIdle && sx === 1) {
+            /* 波峰相位 → 绕肩的相对转角（与 GPU 同式；wave=0 时恒等） */
+            var ang = -RAX_SNOW_MAN_WAVE_AMP * (0.6 * manIdle.wave + 0.4 * manIdle.waveSwing);
+            var ca = Math.cos(ang), sa = Math.sin(ang);
+            var rt = function (px, py) { var dx = px - shX, dy = py - shY; return [shX + dx * ca - dy * sa, shY + dx * sa + dy * ca]; };
+            var t2 = rt(tipX, tipY), f2 = rt(fkX, fkY), f3 = rt(fk2X, fk2Y);
+            tipX = t2[0]; tipY = t2[1]; fkX = f2[0]; fkY = f2[1]; fk2X = f3[0]; fk2Y = f3[1];
+          }
+          ctx.beginPath(); ctx.moveTo(shX, shY); ctx.lineTo(tipX, tipY);
+          ctx.moveTo(fkX, fkY); ctx.lineTo(fk2X, fk2Y); ctx.stroke();
         });
         /* 3 coal buttons */
         ctx.fillStyle = dark;
@@ -750,9 +854,10 @@ function zuThemeCreateRenderer(opts) {
       ctx.fill();
       /* SnowFX 4.1 · F5：围巾尾随共享风场摆动（与 GPU 同式，见 39 的 raxSnowScarfSwing）。 */
       var swing = raxSnowScarfSwing(snowWind(), snowClock(), man.id);
-      ctx.save(); ctx.translate(man.x + R * 0.44 + swing, hy + R * 0.9); if (ctx.rotate) ctx.rotate(-0.15 + swing * 0.04);
+      var scarfLift = manIdle ? manIdle.scarf * RAX_SNOW_MAN_SCARF_LIFT : 0;
+      ctx.save(); ctx.translate(man.x + R * (0.44 - scarfLift * 0.4) + swing, hy + R * 0.9); if (ctx.rotate) ctx.rotate(-0.15 + swing * 0.04);
       ctx.fillStyle = red;
-      ctx.fillRect(-R * 0.14, 0, Math.max(1.2, R * 0.28), Math.max(2, R * 0.72));
+      ctx.fillRect(-R * 0.14, 0, Math.max(1.2, R * 0.28), Math.max(2, R * (0.72 - scarfLift)));
       ctx.restore();
       /* Coal eyes (occasional cute blink) + 5-dot smile + rosy cheeks near warmth */
       var blinkP = (animationTime + (man.id || 0) * 1.9) % 5.8;
@@ -819,6 +924,87 @@ function zuThemeCreateRenderer(opts) {
     ctx.globalAlpha = 1;
   }
 
+  /* ── W4·A04（rich 档）：雪面点缀与前景层（与 GPU 同一份 39 共享件，同一假时钟相位一致） ── */
+  var drawCounts = null, fgCounts = 0;
+  function drawSurfaceAccents(snapshot, light) {
+    if (!detailRich || host.reduceMotion || opts.quality === "eco" || !snapshot || !snapshot.piles) return;
+    var clock = snowClock(), cold = light ? "#8fb3d4" : "#d1f0ff", fluff = light ? "#a9c2dc" : "#f6fafe";
+    var hasGrad = typeof ctx.createRadialGradient === "function", readZ = host.readingZones || [];
+    for (var p = 0; p < snapshot.piles.length; p++) {
+      var list = typeof raxSnowSurfaceAccents === "function" ? raxSnowSurfaceAccents(snapshot.piles[p], fgAccents) : null;
+      if (!list) continue;
+      for (var i = 0; i < list.length; i++) {
+        var a = list[i], fade = 1;
+        for (var z = 0; z < readZ.length; z++) {
+          var q = readZ[z];
+          if (a.x >= q.x - 16 && a.x <= q.x + (q.width || 0) + 16 && a.y >= q.y - 16 && a.y <= q.y + (q.height || 0) + 16) { fade = 0.4; break; }
+        }
+        if (a.kind === "glint") {
+          var tw = Math.max(0, Math.sin(clock * 0.9 + a.ph));
+          if (tw <= 0.25) continue;
+          ctx.globalAlpha = a.a * tw * fade; ctx.fillStyle = cold;
+          ctx.beginPath(); ctx.arc(a.x, a.y, 1.2 + tw * 0.7, 0, Math.PI * 2); ctx.fill();
+        } else {
+          ctx.globalAlpha = a.a * (0.7 + 0.3 * Math.sin(clock * 0.5 + a.ph)) * fade; ctx.fillStyle = fluff;
+          ctx.beginPath(); ctx.arc(a.x, a.y, 2.2, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+  function drawForeground(snapshot, dt) {
+    fgCounts = 0;
+    if (!detailRich || host.reduceMotion || opts.quality === "eco") return;
+    if (!fgState) fgState = typeof raxSnowForegroundCreate === "function" ? raxSnowForegroundCreate() : null;
+    if (!fgState) return;
+    var wNow = snowWind(), lights = [], tops = [];
+    var lamps = snapshot.lamps || [];
+    for (var li = 0; li < lamps.length; li++) lights.push({ x: lamps[li].x, y: lamps[li].y - 46, r: 46 });
+    if (snapshot.campfire && snapshot.campfire.lit) lights.push({ x: snapshot.campfire.x, y: snapshot.campfire.y - 22, r: 58 });
+    var piles = snapshot.piles || [];
+    function pileTopAt(pl) {   /* 与 GPU（42）同一口径：baseProfile−heights，越界夹端点列 */
+      return function (x) {
+        var n = pl.heights.length, t = (x - pl.x0) / (pl.binWidth || 4), i = Math.max(0, Math.min(n - 1, Math.floor(t)));
+        return (pl.baseProfile && Number.isFinite(pl.baseProfile[i]) ? pl.baseProfile[i] : pl.baseY) - pl.heights[i];
+      };
+    }
+    for (var pi = 0; pi < piles.length; pi++) {
+      var pl = piles[pi];
+      if (pl && Number.isFinite(pl.x0) && Number.isFinite(pl.x1) && pl.heights && pl.heights.length) {
+        tops.push({ x0: pl.x0, x1: pl.x1, topAt: pileTopAt(pl) });
+      }
+    }
+    var env = { width: host.viewport.width, height: host.viewport.height, wind: wNow && Number.isFinite(wNow.x) ? wNow.x : 0,
+      tops: tops, hard: [], reading: host.readingZones || [], lights: lights };
+    var flakes = raxSnowForegroundStep(fgState, dt, env), hasGrad = typeof ctx.createRadialGradient === "function";
+    fgCounts = flakes.length;
+    for (var i = 0; i < flakes.length; i++) {
+      var f = flakes[i];
+      if (!(f.alpha > 0.012)) continue;
+      var r = f.diam * 1.05;
+      if (hasGrad) {
+        var g = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, r);
+        g.addColorStop(0, "rgba(250,252,255," + f.alpha.toFixed(3) + ")");
+        g.addColorStop(0.6, "rgba(240,247,255," + (f.alpha * 0.55).toFixed(3) + ")");
+        g.addColorStop(1, "rgba(234,243,254,0)");
+        ctx.globalAlpha = 1; ctx.fillStyle = g;
+      } else { ctx.globalAlpha = f.alpha; ctx.fillStyle = "#fafcff"; }
+      ctx.beginPath(); ctx.arc(f.x, f.y, r, 0, Math.PI * 2); ctx.fill();
+      if (f.warm > 0.05 && hasGrad) {
+        var wg = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, r * 0.6);
+        wg.addColorStop(0, "rgba(255,217,160," + Math.min(0.35, f.alpha * f.warm).toFixed(3) + ")");
+        wg.addColorStop(1, "rgba(255,217,160,0)");
+        ctx.globalAlpha = 1; ctx.fillStyle = wg;
+        ctx.beginPath(); ctx.arc(f.x, f.y, r * 0.6, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    for (var c = 0; c < fgState.crumbs.length; c++) {
+      var cr = fgState.crumbs[c];
+      ctx.globalAlpha = 0.62; ctx.fillStyle = "#f4f9ff";
+      ctx.beginPath(); ctx.arc(cr.x, cr.y, cr.r, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
   /* 呼吸闪烁圣诞彩灯串已按用户要求整体移除（含 Canvas2D 回落路径）。 */
 
   /* SnowFX 4.1 · F15-a：新装饰（冰棱／路灯／可点灭篝火）。位图与 GPU 同源：绘制函数在 39
@@ -832,6 +1018,10 @@ function zuThemeCreateRenderer(opts) {
     try { lampCv = raxSnowLampCanvas(opts.document); iceCv = raxSnowIcicleCanvas(opts.document); fireCv = raxSnowFireCanvas(opts.document); } catch (e) { return; }
     var hasGrad = typeof ctx.createRadialGradient === "function", gold = ZU_TOKENS.scene["env-sun"], heat = ZU_TOKENS.scene["env-heat-glow"] || gold;
     var buddies = snapshot.buddies || [], visitors = 0;
+    if (typeof raxSnowEntityDrawList === "function") {
+      var dv = raxSnowEntityDrawList(snapshot);   /* W2·A04：与 drawBuddies 同一份合并清单——hidden 实体不计出镜 */
+      if (dv) buddies = dv.list;
+    }
     for (var v = 0; v < buddies.length; v++) if (buddies[v].kind === "fox" || buddies[v].kind === "rabbit") visitors++;   /* 出镜访客计数（与 GPU stats.decor.visitors 同口径） */
     var drawn = { lamps: 0, icicles: 0, campfire: 0, visitors: visitors };
     var icicles = snapshot.icicles || [], decorClk = Number.isFinite(snapshot.clock) ? snapshot.clock : animationTime;
@@ -1569,13 +1759,24 @@ function zuThemeCreateRenderer(opts) {
       if (type === "p") { ctx.closePath(); fillIt(part[1]); return; }
       ctx.strokeStyle = ink[part[1]]; ctx.lineWidth = part[2] * sc; ctx.lineCap = "round"; ctx.stroke();
     }
-    snapshot.buddies.forEach(function (b) {
+    /* W2·A04（IF §7 渲染快照）：与 GPU 的 syncBuddies 同一份合并清单——entities 快照一到就按它画，
+     * hidden 实体不画；快照不在＝既有路径。 */
+    var buddyDraw = typeof raxSnowEntityDrawList === "function" ? raxSnowEntityDrawList(snapshot) : null;
+    (buddyDraw ? buddyDraw.list : snapshot.buddies).forEach(function (b) {
       /* SnowFX 4.1 · F15-a：fox／rabbit 的图纸在 39 的 RAX_SNOW_BUDDY_SHAPES_EXTRA（00-winter-shapes
        * 只载六个既有伙伴；GPU 侧用的是 40 的 buddyDefs，两后端同一套几何来源）。 */
       var fig = zuThemeWinterShapes[b.kind] || (typeof RAX_SNOW_BUDDY_SHAPES_EXTRA === "object" && RAX_SNOW_BUDDY_SHAPES_EXTRA ? RAX_SNOW_BUDDY_SHAPES_EXTRA[b.kind] : null);
       if (!fig) return;
+      /* W4·A04（rich）：A03 快照 state → 可见姿态（与 GPU 同式；幅度有界，wallSide 攀爬面不叠加）。 */
+      var stA = b.wallSide === 0 && detailRich ? b.state : null;
+      var pawRot = b.pawSwing || 0;
+      var tiltAcc = stA === "building" ? Math.sin(animationTime * 6 + (b.idx || 0)) * 0.05 : 0;
+      var cheerHop = stA === "cheer" ? Math.abs(Math.sin(animationTime * 7 + (b.idx || 0))) * 4 : 0;
+      if (stA === "building") pawRot = 0.5 + 0.35 * Math.sin(animationTime * 9 + (b.idx || 0));
+      else if (stA === "throwing") pawRot = 0.85 + 0.25 * Math.sin(animationTime * 16);
+      else if (stA === "cannon") pawRot = 0.2 + 0.1 * Math.sin(animationTime * 12);
       ctx.save();
-      ctx.translate(b.x, b.y - (b.hopY || 0));
+      ctx.translate(b.x, b.y - (b.hopY || 0) - cheerHop);
       if (b.hasParachute) {
         ctx.save(); if (ctx.rotate) ctx.rotate((b.parachuteSway || 0) * 0.55);
         drawParachuteCanopy(0, -48, 1.2);
@@ -1585,10 +1786,10 @@ function zuThemeCreateRenderer(opts) {
         ctx.rotate(b.wallSide < 0 ? Math.PI / 2 : -Math.PI / 2);
       } else {
         var spinAngle = b.spinT > 0 && b.spinDur > 0 ? (1 - b.spinT / b.spinDur) * Math.PI * 2 : 0;
-        if (ctx.rotate) ctx.rotate((b.tilt || 0) + spinAngle);
+        if (ctx.rotate) ctx.rotate((b.tilt || 0) + spinAngle + tiltAcc);
       }
       var sc = 1.24;
-      ctx.scale((b.dir < 0 ? -1 : 1) * (b.scaleX || 1), b.scaleY || 1);
+      ctx.scale((b.dir < 0 ? -1 : 1) * (b.scaleX || 1), (b.scaleY || 1) * (stA === "cannon" ? 0.95 : 1));
       var stride = b.walking ? Math.sin(animationTime * 11 + b.idx) : 0;
       for (var i = 0; i < fig.back.length; i++) paintPart(fig.back[i], 0, 0, 0, sc);
       paintPart(fig.feet[0], 0, -Math.max(0, stride * 1.8), 0, sc);
@@ -1596,10 +1797,13 @@ function zuThemeCreateRenderer(opts) {
       paintPart(fig.feet[1], 0, -Math.max(0, -stride * 1.8), 0, sc);
       for (var f = 0; f < fig.front.length; f++) paintPart(fig.front[f], 0, 0, 0, sc);
       for (var h = 0; h < fig.head.parts.length; h++) paintPart(fig.head.parts[h], fig.head.at[0] * sc, -fig.head.at[1] * sc, 0, sc);
-      for (var p = 0; p < fig.paw.parts.length; p++) paintPart(fig.paw.parts[p], fig.paw.at[0] * sc, -fig.paw.at[1] * sc, b.pawSwing || 0, sc);
+      for (var p = 0; p < fig.paw.parts.length; p++) paintPart(fig.paw.parts[p], fig.paw.at[0] * sc, -fig.paw.at[1] * sc, pawRot, sc);
       if (b.carriedGift !== null && b.carriedGift !== undefined) {
+        ctx.save();
+        if (stA === "carry" && ctx.translate) ctx.translate(0, Math.sin(animationTime * 3) * 1.2);
         ctx.fillStyle = ink.R; ctx.fillRect(-7, -58, 14, 12);
         ctx.fillStyle = ink.Y; ctx.fillRect(-1.5, -58, 3, 12); ctx.fillRect(-7, -53.5, 14, 3);
+        ctx.restore();
       }
       ctx.restore();
     });
@@ -1651,9 +1855,11 @@ function zuThemeCreateRenderer(opts) {
     try {
       host = { viewport: { width: snapshot.viewport.width, height: snapshot.viewport.height }, appearance: snapshot.appearance,
         reduceMotion: snapshot.reduceMotion !== false, busy: snapshot.busy !== false,
+        snowViewport: snapshot.snowViewport || null,
         readingZones: Array.isArray(snapshot.readingZones) ? snapshot.readingZones.map(function (z) { return Object.assign({}, z); }) : [],
         surfaces: Array.isArray(snapshot.surfaces) && snapshot.surfaces.length
-          ? snapshot.surfaces.map(function (surface) { var r = surface.rect; return { raised: surface.raised, rect: { x: r.x, y: r.y, width: r.width, height: r.height } }; })
+          ? snapshot.surfaces.map(function (surface) { var r = surface.rect; return { raised: surface.raised, rect: { x: r.x, y: r.y, width: r.width, height: r.height },
+              occluders: surface.occluders || null }; })
           : (host && host.surfaces) || [] };
       canvas = opts.document.createElement("canvas");
       canvas.setAttribute("data-zu-theme-canvas", "");
@@ -1680,7 +1886,15 @@ function zuThemeCreateRenderer(opts) {
       opts.root.appendChild(canvas);
       if (res) res.add("canvases", 1);
       if (opts.isCurrent() !== true) throw new Error("stale");
-      if (host.reduceMotion || opts.quality === "eco") { draw(); return true; }
+      /* W5-A04 真机回修：注册 static 门并惰性取一次档位（挂载可能发生在 static 期间——设置变化整组
+       * 重挂的既有路径；此时与 reduceMotion/eco 同形：只画一帧真实首帧，不启循环）。 */
+      if (opts.simulation && typeof opts.simulation.addStaticGate === "function") {
+        staticGateOff = opts.simulation.addStaticGate(applyPolicyStatic);
+      }
+      if (opts.simulation && typeof opts.simulation.flushLinkPolicy === "function") {
+        try { applyPolicyStatic(opts.simulation.flushLinkPolicy().static === true); } catch (e) { }
+      }
+      if (host.reduceMotion || opts.quality === "eco" || policyStatic) { draw(); return true; }
       active = true; var ticket = ++epoch; schedule(ticket);
       if (!active) { dispose(); return false; }
       return active;
@@ -1704,8 +1918,11 @@ function zuThemeCreateRenderer(opts) {
     if (disposed || !canvas || !host) return false;
     if (!visible() || opts.isCurrent() !== true) return false;
     try { canvas.style.visibility = ""; } catch (e) { }
+    /* W2·A04（02-S2「背景恢复重置计时窗口」）：与 Pixi 后端的 resetLadderWindows 对齐——后台往返后
+     * 慢帧保护从零计数（恢复后首帧的纹理重传不算旧账），绘制基线重置，雪量／实体／随机序列不碰。 */
+    longFrames = 0; lastDraw = null;
     lastTime = null;
-    if (host.reduceMotion || opts.quality === "eco") {
+    if (host.reduceMotion || opts.quality === "eco" || policyStatic) {
       try { draw(); } catch (error) { fault("render_failed"); return false; }
       return true;
     }
@@ -1717,9 +1934,11 @@ function zuThemeCreateRenderer(opts) {
     var prevW = host ? host.viewport.width : 0, prevH = host ? host.viewport.height : 0;
     host = { viewport: { width: next.viewport.width, height: next.viewport.height }, appearance: next.appearance,
       reduceMotion: next.reduceMotion !== false, busy: next.busy !== false,
+      snowViewport: next.snowViewport || null,
       readingZones: Array.isArray(next.readingZones) ? next.readingZones.map(function (z) { return Object.assign({}, z); }) : [],
       surfaces: Array.isArray(next.surfaces) && next.surfaces.length
-        ? next.surfaces.map(function (surface) { var r = surface.rect; return { raised: surface.raised, rect: { x: r.x, y: r.y, width: r.width, height: r.height } }; })
+        ? next.surfaces.map(function (surface) { var r = surface.rect; return { raised: surface.raised, rect: { x: r.x, y: r.y, width: r.width, height: r.height },
+            occluders: surface.occluders || null }; })
         : (host && host.surfaces) || [] };
     var w = host.viewport.width, h = host.viewport.height;
     var dpr = Number.isFinite(opts.window.devicePixelRatio) && opts.window.devicePixelRatio > 0 ? opts.window.devicePixelRatio : 1;
@@ -1742,7 +1961,10 @@ function zuThemeCreateRenderer(opts) {
     return true;
   }
   function diagnostics() { return { frames: drawnFrames, particles: particles, objects: objects, pixels: backingPixels, regions: regions, active: active, failedModules: Object.keys(failedModules),
-    decor: { lamps: decorCounts.lamps, icicles: decorCounts.icicles, campfire: decorCounts.campfire, visitors: decorCounts.visitors } }; }
+    decor: { lamps: decorCounts.lamps, icicles: decorCounts.icicles, campfire: decorCounts.campfire, visitors: decorCounts.visitors },
+    /* W4·A04：渲染档与逐层出画计数（与 GPU 的 getStats 同口径；加法键）。 */
+    snowDetail: detailLevel, foregroundFlakes: fgCounts,
+    flakeLayers: drawCounts ? [drawCounts.far || 0, drawCounts.mid || 0, drawCounts.near || 0] : [0, 0, 0] }; }
   function setAppearance(value) {
     if (disposed || !host || (value !== "dark" && value !== "light")) return false;
     host.appearance = value;

@@ -10,9 +10,40 @@
 function zuFrostRinkCreateFishingScene(opts) {
   var V = zuFrVoxel, U = V.U, mu = V.mu, nu = V.nu, pu = V.pu, cl = V.cloneModel;
   var lerp = V.lerp, clamp = V.clamp, WU = V.WU, XU = V.XU, YU = V.YU, VEe = V.VEe, ZU = V.ZU;
-  var w = 640, h = 104, t = 14.8, cycleIdx = 0, seed = opts && Number.isFinite(opts.seed) ? (opts.seed >>> 0) : 20261215, CYCLE = 34;
+  /* W2 场景合同（IF-v1.1 §8）：场景内自建小 PRNG，seed = hash(sessionSeed, sceneId, round)；
+   * 掉落／咬钩事件有唯一 id（onEvent 可选只读回调）；render 纯读。 */
+  var SCENE_ID = 13, SCENE_TAG = "fishing", CYCLE = 34;
+  function frHash3(a, b, c) {
+    var h = 2166136261 >>> 0;
+    h = Math.imul(h ^ (a | 0), 16777619) >>> 0;
+    h = Math.imul(h ^ (b | 0), 16777619) >>> 0;
+    h = Math.imul(h ^ (c | 0), 16777619) >>> 0;
+    return (h ^ (h >>> 13)) >>> 0;
+  }
+  function frRng(s) {
+    var b = s >>> 0;
+    return function () {
+      b = (b + 0x6D2B79F5) >>> 0;
+      var c = Math.imul(b ^ (b >>> 15), 1 | b);
+      c ^= c + Math.imul(c ^ (c >>> 7), 61 | c);
+      return ((c ^ (c >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  var onEvent = opts && typeof opts.onEvent === "function" ? opts.onEvent : function () { };
+  var sessionSeed = opts && Number.isFinite(opts.seed) ? (opts.seed >>> 0) : 20261215;
+  var round = opts && Number.isFinite(opts.round) ? (opts.round >>> 0) : 0;
+  var seed = frHash3(sessionSeed, SCENE_ID, round);
+  var w = 640, h = 104, t = 14.8, cycleIdx = 0;
   var customSeed = !!(opts && Number.isFinite(opts.seed));
   var layout = null;
+  var disposed = false, eventSeq = 0, leapFired = [false, false, false];
+  function emitEvent(kind, extra) {
+    if (disposed) return;
+    eventSeq++;
+    var ev = { kind: kind, id: SCENE_TAG + ":r" + round + "#" + eventSeq, round: round, t: t };
+    if (extra) for (var k in extra) ev[k] = extra[k];
+    onEvent(ev);
+  }
 
   /* Exact 20x20x20 octagonal pop-up fishing tent PHe */
   var PHe = [];
@@ -92,7 +123,7 @@ function zuFrostRinkCreateFishingScene(opts) {
   var RIPPLES_EV = [{ t: 12.6, s: 0.9 }, { t: 14.4, s: 0.8 }, { t: 15.6, s: 0.32 }, { t: 17.2, s: 0.3 }, { t: 18.55, s: 0.55 }, { t: 18.9, s: 0.75 }, { t: 19.23, s: 1 }, { t: 20.5, s: 1 }, { t: 20.83, s: 1 }, { t: 22, s: 1 }, { t: 22.32, s: 0.55 }, { t: 23.1, s: 0.65 }, { t: 25.8, s: 0.38 }];
   var BASE_LEAPS = [{ species: "trout", start: 19.2, end: 20.5, S1: 34, G9a: 1, l6b: 5.5, G9b: 22 }, { species: "char", start: 20.8, end: 22, S1: 36, G9a: -1, l6b: 5.5, G9b: 18 }, { species: "trout", start: 22.3, end: 23.1, S1: 12, G9a: 1, l6b: 2.6, G9b: 6 }];
   function rollLeaps(cy) {
-    var leapRng = V.AU(V.BU(seed, 4242 + cy * 97));
+    var leapRng = frRng(frHash3(seed, 4242 + cy * 97, 0));
     return BASE_LEAPS.map(function (ev, idx) {
       if (!customSeed && cy === 0) return ev;
       var r = leapRng();
@@ -102,6 +133,7 @@ function zuFrostRinkCreateFishingScene(opts) {
     });
   }
   var LEAPS = rollLeaps(0);
+  var lastRadius;
 
   function buildLayout(nextW, nextH, borderRadius) {
     var bounds = V.REe(nextW, nextH, borderRadius, 56), cg = bounds.Cg, f = V.TV.Cu, lQ = V.TV.lQ, n = 1.3 * V.TV.G$ * cg;
@@ -286,16 +318,50 @@ function zuFrostRinkCreateFishingScene(opts) {
   }
 
   function setup(nextW, nextH, borderRadius) {
-    w = Math.max(160, Math.round(nextW)); h = Math.max(64, Math.round(nextH));
+    w = Math.max(96, Math.round(nextW)); h = Math.max(36, Math.round(nextH));
+    lastRadius = borderRadius;
     layout = buildLayout(w, h, borderRadius);
   }
+  /* resize：只重投影（layout 重建），t／round／掉落序列不动 */
+  function resize(nextW, nextH, borderRadius) {
+    if (disposed) return;
+    var nw = Math.max(96, Math.round(nextW)), nh = Math.max(36, Math.round(nextH));
+    if (nw === w && nh === h && layout) return;
+    w = nw; h = nh;
+    if (borderRadius !== undefined) lastRadius = borderRadius;
+    layout = buildLayout(w, h, lastRadius);
+  }
   function step(dt) {
+    if (disposed) return;
     dt = Math.min(0.05, Math.max(0.001, dt));
+    var prevT = t;
     t += dt;
-    if (t >= CYCLE) { t = t % CYCLE; cycleIdx++; LEAPS = rollLeaps(cycleIdx); }
+    if (t >= CYCLE) {
+      t = t % CYCLE; cycleIdx++;
+      LEAPS = rollLeaps(cycleIdx);
+      leapFired = [false, false, false];
+      round++;
+      seed = frHash3(sessionSeed, SCENE_ID, round);
+    }
+    /* 掉落／咬钩事件：越过阈值触发一次，id 唯一 */
+    function crossed(mark) { return prevT < t ? (prevT < mark && t >= mark) : (mark > prevT || mark <= t); }
+    if (crossed(18.9)) emitEvent("bite", {});
+    for (var li = 0; li < LEAPS.length; li++) {
+      if (leapFired[li]) continue;
+      if (crossed(LEAPS[li].start)) {
+        leapFired[li] = true;
+        emitEvent("drop", { species: LEAPS[li].species, slot: li, rare: LEAPS[li].species === "gold" || LEAPS[li].species === "boot" });
+      }
+    }
+  }
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    layout = null;
   }
 
   function render(ctx, dark, dpr, opts2) {
+    if (disposed) return;
     if (!layout) setup(w, h, opts2 && opts2.borderRadius);
     var g = layout, cg = g.hSa, Lo = g.Lo, pal = V.SV[dark ? "dark" : "light"];
     var entities = [], lines = [], ribbons = [], particles = [], glows = [], holes = [];
@@ -474,5 +540,9 @@ function zuFrostRinkCreateFishingScene(opts) {
     }
   }
 
-  return { hiDpi: true, setup: setup, step: step, render: render, actorCount: function () { return 6; } };
+  return {
+    hiDpi: true, setup: setup, step: step, render: render,
+    resize: resize, dispose: dispose,
+    actorCount: function () { return disposed ? 0 : 6; }
+  };
 }

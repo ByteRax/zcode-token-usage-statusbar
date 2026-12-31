@@ -128,10 +128,22 @@ function zuObsidianAlphaColor(hex, alpha) {
 }
 
 function zuObsidianBuildPaletteCss(paletteId, settings) {
-  var pal = ZU_OBSIDIAN_PALETTES[paletteId] || ZU_OBSIDIAN_PALETTES.obsidian;
+  /* 经典四套走 ZU_OBSIDIAN_PALETTES 原表（原样式不动）；2.1 变体（"<base>-dark|light"）走
+   * 15-palette-gen 生成器。缺省回退 obsidian 与旧行为一致。 */
+  var pal = (typeof zuObsidianGetPalette === "function" && zuObsidianGetPalette(paletteId)) || ZU_OBSIDIAN_PALETTES.obsidian;
+  var isVariant = !ZU_OBSIDIAN_PALETTES[paletteId];
   var accentKey = settings && settings.accent && settings.accent !== "follow" ? settings.accent : null;
-  var accDef = accentKey ? ZU_OBSIDIAN_ACCENTS[accentKey] : null;
+  var accDef = accentKey && !isVariant ? ZU_OBSIDIAN_ACCENTS[accentKey] : null;
   var brand = accDef ? (pal.dark ? accDef.dark : accDef.light) : pal.brand;
+  /* 十二令牌组（06-ART）：经典四套缺省派生；2.1 变体由生成器给出对比度已验证的值。
+   * 新令牌只落 --zu-obs-* 前缀，不触碰语法高亮／diff／ANSI／状态条语义色变量。 */
+  var tokWarn = pal.warn || (pal.dark ? "#e8b34b" : "#8a5a10");
+  var tokError = pal.error || (pal.dark ? "#ef6a63" : "#b3382f");
+  var tokEditorBg = pal.editorBg || pal.card;
+  var tokCodeBg = pal.codeBg || pal.input;
+  var tokCodeFg = pal.codeFg || pal.fg;
+  var tokFocus = pal.focus || brand;
+  var tokSep = pal.sep || pal.border;
   var accentSoft = accDef ? zuObsidianAlphaColor(brand, pal.dark ? 0.16 : 0.11) : pal.accent;
   var translucent = !settings || settings.surfaceMode !== "solid";
   var lines = [];
@@ -150,22 +162,24 @@ function zuObsidianBuildPaletteCss(paletteId, settings) {
   if (settings && settings.enablePalette !== false) {
     lines.push(hostScope + "{");
     lines.push("  color-scheme:" + (pal.dark ? "dark" : "light") + ";");
-    lines.push("  --color-background:" + (translucent ? zuObsidianAlphaColor(pal.bg, pal.dark ? 0.90 : 0.92) : pal.bg) + ";");
+    lines.push("  --color-background:" + (translucent ? zuObsidianAlphaColor(pal.bg, pal.bgAlpha || (pal.dark ? 0.90 : 0.92)) : pal.bg) + ";");
     lines.push("  --color-background-win-alt:" + pal.bgWinAlt + ";");
     lines.push("  --color-background-alt:" + zuObsidianAlphaColor(pal.bgWinAlt, pal.dark ? 0.72 : 0.78) + ";");
     lines.push("  --color-sidebar:" + (translucent ? zuObsidianAlphaColor(pal.sidebar, pal.dark ? 0.88 : 0.90) : pal.sidebar) + ";");
     lines.push("  --color-header:" + (translucent ? zuObsidianAlphaColor(pal.header, pal.dark ? 0.88 : 0.92) : pal.header) + ";");
-    lines.push("  --color-panel:" + (translucent ? zuObsidianAlphaColor(pal.panel, pal.dark ? 0.90 : 0.94) : pal.panel) + ";");
+    lines.push("  --color-panel:" + (translucent ? zuObsidianAlphaColor(pal.panel, pal.panelAlpha || (pal.dark ? 0.90 : 0.94)) : pal.panel) + ";");
     lines.push("  --color-card:" + (translucent ? zuObsidianAlphaColor(pal.card, pal.dark ? 0.88 : 0.95) : pal.card) + ";");
     lines.push("  --color-card-border:" + pal.border + ";");
-    lines.push("  --color-popover:" + zuObsidianAlphaColor(pal.popover, pal.dark ? 0.98 : 0.99) + ";");
+    lines.push("  --color-popover:" + zuObsidianAlphaColor(pal.popover, pal.popoverAlpha || (pal.dark ? 0.98 : 0.99)) + ";");
     lines.push("  --color-popover-header:" + pal.header + ";");
     lines.push("  --color-popover-border:" + pal.border + ";");
-    lines.push("  --color-input:" + (translucent ? zuObsidianAlphaColor(pal.input, pal.dark ? 0.78 : 0.92) : pal.input) + ";");
+    lines.push("  --color-input:" + (translucent ? zuObsidianAlphaColor(pal.input, pal.inputAlpha || (pal.dark ? 0.78 : 0.92)) : pal.input) + ";");
     lines.push("  --color-input-focused:" + (translucent ? zuObsidianAlphaColor(pal.inputFocused, pal.dark ? 0.88 : 0.97) : pal.inputFocused) + ";");
     lines.push("  --color-input-border:" + pal.border + ";");
     lines.push("  --color-input-border-hover:" + pal.borderHover + ";");
-    lines.push("  --color-input-border-focused:" + zuObsidianAlphaColor(brand, pal.dark ? 0.56 : 0.48) + ";");
+    lines.push("  --color-input-border-focused:" + (isVariant
+      ? zuObsidianAlphaColor(tokFocus, pal.dark ? 0.62 : 0.55)
+      : zuObsidianAlphaColor(brand, pal.dark ? 0.56 : 0.48)) + ";");
     lines.push("  --color-border:" + pal.border + ";");
     lines.push("  --color-border-hover:" + pal.borderHover + ";");
     lines.push("  --color-hover:" + pal.hover + ";");
@@ -176,6 +190,15 @@ function zuObsidianBuildPaletteCss(paletteId, settings) {
     lines.push("  --color-foreground-subtlest:" + pal.fgSubtlest + ";");
     lines.push("  --color-brand:" + brand + ";");
     lines.push("  --color-accent:" + accentSoft + ";");
+    /* 06-ART 扩展令牌：编辑器／代码块／警告／错误／焦点／分隔——仅 --zu-obs-* 前缀，
+     * 不覆盖宿主语法高亮、diff 红绿、终端 ANSI 与状态条语义色（测试钉住）。 */
+    lines.push("  --zu-obs-editor-bg:" + (translucent ? zuObsidianAlphaColor(tokEditorBg, pal.dark ? 0.92 : 0.95) : tokEditorBg) + ";");
+    lines.push("  --zu-obs-code-bg:" + (translucent ? zuObsidianAlphaColor(tokCodeBg, pal.dark ? 0.92 : 0.95) : tokCodeBg) + ";");
+    lines.push("  --zu-obs-code-fg:" + tokCodeFg + ";");
+    lines.push("  --zu-obs-warn:" + tokWarn + ";");
+    lines.push("  --zu-obs-error:" + tokError + ";");
+    lines.push("  --zu-obs-focus:" + tokFocus + ";");
+    lines.push("  --zu-obs-sep:" + tokSep + ";");
     lines.push("  --shadow-composer-soft:" + (pal.dark
       ? "inset 0 1px 0 rgba(255,255,255,0.06),0 14px 36px -14px rgba(0,0,0,0.68)"
       : "inset 0 1px 0 rgba(255,255,255,0.92),0 10px 28px -10px rgba(15,23,42,0.14)") + ";");

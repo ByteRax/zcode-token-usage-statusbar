@@ -2,7 +2,8 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v919";   // v918 old → v919 new（速度格三态：工具在等用户确认时显示「待批 Xs」（琥珀色锁图标）、AskUserQuestion 在等回答时显示「提问 Xs」（问号图标），不再并进「执行中」；亲历的失败轮显示「出错」（红色警示图标）直到下一轮开始，不再回退成更早一段的速度；状态条布局与交互不变）
+    var VERSION = "v920";   // v919 old → v920 new（RaxBox Theme Engine 2.0＋2.1：主题包三线——SnowTale 自然天气/伙伴自治/雪面细节/静态门，FrostRink 新 9 场景+加权播放列表+冬日联动交接，Obsidian obsidian21 十配色+十光效+语义状态光；渲染端 Core 能力协商六键/五档策略仲裁(低电量·隐藏·失焦)/热重载 dispose；⚙ 主题面板八预设+组合导入导出(深嵌套早停校验)+列数迟滞+实际降级文案；主题设置与面板交互不变，旧配置无损迁移）
+    // 上一版：v918 old → v919 new（速度格三态：工具在等用户确认时显示「待批 Xs」（琥珀色锁图标）、AskUserQuestion 在等回答时显示「提问 Xs」（问号图标），不再并进「执行中」；亲历的失败轮显示「出错」（红色警示图标）直到下一轮开始，不再回退成更早一段的速度；状态条布局与交互不变）
     // 上一版（主线）：v917 old → v918 new（周额度配速线：套餐额度浮层的周条按窗口时间等分 7 段刻度，竖线标当前时间位置，填充边越过线＝比匀速快，悬停给段位与快慢说明；仅 confirmed 固定周窗绘制、近似周窗照旧一长条，显示剩余口径下线标匀速应有的剩余；5 小时条不变；状态条布局与交互不变）
     // 上一版（主线）：v916 old → v917 new（ZCode 4.2.4 适配：性能补丁登记表新增 4.2.4 行——用户主窗口活体验收（P-observe／P-patches 逐项装卸链／A/B 交替 3×20s）同七项，升级后停用的节流／自适应等优化恢复可用；同批的引擎补丁 4.2.4 登记（阈值锚点同 4.2.3，独立压缩模型取消谓词 Rg→Pg）与渲染桥 4.2.4 pinned 条目在主进程／安装链文件里，不随浮层；状态条布局与交互不变）
     // 上一版：v915 old → v916 new（ZCode 4.2.4 适配：宿主把状态胶囊行装进了折叠容器，只有行里存在未 inert 的原生胶囊才展开——新会话没有原生胶囊时「并入状态胶囊行」的插件胶囊整行被裁掉（元素在、肉眼不见）；行里有可见的插件行态盒时由插件规则把容器撑到宿主同款高度，条收起或盒摘走即回落；状态条布局与交互不变）
@@ -1583,12 +1584,23 @@
       "& .zu-settings-card.zu-theme-editor{--theme-line:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.08)));--theme-accent:var(--zu-ui-c-primary,var(--color-primary,var(--color-brand,#888)));--fs-xs:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));margin-top:16px;overflow:visible;padding:0 16px 20px;box-sizing:border-box}" +
       "& .zu-theme-editor [hidden]{display:none!important}& .zu-theme-editor button{min-height:32px;padding:5px 12px;border:1px solid var(--theme-line);border-radius:8px;cursor:pointer;color:inherit;font:inherit;line-height:1.4}" +
       "& .zu-theme-editor button:disabled{opacity:.55;cursor:default}& .zu-theme-editor button:focus-visible{outline:2px solid var(--theme-accent);outline-offset:2px}" +
+      /* 焦点可辨（M33「状态可辨、焦点可恢复」／02-FOUNDATION:15，2026-12-31 真机回修 r8）：面板全局两条拦路的规则——
+       * .zu-settings button:focus-visible 的焦点环（!important）与宿主 :focus/:focus-visible 的 box-shadow:none!important——
+       * 真机实测：焦点变量 --zu-ui-c-focus＝15% 白，与常驻 1px 描边（10% 白）同档无从分辨，且 halo 无 !important 被全局压掉。
+       * 这里按更高特异性 + !important 双重申：outline 与 halo 都改取前景色链（color-mix 65%，深色 UI 下即亮白、浅色主题下自动变深），
+       * 不再依赖宿主焦点变量，任何宿主配色下焦点环都与常驻描边可辨；只作用于 :focus-visible，不改常驻描边外观。 */
+      "& .zu-settings-card.zu-theme-editor button:focus-visible,& .zu-settings-card.zu-theme-editor select:focus-visible,& .zu-settings-card.zu-theme-editor input:focus-visible,& .zu-theme-header .zu-theme-master input:focus-visible,& .zu-theme-header .zu-theme-master select:focus-visible,& .zu-theme-header .zu-theme-native-btn:focus-visible{outline:2px solid color-mix(in srgb,var(--zu-ui-c-text,var(--color-foreground,#fff)) 65%,transparent)!important;outline-offset:2px;box-shadow:0 0 0 2px color-mix(in srgb,var(--zu-ui-c-text,var(--color-foreground,#fff)) 65%,transparent)!important}" +
       "& .zu-theme-card{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:10px;min-width:0;margin:0;padding:14px 16px;border:1px solid var(--theme-line);border-radius:10px;font-weight:600}" +
       "& .zu-theme-card[data-theme-card=builtin.native]{border-color:color-mix(in srgb,var(--theme-accent) 35%,var(--theme-line))}" +
       /* 使用中的主题卡亮白边（2026-12-21 用户要求）：边框取前景色——深色 UI 下即白，浅色主题下自动换成深色不至于隐身；规则放在原生特例之后，原生使用中时同样亮白 */
       "& .zu-theme-card[data-theme-active=\"1\"]{border-color:var(--zu-ui-c-text,var(--color-foreground,#fff))}& .zu-theme-card h4{margin:0;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));font-weight:600;line-height:1.4}" +
       "& .zu-theme-card p{margin:0;font-size:var(--fs-xs);line-height:1.6;overflow-wrap:anywhere}& .zu-theme-card button{align-self:flex-start;margin-top:auto}" +
       "& .zu-theme-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:16px;margin:4px 0 8px}" +
+      /* W2 A08（02-S4 三包宽屏等宽＋窄屏 2/1 列）：列数由 center 按容器实测宽度切 zu-cols-N 类名（侧栏容器宽度照不进视口媒体查询）；
+       * 原生卡整行铺底，三包在下排等宽。 */
+      "& .zu-theme-cards.zu-cols-3{grid-template-columns:repeat(3,minmax(0,1fr))}& .zu-theme-cards.zu-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}& .zu-theme-cards.zu-cols-1{grid-template-columns:minmax(0,1fr)}& .zu-theme-cards .zu-theme-card[data-theme-card=builtin.native]{grid-column:1/-1}" +
+      /* W2 A08（02-S4 状态文字＋图标并用；06-ART 运行/暂停/降级摘要行）：图标纯装饰，语义在状态行文字。 */
+      "& .zu-theme-stat{display:flex;align-items:baseline;gap:6px;width:100%}& .zu-theme-stat .zu-theme-ico{flex:0 0 auto}& .zu-theme-run{font-weight:400;opacity:.85}" +
       "& .zu-theme-thumb,.zu-thumb-native{width:100%;aspect-ratio:5/2;border-radius:6px;border:1px solid var(--theme-line)}& .zu-theme-thumb{object-fit:cover;pointer-events:none}& .zu-thumb-native{display:block;border-style:dashed;background:linear-gradient(var(--theme-line),var(--theme-line)) 50% 50%/76% 12px no-repeat}" +
       "& .zu-theme-size:empty,& .zu-theme-state:empty{display:none}& .zu-theme-state{font-weight:600;white-space:normal}" +
       "& .zu-theme-error{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--zu-ui-c-danger,var(--color-destructive,#ff5c77)) 45%,var(--theme-line));border-radius:8px;color:var(--zu-ui-c-danger,var(--color-destructive,#ff5c77));font-weight:400}" +
@@ -1603,10 +1615,22 @@
       ".zu-theme-cfg-card{--theme-line:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.08)));--theme-accent:var(--zu-ui-c-primary,var(--color-primary,var(--color-brand,#888)));--fs-xs:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));box-sizing:border-box;display:flex;flex-direction:column;width:min(760px,100%);max-height:100%;border:1px solid var(--theme-line);border-radius:14px;background:var(--zu-ui-c-surface,var(--color-card,#13161e));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));box-shadow:var(--zu-ui-sh-panel);overflow:hidden}" +
       ".zu-theme-cfg-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border-bottom:1px solid var(--theme-line)}" +
       ".zu-theme-cfg-title{min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
-      ".zu-theme-cfg [hidden]{display:none!important}& .zu-theme-cfg-close,.zu-theme-cfg [data-theme-config-rebase]{flex:0 0 auto;min-height:32px;padding:5px 12px;border:1px solid var(--theme-line);border-radius:8px;background:none;color:inherit;font:inherit;cursor:pointer}& .zu-theme-cfg-close{min-width:34px;padding:5px 10px}" +
+      ".zu-theme-cfg [hidden]{display:none!important}& .zu-theme-cfg-close,.zu-theme-cfg [data-theme-config-rebase],.zu-theme-cfg [data-theme-config-restore],.zu-theme-cfg [data-theme-config-cancel],.zu-theme-cfg [data-theme-config-apply],.zu-theme-cfg [data-theme-config-preview]{flex:0 0 auto;min-height:32px;padding:5px 12px;border:1px solid var(--theme-line);border-radius:8px;background:none;color:inherit;font:inherit;cursor:pointer}& .zu-theme-cfg-close{min-width:34px;padding:5px 10px}" +
+      /* W4 A08（配置页四件套：DOM 上排在关闭按钮之后（焦点圈首＝关闭、末＝合并按钮，共享测试口径），
+       * 视觉用 flex order 拉回「标题 … 四件套 ✕」；按钮排可换行——125%/200% 缩放与窄屏不溢出）。 */
+      ".zu-theme-cfg-actions{order:1;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:6px;min-width:0}& .zu-theme-cfg-head .zu-theme-cfg-close{order:2}& .zu-theme-cfg [data-theme-config-preview][aria-pressed=\"true\"]{border-color:var(--theme-accent);color:var(--theme-accent)}" +
+      /* 弹框（「自定义配置」／导入导出）同款焦点环：卡片自带 .zu-settings 类会吃到面板全局焦点环，同样可能与常驻描边同值——
+       * .zu-theme-cfg 前缀抬高特异性（(0,3,1) > 全局的 (0,2,1)）后重申，outline／halo 同取前景色链并都带 !important
+       * （压过宿主 :focus box-shadow:none!important），口径与面板主题区一致（r8，2026-12-31 真机回修）。 */
+      ".zu-theme-cfg .zu-theme-cfg-card button:focus-visible,.zu-theme-cfg .zu-theme-cfg-card select:focus-visible,.zu-theme-cfg .zu-theme-cfg-card input:focus-visible,.zu-theme-cfg .zu-theme-cfg-card textarea:focus-visible{outline:2px solid color-mix(in srgb,var(--zu-ui-c-text,var(--color-foreground,#fff)) 65%,transparent)!important;outline-offset:2px;box-shadow:0 0 0 2px color-mix(in srgb,var(--zu-ui-c-text,var(--color-foreground,#fff)) 65%,transparent)!important}" +
       ".zu-theme-cfg-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:8px 16px 12px}& .zu-theme-cfg-body .zu-theme-settings{margin:0;padding:0;border:0;min-height:0}" +
-      ".zu-theme-cfg-foot{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;padding:10px 16px;border-top:1px solid var(--theme-line);font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}& .zu-theme-cfg-foot [data-theme-config-status]{flex:1 1 180px;margin:0}& .zu-theme-cfg-foot [data-theme-config-rebase]{margin-left:auto}" +
+      ".zu-theme-cfg-foot{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;padding:10px 16px;border-top:1px solid var(--theme-line);font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}& .zu-theme-cfg-foot [data-theme-config-status],.zu-theme-cfg-foot [data-theme-config-note]{flex:1 1 180px;margin:0}& .zu-theme-cfg-foot [data-theme-config-note]:empty{display:none}& .zu-theme-cfg-foot [data-theme-config-rebase]{margin-left:auto}" +
       "@media (max-width:480px){.zu-theme-cfg{padding:12px}}" +
+      /* W2 A08（预设与组合区：顶栏一排、窄屏换行；预览差异块；导入/导出弹框文本域）。 */
+      "& .zu-theme-combos{margin:4px 0 8px;padding-top:10px;border-top:1px solid var(--theme-line)}& .zu-theme-combos .cap{margin-bottom:6px}& .zu-theme-combo-presets,& .zu-theme-combo-ops{display:flex;flex-wrap:wrap;align-items:center;gap:8px}" +
+      "& .zu-theme-combo-list{display:flex;flex-direction:column;gap:4px;margin:6px 0}& .zu-theme-combo-item{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-weight:400}& .zu-theme-combo-item .zu-theme-combo-name{min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}& .zu-theme-combo-item>button{min-height:26px;padding:2px 10px}" +
+      "& .zu-theme-combo-preview{margin:8px 0;padding:10px;border:1px dashed var(--theme-line);border-radius:8px}& .zu-theme-combo-preview [data-theme-combo-diff]{white-space:pre-line}& .zu-theme-combo-btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}& .zu-theme-combo-ops input{min-height:28px;padding:4px 8px;border:1px solid var(--theme-line);border-radius:6px;background:none;color:inherit;font:inherit}" +
+      ".zu-theme-cfg .zu-theme-dlg-text{width:100%;min-height:180px;box-sizing:border-box;padding:8px;border:1px solid var(--theme-line);border-radius:8px;background:none;color:inherit;font:inherit;resize:vertical;white-space:pre;overflow-wrap:normal;overflow-x:auto}" +
       "@media (max-width:480px){.zu-settings .zu-theme-cards{grid-template-columns:minmax(0,1fr)}.zu-settings .zu-theme-row{flex-wrap:wrap}.zu-settings .zu-theme-menu{left:8px;right:8px;min-width:0}.zu-settings .zu-theme-menu button{width:100%}}" +
 /* zu-theme-css-end */
       /* 说明帽 72ch → 100%——面板放大后右侧留白过大（12-05 用户要求）；em 在 span(flex:1) 内，随行宽自动换行 */

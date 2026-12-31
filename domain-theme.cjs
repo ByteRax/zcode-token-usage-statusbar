@@ -37,6 +37,51 @@
 
 
  const t = abs + ".tmp-" + rid(6); try { fs.mkdirSync(path.dirname(abs), { recursive: true, mode: 448 }); fs.writeFileSync(t, data, { mode: 384 }); fs.renameSync(t, abs); } catch (e) { try { fs.unlinkSync(t); } catch (e2) {} throw e; } };
+ 
+
+
+
+
+ const SNAP_BYTES = 32768, SNAP_MAX = 8;
+ const snapDir = (tid) => path.join(assetsRoot, "settings-snapshots", tid);
+ const snapFile = (tid, d) => { if (!tidOk(tid) || !HEX.test(d)) throw err("io_error", "bad snapshot path"); return path.join(snapDir(tid), d + ".json"); };
+ const stable = (v) => JSON.stringify(v, (k, o) => (plain(o) ? Object.keys(o).sort().reduce((a, k2) => { a[k2] = o[k2]; return a; }, {}) : o));    
+ function readSnapshot(tid, name) {
+ let raw;
+ try { raw = fs.readFileSync(path.join(snapDir(tid), name)); } catch (e) { return null; }   
+ if (!raw || raw.length > SNAP_BYTES) return { bad: true };
+ let doc = null;
+ try { doc = parseThemeJson(raw.toString("utf8")); } catch (e) { return { bad: true }; }
+ if (!plain(doc) || doc.v !== 1 || doc.themeId !== tid || !str(doc.lockDigest) || !HEX.test(doc.lockDigest) || doc.lockDigest + ".json" !== name || !plain(doc.settings) || !plain(doc.projected)) return { bad: true };
+ return { snap: doc };
+ }
+ function writeSnapshot(tid, digest, settings, projected) {
+ const body = JSON.stringify({ v: 1, themeId: tid, lockDigest: digest, at: now(), settings, projected });
+ if (body.length > SNAP_BYTES) throw err("invalid_config", "settings snapshot too large");
+ const dir = snapDir(tid), olds = [];
+ let names = [];
+ try { names = fs.readdirSync(dir); } catch (e) {}
+ for (const n of names) if (/^[0-9a-f]{64}\.json$/.test(n) && n !== digest + ".json") { try { olds.push({ n, at: fs.statSync(path.join(dir, n)).mtimeMs }); } catch (e2) {} }
+ olds.sort((a, b) => a.at - b.at);   
+ while (olds.length >= SNAP_MAX) { try { fs.unlinkSync(path.join(dir, olds.shift().n)); } catch (e3) {} }
+ wAtom(snapFile(tid, digest), body);
+ }
+ function touchSnapshots(tid, cur) {
+ let names;
+ try { names = fs.readdirSync(snapDir(tid)); } catch (e) { return { live: null, count: 0, superseded: 0 }; }
+ let live = null, liveAt = -1, count = 0, superseded = 0;
+ for (const n of names) {
+  if (!/^[0-9a-f]{64}\.json$/.test(n)) continue;
+  const r = readSnapshot(tid, n);
+  if (r === null) { count++; continue; }   
+  if (r.bad) { try { fs.unlinkSync(path.join(snapDir(tid), n)); } catch (e) {} continue; }   
+  const s = r.snap;
+  if (cur !== null && stable(cur) === stable(s.settings)) { try { fs.unlinkSync(path.join(snapDir(tid), n)); } catch (e) {} continue; }   
+  if (cur !== null && stable(cur) === stable(s.projected)) { count++; if (isInt(s.at) && s.at > liveAt) { live = s; liveAt = s.at; } continue; }   
+  try { fs.unlinkSync(path.join(snapDir(tid), n)); } catch (e) {} superseded++;   
+ }
+ return { live, count, superseded };
+ }
  const trustOk = () => !!(themeTrust && themeTrust.configured === true && plain(themeTrust.trust));
  const pUrl = (url) => { 
  const m = /^https:\/\/([^/?#]+)(?:[/?#]|$)/.exec(String(url || ""));
@@ -385,6 +430,9 @@
  healthMem.n = plain(h) && isInt(h.n) ? h.n : 0;   
  const hu = plain(h) && plain(h.unread) ? h.unread : null;   
  if (hu) for (const k of Object.keys(hu)) if (plain(hu[k]) && isInt(hu[k].at)) healthMem.unread[k] = { at: hu[k].at };
+  
+ const hsn = plain(h) && plain(h.snap) && str(h.snap.themeId) && (h.snap.outcome === "restored" || h.snap.outcome === "kept") && isInt(h.snap.at) ? { themeId: String(h.snap.themeId).slice(0, 64), outcome: h.snap.outcome, reason: h.snap.reason === "invalid" || h.snap.reason === "edited" ? h.snap.reason : null, at: h.snap.at } : null;
+ healthMem.snap = hsn;
  
 
  if (healthMut.length) { for (const g of healthMut.splice(0)) { try { g(healthMem); } catch (e) {} } healthWrite(); }
@@ -401,9 +449,9 @@
  }
  function healthWrite() {
  const h = healthRead(); if (healthUnreadable) return;   
- const empty = !Object.keys(h.failed).length && !Object.keys(h.held).length && !Object.keys(h.good).length && !Object.keys(h.unread || {}).length && !Object.keys(h.sync).length;
+ const empty = !Object.keys(h.failed).length && !Object.keys(h.held).length && !Object.keys(h.good).length && !Object.keys(h.unread || {}).length && !Object.keys(h.sync).length && !h.snap;
  let text = null, written = false;
- try { if (empty) { fs.unlinkSync(hP()); text = ""; } else { const out = { schema: 1, failed: h.failed, held: h.held, good: h.good, sync: h.sync, unread: h.unread || {} }; if (h.n > 0) out.n = h.n; text = JSON.stringify(out); wAtom(hP(), text); } written = true; } catch (e) {}   
+ try { if (empty) { fs.unlinkSync(hP()); text = ""; } else { const out = { schema: 1, failed: h.failed, held: h.held, good: h.good, sync: h.sync, unread: h.unread || {} }; if (h.n > 0) out.n = h.n; if (h.snap) out.snap = h.snap; text = JSON.stringify(out); wAtom(hP(), text); } written = true; } catch (e) {}   
  if (written) { healthSig = hSig(); healthHash = sha(text); }   
 
  }
@@ -904,21 +952,40 @@
  async function trial(op) {
  const v = chain(op.lock, op.bufs);
  if (!v.ok) throw err(v.error);
+ 
+
+
+
+ const doc = getDoc(), ts = trialSettings(op, doc);
+ if (!ts.ok && !op.cx) {
+ const e2 = err(ts.code || "invalid_config", "trial settings: " + ts.reason);
+ if (ts.keys && ts.keys.length) e2.detail = { keys: ts.keys.slice(0, 32) };
+ noteTrialIncompat(op.themeId, op.lock.digest, ts.keys);
+ throw e2;
+ }
+ if (ts.ok) noteTrialOk(op.themeId);
+ 
+
+
+ op.trialValue = ts.value;
+ op.trialSchema = ts.schema || null;
+ op.snapRestore = ts.restore ? snapFile(op.themeId, ts.restore) : null;
  op.instance = rid(16); 
  op.nonce = rid(16);
  const res = await deliver(op.wc, op.lock, v, op.lang, op.tokens, op.instance, op.nonce, "zusage-theme-boot-" + op.lock.digest.slice(0, 12), () => live(op));
  if (!res || !res.ok) throw err(execFail(res), "exec failed");
- const doc = getDoc(), runtime = doc.ok && doc.doc.runtime ? doc.doc.runtime : { quality: "adaptive" };
+ const runtime = doc.ok && doc.doc.runtime ? doc.doc.runtime : { quality: "adaptive" };
  
 
+
  if (op.cx) {
- pushThemeEvent(op.wc, { type: "trial", operationId: op.id, themeId: op.themeId, lockDigest: op.lock.digest, instance: op.instance, nonce: op.nonce, token: rid(16), settings: trialSettings(op, doc), runtime });
+ if (ts.ok) pushThemeEvent(op.wc, { type: "trial", operationId: op.id, themeId: op.themeId, lockDigest: op.lock.digest, instance: op.instance, nonce: op.nonce, token: rid(16), settings: ts.value, runtime });
  throw err("cancelled");
  }
  op.token = rid(16);
  tTok.set(op.token, { operationId: op.id, wcId: op.wcId });
  pushThemeEvent(op.wc, { type: "trial", operationId: op.id, themeId: op.themeId, lockDigest: op.lock.digest, instance: op.instance, nonce: op.nonce, token: op.token,
- settings: trialSettings(op, doc), runtime });
+ settings: ts.value, runtime });
  step(op);
  await new Promise((resolve, reject) => {
  op.rdy = resolve;
@@ -933,10 +1000,21 @@
  clearFailed(ident(op.lock));   
  }
  async function commit(op) {
- const res = await themeStore.commit({ protocol: 1, expectedRevision: op.rev, themeId: op.themeId, lock: op.lock, settings: settingsFor(op.themeId) });
+ 
+
+
+
+ const res = await themeStore.commit({ protocol: 1, expectedRevision: op.rev, themeId: op.themeId, lock: op.lock, settings: op.trialValue !== undefined ? op.trialValue : settingsFor(op.themeId) },
+  { schemas: op.trialSchema ? Object.assign({}, schemas(), { [op.themeId]: op.trialSchema }) : schemas() });
  let landed = res && res.ok ? res : null;
  if (!landed) {
-  
+ 
+
+
+
+
+ const code = res && res.error;
+ if (res && code !== "io_error" && code !== "unavailable") throw err(code);
  const cur = getDoc();
  const curL = cur.ok ? lockOf(cur.doc, op.themeId) : null;
  if (curL && op.lock && curL.digest === op.lock.digest) landed = { changed: true };
@@ -944,6 +1022,11 @@
  }
  op.changed = landed.changed !== false;
  markGood(ident(op.lock));   
+ if (op.snapRestore) {   
+ try { fs.unlinkSync(op.snapRestore); } catch (e) {}
+ op.snapRestore = null;
+ noteSnapRestore(op.themeId, "restored", null);
+ }
  if (op.changed) {
  let doc = landed.doc;
  if (!doc) { const got = getDoc(); doc = got.ok ? got.doc : null; }
@@ -1263,10 +1346,35 @@
  const obj = parseThemeJson(body.slice(SCHEMA_SHELL.length, -5), 65536);
  return TC.validateSchemaAsset(obj) ? obj : null;
  }
+  
+ const schemaOfLock = (lock) => {
+ const entry = lock && Array.isArray(lock.packages) ? lock.packages.find((p) => p.id === lock.themeId + ".schema") : null;
+ if (!entry) return null;
+ try { return schemaOf(fs.readFileSync(oP(entry.rawSha256)).toString("utf8")); } catch (e) { return null; }
+ };
  
 
  const settingsFor = (themeId) => { const got = getDoc(), cur = got.ok ? got.doc.settings[themeId] : null; return plain(cur) ? cur : (schemas()[themeId] || {}).defaults || {}; };
  
+
+ const trialIncompat = new Map();
+ const noteTrialOk = (themeId) => { trialIncompat.delete(themeId); };
+ const noteTrialIncompat = (themeId, lockDigest, keys) => { trialIncompat.set(themeId, { themeId, lockDigest, keys: (Array.isArray(keys) ? keys : []).slice(0, 32), at: now() }); };
+ 
+
+ const noteSnapRestore = (themeId, outcome, reason) => { healthApply((h) => { h.snap = { themeId: String(themeId || "").slice(0, 64), outcome, reason: reason || null, at: now() }; }); };
+ const incompatView = (doc) => {
+ const out = [];
+ for (const rec of trialIncompat.values()) {
+ const cur = doc && plain(doc.settings) ? doc.settings[rec.themeId] : null;
+ if (!plain(cur) || !rec.keys.some((k) => Object.prototype.hasOwnProperty.call(cur, k))) continue;   
+ out.push({ themeId: rec.themeId, lockDigest: rec.lockDigest, keys: rec.keys.slice() });
+ }
+ return out;
+ };
+ 
+
+
 
 
  function trialSettings(op, doc) {
@@ -1276,10 +1384,38 @@
  if (entry) { try { const b = op.bufs ? op.bufs.get(entry.rawSha256) : null; schema = schemaOf((b || fs.readFileSync(oP(entry.rawSha256))).toString("utf8")); } catch (e) {} }   
  
 
- if (!schema) return (schemas()[op.themeId] || {}).defaults || {};
- if (!MIG) return cur || schema.defaults || {};
+ if (!schema) return { ok: true, value: (schemas()[op.themeId] || {}).defaults || {} };
+ const vset = typeof TC.validateSettings === "function" ? (s, v) => TC.validateSettings(s, v) : null;
+ const unknownOf = (v) => (plain(v) ? Object.keys(v).filter((k) => !Object.prototype.hasOwnProperty.call(schema.fields, k)) : []);
+ const rejected = (reason, v, keysOverride) => ({ ok: false, reason, keys: Array.isArray(keysOverride) ? keysOverride.slice(0, 32) : unknownOf(v || cur || {}) });
+ if (!MIG) {
+ 
+
+ if (vset) { const v = cur || schema.defaults || {}; return vset(schema, v) ? { ok: true, value: v } : rejected("settings fail target schema (migration unavailable)", v); }
+ try { LOG("theme trial settings kept as-is: migrateSettings unavailable (cold files pending restart)"); } catch (e) {}
+ return { ok: true, value: cur || schema.defaults || {} };
+ }
  const r = TC.migrateSettings(schema, cur || schema.defaults);
- return r.ok ? r.value : (cur || schema.defaults || {});
+ if (!r.ok) return rejected("settings fail target schema: " + (r.error || "corrupt_config"), cur);
+ if (r.incompatible) {
+  
+
+
+  const proj = typeof TC.projectSettings === "function" ? TC.projectSettings(schema, cur) : { ok: false };
+  if (!proj.ok) return rejected("settings incompatible with target schema (no safe projection)", cur, proj.keys);
+  try { writeSnapshot(op.themeId, op.lock.digest, cur, proj.value); } catch (e) { return { ok: false, code: (e && e.code) === "invalid_config" ? "invalid_config" : "io_error", reason: "settings snapshot failed (" + ((e && e.code) || e) + ")", keys: unknownOf(cur) }; }
+  return { ok: true, value: proj.value, schema, snap: "downgrade" };
+ }
+ 
+
+ var value = r.value, restore = null;
+ if (typeof TC.projectSettings === "function") {
+  const tc = touchSnapshots(op.themeId, cur);
+  if (tc.live && vset && TC.validateSettings(schema, tc.live.settings)) restore = tc.live.lockDigest, value = tc.live.settings;
+  else if (tc.live) noteSnapRestore(op.themeId, "kept", "invalid");   
+  else if (tc.superseded) noteSnapRestore(op.themeId, "kept", "edited");   
+ }
+ return vset && !vset(schema, value) ? rejected("settings fail target schema after migrate", value) : { ok: true, value, restore, schema };
  }
  
 
@@ -1373,9 +1509,26 @@
  }
  const operations = [];
  for (const op of ops.values()) operations.push({ operationId: op.id, themeId: op.themeId, intent: op.intent, stage: op.stage, seq: op.seq, received: op.rcv, total: op.tot, cancellable: op.canc && !op.finished && op.wcId === (wc && wc.id), own: op.wcId === (wc && wc.id), error: op.error });   
+  
+ const schemaAll = schemas(), settingsSchemas = {};
+ for (const t of themes) {
+ if (!t || t.id === "builtin.native" || schemaAll[t.id] === undefined) continue;
+ let text = null;
+ try { text = JSON.stringify(schemaAll[t.id]); } catch (e) { continue; }
+ if (text && text.length <= 65536) settingsSchemas[t.id] = schemaAll[t.id];
+ }
+  
+ let snapCount = 0;
+ for (const tid of ls("settings-snapshots")) {
+ if (!tidOk(tid)) continue;
+ let names = [];
+ try { names = fs.readdirSync(snapDir(tid)); } catch (e) { continue; }
+ for (const n of names) { const r = /^[0-9a-f]{64}\.json$/.test(n) ? readSnapshot(tid, n) : null; if (r && r.snap) snapCount++; }
+ }
  return { ok: true, themes, operations, catalog: top ? { sequence: top.sequence, digest: top.digest, expiresAt: top.cat.expiresAt || null } : null,
- channel: trustOk() ? String(themeTrust.trust.channel || "") : null, diagnostics: { loadedWindows: loaded.size, loadedInstances: loadedSize(), flights: flights.size, healthError: healthUnreadable ? "unreadable" : null, corruptLocks: scan.bad.length, unreadableLocks: scan.bad.filter((b) => b.unreadable).length, lockRepairs, scanError: scan.error || null,
- corrupt: scan.bad.slice(0, 8).map((b) => ({ name: b.name.slice(0, 12), themeId: b.themeId || null, kind: b.unreadable ? "unreadable" : "corrupt", reason: b.reason || null, full: !!b.full })) } };   
+ channel: trustOk() ? String(themeTrust.trust.channel || "") : null, settingsSchemas, diagnostics: { loadedWindows: loaded.size, loadedInstances: loadedSize(), flights: flights.size, healthError: healthUnreadable ? "unreadable" : null, corruptLocks: scan.bad.length, unreadableLocks: scan.bad.filter((b) => b.unreadable).length, lockRepairs, scanError: scan.error || null,
+ corrupt: scan.bad.slice(0, 8).map((b) => ({ name: b.name.slice(0, 12), themeId: b.themeId || null, kind: b.unreadable ? "unreadable" : "corrupt", reason: b.reason || null, full: !!b.full })),   
+ incompatible: incompatView(doc), settingsSnapshots: { count: snapCount, lastRestore: (healthRead() || {}).snap || null } } };   
  }
  async function check(req) {
  if (!tidOk(req.themeId)) return fail("invalid_request");
@@ -1616,6 +1769,112 @@
  diagInflight.set(key, p);
  return p;
  }
+ 
+
+
+
+
+
+ const HEX32 = /^[0-9a-f]{32}$/;
+ function diagInstancesReq(req) {
+ if (!Array.isArray(req.instances) || req.instances.length > 8) return null;
+ const out = [];
+ for (const it of req.instances) {
+ if (!plain(it) || !xk(it, ["instance", "themeId"]) || !HEX32.test(it.instance) || !tidOk(it.themeId)) return null;
+ out.push({ instance: it.instance, themeId: it.themeId });
+ }
+ const known = new Set(Object.keys(schemas()));   
+ try { for (const t of (typeof TC.catalog === "function" ? TC.catalog() : [])) if (t && str(t.id)) known.add(t.id); } catch (e) {}
+ for (const it of out) if (!known.has(it.themeId)) return null;
+ return out;
+ }
+ 
+
+
+
+ const diagInstancesScript = (list) => "(function(){var D=window.__raxThemeDiags,has=Object.prototype.hasOwnProperty,take=function(v){if(typeof v===\"function\")v=v();return v===undefined?null:v;},q=" + JSON.stringify(list) + ",t=0,parts=[],scene=\"null\",trunc=false,i;" +
+ "try{t=performance.now();}catch(e){}" +
+ "for(i=0;i<q.length;i++){(function(e){var id=e.instance,r=null,s=null;" +
+ "try{if(D&&typeof D===\"object\"&&has.call(D,id)){r=take(D[id]);s=\"instance\";}" +
+ "else if(D&&typeof D===\"object\"&&has.call(D,e.themeId)){r=take(D[e.themeId]);s=\"theme\";}" +
+ "else if(typeof window.__raxThemeDiag===\"function\"){r=take(window.__raxThemeDiag());s=\"legacy\";}" +
+ "var cell=s===null?{error:\"unavailable\"}:{source:s,row:r};" +
+ "try{parts.push('\"'+id+'\":'+JSON.stringify(cell));}catch(x2){parts.push('\"'+id+'\":{\"error\":\"error\"}');}}" +
+ "catch(x){parts.push('\"'+id+'\":{\"error\":\"error\"}');}})(q[i]);}" +
+ "try{var S=window.__raxSceneStats;if(typeof S===\"function\")S=S();if(S&&typeof S===\"object\")scene=JSON.stringify(S);}catch(x3){}" +
+ "var body='';for(;;){body='{\"t\":'+JSON.stringify(t)+',\"rows\":{'+parts.join(',')+'},\"scene\":'+scene+(trunc?',\"truncated\":true':'')+'}';" +
+ "if(body.length<=60000)break;" +
+ "var dropped=false;" +
+ "for(var j=parts.length-1;j>=0;j--){if(parts[j].indexOf('\\\"error\\\"')<0){parts[j]=parts[j].slice(0,parts[j].indexOf(':')+1)+'{\\\"error\\\":\\\"unavailable\\\"}';trunc=true;dropped=true;break;}}" +
+ "if(!dropped){if(scene!=='null'){scene='null';trunc=true;}else{break;}}}" +
+ "return body;})()";
+ 
+
+ function diagRowPick(src) {
+ if (!plain(src)) return null;
+ const badKey = (k) => !str(k) || k.length > 64 || k === "__proto__" || k === "constructor" || k === "prototype";
+ const scalar = (v) => typeof v === "number" ? Number.isFinite(v) : typeof v === "boolean" || v === null || (str(v) && v.length <= 64);
+ const walk = (node, d) => {
+ const out = {};
+ let n = 0;
+ for (const k of Object.keys(node)) {
+ if (n >= 32 || badKey(k)) continue;
+ const v = node[k];
+ if (scalar(v)) { out[k] = v; n++; }
+ else if (plain(v) && d < 2) { out[k] = walk(v, d + 1); n++; }
+ }
+ return out;
+ };
+ const row = walk(src, 1);
+ return Object.keys(row).length ? row : null;
+ }
+ async function diagInstancesRun(wc, list) {
+ const res = await themeExec(wc, diagInstancesScript(list), "zusage-theme-diag");
+ if (!res || !res.ok) return fail(execFail(res));
+ let raw = null;
+ try { raw = str(res.result) && res.result.length <= 65536 ? JSON.parse(res.result) : null; } catch (e) { raw = null; }
+ if (!plain(raw) || !plain(raw.rows)) return fail("diag_failed");
+ const diags = {}, errors = {}, ids = list.map((e) => e.instance);
+ 
+
+
+ const sc = plain(raw.scene) && str(raw.scene.instance) ? diagPick(raw.scene, DIAG_KEYS.scene) : null;
+ for (const id of ids) {
+ const e = raw.rows[id], ent = plain(e) ? e : null;
+ let row = null, ec = null;
+ if (!ent || (ent.error !== undefined && ent.error !== "unavailable" && ent.error !== "error")) ec = "invalid";
+ else if (ent.error) ec = ent.error;
+ else {
+ row = diagRowPick(ent.row);
+ if (!row) ec = "invalid";
+ else {
+ row.source = ent.source === "instance" || ent.source === "theme" || ent.source === "legacy" ? ent.source : "legacy";
+ if (sc && Object.keys(sc).length && raw.scene.instance === id) row.scene = sc;
+ }
+ }
+ diags[id] = row;
+ if (ec) errors[id] = ec;
+ }
+ let truncated = raw.truncated === true;   
+ for (;;) {   
+ const body = { ok: true, t: typeof raw.t === "number" && Number.isFinite(raw.t) ? raw.t : now(), diags };
+ if (Object.keys(errors).length) body.errors = errors;
+ if (truncated) body.truncated = true;
+ if (Buffer.byteLength(JSON.stringify(body), "utf8") <= 16384) return body;
+ let dropped = false;
+ for (let i = ids.length - 1; i >= 0; i--) { const id = ids[i]; if (diags[id] !== null) { diags[id] = null; if (!errors[id]) errors[id] = "unavailable"; truncated = true; dropped = true; break; } }
+ if (!dropped) return body;
+ }
+ }
+ const diagInstInflight = new Map();
+ function diagInstances(list, wc) {
+ const key = (wc && wc.id !== undefined && wc.id !== null ? String(wc.id) : "") + "|" + JSON.stringify(list);
+ const running = diagInstInflight.get(key);
+ if (running) return running;
+ const p = diagInstancesRun(wc, list).finally(() => { diagInstInflight.delete(key); });
+ diagInstInflight.set(key, p);
+ return p;
+ }
  const ACT = {
  "theme-get": () => { const got = getDoc(); return got.ok ? { ok: true, snapshot: snap(got.doc) } : snapErr(got.error); },
  "theme-apply": async (req) => (req.protocol !== 1 || !plain(req.candidate) || !isInt(req.expectedRevision) ? invalid() : wrap(await themeStore.apply({ protocol: 1, expectedRevision: req.expectedRevision, candidate: req.candidate }, { schemas: schemas() }), 1)),
@@ -1653,11 +1912,46 @@
  }
  }
  const ch = chain(prev); if (!ch.ok) return fail(ch.error || "integrity_failed");
- const rbReq = req.themeId !== undefined ? { protocol: 1, expectedRevision: req.expectedRevision, themeId: tid } : { protocol: 1, expectedRevision: req.expectedRevision };
- const res = await themeStore.rollback(rbReq);
+ 
+
+
+
+ let rbSettings, rbSchema = null, rbRestore = null;
+ const rbCur = plain(doc.doc.settings) && plain(doc.doc.settings[tid]) ? doc.doc.settings[tid] : null;
+ if (rbCur && typeof TC.projectSettings === "function" && (rbSchema = schemaOfLock(prev))) {
+ const r = TC.migrateSettings(rbSchema, rbCur);
+ if (!r.ok) {
+  const badKeys = Object.keys(rbCur).filter((k) => !Object.prototype.hasOwnProperty.call(rbSchema.fields, k)).slice(0, 32);
+  noteTrialIncompat(tid, prev.digest, badKeys);
+  return fail("invalid_config", { detail: { keys: badKeys } });   
+ }
+ if (r.incompatible) {
+  const proj = TC.projectSettings(rbSchema, rbCur);
+  if (!proj.ok) {
+   noteTrialIncompat(tid, prev.digest, proj.keys || []);
+   return fail("invalid_config", { detail: { keys: (proj.keys || []).slice(0, 32) } });   
+  }
+  try { writeSnapshot(tid, prev.digest, rbCur, proj.value); } catch (e) { return fail((e && e.code) === "invalid_config" ? "invalid_config" : "io_error"); }
+  rbSettings = proj.value;
+ } else {
+  rbSettings = r.value;
+  const tc = touchSnapshots(tid, rbCur);   
+  if (tc.live && typeof TC.validateSettings === "function" && TC.validateSettings(rbSchema, tc.live.settings)) rbSettings = tc.live.settings, rbRestore = tc.live.lockDigest;
+  else if (tc.live) noteSnapRestore(tid, "kept", "invalid");
+  else if (tc.superseded) noteSnapRestore(tid, "kept", "edited");
+ }
+ if (rbSettings && stable(rbSettings) === stable(rbCur)) rbSettings = undefined;   
+ }
+ const rbReq = req.themeId !== undefined || rbSettings !== undefined ? Object.assign({ protocol: 1, expectedRevision: req.expectedRevision, themeId: tid }, rbSettings !== undefined ? { settings: rbSettings } : {}) : { protocol: 1, expectedRevision: req.expectedRevision };
+ const res = await themeStore.rollback(rbReq, { schemas: rbSchema ? Object.assign({}, schemas(), { [tid]: rbSchema }) : schemas() });
  if (res && res.ok && res.doc) {
   const np = prevLockOf(res.doc, tid); if (np) markHeld(ident(np));
   const nl = lockOf(res.doc, tid); if (nl) markGood(ident(nl));
+  if (rbRestore) {   
+  try { fs.unlinkSync(snapFile(tid, rbRestore)); } catch (e) {}
+  rbRestore = null;
+  noteSnapRestore(tid, "restored", null);
+  }
  }
  return wrap(res);
  },
@@ -1666,7 +1960,11 @@
  "theme-stats-get": () => themeStore.stats(null, false),
  "theme-stats-add": async (req) => (!plain(req.batch) || !deltaOk(req.batch.delta) ? invalid() : themeStore.stats(req.batch, false)),
  "theme-stats-clear": (req) => (req.confirmed !== true ? invalid() : themeStore.stats(null, true)),
- "theme-diag": (req, wc) => diag(wc),
+ "theme-diag": (req, wc) => {
+ if (req.instances === undefined) return diag(wc);   
+ const list = diagInstancesReq(req);
+ return list ? diagInstances(list, wc) : invalid();
+ },
  };
  async function handleRequest(req, wc) {
  let result;
@@ -1724,6 +2022,7 @@
 
 
  try { const got = getDoc(), hv = got.ok ? healthRead() : null; if (hv) for (const l of allDocPrevLocks(got.doc).concat(allDocLocks(got.doc))) { const d = ident(l); if (d && !hv.good[d]) markRan(d); } gc(got.ok ? got.doc : null); } catch (e) {}
+ try { const got2 = getDoc(); for (const tid of ls("settings-snapshots")) if (tidOk(tid)) touchSnapshots(tid, got2.ok && plain(got2.doc.settings) ? got2.doc.settings[tid] || null : null); } catch (e) {}   
  try {
  const devCfg = devLocalCfg();
  if (devCfg && typeof scope.watch === "function") {

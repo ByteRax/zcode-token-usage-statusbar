@@ -24,6 +24,12 @@ function zuSnowSettingsSpec() {
       gifts: { type: "boolean" }, meteors: { type: "boolean" },
       /* SnowFX 4.1（schema 1.1.0）：两条独立可关的联动开关；schema 1.1.1 起默认开（AI 风力只改天气目标，不直接加资源预算）。 */
       aiWeatherEnabled: { type: "boolean" }, pointerWindEnabled: { type: "boolean" },
+      /* RaxBox 2.1（IF-v2 §G）：三个独立选择键，全部带 legacy 哨兵——旧用户缺键＝旧行为（迁移哨兵在
+       * theme-contract 的 SETTINGS_MIGRATIONS，A01 维护），新装首次提交取 defaults 里的新用户默认。
+       * validateSettings 仍由本文件的 spec 数据驱动，不加特判；版本号不在这里抬（主代理统一协调）。 */
+      weatherScene: { type: "enum", values: ["legacy", "first", "light", "heavy", "storm", "clear", "aurora", "holiday", "natural"] },
+      buddyAutonomy: { type: "enum", values: ["legacy", "quiet", "natural", "active"] },
+      snowDetail: { type: "enum", values: ["legacy", "rich", "simple"] },
       buddyPuppy: { type: "integer", min: 0, max: 3 }, buddyPenguin: { type: "integer", min: 0, max: 3 },
       buddyReindeer: { type: "integer", min: 0, max: 3 }, buddyGingerbread: { type: "integer", min: 0, max: 3 },
       buddyPolarBear: { type: "integer", min: 0, max: 3 }, buddyElf: { type: "integer", min: 0, max: 3 }
@@ -38,6 +44,7 @@ function zuSnowSettingsSpec() {
       trees: true, treePlacement: "both", sleigh: true, santa: true, sleighIntervalMin: 5, sleighRelease: true, bell: false,
       gifts: true, meteors: true,
       aiWeatherEnabled: true, pointerWindEnabled: true,
+      weatherScene: "natural", buddyAutonomy: "natural", snowDetail: "rich",
       buddyPuppy: 1, buddyPenguin: 1, buddyReindeer: 1, buddyGingerbread: 1, buddyPolarBear: 1, buddyElf: 1
     },
     stats: { metrics: ["landedFlakes", "snowmenBuilt", "cleansCompleted"] }

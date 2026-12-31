@@ -13,7 +13,7 @@ var PK = ["id", "version", "rawSha256", "rawBytes"], CK = ["activeThemeIds", "ru
 var SK = ["schema", "key", "fields", "defaults", "stats"], QK = ["quality"], RK = ["protocol", "expectedRevision"];
 
 
-var CATALOG = [{ id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, mode: "overlay", slot: null, version: "1.5.17", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.5.17", "snowtale.schema@1.1.1"], bytes: { raw: 2142901, compressed: 458675 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与冰球、冰钓、放风筝、花滑、冰壶、企鹅小动画", en: "Frosted composer idle overlay with pixel hockey, fishing, kites, skating, curling and penguins" }, hostApi: 1, mode: "overlay", slot: "composer", version: "1.2.2", packages: ["frostrink@1.2.2", "frostrink.schema@1.0.3"], bytes: { raw: 344871, compressed: 78055 } }, { id: "obsidian", name: { zh: "Obsidian · 黑曜棱镜", en: "Obsidian" }, blurb: { zh: "经典四套配色、悬停彩虹光边、边缘流光与波纹", en: "Four classic palettes, rainbow input rim, edge glow and chat wave ripples" }, hostApi: 1, mode: "overlay", slot: "palette", version: "1.0.7", packages: ["obsidian@1.0.7", "obsidian.schema@1.0.1"], bytes: { raw: 182973, compressed: 34661 } }];
+var CATALOG = [{ id: "snowtale", name: { zh: "SnowTale · 冬日物语", en: "SnowTale" }, blurb: { zh: "输入框与工作区飘雪、积雪、雪人与铲雪车", en: "Snow, drifts, snowmen and plows on your workspace" }, hostApi: 1, mode: "overlay", slot: null, version: "1.6.0", packages: ["pixi@8.23.0", "fx@1.1.0", "snowtale@1.6.0", "snowtale.schema@1.2.0"], bytes: { raw: 2239977, compressed: 477266 } }, { id: "frostrink", name: { zh: "FrostRink · 冰霜待机", en: "FrostRink" }, blurb: { zh: "输入框闲置结霜毛玻璃与冰球、冰钓、放风筝、花滑、冰壶、企鹅小动画", en: "Frosted composer idle overlay with pixel hockey, fishing, kites, skating, curling and penguins" }, hostApi: 1, mode: "overlay", slot: "composer", version: "1.3.0", packages: ["frostrink@1.3.0", "frostrink.schema@1.1.0"], bytes: { raw: 532262, compressed: 109368 } }, { id: "obsidian", name: { zh: "Obsidian · 黑曜棱镜", en: "Obsidian" }, blurb: { zh: "经典四套配色、悬停彩虹光边、边缘流光与波纹", en: "Four classic palettes, rainbow input rim, edge glow and chat wave ripples" }, hostApi: 1, mode: "overlay", slot: "palette", version: "1.1.0", packages: ["obsidian@1.1.0", "obsidian.schema@1.1.0"], bytes: { raw: 259808, compressed: 48885 } }];
 var IDS = new Set(CATALOG.map(t => t.id));
 var BY_ID = new Map(CATALOG.map(t => [t.id, t]));
 var obj = v => v !== null && typeof v === "object" && !Array.isArray(v), sv = v => typeof v === "string";
@@ -114,7 +114,35 @@ function validateSchemaAsset(s) {
  } catch (e) { return false; }
 }
 var validateSettings = (s, v) => { try { return validateSchemaAsset(s) && valsOk(s.fields, v); } catch (e) { return false; } };
-var SETTINGS_MIGRATIONS = { snowtale: { add: { aiWeatherEnabled: false, pointerWindEnabled: false } }, obsidian: { add: { enableSubmitKick: true } } };
+
+
+
+
+function projectSettings(s, v) {
+ try {
+  if (!validateSchemaAsset(s) || !obj(v)) return { ok: false };
+  var mig = has(SETTINGS_MIGRATIONS, s.key) ? SETTINGS_MIGRATIONS[s.key] : null;
+  var out = {}, badKeys = [];
+  for (var k of keys(s.fields)) {
+   if (has(v, k) && valOk(s.fields[k], v[k])) { out[k] = v[k]; continue; }
+   var sent = mig && has(mig.add, k) ? mig.add[k] : undefined;
+   if (sent === undefined || !valOk(s.fields[k], sent)) { badKeys.push(k); continue; }
+   out[k] = sent;
+  }
+  if (badKeys.length) return { ok: false, keys: badKeys.slice(0, 32) };   
+  return validateSettings(s, out) ? { ok: true, value: out } : { ok: false };
+ } catch (e) { return { ok: false }; }
+}
+
+
+
+var PL_MIG = {};
+for (var plI = 0; plI < 14; plI++) { var plNN = (plI < 10 ? "0" : "") + plI; PL_MIG["pl" + plNN + "Scene"] = -1; PL_MIG["pl" + plNN + "W"] = 3; PL_MIG["pl" + plNN + "D"] = "1"; }
+var SETTINGS_MIGRATIONS = {
+ snowtale: { add: { aiWeatherEnabled: false, pointerWindEnabled: false, weatherScene: "legacy", buddyAutonomy: "legacy", snowDetail: "legacy" } },
+ frostrink: { add: Object.assign({ playlistMode: "legacy" }, PL_MIG) },
+ obsidian: { add: { enableSubmitKick: true, palette2: "legacy", lightFx: "legacy", lightIntensity: 60, lightWidth: 1.5, lightSpeed: 1, lightSpread: 12, lightSaturation: 100 } }
+};
 function migrateSettings(s, v) {
  try {
   if (!validateSchemaAsset(s)) return { ok: false, error: "corrupt_config" };
@@ -126,14 +154,19 @@ function migrateSettings(s, v) {
   var unknown = keys(v).filter(k => !S.includes(k)), missing = S.filter(k => !has(v, k));
   if (unknown.length === 0 && missing.length > 0 && missing.every(k => add.includes(k))) {
    var up = Object.assign({}, v);
-   missing.forEach(k => { up[k] = s.defaults[k]; });
+    
+   missing.forEach(k => { up[k] = has(mig.add, k) ? mig.add[k] : s.defaults[k]; });
    return validateSettings(s, up) ? { ok: true, value: up, changed: true } : { ok: false, error: "corrupt_config" };
   }
   if (missing.length === 0 && unknown.length > 0 && unknown.every(k => add.includes(k))) {
    if (!unknown.every(k => v[k] === mig.add[k])) return { ok: true, value: v, changed: false, incompatible: true };
    var down = {};
-   keys(v).forEach(k => { if (!add.includes(k)) down[k] = v[k]; });
-   return validateSettings(s, down) ? { ok: true, value: down, changed: true } : { ok: false, error: "corrupt_config" };
+   
+
+   keys(v).forEach(k => { if (S.includes(k)) down[k] = v[k]; });
+   
+
+   return validateSettings(s, down) ? { ok: true, value: down, changed: true } : { ok: true, value: v, changed: false, incompatible: true };
   }
   return { ok: false, error: "corrupt_config" };
  } catch (e) { return { ok: false, error: "corrupt_config" }; }
@@ -149,7 +182,8 @@ function validateApply(q) {
 }
 var CK2 = RK.concat(["themeId", "lock", "settings"]);
 var validateCommit = q => { try { return (revReq(q, RK.concat(["themeId", "lock"])) || revReq(q, CK2) && obj(q.settings)) && isId(q.themeId) && validateLock(q.lock); } catch (e) { return false; } };
-var validateRollback = q => { try { return revReq(q, RK) || (revReq(q, RK.concat(["themeId"])) && isId(q.themeId)); } catch (e) { return false; } };
+ 
+var validateRollback = q => { try { return revReq(q, RK) || (revReq(q, RK.concat(["themeId"])) && isId(q.themeId)) || (revReq(q, RK.concat(["themeId", "settings"])) && isId(q.themeId) && obj(q.settings)); } catch (e) { return false; } };
 var validatePrune = q => { try { return revReq(q, RK.concat(["themeId"])) && isId(q.themeId); } catch (e) { return false; } };
 var cloneObj = o => Object.assign({}, o);
 var base = doc => ({ schemaVersion: 3, revision: doc.revision, activeThemeIds: keys(doc.locks).sort(), locks: cloneObj(doc.locks), previousLocks: cloneObj(doc.previousLocks), runtime: doc.runtime, settings: doc.settings });
@@ -196,7 +230,7 @@ function prunePreviousDoc(doc, themeId) {
   return validate(next) ? next : null;
  } catch (e) { return null; }
 }
-function rollbackDoc(doc, themeId) {
+function rollbackDoc(doc, themeId, settings) {
  try {
   if (!validate(doc)) return null;
   var pks = keys(doc.previousLocks).sort();
@@ -214,12 +248,15 @@ function rollbackDoc(doc, themeId) {
   if (cur !== null && cur.digest !== prev.digest) next.previousLocks[id] = cur;
   else delete next.previousLocks[id];
   next.activeThemeIds = keys(next.locks).sort();
+  
+
+  if (obj(settings)) { next.settings = Object.assign({}, doc.settings); next.settings[id] = settings; }
   return validate(next) ? next : null;
  } catch (e) { return null; }
 }
 var defaults = () => ({ schemaVersion: 3, revision: 0, activeThemeIds: [], locks: {}, previousLocks: {}, runtime: { quality: "adaptive" }, settings: {} });
 var catalog = () => JSON.parse(JSON.stringify(CATALOG));
 function zuThemeContract() {
- return { schemaVersion: 3, catalog, defaults, validate, validateV2, upgradeV2ToV3, conflicts, displacedBy, validateLock, validateSchemaAsset, validateSettings, migrateSettings, validateApply, validateCommit, validateRollback, validatePrune, canonicalJson, lockDigest, applyDoc, commitDoc, rollbackDoc, prunePreviousDoc };
+ return { schemaVersion: 3, catalog, defaults, validate, validateV2, upgradeV2ToV3, conflicts, displacedBy, validateLock, validateSchemaAsset, validateSettings, projectSettings, migrateSettings, validateApply, validateCommit, validateRollback, validatePrune, canonicalJson, lockDigest, applyDoc, commitDoc, rollbackDoc, prunePreviousDoc };
 }
 module.exports = { zuThemeContract, parseThemeJson };

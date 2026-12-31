@@ -1,7 +1,7 @@
 'use strict';
 /* v852 资源中心「主题」页签的数据面（05-resmon-theme 分片）：按需采样（进页签才发；无主题域／原生主题／会话已失败／
  * 代际过期零请求；搭 Tooltip 心跳节拍，单飞）、派生量（帧率按包内帧计数在相邻两拍间差分、场景耗时滑动平均、积雪上传速率；
- * 没有新帧＝已暂停，换实例／计数回绕／时钟不动按未知）、失败退避与样本保留、超时看门狗与迟到回执、离开页签即停、
+ * 没有新帧＝派生量归未知「—」（Theme 2.1：只有帧计数前进的拍才算派生），换实例／计数回绕／时钟不动同归未知）、失败退避与样本保留、超时看门狗与迟到回执、离开页签即停、
  * 视图模型分态。分片单独装进 vm：依赖（主题域客户端／会话／Tooltip 刷新／代际判定）全桩，时钟与定时器可控。 */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -21,9 +21,14 @@ const sample = (over = {}, scene = null, theme = null) => Object.assign({ t: T0,
     appearance: 'dark', dropped: 0, generation: 7 }, theme || {}),
   scene: Object.assign({ frames: 600, costMs: 0.4, qualityTier: 0, qualityReason: 'policy_adaptive', backend: 'pixi-webgl2', flakePath: 'instanced',
     visibleFlakes: 290, totalFlakes: 312, pileUploads: 12, pileUploadBytes: 348160 }, scene || {}), last: null }, over);
-const ok = (diag) => ({ ok: true, diag });
+/* 回执桩两代形状（Theme 2.1，IF §3.2）：ok()＝批量（新主进程主线，diags 按实例键一行）；
+ * okLegacy()＝旧单入口（result.diag）——「钩子被试用顶替」场景本质是旧主进程语义，保留走 acceptOne。 */
+const ok = (diag) => ({ ok: true, t: typeof diag.t === 'number' ? diag.t : T0, diags: { [diag.instance || INST]: diag } });
+const okLegacy = (diag) => ({ ok: true, diag });
 
-function load({ doc = snapOf(), sess = { state: 'ready', instances: [{ id: INST, mode: 'live' }] }, client = true, stale = false, hidden = false } = {}) {
+/* A02-r2（A10 F3）最终行为：白名单只收 themeId 齐全的实例——主进程 theme-diag 批量请求条目是
+ * { instance, themeId } 精确键集，缺 themeId 会被整单 invalid_request。会话桩一律带 themeId。 */
+function load({ doc = snapOf(), sess = { state: 'ready', instances: [{ id: INST, mode: 'live', themeId: 'snowtale' }] }, client = true, stale = false, hidden = false } = {}) {
   let now = 1000000, tid = 0;
   const timers = new Map(), sent = [], notes = [];
   const ctx = vm.createContext({
@@ -80,7 +85,8 @@ test('采样搭心跳节拍：进页签立即发第一拍；在途不叠发；�
   h.ctx.zuRcThemeEnter();
   assert.equal(h.sent.length, 1, '进页签即发');
   assert.equal(h.sent[0].action, 'theme-diag');
-  assert.equal(JSON.stringify(h.sent[0].payload), '{}', '不带任何参数：读的是发起窗口自己的隔离世界');
+  assert.deepEqual(JSON.parse(JSON.stringify(h.sent[0].payload)),
+    { instances: [{ instance: INST, themeId: 'snowtale' }] }, '请求带活跃实例白名单，条目恒 { instance, themeId } 两键（A10 F3：主进程精确键集，缺 themeId 的实例不进白名单）');
   assert.equal(h.timers.size, 1, '在途请求挂一个 8 秒看门狗');
   h.beat(200); h.beat(300);
   assert.equal(h.sent.length, 1, '单飞：上一拍还没回来不叠发');
@@ -99,6 +105,18 @@ test('采样搭心跳节拍：进页签立即发第一拍；在途不叠发；�
   s.ctx.zuRcThemeEnter();
   s.beat();
   assert.equal(s.sent.length, 0, '过期代际不发请求');
+});
+
+test('themeId 缺席的实例不进白名单（A10 F3：主进程 {instance,themeId} 精确键集，单键条目会整单 invalid_request）', () => {
+  const h = load({ sess: { state: 'ready', instances: [{ id: INST, mode: 'live' }, { id: INST2, mode: 'trial' }] } });
+  h.ctx.zuRcThemeEnter();
+  assert.equal(h.sent.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.last().payload)), { instances: [] },
+    '两个实例都缺 themeId：谁也不进白名单（发空名单，绝不发单键条目）');
+  const h2 = load({ sess: { state: 'ready', instances: [{ id: INST, mode: 'live' }, { id: INST2, mode: 'trial', themeId: 'snowtale' }] } });
+  h2.ctx.zuRcThemeEnter();
+  assert.deepEqual(JSON.parse(JSON.stringify(h2.last().payload)),
+    { instances: [{ instance: INST2, themeId: 'snowtale' }] }, '只有 themeId 齐全的实例进名单');
 });
 
 test('帧率／场景耗时／上传速率按相邻两拍差分派生；首拍只有原始样本（派生量未知）', () => {
@@ -149,32 +167,35 @@ test('两拍贴得太近（定时器被节流后连发）：差分是假象—�
   assert.equal(v.s.upRate, 0);
 });
 
-test('没有新帧＝已暂停（帧率 0、耗时清空）；换实例／帧计数回绕／时钟不动 → 派生量按未知', () => {
-  const h = load({ sess: { state: 'ready', instances: [{ id: INST, mode: 'live' }, { id: INST2, mode: 'trial' }] } });
+test('没有新帧＝派生量归未知「—」（帧率不再报 0）；换实例／帧计数回绕／时钟不动 → 同归未知', () => {
+  const h = load({ sess: { state: 'ready', instances: [{ id: INST, mode: 'live', themeId: 'snowtale' }, { id: INST2, mode: 'trial', themeId: 'snowtale' }] } });
   h.ctx.zuRcThemeEnter();
   h.last().done(ok(sample()));
   h.round(ok(sample({ t: T0 + 1000 }, { frames: 660, costMs: 0.4 })));
   assert.equal(h.ctx.zuRcThemeView().s.fps, 60);
   assert.equal(h.ctx.zuRcThemeView().s.cost, 0.4);
-  /* 两拍之间一帧没画（被盖住 / 窗口隐藏）：帧率 0，上一次的耗时不代表现状 */
+  assert.equal(h.ctx.zuRcThemeView().rows[0].paused, false, '帧计数前进＝不暂停（A02-r2：行上 paused 标志）');
+  /* 两拍之间一帧没画（被盖住 / 窗口隐藏）：派生量一律归未知「—」（Theme 2.1 IF §3.3：只有帧计数前进的拍才算派生） */
   h.round(ok(sample({ t: T0 + 2000 }, { frames: 660, costMs: 0.4 })));
   let v = h.ctx.zuRcThemeView();
-  assert.equal(v.s.fps, 0);
+  assert.equal(v.s.fps, null, '没有新帧：帧率归未知（不再报 0）');
   assert.equal(v.s.cost, null);
-  assert.equal(v.s.upRate, 0);
-  /* 钩子换到了别的实例（试用顶替）：不能跨实例做差——哪怕新实例的帧计数更大、时间也在走 */
-  h.round(ok(sample({ t: T0 + 3000, instance: INST2 }, { frames: 900 })));
+  assert.equal(v.s.upRate, null, '没有新帧：速率归未知');
+  assert.equal(v.rows[0].paused, true, '没有新帧＝paused 置位，页签据此显示「已暂停」（A02-r2）');
+  /* 钩子换到了别的实例（试用顶替）：不能跨实例做差——哪怕新实例的帧计数更大、时间也在走
+   * （旧主进程单入口回执：样本按 diag.instance 归行，行内只与自己比） */
+  h.round(okLegacy(sample({ t: T0 + 3000, instance: INST2 }, { frames: 900 })));
   v = h.ctx.zuRcThemeView();
   assert.equal(v.s.fps, null, '跨实例：帧计数不可比');
   assert.equal(v.s.upBytes, null);
   assert.equal(v.s.cost, null, '跨实例：耗时基线也重置');
   assert.equal(v.s.diag.instance, INST2, '原始样本照常落地（渲染端据此标「试用实例」）');
-  h.round(ok(sample({ t: T0 + 4000, instance: INST2 }, { frames: 960 })));
+  h.round(okLegacy(sample({ t: T0 + 4000, instance: INST2 }, { frames: 960 })));
   assert.equal(h.ctx.zuRcThemeView().s.fps, 60, '同一实例的相邻两拍才做差');
   /* 帧计数回绕（重挂）与时钟不动：都按未知 */
-  h.round(ok(sample({ t: T0 + 4000, instance: INST2 }, { frames: 990 })));
+  h.round(okLegacy(sample({ t: T0 + 4000, instance: INST2 }, { frames: 990 })));
   assert.equal(h.ctx.zuRcThemeView().s.fps, null, '时钟不动：间隔为 0 不做除');
-  h.round(ok(sample({ t: T0 + 5000, instance: INST2 }, { frames: 12 })));
+  h.round(okLegacy(sample({ t: T0 + 5000, instance: INST2 }, { frames: 12 })));
   assert.equal(h.ctx.zuRcThemeView().s.fps, null, '帧计数回绕：按未知');
 });
 
@@ -294,16 +315,17 @@ test('源码契约：不带周期定时器、不翻调试开关、请求只经�
   assert.equal(/setInterval\s*\(/.test(SRC), false, '采样搭 Tooltip 心跳，不新增 interval');
   assert.equal(/__raxSnowDebug\s*=[^=]/.test(SRC), false, '纯读：不写主题包的调试开关');
   assert.equal(/pluginRequest\s*\(/.test(SRC), false, 'theme-diag 走 zuThemeClient.request（能力门与回执看门狗在客户端里）');
-  assert.ok(/zuThemeClient\.request\("theme-diag", \{\}/.test(SRC));
+  /* A02-r2（A10 F7）：会话状态不可用时回退旧形状 {} 单入口请求，否则带活跃实例白名单（Theme 2.1 IF §3.2／§3.3） */
+  assert.ok(/zuThemeClient\.request\("theme-diag", legacyReq \? \{\} : \{ instances: wl\.map\(function \(w\) \{ return \{ instance: w\.instance, themeId: w\.themeId \}; \}\)/.test(SRC), '请求形状：legacy ? {} : { instances: [{ instance, themeId }] }');
 });
 
 test('实载实例按 mode 找、不按顺序：试用实例排在前面时 live 仍是实载那一个（渲染端据它标「试用实例」并读它的画布）', () => {
   const TRIAL = 'c'.repeat(32);
-  const h = load({ sess: { state: 'ready', instances: [{ id: TRIAL, mode: 'trial' }, { id: INST, mode: 'live' }], lastFault: null } });
+  const h = load({ sess: { state: 'ready', instances: [{ id: TRIAL, mode: 'trial', themeId: 'snowtale' }, { id: INST, mode: 'live', themeId: 'snowtale' }], lastFault: null } });
   h.ctx.zuRcThemeEnter();
   h.last().done(ok(sample()));
   assert.equal(h.ctx.zuRcThemeView().live, INST, '不取 instances[0]，取 mode === "live" 的那个');
-  const none = load({ sess: { state: 'ready', instances: [{ id: TRIAL, mode: 'trial' }], lastFault: null } });
+  const none = load({ sess: { state: 'ready', instances: [{ id: TRIAL, mode: 'trial', themeId: 'snowtale' }], lastFault: null } });
   none.ctx.zuRcThemeEnter();
   none.last().done(ok(sample({ instance: TRIAL })));
   assert.equal(none.ctx.zuRcThemeView().live, null, '没有实载实例就是 null（渲染端不读画布）');

@@ -154,17 +154,48 @@ function createThemeStore({ root, contract, python = (process.platform === "win3
    return okDoc(cand);
   }), request);
  }
- function commit(request) {
+ function commit(request, options) {
+  const schemas = options && objArg(options.schemas) ? options.schemas : {};
   return configTx(q => contract.validateCommit(q), guarded((doc, request) => {
    const curLock = doc.locks && has(doc.locks, request.themeId) ? doc.locks[request.themeId] : null;
-   if (curLock && curLock.digest === request.lock.digest) return { ok: true, doc, changed: false };
-   const cand = contract.commitDoc(doc, request.themeId, request.lock, request.settings);
+   if (curLock && curLock.digest === request.lock.digest) {
+    /* Theme Engine 2.1 J03：同 digest 再提交不再静默丢弃设置——请求带的 settings 与当前文档该主题的设置不同时
+     * 走设置事务（与 apply 同一条配置写入）：候选＝当前文档＋合并后的 settings，经该主题 schema 的 validateSettings，
+     * revision 递增、changed:true；相同（或请求不带 settings）→ changed:false 幂等，一字节不写。
+     * 其它主题的设置原样保留；没有 schema（调用方未供或该主题读不出结构描述）或值不过校验 → invalid_config，盘上不动。 */
+    if (!objArg(request.settings)) return { ok: true, doc, changed: false };
+    const cur = has(doc.settings, request.themeId) ? doc.settings[request.themeId] : undefined;
+    if (flat(request.settings) === flat(cur)) return { ok: true, doc, changed: false };
+    const schema = schemas[request.themeId];
+    if (!objArg(schema) || typeof contract.validateSettings !== "function" || contract.validateSettings(schema, request.settings) !== true) return bad("invalid_config");
+    if (doc.revision >= MAXR) return bad("invalid_config");
+    const settings = Object.assign({}, doc.settings);
+    settings[request.themeId] = request.settings;
+    return okDoc(Object.assign({}, doc, { revision: doc.revision + 1, settings }));
+   }
+   let cand = contract.commitDoc(doc, request.themeId, request.lock, request.settings);
+   /* Theme Engine 2.1 IF-v2 §H：降级投影／快照恢复把试用期的有效设置随提交落盘——commitDoc 只在文档还没有该主题
+    * 设置时写入；这里对「已有设置且与请求不同」的补一条：过该主题 schema 的 validateSettings 才写，同一事务
+    * （expectedRevision／目标摘要／前后配置同一道门）；相同或不带设置 → 保持原值一字节不动。 */
+   if (cand && objArg(request.settings) && has(doc.settings, request.themeId) && flat(request.settings) !== flat(doc.settings[request.themeId])) {
+    const schema = schemas[request.themeId];
+    if (!objArg(schema) || typeof contract.validateSettings !== "function" || contract.validateSettings(schema, request.settings) !== true) return bad("invalid_config");
+    cand = Object.assign({}, cand, { settings: Object.assign({}, cand.settings, { [request.themeId]: request.settings }) });
+    if (!contract.validate(cand)) return bad("invalid_config");
+   }
    return cand ? okDoc(cand) : bad("invalid_config");
   }), request);
  }
- function rollback(request) {
+ function rollback(request, options) {
+  const schemas = options && objArg(options.schemas) ? options.schemas : {};
   return configTx(q => contract.validateRollback(q), guarded((doc, request) => {
-   const cand = contract.rollbackDoc(doc, request.themeId);
+   /* IF-v2 §H（W4-A01-02）：回滚携带的设置（降级投影／快照恢复值）与锁换位同一事务、同一道门：
+    * 过该主题 schema 的 validateSettings 才写（调用方按目标锁供 schemas）；不带 settings 沿旧行为。 */
+   if (objArg(request.settings)) {
+    const schema = schemas[request.themeId];
+    if (!objArg(schema) || typeof contract.validateSettings !== "function" || contract.validateSettings(schema, request.settings) !== true) return bad("invalid_config");
+   }
+   const cand = contract.rollbackDoc(doc, request.themeId, request.settings);
    if (!cand) return bad("no_previous");
    if (cand.revision >= MAXR) return bad("invalid_config");
    cand.revision++;

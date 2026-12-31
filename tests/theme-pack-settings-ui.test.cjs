@@ -39,19 +39,23 @@ function makeUiHarness() {
   return { ctx, slot, sent, plowPaints, ui, dispatch, fieldInputs };
 }
 
-test('打开渲染 33 个设置键的控件、七个分区标题、四档铲车预览与高级区的 scope/quality', () => {
+test('打开渲染 36 个设置键的控件、七个分区标题、四档铲车预览与高级区的 scope/quality（W4 新增 weatherScene/buddyAutonomy/snowDetail）', () => {
   const h = makeUiHarness();
   h.ui.open({ settings: pack.packDefaults(), runtime: { quality: 'adaptive' } });
-  const keys = Object.keys(h.ctx.zuSnowSettingsSpec().fields);
-  assert.equal(keys.length, 33);
+  const spec = h.ctx.zuSnowSettingsSpec();
+  const keys = Object.keys(spec.fields);
+  assert.equal(keys.length, 36);
   for (const key of keys) {
     const inputs = h.fieldInputs(key);
-    if (key === 'plowStyle') { assert.equal(inputs.length, 4, 'plowStyle 是四档 radio'); continue; }
-    assert.equal(inputs.length, 1, key + ' 控件在场');
+    /* 枚举键两种合法形态：按枚举值的 radio 组（plowStyle 4／weatherScene 9／buddyAutonomy 4／
+     * snowDetail 3…）或单个 select（高级区 scope）；非枚举键恰一个控件。 */
+    if (spec.fields[key].type === 'enum') assert.ok(inputs.length === 1 || inputs.length === spec.fields[key].values.length, key + ' 是 select 或按枚举值的 radio 组（' + inputs.length + '）');
+    else assert.equal(inputs.length, 1, key + ' 控件在场');
   }
   assert.ok(h.fieldInputs('scope').length === 1 && h.fieldInputs('quality').length === 1, 'scope 与 quality 在高级区');
   const sections = h.slot.querySelectorAll('.zu-theme-section');
-  assert.equal(sections.length, 7, '天气/积雪/清扫/圣诞/雪橇/伙伴数量/高级');
+  /* W4 增三个分区：天气情景／伙伴／雪面互动（21-settings-ui 的 weatherSection/buddySection/detailSection）。 */
+  assert.equal(sections.length, 10, '天气情景/天气/积雪/清扫/圣诞/雪橇/伙伴/伙伴数量/雪面互动/高级');
   assert.equal(JSON.stringify(h.sent), '[]', '打开不发 edit（草稿变化才发）');
   assert.ok(h.plowPaints.join(',').includes('classic') && h.plowPaints.join(',').includes('ice'), '铲车样式预览已绘制');
   /* 初始值与草稿一致：density 滑杆存数值，输出框给同值。 */
@@ -136,7 +140,9 @@ test('恢复默认草稿回 spec.defaults 并发 edit；坏 settings 打开回�
   h.dispatch('click', h.slot.querySelector('[data-theme-action="reset"]'));
   const edits = h.sent.filter((m) => m.type === 'edit');
   assert.equal(edits.length, 1);
-  assert.equal(JSON.stringify(edits[0].settings), JSON.stringify(pack.packDefaults()), '恢复成默认草稿');
+  /* 恢复目标＝spec.defaults 逐字（键序也按 spec；edit.settings 来自包 vm 域，原型不同，用 JSON 串比）。 */
+  assert.equal(JSON.stringify(edits[0].settings), JSON.stringify(pack.loadFragments(['01-config.js'], {}).zuSnowSettingsSpec().defaults),
+    '恢复成默认草稿（spec.defaults：W4 三新键的新用户默认 natural/natural/rich；legacy 哨兵只在主进程迁移表）');
   assert.equal(edits[0].valid, true);
   /* Core 传来的设置损坏（不应发生，主进程已校验）：界面回退默认值而不是渲染坏草稿。 */
   h.ui.open({ settings: { density: 'bogus' }, runtime: { quality: 'adaptive' } });

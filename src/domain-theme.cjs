@@ -37,6 +37,51 @@
   * （非递归 mkdir＝EEXIST）——两种都是真机首装/二次清单的 io_error 来源（2026-12-17 隔离实例实测）；数据根若由本域
   * 先建，必须是私有目录（存储 worker 的 private root 检查）。 */
  const t = abs + ".tmp-" + rid(6); try { fs.mkdirSync(path.dirname(abs), { recursive: true, mode: 448 }); fs.writeFileSync(t, data, { mode: 384 }); fs.renameSync(t, abs); } catch (e) { try { fs.unlinkSync(t); } catch (e2) {} throw e; } };
+ /* IF-v2 §H 版本化配置快照（assets/settings-snapshots/<themeId>/<目标锁摘要>.json）：降级（目标锁 schema 比现用设置旧、
+  * migrateSettings 报 incompatible）时先把该主题完整设置原子写入（0600、≤32KiB、每主题 ≤8 份淘汰最旧），再投影进试用；
+  * 重升到能表示的版本先从快照恢复（快照值过目标 schema 校验才恢复），恢复随提交落盘成功后删快照。自愈规则（中断于
+  * 快照写／投影／提交任一步、重启后一致，孤儿可回收）：快照的完整设置＝现用设置（已恢复／降级没提交）→ 删；快照的投影＝
+  * 现用设置（降级后用户没动过）→ 留作恢复源；其余（用户改过、状态已前进）→ 删——恢复会盖掉后续修改（禁止自动撤销）。 */
+ const SNAP_BYTES = 32768, SNAP_MAX = 8;
+ const snapDir = (tid) => path.join(assetsRoot, "settings-snapshots", tid);
+ const snapFile = (tid, d) => { if (!tidOk(tid) || !HEX.test(d)) throw err("io_error", "bad snapshot path"); return path.join(snapDir(tid), d + ".json"); };
+ const stable = (v) => JSON.stringify(v, (k, o) => (plain(o) ? Object.keys(o).sort().reduce((a, k2) => { a[k2] = o[k2]; return a; }, {}) : o));   /* 键序无关的相等比较（canonicalJson 不收小数） */
+ function readSnapshot(tid, name) {
+ let raw;
+ try { raw = fs.readFileSync(path.join(snapDir(tid), name)); } catch (e) { return null; }   // 读不出（瞬时 io）：不当坏文件、不删
+ if (!raw || raw.length > SNAP_BYTES) return { bad: true };
+ let doc = null;
+ try { doc = parseThemeJson(raw.toString("utf8")); } catch (e) { return { bad: true }; }
+ if (!plain(doc) || doc.v !== 1 || doc.themeId !== tid || !str(doc.lockDigest) || !HEX.test(doc.lockDigest) || doc.lockDigest + ".json" !== name || !plain(doc.settings) || !plain(doc.projected)) return { bad: true };
+ return { snap: doc };
+ }
+ function writeSnapshot(tid, digest, settings, projected) {
+ const body = JSON.stringify({ v: 1, themeId: tid, lockDigest: digest, at: now(), settings, projected });
+ if (body.length > SNAP_BYTES) throw err("invalid_config", "settings snapshot too large");
+ const dir = snapDir(tid), olds = [];
+ let names = [];
+ try { names = fs.readdirSync(dir); } catch (e) {}
+ for (const n of names) if (/^[0-9a-f]{64}\.json$/.test(n) && n !== digest + ".json") { try { olds.push({ n, at: fs.statSync(path.join(dir, n)).mtimeMs }); } catch (e2) {} }
+ olds.sort((a, b) => a.at - b.at);   // mtime 在未来（时钟回拨）的排最后淘汰；读不到 mtime 的不参与淘汰（下一拍再说）
+ while (olds.length >= SNAP_MAX) { try { fs.unlinkSync(path.join(dir, olds.shift().n)); } catch (e3) {} }
+ wAtom(snapFile(tid, digest), body);
+ }
+ function touchSnapshots(tid, cur) {
+ let names;
+ try { names = fs.readdirSync(snapDir(tid)); } catch (e) { return { live: null, count: 0, superseded: 0 }; }
+ let live = null, liveAt = -1, count = 0, superseded = 0;
+ for (const n of names) {
+  if (!/^[0-9a-f]{64}\.json$/.test(n)) continue;
+  const r = readSnapshot(tid, n);
+  if (r === null) { count++; continue; }   // 瞬时读不出：不动也不当恢复源（下一拍再试）
+  if (r.bad) { try { fs.unlinkSync(path.join(snapDir(tid), n)); } catch (e) {} continue; }   // 改坏／超限：孤儿清走
+  const s = r.snap;
+  if (cur !== null && stable(cur) === stable(s.settings)) { try { fs.unlinkSync(path.join(snapDir(tid), n)); } catch (e) {} continue; }   // 完整值已在现用设置：已恢复或降级没提交
+  if (cur !== null && stable(cur) === stable(s.projected)) { count++; if (isInt(s.at) && s.at > liveAt) { live = s; liveAt = s.at; } continue; }   // 降级投影原样在用：恢复源
+  try { fs.unlinkSync(path.join(snapDir(tid), n)); } catch (e) {} superseded++;   // 状态已前进：留作恢复源会盖掉后续的用户修改
+ }
+ return { live, count, superseded };
+ }
  const trustOk = () => !!(themeTrust && themeTrust.configured === true && plain(themeTrust.trust));
  const pUrl = (url) => { // 无 userinfo/IPv6 字面量
  const m = /^https:\/\/([^/?#]+)(?:[/?#]|$)/.exec(String(url || ""));
@@ -385,6 +430,9 @@
  healthMem.n = plain(h) && isInt(h.n) ? h.n : 0;   // 「跑过」的序号计数（nextK）
  const hu = plain(h) && plain(h.unread) ? h.unread : null;   // unread＝首次读到「读不出」的锁文件名与时间（Theme Engine 3.1 R2，性能审查 R2-01）
  if (hu) for (const k of Object.keys(hu)) if (plain(hu[k]) && isInt(hu[k].at)) healthMem.unread[k] = { at: hu[k].at };
+ /* IF-v2 §H：最近一次快照恢复结果（单条有界记录；theme-list.diagnostics 暴露） */
+ const hsn = plain(h) && plain(h.snap) && str(h.snap.themeId) && (h.snap.outcome === "restored" || h.snap.outcome === "kept") && isInt(h.snap.at) ? { themeId: String(h.snap.themeId).slice(0, 64), outcome: h.snap.outcome, reason: h.snap.reason === "invalid" || h.snap.reason === "edited" ? h.snap.reason : null, at: h.snap.at } : null;
+ healthMem.snap = hsn;
  /* 读得出来了：先把读不出期间积压的改动按序补做并落盘（审查 R1-F2：此前要等下一次「有东西可写」的改动才连带落盘，其间进程一退出就丢）；
   * 内存里的文件名集合在补做之后重建（排队的那几条「读不出」计时也在内） */
  if (healthMut.length) { for (const g of healthMut.splice(0)) { try { g(healthMem); } catch (e) {} } healthWrite(); }
@@ -401,9 +449,9 @@
  }
  function healthWrite() {
  const h = healthRead(); if (healthUnreadable) return;   // 读不出来时不写：不把「空表」落盘盖掉真实记录
- const empty = !Object.keys(h.failed).length && !Object.keys(h.held).length && !Object.keys(h.good).length && !Object.keys(h.unread || {}).length && !Object.keys(h.sync).length;
+ const empty = !Object.keys(h.failed).length && !Object.keys(h.held).length && !Object.keys(h.good).length && !Object.keys(h.unread || {}).length && !Object.keys(h.sync).length && !h.snap;
  let text = null, written = false;
- try { if (empty) { fs.unlinkSync(hP()); text = ""; } else { const out = { schema: 1, failed: h.failed, held: h.held, good: h.good, sync: h.sync, unread: h.unread || {} }; if (h.n > 0) out.n = h.n; text = JSON.stringify(out); wAtom(hP(), text); } written = true; } catch (e) {}   // 记过「跑过」才带序号计数
+ try { if (empty) { fs.unlinkSync(hP()); text = ""; } else { const out = { schema: 1, failed: h.failed, held: h.held, good: h.good, sync: h.sync, unread: h.unread || {} }; if (h.n > 0) out.n = h.n; if (h.snap) out.snap = h.snap; text = JSON.stringify(out); wAtom(hP(), text); } written = true; } catch (e) {}   // 记过「跑过」才带序号计数
  if (written) { healthSig = hSig(); healthHash = sha(text); }   // 没写成：签名与摘要保持原样（盘上没变），缓存里没落盘的改动等下一次写盘时一并落盘
 
  }
@@ -904,21 +952,40 @@
  async function trial(op) {
  const v = chain(op.lock, op.bufs);
  if (!v.ok) throw err(v.error);
+ /* Theme Engine 2.1（03 §1「合并裁决与拒绝路径」）：mount 载荷里的设置必须先过目标锁 schema 的 validateSettings——
+  * migrateSettings 报 incompatible（降级：新键无法在目标 schema 表示、原值透传）或 ok:false（存量设置损坏）时
+  * 绝不下发未验证的值：操作以 invalid_config 收尾（面板可展示、不记版本失败），现用实例与设置原样保留、
+  * 不清空、不静默退回 cur。校验放在引导（deliver）之前：失败的试用不往隔离世界引导候选实例。 */
+ const doc = getDoc(), ts = trialSettings(op, doc);
+ if (!ts.ok && !op.cx) {
+ const e2 = err(ts.code || "invalid_config", "trial settings: " + ts.reason);
+ if (ts.keys && ts.keys.length) e2.detail = { keys: ts.keys.slice(0, 32) };
+ noteTrialIncompat(op.themeId, op.lock.digest, ts.keys);
+ throw e2;
+ }
+ if (ts.ok) noteTrialOk(op.themeId);
+ /* 试用期的有效设置（迁移补哨兵／降级投影／快照恢复值）随提交走设置事务（IF-v2 §H）：降级把投影落盘、
+  * 恢复把完整值落盘；快照恢复在提交落盘成功后删快照（中断成孤儿，touchSnapshots 自愈）。
+  * op.trialSchema＝试用锁自己的 schema：提交事务里设置要按「目标锁」的 schema 复验（活动锁此时还是旧版）。 */
+ op.trialValue = ts.value;
+ op.trialSchema = ts.schema || null;
+ op.snapRestore = ts.restore ? snapFile(op.themeId, ts.restore) : null;
  op.instance = rid(16); // §9.2：instance／nonce 均为 32 位小写十六进制（包 activate 断言；原 rid(4) 只有 8 位，真机一执行即抛 invalid boot ids）
  op.nonce = rid(16);
  const res = await deliver(op.wc, op.lock, v, op.lang, op.tokens, op.instance, op.nonce, "zusage-theme-boot-" + op.lock.digest.slice(0, 12), () => live(op));
  if (!res || !res.ok) throw err(execFail(res), "exec failed");
- const doc = getDoc(), runtime = doc.ok && doc.doc.runtime ? doc.doc.runtime : { quality: "adaptive" };
+ const runtime = doc.ok && doc.doc.runtime ? doc.doc.runtime : { quality: "adaptive" };
  /* 等待执行结果期间已被取消：包已在隔离世界里 activate（实例已建）。把实例交给窗口、随即以取消收尾——会话收到终态当场销毁它；
-  * 不注册令牌、不起 8 秒定时器（此前照样注册、照样推 trial，候选实例要挂到超时才拆）。 */
+  * 不注册令牌、不起 8 秒定时器（此前照样注册、照样推 trial，候选实例要挂到超时才拆）。设置未过校验时不再推 trial
+  * 事件（未验证的值不进 mount 载荷），以取消收尾即可。 */
  if (op.cx) {
- pushThemeEvent(op.wc, { type: "trial", operationId: op.id, themeId: op.themeId, lockDigest: op.lock.digest, instance: op.instance, nonce: op.nonce, token: rid(16), settings: trialSettings(op, doc), runtime });
+ if (ts.ok) pushThemeEvent(op.wc, { type: "trial", operationId: op.id, themeId: op.themeId, lockDigest: op.lock.digest, instance: op.instance, nonce: op.nonce, token: rid(16), settings: ts.value, runtime });
  throw err("cancelled");
  }
  op.token = rid(16);
  tTok.set(op.token, { operationId: op.id, wcId: op.wcId });
  pushThemeEvent(op.wc, { type: "trial", operationId: op.id, themeId: op.themeId, lockDigest: op.lock.digest, instance: op.instance, nonce: op.nonce, token: op.token,
- settings: trialSettings(op, doc), runtime });
+ settings: ts.value, runtime });
  step(op);
  await new Promise((resolve, reject) => {
  op.rdy = resolve;
@@ -933,10 +1000,21 @@
  clearFailed(ident(op.lock));   // 真实首帧＝本机可运行的证明：清掉失败记录（回滚保留要到提交成功才解除）
  }
  async function commit(op) {
- const res = await themeStore.commit({ protocol: 1, expectedRevision: op.rev, themeId: op.themeId, lock: op.lock, settings: settingsFor(op.themeId) });
+ /* J03：settings 随提交走设置事务——同 digest 再提交时 store 需要该主题的 schema 复验设置（与 apply 同一条配置写入）；
+  * 旧 store（热换窗口）不认第二参，settings 变化沿旧行为幂等短路，不丢现值。
+  * IF-v2 §H：settings 取试用期的有效值（op.trialValue＝迁移补哨兵／降级投影／快照恢复值）——降级把投影替换盘上完整值
+  * （完整值在快照里，不丢）、重升把恢复值写回；没走试用面的调用（历史）仍取文档现值。 */
+ const res = await themeStore.commit({ protocol: 1, expectedRevision: op.rev, themeId: op.themeId, lock: op.lock, settings: op.trialValue !== undefined ? op.trialValue : settingsFor(op.themeId) },
+  { schemas: op.trialSchema ? Object.assign({}, schemas(), { [op.themeId]: op.trialSchema }) : schemas() });
  let landed = res && res.ok ? res : null;
  if (!landed) {
- /* 回执丢了（超时／io_error）而配置其实已经落盘：按当前文档认账，这次提交仍算成功——否则面板报失败、「跑过」不记、各窗口也没有广播 */
+ /* 回执丢失认账只认传输类失败（回执缺失／io_error／unavailable；事务超时杀 worker 也归 io_error）：此时按当前文档认账，
+  * 配置其实已落盘的那次提交仍算成功——否则面板报失败、「跑过」不记、各窗口也没有广播。
+  * 语义失败必须如实抛出（W2-A01-02 F2）：invalid_config（设置没过目标 schema／无 schema／revision 溢出）与
+  * revision_conflict（别的写者动了文档，带 settings 的提交落没落盘说不清）——同 digest 再提交时锁摘要与活动锁恒相等，
+  * 按摘要认账会把它们吞成「提交成功」：markGood 清掉回滚保留、广播成功，盘上设置实际没写。 */
+ const code = res && res.error;
+ if (res && code !== "io_error" && code !== "unavailable") throw err(code);
  const cur = getDoc();
  const curL = cur.ok ? lockOf(cur.doc, op.themeId) : null;
  if (curL && op.lock && curL.digest === op.lock.digest) landed = { changed: true };
@@ -944,6 +1022,11 @@
  }
  op.changed = landed.changed !== false;
  markGood(ident(op.lock));   // 提交成功：记「跑过」，失败记录与回滚保留一并解除
+ if (op.snapRestore) {   // 恢复值已落盘：删快照（删除失败＝孤儿，touchSnapshots 按自愈规则清）
+ try { fs.unlinkSync(op.snapRestore); } catch (e) {}
+ op.snapRestore = null;
+ noteSnapRestore(op.themeId, "restored", null);
+ }
  if (op.changed) {
  let doc = landed.doc;
  if (!doc) { const got = getDoc(); doc = got.ok ? got.doc : null; }
@@ -1263,12 +1346,37 @@
  const obj = parseThemeJson(body.slice(SCHEMA_SHELL.length, -5), 65536);
  return TC.validateSchemaAsset(obj) ? obj : null;
  }
+ /* 锁钉住的 schema 包（W4-A01-02 回滚对齐用）：包字节在载入核对阶段已按摘要验过，这里按摘要读盘解析。 */
+ const schemaOfLock = (lock) => {
+ const entry = lock && Array.isArray(lock.packages) ? lock.packages.find((p) => p.id === lock.themeId + ".schema") : null;
+ if (!entry) return null;
+ try { return schemaOf(fs.readFileSync(oP(entry.rawSha256)).toString("utf8")); } catch (e) { return null; }
+ };
  /* 主题设置：文档里没有该主题的键（首次安装、尚未提交）时取结构描述的 defaults——包挂载要求设置键齐全，
   * 空对象会被包判 invalid mount payload（真机新装即 fault）。试用事件与首次提交都从这里取。 */
  const settingsFor = (themeId) => { const got = getDoc(), cur = got.ok ? got.doc.settings[themeId] : null; return plain(cur) ? cur : (schemas()[themeId] || {}).defaults || {}; };
+ /* 试用设置失闭的明细（Theme Engine 2.1）：面板经 theme-list.diagnostics.incompatible 展示「哪个主题、哪个候选版本、
+  * 哪些键无法在目标 schema 表示」。同一主题以最近一次失败为准；设置修正（键从存量文档消失）或该主题试用成功后不再展示／清除。 */
+ const trialIncompat = new Map();
+ const noteTrialOk = (themeId) => { trialIncompat.delete(themeId); };
+ const noteTrialIncompat = (themeId, lockDigest, keys) => { trialIncompat.set(themeId, { themeId, lockDigest, keys: (Array.isArray(keys) ? keys : []).slice(0, 32), at: now() }); };
+ /* IF-v2 §H：快照恢复结果记账（单条，health.json 随行落盘；theme-list.diagnostics 暴露）。outcome＝restored（恢复值已随提交落盘）
+  * ／kept（保留现值未恢复：reason＝invalid 快照过不了目标 schema｜edited 状态已前进、快照被当孤儿清走）。 */
+ const noteSnapRestore = (themeId, outcome, reason) => { healthApply((h) => { h.snap = { themeId: String(themeId || "").slice(0, 64), outcome, reason: reason || null, at: now() }; }); };
+ const incompatView = (doc) => {
+ const out = [];
+ for (const rec of trialIncompat.values()) {
+ const cur = doc && plain(doc.settings) ? doc.settings[rec.themeId] : null;
+ if (!plain(cur) || !rec.keys.some((k) => Object.prototype.hasOwnProperty.call(cur, k))) continue;   // 设置已修：不再展示
+ out.push({ themeId: rec.themeId, lockDigest: rec.lockDigest, keys: rec.keys.slice() });
+ }
+ return out;
+ };
  /* SnowFX 4.1：试用设置按「试用锁自己钉住的 schema 包」对齐——更新试用时活动锁还是旧版（旧 schema 键集），
   * 不按试用锁迁移的话新包挂载会收到旧代设置、在精确校验处 fault（init_failed），key-adding 更新流走不通。
-  * 读不到试用锁的 schema（包缺失／损坏）时回退活动口径，不阻塞试用。 */
+  * Theme Engine 2.1（03 §1）：一切进 mount 的设置先过目标锁 schema 的 validateSettings——incompatible
+  * （降级透传的新键）与 ok:false（存量设置损坏）都失闭不退回。返回 { ok, value } 或
+  * { ok:false, reason, keys }（keys＝无法在目标 schema 表示的键名，挂 diagnostics.incompatible 用）。 */
  function trialSettings(op, doc) {
  const cur = doc.ok && plain(doc.doc.settings[op.themeId]) ? doc.doc.settings[op.themeId] : null;
  const entry = op.lock && Array.isArray(op.lock.packages) ? op.lock.packages.find((p) => p.id === op.themeId + ".schema") : null;
@@ -1276,10 +1384,38 @@
  if (entry) { try { const b = op.bufs ? op.bufs.get(entry.rawSha256) : null; schema = schemaOf((b || fs.readFileSync(oP(entry.rawSha256))).toString("utf8")); } catch (e) {} }   // 核对过的字节已在 op.bufs：不再读一遍盘
  /* 审查 B P3：读不到试用锁的 schema 时不能回退 cur（旧代键集会让新包在精确校验处 fault）——回退缺省。
   * 实际到不了这里：试用锁的对象在 §6.1 载入核对阶段已按摘要验过，schema 读不出即 integrity_failed。 */
- if (!schema) return (schemas()[op.themeId] || {}).defaults || {};
- if (!MIG) return cur || schema.defaults || {};
+ if (!schema) return { ok: true, value: (schemas()[op.themeId] || {}).defaults || {} };
+ const vset = typeof TC.validateSettings === "function" ? (s, v) => TC.validateSettings(s, v) : null;
+ const unknownOf = (v) => (plain(v) ? Object.keys(v).filter((k) => !Object.prototype.hasOwnProperty.call(schema.fields, k)) : []);
+ const rejected = (reason, v, keysOverride) => ({ ok: false, reason, keys: Array.isArray(keysOverride) ? keysOverride.slice(0, 32) : unknownOf(v || cur || {}) });
+ if (!MIG) {
+ /* 热换窗口（旧 store／contract 在跑，迁移能力探测失败）：设置能过目标 schema 校验才放行；连 validateSettings
+  * 都没有的更旧 contract 沿用 4.1 前的行为保留 cur（记日志，不静默）。 */
+ if (vset) { const v = cur || schema.defaults || {}; return vset(schema, v) ? { ok: true, value: v } : rejected("settings fail target schema (migration unavailable)", v); }
+ try { LOG("theme trial settings kept as-is: migrateSettings unavailable (cold files pending restart)"); } catch (e) {}
+ return { ok: true, value: cur || schema.defaults || {} };
+ }
  const r = TC.migrateSettings(schema, cur || schema.defaults);
- return r.ok ? r.value : (cur || schema.defaults || {});
+ if (!r.ok) return rejected("settings fail target schema: " + (r.error || "corrupt_config"), cur);
+ if (r.incompatible) {
+  /* IF-v2 §H 降级：目标锁 schema 比现用设置旧、migrateSettings 报 incompatible——先快照后投影。没有安全投影路径
+   * （投影后仍不过校验）→ 明确 incompatible：保持当前可用版本、不清空设置、原值不覆盖；快照写不出／写不下 →
+   * io_error／invalid_config 收尾，同样不覆盖（不能在丢备份保障的情况下降级）。 */
+  const proj = typeof TC.projectSettings === "function" ? TC.projectSettings(schema, cur) : { ok: false };
+  if (!proj.ok) return rejected("settings incompatible with target schema (no safe projection)", cur, proj.keys);
+  try { writeSnapshot(op.themeId, op.lock.digest, cur, proj.value); } catch (e) { return { ok: false, code: (e && e.code) === "invalid_config" ? "invalid_config" : "io_error", reason: "settings snapshot failed (" + ((e && e.code) || e) + ")", keys: unknownOf(cur) }; }
+  return { ok: true, value: proj.value, schema, snap: "downgrade" };
+ }
+ /* 重升（或任何试用）先看快照：降级投影原样在用（现值＝快照投影）且快照完整值过目标 schema 校验才恢复，
+  * 否则保留现值并在 diagnostics 记一笔（快照对更高版本仍有效时不删）。touch 顺手按自愈规则回收孤儿。 */
+ var value = r.value, restore = null;
+ if (typeof TC.projectSettings === "function") {
+  const tc = touchSnapshots(op.themeId, cur);
+  if (tc.live && vset && TC.validateSettings(schema, tc.live.settings)) restore = tc.live.lockDigest, value = tc.live.settings;
+  else if (tc.live) noteSnapRestore(op.themeId, "kept", "invalid");   // 快照值过不了这个 schema：保留现值（哨兵迁移值），快照留给更高的版本
+  else if (tc.superseded) noteSnapRestore(op.themeId, "kept", "edited");   // 状态已前进（用户改过设置）：快照被清，保留现值
+ }
+ return vset && !vset(schema, value) ? rejected("settings fail target schema after migrate", value) : { ok: true, value, restore, schema };
  }
  /* 结构描述包解析顺序：活动锁优先（读路径的迁移以「当前挂载的包」为准），其余按清单序号新→旧——
   * 原先 readdir 任意序＋seen 首见即取，活动锁排在末尾的 take 实际上是死代码；多个锁并存（更新试用、回滚锚点）
@@ -1373,9 +1509,26 @@
  }
  const operations = [];
  for (const op of ops.values()) operations.push({ operationId: op.id, themeId: op.themeId, intent: op.intent, stage: op.stage, seq: op.seq, received: op.rcv, total: op.tot, cancellable: op.canc && !op.finished && op.wcId === (wc && wc.id), own: op.wcId === (wc && wc.id), error: op.error });   // own＝本窗口发起：面板只采纳本窗的失败记录
+ /* IF-v2 §J/G：已装主题的设置 schema 随列表下发（渲染端据此校验导入／组合里的 settings；纯数据、每份 ≤64KiB）。 */
+ const schemaAll = schemas(), settingsSchemas = {};
+ for (const t of themes) {
+ if (!t || t.id === "builtin.native" || schemaAll[t.id] === undefined) continue;
+ let text = null;
+ try { text = JSON.stringify(schemaAll[t.id]); } catch (e) { continue; }
+ if (text && text.length <= 65536) settingsSchemas[t.id] = schemaAll[t.id];
+ }
+ /* IF-v2 §H：快照数量（只读计数，list 不做回收）与最近一次恢复结果（health.json 随行，重启不丢）。 */
+ let snapCount = 0;
+ for (const tid of ls("settings-snapshots")) {
+ if (!tidOk(tid)) continue;
+ let names = [];
+ try { names = fs.readdirSync(snapDir(tid)); } catch (e) { continue; }
+ for (const n of names) { const r = /^[0-9a-f]{64}\.json$/.test(n) ? readSnapshot(tid, n) : null; if (r && r.snap) snapCount++; }
+ }
  return { ok: true, themes, operations, catalog: top ? { sequence: top.sequence, digest: top.digest, expiresAt: top.cat.expiresAt || null } : null,
- channel: trustOk() ? String(themeTrust.trust.channel || "") : null, diagnostics: { loadedWindows: loaded.size, loadedInstances: loadedSize(), flights: flights.size, healthError: healthUnreadable ? "unreadable" : null, corruptLocks: scan.bad.length, unreadableLocks: scan.bad.filter((b) => b.unreadable).length, lockRepairs, scanError: scan.error || null,
- corrupt: scan.bad.slice(0, 8).map((b) => ({ name: b.name.slice(0, 12), themeId: b.themeId || null, kind: b.unreadable ? "unreadable" : "corrupt", reason: b.reason || null, full: !!b.full })) } };   // 诊断明细（至多 8 条）：文件名前 12 位、可信归属、类别
+ channel: trustOk() ? String(themeTrust.trust.channel || "") : null, settingsSchemas, diagnostics: { loadedWindows: loaded.size, loadedInstances: loadedSize(), flights: flights.size, healthError: healthUnreadable ? "unreadable" : null, corruptLocks: scan.bad.length, unreadableLocks: scan.bad.filter((b) => b.unreadable).length, lockRepairs, scanError: scan.error || null,
+ corrupt: scan.bad.slice(0, 8).map((b) => ({ name: b.name.slice(0, 12), themeId: b.themeId || null, kind: b.unreadable ? "unreadable" : "corrupt", reason: b.reason || null, full: !!b.full })),   // 诊断明细（至多 8 条）：文件名前 12 位、可信归属、类别
+ incompatible: incompatView(doc), settingsSnapshots: { count: snapCount, lastRestore: (healthRead() || {}).snap || null } } };   // 试用设置失闭明细（Theme Engine 2.1）：{ themeId, lockDigest, keys: 无法在目标 schema 表示的键名 }
  }
  async function check(req) {
  if (!tidOk(req.themeId)) return fail("invalid_request");
@@ -1616,6 +1769,112 @@
  diagInflight.set(key, p);
  return p;
  }
+ /* IF-v1 §3.2 按实例诊断：请求 { instances: [{ instance, themeId }, ...] }（≤8 项）在隔离世界一次执行——
+  * 逐 id 读 window.__raxThemeDiags[instance]（新登记位），缺失回退 [themeId]（同主题 live/trial 互覆的旧键），
+  * 再回退单入口 window.__raxThemeDiag()（多包并存时只属于「最后激活者」，读方据此降权），每行标 source。
+  * 三级取值同规则（§3.1 登记值优先是函数：读取现算保证 frames／t 前进）：函数则调用取返回值，纯数据对象直接用，
+  * 其它类型由主进程按 invalid 处理。逐实例 try/catch：一行挂了不拖垮其它行。行数据只在主进程做白名单过滤
+  * （世界回传只是 JSON 串）；旧形状 {} 行为完全不变。 */
+ const HEX32 = /^[0-9a-f]{32}$/;
+ function diagInstancesReq(req) {
+ if (!Array.isArray(req.instances) || req.instances.length > 8) return null;
+ const out = [];
+ for (const it of req.instances) {
+ if (!plain(it) || !xk(it, ["instance", "themeId"]) || !HEX32.test(it.instance) || !tidOk(it.themeId)) return null;
+ out.push({ instance: it.instance, themeId: it.themeId });
+ }
+ const known = new Set(Object.keys(schemas()));   // 已装锁（能解析出 schema 的）＋静态目录；否则 invalid_request
+ try { for (const t of (typeof TC.catalog === "function" ? TC.catalog() : [])) if (t && str(t.id)) known.add(t.id); } catch (e) {}
+ for (const it of out) if (!known.has(it.themeId)) return null;
+ return out;
+ }
+ /* 逐行 stringify（W2-A01-02 F5）：取值与序列化各有自己的 try/catch——登记函数抛错／行含循环引用只废该行
+  * （记 {error:"error"}），不再因末尾整包 stringify 抛错把整批打成 diag_failed；scene 段同样只丢自己。
+  * 世界回执按 64KiB 预算（留 t／scene／truncated 余量取 60000）自检：装不下的行从尾部起置 {"error":"unavailable"}
+  * 并标 truncated:true，主进程据此在回执上带 truncated——单行超限不再让整批失败。行内白名单化仍由主进程 diagRowPick 做。 */
+ const diagInstancesScript = (list) => "(function(){var D=window.__raxThemeDiags,has=Object.prototype.hasOwnProperty,take=function(v){if(typeof v===\"function\")v=v();return v===undefined?null:v;},q=" + JSON.stringify(list) + ",t=0,parts=[],scene=\"null\",trunc=false,i;" +
+ "try{t=performance.now();}catch(e){}" +
+ "for(i=0;i<q.length;i++){(function(e){var id=e.instance,r=null,s=null;" +
+ "try{if(D&&typeof D===\"object\"&&has.call(D,id)){r=take(D[id]);s=\"instance\";}" +
+ "else if(D&&typeof D===\"object\"&&has.call(D,e.themeId)){r=take(D[e.themeId]);s=\"theme\";}" +
+ "else if(typeof window.__raxThemeDiag===\"function\"){r=take(window.__raxThemeDiag());s=\"legacy\";}" +
+ "var cell=s===null?{error:\"unavailable\"}:{source:s,row:r};" +
+ "try{parts.push('\"'+id+'\":'+JSON.stringify(cell));}catch(x2){parts.push('\"'+id+'\":{\"error\":\"error\"}');}}" +
+ "catch(x){parts.push('\"'+id+'\":{\"error\":\"error\"}');}})(q[i]);}" +
+ "try{var S=window.__raxSceneStats;if(typeof S===\"function\")S=S();if(S&&typeof S===\"object\")scene=JSON.stringify(S);}catch(x3){}" +
+ "var body='';for(;;){body='{\"t\":'+JSON.stringify(t)+',\"rows\":{'+parts.join(',')+'},\"scene\":'+scene+(trunc?',\"truncated\":true':'')+'}';" +
+ "if(body.length<=60000)break;" +
+ "var dropped=false;" +
+ "for(var j=parts.length-1;j>=0;j--){if(parts[j].indexOf('\\\"error\\\"')<0){parts[j]=parts[j].slice(0,parts[j].indexOf(':')+1)+'{\\\"error\\\":\\\"unavailable\\\"}';trunc=true;dropped=true;break;}}" +
+ "if(!dropped){if(scene!=='null'){scene='null';trunc=true;}else{break;}}}" +
+ "return body;})()";
+ /* 行级白名单：只放有限数值／布尔／null／≤64 短串／纯数据对象（每层 ≤32 键、嵌套 ≤2 层）；
+  * 数组、函数（跨世界 JSON 已失真，这里防数组与深层嵌套）、超长串、原型可疑键整键丢弃。 */
+ function diagRowPick(src) {
+ if (!plain(src)) return null;
+ const badKey = (k) => !str(k) || k.length > 64 || k === "__proto__" || k === "constructor" || k === "prototype";
+ const scalar = (v) => typeof v === "number" ? Number.isFinite(v) : typeof v === "boolean" || v === null || (str(v) && v.length <= 64);
+ const walk = (node, d) => {
+ const out = {};
+ let n = 0;
+ for (const k of Object.keys(node)) {
+ if (n >= 32 || badKey(k)) continue;
+ const v = node[k];
+ if (scalar(v)) { out[k] = v; n++; }
+ else if (plain(v) && d < 2) { out[k] = walk(v, d + 1); n++; }
+ }
+ return out;
+ };
+ const row = walk(src, 1);
+ return Object.keys(row).length ? row : null;
+ }
+ async function diagInstancesRun(wc, list) {
+ const res = await themeExec(wc, diagInstancesScript(list), "zusage-theme-diag");
+ if (!res || !res.ok) return fail(execFail(res));
+ let raw = null;
+ try { raw = str(res.result) && res.result.length <= 65536 ? JSON.parse(res.result) : null; } catch (e) { raw = null; }
+ if (!plain(raw) || !plain(raw.rows)) return fail("diag_failed");
+ const diags = {}, errors = {}, ids = list.map((e) => e.instance);
+ /* SnowTale 场景级统计仍在 __raxSceneStats()（返回值附 instance，A03）：每次执行解析一次，按 instance 归属——
+  * 匹配上的行才挂 row.scene（沿用既有 DIAG_KEYS.scene 白名单：有限数值／布尔／null／≤80 短串），
+  * 匹配不上任何请求实例（含旧包没有 instance 字段）就不挂到任何行上：无法归属＝不串。 */
+ const sc = plain(raw.scene) && str(raw.scene.instance) ? diagPick(raw.scene, DIAG_KEYS.scene) : null;
+ for (const id of ids) {
+ const e = raw.rows[id], ent = plain(e) ? e : null;
+ let row = null, ec = null;
+ if (!ent || (ent.error !== undefined && ent.error !== "unavailable" && ent.error !== "error")) ec = "invalid";
+ else if (ent.error) ec = ent.error;
+ else {
+ row = diagRowPick(ent.row);
+ if (!row) ec = "invalid";
+ else {
+ row.source = ent.source === "instance" || ent.source === "theme" || ent.source === "legacy" ? ent.source : "legacy";
+ if (sc && Object.keys(sc).length && raw.scene.instance === id) row.scene = sc;
+ }
+ }
+ diags[id] = row;
+ if (ec) errors[id] = ec;
+ }
+ let truncated = raw.truncated === true;   // 世界侧按 64KiB 预算丢过行（F5）：标记透传到回执
+ for (;;) {   // 16KiB 封顶：行自身有界（≤32 键×64 字符），超出截掉尾部行——总回执字节硬上限
+ const body = { ok: true, t: typeof raw.t === "number" && Number.isFinite(raw.t) ? raw.t : now(), diags };
+ if (Object.keys(errors).length) body.errors = errors;
+ if (truncated) body.truncated = true;
+ if (Buffer.byteLength(JSON.stringify(body), "utf8") <= 16384) return body;
+ let dropped = false;
+ for (let i = ids.length - 1; i >= 0; i--) { const id = ids[i]; if (diags[id] !== null) { diags[id] = null; if (!errors[id]) errors[id] = "unavailable"; truncated = true; dropped = true; break; } }
+ if (!dropped) return body;
+ }
+ }
+ const diagInstInflight = new Map();
+ function diagInstances(list, wc) {
+ const key = (wc && wc.id !== undefined && wc.id !== null ? String(wc.id) : "") + "|" + JSON.stringify(list);
+ const running = diagInstInflight.get(key);
+ if (running) return running;
+ const p = diagInstancesRun(wc, list).finally(() => { diagInstInflight.delete(key); });
+ diagInstInflight.set(key, p);
+ return p;
+ }
  const ACT = {
  "theme-get": () => { const got = getDoc(); return got.ok ? { ok: true, snapshot: snap(got.doc) } : snapErr(got.error); },
  "theme-apply": async (req) => (req.protocol !== 1 || !plain(req.candidate) || !isInt(req.expectedRevision) ? invalid() : wrap(await themeStore.apply({ protocol: 1, expectedRevision: req.expectedRevision, candidate: req.candidate }, { schemas: schemas() }), 1)),
@@ -1653,11 +1912,46 @@
  }
  }
  const ch = chain(prev); if (!ch.ok) return fail(ch.error || "integrity_failed");
- const rbReq = req.themeId !== undefined ? { protocol: 1, expectedRevision: req.expectedRevision, themeId: tid } : { protocol: 1, expectedRevision: req.expectedRevision };
- const res = await themeStore.rollback(rbReq);
+ /* W4-A01-02（IF-v2 §H）：回滚与目标锁的设置对齐与降级试用同一条链——目标（previous）锁 schema 比现用设置旧
+  * （migrateSettings 报 incompatible）→ 先存快照再投影，投影随锁换位同一 CAS 事务落盘（新值在快照里，不丢）；
+  * 无安全投影路径 → 明确 invalid_config 收尾、当前版本不动、不清空设置；滚回更高版本（重升）→ 快照完整值
+  * 过目标 schema 校验才随事务恢复，成功后删快照。哨兵补齐（缺键）同样随事务落盘，避免旧包重挂 fault。 */
+ let rbSettings, rbSchema = null, rbRestore = null;
+ const rbCur = plain(doc.doc.settings) && plain(doc.doc.settings[tid]) ? doc.doc.settings[tid] : null;
+ if (rbCur && typeof TC.projectSettings === "function" && (rbSchema = schemaOfLock(prev))) {
+ const r = TC.migrateSettings(rbSchema, rbCur);
+ if (!r.ok) {
+  const badKeys = Object.keys(rbCur).filter((k) => !Object.prototype.hasOwnProperty.call(rbSchema.fields, k)).slice(0, 32);
+  noteTrialIncompat(tid, prev.digest, badKeys);
+  return fail("invalid_config", { detail: { keys: badKeys } });   // 存量设置损坏：不在锁换位时静默带上旧包
+ }
+ if (r.incompatible) {
+  const proj = TC.projectSettings(rbSchema, rbCur);
+  if (!proj.ok) {
+   noteTrialIncompat(tid, prev.digest, proj.keys || []);
+   return fail("invalid_config", { detail: { keys: (proj.keys || []).slice(0, 32) } });   // 无安全投影：当前版本不动
+  }
+  try { writeSnapshot(tid, prev.digest, rbCur, proj.value); } catch (e) { return fail((e && e.code) === "invalid_config" ? "invalid_config" : "io_error"); }
+  rbSettings = proj.value;
+ } else {
+  rbSettings = r.value;
+  const tc = touchSnapshots(tid, rbCur);   // 顺手自愈＋找恢复源（滚回更高版本＝重升）
+  if (tc.live && typeof TC.validateSettings === "function" && TC.validateSettings(rbSchema, tc.live.settings)) rbSettings = tc.live.settings, rbRestore = tc.live.lockDigest;
+  else if (tc.live) noteSnapRestore(tid, "kept", "invalid");
+  else if (tc.superseded) noteSnapRestore(tid, "kept", "edited");
+ }
+ if (rbSettings && stable(rbSettings) === stable(rbCur)) rbSettings = undefined;   // 与现值相同：不传，保持旧请求形状（热换窗口的旧 store 也照常受理）
+ }
+ const rbReq = req.themeId !== undefined || rbSettings !== undefined ? Object.assign({ protocol: 1, expectedRevision: req.expectedRevision, themeId: tid }, rbSettings !== undefined ? { settings: rbSettings } : {}) : { protocol: 1, expectedRevision: req.expectedRevision };
+ const res = await themeStore.rollback(rbReq, { schemas: rbSchema ? Object.assign({}, schemas(), { [tid]: rbSchema }) : schemas() });
  if (res && res.ok && res.doc) {
   const np = prevLockOf(res.doc, tid); if (np) markHeld(ident(np));
   const nl = lockOf(res.doc, tid); if (nl) markGood(ident(nl));
+  if (rbRestore) {   // 恢复值已随事务落盘：删快照（删除失败＝孤儿，touchSnapshots 自愈）
+  try { fs.unlinkSync(snapFile(tid, rbRestore)); } catch (e) {}
+  rbRestore = null;
+  noteSnapRestore(tid, "restored", null);
+  }
  }
  return wrap(res);
  },
@@ -1666,7 +1960,11 @@
  "theme-stats-get": () => themeStore.stats(null, false),
  "theme-stats-add": async (req) => (!plain(req.batch) || !deltaOk(req.batch.delta) ? invalid() : themeStore.stats(req.batch, false)),
  "theme-stats-clear": (req) => (req.confirmed !== true ? invalid() : themeStore.stats(null, true)),
- "theme-diag": (req, wc) => diag(wc),
+ "theme-diag": (req, wc) => {
+ if (req.instances === undefined) return diag(wc);   // 旧调用方：单入口快照，行为完全不变
+ const list = diagInstancesReq(req);
+ return list ? diagInstances(list, wc) : invalid();
+ },
  };
  async function handleRequest(req, wc) {
  let result;
@@ -1724,6 +2022,7 @@
   * 回滚锚点先补记、当前锁后补记：「跑过」的先后按序号排，当前在用的版本才是最近跑过的那个——反过来的话记录丢失后的那一代会把刚回滚掉的那版
   * 当成最近跑过的版本去保，刚才还在用的版本回收时被当成更早的版本清掉（收口审查二轮实测） */
  try { const got = getDoc(), hv = got.ok ? healthRead() : null; if (hv) for (const l of allDocPrevLocks(got.doc).concat(allDocLocks(got.doc))) { const d = ident(l); if (d && !hv.good[d]) markRan(d); } gc(got.ok ? got.doc : null); } catch (e) {}
+ try { const got2 = getDoc(); for (const tid of ls("settings-snapshots")) if (tidOk(tid)) touchSnapshots(tid, got2.ok && plain(got2.doc.settings) ? got2.doc.settings[tid] || null : null); } catch (e) {}   // IF-v2 §H：启动自愈——中断于快照写／投影／提交任一步留下的孤儿按规则回收（恢复中的快照保留）
  try {
  const devCfg = devLocalCfg();
  if (devCfg && typeof scope.watch === "function") {

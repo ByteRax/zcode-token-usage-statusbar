@@ -250,8 +250,10 @@ test("I03 配置读写：结构描述精确匹配、编辑只触碰草稿里的�
   const uiFields = ["density", "flakeSize", "wind", "maxPileDepth", "accumulation", "windowSnow", "dockSnow", "cornerSnow", "blizzard", "snowballs", "snowmen", "autoClear",
     "sweepIntervalMin", "plowStyle", "plowSpeed", "trees", "treePlacement", "gifts", "meteors", "sleigh", "santa", "sleighIntervalMin", "sleighRelease", "bell",
     "aiWeatherEnabled", "pointerWindEnabled",
-    "buddyPuppy", "buddyPenguin", "buddyReindeer", "buddyGingerbread", "buddyPolarBear", "buddyElf", "scope"];
-  assert.deepEqual(Object.keys(doc).sort(), uiFields.sort(), "设置文档的键＝设置面板的 33 个字段，一个不多一个不少（没有虚设控制）");
+    "buddyPuppy", "buddyPenguin", "buddyReindeer", "buddyGingerbread", "buddyPolarBear", "buddyElf", "scope",
+    /* W4（IF-v2 §G）：三个新用户默认枚举键（legacy 哨兵只在主进程迁移表，不在 spec.defaults）。 */
+    "weatherScene", "buddyAutonomy", "snowDetail"];
+  assert.deepEqual(Object.keys(doc).sort(), uiFields.sort(), "设置文档的键＝设置面板的 36 个字段，一个不多一个不少（没有虚设控制）");
   assert.equal(Object.prototype.hasOwnProperty.call(doc, "quality"), false, "性能模式在 runtime 段，不混进设置字段");
 });
 

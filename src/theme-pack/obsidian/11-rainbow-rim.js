@@ -31,6 +31,44 @@ var ZU_OBS_RIM_SPECTRUMS = Object.freeze({
   })
 });
 
+/* W2（IF-v1.1 B.1）：静止棱镜轮廓的四段渐变（rgba 数组便于与冰蓝做数值插值）。
+ * FrostRink 冻结（link rinkPhase=frozen）时彩边在数百毫秒内平滑收为冰蓝，解冻／等待恢复原配色；
+ * 悬停高光与提交闪光光谱不参与混合——输入反馈与风险提示保持可辨。 */
+var ZU_OBS_RIM_IDLE_STOPS = {
+  dark: [[66, 133, 244, 0.68], [155, 114, 203, 0.62], [234, 67, 53, 0.42], [251, 188, 4, 0.34]],
+  light: [[37, 99, 235, 0.52], [124, 58, 237, 0.48], [225, 29, 72, 0.36], [217, 119, 6, 0.32]]
+};
+var ZU_OBS_RIM_ICE_STOPS = {
+  dark: [[150, 200, 255, 0.66], [188, 224, 255, 0.60], [210, 238, 255, 0.44], [234, 247, 255, 0.34]],
+  light: [[14, 110, 180, 0.50], [8, 140, 198, 0.46], [64, 168, 222, 0.36], [140, 205, 242, 0.32]]
+};
+
+/* W4（IF-v2 §I）：weatherSummary.light 的光边色调外部偏移（legacy rim 同步响应）。
+ * 只染静止轮廓，悬停／闪光光谱不混——输入反馈与风险提示保持可辨；neutral＝无偏移。 */
+var ZU_OBS_RIM_WEATHER_STOPS = {
+  warm: [[255, 190, 128, 0.60], [255, 178, 102, 0.54], [250, 158, 92, 0.40], [244, 142, 84, 0.30]],
+  cool: [[168, 214, 255, 0.60], [130, 190, 255, 0.54], [108, 172, 246, 0.40], [96, 158, 238, 0.30]],
+  aurora: [[160, 245, 210, 0.60], [96, 235, 190, 0.54], [78, 214, 208, 0.40], [64, 196, 196, 0.30]],
+  holiday: [[250, 140, 160, 0.60], [245, 100, 120, 0.54], [232, 88, 140, 0.40], [214, 78, 130, 0.30]]
+};
+
+function zuObsidianRimBlendStops(base, ice, k) {
+  var out = [];
+  for (var i = 0; i < base.length; i++) {
+    out.push([
+      Math.round(base[i][0] + (ice[i][0] - base[i][0]) * k),
+      Math.round(base[i][1] + (ice[i][1] - base[i][1]) * k),
+      Math.round(base[i][2] + (ice[i][2] - base[i][2]) * k),
+      Math.round((base[i][3] + (ice[i][3] - base[i][3]) * k) * 1000) / 1000
+    ]);
+  }
+  return out;
+}
+
+function zuObsidianRimRgba(c) {
+  return "rgba(" + c[0] + "," + c[1] + "," + c[2] + "," + c[3] + ")";
+}
+
 function zuObsidianTraceSuperellipseRect(ctx, x, y, w, h, radii) {
   var r = radii || { tl: 16, tr: 16, br: 16, bl: 16, cornerExp: 1 };
   var exp = Number(r.cornerExp) > 1.05 ? Number(r.cornerExp) : 1;
@@ -94,9 +132,15 @@ function zuObsidianCreateRimController(opts) {
   var ptrX = -9999, ptrY = -9999, smoothX = -9999, smoothY = -9999, velBoost = 0, hoverAlpha = 0, targetAlpha = 0, wasActive = false;
   var paletteId = "obsidian", accent = "follow", ambient = 0.75, yieldScale = 1.0, enabled = true, paused = false;
   var frames = 0, mounted = false, phase = 0, submitFlash = 0;
+  /* 冰场联动（W2）：iceTarget∈{0,1}，iceMix 向目标按帧缓动（~2.6/s，全程约 380ms）。
+   * boundsDirty：外部失效信号（滚动／过渡／父容器移动／重挂由宿主监听转交）——没有信号时
+   * checkBoundsChanged 不做任何布局读（P1：消除每帧 getBoundingClientRect）。
+   * W4：weatherTint（IF-v2 §I）同机制——weatherKind≠neutral 时 weatherMix→1 平滑染色。 */
+  var iceTarget = 0, iceMix = 0, boundsDirty = false;
+  var weatherKind = "neutral", weatherMix = 0, weatherTarget = 0;
 
   function pickSpectrum() {
-    var pal = ZU_OBSIDIAN_PALETTES[paletteId] || ZU_OBSIDIAN_PALETTES.obsidian;
+    var pal = (typeof zuObsidianGetPalette === "function" && zuObsidianGetPalette(paletteId)) || ZU_OBSIDIAN_PALETTES.obsidian;
     var key = accent && accent !== "follow" && ZU_OBS_RIM_SPECTRUMS[accent]
       ? accent
       : (paletteId === "warm" || paletteId === "alabaster" ? "warm" : "obsidian");
@@ -208,9 +252,22 @@ function zuObsidianCreateRimController(opts) {
   function draw(dt, force) {
     if (!canvas || !lastRect || paused || !enabled || ambient <= 0.005) {
       if (hoverAlpha > 0) { hoverAlpha = 0; clearCanvas(); }
+      /* 静止／零预算／暂停：冰蓝混合直接贴合目标（无动画帧可跑，不留缓动悬账） */
+      if (iceMix !== iceTarget) iceMix = iceTarget;
+      if (weatherMix !== weatherTarget) weatherMix = weatherTarget;
       return false;
     }
     var safeDt = Math.min(0.08, Math.max(0.004, dt || 0.016));
+    if (iceMix !== iceTarget) {
+      var iceDir = iceTarget > iceMix ? 1 : -1;
+      iceMix += iceDir * Math.min(Math.abs(iceTarget - iceMix), safeDt * 2.6);
+      if ((iceDir > 0 && iceMix > iceTarget) || (iceDir < 0 && iceMix < iceTarget)) iceMix = iceTarget;
+    }
+    if (weatherMix !== weatherTarget) {
+      var wDir = weatherTarget > weatherMix ? 1 : -1;
+      weatherMix += wDir * Math.min(Math.abs(weatherTarget - weatherMix), safeDt * 2.4);
+      if ((wDir > 0 && weatherMix > weatherTarget) || (wDir < 0 && weatherMix < weatherTarget)) weatherMix = weatherTarget;
+    }
     if (submitFlash > 0) submitFlash = Math.max(0, submitFlash - safeDt * 2.1);
     phase += safeDt * (0.28 + submitFlash * 3.8);
     var step = Math.min(1, Math.max(0.12, safeDt * 12));
@@ -238,14 +295,22 @@ function zuObsidianCreateRimController(opts) {
     var stops = spec.stops;
     var effA = yieldScale * Math.min(1, ambient * 1.15);
 
-    /* 1) Crisp resting full-perimeter 1px prism contour (brightens & sweeps on submitFlash) */
+    /* 1) Crisp resting full-perimeter 1px prism contour (brightens & sweeps on submitFlash).
+     *    冰场冻结时按 iceMix 向冰蓝插值（悬停／闪光光谱不混合，风险与输入反馈保持可辨）。 */
     if (typeof ctx.createLinearGradient === "function") {
       var sx = w * (0.5 + 0.42 * Math.sin(phase));
+      var baseStops = dark ? ZU_OBS_RIM_IDLE_STOPS.dark : ZU_OBS_RIM_IDLE_STOPS.light;
+      var iceStops = dark ? ZU_OBS_RIM_ICE_STOPS.dark : ZU_OBS_RIM_ICE_STOPS.light;
+      var idleStops = iceMix > 0.001 ? zuObsidianRimBlendStops(baseStops, iceStops, iceMix) : baseStops;
+      /* 天气外部偏移（warm/cool/aurora/holiday）叠在冰蓝混合之后；风险／输入态不混 */
+      if (weatherMix > 0.001 && weatherKind !== "neutral" && ZU_OBS_RIM_WEATHER_STOPS[weatherKind]) {
+        idleStops = zuObsidianRimBlendStops(idleStops, ZU_OBS_RIM_WEATHER_STOPS[weatherKind], weatherMix);
+      }
       var idleG = ctx.createLinearGradient(sx - rw * 0.55, 0, sx + rw * 0.55, h);
-      idleG.addColorStop(0, dark ? "rgba(66,133,244,0.68)" : "rgba(37,99,235,0.52)");
-      idleG.addColorStop(0.45, dark ? "rgba(155,114,203,0.62)" : "rgba(124,58,237,0.48)");
-      idleG.addColorStop(0.8, dark ? "rgba(234,67,53,0.42)" : "rgba(225,29,72,0.36)");
-      idleG.addColorStop(1, dark ? "rgba(251,188,4,0.34)" : "rgba(217,119,6,0.32)");
+      idleG.addColorStop(0, zuObsidianRimRgba(idleStops[0]));
+      idleG.addColorStop(0.45, zuObsidianRimRgba(idleStops[1]));
+      idleG.addColorStop(0.8, zuObsidianRimRgba(idleStops[2]));
+      idleG.addColorStop(1, zuObsidianRimRgba(idleStops[3]));
       ctx.save();
       ctx.globalAlpha = Math.min(1, effA * ((dark ? 0.78 : 0.68) + submitFlash * 0.65));
       zuObsidianTraceSuperellipseRect(ctx, pad + 0.5, pad + 0.5, rw - 1, rh - 1, lastRadii);
@@ -354,7 +419,12 @@ function zuObsidianCreateRimController(opts) {
     if (!cfg) return;
     if (cfg.paletteId) paletteId = cfg.paletteId;
     if (cfg.accent) accent = cfg.accent;
-    if (typeof cfg.ambient === "number") ambient = cfg.ambient;
+    if (typeof cfg.ambient === "number") {
+      var wasLive = ambient > 0.005;
+      ambient = cfg.ambient;
+      /* 预算归零（policy static／ambient 0）：静止轮廓立即清除，不留最后一帧的彩边残影 */
+      if (wasLive && ambient <= 0.005) { clearCanvas(); iceMix = iceTarget; weatherMix = weatherTarget; }
+    }
     if (typeof cfg.yieldScale === "number") yieldScale = Math.max(0.2, Math.min(1, cfg.yieldScale));
     if (typeof cfg.enabled === "boolean") {
       enabled = cfg.enabled;
@@ -362,18 +432,48 @@ function zuObsidianCreateRimController(opts) {
     }
     if (typeof cfg.paused === "boolean") {
       paused = cfg.paused;
-      if (paused) clearCanvas();
+      if (paused) { clearCanvas(); iceMix = iceTarget; weatherMix = weatherTarget; }
     }
   }
 
+  /* W2：冰蓝收边目标。animate=false（静态策略／零预算／禁用／暂停）就地上色不缓动；
+   * 返回 true 表示需要动画帧完成过渡（宿主据此决定是否继续 rAF）。 */
+  function setIceMix(target, opts) {
+    var t = target ? 1 : 0;
+    if (iceTarget === t) return false;
+    iceTarget = t;
+    if (!opts || !opts.animate || !enabled || paused || ambient <= 0.005) { iceMix = t; return false; }
+    return true;
+  }
+
+  /* W4（IF-v2 §I）：光边色调随 weatherSummary.light 平滑响应；neutral 只撤外部偏移。
+   * animate=false（静态策略／零预算）就地贴色，不因天气强制开启动画。 */
+  function setWeatherTint(kind, opts) {
+    var next = kind && ZU_OBS_RIM_WEATHER_STOPS[kind] ? kind : "neutral";
+    var t = next === "neutral" ? 0 : 1;
+    if (weatherKind === next && weatherTarget === t) return false;
+    weatherKind = next;
+    weatherTarget = t;
+    if (!opts || !opts.animate || !enabled || paused || ambient <= 0.005) { weatherMix = t; return false; }
+    return weatherMix !== weatherTarget;
+  }
+
+  function invalidateBounds() { boundsDirty = true; }
+  function clearBoundsDirty() { boundsDirty = false; }
+
   function needsFrame() {
-    return enabled && !paused && ambient > 0.005;
+    if (!enabled || paused) return false;
+    if (iceMix !== iceTarget) return true;
+    if (weatherMix !== weatherTarget) return true;
+    return ambient > 0.005;
   }
 
   function dispose() {
     clearPointer();
     hoverAlpha = 0;
     clearCanvas();
+    iceTarget = 0; iceMix = 0; boundsDirty = false;
+    weatherKind = "neutral"; weatherMix = 0; weatherTarget = 0;
     if (canvas && typeof canvas.remove === "function") canvas.remove();
     canvas = null;
     hostEl = null;
@@ -381,9 +481,13 @@ function zuObsidianCreateRimController(opts) {
     mounted = false;
   }
 
+  /* W2（P1）：布局读只在有失效信号时发生（滚动／过渡／mutation 由宿主转交 invalidateBounds），
+   * 不再有每帧兜底 getBoundingClientRect；断连（节点重挂）用 isConnected 属性即可判定，不读布局。 */
   function checkBoundsChanged() {
     if (!targetShell || !lastRect) return false;
     if (targetShell.isConnected === false) return true;
+    if (!boundsDirty) return false;
+    boundsDirty = false;
     if (typeof targetShell.getBoundingClientRect !== "function") return false;
     var b = targetShell.getBoundingClientRect();
     if (!b || b.width <= 0 || b.height <= 0) return false;
@@ -406,6 +510,10 @@ function zuObsidianCreateRimController(opts) {
   return {
     syncGeometry: syncGeometry,
     checkBoundsChanged: checkBoundsChanged,
+    invalidateBounds: invalidateBounds,
+    clearBoundsDirty: clearBoundsDirty,
+    setIceMix: setIceMix,
+    setWeatherTint: setWeatherTint,
     updatePointer: updatePointer,
     clearPointer: clearPointer,
     triggerSubmitFlash: triggerSubmitFlash,
@@ -414,6 +522,6 @@ function zuObsidianCreateRimController(opts) {
     configure: configure,
     needsFrame: needsFrame,
     dispose: dispose,
-    info: function () { return { mounted: mounted, frames: frames, active: hoverAlpha > 0.02 || submitFlash > 0.01, hasTarget: !!targetShell }; }
+    info: function () { return { mounted: mounted, frames: frames, active: hoverAlpha > 0.02 || submitFlash > 0.01, hasTarget: !!targetShell, iceMix: iceMix, iceTarget: iceTarget, weatherKind: weatherKind, weatherMix: Math.round(weatherMix * 1000) / 1000 }; }
   };
 }

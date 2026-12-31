@@ -8,7 +8,12 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const ROOT = path.resolve(__dirname, "..");
+const packLoad = require("./helpers/theme-pack-load.cjs");
 const CONTRACT = require(path.join(ROOT, "theme-contract.cjs")).zuThemeContract();
+/* 包版本与 schema 依赖键从 90-entry 单点解析（assemblePackage 的 PKG_VERSION 重写随真版本走、恒等；
+ * activate 校验 boot.version === PKG_VERSION，钉旧串会在升版时整文件红）。 */
+const PKG_VERSION = packLoad.packEntryVersionOf("frostrink");
+const SCHEMA_KEY = packLoad.packSchemaKeyOf("frostrink");
 
 const INSTANCE_ID = "a".repeat(32);
 const NONCE_ID = "b".repeat(32);
@@ -375,12 +380,13 @@ function assemblePackage(pkgId, version) {
 }
 
 function loadFrostRinkInVm(dom) {
-  const schemaSrc = assemblePackage("frostrink.schema", "1.0.3");
-  const packSrc = assemblePackage("frostrink", "1.1.3");
+  const schemaVer = packLoad.packSchemaKeyOf("frostrink").split("@")[1];   /* 抬升后动态取：不再写死 schema 版本 */
+  const schemaSrc = assemblePackage("frostrink.schema", schemaVer);
+  const packSrc = assemblePackage("frostrink", PKG_VERSION);   /* 与 boot.version 同源（activate 校验 version===PKG_VERSION） */
 
   const schemaSb = {};
   vm.createContext(schemaSb);
-  const schemaFactory = vm.runInNewContext(schemaSrc, schemaSb, { filename: "frostrink.schema@1.0.3.js" });
+  const schemaFactory = vm.runInNewContext(schemaSrc, schemaSb, { filename: "frostrink.schema@" + schemaVer + ".js" });
   assert.equal(typeof schemaFactory, "function");
   assert.deepEqual(Object.getOwnPropertyNames(schemaSb), [], "schema package must have zero global leaks");
   const schemaExports = {};
@@ -403,11 +409,11 @@ function loadFrostRinkInVm(dom) {
     Math, Date, Number, String, Boolean, Array, Object, Error, RegExp, JSON, parseInt, parseFloat, isFinite, isNaN
   });
   vm.createContext(packSb);
-  const packFactory = vm.runInNewContext(packSrc, packSb, { filename: "frostrink@1.1.3.js" });
+  const packFactory = vm.runInNewContext(packSrc, packSb, { filename: "frostrink@" + PKG_VERSION + ".js" });
   assert.equal(typeof packFactory, "function");
   const packExports = {};
   packFactory((dep) => {
-    if (dep === "frostrink.schema@1.0.3") return schemaExports;
+    if (dep === "frostrink.schema@" + schemaVer) return schemaExports;
     throw new Error("unknown dependency: " + dep);
   }, packExports);
 
@@ -419,7 +425,7 @@ function makeBoot(posted, overrides) {
     instance: INSTANCE_ID,
     nonce: NONCE_ID,
     themeId: "frostrink",
-    version: "1.1.3",
+    version: PKG_VERSION,
     lang: "zh",
     lockDigest: LOCK_DIGEST,
     tokens: {
@@ -506,13 +512,13 @@ test("frostrink bridge negative paths: envelope checks drop silently, bad mount 
 
   // 坏 mount 载荷：未知模式 fault(init_failed)（发在未挂载实例上，重复 mount 会被原地吸收）
   assert.equal(inst.handle(msg("mount", { layer: INSTANCE_ID, mode: "blast", generation: 2, runtime: { quality: "balanced" },
-    settings: { scene: "hockey", idleSeconds: 10, frostOpacity: 0.8, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true } })), true);
+    settings: packLoad.frostRinkDefaults({ scene: "hockey", idleSeconds: 10, frostOpacity: 0.8, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true, playlistMode: "legacy" }) })), true);
   assert.ok(posted.some((m) => m.type === "fault" && m.code === "init_failed"), "坏模式走 init_failed fault");
 
   // 正确 mount 后继续
   assert.equal(inst.handle(msg("mount", {
     layer: INSTANCE_ID, mode: "live", generation: 1, runtime: { quality: "balanced" },
-    settings: { scene: "hockey", idleSeconds: 10, frostOpacity: 0.8, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true },
+    settings: packLoad.frostRinkDefaults({ scene: "hockey", idleSeconds: 10, frostOpacity: 0.8, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true, playlistMode: "legacy" }),
     env: { busy: false, mobile: false, panelOpen: false }
   })), true);
 
@@ -543,7 +549,7 @@ test("frostrink lifecycle: #30 firstFrame, idle freeze, hockey/kite render, inst
 
   // hello -> ready
   assert.equal(inst.handle(msg("hello", { hostApi: 1 })), true);
-  assert.ok(posted.some((m) => m.type === "ready" && m.version === "1.1.3"));
+  assert.ok(posted.some((m) => m.type === "ready" && m.version === PKG_VERSION));
 
   // mount in trial mode with panelOpen=true (#30: must still emit firstFrame!)
   assert.equal(inst.handle(msg("mount", {
@@ -551,7 +557,7 @@ test("frostrink lifecycle: #30 firstFrame, idle freeze, hockey/kite render, inst
     mode: "trial",
     generation: 1,
     runtime: { quality: "balanced" },
-    settings: { scene: "hockey", idleSeconds: 10, frostOpacity: 0.76, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true },
+    settings: packLoad.frostRinkDefaults({ scene: "hockey", idleSeconds: 10, frostOpacity: 0.76, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true, playlistMode: "legacy" }),
     env: { busy: false, mobile: false, panelOpen: true }
   })), true);
   dom.stepRaf(16);
@@ -571,7 +577,7 @@ test("frostrink lifecycle: #30 firstFrame, idle freeze, hockey/kite render, inst
 
   // switch scene to kite while frozen
   assert.equal(inst.handle(msg("settings", {
-    settings: { scene: "kite", idleSeconds: 10, frostOpacity: 0.76, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true },
+    settings: packLoad.frostRinkDefaults({ scene: "kite", idleSeconds: 10, frostOpacity: 0.76, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true, playlistMode: "legacy" }),
     runtime: { quality: "balanced" }
   })), true);
   dom.stepRaf(32);
@@ -629,7 +635,7 @@ test("frostrink lifecycle: #30 firstFrame, idle freeze, hockey/kite render, inst
 
   // turning onlyWhenEmpty=false allows freezing even with text
   assert.equal(inst.handle(msg("settings", {
-    settings: { scene: "random", idleSeconds: 10, frostOpacity: 0.76, blurPx: 4, onlyWhenEmpty: false, pixelScale: 2, frostCracks: true },
+    settings: packLoad.frostRinkDefaults({ scene: "random", idleSeconds: 10, frostOpacity: 0.76, blurPx: 4, onlyWhenEmpty: false, pixelScale: 2, frostCracks: true, playlistMode: "legacy" }),
     runtime: { quality: "balanced" }
   })), true);
   assert.ok(fireIdleTimers(dom, 10) >= 1, "idle timer 在场（真实闲置链）");
@@ -643,7 +649,7 @@ test("frostrink lifecycle: #30 firstFrame, idle freeze, hockey/kite render, inst
   assert.equal(inst.handle(msg("ui", {
     open: true,
     slot: slotId,
-    settings: { scene: "hockey", idleSeconds: 10, frostOpacity: 0.76, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true },
+    settings: packLoad.frostRinkDefaults({ scene: "hockey", idleSeconds: 10, frostOpacity: 0.76, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true, playlistMode: "legacy" }),
     runtime: { quality: "balanced" },
     stats: { today: { freezeCount: 1, goalsScored: 1, thawCount: 0 }, total: { freezeCount: 5, goalsScored: 2, thawCount: 4 } }
   })), true);
@@ -680,7 +686,7 @@ test("frostrink respects #33 data-zu-theme-released guard", () => {
     mode: "live",
     generation: 1,
     runtime: { quality: "balanced" },
-    settings: { scene: "hockey", idleSeconds: 10, frostOpacity: 0.76, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true },
+    settings: packLoad.frostRinkDefaults({ scene: "hockey", idleSeconds: 10, frostOpacity: 0.76, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true, playlistMode: "legacy" }),
     env: { busy: false, mobile: false, panelOpen: false }
   }));
   assert.equal(fireIdleTimers(dom, 10), 0, "#33: released 层不挂 idle 定时器（机制级守卫）");
@@ -702,7 +708,7 @@ test("frostrink review regressions: fishing/skating scenes, freeze/thaw phases, 
     mode: "live",
     generation: 1,
     runtime: { quality: "adaptive" },
-    settings: { scene: "fishing", idleSeconds: 10, frostOpacity: 0.8, blurPx: 5, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true },
+    settings: packLoad.frostRinkDefaults({ scene: "fishing", idleSeconds: 10, frostOpacity: 0.8, blurPx: 5, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true, playlistMode: "legacy" }),
     env: { busy: false, mobile: false, panelOpen: false }
   }));
 
@@ -715,7 +721,7 @@ test("frostrink review regressions: fishing/skating scenes, freeze/thaw phases, 
 
   // skating scene switch while frozen
   assert.equal(inst.handle(msg("settings", {
-    settings: { scene: "skating", idleSeconds: 10, frostOpacity: 0.8, blurPx: 5, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true },
+    settings: packLoad.frostRinkDefaults({ scene: "skating", idleSeconds: 10, frostOpacity: 0.8, blurPx: 5, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true, playlistMode: "legacy" }),
     runtime: { quality: "adaptive" }
   })), true);
   dom.stepRaf(32);
@@ -740,7 +746,7 @@ test("frostrink review regressions: fishing/skating scenes, freeze/thaw phases, 
   assert.ok(fireIdleTimers(dom, 10) >= 1);
   assert.equal(dom.win.__raxThemeDiag().animPhase, "freezing");
   assert.equal(inst.handle(msg("settings", {
-    settings: { scene: "skating", idleSeconds: 10, frostOpacity: 0.7, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true },
+    settings: packLoad.frostRinkDefaults({ scene: "skating", idleSeconds: 10, frostOpacity: 0.7, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true, playlistMode: "legacy" }),
     runtime: { quality: "adaptive" }
   })), true);
   assert.equal(dom.win.__raxThemeDiag().animPhase, "freezing", "settings update mid-freeze must preserve freezeProgress");
@@ -799,7 +805,7 @@ test("frostrink voxel & layer helpers: ground layer sort, hockey no-arg/resize s
   };
   vm.createContext(sb);
   const dir = path.join(ROOT, "src/theme-pack/frostrink");
-  for (const f of ["01-config.js", "08-voxel-engine.js", "10-frost-layer.js", "11-scene-hockey.js", "21-settings-ui.js"]) {
+  for (const f of ["01-config.js", "08-voxel-engine.js", "10-frost-layer.js", "11-scene-hockey.js", "17-scene-registry.js", "20-scene-host.js", "21-settings-ui.js"]) {  /* W4：设置页依赖 17 注册表与 20 宿主同作用域声明 */
     vm.runInNewContext(fs.readFileSync(path.join(dir, f), "utf8"), sb, { filename: f });
   }
 
@@ -901,7 +907,7 @@ test("frostrink 1.1.2：首帧只认真正画出来的一帧——拿不到 2d �
   dom.doc.createElement = function (tag) { const el = realCreate(tag); if (deny && String(tag).toLowerCase() === "canvas") { el._ctx = null; denied.push(el); } return el; };
   assert.equal(inst.handle(msg("mount", {
     layer: INSTANCE_ID, mode: "trial", generation: 1, runtime: { quality: "balanced" },
-    settings: { scene: "hockey", idleSeconds: 10, frostOpacity: 0.76, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true },
+    settings: packLoad.frostRinkDefaults({ scene: "hockey", idleSeconds: 10, frostOpacity: 0.76, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true, playlistMode: "legacy" }),
     env: { busy: false, mobile: false, panelOpen: true }
   })), true);
   assert.ok(denied.length >= 1, "夹具确实造了拿不到上下文的画布");
@@ -925,7 +931,7 @@ test("frostrink 3.0 状态迁移（U04）：非场景设置变化原位生效、
   const { pkg } = loadFrostRinkInVm(dom);
   const posted = [];
   const inst = pkg.activate(makeBoot(posted));
-  const settings = (extra) => Object.assign({ scene: "hockey", idleSeconds: 10, frostOpacity: 0.76, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true }, extra || {});
+  const settings = (extra) => packLoad.frostRinkDefaults(Object.assign({ scene: "hockey", playlistMode: "legacy", idleSeconds: 10, frostOpacity: 0.76, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true }, extra || {}));
   assert.equal(inst.handle(msg("hello", { hostApi: 1 })), true);
   assert.equal(inst.handle(msg("mount", { layer: INSTANCE_ID, mode: "live", generation: 1, runtime: { quality: "balanced" }, settings: settings(), env: { busy: false, mobile: false, panelOpen: false } })), true);
   for (let i = 0; i < 4; i++) dom.stepRaf(32);
@@ -1085,7 +1091,7 @@ test("frostrink fun upgrades: curling/penguins scenes, pixelScale=1/2, hover pee
   assert.equal(inst.handle(msg("hello", { hostApi: 1 })), true);
   assert.equal(inst.handle(msg("mount", {
     mode: "live", generation: 1, layer: INSTANCE_ID,
-    settings: { scene: "curling", idleSeconds: 10, frostOpacity: 0.65, blurPx: 5, onlyWhenEmpty: true, pixelScale: 1, frostCracks: true },
+    settings: packLoad.frostRinkDefaults({ scene: "curling", idleSeconds: 10, frostOpacity: 0.65, blurPx: 5, onlyWhenEmpty: true, pixelScale: 1, frostCracks: true, playlistMode: "legacy" }),
     runtime: { quality: "adaptive" }, env: { busy: false, mobile: false, panelOpen: false }
   })), true);
   assert.equal(dom.win.__raxThemeDiag().scene, "curling");
@@ -1104,7 +1110,7 @@ test("frostrink fun upgrades: curling/penguins scenes, pixelScale=1/2, hover pee
 
   // Switch to penguins + pixelScale=2
   assert.equal(inst.handle(msg("settings", {
-    settings: { scene: "penguins", idleSeconds: 10, frostOpacity: 0.8, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true },
+    settings: packLoad.frostRinkDefaults({ scene: "penguins", idleSeconds: 10, frostOpacity: 0.8, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true, playlistMode: "legacy" }),
     runtime: { quality: "adaptive" }
   })), true);
   assert.equal(dom.win.__raxThemeDiag().scene, "penguins");
@@ -1113,7 +1119,7 @@ test("frostrink fun upgrades: curling/penguins scenes, pixelScale=1/2, hover pee
   // Switch to random and verify statsView seeds totalGoals cleanly
   assert.equal(inst.handle(msg("statsView", { stats: { today: { freezeCount: 1, goalsScored: 4, thawCount: 0 }, total: { freezeCount: 3, goalsScored: 9, thawCount: 1 } } })), true);
   assert.equal(inst.handle(msg("settings", {
-    settings: { scene: "random", idleSeconds: 10, frostOpacity: 0.8, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true },
+    settings: packLoad.frostRinkDefaults({ scene: "random", idleSeconds: 10, frostOpacity: 0.8, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true, playlistMode: "legacy" }),
     runtime: { quality: "adaptive" }
   })), true);
   for (let i = 0; i < 20; i++) dom.stepRaf(40);
@@ -1124,7 +1130,7 @@ test("frostrink fun upgrades: curling/penguins scenes, pixelScale=1/2, hover pee
   dom.doc.body.appendChild(slot);
   assert.equal(inst.handle(msg("ui", {
     open: true, slot: INSTANCE_ID,
-    settings: { scene: "curling", idleSeconds: 10, frostOpacity: 0.8, blurPx: 4, onlyWhenEmpty: true, pixelScale: 1, frostCracks: true },
+    settings: packLoad.frostRinkDefaults({ scene: "curling", idleSeconds: 10, frostOpacity: 0.8, blurPx: 4, onlyWhenEmpty: true, pixelScale: 1, frostCracks: true, playlistMode: "legacy" }),
     runtime: { quality: "adaptive" },
     stats: { today: { freezeCount: 1, goalsScored: 0, thawCount: 0 }, total: { freezeCount: 1, goalsScored: 0, thawCount: 0 } }
   })), true);

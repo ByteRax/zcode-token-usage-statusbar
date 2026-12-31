@@ -16,6 +16,29 @@ function zuObsidianIsIgnoredPointerTarget(target, isPress) {
   return !!target.closest('button,a,input,textarea,select,label,summary,pre,code,[contenteditable="true"],[data-composer-layout],.chat-composer-input-surface');
 }
 
+/* 真机回修（W5-A07-03 缺陷 B）：遮挡面命中预筛——只做选择器匹配（纯 DOM 树遍历，零布局读取）。
+ * 集合＝任务指定遮挡清单 ∪ 门控 covers 全集（05a-host-gate.js）：凡能翻转
+ * zuThemeReadWorkspaceGate().covered 的遮挡面增删必命中；未命中的 DOM 变更零后续工作。
+ * webview 停泊（data-sandbox-page-parking）等门控豁免场景会多触发一次门控重验，由 gate 判定为准。 */
+var ZU_OBSIDIAN_COVER_SELECTOR = '.zu-settings.open,.zu-settings-backdrop,[role="dialog"],[role="alertdialog"],[aria-modal="true"],dialog[open],[data-testid="settings-page"],[data-settings-content-frame],[data-settings-panel-frame],[data-automations-content],.zu-qd-dlg,webview';
+function zuObsidianCoverHit(nodes) {
+  if (!nodes || typeof nodes.length !== "number") return false;
+  for (var i = 0; i < nodes.length; i++) {
+    var n = nodes[i];
+    if (!n || n.nodeType !== 1) continue;
+    try {
+      if (typeof n.matches === "function" && n.matches(ZU_OBSIDIAN_COVER_SELECTOR)) return true;
+      if (typeof n.querySelector === "function" && n.querySelector(ZU_OBSIDIAN_COVER_SELECTOR)) return true;
+    } catch (e) { }
+  }
+  return false;
+}
+
+/* 活实例让渡索引（IF-v1 §3.1，A10 r2 N3）：instanceId → 该实例的诊断函数。包内模块态（同一次
+ * 包装载的全部实例共享），不新增 window 全局。实例销毁时 themeId 键（旧消费者锚）据此让渡给
+ * 同包剩余实例，没有剩余才删——trial 先销毁不再让 live 旧消费者失锚（同 SnowTale r1-F4）。 */
+var ZU_OBSIDIAN_INSTANCE_DIAGS = {};
+
 function zuObsidianCreateInstance(boot) {
   var instanceId = String(boot.instance), nonce = String(boot.nonce), post = boot.post;
   var version = String(boot.version);
@@ -33,9 +56,39 @@ function zuObsidianCreateInstance(boot) {
   var rimCtrl = null, horizonCtrl = null, rippleCtrl = null;
   var rafId = null, syncTimer = null, lastTs = 0, framesDrawn = 0;
   var activePalette = "obsidian", lastAppearance = "dark", lastIsHome = true;
-  var blurPaused = false, lastHorizonMs = 0, lastRippleMs = 0, lastAiPhase = "idle";
+  var blurPaused = false, lastHorizonMs = 0, lastRippleMs = 0;
   var lastFrameEl = null, lastFrameRect = null, lastCompRect = null, observedComp = null, observedFrame = null, listenersBound = false;
-  var ro = null, mo = null, wsMo = null, observedRoot = null, wsSyncTimer = null, submitKickTimer = null, pendingKickUntil = 0;
+  var ro = null, mo = null, coverMo = null, wsMo = null, observedRoot = null, wsSyncTimer = null, submitKickTimer = null, pendingKickUntil = 0;
+  /* IF-v1 §2.4：event 通道（caps.events）——合法事件记账并驱动语义状态光（W2 S3）：
+   * success→庆祝（error 后 10s 内到达的 success 被抑制）、error→短红并记 lastErrorAt、
+   * inputPulse／submitPulse→输入局部亮；旧代／重复／乱序／多余键一律丢弃并入 unknownMessages 同款计数。 */
+  var EVENT_KINDS = ["success", "error", "retry", "inputPulse", "submitPulse"];
+  var EVENT_KEYS = { __raxTheme: 1, dir: 1, instance: 1, type: 1, version: 1, generation: 1, seq: 1, kind: 1 };
+  var lastEventSeq = null, lastEvent = null;
+  /* IF-v1.1 B／C／D（W2）：rinkPhase 联动、policy 预算、语义状态光与 IME 合并的状态账 */
+  var LINK_KEYS = { __raxTheme: 1, dir: 1, instance: 1, type: 1, version: 1, generation: 1, seq: 1, source: 1, kind: 1, phase: 1 };
+  var LINK_PHASES = ["waiting", "freezing", "frozen", "thawing"];
+  var lastLinkSeq = null, linkPhase = "waiting";
+  var POLICY_MODES = ["auto", "quality", "eco", "focus", "static"];
+  var POLICY_REASONS = ["user", "hidden", "focus", "reducedMotion", "busy", "pressure", "battery"];
+  var POLICY_KEYS = { __raxTheme: 1, dir: 1, instance: 1, type: 1, version: 1, generation: 1, seq: 1, mode: 1, level: 1, reason: 1 };
+  /* 预算阶梯（IF-v1.1 C：先减环境装饰，再减闲置帧率；0＝全额 3＝最低） */
+  var POLICY_AMBIENT_FACTOR = [1, 0.7, 0.45, 0];
+  var POLICY_INTERVAL_SCALE = [1, 1, 2.2, 2.2];
+  var policyTarget = 0, effPolicyLevel = 0, policyMode = null, policyReason = null, lastPolicySeq = null, policyStepTimer = null;
+  var lastErrorAt = null;
+  var composing = false, imeCommitArmed = false, imeCommitTimer = null;
+  var rimResyncPending = false;
+  var lastPaused = false, lastSoftPaused = false;
+  /* W4（IF-v2 §G）：2.1 光效控制器（lightFx≠legacy 时取代 rim 棱镜渲染同一输入框边）
+   * 与 weatherSummary（IF-v2 §I，source=snowtale，独立 seq 账）与手动预览（06：模拟状态
+   * 不冒充真实遥测，诊断行 preview:true；真实 env/event 到达即清预览）。 */
+  var fxCtrl = null;
+  var WEATHER_LIGHTS = ["warm", "cool", "neutral", "aurora", "holiday"];
+  var WEATHER_SCENES = ["first", "light", "heavy", "storm", "clear", "aurora", "holiday"];
+  var WEATHER_KEYS = { __raxTheme: 1, dir: 1, instance: 1, type: 1, version: 1, generation: 1, seq: 1, source: 1, kind: 1, scene: 1, wind: 1, light: 1 };
+  var lastWeatherSeq = null, weatherLight = "neutral";
+  var previewName = null, previewUntil = 0, previewTimer = null;
 
   function nowMs() {
     try { return typeof performance === "object" && performance && typeof performance.now === "function" ? performance.now() : Date.now(); }
@@ -73,10 +126,16 @@ function zuObsidianCreateInstance(boot) {
     return /^[0-9a-f]{32}$/.test(String(ref)) ? document.querySelector("[" + attr + '="' + ref + '"]') : null;
   }
 
+  function fxEnabled() {
+    return settings.enableRim === true && typeof settings.lightFx === "string" && settings.lightFx !== "legacy";
+  }
+
   function applyPaletteCss() {
     if (typeof document === "undefined" || !document.documentElement) return;
     var nextPalette = zuObsidianResolvePalette(settings, lastAppearance);
-    if (nextPalette !== activePalette && framesDrawn > 0) recordStat("paletteSwitches");
+    /* paletteSwitches 按基础配色计（2.1 变体随宿主明暗翻转不计切换） */
+    var baseOf = typeof zuObsidianPaletteBaseOf === "function" ? zuObsidianPaletteBaseOf : function (id) { return id; };
+    if (baseOf(nextPalette) !== baseOf(activePalette) && framesDrawn > 0) recordStat("paletteSwitches");
     activePalette = nextPalette;
     document.documentElement.setAttribute(ATTR_PALETTE, activePalette);
     var css = zuObsidianBuildPaletteCss(activePalette, settings);
@@ -108,10 +167,34 @@ function zuObsidianCreateInstance(boot) {
     return bgLayer;
   }
 
+  /* W2 预算与帧需求判据：min(用户上限, 策略上限)——用户上限是 ambientIntensity，策略上限按
+   * effPolicyLevel 折减；本地安全上限=控制器内部的 ambient/enable/paused 守卫（IF-v1.1 C）。 */
+  function effectiveAmbient() {
+    var f = POLICY_AMBIENT_FACTOR[effPolicyLevel];
+    return settings.ambientIntensity * (typeof f === "number" ? f : 1);
+  }
+  function staticActive() { return effPolicyLevel >= 3 || policyMode === "static"; }
+  function horizonOffloaded() { return !!(horizonCtrl && typeof horizonCtrl.isOffloaded === "function" && horizonCtrl.isOffloaded()); }
+  function rippleOffloaded() { return !!(rippleCtrl && typeof rippleCtrl.isOffloaded === "function" && rippleCtrl.isOffloaded()); }
+  /* 主线程 rAF 只在「有东西要画」时继续：某效果启用且其控制器判定需要帧（动画中／有脏区）；
+   * 全部静态收敛后 stopLoop 休眠，等下一次失效事件（不要轮询）。 */
+  function effectWantsFrames() {
+    if (disposed || suspended || blurPaused || lastPaused) return false;
+    var amb = effectiveAmbient();
+    if (amb <= 0.005) return false;
+    if (settings.enableHorizon && !horizonOffloaded() && horizonCtrl && typeof horizonCtrl.needsFrame === "function" && horizonCtrl.needsFrame()) return true;
+    if (settings.enableRipple && !rippleOffloaded() && rippleCtrl && typeof rippleCtrl.needsFrame === "function" && rippleCtrl.needsFrame()) return true;
+    if (fxEnabled() && fxCtrl && typeof fxCtrl.needsFrame === "function" && fxCtrl.needsFrame()) return true;
+    if (!fxEnabled() && rimCtrl && typeof rimCtrl.needsFrame === "function" && rimCtrl.needsFrame()) return true;
+    return false;
+  }
+
   function configureControllers(paused, softPaused) {
-    var effAmbient = settings.ambientIntensity;
-    var frostYield = false;
-    try { frostYield = !!(document.documentElement && typeof document.documentElement.getAttribute === "function" && document.documentElement.getAttribute("data-zu-frostrink-frozen") === "1"); } catch (e) { }
+    var effAmbient = effectiveAmbient();
+    var frostAttr = false;
+    try { frostAttr = !!(document.documentElement && typeof document.documentElement.getAttribute === "function" && document.documentElement.getAttribute("data-zu-frostrink-frozen") === "1"); } catch (e) { }
+    /* 冻结判据：FrostRink 的 DOM 信号或 link rinkPhase（IF-v1.1 B.1）任一为 frozen */
+    var frostFrozen = frostAttr || linkPhase === "frozen";
     if (horizonCtrl) {
       horizonCtrl.configure({
         paletteId: activePalette,
@@ -121,7 +204,7 @@ function zuObsidianCreateInstance(boot) {
         enabled: settings.enableHorizon,
         paused: paused,
         softPaused: !!softPaused,
-        frostTint: frostYield,
+        frostTint: frostFrozen,
         ai: env.ai
       });
     }
@@ -135,19 +218,234 @@ function zuObsidianCreateInstance(boot) {
         enabled: settings.enableRipple,
         paused: paused,
         softPaused: !!softPaused,
-        frostTint: frostYield
+        frostTint: frostFrozen
       });
     }
     if (rimCtrl) {
+      /* lightFx≠legacy 时输入框边由 14-light-fx 渲染，rim 棱镜（legacy 行为）关闭；
+       * enableRim 仍是边光总闸。 */
       rimCtrl.configure({
         paletteId: activePalette,
         accent: settings.accent,
         ambient: effAmbient,
-        enabled: settings.enableRim,
+        enabled: settings.enableRim && !fxEnabled(),
         paused: paused,
-        yieldScale: frostYield ? 0.55 : 1.0
+        yieldScale: frostFrozen ? 0.55 : 1.0
       });
+      /* 冻结时彩边平滑收为冰蓝；静态策略／零预算／暂停时就地上色，不因联动强制开启动画 */
+      if (typeof rimCtrl.setIceMix === "function") {
+        rimCtrl.setIceMix(frostFrozen ? 1 : 0, {
+          animate: !staticActive() && settings.enableRim && effAmbient > 0.005 && !paused
+        });
+      }
+      if (typeof rimCtrl.setWeatherTint === "function") {
+        rimCtrl.setWeatherTint(weatherLight, {
+          animate: !staticActive() && settings.enableRim && effAmbient > 0.005 && !paused
+        });
+      }
     }
+    if (fxCtrl) {
+      var palDef = typeof zuObsidianGetPalette === "function" ? zuObsidianGetPalette(activePalette) : null;
+      fxCtrl.configure({
+        mode: settings.lightFx,
+        paletteId: activePalette,
+        paletteDef: palDef,
+        dark: lastAppearance !== "light",
+        accent: settings.accent,
+        ambient: effAmbient,
+        intensity: settings.lightIntensity,
+        width: settings.lightWidth,
+        speed: settings.lightSpeed,
+        spread: settings.lightSpread,
+        saturation: settings.lightSaturation,
+        enabled: fxEnabled(),
+        paused: paused
+      });
+      fxCtrl.setWeatherLight(weatherLight, {
+        animate: !staticActive() && fxEnabled() && effAmbient > 0.005 && !paused
+      });
+      fxCtrl.setAiPhase(env && env.ai ? env.ai.phase : "idle");
+      fxCtrl.setRisk(env && env.ai ? env.ai.contextRisk || "normal" : "normal");
+    }
+  }
+
+  /* W2（S2 / P1）：rim 纯位移失效路径——ResizeObserver 检测不到纯位移，滚动（capture）／
+   * transitionrun（capture）／workspace 子树 mutation（父容器移动／节点重挂）都只打脏标＋合并成
+   * 一帧后再读布局：先读完（FindComposer＋offsetParent），再写样式。静态策略走定时器重绘，不占 rAF。 */
+  function markRimBoundsDirty() {
+    if (disposed) return;
+    if (rimCtrl && typeof rimCtrl.invalidateBounds === "function") rimCtrl.invalidateBounds();
+    scheduleRimResync();
+  }
+  function scheduleRimResync() {
+    if (disposed || rimResyncPending || typeof window.setTimeout !== "function") return;
+    rimResyncPending = true;
+    var fire = function () {
+      rimResyncPending = false;
+      if (disposed) return;
+      resyncRimGeometry();
+    };
+    if (!staticActive() && typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(fire);
+    else window.setTimeout(fire, 16);
+  }
+  function resyncRimGeometry() {
+    if (disposed || !rimCtrl) return;
+    var comp = zuObsidianFindComposer(document, window);
+    if (comp) {
+      lastCompRect = comp.rect;
+      rimCtrl.syncGeometry(comp);
+    }
+    if (typeof rimCtrl.clearBoundsDirty === "function") rimCtrl.clearBoundsDirty();
+    renderFrame(0.016, true);
+    if (effectWantsFrames()) startLoop();
+  }
+
+  /* W2（IF-v1.1 C）：policy 消费——校验后按「一次只改一级」逼近目标档，每档重配控制器与循环。 */
+  function validPolicyFrame(msg) {
+    var keys = Object.keys(msg), i;
+    if (keys.length !== 10) return false;
+    for (i = 0; i < keys.length; i++) { if (!POLICY_KEYS[keys[i]]) return false; }
+    if (msg.version !== 1 || msg.generation !== generation) return false;
+    if (typeof msg.seq !== "number" || !Number.isSafeInteger(msg.seq)) return false;
+    if (lastPolicySeq !== null && msg.seq <= lastPolicySeq) return false;
+    if (POLICY_MODES.indexOf(msg.mode) < 0 || POLICY_REASONS.indexOf(msg.reason) < 0) return false;
+    return typeof msg.level === "number" && Number.isSafeInteger(msg.level) && msg.level >= 0 && msg.level <= 3;
+  }
+  function applyBudgetStep() {
+    configureControllers(lastPaused, lastSoftPaused);
+    if (effectWantsFrames()) startLoop();
+    else stopLoop();
+  }
+  function stepPolicyToward(target) {
+    if (effPolicyLevel === target) return;
+    effPolicyLevel += target > effPolicyLevel ? 1 : -1;
+    applyBudgetStep();
+    if (effPolicyLevel !== target && typeof window.setTimeout === "function") {
+      policyStepTimer = window.setTimeout(function () {
+        policyStepTimer = null;
+        if (!disposed) stepPolicyToward(target);
+      }, 120);
+    }
+  }
+  function onPolicyFrame(msg) {
+    policyMode = msg.mode;
+    policyReason = msg.reason;
+    policyTarget = msg.level;
+    /* 真机回修（W5-A07-03 缺陷 A）：档位步进的唤醒判据是 lastPaused／blurPaused，而 lastPaused
+     * 只在 syncScene 里刷新——遮挡期间挂载（trial→promote）后遮挡撤走若无事件触发，旧值会让
+     * 每一级 applyBudgetStep 的唤醒都被拒绝，档位回升也永不恢复。policy 变化频率极低（用户切档／
+     * 系统状态迁移），这里先重读一次门控再步进，保证唤醒判据不过时；一次只改一级的步进语义不变。 */
+    syncScene(false);
+    if (policyStepTimer !== null) { try { window.clearTimeout(policyStepTimer); } catch (e) { } policyStepTimer = null; }
+    stepPolicyToward(policyTarget);
+  }
+
+  /* W2（IF-v1.1 B.1）：rinkPhase 消费——冻结／解冻只改配色与角色，不强制开启未启用的动画；
+   * 晚加入由 Core 回放当前快照，包侧只按消息逐条应用。 */
+  function validLinkFrame(msg) {
+    var keys = Object.keys(msg), i;
+    if (keys.length !== 10) return false;
+    for (i = 0; i < keys.length; i++) { if (!LINK_KEYS[keys[i]]) return false; }
+    if (msg.version !== 1 || msg.generation !== generation) return false;
+    if (typeof msg.seq !== "number" || !Number.isSafeInteger(msg.seq)) return false;
+    if (lastLinkSeq !== null && msg.seq <= lastLinkSeq) return false;
+    if (msg.source !== "frostrink" || msg.kind !== "rinkPhase") return false;
+    return LINK_PHASES.indexOf(msg.phase) >= 0;
+  }
+  function applyLinkPhase(nextPhase) {
+    linkPhase = nextPhase;
+    configureControllers(lastPaused, lastSoftPaused);
+    if (effectWantsFrames()) startLoop();
+    else if ((rimCtrl && settings.enableRim && !staticActive()) || (fxEnabled() && fxCtrl)) renderFrame(0.016, true);
+  }
+
+  /* W4（IF-v2 §I）：weatherSummary——source=snowtale、键集恰好 12、独立 seq 账（按来源单调）。
+   * 光边色调随 light 平滑响应；撤销（来源销毁／关闭联动）＝发 neutral 只撤外部偏移；
+   * 静态策略／零预算不因此开启动画（就地上色）；绝不反向写天气或宿主配色。 */
+  function validWeatherFrame(msg) {
+    var keys = Object.keys(msg), i;
+    if (keys.length !== 12) return false;
+    for (i = 0; i < keys.length; i++) { if (!WEATHER_KEYS[keys[i]]) return false; }
+    if (msg.version !== 1 || msg.generation !== generation) return false;
+    if (typeof msg.seq !== "number" || !Number.isSafeInteger(msg.seq)) return false;
+    if (lastWeatherSeq !== null && msg.seq <= lastWeatherSeq) return false;
+    if (msg.source !== "snowtale" || msg.kind !== "weatherSummary") return false;
+    if (WEATHER_SCENES.indexOf(msg.scene) < 0 || WEATHER_LIGHTS.indexOf(msg.light) < 0) return false;
+    return typeof msg.wind === "number" && Number.isFinite(msg.wind) && msg.wind >= -1 && msg.wind <= 1;
+  }
+  function applyWeatherLight(nextLight) {
+    if (nextLight === weatherLight) return;
+    weatherLight = nextLight;
+    configureControllers(lastPaused, lastSoftPaused);
+    /* 有预算才做平滑缓动；否则控制器内就地上色（单帧强制贴色），不因天气强制开启动画 */
+    if (effectWantsFrames()) startLoop();
+    else if (fxEnabled() && fxCtrl) renderFrame(0.016, true);
+    else if (rimCtrl && settings.enableRim && !staticActive()) renderFrame(0.016, true);
+  }
+
+  /* W4（06 任务反馈）：语义状态光统一入口——真实遥测（env.ai／event）与手动预览共用同一
+   * 渲染通路；预览带 preview:true 诊断标记并 4s 自动回落，真实状态到达即刻清预览。 */
+  function applySemanticState(name) {
+    if (horizonCtrl && typeof horizonCtrl.setSemanticState === "function") horizonCtrl.setSemanticState(name);
+    if (fxCtrl && typeof fxCtrl.setSemanticState === "function") fxCtrl.setSemanticState(name);
+  }
+  function clearSemanticPreview() {
+    if (previewTimer !== null) { try { window.clearTimeout(previewTimer); } catch (e) { } previewTimer = null; }
+    if (previewName === null) return;
+    previewName = null;
+    previewUntil = 0;
+    if (fxCtrl && typeof fxCtrl.setSemanticPreview === "function") fxCtrl.setSemanticPreview(null);
+    configureControllers(lastPaused, lastSoftPaused);
+    if (effectWantsFrames()) startLoop();
+  }
+  function semanticPreviewActive() {
+    return previewName !== null && Date.now() < previewUntil;
+  }
+  function setSemanticPreview(name) {
+    if (disposed) return;
+    previewName = String(name);
+    previewUntil = Date.now() + 4000;
+    if (fxCtrl && typeof fxCtrl.setSemanticPreview === "function") fxCtrl.setSemanticPreview(previewName);
+    applySemanticState(previewName);
+    if (previewTimer !== null) { try { window.clearTimeout(previewTimer); } catch (e) { } }
+    previewTimer = window.setTimeout(function () {
+      previewTimer = null;
+      if (!disposed) clearSemanticPreview();
+    }, 4300);
+    if (effectWantsFrames()) startLoop();
+    else renderFrame(0.016, true);
+  }
+
+  /* W2（S3）：语义状态光事件账——success 庆祝、error 短红＋10s 抑制窗、输入脉冲局部亮。
+   * 取消（phase 回 idle 且无 success）不庆祝：env 边沿不再触发 tideSwell／绿光。 */
+  function applyEventKind(kind) {
+    clearSemanticPreview(); /* 真实遥测优先：预览不冒充、也不遮蔽真实状态 */
+    if (kind === "error") {
+      lastErrorAt = Date.now();
+      applySemanticState("error");
+      if (effectWantsFrames()) startLoop();
+      return;
+    }
+    if (kind === "success") {
+      /* 「失败后不播成功」：error 后 10s 内到达的 success 不播庆祝（IF-v1.1 D） */
+      if (lastErrorAt !== null && Date.now() - lastErrorAt < 10000) return;
+      if (rippleCtrl && settings.enableRipple && typeof rippleCtrl.triggerTideSwell === "function") rippleCtrl.triggerTideSwell();
+      applySemanticState("long-task-complete");
+      pulseHorizon(0.5, 0.95);
+      if (effectWantsFrames()) startLoop();
+      return;
+    }
+    if (kind === "submitPulse" || kind === "inputPulse") {
+      applySemanticState("input-flash");
+      if (rippleCtrl && settings.enableRipple && typeof rippleCtrl.triggerKeyRipple === "function" && lastFrameRect) {
+        var baseL = lastCompRect ? (lastCompRect.x - lastFrameRect.x) / Math.max(1, lastFrameRect.width) : 0.25;
+        var spanW = lastCompRect ? lastCompRect.width / Math.max(1, lastFrameRect.width) : 0.5;
+        var ny = lastCompRect ? (lastCompRect.y + lastCompRect.height * 0.85 - lastFrameRect.y) / Math.max(1, lastFrameRect.height) : 0.86;
+        rippleCtrl.triggerKeyRipple(baseL + spanW * 0.5, ny, Date.now());
+      }
+      if (effectWantsFrames()) startLoop();
+    }
+    /* retry：入账即可（lastEvent），不设专属视觉，避免与 error／success 抢语义 */
   }
 
   function measureCalmZones(frame, frameRect, compRect) {
@@ -181,6 +479,8 @@ function zuObsidianCreateInstance(boot) {
     lastAppearance = gate.appearance || "dark";
     lastIsHome = gate.viewKind === "home";
     var paused = suspended || gate.hidden || gate.covered;
+    lastPaused = paused;
+    lastSoftPaused = blurPaused;
 
     applyPaletteCss();
 
@@ -191,10 +491,15 @@ function zuObsidianCreateInstance(boot) {
       lastFrameRect = ws.rect;
       var layer = ensureBgLayer(ws.frame);
       if (layer) {
-        if (!horizonCtrl) horizonCtrl = zuObsidianCreateHorizonGlow({ doc: document, win: window });
+        if (!horizonCtrl) horizonCtrl = zuObsidianCreateHorizonGlow({
+          doc: document, win: window,
+          /* Worker 死亡回退后按需唤醒主循环（W0 缺口：回退后画面冻结直到下一次事件） */
+          onWake: function () { if (!disposed && effectWantsFrames()) startLoop(); }
+        });
         if (!rippleCtrl) rippleCtrl = zuObsidianCreateRippleField({
           doc: document, win: window,
-          onRipple: function () { recordStat("rippleCount"); }
+          onRipple: function () { recordStat("rippleCount"); },
+          onWake: function () { if (!disposed && effectWantsFrames()) startLoop(); }
         });
         horizonCtrl.mount(layer);
         rippleCtrl.mount(layer);
@@ -208,11 +513,22 @@ function zuObsidianCreateInstance(boot) {
         onHover: function () { recordStat("rimHovers"); }
       });
     }
+    if (fxCtrl && !fxEnabled()) {
+      try { fxCtrl.dispose(); } catch (e) { }
+      fxCtrl = null;
+    }
+    if (!fxCtrl && fxEnabled() && typeof zuObsidianCreateLightFx === "function") {
+      fxCtrl = zuObsidianCreateLightFx({
+        doc: document, win: window,
+        onWake: function () { if (!disposed && effectWantsFrames()) startLoop(); }
+      });
+    }
     configureControllers(paused, blurPaused);
     if (rippleCtrl && typeof rippleCtrl.setCalmZones === "function") {
       rippleCtrl.setCalmZones(ws ? measureCalmZones(ws.frame, ws.rect, lastCompRect) : []);
     }
     rimCtrl.syncGeometry(comp);
+    if (fxCtrl) fxCtrl.syncGeometry(comp);
     if (ro && typeof ro.observe === "function") {
       try {
         if (ws && ws.frame !== observedFrame) {
@@ -237,11 +553,13 @@ function zuObsidianCreateInstance(boot) {
         observedRoot = ws.root;
         if (observedRoot) {
           wsMo = new window.MutationObserver(function () {
-            if (disposed || wsSyncTimer !== null) return;
+            if (disposed) return;
             var disconnected = (bgLayer && bgLayer.isConnected === false) ||
               (observedFrame && observedFrame.isConnected === false) ||
               (observedComp && observedComp.isConnected === false);
-            if (!disconnected) return;
+            /* W2：非断连的子树变化也要求 rim 几何重验（父容器移动／节点重挂）——打脏标合并成一帧处理 */
+            if (!disconnected) { markRimBoundsDirty(); return; }
+            if (wsSyncTimer !== null) return;
             wsSyncTimer = window.setTimeout(function () { wsSyncTimer = null; if (!disposed) syncScene(true); }, 180);
           });
           wsMo.observe(observedRoot, { childList: true, subtree: true });
@@ -249,13 +567,6 @@ function zuObsidianCreateInstance(boot) {
       } catch (e) { wsMo = null; }
     }
 
-    var horizonOff = horizonCtrl && typeof horizonCtrl.isOffloaded === "function" && horizonCtrl.isOffloaded();
-    var rippleOff = rippleCtrl && typeof rippleCtrl.isOffloaded === "function" && rippleCtrl.isOffloaded();
-    var shouldLoop = !paused && !blurPaused && (
-      (settings.enableHorizon && !horizonOff) ||
-      (settings.enableRipple && !rippleOff) ||
-      (rimCtrl && rimCtrl.needsFrame())
-    );
     if (forceDraw || (!paused && !firstFrameSent)) {
       var drew = renderFrame(0.016, true);
       if (drew && !firstFrameSent) {
@@ -264,7 +575,8 @@ function zuObsidianCreateInstance(boot) {
         sendStatus("ready");
       }
     }
-    if (shouldLoop) startLoop();
+    /* W2：rAF 休眠判据统一走 effectWantsFrames——静态收敛后停帧，下一次失效事件再唤醒 */
+    if (effectWantsFrames()) startLoop();
     else stopLoop();
     return true;
   }
@@ -273,30 +585,33 @@ function zuObsidianCreateInstance(boot) {
     if (disposed) return false;
     var ok = false;
     var t = nowMs();
+    var amb = effectiveAmbient();
     var aiPhase = env && env.ai ? env.ai.phase : "idle";
-    var horizonInterval = (aiPhase === "generating" || aiPhase === "tool") ? 42 : 33;
-    var horizonOffloaded = horizonCtrl && typeof horizonCtrl.isOffloaded === "function" && horizonCtrl.isOffloaded();
-    if (horizonCtrl && settings.enableHorizon && !horizonOffloaded && (force || t - lastHorizonMs >= horizonInterval)) {
+    /* W2：闲置帧率随策略档折减（level 2 起翻倍以上；level 3 静态由 ambient=0 直接停绘） */
+    var idleScale = POLICY_INTERVAL_SCALE[effPolicyLevel] || 1;
+    var horizonInterval = ((aiPhase === "generating" || aiPhase === "tool") ? 42 : 33) * idleScale;
+    if (horizonCtrl && settings.enableHorizon && !horizonOffloaded() && amb > 0.005 && (force || t - lastHorizonMs >= horizonInterval)) {
       var hDt = force || lastHorizonMs <= 0 ? dt : Math.min(0.08, Math.max(0.004, (t - lastHorizonMs) / 1000));
       lastHorizonMs = t;
       ok = horizonCtrl.draw(hDt) || ok;
     }
-    var rippleOffloaded = rippleCtrl && typeof rippleCtrl.isOffloaded === "function" && rippleCtrl.isOffloaded();
-    if (rippleCtrl && settings.enableRipple && !rippleOffloaded) {
+    if (rippleCtrl && settings.enableRipple && !rippleOffloaded() && amb > 0.005) {
       var rippleBusy = typeof rippleCtrl.isBusy === "function" && rippleCtrl.isBusy();
-      var rippleInterval = rippleBusy ? 0 : (lastIsHome ? 32 : 66);
+      var rippleInterval = (rippleBusy ? 0 : (lastIsHome ? 32 : 66)) * idleScale;
       if (force || t - lastRippleMs >= rippleInterval) {
         var rDt = force || lastRippleMs <= 0 ? dt : Math.min(0.08, Math.max(0.004, (t - lastRippleMs) / 1000));
         lastRippleMs = t;
         ok = rippleCtrl.draw(rDt) || ok;
       }
     }
-    if (rimCtrl && settings.enableRim) {
-      if (typeof rimCtrl.checkBoundsChanged === "function" && rimCtrl.checkBoundsChanged()) {
-        var nextComp = zuObsidianFindComposer(document, window);
-        if (nextComp) { lastCompRect = nextComp.rect; rimCtrl.syncGeometry(nextComp); }
-      }
+    /* W2（P1）：rim 不再每帧读布局——几何失效由 scroll／transitionrun／mutation／RO 触发
+     * markRimBoundsDirty → 合并一帧后统一「读完再写」（resyncRimGeometry）。 */
+    if (rimCtrl && settings.enableRim && !fxEnabled() && amb > 0.005) {
       ok = rimCtrl.draw(dt, force) || ok;
+    }
+    /* W4：2.1 光效层（lightFx≠legacy）——同一输入框边、同一失效路径；0 强度／禁用不驱动空循环 */
+    if (fxCtrl && fxEnabled() && amb > 0.005) {
+      ok = fxCtrl.draw(dt, force) || ok;
     }
     if (settings.enablePalette && !ok) ok = true;
     if (ok) framesDrawn++;
@@ -312,7 +627,8 @@ function zuObsidianCreateInstance(boot) {
   }
 
   function startLoop() {
-    if (disposed || rafId !== null || suspended || blurPaused) return;
+    /* W2：启动前即按实际需要判定——静态策略／零预算下不占任何 rAF 动画帧 */
+    if (disposed || rafId !== null || suspended || blurPaused || !effectWantsFrames()) return;
     if (typeof window.requestAnimationFrame !== "function") return;
     lastTs = nowMs();
     res.add("tickers", 1);
@@ -321,10 +637,7 @@ function zuObsidianCreateInstance(boot) {
       var dt = Math.min(0.08, Math.max(0.004, ((ts || nowMs()) - lastTs) / 1000));
       lastTs = ts || nowMs();
       renderFrame(dt, false);
-      var horizonNeedsMainLoop = settings.enableHorizon && !(horizonCtrl && typeof horizonCtrl.isOffloaded === "function" && horizonCtrl.isOffloaded());
-      var rippleNeedsMainLoop = settings.enableRipple && !(rippleCtrl && typeof rippleCtrl.isOffloaded === "function" && rippleCtrl.isOffloaded());
-      var keepGoing = horizonNeedsMainLoop || rippleNeedsMainLoop || (rimCtrl && rimCtrl.needsFrame());
-      if (keepGoing) rafId = window.requestAnimationFrame(tick);
+      if (effectWantsFrames()) rafId = window.requestAnimationFrame(tick);
       else stopLoop();
     }
     rafId = window.requestAnimationFrame(tick);
@@ -332,9 +645,12 @@ function zuObsidianCreateInstance(boot) {
 
   function onPointerMove(e) {
     if (disposed || suspended || !e) return;
-    if (rimCtrl && settings.enableRim) {
+    if (rimCtrl && settings.enableRim && !fxEnabled()) {
       var active = rimCtrl.updatePointer(e.clientX, e.clientY);
       if (active) startLoop();
+    }
+    if (fxCtrl && fxEnabled() && typeof fxCtrl.setPointer === "function") {
+      if (fxCtrl.setPointer(e.clientX, e.clientY, true) && fxCtrl.needsFrame && fxCtrl.needsFrame()) startLoop();
     }
     if (lastFrameRect && !zuObsidianIsIgnoredPointerTarget(e.target, false)) {
       var lx = e.clientX - lastFrameRect.x;
@@ -373,17 +689,81 @@ function zuObsidianCreateInstance(boot) {
     }, 440);
   }
 
+  /* W2（03 §3 IME）：compositionstart/update/end 与 input 合并——组合期间不打字波、不触发 submit；
+   * 最终一次实际上屏最多一次轻波（armed 单发），取消（空 data）为零；只读光标几何（选区矩形），
+   * 读失败退输入区中心；全部监听 passive，绝不 preventDefault／stopPropagation／写 selection／抢焦点。 */
+  function inComposerTarget(t) {
+    return !!(t && typeof t.closest === "function" && t.closest("[data-composer-layout]"));
+  }
+  function onCompositionStart(e) {
+    if (disposed || suspended || !e || !inComposerTarget(e.target)) return;
+    composing = true;
+    imeCommitArmed = false;
+  }
+  function onCompositionUpdate(e) {
+    if (disposed || suspended || !e || !inComposerTarget(e.target)) return;
+    composing = true;
+  }
+  function onCompositionEnd(e) {
+    if (disposed || suspended || !e || !inComposerTarget(e.target)) return;
+    composing = false;
+    var text = typeof e.data === "string" ? e.data : "";
+    if (!text) { imeCommitArmed = false; return; }   /* 取消／清空：零波 */
+    imeCommitArmed = true;
+    if (imeCommitTimer !== null) { try { window.clearTimeout(imeCommitTimer); } catch (er) { } }
+    imeCommitTimer = window.setTimeout(function () { imeCommitTimer = null; imeCommitArmed = false; }, 350);
+  }
+  function onComposerInput(e) {
+    if (disposed || suspended || !e || !inComposerTarget(e.target)) return;
+    if (!imeCommitArmed) return;   /* 合并：仅 IME 上屏后的首个 input 触发；普通键入走 keydown 打字波 */
+    imeCommitArmed = false;
+    if (imeCommitTimer !== null) { try { window.clearTimeout(imeCommitTimer); } catch (er) { } imeCommitTimer = null; }
+    fireCommitRipple(e.target);
+  }
+  function caretLightOrigin(targetEl) {
+    var cx = null, cy = null;
+    try {
+      var sel = typeof window.getSelection === "function" ? window.getSelection() : null;
+      if (sel && typeof sel.rangeCount === "number" && sel.rangeCount > 0 && typeof sel.getRangeAt === "function") {
+        var rng = sel.getRangeAt(0);
+        var b = rng && typeof rng.getBoundingClientRect === "function" ? rng.getBoundingClientRect() : null;
+        if (b && b.right > 0 && b.bottom > 0) { cx = b.right; cy = b.top + b.height * 0.5; }
+      }
+    } catch (e) { cx = null; }
+    if (cx === null && targetEl && typeof targetEl.getBoundingClientRect === "function") {
+      try {
+        var rb = targetEl.getBoundingClientRect();
+        if (rb && rb.width > 0 && rb.height > 0) { cx = rb.left + rb.width * 0.5; cy = rb.top + rb.height * 0.85; }
+      } catch (e2) { cx = null; }
+    }
+    if (cx === null || !lastFrameRect || !(lastFrameRect.width > 0) || !(lastFrameRect.height > 0)) {
+      var ny = 0.86;
+      if (lastCompRect && lastFrameRect && lastFrameRect.height > 0) {
+        ny = Math.max(0, Math.min(1, (lastCompRect.y + lastCompRect.height * 0.5 - lastFrameRect.y) / lastFrameRect.height));
+      }
+      return { nx: 0.5, ny: ny };
+    }
+    return {
+      nx: Math.max(0, Math.min(1, (cx - lastFrameRect.x) / lastFrameRect.width)),
+      ny: Math.max(0, Math.min(1, (cy - lastFrameRect.y) / lastFrameRect.height))
+    };
+  }
+  function fireCommitRipple(targetEl) {
+    if (disposed || !rippleCtrl || !settings.enableRipple || settings.enableTypingRipple === false) return;
+    var o = caretLightOrigin(targetEl);
+    if (typeof rippleCtrl.triggerKeyRipple === "function") rippleCtrl.triggerKeyRipple(o.nx, o.ny, nowMs());
+    if (effectWantsFrames()) startLoop();
+  }
+
   function emitLiftoffBurst(compEl) {
     if (settings.enableSubmitKick !== false) {
       pendingKickUntil = nowMs() + 420;
       triggerSubmitKick(compEl);
     }
-    if (rimCtrl && settings.enableRim && typeof rimCtrl.triggerSubmitFlash === "function") {
+    if (rimCtrl && settings.enableRim && !fxEnabled() && typeof rimCtrl.triggerSubmitFlash === "function") {
       rimCtrl.triggerSubmitFlash();
     }
-    if (horizonCtrl && settings.enableHorizon && typeof horizonCtrl.setSemanticState === "function") {
-      horizonCtrl.setSemanticState("running");
-    }
+    applySemanticState("running");
     if (!rippleCtrl || !settings.enableRipple || !lastFrameRect || typeof rippleCtrl.triggerLiftoffBurst !== "function") {
       startLoop();
       return;
@@ -415,7 +795,9 @@ function zuObsidianCreateInstance(boot) {
   }
 
   function onKeyDown(e) {
-    if (disposed || suspended || !e || e.isComposing || e.keyCode === 229) return;
+    /* 组合输入期间（isComposing／keyCode 229／composition 标志）一律忽略：候选确认的 Enter
+     * 不触发 submitPulse，打字波也不与 IME 上屏波叠加（03 §3）。 */
+    if (disposed || suspended || !e || e.isComposing || e.keyCode === 229 || composing) return;
     var compEl = e.target && typeof e.target.closest === "function" ? e.target.closest("[data-composer-layout]") : null;
     if (!compEl) return;
     if (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -444,6 +826,7 @@ function zuObsidianCreateInstance(boot) {
 
   function onPointerLeave() {
     if (rimCtrl) rimCtrl.clearPointer();
+    if (fxCtrl && typeof fxCtrl.clearPointer === "function") fxCtrl.clearPointer();
     if (horizonCtrl && typeof horizonCtrl.setPointer === "function") horizonCtrl.setPointer(0.5, 0.92, false);
     if (rippleCtrl && typeof rippleCtrl.setPointer === "function") rippleCtrl.setPointer(0.5, 0.92, false);
   }
@@ -465,7 +848,7 @@ function zuObsidianCreateInstance(boot) {
   function onWindowFocus() {
     if (disposed) return;
     blurPaused = false;
-    if (horizonCtrl && typeof horizonCtrl.setSemanticState === "function") horizonCtrl.setSemanticState("focus-fade");
+    applySemanticState("focus-fade");
     syncScene(true);
   }
 
@@ -474,6 +857,9 @@ function zuObsidianCreateInstance(boot) {
     syncScene(true);
   }
 
+  function onDocScroll() { markRimBoundsDirty(); }
+  function onDocTransitionRun() { markRimBoundsDirty(); }
+
   function bindListeners() {
     if (listenersBound || typeof document === "undefined" || typeof window === "undefined") return;
     listenersBound = true;
@@ -481,11 +867,18 @@ function zuObsidianCreateInstance(boot) {
     document.addEventListener("pointerdown", onPointerDown, { capture: true, passive: true });
     document.addEventListener("pointerleave", onPointerLeave, { passive: true });
     document.addEventListener("keydown", onKeyDown, { capture: true, passive: true });
+    document.addEventListener("compositionstart", onCompositionStart, { passive: true });
+    document.addEventListener("compositionupdate", onCompositionUpdate, { passive: true });
+    document.addEventListener("compositionend", onCompositionEnd, { passive: true });
+    document.addEventListener("input", onComposerInput, { passive: true });
+    /* 纯位移失效源：scroll 不冒泡但 capture 可达；transitionrun 覆盖过渡引起的位移 */
+    document.addEventListener("scroll", onDocScroll, { capture: true, passive: true });
+    document.addEventListener("transitionrun", onDocTransitionRun, { capture: true, passive: true });
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("resize", onResize, { passive: true });
     window.addEventListener("blur", onWindowBlur);
     window.addEventListener("focus", onWindowFocus);
-    res.add("listeners", 8);
+    res.add("listeners", 14);
     if (typeof window.ResizeObserver === "function") {
       try {
         ro = new window.ResizeObserver(function () { if (!disposed) syncScene(true); });
@@ -501,6 +894,31 @@ function zuObsidianCreateInstance(boot) {
         mo.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-zu-frostrink-frozen"] });
       } catch (e) { mo = null; }
     }
+    /* 真机回修（W5-A07-03 缺陷 B）：遮挡面的出现／撤走不再依赖输入类事件碰巧落在遮挡窗口——
+     * 全文档 childList+subtree 预筛观察：只有新增／删除节点命中遮挡选择器才排一次门控重验
+     * （沿用 180ms 节流，与 attributes 观察共用 syncTimer）；预筛只做选择器匹配不读布局，
+     * 未命中的 DOM 变更零后续工作；稳态零常驻定时器（timer 仅命中后排一次）。 */
+    if (coverMo === null && typeof window.MutationObserver === "function") {
+      var coverRoot = document.body || document.documentElement;
+      if (coverRoot) {
+        try {
+          coverMo = new window.MutationObserver(function (muts) {
+            if (disposed) return;
+            for (var mi = 0; mi < muts.length; mi++) {
+              var m = muts[mi];
+              if (!m) continue;
+              if (zuObsidianCoverHit(m.addedNodes) || zuObsidianCoverHit(m.removedNodes)) {
+                if (syncTimer === null && typeof window.setTimeout === "function") {
+                  syncTimer = window.setTimeout(function () { syncTimer = null; if (!disposed) syncScene(false); }, 180);
+                }
+                break;
+              }
+            }
+          });
+          coverMo.observe(coverRoot, { childList: true, subtree: true });
+        } catch (e) { coverMo = null; }
+      }
+    }
   }
 
   function unbindListeners() {
@@ -510,27 +928,41 @@ function zuObsidianCreateInstance(boot) {
     try { document.removeEventListener("pointerdown", onPointerDown, true); } catch (e) { }
     try { document.removeEventListener("pointerleave", onPointerLeave); } catch (e) { }
     try { document.removeEventListener("keydown", onKeyDown, true); } catch (e) { }
+    try { document.removeEventListener("compositionstart", onCompositionStart); } catch (e) { }
+    try { document.removeEventListener("compositionupdate", onCompositionUpdate); } catch (e) { }
+    try { document.removeEventListener("compositionend", onCompositionEnd); } catch (e) { }
+    try { document.removeEventListener("input", onComposerInput); } catch (e) { }
+    try { document.removeEventListener("scroll", onDocScroll, true); } catch (e) { }
+    try { document.removeEventListener("transitionrun", onDocTransitionRun, true); } catch (e) { }
     try { document.removeEventListener("visibilitychange", onVisibilityChange); } catch (e) { }
     try { window.removeEventListener("resize", onResize); } catch (e) { }
     try { window.removeEventListener("blur", onWindowBlur); } catch (e) { }
     try { window.removeEventListener("focus", onWindowFocus); } catch (e) { }
-    res.add("listeners", -8);
+    res.add("listeners", -14);
     if (ro) { try { ro.disconnect(); } catch (e) { } ro = null; }
     observedComp = null; observedFrame = null;
     if (mo) { try { mo.disconnect(); } catch (e) { } mo = null; }
+    if (coverMo) { try { coverMo.disconnect(); } catch (e) { } coverMo = null; }
     if (wsMo) { try { wsMo.disconnect(); } catch (e) { } wsMo = null; }
     observedRoot = null;
+    rimResyncPending = false;
     if (syncTimer !== null) { try { window.clearTimeout(syncTimer); } catch (e) { } syncTimer = null; }
     if (wsSyncTimer !== null) { try { window.clearTimeout(wsSyncTimer); } catch (e) { } wsSyncTimer = null; }
     if (submitKickTimer !== null) { try { window.clearTimeout(submitKickTimer); } catch (e) { } submitKickTimer = null; }
+    if (imeCommitTimer !== null) { try { window.clearTimeout(imeCommitTimer); } catch (e) { } imeCommitTimer = null; }
+    if (policyStepTimer !== null) { try { window.clearTimeout(policyStepTimer); } catch (e) { } policyStepTimer = null; }
+    if (previewTimer !== null) { try { window.clearTimeout(previewTimer); } catch (e) { } previewTimer = null; }
   }
 
   function diag() {
-    return {
+    var hInfo = horizonCtrl && typeof horizonCtrl.info === "function" ? horizonCtrl.info() : null;
+    var out = {
       id: "obsidian",
+      themeId: "obsidian",
       instance: instanceId,
       version: version,
       mode: mode,
+      t: Date.now(),
       trial: trial,
       phase: phase,
       disposed: disposed,
@@ -540,20 +972,42 @@ function zuObsidianCreateInstance(boot) {
       appearance: lastAppearance,
       isHome: lastIsHome,
       frames: framesDrawn,
-      horizon: horizonCtrl ? horizonCtrl.info() : null,
+      semantic: hInfo && hInfo.semantic ? hInfo.semantic : "idle",
+      linkPhase: linkPhase,
+      policyLevel: effPolicyLevel,
+      policyReason: policyReason,
+      effAmbient: Math.round(effectiveAmbient() * 1000) / 1000,
+      lightFx: settings.lightFx,
+      weatherLight: weatherLight,
+      preview: semanticPreviewActive(),
+      previewState: semanticPreviewActive() ? previewName : null,
+      horizon: hInfo,
       ripple: rippleCtrl ? rippleCtrl.info() : null,
       rim: rimCtrl ? rimCtrl.info() : null,
       resources: res.all(),
       unknownMessages: unknownMessages
     };
+    if (lastEvent) out.lastEvent = { kind: lastEvent.kind, seq: lastEvent.seq, t: lastEvent.t };
+    return out;
+  }
+
+  /* IF-v1 v1.0.1 §3.1：实例键登记值优先是函数，读取时现算（资源页签靠相邻两拍 frames／t 前进差分，
+   * 静态数据行会让 frames 永不前进）。与 themeId 键共用同一个 diag 函数，返回对象已补
+   * themeId／t（instance／version／mode 原有）五要素；row 为有界纯数据（可含 lastEvent）。 */
+  function zeroDiagSnapshot() {
+    return { instance: instanceId, themeId: "obsidian", disposed: true, phase: "disposed", instances: 0, tickers: 0, listeners: 0, textures: 0, canvases: 0, audioContexts: 0 };
   }
 
   function publishDiag() {
     try {
       if (typeof window !== "undefined") {
         diag.__zuInstance = instanceId;
-        window.__raxThemeDiags = window.__raxThemeDiags && typeof window.__raxThemeDiags === "object" ? window.__raxThemeDiags : {};
+        if (!window.__raxThemeDiags || typeof window.__raxThemeDiags !== "object") {
+          window.__raxThemeDiags = Object.create(null);
+        }
         window.__raxThemeDiags.obsidian = diag;
+        window.__raxThemeDiags[instanceId] = diag;
+        ZU_OBSIDIAN_INSTANCE_DIAGS[instanceId] = diag;
         window.__raxThemeDiag = diag;
       }
     } catch (e) { }
@@ -605,7 +1059,13 @@ function zuObsidianCreateInstance(boot) {
         contract: contract,
         L: L || function (zh) { return zh; },
         status: function () { return diag(); },
-        onPreview: function (nextSettings, nextRuntime) { applySettings(nextSettings, nextRuntime, true); }
+        onPreview: function (nextSettings, nextRuntime) { applySettings(nextSettings, nextRuntime, true); },
+        /* W4（06 任务反馈）：手动预览——设置页「预览」按钮模拟状态，只走同一渲染通路并打
+         * preview:true 诊断标记；真实遥测到达即清（applyEventKind／env 不经此入口）。 */
+        onPreviewState: function (name) {
+          if (name === null || name === undefined) clearSemanticPreview();
+          else setSemanticPreview(name);
+        }
       });
     }
     if (ui) ui.open({ settings: settings, runtime: runtime, stats: msg.stats || null });
@@ -618,8 +1078,10 @@ function zuObsidianCreateInstance(boot) {
     unbindListeners();
     if (ui) { try { ui.close(); } catch (e) { } ui = null; uiSlot = null; }
     if (rimCtrl) { try { rimCtrl.dispose(); } catch (e) { } rimCtrl = null; }
+    if (fxCtrl) { try { fxCtrl.dispose(); } catch (e) { } fxCtrl = null; }
     if (horizonCtrl) { try { horizonCtrl.dispose(); } catch (e) { } horizonCtrl = null; }
     if (rippleCtrl) { try { rippleCtrl.dispose(); } catch (e) { } rippleCtrl = null; }
+    if (previewTimer !== null) { try { window.clearTimeout(previewTimer); } catch (e) { } previewTimer = null; }
     if (bgLayer && typeof bgLayer.remove === "function") bgLayer.remove();
     bgLayer = null;
     lastFrameEl = null;
@@ -632,9 +1094,38 @@ function zuObsidianCreateInstance(boot) {
       try { window.removeEventListener("message", onMessage); res.add("listeners", -1); } catch (e) { }
     }
     try {
-      if (typeof window !== "undefined") {
-        if (window.__raxThemeDiags && window.__raxThemeDiags.obsidian === diag) delete window.__raxThemeDiags.obsidian;
-        if (window.__raxThemeDiag === diag) delete window.__raxThemeDiag;
+      if (typeof window !== "undefined" && window.__raxThemeDiags && typeof window.__raxThemeDiags === "object") {
+        delete ZU_OBSIDIAN_INSTANCE_DIAGS[instanceId];
+        if (window.__raxThemeDiags[instanceId] && typeof window.__raxThemeDiags[instanceId] === "function" &&
+            window.__raxThemeDiags[instanceId].__zuInstance === instanceId) delete window.__raxThemeDiags[instanceId];
+        /* N3（A10 r2）：themeId 键是同包共用锚——先让渡给同包仍在运行的实例（任一剩余），
+         * 没有剩余才删。旧写法无条件删自己的 themeId 键，live＋trial 双实例、trial 先销毁时旧消费者失锚。 */
+        if (window.__raxThemeDiags.obsidian === diag) {
+          var pkgHeir = null;
+          for (var pk in ZU_OBSIDIAN_INSTANCE_DIAGS) {
+            if (Object.prototype.hasOwnProperty.call(ZU_OBSIDIAN_INSTANCE_DIAGS, pk)) { pkgHeir = ZU_OBSIDIAN_INSTANCE_DIAGS[pk]; break; }
+          }
+          if (pkgHeir) window.__raxThemeDiags.obsidian = pkgHeir;
+          else delete window.__raxThemeDiags.obsidian;
+        }
+        /* 单入口让渡（IF-v1 §3.1）：单入口仍指向自己时，让给仍在运行的其它实例——优先同包剩余实例，
+         * 否则实例键／其它包 themeId 键上登记的诊断函数（v1.0.1）取最后一个；没有则留一个返回零资源
+         * 快照的函数（dispose 后 instances=0、资源桶全零，既有契约）。 */
+        if (window.__raxThemeDiag === diag) {
+          var heir = null;
+          for (var rk in ZU_OBSIDIAN_INSTANCE_DIAGS) {
+            if (Object.prototype.hasOwnProperty.call(ZU_OBSIDIAN_INSTANCE_DIAGS, rk)) { heir = ZU_OBSIDIAN_INSTANCE_DIAGS[rk]; break; }
+          }
+          if (!heir) {
+            var ks = Object.keys(window.__raxThemeDiags);
+            for (var k = 0; k < ks.length; k++) {
+              if (ks[k] === instanceId || ks[k] === "obsidian") continue;
+              var val = window.__raxThemeDiags[ks[k]];
+              if (typeof val === "function") heir = val;
+            }
+          }
+          window.__raxThemeDiag = heir || zeroDiagSnapshot;
+        }
       }
     } catch (e) { }
   }
@@ -647,27 +1138,41 @@ function zuObsidianCreateInstance(boot) {
     try { window.addEventListener("message", onMessage); res.add("listeners", 1); } catch (e) { }
   }
 
+  /* IF-v1 §2.4 包侧义务：信封键集恰好（__raxTheme/dir/instance/type 之外只允许 version/generation/seq/kind）、
+   * version===1、generation 等于 boot 代际、seq 安全整数且严格单调递增、kind 在白名单内。
+   * 旧 Core 遇新包安全：事件是新 type，旧包落 default 计数。 */
+  function validEventFrame(msg) {
+    var keys = Object.keys(msg), i;
+    if (keys.length !== 8) return false;
+    for (i = 0; i < keys.length; i++) { if (!EVENT_KEYS[keys[i]]) return false; }
+    if (msg.version !== 1 || msg.generation !== generation) return false;
+    if (typeof msg.seq !== "number" || !Number.isSafeInteger(msg.seq)) return false;
+    if (lastEventSeq !== null && msg.seq <= lastEventSeq) return false;
+    return EVENT_KINDS.indexOf(msg.kind) >= 0;
+  }
+
   function receive(msg) {
     if (disposed || !msg || typeof msg !== "object" || msg.__raxTheme !== nonce || msg.dir !== "host") return;
     if (msg.instance !== instanceId) return;
     switch (msg.type) {
       case "hello":
-        send("ready", { hostApi: 1, version: version, themeId: "obsidian" });
+        /* IF-v1 §2.1 + IF-v1.1 A + IF-v2 §I：caps 声明本包真实消费的能力协议版本（Core 逐键判定，
+         * 旧 Core 忽略多余键；weather 为 W4 消费端能力——光边色调随 weatherSummary.light 响应）。 */
+        send("ready", { hostApi: 1, version: version, themeId: "obsidian", caps: { ai: 1, events: 1, diag: 1, link: 1, policy: 1, weather: 1 } });
         break;
       case "mount":
         mount(msg);
         break;
       case "env":
-        if (msg.env) {
-          var prevPhase = lastAiPhase;
-          env = Object.assign(env, msg.env);
-          var nextPhase = env.ai && env.ai.phase ? env.ai.phase : "idle";
-          lastAiPhase = nextPhase;
-          if ((prevPhase === "generating" || prevPhase === "tool") && nextPhase === "idle") {
-            if (rippleCtrl && settings.enableRipple && typeof rippleCtrl.triggerTideSwell === "function") rippleCtrl.triggerTideSwell();
-            if (horizonCtrl && typeof horizonCtrl.setSemanticState === "function") horizonCtrl.setSemanticState("long-task-complete");
-            pulseHorizon(0.5, 0.95);
-          }
+        /* IF-v1 §2.3：env 载荷平铺在信封上（busy／mobile／panelOpen／ai?），不嵌在 msg.env 下——
+         * 1.0.7 一直读 msg.env（恒 undefined），Core 的忙闲／遮挡／ai 从未送达包内（主代理 W1 集成复验发现）。
+         * W2 S3：相位回 idle 不再触发庆祝——取消（completedInterrupted）不产 success；完成/失败
+         * 庆祝一律由离散 event（success／error）驱动，见 applyEventKind。 */
+        {
+          if (typeof msg.busy === "boolean") env.busy = msg.busy;
+          if (typeof msg.mobile === "boolean") env.mobile = msg.mobile;
+          if (typeof msg.panelOpen === "boolean") env.panelOpen = msg.panelOpen;
+          env.ai = msg.ai && typeof msg.ai === "object" && typeof msg.ai.phase === "string" ? msg.ai : null;
         }
         syncScene(false);
         break;
@@ -693,6 +1198,7 @@ function zuObsidianCreateInstance(boot) {
         break;
       case "ui":
         if (msg.open === false) {
+          clearSemanticPreview(); /* 取消／关闭清理预览（06：恢复原状与原焦点由 UI 层同步做） */
           if (ui) { try { ui.close(); } catch (e) { } ui = null; uiSlot = null; }
         } else {
           openUi(msg);
@@ -700,6 +1206,36 @@ function zuObsidianCreateInstance(boot) {
         break;
       case "statsView":
         if (ui && typeof ui.setStats === "function") ui.setStats(msg.stats || null);
+        break;
+      case "event":
+        /* disposed 后 receive 顶部已拒收；初始化不重播（无事件账回放）。
+         * W2 S3：合法事件更新 lastEvent 闭包账并驱动语义状态光（success 庆祝／error 短红＋抑制窗／
+         * inputPulse·submitPulse 输入局部亮）；retry 只入账。 */
+        if (!validEventFrame(msg)) { unknownMessages++; break; }
+        lastEventSeq = msg.seq;
+        lastEvent = { kind: msg.kind, seq: msg.seq, t: Date.now() };
+        applyEventKind(msg.kind);
+        break;
+      case "link":
+        /* IF-v1.1 B（W2）＋IF-v2 I（W4）：rinkPhase（source=frostrink，10 键）与 weatherSummary
+         * （source=snowtale，12 键）各按来源验帧与单调 seq；旧代／重复／乱序／多余键丢弃并入
+         * unknownMessages 同款计数；晚加入取 Core 回放的当前快照。 */
+        if (msg.kind === "weatherSummary") {
+          if (!validWeatherFrame(msg)) { unknownMessages++; break; }
+          lastWeatherSeq = msg.seq;
+          applyWeatherLight(msg.light);
+          break;
+        }
+        if (!validLinkFrame(msg)) { unknownMessages++; break; }
+        lastLinkSeq = msg.seq;
+        applyLinkPhase(msg.phase);
+        break;
+      case "policy":
+        /* IF-v1.1 C（W2）：policy 仲裁——包内 min(用户上限, 策略上限, 本地安全上限)，一次只改一级，
+         * 先减环境装饰再减闲置帧率；static 只按失效重绘。降级档位与原因写进诊断行供面板显示。 */
+        if (!validPolicyFrame(msg)) { unknownMessages++; break; }
+        lastPolicySeq = msg.seq;
+        onPolicyFrame(msg);
         break;
       case "dispose":
         dispose();
