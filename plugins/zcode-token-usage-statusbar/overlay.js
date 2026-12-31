@@ -69641,7 +69641,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v919";   // v918 old → v919 new（速度格三态：工具在等用户确认时显示「待批 Xs」（琥珀色锁图标）、AskUserQuestion 在等回答时显示「提问 Xs」（问号图标），不再并进「执行中」；亲历的失败轮显示「出错」（红色警示图标）直到下一轮开始，不再回退成更早一段的速度；状态条布局与交互不变）
+    var VERSION = "v920";   // v919 old → v920 new（RaxBox Theme Engine 2.0＋2.1：主题包三线——SnowTale 自然天气/伙伴自治/雪面细节/静态门，FrostRink 新 9 场景+加权播放列表+冬日联动交接，Obsidian obsidian21 十配色+十光效+语义状态光；渲染端 Core 能力协商六键/五档策略仲裁(低电量·隐藏·失焦)/热重载 dispose；⚙ 主题面板八预设+组合导入导出(深嵌套早停校验)+列数迟滞+实际降级文案；主题设置与面板交互不变，旧配置无损迁移）
+    
     
     
     
