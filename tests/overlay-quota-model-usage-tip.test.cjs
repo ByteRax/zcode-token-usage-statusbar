@@ -1179,3 +1179,112 @@ test('v793 调度器：状态变化检测助手＋回执补丁路径的到点翻
   assert.equal(T.cur().fields['wcdl-fiveHour'], '', '标签同步撤掉');
   assert.match(r.tip.style.top || '', /-?\d+px$/, '补丁路径重摆执行无异常');
 });
+
+/* ---------- issue 1117：周窗配速线（7 段刻度＋「现在」竖线；只用周期描述符的起止边界，不引入分日用量） ---------- */
+const W7_START = NOW - 34 * 3600e3;   // 周窗起点＝冻结时钟前 34h：7 天窗已过 34/168＝20.238%，落在第 2 段
+const W7_END = W7_START + 7 * 86400e3;
+function weekly7(extra) {   // bigmodel 口径：resetAt−7d 的滚动 7 天 confirmed 固定窗
+  return period('weekly', Object.assign({ kind: 'fixedWindow', startAtMs: W7_START, endAtMs: W7_END, resetAtMs: W7_END }, extra || {}));
+}
+const WINS_7 = { fiveHour: win(73, NOW + 3 * 3600e3), weekly: win(42, W7_END) };
+const MU_NO_WEEKLY = muOf([period('fiveHour'), period('subscription', { kind: 'subscription' })]);
+function open1117(quota, prefs) {   // 先开一次（装挂钩）→ 冻结时钟 → 推目标帧：周窗行从无到有 → 结构签名变 → innerHTML 按冻结时钟重建
+  const h = harness(prefs ? { prefs } : undefined), ui = h.buildComposer('workspace-main', 'sid_main');
+  h.inject(); h.boot(); h.tick();
+  h.window.__zusageUpdate(h.payload({ quota: quotaPayload(MU_NO_WEEKLY) }));
+  const chip = h.chipOf(ui.wrap);
+  const tip = openTip(h, chip);
+  const T = h.window.__zuMuTest;
+  T.setNow(NOW);
+  h.window.__zusageUpdate(h.payload({ quota }));
+  return { h, chip, tip, T, v: T.cur() };
+}
+
+test('issue 1117：周窗 confirmed 固定窗画配速线——7 段刻度＋「现在」竖线（位置＝已过时间占比）、title 给段位与快慢；5 小时窗不画', () => {
+  const r = open1117(quotaWithWins(muOf([period('fiveHour'), weekly7(), period('subscription', { kind: 'subscription' })]), WINS_7));
+  const p = r.T.pace(weekly7(), NOW);
+  assert.ok(Math.abs(p.pct - 34 / 168 * 100) < 1e-9, '已过占比＝34h/168h');
+  assert.equal(p.dayIdx, 1, '落在第 2 段（0 起）');
+  assert.equal(r.v.paces.weekly, '20.2%', '线位置＝已过时间占比（0.1% 精度）');
+  assert.equal(r.v.titles['pace-weekly'], '竖线＝当前时间位置：第 2/7 天，窗口已过 20% · 已用 42%，比匀速快');
+  assert.equal(r.v.paces.fiveHour, undefined, '5 小时窗不画线');
+  assert.equal(r.v.winByKey.weekly.pace.dayIdx, 1, '视图行带 pace');
+  const html = r.tip.innerHTML;
+  assert.equal((html.match(/data-qi-pace="/g) || []).length, 1, '线元素恰 1 个');
+  assert.ok(/class="qt-mu-track qt-mu-track-pace" data-qi-ttl="pace-weekly" title="[^"]*比匀速快"><span class="qt-mu-fill" data-qi-fill="weekly" style="width:42%"><\/span><span class="qt-mu-pace" data-qi-pace="weekly" aria-hidden="true" style="left:20\.2%"><\/span><\/span>/.test(html),
+    '周条＝刻度槽（title 挂槽）＋填充＋竖线（线在填充之上）');
+  assert.ok(/<span class="qt-mu-track"><span class="qt-mu-fill qt-mu-high" data-qi-fill="fiveHour" style="width:73%"><\/span><\/span>/.test(html), '5 小时条逐字节不变');
+  assert.ok(/\.qt-mu-track\.qt-mu-track-pace\{position:relative;overflow:visible\}/.test(html), '配速槽放开 overflow（刻度探出槽外）');
+  assert.ok(/linear-gradient\(90deg,transparent calc\(14\.2857% - \.5px\)/.test(html) && /calc\(85\.7143% \+ \.5px\)/.test(html), '分隔线画在 k/7（k=1..6）');
+});
+
+test('issue 1117：近似周窗（recent7d 回退）、无周期描述符、已到期等刷新、无百分比的周窗都不画线；边界缺失/非法即 null', () => {
+  const approx = period('recent7d', { quotaWindowKey: 'weekly', link: 'approximate', kind: 'localRange' });
+  let r = open1117(quotaWithWins(muOf([period('fiveHour'), approx]), WINS_7));
+  assert.equal(r.v.winByKey.weekly.link.id, 'recent7d', '前提：周行确实关联到近似周期');
+  assert.equal(r.v.paces.weekly, undefined, '近似周窗不画线');
+  assert.ok(!/data-qi-pace=|class="qt-mu-track qt-mu-track-pace"/.test(r.tip.innerHTML), '无线元素、无刻度槽（CSS 里的规则恒在，只认标记属性与槽类名）');
+  assert.ok(/class="qt-mu-track"><span class="qt-mu-fill" data-qi-fill="weekly" style="width:42%"><\/span><\/span>/.test(r.tip.innerHTML), '周条仍是普通一长条');
+  r = open1117(quotaWithWins(MU_NO_WEEKLY, WINS_7));
+  assert.equal(r.v.paces.weekly, undefined, '无周期描述符的周窗不画线');
+  r = open1117(quotaWithWins(muOf([period('fiveHour'), weekly7({ available: false, reason: 'awaiting_refresh' })]), WINS_7));
+  assert.equal(r.v.paces.weekly, undefined, '已到期等刷新的窗不画线');
+  r = open1117(quotaWithWins(muOf([period('fiveHour'), weekly7()]), { fiveHour: WINS_7.fiveHour, weekly: { resetsAt: W7_END, details: [] } }));
+  assert.equal(r.v.paces.weekly, undefined, '无百分比的周窗无条可画，也不画线');
+  assert.equal(r.T.pace(null, NOW), null, '无描述符');
+  assert.equal(r.T.pace(weekly7({ startAtMs: undefined }), NOW), null, '缺起点');
+  assert.equal(r.T.pace(weekly7({ endAtMs: W7_START }), NOW), null, '终点不晚于起点');
+  assert.equal(r.T.pace(weekly7({ endAtMs: NaN }), NOW), null, '边界非有限数');
+});
+
+test('issue 1117：剩余口径下线＝匀速应有的剩余（100−已过），快慢判定仍按原始已用；时钟推进只补 left 不改签名；越过窗界钳两端', () => {
+  const mu = muOf([period('fiveHour'), weekly7(), period('subscription', { kind: 'subscription' })]);
+  const quota = quotaWithWins(mu, WINS_7);
+  const push = (r) => { r.h.window.__zusageUpdate(r.h.payload({ quota })); return r.T.cur(); };
+  let r = open1117(quota, { 'zusage3.quotaRemain': '1' });
+  assert.equal(r.v.rem, true, '前提：剩余口径');
+  assert.equal(r.v.paces.weekly, '79.8%', '线在「匀速应有的剩余」处');
+  assert.equal(r.v.titles['pace-weekly'], '竖线＝当前时间位置：第 2/7 天，窗口已过 20% · 已用 42%，比匀速快', '快慢按原始已用判，不随显示口径变');
+  const s1 = r.v.struct;
+  r.T.setNow(NOW + 50 * 3600e3);   // 已过 84h＝50%
+  let v = push(r);
+  assert.equal(v.struct, s1, '线位置不进结构签名（不重建 DOM）');
+  assert.equal(v.paces.weekly, '50%', '剩余口径：100−50');
+  r.T.setNow(NOW + 30 * 86400e3);   // 早已过重置点而快照未刷新
+  assert.equal(push(r).paces.weekly, '0%', '越过终点钳在 0（剩余口径）');
+  r.T.setNow(NOW - 30 * 86400e3);   // 早于起点（防御）
+  assert.equal(push(r).paces.weekly, '100%', '早于起点钳在 100');
+  r = open1117(quota);   // 已用口径
+  assert.equal(r.v.paces.weekly, '20.2%');
+  r.T.setNow(NOW + 30 * 86400e3);
+  assert.equal(push(r).paces.weekly, '100%', '越过终点钳在 100（已用口径）');
+  r.T.setNow(NOW - 30 * 86400e3);
+  v = push(r);
+  assert.equal(v.paces.weekly, '0%', '早于起点钳在 0');
+  assert.equal(v.winByKey.weekly.pace.dayIdx, 0, '段位钳在第 1 段');
+});
+
+test('issue 1117：快慢判定带 2pp 容差（贴线显「持平」）；英文文案；title 无百分比时只给位置', () => {
+  const mk = (pct) => quotaWithWins(muOf([period('fiveHour'), weekly7()]), { fiveHour: WINS_7.fiveHour, weekly: win(pct, W7_END) });
+  let r = open1117(mk(21));   // 已过 20.2%：差 0.8pp
+  assert.match(r.v.titles['pace-weekly'], /已用 21%，与匀速持平$/, '差在容差内显持平');
+  r = open1117(mk(10));
+  assert.match(r.v.titles['pace-weekly'], /已用 10%，比匀速慢$/);
+  r.h.window.quotaTest.state().lang = 'en';
+  r.h.window.__zusageUpdate(r.h.payload({ quota: mk(42) }));
+  assert.equal(r.T.cur().titles['pace-weekly'], 'Line = now: day 2/7, 20% of the window elapsed · 42% used, ahead of even pace');
+  assert.equal(r.T.paceTitle(r.T.pace(weekly7(), NOW), 15, true), 'Line = now: day 2/7, 20% of the window elapsed · 15% used, behind even pace');
+  assert.equal(r.T.paceTitle(r.T.pace(weekly7(), NOW), 21, true), 'Line = now: day 2/7, 20% of the window elapsed · 21% used, on even pace');
+  assert.equal(r.T.paceTitle(r.T.pace(weekly7(), NOW), null, false), '竖线＝当前时间位置：第 2/7 天，窗口已过 20%');
+});
+
+test('issue 1117：线在不在进结构签名——描述符同实例仅边界失效时线消失且触发重建（位置变化不触发，见上例）', () => {
+  let r = open1117(quotaWithWins(muOf([period('fiveHour'), weekly7()]), WINS_7));
+  const s0 = r.v.struct;
+  assert.ok(/data-qi-pace="weekly"/.test(r.tip.innerHTML), '前提：线在场');
+  r.h.window.__zusageUpdate(r.h.payload({ quota: quotaWithWins(muOf([period('fiveHour'), weekly7({ startAtMs: undefined })]), WINS_7) }));
+  const v = r.T.cur();
+  assert.equal(v.winByKey.weekly.link.instanceId, weekly7().instanceId, '前提：周期 id/实例/链接/窗口键四项都没变');
+  assert.notEqual(v.struct, s0, '「有无线」翻转 → 签名变');
+  assert.ok(!/data-qi-pace=|class="qt-mu-track qt-mu-track-pace"/.test(r.tip.innerHTML), '线元素随重建消失');
+});

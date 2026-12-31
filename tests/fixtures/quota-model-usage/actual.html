@@ -143,6 +143,8 @@ window.__muDocPd = 0;
   Document.prototype.removeEventListener = function (type) { if (type === 'pointerdown') window.__muDocPd--; return R.apply(this, arguments); };
 })();
 if (QP.get('lang') === 'en') { try { localStorage.setItem('zusage3.lang', 'en'); } catch (e) { } }
+/* issue 1117：remain=1 以「显示剩余额度」口径启动（配速线在剩余口径下标 100−已过）；不带该参时清掉，防跨用例残留 */
+try { if (QP.get('remain') === '1') localStorage.setItem('zusage3.quotaRemain', '1'); else localStorage.removeItem('zusage3.quotaRemain'); } catch (e) { }
 try { localStorage.removeItem('zusage3.mascotEnabled'); localStorage.setItem('zusage3.mascotMode', 'off'); } catch (e) { }
 var AS_OF = Date.now();
 function ms(min) { return AS_OF + min * 60000; }

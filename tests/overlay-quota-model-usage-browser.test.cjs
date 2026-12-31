@@ -522,4 +522,104 @@ test('v793 真浏览器：多窗口独立倒计时、无重置时间不渲染、
   assert.equal(s.soft, true, '到点转次级样式（不再强调）');
 });
 
+test('issue 1117 真浏览器：周窗配速线——刻度槽放开 overflow、竖线按已过时间落在槽内并探出槽外、时钟推进只补 left 不重建、近似周窗不画、剩余口径线在 100−已过', { skip: skipReason }, async (t) => {
+  const b = await startBrowser(t);
+  await b.call('Emulation.setDeviceMetricsOverride', { width: 470, height: 660, deviceScaleFactor: 1, mobile: false });
+  /* 量测：周行槽 / 竖线 / ::before 刻度 的几何与计算样式 */
+  const read = `(() => {
+    const tip = document.getElementById('card');
+    const row = tip.querySelector('.qt-mu-win[data-qi-period="weekly"]');
+    const track = row.querySelector('.qt-mu-track');
+    const line = track.querySelector('.qt-mu-pace');
+    const five = tip.querySelector('.qt-mu-win[data-qi-period="fiveHour"]');
+    const r = (n) => n.getBoundingClientRect();
+    const tr = r(track), lr = line ? r(line) : null;
+    const cs = getComputedStyle(track), bs = getComputedStyle(track, '::before');
+    return { paceCls: track.classList.contains('qt-mu-track-pace'), overflow: cs.overflow, position: cs.position,
+      beforeContent: bs.content, beforeTop: bs.top, beforeBottom: bs.bottom, beforeBg: bs.backgroundImage.slice(0, 40),
+      lineCount: tip.querySelectorAll('.qt-mu-pace').length, left: line ? line.style.left : null,
+      lineX: lr ? lr.left + lr.width / 2 : null, trackL: tr.left, trackW: tr.width, trackH: tr.height, trackTop: tr.top, trackBottom: tr.bottom,
+      lineH: lr ? lr.height : null, lineW: lr ? lr.width : null, lineTop: lr ? lr.top : null, lineBottom: lr ? lr.bottom : null,
+      fivePace: five.querySelector('.qt-mu-track').classList.contains('qt-mu-track-pace'),
+      fillW: track.querySelector('.qt-mu-fill').style.width,
+      title: track.getAttribute('title'), ttl: track.getAttribute('data-qi-ttl'),
+      ariaHidden: line ? line.getAttribute('aria-hidden') : null, pointerEvents: line ? getComputedStyle(line).pointerEvents : null,
+      rowH: r(row).height, fiveRowH: r(five).height,
+      docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      tipOverflow: tip.scrollWidth > tip.clientWidth + 1 };
+  })()`;
+  /* 冻结时钟到页面加载后 60 分钟并重画（夹具周窗 = [−155min, +160min] → 已过 215/315 = 68.254%）；线节点打探针验证不重建 */
+  const freeze = `(() => {
+    const tip = document.getElementById('card');
+    const line = tip.querySelector('.qt-mu-pace');
+    if (line) line.__probe = 'keep';
+    const T = window.__zuMuTest;
+    T.setNow(T.cur().winByKey.weekly.link.endAtMs - 160 * 60000 + 60 * 60000);
+    window.__zusageUpdate(framePayload(SCENARIOS.glm));
+    const l2 = tip.querySelector('.qt-mu-pace');
+    return { probe: l2 ? l2.__probe : null, expect: T.cur().paces.weekly };
+  })()`;
+  const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, msg + '：' + a + ' vs ' + b);
+
+  await open(b, 'scenario=glm&theme=dark&period=fiveHour');
+  await hoverChipToTip(b);
+  await b.waitFor(`document.querySelector('[data-qi-f="total"]').textContent !== '—'`, 'numbers did not land', 100);
+  let g = await b.evaluate(read);
+  assert.equal(g.paceCls, true, '周行槽带配速类');
+  assert.equal(g.fivePace, false, '5 小时行槽不带配速类');
+  assert.equal(g.lineCount, 1, '线元素恰 1 个');
+  assert.equal(g.overflow, 'visible', '配速槽放开 overflow（刻度探出槽外）');
+  assert.equal(g.position, 'relative', '配速槽是定位基准');
+  assert.equal(g.beforeContent, '""', '刻度走 ::before');
+  assert.equal(g.beforeTop, '-3px', '刻度向上探出 3px');
+  assert.equal(g.beforeBottom, '-3px', '刻度向下探出 3px');
+  assert.match(g.beforeBg, /^linear-gradient\(90deg/, '刻度是等分分隔线渐变');
+  assert.equal(g.pointerEvents, 'none', '线不吃指针');
+  assert.equal(g.ariaHidden, 'true', '线对读屏隐藏');
+  assert.equal(g.ttl, 'pace-weekly', '悬停说明挂槽的 title 补丁键');
+  assert.match(g.title, /^竖线＝当前时间位置：第 \d\/7 天，窗口已过 \d+% · 已用 42%，(比匀速快|比匀速慢|与匀速持平)$/, 'title：位置＋快慢');
+  assert.ok(g.lineX > g.trackL && g.lineX < g.trackL + g.trackW, '线落在槽内');
+  near(g.lineH, g.trackH + 6, 0.6, '线高＝槽高＋上下各 3px');
+  near(g.lineW, 2, 0.1, '线宽 2px');
+  near(g.lineTop, g.trackTop - 3, 0.6, '线上沿探出槽顶 3px');
+  near(g.lineBottom, g.trackBottom + 3, 0.6, '线下沿探出槽底 3px');
+  near(g.rowH, g.fiveRowH, 1, '周行高度与 5 小时行一致（刻度与线不占文档流）');
+  assert.equal(g.docOverflow, false, '文档无横向溢出');
+  assert.equal(g.tipOverflow, false, '浮层无横向溢出');
+  /* 冻结时钟重画：结构不变 → 同一节点只改 left/title；位置＝已过 68.254% */
+  let f = await b.evaluate(freeze);
+  assert.equal(f.probe, 'keep', '线节点未重建（同一 DOM 节点）');
+  assert.equal(f.expect, '68.3%', '视图模型线位置');
+  g = await b.evaluate(read);
+  assert.equal(g.left, '68.3%', '补丁写入 left');
+  near(g.lineX, g.trackL + 215 / 315 * g.trackW, 1.5, '线中心 x＝槽左＋已过占比×槽宽');
+  assert.equal(g.fillW, '42%', '已用口径：填充宽＝已用 42%');
+  assert.match(g.title, /^竖线＝当前时间位置：第 5\/7 天，窗口已过 68% · 已用 42%，比匀速慢$/, 'title 跟随时钟补丁（215/315 → 第 5 段）');
+  /* 近似周窗：推一帧把周周期换成 recent7d 回退 → 结构变 → 重建后无线、槽回到 overflow:hidden */
+  const approx = await b.evaluate(`(() => {
+    const f = framePayload(SCENARIOS.glm), mu = f.quota.sources.bigmodel.modelUsage;
+    mu.periods = [mu.periods[0], Object.assign({}, mu.periods[1], { id: 'recent7d', instanceId: 'recent7d:1', link: 'approximate', kind: 'localRange', exactness: 'approximate' }), mu.periods[2]];
+    window.__zusageUpdate(f);
+    const tip = document.getElementById('card');
+    const track = tip.querySelector('.qt-mu-win[data-qi-period="recent7d"] .qt-mu-track');
+    return { lineCount: tip.querySelectorAll('.qt-mu-pace').length, paceCls: track.classList.contains('qt-mu-track-pace'),
+      overflow: getComputedStyle(track).overflow, ttl: track.getAttribute('data-qi-ttl') };
+  })()`);
+  assert.equal(approx.lineCount, 0, '近似周窗无线');
+  assert.equal(approx.paceCls, false, '近似周窗槽无配速类');
+  assert.equal(approx.overflow, 'hidden', '普通槽保持 overflow:hidden');
+  assert.equal(approx.ttl, null, '普通槽无 title 补丁键');
+  /* 剩余口径：线标「匀速应有的剩余」＝100−68.254＝31.7%；填充＝剩余 58% */
+  await open(b, 'scenario=glm&theme=dark&period=fiveHour&remain=1');
+  await hoverChipToTip(b);
+  await b.waitFor(`document.querySelector('[data-qi-f="total"]').textContent !== '—'`, 'numbers did not land', 100);
+  f = await b.evaluate(freeze);
+  assert.equal(f.expect, '31.7%', '剩余口径：100−已过');
+  g = await b.evaluate(read);
+  assert.equal(g.left, '31.7%');
+  near(g.lineX, g.trackL + 100 / 315 * g.trackW, 1.5, '线中心 x＝槽左＋(100−215)/315×槽宽');
+  assert.equal(g.fillW, '58%', '剩余口径：填充宽＝剩余 58%');
+  assert.match(g.title, /已用 42%，比匀速慢$/, '快慢仍按原始已用判');
+});
+
 });

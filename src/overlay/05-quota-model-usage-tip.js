@@ -309,6 +309,41 @@ function zuMuLinkMap(mu) {   // 窗口行 key → 关联周期（confirmed 优�
   }
   return map;
 }
+/* ---------- issue 1117：周窗配速线（纯函数；nowMs 可注入以便冻结时间单测） ----------
+ * 周额度条按窗口时间等分 7 段（滚动 7 天窗即每段一天），竖线标「现在」在窗口里的位置：填充边越过线＝用量快于匀速。
+ * 只用周期描述符自带的起止边界（confirmed 固定窗才画；近似窗、边界缺失、已到期等刷新的不画），不引入分日用量——
+ * 额度与本地 token 统计互不推导（docs/rules/quota.md §5）。 */
+var ZU_MU_PACE_SEGS = 7;   /* 等分段数（周窗 7 天） */
+var ZU_MU_PACE_TOL = 2;    /* 「与匀速持平」容差（百分点）：线两侧 2pp 内不报快慢，防贴线时文案来回翻 */
+function zuMuPace(link, nowMs) {   // → { pct, dayIdx }｜null；pct=窗口已过时间占比（0..100 钳位），dayIdx=当前段（0 起）
+  if (!link || link.link !== "confirmed" || link.available === false) return null;
+  var s = link.startAtMs, e = link.endAtMs;
+  if (typeof s !== "number" || typeof e !== "number" || !isFinite(s) || !isFinite(e) || !(e > s)) return null;
+  var now = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now();
+  var frac = (now - s) / (e - s);
+  return { pct: Math.max(0, Math.min(100, frac * 100)), dayIdx: Math.min(ZU_MU_PACE_SEGS - 1, Math.max(0, Math.floor(frac * ZU_MU_PACE_SEGS))) };
+}
+function zuMuPacePos(pace, rem) {   // 线在条上的位置：已用口径＝已过时间；剩余口径＝匀速应有的剩余（100−已过）——两种口径下线都是「填充边按匀速该在的位置」
+  return Math.round((rem ? 100 - pace.pct : pace.pct) * 10) / 10 + "%";
+}
+function zuMuPaceTitle(pace, usedPct, en) {   // 线的悬停说明：位置＋与匀速的快慢（usedPct 非 number 时只给位置）
+  var day = pace.dayIdx + 1, elapsed = Math.round(pace.pct) + "%";
+  var head = en ? "Line = now: day " + day + "/" + ZU_MU_PACE_SEGS + ", " + elapsed + " of the window elapsed"
+    : "竖线＝当前时间位置：第 " + day + "/" + ZU_MU_PACE_SEGS + " 天，窗口已过 " + elapsed;
+  if (typeof usedPct !== "number" || !isFinite(usedPct)) return head;
+  var diff = usedPct - pace.pct;
+  var verdict = diff > ZU_MU_PACE_TOL ? (en ? "ahead of even pace" : "比匀速快")
+    : diff < -ZU_MU_PACE_TOL ? (en ? "behind even pace" : "比匀速慢") : (en ? "on even pace" : "与匀速持平");
+  return head + (en ? " · " + Math.round(usedPct) + "% used, " + verdict : " · 已用 " + Math.round(usedPct) + "%，" + verdict);
+}
+function zuMuPaceTicksCss() {   // 7 段等分的 6 道分隔线：k/7 处 1px 竖线（k=1..6），画在透明底上；颜色复用次级文字 Token
+  var c = "var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))", stops = [], k, p;
+  for (k = 1; k < ZU_MU_PACE_SEGS; k++) {
+    p = (k * 100 / ZU_MU_PACE_SEGS).toFixed(4) + "%";
+    stops.push("transparent calc(" + p + " - .5px)", c + " calc(" + p + " - .5px)", c + " calc(" + p + " + .5px)", "transparent calc(" + p + " + .5px)");
+  }
+  return "linear-gradient(90deg," + stops.join(",") + ")";
+}
 function zuMuOtherSourcesRow(d, rem) {   // quotaTipHTML 的 otherSourcesRow 同款逻辑（其余启用源的摘要）
   if (!d.all || !d.all.sources || typeof d.all.sources !== "object") return "";
   var others = [];
@@ -404,8 +439,10 @@ function zuMuView(d, el, nowArg) {
     } else if (cdStatus === "stale") {
       cdLabel = en ? "Last query" : "上次查询";   // 过期快照：标来源，不给精确倒计时
     }
+    var link = links[wk] || null;
+    var pace = wk === "weekly" && pct != null ? zuMuPace(link, nowMs) : null;   // issue 1117：只有周窗画配速线（无百分比即无条，线也无处画）
     wins.push({
-      key: wk, label: zuMuWinLabel(wk), link: links[wk] || null, pct: pct, shown: shown, amount: amt,
+      key: wk, label: zuMuWinLabel(wk), link: link, pct: pct, shown: shown, amount: amt, pace: pace,
       high: shown != null && shown >= 70,
       resetAtMs: resetAtMs, resetKind: resetKind, countdownStatus: cdStatus,
       cdLabel: cdLabel, cdText: cdText,
@@ -533,7 +570,7 @@ function zuMuView(d, el, nowArg) {
   for (var mi = 0; mi < meta.length; mi++) if (meta[mi][2] !== "tools") fields["meta-" + mi] = meta[mi][1];   // QUI-U-02：元信息值进补丁面（已转义 HTML，patch 走 innerHTML）；工具行走专用字段
   if (toolCallsTxt) fields.tcalls = toolCallsTxt;
   if (toolResetAt != null) { fields.treset = toolResetTxt; titles.treset = toolResetFull; }
-  var fills = {}, winAttrs = {}, winByPeriod = {}, tabAttrs = {};
+  var fills = {}, paces = {}, winAttrs = {}, winByPeriod = {}, tabAttrs = {};
   for (i = 0; i < wins.length; i++) {
     var x = wins[i];
     fields["wlabel-" + x.key] = x.label;
@@ -548,6 +585,10 @@ function zuMuView(d, el, nowArg) {
       titles["wrt-" + x.key] = x.resetFull;
     }
     if (x.pct != null) fills[x.key] = Math.max(0, Math.min(100, x.shown)) + "%";
+    if (x.pace) {   // issue 1117：线位置进补丁面（随时钟/口径变，不进结构签名；「有无线」才进签名）；悬停说明走 title 补丁键
+      paces[x.key] = zuMuPacePos(x.pace, rem);
+      titles["pace-" + x.key] = zuMuPaceTitle(x.pace, x.pct, en);
+    }
     if (x.link) {
       var yes = x.link.id === selected, approx = x.link.link === "approximate";
       winAttrs[x.key] = { pressed: yes ? "true" : "false", selected: yes && !approx, linked: yes && approx ? "approximate" : "", high: x.high };
@@ -566,7 +607,7 @@ function zuMuView(d, el, nowArg) {
     meta.map(function (mrow) { return [mrow[0], mrow[2] || "", mrow[2] === "tools" && toolResetAt != null ? 1 : 0]; }),
     noData || "",
     periods.map(function (p) { return [p.id, p.instanceId, p.link || "", p.quotaWindowKey || ""]; }),
-    wins.map(function (x2) { return [x2.key, x2.label, x2.link ? x2.link.id : "", x2.amount ? 1 : 0, x2.pct != null ? 1 : 0, x2.resetAtMs != null ? 1 : 0, x2.resetKind]; }),
+    wins.map(function (x2) { return [x2.key, x2.label, x2.link ? x2.link.id : "", x2.amount ? 1 : 0, x2.pct != null ? 1 : 0, x2.resetAtMs != null ? 1 : 0, x2.resetKind, x2.pace ? 1 : 0]; }),
     interactive ? 1 : 0, priceLabel, qrLine ? 1 : 0
   ]);
 
@@ -583,7 +624,7 @@ function zuMuView(d, el, nowArg) {
     title: title, sub: sub, bal: bal, meta: meta, wins: wins, rem: rem, priceLabel: priceLabel,
     toolResetAt: toolResetAt,
     winByKey: wins.reduce(function (acc, w2) { acc[w2.key] = w2; return acc; }, {}),
-    fields: fields, titles: titles, fills: fills, winAttrs: winAttrs, winByPeriod: winByPeriod, tabAttrs: tabAttrs,
+    fields: fields, titles: titles, fills: fills, paces: paces, winAttrs: winAttrs, winByPeriod: winByPeriod, tabAttrs: tabAttrs,
     single: periods.length === 1, struct: struct
   };
 }
@@ -635,6 +676,12 @@ function zuMuCss() {
     t + " .qt-mu-track{display:block;height:4px;border-radius:5px;background:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.08)));margin-top:5px;overflow:hidden}" +
     t + " .qt-mu-fill{display:block;height:100%;border-radius:5px;background:var(--zu-ui-c-success,var(--color-success,#46bf72))}" +
     t + " .qt-mu-fill.qt-mu-high{background:var(--zu-ui-c-warning,var(--color-warning,#ff8a30))}" +
+    /* issue 1117 周窗配速：槽按窗口时间等分 7 段——6 道分隔线画在槽的 ::before（压在填充之上），竖线标「现在」。
+     * 4px 槽高内画不出可辨的刻度：分隔线与竖线都探出槽外 3px（落在槽上 5px／下 4px 的外边距里，不碰文字），槽因此放开 overflow
+     * （填充自带 5px 圆角，裁不裁一样）。分隔线 1px 次级灰、竖线 2px 前景色，贴线时可辨；线不吃指针，悬停说明挂在槽的 title 上。 */
+    t + " .qt-mu-track.qt-mu-track-pace{position:relative;overflow:visible}" +
+    t + " .qt-mu-track-pace::before{content:\"\";position:absolute;left:0;right:0;top:-3px;bottom:-3px;pointer-events:none;background:" + zuMuPaceTicksCss() + "}" +
+    t + " .qt-mu-pace{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;border-radius:1px;background:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));pointer-events:none}" +
     /* 元信息行 */
     t + " .qt-mu-meta{padding:5px 7px;min-height:24px}" +
     t + " .qt-mu-mrow{display:flex;gap:8px;margin:3px 0;align-items:flex-start}" +
@@ -729,8 +776,13 @@ function zuMuWinHtml(x, view) {
   var f = view.fields;
   var right = (x.amount ? '<span class="qt-mu-val" data-qi-f="wamt-' + x.key + '">' + zuMuEsc(x.amount) + "</span>" : "") +
     '<span class="qt-mu-val ' + (x.high ? "qt-mu-warn" : "qt-mu-used") + '" data-qi-f="wpct-' + x.key + '">' + zuMuEsc(f["wpct-" + x.key]) + "</span>";
+  /* issue 1117：周窗 confirmed 固定窗的槽带配速刻度与「现在」竖线；悬停说明挂槽的 title（2px 线不吃指针，悬停不到） */
   var track = x.pct != null
-    ? '<span class="qt-mu-track"><span class="qt-mu-fill' + (x.high ? " qt-mu-high" : "") + '" data-qi-fill="' + x.key + '" style="width:' + (view.fills[x.key] || "0%") + '"></span></span>'
+    ? '<span class="qt-mu-track' + (x.pace ? " qt-mu-track-pace" : "") + '"' +
+        (x.pace ? ' data-qi-ttl="pace-' + x.key + '" title="' + zuMuEsc(view.titles["pace-" + x.key] || "") + '"' : "") + ">" +
+      '<span class="qt-mu-fill' + (x.high ? " qt-mu-high" : "") + '" data-qi-fill="' + x.key + '" style="width:' + (view.fills[x.key] || "0%") + '"></span>' +
+      (x.pace ? '<span class="qt-mu-pace" data-qi-pace="' + x.key + '" aria-hidden="true" style="left:' + (view.paces[x.key] || "0%") + '"></span>' : "") +
+      "</span>"
     : "";
   var resetRow = x.resetAtMs != null ? zuMuResetRowHtml(x, f) : "";   // v793：重置区独立成行（第一行只剩名称与百分比）
   var inner = '<span class="qt-mu-row"><span class="qt-mu-label" data-qi-f="wlabel-' + x.key + '">' + zuMuEsc(x.label) + "</span>" +
@@ -863,6 +915,12 @@ function zuMuPatch(view) {
       var target = wv != null ? wv : "0%";
       if (node.style.width !== target) node.style.width = target;
       node.classList.toggle("qt-mu-high", !!(view.winAttrs[fillKey] && view.winAttrs[fillKey].high));
+      return;
+    }
+    var paceKey = node.getAttribute("data-qi-pace");
+    if (paceKey) {   // issue 1117：配速线位置随时钟/口径变化只改 left（线元素在不在由结构签名决定）
+      var pTarget = view.paces[paceKey];
+      if (pTarget != null && node.style.left !== pTarget) node.style.left = pTarget;
       return;
     }
     var per = node.getAttribute("data-qi-period");
@@ -1219,7 +1277,8 @@ function zuMuEnsureWiring() {
       onResult: zuMuOnResult, periodLabel: zuMuPeriodLabel, tps: zuMuTpsText, scopeText: zuMuScopeText,
       onHide: zuMuOnHide, leave: zuMuLeave, syncShell: zuMuSyncShell,
       countdown: zuMuCountdown, timeTiers: zuMuTimeTiers, parseTime: zuMuParseTime, setNow: function (ms) { zuMuNowOverride = ms; },
-      cdArm: zuMuCdArm, cdStop: zuMuCdStop, cdTimer: function () { return zuMuCdTimer; }
+      cdArm: zuMuCdArm, cdStop: zuMuCdStop, cdTimer: function () { return zuMuCdTimer; },
+      pace: zuMuPace, pacePos: zuMuPacePos, paceTitle: zuMuPaceTitle
     };
   }
 }
