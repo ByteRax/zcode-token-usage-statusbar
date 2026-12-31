@@ -1066,13 +1066,16 @@ class Hot3MultiprocessTests(Hot3MultiprocessFixture):
                   self.spawn(self.repo, "--verify", wait=0), self.spawn(self.repo, "--status", wait=0)]
         time.sleep(0.5)
         self.assertTrue(all(kid.running() for kid in rest + extras[:2]), "X 拿着部署锁：后来的发布、gc、recover 都在等它")
+        # verify 只读、不等锁：趁 X 还停在停点（在途事务还在）时收它的回执。原写法是放行之后才收，依赖
+        # 「verify 子进程在放行前就已经起来并读过清单」——Windows 上进程启动更慢，读到的是 X 提交之后的清单
+        # （每日巡检 2026-12-31 WDA-546）
+        code, report, _out = extras[2].done(60)
+        self.assertEqual((code, report["outcome"]), (1, "RECOVERY_REQUIRED"), "verify：它跑的时候还有在途事务，如实报需恢复")
         self.release("gate-x")
         for kid in [holder] + rest:
             self.landed(kid.done(60), " ".join(kid.argv[-3:]))
         self.assertEqual(extras[0].done(60)[0], 0, "gc")
         self.assertIn(extras[1].done(60)[0], (0, 1), "recover：有在途事务时如实报需恢复（退出码 1），不接管活着的所有者")
-        code, report, _out = extras[2].done(60)
-        self.assertEqual((code, report["outcome"]), (1, "RECOVERY_REQUIRED"), "verify：它跑的时候还有在途事务，如实报需恢复")
         self.assertEqual(extras[3].done(60)[0], 0, "status")
         self.assertLess(time.time() - began, 60.0, "总耗时有上限")
         with deploy_hot.deploy_lock(self.run, timeout=0.5):

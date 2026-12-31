@@ -47,7 +47,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 if str(HERE.parent) not in sys.path:
     sys.path.insert(0, str(HERE.parent))
-from runtime_lock import (FileLockBusy, _discard_tmp, _gen_epoch, _replace_retrying, _unlink_retrying,   # noqa: E402
+from runtime_lock import (FileLockBusy, _REPLACE_ATTEMPTS, _REPLACE_WAIT_S, _discard_tmp, _gen_epoch,   # noqa: E402
+                          _replace_retrying, _unlink_retrying,
                           bounded_mkstemp, canonical_path, file_lock, fsync_dir as _fsync_dir, process_alive,
                           read_gen_evidence)
 
@@ -587,11 +588,25 @@ class Store:
         return row
 
     def _read_regular(self, path):
-        """只读可信根内的常规文件：拒绝符号链接／重解析点／目录／越界。读不到返回 None。"""
+        """只读可信根内的常规文件：拒绝符号链接／重解析点／目录／越界。读不到返回 None。
+        Windows 上另一个进程可能正在 os.replace 这个文件：写侧有 _replace_retrying 重试，读侧同样会撞上瞬时的
+        共享冲突（lstat／open 报 PermissionError；读完 lstat 后文件被收走则报 FileNotFoundError）——稍等重试，
+        等满仍读不到才按原样处理。文件不在不重试（可选文件常缺席，重试只会白等）。POSIX 的 rename 不影响并发
+        读者，仍只试一次、语义不变（每日巡检 2026-12-31 WDA-544）。"""
         path = Path(path)
-        try:
-            st = os.lstat(str(path))
-        except OSError:
+        attempts = _REPLACE_ATTEMPTS if os.name == "nt" else 1
+        st = None
+        for attempt in range(attempts):
+            try:
+                st = os.lstat(str(path))
+                break
+            except FileNotFoundError:
+                return None
+            except OSError:
+                if attempt == attempts - 1:
+                    return None
+                time.sleep(_REPLACE_WAIT_S)
+        if st is None:
             return None
         if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
             raise Hot3Error("CORRUPT", "协议文件不是常规文件：" + path.name, {"path": path.name})
@@ -603,7 +618,13 @@ class Store:
             raise Hot3Error("CORRUPT", "协议文件越出可信根：" + path.name, {"path": path.name})
         if st.st_size > MAX_OBJECT_BYTES:
             raise Hot3Error("CORRUPT", "协议文件超过大小上限：" + path.name, {"path": path.name})
-        return path.read_bytes()
+        for attempt in range(attempts):
+            try:
+                return path.read_bytes()
+            except (PermissionError, FileNotFoundError):
+                if attempt == attempts - 1:
+                    raise
+                time.sleep(_REPLACE_WAIT_S)
 
     # ---- 内容寻址对象
     def _verified(self, sha):
