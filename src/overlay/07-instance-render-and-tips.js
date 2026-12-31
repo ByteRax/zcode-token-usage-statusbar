@@ -174,6 +174,7 @@
         ["输出", "Out", "正在查看", "Polling"], ["停止", "Stop", "正在停止", "Halting"], ["流程", "Flow", "正在启动", "Starting"],
         ["查阅", "Scan", "正在查阅", "Reading"], ["终端", "Shell", "正在执行", "Running"], ["代码", "Code", "正在运行", "Running"],
         ["电脑", "Cua", "正在操作", "Clicking"],
+        ["待批", "Wait", "等待审批", "Waiting"], ["提问", "Ask", "等待回答", "Asking"],   /* v919 等待态（Await 带计时在默认药丸档放不下，内置浏览器量宽实证） */
       ];
       var m = {};
       for (var i = 0; i < rows.length; i++) { m[rows[i][0]] = rows[i]; m[rows[i][1]] = rows[i]; }
@@ -198,6 +199,10 @@
       if (k === "skill") return "code";
       if (k === "tool") return String(view.toolName || "") === "Agent" ? "bot" : "wrench";
       if (k === "thinking") return "think";
+      /* v919：等待审批=锁、等待回答=问号、出错=警示（只读 kind 结构化字段，与 02 分片左卡 icoPaths 同源） */
+      if (k === "approval") return "lock";
+      if (k === "question") return "help";
+      if (k === "error") return "alert";
       var ph = view.phase;
       return ph === "thinking" ? "think" : ph === "tool" ? "wrench" : "bolt";
     }
@@ -254,6 +259,13 @@
         if (view.avgFace) lab = L("均", "Avg");
       } else if (k === "thinking") {
         lab = L("思考", "Think"); val = zuSpTime(view.elapsedMs);
+      } else if (k === "approval") {
+        /* v919 等待态：标签 + 已等待时长（工具行没写起点时只剩标签，走下方四字说法） */
+        lab = L("待批", "Wait"); val = zuSpTime(view.elapsedMs);
+      } else if (k === "question") {
+        lab = L("提问", "Ask"); val = zuSpTime(view.elapsedMs);
+      } else if (k === "error") {
+        lab = L("出错", "Error");   /* v919：失败轮的静态告警面，无计时 */
       } else if (k === "toolgroup") {
         lab = view.groupKind === "terminal" ? L("终端", "Shell") : L("查阅", "Scan");
         val = zuSpTime(view.elapsedMs);
@@ -312,6 +324,10 @@
         : kind === "bots" ? ico('<g transform="translate(6.8,-1.6) scale(0.78)" stroke-width="2.44"><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M12 8V4H8"/><path d="M15 13v2"/><path d="M9 13v2"/></g><g transform="translate(-0.4,6.8) scale(0.78)" stroke-width="2.44">' + BOT + "</g>")
         : kind === "layers" ? ico('<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>')
         : kind === "code" ? ico('<path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/>')
+        /* v919：等待审批=锁、等待回答=问号、出错=警示（与 02 分片左卡 icoPaths 同源） */
+        : kind === "lock" ? ico('<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>')
+        : kind === "help" ? ico('<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>')
+        : kind === "alert" ? ico('<circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/>')
         : ico('<path d="M13.5 2 3.5 13.5H11L10 22l10.5-12H13l.5-8z"/>');
     }
     /* 速度格全称：aria-label 供读屏（格面精简/省略时仍得全文），data-zu-full 供「···」菜单显示完整状态词。
@@ -3550,6 +3566,9 @@
         skill: L("Skill 执行中", "Skill running"),
         subagent: L("子代理运行中", "Sub-agents running"),
         thinking: L("思考中", "Thinking"),
+        approval: L("等待审批", "Awaiting approval"),   /* v919 等待态与出错态 */
+        question: L("等待回答", "Awaiting answer"),
+        error: L("本轮出错", "Turn failed"),
         estimate: L("生成中（估算）", "Generating (est.)"),
         avg: L("会话平均", "Session average"),
         real: L("本轮实际速度", "Actual speed this turn")

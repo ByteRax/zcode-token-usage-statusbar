@@ -149,6 +149,21 @@
     }
     .tbar:hover, .tbar.sel { opacity: 1; outline: 2px solid var(--fg); }
     .tbar.delta-neg { background: var(--ok); }
+    /* 命中率档：骤降步红标；50% 参考线画在滚动容器外的定位壳上（随内容横滚的容器里放不了固定线） */
+    .tbar.drop { background: var(--err); opacity: 1; }
+    .tl-box { position: relative; }
+    .tl-ref { position: absolute; left: 2px; right: 2px; bottom: 42px; border-top: 1px dashed var(--muted); opacity: .55; pointer-events: none; }   /* 42px 只对无横向滚动条成立（边框 1 + 内边距 2 + 半高 40 − 自身上边框 1）；render() 按实测滚动条高度校正 */
+    .tl-ref > span { position: absolute; right: 2px; top: -13px; }   /* 字号与颜色沿用 .donut-k，不新写字号字面量（UI 一致性棘轮） */
+    .cd-row { cursor: pointer; border-radius: 6px; }
+    .cd-row:hover { background: var(--card2); }
+    /* 「和上一份比」：总量差一行（字号/颜色沿用 .cap-note）、类目增减小标、条目 新／变／移除 标记（外观沿用 .mini-pill） */
+    .cd-sum { flex-wrap: wrap; gap: 4px 8px; align-items: baseline; margin: -4px 0 8px; }
+    .cd-sum b { color: var(--fg); font-variant-numeric: tabular-nums; }
+    .cd-delta { margin-left: 6px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .cd-delta.warn { color: var(--warn); }
+    .cd-tag { margin-right: 5px; padding: 0 5px; line-height: 15px; vertical-align: 1px; font-variant-numeric: tabular-nums; }
+    .cd-tag.warn { color: var(--warn); border-color: var(--warn); }
+    .cd-rem .sub-item-name { text-decoration: line-through; opacity: .75; }
     .toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
     .input {
       flex: 1 1 160px; height: 28px; padding: 0 8px; border-radius: 7px;
@@ -198,6 +213,8 @@
         app_tool_schemas: "#14b8a6", deferred_tool_schemas: "#84cc16", reminders: "#eab308",
         compact_summary: "#f97316", messages: "#3b82f6"
       };
+      /* 分类色；表里没有的分类用灰色兜底（兜底色只写这一处：UI 一致性棘轮按裸色字面量计数） */
+      function catColor(id) { return CAT_COLORS[id] || "#64748b"; }
       var CAT_LABELS = {
         zh: {
           system_prompt: "系统提示词", meta_user_context: "元上下文(规则/记忆)", skills: "技能注入",
@@ -243,6 +260,7 @@
       var turnStale = false;     // 对端没认 turnId：同上
       var timelineMode = "total";
       var pinnedStep = null;
+      var pinnedCentered = null;   // 已滚到正中的选中步：同一个选中步的流式刷新不再拽回滚动位置
       var filterQuery = "";
       var kindFilter = "all";
       var openCats = {};
@@ -351,6 +369,11 @@
         var p = function (n) { return (n < 10 ? "0" : "") + n; };
         return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
       }
+      function fmtClock(ts) {
+        if (!ts) return "—";
+        var d = new Date(ts), p = function (n) { return (n < 10 ? "0" : "") + n; };
+        return p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+      }
       function pctOf(a, b) { return b > 0 ? (a / b * 100).toFixed(1) + "%" : "—"; }
       function splitDonutHtml(split, total, zh) {
         var arr = split || [];
@@ -438,6 +461,42 @@
             '<td>' + fmtCost(m.costUsd, fx) + '</td></tr>';
         }).join("");
       }
+      /* 缓存命中率骤降的「可能原因」文案：后端 _cache_diagnosis 的 reasons.kind → 人话。
+         definitions / compaction 会改变提示词前缀，用 warn 色强调；查不到原因的两种兜底如实说明。 */
+      function cacheReasonLabel(r, zh) {
+        function m(z, e) { return zh ? z : e; }
+        var k = r && r.kind;
+        if (k === "compaction") return m("压缩之后", "after compaction");
+        if (k === "idle") return m("距上一步结束 " + r.minutes + " 分钟", r.minutes + " min since previous step");
+        if (k === "model") return m("换了模型 " + (r.before || "?") + " → " + (r.after || "?"), "model " + (r.before || "?") + " → " + (r.after || "?"));
+        if (k === "provider") return m("换了供应商 " + (r.before || "?") + " → " + (r.after || "?"), "provider " + (r.before || "?") + " → " + (r.after || "?"));
+        if (k === "mode") return m("换了模式 " + (r.before || "?") + " → " + (r.after || "?"), "mode " + (r.before || "?") + " → " + (r.after || "?"));
+        if (k === "definitions") {
+          var parts = (r.changed || []).map(function (x) { return x === "system" ? m("系统提示词", "system prompt") : m("工具定义", "tool schemas"); });
+          return m((parts.join("、") || "提示词") + "变了", (parts.join(" & ") || "prompt") + " changed");
+        }
+        return k === "noCapture"
+          ? m("原因不明（未开抓包，工具定义与提示词是否变化判断不了）", "Unknown (capture is off: cannot tell whether tool schemas or prompts changed)")
+          : m("原因不明", "Unknown");
+      }
+      function cacheDiagnosisHtml(diag, zh) {
+        if (!Array.isArray(diag)) return "";   // 旧后端没有这个字段（视图先于查询脚本生效）：整卡不渲染
+        var rows = diag.slice().reverse();    // 最新在前
+        return '<div class="card"><div class="card-h"><span>' + (zh ? "缓存骤降诊断" : "Cache Drop Diagnosis") + ' <span class="badge">' + (zh ? "推断" : "inferred") + '</span></span><span class="num">' + rows.length + (zh ? " 步" : " steps") + '</span></div>' +
+          '<div class="cap-note" style="margin-bottom:6px"><span>' + (zh
+            ? "判定：上一步命中率 ≥ 50%、这一步低了 30 个百分点以上且缓存读量确实下降（只看主线程的请求）。原因按压缩、缓存有效期与配置变化推断，不是定论。"
+            : "Rule: previous step hit rate ≥ 50%, this step fell by 30+ points and cache reads actually dropped (main-thread requests only). Causes are inferred from compaction, cache lifetime and config changes, not confirmed.") + '</span></div>' +
+          (rows.length ? rows.map(function (f) {
+            var prev = Number(f.prevRate), cur = Number(f.rate), stepNo = String(Number(f.step));   // 步号只经 Number 归一：文本与 data 属性同源
+            return '<div class="qrow cd-row" data-cd-step="' + stepNo + '" title="' + esc(zh ? "点击在时间线里查看这一步" : "Open this step in the timeline") + '">' +
+              '<span><b>#' + esc(stepNo) + '</b> <span class="num">' + esc(fmtDateTime(f.startedAt)) + '</span></span>' +
+              '<span class="num">' + (isFinite(prev) ? prev.toFixed(1) : "—") + '% → <b style="color:var(--err)">' + (isFinite(cur) ? cur.toFixed(1) : "—") + '%</b></span></div>' +
+              '<div class="pills-inline" style="margin-bottom:4px">' + (f.reasons || []).map(function (r) {
+                var strong = r && (r.kind === "definitions" || r.kind === "compaction");
+                return '<span class="mini-pill' + (strong ? " warn" : "") + '">' + esc(cacheReasonLabel(r, zh)) + '</span>';
+              }).join("") + '</div>';
+          }).join("") : '<div class="empty">' + (zh ? "本会话没有检测到命中率骤降" : "No cache-hit drops detected in this session") + '</div>') + '</div>';
+      }
       function renderStatsTab(snap, zh) {
         var html = "";
         var st = snap.stats;
@@ -483,6 +542,8 @@
           // 2. Token Stats：实测五分（缓存读写是 input 的子集）+ 折叠的估算八分类
           html += '<div class="card"><div class="card-h"><span>Token Stats（' + (zh ? "实测" : "measured") + '）</span><span class="num">Cache Hit ' + k.cacheHitRate + '% · ' + fmtCost(k.costUsd, k.fx) + '</span></div>' +
             splitDonutHtml(st.tokenSplit, k.billedTokens, zh) + estimateDetailsHtml(st.tokenBreakdown, st.tokenBreakdownBasis, zh) + '</div>';
+          // 2.1 缓存骤降诊断：每步命中率骤降的「可能原因」（推断；规则写在卡内），点一行跳到时间线的命中率档
+          html += cacheDiagnosisHtml(st.cacheDiagnosis, zh);
 
           // 2.5 Model detail table (Token ↓ / Requests / Avg t/s / Est. cost)
           html += '<div class="card"><div class="card-h"><span>' + (zh ? "模型明细" : "Models") + '</span><span class="num">' + (st.models || []).length + '</span></div>' +
@@ -527,10 +588,41 @@
           var cats = Array.isArray(c.categories) ? c.categories.slice().sort(function (a, b) { return b.tokens - a.tokens; }) : [];
           var totalCatTok = cats.reduce(function (s, x) { return s + (x.tokens || 0); }, 0) || 1;
           var labels = zh ? CAT_LABELS.zh : CAT_LABELS.en;
+          /* 「和上一份比」（extension-main.cjs 的 contextDiff）：较上一步的总量差、每类增减、每条目的 新／变／移除；
+             会改变提示词前缀的定义类变化用警示色（这类变化才可能让缓存失效）。旧扩展进程没有这个字段：只给一句提示。 */
+          var cd = snap.contextDiff && typeof snap.contextDiff === "object" ? snap.contextDiff : null;
+          var cdCats = {}, cdItems = (cd && cd.items) || {}, cdDefs = (cd && Array.isArray(cd.definitions)) ? cd.definitions : [];
+          ((cd && cd.categories) || []).forEach(function (x) { cdCats[x.id] = x; });
+          function cdDelta(id) {
+            var d = cdCats[id];
+            if (!d) return "";
+            return '<span class="cd-delta' + (cdDefs.indexOf(id) >= 0 ? " warn" : "") + '">' + (d.delta > 0 ? "+" : "") + fmtNum(d.delta) + '</span>';
+          }
+          function cdItemTag(id, name) {
+            var it = cdItems[id];
+            if (!it) return "";
+            if ((it.added || []).some(function (x) { return x.name === name; })) return '<span class="mini-pill cd-tag warn">' + (zh ? "新" : "new") + '</span>';
+            var chg = (it.changed || []).filter(function (x) { return x.name === name; })[0];
+            return chg ? '<span class="mini-pill cd-tag">' + (zh ? "变 " : "chg ") + (chg.after - chg.before > 0 ? "+" : "") + fmtNum(chg.after - chg.before) + '</span>' : "";
+          }
+          function removedItemHtml(x) {   // 这一步不再出现的条目：列在末尾、划线
+            return '<div class="sub-item cd-rem"><div class="sub-item-main"><span class="sub-item-name" title="' + esc(x.name) + '">' + esc(x.name) + '</span></div>' +
+              '<span class="num">' + esc(zh ? "已移除 −" : "removed −") + fmtNum(x.tokens) + '</span></div>';
+          }
+          var cdSum = !cd
+            ? '<div class="cap-note cd-sum"><span>' + (zh ? "下一步后这里显示与上一步相比的变化" : "Changes versus the previous step appear after the next step") + '</span></div>'
+            : (function () {
+              var tot = typeof cd.total === "number" ? cd.total : null;
+              var defNames = cdDefs.map(function (id) { return labels[id] || id; });
+              return '<div class="cap-note cd-sum"><span>' + (zh ? "较上一步" : "vs previous step") + ' <b>' + (tot === null ? "—" : (tot >= 0 ? "+" : "") + fmtNum(tot)) + '</b>' + (tot === null ? "" : " tok") + '</span>' +
+                (cd.model ? '<span>' + esc((zh ? "换了模型 " : "model switched ") + (cd.model.before || "?") + " → " + (cd.model.after || "?")) + '</span>' : '') +
+                (defNames.length ? '<span class="warn">' + esc((zh ? "提示词前缀变了：" : "prompt prefix changed: ") + defNames.join(zh ? "、" : ", ") + (zh ? "（缓存可能失效）" : " (cache may be invalidated)")) + '</span>' : '') +
+                (typeof cd.beforeAt === "number" ? '<span class="num">' + esc((zh ? "上一份 " : "previous ") + fmtClock(cd.beforeAt)) + '</span>' : '') + '</div>';
+            })();
           html += '<div class="card"><div class="card-h"><span>Current Context</span><span class="num">' + fmtCompact(used, zh) + (win > 0 ? ' / ' + fmtCompact(win, zh) + ' (' + pct + ')' : '') + '</span></div>' +
             '<div class="bar">' + cats.map(function (cat) {
-              return '<div class="seg" style="width:' + ((cat.tokens / totalCatTok) * 100).toFixed(2) + '%;background:' + (CAT_COLORS[cat.id] || "#64748b") + '"></div>';
-            }).join("") + '</div>' +
+              return '<div class="seg" style="width:' + ((cat.tokens / totalCatTok) * 100).toFixed(2) + '%;background:' + catColor(cat.id) + '"></div>';
+            }).join("") + '</div>' + cdSum +
             (wsDir ? '<div class="ws-bar"><span style="color:var(--muted);white-space:nowrap">' + (zh ? "工作区目录" : "Workspace") + '</span>' + pathBtnHtml(shortPath(wsDir, homeDir), wsDir, zh) + '</div>' : '') +
             cats.map(function (cat) {
               var p = ((cat.tokens / totalCatTok) * 100).toFixed(1) + "%";
@@ -549,18 +641,30 @@
                   }).join("") + '</div>'
                 : "";
 
-              var itemsHtml = items.length
+              var removed = (cdItems[cat.id] && cdItems[cat.id].removed) || [];   // 这一步不再出现的条目：列在末尾、划线
+              var itemsHtml = (items.length || removed.length)
                 ? '<div class="sub-items">' + items.map(function (it) {
                     var ip = itemMap[it.name] || "";
                     var isRawPath = ip && (it.name === ip || it.name.charAt(0) === "/" || it.name.charAt(0) === "~" || /^[A-Za-z]:[\\/]/.test(it.name));
                     var displayTitle = isRawPath ? baseName(it.name) : it.name;
                     return '<div class="sub-item"><div class="sub-item-main"><span class="sub-item-name" title="' + esc(it.name) + '">' + esc(displayTitle) + '</span>' +
                       (ip ? '<div>' + pathBtnHtml(shortPath(ip, homeDir), ip, zh) + '</div>' : '') +
-                      '</div><span class="num">' + fmtNum(it.tokens) + '</span></div>';
-                  }).join("") + '</div>'
+                      '</div><span class="num">' + cdItemTag(cat.id, it.name) + fmtNum(it.tokens) + '</span></div>';
+                  }).join("") + removed.map(removedItemHtml).join("") + '</div>'
                 : "";
-              return '<details data-cat="' + esc(cat.id) + '"' + (isOpen ? ' open' : '') + '><summary class="row"><span class="row-l"><span class="dot" style="background:' + (CAT_COLORS[cat.id] || "#64748b") + '"></span><span>' + esc(labels[cat.id] || cat.id) + '</span></span>' +
-                '<span class="num">' + fmtNum(cat.tokens) + ' · ' + p + '</span></summary>' + catPathsHtml + itemsHtml + '</details>';
+              return '<details data-cat="' + esc(cat.id) + '"' + (isOpen ? ' open' : '') + '><summary class="row"><span class="row-l"><span class="dot" style="background:' + catColor(cat.id) + '"></span><span>' + esc(labels[cat.id] || cat.id) + '</span></span>' +
+                '<span class="num">' + fmtNum(cat.tokens) + ' · ' + p + cdDelta(cat.id) + '</span></summary>' + catPathsHtml + itemsHtml + '</details>';
+            }).join("") +
+            /* 这一步整类消失的类目（上一份有、这一份没有）：当前构成里没有它们的行，差分却算了——补在末尾，
+               默认展开让被移除的条目看得见，用户折叠过就记住（与现存类目同一套 openCats）。 */
+            ((cd && Array.isArray(cd.categories)) ? cd.categories : []).filter(function (x) {
+              return x.delta < 0 && !cats.some(function (c) { return c.id === x.id; });
+            }).map(function (x) {
+              var goneRemoved = (cdItems[x.id] && cdItems[x.id].removed) || [];
+              var goneOpen = openCats[x.id] !== undefined ? openCats[x.id] : true;
+              return '<details data-cat="' + esc(x.id) + '"' + (goneOpen ? ' open' : '') + '><summary class="row"><span class="row-l"><span class="dot" style="background:' + catColor(x.id) + '"></span><span>' + esc(labels[x.id] || x.id) + '</span></span>' +
+                '<span class="num">' + fmtNum(x.before) + ' → 0 <span class="cd-delta' + (cdDefs.indexOf(x.id) >= 0 ? " warn" : "") + '">' + fmtNum(x.delta) + '</span></span></summary>' +
+                (goneRemoved.length ? '<div class="sub-items">' + goneRemoved.map(removedItemHtml).join("") + '</div>' : '') + '</details>';
             }).join("") + '</div>';
         }
         return html || '<div class="card"><div class="empty">' + (zh ? "暂无统计数据" : "No stats available") + '</div></div>';
@@ -571,27 +675,47 @@
         var st = snap.stats;
         if (st && st.ok && Array.isArray(st.steps) && st.steps.length) {
           var steps = st.steps;
+          /* 命中率档（思路借鉴官方 z-devtools 的缓存趋势图）：柱高＝这一步的缓存命中率（缓存读 ÷ 输入，与
+             Cache Hit 同口径）、50% 参考线、骤降步（stats.cacheDiagnosis）红标；没有输入的步画最矮柱。 */
+          var hitMode = timelineMode === "hit";
+          var drops = {};
+          if (hitMode && Array.isArray(st.cacheDiagnosis)) st.cacheDiagnosis.forEach(function (f) { drops[f.step] = f; });
+          var hitOf = function (s) { return s.inputTokens > 0 ? (s.cacheReadTokens / s.inputTokens) * 100 : 0; };
           var vals = steps.map(function (s, idx) {
+            if (hitMode) return hitOf(s);
             if (timelineMode === "delta" && idx > 0) return s.inputTokens - steps[idx - 1].inputTokens;
             return s.inputTokens + s.outputTokens;
           });
-          var maxAbs = Math.max.apply(null, vals.map(function (v) { return Math.abs(v); })) || 1;
+          var maxAbs = hitMode ? 100 : (Math.max.apply(null, vals.map(function (v) { return Math.abs(v); })) || 1);
           html += '<div class="card"><div class="card-h"><span>Context Timeline (' + steps.length + ' steps)</span>' +
             '<div><button class="chip ' + (timelineMode === "total" ? "on" : "") + '" data-tmode="total">Total</button> ' +
-            '<button class="chip ' + (timelineMode === "delta" ? "on" : "") + '" data-tmode="delta">Delta</button></div></div>' +
+            '<button class="chip ' + (timelineMode === "delta" ? "on" : "") + '" data-tmode="delta">Delta</button> ' +
+            '<button class="chip ' + (hitMode ? "on" : "") + '" data-tmode="hit" title="' + esc(zh ? "每步的缓存命中率，骤降的步标红" : "Cache hit rate per step; drops in red") + '">' + (zh ? "命中率" : "Hit rate") + '</button></div></div>' +
+            (hitMode ? '<div class="tl-box">' : '') +
             '<div class="timeline-wrap">' + steps.map(function (s, idx) {
               var v = vals[idx];
               var h = Math.max(4, Math.round((Math.abs(v) / maxAbs) * 80));
-              var cls = "tbar" + (v < 0 ? " delta-neg" : "") + (pinnedStep === s.step ? " sel" : "");
-              return '<div class="' + cls + '" style="height:' + h + 'px" data-step="' + s.step + '" title="Step #' + s.step + ': ' + fmtNum(v) + ' tok · ' + (s.tps || 0) + ' tok/s"></div>';
-            }).join("") + '</div>';
+              var cls = "tbar" + (hitMode ? (drops[s.step] ? " drop" : "") : (v < 0 ? " delta-neg" : "")) + (pinnedStep === s.step ? " sel" : "");
+              var title = hitMode
+                ? "Step #" + s.step + ": " + (s.inputTokens > 0 ? v.toFixed(1) + "% " + (zh ? "命中" : "hit") : (zh ? "无输入" : "no input")) +
+                  " · cache " + fmtNum(s.cacheReadTokens) + " / in " + fmtNum(s.inputTokens) + (drops[s.step] ? (zh ? " · 骤降" : " · drop") : "")
+                : "Step #" + s.step + ": " + fmtNum(v) + " tok · " + (s.tps || 0) + " tok/s";
+              return '<div class="' + cls + '" style="height:' + h + 'px" data-step="' + s.step + '" title="' + esc(title) + '"></div>';
+            }).join("") + '</div>' +
+            (hitMode ? '<i class="tl-ref"><span class="donut-k">50%</span></i></div>' : '');
           if (pinnedStep != null) {
             var ps = steps.find(function (x) { return x.step === pinnedStep; });
             if (ps) {
+              var pd = hitMode ? drops[ps.step] : null;
               html += '<div style="margin-top:8px;font-size:11.5px;color:var(--muted);display:flex;flex-wrap:wrap;gap:8px;align-items:center">' +
                 '<b>Step #' + ps.step + '</b><span>' + esc(ps.modelId) + '</span>' +
                 (ps.tps ? '<span class="tps-badge">' + ps.tps + ' tok/s</span>' : '') +
-                '<span>in ' + fmtNum(ps.inputTokens) + ' (cache ' + fmtNum(ps.cacheReadTokens) + ') · out ' + fmtNum(ps.outputTokens) + ' · ' + fmtMs(ps.durationMs) + ' (TTFT ' + fmtMs(ps.ttftMs) + ')</span></div>';
+                '<span>' + (hitMode && ps.inputTokens > 0 ? (zh ? "命中 " : "hit ") + hitOf(ps).toFixed(1) + '% · ' : "") +
+                'in ' + fmtNum(ps.inputTokens) + ' (cache ' + fmtNum(ps.cacheReadTokens) + ') · out ' + fmtNum(ps.outputTokens) + ' · ' + fmtMs(ps.durationMs) + ' (TTFT ' + fmtMs(ps.ttftMs) + ')</span>' +
+                (pd && pd.reasons ? '<span class="pills-inline">' + pd.reasons.map(function (r) {
+                  return '<span class="mini-pill' + (r.kind === "definitions" || r.kind === "compaction" ? " warn" : "") + '">' + esc(cacheReasonLabel(r, zh)) + '</span>';
+                }).join("") + '</span>' : '') +
+                '</div>';
             }
           }
           html += '</div>';
@@ -780,6 +904,26 @@
           var newTl = el.querySelector ? el.querySelector(".timeline-wrap") : null;
           if (newTl) newTl.scrollLeft = tlLeft;
         }
+        /* 命中率档的两处几何只有真实布局后才定得下来（假 DOM 夹具量不出，内置浏览器实测）：
+         * ① 50% 参考线要贴着柱底——横向滚动条会占掉容器底部一条（macOS 悬浮滚动条 0、Windows 与内置浏览器
+         *    15～17px 不等），CSS 里的 42px 只对无滚动条成立。offsetHeight − clientHeight = 下边框 + 滚动条
+         *    （内边距含在 clientHeight 里、柱底又在内边距之上，所以内边距要单独加回），再减去参考线自己的
+         *    1px 上边框：内置浏览器实测 92 − 76 + 2 + 40 − 1 = 57px；
+         * ② 从诊断卡点行跳过来的选中步可能远在可视区外（1000 步宽 16000px），滚到正中；只在新选中时滚，
+         *    流式刷新不把用户手动滚走的位置拽回来。 */
+        var tlWrap = el.querySelector ? el.querySelector(".timeline-wrap") : null;
+        var tlRef = el.querySelector ? el.querySelector(".tl-ref") : null;
+        if (tlWrap && tlRef && typeof getComputedStyle === "function") {
+          tlRef.style.bottom = ((tlWrap.offsetHeight - tlWrap.clientHeight) + (parseFloat(getComputedStyle(tlWrap).paddingBottom) || 0) + 39) + "px";
+        }
+        if (tlWrap && pinnedStep != null && pinnedCentered !== pinnedStep && tlWrap.querySelector) {
+          var pinBar = tlWrap.querySelector('[data-step="' + pinnedStep + '"]');
+          if (pinBar) {
+            var pinLeft = pinBar.offsetLeft - (tlWrap.clientWidth - pinBar.offsetWidth) / 2;
+            if (pinLeft > 0) tlWrap.scrollLeft = pinLeft;
+            pinnedCentered = pinnedStep;
+          }
+        }
 
         wireDynamicEvents();
       }
@@ -808,7 +952,17 @@
           bar.onclick = function () {
             var s = Number(bar.getAttribute("data-step"));
             pinnedStep = pinnedStep === s ? null : s;
+            if (pinnedStep === null) pinnedCentered = null;   // 取消选中后，下一次选中同一步照旧滚到正中
             render();
+          };
+        });
+        el.querySelectorAll("[data-cd-step]").forEach(function (row) {
+          row.onclick = function () {
+            var s = Number(row.getAttribute("data-cd-step"));
+            if (!(s > 0)) return;
+            timelineMode = "hit";
+            pinnedStep = s;
+            activateTab("browser");
           };
         });
         el.querySelectorAll("[data-kind]").forEach(function (chip) {

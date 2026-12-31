@@ -7230,7 +7230,11 @@ function zuCsSideOf(key, nativeAfter, order) {
         tool: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
         toolgroup: '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
         skill: '<path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/>',
-        subagent: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>'
+        subagent: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+         
+        approval: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+        question: '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
+        error: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/>'
       };
       var bcls = (st.kind === "avg" || st.kind === "real" || st.kind === "estimate") && st.band ? " " + st.band.cls : "";
       var icon = st.iconHTML || (icoPaths[st.kind]
@@ -7241,7 +7245,8 @@ function zuCsSideOf(key, nativeAfter, order) {
       
 
 
-      var isTimer = st.kind === "tool" || st.kind === "toolgroup" || st.kind === "skill" || st.kind === "thinking";
+      var isTimer = st.kind === "tool" || st.kind === "toolgroup" || st.kind === "skill" || st.kind === "thinking" ||
+        st.kind === "approval" || st.kind === "question";   
       var title = st.statusText, titleFull = "";
       if (st.kind === "tool" && st.nameText) title = st.nameText;
       else if (st.kind === "toolgroup" && st.nameText) title = st.nameText + L("·执行中", "·executing");
@@ -7536,6 +7541,24 @@ function zuCsSideOf(key, nativeAfter, order) {
       
       
       if (stats.runningTool) {
+        
+
+
+        if (stats.runningTool.status === "pendingApproval" || stats.runningTool.name === "AskUserQuestion") {
+          var asking = stats.runningTool.name === "AskUserQuestion";
+          var wst = stats.runningTool.startedAt;
+          var wMs = typeof wst === "number" && wst > 0 && Date.now() >= wst ? Date.now() - wst : null;
+          var wTxt = wMs !== null ? (wMs / 1000).toFixed(1) + "s" : "";
+          return { cls: "zu-wait",
+                   text: L(asking ? "等待回答" : "等待审批", asking ? "Awaiting answer" : "Awaiting approval") + (wTxt ? " " + wTxt : ""),
+                   phase: "waiting", word: false,
+                   kind: asking ? "question" : "approval",
+                   statusText: asking ? L("等待回答", "Awaiting answer") : L("等待审批", "Awaiting approval"),
+                   nameText: stats.runningTool.name || "", toolName: stats.runningTool.name,
+                   elapsedText: wTxt, elapsedMs: wMs,
+                   noteText: asking ? L("模型在等你选择", "The model is waiting for your choice")
+                                    : L("工具 · 等待你的确认", "Tool · waiting for your confirmation") };
+        }
         var verb = zuToolVerb(stats.runningTool.name);
         
 
@@ -7638,6 +7661,14 @@ function zuCsSideOf(key, nativeAfter, order) {
                kind: "estimate", statusText: L("生成中（实时估算）", "Generating (live est.)"),
                speedValue: est, speedIsEstimated: true, speedSource: "estimate",
                noteText: L("实时字符估算（非已完成实测）", "Live char estimate (not final)") };
+    }
+    
+
+
+    if (stats.state === "failed" && stats.observedLive) {
+      return { cls: "zu-err", text: L("出错", "Error"), phase: "error", word: false,
+               kind: "error", statusText: L("本轮出错", "Turn failed"),
+               noteText: L("回答中途出错，可在消息里查看报错或重试", "The turn failed; check the error in the chat or retry") };
     }
     
 
@@ -13892,6 +13923,9 @@ function zuMktSettingsSync(panelEl) {
     if (live) {
       if (input.errCount > 0) return "retry";                       
       if ((sv && sv.kind === "subagent") || (input.runningSubagents | 0) > 0) return "agent";
+      
+
+      if (sv && (sv.kind === "approval" || sv.kind === "question")) return "wait";
       if (sv && (sv.kind === "tool" || sv.kind === "toolgroup" || sv.kind === "skill")) return sv.kind;
        
       var reasoning = typeof input.hasReasoning === "boolean" ? input.hasReasoning
@@ -68664,7 +68698,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v918";   // v917 old → v918 new（周额度配速线：套餐额度浮层的周条按窗口时间等分 7 段刻度，竖线标当前时间位置，填充边越过线＝比匀速快，悬停给段位与快慢说明；仅 confirmed 固定周窗绘制、近似周窗照旧一长条，显示剩余口径下线标匀速应有的剩余；5 小时条不变；状态条布局与交互不变）
+    var VERSION = "v919";   // v918 old → v919 new（速度格三态：工具在等用户确认时显示「待批 Xs」（琥珀色锁图标）、AskUserQuestion 在等回答时显示「提问 Xs」（问号图标），不再并进「执行中」；亲历的失败轮显示「出错」（红色警示图标）直到下一轮开始，不再回退成更早一段的速度；状态条布局与交互不变）
+    
     
     
     
@@ -69061,6 +69096,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
 
       ".ok{color:#3ecf8e}.warm{color:#f5b944}.hot{color:#ff6b57}" +
+       
+      ".zu-live.zu-wait{color:var(--zu-ui-c-warning,var(--color-warning,#f5b944))}.zu-live.zu-err{color:var(--zu-ui-c-danger,var(--color-destructive,#ff6b57))}" +
       
 
 
@@ -73249,6 +73286,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
         ["输出", "Out", "正在查看", "Polling"], ["停止", "Stop", "正在停止", "Halting"], ["流程", "Flow", "正在启动", "Starting"],
         ["查阅", "Scan", "正在查阅", "Reading"], ["终端", "Shell", "正在执行", "Running"], ["代码", "Code", "正在运行", "Running"],
         ["电脑", "Cua", "正在操作", "Clicking"],
+        ["待批", "Wait", "等待审批", "Waiting"], ["提问", "Ask", "等待回答", "Asking"],    
       ];
       var m = {};
       for (var i = 0; i < rows.length; i++) { m[rows[i][0]] = rows[i]; m[rows[i][1]] = rows[i]; }
@@ -73273,6 +73311,10 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
       if (k === "skill") return "code";
       if (k === "tool") return String(view.toolName || "") === "Agent" ? "bot" : "wrench";
       if (k === "thinking") return "think";
+       
+      if (k === "approval") return "lock";
+      if (k === "question") return "help";
+      if (k === "error") return "alert";
       var ph = view.phase;
       return ph === "thinking" ? "think" : ph === "tool" ? "wrench" : "bolt";
     }
@@ -73329,6 +73371,13 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
         if (view.avgFace) lab = L("均", "Avg");
       } else if (k === "thinking") {
         lab = L("思考", "Think"); val = zuSpTime(view.elapsedMs);
+      } else if (k === "approval") {
+         
+        lab = L("待批", "Wait"); val = zuSpTime(view.elapsedMs);
+      } else if (k === "question") {
+        lab = L("提问", "Ask"); val = zuSpTime(view.elapsedMs);
+      } else if (k === "error") {
+        lab = L("出错", "Error");    
       } else if (k === "toolgroup") {
         lab = view.groupKind === "terminal" ? L("终端", "Shell") : L("查阅", "Scan");
         val = zuSpTime(view.elapsedMs);
@@ -73387,6 +73436,10 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
         : kind === "bots" ? ico('<g transform="translate(6.8,-1.6) scale(0.78)" stroke-width="2.44"><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M12 8V4H8"/><path d="M15 13v2"/><path d="M9 13v2"/></g><g transform="translate(-0.4,6.8) scale(0.78)" stroke-width="2.44">' + BOT + "</g>")
         : kind === "layers" ? ico('<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>')
         : kind === "code" ? ico('<path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/>')
+         
+        : kind === "lock" ? ico('<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>')
+        : kind === "help" ? ico('<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>')
+        : kind === "alert" ? ico('<circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/>')
         : ico('<path d="M13.5 2 3.5 13.5H11L10 22l10.5-12H13l.5-8z"/>');
     }
     
@@ -76625,6 +76678,9 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
         skill: L("Skill 执行中", "Skill running"),
         subagent: L("子代理运行中", "Sub-agents running"),
         thinking: L("思考中", "Thinking"),
+        approval: L("等待审批", "Awaiting approval"),    
+        question: L("等待回答", "Awaiting answer"),
+        error: L("本轮出错", "Turn failed"),
         estimate: L("生成中（估算）", "Generating (est.)"),
         avg: L("会话平均", "Session average"),
         real: L("本轮实际速度", "Actual speed this turn")
@@ -78629,7 +78685,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
       var key = view.kind + "|" + (view.phase || "") + "|" + String(view.toolName || view.groupKind || view.nameText || "");
       var d = spdDisp, shown = d && d.view;
       var final = view.kind === "avg" || view.kind === "real";
-      var timed = view.kind === "tool" || view.kind === "toolgroup" || view.kind === "skill" || view.kind === "thinking";
+      var timed = view.kind === "tool" || view.kind === "toolgroup" || view.kind === "skill" || view.kind === "thinking" ||
+        view.kind === "approval" || view.kind === "question";   
       if (shown && key === d.key && ident === d.ident && !final) {
         var throttled = view.kind === "estimate" || view.kind === "subagent";
         d.candKey = key;   

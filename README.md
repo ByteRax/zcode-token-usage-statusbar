@@ -84,7 +84,7 @@ ZCode 官方升级后状态条可能暂时消失；保持插件启用，**新开
 | 功能名称                   | 核心效果                                                                                                                                      | 截图示意 |
 |----------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------|---|
 | **生成速度与历史趋势 V3**  | 按当前窗口和分栏显示思考/工具计时与输出速度；悬停可按 4 种范围 × 5 种时间筛选模型均速、占比、热力图与柱状趋势（支持翻月） | <a href="docs/promo/features/live/status-bar.webp"><img src="docs/promo/features/live/status-bar.webp" width="224" alt="生成速度与历史趋势 V3"></a> |
-| **三套状态栏样式与布局**   | 支持「默认 / 药丸 / 精简」样式、三种对齐、拖拽排序与窄窗折叠进 `···`；药丸样式也可并入输入卡顶部的原生胶囊行，支持自定义顺序与 ✂ 分界线 | <a href="docs/promo/features/live/pill-bar.webp"><img src="docs/promo/features/live/pill-bar.webp" width="224" alt="三套状态栏样式与布局"></a> |
+| **三套状态栏样式与布局**   | 支持「默认 / 药丸 / 精简」样式、三种对齐、拖拽排序与窄窗折叠进 `···`；药丸样式也可并入输入卡顶部的原生胶囊行，支持自定义顺序与 ✂ 分界线；速度格在工具等你确认时显示「待批 Xs」、提问等回答时显示「提问 Xs」、失败的一轮显示「出错」 | <a href="docs/promo/features/live/pill-bar.webp"><img src="docs/promo/features/live/pill-bar.webp" width="224" alt="三套状态栏样式与布局"></a> |
 | **本轮与会话累计明细**     | 分别统计当前提问与整个对话的 Token、缓存命中率、请求数、平均首字延迟与各模型明细（可按列排序）；多窗口/分栏/划词侧栏各自独立 | <a href="docs/promo/features/live/session.webp"><img src="docs/promo/features/live/session.webp" width="224" alt="本轮与会话累计明细"></a> |
 | **项目累计与跨项目对比**   | 按工作区汇总跨会话的 Token、轮数、耗时、均速与费用明细（可按列排序）；右上角可一键切到「全部项目」横向对比 | <a href="docs/promo/features/live/project.webp"><img src="docs/promo/features/live/project.webp" width="224" alt="项目累计与跨项目对比"></a> |
 | **统计详情中心**         | 四张统计卡标题右侧图标可打开七页签面板（总览 / 请求 / 模型 / 会话 / 项目 / 费用 / 趋势），支持翻页、搜索、排序与自定义时间范围（最长一年）；可按需算速度/首字延迟/耗时的 P50 / P95、本机导出 CSV / JSON（上限 5000 行），并在 ⚙ 切换 紧凑 / 标准 / 详细 三档卡片密度。远程会话不支持，旧主进程需完全重启后可用 |  |
@@ -99,7 +99,7 @@ ZCode 官方升级后状态条可能暂时消失；保持插件启用，**新开
 | **拉取模型列表与探测**     | 在自定义供应商和套餐源里一键拉取模型列表；可选测试连通性与思考档位并补齐上下文/输出上限（会发最小请求，可能耗少量额度） | <a href="docs/promo/features/model-pull.webp"><img src="docs/promo/features/model-pull.webp" width="224" alt="拉取模型列表与探测"></a><br><sub>演示</sub> |
 | **增强提示词与历史记录**   | 模型按钮左侧 ✦ 一键润色草稿，悬停看历史对照、耗时与 Token，可指定润色模型；可选开启「会话上下文」随请求附带近期已完成正文（[指南](docs/user-guide.md#提示词增强会话上下文)） | <a href="docs/promo/features/live/prompt-enhance.webp"><img src="docs/promo/features/live/prompt-enhance.webp" width="224" alt="增强提示词与历史记录"></a> |
 | **预估费用**               | 悬停各统计格按公开官方价估算花费，支持 `$` / `¥` 切换；仅供参考，不是真实账单 | <a href="docs/promo/features/estimated-cost.webp"><img src="docs/promo/features/estimated-cost.webp" width="224" alt="预估费用"></a><br><sub>演示</sub> |
-| **上下文洞察与上下文组成** | ZCode 4.0+：看跨会话 Token、费用、模型和错误趋势，以及当前会话上下文构成与压缩记录；也可用 `/context` 查询。移植自 [dsh-context](https://github.com/bowenliang123/dsh-context) | <a href="docs/promo/features/live/context-insights.webp"><img src="docs/promo/features/live/context-insights.webp" width="224" alt="上下文洞察面板"></a> |
+| **上下文洞察与上下文组成** | ZCode 4.0+：看跨会话 Token、费用、模型和错误趋势，以及当前会话上下文构成与压缩记录；也可用 `/context` 查询；Stats 段的「缓存骤降诊断」卡列出每一步命中率骤降与可能原因（推断），Current Context 卡显示较上一步的增减，时间线有「命中率」档。移植自 [dsh-context](https://github.com/bowenliang123/dsh-context) | <a href="docs/promo/features/live/context-insights.webp"><img src="docs/promo/features/live/context-insights.webp" width="224" alt="上下文洞察面板"></a> |
 | **上下文按钮增强**         | 给原生上下文按钮加进度圆环、变色预警和百分比；不占状态条格子 | <a href="docs/promo/features/live/context-ring.webp"><img src="docs/promo/features/live/context-ring.webp" width="80" alt="上下文按钮增强"></a> |
 | **上下文构成明细**         | 悬停「上下文容量」时在每项旁标估算 Token 数，悬停单行看大白话说明、对应文件和省空间建议（可在 ⚙ 关闭） | <a href="docs/promo/features/live/context-breakdown.webp"><img src="docs/promo/features/live/context-breakdown.webp" width="224" alt="上下文构成明细"></a> |
 | **一键压缩与分隔线统计**   | 在上下文面板确认后直接发送 `/compact`（不碰草稿）；按每次压缩事件显示前后水位与耗时，能唯一匹配成功请求时还显示模型与输出 Token | <a href="docs/promo/features/live/compact.webp"><img src="docs/promo/features/live/compact.webp" width="224" alt="一键压缩与分隔线统计"></a> |
@@ -159,6 +159,7 @@ ZCode 官方升级后状态条可能暂时消失；保持插件启用，**新开
 - **用量与费用**：只读 ZCode 本地 SQLite 历史库，每轮回答完成后刷新。
 - **生成速度**：生成中按字数估算，结束后切换为实测速度（见[数据口径](docs/user-guide.md#数据如何计算)）。
 - **上下文与额度**：上下文占比跟随 ZCode 原生显示；额度直连服务商接口，不拿本地 Token 反推。「上下文容量」悬停里的「工具调用明细」「MCP 明细」只反映本机调用记录，不等于已扣额度（见[用户指南](docs/user-guide.md#套餐额度消耗明细)）。
+- **缓存骤降诊断**：由本地用量库逐步命中率推断——上一步命中率 ≥ 50%、这一步低 30 个百分点以上且缓存读量确实下降才算骤降；原因按压缩、间隔与配置变化推断，抓包默认关闭时判断不了工具定义或提示词是否变化。
 
 ## 顺带支持 WorkBuddy（可选）
 

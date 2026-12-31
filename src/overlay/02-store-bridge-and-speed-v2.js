@@ -265,7 +265,11 @@
         tool: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
         toolgroup: '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
         skill: '<path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/>',
-        subagent: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>'
+        subagent: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+        /* v919 等待审批=锁、等待回答=问号、出错=警示（lucide 同族路径，与 07 分片 zuSpeedIconHtml 同源） */
+        approval: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+        question: '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
+        error: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/>'
       };
       var bcls = (st.kind === "avg" || st.kind === "real" || st.kind === "estimate") && st.band ? " " + st.band.cls : "";
       var icon = st.iconHTML || (icoPaths[st.kind]
@@ -276,7 +280,8 @@
       /* v241（设计图八态复刻）：标题行=图标+状态标题（工具=动词、工具组=「查阅·执行中」、Skill=技能名·执行中
        * 两行省略 title 全名、子代理=标题+×N、思考/生成/完成=状态词）；主读数行=计时或数值，估算前缀「估」、
        * 会话均前缀「均」为小号灰字（不并入大字）；档位胶囊仅估算/会话均两态；底部说明行取 noteText。 */
-      var isTimer = st.kind === "tool" || st.kind === "toolgroup" || st.kind === "skill" || st.kind === "thinking";
+      var isTimer = st.kind === "tool" || st.kind === "toolgroup" || st.kind === "skill" || st.kind === "thinking" ||
+        st.kind === "approval" || st.kind === "question";   // v919：两种等待态也以计时为主读数
       var title = st.statusText, titleFull = "";
       if (st.kind === "tool" && st.nameText) title = st.nameText;
       else if (st.kind === "toolgroup" && st.nameText) title = st.nameText + L("·执行中", "·executing");
@@ -571,6 +576,24 @@
       // 工具执行期间优先显示与消息流同款的状态词（读取中/编辑中…+已耗时），
       // 让悬浮条与 toolCall 行状态对应；没有工具在跑才退回字符估算/存活心跳。
       if (stats.runningTool) {
+        /* v919（借鉴官方 z-devtools 活动插槽的优先级：审批/提问等待先于工具动词）：工具行在等用户确认
+         * （宿主 pendingApproval）或 AskUserQuestion 在等回答时，显式标成等待态——此前并进「执行中」，
+         * 分不清是在跑还是在等人。等待时长从工具行起点算；不带流光（等待不是生成）。 */
+        if (stats.runningTool.status === "pendingApproval" || stats.runningTool.name === "AskUserQuestion") {
+          var asking = stats.runningTool.name === "AskUserQuestion";
+          var wst = stats.runningTool.startedAt;
+          var wMs = typeof wst === "number" && wst > 0 && Date.now() >= wst ? Date.now() - wst : null;
+          var wTxt = wMs !== null ? (wMs / 1000).toFixed(1) + "s" : "";
+          return { cls: "zu-wait",
+                   text: L(asking ? "等待回答" : "等待审批", asking ? "Awaiting answer" : "Awaiting approval") + (wTxt ? " " + wTxt : ""),
+                   phase: "waiting", word: false,
+                   kind: asking ? "question" : "approval",
+                   statusText: asking ? L("等待回答", "Awaiting answer") : L("等待审批", "Awaiting approval"),
+                   nameText: stats.runningTool.name || "", toolName: stats.runningTool.name,
+                   elapsedText: wTxt, elapsedMs: wMs,
+                   noteText: asking ? L("模型在等你选择", "The model is waiting for your choice")
+                                    : L("工具 · 等待你的确认", "Tool · waiting for your confirmation") };
+        }
         var verb = zuToolVerb(stats.runningTool.name);
         /* v158：Skill 运行期显示「技能名·执行中」（如「查阅·执行中」），名字取不到时
          * 保持「运行技能中」；计时后缀照旧。 */
@@ -673,6 +696,14 @@
                kind: "estimate", statusText: L("生成中（实时估算）", "Generating (live est.)"),
                speedValue: est, speedIsEstimated: true, speedSource: "estimate",
                noteText: L("实时字符估算（非已完成实测）", "Live char estimate (not final)") };
+    }
+    /* v919：亲历完成的失败轮（宿主 turnHeader.state='failed'）——格面亮「出错」直到下一轮开始；此前失败轮
+     * 走下面的回退，显示的是更早一段的速度，把出错盖住了。历史存量失败轮（切换会话一步到位捞到的）
+     * 没亲历，照旧回退。用户主动停止（completedInterrupted）不是出错，不在此列。 */
+    if (stats.state === "failed" && stats.observedLive) {
+      return { cls: "zu-err", text: L("出错", "Error"), phase: "error", word: false,
+               kind: "error", statusText: L("本轮出错", "Turn failed"),
+               noteText: L("回答中途出错，可在消息里查看报错或重试", "The turn failed; check the error in the chat or retry") };
     }
     /* 切换/重新绑定到一个会话时，桥接首次订阅就可能直接捞到一个老早之前已完成的
      * 轮次（这次 ingest 从未见过它处于未完成状态）。这种"历史存量"不是我们亲历的

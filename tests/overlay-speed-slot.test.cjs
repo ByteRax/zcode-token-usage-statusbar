@@ -116,6 +116,8 @@ test('v463 无计时面：已登记的短状态词换成四字说法（用户「
     ['tool', { toolName: 'js_repl' }, '代码', '正在运行', 'Code', 'Running'],
     ['tool', { toolName: 'mcp__computer-use__click' }, '电脑', '正在操作', 'Cua', 'Clicking'],
     ['skill', { nameText: '' }, '技能', '正在调用', 'Skill', 'Calling'],
+    ['approval', {}, '待批', '等待审批', 'Wait', 'Waiting'],   // v919 等待审批 / 等待回答（工具行没写起点时无计时；Await 带计时放不下，量宽后定 Wait）
+    ['question', {}, '提问', '等待回答', 'Ask', 'Asking'],
   ];
   for (const [kind, extra, zh, zhLong, enShort, enLong] of NAKE) {
     const tag = `${kind} ${JSON.stringify(extra)}`, base = { kind, ...extra, elapsedMs: null };
@@ -142,7 +144,7 @@ test('v463 无计时面：已登记的短状态词换成四字说法（用户「
   /* 表里的中文都不超过四个字、英文互不重复到放不下由真实浏览器夹具锁定（overlay-pill-theme 静态探针） */
   const table = sliceOverlay('    var ZU_SPEED_NAKED = (function () {', '    function zuSpeedFace(view, autoWidth) {');
   const cells = [...table.matchAll(/\["([^"]+)", "([^"]+)", "([^"]+)", "([^"]+)"\]/g)].map(x => x.slice(1, 5).map(String));
-  assert.equal(cells.length, 19, `ZU_SPEED_NAKED 逐行可解析（看到 ${cells.length} 行）`);
+  assert.equal(cells.length, 21, `ZU_SPEED_NAKED 逐行可解析（看到 ${cells.length} 行；v919 起含待批/提问两行）`);
   for (const [zh, , zhLong] of cells) assert.ok(Array.from(zhLong).length <= Array.from(zh).length + 2 && Array.from(zhLong).length <= 4, `${zh} → ${zhLong}`);
   /* 英文：最紧的档（药丸宽裕 + 11px 界面字号）标签可用 44.6px（v477 起空数值位不占位，为 49.6px）；
    * 55px 的上限是 v463 按 macOS 系统字体的标定——zh-CN Windows 上 system-ui 是微软雅黑 UI，英文动名词更宽，
