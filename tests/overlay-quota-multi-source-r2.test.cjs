@@ -1186,7 +1186,10 @@ test('#1112 none placement never falls back to the composer toolbar in the compa
 test('#1112 settings: the Placement dropdown offers "none", persists it and keeps the ordering-card switch untouched', () => {
   const h = boot({ 'zusage3.sec': 'quota' });
   const panel = openSettings(h);
-  assert.match(panel.innerHTML, /<option value="none">/, 'the dropdown offers the hidden placement');
+  /* 只认额度分区的「显示位置」下拉：面板里别的下拉（如状态轮播）也有 value="none" 的选项，裸匹配 option 会被它们喂饱 */
+  const markup = /<select class="zu-quota-select zu-quota-display">([\s\S]*?)<\/select>/.exec(panel.innerHTML)[1];
+  assert.deepEqual([...markup.matchAll(/<option value="([^"]+)">([^<]*)<\/option>/g)].map(m => [m[1], m[2]]),
+    [['inline', '输入框工具栏'], ['floating', '浮窗'], ['none', '不显示']], 'the Placement dropdown offers exactly these three placements, in this order');
   toggle(panel, true);
   select(panel, 'zu-quota-display', 'none');
   assert.equal(h.state().quotaDisplay, 'none');
@@ -1218,4 +1221,38 @@ test('#1112 cross-window: another window switching to "none" reaches this window
   h.inst().render(h.update());
   assert.equal(h.chip(), undefined, 'the chip leaves the toolbar');
   assert.equal(writes, 0, 'the sync path never writes back');
+});
+
+test('#1112 switching inline → none with the switch on removes only the chip: the status-bar group panel, its in-place expansion and the level cache all stay', () => {
+  const h = boot({ ...BAR, 'zusage3.quotaPinnedSources': '["deepseek:ds-a","zai"]' });
+  const inst = h.inst();
+  assert.ok(h.chip(), 'inline: the chip is mounted beside the status-bar cell');
+  const main = h.main();
+  main.clientWidth = 5000;
+  const cell = new Element('div');
+  cell.setAttribute('data-zu-key', 'quota');
+  cell.getBoundingClientRect = () => ({ width: 100, height: 20, left: 0, right: 100, top: 0, bottom: 20 });
+  main.querySelectorAll = sel => (sel === '.it' ? [cell] : []);
+  inst.render(h.update());
+  /* 状态条格上打开组面板并原地展开一个来源（驱动方式同 overlay-quota-multi-source 的 review A11） */
+  cell.listeners.get('click')[0].call(cell, { target: cell, preventDefault() {}, stopPropagation() {} });
+  assert.match(h.tip().innerHTML, /zu-qt-group/, 'group panel opens from the bar cell');
+  const det = { getAttribute: () => 'zai' };
+  for (const fn of h.tip().listeners.get('click') || []) {
+    fn({ target: { closest: sel => (sel === '[data-zusage-detail]' ? det : null) }, preventDefault() {}, stopPropagation() {} });
+  }
+  assert.match(h.tip().innerHTML, /data-zusage-gdetail="zai"/, 'source details expand in place');
+  const d0 = h.window.__zusageQuotaFns.quotaBarDebug();
+  assert.ok(d0 && d0.level && d0.measureCalls >= 1, 'the cell has been measured and leveled');
+  /* 切到「不显示」：格活着时只摘 chip（keepBarPanel）——面板不收、展开态不丢、格的选级与测量缓存不清、不重测 */
+  h.state().quotaDisplay = 'none';
+  inst.render(h.update()); inst.render(h.update());
+  assert.equal(h.chip(), undefined, 'the chip is gone');
+  assert.notEqual(h.tip().style.display, 'none', 'the panel anchored on the bar cell stays open');
+  assert.match(h.tip().innerHTML, /data-zusage-gdetail="zai"/, 'the in-place expansion survives the placement change');
+  assert.match(h.tip().innerHTML, /aria-expanded="true"/, 'and the expanded marker stays');
+  const d1 = h.window.__zusageQuotaFns.quotaBarDebug();
+  assert.equal(d1.level, d0.level, 'the chosen level is retained');
+  assert.equal(d1.measureCalls, d0.measureCalls, 'nothing is re-measured');
+  assert.equal(d1.cacheItems, d0.cacheItems, 'the fragment-measure cache is kept');
 });
