@@ -154,17 +154,48 @@ function createThemeStore({ root, contract, python = (process.platform === "win3
    return okDoc(cand);
   }), request);
  }
- function commit(request) {
+ function commit(request, options) {
+  const schemas = options && objArg(options.schemas) ? options.schemas : {};
   return configTx(q => contract.validateCommit(q), guarded((doc, request) => {
    const curLock = doc.locks && has(doc.locks, request.themeId) ? doc.locks[request.themeId] : null;
-   if (curLock && curLock.digest === request.lock.digest) return { ok: true, doc, changed: false };
-   const cand = contract.commitDoc(doc, request.themeId, request.lock, request.settings);
+   if (curLock && curLock.digest === request.lock.digest) {
+    
+
+
+
+    if (!objArg(request.settings)) return { ok: true, doc, changed: false };
+    const cur = has(doc.settings, request.themeId) ? doc.settings[request.themeId] : undefined;
+    if (flat(request.settings) === flat(cur)) return { ok: true, doc, changed: false };
+    const schema = schemas[request.themeId];
+    if (!objArg(schema) || typeof contract.validateSettings !== "function" || contract.validateSettings(schema, request.settings) !== true) return bad("invalid_config");
+    if (doc.revision >= MAXR) return bad("invalid_config");
+    const settings = Object.assign({}, doc.settings);
+    settings[request.themeId] = request.settings;
+    return okDoc(Object.assign({}, doc, { revision: doc.revision + 1, settings }));
+   }
+   let cand = contract.commitDoc(doc, request.themeId, request.lock, request.settings);
+   
+
+
+   if (cand && objArg(request.settings) && has(doc.settings, request.themeId) && flat(request.settings) !== flat(doc.settings[request.themeId])) {
+    const schema = schemas[request.themeId];
+    if (!objArg(schema) || typeof contract.validateSettings !== "function" || contract.validateSettings(schema, request.settings) !== true) return bad("invalid_config");
+    cand = Object.assign({}, cand, { settings: Object.assign({}, cand.settings, { [request.themeId]: request.settings }) });
+    if (!contract.validate(cand)) return bad("invalid_config");
+   }
    return cand ? okDoc(cand) : bad("invalid_config");
   }), request);
  }
- function rollback(request) {
+ function rollback(request, options) {
+  const schemas = options && objArg(options.schemas) ? options.schemas : {};
   return configTx(q => contract.validateRollback(q), guarded((doc, request) => {
-   const cand = contract.rollbackDoc(doc, request.themeId);
+   
+
+   if (objArg(request.settings)) {
+    const schema = schemas[request.themeId];
+    if (!objArg(schema) || typeof contract.validateSettings !== "function" || contract.validateSettings(schema, request.settings) !== true) return bad("invalid_config");
+   }
+   const cand = contract.rollbackDoc(doc, request.themeId, request.settings);
    if (!cand) return bad("no_previous");
    if (cand.revision >= MAXR) return bad("invalid_config");
    cand.revision++;
