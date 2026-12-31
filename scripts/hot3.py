@@ -480,9 +480,27 @@ def _drop_crashed_tmp(path, st):
                 if not entry.name.endswith(".tmp"):
                     continue
                 try:
-                    other = entry.stat(follow_symlinks=False)
+                    # Windows 上 DirEntry.stat() 的 st_dev／st_ino／st_nlink 恒为 0（目录项数据里没有文件身份），
+                    # 比对永远不相等：崩溃写者留下的临时链接摘不掉，字节完好的对象会被判成 CORRUPT（每日巡检
+                    # 2026-12-31 WDA-501 实证）。os.lstat 在各平台都取真实身份；这条路径只在等满仍有多个链接时才走。
+                    other = os.lstat(entry.path)
                     if (other.st_dev, other.st_ino) == (st.st_dev, st.st_ino):
-                        os.unlink(entry.path)
+                        if os.name != "nt":
+                            os.unlink(entry.path)
+                            return True
+                        # Windows：只读位是 inode 级的，临时链接与对象共享——不清掉只读位删不掉（PermissionError
+                        # WinError 5，2026-12-31 实测）。摘掉链接后把对象自己的只读位补回去（对象发布后只读）
+                        try:
+                            os.chmod(entry.path, 0o644)
+                        except OSError:
+                            continue
+                        try:
+                            os.unlink(entry.path)
+                        finally:
+                            try:
+                                os.chmod(str(path), 0o444)
+                            except OSError:
+                                pass
                         return True
                 except OSError:
                     continue

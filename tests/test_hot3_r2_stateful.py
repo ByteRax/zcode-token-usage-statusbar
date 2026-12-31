@@ -47,7 +47,9 @@ TRUSTED_DEPTH = 8                       # 可信组合栈深 8（规格 §1）
 RARE = ("update_baseline", "remove_worktree", "gc", "recover", "inject_failure", "update_baseline")
 COMMITTED = ("ACTIVE", "EQUIVALENT", "STAGED_OFFLINE", "UNVERIFIED", "RESTART_REQUIRED")
 WALK_LOG = os.environ.get("ZU_HOT3_R2_WALK_LOG")   # 设了就把每个种子的走查指纹追加成一行（核对多次运行是否一致）
-_QUIET_ROOT = "/tmp" if os.name == "posix" and os.access("/tmp", os.W_OK) else None
+# Windows 也要给一个显式的根：下面每个种子都会把 tempfile.tempdir 补丁进上一个安静目录，dir=None 时目录层层嵌套
+# （五个种子五层），加上对象库自身的层级就超过 MAX_PATH 260（实测 267 字符 → WinError 3，每日巡检 2026-12-31）。
+_QUIET_ROOT = "/tmp" if os.name == "posix" and os.access("/tmp", os.W_OK) else tempfile.gettempdir()
 PY_FILES = ("zusage.py", "turn-stats.js")
 
 

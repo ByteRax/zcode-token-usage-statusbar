@@ -140,7 +140,10 @@ class Hot3PerfGuardTests(Hot3Fixture):
     def test_the_canonical_identity_of_a_path_does_not_walk_its_parent_directory(self):
         """规范身份在不区分大小写的卷上要取真实拼写。逐级列父目录在系统临时目录下一次约 46ms（八万多个条目），
         一次部署要算好几次；macOS 走 fcntl F_GETPATH 直接问路径，不再列目录。"""
-        fcntl = __import__("fcntl")
+        try:
+            fcntl = __import__("fcntl")
+        except ImportError:   # Windows 没有 fcntl 模块：同样走列目录的兜底
+            self.skipTest("这个平台没有 fcntl：走列目录的兜底")
         if not hasattr(fcntl, "F_GETPATH"):
             self.skipTest("这个平台没有 F_GETPATH：走列目录的兜底")
         import runtime_lock

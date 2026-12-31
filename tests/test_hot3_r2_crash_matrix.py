@@ -19,7 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from tests.test_hot3 import DOMAIN_GIT, PY_BASE, TS_BASE, Hot3Fixture, _write, deploy_hot, hot3  # noqa: E402
+from tests.test_hot3 import DOMAIN_GIT, PY_BASE, TS_BASE, Hot3Fixture, _write, deploy_hot, hot3, node_args  # noqa: E402
 
 CRASH = {"kind": "crash", "code": 70}
 ENOSPC = {"kind": "error", "errno": "ENOSPC"}
@@ -207,7 +207,7 @@ class CrashMatrixBase(Hot3Fixture):
         self.assertEqual((report["request"]["txId"], report["tx"]["txId"]), (tx_id, tx_id), out)
         after, after_top = self.durable()
         changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
-        own = str((self.run / ".main-gen" / "hot3" / "requests").relative_to(self.run)) + "/"
+        own = str((self.run / ".main-gen" / "hot3" / "requests").relative_to(self.run)) + os.sep   # 键是 str(Path)：分隔符随平台
         self.assertTrue(all(k.startswith(own) for k in changed), where + "：重放不改自己的记录以外的任何持久状态：" + str(changed))
         self.assertEqual(len(changed), 1 if settles else 0,
                          where + "：" + ("恢复后的第一次重放把自己的记录落定" if settles else "读缓存的重放什么都不写"))
@@ -346,7 +346,7 @@ class DeployMatrix(CrashMatrixBase):
             settled, top = self.durable()
             before, before_top = after_recovery
             changed = sorted(k for k in set(settled) | set(before) if settled.get(k) != before.get(k))
-            own = str((self.run / ".main-gen" / "hot3" / "requests").relative_to(self.run)) + "/"
+            own = str((self.run / ".main-gen" / "hot3" / "requests").relative_to(self.run)) + os.sep   # 键是 str(Path)：分隔符随平台
             self.assertTrue(all(k.startswith(own) for k in changed), where + "：原请求重试是重放，除自己的请求记录外没有又提交或改写：" + str(changed))
             self.assertEqual(len(changed), 1 if rebuilt and point["recover"] == "none" else 0,
                              where + "：只有没人补过缓存的重放把自己的记录落定（其余什么都不写）")
@@ -544,7 +544,7 @@ class Hot3R2CrashSigkillTests(DeployMatrix):
         hook.write_text(json.dumps({step: {"kind": "wait", "file": gate.name, "timeout": 60}}), encoding="utf-8")
         proc = subprocess.Popen(
             [sys.executable, "-B", str(self.a / "scripts" / "deploy_hot.py"), "--runtime", str(self.run), "--wait", "0",
-             *self._deploy(self.rid), "--report-json", str(self.base / "report.json")],
+             *node_args(), *self._deploy(self.rid), "--report-json", str(self.base / "report.json")],   # --node：只有宿主 ZCode.exe 的机器（每日巡检 2026-12-31）
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
             env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), creationflags=deploy_hot._NO_WINDOW)
         try:

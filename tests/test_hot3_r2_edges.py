@@ -261,9 +261,11 @@ class Hot3CrashEdgeTests(Hot3Fixture):
         root = self.run / ".main-gen" / "hot3"
         self.assertEqual(sorted(p.name for p in (root / "revs" / task).glob("*.activated")),
                          sorted(p.name[:-5] + ".activated" for p in (root / "revs" / task).glob("*.json")), "每个生效过的修订都有标记")
-        self.assertIn(os.stat(root / "revs" / task).st_ino, dirs, "生效标记原子写之后目录 fsync 过")
+        if os.name != "nt":   # runtime_lock.fsync_dir 在 Windows 上按设计静默跳过（目录不可 fsync）：加固断言只在 POSIX 成立
+            self.assertIn(os.stat(root / "revs" / task).st_ino, dirs, "生效标记原子写之后目录 fsync 过")
         self.assertLessEqual(len(list((root / "tx").glob("*.json"))), 2, "日志裁到了保留量")
-        self.assertIn(os.stat(root / "tx").st_ino, dirs, "裁日志之后目录 fsync 过")
+        if os.name != "nt":
+            self.assertIn(os.stat(root / "tx").st_ino, dirs, "裁日志之后目录 fsync 过")
         self.assertEqual(sorted(p.name for p in (root / "revs" / task).iterdir() if p.name.endswith(".tmp")), [], "没有半截的临时文件")
 
     def test_runtime_files_are_fsynced_before_they_replace_the_live_copy(self):
