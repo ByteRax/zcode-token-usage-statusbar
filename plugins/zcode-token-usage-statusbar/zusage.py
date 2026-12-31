@@ -15973,6 +15973,96 @@ def _compaction_row(pd, ts):
     }
 
 
+# 缓存命中率骤降归因（思路借鉴官方 z-devtools 的 diagnoseCache，是推断不是定论）：只看主会话主线程里
+# 已完成的请求——子代理的请求在各自的会话行里，标题/压缩等辅助请求不是用户感知的「那一步」。
+# 命中率与 kpi.cacheHitRate 同口径：缓存读 ÷ 输入（缓存读是输入的子集，不另加）。
+_CACHE_DROP_FROM_RATE = 0.5            # 上一步命中率下限
+_CACHE_DROP_BY = 0.3                   # 这一步比上一步低的百分点
+_CACHE_DROP_READ_KEEP = 0.95           # 缓存读量仍 ≥ 上一步的这个比例＝只是输入变长，不算缓存失效
+_CACHE_IDLE_LIMIT_MS = 5 * 60 * 1000   # 提示缓存常见的有效期
+_CACHE_CAPTURE_SLACK_MS = 5000         # 抓包记录与请求开始时刻的容差
+_CACHE_DIAGNOSIS_MAX = 50
+
+
+def _cache_diagnosis(main_steps, compactions, compact_request_times, cap_rows=None):
+    """缓存命中率骤降的每一步给出「可能原因」。
+
+    main_steps：按时间升序的主线程已完成请求，每项含 step/turnId/startedAt/completedAt/durationMs/
+    modelId/providerId/mode/inputTokens/cacheReadTokens；compactions：真实压缩记录（完成时刻 time）；
+    compact_request_times：query_source='compact' 的请求开始时刻（旧宿主不写压缩 part 时的兜底）；
+    cap_rows：可选的引擎请求抓包记录（按 trace 归并，近似）。
+    骤降＝上一步命中率 ≥ _CACHE_DROP_FROM_RATE 且这一步低了 _CACHE_DROP_BY 以上，并且缓存读量真的掉了
+    （这一步的缓存读 < 上一步的 _CACHE_DROP_READ_KEEP——输入一次涨很多、缓存读反而没少，是上下文变长
+    不是缓存失效，不算）。原因可叠加：
+    压缩之后／距上一步结束超过 5 分钟／换了模型（或只是换了供应商）或模式／系统提示词或工具定义变了
+    （只有抓包记录才判断得了）；都查不到时如实标 unknown（有抓包记录）或 noCapture（没有），不硬凑原因。
+    返回最新 _CACHE_DIAGNOSIS_MAX 条；调用方负责把它对齐到下发的 steps 窗口（视图按 step 号找柱子）。"""
+    findings = []
+    caps = []
+    for o in cap_rows or []:
+        if not isinstance(o, dict) or str(o.get("querySource") or "main_turn") != "main_turn":
+            continue
+        try:
+            ts = int(o.get("ts") or 0)
+        except Exception:
+            continue
+        if ts > 0:
+            caps.append((ts, str(o.get("systemHash") or ""), str(o.get("toolsHash") or "")))
+    caps.sort()
+
+    def _cap_for(started_at):
+        """这一步对应的抓包记录：时刻最接近的那条，相差 _CACHE_CAPTURE_SLACK_MS 以外不算。"""
+        best = None
+        for c in caps:
+            d = abs(c[0] - started_at)
+            if best is None or d < best[0]:
+                best = (d, c)
+        return best[1] if best and best[0] <= _CACHE_CAPTURE_SLACK_MS else None
+
+    for i in range(1, len(main_steps)):
+        prev, cur = main_steps[i - 1], main_steps[i]
+        if not (prev["inputTokens"] > 0 and cur["inputTokens"] > 0):
+            continue
+        prev_rate = prev["cacheReadTokens"] / prev["inputTokens"]
+        rate = cur["cacheReadTokens"] / cur["inputTokens"]
+        if prev_rate < _CACHE_DROP_FROM_RATE or rate > prev_rate - _CACHE_DROP_BY:
+            continue
+        if cur["cacheReadTokens"] >= prev["cacheReadTokens"] * _CACHE_DROP_READ_KEEP:
+            continue   # 缓存读量没掉（真库校准：一次并入六份子代理报告，输入 5.2 万→8 万、缓存读 5.0 万→5.2 万）
+        reasons = []
+        prev_end = prev["completedAt"] or (prev["startedAt"] + prev["durationMs"])
+        after_compaction = any(prev["startedAt"] < t <= cur["startedAt"] for t in compact_request_times)
+        if not after_compaction:
+            after_compaction = any(
+                prev["startedAt"] < int(c.get("time") or 0) <= cur["startedAt"]
+                for c in compactions if isinstance(c, dict))
+        if after_compaction:
+            reasons.append({"kind": "compaction"})
+        idle_ms = cur["startedAt"] - prev_end
+        if idle_ms > _CACHE_IDLE_LIMIT_MS:
+            reasons.append({"kind": "idle", "minutes": int(round(idle_ms / 60000.0))})
+        if prev["modelId"] != cur["modelId"]:
+            reasons.append({"kind": "model", "before": prev["modelId"], "after": cur["modelId"]})
+        elif prev["providerId"] != cur["providerId"]:
+            reasons.append({"kind": "provider", "before": prev["providerId"], "after": cur["providerId"]})
+        if prev["mode"] != cur["mode"]:
+            reasons.append({"kind": "mode", "before": prev["mode"], "after": cur["mode"]})
+        if caps:
+            cp, cc = _cap_for(prev["startedAt"]), _cap_for(cur["startedAt"])
+            if cp and cc:
+                changed = [k for k, a, b in (("system", cp[1], cc[1]), ("tools", cp[2], cc[2])) if a and b and a != b]
+                if changed:
+                    reasons.append({"kind": "definitions", "changed": changed})
+        if not reasons:
+            reasons.append({"kind": "unknown" if caps else "noCapture"})
+        findings.append({
+            "step": cur["step"], "turnId": cur["turnId"], "startedAt": cur["startedAt"],
+            "prevRate": round(prev_rate * 100.0, 1), "rate": round(rate * 100.0, 1),
+            "idleMs": max(0, idle_ms), "reasons": reasons,
+        })
+    return findings[-_CACHE_DIAGNOSIS_MAX:]
+
+
 def _error_summary(where, params, con):
     """模型请求质量面：带错误的尝试按类型计数、最终失败/取消状态、重试次数。列缺失（旧库/夹具）按 0 降级。"""
     out = {"requests": 0, "failedAttempts": 0, "failed": 0, "cancelled": 0, "retries": 0, "byType": {}}
@@ -16136,8 +16226,9 @@ def session_stats_json(con, session_id):
     try:
         mu_cols = {r[1] for r in con.execute("PRAGMA table_info(model_usage)").fetchall()}
         amid_sel = "assistant_message_id" if "assistant_message_id" in mu_cols else "'' AS assistant_message_id"
+        mode_sel = "coalesce(mode,'') AS mode" if "mode" in mu_cols else "'' AS mode"   # 缓存骤降归因的「换模式」判定
         mrows = con.execute(
-            f"SELECT id, turn_id, {amid_sel}, query_source, provider_id, model_id, status, "
+            f"SELECT id, turn_id, {amid_sel}, query_source, provider_id, model_id, {mode_sel}, status, "
             "started_at, first_token_at, completed_at, "
             "coalesce(duration_ms,0) AS duration_ms, coalesce(time_to_first_token_ms,0) AS ttft_ms, "
             "coalesce(tool_call_count,0) AS tool_calls, "
@@ -16153,6 +16244,8 @@ def session_stats_json(con, session_id):
 
     turns_set = set()
     steps = []
+    diag_steps = []             # 缓存骤降归因只看主线程里已完成的请求（_cache_diagnosis）
+    compact_req_times = []      # query_source='compact' 的请求开始时刻：旧宿主不写压缩 part 时的「压缩之后」兜底
     per_model = {}
     model_stats = {}   # 模型明细行：mid → {provider, b: {来源桶 → 计数}}（all=合计）
     src_b = {}         # 会话级来源桶：main / sub / aux / all
@@ -16175,6 +16268,16 @@ def session_stats_json(con, session_id):
         rc = _row_cost_usd(mid, pid, inp, outp, cr, cw)
         tot_cost += rc
         src_key = _src_bucket(r["query_source"] or "")
+        qs = r["query_source"] or ""
+        if qs == "compact":
+            compact_req_times.append(int(r["started_at"] or 0))
+        elif qs == "main_turn" and (r["status"] or "") == "completed":
+            diag_steps.append({
+                "step": idx + 1, "turnId": tid, "startedAt": int(r["started_at"] or 0),
+                "completedAt": int(r["completed_at"] or 0), "durationMs": dur,
+                "modelId": mid, "providerId": pid, "mode": str(r["mode"] or ""),
+                "inputTokens": inp, "cacheReadTokens": cr,
+            })
         if mid:
             per_model[mid] = round(per_model.get(mid, 0.0) + rc, 8)
             mst = model_stats.setdefault(mid, {"provider": pid, "b": {}})
@@ -16431,6 +16534,11 @@ def session_stats_json(con, session_id):
         entry["costUsd"] = base["costUsd"]
         models_list.append(entry)
 
+    steps_out = steps[-1000:]   # 超长会话限幅：kpi.steps 仍是总数，step 序号不重编
+    # 诊断只保留下发窗口内的步：视图按 step 号找柱子、点行跳转，窗口外的 finding 会是死链接
+    diagnosis = [f for f in _cache_diagnosis(diag_steps, compactions, compact_req_times, cap_rows)
+                 if not steps_out or f["step"] >= steps_out[0]["step"]]
+
     return {
         "ok": True,
         "session": {
@@ -16483,7 +16591,9 @@ def session_stats_json(con, session_id):
         "turns": turns,
         "capture": cap_meta,
         "tools": tools,
-        "steps": steps[-1000:],   # 超长会话限幅：kpi.steps 仍是总数，step 序号不重编
+        "steps": steps_out,
+        # 缓存命中率骤降的「可能原因」（推断）：step 与 steps[] 的序号同一套，且只含 steps 窗口内的步；判定规则写在消费端标题里
+        "cacheDiagnosis": diagnosis,
     }
 
 

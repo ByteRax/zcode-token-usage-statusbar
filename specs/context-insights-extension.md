@@ -251,3 +251,15 @@
   - 扩展进程（`tests/extension-phase1.test.cjs`）：显式 `false` 时激活后 `slots.update` 收到 `{ itemId: "insights", patch: { visible: false }, scope: "app" }`；缺字段、`true`、`"false"`、`0`、`null`、无配置文件、损坏配置与非对象配置都不发 `visible` 补丁；带 BOM 的 `config.json` 同样生效；`slots.update` 抛错不打断激活，蓝点与视图注册照常进行；运行中改配置经 watcher 与轮询两条路径重打（隐藏、恢复各一次，值没变不重打），读到损坏配置时保持现状；mtime 不变但内容变了轮询照样生效；宿主拒收补丁时本地状态不翻转、下一次变化重试；`filename` 为空的 watcher 事件也生效；停用后挂起的防抖定时器不再发补丁；轮询当拍即生效、不被挂起的防抖推迟。
   - 主桥（`tests/plugin-loader.test.cjs`）：`insights-entry` 动作写 `insights_entry_enabled` 并广播带 `insightsEntryEnabled` 的插件状态；缺字段默认开；非布尔入参落到通用的未知动作回执；写失败如实回执且不广播。
   - 面板（`tests/overlay-settings.test.cjs`）：「通用」分区有这一行且勾选态跟随主进程真值；点击发 `insights-entry` 动作，失败时撤回；主进程未推该字段时置灰并提示；远控页面不渲染这一行。
+
+---
+
+## 13. 缓存骤降诊断、命中率时间线与上下文差分（2027-01-01 增补；思路借鉴官方 z-devtools）
+
+- **骤降判定（`zusage._cache_diagnosis` → `session_stats_json.cacheDiagnosis[]`）**：只看主会话主线程里已完成的请求（`query_source='main_turn'`）；上一步命中率 ≥ 50%、这一步低了 30 个百分点以上（含等号），**且缓存读量真的下降**（这一步的缓存读 < 上一步的 95%——输入一次涨很多而缓存读没少是上下文变长，不是缓存失效，真库校准时发现并入六份子代理报告那步会被误报）。命中率＝缓存读 ÷ 输入，与 `kpi.cacheHitRate` 同口径。
+- **原因推断（页面盖「推断」章，规则写在卡内）**：可叠加——压缩之后（压缩 part 的完成时刻或 `query_source='compact'` 请求的开始时刻落在 `(上一步开始, 这一步开始]`，右端闭合）／距上一步结束超过 5 分钟（严格大于，整分钟四舍五入）／换了模型或只换了供应商（两种原因分开列）／换了模式／系统提示词或工具定义变了（请求抓包记录的 `systemHash`／`toolsHash` 不同：两步各取时刻最近且相差 5 秒内的记录，两边都有哈希才算）。都查不到时如实标 `unknown`（有抓包记录）或 `noCapture`（没有）；抓包默认关闭，定义变化多数时候判断不了。
+- **窗口对齐**：`steps` 只下发最后 1000 条，`cacheDiagnosis` 只保留下发窗口内的步（视图按 step 号找柱子、点行跳转，窗口外的条目是死链接），并至多保留最新 50 条。
+- **展示**：「Stats & 构成」段的「缓存骤降诊断」卡（最新在前，点一行切到「上下文浏览器」的命中率档并居中选中那一步；取消选中后再点同一条照旧居中）；时间线「命中率」档——每步一柱（柱高＝该步命中率）、50% 参考线（按实测横向滚动条高度校正：`offsetHeight − clientHeight + paddingBottom + 39px`，横向滚动条在各平台占 0～17px 不等）、骤降步红标。`session-stats` 没有 `cacheDiagnosis` 字段时整卡不渲染。
+- **上下文差分（extension-main.cjs）**：模块级纯函数 `contextDiff(before, after)` 给出总量差、每一类 before→after、每一条目的新增／移除／变化；会改变提示词前缀的八类（系统提示词、元上下文、技能、工具提示词、四类工具定义）单列进 `definitions`，视图用警示色提示「缓存可能失效」。扩展进程在 `ctx.context.onDidChange` 时只给「工作台可见」或「有 context 视图打开」的会话取一份分项（同一会话单在途，在途期间的帧合并成一次补问），每会话留最近 8 份、最多 8 个会话（淘汰最久没更新的其它会话），只在内存、扩展重启从零起；`context_snapshot` 增 `contextDiff`（没有上一份或这一份没取到分项时为 `null`，视图只给一句提示）。两条写入通道（视图刷新、每步采样）按**发出时刻**编号，迟到的旧帧丢弃，不会把差分符号颠倒；取号计数只增不删（会话被淘汰时若恰有在途取分，清零会让它之后的若干帧被当成迟到旧帧误丢）。已知边界：宿主若对同一会话后发的请求先回旧内容，那一帧会被丢弃，差分偏大一帧后自愈。整类消失的类目在 Current Context 卡末尾补一行（默认展开、带被移除的条目，折叠状态与现存类目同一套 `openCats`）。
+- **速度格三态（浮层 v919，不在本规格的扩展范围内，边界备查）**：`pendingApproval` 的工具行 → 「待批 Xs」（英文 Wait）；AskUserQuestion 运行中 → 「提问 Xs」（Ask）；本实例亲历的失败轮 → 「出错」（Error），显示到下一轮开始；用户主动停止（中断）不算出错，历史存量失败轮（切换会话一步到位捞到的）照旧回退。等待态先于工具动词、工具组与子代理合计速率判定；性能 HUD 把两种等待态显式归到「等待」（排在思考分支之前；并行子代理仍在跑时 HUD 先归子代理态，与速度格的方向相反）。
+- **验收**：`tests/test_context_queries.py`（判定边界、原因、窗口对齐）、`tests/extension-phase1.test.cjs`（差分、乱序、在途、淘汰）、`tests/extension-views.test.cjs`（诊断卡、命中率档几何、差分渲染）、`tests/overlay-speed-wait-states.test.cjs`（三态）；内置浏览器实测标签宽度与参考线对齐（假 DOM 夹具量不出）。

@@ -433,6 +433,127 @@ class ContextQueriesRichTests(unittest.TestCase):
         self.assertEqual((st["steps"][0]["step"], st["steps"][-1]["step"]), (6, 1005), "保留最后 1000 条，序号不重编")
         self.assertEqual(zusage.session_stats_json(self.con, "sess_a")["kpi"]["steps"], len(zusage.session_stats_json(self.con, "sess_a")["steps"]), "短会话不截")
 
+    def test_cache_diagnosis_reasons(self):
+        """缓存命中率骤降归因（推断）：阈值、四类原因可叠加、查不到如实标 noCapture／unknown；
+        非主线程与非完成行不参与，step 与 steps[] 同一套序号。"""
+        self.con.execute("ALTER TABLE model_usage ADD COLUMN mode TEXT")
+        now = int(time.time() * 1000)
+        self.con.execute("INSERT INTO session VALUES ('sess_c',NULL,'C','/tmp/proj',?,?,0,0,0)", (now - 1000000, now))
+        s = now - 900000   # 基准时刻
+
+        def ins(rid, started, completed, qs, status, model, mode, inp, cr, provider="p"):
+            self.con.execute(
+                "INSERT INTO model_usage (id, session_id, turn_id, trace_id, query_source, provider_id, model_id, mode, status, "
+                "started_at, completed_at, duration_ms, input_tokens, cache_read_input_tokens) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (rid, "sess_c", "t1", "T", qs, provider, model, mode, status, started, completed, completed - started, inp, cr))
+        ins("c1", s, s + 1000, "main_turn", "completed", "m1", "code", 10000, 9000)            # 1   90%
+        ins("c2", s + 20000, s + 21000, "main_turn", "completed", "m1", "code", 10000, 9500)    # 2   95%：没降
+        ins("c2x", s + 25000, s + 25100, "compact", "completed", "m1", None, 50000, 0)          # 3   压缩请求：旧宿主不写压缩 part 时的兜底信号
+        ins("c2y", s + 26000, s + 26000, "main_turn", "error", "m1", "code", 0, 0)             # 4   失败行：不参与
+        ins("c2z", s + 26500, s + 26600, "session_title", "completed", "m1", None, 50, 0)       # 5   辅助请求：不参与
+        ins("c3", s + 400000, s + 401000, "main_turn", "completed", "m1", "code", 10000, 5000)  # 6   距 c2 结束 6.3 分钟 → 50%：骤降
+        ins("c4", s + 410000, s + 411000, "main_turn", "completed", "m2", "code", 10000, 6000)  # 7   50%→60%：没降
+        ins("c5", s + 420000, s + 421000, "main_turn", "completed", "m2", "ask", 10000, 2000)   # 8   60%→20%：骤降，换了模式
+        ins("c6", s + 430000, s + 431000, "main_turn", "completed", "m2", "ask", 10000, 5500)   # 9   上一步 20% < 50%：不算骤降
+        ins("c7", s + 440000, s + 441000, "main_turn", "completed", "m2", "ask", 10000, 1000)   # 10  55%→10%：骤降
+        ins("c7a", s + 460000, s + 461000, "main_turn", "completed", "m2", "ask", 10000, 5500)  # 11  上一步 10% < 50%：不算
+        ins("c7b", s + 470000, s + 471000, "main_turn", "completed", "m2", "ask", 25000, 5600)  # 12  55%→22% 但缓存读没掉：输入变长，不算缓存失效
+        ins("c8", s + 480000, s + 481000, "main_turn", "completed", "m2", "ask", 20000, 10000)  # 13  恰好 50.0%
+        ins("c9", s + 781000, s + 782000, "main_turn", "completed", "m2", "ask", 10000, 1000)   # 14  上一步恰好 50% → 10%：骤降；距上一步结束恰好 5 分钟：不算空闲
+        ins("c10", s + 791000, s + 792000, "main_turn", "completed", "m2", "ask", 10000, 9000)  # 15  90%
+        ins("c11", s + 801000, s + 802000, "main_turn", "completed", "m2", "ask", 10000, 7500, "q")   # 16  90%→75%：只降 15 个百分点，不算
+        ins("c12", s + 811000, s + 812000, "main_turn", "completed", "m2", "ask", 10000, 7500)  # 17  75%：没降
+        ins("c13", s + 821000, s + 822000, "main_turn", "completed", "m2", "ask", 10000, 4500, "q")   # 18  75%→45%：恰好 30 个百分点，算；模型没换、只换了供应商
+        ins("c14", s + 831000, s + 832000, "main_turn", "completed", "m2", "ask", 10000, 9000)  # 19  90%
+        ins("c15", s + 841000, s + 842000, "main_turn", "completed", "m2", "ask", 10000, 500)   # 20  90%→5%：骤降（压缩 part 恰在这一步开始时刻，见下）
+        ins("c16", s + 851000, s + 852000, "main_turn", "completed", "m2", "ask", 10000, 9000)  # 21  90%
+        ins("c17", s + 1182000, s + 1183000, "main_turn", "completed", "m2", "ask", 10000, 500)  # 22  距上一步结束恰好 5.5 分钟 → 5%：骤降，空闲记 6 分钟
+        ins("c18", s + 1193000, s + 1194000, "main_turn", "completed", "m2", "ask", 10000, 9000)  # 23  90%
+        ins("c18x", s + 1203000, s + 1204000, "compact", "completed", "m2", None, 50000, 0)       # 24  压缩请求，开始时刻恰等于下一步的开始时刻（同一毫秒按写入序排前）
+        ins("c19", s + 1203000, s + 1204000, "main_turn", "completed", "m2", "ask", 10000, 500)   # 25  90%→5%：骤降，「压缩之后」靠 compact 请求兜底信号（窗口右端闭合）
+        self.con.commit()
+
+        def by_step(res):
+            return {f["step"]: f["reasons"] for f in res["cacheDiagnosis"]}
+        res = zusage.session_stats_json(self.con, "sess_c")
+        self.assertEqual([x["step"] for x in res["steps"]], list(range(1, 26)), "前置：步骤序号连续")
+        self.assertEqual(by_step(res), {
+            6: [{"kind": "compaction"}, {"kind": "idle", "minutes": 6}],
+            8: [{"kind": "mode", "before": "code", "after": "ask"}],
+            10: [{"kind": "noCapture"}],   # 没开抓包：定义变没变判断不了，如实标注
+            14: [{"kind": "noCapture"}],   # 上一步恰好 50% 算；间隔恰好 5 分钟不算空闲
+            18: [{"kind": "provider", "before": "p", "after": "q"}],
+            20: [{"kind": "noCapture"}],
+            22: [{"kind": "idle", "minutes": 6}],
+            25: [{"kind": "compaction"}],
+        }, "边界：第 12 步缓存读没掉不算；第 16 步只降 15 个百分点不算；第 18 步恰好 30 个百分点算；第 25 步压缩请求恰在同毫秒开始")
+        self.assertEqual(res["cacheDiagnosis"][0]["idleMs"], 379000)
+
+        # 真实压缩 part：完成时刻落在两步之间算「压缩之后」；恰等于骤降步的开始时刻也算（窗口右端闭合）
+        def ins_compaction(mid, pid, at):
+            self.con.execute("INSERT INTO message VALUES (?, 'sess_c', ?, ?, 1)", (mid, at, json.dumps({"role": "user"})))
+            self.con.execute("INSERT INTO part VALUES (?, ?, 'sess_c', ?, ?, 0)",
+                             (pid, mid, at, json.dumps({"type": "compaction", "auto": True, "compactBoundary": {"preCompactTokenCount": 9}})))
+            self.con.commit()
+        ins_compaction("mc1", "pc1", s + 435000)
+        self.assertEqual(by_step(zusage.session_stats_json(self.con, "sess_c"))[10], [{"kind": "compaction"}])
+        ins_compaction("mc2", "pc2", s + 841000)
+        self.assertEqual(by_step(zusage.session_stats_json(self.con, "sess_c"))[20], [{"kind": "compaction"}])
+
+        # 截断方向：只留最新的 N 条
+        orig_max = zusage._CACHE_DIAGNOSIS_MAX
+        zusage._CACHE_DIAGNOSIS_MAX = 3
+        try:
+            self.assertEqual([f["step"] for f in zusage.session_stats_json(self.con, "sess_c")["cacheDiagnosis"]], [20, 22, 25])
+        finally:
+            zusage._CACHE_DIAGNOSIS_MAX = orig_max
+
+        # 抓包记录：两步的 system / tools 哈希不同才算「定义变了」；子代理记录不参与；一边缺哈希判断不了；哈希没变不报
+        cap = Path(self.tmp.name) / "cap"
+        cap.mkdir()
+        orig = zusage._capture_dir
+        zusage._capture_dir = lambda: cap
+        try:
+            base = {"trace": "T", "querySource": "main_turn", "sessionType": "main", "systemHash": "a" * 64, "toolsHash": "b" * 64}
+            lines = [
+                dict(base, ts=s + 430100),
+                dict(base, ts=s + 440100, toolsHash="c" * 64),
+                dict(base, ts=s + 440200, systemHash="f" * 64, sessionType="subagent"),      # 子代理记录：不归并进主会话
+                dict(base, ts=s + 440300, systemHash="f" * 64, querySource="subagent"),      # 非主线程记录：不参与
+                dict(base, ts=s + 400100), dict(base, ts=s + 200100),                        # c2/c3 哈希相同
+                dict(base, ts=s + 851100, toolsHash=""),                                     # c16 的记录没有 tools 哈希
+                dict(base, ts=s + 1182100, toolsHash="c" * 64),                              # c17 的记录有
+            ]
+            (cap / "requests.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+            got = by_step(zusage.session_stats_json(self.con, "sess_c"))
+            self.assertEqual(got[6], [{"kind": "compaction"}, {"kind": "idle", "minutes": 6}], "哈希没变不报定义变化")
+            self.assertEqual(got[10], [{"kind": "compaction"}, {"kind": "definitions", "changed": ["tools"]}])
+            self.assertEqual(got[14], [{"kind": "unknown"}], "有抓包记录却查不到原因：标 unknown 而不是 noCapture")
+            self.assertEqual(got[22], [{"kind": "idle", "minutes": 6}], "一边缺哈希：判断不了，不报定义变化")
+            self.assertEqual(got[20], [{"kind": "compaction"}], "两步都没有邻近记录：不做哈希比对")
+            self.assertEqual(got[25], [{"kind": "compaction"}], "compact 请求兜底信号：窗口右端闭合")
+        finally:
+            zusage._capture_dir = orig
+
+    def test_cache_diagnosis_only_covers_downloaded_steps(self):
+        """审查第 1 轮 MINOR：steps 只下发最后 1000 条，诊断里引用窗口外步号的条目是死链接——只保留窗口内的。"""
+        now = int(time.time() * 1000)
+        self.con.execute("INSERT INTO session VALUES ('sess_w',NULL,'W','/tmp/proj',?,?,0,0,0)", (now - 5000, now))
+        rows = []
+        for i in range(1002):   # 第 2 步与第 1002 步骤降，其余 90%
+            drop = i in (1, 1001)
+            rows.append(("w%d" % i, now - 200000 + i, 1000 if drop else 9000))
+        self.con.executemany(
+            "INSERT INTO model_usage (id, session_id, turn_id, query_source, provider_id, model_id, status, started_at, completed_at, "
+            "duration_ms, input_tokens, output_tokens, cache_read_input_tokens) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            [(r[0], "sess_w", "t1", "main_turn", "p", "m", "completed", r[1], r[1], 100, 10000, 1, r[2]) for r in rows])
+        self.con.commit()
+        res = zusage.session_stats_json(self.con, "sess_w")
+        self.assertEqual(res["kpi"]["steps"], 1002)
+        self.assertEqual(len(res["steps"]), 1000)
+        self.assertEqual(res["steps"][0]["step"], 3, "下发的是第 3～1002 步")
+        self.assertEqual([f["step"] for f in res["cacheDiagnosis"]], [1002], "第 2 步的骤降不在下发窗口里：不下发，免得视图点行找不到柱子")
+
     def test_empty_exit_code_is_not_an_error_and_split_all_counts_sessions(self):
         """审查第 1 轮 MINOR：exit_code=''（TEXT）与 0 比较恒真被误计错误；split.all.sessions 恒 0。"""
         now = int(time.time() * 1000)
