@@ -66,8 +66,9 @@ test("身份隔离：guest／user:alice／user:bob 三份互不可见；文件�
 
   const file = localFileOf(base, "user:alice");
   assert.equal(fs.existsSync(file), true);
-  assert.ok(file.indexOf(":") < 0, "文件名不含冒号");
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600, "0600 落盘");
+  assert.ok(path.basename(file).indexOf(":") < 0, "文件名不含冒号（只看文件名：Windows 的盘符自带冒号）");
+  /* win32：node 的 chmod 只影响写位，可写文件的 st.mode 恒为 0o666，0600 位断言只在 POSIX 成立（同 tests/theme-store.test.cjs 的惯例） */
+  if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600, "0600 落盘");
   const raw = JSON.parse(fs.readFileSync(file, "utf8"));
   assert.deepEqual(Object.keys(raw).sort(), ["favorites", "read", "recent", "unreadRemind", "version"]);
   assert.equal(raw.version, VERSION);
@@ -125,7 +126,7 @@ test("原子写：内存 fs 桩下撞名换名重试、写失败回 write_failed
   const state = { files: {}, failWrite: false, failMkdir: false };
   const store = createCommunityLocal({ dataPath: "/virtual", fs: memFs(state), now: () => 9 });
   assert.deepEqual(store.favorite("guest", 1), { ok: true, favorites: [1], read: {}, recent: [], unreadRemind: false }, "首次写成功");
-  const file = "/virtual/community/local/guest.json";
+  const file = path.join("/virtual", "community", "local", "guest.json");   /* 产品用 path.join 拼路径：Windows 上是反斜杠 */
   assert.equal(state.files[file], JSON.stringify({ version: VERSION, favorites: [1], read: {}, recent: [], unreadRemind: false }));
   state.failWrite = true;
   const failed = store.favorite("guest", 2);

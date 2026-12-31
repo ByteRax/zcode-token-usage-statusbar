@@ -40,7 +40,7 @@ function makeClock() {
 function makeAuth(fake, extra) {
   /* 缺省注入「找不到 gh」的假 fs／空 PATH：解析器回退字面量 gh，既有断言（首参 "gh"）保持确定；
    * 解析器专项用例另行注入假件与路径。 */
-  const options = Object.assign({ execFile: fake, env: { PATH: "" }, fs: makeFs({}) }, extra || {});
+  const options = Object.assign({ execFile: fake, env: { PATH: "" }, fs: makeFs({}), platform: "darwin" }, extra || {});
   return createCommunityAuth(options);
 }
 

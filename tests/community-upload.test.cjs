@@ -127,7 +127,8 @@ test("② 设目标：必须 confirmed:true；回显公开地址；文件 0600 �
   const ok = await env.store.set(Object.assign({}, SET_OK));
   assert.deepEqual(ok, { ok: true, target: TARGET, publicUrl: "https://github.com/" + OWNER + "/" + REPO, enabled: true });
   assert.equal(fs.existsSync(file), true);
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600, "0600 落盘");
+  /* win32：node 的 chmod 只影响写位，可写文件的 st.mode 恒为 0o666，0600 位断言只在 POSIX 成立（同 tests/theme-store.test.cjs 的惯例） */
+  if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600, "0600 落盘");
   const raw = JSON.parse(fs.readFileSync(file, "utf8"));
   assert.deepEqual({ v: raw.v, target: raw.target, confirmedAt: raw.confirmedAt }, { v: 1, target: TARGET, confirmedAt: T0 });
   assert.deepEqual(env.store.get(), { ok: true, target: TARGET, publicUrl: "https://github.com/" + OWNER + "/" + REPO, enabled: true });
@@ -186,8 +187,9 @@ test("④ 上传请求形态：gh api PUT contents 端点逐段断言；请求�
   const remote = call.args[3].split("/").pop();
   assert.ok(/^zc-20251227T014640Z-[0-9a-f]{12}\.png$/.test(remote), "插件生成文件名：" + remote);
   assert.deepEqual(call.args.slice(0, 7), ["api", "-X", "PUT", "repos/" + OWNER + "/" + REPO + "/contents/" + DIR + "/" + remote, "-H", "Content-Type: application/json", "--input"]);
-  assert.ok(/\/zusage-community-upload-.*upload\.json$/.test(call.inputPath), "请求体在随机临时目录");
-  assert.equal(call.fileMode, 0o600, "请求体 0600");
+  assert.ok(/[\\/]zusage-community-upload-.*upload\.json$/.test(call.inputPath), "请求体在随机临时目录（分隔符两种都认：Windows 是反斜杠）");
+  /* win32：node 的 chmod 只影响写位，可写文件的 st.mode 恒为 0o666，0600 位断言只在 POSIX 成立（同 tests/theme-store.test.cjs 的惯例） */
+  if (process.platform !== "win32") assert.equal(call.fileMode, 0o600, "请求体 0600");
   assert.deepEqual({ message: call.bodyJson.message, content: call.bodyJson.content, branch: call.bodyJson.branch }, {
     message: "zcode community upload: " + remote, content: b64(PNG_BYTES), branch: BRANCH,
   });

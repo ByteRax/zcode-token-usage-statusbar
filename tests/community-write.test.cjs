@@ -163,7 +163,8 @@ test("⑥ 成功：调用形态逐字断言（gh api 本仓库 issues ＋ -X POS
   // 请求体只经临时 JSON 文件：内容恰为 {title, body}（标题为「分类前缀＋去首尾空白」的最终形态，
   // T070：缺省 feedback → [Feedback]，权限 0600）。
   assert.deepEqual(call.bodyJson, { title: "[Feedback] Hello 社区", body: "正文内容X" });
-  assert.equal(call.fileMode, 0o600);
+  /* win32：node 的 chmod 只影响写位，可写文件的 st.mode 恒为 0o666，0600 位断言只在 POSIX 成立（同 tests/theme-store.test.cjs 的惯例） */
+  if (process.platform !== "win32") assert.equal(call.fileMode, 0o600);
   assert.ok(path.basename(path.dirname(call.args[5])).startsWith("zusage-community-"), "临时目录前缀");
   assert.deepEqual(result, { ok: true, number: 42, html_url: URL_PREFIX + "42", title: "[Feedback] Hello 社区", category: "feedback" });
   assert.deepEqual(lines, ["community-write ok number=42"], "日志只有码与 number");
@@ -524,7 +525,7 @@ test("⑲ save→load 往返：标题正文原文带回（不去空白）、文�
     const dir = path.join(base, "community", "drafts", "user_alice");
     assert.equal(fs.existsSync(path.join(base, "community", "drafts", "user:alice")), false, "不再出现带冒号的目录名");
     const file = path.join(dir, "issue_42.json");
-    assert.equal(fs.statSync(file).mode & 0o777, 0o600, "文件 0600");
+    if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600, "文件 0600");
     assert.deepEqual(fs.readdirSync(path.dirname(file)), ["issue_42.json"], "无临时文件残留");
     assert.deepEqual(await store.load("user:alice", "issue:42"), {
       ok: true,
@@ -684,7 +685,7 @@ test("㉗ 工厂契约：dataPath／注入项形状不对抛 TypeError；fs 可�
   const missing = () => { const e = new Error("ENOENT 注入桩"); e.code = "ENOENT"; return e; };
   const memFs = {
     mkdirSync: () => {},
-    readdirSync: (dir) => [...mem.keys()].filter((k) => k.startsWith(dir + "/")).map((k) => path.basename(k)),
+    readdirSync: (dir) => [...mem.keys()].filter((k) => k.startsWith(dir + "/") || k.startsWith(dir + path.sep)).map((k) => path.basename(k)),   /* 产品用 path.join 拼键：Windows 上是反斜杠 */
     readFileSync: (file) => { if (!mem.has(file)) throw missing(); return mem.get(file); },
     writeFileSync: (file, text, opts) => {
       if (opts && opts.flag === "wx" && mem.has(file)) { const e = new Error("EEXIST 注入桩"); e.code = "EEXIST"; throw e; }

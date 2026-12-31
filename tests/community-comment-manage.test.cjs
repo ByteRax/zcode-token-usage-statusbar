@@ -197,7 +197,8 @@ test("④ 编辑链请求形状：前置 GET 逐字 → 快照一致 → PATCH �
     assert.equal(typeof patch.args[5], "string");
     assert.equal(patch.cmd + " " + patch.args.slice(0, 5).join(" "), "gh api " + COMMENTS_ARG + "/9001 -X PATCH --input");
     assert.deepEqual(patch.bodyJson, { body: "新正文OK" }, "请求体恰 {body}（去空白后的提交形态）");
-    assert.equal(patch.fileMode, 0o600, "正文文件 0600");
+    /* win32：node 的 chmod 只影响写位，可写文件的 st.mode 恒为 0o666，0600 位断言只在 POSIX 成立（同 tests/theme-store.test.cjs 的惯例） */
+    if (process.platform !== "win32") assert.equal(patch.fileMode, 0o600, "正文文件 0600");
     assert.ok(!("shell" in patch.opts), "选项不含 shell");
     const joined = patch.args.join("\u0000");
     assert.ok(!joined.includes("新正文OK"), "正文不进命令行参数");
