@@ -509,14 +509,22 @@ class CheckAllParseTests(unittest.TestCase):
             self.assertEqual(check_all.decode_output("中文\n".encode("gbk")), "\ufffd" * 4 + "\n")
 
     def test_test_commands_carry_the_tap_reporter_and_the_current_interpreter(self):
-        node, py = check_all.test_commands("node")
-        self.assertIn("--test-reporter=tap", node[2])
-        self.assertTrue(all(arg.endswith(".test.cjs") for arg in node[2][3:]), "通配在脚本里展开成具体文件")
-        self.assertGreater(len(node[2]) - 3, 100, "应收集到仓库里的全部 Node 测试文件")
+        steps = check_all.test_commands("node")
+        node_steps = [step for step in steps if step[3].startswith("node-test")]
+        # 单运行器（装得下一条命令行）或逐文件受控模式（装不下）都成立：每个 Node 步骤都带 TAP 报告器、
+        # 通配都展开成具体文件，且合起来恰好是仓库里的全部 Node 测试文件
+        for step in node_steps:
+            self.assertIn("--test-reporter=tap", step[2])
+            self.assertTrue(all(arg.endswith(".test.cjs") for arg in step[2][3:]), "通配在脚本里展开成具体文件")
+        files = [arg for step in node_steps for arg in step[2][3:]]
+        self.assertEqual(files, check_all.relative_test_paths(check_all.node_test_files()), "全部 Node 测试文件一份不少、顺序不变")
+        self.assertGreater(len(files), 100, "应收集到仓库里的全部 Node 测试文件")
+        py, = [step for step in steps if step[3] == "python-test"]
         self.assertEqual(py[2][:5], [check_all.sys.executable, "-B", "-m", "unittest", "discover"])
 
     def test_test_commands_bounded_concurrency_and_selection(self):
-        node, py = check_all.test_commands("node", jobs=4, concurrency_flag=True)
+        # 「装得下一条命令行」要显式给一份小清单：真实仓库的语料已经越过软上限、会降级成逐文件模式（上面那条用例覆盖）
+        node, py = check_all.test_commands("node", ["tests/a.test.cjs", "tests/b.test.cjs"], jobs=4, concurrency_flag=True)
         self.assertEqual(node[2][:4], ["node", "--test", "--test-concurrency=4", "--test-reporter=tap"])
         node_sel, py_sel = check_all.test_commands("node", ["tests/a.test.cjs", "tests/b.test.cjs"],
                                                    ["tests/test_a.py", "tests/test_b.py"], jobs=2)
@@ -556,8 +564,10 @@ class CheckAllParseTests(unittest.TestCase):
                                        "tests/overlay-pill-theme-compact-settle.test.cjs"])
         rest = ordered[len(check_all._SLOW_NODE_PRIORITY):]
         self.assertEqual(rest, sorted(rest), "其余文件维持字典序")
-        node, _ = check_all.test_commands("node", lpt=True)
-        self.assertEqual(node[2][-len(files):][0], ordered[0], "运行器命令行里第一个测试文件就是优先表的第一个")
+        # 单运行器与逐文件两种模式都成立：命令行里按出现序收集到的第一个测试文件就是优先表的第一个
+        node_steps = [step for step in check_all.test_commands("node", lpt=True) if step[3].startswith("node-test")]
+        scheduled = [arg for step in node_steps for arg in step[2] if arg.endswith(".test.cjs")]
+        self.assertEqual(scheduled, ordered, "运行器命令行里的测试文件顺序就是 LPT 排好的顺序")
 
 
 class CheckAllShardAndLocateTests(unittest.TestCase):
@@ -1238,6 +1248,13 @@ class _MainFixture:
         # 2026-12 起新增的接缝：junit 探测不起真 Node（失败定位另有专门用例）；Python 分片数缺省随机器核数变，
         # 这里固定 1 片让既有断言保持单进程口径（分片另有专门用例）；结果库指向用例自己的临时目录，不碰真实机器的
         self._patch("_probe_junit", return_value=False)
+        # Node 语料同样钉住（2026-12-31）：真实仓库的 *.test.cjs 越过命令行软上限 NODE_CMDLINE_SOFT_LIMIT 之后
+        # （500 → 629 个文件），test_commands 会从「单个 node --test 运行器」降级成逐文件受控模式（629 个步骤），
+        # 而这里的断言全按单运行器口径写（恰一个 node-test 步骤、--list 里恰一行 --test-reporter=tap、看门狗
+        # 采样上限）；单运行器口径不应随仓库规模漂移。固定成两份真实存在的文件；选测仍可显式传文件。
+        self._patch("node_test_files", return_value=[str(ROOT / "tests" / name) for name in (
+            "overlay-git-geometry.test.cjs", "overlay-quota-geometry.test.cjs",   # 两个真机几何套件：摘除用例要在清单里找得到它们
+            "overlay-resmon-scope.test.cjs", "overlay-lifecycle.test.cjs")])
         for target, kwargs in ((check_all._runtime, {"compute_python_jobs": {
                                     "jobs": 1, "recommended": 1, "clamped": False, "reason": "single shard for tests"}}),):
             for name, value in kwargs.items():
@@ -1325,7 +1342,9 @@ class CheckAllMainTests(_MainFixture, _HandlerLeakGuard, unittest.TestCase):
         self.assertIn("--allow-live", out)
         node_cmd = next(cmd for cmd in calls if "--test" in cmd)
         self.assertEqual(set(check_all.LIVE_SUITES) & set(node_cmd), set(), node_cmd[-6:])
-        self.assertGreater(len(node_cmd), 10, "摘掉两个套件后其余测试照跑")
+        # 夹具钉的是 4 份文件（见 _MainFixture）：摘掉两个真机套件后，剩下两份照跑
+        self.assertEqual({arg for arg in node_cmd if arg.endswith(".test.cjs")},
+                         {"tests/overlay-resmon-scope.test.cjs", "tests/overlay-lifecycle.test.cjs"}, "摘掉两个套件后其余测试照跑")
         code, out, calls, started, _ = self._run(["--allow-live"], test_outputs=green)
         self.assertEqual(code, 0, out)
         node_cmd = next(cmd for cmd in calls if "--test" in cmd)

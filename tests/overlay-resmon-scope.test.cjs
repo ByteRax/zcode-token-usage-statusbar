@@ -5,8 +5,8 @@
    这类只在真机才暴露的 ReferenceError（2026-11-29 实证：设置分片引用了 00 分片 sysmonTipHtml 内的 sAttr，
    单测桩提供了同名替身所以全绿，部署后真机 diag 立刻出现 rcSetErr="sAttr is not defined"）。
 
-   判定方法（无第三方解析器）：拼接序里每个分片的「基础缩进」= 该文件声明行的最小缩进，嵌套函数里的声明缩进
-   更深；全部 31 个分片处在同一个 IIFE 作用域，所以顶层名集合 = 各分片基础缩进上的声明之并集。
+   判定方法（无第三方解析器）：每个分片都是外层 IIFE（或 instance 闭包）里的一个片段，按括号深度找片段的顶层
+   声明（见 productTopLevel）；全部 31 个分片处在同一个 IIFE 作用域，所以顶层名集合 = 各分片顶层声明之并集。
    扫描调用前先剥离注释、字符串与正则字面量，避免把注释文字和正则里的 `(name)(` 当成调用。 */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -67,34 +67,39 @@ function stripLiterals(src) {
   return out;
 }
 
-/* 分片「基础缩进」上的声明（嵌套函数里的声明缩进更深，不算） */
-function baseIndent(src) {
-  let min = Infinity;
-  for (const line of src.split('\n')) {
-    const m = /^(\s*)(?:function\*?|var|let|const)\s/.exec(line);
-    if (m && m[1].length < min) min = m[1].length;
-  }
-  return min === Infinity ? 0 : min;
-}
-function declaredAt(src, indent, names) {
-  const re = new RegExp('^ {' + indent + '}(?:function\\*?|var|let|const)\\s+([^;={(]+?)(?=[=;{(])', 'gm');
-  for (const m of src.matchAll(re)) {
-    for (const piece of m[1].split(',')) {
-      const id = piece.trim().match(ID_RE);
-      if (id) names.add(id[0]);
-    }
-  }
-}
+/* 分片顶层声明：按括号深度判定，不看缩进。片段自己的顶层声明在「片段相对深度 0」；自包裹的分片
+ * （(function () { … })() 模块写法）整体深一层；06 在末尾开出 instance 闭包、12 把它闭合。所以阈值取
+ * max(片段的净括号深度, 片段里声明出现的最小深度)：闭包层的声明要算（07～11 分片都活在闭包里），
+ * 函数体里的声明（深度 > 阈值）不算。
+ * 为什么不再用缩进（2026-12-31 实证）：分片的顶层缩进并不统一——05-theme-client.js 多数声明缩进 1、却有一行
+ * 顶格，按最小缩进取「基础缩进」会让整个分片的 25 个顶层名只剩 1 个；06/12 更是只收到 1/5 个（实际 72/149），
+ * 新分片调用 zuThemeActiveIds 等真机可见的名字就被误报。反过来紧凑写法把函数体写在和顶层同一缩进上，缩进法
+ * 把 05-theme-session.js 工厂函数里的 aiTps 等 23 个局部名当成了顶层名。一行多个声明、以 } 开头的行一并覆盖。 */
 function productTopLevel() {
   const names = new Set();
+  /* 粘性匹配：只在当前位置试一次（不带 y 的 g 正则从 lastIndex 向后搜，整文件逐位调用是 O(n²)） */
+  const decl = new RegExp('(?:^|[^\\w$.])(?:function\\*?\\s+(' + ID + ')|(?:var|let|const)\\s+(' + ID + '))', 'gy');
   for (const shard of ALL_SHARDS) {
-    const raw = fs.readFileSync(path.join(SRC, shard), 'utf8');
-    const src = stripLiterals(raw);
-    declaredAt(src, baseIndent(src), names);
+    const src = stripLiterals(fs.readFileSync(path.join(SRC, shard), 'utf8'));
+    let net = 0;
+    for (let i = 0; i < src.length; i++) { if (src[i] === '{') net++; else if (src[i] === '}') net--; }
+    const found = [];   /* [名字, 所在深度] */
+    let depth = 0;
+    for (let i = 0; i < src.length; i++) {
+      const ch = src[i];
+      if (ch === '{') { depth++; continue; }
+      if (ch === '}') { depth--; continue; }
+      if ('fvlc'.indexOf(src[i + 1]) < 0) continue;   /* 声明关键字的首字母：其余位置不必试匹配 */
+      decl.lastIndex = i;
+      const m = decl.exec(src);
+      if (m) { found.push([m[1] || m[2], depth]); i = decl.lastIndex - 1; }
+    }
+    const minDecl = found.length ? Math.min(...found.map((row) => row[1])) : 0;
+    const threshold = Math.max(net, minDecl);
+    for (const row of found) if (row[1] <= threshold) names.add(row[0]);
   }
   return names;
 }
-/* 分片内任意层级的本地名：函数声明、变量声明（含逗号列表）、函数 / 箭头参数、catch 参数 */
 function localNames(src) {
   const names = new Set();
   const params = (list) => { for (const piece of list.split(',')) { const id = piece.trim().replace(/^\.\.\./, '').split('=')[0].trim().match(ID_RE); if (id) names.add(id[0]); } };

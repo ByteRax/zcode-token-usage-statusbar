@@ -311,14 +311,16 @@ test('C16: an exception message carrying the canary is reduced to a fixed string
 test('C17: history persistence keeps only whitelisted keys and bounded context meta', async (t) => {
   const rt = makeRuntime(t, { mode: 'custom', grants: grantsFor('custom', 'openai-chat-completions', CUSTOM_BASE) });
   const add = (record) => { rt.api.addEnhanceHistory(record); return rt.api.enhanceHistory[0]; };
-  const good = add({ requestId: 'h1', source: 'chat', providerName: 'p', modelId: 'm', originalText: 'd', enhancedText: 'e', usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 }, createdAt: '2026-11-30T00:00:00Z', durationMs: 12,
+  /* addEnhanceHistory 会把 createdAt 早于「现在 − 30 天」的记录当过期当场裁掉：日期必须取当下，写死的日子一到就红 */
+  const FRESH_ISO = new Date().toISOString();
+  const good = add({ requestId: 'h1', source: 'chat', providerName: 'p', modelId: 'm', originalText: 'd', enhancedText: 'e', usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 }, createdAt: FRESH_ISO, durationMs: 12,
     context: { mode: 'context', state: 'used', requestedTurns: 3, actualTurns: 2, messageCount: 4, contextChars: 120, truncated: true },
     rawHistory: 'SYNTH_RAW_CONTEXT_DENY', messages: [{ role: 'user', content: 'SYNTH_RAW_DENY' }], scope: '/home/user/secret' });
   assert.deepEqual(Object.keys(good).sort(), ['context', 'createdAt', 'durationMs', 'enhancedText', 'id', 'modelId', 'originalText', 'providerName', 'requestId', 'source', 'status', 'usage']);
   assert.deepEqual(Object.keys(good.context).sort(), ['actualTurns', 'contextChars', 'messageCount', 'mode', 'requestedTurns', 'state', 'truncated']);
-  const badState = add({ requestId: 'h2', source: 'chat', providerName: 'p', modelId: 'm', originalText: 'd', enhancedText: 'e', createdAt: '2026-11-30T00:00:00Z', context: { mode: 'context', state: 'empty', requestedTurns: 3, actualTurns: 0, messageCount: 0, contextChars: 0, truncated: false } });
+  const badState = add({ requestId: 'h2', source: 'chat', providerName: 'p', modelId: 'm', originalText: 'd', enhancedText: 'e', createdAt: FRESH_ISO, context: { mode: 'context', state: 'empty', requestedTurns: 3, actualTurns: 0, messageCount: 0, contextChars: 0, truncated: false } });
   assert.equal(badState.context, undefined, 'inconsistent meta omitted entirely');
-  const testRec = add({ requestId: 'h3', source: 'test', providerName: 'p', modelId: 'm', originalText: 'd', enhancedText: 'e', createdAt: '2026-11-30T00:00:00Z', context: { mode: 'context', state: 'used', requestedTurns: 1, actualTurns: 1, messageCount: 2, contextChars: 5, truncated: false } });
+  const testRec = add({ requestId: 'h3', source: 'test', providerName: 'p', modelId: 'm', originalText: 'd', enhancedText: 'e', createdAt: FRESH_ISO, context: { mode: 'context', state: 'used', requestedTurns: 1, actualTurns: 1, messageCount: 2, contextChars: 5, truncated: false } });
   assert.equal(testRec.context, undefined, 'test source never persists context meta');
   await settle();
   const histPath = path.join(rt.here, 'enhance-history.json');
