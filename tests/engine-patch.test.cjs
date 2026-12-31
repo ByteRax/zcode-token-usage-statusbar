@@ -23,6 +23,7 @@ const FACTORY_TARGETS = ENGINE_TARGETS.map((t) => ({ build: t.build, engineSha25
  * 登记新版本时在此追加一行。 */
 test("出厂登记表逐版本锁定判定符号：滚动 ANCHOR/REPLACEMENT 不得改写旧条目", () => {
   const symbols = {
+    "4.2.4": ["upe", "_si", "7da17e0bda9fbe01430daaf5309230af15db60b91345c7dd3dbd0e195cd6f47c"],
     "4.2.3": ["upe", "_si", "b04eb5222ba56c2819f5753852b7c0c622f78e093d5ddc6f9cb9b0950d72a097"],
     "4.2.1": ["rpe", "sii", "9241ffb15cec3daeea518936fe6ce9d64fb9963b51b9c6c9f006a3773eeb0f31"],
     "4.2.0": ["Mde", "zni", "cef22d5b7c8fd5dcc068a6638fe1c588b07c65a1e84b75565d5b221569357c9b"],
@@ -44,10 +45,19 @@ test("出厂登记表逐版本锁定判定符号：滚动 ANCHOR/REPLACEMENT 不
     assert.equal(t.replacement, "n=" + fn + "(e.bufferTokens)??" + dflt +
       ";return (globalThis." + MARK + "&&globalThis." + MARK + "(t,n))??Math.max(0,t-n)", t.build + " replacement");
   }
-  assert.equal(new Set(FACTORY_TARGETS.map((t) => t.anchor)).size, FACTORY_TARGETS.length, "各版本锚点互不相同");
   assert.equal(FACTORY_TARGETS[0].anchor, ANCHOR, "ANCHOR 常量只对应表首（最新登记）条目");
   assert.equal(FACTORY_TARGETS[0].replacement, REPLACEMENT);
   assert.ok(FACTORY_TARGETS.every((t) => t.prologue === PROLOGUE), "各代登记条目统一引用当前 PROLOGUE");
+  /* 4.2.4 起 4.2.4 与 4.2.3 的阈值判定符号相同（upe/_si），「各版本锚点互不相同」不再成立：阈值替换体识别不了这两代，
+   * 逆剥离改靠摘要代区分（stripEnginePatches）——共享替换体的条目必须都登记摘要代且互不相同，缺一个就有一代剥不下来 */
+  const byReplacement = new Map();
+  for (const t of ENGINE_TARGETS) byReplacement.set(t.replacement, (byReplacement.get(t.replacement) || []).concat(t));
+  for (const group of byReplacement.values()) {
+    if (group.length === 1) continue;
+    const builds = group.map((t) => t.build), gens = group.map((t) => JSON.stringify(t.summary && t.summary.replacements));
+    assert.ok(gens.every((g) => g && g !== "undefined"), builds.join("/") + "：共享阈值替换体的条目都须登记摘要代");
+    assert.equal(new Set(gens).size, gens.length, builds.join("/") + "：共享阈值替换体的条目摘要代须互不相同，逆剥离才能区分");
+  }
 });
 
 function makeFixture(opts = {}) {
@@ -132,6 +142,38 @@ test("ensure refuses engines whose sha is not in ENGINE_TARGETS (fail-closed, by
     assert.deepEqual(fs.readFileSync(s.enginePath), s.original);
     assert.match(s.patcher.status().lastError, /not in ENGINE_TARGETS/);
   } finally { s.cleanup(); }
+});
+
+/* 4.2.4 与 4.2.3 共享阈值替换体（upe/_si）：逆剥离只认表首会把仍在 4.2.3 上、已装 4.2.3 摘要代的引擎判
+ * patched_inconsistent、还原永久失败。两代各自打过补丁的引擎都必须能完整逆剥（剥不认识的 sha 如实报 unsupported_build）。 */
+test("共享阈值替换体的两代：4.2.3 摘要代与 4.2.4 摘要代的已打补丁引擎都能在新表首下完整逆剥", () => {
+  const t423 = ENGINE_TARGETS.find((x) => x.build === "4.2.3"), t424 = ENGINE_TARGETS.find((x) => x.build === "4.2.4");
+  assert.equal(t424.replacement, t423.replacement, "前提：两代阈值替换体相同");
+  const original = '#!/usr/bin/env node\n"use strict";\n' +
+    "function q(e){let t=X(e)," + t423.anchor + "}\n" +
+    "async function kOc(e,t,n,o){let j=o.tools,l=this.model," + t423.summary.anchors[0] +
+    t423.summary.anchors[1] + ",X=1,ie;" + t423.summary.anchors[2] + "rest=1;return rest}" + t423.summary.anchors[3] + ")throw Y;throw Y}}\n";
+  for (const target of [t423, t424]) {
+    // 与 reconcile 同序：先阈值替换＋阈值 prologue，再摘要 prologue＋四替换体
+    const thr = insertPrologue(original.replace(target.anchor, () => target.replacement), target.prologue);
+    const patched = ep.applySummaryPatchToText(thr, target.summary);
+    assert.equal(patched.error, undefined, target.build + " 夹具可打补丁");
+    const s = setup({ fixture: Buffer.from(patched.output) });
+    try {
+      // 关：完整逆剥回原字节（剥不下会报 error/summary_reverse_incomplete、文件原样留着）
+      assert.equal(s.patcher.restore(), "off", target.build + "：逆剥成功并还原");
+      assert.equal(fs.readFileSync(s.enginePath, "utf8"), original, target.build + "：已装补丁完整逆剥回原字节");
+      assert.equal(s.patcher.status().lastError, null);
+    } finally { s.cleanup(); }
+    const a = setup({ fixture: Buffer.from(patched.output) });
+    try {
+      // 开：按逆剥认出的那一代理重打（表首是 4.2.4，4.2.3 摘要代不得被认成 4.2.4）；夹具 sha 未登记，摘要钩子按设计卸下、只留阈值
+      assert.equal(a.patcher.ensure(), "applied");
+      assert.equal(a.patcher.status().build, target.build, target.build + "：条目归属按摘要代识别");
+      const after = fs.readFileSync(a.enginePath, "utf8");
+      assert.ok(after.includes(target.replacement) && !after.includes("__zsmFb"), target.build + "：未登记 sha 只重打阈值、卸下摘要钩子");
+    } finally { a.cleanup(); }
+  }
 });
 
 /* issue #191：桌面 build 仍在登记表而引擎 sha 脱钩 = 引擎文件被供应商/CLI 侧单独

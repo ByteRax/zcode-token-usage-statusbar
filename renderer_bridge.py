@@ -31,6 +31,11 @@ _BRIDGE_END_RE = re.compile(re.escape(BRIDGE_ID) + rb":v\d+ end \*/")
 # 表内版本的资产哈希漂移仍拒绝（fail-closed）；表外版本走 derive_target 的
 # 严格结构推导——任何一项不唯一/不符即拒绝，绝不对没验证过的 bundle 做字节手术。
 HOST_TARGETS = [
+    {"version": "4.2.4", "asset": "/out/renderer/assets/styles-B7CTpZLv.js",
+     "sha256": "9ba109453e1668dcf0b88da50a98ce198dc141a8dfccba4ff4047e3e31eee3eb",
+     "names": {"key": "age", "topic": "gte", "registry": "Oh"},
+     "pane": {"anchor": b'"data-testid":IS(aGe,e),"data-session-id":t??`draft`,',
+              "workspacePath": "l", "workspaceIdentity": "u", "remoteSessionId": "d", "paneId": "e"}},
     {"version": "4.2.1", "asset": "/out/renderer/assets/styles-7PG7NJkP.js",
      "sha256": "877aae0fcff60d2396d2701dae2f04e12a2846dd0f22b0ad7953a5867afd72ab",
      "names": {"key": "Dhe", "topic": "Yee", "registry": "Jh"},

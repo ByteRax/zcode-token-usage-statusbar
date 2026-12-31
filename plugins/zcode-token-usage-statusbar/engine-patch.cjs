@@ -83,6 +83,24 @@ const SUMMARY_REPLACEMENTS_423 = [
   // 与原生外层重试相同，撤销独立模型超窗重选或裁剪的分段。
   "catch(Y){if(__zsmUsed&&!Rg(Y,o.abortSignal)){__zsmFb=1;v=_,b=v.preservedEntries,x=k,T=LEe(x);continue}if(i===hd.Auto",
 ];
+/* 4.2.4 实测锚点（原版 sha 7da17e0b…，2026-12-31 逐字节核对，四锚与阈值锚在原版及阈值打补丁后各唯一）：
+ * 四锚与 4.2.3 逐字节相同（SEe/zpe/xvi/LEe/hd 与变量字母均未轮换），但外层 catch 的取消判定谓词由 Rg
+ * 轮换为 Pg——原生写法 !Pg(Y,o.abortSignal)，而 Rg 在 4.2.4 只是 YAML 库模块的形参、压缩作用域不可见：
+ * 沿用 4.2.3 替换体会在独立模型失败时于 catch 内抛 ReferenceError。替换体仅第 4 条与此不同，
+ * 其余三条与 4.2.3 同字节；zk/模型实例/目录形状（providerId/modelId/defaultReasoningLevel）未变，SELECT_EXPR 原样复用。 */
+const SUMMARY_ANCHORS_424 = [
+  "q=this.getToolRegistry(),W=SEe(zpe(this,l));",
+  "for(;;)try{let Y=this.latestConversationMessageId",
+  "let at=xvi(this,ie,X),qe=at,",
+  "catch(Y){if(i===hd.Auto",
+];
+const SUMMARY_REPLACEMENTS_424 = [
+  SUMMARY_REPLACEMENTS_423[0],
+  SUMMARY_REPLACEMENTS_423[1],
+  SUMMARY_REPLACEMENTS_423[2],
+  // 与原生外层重试相同（含取消判定谓词 Pg），撤销独立模型超窗重选或裁剪的分段。
+  "catch(Y){if(__zsmUsed&&!Pg(Y,o.abortSignal)){__zsmFb=1;v=_,b=v.preservedEntries,x=k,T=LEe(x);continue}if(i===hd.Auto",
+];
 /* 独立压缩模型配置读取 hook：与阈值 hook 分离注入，互不改变对方的 prologue 字符串与历史还原表。
  * 读取同一份 autocompact.json 的 summaryModel 字段，mtime 缓存，异常回 null → 走会话主模型。 */
 const SUMMARY_HOOK_START =
@@ -289,6 +307,19 @@ const PROLOGUE_V2 = (() => {
  * 不在/多处仍拒绝并明示，等登记跟上。 */
 const ENGINE_TARGETS = [
   {
+    build: "4.2.4",
+    engineSha256: "7da17e0bda9fbe01430daaf5309230af15db60b91345c7dd3dbd0e195cd6f47c",
+    // 阈值判定符号与 4.2.3 相同（upe/_si，锚点全文件唯一）；写显式字面量，不引用 ANCHOR/REPLACEMENT 常量
+    anchor: anchorFor("upe", "_si"),
+    replacement: replacementFor("upe", "_si"),
+    prologue: PROLOGUE,
+    summary: {
+      anchors: SUMMARY_ANCHORS_424,
+      replacements: SUMMARY_REPLACEMENTS_424,
+      prologue: SUMMARY_HOOK_PROLOGUE,
+    },
+  },
+  {
     build: "4.2.3",
     engineSha256: "b04eb5222ba56c2819f5753852b7c0c622f78e093d5ddc6f9cb9b0950d72a097",
     anchor: anchorFor("upe", "_si"),
@@ -482,10 +513,18 @@ function stripEnginePatches(text) {
     }
     return { error: "summary_reverse_incomplete" };
   }
-  const target = ENGINE_TARGETS.find((t) => text.includes(t.replacement));
-  if (!target) return { error: "restore_pattern_missing" };
-  const stripped = stripSummaryPatchFromText(text, target.summary);
-  if (stripped.error) return stripped;
+  /* 阈值替换体相同的不同 build（4.2.4 与 4.2.3 都是 upe/_si）靠摘要代区分：命中同一替换体的条目逐个试逆剥，
+   * 谁能完整剥下摘要补丁就是谁。只认表首会让仍在旧 build 上、已装旧代摘要钩子的引擎判 patched_inconsistent、
+   * 还原永久失败（4.2.3 用户升级到带 4.2.4 条目的模块即中招）。 */
+  const candidates = ENGINE_TARGETS.filter((t) => text.includes(t.replacement));
+  if (!candidates.length) return { error: "restore_pattern_missing" };
+  let target = null, stripped = null;
+  for (const cand of candidates) {
+    const tried = stripSummaryPatchFromText(text, cand.summary);
+    if (!tried.error) { target = cand; stripped = tried; break; }
+    if (!stripped) stripped = tried;   // 全部剥不下时回报首个错误
+  }
+  if (!target) return stripped;
   const src = stripped.output;
   // CAP_V2 和当前版本都包含 BASE，长串优先。
   const prefix = src.match(STRICT_PREFIX);

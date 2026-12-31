@@ -66,9 +66,9 @@ function loadCleanBundle() {
   return cur;
 }
 
-/* 4.2.3 原版：macOS 安装备份（.pre-acthreshold-* 即装钩子前的原版）或未装钩子的当前引擎。 */
-function loadClean423Bundle() {
-  const target423 = ep.ENGINE_TARGETS.find((x) => x.build === "4.2.3");
+/* 4.2.3／4.2.4 原版：macOS 安装备份（.pre-acthreshold-* 即装钩子前的原版）或未装钩子的当前引擎，按登记 sha 认。 */
+function loadCleanMacBundle(build) {
+  const target = ep.ENGINE_TARGETS.find((x) => x.build === build);
   const macResources = "/Applications/ZCode.app/Contents/Resources/glm";
   const candidates = [path.join(process.env.LOCALAPPDATA || "", "Programs", "ZCode", "resources", "glm", "zcode.cjs"),
     path.join(macResources, "zcode.cjs"),
@@ -76,10 +76,37 @@ function loadClean423Bundle() {
   for (const p of candidates) {
     try {
       const cur = fs.readFileSync(p, "utf8");
-      if (sha256hex(cur) === target423.engineSha256) return cur;
+      if (sha256hex(cur) === target.engineSha256) return cur;
     } catch { /* 换下一候选 */ }
   }
   return null;
+}
+const loadClean423Bundle = () => loadCleanMacBundle("4.2.3");
+const loadClean424Bundle = () => loadCleanMacBundle("4.2.4");
+/* 锚点所在的整个 async 函数（从锚点向前找最近的 `async function NAME(`，按花括号配平截到函数体结束；跳过字符串字面量） */
+function extractEnclosingAsyncFn(src, innerIdx) {
+  const head = src.lastIndexOf("async function ", innerIdx);
+  if (head < 0) throw new Error("no enclosing async function");
+  let i = src.indexOf("(", head), pd = 0;
+  for (; i < src.length; i++) { if (src[i] === "(") pd++; else if (src[i] === ")") { pd--; if (pd === 0) break; } }
+  const bodyStart = src.indexOf("{", i);
+  let depth = 0;
+  for (let j = bodyStart; j < src.length; j++) {
+    const c = src[j];
+    if (c === '"' || c === "'" || c === "`") { const q = c; j++; for (; j < src.length; j++) { if (src[j] === "\\") { j++; continue; } if (src[j] === q) break; } continue; }
+    if (c === "{") depth++; else if (c === "}") { depth--; if (depth === 0) return src.slice(head, j + 1); }
+  }
+  throw new Error("unterminated function");
+}
+/* 替换体自由标识符守卫：替换体（去掉自成一体的选模 IIFE）引用的每个标识符都必须在原版压缩函数里出现过——
+ * 混淆名逐构建轮换（4.2.4：取消谓词 Rg→Pg），照搬上一构建的替换体会引用压缩作用域里不存在的名字。 */
+const JS_KEYWORDS = new Set(["var", "let", "function", "return", "try", "catch", "continue", "if", "this", "globalThis", "String", "true", "false", "null", "undefined", "typeof", "new", "throw"]);
+function assertReplacementIdentsSeen(rep, seen, where) {
+  const outside = rep.replace(/function\(\)\{try\{.*?\}\.call\(this\)/, "0");
+  for (const id of outside.match(/[A-Za-z_$][\w$]*/g) || []) {
+    if (id.startsWith("__z") || JS_KEYWORDS.has(id)) continue;
+    assert.ok(seen.has(id), where + "：替换体引用的 " + id + " 在原版压缩函数里不存在（混淆名轮换？）");
+  }
 }
 function loadCleanFn() {
   const cur = loadCleanBundle();
@@ -90,7 +117,9 @@ function loadCleanFn() {
 
 /* 最小 runtime / 依赖桩：只拦截模型请求与事件记录，压缩主流程、保留段选择、附件组装、
  * 上下文恢复、catch/continue 与 finally 全部执行提取出来的真实宿主代码。 */
-function makeRunner(fnSrc, summaryCfg, bundle) {
+function makeRunner(fnSrc, summaryCfg, bundle, opts = {}) {
+  // 取消判定谓词的混淆名随构建轮换（4.2.1/4.2.3=Rg，4.2.4=Pg）：按被测替换体所用之名打桩，另一名不定义——替换体引错名字会在 catch 里抛 ReferenceError
+  const cancelName = opts.cancelName || "Rg";
   const calls = [];
   const behavior = { fails: {}, inputSizes: [] };
   const models = [
@@ -163,7 +192,7 @@ function makeRunner(fnSrc, summaryCfg, bundle) {
     "function l2t(){} function u2t(){} function gai(m){ return { messages: m }; } function _ai(){}",
     "function HRc(){ return null; } function ar(t){ return t; } function Gk(){ return null; }",
     "async function myi(e){ recordCall({ providerId: e.model.providerId, modelId: e.model.modelId, level: e.model.options.reasoningLevel, maxOut: e.request.maxOutputTokens }); var key = e.model.providerId + '/' + e.model.modelId; var b = behavior.fails[key]; if(b && b.remaining > 0){ b.remaining--; if(b.tooLong){ b.tooLong=false; throw Object.assign(new Error('too long'), { tooLong: true }); } if(b.abort){ b.abort(); var ce = new Error('cancelled'); ce.__cancel = true; throw ce; } var err = new Error('provider down'); err.retryable = true; throw err; } return { text: '<summary>by ' + key + '</summary>', finishReason: 'stop', usage: { inputTokens: 100, outputTokens: 20, reasoningTokens: 0 }, content: [{ type: 'text', text: 'ok' }] }; }",
-    "async function DE(){} function Rg(e, s){ return !!(s && s.aborted) || !!(e && e.__cancel); }",
+    "async function DE(){} function " + cancelName + "(e, s){ return !!(s && s.aborted) || !!(e && e.__cancel); }",
     "function XAt(){ return false; } function t2(err){ return !!err.tooLong; }",
     "function BWn(o){ var e = new Error((o.cause && o.cause.message) || 'too long'); e.retryable = true; return e; }",
     "function lyi(){ return null; } function uyi(){} function dyi(self, r){ return r.text; }",
@@ -274,6 +303,57 @@ test("4.2.3 替换体：同一组选模/档位语义在轮换符号下成立", a
     await r.run({ trigger: "manual", sessionModel: { ...SESSION_MODEL, options: { reasoningLevel: "low" } } });
     assert.deepEqual(r.calls.map((c) => [c.modelId, c.level]), [[modelId, level]]);
   }
+});
+
+test("4.2.4 替换体：选模/档位语义与失败回退／取消不回退在取消谓词 Pg 下成立", async () => {
+  // 4.2.4 的取消判定谓词由 Rg 轮换为 Pg：桩只定义 Pg；替换体若仍引 Rg，catch 内抛 ReferenceError、回退链全断
+  const s424 = ep.ENGINE_TARGETS.find((x) => x.build === "4.2.4").summary;
+  const [init, loop, , onError] = s424.replacements;
+  assert.ok(onError.includes("!Pg(Y,o.abortSignal)"), "4.2.4 的 catch 替换体用原生同名的取消谓词 Pg");
+  const compact = `async function JRc(e,t,n,o){
+    let i=o.trigger,l=zk(this,{selection:this.getSessionModelSelection()}),j,x=[],k=[],T=0,v,_={preservedEntries:[]},${init}
+    ${loop};return await myi({model:l,request:{}})}${onError})throw X;throw X}
+  }`;
+  for (const [cfg, modelId, level] of [
+    [{ providerId: "zai", modelId: "glm-5.4" }, "glm-5.4", "medium"],
+    [{ providerId: "zai", modelId: "glm-5.4", reasoningLevel: "low" }, "glm-5.4", "low"],
+    [{ providerId: "zai", modelId: "plain" }, "plain", "disabled"],
+    [{ providerId: "magpie", modelId: SESSION_MODEL.modelId }, SESSION_MODEL.modelId, "high"],
+    [{ providerId: "missing", modelId: "glm-5.4" }, SESSION_MODEL.modelId, "low"],
+  ]) {
+    const r = makeRunner(compact, Object.freeze(cfg), undefined, { cancelName: "Pg" });
+    await r.run({ trigger: "manual", sessionModel: { ...SESSION_MODEL, options: { reasoningLevel: "low" } } });
+    assert.deepEqual(r.calls.map((c) => [c.modelId, c.level]), [[modelId, level]]);
+  }
+  const r2 = makeRunner(compact, { providerId: "zai", modelId: "glm-5.4" }, undefined, { cancelName: "Pg" });
+  r2.behavior.fails["zai/glm-5.4"] = { remaining: 2 };
+  await r2.run({ trigger: "auto", history: HISTORY, sessionModel: SESSION_MODEL });
+  assert.deepEqual(r2.calls.filter((c) => c.providerId).map((c) => c.providerId), ["zai", "magpie"], "独立模型非取消失败：回退主模型一次");
+  const ac = new AbortController();
+  const r3 = makeRunner(compact, { providerId: "zai", modelId: "glm-5.4" }, undefined, { cancelName: "Pg" });
+  r3.behavior.fails["zai/glm-5.4"] = { remaining: 2, abort: () => ac.abort() };
+  await assert.rejects(r3.run({ trigger: "auto", history: HISTORY, sessionModel: SESSION_MODEL, abortSignal: ac.signal }));
+  assert.deepEqual(r3.calls.filter((c) => c.providerId).map((c) => c.providerId), ["zai"], "用户取消：不回退重试");
+});
+
+test("4.2.4 原版摘要补丁：往返字节级一致；替换体自由标识符都在原版压缩函数里（Rg→Pg 轮换守卫）", (t) => {
+  const bundle = loadClean424Bundle();
+  if (!bundle) { t.skip("本机未找到干净 4.2.4 引擎原版"); return; }
+  const s424 = ep.ENGINE_TARGETS.find((x) => x.build === "4.2.4").summary;
+  const built = ep.applySummaryPatchToText(bundle, s424);
+  assert.equal(built.error, undefined);
+  assert.ok(s424.replacements.every((rep) => built.output.split(rep).length === 2));
+  assert.ok(built.output.includes(s424.prologue), "独立配置 hook 已注入引擎文件头");
+  assert.equal(ep.stripSummaryPatchFromText(built.output, s424).output, bundle, "逆还原逐字节等于原版");
+  assert.equal(ep.applySummaryPatchToText(built.output, s424).error, "summary_already_patched");
+  const broken = bundle.replace(s424.anchors[3], "");
+  assert.ok(ep.applySummaryPatchToText(broken, s424).error);
+  const fn = extractEnclosingAsyncFn(bundle, bundle.indexOf(s424.anchors[0]));
+  assert.ok(s424.anchors.every((a) => fn.includes(a)), "四锚同在一个压缩函数里");
+  const seen = new Set(fn.match(/[A-Za-z_$][\w$]*/g));
+  s424.replacements.forEach((rep, i) => assertReplacementIdentsSeen(rep, seen, "4.2.4 替换体 " + i));
+  assert.ok(!seen.has("Rg") && seen.has("Pg"), "原版压缩函数的取消谓词是 Pg、不是 4.2.3 的 Rg");
+  assert.ok(bundle.includes("function zk("), "选模工厂 zk 仍在引擎里");
 });
 
 test("4.2.3 原版摘要补丁：往返字节级一致（本机安装备份即干净原版）", (t) => {
@@ -618,7 +698,7 @@ test("模型目录严格合并宿主规则，不输出凭据，含思考档位�
 
 
 test("出厂摘要配方仅登记已验证版本，旧代替换体只用于还原", () => {
-  assert.deepEqual(ep.ENGINE_TARGETS.filter((x) => x.summary).map((x) => x.build), ["4.2.3", "4.2.1"]);
+  assert.deepEqual(ep.ENGINE_TARGETS.filter((x) => x.summary).map((x) => x.build), ["4.2.4", "4.2.3", "4.2.1"]);
   assert.equal(summary.anchors.length, 4);
   assert.equal(summary.replacements.length, summary.anchors.length);
   assert.deepEqual(summary.legacy[0], PREV_SUMMARY_REPLACEMENTS);
