@@ -956,7 +956,12 @@
 
 
 
- const doc = getDoc(), ts = trialSettings(op, doc);
+ 
+
+
+ const doc = getDoc();
+ if (!doc.ok) throw err(cfgErr(doc.error));
+ const ts = trialSettings(op, doc);
  if (!ts.ok && !op.cx) {
  const e2 = err(ts.code || "invalid_config", "trial settings: " + ts.reason);
  if (ts.keys && ts.keys.length) e2.detail = { keys: ts.keys.slice(0, 32) };
@@ -2022,7 +2027,9 @@
 
 
  try { const got = getDoc(), hv = got.ok ? healthRead() : null; if (hv) for (const l of allDocPrevLocks(got.doc).concat(allDocLocks(got.doc))) { const d = ident(l); if (d && !hv.good[d]) markRan(d); } gc(got.ok ? got.doc : null); } catch (e) {}
- try { const got2 = getDoc(); for (const tid of ls("settings-snapshots")) if (tidOk(tid)) touchSnapshots(tid, got2.ok && plain(got2.doc.settings) ? got2.doc.settings[tid] || null : null); } catch (e) {}   
+ 
+
+ try { const got2 = getDoc(); if (got2.ok && plain(got2.doc.settings)) for (const tid of ls("settings-snapshots")) if (tidOk(tid)) touchSnapshots(tid, got2.doc.settings[tid] || null); } catch (e) {}
  try {
  const devCfg = devLocalCfg();
  if (devCfg && typeof scope.watch === "function") {
