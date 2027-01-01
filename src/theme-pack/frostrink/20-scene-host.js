@@ -712,7 +712,7 @@ function zuFrostRinkCreateInstance(boot) {
       }
       origin = { x: ev.clientX - lastCompRect.x, y: ev.clientY - lastCompRect.y };
       /* 点击附近产生短裂纹（05-RINK 冰霜）：只在冻结态、只按点击局部；键盘事件不产裂纹
-       * （键盘使用安全中心），减少动态偏好下冰层内部直接走即刻恢复 */
+       * （键盘使用安全中心）；裂纹动效不按系统「减少动态效果」降级（全仓规则，见 10-frost-layer） */
       if (frozen && !thawing && frostLayer && typeof frostLayer.pushImpact === "function") {
         frostLayer.pushImpact(origin.x, origin.y);
       }

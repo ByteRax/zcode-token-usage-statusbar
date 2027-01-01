@@ -280,18 +280,11 @@ function zuFrostRinkCreateLayer(opts) {
   var dispReady = false, cachedCracks = [], seed = 20261221;
   var preludeFlakes = null;
   /* W4 点击短裂纹（05-RINK 冰霜）：点击附近长出 2–3 条短裂线＋碎冰屑，碎冰消散再整组淡出
-   * （寿命 0.9s；并发 ≤3 组、每组 ≤3 线 ×5 点＋8 屑＝数量上限）；减少动态偏好下不播动效
-   * （即刻恢复）。occlLifted＝输入首事件当下撤除遮挡（毛玻璃/折射即刻退出，融冰动画继续）。 */
-  var impacts = [], occlLifted = false, reduceMotionCached = null;
-
-  function reducedMotion() {
-    if (reduceMotionCached !== null) return reduceMotionCached;
-    try { reduceMotionCached = !!(win && typeof win.matchMedia === "function" && win.matchMedia("(prefers-reduced-motion: reduce)").matches); }
-    catch (e) { reduceMotionCached = false; }
-    return reduceMotionCached;
-  }
+   * （寿命 0.9s；并发 ≤3 组、每组 ≤3 线 ×5 点＋8 屑＝数量上限）。动画一律忽略系统「减少动态效果」
+   * （站长 2026-12-18 裁定，全仓规则守卫 tests/ignore-reduced-motion.test.cjs；Theme Engine 2.1 合入时这里
+   * 曾按该偏好降级，每日巡检 2027-01-01 WDA-567 清掉）。occlLifted＝输入首事件当下撤除遮挡（毛玻璃/折射即刻退出，融冰动画继续）。 */
+  var impacts = [], occlLifted = false;
   function pushImpact(x, y) {
-    if (reducedMotion()) return false;  /* 减少动态走即刻恢复：不产生裂纹动效 */
     if (!(typeof x === "number" && Number.isFinite(x) && typeof y === "number" && Number.isFinite(y))) return false;
     if (impacts.length >= 3) impacts.shift();
     var rng = makeRng((seed ^ (Math.round(x * 7) * 31 + Math.round(y * 13) * 17) ^ 9029) >>> 0);

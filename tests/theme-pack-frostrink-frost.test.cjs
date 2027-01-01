@@ -6,7 +6,7 @@
  * - 缓存按尺寸／DPR／圆角／外观／种子失效（重建恰发生一次，未变不重建）；
  * - 点击短裂纹：寿命 ≤0.9s、碎冰消散再整组淡出、并发 ≤3、同参可复现（坐标级一致）；
  * - 键盘使用安全中心：裂纹只在 pointerdown 分支产生（宿主源码结构钉）；
- * - 减少动态走即刻恢复：prefers-reduced-motion 下不产生裂纹动效；
+ * - 减少动态偏好下裂纹动效照常播放（全仓规则：动画忽略系统「减少动态效果」）；
  * - 输入首事件当下撤除遮挡：liftOcclusion 立即退毛玻璃，重新冻结后遮挡恢复；
  * - 动效不阻塞命中：覆盖层 pointer-events:none。
  * 加载方式：包源（除 90-entry）原样进 vm——zuFrostRinkCreateLayer 直呼，画布用记录型桩。 */
@@ -288,14 +288,16 @@ test("点击短裂纹：寿命 ≤0.9s 消散淡出、并发 ≤3、同参坐标
   assert.equal(la.impactCount(), 0, "解冻清空裂纹");
 });
 
-test("减少动态走即刻恢复；键盘安全中心（裂纹只挂 pointerdown 分支）；不阻塞命中", () => {
-  /* 减少动态：pushImpact 直接 no-op（即刻恢复，不播动效） */
+test("减少动态偏好下裂纹动效照常（全仓规则）；键盘安全中心（裂纹只挂 pointerdown 分支）；不阻塞命中", () => {
+  /* 全仓规则（站长 2026-12-18 裁定）：所有动画忽略系统「减少动态效果」。Theme Engine 2.1 合入时这里曾按该偏好
+   * 让 pushImpact 直接 no-op，与规则守卫 tests/ignore-reduced-motion.test.cjs 相撞（每日巡检 2027-01-01 WDA-567）；
+   * 现在偏好为真时裂纹动效照常播放。 */
   const domRm = makeFakeDom({ reducedMotion: true });
   const lRm = makeLayer(domRm, loadFrostModule(domRm));
   lRm.update(RECT, RADII, baseSettings(), "dark");
   lRm.setFrozen(true);
-  assert.equal(lRm.pushImpact(100, 50), false, "减少动态下不产生裂纹动效");
-  assert.equal(lRm.impactCount(), 0);
+  assert.equal(lRm.pushImpact(100, 50), true, "减少动态偏好不影响裂纹动效（全仓规则：动画忽略该系统设置）");
+  assert.equal(lRm.impactCount(), 1);
 
   /* 键盘安全中心：宿主只在 pointerdown 分支调 pushImpact（源码结构钉——独占文件） */
   const hostSrc = fs.readFileSync(path.join(ROOT, "src/theme-pack/frostrink/20-scene-host.js"), "utf8");

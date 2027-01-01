@@ -67,10 +67,11 @@ const LIST_INSTALLED = () => listingFixture({ themes: [{ id: "snowtale", state: 
 const SNOWTALE_ACTIVE = () => docV2({ schemaVersion: 3, revision: 2, activeThemeIds: ["snowtale"],
   locks: { snowtale: { themeId: "snowtale", version: "1.5.17", digest: "d1" } }, settings: { snowtale: { density: 170 } } });
 
-/* 会话桩：openSettings/closeSettings/applySettingsEdit 全间谍；applyResult 决定 CAS 回执。 */
+/* 会话桩：openSettings/closeSettings/applySettingsEdit/discardEdit 全间谍；applyResult 决定 CAS 回执；
+ * noDiscard 模拟没有 discardEdit 的旧会话（热换窗口）。 */
 function sessionStub(opts) {
   opts = opts || {};
-  const calls = { openSettings: [], closeSettings: 0, apply: [] };
+  const calls = { openSettings: [], closeSettings: 0, apply: [], discard: [] };
   const session = {
     status: () => (opts.status || { state: "idle" }),
     openSettings(slot, themeId) { calls.openSettings.push({ slot, themeId }); },
@@ -82,6 +83,7 @@ function sessionStub(opts) {
       return true;
     },
   };
+  if (!opts.noDiscard) session.discardEdit = (themeId) => { calls.discard.push(themeId); };
   return { session, calls };
 }
 
@@ -137,6 +139,7 @@ test("还原＝回到打开时快照：会话按权威快照重发表单（同�
   open();
   const { dlg } = openCfg();
   assert.equal(calls.openSettings.length, 1, "打开＝第一次 openSettings");
+  assert.equal(calls.discard.length, 0, "打开弹框不作废任何草稿");
   const slot = dlg.querySelector(cfgSel.slot);
   dlg.dispatchEvent("click", dlg.querySelector(cfgSel.restore));
   assert.equal(calls.openSettings.length, 2, "还原＝重发 ui（第二次 openSettings）");
@@ -146,6 +149,23 @@ test("还原＝回到打开时快照：会话按权威快照重发表单（同�
   assert.ok(dlg.querySelector(cfgSel.note).textContent.includes("还原"), "说明行点明已还原");
   assert.equal(client.applies.length, 0, "还原不落盘");
   assert.equal(calls.apply.length, 0, "还原不走 CAS");
+});
+
+/* 每日巡检 2027-01-01 WDA-557：还原必须作废会话侧的在途草稿。openSettings 对同主题重开有意保留草稿，而包侧只在
+ * 用户输入时发 edit 帧——不丢的话，还原后点 ✕（dropSlot → applySettingsEdit）会把还原前的改动落盘，与说明行
+ * 「未保存的改动已丢弃」相反。会话层 discardEdit 的效果由 tests/theme-link-arbiter.test.cjs 钉住。 */
+test("还原作废会话侧草稿：discardEdit(该主题) 恰一次并照常重发 ui；打开弹框不误伤草稿；旧会话没有 discardEdit 时照旧还原", () => {
+  const { open, openCfg, calls } = makeFixture();
+  open();
+  const { dlg } = openCfg();
+  dlg.dispatchEvent("click", dlg.querySelector(cfgSel.restore));
+  assert.deepEqual(calls.discard, ["snowtale"], "还原＝discardEdit(该主题) 恰一次");
+  assert.equal(calls.openSettings.length, 2, "还原照常重发 ui（第二次 openSettings）");
+  const old = makeFixture({ noDiscard: true });
+  old.open();
+  const { dlg: dlg2 } = old.openCfg();
+  assert.doesNotThrow(() => dlg2.dispatchEvent("click", dlg2.querySelector(cfgSel.restore)), "旧会话没有 discardEdit：还原不抛错");
+  assert.equal(old.calls.openSettings.length, 2, "旧会话：照旧只重发表单");
 });
 
 test("取消＝丢弃草稿恢复焦点：不提交、撤表单、弹框关闭、焦点回「自定义配置」按钮", () => {
