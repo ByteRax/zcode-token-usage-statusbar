@@ -17,7 +17,7 @@ const METRICS = RC_IDS.map((id) => ({
   scopes: (id === 'temperature' || id === 'battery') ? ['system'] : ['system', 'electron', 'plugin'],
   unit: { system: 'percent', electron: 'percent', plugin: 'percent' },
 }));
-const PATCH_KEYS = ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'mask', 'paneSwitch', 'paneHold', 'refocus', 'pace', 'quiet', 'backfill'];
+const PATCH_KEYS = ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'paneSwitch', 'paneHold', 'refocus', 'pace', 'quiet', 'backfill'];
 const OBS_KEYS = ['frame', 'longtask', 'laf', 'lafCtx', 'dom', 'scroll', 'input', 'session', 'older', 'switch', 'pane', 'browser', 'internal', 'timer', 'anchor'];
 const REASON_TEXT = { 'no-sensor': '无传感器', 'no-electron': '无 Electron', 'selector-mismatch': '选择器失配' };
 
@@ -235,7 +235,7 @@ test('报告：A1 真实快照形状回归——版本回退 currentVersion、do
   assert.ok(!/undefined|NaN/.test(t7), 'no undefined/NaN leakage');
 });
 
-test('报告：画面跳动 / 左栏 / 遮罩自检 / 自身回调 / 风暴期段落（v0.4.6）', () => {
+test('报告：画面跳动 / 左栏 / 自身回调 / 风暴期段落（v0.4.6；遮罩自检段已随补丁退役）', () => {
   const base = fullWorld();
   const { ctx } = makeWorld(fullWorld({
     pluginState: Object.assign({}, base.pluginState, { hostVersion: '4.1.2' }),
@@ -244,14 +244,13 @@ test('报告：画面跳动 / 左栏 / 遮罩自检 / 自身回调 / 风暴期�
       nav: { reorder: 2, moved: 3, scrollJump: 1, maxPx: 64, detail: [{ t: BASE - 2000, moved: 2, px: 64 }] },
       self: { count: 2, max: 28, detail: [{ t: BASE - 3000, ms: 28, fn: 'throttledFlush' }] },
       storm: { on: 1, active: 1, hits: 2 },
-      mask: 0,
     }),
   }));
   const text = ctx.zuRcReportText();
   assert.ok(text.indexOf('宿主版本：4.1.2') >= 0, 'host version line');
   assert.ok(text.indexOf('画面跳动') >= 0 && text.indexOf('跟随输出 1') >= 0 && text.indexOf('最大 240px') >= 0, 'jump line (px, not ms)');
   assert.ok(text.indexOf('左栏') >= 0 && text.indexOf('重排 2 次') >= 0 && text.indexOf('滚动跳变 1 次') >= 0 && text.indexOf('最大 64px') >= 0, 'nav line (px, not ms)');
-  assert.ok(text.indexOf('遮罩项自检') >= 0 && text.indexOf('自动停用') >= 0, 'mask self-check line');
+  assert.ok(text.indexOf('遮罩项自检') < 0, 'mask self-check line retired');
   assert.ok(text.indexOf('插件自身回调') >= 0 && text.indexOf('throttledFlush×1') >= 0, 'self callback line');
   assert.ok(text.indexOf('连续卡顿风暴期') >= 0 && text.indexOf('进入 2 次') >= 0, 'storm line');
   assert.ok(!/undefined|NaN/.test(text), 'no undefined/NaN leakage');
@@ -559,7 +558,7 @@ test('迁移 apply：只写白名单且补丁一律关，返回 applied/skipped'
     assert.ok(appliedKeys.indexOf(k) >= 0, 'applied contains ' + k);
   }
   const skippedKeys = res.skipped.map((s) => s.key);
-  for (const k of ['badgeText', 'badgeMode', 'autoUpdateCheckOn', 'badgeVisible', 'loadOlderPageLimitOn', 'someUnknown', 'turnContentVisOn']) {
+  for (const k of ['badgeText', 'badgeMode', 'autoUpdateCheckOn', 'badgeVisible', 'loadOlderPageLimitOn', 'maskOffOnScroll', 'someUnknown', 'turnContentVisOn']) {
     assert.ok(skippedKeys.indexOf(k) >= 0, 'skipped contains ' + k);
   }
 });

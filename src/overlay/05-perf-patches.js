@@ -1,4 +1,4 @@
-/* src/overlay/05-perf-patches.js —— 13 项宿主性能保护补丁 + T1 定时器观测的包装工厂与同步装卸。
+/* src/overlay/05-perf-patches.js —— 12 项宿主性能保护补丁 + T1 定时器观测的包装工厂与同步装卸。
  * 常量与算法的分域规格见 perf-patches.md（git 历史）
  * （上游参考 ck-ys/zcode-lagfix @ 520b224＝v0.4.5 与 v0.4.6＝16d1254b，MIT，© 2026 ck-ys；仅移植纪律与算法，不复制实现）。
  * 关键不变量：
@@ -12,11 +12,11 @@
  *   ④ loadOlder 三件共用原生 store 发现（桥包装层不转发 loadOlder/loadAllOlder）：
  *      pace + backfill 共享唯一 loadOlder 包装（patchId "pace" 持层，backfill 镜像状态）；
  *      bigSession 独占 loadAllOlder；找不到原生 store 一律 unverified(store-not-found)，绝不猜。
- *   ⑤ CSS 类补丁（mask/paneSwitch）只写 documentElement 的 data-zu-patch-<id> 属性 +
+ *   ⑤ CSS 类补丁（paneSwitch）只写 documentElement 的 data-zu-patch-<id> 属性 +
  *      一份常量 <style>，dispose 全清；选择器失配 → unverified(selector-missing)。 */
 
 /* 模块装载时捕获的原始定时器：此刻 T1 必未安装（安装只发生在 zuPatchSync）。补丁内部
- * 定时器（mask 停滚、paneSwitch 420ms、refocus 120ms、bigSession 补偿退避）一律走这里的
+ * 定时器（paneSwitch 420ms、refocus 120ms、bigSession 补偿退避）一律走这里的
  * setTimeout：周期性工作自续约，不新增 setInterval（轮播分片的「零新增 interval」源码契约覆盖本分片所在区段）。 */
 var ZU_PATCH_RAW_SET_TIMEOUT = typeof setTimeout === "function" ? setTimeout : null;
 var ZU_PATCH_RAW_CLEAR_TIMEOUT = typeof clearTimeout === "function" ? clearTimeout : null;
@@ -50,7 +50,6 @@ var ZU_PATCH_FRAME_STALE_MS = 30000;     // 帧样本过期界（观测窗 30s�
 var ZU_PATCH_PANE_GUARD_MS = 420;        // 200ms flex 过渡 + 220ms settle
 var ZU_PATCH_PANE_SWITCH_DEDUPE_MS = 150;
 var ZU_PATCH_SWITCH_DEDUPE_MS = 150;
-var ZU_PATCH_MASK_IDLE_MS = 180;         // 停滚后恢复消息层遮罩
 var ZU_PATCH_REFOCUS_DELAY_MS = 120;     // 回前台合并补发延迟
 var ZU_PATCH_REFOCUS_GUARD_MS = 700;
 var ZU_PATCH_REFOCUS_DEDUPE_MS = 500;
@@ -128,6 +127,12 @@ function zuPatchPaneRootEl() {
 /* ---- 原生 store 发现（桥包装层只有 getState/subscribe/off，不转发 loadOlder/loadAllOlder） ---- */
 var ZU_PATCH_STORE_PANE = null, ZU_PATCH_STORE_GEN = null, ZU_PATCH_STORE_REF = null;
 var ZU_PATCH_STORE_HINTS = ["store", "lease", "binding", "projectionStore", "conversationStore", "bundle", "value"];
+/* store 晚到的有界重试：会话原地切换（sid 属性变）时换代签名只变一次，紧跟的强制同步常在新 store 挂到 fiber 之前跑完，
+ * 此后既无脏标记也无签名变化，补丁会一直停在 deferred/unverified(store-not-found) 直到下一次切换或改配置
+ * （2026-12-24 真机：切到 1511 行的会话 2 秒后门面已能找到 store，状态仍是找不到）。pane 在场而这一拍没找到时重新置脏标记，
+ * 让对账拍（600ms）再找；到上限即停，不空转。每次切换把计数归零。 */
+var ZU_PATCH_STORE_RETRY_MAX = 50;
+var ZU_PATCH_STORE_RETRIES = 0;
 
 function zuPatchLooksRawStore(o) {
   try {
@@ -342,6 +347,7 @@ var ZU_PATCH_STORE_DIRTY = false;     // M3：sid 一变 store 可能换代，�
 function zuPatchRecordSwitch(fromSid, toSid) {
   ZU_PATCH_STORE_DIRTY = true;
   ZU_PATCH_STORE_PANE = null; ZU_PATCH_STORE_GEN = null; ZU_PATCH_STORE_REF = null;
+  ZU_PATCH_STORE_RETRIES = 0;
   var now = zuPatchNow();
   if (now - ZU_PATCH_SWITCH_LAST_AT < ZU_PATCH_SWITCH_DEDUPE_MS) return;
   if (toSid && toSid === ZU_PATCH_SWITCH_PREV_SID && fromSid === ZU_PATCH_SWITCH_LAST_SID) {
@@ -606,97 +612,9 @@ function zuPatchFocusListeners(on) {
   } catch (e) { }
 }
 
-/* ---- 滚动（mask 属性 + pace 的最近时间线滚动锚）；capture 阶段：scroll 不冒泡 ---- */
+/* ---- 滚动（pace 的最近时间线滚动锚）；capture 阶段：scroll 不冒泡 ---- */
 var ZU_PATCH_SCROLL_AT = -1;
-var ZU_PATCH_MASK_TIMER = null, ZU_PATCH_MASK_DEADLINE = 0;
 var ZU_PATCH_SCROLL_BOUND = false;
-/* v0.4.6 遮罩自检：宿主 4.x 的消息层已经没有渐隐，开关开着也不再写 data-zu-patch-mask。
- * 判断在下一帧里读一次计算样式（样式本来就要在那一帧重算，不额外强制布局），不在滚动事件处理里同步执行，
- * 也不新增定时器。暂停观测期间不读文档、不写属性。判断结果只在内存，不写 localStorage。 */
-var ZU_PATCH_MASK_STATE = -1;          /* -1 未判断 / 0 无遮罩 / 1 有遮罩 */
-var ZU_PATCH_MASK_CHECKED_AT = 0;
-var ZU_PATCH_MASK_EL = null;
-var ZU_PATCH_MASK_RAF = 0;
-var ZU_PATCH_MASK_RECHECK_MS = 60000;  /* 判断结果的有效期；只在滚动/面板重建时顺带复核，不新增定时器 */
-var ZU_PATCH_MASK_RETRY_MS = 1000;     /* 判断不出时最多每秒重试一次，不锁满 60 秒 */
-var ZU_PATCH_MESSAGE_LAYER_SEL = '[data-v4-timeline-message-layer="true"]';
-
-function zuPatchMaskState() { return ZU_PATCH_MASK_STATE; }
-function zuPatchMaskProbeCancel() {
-  if (ZU_PATCH_MASK_RAF) { try { cancelAnimationFrame(ZU_PATCH_MASK_RAF); } catch (e) { } ZU_PATCH_MASK_RAF = 0; }
-}
-function zuPatchMaskProbeReset() {
-  zuPatchMaskProbeCancel();
-  ZU_PATCH_MASK_STATE = -1;
-  ZU_PATCH_MASK_CHECKED_AT = 0;
-  ZU_PATCH_MASK_EL = null;
-}
-function zuPatchMaskWanted() {
-  return !!(zuPatchWants("mask") && zuPatchAppliedState("mask") === "applied");
-}
-function zuPatchMaskProbeSchedule() {
-  if (!zuPatchMaskWanted() || ZU_PATCH_MASK_RAF) return;
-  var now = zuPatchNow();
-  var wait = ZU_PATCH_MASK_STATE === -1 ? ZU_PATCH_MASK_RETRY_MS : ZU_PATCH_MASK_RECHECK_MS;
-  var isStale = !ZU_PATCH_MASK_CHECKED_AT || now - ZU_PATCH_MASK_CHECKED_AT >= wait;
-  var gone = !!ZU_PATCH_MASK_EL && !ZU_PATCH_MASK_EL.isConnected;
-  if (!(isStale || gone)) return;
-  try { ZU_PATCH_MASK_RAF = requestAnimationFrame(zuPatchMaskJudge); } catch (e) { ZU_PATCH_MASK_RAF = 0; }
-}
-/* 遮罩判定的只读部分（v0.4.6 自检与 zuPatchProbe 共用同一份判定，不写任何状态）：
- * 返回 { state, el }；state -1 未判断（元素缺失或读不到计算样式）/ 0 无遮罩 / 1 有遮罩。
- * 抛错上抛给调用方（自检路径保持整体 catch → STATE=-1 的既有语义）。 */
-function zuPatchMaskJudgeRead() {
-  var el = null;
-  if (typeof document.querySelector === "function") el = document.querySelector(ZU_PATCH_MESSAGE_LAYER_SEL);
-  var v = null;
-  if (el && typeof window.getComputedStyle === "function") {
-    var cs = window.getComputedStyle(el);
-    if (cs) v = String(cs.maskImage || cs.webkitMaskImage || "");
-  }
-  /* 读不到计算样式（或样式对象里没有这个属性）时保持「未判断」：不能把「没读到」说成「宿主已移除」 */
-  if (v === null) return { state: -1, el: el };
-  var t = String(v).trim();
-  return { state: !t ? -1 : (/^none$/i.test(t) ? 0 : 1), el: el };
-}
-
-function zuPatchMaskJudge() {
-  ZU_PATCH_MASK_RAF = 0;
-  try {
-    if (stale()) return;
-    var r = zuPatchMaskJudgeRead();
-    var next = r.state;
-    ZU_PATCH_MASK_EL = r.el;
-    ZU_PATCH_MASK_CHECKED_AT = zuPatchNow();
-    ZU_PATCH_MASK_STATE = next;
-    /* v0.4.6：判定即生效——有遮罩就地补属性与 180ms 定时器（首个滚动手势不再漏优化），
-     * 没有则走 inactive 分支（幂等清理）。 */
-    if (next === 1) {
-      zuPatchRootAttr("mask", true);
-      ZU_PATCH_MASK_DEADLINE = zuPatchNow() + ZU_PATCH_MASK_IDLE_MS;
-      if (!ZU_PATCH_MASK_TIMER) ZU_PATCH_MASK_TIMER = zuPatchSelfTimeout(zuPatchMaskIdleCheck, ZU_PATCH_MASK_IDLE_MS);
-    } else {
-      zuPatchRootAttr("mask", false);
-      if (ZU_PATCH_MASK_TIMER) { zuPatchRawClearTimeout(ZU_PATCH_MASK_TIMER); ZU_PATCH_MASK_TIMER = null; }
-      ZU_PATCH_MASK_DEADLINE = 0;
-    }
-  } catch (e) {
-    ZU_PATCH_MASK_STATE = -1;
-  }
-}
-
-function zuPatchMaskIdleCheck() {
-  ZU_PATCH_MASK_TIMER = null;
-  if (stale()) { zuPatchRootAttr("mask", false); return; }
-  var left = ZU_PATCH_MASK_DEADLINE - zuPatchNow();
-  if (left > 0 && zuPatchAppliedState("mask") === "applied") {
-    // deadline + 单定时器自重排：不给每个 scroll 事件 clearTimeout 制造抖动
-    ZU_PATCH_MASK_TIMER = zuPatchSelfTimeout(zuPatchMaskIdleCheck, Math.ceil(left));
-    return;
-  }
-  ZU_PATCH_MASK_DEADLINE = 0;
-  zuPatchRootAttr("mask", false);
-}
 
 function zuPatchOnDocScroll(ev) {
   try {
@@ -707,13 +625,6 @@ function zuPatchOnDocScroll(ev) {
     if (typeof el.matches === "function") hit = !!el.matches('[data-v4-timeline-scroll="true"]');
     if (!hit) return;
     if (zuPatchAppliedState("pace") === "applied") ZU_PATCH_SCROLL_AT = zuPatchNow();
-    if (zuPatchAppliedState("mask") !== "applied") return;
-    /* v0.4.6：首次滚动后的下一帧自检一次；宿主已无遮罩就不写属性、不挂定时器 */
-    zuPatchMaskProbeSchedule();
-    if (ZU_PATCH_MASK_STATE !== 1) return;
-    zuPatchRootAttr("mask", true);
-    ZU_PATCH_MASK_DEADLINE = zuPatchNow() + ZU_PATCH_MASK_IDLE_MS;
-    if (!ZU_PATCH_MASK_TIMER) ZU_PATCH_MASK_TIMER = zuPatchSelfTimeout(zuPatchMaskIdleCheck, ZU_PATCH_MASK_IDLE_MS);
   } catch (e) { }
 }
 
@@ -725,10 +636,6 @@ function zuPatchScrollListener(on) {
     } else if (!on && ZU_PATCH_SCROLL_BOUND) {
       document.removeEventListener("scroll", zuPatchOnDocScroll, true);
       ZU_PATCH_SCROLL_BOUND = false;
-      if (ZU_PATCH_MASK_TIMER) { zuPatchRawClearTimeout(ZU_PATCH_MASK_TIMER); ZU_PATCH_MASK_TIMER = null; }
-      ZU_PATCH_MASK_DEADLINE = 0;
-      zuPatchMaskProbeReset();   /* v0.4.6：暂停观测时一并收起自检（摘属性、清定时器、取消未执行的判断） */
-      zuPatchRootAttr("mask", false);
     }
   } catch (e) { }
 }
@@ -765,7 +672,6 @@ function zuPatchShareActiveNow() {
 
 /* ---- CSS：一份常量 <style> + documentElement 属性（dispose 全清） ---- */
 var ZU_PATCH_CSS_TEXT =
-  '[data-zu-patch-mask="1"] [data-v4-timeline-message-layer="true"]{-webkit-mask-image:none !important;mask-image:none !important}' +
   '[data-zu-patch-paneSwitch="1"] [data-panel]:has([data-workspace-side-frame="true"]){transition-duration:0s !important}' +
   '[data-zu-patch-paneSwitch="1"] [data-v4-timeline-message-layer="true"]{-webkit-mask-image:none !important;mask-image:none !important}';
 var ZU_PATCH_STYLE_EL = null;
@@ -883,10 +789,19 @@ function zuPatchEffMs(now) {
  * 只接管一参 subscribe(listener)；selector/未知签名原样放行；插件自有订阅（__zuOwnListener）
  * 直通原始 subscribe。窗口按 store 实例存 WeakMap（React 每 commit 重订阅，闭包级窗口会归零）；
  * trailing 必达：pending 必有唯一尾随定时器在窗口届满 fire，短轮终态最迟延迟一个下限窗口但不丢。 */
-function zuPatchMakeThrottleSubscribe(origSubscribe) {
+/* 本层代际（按层，见注册表分片 zuPatchLayerGenOf）：工厂由 zuPatchInstall 以 (orig, layerGen) 调用时用传入值；
+ * 注册表分片缺席、拿不到时退回进程级代际（切片沙箱）。 */
+function zuPatchLayerGenNow(patchId) {
+  try { if (typeof zuPatchLayerGenOf === "function") return zuPatchLayerGenOf(patchId); } catch (e) { }
+  return ZU_PATCH_GEN;
+}
+function zuPatchLayerGenArg(patchId, layerGen) {
+  return typeof layerGen === "number" ? layerGen : zuPatchLayerGenNow(patchId);
+}
+function zuPatchMakeThrottleSubscribe(origSubscribe, layerGen) {
   var wins = new WeakMap();
   var sharedWin = { last: 0 };
-  var gen = ZU_PATCH_GEN;
+  var gen = zuPatchLayerGenArg("throttle", layerGen);
   function winOf(self) {
     if (!self || (typeof self !== "object" && typeof self !== "function")) return sharedWin;
     var w = wins.get(self);
@@ -904,7 +819,7 @@ function zuPatchMakeThrottleSubscribe(origSubscribe) {
     var timer = null, pending = false, lastArgs = null, lastThis = null;
     function fire() {
       // 代际已变（还原/换代/总撤）：已排的尾随回调不得再按旧参数补发（订阅已直通，补发即重复）
-      if (gen !== ZU_PATCH_GEN) { lastArgs = null; lastThis = null; pending = false; return; }
+      if (gen !== zuPatchLayerGenNow("throttle")) { lastArgs = null; lastThis = null; pending = false; return; }
       win.last = zuPatchNow();
       var args = lastArgs, deliverThis = lastThis;
       lastArgs = null;
@@ -919,7 +834,7 @@ function zuPatchMakeThrottleSubscribe(origSubscribe) {
     }
     function wrapped() {
       // 旧闭包直通：还原/换代后旧订阅不再合并，立即放行（保留宿主调用 this）
-      if (gen !== ZU_PATCH_GEN) return cb.apply(this, arguments);
+      if (gen !== zuPatchLayerGenNow("throttle")) return cb.apply(this, arguments);
       lastArgs = arguments;
       lastThis = this;
       // 运行态开关：关闭后已订阅组件立即恢复即时通知（不等待重订阅）
@@ -980,8 +895,8 @@ function zuPatchReadLoadedRows(store) {
   return null;
 }
 
-function zuPatchMakeLoadOlderWrap(orig) {
-  var gen = ZU_PATCH_GEN;
+function zuPatchMakeLoadOlderWrap(orig, layerGen) {
+  var gen = zuPatchLayerGenArg("pace", layerGen);
   var callsSeen = 0;   // 包装生命周期内所有调用数（首调豁免判定与观测/开关解耦）
   var pace = { allowed: 0, skipped: 0, lastAllowedAt: -1e9 };
   var page = { applied: 0, passthrough: 0 };
@@ -1002,7 +917,7 @@ function zuPatchMakeLoadOlderWrap(orig) {
   var wrapped = function () {
     "use strict";
     // 旧闭包直通：还原/换 store/宿主替换后，旧引用必须彻底放行，不得再跳过或计数
-    if (gen !== ZU_PATCH_GEN) return orig.apply(this, arguments);
+    if (gen !== zuPatchLayerGenNow("pace")) return orig.apply(this, arguments);
     var firstSeen = callsSeen === 0;
     callsSeen++;
     // pace：只对「距最近时间线滚动 ≤2s」的调用降频；首调与挂载 5s 窗豁免
@@ -1059,10 +974,10 @@ function zuPatchMakeLoadOlderWrap(orig) {
 var ZU_PATCH_BLOCKED_STORE = null, ZU_PATCH_LOADALL_INFLIGHT_AT = 0, ZU_PATCH_RESUME_TIMER = null;
 var ZU_PATCH_BIG_WAS_APPLIED = false;
 
-function zuPatchMakeLoadAllGuard(orig) {
-  var gen = ZU_PATCH_GEN;
+function zuPatchMakeLoadAllGuard(orig, layerGen) {
+  var gen = zuPatchLayerGenArg("bigSession", layerGen);
   return function () {
-    if (gen !== ZU_PATCH_GEN) return orig.apply(this, arguments);
+    if (gen !== zuPatchLayerGenNow("bigSession")) return orig.apply(this, arguments);
     try {
       if (zuPatchWants("bigSession") && !zuPatchShareActiveNow()) {
         var st = this.state || {};
@@ -1423,7 +1338,7 @@ function zuPatchAllListeners(on) {
   var vis = on && ((zuPatchWants("refocus") && zuPatchHostVerified("refocus")) || (zuPatchWants("hidden") && zuPatchHostVerified("hidden")));
   zuPatchVisListeners(vis);
   zuPatchFocusListeners(on && zuPatchWants("refocus"));
-  var scroll = on && (zuPatchWants("mask") || zuPatchWants("pace"));
+  var scroll = on && zuPatchWants("pace");
   zuPatchScrollListener(scroll);
   zuPatchShareListener(on && zuPatchAppliedState("bigSession") === "applied");
 }
@@ -1469,14 +1384,12 @@ function zuPatchTeardownAll(reason) {
   }
   ZU_PATCH_BIG_WAS_APPLIED = false;
   zuPatchStyleRemove();
-  zuPatchMaskProbeReset();   /* v0.4.6：撤自检（摘属性、清定时器、取消未执行的判断） */
-  zuPatchRootAttr("mask", false);
   zuPatchStampAll("off", String(reason || ""));
 }
 
 /* 非包装类补丁的宿主验证门（冻结接口 §B.6：未登记的补丁即使配置开启也只到 unverified、不安装）。
-   包装类经 zuPatchInstall 第 ⑤ 步过门；直接改 CSS 属性 / 挂监听 / DOM 契约的四个分支（refocus、paneHold、
-   mask、paneSwitch）原先没有这道门——2026-11-29 真机验收里 mask 在未登记宿主上直接 applied 才暴露。
+   包装类经 zuPatchInstall 第 ⑤ 步过门；直接改 CSS 属性 / 挂监听 / DOM 契约的三个分支（refocus、paneHold、
+   paneSwitch）原先没有这道门——2026-11-29 真机验收里当时在册的 mask（2027-01-01 已退役）在未登记宿主上直接 applied 才暴露。
    未放行时各分支按「关闭」分支同款撤干净已生效的部分，再由这里记 unverified。 */
 function zuPatchDirectGate(id) {
   if (zuPatchHostVerified(id)) return true;
@@ -1489,13 +1402,12 @@ function zuPatchDirectGate(id) {
  * 不改配置、不挂 observer/定时器/监听。返回 { patchId, applicable, detail }：
  *   true  = 目标结构在本宿主存在、身份校验会通过（装上即生效）；
  *   false = 装上也是空操作或安装必然拒绝（结构缺失已证实 / 身份不过 / 目标被外部占用 / 能力不支持）；
- *   null  = 无法只读判定（pane、消息层等挂载点尚未出现属时机问题，或支持性判不了）。
+ *   null  = 无法只读判定（pane 等挂载点尚未出现属时机问题，或支持性判不了）。
  * detail 是稳定原因码（ok / pane-not-mounted / store-not-found / identity-mismatch /
  * external-wrap*:… / pane-not-found / mo-unsupported / loaf-unsupported / loaf-unknown /
- * mask-image-none / message-layer-missing / mask-style-unreadable /
  * timer-frozen / unknown-id / probe-error）。
  * 判定复用安装路径的同一批函数（zuPatchFindRawStore、三份 identity、注册表包装指纹硬门、
- * 遮罩与侧栏判定的只读部分），不维护第二份判定。触发点只有两处：设置页补丁分区打开、
+ * 侧栏判定的只读部分），不维护第二份判定。触发点只有两处：设置页补丁分区打开、
  * 门面按需调用（__zusageRc.patchProbes / __zuPatchRegistry.probes）；不进 zuPatchSync，
  * zuPatchStatus 不做 DOM 查询。 */
 
@@ -1569,13 +1481,6 @@ function zuPatchProbe(patchId) {
       out.detail = out.applicable ? "ok" : "doc-unavailable";
       return out;
     }
-    if (patchId === "mask") {
-      var m = zuPatchMaskJudgeRead();   /* 抛错由外层 catch 转 probe-error */
-      if (m.state === 1) { out.applicable = true; out.detail = "ok"; return out; }
-      if (m.state === 0) { out.applicable = false; out.detail = "mask-image-none"; return out; }
-      out.detail = m.el ? "mask-style-unreadable" : "message-layer-missing";
-      return out;
-    }
     if (patchId === "timer") {
       var gS = zuPatchInstallWrapGate(window, "setTimeout");
       if (gS) { out.applicable = false; out.detail = gS; return out; }
@@ -1605,9 +1510,11 @@ function zuPatchProbesAll() {
 }
 
 function zuPatchSync() {
-  /* v798：cv 补丁已退役——旧代若没走撤场就被换掉，根属性会留在 documentElement 上；新版样式里
-   * 已无 cv 规则，这里每拍幂等摘一次，堵死残留（任何 early return 路径之前执行）。 */
+  /* v798：cv 补丁已退役；v919：mask 补丁退役（4.0.0 起宿主消息层已无渐隐遮罩，空操作）——旧代若没走撤场
+   * 就被换掉，根属性会留在 documentElement 上；新版样式里已无这两条规则，这里每拍幂等摘一次，堵死残留
+   * （任何 early return 路径之前执行）。 */
   zuPatchRootAttr("cv", false);
+  zuPatchRootAttr("mask", false);
   if (stale()) { zuPatchTeardownAll("stale"); return; }
   try { if (window.__zusageMobileMode === true) { zuPatchTeardownAll("mobile-mode"); return; } } catch (eM) { }
   zuPatchBoot();
@@ -1616,7 +1523,7 @@ function zuPatchSync() {
   if (!master) { zuPatchTeardownAll("master-off"); return; }
   if (ZU_PATCH_EXTERNAL) {
     // 外部 lagfix 冲突：这里撤干净**全部**已装补丁再统一标 deferred——zuPatchExternal 只还原包装类，
-    // mask / paneSwitch 的样式与根属性、滚动 / 分享 / 可见性 / 焦点监听、sid 与 pane 两个观察器
+    // paneSwitch 的样式与根属性、滚动 / 分享 / 可见性 / 焦点监听、sid 与 pane 两个观察器
     // 会一直挂到 master-off / stale / dispose 才撤（2026-11-30 审查）。teardown 幂等，观测照常独立
     zuPatchTeardownAll("external-conflict");
     zuPatchStampAll("deferred", "external-conflict");
@@ -1627,6 +1534,14 @@ function zuPatchSync() {
   /* 原生 store：任一 store 类补丁需要时做一次有界发现（缓存到 pane 换代） */
   var needStore = zuPatchWants("throttle") || zuPatchWants("bigSession") || zuPatchWants("pace") || zuPatchWants("backfill");
   var raw = needStore ? zuPatchFindRawStore(zuPatchPaneRootEl()) : null;
+  if (needStore && !raw) {
+    if (ZU_PATCH_STORE_RETRIES < ZU_PATCH_STORE_RETRY_MAX && zuPatchPaneRootEl()) {
+      ZU_PATCH_STORE_RETRIES++;
+      ZU_PATCH_STORE_DIRTY = true;   /* 下一拍再找：对账拍把脏标记当成强制同步的触发（zuRcSyncModules 先取标记再跑本函数） */
+    }
+  } else {
+    ZU_PATCH_STORE_RETRIES = 0;
+  }
 
   /* throttle：渲染通知合并 */
   if (zuPatchWants("throttle")) {
@@ -1651,7 +1566,7 @@ function zuPatchSync() {
   /* adaptive：帧自适应下限（依赖 throttle + 帧观测；观测关闭或样本过期 → deferred）。
    * 状态型补丁（adaptive / switchGuard / hidden / quiet）与直接改 DOM 的五个分支一样要过宿主验证门（冻结接口 §B.6）：
    * 生效点在 throttle 包装的分支里、只认 applied 状态，不过门就不能是 applied——2026-11-29 的补门只覆盖了
-   * refocus / paneHold / mask / paneSwitch，这四个漏了（2026-11-30 审查：部分登记的宿主上会直接生效）。 */
+   * refocus / paneHold / paneSwitch（及当时在册、现已退役的 mask），这四个漏了（2026-11-30 审查：部分登记的宿主上会直接生效）。 */
   if (zuPatchWants("adaptive")) {
     if (!zuPatchDirectGate("adaptive")) { /* unverified：生效点只认 applied，状态即运行态 */ }
     else if (zuPatchAppliedState("throttle") !== "applied") zuPatchStatusState("adaptive", "deferred", "needs-throttle");
@@ -1742,27 +1657,6 @@ function zuPatchSync() {
     else zuPatchStatusState("stormGuard", "applied", "");
   } else {
     zuPatchStatusState("stormGuard", "off", "");
-  }
-
-  /* mask：滚动期关消息层遮罩（CSS 属性补丁；选择器失配 → unverified） */
-  if (zuPatchWants("mask")) {
-    if (!zuPatchDirectGate("mask")) {
-      zuPatchScrollListener(zuPatchWants("pace"));
-      zuPatchRootAttr("mask", false);
-    } else if (!zuPatchQueryOne('[data-v4-timeline-message-layer="true"]')) {
-      zuPatchStatusState("mask", "unverified", "selector-missing");
-      zuPatchRootAttr("mask", false);
-    } else {
-      zuPatchStyleEnsure();
-      zuPatchScrollListener(true);
-      zuPatchStatusState("mask", "applied", "");
-      zuPatchMaskProbeSchedule();   /* v0.4.6：首次同步 / 面板重建时自检一次消息层遮罩（状态先置 applied） */
-    }
-  } else {
-    zuPatchScrollListener(zuPatchWants("pace"));
-    zuPatchMaskProbeReset();
-    zuPatchRootAttr("mask", false);
-    zuPatchStatusState("mask", "off", "");
   }
 
   /* paneSwitch：开合 420ms 保护（CSS + MutationObserver） */
@@ -1872,6 +1766,7 @@ function zuPatchTeardownDispose() {
   ZU_PATCH_STORE_GEN = null;
   ZU_PATCH_STORE_REF = null;
   ZU_PATCH_STORE_PERF_AT = -1;
+  ZU_PATCH_STORE_RETRIES = 0;
   ZU_PATCH_STORE_DIRTY = false;
   ZU_PATCH_TIMER_ORIG_TIMEOUT = null;
   ZU_PATCH_TIMER_ORIG_INTERVAL = null;

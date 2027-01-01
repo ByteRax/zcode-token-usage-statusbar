@@ -1756,7 +1756,6 @@ function zuPerfSnapshot() {
     nav: s.opts.observations.jump ? { reorder: s.nav.stat.reorder, moved: s.nav.stat.moved, scrollJump: s.nav.stat.scrollJump, maxPx: s.nav.stat.maxPx, detail: zuPerfDetailOut({ items: s.nav.ring, fp: s.nav.fp }, "nav") } : null,
     self: s.opts.observations.internal ? { count: s.self.count, max: s.self.max, detail: zuPerfDetailOut({ items: s.self.ring, fp: s.self.fp }, "self") } : null,
     storm: (typeof zuPatchStormWanted === "function" && zuPatchStormWanted()) ? { on: 1, active: s.storm.active ? 1 : 0, hits: s.storm.hits } : null,
-    mask: (typeof zuPatchMaskState === "function" ? zuPatchMaskState() : null),
     host: zuPerfHostVersion(),
     notify: { count: s.notifyCount, lastAgoMs: s.lastNotifyAt != null ? Math.round(t - s.lastNotifyAt) : null }
   };

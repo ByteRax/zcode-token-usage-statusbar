@@ -37,8 +37,6 @@ var ZU_RC_PATCHES = [
     "后台约 1 秒一次，回前台补发；不暂停 Agent、网络或终态统计。", "About 1s cadence while hidden, catch-up on return; never pauses the agent, network or final stats."],
   ["bigSession", false, "大历史会话保护", "Big-session guard",
     "≥800 行且部分已载时仅拦安全的自动全量补拉；导航目录可能不完整，分享、导出、搜索等必须放行。目录语义需显式选择。", "At ≥800 rows with partial load, blocks only safe automatic full backfills; the navigation list may be incomplete while share, export and search always pass through. Directory semantics require explicit choice."],
-  ["mask", false, "滚动遮罩优化", "Scroll mask",
-    "滚动中仅给消息层加 mask-image，停滚约 180ms 恢复；不修改布局与滚动位置。", "Applies a mask-image to the message layer only while scrolling, restoring ~180ms after the scroll stops; no layout or scroll-position changes."],
   ["paneSwitch", false, "侧栏开合保护", "Sidebar toggle guard",
     "开合 420ms 窗口抑制经验证的过渡与 mask；可能取消开合动画，不影响其他组件。", "Suppresses verified transitions and masks for a 420ms toggle window; may cancel the open/close animation, other components unaffected."],
   ["paneHold", false, "面板常开保护", "Panel hold",
@@ -746,7 +744,6 @@ function zuRcSetHintLabel(hint) {
     "host-unregistered": ["当前 ZCode 版本没有验收记录", "No acceptance record for this ZCode build"],
     "patch-unverified": ["此优化未在当前 ZCode 版本验收", "Not accepted on this ZCode build"],
     "experimental": ["实验项：需逐项显式开启", "Experimental: enable explicitly per item"],
-    "self-noop": ["已知空操作：已自动停用", "Known no-op: auto-disabled"],
     "self-disabled": ["连续异常：已自动停用", "Repeated faults: auto-disabled"]
   };
   var m = map[hint];

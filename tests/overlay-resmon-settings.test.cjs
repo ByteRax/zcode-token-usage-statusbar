@@ -13,7 +13,7 @@ const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 const SRC = readOverlayPart('05-resmon-settings.js');
 
 const METRIC_IDS = ['cpu', 'memory', 'storage', 'network', 'diskIo', 'gpu', 'temperature', 'battery', 'processes', 'uptime', 'performance'];
-const PATCH_IDS = ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'mask', 'paneSwitch', 'paneHold', 'refocus', 'pace', 'quiet', 'backfill', 'stormGuard'];
+const PATCH_IDS = ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'paneSwitch', 'paneHold', 'refocus', 'pace', 'quiet', 'backfill', 'stormGuard'];
 const OBS_KEYS = ['frame', 'longtask', 'laf', 'lafCtx', 'dom', 'scroll', 'input', 'session', 'older', 'switch', 'pane', 'browser', 'internal', 'jump', 'timer', 'anchor'];
 
 function defaultCfg() {
@@ -267,7 +267,7 @@ test('observe 子 Tab 控件齐全：只读总开关/周期 1-30/帧阈值/16 �
   assert.ok(html.includes('不读会话正文') || html.includes('只读'));
 });
 
-test('optimize 子 Tab 控件齐全：三预设(未验收宿主下 balanced 禁用并写明原因)/通知窗口/14 补丁/冲突横幅条件/一键还原', () => {
+test('optimize 子 Tab 控件齐全：三预设(未验收宿主下 balanced 禁用并写明原因)/通知窗口/12 补丁（mask 已退役）/冲突横幅条件/一键还原', () => {
   const { ctx } = mkctx();
   setTabLS(ctx, 'optimize');
   const html = ctx.zuRcSetHtml();
@@ -757,7 +757,7 @@ test('恢复默认设置：V2 配置回默认，总开关与状态条「系统�
 test('一键还原 / 恢复默认（自定义模式下）：补丁快照一并清空，切回自定义不再恢复旧的补丁选择', () => {
   const { ctx, store, clickAct } = realChain();
   for (const [act, label] of [['restore', '一键还原'], ['resetall', '恢复默认']]) {
-    ctx.state.sysmonCfg = ctx.zuRcRegNormalize(Object.assign(ctx.zuRcDefaultCfg(), { protectionMode: 'custom', patches: { throttle: true, mask: true }, customPatchSnapshot: { throttle: true, mask: true } }), true);   // 设置页逐项开关的落盘形状：补丁与快照同值
+    ctx.state.sysmonCfg = ctx.zuRcRegNormalize(Object.assign(ctx.zuRcDefaultCfg(), { protectionMode: 'custom', patches: { throttle: true, paneHold: true }, customPatchSnapshot: { throttle: true, paneHold: true } }), true);   // 设置页逐项开关的落盘形状：补丁与快照同值
     assert.equal(ctx.zuRcCfg().customPatchSnapshot.throttle, true, label + '：现场成立——自定义模式下快照跟着补丁');
     const after = clickAct(act);
     assert.equal(after.protectionMode, 'observe', label);
@@ -931,7 +931,7 @@ test('zuRcSetSync：按当前 cfg 回填各控件；重复调用幂等', () => {
   const obsEl = elStub({ cls: 'zu-rc-obs', attrs: { 'data-zu-rc-obs': 'timer' } });
   const obsEl2 = elStub({ cls: 'zu-rc-obs', attrs: { 'data-zu-rc-obs': 'anchor' } });
   const patchEl = elStub({ cls: 'zu-rc-patch', attrs: { 'data-zu-rc-patch': 'throttle' } });
-  const patchEl2 = elStub({ cls: 'zu-rc-patch', attrs: { 'data-zu-rc-patch': 'mask' } });
+  const patchEl2 = elStub({ cls: 'zu-rc-patch', attrs: { 'data-zu-rc-patch': 'paneHold' } });
   const rowA = elStub({ cls: 'zu-rc-mrow', attrs: { 'data-zu-rc-mid': 'cpu' } });
   const rowB = elStub({ cls: 'zu-rc-mrow', attrs: { 'data-zu-rc-mid': 'memory' } });
   const showEl = elStub({ cls: 'zu-rc-mshow', attrs: { 'data-zu-rc-mid': 'gpu' } });
@@ -2176,11 +2176,11 @@ test('补丁行 hint 与探测文案（中文）：未验收分类、实验项�
   const cfg = defaultCfg();
   cfg.protectionMode = 'custom';
   const status = [
-    { patchId: 'mask', requestedEnabled: true, appliedState: 'unverified', reason: 'host-unverified', appliedAt: 0, hint: 'patch-unverified' },
+    { patchId: 'bigSession', requestedEnabled: true, appliedState: 'unverified', reason: 'host-unverified', appliedAt: 0, hint: 'patch-unverified' },
     { patchId: 'pace', requestedEnabled: true, appliedState: 'unverified', reason: 'host-unverified', appliedAt: 0, hint: 'experimental' },
     { patchId: 'throttle', requestedEnabled: false, appliedState: 'off', reason: '', appliedAt: 0, hint: '' },
   ];
-  const probes = { mask: { patchId: 'mask', applicable: false, detail: 'mask-image-none' } };
+  const probes = { bigSession: { patchId: 'bigSession', applicable: false, detail: 'identity-mismatch' } };
   const { ctx } = mkctx({ cfg, patchStatus: status, patchProbe: (id) => probes[id] || null });
   setTabLS(ctx, 'optimize');
   const html = ctx.zuRcSetHtml();
@@ -2193,10 +2193,10 @@ test('补丁行 hint 与探测文案（英文）：同一映射的英文分支',
   const cfg = defaultCfg();
   cfg.protectionMode = 'custom';
   const status = [
-    { patchId: 'mask', requestedEnabled: true, appliedState: 'unverified', reason: 'host-unverified', appliedAt: 0, hint: 'patch-unverified' },
+    { patchId: 'bigSession', requestedEnabled: true, appliedState: 'unverified', reason: 'host-unverified', appliedAt: 0, hint: 'patch-unverified' },
     { patchId: 'pace', requestedEnabled: true, appliedState: 'unverified', reason: 'host-unverified', appliedAt: 0, hint: 'experimental' },
   ];
-  const probes = { mask: { patchId: 'mask', applicable: false, detail: 'mask-image-none' } };
+  const probes = { bigSession: { patchId: 'bigSession', applicable: false, detail: 'identity-mismatch' } };
   const { ctx } = mkctx({ cfg, state: { lang: 'en' }, patchStatus: status, patchProbe: (id) => probes[id] || null });
   setTabLS(ctx, 'optimize');
   const html = ctx.zuRcSetHtml();
