@@ -151,7 +151,8 @@ class ReleaseToolTests(unittest.TestCase):
         # 审查），所以六个拼接产物的构建脚本、去注释器与 vendored acorn 裁判都必须在夹具里。
         for name in ("build_overlay.py", "build_mobile_userscript.py", "build_quota.py",
                      "build_puller.py", "build_sysmon.py", "build_pet.py", "build_market.py",
-                     "js_strip_comments.py", "verify_js_transform.py", "verify_js_transform.cjs"):
+                     "js_strip_comments.py", "repo_identity.py",
+                     "verify_js_transform.py", "verify_js_transform.cjs"):
             (troot / "scripts").mkdir(exist_ok=True)
             (troot / "scripts" / name).write_bytes((ROOT / "scripts" / name).read_bytes())
         shutil.copytree(ROOT / "scripts" / "vendor", troot / "scripts" / "vendor")

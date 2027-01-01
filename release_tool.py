@@ -39,7 +39,7 @@ USCRIPT_BUILDER = "scripts/build_mobile_userscript.py"
 # 桌面构建链的全部输入：build_overlay.py 经 with_name 按路径载入同目录的 js_strip_comments.py，它是
 # 间接依赖——漏登记的话，未提交的词法器改动会静默改变发布时现建的油猴脚本（2026-12-15 审查实锤）。
 USCRIPT_SOURCES = (USCRIPT_BUILDER, "scripts/build_overlay.py", "scripts/js_strip_comments.py",
-                   "src/mobile", "src/overlay")
+                   "scripts/repo_identity.py", "src/mobile", "src/overlay")
 # 独立验证器材：preflight 会执行它们来裁决六个拼接产物与油猴内嵌，被未提交改动篡改就能翻转判定
 # （2026-12-15 二轮审查 F1），因此与油猴构建输入同纪律——已提交且与 HEAD 逐字节一致。
 VERIFICATION_SOURCES = ("scripts/verify_js_transform.py", "scripts/verify_js_transform.cjs",
@@ -407,6 +407,7 @@ def userscript_inputs(root):
     mobile = sorted(path for path in (root / "src" / "mobile").glob("*.js") if path.is_file())
     require(mobile, "missing userscript sources under src/mobile")
     return (USCRIPT_BUILDER, "scripts/build_overlay.py", "scripts/js_strip_comments.py",
+            "scripts/repo_identity.py",
             *(path.relative_to(root).as_posix() for path in mobile))
 
 
@@ -496,7 +497,8 @@ def _materialize_snapshot(root, head):
                 ".." not in name.split("/") and not name.endswith("/") for name in names),
             "unexpected path in fixed-commit tree")
     core = tuple(dict.fromkeys((*VERIFICATION_SOURCES, USCRIPT_BUILDER,
-                                "scripts/build_overlay.py", "scripts/js_strip_comments.py")))
+                                "scripts/build_overlay.py", "scripts/js_strip_comments.py",
+                                "scripts/repo_identity.py")))
     require(all(name in set(names) for name in core),
             "fixed-commit tree is missing registered build or verification inputs")
     snapshot = Path(tempfile.mkdtemp(prefix="zusage-release-head-snapshot-"))

@@ -26,7 +26,13 @@ DEFAULT_OUT_DIR = ROOT / "dist"
 RELEASE_NAME = "zusage-mobile.user.js"
 DEBUG_NAME = "zusage-mobile.debug.user.js"
 # 两变体各自指向最新正式 Release 的同名资产：调试版更新后仍是调试版。
-ASSET_BASE = "https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/"
+# 仓库全名取自同目录 repo_identity.py 单点常量（载入点已登记 release_tool.userscript_inputs）；
+# 仓库名翻转只改那一处，本文件不再硬编码仓名。
+_REPO_IDENTITY_SPEC = importlib.util.spec_from_file_location(
+    "_repo_identity", Path(__file__).with_name("repo_identity.py"))
+_repo_identity = importlib.util.module_from_spec(_REPO_IDENTITY_SPEC)
+_REPO_IDENTITY_SPEC.loader.exec_module(_repo_identity)
+ASSET_BASE = _repo_identity.RELEASES_LATEST_BASE
 RELEASE_URL = ASSET_BASE + RELEASE_NAME
 DEBUG_URL = ASSET_BASE + DEBUG_NAME
 PART_RE = re.compile(r"^[0-9]{2}-[A-Za-z0-9_-]+\.js$")
