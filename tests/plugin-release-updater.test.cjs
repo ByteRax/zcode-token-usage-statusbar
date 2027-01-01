@@ -1387,14 +1387,18 @@ for (const failure of ["download", "catalog fetch"]) {
   });
 }
 
-test("Release install no longer gates on the marketplace catalog matching the Release; the installed record is still verified afterwards", async (t) => {
+test("a channel catalog whose digest disagrees with the downloaded release blocks the install before the installer runs", async (t) => {
+  // RaxBox 改名 R2 · DELTA 安装前后两次校验：同版本不同 sha256（渠道清单与 Release 资产
+  // 不同内容，I16 坏包形态）必须在启动宿主安装器前拦截——原先只靠安装后复核，宿主按缓存
+  // 清单装完才拒绝，版本已前进。阻止安装且不切镜像，临时下载照常清理。
   const f = fixture(t);
   f.catalog.plugins[0].source.sha256 = "0".repeat(64);
   await f.updater.request({ action: "update" });
-  assert.equal(f.calls.filter((args) => args[0] === "install").length, 1);   // 校验门已删：清单不一致也照常交给宿主安装
+  assert.equal(f.calls.filter((args) => args[0] === "install").length, 0);
   assert.equal(f.updater.status().phase, "error");
-  assert.match(f.updater.status().error, /官方安装结果与选定 Release 不一致/);   // 安装后复核仍在，不同步运行目录
+  assert.match(f.updater.status().error, /摘要不一致/);
   assert.equal(f.syncs.length, 0); assertCleaned(f);
+  assert.equal(readJson(f.recordFile).plugins[0].version, "1.0.0");   // 版本未前进
 });
 
 for (const change of ["disabled", "uninstalled", "ref", "newer inventory"]) {

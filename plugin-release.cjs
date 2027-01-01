@@ -16,6 +16,13 @@ const GITCODE_MIRROR_REPOSITORY = "tanranran/zcode-token-usage-statusbar";
 // 镜像回退的官方上游仓库：只有注册到这一仓库的 GitHub Release 渠道才允许自动镜像——
 // fork/第三方副本注册的渠道内容可能与官方不同，静默换装官方字节会无提示覆盖 fork 改动。
 const GITHUB_UPSTREAM_REPOSITORY = "ByteRax/zcode-token-usage-statusbar";
+// 官方上游仓库 ID（改名不变量，brand-rename-runbook §1）：改名探测的信任锚——官方名（当前名或
+// 官方旧名）的探测答复必须来自这个 ID 的仓库，防止旧名被抢注/易主后按陌生仓库的 full_name 迁移。
+const GITHUB_UPSTREAM_REPOSITORY_ID = 1416473835;
+// 官方上一名（仓库改名的旧名）：RaxBox 改名支线 D 步（brand-rename-runbook §2②）随
+// GITHUB_UPSTREAM_REPOSITORY 一起翻转（旧名 → 新名翻转、本常量 null → 旧名）。A 阶段为 null
+// （尚未改名），isOfficialGithubRegistration 的迁移支对 null 恒 false——与只比注册名的行为等价。
+const GITHUB_UPSTREAM_FORMER_REPOSITORY = null;
 // GitCode 形状于 2026-10-20 实测：browser_download_url 为 GitHub 风格路径，
 // 下载重定向到 file-cdn.gitcode.com；两台主机的形状都必须留在各自白名单里。
 const RELEASE_HOSTS = {
@@ -42,6 +49,23 @@ function gitcodeRepository(value) {
 }
 function sameRepository(a, b) {
   return typeof a === "string" && typeof b === "string" && githubRepository(a) === a && githubRepository(b) === b && a.toLowerCase() === b.toLowerCase();
+}
+/* 官方 GitHub 渠道统一判定（RaxBox 改名 R2 · U1）：镜像检查与下载两处门禁共用这一函数，
+ * 不再各自拿注册名与 GITHUB_UPSTREAM_REPOSITORY 单独比较——否则改名翻转常量后，老注册
+ * （官方旧名）即使已成功迁移也会失去官方镜像回退。判定规则：
+ * ① 注册名等于官方当前名；或 ② 存在「官方旧名 → 官方当前名」的合法迁移记录（repoMigration）。
+ * fork、第三方迁移到官方（from 非官方旧名）、来源/哈希错误、事务冲突都不满足——换镜像的门
+ * 只认官方身份组合。former 为 null（未改名）时支②恒 false，与 BASE 的注册名比较逐字节等价。
+ * 第 3/4 参仅供测试注入 B 形态常量组合（当前名=新名、旧名=旧名）验证老注册路径，生产用默认值。 */
+function isOfficialGithubRegistration(repository, migration, upstream = GITHUB_UPSTREAM_REPOSITORY,
+    former = GITHUB_UPSTREAM_FORMER_REPOSITORY) {
+  if (typeof repository !== "string" || !githubRepository(upstream)) return false;
+  if (sameRepository(repository, upstream)) return true;
+  // 迁移支三重锚：记录属于本注册（from=注册名）、from=官方旧名、to=官方当前名——
+  // 缺「from=注册名」这条时，fork 注册可凭一条与己无关的官方迁移记录解锁镜像。
+  return !!(former && migration && typeof migration.from === "string" && typeof migration.to === "string" &&
+    sameRepository(migration.from, former) && sameRepository(migration.from, repository) &&
+    sameRepository(migration.to, upstream));
 }
 function parseAssetUrl(value) {
   if (typeof value !== "string") return null;
@@ -80,11 +104,24 @@ function defaultLookupFullName(repository) {
   // 改名仓库：api.github.com/repos/旧名 先 301 到 /repositories/<id>，再返回当前 full_name。
   // 只放行 api.github.com 一个主机（不沿用含资产域与 GitCode 域的下载白名单，重定向到别处即拒绝），
   // 且响应必须是自洽的仓库对象（整数 id、owner.login/name 与 full_name 一致），任何其它形状按失败处理。
+  // 官方名（当前名/官方旧名）的探测另有 ID 锚（U2）：full_name 只可信于 ID 相符的官方仓库——
+  // 旧名被抢注或仓库易主时 API 会给出形状合法但 ID 不符的行，此时抛带 .code 的明确冲突，
+  // 由 probeRepositoryRename 兜住（不得降级到网页 HEAD：HEAD 重定向给不出 ID，会绕过锚）。
+  // 非官方仓库（如用户自己 fork 的改名）不套 ID 锚，保留原有探测行为。
+  const officialProbe = sameRepository(repository, GITHUB_UPSTREAM_REPOSITORY) ||
+    (GITHUB_UPSTREAM_FORMER_REPOSITORY && sameRepository(repository, GITHUB_UPSTREAM_FORMER_REPOSITORY));
   return fetchBytes("https://api.github.com/repos/" + repository, MAX_JSON, undefined, ["api.github.com"]).then((body) => {
     const row = JSON.parse(body.toString("utf8"));
     const owner = row && row.owner && typeof row.owner.login === "string" ? row.owner.login : "";
-    return row && Number.isSafeInteger(row.id) && owner && typeof row.name === "string" && typeof row.full_name === "string" &&
-      row.full_name.toLowerCase() === (owner + "/" + row.name).toLowerCase() ? row.full_name : null;
+    const wellFormed = row && Number.isSafeInteger(row.id) && owner && typeof row.name === "string" && typeof row.full_name === "string" &&
+      row.full_name.toLowerCase() === (owner + "/" + row.name).toLowerCase();
+    if (!wellFormed) return null;
+    if (officialProbe && row.id !== GITHUB_UPSTREAM_REPOSITORY_ID) {
+      throw Object.assign(new Error("改名探测返回的仓库 ID 与官方上游不符（" + row.id + " ≠ "
+        + GITHUB_UPSTREAM_REPOSITORY_ID + "），拒绝采信其 full_name"),
+        { code: "GITHUB_UPSTREAM_REPOSITORY_ID_CONFLICT", repositoryId: row.id });
+    }
+    return row.full_name;
   });
 }
 // 仓库改名探测（install-release.md §6）：信号只有仓库真实所有者执行改名才会产生，且一律出自
@@ -102,7 +139,12 @@ async function probeRepositoryRename(repository, head, lookup) {
   try {
     const name = await (lookup || defaultLookupFullName)(repository);
     if (typeof name === "string" && githubRepository(name) === name) return renamedTo(name);
-  } catch (e) { /* 限流/不可达/404：落到网页来源 */ }
+  } catch (e) {
+    // ID 冲突是 API 的定论性答复（官方名指向了 ID 不符的仓库：易主/抢注/转移）：
+    // 不降级到网页腿——HEAD 的 301/302 只给名称给不出 ID，采信它会绕过官方 ID 锚（U2）。
+    if (e && e.code === "GITHUB_UPSTREAM_REPOSITORY_ID_CONFLICT") return null;
+    /* 限流/不可达/404：落到网页来源 */
+  }
   try {
     const response = await (head || defaultProbeHead)("https://github.com/" + repository);
     if (!response || ![301, 302, 303, 307, 308].includes(response.status) ||
@@ -380,6 +422,10 @@ function gitcodeReleaseFromCatalog(catalog, repository) {
       parsed.path !== expectedPath) throw new Error("GitCode 渠道清单下载源与注册仓库或版本不一致");
   return {
     flavor: "gitcode", version: entry.version, tag, repository,
+    // GitCode 直接渠道同样从源清单携带实际摘要（DELTA 安装前校验）：下载到的 manifest
+    // 与它不符即同号异内容，安装前拦截。旧版本（≤v1.5.44）持久化意图无此字段，
+    // verifyCommittedRelease 对 undefined 跳过，恢复链不受影响。
+    catalogSha256: source.sha256,
     archive: { name: archiveName, size: null, browser_download_url: `https://gitcode.com/${repository}${expectedPath}` },
     manifest: { name: "release-manifest.json",
       browser_download_url: `https://gitcode.com/${repository}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent("release-manifest.json")}` },
@@ -718,5 +764,6 @@ function createNotesService(options) {
 
 module.exports = { sameRepository, sameAssetUrl, githubRepository, gitcodeRepository, readChannel, checkRelease, gitcodeReleaseFromCatalog, githubReleaseFromCatalog, validateGitcodeRelease, validateGithubCatalogRelease,
   checkGitcodeMirrorRelease, validateGithubMirrorRelease, GITCODE_MIRROR_REPOSITORY, GITHUB_UPSTREAM_REPOSITORY,
+  GITHUB_UPSTREAM_REPOSITORY_ID, GITHUB_UPSTREAM_FORMER_REPOSITORY, isOfficialGithubRegistration, defaultLookupFullName,
   downloadRelease, validateRelease, validateManifest, catalogChannel, probeRepositoryRename,
   fetchBytes, fetchReleaseNotes, fetchReleaseNotesList, createNotesCache, createNotesService, notesTag, releaseAcceptHeader, NOTES_API_HOSTS, NOTES_MAX_JSON, NOTES_LIST_MAX_JSON, NOTES_LIST_MAX, MAX_ASSET, MAX_JSON, PLUGIN_ID };

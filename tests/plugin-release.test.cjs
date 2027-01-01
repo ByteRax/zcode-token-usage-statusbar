@@ -139,6 +139,7 @@ test("gitcode release synthesized from the channel catalog pins repo, tag and as
   assert.equal(selected.version, "1.5.2");
   assert.equal(selected.tag, "v1.5.2");
   assert.equal(selected.archive.size, null);
+  assert.equal(selected.catalogSha256, sha256);   // GitCode 直接渠道同样从源清单带实际摘要（DELTA 安装前校验）
   assert.equal(selected.archive.browser_download_url, catalog.plugins[0].source.url);
   assert.equal(selected.manifest.browser_download_url, `https://gitcode.com/${repo}/releases/download/v1.5.2/release-manifest.json`);
   assert.equal(selected.url, `https://gitcode.com/${repo}/releases/tag/v1.5.2`);
@@ -588,15 +589,15 @@ test("the 10s guard settles a hanging web-leg request and destroys it", async (t
   assert.equal(await probeRepositoryRename(OLD_REPO), null);
   assert.ok(head.destroyed >= 1, "守卫触发后必须销毁挂起的请求");
 });
-const repoBody = (over = {}) => Buffer.from(JSON.stringify({ id: 42, name: "zcode-speed-bar", full_name: NEW_REPO,
+const repoBody = (over = {}) => Buffer.from(JSON.stringify({ id: 1416473835, name: "zcode-speed-bar", full_name: NEW_REPO,
   owner: { login: "ByteRax" }, ...over }));
 test("default rename lookup follows api.github.com's 301 and accepts a self-consistent repository object", async (t) => {
   const head = mockHead(t, [{ status: 404 }]);
   const calls = mockHttps(t, [
-    { status: 301, headers: { location: "https://api.github.com/repositories/42" } },
+    { status: 301, headers: { location: "https://api.github.com/repositories/1416473835" } },
     { chunks: [repoBody()] }]);
   assert.equal(await probeRepositoryRename(OLD_REPO), NEW_REPO);
-  assert.deepEqual(calls, [`https://api.github.com/repos/${OLD_REPO}`, "https://api.github.com/repositories/42"]);
+  assert.deepEqual(calls, [`https://api.github.com/repos/${OLD_REPO}`, "https://api.github.com/repositories/1416473835"]);
   assert.equal(head.calls, 0);   // API 给出定论，不碰网页主机
 });
 test("default rename lookup rejects forged or shapeless answers and falls back to the web leg", async (t) => {
@@ -629,8 +630,8 @@ test("default rename lookup treats an oversized answer as an API failure", async
 });
 test("default rename lookup accepts an answer of exactly MAX_JSON bytes and refuses one byte more", async (t) => {
   const sized = (delta) => {
-    const base = JSON.stringify({ id: 42, name: "zcode-speed-bar", full_name: NEW_REPO, owner: { login: "ByteRax" }, pad: "" }).length;
-    return Buffer.from(JSON.stringify({ id: 42, name: "zcode-speed-bar", full_name: NEW_REPO, owner: { login: "ByteRax" },
+    const base = JSON.stringify({ id: 1416473835, name: "zcode-speed-bar", full_name: NEW_REPO, owner: { login: "ByteRax" }, pad: "" }).length;
+    return Buffer.from(JSON.stringify({ id: 1416473835, name: "zcode-speed-bar", full_name: NEW_REPO, owner: { login: "ByteRax" },
       pad: "x".repeat(MAX_JSON - base + delta) }));
   };
   assert.equal(sized(0).length, MAX_JSON);

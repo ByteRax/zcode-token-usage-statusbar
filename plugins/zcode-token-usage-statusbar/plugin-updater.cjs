@@ -548,11 +548,13 @@ function createUpdater(options) {
       releaseChannel.githubRepository(migration.to) === migration.to &&
       migration.from.toLowerCase() === String(source.repository || "").toLowerCase()) ? migration.to : null;
   }
-  async function checkGithubRelease(source, repo) {
+  async function checkGithubRelease(source, repo, allowMirror = true) {
     // GitHub Release 渠道检查：repo 为迁移后新名时，API 响应体按新名规范化、资产比对自洽；
     // 失败（限流/不可达/迁移窗口校验挂）退回注册 ref 渠道清单，清单也按同名查；健康信号不兜底。
     // 两条 GitHub 路径都失败且属网络/限流类时，第三跳官方 GitCode 镜像：
     // 镜像把检查/下载/安装整体挪出 GitHub 域，GitHub 完全不可达的用户也能更新（issue #310）。
+    // allowMirror=false（U2）：改名探测命中后的「迁移验证重查」只认 API／清单两跳——镜像成功
+    // 不能证明新名成立，更不得据此写入或清除迁移记录；镜像只作独立的可用性回退。
     const target = repo || migrationRepoFor(source) || source.repository;
     let apiError;
     try {
@@ -564,11 +566,11 @@ function createUpdater(options) {
       return { release: await catalogFallback(source, apiError, target), checkedVia: "release-catalog" };
     } catch (error) { fallbackError = error; }
     if (!GITHUB_UNREACHABLE.test(String((apiError && apiError.message) || apiError))) throw fallbackError;
-    // 注册仓库门控：只有官方上游仓库的 GitHub Release 渠道
-    // 才自动镜像——fork/第三方副本注册的渠道内容可能与官方不同，静默换装官方字节会无提示
-    // 覆盖 fork 改动；改名迁移生效时注册名对不上上游，同样不镜像（如实报错即可）。
-    if (typeof releaseChannel.GITHUB_UPSTREAM_REPOSITORY !== "string" ||
-        !releaseChannel.sameRepository(source.repository, releaseChannel.GITHUB_UPSTREAM_REPOSITORY)) throw fallbackError;
+    if (!allowMirror) throw fallbackError;
+    // 官方身份门控（U1 统一判定）：注册名等于官方当前名，或「官方旧名 → 官方当前名」的迁移记录
+    // 成立时才自动镜像——fork/第三方副本注册的渠道内容可能与官方不同，静默换装官方字节会无提示
+    // 覆盖 fork 改动；第三方迁移到官方（from 非官方旧名）同样不镜像。
+    if (!releaseChannel.isOfficialGithubRegistration(source.repository, state.repoMigration)) throw fallbackError;
     try {
       const release = typeof releaseChannel.checkGitcodeMirrorRelease === "function"
         ? await releaseChannel.checkGitcodeMirrorRelease(compareVersions, fetchRelease) : null;
@@ -576,7 +578,8 @@ function createUpdater(options) {
       throw new Error("GitCode 镜像检查不可用");
     } catch (mirrorError) {
       // 三层原因如实合并，末尾附可自助执行的换渠道注册地址：自动镜像救不了时，换注册渠道仍是完整出路。
-      throw new Error(fallbackError.message + "；GitCode 镜像回退也失败: " + mirrorError.message + GITCODE_MIRROR_HINT);
+      throw Object.assign(new Error(fallbackError.message + "；GitCode 镜像回退也失败: " + mirrorError.message + GITCODE_MIRROR_HINT),
+        { cause: apiError });
     }
   }
   function patchReleaseCatalogForMirror(release, manifest) {
@@ -640,8 +643,10 @@ function createUpdater(options) {
       if (!isDeepStrictEqual(channel(), source)) throw new Error("更新期间市场来源已变化");
       return releaseChannel.githubReleaseFromCatalog(readReleaseCatalog(), repoOverride || source.repository);
     } catch (error) {
-      // 指引与镜像回退统一由 checkGithubRelease 的第三跳收口，这里只如实合并两层原因。
-      throw new Error(String((cause && cause.message) || cause) + "；渠道清单回退也失败: " + error.message);
+      // 指引与镜像回退统一由 checkGithubRelease 的第三跳收口，这里只如实合并两层原因；
+      // 原始错误挂 .cause 保留结构化字段（如 fetchBytes 的 .status），供分类方不依赖文案。
+      throw Object.assign(new Error(String((cause && cause.message) || cause) + "；渠道清单回退也失败: " + error.message),
+        { cause });
     }
   }
   async function check(auto = false, install = false, force = false) {
@@ -691,9 +696,17 @@ function createUpdater(options) {
           try { renamed = await probeRename(migrationRepoFor(source) || source.repository); } catch (probeError) { }
           if (typeof renamed !== "string" || releaseChannel.githubRepository(renamed) !== renamed) throw error;
           const back = renamed.toLowerCase() === String(source.repository).toLowerCase();
+          // 迁移豁免只服务「同 owner 改名」（install-release.md §6「只改仓库名不改 owner」）：
+          // 探测给出跨 owner 目标时不作迁移证据，保留原始错误。
+          if (!back && renamed.split("/")[0].toLowerCase() !== String(source.repository || "").split("/")[0].toLowerCase()) throw error;
           let retried;
-          try { retried = await checkGithubRelease(source, back ? source.repository : renamed); }
-          catch (retryError) { throw new Error("仓库已改名为 " + renamed + "，按新名重新检查仍失败：" + retryError.message); }
+          // 迁移验证重查限定 API／清单两跳（不带镜像跳）：镜像结果既不能证明新名，
+          // 也就不得在镜像成功时写入（新名）或清除（改回）迁移记录（U2）。
+          try { retried = await checkGithubRelease(source, back ? source.repository : renamed, false); }
+          catch (retryError) {
+            throw Object.assign(new Error("仓库已改名为 " + renamed + "，按新名重新检查仍失败：" + retryError.message),
+              { cause: retryError });
+          }
           state.repoMigration = back ? null : { from: source.repository, to: renamed, at: now() };
           return retried;
         });
@@ -815,6 +828,7 @@ function createUpdater(options) {
     compareVersions(record.version, record.version);
     let downloaded = null;
     let mirrorPatch = null;
+    let reselected = false;   // DELTA 安装前校验：渠道清单超前时按刷新后的清单完整重选，最多一轮
     // 中途放弃（插件被卸载/禁用、自动更新被关闭、版本已不再更新）时退回「发现新版本」，
     // 不能让 downloading 阶段与进度条停在面板上。
     const abandon = () => { state.phase = "available"; state.progress = null; };
@@ -829,7 +843,6 @@ function createUpdater(options) {
             !(releaseChannel.sameRepository(currentChannel.repository, selectedRelease.repository) ||
               (selectedRelease.mirror === true && releaseChannel.sameRepository(selectedRelease.repository, releaseChannel.GITCODE_MIRROR_REPOSITORY)) ||
               repositoryMatches(currentChannel.repository, selectedRelease.repository, state.repoMigration || null))) throw cancelError("更新期间市场来源已变化");
-        state.phase = "downloading"; state.progress = { stage: "download", loaded: 0, total: selectedRelease.archive.size || 0 }; publish();
         let lastPublished = 0;
         const downloadProgress = (progress) => {
           state.progress = progress;
@@ -837,47 +850,58 @@ function createUpdater(options) {
           const complete = progress.stage !== "download" || (progress.total && progress.loaded >= progress.total);
           if (complete || now() - lastPublished >= 150) { lastPublished = now(); publish(); }
         };
-        try {
-          downloaded = await prepareRelease(selectedRelease, downloadProgress);
-        } catch (downloadError) {
-          // 半通网络（api.github.com 可达、github.com 下载域不可达）下检查走 API 成功、
-          // 下载必然失败：同版本转官方镜像行重试一次。
-          // 仅 GitHub 渠道（GitCode 渠道下载的就是镜像域资产，超时重试同源即可，转镜像行
-          // 反而过不了提交复核）且注册仓库为官方上游（fork 渠道不静默换装官方字节）；
-          // 镜像缺该版本或非网络类失败则如实报原错。后续安装分支按 mirror 标记走镜像链。
-          if (selectedRelease.mirror === true || selectedRelease.flavor !== "github" ||
-              typeof releaseChannel.GITHUB_UPSTREAM_REPOSITORY !== "string" ||
-              !releaseChannel.sameRepository(currentChannel.repository, releaseChannel.GITHUB_UPSTREAM_REPOSITORY) ||
-              !GITHUB_UNREACHABLE.test(String(downloadError.message))) throw downloadError;
-          let mirror = null;
+        // 下载 → 校验 → 清单新鲜度（安装前第二次校验）整段循环：渠道清单在下载期间被宿主
+        // 刷新到更新版本时，取消旧意图按刷新后的清单完整重选一轮；重选后仍不一致则停。
+        while (true) {
+          state.phase = "downloading"; state.progress = { stage: "download", loaded: 0, total: selectedRelease.archive.size || 0 }; publish();
           try {
-            if (typeof releaseChannel.checkGitcodeMirrorRelease === "function")
-              mirror = await releaseChannel.checkGitcodeMirrorRelease(compareVersions, fetchRelease, selectedRelease.version);
-          } catch (mirrorError) {
-            // 镜像侧失败不顶替 GitHub 下载根因，合并两层原因便于排查。
-            throw new Error(downloadError.message + "；GitCode 镜像重试也失败: " + mirrorError.message);
+            downloaded = await prepareRelease(selectedRelease, downloadProgress);
+          } catch (downloadError) {
+            // 半通网络（api.github.com 可达、github.com 下载域不可达）下检查走 API 成功、
+            // 下载必然失败：同版本转官方镜像行重试一次。
+            // 仅 GitHub 渠道（GitCode 渠道下载的就是镜像域资产，超时重试同源即可，转镜像行
+            // 反而过不了提交复核）且注册仓库为官方身份（U1 统一判定：fork/第三方迁移
+            // 渠道不静默换装官方字节）；镜像缺该版本或非网络类失败则如实报原错。
+            if (selectedRelease.mirror === true || selectedRelease.flavor !== "github" ||
+                !releaseChannel.isOfficialGithubRegistration(currentChannel.repository, state.repoMigration) ||
+                !GITHUB_UNREACHABLE.test(String(downloadError.message))) throw downloadError;
+            let mirror = null;
+            try {
+              if (typeof releaseChannel.checkGitcodeMirrorRelease === "function")
+                mirror = await releaseChannel.checkGitcodeMirrorRelease(compareVersions, fetchRelease, selectedRelease.version);
+            } catch (mirrorError) {
+              // 镜像侧失败不顶替 GitHub 下载根因，合并两层原因便于排查。
+              throw Object.assign(new Error(downloadError.message + "；GitCode 镜像重试也失败: " + mirrorError.message),
+                { cause: downloadError });
+            }
+            if (!mirror || mirror.version !== selectedRelease.version) throw downloadError;
+            // 保留首次可信锚（DELTA）：清单回退选定的行带 catalogSha256（首次校验锚），
+            // 换镜像行下载时必须带到落盘——双渠道同产物同 sha256，锚不符即镜像内容有异，
+            // 下载后与提交复核两处都会拦截；原 API 行无摘要则不凭空制造。
+            if (selectedRelease.catalogSha256 !== undefined && mirror.catalogSha256 === undefined)
+              mirror.catalogSha256 = selectedRelease.catalogSha256;
+            selectedRelease = mirror;
+            state.checkedVia = "release-mirror"; state.mirror = true;
+            state.releaseUrl = mirror.url;
+            downloaded = await prepareRelease(selectedRelease, downloadProgress);
           }
-          if (!mirror || mirror.version !== selectedRelease.version) throw downloadError;
-          selectedRelease = mirror;
-          state.checkedVia = "release-mirror"; state.mirror = true;
-          state.releaseUrl = mirror.url;
-          downloaded = await prepareRelease(selectedRelease, downloadProgress);
-        }
-        releaseChannel.validateManifest(downloaded.manifest, selectedRelease);
-        // 清单兜底意图：下载到的 manifest 必须与检查时的渠道清单同代同资产，防清单与
-        // Release 资产错代（API 路径由行内 size 强比对承担等价约束）。
-        if (selectedRelease.catalogSha256 !== undefined && downloaded.manifest.asset.sha256 !== selectedRelease.catalogSha256) throw new Error("发布 manifest 与渠道清单的 SHA256 不一致");
-        state.progress = { stage: "verify" }; publish();
-        if (selectedRelease.mirror === true) {
-          // 镜像回退安装：宿主 plugins install 在缓存清单
-          // 存在时不联网拉取、按 entry.source.url 下载并 sha256 校验（引擎 install 链实证）。
-          // 把本插件 entry 指向官方镜像同版本资产（与 GitHub Release 同产物同 sha256），
-          // 安装结束原子恢复原清单；版本源是刚下载校验过的 manifest，不走 GitHub 清单
-          // 刷新与新鲜度门（那是 #247 防宿主按旧清单装旧版的守卫，镜像模式无此路径）。
-          mirrorPatch = patchReleaseCatalogForMirror(selectedRelease, downloaded.manifest);
-          mirrorPatch.assertApplied();
-          if (!isDeepStrictEqual(channel(), currentChannel)) throw cancelError("更新期间市场来源已变化");
-        } else {
+          releaseChannel.validateManifest(downloaded.manifest, selectedRelease);
+          // 清单兜底意图：下载到的 manifest 必须与检查时的渠道清单同代同资产，防清单与
+          // Release 资产错代（API 路径由行内 size 强比对承担等价约束）；镜像转换行带上的
+          // 首次可信锚也在这里落盘前强制比对。
+          if (selectedRelease.catalogSha256 !== undefined && downloaded.manifest.asset.sha256 !== selectedRelease.catalogSha256) throw new Error("发布 manifest 与渠道清单的 SHA256 不一致");
+          state.progress = { stage: "verify" }; publish();
+          if (selectedRelease.mirror === true) {
+            // 镜像回退安装：宿主 plugins install 在缓存清单
+            // 存在时不联网拉取、按 entry.source.url 下载并 sha256 校验（引擎 install 链实证）。
+            // 把本插件 entry 指向官方镜像同版本资产（与 GitHub Release 同产物同 sha256），
+            // 安装结束原子恢复原清单；版本源是刚下载校验过的 manifest，不走 GitHub 清单
+            // 刷新与新鲜度门（那是 #247 防宿主按旧清单装旧版的守卫，镜像模式无此路径）。
+            mirrorPatch = patchReleaseCatalogForMirror(selectedRelease, downloaded.manifest);
+            mirrorPatch.assertApplied();
+            if (!isDeepStrictEqual(channel(), currentChannel)) throw cancelError("更新期间市场来源已变化");
+            break;
+          }
           await refreshMarketplace();
           if (!isDeepStrictEqual(channel(), currentChannel)) throw cancelError("更新期间市场来源已变化");
           // 清单新鲜度（issue #247）：宿主 CLI 静默失败（exit 0 但没拉取）时缓存清单停在
@@ -893,9 +917,33 @@ function createUpdater(options) {
           } catch (error) {
             throw new Error("市场清单刷新后读取不到有效清单: " + error.message);
           }
+          if (compareVersions(catalogRelease.version, selectedRelease.version) > 0) {
+            // 渠道清单已超前检查选定的版本：宿主按缓存清单安装，装的是清单版本——那份字节
+            // 未经本轮校验，等提交后才拒绝就成了「版本已前进、运行目录未同步」的半成品
+            // （DELTA 安装前后两次校验）。取消旧意图，按刷新后的清单完整重选一轮（最多一次）；
+            // 重选后仍不一致则停，绝不安装未核验的版本。
+            if (reselected) throw new Error("渠道清单重选一轮后仍是 v" + catalogRelease.version
+              + "，与已核验的 v" + selectedRelease.version + " 不一致，停止安装未核验的版本");
+            reselected = true;
+            // 旧意图作废：已下载未安装的字节随之清理，不留给重选后的落盘路径
+            if (downloaded && downloaded.cleanup) downloaded.cleanup();
+            downloaded = null;
+            selectedRelease = catalogRelease;
+            state.releaseUrl = selectedRelease.url;
+            state.latestVersion = selectedRelease.version;
+            continue;
+          }
           if (compareVersions(catalogRelease.version, selectedRelease.version) < 0)
             throw new Error("市场清单刷新后仍为 v" + catalogRelease.version + "，宿主未能拉取到 v"
               + selectedRelease.version + "；可手动执行 zcode plugins marketplace update zusage-marketplace 排查，或改用 GitCode 镜像渠道 https://gitcode.com/tanranran/zcode-token-usage-statusbar.git#plugin-releases-gitcode");
+          // 同版本（DELTA）：规范 URL 路径、插件 ID、源类型与仓库已由 *ReleaseFromCatalog 的
+          // 形状门对清单行核过；这里钉住摘要与下载路径——同号异摘要（渠道与 Release 资产
+          // 不同内容）直接阻止安装且不切镜像，绝不让宿主按缓存清单装未核验字节。
+          if (catalogRelease.catalogSha256 !== undefined && downloaded.manifest.asset.sha256 !== catalogRelease.catalogSha256)
+            throw new Error("渠道清单与下载到的 v" + selectedRelease.version + " 摘要不一致（同版本不同内容），停止安装");
+          if (!releaseChannel.sameAssetUrl(catalogRelease.archive.browser_download_url, selectedRelease.archive.browser_download_url))
+            throw new Error("渠道清单下载源与选定的 Release 不一致，停止安装");
+          break;
         }
         record = refreshLocal();
         if (!record) throw cancelError("插件已卸载，更新已取消");
