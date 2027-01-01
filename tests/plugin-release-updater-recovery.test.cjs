@@ -294,6 +294,8 @@ function snapshot(fx) {
     catch (e) { digests[name] = "absent"; }
   }
   return {
+    journal: fs.existsSync(path.join(fx.runtime, "plugin-mirror-patch.json")),   // 镜像补丁事务日志是否在盘（WAL 断点用）
+    journalMode: fs.existsSync(path.join(fx.runtime, "plugin-mirror-patch.json")) ? fs.statSync(path.join(fx.runtime, "plugin-mirror-patch.json")).mode : 0,
     installs: readJson(fx.metricsFile).installs,
     recordVersion: readJson(fx.recordFile).plugins[0].version,
     recordSourceUrl: readJson(fx.recordFile).plugins[0].source.url || "",
@@ -522,6 +524,21 @@ breakpointTest("mirror-patch-applied", "mirror", (before, afterFirst) => {
   assert.equal(before.installs, 0);
   assert.equal(before.pendingSync, true);
   assert.equal(afterFirst.pendingSync, false);
+});
+
+breakpointTest("mirror-journal-written-patch-pending", "mirror", (before, afterFirst, afterSecond, final, fx) => {
+  // WAL 顺序窗口（A10 XM5）：事务日志已落盘、补丁字节未写入缓存清单时被杀——
+  // 盘面必须仍是原清单（补丁从未落盘），日志在；重启一按「already-restored」幂等了结日志，
+  // 不盲写清单，再按原链路装上（提交恰一次）。
+  // expect 回调在三次重启之后才执行，所以盘面断言只能读 before 快照（快照时刻＝被杀后、任何重启前）。
+  assert.equal(before.journal, true, "transaction journal must already be on disk at the breakpoint (WAL: journal before patch)");
+  assert.equal(before.journalMode & 0o777, 0o600, "journal must be 0600");
+  const originalCatalog = sha256(JSON.stringify(driverOriginalCatalog()));
+  assert.equal(before.catalogSha, originalCatalog, "patch bytes must not have been written yet");
+  assert.equal(before.installs, 0);
+  assert.equal(afterFirst.journal, false, "restart resolves the leftover journal idempotently");
+  assert.equal(afterFirst.pendingSync, false);
+  assert.equal(afterSecond.catalogSha, originalCatalog);
 });
 
 /* ---- 提交前恢复守卫（recoverPending：PID 重用 / EPERM / 不可写〔磁盘满同路径〕/ 锁占用） ---- */

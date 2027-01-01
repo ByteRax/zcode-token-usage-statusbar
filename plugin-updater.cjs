@@ -1108,7 +1108,12 @@ function createUpdater(options) {
     finally {
       // 镜像补丁恢复先于临时目录清理：宿主 install 结束（成败皆然）缓存清单必须回到原字节。
       // 恢复按事务日志摘要复读，失败不吞错：日志保留（证据 + 下一次检查重试入口），并如实挂到 lastError。
-      if (mirrorPatch) await mirrorPatch.restore();
+      if (mirrorPatch) {
+        await mirrorPatch.restore();
+        // restore 把恢复失败写进 state.lastError（surfaceMirrorTxFailure）时，上面的 catch 已经 save() 过：
+        // 这里再落一次盘，否则该次退出只剩内存态——持久证据除事务日志本身外还有这条可读的错误。
+        try { save(); } catch (e) { }
+      }
       if (downloaded && downloaded.cleanup) downloaded.cleanup();
     }
   }

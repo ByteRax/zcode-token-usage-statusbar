@@ -220,6 +220,24 @@ class BrandIdentityMiniTreeTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout)
         self.assertNotIn("plugin-release.test.cjs", done.stdout)
 
+    def test_allowlist_line_regex_is_load_bearing_for_write_endpoints(self):
+        # A10 XM11（P2-3）：双名规则的行正则必须承重——B 形态检查下，community-write.cjs 里
+        # 「写端点仍是旧全名」的那一行不得因规则存在而被放行；只有提到新名词元 RaxBox 的行才豁免。
+        root = mini_tree(self.base / "m11", NEW_REPO, brand=checker.NEW_BRAND)
+        write(root, "community-write.cjs",
+              '/* 只读解析双名：ByteRax/zcode-token-usage-statusbar → ByteRax/RaxBox（owner 不变） */\n'
+              f'const REPO_ISSUES_ARG = "repos/{OLD_REPO}/issues";   // 写端点（B 阶段必须翻新名）\n')
+        git_init(root)
+        done = run_checker(root, NEW_REPO)
+        self.assertNotEqual(done.returncode, 0, "旧名写端点行必须被报出，不能被双名规则吞掉")
+        self.assertIn("community-write.cjs", done.stdout)
+        flagged = [ln for ln in done.stdout.splitlines() if "community-write.cjs" in ln]
+        self.assertTrue(any("REPO_ISSUES_ARG" in ln for ln in flagged), flagged)
+        self.assertFalse(any("只读解析双名" in ln for ln in flagged), "含新名词元的注释行按设计放行，不应被报")
+        # 直接对 allow() 做单元断言：行正则被放宽为 None 时这里先红。
+        self.assertIsNone(checker.allow("community-write.cjs", f'const REPO_ISSUES_ARG = "repos/{OLD_REPO}/issues";'))
+        self.assertIsNotNone(checker.allow("community-write.cjs", "/* ByteRax/RaxBox */"))
+
     def test_invalid_repo_argument(self):
         root = mini_tree(self.base / "m11", OLD_REPO)
         git_init(root)

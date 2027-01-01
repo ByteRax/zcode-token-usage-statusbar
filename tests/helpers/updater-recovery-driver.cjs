@@ -26,7 +26,9 @@ const REPOSITORY = "ByteRax/" + PLUGIN;
 const GITCODE_REPOSITORY = "tanranran/" + PLUGIN;
 const OLD_VERSION = "1.0.0", NEW_VERSION = "1.2.0";
 const STAGES = new Set(["intent-before-save", "intent-after-save", "pid-live-orphan", "host-commit-cli-crash",
-  "sync-midway", "restart-before-clear", "mirror-patch-applied"]);
+  "sync-midway", "restart-before-clear", "mirror-patch-applied", "mirror-journal-written-patch-pending"]);
+// 走镜像第三跳的断点（GitHub API 不可达 → 官方镜像回退安装）。
+const MIRROR_STAGES = new Set(["mirror-patch-applied", "mirror-journal-written-patch-pending"]);
 const PYTHON = process.env.ZUSAGE_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3");
 const RUNTIME_FILES = ["overlay.js", "zusage.py"];
 const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
@@ -119,6 +121,21 @@ async function main() {
       return originalWrite.call(fs, file, data, ...rest);
     };
   }
+  if (stage === "mirror-journal-written-patch-pending") {
+    // WAL 顺序断点（A10 XM5）：事务日志已原子落盘、补丁字节尚未写入缓存清单的窗口——
+    // 拦下补丁临时文件的首次 writeFileSync（marketplace.json.zusage-mirror.<pid>.tmp），
+    // 此刻 plugin-mirror-patch.json 必须已在盘上（日志先行），否则不是我们要的窗口，如实抛错。
+    const originalWrite = fs.writeFileSync;
+    fs.writeFileSync = function (file, data, ...rest) {
+      if (/marketplace\.json\.zusage-mirror\.\d+\.tmp$/.test(String(file))) {
+        if (!fx || !fs.existsSync(path.join(fx.runtime, "plugin-mirror-patch.json"))) {   // fx 在闭包里取：此刻夹具早已建好
+          throw new Error("WAL order violated: patch write attempted before the transaction journal existed");
+        }
+        killSelf();
+      }
+      return originalWrite.call(fs, file, data, ...rest);
+    };
+  }
   const fx = buildFixture(dir);
   const rel = buildReleases();
   const events = [];
@@ -130,7 +147,7 @@ async function main() {
     events.push(args[0]);
     if (args[0] === "list") return [{ id: PLUGIN_ID, version: fx.record.version, enabled: true, diagnostics: [] }];
     if (args[0] === "marketplace") {
-      if (stage === "mirror-patch-applied") throw new Error("fixture marketplace offline");   // 驱动镜像第三跳
+      if (MIRROR_STAGES.has(stage)) throw new Error("fixture marketplace offline");   // 驱动镜像第三跳
       writeJson(fx.catalogFile, freshCatalog);   // 宿主 CLI 刷新：缓存清单更新为 1.2.0（GitHub 域）
       return { diagnostics: [] };
     }
@@ -170,7 +187,7 @@ async function main() {
   };
   const fetchRelease = async (url) => {
     if (String(url).startsWith("https://api.github.com/")) {
-      if (stage === "mirror-patch-applied") throw new Error("getaddrinfo ENOTFOUND api.github.com");
+      if (MIRROR_STAGES.has(stage)) throw new Error("getaddrinfo ENOTFOUND api.github.com");
       return Buffer.from(JSON.stringify([rel.row]));
     }
     if (String(url).startsWith("https://api.gitcode.com/")) return Buffer.from(JSON.stringify([

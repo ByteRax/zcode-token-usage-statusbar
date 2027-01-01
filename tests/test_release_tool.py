@@ -1691,6 +1691,19 @@ print("bounded unclosed notes completed")
     # ---- R2 发布器专项：create-only 严格新建保护（opt-in RAXBOX_RELEASE_CREATE_ONLY=1）----
     # 未开启时上面的复用测试即默认行为契约：同名 Release 复用并续传，一字不改。
 
+    def test_release_create_only_enables_only_for_exact_one(self):
+        # A10 XM8（P2-2）：docstring 承诺「未设置或为任何其他值时与既有默认行为完全一致」——钉住边界。
+        saved = {k: os.environ.pop(k, None) for k in ("RAXBOX_RELEASE_CREATE_ONLY",)}
+        self.addCleanup(lambda: [os.environ.__setitem__(k, v) if v is not None else os.environ.pop(k, None)
+                                 for k, v in saved.items()])
+        for value, expected in (("1", True), (" 1 ", True), ("", False), ("0", False), ("true", False),
+                                ("yes", False), ("01", False), ("1x", False)):
+            if value == "":
+                os.environ.pop("RAXBOX_RELEASE_CREATE_ONLY", None)
+            else:
+                os.environ["RAXBOX_RELEASE_CREATE_ONLY"] = value
+            self.assertEqual(tool.release_create_only(), expected, repr(value))
+
     def test_gitcode_mirror_create_only_refuses_existing_release_without_any_upload(self):
         with self.assertRaisesRegex(tool.ReleaseError, "RAXBOX_RELEASE_CREATE_ONLY is active") as caught:
             self.run_gitcode_publish(existing=True, create_only=True)
