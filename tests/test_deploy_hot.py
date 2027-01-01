@@ -1494,6 +1494,24 @@ class DeployHotDomainTests(DeployHotHarness, unittest.TestCase):
         self.assertIn("正被整包可信同步占用", out)
         self.assertIn("这次没有写入任何文件", out)
 
+    def test_a_really_held_plugin_runtime_lock_blocks_the_domain_deploy(self):
+        """真实锁演练（D3）：不 mock file_lock，测试进程真实持着运行目录的 plugin-runtime.lock
+        （整包可信同步与域部署共用，同一时刻只有一个写入方）⇒ 域部署被挡、退出码 1、运行文件原样、
+        就绪清单不发；锁一放，同一条部署命令照常走完。"""
+        baselines = self.seed("domain-git.cjs")
+        with deploy_hot.file_lock(self.run / "plugin-runtime.lock", timeout=0.0):
+            code, out = self._main(["--reason", "h4", "--wait", "0", "--files", "domain-git.cjs"], baselines=baselines,
+                                   read=lambda run_dir: self.evidence_before(), alive=lambda pid: True)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.runtime_bytes("domain-git.cjs"), BASE, "锁被整包同步占着：域文件一个字节都没写")
+        self.assertEqual(self.ready_manifests(), [], "也不发就绪清单")
+        self.assertIn("正被整包可信同步占用", out)
+        self.assertIn("这次没有写入任何文件", out)
+        code, out = self._main(["--reason", "h4", "--wait", "0", "--files", "domain-git.cjs"], baselines=baselines,
+                               read=self.reader(self.evidence_before()), alive=lambda pid: True)
+        self.assertEqual(code, 0, "锁释放后同一条部署照常完成\n" + out)
+        self.assertEqual(self.runtime_bytes("domain-git.cjs"), NEW)
+
     def test_a_busy_deploy_lock_means_nothing_is_written(self):
         """另一会话的 deploy_hot 占着部署锁：不冒充整包同步占用，提示里点明是部署锁。"""
         baselines = self.seed("domain-git.cjs")
