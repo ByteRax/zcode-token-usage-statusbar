@@ -411,8 +411,9 @@ test("T15 与 listIssues 摘要协作：同一编号的 title/state/kind 详情�
 
 test("T16 静态守卫：仓库字面量仅在常量定义与注释处、新符号在场、端点白名单不变、禁用模式不在场", () => {
   const source = fs.readFileSync(MODULE_PATH, "utf8");
+  /* R2-A（2027-01-01）：文件头新增改名工程注释（含 ByteRax 三行），字面量仍只在常量定义与注释处。 */
   const byteRaxLines = source.split("\n").filter((line) => line.includes("ByteRax"));
-  assert.equal(byteRaxLines.length, 3);
+  assert.equal(byteRaxLines.length, 5);
   const repoNameLines = source.split("\n").filter((line) => line.includes("zcode-token-usage-statusbar"));
   assert.equal(repoNameLines.length, 4);
   for (const line of byteRaxLines.concat(repoNameLines)) {
@@ -421,7 +422,8 @@ test("T16 静态守卫：仓库字面量仅在常量定义与注释处、新符�
       "仓库字面量出现在非定义/注释行: " + t.slice(0, 60));
   }
   for (const needle of ["getTopic", "normalizeTopic", "topicLinks", "isRepoUrl", "TOPIC_KEYS",
-    "maxTopicBodyLength", "maxTopicLabels", "maxLabelLength"]) {
+    "maxTopicBodyLength", "maxTopicLabels", "maxLabelLength",
+    "REPO_NAME_ALT", "repoSlugMatches", "hasRepoWebPrefix"]) {
     assert.ok(source.includes(needle), "必须包含: " + needle);
   }
   assert.deepEqual([...gh.CONSTANTS.endpoints], ["issues", "issue", "comments", "pulls", "pull"]);

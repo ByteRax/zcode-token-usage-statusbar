@@ -463,9 +463,9 @@ test("⑩ 静态守卫：分片与模块零管理员端点字样（锁定／置�
   for (const word of ["shell: true", "eval(", "new Function(", "process.env", "setTimeout("]) {
     assert.ok(!writeSrc.includes(word), `community-write 不得出现 ${word}`);
   }
-  /* 导出面：T072 的三个方法加在工厂返回对象上；module.exports 为 T047 三键＋T070/A3 追加三键＋B-A 追加 PR 校验四键 */
+  /* 导出面：T072 的三个方法加在工厂返回对象上；module.exports 为 T047 三键＋T070/A3 追加三键＋B-A 追加 PR 校验四键＋R2-A 追加 matchPostedTopic */
   assert.deepEqual(Object.keys(mod).sort(),
-    ["CONSTANTS", "createCommunityWriter", "createDraftStore", "ensurePrChecklistInBody", "formatIssueTitle", "formatPrTitle", "hasSensitiveLeakText", "matchPostedComment", "validatePrBaseSpec", "validatePrHeadSpec"]);
+    ["CONSTANTS", "createCommunityWriter", "createDraftStore", "ensurePrChecklistInBody", "formatIssueTitle", "formatPrTitle", "hasSensitiveLeakText", "matchPostedComment", "matchPostedTopic", "validatePrBaseSpec", "validatePrHeadSpec"]);
 });
 
 /* =====================================================================

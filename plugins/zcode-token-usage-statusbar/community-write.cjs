@@ -46,6 +46,12 @@ const path = require("path");
 
 const REPO_ISSUES_ARG = "repos/ByteRax/zcode-token-usage-statusbar/issues";   // gh api 的固定端点参数
 const ISSUE_URL_PREFIX = "https://github.com/ByteRax/zcode-token-usage-statusbar/issues/";
+/* R2-A（2027-01-01）只读解析双名：仓库改名 ByteRax/RaxBox 后，读回核对（verifyTopicPosted）拿到的
+ * issues 列表里 html_url 反映新名——只读白名单同时精确接受两个名字（owner 逐字符 ByteRax、
+ * name 逐字符二选一、大小写敏感，与 community-github.cjs 的 hasRepoWebPrefix 同口径）。
+ * 写端点（REPO_ISSUES_ARG 及其派生）与响应回执核对（parseCreated* 系列的 ISSUE_URL_PREFIX）
+ * 保持单一旧名常量不变；B 阶段由主控统一翻转并删除本双名兼容。 */
+const ISSUE_URL_PREFIX_ALT = "https://github.com/ByteRax/RaxBox/issues/";
 const TMP_PREFIX = "zusage-community-";
 const DEFAULT_TIMEOUT_MS = 15 * 1000;       // 单笔读写超时（execFile 自带 kill；读链 community-github 同为 15s）
 const DEFAULT_MAX_BUFFER_BYTES = 1024 * 1024;
@@ -329,12 +335,19 @@ function ensurePrChecklistInBody(body, checklistConfirmed) {
 }
 
 /* 退出码 0 的 stdout → 创建结果；回执不可读（坏 JSON/非对象/number 非正整数）一律 unknown_outcome，
- * 理由见文件头：gh 退出 0 说明请求大概率已被受理，绝不能当确定性失败诱导页面重发。 */
+ * 理由见文件头：gh 退出 0 说明请求大概率已被受理，绝不能当确定性失败诱导页面重发。
+ * R2-A（响应变名核对）：html_url 存在但仓库段不是本仓固定前缀（如仓库改名后写请求经重定向
+ * 成功、回执带新名）时，回执与期望端点不一致——按「待确认」（unknown_outcome：写可能已发生，
+ * 先查再重试，绝不自动重发）收口，绝不按成功放行、也绝不吞掉差异静默置 null；html_url 缺失或
+ * 非串维持原口径（number 已可读，跳转链接置 null）。 */
 function parseCreated(stdout) {
   let data;
   try { data = JSON.parse(stdout); } catch (e) { return { ok: false, error: "unknown_outcome" }; }
   if (!data || typeof data !== "object" || Array.isArray(data)) return { ok: false, error: "unknown_outcome" };
   if (!Number.isSafeInteger(data.number) || data.number <= 0) return { ok: false, error: "unknown_outcome" };
+  if (typeof data.html_url === "string" && data.html_url !== "" && data.html_url.indexOf(ISSUE_URL_PREFIX) !== 0) {
+    return { ok: false, error: "unknown_outcome" };
+  }
   /* html_url 只认本仓库 issues 路径前缀，白名单外（含缺省）置 null，不让不可信回执决定跳转目标。 */
   let htmlUrl = null;
   if (typeof data.html_url === "string" && data.html_url.indexOf(ISSUE_URL_PREFIX) === 0) htmlUrl = data.html_url;
@@ -343,12 +356,16 @@ function parseCreated(stdout) {
 
 /* PR 创建回执（B-A）：number 可读且 html_url 恰为常量拼装的本仓库 /pull/<n> 时原样给出，否则
  * htmlUrl 置 null（不可信回执不定跳转）；number 不可读一律 unknown_outcome（gh 退出 0 说明
- * POST 大概率已被受理，绝不能当确定性失败诱导页面重发）。 */
+ * POST 大概率已被受理，绝不能当确定性失败诱导页面重发）。
+ * R2-A：html_url 存在但不恰为本仓 /pull/<n>（含改名后的新名回执）→ 待确认，同 parseCreated。 */
 function parseCreatedPr(stdout) {
   let data;
   try { data = JSON.parse(stdout); } catch (e) { return { ok: false, error: "unknown_outcome" }; }
   if (!data || typeof data !== "object" || Array.isArray(data)) return { ok: false, error: "unknown_outcome" };
   if (!Number.isSafeInteger(data.number) || data.number <= 0) return { ok: false, error: "unknown_outcome" };
+  if (typeof data.html_url === "string" && data.html_url !== "" && data.html_url !== PR_URL_PREFIX + data.number) {
+    return { ok: false, error: "unknown_outcome" };
+  }
   let htmlUrl = null;
   if (typeof data.html_url === "string" && data.html_url === PR_URL_PREFIX + data.number) htmlUrl = data.html_url;
   return { ok: true, number: data.number, htmlUrl: htmlUrl };
@@ -356,14 +373,18 @@ function parseCreatedPr(stdout) {
 
 /* 退出码 0 的 stdout → 评论创建结果；id 不可读（坏 JSON/非对象/非正整数）一律 unknown_outcome，
  * 理由同 parseCreated。html_url 只认本仓库「issues/<目标帖>#issuecomment-」前缀（锚定本次发帖的
- * 目标帖号），白名单外（含缺省/他帖锚点）置 null。 */
+ * 目标帖号）；R2-A：html_url 存在但前缀不符（含新名回执/他帖锚点/响应损坏）→ 待确认；缺失或非串
+ * 维持原口径（id 已可读，跳转链接置 null）。 */
 function parseCreatedComment(stdout, issue) {
   let data;
   try { data = JSON.parse(stdout); } catch (e) { return { ok: false, error: "unknown_outcome" }; }
   if (!data || typeof data !== "object" || Array.isArray(data)) return { ok: false, error: "unknown_outcome" };
   if (!Number.isSafeInteger(data.id) || data.id <= 0) return { ok: false, error: "unknown_outcome" };
-  let htmlUrl = null;
   const prefix = ISSUE_URL_PREFIX + issue + "#issuecomment-";
+  if (typeof data.html_url === "string" && data.html_url !== "" && data.html_url.indexOf(prefix) !== 0) {
+    return { ok: false, error: "unknown_outcome" };
+  }
+  let htmlUrl = null;
   if (typeof data.html_url === "string" && data.html_url.indexOf(prefix) === 0) htmlUrl = data.html_url;
   return { ok: true, id: data.id, htmlUrl: htmlUrl };
 }
@@ -398,12 +419,16 @@ function parseCommentOne(stdout) {
 /* 退出码 0 的 stdout → Reaction 创建结果（T051）；id 不可读（坏 JSON/非对象/非正整数）一律
  * unknown_outcome，理由同 parseCreated：gh 退出 0 说明 POST 大概率已被受理，不能当确定性失败
  * 诱导页面重发（服务端对同一用户同一 content 幂等，但纪律仍按未知结果处理）。
+ * R2-A：html_url 存在但仓库前缀不符（含改名后的新名回执）→ 待确认；缺失/非串置 null（原口径）。
  * html_url 若存在须以本仓库 https 前缀开头，否则置 null（不可信回执不定跳转）。 */
 function parseCreatedReaction(stdout) {
   let data;
   try { data = JSON.parse(stdout); } catch (e) { return { ok: false, error: "unknown_outcome" }; }
   if (!data || typeof data !== "object" || Array.isArray(data)) return { ok: false, error: "unknown_outcome" };
   if (!Number.isSafeInteger(data.id) || data.id <= 0) return { ok: false, error: "unknown_outcome" };
+  if (typeof data.html_url === "string" && data.html_url !== "" && data.html_url.indexOf(ISSUE_URL_PREFIX) !== 0) {
+    return { ok: false, error: "unknown_outcome" };
+  }
   let htmlUrl = null;
   if (typeof data.html_url === "string" && data.html_url.indexOf(ISSUE_URL_PREFIX) === 0) htmlUrl = data.html_url;
   return { ok: true, id: data.id, htmlUrl: htmlUrl };
@@ -458,6 +483,48 @@ function matchPostedComment(comments, target) {
       id: Number.isSafeInteger(item.id) ? item.id : null,
       html_url: typeof item.html_url === "string" ? item.html_url : null,
       created_at: typeof item.created_at === "string" ? item.created_at : null,
+    };
+    bestTime = time;
+    bestId = id;
+  }
+  return best;
+}
+
+/* R2-A 话题链「先查再重试」的匹配纯函数（导出，供测试对表）：在 issues 列表里挑「作者为 login 且
+ * 标题匹配 wanted」的最新一条（排序键 (created_at, number) 最大，同 matchPostedComment 口径）。
+ * 标题两侧同规归一（[\r\n\0] 折空格、trim）；发布链可能给标题加了「[Category] 」分类前缀
+ * （formatIssueTitle，与 TOPIC_TITLE 前缀正则同款），故服务端标题剥一个「[…] 」前缀后再比。
+ * 已删除作者安全跳过。返回 {number, html_url, created_at, title}（原文提取，未做信任校验）或 null；
+ * html_url 的仓库前缀白名单由调用方 verifyTopicPosted 补齐。 */
+function normalizeTitleKey(raw) {
+  return typeof raw === "string" ? raw.replace(/[\r\n\0]+/g, " ").trim() : "";
+}
+function matchPostedTopic(issues, target) {
+  if (!Array.isArray(issues)) return null;
+  const opts = target && typeof target === "object" && !Array.isArray(target) ? target : {};
+  const login = typeof opts.login === "string" ? opts.login : "";
+  const wanted = normalizeTitleKey(opts.title);
+  if (login === "" || wanted === "") return null;
+  let best = null;
+  let bestTime = 0;
+  let bestId = -1;
+  for (const item of issues) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const user = item.user;
+    const author = user && typeof user === "object" && !Array.isArray(user) && typeof user.login === "string" ? user.login : null;
+    if (author !== login) continue;   // 已删除作者等价于不匹配，安全跳过
+    const title = normalizeTitleKey(item.title);
+    /* 恰等（用户自带前缀或发的是仅标题）或剥一个「[…] 」前缀后恰等（服务端 formatIssueTitle 加的前缀）。 */
+    if (title !== wanted && title.replace(/^\[[^\]\r\n]{1,24}\]\s*/, "") !== wanted) continue;
+    const parsed = Date.parse(item.created_at);
+    const time = Number.isFinite(parsed) ? parsed : 0;
+    const id = Number.isSafeInteger(item.number) ? item.number : 0;
+    if (best !== null && (time < bestTime || (time === bestTime && id <= bestId))) continue;
+    best = {
+      number: Number.isSafeInteger(item.number) ? item.number : null,
+      html_url: typeof item.html_url === "string" ? item.html_url : null,
+      created_at: typeof item.created_at === "string" ? item.created_at : null,
+      title: typeof item.title === "string" ? item.title : null,
     };
     bestTime = time;
     bestId = id;
@@ -919,6 +986,61 @@ function createCommunityWriter(options) {
       });
   }
 
+  /* 话题链「先查再重试」（R2-A，只读）：unknown_outcome（写入超时 kill／回执不可读／响应变名核对
+   * 不一致）后，按「当前已连接身份的 login＋标题（含分类前缀剥离）」在最近 issues 里核对草稿话题
+   * 是否已发出。读操作无副作用、可安全重试，绝不自动重发话题——结果只驱动页面的「待确认」浮层
+   * （posted → 确认成功；posted:false → 用户自行决定是否重新发布；读取失败 → 稍后再查）。
+   * 校验顺序：连接态（含身份存在，匹配需要 login）→ title → since。
+   * since：必须为 Date 可解析的时间串，且落在 [now-24h, now] 窗口内（now 可注入）；查询串统一规格化
+   * 为 toISOString()（URL 安全），由本模块拼进 GET 路径——args 里的动态段仍然只有规格化时间戳
+   * （列表端点按 since 过滤 updated_at，新建话题的 updated==created 必落窗内）。 */
+  function verifyTopicPosted(input) {
+    const req = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+    const snap = auth.status();
+    if (snap.state !== "connected" || !snap.identity) {
+      return Promise.resolve({ ok: false, error: "not_connected" });
+    }
+    const wanted = normalizeTitleKey(req.title);
+    if (wanted.length < 1 || wanted.length > TOPIC_TITLE_MAX || wanted.indexOf("\u0000") >= 0) {
+      return Promise.resolve({ ok: false, error: "invalid_input" });
+    }
+    const nowMs = now();
+    const sinceMs = typeof req.since === "string" ? Date.parse(req.since) : NaN;
+    if (!Number.isFinite(sinceMs) || sinceMs > nowMs || sinceMs < nowMs - SINCE_WINDOW_MS) {
+      return Promise.resolve({ ok: false, error: "invalid_input" });
+    }
+    const login = snap.identity.login;
+    const args = ["api", REPO_ISSUES_ARG + "?state=all&sort=created&direction=desc&per_page=100&since=" + new Date(sinceMs).toISOString()];
+    return ghExec(args, null,
+      () => { logLine("read_failed"); return { ok: false, error: "read_failed" }; },
+      (error, stdout, stderr) => {
+        if (error) {
+          const code = classifyReadExit(error, stderr);
+          logLine(code);
+          return { ok: false, error: code };
+        }
+        const list = parseCommentList(String(stdout == null ? "" : stdout));
+        if (list === null) {
+          logLine("bad_json");
+          return { ok: false, error: "bad_json" };
+        }
+        const hit = matchPostedTopic(list, { login: login, title: wanted });
+        if (hit === null) {
+          logLine("verify_topic_ok posted=false");
+          return { ok: true, posted: false, scanned: list.length };
+        }
+        /* html_url 二次白名单（R2-A 双名）：必须指向本仓库 issues 路径前缀（旧名或改名后的新名，
+         * 改名后读回列表的 html_url 反映新名），否则置 null（不可信回执不定跳转）。 */
+        let htmlUrl = null;
+        if (typeof hit.html_url === "string" &&
+          (hit.html_url.indexOf(ISSUE_URL_PREFIX) === 0 || hit.html_url.indexOf(ISSUE_URL_PREFIX_ALT) === 0)) {
+          htmlUrl = hit.html_url;
+        }
+        logLine("verify_topic_ok posted=true number=" + hit.number);
+        return { ok: true, posted: true, topic: { number: hit.number, html_url: htmlUrl, created_at: hit.created_at, title: hit.title } };
+      });
+  }
+
   /* 添加 Reaction（T051）。校验顺序（任务卡钉死）：在途 → confirmed → 连接态 → 目标（issue／commentId
    * 恰有其一且为正整数，两者都给或都不给一律 invalid_input）→ content 白名单。content 是八种枚举
    * 之一（非用户自由文本），经 -f content=<枚举> 进命令行参数是安全的；请求体不经临时文件。
@@ -1032,7 +1154,7 @@ function createCommunityWriter(options) {
     return { inFlight: inFlightType !== null, inFlightType: inFlightType };
   }
 
-  return { createTopic, createComment, createPr, verifyCommentPosted, readComment, editComment, deleteComment, addReaction, removeReaction, listReactions, status };
+  return { createTopic, createComment, createPr, verifyCommentPosted, verifyTopicPosted, readComment, editComment, deleteComment, addReaction, removeReaction, listReactions, status };
 }
 
 /* ---------- T050 草稿存储（createDraftStore）----------
@@ -1277,6 +1399,7 @@ const WRITE_CONSTANTS = Object.freeze({
 module.exports = {
   createCommunityWriter,
   matchPostedComment,
+  matchPostedTopic,
   createDraftStore,
   hasSensitiveLeakText,
   formatIssueTitle,

@@ -81,6 +81,7 @@
         "prs.error.limited": "发布过于频繁，请稍后再试",
         "prs.error.busy": "上一笔还在提交中，请稍候",
         "prs.error.network": "网络异常，请稍后重试",
+        "prs.error.unknown": "结果未知：PR 可能已创建，请先刷新列表确认，不要盲目重发",
         "prs.error.write": "发布失败，请稍后重试"
       },
       en: {
@@ -120,6 +121,7 @@
         "prs.error.limited": "Publishing too frequently; try again later",
         "prs.error.busy": "Previous submission is still in progress; please wait",
         "prs.error.network": "Network error; try again later",
+        "prs.error.unknown": "Outcome unknown: the PR may have been created. Check the list first; do not retry blindly",
         "prs.error.write": "Publishing failed; try again later"
       }
     };
@@ -369,6 +371,7 @@
       if (code === "invalid_input") errKey = "error.invalid";
       else if (code === "rate_limited") errKey = "error.limited";
       else if (code === "busy") errKey = "error.busy";
+      else if (code === "unknown_outcome") errKey = "error.unknown";   /* R2-A：结果未知不诱导重发（PR 重发另有 422 exists 兜底，但文案先拦） */
       else if (code === "network" || code === "timeout") errKey = "error.network";
       else if (code === "not_logged_in") errKey = "error.notLoggedIn";
       else if (code === "not_connected") errKey = "error.notConnected";

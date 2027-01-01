@@ -237,6 +237,14 @@
           since: input && input.since
         });
       },
+      /* 只读核对（R2-A verifyTopicPosted 契约）：话题链 unknown_outcome 后「先查再重试」用——
+         按标题＋时间窗在最近 issues 里核对草稿是否已发出；读链不占写闸、不需要 confirmed。 */
+      topicVerify: function (input) {
+        return zcApiCall("community_topic_verify", {
+          title: input && input.title,
+          since: input && input.since
+        });
+      },
       reaction: function (input) {
         var payload = {};
         Object.keys(input || {}).forEach(function (key) {

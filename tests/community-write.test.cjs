@@ -284,20 +284,30 @@ test("⑭ 退出 0 但回执不可读：坏 JSON／非对象／number 缺失或�
   }
 });
 
-test("⑮ html_url 前缀白名单：非本仓库 issues 路径（其它仓库／其它主机／http）或缺失 → 置 null；本仓库前缀原样保留", async () => {
-  const cases = [
+test("⑮ html_url 前缀白名单（R2-A 响应变名核对收紧）：存在但非本仓库 issues 路径（其它仓库／其它主机／http／pull 段）→ 待确认 unknown_outcome（草稿带回）；缺失置 null；本仓库前缀原样保留", async () => {
+  const okCases = [
     [URL_PREFIX + "12", URL_PREFIX + "12"],
     [URL_PREFIX + "12#issuecomment-1", URL_PREFIX + "12#issuecomment-1"],
-    ["https://github.com/other/repo/issues/12", null],
-    ["https://evil.example/ByteRax/zcode-token-usage-statusbar/issues/12", null],
-    ["http://github.com/ByteRax/zcode-token-usage-statusbar/issues/12", null],
-    ["https://github.com/ByteRax/zcode-token-usage-statusbar/pull/12", null],
     [undefined, null],
   ];
-  for (const [url, expected] of cases) {
+  for (const [url, expected] of okCases) {
     const fake = makeFakeGh(() => ({ stdout: JSON.stringify({ number: 12, html_url: url }) }));
     const result = await makeWriter(fake).createTopic({ title: "标题甲", body: "正文乙", confirmed: true });
     assert.deepEqual(result, { ok: true, number: 12, html_url: expected, title: "[Feedback] 标题甲", category: "feedback" }, `html_url=${String(url)}`);
+  }
+  /* R2-A：html_url 存在但仓库段不是固定端点（改名后经重定向成功的新名回执、他仓、仿冒主机、
+   * 降级 http、错误路径段）——回执与期望端点不一致，一律「待确认」（unknown_outcome：写可能已
+   * 发生，先查再重试，绝不按成功放行也绝不静默置 null），草稿原样带回。 */
+  for (const url of [
+    "https://github.com/other/repo/issues/12",
+    "https://github.com/ByteRax/RaxBox/issues/12",
+    "https://evil.example/ByteRax/zcode-token-usage-statusbar/issues/12",
+    "http://github.com/ByteRax/zcode-token-usage-statusbar/issues/12",
+    "https://github.com/ByteRax/zcode-token-usage-statusbar/pull/12",
+  ]) {
+    const fake = makeFakeGh(() => ({ stdout: JSON.stringify({ number: 12, html_url: url }) }));
+    const result = await makeWriter(fake).createTopic({ title: "标题甲", body: "正文乙", confirmed: true });
+    assert.deepEqual(result, { ok: false, error: "unknown_outcome", draft: { title: "标题甲", body: "正文乙" } }, `html_url=${String(url)}`);
   }
 });
 
@@ -349,9 +359,10 @@ test("⑰ 静态守卫与工厂契约：无 shell／动态执行／env／定时�
   assert.ok(source.includes(JSON.stringify(ISSUES_ARG).slice(1, -1)), "端点为本仓库 issues 路径");
   assert.ok(source.includes('"' + URL_PREFIX + '"'), "html_url 前缀常量为本仓库");
   assert.ok(!source.includes("ByteRax/") || source.includes('"' + ISSUES_ARG + '"'), "仓库引用只经常量");
-  // T052 卫生：导出面为可枚举六键（T047 三键＋T070/A3 追加的 CONSTANTS／formatIssueTitle／hasSensitiveLeakText）。
+  // T052 卫生：导出面为可枚举键（T047 三键＋T070/A3 追加的 CONSTANTS／formatIssueTitle／hasSensitiveLeakText
+  // ＋B-A 追加 PR 校验四键＋R2-A 追加 matchPostedTopic 话题链读回匹配）。
   assert.deepEqual(Object.keys(require(MODULE_PATH)).sort(),
-    ["CONSTANTS", "createCommunityWriter", "createDraftStore", "ensurePrChecklistInBody", "formatIssueTitle", "formatPrTitle", "hasSensitiveLeakText", "matchPostedComment", "validatePrBaseSpec", "validatePrHeadSpec"]);
+    ["CONSTANTS", "createCommunityWriter", "createDraftStore", "ensurePrChecklistInBody", "formatIssueTitle", "formatPrTitle", "hasSensitiveLeakText", "matchPostedComment", "matchPostedTopic", "validatePrBaseSpec", "validatePrHeadSpec"]);
 
   // 工厂契约：auth 缺失／形状不对抛 TypeError（不静默带病运行）。
   for (const bad of [undefined, null, {}, { status: 42 }]) {
@@ -825,21 +836,29 @@ test("㉜ 校验序（任务卡钉死）：在途 → confirmed → 连接态 �
   assert.equal(fake.calls.length, 0, "以上全部零 gh 调用");
 });
 
-test("㉝ addReaction 成功解析与 html_url 白名单；退出 0 但回执不可读 → unknown_outcome；成功日志只有 ok reaction=<id>", async () => {
+test("㉝ addReaction 成功解析与 html_url 白名单（R2-A：前缀不符 → 待确认 unknown_outcome，缺失置 null）；退出 0 但回执不可读 → unknown_outcome；成功日志只有 ok reaction=<id>", async () => {
   const lines = [];
   const prefix = URL_PREFIX;
-  const cases = [
+  const okCases = [
     [prefix + "42", prefix + "42"],
     [prefix + "42#reaction-77", prefix + "42#reaction-77"],
-    ["https://github.com/other/repo/issues/42", null],
-    ["https://evil.example/ByteRax/zcode-token-usage-statusbar/issues/42", null],
-    ["http://github.com/ByteRax/zcode-token-usage-statusbar/issues/42", null],
     [undefined, null],
   ];
-  for (const [url, expected] of cases) {
+  for (const [url, expected] of okCases) {
     const fake = makeFakeGh(() => ({ stdout: JSON.stringify({ id: 77, content: "+1", html_url: url }) }));
     const result = await makeWriter(fake).addReaction({ issue: 42, content: "+1", confirmed: true });
     assert.deepEqual(result, { ok: true, reaction: { id: 77, content: "+1", html_url: expected } }, `html_url=${String(url)}`);
+  }
+  /* R2-A：html_url 存在但仓库前缀不符（新名回执／他仓／仿冒主机／http）→ 待确认，不按成功放行。 */
+  for (const url of [
+    "https://github.com/other/repo/issues/42",
+    "https://github.com/ByteRax/RaxBox/issues/42",
+    "https://evil.example/ByteRax/zcode-token-usage-statusbar/issues/42",
+    "http://github.com/ByteRax/zcode-token-usage-statusbar/issues/42",
+  ]) {
+    const fake = makeFakeGh(() => ({ stdout: JSON.stringify({ id: 77, content: "+1", html_url: url }) }));
+    const result = await makeWriter(fake).addReaction({ issue: 42, content: "+1", confirmed: true });
+    assert.deepEqual(result, { ok: false, error: "unknown_outcome" }, `html_url=${String(url)}`);
   }
   const okWriter = makeWriter(makeFakeGh(() => ({ stdout: RX_STDOUT(77, "heart") })), { log: (l) => lines.push(l) });
   assert.deepEqual(await okWriter.addReaction({ issue: 42, content: "heart", confirmed: true }), { ok: true, reaction: { id: 77, content: "heart", html_url: null } });
@@ -1037,6 +1056,6 @@ test("㊵ Reaction 静态与冻结面：execFile 调用点仍唯一且首参 gh�
   assert.ok(source.includes("REACTION_CONTENTS"), "白名单常量在场");
   assert.ok(source.includes('"-X", "DELETE"'), "DELETE 方法字面量在场");
   assert.deepEqual(Object.keys(require(MODULE_PATH)).sort(),
-    ["CONSTANTS", "createCommunityWriter", "createDraftStore", "ensurePrChecklistInBody", "formatIssueTitle", "formatPrTitle", "hasSensitiveLeakText", "matchPostedComment", "validatePrBaseSpec", "validatePrHeadSpec"],
-    "module.exports 可枚举面（T052 三键＋T070/A3 追加三键＋B-A 追加 PR 校验四键）");
+    ["CONSTANTS", "createCommunityWriter", "createDraftStore", "ensurePrChecklistInBody", "formatIssueTitle", "formatPrTitle", "hasSensitiveLeakText", "matchPostedComment", "matchPostedTopic", "validatePrBaseSpec", "validatePrHeadSpec"],
+    "module.exports 可枚举面（T052 三键＋T070/A3 追加三键＋B-A 追加 PR 校验四键＋R2-A 追加 matchPostedTopic）");
 });
