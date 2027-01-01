@@ -360,7 +360,7 @@ test('六 Tab 区块齐全（对照 demo 六个 Tab 函数与 plans/01 六子节
     });
     c.zuPatchStatus = () => [
       { patchId: 'throttle', requestedEnabled: true, appliedState: 'applied' },
-      { patchId: 'mask', requestedEnabled: false, appliedState: 'off' }
+      { patchId: 'paneHold', requestedEnabled: false, appliedState: 'off' }
     ];
     c.zuPatchConflict = () => null;
     c.zuPerfFrameSeries = () => [16, 20, 18, 120, 30].map((ms, i) => ({ t: NOW - (30 - i) * 1000, ms }));

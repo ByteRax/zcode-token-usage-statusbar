@@ -40,7 +40,7 @@ var ZU_RC_MIG_RULES = [
   { k: "switchGuardOn", st: "off", dst: "patches.switchGuard", zh: "切换会话保护（补丁）" },
   { k: "hiddenSkipOn", st: "off", dst: "patches.hidden", zh: "后台降频（补丁）" },
   { k: "bigSessionOn", st: "off", dst: "patches.bigSession", zh: "大历史会话保护（补丁）" },
-  { k: "maskOffOnScroll", st: "off", dst: "patches.mask", zh: "滚动遮罩优化（补丁）" },
+  { k: "maskOffOnScroll", st: "retired", zh: "本插件已退役（4.0.0 起宿主消息层无渐隐遮罩），不恢复" },
   { k: "paneSwitchGuardOn", st: "off", dst: "patches.paneSwitch", zh: "侧栏开合保护（补丁）" },
   { k: "paneHoldOn", st: "off", dst: "patches.paneHold", zh: "面板常开保护（补丁）" },
   { k: "refocusGuardOn", st: "off", dst: "patches.refocus", zh: "回前台保护（补丁）" },
@@ -667,7 +667,7 @@ function zuRcRepTasks(out) {
 
 /* 段 6b：画面跳动 / 左栏 / 遮罩自检 / 自身回调（v0.4.6 只读归因） */
 function zuRcRepJumpNav(out) {
-  zuRcRepSec(out, L("画面跳动 / 左栏 / 遮罩自检 / 自身回调", "visual jumps / sidebar / mask self-check / own callbacks"));
+  zuRcRepSec(out, L("画面跳动 / 左栏 / 自身回调", "visual jumps / sidebar / own callbacks"));
   if (!zuRcRepObserveOn()) { out.push(L("未采集（性能观测开关关闭）。", "not collected (observe switch off).")); return; }
   var snap = zuRcRepPerfSnap();
   if (!snap) { out.push(L("未采集（尚无观测快照）。", "not collected (no observation snapshot yet).")); return; }
@@ -691,10 +691,6 @@ function zuRcRepJumpNav(out) {
   } else {
     out.push(L("左栏：未采集（开关关闭）。", "sidebar: not collected (switch off)."));
   }
-  var mk = snap.mask;
-  out.push(L("遮罩项自检：", "mask self-check: ") + (mk === 1 ? L("宿主仍有渐隐遮罩，按开关生效", "host still has the fade mask; follows the switch")
-    : mk === 0 ? L("宿主已无渐隐遮罩，自动停用（不写属性、不挂定时器）", "host has no fade mask; auto-disabled (no attribute, no timer)")
-      : L("未判断（还没有时间线或读不到样式）", "undetermined (no timeline yet or style unreadable)")));
   var sf = snap.self;
   if (sf && typeof sf === "object") {
     out.push(L("插件自身回调（单次同步 ≥16ms）：", "own callbacks (sync ≥16ms): ") + zuRcRepIntOr(sf.count, "0") +

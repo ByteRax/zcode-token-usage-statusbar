@@ -274,7 +274,7 @@ test('外部冲突：signals 非空 → 还原已装补丁 + deferred；空/null
   assert.equal(f.external({ signals: [] }).paused, false, '空信号列表 = 确认无外部');
 });
 
-test('文件内登记表：ZCode 4.0.0 登记七项常规优化（真机验收结论），均衡集合恰为这七项；mask、bigSession、实验与 T1 不在内，其它版本一律未登记', () => {
+test('文件内登记表：ZCode 4.0.0 登记七项常规优化（真机验收结论），均衡集合恰为这七项；bigSession、实验与 T1 不在内，其它版本一律未登记', () => {
   /* 验收成果的锁定：这份登记就是「均衡」在 4.0.0 上放开的内容。改它必须重新走真机验收。 */
   const { sb, f } = loadRegistry();
   sb.window.__zusagePluginState = { hostVersion: '4.0.0' };
@@ -282,7 +282,7 @@ test('文件内登记表：ZCode 4.0.0 登记七项常规优化（真机验收�
   assert.deepEqual(on, ['adaptive', 'hidden', 'paneHold', 'paneSwitch', 'refocus', 'switchGuard', 'throttle'], '4.0.0 的均衡集合');
   assert.equal(f.balancedAvailable(), true, '4.0.0 上均衡可选');
   for (const id of ['throttle', 'adaptive', 'switchGuard', 'hidden', 'paneSwitch', 'paneHold', 'refocus']) assert.equal(f.hostVerified(id), true, id + ' 过验收门');
-  for (const id of ['bigSession', 'mask', 'pace', 'quiet', 'backfill', 'timer']) assert.equal(f.hostVerified(id), false, id + ' 未登记：自定义里打开也只到 unverified');
+  for (const id of ['bigSession', 'pace', 'quiet', 'backfill', 'timer']) assert.equal(f.hostVerified(id), false, id + ' 未登记：自定义里打开也只到 unverified');
   // 除 4.0.0 与 4.1.2 外没有别的版本被登记（其它 ZCode 版本一律按未验收处理）
   for (const v of ['4.0.1', '3.19.0', '4.0', '4.0.0-beta', '4.1', '4.1.1', '']) {
     sb.window.__zusagePluginState = { hostVersion: v };
@@ -299,7 +299,6 @@ test('文件内登记表：ZCode 4.1.2 登记同 4.0.0 七项（2026-12-03 真�
   const on = Object.keys(f.balancedSet()).filter((k) => f.balancedSet()[k] === true).sort();
   assert.deepEqual(on, ['adaptive', 'hidden', 'paneHold', 'paneSwitch', 'refocus', 'switchGuard', 'throttle'], '4.1.2 的均衡集合');
   assert.equal(f.balancedAvailable(), true, '4.1.2 上均衡可选');
-  assert.equal(f.balancedSet().mask, false, 'mask 不登记：宿主时间线已无渐隐遮罩');
   assert.equal(f.balancedSet().bigSession, false, 'bigSession 永不进均衡');
   for (const id of ['throttle', 'adaptive', 'switchGuard', 'hidden', 'paneSwitch', 'paneHold', 'refocus']) assert.equal(f.hostVerified(id), true, id + ' 过验收门');
 });
@@ -312,29 +311,30 @@ test('文件内登记表：ZCode 4.2.0 登记同 4.0.0 七项（2026-12-08 Windo
   const on = Object.keys(f.balancedSet()).filter((k) => f.balancedSet()[k] === true).sort();
   assert.deepEqual(on, ['adaptive', 'hidden', 'paneHold', 'paneSwitch', 'refocus', 'switchGuard', 'throttle'], '4.2.0 的均衡集合');
   assert.equal(f.balancedAvailable(), true, '4.2.0 上均衡可选');
-  assert.equal(f.balancedSet().mask, false, 'mask 不登记：宿主时间线已无渐隐遮罩');
   assert.equal(f.balancedSet().bigSession, false, 'bigSession 永不进均衡');
   for (const id of ['throttle', 'adaptive', 'switchGuard', 'hidden', 'paneSwitch', 'paneHold', 'refocus']) assert.equal(f.hostVerified(id), true, id + ' 过验收门');
-  for (const id of ['bigSession', 'mask', 'pace', 'quiet', 'backfill', 'stormGuard', 'timer']) assert.equal(f.hostVerified(id), false, id + ' 未登记：自定义里打开也只到 unverified');
+  for (const id of ['bigSession', 'pace', 'quiet', 'backfill', 'stormGuard', 'timer']) assert.equal(f.hostVerified(id), false, id + ' 未登记：自定义里打开也只到 unverified');
 });
 
-test('文件内登记表：ZCode 4.2.1 登记同 4.2.0 七项（2026-12-14 Windows 活窗真机验收），均衡集合恰为这七项', () => {
+test('文件内登记表：ZCode 4.2.1 登记七项常规（2026-12-14）加 bigSession、pace、quiet、backfill、stormGuard 与 T1（2026-12-24 第二轮），均衡集合仍恰为七项', () => {
   /* 验收成果的锁定：改这份登记必须重新走真机验收；
-   * mask 在 4.2.1 真实会话上 computed mask-image 为 none（4.1.2/4.2.0 同判）不登记，bigSession 永不进均衡。 */
+   * mask 在 4.2.1 真实会话上 computed mask-image 为 none（4.1.2/4.2.0 同判）不登记，bigSession 永不进均衡，
+   * 四项实验与 T1 只走逐项显式开启、不进均衡集合。 */
   const { sb, f } = loadRegistry();
   sb.window.__zusagePluginState = { hostVersion: '4.2.1' };
   const on = Object.keys(f.balancedSet()).filter((k) => f.balancedSet()[k] === true).sort();
   assert.deepEqual(on, ['adaptive', 'hidden', 'paneHold', 'paneSwitch', 'refocus', 'switchGuard', 'throttle'], '4.2.1 的均衡集合');
   assert.equal(f.balancedAvailable(), true, '4.2.1 上均衡可选');
-  assert.equal(f.balancedSet().mask, false, 'mask 不登记：宿主时间线已无渐隐遮罩');
-  assert.equal(f.balancedSet().bigSession, false, 'bigSession 永不进均衡');
+  assert.equal(f.balancedSet().bigSession, false, 'bigSession 登记了也不进均衡（改变目录语义，须显式选择）');
   for (const id of ['throttle', 'adaptive', 'switchGuard', 'hidden', 'paneSwitch', 'paneHold', 'refocus']) assert.equal(f.hostVerified(id), true, id + ' 过验收门');
-  for (const id of ['bigSession', 'mask', 'pace', 'quiet', 'backfill', 'stormGuard', 'timer']) assert.equal(f.hostVerified(id), false, id + ' 未登记：自定义里打开也只到 unverified');
+  for (const id of ['bigSession', 'pace', 'quiet', 'backfill', 'stormGuard', 'timer']) assert.equal(f.hostVerified(id), true, id + ' 2026-12-24 第二轮登记：过验收门，自定义里打开即生效');
   // 只认与宿主上报（app.getVersion()）完全相等的版本串：4.2.x 的其它写法与更新的版本不沾光
   for (const v of ['4.2', '4.2.1.11467', '4.2.2', '4.3.0']) {
     sb.window.__zusagePluginState = { hostVersion: v };
     assert.equal(f.balancedAvailable(), false, JSON.stringify(v) + ' 未登记');
     assert.equal(f.hostVerified('throttle'), false, JSON.stringify(v) + ' 未登记');
+    assert.equal(f.hostVerified('bigSession'), false, JSON.stringify(v) + ' 未登记');
+    assert.equal(f.hostVerified('timer'), false, JSON.stringify(v) + ' 未登记');
   }
 });
 
@@ -346,30 +346,38 @@ test('文件内登记表：ZCode 4.2.3 登记同 4.2.1 七项（2026-12-29 macOS
   const on = Object.keys(f.balancedSet()).filter((k) => f.balancedSet()[k] === true).sort();
   assert.deepEqual(on, ['adaptive', 'hidden', 'paneHold', 'paneSwitch', 'refocus', 'switchGuard', 'throttle'], '4.2.3 的均衡集合');
   assert.equal(f.balancedAvailable(), true, '4.2.3 上均衡可选');
-  assert.equal(f.balancedSet().mask, false, 'mask 不登记：宿主时间线已无渐隐遮罩');
   assert.equal(f.balancedSet().bigSession, false, 'bigSession 永不进均衡');
   for (const id of ['throttle', 'adaptive', 'switchGuard', 'hidden', 'paneSwitch', 'paneHold', 'refocus']) assert.equal(f.hostVerified(id), true, id + ' 过验收门');
-  for (const id of ['bigSession', 'mask', 'pace', 'quiet', 'backfill', 'stormGuard', 'timer']) assert.equal(f.hostVerified(id), false, id + ' 未登记：自定义里打开也只到 unverified');
+  for (const id of ['bigSession', 'pace', 'quiet', 'backfill', 'stormGuard', 'timer']) assert.equal(f.hostVerified(id), false, id + ' 未登记：自定义里打开也只到 unverified');
 });
 
-test('文件内登记表：ZCode 4.2.4 登记同 4.2.1 七项（2026-12-31 macOS 用户主窗口活体验收），均衡集合恰为这七项', () => {
+test('文件内登记表：ZCode 4.2.4 登记七项常规（2026-12-31 macOS 用户主窗口活体验收）加 bigSession、pace、quiet、backfill、stormGuard 与 T1（2027-01-01 Windows 第二轮），均衡集合仍恰为七项', () => {
   /* 验收成果的锁定：改这份登记必须重新走真机验收；
-   * mask 在 4.2.4 同判不登记（探针 mask-image-none），bigSession 永不进均衡。 */
+   * mask 已退役（4.0.0～4.2.4 各版本的真实会话消息层都没有 mask-image），bigSession 永不进均衡，
+   * 四项实验与 T1 只走逐项显式开启、不进均衡集合。 */
   const { sb, f } = loadRegistry();
   sb.window.__zusagePluginState = { hostVersion: '4.2.4' };
   const on = Object.keys(f.balancedSet()).filter((k) => f.balancedSet()[k] === true).sort();
   assert.deepEqual(on, ['adaptive', 'hidden', 'paneHold', 'paneSwitch', 'refocus', 'switchGuard', 'throttle'], '4.2.4 的均衡集合');
   assert.equal(f.balancedAvailable(), true, '4.2.4 上均衡可选');
-  assert.equal(f.balancedSet().mask, false, 'mask 不登记：宿主时间线已无渐隐遮罩');
-  assert.equal(f.balancedSet().bigSession, false, 'bigSession 永不进均衡');
+  assert.equal(f.balancedSet().bigSession, false, 'bigSession 登记了也不进均衡（改变目录语义，须显式选择）');
   for (const id of ['throttle', 'adaptive', 'switchGuard', 'hidden', 'paneSwitch', 'paneHold', 'refocus']) assert.equal(f.hostVerified(id), true, id + ' 过验收门');
-  for (const id of ['bigSession', 'mask', 'pace', 'quiet', 'backfill', 'stormGuard', 'timer']) assert.equal(f.hostVerified(id), false, id + ' 未登记：自定义里打开也只到 unverified');
+  for (const id of ['bigSession', 'pace', 'quiet', 'backfill', 'stormGuard', 'timer']) assert.equal(f.hostVerified(id), true, id + ' 2027-01-01 第二轮登记：过验收门，自定义里打开即生效');
+  // 只认与宿主上报（app.getVersion()）完全相等的版本串：4.2.4.x 的其它写法与更新的版本不沾光
+  for (const v of ['4.2.4.14551', '4.2.5', '4.3.0']) {
+    sb.window.__zusagePluginState = { hostVersion: v };
+    assert.equal(f.balancedAvailable(), false, JSON.stringify(v) + ' 未登记');
+    assert.equal(f.hostVerified('throttle'), false, JSON.stringify(v) + ' 未登记');
+    assert.equal(f.hostVerified('bigSession'), false, JSON.stringify(v) + ' 未登记');
+    assert.equal(f.hostVerified('timer'), false, JSON.stringify(v) + ' 未登记');
+  }
 });
 
 test('登记表守卫：所有版本条目的 id 都是真实补丁 id（防手改拼错静默失效）', () => {
   /* VERIFIED_HOSTS 是手工维护的数据表：拼错一个 id 会在 balancedAvailable 仍为真时静默少一项
-   * 保护（如 throttle→throttl）。这里静态解析分片源码，逐条对照真实补丁 id 全集。 */
-  const KNOWN = ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'mask', 'paneSwitch', 'paneHold', 'refocus', 'pace', 'quiet', 'backfill', 'stormGuard'];
+   * 保护（如 throttle→throttl）。这里静态解析分片源码，逐条对照真实补丁 id 全集（含 T1：它走 observations.timer，
+   * 不在均衡集合里，但同样只由本表放行；已退役的 cv、mask 不在全集里——表里再出现即判红）。 */
+  const KNOWN = ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'paneSwitch', 'paneHold', 'refocus', 'pace', 'quiet', 'backfill', 'stormGuard', 'timer'];
   const src = readOverlayPart('05-perf-patch-registry.js');
   const table = src.slice(src.indexOf('ZU_PATCH_VERIFIED_HOSTS = {'), src.indexOf('};', src.indexOf('ZU_PATCH_VERIFIED_HOSTS = {')));
   const entryRe = /"([0-9][^"]*)":\s*\[([^\]]*)\]/g;
@@ -386,7 +394,7 @@ test('登记表守卫：所有版本条目的 id 都是真实补丁 id（防手�
 test('宿主版本键与均衡集合：只认 hostVersion、每次现读不靠缓存；登记后 balancedAvailable 为真，换宿主版本自动回禁用', () => {
   const { sb, f } = loadRegistry();
   let bs = f.balancedSet();
-  assert.deepEqual(Object.keys(bs).sort(), ['adaptive', 'bigSession', 'hidden', 'mask', 'paneHold', 'paneSwitch', 'refocus', 'switchGuard', 'throttle']);
+  assert.deepEqual(Object.keys(bs).sort(), ['adaptive', 'bigSession', 'hidden', 'paneHold', 'paneSwitch', 'refocus', 'switchGuard', 'throttle']);
   for (const k of Object.keys(bs)) assert.equal(bs[k], false, '未验收宿主全 false');
   assert.equal(f.hostVerified('throttle'), false);
   assert.equal(f.balancedAvailable(), false, '没有任何已验收常规项时均衡不可选');
@@ -407,12 +415,11 @@ test('宿主版本键与均衡集合：只认 hostVersion、每次现读不靠�
   assert.equal(bs.throttle, true);
   assert.equal(bs.paneHold, true);
   assert.equal(bs.bigSession, false, 'bigSession 永不进均衡');
-  assert.equal(bs.mask, false);
   assert.equal('pace' in bs, false, '实验项不在均衡集合里');
   assert.equal(f.balancedAvailable(), true);
   assert.equal(f.hostVerified('throttle'), true, '登记的补丁过验收门');
   assert.equal(f.hostVerified('pace'), true, '验收门只查表；实验项显式开启走同一张表');
-  assert.equal(f.hostVerified('mask'), false, '没登记的补丁不过门');
+  assert.equal(f.hostVerified('quiet'), false, '没登记的补丁不过门');
   // 换宿主版本：另一版本的登记不串，均衡自动回到不可选
   sb.window.__zusagePluginState = { hostVersion: '4.0.1', currentVersion: '1.5.27' };
   assert.equal(f.balancedAvailable(), false, 'ZCode 升级到未登记版本：均衡禁用');
@@ -551,13 +558,12 @@ test('hint 分类码：版本缺失/版本未登记/项目未登记/实验项/�
   // 版本未登记（登记表里没有这个 ZCode 版本）
   sb.window.__zusagePluginState = { hostVersion: '9.9.9' };
   assert.equal(f.status().find((e) => e.patchId === 'throttle').hint, 'host-unregistered');
-  // 版本已登记、这一项没登记（4.1.2 只登记七项常规：mask 与 bigSession 不在内）
+  // 版本已登记、这一项没登记（4.1.2 只登记七项常规：bigSession 不在内）
   sb.window.__zusagePluginState = { hostVersion: '4.1.2' };
-  f.install(mkSpec('mask', mkStore(), 'subscribe'));
+  f.install(mkSpec('bigSession', mkStore(), 'subscribe'));
   f.install(mkSpec('bigSession', mkStore(), 'loadAllOlder'));
-  assert.equal(f.status().find((e) => e.patchId === 'mask').hint, 'patch-unverified');
-  assert.equal(f.status().find((e) => e.patchId === 'bigSession').hint, 'patch-unverified');
-  // 实验项与 T1：永远逐项显式开启
+    assert.equal(f.status().find((e) => e.patchId === 'bigSession').hint, 'patch-unverified');
+    // 实验项与 T1：永远逐项显式开启
   f.install(mkSpec('pace', mkStore(), 'subscribe'));
   f.install(mkSpec('timer', mkStore(), 'subscribe'));
   assert.equal(f.status().find((e) => e.patchId === 'pace').hint, 'experimental');

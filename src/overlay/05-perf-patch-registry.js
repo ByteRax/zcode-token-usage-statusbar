@@ -6,7 +6,8 @@
  *   ① 身份校验不过 → unverified，绝不写目标；写回后读回复核，失败即回滚（绝不半包装）。
  *   ② 每目标每方法至多一层：本注册表已登记的 wrapped 复用；外来/未知包装 → conflict fail-closed。
  *   ③ 还原只认 target[method] === 自己的包装；宿主已换引用 → hostReplaced，保留宿主新实现。
- *   ④ 旧闭包按 generation 直通：还原/换代后旧包装入口一律放行到原方法，不再叠加行为。
+ *   ④ 旧闭包按**本层**代际直通：本层被还原/换代后旧包装入口一律放行到原方法，不再叠加行为；
+ *      别的补丁被还原不连坐（按层代际见 zuPatchLayerGenOf）。
  *   ⑤ 期望（配置 requestedEnabled）与实际（appliedState）分离；外部 lagfix 冲突 fail-closed。
  * 进程级单例锚 window.__zuPatchRegistry：热重载重注入时探测旧代并 restoreAll 后接管，避免新旧两层并存。 */
 
@@ -15,7 +16,8 @@
  * 新版本不在表内即自动回到 unverified。把验收通过的 id 填进对应版本（或验收期经
  * zuPatchHostsVerify 登记，两条路等效）。bigSession 永不进均衡，但可登记为「已验证」供
  * 自定义模式放行；四项实验与 T1 只走逐项显式开启 + 本表放行。各版本登记了什么、依据哪次
- * 验收，见 perf-patches.md（git 历史） §D。 */
+ * 验收，见 perf-patches.md（git 历史） §D。mask 已于 2027-01-01 退役（4.0.0～4.2.4 各版本的真实会话
+ * 消息层都没有 mask-image，补丁是空操作；下文各版本注释里的「mask 不登记」是退役前的记录）。 */
 var ZU_PATCH_VERIFIED_HOSTS = {
   /* 2026-11-30 真机验收通过（ZCode 4.0.0 / Electron 44.7.0，macOS，Apple Silicon）。七项常规优化在主窗口
    * 真实会话上逐项验过：装得上、行为与规格一致、关得净、热重载单层接管；开与关的帧指标持平。
@@ -42,8 +44,29 @@ var ZU_PATCH_VERIFIED_HOSTS = {
    * 配置逐字节恢复、零控制台错误，accept-live-r1）；A/B 交替 3×20s（无会话流式输出）帧 P95 开侧逐轮不劣于关侧
    * （off 33.5/16.8/16.8 vs on 33.4/16.8/16.8）、P50 恒 16.7ms、长任务数同量级（ab-421.json，每轮「开」侧七项全
    * applied）。mask 不登记：
-   * 真实会话消息层 computed mask-image 为 none（4.1.2/4.2.0 同判，v0.4.6 自检同口径，补丁自动停用）。 */
-  "4.2.1": ["throttle", "adaptive", "switchGuard", "hidden", "paneSwitch", "paneHold", "refocus"],
+   * 真实会话消息层 computed mask-image 为 none（4.1.2/4.2.0 同判，v0.4.6 自检同口径，补丁自动停用）。
+   * 2026-12-24 第二轮（ZCode 4.2.1 / Windows 10.0.26300 x64，用户主窗口活体验收，维护者授权；
+   * 在 overlay v882 构建上验，补丁分片与本次合入的字节相同）：加登 bigSession、pace、quiet、
+   * backfill、stormGuard 与 T1（timer）。装/卸链：旁路放行后 13 项（含当时尚未退役的 mask）加 T1 全 applied、连同步三次引用不变（单层）、
+   * 验收门卸下时六项（含 mask）加 T1 层卸净而七项常规仍 applied、无冲突、零控制台错误、配置逐字节恢复。
+   * bigSession：totalCount 不低于 800 且部分已载时经已装层拦成 not-enough-queries——真实 1511 行会话上实测，返回该会话
+   * 真实的 logEpoch 与 directoryRevision、已载行数不变、宿主自己的补拉照常补全；分享弹层在场、分享点击后 15s 意图位、
+   * 小会话、已全载放行，window 不可读按 0 行拦；验收门卸层与关开关两条补偿路径都按 2s 防抖加 600ms 乘 n 退避补拉被拦的
+   * store（2008 / 2621 / 3836 / 5641 / 8050 / 11051 / 14666ms，至多 6 次后放弃）。
+   * backfill：切换后 30s 内无参补页以 120 行调原方法——真实会话上宿主自己的补拉逐页 120 行（11 页加末页 71 行，
+   * 经层打到宿主 12 次）；显式参数直通、超过 3000 行不改页；与 pace 共用一层，pace 跳过不消耗页。
+   * pace：滚动触发、超过 3000 行、600ms 间隔才跳过，跳过的调用返回已结算 promise 且不碰原方法——经真实已装层配受控
+   * this 验过；真实超过 3000 行的会话未复核（本机侧栏可见的最大会话 2032 行，宿主打开即全量）。
+   * quiet：面板常开期下限 400ms、单开 paneHold 300ms、面板关闭当拍回落 120ms（面板开合用侧栏 aria-hidden 置位模拟）。
+   * stormGuard：6 个 130ms 真实长帧进入风暴期，合并窗口 312.7ms，每阵通知尾部必达，退出后回落 131.9ms。
+   * T1：参数、this、返回 id、clear、字符串直通、异常传播不变；60ms 定时器误差开着 5.6 与 8.2ms（原生对照 28.1ms）；
+   * 关观测开关回原生引用。
+   * 不变慢：13 项加 T1 全开 vs 七项，交替 3 轮每轮 20s，帧 P50 16.7ms、P95 16.8ms 持平，长任务 0，不低于 100ms 的
+   * LoAF 0 帧；空闲负载，没有测出收益，按持平记录。
+   * 同轮修掉两处登记后才会暴露的缺陷：包装层改按层代际（关 bigSession 或 pace 加 backfill 曾让合并通知层对既有与新
+   * 订阅全部直通而状态仍是 applied）；会话切换后 store 晚到的有界重试（此前切换触发的那一拍找不到就永远停在
+   * store-not-found）。mask 仍不登记（同上，空操作）。 */
+  "4.2.1": ["throttle", "adaptive", "switchGuard", "hidden", "paneSwitch", "paneHold", "refocus", "bigSession", "pace", "quiet", "backfill", "stormGuard", "timer"],
   /* 2026-12-29 真机验收通过（ZCode 4.2.3.14219 / Electron 44.7.0 / macOS arm64，隔离第二实例主窗口活体验收；
    * 证据 ~/.zcode/goal-runs/adapt423-perf-accept-20261229T1430Z/：out1/out2 为 resmon_live_accept 落盘、
    * iso/session-console-evidence.md 为同开链与 A/B 分组的会话控制台留痕）。
@@ -62,21 +85,56 @@ var ZU_PATCH_VERIFIED_HOSTS = {
    * adaptive/switchGuard/hidden/quiet/stormGuard 依赖项正确 deferred(needs-throttle)；卸得净：基线与收尾全 off、无残留 applied、
    * 零控制台错误、配置逐字节恢复）；A/B 交替 3×20s（会话空闲态）帧 P95 开侧与关侧持平（on 17.6/17.2/17.3 vs
    * off 17.5/17.4/17.4）、P50 恒 16.7ms、长任务数同量级（每轮「开」侧七项全 applied）。
-   * mask 不登记：4.2.4 同判（探针 mask-image-none，补丁自动停用）。 */
-  "4.2.4": ["throttle", "adaptive", "switchGuard", "hidden", "paneSwitch", "paneHold", "refocus"],
+   * mask 不登记：4.2.4 同判（探针 mask-image-none，补丁自动停用）。
+   * 2027-01-01 第二轮（ZCode 4.2.4.14551 / Electron 44.7.0 / Chrome 152.0.7977.130，Windows 10.0.26300 x64，用户主窗口活体验收，
+   * 维护者当场授权；在 overlay v919 构建上验，补丁分片与本次合入的字节相同）：加登 bigSession、pace、quiet、backfill、stormGuard 与 T1（timer）。
+   * 装/卸链：旁路放行后 12 项加 T1 全 applied、连同步三次引用不变（单层）、验收门卸下时五项加 T1 层卸净而七项常规仍 applied、
+   * 无冲突、零控制台错误（唯一一条异常是 T1 用例自己抛的 zuAccBoom）、四键 localStorage 与内存配置逐字节恢复（独立快照前后一致）。
+   * bigSession：totalCount 不低于 800 且部分已载时经已装层拦成 not-enough-queries（不碰原方法），分享弹层在场、分享点击后 15s 意图位、
+   * 小会话、已全载放行，window 不可读按 0 行拦；验收门卸层（2001 / 2615 / 3850ms）与关开关（2017 / 2629 / 3842 / 5648 / 8095 / 11138 /
+   * 14779ms，至多 6 次后放弃）两条补偿路径都按 2s 防抖加 600ms 乘 n 退避补拉被拦的 store。真实 1511 行会话上两次经已装层真实拦截，
+   * 返回该会话真实的 logEpoch 与 directoryRevision、已载行数不变、宿主自己的补拉照常补全。
+   * backfill：切换后 30s 内无参补页以 120 行调原方法——真实 1511 行会话上逐页 120 行（11 页加末页 71 行，经层打到宿主 12 次）；
+   * 显式参数直通、超过 3000 行不改页；与 pace 共用一层，pace 跳过不消耗页。另一次运行里新 store 晚到约 6s（有界重试第 27 次挂上），
+   * 挂层时宿主已自行补全历史、经层 0 次：层晚到只是不参与，不误伤。
+   * pace：滚动触发、超过 3000 行、600ms 间隔才跳过，跳过的调用返回已结算 promise 且不碰原方法——经真实已装层配受控 this 验过；
+   * 真实超过 3000 行的会话未复核（侧栏最大会话 2302 行）。
+   * quiet：面板常开期下限 402ms、单开 paneHold 302.5ms、面板关闭当拍回落 122.8ms。
+   * stormGuard：6 个 130ms 真实长帧进入风暴期，合并窗口 304.1ms（基础 121.9、退出后 126.8），每阵通知尾部必达。
+   * T1：参数、this、返回 id、clear、字符串直通、异常传播不变，≥50ms 归因恰好记 1 条；开销实测调度多 2.6µs/次（长定时抓栈）、
+   * 回调多 2～4µs/次。60ms 定时器精度的四相对照（原生 39.3 / 只开 T1 15.6 / 只开五项 18.6 / 全开 14.7ms）表明这项量测取决于那组
+   * 定时器是否撞上周期性长帧，与 T1 无关。
+   * 不变慢：12 项加 T1 全开 vs 七项，交替 9 轮每轮 20s（非空闲窗口：浮层每秒量测在大会话上触发约 50ms 的强制布局，每秒约 1 个
+   * 长任务）——帧 P50 恒 16.7ms；P95 关侧 9/9 轮 33.4ms、开侧 7/9 轮 33.4ms（另 2 轮 49.9ms）；合并慢帧（>34ms）占比 4.05% 对
+   * 4.37%、长任务 1.06/s 对 1.16/s，逐对差值都在噪声内，按持平记录（没有测出收益，也没有测出劣化）。 */
+  "4.2.4": ["throttle", "adaptive", "switchGuard", "hidden", "paneSwitch", "paneHold", "refocus", "bigSession", "pace", "quiet", "backfill", "stormGuard", "timer"],
 };
 
 var ZU_PATCH_MARKER_KEY = "__zuPatch_";          // 目标上的标记前缀：__zuPatch_<patchId>
-var ZU_PATCH_REGULAR_IDS = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "mask", "paneSwitch", "paneHold", "refocus"];
+var ZU_PATCH_REGULAR_IDS = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "paneSwitch", "paneHold", "refocus"];
 var ZU_PATCH_EXPERIMENT_IDS = ["pace", "quiet", "backfill", "stormGuard"];
 
 var ZU_PATCH_ORDER = [];            // 状态表输出顺序（首次登记顺序）
 var ZU_PATCH_STATUS = {};           // patchId → {patchId, requestedEnabled, appliedState, reason, appliedAt}
 var ZU_PATCH_REG = {};              // patchId → 安装记录 {patchId, owner, target, method, kind, orig, wrapped, hadOwn, gen, dependencies, appliedAt}
 var ZU_PATCH_EXTERNAL = null;       // null | { since, signals: [] }——外部 lagfix 冲突态
-var ZU_PATCH_GEN = 1;               // 安装代际：还原/换代 +1，旧闭包入口按 gen 直通
+var ZU_PATCH_GEN = 1;               // 进程级代际：任一还原/换代 +1（门面 gen() 的只读出口；层存活判定不用它）
+var ZU_PATCH_LAYER_GEN = {};        // patchId → 本层代际：只有本层被安装/还原/换代才推进
 var ZU_PATCH_FACADE = null;         // window.__zuPatchRegistry 锚（惰性创建）
 var ZU_PATCH_BOOTED = false;
+
+/* 按层代际：包装层是否仍是在位的那一代。此前三个包装工厂与 zuPatchInstall 的外层包装读全局 ZU_PATCH_GEN，
+ * 而任一层被还原都推进它——关掉 bigSession（或同时关 pace+backfill）之后，throttle 对既有订阅与之后的新订阅
+ * 全部直通、状态行却仍是 applied；反过来 throttle 换代也会让 loadOlder / loadAllOlder 守卫直通到真实方法
+ * （2026-12-24 六项补丁活窗验收前的离线复现）。代际按 patchId 各记各的：没装过的层读到 0。 */
+function zuPatchLayerGenOf(patchId) {
+  var g = ZU_PATCH_LAYER_GEN[patchId];
+  return typeof g === "number" ? g : 0;
+}
+function zuPatchLayerGenNext(patchId) {
+  ZU_PATCH_LAYER_GEN[patchId] = zuPatchLayerGenOf(patchId) + 1;
+  return ZU_PATCH_LAYER_GEN[patchId];
+}
 
 /* 本插件创建过的全部包装（store 方法包装与 T1 定时器包装）在创建时登记：restore 之后仍可
  * 识别（WeakSet 不随注册表/清理失效）。R2-A：30 秒检测拍的首见快照可能落在自有包装在位期
@@ -191,7 +249,7 @@ function zuPatchStatusState(patchId, appliedState, reason) {
 }
 
 /* ---- 未验收原因分类码（hint）：设置页与诊断用它把「同一句未验收」拆开说清 ----
- * 稳定枚举（不是本地化文案，文案在消费方）：self-noop（mask 空操作自停用）/ self-disabled
+ * 稳定枚举（不是本地化文案，文案在消费方）：self-disabled
  * （连续异常运行态自禁用）/ host-version-missing（旧主进程没推送 hostVersion）/
  * host-unregistered（当前 ZCode 版本整张表没登记）/ experimental（实验项，逐项显式开启）/
  * patch-unverified（版本已登记但这一项没登记）；门开着（已验收，含 dev bypass 验收会话）为空串。
@@ -200,8 +258,6 @@ function zuPatchStatusState(patchId, appliedState, reason) {
 function zuPatchStatusHint(patchId) {
   try {
     var e = ZU_PATCH_STATUS[patchId];
-    /* 判定优先级即 perf-patches.md（git 历史） §D 的枚举顺序：mask 空操作（更具体）先于运行态自禁用。 */
-    if (patchId === "mask" && typeof zuPatchMaskState === "function" && zuPatchMaskState() === 0) return "self-noop";
     if (e && e.appliedState === "selfDisabled") return "self-disabled";
     if (zuPatchHostVerified(patchId)) return "";
     var v = zuPatchHostVersion();
@@ -386,17 +442,18 @@ function zuPatchInstall(spec) {
     zuPatchStatusState(id, "unverified", "missing-method");
     return zuPatchStatusSnapshot(id);
   }
+  /* 按层代际：本次安装即新一代；本层被还原/换代后，旧引用入口直通到原方法（旧闭包永不叠加行为）。
+     代际先于工厂调用推进并传给工厂（第二个实参），工厂内部按订阅/按调用持有的闭包据此自判是否仍在位。 */
+  var instGen = zuPatchLayerGenNext(id);
   var wrappedInner = null;
-  try { wrappedInner = spec.wrapperFactory(cur); } catch (e) { wrappedInner = null; zuPatchFault(id + ":factory"); }
+  try { wrappedInner = spec.wrapperFactory(cur, instGen); } catch (e) { wrappedInner = null; zuPatchFault(id + ":factory"); }
   if (typeof wrappedInner !== "function") {
     zuPatchStatusState(id, "unverified", "factory");
     return zuPatchStatusSnapshot(id);
   }
-  // 代际包装：还原/换代后旧引用入口按 gen 直通到原方法（旧闭包永不叠加行为）。
-  var instGen = ZU_PATCH_GEN;
   var wrapped = function (_cb) {
     // 声明一个形参：包装后 subscribe.length 保持 1，findRawStore 的身份契约不被自己破坏
-    if (instGen !== ZU_PATCH_GEN) return cur.apply(this, arguments);
+    if (instGen !== zuPatchLayerGenOf(id)) return cur.apply(this, arguments);
     return wrappedInner.apply(this, arguments);
   };
   // R2-A：创建即登记自有包装 + 被包引用，restore 后漂移判定仍可识别自家包装与「正常退场」
@@ -460,7 +517,8 @@ function zuPatchRestore(patchId) {
    * 写进快照等于把它洗白进基线（冲突一拍即清、补丁叠装在未知层上）。「自有退场」由漂移
    * 判定的 ZU_PATCH_WRAP_SRC 比对分支识别（补丁分片），无需这里提前刷新。 */
   delete ZU_PATCH_REG[patchId];
-  // 单点还原也推进代际：在途旧包装（订阅 listener / loadOlder 闭包）入口立即直通
+  // 单点还原推进本层代际：在途旧包装（订阅 listener / loadOlder 闭包）入口立即直通；进程级计数照旧 +1
+  ZU_PATCH_LAYER_GEN[patchId] = zuPatchLayerGenOf(patchId) + 1;
   ZU_PATCH_GEN++;
   if (!restored && hostReplaced) zuPatchStatusState(patchId, "hostReplaced", "host-swapped");
   else if (restored) zuPatchStatusState(patchId, "off", "");
@@ -570,6 +628,7 @@ function zuPatchBoot() {
       bgFlusherCount: function () { try { return ZU_PATCH_BGFLUSHERS && typeof ZU_PATCH_BGFLUSHERS.length === "number" ? ZU_PATCH_BGFLUSHERS.length : 0; } catch (eC) { return 0; } },   /* 只读：合并订阅登记的回前台刷新项个数（泄漏观测） */
       budgetFloor: function (ms) { try { return zuPatchBudgetFloor(ms); } catch (e) { return 0; } },
       findRawStore: function (n) { try { return zuPatchFindRawStore(n); } catch (e) { return null; } },
+      storeRetryCount: function () { try { return ZU_PATCH_STORE_RETRIES; } catch (eRc) { return 0; } },   /* 只读：store 晚到的重试计数（补丁分片缺席时 0） */
       gen: function () { return ZU_PATCH_GEN; },
     };
   }
@@ -588,6 +647,7 @@ function zuPatchDispose() {
   ZU_PATCH_STATUS = {};
   ZU_PATCH_ORDER = [];
   ZU_PATCH_EXTERNAL = null;
+  ZU_PATCH_LAYER_GEN = {};   // 清空后各层读回 0：此前捕获的代际（从 1 起）全部判为不在位
   ZU_PATCH_GEN++;
   try { if (window.__zuPatchRegistry === ZU_PATCH_FACADE) delete window.__zuPatchRegistry; } catch (e) { }
   ZU_PATCH_BOOTED = false;

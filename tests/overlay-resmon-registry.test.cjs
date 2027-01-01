@@ -48,14 +48,16 @@ test('注册表：三范围、11 项指标、默认序与适用范围', () => {
   assert.equal(api.zuRcMetricDef('performance').head.plugin[0], '任务');
 });
 
-test('补丁键名单：恰为 9 常规 + 4 实验，cv 已退役（默认配置与归一化都不再带它）', () => {
+test('补丁键名单：恰为 8 常规 + 4 实验，cv 与 mask 已退役（默认配置与归一化都不再带它们）', () => {
   const { api } = load();
-  const EXPECT = ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'mask', 'paneSwitch', 'paneHold', 'refocus', 'pace', 'quiet', 'backfill', 'stormGuard'];
+  const EXPECT = ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'paneSwitch', 'paneHold', 'refocus', 'pace', 'quiet', 'backfill', 'stormGuard'];
   assert.deepEqual(Object.keys(api.zuRcDefaultCfg().patches).sort(), EXPECT.slice().sort(), '默认配置补丁键');
-  const legacy = api.zuRcNormalizeCfg({ patches: { cv: true }, customPatchSnapshot: { cv: true } });
-  assert.deepEqual(Object.keys(legacy.patches).sort(), EXPECT.slice().sort(), '老配置里的 cv 被丢弃、不回流');
+  const legacy = api.zuRcNormalizeCfg({ patches: { cv: true, mask: true }, customPatchSnapshot: { cv: true, mask: true } });
+  assert.deepEqual(Object.keys(legacy.patches).sort(), EXPECT.slice().sort(), '老配置里的 cv、mask 被丢弃、不回流');
   assert.deepEqual(Object.keys(legacy.customPatchSnapshot).sort(), EXPECT.slice().sort(), '快照同样按名单重建');
   assert.equal(legacy.patches.cv, undefined, 'cv 键不存在');
+  assert.equal(legacy.patches.mask, undefined, 'mask 键不存在（2027-01-01 退役：4.0.0 起宿主消息层无渐隐遮罩）');
+  assert.equal(legacy.customPatchSnapshot.mask, undefined, '快照里同样不带 mask');
 });
 
 test('默认配置：仅观测、补丁与实验默认关、日志默认关、首次启用 CPU/内存/存储/网络', () => {
@@ -199,13 +201,13 @@ test('zuRcSetCfg：写入出口（持久化 + 重发订阅 + 通知）与阈值�
 });
 
 test('zuRcSetCfg：预设语义（自定义快照、均衡取已验证常规项、逐项改动进入自定义）', () => {
-  const { api, ctx } = load({ zuPatchBalancedSet: () => ({ throttle: true, mask: true, bigSession: true, pace: true }) });
+  const { api, ctx } = load({ zuPatchBalancedSet: () => ({ throttle: true, hidden: true, bigSession: true, pace: true }) });
   ctx.state.sysmonCfg = api.zuRcNormalizeCfg(null);
   let r = api.zuRcSetCfg({ protectionMode: 'balanced' });
   assert.equal(r.ok, true);
   assert.equal(ctx.state.sysmonCfg.protectionMode, 'balanced');
   assert.equal(ctx.state.sysmonCfg.patches.throttle, true);
-  assert.equal(ctx.state.sysmonCfg.patches.mask, true);
+  assert.equal(ctx.state.sysmonCfg.patches.hidden, true);
   assert.equal(ctx.state.sysmonCfg.patches.bigSession, false, '大历史保护永不进均衡');
   assert.equal(ctx.state.sysmonCfg.patches.pace, false, '实验永不进均衡');
   r = api.zuRcSetCfg({ patches: { throttle: false, adaptive: true } });
@@ -235,17 +237,17 @@ test('zuRcSetCfg：预设语义（自定义快照、均衡取已验证常规项�
 test('zuRcSetCfg：离开自定义时显式带了 customPatchSnapshot 对象就以它为准；没带（或不是对象）才自动存当前补丁选择', () => {
   const { api, ctx } = load();
   ctx.state.sysmonCfg = api.zuRcNormalizeCfg(null);
-  api.zuRcSetCfg({ patches: { throttle: true, mask: true } });   // 逐项改动进入自定义，快照跟随
+  api.zuRcSetCfg({ patches: { throttle: true, paneHold: true } });   // 逐项改动进入自定义，快照跟随
   assert.equal(ctx.state.sysmonCfg.protectionMode, 'custom');
   assert.equal(ctx.state.sysmonCfg.customPatchSnapshot.throttle, true);
   // 「一键还原」/「恢复默认」的载荷形状：显式全关快照
-  let r = api.zuRcSetCfg({ protectionMode: 'observe', patches: { throttle: false, mask: false }, customPatchSnapshot: { throttle: false, mask: false } });
+  let r = api.zuRcSetCfg({ protectionMode: 'observe', patches: { throttle: false, paneHold: false }, customPatchSnapshot: { throttle: false, paneHold: false } });
   assert.equal(r.ok, true);
   assert.equal(ctx.state.sysmonCfg.customPatchSnapshot.throttle, false, '显式快照优先于「离开自定义前自动存」');
-  assert.equal(ctx.state.sysmonCfg.customPatchSnapshot.mask, false);
+  assert.equal(ctx.state.sysmonCfg.customPatchSnapshot.paneHold, false);
   api.zuRcSetCfg({ protectionMode: 'custom' });
   assert.equal(ctx.state.sysmonCfg.patches.throttle, false, '回到自定义不再恢复已清空的选择');
-  assert.equal(ctx.state.sysmonCfg.patches.mask, false);
+  assert.equal(ctx.state.sysmonCfg.patches.paneHold, false);
   // 切「仅观测」的载荷形状：显式带着现有快照 → 保留
   api.zuRcSetCfg({ patches: { pace: true } });
   assert.equal(ctx.state.sysmonCfg.customPatchSnapshot.pace, true);

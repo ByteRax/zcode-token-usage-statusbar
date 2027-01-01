@@ -19963,11 +19963,12 @@ function zuPerfSnapshot() {
     nav: s.opts.observations.jump ? { reorder: s.nav.stat.reorder, moved: s.nav.stat.moved, scrollJump: s.nav.stat.scrollJump, maxPx: s.nav.stat.maxPx, detail: zuPerfDetailOut({ items: s.nav.ring, fp: s.nav.fp }, "nav") } : null,
     self: s.opts.observations.internal ? { count: s.self.count, max: s.self.max, detail: zuPerfDetailOut({ items: s.self.ring, fp: s.self.fp }, "self") } : null,
     storm: (typeof zuPatchStormWanted === "function" && zuPatchStormWanted()) ? { on: 1, active: s.storm.active ? 1 : 0, hits: s.storm.hits } : null,
-    mask: (typeof zuPatchMaskState === "function" ? zuPatchMaskState() : null),
     host: zuPerfHostVersion(),
     notify: { count: s.notifyCount, lastAgoMs: s.lastNotifyAt != null ? Math.round(t - s.lastNotifyAt) : null }
   };
 }
+
+
 
 
 
@@ -20013,7 +20014,28 @@ var ZU_PATCH_VERIFIED_HOSTS = {
 
 
 
-  "4.2.1": ["throttle", "adaptive", "switchGuard", "hidden", "paneSwitch", "paneHold", "refocus"],
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  "4.2.1": ["throttle", "adaptive", "switchGuard", "hidden", "paneSwitch", "paneHold", "refocus", "bigSession", "pace", "quiet", "backfill", "stormGuard", "timer"],
   
 
 
@@ -20033,11 +20055,32 @@ var ZU_PATCH_VERIFIED_HOSTS = {
 
 
 
-  "4.2.4": ["throttle", "adaptive", "switchGuard", "hidden", "paneSwitch", "paneHold", "refocus"],
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  "4.2.4": ["throttle", "adaptive", "switchGuard", "hidden", "paneSwitch", "paneHold", "refocus", "bigSession", "pace", "quiet", "backfill", "stormGuard", "timer"],
 };
 
 var ZU_PATCH_MARKER_KEY = "__zuPatch_";          
-var ZU_PATCH_REGULAR_IDS = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "mask", "paneSwitch", "paneHold", "refocus"];
+var ZU_PATCH_REGULAR_IDS = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "paneSwitch", "paneHold", "refocus"];
 var ZU_PATCH_EXPERIMENT_IDS = ["pace", "quiet", "backfill", "stormGuard"];
 
 var ZU_PATCH_ORDER = [];            
@@ -20045,8 +20088,22 @@ var ZU_PATCH_STATUS = {};
 var ZU_PATCH_REG = {};              
 var ZU_PATCH_EXTERNAL = null;       
 var ZU_PATCH_GEN = 1;               
+var ZU_PATCH_LAYER_GEN = {};        
 var ZU_PATCH_FACADE = null;         
 var ZU_PATCH_BOOTED = false;
+
+
+
+
+
+function zuPatchLayerGenOf(patchId) {
+  var g = ZU_PATCH_LAYER_GEN[patchId];
+  return typeof g === "number" ? g : 0;
+}
+function zuPatchLayerGenNext(patchId) {
+  ZU_PATCH_LAYER_GEN[patchId] = zuPatchLayerGenOf(patchId) + 1;
+  return ZU_PATCH_LAYER_GEN[patchId];
+}
 
 
 
@@ -20170,8 +20227,6 @@ function zuPatchStatusState(patchId, appliedState, reason) {
 function zuPatchStatusHint(patchId) {
   try {
     var e = ZU_PATCH_STATUS[patchId];
-     
-    if (patchId === "mask" && typeof zuPatchMaskState === "function" && zuPatchMaskState() === 0) return "self-noop";
     if (e && e.appliedState === "selfDisabled") return "self-disabled";
     if (zuPatchHostVerified(patchId)) return "";
     var v = zuPatchHostVersion();
@@ -20356,17 +20411,18 @@ function zuPatchInstall(spec) {
     zuPatchStatusState(id, "unverified", "missing-method");
     return zuPatchStatusSnapshot(id);
   }
+  
+
+  var instGen = zuPatchLayerGenNext(id);
   var wrappedInner = null;
-  try { wrappedInner = spec.wrapperFactory(cur); } catch (e) { wrappedInner = null; zuPatchFault(id + ":factory"); }
+  try { wrappedInner = spec.wrapperFactory(cur, instGen); } catch (e) { wrappedInner = null; zuPatchFault(id + ":factory"); }
   if (typeof wrappedInner !== "function") {
     zuPatchStatusState(id, "unverified", "factory");
     return zuPatchStatusSnapshot(id);
   }
-  
-  var instGen = ZU_PATCH_GEN;
   var wrapped = function (_cb) {
     
-    if (instGen !== ZU_PATCH_GEN) return cur.apply(this, arguments);
+    if (instGen !== zuPatchLayerGenOf(id)) return cur.apply(this, arguments);
     return wrappedInner.apply(this, arguments);
   };
   
@@ -20431,6 +20487,7 @@ function zuPatchRestore(patchId) {
 
   delete ZU_PATCH_REG[patchId];
   
+  ZU_PATCH_LAYER_GEN[patchId] = zuPatchLayerGenOf(patchId) + 1;
   ZU_PATCH_GEN++;
   if (!restored && hostReplaced) zuPatchStatusState(patchId, "hostReplaced", "host-swapped");
   else if (restored) zuPatchStatusState(patchId, "off", "");
@@ -20540,6 +20597,7 @@ function zuPatchBoot() {
       bgFlusherCount: function () { try { return ZU_PATCH_BGFLUSHERS && typeof ZU_PATCH_BGFLUSHERS.length === "number" ? ZU_PATCH_BGFLUSHERS.length : 0; } catch (eC) { return 0; } },    
       budgetFloor: function (ms) { try { return zuPatchBudgetFloor(ms); } catch (e) { return 0; } },
       findRawStore: function (n) { try { return zuPatchFindRawStore(n); } catch (e) { return null; } },
+      storeRetryCount: function () { try { return ZU_PATCH_STORE_RETRIES; } catch (eRc) { return 0; } },    
       gen: function () { return ZU_PATCH_GEN; },
     };
   }
@@ -20558,6 +20616,7 @@ function zuPatchDispose() {
   ZU_PATCH_STATUS = {};
   ZU_PATCH_ORDER = [];
   ZU_PATCH_EXTERNAL = null;
+  ZU_PATCH_LAYER_GEN = {};   
   ZU_PATCH_GEN++;
   try { if (window.__zuPatchRegistry === ZU_PATCH_FACADE) delete window.__zuPatchRegistry; } catch (e) { }
   ZU_PATCH_BOOTED = false;
@@ -20614,7 +20673,6 @@ var ZU_PATCH_FRAME_STALE_MS = 30000;
 var ZU_PATCH_PANE_GUARD_MS = 420;        
 var ZU_PATCH_PANE_SWITCH_DEDUPE_MS = 150;
 var ZU_PATCH_SWITCH_DEDUPE_MS = 150;
-var ZU_PATCH_MASK_IDLE_MS = 180;         
 var ZU_PATCH_REFOCUS_DELAY_MS = 120;     
 var ZU_PATCH_REFOCUS_GUARD_MS = 700;
 var ZU_PATCH_REFOCUS_DEDUPE_MS = 500;
@@ -20692,6 +20750,12 @@ function zuPatchPaneRootEl() {
  
 var ZU_PATCH_STORE_PANE = null, ZU_PATCH_STORE_GEN = null, ZU_PATCH_STORE_REF = null;
 var ZU_PATCH_STORE_HINTS = ["store", "lease", "binding", "projectionStore", "conversationStore", "bundle", "value"];
+
+
+
+
+var ZU_PATCH_STORE_RETRY_MAX = 50;
+var ZU_PATCH_STORE_RETRIES = 0;
 
 function zuPatchLooksRawStore(o) {
   try {
@@ -20906,6 +20970,7 @@ var ZU_PATCH_STORE_DIRTY = false;
 function zuPatchRecordSwitch(fromSid, toSid) {
   ZU_PATCH_STORE_DIRTY = true;
   ZU_PATCH_STORE_PANE = null; ZU_PATCH_STORE_GEN = null; ZU_PATCH_STORE_REF = null;
+  ZU_PATCH_STORE_RETRIES = 0;
   var now = zuPatchNow();
   if (now - ZU_PATCH_SWITCH_LAST_AT < ZU_PATCH_SWITCH_DEDUPE_MS) return;
   if (toSid && toSid === ZU_PATCH_SWITCH_PREV_SID && fromSid === ZU_PATCH_SWITCH_LAST_SID) {
@@ -21172,95 +21237,7 @@ function zuPatchFocusListeners(on) {
 
  
 var ZU_PATCH_SCROLL_AT = -1;
-var ZU_PATCH_MASK_TIMER = null, ZU_PATCH_MASK_DEADLINE = 0;
 var ZU_PATCH_SCROLL_BOUND = false;
-
-
-
-var ZU_PATCH_MASK_STATE = -1;           
-var ZU_PATCH_MASK_CHECKED_AT = 0;
-var ZU_PATCH_MASK_EL = null;
-var ZU_PATCH_MASK_RAF = 0;
-var ZU_PATCH_MASK_RECHECK_MS = 60000;   
-var ZU_PATCH_MASK_RETRY_MS = 1000;      
-var ZU_PATCH_MESSAGE_LAYER_SEL = '[data-v4-timeline-message-layer="true"]';
-
-function zuPatchMaskState() { return ZU_PATCH_MASK_STATE; }
-function zuPatchMaskProbeCancel() {
-  if (ZU_PATCH_MASK_RAF) { try { cancelAnimationFrame(ZU_PATCH_MASK_RAF); } catch (e) { } ZU_PATCH_MASK_RAF = 0; }
-}
-function zuPatchMaskProbeReset() {
-  zuPatchMaskProbeCancel();
-  ZU_PATCH_MASK_STATE = -1;
-  ZU_PATCH_MASK_CHECKED_AT = 0;
-  ZU_PATCH_MASK_EL = null;
-}
-function zuPatchMaskWanted() {
-  return !!(zuPatchWants("mask") && zuPatchAppliedState("mask") === "applied");
-}
-function zuPatchMaskProbeSchedule() {
-  if (!zuPatchMaskWanted() || ZU_PATCH_MASK_RAF) return;
-  var now = zuPatchNow();
-  var wait = ZU_PATCH_MASK_STATE === -1 ? ZU_PATCH_MASK_RETRY_MS : ZU_PATCH_MASK_RECHECK_MS;
-  var isStale = !ZU_PATCH_MASK_CHECKED_AT || now - ZU_PATCH_MASK_CHECKED_AT >= wait;
-  var gone = !!ZU_PATCH_MASK_EL && !ZU_PATCH_MASK_EL.isConnected;
-  if (!(isStale || gone)) return;
-  try { ZU_PATCH_MASK_RAF = requestAnimationFrame(zuPatchMaskJudge); } catch (e) { ZU_PATCH_MASK_RAF = 0; }
-}
-
-
-
-function zuPatchMaskJudgeRead() {
-  var el = null;
-  if (typeof document.querySelector === "function") el = document.querySelector(ZU_PATCH_MESSAGE_LAYER_SEL);
-  var v = null;
-  if (el && typeof window.getComputedStyle === "function") {
-    var cs = window.getComputedStyle(el);
-    if (cs) v = String(cs.maskImage || cs.webkitMaskImage || "");
-  }
-   
-  if (v === null) return { state: -1, el: el };
-  var t = String(v).trim();
-  return { state: !t ? -1 : (/^none$/i.test(t) ? 0 : 1), el: el };
-}
-
-function zuPatchMaskJudge() {
-  ZU_PATCH_MASK_RAF = 0;
-  try {
-    if (stale()) return;
-    var r = zuPatchMaskJudgeRead();
-    var next = r.state;
-    ZU_PATCH_MASK_EL = r.el;
-    ZU_PATCH_MASK_CHECKED_AT = zuPatchNow();
-    ZU_PATCH_MASK_STATE = next;
-    
-
-    if (next === 1) {
-      zuPatchRootAttr("mask", true);
-      ZU_PATCH_MASK_DEADLINE = zuPatchNow() + ZU_PATCH_MASK_IDLE_MS;
-      if (!ZU_PATCH_MASK_TIMER) ZU_PATCH_MASK_TIMER = zuPatchSelfTimeout(zuPatchMaskIdleCheck, ZU_PATCH_MASK_IDLE_MS);
-    } else {
-      zuPatchRootAttr("mask", false);
-      if (ZU_PATCH_MASK_TIMER) { zuPatchRawClearTimeout(ZU_PATCH_MASK_TIMER); ZU_PATCH_MASK_TIMER = null; }
-      ZU_PATCH_MASK_DEADLINE = 0;
-    }
-  } catch (e) {
-    ZU_PATCH_MASK_STATE = -1;
-  }
-}
-
-function zuPatchMaskIdleCheck() {
-  ZU_PATCH_MASK_TIMER = null;
-  if (stale()) { zuPatchRootAttr("mask", false); return; }
-  var left = ZU_PATCH_MASK_DEADLINE - zuPatchNow();
-  if (left > 0 && zuPatchAppliedState("mask") === "applied") {
-    
-    ZU_PATCH_MASK_TIMER = zuPatchSelfTimeout(zuPatchMaskIdleCheck, Math.ceil(left));
-    return;
-  }
-  ZU_PATCH_MASK_DEADLINE = 0;
-  zuPatchRootAttr("mask", false);
-}
 
 function zuPatchOnDocScroll(ev) {
   try {
@@ -21271,13 +21248,6 @@ function zuPatchOnDocScroll(ev) {
     if (typeof el.matches === "function") hit = !!el.matches('[data-v4-timeline-scroll="true"]');
     if (!hit) return;
     if (zuPatchAppliedState("pace") === "applied") ZU_PATCH_SCROLL_AT = zuPatchNow();
-    if (zuPatchAppliedState("mask") !== "applied") return;
-     
-    zuPatchMaskProbeSchedule();
-    if (ZU_PATCH_MASK_STATE !== 1) return;
-    zuPatchRootAttr("mask", true);
-    ZU_PATCH_MASK_DEADLINE = zuPatchNow() + ZU_PATCH_MASK_IDLE_MS;
-    if (!ZU_PATCH_MASK_TIMER) ZU_PATCH_MASK_TIMER = zuPatchSelfTimeout(zuPatchMaskIdleCheck, ZU_PATCH_MASK_IDLE_MS);
   } catch (e) { }
 }
 
@@ -21289,10 +21259,6 @@ function zuPatchScrollListener(on) {
     } else if (!on && ZU_PATCH_SCROLL_BOUND) {
       document.removeEventListener("scroll", zuPatchOnDocScroll, true);
       ZU_PATCH_SCROLL_BOUND = false;
-      if (ZU_PATCH_MASK_TIMER) { zuPatchRawClearTimeout(ZU_PATCH_MASK_TIMER); ZU_PATCH_MASK_TIMER = null; }
-      ZU_PATCH_MASK_DEADLINE = 0;
-      zuPatchMaskProbeReset();    
-      zuPatchRootAttr("mask", false);
     }
   } catch (e) { }
 }
@@ -21329,7 +21295,6 @@ function zuPatchShareActiveNow() {
 
  
 var ZU_PATCH_CSS_TEXT =
-  '[data-zu-patch-mask="1"] [data-v4-timeline-message-layer="true"]{-webkit-mask-image:none !important;mask-image:none !important}' +
   '[data-zu-patch-paneSwitch="1"] [data-panel]:has([data-workspace-side-frame="true"]){transition-duration:0s !important}' +
   '[data-zu-patch-paneSwitch="1"] [data-v4-timeline-message-layer="true"]{-webkit-mask-image:none !important;mask-image:none !important}';
 var ZU_PATCH_STYLE_EL = null;
@@ -21447,10 +21412,19 @@ function zuPatchEffMs(now) {
 
 
 
-function zuPatchMakeThrottleSubscribe(origSubscribe) {
+
+
+function zuPatchLayerGenNow(patchId) {
+  try { if (typeof zuPatchLayerGenOf === "function") return zuPatchLayerGenOf(patchId); } catch (e) { }
+  return ZU_PATCH_GEN;
+}
+function zuPatchLayerGenArg(patchId, layerGen) {
+  return typeof layerGen === "number" ? layerGen : zuPatchLayerGenNow(patchId);
+}
+function zuPatchMakeThrottleSubscribe(origSubscribe, layerGen) {
   var wins = new WeakMap();
   var sharedWin = { last: 0 };
-  var gen = ZU_PATCH_GEN;
+  var gen = zuPatchLayerGenArg("throttle", layerGen);
   function winOf(self) {
     if (!self || (typeof self !== "object" && typeof self !== "function")) return sharedWin;
     var w = wins.get(self);
@@ -21468,7 +21442,7 @@ function zuPatchMakeThrottleSubscribe(origSubscribe) {
     var timer = null, pending = false, lastArgs = null, lastThis = null;
     function fire() {
       
-      if (gen !== ZU_PATCH_GEN) { lastArgs = null; lastThis = null; pending = false; return; }
+      if (gen !== zuPatchLayerGenNow("throttle")) { lastArgs = null; lastThis = null; pending = false; return; }
       win.last = zuPatchNow();
       var args = lastArgs, deliverThis = lastThis;
       lastArgs = null;
@@ -21483,7 +21457,7 @@ function zuPatchMakeThrottleSubscribe(origSubscribe) {
     }
     function wrapped() {
       
-      if (gen !== ZU_PATCH_GEN) return cb.apply(this, arguments);
+      if (gen !== zuPatchLayerGenNow("throttle")) return cb.apply(this, arguments);
       lastArgs = arguments;
       lastThis = this;
       
@@ -21544,8 +21518,8 @@ function zuPatchReadLoadedRows(store) {
   return null;
 }
 
-function zuPatchMakeLoadOlderWrap(orig) {
-  var gen = ZU_PATCH_GEN;
+function zuPatchMakeLoadOlderWrap(orig, layerGen) {
+  var gen = zuPatchLayerGenArg("pace", layerGen);
   var callsSeen = 0;   
   var pace = { allowed: 0, skipped: 0, lastAllowedAt: -1e9 };
   var page = { applied: 0, passthrough: 0 };
@@ -21566,7 +21540,7 @@ function zuPatchMakeLoadOlderWrap(orig) {
   var wrapped = function () {
     "use strict";
     
-    if (gen !== ZU_PATCH_GEN) return orig.apply(this, arguments);
+    if (gen !== zuPatchLayerGenNow("pace")) return orig.apply(this, arguments);
     var firstSeen = callsSeen === 0;
     callsSeen++;
     
@@ -21623,10 +21597,10 @@ function zuPatchMakeLoadOlderWrap(orig) {
 var ZU_PATCH_BLOCKED_STORE = null, ZU_PATCH_LOADALL_INFLIGHT_AT = 0, ZU_PATCH_RESUME_TIMER = null;
 var ZU_PATCH_BIG_WAS_APPLIED = false;
 
-function zuPatchMakeLoadAllGuard(orig) {
-  var gen = ZU_PATCH_GEN;
+function zuPatchMakeLoadAllGuard(orig, layerGen) {
+  var gen = zuPatchLayerGenArg("bigSession", layerGen);
   return function () {
-    if (gen !== ZU_PATCH_GEN) return orig.apply(this, arguments);
+    if (gen !== zuPatchLayerGenNow("bigSession")) return orig.apply(this, arguments);
     try {
       if (zuPatchWants("bigSession") && !zuPatchShareActiveNow()) {
         var st = this.state || {};
@@ -21987,7 +21961,7 @@ function zuPatchAllListeners(on) {
   var vis = on && ((zuPatchWants("refocus") && zuPatchHostVerified("refocus")) || (zuPatchWants("hidden") && zuPatchHostVerified("hidden")));
   zuPatchVisListeners(vis);
   zuPatchFocusListeners(on && zuPatchWants("refocus"));
-  var scroll = on && (zuPatchWants("mask") || zuPatchWants("pace"));
+  var scroll = on && zuPatchWants("pace");
   zuPatchScrollListener(scroll);
   zuPatchShareListener(on && zuPatchAppliedState("bigSession") === "applied");
 }
@@ -22033,8 +22007,6 @@ function zuPatchTeardownAll(reason) {
   }
   ZU_PATCH_BIG_WAS_APPLIED = false;
   zuPatchStyleRemove();
-  zuPatchMaskProbeReset();    
-  zuPatchRootAttr("mask", false);
   zuPatchStampAll("off", String(reason || ""));
 }
 
@@ -22047,7 +22019,6 @@ function zuPatchDirectGate(id) {
   zuPatchStatusState(id, "unverified", "host-unverified");
   return false;
 }
-
 
 
 
@@ -22133,13 +22104,6 @@ function zuPatchProbe(patchId) {
       out.detail = out.applicable ? "ok" : "doc-unavailable";
       return out;
     }
-    if (patchId === "mask") {
-      var m = zuPatchMaskJudgeRead();    
-      if (m.state === 1) { out.applicable = true; out.detail = "ok"; return out; }
-      if (m.state === 0) { out.applicable = false; out.detail = "mask-image-none"; return out; }
-      out.detail = m.el ? "mask-style-unreadable" : "message-layer-missing";
-      return out;
-    }
     if (patchId === "timer") {
       var gS = zuPatchInstallWrapGate(window, "setTimeout");
       if (gS) { out.applicable = false; out.detail = gS; return out; }
@@ -22171,7 +22135,9 @@ function zuPatchProbesAll() {
 function zuPatchSync() {
   
 
+
   zuPatchRootAttr("cv", false);
+  zuPatchRootAttr("mask", false);
   if (stale()) { zuPatchTeardownAll("stale"); return; }
   try { if (window.__zusageMobileMode === true) { zuPatchTeardownAll("mobile-mode"); return; } } catch (eM) { }
   zuPatchBoot();
@@ -22191,6 +22157,14 @@ function zuPatchSync() {
    
   var needStore = zuPatchWants("throttle") || zuPatchWants("bigSession") || zuPatchWants("pace") || zuPatchWants("backfill");
   var raw = needStore ? zuPatchFindRawStore(zuPatchPaneRootEl()) : null;
+  if (needStore && !raw) {
+    if (ZU_PATCH_STORE_RETRIES < ZU_PATCH_STORE_RETRY_MAX && zuPatchPaneRootEl()) {
+      ZU_PATCH_STORE_RETRIES++;
+      ZU_PATCH_STORE_DIRTY = true;    
+    }
+  } else {
+    ZU_PATCH_STORE_RETRIES = 0;
+  }
 
    
   if (zuPatchWants("throttle")) {
@@ -22309,27 +22283,6 @@ function zuPatchSync() {
   }
 
    
-  if (zuPatchWants("mask")) {
-    if (!zuPatchDirectGate("mask")) {
-      zuPatchScrollListener(zuPatchWants("pace"));
-      zuPatchRootAttr("mask", false);
-    } else if (!zuPatchQueryOne('[data-v4-timeline-message-layer="true"]')) {
-      zuPatchStatusState("mask", "unverified", "selector-missing");
-      zuPatchRootAttr("mask", false);
-    } else {
-      zuPatchStyleEnsure();
-      zuPatchScrollListener(true);
-      zuPatchStatusState("mask", "applied", "");
-      zuPatchMaskProbeSchedule();    
-    }
-  } else {
-    zuPatchScrollListener(zuPatchWants("pace"));
-    zuPatchMaskProbeReset();
-    zuPatchRootAttr("mask", false);
-    zuPatchStatusState("mask", "off", "");
-  }
-
-   
   if (zuPatchWants("paneSwitch")) {
     if (!zuPatchDirectGate("paneSwitch")) {
       zuPatchPaneSwitchProbeRelease();
@@ -22436,6 +22389,7 @@ function zuPatchTeardownDispose() {
   ZU_PATCH_STORE_GEN = null;
   ZU_PATCH_STORE_REF = null;
   ZU_PATCH_STORE_PERF_AT = -1;
+  ZU_PATCH_STORE_RETRIES = 0;
   ZU_PATCH_STORE_DIRTY = false;
   ZU_PATCH_TIMER_ORIG_TIMEOUT = null;
   ZU_PATCH_TIMER_ORIG_INTERVAL = null;
@@ -52545,8 +52499,8 @@ function zuMuAnchorKeyDown(e) {
   var ZU_RC_OBS_KEYS = ["frame", "longtask", "laf", "lafCtx", "dom", "scroll", "input", "session", "older", "switch", "pane", "browser", "internal", "jump", "timer", "anchor"];
   var ZU_RC_OBS_OFF = { timer: true, anchor: true };
    
-  var ZU_RC_PATCH_KEYS = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "mask", "paneSwitch", "paneHold", "refocus", "pace", "quiet", "backfill", "stormGuard"];
-  var ZU_RC_PATCH_REGULAR = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "mask", "paneSwitch", "paneHold", "refocus"];   
+  var ZU_RC_PATCH_KEYS = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "paneSwitch", "paneHold", "refocus", "pace", "quiet", "backfill", "stormGuard"];
+  var ZU_RC_PATCH_REGULAR = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "paneSwitch", "paneHold", "refocus"];   
   var ZU_RC_COLLECT_SEC = [1, 3, 5, 10, 30];
   var ZU_RC_LOG_MB = [20, 50, 100, 200];
    
@@ -52957,7 +52911,7 @@ var ZU_RC_MIG_RULES = [
   { k: "switchGuardOn", st: "off", dst: "patches.switchGuard", zh: "切换会话保护（补丁）" },
   { k: "hiddenSkipOn", st: "off", dst: "patches.hidden", zh: "后台降频（补丁）" },
   { k: "bigSessionOn", st: "off", dst: "patches.bigSession", zh: "大历史会话保护（补丁）" },
-  { k: "maskOffOnScroll", st: "off", dst: "patches.mask", zh: "滚动遮罩优化（补丁）" },
+  { k: "maskOffOnScroll", st: "retired", zh: "本插件已退役（4.0.0 起宿主消息层无渐隐遮罩），不恢复" },
   { k: "paneSwitchGuardOn", st: "off", dst: "patches.paneSwitch", zh: "侧栏开合保护（补丁）" },
   { k: "paneHoldOn", st: "off", dst: "patches.paneHold", zh: "面板常开保护（补丁）" },
   { k: "refocusGuardOn", st: "off", dst: "patches.refocus", zh: "回前台保护（补丁）" },
@@ -53584,7 +53538,7 @@ function zuRcRepTasks(out) {
 
  
 function zuRcRepJumpNav(out) {
-  zuRcRepSec(out, L("画面跳动 / 左栏 / 遮罩自检 / 自身回调", "visual jumps / sidebar / mask self-check / own callbacks"));
+  zuRcRepSec(out, L("画面跳动 / 左栏 / 自身回调", "visual jumps / sidebar / own callbacks"));
   if (!zuRcRepObserveOn()) { out.push(L("未采集（性能观测开关关闭）。", "not collected (observe switch off).")); return; }
   var snap = zuRcRepPerfSnap();
   if (!snap) { out.push(L("未采集（尚无观测快照）。", "not collected (no observation snapshot yet).")); return; }
@@ -53608,10 +53562,6 @@ function zuRcRepJumpNav(out) {
   } else {
     out.push(L("左栏：未采集（开关关闭）。", "sidebar: not collected (switch off)."));
   }
-  var mk = snap.mask;
-  out.push(L("遮罩项自检：", "mask self-check: ") + (mk === 1 ? L("宿主仍有渐隐遮罩，按开关生效", "host still has the fade mask; follows the switch")
-    : mk === 0 ? L("宿主已无渐隐遮罩，自动停用（不写属性、不挂定时器）", "host has no fade mask; auto-disabled (no attribute, no timer)")
-      : L("未判断（还没有时间线或读不到样式）", "undetermined (no timeline yet or style unreadable)")));
   var sf = snap.self;
   if (sf && typeof sf === "object") {
     out.push(L("插件自身回调（单次同步 ≥16ms）：", "own callbacks (sync ≥16ms): ") + zuRcRepIntOr(sf.count, "0") +
@@ -54309,8 +54259,6 @@ var ZU_RC_PATCHES = [
     "后台约 1 秒一次，回前台补发；不暂停 Agent、网络或终态统计。", "About 1s cadence while hidden, catch-up on return; never pauses the agent, network or final stats."],
   ["bigSession", false, "大历史会话保护", "Big-session guard",
     "≥800 行且部分已载时仅拦安全的自动全量补拉；导航目录可能不完整，分享、导出、搜索等必须放行。目录语义需显式选择。", "At ≥800 rows with partial load, blocks only safe automatic full backfills; the navigation list may be incomplete while share, export and search always pass through. Directory semantics require explicit choice."],
-  ["mask", false, "滚动遮罩优化", "Scroll mask",
-    "滚动中仅给消息层加 mask-image，停滚约 180ms 恢复；不修改布局与滚动位置。", "Applies a mask-image to the message layer only while scrolling, restoring ~180ms after the scroll stops; no layout or scroll-position changes."],
   ["paneSwitch", false, "侧栏开合保护", "Sidebar toggle guard",
     "开合 420ms 窗口抑制经验证的过渡与 mask；可能取消开合动画，不影响其他组件。", "Suppresses verified transitions and masks for a 420ms toggle window; may cancel the open/close animation, other components unaffected."],
   ["paneHold", false, "面板常开保护", "Panel hold",
@@ -55018,7 +54966,6 @@ function zuRcSetHintLabel(hint) {
     "host-unregistered": ["当前 ZCode 版本没有验收记录", "No acceptance record for this ZCode build"],
     "patch-unverified": ["此优化未在当前 ZCode 版本验收", "Not accepted on this ZCode build"],
     "experimental": ["实验项：需逐项显式开启", "Experimental: enable explicitly per item"],
-    "self-noop": ["已知空操作：已自动停用", "Known no-op: auto-disabled"],
     "self-disabled": ["连续异常：已自动停用", "Repeated faults: auto-disabled"]
   };
   var m = map[hint];
@@ -69650,7 +69597,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v922";   // v921 old → v922 new（四卡方案 B：本轮/会话/今日/项目(含全部项目) 统计卡主子拆分改为三列无边框摘要（合计|主会话|子会话，Token+占比+估价）、4px Token 轨道与紧凑拆分明细浮层（四列表格 18px 行高 + 5px 双构成轨）；主子对账与缺失/真零/未完成严格区分，换目标关旧浮层；Chip 不变）
+    var VERSION = "v923";   // v922 old → v923 new（补丁注册表改按层代际：此前任一包装类补丁被还原都会推进全局代际，关掉大历史会话保护或翻页降频加大页补页后，合并通知层对既有与新订阅全部直通而状态仍报已生效；会话切换后宿主 store 晚到改为有界重试，此前切换触发的那一拍找不到就永远停在 store-not-found；退役滚动遮罩优化：4.0.0 起宿主消息层没有渐隐遮罩，开关开着也是空操作，设置页不再出现这一行，旧配置里的值归一化时丢弃；ZCode 4.2.1 与 4.2.4 加登大历史会话保护、大会话翻页降频、面板进一步合并、切换后大页补页、连续卡顿放慢刷新与定时器归因；状态条布局与交互不变）
+    
     
     
     
