@@ -275,13 +275,14 @@ T047（新话题）、T048（回复·先查再重试）与 T049（编辑器）�
 |---|---|---|---|
 | `community_topic` | 写 | `{title:<2..200（仅标题路径，即正文为空）｜3..200，无控制字符>, body?:<空或 3..15000，无 NUL>, category?:<"feedback"|"feature"|"bug"|"discussion">（缺省 feedback）, confirmed:true}`（T070/A3，2026-12-29 参考对齐）；服务端第二道敏感串闸（标题与正文都查，命中回 `sensitive`，次序在 confirmed／连接之后、长度之前）；发布时给标题加分类前缀 `[Feedback]`／`[Feature]`／`[Bug]`／`[Discussion]`（已以 `[…]` 开头不重复，合并后截 200）；成功 `{ok:true, number, html_url|null, title:<加前缀后的最终标题>, category}`；失败带回 `draft:{title, body}`；超时／回执不可读 → `unknown_outcome`（页面须先刷新列表确认，禁止自动重发） | community-write.cjs `createTopic` |
 | `community_comment_verify` | 读 | `{issue:<positiveInt>, body:<1..8000>, since:<ISO，now-24h..now>}`；返回 `{ok:true, posted:true, comment}｜{ok:true, posted:false, scanned}｜{ok:false, error}`；只在 `unknown_outcome` 后由用户点击「先查是否已发出」触发 | community-write.cjs `verifyCommentPosted` |
+| `community_topic_verify` | 读 | `{title:<string>, since:<ISO，now-24h..now>}`（严格键）；返回 `{ok:true, posted:true, topic}｜{ok:true, posted:false, scanned}｜{ok:false, error}`；话题链「先查再重试」（RaxBox 改名 R2，2027-01-01）：`community_topic` 回 `unknown_outcome` 后按「当前已连接身份 login＋标题（含分类前缀剥离）」在最近 issues 里只读核对草稿话题是否已发出，只在用户点击「先查是否已发出」时触发；读操作无副作用、不占写闸、不需要 confirmed，结果只驱动页面「待确认」浮层，**绝不自动重发话题** | community-write.cjs `verifyTopicPosted` |
 | `community_status` | 读 | `{}`；返回 `{ok:true, inFlight:boolean, inFlightType:null|"topic"|"comment", auth:"unknown"|"guest"|"connected"}`；供页面把两处发布按钮同时置为禁用（写入共用一把在途闸，页面不得用轮询探测） | community-write.cjs `status` ＋ community-auth.cjs `status` |
 
 读写分开限流、写入不自动重试、`confirmed:true` 门禁与「绝不接受任意路径／API URL／命令」的拒绝清单对增补工具同样生效。`community_topic` 与 `community_comment` 共用在途闸：任一写在途时另一笔回 `busy`。
 
 ### 6.2 工具层接线与读链语义（2026-12-27，T020 落地）
 
-扩展侧 `extension-community.cjs` 注册的视图工具全集恰为 34 件（不含 `community_reaction` 别名；`TOOL_NAMES` 字面 35 键，含 SPEC2 §5 增补的 `community_counts` 与 2026-12-29 增补的 `community_index`／`community_pr`；多一个少一个都由 `tests/extension-community.test.cjs` 钉住）。数据、校验与 gh／https 调用全部在各服务模块，工具层只做入参严格化、限流闸、缓存回退、在途共享、代次丢弃与结果整形；**任何路径不抛**（异常一律收口为 `{ok:false,error:"internal"}`）。所有工具的输入都是严格对象：多余键、错类型、越界一律 `invalid_input` 且零请求。
+扩展侧 `extension-community.cjs` 注册的视图工具全集恰为 35 件（不含 `community_reaction` 别名；`TOOL_NAMES` 字面 36 键，含 SPEC2 §5 增补的 `community_counts`、2026-12-29 增补的 `community_index`／`community_pr` 与 2027-01-01 增补的 `community_topic_verify`；多一个少一个都由 `tests/extension-community.test.cjs` 钉住）。数据、校验与 gh／https 调用全部在各服务模块，工具层只做入参严格化、限流闸、缓存回退、在途共享、代次丢弃与结果整形；**任何路径不抛**（异常一律收口为 `{ok:false,error:"internal"}`）。所有工具的输入都是严格对象：多余键、错类型、越界一律 `invalid_input` 且零请求。
 
 | 工具 | 读／写 | 输入（严格键） | 落点 |
 |---|---|---|---|
@@ -302,6 +303,7 @@ T047（新话题）、T048（回复·先查再重试）与 T049（编辑器）�
 | `community_status` | 读 | `{}` | `{ok:true, inFlight, inFlightType:null｜"topic"｜"comment"｜"pr"｜"reaction"｜"comment_edit"｜"comment_delete", auth, identityKey, identity}`；零 gh 调用 |
 | `community_topic`／`community_comment` | 写 | §6.1／§6 | community-write；服务端限流回喂闸门，失败带回 `draft`，不自动重试 |
 | `community_comment_verify` | 读 | §6.1 | community-write `verifyCommentPosted`（消耗读预算；不需要 confirmed） |
+| `community_topic_verify` | 读 | §6.1 | community-write `verifyTopicPosted`（消耗读预算；不需要 confirmed；不占写闸） |
 | `community_comment_edit` | 写 | `{commentId:<positiveInt>, body:<1..8000>, expectedBody?／expectedUpdatedAt?:<string>（快照至少其一）, confirmed:true}`（严格键） | community-write `editComment`（T072）：PATCH 前先 GET 单条核对，与打开编辑器时的快照不一致回 `conflict` 且零 PATCH（不覆盖别人的改动）；403→`forbidden`、404→`not_found`；超时 kill／maxBuffer／回执 id 不符→`unknown_outcome`（先查再重试：`community_comment_lookup`，不自动重发）；与话题／评论／Reaction 共用在途闸（`inFlightType:"comment_edit"`） |
 | `community_comment_delete` | 写 | `{commentId:<positiveInt>, confirmed:true}`（严格键） | community-write `deleteComment`（T072）：`DELETE …/issues/comments/<id>`；204→`{ok:true,removed:true}`；404→幂等 `{ok:true,removed:false,error:"not_found"}`（已不在即已删除）；403→`forbidden`；超时 kill／maxBuffer→`unknown_outcome`（先查：lookup 查到已不在→按成功收尾，仍在→提示可重试）；共用在途闸（`inFlightType:"comment_delete"`） |
 | `community_comment_lookup` | 读 | `{commentId:<positiveInt>}`（严格键） | community-write `readComment`（T072）：单条 GET；`{ok:true,exists:true,comment:{id,login,body,createdAt,updatedAt}}`｜404→`{ok:true,exists:false}`｜其余结构化失败；供编辑／删除 `unknown_outcome` 后「先查再重试」，不占写闸、消耗读预算 |
