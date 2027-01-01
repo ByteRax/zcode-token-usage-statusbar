@@ -58423,10 +58423,12 @@ function zuRcSetSync(panelEl) {
     var snap = v.snap, s = v.s, d = s.diag, th = d.theme || {}, sc = d.scene || null, i, c, list, px = 0;
     
 
-    var inst = v.instance || null;
-    var trial = !!(inst && inst.mode === "trial");
+
+
+    var sInst = v.instance || null;
+    var trial = !!(sInst && sInst.mode === "trial");
     var activeIds = typeof zuRcThemeIds === "function" ? zuRcThemeIds(snap) : (snap && Array.isArray(snap.activeThemeIds) ? snap.activeThemeIds : []);
-    var themeId = (inst && inst.themeId) || activeIds[0] || "builtin.native";
+    var themeId = (sInst && sInst.themeId) || activeIds[0] || "builtin.native";
     var lock = !trial && snap && snap.locks && Object.prototype.hasOwnProperty.call(snap.locks, themeId) ? snap.locks[themeId] : null;
     var paused = s.fps !== null ? s.fps < 0.5 : s.paused === true;    
      
@@ -58479,9 +58481,9 @@ function zuRcSetSync(panelEl) {
         zuRcTipKv(zuRcEsc(L("累计帧", "Frames drawn")), zuRcEsc(num(sc.frames)));
     }
      
-    if (inst && /^[0-9a-f]{32}$/.test(inst.id)) {
+    if (sInst && /^[0-9a-f]{32}$/.test(sInst.id)) {
       try {
-        list = document.querySelectorAll('.zu-theme-layer[data-zu-theme-instance="' + inst.id + '"] canvas');
+        list = document.querySelectorAll('.zu-theme-layer[data-zu-theme-instance="' + sInst.id + '"] canvas');
         for (i = 0; i < list.length; i++) { c = list[i]; px += (Number(c.width) || 0) * (Number(c.height) || 0); }
       } catch (e) { px = 0; }
     }
@@ -69648,7 +69650,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v921";   // v920 old → v921 new（资源中心「主题」页签的回退路径修复：会话状态不可用时（会话分片缺席或 status() 抛错）旧单入口样本照常渲染——此前裸读实例记录抛 TypeError，页签停在「正在读取主题诊断…」；实例对不上时主题取 activeIds 首项、不打试用标、不读画布；状态条布局与交互不变）
+    var VERSION = "v921";   // v920 old → v921 new（资源中心「主题」页签的回退路径修复：会话状态不可用时（会话分片缺席或 status() 抛错）旧单入口样本照常渲染——此前裸读实例记录抛 TypeError，页签停在「正在读取主题诊断…」；实例对不上时主题取 activeIds 首项、不打试用标、不读画布；多实例并存时画布背板像素仍按样本所属实例读；⚙ 主题「自定义配置」点「还原」后作废在途草稿——此后点 ✕ 不再把还原前的改动落盘；状态条布局与交互不变）
     
     
     

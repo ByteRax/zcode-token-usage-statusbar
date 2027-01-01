@@ -154,13 +154,13 @@ test("还原＝回到打开时快照：会话按权威快照重发表单（同�
 /* 每日巡检 2027-01-01 WDA-557：还原必须作废会话侧的在途草稿。openSettings 对同主题重开有意保留草稿，而包侧只在
  * 用户输入时发 edit 帧——不丢的话，还原后点 ✕（dropSlot → applySettingsEdit）会把还原前的改动落盘，与说明行
  * 「未保存的改动已丢弃」相反。会话层 discardEdit 的效果由 tests/theme-link-arbiter.test.cjs 钉住。 */
-test("还原先作废会话侧草稿：discardEdit(该主题) 恰一次、先于重发 ui；打开弹框不误伤草稿；旧会话没有 discardEdit 时照旧还原", () => {
+test("还原作废会话侧草稿：discardEdit(该主题) 恰一次并照常重发 ui；打开弹框不误伤草稿；旧会话没有 discardEdit 时照旧还原", () => {
   const { open, openCfg, calls } = makeFixture();
   open();
   const { dlg } = openCfg();
   dlg.dispatchEvent("click", dlg.querySelector(cfgSel.restore));
   assert.deepEqual(calls.discard, ["snowtale"], "还原＝discardEdit(该主题) 恰一次");
-  assert.equal(calls.openSettings.length, 2, "随后照常重发 ui");
+  assert.equal(calls.openSettings.length, 2, "还原照常重发 ui（第二次 openSettings）");
   const old = makeFixture({ noDiscard: true });
   old.open();
   const { dlg: dlg2 } = old.openCfg();

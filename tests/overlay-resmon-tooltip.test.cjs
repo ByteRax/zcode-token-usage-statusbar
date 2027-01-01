@@ -2497,6 +2497,32 @@ test('主题页签（A10 F7 回退）：会话状态不可用时单入口样本�
   assert.ok(html.indexOf('试用实例') < 0, '实例如对不上就不打试用标');
 });
 
+/* 多实例并存（Theme 2.1）：「实例」分节按行循环时，样本所属实例不是末行——画布背板像素仍按样本实例的画布现读。
+ * WDA-556 修复的复审补锁：渲染函数里的样本实例记录曾与该循环的行内 var inst 同名（var 是函数作用域），循环跑完
+ * 被覆写成末行实例，「画布 · MP」按错实例计（旧的双实例用例里实载实例不带 themeId、进不了白名单，只有 1 行，踩不到）。 */
+test('主题页签（多实例）：样本实例不是「实例」分节末行时，画布背板像素仍按样本实例的画布计', () => {
+  const trial = 'd'.repeat(32);
+  const h = themeCtx({ sess: { state: 'ready', instances: [{ id: trial, mode: 'trial', themeId: 'frostrink' }, { id: THEME_INST, mode: 'live', themeId: 'snowtale' }], lastFault: null } }), ctx = h.ctx;
+  for (const [id, width] of [[trial, 1000], [THEME_INST, 2000]]) {
+    const layer = ctx.document.createElement('div');
+    layer.className = 'zu-theme-layer';
+    layer.setAttribute('data-zu-theme-instance', id);
+    const canvas = ctx.document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = 1000;
+    layer.appendChild(canvas);
+    ctx.document.body.appendChild(layer);
+  }
+  open(ctx, 'theme');
+  h.reply({ ok: true, diag: themeSample({ instance: trial, theme: { instances: 2, tickers: 1, listeners: 6, textures: 3, canvases: 1, audioContexts: 0, phase: 'running', scene: 'hockey', sceneReason: 'idle', appearance: 'light', dropped: 0, generation: 7 } }, null) });
+  const view = ctx.zuRcThemeView();
+  assert.equal(view.kind, 'ok');
+  assert.equal(view.rows.length, 2, '前提：两个实例各一行（试用在前、实载在末）');
+  assert.equal(view.instance.id, trial, '前提：样本属于试用实例，不是末行');
+  assert.equal(h.kv('画布').children[1].innerHTML, '1 · 1.0 MP', '背板像素读样本实例自己的画布（1000×1000），不是末行实载实例的（2000×1000）');
+  ctx.zuRcTipDispose();
+});
+
 test('主题页签（v852）：进页签即发第一拍；样本回来后三卡＋分区渲染，帧率／耗时按相邻两拍差分', () => {
   const h = themeCtx(), ctx = h.ctx;
   open(ctx, 'theme');
