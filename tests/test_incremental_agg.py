@@ -687,5 +687,213 @@ class IncrementalAggTests(unittest.TestCase):
         self.assertEqual(rebuilt.ap_sess_agg["s1"][3], 777, "旧行的原地改写必须被周期重建兜住")
 
 
+def _insert_running(con, uid, sid, tid, st=1000):
+    """宿主形态：请求开始，running 行入库（completed_at / 首字尚未落）。"""
+    con.execute(
+        "INSERT INTO model_usage (id, session_id, turn_id, model_id, provider_id, status,"
+        " query_source, input_tokens, output_tokens, started_at)"
+        " VALUES (?, ?, ?, 'glm-4.5', 'account:glm', 'running', 'main_turn', 1000, 0, ?)",
+        (uid, sid, tid, st),
+    )
+    con.commit()
+
+
+def _complete_running(con, uid, ct=9999):
+    """宿主形态：请求完成是 UPDATE——状态翻转（completed/cancelled/error），rowid 不动。
+    首字缺省补齐，保证完成后速度窗口有效。"""
+    con.execute(
+        "UPDATE model_usage SET status='completed', completed_at=?, duration_ms=2000,"
+        " time_to_first_token_ms=500, first_token_at=started_at + 500 WHERE id=?",
+        (ct, uid),
+    )
+    con.commit()
+
+
+class IncrementalFlipTests(unittest.TestCase):
+    """UPDATE 形态的翻转：宿主请求完成把 running 行改成 completed/cancelled/error，rowid、
+    count(*)、顶端行 id 都不变，sync 的三项水位判定看不见它，该轮要等周期重建（≤5 分钟）才进
+    各数据面。修法在合并探针里并入第四个标量——翻转窗口（_flip_window，尾部回看）内已离开
+    running 的行数——相对建态 / 上次水位推进时的基线变了即判定失效，走既有的全量重建路径。
+    契约：翻转当帧即被拾取、恰好重建一次、翻转后各数据面 == 全量重建；新行（含直接 completed
+    的短请求）仍走增量不重建；未变化短路照旧不发探针；探针仍是一条语句、翻转计数不另发语句。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db_path = os.path.join(self.tmp.name, "db.sqlite")
+        self.con = _make_db(self.db_path)
+        self.addCleanup(self.con.close)
+        zusage._INCR_STATES.clear()
+        zusage._COVERS_CACHE.update(ts=0.0, set=frozenset())
+
+    def _clear(self):
+        for name in ("_AGG_CACHE", "_AGG_WM", "_PROJ_CACHE", "_PROJ_WM", "_PROJ_REV",
+                     "_SPEED_CACHE", "_SPEED_WM", "_SPEED_META", "_DAYS_CACHE", "_DAYS_WM"):
+            getattr(zusage, name).clear()
+
+    def _frames(self, now_ms, t0):
+        """当前库的全部增量数据面（模块函数内部走 _incr_get 的真实 sync 路径）。"""
+        day = zusage._day_start(datetime.fromtimestamp(t0 / 1000.0))
+        s_ms, e_ms = zusage._epoch_ms(day), zusage._epoch_ms(day + timedelta(days=1))
+        return {
+            "scan": sorted(tuple(r) for r in zusage._scan_session_ids(self.con)),
+            "fbk": zusage._provider_fallback_uncached(self.con),
+            "today": tuple(zusage._today_usage(self.con, s_ms, e_ms)),
+            "ap": zusage._all_projects_usage(self.con),
+            "sh": zusage._speed_history(self.con),
+            "sd": _unpack_sd(zusage._speed_days(self.con)),
+        }
+
+    def _seed(self, t0):
+        self.con.execute("INSERT INTO session VALUES (?,?,?,?,?)",
+                         ("s1", "p1", "/tmp/p1", None, "s1"))
+        _insert_usage(self.con, "u1", "s1", "t1", st=t0, ft=t0 + 100, ct=t0 + 1100)
+        _insert_usage(self.con, "u2", "s1", "t2", st=t0 + 2000, ft=t0 + 2100, ct=t0 + 3100)
+
+    def test_flip_is_picked_up_and_matches_full_rebuild(self):
+        """running 行先走增量入库；完成时的 UPDATE 当帧被拾取——状态整体重建（新对象），
+        各数据面与禁用增量的全量路径逐项相等（不等周期重建兜底）。"""
+        now_ms = int(datetime.now().timestamp() * 1000)
+        t0 = _anchor(now_ms, 30)
+        self._seed(t0)
+        self._frames(now_ms, t0)
+        st1 = zusage._incr_get(self.con)
+        _insert_running(self.con, "u3", "s1", "t3", st=t0 + 4000)
+        self._clear()
+        self._frames(now_ms, t0)
+        st2 = zusage._incr_get(self.con)
+        self.assertIs(st2, st1, "新行走增量路径，状态对象不换")
+        self.assertEqual(st2.last_rowid, 3)
+        _complete_running(self.con, "u3", ct=t0 + 6000)
+        self._clear()
+        incr = self._frames(now_ms, t0)
+        st3 = zusage._incr_get(self.con)
+        self.assertIsNot(st3, st2, "UPDATE 形态的翻转必须判定失效并全量重建")
+        with mock.patch.object(zusage, "_incr_get", return_value=None):
+            self._clear()
+            full = self._frames(now_ms, t0)
+        self.assertEqual(incr, full)
+
+    def test_flip_rebuilds_exactly_once_then_settles(self):
+        now_ms = int(datetime.now().timestamp() * 1000)
+        t0 = _anchor(now_ms, 30)
+        self._seed(t0)
+        self._frames(now_ms, t0)
+        rebuilds = []
+        real = zusage._IncrState.__init__
+
+        def counting(state, *a, **k):
+            rebuilds.append(1)
+            real(state, *a, **k)
+
+        with mock.patch.object(zusage._IncrState, "__init__", counting):
+            _insert_running(self.con, "u3", "s1", "t3", st=t0 + 4000)
+            self._clear()
+            self._frames(now_ms, t0)
+            self.assertEqual(rebuilds, [], "生成期间的新行走增量，不重建")
+            _complete_running(self.con, "u3", ct=t0 + 6000)
+            self._clear()
+            self._frames(now_ms, t0)
+            self.assertEqual(len(rebuilds), 1, "翻转恰好触发一次全量重建")
+            for _ in range(5):                       # 稳态：之后每次刷新都走短路 / 增量
+                self._clear()
+                self._frames(now_ms, t0)
+            self.assertEqual(len(rebuilds), 1, "稳态刷新零重建")
+
+    def test_new_completed_row_does_not_count_as_flip(self):
+        """短请求直接落 completed：经 delta 路径计入，不得被误判成翻转而重建。"""
+        now_ms = int(datetime.now().timestamp() * 1000)
+        t0 = _anchor(now_ms, 30)
+        self._seed(t0)
+        self._frames(now_ms, t0)
+        rebuilds = []
+        real = zusage._IncrState.__init__
+
+        def counting(state, *a, **k):
+            rebuilds.append(1)
+            real(state, *a, **k)
+
+        with mock.patch.object(zusage._IncrState, "__init__", counting):
+            self.con.execute("INSERT INTO session VALUES (?,?,?,?,?)",
+                             ("s2", "p1", "/tmp/p1", None, "s2"))
+            _insert_usage(self.con, "u3", "s2", "t1", st=t0 + 4000, ft=t0 + 4500, ct=t0 + 5000)
+            self._clear()
+            frames = self._frames(now_ms, t0)
+        self.assertEqual(rebuilds, [], "新增一条已完成行不是翻转")
+        self.assertEqual(frames["today"][0], 3)
+
+    def test_running_to_cancelled_also_rebuilds(self):
+        now_ms = int(datetime.now().timestamp() * 1000)
+        t0 = _anchor(now_ms, 30)
+        self._seed(t0)
+        self._frames(now_ms, t0)
+        rebuilds = []
+        real = zusage._IncrState.__init__
+
+        def counting(state, *a, **k):
+            rebuilds.append(1)
+            real(state, *a, **k)
+
+        with mock.patch.object(zusage._IncrState, "__init__", counting):
+            _insert_running(self.con, "u3", "s1", "t3", st=t0 + 4000)
+            self._clear()
+            self._frames(now_ms, t0)
+            self.con.execute("UPDATE model_usage SET status='cancelled' WHERE id='u3'")
+            self.con.commit()
+            self._clear()
+            self._frames(now_ms, t0)
+            self.assertEqual(len(rebuilds), 1, "cancelled 同样是三项探针看不见的翻转")
+
+    def test_flip_probe_stays_one_statement_and_untouched_stays_silent(self):
+        """翻转检测不得增加往返：库变过（值保持的 UPDATE 形态）时合并探针照发且仍是一条，
+        翻转计数并在其中；库逐字节未变时短路照旧，不发任何 count(*)/max(rowid) 语句。"""
+        now_ms = int(datetime.now().timestamp() * 1000)
+        t0 = _anchor(now_ms, 30)
+        self._seed(t0)
+        self._frames(now_ms, t0)
+        st = zusage._incr_get(self.con)              # 首次 sync：完整探针并记下变化戳
+        self.con.execute(
+            "UPDATE model_usage SET time_to_first_token_ms=499 WHERE id='u1'")
+        self.con.commit()                            # 写计数前进、行号/行数/锚点/翻转计数都不变
+        stmts = []
+        self.con.set_trace_callback(stmts.append)
+        try:
+            self.assertIs(zusage._incr_get(self.con), st)
+            norm = [" ".join(s.split()) for s in stmts]
+            probes = [s for s in norm if "max(rowid)" in s and "count(*)" in s]
+            self.assertEqual(len(probes), 1, "库变过：合并探针必须照发，且仍合并为一条：%r" % norm)
+            self.assertIn("status != 'running'", probes[0], "翻转探针必须在同一条合并语句里")
+            self.assertEqual(sum("status != 'running'" in s for s in norm), 1,
+                             "翻转计数不得另发一条语句：%r" % norm)
+            del stmts[:]
+            self.assertIs(zusage._incr_get(self.con), st)   # 此后库未变：短路
+            self.assertFalse(any("count(*)" in s or "max(rowid)" in s for s in stmts),
+                             "库未变：不得再做探针")
+        finally:
+            self.con.set_trace_callback(None)
+
+    def test_flip_window_skips_trailing_running_rows(self):
+        """窗口起点跳过尾部尚不是终态的行（它们之后会翻转）；建态基线取自同一次回看
+        （_incr_get 落在状态上），探针标量对着基线比对捕获其后的翻转。水位推进重定基线时，
+        已终态的行不会再变，起点越过它。"""
+        now_ms = int(datetime.now().timestamp() * 1000)
+        t0 = _anchor(now_ms, 30)
+        self._seed(t0)
+        _insert_running(self.con, "u3", "s1", "t3", st=t0 + 4000)
+        _insert_running(self.con, "u4", "s1", "t4", st=t0 + 5000)
+        self.assertEqual(zusage._flip_window(self.con, 4), (2, 0),
+                         "窗口起点停在最后一张终态行：running 行之后会翻转")
+        st = zusage._incr_get(self.con)
+        self.assertEqual((st.flip_base_rowid, st.flip_done), (2, 0),
+                         "建态基线取自同一次回看，不另发计数语句")
+        _complete_running(self.con, "u3", ct=t0 + 6000)
+        self.assertEqual(zusage._flip_window(self.con, 4), (3, 0),
+                         "水位推进时重定基线：已终态的行不会再变，起点越过它")
+        row = self.con.execute(
+            "select count(*) from model_usage where rowid > ? and status != 'running'",
+            (st.flip_base_rowid,)).fetchone()
+        self.assertNotEqual(row[0], st.flip_done, "建态基线之下的翻转由探针标量捕获")
+
+
 if __name__ == "__main__":
     unittest.main()
