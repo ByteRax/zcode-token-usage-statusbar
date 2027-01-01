@@ -466,7 +466,7 @@ const PICK = (pages) => pages.find((p) => /app\.asar\/out\/renderer\/index\.html
   };
   const ALL_ON = { cpu: true, memory: true, storage: true, network: true, diskIo: true, gpu: true, temperature: true, battery: true, processes: true, uptime: true, performance: true };
   const METRIC_IDS = Object.keys(ALL_ON);
-  const PATCH_KEYS = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "mask", "paneSwitch", "paneHold", "refocus", "pace", "quiet", "backfill", "stormGuard"];
+  const PATCH_KEYS = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "paneSwitch", "paneHold", "refocus", "pace", "quiet", "backfill", "stormGuard"];   /* v923 起 12 项（mask 已退役：4.0.0 起宿主消息层没有渐隐遮罩） */
   const EXP_KEYS = ["pace", "quiet", "backfill", "stormGuard"];   /* v570 起四项实验（cv 已退役） */
   const tipVisible = "!!(document.querySelector('.zu-rc-tip') && document.querySelector('.zu-rc-tip').getBoundingClientRect().width > 0)";
   async function ensureTop(ms) {
@@ -951,9 +951,14 @@ const PICK = (pages) => pages.find((p) => /app\.asar\/out\/renderer\/index\.html
     const balOk = j.balancedDisabled === !j.balancedAvailable && (j.balancedMark === null || j.balancedMark === (j.balancedAvailable ? "ready" : "unverified"));
     /* 行为：真实点击一个常规补丁开关 → 配置进入 custom 且该键为真；关回 → 恢复。宿主未验收时补丁只会
        显示「未验证」、不会真的安装（验收门），所以这一步在用户真实窗口上是安全的；已验收宿主上请保持点的是
-       未登记项（mask：ZCode 4.0.0 的消息层没有遮罩，未纳入验收表） */
-    const pw = await flipPatch("mask");
-    rec("S30-optimize", "30 设置 · 性能优化", sel === "true" && j.presets === 3 && j.patches === 13 && balOk && pw.ok ? "PASS" : "FAIL", { shot: s, reason: "预设 " + j.presets + "/3 补丁开关 " + j.patches + "/13 均衡预设禁用=" + j.balancedDisabled + "（当前宿主已验收=" + j.balancedAvailable + "，卡面标记=" + j.balancedMark + "）；" + pw.note });
+       未登记项：按注册表现读（hostVerified）挑第一个未登记的常规项。mask 已于 v923 退役（设置页不再有这一行，
+       补丁开关共 12 行），不再是可点的未登记项；12 项全登记的宿主上没有未登记项可点——不在用户真实窗口安装
+       补丁，开关翻转记 NOT_RUN（结构核对照常判：预设 3、开关 12、均衡门）。 */
+    const unreg = JSON.parse(await ev("(function(){var r=window.__zuPatchRegistry;var K=" + JSON.stringify(PATCH_KEYS) + ";return JSON.stringify(K.filter(function(k){return !(r&&typeof r.hostVerified==='function'&&r.hostVerified(k)===true);}));})()"));
+    let pw, flip = "RUN";
+    if (unreg.length) pw = await flipPatch(unreg[0]);
+    else { pw = { ok: true, note: "当前宿主的 " + PATCH_KEYS.length + " 项补丁全部登记，没有未登记项可点；为不在真实窗口安装补丁，开关翻转未执行" }; flip = "NOT_RUN"; }
+    rec("S30-optimize", "30 设置 · 性能优化", sel === "true" && j.presets === 3 && j.patches === PATCH_KEYS.length && balOk && pw.ok ? "PASS" : "FAIL", { shot: s, interaction: flip, reason: "预设 " + j.presets + "/3 补丁开关 " + j.patches + "/" + PATCH_KEYS.length + " 均衡预设禁用=" + j.balancedDisabled + "（当前宿主已验收=" + j.balancedAvailable + "，卡面标记=" + j.balancedMark + "）；" + (unreg.length ? "未登记项 " + unreg.join("/") + "；" : "") + pw.note });
   };
   S["S31-experimental"] = async () => {
     const on = await ev("(function(){var b=document.querySelector('.zusage-panel .zu-settings-body');if(b)b.scrollTop=b.scrollHeight*0.9;return true;})()");
