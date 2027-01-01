@@ -133,7 +133,9 @@ test('v638 §2 会话/今日/项目元信息规模段（活跃会话 != null 门
 test('v711 §10.4 范围说明迁头部可访问按钮+轻弹层：本轮两片段、会话一片段、独立于放大镜详情入口', () => {
   const raw = noStyle(renderCard(withProject(baseData()), 'turn').tip);
   /* 范围说明在 .zu-scope-btn/.zu-scope-pop（头部、独立于 .zu-detail-btn），不再占元信息行次级段 */
-  assert.match(raw, /<button type="button" class="zu-scope-btn" data-zu-scope-toggle="turn" aria-expanded="false" aria-controls="zu-scope-pop-turn" title="所属会话累计 3 轮 · 所属项目 2 个会话">最近完成轮次<\/button>/, '范围按钮=状态徽标文字，title=完整说明');
+  // v922：按钮追加 data-zu-ident 身份属性（范围弹层与拆分浮层共用身份门）——合法契约变更；
+  // v922.2（J F-5）：agentUsage.turn.anchor 缺失时以本轮基座 lt 的 turn_id/ended 兜底（本夹具 lt.ended=2 → anchor=:2）
+  assert.match(raw, /<button type="button" class="zu-scope-btn" data-zu-scope-toggle="turn" data-zu-ident="turn\|sid=s1\|anchor=:2" aria-expanded="false" aria-controls="zu-scope-pop-turn" title="所属会话累计 3 轮 · 所属项目 2 个会话">最近完成轮次<\/button>/, '范围按钮=状态徽标文字，title=完整说明');
   assert.match(raw, /<div class="zu-scope-pop" id="zu-scope-pop-turn" data-zu-scope-pop="turn" role="status" aria-live="polite" hidden>所属会话累计 3 轮 · 所属项目 2 个会话<\/div>/, '弹层文本=两片段 · 连接（默认收起）');
   assert.doesNotMatch(raw, /zu-ins-scope/, '旧元信息行范围次级段不回归');
   assert.match(raw, /zu-detail-btn/, '放大镜详情入口保留（不被范围说明劫持）');

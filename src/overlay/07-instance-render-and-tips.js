@@ -846,6 +846,9 @@
       if (host.style && host.style.minHeight) host.style.minHeight = "";
     }
     function statChartMount() {
+      /* v922.1：drawTip 每次重建后 display:block 即无条件调本函数（08 无需改动）——在此对账
+       * 拆分浮层：预置定位 / 切范围或数据不再可拆则清状态回焦；非统计卡无浮层时立即返回 */
+      if (typeof statPopReconcile === "function") statPopReconcile();
       if (typeof tip === "undefined" || !tip || tip.style.display !== "block") return;
       var host = tip.querySelector(".zu-chart-section");
       if (!host) { statChartClose(); return; }
@@ -1305,6 +1308,45 @@
        * click 只吞「同身份 <1s」重放（审查 R2-MAJOR-1：真实鼠标 click 前必有自家
        * pointerdown，只记账不执行=死按钮）。键盘 Enter/Space 走原生 click（无
        * pointerdown 前置）直通执行分支。 */
+      /* v922：拆分浮层关闭按钮——pointerdown 提交关层并回焦触发按钮，click 只吞同
+       * 身份 <1s 重放（uaSubBtn 同款模板）；键盘 Enter/Space 只派发 click（无 pointerdown
+       * 前置），落到执行分支同样关层（对已关浮层幂等）。Esc/外点链照旧由 statScopeEsc 兜底。 */
+      var uaCloseBtn = e.target && e.target.closest && e.target.closest("[data-zu-ua-close]");
+      if (uaCloseBtn) {
+        if (e.type === "pointerdown" && e.button) return true;
+        e.stopPropagation();
+        if (e.preventDefault) e.preventDefault();
+        var uaCloseRun = function () {
+          var closePop = uaCloseBtn.closest ? uaCloseBtn.closest("[data-zu-ua-pop]") : null;
+          var closeKind = closePop ? (closePop.getAttribute("data-zu-ua-pop") || "") : "";
+          var closeBack = null;
+          /* closeKind 取自本渲染器写入的 data-zu-ua-pop（ua:＋固定枚举）；第三方若往 tip 子树
+           * 写了带引号的同名属性，querySelector 会抛 SyntaxError——兜住，不中断本次委托 */
+          if (closeKind && tip.querySelector) {
+            try { closeBack = tip.querySelector('[data-zu-ua-toggle="' + closeKind + '"]'); } catch (_) { closeBack = null; }
+          }
+          if (closePop) closePop.hidden = true;
+          if (closeBack) {
+            if (closeBack.setAttribute) closeBack.setAttribute("aria-expanded", "false");
+            if (closeBack.focus) closeBack.focus();
+          }
+          statScopeOpenKind = "";
+          if (typeof statPopOpenIdentity !== "undefined") statPopOpenIdentity = "";
+        };
+        if (e.type === "pointerdown") {
+          uaCloseRun();
+          lastInspectorId = "ua-close";
+          lastInspectorDownAt = Date.now();
+          return true;
+        }
+        if (!e.__zuSyntheticClick && lastInspectorId === "ua-close" && Date.now() - lastInspectorDownAt < 1000) {
+          lastInspectorId = "";
+          return true;
+        }
+        lastInspectorId = "";
+        uaCloseRun();
+        return true;
+      }
       var uaSubBtn = e.target && e.target.closest && e.target.closest("[data-zu-ua-subopen]");
       if (uaSubBtn) {
         if (e.type === "pointerdown" && e.button) return true;
@@ -1393,6 +1435,13 @@
     /* v711 范围说明可访问弹层（独立于放大镜详情入口，原地切换不重建整卡、零查询；
      * Escape 经 statScopeEsc 先收子弹层不关闭整张统计卡）。 */
     var statScopeOpenKind = "", lastScopeToggleId = "";
+    /* v922.1：已预置定位的拆分浮层节点（drawTip 尾预置；toggle 打开命中则不再量测，
+     * 避免在输入处理器内强制布局——toggle 相位 0.2→2.5ms 回归的根因） */
+    var statPopPlaced = null;
+    /* v922：弹层身份串（statUaIdentityOf）——statScopeCommit 打开时从触发按钮
+     * data-zu-ident 记录；各弹层构建 open 门=kind 相同且身份相同（或未知身份），
+     * 标题相同不构成复用。消费端全部 typeof 守卫（VM 切片缺成员兼容）。 */
+    var statPopOpenIdentity = "";
     /* 3.2（Issue #862）：主子拆分弹层（data-zu-ua-toggle，值带 ua: 命名空间）并入
      * 同一套提交/Esc/焦点机制——零新增监听、Esc 先收子弹层不关整卡、键盘可达。
      * 兼容纪律：极小 DOM 桩与旧 Chromium 都按逐属性双查询（不用逗号选择器列表）。 */
@@ -1422,8 +1471,13 @@
         pop.hidden = false;
         if (btn.setAttribute) btn.setAttribute("aria-expanded", "true");
         statScopeOpenKind = kind;
+        if (typeof statPopOpenIdentity !== "undefined") statPopOpenIdentity = btn.getAttribute("data-zu-ident") || "";
+        /* v922.1：定位已在 drawTip 尾预置（statPopPlaced 命中即零量测，输入处理器内不做
+         * 强制布局）；仅未预置（极小 DOM 桩/首帧前打开）才同步补量 */
+        if (kind.indexOf("ua:") === 0 && !(typeof statPopPlaced !== "undefined" && statPopPlaced === pop)) statUaPopPlace();
       } else {
         statScopeOpenKind = "";
+        if (typeof statPopOpenIdentity !== "undefined") statPopOpenIdentity = "";
       }
       if (restoreFocus && btn.focus) btn.focus();
       return true;
@@ -1948,6 +2002,10 @@
        * 变的是「主 + 子」标注、构成区与拆分弹层；均值/项目桶列表保持基座语义。 */
       var pjUa = statUaView(isAll ? "all_projects" : "project", v, null);
       var vUA = pjUa.v;
+      var pjUaKind = isAll ? "all_projects" : "project";
+      /* v922 方案 B：三列摘要模型（六态）；三态替换紧凑头部，其余照旧 */
+      var pjM = statUaModel(pjUaKind, pjUa, v, null, { cost: !!state.cost, mobile: (typeof mobileMode !== "undefined" && !!mobileMode) });
+      var pjUaMain = pjM.state === "split" || pjM.state === "confirmed" || pjM.state === "incomplete";
       var pjTotalLabel = L("Token 总用量", "Total tokens");
       /* v534：模型明细按排序态出全量副本（statSortCache 按「数组引用+排序键」缓存）；
        * 当前 Tab 的数据源 id 供排序点击原地重建与展开态局部更新共用 */
@@ -1981,7 +2039,8 @@
       var actScope = isAll ? "all_projects" : "project";
       var act = statActivityBuild(actScope, vUA, {
         startMs: vUA.started,
-        endMs: (typeof vUA.ended === "number" && vUA.ended) ? vUA.ended : v.last_at
+        endMs: (typeof vUA.ended === "number" && vUA.ended) ? vUA.ended : v.last_at,
+        skipRequests: pjUaMain
       });
       var pTotal = (typeof v.projects_total === "number" && isFinite(v.projects_total)) ? v.projects_total : (!v.projects_truncated ? plist.length : null);
       var mTotal = (typeof v.models_total === "number" && isFinite(v.models_total)) ? v.models_total : (!v.models_truncated ? fullList.length : null);
@@ -1993,7 +2052,7 @@
       return statCompactStyle("project") +
         '<div class="zu-project-tip zu-stat-tip zu-stat-tip--project" data-zu-w="' + statTipWidth("project") + '" data-zu-density="' + zuDensity() + '" data-key="' + escAttr(ownerKey) + '">' +
         head +
-        statInspectorCore(
+        (pjUaMain ? statUaSummaryHtml(actScope, pjM, vUA) : statInspectorCore(
           '<div class="zu-ins-tval">' + ttEsc(fmt(vUA.total || 0)) + '</div><div class="zu-ins-tlabel">' + ttEsc(pjTotalLabel) + '</div>',
           insKvItem('<span class="zu-kpi-label">' + ttEsc(L("输入", "Input")) + '</span>', ttEsc(fmt(vUA.input || 0)), "", statCompBar(vUA.cache_read, vUA.input, "cache")) +
           insKvItem(ttEsc(L("输出", "Output")), ttEsc(fmt(vUA.output || 0)), "", statCompBar(vUA.reasoning, vUA.output, "think")) +
@@ -2003,9 +2062,8 @@
           (showCost
             ? insKvItem('<span title="' + escAttr(L("预估费用", "Estimated cost")) + '">' + ttEsc(L("估价", "Est.")) + '</span>' + fxqIcon(vUA.models, all ? L("全部项目", "all projects") : L("当前项目", "this project")),
               (typeof vUA.cost_usd === "number" && isFinite(vUA.cost_usd)) ? ttEsc(fmtMoney(vUA.cost_usd)) : "—")
-            : "")) +
-        statUaSplitHtml(actScope, pjUa) +
-        statUaNoteHtml(pjUa) +
+            : ""))) +
+        statUaNoteHtml(pjM) +
         statInspectorMeta(actScope, act.itemsHtml, act.interval) +
         statExtGroups("project", vUA, {
           represented: act.represented,
@@ -2149,12 +2207,17 @@
        * 独立于右侧放大镜详情按钮（entryHtml）；<=5 参调用（含 tools 卡）逐字节不变。 */
       if (scopeInfo && scopeInfo.kind && scope) {
         var popText = scopeInfo.text || scope;
-        var open = statScopeOpenKind === scopeInfo.kind;
+        /* v922：范围说明弹层与拆分浮层共用身份门——kind 相同且 data-zu-ident 相同
+         * （或打开时未记录身份）才复用 open 态；不匹配视为关闭并清空两状态串。 */
+        var scopeIdent = scopeInfo.ident || "";
+        var open = statScopeOpenKind === scopeInfo.kind &&
+          (typeof statPopOpenIdentity === "undefined" || statPopOpenIdentity === "" || statPopOpenIdentity === scopeIdent);
+        if (statScopeOpenKind === scopeInfo.kind && !open) statPopIdentityReset();
         var popId = "zu-scope-pop-" + scopeInfo.kind;
         return '<div class="zu-stat-head"><div class="zu-stat-title' + (name ? " zu-tt-name" : "") + '">' + (icoHtml || "") + ttEsc(title) +
           (name || "") + '</div>' +
           '<div class="zu-stat-scope-wrap">' +
-          '<button type="button" class="zu-scope-btn" data-zu-scope-toggle="' + escAttr(scopeInfo.kind) + '" aria-expanded="' + (open ? "true" : "false") + '" aria-controls="' + escAttr(popId) + '" title="' + escAttr(popText) + '">' + ttEsc(scope) + '</button>' +
+          '<button type="button" class="zu-scope-btn" data-zu-scope-toggle="' + escAttr(scopeInfo.kind) + '" data-zu-ident="' + escAttr(scopeIdent) + '" aria-expanded="' + (open ? "true" : "false") + '" aria-controls="' + escAttr(popId) + '" title="' + escAttr(popText) + '">' + ttEsc(scope) + '</button>' +
           (entryHtml || "") + '</div>' +
           '<div class="zu-scope-pop" id="' + escAttr(popId) + '" data-zu-scope-pop="' + escAttr(scopeInfo.kind) + '" role="status" aria-live="polite"' + (open ? "" : " hidden") + '>' + ttEsc(popText) + '</div></div>';
       }
@@ -2200,7 +2263,7 @@
         /* v715 紧凑基准：局部变量集中声明（控制 12px/辅助与轴 11px/Tab 高 24px，
          * 随宿主字号阶梯缩放）；容器外边距 12→6px 0、内边距 10→8px；Y 轴最小宽
          * 34px 在 zuChartGeometry。 */
-        V + '{--zu-chart-font-control:calc(var(--ui-font-size,14px) - 2px);--zu-chart-font-aux:calc(var(--ui-font-size,14px) - 3px);--zu-chart-font-axis:calc(var(--ui-font-size,14px) - 3px);--zu-chart-tab-h:24px}' +
+        V + '{--zu-chart-font-control:calc(var(--ui-font-size,14px) - 2px);--zu-chart-font-aux:calc(var(--ui-font-size,14px) - 3px);--zu-chart-font-axis:calc(var(--ui-font-size,14px) - 3px);--zu-chart-tab-h:24px;container-type:inline-size}' +
         V + ' .zu-chart-section{margin:6px 0;padding:8px;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.25)));border-radius:10px;min-width:0}' +
         V + ' .zu-chart-freshness{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px;font-size:var(--zu-chart-font-aux,calc(var(--ui-font-size,14px) - 3px));color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}' +
         V + ' .zu-chart-fresh-info{flex:1 1 auto;min-width:0}' +
@@ -2374,20 +2437,31 @@
         VL1 + ' .zu-comp-fill.zu-cache-good,' + VL2 + ' .zu-comp-fill.zu-cache-good{background:' + cGoodL + '!important}' +
         VL1 + ' .zu-comp-fill.zu-cache-low,' + VL2 + ' .zu-comp-fill.zu-cache-low{background:' + cLowL + '!important}' +
         VL1 + ' .zu-comp-fill.zu-cache-vlow,' + VL2 + ' .zu-comp-fill.zu-cache-vlow{background:' + cVlowL + '!important}' +
-        /* ---------- Issue #862 主子构成区/拆分弹层（Usage Inspector 3.2）----------
-         * 3–4px 分段轨 + 一行低强调图例；绝对定位弹层不挤高主浮层；
-         * 归属色只表达主/子分区（不与模型色/速度档/缓存档混用）。 */
-        V + ' .zu-ua-split{position:relative!important;display:flex!important;flex-direction:column!important;gap:4px!important;padding:6px 0 2px!important}' +
-        V + ' .zu-ua-track{display:flex!important;height:3px!important;border-radius:5px!important;overflow:hidden!important;background:var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.25)))!important}' +
+        /* ---------- v922 方案 B（RaxBox-Tooltip-B-R2）：四卡主子三列摘要 + 紧凑明细
+         * 浮层（supersede v711–v321 构成区：3px 轨+图例退役，改三列无边框摘要、
+         * 4px 轨、四列 18px 行高表格、5px 双构成轨）。归属色只表达主/子分区（不与
+         * 模型色/速度档/缓存档混用）；绝对定位浮层不挤高主卡（外框差 ≤1px）。 */
+        V + ' .zu-ua-sum{min-width:0!important}' +
+        V + ' .zu-ua-cols{display:grid!important;grid-template-columns:34% 33% 33%!important;align-items:start!important;padding:2px 10px 0!important;min-width:0!important}' +
+        V + ' .zu-ua-col{min-width:0!important;display:flex!important;flex-direction:column!important;gap:2px!important}' +
+        V + ' .zu-ua-k{display:flex!important;align-items:center!important;gap:6px!important;font-size:calc(var(--ui-font-size,14px) - 2px)!important;line-height:16px!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;white-space:nowrap!important;min-width:0!important;overflow:hidden!important}' +
+        V + ' .zu-ua-pct{flex:none!important;font-weight:400!important;font-variant-numeric:tabular-nums!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important}' +
+        V + ' .zu-ua-v{max-width:100%!important;font-size:calc(var(--ui-font-size,14px) + 8px)!important;line-height:1.18!important;font-weight:600!important;font-variant-numeric:tabular-nums!important;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important}' +
+        V + ' .zu-ua-col--total .zu-ua-v{font-weight:700!important}' +
+        V + ' .zu-ua-v.zu-turn-l1{font-size:calc(var(--ui-font-size,14px) + 5px)!important}' +
+        V + ' .zu-ua-v.zu-turn-l2{font-size:calc(var(--ui-font-size,14px) + 3px)!important}' +
+        V + ' .zu-ua-fee{display:flex!important;align-items:center!important;gap:4px!important;font-size:calc(var(--ui-font-size,14px) - 2px)!important;line-height:16px!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;white-space:nowrap!important;min-width:0!important;overflow:hidden!important}' +
+        V + ' .zu-ua-fee b{font-weight:600!important;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))!important;font-variant-numeric:tabular-nums!important}' +
+        V + ' .zu-ua-fee .tip-fxq{flex:none!important;align-self:center!important}' +
+        V + ' .zu-ua-fee-warn{flex:none!important;font-size:calc(var(--ui-font-size,14px) - 3px)!important;color:var(--zu-ui-c-warning,var(--color-warning,#d3a84c))!important}' +
+        V + ' .zu-ua-split{position:relative!important;display:flex!important;flex-direction:row!important;align-items:center!important;gap:8px!important;padding:8px 10px 2px!important;min-width:0!important}' +
+        V + ' .zu-ua-track{display:flex!important;flex:1 1 auto!important;min-width:0!important;height:4px!important;border-radius:2px!important;overflow:hidden!important;background:var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.25)))!important}' +
         V + ' .zu-ua-seg{display:block!important;height:100%!important;min-width:0!important}' +
         V + ' .zu-ua-seg-main{background:' + cMainD + '!important}' +
         V + ' .zu-ua-seg-child{background:' + cChildD + '!important}' +
         VL1 + ' .zu-ua-seg-main,' + VL2 + ' .zu-ua-seg-main{background:' + cMainL + '!important}' +
         VL1 + ' .zu-ua-seg-child,' + VL2 + ' .zu-ua-seg-child{background:' + cChildL + '!important}' +
-        V + ' .zu-ua-legend{display:flex!important;align-items:center!important;flex-wrap:wrap!important;gap:3px 14px!important;font-size:calc(var(--ui-font-size,14px) - 3px)!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;min-width:0!important}' +
-        V + ' .zu-ua-li{display:inline-flex!important;align-items:center!important;white-space:nowrap!important;min-width:0!important}' +
-        V + ' .zu-ua-li b{font-weight:600!important;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))!important;font-variant-numeric:tabular-nums!important}' +
-        V + ' .zu-ua-dot{width:7px!important;height:7px!important;border-radius:50%!important;display:inline-block!important;margin-right:5px!important;flex:none!important}' +
+        V + ' .zu-ua-dot{width:8px!important;height:8px!important;border-radius:50%!important;display:inline-block!important;flex:none!important}' +
         V + ' .zu-ua-dot-main{background:' + cMainD + '!important}' +
         V + ' .zu-ua-dot-child{background:' + cChildD + '!important}' +
         VL1 + ' .zu-ua-dot-main,' + VL2 + ' .zu-ua-dot-main{background:' + cMainL + '!important}' +
@@ -2398,26 +2472,60 @@
         V + ' .zu-ua-mixed{background:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important}' +
         VL1 + ' .zu-ua-color-main,' + VL2 + ' .zu-ua-color-main{background:' + cMainL + '!important}' +
         VL1 + ' .zu-ua-color-child,' + VL2 + ' .zu-ua-color-child{background:' + cChildL + '!important}' +
-        V + ' .zu-ua-sp{flex:1 1 auto!important;min-width:8px!important}' +
         V + ' .zu-ua-more{appearance:none!important;background:none!important;border:0!important;padding:2px 0!important;margin:0!important;font:inherit!important;font-size:calc(var(--ui-font-size,14px) - 3px)!important;color:' + cChildD + '!important;cursor:pointer!important;white-space:nowrap!important;flex:none!important}' +
         VL1 + ' .zu-ua-more,' + VL2 + ' .zu-ua-more{color:' + cChildL + '!important}' +
+        V + ' .zu-ua-more::after{content:"›"!important;margin-left:2px!important}' +
+        V + ' .zu-ua-more[aria-expanded="true"]::after{content:"˄"!important}' +
         V + ' .zu-ua-more:hover{text-decoration:underline!important}' +
         V + ' .zu-ua-more:focus-visible{outline:1px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff))!important;outline-offset:2px!important;border-radius:3px!important}' +
-        V + ' .zu-ua-pop{box-sizing:border-box!important;position:absolute!important;right:0!important;top:calc(100% + 4px)!important;width:max-content!important;max-width:100%!important;padding:9px 11px!important;border-radius:8px!important;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.25)))!important;background:var(--zu-ui-c-tooltip-bg,var(--color-tooltip,#171717))!important;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa))!important;font-size:calc(var(--ui-font-size,14px) - 2px)!important;line-height:1.45!important;z-index:5!important;box-shadow:0 6px 14px var(--zu-ui-c-border,var(--color-border,rgba(0,0,0,.2)))!important}' +
-        V + ' .zu-ua-pop[hidden]{display:none!important}' +
-        V + ' .zu-ua-pop-t{font-weight:600!important;font-size:calc(var(--ui-font-size,14px) - 1px)!important;margin-bottom:6px!important}' +
-        V + ' .zu-ua-pop-tb{border-collapse:collapse!important;font-variant-numeric:tabular-nums!important}' +
-        V + ' .zu-ua-pop-tb th,.zu-ua-pop-tb td{padding:3px 10px!important;text-align:right!important;border:0!important;font-size:calc(var(--ui-font-size,14px) - 2px)!important}' +
+        V + ' .zu-ua-pop{box-sizing:border-box!important;position:absolute!important;right:0!important;top:calc(100% + 4px)!important;width:min(400px,100%)!important;display:flex!important;flex-direction:column!important;min-height:0!important;padding:9px 12px!important;border-radius:8px!important;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.25)))!important;background:var(--zu-ui-c-surface-alt,var(--color-popover,#2b2b2b))!important;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa))!important;font-size:calc(var(--ui-font-size,14px) - 2px)!important;line-height:1.45!important;z-index:5!important;box-shadow:var(--zu-ui-sh-popover,0 10px 28px rgba(0,0,0,.5),0 2px 6px rgba(0,0,0,.3))!important}' +
+        /* v922.1：关闭态浮层保持布局（display 不变、仅 visibility 隐藏）——打开时不再从
+         * display:none 重建布局，定位可在 drawTip 尾预置；hidden 属性语义与无障碍表现不变 */
+        V + ' .zu-ua-pop[hidden]{display:flex!important;visibility:hidden!important;pointer-events:none!important}' +
+        V + ' .zu-ua-pop-h{display:flex!important;align-items:center!important;justify-content:space-between!important;gap:8px!important;flex:none!important}' +
+        V + ' .zu-ua-pop-t{flex:0 1 auto!important;min-width:0!important;overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important;font-weight:600!important;font-size:calc(var(--ui-font-size,14px) - 1px)!important;margin:0!important}' +
+        V + ' .zu-ua-pop-x{appearance:none!important;background:none!important;border:0!important;flex:none!important;min-width:24px!important;min-height:24px!important;padding:0!important;font:inherit!important;font-size:calc(var(--ui-font-size,14px) + 2px)!important;line-height:1!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;cursor:pointer!important}' +
+        V + ' .zu-ua-pop-x:hover{color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa))!important}' +
+        V + ' .zu-ua-pop-x:focus-visible{outline:1px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff))!important;outline-offset:1px!important;border-radius:3px!important}' +
+        V + ' .zu-ua-pop-body{overflow-y:auto!important;min-height:0!important}' +
+        V + ' .zu-ua-pop-tb{border-collapse:collapse!important;width:100%!important;font-variant-numeric:tabular-nums!important}' +
+        V + ' .zu-ua-pop-tb th{height:20px!important;padding:1px 6px!important;text-align:right!important;border:0!important;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.25)))!important;font-size:calc(var(--ui-font-size,14px) - 2px)!important;line-height:16px!important;font-weight:500!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;white-space:nowrap!important}' +
+        V + ' .zu-ua-pop-tb td{padding:1px 6px!important;text-align:right!important;border:0!important;font-size:calc(var(--ui-font-size,14px) - 2px)!important;line-height:16px!important;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))!important;white-space:nowrap!important}' +
         V + ' .zu-ua-pop-tb .zu-ua-pl{text-align:left!important;padding-left:0!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;font-weight:400!important}' +
-        V + ' .zu-ua-pop-tb .zu-ua-ph{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;font-weight:500!important;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.25)))!important}' +
-        V + ' .zu-ua-pop-tb .zu-ua-pv{color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))!important;font-weight:600!important}' +
-        V + ' .zu-ua-pop-act{margin-top:7px!important;text-align:right!important}' +
+        V + ' .zu-ua-pop-tb .zu-ua-ph .zu-ua-dot{margin-right:4px!important;vertical-align:-1px!important}' +
+        V + ' .zu-ua-pop-tb .zu-ua-pv{font-weight:600!important}' +
+        V + ' .zu-ua-pop-tb .zu-ua-pt{font-weight:700!important}' +
+        V + ' .zu-ua-pop-tb .zu-ua-psep td{height:4px!important;padding:0 6px!important;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.25)))!important;opacity:.7!important}' +
+        V + ' .zu-ua-bars{margin-top:4px!important;min-width:0!important}' +
+        V + ' .zu-ua-bar-row{display:flex!important;align-items:center!important;gap:8px!important;height:16px!important;margin-top:2px!important;min-width:0!important}' +
+        V + ' .zu-ua-bar-l{flex:none!important;font-size:calc(var(--ui-font-size,14px) - 2px)!important;font-weight:400!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;white-space:nowrap!important}' +
+        V + ' .zu-ua-pct-l,' + V + ' .zu-ua-pct-r{flex:none!important;min-width:48px!important;font-weight:400!important;font-size:calc(var(--ui-font-size,14px) - 2px)!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;font-variant-numeric:tabular-nums!important}' +
+        V + ' .zu-ua-pct-l{text-align:right!important}' +
+        V + ' .zu-ua-pct-r{text-align:left!important}' +
+        V + ' .zu-ua-bar-t{position:relative!important;display:flex!important;flex:1 1 auto!important;min-width:0!important;height:5px!important;border-radius:2.5px!important;overflow:hidden!important;background:var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.25)))!important}' +
+        V + ' .zu-ua-io{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr))!important;column-gap:8px!important;padding:4px 10px 0!important;min-width:0!important}' +
+        V + ' .zu-ua-pop-act{margin-top:7px!important;text-align:right!important;flex:none!important}' +
         V + ' .zu-ua-subopen{appearance:none!important;background:none!important;border:0!important;padding:2px 0!important;font:inherit!important;font-size:calc(var(--ui-font-size,14px) - 2px)!important;color:' + cChildD + '!important;cursor:pointer!important}' +
         VL1 + ' .zu-ua-subopen,' + VL2 + ' .zu-ua-subopen{color:' + cChildL + '!important}' +
         V + ' .zu-ua-subopen:hover{text-decoration:underline!important}' +
         V + ' .zu-ua-subopen:focus-visible{outline:1px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff))!important;outline-offset:2px!important;border-radius:3px!important}' +
+        /* 窄宽（容器查询，479 折/480 不折）：合计占首行整行、主子两列、KPI 2×2、
+         * 浮层两端重复百分比隐藏（表格已承载占比）；与 data-zu-mode 四档正交 */
+        '@container (max-width:479.98px){' +
+          V + ' .zu-ua-cols{grid-template-columns:repeat(2,minmax(0,1fr))!important}' +
+          V + ' .zu-ua-col--total{grid-column:1/-1!important}' +
+          V + ' .zu-ua-k{white-space:normal!important;flex-wrap:wrap!important}' +
+          V + ' .zu-ua-io{grid-template-columns:repeat(2,minmax(0,1fr))!important;row-gap:2px!important}' +
+          V + ' .zu-ua-pct-l,' + V + ' .zu-ua-pct-r{display:none!important}' +
+        '}' +
         V + ' .zu-ua-note{margin:4px 0 2px!important;padding:4px 8px!important;border-radius:5px!important;font-size:calc(var(--ui-font-size,14px) - 3px)!important;line-height:1.45!important;color:var(--zu-ui-c-warning,var(--color-warning,#d3a84c))!important;background:var(--zu-ua-note-bg-d,rgba(211,168,76,.10))!important;overflow-wrap:anywhere!important}' +
         VL1 + ' .zu-ua-note,' + VL2 + ' .zu-ua-note{background:var(--zu-ua-note-bg-l,rgba(168,105,24,.10))!important}' +
+        /* 中性注记（nosplit）：标签文字色、无底色；浅色双形态压过共享浅底规则 */
+        V + ' .zu-ua-note.zu-ua-note-neutral,' +
+        VL1 + ' .zu-ua-note.zu-ua-note-neutral,' + VL2 + ' .zu-ua-note.zu-ua-note-neutral{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;background:none!important}' +
+        /* 双零无比例：轨道不渲染，按钮靠右（flex 行内 margin-left:auto 吃掉余量） */
+        V + ' .zu-ua-split.zu-ua-trackless .zu-ua-more{margin-left:auto!important}' +
+        V + ' .zu-ua-ioitem{min-width:0!important}' +
         V + ' .zu-c-tok .zu-tok-value{display:inline-flex!important;align-items:baseline!important;justify-content:flex-end!important;flex-wrap:wrap!important;column-gap:4px!important;min-width:0!important;max-width:100%!important}' +
         V + ' .zu-c-tok .zu-tok-share{font-size:calc(var(--ui-font-size,14px) - 3px)!important;font-weight:400!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;white-space:nowrap!important}' +
         V + ' .zu-pj-table .zu-pj-path{font-size:calc(var(--ui-font-size,14px) - 3px)!important;font-weight:400!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important}' +
@@ -2777,7 +2885,8 @@
       var pushItem = function (text, cls, title) {
         items.push('<span class="zu-ins-mp' + (cls ? " " + cls : "") + '"' + (title ? ' title="' + escAttr(title) + '"' : "") + '>' + ttEsc(text) + '</span>');
       };
-      if (isNonNeg(x.requests)) pushItem(countFmt(x.requests) + L(" 次请求", " requests"));
+      /* v922：三列摘要的 KPI 行已含请求，活动摘要不再重复（opts.skipRequests） */
+      if (!opts.skipRequests && isNonNeg(x.requests)) pushItem(countFmt(x.requests) + L(" 次请求", " requests"));
       if (kind === "session" && isNonNeg(x.turns)) pushItem(countFmt(x.turns) + L(" 轮对话", " turns"));
       else if ((kind === "today" || kind === "project" || kind === "all_projects") && isNonNeg(x.turns)) pushItem(countFmt(x.turns) + L(" 轮请求", " turns"));
       if (kind === "today" && isNonNeg(x.sessions)) pushItem(countFmt(x.sessions) + L(" 个活跃会话", " active sessions"));
@@ -2944,94 +3053,480 @@
       }
       return { v: v, legacy: false, tag: cnt > 0 ? "incl" : "", note: null, blk: blk };
     }
-    function statUaPctText(part, total) {
-      if (!(total > 0) || !(typeof part === "number") || !isFinite(part) || part < 0) return "—";
-      if (part === 0) return "0%";
-      var r = part / total;
-      if (r < 0.01) return "<1%";
-      return (r * 100).toFixed(1) + "%";
-    }
-    function statUaTrackWidths(mainTotal, childTotal) {
-      var t = mainTotal + childTotal;
-      if (!(t > 0)) return null;
-      var mp = mainTotal / t * 100, cp = childTotal / t * 100;
-      /* 视觉最小可见宽（>0 侧 ≥2%）与真实比例明确区分：图例与 title 恒给真实值 */
-      if (mainTotal > 0 && childTotal > 0) {
-        if (mp < 2) mp = 2;
-        if (cp < 2) cp = 2;
-        var over = mp + cp - 100;
-        if (over > 0) { if (mp >= cp) mp -= over; else cp -= over; }
+    /* ---------- v922 方案 B（RaxBox-Tooltip-B-R2）：四卡主子三列摘要与紧凑明细 ----------
+     * 纯展示模型 statUaModel（只读标量，不遍历 children/models/sub.list、不改输入、
+     * 不碰 DOM）+ 渲染器 statUaSummaryHtml/statUaDetailHtml/statUaNoteHtml + 身份
+     * statUaIdentityOf + 定位 statUaPopPlace/statPopReconcile。六态判定与占比补数
+     * 规则见 specs/stat-inspector-3.md §12（v711–v321 的 statUaPctText/
+     * statUaTrackWidths/statUaPopRows/statUaSplitHtml 在本版退役：2% 保底与独立
+     * 舍入由真实比例+补数取代，旧 split 门 c.total>0 的「缺失/负数/真零混折」由
+     * 六态取代）。 */
+    function statUaIdentityOf(kind, base, d) {
+      if (kind === "turn" || kind === "session") {
+        var sid = (base && base.sid != null) ? String(base.sid)
+          : (d && d.session && d.session.sid != null ? String(d.session.sid) : "");
+        if (kind === "turn") {
+          var au = d && d.agentUsage;
+          /* J F-5：anchor 缺失（防御路径，正常协议恒在）时以本轮基座 lt 的 turn_id/ended 兜底，
+           * 避免身份退化为 sid-only 导致切轮后旧浮层残留 */
+          var an = (au && au.turn && au.turn.anchor) ||
+            ((base && (base.turn_id != null || base.ended != null)) ? { turnId: base.turn_id, ended: base.ended } : null);
+          var anchor = an ? (String(an.turnId == null ? "" : an.turnId) + ":" + String(an.ended == null ? "" : an.ended)) : "";
+          return "turn|sid=" + sid + "|anchor=" + anchor;
+        }
+        return "session|sid=" + sid;
       }
-      return { main: mp, child: cp };
+      if (kind === "today") {
+        /* 与 statChartScopeDay 同源：渲染端本地时钟的「今天」（不用 today.started，
+         * 跨午夜长任务窗口起点可能是昨天） */
+        var now = new Date();
+        var mo = String(now.getMonth() + 1), da = String(now.getDate());
+        return "today|day=" + now.getFullYear() + "-" + (mo.length < 2 ? "0" + mo : mo) + "-" + (da.length < 2 ? "0" + da : da);
+      }
+      if (kind === "project") {
+        var pid = base ? ((base.project_id != null && base.project_id !== "") ? String(base.project_id)
+          : (base.directory != null ? String(base.directory) : "")) : "";
+        var tab = (typeof projTipScope !== "undefined" && projTipScope === "all") ? "all" : "cur";
+        return "project|pid=" + pid + "|tab=" + tab;
+      }
+      return "all|src=all_projects";   /* 数据源常量；cur/all 切换由 project 键区分 */
     }
-    function statUaPopRows(m, c, withCost) {
-      var money = function (v) { return (typeof v === "number" && isFinite(v)) ? fmtMoney(v) : "—"; };
-      var row = function (label, mv, cv) {
-        return '<tr><td class="zu-ua-pl">' + ttEsc(label) + '</td>' +
-          '<td class="zu-ua-pv" title="' + escAttr(mv) + '">' + ttEsc(mv) + '</td>' +
-          '<td class="zu-ua-pv" title="' + escAttr(cv) + '">' + ttEsc(cv) + '</td></tr>';
+    /* v922：清空弹层三状态串（statScopeOpenKind/statPopOpenIdentity/lastScopeToggleId）。
+     * 消费方＝渲染身份门（statHead／statUaSummaryHtml：kind 同而身份不匹配）与 drawTip 重建
+     * 对账 statPopReconcile（kind 级兜底／浮层消失）；换目标、切 Tab（project 身份串含 tab=）
+     * 都经身份不匹配走到这里，不在各激活函数里单独调用。typeof 守卫兼容切片沙箱。 */
+    function statPopIdentityReset() {
+      statScopeOpenKind = "";
+      if (typeof statPopOpenIdentity !== "undefined") statPopOpenIdentity = "";
+      lastScopeToggleId = "";
+    }
+    /* 六态展示模型。M 字段冻结于接口冻结 §1；M.subListLen 为补充字段（仅 session
+     * 装配时由调用方填 d.sub.list.length 或 null，供底部跳转文案判定，O(1) 标量读）。 */
+    function statUaModel(kind, view, base, d, opts) {
+      opts = opts || {};
+      var scopeKind = kind === "today" || kind === "project" || kind === "all_projects";
+      var isNum = function (x) { return typeof x === "number" && isFinite(x); };
+      var raw = function (x) { return isNum(x) ? x : null; };
+      var slot = function (p, c, a, k) { return { m: p ? raw(p[k]) : null, c: c ? raw(c[k]) : null, a: a ? raw(a[k]) : null }; };
+      var pctText = function (mp, cp) {
+        /* 一位小数主值 + 子侧补数（避免双侧独立舍入差 0.1pp）；极小非零 <0.1% */
+        if (mp === 0) return ["0%", "100%"];
+        if (mp >= 100) return ["100%", "0%"];
+        if (mp < 0.05) return ["<0.1%", ">99.9%"];
+        if (cp < 0.05) return [">99.9%", "<0.1%"];
+        return [mp.toFixed(1) + "%", (100 - parseFloat(mp.toFixed(1))).toFixed(1) + "%"];
       };
-      var html = row(L("Token", "Tokens"), fmt(m.total || 0), fmt(c.total || 0)) +
-        row(L("输入", "Input"), fmt(m.input || 0), fmt(c.input || 0)) +
-        row(L("输出", "Output"), fmt(m.output || 0), fmt(c.output || 0)) +
-        row(L("请求", "Requests"), countFmt(m.requests || 0), countFmt(c.requests || 0));
-      if (withCost) html += row(L("估价", "Est."), money(m.cost_usd), money(c.cost_usd));
-      return html;
-    }
-    function statUaSplitHtml(kind, view) {
-      if (!view || view.legacy || !view.blk) return "";
-      var blk = view.blk;
-      var m = blk.main || {}, c = blk.children || {};
-      if (!(c.total > 0)) return "";   /* 无已确认子用量不渲染；不可用态不伪造分区 */
-      var total = (m.total || 0) + (c.total || 0);
-      if (!(total > 0)) return "";
-      var w = statUaTrackWidths(m.total || 0, c.total || 0);
-      if (!w) return "";
-      var uaKind = "ua:" + kind;
-      var open = statScopeOpenKind === uaKind;
-      var aria = L("主代理 " + statUaPctText(m.total, total) + " · 子代理 " + statUaPctText(c.total, total) + "（合计 " + fmt(total) + " tokens）",
-        "Main agent " + statUaPctText(m.total, total) + " · subagents " + statUaPctText(c.total, total) + " (total " + fmt(total) + " tokens)");
-      var popInner = '<div class="zu-ua-pop-t">' + ttEsc(L("主子代理拆分明细", "Main / subagent breakdown")) + '</div>' +
-        '<table class="zu-ua-pop-tb"><thead><tr><th class="zu-ua-pl"></th>' +
-        '<th class="zu-ua-ph">' + ttEsc(L("主", "Main")) + '</th><th class="zu-ua-ph">' + ttEsc(L("子", "Sub")) + '</th></tr></thead>' +
-        '<tbody>' + statUaPopRows(m, c, !!(state.cost && typeof m.cost_usd === "number")) + '</tbody></table>' +
-        (kind === "session" && !mobileMode
-          ? '<div class="zu-ua-pop-act"><button type="button" class="zu-ua-subopen" data-zu-ua-subopen="1">' +
-            ttEsc(L("查看子代理面板", "Open subagents panel")) + ' ›</button></div>'
-          : "");
-      return '<div class="zu-ua-split">' +
-        '<div class="zu-ua-track" role="img" aria-label="' + escAttr(aria) + '" title="' + escAttr(aria) + '">' +
-        '<span class="zu-ua-seg zu-ua-seg-main" style="width:' + w.main.toFixed(3) + '%"></span>' +
-        '<span class="zu-ua-seg zu-ua-seg-child" style="width:' + w.child.toFixed(3) + '%"></span></div>' +
-        '<div class="zu-ua-legend">' +
-        '<span class="zu-ua-li"><i class="zu-ua-dot zu-ua-dot-main"></i>' + ttEsc(L("主代理", "Main agent")) +
-        ' <b title="' + escAttr(String(m.total || 0)) + '">' + ttEsc(fmt(m.total || 0)) + '</b> · ' + ttEsc(statUaPctText(m.total, total)) + '</span>' +
-        '<span class="zu-ua-li"><i class="zu-ua-dot zu-ua-dot-child"></i>' + ttEsc(L("子代理", "Subagents")) +
-        ' <b title="' + escAttr(String(c.total || 0)) + '">' + ttEsc(fmt(c.total || 0)) + '</b> · ' + ttEsc(statUaPctText(c.total, total)) + '</span>' +
-        '<span class="zu-ua-sp"></span>' +
-        '<button type="button" class="zu-ua-more" data-zu-ua-toggle="' + escAttr(uaKind) + '" aria-expanded="' + (open ? "true" : "false") +
-        '" aria-controls="zu-ua-pop-' + escAttr(kind) + '" aria-haspopup="true">' + ttEsc(L("拆分明细", "Usage breakdown")) + ' ›</button>' +
-        '</div>' +
-        '<div class="zu-ua-pop" id="zu-ua-pop-' + escAttr(kind) + '" data-zu-ua-pop="' + escAttr(uaKind) + '"' + (open ? "" : " hidden") + '>' + popInner + '</div>' +
-        '</div>';
-    }
-    function statUaNoteHtml(view) {
-      if (!view || !view.note) return "";
-      var n = view.note;
-      var t = "";
-      if (n.type === "partial") {
-        t = n.reason === "evidence"
-          ? L("部分子代理请求归属未确认 · 已确认部分已计入", "Some subagent requests are unattributed · confirmed usage is included")
-          : L("部分归属 · 仅计入已确认子代理用量", "Partial attribution · confirmed subagent usage only");
-        if (n.unconfirmed && typeof n.unconfirmed.total === "number" && n.unconfirmed.total > 0)
-          t += L("；另有 " + fmt(n.unconfirmed.total) + " tokens 归属待确认", "; " + fmt(n.unconfirmed.total) + " tokens pending attribution");
-      } else if (n.type === "unavailable") {
-        t = n.reason === "legacy"
-          ? L("当前仅主代理口径，子代理用量未计入（旧版数据）", "Main-agent-only scope; subagent usage not included (legacy snapshot)")
-          : L("子代理归属数据不可用 · 当前数值仅含主代理，不能视为完整合计", "Subagent attribution unavailable · main agent only, not a complete total");
+      var labels = {
+        total: kind === "turn" ? L("本轮合计", "Turn total")
+          : kind === "session" ? L("合计消耗", "Total usage")
+          : kind === "today" ? L("今日合计", "Today total")
+          : kind === "project" ? L("项目合计", "Project total")
+          : L("全部项目合计", "All projects total"),
+        main: L("主会话", "Main sessions"),
+        child: L("子会话", "Subsessions")
+      };
+      var M = {
+        state: "fallback", kind: kind,
+        blk: null, m: null, c: null, a: null,
+        rows: { total: null, requests: null, input: null, output: null, cache_read: null, cost_usd: null },
+        token: { main: null, child: null, total: null, mainPct: null, childPct: null, mainPctText: "", childPctText: "", hasRatio: false },
+        fee: { on: !!opts.cost, main: null, child: null, total: null, valid: false, hasRatio: false, mainPct: null, childPct: null, mainPctText: "", childPctText: "" },
+        childCount: null, hasDetail: false,
+        detailTitle: kind === "turn" ? L("本轮消耗明细", "Turn usage breakdown")
+          : kind === "session" ? L("会话消耗明细", "Session usage breakdown")
+          : kind === "today" ? L("今日消耗明细", "Today usage breakdown")
+          : kind === "project" ? L("当前项目消耗明细", "Current project usage breakdown")
+          : L("全部项目消耗明细", "All projects usage breakdown"),
+        labels: labels, note: null,
+        identity: statUaIdentityOf(kind, base, d),
+        costOn: !!opts.cost, mobile: !!opts.mobile, subListLen: null
+      };
+      var partialNote = function (blk2) {
+        return (blk2 && blk2.reason === "evidence")
+          ? { type: "partial", text: L("部分子代理请求归属未确认 · 已确认部分已计入", "Some subagent requests are unattributed · confirmed usage is included") }
+          : { type: "partial", text: L("部分归属 · 仅计入已确认子代理用量", "Partial attribution · confirmed subagent usage only") +
+              (blk2 && blk2.unconfirmed && isNum(blk2.unconfirmed.total) && blk2.unconfirmed.total > 0
+                ? L("；另有 " + fmt(blk2.unconfirmed.total) + " tokens 归属待确认", "; " + fmt(blk2.unconfirmed.total) + " tokens pending attribution") : "") };
+      };
+      /* 0. 移动精简：原基础统计 */
+      if (M.mobile) return M;
+      var blk = (view && !view.legacy && view.blk) ? view.blk : null;
+      /* 消费端版本门（v321/F12 延伸）：scope 路径 statUaView 不经 statUaBlockOf 的
+       * v 门，这里对包装 v≠1 一律按缺块降级（fail-closed，不拿未知形状冒充现行统计） */
+      if (blk) {
+        var auWrap = scopeKind ? (base && base.agentUsage) : (d && d.agentUsage);
+        if (auWrap && auWrap.v !== 1) blk = null;
       }
-      if (!t) return "";
-      return '<div class="zu-ua-note">' + ttEsc(t) + '</div>';
+      /* 1. 无块/未知版本 → fallback（会话有旧 sub 证据→legacy「仅主」注记；范围类中性） */
+      if (!blk) {
+        if (!scopeKind && view && view.note && view.note.type === "unavailable" && view.note.reason === "legacy")
+          M.note = { type: "legacy", text: L("当前仅主代理口径，子代理用量未计入（旧版数据）", "Main-agent-only scope; subagent usage not included (legacy snapshot)") };
+        else if (scopeKind)
+          M.note = { type: "nosplit", text: L("主子拆分不可用", "Main/sub split unavailable") };
+        return M;
+      }
+      M.blk = blk;
+      var st = blk.status;
+      var m = blk.main || null, c = blk.children || null, a = blk.combined || null;
+      M.m = m; M.c = c; M.a = a;
+      M.childCount = raw(scopeKind ? blk.childrenSessions : blk.childrenCount);
+      /* 2. unavailable/error（含未知枚举）→ fallback 原因保留 */
+      if (st !== "complete" && st !== "partial") {
+        M.note = { type: "unavailable", text: L("子代理归属数据不可用 · 当前数值仅含主代理，不能视为完整合计", "Subagent attribution unavailable · main agent only, not a complete total") };
+        return M;
+      }
+      var conserve = function () {
+        /* 四态："ok" | "missing"（缺槽/非有限→fallback）| "negative"（负值→warning）
+         * | "mismatch"（整数严格 m+c!==a→warning）。缺失与不守恒严格分路（冻结 §1.1.4）。 */
+        var keys = ["total", "requests", "input", "output"], i;
+        for (i = 0; i < keys.length; i++) {
+          var k = keys[i];
+          if (!isNum(m[k]) || !isNum(c[k]) || !isNum(a[k])) return "missing";
+        }
+        for (i = 0; i < keys.length; i++) {
+          var k2 = keys[i];
+          if (m[k2] < 0 || c[k2] < 0 || a[k2] < 0) return "negative";
+        }
+        for (i = 0; i < keys.length; i++) {
+          var k3 = keys[i];
+          if (m[k3] + c[k3] !== a[k3]) return "mismatch";
+        }
+        return "ok";
+      };
+      /* 3. partial：三分区齐且可核对 → confirmed；只有 main → incomplete；其余 fallback */
+      if (st === "partial") {
+        if (m && c && a) {
+          var cv = conserve();
+          if (cv === "ok") {
+            M.state = "confirmed";
+            M.rows = { total: slot(m, c, a, "total"), requests: slot(m, c, a, "requests"), input: slot(m, c, a, "input"), output: slot(m, c, a, "output"), cache_read: slot(m, c, a, "cache_read"), cost_usd: slot(m, c, a, "cost_usd") };
+            /* partial 原因先落，再叠坏价注记：uaFillTokenFee 对已有注记是追加，顺序反了会被整体覆盖 */
+            M.note = partialNote(blk);
+            uaFillTokenFee(M, pctText);
+            M.hasDetail = true;
+            M.labels.total = L("已确认合计", "Confirmed total");
+            M.labels.child = L("子会话（已确认）", "Subsessions (confirmed)");
+            return M;
+          }
+          if (cv === "mismatch" || cv === "negative") {
+            /* 三分区齐全但不守恒/负值：同 DESIGN 行 6——不展示误导性拆分，标「统计待核对」并保留 partial 原因 */
+            M.state = "warning";
+            var pn = partialNote(blk);
+            M.note = { type: "conflict", text: pn.text + "；" + L("统计待核对：主子分区与合计不一致，拆分展示暂停", "Needs review: main/sub partitions do not reconcile with the combined total; split view paused") };
+            return M;
+          }
+          M.state = "fallback";
+          M.note = partialNote(blk);
+          return M;
+        }
+        if (m && !c && !a) {
+          M.state = "incomplete";
+          M.hasDetail = false;
+          M.labels.main = L("主会话（仅主）", "Main sessions (main only)");
+          M.note = partialNote(blk);
+          return M;
+        }
+        M.state = "fallback";
+        M.note = partialNote(blk);
+        return M;
+      }
+      /* 4. complete：缺失/非法 → fallback；负数或不守恒 → warning；scope 合计冲突 →
+       * warning；c 双零 → compact；否则 split。 */
+      if (!(m && c && a)) {
+        M.note = { type: "nosplit", text: L("主子拆分不可用", "Main/sub split unavailable") };
+        return M;
+      }
+      var cv2 = conserve();
+      if (cv2 === "missing") {
+        M.note = { type: "nosplit", text: L("主子拆分不可用", "Main/sub split unavailable") };
+        return M;
+      }
+      if (cv2 === "mismatch") {
+        M.state = "warning";
+        M.note = { type: "conflict", text: L("统计待核对：主子分区与合计不一致，拆分展示暂停", "Needs review: main/sub partitions do not reconcile with the combined total; split view paused") };
+        return M;
+      }
+      if (cv2 === "negative") {
+        M.state = "warning";
+        M.note = { type: "conflict", text: L("统计待核对：分区出现负值，拆分展示暂停", "Needs review: negative partition value; split view paused") };
+        return M;
+      }
+      if (scopeKind && isNum(base.total) && base.total !== a.total) {
+        M.state = "warning";
+        M.note = { type: "conflict", text: L("统计待核对：拆分合计与统计口径不一致，拆分展示暂停", "Needs review: split combined total disagrees with the card total; split view paused") };
+        return M;
+      }
+      if (c.total === 0 && c.requests === 0) {
+        /* compact（明确无子）：三分区已守恒可核对，rows 照常给原始值（采集器读合计） */
+        M.state = "compact";
+        M.rows = { total: slot(m, c, a, "total"), requests: slot(m, c, a, "requests"), input: slot(m, c, a, "input"), output: slot(m, c, a, "output"), cache_read: slot(m, c, a, "cache_read"), cost_usd: slot(m, c, a, "cost_usd") };
+        return M;
+      }
+      M.state = "split";
+      M.rows = { total: slot(m, c, a, "total"), requests: slot(m, c, a, "requests"), input: slot(m, c, a, "input"), output: slot(m, c, a, "output"), cache_read: slot(m, c, a, "cache_read"), cost_usd: slot(m, c, a, "cost_usd") };
+      uaFillTokenFee(M, pctText);
+      M.hasDetail = true;
+      return M;
+    }
+    /* v922 内部：token/fee 分区填充（split/confirmed 共用）。占比文案主实算+子补数；
+     * 费用 8 位精度对账，任一侧缺价/不等 → 合计 —（两侧照显）；badPrice 加低强调注记。 */
+    function uaFillTokenFee(M, pctText) {
+      var isNum = function (x) { return typeof x === "number" && isFinite(x); };
+      var m = M.m, c = M.c, a = M.a;
+      M.token.main = m.total; M.token.child = c.total; M.token.total = a.total;
+      if (a.total > 0 && m.total >= 0 && c.total >= 0) {
+        var mp = m.total / a.total * 100;
+        var pair = pctText(mp, 100 - mp);
+        M.token.mainPct = mp; M.token.childPct = 100 - mp;
+        M.token.mainPctText = pair[0]; M.token.childPctText = pair[1];
+        M.token.hasRatio = true;
+      }
+      var mv = isNum(m.cost_usd) ? m.cost_usd : null;
+      var cvv = isNum(c.cost_usd) ? c.cost_usd : null;
+      var av = isNum(a.cost_usd) ? a.cost_usd : null;
+      M.fee.main = mv; M.fee.child = cvv; M.fee.total = null;
+      var valid = mv !== null && cvv !== null && av !== null && mv >= 0 && cvv >= 0 && av >= 0 &&
+        Math.round((mv + cvv) * 1e8) === Math.round(av * 1e8);
+      if (valid) M.fee.total = av;
+      M.fee.valid = valid;
+      /* 两侧有价、合计不等（badPrice）：合计 —，标志与文案独立于 M.note（不覆盖
+       * partial 等既有注记；两注记并存时追加） */
+      M.fee.conflict = false; M.fee.conflictText = "";
+      if (mv !== null && cvv !== null && av !== null && !valid) {
+        M.fee.conflict = true;
+        /* J F-4：归因分流——负值（非求和不符）与两侧之和≠合计分别给文案 */
+        M.fee.conflictText = (mv < 0 || cvv < 0 || av < 0)
+          ? L("预估费用待核对：分区费用出现负值", "Cost needs review: negative partition cost")
+          : L("预估费用待核对：合计与两侧之和不一致", "Cost needs review: total does not match the sum of both sides");
+        M.note = M.note ? { type: M.note.type, text: M.note.text + "；" + M.fee.conflictText }
+          : { type: "badprice", text: M.fee.conflictText };
+      }
+      if (M.fee.on && valid && av > 0 && (M.state === "split" || M.state === "confirmed")) {
+        var fp = mv / av * 100;
+        var pair2 = pctText(fp, 100 - fp);
+        M.fee.mainPct = fp; M.fee.childPct = 100 - fp;
+        M.fee.mainPctText = pair2[0]; M.fee.childPctText = pair2[1];
+        M.fee.hasRatio = true;
+      }
+    }
+    /* v922 三列摘要（split/confirmed/incomplete；其余状态返回 ""，由装配处回退
+     * statInspectorCore 紧凑头部）。DOM 钩子冻结于接口冻结 §2.2。 */
+    function statUaSummaryHtml(kind, M, v) {
+      if (!M || (M.state !== "split" && M.state !== "confirmed" && M.state !== "incomplete")) return "";
+      var v2 = v || {};
+      var uaKind = "ua:" + kind;
+      var ident = M.identity || "";
+      /* 身份门：kind 相同但记录身份不匹配（换目标未清状态）→ 视为关闭并清空 */
+      if (typeof statScopeOpenKind !== "undefined" && statScopeOpenKind === uaKind &&
+          typeof statPopOpenIdentity !== "undefined" && statPopOpenIdentity !== "" && statPopOpenIdentity !== ident) {
+        statPopIdentityReset();
+      }
+      var open = statScopeOpenKind === uaKind;
+      var numTxt = function (x) { return (typeof x === "number" && isFinite(x)) ? fmt(x) : "—"; };
+      var bigV = function (x) {
+        var known = typeof x === "number" && isFinite(x);
+        var txt = known ? fmt(x) : "—";
+        /* title 给原始全值（冻结 §2.2：缩写可读、title 原值） */
+        return '<div class="zu-ua-v' + (known ? turnVBkt(txt) : "") + '"' +
+          (known ? ' data-v="' + x + '" title="' + escAttr(String(x)) + '"' : "") + '>' + ttEsc(txt) + '</div>';
+      };
+      var kLine = function (label, dotCls, pctText2) {
+        return '<div class="zu-ua-k">' + (dotCls ? '<i class="zu-ua-dot ' + dotCls + '"></i>' : "") + ttEsc(label) +
+          (pctText2 ? ' <span class="zu-ua-pct">' + ttEsc(pctText2) + '</span>' : "") + '</div>';
+      };
+      var feeLine = function (val, extra) {
+        if (!M.fee.on) return "";
+        return '<div class="zu-ua-fee">' + ttEsc(L("估价", "Est.")) + ' <b>' + ttEsc(val) + '</b>' + (extra || "") + '</div>';
+      };
+      var moneyTxt = function (x) { return (typeof x === "number" && isFinite(x) && x >= 0) ? fmtMoney(x) : "—"; };
+      var incomplete = M.state === "incomplete";
+      var scopeFxq = kind === "turn" ? L("本轮", "this turn") : kind === "session" ? L("本会话", "this session")
+        : kind === "today" ? L("今日", "today") : kind === "project" ? L("当前项目", "this project") : L("全部项目", "all projects");
+      var badPrice = !!M.fee.conflict;
+      /* 估价帮助问号只挂合计列（接口冻结 §2.2：fee 行内 fxqIcon(models, 范围)） */
+      var totalFee = feeLine(moneyTxt(M.fee.total),
+        (badPrice ? '<span class="zu-ua-fee-warn" title="' + escAttr(M.fee.conflictText || "") + '">' + ttEsc(L("待核对", "review")) + '</span>' : "") +
+        (M.fee.on ? fxqIcon(v2.models, scopeFxq) : ""));
+      var cols =
+        '<div class="zu-ua-col zu-ua-col--total" data-zu-ua-col="total">' +
+          kLine(M.labels.total, "", "") + bigV(M.a ? M.a.total : null) + totalFee + '</div>' +
+        '<div class="zu-ua-col zu-ua-col--main" data-zu-ua-col="main">' +
+          kLine(M.labels.main, "zu-ua-dot-main", M.token.hasRatio ? M.token.mainPctText : "") +
+          bigV(M.m ? M.m.total : null) + feeLine(moneyTxt(M.fee.main), "") + '</div>' +
+        '<div class="zu-ua-col zu-ua-col--child" data-zu-ua-col="child">' +
+          kLine(M.labels.child, "zu-ua-dot-child", M.token.hasRatio ? M.token.childPctText : "") +
+          bigV(M.c ? M.c.total : null) + feeLine(moneyTxt(M.fee.child), "") + '</div>';
+      var splitRow = "";
+      if (!incomplete) {
+        /* 双零（hasRatio=false）不画比例：不渲染轨道元素，按钮靠右（zu-ua-trackless） */
+        var hasRatio = M.token.hasRatio;
+        var mp3 = (hasRatio ? M.token.mainPct : 0), cp3 = (hasRatio ? M.token.childPct : 0);
+        var aria = L("主会话 " + (hasRatio ? M.token.mainPctText : "—") + " · 子会话 " + (hasRatio ? M.token.childPctText : "—") + "（合计 " + numTxt(M.a ? M.a.total : null) + " tokens）",
+          "Main sessions " + (hasRatio ? M.token.mainPctText : "—") + " · subsessions " + (hasRatio ? M.token.childPctText : "—") + " (total " + numTxt(M.a ? M.a.total : null) + " tokens)");
+        splitRow = '<div class="zu-ua-split' + (hasRatio ? "" : " zu-ua-trackless") + '">' +
+          (hasRatio ? '<div class="zu-ua-track" role="img" aria-label="' + escAttr(aria) + '" data-zu-ua-bar="token"' +
+          ' data-main-pct="' + mp3.toFixed(3) + '" data-child-pct="' + cp3.toFixed(3) + '">' +
+          (mp3 > 0 ? '<span class="zu-ua-seg zu-ua-seg-main" style="width:' + mp3.toFixed(3) + '%"></span>' : "") +
+          (cp3 > 0 ? '<span class="zu-ua-seg zu-ua-seg-child" style="width:' + cp3.toFixed(3) + '%"></span>' : "") +
+          '</div>' : "") +
+          '<button type="button" class="zu-ua-more" data-zu-ua-toggle="' + escAttr(uaKind) + '" data-zu-ident="' + escAttr(ident) + '"' +
+          ' aria-expanded="' + (open ? "true" : "false") + '" aria-controls="zu-ua-pop-' + escAttr(kind) + '" aria-haspopup="dialog">' +
+          ttEsc(L("拆分明细", "Usage breakdown")) + '</button>' +
+          '<div class="zu-ua-pop" id="zu-ua-pop-' + escAttr(kind) + '" data-zu-ua-pop="' + escAttr(uaKind) + '"' +
+          ' role="dialog" aria-label="' + escAttr(M.detailTitle) + '"' + (open ? "" : " hidden") + '>' + statUaDetailHtml(kind, M) + '</div>' +
+          '</div>';
+      }
+      var tps = (typeof v2.tps === "number" && isFinite(v2.tps)) ? v2.tps : v2.avg_tps;
+      /* 四格各包 .zu-ua-ioitem（冻结 §2.2）：复用 insKvItem 的缓存/思考构成条与 title */
+      var ioItem = function (inner) { return '<div class="zu-ua-ioitem">' + inner + '</div>'; };
+      var io =
+        '<div class="zu-ua-io">' +
+        ioItem(insKvItem('<span class="zu-kpi-label">' + ttEsc(L("输入", "Input")) + '</span>', ttEsc(fmt(v2.input || 0)), "", statCompBar(v2.cache_read, v2.input, "cache"))) +
+        ioItem(insKvItem(ttEsc(L("输出", "Output")), ttEsc(fmt(v2.output || 0)), "", statCompBar(v2.reasoning, v2.output, "think"))) +
+        ioItem(insKvItem('<span title="' + escAttr(L("平均输出速度", "Avg output rate")) + '">' + ttEsc(L("均速", "Rate")) + '</span>',
+          (typeof tps === "number" && isFinite(tps) && tps > 0)
+            ? '<b class="' + tpsBand(tps).cls + '">' + ttEsc(tps.toFixed(1)) + '</b> <small>t/s</small>' : "—")) +
+        ioItem(insKvItem(ttEsc(L("请求", "Requests")), ttEsc(countFmt(v2.requests || 0)))) +
+        '</div>';
+      return '<div class="zu-ua-sum" data-zu-ua-state="' + M.state + '" data-zu-ident="' + escAttr(ident) + '">' +
+        '<div class="zu-ua-cols">' + cols + '</div>' + splitRow + io + '</div>';
+    }
+    /* v922 浮层内部：标题行/四列表格/底部双轨/底部跳转（由 SummaryHtml 调用）。
+     * 行序冻结：Token 用量、Token 占比、输入、输出、缓存读取、‖、预估费用、费用
+     * 占比、请求次数；费用两行与费用轨随 M.fee 门控。 */
+    function statUaDetailHtml(kind, M) {
+      var isNum = function (x) { return typeof x === "number" && isFinite(x); };
+      var fmtT = function (x) { return isNum(x) ? fmt(x) : "—"; };
+      var fmtN = function (x) { return isNum(x) ? countFmt(x) : "—"; };
+      var moneyTxt = function (x) { return (isNum(x) && x >= 0) ? fmtMoney(x) : "—"; };
+      var r = M.rows || {};
+      var cell = function (raw2, fmtFn, total) {
+        var known = isNum(raw2);
+        var text = known ? fmtFn(raw2) : "—";
+        return '<td class="zu-ua-pv' + (total ? " zu-ua-pt" : "") + '"' +
+          (known ? ' data-v="' + raw2 + '" title="' + escAttr(String(raw2)) + '"' : "") + '>' + ttEsc(text) + '</td>';
+      };
+      var row = function (key, label, mv, cv, av, fmtFn) {
+        return '<tr data-zu-ua-row="' + key + '"><td class="zu-ua-pl">' + ttEsc(label) + '</td>' +
+          cell(mv, fmtFn, false) + cell(cv, fmtFn, false) + cell(av, fmtFn, true) + '</tr>';
+      };
+      var pctCell = function (text) { return '<td class="zu-ua-pv">' + (text ? ttEsc(text) : "—") + '</td>'; };
+      var slotOf = function (k, side) { return (r[k] && r[k][side] != null) ? r[k][side] : null; };
+      var rows = "";
+      rows += row("total", L("Token 用量", "Token usage"), slotOf("total", "m"), slotOf("total", "c"), slotOf("total", "a"), fmtT);
+      rows += '<tr data-zu-ua-row="pct"><td class="zu-ua-pl">' + ttEsc(L("Token 占比", "Token share")) + '</td>' +
+        pctCell(M.token.hasRatio ? M.token.mainPctText : "") + pctCell(M.token.hasRatio ? M.token.childPctText : "") +
+        '<td class="zu-ua-pv zu-ua-pt">' + (M.token.hasRatio ? "100%" : "—") + '</td></tr>';
+      rows += row("input", L("输入", "Input"), slotOf("input", "m"), slotOf("input", "c"), slotOf("input", "a"), fmtT);
+      rows += row("output", L("输出", "Output"), slotOf("output", "m"), slotOf("output", "c"), slotOf("output", "a"), fmtT);
+      rows += row("cache_read", L("缓存读取", "Cache read"), slotOf("cache_read", "m"), slotOf("cache_read", "c"), slotOf("cache_read", "a"), fmtT);
+      rows += '<tr class="zu-ua-psep" aria-hidden="true"><td colspan="4"></td></tr>';
+      if (M.fee.on) {
+        rows += row("cost", L("预估费用", "Estimated cost"), (M.fee.main !== null && M.fee.main >= 0) ? M.fee.main : null, (M.fee.child !== null && M.fee.child >= 0) ? M.fee.child : null, (M.fee.total !== null && M.fee.total >= 0) ? M.fee.total : null, moneyTxt);
+        if (M.fee.hasRatio)
+          rows += '<tr data-zu-ua-row="cost_pct"><td class="zu-ua-pl">' + ttEsc(L("费用占比", "Cost share")) + '</td>' +
+            pctCell(M.fee.mainPctText) + pctCell(M.fee.childPctText) + '<td class="zu-ua-pv zu-ua-pt">100%</td></tr>';
+      }
+      rows += row("requests", L("请求次数", "Requests"), slotOf("requests", "m"), slotOf("requests", "c"), slotOf("requests", "a"), fmtN);
+      var barRow = function (label, barKey, mainPct, childPct, mainText, childText, extraAttr) {
+        return '<div class="zu-ua-bar-row"' + (extraAttr || "") + '><span class="zu-ua-bar-l">' + ttEsc(label) + '</span>' +
+          '<b class="zu-ua-pct-l">' + ttEsc(mainText) + '</b>' +
+          '<span class="zu-ua-bar-t" data-zu-ua-bar="' + barKey + '" data-main-pct="' + mainPct.toFixed(3) + '" data-child-pct="' + childPct.toFixed(3) + '">' +
+          (mainPct > 0 ? '<i class="zu-ua-seg zu-ua-seg-main" style="width:' + mainPct.toFixed(3) + '%"></i>' : "") +
+          (childPct > 0 ? '<i class="zu-ua-seg zu-ua-seg-child" style="width:' + childPct.toFixed(3) + '%"></i>' : "") +
+          '</span><b class="zu-ua-pct-r">' + ttEsc(childText) + '</b></div>';
+      };
+      var bars = "";
+      if (M.token.hasRatio)
+        bars += barRow(L("Token 构成", "Token mix"), "pop-token", M.token.mainPct, M.token.childPct, M.token.mainPctText, M.token.childPctText, "");
+      if (M.fee.on && M.fee.hasRatio)
+        bars += barRow(L("费用构成", "Cost mix"), "fee", M.fee.mainPct, M.fee.childPct, M.fee.mainPctText, M.fee.childPctText, ' data-zu-ua-barrow="fee"');
+      var subBtn = "";
+      if (kind === "session" && !M.mobile) {
+        /* 底部跳转：sub.list 长度与 childrenCount 一致才写数（不把截断/运行中列表
+         * 冒充完整计数），否则沿用既有「查看子代理面板」入口文案 */
+        var subTxt = (typeof M.subListLen === "number" && M.childCount !== null && M.subListLen === M.childCount)
+          ? L("查看 " + M.subListLen + " 个子会话", "View " + M.subListLen + " subsessions")
+          : L("查看子代理面板", "Open subagents panel");
+        subBtn = '<div class="zu-ua-pop-act"><button type="button" class="zu-ua-subopen" data-zu-ua-subopen="1">' + ttEsc(subTxt) + ' ›</button></div>';
+      }
+      return '<div class="zu-ua-pop-h"><div class="zu-ua-pop-t">' + ttEsc(M.detailTitle) + '</div>' +
+        '<button type="button" class="zu-ua-pop-x" data-zu-ua-close="1" aria-label="' + escAttr(L("关闭", "Close")) + '">×</button></div>' +
+        '<div class="zu-ua-pop-body"><table class="zu-ua-pop-tb"><thead><tr><th class="zu-ua-pl">' + ttEsc(L("指标", "Metric")) + '</th>' +
+        '<th class="zu-ua-ph"><i class="zu-ua-dot zu-ua-dot-main"></i>' + ttEsc(L("主会话", "Main sessions")) + '</th>' +
+        '<th class="zu-ua-ph"><i class="zu-ua-dot zu-ua-dot-child"></i>' + ttEsc(L("子会话", "Subsessions")) + '</th>' +
+        '<th class="zu-ua-ph">' + ttEsc(L("合计", "Total")) + '</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+        (bars ? '<div class="zu-ua-bars">' + bars + '</div>' : "") + subBtn + '</div>';
+    }
+    /* v922 注记：签名由 (view) 改为 (M)——M.note 在模型内已备好全文案。 */
+    function statUaNoteHtml(M) {
+      if (!M || !M.note || !M.note.text) return "";
+      /* nosplit（范围聚合缺块的「主子拆分不可用」）为中性说明，不用警示配色 */
+      var neutral = M.note.type === "nosplit";
+      return '<div class="zu-ua-note' + (neutral ? " zu-ua-note-neutral" : "") + '">' + ttEsc(M.note.text) + '</div>';
+    }
+    /* v922 浮层定位（同步执行，禁 rAF/定时器/监听）：目标=浮层完全落在 .tbody 可见
+     * 盒内。先复位再量测；向下→向上→取较大侧并 max-height 内滚（标题/关闭恒可达）。 */
+    function statUaPopPlace() {
+      if (typeof tip === "undefined" || !tip || !tip.querySelector) return;
+      /* v922.1：关闭态浮层保持布局（[hidden]→visibility 隐藏，见 CSS），无论开关都可量测，
+       * 故 drawTip 尾可预置定位、toggle 打开零量测 */
+      var pop = null;
+      try { pop = tip.querySelector("[data-zu-ua-pop]"); } catch (_) { return; }
+      if (!pop) return;
+      var split = pop.parentNode;
+      var btn = null;
+      if (split && split.children) {
+        for (var i = 0; i < split.children.length; i++) {
+          var el = split.children[i];
+          if (el.getAttribute && el.getAttribute("data-zu-ua-toggle")) { btn = el; break; }
+        }
+      }
+      pop.style.maxHeight = "";
+      pop.style.top = "calc(100% + 4px)";
+      var popH = pop.offsetHeight;
+      var tbody = tip.querySelector(".tbody") || tip;
+      var tRect = tbody.getBoundingClientRect();
+      var bRect = (btn || pop).getBoundingClientRect();
+      var sRect = (split || pop).getBoundingClientRect();
+      var below = tRect.bottom - (bRect.bottom + 4) - 4;
+      var above = (bRect.top - 4) - tRect.top - 4;
+      var topPx;
+      if (popH <= below) {
+        topPx = bRect.bottom - sRect.top + 4;
+      } else if (popH <= above) {
+        topPx = bRect.top - sRect.top - 4 - popH;
+      } else {
+        var side = Math.max(below, above);
+        pop.style.maxHeight = Math.max(side, 0) + "px";
+        var clamped = Math.min(popH, Math.max(side, 0));
+        topPx = above > below ? (bRect.top - sRect.top - 4 - clamped) : (bRect.bottom - sRect.top + 4);
+      }
+      pop.style.top = Math.round(topPx) + "px";
+      if (typeof statPopPlaced !== "undefined") statPopPlaced = pop;
+    }
+    /* v922 drawTip 重建后对账（08 display:block 后守卫调用）：拆分浮层在则**预置定位**
+     * （无论当前是否展开——此刻卡体刚重建、布局即将被 positionTip 刷新，量测成本并入
+     * 首开/刷新相位；toggle 打开时命中 statPopPlaced 即零量测）；打开中的浮层若随新内容
+     * 消失（数据不再可拆）→ 清状态并回焦有效控件。 */
+    function statPopReconcile() {
+      if (typeof tip === "undefined" || !tip || !tip.querySelector) return;
+      var openUa = !!statScopeOpenKind && String(statScopeOpenKind).indexOf("ua:") === 0;
+      var pop = null;
+      try { pop = tip.querySelector("[data-zu-ua-pop]"); } catch (_) { }
+      if (pop) {
+        /* 切范围（cur↔all）或切卡后重建：开启态指向的旧 kind 已不存在于本卡 → 不复用（身份门之外的 kind 级兜底） */
+        var popKind = pop.getAttribute && pop.getAttribute("data-zu-ua-pop") || "";
+        if (openUa && popKind !== statScopeOpenKind) { statPopIdentityReset(); openUa = false; }
+        statUaPopPlace();
+        return;
+      }
+      /* J F-3：浮层随新内容消失时释放预置引用（不滞留游离节点） */
+      if (typeof statPopPlaced !== "undefined") statPopPlaced = null;
+      if (!openUa) return;
+      statPopIdentityReset();
+      var back = tip.querySelector(".zu-scope-btn") || (typeof tipFor !== "undefined" && tipFor) || null;
+      if (back && back.focus) { try { back.focus(); } catch (_) { } }
     }
     /* 拆分弹层内「查看子代理面板」：经状态条既有 .zu-sub 入口触发（同一次用户
      * 激活只提交一次；面板已 pinned 时不重复点击）。 */
@@ -3938,6 +4433,9 @@
          * 身份仍取主轮原值（lt），合并数字与拆分来自 agentUsage.turn。 */
         var turnUa = statUaView("turn", lt, d);
         var tv = turnUa.v;
+        /* v922 方案 B：三列摘要模型（六态）；三态替换紧凑头部，活动摘要去重请求项 */
+        var turnM = statUaModel("turn", turnUa, lt, d, { cost: !!state.cost, mobile: (typeof mobileMode !== "undefined" && !!mobileMode) });
+        var turnUaMain = turnM.state === "split" || turnM.state === "confirmed" || turnM.state === "incomplete";
         var turnUaMainOnly = !turnUa.legacy && tv.uaChildren > 0 && !tv.uaToolsCombined;
         var turnTotalLabel = turnUa.legacy
           ? (turnUa.tag === "main" ? L("Token 用量（仅主，未完整统计）", "Token usage (main only, incomplete)") : L("Token 总用量", "Total tokens"))
@@ -3945,7 +4443,7 @@
             ? (turnUa.tag === "partial" ? L("Token 总用量（已确认）", "Total tokens (confirmed)") : L("Token 总用量", "Total tokens"))
             : (turnUa.tag === "main" ? L("Token 用量（仅主，未完整统计）", "Token usage (main only, incomplete)") : L("Token 总用量", "Total tokens")));
         var turnTps = (typeof tv.tps === "number" && isFinite(tv.tps)) ? tv.tps : tv.avg_tps;
-        var turnAct = statActivityBuild("turn", tv, { startMs: tv.started, endMs: tv.ended, uaMainOnly: turnUaMainOnly });
+        var turnAct = statActivityBuild("turn", tv, { startMs: tv.started, endMs: tv.ended, uaMainOnly: turnUaMainOnly, skipRequests: turnUaMain });
         var turnMCnt = (typeof tv.models_total === "number" && isFinite(tv.models_total)) ? tv.models_total : (Array.isArray(tv.models) ? tv.models.length : 0);
         var turnHeadRight = turnMCnt > 0 ? '<span class="zu-ana-count">' + ttEsc(countFmt(turnMCnt) + L(" 个模型", " models")) + '</span>' : "";
         it(ico('<path d="M5 3.5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-6.5 4V5.5a2 2 0 0 1 1.5-2z"/><path d="M7.5 8.5h9m-9 4h6"/>') +
@@ -3956,9 +4454,9 @@
           statCompactStyle("turn") +
           '<div class="zu-stat-tip zu-stat-tip--turn" data-zu-w="' + statTipWidth("turn") + '" data-zu-density="' + zuDensity() + '">' +
           statHead(L("本轮", "Latest turn"), turnScopeBadge, "", "", statDetailBtn("turn"),
-            { kind: "turn", text: turnScopeParts.length ? turnScopeParts.join(" · ") : turnScopeBadge }) +
+            { kind: "turn", text: turnScopeParts.length ? turnScopeParts.join(" · ") : turnScopeBadge, ident: turnM.identity }) +
           (function () { statDetailData.turn = { sessionId: sess.sid || "", turnEndedMs: lt.ended || 0, turnId: lt.turn_id || "", chartStamp: statChartStampUA("turn", lt) }; return ""; })() +
-          statInspectorCore(
+          (turnUaMain ? statUaSummaryHtml("turn", turnM, tv) : statInspectorCore(
             '<div class="zu-ins-tval">' + ttEsc(fmt(tv.total || 0)) + '</div><div class="zu-ins-tlabel">' + ttEsc(turnTotalLabel) + '</div>',
             insKvItem('<span class="zu-kpi-label">' + ttEsc(L("输入", "Input")) + '</span>', ttEsc(fmt(tv.input || 0)), "", statCompBar(tv.cache_read, tv.input, "cache")) +
             insKvItem(ttEsc(L("输出", "Output")), ttEsc(fmt(tv.output || 0)), "", statCompBar(tv.reasoning, tv.output, "think")) +
@@ -3967,9 +4465,8 @@
                 ? '<b class="' + tpsBand(turnTps).cls + '">' + ttEsc(turnTps.toFixed(1)) + '</b> <small>t/s</small>' : "—") +
             ((state.cost && typeof tv.cost_usd === "number" && isFinite(tv.cost_usd))
               ? insKvItem('<span title="' + escAttr(L("预估费用", "Estimated cost")) + '">' + ttEsc(L("估价", "Est.")) + '</span>' + fxqIcon(tv.models, L("本轮", "this turn")), ttEsc(fmtMoney(tv.cost_usd)))
-              : "")) +
-          statUaSplitHtml("turn", turnUa) +
-          statUaNoteHtml(turnUa) +
+              : ""))) +
+          statUaNoteHtml(turnM) +
           statInspectorMeta("turn", turnAct.itemsHtml, turnAct.interval) +
           statExtGroups("turn", tv, {
             represented: turnAct.represented,
@@ -3991,6 +4488,10 @@
          * 显示（当前会话语义准确），本轮卡不显示。 */
         var sessUa = statUaView("session", sess, d);
         var sv = sessUa.v;
+        /* v922 方案 B：三列摘要模型；subListLen 供浮层底部跳转文案（O(1) 标量读） */
+        var sessM = statUaModel("session", sessUa, sess, d, { cost: !!state.cost, mobile: (typeof mobileMode !== "undefined" && !!mobileMode) });
+        sessM.subListLen = (sess.sub && Array.isArray(sess.sub.list)) ? sess.sub.list.length : null;
+        var sessUaMain = sessM.state === "split" || sessM.state === "confirmed" || sessM.state === "incomplete";
         var sessUaMainOnly = !sessUa.legacy && sv.uaChildren > 0 && !sv.uaToolsCombined;
         var sessRunCount = (function () {
           var n = 0;
@@ -4008,7 +4509,7 @@
             : (sessUa.tag === "main" ? L("Token 用量（仅主，未完整统计）", "Token usage (main only, incomplete)") : L("Token 总用量", "Total tokens")));
         var sessAct = statActivityBuild("session", sv, {
           startMs: sv.started, endMs: (typeof sv.ended === "number" && sv.ended) ? sv.ended : sv.last_at,
-          uaMainOnly: sessUaMainOnly, runCount: sessRunCount
+          uaMainOnly: sessUaMainOnly, runCount: sessRunCount, skipRequests: sessUaMain
         });
         var sessMCnt = (typeof sv.models_total === "number" && isFinite(sv.models_total)) ? sv.models_total : (Array.isArray(sv.models) ? sv.models.length : 0);
         var sessHeadRight = sessMCnt > 0 ? '<span class="zu-ana-count">' + ttEsc(countFmt(sessMCnt) + L(" 个模型", " models")) + '</span>' : "";
@@ -4022,9 +4523,9 @@
             ((sess.title || "").trim() ? (function () {
               var full = String(sess.title).replace(/\s+/g, " ").trim();
               return '<span class="zu-st-name" title="' + escAttr(full) + '">' + ttEsc(full) + '</span>';
-            })() : ""), "", statDetailBtn("session"), { kind: "session", text: sessScopeText }) +
+            })() : ""), "", statDetailBtn("session"), { kind: "session", text: sessScopeText, ident: sessM.identity }) +
           (function () { statDetailData.session = { sessionId: sess.sid || "", chartStamp: statChartStampUA("session", sess) }; return ""; })() +
-          statInspectorCore(
+          (sessUaMain ? statUaSummaryHtml("session", sessM, sv) : statInspectorCore(
             '<div class="zu-ins-tval">' + ttEsc(fmt(sv.total || 0)) + '</div><div class="zu-ins-tlabel">' + ttEsc(sessTotalLabel) + '</div>',
             insKvItem('<span class="zu-kpi-label">' + ttEsc(L("输入", "Input")) + '</span>', ttEsc(fmt(sv.input || 0)), "", statCompBar(sv.cache_read, sv.input, "cache")) +
             insKvItem(ttEsc(L("输出", "Output")), ttEsc(fmt(sv.output || 0)), "", statCompBar(sv.reasoning, sv.output, "think")) +
@@ -4033,9 +4534,8 @@
                 ? '<b class="' + tpsBand(sv.avg_tps).cls + '">' + ttEsc(sv.avg_tps.toFixed(1)) + '</b> <small>t/s</small>' : "—") +
             ((state.cost && typeof sv.cost_usd === "number" && isFinite(sv.cost_usd))
               ? insKvItem('<span title="' + escAttr(L("预估费用", "Estimated cost")) + '">' + ttEsc(L("估价", "Est.")) + '</span>' + fxqIcon(sv.models, L("本会话", "this session")), ttEsc(fmtMoney(sv.cost_usd)))
-              : "")) +
-          statUaSplitHtml("session", sessUa) +
-          statUaNoteHtml(sessUa) +
+              : ""))) +
+          statUaNoteHtml(sessM) +
           statInspectorMeta("session", sessAct.itemsHtml, sessAct.interval) +
           statExtGroups("session", sv, {
             represented: sessAct.represented,
@@ -4057,10 +4557,14 @@
          * （本就含子，spec §11.3-ext），变的是「主 + 子」标注、构成区与拆分弹层。 */
         var todayUa = statUaView("today", today, d);
         var tv = todayUa.v;
+        /* v922 方案 B：三列摘要模型（六态） */
+        var todayM = statUaModel("today", todayUa, today, d, { cost: !!state.cost, mobile: (typeof mobileMode !== "undefined" && !!mobileMode) });
+        var todayUaMain = todayM.state === "split" || todayM.state === "confirmed" || todayM.state === "incomplete";
         var todayTotalLabel = L("Token 总用量", "Total tokens");
         var todayAct = statActivityBuild("today", tv, {
           startMs: tv.started,
-          endMs: (typeof tv.ended === "number" && tv.ended) ? tv.ended : tv.last_at
+          endMs: (typeof tv.ended === "number" && tv.ended) ? tv.ended : tv.last_at,
+          skipRequests: todayUaMain
         });
         var todayMCnt = (typeof tv.models_total === "number" && isFinite(tv.models_total)) ? tv.models_total : (Array.isArray(tv.models) ? tv.models.length : 0);
         var todayHeadRight = todayMCnt > 0 ? '<span class="zu-ana-count">' + ttEsc(countFmt(todayMCnt) + L(" 个模型", " models")) + '</span>' : "";
@@ -4074,9 +4578,9 @@
           statCompactStyle("today") +
           '<div class="zu-stat-tip zu-stat-tip--today" data-zu-w="' + statTipWidth("today") + '" data-zu-density="' + zuDensity() + '">' +
           statHead(L("今日合计", "Today"), L("今天所有会话", "All sessions today"), "", "", statDetailBtn("today"),
-            { kind: "today", text: L("本地今日自然日内全部已完成请求合计", "All completed requests across sessions today (local day)") }) +
+            { kind: "today", text: L("本地今日自然日内全部已完成请求合计", "All completed requests across sessions today (local day)"), ident: todayM.identity }) +
           (function () { statDetailData.today = { chartStamp: statChartStamp(today) }; return ""; })() +
-          statInspectorCore(
+          (todayUaMain ? statUaSummaryHtml("today", todayM, tv) : statInspectorCore(
             '<div class="zu-ins-tval">' + ttEsc(fmt(tv.total || 0)) + '</div><div class="zu-ins-tlabel">' + ttEsc(todayTotalLabel) + '</div>',
             insKvItem('<span class="zu-kpi-label">' + ttEsc(L("输入", "Input")) + '</span>', ttEsc(fmt(tv.input || 0)), "", statCompBar(tv.cache_read, tv.input, "cache")) +
             insKvItem(ttEsc(L("输出", "Output")), ttEsc(fmt(tv.output || 0)), "", statCompBar(tv.reasoning, tv.output, "think")) +
@@ -4085,9 +4589,8 @@
                 ? '<b class="' + tpsBand(tv.avg_tps).cls + '">' + ttEsc(tv.avg_tps.toFixed(1)) + '</b> <small>t/s</small>' : "—") +
             ((state.cost && typeof tv.cost_usd === "number" && isFinite(tv.cost_usd))
               ? insKvItem('<span title="' + escAttr(L("预估费用", "Estimated cost")) + '">' + ttEsc(L("估价", "Est.")) + '</span>' + fxqIcon(tv.models, L("今日", "today")), ttEsc(fmtMoney(tv.cost_usd)))
-              : "")) +
-          statUaSplitHtml("today", todayUa) +
-          statUaNoteHtml(todayUa) +
+              : ""))) +
+          statUaNoteHtml(todayM) +
           statInspectorMeta("today", todayAct.itemsHtml, todayAct.interval) +
           statExtGroups("today", tv, {
             represented: todayAct.represented,

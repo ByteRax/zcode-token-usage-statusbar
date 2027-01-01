@@ -79,7 +79,7 @@ test('v300 session tip: 600 wide auto-height scoped style, per-rule hygiene', ()
   for (const name of kfNames) assert.match(kfFree, new RegExp('(?:^|[^\\w-])' + name + '(?![\\w-])'), 'keyframes 未被本卡样式引用: ' + name);
   for (const r of ruleBodies(kfFree)) {
     const sel = r.split('{')[0].trim();
-    if (!sel || sel.startsWith('@media')) continue;   // v412：@media 前导片段非选择器，内部规则各自成片段受检
+    if (!sel || sel.startsWith('@media') || sel.startsWith('@container')) continue;   // v412：@media/@container 前导片段非选择器（v921 起容器查询同语义），内部规则各自成片段受检
     assert.ok(/zu-turn-|^\.zu-stat-tip--session|:has\(\.zu-stat-tip--session\)|:is\(\.zu-stat-tip--(turn|session|today|project)/.test(sel), '越域选择器: ' + sel);
     if (/^\.zusage-tip-root:has\(\.zu-stat-tip--session\)\{/.test(sel) ||
         /^\.zusage-tip-root:has\(\.zu-stat-tip--session\) \.tbody\{/.test(sel)) {

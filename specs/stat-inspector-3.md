@@ -182,7 +182,7 @@
 ### 11.2 卡片增量（supersedes §3.2/§10.2/§10.3 的部分条款）
 
 - 核心摘要仍为五指标；总用量标签三态：「Token 总用量（主 + 子）」/「（已确认）」（partial）/「Token 用量（仅主，未完整统计）」（unavailable 与 legacy-with-sub）；无子且 complete 恢复原「Token 总用量」标签、零附加空间（§10.2 「不新增第 6 个核心 KPI」继续）。
-- 核心摘要与活动摘要之间新增唯一**主子构成区**（有已确认子用量才渲染）：3px 分段轨（主蓝灰 `ZU_TOKENS.agent.main`、子紫 `.child`，深 #93A5BA/#A99BF0、浅 #71869E/#7864C4，纯常量表同 cache 族）+ 一行低强调图例（真实百分比；<1% 规则沿用；>0 侧视觉最小宽 2% 与真实比例明确区分，title 恒给精确值）+「拆分明细 ›」锚点弹层。弹层复用 v711 范围说明机制（pointerdown 提交 + click 幂等吞、Esc 先收子层并归还焦点、键盘可达、零监听新增）；会话弹层带「查看子代理面板」（经 `.zu-sub` 既有入口触发，一次激活一次提交）；本轮弹层不带（避免误导为全会话范围）。弹层明细行：Token/输入/输出/请求/估价（估价行随 `state.cost` 与分区计价门控；combined 缺价不回落主费用）。
+- 核心摘要与活动摘要之间新增唯一**主子构成区**（有已确认子用量才渲染）：3px 分段轨（主蓝灰 `ZU_TOKENS.agent.main`、子紫 `.child`，深 #93A5BA/#A99BF0、浅 #71869E/#7864C4，纯常量表同 cache 族）+ 一行低强调图例（真实百分比；<1% 规则沿用；>0 侧视觉最小宽 2% 与真实比例明确区分，title 恒给精确值）+「拆分明细 ›」锚点弹层。弹层复用 v711 范围说明机制（pointerdown 提交 + click 幂等吞、Esc 先收子层并归还焦点、键盘可达、零监听新增）；会话弹层带「查看子代理面板」（经 `.zu-sub` 既有入口触发，一次激活一次提交）；本轮弹层不带（避免误导为全会话范围）。弹层明细行：Token/输入/输出/请求/估价（估价行随 `state.cost` 与分区计价门控；combined 缺价不回落主费用）。**（v921 起展示形态由 §12 显式取代：三列摘要+4px 轨+紧凑浮层，2% 保底与两列弹层退役；机制复用与 fail-closed 条款继续生效。）**
 - 状态条 chip：本轮/会话次级槽尾部追加归属徽标（含子/已计入/部分/仅主；`.zu-ua-tag` 低强调胶囊，warn 变体用于部分/仅主）；`.zu-narrow` 既有次级槽隐藏规则整体收起，不新增宽度设置。
 - 活动摘要：combined 口径下追加「N 个子代理」（本轮=该轮已确认子会话数、会话=childrenCount）；会话卡右侧低强调「当前 N 个运行中」（sub.list active 计数；本轮卡不显示）；工具/重试/错误在 combined 口径下标「（仅主）」。
 - 扩展区：「累计请求耗时」消费 combined duration_ms（title 既有并行≠墙钟说明沿用）；工具/重试/错误瓦片标「（仅主）」；其余瓦片照旧。
@@ -231,3 +231,58 @@
 - **F12**：消费端版本门（v!==1 → legacy）+ 标量有限非负门 + status 枚举白名单（未知按 unavailable）。
 - **F13**：coverage 分母=本轮归属域（确认+本轮冲突未确认候选），异轮已确认子不计入；无候选省键（不冒充 0/1）。
 - **F09**：turns 视图结构性 legacy（turn_usage 无父轮归属键）；sessions/projects 为独立语义列表（产品选择，保留）；其余视图已统一。
+
+## 12. 方案 B · 四卡主子三列摘要与紧凑明细（v922，RaxBox-Tooltip-B-R2，显式 supersede）
+
+依据 RaxBox-Tooltip-B-R2 工作包（DESIGN.md + 接口冻结 v1 + A/B/C 三路前序分析）。本节自 v922 起对下列条款做**显式取代**（开发期标签 v921 因上游先合入顺延为 v922）；未点名条款（§1 口径不变量、§4 尺寸响应式、§5 图表契约、§10、§11 其余条款）继续生效，冲突处以本节为准：
+
+- **取代 §11.2 主子构成区条款**：3px 分段轨 + 一行低强调图例（`.zu-ua-legend/.zu-ua-li`）+ 两列弹层（statUaPopRows）+「>0 侧视觉最小宽 2%」保底 + 弹层明细行集（Token/输入/输出/请求/估价）全部退役；改三列无边框摘要（合计｜主会话｜子会话：标签+占比+Token 大数字+估价行）、4px Token 轨道、「拆分明细 ›」紧凑浮层（四列表格 + 5px 双构成轨）。§11.2 中弹层复用范围说明机制（pointerdown 提交 + click 幂等吞、Esc 先收子层归还焦点、键盘可达、零监听新增）、「查看子代理面板」仅会话弹层、费用 fail-closed（combined 缺价不回落主费用）继续生效。
+- **取代 §11.5(v733) 的构成区展示细节**：scope 三卡同样升级为三列摘要与紧凑浮层；「总量数字守恒不变」「{v,scope} 包装」「均值/轮数/会话数保持基座」等数据契约继续生效。
+- **取代 §11.2 的弹层明细行集与费用行门控**（费用行存在性不再只看主侧）。
+- **取代 §11.2 首条与 §10.2「核心摘要仍为五指标」在 split/confirmed/incomplete 三态下的形态**：核心摘要改为三列摘要 + KPI 行（输入/输出/均速/请求），请求在活动摘要不再重复；compact/fallback/warning 仍用原紧凑头部，五指标与总用量标签三态在这三态下继续生效。
+
+### 12.1 六态判定（顺序执行，先中先得；生产模型 statUaModel）
+
+| # | 条件 | 状态 | 展示 |
+|---|---|---|---|
+| 0 | `mobileMode` | fallback | 原基础统计（移动精简），无注记 |
+| 1 | 无块 / v≠1（legacy） | fallback | turn/session 有 `sub.total>0` 证据→legacy「仅主」注记；scope 类→中性「主子拆分不可用」（不写仅主） |
+| 2 | status ∈ {unavailable, error}（含未知枚举） | fallback | unavailable 原文案与 reason 保留 |
+| 3 | status=partial：三分区齐且守恒（整数严格 m+c===a） | confirmed | 三列；total 标签「已确认合计」、child 带「已确认」；占比分母=已确认合计；partial 原注记+unconfirmed 候选量 |
+| 3' | status=partial：只有 main（children/combined 缺） | incomplete | 三列；合计列 —、main 标签「主会话（仅主）」、子列 —；无轨道/入口/浮层；KPI 行取主分区；注记保留原因 |
+| 3''a | status=partial：三分区齐全但任一分区的 total/requests/input/output 任一为负，或 m+c≠a（整数严格） | warning | 原紧凑头部；「统计待核对」注记并保留 partial 原因（不展示误导性拆分） |
+| 3''b | status=partial：其余形状残缺（缺 total/requests/input/output 槽；仅 main+combined 无 children） | fallback | partial 注记 |
+| 4 | complete：main/children/combined 缺一，或 total/requests/input/output 任一非有限 | fallback | 「主子拆分不可用」（缺失≠0，null/undefined/NaN/字符串/缺键同路） |
+| 5 | complete：任一分区的 total/requests/input/output 任一为负，或三值齐全者的 m+c≠a（整数严格）；scope 类 `base.total≠a.total` | warning | Chip 不动；原紧凑头部 + 「统计待核对」注记；不出三列/占比/拆分入口 |
+| 6 | complete：`c.total===0 && c.requests===0` | compact | 原紧凑头部；无入口、无注记（明确无子用量无子请求） |
+| 7 | complete：其余（含子 0 Token 有请求、双零有请求） | split | 三列摘要（真实比例；总 0 时不画轨道、列头不渲染占比元素，浮层占比行与 aria 给 —） |
+
+显示缩写舍入不反算；「0 / null / 缺键 / 负值」四态严格区分；适配器默认 0 不作证据。`fee.valid`＝三侧 cost_usd 均有限非负且 `round(m+c,8)===a`；任一侧缺价或对不上→合计「—」、两侧照显（费用行存在性不再只看主侧，§11.2 相应条款废止）；两侧有价而不等→badprice 低强调注记+合计格「待核对」title；`fee.hasRatio`＝costOn && valid && 合计>0 && state∈{split,confirmed}。占比文案：主实算一位小数、子取补数（100−主一位小数），极小非零 <0.1%/>99.9%，杜绝双侧独立舍入差 0.1pp；轨道/构成条宽度恒 `pct.toFixed(3)` 真实比例（2% 保底退役），0 不绘制对应段，总 0 无比例。`state.cost=false`：三列费用行、表格费用两行与费用轨整体不渲染。
+
+### 12.2 渲染结构（DOM 钩子冻结；采集/测试取数点）
+
+- 作用域：新样式全部锚定 `V=.zu-stat-tip--<variant>`（VL1/VL2 浅色双形态照 §11 既有写法）；类名 `zu-ua-*` 前缀；颜色只用已登记 Token 的回退位写法；字号 `calc(var(--ui-font-size,14px)±Npx)`。卡根 `container-type:inline-size`，`@container (max-width:479.98px)`：合计占首行整行、主子两列、KPI 2×2、浮层两端重复百分比隐藏（479 折/480 不折；与 `data-zu-mode` 四档正交，不改 positionTip）。
+- 三列摘要 `.zu-ua-sum[data-zu-ua-state][data-zu-ident]`：`.zu-ua-cols` 34%/33%/33% 无边框无底色；列=`.zu-ua-k`（−2px，主/子带 8px `.zu-ua-dot` 与 `.zu-ua-pct`）+`.zu-ua-v`（+8px tabular，合计 700 主/子 600，长值 `zu-turn-l1/l2` 缩字+title 全值）+`.zu-ua-fee`（估价 −2px，金额 b 600；fxqIcon 估价帮助只挂合计列）。
+- 轨道行 `.zu-ua-split`（flex row gap 8，position:relative）：4px `.zu-ua-track[data-zu-ua-bar="token"][data-main-pct][data-child-pct]`（role=img aria-label）+ `.zu-ua-more` 按钮（aria-expanded/controls/haspopup；`::after` 箭头 `›`/`˄` 随 aria-expanded 由 CSS 切换）+ 内嵌 `.zu-ua-pop`（absolute right:0 top:calc(100%+4px) width:min(400px,100%)；`[hidden]` 同步）。incomplete 不渲染整行。
+- 浮层内部 `statUaDetailHtml`：标题行（`.zu-ua-pop-t` detailTitle + `.zu-ua-pop-x` 24px 关闭钮 data-zu-ua-close）+ `.zu-ua-pop-body`（受限内滚，标题/关闭恒可达）内 `.zu-ua-pop-tb`（12px/16px、td 1px 6px、行高 18、表头 20、分组线 4px；四列=指标/主会话/子会话/合计；数字右对齐 tabular、合计列 700；原始值经 `data-v`+title 绑定）+ `.zu-ua-bars` 双构成轨（5px/行高 16/间距 2/两端 48px 数字位；`data-zu-ua-bar="pop-token"|"fee"`）+ 底部跳转（仅 session+桌面；`d.sub.list.length===M.childCount` 才写「查看 N 个子会话」，否则沿用「查看子代理面板」）。
+- KPI 行 `.zu-ua-io`：输入（缓存构成条）/输出（思考构成条）/均速（tpsBand）/请求 四列 grid，复用 insKvItem 结构与 title；请求全卡只出现一次（活动摘要 skipRequests）。
+- 注记 `.zu-ua-note`：M.note 为 null 不渲染；文案在模型内备好（签名 `statUaNoteHtml(M)`）。
+
+### 12.3 身份绑定与换目标关闭（supersedes §11.2「弹层复用范围说明机制」中只记 kind 的部分）
+
+- `statUaIdentityOf(kind, base, d)`：`turn|sid=<sid>|anchor=<turnId>:<ended>`、`session|sid=<sid>`、`today|day=<本地 YYYY-MM-DD>`（渲染端本地时钟，同 statChartScopeDay 口径，不用 today.started）、`project|pid=<project_id||directory>|tab=<cur|all>`、`all|src=all_projects`。身份串不含显示文本。
+- 实例闭包新增 `statPopOpenIdentity`（typeof 守卫）：`statScopeCommit` 打开时记录触发按钮 `data-zu-ident`；各弹层构建 open=kind 同且（身份未记录‖身份相同），不匹配清空 `statScopeOpenKind/statPopOpenIdentity`（标题相同不能复用）。范围说明按钮与拆分按钮都带 `data-zu-ident`。
+- 换目标与切 Tab（projTipTabActivate；project 身份串含 `tab=`）都由上面的渲染身份门清三串（`statPopIdentityReset` 的调用点＝statHead／statUaSummaryHtml 的身份门与 statPopReconcile 的 kind 级兜底，各激活函数不单独调用）；08 `drawTip` 在 `display:block` 后守卫调 `statPopReconcile()`：`ua:` 打开中而新 DOM 无对应浮层、或浮层 kind 与开启态不符→清状态并回焦（无浮层时优先 `.zu-scope-btn`，否则 tipFor）；仍在→`statUaPopPlace()` 重定位。同目标刷新保留浮层/焦点/滚动/选区（drawTip 既有守卫），零新增监听/定时器/Observer。
+- 浮层定位 `statUaPopPlace()`（同步，禁 rAF/定时器/监听）：复位→量测 popH 与 `.tbody`/按钮 rect→`below→above→较大侧 max-height 内滚`；宽度与右对齐由 CSS 保证（父根已被 positionTip 钳 8px）。关闭按钮 `[data-zu-ua-close]` 走 statInspectorActivate 委托（pointerdown 提交关层并回焦触发按钮、click 吞同身份 <1s；键盘 Enter/Space 的原生 click 无 pointerdown 前置，在同一委托的执行分支关层，对已关浮层幂等）。
+
+### 12.4 退役与保留
+
+- 退役：`statUaSplitHtml`、`statUaPopRows`、`statUaTrackWidths`、`statUaPctText`（2% 保底与 `<1%` 粗粒度一并退役）、`.zu-ua-legend/.zu-ua-li/.zu-ua-sp` 样式。
+- 保留不改：`statUaView/statUaAdapter/statUaBlockOf`（适配层与基座回退语义）、`statUaSubOpenActivate`、`statInspectorCore`（compact/fallback/warning/incomplete 之外的紧凑头部继续用）、Chip（`it(...)` 第一参）逐字节不变、四卡宽度档与 positionTip。
+
+### 12.5 测试锁定点
+
+- 单元/装配：tests/overlay-usage-inspector-32.test.cjs（G 矩阵按本节契约更新：三列标签、G05 守恒夹具、G08 三列费用、装配串源码锁）；tests/overlay-stat-kpi-differentiation.test.cjs §10.4 按钮整串（+data-zu-ident）；三个 *-tip-layout 的 hygiene 豁免 `@container` 前导；tests/overlay-stat-tooltip-b.test.cjs（六态矩阵与边界、费用 8 位对账、占比阈值与补数、身份门与 reconcile 兜底、关闭钮键盘可达与鼠标重放）。
+- 数据正确性：RaxBox-Tooltip-B-R2 cases.py 28 场景×5 范围（expect→六态映射见 GATES.md §1），oracle feeRatio 对 token.hasRatio/fee.hasRatio；守恒按原始整数严格相等，费用 8 位。
+- 交互：pointerdown→click 一次开层、再点收、Esc 先收子层回焦（statScopeEsc）、Enter/Space 一次一击、关闭钮回焦、同目标刷新保浮层、换目标/切 Tab/跨日/换轮关旧浮层、数据不可拆关闭回焦、全程零 usage 查询。
+- 几何（GATES §2）：三列起点 3.2%/35.5%/67.3% ±2pp、基线差 ≤2px、条误差 ≤1px、行高 18±1、条高 5±0.5、浮层完全落在 .tbody 内、开合外框差 ≤1px、479/480/481 折行临界。

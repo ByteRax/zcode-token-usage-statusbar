@@ -76,7 +76,7 @@ test('v299 turn tip: 540 wide auto-height scoped style with hygiene guards', () 
   for (const name of kfNames) assert.match(kfFree, new RegExp('(?:^|[^\\w-])' + name + '(?![\\w-])'), 'keyframes 未被本卡样式引用: ' + name);
   for (const rule of kfFree.replace(/^<style>/, '').replace(/<\/style>$/, '').split('}')) {
     const sel = rule.split('{')[0].trim();
-    if (!sel || sel.startsWith('@media')) continue;   // v412：@media 前导片段非选择器，内部规则各自成片段受检
+    if (!sel || sel.startsWith('@media') || sel.startsWith('@container')) continue;   // v412：@media/@container 前导片段非选择器（v921 起容器查询同语义），内部规则各自成片段受检
     assert.ok(
       /zu-turn-|^\.zu-stat-tip--turn|:has\(\.zu-stat-tip--turn\)|:is\(\.zu-stat-tip--(turn|session|today|project)/.test(sel),
       '越域选择器: ' + sel);

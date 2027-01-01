@@ -194,13 +194,14 @@ test('G01 combined：会话/本轮卡消费 agentUsage.combined（v737 起标签
   const d = baseData({ agentUsage: uaBlock() });
   const sess = tipOf(sbx, d, 'session');
   assert.ok(sess.includes('>124800<'), '会话卡总用量=combined 124800');
-  assert.ok(sess.includes('Token 总用量'), 'combined 标签（无后缀）');
+  // v922 方案 B：split 态三列摘要替换旧紧凑头部，总标签由 labels.total 承载（合法契约变更）
+  assert.ok(sess.includes('合计消耗'), 'split 三列合计列标签');
   assert.ok(!sess.includes('（主 + 子）'), '会话卡不得恢复（主 + 子）后缀');
   assert.ok(sess.includes('>112000<'), 'combined input');
   assert.ok(sess.includes('zu-ua-split'), '构成区渲染');
   const turn = tipOf(sbx, d, 'turn');
   assert.ok(turn.includes('>40800<'), '本轮卡总用量=turn combined 40800');
-  assert.ok(turn.includes('Token 总用量'), '本轮 combined 标签（无后缀）');
+  assert.ok(turn.includes('本轮合计'), '本轮三列合计列标签（v922 labels.total）');
   assert.ok(!turn.includes('（主 + 子）'), '本轮卡不得恢复（主 + 子）后缀');
   assert.ok(turn.includes('data-zu-ua-toggle="ua:turn"'), '本轮拆分按钮');
 });
@@ -251,7 +252,8 @@ test('G02 构成区：双段宽度来自真实比例；<1% 规则；无子零新
   const mp = parseFloat(m[1]), cp = parseFloat(c[1]);
   assert.ok(Math.abs(mp + cp - 100) < 0.01, '段宽合计 100%');
   assert.ok(sess.includes('56.0%') && sess.includes('44.0%'), '真实百分比 56.0/44.0');
-  assert.ok(sess.includes('主代理') && sess.includes('子代理'), '图例双侧');
+  // v922 方案 B：图例退役，主/子标签迁入三列列头（合法契约变更）
+  assert.ok(sess.includes('主会话') && sess.includes('子会话'), '三列双侧标签');
   // 无子：combined==main，不渲染构成区（零新增高度）
   const blk2 = uaBlock();
   blk2.session.childrenCount = 0;
@@ -330,11 +332,13 @@ test('G05 部分归属：已确认标签 + unconfirmed 候选量；evidence 换�
   const blk = uaBlock();
   blk.turn.status = 'partial';
   blk.turn.unconfirmed = { requests: 2, total: 5400 };
-  blk.turn.combined = uaPart(Object.assign({}, blk.turn.combined, { total: 35400, requests: 6 }));
+  // v922 契约：partial 三分区齐须守恒才出 confirmed（原夹具 combined=35400 与 m+c=40800
+  // 不符，属防御性注入；按冻结 §1.1.3 不可核对→fallback，故改守恒夹具锁 confirmed 路径）
   const d = baseData({ agentUsage: blk });
   const turn = tipOf(sbx, d, 'turn');
-  assert.ok(turn.includes('>35400<'), '已确认合计 35400');
-  assert.ok(turn.includes('Token 总用量（已确认）'), '已确认标签');
+  assert.ok(turn.includes('>40800<'), '已确认合计 40800（m+c 守恒）');
+  // v922 契约：confirmed 三列摘要替换旧头部，已确认语义由 labels.total「已确认合计」承载
+  assert.ok(turn.includes('已确认合计'), '三列合计列「已确认合计」标签');
   assert.ok(turn.includes('部分归属 · 仅计入已确认子代理用量'), 'partial 注记');
   assert.ok(turn.includes('5400'), '可证明候选量展示');
   // evidence 原因：无 part 证据 → 不臆测候选量
@@ -377,12 +381,14 @@ test('G08 combined 缺价：估价 KPI 缺席且不回落主费用', () => {
   delete blk.session.combined.cost_usd;   // 任一侧未定价 → combined 无费用键
   const d = baseData({ agentUsage: blk });
   const sess = tipOf(sbx, d, 'session');
-  const core = sess.slice(sess.indexOf('zu-ins-core'), sess.indexOf('zu-ua-split'));
-  assert.ok(!core.includes('估价'), '核心摘要估价 KPI 不渲染');
+  // v922 方案 B：split 态三列摘要替换旧紧凑头部（无 zu-ins-core 路径）；估价迁入
+  // 三列 .zu-ua-fee（合计缺价=「—」，不回落主费用；两侧各自有价照显）——合法契约变更
+  assert.ok(!sess.includes('zu-ins-core'), 'split 态替换旧紧凑头部');
   assert.ok(!sess.includes('>0.8<'), '不回落主费用 0.8');
-  // 弹层估价行：主/子分区各自有价时允许分区列展示（不冒充 combined 全量）
+  const sumPart = sess.slice(sess.indexOf('data-zu-ua-state'));
+  assert.ok(sumPart.includes('估价'), '三列费用行在场');
   const popPart = sess.slice(sess.indexOf('data-zu-ua-pop'));
-  assert.ok(popPart.includes('估价'), '分区估价列（主/子各自有价）');
+  assert.ok(popPart.includes('预估费用'), '浮层费用行在场（主/子各自有价照显）');
 });
 
 /* ---------- G09 图表「代理归属」拆分 ---------- */
@@ -481,7 +487,8 @@ test('G13 今日卡 scope：combined 守恒标注 + 构成区 + chip 含子；�
   });
   const sess = tipOf(sbx, d, 'today');
   assert.ok(sess.includes('>124800<'), '今日 combined 124800（守恒）');
-  assert.ok(sess.includes('Token 总用量'), 'combined 标注（无后缀）');
+  // v922 方案 B：split 三列摘要，总标签由 labels.total 承载（合法契约变更）
+  assert.ok(sess.includes('今日合计'), '三列合计列标签');
   assert.ok(!sess.includes('（主 + 子）'), '今日卡不得恢复（主 + 子）后缀');
   assert.ok(sess.includes('zu-ua-split'), '构成区渲染');
   const bar = barOf(sbx, d);
@@ -511,7 +518,8 @@ test('G13 项目卡 scope：双 Tab combined 标注 + 构成区（buildProjectTi
   const tip = sbx.ctx.buildProjectTipHTML(pj, 'proj-test');
   const noStyleTip = noStyle(tip).replace(/^\x01/, '');
   assert.ok(noStyleTip.includes('>124800<'), '项目 combined 124800');
-  assert.ok(noStyleTip.includes('Token 总用量'), 'combined 标注（无后缀）');
+  // v922 方案 B：split 三列摘要，总标签由 labels.total 承载（合法契约变更）
+  assert.ok(noStyleTip.includes('项目合计'), '三列合计列标签');
   assert.ok(!noStyleTip.includes('（主 + 子）'), '项目卡不得恢复（主 + 子）后缀');
   assert.ok(noStyleTip.includes('zu-ua-split'), '项目卡构成区');
   assert.ok(noStyleTip.includes('拆分明细'), '拆分入口');
@@ -569,8 +577,9 @@ test('G11 源码锁：Token 登记/06 徽标窄档规则/请求 ua/构建产物�
   assert.ok(!SRC06.includes('zu-ua-tag'), 'v735 chip 徽标 CSS 已随元素一并退役');
   assert.ok(SRC06.includes('.zu-spf .zu-ua-sessopen{'), '子面板返回会话入口规则');
   assert.ok(SRC07.includes('var STAT_ANA_SPLITS = ["model", "modelAt", "provider", "agent", "source", "agentUa"]'), '拆分白名单含 agentUa');
-  assert.ok(SRC07.includes('statUaSplitHtml("turn", turnUa)') && SRC07.includes('statUaSplitHtml("session", sessUa)'), '两卡构成区装配');
-  assert.ok(SRC07.includes('statUaNoteHtml(turnUa)') && SRC07.includes('statUaNoteHtml(sessUa)'), '两卡注记装配');
+  // v922 方案 B：装配串由 statUaSplitHtml(view) 换为 statUaSummaryHtml(kind, M, v)（合法契约变更）
+  assert.ok(SRC07.includes('statUaSummaryHtml("turn", turnM, tv)') && SRC07.includes('statUaSummaryHtml("session", sessM, sv)'), '两卡三列摘要装配');
+  assert.ok(SRC07.includes('statUaNoteHtml(turnM)') && SRC07.includes('statUaNoteHtml(sessM)'), '两卡注记装配');
   assert.ok(SRC05UDCORE.includes('if (scopeNorm.kind === "session" || scopeNorm.kind === "turn") out.ua = true;'), 'session/turn 请求带 ua');
   assert.ok(SRC05UDDIALOG.includes('uaCapable'), 'v738 详情按页签统一能力区分设计 legacy');
   assert.ok(SRC05UDDIALOG.includes('zuUdL("范围：仅主代理", "Scope: main agent only")'), '设计 legacy 页签中性仅主文案（不给重启误导）');
