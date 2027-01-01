@@ -769,7 +769,7 @@ test('D5 注入：HTML/引号串进 sid/anchor/模型名，身份与 title 全�
   assert.ok(!box.querySelector('img'),  '无 img 元素被解析出来');
   assert.ok(!box.querySelector('script'),  '无 script 元素');
   const ident = M.identity;
-  assert.ok(ident.indexOf(evil) >= 0 || ident.length > 0, '身份串本身承载 sid 原文（不含显示文本）');
+  assert.ok(ident.indexOf(evil) >= 0, '身份串本身承载 sid 原文（不含显示文本）');
   assert.equal(q1(box, '.zu-ua-sum').getAttribute('data-zu-ident').indexOf('<'), -1, 'data-zu-ident 无裸 <');
   assert.ok(html.indexOf('<img') < 0 && html.indexOf('<script') < 0, 'html 无未转义注入串');
   assert.ok(!/NaN|Infinity/.test(html), '无 NaN/Infinity 文本');
