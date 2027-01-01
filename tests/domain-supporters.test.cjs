@@ -146,6 +146,32 @@ test("validator vectors: every valid-*.json passes and every invalid-*.json is r
   }
 });
 
+test("avatar URL whitelist: dual-name (legacy repo and RaxBox) path prefixes accepted; similar owner/repo, encoded separators and non-webp refused", () => {
+  const env = makeEnv();
+  const ok = env.sandbox.validAvatarUrl;
+  assert.equal(typeof ok, "function", "validAvatarUrl 以函数声明暴露给切片测试");
+  // 旧名（A 阶段 supporters.json 实际在用）
+  assert.equal(ok("https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/a.webp"), true, "旧名前缀必须接受");
+  // 新名（RaxBox 改名后 B 阶段起 supporters.json 可能出现；A 阶段读双名）
+  assert.equal(ok("https://raw.githubusercontent.com/ByteRax/RaxBox/supporters-data/assets/a.webp"), true, "新名前缀必须接受");
+  // 相似 owner / 相似仓名一律拒绝（钉住 ByteRax 与两个仓名都逐字符精确）
+  assert.equal(ok("https://raw.githubusercontent.com/ByteRaxx/zcode-token-usage-statusbar/supporters-data/assets/a.webp"), false, "相似 owner（旧名）必须拒绝");
+  assert.equal(ok("https://raw.githubusercontent.com/ByteRaxx/RaxBox/supporters-data/assets/a.webp"), false, "相似 owner（新名）必须拒绝");
+  assert.equal(ok("https://raw.githubusercontent.com/ByteRax/RaxBoxx/supporters-data/assets/a.webp"), false, "相似仓名必须拒绝");
+  assert.equal(ok("https://raw.githubusercontent.com/ByteRax/raxbox/supporters-data/assets/a.webp"), false, "仓名大小写必须敏感");
+  // 编码分隔符拒绝（%2F 冒充路径分隔）
+  assert.equal(ok("https://raw.githubusercontent.com/ByteRax%2Fzcode-token-usage-statusbar/supporters-data/assets/a.webp"), false, "owner 编码分隔必须拒绝");
+  assert.equal(ok("https://raw.githubusercontent.com/ByteRax/RaxBox%2Fsupporters-data/assets/a.webp"), false, "仓名编码分隔必须拒绝");
+  // 文件名 RE 不变：.webp 以外拒绝
+  assert.equal(ok("https://raw.githubusercontent.com/ByteRax/RaxBox/supporters-data/assets/a.png"), false, "非 webp 必须拒绝");
+  // 其他信任边界不变：host、query、hash、端口、userinfo
+  assert.equal(ok("https://objects.githubusercontent.com/ByteRax/RaxBox/supporters-data/assets/a.webp"), false, "非 raw host 必须拒绝");
+  assert.equal(ok("https://raw.githubusercontent.com/ByteRax/RaxBox/supporters-data/assets/a.webp?v=1"), false, "query 必须拒绝");
+  assert.equal(ok("https://raw.githubusercontent.com/ByteRax/RaxBox/supporters-data/assets/a.webp#x"), false, "hash 必须拒绝");
+  // 缺省端口 443 与显式 443：new URL 规范化后 origin 相同、port 为空串，仍由前缀+RE 把关
+  assert.equal(ok("https://raw.githubusercontent.com/ByteRax/RaxBox/supporters-data/assets/A.WebP"), false, "文件名大小写必须敏感");
+});
+
 test("validator extras: revision beyond MAX_SAFE and month year 0000 are rejected; an accepted revision bump passes", () => {
   const env = makeEnv();
   const { validateSnapshot } = env.sandbox;

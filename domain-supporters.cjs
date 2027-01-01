@@ -58,19 +58,27 @@ function realCalendarDay(stamp) {   // 已过 MONTH_RE 的串才进来：年月�
 }
 const CONTROLISH_RE = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;   // U+200D（ZWJ，类别 Cf）单独豁免
 const JSON_MAX_DEPTH = 32;
-/* 头像 URL 白名单（v690）：只认本数据源同域同径的 .webp——头像与名单同一个信任边界，绝不放开任意图床。
+/* 头像 URL 白名单（v690；R2 改名双名）：只认本数据源同域同径的 .webp——头像与名单同一个信任边界，
+ * 绝不放开任意图床。仓名接受旧名与新名（RaxBox）两个前缀（owner 钉死 ByteRax、origin 钉死
+ * raw.githubusercontent.com、文件名 RE 不变）：改名后 supporters.json 若出现新名头像 URL，
+ * 旧名-only 的校验会拒掉整个快照（bad 抛错，非单行），所以读侧双名并存、生成侧仍出旧名。
  * 可选键：缺失=未授权头像（旧数据/旧版本完全兼容）；匿名行恒无头像。 */
 const AVATAR_ORIGIN = "https://raw.githubusercontent.com";
-const AVATAR_PATH_PREFIX = "/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/";
+const AVATAR_PATH_PREFIXES = [
+  "/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/",
+  "/ByteRax/RaxBox/supporters-data/assets/",
+];
 const AVATAR_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.webp$/;
 function validAvatarUrl(url) {
   if (typeof url !== "string" || url.length > 200) return false;
   let u;
   try { u = new URL(url); } catch (e) { return false; }
-  return u.protocol === "https:" && u.origin === AVATAR_ORIGIN
-    && u.pathname.startsWith(AVATAR_PATH_PREFIX)
-    && AVATAR_RE.test(u.pathname.slice(AVATAR_PATH_PREFIX.length))
-    && !u.search && !u.hash && !u.username && !u.password && !u.port;
+  if (u.protocol !== "https:" || u.origin !== AVATAR_ORIGIN
+    || u.search || u.hash || u.username || u.password || u.port) return false;
+  for (const prefix of AVATAR_PATH_PREFIXES) {
+    if (u.pathname.startsWith(prefix) && AVATAR_RE.test(u.pathname.slice(prefix.length))) return true;
+  }
+  return false;
 }
 /* 数字口径（A7 审查备案）：strictParse 按值语义（JSON.parse 同），"revision": 1.0 / 9e15 归一为有限数后由
  * 上面的整数与上界检查把关——参考实现 tools/validate_supporters.py 按 Python 语法整数拒绝同一输入。

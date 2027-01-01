@@ -143,6 +143,50 @@ class SupportersFixtureVectorTests(unittest.TestCase):
                 self.assertTrue(err.startswith("INVALID: "), err)
 
 
+class SupportersAvatarDualNameTests(unittest.TestCase):
+    """头像 URL 双名白名单（RaxBox 改名 R2/A07）：AVATAR_URL_RE 同时认旧仓名与 RaxBox，
+    owner 钉死 ByteRax、origin 钉死 raw.githubusercontent.com、文件名 RE 不变；
+    相似 owner/仓名、编码分隔符、非 webp 一律拒绝。与 domain-supporters.cjs 的
+    validAvatarUrl 联测（同一组 fixtures 两侧对拍）。"""
+
+    @staticmethod
+    def _doc(avatar):
+        return {
+            "schemaVersion": 1, "revision": 3, "updatedAt": "2026-12-08T10:00:00Z",
+            "supporters": [{"id": "00000000-0000-4000-8000-0000000000e1",
+                            "anonymous": False, "name": "x", "month": None, "avatar": avatar}],
+        }
+
+    def test_legacy_and_new_repo_urls_accept(self):
+        for repo in ("zcode-token-usage-statusbar", "RaxBox"):
+            with self.subTest(repo=repo):
+                count = manage.validate(self._doc(
+                    f"https://raw.githubusercontent.com/ByteRax/{repo}/supporters-data/assets/x.webp"), now=NOW)
+                self.assertEqual(count, 1)
+
+    def test_similar_owner_repo_encoding_and_extension_rejected(self):
+        bad = (
+            "https://raw.githubusercontent.com/ByteRaxx/zcode-token-usage-statusbar/supporters-data/assets/x.webp",
+            "https://raw.githubusercontent.com/ByteRaxx/RaxBox/supporters-data/assets/x.webp",
+            "https://raw.githubusercontent.com/ByteRax/RaxBoxx/supporters-data/assets/x.webp",
+            "https://raw.githubusercontent.com/ByteRax/raxbox/supporters-data/assets/x.webp",
+            "https://raw.githubusercontent.com/ByteRax%2Fzcode-token-usage-statusbar/supporters-data/assets/x.webp",
+            "https://raw.githubusercontent.com/ByteRax/RaxBox%2Fsupporters-data/assets/x.webp",
+            "https://raw.githubusercontent.com/ByteRax/RaxBox/supporters-data/assets/x.png",
+            "https://evil.example/ByteRax/RaxBox/supporters-data/assets/x.webp",
+        )
+        for url in bad:
+            with self.subTest(url=url):
+                with self.assertRaises(manage.SupportersError):
+                    manage.validate(self._doc(url), now=NOW)
+
+    def test_avatar_url_prefix_generation_stays_legacy_in_a_phase(self):
+        """A 阶段生成前缀保持旧名（B 阶段才翻新名）：avatar_url_for 仍产出旧名 URL。"""
+        self.assertEqual(
+            manage.avatar_url_for("x.webp"),
+            "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/x.webp")
+
+
 class SupportersCliLifecycleTests(unittest.TestCase):
     """init→add→edit→remove→prepare 生命周期与写盘纪律。"""
 
