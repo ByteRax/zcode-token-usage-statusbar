@@ -305,10 +305,16 @@ def reconcile(repo, asset, manifest_path, published_asset, published_manifest_pa
             "catalog": str(catalog_out.resolve())}
 
 
-def channel_commit(root, catalog_path, version, parent=None, orphan=False):
+def channel_commit(root, catalog_path, version, parent=None, orphan=False, expect_sha256=None):
     """把渠道清单做成只含 marketplace.json 与 LICENSE 的提交对象。
     不动工作区与索引、不推送：推送由发布技能按独立授权执行。已有分支必须给 parent——市场克隆按
-    快进跟进分支，孤儿 tip 会让它们静默卡在旧清单（issue #497）；orphan=True 只用于首次创建分支。"""
+    快进跟进分支，孤儿 tip 会让它们静默卡在旧清单（issue #497）；orphan=True 只用于首次创建分支。
+    R2 review P0 追加的对账（expect_sha256 可选，来自当次核验过的 release-manifest.json）：
+    source 必须是 url/zip、path/stripRoot 精确、sha256 与期望摘要一致；url 必须是本版本资产在
+    主机白名单（CHANNEL_URL_HOSTS）上的规范 Release 下载地址（拒绝 latest／临时 CDN／本地源码）；
+    icon 必须是 jsDelivr GitHub 路径，GitHub 渠道清单的 icon 仓库须与 URL 仓库一致（GitCode 渠道
+    清单刻意保留 jsDelivr 的 GitHub 路径，与镜像 owner 不同——两分支清单不能互换）。带 parent 时
+    还要求新清单与分支现有清单同渠道（同 URL 主机），两条渠道清单互换在这里被拒。"""
     root = Path(root).resolve()
     require(isinstance(version, str) and re.fullmatch(SEMVER, version), "stable SEMVER required")
     require(not (parent and orphan), "--parent and --orphan are mutually exclusive")
@@ -323,11 +329,55 @@ def channel_commit(root, catalog_path, version, parent=None, orphan=False):
     require(isinstance(entry, dict) and entry.get("name") == PLUGIN and entry.get("version") == version,
             "channel catalog plugin/version disagrees")
     source = entry.get("source")
-    require(isinstance(source, dict) and re.fullmatch("[0-9a-f]{64}", str(source.get("sha256", "")))
-            and str(source.get("url", "")).startswith("https://"), "channel catalog asset disagrees")
+    require(isinstance(source, dict), "channel catalog asset disagrees")
+    require(source.get("source") == "url" and source.get("type") == "zip",
+            "channel catalog source must be a release ZIP URL")
+    require(source.get("path") == "plugins/" + PLUGIN, "channel catalog source path disagrees")
+    require(source.get("stripRoot", False) is False, "channel catalog stripRoot must be absent or false")
+    digest = source.get("sha256")
+    require(re.fullmatch("[0-9a-f]{64}", str(digest or "")), "channel catalog asset disagrees")
+    require(expect_sha256 is None or digest == expect_sha256,
+            "channel catalog sha256 disagrees with the expected release digest")
+    url = urllib.parse.urlsplit(str(source.get("url", "")))
+    require(url.scheme == "https" and url.hostname in CHANNEL_URL_HOSTS and
+            not url.query and not url.fragment and not url.username and not url.password,
+            "channel catalog url host/scheme disagrees")
+    # 精确形状 /<owner>/<repo>/releases/download/v<version>/<asset>：不接受 latest、其他版本、
+    # 其他资产名或查询串。
+    match = re.fullmatch(r"/([^/]+)/([^/]+)/releases/download/v" + re.escape(version) +
+                         "/" + re.escape(zip_name(version)), url.path or "")
+    require(match is not None,
+            "channel catalog url must be the exact release download URL for this version")
+    url_repo = (match.group(1), match.group(2))
+    repository("/".join(url_repo))
+    icon = urllib.parse.urlsplit(str(entry.get("icon", "")))
+    icon_match = re.fullmatch(r"/gh/([^/]+)/([^/]+)@main/docs/promo/icon\.webp", icon.path or "")
+    require(icon.scheme == "https" and icon.hostname == "cdn.jsdelivr.net" and
+            icon_match is not None and not icon.query and not icon.fragment,
+            "channel catalog icon must be the jsDelivr GitHub icon path")
+    icon_repo = (icon_match.group(1), icon_match.group(2))
+    repository("/".join(icon_repo))
+    if url.hostname == "github.com":
+        require(icon_repo == url_repo,
+                "github channel catalog icon must match the release repository")
     parent_sha = None
     if parent:
         parent_sha = run(root, "git", "rev-parse", "--verify", "--quiet", parent + "^{commit}").decode().strip()
+        # 互换防护（R2 incidents I11）：渠道分支的既有 marketplace.json 就是它的渠道身份，
+        # 新清单的下载主机必须与之一致——plugin-releases 只认 github.com，plugin-releases-gitcode
+        # 只认 gitcode.com/raw.gitcode.com。
+        parent_catalog = json.loads(run(root, "git", "show", f"{parent_sha}:marketplace.json"))
+        parent_plugins = parent_catalog.get("plugins") if isinstance(parent_catalog, dict) else None
+        parent_entry = parent_plugins[0] if isinstance(parent_plugins, list) and parent_plugins else None
+        parent_source = parent_entry.get("source") if isinstance(parent_entry, dict) else None
+        parent_url = urllib.parse.urlsplit(str(parent_source.get("url", ""))) \
+            if isinstance(parent_source, dict) else None
+        require(parent_url is not None and parent_url.scheme == "https" and
+                parent_url.hostname in CHANNEL_URL_HOSTS,
+                "parent channel commit has no recognizable channel catalog")
+        require(parent_url.hostname == url.hostname,
+                "channel catalog host disagrees with the branch's existing channel; the GitHub and "
+                "GitCode channel catalogs must not be swapped")
     entries = {"LICENSE": read_file(root / "LICENSE", MAX_MANIFEST), "marketplace.json": catalog}
     tree_lines = []
     for name in sorted(entries):
@@ -350,6 +400,9 @@ GITCODE_API = "https://api.gitcode.com/api/v5"
 # Asset hosts the updater may download GitCode release files from. Verified on the
 # first real mirror upload; extend only together with plugin-release.cjs fetchBytes.
 GITCODE_ASSET_HOSTS = ("gitcode.com", "raw.gitcode.com")
+# 渠道清单 source.url 的主机白名单（channel_commit 对账用）：plugin-releases 只应出现
+# github.com，plugin-releases-gitcode 只应出现 GitCode 下载主机——与 GITCODE_ASSET_HOSTS 同源。
+CHANNEL_URL_HOSTS = ("github.com", *GITCODE_ASSET_HOSTS)
 
 
 def gitcode_repository(value):
@@ -712,11 +765,32 @@ def preflight(root, repo, manifest, asset, head=None):
     return head, rebuilt
 
 
+def release_create_only():
+    """R2 发布器专项（prepare/DELTA.md「发布器专项」、ops/RECOVERY.md §2.4）的 opt-in
+    严格新建保护：进程环境变量 RAXBOX_RELEASE_CREATE_ONLY 精确等于 "1" 时，gitcode_mirror
+    遇到同 tag 已有 Release 一律拒绝（列出既有附件与状态，不上传任何字节），POST 创建回读
+    疑似既有发布（带附件）也拒绝——首发布与超时补建都只允许「查无 → 新建 → 上传」一条路。
+    未设置或为任何其他值时与既有默认行为完全一致（同名 Release 复用并续传，既有测试不动）。"""
+    return os.environ.get("RAXBOX_RELEASE_CREATE_ONLY", "").strip() == "1"
+
+
+def _refuse_existing_gitcode_release(tag, release):
+    assets = release.get("assets")
+    listing = (sorted(str(entry.get("name")) for entry in assets if isinstance(entry, dict))
+               if isinstance(assets, list) else "malformed")
+    raise ReleaseError(
+        "RAXBOX_RELEASE_CREATE_ONLY is active: GitCode already has a release for tag {} "
+        "(draft={!r}, prerelease={!r}, assets={}); refusing to reuse or overwrite — resolve the "
+        "existing release manually before mirroring".format(
+            tag, release.get("draft"), release.get("prerelease"), listing))
+
+
 def gitcode_mirror(asset, manifest_path, manifest, notes, tag, gitcode_repo, out_dir, userscripts=()):
     # Mirrors an already-verified GitHub release to GitCode and derives the GitCode
     # channel catalog from the observed asset URLs. Runs only after --publish won.
     token = (os.environ.get("GITCODE_TOKEN") or "").strip()
     require(token, "GITCODE_TOKEN is required for --gitcode-repo")
+    create_only = release_create_only()
     version = manifest["version"]
     uploads = (asset, manifest_path, *userscripts)
 
@@ -732,6 +806,8 @@ def gitcode_mirror(asset, manifest_path, manifest, notes, tag, gitcode_repo, out
         release = json.loads(payload)
         require(isinstance(release, dict) and release.get("tag_name") == tag,
                 "existing GitCode release identity disagrees; refusing to reuse")
+        if create_only:
+            _refuse_existing_gitcode_release(tag, release)
     else:
         require(status == 404, f"gitcode release lookup -> HTTP {status}")
         body = json.dumps({"tag_name": tag, "name": tag, "body": notes}).encode("utf-8")
@@ -741,6 +817,13 @@ def gitcode_mirror(asset, manifest_path, manifest, notes, tag, gitcode_repo, out
         release = json.loads(payload)
         require(isinstance(release, dict) and release.get("tag_name") == tag,
                 "gitcode release tag disagrees after create")
+        if create_only:
+            # 两次查询之间同名 Release 出现（404→POST 返回的是既有发布）时无法判定归属：
+            # 新建响应带任何附件即视为既有发布——宁可拒绝，也绝不对未知目标 PUT。
+            created_assets = release.get("assets")
+            require(isinstance(created_assets, list) and not created_assets,
+                    "gitcode release create returned a release that already carries assets; ownership "
+                    "cannot be established under RAXBOX_RELEASE_CREATE_ONLY — refusing to upload")
 
     for path in uploads:
         status, payload = gitcode_api(f"/repos/{gitcode_repo}/releases/{tag}/upload_url", token=token,
@@ -954,6 +1037,10 @@ def publish(root, repo, asset, manifest_path, approved=False, confirm=None, note
                           "upload the zip, release-manifest.json and both userscript attachments",
                           "reread and byte-compare all four assets",
                           f"write marketplace-release-gitcode.json next to {manifest_input}"]}
+            if release_create_only():
+                # 仅严格模式记录：默认预演输出与 BASE 逐字节一致（A_RELEASE 的「启用并记录」
+                # 以该字段为凭据）。
+                plan["gitcode"]["createOnly"] = True
         if not approved:
             return plan
         # gh reads the owned notes snapshot, never the input file again after review.
@@ -1037,6 +1124,8 @@ def main(argv=None):
     p.add_argument("--parent", help="commit to build on (required unless --orphan); use the branch's remote tip")
     p.add_argument("--orphan", action="store_true",
                    help="create a parentless commit; only for creating a brand-new channel branch")
+    p.add_argument("--expect-sha256", help="expected release ZIP sha256 from the verified "
+                                           "release-manifest.json; refuses the catalog when they differ")
     args = parser.parse_args(argv)
     try:
         if args.command == "build":
@@ -1048,7 +1137,8 @@ def main(argv=None):
             result = reconcile(args.repo, args.zip, args.manifest, args.published_zip,
                                args.published_manifest, args.catalog_out)
         elif args.command == "channel-commit":
-            result = channel_commit(args.root, args.catalog, args.version, args.parent, args.orphan)
+            result = channel_commit(args.root, args.catalog, args.version, args.parent, args.orphan,
+                                    args.expect_sha256)
         else:
             result = publish(args.root.resolve(), args.repo, args.asset, args.manifest, args.publish, args.confirm,
                              notes_file=args.notes_file, gitcode_repo=args.gitcode_repo)
