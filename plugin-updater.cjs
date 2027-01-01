@@ -26,6 +26,13 @@ const GITHUB_UNREACHABLE = /超时|时限|ENOTFOUND|ETIMEDOUT|ECONNRESET|ECONNRE
 // 完整出路（issue #310：1.5.17→1.5.18 用户网络不通 GitHub，检查双路径即失败）。
 const GITCODE_MIRROR_HINT = "；GitHub 无法访问时可改用 GitCode 镜像渠道 https://gitcode.com/tanranran/zcode-token-usage-statusbar.git#plugin-releases-gitcode";
 
+// 镜像缓存清单补丁的事务（rollback.md）：补丁前原子留存受限原件与双侧摘要到运行目录专用事务文件
+// （0600），进程被杀后由启动与下一次检查先恢复；身份不明/路径逃逸/恢复失败保留证据并阻断镜像写入。
+// 锁与事务文件都是新增身份（运行目录自有领地），不触碰 plugin-update*.lock 与 plugin-update.json 契约。
+const MIRROR_PATCH_LOCK_FILE = "plugin-mirror-patch.lock";
+const MIRROR_TX_MAX_ORIGINAL_BYTES = 4 * 1024 * 1024;
+const sha256Hex = (data) => crypto.createHash("sha256").update(data).digest("hex");
+
 function cliExecutable(executable, platform = process.platform) {
   // 仅 macOS 换用 Helper bundle：主 bundle 二进制启动即以 LaunchServices Foreground 登记，
   // 检查更新拉起的 CLI 会让 Dock 闪现「zcode-cli」图标；Helper 带 LSUIElement，登记 UIElement
@@ -210,9 +217,9 @@ function legacyLockBusy(runtime) {
     return Date.now() - fs.statSync(file).mtimeMs < 600000;
   } catch (e) { if (e.code === "ENOENT") return false; throw e; }
 }
-function acquireUpdateLock(runtime, python, helper) {
+function acquireUpdateLock(runtime, python, helper, file = "plugin-update-v2.lock") {
   return new Promise((resolve, reject) => {
-    const child = spawn(python, [helper, "--hold", path.join(runtime, "plugin-update-v2.lock")], {
+    const child = spawn(python, [helper, "--hold", path.join(runtime, file)], {
       windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
     });
     let settled = false, output = "", detail = "";
@@ -383,6 +390,8 @@ function createUpdater(options) {
   const { runtime, home, resourcesPath, executable, notify = () => {}, now = Date.now } = options;
   const configFile = path.join(runtime, "config.json");
   const stateFile = path.join(runtime, "plugin-update.json");
+  // 镜像补丁事务的专用文件都在运行目录自有领地（新身份，与冻结的 plugin-update*.lock / 哨兵名无涉）：
+  const mirrorTxFile = path.join(runtime, "plugin-mirror-patch.json");
   const environment = options.env || process.env;
   let storageRoot = null, localError = "";
   const storage = () => {
@@ -582,51 +591,159 @@ function createUpdater(options) {
         { cause: apiError });
     }
   }
-  function patchReleaseCatalogForMirror(release, manifest) {
-    // 镜像回退安装的缓存清单补丁：读原字节 → 把本插件
-    // entry 的 version/source.url/source.sha256 指向官方镜像同版本资产（url 即镜像行
-    // archive URL，sha256 为已下载校验过的 manifest.asset.sha256）→ 原子写入并读回校验。
-    // restore() 以保存的原字节原子写回，幂等；恢复失败静默容忍（宿主 marketplace update 收敛）。
-    const file = path.join(storage(), "marketplaces", "zusage-marketplace", "marketplace.json");
-    // 与 readReleaseCatalog 同款事务守卫（标记在 marketplaces/ 根下）：宿主市场事务进行中
-    // 不动缓存清单——补丁窗口与事务提交交错时 restore 会吞掉宿主刚写入的新清单，宁可中止。
-    if (fs.existsSync(path.join(path.dirname(path.dirname(file)), ".zusage-marketplace.transaction.json"))) throw new Error("官方插件市场事务尚未完成，镜像安装中止");
-    let original;
-    try { original = fs.readFileSync(file); }
-    catch (error) { throw new Error("镜像安装需要可读的市场缓存清单: " + error.message); }
-    let parsed;
-    try { parsed = JSON.parse(original.toString("utf8")); }
-    catch (error) { throw new Error("市场缓存清单不是有效 JSON，镜像安装中止"); }
-    const rows = parsed && Array.isArray(parsed.plugins) ? parsed.plugins.filter((p) => p && p.name === "zcode-token-usage-statusbar") : [];
-    const entry = rows.length === 1 ? rows[0] : null;
-    const source = entry && entry.source;
-    if (!entry || !source || typeof source !== "object" || source.source !== "url" || source.type !== "zip" ||
-        typeof source.url !== "string") throw new Error("市场缓存清单缺少本插件的 zip 源，镜像安装中止");
-    entry.version = release.version;
-    entry.source = { ...source, url: release.archive.browser_download_url, sha256: manifest.asset.sha256 };
+  /* 镜像缓存清单补丁事务（rollback.md 执行卡；incidents.csv I18「从镜像安装断电或与市场刷新竞态」）。
+   * 宿主 CLI 的缓存清单路径是硬编码常量、安装提交也落在同一 storage 的 installed_plugins.json
+   * （宿主 bundle 实证 join(root,"marketplaces",id,"marketplace.json")，无路径覆盖参数）——清单必须共享，
+   * 隔离临时清单不可行。因此按共享清单的事务纪律重做：
+   * - 补丁前：宿主事务哨兵检查 → 镜像补丁 flock（跨进程，python --hold 持有，进程死锁自放）→
+   *   原子写事务日志（受限原件 base64、双侧 sha256、注册身份、目标路径身份，0600）→ 原子写补丁 → 读回校验；
+   *   任一步失败不安装，日志先行保证盘面可恢复。
+   * - restore（installUpdate 的 finally，await）：在持有的 flock 内按摘要复读——只有盘上仍是本次补丁
+   *   字节才写回原字节，回读通过才清理日志；已被宿主刷新覆盖（superseded）视为了结，禁止盲写；
+   *   写失败保留日志（证据 + 重试入口），不吞错、不谎报已恢复。
+   * - 崩溃残留：启动与下一次检查先 recoverMirrorTxJournal（活跃安装者让位），两次恢复幂等。 */
+  function mirrorCatalogFile() { return path.join(storage(), "marketplaces", "zusage-marketplace", "marketplace.json"); }
+  function mirrorSentinel(file) { return path.join(path.dirname(path.dirname(file)), ".zusage-marketplace.transaction.json"); }
+  const mirrorPatchLock = () => options.acquireLock
+    ? options.acquireLock(MIRROR_PATCH_LOCK_FILE)
+    : acquireUpdateLock(runtime, python(), helper, MIRROR_PATCH_LOCK_FILE);
+  function writeMirrorTxJournal(value) {
+    const tmp = mirrorTxFile + "." + process.pid + ".tmp";
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", { mode: 0o600 });
+      fs.renameSync(tmp, mirrorTxFile);
+    } finally { try { fs.unlinkSync(tmp); } catch (e) { } }
+  }
+  function loadMirrorTxJournal() {
+    if (!fs.existsSync(mirrorTxFile)) return { state: "absent" };
+    const value = readJson(mirrorTxFile, null);
+    const valid = !!value && typeof value === "object" && !Array.isArray(value) && value.schema === 1 &&
+      typeof value.file === "string" && /^[0-9a-f]{64}$/.test(String(value.originalSha256)) &&
+      /^[0-9a-f]{64}$/.test(String(value.patchedSha256)) && typeof value.original === "string";
+    // 路径身份：目标必须精确等于当前更新器解析出的缓存清单；指向别处（路径逃逸/陈旧身份）按无效处置。
+    if (!valid || path.resolve(value.file) !== path.resolve(mirrorCatalogFile())) return { state: "invalid" };
+    const original = Buffer.from(value.original, "base64");
+    if (sha256Hex(original) !== value.originalSha256) return { state: "invalid" };
+    return { state: "valid", tx: { ...value, originalBytes: original } };
+  }
+  function resolveMirrorTxJournal() {
+    const loaded = loadMirrorTxJournal();
+    if (loaded.state === "absent") return { ok: true, action: "none" };
+    if (loaded.state === "invalid")
+      return { ok: false, error: "镜像补丁事务日志无效或目标路径身份不符，已保留证据并阻断镜像写入，请人工核查 " + mirrorTxFile };
+    const tx = loaded.tx;
+    let current;
+    try { current = fs.readFileSync(tx.file); }
+    catch (error) { return { ok: false, error: "镜像补丁事务恢复读取市场清单失败，已保留事务日志待重试: " + error.message }; }
+    const digest = sha256Hex(current);
+    if (digest === tx.originalSha256) {                     // 未补丁或已恢复：幂等了结
+      try { fs.unlinkSync(mirrorTxFile); } catch (e) { }
+      return { ok: true, action: "already-restored" };
+    }
+    if (digest !== tx.patchedSha256) {                      // 第三方内容（宿主刷新等）：保留并按原渠道校验，禁止盲写
+      try { fs.unlinkSync(mirrorTxFile); } catch (e) { }
+      return { ok: true, action: "superseded" };
+    }
     const write = (bytes) => {
-      const tmp = file + ".zusage-mirror." + process.pid + ".tmp";
+      const tmp = tx.file + ".zusage-mirror." + process.pid + ".tmp";
       try {
         fs.writeFileSync(tmp, bytes);
-        fs.renameSync(tmp, file);
+        fs.renameSync(tmp, tx.file);
       } finally { try { fs.unlinkSync(tmp); } catch (e) { } }
     };
-    write(Buffer.from(JSON.stringify(parsed, null, 2) + "\n", "utf8"));
-    let restored = false;
-    return {
-      assertApplied() {
-        const data = readJson(file, null);
-        const row = data && Array.isArray(data.plugins) ? data.plugins.find((p) => p && p.name === "zcode-token-usage-statusbar") : null;
-        if (!row || row.version !== release.version || !row.source || typeof row.source !== "object" ||
-            row.source.url !== release.archive.browser_download_url || row.source.sha256 !== manifest.asset.sha256)
-          throw new Error("镜像缓存清单补丁未生效，中止安装");
-      },
-      restore() {
-        if (restored) return;
-        restored = true;
-        try { write(original); } catch (e) { }
-      },
-    };
+    try {
+      write(tx.originalBytes);
+      if (sha256Hex(fs.readFileSync(tx.file)) !== tx.originalSha256) throw new Error("恢复后读回校验不一致");
+    } catch (error) {
+      return { ok: false, error: "镜像补丁恢复写入失败，已保留事务日志待重试: " + error.message };
+    }
+    try { fs.unlinkSync(mirrorTxFile); } catch (e) { }
+    return { ok: true, action: "restored" };
+  }
+  function surfaceMirrorTxFailure(message) {
+    state.lastError = { message: String(message).slice(0, 500), at: now() };
+  }
+  async function recoverMirrorTxJournal() {
+    if (!fs.existsSync(mirrorTxFile)) return;
+    // 活跃安装者在场（本实例在途、或共享状态文件里记录的安装进程仍活着）：让位给它的 restore，
+    // 不在补丁窗口中间还原清单。时效与 PID 探测口径与 installActive 一致（ESRCH 以外按存活）。
+    if (state.pendingSync && installActive()) return;
+    const release = await mirrorPatchLock();
+    if (!release) { surfaceMirrorTxFailure("镜像补丁事务恢复被其他进程占用，已保留证据，将在下一次检查重试"); return; }
+    try {
+      const outcome = resolveMirrorTxJournal();
+      if (!outcome.ok) surfaceMirrorTxFailure(outcome.error);
+    } finally { await release(); }
+  }
+  async function patchReleaseCatalogForMirror(release, manifest, registration) {
+    const file = mirrorCatalogFile();
+    // 与 readReleaseCatalog 同款事务守卫（标记在 marketplaces/ 根下）：宿主市场事务进行中
+    // 不动缓存清单——补丁窗口与事务提交交错时 restore 会吞掉宿主刚写入的新清单，宁可中止。
+    if (fs.existsSync(mirrorSentinel(file))) throw new Error("官方插件市场事务尚未完成，镜像安装中止");
+    // 遗留事务未了结前禁止新的镜像补丁（阻断相关写入；恢复入口：启动与下一次检查自动恢复）。
+    if (loadMirrorTxJournal().state !== "absent")
+      throw new Error("上一次镜像补丁事务尚未恢复，已阻断镜像安装；下一次检查将自动恢复遗留事务");
+    const releaseLock = await mirrorPatchLock();
+    if (!releaseLock) throw new Error("另一个镜像补丁事务正在进行，镜像安装中止");
+    try {
+      if (fs.existsSync(mirrorSentinel(file))) throw new Error("官方插件市场事务尚未完成，镜像安装中止");   // 锁内复读
+      let original;
+      try { original = fs.readFileSync(file); }
+      catch (error) { throw new Error("镜像安装需要可读的市场缓存清单: " + error.message); }
+      if (original.length > MIRROR_TX_MAX_ORIGINAL_BYTES) throw new Error("市场缓存清单超出镜像补丁事务限额，镜像安装中止");
+      let parsed;
+      try { parsed = JSON.parse(original.toString("utf8")); }
+      catch (error) { throw new Error("市场缓存清单不是有效 JSON，镜像安装中止"); }
+      const rows = parsed && Array.isArray(parsed.plugins) ? parsed.plugins.filter((p) => p && p.name === "zcode-token-usage-statusbar") : [];
+      const entry = rows.length === 1 ? rows[0] : null;
+      const source = entry && entry.source;
+      if (!entry || !source || typeof source !== "object" || source.source !== "url" || source.type !== "zip" ||
+          typeof source.url !== "string") throw new Error("市场缓存清单缺少本插件的 zip 源，镜像安装中止");
+      entry.version = release.version;
+      entry.source = { ...source, url: release.archive.browser_download_url, sha256: manifest.asset.sha256 };
+      const patched = Buffer.from(JSON.stringify(parsed, null, 2) + "\n", "utf8");
+      const originalSha256 = sha256Hex(original), patchedSha256 = sha256Hex(patched);
+      // 日志先行（WAL）：日志落地前绝不动缓存清单；日志写失败即中止，不安装。
+      writeMirrorTxJournal({ schema: 1, file: path.resolve(file), originalSha256, patchedSha256,
+        original: original.toString("base64"),
+        entry: { name: "zcode-token-usage-statusbar", version: release.version },
+        channel: registration ? { kind: registration.kind || "", repository: registration.repository || "" } : null,
+        at: now() });
+      const write = (bytes) => {
+        const tmp = file + ".zusage-mirror." + process.pid + ".tmp";
+        try {
+          fs.writeFileSync(tmp, bytes);
+          fs.renameSync(tmp, file);
+        } finally { try { fs.unlinkSync(tmp); } catch (e) { } }
+      };
+      write(patched);
+      if (sha256Hex(fs.readFileSync(file)) !== patchedSha256) throw new Error("镜像缓存清单补丁读回校验失败，中止安装");
+      let closed = false;
+      return {
+        assertApplied() {
+          const data = readJson(file, null);
+          const row = data && Array.isArray(data.plugins) ? data.plugins.find((p) => p && p.name === "zcode-token-usage-statusbar") : null;
+          if (!row || row.version !== release.version || !row.source || typeof row.source !== "object" ||
+              row.source.url !== release.archive.browser_download_url || row.source.sha256 !== manifest.asset.sha256)
+            throw new Error("镜像缓存清单补丁未生效，中止安装");
+        },
+        async restore() {
+          if (closed) return;
+          closed = true;
+          try {
+            const outcome = resolveMirrorTxJournal();   // 补丁 flock 仍在手中：无需再取
+            if (!outcome.ok) surfaceMirrorTxFailure(outcome.error);   // 证据（日志）保留，下一次检查重试
+          } catch (error) {
+            surfaceMirrorTxFailure("镜像补丁恢复失败，已保留事务日志待重试: " + error.message);
+          } finally { await releaseLock(); }
+        },
+      };
+    } catch (error) {
+      // 补丁未生效路径：日志已写则就地了结（盘面仍是原字节 → already-restored 分支清理），不留悬空证据。
+      try { resolveMirrorTxJournal(); } catch (e) { }
+      await releaseLock();
+      throw error;
+    }
   }
   function channelMatchesRegistration(effective, current = channel()) {
     // 非迁移路径保持原整体深比较（含 flavor）；仅存在迁移记录时才允许 repository 经记录豁免，
@@ -662,6 +779,8 @@ function createUpdater(options) {
       release = await lock();
       if (!release || legacyLockBusy(runtime)) { if (!auto) throw new Error("另一个更新进程仍在运行，请稍后重试"); return; }
       load();
+      // 镜像补丁遗留事务先于一切清单读取与 pending 恢复（rollback.md：启动与下一次更新先处理遗留事务）。
+      await recoverMirrorTxJournal();
       if (state.pendingSync && await recoverPending()) return;
       refreshLocal();
       // force：hook 兼容性触发（已装版本未登记适配当前宿主 build，issue #247）绕过 1h
@@ -897,7 +1016,7 @@ function createUpdater(options) {
             // 把本插件 entry 指向官方镜像同版本资产（与 GitHub Release 同产物同 sha256），
             // 安装结束原子恢复原清单；版本源是刚下载校验过的 manifest，不走 GitHub 清单
             // 刷新与新鲜度门（那是 #247 防宿主按旧清单装旧版的守卫，镜像模式无此路径）。
-            mirrorPatch = patchReleaseCatalogForMirror(selectedRelease, downloaded.manifest);
+            mirrorPatch = await patchReleaseCatalogForMirror(selectedRelease, downloaded.manifest, currentChannel);
             mirrorPatch.assertApplied();
             if (!isDeepStrictEqual(channel(), currentChannel)) throw cancelError("更新期间市场来源已变化");
             break;
@@ -987,9 +1106,9 @@ function createUpdater(options) {
       await syncInstalled();
     } catch (e) { if (!e || e.cancel !== true) recordInstallFailure(); save(); throw e; }   // 失败身份立即落盘（clearPending 已先写过一次）；取消类不误标失败
     finally {
-      // 镜像补丁恢复先于临时目录清理：宿主 install 结束（成败皆然）缓存清单必须回到原字节，
-      // 恢复失败容忍——GitHub 恢复可达后宿主 marketplace update 会以注册来源清单收敛。
-      if (mirrorPatch) mirrorPatch.restore();
+      // 镜像补丁恢复先于临时目录清理：宿主 install 结束（成败皆然）缓存清单必须回到原字节。
+      // 恢复按事务日志摘要复读，失败不吞错：日志保留（证据 + 下一次检查重试入口），并如实挂到 lastError。
+      if (mirrorPatch) await mirrorPatch.restore();
       if (downloaded && downloaded.cleanup) downloaded.cleanup();
     }
   }
@@ -1067,6 +1186,8 @@ function createUpdater(options) {
     publish();
   }
   refreshLocal();
+  // 启动先处理遗留镜像补丁事务（无事务时零开销；失败静默留在证据与下一次检查里）。
+  recoverMirrorTxJournal().catch(() => { });
   return { request, tick, status: () => ({ ...state, busy, installActive: installActive() }), noteRuntimeAcked };
 }
 
