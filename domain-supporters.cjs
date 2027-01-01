@@ -64,10 +64,7 @@ const JSON_MAX_DEPTH = 32;
  * 旧名-only 的校验会拒掉整个快照（bad 抛错，非单行），所以读侧双名并存、生成侧仍出旧名。
  * 可选键：缺失=未授权头像（旧数据/旧版本完全兼容）；匿名行恒无头像。 */
 const AVATAR_ORIGIN = "https://raw.githubusercontent.com";
-const AVATAR_PATH_PREFIXES = [
-  "/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/",
-  "/ByteRax/RaxBox/supporters-data/assets/",
-];
+const AVATAR_PATH_PREFIXES = ["/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/", "/ByteRax/RaxBox/supporters-data/assets/"];   // 单行：监督核 TOP_LEVEL_OK 只放行行首为声明的顶层行，多行数组的收尾 "];" 会被判顶层副作用
 const AVATAR_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.webp$/;
 function validAvatarUrl(url) {
   if (typeof url !== "string" || url.length > 200) return false;
