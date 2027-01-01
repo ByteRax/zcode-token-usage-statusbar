@@ -2,13 +2,13 @@
 /* 历史版本客户端 × 仓库改名（ByteRax/zcode-token-usage-statusbar → ByteRax/RaxBox）
  * 的真实行为锁（RaxBox 改名 R2 · 角色 A02）。
  *
- * 驱动夹具：tests/helpers/rename-history-driver.cjs——加载各 tag 的真实历史模块字节
- * （git show 提取，RUN/agents/a02-historical/INDEX.json），注入模拟 GitHub/GitCode
- * API、渠道清单、临时 HOME 安装记录。红线：禁止用新版 updater 替代旧客户端。
+ * 驱动夹具：tests/helpers/rename-history-driver.cjs——从本仓库 git 对象提取各 tag 的真实
+ * 历史模块字节（逐文件核对 blob SHA），注入模拟 GitHub/GitCode API、渠道清单、临时 HOME
+ * 安装记录。红线：禁止用新版 updater 替代旧客户端。
  *
  * 这些断言是「事实锁不是期望锁」：旧客户端行为无法用新代码修复，实测是什么就锁什么；
- * 期望变化只能来自历史模块字节本身的变化（INDEX.json 摘要失配即夹具漂移）。
- * 历史夹具目录缺失（无 RUN 证据目录的环境）时整组 skip，不视为失败。 */
+ * 期望变化只能来自历史模块字节本身的变化（blob SHA 失配即报错，不悄悄测到别的字节）。
+ * clone 不含这些 tag（浅克隆）或无 git 时整组 skip 并点名缺哪个 tag，不视为失败。 */
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -17,7 +17,7 @@ const { OLD_REPO, NEW_REPO, GITCODE_REPO, HISTORY_TAGS, historyAvailable, create
 
 const MISSING = HISTORY_TAGS.filter((tag) => !historyAvailable(tag));
 if (MISSING.length) {
-  test(`历史模块夹具缺失即整组跳过（缺：${MISSING.join(",")}；设 ZUSAGE_RENAME_HISTORY_ROOT 指向 RUN/agents/a02-historical）`, (t) => t.skip());
+  test(`历史 tag 不可用即整组跳过（缺：${MISSING.join(",")}；需完整 clone 含这些 tag，或设 ZUSAGE_RENAME_HISTORY_ROOT 指向已提取目录）`, (t) => t.skip());
 }
 
 for (const tag of HISTORY_TAGS) {

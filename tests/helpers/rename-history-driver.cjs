@@ -11,9 +11,12 @@
  * prepareRelease / cli / acquireLock / sync / notify / probeRename / channel /
  * readReleaseCatalog），全部走临时 HOME 与临时 ZCODE_STORAGE_DIR，绝不触碰真实 ~/.zcode。
  *
- * 历史模块字节默认从 RUN 证据目录加载；用 ZUSAGE_RENAME_HISTORY_ROOT 覆盖。
- * 该目录缺失时 historyAvailable() 返回 false，调用方应 skip（fixture 属运行环境证据，
- * 不入库）。 */
+ * 历史模块字节默认由本仓库 `git show <tag>:<file>` 现场提取（tag 对象就在仓库里，测试自包含、
+ * CI 与任何 clone 都能跑），逐文件核对下方 HISTORY_BLOBS 的 blob SHA——有人移动了 tag 或改写
+ * 历史会立刻报错而不是悄悄测到别的字节。ZUSAGE_RENAME_HISTORY_ROOT 可指向已提取的目录覆盖
+ * （如 RUN 证据目录）；git 不可用或 clone 不含这些 tag（浅克隆）时 historyAvailable() 返回
+ * false，调用方 skip 并点名缺哪个 tag。 */
+const { execFileSync } = require("child_process");
 
 const fs = require("fs");
 const os = require("os");
@@ -27,24 +30,65 @@ const PLUGIN = "zcode-token-usage-statusbar";
 const MARKET = "zusage-marketplace";
 const PLUGIN_ID = PLUGIN + "@" + MARKET;
 const HISTORY_TAGS = ["v1.4.0", "v1.4.5", "v1.5.14", "v1.5.15", "v1.5.44"];
+const HISTORY_FILES = ["plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs"];
+/* 各 tag 历史模块的 git blob SHA（来源 RUN/agents/a02-historical/INDEX.json，2027-01-01 用
+ * git rev-parse --verify <tag>:<file> 逐一核对）。缺项表示该 tag 没有这个文件。 */
+const HISTORY_BLOBS = Object.freeze({
+  "v1.4.0": { "plugin-updater.cjs": "ad9768e2c64e6a6e51ad346f2834f5d473c80ce5", "plugin-release.cjs": "39bb03ce1e60d93f185f318fe8d171b27c1a104d", "plugin-storage.cjs": "7b1070ae854d83be5b2fd6f5d9ebd62b56523f19" },
+  "v1.4.5": { "plugin-updater.cjs": "2781539b99b3919949a7395e797339ae74841435", "plugin-release.cjs": "39bb03ce1e60d93f185f318fe8d171b27c1a104d", "plugin-storage.cjs": "7b1070ae854d83be5b2fd6f5d9ebd62b56523f19" },
+  "v1.5.14": { "plugin-updater.cjs": "31c812a5f731a628baa71aab8f503710be9bf3cf", "plugin-release.cjs": "c3fcf620f2378a0bec8321e1cbffec3f9c9ba90a", "plugin-storage.cjs": "7b1070ae854d83be5b2fd6f5d9ebd62b56523f19" },
+  "v1.5.15": { "plugin-updater.cjs": "e44d92132b3b0944782070bcd71c1bcd3efd81b3", "plugin-release.cjs": "0d8e39a9b58b6d24cdd4bc72e464401c264c8d08", "plugin-storage.cjs": "7b1070ae854d83be5b2fd6f5d9ebd62b56523f19" },
+  "v1.5.44": { "plugin-updater.cjs": "e6df9d62207795171d520f75132a851ec26246cf", "plugin-release.cjs": "cffc1bf9062b20a52313e4ce0c2a1983f925fe97", "plugin-storage.cjs": "7b1070ae854d83be5b2fd6f5d9ebd62b56523f19" },
+});
+const REPO_ROOT = path.resolve(__dirname, "..", "..");
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 const writeJson = (file, value) => fs.writeFileSync(file, JSON.stringify(value));
 
-function historyRoot() {
+/* 提取缓存：同一进程内每个 tag 只提取一次；提取目录进程退出后由系统清理 tmp。 */
+const extracted = new Map();
+function gitShow(tag, file) {
+  return execFileSync("git", ["-C", REPO_ROOT, "show", tag + ":" + file], { stdio: ["ignore", "pipe", "pipe"], maxBuffer: 8 * 1024 * 1024 });
+}
+function gitBlob(tag, file) {
+  return execFileSync("git", ["-C", REPO_ROOT, "rev-parse", "--verify", "--quiet", tag + ":" + file], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+}
+function extractHistory(tag) {
+  if (extracted.has(tag)) return extracted.get(tag);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-rename-history-src-" + tag + "-"));
+  extracted.set(tag, dir);   // 先登记再提取：中途抛错也由 exit 清理
+  const expected = HISTORY_BLOBS[tag] || {};
+  for (const file of HISTORY_FILES) {
+    const want = expected[file];
+    if (!want) continue;
+    const blob = gitBlob(tag, file);
+    if (blob !== want) throw new Error("历史模块 " + tag + ":" + file + " 的 blob 是 " + (blob || "(不存在)") + "，与事实锁记录的 " + want + " 不符（tag 被移动或历史被改写？）");
+    fs.writeFileSync(path.join(dir, file), gitShow(tag, file));
+  }
+  return dir;
+}
+/* 进程退出时清掉提取目录（历史模块 require 后已驻内存，文件句柄不再需要）。 */
+process.on("exit", () => {
+  for (const dir of extracted.values()) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { } }
+});
+function historyRoot(tag) {
   return process.env.ZUSAGE_RENAME_HISTORY_ROOT
-    || "/Users/hmey/Workspace/AI/Python/raxbox-rename-r2-run/agents/a02-historical";
+    ? path.join(process.env.ZUSAGE_RENAME_HISTORY_ROOT, tag)
+    : extractHistory(tag);
 }
 function historyAvailable(tag) {
-  return fs.existsSync(path.join(historyRoot(), tag || "v1.5.44", "plugin-updater.cjs"));
+  tag = tag || "v1.5.44";
+  if (process.env.ZUSAGE_RENAME_HISTORY_ROOT) return fs.existsSync(path.join(historyRoot(tag), "plugin-updater.cjs"));
+  try { gitBlob(tag, "plugin-updater.cjs"); return true; }
+  catch (e) { return false; }   // 无 git 或 clone 不含该 tag（浅克隆）
 }
 /* 加载某 tag 的真实历史 updater 模块。相对 require（./plugin-release.cjs、
  * ./plugin-storage.cjs）解析到同目录历史字节，与主仓库当前源码完全无关。 */
 function loadHistory(tag) {
-  const dir = path.join(historyRoot(), tag);
+  const dir = historyRoot(tag);
   const file = path.join(dir, "plugin-updater.cjs");
-  if (!fs.existsSync(file)) throw new Error("历史夹具缺失：" + file + "（先按 A02 任务书从 git tag 提取）");
+  if (!fs.existsSync(file)) throw new Error("历史夹具缺失：" + file);
   return { dir, history: require(file) };
 }
 
