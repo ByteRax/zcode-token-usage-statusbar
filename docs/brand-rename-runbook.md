@@ -66,6 +66,18 @@ OLD_REPO/REPOSITORY/RENAMED **刻意保留旧名**，批量替换会变红——
 | GitCode 渠道 | ➖ 下载面无关；icon 面同首行风险 | 清单下载指向 gitcode.com（不含 github.com 域与 ByteRax owner 段）、无迁移逻辑；但 gitcode 分支清单 `icon` 也是 jsDelivr ByteRax 路径，jsDelivr 不跟随时图标失效。E 步按授权边界**只重写 `plugin-releases` 分支**；gitcode 分支清单的重写属另行授权（§4E），授权前风险由 §6 icon 监控承接 |
 | 显式 `hot_reload:false` | ✅ 需完全重启一次 | 热重载整体关闭（含热换轮询），更新装完不热换；zusage.py 等本属 HOT_RELOAD_OFF_COLD_FILES(sync_plugin.py)，更新标记走重启提醒 |
 
+### 3.1 迁移信任边界决策记录（RaxBox 改名 R2 · 2027-01-01，维护者决策、反方复核维持）
+
+| 决策 | 形态 | 理由 | 代价 |
+|---|---|---|---|
+| 新旧 owner 一致强化（原 §6「可选强化（未采用）」）→ **已采用** | 探测目标 owner ≠ 注册 owner 时不作迁移证据、保留原始错误、不重查不落盘（`plugin-updater.cjs` 改名重查路径的跨 owner 守卫） | 跟随跨 owner 探测命中只可能来自真实转移，等于静默更换渠道 owner，违反「不静默切换用户市场来源」；迁移记录粘滞使错误迁移代价极高 | 连同 owner 一起转移的仓库（含 fork）不再自动迁移，须手动重注册；受影响人群极小 |
+| 官方仓库 ID 锚 → **已采用** | 官方名（当前名／官方旧名）的探测答复必须 `row.id === GITHUB_UPSTREAM_REPOSITORY_ID`（1416473835，§1 冻结事实）；ID 不符抛 `GITHUB_UPSTREAM_REPOSITORY_ID_CONFLICT`，`probeRepositoryRename` 对该冲突返回 null **不降级到网页 HEAD**（HEAD 给不出 ID，会绕过锚） | 旧名被抢注／仓库易主时 API 会给出形状合法但 ID 不符的行 | 无 |
+| ID 锚的适用范围 → **仅官方名** | 非官方仓库（用户自己 fork 的改名）不套 ID 锚，保留 BASE 探测行为 | 无条件套用会令 fork 用户自身仓库改名后永远无法自动迁移（与「保留原有独立 fork 行为」冲突） | 官方迁移防护不减（官方名探测全数过锚） |
+| 镜像成功 ≠ 迁移成功 | 探测命中后的迁移验证重查只走 API／清单两跳（`allowMirror=false`），镜像只作独立可用性回退，不写不清 `repoMigration` | 镜像结果证明不了新名 | 无 |
+| 官方镜像门统一判定 | `isOfficialGithubRegistration`：注册名＝官方当前名，或迁移记录三重锚（from＝注册名＝官方旧名、to＝官方当前名）；检查与下载共用 | 常量翻新名后老注册仍享官方镜像；fork／第三方迁入官方不得换镜像 | 无 |
+
+依据：工作包 prepare/upgrade.md U1/U2；反方审查（A10 R8）独立裁决「维持官方名限定」。本文是决策记录，不改 §0 不变量。
+
 ## 4. 改名日操作序列（执行卡；权威=docs/maintaining.md「仓库改名」章，顺序不可倒，每步前回读校验）
 
 **红线（全程有效）**：① 只改名称、不改 owner（owner 账号改名/注销会使旧名可被抢注，抢注内容将被
