@@ -228,25 +228,24 @@ function renamedFixtureTo(f, target, bytes, manifest) {
 
 test("isOfficialGithubRegistration accepts exactly the official identity combinations, A-form and injected B-form", () => {
   const OLD_NAME = "ByteRax/zcode-token-usage-statusbar", NEW_NAME = "ByteRax/RaxBox";
-  const migration = { from: OLD_NAME, to: NEW_NAME, at: 1 };
-  // A 形态：官方当前名＝旧名、官方旧名常量为 null——注册名命中即官方，迁移支恒 false
+  // A 形态：官方当前名＝旧名、官方旧名常量为 null——注册名命中即官方，旧名支恒 false
   assert.equal(GITHUB_UPSTREAM_FORMER_REPOSITORY, null);
-  assert.equal(isOfficialGithubRegistration(OLD_NAME, null), true);
-  assert.equal(isOfficialGithubRegistration(OLD_NAME, migration), true);   // 记录存在也不影响（当前名命中在前）
-  assert.equal(isOfficialGithubRegistration("somefork/" + PLUGIN, migration), false);
-  assert.equal(isOfficialGithubRegistration("somefork/" + PLUGIN, { from: "somefork/old", to: OLD_NAME, at: 1 }), false);
-  assert.equal(isOfficialGithubRegistration(OLD_NAME.toLowerCase(), null), true);
+  assert.equal(isOfficialGithubRegistration(OLD_NAME), true);
+  assert.equal(isOfficialGithubRegistration("somefork/" + PLUGIN), false);
+  assert.equal(isOfficialGithubRegistration(OLD_NAME.toLowerCase()), true);
+  assert.equal(isOfficialGithubRegistration(undefined), false);
   // B 形态（注入常量组合：当前名=新名、旧名=旧名）——改名翻转常量后本表必须原样保持绿
   const B = [NEW_NAME, OLD_NAME];
-  assert.equal(isOfficialGithubRegistration(NEW_NAME, null, ...B), true);            // 新注册
-  assert.equal(isOfficialGithubRegistration(OLD_NAME, migration, ...B), true);       // 老注册已迁移：仍享官方镜像
-  assert.equal(isOfficialGithubRegistration(OLD_NAME, null, ...B), false);           // 老注册未迁移：不镜像（走探测）
-  assert.equal(isOfficialGithubRegistration(OLD_NAME, { from: OLD_NAME, to: "ByteRax/other", at: 1 }, ...B), false);
-  assert.equal(isOfficialGithubRegistration(OLD_NAME, { from: "third/party", to: NEW_NAME, at: 1 }, ...B), false);   // 第三方迁到官方
-  assert.equal(isOfficialGithubRegistration(OLD_NAME, { from: NEW_NAME, to: NEW_NAME, at: 1 }, ...B), false);        // 形状合法但语义不符
-  assert.equal(isOfficialGithubRegistration("somefork/" + PLUGIN, migration, ...B), false);                          // fork 永不官方
-  assert.equal(isOfficialGithubRegistration(undefined, migration, ...B), false);
-  assert.equal(isOfficialGithubRegistration(NEW_NAME, "broken", ...B), true);        // 支①不依赖迁移记录形状
+  assert.equal(isOfficialGithubRegistration(NEW_NAME, ...B), true);            // 新注册
+  assert.equal(isOfficialGithubRegistration(OLD_NAME, ...B), true);            // 老注册：注册名即官方旧名，无需迁移记录即官方镜像（B 形态门禁实测缺口）
+  assert.equal(isOfficialGithubRegistration(OLD_NAME.toLowerCase(), ...B), true);
+  assert.equal(isOfficialGithubRegistration("somefork/" + PLUGIN, ...B), false);   // fork 永不官方
+  assert.equal(isOfficialGithubRegistration("ByteRaxx/RaxBox", ...B), false);      // 相似 owner
+  assert.equal(isOfficialGithubRegistration("ByteRax/RaxBoxx", ...B), false);      // 相似仓名
+  assert.equal(isOfficialGithubRegistration("ByteRax/zcode-token-usage-statusbar-2", ...B), false);   // 前缀混淆
+  assert.equal(isOfficialGithubRegistration(undefined, ...B), false);
+  // 旧名常量为 null（A 形态）时即使注册名是「未来的旧名」也不走旧名支——与 BASE 等价
+  assert.equal(isOfficialGithubRegistration(OLD_NAME, NEW_NAME, null), false);
 });
 
 test("a seeded migration record cannot make a fork registration eligible for the official mirror", async (t) => {

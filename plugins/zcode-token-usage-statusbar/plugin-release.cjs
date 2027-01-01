@@ -52,20 +52,16 @@ function sameRepository(a, b) {
 }
 /* 官方 GitHub 渠道统一判定（RaxBox 改名 R2 · U1）：镜像检查与下载两处门禁共用这一函数，
  * 不再各自拿注册名与 GITHUB_UPSTREAM_REPOSITORY 单独比较——否则改名翻转常量后，老注册
- * （官方旧名）即使已成功迁移也会失去官方镜像回退。判定规则：
- * ① 注册名等于官方当前名；或 ② 存在「官方旧名 → 官方当前名」的合法迁移记录（repoMigration）。
- * fork、第三方迁移到官方（from 非官方旧名）、来源/哈希错误、事务冲突都不满足——换镜像的门
- * 只认官方身份组合。former 为 null（未改名）时支②恒 false，与 BASE 的注册名比较逐字节等价。
- * 第 3/4 参仅供测试注入 B 形态常量组合（当前名=新名、旧名=旧名）验证老注册路径，生产用默认值。 */
-function isOfficialGithubRegistration(repository, migration, upstream = GITHUB_UPSTREAM_REPOSITORY,
+ * （官方旧名）即使已成功迁移也会失去官方镜像回退。判定规则：注册名等于官方当前名，或注册名
+ * 等于官方旧名（同一仓库 ID 的前一身份，注册本身就是官方证明，不要求迁移记录——镜像回退只在
+ * 网络类失败时触发，而纯网络失败按 U3 不探测，弱网下的老注册用户若要等迁移记录才能镜像就
+ * 永远等不到）。fork／第三方副本注册不满足任一支，换镜像的门只认官方身份。
+ * former 为 null（未改名）时第二支恒 false，与 BASE 的注册名比较逐字节等价。
+ * 第 2/3 参仅供测试注入 B 形态常量组合（当前名=新名、旧名=旧名）验证老注册路径，生产用默认值。 */
+function isOfficialGithubRegistration(repository, upstream = GITHUB_UPSTREAM_REPOSITORY,
     former = GITHUB_UPSTREAM_FORMER_REPOSITORY) {
   if (typeof repository !== "string" || !githubRepository(upstream)) return false;
-  if (sameRepository(repository, upstream)) return true;
-  // 迁移支三重锚：记录属于本注册（from=注册名）、from=官方旧名、to=官方当前名——
-  // 缺「from=注册名」这条时，fork 注册可凭一条与己无关的官方迁移记录解锁镜像。
-  return !!(former && migration && typeof migration.from === "string" && typeof migration.to === "string" &&
-    sameRepository(migration.from, former) && sameRepository(migration.from, repository) &&
-    sameRepository(migration.to, upstream));
+  return sameRepository(repository, upstream) || !!(former && sameRepository(repository, former));
 }
 function parseAssetUrl(value) {
   if (typeof value !== "string") return null;

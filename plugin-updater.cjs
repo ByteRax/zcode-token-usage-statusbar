@@ -579,7 +579,7 @@ function createUpdater(options) {
     // 官方身份门控（U1 统一判定）：注册名等于官方当前名，或「官方旧名 → 官方当前名」的迁移记录
     // 成立时才自动镜像——fork/第三方副本注册的渠道内容可能与官方不同，静默换装官方字节会无提示
     // 覆盖 fork 改动；第三方迁移到官方（from 非官方旧名）同样不镜像。
-    if (!releaseChannel.isOfficialGithubRegistration(source.repository, state.repoMigration)) throw fallbackError;
+    if (!releaseChannel.isOfficialGithubRegistration(source.repository)) throw fallbackError;
     try {
       const release = typeof releaseChannel.checkGitcodeMirrorRelease === "function"
         ? await releaseChannel.checkGitcodeMirrorRelease(compareVersions, fetchRelease) : null;
@@ -982,7 +982,7 @@ function createUpdater(options) {
             // 反而过不了提交复核）且注册仓库为官方身份（U1 统一判定：fork/第三方迁移
             // 渠道不静默换装官方字节）；镜像缺该版本或非网络类失败则如实报原错。
             if (selectedRelease.mirror === true || selectedRelease.flavor !== "github" ||
-                !releaseChannel.isOfficialGithubRegistration(currentChannel.repository, state.repoMigration) ||
+                !releaseChannel.isOfficialGithubRegistration(currentChannel.repository) ||
                 !GITHUB_UNREACHABLE.test(String(downloadError.message))) throw downloadError;
             let mirror = null;
             try {
