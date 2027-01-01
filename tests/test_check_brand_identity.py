@@ -8,6 +8,7 @@
 因为期望值取自常量模块本身）。
 """
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -221,22 +222,28 @@ class BrandIdentityMiniTreeTests(unittest.TestCase):
         self.assertNotIn("plugin-release.test.cjs", done.stdout)
 
     def test_allowlist_line_regex_is_load_bearing_for_write_endpoints(self):
-        # A10 XM11（P2-3）：双名规则的行正则必须承重——B 形态检查下，community-write.cjs 里
+        # A10 XM11（P2-3）：双名规则的行正则必须承重——A 形态（规则存在）下，community-write.cjs 里
         # 「写端点仍是旧全名」的那一行不得因规则存在而被放行；只有提到新名词元 RaxBox 的行才豁免。
-        root = mini_tree(self.base / "m11", NEW_REPO, brand=checker.NEW_BRAND)
-        write(root, "community-write.cjs",
-              '/* 只读解析双名：ByteRax/zcode-token-usage-statusbar → ByteRax/RaxBox（owner 不变） */\n'
-              f'const REPO_ISSUES_ARG = "repos/{OLD_REPO}/issues";   // 写端点（B 阶段必须翻新名）\n')
-        git_init(root)
-        done = run_checker(root, NEW_REPO)
-        self.assertNotEqual(done.returncode, 0, "旧名写端点行必须被报出，不能被双名规则吞掉")
-        self.assertIn("community-write.cjs", done.stdout)
-        flagged = [ln for ln in done.stdout.splitlines() if "community-write.cjs" in ln]
-        self.assertTrue(any("REPO_ISSUES_ARG" in ln for ln in flagged), flagged)
-        self.assertFalse(any("只读解析双名" in ln for ln in flagged), "含新名词元的注释行按设计放行，不应被报")
-        # 直接对 allow() 做单元断言：行正则被放宽为 None 时这里先红。
-        self.assertIsNone(checker.allow("community-write.cjs", f'const REPO_ISSUES_ARG = "repos/{OLD_REPO}/issues";'))
-        self.assertIsNotNone(checker.allow("community-write.cjs", "/* ByteRax/RaxBox */"))
+        # B 形态（翻转后规则已按设计删除）下则任何 community-write 行都不得被放行。两种形态都钉住。
+        endpoint_old = f'const REPO_ISSUES_ARG = "repos/{OLD_REPO}/issues";'
+        comment_new = "/* 只读解析双名：ByteRax/zcode-token-usage-statusbar → ByteRax/RaxBox（owner 不变） */"
+        rules = [r for r in checker.ALLOWLIST if re.search(r[0], "community-write.cjs")]
+        if rules:
+            _, purpose, line_re = rules[0]
+            self.assertIsNotNone(line_re, "双名规则必须带行正则（整文件放行会吞掉旧名写端点残留）")
+            self.assertIsNone(checker.allow("community-write.cjs", endpoint_old), "旧名写端点行不得被双名规则放行")
+            self.assertIsNotNone(checker.allow("community-write.cjs", comment_new))
+            root = mini_tree(self.base / "m11", NEW_REPO, brand=checker.NEW_BRAND)
+            write(root, "community-write.cjs", comment_new + "\n" + endpoint_old + "\n")
+            git_init(root)
+            done = run_checker(root, NEW_REPO)
+            self.assertNotEqual(done.returncode, 0, "旧名写端点行必须被报出，不能被双名规则吞掉")
+            flagged = [ln for ln in done.stdout.splitlines() if "community-write.cjs" in ln]
+            self.assertTrue(any("REPO_ISSUES_ARG" in ln for ln in flagged), flagged)
+            self.assertFalse(any("只读解析双名" in ln for ln in flagged), "含新名词元的注释行按设计放行，不应被报")
+        else:
+            self.assertIsNone(checker.allow("community-write.cjs", comment_new), "规则已删除：不得放行任何 community-write 行")
+            self.assertIsNone(checker.allow("community-write.cjs", endpoint_old))
 
     def test_invalid_repo_argument(self):
         root = mini_tree(self.base / "m11", OLD_REPO)
