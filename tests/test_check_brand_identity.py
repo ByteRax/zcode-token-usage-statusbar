@@ -227,7 +227,7 @@ class BrandIdentityMiniTreeTests(unittest.TestCase):
         # B 形态（翻转后规则已按设计删除）下则任何 community-write 行都不得被放行。两种形态都钉住。
         endpoint_old = f'const REPO_ISSUES_ARG = "repos/{OLD_REPO}/issues";'
         comment_new = "/* 只读解析双名：ByteRax/zcode-token-usage-statusbar → ByteRax/RaxBox（owner 不变） */"
-        rules = [r for r in checker.ALLOWLIST if re.search(r[0], "community-write.cjs")]
+        rules = [r for r in checker.ALLOWLIST if "community-write\\.cjs" in r[0]]   # 只认路径正则点名该文件的规则（排除 \A 兜底规则）
         if rules:
             _, purpose, line_re = rules[0]
             self.assertIsNotNone(line_re, "双名规则必须带行正则（整文件放行会吞掉旧名写端点残留）")
