@@ -449,8 +449,11 @@ class CheckDepsRealRepoSmokeTests(unittest.TestCase):
         # overlay-ui-state-migration（整份生产 overlay.js 走 VM）两条新用例直读产物；共用内核夹具为渲染端资产加了
         # 可换点（按运行目录路径点名 overlay.js），换代压力与主题下发两条既有用例随夹具由 unknown 转 whole（都恒保留，只换类别）。
         # 上限 176→177（2026-12-29，独立压缩模型）：overlay-compact-model 一条新用例直读产物字面量，按保守原则归 whole。
+        # 上限 177→181（2027-01-02，每日巡检 WDA-515）：v1.5.44 之后三条主线 PR 各自新增整份读取用例而未抬上限——
+        # 4.2.4 适配（#1119）的 overlay-composer-row-collapse-browser、速度格三态（#1125）的 overlay-speed-wait-states、
+        # Theme Engine 2.1（#1127）的 overlay-theme-center-w2／w3，按同一保守原则归 whole，177→181。
         self.assertGreaterEqual(counts.get("whole", 0), 60)
-        self.assertLessEqual(counts.get("whole", 0), 177)
+        self.assertLessEqual(counts.get("whole", 0), 181)
         self.assertGreater(counts.get("parts", 0), 20)
         print("\n[check_deps 真实仓库冒烟] fam_overlay={} 分布: {}".format(len(fam_files), counts))
         kept, out = check_deps.refine_overlay_tests(
