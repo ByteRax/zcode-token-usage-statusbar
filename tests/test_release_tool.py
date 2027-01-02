@@ -136,8 +136,11 @@ class ReleaseToolTests(unittest.TestCase):
                     "packageLayout": {"schemaVersion": 1, "files": list(tool.NAMES)}}
         for name in (".zcode-plugin/plugin.json", ".claude-plugin/plugin.json"):
             (troot / tool.PREFIX / name).write_text(json.dumps(manifest))
+        # icon 与线上 plugin-releases 清单同形（jsDelivr GitHub 路径）：channel_commit 的
+        # R2 对账要求清单带 icon 并按渠道核对，夹具不能再是无 icon 的最小形。
         market = {"name": "zusage-marketplace", "plugins": [{"name": tool.PLUGIN, "version": "1.2.3",
-                  "source": "./plugins/" + tool.PLUGIN}]}
+                  "source": "./plugins/" + tool.PLUGIN,
+                  "icon": f"https://cdn.jsdelivr.net/gh/{REPO}@main/docs/promo/icon.webp"}]}
         (troot / "marketplace.json").write_text(json.dumps(market))
         for name in tool.SYNC_FILES:
             (troot / name).write_bytes((troot / tool.PREFIX / name).read_bytes())
@@ -151,7 +154,8 @@ class ReleaseToolTests(unittest.TestCase):
         # 审查），所以六个拼接产物的构建脚本、去注释器与 vendored acorn 裁判都必须在夹具里。
         for name in ("build_overlay.py", "build_mobile_userscript.py", "build_quota.py",
                      "build_puller.py", "build_sysmon.py", "build_pet.py", "build_market.py",
-                     "js_strip_comments.py", "verify_js_transform.py", "verify_js_transform.cjs"):
+                     "js_strip_comments.py", "repo_identity.py",
+                     "verify_js_transform.py", "verify_js_transform.cjs"):
             (troot / "scripts").mkdir(exist_ok=True)
             (troot / "scripts" / name).write_bytes((ROOT / "scripts" / name).read_bytes())
         shutil.copytree(ROOT / "scripts" / "vendor", troot / "scripts" / "vendor")
@@ -1545,10 +1549,14 @@ print("bounded unclosed notes completed")
         self.assertEqual(self.calls(), [])
 
     def gitcode_stub(self, token_sentinel, *, existing=False, zip_host="gitcode.com", fail=None,
-                     anonymous_status=None, token_status=None):
+                     anonymous_status=None, token_status=None, fresh_create=False, toctou=False,
+                     post_error=None):
         # Fake GitCode API/OBS/download surface; records calls and never touches the network.
         # anonymous_status / token_status: the HTTP status every call without / with a token
         # gets, answered with GitCode's real error body (429 = the anonymous pool is exhausted).
+        # fresh_create: POST 创建响应按真实新发布返回空附件表（严格模式的新建判据）；
+        # toctou: 两次查询之间同名 Release 出现——GET 恒 404，POST 原样返回既有发布（带附件）；
+        # post_error: 仅在 POST 时抛出（创建超时/网络错误），lookup 照常走到。
         state = {"created": [], "puts": [], "release": None, "anonymous": []}
         tag, git_repo = "v1.2.3", "tanranran/zcode-token-usage-statusbar"
         zip_name, manifest_name = self.asset.name, self.manifest.name
@@ -1580,13 +1588,22 @@ print("bounded unclosed notes completed")
                 return limited, json.dumps({"error_code": limited, "error_message": message}).encode()
             self.assertEqual(token, token_sentinel)
             if path.endswith("/releases/tags/" + tag) and method == "GET":
+                if toctou:
+                    return 404, b"{}"
                 return (200, json.dumps(state["release"]).encode()) if state["release"] else (404, b"{}")
             if path.endswith("/releases") and method == "POST":
+                if post_error is not None:
+                    raise post_error
                 payload = json.loads(body)
                 self.assertEqual(payload["tag_name"], tag)
                 self.assertIn("更新说明", payload["body"])
+                if toctou and state["release"]:
+                    # POST 时同名 Release 已存在：GitCode 把既有发布（带附件）原样返回
+                    return 200, json.dumps(state["release"]).encode()
                 state["created"].append(payload["tag_name"])
                 refresh()
+                if fresh_create:
+                    return 201, json.dumps(dict(state["release"], assets=[])).encode()
                 return 201, json.dumps(state["release"]).encode()
             if path.endswith("/upload_url") and method == "GET":
                 name = query["file_name"]
@@ -1621,14 +1638,19 @@ print("bounded unclosed notes completed")
 
     def run_gitcode_publish(self, *, approved=True, existing=False, zip_host="gitcode.com",
                             fail=None, token="SECRET-GITCODE-TOKEN", anonymous_status=None,
-                            token_status=None):
+                            token_status=None, create_only=False, fresh_create=False,
+                            toctou=False, post_error=None):
         sentinel = token
         state, fake_api, fake_put, fake_download = self.gitcode_stub(
             sentinel, existing=existing, zip_host=zip_host, fail=fail,
-            anonymous_status=anonymous_status, token_status=token_status)
+            anonymous_status=anonymous_status, token_status=token_status,
+            fresh_create=fresh_create, toctou=toctou, post_error=post_error)
         self.gitcode_state = state  # readable by tests that expect publish() to raise
         put_patch = mock.patch.object(tool.urllib.request, "urlopen", side_effect=fake_put)
-        with mock.patch.dict(os.environ, {"GITCODE_TOKEN": token}), \
+        env = {"GITCODE_TOKEN": token}
+        if create_only:
+            env["RAXBOX_RELEASE_CREATE_ONLY"] = "1"
+        with mock.patch.dict(os.environ, env), \
                 mock.patch.object(tool, "gitcode_api", side_effect=fake_api), \
                 mock.patch.object(tool, "download_traced", side_effect=fake_download), \
                 put_patch:
@@ -1665,6 +1687,68 @@ print("bounded unclosed notes completed")
         self.assertEqual(state["created"], [])
         self.assertEqual(len(state["puts"]), 2 + len(tool.USCRIPT_NAMES))
         self.assertTrue(Path(plan["gitcode"]["catalog"]).exists())
+
+    # ---- R2 发布器专项：create-only 严格新建保护（opt-in RAXBOX_RELEASE_CREATE_ONLY=1）----
+    # 未开启时上面的复用测试即默认行为契约：同名 Release 复用并续传，一字不改。
+
+    def test_release_create_only_enables_only_for_exact_one(self):
+        # A10 XM8（P2-2）：docstring 承诺「未设置或为任何其他值时与既有默认行为完全一致」——钉住边界。
+        saved = {k: os.environ.pop(k, None) for k in ("RAXBOX_RELEASE_CREATE_ONLY",)}
+        self.addCleanup(lambda: [os.environ.__setitem__(k, v) if v is not None else os.environ.pop(k, None)
+                                 for k, v in saved.items()])
+        for value, expected in (("1", True), (" 1 ", True), ("", False), ("0", False), ("true", False),
+                                ("yes", False), ("01", False), ("1x", False)):
+            if value == "":
+                os.environ.pop("RAXBOX_RELEASE_CREATE_ONLY", None)
+            else:
+                os.environ["RAXBOX_RELEASE_CREATE_ONLY"] = value
+            self.assertEqual(tool.release_create_only(), expected, repr(value))
+
+    def test_gitcode_mirror_create_only_refuses_existing_release_without_any_upload(self):
+        with self.assertRaisesRegex(tool.ReleaseError, "RAXBOX_RELEASE_CREATE_ONLY is active") as caught:
+            self.run_gitcode_publish(existing=True, create_only=True)
+        self.assertIn(self.asset.name, str(caught.exception), "拒绝信息须列出既有附件名")
+        self.assertEqual(self.gitcode_state["created"], [])
+        self.assertEqual(self.gitcode_state["puts"], [])
+        self.assertFalse((self.base / "out" / "marketplace-release-gitcode.json").exists())
+
+    def test_gitcode_mirror_create_only_rejects_release_appearing_between_lookup_and_post(self):
+        # 两次查询之间同名 Release 出现：lookup 404 → POST 时 GitCode 返回既有发布（带附件）
+        # → 无法判定归属，拒绝且一个字节都不上传。
+        with self.assertRaisesRegex(tool.ReleaseError, "ownership cannot be established"):
+            self.run_gitcode_publish(existing=True, create_only=True, toctou=True)
+        self.assertEqual(self.gitcode_state["puts"], [])
+        self.assertFalse((self.base / "out" / "marketplace-release-gitcode.json").exists())
+
+    def test_gitcode_mirror_create_only_still_publishes_a_freshly_created_release(self):
+        plan, state = self.run_gitcode_publish(create_only=True, fresh_create=True)
+        self.assertEqual(state["created"], ["v1.2.3"])
+        self.assertEqual(len(state["puts"]), 2 + len(tool.USCRIPT_NAMES))
+        self.assertIs(plan["gitcode"]["createOnly"], True)
+        self.assertTrue(Path(plan["gitcode"]["catalog"]).exists())
+
+    def test_gitcode_mirror_create_only_post_timeout_uploads_nothing(self):
+        # 真实链路里 gitcode_api 把超时/URLError 翻成 ReleaseError（不漏 token）；
+        # mock 以同一形态注入，验证 POST 创建失败后不进入上传循环。
+        timeout = tool.ReleaseError("gitcode api POST /repos/tanranran/zcode-token-usage-statusbar/releases failed: timed out")
+        with self.assertRaisesRegex(tool.ReleaseError, "gitcode api POST"):
+            self.run_gitcode_publish(create_only=True, post_error=timeout)
+        self.assertEqual(self.gitcode_state["created"], [])
+        self.assertEqual(self.gitcode_state["puts"], [])
+
+    def test_gitcode_mirror_create_only_records_the_guard_in_the_dry_run_plan(self):
+        plan, _ = self.run_gitcode_publish(approved=False, create_only=True)
+        self.assertTrue(plan["dryRun"])
+        self.assertIs(plan["gitcode"]["createOnly"], True)
+        default_plan, _ = self.run_gitcode_publish(approved=False)
+        self.assertNotIn("createOnly", default_plan["gitcode"], "默认预演输出与既有计划字段一致")
+
+    def test_gitcode_mirror_insufficient_token_fails_at_lookup_before_any_write(self):
+        with self.assertRaisesRegex(tool.ReleaseError, "gitcode release lookup -> HTTP 403"):
+            self.run_gitcode_publish(token_status=403)
+        self.assertEqual(self.gitcode_state["anonymous"], [])
+        self.assertEqual(self.gitcode_state["created"], [])
+        self.assertEqual(self.gitcode_state["puts"], [])
 
     # ---- GitCode Release 镜像的接口鉴权----
 
@@ -1754,6 +1838,18 @@ print("bounded unclosed notes completed")
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.root, stderr=subprocess.PIPE).decode()
 
+    def gitcode_catalog(self):
+        """线上 plugin-releases-gitcode 清单形状：下载 URL 在 gitcode.com 镜像仓库上，icon 仍是
+        jsDelivr 的 GitHub 路径——两分支清单刻意不同，互换在 channel_commit 必须被拒（I11）。"""
+        _, _, catalog_path = self.published()
+        catalog = json.loads(catalog_path.read_text())
+        source = catalog["plugins"][0]["source"]
+        source["url"] = ("https://gitcode.com/tanranran/" + tool.PLUGIN +
+                         "/releases/download/v1.2.3/" + self._asset_name)
+        path = self.base / "marketplace-release-gitcode.json"
+        path.write_text(json.dumps(catalog, indent=2, sort_keys=True) + "\n")
+        return path
+
     def test_reconcile_passes_when_the_rebuild_is_byte_identical(self):
         asset, manifest_path, catalog_path = self.published()
         out = self.base / "reconciled.json"
@@ -1831,12 +1927,14 @@ print("bounded unclosed notes completed")
         self.assertIn("更新渠道清单 1.2.3", self.git("log", "-1", "--format=%B", result["commit"]))
 
     def test_channel_commit_with_parent_builds_a_fast_forward_commit(self):
+        # R2 对账后 --parent 的父提交必须是渠道形清单（含 url 源）：真实流程里 parent 取自
+        # 渠道分支 tip，这里先用孤儿提交造一个同渠道父，再在其上快进。
         _, _, catalog_path = self.published()
-        head = self.git("rev-parse", "HEAD").strip()
-        result = tool.channel_commit(self.root, catalog_path, "1.2.3", parent="HEAD")
-        self.assertEqual(result["parent"], head)
+        base_commit = tool.channel_commit(self.root, catalog_path, "1.2.3", orphan=True)["commit"]
+        result = tool.channel_commit(self.root, catalog_path, "1.2.3", parent=base_commit)
+        self.assertEqual(result["parent"], base_commit)
         self.assertEqual(self.git("rev-list", "--count", result["commit"]).strip(), "2")
-        self.assertEqual(self.git("rev-parse", result["commit"] + "^").strip(), head)
+        self.assertEqual(self.git("rev-parse", result["commit"] + "^").strip(), base_commit)
         self.assertEqual([line.split("\t")[1] for line in self.git("ls-tree", result["commit"]).splitlines()],
                          ["LICENSE", "marketplace.json"], "精简分支上每次都是只有这两个文件")
 
@@ -1858,6 +1956,99 @@ print("bounded unclosed notes completed")
                 with self.assertRaises(tool.ReleaseError):
                     tool.channel_commit(self.root, bad, version)
         self.assertEqual(self.git("count-objects", "-v"), objects, "被拒的清单不留下任何对象")
+
+    # ---- R2 review P0：channel_commit 完整对账（URL/结构/摘要/icon/互换防护）----
+
+    def test_channel_commit_accepts_both_live_channel_catalog_shapes(self):
+        github_catalog = self.published()[2]
+        gitcode_catalog = self.gitcode_catalog()
+        github = tool.channel_commit(self.root, github_catalog, "1.2.3", orphan=True)
+        gitcode = tool.channel_commit(self.root, gitcode_catalog, "1.2.3", orphan=True)
+        for result in (github, gitcode):
+            self.assertEqual(result["files"], ["LICENSE", "marketplace.json"])
+        self.assertNotEqual(github["commit"], gitcode["commit"])
+
+    def test_channel_commit_rejects_swapped_channel_catalogs(self):
+        # incidents I11：两分支清单互换必须在写入前被拒——带 parent 时新清单的下载主机
+        # 必须与分支既有渠道一致（plugin-releases 只认 github.com，gitcode 分支只认 gitcode）。
+        github_catalog = self.published()[2]
+        gitcode_catalog = self.gitcode_catalog()
+        github_tip = tool.channel_commit(self.root, github_catalog, "1.2.3", orphan=True)["commit"]
+        gitcode_tip = tool.channel_commit(self.root, gitcode_catalog, "1.2.3", orphan=True)["commit"]
+        objects = self.git("count-objects", "-v")
+        with self.assertRaisesRegex(tool.ReleaseError, "must not be swapped"):
+            tool.channel_commit(self.root, gitcode_catalog, "1.2.3", parent=github_tip)
+        with self.assertRaisesRegex(tool.ReleaseError, "must not be swapped"):
+            tool.channel_commit(self.root, github_catalog, "1.2.3", parent=gitcode_tip)
+        self.assertEqual(self.git("count-objects", "-v"), objects, "被拒的互换清单不留下任何对象")
+
+    def test_channel_commit_rejects_non_canonical_download_urls(self):
+        _, _, catalog_path = self.published()
+        catalog = json.loads(catalog_path.read_text())
+        bad_urls = (
+            ("latest", f"https://github.com/{REPO}/releases/latest/download/{self._asset_name}"),
+            ("temporary cdn", f"https://cdn.example.invalid/v1.2.3/{self._asset_name}"),
+            ("local source", "file:///tmp/zusage.zip"),
+            ("other version", f"https://github.com/{REPO}/releases/download/v9.9.9/{tool.PLUGIN}-v9.9.9.zip"),
+            ("other asset", f"https://github.com/{REPO}/releases/download/v1.2.3/other.zip"),
+            ("query string", f"https://github.com/{REPO}/releases/download/v1.2.3/{self._asset_name}?x=1"),
+            ("no url", ""),
+        )
+        for label, url in bad_urls:
+            with self.subTest(label=label):
+                data = json.loads(json.dumps(catalog))
+                data["plugins"][0]["source"]["url"] = url
+                bad = self.base / "bad-url.json"
+                bad.write_text(json.dumps(data))
+                with self.assertRaises(tool.ReleaseError):
+                    tool.channel_commit(self.root, bad, "1.2.3", orphan=True)
+
+    def test_channel_commit_rejects_source_structure_and_digest_drift(self):
+        _, _, catalog_path = self.published()
+        catalog = json.loads(catalog_path.read_text())
+        expect = catalog["plugins"][0]["source"]["sha256"]
+        mutations = (
+            ("source kind", lambda s: s.update(source="path")),
+            ("archive type", lambda s: s.update(type="tar")),
+            ("strip root", lambda s: s.update(stripRoot=True)),
+            ("wrong path", lambda s: s.update(path="plugins/someone-else")),
+            ("hash format", lambda s: s.update(sha256="zz")),
+        )
+        for label, mutate in mutations:
+            with self.subTest(label=label):
+                data = json.loads(json.dumps(catalog))
+                mutate(data["plugins"][0]["source"])
+                bad = self.base / "bad-source.json"
+                bad.write_text(json.dumps(data))
+                with self.assertRaises(tool.ReleaseError):
+                    tool.channel_commit(self.root, bad, "1.2.3", orphan=True)
+        good = self.base / "expected-sha.json"
+        good.write_text(json.dumps(catalog))
+        committed = tool.channel_commit(self.root, good, "1.2.3", orphan=True, expect_sha256=expect)
+        self.assertEqual(committed["files"], ["LICENSE", "marketplace.json"])
+        with self.assertRaisesRegex(tool.ReleaseError, "expected release digest"):
+            tool.channel_commit(self.root, good, "1.2.3", orphan=True, expect_sha256="0" * 64)
+
+    def test_channel_commit_rejects_foreign_or_missing_icon(self):
+        _, _, catalog_path = self.published()
+        catalog = json.loads(catalog_path.read_text())
+        mutations = (
+            ("missing", lambda e: e.pop("icon", None)),
+            ("other repo", lambda e: e.update(
+                icon="https://cdn.jsdelivr.net/gh/ByteRax/someone-else@main/docs/promo/icon.webp")),
+            ("not jsdelivr", lambda e: e.update(
+                icon=f"https://github.com/{REPO}/raw/main/docs/promo/icon.webp")),
+            ("wrong path", lambda e: e.update(
+                icon=f"https://cdn.jsdelivr.net/gh/{REPO}@main/docs/other.webp")),
+        )
+        for label, mutate in mutations:
+            with self.subTest(label=label):
+                data = json.loads(json.dumps(catalog))
+                mutate(data["plugins"][0])
+                bad = self.base / "bad-icon.json"
+                bad.write_text(json.dumps(data))
+                with self.assertRaises(tool.ReleaseError):
+                    tool.channel_commit(self.root, bad, "1.2.3", orphan=True)
 
     def test_reconcile_and_channel_commit_cli_print_json(self):
         asset, manifest_path, catalog_path = self.published()

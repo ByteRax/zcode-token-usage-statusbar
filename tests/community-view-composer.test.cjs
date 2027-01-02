@@ -985,20 +985,61 @@ test('unknown 查询 posted:false：回编辑态草稿保留，重发直接进�
   assert.equal(callsOf(view, 'community_comment_verify').length, 3, '首查＋bad_json 查＋再查');
 });
 
-test('话题 unknown_outcome：只有「知道了」；写入客户端超时按未知结果处理', async () => {
+test('话题 unknown_outcome（R2-A）：同样给「先查」读回（community_topic_verify）；命中 → 成功 toast＋清草稿；未命中 → 可重发；零自动重发', async () => {
   const view = await boot({
-    community_topic: { ok: false, error: 'unknown_outcome', draft: { title: 'TT', body: '' } }
+    community_topic: { ok: false, error: 'unknown_outcome', draft: { title: '话题标题甲', body: '' } },
+    community_topic_verify: { ok: true, posted: true, topic: { number: 77, html_url: 'https://github.com/ByteRax/RaxBox/issues/77', created_at: '2027-01-01T00:00:00Z', title: '[Feedback] 话题标题甲' } }
   });
-  fill(view, '#zc-quick-title', 'TT');
+  fill(view, '#zc-quick-title', '话题标题甲');
   view.click('#zc-quick-start');
   await flush();
   assert.ok(dialogText(view).includes('可能已发布'));
-  assert.ok(view.el('zc-comp-unknown-check') === null, '话题无查询按钮');
+  assert.ok(view.el('zc-comp-unknown-check') !== null, '话题先查按钮在场（R2-A 读回）');
   assert.equal(view.el('zc-comp-unknown-close').textContent, '知道了');
-  assert.equal(callsOf(view, 'community_comment_verify').length, 0);
+  assert.equal(callsOf(view, 'community_comment_verify').length, 0, '话题不走评论核对');
+  view.click('#zc-comp-unknown-check');
+  await flush();
+  const verifyCalls = callsOf(view, 'community_topic_verify');
+  assert.equal(verifyCalls.length, 1);
+  assert.equal(verifyCalls[0].input.title, '话题标题甲');
+  assert.ok(!Number.isNaN(Date.parse(verifyCalls[0].input.since)), 'since 为发送时刻');
+  assert.ok(view.el('zc-toast').textContent.includes('已创建新话题 #77'), '核对命中按成功口径 toast');
+  assert.equal(callsOf(view, 'community_topic').length, 1, '绝无自动重发（仅首笔 unknown_outcome 那笔）');
+  assert.equal(view.el('zc-dialog').hidden, true);
+  assert.equal(view.el('zc-quick-title').value, '', '确认已发出清空话题草稿');
+
+  /* 未命中：提示未发现已发出的话题，浮层关闭回编辑态，用户自行决定重发 */
+  let verifyResult = { ok: true, posted: false, scanned: 4 };
+  const view2 = await boot({
+    community_topic: { ok: false, error: 'unknown_outcome', draft: { title: '话题标题乙', body: '' } },
+    community_topic_verify: () => verifyResult
+  });
+  fill(view2, '#zc-quick-title', '话题标题乙');
+  view2.click('#zc-quick-start');
+  await flush();
+  view2.click('#zc-comp-unknown-check');
+  await flush();
+  assert.ok(view2.el('zc-toast').textContent.includes('未发现已发出的话题'));
+  assert.equal(view2.el('zc-dialog').hidden, true);
+  assert.equal(view2.el('zc-quick-title').value, '话题标题乙', '草稿保留可重发');
+  assert.equal(callsOf(view2, 'community_topic').length, 1, '未命中也不自动重发');
+});
+
+test('话题 unknown 查询失败：只给「稍后再查」（recheck 态文案随话题类别）；写入客户端超时按未知结果处理', async () => {
+  const view = await boot({
+    community_topic: { ok: false, error: 'unknown_outcome', draft: { title: '话题标题丙', body: '' } },
+    community_topic_verify: { ok: false, error: 'read_failed' }
+  });
+  fill(view, '#zc-quick-title', '话题标题丙');
+  view.click('#zc-quick-start');
+  await flush();
+  view.click('#zc-comp-unknown-check');
+  await flush();
+  assert.ok(view.el('zc-comp-unknown-recheck') !== null, '查询失败进 recheck 态');
+  assert.ok(dialogText(view).includes('可能已发布'), 'recheck 文案随话题类别（unknown.topic）');
   view.click('#zc-comp-unknown-close');
   assert.equal(view.el('zc-dialog').hidden, true);
-  assert.equal(view.el('zc-quick-title').value, 'TT', '草稿保留');
+  assert.equal(view.el('zc-quick-title').value, '话题标题丙', '草稿保留');
 
   const hang = hangTool();
   const view2 = await boot({ community_comment: hang });

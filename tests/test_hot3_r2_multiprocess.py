@@ -16,6 +16,7 @@
 D3 合入主干之后只因任务号先后而起的假 CONFLICT（W13）。复现步骤与怀疑位置见 NOTES.md。
 """
 import contextlib
+import hashlib
 import itertools
 import json
 import os
@@ -26,6 +27,28 @@ import sys
 import time
 import unittest
 from pathlib import Path
+
+
+def _write_vis(root, name, data):
+    """_write＋fsync：字节与目录项都推到盘上再返回。D3 剧本是「改完工作树立即起真实部署子进程」——
+    macOS（APFS）上实测：不带 fsync 的快速序列里，紧接着的子进程冻结工作树时间歇读到改动前的字节
+    （部署如实按「相对分叉点没有增量」报 NO_CHANGE）；文件与目录 fsync 之后 15/15 稳定。普通测试
+    的写与断言在同一进程，仍用 tests.test_hot3._write 即可。"""
+    path = Path(root) / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    if os.name != "nt":   # Windows 不能用 os.open 打开目录（PermissionError）；目录项 fsync 是 APFS 专用对策
+        dfd = os.open(str(path.parent), os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    landed = path.read_bytes()   # 写后读回：确认这批字节对本机立即可见（见 docstring 的环境怪异）
+    assert landed == data, "刚写入的字节读回不一致（%s）" % path
+    return path
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -1085,6 +1108,126 @@ class Hot3MultiprocessTests(Hot3MultiprocessFixture):
         manifest = self.assert_whole()
         self.assertEqual(manifest["generation"], 8, "8 个发布都建了代（没有谁被饿死）")
         self.assert_replays(manifest)
+
+
+class Hot3D3IsolationScenarioTests(Hot3MultiprocessFixture):
+    """R2-D3：隔离工作树并发演练（真实子进程、临时仓、临时运行目录；工作包 data.md「D3 隔离工作树并发」）。
+
+    A 部署 → B 同域冲突受保护 → C 异域成功；来源账（.main-gen/deploy-origin.json）与代际逐条对上；
+    A 的过期撤销迟到返回 STALE、不覆盖新成果；三棵树同时整包升级无混版。与 W 系的差别：W04 是同一时刻
+    一起冲锁，这里是 D3 剧本的先后顺序，且来源账、事务代际、工作目录身份都作为一等断言核对。"""
+
+    def _origin(self):
+        return deploy_hot.read_origin(self.run)
+
+    @staticmethod
+    def _key(path):
+        """来源账的键与 peers 都是 os.path.abspath 的字面值（macOS 上是 /private/var/…，不是 /var/…）：
+        断言前按同一规范拼写。"""
+        return os.path.realpath(path)
+
+    def test_d3_script_a_deploys_b_conflicts_c_succeeds_and_the_ledger_tells_them_apart(self):
+        """A 部署 → B 同域冲突（受保护、不覆盖、不入账）→ C 异域成功；来源账按工作目录区分三方，
+        锁内代际复核（C 的事务记着自己在 A 的那一代之上重算）；A 迭代时 C 的贡献经 peers 合并保留。"""
+        self.adopt(self.repo)
+        a, b, c = self.wt("wt-a"), self.wt("wt-b"), self.wt("wt-c")
+        # A：真实子进程部署第一行
+        _write_vis(a, "turn-stats.js", self.ts_row(0, 11))
+        self.landed(self.spawn(a, "--reason", "a1", "--files", "turn-stats.js").done(), "A1")
+        # B：同一行改成别的值——明确的 CONFLICT，A 的字节与代际原样，B 不留事务、不入账
+        _write_vis(b, "turn-stats.js", self.ts_row(0, 99))
+        code, report, out = self.spawn(b, "--reason", "b1", "--files", "turn-stats.js").done()
+        self.assertEqual((code, report["outcome"]), (1, "CONFLICT"), out)
+        self.assertIn(b"var ROW0 = 11;", (self.run / "turn-stats.js").read_bytes(), "B 没有覆盖 A")
+        self.assertEqual(self.store()["generation"], 1, "被拒的发布不建代")
+        self.assertEqual(len(self.committed("deploy")), 1, "被拒的发布没有留下已提交的事务")
+        # C：另一行——照常落地，A 的成果不丢
+        _p = _write_vis(c, "turn-stats.js", self.ts_row(1, 22))
+        print("SCRIPT after-write:", _p.read_bytes()[:36], flush=True)
+        report_c = self.landed(self.spawn(c, "--reason", "c1", "--files", "turn-stats.js").done(), "C1")
+        text = (self.run / "turn-stats.js").read_bytes()
+        self.assertIn(b"var ROW0 = 11;", text)
+        self.assertIn(b"var ROW1 = 22;", text, "C 的成果落地")
+        manifest = self.assert_whole()
+        self.assertEqual(manifest["generation"], 2)
+        tx_c = self.committed("deploy")[-1]
+        self.assertEqual(tx_c["txId"], report_c["tx"]["txId"])
+        self.assertEqual(tx_c["base"]["generation"], 1, "C 的事务记着它在 A 那一代之上重算（锁内代际复核）")
+        self.assertEqual(sorted(manifest["composition"]["tasks"]),
+                         sorted([self.task_id(a), self.task_id(c)]), "被拒的 B 不在组合里")
+        # 来源账：工作目录、提交后字节摘要与事务号逐条对上
+        disk_sha = hashlib.sha256(text).hexdigest()
+        origin = self._origin()
+        row_c = origin[self._key(c)]["files"]["turn-stats.js"]
+        self.assertEqual(row_c["sha256"], disk_sha, "C 的条目记着磁盘现行字节的摘要")
+        self.assertEqual(row_c["transaction"], tx_c["txId"])
+        self.assertEqual(row_c["peers"], [self._key(a)], "C 合并了 A 的贡献：A 记成对端")
+        self.assertIn(self._key(a), origin, "A 的部署来源也入账")
+        self.assertNotIn(self._key(b), origin, "被拒的发布不记来源")
+        # A 迭代第 2 版：与 C 的活跃贡献三方合并，C 成果不丢
+        _write_vis(a, "turn-stats.js", self.ts_row(0, 12))
+        self.landed(self.spawn(a, "--reason", "a2", "--files", "turn-stats.js").done(), "A2")
+        text = (self.run / "turn-stats.js").read_bytes()
+        self.assertIn(b"var ROW0 = 12;", text)
+        self.assertIn(b"var ROW1 = 22;", text, "A 迭代不覆盖 C 的成果")
+        origin = self._origin()
+        self.assertIn(self._key(c), origin[self._key(a)]["files"]["turn-stats.js"].get("peers", []),
+                      "A 的新条目把 C 记成合并来源")
+        self.assert_whole()
+
+    def test_d3_late_undo_returns_stale_and_the_newer_generation_survives(self):
+        """A 的 --undo-last 在锁外等 A2 的在途事务；A2 先提交 ⇒ 迟到的撤销返回 STALE、不建代、不覆盖；
+        重发才按新清单回退到上一可信组合。"""
+        self.adopt(self.repo)
+        a = self.wt("wt-a")
+        _write_vis(a, "turn-stats.js", self.ts_row(0, 11))
+        self.publish(a, "--reason", "a1", "--files", "turn-stats.js")
+        _write_vis(a, "turn-stats.js", self.ts_row(0, 12))
+        self.hook("evidence:after", "gate-a2")
+        fresh = self.spawn(a, "--reason", "a2", "--files", "turn-stats.js", wait=0)
+        self.parked(fresh, lambda: len(self.pending_rows()) == 1, "A2")
+        marker = self.base / "barrier.json"
+        marker.unlink(missing_ok=True)
+        undo = self.spawn(a, "--undo-last", "--reason", "late", wait=20, runner=True)
+        self.until(marker.exists, "撤销没有进入锁外等待")
+        self.release("gate-a2")
+        self.unhook()
+        self.landed(fresh.done(), "A2")
+        code, report, out = undo.done()
+        self.assertEqual((code, report["outcome"]), (1, "STALE"), out)
+        self.assertIn(b"var ROW0 = 12;", (self.run / "turn-stats.js").read_bytes(), "过期的撤销没有覆盖新修订")
+        manifest = self.assert_whole()
+        self.assertEqual(manifest["generation"], 2, "过期的撤销不建代")
+        self.assertEqual(len(self.committed("deploy")), 2, "过期的撤销没有留下事务")
+        # 重发：按新清单回到上一可信组合（A1 那一代）
+        code, report, out = self.spawn(a, "--undo-last", "--reason", "late2").done()
+        self.landed((code, report, out), "重发的撤销")
+        self.assertIn(b"var ROW0 = 11;", (self.run / "turn-stats.js").read_bytes())
+        self.assert_whole()
+
+    def test_d3_whole_package_upgrades_in_parallel_never_mix_generations(self):
+        """整包升级并发：三棵树各改一行、同时不带 --files 全量发布 ⇒ 逐代串行合并，磁盘始终等于活动组合
+        （无混版），三行改动全部在线；独立重放得到同一内容摘要；来源账三个工作目录齐全。"""
+        self.adopt(self.repo)
+        trees = [self.wt("wt-%d" % k) for k in range(3)]
+        for k, tree in enumerate(trees):
+            _write_vis(tree, "turn-stats.js", self.ts_row(k, 100 + k))
+        with self.herd():
+            kids = [self.spawn(tree, "--reason", "whole-%d" % k) for k, tree in enumerate(trees)]
+        for k, kid in enumerate(kids):
+            self.landed(kid.done(), "wt-%d" % k)
+        text = (self.run / "turn-stats.js").read_bytes()
+        for k in range(3):
+            self.assertIn(b"var ROW%d = %d;" % (k, 100 + k), text)
+        manifest = self.assert_whole()
+        self.assertEqual(manifest["generation"], 3, "三次整包发布各建一代，没有谁被吞掉")
+        self.assertEqual(len(self.committed("deploy")), 3)
+        self.assertEqual([row["base"]["generation"] for row in self.committed("deploy")], [0, 1, 2],
+                         "并发整包发布按代串行推进，每代都建在前一代之上（无混版）")
+        self.assert_replays(manifest)
+        origin = self._origin()
+        for k, tree in enumerate(trees):
+            self.assertIn(self._key(tree), origin, "每个整包发布的工作目录都入账")
 
 
 if __name__ == "__main__":

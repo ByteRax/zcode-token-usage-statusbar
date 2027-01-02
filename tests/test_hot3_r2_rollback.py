@@ -189,6 +189,26 @@ class Hot3IntentTests(Hot3Fixture):
         self.assertEqual(manifest["tasks"][self.task_id(self.a)]["state"], "active", "中间变过：等在中间的停用过期")
         self.assertIn(b"ALPHA = 20", (self.run / "zusage.py").read_bytes())
 
+    def test_a_deploy_candidate_frozen_before_an_aba_roundtrip_is_superseded_not_replayed(self):
+        """D3-ABA（部署侧）：A1→A2→A1 往返后，往返之前冻结的部署候选按「最新发布意图」闸判 SUPERSEDED——
+        不倒退、无写入；它不拿「修订号又对上了」当没变过，也不按旧清单重放（suspend／rollback 的 ABA 走
+        锁外意图三元组复核判 STALE，见上方用例）。"""
+        self._two_revisions()
+        a2 = self.store()["tasks"][self.task_id(self.a)]["rev"]
+
+        def moves_away_and_back():
+            _write(self.a, "zusage.py", _alpha(70))
+            code, _report, out = self.run_json(self.a, ["--reason", "a3", "--files", "zusage.py"])
+            self.assertEqual(code, 3, out)
+            code, _report, out = self.run_json(self.a, ["--rollback", "--reason", "back"])
+            self.assertEqual(code, 3, out)
+        patch, fired = self._commit_during_compose(moves_away_and_back)
+        with patch:
+            code, report, out = self.run_json(self.a, ["--reason", "d", "--files", "zusage.py", "--expect-revision", a2])
+        self.assertEqual(fired["n"], 1)
+        self.assertEqual((code, report["outcome"]), (3, "SUPERSEDED"), out)
+        self.assertIn(b"ALPHA = 20", (self.run / "zusage.py").read_bytes(), "往返后的内容与发起时相同，也没有重放写入")
+
 
 class Hot3UndoLastTests(Hot3Fixture):
     def _one_task(self):

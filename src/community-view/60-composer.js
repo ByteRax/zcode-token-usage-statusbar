@@ -155,6 +155,8 @@
         "composer.unknown.recheckNote": "查询没有完成，可稍后再查",
         "composer.unknown.posted": "已发出",
         "composer.unknown.notPosted": "未发现已发出的评论，可重新编辑后再发布",
+        "composer.unknown.topicNotPosted": "未发现已发出的话题，可重新编辑后再发布",
+        "composer.toast.viewTopic": "查看新话题",
         "composer.unknown.close": "知道了",
         "composer.toast.connected": "已连接 @{login}，请在确认框中继续。",
         "composer.toast.connectedReady": "已连接 GitHub @{login}，现在可双向直发。",
@@ -284,6 +286,8 @@
         "composer.unknown.recheckNote": "The lookup did not finish; you can check again later",
         "composer.unknown.posted": "It was posted",
         "composer.unknown.notPosted": "No posted reply was found; you can edit and publish again",
+        "composer.unknown.topicNotPosted": "No posted topic was found; you can edit and publish again",
+        "composer.toast.viewTopic": "View topic",
         "composer.unknown.close": "Got it",
         "composer.toast.connected": "Connected to @{login}; continue in the dialog.",
         "composer.toast.connectedReady": "GitHub connected (@{login}). Two-way write ready.",
@@ -2079,16 +2083,16 @@
         var snap = s.unknown.snapshot;
         panel.appendChild(zcEl("p", { class: "zc-comp-dialog-scope", text: zcComposerT(zcComposerUnknownText(snap.kind)) }));
         var row3 = zcEl("div", { class: "zc-comp-dialog-actions" });
-        if (snap.kind !== "topic") {
-          var check = zcEl("button", {
-            id: "zc-comp-unknown-check", class: "zc-btn zc-btn-primary", type: "button",
-            text: zcComposerT(s.unknown.checking ? "unknown.checking"
-              : snap.kind === "edit" ? "edit.check" : snap.kind === "delete" ? "delete.check" : "unknown.check")
-          });
-          check.disabled = s.unknown.checking;
-          zcComposerTrack(check, "click", zcComposerVerify);
-          row3.appendChild(check);
-        }
+        /* R2-A：话题链同样有「先查」读回（community_topic_verify，按标题＋时间窗），四类写链
+           unknown_outcome 一律只给「先查／知道了」，绝不自动重发。 */
+        var check = zcEl("button", {
+          id: "zc-comp-unknown-check", class: "zc-btn zc-btn-primary", type: "button",
+          text: zcComposerT(s.unknown.checking ? "unknown.checking"
+            : snap.kind === "edit" ? "edit.check" : snap.kind === "delete" ? "delete.check" : "unknown.check")
+        });
+        check.disabled = s.unknown.checking;
+        zcComposerTrack(check, "click", zcComposerVerify);
+        row3.appendChild(check);
         var close = zcEl("button", { id: "zc-comp-unknown-close", class: "zc-btn", type: "button", text: zcComposerT("unknown.close") });
         zcComposerTrack(close, "click", zcComposerCloseDialog);
         row3.appendChild(close);
@@ -2118,7 +2122,8 @@
         rowE.appendChild(closeE);
         panel.appendChild(rowE);
       } else if (state === "recheck" && s.unknown) {
-        panel.appendChild(zcEl("p", { class: "zc-comp-dialog-scope", text: zcComposerT("unknown.comment") }));
+        /* R2-A：查询没完成的提示文案随写链类别（话题用 unknown.topic，其余维持评论口径）。 */
+        panel.appendChild(zcEl("p", { class: "zc-comp-dialog-scope", text: zcComposerT(zcComposerUnknownText(s.unknown.snapshot && s.unknown.snapshot.kind)) }));
         panel.appendChild(zcEl("p", { class: "zc-comp-oauth-note", text: zcComposerT("unknown.recheckNote") }));
         var row4 = zcEl("div", { class: "zc-comp-dialog-actions" });
         var recheck = zcEl("button", { id: "zc-comp-unknown-recheck", class: "zc-btn zc-btn-primary", type: "button", text: zcComposerT("unknown.recheck") });
@@ -2615,7 +2620,11 @@
       zcComposerRenderDialog("unknown");
       var pending;
       try {
-        pending = ZC.api.commentVerify({ issue: snap.issue, body: snap.body, since: snap.since });
+        /* R2-A：话题链读回核对（community_topic_verify，按标题＋时间窗在最近 issues 里找）；
+           评论链维持 community_comment_verify。两条都是只读链，绝不自动重发。 */
+        pending = snap.kind === "topic"
+          ? ZC.api.topicVerify({ title: snap.title, since: snap.since })
+          : ZC.api.commentVerify({ issue: snap.issue, body: snap.body, since: snap.since });
       } catch (e) {
         u.checking = false;
         zcComposerRenderDialog("recheck");
@@ -2624,6 +2633,10 @@
       pending.then(function (res) {
         u.checking = false;
         var data = res && res.ok ? res.data : null;
+        if (data && data.posted === true && snap.kind === "topic") {
+          zcComposerTopicVerified(snap, data);
+          return;
+        }
         if (data && data.posted === true) {
           var comment = data.comment && typeof data.comment === "object" ? data.comment : {};
           var url = typeof comment.html_url === "string" ? comment.html_url : null;
@@ -2658,7 +2671,7 @@
           s.unknown = null;
           s.snapshot = null;
           zcComposerCloseDialog();
-          zcComposerToast(zcComposerT("unknown.notPosted"));
+          zcComposerToast(zcComposerT(snap.kind === "topic" ? "unknown.topicNotPosted" : "unknown.notPosted"));
           return;
         }
         zcComposerRenderDialog("recheck");
@@ -2666,6 +2679,39 @@
         u.checking = false;
         zcComposerRenderDialog("recheck");
       });
+    }
+    /* 话题核对确认已发出（R2-A）：与话题链正常成功同口径收口——关浮层、清空话题草稿、
+       列表 markFresh＋静默整仓刷新；toast 带核对回包里过白名单的 html_url 查看钮。
+       不强制 ZC.select 切详情（用户浏览位置不被打断，列表刷新后自行点开）；number 取核对
+       回包的正整数（服务端列表核对得出，不进任何拼装 URL——查看链接只用过白名单的 html_url）。 */
+    function zcComposerTopicVerified(snap, data) {
+      var s = ZC_COMPOSER;
+      var topic = data && typeof data.topic === "object" && data.topic !== null ? data.topic : {};
+      var number = typeof topic.number === "number" && isFinite(topic.number) && topic.number > 0 && topic.number % 1 === 0
+        ? topic.number : null;
+      var url = typeof topic.html_url === "string" ? topic.html_url : null;
+      s.unknown = null;
+      s.snapshot = null;
+      zcComposerCloseDialog();
+      zcComposerCancelDraftTimer();
+      zcComposerDraftDrop("new");
+      s.draft.title = "";
+      s.draft.body = "";
+      s.envChecked = true;
+      s.dCat = "feedback";
+      if (s.mode === "topic") zcComposerCloseDrawer(true);
+      zcComposerReflectDraft();
+      zcComposerRenderComposer();
+      zcComposerToast(zcComposerT("toast.created", { number: number === null ? "?" : number }),
+        url ? { label: zcComposerT("toast.viewTopic"), fn: function () { zcComposerOpenExternal(url); } } : null);
+      if (number !== null) {
+        if (ZC.list && typeof ZC.list.markFresh === "function") {
+          try { ZC.list.markFresh(number); } catch (e) { /* 联动缺席不阻断 */ }
+        }
+        if (ZC.filters && typeof ZC.filters.reload === "function") {
+          try { ZC.filters.reload({ refresh: true }); } catch (e) { /* 同上 */ }
+        }
+      }
     }
     /* T072 编辑／删除 unknown_outcome 先查（单条核对，读链；绝不自动重发） */
     function zcComposerManageLookup(snap) {

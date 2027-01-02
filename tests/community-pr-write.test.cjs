@@ -207,11 +207,17 @@ test("成功回执：请求体只经临时文件（标题／正文不在命令�
   assert.equal(argvText.indexOf("Fix"), -1, "标题不进命令行参数");
   assert.equal(argvText.indexOf("flicker"), -1, "正文不进命令行参数");
   assert.deepEqual(sink.payload, { title: "Fix status bar flicker", head: "alice:feature-patch", base: "main", body: VALID.body + "\n\n## Checklist\n\n- [x] " + writeLib.CONSTANTS.checklistLines[0] + "\n- [x] " + writeLib.CONSTANTS.checklistLines[1] + "\n- [x] " + writeLib.CONSTANTS.checklistLines[2] });
-  /* html_url 白名单：非本仓库 pull 前缀的回执置 null */
+  /* html_url 白名单（R2-A 响应变名核对收紧）：存在但非本仓库 pull 前缀（他主机）→ 回执与期望端点
+     不一致，按「待确认」（unknown_outcome）收口——写可能已发生，先查再重试，绝不按成功放行；
+     缺失仍按原口径 html_url:null。 */
   const sink2 = { createStdout: JSON.stringify({ number: 43, html_url: "https://evil.example/pull/43" }) };
   createCallResponder(env, sink2);
   const out2 = await env.tools.community_pr.run(Object.assign({ confirmed: true }, VALID));
-  assert.deepEqual(out2, { ok: true, number: 43, html_url: null, title: VALID.title }, "白名单外 html_url 置 null");
+  assert.deepEqual(out2, { ok: false, error: "unknown_outcome" }, "白名单外 html_url → 待确认（unknown_outcome）");
+  const sink3 = { createStdout: JSON.stringify({ number: 44 }) };
+  createCallResponder(env, sink3);
+  const out3 = await env.tools.community_pr.run(Object.assign({ confirmed: true }, VALID));
+  assert.deepEqual(out3, { ok: true, number: 44, html_url: null, title: VALID.title }, "html_url 缺失置 null 且成功口径不变");
 });
 
 test("检查单三种情形：已含清单原样、缺省勾 [x]、checklistConfirmed:false 勾 [ ]；追加后上限放宽", async () => {

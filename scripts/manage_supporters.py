@@ -45,7 +45,7 @@ def real_calendar_day(stamp):
 ROOT_KEYS = {"schemaVersion", "revision", "updatedAt", "supporters"}
 ROW_KEYS = {"id", "anonymous", "name", "month"}
 AVATAR_URL_RE = re.compile(
-    r"https://raw\.githubusercontent\.com/ByteRax/zcode-token-usage-statusbar/supporters-data/assets/"
+    r"https://raw\.githubusercontent\.com/ByteRax/(?:zcode-token-usage-statusbar|RaxBox)/supporters-data/assets/"
     r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.webp")
 ROW_KEY_ORDER = ("id", "anonymous", "name", "month", "avatar", "amount")   # avatar（v690）/amount（v912）可选：无则该键不写出
 AMOUNT_MAX = 1000000   # 金额上界（元）：展示字段不做账本，防手滑多敲零

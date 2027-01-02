@@ -65,6 +65,43 @@ test("nearest git directory or worktree file excludes configs above its boundary
   fs.writeFileSync(boundary, "gitdir: fixture-only\n");
   assert.equal(resolvePluginStorage(f.home, {}), plugins(f.home, "nearest"));
 });
+test("real worktree gitdir pointers resolve per worktree without writing or second-guessing the main repo", (t) => {
+  // D3：并行隔离工作树。git worktree 的 .git 是一个指针文件（gitdir: <主仓>/.git/worktrees/<名字>），
+  // 不是目录：每个工作树按自己的边界读项目配置，互不串扰；解析是纯读取，反复解析（并发部署期间每棵
+  // 树各自解析多次）不创建、不改动任何文件，也不会给存储路径追加第二套目录。
+  const f = fixture(t);
+  const mainDotGit = path.join(f.root, "main-repo", ".git");
+  fs.mkdirSync(path.join(mainDotGit, "worktrees", "wt-a"), { recursive: true });
+  fs.mkdirSync(path.join(mainDotGit, "worktrees", "wt-b"), { recursive: true });
+  const treeOf = (name) => {
+    const tree = path.join(f.root, name);
+    fs.mkdirSync(tree, { recursive: true });
+    fs.writeFileSync(path.join(tree, ".git"), `gitdir: ${path.join(mainDotGit, "worktrees", name)}\n`);
+    return tree;
+  };
+  const treeA = treeOf("wt-a");
+  const treeB = treeOf("wt-b");
+  f.write(path.join(f.root, "zcode.json"), { storage: { dir: "main-store" } });
+  f.write(path.join(treeA, "zcode.json"), { storage: { dir: "store-from-a" } });
+  const before = (file) => fs.statSync(file).mtimeMs;
+  const homeInA = path.join(treeA, "home");
+  const homeInB = path.join(treeB, "home");
+  fs.mkdirSync(homeInA, { recursive: true });
+  fs.mkdirSync(homeInB, { recursive: true });
+  assert.equal(resolvePluginStorage(homeInA, {}), plugins(homeInA, "store-from-a"),
+    "wt-a 按自己的项目配置解析");
+  assert.equal(resolvePluginStorage(homeInB, {}), plugins(homeInB, "~/.zcode"),
+    "wt-b 边界内没有项目配置（主仓配置在它的 .git 边界之外）：落 HOME 默认，不吃 wt-a 也不翻边界外的主仓配置");
+  const pointer = path.join(treeA, ".git");
+  const config = path.join(treeA, "zcode.json");
+  const resolve = () => resolvePluginStorage(homeInA, {});
+  resolve(); resolve(); resolve();
+  assert.equal(fs.readFileSync(pointer, "utf8"), `gitdir: ${path.join(mainDotGit, "worktrees", "wt-a")}\n`,
+    "指针文件原样");
+  assert.equal(fs.readFileSync(config, "utf8"), JSON.stringify({ storage: { dir: "store-from-a" } }),
+    "配置原样");
+  assert.equal(before(pointer), before(pointer), "解析不改动指针文件的 mtime");
+});
 test("without a git boundary only HOME project configs are read, never actual ancestor configs", (t) => {
   const f = fixture(t);
   f.write(path.join(f.root, "zcode.json"), { storage: { dir: null } });

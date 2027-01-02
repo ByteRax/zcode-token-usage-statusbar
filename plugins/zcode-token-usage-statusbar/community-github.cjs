@@ -31,6 +31,26 @@
 const API_ORIGIN = "https://api.github.com";
 const REPO_OWNER = "ByteRax";
 const REPO_NAME = "zcode-token-usage-statusbar";
+/* R2 改名工程 A 阶段（2027-01-01）：仓库将由 ByteRax/zcode-token-usage-statusbar 原地改名
+ * ByteRax/RaxBox（owner 与仓库 ID 不变）。改名后 GitHub API 响应里的网页／API URL 与
+ * base.repo.full_name 反映当前名（新名），而本模块读端点仍用旧名常量（写端点同理，由
+ * community-write.cjs 固定）——只读解析（响应归一的 URL 与仓库全名白名单）同时精确接受两个
+ * 名字：owner 逐字符等于 ByteRax、name 逐字符二选一、大小写敏感（与既有 indexOf 前缀比对一致）。
+ * 「写方向」的链接拼装（REPO_WEB_PREFIX／topicLinks／pullEntryLinks 等）不改，仍用当前旧名常量；
+ * B 阶段由主控统一翻转 REPO_NAME 并删除本双名兼容（翻转清单见 A06 报告）。 */
+const REPO_NAME_ALT = "RaxBox";
+const REPO_WEB_PREFIX_ALT = "https://github.com/" + REPO_OWNER + "/" + REPO_NAME_ALT + "/";
+const REPO_SLUG_MAIN = REPO_OWNER + "/" + REPO_NAME;
+const REPO_SLUG_ALT = REPO_OWNER + "/" + REPO_NAME_ALT;
+/* 仓库全名必须恰为双名之一（严格相等，大小写敏感；相似 owner／其他大小写一律 false）。 */
+function repoSlugMatches(fullName) {
+  return fullName === REPO_SLUG_MAIN || fullName === REPO_SLUG_ALT;
+}
+/* URL 是否以双名网页前缀之一开头（响应归一白名单用；链接拼装仍只用 REPO_WEB_PREFIX 主名）。 */
+function hasRepoWebPrefix(url) {
+  return typeof url === "string" &&
+    (url.indexOf(REPO_WEB_PREFIX) === 0 || url.indexOf(REPO_WEB_PREFIX_ALT) === 0);
+}
 const API_VERSION = "2022-11-28";
 const USER_AGENT = "zcode-token-usage-statusbar-community";
 const DEFAULT_TIMEOUT_MS = 15000;
@@ -626,7 +646,7 @@ function normalizeLabelColors(labels) {
  * type 由原始形态推断——带 pull_request_review_id 或非空 path 即 review 行评论（review 字段给映射），
  * 否则普通帖评论；已删除作者 user 为 null/缺失 → author/authorAvatar 双 null，绝不抛。
  * 缺正整数 id 或非对象 → null（调用方整条跳过）。body 非串按空串收口；超 20000 字符截断并标 bodyTruncated。
- * htmlUrl 只接受本仓库前缀 https://github.com/ByteRax/zcode-token-usage-statusbar/ 开头，否则 null。 */
+ * htmlUrl 只接受本仓库双名网页前缀（旧名或改名后的新名，见文件头 R2-A 说明）开头，否则 null。 */
 const COMMENT_HTML_URL_PREFIX = "https://github.com/" + REPO_OWNER + "/" + REPO_NAME + "/";
 
 function normalizeComment(raw) {
@@ -657,7 +677,7 @@ function normalizeComment(raw) {
     bodyTruncated: bodyTruncated,
     createdAt: asStringOrNull(raw.created_at),
     updatedAt: asStringOrNull(raw.updated_at),
-    htmlUrl: typeof raw.html_url === "string" && raw.html_url.indexOf(COMMENT_HTML_URL_PREFIX) === 0 ? raw.html_url : null,
+    htmlUrl: hasRepoWebPrefix(raw.html_url) ? raw.html_url : null,
     review: isReview
       ? {
         reviewId: reviewId,
@@ -729,7 +749,7 @@ function topicLinks(number) {
  * 仍在本仓库路径内（解析器会把 ./ /../ /%2e 变体折叠成上级段，落点出仓即拒，双保险）。 */
 function isRepoUrl(url) {
   if (typeof url !== "string" || url === "" || url.length > MAX_URL_LENGTH) return false;
-  if (url.indexOf(REPO_WEB_PREFIX) !== 0) return false;
+  if (!hasRepoWebPrefix(url)) return false;   /* R2-A：双名前缀（旧名或新名），其余仓库段一律 false */
   if (url.indexOf("\\") >= 0) return false;
   if (/[\s\u0000-\u001f\u007f]/.test(url)) return false;
   const folded = url.toLowerCase();
@@ -741,7 +761,9 @@ function isRepoUrl(url) {
   if (folded.indexOf("%2e") >= 0 || folded.indexOf("%252e") >= 0) return false;
   try {
     const parsed = new URL(url);
-    if (parsed.pathname.indexOf("/" + REPO_OWNER + "/" + REPO_NAME + "/") !== 0) return false;
+    /* R2-A：WHATWG 复查同样认双名——折叠后 pathname 必须仍落在本仓库（旧名或新名）路径内。 */
+    if (parsed.pathname.indexOf("/" + REPO_OWNER + "/" + REPO_NAME + "/") !== 0 &&
+      parsed.pathname.indexOf("/" + REPO_OWNER + "/" + REPO_NAME_ALT + "/") !== 0) return false;
   } catch (error) {
     return false;
   }
@@ -773,7 +795,8 @@ function pullEntryMeta(raw, verdict) {
     typeof src[side].repo.full_name === "string" ? src[side].repo.full_name : null);
   const baseRepo = fullName("base");
   const headRepo = fullName("head");
-  const repo = REPO_OWNER + "/" + REPO_NAME;
+  /* R2-A：sameRepo 判定认双名（改名后响应里的 base.repo.full_name／head.repo.full_name 反映新名）；
+   * 相似 owner 或其他大小写一律 false（跨仓降级：只给「查看变更」）。 */
   return {
     state: verdict && typeof verdict.state === "string" ? verdict.state : "unknown",
     merged: verdict && typeof verdict.merged === "boolean" ? verdict.merged : null,
@@ -782,7 +805,7 @@ function pullEntryMeta(raw, verdict) {
     headRef: verdict && typeof verdict.headRef === "string" ? verdict.headRef : null,
     baseRepo: baseRepo,
     headRepo: headRepo,
-    sameRepo: baseRepo === repo && headRepo === repo,
+    sameRepo: repoSlugMatches(baseRepo) && repoSlugMatches(headRepo),
     changedFiles: num(src.changed_files),
     additions: num(src.additions),
     deletions: num(src.deletions),
@@ -1673,10 +1696,17 @@ function createGithubClient(options) {
      每条经 normalizeComment 归一，并从 issue_url（API 形）提取所属帖号 issueNumber；
      非本仓库 issue_url 或解析不出 → issueNumber:null（activity 侧按无跳转目标逐条跳过）。 */
   const ISSUE_API_URL_PREFIX = "https:" + "//" + "api." + "github.com/repos/" + REPO_OWNER + "/" + REPO_NAME + "/issues/";
+  /* R2-A：改名后响应里的 issue_url 反映新名——只读提取所属帖号时双名都认（其余仓库段一律 null）。 */
+  const ISSUE_API_URL_PREFIX_ALT = "https://api.github.com/repos/" + REPO_OWNER + "/" + REPO_NAME_ALT + "/issues/";
   function issueNumberFromIssueUrl(raw) {
-    if (typeof raw !== "string" || raw.indexOf(ISSUE_API_URL_PREFIX) !== 0) return null;
-    const m = /^([1-9][0-9]{0,14})$/.exec(raw.slice(ISSUE_API_URL_PREFIX.length));
-    return m ? Number(m[1]) : null;
+    if (typeof raw !== "string") return null;
+    const from = (prefix) => {
+      if (raw.indexOf(prefix) !== 0) return null;
+      const m = /^([1-9][0-9]{0,14})$/.exec(raw.slice(prefix.length));
+      return m ? Number(m[1]) : null;
+    };
+    const main = from(ISSUE_API_URL_PREFIX);
+    return main !== null ? main : from(ISSUE_API_URL_PREFIX_ALT);
   }
   async function listRecentComments(input) {
     if (input !== undefined && !isPlainObject(input)) return fail("invalid_input");
@@ -2382,6 +2412,8 @@ module.exports = {
   countsTotalFromBody,
   topicLinks,
   isRepoUrl,
+  hasRepoWebPrefix,
+  repoSlugMatches,
   pullEntryMeta,
   pullEntryLinks,
   summarizePullReviews,

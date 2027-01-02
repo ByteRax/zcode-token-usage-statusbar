@@ -11,7 +11,7 @@
   zip 用固定时间戳与固定权限位，重打包逐字节可复现。
 Python 3.8+，零第三方依赖。
 """
-import argparse, hashlib, io, json, re, sys, zipfile
+import argparse, hashlib, importlib.util, io, json, re, sys, zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,7 +26,12 @@ ALLOWED_DIRS = tuple(sorted({
 }))
 ZIP_NAME = "zcode-statusbar-install-skill.zip"
 MANIFEST_NAME = "zcode-statusbar-install-skill.manifest.json"
-REPOSITORY = "ByteRax/zcode-token-usage-statusbar"
+# 仓库全名取自同目录 repo_identity.py 单点常量；仓库名翻转只改那一处。
+_repo_identity_spec = importlib.util.spec_from_file_location(
+    "_repo_identity", Path(__file__).with_name("repo_identity.py"))
+_repo_identity = importlib.util.module_from_spec(_repo_identity_spec)
+_repo_identity_spec.loader.exec_module(_repo_identity)
+REPOSITORY = _repo_identity.GITHUB_REPOSITORY
 ZIP_DATE = (2026, 1, 1, 0, 0, 0)
 
 

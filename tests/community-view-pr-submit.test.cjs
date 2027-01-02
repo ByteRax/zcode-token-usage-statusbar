@@ -397,6 +397,23 @@ test('一般失败：错误行按 code 映射文案（{msg} 用本分片词条�
   assert.deepEqual(opened, [COMPARE_URL], '失败后 Compare 兜底仍可用：URL 逐字（常量拼装＋encodeURIComponent）');
 });
 
+test('unknown_outcome（R2-A）：错误行给「结果未知」专属文案（不诱导盲目重发），零自动重提', async () => {
+  const view = await H.boot(Object.assign({}, TOOLS_OK, {
+    community_pr: prTool([{ ok: false, error: 'unknown_outcome' }]),
+  }));
+  await openDrawer(view);
+  const set = (id, value) => { const n = view.el(id); n.value = value; n.fire('input', {}); };
+  set('zc-prs-head', 'octocat:feat/demo');
+  set('zc-prs-title', 'Add demo feature');
+  set('zc-prs-body', 'Do the thing.');
+  view.click('#zc-prs-submit');
+  await flush();
+  assert.ok(view.el('zc-prs-error').hidden === false, '错误行显示');
+  assert.ok(view.el('zc-prs-error').textContent.includes('结果未知'), 'unknown_outcome 用待确认文案（勿盲目重发）');
+  assert.ok(view.el('zc-prs-error').textContent.includes('不要盲目重发'), '文案明确阻止盲目重发');
+  assert.ok(view.el('zc-prs-submit').disabled === false, '提交钮恢复可点（重发由用户手势驱动，服务端另有 422 exists 兜底）');
+});
+
 test('Compare 兜底：ref 合法时 URL 逐字、ref 非法时退参考同款常量兜底页；openExternal 恰一次', async () => {
   const opened = [];
   const view = await H.boot(TOOLS_OK);

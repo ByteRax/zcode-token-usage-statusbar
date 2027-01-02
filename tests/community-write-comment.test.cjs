@@ -288,19 +288,28 @@ test("⑪ unknown_outcome 收严：maxBuffer（原 output_too_large）与退出 
   }
 });
 
-test("⑫ html_url 前缀白名单：必须锚定本次目标帖（issues/<n>#issuecomment-），其它帖锚点／他仓／仿冒主机／http／缺失 → 置 null", async () => {
-  const cases = [
+test("⑫ html_url 前缀白名单（R2-A 响应变名核对收紧）：存在但未锚定本次目标帖（其它帖锚点／他仓／新名回执／仿冒主机／http）→ 待确认 unknown_outcome（草稿带回）；缺失置 null", async () => {
+  const okCases = [
     [URL_PREFIX + "12#issuecomment-77", URL_PREFIX + "12#issuecomment-77"],
-    ["https://github.com/" + REPO + "/issues/11#issuecomment-77", null],
-    ["https://github.com/other/repo/issues/12#issuecomment-77", null],
-    ["https://evil.example/" + REPO + "/issues/12#issuecomment-77", null],
-    ["http://github.com/" + REPO + "/issues/12#issuecomment-77", null],
     [undefined, null],
   ];
-  for (const [url, expected] of cases) {
+  for (const [url, expected] of okCases) {
     const fake = makeFakeGh(() => ({ stdout: JSON.stringify({ id: 77, html_url: url }) }));
     const result = await makeWriter(fake).createComment({ issue: 12, body: "正文", confirmed: true });
     assert.deepEqual(result, { ok: true, id: 77, number: 12, html_url: expected, body: "正文" }, `html_url=${String(url)}`);
+  }
+  /* R2-A：html_url 存在但前缀不符（他帖锚点＝锚定失败、他仓、改名后的新名回执、仿冒主机、http）
+   * ——回执与期望端点不一致，一律「待确认」（unknown_outcome），草稿原样带回，绝不按成功放行。 */
+  for (const url of [
+    "https://github.com/" + REPO + "/issues/11#issuecomment-77",
+    "https://github.com/other/repo/issues/12#issuecomment-77",
+    "https://github.com/ByteRax/RaxBox/issues/12#issuecomment-77",
+    "https://evil.example/" + REPO + "/issues/12#issuecomment-77",
+    "http://github.com/" + REPO + "/issues/12#issuecomment-77",
+  ]) {
+    const fake = makeFakeGh(() => ({ stdout: JSON.stringify({ id: 77, html_url: url }) }));
+    const result = await makeWriter(fake).createComment({ issue: 12, body: "正文", confirmed: true });
+    assert.deepEqual(result, { ok: false, error: "unknown_outcome", draft: { issue: 12, body: "正文" } }, `html_url=${String(url)}`);
   }
 });
 
@@ -537,10 +546,10 @@ test("⑱ 静态守卫与冻结面：无 shell／动态执行／env／定时器�
   assert.ok(source.includes('"' + URL_PREFIX + '"'), "html_url 前缀常量为本仓库");
   assert.ok(!source.includes("ByteRax/") || source.includes('"' + ISSUES_ARG + '"'), "仓库引用只经常量");
 
-  // T052 卫生：module 可枚举键恰为十件（T047 三键＋T070/A3 的 CONSTANTS／formatIssueTitle／hasSensitiveLeakText
-  // ＋B-A 2026-12-29 的 PR 校验纯函数四件：formatPrTitle／validatePrHeadSpec／validatePrBaseSpec／ensurePrChecklistInBody）。
+  // T052 卫生：module 可枚举键恰为十一件（T047 三键＋T070/A3 的 CONSTANTS／formatIssueTitle／hasSensitiveLeakText
+  // ＋B-A 2026-12-29 的 PR 校验纯函数四件＋R2-A 2027-01-01 的话题链读回匹配 matchPostedTopic）。
   assert.deepEqual(Object.keys(mod).sort(),
-    ["CONSTANTS", "createCommunityWriter", "createDraftStore", "ensurePrChecklistInBody", "formatIssueTitle", "formatPrTitle", "hasSensitiveLeakText", "matchPostedComment", "validatePrBaseSpec", "validatePrHeadSpec"]);
+    ["CONSTANTS", "createCommunityWriter", "createDraftStore", "ensurePrChecklistInBody", "formatIssueTitle", "formatPrTitle", "hasSensitiveLeakText", "matchPostedComment", "matchPostedTopic", "validatePrBaseSpec", "validatePrHeadSpec"]);
   assert.equal(typeof matchPostedComment, "function");
   assert.equal(typeof mod.createDraftStore, "function");
 

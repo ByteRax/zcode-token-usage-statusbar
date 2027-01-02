@@ -1602,6 +1602,20 @@ function createCommunityMount(ctx, deps) {
         } catch (e) { return internal(e); }
       },
     },
+    /* 话题链先查再重试（R2-A）：unknown_outcome 后按标题＋时间窗只读核对是否已发出，
+     * 不占写闸、不需要 confirmed、绝不自动重发——结果只驱动页面的待确认浮层。 */
+    community_topic_verify: {
+      description: "Check whether a topic was already posted before retrying",
+      inputSchema: schema({ title: { type: "string" }, since: { type: "string" } }, ["title", "since"]),
+      async run(input) {
+        try {
+          const req = strictInput(input, ["title", "since"]);
+          if (!req) return fail("invalid_input");
+          await lazyAuth().autoConnect();   /* 连接态闸在服务层，与评论链同口径 */
+          return await ghRead(() => lazyWriter().verifyTopicPosted({ title: req.title, since: req.since }));
+        } catch (e) { return internal(e); }
+      },
+    },
     /* 本人评论管理（契约 §6.2 增补，T072）：编辑／删除当前登录账号自己的评论与 unknown_outcome 后的
      * 单条核对。与话题／评论／Reaction 共用同一把在途闸（inFlightType="comment_edit"/"comment_delete"，
      * 同一时刻仍只允许一笔写入在途）；校验与并发前置核对都在 community-write。服务端权限优先：

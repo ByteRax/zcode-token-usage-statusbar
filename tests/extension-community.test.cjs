@@ -39,12 +39,12 @@ function makeCtx(opts) {
 function githubModulesLoaded() {
   return Object.keys(require.cache).filter((k) => /community-(github|cache|auth|write)/i.test(k));
 }
-/* 视图工具白名单全集（契约 §6／§6.1／§6.2；B-A 增 community_index／community_pr → 35 键）；多一个少一个都要在这里过明。 */
+/* 视图工具白名单全集（契约 §6／§6.1／§6.2；B-A 增 community_index／community_pr → 35 键；RaxBox 改名 R2 增 community_topic_verify → 36 键）；多一个少一个都要在这里过明。 */
 const TOOL_NAMES = [
   "community_activity", "community_comment", "community_comment_delete", "community_comment_edit", "community_comment_lookup", "community_comment_verify", "community_comments", "community_counts", "community_detail",
   "community_draft_drop", "community_draft_get", "community_draft_set", "community_index", "community_list", "community_local", "community_login", "community_oauth",
   "community_participation", "community_pr", "community_preferences", "community_pull_entry", "community_quick_issue", "community_reaction", "community_reaction_add", "community_reaction_drop", "community_reaction_list", "community_ready",
-  "community_search", "community_settings", "community_status", "community_ticker_prefs", "community_topic", "community_ui_prefs",
+  "community_search", "community_settings", "community_status", "community_ticker_prefs", "community_topic", "community_topic_verify", "community_ui_prefs",
   "community_upload", "community_upload_target",
 ];
 

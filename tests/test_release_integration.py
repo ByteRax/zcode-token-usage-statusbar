@@ -100,12 +100,16 @@ class ReleaseIntegrationTests(unittest.TestCase):
         (self.root / "scripts").mkdir(exist_ok=True)
         (self.root / "scripts/js_strip_comments.py").write_bytes(
             (ROOT / "scripts/js_strip_comments.py").read_bytes())
+        # repo_identity.py 同理：build_mobile_userscript/build_skill_asset 以 with_name
+        # 载入的单点仓名常量，夹具缺它会在 publish 现建步骤抛 FileNotFoundError。
+        (self.root / "scripts/repo_identity.py").write_bytes(
+            (ROOT / "scripts/repo_identity.py").read_bytes())
         # 油猴脚本不入库、publish 时按发布源码现建：夹具带真实构建输入
         # （两个构建脚本、mobile 分片与桌面分片），它们不进 ZIP，所以不并入 source_bytes。
         self.script_bytes = {}
         self.script_bytes[".gitattributes"] = b"* text=auto\n"
         for name in ("scripts/build_overlay.py", "scripts/build_mobile_userscript.py",
-                     "scripts/js_strip_comments.py",
+                     "scripts/js_strip_comments.py", "scripts/repo_identity.py",
                      # preflight 的独立转换验证（fail-closed）要求六产物构建链与裁判全套在场
                      "scripts/verify_js_transform.py", "scripts/verify_js_transform.cjs",
                      ):   # 主题包预检的裁决器位置放替身（真裁决器要主题源与严格信任根，夹具里必红）
@@ -521,7 +525,8 @@ class ReleaseSnapshotAdversarialTests(unittest.TestCase):
         copy("release_tool.py", (ROOT / "release_tool.py").read_bytes())
         copy(".gitattributes", b"* text=auto\n")
         for name in ("scripts/build_overlay.py", "scripts/build_mobile_userscript.py",
-                     "scripts/js_strip_comments.py", "scripts/verify_js_transform.py",
+                     "scripts/js_strip_comments.py", "scripts/repo_identity.py",
+                     "scripts/verify_js_transform.py",
                      "scripts/verify_js_transform.cjs", "scripts/build_quota.py",
                      "scripts/build_puller.py", "scripts/build_sysmon.py",
                      "scripts/build_pet.py", "scripts/build_market.py"):
