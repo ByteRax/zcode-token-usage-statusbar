@@ -5,7 +5,8 @@
  * + 可编程假 window.zcode.callTool），不读也不写 plugins/ 产物。
  * 覆盖：两处控件（工具栏槽位＋设置浮层槽位）绑定同一状态、启动／浮层打开重读偏好、
  * 乐观更新→CAS 写→成功以回包为准、conflict 以 current 为准单次同步且不自动再写、
- * network/timeout/unsupported 回滚＋toast 失败原因、在途 disabled 防重复、键盘可达、
+ * network/unsupported 回滚＋toast 失败原因（FIX-012：timeout＝结果未知——先重读权威快照
+ * 确认未落位才重发恰一次，重发也失败才回滚＋toast）、在途 disabled 防重复、键盘可达、
  * 关导航不关页面、760 容器查询、nav.* 词条对齐、53 分片静态守卫（顶层声明、禁用接口、
  * 无 close(/unmount 自调用/location/reload）、toast 自动隐藏与 unmount 资源释放。
  * 断言写法遵守仓库约定：不对 DOM 查询结果做 deepEqual（赋值后 assert.ok(a === b)）、
@@ -95,7 +96,7 @@ test('设置浮层每次打开重建开关行并重读偏好：open→close→op
 /* ======================================================================
  * CAS 写：乐观更新 / 成功 / conflict / 回滚
  * ====================================================================== */
-test('切换开启：乐观更新 → community_settings 收 {expectedRevision,sidebarVisible:true,confirmed:true} → 回包为准', async () => {
+test('切换开启：乐观更新 → community_settings 收 {expectedRevision,confirmed,patch:{sidebarVisible}}（FIX-004 字段级 patch）→ 回包为准', async () => {
   const hang = hangTool();
   const view = await H.boot(Object.assign({}, TOOLS, { community_settings: hang }));
   const bar = view.el('zc-nav-switch');
@@ -104,7 +105,7 @@ test('切换开启：乐观更新 → community_settings 收 {expectedRevision,s
   assert.equal(bar.disabled, true, '在途禁用');
   const calls = callsOf(view, 'community_settings');
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0].input, { expectedRevision: 0, sidebarVisible: true, confirmed: true });
+  assert.deepEqual(calls[0].input, { expectedRevision: 0, confirmed: true, patch: { sidebarVisible: true } });
   hang.resolve({ ok: true, revision: 1, sidebarVisible: true });
   await flush();
   assert.equal(bar.disabled, false, '结算后恢复可用');
@@ -130,16 +131,16 @@ test('再切回关：载荷带同步后的 revision，浮层与工具栏两处�
   await flush();
   const calls = callsOf(view, 'community_settings');
   assert.equal(calls.length, 2);
-  assert.deepEqual(calls[1].input, { expectedRevision: 1, sidebarVisible: false, confirmed: true });
+  assert.deepEqual(calls[1].input, { expectedRevision: 1, confirmed: true, patch: { sidebarVisible: false } });
   assert.ok(panelSw.getAttribute('aria-checked') === 'false', '浮层开关同步（回包 sidebarVisible:false 为准）');
   assert.ok(view.el('zc-nav-switch').getAttribute('aria-checked') === 'false', '工具栏开关同步');
 });
 
-test('conflict：以 current 为准同步两处与 revision、toast 提示、不自动再写；下次点击带新 revision', async () => {
+test('conflict：current 校准＋重放仍有效的意图至多一次（FIX-004）；已同步不重放、重放再冲突即停；下次点击带新 revision', async () => {
   const view = await H.boot(Object.assign({}, TOOLS, {
     community_settings: { ok: false, error: 'conflict', current: { sidebarVisible: true, revision: 3 } }
   }));
-  view.click('#zc-nav-switch');   /* false→true，expected 0 → 冲突 */
+  view.click('#zc-nav-switch');   /* false→true，expected 0 → 冲突；current side=true 已是目标值 → 校准即同步，不重放 */
   await flush();
   const bar = view.el('zc-nav-switch');
   assert.ok(bar.getAttribute('aria-checked') === 'true', '以 current.sidebarVisible 为准');
@@ -147,17 +148,20 @@ test('conflict：以 current 为准同步两处与 revision、toast 提示、不
   const toast = view.el('zc-toast');
   assert.equal(toast.hidden, false, '冲突给出提示');
   assert.ok(toast.textContent.includes('设置已在别处更新，已同步'));
-  assert.equal(callsOf(view, 'community_settings').length, 1, '不自动再写');
+  assert.equal(callsOf(view, 'community_settings').length, 1, '校准后已是目标值：不重放');
   await flush();
   assert.equal(callsOf(view, 'community_settings').length, 1, '仍只有一次写');
   view.click('#zc-settings-btn');
   assert.ok(view.el('zc-chrome-nav-switch').getAttribute('aria-checked') === 'true', '浮层开关同样以 current 为准');
   view.click('#zc-settings-btn');
-  view.click('#zc-nav-switch');   /* true→false，expected 应为 3 */
+  view.click('#zc-nav-switch');   /* true→false，expected 应为 3 → 冲突 → 重放一次 → 再冲突 → 停 */
   await flush();
   const calls = callsOf(view, 'community_settings');
-  assert.equal(calls.length, 2);
-  assert.deepEqual(calls[1].input, { expectedRevision: 3, sidebarVisible: false, confirmed: true }, 'revision 已按 current 更新');
+  assert.equal(calls.length, 3, '首写＋重放恰一笔（连续冲突不无限重放）');
+  assert.deepEqual(calls[1].input, { expectedRevision: 3, confirmed: true, patch: { sidebarVisible: false } }, '首写 revision 已按 current 更新，载荷为 patch 形态');
+  assert.deepEqual(calls[2].input, { expectedRevision: 3, confirmed: true, patch: { sidebarVisible: false } }, '重放以同一最新基准发出');
+  assert.ok(bar.getAttribute('aria-checked') === 'true', '重放再冲突仍以 current 为准');
+  assert.ok(toast.textContent.includes('设置已在别处更新，已同步'), '重放终败给出冲突提示');
 });
 
 test('失败回滚：network／timeout／unsupported 都回到切换前的值并 toast 失败原因', async () => {
@@ -169,7 +173,7 @@ test('失败回滚：network／timeout／unsupported 都回到切换前的值并
   assert.equal(net.el('zc-toast').hidden, false);
   assert.ok(net.el('zc-toast').textContent.includes('导航开关保存失败'));
   assert.ok(net.el('zc-toast').textContent.includes('网络异常'), '失败原因带 error.network 文案');
-  assert.equal(callsOf(net, 'community_settings')[0].input.sidebarVisible, true, '发出的仍是切换目标值');
+  assert.equal(callsOf(net, 'community_settings')[0].input.patch.sidebarVisible, true, '发出的仍是切换目标值（patch 形态）');
 
   const hang = hangTool();
   const slow = await H.boot(Object.assign({}, TOOLS, { community_settings: hang }));
@@ -177,7 +181,16 @@ test('失败回滚：network／timeout／unsupported 都回到切换前的值并
   assert.ok(slow.el('zc-nav-switch').getAttribute('aria-checked') === 'true', 'timeout：在途保持乐观值');
   slow.advance(15000);
   await flush();
-  assert.ok(slow.el('zc-nav-switch').getAttribute('aria-checked') === 'false', 'timeout：回滚');
+  /* FIX-012 超时幂等：超时＝结果未知，不再立即回滚——先重读权威快照（side=false）校准，
+     确认未落位才重发恰一笔（承最新意图），提示延后到重发也失败才给 */
+  assert.ok(slow.el('zc-nav-switch').getAttribute('aria-checked') === 'true', 'timeout：重读确认未落位→重发，最新意图的乐观值保持');
+  assert.equal(slow.el('zc-nav-switch').disabled, true, '重发在途控件仍禁用');
+  assert.equal(callsOf(slow, 'community_settings').length, 2, 'timeout：重读确认未落位才重发（首写＋重发恰两笔）');
+  assert.equal(callsOf(slow, 'community_preferences').length, 3, 'timeout：先重读权威快照恰一次（启动读 2 次＋超时重读 1 次）');
+  assert.equal(slow.el('zc-toast').hidden, true, '重发在途零提示（结果仍在争取）');
+  slow.advance(15000);
+  await flush();
+  assert.ok(slow.el('zc-nav-switch').getAttribute('aria-checked') === 'false', 'timeout：重发也超时（至多一次，不二次重发）→回滚');
   assert.ok(slow.el('zc-toast').textContent.includes('请求超时'), '失败原因带 error.timeout 文案');
   /* toast 自 2026-12-29 起由编辑器统一管理（ZC.composer.toast）：16ms 后加显形类、2600ms 后先摘类、
      再 180ms 才收起（给全局样式的入场／退场过渡留时间）——写超时定时器已清 */

@@ -8,9 +8,10 @@
        顶在列表滚动区上——单独给行加 sticky 会随宿主一起滚走（2026-12-29 真机量测）；快捷建话题行的宿主 #zc-quick-topic（本模块建，
        60 分片往里渲染建话题行；弹幕输入行不在左列，仍留通栏槽 #zc-quick）挂在面板头之后、
        卡片之前，与面板头同为 sticky，列表滚动时保持可见（参考 CL L13083–13137 同款）。折叠＝#zc-app 置 data-zc-left="collapsed"（C21 持久化：挂载经
-       community_preferences 读一次 leftCollapsed 初始化；切换后去抖 300ms 经 community_settings
-       按 CAS 写回——expectedRevision＝当前 revision、sidebarVisible＝投影原值、leftCollapsed＝
-       新值；冲突／失败一律静默，内存折叠态照常生效；≤880 单列时折叠规则由壳层样式决定是否
+       community_preferences 读一次初始化；切换后去抖 300ms 经 community_settings
+       按 CAS 写回——expectedRevision 与 sidebarVisible 都取共享偏好 Store（30-state 的
+       ZC_PREFS，FIX-002：与导航开关同一账本，杜绝旧快照整对象回写覆盖导航字段）、
+       leftCollapsed＝新值；成功与冲突 current 走同一 reducer 全字段校准，失败静默、内存折叠态照常生效；≤880 单列时折叠规则由壳层样式决定是否
        生效；展开钮在详情 OP 卡，由 59 分片渲染、本属性摘除）。
        卡片（参考 .ag-cl-thread-card 同款结构）：首行＝类型图标（tone 着色）＋#n（等宽）＋
        状态徽标（tone 底）＋置顶徽标（仅绑定帖）＋收藏角标＋右侧相对时间；标题两行截断；
@@ -37,8 +38,8 @@
        aria-current="true"；重渲染后焦点还给目标卡片。
        生命周期：监听只有 #zc-list 上的 scroll 与 focusout 两个；订阅状态与筛选模型两条通知；
        unmount 全量释放（退订、摘监听、摘自有节点、摘样式、清引用、复位折叠属性、清 fresh 集合、
-       摘掉 #zc-quick-topic 宿主）；定时器只有 C21 的偏好写两处（去抖与超时兜底，
-       句柄登记 ZC_LIST.writeTimer，unmount 清零）；无存储接口。 */
+       摘掉 #zc-quick-topic 宿主）；定时器只有 C21 的偏好写两处（去抖在 writeTimer 槽、请求超时
+       兜底在 reqTimer 槽——FIX-012 两套生命周期，unmount 都清零）；无存储接口。 */
     var ZC_LIST = {
       rendered: 0, scroll: 0, lastKey: null, lastMode: "list",
       savedScroll: 0, savedSelected: null, savedRendered: 0,
@@ -48,9 +49,11 @@
       fresh: [],               /* C18：本会话 fresh 帖号集合（建题／回帖落地时登记，unmount 清空） */
       pendingReveal: null,     /* P2-9：深链／外部定位的滚入视口目标（下一次 ready 渲染消费） */
       quickTopicEl: null,      /* C22：快捷建话题行宿主 #zc-quick-topic 的强引（骨架清槽会把它摘出文档，重插靠它） */
-      prefs: { revision: null, sidebarVisible: null, leftCollapsed: false, loaded: false },
       prefsEpoch: 0, writeTimer: null,
-      container: null, unsub: null, unsubFilters: null, unsubFav: null, listeners: [], styleEl: null
+      /* FIX-012：reqTimer 是请求超时兜底 timer 槽（与 writeTimer 去抖槽分离，互不误清）；
+       * prefsIntentValue 记最近一次用户调度的折叠意图值（超时重发承它，不复活旧写载荷）。 */
+      reqTimer: null, prefsIntentValue: undefined,
+      container: null, unsub: null, unsubFilters: null, unsubFav: null, unsubPrefs: null, listeners: [], styleEl: null
     };
     var ZC_LIST_WINDOW = 80;      /* 首屏窗口：最多 80 张卡（参考 LEFT_LIST_PAGE_SIZE 同量级） */
     var ZC_LIST_BATCH = 80;       /* 滚动增量：每次补挂 80 张 */
@@ -224,20 +227,26 @@
       else if (app.getAttribute("data-zc-left") === "collapsed") app.removeAttribute("data-zc-left");
     }
     /* ---------- C21 折叠持久化：community_preferences 读一次＋community_settings CAS 写回 ----------
-       读：挂载时一次，{revision, sidebarVisible, leftCollapsed} 落账并按值初始化折叠属性；
-       形状不符／读失败静默保持展开缺省。写：切换后去抖 300ms，直调 callTool（照 53-nav-toggle
-       的 zcNavWrite 写法：zcApiUnwrap 解包保留 error／current、ZC_API_TIMEOUT_MS 超时兜底、
-       代次守卫丢迟到回包）；没读过投影（revision 未知）不猜 CAS 基准，只保持内存态；
-       冲突／失败静默——内存折叠态照常，冲突回包带 current 时只校准 revision 供下次写用。 */
-    function zcListPrefsShape(data) {
-      if (!data || typeof data !== "object") return null;
-      var p = data.preferences && typeof data.preferences === "object" ? data.preferences : data;
-      if (typeof p.revision !== "number" || !(p.revision >= 0) || p.revision % 1 !== 0) return null;
-      return {
-        revision: p.revision,
-        sidebarVisible: typeof p.sidebarVisible === "boolean" ? p.sidebarVisible : null,
-        leftCollapsed: p.leftCollapsed === true
-      };
+       读：挂载时一次，回包进共享偏好 Store（30-state 的 zcPrefsApply，FIX-002：与导航开关
+       同一账本），本模块经 Store 订阅按 leftCollapsed 刷新折叠属性；形状不符／读失败静默
+       保持展开缺省。写：切换后去抖 300ms，直调 callTool（照 53-nav-toggle 的 zcNavWrite
+       写法：zcApiUnwrap 解包保留 error／current、ZC_API_TIMEOUT_MS 超时兜底、代次守卫丢
+       迟到回包）。FIX-004 起载荷走契约 §5.2 的 patch 形态 {expectedRevision, confirmed,
+       patch:{leftCollapsed}}——只写自己的字段，收起状态独立持久化，不再搭 sidebarVisible
+       的整对象回写；没读过投影（revision 未知）不猜 CAS 基准，只保持内存态。去抖调度即
+       声明在途意图（30-state 的 ZC_PREFS_INTENT，风险③：他方回包不回正在途乐观折叠），
+       写发出时换代次；冲突 current 全字段校准后按最新快照重放仍有效的折叠意图恰一次
+       （同字段新意图优先——代次被接管就丢弃旧意图；校准后已是目标值即同步；重放再冲突
+       不再重放），其它失败静默——内存折叠态照常，不重试。
+       FIX-012 超时幂等：每笔写带独立 settled 标志＋意图代次，本笔一旦结算（回包／失败／
+       超时三出口唯一）迟到的旧响应整包丢弃——不按旧代次写态、不再清账。超时是「结果未
+       知」：先出清自己的意图，再重读权威快照（community_preferences 进共享 Store 校准），
+       重读确认「用户最新意图未落位」才重发（载荷承 ZC_LIST.prefsIntentValue 的最新意图值
+       而非旧写载荷，replayed 闸至多一次）；读不动就不写——禁止未经确认反复写。超时兜底
+       timer 挂 reqTimer 槽（与 writeTimer 去抖槽两套生命周期，互不误清），结算路径经
+       .finally 清理并 unref。 */
+    function zcListOnPrefs() {
+      zcListApplyCollapsed(ZC_PREFS.leftCollapsed === true);   /* Store 订阅者：只刷折叠属性，不重画列表 */
     }
     function zcListPrefsLoad() {
       var epoch = ZC_LIST.prefsEpoch;
@@ -245,52 +254,93 @@
       try { pending = ZC.api.preferences(); } catch (e) { return; }   /* 桥缺席：保持缺省，不阻塞界面 */
       pending.then(function (res) {
         if (epoch !== ZC_LIST.prefsEpoch) return;   /* 卸载／重挂：迟到读回包丢弃 */
-        var shape = zcListPrefsShape(res && res.ok ? res.data : null);
-        if (!shape) return;
-        ZC_LIST.prefs.revision = shape.revision;
-        if (shape.sidebarVisible !== null) ZC_LIST.prefs.sidebarVisible = shape.sidebarVisible;
-        ZC_LIST.prefs.leftCollapsed = shape.leftCollapsed;
-        ZC_LIST.prefs.loaded = true;
-        zcListApplyCollapsed(shape.leftCollapsed);
+        var shape = zcPrefsShape(res && res.ok ? res.data : null);
+        if (shape) zcPrefsApply(shape);   /* 折叠属性经订阅刷新；重挂同值时挂载处已先回放过 */
       }, function () { /* 读失败静默：内存态照常 */ });
     }
-    function zcListPrefsWrite(collapsed) {
-      if (ZC_LIST.prefs.revision === null || ZC_LIST.prefs.sidebarVisible === null) return;   /* 没读过投影：不猜 CAS 基准 */
+    function zcListPrefsWrite(collapsed, replayed) {
+      var snap = zcPrefsSnapshot();
+      if (snap.revision === null) return;   /* 没读过投影：不猜 CAS 基准（patch 形态无需他字段） */
       var bridge = typeof window !== "undefined" ? window.zcode : null;
       if (!bridge || typeof bridge.callTool !== "function") return;
       var epoch = ZC_LIST.prefsEpoch;
-      var timer = null;
-      var settle = function () {
-        if (ZC_LIST.writeTimer === timer) ZC_LIST.writeTimer = null;
+      var gen = zcPrefsIntentSet("leftCollapsed", collapsed === true);   /* FIX-004：声明在途意图（apply 闸＋重放归属判定） */
+      var timer = null;      /* FIX-012：本笔请求的超时兜底，登记 reqTimer 槽（去抖 timer 在 writeTimer 槽，互不误清） */
+      var settled = false;   /* FIX-012：本笔独立 settled——结算唯一出口，超时后迟到的旧响应整包丢弃 */
+      var release = function () {
+        if (ZC_LIST.reqTimer === timer) ZC_LIST.reqTimer = null;
         if (timer !== null) { clearTimeout(timer); timer = null; }
       };
-      timer = setTimeout(settle, ZC_API_TIMEOUT_MS);   /* 超时兜底：静默放弃，不重试 */
-      ZC_LIST.writeTimer = timer;
+      /* FIX-012 超时＝结果未知：静默清账（意图出清）后先重读权威快照校准 Store；重读确认
+         「用户最新意图未落位」才重发（承最新意图值，至多一次）。读不动就不写——禁止未经
+         确认反复写。 */
+      var onTimeout = function () {
+        if (settled) return;
+        settled = true;
+        release();
+        if (epoch !== ZC_LIST.prefsEpoch) return;   /* 卸载／重挂：迟到超时整体丢弃 */
+        zcPrefsIntentClear("leftCollapsed", gen);   /* 结果未知：先出清自己的意图，权威读才校准得动折叠 */
+        var reading;
+        try { reading = ZC.api.preferences(); } catch (e) { return; }   /* 桥缺席等：结果仍未知，保持现状不写 */
+        reading.then(function (res) {
+          if (epoch !== ZC_LIST.prefsEpoch) return;
+          var shape = zcPrefsShape(res && res.ok ? res.data : null);
+          if (!shape) return;   /* 读失败：结果仍未知，不写 */
+          zcPrefsApply(shape);   /* 权威校准共享 Store（折叠属性经订阅刷新） */
+          var latest = ZC_LIST.prefsIntentValue;   /* 重发承用户最新意图，不复活旧写载荷（旧值可能与最新意图相悖） */
+          var after = zcPrefsSnapshot();
+          if (!replayed && typeof latest === "boolean" && zcPrefsIntentOf("leftCollapsed") === null &&
+              after.leftCollapsed !== latest) {
+            zcListPrefsWrite(latest, true);
+          }
+        }, function () { /* 重读失败静默：结果仍未知，不写 */ });
+      };
+      timer = setTimeout(onTimeout, ZC_API_TIMEOUT_MS);
+      ZC_LIST.reqTimer = timer;
+      if (timer && typeof timer.unref === "function") timer.unref();
       var pending;
       try {
         pending = Promise.resolve(bridge.callTool("community_settings", {
-          expectedRevision: ZC_LIST.prefs.revision,
-          sidebarVisible: ZC_LIST.prefs.sidebarVisible,
-          leftCollapsed: collapsed,
-          confirmed: true
+          expectedRevision: snap.revision,
+          confirmed: true,
+          patch: { leftCollapsed: collapsed === true }
         }));
-      } catch (e) { settle(); return; }
+      } catch (e) { release(); zcPrefsIntentClear("leftCollapsed", gen); return; }
       pending.then(function (res) {
-        if (epoch !== ZC_LIST.prefsEpoch) return;   /* 卸载／重挂：迟到写回包整体丢弃 */
-        settle();
+        if (epoch !== ZC_LIST.prefsEpoch) return;   /* 卸载／重挂：unmount 已清意图，迟到写回包整体丢弃 */
+        if (settled) return;   /* FIX-012：超时已结算（结果未知），迟到的旧响应不写态不清账 */
+        settled = true;
+        zcPrefsIntentClear("leftCollapsed", gen);   /* 本笔结算：先清意图，自己的回包（含冲突 current）才校准折叠 */
         var data = zcApiUnwrap(res);
         if (!data || typeof data !== "object" || data.ok === false) {
-          var current = data && data.current ? zcListPrefsShape(data.current) : null;
-          if (current) ZC_LIST.prefs.revision = current.revision;   /* 冲突只校准基准，不回写内存折叠态 */
+          var current = data && data.current ? zcPrefsShape(data.current) : null;
+          if (current) zcPrefsApply(current);   /* 冲突：current 全字段校准共享 Store（含折叠） */
+          /* FIX-004：重放仍有效的折叠意图恰一次——本笔发出后已有更新意图（槽位被接管）→
+             旧意图丢弃（新写自带新值）；校准后已是目标值 → 已同步；重放本身再冲突 →
+             不再重放。其余失败静默，不重试（口径不变）。 */
+          if (current && !replayed) {
+            var live = zcPrefsIntentOf("leftCollapsed");
+            var after = zcPrefsSnapshot();
+            if (live === null && after.leftCollapsed !== (collapsed === true)) {
+              zcListPrefsWrite(collapsed === true, true);
+            }
+          }
           return;
         }
-        if (typeof data.revision === "number" && data.revision >= 0) ZC_LIST.prefs.revision = data.revision;
+        var shape = zcPrefsShape(data);
+        if (shape) zcPrefsApply(shape);   /* 成功回包同一 reducer：revision 单调，乱序旧回包被拒 */
       }, function () {
         if (epoch !== ZC_LIST.prefsEpoch) return;
-        settle();
-      });
+        if (settled) return;
+        settled = true;
+        zcPrefsIntentClear("leftCollapsed", gen);   /* 网络层失败：静默，意图出清（内存折叠态照常） */
+      }).finally(release).catch(function () { /* 结算路径自吞异常，release 后不产生未处理拒绝 */ });
     }
     function zcListSchedulePrefsWrite(collapsed) {
+      zcPrefsIntentSet("leftCollapsed", collapsed === true);   /* FIX-004：调度即声明在途意图（去抖窗内他方回包不回正乐观折叠） */
+      ZC_LIST.prefsIntentValue = collapsed === true;   /* FIX-012：记最新用户意图（超时重发承它） */
+      /* 只清去抖 timer（writeTimer 槽）——在途写的请求超时兜底在 reqTimer 槽，各归各的生命
+       * 周期（FIX-012：旧实现同槽复用，去抖新调度会误杀在途写的超时兜底） */
       if (ZC_LIST.writeTimer !== null) { clearTimeout(ZC_LIST.writeTimer); ZC_LIST.writeTimer = null; }
       ZC_LIST.writeTimer = setTimeout(function () {
         ZC_LIST.writeTimer = null;
@@ -302,6 +352,7 @@
       if (!app) return;
       var collapsed = app.getAttribute("data-zc-left") !== "collapsed";
       zcListApplyCollapsed(collapsed);
+      zcPrefsPatch({ leftCollapsed: collapsed });   /* 乐观进 Store（不动 revision，回包再校准） */
       zcListSchedulePrefsWrite(collapsed);
     }
     /* C22：快捷建话题行的宿主 #zc-quick-topic（参考 quickTopicForm 挂在左列 hubLeft、面板头之下：
@@ -722,6 +773,8 @@
       zcListMountStyle();
       ZC_LIST.container = host;
       ZC_LIST.prefsEpoch += 1;   /* C21：新挂载即新代次（旧代在途偏好回包作废） */
+      ZC_LIST.unsubPrefs = zcPrefsSubscribe(zcListOnPrefs);   /* FIX-002：Store 折叠位变更即刷属性 */
+      zcListOnPrefs();   /* 重挂载先用 Store 现值回放折叠（读回包随后校准） */
       zcListPrefsLoad();
       zcListTrack(host, "scroll", zcListOnScroll);
       zcListTrack(host, "focusout", zcListOnFocusOut);
@@ -739,12 +792,15 @@
       if (l.unsub) { l.unsub(); l.unsub = null; }
       if (l.unsubFilters) { l.unsubFilters(); l.unsubFilters = null; }
       if (l.unsubFav) { l.unsubFav(); l.unsubFav = null; }   /* T065：favorites 表变更订阅随卸载摘除 */
+      if (l.unsubPrefs) { l.unsubPrefs(); l.unsubPrefs = null; }   /* FIX-002：偏好 Store 订阅随卸载摘除（迟到通知不达） */
+      zcPrefsIntentClear("leftCollapsed");   /* FIX-004：在途折叠写意图随卸载清槽（迟到的失败结算不再归此视图） */
       l.listeners.forEach(function (entry) {
         entry.node.removeEventListener(entry.type, entry.fn);
       });
       l.listeners = [];
       l.prefsEpoch += 1;   /* C21：卸载换代，迟到的偏好读／写回包全部作废 */
       if (l.writeTimer !== null) { clearTimeout(l.writeTimer); l.writeTimer = null; }
+      if (l.reqTimer !== null) { clearTimeout(l.reqTimer); l.reqTimer = null; }   /* FIX-012：请求超时兜底 timer 槽随卸载清零 */
       if (l.container) zcClear(l.container);   /* 摘自有卡片与提示（容器归骨架所有，不摘容器） */
       l.container = null;
       zcListDropQuickTopic();   /* C22：摘掉快捷建话题行宿主（骨架结构语义不变） */
@@ -766,7 +822,6 @@
       l.pendingFocus = null;
       l.pendingReveal = null;
       l.fresh = [];   /* C18：fresh 是会话内集合，卸载即清（重挂后不残留描边） */
-      l.prefs = { revision: null, sidebarVisible: null, leftCollapsed: false, loaded: false };
       l.cardEls = [];
     }
     function zcListInit() {
@@ -791,8 +846,9 @@
           if (typeof number !== "number" || !(number > 0) || number % 1 !== 0) return;
           ZC_LIST.pendingReveal = number;
         },
-        setCollapsed: function (collapsed) {   /* C21：显式设折叠并走同一持久化链（供 59 展开钮后续接线） */
+        setCollapsed: function (collapsed) {   /* C21：显式设折叠并走同一持久化链（59 展开钮入口） */
           zcListApplyCollapsed(collapsed === true);
+          zcPrefsPatch({ leftCollapsed: collapsed === true });   /* 乐观进 Store：写失败静默时订阅回放不按旧值折回 */
           zcListSchedulePrefsWrite(collapsed === true);
         },
         scrollState: function () {

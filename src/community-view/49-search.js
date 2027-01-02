@@ -17,13 +17,16 @@
        结果交给筛选模型（T042 照常渲染）：本地/全仓命中经 ZC.filters.beginSearch／applyLocal／
        applyRepo 写入条目与统计（meta.totalCount 承载全仓总数），进入搜索前快照原列表，清空
        搜索框即恢复列表且不丢原筛选状态（category/sort/label/page 原样）。
+       FIX-009 起：扩展侧搜索默认 all（不再硬拼 is:issue），回包为话题与 PR 混合——条目级
+       分类照旧由扩展侧装饰的 kind/status 经 54-list 渲染；状态行额外给话题／PR 计数
+       （zcSearchKindOf 与 48-filters 的 zcFiltersKindOf 同口径，本地车道基集共用）。
        生命周期：模块无数据定时器，只有防抖一个 setTimeout（unmount 清零）；监听全部挂在自己
        的节点上，随节点摘除释放；样式常量在 15-css-search（声明恰一处），挂载时建 style 元素
        textContent 写入（消费恰两处：查重＋赋值）。 */
     var ZC_SEARCH = {
       gen: 0, timer: null, trailing: false, pending: false, query: "", composing: false,
       repoBlocked: false, lastKind: "", lastHits: 0, lastTotal: 0,
-      lastCount: -1, lastIncomplete: false,
+      lastCount: -1, lastIncomplete: false, lastIssues: 0, lastPrs: 0,
       bar: null, input: null, status: null, repoBtn: null, clearBtn: null,
       styleEl: null, unsub: null, listeners: []
     };
@@ -39,7 +42,7 @@
         "search.repo": "在全仓搜索",
         "search.repo.title": "在固定仓库内全仓搜索（消耗搜索配额，约每分钟 10 次）",
         "search.status.local": "本地结果：命中 {hits}/{total} 条（全仓索引）",
-        "search.status.repo": "全仓结果 {count} 条",
+        "search.status.repo": "全仓结果 {count} 条（话题 {issues} · PR {prs}）",
         "search.status.searching": "正在全仓搜索…",
         "search.hint.repo": "搜索词不能包含 repo: 限定符（已固定为本仓库）",
         "search.status.incomplete": "结果可能不完整"
@@ -52,7 +55,7 @@
         "search.repo": "Search whole repo",
         "search.repo.title": "Search within the fixed repository (consumes search quota, about 10 per minute)",
         "search.status.local": "Local results: {hits}/{total} match (whole index)",
-        "search.status.repo": "Whole-repo results: {count}",
+        "search.status.repo": "Whole-repo results: {count} (issues {issues} · PRs {prs})",
         "search.status.searching": "Searching whole repo…",
         "search.hint.repo": "Query cannot contain the repo: qualifier (fixed to this repository)",
         "search.status.incomplete": "Results may be incomplete"
@@ -160,7 +163,17 @@
       ZC_SEARCH.lastTotal = local.total;
       ZC_SEARCH.lastCount = -1;
       ZC_SEARCH.lastIncomplete = false;
+      ZC_SEARCH.lastIssues = 0;
+      ZC_SEARCH.lastPrs = 0;
       return local;
+    }
+    /* 条目分类（FIX-009：全仓搜索默认 all，混合回包含话题与 PR）：与 48-filters 的
+       zcFiltersKindOf 同口径的防御式推导——kind 字段可采信则直接用，缺失时按 pull_request
+       对象判 PR；非对象条目按话题收口。本地车道基集（全仓索引）与全仓回包共用。 */
+    function zcSearchKindOf(item) {
+      if (!item || typeof item !== "object") return "issue";
+      if (item.kind === "issue" || item.kind === "pull") return item.kind;
+      return item.pull_request && typeof item.pull_request === "object" ? "pull" : "issue";
     }
     /* 全仓搜索（立即）：换代发新请求；迟到旧回包与「模式已离开搜索」的回包都静默丢弃 */
     function zcSearchRunRepo(q, page) {
@@ -175,22 +188,31 @@
       try {
         pending = ZC.api.search(q, { page: pageNum });
       } catch (e) {
-        ZC_SEARCH.pending = false;
+        /* FIX-010：同步异常同样先比代次再改状态——旧代不得碰新代在途的 pending／状态行 */
         if (gen !== ZC_SEARCH.gen) return;
+        ZC_SEARCH.pending = false;
         ZC_SEARCH.lastKind = e && typeof e.code === "string" ? (ZC_SEARCH_KINDS[e.code] ? e.code : "client") : "client";
         zcSearchRenderStatus();
         return;
       }
       pending.then(function (res) {
+        if (gen !== ZC_SEARCH.gen) return;                    /* 迟到的旧代次回包：丢弃（FIX-010：先比代次，不碰新代在途的 pending／状态） */
         ZC_SEARCH.pending = false;
-        if (gen !== ZC_SEARCH.gen) return;                    /* 迟到的旧代次回包：丢弃 */
         if (ZC.filters.mode() !== "repo") return;             /* 已退出搜索（清空/切分类）：静默 */
         if (res && res.ok) {
           var data = res.data && typeof res.data === "object" ? res.data : {};
           var items = Array.isArray(data.items) ? data.items : [];
+          var issues = 0;
+          var prs = 0;
+          items.forEach(function (item) {
+            if (zcSearchKindOf(item) === "pull") prs += 1;
+            else issues += 1;
+          });
           ZC_SEARCH.lastKind = "";
           ZC_SEARCH.lastCount = typeof data.totalCount === "number" ? data.totalCount : items.length;
           ZC_SEARCH.lastIncomplete = data.incompleteResults === true;
+          ZC_SEARCH.lastIssues = issues;
+          ZC_SEARCH.lastPrs = prs;
           ZC.filters.applyRepo({
             items: items,
             page: data.page,
@@ -208,8 +230,10 @@
         }
         zcSearchRenderStatus();
       }, function () {
+        /* FIX-010：拒绝结算同样先比代次——旧代拒绝不得取消新代在途 loading、不得写 offline 错误 */
+        if (gen !== ZC_SEARCH.gen) return;
         ZC_SEARCH.pending = false;
-        if (gen !== ZC_SEARCH.gen || ZC.filters.mode() !== "repo") return;
+        if (ZC.filters.mode() !== "repo") return;
         ZC_SEARCH.lastKind = "offline";
         zcSearchRenderStatus();
       });
@@ -256,6 +280,8 @@
         ZC_SEARCH.lastTotal = 0;
         ZC_SEARCH.lastCount = -1;
         ZC_SEARCH.lastIncomplete = false;
+        ZC_SEARCH.lastIssues = 0;
+        ZC_SEARCH.lastPrs = 0;
         ZC.filters.exitSearch();               /* 恢复原列表与筛选状态（不发请求） */
         zcSearchRenderStatus();
         return;
@@ -307,6 +333,8 @@
       ZC_SEARCH.lastTotal = 0;
       ZC_SEARCH.lastCount = -1;
       ZC_SEARCH.lastIncomplete = false;
+      ZC_SEARCH.lastIssues = 0;
+      ZC_SEARCH.lastPrs = 0;
       ZC_SEARCH.trailing = false;
       if (ZC_SEARCH.input) ZC_SEARCH.input.value = "";
       ZC.filters.exitSearch();
@@ -336,7 +364,11 @@
       }
       var mode = ZC.filters.mode();
       if (mode === "repo" && ZC_SEARCH.lastCount >= 0) {
-        status.appendChild(document.createTextNode(zcSearchT("status.repo", { count: ZC_SEARCH.lastCount })));
+        /* FIX-009：混合回包在状态行给话题／PR 分类计数（列表卡片本身的类型图标由
+           54-list 的 zcListToneMeta 按 kind/status 渲染，此处不重复）。 */
+        status.appendChild(document.createTextNode(zcSearchT("status.repo", {
+          count: ZC_SEARCH.lastCount, issues: ZC_SEARCH.lastIssues, prs: ZC_SEARCH.lastPrs
+        })));
         if (ZC_SEARCH.lastIncomplete) {
           status.appendChild(zcEl("span", { class: "zc-search-note", text: zcSearchT("status.incomplete") }));
         }
@@ -435,6 +467,8 @@
       s.lastTotal = 0;
       s.lastCount = -1;
       s.lastIncomplete = false;
+      s.lastIssues = 0;
+      s.lastPrs = 0;
       s.query = "";
       s.composing = false;
     }

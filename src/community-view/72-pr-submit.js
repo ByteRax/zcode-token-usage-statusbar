@@ -346,7 +346,7 @@
             try { ZC.list.markFresh(number); } catch (e) { /* 联动缺席不阻断 */ }
           }
           if (ZC.filters && typeof ZC.filters.reload === "function") {
-            try { ZC.filters.reload({ refresh: true }); } catch (e) { /* 同上 */ }
+            try { zcFgPriorityWrap(ZC.filters.reload({ refresh: true })); } catch (e) { /* 同上；FIX-007 写后优先在途（自动拍让位） */ }
           }
           if (typeof ZC.select === "function") ZC.select(number);
         }

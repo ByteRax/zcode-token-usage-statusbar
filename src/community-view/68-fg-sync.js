@@ -19,9 +19,15 @@
          {ok:true,items},{})（与 58-ticker-controls 挂载武装同款），失败静默。聚焦边沿不做这步：
          列表回包本就经 48-filters 的 zcTickerFeedIn 喂池，不再多发 activity。
        · 在途：同一时刻最多一个同步在途（单飞，聚焦与自动共用）；在途时 hidden → abortAll
-         （一次性超时兜底定时器即清），迟到结果由 finish 的 inFlight 守卫静默丢弃；自动拍撞上
-         在途／复检排队让位（顺延一个间隔重排，不叠加）；发前微任务复检页面不可见即放弃本次
-         且不重试（之后的边沿是新的一次）。
+         （一次性超时兜底定时器即清），迟到结果由 finish 的 runId 归属守卫静默丢弃；自动拍撞上
+         在途／复检排队／手动写后优先源让位（顺延一个间隔重排，不叠加）；发前微任务复检页面
+         不可见即放弃本次且不重试（之后的边沿是新的一次）。
+       · runId 归属（FIX-007）：每次触发自增 ZC_FG.runId，finish／reject 闭包捕获归属轮次；
+         只有「runId 相符且 inFlight 仍在」的当前代能清 inFlight、记账、续链——hidden 停止、
+         卸载、换代后的迟到结算整包静默丢弃（不清新代标志、不重排下一拍、不记账、不刷弹幕）。
+       · 手动／写后优先源（复用在途）：手动同步（52-chrome）与写后联动（60-composer／
+         72-pr-submit）经 zcFgPriorityWrap 登记在途窗（extRuns 计数）；自动拍与聚焦边沿遇之让位
+         （不发新拍、不使 gen++ 打断优先源），手动与写后优先于自动拍。
        · 纯度：唯一异步链＝这一条 setTimeout 单链＋复检微任务（跳过与退避都用时间判断与重排，
          不排额外定时器）；零 setInterval、零 DOM 写、零 document 监听（仅一条 ZC.visibility
          订阅）。unmount 退订、清链、全复位＝重挂新会话（自动链不随重挂自启——start() 是 boot
@@ -29,7 +35,7 @@
          ZC.fgSync.clock(fn) 注入缝照旧（community-cache 的 options.now 同一先例）。
        接口面：ZC.fgSync = { minIntervalMs(5000＝聚焦冷却), intervalMs(30000), backoffStepsMs,
        start(), stop(), stats(), clock(fn) }；stats() 在既有字段上增 auto（自动拍触发次数）／
-       failedStreak／nextAutoAt，counts 增 auto／skippedSending。 */
+       failedStreak／nextAutoAt，counts 增 auto／skippedSending／skippedPriority。 */
     var ZC_FG_MIN_INTERVAL_MS = 5000;               /* 聚焦冷却（REF FOCUS_SYNC_COOLDOWN_MS） */
     var ZC_FG_AUTO_INTERVAL_MS = 30000;             /* 自动同步节拍 */
     var ZC_FG_BACKOFF_STEPS_MS = [15000, 30000, 60000, 120000, 300000];
@@ -37,12 +43,14 @@
     var ZC_FG = {
       clock: null, unsub: null, prev: null,
       inFlight: false, pending: false, stalled: false,
+      runId: 0, extRuns: 0,   /* FIX-007：每轮归属号（只有当前代能清理／续链）；手动写后优先源在途计数 */
       lastSyncAt: 0, lastAttemptAt: 0, backoffUntil: 0,
       failedStreak: 0,
       auto: { started: false, timer: null, nextAutoAt: 0 },
       counts: {
         edges: 0, fired: 0, auto: 0, succeeded: 0, unchanged: 0, degraded: 0, failed: 0, recovered: 0,
-        skippedInterval: 0, skippedBackoff: 0, skippedSearch: 0, skippedSending: 0, abandoned: 0, stopped: 0
+        skippedInterval: 0, skippedBackoff: 0, skippedSearch: 0, skippedSending: 0, skippedPriority: 0,
+        abandoned: 0, stopped: 0
       }
     };
     function zcFgNow() {
@@ -160,6 +168,11 @@
       if (!ZC_FG.auto.started) return;
       if (!zcFgPageVisible()) return;   /* 零定时器；visible 边沿续表 */
       if (ZC_FG.inFlight || ZC_FG.pending) { zcFgAutoAfter(ZC_FG_AUTO_INTERVAL_MS); return; }   /* 让位：不叠拍 */
+      if (ZC_FG.extRuns > 0) {
+        ZC_FG.counts.skippedPriority += 1;   /* 手动／写后优先源在途：让位复用在途，不使 gen++ 打断 */
+        zcFgAutoAfter(ZC_FG_AUTO_INTERVAL_MS);
+        return;
+      }
       if (ZC.filters && typeof ZC.filters.mode === "function" && ZC.filters.mode() !== "list") {
         ZC_FG.counts.skippedSearch += 1;   /* 搜索现场不打断：本拍顺延 */
         zcFgAutoAfter(ZC_FG_AUTO_INTERVAL_MS);
@@ -184,13 +197,15 @@
     }
     function zcFgAutoFire() {
       ZC_FG.counts.auto += 1;
+      ZC_FG.runId += 1;
+      var myRun = ZC_FG.runId;   /* FIX-007：每轮归属号——只有当前代能清理／记账／续链 */
       ZC_FG.inFlight = true;
       ZC_FG.lastAttemptAt = zcFgNow();
       ZC_FG.counts.fired += 1;
       var finish = function (outcome) {
-        if (!ZC_FG.inFlight) return;   /* 已被 hidden 停止：结果静默丢弃 */
+        if (myRun !== ZC_FG.runId || !ZC_FG.inFlight) return;   /* 已换代或已被 hidden 停止：迟到结果整包静默丢弃（不清新代 inFlight、不重排下一拍、不记账） */
         ZC_FG.inFlight = false;
-        if (!outcome || typeof outcome.ok !== "boolean") { zcFgAutoAfter(ZC_FG_AUTO_INTERVAL_MS); return; }   /* 迟到代次：不计账，链照续 */
+        if (!outcome || typeof outcome.ok !== "boolean") { zcFgAutoAfter(ZC_FG_AUTO_INTERVAL_MS); return; }   /* 非布尔结算形状（防御回退）：不计账，链照续；取消形状 {ok:false,code:"cancelled"} 走 zcFgSettle 的 cancelled 静默分支（FIX-006 后迟到代次必以此结算） */
         zcFgSettle(outcome, "auto");
       };
       var pending;
@@ -204,7 +219,7 @@
         return;
       }
       pending.then(finish, function () {
-        if (!ZC_FG.inFlight) return;
+        if (myRun !== ZC_FG.runId || !ZC_FG.inFlight) return;   /* 同上：拒绝迟到只归属当前代 */
         ZC_FG.inFlight = false;
         ZC_FG.counts.failed += 1;
         ZC_FG.failedStreak += 1;
@@ -237,11 +252,23 @@
       ZC_FG.pending = false;
       zcFgAutoPause();
     }
+    /* ---------- 手动／写后优先源（FIX-007 复用在途）----------
+       手动同步（52-chrome）与写后联动（60-composer／72-pr-submit）的刷新不持本模块 inFlight，
+       但自动拍／聚焦边沿必须让位：此时发新拍会 gen++ 打断优先源（手动结果被取消吞掉、写后
+       列表不落地）。登记窗口＝优先源 Promise 生存期（FIX-006 契约：必然有限结算，计数必然
+       归零）；计数而非布尔（写后可并发多笔），归零钳 0。 */
+    function zcFgPriorityWrap(pending) {
+      if (!(pending && typeof pending.then === "function")) return pending;
+      ZC_FG.extRuns += 1;
+      var done = function () { if (ZC_FG.extRuns > 0) ZC_FG.extRuns -= 1; };
+      pending.then(done, done);
+      return pending;
+    }
     /* 聚焦边沿触发：检查全部窗口（退避 → 冷却；恢复路径只豁免冷却），任一不过即静默跳过；
        全过才排一个复检微任务（每边沿至多这一个异步动作）。 */
     function zcFgEdge() {
       ZC_FG.counts.edges += 1;
-      if (ZC_FG.inFlight || ZC_FG.pending) return;   /* 同一时刻最多一个前台同步在途 */
+      if (ZC_FG.inFlight || ZC_FG.pending || ZC_FG.extRuns > 0) return;   /* 同一时刻最多一个前台同步在途（含手动／写后优先源：让位复用在途） */
       if (ZC.filters && typeof ZC.filters.mode === "function" && ZC.filters.mode() !== "list") {
         ZC_FG.counts.skippedSearch += 1;   /* 搜索现场不打断：列表取数会整组替换搜索结果 */
         return;
@@ -275,13 +302,15 @@
       });
     }
     function zcFgFire() {
+      ZC_FG.runId += 1;
+      var myRun = ZC_FG.runId;   /* FIX-007：每轮归属号——只有当前代能清理／记账 */
       ZC_FG.inFlight = true;
       ZC_FG.lastAttemptAt = zcFgNow();
       ZC_FG.counts.fired += 1;
       var finish = function (outcome) {
-        if (!ZC_FG.inFlight) return;   /* 已被 hidden 停止：结果静默丢弃 */
+        if (myRun !== ZC_FG.runId || !ZC_FG.inFlight) return;   /* 已换代或已被 hidden 停止：迟到结果整包静默丢弃（不清新代 inFlight、不记账） */
         ZC_FG.inFlight = false;
-        if (!outcome || typeof outcome.ok !== "boolean") return;   /* 代次过期等无结果回包：不计账 */
+        if (!outcome || typeof outcome.ok !== "boolean") return;   /* 非布尔结算形状（防御回退）：不计账；取消形状走 zcFgSettle 的 cancelled 静默分支 */
         zcFgSettle(outcome, "edge");
       };
       var pending;
@@ -294,7 +323,7 @@
         return;
       }
       pending.then(finish, function () {
-        if (!ZC_FG.inFlight) return;
+        if (myRun !== ZC_FG.runId || !ZC_FG.inFlight) return;   /* 同上：拒绝迟到只归属当前代 */
         ZC_FG.inFlight = false;
         ZC_FG.counts.failed += 1;
         ZC_FG.failedStreak += 1;
@@ -339,8 +368,11 @@
       if (state !== "visible") { zcFgStop(); return; }   /* hidden／closed：立即停止（含自动拍清表） */
       if (wasHidden) {
         zcFgEdge();      /* 聚焦同步：仅 hidden→visible 边沿触发 */
-        zcFgAutoArm();   /* 自动链续表：剩余时间／过期补拍／整间隔 */
       }
+      /* 自动链续表（FIX-016）：任一→visible 边沿都续表——hidden 边沿续剩余／过期补拍；
+         closed（pagehide，bfcache 回迁 pageshow 复活）边沿同样必须复活单链，否则回迁后
+         30 秒自动同步永久停摆（稳态 0 定时器）。已在表不重排（zcFgAutoArm 幂等）。 */
+      zcFgAutoArm();
     }
     function zcFgInit() {
       /* 接口面：stats() 只读快照（测试与调试）；clock(fn) 测试注入口（null 恢复 Date.now）；
@@ -372,6 +404,8 @@
       ZC_FG.inFlight = false;
       ZC_FG.pending = false;
       ZC_FG.stalled = false;
+      ZC_FG.runId += 1;   /* 会话作废：遗留闭包的迟到结算一律按旧代丢弃 */
+      ZC_FG.extRuns = 0;
       ZC_FG.lastSyncAt = 0;
       ZC_FG.lastAttemptAt = 0;
       ZC_FG.backoffUntil = 0;
@@ -379,7 +413,8 @@
       zcFgAutoStop();
       ZC_FG.counts = {
         edges: 0, fired: 0, auto: 0, succeeded: 0, unchanged: 0, degraded: 0, failed: 0, recovered: 0,
-        skippedInterval: 0, skippedBackoff: 0, skippedSearch: 0, skippedSending: 0, abandoned: 0, stopped: 0
+        skippedInterval: 0, skippedBackoff: 0, skippedSearch: 0, skippedSending: 0, skippedPriority: 0,
+        abandoned: 0, stopped: 0
       };
     }
     /* 登记位＝缺省追加（66-favorites 之后、90-boot 的 shell 之前）：逆序卸载时 shell 最先、

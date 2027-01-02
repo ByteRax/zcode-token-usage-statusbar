@@ -39,6 +39,10 @@
          发送时刻；话题只有「知道了」），绝不自动重发——浮层仍在 #zc-dialog。
        - 草稿持久化保留（静默防抖 400ms 经 community_draft_get/set/drop，身份键扩展侧取）；「清除草稿」
          按钮与字数计数移除（参考无）。发布成功才 drop。
+       - FIX-015 账号隔离：提交快照冻结提交时刻的身份键（snapshot.identityKey）；结算（成功清稿／
+         失败回填／unknown 恢复／核对确认）时对账当前身份，不一致＝写请求在途期间已换号——跳过
+         一切草稿读写（A 的内容不回填 B 的编辑器、不落 B 的草稿桶、不误删 B 的同键草稿）。
+         身份切换分支（zcComposerOnState）先清内存与编辑器里的旧身份草稿再拉新身份的草稿。
        - 反馈模板／环境信息移出回复编辑器：模板＝抽屉分类下拉，环境＝抽屉勾选（envBlockFrom 纯函数
          白名单不变）。本人评论管理（T072）保留：编辑仍经「公开修改这条评论」确认框、删除仍二次确认
          （Enter 不触发）；unknown 走单条核对三分支。
@@ -430,6 +434,14 @@
       if (ZC_COMPOSER.mode === "topic") return "new";
       var issue = zcComposerIssue();
       return issue === null ? "new" : "issue:" + issue;
+    }
+    /* FIX-015 快照归属：提交时刻冻结的身份键与当前身份是否一致（旧快照无该键按原行为兼容）。
+       不一致＝写请求在途期间账号已切换：A 的内容绝不回填／落盘到 B 的草稿桶，也绝不误删
+       B 名下的同键草稿（结算时按「身份已切换」分支跳过一切草稿读写）。 */
+    function zcComposerSnapshotOwned(snapshot) {
+      return snapshot === null || snapshot === undefined ||
+        typeof snapshot.identityKey !== "string" ||
+        snapshot.identityKey === zcComposerIdentityKey();
     }
     function zcComposerSnapshotKey(snapshot) {
       return snapshot && snapshot.kind === "comment" && typeof snapshot.issue === "number" ? "issue:" + snapshot.issue : "new";
@@ -1735,6 +1747,7 @@
       s.sending = true;   /* 本地在途标志先于请求置位：双击不重复提交 */
       snapshot.since = new Date().toISOString();
       snapshot.draftKey = zcComposerDraftKey();   /* 提交时刻的草稿键（留言板回复在 new 键）随快照冻结 */
+      snapshot.identityKey = zcComposerIdentityKey();   /* FIX-015：提交时刻的身份键随快照冻结（结算时对账） */
       zcComposerApplySending();
       var pending;
       try {
@@ -1759,9 +1772,12 @@
         zcComposerSettle(snapshot, { ok: false, code: "network" });
       });
     }
-    /* 失败回填：优先用回包 draft 原样带回；回填后立即按快照帖键持久化。 */
+    /* 失败回填：优先用回包 draft 原样带回；回填后立即按快照帖键持久化。
+       FIX-015：写请求在途期间账号已切换（快照身份键 ≠ 当前身份）则整段跳过——A 的内容
+       绝不回填 B 的编辑器、绝不落 B 的草稿桶（A 的草稿留在 A 自己的桶里）。 */
     function zcComposerRestoreDraft(snapshot, res) {
       var s = ZC_COMPOSER;
+      if (!zcComposerSnapshotOwned(snapshot)) return;
       if (snapshot.kind === "delete") return;
       if (snapshot.kind === "react") return;
       if (snapshot.kind === "edit") { zcComposerReflectDraft(); return; }
@@ -1804,9 +1820,11 @@
         if (snapshot.kind === "topic") {
           var number = res.data && typeof res.data.number === "number" ? res.data.number : null;
           zcComposerCancelDraftTimer();
-          zcComposerDraftDrop("new");   /* 成功才清空：持久层同步删除（内存清空紧随） */
-          s.draft.title = "";
-          s.draft.body = "";
+          if (zcComposerSnapshotOwned(snapshot)) {
+            zcComposerDraftDrop("new");   /* 成功才清空：持久层同步删除（内存清空紧随；FIX-015 换号后不删 B 名下草稿） */
+            s.draft.title = "";
+            s.draft.body = "";
+          }
           s.envChecked = true;   /* 发布成功后环境签名开关复位为缺省（勾选） */
           s.dCat = "feedback";   /* 分类同样只在成功后复位（参考 issueForm.category 同款） */
           if (s.mode === "topic") zcComposerCloseDrawer(true);
@@ -1819,7 +1837,7 @@
               try { ZC.list.markFresh(number); } catch (e) { /* 联动缺席不阻断 */ }
             }
             if (ZC.filters && typeof ZC.filters.reload === "function") {
-              try { ZC.filters.reload({ refresh: true }); } catch (e) { /* 同上 */ }
+              try { zcFgPriorityWrap(ZC.filters.reload({ refresh: true })); } catch (e) { /* 同上；FIX-007 写后优先在途（自动拍让位） */ }
             }
             if (ZC.select && typeof ZC.select === "function") ZC.select(number);
           }
@@ -1846,12 +1864,14 @@
           var number2 = res.data && typeof res.data.number === "number" ? res.data.number : snapshot.issue;
           var url = res.data && typeof res.data.html_url === "string" ? res.data.html_url : null;
           zcComposerCancelDraftTimer();
-          zcComposerDraftDrop(zcComposerSnapshotKeyOf(snapshot));
-          s.draft.body = "";
+          if (zcComposerSnapshotOwned(snapshot)) {   /* FIX-015：换号后不删 B 名下草稿、不清 B 编辑器 */
+            zcComposerDraftDrop(zcComposerSnapshotKeyOf(snapshot));
+            s.draft.body = "";
+            if (s.core && s.core.textarea) s.core.textarea.value = "";
+          }
           if (s.core) zcComposerSwitchMode(s.core, "write");
           zcComposerSetInsertOpen(s.core, false);
           zcComposerReflectDraft();
-          if (s.core && s.core.textarea) s.core.textarea.value = "";
           /* 回帖落地（参考 postMessage 同款）：写入回执就地插进楼层列表并标「刚刚上屏」，不等
              任何后续请求——本地读预算吃紧时评论重拉会被退回，用户就看不到自己刚发的回复 */
           var postedBody = res.data && typeof res.data.body === "string" ? res.data.body : "";
@@ -2644,10 +2664,12 @@
           s.snapshot = null;
           zcComposerCloseDialog();
           zcComposerCancelDraftTimer();
-          zcComposerDraftDrop(zcComposerSnapshotKeyOf(snap));
-          s.draft.body = "";
+          if (zcComposerSnapshotOwned(snap)) {   /* FIX-015：换号后不删 B 名下草稿、不清 B 编辑器 */
+            zcComposerDraftDrop(zcComposerSnapshotKeyOf(snap));
+            s.draft.body = "";
+            if (s.core && s.core.textarea) s.core.textarea.value = "";
+          }
           zcComposerReflectDraft();
-          if (s.core && s.core.textarea) s.core.textarea.value = "";
           zcComposerNotifyDetail("applyComment", {   /* 核对确认已发出：同样就地落地 */
             issue: typeof snap.issue === "number" ? snap.issue : null,
             id: typeof comment.id === "number" ? comment.id : null,
@@ -2694,9 +2716,11 @@
       s.snapshot = null;
       zcComposerCloseDialog();
       zcComposerCancelDraftTimer();
-      zcComposerDraftDrop("new");
-      s.draft.title = "";
-      s.draft.body = "";
+      if (zcComposerSnapshotOwned(snap)) {   /* FIX-015：换号后不删 B 名下草稿、不清 B 编辑器 */
+        zcComposerDraftDrop("new");
+        s.draft.title = "";
+        s.draft.body = "";
+      }
       s.envChecked = true;
       s.dCat = "feedback";
       if (s.mode === "topic") zcComposerCloseDrawer(true);
@@ -2709,7 +2733,7 @@
           try { ZC.list.markFresh(number); } catch (e) { /* 联动缺席不阻断 */ }
         }
         if (ZC.filters && typeof ZC.filters.reload === "function") {
-          try { ZC.filters.reload({ refresh: true }); } catch (e) { /* 同上 */ }
+          try { zcFgPriorityWrap(ZC.filters.reload({ refresh: true })); } catch (e) { /* 同上；FIX-007 写后优先在途（自动拍让位） */ }
         }
       }
     }
@@ -2776,8 +2800,17 @@
         zcComposerExitEdit();
       }
       if (identity !== s.identity) {
+        /* FIX-015 账号隔离：换号（旧身份是 user:* 且新身份不同——含退出回 guest）时先清内存与
+           编辑器里的旧账号草稿——宁可空草稿不可串身份（新身份的草稿回包失败也不残留旧账号内容）。
+           guest→user:<login> 的连接成功不清（同一用户会话，规格钉死「草稿原样」）。 */
+        var crossAccount = typeof s.identity === "string" && s.identity.indexOf("user:") === 0;
         s.identity = identity;
         zcComposerCancelDraftTimer();
+        if (crossAccount) {
+          s.draft.title = "";
+          s.draft.body = "";
+          zcComposerReflectDraft();
+        }
         s.seenIssue = zcComposerIssue();
         if (s.mode !== "topic") zcComposerRenderComposer();
         zcComposerSyncMiniConnect();

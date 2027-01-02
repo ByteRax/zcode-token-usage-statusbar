@@ -6,7 +6,7 @@
        补发一次 reload({refresh:true})（壳据 silentLoad 标记保持已展示列表，不闪骨架）；此后
        的重试／手动同步一律 zcRetry＝reload({refresh:true}) 强制共享刷新。
        宿主桥缺席直接落 unsupported 错误态，不猜任何数据；重试＝重新走一遍取数，代次自增，
-       旧代次的迟到回包直接丢弃。 */
+       旧代次的迟到回包按取消结算（不落地不渲染，Promise 必然有限结算）。 */
     var ZC_BOOT = { done: false };
     function zcApplyContext(bridge) {
       var ctx = bridge && typeof bridge.hostContext === "object" ? bridge.hostContext : null;
@@ -39,7 +39,8 @@
     /* ---------- 取数入口（A1）----------
        zcRetry＝手动同步／重试的统一转发：reload({refresh:true}) 强制共享刷新（工具层走条件
        请求链，If-None-Match 锚；304 便宜地续新鲜窗、unchanged 不覆盖数据）。返回结果 Promise
-       （{ok,source,unchanged,items,degraded,…}；迟到代次 resolve(undefined)），调用方可忽略。
+       （{ok,source,unchanged,items,degraded,…}；迟到代次按取消结算 {ok:false,code:"cancelled"}，
+       必然有限结算——FIX-006），调用方可忽略。
        首屏不走这里：zcBoot 先不带 refresh 取一次（缓存秒开），回包 source==="cache" 才静默
        补发一次本函数（契约「首开缓存后同步」的第二步）。 */
     function zcRetry() {
